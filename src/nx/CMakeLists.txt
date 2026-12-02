@@ -24,8 +24,17 @@ target_include_directories(nx_entry PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(nx_entry PRIVATE NX_HOST_HEAP_MB=${FF7NX_HOST_HEAP_MB})
 target_compile_options(nx_entry PRIVATE -O1 -g -Wall -Werror)
 
-# nx_game_main: main() of the game NRO (Task 15 links $<TARGET_OBJECTS:nx_game_main> with nx_platform, nx_entry and
-# ff7_core). Compiled here so --core keeps it honest; nothing else links it.
+# nx_game_platform: the ff7_platform_* functions (nx_platform.c) plus the pure pad/display steps. A separate library
+# so the bring-up NRO (nx_platform only) never pulls ff7_core's ff7_pad_finish; only the game executable links it.
+# It takes ff7_boot.h and ff7_pad_common.h by include path and calls into ff7_core's symbols, which the game link
+# resolves (nx_platform.c declares the ff7_dsound/FFNx/HLE hooks it uses itself).
+add_library(nx_game_platform STATIC nx_platform.c nx_pad_map.c nx_display.c)
+target_include_directories(nx_game_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${FF7_ROOT}/src/host")
+target_link_libraries(nx_game_platform PRIVATE nx_platform)
+target_compile_options(nx_game_platform PRIVATE -O1 -g -Wall -Werror)
+
+# nx_game_main: main() of the game NRO (Task 15 links $<TARGET_OBJECTS:nx_game_main> with nx_game_platform, nx_platform, nx_entry
+# and ff7_core). Compiled here so --core keeps it honest; nothing else links it.
 add_library(nx_game_main OBJECT nx_main.c)
 target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host")
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)

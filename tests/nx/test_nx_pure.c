@@ -1,5 +1,7 @@
 /* nx pure helpers (src/nx/nx_pure.c): heap split, launch check, env.txt loader. Built by tools/test_nx_pure.sh. */
 #include "nx_pure.h"
+#include "nx_pad_map.h"
+#include "nx_display.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -96,6 +98,106 @@ static int test_nx_marker_time(void)
     return 0;
 }
 
+/* HID bits (libnx HidNpadButton_*), written out so the pure code needs no Horizon header */
+#define H_A (1ull << 0)
+#define H_B (1ull << 1)
+#define H_X (1ull << 2)
+#define H_Y (1ull << 3)
+#define H_STICKL (1ull << 4)
+#define H_STICKR (1ull << 5)
+#define H_L (1ull << 6)
+#define H_R (1ull << 7)
+#define H_ZL (1ull << 8)
+#define H_ZR (1ull << 9)
+#define H_PLUS (1ull << 10)
+#define H_MINUS (1ull << 11)
+#define H_LEFT (1ull << 12)
+#define H_UP (1ull << 13)
+#define H_RIGHT (1ull << 14)
+#define H_DOWN (1ull << 15)
+
+static int test_nx_pad_map_nintendo(void)
+{
+    CHECK(nx_pad_to_xinput(H_A, 0) == 0x2000);
+    CHECK(nx_pad_to_xinput(H_B, 0) == 0x1000);
+    CHECK(nx_pad_to_xinput(H_X, 0) == 0x8000);
+    CHECK(nx_pad_to_xinput(H_Y, 0) == 0x4000);
+    CHECK(nx_pad_to_xinput(H_PLUS, 0) == 0x10);
+    CHECK(nx_pad_to_xinput(H_MINUS, 0) == 0x20);
+    CHECK(nx_pad_to_xinput(H_L, 0) == 0x100);
+    CHECK(nx_pad_to_xinput(H_R, 0) == 0x200);
+    CHECK(nx_pad_to_xinput(H_UP, 0) == 0x1);
+    CHECK(nx_pad_to_xinput(H_DOWN, 0) == 0x2);
+    CHECK(nx_pad_to_xinput(H_LEFT, 0) == 0x4);
+    CHECK(nx_pad_to_xinput(H_RIGHT, 0) == 0x8);
+    CHECK(nx_pad_to_xinput(1ull << 4, 0) == 0x40);   /* StickL click is bit 4 in HidNpadButton */
+    CHECK(nx_pad_to_xinput(1ull << 5, 0) == 0x80);
+    CHECK(nx_pad_to_xinput(H_A | H_B, 0) == 0x3000);
+    CHECK(nx_pad_to_xinput(H_ZL | H_ZR, 0) == 0);    /* triggers are analog, not buttons */
+    CHECK(nx_pad_to_xinput(0, 0) == 0);
+    return 0;
+}
+
+static int test_nx_pad_map_xbox(void)
+{
+    CHECK(nx_pad_to_xinput(H_A, 1) == 0x1000);
+    CHECK(nx_pad_to_xinput(H_B, 1) == 0x2000);
+    CHECK(nx_pad_to_xinput(H_X, 1) == 0x4000);
+    CHECK(nx_pad_to_xinput(H_Y, 1) == 0x8000);
+    CHECK(nx_pad_to_xinput(H_A | H_B, 1) == 0x3000);
+    return 0;
+}
+
+static int test_nx_pad_triggers_sticks(void)
+{
+    CHECK(nx_trigger_to_xinput(H_ZL, 0) == 255 && nx_trigger_to_xinput(H_ZR, 0) == 0);
+    CHECK(nx_trigger_to_xinput(H_ZR, 1) == 255 && nx_trigger_to_xinput(H_ZL, 1) == 0);
+    int16_t lx, ly;
+    nx_stick_to_xinput(32767, 32767, &lx, &ly);
+    CHECK(lx == 32767 && ly == 32767);
+    nx_stick_to_xinput(-32767, -32767, &lx, &ly);
+    CHECK(lx == -32767 && ly == -32767);
+    nx_stick_to_xinput(100000, -100000, &lx, &ly);      /* clamped */
+    CHECK(lx == 32767 && ly == -32767);
+    nx_stick_to_xinput(0, 0, &lx, &ly);
+    CHECK(lx == 0 && ly == 0);
+    return 0;
+}
+
+static int test_nx_keyboard_map(void)
+{
+    CHECK(nx_hid_key_to_dik(4) == 0x1E);     /* A */
+    CHECK(nx_hid_key_to_dik(40) == 0x1C);    /* Return */
+    CHECK(nx_hid_key_to_dik(41) == 0x01);    /* Escape */
+    CHECK(nx_hid_key_to_dik(79) == 0xCD);    /* Right */
+    CHECK(nx_hid_key_to_dik(0) == 0);
+    CHECK(nx_hid_key_to_dik(255) == 0);
+    return 0;
+}
+
+static int test_nx_display_change(void)
+{
+    nx_display d = {0, 0, 0};
+    CHECK(nx_display_poll(&d, 1920, 1080) == 1 && d.changed == 1 && d.w == 1920 && d.h == 1080);
+    CHECK(nx_display_poll(&d, 1920, 1080) == 0 && d.changed == 0);
+    CHECK(nx_display_poll(&d, 3840, 2160) == 1 && d.w == 3840 && d.h == 2160);
+    return 0;
+}
+
+#define FS_IN 1
+#define FS_OUT 2
+#define FS_BG 3
+static int test_nx_focus_park(void)
+{
+    int parked = 0;
+    CHECK(nx_focus_step(&parked, FS_IN) == NX_RUN && !parked);
+    CHECK(nx_focus_step(&parked, FS_BG) == NX_PARK && parked);
+    CHECK(nx_focus_step(&parked, FS_BG) == NX_RUN && parked);     /* still parked: no repeat */
+    CHECK(nx_focus_step(&parked, FS_IN) == NX_RESUME && !parked);
+    CHECK(nx_focus_step(&parked, FS_OUT) == NX_RUN && !parked);   /* a library applet open: the game goes on */
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -104,6 +206,12 @@ int main(void)
     fails += test_nx_env_load();
     fails += test_nx_erpt_window();
     fails += test_nx_marker_time();
+    fails += test_nx_pad_map_nintendo();
+    fails += test_nx_pad_map_xbox();
+    fails += test_nx_pad_triggers_sticks();
+    fails += test_nx_keyboard_map();
+    fails += test_nx_display_change();
+    fails += test_nx_focus_park();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }
