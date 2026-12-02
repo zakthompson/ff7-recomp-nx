@@ -5,34 +5,39 @@
 // symbols are right on every platform (int64_t is `long` on Linux/Android/the Switch and
 // `long long` on macOS).
 //
-// Ruling M2-R14: only movie playback stops the run. What runs without a movie playing -- renderer
-// init (gamut, post-processing program, LUTs), FFNx's movie_init, releasing/stopping movie
-// objects (the game does it on mode changes and WM_CLOSE) -- does what upstream does when no movie
-// was ever opened, with the colour gamut fixed at sRGB: the NTSC-J gamut LUTs are the FFmpeg
-// half's, so enable_ntscj_gamut_mode is reported and ignored.
+// Ruling M2-R14: what runs without a movie playing -- renderer init (gamut, post-processing
+// program, LUTs), FFNx's movie_init, releasing/stopping movie objects (the game does it on mode
+// changes and WM_CLOSE) -- does what upstream does when no movie was ever opened, with the colour
+// gamut fixed at sRGB: the NTSC-J gamut LUTs are the FFmpeg half's, so enable_ntscj_gamut_mode is
+// reported and ignored.
+//
+// Ruling M2-R16: a movie the game plays (the logos and the opening before the title, field FMVs)
+// is skipped: ffmpeg_prepare_movie logs "[ffnx] movie <name> skipped: built without FFmpeg" and
+// the movie has no frames, so its first update reports it finished (FFNx's ff7_update_movie_sample
+// sets the game's movie_end) and the game goes on as after the last frame. A looping movie (a
+// field background) is "playing" until the game stops it: after ffmpeg_loop the updates report a
+// frame (with nothing to draw), as a looping movie never ends by itself.
 //
 // If tools/ffnx_link_stubs.py is ever re-run on a census taken without FFmpeg, it will list
 // these again: drop them from its output.
 #include <cstdio>
-#include <cstdlib>
 #include "renderer.h"
 #include "cfg.h"
 #include "log.h"
 #include "video/movies.h"
 #include "video/ntscj.h"
 
-[[noreturn]] static void ffnx_no_ffmpeg(const char *what) {
-    std::fprintf(stderr, "[ffnx] STOP: called %s, which plays a movie: needs FFmpeg (not in this build)\n", what);
-    std::abort();
+namespace {
+bool g_loop_skipped;   // ffmpeg_loop was called for the skipped movie: it "plays" (looping) until stopped
 }
 
 // ---- no movie playing: benign
 
 void ffmpeg_movie_init() {
-    ffnx_warning("FFmpeg is not in this build: movies cannot play (playing one stops the run)\n");
+    ffnx_warning("FFmpeg is not in this build: movies are skipped\n");
 }
-void ffmpeg_release_movie_objects() {}   // nothing was ever allocated
-void ffmpeg_stop_movie() {}              // nothing can be playing (preparing one stops the run)
+void ffmpeg_release_movie_objects() { g_loop_skipped = false; }   // nothing was ever allocated
+void ffmpeg_stop_movie() { g_loop_skipped = false; }
 
 ColorGamutType ntscj_get_overall_color_gamut() {
     static bool said = false;
@@ -62,16 +67,23 @@ void Renderer::prepareGamutLUTs() {
     GLUTHandleNTSCJtoSRGB = GLUTHandleInverseNTSCJtoSRGB = GLUTHandleInverseNTSCJtoSMPTEC = BGFX_INVALID_HANDLE;
 }
 
-// ---- movie playback: named stops
+// ---- movie playback: skipped (M2-R16)
 
-uint32_t ffmpeg_prepare_movie(const char *, bool) { ffnx_no_ffmpeg("ffmpeg_prepare_movie(char const*, bool)"); }
-uint32_t ffmpeg_prepare_movie_from_io(const char *, void *, int (*)(void *, uint8_t *, int),
-                                      int64_t (*)(void *, int64_t, int), void (*)(void *), bool) {
-    ffnx_no_ffmpeg("ffmpeg_prepare_movie_from_io(...)");
+uint32_t ffmpeg_prepare_movie(const char *name, bool) {
+    std::fprintf(stderr, "[ffnx] movie %s skipped: built without FFmpeg\n", name);
+    ffnx_info("movie %s skipped: built without FFmpeg\n", name);
+    g_loop_skipped = false;
+    return 0;   // no frames
 }
-uint32_t ffmpeg_update_movie_sample(bool) { ffnx_no_ffmpeg("ffmpeg_update_movie_sample(bool)"); }
-void ffmpeg_draw_current_frame() { ffnx_no_ffmpeg("ffmpeg_draw_current_frame()"); }
-void ffmpeg_loop() { ffnx_no_ffmpeg("ffmpeg_loop()"); }
-uint32_t ffmpeg_get_movie_frame() { ffnx_no_ffmpeg("ffmpeg_get_movie_frame()"); }
-short ffmpeg_get_fps_ratio() { ffnx_no_ffmpeg("ffmpeg_get_fps_ratio()"); }
-void draw_yuv_frame(uint32_t) { ffnx_no_ffmpeg("draw_yuv_frame(unsigned int)"); }
+// FF8's (zzz/bink streams); FF8 is not ported
+uint32_t ffmpeg_prepare_movie_from_io(const char *name, void *, int (*)(void *, uint8_t *, int),
+                                      int64_t (*)(void *, int64_t, int), void (*)(void *), bool with_audio) {
+    return ffmpeg_prepare_movie(name, with_audio);
+}
+// 0: the movie has ended (it has no frames); 1 after ffmpeg_loop (a looping movie goes on)
+uint32_t ffmpeg_update_movie_sample(bool) { return g_loop_skipped ? 1 : 0; }
+void ffmpeg_loop() { g_loop_skipped = true; }
+void ffmpeg_draw_current_frame() {}      // no frame
+void draw_yuv_frame(uint32_t) {}
+uint32_t ffmpeg_get_movie_frame() { return 0; }
+short ffmpeg_get_fps_ratio() { return 1; }   // the game's own 15 FPS timing: nothing to scale
