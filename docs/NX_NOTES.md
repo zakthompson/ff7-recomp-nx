@@ -111,6 +111,38 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
   in the run directory), and one `GLITCH: Non-uniform scaling: 0.000000` as the credits start
   (frame 361, every base; not followed up).
 
+## M2 bring-up (console run #1, Task 14)
+
+The bring-up NRO (`build/nx-bringup/ff7nx-bringup.nro`, commit 2ad92dd) ran on the Switch 2 under KaiHEN, launched in title takeover. The result was 59 `[check]` PASS and 0 FAIL, with no crash or freeze. Zak saw the colours cycle, A/B/X/Y set red/green/blue/white, and the tone play while Y was held.
+
+- **Memory:**
+  - The loader handed over an 8991 MB heap. The split kept 3072 MB for the host and gave 5918 MB back.
+  - TotalMemorySize is 9120 MB, and SystemResourceSizeTotal is 48 MB.
+  - Tick frequency is 31.25 MHz. Cores mask is 0x3f, and a thread on core 1 ran.
+- **Guest window (R20):**
+  - The base was 0x2980000000, whose low 32 bits are 0x80000000, inside the alias region at [0x296c200000, +128 GB).
+  - 1 GB was committed in 32 MB steps at about 2.12 ms each (67 ms of commit calls in total). The pages read back as zero.
+  - The pattern verify passed, both per step and over the whole GB (no aliasing).
+  - `svcQueryMemory` reports physically mapped pages as type 0x05.
+- **Unmap (open question from M1, now settled):** one `svcUnmapPhysicalMemory` call over the whole mapped block worked, even though that block was built from 32 separate 32 MB map calls. Release took 0.7 ms. After it, process memory used dropped from 4222 MB to 3198 MB, and the heap restore to 9066 MB succeeded.
+- **Vulkan:**
+  - OunceVK is Mesa NVK ("Switch 2 GPU (NVK model 0x808)", vendor 0x10de, maxTextureSize 32768). bgfx init took 89 ms.
+  - The game ran at 60 frames/s. The GPU memory budget is about 2.79 GB, taken from the 3 GB host heap.
+  - NVK prints "not a conformant Vulkan implementation" at start. It is harmless.
+- **Display:**
+  - Docking changes the window from 1920x1080 to 3840x2160 and back, and `bgfx::reset` handled both changes.
+  - Each transition also sends PerformanceMode (0↔1) and costs about 20 frames for one second.
+- **HOME (focus):**
+  - The process was **paused outright** for 7.5 s. No FocusStateChanged (Background) message was ever handled, so the focus park never fired: 0 parks and 0 resumes. Only the loop-gap line recorded the pause.
+  - On return, rendering and audio carried on with no intervention.
+  - So on Switch 2 the focus park is effectively unused, and the OS suspend is enough. The park code stays in place for Switch 1 / applet mode.
+- **Audio (audren):**
+  - `audrvUpdate` before start returned 0x0.
+  - The feeder ran on core 2 at about 48000 frames/s, in 100 mix calls a second, with no underruns logged.
+  - It recovered by itself after the HOME pause. Its close on exit joined the feeder and exited audren cleanly.
+- **Exit:** Plus led to `bringup done`. Then the audio closed, the guest window was released and the heap was restored, in that order. The process went back to hbmenu.
+- **Not tested: the album / applet-mode launch message.** KaiHEN can't launch homebrew in applet mode yet. This is deferred to the Switch 1 work, and Zak accepted that.
+
 ## Memory spike (Task 9)
 
 `tools/nx/memspike` → `/switch/ff7-recomp-nx/ff7nx-memspike.nro`. Its log is
