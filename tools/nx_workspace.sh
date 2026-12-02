@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Nintendo Switch port workspace: big outputs live on the Overflow volume (the system volume is
+# small), the repo's gitignored dirs are symlinks there, and a Python venv holds the lifter tools.
+# usage: bash tools/nx_workspace.sh        (idempotent)
+#   FF7_NX_STORE  where the big stuff lives (default /Volumes/Overflow/ff7-recomp-nx)
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+STORE="${FF7_NX_STORE:-/Volumes/Overflow/ff7-recomp-nx}"
+
+mkdir -p "$STORE"/{external,build,generated,analysis,game,venv}
+
+for d in external build generated analysis; do
+  if [ -L "$ROOT/$d" ]; then
+    :
+  elif [ -e "$ROOT/$d" ]; then
+    echo "error: $ROOT/$d exists and is not a symlink; move it to $STORE/$d first" >&2; exit 1
+  else
+    ln -s "$STORE/$d" "$ROOT/$d"
+  fi
+done
+
+# game/ holds a tracked README, so it stays a real directory; its big content (data/) is the link.
+if [ -L "$ROOT/game" ]; then
+  :
+elif [ -d "$ROOT/game" ]; then
+  mkdir -p "$STORE/game/data"
+  [ -e "$ROOT/game/data" ] || [ -L "$ROOT/game/data" ] || ln -s "$STORE/game/data" "$ROOT/game/data"
+else
+  ln -s "$STORE/game" "$ROOT/game"
+fi
+
+if [ ! -x "$STORE/venv/bin/python3" ]; then
+  python3 -m venv "$STORE/venv"
+fi
+"$STORE/venv/bin/python3" -m pip install -q --upgrade pip
+"$STORE/venv/bin/python3" -m pip install -q capstone==5.0.7 pefile==2024.8.26 pytest
+
+ls -ld "$ROOT"/external "$ROOT"/build "$ROOT"/generated "$ROOT"/analysis "$ROOT"/game/data
+"$STORE/venv/bin/python3" -c "import capstone, pefile; print('venv ok')"

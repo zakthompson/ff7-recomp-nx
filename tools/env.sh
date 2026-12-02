@@ -8,6 +8,11 @@
 #   LLVM_DIR          LLVM for Windows (clang.exe), for host tools (default: Program Files\LLVM)
 #   MSBUILD           Visual Studio 2022 MSBuild (default: found with vswhere)
 
+# Nintendo Switch port host (macOS): no cygpath, no .exe, system clang, the venv's python.
+case "$(uname -s)" in Darwin) FF7_NX=1 ;; esac
+export FF7_NX="${FF7_NX:-}"
+FF7_NX_STORE="${FF7_NX_STORE:-/Volumes/Overflow/ff7-recomp-nx}"
+
 _ff7_unix() { if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else printf '%s' "$1"; fi; }
 
 if [ -z "${ANDROID_SDK_ROOT:-}" ]; then
@@ -33,6 +38,11 @@ fi
 LLVM_DIR="$(_ff7_unix "${LLVM_DIR:-/c/Program Files/LLVM}")"
 HOST_CC="$LLVM_DIR/bin/clang.exe"
 HOST_CXX="$LLVM_DIR/bin/clang++.exe"
+if [ -n "$FF7_NX" ]; then
+  HOST_CC="${HOST_CC_OVERRIDE:-clang}"; HOST_CXX="${HOST_CXX_OVERRIDE:-clang++}"
+  PY="$FF7_NX_STORE/venv/bin/python3"; [ -x "$PY" ] || PY="$(command -v python3)"
+  export PY
+fi
 
 if [ -z "${MSBUILD:-}" ]; then
   _vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
@@ -46,4 +56,5 @@ export ANDROID_SDK_ROOT ANDROID_HOME="$ANDROID_SDK_ROOT" NDK NDK_BIN ADB SDK_CMA
 
 # Source paths baked into binaries (__FILE__ in asserts and traces) name the build machine's
 # folders: map them to neutral names in everything the APK carries.
-FF7_PREFIX_MAP="-ffile-prefix-map=$(cygpath -m "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)")=ff7recomp -ffile-prefix-map=$(cygpath -m "$ANDROID_SDK_ROOT")=android-sdk"
+_ff7_m() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+FF7_PREFIX_MAP="-ffile-prefix-map=$(_ff7_m "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)")=ff7recomp -ffile-prefix-map=$(_ff7_m "$ANDROID_SDK_ROOT")=android-sdk"
