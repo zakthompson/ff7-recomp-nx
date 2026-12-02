@@ -69,6 +69,40 @@ template <typename T> inline T *ptr_of_raw(uint32_t va) {
     else return static_cast<T *>(G2H(va));
 }
 
+// ---- host function pointers ------------------------------------------------------------
+// A function pointer is a host function (and gets a host_pool thunk) or, in FFNx's externals
+// tables, a guest VA cast to a pointer type. Flat mode tells them apart by value (<= 4 GB is a
+// guest address, as it always did). In base mode only the host executable's code range says it
+// is host code: Horizon's text segment (linker symbols), elsewhere none, because host code is
+// above 4 GB there. A pointer outside it that is <= 4 GB is a VA in a pointer's clothes:
+// fatal (assign the VA as an integer).
+#ifdef __SWITCH__
+extern "C" const char __code_start[], __rodata_start[];
+#endif
+inline uintptr_t &host_code_lo() { static uintptr_t v = 0; return v; }
+inline uintptr_t &host_code_hi() { static uintptr_t v = 0; return v; }
+inline bool &host_code_override() { static bool v = false; return v; }
+// Test hook: [lo, hi) is host code from now on; (0, 0) goes back to the platform range.
+inline void guest_abi_test_set_host_code_range(uintptr_t lo, uintptr_t hi) {
+    host_code_lo() = lo; host_code_hi() = hi; host_code_override() = lo != hi;
+}
+inline bool host_code_contains(const void *p) {
+    const uintptr_t a = reinterpret_cast<uintptr_t>(p);   // host-only: a code address compared as a number
+    if (host_code_override()) return a >= host_code_lo() && a < host_code_hi();
+#ifdef __SWITCH__
+    return a >= reinterpret_cast<uintptr_t>(__code_start) && a < reinterpret_cast<uintptr_t>(__rodata_start);
+#else
+    return false;
+#endif
+}
+// Is function pointer `f` a host function that needs a thunk? (Base mode; flat uses the value.)
+inline bool fn_is_host(const void *f) {
+    if (host_code_contains(f)) return true;
+    if (reinterpret_cast<uintptr_t>(f) <= 0xFFFFFFFFu)   // host-only: the value is a VA, not an address
+        fatal("function pointer holding a guest VA: assign the VA as an integer", reinterpret_cast<uintptr_t>(f));
+    return true;
+}
+
 // ---- host handles: opaque host objects the game only stores and hands back ----------
 // FFNx's open_lgp_file returns a FILE* that the game keeps in its LGP tables and FFNx's
 // own LGP functions read back. Such pointers cross as handles in a range with no guest
@@ -259,9 +293,14 @@ struct bounce_scope {
 // Argument -> guest stack words.
 template <typename A> inline void put_arg(uint32_t *&w, A a) {
     if constexpr (std::is_pointer_v<A> && std::is_function_v<std::remove_pointer_t<A>>) {
-        // A native callback handed to the game: give it a guest-callable thunk, whatever its
-        // numeric value (a host pointer can be below 4 GB; a guest VA travels as an integer).
-        *w++ = !a ? 0 : host_pool<std::remove_pointer_t<A>>::va_for(a);
+        // A native callback handed to the game: give it a guest-callable thunk.
+#ifdef RECOMP_FLAT_MEMORY
+        uintptr_t p = reinterpret_cast<uintptr_t>(a);
+        *w++ = !a ? 0 : p <= 0xFFFFFFFFu ? static_cast<uint32_t>(p)
+                                           : host_pool<std::remove_pointer_t<A>>::va_for(a);
+#else
+        *w++ = !a ? 0 : (fn_is_host(reinterpret_cast<const void *>(a)), host_pool<std::remove_pointer_t<A>>::va_for(a));
+#endif
     }
     else if constexpr (std::is_same_v<A, const char *>) {
         // Read-only strings may be host literals (FFNx passes __FILE__ to the game's debug
@@ -478,8 +517,10 @@ template <typename R, typename T, typename... A>
 inline uint32_t thiscall_va_of(R (*f)(T, A...)) { return host_pool_this<R(T, A...)>::va_for(f); }
 
 // ---- gfn<Sig>: a 4-byte function pointer in game memory --------------------------------
-// From an integer it is a guest address (a game function, as in FFNx's externals tables);
-// from a native function pointer, of whatever numeric value, it is a pooled thunk.
+// From an integer it is a guest address. From a function pointer: flat mode, a value below 4 GB
+// is a guest address (FFNx's externals tables cast VAs to pointer types) and anything else a
+// pooled thunk; base mode, host code (fn_is_host) is a pooled thunk and any other value below
+// 4 GB is fatal.
 
 enum class cc { cdecl_, stdcall_, thiscall_ };
 
@@ -494,9 +535,20 @@ public:
     gfn_t(fp f) { *this = f; }
     static gfn_t from_va(uint32_t va) { gfn_t g; g.va_ = va; return g; }
     gfn_t &operator=(fp f) {
+        uintptr_t a = reinterpret_cast<uintptr_t>(f);
+#ifdef RECOMP_FLAT_MEMORY
         if (!f) va_ = 0;
+        else if (a <= 0xFFFFFFFFu) va_ = static_cast<uint32_t>(a);            // guest address
         else if constexpr (C == cc::cdecl_) va_ = host_pool<R(A...)>::va_for(f);
-        else fatal("native function stored as a stdcall/thiscall guest pointer", reinterpret_cast<uintptr_t>(f));
+        else fatal("native function stored as a stdcall/thiscall guest pointer", a);
+#else
+        if (!f) va_ = 0;
+        else {
+            fn_is_host(reinterpret_cast<const void *>(f));   // fatal for a VA in a pointer's clothes
+            if constexpr (C == cc::cdecl_) va_ = host_pool<R(A...)>::va_for(f);
+            else fatal("native function stored as a stdcall/thiscall guest pointer", a);
+        }
+#endif
         return *this;
     }
     gfn_t &operator=(std::nullptr_t) { va_ = 0; return *this; }
@@ -529,9 +581,17 @@ public:
     gfn_t(std::nullptr_t) {}
     gfn_t(fp f) { *this = f; }
     gfn_t &operator=(fp f) {
-        if (f) fatal("native variadic function stored as a guest pointer (store its VA as an integer)",
-                     reinterpret_cast<uintptr_t>(f));
+        uintptr_t a = reinterpret_cast<uintptr_t>(f);
+#ifdef RECOMP_FLAT_MEMORY
+        if (a > 0xFFFFFFFFu) fatal("native variadic function stored as a guest pointer", a);
+        va_ = static_cast<uint32_t>(a);
+#else
+        if (f) {   // a variadic host function has no thunk pool; a VA in a pointer's clothes is the other fatal
+            fn_is_host(reinterpret_cast<const void *>(f));
+            fatal("native variadic function stored as a guest pointer", a);
+        }
         va_ = 0;
+#endif
         return *this;
     }
     template <typename I, typename = std::enable_if_t<std::is_integral_v<I>>>

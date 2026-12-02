@@ -1,6 +1,9 @@
 // test_guest_abi.cpp - guest_abi.h classifies by type, not by numeric value (blockers B1, B2).
 // Host test, base mode: built and run at three guest bases by tools/test_ffnx_abi.sh.
 #include "abi_stubs.h"
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static int g_fail;
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
@@ -23,9 +26,42 @@ static void fnptr_get_arg_compiles() {
     CHECK(ptr_of<void(int)>(0) == nullptr);
 }
 
-// B2: a host function pointer is a thunk whatever its numeric value. It is never called.
-static void host_fn_below_4g_is_thunk() {
+// Runs f in a forked child: true if it died of fatal()'s abort. The child's stderr is dropped.
+template <typename F> static bool dies(F f) {
+    pid_t pid = fork();
+    if (pid == 0) { freopen("/dev/null", "w", stderr); f(); _exit(0); }
+    int st = 0; waitpid(pid, &st, 0);
+    return WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT;
+}
+
+// B2: a function pointer holding a guest VA (FFNx's externals casts) is not host code: fatal,
+// through every route. 0x1000 is below 4 GB and outside the host code range.
+static void fake_fn_is_fatal() {
     fn_t fake = reinterpret_cast<fn_t>(uintptr_t(0x00001000u));
+    using vfn_t = void (*)(int, ...);
+    vfn_t vfake = reinterpret_cast<vfn_t>(uintptr_t(0x00001000u));
+    CHECK(dies([&] { gfn<void(int)> g; g = fake; }));
+    CHECK(dies([&] { gfn<void(int)> g(fake); }));
+    CHECK(dies([&] { gfn_stdcall<void(int)> g; g = fake; }));
+    CHECK(dies([&] { gfn_thiscall<void(int)> g; g = fake; }));
+    CHECK(dies([&] { gfn<void(int, ...)> g; g = vfake; }));
+    CHECK(dies([&] { uint32_t words[2], *w = words; put_arg(w, fake); }));
+    // a real host function through the stdcall / variadic routes is fatal too (no thunk pool)
+    CHECK(dies([&] { gfn_stdcall<void(int)> g; g = &real_fn; }));
+    // null is fine everywhere
+    gfn<void(int)> n; n = static_cast<fn_t>(nullptr);
+    CHECK(n.va() == 0);
+    uint32_t z[1] = { 7 }, *w = z;
+    put_arg(w, static_cast<fn_t>(nullptr));
+    CHECK(z[0] == 0);
+    CHECK(host_pool<void(int)>::used == 0);   // nothing above made a thunk
+}
+
+// The same value, declared to be host code by the test hook: a thunk. Never called.
+static void hooked_fake_is_thunk() {
+    fn_t fake = reinterpret_cast<fn_t>(uintptr_t(0x00001000u));
+    guest_abi_test_set_host_code_range(0x1000, 0x2000);
+    CHECK(host_code_contains(reinterpret_cast<const void *>(fake)));
     gfn<void(int)> g;
     g = fake;
     CHECK(g.va() != 0x00001000u);
@@ -35,15 +71,21 @@ static void host_fn_below_4g_is_thunk() {
     uint32_t words[2] = { 0, 0 }, *w = words;
     put_arg(w, fake);
     CHECK(w == words + 1);
-    CHECK(words[0] == g.va());                          // the same thunk, not 0x1000
+    CHECK(words[0] == g.va());
     CHECK(host_pool<void(int)>::used == 1);
-    gfn<void(int)> c(fake);                             // construction goes the same way
-    CHECK(c.va() == g.va());
-    // a real function: also a thunk
+    guest_abi_test_set_host_code_range(0, 0);
+    CHECK(!host_code_contains(reinterpret_cast<const void *>(fake)));
+}
+
+// A real host function (above 4 GB on the Mac): a thunk.
+static void real_host_fn_is_thunk() {
+    CHECK(reinterpret_cast<uintptr_t>(&real_fn) > 0xFFFFFFFFu);
     gfn<void(int)> r;
     r = &real_fn;
-    CHECK(r.va() >= 0x7F000000u && r.va() != g.va());
-    CHECK(host_pool<void(int)>::used == 2);
+    CHECK(r.va() >= 0x7F000000u);
+    uint32_t words[1], *w = words;
+    put_arg(w, &real_fn);
+    CHECK(words[0] == r.va());
 }
 
 // An integer is a guest VA, whatever it points at.
@@ -71,7 +113,9 @@ static void is_guest_ptr_is_window() {
 int main() {
     if (guest_mem_init(GUEST_WINDOW_SIZE, 0) != 0) { std::fprintf(stderr, "FAIL guest_mem_init\n"); return 1; }
     fnptr_get_arg_compiles();
-    host_fn_below_4g_is_thunk();
+    fake_fn_is_fatal();
+    hooked_fake_is_thunk();
+    real_host_fn_is_thunk();
     int_is_guest_va();
     is_guest_ptr_is_window();
     if (g_fail) { std::fprintf(stderr, "test_guest_abi: %d FAILED\n", g_fail); return 1; }
