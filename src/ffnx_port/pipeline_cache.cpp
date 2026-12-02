@@ -25,6 +25,9 @@
 #if defined(__ANDROID__)
 #include <sys/system_properties.h>
 #endif
+#if defined(__SWITCH__) && !defined(FF7NX_VERSION)
+#define FF7NX_VERSION VERSION   // the FFNx version string (cmake/ffnx.cmake) until the NX build has its own
+#endif
 
 namespace {
 
@@ -79,6 +82,8 @@ void setup(const char *basedir) {
     if (__system_property_get("ro.build.fingerprint", v) > 0) build = v;
     char inc[PROP_VALUE_MAX] = {0};
     if (__system_property_get("ro.vendor.build.fingerprint", inc) > 0) build += std::string("|") + inc;
+#elif defined(__SWITCH__)
+    build = "nx-ouncevk-" FF7NX_VERSION;   // OunceVK's cache UUID is checked in the blob header as well
 #endif
     char key[32];
     snprintf(key, sizeof key, "%016llx", (unsigned long long)fnv1a(build.c_str()));

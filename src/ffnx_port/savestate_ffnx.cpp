@@ -74,7 +74,7 @@ void ss_before_load(void *) {
     ffnx_ss_loads++;                    // guest_abi.h: blocks FFNx keeps in the game heap are gone
     std::set<uint32_t> gone;
     for (uint32_t a : g_sets) {
-        struct ff7_texture_set *ts = (struct ff7_texture_set *)(uintptr_t)a;
+        struct ff7_texture_set *ts = gva_ptr<struct ff7_texture_set>(a);
         struct gl_texture_set *gl = ts->ogl.gl_set;
         uint32_t *handles = ts->texturehandle;
         if (!gl || !handles) continue;
@@ -102,7 +102,7 @@ void ss_after_load(void *) {
     ffnx_ss_loads++;                    // and whatever was made again before the heap was replaced
     int sets = 0, uploads = 0;
     for (uint32_t a : g_restored) {
-        struct ff7_texture_set *ts = (struct ff7_texture_set *)(uintptr_t)a;
+        struct ff7_texture_set *ts = gva_ptr<struct ff7_texture_set>(a);
         struct gl_texture_set *gl = ts->ogl.gl_set;
         g_sets.insert(a);
         if (!gl) continue;
@@ -272,7 +272,7 @@ const ff7_savestate_hook g_deferred_hook = { "ffnx-deferred", nullptr, deferred_
 // kernel2.bin into the game heap. Where they are depends on what was allocated before them.
 int kernel2_save(void *, ff7_ss_writer put, void *buf) {
     uint32_t v[21] = { kernel2_section_counter };
-    for (int i = 0; i < 20; i++) v[1 + i] = (uint32_t)(uintptr_t)kernel2_sections[i];
+    for (int i = 0; i < 20; i++) v[1 + i] = ffnx_guest_va(kernel2_sections[i]);
     return put(buf, v, sizeof v);
 }
 void kernel2_restore(void *, const void *data, size_t n) {
@@ -281,7 +281,7 @@ void kernel2_restore(void *, const void *data, size_t n) {
     std::memcpy(v, data, sizeof v);
     if (v[0] > 20) return;
     kernel2_section_counter = v[0];
-    for (int i = 0; i < 20; i++) kernel2_sections[i] = (char *)(uintptr_t)v[1 + i];
+    for (int i = 0; i < 20; i++) kernel2_sections[i] = gva_ptr<char>(v[1 + i]);
 }
 const ff7_savestate_hook g_kernel2_hook = { "ffnx-kernel2", nullptr, kernel2_save, nullptr, kernel2_restore, nullptr };
 
@@ -328,9 +328,9 @@ void files_after_load(void *) {
     if (!g_files_record) {
         // A state made before 1.1.60 has no list. The one file FF7 1.02 keeps open all game is
         // audio.dat: sub_00746DC3 seeks the handle at 0xDE644C before loading a sound.
-        struct ff7_file *f = *(gptr<struct ff7_file> *)(uintptr_t)0xDE644Cu;
+        struct ff7_file *f = *gva_ptr<gptr<struct ff7_file>>(0xDE644Cu);
         if (f && f->name && f->fd && !f->context.use_lgp)
-            g_files_restored.push_back({ (uint32_t)(uintptr_t)(struct lgp_file *)f->fd, std::string(f->name), "rb", 0 });
+            g_files_restored.push_back({ ffnx_guest_va((struct lgp_file *)f->fd), std::string(f->name), "rb", 0 });
     }
     int ok = 0, failed = 0;
     for (const DiskFile &f : g_files_restored) {

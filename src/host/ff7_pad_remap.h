@@ -12,12 +12,14 @@
 #pragma once
 #include <stdint.h>
 
+/* C and C++ (src/host/ff7_pad_common.c, tests/pad_remap) */
+
 static const uint32_t FF7_PAD_MAP = 0x9A85E8u + 0x64u;   // row 1: the pad
 
 // The XInput buttons that can be remapped, each with its code and the PSX bit (index) it
 // sets by default (0x41AA5F).
 struct ff7_pad_button { unsigned short xinput; uint32_t code; int psx; };
-static const ff7_pad_button k_ff7_pad_buttons[] = {
+static const struct ff7_pad_button k_ff7_pad_buttons[] = {
     { 0x4000, 0xEB, 7 },    // X:     Square
     { 0x1000, 0xEC, 6 },    // A:     Cross (cancel)
     { 0x2000, 0xED, 5 },    // B:     Circle (OK)
@@ -27,16 +29,18 @@ static const ff7_pad_button k_ff7_pad_buttons[] = {
     { 0x0020, 0xF3, 8 },    // Back:  Select
     { 0x0010, 0xF4, 11 },   // Start: Start
 };
+#define FF7_PAD_NBUTTONS ((int)(sizeof k_ff7_pad_buttons / sizeof k_ff7_pad_buttons[0]))
 
 // buttons: XInput bits meaning their default actions. map: the pad row (25 codes).
 static inline unsigned short ff7_pad_remap(unsigned short buttons, const volatile uint32_t *map) {
     unsigned short out = buttons;
-    for (const ff7_pad_button &b : k_ff7_pad_buttons) out &= (unsigned short)~b.xinput;
-    for (const ff7_pad_button &b : k_ff7_pad_buttons) {
-        if (!(buttons & b.xinput)) continue;
-        unsigned short to = b.xinput;                    // not mapped to a button: as it was
-        const uint32_t code = map[b.psx];
-        for (const ff7_pad_button &c : k_ff7_pad_buttons) if (c.code == code) to = c.xinput;
+    for (int i = 0; i < FF7_PAD_NBUTTONS; i++) out &= (unsigned short)~k_ff7_pad_buttons[i].xinput;
+    for (int i = 0; i < FF7_PAD_NBUTTONS; i++) {
+        const struct ff7_pad_button *b = &k_ff7_pad_buttons[i];
+        if (!(buttons & b->xinput)) continue;
+        unsigned short to = b->xinput;                   // not mapped to a button: as it was
+        const uint32_t code = map[b->psx];
+        for (int j = 0; j < FF7_PAD_NBUTTONS; j++) if (k_ff7_pad_buttons[j].code == code) to = k_ff7_pad_buttons[j].xinput;
         out |= to;
     }
     return out;

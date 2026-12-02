@@ -13,7 +13,9 @@
 // its place in this library, which holds within one build. Collisions take the next free
 // place. A save state lists the VAs it uses with what they are, and a load puts any this run has
 // not made yet (or made at another place) where the state has them.
-#include <dlfcn.h>
+#ifndef __SWITCH__
+#include <dlfcn.h>   // static libounce has no dladdr
+#endif
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +34,18 @@ uint32_t stable_shim_va(const char *kind, void *fn, recomp_func_t thunk, uint32_
 bool stable_shim_pool(const char *kind, uint32_t (*reg)(void *fn, uint32_t want));
 }
 
+#ifdef __SWITCH__
+// Horizon: no dladdr, and the NRO's symbol table is not at hand. Stable shim VAs are needed only
+// by save states (M3): without them every shim gets the sequential VA, as before they existed.
+namespace guest {
+bool stable_shim_pool(const char *, uint32_t (*)(void *, uint32_t)) { return false; }
+uint32_t stable_shim_va(const char *, void *, recomp_func_t, uint32_t) {
+    static bool said;
+    if (!said) { said = true; std::fprintf(stderr, "[shims] stable shim VAs are off on Horizon (save states need them: M3)\n"); }
+    return 0;
+}
+}  // namespace guest
+#else
 namespace {
 
 struct Known { std::string kind, fkey; };
@@ -114,12 +128,12 @@ std::string fkey_of(void *fn) {
 void *fn_of(const std::string &fkey) {
     if (fkey.compare(0, 4, "sym:") == 0) {
         auto n = symbols().by_name.find(fkey.substr(4));
-        return n == symbols().by_name.end() ? nullptr : reinterpret_cast<void *>((uintptr_t)self().dli_fbase + n->second);
+        return n == symbols().by_name.end() ? nullptr : reinterpret_cast<void *>((uintptr_t)self().dli_fbase + n->second);   /* host-only */
     }
     if (fkey.compare(0, 4, "off:") == 0) {
         const size_t at = fkey.find('@');
         if (at == std::string::npos || fkey.compare(at + 1, std::string::npos, build_tag()) != 0) return nullptr;
-        return reinterpret_cast<void *>((uintptr_t)self().dli_fbase + std::strtoull(fkey.c_str() + 4, nullptr, 16));
+        return reinterpret_cast<void *>((uintptr_t)self().dli_fbase + std::strtoull(fkey.c_str() + 4, nullptr, 16));   /* host-only */
     }
     return nullptr;
 }
@@ -219,3 +233,4 @@ const ff7_savestate_hook g_hook = { "ffnx-shims", nullptr, ss_save, nullptr, ss_
 struct Register { Register() { ff7_savestate_register(&g_hook); } } g_register;
 
 }  // namespace
+#endif  // !__SWITCH__

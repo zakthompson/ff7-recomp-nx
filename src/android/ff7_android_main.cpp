@@ -19,7 +19,7 @@
 #include <mutex>
 #include <string>
 #include "ff7_boot.h"
-#include "ff7_pad_remap.h"
+#include "ff7_pad_common.h"
 
 namespace {
 
@@ -156,31 +156,6 @@ extern "C" void *ff7_platform_companion_window(int *width, int *height) {
 namespace {
 std::mutex g_pad_lock;
 ff7_pad_state g_pad{};
-unsigned short g_inject;               // buttons src/ffnx_port/quickboot.cpp presses
-
-// Hold confirm to repeat (GitHub #33; Settings > Controller, battles only, set each frame by
-// src/ffnx_port/boosters.cpp): while the button that has OK (Circle, 0x2000, unless
-// Config > Customize moved it: #98) is held, the game sees it pressed
-// for k_fire_ms, released for k_fire_ms, and so on -- about five presses a second. The first
-// press counts at once.
-constexpr long k_fire_ms = 100;
-std::atomic<bool> g_autofire{ false };
-bool g_fire_held;
-std::chrono::steady_clock::time_point g_fire_since;
-
-// Config > Controller > Customize (ff7_en 1.02, 0x6CE3C1). Its state word at 0xDC16B4 is 0 on
-// the list, 1 while it waits for a keyboard key, 2 while it waits for a pad button. The
-// button wait (0x6CDCAA) takes Square and Circle on a new press but every other button
-// while it is held, so with OK moved off Circle the press that started the wait was taken as
-// the new button at once (GitHub #42). The keyboard wait ends only on a keyboard key, which
-// this app never reports, so it never ended. Now buttons held when a wait starts reach the
-// game only after they are let go, and a new press during the keyboard wait goes back to
-// the list.
-constexpr uint32_t k_cfg_wait = 0xDC16B4u;
-constexpr unsigned char k_trigger_on = 30;     // XInput's trigger threshold (FFNx: button 7/8)
-uint32_t g_cfg_prev;
-unsigned short g_cfg_mask;                     // held since a wait started: not shown yet
-bool g_cfg_mask_lt, g_cfg_mask_rt;
 
 // Leave the game (GameActivity: Select+Start held, then Leave): WM_CLOSE to its window on
 // the game thread, the way the window's close button ends it on Windows.
@@ -190,57 +165,15 @@ std::atomic<bool> g_quit{ false };
 extern "C" void hle_post_message(uint32_t hwnd, uint32_t message, uint32_t wParam, uint32_t lParam);
 extern "C" uint32_t hle_first_hwnd(void);
 
-extern "C" void ff7_platform_pad_autofire(int on) { g_autofire.store(on != 0); }
+extern "C" void ff7_platform_pad_autofire(int on) { ff7_pad_set_autofire(on); }
 
 extern "C" int ff7_platform_pad_state(unsigned index, ff7_pad_state *out) {
     if (index != 0) return 0;          // the Thor's built-in controls (and any paired pad) are pad 0
     std::lock_guard<std::mutex> lk(g_pad_lock);
     *out = g_pad;
-    // Select+L1 / Select+R1 / Select+Left / Select+Right are the save-state buttons
-    // (src/host/ff7_savestate.c): the game does not see those combinations.
-    if ((out->buttons & 0x0020) && (out->buttons & 0x030C)) out->buttons &= (unsigned short)~0x032C;
-    // OK is on whichever button Config > Customize gave it, not always B/Circle (#98)
-    const unsigned short fire_bit = g_autofire.load(std::memory_order_relaxed)
-        ? ff7_pad_remap(0x2000, (const volatile uint32_t *)(uintptr_t)FF7_PAD_MAP) : 0;
-    if (fire_bit && (out->buttons & fire_bit)) {
-        const auto now = std::chrono::steady_clock::now();
-        if (!g_fire_held) { g_fire_held = true; g_fire_since = now; }
-        const long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(now - g_fire_since).count();
-        if ((ms / k_fire_ms) & 1) out->buttons &= (unsigned short)~fire_bit;
-    } else {
-        g_fire_held = false;
-    }
-    // the launcher's presses mean menu / OK / cancel: on the buttons the game now has for them (#34)
-    if (g_inject) {
-        const unsigned short to = ff7_pad_remap(g_inject, (const volatile uint32_t *)(uintptr_t)FF7_PAD_MAP);
-        static unsigned short logged;
-        if (to != g_inject && logged != g_inject) { logged = g_inject; std::fprintf(stderr, "[pad] press %04X sent as %04X (the game's button mapping)\n", g_inject, to); }
-        out->buttons |= to;
-    }
-    // Customize's waits (#42; see k_cfg_wait)
-    volatile uint32_t *cfg = (volatile uint32_t *)(uintptr_t)k_cfg_wait;
-    uint32_t wait = *cfg;
-    if (wait != 0 && g_cfg_prev == 0) {
-        g_cfg_mask = out->buttons;
-        g_cfg_mask_lt = out->left_trigger >= k_trigger_on;
-        g_cfg_mask_rt = out->right_trigger >= k_trigger_on;
-    }
-    g_cfg_mask &= out->buttons;                // let go: no longer held back
-    if (out->left_trigger < k_trigger_on) g_cfg_mask_lt = false;
-    if (out->right_trigger < k_trigger_on) g_cfg_mask_rt = false;
-    if (wait == 1 && ((out->buttons & ~g_cfg_mask)
-                      || (out->left_trigger >= k_trigger_on && !g_cfg_mask_lt)
-                      || (out->right_trigger >= k_trigger_on && !g_cfg_mask_rt))) {
-        *cfg = wait = 0;                       // back to the list; this press stays unseen
-        g_cfg_mask = out->buttons;
-        g_cfg_mask_lt = out->left_trigger >= k_trigger_on;
-        g_cfg_mask_rt = out->right_trigger >= k_trigger_on;
-        std::fprintf(stderr, "[pad] Customize: no keyboard here, back to the list\n");
-    }
-    g_cfg_prev = wait;
-    out->buttons &= (unsigned short)~g_cfg_mask;
-    if (g_cfg_mask_lt) out->left_trigger = 0;
-    if (g_cfg_mask_rt) out->right_trigger = 0;
+    // the game's button mapping, save-state combos, autofire, injected presses and Customize's
+    // waits: src/host/ff7_pad_common.c, shared with the Switch
+    ff7_pad_finish(out, 0);
     if (g_quit.exchange(false)) {
         const uint32_t hwnd = hle_first_hwnd();
         std::fprintf(stderr, "[ff7] leaving the game: WM_CLOSE to window 0x%X\n", hwnd);
@@ -255,8 +188,7 @@ Java_com_ff7recomp_GameActivity_nativeQuit(JNIEnv *, jclass) {
 }
 
 extern "C" void ff7_platform_pad_inject(unsigned short buttons) {
-    std::lock_guard<std::mutex> lk(g_pad_lock);
-    g_inject = buttons;
+    ff7_pad_set_inject(buttons);
 }
 
 extern "C" int ff7_platform_pad_buttons(void) {

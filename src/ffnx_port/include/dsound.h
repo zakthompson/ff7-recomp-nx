@@ -14,7 +14,7 @@ struct IDirectSound; struct IDirectSound3DBuffer; struct IDirectSound3DListener;
 struct IDirectSoundBuffer {
 private:
     uint32_t self() const { return guest::va_of(this); }
-    uint32_t slot(int i) const { return *reinterpret_cast<const uint32_t *>((uintptr_t)(*reinterpret_cast<const uint32_t *>(this) + 4u * (uint32_t)i)); }
+    uint32_t slot(int i) const { return *gva_ptr<const uint32_t>(*reinterpret_cast<const uint32_t *>(this) + 4u * (uint32_t)i); }
     template <typename... A> HRESULT call(int i, A... a) const { return guest::gcall<HRESULT>(slot(i), self(), a...); }
 public:
     ULONG AddRef() { return (ULONG)call(1); }

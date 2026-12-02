@@ -44,7 +44,7 @@ constexpr uint32_t k_cur = 0xDC20A0, k_cur_stride = 0x700;
 constexpr uint32_t k_items = 0x9AC354;
 constexpr uint32_t k_tgt_actor = 0xDC3C9C, k_tgt_mode = 0xDC3C90, k_tgt_mask = 0xDC3C60;
 
-template <class T> T rd(uint32_t a) { T v; std::memcpy(&v, (const void *)(uintptr_t)a, sizeof v); return v; }
+template <class T> T rd(uint32_t a) { T v; std::memcpy(&v, gva_ptr<const void>(a), sizeof v); return v; }
 
 // FF7 text to JSON-safe ASCII (control bytes dropped)
 std::string ff7_text(const char *s, size_t n) {
@@ -83,7 +83,9 @@ unsigned attack_elements(unsigned attack) {
     if (attack >= 128 || !ff7_externals.kernel_1to9_sections) return 0;
     const char *sec = ff7_externals.kernel_1to9_sections[1];
     if (!sec) return 0;
-    return rd<uint16_t>((uint32_t)(uintptr_t)(sec + 28 * attack + 0x18));
+    uint16_t mask;   // sec is a host pointer (a gptr member), not a guest address
+    std::memcpy(&mask, sec + 28 * attack + 0x18, sizeof mask);
+    return mask;
 }
 
 void esc_append(std::string &j, const std::string &s) { j += '"'; j += s; j += '"'; }

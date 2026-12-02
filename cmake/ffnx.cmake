@@ -180,18 +180,21 @@ else()
   message(FATAL_ERROR "ffnx: no flags for the ${CMAKE_CXX_COMPILER_ID} compiler (Clang, AppleClang or GNU)")
 endif()
 # Base memory (no FF7_FLAT_MEMORY: Mac, Switch): a guest VA is not a host address, so FFNx's own
-# sources (external/FFNx/src) must not cast between 32-bit integers and pointers at all
-# (patches/ffnx/nx-0004; tools/ffnx_cast_census.sh counts 0). Source properties, so the port's
-# files (src/ffnx_port) are not affected yet (ruling M2-R5: Task 7 extends this to them).
+# sources (external/FFNx/src, patches/ffnx/nx-0004; tools/ffnx_cast_census.sh counts 0) and the
+# port's (src/ffnx_port, M2 Task 7; tools/lint_guest_casts.py counts 0) must not cast between
+# 32-bit integers and pointers at all. Source properties. companion*.cpp is Android-only
+# (FF7_COMPANION) and still has raw casts, so it stays out.
 if(NOT FF7_FLAT_MEMORY)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set(_ffnx_cast_errors -Werror=int-to-pointer-cast -Werror=pointer-to-int-cast)
   else()   # GCC: -Wpointer-to-int-cast is C only (C++ rejects a narrowing pointer cast without -fpermissive)
     set(_ffnx_cast_errors -Werror=int-to-pointer-cast)
   endif()
-  set_property(SOURCE ${FFNX_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${_ffnx_cast_errors})
+  file(GLOB _ffnx_port_sources "${FF7_ROOT}/src/ffnx_port/*.cpp")
+  list(FILTER _ffnx_port_sources EXCLUDE REGEX "/companion[^/]*\\.cpp$")
+  set_property(SOURCE ${FFNX_SOURCES} ${_ffnx_port_sources} APPEND PROPERTY COMPILE_OPTIONS ${_ffnx_cast_errors})
   list(JOIN _ffnx_cast_errors " " _ffnx_cast_errors_text)
-  message(STATUS "ffnx: base memory, FFNx sources build with ${_ffnx_cast_errors_text}")
+  message(STATUS "ffnx: base memory, FFNx and port sources build with ${_ffnx_cast_errors_text}")
 endif()
 if(APPLE)
   target_include_directories(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/include_macos")   # <malloc.h>

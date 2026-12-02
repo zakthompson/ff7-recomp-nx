@@ -18,6 +18,9 @@
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
+#ifdef __SWITCH__
+#include <switch.h>        // svcGetInfo
+#endif
 #include <mutex>
 #include <windows.h>
 #include <mmsystem.h>
@@ -108,6 +111,7 @@ void GetSystemTime(LPSYSTEMTIME st) {
     st->wYear = (WORD)(t.tm_year + 1900); st->wMonth = (WORD)(t.tm_mon + 1); st->wDayOfWeek = (WORD)t.tm_wday; st->wDay = (WORD)t.tm_mday;
     st->wHour = (WORD)t.tm_hour; st->wMinute = (WORD)t.tm_min; st->wSecond = (WORD)t.tm_sec; st->wMilliseconds = (WORD)(tv.tv_usec / 1000);
 }
+#ifndef __SWITCH__
 // Free physical pages: sysconf on Linux/Android (and newlib); macOS has no _SC_AVPHYS_PAGES, so
 // there it is the kernel's free + inactive page counts.
 static long avail_phys_pages() {
@@ -122,10 +126,24 @@ static long avail_phys_pages() {
 #error "GlobalMemoryStatusEx: no free-memory query for this platform"
 #endif
 }
+#endif
 BOOL GlobalMemoryStatusEx(LPMEMORYSTATUSEX m) {
+#ifdef __SWITCH__
+    // Horizon has no sysconf memory counts: the process's own total and used memory
+    u64 total = 0, used = 0;
+    if (R_FAILED(svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)) ||
+        R_FAILED(svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0))) {
+        fprintf(stderr, "[ffnx] GlobalMemoryStatusEx: svcGetInfo failed\n");
+        total = used = 0;
+    }
+    const u64 avail = total > used ? total - used : 0;
+    m->dwMemoryLoad = total ? (DWORD)(used * 100 / total) : 0;
+    m->ullTotalPhys = (DWORDLONG)total; m->ullAvailPhys = (DWORDLONG)avail;
+#else
     long pages = sysconf(_SC_PHYS_PAGES), avail = avail_phys_pages(), psz = sysconf(_SC_PAGE_SIZE);
     m->dwMemoryLoad = pages ? (DWORD)(100 - avail * 100 / pages) : 0;
     m->ullTotalPhys = (DWORDLONG)pages * psz; m->ullAvailPhys = (DWORDLONG)avail * psz;
+#endif
     m->ullTotalPageFile = m->ullTotalPhys; m->ullAvailPageFile = m->ullAvailPhys;
     m->ullTotalVirtual = 0x80000000ull; m->ullAvailVirtual = 0x70000000ull; m->ullAvailExtendedVirtual = 0;
     return TRUE;

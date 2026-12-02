@@ -78,8 +78,14 @@ skip() { NAMES+=("$1"); RESULTS+=("FAIL (not run: $2)"); TIMES+=("-"); echo "[nx
 passed() { local i; for i in "${!NAMES[@]}"; do [ "${NAMES[$i]}" = "$1" ] && [ "${RESULTS[$i]}" = PASS ] && return 0; done; return 1; }
 
 # external/FFNx/src: FFNx's own sources are base-offset clean (patches/ffnx/nx-0004, M2 Task 6)
+# src/ffnx_port (M2 Task 7) minus companion*.cpp (Android-only, FF7_COMPANION; raw casts remain)
+# and src/nx. The lint takes files or dirs, so the port tree is passed as its files.
+PORT_FILES=()
+while IFS= read -r f; do PORT_FILES+=("$f"); done < <(cd "$ROOT" && find src/ffnx_port -type f \
+  \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' -o -name '*.h' -o -name '*.hpp' -o -name '*.inl' \) \
+  ! -name 'companion*' | sort)
 LINT_PATHS=(external/pcrecomp/runtime/win32hle external/pcrecomp/runtime/recomp32
-            src/hle src/host src/mods src/interp src/ffnx_bridge external/FFNx/src)
+            src/hle src/host src/mods src/interp src/ffnx_bridge external/FFNx/src src/nx "${PORT_FILES[@]}")
 step lint            "$PY" tools/lint_guest_casts.py "${LINT_PATHS[@]}"
 step pytest          "$PY" -m pytest -q tests/lint tests/nx
 step test_guest_mem  bash tools/test_guest_mem.sh
