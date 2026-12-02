@@ -1,0 +1,28 @@
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index 2dd02e41..5d53f621 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -340,6 +340,10 @@ void Renderer::updateRendererShaderPaths()
+         currentRenderer = "OpenGL ES";
+         shaderSuffix = ".gles";
+         break;
++    case bgfx::RendererType::Noop:   // FF7Recomp nx: the headless tests' renderer runs no shader, but
++        currentRenderer = "Noop";    // bgfx still reads each binary (its uniforms): the Vulkan set
++        shaderSuffix = ".vk";
++        break;
+ #endif
+     }
+ 
+@@ -1027,7 +1031,11 @@ void Renderer::init()
+ 
+     if (!bgfx::init(bgfxInit)) exit(1);
+ #ifdef FFNX_ANDROID
+-    if ((bgfx::getRendererType() != bgfx::RendererType::Vulkan && bgfx::getRendererType() != bgfx::RendererType::OpenGLES) || getenv("FF7_TEST_VK_TRACE"))   // FF7Recomp
++    // FF7Recomp nx: the Noop renderer is what the headless tests ask for (renderer_backend = 2):
++    // getting it is not a failed start.
++    if (bgfxInit.type == bgfx::RendererType::Noop && bgfx::getRendererType() == bgfx::RendererType::Noop)
++        fprintf(stderr, "[ffnx-android] renderer: Noop, as asked (renderer_backend = %ld)\n", renderer_backend);
++    else if ((bgfx::getRendererType() != bgfx::RendererType::Vulkan && bgfx::getRendererType() != bgfx::RendererType::OpenGLES) || getenv("FF7_TEST_VK_TRACE"))   // FF7Recomp
+     {
+         fprintf(stderr, "[ffnx-android] renderer: %s. Vulkan start-up:\n%s", bgfx::getRendererName(bgfx::getRendererType()), ff7_bgfx_vk_trace());
+         if (bgfx::getRendererType() != bgfx::RendererType::Vulkan && bgfx::getRendererType() != bgfx::RendererType::OpenGLES)
