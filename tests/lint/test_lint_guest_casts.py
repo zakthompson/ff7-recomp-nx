@@ -103,3 +103,49 @@ def test_missing_path_exits_2(tmp_path):
 def test_zero_files_exits_2(tmp_path):
     (tmp_path / "notes.txt").write_text("hi")
     assert run(str(tmp_path)).returncode == 2
+
+
+def test_hex_literal_ptr_flagged():
+    # a game address written as a host pointer: no compiler warning catches these (§3.3)
+    for s in [
+        "gamepad_status = (struct ff7_gamepad_status*)0x9ADE28;",
+        "p = (uint8_t *)0xCC0D88;",
+        "q = (const char*) 0x00DC0234;",
+        "auto *m = (ff7::menu_object *)0x91EFC8;",
+    ]:
+        assert len(scan(s + "\n", "x.h")) == 1, s
+    r = run_src("x = (uint32_t *)0x9ADE28;\n")
+    assert r.returncode == 1 and "hex-literal-ptr" in r.stdout
+
+
+def test_hex_literal_int_not_flagged():
+    for s in [
+        "uint32_t a = (uint32_t)0x9ADE28;",           # an address kept as a guest VA
+        "p = (char *)0x1234;",                         # under 5 hex digits: not a game address
+        "// p = (char *)0x9ADE28;",                    # comments are ignored
+        "/* (uint8_t *)0xCC0D88 */ x = 1;",
+        'const char *s = "(char *)0x9ADE28";',          # and strings
+    ]:
+        assert scan(s + "\n", "x.h") == [], s
+
+
+def run_src(src):
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".h", delete=False) as f:
+        f.write(src)
+    try:
+        return run(f.name)
+    finally:
+        os.unlink(f.name)
+
+
+def test_hex_literal_multilevel_ptr_flagged():
+    # ruling M2-R15: pointer-to-pointer casts of a game address too
+    for s in [
+        "p = (uint8_t **)0x9ADE28;",
+        "q = (char**)0xDC0234;",
+        "r = (struct ff7_obj * *) 0x91EFC8;",
+        "t = (const char * const *)0x99DDA8;",
+    ]:
+        assert len(scan(s + "\n", "x.h")) == 1, s
+    assert scan("x = (uint32_t)0x9ADE28 * 2;\n", "x.h") == []   # a product, not a pointer cast

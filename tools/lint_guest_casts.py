@@ -6,6 +6,8 @@ Flags, outside guest_mem.{h,c}, guest_mem_posix.c and the allowlist:
   (uint32_t)(uintptr_t)expr            host pointer squeezed into a guest address
   reinterpret_cast<T *>(static_cast<uintptr_t>(x)) / (uintptr_t)(x) / reinterpret_cast<uintptr_t>
   static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)) and (uint32_t)reinterpret_cast<uintptr_t>(p)
+  (T *)0x9ADE28, (T **)0x9ADE28        rule hex-literal-ptr: a game address (5+ hex digits) as a
+                                       host pointer, which no compiler warning catches
 
 A line carrying a `/* host-only */` marker is exempt (pure host pointer work, e.g. pthread ids).
 Allowlist lines are `path:pattern  # why`; path is a suffix/glob of the file path and pattern
@@ -38,6 +40,10 @@ PATTERNS = [
     # reinterpret_cast<T *>(static_cast<uintptr_t>(x)) / reinterpret_cast<T *>((uintptr_t)x)
     re.compile(r"reinterpret_cast\s*<[^<>;]*\*\s*>\s*\(\s*(?:" + _CAST_UPTR + r"|" + _UPTR + r")"),
 ]
+
+# rule hex-literal-ptr (outside comments and strings, like every rule); any pointer depth,
+# (T *), (T **), (const T * const *) (ruling M2-R15)
+HEX_LITERAL_PTR = re.compile(r"\(\s*[A-Za-z_][\w\s:<>]*\*(?:\s*(?:const\s*)?\*)*\s*(?:const\s*)?\)\s*0x[0-9A-Fa-f]{5,}")
 
 
 _U32_OPEN = re.compile(_U32 + r"\s*\(")
@@ -106,6 +112,11 @@ def allowed(path, text, rules):
 
 def scan_text(path, src, rules=()):
     """Return [(line, text)] findings for one file's source."""
+    return [(ln, text) for ln, _, text in scan_findings(path, src, rules)]
+
+
+def scan_findings(path, src, rules=()):
+    """Return [(line, rule, text)] findings for one file's source; rule is "cast" or "hex-literal-ptr"."""
     if os.path.basename(path) in EXEMPT_FILES:
         return []
     raw_lines = src.split("\n")
@@ -114,8 +125,10 @@ def scan_text(path, src, rules=()):
     for ln in clean.split("\n"):
         line_starts.append(pos); pos += len(ln) + 1
     seen, found = set(), []
-    starts = [m.start() for rx in PATTERNS for m in rx.finditer(clean)] + list(balanced_u32_hits(clean))
-    for st in sorted(starts):
+    starts = [(m.start(), "cast") for rx in PATTERNS for m in rx.finditer(clean)]
+    starts += [(st, "cast") for st in balanced_u32_hits(clean)]
+    starts += [(m.start(), "hex-literal-ptr") for m in HEX_LITERAL_PTR.finditer(clean)]
+    for st, rule in sorted(starts):
         if True:
             lineno = clean.count("\n", 0, st) + 1
             if lineno in seen:
@@ -125,7 +138,7 @@ def scan_text(path, src, rules=()):
             if MARKER in raw_lines[lineno - 1] or allowed(path, raw_lines[lineno - 1], rules):
                 continue
             seen.add(lineno)
-            found.append((lineno, text))
+            found.append((lineno, rule, text))
     return sorted(found)
 
 
@@ -160,8 +173,9 @@ def main(argv=None):
         nfiles += 1
         with open(f, encoding="utf-8", errors="replace") as fh:
             src = fh.read()
-        for lineno, text in scan_text(f, src, rules):
-            print(f"{f}:{lineno}: raw guest cast: {text}")
+        for lineno, rule, text in scan_findings(f, src, rules):
+            tag = "" if rule == "cast" else f" [{rule}]"
+            print(f"{f}:{lineno}: raw guest cast{tag}: {text}")
             total += 1
     if nfiles == 0:
         print("lint_guest_casts: no source files scanned", file=sys.stderr)
