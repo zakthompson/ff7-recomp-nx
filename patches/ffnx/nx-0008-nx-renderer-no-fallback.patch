@@ -1,0 +1,47 @@
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index 5d53f621..bec36871 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -1003,6 +1003,23 @@ void Renderer::bindTextures()
+ #ifdef FFNX_ANDROID
+ extern "C" const char* ff7_bgfx_vk_trace();   // FF7Recomp: patches/bgfx/0004
+ #endif
++#ifdef __SWITCH__
++// FF7Recomp nx: the renderer must be Vulkan (OunceVK). A failed start is said in nx.log (with bgfx's Vulkan
++// start-up trace) and on screen (src/nx/nx_launch.c's nx_fatal: the error applet), then the program ends.
++extern "C" void nx_logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
++extern "C" [[noreturn]] void nx_fatal(const char* msg);
++// running: the renderer bgfx started, or nullptr when bgfx::init failed (bgfx has no context then to ask).
++[[noreturn]] static void ff7r_nx_renderer_fatal(const char* why, bgfx::RendererType::Enum asked, const char* running)
++{
++    const char* trace = ff7_bgfx_vk_trace();
++    nx_logf("ffnx: FATAL: %s: bgfx asked for %s (renderer_backend = %ld, no fallback), running %s. bgfx Vulkan start-up trace:\n%s",
++            why, asked < bgfx::RendererType::Count ? bgfx::getRendererName(asked) : "any (renderer_backend auto)",
++            renderer_backend, running ? running : "none", trace && *trace ? trace : "(empty)");
++    fprintf(stderr, "[ffnx-nx] FATAL: %s (renderer_backend = %ld); see nx.log for bgfx's Vulkan start-up trace\n", why, renderer_backend);
++    fflush(stderr);
++    nx_fatal("The graphics (Vulkan) could not start. See sdmc:/ff7-recomp-nx/logs/nx.log.");
++}
++#endif
+ 
+ void Renderer::init()
+ {
+@@ -1029,7 +1046,18 @@ void Renderer::init()
+     bgfxInit.videoDecode = true;
+     bgfxInit.callback = &bgfxCallbacks;
+ 
++#ifdef __SWITCH__
++    // FF7Recomp nx: no fallback. bgfx would otherwise start its Noop renderer when Vulkan fails: a black screen over
++    // a running game, with nothing said.
++    bgfxInit.fallback = false;
++    if (!bgfx::init(bgfxInit)) ff7r_nx_renderer_fatal("bgfx::init failed", bgfxInit.type, nullptr);
++    if (bgfx::getRendererType() != bgfx::RendererType::Vulkan)
++        ff7r_nx_renderer_fatal("bgfx is not running Vulkan", bgfxInit.type, bgfx::getRendererName(bgfx::getRendererType()));
++    nx_logf("ffnx: bgfx renderer %s (no fallback), %ux%u", bgfx::getRendererName(bgfx::getRendererType()),
++            (unsigned)bgfxInit.swapChain.width, (unsigned)bgfxInit.swapChain.height);
++#else
+     if (!bgfx::init(bgfxInit)) exit(1);
++#endif
+ #ifdef FFNX_ANDROID
+     // FF7Recomp nx: the Noop renderer is what the headless tests ask for (renderer_backend = 2):
+     // getting it is not a failed start.
