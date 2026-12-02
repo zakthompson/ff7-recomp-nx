@@ -1193,3 +1193,20 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   beta refused with the new message, lsfg-vk added; then the default order: public added (SHA-256 626b196d...f0eb,
   7,521,280 bytes, same as lsfg-vk's); then the launcher's "Get Lossless.dll from your Steam": added, frame
   generation on. User setup restored afterwards (frame generation off, no Lossless.dll). Not tested: picking a file.
+
+## 2026-12-02 Mod Trimmer (2.0.12, #106 part 3)
+- Options > Trim… deletes a mod's files that its chosen options never use (src/android/mod_trim.cpp, launcher
+  only; the game and the kit are unchanged). Removable = under a declared ModFolder/Conditional that is inactive
+  and under no active one. Always kept: files outside declared folders (mod.xml, hext/, previews, readme), mods with
+  no declared folders, a declared root folder, PreviewFile pictures, and folders whose ActiveWhen depends on
+  ffnx_* keys, GameLanguage, options tied to ff7_fps_limiter (the launcher sets them to match the frame rate) or
+  options another installed mod's <Compatibility> Setting sets (TheirID). Tri-state evaluation: unknown = keep.
+- .iro: kept entries copied as stored into <mod>.trimming (version raised to 0x10001 for 8-byte offsets), read back
+  (names, flags, lengths, FNV-1a of each entry's bytes) and only then renamed over the mod; free space checked
+  first. Folder mods: files unlinked, emptied folders removed.
+- Trimmed mods: files/mods/trimmed.json {file: stamp, options}; the options are locked in every profile and setup
+  (ModLibrary.Mod.lock) while the stamp matches; a reinstall frees them. ✂ on the Mods row.
+- Tested: device unit test (synthetic folder + v0x10000 .iro with every rule kind) and in the app on the Thor with
+  app-owned copies (folder 6 files, .iro 7 files; kept .iro entries byte-identical). Files adb pushed belong to the
+  shell user and the app cannot delete them: such a folder trim reports it and no longer locks the options.
+  Ninostyle Chibi plan (not run): 8956 files, 649 MB of 1.75 GB.
