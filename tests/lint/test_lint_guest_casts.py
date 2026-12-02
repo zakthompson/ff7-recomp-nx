@@ -78,3 +78,28 @@ def test_exit_codes(tmp_path):
     r = run(str(dirty))
     assert r.returncode == 1
     assert f"{dirty}:2: raw guest cast: p = (char *)(uintptr_t)va;" in r.stdout
+
+
+def test_flags_u32_of_pointer_expression():
+    line = "g_esp = (uint32_t)((uintptr_t)g_stack_alloc + XWA_STACK_SIZE - 16);\n"
+    assert len(scan(line)) == 1
+    assert len(scan("x = (uint32_t)(reinterpret_cast<uintptr_t>(p) + 4);\n")) == 1
+
+
+def test_u32_of_plain_value_not_flagged():
+    assert scan("y = (uint32_t)(x + 1);\nz = (uint32_t)(a) + (uintptr_t)b;\n") == []
+    assert scan("y = (uint32_t)(x + 1); q = (uintptr_t)p;\n") == []
+
+
+def test_flags_u32_size_t_truncation():
+    assert len(scan("a = (uint32_t)(size_t)p;\n")) == 1
+
+
+def test_missing_path_exits_2(tmp_path):
+    r = run(str(tmp_path / "nosuchdir"))
+    assert r.returncode == 2 and "no such path" in r.stderr
+
+
+def test_zero_files_exits_2(tmp_path):
+    (tmp_path / "notes.txt").write_text("hi")
+    assert run(str(tmp_path)).returncode == 2

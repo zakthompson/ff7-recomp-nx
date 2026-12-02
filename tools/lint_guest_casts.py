@@ -11,7 +11,7 @@ A line carrying a `/* host-only */` marker is exempt (pure host pointer work, e.
 Allowlist lines are `path:pattern  # why`; path is a suffix/glob of the file path and pattern
 is a regex searched in the offending source line.
 
-Usage: lint_guest_casts.py [--allow FILE] <files or dirs...>   exit 1 if any finding.
+Usage: lint_guest_casts.py [--allow FILE] <files or dirs...>   exit 1 if any finding, 2 on a missing path or no files.
 """
 import argparse
 import fnmatch
@@ -31,13 +31,28 @@ PATTERNS = [
     # (T *)(uintptr_t)expr, incl. (const volatile char *), (struct foo **)
     re.compile(r"\(\s*" + _Q + r"[A-Za-z_][\w:\s]*?[\w>]\s*\*[\s*]*(?:const\s*)?\)\s*" + _UPTR),
     # (uint32_t)(uintptr_t)expr
-    re.compile(_U32 + r"\s*" + _UPTR),
+    re.compile(_U32 + r"\s*\(\s*(?:std::)?(?:uintptr_t|intptr_t|size_t)\s*\)"),
     # (uint32_t)reinterpret_cast<uintptr_t>(p) / static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p))
     re.compile(_U32 + r"\s*reinterpret_cast\s*<\s*(?:std::)?uintptr_t\s*>"),
     re.compile(r"static_cast\s*<\s*(?:u?int32_t|uint32|u32|unsigned(?:\s+int)?)\s*>\s*\(\s*(?:" + _CAST_UPTR + r")"),
     # reinterpret_cast<T *>(static_cast<uintptr_t>(x)) / reinterpret_cast<T *>((uintptr_t)x)
     re.compile(r"reinterpret_cast\s*<[^<>;]*\*\s*>\s*\(\s*(?:" + _CAST_UPTR + r"|" + _UPTR + r")"),
 ]
+
+
+_U32_OPEN = re.compile(_U32 + r"\s*\(")
+_INNER_PTR = re.compile(r"\(\s*(?:std::)?(?:uintptr_t|intptr_t)\s*\)|(?:static|reinterpret)_cast\s*<\s*(?:std::)?u?intptr_t\s*>")
+
+
+def balanced_u32_hits(clean):
+    """Offsets of `(uint32_t)( ... (uintptr_t)p ... )`: the truncated operand holds a pointer cast."""
+    for m in _U32_OPEN.finditer(clean):
+        i, depth = m.end(), 1
+        while i < len(clean) and depth:
+            depth += (clean[i] == "(") - (clean[i] == ")")
+            i += 1
+        if _INNER_PTR.search(clean, m.end(), i):
+            yield m.start()
 
 
 def strip_noise(src):
@@ -99,9 +114,10 @@ def scan_text(path, src, rules=()):
     for ln in clean.split("\n"):
         line_starts.append(pos); pos += len(ln) + 1
     seen, found = set(), []
-    for rx in PATTERNS:
-        for m in rx.finditer(clean):
-            lineno = clean.count("\n", 0, m.start()) + 1
+    starts = [m.start() for rx in PATTERNS for m in rx.finditer(clean)] + list(balanced_u32_hits(clean))
+    for st in sorted(starts):
+        if True:
+            lineno = clean.count("\n", 0, st) + 1
             if lineno in seen:
                 continue
             text = raw_lines[lineno - 1].strip()
@@ -124,7 +140,7 @@ def iter_files(paths):
         elif os.path.exists(p):
             yield p
         else:
-            print(f"lint_guest_casts: no such path: {p}", file=sys.stderr)
+            raise FileNotFoundError(p)
 
 
 def main(argv=None):
@@ -134,13 +150,22 @@ def main(argv=None):
     ap.add_argument("paths", nargs="+")
     a = ap.parse_args(argv)
     rules = load_allow(a.allow)
-    total = 0
-    for f in iter_files(a.paths):
+    total = nfiles = 0
+    try:
+        files = list(iter_files(a.paths))
+    except FileNotFoundError as e:
+        print(f"lint_guest_casts: no such path: {e}", file=sys.stderr)
+        return 2
+    for f in files:
+        nfiles += 1
         with open(f, encoding="utf-8", errors="replace") as fh:
             src = fh.read()
         for lineno, text in scan_text(f, src, rules):
             print(f"{f}:{lineno}: raw guest cast: {text}")
             total += 1
+    if nfiles == 0:
+        print("lint_guest_casts: no source files scanned", file=sys.stderr)
+        return 2
     print(f"{total} raw guest cast finding(s)")
     return 1 if total else 0
 
