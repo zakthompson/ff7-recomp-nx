@@ -1,14 +1,17 @@
 diff --git a/runtime/recomp32/guest_mem.c b/runtime/recomp32/guest_mem.c
 new file mode 100644
-index 0000000..9ed5a93
+index 0000000..55ea210
 --- /dev/null
 +++ b/runtime/recomp32/guest_mem.c
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,148 @@
 +/* guest_mem.c -- portable half of the guest window (see guest_mem.h). */
 +#include "guest_mem.h"
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
++#if defined(NDEBUG) && !defined(RECOMP_FLAT_MEMORY)
++#include <stdatomic.h>
++#endif
 +
 +ptrdiff_t g_mem_base = 0;
 +static uint64_t s_size = 0;
@@ -26,19 +29,30 @@ index 0000000..9ed5a93
 +#define BAD_SITES 64
 +void guest_mem_bad_ptr(const void *p)
 +{
-+    void *site = __builtin_return_address(0);
++#if !defined(NDEBUG)
 +    fprintf(stderr, "[guest_mem] host pointer %p is outside the guest window [%p,%p)\n",
 +            p, (void *)g_mem_base, (void *)((uintptr_t)g_mem_base + (uintptr_t)s_size));
-+#if !defined(NDEBUG)
-+    (void)site;
 +    fflush(stderr);
 +    abort();
 +#else
-+    static void *seen[BAD_SITES];
-+    static unsigned n;
-+    for (unsigned i = 0; i < n; i++)
-+        if (seen[i] == site) return;
-+    if (n < BAD_SITES) seen[n++] = site;
++    /* Release: report each call site once. Lock-free: slots are claimed with an atomic
++     * fetch-add, so the count may run past BAD_SITES but the table is never indexed past it. */
++    static _Atomic(void *) seen[BAD_SITES];
++    static atomic_uint n;
++    void *site = __builtin_return_address(0);
++    unsigned have = atomic_load(&n);
++    if (have > BAD_SITES) have = BAD_SITES;
++    for (unsigned i = 0; i < have; i++)
++        if (atomic_load(&seen[i]) == site) return;
++    unsigned idx = atomic_fetch_add(&n, 1);
++    if (idx >= BAD_SITES) {
++        if (idx == BAD_SITES)
++            fprintf(stderr, "[guest_mem] more than %d bad-pointer call sites; further sites are not reported\n", BAD_SITES);
++        return;
++    }
++    atomic_store(&seen[idx], site);
++    fprintf(stderr, "[guest_mem] host pointer %p is outside the guest window [%p,%p)\n",
++            p, (void *)g_mem_base, (void *)((uintptr_t)g_mem_base + (uintptr_t)s_size));
 +    fprintf(stderr, "[guest_mem]   (call site %p; release build, returning guest 0)\n", site);
 +#endif
 +}
@@ -95,7 +109,23 @@ index 0000000..9ed5a93
 +        fprintf(stderr, "[guest_mem] FF7_GUEST_BASE=0x%llx\n", v);
 +    }
 +    if (s_size) { fprintf(stderr, "[guest_mem] already initialised\n"); return -1; }
++    uint64_t pg = guest_mem_os_page_size();
++    if (want_base && (want_base & (pg - 1))) {
++        fprintf(stderr, "[guest_mem] base 0x%llx is not page aligned (page 0x%llx)\n",
++                (unsigned long long)want_base, (unsigned long long)pg);
++        return -1;
++    }
++    if (want_base && want_base < GUEST_WINDOW_MIN_BASE) {
++        fprintf(stderr, "[guest_mem] base 0x%llx is below 4 GB: the window must sit above every 32-bit value\n",
++                (unsigned long long)want_base);
++        return -1;
++    }
 +    void *w = guest_mem_os_reserve(window_size, want_base);
++    if (w && (uint64_t)(uintptr_t)w < GUEST_WINDOW_MIN_BASE) {
++        fprintf(stderr, "[guest_mem] reserved window at %p is below 4 GB; refusing it\n", w);
++        guest_mem_os_release(w, window_size);
++        return -1;
++    }
 +    if (!w) {
 +        fprintf(stderr, "[guest_mem] cannot reserve 0x%llx bytes at %s0x%llx\n",
 +                (unsigned long long)window_size, want_base ? "" : "any base, requested ",
@@ -124,10 +154,10 @@ index 0000000..9ed5a93
 +#endif
 diff --git a/runtime/recomp32/guest_mem.h b/runtime/recomp32/guest_mem.h
 new file mode 100644
-index 0000000..6f00563
+index 0000000..9cfa26c
 --- /dev/null
 +++ b/runtime/recomp32/guest_mem.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +/* guest_mem.h -- the guest window: the only place guest and host addresses are converted.
 + *
 + * The lifted game is 32-bit. On hosts that cannot map below 4 GB (Switch, macOS arm64) the
@@ -147,6 +177,7 @@ index 0000000..6f00563
 +#endif
 +
 +#define GUEST_WINDOW_SIZE 0x80000000ull   /* guest 0 .. 2 GB */
++#define GUEST_WINDOW_MIN_BASE 0x100000000ull /* non-flat: the window lives above 4 GB */
 +
 +/* Host address of guest address 0 (0 when flat). Defined once, in guest_mem.c. */
 +extern ptrdiff_t g_mem_base;
@@ -192,6 +223,7 @@ index 0000000..6f00563
 +/* Platform layer: guest_mem_posix.c (guest_mem_horizon.c later). */
 +void *guest_mem_os_reserve(uint64_t size, uint64_t want_base);
 +int   guest_mem_os_commit(void *host, uint64_t size);
++void  guest_mem_os_release(void *host, uint64_t size);
 +uint64_t guest_mem_os_page_size(void);
 +
 +#ifdef __cplusplus
@@ -200,10 +232,10 @@ index 0000000..6f00563
 +#endif
 diff --git a/runtime/recomp32/guest_mem_posix.c b/runtime/recomp32/guest_mem_posix.c
 new file mode 100644
-index 0000000..c037445
+index 0000000..d830125
 --- /dev/null
 +++ b/runtime/recomp32/guest_mem_posix.c
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,68 @@
 +/* guest_mem_posix.c -- POSIX platform layer for the guest window (Linux, macOS). */
 +#ifndef RECOMP_FLAT_MEMORY
 +#include "guest_mem.h"
@@ -237,6 +269,12 @@ index 0000000..c037445
 +            fprintf(stderr, "[guest_mem] base 0x%llx not available (range in use)\n", (unsigned long long)want_base);
 +            return 0;
 +        }
++        if ((uint64_t)addr != want_base) {   /* never accept a rounded or moved base */
++            mach_vm_deallocate(mach_task_self(), addr, (mach_vm_size_t)size);
++            fprintf(stderr, "[guest_mem] base 0x%llx not honoured (got 0x%llx)\n",
++                    (unsigned long long)want_base, (unsigned long long)addr);
++            return 0;
++        }
 +        if (mprotect((void *)(uintptr_t)addr, (size_t)size, PROT_NONE)) {
 +            mach_vm_deallocate(mach_task_self(), addr, (mach_vm_size_t)size);
 +            return 0;
@@ -259,6 +297,8 @@ index 0000000..c037445
 +    return p;
 +}
 +
++void guest_mem_os_release(void *host, uint64_t size) { munmap(host, (size_t)size); }
++
 +int guest_mem_os_commit(void *host, uint64_t size)
 +{
 +    return mprotect(host, (size_t)size, PROT_READ | PROT_WRITE);
@@ -266,10 +306,10 @@ index 0000000..c037445
 +#endif
 diff --git a/runtime/recomp32/guest_mem_selftest.c b/runtime/recomp32/guest_mem_selftest.c
 new file mode 100644
-index 0000000..5d1cae6
+index 0000000..78fa610
 --- /dev/null
 +++ b/runtime/recomp32/guest_mem_selftest.c
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,137 @@
 +/* guest_mem_selftest.c: build with guest_mem.c guest_mem_posix.c; add -DRECOMP_FLAT_MEMORY for the
 + * flat variant. Prints "guest_mem selftest ok" and exits 0. */
 +#include "guest_mem.h"
@@ -280,6 +320,7 @@ index 0000000..5d1cae6
 +#include <signal.h>
 +#include <unistd.h>
 +#include <sys/wait.h>
++#include <stdlib.h>
 +
 +#ifdef RECOMP_FLAT_MEMORY
 +#define LO 0x10000000u   /* flat: a real low address; 0x400000 may hold the test binary itself */
@@ -292,9 +333,76 @@ index 0000000..5d1cae6
 +#define HI (LO + 0x100000u)
 +#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; } } while (0)
 +
++#ifndef RECOMP_FLAT_MEMORY
++/* Run guest_mem_init in-process with FF7_GUEST_BASE=env, stderr captured; must fail and say needle. */
++static int init_must_fail(const char *env, const char *needle)
++{
++    char path[] = "/tmp/gm_selftest_XXXXXX";
++    int fd = mkstemp(path);
++    if (fd < 0) return 0;
++    fflush(stderr);
++    int save = dup(2);
++    dup2(fd, 2);
++    const char *old = getenv("FF7_GUEST_BASE");
++    char saved[64] = {0};
++    if (old) strncpy(saved, old, sizeof saved - 1);
++    setenv("FF7_GUEST_BASE", env, 1);
++    int rc = guest_mem_init(0x80000000ull, GM_BASE);
++    if (old) setenv("FF7_GUEST_BASE", saved, 1); else unsetenv("FF7_GUEST_BASE");
++    fflush(stderr);
++    dup2(save, 2); close(save);
++    char buf[1024] = {0};
++    lseek(fd, 0, SEEK_SET);
++    ssize_t n = read(fd, buf, sizeof buf - 1); (void)n;
++    close(fd); unlink(path);
++    int ok = rc != 0 && strstr(buf, needle) != NULL;
++    if (!ok) fprintf(stderr, "init_must_fail(%s): rc=%d log=[%s]\n", env, rc, buf);
++    return ok;
++}
++
++/* Fork a child that does what `mode` says with a bad pointer; returns the wait status, stderr in buf. */
++static int run_child(int mode, char *buf, size_t cap)
++{
++    int local = 0, pfd[2];
++    if (pipe(pfd)) return -1;
++    fflush(NULL);
++    pid_t pid = fork();
++    if (pid < 0) return -1;
++    if (pid == 0) {
++        close(pfd[0]); dup2(pfd[1], 2);
++        if (mode == 0) { H2G(&local); }                                       /* a stack pointer */
++        else if (mode == 1) { H2G((char *)g_mem_base + GUEST_WINDOW_SIZE); }  /* one past the end */
++        else for (int i = 0; i < 3; i++) H2G(&local);                         /* one call site, three calls */
++        _exit(0);
++    }
++    close(pfd[1]);
++    memset(buf, 0, cap);
++    size_t got = 0; ssize_t r;
++    while (got < cap - 1 && (r = read(pfd[0], buf + got, cap - 1 - got)) > 0) got += (size_t)r;
++    close(pfd[0]);
++    int status = 0;
++    if (waitpid(pid, &status, 0) != pid) return -1;
++    return status;
++}
++
++#ifdef NDEBUG
++static int count_of(const char *hay, const char *needle)
++{
++    int c = 0;
++    for (const char *p = hay; (p = strstr(p, needle)); p++) c++;
++    return c;
++}
++#endif
++#endif
++
 +int main(void)
 +{
 +    int local = 0; (void)local;
++#ifndef RECOMP_FLAT_MEMORY
++    CHECK(init_must_fail("0x200000", "below 4 GB"));            /* Review Focus 2 */
++    CHECK(init_must_fail("0x10000000123", "not page aligned")); /* R2: no silent rounding */
++    CHECK(init_must_fail("zz", "not a hex address"));
++#endif
 +    CHECK(guest_mem_init(0x80000000ull, GM_BASE) == 0);
 +#ifndef RECOMP_FLAT_MEMORY
 +    CHECK((uintptr_t)g_mem_base >= 0x100000000ull);          /* the window sits above 4 GB */
@@ -312,35 +420,29 @@ index 0000000..5d1cae6
 +    CHECK(guest_mem_in_window(G2H(0x7FFFFFF0u)) && !guest_mem_in_window(&local));
 +    CHECK(guest_mem_init(0x80000000ull, 0) != 0);             /* double init fails loudly */
 +
++    /* window-end boundary: last byte is guest 0x7FFFFFFF, one past the end is rejected */
++    CHECK(H2G((char *)g_mem_base + GUEST_WINDOW_SIZE - 1) == 0x7FFFFFFFu);
++    CHECK(!guest_mem_in_window((char *)g_mem_base + GUEST_WINDOW_SIZE));
++    CHECK(!guest_mem_in_window((char *)g_mem_base - 1));
++
 +    /* a host pointer outside the window: debug aborts with the named message, release returns 0 */
-+    int pfd[2];
-+    CHECK(pipe(pfd) == 0);
-+    fflush(NULL);
-+    pid_t pid = fork();
-+    CHECK(pid >= 0);
-+    if (pid == 0) {
-+        close(pfd[0]);
-+        dup2(pfd[1], 2);
-+        uint32_t g = H2G(&local);
++    char buf[2048];
++    for (int mode = 0; mode < 2; mode++) {
++        int status = run_child(mode, buf, sizeof buf);
 +#ifdef NDEBUG
-+        _exit(g == 0 ? 0 : 3);
++        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 +#else
-+        (void)g;
-+        _exit(0);                                             /* not reached: H2G aborts */
++        CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
 +#endif
++        CHECK(strstr(buf, "outside the guest window") != NULL);
 +    }
-+    close(pfd[1]);
-+    char buf[512] = {0};
-+    ssize_t n = read(pfd[0], buf, sizeof buf - 1);
-+    (void)n;
-+    int status = 0;
-+    CHECK(waitpid(pid, &status, 0) == pid);
 +#ifdef NDEBUG
-+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-+#else
-+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
++    {   /* three calls from one site: reported once */
++        int status = run_child(2, buf, sizeof buf);
++        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++        CHECK(count_of(buf, "outside the guest window") == 1);
++    }
 +#endif
-+    CHECK(strstr(buf, "outside the guest window") != NULL);
 +#endif
 +    printf("guest_mem selftest ok\n");
 +    return 0;
