@@ -110,6 +110,19 @@ static void is_guest_ptr_is_window() {
     CHECK(va_of(G2H(0x2000)) == 0x2000u);
 }
 
+// gva_ptr<T>: a guest VA as a host T*, exactly G2H (0 stays nullptr; base mode adds the window).
+static void gva_ptr_is_g2h() {
+    CHECK(gva_ptr<int>(0) == nullptr);
+    CHECK(gva_ptr<const char>(0) == nullptr);
+    CHECK(gva_ptr<int>(0x2000) == static_cast<int *>(G2H(0x2000)));
+    CHECK(gva_ptr<uint8_t>(0x00401000u) == static_cast<uint8_t *>(G2H(0x00401000u)));
+    CHECK(gva_ptr<uint16_t>(0x7FFFFFF0u) == static_cast<uint16_t *>(G2H(0x7FFFFFF0u)));
+    // base mode: the host address is the window's, not the VA, and it maps back
+    CHECK(reinterpret_cast<uintptr_t>(gva_ptr<int>(0x2000)) != 0x2000u);   // host-only: comparing addresses
+    CHECK(is_guest_ptr(gva_ptr<int>(0x2000)));
+    CHECK(H2G(gva_ptr<int>(0x2000)) == 0x2000u);
+}
+
 int main() {
     if (guest_mem_init(GUEST_WINDOW_SIZE, 0) != 0) { std::fprintf(stderr, "FAIL guest_mem_init\n"); return 1; }
     fnptr_get_arg_compiles();
@@ -118,6 +131,7 @@ int main() {
     real_host_fn_is_thunk();
     int_is_guest_va();
     is_guest_ptr_is_window();
+    gva_ptr_is_g2h();
     if (g_fail) { std::fprintf(stderr, "test_guest_abi: %d FAILED\n", g_fail); return 1; }
     std::printf("test_guest_abi: ok (base 0x%llx)\n", (unsigned long long)(uintptr_t)g_mem_base);
     return 0;

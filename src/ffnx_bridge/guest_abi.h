@@ -72,6 +72,7 @@ template <typename T> inline T *ptr_of_raw(uint32_t va) {
 // gva_ptr<T>(va): a guest virtual address as a host pointer to T. The one helper FFNx's externals
 // table (and, from Task 6, its other sources) uses where it used to write `(T *)0x9ADE28` or
 // `(T *)get_absolute_value(...)`: flat mode G2H is the identity, base mode adds the guest window.
+// 0 maps to nullptr (via G2H), so a null game pointer stays a null host pointer.
 // T is a data type; a function VA stays an integer (gfn's integer overload).
 template <typename T> inline T *gva_ptr(uint32_t va) { return static_cast<T *>(G2H(va)); }
 

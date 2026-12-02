@@ -149,7 +149,7 @@ commit_all "$EXT/FFNx" "nx-setup: ffnx_port edits"
 plist="$(patch_list_after_edits "$ROOT/patches/ffnx")" || exit 1
 while IFS= read -r p; do
   [ -n "$p" ] || continue
-  git -C "$EXT/FFNx" apply --3way "$p" || { echo "patch $(basename "$p") failed on FFNx (applied after the edit scripts)" >&2; exit 1; }
+  git -C "$EXT/FFNx" apply --3way --whitespace=nowarn "$p" || { echo "patch $(basename "$p") failed on FFNx (applied after the edit scripts)" >&2; exit 1; }
   echo "  applied FFNx/$(basename "$p")"
 done <<<"$plist"
 commit_all "$EXT/FFNx" "nx-setup: ffnx nx patches"
