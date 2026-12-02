@@ -2,9 +2,13 @@
 /game/*
 !/game/README.md
 /analysis/
+/analysis
 /generated/
+/generated
 /external/
+/external
 /build*/
+/build
 /out/
 /logs/
 /tools/bin/
