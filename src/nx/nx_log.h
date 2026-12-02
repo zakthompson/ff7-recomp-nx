@@ -6,15 +6,28 @@
 extern "C" {
 #endif
 
+#include <stdint.h>
+
 #define NX_DIR       "sdmc:/ff7-recomp-nx"
 #define NX_LOG_DIR   NX_DIR "/logs"
 #define NX_GAME_DIR  NX_DIR "/game"
 #define NX_ENV_PATH  NX_DIR "/config/env.txt"
 
-/* Creates the directories, rotates ff7.log, redirects stdout/stderr, opens nx.log and writes the marker.
- * Returns 1 when the marker was already there (the previous run did not exit cleanly), else 0.
- * Registers an atexit handler that closes the logs and removes the marker. */
+/* Creates the directories, opens nx.log and writes the marker "running <boot time>". Does NOT touch stdout/stderr
+ * (see nx_log_redirect_stdio). Returns 1 when the marker was already there (the previous run did not exit cleanly).
+ * Registers nx_log_close as an atexit handler. */
 int nx_log_init(void);
+
+/* Rotates ff7.log to ff7.prev.log and sends stdout and stderr (one file, dup2) to ff7.log. Called after the launch
+ * check, so a refusal in applet mode can still print to the console. Logs whether it worked. */
+void nx_log_redirect_stdio(void);
+int nx_log_stdio_redirected(void);
+
+/* The previous (unclean) run's boot time from the marker, user system clock seconds; 0 if unknown. */
+int64_t nx_log_prev_boot_time(void);
+
+/* fflush+fsync and close the logs, remove the marker. Idempotent; runs at exit, and before svcExitProcess. */
+void nx_log_close(void);
 
 /* One line to nx.log (a newline is added if missing), flushed and fsynced; before init or after shutdown a no-op. */
 void nx_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

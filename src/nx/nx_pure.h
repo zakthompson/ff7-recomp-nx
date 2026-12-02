@@ -27,6 +27,16 @@ const char *nx_launch_problem(const nx_launch_info *);
 /* KEY=VALUE lines ('#' starts a comment line) -> setenv; returns the number set, -1 if the file can't be opened. */
 int nx_env_load(const char *path);
 
+/* The `running` marker's text is "running <unix time>\n" (the user system clock at boot); returns the time, 0 if absent. */
+int64_t nx_marker_time(const char *text);
+
+/* The error-report list (erpt:r, newest first): count at +0, entry k at +8+k*0x70, its time (s64) at +0x40 in the
+ * entry. Fills idx with the entries (up to max, and the newest 12) written no earlier than `from` - 5 s (from 0: no
+ * bound), stopping at the first older one. Returns how many. */
+#define NX_ERPT_ENTRY 0x70u
+#define NX_ERPT_WHEN 0x40u
+uint32_t nx_erpt_candidates(const uint8_t *list, int64_t from, uint32_t max, uint32_t *idx);
+
 #ifdef __cplusplus
 }
 #endif

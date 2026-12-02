@@ -1,6 +1,7 @@
 /* nx pure helpers (src/nx/nx_pure.c): heap split, launch check, env.txt loader. Built by tools/test_nx_pure.sh. */
 #include "nx_pure.h"
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -61,12 +62,48 @@ static int test_nx_env_load(void)
     return 0;
 }
 
+static void put_report(uint8_t *list, uint32_t k, int64_t when)
+{
+    memcpy(list + 8 + k * NX_ERPT_ENTRY + NX_ERPT_WHEN, &when, 8);
+}
+
+static int test_nx_erpt_window(void)
+{
+    static uint8_t list[0x15E8];
+    uint32_t idx[16];
+    uint32_t count = 5;
+    memcpy(list, &count, 4);
+    put_report(list, 0, 1000); put_report(list, 1, 900); put_report(list, 2, 100);   /* newest first */
+    put_report(list, 3, 90); put_report(list, 4, 80);
+    CHECK(nx_erpt_candidates(list, 0, 16, idx) == 5);            /* no bound */
+    CHECK(nx_erpt_candidates(list, 897, 16, idx) == 2);          /* 900 >= 897-5, 100 is older: stop */
+    CHECK(idx[0] == 0 && idx[1] == 1);
+    CHECK(nx_erpt_candidates(list, 905, 16, idx) == 2);          /* 900 >= 905-5 (inside the 5 s slack) */
+    CHECK(nx_erpt_candidates(list, 906, 16, idx) == 1);          /* 900 < 901 */
+    CHECK(nx_erpt_candidates(list, 5000, 16, idx) == 0);         /* all older: none */
+    CHECK(nx_erpt_candidates(list, 0, 3, idx) == 3);             /* max */
+    count = 40; memcpy(list, &count, 4);
+    CHECK(nx_erpt_candidates(list, 0, 64, idx) == 12);           /* the newest 12 only */
+    return 0;
+}
+
+static int test_nx_marker_time(void)
+{
+    CHECK(nx_marker_time("running 1764700000\n") == 1764700000);
+    CHECK(nx_marker_time("running\n") == 0);
+    CHECK(nx_marker_time("") == 0);
+    CHECK(nx_marker_time(NULL) == 0);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
     fails += test_nx_heap_split();
     fails += test_nx_launch_problem();
     fails += test_nx_env_load();
+    fails += test_nx_erpt_window();
+    fails += test_nx_marker_time();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }

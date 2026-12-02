@@ -7,7 +7,8 @@
 extern "C" {
 #endif
 
-/* Registers the atexit handler that makes the loader's heap whole again. Call once from main, before the log's. */
+/* Registers the atexit handler that makes the loader's heap whole again. Call once, AFTER nx_log_init: atexit runs last-in
+ * first-out, so the restore then runs (and logs) while nx.log is still open. */
 void nx_heap_install_restore(void);
 
 /* NULL when the heap was split as planned, else why the launch is refused (main passes it to nx_fatal). */

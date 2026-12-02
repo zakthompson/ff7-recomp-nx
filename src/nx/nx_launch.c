@@ -2,6 +2,7 @@
 #include "nx_heap.h"
 #include "nx_log.h"
 #include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include <switch.h>
@@ -19,18 +20,40 @@ const char *nx_launch_check(void)
     return nx_launch_problem(&li);
 }
 
+/* Not an application (the error applet would trigger a fatalerr): the message on the console, any button to leave.
+ * stdout must still be the console, so the launch check runs before nx_log_redirect_stdio. */
+static void show_on_console(const char *msg)
+{
+    consoleInit(NULL);
+    printf("ff7-recomp-nx\n\n%s\n\nPress any button to exit.\n", msg);
+    consoleUpdate(NULL);
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    PadState pad;
+    padInitializeDefault(&pad);
+    while (appletMainLoop()) {
+        padUpdate(&pad);
+        if (padGetButtonsDown(&pad) & ~0ull) break;
+        consoleUpdate(NULL);
+    }
+    consoleExit(NULL);
+}
+
 _Noreturn void nx_fatal(const char *msg)
 {
     nx_logf("nx: FATAL: %s", msg);
-    /* The error applet needs an application (libounce error.h: with 10.0.0+ it triggers a fatalerr otherwise). */
     if (appletGetAppletType() == AppletType_Application) {
         ErrorApplicationConfig c;
-        if (R_SUCCEEDED(errorApplicationCreate(&c, "ff7-recomp-nx cannot start", msg))) {
+        /* the dialog shows msg itself: not hidden behind "Details" */
+        if (R_SUCCEEDED(errorApplicationCreate(&c, msg, msg))) {
             const Result rc = errorApplicationShow(&c);
             nx_logf("nx: error applet shown (rc 0x%x)", (unsigned)rc);
         } else {
             nx_logf("nx: error applet could not be created; the message is in the log only");
         }
+    } else {
+        if (nx_log_stdio_redirected()) nx_logf("nx: stdout was already redirected: the console message may not show");
+        show_on_console(msg);
+        nx_logf("nx: console message dismissed");
     }
-    exit(1);   /* atexit: logs closed, marker removed, heap restored (M2-R6) */
+    exit(1);   /* atexit: heap restored, then logs closed and marker removed (M2-R6) */
 }

@@ -50,3 +50,23 @@ int nx_env_load(const char *path)
     fclose(f);
     return n;
 }
+
+int64_t nx_marker_time(const char *text)
+{
+    long long t = 0;
+    if (!text || sscanf(text, "running %lld", &t) != 1 || t < 0) return 0;
+    return (int64_t)t;
+}
+
+uint32_t nx_erpt_candidates(const uint8_t *list, int64_t from, uint32_t max, uint32_t *idx)
+{
+    uint32_t count = 0, n = 0;
+    memcpy(&count, list, 4);
+    for (uint32_t k = 0; k < count && k < 12 && n < max; k++) {
+        int64_t when = 0;
+        memcpy(&when, list + 8 + (size_t)k * NX_ERPT_ENTRY + NX_ERPT_WHEN, 8);
+        if (from && when < from - 5) break;
+        idx[n++] = k;
+    }
+    return n;
+}

@@ -1,0 +1,86 @@
+/* nx_entry: the parts of the runtime that must reach the link as object files (libnx also defines them). */
+#include "nx_heap_priv.h"
+#include "nx_log.h"
+#include <stdint.h>
+#include <inttypes.h>
+#include <stdlib.h>
+
+#include <switch.h>
+
+#ifndef NX_HOST_HEAP_MB
+#define NX_HOST_HEAP_MB NX_HEAP_DEFAULT_HOST_MB
+#endif
+
+static u64 align_up(u64 v, u64 a) { return (v + a - 1) & ~(a - 1); }
+
+static u64 heap_end_from(u64 base)
+{
+    u64 end = base;
+    for (;;) {
+        MemoryInfo mi;
+        u32 pi;
+        if (R_FAILED(svcQueryMemory(&mi, &pi, end)) || (mi.type & 0xFF) != MemType_Heap) break;
+        end = mi.addr + mi.size;
+    }
+    return end;
+}
+
+/* Runs before main and before anything is logged: what happens is kept in g_nx_ih and logged by nx_heap_log_boot.
+ * FF7NX_HOST_HEAP_MB is read from the real environment only (env.txt is not loaded yet, there is no heap to read it with). */
+void __libnx_initheap(void)
+{
+    extern char *fake_heap_start, *fake_heap_end;
+    u8 *addr = NULL;
+    u64 size = 0;
+    g_nx_ih.total_rc = svcGetInfo(&g_nx_ih.total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    g_nx_ih.used_rc = svcGetInfo(&g_nx_ih.used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    g_nx_ih.want_host = (u64)NX_HOST_HEAP_MB * NX_MB;
+    if (envHasHeapOverride()) {
+        g_nx_ih.override = 1;
+        addr = envGetHeapOverrideAddr(), size = envGetHeapOverrideSize();
+        g_nx_ih.override_addr = (u64)addr, g_nx_ih.override_size = size;
+        g_nx_ih.plan = nx_heap_split(size, g_nx_ih.want_host, NX_HEAP_ALIGN);
+        u64 base = 0;
+        if (g_nx_ih.plan.host_bytes == 0) {
+            g_nx_ih.problem = "Not enough memory for ff7-recomp-nx: the heap the loader gave is too small for the 2 GB guest window. "
+                           "Start it with title takeover (hold R while starting a game).";
+        } else if (R_SUCCEEDED(svcGetInfo(&base, InfoType_HeapRegionAddress, CUR_PROCESS_HANDLE, 0))) {
+            const u64 end = heap_end_from(base);
+            const u64 new_size = align_up((u64)addr + g_nx_ih.plan.host_bytes - base, NX_HEAP_ALIGN), new_end = base + new_size;
+            g_nx_ih.base = base;
+            /* only when the handed heap lies inside the kernel heap and shrinking frees something */
+            if ((u64)addr >= base && (u64)addr + size <= end && end > new_end) {
+                void *at = NULL;
+                g_nx_ih.was = end - base;
+                g_nx_ih.shrink_rc = svcSetHeapSize(&at, new_size);
+                if (R_SUCCEEDED(g_nx_ih.shrink_rc)) {
+                    g_nx_ih.shrunk = 1, g_nx_ih.host = new_size;
+                    size = new_end - (u64)addr;
+                } else {
+                    g_nx_ih.was = 0;
+                    g_nx_ih.problem = "The kernel refused to take back the guest window's share of the heap (svcSetHeapSize).";
+                }
+            } else {
+                g_nx_ih.problem = "The loader's heap does not lie where it was expected, so the guest window's share cannot be given back.";
+            }
+        } else {
+            g_nx_ih.problem = "svcGetInfo(HeapRegionAddress) failed: the guest window's share of the heap cannot be given back.";
+        }
+    } else {
+        void *at = NULL;
+        Result rc = svcSetHeapSize(&at, NX_FALLBACK_HEAP);
+        if (R_FAILED(rc)) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_HeapAllocFailed));
+        addr = at, size = NX_FALLBACK_HEAP;
+        g_nx_ih.base = (u64)at, g_nx_ih.host = NX_FALLBACK_HEAP;
+        g_nx_ih.problem = "No heap came from the loader. Launch ff7-recomp-nx by holding R while starting a game (title takeover).";
+    }
+    fake_heap_start = (char *)addr, fake_heap_end = (char *)addr + size;
+}
+
+
+/* Faults never reach this on Switch 2; it exists to log if one ever does (pc, lr, far, esr), and does nothing else. */
+void __libnx_exception_handler(ThreadExceptionDump *ctx)
+{
+    nx_logf("nx: EXCEPTION desc 0x%x pc 0x%" PRIx64 " lr 0x%" PRIx64 " far 0x%" PRIx64 " esr 0x%x", ctx->error_desc,
+            (uint64_t)ctx->pc.x, (uint64_t)ctx->lr.x, (uint64_t)ctx->far.x, ctx->esr);
+}

@@ -4,6 +4,8 @@
 
 #include <switch.h>
 
+#include "nx_pure.h"
+
 static const char *meaning(const char *code)
 {
     if (!strcmp(code, "2168-0000")) return "an instruction the processor doesn't know (undefined instruction)";
@@ -15,11 +17,12 @@ static const char *meaning(const char *code)
     return "a fault";
 }
 
-int nx_erpt_last_crash(char *out, size_t n)
+int nx_erpt_last_crash(char *out, size_t n, int64_t from, int64_t *when_out)
 {
     Service r, mgr;
     int found = -1;
     if (n) out[0] = 0;
+    if (when_out) *when_out = 0;
     if (R_FAILED(smGetService(&r, "erpt:r"))) return -1;
     if (R_FAILED(serviceDispatch(&r, 1, .out_num_objects = 1, .out_objects = &mgr))) {
         serviceClose(&r);
@@ -30,10 +33,11 @@ int nx_erpt_last_crash(char *out, size_t n)
     const u32 type = 2;
     if (R_SUCCEEDED(serviceDispatchIn(&mgr, 0, type, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
                                       .buffers = {{list, sizeof list}}))) {
-        u32 count = 0;
-        memcpy(&count, list, 4);
+        uint32_t cand[12];
+        const uint32_t nc = nx_erpt_candidates(list, from, 12, cand);   /* only reports from `from` on: not an old one */
         found = 0;
-        for (u32 k = 0; k < count && k < 12 && !out[0]; k++) {
+        for (uint32_t c = 0; c < nc && !out[0]; c++) {
+            const uint32_t k = cand[c];
             Service rep;
             if (R_FAILED(serviceDispatch(&r, 0, .out_num_objects = 1, .out_objects = &rep))) break;
             struct { u8 id[20]; } in;
@@ -49,6 +53,7 @@ int nx_erpt_last_crash(char *out, size_t n)
                     memcpy(code, head + at + 10, len < 31 ? len : 31);
                     if (strncmp(code, "2168-", 5)) break;   /* the newest report is not a program fault; try the next */
                     snprintf(out, n, "error %s: %s", code, meaning(code));
+                    if (when_out) memcpy(when_out, list + 8 + k * NX_ERPT_ENTRY + NX_ERPT_WHEN, 8);
                     found = 1;
                     break;
                 }

@@ -1,0 +1,58 @@
+#include "nx_startup.h"
+#include "nx_erpt.h"
+#include "nx_heap.h"
+#include "nx_launch.h"
+#include "nx_log.h"
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+
+static void report_previous_crash(void)
+{
+    const int64_t from = nx_log_prev_boot_time();
+    char what[256];
+    int64_t when = 0;
+    nx_logf("nx: the previous run did not exit cleanly; looking for its error report (from %" PRId64 "%s)", from,
+            from ? "" : ": its boot time is unknown, so any age");
+    const int r = nx_erpt_last_crash(what, sizeof what, from, &when);
+    if (r == 1) {
+        char tm[32] = "?";
+        const time_t t = (time_t)when;
+        struct tm g;
+        if (gmtime_r(&t, &g)) strftime(tm, sizeof tm, "%Y-%m-%d %H:%M:%S", &g);
+        nx_logf("nx: the previous run was ended by the system: %s (report time %" PRId64 ", %s UTC)", what, when, tm);
+        FILE *f = fopen(NX_LOG_DIR "/crash.txt", "w");
+        if (f) {
+            fprintf(f, "%s\nreport time: %" PRId64 " (%s UTC, the console's user clock)\n", what, when, tm);
+            fflush(f);
+            fsync(fileno(f));
+            fclose(f);
+        }
+    } else if (r == 0) {
+        nx_logf("nx: no program-fault report since then");
+    } else {
+        nx_logf("nx: the error-report service (erpt:r) could not be asked");
+    }
+}
+
+void nx_startup(void)
+{
+    const int stale = nx_log_init();
+    nx_heap_install_restore();   /* after nx_log_init: runs first at exit, while nx.log is open */
+    nx_heap_log_boot();
+
+    const char *problem = nx_launch_check();
+    if (problem) nx_fatal(problem);
+    nx_log_redirect_stdio();   /* only now: a refusal in applet mode prints to the console */
+    if ((problem = nx_heap_problem()) != NULL) nx_fatal(problem);
+
+    const int n = nx_env_load(NX_ENV_PATH);
+    nx_logf("nx: env.txt (%s): %d variable(s) set%s", NX_ENV_PATH, n, n < 0 ? " (no file)" : "");
+    if (getenv("FF7NX_HOST_HEAP_MB"))
+        nx_logf("nx: FF7NX_HOST_HEAP_MB in env.txt ignored: the heap is split before env.txt is read; "
+                "rebuild with -DFF7NX_HOST_HEAP_MB=N");
+
+    if (stale) report_previous_crash();
+}
