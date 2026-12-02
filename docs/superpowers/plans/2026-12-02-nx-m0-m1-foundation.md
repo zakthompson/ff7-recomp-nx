@@ -30,7 +30,8 @@ their own plans, written with this plan's findings.
 - Game install for development: `/Volumes/Overflow/FINAL FANTASY VII Steam Edition/`
   (exe: `ff7/resources/ff7_1.02/ff7_en`, data: `ff7/workingdir/data`).
 - Fix the toolkit through `patches/`, never the generated code. pcrecomp changes are new
-  numbered patches (`patches/pcrecomp/0023-…`, `0024-…`) on top of 0001–0022.
+  patches named `patches/pcrecomp/nx-NNNN-…`, applied after upstream's numbered 0001–0022
+  (R15: the first ones, written as 0023–0026, are now nx-0001–nx-0004).
 - Stay cherry-pickable from upstream `bhuiyah/ff7-recomp-android`: no reformatting or
   restructuring of shared files beyond what the conversion needs.
 - Every behaviour change has a toggle and is logged; no silent fallbacks.
@@ -93,10 +94,10 @@ their own plans, written with this plan's findings.
 - [ ] **Step 3:** Run `git status --short`. Expected: nothing under `game/` or `generated/` is listed (gitignored).
 - [ ] **Step 4:** Commit `tools/lift_local.sh` and any `import_game.py` change with the message "nx: lift the player's exe on macOS/Linux".
 
-### Task 3: The guest window (pcrecomp patch 0023)
+### Task 3: The guest window (pcrecomp patch 0023, now nx-0001)
 
 **Files:**
-- Create in `external/pcrecomp` (then export as `patches/pcrecomp/0023-recomp32-guest-window-G2H-H2G.patch`):
+- Create in `external/pcrecomp` (then export as `patches/pcrecomp/nx-0001-recomp32-guest-window-G2H-H2G.patch`):
   - `runtime/recomp32/guest_mem.h`
   - `runtime/recomp32/guest_mem.c`
   - `runtime/recomp32/guest_mem_posix.c`
@@ -141,7 +142,7 @@ assert(guest_mem_in_window(G2H(0x7FFFFFF0u)) && !guest_mem_in_window(&local));
 - [ ] **Step 3:** Implement `guest_mem.c` and `guest_mem_posix.c`. Reserve with `mmap(want_base or NULL, size, PROT_NONE, MAP_PRIVATE|MAP_ANON|MAP_NORESERVE)`; pass `MAP_FIXED` only when `want_base` is non-zero and the hint was not honoured (check with a re-map test). Commit with `mprotect(PROT_READ|PROT_WRITE)`.
 - [ ] **Step 4:** Build and run again. Expected: the selftest prints `guest_mem selftest ok` and exits 0, including the forked abort case.
 - [ ] **Step 5:** Build the same three files with `-DRECOMP_FLAT_MEMORY` on Linux x86-64 in Docker (`docker run --rm -v "$PWD":/w -w /w gcc:14 …`), running the flat variant of the test (base 0, window at the low addresses). Expected: exit 0.
-- [ ] **Step 6:** Export the patch (`git -C external/pcrecomp diff > patches/pcrecomp/0023-…`) and re-run `bash tools/setup.sh`. Expected: `applied pcrecomp/0023-…`. Commit the patch with the message "pcrecomp 0023: guest window and G2H/H2G".
+- [ ] **Step 6:** Export the patch (`git -C external/pcrecomp diff > patches/pcrecomp/nx-0001-…`) and re-run `bash tools/setup.sh`. Expected: `applied pcrecomp/nx-0001-…`. Commit the patch with the message "pcrecomp 0023: guest window and G2H/H2G".
 
 ### Task 4: The raw-cast lint
 
@@ -166,9 +167,9 @@ assert(guest_mem_in_window(G2H(0x7FFFFFF0u)) && !guest_mem_in_window(&local));
 - [ ] **Step 5:** Run `"$PY" tools/lint_guest_casts.py external/pcrecomp/runtime/win32hle src/hle src/host src/mods src/interp src/ffnx_bridge | tail -1`. Expected: exit 1, with the count of findings recorded in the commit message as the baseline that Tasks 5 and 6 drive to 0.
 - [ ] **Step 6:** Commit the lint, the allowlist and the tests with the message "nx: guest-cast lint (baseline N findings)".
 
-### Task 5: Convert the pcrecomp runtime (patch 0024)
+### Task 5: Convert the pcrecomp runtime (patch 0024, now nx-0002)
 
-**Files (in `external/pcrecomp`, exported as `patches/pcrecomp/0024-runtime-base-offset-guest-memory.patch`):**
+**Files (in `external/pcrecomp`, exported as `patches/pcrecomp/nx-0002-runtime-base-offset-guest-memory.patch`):**
 - Modify: `runtime/win32hle/win32hle.h:34-51`:
   - `hle_a32` reads through `MEM32`;
   - `APTR(i)` becomes `G2H(hle_a32(i))`;
@@ -198,7 +199,7 @@ assert(guest_mem_in_window(G2H(0x7FFFFFF0u)) && !guest_mem_in_window(&local));
 - [ ] **Step 3:** Convert the files listed above.
 - [ ] **Step 4:** Run `bash tools/run_pcrecomp_selftests.sh`. Expected: every selftest prints `ok` and exits 0.
 - [ ] **Step 5:** Run `"$PY" tools/lint_guest_casts.py external/pcrecomp/runtime/win32hle external/pcrecomp/runtime/recomp32`. Expected: exit 0.
-- [ ] **Step 6:** Export patch 0024 and re-run `tools/setup.sh`. Expected: it applies cleanly after 0023.
+- [ ] **Step 6:** Export patch nx-0002 and re-run `tools/setup.sh`. Expected: it applies cleanly after nx-0001.
 - [ ] **Step 7:** Commit the patch and the script with the message "pcrecomp 0024: runtime on the guest window".
 
 ### Task 6: Convert the FF7 engine core (`src/`)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds and runs pcrecomp's win32hle selftests (patch 0024: the runtime on the guest window).
+# Builds and runs pcrecomp's win32hle selftests (pcrecomp patch nx-0002: the runtime on the guest window).
 #   base mode (no RECOMP_FLAT_MEMORY), on this host, at -O1 and -O2, with the window forced to
 #   FF7_GUEST_BASE=0x10000000000 (1 TB: every guest address must go through G2H/H2G);
 #   flat mode (-DRECOMP_FLAT_MEMORY) in Docker gcc:14, at -O1 and -O2, so flat keeps working.

@@ -2,7 +2,19 @@
 # Clones the pinned toolkits into external/ and re-applies our patches (bash port of setup.ps1).
 # Safe to re-run: each repo is reset to its pin before patching. Each applied patch is committed
 # in the external repo, so `git -C external/<name> diff HEAD` shows only new, unexported work.
+# usage: bash tools/setup.sh [--force]
+#   Refuses to reset a repo that holds unexported work (uncommitted changes, or commits that are
+#   not on a remote, not the pin and not made by this script); --force discards that work.
+# Patch order per repo: upstream's numbered patches (NNNN-*.patch) in order, then ours
+# (nx-NNNN-*.patch) in order; any other name in a patches directory is an error.
 set -euo pipefail
+FORCE=0
+for a in "$@"; do
+  case "$a" in
+    --force) FORCE=1 ;;
+    *) echo "usage: $0 [--force]" >&2; exit 64 ;;
+  esac
+done
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXT="$ROOT/external"
 mkdir -p "$EXT"
@@ -15,6 +27,31 @@ fi
 commit_all() {   # commit_all <dir> <message>: nothing to commit is fine
   git -C "$1" add -A
   git -C "$1" -c user.name=nx-setup -c user.email=nx-setup@localhost commit -q --allow-empty -m "$2"
+}
+
+# unexported <dir> <rev>: prints what a reset would lose -- uncommitted changes, and commits on
+# HEAD that are on no remote, not in the pin and not made by commit_all (author nx-setup).
+unexported() {
+  local excl=(--remotes)
+  git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null && excl+=("$2")
+  git -C "$1" status --porcelain | sed 's/^/  uncommitted: /'
+  git -C "$1" log --format='%an%x09%h %s' HEAD --not "${excl[@]}" | awk -F '\t' '$1 != "nx-setup" { print "  commit: " $2 }'
+}
+
+# patch_list <dir>: the patches of <dir> in apply order (upstream NNNN-* first, then nx-NNNN-*).
+patch_list() {
+  local p
+  for p in "$1"/*.patch; do
+    [ -f "$p" ] || continue
+    case "$(basename "$p")" in
+      [0-9][0-9][0-9][0-9]-*.patch|nx-[0-9][0-9][0-9][0-9]-*.patch) ;;
+      *) echo "patch $(basename "$p") in $1: name it NNNN-<slug>.patch (upstream) or nx-NNNN-<slug>.patch (ours)" >&2; return 1 ;;
+    esac
+  done
+  for p in "$1"/[0-9][0-9][0-9][0-9]-*.patch "$1"/nx-[0-9][0-9][0-9][0-9]-*.patch; do
+    [ -f "$p" ] && printf '%s\n' "$p"
+  done
+  return 0
 }
 
 # name|url|rev|patches
@@ -33,19 +70,32 @@ for pin in "${PINS[@]}"; do
   dir="$EXT/$name"
   [ -d "$dir/.git" ] || git clone -q "$url" "$dir" || { echo "clone $name failed" >&2; exit 1; }
   git -C "$dir" fetch -q origin
+  lost="$(unexported "$dir" "$rev")"
+  if [ -n "$lost" ]; then
+    if [ "$FORCE" = 1 ]; then
+      echo "setup: --force: discarding unexported work in external/$name:" >&2; echo "$lost" >&2
+    else
+      echo "setup: external/$name has work that is not in patches/ (a reset would lose it):" >&2
+      echo "$lost" >&2
+      echo "  export it first: git -C external/$name diff HEAD > patches/$name/nx-NNNN-<slug>.patch" >&2
+      echo "  (git add -N new files first; commits: git -C external/$name format-patch), or re-run with --force to discard it" >&2
+      exit 1
+    fi
+  fi
   git -C "$dir" reset -q --hard
   git -C "$dir" clean -qfd
   # a pin not reachable from a branch head (e.g. bx) needs fetching by hash
   git -C "$dir" cat-file -e "$rev^{commit}" 2>/dev/null || git -C "$dir" fetch -q origin "$rev" 2>/dev/null || true
   git -C "$dir" checkout -q "$rev" || { echo "checkout $name@$rev failed" >&2; exit 1; }
   if [ -n "$patches" ]; then
-    for p in "$ROOT/$patches"/*.patch; do
-      [ -f "$p" ] || continue
+    plist="$(patch_list "$ROOT/$patches")" || exit 1
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
       # FFNx has CRLF files while patches/ffnx is LF
       git -C "$dir" apply --ignore-whitespace "$p" || { echo "patch $(basename "$p") failed on $name" >&2; exit 1; }
       commit_all "$dir" "$(basename "$p")"
       echo "  applied $name/$(basename "$p")"
-    done
+    done <<<"$plist"
   fi
   echo "$name @ $(git -C "$dir" rev-parse --short HEAD)"
 done

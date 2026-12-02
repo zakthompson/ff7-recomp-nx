@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds and runs the guest-window selftest (pcrecomp patch 0023): base mode at -O1 and -O2, debug and
+# Builds and runs the guest-window selftest (pcrecomp patch nx-0001): base mode at -O1 and -O2, debug and
 # NDEBUG, on the host; then the flat-memory variant (debug, NDEBUG, compile-only NDEBUG) in Docker gcc:14.
 # Output goes to build/gm.
 set -euo pipefail

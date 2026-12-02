@@ -20,6 +20,28 @@ Second-screen/companion functionality is dropped entirely in this fork.
    For non-main branches: `git log --stat upstream/community-server` (it is an orphan branch, so there is no `617385b..` range).
 3. Classify each commit into the table below. A commit that touches several classes gets one row per class.
 4. Cherry-pick engine commits, port launcher commits by hand, skip android-only ones.
+   - **Part of a mixed commit**: `git cherry-pick -n <commit>`, then drop the paths you don't
+     want with `git restore --staged --worktree <paths>`, then `git commit -c <commit>` (keep
+     upstream's message and name the upstream commit in it).
+   - **Audio**: upstream's AAudio code lives in `src/hle/ff7_dsound.c`; ours was split out to
+     `src/hle/ff7_audio_out_aaudio.c` (behind `src/hle/ff7_audio_out.h`). Upstream hunks to the
+     AAudio parts of `ff7_dsound.c` go to `ff7_audio_out_aaudio.c` by hand.
+   - **pcrecomp patch naming** (R15): `patches/pcrecomp` holds upstream's numbered patches
+     (`NNNN-<slug>.patch`, upstream's names, unchanged) and ours (`nx-NNNN-<slug>.patch`).
+     `tools/setup.sh` applies all upstream numbered patches first, in order, then ours, in
+     order, and refuses any other name. Our changes always go in a new `nx-NNNN` patch (the
+     next free number), never into an upstream one. If a new upstream patch conflicts with one
+     of ours, fix ours.
+   - **Lifter changes** (upstream patches that touch `external/pcrecomp/tools/lift`):
+     `bash tools/setup.sh`, then re-lift with
+     `bash tools/lift_local.sh "<FINAL FANTASY VII install dir>"`, then the full check below.
+     `tools/setup.sh` refuses to reset an `external/<repo>` that holds unexported work: export
+     it first (`git add -N` new files, then `git -C external/<repo> diff HEAD > patches/...`),
+     or pass `--force` to discard it.
+   - **After any engine pick**: run the lint (must exit 0)
+     `"$PY" tools/lint_guest_casts.py external/pcrecomp/runtime/win32hle external/pcrecomp/runtime/recomp32 src/hle src/host src/mods src/interp src/ffnx_bridge`,
+     then `bash tools/nx_check.sh --full` (its fast tier runs the same lint). Both must pass
+     before the pick is pushed.
 5. Update "Last upstream commit reviewed" above.
 
 ## Commits after 617385b
