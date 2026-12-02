@@ -45,6 +45,13 @@ void ff7_platform_pad_rumble(unsigned index, unsigned short left, unsigned short
 void ff7_platform_pad_autofire(int on);
 void ff7_platform_rumble(int amplitude, int ms);
 
+#ifdef __SWITCH__
+/* The Switch's (src/nx/nx_platform.c): called by ff7_boot_and_run once the guest window is mapped (guest_mem_init
+ * succeeded), before the game runs. It registers the window's release with atexit: after nx_startup's heap restore
+ * and before DirectSoundCreate's audio close, so at exit the audio closes, then the window goes, then the heap. */
+void ff7_platform_guest_window_ready(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

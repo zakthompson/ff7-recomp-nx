@@ -14,7 +14,9 @@
 // window itself (guest_mem_init is idempotent) and commits the range. The mmap and
 // /proc/self/maps paths below are flat mode only.
 // ffnx_guest.h's ffnx_guest_static<T> / ffnx_guest_static_copy hand out its pieces.
-#include <sys/mman.h>
+#ifdef RECOMP_FLAT_MEMORY
+#include <sys/mman.h>   // flat mode only: the Switch's newlib has none
+#endif
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>

@@ -2,6 +2,16 @@
 // MSVC's standard headers pull many others in transitively; FFNx relies on that (std::list,
 // std::find, POSIX-ish read/open...). libc++ does not, so they are included here once.
 #pragma once
+#if defined(__GNUC__) && !defined(__clang__)
+// GCC (devkitA64, the Switch): the MSVC keywords and intrinsic FFNx uses, which clang's -fms-extensions knows and
+// GCC's does not (cmake/ffnx.cmake).
+#define __int8 char
+#define __int16 short
+#define __int32 int
+#define __int64 long long
+#define _inline inline
+#define _ReturnAddress() __builtin_return_address(0)
+#endif
 #ifdef __cplusplus
 #include <algorithm>
 #include <array>

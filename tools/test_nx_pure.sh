@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Builds and runs tests/nx/test_nx_pure.c on the host: src/nx/nx_pure.c, nx_pad_map.c and nx_display.c (heap split, launch check, env.txt
-# loader, pad/keyboard mapping, display/focus steps; no Horizon includes). Output goes to build/test_nx_pure.
+# Builds and runs tests/nx/test_nx_pure.c on the host: src/nx/nx_pure.c, nx_pad_map.c, nx_display.c and nx_files.c (heap split, launch check, env.txt
+# loader, pad/keyboard mapping, display/focus steps, the game files check; no Horizon includes). Output goes to build/test_nx_pure.
 # usage: bash tools/test_nx_pure.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 O="$ROOT/build/test_nx_pure"; mkdir -p "$O"
 CC="${CC:-clang}"
-"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/nx" "$ROOT/src/nx/nx_pure.c" "$ROOT/src/nx/nx_pad_map.c" "$ROOT/src/nx/nx_display.c" "$ROOT/tests/nx/test_nx_pure.c" -o "$O/test_nx_pure"
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/nx" "$ROOT/src/nx/nx_pure.c" "$ROOT/src/nx/nx_pad_map.c" "$ROOT/src/nx/nx_display.c" "$ROOT/src/nx/nx_files.c" "$ROOT/tests/nx/test_nx_pure.c" -o "$O/test_nx_pure"
 "$O/test_nx_pure"

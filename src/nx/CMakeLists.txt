@@ -1,10 +1,16 @@
 # ff7-recomp-nx: the Nintendo Switch 2 homebrew (devkitA64 + libounce; tools/nx/build_switch2.sh).
 # Configure with $DEVKITPRO/libounce/cmake/Switch2.cmake. This builds the engine core and
 # the lifted game (cmake/ff7core.cmake, as tests/headless does for the Mac) and nx_platform, the runtime
-# core every NRO needs; with -DFF7NX_BRINGUP=ON also the bring-up NRO (below); a later task adds the game executable.
+# core every NRO needs; with -DFF7NX_BRINGUP=ON also the bring-up NRO, with -DFF7NX_GAME=ON the game NRO (below).
 cmake_minimum_required(VERSION 3.20)
 project(FF7NX C CXX ASM)
 get_filename_component(FF7_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+# FF7NX_GAME: the game NRO (tools/nx/build_switch2.sh --game): the lift, the engine core and FFNx (cmake/ffnx.cmake, with
+# bgfx on OunceVK), so FF7_WITH_FFNX is on before ff7core.cmake reads it.
+option(FF7NX_GAME "Build the game NRO (ff7-recomp-nx.nro)" OFF)
+if(FF7NX_GAME)
+  set(FF7_WITH_FFNX ON)
+endif()
 include("${FF7_ROOT}/cmake/ff7core.cmake")
 
 # FF7NX_HOST_HEAP_MB: the host's share of the loader's heap (the rest goes back to the kernel for the guest window).
@@ -13,7 +19,7 @@ set(FF7NX_HOST_HEAP_MB 3072 CACHE STRING "host heap share in MB (nx_heap_split)"
 
 # nx_platform: self-contained static library every NRO links: logging, launch check, erpt readback, heap helpers and
 # nx_startup(). The pure parts (nx_pure.c) include no libounce headers; tools/test_nx_pure.sh builds them on the Mac.
-add_library(nx_platform STATIC nx_pure.c nx_log.c nx_launch.c nx_erpt.c nx_heap.c nx_startup.c)
+add_library(nx_platform STATIC nx_pure.c nx_files.c nx_log.c nx_launch.c nx_erpt.c nx_heap.c nx_startup.c)
 target_include_directories(nx_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(nx_platform PRIVATE -O1 -g -Wall -Werror)
 
@@ -37,8 +43,8 @@ target_compile_definitions(nx_game_platform PRIVATE ${FF7_GUEST_DEFS})
 target_link_libraries(nx_game_platform PRIVATE nx_platform)
 target_compile_options(nx_game_platform PRIVATE -O1 -g -Wall -Werror)
 
-# nx_game_main: main() of the game NRO (Task 15 links $<TARGET_OBJECTS:nx_game_main> with nx_game_platform, nx_platform, nx_entry
-# and ff7_core). Compiled here so --core keeps it honest; nothing else links it.
+# nx_game_main: main() of the game NRO (ff7-recomp-nx below links $<TARGET_OBJECTS:nx_game_main>). Compiled in every
+# configuration so --core keeps it honest.
 add_library(nx_game_main OBJECT nx_main.c)
 target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host")
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
@@ -74,4 +80,60 @@ if(FF7NX_BRINGUP)
                    NAME "ff7-recomp-nx bring-up" AUTHOR "ff7-recomp-nx" VERSION "0.2.0")
   nx_create_nro(ff7nx-bringup NACP "${CMAKE_CURRENT_BINARY_DIR}/ff7nx-bringup.nacp"
                 OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ff7nx-bringup.nro")
+endif()
+
+# ff7-recomp-nx (tools/nx/build_switch2.sh --game): the game NRO. nx_main.c's main (nx_startup, the game files check,
+# the game thread, the only applet pump: M2-R25), the lift and the engine core (ff7_core, its guest objects at -O1,
+# cmake/ff7core.cmake), FFNx (cmake/ffnx.cmake) and bgfx on OunceVK (FF7_BGFX_RENDERERS=nx).
+if(FF7NX_GAME)
+  if(NOT FF7_BGFX_RENDERERS STREQUAL "nx")
+    message(FATAL_ERROR "FF7NX_GAME needs FF7_BGFX_RENDERERS=nx, not '${FF7_BGFX_RENDERERS}'")
+  endif()
+  if(NOT FF7_AUDIO_OUT STREQUAL "audren")
+    message(FATAL_ERROR "FF7NX_GAME needs FF7_AUDIO_OUT=audren, not '${FF7_AUDIO_OUT}' (the console would play no sound)")
+  endif()
+  # The build's version (git describe): FFNx's pipeline cache key (src/ffnx_port/pipeline_cache.cpp: a cache written by
+  # another build is not reused) and the NRO's version. The NACP field holds 15 characters: a longer describe
+  # (v2.0.10-64-g79f24b4) gives the NACP its abbreviated hash alone.
+  execute_process(COMMAND git -C "${FF7_ROOT}" describe --tags --always --dirty
+                  OUTPUT_VARIABLE FF7NX_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_QUIET)
+  if(_rc OR NOT FF7NX_VERSION)
+    message(FATAL_ERROR "git describe failed in ${FF7_ROOT}: the game NRO needs its version (FF7NX_VERSION)")
+  endif()
+  string(LENGTH "${FF7NX_VERSION}" _len)
+  if(_len GREATER 15)
+    execute_process(COMMAND git -C "${FF7_ROOT}" describe --always --dirty --abbrev=7 --exclude=*
+                    OUTPUT_VARIABLE FF7NX_NACP_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
+  else()
+    set(FF7NX_NACP_VERSION "${FF7NX_VERSION}")
+  endif()
+  message(STATUS "ff7-recomp-nx: version ${FF7NX_VERSION} (NACP ${FF7NX_NACP_VERSION})")
+  # on the one file that reads it: a new commit recompiles pipeline_cache.cpp, not all of FFNx
+  set_property(SOURCE "${FF7_ROOT}/src/ffnx_port/pipeline_cache.cpp" APPEND PROPERTY
+               COMPILE_DEFINITIONS FF7NX_VERSION="${FF7NX_VERSION}")
+
+  add_executable(ff7-recomp-nx $<TARGET_OBJECTS:nx_game_main> $<TARGET_OBJECTS:nx_entry>)
+  # ff7_core, ffnx and nx_game_platform call each other (ff7_core -> ff7_platform_* -> ff7_pad_finish, guest_mem and
+  # the audio hooks; ff7_core <-> ffnx): one link group, scanned until nothing new resolves.
+  target_link_libraries(ff7-recomp-nx PRIVATE
+    "-Wl,--start-group" nx_game_platform ff7_core ffnx nx_platform "-Wl,--end-group" bgfx m)
+  # nx_platform.c reaches the game's audio-suspend hooks through weak references, which pull no archive member in:
+  # named here, their objects are linked (or the link fails), so the focus park never finds them missing.
+  target_link_options(ff7-recomp-nx PRIVATE
+    "LINKER:--require-defined=ff7_dsound_suspend" "LINKER:--require-defined=ff7r_ffnx_audio_suspend"
+    "LINKER:-Map=${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.map")
+  set_target_properties(ff7-recomp-nx PROPERTIES SUFFIX ".elf")
+  # FF7NX_ICON: a 256x256 baseline JPEG (build_switch2.sh makes it from docs/images/icon.svg, tools/make_icon.py's
+  # picture); without one, libounce's default icon.
+  set(FF7NX_ICON "" CACHE FILEPATH "NRO icon (256x256 JPEG); empty: libounce's default_icon.jpg")
+  if(FF7NX_ICON AND EXISTS "${FF7NX_ICON}")
+    set(_icon "${FF7NX_ICON}")
+  else()
+    set(_icon "${NX_DEFAULT_ICON}")
+  endif()
+  message(STATUS "ff7-recomp-nx: icon ${_icon}")
+  nx_generate_nacp(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.nacp"
+                   NAME "FF7 Recomp NX" AUTHOR "ff7-recomp-nx" VERSION "${FF7NX_NACP_VERSION}")
+  nx_create_nro(ff7-recomp-nx ICON "${_icon}" NACP "${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.nacp"
+                OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.nro")
 endif()

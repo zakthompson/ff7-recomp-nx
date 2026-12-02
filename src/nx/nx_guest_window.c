@@ -153,6 +153,8 @@ static void guest_window_release(void)
             left ? "FAIL" : "PASS", before / NX_MB, left / NX_MB);
 }
 
+int nx_guest_window_present(void) { return window_base() != 0 && guest_mem_window_size() != 0; }
+
 void nx_guest_window_install_release(void)
 {
     if (g_installed) return;

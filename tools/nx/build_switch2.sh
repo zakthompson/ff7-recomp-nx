@@ -5,7 +5,10 @@
 #   --bringup   the bring-up NRO (tests/nx/bringup: nx_startup, the guest window, cores, audren, bgfx Vulkan on
 #               OunceVK, pad, display and focus checks): build/nx-bringup/ff7nx-bringup.nro, and its ELF
 #               ff7nx-bringup.elf next to it
-#   --game      (later task) the game NRO
+#   --game      the game NRO (the lift, the engine core, FFNx, bgfx Vulkan on OunceVK, src/nx's main):
+#               build/nx-game/ff7-recomp-nx.nro, its ELF ff7-recomp-nx.elf and link map ff7-recomp-nx.map next to it;
+#               prints the ELF's .text and .bss, the NRO's size and the link time. Icon: docs/images/icon.svg
+#               (tools/make_icon.py's picture) as a 256x256 JPEG made by macOS sips; elsewhere libounce's default.
 # Output goes to build/nx-<mode>.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -39,5 +42,36 @@ case "$MODE" in
     NRO="$OUT/ff7nx-bringup.nro"
     [ -f "$NRO" ] || { echo "error: $NRO was not made" >&2; exit 1; }
     echo "== nx-$MODE built: $NRO ($(wc -c <"$NRO" | tr -d ' ') bytes)" ;;
-  *) echo "error: --$MODE is not implemented yet" >&2; exit 2 ;;
+  game)
+    mkdir -p "$OUT"
+    ICON=""
+    if command -v sips >/dev/null && [ -f "$ROOT/docs/images/icon.svg" ]; then
+      if sips -s format jpeg -z 256 256 "$ROOT/docs/images/icon.svg" --out "$OUT/icon.jpg" >/dev/null 2>&1; then
+        ICON="$OUT/icon.jpg"
+      else
+        echo "warning: sips could not make the icon from docs/images/icon.svg: libounce's default icon" >&2
+      fi
+    else
+      echo "note: no sips (macOS) or no docs/images/icon.svg: libounce's default icon" >&2
+    fi
+    cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
+      -DFF7NX_GAME=ON -DFF7_BGFX_RENDERERS=nx -DFF7_AUDIO_OUT=audren -DFF7NX_ICON="$ICON"
+    # the libraries the ELF links first (-k 0: every failing file), then the link alone, timed
+    cmake --build "$OUT" --target ff7_core ffnx nx_game_platform nx_platform nx_entry nx_game_main bgfx -- -k 0 \
+      || { echo "error: the game build failed" >&2; exit 1; }
+    ELF="$OUT/ff7-recomp-nx.elf"
+    NRO="$OUT/ff7-recomp-nx.nro"
+    t0=$(date +%s)
+    cmake --build "$OUT" --target ff7-recomp-nx || { echo "error: the game link failed" >&2; exit 1; }
+    t1=$(date +%s)
+    [ -f "$ELF" ] || { echo "error: $ELF was not made" >&2; exit 1; }
+    cmake --build "$OUT" --target ff7-recomp-nx_nro || { echo "error: elf2nro failed" >&2; exit 1; }
+    [ -f "$NRO" ] || { echo "error: $NRO was not made" >&2; exit 1; }
+    SIZE="$DEVKITPRO/devkitA64/bin/aarch64-none-elf-size"
+    sec() { "$SIZE" -A "$ELF" | awk -v s="$1" '$1 == s { printf "%d", $2 }'; }
+    text=$(sec .text); bss=$(sec .bss); nro=$(wc -c <"$NRO" | tr -d ' ')
+    mb() { awk -v b="$1" 'BEGIN { printf "%.1f MB", b / 1048576 }'; }
+    echo "== nx-$MODE: .text $text bytes ($(mb "$text")), .bss $bss bytes ($(mb "$bss"))"
+    echo "== nx-$MODE: link step $((t1 - t0)) s (the ELF is relinked only when something changed)"
+    echo "== nx-$MODE built: $NRO ($nro bytes, $(mb "$nro"))" ;;
 esac

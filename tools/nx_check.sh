@@ -7,10 +7,13 @@
 #                     mix sources, f32->s16), tools/test_ffnx_abi.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh,
 #                     tests/nx/test_setup_guard.sh (setup.sh's unexported-work guard, scratch repos),
 #                     tools/ffnx_cast_census.sh (FFNx's casts at or under config/ffnx_cast_baseline.txt)
-#   --full            fast, then tools/build_headless_mac.sh, tools/run_headless_mac.sh --all-bases,
-#                     tools/interp_difftest.sh 6000 4, tools/build_headless_android_flat.sh,
-#                     tools/nx/build_switch2.sh --core, tools/nx/build_switch2.sh --bringup (the bring-up
-#                     NRO: bgfx Vulkan on OunceVK), tools/build_headless_mac.sh --ffnx and
+#   --full            fast, then the shaders (tools/compile_shaders.sh into build/shaders, after
+#                     tools/build_shaderc.sh when shaderc is not built yet, then tests/nx/test_shaders.sh: the
+#                     game NRO's stage step and the FFNx runs read them), tools/build_headless_mac.sh,
+#                     tools/run_headless_mac.sh --all-bases, tools/interp_difftest.sh 6000 4,
+#                     tools/build_headless_android_flat.sh, tools/nx/build_switch2.sh --core,
+#                     tools/nx/build_switch2.sh --bringup (the bring-up NRO: bgfx Vulkan on OunceVK),
+#                     tools/nx/build_switch2.sh --game (the game NRO), tools/build_headless_mac.sh --ffnx and
 #                     tools/run_headless_mac.sh --ffnx --all-bases (boot to the title through FFNx)
 # Prerequisites, checked first (missing ones are listed and nothing runs, exit 2): bash, the
 # repo venv's python ($FF7_NX_STORE/venv/bin/python3, as $PY from tools/env.sh; not a system
@@ -101,6 +104,9 @@ step test_mods       bash tools/test_mods.sh
 step setup_guard     bash tests/nx/test_setup_guard.sh
 step ffnx_census     bash tools/ffnx_cast_census.sh
 if [ "$TIER" = full ]; then
+  # build/shaders first: every later step that reads it (the FFNx runs, stage_sd.py) gets this build's shaders
+  step shaders bash -c '[ -x external/bgfx/.build/osx-arm64/bin/shadercRelease ] || bash tools/build_shaderc.sh
+                        bash tools/compile_shaders.sh && bash tests/nx/test_shaders.sh'
   step build_headless_mac bash tools/build_headless_mac.sh
   if passed build_headless_mac; then step run_headless_mac_all_bases bash tools/run_headless_mac.sh --all-bases
   else skip run_headless_mac_all_bases "build_headless_mac failed"; fi
@@ -108,6 +114,7 @@ if [ "$TIER" = full ]; then
   step build_headless_android_flat bash tools/build_headless_android_flat.sh
   step switch2_core    bash tools/nx/build_switch2.sh --core
   step switch2_bringup bash tools/nx/build_switch2.sh --bringup
+  step switch2_game    bash tools/nx/build_switch2.sh --game
   step build_headless_mac_ffnx bash tools/build_headless_mac.sh --ffnx
   if passed build_headless_mac_ffnx; then step run_headless_mac_ffnx bash tools/run_headless_mac.sh --ffnx --all-bases
   else skip run_headless_mac_ffnx "build_headless_mac_ffnx failed"; fi

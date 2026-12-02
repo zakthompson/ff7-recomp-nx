@@ -26,7 +26,7 @@
 #include <sys/system_properties.h>
 #endif
 #if defined(__SWITCH__) && !defined(FF7NX_VERSION)
-#define FF7NX_VERSION VERSION   // the FFNx version string (cmake/ffnx.cmake) until the NX build has its own
+#error "FF7NX_VERSION (git describe) comes from src/nx/CMakeLists.txt: the pipeline cache key of a Switch build"
 #endif
 
 namespace {

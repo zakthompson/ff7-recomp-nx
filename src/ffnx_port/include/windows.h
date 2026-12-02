@@ -18,6 +18,7 @@
 // ---- calling conventions and attributes: meaningless for native code here
 #define __stdcall
 #define __cdecl
+#undef __fastcall   // newlib's <sys/cdefs.h> (the Switch) defines it as an x86 attribute
 #define __fastcall
 #define __thiscall
 #define WINAPI

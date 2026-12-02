@@ -32,6 +32,10 @@ add_library(ffnx_imgui STATIC
   ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp
   ${IMGUI_DIR}/imgui_widgets.cpp ${IMGUI_DIR}/imgui_demo.cpp)
 target_include_directories(ffnx_imgui PUBLIC "${IMGUI_DIR}")
+if(NINTENDO_SWITCH)
+  # imgui's default "open in shell" (fork/execvp/waitpid) has no Horizon equivalent; FFNx never opens a URL
+  target_compile_definitions(ffnx_imgui PRIVATE IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
+endif()
 target_compile_options(ffnx_imgui PRIVATE -w)
 set_target_properties(ffnx_imgui PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

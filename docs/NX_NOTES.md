@@ -33,9 +33,12 @@ failed.
   0x10000000000, 0x18000000000 and 0x10080000000, plus the save-state cycle),
   `tools/interp_difftest.sh 6000 4` and `tools/build_headless_android_flat.sh` (the flat,
   Android arm64 NDK build of the headless runner: a link check, it doesn't run on the Mac),
-  `tools/nx/build_switch2.sh --core`, `tools/build_headless_mac.sh --ffnx` and
-  `tools/run_headless_mac.sh --ffnx --all-bases` (boot to the title through FFNx at the three
-  bases; see "M2 Mac bring-up").
+  `tools/nx/build_switch2.sh --core`, `--bringup` and `--game` (the game NRO),
+  `tools/build_headless_mac.sh --ffnx` and `tools/run_headless_mac.sh --ffnx --all-bases` (boot
+  to the title through FFNx at the three bases; see "M2 Mac bring-up"). Its first step builds
+  `build/shaders` (`tools/compile_shaders.sh`, after `tools/build_shaderc.sh` if shaderc isn't
+  built yet) and checks it with `tests/nx/test_shaders.sh`, so the FFNx runs and the stage step
+  read this build's shaders.
 
 Prerequisites, checked before anything runs (a missing one is listed and the check exits 2):
 the repo venv's python (`$FF7_NX_STORE/venv/bin/python3`, which `tools/env.sh` sets as
@@ -110,6 +113,63 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
   pad works without it, as on Android), `COULD NOT CHANGE TO DIRECTORY C:\FF7\save` (no saves
   in the run directory), and one `GLITCH: Non-uniform scaling: 0.000000` as the credits start
   (frame 361, every base; not followed up).
+
+## M2 game NRO and SD staging (Task 15)
+
+- **Build:** `bash tools/nx/build_switch2.sh --game` makes `build/nx-game/ff7-recomp-nx.nro`
+  (with `ff7-recomp-nx.elf` and the link map `ff7-recomp-nx.map`). It links `nx_main.c`'s main,
+  `nx_entry`, `nx_game_platform`, the engine core with the lift (`ff7_core`, the guest at -O1),
+  FFNx, and bgfx on OunceVK. `ff7_core`, `ffnx` and `nx_game_platform` call each other, so they
+  are one `--start-group`/`--end-group`. The audio suspend hooks are named with
+  `--require-defined`, so their objects are always linked.
+- **Sizes (79f24b4 + Task 15, GCC 16.1 at -O1 for the guest):** `.text` 149.4 MB, `.bss` 38.4 MB,
+  NRO 161.2 MB. The link takes about 33 s on the Mac.
+- **Branch range:** `.text` is past the 128 MB reach of `BL`. GNU ld adds the long-branch veneers
+  by itself (758 of them, `*_veneer` in the map), so the link needed no `-mcmodel=large` and no
+  section splitting.
+- **Compiler for FFNx: GCC (devkitA64), not clang.** GCC builds FFNx's and the port's sources
+  with `-fms-extensions`, plus a few macros in `ffnx_prelude.h` for MSVC keywords that clang
+  knows and GCC doesn't (`__int8/16/32/64`, `_inline`, `_ReturnAddress`).
+- **`-fpermissive` is dropped:** all 95 FFNx and port sources compile without it. GCC therefore
+  rejects a truncating `(uint32_t)pointer` cast in C++, as the Mac's clang `-Werror` does.
+- **Other Switch-only build fixes:**
+  - `_GNU_SOURCE` for `win32_compat.cpp`, for newlib's `strcasestr` and `FNM_CASEFOLD`.
+  - `ffnx_guest_static.cpp` includes `<sys/mman.h>` only in flat mode.
+  - imgui is built without its default shell functions (fork/execvp).
+  - `link_stubs_switch.cpp` holds the FF8 stop whose name libstdc++ mangles with `[abi:cxx11]`.
+- **Version:** `git describe --tags --always --dirty` is `FF7NX_VERSION`, the pipeline cache's
+  key (`pipeline_cache.cpp` refuses to build on the Switch without it). The NACP holds at most
+  15 characters, so it gets the abbreviated hash alone when the describe is longer. The NACP
+  says "FF7 Recomp NX", by "ff7-recomp-nx". The icon is `docs/images/icon.svg` (the picture from
+  `tools/make_icon.py`) converted by `sips` to a 256x256 JPEG, or libounce's default icon if
+  that fails.
+- **Renderer (FFNx nx-0008):** on the Switch, `bgfx::Init.fallback` is false. A failed init, or
+  any renderer other than Vulkan, logs `ff7_bgfx_vk_trace()` to nx.log and ends through
+  `nx_fatal`.
+- **Exit order:** atexit is last-in, first-out. The handlers are registered in this order:
+  1. `nx_startup` registers `nx_log_close`, then the heap restore.
+  2. The guest window's release comes next. `nx_main` registers it right after `nx_startup`,
+     because FFNx's guest static block already mapped the window during static initialisation.
+     `ff7_boot_and_run`'s `ff7_platform_guest_window_ready` registers it if not.
+  3. The game's `DirectSoundCreate` opens audren, which registers its close.
+
+  So exit runs: audio close, window release, heap restore, logs closed.
+- **Game files check:** before the game thread starts, `nx_first_missing` (`nx_files.c`) checks
+  for `ff7_en.exe`, `data/lang-en/kernel/KERNEL.BIN`, `data/menu`, `data/sound/audio.dat`,
+  `shaders/FFNx.flat.vk.vert` and `FFNx.toml`, in any case. A missing one gives
+  `Missing game file: <path>. Run the stage step again.`
+- **Staging:**
+  - `"$PY" tools/nx/stage_sd.py stage "<FF7 Steam install>" build/nx-stage` writes
+    `build/nx-stage/sd/` as the SD card's root. That holds the NRO under
+    `switch/ff7-recomp-nx/`, and `ff7-recomp-nx/game/` in the Android layout: `ff7_en.exe`,
+    `data/` without lang-de/es/fr/ja, `ff7input.cfg`, `shaders/*.vk.*`, FFNx's tables,
+    `lighting/config.toml` and `FFNx.toml`.
+  - `FFNx.toml` is FFNx's template with the Android launcher's settings at their defaults, plus
+    `renderer_backend = 5`, `external_audio_sample_rate = 48000`, `trace_music` and `trace_sfx`.
+    `internal_resolution_scale` is 2, the launcher's cap for a 1080-line screen.
+  - The game folder is about 2.9 GB. Staging copies only new or changed files.
+  - `stage_sd.py push build/nx-stage [--host --port]` is `ftp.py sync` of `sd/` to the card's
+    root.
 
 ## M2 bring-up (console run #1, Task 14)
 

@@ -12,6 +12,10 @@ extern "C" {
  * permission), at most 40 blocks, then a total. Returns the bytes in blocks that are not unmapped. */
 uint64_t nx_guest_window_log_blocks(const char *when);
 
+/* 1 when the guest window exists (guest_mem_init has succeeded), else 0. In the game NRO it does before main: FFNx's
+ * guest static block (src/ffnx_port/ffnx_guest_static.cpp) maps it during static initialisation. */
+int nx_guest_window_present(void);
+
 /* Registers the atexit handler that unmaps the window's physical memory and drops its reservation
  * (guest_mem_os_release), logging every step and a [check] PASS/FAIL line. Call it after guest_mem_init succeeded,
  * AFTER nx_startup (whose heap restore must run after it: the kernel takes the heap back only once the window's

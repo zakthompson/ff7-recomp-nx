@@ -141,6 +141,9 @@ if(EXISTS "${FF7_ROOT}/src/ffnx_port/link_stubs.cpp" AND NOT FFNX_LINK_PROBE)
   if(APPLE)   # the stops whose symbols mangle differently on macOS (int64_t is long long)
     target_sources(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/link_stubs_macos.cpp")
   endif()
+  if(NINTENDO_SWITCH)   # and with GCC/libstdc++ (std::string's [abi:cxx11] tag)
+    target_sources(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/link_stubs_switch.cpp")
+  endif()
 endif()
 if(NOT FF7_HAVE_FFMPEG)   # the movie player and NTSC-J gamut code as named stops
   target_sources(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/movies_no_ffmpeg.cpp")
@@ -171,14 +174,17 @@ target_compile_options(ffnx PRIVATE
   # (field shake offsets: -1 read as 255 moved the background 256 px every other frame, #20)
   -fsigned-char
   -Wno-invalid-offsetof -Wno-unused-value -Wno-format)
-# MSVC dialect FFNx is written in (anonymous structs, __declspec, pointer <-> DWORD casts).
-# The truncating (uint32_t)pointer casts are warnings under clang's -fms-extensions and need
-# GCC's -fpermissive; tools/ffnx_cast_census.sh counts them.
+# MSVC dialect FFNx is written in (anonymous structs, __declspec). Its truncating (uint32_t)pointer
+# casts are gone (patches/ffnx/nx-0004, M2 Task 7; tools/ffnx_cast_census.sh counts them): clang
+# reports one under -fms-extensions as a warning (an error in base memory, below), and GCC (the
+# Switch's devkitA64) rejects it outright in C++, so GCC builds FFNx without -fpermissive (which
+# would turn that error back into a warning). The MSVC keywords GCC lacks (__int16, _inline...)
+# are macros in ffnx_prelude.h.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")   # Clang, AppleClang
   target_compile_options(ffnx PRIVATE -ferror-limit=0 -fms-extensions -Wno-microsoft -Wno-writable-strings
     -Wno-c++11-narrowing-const-reference)
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-  target_compile_options(ffnx PRIVATE -fms-extensions -fpermissive -Wno-write-strings)
+  target_compile_options(ffnx PRIVATE -fms-extensions -Wno-write-strings)
 else()
   message(FATAL_ERROR "ffnx: no flags for the ${CMAKE_CXX_COMPILER_ID} compiler (Clang, AppleClang or GNU)")
 endif()
@@ -194,7 +200,7 @@ if(NOT FF7_FLAT_MEMORY)
     # it as -Wclass-varargs, or as -Wformat where the callee has a format attribute (snprintf).
     set(_ffnx_cast_errors -Werror=int-to-pointer-cast -Werror=pointer-to-int-cast -Werror=class-varargs -Werror=format
         -Wno-error=format-truncation)   # FFNx's 16-byte version buffer for the window title
-  else()   # GCC: -Wpointer-to-int-cast is C only (C++ rejects a narrowing pointer cast without -fpermissive)
+  else()   # GCC: -Wpointer-to-int-cast is C only (C++ rejects a narrowing pointer cast: no -fpermissive above)
     set(_ffnx_cast_errors -Werror=int-to-pointer-cast)
   endif()
   file(GLOB _ffnx_port_sources "${FF7_ROOT}/src/ffnx_port/*.cpp")
@@ -205,6 +211,11 @@ if(NOT FF7_FLAT_MEMORY)
 endif()
 if(APPLE)
   target_include_directories(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/include_macos")   # <malloc.h>
+endif()
+if(NINTENDO_SWITCH)
+  # newlib declares strcasestr (StrStrIA) and FNM_CASEFOLD (FindFirstFileA) only for _GNU_SOURCE, which g++ for
+  # aarch64-none-elf does not define (g++ for Linux and the NDK's clang do)
+  set_property(SOURCE "${FF7_ROOT}/src/ffnx_port/win32_compat.cpp" APPEND PROPERTY COMPILE_DEFINITIONS _GNU_SOURCE)
 endif()
 target_compile_features(ffnx PUBLIC cxx_std_20)
 set_target_properties(ffnx PROPERTIES POSITION_INDEPENDENT_CODE ON)

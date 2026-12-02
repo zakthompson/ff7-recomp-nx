@@ -5,6 +5,7 @@
 #include "ff7_boot.h"
 #include "ff7_pad_common.h"
 #include "nx_display.h"
+#include "nx_guest_window.h"
 #include "nx_log.h"
 #include "nx_pad_map.h"
 #include <stdint.h>
@@ -86,6 +87,12 @@ void *ff7_platform_frame_window(void)
         nx_logf("nx: back in focus: game resumed");
     }
     return g_nw;
+}
+
+void ff7_platform_guest_window_ready(void)
+{
+    nx_guest_window_log_blocks("at boot");
+    nx_guest_window_install_release();   /* once only: nx_main.c already did when the window predates main */
 }
 
 void *ff7_platform_companion_window(int *width, int *height)

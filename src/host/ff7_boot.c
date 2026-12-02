@@ -139,6 +139,9 @@ int ff7_boot_and_run(const char *game_dir) {
         return 70;
     }
     fprintf(stderr, "[ff7] guest window at %p (base mode)\n", G2H_RAW(0));
+#ifdef __SWITCH__
+    ff7_platform_guest_window_ready();   /* the window's release at exit, before anything opens audio */
+#endif
 #endif
     if (ff7_pick_layout(&arena_lo, &arena_hi, &vm_lo, &vm_hi) != 0) return 70;
     if (guest_alloc_init(arena_lo, arena_hi) != 0) return 70;

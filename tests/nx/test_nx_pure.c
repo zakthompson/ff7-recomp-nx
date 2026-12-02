@@ -2,11 +2,13 @@
 #include "nx_pure.h"
 #include "nx_pad_map.h"
 #include "nx_display.h"
+#include "nx_files.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; } } while (0)
 #define MB NX_MB
@@ -198,6 +200,49 @@ static int test_nx_focus_park(void)
     return 0;
 }
 
+/* write an empty file at dir/rel (rel's folders made first) */
+static int touch_at(const char *dir, const char *rel)
+{
+    char p[512], *s;
+    snprintf(p, sizeof p, "%s/%s", dir, rel);
+    for (s = p + strlen(dir) + 1; (s = strchr(s, '/')) != NULL; s++) {
+        *s = 0;
+        mkdir(p, 0755);
+        *s = '/';
+    }
+    FILE *f = fopen(p, "w");
+    if (!f) return -1;
+    fclose(f);
+    return 0;
+}
+
+static int test_nx_required_files(void)
+{
+    char dir[] = "/tmp/test_nx_files_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    /* the stage step's layout; kernel.bin in lower case, as the Steam release ships it */
+    const char *files[] = { "ff7_en.exe", "data/lang-en/kernel/kernel.bin", "data/menu/menu_us.lgp",
+                            "data/sound/audio.dat", "shaders/FFNx.flat.vk.vert", "FFNx.toml" };
+    for (unsigned i = 0; i < sizeof files / sizeof files[0]; i++) CHECK(touch_at(dir, files[i]) == 0);
+    CHECK(nx_first_missing(dir) == NULL);                   /* everything there (KERNEL.BIN matched case-insensitively) */
+    char p[512];
+    snprintf(p, sizeof p, "%s/FFNx.toml", dir);
+    CHECK(unlink(p) == 0);
+    const char *m = nx_first_missing(dir);
+    CHECK(m && strcmp(m, "FFNx.toml") == 0);
+    CHECK(touch_at(dir, "ffnx.TOML") == 0);                  /* any case counts */
+    CHECK(nx_first_missing(dir) == NULL);
+    snprintf(p, sizeof p, "%s/data/sound/audio.dat", dir);   /* the first missing in the checked order */
+    CHECK(unlink(p) == 0);
+    snprintf(p, sizeof p, "%s/shaders/FFNx.flat.vk.vert", dir);
+    CHECK(unlink(p) == 0);
+    m = nx_first_missing(dir);
+    CHECK(m && strcmp(m, "data/sound/audio.dat") == 0);
+    m = nx_first_missing("/nonexistent/ff7-recomp-nx/game");  /* no game folder at all: the exe is the first */
+    CHECK(m && strcmp(m, "ff7_en.exe") == 0);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -212,6 +257,7 @@ int main(void)
     fails += test_nx_keyboard_map();
     fails += test_nx_display_change();
     fails += test_nx_focus_park();
+    fails += test_nx_required_files();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }
