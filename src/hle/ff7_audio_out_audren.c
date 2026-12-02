@@ -213,11 +213,13 @@ void ff7_audio_out_close(void) {
     g_quit = 1;
     mutexUnlock(&g_lock);
     if (!was_open) return;
-    /* audren is still started, so audrenWaitFrame keeps ticking and the feeder sees g_quit within a frame */
-    const Result jrc = threadWaitForExit(&g_thread);
+    /* audren is still started, so audrenWaitFrame keeps ticking and the feeder sees g_quit within a frame. The wait is
+     * bounded (1 s): this runs inside exit, and a feeder stuck elsewhere must not hang it. The exit then sees the
+     * feeder alive and ends the process instead of returning to the loader (src/nx/nx_exit.c, M2-R32). */
+    const Result jrc = svcWaitSynchronizationSingle(g_thread.handle, 1000ull * 1000 * 1000);
     if (R_FAILED(jrc)) {
         /* the feeder may still be in the driver: closing it under the feeder would be worse */
-        fprintf(stderr, "[audio] audren: close: threadWaitForExit failed 0x%x: the feeder and audren are left running\n", (unsigned)jrc);
+        fprintf(stderr, "[audio] audren: close: the feeder did not stop within 1 s (wait 0x%x): the feeder and audren are left running\n", (unsigned)jrc);
         return;
     }
     threadClose(&g_thread);

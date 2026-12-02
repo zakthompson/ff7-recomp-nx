@@ -1,5 +1,6 @@
 #include "nx_log.h"
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,8 +14,11 @@
 
 #include "nx_pure.h"
 
-static FILE *g_nx_log;
-static int g_marker, g_redirected;
+/* atomic: nx_log_close may run on the main thread (atexit) and on a parked thread's watchdog (nx_exit.c) at once,
+ * and only one of them may fclose */
+static _Atomic(FILE *) g_nx_log;
+static atomic_int g_marker;
+static int g_redirected;
 static int64_t g_prev_boot;
 
 static void sync_file(FILE *f)
@@ -25,13 +29,14 @@ static void sync_file(FILE *f)
 
 void nx_logf(const char *fmt, ...)
 {
-    if (!g_nx_log) return;
+    FILE *f = atomic_load(&g_nx_log);
+    if (!f) return;
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(g_nx_log, fmt, ap);
+    vfprintf(f, fmt, ap);
     va_end(ap);
-    if (!strchr(fmt, '\n')) fputc('\n', g_nx_log);
-    sync_file(g_nx_log);
+    if (!strchr(fmt, '\n')) fputc('\n', f);
+    sync_file(f);
 }
 
 /* FFNx's log (external/FFNx/src/log.cpp: FFNx.log in the game folder, opened by FFNx's init and never closed): a weak
@@ -45,22 +50,24 @@ void nx_log_sync_game(void)
     if (&app_log && app_log) sync_file(app_log);
 }
 
-/* Closes the logs and removes the marker; safe to call twice. Also the atexit handler. */
+/* The game NRO's exit decision (src/nx/nx_exit.c, M2-R32): how the process ends, logged while the log is still open.
+ * A weak reference: the other NROs have none. */
+extern void nx_exit_decide_at_log_close(void) __attribute__((weak));
+
+/* Closes the logs and removes the marker; safe to call twice, from two threads at once. Also the atexit handler (the
+ * first registered, so the last to run). */
 void nx_log_close(void)
 {
-    if (g_nx_log) {
-        nx_logf("nx: exit (logs closed, marker removed)");
-        FILE *f = g_nx_log;
-        g_nx_log = NULL;
+    if (nx_exit_decide_at_log_close) nx_exit_decide_at_log_close();
+    if (atomic_load(&g_nx_log)) nx_logf("nx: exit (logs closed, marker removed)");
+    FILE *f = atomic_exchange(&g_nx_log, NULL);
+    if (f) {
         sync_file(f);
         fclose(f);
     }
     fflush(stdout);
     fflush(stderr);
-    if (g_marker) {
-        unlink(NX_LOG_DIR "/running");
-        g_marker = 0;
-    }
+    if (atomic_exchange(&g_marker, 0)) unlink(NX_LOG_DIR "/running");
 }
 
 int64_t nx_log_prev_boot_time(void) { return g_prev_boot; }

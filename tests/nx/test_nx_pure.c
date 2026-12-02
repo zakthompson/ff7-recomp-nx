@@ -271,6 +271,17 @@ static int test_nx_exit_handoff(void)
     return 0;
 }
 
+/* M2-R32: back to the loader only when the main thread is alone; otherwise (or uncounted) the process ends */
+static int test_nx_exit_decision(void)
+{
+    CHECK(nx_exit_decision(1) == NX_EXIT_TO_LOADER);      /* main alone */
+    CHECK(nx_exit_decision(2) == NX_EXIT_END_PROCESS);    /* a parked game thread, a render thread, a timer... */
+    CHECK(nx_exit_decision(40) == NX_EXIT_END_PROCESS);
+    CHECK(nx_exit_decision(-1) == NX_EXIT_END_PROCESS);   /* svcGetThreadList not hinted or failed: not known */
+    CHECK(nx_exit_decision(0) == NX_EXIT_END_PROCESS);    /* the caller is always listed: 0 is a bad count */
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -287,6 +298,7 @@ int main(void)
     fails += test_nx_focus_park();
     fails += test_nx_required_files();
     fails += test_nx_exit_handoff();
+    fails += test_nx_exit_decision();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }

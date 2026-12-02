@@ -160,6 +160,20 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
     `svcExitProcess`.
   - `nx_fatal` off the main thread shows the error applet (in Application mode) or logs only,
     then takes the same route.
+- **Back to hbmenu only when the main thread is alone (M2-R32):** after exit's handlers run,
+  threads may still be alive: a parked one, bgfx's render thread, the mm timers, the mods
+  threads. libnx releases only exited threads, and once the loader reuses the memory, the next
+  wakeup of any of them crashes.
+  - `nx_log_close` (the last atexit handler) counts this process's threads with
+    `svcGetThreadList` (only when the loader hints that svc). It logs
+    `nx: exit: N other thread(s) alive -> svcExitProcess (HOME menu)` or
+    `nx: exit: the main thread is alone -> return to hbloader`, and stores the decision.
+  - `__wrap__exit` on the main thread follows the decision. `_exit` or `abort` called directly
+    skip atexit, so they count there, without logging.
+  - Uncounted (not hinted, or failed) means `svcExitProcess`. Horizon can't end another
+    thread; making every thread stop in order is M3 work.
+  - `nx_log_close` is idempotent across threads (atomic exchange). audren's close waits at most
+    1 s for its feeder; a feeder still running is left alone and logged.
 - **Logs before main and FFNx.log:**
   - A failure in FFNx's guest static block (static initialisation, before `nx_startup` opens
     nx.log) appends one fsynced line with its rc to `nx.log` before aborting. The next boot's

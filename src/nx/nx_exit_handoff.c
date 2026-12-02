@@ -36,3 +36,8 @@ int nx_exit_handoff_watch(const nx_exit_handoff *h, uint64_t now, uint64_t take_
     if (s == TAKEN && now - h->taken_at >= exit_limit) return NX_EXIT_EXIT_HUNG;
     return NX_EXIT_WAIT;
 }
+
+int nx_exit_decision(int32_t threads)
+{
+    return threads == 1 ? NX_EXIT_TO_LOADER : NX_EXIT_END_PROCESS;
+}
