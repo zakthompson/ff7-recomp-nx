@@ -8,8 +8,11 @@
 #include <switch.h>
 
 #define MAX_LOGGED_BLOCKS 40
+#define PIECE_32MB ((uint64_t)0x2000000)   /* one guest_mem_os_commit call's largest mapping (memspike's shape) */
+#define PIECE_2MB  ((uint64_t)0x200000)
 
 static int g_installed;
+static unsigned g_mapped_blocks;   /* mapped blocks the last nx_guest_window_log_blocks walk saw */
 
 static uint64_t window_base(void) { return (uint64_t)g_mem_base; }
 
@@ -35,7 +38,7 @@ uint64_t nx_guest_window_log_blocks(const char *when)
         return 0;
     }
     uint64_t mapped = 0;
-    unsigned n = 0;
+    unsigned n = 0, nmapped = 0;
     for (uint64_t addr = start; addr < end;) {
         MemoryInfo mi;
         u32 pi = 0;
@@ -46,7 +49,7 @@ uint64_t nx_guest_window_log_blocks(const char *when)
         }
         const uint64_t bend = mi.addr + mi.size, a = addr, b = bend < end ? bend : end;
         const int is_mapped = (mi.type & 0xFF) != MemType_Unmapped;
-        if (is_mapped) mapped += b - a;
+        if (is_mapped) mapped += b - a, nmapped++;
         if (n < MAX_LOGGED_BLOCKS)
             nx_logf("nx: guest window blocks (%s): [0x%" PRIx64 ",0x%" PRIx64 ") %" PRIu64 " MB: type 0x%02x (state 0x%x) "
                     "attr 0x%x perm 0x%x%s", when, a, b, (b - a) / NX_MB, mi.type & 0xFF, mi.type, mi.attr, mi.perm,
@@ -57,6 +60,7 @@ uint64_t nx_guest_window_log_blocks(const char *when)
     }
     nx_logf("nx: guest window blocks (%s): %u block(s)%s, %" PRIu64 " MB mapped of the %" PRIu64 " MB window", when, n,
             n > MAX_LOGGED_BLOCKS ? " (the first 40 logged)" : "", mapped / NX_MB, guest_mem_window_size() / NX_MB);
+    g_mapped_blocks = nmapped;
     return mapped;
 }
 
@@ -77,30 +81,72 @@ static void guest_window_release(void)
     guest_mem_os_release((void *)base, size);
     nx_logf("nx: guest window release: guest_mem_os_release(0x%" PRIx64 ", %" PRIu64 " MB) returned after %" PRIu64
             " us (its failures, if any, are in ff7.log as [guest_mem/nx])", base, size / NX_MB, tick_us(t0));
+    const unsigned blocks_before = g_mapped_blocks;
     uint64_t left = nx_guest_window_log_blocks("after release");
-    if (left) {
-        /* logged, not silent: what guest_mem_os_release left mapped would make the heap restore fail */
-        nx_logf("nx: guest window release: %" PRIu64 " MB still mapped: unmapping block by block", left / NX_MB);
-        for (uint64_t addr = base; addr < base + size;) {
+    if (!left) {
+        nx_logf("nx: guest window release: unmap shape that worked: whole range (guest_mem_os_release, one "
+                "svcUnmapPhysicalMemory per mapped block: %u block(s) for %" PRIu64 " MB, each spanning one or more "
+                "32 MB map calls)", blocks_before, before / NX_MB);
+    } else {
+        /* logged, not silent: what guest_mem_os_release left mapped would make the heap restore fail. First the shape
+         * the memory spike proved, exactly one map call's range (32 MB at base + k * 32 MB), then 2 MB pieces for any
+         * remainder. */
+        nx_logf("nx: guest window release: unmap shape whole range (guest_mem_os_release, %u block(s)) left %" PRIu64
+                " MB mapped: trying 32 MB pieces at base + k * 32 MB", blocks_before, left / NX_MB);
+        unsigned ok32 = 0, bad32 = 0, ok2 = 0, bad2 = 0;
+        for (uint64_t p = base; p + PIECE_32MB <= base + size; p += PIECE_32MB) {
             MemoryInfo mi;
             u32 pi = 0;
-            if (R_FAILED(svcQueryMemory(&mi, &pi, addr))) break;
-            const uint64_t bend = mi.addr + mi.size, b = bend < base + size ? bend : base + size;
-            if ((mi.type & 0xFF) != MemType_Unmapped) {
-                /* in 2 MB pieces: one refused piece does not keep the rest of the block mapped */
-                for (uint64_t p = addr; p < b;) {
-                    const uint64_t q = (p + 0x200000) & ~(uint64_t)0x1FFFFF, e = q < b ? q : b;
-                    const Result rc = svcUnmapPhysicalMemory((void *)p, e - p);
-                    if (R_FAILED(rc))
-                        nx_logf("nx: guest window release: svcUnmapPhysicalMemory(0x%" PRIx64 ", 0x%" PRIx64 ") rc 0x%x", p,
-                                e - p, (unsigned)rc);
-                    p = e;
-                }
+            /* only a piece wholly inside one mapped block */
+            if (R_FAILED(svcQueryMemory(&mi, &pi, p)) || (mi.type & 0xFF) == MemType_Unmapped ||
+                mi.addr + mi.size < p + PIECE_32MB)
+                continue;
+            const Result rc = svcUnmapPhysicalMemory((void *)p, PIECE_32MB);
+            if (R_SUCCEEDED(rc)) {
+                ok32++;
+            } else {
+                bad32++;
+                nx_logf("nx: guest window release: 32 MB piece svcUnmapPhysicalMemory(0x%" PRIx64 ", 32 MB) rc 0x%x", p,
+                        (unsigned)rc);
             }
-            if (bend <= addr) break;
-            addr = bend;
         }
-        left = nx_guest_window_log_blocks("after the block-by-block unmap");
+        nx_logf("nx: guest window release: 32 MB pieces: %u unmapped, %u refused", ok32, bad32);
+        left = nx_guest_window_log_blocks("after the 32 MB pieces");
+        if (left) {
+            nx_logf("nx: guest window release: %" PRIu64 " MB still mapped: trying 2 MB pieces", left / NX_MB);
+            for (uint64_t addr = base; addr < base + size;) {
+                MemoryInfo mi;
+                u32 pi = 0;
+                if (R_FAILED(svcQueryMemory(&mi, &pi, addr))) break;
+                const uint64_t bend = mi.addr + mi.size, b = bend < base + size ? bend : base + size;
+                if ((mi.type & 0xFF) != MemType_Unmapped) {
+                    /* one refused piece does not keep the rest of the block mapped */
+                    for (uint64_t p = addr; p < b;) {
+                        const uint64_t q = (p + PIECE_2MB) & ~(PIECE_2MB - 1), e = q < b ? q : b;
+                        const Result rc = svcUnmapPhysicalMemory((void *)p, e - p);
+                        if (R_SUCCEEDED(rc)) {
+                            ok2++;
+                        } else {
+                            bad2++;
+                            if (bad2 <= 16)
+                                nx_logf("nx: guest window release: 2 MB piece svcUnmapPhysicalMemory(0x%" PRIx64 ", 0x%" PRIx64
+                                        ") rc 0x%x", p, e - p, (unsigned)rc);
+                        }
+                        p = e;
+                    }
+                }
+                if (bend <= addr) break;
+                addr = bend;
+            }
+            nx_logf("nx: guest window release: 2 MB pieces: %u unmapped, %u refused (the first 16 refusals logged)", ok2,
+                    bad2);
+            left = nx_guest_window_log_blocks("after the 2 MB pieces");
+        }
+        nx_logf("nx: guest window release: unmap shape that worked: %s (whole range: no; 32 MB pieces %u ok / %u "
+                "refused; 2 MB pieces %u ok / %u refused)",
+                left ? "none (memory is still mapped)" : !ok2 && ok32 ? "32 MB pieces (one map call each)"
+                : !ok32 && ok2 ? "2 MB pieces" : "32 MB pieces, then 2 MB pieces for the rest",
+                ok32, bad32, ok2, bad2);
     }
     log_used("after release");
     nx_logf("[check] %s guest window released: %" PRIu64 " MB mapped before, %" PRIu64 " MB still mapped",

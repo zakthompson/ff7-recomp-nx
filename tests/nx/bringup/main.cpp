@@ -102,11 +102,16 @@ __attribute__((format(printf, 1, 2))) void info(const char *fmt, ...)
 
 uint64_t us_since(uint64_t t0) { return (armGetSystemTick() - t0) * 1000000 / armGetSystemTickFreq(); }
 uint64_t ms_since(uint64_t t0) { return us_since(t0) / 1000; }
+// nx_logf lines carry no time: the applet, focus, display and loop-gap lines say how long after main's start they
+// happened ("t+N ms"), so a paused process, a broken focus path and a HOME press that never came look different.
+uint64_t g_t_start;
+uint64_t t_ms() { return ms_since(g_t_start); }
 
 const char *op_mode_name(int m)
 {
     return m == AppletOperationMode_Handheld ? "handheld" : m == AppletOperationMode_Console ? "docked" : "?";
 }
+int fs_now() { return (int)appletGetFocusState(); }
 const char *focus_name(int f)
 {
     return f == AppletFocusState_InFocus ? "InFocus" : f == AppletFocusState_OutOfFocus ? "OutOfFocus"
@@ -121,19 +126,26 @@ void on_applet_hook(AppletHookType hook, void *)
     static const char *const names[] = {"FocusState", "OperationMode", "PerformanceMode", "ExitRequest", "Resume",
                                         "CaptureButtonShortPressed", "AlbumScreenShotTaken", "RequestToDisplay"};
     const char *name = (unsigned)hook < sizeof names / sizeof names[0] ? names[hook] : "?";
-    nx_logf("bringup: applet message %s (hook %d): focus %s, operation mode %s, performance mode %d", name, (int)hook,
-            focus_name((int)appletGetFocusState()), op_mode_name((int)appletGetOperationMode()),
+    nx_logf("bringup: [t+%" PRIu64 " ms] applet message %s (hook %d): focus %s, operation mode %s, performance mode %d",
+            t_ms(), name, (int)hook, focus_name((int)appletGetFocusState()), op_mode_name((int)appletGetOperationMode()),
             (int)appletGetPerformanceMode());
 }
 
 // ---- cores ------------------------------------------------------------------------------------------------------
 void core_probe(void *arg) { static_cast<std::atomic<int> *>(arg)->store((int)svcGetCurrentProcessorNumber()); }
 
-// Runs core_probe on `core`; returns the processor it ran on, -1 if the thread could not be made or started.
+// Static, not on run_on_core's stack: a thread that does not finish in time is left running (and its Thread linked
+// into libounce's thread list), so neither may go away under it.
+Thread g_core_thread[4];
+std::atomic<int> g_core_cpu[4];
+
+// Runs core_probe on `core` (0..3); returns the processor it ran on, -1 if the thread could not be made or started or
+// did not finish within 1 s (a starved core must not hang the bring-up at its first step).
 int run_on_core(int core)
 {
-    std::atomic<int> cpu{-1};
-    Thread t;
+    Thread &t = g_core_thread[core];
+    std::atomic<int> &cpu = g_core_cpu[core];
+    cpu.store(-1);
     Result rc = threadCreate(&t, core_probe, &cpu, nullptr, 0x10000, 0x2C, core);
     if (R_FAILED(rc)) {
         nx_logf("bringup: core %d: threadCreate(prio 0x2C) failed rc 0x%x", core, (unsigned)rc);
@@ -145,9 +157,16 @@ int run_on_core(int core)
         threadClose(&t);
         return -1;
     }
-    const Result wrc = threadWaitForExit(&t);
+    const uint64_t t0 = armGetSystemTick();
+    const Result wrc = svcWaitSynchronizationSingle(t.handle, 1000000000ull);
+    if (R_FAILED(wrc)) {
+        check(false, "core %d test thread did not finish within 1 s (wait rc 0x%x, processor seen %d): left running, "
+                     "not closed", core, (unsigned)wrc, cpu.load());
+        return -1;
+    }
     threadClose(&t);
-    nx_logf("bringup: core %d: test thread ran on processor %d (join rc 0x%x)", core, cpu.load(), (unsigned)wrc);
+    nx_logf("bringup: core %d: test thread ran on processor %d (finished in %" PRIu64 " us)", core, cpu.load(),
+            us_since(t0));
     return cpu.load();
 }
 
@@ -456,6 +475,7 @@ void hid_names(u64 b, char *out, size_t n)
 int main(int argc, char **argv)
 {
     (void)argc, (void)argv;
+    g_t_start = armGetSystemTick();
     nx_startup();   // registers the heap restore (atexit); an applet-mode launch ends here with its message
     nx_logf("bringup: start (M2 Task 14: cores, guest window, audio, Vulkan, pad, display, focus; Plus exits)");
     appletHook(&g_hook, on_applet_hook, nullptr);
@@ -539,7 +559,8 @@ int main(int argc, char **argv)
     int focus = (int)appletGetFocusState();
     int parked = 0;
     unsigned op_changes = 0, size_changes = 0, parks = 0, resumes = 0;
-    u64 park_tick = 0;
+    u64 park_tick = 0, prev_iter = 0;
+    unsigned gaps = 0;
 
     info("now: press A, B, X and Y (red, green, blue, white), hold Y for the tone, dock and undock, HOME for 5 s and "
          "back, then Plus");
@@ -559,31 +580,42 @@ int main(int argc, char **argv)
             break;
         }
         const u64 now = armGetSystemTick();
+        // An iteration takes a frame (or 50 ms parked). More than 1 s since the last one: the process did not run -
+        // AM can pause it on HOME before main sees FocusStateChanged(Background), and on resume focus reads InFocus
+        // again, so without this line nothing would show the HOME visit at all.
+        if (prev_iter && now - prev_iter > freq) {
+            ++gaps;
+            nx_logf("bringup: [t+%" PRIu64 " ms] the loop did not run for %" PRIu64 " ms (process paused by the system?); "
+                    "focus now %s, operation mode %s", t_ms(), (now - prev_iter) * 1000 / freq, focus_name(fs_now()),
+                    op_mode_name((int)appletGetOperationMode()));
+        }
+        prev_iter = now;
 
         const int om = (int)appletGetOperationMode();
         if (om != op_mode) {
             ++op_changes;
-            info("operation mode change #%u: %s -> %s", op_changes, op_mode_name(op_mode), op_mode_name(om));
+            info("[t+%" PRIu64 " ms] operation mode change #%u: %s -> %s", t_ms(), op_changes, op_mode_name(op_mode),
+                 op_mode_name(om));
             op_mode = om;
         }
         const int fs = (int)appletGetFocusState();
         if (fs != focus) {
-            nx_logf("bringup: focus %s -> %s", focus_name(focus), focus_name(fs));
+            nx_logf("bringup: [t+%" PRIu64 " ms] focus %s -> %s", t_ms(), focus_name(focus), focus_name(fs));
             focus = fs;
         }
         const nx_focus_action fa = nx_focus_step(&parked, fs);
         if (fa == NX_PARK) {
             ++parks;
             park_tick = now;
-            info("focus park #%u: nx_focus_step -> NX_PARK (focus %s): no frames drawn, audio paused", parks,
-                 focus_name(fs));
+            info("[t+%" PRIu64 " ms] focus park #%u: nx_focus_step -> NX_PARK (focus %s): no frames drawn, audio paused",
+                 t_ms(), parks, focus_name(fs));
             if (audio) ff7_audio_out_pause(1);
             nx_log_sync_game();
         } else if (fa == NX_RESUME) {
             ++resumes;
-            info("focus resume #%u: nx_focus_step -> NX_RESUME (focus %s) after %" PRIu64 " ms parked: drawing again, "
-                 "audio resumed",
-                 resumes, focus_name(fs), (now - park_tick) * 1000 / freq);
+            info("[t+%" PRIu64 " ms] focus resume #%u: nx_focus_step -> NX_RESUME (focus %s) after %" PRIu64
+                 " ms parked: drawing again, audio resumed",
+                 t_ms(), resumes, focus_name(fs), (now - park_tick) * 1000 / freq);
             if (audio) ff7_audio_out_pause(0);
             nx_log_sync_game();
             t_sec = now;   // the per-second counts restart
@@ -600,11 +632,12 @@ int main(int argc, char **argv)
         const uint32_t ow = disp.w, oh = disp.h;
         if (nx_display_poll(&disp, (uint32_t)pw, (uint32_t)ph)) {
             ++size_changes;
-            info("display size change #%u: %ux%u -> %dx%d (operation mode %s)", size_changes, (unsigned)ow,
-                 (unsigned)oh, pw, ph, op_mode_name(op_mode));
+            info("[t+%" PRIu64 " ms] display size change #%u: %ux%u -> %dx%d (operation mode %s)", t_ms(), size_changes,
+                 (unsigned)ow, (unsigned)oh, pw, ph, op_mode_name(op_mode));
         }
         if (pw > 0 && ph > 0 && ((uint32_t)pw != width || (uint32_t)ph != height)) {
-            nx_logf("bringup: bgfx::reset %ux%u -> %dx%d", (unsigned)width, (unsigned)height, pw, ph);
+            nx_logf("bringup: [t+%" PRIu64 " ms] bgfx::reset %ux%u -> %dx%d", t_ms(), (unsigned)width,
+                    (unsigned)height, pw, ph);
             width = (uint32_t)pw, height = (uint32_t)ph;
             bgfx::SwapChain sc;   // neutral fields keep their value; only the size changes
             sc.width = width;
@@ -717,9 +750,9 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < 4; i++)
         nx_logf("bringup: pad %s: %s", kFace[i].name,
                 pad_result[i] == 1 ? "PASS" : pad_result[i] < 0 ? "FAIL" : "not pressed (alone)");
-    info("display: %u operation-mode change(s), %u window-size change(s); focus: %u park(s), %u resume(s); tone "
-         "frames %" PRIu64,
-         op_changes, size_changes, parks, resumes, g_tone_frames.load());
+    info("display: %u operation-mode change(s), %u window-size change(s); focus: %u park(s), %u resume(s); %u loop "
+         "gap(s) over 1 s; tone frames %" PRIu64,
+         op_changes, size_changes, parks, resumes, gaps, g_tone_frames.load());
     nx_log_sync_game();
 
     bgfx::shutdown();
