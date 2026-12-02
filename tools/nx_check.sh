@@ -3,7 +3,7 @@
 # of a tier, never stops at the first failure, prints a pass/fail table, exits 1 if any failed.
 # usage: bash tools/nx_check.sh [--fast | --full]
 #   --fast (default)  the guest-cast lint (must report 0 findings), pytest tests/lint tests/nx,
-#                     tools/test_guest_mem.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh,
+#                     tools/test_guest_mem.sh, tools/test_ffnx_abi.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh,
 #                     tests/nx/test_setup_guard.sh (setup.sh's unexported-work guard, scratch repos)
 #   --full            fast, then tools/build_headless_mac.sh, tools/run_headless_mac.sh --all-bases,
 #                     tools/interp_difftest.sh 6000 4 and tools/build_headless_android_flat.sh
@@ -80,6 +80,7 @@ step lint            "$PY" tools/lint_guest_casts.py "${LINT_PATHS[@]}"
 step pytest          "$PY" -m pytest -q tests/lint tests/nx
 step test_guest_mem  bash tools/test_guest_mem.sh
 step test_paths      bash tools/test_paths.sh
+step test_ffnx_abi   bash tools/test_ffnx_abi.sh
 step pcrecomp_selftests bash tools/run_pcrecomp_selftests.sh
 step test_mods       bash tools/test_mods.sh
 step setup_guard     bash tests/nx/test_setup_guard.sh

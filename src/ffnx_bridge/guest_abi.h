@@ -60,7 +60,14 @@ inline uint32_t va_of(const void *p) {
     if (p && !is_guest_ptr(p)) fatal("host pointer given to the guest (not guest memory)", reinterpret_cast<uintptr_t>(p));
     return H2G(p);
 }
-template <typename T> inline T *ptr_of_raw(uint32_t va) { return static_cast<T *>(G2H(va)); }
+// A function pointer is the guest VA itself, as a value that is never dereferenced (the only
+// things done with one are comparing it and handing it back, where an integer-classified VA
+// or a pooled thunk is chosen by type, see put_arg / gfn_t). It is not G2H'd: that would be a
+// host address, which is no guest function.
+template <typename T> inline T *ptr_of_raw(uint32_t va) {
+    if constexpr (std::is_function_v<T>) return reinterpret_cast<T *>(static_cast<uintptr_t>(va));   // host-only: a VA kept as a value, never dereferenced
+    else return static_cast<T *>(G2H(va));
+}
 
 // ---- host handles: opaque host objects the game only stores and hands back ----------
 // FFNx's open_lgp_file returns a FILE* that the game keeps in its LGP tables and FFNx's
@@ -252,10 +259,9 @@ struct bounce_scope {
 // Argument -> guest stack words.
 template <typename A> inline void put_arg(uint32_t *&w, A a) {
     if constexpr (std::is_pointer_v<A> && std::is_function_v<std::remove_pointer_t<A>>) {
-        // A native callback handed to the game: give it a guest-callable thunk.
-        uintptr_t p = reinterpret_cast<uintptr_t>(a);
-        *w++ = !a ? 0 : p <= 0xFFFFFFFFu ? static_cast<uint32_t>(p)
-                                           : host_pool<std::remove_pointer_t<A>>::va_for(a);
+        // A native callback handed to the game: give it a guest-callable thunk, whatever its
+        // numeric value (a host pointer can be below 4 GB; a guest VA travels as an integer).
+        *w++ = !a ? 0 : host_pool<std::remove_pointer_t<A>>::va_for(a);
     }
     else if constexpr (std::is_same_v<A, const char *>) {
         // Read-only strings may be host literals (FFNx passes __FILE__ to the game's debug
@@ -472,8 +478,8 @@ template <typename R, typename T, typename... A>
 inline uint32_t thiscall_va_of(R (*f)(T, A...)) { return host_pool_this<R(T, A...)>::va_for(f); }
 
 // ---- gfn<Sig>: a 4-byte function pointer in game memory --------------------------------
-// From a value below 4 GB it is a guest address (a game function, or a cast integer as
-// in FFNx's externals tables); from a native function it is a pooled thunk.
+// From an integer it is a guest address (a game function, as in FFNx's externals tables);
+// from a native function pointer, of whatever numeric value, it is a pooled thunk.
 
 enum class cc { cdecl_, stdcall_, thiscall_ };
 
@@ -488,11 +494,9 @@ public:
     gfn_t(fp f) { *this = f; }
     static gfn_t from_va(uint32_t va) { gfn_t g; g.va_ = va; return g; }
     gfn_t &operator=(fp f) {
-        uintptr_t a = reinterpret_cast<uintptr_t>(f);
         if (!f) va_ = 0;
-        else if (a <= 0xFFFFFFFFu) va_ = static_cast<uint32_t>(a);            // guest address
         else if constexpr (C == cc::cdecl_) va_ = host_pool<R(A...)>::va_for(f);
-        else fatal("native function stored as a stdcall/thiscall guest pointer", a);
+        else fatal("native function stored as a stdcall/thiscall guest pointer", reinterpret_cast<uintptr_t>(f));
         return *this;
     }
     gfn_t &operator=(std::nullptr_t) { va_ = 0; return *this; }
@@ -525,9 +529,9 @@ public:
     gfn_t(std::nullptr_t) {}
     gfn_t(fp f) { *this = f; }
     gfn_t &operator=(fp f) {
-        uintptr_t a = reinterpret_cast<uintptr_t>(f);
-        if (a > 0xFFFFFFFFu) fatal("native variadic function stored as a guest pointer", a);
-        va_ = static_cast<uint32_t>(a);
+        if (f) fatal("native variadic function stored as a guest pointer (store its VA as an integer)",
+                     reinterpret_cast<uintptr_t>(f));
+        va_ = 0;
         return *this;
     }
     template <typename I, typename = std::enable_if_t<std::is_integral_v<I>>>

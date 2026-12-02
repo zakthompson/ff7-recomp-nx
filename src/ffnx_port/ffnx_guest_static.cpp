@@ -9,6 +9,10 @@
 // then it goes into a free gap /proc/self/maps shows, away from where the guest heap and the
 // VirtualAlloc region usually go. The patches take the address as it is, so any place below
 // 2 GB works; save states note a moved block (ff7_savestate.c).
+// Base mode (no RECOMP_FLAT_MEMORY; Mac, Switch): the block is guest [0x6B000000, +64 KB) inside the
+// guest window, made on first use: this runs from static initialisation, so it initialises the
+// window itself (guest_mem_init is idempotent) and commits the range. The mmap and
+// /proc/self/maps paths below are flat mode only.
 // ffnx_guest.h's ffnx_guest_static<T> / ffnx_guest_static_copy hand out its pieces.
 #include <sys/mman.h>
 #include <cerrno>
@@ -17,18 +21,22 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include "guest_mem.h"
 #undef fopen   // ffnx_prelude.h's guest-path fopen: these are host paths, read at load time
 
 namespace {
 constexpr uintptr_t k_usual = 0x6B000000u;
 constexpr size_t k_size = 0x10000u;   // 64 KB
+#ifdef RECOMP_FLAT_MEMORY
 constexpr uintptr_t k_lo = 0x01000000u;   // above the exe image
 constexpr uintptr_t k_hi = 0x7F000000u;   // below win32hle's synthetic shim addresses
 constexpr uintptr_t k_heap_lo = 0x33000000u, k_heap_hi = 0x6B000000u;   // FF7_ARENA_LO..FF7_VM_HI
+#endif
 uintptr_t g_base;
 uintptr_t g_next;
 std::mutex g_lock;
 
+#ifdef RECOMP_FLAT_MEMORY
 bool reserve(uintptr_t at) {
     void *p = mmap(reinterpret_cast<void *>(at), k_size, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
@@ -67,11 +75,24 @@ uintptr_t free_gap(uintptr_t lo, uintptr_t hi) {
     consider(hi);
     return best;
 }
+#endif  // RECOMP_FLAT_MEMORY
 }  // namespace
 
 void *ffnx_guest_static_alloc(size_t n, size_t align) {
     std::lock_guard<std::mutex> lk(g_lock);
     if (!g_base) {
+#ifndef RECOMP_FLAT_MEMORY
+        if (!g_mem_base && guest_mem_init(GUEST_WINDOW_SIZE, 0) != 0) {
+            std::fprintf(stderr, "[ffnx] FATAL: cannot reserve the guest window for the guest static block\n");
+            std::abort();
+        }
+        if (guest_mem_commit((uint32_t)k_usual, (uint32_t)(k_usual + k_size)) != 0) {
+            std::fprintf(stderr, "[ffnx] FATAL: cannot commit the guest static block at 0x%08lX\n",
+                         (unsigned long)k_usual);
+            std::abort();
+        }
+        g_base = k_usual;
+#else
         if (simulate_taken() && reserve(k_usual))
             std::fprintf(stderr, "[ffnx] test: 0x%08lX occupied\n", (unsigned long)k_usual);
         if (reserve(k_usual)) g_base = k_usual;
@@ -91,6 +112,7 @@ void *ffnx_guest_static_alloc(size_t n, size_t align) {
         if (g_base != k_usual)
             std::fprintf(stderr, "[ffnx] 0x%08lX is in use: guest static block at 0x%08lX\n",
                          (unsigned long)k_usual, (unsigned long)g_base);
+#endif
         g_next = g_base;
     }
     if (align < 4) align = 4;
@@ -100,7 +122,11 @@ void *ffnx_guest_static_alloc(size_t n, size_t align) {
         std::abort();
     }
     g_next = at + n;
+#ifdef RECOMP_FLAT_MEMORY
     return reinterpret_cast<void *>(at);   // zeroed (fresh anonymous pages)
+#else
+    return G2H((uint32_t)at);              // zeroed (committed, fresh pages)
+#endif
 }
 
 // Where the block is (save states record it); its usual place before anything was allocated.
