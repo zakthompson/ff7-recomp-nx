@@ -15,6 +15,10 @@
 #include "nx_log.h"
 #include "nx_startup.h"
 
+// bgfx's Vulkan start-up trace (patches/bgfx/0004, extended to NX by 0011): in release builds the renderer's
+// BX_TRACE lines and failed BX_WARN checks go to this in-memory buffer, not to the callback below.
+extern "C" const char *ff7_bgfx_vk_trace();
+
 namespace {
 
 constexpr uint32_t kRunSeconds = 5;
@@ -22,8 +26,9 @@ constexpr uint32_t kReset = BGFX_RESET_VSYNC;
 // One clear colour per second (RGBA), so a photo or a look at the screen shows frames are presented.
 constexpr uint32_t kColours[] = {0x2050c0ff, 0xc03020ff, 0x20a040ff, 0xc0a020ff, 0x8020c0ff};
 
-// bgfx's fatal errors and traces to nx.log. A fatal error that is not a debug check ends the program through
-// nx_fatal (logged, shown, heap restored) in place of bgfx's abort(), which would leave no trace.
+// bgfx's fatal errors to nx.log. A fatal error that is not a debug check ends the program through nx_fatal (logged,
+// shown, heap restored) in place of bgfx's abort(), which would leave no trace. traceVargs is called only by a debug
+// bgfx (BX_CONFIG_DEBUG=1); this release build's renderer traces are in ff7_bgfx_vk_trace() (log_vk_trace).
 struct NxBgfxCallback final : bgfx::CallbackI {
     void fatal(const char *file, uint16_t line, bgfx::Fatal::Enum code, const char *str) override
     {
@@ -54,6 +59,27 @@ struct NxBgfxCallback final : bgfx::CallbackI {
 };
 
 NxBgfxCallback g_callback;
+
+// The whole Vulkan start-up trace to nx.log, in one write.
+void log_vk_trace(const char *why)
+{
+    const char *t = ff7_bgfx_vk_trace();
+    if (!t || !*t) {
+        nx_logf("bringup: bgfx Vulkan trace (%s): empty", why);
+        return;
+    }
+    nx_logf("bringup: bgfx Vulkan trace (%s):\n%s", why, t);
+}
+
+// bgfx is running a renderer other than Vulkan (no fallback is asked for, but device loss can switch to Noop):
+// the trace says why; then the program ends.
+[[noreturn]] void fatal_not_vulkan(const char *when)
+{
+    nx_logf("bringup: %s: bgfx's renderer is %s, not Vulkan", when, bgfx::getRendererName(bgfx::getRendererType()));
+    log_vk_trace(when);
+    nx_heap_log_usage();
+    nx_fatal("bgfx is not running Vulkan (OunceVK); see nx.log.");
+}
 
 void log_window(NWindow *nw, const char *when, uint32_t *w, uint32_t *h)
 {
@@ -101,15 +127,19 @@ int main(int argc, char **argv)
     init.swapChain.height = height;
     init.reset = kReset;
     init.callback = &g_callback;
-    nx_logf("bringup: bgfx::init(Vulkan, nwh %p, %ux%u, reset 0x%x)", (void *)nw, (unsigned)width, (unsigned)height,
+    init.fallback = false;   // a Vulkan failure must fail init, not quietly give the Noop renderer
+    nx_logf("bringup: bgfx::init(Vulkan, no fallback, nwh %p, %ux%u, reset 0x%x)", (void *)nw, (unsigned)width, (unsigned)height,
             (unsigned)kReset);
     const u64 freq = armGetSystemTickFreq();
     const u64 t_init = armGetSystemTick();
     if (!bgfx::init(init)) {
         nx_logf("bringup: bgfx::init failed after %" PRIu64 " ms", (armGetSystemTick() - t_init) * 1000 / freq);
+        log_vk_trace("bgfx::init failed");
         nx_heap_log_usage();
         nx_fatal("bgfx::init (Vulkan on OunceVK) failed; see nx.log.");
     }
+    if (bgfx::getRendererType() != bgfx::RendererType::Vulkan) fatal_not_vulkan("after bgfx::init");
+    log_vk_trace("bgfx::init ok");
     const bgfx::Caps *caps = bgfx::getCaps();
     nx_logf("bringup: bgfx::init ok in %" PRIu64 " ms: renderer %s, vendor 0x%04x device 0x%04x, %u GPU(s), "
             "homogeneousDepth %d, originBottomLeft %d, maxTextureSize %u",
@@ -154,9 +184,10 @@ int main(int argc, char **argv)
         const u64 now = armGetSystemTick();
         if (now - t_sec >= freq) {
             const bgfx::Stats *st = bgfx::getStats();
-            nx_logf("bringup: second %u: %u frames, backbuffer %ux%u, gpu mem used %" PRId64 " of %" PRId64,
-                    (unsigned)second, (unsigned)frames_sec, (unsigned)st->width, (unsigned)st->height,
-                    (int64_t)st->gpuMemoryUsed, (int64_t)st->gpuMemoryMax);
+            nx_logf("bringup: second %u: renderer %s, %u frames, backbuffer %ux%u, gpu mem used %" PRId64 " of %" PRId64,
+                    (unsigned)second, bgfx::getRendererName(bgfx::getRendererType()), (unsigned)frames_sec,
+                    (unsigned)st->width, (unsigned)st->height, (int64_t)st->gpuMemoryUsed, (int64_t)st->gpuMemoryMax);
+            if (bgfx::getRendererType() != bgfx::RendererType::Vulkan) fatal_not_vulkan("during the clear loop");
             frames_sec = 0;
             t_sec = now;
             ++second;

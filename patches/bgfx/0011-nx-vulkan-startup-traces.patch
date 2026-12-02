@@ -1,0 +1,38 @@
+diff --git a/src/renderer_vk.cpp b/src/renderer_vk.cpp
+index e03430643..5f7e3040e 100644
+--- a/src/renderer_vk.cpp
++++ b/src/renderer_vk.cpp
+@@ -10,10 +10,13 @@
+ #	include "renderer_vk.h"
+ #	include "video_vk.h"
+ 
+-#if BX_PLATFORM_ANDROID && !BX_CONFIG_DEBUG
++#if (BX_PLATFORM_ANDROID || BX_PLATFORM_NX) && !BX_CONFIG_DEBUG   // FF7Recomp (ff7-recomp-nx): and Switch 2
+ // FF7Recomp: Vulkan start-up traces kept in release builds (in memory; ff7_bgfx_vk_trace()):
+ // when Vulkan does not start on a device, the reason goes to the game's log.
+ #	include <stdarg.h>
++#	if BX_PLATFORM_NX
++#		include <stdio.h> // vsnprintf (FF7Recomp: newlib does not get it through bgfx's headers)
++#	endif // BX_PLATFORM_NX
+ #if BX_PLATFORM_ANDROID
+ // FF7Recomp: frame generation (src/ffnx_port/framegen.h)
+ extern "C"
+@@ -47,6 +50,18 @@ namespace bgfx { namespace vk {
+ extern "C" const char* ff7_bgfx_vk_trace() { return bgfx::vk::s_ff7Trace; }
+ #	undef BX_TRACE
+ #	define BX_TRACE(_format, ...) ::bgfx::vk::ff7Trace(_format, ##__VA_ARGS__)
++#	if BX_PLATFORM_NX
++// FF7Recomp (ff7-recomp-nx): failed BX_WARN checks too (e.g. "vkCreateViSurfaceNN failed"), which
++// say why a Vulkan step failed; the condition is evaluated as in debug builds.
++#		undef BX_WARN
++#		define BX_WARN(_condition, _format, ...)                                     \
++			BX_MACRO_BLOCK_BEGIN                                                    \
++				if (!(_condition) )                                                 \
++				{                                                                   \
++					::bgfx::vk::ff7Trace("WARN " _format, ##__VA_ARGS__);           \
++				}                                                                   \
++			BX_MACRO_BLOCK_END
++#	endif // BX_PLATFORM_NX
+ #endif
+ 
+ 

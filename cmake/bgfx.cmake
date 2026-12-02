@@ -117,7 +117,7 @@ if(ANDROID AND FF7_BGFX_RENDERERS STREQUAL "android")
 elseif(ANDROID)
   target_link_libraries(bgfx PUBLIC android log dl)
 elseif(FF7_BGFX_RENDERERS STREQUAL "nx")
-  # nx_vk: the 6 global Vulkan entry points by name (patches/bgfx/0010) and ff7_bgfx_vk_trace. Built without
+  # nx_vk: the 6 global Vulkan entry points by name (patches/bgfx/0010). Built without
   # VK_NO_PROTOTYPES against OunceVK's headers; vulkan is libouncevk (a linker script: -louncevk -lstdc++ -lm).
   add_library(nx_vk STATIC "${FF7_ROOT}/src/nx/nx_vk_imports.c")
   target_compile_options(nx_vk PRIVATE -Wall -Werror)

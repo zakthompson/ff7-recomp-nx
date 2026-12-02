@@ -129,8 +129,8 @@ else()
   target_sources(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/framegen_off.cpp")
 endif()
 # ff7_bgfx_vk_trace (FFNx's renderer.cpp) comes from patches/bgfx/0004, in bgfx's Android
-# Vulkan renderer, and on Switch 2 from nx_vk (src/nx/nx_vk_imports.c, cmake/bgfx.cmake); any
-# other bgfx build gets the "no trace" answer.
+# Vulkan renderer (and Switch 2's: patches/bgfx/0011 extends 0004's guard to NX); any other
+# bgfx build gets the "no trace" answer.
 if(NOT (ANDROID AND FF7_BGFX_RENDERERS STREQUAL "android") AND NOT FF7_BGFX_RENDERERS STREQUAL "nx")
   target_sources(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/bgfx_trace_off.cpp")
 endif()
