@@ -159,8 +159,7 @@ The fork is called **ff7-recomp-nx**.
      our own (upstream's `server/` code on Zak's Cloudflare account; Zak creates the
      account). Until one exists, the Community page says it is unavailable.
 8. **Test loop.**
-   - Claude builds and uploads over FTP (Switch 2: 192.168.1.30:1337, from the nx2-relink
-     notes; confirm) and says what to test.
+   - Claude builds and uploads over FTP (Switch 2: 192.168.1.27:1337) and says what to test.
    - Zak runs the test, describes what he saw when logs aren't enough, and says when the
      FTP server is back up.
    - Claude then reads the logs over FTP.
@@ -382,7 +381,7 @@ portlibs if the package is missing). The launcher writes `FFNx.toml` and the pro
 | M2 | Switch 2 boot: nx platform layer, bgfx Vulkan on VI, FFNx, input, audio | FF7 title screen with music on Switch 2, controller moves the cursor |
 | M3 | Switch 2 playable with engine features | New game to Sector 7 slums on Switch 2; save/load (game and save state), widescreen, 60 FPS, boosters, quick menu, a data mod + a hext mod via a hand-written profile; no crash in 30 min |
 | M4 | Launcher (borealis) + PC builder v1 (local FF7 folder) | From a clean SD: builder output copied, launcher installs a catalog mod, changes settings, plays, quits back to launcher |
-| M5 | Switch 1: GLES renderer, memory budget, portlibs | M3's test on Switch 1 in title-takeover mode, docked and handheld |
+| M5 | Switch 1: GLES renderer, memory budget, portlibs, 60 FPS performance work | M3's test on Switch 1 in title-takeover mode, docked and handheld, holding 60 FPS in the base game (frame-time log over a field walk, a world-map run and a battle; no mods) |
 | M6 | Native Steam: QR sign-in, achievements, cloud saves, builder download | Achievement unlock reaches Steam; a save round-trips with the PC game; the builder downloads and verifies the game |
 | M7 | Release: builder packaging (Docker + native), kit publishing, README, CI | A fresh machine builds SD folders for both consoles from the README alone |
 
@@ -415,8 +414,18 @@ portlibs if the package is missing). The launcher writes `FFNx.toml` and the pro
 2. **Base-offset completeness.** Missed casts show up as crashes far from the cause. Mitigated
    by: the lint; running the Mac headless runner with the window placed above 4 GB, so any
    truncated pointer faults at once; and `H2G` range asserts in debug builds.
-3. **Performance on Switch 1** (A57 at 1 GHz, nouveau GL): the target is 30 FPS solid and
-   60 FPS fields where possible. 120 FPS is not offered there.
+3. **Performance on Switch 1** (A57 at 1 GHz, nouveau GL).
+   - **Target (Zak, 2026-12-02):** a solid 60 FPS for the base game everywhere: field, world
+     map, battle and menus. Heavy mod lists may dip, which is accepted.
+   - **Reaching it is part of M5,** not a stretch goal. The work:
+     - profile on the console (per-frame CPU time in the lifted code, FFNx and the driver);
+     - an `-O2` and possibly LTO build of the generated code if `-O1` is the bottleneck;
+     - the `g_mem_base` invariant (section 6.2);
+     - CPU boost mode while the game runs (`appletSetCpuBoostMode`) where allowed;
+     - the game thread on its own core;
+     - pipeline and shader caches warmed on the SD card;
+     - GL state-change reduction in the bgfx GLES backend.
+   - 120 FPS is not offered on Switch 1.
 4. **Memory on Switch 1:** heavy texture mods may not fit. The launcher warns from the
    profile's texture size.
 5. **Loader support for relaunch** (`envSetNextLoad`) on Switch 2's HBLauncher.
