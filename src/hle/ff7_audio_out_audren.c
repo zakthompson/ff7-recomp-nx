@@ -8,13 +8,21 @@
  * every source (ff7_audio_out_mix.c: the DirectSound mix and FFNx's SoLoud on its null driver),
  * converts to s16 and queues it. ff7_audio_out_pause stops the voice (its queued buffers are
  * dropped) and stops calling the sources; resume restarts the voice and the feeder refills it.
- * The driver is not thread safe: g_lock guards it between the feeder and pause.
+ * The driver is not thread safe: g_lock guards it between the feeder, pause and close.
  *
- * Every failure is logged with its result code (stderr: ff7.log on the console, src/nx/nx_log.c).
- * Nothing is torn down at exit: the feeder runs until the process ends and the OS reclaims audren.
+ * Every failure is logged with its result code (stderr: ff7.log on the console, src/nx/nx_log.c,
+ * which fsyncs each line). The feeder's own lines (refused wave buffers, underruns, update failures)
+ * are rate-limited (the first 5, then every 500th) and written after g_lock is released.
+ *
+ * Teardown: a normal exit (the game thread returns, nx_main returns, exit()) hands the heap back to
+ * the loader and the process lives on, so open registers ff7_audio_out_close with atexit. It runs
+ * before the heap restore and the static destructors (both registered earlier): the feeder is
+ * stopped and joined first, then the voice, the driver and audren are closed and the mempool freed.
+ * svcExitProcess (M2-R22) skips it; the OS reclaims everything there.
  */
 #include <malloc.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <switch.h>
 #include "ff7_audio_out_mix.h"
@@ -39,42 +47,56 @@ static size_t g_pool_sz;
 static AudioDriverWaveBuf g_wb[AR_NBUF];
 static float g_mixbuf[AR_FRAMES * 2], g_scratch[AR_FRAMES * 2];
 static Thread g_thread;
-static int g_open, g_paused;
+static int g_open, g_paused, g_quit, g_atexit;
 static int g_refill_expected;              /* after a resume every buffer is Done: not an underrun */
-static unsigned g_underruns, g_update_fails;   /* feeder only */
+static unsigned g_underruns, g_update_fails, g_refusals;   /* under g_lock */
 
-static void fill(int i) {
+/* the feeder's rate limit: the first 5, then every 500th */
+static int log_due(unsigned n) { return n != 0 && (n <= 5 || n % 500 == 0); }
+
+/* every source into wave buffer i, queued; 0 when the driver refused it (under g_lock, no logging) */
+static int fill(int i) {
     s16 *pcm = g_pool + (size_t)i * AR_FRAMES * 2;
     ff7_audio_mix_all(g_mixbuf, g_scratch, AR_FRAMES);
     ff7_audio_f32_to_s16(g_mixbuf, pcm, (size_t)AR_FRAMES * 2);
     armDCacheFlush(pcm, (size_t)AR_FRAMES * 2 * sizeof(s16));
-    if (!audrvVoiceAddWaveBuf(&g_drv, 0, &g_wb[i]))
-        fprintf(stderr, "[audio] audren: audrvVoiceAddWaveBuf(%d) refused\n", i);
+    return audrvVoiceAddWaveBuf(&g_drv, 0, &g_wb[i]) ? 1 : 0;
 }
 
 static void feeder(void *arg) {
     (void)arg;
     for (;;) {
+        /* what to say, decided under the lock, said after it (each line is fsynced) */
+        Result urc = 0;
+        unsigned upd = 0, refused = 0, under = 0, drops = 0;
+        int refused_id = -1;
         mutexLock(&g_lock);
-        if (!g_paused) {
-            const Result urc = audrvUpdate(&g_drv);
-            if (R_FAILED(urc) && ++g_update_fails <= 5)
-                fprintf(stderr, "[audio] audren: audrvUpdate failed 0x%x (failure %u; the first 5 are logged)\n", (unsigned)urc, g_update_fails);
+        const int quit = g_quit;
+        if (!quit && !g_paused) {
+            urc = audrvUpdate(&g_drv);
+            if (R_FAILED(urc)) upd = ++g_update_fails;
             int refilled = 0;
             for (int i = 0; i < AR_NBUF; i++) {
                 const AudioDriverWaveBufState st = g_wb[i].state;
-                if (st == AudioDriverWaveBufState_Free || st == AudioDriverWaveBufState_Done) { fill(i); refilled++; }
+                if (st != AudioDriverWaveBufState_Free && st != AudioDriverWaveBufState_Done) continue;
+                if (!fill(i)) { refused = ++g_refusals; refused_id = i; }
+                refilled++;
             }
             if (refilled == AR_NBUF && g_refill_expected) g_refill_expected = 0;
             else if (refilled == AR_NBUF) {   /* every buffer had played: the voice ran dry */
-                g_underruns++;
-                if (g_underruns <= 5 || g_underruns % 500 == 0)
-                    fprintf(stderr, "[audio] audren: underrun %u (all %d wave buffers had played; voice drops %u)\n",
-                            g_underruns, AR_NBUF, (unsigned)audrvVoiceGetVoiceDropsCount(&g_drv, 0));
+                under = ++g_underruns;
+                drops = (unsigned)audrvVoiceGetVoiceDropsCount(&g_drv, 0);
             }
             if (refilled) audrvUpdate(&g_drv);
         }
         mutexUnlock(&g_lock);
+        if (quit) break;
+        if (log_due(upd))
+            fprintf(stderr, "[audio] audren: audrvUpdate failed 0x%x (failure %u; the first 5, then every 500th, are logged)\n", (unsigned)urc, upd);
+        if (log_due(refused))
+            fprintf(stderr, "[audio] audren: audrvVoiceAddWaveBuf(%d) refused (refusal %u; the first 5, then every 500th, are logged)\n", refused_id, refused);
+        if (log_due(under))
+            fprintf(stderr, "[audio] audren: underrun %u (all %d wave buffers had played; voice drops %u)\n", under, AR_NBUF, drops);
         audrenWaitFrame();
     }
 }
@@ -109,6 +131,9 @@ int ff7_audio_out_open(int rate, ff7_audio_mix_fn mix) {
     }
     const int sink = audrvDeviceSinkAdd(&g_drv, AUDREN_DEFAULT_DEVICE_NAME, 2, g_sink_ch);
     if (sink < 0) { fprintf(stderr, "[audio] audren: audrvDeviceSinkAdd(%s) failed (%d)\n", AUDREN_DEFAULT_DEVICE_NAME, sink); fail_cleanup(1, 1); return -1; }
+    /* the mempool and sink reach the renderer before it starts (libnx's audren-simple sample does this) */
+    rc = audrvUpdate(&g_drv);
+    fprintf(stderr, "[audio] audren: audrvUpdate before start: 0x%x%s\n", (unsigned)rc, R_FAILED(rc) ? " (FAILED; starting anyway)" : "");
     rc = audrenStartAudioRenderer();
     if (R_FAILED(rc)) { fprintf(stderr, "[audio] audren: audrenStartAudioRenderer failed 0x%x\n", (unsigned)rc); fail_cleanup(1, 1); return -1; }
     if (!audrvVoiceInit(&g_drv, 0, 2, PcmFormat_Int16, AR_RATE)) {
@@ -130,13 +155,16 @@ int ff7_audio_out_open(int rate, ff7_audio_mix_fn mix) {
     ff7_audio_mix_set_primary(mix);
     /* 40 ms of pre-roll (the sources' first blocks), then the voice starts; paused before open:
      * the resume starts it */
+    int preroll_refused = 0;
     mutexLock(&g_lock);
+    g_quit = 0;
     if (!g_paused) {
-        for (int i = 0; i < AR_NBUF; i++) fill(i);
+        for (int i = 0; i < AR_NBUF; i++) if (!fill(i)) preroll_refused++;
         audrvVoiceStart(&g_drv, 0);
     } else g_refill_expected = 1;
     rc = audrvUpdate(&g_drv);
     mutexUnlock(&g_lock);
+    if (preroll_refused) fprintf(stderr, "[audio] audren: %d of %d pre-roll wave buffers refused\n", preroll_refused, AR_NBUF);
     if (R_FAILED(rc)) fprintf(stderr, "[audio] audren: first audrvUpdate failed 0x%x (the feeder keeps trying)\n", (unsigned)rc);
 
     /* The feeder's core: 2 when the process's core mask has it, else the default core, said so. */
@@ -170,10 +198,40 @@ int ff7_audio_out_open(int rate, ff7_audio_mix_fn mix) {
     mutexUnlock(&g_lock);
     fprintf(stderr, "[audio] audren %d Hz s16 stereo: %d wave buffers x %d frames, feeder priority 0x%x core %d (core mask 0x%llx)\n",
             AR_RATE, AR_NBUF, AR_FRAMES, FEED_PRIO, core, (unsigned long long)mask);
+    if (!g_atexit) {
+        g_atexit = 1;
+        if (atexit(ff7_audio_out_close) != 0)
+            fprintf(stderr, "[audio] audren: atexit(ff7_audio_out_close) failed: a normal exit leaves the feeder and audren running\n");
+    }
     return 0;
 }
 
+void ff7_audio_out_close(void) {
+    mutexLock(&g_lock);
+    const int was_open = g_open;
+    g_open = 0;                           /* pause only records its flag from here on */
+    g_quit = 1;
+    mutexUnlock(&g_lock);
+    if (!was_open) return;
+    /* audren is still started, so audrenWaitFrame keeps ticking and the feeder sees g_quit within a frame */
+    const Result jrc = threadWaitForExit(&g_thread);
+    if (R_FAILED(jrc)) {
+        /* the feeder may still be in the driver: closing it under the feeder would be worse */
+        fprintf(stderr, "[audio] audren: close: threadWaitForExit failed 0x%x: the feeder and audren are left running\n", (unsigned)jrc);
+        return;
+    }
+    threadClose(&g_thread);
+    audrvVoiceStop(&g_drv, 0);
+    const Result urc = audrvUpdate(&g_drv);
+    audrvClose(&g_drv);
+    audrenExit();
+    free(g_pool);
+    g_pool = NULL;
+    fprintf(stderr, "[audio] audren closed: feeder joined, voice stopped (update 0x%x), driver closed, audren exited\n", (unsigned)urc);
+}
+
 void ff7_audio_out_pause(int on) {
+    const char *said = NULL;
     mutexLock(&g_lock);
     const int was = g_paused;
     g_paused = on ? 1 : 0;
@@ -181,12 +239,13 @@ void ff7_audio_out_pause(int on) {
     } else if (on && !was) {
         audrvVoiceStop(&g_drv, 0);        /* queued wave buffers are dropped (Done): refilled on resume */
         audrvUpdate(&g_drv);
-        fprintf(stderr, "[audio] audren: paused (voice stopped)\n");
+        said = "paused (voice stopped)";
     } else if (!on && was) {
         g_refill_expected = 1;
         audrvVoiceStart(&g_drv, 0);
         audrvUpdate(&g_drv);
-        fprintf(stderr, "[audio] audren: resumed (voice restarted; the feeder refills it)\n");
+        said = "resumed (voice restarted; the feeder refills it)";
     }
     mutexUnlock(&g_lock);
+    if (said) fprintf(stderr, "[audio] audren: %s\n", said);
 }

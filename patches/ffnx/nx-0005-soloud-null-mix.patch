@@ -1,8 +1,8 @@
 diff --git a/src/audio.cpp b/src/audio.cpp
-index b88aad0f..c45c63a1 100644
+index b88aad0f..cc39682a 100644
 --- a/src/audio.cpp
 +++ b/src/audio.cpp
-@@ -158,21 +158,69 @@ bool NxAudioEngine::fileExists(const char* filename)
+@@ -158,21 +158,80 @@ bool NxAudioEngine::fileExists(const char* filename)
  extern "C" void ff7r_ffnx_audio_suspend(int on) { nxAudioEngine.ff7rSuspend(on != 0); }   // FF7Recomp
  #endif
  
@@ -10,7 +10,10 @@ index b88aad0f..c45c63a1 100644
 +// FF7Recomp: SoLoud on its null driver has no device. The engine's audio output (src/hle/ff7_audio_out.h:
 +// null on the Mac, audren on the Switch) pulls this as its second source and sums it with the DirectSound
 +// mix, at the output's rate (48 kHz, ff7_dsound.c MIX_RATE) in stereo float. cleanup() deinits the engine
-+// under ff7r_mix_lock, so the output thread never mixes a torn-down engine.
++// under ff7r_mix_lock, so the output thread never mixes a torn-down engine; neither does a normal exit,
++// which skips cleanup(): init registers ff7r_mix_stop with atexit, and it runs before the static
++// destructors (~NxAudioEngine -> ~Soloud), which were registered earlier.
++#include <cstdlib>
 +#include <cstring>
 +#include <mutex>
 +#include "ff7_audio_out.h"
@@ -35,6 +38,12 @@ index b88aad0f..c45c63a1 100644
 +}
 +
 +extern "C" void ff7r_ffnx_audio_mix(float *out, int frames) { nxAudioEngine.ff7rMix(out, (unsigned int)frames); }
++
++static void ff7r_mix_stop()
++{
++	std::lock_guard<std::mutex> lock(ff7r_mix_lock);   // waits out a mix under way; none enters SoLoud after
++	ff7r_mix_live = false;
++}
 +#endif
 +
  bool NxAudioEngine::init()
@@ -65,6 +74,8 @@ index b88aad0f..c45c63a1 100644
 +			std::lock_guard<std::mutex> lock(ff7r_mix_lock);
 +			ff7r_mix_live = true;
 +		}
++		if (atexit(ff7r_mix_stop) != 0)
++			ffnx_error("NxAudioEngine: atexit(ff7r_mix_stop) failed: a normal exit may mix into a destroyed SoLoud\n");
 +		if (ff7_audio_out_add_source(ff7r_ffnx_audio_mix) == 0)
 +			ffnx_info("NxAudioEngine: SoLoud's mix added to the engine's audio output (second source)\n");
 +		else
@@ -74,7 +85,7 @@ index b88aad0f..c45c63a1 100644
  		// 100 -> LOG_LEVEL_ALL: https://github.com/vgmstream/vgmstream/blob/4cda04d02595b381dc8cf98ec39e771c80987d18/src/util/log.c#L20
  		if (trace_all || trace_ambient || trace_sfx || trace_music || trace_voice) vgm_log_set_callback(NULL, 100, 0, (void *)NxAudioEngineVgmstreamCallback);
  
-@@ -231,6 +279,10 @@ void NxAudioEngine::flush()
+@@ -231,6 +290,10 @@ void NxAudioEngine::flush()
  
  void NxAudioEngine::cleanup()
  {

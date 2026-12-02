@@ -5,6 +5,8 @@
  *   two_sources_sum        source A writes 0.25, source B writes 0.25: the last mixed block is 0.5
  *   third_source_rejected  a third source returns -1
  *   pause_stops_both       ff7_audio_out_pause(1) stops both sources; (0) runs both again
+ *   close_stops_sources    ff7_audio_out_close joins the thread: no source is called afterwards, the last
+ *                          block is gone, and a second close (the atexit one) is harmless
  */
 #include <stdatomic.h>
 #include <stdint.h>
@@ -70,11 +72,28 @@ static void pause_stops_both(void) {
           "paused: A %d->%d, B %d->%d (wanted no calls); resumed: A ->%d, B ->%d (wanted more)", a0, a1, b0, b1, a2, b2);
 }
 
+static void close_stops_sources(void) {
+    ff7_audio_out_close();                /* returns only once the thread has exited */
+    int a0 = atomic_load(&calls_a), b0 = atomic_load(&calls_b);
+    sleep_ms(100);
+    int a1 = atomic_load(&calls_a), b1 = atomic_load(&calls_b);
+    float last[480 * 2];
+    int n = ff7_audio_out_null_last(last, 480);
+    ff7_audio_out_close();
+    ff7_audio_out_pause(0);
+    sleep_ms(30);
+    int a2 = atomic_load(&calls_a), b2 = atomic_load(&calls_b);
+    CHECK("close_stops_sources", a1 == a0 && b1 == b0 && a2 == a0 && b2 == b0 && n == 0,
+          "after close: A %d->%d->%d, B %d->%d->%d (wanted no calls), last block %d frames (wanted 0)",
+          a0, a1, a2, b0, b1, b2, n);
+}
+
 int main(void) {
     f32_to_s16_clamps();
     two_sources_sum();
     third_source_rejected();
     pause_stops_both();
+    close_stops_sources();
     if (fails) { printf("test_audio_mix: %d FAILED\n", fails); return 1; }
     printf("test_audio_mix: all passed\n");
     return 0;

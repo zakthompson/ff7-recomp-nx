@@ -27,6 +27,12 @@ typedef void (*ff7_audio_mix_fn)(float *stereo_out, int frames);
 int  ff7_audio_out_open(int rate, ff7_audio_mix_fn mix);   /* 0 ok */
 void ff7_audio_out_pause(int on);                          /* 1: stop calling mix (every source), 0: resume */
 
+/* Null and audren: stop the output's thread and join it (no source is called after this returns),
+ * then release the device. open registers it with atexit, so a normal exit tears the output down
+ * before the static destructors (FFNx's SoLoud) and the console's heap restore run. Idempotent;
+ * a later pause only records its flag. */
+void ff7_audio_out_close(void);
+
 /* A second stereo float source, mixed at the output's rate and summed with open's `mix` before
  * output. May come before or after open. At most 2 sources in all (open's and one added): 0 ok,
  * -1 beyond that (or a NULL source). Null and audren backends only. */
