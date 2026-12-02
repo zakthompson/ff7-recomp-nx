@@ -67,42 +67,21 @@ static _Unwind_Reason_Code bt_frame(struct _Unwind_Context *ctx, void *arg) {
 
 #endif /* !__SWITCH__ */
 
-/* True when the 4 guest bytes at va are mapped (mincore fails with ENOMEM on unmapped pages).
- * Base memory: the whole guest window is reserved (mapped, PROT_NONE where not committed), so
- * mapped is not enough -- ask the kernel whether the bytes can be read: write() of them to a
- * pipe fails with EFAULT instead of faulting. */
-#if !defined(RECOMP_FLAT_MEMORY) && !defined(__SWITCH__)
-#include <errno.h>
-#include <fcntl.h>
-static int g_probe[2] = { -1, -1 };
-static int guest_readable(uint32_t va) {
-    if (g_probe[0] < 0) return 0;
-    char tmp[4];
-    if (write(g_probe[1], G2H_RAW(va), 4) != 4) return 0;
-    while (read(g_probe[0], tmp, sizeof tmp) > 0) {}
-    return 1;
-}
-#endif
-#ifdef __SWITCH__
-/* Horizon: the window is committed in pieces through guest_mem_commit; ask its bookkeeping (no
- * mincore, no EFAULT probe: nothing here may fault while dumping). */
+/* True when the 4 guest bytes at va are mapped. Flat memory: mincore fails with ENOMEM on unmapped
+ * pages. Base memory: the whole guest window is reserved (mapped, PROT_NONE where not committed),
+ * so ask the window's own bookkeeping, guest_mem_committed (no mincore, nothing that can fault
+ * while dumping). */
 static int guest_mapped(uint32_t va) {
-    return (uint64_t)va + 4 <= GUEST_WINDOW_SIZE && guest_mem_committed(va, va + 4u);
-}
-#else
-static int guest_mapped(uint32_t va) {
+#ifdef RECOMP_FLAT_MEMORY
     long pg = sysconf(_SC_PAGESIZE);
     unsigned char v[2];
     uintptr_t a = ADDR(va), b = ADDR(va + 3u);
     uintptr_t lo = a & ~(uintptr_t)(pg - 1), hi = b & ~(uintptr_t)(pg - 1);
-#ifdef RECOMP_FLAT_MEMORY
     return va <= 0xFFFFFFFCu && mincore((void *)lo, (size_t)(hi - lo + pg), v) == 0;
 #else
-    (void)v; (void)lo; (void)hi;
-    return (uint64_t)va + 4 <= GUEST_WINDOW_SIZE && guest_readable(va);
+    return (uint64_t)va + 4 <= GUEST_WINDOW_SIZE && guest_mem_committed(va, va + 4u);
 #endif
 }
-#endif
 static int guest_text(uint32_t v) { return v >= 0x00401000u && v < 0x007BA000u; }
 
 /* The guest call chain: the ebp frame links, then return-address-like values on the top of the guest stack. */
@@ -212,12 +191,6 @@ void ff7_install_crash_handler(void) {
 }
 #else
 void ff7_install_crash_handler(void) {
-#ifndef RECOMP_FLAT_MEMORY
-    if (g_probe[0] < 0 && pipe(g_probe) == 0) {
-        fcntl(g_probe[0], F_SETFL, O_NONBLOCK);
-        fcntl(g_probe[1], F_SETFL, O_NONBLOCK);
-    }
-#endif
     static char altstack[64 * 1024];
     stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0 };
     sigaltstack(&ss, NULL);
