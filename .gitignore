@@ -26,3 +26,8 @@ __pycache__/
 # build machine's source paths.
 /config/clang-device.profdata.gz
 /android/app/asan/
+# Switch homebrew build outputs (tools/nx/memspike and later NROs)
+/tools/nx/memspike/build/
+*.nro
+*.nacp
+*.elf
