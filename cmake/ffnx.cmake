@@ -48,7 +48,9 @@ foreach(pair "vgmstream.h=vgmstream.h" "vgmstream_types.h=vgmstream_types.h" "pl
   list(GET kv 1 src)
   get_filename_component(dst_dir "${FFNX_GEN_INC}/libvgmstream/${dst}" DIRECTORY)
   file(MAKE_DIRECTORY "${dst_dir}")
-  file(WRITE "${FFNX_GEN_INC}/libvgmstream/${dst}" "#pragma once\n#include \"${FFNX_DEPS}/vgmstream/src/${src}\"\n")
+  # CONFIGURE, not WRITE: rewritten (and its includers recompiled) only when the content changes
+  file(CONFIGURE OUTPUT "${FFNX_GEN_INC}/libvgmstream/${dst}"
+       CONTENT "#pragma once\n#include \"${FFNX_DEPS}/vgmstream/src/${src}\"\n" @ONLY)
 endforeach()
 
 if(NOT DEFINED FFNX_SOURCES)

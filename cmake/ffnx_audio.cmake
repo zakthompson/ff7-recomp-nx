@@ -10,10 +10,11 @@ set(FFNX_DEPS "${FF7_ROOT}/external/deps")
 # ---- libogg / libvorbis
 set(OGG_GEN "${CMAKE_BINARY_DIR}/ogg_include/ogg")
 file(MAKE_DIRECTORY "${OGG_GEN}")
-file(WRITE "${OGG_GEN}/config_types.h"
-  "#ifndef __CONFIG_TYPES_H__\n#define __CONFIG_TYPES_H__\n#include <stdint.h>\n"
-  "typedef int16_t ogg_int16_t;\ntypedef uint16_t ogg_uint16_t;\ntypedef int32_t ogg_int32_t;\n"
-  "typedef uint32_t ogg_uint32_t;\ntypedef int64_t ogg_int64_t;\ntypedef uint64_t ogg_uint64_t;\n#endif\n")
+# CONFIGURE, not WRITE: rewritten (and ogg/vorbis recompiled) only when the content changes
+file(CONFIGURE OUTPUT "${OGG_GEN}/config_types.h" @ONLY CONTENT
+  "#ifndef __CONFIG_TYPES_H__\n#define __CONFIG_TYPES_H__\n#include <stdint.h>\n\
+typedef int16_t ogg_int16_t;\ntypedef uint16_t ogg_uint16_t;\ntypedef int32_t ogg_int32_t;\n\
+typedef uint32_t ogg_uint32_t;\ntypedef int64_t ogg_int64_t;\ntypedef uint64_t ogg_uint64_t;\n#endif\n")
 add_library(ffnx_ogg STATIC "${FFNX_DEPS}/ogg/src/bitwise.c" "${FFNX_DEPS}/ogg/src/framing.c")
 target_include_directories(ffnx_ogg PUBLIC "${CMAKE_BINARY_DIR}/ogg_include" "${FFNX_DEPS}/ogg/include")
 target_compile_options(ffnx_ogg PRIVATE -w)
