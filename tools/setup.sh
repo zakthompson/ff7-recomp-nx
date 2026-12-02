@@ -29,12 +29,24 @@ commit_all() {   # commit_all <dir> <message>: nothing to commit is fine
   git -C "$1" -c user.name=nx-setup -c user.email=nx-setup@localhost commit -q --allow-empty -m "$2"
 }
 
-# unexported <dir> <rev>: prints what a reset would lose -- uncommitted changes, and commits on
-# HEAD that are on no remote, not in the pin and not made by commit_all (author nx-setup).
+# unexported <dir> <rev> [patches dir]: prints what a reset would lose -- uncommitted changes
+# (unless `git diff HEAD` is byte-identical to a file in the patches dir, i.e. already exported,
+# and nothing is untracked), and commits on HEAD that are on no remote, not in the pin and not
+# made by commit_all (author nx-setup).
 unexported() {
-  local excl=(--remotes)
+  local excl=(--remotes) st d p
   git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null && excl+=("$2")
-  git -C "$1" status --porcelain | sed 's/^/  uncommitted: /'
+  st="$(git -C "$1" status --porcelain)"
+  if [ -n "$st" ]; then
+    d=""
+    if [ -n "${3:-}" ] && ! grep -q '^??' <<<"$st"; then
+      for p in "$3"/*.patch; do
+        [ -f "$p" ] && git -C "$1" diff HEAD | cmp -s - "$p" && { d="$p"; break; }
+      done
+    fi
+    if [ -n "$d" ]; then echo "setup: external/$(basename "$1"): uncommitted changes are $(basename "$d") (exported)" >&2
+    else sed 's/^/  uncommitted: /' <<<"$st"; fi
+  fi
   git -C "$1" log --format='%an%x09%h %s' HEAD --not "${excl[@]}" | awk -F '\t' '$1 != "nx-setup" { print "  commit: " $2 }'
 }
 
@@ -70,7 +82,7 @@ for pin in "${PINS[@]}"; do
   dir="$EXT/$name"
   [ -d "$dir/.git" ] || git clone -q "$url" "$dir" || { echo "clone $name failed" >&2; exit 1; }
   git -C "$dir" fetch -q origin
-  lost="$(unexported "$dir" "$rev")"
+  lost="$(unexported "$dir" "$rev" "${patches:+$ROOT/$patches}")"
   if [ -n "$lost" ]; then
     if [ "$FORCE" = 1 ]; then
       echo "setup: --force: discarding unexported work in external/$name:" >&2; echo "$lost" >&2
