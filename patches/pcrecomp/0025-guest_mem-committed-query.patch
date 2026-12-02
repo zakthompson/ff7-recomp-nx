@@ -1,0 +1,84 @@
+diff --git a/runtime/recomp32/guest_mem.c b/runtime/recomp32/guest_mem.c
+index e018cc0..3f45c6a 100644
+--- a/runtime/recomp32/guest_mem.c
++++ b/runtime/recomp32/guest_mem.c
+@@ -88,7 +88,38 @@ int guest_mem_commit(uint32_t lo, uint32_t hi)
+     if (s_ncommits < MAX_COMMITS) { s_commits[s_ncommits].lo = lo; s_commits[s_ncommits].hi = hi; s_ncommits++; }
+     return 0;
+ }
++
++int guest_mem_committed(uint32_t lo, uint32_t hi)
++{
++    if (hi <= lo) return 1;
++    for (unsigned i = 0; i < s_ncommits; i++)
++        if (lo >= s_commits[i].lo && hi <= s_commits[i].hi) return 1;
++    return 0;
++}
+ #else
++/* Which 4 KB guest pages are committed (a host page is a whole number of them): 64 KB of bits
++ * for the 2 GB window. Set with atomic ORs (commits come from several threads); never cleared,
++ * as nothing decommits. */
++#define TRACK_SHIFT 12u
++#define TRACK_PAGES (GUEST_WINDOW_SIZE >> TRACK_SHIFT)
++static uint64_t s_committed[TRACK_PAGES / 64];
++
++static void mark_committed(uint64_t a, uint64_t b)
++{
++    if (b > GUEST_WINDOW_SIZE) b = GUEST_WINDOW_SIZE;   /* a larger window: the rest reads as uncommitted */
++    for (uint64_t p = a >> TRACK_SHIFT; p < (b + (1u << TRACK_SHIFT) - 1) >> TRACK_SHIFT; p++)
++        __atomic_fetch_or(&s_committed[p >> 6], 1ull << (p & 63), __ATOMIC_RELEASE);
++}
++
++int guest_mem_committed(uint32_t lo, uint32_t hi)
++{
++    if (hi <= lo) return 1;
++    if ((uint64_t)hi > GUEST_WINDOW_SIZE) return 0;
++    for (uint64_t p = lo >> TRACK_SHIFT; p < ((uint64_t)hi + (1u << TRACK_SHIFT) - 1) >> TRACK_SHIFT; p++)
++        if (!(__atomic_load_n(&s_committed[p >> 6], __ATOMIC_ACQUIRE) & (1ull << (p & 63)))) return 0;
++    return 1;
++}
++
+ int guest_mem_init(uint64_t window_size, uint64_t want_base)
+ {
+     const char *e = getenv("FF7_GUEST_BASE");
+@@ -143,6 +174,7 @@ int guest_mem_commit(uint32_t lo, uint32_t hi)
+         fprintf(stderr, "[guest_mem] commit [0x%08X,0x%08X) failed\n", lo, hi);
+         return -1;
+     }
++    mark_committed(a, b);
+     return 0;
+ }
+ #endif
+diff --git a/runtime/recomp32/guest_mem.h b/runtime/recomp32/guest_mem.h
+index 9cfa26c..6e8d1cc 100644
+--- a/runtime/recomp32/guest_mem.h
++++ b/runtime/recomp32/guest_mem.h
+@@ -59,6 +59,11 @@ static inline uint32_t H2G(const void *p)
+ int guest_mem_init(uint64_t window_size, uint64_t want_base);
+ /* Make guest [lo,hi) readable/writable (page-rounded, idempotent). Flat: map at the low address. */
+ int guest_mem_commit(uint32_t lo, uint32_t hi);
++/* 1 if all of guest [lo,hi) has been committed through guest_mem_commit, else 0 (an empty range
++ * is 1). Base: a 4 KB-page bitmap of the window, so memory committed in pieces counts. Flat: only
++ * a range inside one recorded guest_mem_commit call (flat hosts map most guest memory
++ * themselves, which this does not see). */
++int guest_mem_committed(uint32_t lo, uint32_t hi);
+ 
+ /* Platform layer: guest_mem_posix.c (guest_mem_horizon.c later). */
+ void *guest_mem_os_reserve(uint64_t size, uint64_t want_base);
+diff --git a/runtime/recomp32/guest_mem_selftest.c b/runtime/recomp32/guest_mem_selftest.c
+index dcf9c06..07a2eb3 100644
+--- a/runtime/recomp32/guest_mem_selftest.c
++++ b/runtime/recomp32/guest_mem_selftest.c
+@@ -111,6 +111,12 @@ int main(void)
+     CHECK(H2G(G2H((LO + 0x10u))) == (LO + 0x10u));
+     CHECK(G2HT(uint32_t, (LO + 0x10u)) == (uint32_t *)G2H((LO + 0x10u)));
+     CHECK(guest_mem_commit(LO, HI) == 0);   /* idempotent */
++    /* the committed query: the range, not one page more, nothing never committed */
++    CHECK(guest_mem_committed(LO, HI) == 1);
++    CHECK(guest_mem_committed(LO + 0x10u, LO + 0x14u) == 1);
++    CHECK(guest_mem_committed(LO, HI + 0x10000u) == 0);
++    CHECK(guest_mem_committed(LO + 0x200000u, LO + 0x201000u) == 0);
++    CHECK(guest_mem_committed(LO, LO) == 1);   /* empty */
+ #ifndef RECOMP_FLAT_MEMORY
+     CHECK(guest_mem_in_window(G2H(0x7FFFFFF0u)) && !guest_mem_in_window(&local));
+     CHECK(guest_mem_init(0x80000000ull, 0) != 0);             /* double init fails loudly */

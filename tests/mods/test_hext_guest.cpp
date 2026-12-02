@@ -1,0 +1,92 @@
+// test_hext_guest.cpp - the mods' hext patches against guest memory in base memory (the guest
+// window): src/host/ff7_hext.cpp + src/mods/hext.cpp with guest_mem, the rest of the engine
+// stubbed. A write into heap memory that is not committed must be refused with an error row in
+// mods/hext_status.txt ("write outside game memory"), not fault; one into committed heap, or a
+// VirtualAlloc reservation, is applied. Built and run by tools/test_mods.sh (base memory only).
+// usage: test_hext_guest <empty scratch dir>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "guest_mem.h"
+#include "mods.h"
+
+static int g_fail, g_pass;
+#define CHECK(cond) do { if (cond) g_pass++; else { g_fail++; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
+
+constexpr uint32_t ARENA_LO = 0x33000000u, ARENA_HI = 0x5B000000u, VM_LO = 0x5B000000u, VM_HI = 0x6B000000u;
+constexpr uint32_t COMMITTED = 0x00100000u;            // the heap's high-water mark in this test
+constexpr uint32_t REGION = VM_LO, REGION_SIZE = 0x10000u;
+
+// ---- the engine around ff7_hext.cpp, stubbed ----
+extern "C" {
+void guest_alloc_arena(uint32_t *lo, uint32_t *hi) { *lo = ARENA_LO; *hi = ARENA_HI; }
+void ff7_virtual_range(uint32_t *lo, uint32_t *hi) { *lo = VM_LO; *hi = VM_HI; }
+int ff7_virtual_regions(uint32_t *pairs, int max) { if (max > 0) { pairs[0] = REGION; pairs[1] = REGION_SIZE; } return 1; }
+typedef struct { uint32_t start, end; const char *bytes, *mask; } ff7_code_variant_t;
+typedef struct { uint32_t fn, start, end; } ff7_fn_extent_t;
+extern const ff7_code_variant_t ff7_code_variants[1] = {};   // extern: a namespace const is internal
+extern const uint32_t ff7_code_variant_count = 0;
+extern const ff7_fn_extent_t ff7_fn_extents[1] = {};
+extern const uint32_t ff7_fn_extent_count = 0;
+int ff7_interp_mark(uint32_t) { return -1; }
+uint32_t ff7_interp_function_of(uint32_t) { return 0; }
+void mach_enter(void) {}
+void mach_leave(void) {}
+void ff7_hext_apply_mods(void);
+}
+
+struct Hext { const char *mod, *file, *text; };
+static std::vector<Hext> g_files;
+extern "C" void ff7_mods_hext(ff7_mods_hext_cb cb, void *ctx) {
+    for (const Hext &h : g_files) cb(h.mod, h.file, h.text, (unsigned)std::strlen(h.text), ctx);
+}
+
+static std::string slurp(const std::string &p) {
+    std::string s;
+    if (FILE *f = std::fopen(p.c_str(), "rb")) { char b[4096]; size_t n; while ((n = std::fread(b, 1, sizeof b, f))) s.append(b, n); std::fclose(f); }
+    return s;
+}
+static std::string row_of(const std::string &status, const char *file) {   // "mod\tfile\tstate\t..."
+    size_t at = status.find(std::string("\t") + file + "\t");
+    if (at == std::string::npos) return "";
+    size_t a = status.rfind('\n', at), b = status.find('\n', at);
+    return status.substr(a == std::string::npos ? 0 : a + 1, b == std::string::npos ? std::string::npos : b - (a == std::string::npos ? 0 : a + 1));
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) { std::fprintf(stderr, "usage: %s <scratch dir>\n", argv[0]); return 64; }
+    const std::string dir = argv[1];
+    mkdir((dir + "/game").c_str(), 0775);
+    mkdir((dir + "/mods").c_str(), 0775);
+    if (chdir((dir + "/game").c_str()) != 0) { std::perror("chdir"); return 66; }
+
+    if (guest_mem_init(GUEST_WINDOW_SIZE, 0) != 0) { std::printf("FAIL guest_mem_init\n"); return 1; }
+    CHECK(guest_mem_commit(ARENA_LO, ARENA_LO + COMMITTED) == 0);     // the heap so far
+    CHECK(guest_mem_commit(REGION, REGION + REGION_SIZE) == 0);       // one VirtualAlloc reservation
+    CHECK(!guest_mem_committed(ARENA_LO + COMMITTED, ARENA_LO + COMMITTED + 4));
+
+    g_files = {
+        { "Test", "heap_ok.hext",       "t\n33000010 = AA BB CC DD\n" },
+        { "Test", "heap_uncommitted.hext", "t\n33800000 = 11 22\n" },
+        { "Test", "vm_ok.hext",         "t\n5B000020 = 5A\n" },
+        { "Test", "vm_unreserved.hext", "t\n5B100000 = 5A\n" },
+        { "Test", "ptr_uncommitted.hext", "t\n33800000^+4 = 01\n" },
+    };
+    ff7_hext_apply_mods();
+
+    const std::string status = slurp(dir + "/mods/hext_status.txt");
+    std::printf("%s", status.c_str());
+    CHECK(row_of(status, "heap_ok.hext").find("\tapplied\t1\t") != std::string::npos);
+    CHECK(*G2HT(uint32_t, ARENA_LO + 0x10) == 0xDDCCBBAAu);
+    CHECK(row_of(status, "heap_uncommitted.hext").find("\terror\t0\t") != std::string::npos);
+    CHECK(row_of(status, "vm_ok.hext").find("\tapplied\t1\t") != std::string::npos);
+    CHECK(*G2HT(uint8_t, REGION + 0x20) == 0x5A);
+    CHECK(row_of(status, "vm_unreserved.hext").find("\terror\t0\t") != std::string::npos);
+    CHECK(row_of(status, "ptr_uncommitted.hext").find("\terror\t0\t") != std::string::npos);
+
+    std::printf("%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

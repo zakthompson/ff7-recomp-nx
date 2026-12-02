@@ -24,3 +24,11 @@ cd "$OUT"
   "$ROOT/tests/mods/test_mods.cpp" "$ROOT/src/mods/iro.cpp" "$ROOT/src/mods/modinfo.cpp" "$ROOT/src/mods/mods.cpp" "$ROOT/src/mods/runtimevar.cpp" "$ROOT/src/mods/hext.cpp" \
   "$ROOT/external/deps/pugixml/src/pugixml.cpp" *.o -o test_mods.exe
 ./test_mods.exe data 2>/dev/null
+if [ "$FLAT" != ON ]; then
+  # hext writes against the guest window: memory not committed is an error row, not a fault
+  "$CXX" -std=c++20 -O1 -I"$ROOT/src/mods" -I"$ROOT/src/interp" -I"$RT" -I"$ROOT/external/pcrecomp/runtime/win32hle" \
+    "$ROOT/tests/mods/test_hext_guest.cpp" "$ROOT/src/host/ff7_hext.cpp" "$ROOT/src/mods/hext.cpp" \
+    guest_mem.o guest_mem_posix.o -o test_hext_guest.exe
+  rm -rf hext && mkdir hext
+  ./test_hext_guest.exe "$OUT/hext" 2>/dev/null
+fi

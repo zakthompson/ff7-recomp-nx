@@ -29,6 +29,7 @@ extern "C" void mach_leave(void);
 
 extern "C" {
 void ff7_virtual_range(uint32_t *lo, uint32_t *hi);   // src/hle/ff7_virtual.c
+int ff7_virtual_regions(uint32_t *pairs, int max);
 typedef struct { uint32_t start, end; const char *bytes, *mask; } ff7_code_variant_t;
 // generated/recomp/recomp_variants.c (run_lift.py). A strong reference on purpose: the lift
 // sits in a static library, whose members a weak reference never pulls in.
@@ -70,7 +71,7 @@ namespace {
 
 constexpr uint32_t IMAGE_LO = 0x00401000u, IMAGE_HI = 0x00F6F000u;   // ff7_en sections
 constexpr uint32_t TEXT_LO = 0x00401000u, TEXT_HI = 0x007B6000u;
-constexpr uint32_t STATIC_LO = 0x6B000000u, STATIC_HI = 0x6B010000u;   // FFNx's guest static block
+[[maybe_unused]] constexpr uint32_t STATIC_LO = 0x6B000000u, STATIC_HI = 0x6B010000u;   // FFNx's guest static block
 
 bool readable(uint32_t va, uint32_t n) {
     uint64_t e = (uint64_t)va + n;
@@ -78,8 +79,25 @@ bool readable(uint32_t va, uint32_t n) {
     guest_alloc_arena(&lo, &hi);   // the heap and VirtualAlloc ranges (ff7_boot.c may move them)
     uint32_t vlo, vhi;
     ff7_virtual_range(&vlo, &vhi);
+#ifdef RECOMP_FLAT_MEMORY
     return (va >= IMAGE_LO && e <= IMAGE_HI) || (va >= lo && e <= hi) || (va >= vlo && e <= vhi) ||
            (va >= STATIC_LO && e <= STATIC_HI);
+#else
+    // Base memory: those ranges are reserved in the guest window but only partly committed (the
+    // heap up to its high-water mark, VirtualAlloc per reservation): a bad address is refused
+    // here like one outside them, not a fault.
+    bool in = (va >= IMAGE_LO && e <= IMAGE_HI) || (va >= lo && e <= hi);
+    if (!in && va >= vlo && e <= vhi) {           // inside one VirtualAlloc reservation
+        uint32_t pairs[2 * 1024];             // on the stack: delayed files run on their own threads
+        const int nr = ff7_virtual_regions(pairs, 1024);
+        for (int i = 0; i < nr && i < 1024 && !in; i++)
+            in = va >= pairs[2 * i] && e <= (uint64_t)pairs[2 * i] + pairs[2 * i + 1];
+    }
+#ifdef FF7_WITH_FFNX
+    in = in || (va >= STATIC_LO && e <= STATIC_HI);   // FFNx's block: only where FFNx made it
+#endif
+    return in && guest_mem_committed(va, (uint32_t)e);
+#endif
 }
 
 uint32_t read32(uint32_t va) {
