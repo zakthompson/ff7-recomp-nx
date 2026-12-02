@@ -69,6 +69,12 @@ template <typename T> inline T *ptr_of_raw(uint32_t va) {
     else return static_cast<T *>(G2H(va));
 }
 
+// gva_ptr<T>(va): a guest virtual address as a host pointer to T. The one helper FFNx's externals
+// table (and, from Task 6, its other sources) uses where it used to write `(T *)0x9ADE28` or
+// `(T *)get_absolute_value(...)`: flat mode G2H is the identity, base mode adds the guest window.
+// T is a data type; a function VA stays an integer (gfn's integer overload).
+template <typename T> inline T *gva_ptr(uint32_t va) { return static_cast<T *>(G2H(va)); }
+
 // ---- host function pointers ------------------------------------------------------------
 // A function pointer is a host function (and gets a host_pool thunk) or, in FFNx's externals
 // tables, a guest VA cast to a pointer type. Flat mode tells them apart by value (<= 4 GB is a

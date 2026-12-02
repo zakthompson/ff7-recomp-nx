@@ -7,6 +7,7 @@
 
 using guest::gptr;
 using guest::gfn;
+using guest::gva_ptr;
 using guest::gfn_stdcall;
 using guest::gfn_thiscall;
 
