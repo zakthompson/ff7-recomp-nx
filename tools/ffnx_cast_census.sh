@@ -48,7 +48,7 @@ TREES = [(name, d, os.path.realpath(os.path.join(root, d)))
 PLACES = [(d, os.path.realpath(os.path.join(root, d))) for d in ("external", "src", ".")]
 FLAGS = ["-fsyntax-only", "-fno-color-diagnostics", "-fno-caret-diagnostics", "-ferror-limit=0",
          "-Wno-everything", "-Wint-to-pointer-cast", "-Wpointer-to-int-cast", "-Wvoid-pointer-to-int-cast",
-         "-Wno-error"]
+         "-Wno-error", "-Wno-error=int-to-pointer-cast", "-Wno-error=pointer-to-int-cast"]
 DIAG = re.compile(r"^(.+?):(\d+):(\d+): warning: .*\[-W(int-to-pointer-cast|int-to-void-pointer-cast|"
                   r"pointer-to-int-cast|void-pointer-to-int-cast)\]$")
 ERROR = re.compile(r"^.+?:\d+:\d+: (?:fatal )?error: ")

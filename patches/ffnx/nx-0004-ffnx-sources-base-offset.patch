@@ -1,0 +1,1977 @@
+diff --git a/src/common.cpp b/src/common.cpp
+index 9c6a5bb0..79103983 100644
+--- a/src/common.cpp
++++ b/src/common.cpp
+@@ -673,7 +673,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+ 
+ 			gl_cleanup_deferred();
+ 
+-			SetWindowLongA(gameHwnd, GWL_WNDPROC, (LONG)common_externals.engine_wndproc);
++			SetWindowLongA(gameHwnd, GWL_WNDPROC, (LONG)common_externals.engine_wndproc.va());   // FF7Recomp: the game's wndproc, a guest VA
+ 			break;
+ 		}
+ 
+@@ -683,7 +683,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+ 	gamehacks.processKeyboardInput(uMsg, wParam, lParam);
+ 
+ #ifdef FFNX_ANDROID
+-	return guest::gfn<LRESULT(HWND, UINT, WPARAM, LPARAM)>::from_va((uint32_t)(uintptr_t)common_externals.engine_wndproc)(hwnd, uMsg, wParam, lParam);   // FF7Recomp
++	return common_externals.engine_wndproc(hwnd, uMsg, wParam, lParam);   // FF7Recomp: a gfn (guest call)
+ #else
+ 	return common_externals.engine_wndproc(hwnd, uMsg, wParam, lParam);
+ #endif
+@@ -1267,8 +1267,8 @@ void common_flip(struct game_obj *game_object)
+ 			extern uint32_t ff7r_battle_shadow_va; extern unsigned char ff7r_battle_shadow_orig[78];   // ff7_opengl.cpp
+ 			if (ff7r_battle_shadow_va)
+ 			{
+-				if (battle) memcpy((void *)(uintptr_t)ff7r_battle_shadow_va, ff7r_battle_shadow_orig, sizeof(ff7r_battle_shadow_orig));
+-				else memset((void *)(uintptr_t)ff7r_battle_shadow_va, 0x90, sizeof(ff7r_battle_shadow_orig));
++				if (battle) memcpy(gva_ptr<void>(ff7r_battle_shadow_va), ff7r_battle_shadow_orig, sizeof(ff7r_battle_shadow_orig));
++				else memset(gva_ptr<void>(ff7r_battle_shadow_va), 0x90, sizeof(ff7r_battle_shadow_orig));
+ 			}
+ 		}
+ 	}
+@@ -1537,7 +1537,7 @@ void common_unload_texture(struct texture_set *texture_set)
+ 	for (short slot = RendererTextureSlot::TEX_NML; slot < RendererTextureSlot::COUNT; slot++)
+ 		newRenderer.deleteTexture(gl_set->additional_textures[slot]);
+ 
+-	ffnx_ss_texture_set_destroyed((uint32_t)(uintptr_t)VPTR(texture_set));   // FF7Recomp: save states
++	ffnx_ss_texture_set_destroyed(ffnx_guest_va(VPTR(texture_set)));   // FF7Recomp: save states
+ 	external_free(VREF(texture_set, texturehandle));
+ 	delete VREF(texture_set, ogl.gl_set);
+ 
+@@ -1856,7 +1856,7 @@ struct texture_set *common_load_texture(struct texture_set *_texture_set, struct
+ 	if(!VREF(texture_set, ogl.gl_set))
+ 	{
+ 		VRASS(texture_set, ogl.gl_set, new gl_texture_set());
+-		ffnx_ss_texture_set_created((uint32_t)(uintptr_t)VPTR(texture_set));   // FF7Recomp: save states
++		ffnx_ss_texture_set_created(ffnx_guest_va(VPTR(texture_set)));   // FF7Recomp: save states
+ 		for (short slot = RendererTextureSlot::TEX_NML; slot < RendererTextureSlot::COUNT; slot++)
+ 			VRASS(texture_set, ogl.gl_set->additional_textures[slot], 0);
+ 	}
+@@ -2777,7 +2777,7 @@ time_t qpc_diff_time(time_t* t1, time_t* t2, time_t* out)
+ // version check reads from a given offset in memory
+ uint32_t version_check(uint32_t offset)
+ {
+-	return (*(uint32_t *)(offset));
++	return (*gva_ptr<uint32_t>(offset));
+ }
+ 
+ // figure out if we are running in FF7 or FF8 and detect which version
+@@ -3065,26 +3065,32 @@ uint32_t ff7_get_inserted_cd(void) {
+ 	return ret;
+ }
+ 
++// FF7Recomp: the game reads these through the MCI parameter block: guest memory
++static char (&dotemu_mci_device_type)[sizeof("waveaudio")] = ffnx_guest_static_copy("waveaudio");
++static char (&dotemu_mci_element_name)[sizeof(R"(Data\Music\eyes_on_me.wav)")] = ffnx_guest_static_copy(R"(Data\Music\eyes_on_me.wav)");
++static DWORD &dotemu_mci_status_ret = ffnx_guest_static<DWORD>();
++
+ MCIERROR __stdcall dotemuMciSendCommandA(MCIDEVICEID mciId, UINT uMsg, DWORD_PTR dwParam1, DWORD_PTR dwParam2)
+ {
+-	DWORD mciStatusRet;
++	DWORD &mciStatusRet = dotemu_mci_status_ret;   // FF7Recomp: guest block
++	LPDWORD mciParams = gva_ptr<DWORD>(static_cast<uint32_t>(dwParam2));   // FF7Recomp: the game's parameter block (a guest VA)
+ 
+ 	switch (uMsg)
+ 	{
+ 	case MCI_OPEN:
+-		((LPDWORD)dwParam2)[2] = (DWORD)"waveaudio";
++		mciParams[2] = ffnx_guest_va(dotemu_mci_device_type);
+ 		dwParam1 = 8704;
+-		((LPDWORD)dwParam2)[3] = (DWORD)R"(Data\Music\eyes_on_me.wav)";
++		mciParams[3] = ffnx_guest_va(dotemu_mci_element_name);
+ 		return mciSendCommandA(mciId, uMsg, dwParam1, dwParam2);
+ 	case MCI_SET:
+-		((LPDWORD)dwParam2)[1] = 0;
++		mciParams[1] = 0;
+ 		break;
+ 	case MCI_STATUS:
+ 		mciStatusRet = 0;
+-		((LPDWORD)dwParam2)[1] = (DWORD)&mciStatusRet;
++		mciParams[1] = ffnx_guest_va(&mciStatusRet);
+ 		return 0;
+ 	case MCI_PLAY:
+-		((LPDWORD)dwParam2)[2] = 339000;
++		mciParams[2] = 339000;
+ 		break;
+ 	}
+ 
+@@ -3226,7 +3232,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
+ 					steam_edition = true;
+ 					enable_steam_achievements = !macOsLauncher;
+ 
+-					if (macOsLauncher) replace_function(getProcessEntryPoint(), (void*)common_externals.start);
++					if (macOsLauncher) replace_function(getProcessEntryPoint(), common_externals.start);   // FF7Recomp: a game VA
+ 
+ 					// Read ff7sound.cfg
+ 					char ff7soundPath[260]{ 0 };
+@@ -3359,18 +3365,18 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
+ 				enable_ffmpeg_videos = true;
+ 
+ 				patch_code_byte(uint32_t(ff8_externals.set_game_paths) + 0x1F0, DRIVE_NO_ROOT_DIR);
+-				memcpy_code(uint32_t(ff8_externals.archive_path_prefix_field), "\\ff8\\data\\x\\field\\", sizeof("\\ff8\\data\\x\\field\\"));
+-				memcpy_code(uint32_t(ff8_externals.archive_path_prefix_world), "\\ff8\\data\\x\\world\\", sizeof("\\ff8\\data\\x\\world\\"));
++				memcpy_code(ffnx_guest_va(ff8_externals.archive_path_prefix_field), "\\ff8\\data\\x\\field\\", sizeof("\\ff8\\data\\x\\field\\"));
++				memcpy_code(ffnx_guest_va(ff8_externals.archive_path_prefix_world), "\\ff8\\data\\x\\world\\", sizeof("\\ff8\\data\\x\\world\\"));
+ 				if (game_language > GAME_LANGUAGE_AUTO) {
+ 					char fs_lang[4] = {}, wmset_lang[3] = {};
+ 					ff8_language_paths(fs_lang, wmset_lang);
+ 					char archive_path_prefix[MAX_PATH] = {};
+ 					snprintf(archive_path_prefix, sizeof(archive_path_prefix), "\\ff8\\data\\%s\\", fs_lang);
+-					memcpy_code(uint32_t(ff8_externals.archive_path_prefix), archive_path_prefix, strlen(archive_path_prefix) + 1);
++					memcpy_code(ffnx_guest_va(ff8_externals.archive_path_prefix), archive_path_prefix, strlen(archive_path_prefix) + 1);
+ 					snprintf(archive_path_prefix, sizeof(archive_path_prefix), "\\ff8\\data\\%s\\menu\\", fs_lang);
+-					memcpy_code(uint32_t(ff8_externals.archive_path_prefix_menu), archive_path_prefix, strlen(archive_path_prefix) + 1);
++					memcpy_code(ffnx_guest_va(ff8_externals.archive_path_prefix_menu), archive_path_prefix, strlen(archive_path_prefix) + 1);
+ 					snprintf(archive_path_prefix, sizeof(archive_path_prefix), "\\ff8\\data\\%s\\battle\\", fs_lang);
+-					memcpy_code(uint32_t(ff8_externals.archive_path_prefix_battle), archive_path_prefix, strlen(archive_path_prefix) + 1);
++					memcpy_code(ffnx_guest_va(ff8_externals.archive_path_prefix_battle), archive_path_prefix, strlen(archive_path_prefix) + 1);
+ 					// Update lookup for main.fs
+ 					_strupr(fs_lang);
+ 					snprintf(archive_path_prefix, sizeof(archive_path_prefix), "\\DATA\\%s\\", fs_lang);
+@@ -3386,7 +3392,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
+ 				steam_edition = true;
+ 				enable_steam_achievements = !macOsLauncher;
+ 
+-				if (macOsLauncher) replace_function(getProcessEntryPoint(), (void*)ff8_externals.start);
++				if (macOsLauncher) replace_function(getProcessEntryPoint(), ff8_externals.start);   // FF7Recomp: a game VA
+ 
+ 				// Detect if FF8 Stock Launcher
+ 				if (contains(getCopyrightInfoFromExe("FF8_Launcher.exe"), "SQUARE ENIX CO., LTD"))
+diff --git a/src/common.h b/src/common.h
+index 7be66342..75f3dc42 100644
+--- a/src/common.h
++++ b/src/common.h
+@@ -291,7 +291,7 @@ struct common_externals
+ 	uint32_t *keyboard_connected;
+ 	gfn<int()> dinput_acquire_keyboard;
+ 	uint32_t create_window;
+-	WNDPROC engine_wndproc;
++	gfn<LRESULT(HWND, UINT, WPARAM, LPARAM)> engine_wndproc;   // FF7Recomp: the game's wndproc, a guest VA (assigned as an integer)
+ 	uint32_t* execute_opcode_table;
+ 	uint32_t update_field_entities;
+ 	WORD* current_field_id;
+diff --git a/src/exe_data.cpp b/src/exe_data.cpp
+index 205ee509..a0acc717 100644
+--- a/src/exe_data.cpp
++++ b/src/exe_data.cpp
+@@ -130,8 +130,8 @@ void ff8_dump_msd(const char *filename, uint8_t *data)
+ 
+ void ff8_dump_battle_scan_texts()
+ {
+-    uint8_t *data = (uint8_t *)ff8_externals.scan_text_data;
+-    uint16_t *offsets_rel_to_data = (uint16_t *)ff8_externals.scan_text_positions;
++    uint8_t *data = gva_ptr<uint8_t>(ff8_externals.scan_text_data);
++    uint16_t *offsets_rel_to_data = gva_ptr<uint16_t>(ff8_externals.scan_text_positions);
+     int text_count = int((uint16_t *)data - offsets_rel_to_data);
+     uint16_t data_offset = text_count * sizeof(uint32_t);
+     uint32_t offsets_rel_to_start[0x200] = {};
+@@ -171,8 +171,8 @@ void ff8_dump_battle_scan_texts()
+ 
+ void ff8_dump_card_names()
+ {
+-    uint8_t *data = *(uint8_t **)ff8_externals.card_name_positions;
+-    uint16_t *positions = *(uint16_t **)ff8_externals.card_name_positions;
++    uint8_t *data = gva_ptr<uint8_t>(*gva_ptr<uint32_t>(ff8_externals.card_name_positions));
++    uint16_t *positions = gva_ptr<uint16_t>(*gva_ptr<uint32_t>(ff8_externals.card_name_positions));
+     constexpr int text_count = 110;
+     uint16_t old_data_offset = (1 + text_count) * sizeof(uint16_t), new_data_offset = text_count * sizeof(uint32_t);
+     uint32_t offsets_rel_to_start[text_count] = {};
+@@ -344,7 +344,7 @@ uint8_t *ff8_override_card_texts()
+ uint8_t *ff8_battle_get_scan_text(uint8_t target_id)
+ {
+     uint8_t *direct_data_msd = ff8_override_msd_data(FF8_EXE_BATTLE_SCANS, ff8_exe_scan_texts, ff8_exe_scan_texts_file_absent);
+-    uint8_t *entities = (uint8_t *)ff8_externals.battle_entities_1D27BCB;
++    uint8_t *entities = gva_ptr<uint8_t>(ff8_externals.battle_entities_1D27BCB);
+ 
+     if (direct_data_msd != nullptr) {
+         uint32_t *positions = (uint32_t *)direct_data_msd;
+@@ -394,9 +394,9 @@ char *ff8_get_card_name(int32_t card_id)
+         }
+     }
+ 
+-    uint16_t *positions = *(uint16_t **)ff8_externals.card_name_positions;
++    uint16_t *positions = gva_ptr<uint16_t>(*gva_ptr<uint32_t>(ff8_externals.card_name_positions));
+ 
+-    return *(char **)ff8_externals.card_name_positions + positions[card_id + 1];
++    return gva_ptr<char>(*gva_ptr<uint32_t>(ff8_externals.card_name_positions)) + positions[card_id + 1];
+ }
+ 
+ static void ff8_dump_battle_actor_sounds()
+@@ -458,7 +458,7 @@ void dump_exe_data()
+         ff8_dump_card_names();
+ 
+         if (!ff8_get_exe_path(FF8_EXE_DRAW_POINT, dirname)) {
+-            ff8_dump_msd(dirname, *(uint8_t **)ff8_externals.drawpoint_messages);
++            ff8_dump_msd(dirname, gva_ptr<uint8_t>(*gva_ptr<uint32_t>(ff8_externals.drawpoint_messages)));
+         }
+ 
+         ff8_dump_card_texts();
+@@ -483,7 +483,7 @@ static void ff8_actor_sound_data_init()
+         bool valid = fread(sounds, 1, size, file) == size && fgetc(file) == EOF && !ferror(file);
+         fclose(file);
+         if (valid)
+-            memcpy_code((uint32_t)ff8_externals.battle_actor_sounds, sounds, size);
++            memcpy_code(ffnx_guest_va(ff8_externals.battle_actor_sounds), sounds, size);
+         else
+             ffnx_warning("Actor sound table %s must contain exactly %u bytes; keeping defaults.\n", filename, (unsigned)size);
+     }
+@@ -531,15 +531,15 @@ void exe_data_init()
+             msd = ff8_remastered_open_exe_file("off_text_draw_point");
+         }
+         if (msd != nullptr) {
+-            patch_code_uint(ff8_externals.drawpoint_messages, uint32_t(msd));
++            patch_code_uint(ff8_externals.drawpoint_messages, ffnx_guest_va(msd));
+         }
+         msd = ff8_override_card_texts();
+         if (msd == nullptr && ff8_remastered_edition) {
+             msd = ff8_remastered_open_exe_file("byte_card_texts");
+         }
+         if (msd != nullptr) {
+-            patch_code_uint(uint32_t(ff8_externals.card_texts_off_B96504), uint32_t(msd));
+-            patch_code_uint(uint32_t(ff8_externals.card_texts_off_B96968), uint32_t(msd));
++            patch_code_uint(ffnx_guest_va(ff8_externals.card_texts_off_B96504), ffnx_guest_va(msd));
++            patch_code_uint(ffnx_guest_va(ff8_externals.card_texts_off_B96968), ffnx_guest_va(msd));
+         }
+     }
+ }
+diff --git a/src/externals_102_de.h b/src/externals_102_de.h
+index 8bd66a69..15700d9d 100644
+--- a/src/externals_102_de.h
++++ b/src/externals_102_de.h
+@@ -44,7 +44,7 @@ common_externals.build_dialog_window =        0x7743B0;
+ common_externals.load_tex_file =              0x688C66;
+ common_externals.directsound_buffer_flags_1 = 0x6E6E3D;
+ common_externals.create_window =              0x6768FA;
+-common_externals.engine_wndproc =    (WNDPROC)0x6765E9;
++common_externals.engine_wndproc =    0x6765E9;
+ 
+ ff7_externals.chocobo_fix =                   0x70B512;
+ ff7_externals.midi_fix =                      0x6E0422;
+diff --git a/src/externals_102_fr.h b/src/externals_102_fr.h
+index 10264427..811babe7 100644
+--- a/src/externals_102_fr.h
++++ b/src/externals_102_fr.h
+@@ -44,7 +44,7 @@ common_externals.build_dialog_window =        0x774690;
+ common_externals.load_tex_file =              0x688C36;
+ common_externals.directsound_buffer_flags_1 = 0x6E6DDD;
+ common_externals.create_window =              0x6768CA;
+-common_externals.engine_wndproc =    (WNDPROC)0x6765B9;
++common_externals.engine_wndproc =    0x6765B9;
+ 
+ ff7_externals.chocobo_fix =                   0x70B4B2;
+ ff7_externals.midi_fix =                      0x6E03C2;
+diff --git a/src/externals_102_sp.h b/src/externals_102_sp.h
+index 5d9bacfa..fbea319b 100644
+--- a/src/externals_102_sp.h
++++ b/src/externals_102_sp.h
+@@ -44,7 +44,7 @@ common_externals.build_dialog_window =        0x7747A0;
+ common_externals.load_tex_file =              0x688C36;
+ common_externals.directsound_buffer_flags_1 = 0x6E6DDD;
+ common_externals.create_window =              0x6768CA;
+-common_externals.engine_wndproc =    (WNDPROC)0x6765B9;
++common_externals.engine_wndproc =    0x6765B9;
+ 
+ ff7_externals.chocobo_fix =                   0x70B4B2;
+ ff7_externals.midi_fix =                      0x6E03C2;
+diff --git a/src/externals_102_us.h b/src/externals_102_us.h
+index 250768db..67f9a06c 100644
+--- a/src/externals_102_us.h
++++ b/src/externals_102_us.h
+@@ -44,7 +44,7 @@ common_externals.build_dialog_window =        0x6E97E0;
+ common_externals.load_tex_file =              0x688C96;
+ common_externals.directsound_buffer_flags_1 = 0x74A55D;
+ common_externals.create_window =              0x67692A;
+-common_externals.engine_wndproc =    (WNDPROC)0x676619;
++common_externals.engine_wndproc =    0x676619;
+ 
+ ff7_externals.chocobo_fix =                   0x76EC32;
+ ff7_externals.midi_fix =                      0x743B42;
+diff --git a/src/ff7/battle/animations.cpp b/src/ff7/battle/animations.cpp
+index 7597a0cd..689f1d35 100644
+--- a/src/ff7/battle/animations.cpp
++++ b/src/ff7/battle/animations.cpp
+@@ -780,7 +780,7 @@ namespace ff7::battle
+         std::shared_ptr<InterpolationEffectDecorator> effectDecorator = std::dynamic_pointer_cast<InterpolationEffectDecorator>(currentEffectDecorator);
+         if (effectDecorator)
+         {
+-            uint32_t uniqueID = (uint32_t)_ReturnAddress();
++            uint32_t uniqueID = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress()));   // host-only: a native return address as a key (one image: the low 32 bits are unique)
+             if (!effectDecorator->doInterpolation())
+             {
+                 interpolationable_data currData;
+@@ -816,7 +816,7 @@ namespace ff7::battle
+             {
+                 rot_matrix = ff7_externals.get_global_model_matrix_buffer_66100D();
+                 game_object = (ff7_game_obj *)common_externals.get_game_object();
+-                poly_set = (ff7_polygon_set*) materialRSD[1];
++                poly_set = gva_ptr<ff7_polygon_set>(materialRSD[1]);
+                 draw_chain = ff7_externals.get_draw_chain_68F860(&poly_set->field_14, poly_set->field_14.graphics_instance);
+                 if (draw_chain)
+                 {
+@@ -860,7 +860,7 @@ namespace ff7::battle
+                             if (field_C && field_C < 2)
+                             {
+                                 draw_chain->struc_173.setrenderstate = 1;
+-                                aux_gfx = (p_hundred*)*((DWORD*)&poly_set->struc_173 + field_C);
++                                aux_gfx = gva_ptr<p_hundred>(*((DWORD*)&poly_set->struc_173 + field_C));
+                             }
+                             if (palette_extra_data.field_28)
+                             {
+@@ -974,7 +974,7 @@ namespace ff7::battle
+         std::shared_ptr<InterpolationEffectDecorator> effectDecorator = std::dynamic_pointer_cast<InterpolationEffectDecorator>(currentEffectDecorator);
+         if (effectDecorator && effectDecorator->getTextureNumCalls() == 1)
+         {
+-            uint32_t uniqueID = (uint32_t)_ReturnAddress();
++            uint32_t uniqueID = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress()));   // host-only: a native return address as a key (one image: the low 32 bits are unique)
+             if (!effectDecorator->doInterpolation())
+             {
+                 interpolationable_data currData;
+@@ -1078,7 +1078,7 @@ namespace ff7::battle
+ 
+                         // Temporary fix for Pollensalta cold breath bg widescreen fix 
+                         // (The correct solution should be to edit the file `magic/ff7/data/battle/special/hubuki/kemu.s` to edit the texture page)
+-                        if(widescreen_enabled && (uint32_t)texture_ctx == ff7_externals.pollensalta_cold_breath_bg_texture_ctx)
++                        if(widescreen_enabled && ffnx_guest_va(texture_ctx) == ff7_externals.pollensalta_cold_breath_bg_texture_ctx)
+                         {
+                             float widescreen_multiplier = ((float)wide_viewport_width / (float)wide_viewport_height) / (4 / 3.f);
+                             quad_width *= widescreen_multiplier;
+@@ -1152,7 +1152,7 @@ namespace ff7::battle
+     static void battle_draw_3d_model_smooth(uint32_t frame, uint32_t anim, uint32_t pos, uint32_t hrc, uint32_t game)
+     {
+         const int factor = battle_frame_multiplier == 2 ? 4 : battle_frame_multiplier;
+-        if (anim && factor > 1) ffnx_smooth_animation((struct anim_header *)(uintptr_t)anim, factor);
++        if (anim && factor > 1) ffnx_smooth_animation(gva_ptr<struct anim_header>(anim), factor);
+         (guest::gfn<void(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>::from_va(ff7_externals.draw_3d_model))(frame, anim, pos, hrc, game);
+     }
+ 
+@@ -1164,23 +1164,23 @@ namespace ff7::battle
+         if (factor > 1 && id >= 0 && id < 10)
+         {
+             const uint32_t state = 0xBE1178u + (uint32_t)id * 0x1AECu;   // 1.02 US battle_model_state
+-            const uint32_t model = *(const uint32_t *)(uintptr_t)(state + 0xBA8);
+-            const short idx = *(const short *)(uintptr_t)(state + 0xE);   // runningAnimIdx
++            const uint32_t model = *gva_ptr<const uint32_t>(state + 0xBA8);
++            const short idx = *gva_ptr<const short>(state + 0xE);   // runningAnimIdx
+             uint32_t anim = 0;
+             if (model && idx >= 0)
+             {
+                 if (id < 3 && idx >= 0x2C && idx < 0x34)   // the weapon animations (0x424B1A)
+                 {
+-                    const uint32_t arr = *(const uint32_t *)(uintptr_t)(model + 0x14);
+-                    if (arr) anim = *(const uint32_t *)(uintptr_t)(arr + 4u * (uint32_t)(idx - 0x2C));
++                    const uint32_t arr = *gva_ptr<const uint32_t>(model + 0x14);
++                    if (arr) anim = *gva_ptr<const uint32_t>(arr + 4u * (uint32_t)(idx - 0x2C));
+                 }
+-                else if (idx < *(const int *)(uintptr_t)(model + 8))
++                else if (idx < *gva_ptr<const int>(model + 8))
+                 {
+-                    const uint32_t arr = *(const uint32_t *)(uintptr_t)(model + 0xC);
+-                    if (arr) anim = *(const uint32_t *)(uintptr_t)(arr + 4u * (uint32_t)idx);
++                    const uint32_t arr = *gva_ptr<const uint32_t>(model + 0xC);
++                    if (arr) anim = *gva_ptr<const uint32_t>(arr + 4u * (uint32_t)idx);
+                 }
+             }
+-            if (anim) ffnx_smooth_animation((struct anim_header *)(uintptr_t)anim, factor);
++            if (anim) ffnx_smooth_animation(gva_ptr<struct anim_header>(anim), factor);
+         }
+         (guest::gfn<void(int, int, int)>::from_va(ff7_externals.battle_update_3d_model_data))(actor, arg2, arg3);
+     }
+@@ -1195,10 +1195,10 @@ namespace ff7::battle
+         }
+         // FF7Recomp: every call of battle_update_3d_model_data (1.02 US; each site checked)
+         for (uint32_t site : {0x4201C7u, 0x4245FEu, 0x4246DCu, 0x4247AAu, 0x4247E6u, 0x424800u, 0x424815u, 0x42483Au, 0x42487Du})
+-            if (*(const byte *)(uintptr_t)site == 0xE8 && get_relative_call(site, 0) == ff7_externals.battle_update_3d_model_data)
++            if (*gva_ptr<const byte>(site) == 0xE8 && get_relative_call(site, 0) == ff7_externals.battle_update_3d_model_data)
+                 replace_call_function(site, battle_update_3d_model_data_smooth);
+         for (uint32_t site : {0x5E0D8Cu, 0x5E0DD2u, 0x5E0E57u, 0x5E0EC6u})   // FF7Recomp: battle model and weapon draws
+-            if (*(const byte *)(uintptr_t)site == 0xE8 && get_relative_call(site, 0) == ff7_externals.draw_3d_model)
++            if (*gva_ptr<const byte>(site) == 0xE8 && get_relative_call(site, 0) == ff7_externals.draw_3d_model)
+                 replace_call_function(site, battle_draw_3d_model_smooth);
+ 
+         replace_call_function(ff7_externals.battle_sub_42A5EB + 0xB8, run_animation_script);
+@@ -1245,7 +1245,7 @@ namespace ff7::battle
+         patch_multiply_code<WORD>(ff7_externals.battle_disintegrate_2_death_5BBA82 + 0x40, battle_frame_multiplier);
+         patch_divide_code<WORD>(ff7_externals.battle_disintegrate_2_death_sub_5BBBDE + 0xB9, battle_frame_multiplier);
+         patch_divide_code<byte>(ff7_externals.battle_disintegrate_2_death_sub_5BBBDE + 0xDB, battle_frame_multiplier);
+-        patch_divide_code<float>((uint32_t)ff7_externals.field_float_battle_7B7680, battle_frame_multiplier); // float value used also elsewhere
++        patch_divide_code<float>(ffnx_guest_va(ff7_externals.field_float_battle_7B7680), battle_frame_multiplier); // float value used also elsewhere
+ 
+         // Enemy death - morph
+         patch_multiply_code<WORD>(ff7_externals.battle_morph_death_5BC812 + 0x40, battle_frame_multiplier);
+@@ -1372,8 +1372,8 @@ namespace ff7::battle
+         if (battle_frame_multiplier >= 4 || (battle_frame_multiplier == 2 && widescreen_enabled))   /* FF7Recomp (#64) */ 
+         {
+ #ifdef FFNX_ANDROID
+-            if (*(volatile uint8_t *)(uintptr_t)(ff7_externals.battle_sub_5BCF9D + 0x33) == 0x66 &&
+-                *(volatile uint8_t *)(uintptr_t)(ff7_externals.battle_sub_5BCF9D + 0x34) == 0xC7)   // FF7Recomp: see widescreen.cpp
++            if (*gva_ptr<volatile uint8_t>(ff7_externals.battle_sub_5BCF9D + 0x33) == 0x66 &&
++                *gva_ptr<volatile uint8_t>(ff7_externals.battle_sub_5BCF9D + 0x34) == 0xC7)   // FF7Recomp: see widescreen.cpp
+ #endif
+             patch_multiply_code<WORD>(ff7_externals.battle_sub_5BCF9D + 0x3A, battle_frame_multiplier);
+         }
+diff --git a/src/ff7/battle/battle.cpp b/src/ff7/battle/battle.cpp
+index f3f9a331..d91ddce0 100644
+--- a/src/ff7/battle/battle.cpp
++++ b/src/ff7/battle/battle.cpp
+@@ -105,7 +105,7 @@ namespace ff7::battle
+ 		for (uint32_t i = 0; i < 4; ++i)
+ 		{
+ 			uint32_t texture_resource = shadow_flare_resources + i * 20;
+-			uint32_t flags = *reinterpret_cast<const uint32_t *>(texture_resource);
++			uint32_t flags = *gva_ptr<const uint32_t>(texture_resource);   // FF7Recomp: a game address
+ 			patch_code_dword(texture_resource, (flags & ~7u) | 2u);
+ 		}
+ 
+@@ -114,11 +114,15 @@ namespace ff7::battle
+ 		uint32_t ifrit_resources = get_absolute_value(ifrit_load_resources, 0x2C);
+ 
+ 		// Only the CIRCLE ground-hole model is subtractive; Ifrit's flames remain additive.
+-		uint32_t ifrit_ground_flags = *reinterpret_cast<const uint32_t *>(ifrit_resources);
++		uint32_t ifrit_ground_flags = *gva_ptr<const uint32_t>(ifrit_resources);   // FF7Recomp: a game address
+ 		patch_code_dword(ifrit_resources, (ifrit_ground_flags & ~7u) | 2u);
+ 	}
+ 
++#ifdef FFNX_ANDROID
++	void magic_thread_start(uint32_t func)   // FF7Recomp: the game function's VA (the guest pushes a 32-bit address)
++#else
+ 	void magic_thread_start(void (*func)())
++#endif
+ 	{
+ 		ff7_externals.destroy_magic_effects();
+ 
+@@ -128,7 +132,7 @@ namespace ff7::battle
+ 		* effects synchronously.
+ 		*/
+ #ifdef FFNX_ANDROID
+-		(guest::gfn<void()>::from_va((uint32_t)(uintptr_t)func))();   // FF7Recomp: a game function
++		(guest::gfn<void()>::from_va(func))();   // FF7Recomp: a game function
+ #else
+ 		func();
+ #endif
+diff --git a/src/ff7/battle/camera.cpp b/src/ff7/battle/camera.cpp
+index d86d7e72..6c113312 100644
+--- a/src/ff7/battle/camera.cpp
++++ b/src/ff7/battle/camera.cpp
+@@ -50,16 +50,16 @@ namespace ff7::battle
+         if (cameraScriptIdx == -1)
+             return isCameraFocalPoint ? ff7_externals.battle_camera_focal_scripts_8FEE30 : ff7_externals.battle_camera_position_scripts_8FEE2C;
+         else if (cameraScriptIdx == -2)
+-            return isCameraFocalPoint ? (byte *)ff7_externals.battle_camera_focal_scripts_901270[*ff7_externals.battle_camera_script_index] : (byte *)ff7_externals.battle_camera_position_scripts_9010D0[*ff7_externals.battle_camera_script_index];
++            return isCameraFocalPoint ? gva_ptr<byte>(ff7_externals.battle_camera_focal_scripts_901270[*ff7_externals.battle_camera_script_index]) : gva_ptr<byte>(ff7_externals.battle_camera_position_scripts_9010D0[*ff7_externals.battle_camera_script_index]);
+         else if (cameraScriptIdx == -3)
+         {
+-            int outerOffset = variationIndex * 4 + *(int *)(*ff7_externals.battle_camera_global_scripts_9A13BC + 0x8 + internalOffset) - *ff7_externals.battle_camera_script_offset;
+-            int finalOffset = *(int *)(*ff7_externals.battle_camera_global_scripts_9A13BC + outerOffset) - *ff7_externals.battle_camera_script_offset;
+-            return (byte *)(*ff7_externals.battle_camera_global_scripts_9A13BC + finalOffset);
++            int outerOffset = variationIndex * 4 + *gva_ptr<int>(*ff7_externals.battle_camera_global_scripts_9A13BC + 0x8 + internalOffset) - *ff7_externals.battle_camera_script_offset;
++            int finalOffset = *gva_ptr<int>(*ff7_externals.battle_camera_global_scripts_9A13BC + outerOffset) - *ff7_externals.battle_camera_script_offset;
++            return gva_ptr<byte>(*ff7_externals.battle_camera_global_scripts_9A13BC + finalOffset);
+         }
+-        int outerOffset = (3 * cameraScriptIdx + variationIndex) * 4 + *(int *)(*ff7_externals.battle_camera_global_scripts_9A13BC + internalOffset) - *ff7_externals.battle_camera_script_offset;
+-        int finalOffset = *(int *)(*ff7_externals.battle_camera_global_scripts_9A13BC + outerOffset) - *ff7_externals.battle_camera_script_offset;
+-        return (byte *)(*ff7_externals.battle_camera_global_scripts_9A13BC + finalOffset);
++        int outerOffset = (3 * cameraScriptIdx + variationIndex) * 4 + *gva_ptr<int>(*ff7_externals.battle_camera_global_scripts_9A13BC + internalOffset) - *ff7_externals.battle_camera_script_offset;
++        int finalOffset = *gva_ptr<int>(*ff7_externals.battle_camera_global_scripts_9A13BC + outerOffset) - *ff7_externals.battle_camera_script_offset;
++        return gva_ptr<byte>(*ff7_externals.battle_camera_global_scripts_9A13BC + finalOffset);
+     }
+ 
+     bool simulateCameraScript(byte *scriptPtr, short &currentPosition, short &framesToWait, const std::unordered_map<byte, int> &numArgsOpCode,
+diff --git a/src/ff7/battle/defs.h b/src/ff7/battle/defs.h
+index 3a9c2d58..4afa1787 100644
+--- a/src/ff7/battle/defs.h
++++ b/src/ff7/battle/defs.h
+@@ -35,7 +35,11 @@ namespace ff7::battle
+ 
+     // Battle
+     void battle_hook_init();
++#ifdef FFNX_ANDROID
++    void magic_thread_start(uint32_t func);   // FF7Recomp: the game function's VA
++#else
+     void magic_thread_start(void (*func)());
++#endif
+     void load_battle_stage(int param_1, int battle_location_id, guest::gptr<int> *param_3);
+     void battle_sub_5C7F94(int param_1, int param_2);
+     void display_battle_action_text_sub_6D71FA(short command_id, short action_id);
+diff --git a/src/ff7/field/field.cpp b/src/ff7/field/field.cpp
+index 08859d0b..82a143c1 100644
+--- a/src/ff7/field/field.cpp
++++ b/src/ff7/field/field.cpp
+@@ -157,7 +157,7 @@ namespace ff7::field
+         const uint32_t max_map_count = 1200;
+         uint32_t* uncompressed_sizes = reinterpret_cast<uint32_t*>(buffer);
+         uint32_t count = size / sizeof(uint32_t);
+-        uint32_t* flevel_sizes = reinterpret_cast<uint32_t*>(ff7_externals.field_map_infos + 0xBC);
++        uint32_t* flevel_sizes = gva_ptr<uint32_t>(ff7_externals.field_map_infos + 0xBC);   // FF7Recomp: a game address
+ 
+         if (count > max_map_count) {
+             count = max_map_count;
+@@ -301,10 +301,10 @@ namespace ff7::field
+             if(ff7_fps_limiter >= FPS_LIMITER_60FPS)
+             {
+                 // Partial animation fps fix
+-                patch_code_dword((uint32_t)&common_externals.execute_opcode_table[CANMX1], ffnx_guest_va(&opcode_script_partial_animation_wrapper));
+-                patch_code_dword((uint32_t)&common_externals.execute_opcode_table[CANMX2], ffnx_guest_va(&opcode_script_partial_animation_wrapper));
+-                patch_code_dword((uint32_t)&common_externals.execute_opcode_table[CANIM1], ffnx_guest_va(&opcode_script_partial_animation_wrapper));
+-                patch_code_dword((uint32_t)&common_externals.execute_opcode_table[CANIM2], ffnx_guest_va(&opcode_script_partial_animation_wrapper));
++                patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[CANMX1]), ffnx_guest_va(&opcode_script_partial_animation_wrapper));
++                patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[CANMX2]), ffnx_guest_va(&opcode_script_partial_animation_wrapper));
++                patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[CANIM1]), ffnx_guest_va(&opcode_script_partial_animation_wrapper));
++                patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[CANIM2]), ffnx_guest_va(&opcode_script_partial_animation_wrapper));
+ 
+                 // Model movement fps fix for ladder and jump
+                 patch_code_byte(ff7_externals.field_update_models_positions + 0x1041, 0x2 - common_frame_multiplier / 2);
+@@ -366,20 +366,20 @@ namespace ff7::field
+         replace_call_function(common_externals.execute_opcode_table[SCRLP] + 0xA7, ff7_opcode_multiply_get_bank_value);
+         replace_call_function(common_externals.execute_opcode_table[NFADE] + 0x89, ff7_opcode_divide_get_bank_value);
+         replace_call_function(common_externals.execute_opcode_table[VWOFT] + 0xCC, ff7_opcode_multiply_get_bank_value);
+-        patch_code_dword((uint32_t)&common_externals.execute_opcode_table[FADE], ffnx_guest_va(&opcode_script_FADE));
++        patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[FADE]), ffnx_guest_va(&opcode_script_FADE));
+ 
+         // Movie fps fix
+-        patch_code_dword((uint32_t)&common_externals.execute_opcode_table[MVIEF], ffnx_guest_va(&opcode_script_MVIEF));
+-        patch_code_dword((uint32_t)&common_externals.execute_opcode_table[BGMOVIE], ffnx_guest_va(&opcode_script_BGMOVIE));
++        patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[MVIEF]), ffnx_guest_va(&opcode_script_MVIEF));
++        patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[BGMOVIE]), ffnx_guest_va(&opcode_script_BGMOVIE));
+ 
+         // Others fps fix
+-        patch_code_dword((uint32_t)&common_externals.execute_opcode_table[WAIT], ffnx_guest_va(&opcode_script_WAIT));
+-        patch_code_dword((uint32_t)&common_externals.execute_opcode_table[SETBYTE], ffnx_guest_va(&opcode_script_SETBYTE));   // FF7Recomp (#69)
+-        patch_code_dword((uint32_t)&common_externals.execute_opcode_table[BGSCR], ffnx_guest_va(&opcode_script_BGSCR));       // FF7Recomp (#69)
++        patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[WAIT]), ffnx_guest_va(&opcode_script_WAIT));
++        patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[SETBYTE]), ffnx_guest_va(&opcode_script_SETBYTE));   // FF7Recomp (#69)
++        patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[BGSCR]), ffnx_guest_va(&opcode_script_BGSCR));       // FF7Recomp (#69)
+         replace_function(ff7_externals.sub_611BAE, opcode_IFSW_compare_sub);
+ 
+         // Fix run emulation when using the analogue key for NPCs
+-        patch_code_dword((uint32_t)&common_externals.execute_opcode_table[IFKEY], ffnx_guest_va(&opcode_script_IFKEY));
++        patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[IFKEY]), ffnx_guest_va(&opcode_script_IFKEY));
+ 
+         // Fix KAWAI LIGHT opcode animation
+         replace_call_function(ff7_externals.field_main_loop + 0xF6, field_animate_3d_models);
+@@ -391,6 +391,6 @@ namespace ff7::field
+         replace_call_function(splash + 0x27F, splash_below_level_color);
+ 
+         // Fix FF7 2026 rerelease crash after battle
+-        patch_code_dword((uint32_t)&common_externals.execute_opcode_table[VISI], ffnx_guest_va(&opcode_script_VISI));
++        patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[VISI]), ffnx_guest_va(&opcode_script_VISI));
+     }
+ }
+diff --git a/src/ff7/field/kawai_eyetx.cpp b/src/ff7/field/kawai_eyetx.cpp
+index fbcdabc3..9ceea47f 100644
+--- a/src/ff7/field/kawai_eyetx.cpp
++++ b/src/ff7/field/kawai_eyetx.cpp
+@@ -180,7 +180,7 @@ namespace ff7::field
+                     data.normals[i] = polygon->normaldata[index];
+                 }
+ 
+-            const auto& object = reinterpret_cast<const field_object*>(*ff7_externals.field_models_data)[model_id];
++            const auto& object = gva_ptr<const field_object>(*ff7_externals.field_models_data)[model_id];
+             kawai::Effect lighting;
+             lighting.color = {float(object.r_ambient), float(object.g_ambient), float(object.b_ambient)};
+             lighting.light_colors = {{{float(object.r_light1), float(object.g_light1), float(object.b_light1)},
+@@ -281,7 +281,7 @@ namespace ff7::field
+         facial_texture_cache &get_facial_texture_cache(int model_id, field_animation_data *animation)
+         {
+             auto &cache = facial_textures[model_id];
+-            const char *model_filename = (const char *)(*ff7_externals.field_models_data + 10380 * model_id + 512);
++            const char *model_filename = gva_ptr<const char>(*ff7_externals.field_models_data + 10380 * model_id + 512);
+             const auto &defaults = ff7_externals.field_models_eye_blink_buffer[animation->eye_texture_idx == 9 ? 0 : animation->eye_texture_idx];
+             const char *left_filename = defaults.static_left_eye_filename;   // FF7Recomp (#60)
+             if (!left_filename) left_filename = "";
+@@ -358,7 +358,7 @@ namespace ff7::field
+             {
+                 struc_3 info;
+                 ff7_externals.create_struc_3_info_sub_67455E(&info);
+-                info.base_directory = (uint32_t)ff7_externals.field_unk_909288;
++                info.base_directory = ffnx_guest_va(ff7_externals.field_unk_909288);
+                 info.file_context.use_lgp = 1;
+                 info.file_context.lgp_num = 1;
+                 info.file_context.name_mangler = 0;
+diff --git a/src/ff7/file.cpp b/src/ff7/file.cpp
+index 65f055f3..c0424d61 100644
+--- a/src/ff7/file.cpp
++++ b/src/ff7/file.cpp
+@@ -368,7 +368,7 @@ void ff7r_disk_files_each(void (*fn)(uint32_t block, const char *path, const cha
+ {
+ 	for (auto &kv : ff7r_disk_files)
+ 	{
+-		struct lgp_file *b = (struct lgp_file *)(uintptr_t)kv.first;
++		struct lgp_file *b = gva_ptr<struct lgp_file>(kv.first);
+ 		fn(kv.first, kv.second.first.c_str(), kv.second.second.c_str(), b->fd ? ftell(b->fd) : 0, ctx);
+ 	}
+ }
+@@ -378,7 +378,7 @@ void ff7r_disk_files_close_all()
+ {
+ 	for (auto &kv : ff7r_disk_files)
+ 	{
+-		struct lgp_file *b = (struct lgp_file *)(uintptr_t)kv.first;
++		struct lgp_file *b = gva_ptr<struct lgp_file>(kv.first);
+ 		if (b->fd) fclose(b->fd);
+ 		b->fd = nullptr;
+ 	}
+@@ -388,7 +388,7 @@ void ff7r_disk_files_close_all()
+ // after a load: open a file of the state again into its (restored) block
+ bool ff7r_disk_file_reopen(uint32_t block, const char *path, const char *mode, long pos)
+ {
+-	struct lgp_file *b = (struct lgp_file *)(uintptr_t)block;
++	struct lgp_file *b = gva_ptr<struct lgp_file>(block);
+ 	const char *m = mode[0] == 'w' ? "r+b" : mode;   // never empty a file the state wrote
+ 	b->fd = fopen(path, m);
+ 	if (!b->fd) return false;
+@@ -403,7 +403,7 @@ void close_file(struct ff7_file *file)
+ 
+ 	if(file->fd)
+ 	{
+-		ff7r_disk_files.erase((uint32_t)(uintptr_t)(struct lgp_file *)file->fd);   // FF7Recomp (#91)
++		ff7r_disk_files.erase(ffnx_guest_va((struct lgp_file *)file->fd));   // FF7Recomp (#91)
+ 		if(!file->fd->is_lgp_offset && file->fd->fd) fclose(file->fd->fd);
+ 		external_free(file->fd);
+ 	}
+@@ -490,7 +490,7 @@ struct ff7_file *open_file(struct file_context *file_context, char *filename)
+ 		{   // FF7Recomp: a save state opens it again (GitHub #91)
+ 			const char *m = ret->context.mode == FF7_FMODE_READ ? "rb" : ret->context.mode == FF7_FMODE_READ_TEXT ? "r"
+ 				: ret->context.mode == FF7_FMODE_WRITE ? "wb" : ret->context.mode == FF7_FMODE_CREATE ? "w+b" : "r+b";
+-			ff7r_disk_files[(uint32_t)(uintptr_t)(struct lgp_file *)ret->fd] = { _filename, m };
++			ff7r_disk_files[ffnx_guest_va((struct lgp_file *)ret->fd)] = { _filename, m };
+ 		}
+ 	}
+ 
+diff --git a/src/ff7/graphics.cpp b/src/ff7/graphics.cpp
+index 7d86f696..f76028d9 100644
+--- a/src/ff7/graphics.cpp
++++ b/src/ff7/graphics.cpp
+@@ -793,11 +793,11 @@ void draw_3d_model_smooth_skinning(uint32_t current_frame, struct anim_header *a
+ 	{
+ 		// Start from the animation's root motion (e.g. the height that stands the model on the floor, the train
+ 		// jump), then apply the struc_110 transforms on top of it, exactly like the vanilla path below
+-		memcpy_code((uint32_t)&world_matrix, root_matrix, sizeof(world_matrix));
++		memcpy(&world_matrix, root_matrix, sizeof(world_matrix));   // FF7Recomp: a native local, not game memory
+ 		apply_struc110_transforms(&world_matrix, struc_110);
+ 
+ 		// world_matrix already includes the root motion, so it's used as is (like root_matrix in the vanilla path)
+-		if(hrc_data->flags & 0x800) memcpy_code((uint32_t)&hrc_data->field_64, &world_matrix, sizeof(world_matrix));
++		if(hrc_data->flags & 0x800) memcpy_code(ffnx_guest_va(&hrc_data->field_64), &world_matrix, sizeof(world_matrix));
+ 
+ 		if(hrc_data->flags & 0x2000 && struc_110->bone_positions)
+ 		{
+@@ -816,7 +816,7 @@ void draw_3d_model_smooth_skinning(uint32_t current_frame, struct anim_header *a
+ 			if((trace_all || trace_loaders) && external_mesh->rootMotionChecked.insert(anim_name).second)
+ 				ffnx_trace("External mesh: %s uses the gltf root motion\n", anim_name.c_str());
+ 
+-			memcpy_code((uint32_t)&world_matrix, &gltf_root_matrix, sizeof(world_matrix));
++			memcpy(&world_matrix, &gltf_root_matrix, sizeof(world_matrix));   // FF7Recomp: a native local, not game memory
+ 			apply_struc110_transforms(&world_matrix, struc_110);
+ 		}
+ 	}
+@@ -1016,7 +1016,7 @@ int battle_sub_684CC6(hrc_data *a1, ff7_game_obj *game_object)
+     bones = a1->bones;
+     for ( bone_index = 0; ; ++bone_index )
+     {
+-      result = (int)a1;
++      result = (int)ffnx_guest_va(a1);
+       if ( bone_index >= a1->num_bones )
+         break;
+ 
+diff --git a/src/ff7/japanese_text.cpp b/src/ff7/japanese_text.cpp
+index 058962f2..1c0bf693 100644
+--- a/src/ff7/japanese_text.cpp
++++ b/src/ff7/japanese_text.cpp
+@@ -350,7 +350,7 @@ static bool jp_submit_field_quad(ff7_graphics_object* graphics_object, float x,
+   vertices[3] = vertices[2];
+   vertices[3].position.y = y + height;
+   vertices[3].v = v + v_height;
+-  *(byte*)graphics_object->curr_total_n_shape = shape;
++  *gva_ptr<byte>(graphics_object->curr_total_n_shape) = shape;
+   graphics_object->field_7C = shape;
+   return true;
+ }
+@@ -791,7 +791,7 @@ LABEL_39:
+               character_bottom_right->alpha_mask = -16777216;
+               character_bottom_right->u = character_u + character_u_width;
+               character_bottom_right->v = character_v + 32.0f / 512.0f;
+-              *(byte *)graphics_object->curr_total_n_shape = 2 * character_n_shapes;
++              *gva_ptr<byte>(graphics_object->curr_total_n_shape) = 2 * character_n_shapes;
+               graphics_object->field_7C = 2 * character_n_shapes;
+               (*ff7_externals.field_do_draw_character_DC3CEC) = 1;
+             }
+@@ -1041,7 +1041,7 @@ LABEL_39:
+                 window_vertices[3].v = (double)graphics_object_v_in_byte / 256.0f + 0.0625; // no longer ignores graphics_object_v_in_byte
+               else
+                 window_vertices[3].v = (double)graphics_object_v_in_byte / 256.0f + 0.125; // no longer ignores graphics_object_v_in_byte
+-              *(byte *)graphics_object->curr_total_n_shape = 7;
++              *gva_ptr<byte>(graphics_object->curr_total_n_shape) = 7;
+               graphics_object->field_7C = 7;
+             }
+             (*ff7_externals.field_do_draw_text_boxes_DC3CE8) = 1;
+@@ -1449,11 +1449,11 @@ int common_submit_draw_char_from_buffer_6F564E_jp(int x, int vertex_y, int n_sha
+       bottom_right->alpha_mask = -16777216;
+       bottom_right->u = vertex_u + vertex_u_width;
+       bottom_right->v = vertex_v + 32.0f / 512.0f;
+-      *(byte*)character_graphics_object->curr_total_n_shape = 2 * n_shapes;
++      *gva_ptr<byte>(character_graphics_object->curr_total_n_shape) = 2 * n_shapes;
+       character_graphics_object->field_7C = 2 * n_shapes;
+       if (offset_image_u == 144) // heart
+       {
+-        *(byte*)character_graphics_object->curr_total_n_shape = n_shapes & 7;
++        *gva_ptr<byte>(character_graphics_object->curr_total_n_shape) = n_shapes & 7;
+         character_graphics_object->field_7C = n_shapes & 7;
+       }
+     }
+@@ -2186,7 +2186,7 @@ LABEL_49:
+             v91->alpha_mask = -16777216;
+             v91->u = v102 + v98;
+             v91->v = v99 + 32.0f / 512.0f;
+-            *(byte *)a2->curr_total_n_shape = 14;
++            *gva_ptr<byte>(a2->curr_total_n_shape) = 14;
+             a2->field_7C = 14;
+           }
+           v135 = (attack_name_fixed_buffer *)((char *)v135 + 1);
+@@ -2245,7 +2245,7 @@ LABEL_31:
+       v82->alpha_mask = -16777216;
+       v82->u = 0.03125 + 0.0;
+       v82->v = 0.03125 + 0.8125;
+-      *(byte *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape = 0;
++      *gva_ptr<byte>((*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape) = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->field_7C = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform = (graphics_vertex *)((char *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform + (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_offset);
+       ++(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape;
+@@ -2285,7 +2285,7 @@ LABEL_31:
+       v78->alpha_mask = -16777216;
+       v78->u = 0.03125 + 0.09375;
+       v78->v = 0.03125 + 0.8125;
+-      *(byte *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape = 0;
++      *gva_ptr<byte>((*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape) = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->field_7C = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform = (graphics_vertex *)((char *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform + (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_offset);
+       ++(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape;
+@@ -2325,7 +2325,7 @@ LABEL_31:
+       v74->alpha_mask = -16777216;
+       v74->u = 0.03125 + 0.125;
+       v74->v = 0.03125 + 0.78125;
+-      *(byte *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape = 0;
++      *gva_ptr<byte>((*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape) = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->field_7C = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform = (graphics_vertex *)((char *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform + (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_offset);
+       ++(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape;
+@@ -2365,7 +2365,7 @@ LABEL_31:
+       v70->alpha_mask = -16777216;
+       v70->u = 0.03125 + 0.21875;
+       v70->v = 0.03125 + 0.78125;
+-      *(byte *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape = 0;
++      *gva_ptr<byte>((*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape) = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->field_7C = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform = (graphics_vertex *)((char *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform + (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_offset);
+       ++(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape;
+@@ -2405,7 +2405,7 @@ LABEL_31:
+       v66->alpha_mask = -16777216;
+       v66->u = 0.0 + 0.0625;
+       v66->v = 0.75 + 0.03125;
+-      *(byte *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape = 0;
++      *gva_ptr<byte>((*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape) = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->field_7C = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform = (graphics_vertex *)((char *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform + (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_offset);
+       ++(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape;
+@@ -2445,7 +2445,7 @@ LABEL_31:
+       v62->alpha_mask = -16777216;
+       v62->u = 0.0625 + 0.125;
+       v62->v = 0.03125 + 0.84375;
+-      *(byte *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape = 0;
++      *gva_ptr<byte>((*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape) = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->field_7C = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform = (graphics_vertex *)((char *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform + (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_offset);
+       ++(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape;
+@@ -2485,7 +2485,7 @@ LABEL_31:
+       v58->alpha_mask = -16777216;
+       v58->u = 0.21875 + 0.03125;
+       v58->v = 0.875 + 0.0625;
+-      *(byte *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape = 0;
++      *gva_ptr<byte>((*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape) = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->field_7C = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform = (graphics_vertex *)((char *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_transform + (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->vertex_offset);
+       ++(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape;
+@@ -2525,7 +2525,7 @@ LABEL_31:
+       v54->alpha_mask = -16777216;
+       v54->u = 0.03125 + 0.0;
+       v54->v = 0.0625 + 0.875;
+-      *(byte *)(*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape = 0;
++      *gva_ptr<byte>((*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->curr_total_n_shape) = 0;
+       (*ff7_externals.battle_graphics_data_ptr_9ADFD8)->btl_win_c_menu_border_graphics_object->field_7C = 0;
+     }
+     v116 = (*ff7_externals.battle_menu_data_DC3630)[menu_box_idx].menu_width - 12;
+@@ -2845,7 +2845,7 @@ void auto_resize_text_box(int16_t WINDOW_ID, byte* buffer_text, int16_t* pOutW,
+ void auto_resize_text_box(int16_t WINDOW_ID, int16_t* pOutW, int16_t* pOutH)
+ {
+   auto_resize_text_box(WINDOW_ID,
+-    reinterpret_cast<byte*>(ff7_externals.current_dialog_string_pointer[WINDOW_ID]), pOutW, pOutH);
++    gva_ptr<byte>(ff7_externals.current_dialog_string_pointer[WINDOW_ID]), pOutW, pOutH);
+ }
+ 
+ int sub_6F54A2_jp(byte *a1)
+@@ -2992,7 +2992,7 @@ static const uint8_t jp_name_grid_katakana[90] = { // = hiragana index - 1
+ // static 0x921D70 has its first 8 bytes zeroed somewhere before the screen
+ // appears (shifting the initial hiragana by 8 cells), so owning the buffer
+ // makes the displayed grid immune to that clobber.
+-static uint8_t jp_name_current_grid[90];
++static uint8_t (&jp_name_current_grid)[90] = ffnx_guest_static_zero<uint8_t, 90>();   // FF7Recomp: guest block (the game reads it)
+ 
+ // Eisuu (alphanumeric) 90-byte grid (10col x 9row). No eisuu master exists in
+ // the US engine, so this is built from the jafont_1 glyph atlas (verified by
+@@ -3015,7 +3015,7 @@ static const uint8_t jp_name_grid_eisuu[90] = {
+ // terminator, 8 bytes/entry (matches `lea reg,[idx*8 + table]`).
+ // Codes derived from decoded hiragana/katakana indices and the existing US
+ // table (space/delete/ok/default reused verbatim).
+-static const uint8_t jp_name_menu_table[7][8] = {
++static const uint8_t jp_name_menu_table_init[7][8] = {
+   {0x43,0x87,0x0B,0x73,0xFF,0x00,0x00,0x00}, // ひらがな (hi ra ga na)
+   {0x4A,0x5E,0x4A,0x72,0xFF,0x00,0x00,0x00}, // カタカナ (ka ta ka na)
+   {0x6F,0x6D,0x59,0x69,0xFF,0x00,0x00,0x00}, // えいすう (e i su u)
+@@ -3024,9 +3024,11 @@ static const uint8_t jp_name_menu_table[7][8] = {
+   {0x51,0x9D,0x65,0x6D,0xFF,0x00,0x00,0x00}, // けってい (confirm)
+   {0x24,0x44,0xAC,0x8A,0x66,0xFF,0x00,0x00}, // デフォルト (default)
+ };
++static uint8_t (&jp_name_menu_table)[7][8] = ffnx_guest_static_copy(jp_name_menu_table_init);   // FF7Recomp: guest block (the game reads it)
+ 
+ // Original Japanese driver positions, shared by the labels and cursor.
+-static const int32_t jp_name_menu_y[7] = {210, 238, 266, 322, 350, 406, 434};
++static const int32_t jp_name_menu_y_init[7] = {210, 238, 266, 322, 350, 406, 434};
++static int32_t (&jp_name_menu_y)[7] = ffnx_guest_static_copy(jp_name_menu_y_init);   // FF7Recomp: guest block (the game reads it)
+ static int jp_name_current_mode = 0;
+ 
+ static int jp_name_draw_menu(int16_t x, int16_t y, byte* buffer, byte n_shapes, float z_value)
+@@ -3072,19 +3074,19 @@ static void jp_name_frame_719C08(int a1)
+   const bool select_shortcut =
+     ff7_externals.menu_input_check_6F53F1(JP_NAME_SELECT_SHORTCUT_MASK) != 0;
+ 
+-  ((void(__cdecl*)(int))ff7_externals.name_menu_sub_719C08)(a1);
++  guest::gfn<void(int)>::from_va(ff7_externals.name_menu_sub_719C08)(a1);   // FF7Recomp: a game function
+ 
+   if (select_shortcut)
+   {
+     *ff7_externals.name_menu_selected_pane_921ED4 = 1;
+-    *(uint32_t*)(ff7_externals.name_menu_pane_cursor_rows_DD453C + 1 * 0x38) = 5;
++    *gva_ptr<uint32_t>(ff7_externals.name_menu_pane_cursor_rows_DD453C + 1 * 0x38) = 5;
+   }
+ 
+   if (*ff7_externals.name_menu_selected_pane_921ED4 == 1)
+   {
+     // cursor row of the right (menu) pane; the cursor state is one struct
+     // per pane, 0x38 bytes each
+-    uint32_t row = *(uint32_t*)(ff7_externals.name_menu_pane_cursor_rows_DD453C + 1 * 0x38);
++    uint32_t row = *gva_ptr<uint32_t>(ff7_externals.name_menu_pane_cursor_rows_DD453C + 1 * 0x38);
+     if (row <= 2 && ff7_externals.menu_input_check_6F53F1(JP_NAME_DECISION_MASK))
+       jp_name_apply_mode((int)row);
+   }
+@@ -3099,7 +3101,7 @@ static void jp_name_frame_719C08(int a1)
+ // screen opening in eisuu after Cloud).
+ static void jp_name_init_71894B()
+ {
+-  ((void(__cdecl*)())ff7_externals.menu_sub_71894B)();
++  guest::gfn<void()>::from_va(ff7_externals.menu_sub_71894B)();   // FF7Recomp: a game function
+   jp_name_apply_mode(0); // force hiragana for the new screen
+ }
+ 
+@@ -3120,8 +3122,8 @@ void name_input_jp_install()
+   // relocate the 7-slot menu table: patch the disp32 of both
+   //   lea ecx,[eax*8+table]  (menu text draw,   disp32 @menu_sub_718DBE+0x479)
+   //   lea eax,[edx*8+table]  (2nd draw routine, disp32 @menu_sub_718DBE+0xB33)
+-  patch_code_dword(ff7_externals.menu_sub_718DBE + 0x479, (DWORD)(uintptr_t)&jp_name_menu_table[0][0]);
+-  patch_code_dword(ff7_externals.menu_sub_718DBE + 0xB33, (DWORD)(uintptr_t)&jp_name_menu_table[0][0]);
++  patch_code_dword(ff7_externals.menu_sub_718DBE + 0x479, ffnx_guest_va(&jp_name_menu_table[0][0]));
++  patch_code_dword(ff7_externals.menu_sub_718DBE + 0xB33, ffnx_guest_va(&jp_name_menu_table[0][0]));
+ 
+   // rewire the 7-entry menu action jump table. The original US layout is
+   //   [0]=space [1]=delete [2]=confirm [3]=default [4]=cancel
+@@ -3144,9 +3146,9 @@ void name_input_jp_install()
+   //   grid draw 1:   movzx dx,[ecx+eax+grid]  (disp32 @menu_sub_718DBE+0x428)
+   //   grid draw 2:   movzx cx,[eax+edx+grid]  (disp32 @menu_sub_718DBE+0xAE7)
+   //   glyph picker:  mov   al,[edx+ecx+grid]  (disp32 @menu_sub_718B9A+0x5C)
+-  patch_code_dword(ff7_externals.menu_sub_718DBE + 0x428, (DWORD)(uintptr_t)&jp_name_current_grid[0]);
+-  patch_code_dword(ff7_externals.menu_sub_718DBE + 0xAE7, (DWORD)(uintptr_t)&jp_name_current_grid[0]);
+-  patch_code_dword(ff7_externals.menu_sub_718B9A + 0x5C, (DWORD)(uintptr_t)&jp_name_current_grid[0]);
++  patch_code_dword(ff7_externals.menu_sub_718DBE + 0x428, ffnx_guest_va(&jp_name_current_grid[0]));
++  patch_code_dword(ff7_externals.menu_sub_718DBE + 0xAE7, ffnx_guest_va(&jp_name_current_grid[0]));
++  patch_code_dword(ff7_externals.menu_sub_718B9A + 0x5C, ffnx_guest_va(&jp_name_current_grid[0]));
+ 
+   // Replace both `imul edx, 0x22; add edx, base` sequences with
+   // `mov edx, [edx*4 + jp_name_menu_y]; nop; nop`, as in the JP driver.
+@@ -3155,7 +3157,7 @@ void name_input_jp_install()
+   {
+     uint32_t address = ff7_externals.menu_sub_718DBE + offset;
+     memcpy_code(address, menu_y_patch, sizeof(menu_y_patch));
+-    patch_code_dword(address + 3, (DWORD)(uintptr_t)jp_name_menu_y);
++    patch_code_dword(address + 3, ffnx_guest_va(&jp_name_menu_y[0]));
+   }
+   replace_call_function(ff7_externals.menu_sub_718DBE + 0x490, jp_name_draw_menu);
+ 
+diff --git a/src/ff7/loaders.cpp b/src/ff7/loaders.cpp
+index abc794d2..d47a25f1 100644
+--- a/src/ff7/loaders.cpp
++++ b/src/ff7/loaders.cpp
+@@ -72,9 +72,9 @@ struct anim_header *load_animation(struct file_context *file_context, char *file
+ 
+ 	for(i = 0; i < ret->num_frames; i++)
+ 	{
+-		ret->anim_frames[i].header = (anim_frame_header *)data_pointer;
++		ret->anim_frames[i].header = gva_ptr<anim_frame_header>(data_pointer);
+ 		data_pointer += sizeof(struct anim_frame_header);
+-		ret->anim_frames[i].data = (vector3<float> *)data_pointer;
++		ret->anim_frames[i].data = gva_ptr<vector3<float>>(data_pointer);
+ 		data_pointer += sizeof(vector3<float>) * ret->num_bones;
+ 	}
+ 
+@@ -119,7 +119,7 @@ void ffnx_smooth_animation(struct anim_header *a, int m)
+ 	const uint32_t n = a->num_frames, nb = a->num_bones;
+ 	if (m < 2 || n < 2 || n > 4096 || nb > 128 || a->use_matrix_array || !a->frame_data || !a->anim_frames) return;
+ 	const uint32_t per0 = sizeof(struct anim_frame_header) + nb * sizeof(vector3<float>);
+-	struct anim_frame *f0 = (struct anim_frame *)(uintptr_t)(uint32_t)a->anim_frames;
++	struct anim_frame *f0 = gva_ptr<struct anim_frame>((uint32_t)a->anim_frames);
+ 	// only the layout load_animation builds: one block of [header, bones] per frame
+ 	if ((uint32_t)f0[0].header != (uint32_t)a->frame_data || (uint32_t)f0[1].header != (uint32_t)a->frame_data + per0 ||
+ 	    (uint32_t)f0[0].data != (uint32_t)a->frame_data + sizeof(struct anim_frame_header)) return;
+@@ -128,17 +128,17 @@ void ffnx_smooth_animation(struct anim_header *a, int m)
+ 	byte *data = (byte *)external_calloc(per, total);
+ 	struct anim_frame *frames = (struct anim_frame *)external_calloc(sizeof(struct anim_frame), total);
+ 	if (!data || !frames) return;
+-	struct anim_frame *src = (struct anim_frame *)(uintptr_t)(uint32_t)a->anim_frames;
++	struct anim_frame *src = gva_ptr<struct anim_frame>((uint32_t)a->anim_frames);
+ 	for (uint32_t j = 0; j < total; j++)
+ 	{
+ 		uint32_t k = j / m;
+ 		float t = (float)(j % m) / (float)m;
+ 		if (k >= n - 1) { k = n - 1; t = 0.0f; }   // the last frame is held (one-shot animations end on it)
+ 		const uint32_t k1 = k + 1 < n ? k + 1 : k;
+-		const struct anim_frame_header *h0 = (const struct anim_frame_header *)(uintptr_t)(uint32_t)src[k].header;
+-		const struct anim_frame_header *h1 = (const struct anim_frame_header *)(uintptr_t)(uint32_t)src[k1].header;
+-		const vector3<float> *b0 = (const vector3<float> *)(uintptr_t)(uint32_t)src[k].data;
+-		const vector3<float> *b1 = (const vector3<float> *)(uintptr_t)(uint32_t)src[k1].data;
++		const struct anim_frame_header *h0 = gva_ptr<const struct anim_frame_header>((uint32_t)src[k].header);
++		const struct anim_frame_header *h1 = gva_ptr<const struct anim_frame_header>((uint32_t)src[k1].header);
++		const vector3<float> *b0 = gva_ptr<const vector3<float>>((uint32_t)src[k].data);
++		const vector3<float> *b1 = gva_ptr<const vector3<float>>((uint32_t)src[k1].data);
+ 		struct anim_frame_header *h = (struct anim_frame_header *)(data + per * j);
+ 		vector3<float> *b = (vector3<float> *)(data + per * j + sizeof(struct anim_frame_header));
+ 		const int mid = (byte)a->rotation_order[1] < 3 ? (byte)a->rotation_order[1] : -1;
+@@ -157,8 +157,8 @@ void ffnx_smooth_animation(struct anim_header *a, int m)
+ 		frames[j].header = h;
+ 		frames[j].data = b;
+ 	}
+-	external_free((void *)(uintptr_t)(uint32_t)a->frame_data);
+-	external_free((void *)(uintptr_t)(uint32_t)a->anim_frames);
++	external_free(gva_ptr<void>((uint32_t)a->frame_data));
++	external_free(gva_ptr<void>((uint32_t)a->anim_frames));
+ 	a->frame_data = data;
+ 	a->anim_frames = frames;
+ 	a->num_frames = total;
+diff --git a/src/ff7/minigames.cpp b/src/ff7/minigames.cpp
+index a184d55f..9860ed58 100644
+--- a/src/ff7/minigames.cpp
++++ b/src/ff7/minigames.cpp
+@@ -42,39 +42,39 @@ void __fastcall ff7_snowboard_parse_model_vertices(snowboard_this* _this, void*
+   {
+     point = (point4d *)ff7_externals.battle_sub_661000(0);
+     tmd_obj = (tmd_object *)(&_this->model_data->tmdobjectlist + 7 * current_obj);
+-    ff7_externals.sub_733479((void*)*((DWORD*)*ff7_externals.snowboard_global_object_off_926290 + 0x9D), matrix);
++    ff7_externals.sub_733479(gva_ptr<void>(*(gva_ptr<DWORD>(*ff7_externals.snowboard_global_object_off_926290) + 0x9D)), matrix);
+ 
+     for (int32_t i = 0; i < tmd_obj->nverts; ++i )
+     {
+       if (_this->model_data->tmdheader.version == 0xFF)
+       {
+-        vertex.x = ((tmd_vertex_float*)tmd_obj->offsetverts)[i].vx;
+-        vertex.y = ((tmd_vertex_float*)tmd_obj->offsetverts)[i].vy;
+-        vertex.z = ((tmd_vertex_float*)tmd_obj->offsetverts)[i].vz;
++        vertex.x = (gva_ptr<tmd_vertex_float>(tmd_obj->offsetverts))[i].vx;
++        vertex.y = (gva_ptr<tmd_vertex_float>(tmd_obj->offsetverts))[i].vy;
++        vertex.z = (gva_ptr<tmd_vertex_float>(tmd_obj->offsetverts))[i].vz;
+       }
+       else
+       {
+-        vertex.x = (float)((tmd_vertex*)tmd_obj->offsetverts)[i].vx;
+-        vertex.y = (float)((tmd_vertex*)tmd_obj->offsetverts)[i].vy;
+-        vertex.z = (float)((tmd_vertex*)tmd_obj->offsetverts)[i].vz;
++        vertex.x = (float)(gva_ptr<tmd_vertex>(tmd_obj->offsetverts))[i].vx;
++        vertex.y = (float)(gva_ptr<tmd_vertex>(tmd_obj->offsetverts))[i].vy;
++        vertex.z = (float)(gva_ptr<tmd_vertex>(tmd_obj->offsetverts))[i].vz;
+       }
+ 
+-      ff7_externals.sub_733564((void*)*((DWORD*)*ff7_externals.snowboard_global_object_off_926290 + 0x9D), &vertex, &point[i + 1]);
++      ff7_externals.sub_733564(gva_ptr<void>(*(gva_ptr<DWORD>(*ff7_externals.snowboard_global_object_off_926290) + 0x9D)), &vertex, &point[i + 1]);
+     }
+ 
+     switch ( obj_type )
+     {
+       case 0:
+-        ff7_externals.sub_7322D6((tmd_primitive_packet*)tmd_obj->offsetprimitives, tmd_obj->nprimitives, unk);
++        ff7_externals.sub_7322D6(gva_ptr<tmd_primitive_packet>(tmd_obj->offsetprimitives), tmd_obj->nprimitives, unk);
+         break;
+       case 1:
+-        ff7_externals.sub_732429((tmd_primitive_packet*)tmd_obj->offsetprimitives, tmd_obj->nprimitives, unk);
++        ff7_externals.sub_732429(gva_ptr<tmd_primitive_packet>(tmd_obj->offsetprimitives), tmd_obj->nprimitives, unk);
+         break;
+       case 2:
+-        ff7_externals.sub_732BB9((tmd_primitive_packet*)tmd_obj->offsetprimitives, tmd_obj->nprimitives, unk);
++        ff7_externals.sub_732BB9(gva_ptr<tmd_primitive_packet>(tmd_obj->offsetprimitives), tmd_obj->nprimitives, unk);
+         break;
+       case 3:
+-        ff7_externals.sub_732546(_this, (tmd_primitive_packet*)tmd_obj->offsetprimitives, tmd_obj->nprimitives, unk);
++        ff7_externals.sub_732546(_this, gva_ptr<tmd_primitive_packet>(tmd_obj->offsetprimitives), tmd_obj->nprimitives, unk);
+         break;
+       default:
+         return;
+diff --git a/src/ff7/misc.cpp b/src/ff7/misc.cpp
+index 21780415..83ca3130 100644
+--- a/src/ff7/misc.cpp
++++ b/src/ff7/misc.cpp
+@@ -127,7 +127,7 @@ void ff7_core_game_loop()
+ 		WaitMessage();
+ 
+ 	common_externals.get_time(&end_t);
+-	if ( game_object->field_794 ) common_externals.diff_time(&end_t, &start_t, (uint64_t*)(game_object->field_794 + 0x98));
++	if ( game_object->field_794 ) common_externals.diff_time(&end_t, &start_t, gva_ptr<uint64_t>(game_object->field_794 + 0x98));
+ }
+ 
+ void field_text_box_window_opening_6317A9_autosize(short WINDOW_ID)
+@@ -144,7 +144,7 @@ void field_text_box_window_opening_6317A9_autosize(short WINDOW_ID)
+ 
+ 	auto& window = ff7_externals.text_box_window_data_array_CFF5B8[WINDOW_ID];
+ 	autosize_text_box_window(WINDOW_ID,
+-		reinterpret_cast<byte*>(ff7_externals.current_dialog_string_pointer[WINDOW_ID]), field_autosize_state);
++		gva_ptr<byte>(ff7_externals.current_dialog_string_pointer[WINDOW_ID]), field_autosize_state);
+ 
+ 	if ( ff7_externals.field_text_box_window_entity_id_CC0960[WINDOW_ID] == *ff7_externals.current_entity_id_byte_CC0964 )
+ 	{
+@@ -175,7 +175,7 @@ void field_text_box_window_opening_6317A9_autosize(short WINDOW_ID)
+ void world_text_box_window_opening_autosize(short WINDOW_ID)
+ {
+ 	autosize_text_box_window(WINDOW_ID,
+-		reinterpret_cast<byte*>(ff7_externals.world_current_dialog_string_pointer[WINDOW_ID]), world_autosize_state);
++		gva_ptr<byte>(ff7_externals.world_current_dialog_string_pointer[WINDOW_ID]), world_autosize_state);
+ 	guest::gfn<void(short)>::from_va((uint32_t)(ff7_externals.world_text_box_window_opening_769A66))(WINDOW_ID);
+ }
+ 
+diff --git a/src/ff7/multilanguage.cpp b/src/ff7/multilanguage.cpp
+index 72873d41..96934fef 100644
+--- a/src/ff7/multilanguage.cpp
++++ b/src/ff7/multilanguage.cpp
+@@ -17,7 +17,7 @@
+ // the game reads; guest memory (the tables FFNx fills) is its own address.
+ static uint32_t ml_guest(const void *p, size_t n)
+ {
+-	if (reinterpret_cast<uintptr_t>(p) <= 0xFFFFFFFFu) return (uint32_t)reinterpret_cast<uintptr_t>(p);
++	if (guest::is_guest_ptr(p)) return H2G(p);
+ 	static std::unordered_map<const void *, uint32_t> copies;
+ 	auto it = copies.find(p);
+ 	if (it != copies.end()) return it->second;
+@@ -27,9 +27,11 @@ static uint32_t ml_guest(const void *p, size_t n)
+ 	return copies[p] = guest::to_va(static_cast<uint8_t *>(g));
+ }
+ #define ML_GUEST(p, n) ml_guest((p), (n))
+-#define ML_FN(f) ((void *)(uintptr_t)ffnx_recomp::guest_va_of(f))   // FFNx's text wrappers: typed guest thunks
++typedef uint32_t ml_fn_t;   // a guest VA
++#define ML_FN(f) ffnx_recomp::guest_va_of(f)   // FFNx's text wrappers: typed guest thunks
+ #else
+ #define ML_GUEST(p, n) reinterpret_cast<uint32_t>(p)
++typedef void *ml_fn_t;
+ #define ML_FN(f) reinterpret_cast<void *>(f)
+ #endif
+ 
+@@ -71,10 +73,10 @@ int16_t draw_text_fixed(int x, int y, uint8_t *text, uint8_t color, float depth)
+ 
+ void __stdcall draw_ascii(const char *text, int x, int y, int color, ff7_graphics_object *graphics_object)
+ {
+-	auto entry = ascii_translations.find(reinterpret_cast<uint32_t>(text));
++	auto entry = ascii_translations.find(ffnx_guest_va(text));
+ 	if (entry != ascii_translations.end())
+ 	{
+-		memcpy_code(reinterpret_cast<uint32_t>(data::text_buffer), const_cast<char *>(entry->second), std::strlen(entry->second) + 1);
++		memcpy_code(ffnx_guest_va(data::text_buffer), const_cast<char *>(entry->second), std::strlen(entry->second) + 1);
+ 		text = reinterpret_cast<const char *>(data::text_buffer);
+ 	}
+ #ifdef FFNX_ANDROID
+@@ -174,17 +176,17 @@ void init()
+ 		game_language == GAME_LANGUAGE_DE ? data::de_hud_2 : data::es_hud_2;
+ 	size_t hud2_size = game_language == GAME_LANGUAGE_FR ? sizeof(data::fr_hud_2) :
+ 		game_language == GAME_LANGUAGE_DE ? sizeof(data::de_hud_2) : sizeof(data::es_hud_2);
+-	memcpy_code(reinterpret_cast<uint32_t>(data::hud2), const_cast<uint8_t (*)[36]>(hud2_records), hud2_size);
++	memcpy_code(ffnx_guest_va(data::hud2), const_cast<uint8_t (*)[36]>(hud2_records), hud2_size);
+ 	const uint8_t (*hud64_records)[36] = game_language == GAME_LANGUAGE_FR ? data::fr_hud_64 :
+ 		game_language == GAME_LANGUAGE_DE ? data::de_hud_64 : data::es_hud_64;
+ 	size_t hud64_size = game_language == GAME_LANGUAGE_FR ? sizeof(data::fr_hud_64) :
+ 		game_language == GAME_LANGUAGE_DE ? sizeof(data::de_hud_64) : sizeof(data::es_hud_64);
+-	memcpy_code(reinterpret_cast<uint32_t>(data::hud64), const_cast<uint8_t (*)[36]>(hud64_records), hud64_size);
++	memcpy_code(ffnx_guest_va(data::hud64), const_cast<uint8_t (*)[36]>(hud64_records), hud64_size);
+ 	const uint8_t (*hud128_records)[36] = game_language == GAME_LANGUAGE_FR ? data::fr_hud_128 :
+ 		game_language == GAME_LANGUAGE_DE ? data::de_hud_128 : data::es_hud_128;
+ 	size_t hud128_size = game_language == GAME_LANGUAGE_FR ? sizeof(data::fr_hud_128) :
+ 		game_language == GAME_LANGUAGE_DE ? sizeof(data::de_hud_128) : sizeof(data::es_hud_128);
+-	memcpy_code(reinterpret_cast<uint32_t>(data::hud128), const_cast<uint8_t (*)[36]>(hud128_records), hud128_size);
++	memcpy_code(ffnx_guest_va(data::hud128), const_cast<uint8_t (*)[36]>(hud128_records), hud128_size);
+ 	const struct {
+ 		uint32_t address;
+ 		const uint8_t (*records)[36];
+@@ -214,12 +216,12 @@ void init()
+ 			patch_code_dword(table.address + entry.address + table.instruction_offset, ML_GUEST(table.records, table.size) + entry.value);
+ 	}
+ 	memcpy_code(data::hud2_entry_address, const_cast<uint8_t *>(data::hud2_entry), sizeof(data::hud2_entry));
+-	replace_call(data::hud2_entry_address, reinterpret_cast<void *>(data::hud2_palette_address));
++	replace_call(data::hud2_entry_address, data::hud2_palette_address);   // FF7Recomp: game addresses (integers)
+ 	memcpy_code(data::hud2_palette_address, const_cast<uint8_t *>(data::hud2_palette), sizeof(data::hud2_palette));
+-	uint32_t hud2_selected_palette = reinterpret_cast<uint32_t>(data::hud2[data::hud2_palette_rows[language]]) + data::hud_palette_offset;
++	uint32_t hud2_selected_palette = ffnx_guest_va(data::hud2[data::hud2_palette_rows[language]]) + data::hud_palette_offset;
+ 	patch_code_dword(data::hud2_palette_addresses[0], hud2_selected_palette);
+ 	patch_code_dword(data::hud2_palette_addresses[1], hud2_selected_palette + data::hud2_palette_stride);
+-	replace_call(data::hud2_return_call, reinterpret_cast<void *>(data::hud2_return_address));
++	replace_call(data::hud2_return_call, data::hud2_return_address);
+ 	apply_code_patches(data::hud2_loop_patches);
+ 	const struct {
+ 		uint32_t entry;
+@@ -238,11 +240,11 @@ void init()
+ 	for (const auto &table : hud_rectangles)
+ 	{
+ 		memcpy_code(table.entry, const_cast<uint8_t *>(data::hud2_entry), sizeof(data::hud2_entry));
+-		replace_call(table.entry, reinterpret_cast<void *>(rectangle_code));
++		replace_call(table.entry, rectangle_code);
+ 		for (size_t index = 0; index < table.count; ++index)
+ 		{
+ 			const auto &copy = table.copies[index];
+-			uint32_t destination = reinterpret_cast<uint32_t>(table.records[table.selected + copy.value]) + data::hud_rectangle_field_offset;
++			uint32_t destination = ffnx_guest_va(table.records[table.selected + copy.value]) + data::hud_rectangle_field_offset;
+ 			memcpy_code(rectangle_code, const_cast<uint8_t *>(data::hud_rectangle_copy), sizeof(data::hud_rectangle_copy));
+ 			patch_code_dword(rectangle_code + data::hud_rectangle_operands[0], copy.address);
+ 			patch_code_dword(rectangle_code + data::hud_rectangle_operands[1], destination);
+@@ -251,7 +253,7 @@ void init()
+ 			rectangle_code += sizeof(data::hud_rectangle_copy);
+ 		}
+ 		memcpy_code(rectangle_code, const_cast<uint8_t *>(data::hud_rectangle_done), sizeof(data::hud_rectangle_done));
+-		replace_call(rectangle_code + data::hud_rectangle_return_offset, reinterpret_cast<void *>(table.compare));
++		replace_call(rectangle_code + data::hud_rectangle_return_offset, table.compare);
+ 		rectangle_code += sizeof(data::hud_rectangle_done);
+ 	}
+ 	apply_code_patches(data::element_code_patches[language]);
+@@ -295,7 +297,7 @@ void init()
+ 		for (uint32_t address : data::materia_number_addresses)
+ 		{
+ 			memcpy_code(address, const_cast<uint8_t *>(data::materia_number_args), sizeof(data::materia_number_args));
+-			replace_call(address + data::materia_number_call_offset, reinterpret_cast<void *>(data::materia_number_original));
++			replace_call(address + data::materia_number_call_offset, data::materia_number_original);
+ 			patch_code_byte(address + data::materia_number_cleanup.address, data::materia_number_cleanup.value);
+ 		}
+ 		apply_code_patches(data::materia_list_patches);
+@@ -306,7 +308,7 @@ void init()
+ 	{
+ 		for (uint32_t address : data::time_argument_addresses)
+ 		{
+-			const uint8_t *original = reinterpret_cast<const uint8_t *>(address);
++			const uint8_t *original = gva_ptr<const uint8_t>(address);
+ 			auto time_args = data::time_args;
+ 			time_args[1] = original[1];
+ 			memcpy(time_args.data() + 6, const_cast<uint8_t *>(original + 3), 6);   // FF7Recomp: host array
+@@ -326,11 +328,11 @@ void init()
+ 		for (uint32_t address : data::speed_draw_calls)
+ 			replace_call(address, ML_FN(draw_ascii));
+ 		apply_code_patches(data::speed_jump_patches);
+-		replace_call(data::speed_jump_address, reinterpret_cast<void *>(data::speed_draw_calls[0]));
++		replace_call(data::speed_jump_address, data::speed_draw_calls[0]);
+ 	}
+ 	else
+ 	{
+-		const uint8_t *original = reinterpret_cast<const uint8_t *>(data::wide_speed_args_address);
++		const uint8_t *original = gva_ptr<const uint8_t>(data::wide_speed_args_address);
+ 		auto wide_speed_args = data::wide_speed_args;
+ 		wide_speed_args[1] = original[1];
+ 		uint32_t speed_offset = data::speed_offsets[game_language == GAME_LANGUAGE_FR ? 0 : 1];
+@@ -340,7 +342,7 @@ void init()
+ 	}
+ 	const struct {
+ 		uint32_t original;
+-		void *wrapper;
++		ml_fn_t wrapper;
+ 		const uint32_t *calls;
+ 		size_t count;
+ 	} text_functions[] = {
+@@ -360,7 +362,7 @@ void init()
+ 				continue;
+ 			if (game_language == GAME_LANGUAGE_DE && address == data::speed_jump_address)
+ 				continue;
+-			if (*reinterpret_cast<const uint8_t *>(address) != 0xE8 || get_relative_call(address, 0) != function.original)
++			if (*gva_ptr<const uint8_t>(address) != 0xE8 || get_relative_call(address, 0) != function.original)
+ 			{
+ 				ffnx_warning("FF7 2026 multilanguage: unexpected text call at 0x%X.\n", address);
+ 				continue;
+@@ -374,14 +376,14 @@ uint8_t *translate(uint8_t *text)
+ {
+ 	if (!ff7_2026_rerelease)
+ 		return text;
+-	auto entry = translations.find(reinterpret_cast<uint32_t>(text));
++	auto entry = translations.find(ffnx_guest_va(text));
+ 	if (entry == translations.end())
+ 		return text;
+ 	size_t length = 0;
+ 	while (static_cast<uint8_t>(entry->second[length]) != 0xFF)
+ 		++length;
+-	memset_code(reinterpret_cast<uint32_t>(data::text_buffer), 0, sizeof(data::text_buffer));
+-	memcpy_code(reinterpret_cast<uint32_t>(data::text_buffer), const_cast<char *>(entry->second), length + 1);
++	memset_code(ffnx_guest_va(data::text_buffer), 0, sizeof(data::text_buffer));
++	memcpy_code(ffnx_guest_va(data::text_buffer), const_cast<char *>(entry->second), length + 1);
+ 	return data::text_buffer;
+ }
+ 
+diff --git a/src/ff7/universal_buttons.cpp b/src/ff7/universal_buttons.cpp
+index ef7d3dc1..cff16057 100644
+--- a/src/ff7/universal_buttons.cpp
++++ b/src/ff7/universal_buttons.cpp
+@@ -75,7 +75,7 @@ void engine_load_menu_graphics_objects_6C1468(int a1)
+   a2.file_context.use_lgp = 1;
+   a2.file_context.lgp_num = 4;
+   a2.file_context.name_mangler = 0;
+-  a2.base_directory = (uint32_t)ff7_externals.unk_DC1074;
++  a2.base_directory = ffnx_guest_va(ff7_externals.unk_DC1074);
+   a2.field_0 |= 0x10u;
+   a2.field_50 |= 1u;
+   v1 = a2.field_70;
+@@ -701,7 +701,7 @@ static bool submit_prompt_quad(const prompt_sprite& sprite, float x, float y, fl
+   vertices[3] = vertices[2];
+   vertices[3].position.y = y + height;
+   vertices[3].v += (float)sprite.height / sprite.texture_height;
+-  *(byte*)sprite.graphics_object->curr_total_n_shape = 7;
++  *gva_ptr<byte>(sprite.graphics_object->curr_total_n_shape) = 7;
+   sprite.graphics_object->field_7C = 7;
+   return true;
+ }
+@@ -899,13 +899,13 @@ bool universal_buttons_parse_field_prompt(const byte* buffer, int* button, int*
+     {
+       const text_box_data& window = ff7_externals.text_box_window_data_array_CFF5B8[window_index];
+       const uintptr_t buffer_address = (uintptr_t)(buffer);
+-      const uintptr_t window_buffer_address = (uintptr_t)(window.text_buffer);
++      const uintptr_t window_buffer_address = (uintptr_t)(const byte *)(window.text_buffer);   // FF7Recomp: its host address, as buffer's (a gptr's integer is its VA)
+       if (!window.window_mode || !window.text_buffer
+           || buffer_address < window_buffer_address
+           || buffer_address - window_buffer_address >= 255)
+         continue;
+ 
+-      const byte* source = reinterpret_cast<const byte*>(
++      const byte* source = gva_ptr<const byte>(
+         ff7_externals.current_dialog_string_pointer[window_index]);
+       if (source && source[-1] == 0xF6)
+         extension = source[0];
+@@ -963,7 +963,7 @@ int universal_buttons_submit_vanilla_prompt(void* caller_frame, int use_alpha,
+   uint32_t& buffer = *(uint32_t*)((byte*)caller_frame + 0x14);   // FF7Recomp: guest pointer cell
+   int button;
+   int byte_count;
+-  if (!universal_buttons_parse_field_prompt((const byte*)(uintptr_t)buffer, &button, &byte_count))
++  if (!universal_buttons_parse_field_prompt(gva_ptr<const byte>(buffer), &button, &byte_count))
+     return 0;
+ 
+   int16_t& x = *(int16_t*)((byte*)caller_frame + 0x08);
+diff --git a/src/ff7/widescreen.cpp b/src/ff7/widescreen.cpp
+index 2832ac69..bad0436e 100644
+--- a/src/ff7/widescreen.cpp
++++ b/src/ff7/widescreen.cpp
+@@ -100,10 +100,10 @@ void Widescreen::zoomBackground()
+ 
+ void ifrit_first_wave_effect_widescreen_fix_sub_66A47E(int wave_data_pointer) {
+ 	int viewport_width_1_fix = ceil(255.f / game_width * wide_viewport_width) - 255;
+-	*(short*)(wave_data_pointer + 8) += wide_viewport_x;
+-	*(short*)(wave_data_pointer + 16) += wide_viewport_x + viewport_width_1_fix * 2;
+-	*(short*)(wave_data_pointer + 24) += wide_viewport_x;
+-	*(short*)(wave_data_pointer + 32) += wide_viewport_x + viewport_width_1_fix * 2;
++	*gva_ptr<short>(wave_data_pointer + 8) += wide_viewport_x;
++	*gva_ptr<short>(wave_data_pointer + 16) += wide_viewport_x + viewport_width_1_fix * 2;
++	*gva_ptr<short>(wave_data_pointer + 24) += wide_viewport_x;
++	*gva_ptr<short>(wave_data_pointer + 32) += wide_viewport_x + viewport_width_1_fix * 2;
+ 
+     ff7_externals.engine_draw_sub_66A47E(wave_data_pointer);
+ }
+@@ -111,10 +111,10 @@ void ifrit_first_wave_effect_widescreen_fix_sub_66A47E(int wave_data_pointer) {
+ void ifrit_second_third_wave_effect_widescreen_fix_sub_66A47E(int wave_data_pointer) {
+ 	int viewport_width_1_fix = ceil(255.f / game_width * wide_viewport_width) - 255;
+ 	int viewport_width_2_fix = ceil(65.f / game_width * wide_viewport_width) - 65;
+-	*(short*)(wave_data_pointer + 8) += wide_viewport_x + viewport_width_1_fix * 2;
+-	*(short*)(wave_data_pointer + 16) += wide_viewport_x + (viewport_width_1_fix + viewport_width_2_fix) * 2;
+-	*(short*)(wave_data_pointer + 24) += wide_viewport_x + viewport_width_1_fix * 2;
+-	*(short*)(wave_data_pointer + 32) += wide_viewport_x + (viewport_width_1_fix + viewport_width_2_fix) * 2;
++	*gva_ptr<short>(wave_data_pointer + 8) += wide_viewport_x + viewport_width_1_fix * 2;
++	*gva_ptr<short>(wave_data_pointer + 16) += wide_viewport_x + (viewport_width_1_fix + viewport_width_2_fix) * 2;
++	*gva_ptr<short>(wave_data_pointer + 24) += wide_viewport_x + viewport_width_1_fix * 2;
++	*gva_ptr<short>(wave_data_pointer + 32) += wide_viewport_x + (viewport_width_1_fix + viewport_width_2_fix) * 2;
+ 
+     ff7_externals.engine_draw_sub_66A47E(wave_data_pointer);
+ }
+@@ -254,8 +254,8 @@ void ff7_widescreen_hook_init() {
+ 
+     // Battle fading animation fix
+ #ifdef FFNX_ANDROID
+-    if (*(volatile uint8_t *)(uintptr_t)(ff7_externals.battle_sub_5BCF9D + 0x33) == 0x66 &&
+-        *(volatile uint8_t *)(uintptr_t)(ff7_externals.battle_sub_5BCF9D + 0x34) == 0xC7)   // FF7Recomp: not replaced by a mod
++    if (*gva_ptr<volatile uint8_t>(ff7_externals.battle_sub_5BCF9D + 0x33) == 0x66 &&
++        *gva_ptr<volatile uint8_t>(ff7_externals.battle_sub_5BCF9D + 0x34) == 0xC7)   // FF7Recomp: not replaced by a mod
+ #endif
+     patch_code_short(ff7_externals.battle_sub_5BCF9D + 0x3A, 30);
+     patch_code_byte(ff7_externals.battle_sub_5BCF9D + 0x69, 120);
+@@ -321,13 +321,13 @@ void ff7_widescreen_hook_init() {
+     patch_code_char(ff7_externals.chocobo_init_viewport_values_76D320 + 0x29, wide_viewport_y);
+     patch_code_int(ff7_externals.chocobo_init_viewport_values_76D320 + 0x62, wide_viewport_y);
+     patch_code_dword((uint32_t)ff7_externals.chocobo_submit_draw_fade_quad_77B1CE + 0x99, ffnx_guest_va(&wide_viewport_x));
+-    patch_code_int((uint32_t)ff7_externals.chocobo_fade_quad_data_97A498 + 0x28, wide_viewport_width / 2);
++    patch_code_int(ffnx_guest_va(ff7_externals.chocobo_fade_quad_data_97A498) + 0x28, wide_viewport_width / 2);
+     replace_call_function(ff7_externals.chocobo_submit_draw_water_quad_77A7D0 + 0x9F, ff7_widescreen_fix_chocobo_submit_quad_graphics_object);
+ 
+     // Snowboard fix
+     patch_code_int(ff7_externals.snowboard_draw_sky_and_mountains_72DAF0 + 0xCC, ceil(wide_viewport_width / 4));
+     patch_code_int(ff7_externals.snowboard_draw_sky_and_mountains_72DAF0 + 0x140, ceil(wide_viewport_width / 4));
+-    patch_code_float((uint32_t)ff7_externals.snowboard_sky_quad_pos_x_7B7DB8, wide_viewport_x);
++    patch_code_float(ffnx_guest_va(ff7_externals.snowboard_sky_quad_pos_x_7B7DB8), wide_viewport_x);
+     patch_code_int(ff7_externals.snowboard_submit_draw_sky_quad_graphics_object_72E31F + 0x173, wide_viewport_width + wide_viewport_x);
+     patch_code_int(ff7_externals.snowboard_submit_draw_sky_quad_graphics_object_72E31F + 0x225, wide_viewport_width + wide_viewport_x);
+     patch_code_int(ff7_externals.snowboard_submit_draw_black_quad_graphics_object_72DD94 + 0x27, wide_viewport_width);
+diff --git a/src/ff7/world/renderer.cpp b/src/ff7/world/renderer.cpp
+index c127d20d..7826a5a3 100644
+--- a/src/ff7/world/renderer.cpp
++++ b/src/ff7/world/renderer.cpp
+@@ -204,7 +204,7 @@ namespace ff7::world {
+ 
+                 ff7_externals.world_submit_draw_effects_75C283(
+                     &eff_node->texture_data,
+-                    (int)&ff7_externals.byte_96D6A8[12 * eff_node->unknown_idx],
++                    (int)ffnx_guest_va(&ff7_externals.byte_96D6A8[12 * eff_node->unknown_idx]),
+                     &delta_point,
+                     eff_node->apply_rotation_y);
+             }
+diff --git a/src/ff7/world/world.cpp b/src/ff7/world/world.cpp
+index acfb383b..0ff7f29a 100644
+--- a/src/ff7/world/world.cpp
++++ b/src/ff7/world/world.cpp
+@@ -158,7 +158,7 @@ namespace ff7::world
+             // Movement related fix
+             patch_divide_code<DWORD>(ff7_externals.world_init_variables_74E1E9 + 0x15D, common_frame_multiplier);
+ #ifdef FFNX_ANDROID
+-            ffnx_recomp::step_mirror(ff7_externals.world_init_variables_74E1E9 + 0x15D, (uint32_t)(uintptr_t)ff7_externals.world_movement_multiplier_DFC480);   // FF7Recomp
++            ffnx_recomp::step_mirror(ff7_externals.world_init_variables_74E1E9 + 0x15D, ffnx_guest_va(ff7_externals.world_movement_multiplier_DFC480));   // FF7Recomp
+ #endif
+             replace_call_function(ff7_externals.run_world_event_scripts_system_operations + 0x172, pop_world_stack_divide_wrapper);
+             replace_call_function(ff7_externals.run_world_event_scripts_system_operations + 0x14B, pop_world_stack_divide_wrapper);
+diff --git a/src/ff7_opengl.cpp b/src/ff7_opengl.cpp
+index 9b0a5a5f..da63642a 100644
+--- a/src/ff7_opengl.cpp
++++ b/src/ff7_opengl.cpp
+@@ -138,10 +138,10 @@ uint32_t ff7_credits_loop_gfx_begin_scene(uint32_t unknown, struct game_obj *gam
+ static uint32_t ff7r_effect_thread_sync(uint32_t start, uint32_t stack_size, uint32_t obj)
+ {
+ 	(void)start; (void)stack_size;
+-	if (obj && *(const uint32_t *)(uintptr_t)(obj + 8))
++	if (obj && *gva_ptr<const uint32_t>(obj + 8))
+ 	{
+ 		guest::gfn<void(int, uint32_t)>::from_va(0x6893B6)(2, obj);
+-		guest::gfn<void()>::from_va(*(const uint32_t *)(uintptr_t)(obj + 8))();
++		guest::gfn<void()>::from_va(*gva_ptr<const uint32_t>(obj + 8))();
+ 		guest::gfn<void(int, uint32_t)>::from_va(0x6893B6)(3, obj);
+ 	}
+ 	return 0x0000F00Du;   // a thread handle, never closed or waited on
+@@ -175,7 +175,7 @@ void ff7_init_hooks(struct game_obj *_game_object)
+ 
+ 	// Fix CTRL button status check
+ 	const unsigned char quit_modifier_fix[] = {0xC1, 0xE9, 0x1F};
+-	memcpy_code((uint32_t)common_externals.engine_wndproc + 0x1D7, quit_modifier_fix, sizeof(quit_modifier_fix));
++	memcpy_code(common_externals.engine_wndproc.va() + 0x1D7, quit_modifier_fix, sizeof(quit_modifier_fix));
+ 
+ 	if (game_width == 1280)
+ 		MessageBoxA(gameHwnd, "Using this driver with the old high-res patch is NOT recommended, there will be glitches.", "Warning", 0);
+@@ -258,7 +258,7 @@ void ff7_init_hooks(struct game_obj *_game_object)
+ 
+ 	replace_function(ff7_externals.magic_thread_start, ff7::battle::magic_thread_start);
+ #ifdef FFNX_ANDROID
+-	if (*(const uint8_t *)(uintptr_t)0x68944F == 0xE8 && *(const uint32_t *)(uintptr_t)0x68944B == 0x6893CA)   // FF7Recomp: US 1.02 layout
++	if (*gva_ptr<const uint8_t>(0x68944F) == 0xE8 && *gva_ptr<const uint32_t>(0x68944B) == 0x6893CA)   // FF7Recomp: US 1.02 layout
+ 		replace_call_function(0x68944F, ff7r_effect_thread_sync);
+ #endif
+ 	ff7::battle::battle_hook_init();
+@@ -376,7 +376,7 @@ void ff7_init_hooks(struct game_obj *_game_object)
+ 			if (ff7_fps_limiter < FPS_LIMITER_120FPS && getenv("FF7_BATTLE30") && atoi(getenv("FF7_BATTLE30"))) battle_frame_multiplier = 2;   // FF7Recomp (#64): battles at 30 in the 60 FPS mode
+ 
+ 			patch_divide_code<byte>(ff7_externals.battle_fps_menu_multiplier, battle_frame_multiplier >= 8 ? 4 : battle_frame_multiplier); // Works perfectly only in 30 FPS (FF7Recomp: x8 keeps one pass per frame)
+-			if (battle_frame_multiplier >= 8 && !memcmp((const void *)(uintptr_t)0x4322AE, "\x03\x4D\xF4", 3))   // FF7Recomp: ATB at the 60 FPS rate
++			if (battle_frame_multiplier >= 8 && !memcmp(gva_ptr<const void>(0x4322AE), "\x03\x4D\xF4", 3))   // FF7Recomp: ATB at the 60 FPS rate
+ 			{
+ 				static const byte add_speed[] = {0x03, 0x4D, 0xF4}, add_zero[] = {0x83, 0xC1, 0x00};
+ 				ffnx_recomp::step_alternate(0x4322AE, add_speed, add_zero, 3);
+@@ -417,7 +417,7 @@ void ff7_init_hooks(struct game_obj *_game_object)
+ 	// red XIII eye blinking
+ 	// #####################
+ 	byte ff7_redxiii_eye_fix[] = "\xEC\x79\x90\x00\x00\x00\x00\x00";
+-	memcpy_code((uint32_t)ff7_externals.field_models_eye_blink_buffer + 0x58, ff7_redxiii_eye_fix, sizeof(ff7_redxiii_eye_fix) - 1);
++	memcpy_code(ffnx_guest_va(ff7_externals.field_models_eye_blink_buffer) + 0x58, ff7_redxiii_eye_fix, sizeof(ff7_redxiii_eye_fix) - 1);
+ 
+ 	// ##################
+ 	// field eye blinking
+@@ -577,11 +577,11 @@ void ff7_init_hooks(struct game_obj *_game_object)
+ 		replace_call_function(ff7_externals.japanese_text_large_glyph_char_call_6DD3C3, common_submit_draw_char_from_buffer_large_6F564E_jp);
+ 		replace_call_function(ff7_externals.japanese_text_large_glyph_char_call_7193DE, common_submit_draw_char_from_buffer_large_6F564E_jp);
+ 		//replace_function((uint32_t)	ff7_externals.field_text_box_window_paging_631945, field_text_box_window_paging_631945_jp);
+-		patch_code_byte((uint32_t)ff7_externals.field_dialog_print_table_632C4E, 0xC);
+-		patch_code_byte((uint32_t)ff7_externals.field_dialog_print_table_632C4E + 0x1, 0xC);
+-		patch_code_byte((uint32_t)ff7_externals.field_dialog_print_table_632C4E + 0x2, 0xC);
+-		patch_code_byte((uint32_t)ff7_externals.field_dialog_print_table_632C4E + 0x3, 0xC);
+-		patch_code_byte((uint32_t)ff7_externals.field_dialog_print_table_632C4E + 0x4, 0xC);
++		patch_code_byte(ffnx_guest_va(ff7_externals.field_dialog_print_table_632C4E), 0xC);
++		patch_code_byte(ffnx_guest_va(ff7_externals.field_dialog_print_table_632C4E) + 0x1, 0xC);
++		patch_code_byte(ffnx_guest_va(ff7_externals.field_dialog_print_table_632C4E) + 0x2, 0xC);
++		patch_code_byte(ffnx_guest_va(ff7_externals.field_dialog_print_table_632C4E) + 0x3, 0xC);
++		patch_code_byte(ffnx_guest_va(ff7_externals.field_dialog_print_table_632C4E) + 0x4, 0xC);
+ 
+ 		// 3-mode (hiragana/katakana/eisuu) name-entry screen
+ 		name_input_jp_install();
+@@ -613,7 +613,7 @@ void ff7_init_hooks(struct game_obj *_game_object)
+ 	if(enable_lighting)
+ 	{
+ 		ff7r_battle_shadow_va = ff7_externals.battle_sub_42F3E8 + 0xD7D;   // FF7Recomp (#96)
+-		memcpy(ff7r_battle_shadow_orig, (const void *)(uintptr_t)ff7r_battle_shadow_va, sizeof(ff7r_battle_shadow_orig));
++		memcpy(ff7r_battle_shadow_orig, gva_ptr<const void>(ff7r_battle_shadow_va), sizeof(ff7r_battle_shadow_orig));
+ 	    memset_code(ff7_externals.battle_sub_42F3E8 + 0xD7D, 0x90, 78); // Disable battle shadow draw call
+ 	}
+ 
+diff --git a/src/ff8/battle/monsters.cpp b/src/ff8/battle/monsters.cpp
+index cbb79f08..bdea94a4 100644
+--- a/src/ff8/battle/monsters.cpp
++++ b/src/ff8/battle/monsters.cpp
+@@ -304,7 +304,7 @@ void ff8_battle_monsters_init()
+ 	//    Repoint the loader's array base at it (the disp32 of
+ 	//    mov ebx, BattleFilesArray[eax*4], at battle_open_file + 0x11). FFNx's
+ 	//    vram.cpp hooks read battle_filenames, so they pick it up too.
+-	patch_code_dword(ff8_externals.battle_open_file + 0x11, (DWORD)(uintptr_t)ff8_externals.battle_filenames);
++	patch_code_dword(ff8_externals.battle_open_file + 0x11, ffnx_guest_va(ff8_externals.battle_filenames));
+ 
+ 	// 2) Redirect the loader's file-load call to our hook.
+ 	replace_call(ff8_externals.battle_monster_file_load_call_site, (void *)&ff8_battle_monster_load_file);
+diff --git a/src/ff8_data.cpp b/src/ff8_data.cpp
+index 7bfa51e4..d7bfa10a 100644
+--- a/src/ff8_data.cpp
++++ b/src/ff8_data.cpp
+@@ -43,7 +43,7 @@ void ff8_find_externals()
+ {
+ 	common_externals.winmain = get_relative_call(ff8_externals.start, 0xDB);
+ 	common_externals.create_window = get_relative_call(common_externals.winmain, 0x114);
+-	common_externals.engine_wndproc = (WNDPROC)get_absolute_value(common_externals.create_window, 0x34);
++	common_externals.engine_wndproc = get_absolute_value(common_externals.create_window, 0x34);
+ 
+ 	ff8_externals.main_entry = get_relative_call(common_externals.winmain, 0x4D);
+ 
+@@ -1222,7 +1222,7 @@ void ff8_find_externals()
+ 	ff8_externals.field_vars_stack_1CFE9B8 = get_absolute_value(ff8_externals.opcode_pshm_w, 0x1E);
+ 
+ 	common_externals.current_triangle_id = 0x0;
+-	common_externals.field_game_moment = (WORD*)(ff8_externals.field_vars_stack_1CFE9B8 + 0x100); //0x1CFEAB8
++	common_externals.field_game_moment = gva_ptr<WORD>(ff8_externals.field_vars_stack_1CFE9B8 + 0x100); //0x1CFEAB8
+ }
+ 
+ void ff8_data()
+diff --git a/src/field.cpp b/src/field.cpp
+index 166daa0c..0ac8f871 100644
+--- a/src/field.cpp
++++ b/src/field.cpp
+@@ -230,7 +230,7 @@ int ff8_field_init_from_file(int unk1, int unk2, int unk3, int unk4)
+ 	// Loop through objects until we find the one that has a valid triangle ID
+ 	for(int i = 0; i < MAXBYTE; i++)
+ 	{
+-		common_externals.current_triangle_id = (int16_t*)(*(uint32_t *)ff8_externals.field_state_others + 0x264 * i + 0x1FA);
++		common_externals.current_triangle_id = gva_ptr<int16_t>(*(uint32_t *)ff8_externals.field_state_others + 0x264 * i + 0x1FA);
+ 		if (*common_externals.current_triangle_id != 0) break;
+ 	}
+ 
+@@ -243,19 +243,19 @@ void field_init()
+ 	{
+ 		// Proxies the PC field opcode to reposition the player after a forced map change
+ 		opcode_old_pc = guest::gfn<int()>::from_va((uint32_t)(ff7_externals.opcode_pc));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0xA0], ffnx_guest_va(&opcode_pc_map_change));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0xA0]), ffnx_guest_va(&opcode_pc_map_change));
+ 
+ 		opcode_old_kawai = guest::gfn<int()>::from_va((uint32_t)(ff7_externals.opcode_kawai));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x28], ffnx_guest_va(&opcode_kawai));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x28]), ffnx_guest_va(&opcode_kawai));
+ 
+ 		// Proxy the window calculation formula so we can offset windows vertically
+ 		replace_call_function(common_externals.execute_opcode_table[0x50] + 0x174, field_calc_window_pos);
+ 
+ 		field_fade_screen_original = guest::gfn<uint16_t()>::from_va((uint32_t)(ff7_externals.field_fade_screen_sub_63B84B));
+ 		field_draw_fade_original = guest::gfn<void(ff7_game_obj*)>::from_va((uint32_t)(get_relative_call(ff7_externals.field_draw_everything, 0x369)));
+-		field_final_fade_color = (uint32_t*)get_absolute_value(ff7_externals.field_calc_fade_color_sub_63AE66, 0x326);
+-		field_fade_draw_flags = (uint32_t*)get_absolute_value((uint32_t)field_draw_fade_original, 0xB);
+-		field_system_fade = (uint32_t*)get_absolute_value(ff7_externals.field_calc_fade_color_sub_63AE66, 0x35);
++		field_final_fade_color = gva_ptr<uint32_t>(get_absolute_value(ff7_externals.field_calc_fade_color_sub_63AE66, 0x326));
++		field_fade_draw_flags = gva_ptr<uint32_t>(get_absolute_value((uint32_t)field_draw_fade_original, 0xB));
++		field_system_fade = gva_ptr<uint32_t>(get_absolute_value(ff7_externals.field_calc_fade_color_sub_63AE66, 0x35));
+ 		replace_call_function(ff7_externals.field_loop_sub_63C17F + 0x634, field_fade_screen);
+ 		replace_call_function(ff7_externals.field_draw_everything + 0x369, field_draw_fade);
+ 
+@@ -392,7 +392,7 @@ void field_debug(bool *isOpen)
+ 
+ 	if (ImGui::Button("Change") && !map_changing) {
+ 		// Injects a call into where the field entities are checked
+-		memcpy(map_patch_storage, (void*)common_externals.update_entities_call, 7); // Make a copy of the existing CALL
++		memcpy(map_patch_storage, gva_ptr<void>(common_externals.update_entities_call), 7); // Make a copy of the existing CALL
+ 		patch_code_dword(common_externals.update_entities_call, 0x00E89090); // Places 2 NOPs and a CALL
+ 		replace_call(common_externals.update_entities_call + 2, ff8 ? (void*)&map_jump_ff8 : (void*)&map_jump_ff7);
+ 		map_changing = true;
+diff --git a/src/hext.cpp b/src/hext.cpp
+index 528b8f63..9f6afa05 100644
+--- a/src/hext.cpp
++++ b/src/hext.cpp
+@@ -41,7 +41,7 @@ int Hext::getAddress(std::string token)
+     if (ends_with(sparts[0], "^"))
+     {
+         std::stringstream ss;
+-        int *ptr = (int*)(std::stoi(sparts[0].substr(0, sparts[0].length() - 1), nullptr, 16) + inGlobalOffset);
++        int *ptr = gva_ptr<int>(std::stoi(sparts[0].substr(0, sparts[0].length() - 1), nullptr, 16) + inGlobalOffset);
+         ss << std::hex << *ptr;
+         sparts[0] = ss.str();
+     }
+@@ -182,7 +182,7 @@ bool Hext::parseMemoryPermission(std::string token)
+         int addr = getAddress(parts[0]);
+         int length = std::stoi(parts[1], nullptr, 16);
+ 
+-        VirtualProtect((LPVOID)addr, length, PAGE_EXECUTE_READWRITE, &dummy);
++        VirtualProtect(gva_ptr<void>(addr), length, PAGE_EXECUTE_READWRITE, &dummy);
+ 
+         return true;
+     }
+diff --git a/src/movies.cpp b/src/movies.cpp
+index 4dc37c82..537ae879 100644
+--- a/src/movies.cpp
++++ b/src/movies.cpp
+@@ -85,7 +85,7 @@ uint32_t ff7_prepare_movie(char *name, uint32_t loop, gptr<struct dddevice> *ddd
+ 			// FF7Recomp: a code write (GitHub #27): through patch_code_dword, from the original value
+ 			static DWORD ff7r_opening_music_frame = 0;
+ 			if (!ff7r_opening_music_frame) ff7r_opening_music_frame = *ff7_externals.opening_movie_music_start_frame;
+-			patch_code_dword((uint32_t)(uintptr_t)ff7_externals.opening_movie_music_start_frame, ff7r_opening_music_frame * movie_fps_ratio);
++			patch_code_dword(ffnx_guest_va(ff7_externals.opening_movie_music_start_frame), ff7r_opening_music_frame * movie_fps_ratio);
+ 		}
+ 	}
+ 	// ---------------------------
+diff --git a/src/music.cpp b/src/music.cpp
+index 760fd6f7..62e9d114 100644
+--- a/src/music.cpp
++++ b/src/music.cpp
+@@ -235,7 +235,7 @@ bool play_music(const char* music_name, uint32_t music_id, int channel, NxAudioE
+ 
+ 	if (ff8)
+ 	{
+-		const char* current_party_leader = ff8_names[*(byte*)(ff8_externals.field_vars_stack_1CFE9B8 + 0xCB) == 62 ? 8 : 0].c_str();
++		const char* current_party_leader = ff8_names[*gva_ptr<byte>(ff8_externals.field_vars_stack_1CFE9B8 + 0xCB) == 62 ? 8 : 0].c_str();
+ 
+ 		mode = getmode();
+ 
+diff --git a/src/overlay.cpp b/src/overlay.cpp
+index fce47a72..f4e8699d 100644
+--- a/src/overlay.cpp
++++ b/src/overlay.cpp
+@@ -235,7 +235,7 @@ bool Overlay::init(bgfx::ProgramHandle program, int width, int height)
+     io.BackendFlags |= ImGuiBackendFlags_HasMouseCursors;         // We can honor GetMouseCursor() values (optional)
+     io.BackendFlags |= ImGuiBackendFlags_HasSetMousePos;          // We can honor io.WantSetMousePos requests (optional, rarely used)
+     io.BackendPlatformName = "imgui_impl_win32";
+-    ImGui::GetMainViewport()->PlatformHandleRaw = (void *)(uintptr_t)gameHwnd;
++    ImGui::GetMainViewport()->PlatformHandleRaw = reinterpret_cast<void *>(static_cast<uintptr_t>(gameHwnd));   // host-only: an opaque window handle, never dereferenced
+ 
+     // Keyboard mapping. ImGui will use those indices to peek into the io.KeysDown[] array that we will update during the application lifetime.
+     io.AddKeyEvent(ImGuiKey_Tab, IsVkDown(VK_TAB));
+diff --git a/src/sfx.cpp b/src/sfx.cpp
+index 83cf4001..22b08a0c 100644
+--- a/src/sfx.cpp
++++ b/src/sfx.cpp
+@@ -649,7 +649,7 @@ void sfx_update_volume(int modifier)
+ 	if (trace_all || trace_sfx) ffnx_info("%s: Update SFX volumes %d\n", __func__, modifier);
+ 
+ 	// Set master sfx volume
+-	gptr<BYTE>* sfx_tmp_volume = (gptr<BYTE>*)(ff7_externals.config_menu_sub + ff7_externals.call_menu_sound_slider_loop_sfx_down + 0xA);   // FF7Recomp: guest cell
++	gptr<BYTE>* sfx_tmp_volume = gva_ptr<gptr<BYTE>>(ff7_externals.config_menu_sub + ff7_externals.call_menu_sound_slider_loop_sfx_down + 0xA);   // FF7Recomp: guest cell
+ 
+ 	*common_externals.master_sfx_volume = **sfx_tmp_volume + modifier;
+ 
+@@ -692,7 +692,7 @@ void sfx_menu_play_sound_up(uint32_t id)
+ 
+ void sfx_clear_sound_locks()
+ {
+-	gptr<uint32_t>* flags = (gptr<uint32_t>*)(ff7_externals.battle_clear_sound_flags + 5);   // FF7Recomp: guest cell
++	gptr<uint32_t>* flags = gva_ptr<gptr<uint32_t>>(ff7_externals.battle_clear_sound_flags + 5);   // FF7Recomp: guest cell
+ 	// The last uint32_t wasn't reset by the original sub
+ 	memset((uint32_t*)*flags, 0, 5 * sizeof(uint32_t));
+ }
+@@ -715,7 +715,7 @@ void sfx_fix_volume_values(char* log)
+ static void ff7_sfx_fix_volume_curve()
+ {
+ 	static int32_t (&volume_table)[128] = ffnx_guest_static_zero<int32_t, 128>();   // FF7Recomp: guest block
+-	const uint32_t original_table = uint32_t(common_externals.dsound_volume_table);
++	const uint32_t original_table = ffnx_guest_va(common_externals.dsound_volume_table);
+ 	const uint32_t set_volume = uint32_t(common_externals.set_sfx_volume_on_channel);
+ 	const uint32_t lookup_addresses[] = {
+ 		ff7_externals.sfx_update_volume + 0x2F7,
+@@ -746,7 +746,7 @@ static void ff7_sfx_fix_volume_curve()
+ 
+ 	// Music shares the original table and update routine; redirect only SFX lookups.
+ 	for (const auto address : lookup_addresses)
+-		patch_code_uint(address, uint32_t(volume_table));
++		patch_code_uint(address, ffnx_guest_va(volume_table));
+ 
+ 	common_externals.dsound_volume_table = volume_table;
+ }
+@@ -954,7 +954,7 @@ void sfx_init()
+ 
+ 			// Replace a useless "volume & 0xFF" to "real_volume <- volume; nop"
+ 			patch_code_byte(uint32_t(common_externals.set_sfx_volume_on_channel) + 0x48, 0xA3); // mov
+-			patch_code_uint(uint32_t(common_externals.set_sfx_volume_on_channel) + 0x48 + 1, uint32_t(&real_volume));
++			patch_code_uint(uint32_t(common_externals.set_sfx_volume_on_channel) + 0x48 + 1, ffnx_guest_va(&real_volume));
+ 			patch_code_byte(uint32_t(common_externals.set_sfx_volume_on_channel) + 0x48 + 5, 0x90); // nop
+ 			// Use a field of sfx_state to flag the current channel
+ 			patch_code_uint(uint32_t(common_externals.set_sfx_volume_on_channel) + 0x70, 0xFFFFFFFF);
+diff --git a/src/utils.cpp b/src/utils.cpp
+index f2646096..abee298f 100644
+--- a/src/utils.cpp
++++ b/src/utils.cpp
+@@ -192,7 +192,7 @@ uint32_t getProcessEntryPoint()
+ #ifdef FFNX_ANDROID
+     // FF7Recomp: the "process" is the lifted ff7_en.exe mapped at 0x00400000; read its
+     // entry point from the PE headers the loader mapped with the image.
+-    const uint8_t *base = (const uint8_t *)(uintptr_t)0x00400000u;
++    const uint8_t *base = gva_ptr<const uint8_t>(0x00400000u);
+     uint32_t e_lfanew = *(const uint32_t *)(base + 0x3C);
+     return 0x00400000u + *(const uint32_t *)(base + e_lfanew + 24 + 16);
+ #else
+diff --git a/src/voice.cpp b/src/voice.cpp
+index 2c59359a..58166acb 100644
+--- a/src/voice.cpp
++++ b/src/voice.cpp
+@@ -407,7 +407,7 @@ byte get_field_dialog_char_id(byte window_id) {
+ 
+ 	if (ff7_externals.field_entity_id_list[window_id] == 0x0) return 0;
+ 
+-	byte id = *(byte*)ff7_externals.current_dialog_string_pointer[window_id];
++	byte id = *gva_ptr<byte>(ff7_externals.current_dialog_string_pointer[window_id]);
+ 
+ 	switch(id) {
+ 		case 0xEA: // CLOUD
+@@ -962,7 +962,7 @@ int ff7_menu_tutorial_render()
+ 	}
+ 	else if (_is_dialog_starting)
+ 	{
+-		std::string decoded_text = decode_ff7_text((char*)*ff7_externals.menu_tutorial_window_text_ptr);
++		std::string decoded_text = decode_ff7_text(gva_ptr<char>(*ff7_externals.menu_tutorial_window_text_ptr));
+ 		std::string tokenized_dialogue = tokenize_text(decoded_text);
+ 
+ 		if (trace_all || trace_opcodes) ffnx_trace("[TUTOR]: id=%d,text=%s\n", dialog_id, decoded_text.c_str());
+@@ -999,7 +999,7 @@ std::string ff8_battle_voice_actor_name(int actor_id)
+ 
+ int ff8_battle_action_voice(int task)
+ {
+-	const byte *action = *(const byte **)(task + 4);
++	const byte *action = gva_ptr<const byte>(*gva_ptr<uint32_t>(task + 4));
+ 	byte actor_id = action[0];
+ 	byte command_id = action[1];
+ 	uint16_t action_id = *(const uint16_t *)(action + 4);
+@@ -1021,7 +1021,7 @@ int ff8_battle_action_voice(int task)
+ 	}
+ 	else if (actor_id < 11)
+ 	{
+-		uint16_t enemy_id = *(byte *)(ff8_externals.battle_entities_1D27BCB + 208 * actor_id);
++		uint16_t enemy_id = *gva_ptr<byte>(ff8_externals.battle_entities_1D27BCB + 208 * actor_id);
+ 		play_battle_enemy_action_voice(enemy_id, command_id, action_id, ff8_battle_voice_actor, ff8_battle_voice_command);
+ 	}
+ 
+@@ -1031,10 +1031,10 @@ int ff8_battle_action_voice(int task)
+ int ff8_battle_command_voice(int task)
+ {
+ 	if (!*ff8_externals.battle_result_state_1CFF6E7 &&
+-		*(const short *)(task + 2) == 8 && *(const byte *)(task + 10) == 3 &&
+-		*(const byte *)(task + 11) == 86 && ff8_battle_voice_data.text_type == display_type::CHAR_CMD)
++		*gva_ptr<const short>(task + 2) == 8 && *gva_ptr<const byte>(task + 10) == 3 &&
++		*gva_ptr<const byte>(task + 11) == 86 && ff8_battle_voice_data.text_type == display_type::CHAR_CMD)
+ 	{
+-		std::string decoded_text = ff8_decode_text(*(const char **)(task + 4));
++		std::string decoded_text = ff8_decode_text(gva_ptr<const char>(*gva_ptr<uint32_t>(task + 4)));
+ 		std::string tokenized_dialogue = tokenize_text(decoded_text);
+ 		set_voice_volume();
+ 		play_battle_cmd_voice(ff8_battle_voice_data.char_id, ff8_battle_voice_data.command_id,
+@@ -1105,9 +1105,9 @@ int ff8_world_dialog_question_assign_text(int idx, int dialog_id, char *text, in
+ 
+ int ff8_opcode_voice_drawpoint(int unk)
+ {
+-	byte idx = *(byte *)(unk + 388);
++	byte idx = *gva_ptr<byte>(unk + 388);
+ 
+-	int magic_id = *(DWORD *)(unk + 4 * idx--);
++	int magic_id = *gva_ptr<DWORD>(unk + 4 * idx--);
+ 	static int window_id = 6;
+ 	static int default_option = 2;
+ 	ff8_win_obj *win = ff8_externals.windows + window_id;
+@@ -1132,10 +1132,10 @@ int ff8_opcode_voice_drawpoint(int unk)
+ 
+ int ff8_opcode_voice_mes(int unk)
+ {
+-	byte idx = *(byte *)(unk + 388);
++	byte idx = *gva_ptr<byte>(unk + 388);
+ 
+-	int dialog_id = *(DWORD *)(unk + 4 * idx--);
+-	int window_id = *(DWORD *)(unk + 4 * idx);
++	int dialog_id = *gva_ptr<DWORD>(unk + 4 * idx--);
++	int window_id = *gva_ptr<DWORD>(unk + 4 * idx);
+ 	ff8_win_obj *win = ff8_externals.windows + window_id;
+ 	int message_current_opcode = win->state;
+ 	char* field_name = get_current_field_name();
+@@ -1149,12 +1149,12 @@ int ff8_opcode_voice_mes(int unk)
+ 
+ int ff8_opcode_voice_ames(int unk)
+ {
+-	byte idx = *(byte *)(unk + 388);
++	byte idx = *gva_ptr<byte>(unk + 388);
+ 
+ 	idx--; // Y Position of window
+ 	idx--; // X position of window
+-	int dialog_id = *(DWORD *)(unk + 4 * idx--);
+-	int window_id = *(DWORD *)(unk + 4 * idx);
++	int dialog_id = *gva_ptr<DWORD>(unk + 4 * idx--);
++	int window_id = *gva_ptr<DWORD>(unk + 4 * idx);
+ 	ff8_win_obj *win = ff8_externals.windows + window_id;
+ 	int message_current_opcode = win->state;
+ 	char* field_name = get_current_field_name();
+@@ -1168,12 +1168,12 @@ int ff8_opcode_voice_ames(int unk)
+ 
+ int ff8_opcode_voice_amesw(int unk)
+ {
+-	byte idx = *(byte *)(unk + 388);
++	byte idx = *gva_ptr<byte>(unk + 388);
+ 
+ 	idx--; // Y Position of window
+ 	idx--; // X position of window
+-	int dialog_id = *(DWORD *)(unk + 4 * idx--);
+-	int window_id = *(DWORD *)(unk + 4 * idx);
++	int dialog_id = *gva_ptr<DWORD>(unk + 4 * idx--);
++	int window_id = *gva_ptr<DWORD>(unk + 4 * idx);
+ 	ff8_win_obj *win = ff8_externals.windows + window_id;
+ 	int message_current_opcode = win->state;
+ 	char* field_name = get_current_field_name();
+@@ -1187,12 +1187,12 @@ int ff8_opcode_voice_amesw(int unk)
+ 
+ int ff8_opcode_voice_ramesw(int unk)
+ {
+-	byte idx = *(byte *)(unk + 388);
++	byte idx = *gva_ptr<byte>(unk + 388);
+ 
+ 	idx--; // Y Position of window
+ 	idx--; // X position of window
+-	int dialog_id = *(DWORD *)(unk + 4 * idx--);
+-	int window_id = *(DWORD *)(unk + 4 * idx);
++	int dialog_id = *gva_ptr<DWORD>(unk + 4 * idx--);
++	int window_id = *gva_ptr<DWORD>(unk + 4 * idx);
+ 	ff8_win_obj *win = ff8_externals.windows + window_id;
+ 	int message_current_opcode = win->state;
+ 	char* field_name = get_current_field_name();
+@@ -1206,14 +1206,14 @@ int ff8_opcode_voice_ramesw(int unk)
+ 
+ int ff8_opcode_voice_ask(int unk)
+ {
+-	byte idx = *(byte *)(unk + 388);
++	byte idx = *gva_ptr<byte>(unk + 388);
+ 
+ 	idx--; // Line of cancel option
+-	int default_option = *(DWORD *)(unk + 4 * idx--); // Line of default option
++	int default_option = *gva_ptr<DWORD>(unk + 4 * idx--); // Line of default option
+ 	idx--; // Line of last option
+ 	idx--; // Line of first option
+-	int dialog_id = *(DWORD *)(unk + 4 * idx--);
+-	int window_id = *(DWORD *)(unk + 4 * idx);
++	int dialog_id = *gva_ptr<DWORD>(unk + 4 * idx--);
++	int window_id = *gva_ptr<DWORD>(unk + 4 * idx);
+ 	ff8_win_obj *win = ff8_externals.windows + window_id;
+ 	int message_current_opcode = win->state;
+ 	char* field_name = get_current_field_name();
+@@ -1232,16 +1232,16 @@ int ff8_opcode_voice_ask(int unk)
+ 
+ int ff8_opcode_voice_aask(int unk)
+ {
+-	byte idx = *(byte *)(unk + 388);
++	byte idx = *gva_ptr<byte>(unk + 388);
+ 
+ 	idx--; // Y Position of window
+ 	idx--; // X position of window
+ 	idx--; // Line of cancel option
+-	int default_option = *(DWORD *)(unk + 4 * idx--); // Line of default option
++	int default_option = *gva_ptr<DWORD>(unk + 4 * idx--); // Line of default option
+ 	idx--; // Line of last option
+ 	idx--; // Line of first option
+-	int dialog_id = *(DWORD *)(unk + 4 * idx--);
+-	int window_id = *(DWORD *)(unk + 4 * idx);
++	int dialog_id = *gva_ptr<DWORD>(unk + 4 * idx--);
++	int window_id = *gva_ptr<DWORD>(unk + 4 * idx);
+ 	ff8_win_obj *win = ff8_externals.windows + window_id;
+ 	int message_current_opcode = win->state;
+ 	char* field_name = get_current_field_name();
+@@ -1261,7 +1261,7 @@ int ff8_opcode_voice_aask(int unk)
+ 		if (ret == 3) // aask exit
+ 		{
+ 			// --- Only for unlocking chocobo achievement (only way to implement it) ---
+-			int chosen_option = *(DWORD*)(unk + 240);
++			int chosen_option = *gva_ptr<DWORD>(unk + 240);
+ 			WORD field_id = *common_externals.current_field_id;
+ 			bool is_field_chocobo_forest = field_id >= 287 && field_id <= 293 && field_id != 290;
+ 			if (is_field_chocobo_forest && dialog_id == 56 && chosen_option == 0) // capture chocobo
+@@ -1489,14 +1489,14 @@ void voice_init()
+ 		ff7_set_master_music_volume = guest::gfn<void(uint32_t)>::from_va((uint32_t)(common_externals.set_master_midi_volume));
+ 
+ 		opcode_old_message = guest::gfn<int()>::from_va((uint32_t)(ff7_externals.opcode_message));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x40], ffnx_guest_va(&opcode_voice_message));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x40]), ffnx_guest_va(&opcode_voice_message));
+ 
+ 		opcode_old_ask = guest::gfn<int(int)>::from_va((uint32_t)(ff7_externals.opcode_ask));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x48], ffnx_guest_va(&opcode_voice_ask));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x48]), ffnx_guest_va(&opcode_voice_ask));
+ 		replace_call_function((uint32_t)ff7_externals.opcode_ask + 0x8E, opcode_voice_parse_options);
+ 
+ 		opcode_old_wmode = guest::gfn<int()>::from_va((uint32_t)(ff7_externals.opcode_wmode));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x52], ffnx_guest_va(&opcode_wmode));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x52]), ffnx_guest_va(&opcode_wmode));
+ 
+ 		opcode_wm_old_message = guest::gfn<int(uint8_t,uint8_t)>::from_va((uint32_t)(ff7_externals.world_opcode_message));
+ 		replace_call_function(ff7_externals.world_opcode_message_sub_75EE86 + 0x2B, opcode_wm_message);
+@@ -1507,7 +1507,7 @@ void voice_init()
+ 		replace_call_function(ff7_externals.world_sub_75EF46 + 0xAF, opcode_wm_ask);
+ 
+ 		opcode_old_tutor = guest::gfn<int()>::from_va((uint32_t)(ff7_externals.opcode_tutor));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x21], ffnx_guest_va(&opcode_voice_tutor));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x21]), ffnx_guest_va(&opcode_voice_tutor));
+ 
+ 		replace_function(ff7_externals.add_text_to_display_queue, ff7_add_text_to_display_queue);
+ 		replace_function(ff7_externals.update_display_text_queue, ff7_update_display_text_queue);
+@@ -1520,25 +1520,25 @@ void voice_init()
+ 		// == Field ==
+ 		// All possible message and ask windows
+ 		ff8_opcode_old_mes = guest::gfn<int(int)>::from_va((uint32_t)(ff8_externals.opcode_mes));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x47], ffnx_guest_va(&ff8_opcode_voice_mes));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x47]), ffnx_guest_va(&ff8_opcode_voice_mes));
+ 
+ 		ff8_opcode_old_ames = guest::gfn<int(int)>::from_va((uint32_t)(ff8_externals.opcode_ames));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x65], ffnx_guest_va(&ff8_opcode_voice_ames));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x65]), ffnx_guest_va(&ff8_opcode_voice_ames));
+ 
+ 		ff8_opcode_old_amesw = guest::gfn<int(int)>::from_va((uint32_t)(ff8_externals.opcode_amesw));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x64], ffnx_guest_va(&ff8_opcode_voice_amesw));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x64]), ffnx_guest_va(&ff8_opcode_voice_amesw));
+ 
+ 		ff8_opcode_old_ramesw = guest::gfn<int(int)>::from_va((uint32_t)(ff8_externals.opcode_ramesw));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x116], ffnx_guest_va(&ff8_opcode_voice_ramesw));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x116]), ffnx_guest_va(&ff8_opcode_voice_ramesw));
+ 
+ 		ff8_opcode_old_ask = guest::gfn<int(int)>::from_va((uint32_t)(ff8_externals.opcode_ask));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x4A], ffnx_guest_va(&ff8_opcode_voice_ask));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x4A]), ffnx_guest_va(&ff8_opcode_voice_ask));
+ 
+ 		ff8_opcode_old_aask = guest::gfn<int(int)>::from_va((uint32_t)(ff8_externals.opcode_aask));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x6F], ffnx_guest_va(&ff8_opcode_voice_aask));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x6F]), ffnx_guest_va(&ff8_opcode_voice_aask));
+ 
+ 		ff8_opcode_old_drawpoint = guest::gfn<int(int)>::from_va((uint32_t)(ff8_externals.opcode_drawpoint));
+-		patch_code_dword((uint32_t)&common_externals.execute_opcode_table[0x137], ffnx_guest_va(&ff8_opcode_voice_drawpoint));
++		patch_code_dword(ffnx_guest_va(&common_externals.execute_opcode_table[0x137]), ffnx_guest_va(&ff8_opcode_voice_drawpoint));
+ 
+ 		replace_function(ff8_externals.field_get_dialog_string, ff8_field_get_dialog_string);
+ 		replace_call(ff8_externals.sub_4A0C00 + 0x5F, ff8_show_dialog);
+diff --git a/src/world.cpp b/src/world.cpp
+index cc1a918e..43ace86a 100644
+--- a/src/world.cpp
++++ b/src/world.cpp
+@@ -57,19 +57,19 @@ void world_init()
+ 	if (ff8)
+ 	{
+ 		cameraZoom = ff8_externals.camera_zoom_dword_1CA92E4;
+-		playerPosX = (DWORD*)get_absolute_value(ff8_externals.sub_53BB90, 0x4C);
++		playerPosX = gva_ptr<DWORD>(get_absolute_value(ff8_externals.sub_53BB90, 0x4C));
+ 		playerPosZ = playerPosX+1;
+ 		playerPosY = playerPosX+2;
+ 		BYTE *wm_struct;
+ 		if(FF8_US_VERSION)
+ 		{
+-			wm_struct = (BYTE*)get_absolute_value(ff8_externals.sub_53C750, 0x633);
+-			bCollisionEnabled = (DWORD*)get_absolute_value(ff8_externals.sub_53E6B0, 0x4);
++			wm_struct = gva_ptr<BYTE>(get_absolute_value(ff8_externals.sub_53C750, 0x633));
++			bCollisionEnabled = gva_ptr<DWORD>(get_absolute_value(ff8_externals.sub_53E6B0, 0x4));
+ 		}
+ 		else
+ 		{
+-			wm_struct = (BYTE*)get_absolute_value(ff8_externals.sub_53C750, 0x649);
+-			bCollisionEnabled = (DWORD*)get_absolute_value(ff8_externals.sub_53E6B0, 0x1);
++			wm_struct = gva_ptr<BYTE>(get_absolute_value(ff8_externals.sub_53C750, 0x649));
++			bCollisionEnabled = gva_ptr<DWORD>(get_absolute_value(ff8_externals.sub_53E6B0, 0x1));
+ 		}
+ 		collisionTriangleGroundType = wm_struct + 0x26;
+ 		collisionTriangleTextureFlag = collisionTriangleGroundType + 1;
+@@ -115,10 +115,10 @@ void world_debug(bool* isOpen)
+ 		int tPage, clut, texFlags, vertFlags;
+ 		bool texFlagsBool[8];
+ 		bool vertFlagsBool[8];
+-		tPage = (*((BYTE*)*currentCollideTriangle + 12) >> 4) & 0x0F;
+-		clut = *((BYTE*)*currentCollideTriangle + 12) &0x0F;
+-		texFlags = *((BYTE*)*currentCollideTriangle + 14);
+-		vertFlags = *((BYTE*)*currentCollideTriangle + 15);
++		tPage = (*(gva_ptr<BYTE>(*currentCollideTriangle) + 12) >> 4) & 0x0F;
++		clut = *(gva_ptr<BYTE>(*currentCollideTriangle) + 12) &0x0F;
++		texFlags = *(gva_ptr<BYTE>(*currentCollideTriangle) + 14);
++		vertFlags = *(gva_ptr<BYTE>(*currentCollideTriangle) + 15);
+ 
+ 		for (int i = 0; i < 8; i++)
+ 		{
+@@ -126,31 +126,31 @@ void world_debug(bool* isOpen)
+ 			vertFlagsBool[i] = ((vertFlags >> 7 - i) & 0b1) == 1;
+ 		}
+ 
+-		ImGui::InputScalar("F1", ImGuiDataType_U8 ,(BYTE*)*currentCollideTriangle, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("F1", ImGuiDataType_U8 ,gva_ptr<BYTE>(*currentCollideTriangle), &u8step, &u8stepTen, "%d");
+ 		ImGui::SameLine();
+-		ImGui::InputScalar("F2", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 1, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("F2", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 1, &u8step, &u8stepTen, "%d");
+ 		ImGui::SameLine();
+-		ImGui::InputScalar("F3", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 2, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("F3", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 2, &u8step, &u8stepTen, "%d");
+ 
+-		ImGui::InputScalar("N1", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 3, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("N1", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 3, &u8step, &u8stepTen, "%d");
+ 		ImGui::SameLine();
+-		ImGui::InputScalar("N2", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 4, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("N2", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 4, &u8step, &u8stepTen, "%d");
+ 		ImGui::SameLine();
+-		ImGui::InputScalar("N3", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 5, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("N3", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 5, &u8step, &u8stepTen, "%d");
+ 
+-		ImGui::InputScalar("U1", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 6, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("U1", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 6, &u8step, &u8stepTen, "%d");
+ 		ImGui::SameLine();
+-		ImGui::InputScalar("V1", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 7, &u8step, &u8stepTen, "%d");
+-		ImGui::InputScalar("U2", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 8, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("V1", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 7, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("U2", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 8, &u8step, &u8stepTen, "%d");
+ 		ImGui::SameLine();
+-		ImGui::InputScalar("V2", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 9, &u8step, &u8stepTen, "%d");
+-		ImGui::InputScalar("U3", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 10, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("V2", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 9, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("U3", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 10, &u8step, &u8stepTen, "%d");
+ 		ImGui::SameLine();
+-		ImGui::InputScalar("V3", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 11, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("V3", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 11, &u8step, &u8stepTen, "%d");
+ 
+ 		ImGui::InputInt("TPage", &tPage);
+ 		ImGui::InputInt("Clut", &clut);
+-		ImGui::InputScalar("Ground type", ImGuiDataType_U8, (BYTE*)*currentCollideTriangle + 13, &u8step, &u8stepTen, "%d");
++		ImGui::InputScalar("Ground type", ImGuiDataType_U8, gva_ptr<BYTE>(*currentCollideTriangle) + 13, &u8step, &u8stepTen, "%d");
+ 
+ 		ImGui::Text("TEXFLAGS:");
+ 		ImGui::Checkbox("TEXFLAGS_MISC", &texFlagsBool[0]);
+@@ -190,9 +190,9 @@ void world_debug(bool* isOpen)
+ 		vertFlags |= vertFlagsBool[6] ? 0x02 : 00;
+ 		vertFlags |= vertFlagsBool[7] ? 0x01 : 00;
+ 
+-		*((BYTE*)*currentCollideTriangle + 12) = (BYTE)(tPage<<4 | clut);
+-		*((BYTE*)*currentCollideTriangle + 14) = (BYTE)texFlags;
+-		*((BYTE*)*currentCollideTriangle + 15) = (BYTE)vertFlags;
++		*(gva_ptr<BYTE>(*currentCollideTriangle) + 12) = (BYTE)(tPage<<4 | clut);
++		*(gva_ptr<BYTE>(*currentCollideTriangle) + 14) = (BYTE)texFlags;
++		*(gva_ptr<BYTE>(*currentCollideTriangle) + 15) = (BYTE)vertFlags;
+ 	}
+ 
+ 
