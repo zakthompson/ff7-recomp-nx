@@ -1,0 +1,20 @@
+diff --git a/src/audio.cpp b/src/audio.cpp
+index b5321be0..b88aad0f 100644
+--- a/src/audio.cpp
++++ b/src/audio.cpp
+@@ -160,7 +160,14 @@ extern "C" void ff7r_ffnx_audio_suspend(int on) { nxAudioEngine.ff7rSuspend(on !
+ 
+ bool NxAudioEngine::init()
+ {
+-	if (_engine.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::AUTO, external_audio_sample_rate, SoLoud::Soloud::AUTO, external_audio_number_of_channels) == 0)
++#ifdef FF7_SOLOUD_NULLDRIVER
++	// FF7Recomp: SoLoud built with its null backend only (cmake/ffnx_audio.cmake FF7_SOLOUD_BACKEND=null:
++	// Mac, Switch). AUTO never picks it; the platform pulls the mix itself (Soloud::mix).
++	const SoLoud::Soloud::BACKENDS backend = SoLoud::Soloud::NULLDRIVER;
++#else
++	const SoLoud::Soloud::BACKENDS backend = SoLoud::Soloud::AUTO;
++#endif
++	if (_engine.init(SoLoud::Soloud::CLIP_ROUNDOFF, backend, external_audio_sample_rate, SoLoud::Soloud::AUTO, external_audio_number_of_channels) == 0)
+ 	{
+ 		_engineInitialized = true;
+ 

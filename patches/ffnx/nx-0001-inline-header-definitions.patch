@@ -1,0 +1,127 @@
+diff --git a/src/ff7/field/background.h b/src/ff7/field/background.h
+index b5a0198e..5e85a20a 100644
+--- a/src/ff7/field/background.h
++++ b/src/ff7/field/background.h
+@@ -29,7 +29,7 @@ namespace ff7::field
+ {
+     constexpr float INVALID_VALUE = -1000000;
+ 
+-    vector2<float>
++    inline vector2<float>
+         field_curr_delta_world_pos,
+         last_valid_scripted_field_delta_world_pos,
+         field_3d_world_pos,
+diff --git a/src/ff7/field/model.h b/src/ff7/field/model.h
+index d71a6d47..a3517dc8 100644
+--- a/src/ff7/field/model.h
++++ b/src/ff7/field/model.h
+@@ -44,8 +44,8 @@ namespace ff7::field
+ 
+     constexpr int MAX_FIELD_MODELS = 32;
+ 
+-    std::array<external_field_model_data, MAX_FIELD_MODELS> external_model_data;
+-    uint32_t ff7_kawai_current_model_id = 0xFF;
++    inline std::array<external_field_model_data, MAX_FIELD_MODELS> external_model_data;
++    inline uint32_t ff7_kawai_current_model_id = 0xFF;
+ 
+     bool ff7_field_do_draw_3d_model(short x, short y);
+     void ff7_field_update_models_position(int key_input_status);
+diff --git a/src/ff7/field/opcode.h b/src/ff7/field/opcode.h
+index a8baaf5b..23bb730b 100644
+--- a/src/ff7/field/opcode.h
++++ b/src/ff7/field/opcode.h
+@@ -49,7 +49,7 @@ namespace ff7::field
+         }
+     };
+ 
+-    std::array<uint32_t, 256> original_opcode_table {0};
++    inline std::array<uint32_t, 256> original_opcode_table {0};
+ 
+     short ff7_opcode_multiply_get_bank_value(short bank, short address);
+     short ff7_opcode_divide_get_bank_value(short bank, short address);
+diff --git a/src/ff7/world/utils.h b/src/ff7/world/utils.h
+index 6c6664af..a1d6f908 100644
+--- a/src/ff7/world/utils.h
++++ b/src/ff7/world/utils.h
+@@ -25,17 +25,17 @@
+ 
+ namespace ff7::world
+ {
+-    bool is_key_pressed(int current_key_status, int key)
++    inline bool is_key_pressed(int current_key_status, int key)
+     {
+         return (current_key_status & key) != 0;
+     }
+ 
+-    bool is_key_pressed_first_time(int current_key_status, int prev_key_status, int key)
++    inline bool is_key_pressed_first_time(int current_key_status, int prev_key_status, int key)
+     {
+         return (current_key_status & key) != 0 && (prev_key_status & key) == 0;
+     }
+ 
+-    bool is_key_released(int current_key_status, int prev_key_status, int key)
++    inline bool is_key_released(int current_key_status, int prev_key_status, int key)
+     {
+         return (current_key_status & key) == 0 && (prev_key_status & key) != 0;
+     }
+diff --git a/src/ff8/file.h b/src/ff8/file.h
+index 2819c3b2..e5d45309 100644
+--- a/src/ff8/file.h
++++ b/src/ff8/file.h
+@@ -50,8 +50,8 @@ FILE *ff8_fopen(const char *fileName, const char *mode);
+ 
+ // FF8 (opens direct file or FS archive)
+ ff8_file *ff8_open_file(ff8_file_context *infos, const char *fs_path);
+-uint32_t(*ff8_read_file)(uint32_t count, void* buffer, struct ff8_file* file);
+-void (*ff8_close_file)(struct ff8_file* file);
++inline uint32_t(*ff8_read_file)(uint32_t count, void* buffer, struct ff8_file* file);
++inline void (*ff8_close_file)(struct ff8_file* file);
+ 
+ void ff8_fs_lang_string(char *data);
+ 
+diff --git a/src/input.h b/src/input.h
+index ad367679..68fde13f 100644
+--- a/src/input.h
++++ b/src/input.h
+@@ -60,8 +60,8 @@ public:
+ 	virtual void KeyPress(KeyPressEventArgs e) = 0;
+ };
+ 
+-std::vector<MouseListener*> mouseListeners;
+-std::vector<KeyListener*> keyListeners;
++inline std::vector<MouseListener*> mouseListeners;
++inline std::vector<KeyListener*> keyListeners;
+ 
+ void SetBlockKeysFromGame(bool block = false);
+ bool HandleInputEvents(UINT msg, WPARAM wParam, LPARAM lParam);
+diff --git a/src/movies.h b/src/movies.h
+index 8390e8d9..95bfc8f5 100644
+--- a/src/movies.h
++++ b/src/movies.h
+@@ -22,8 +22,8 @@
+ 
+ #pragma once
+ 
+-extern short movie_fps_ratio = 1;
+-extern bool is_movie_bgfield = false;
++inline short movie_fps_ratio = 1;
++inline bool is_movie_bgfield = false;
+ 
+ bool is_overlapping_movie_playing();
+ void movie_init();
+diff --git a/src/widescreen.h b/src/widescreen.h
+index d785e493..6bb0646e 100644
+--- a/src/widescreen.h
++++ b/src/widescreen.h
+@@ -29,7 +29,7 @@ inline int &wide_viewport_y = ffnx_guest_static<int>(0);
+ inline int &wide_viewport_width = ffnx_guest_static<int>(854);
+ inline int &wide_viewport_height = ffnx_guest_static<int>(480);
+ 
+-int wide_game_x = 0;
+-int wide_game_y = 0;
+-int wide_game_width = 854;
+-int wide_game_height = 480;
++inline int wide_game_x = 0;
++inline int wide_game_y = 0;
++inline int wide_game_width = 854;
++inline int wide_game_height = 480;

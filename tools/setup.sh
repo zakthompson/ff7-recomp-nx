@@ -7,7 +7,8 @@
 #   not on a remote, not the pin and not made by this script); --force discards that work.
 # Patch order per repo: upstream's numbered patches (NNNN-*.patch) in order, then ours
 # (nx-NNNN-*.patch) in order; any other name in a patches directory is an error, found before
-# any repo is touched.
+# any repo is touched. FFNx's nx-* patches go on after the edit scripts (tools/ffnx_port.py,
+# tools/ffnx_edit_android.py), in a commit of their own: export new FFNx work against that.
 # Sourcing this file (tests/nx/test_setup_guard.sh) defines the functions below and stops.
 set -euo pipefail
 
@@ -57,6 +58,12 @@ patch_list() {
   done
   return 0
 }
+
+# FFNx is patched in two rounds: its upstream-numbered patches (NNNN-*) on the pin, then the edit
+# scripts (tools/ffnx_port.py, tools/ffnx_edit_android.py), then our nx-NNNN-* patches, which are
+# made and exported on top of the edit scripts' output (ruling M2-R12).
+patch_list_before_edits() { local l; l="$(patch_list "$1")" || return 1; grep -v '/nx-[0-9][0-9][0-9][0-9]-[^/]*$' <<<"$l" || true; }
+patch_list_after_edits()  { local l; l="$(patch_list "$1")" || return 1; grep '/nx-[0-9][0-9][0-9][0-9]-[^/]*$' <<<"$l" || true; }
 
 [ "${BASH_SOURCE[0]}" != "$0" ] && return 0   # sourced: the functions only
 
@@ -116,7 +123,8 @@ for pin in "${PINS[@]}"; do
   git -C "$dir" cat-file -e "$rev^{commit}" 2>/dev/null || git -C "$dir" fetch -q origin "$rev" 2>/dev/null || true
   git -C "$dir" checkout -q "$rev" || { echo "checkout $name@$rev failed" >&2; exit 1; }
   if [ -n "$patches" ]; then
-    plist="$(patch_list "$ROOT/$patches")" || exit 1
+    if [ "$name" = FFNx ]; then plist="$(patch_list_before_edits "$ROOT/$patches")" || exit 1   # nx-* after the edit scripts
+    else plist="$(patch_list "$ROOT/$patches")" || exit 1; fi
     while IFS= read -r p; do
       [ -n "$p" ] || continue
       # FFNx has CRLF files while patches/ffnx is LF
@@ -134,3 +142,15 @@ for step in gptr casts calls overrides; do
 done
 "$PY" -I "$ROOT/tools/ffnx_edit_android.py" || { echo "tools/ffnx_edit_android.py failed" >&2; exit 1; }
 commit_all "$EXT/FFNx" "nx-setup: ffnx_port edits"
+
+# Our FFNx changes (patches/ffnx/nx-NNNN-*.patch), in order, on top of the edit scripts: each is
+# exported with `git -C external/FFNx diff --binary HEAD` after this step, so it applies to what
+# the edit scripts and the earlier nx patches made.
+plist="$(patch_list_after_edits "$ROOT/patches/ffnx")" || exit 1
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  git -C "$EXT/FFNx" apply --3way "$p" || { echo "patch $(basename "$p") failed on FFNx (applied after the edit scripts)" >&2; exit 1; }
+  echo "  applied FFNx/$(basename "$p")"
+done <<<"$plist"
+commit_all "$EXT/FFNx" "nx-setup: ffnx nx patches"
+echo "FFNx @ $(git -C "$EXT/FFNx" rev-parse --short HEAD)"

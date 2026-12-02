@@ -5,3 +5,6 @@
 *.sh    text eol=lf
 # 0002 patches FFNx files with CRLF (and mixed) endings: keep its bytes exactly.
 patches/ffnx/0002-field-eye-lighting-4ff9444.patch -text
+# Our FFNx patches are `git -C external/FFNx diff --binary HEAD` byte for byte (setup.sh's guard
+# compares them so) and FFNx has CRLF files: keep their bytes exactly.
+patches/ffnx/nx-*.patch -text

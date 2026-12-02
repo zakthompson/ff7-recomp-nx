@@ -1,0 +1,150 @@
+highly_experimental: #include paths with / instead of \ (a backslash is a path separator only on
+a Windows host; the Mac and Switch builds of FFNx's PSF player need /). Applied by tools/fetch_deps.sh.
+
+diff --git a/src/iop.c b/src/iop.c
+index 974a3ab..9db25a9 100644
+--- a/src/iop.c
++++ b/src/iop.c
+@@ -8,13 +8,13 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\iop.h"
++#include "highly_experimental/iop.h"
+ 
+-#include "highly_experimental\psx.h"
+-#include "highly_experimental\ioptimer.h"
+-#include "highly_experimental\r3000.h"
+-#include "highly_experimental\spu.h"
+-#include "highly_experimental\bios.h"
++#include "highly_experimental/psx.h"
++#include "highly_experimental/ioptimer.h"
++#include "highly_experimental/r3000.h"
++#include "highly_experimental/spu.h"
++#include "highly_experimental/bios.h"
+ 
+ //#include <windows.h>
+ 
+diff --git a/src/ioptimer.c b/src/ioptimer.c
+index 93593a2..ac289bf 100644
+--- a/src/ioptimer.c
++++ b/src/ioptimer.c
+@@ -8,7 +8,7 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\ioptimer.h"
++#include "highly_experimental/ioptimer.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ //
+diff --git a/src/psx.c b/src/psx.c
+index a2f4c58..b5d542b 100644
+--- a/src/psx.c
++++ b/src/psx.c
+@@ -8,15 +8,15 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\psx.h"
+-
+-#include "highly_experimental\r3000.h"
+-#include "highly_experimental\iop.h"
+-#include "highly_experimental\spu.h"
+-#include "highly_experimental\bios.h"
+-#include "highly_experimental\ioptimer.h"
+-#include "highly_experimental\spucore.h"
+-#include "highly_experimental\vfs.h"
++#include "highly_experimental/psx.h"
++
++#include "highly_experimental/r3000.h"
++#include "highly_experimental/iop.h"
++#include "highly_experimental/spu.h"
++#include "highly_experimental/bios.h"
++#include "highly_experimental/ioptimer.h"
++#include "highly_experimental/spucore.h"
++#include "highly_experimental/vfs.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ //
+diff --git a/src/r3000.c b/src/r3000.c
+index 2377aac..cb5c19d 100644
+--- a/src/r3000.c
++++ b/src/r3000.c
+@@ -8,7 +8,7 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\r3000.h"
++#include "highly_experimental/r3000.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ /*
+diff --git a/src/r3000asm.c b/src/r3000asm.c
+index e4d23e0..5cef211 100644
+--- a/src/r3000asm.c
++++ b/src/r3000asm.c
+@@ -9,7 +9,7 @@
+ #endif
+ 
+ #include <ctype.h>
+-#include "highly_experimental\r3000asm.h"
++#include "highly_experimental/r3000asm.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ 
+diff --git a/src/r3000dis.c b/src/r3000dis.c
+index b4b1dab..81e4dd9 100644
+--- a/src/r3000dis.c
++++ b/src/r3000dis.c
+@@ -8,7 +8,7 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\r3000dis.h"
++#include "highly_experimental/r3000dis.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ 
+diff --git a/src/spu.c b/src/spu.c
+index 7bc5234..aa843f0 100644
+--- a/src/spu.c
++++ b/src/spu.c
+@@ -8,9 +8,9 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\spu.h"
++#include "highly_experimental/spu.h"
+ 
+-#include "highly_experimental\spucore.h"
++#include "highly_experimental/spucore.h"
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+ /*
+diff --git a/src/spucore.c b/src/spucore.c
+index 077f426..d9e68c1 100644
+--- a/src/spucore.c
++++ b/src/spucore.c
+@@ -8,7 +8,7 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\spucore.h"
++#include "highly_experimental/spucore.h"
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+ /*
+diff --git a/src/vfs.c b/src/vfs.c
+index 19b11bd..cb15221 100644
+--- a/src/vfs.c
++++ b/src/vfs.c
+@@ -8,7 +8,7 @@
+ #error "Hi I forgot to set EMU_COMPILE"
+ #endif
+ 
+-#include "highly_experimental\vfs.h"
++#include "highly_experimental/vfs.h"
+ 
+ /////////////////////////////////////////////////////////////////////////////
+ //

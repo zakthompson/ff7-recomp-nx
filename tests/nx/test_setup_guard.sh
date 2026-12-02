@@ -74,6 +74,11 @@ Q="$T/names"; mkdir -p "$Q"
 touch "$Q/nx-0002-d.patch" "$Q/0002-b.patch" "$Q/nx-0001-c.patch" "$Q/0001-a.patch"
 got="$(patch_list "$Q" | xargs -n1 basename | tr '\n' ' ')"
 if [ "$got" = "0001-a.patch 0002-b.patch nx-0001-c.patch nx-0002-d.patch " ]; then ok "patch order: upstream numbered, then nx-"; else bad "patch order: $got"; fi
+# FFNx's split: upstream-numbered patches before the edit scripts, nx- ones after them (M2-R12)
+got="$(patch_list_before_edits "$Q" | xargs -n1 basename | tr '\n' ' ')/$(patch_list_after_edits "$Q" | xargs -n1 basename | tr '\n' ' ')"
+if [ "$got" = "0001-a.patch 0002-b.patch /nx-0001-c.patch nx-0002-d.patch " ]; then ok "FFNx split: numbered before the edit scripts, nx- after"; else bad "FFNx split: $got"; fi
+Q2="$T/names2"; mkdir -p "$Q2"; touch "$Q2/0001-a.patch"
+if [ -z "$(patch_list_after_edits "$Q2")" ] && patch_list_after_edits "$Q2" >/dev/null; then ok "no nx- patches: nothing after the edit scripts"; else bad "no nx- patches"; fi
 touch "$Q/fix-something.patch"
 if patch_list "$Q" >/dev/null 2>&1; then bad "a bad patch name was accepted"; else ok "a bad patch name is an error"; fi
 # setup.sh's main body checks every patches directory before its first reset
