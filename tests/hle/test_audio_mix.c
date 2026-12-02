@@ -1,0 +1,81 @@
+/* Host test for the audio output's mixing (tools/test_audio_mix.sh): src/hle/ff7_audio_out_null.c
+ * with src/hle/ff7_audio_out_mix.c, the source table and f32->s16 conversion the console's audren
+ * output shares. The null output's thread runs for real (10 ms ticks); the test waits on it.
+ *   f32_to_s16_clamps      1.5 -> 32767, -1.5 -> -32767, 0.5 -> 16383 (clamp, then truncate: M2-R7)
+ *   two_sources_sum        source A writes 0.25, source B writes 0.25: the last mixed block is 0.5
+ *   third_source_rejected  a third source returns -1
+ *   pause_stops_both       ff7_audio_out_pause(1) stops both sources; (0) runs both again
+ */
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <time.h>
+#include "ff7_audio_out.h"
+
+static int fails;
+#define CHECK(name, cond, ...) do { \
+    if (cond) printf("ok    %s\n", name); \
+    else { printf("FAIL  %s: ", name); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
+
+static atomic_int calls_a, calls_b;
+static void src_a(float *out, int frames) { for (int i = 0; i < 2 * frames; i++) out[i] = 0.25f; atomic_fetch_add(&calls_a, 1); }
+static void src_b(float *out, int frames) { for (int i = 0; i < 2 * frames; i++) out[i] = 0.25f; atomic_fetch_add(&calls_b, 1); }
+static void src_c(float *out, int frames) { for (int i = 0; i < 2 * frames; i++) out[i] = 0.5f; }
+
+static void sleep_ms(int ms) { struct timespec d = { ms / 1000, (long)(ms % 1000) * 1000000L }; nanosleep(&d, NULL); }
+
+static void f32_to_s16_clamps(void) {
+    const float in[] = { 1.5f, -1.5f, 0.5f, 1.0f, -1.0f, 0.0f, -0.5f };
+    const int16_t want[] = { 32767, -32767, 16383, 32767, -32767, 0, -16383 };
+    int16_t out[7] = { 0 };
+    ff7_audio_f32_to_s16(in, out, 7);
+    int ok = 1;
+    for (int i = 0; i < 7; i++) if (out[i] != want[i]) ok = 0;
+    CHECK("f32_to_s16_clamps", ok, "got %d %d %d %d %d %d %d, wanted 32767 -32767 16383 32767 -32767 0 -16383",
+          out[0], out[1], out[2], out[3], out[4], out[5], out[6]);
+}
+
+static void two_sources_sum(void) {
+    int rc_open = ff7_audio_out_open(48000, src_a);
+    int rc_add = ff7_audio_out_add_source(src_b);
+    /* wait for a block mixed after both sources were in (each tick is 10 ms) */
+    float last[480 * 2];
+    int n = 0, base = atomic_load(&calls_b);
+    for (int t = 0; t < 200 && (n == 0 || atomic_load(&calls_b) < base + 2); t++) {
+        sleep_ms(10);
+        n = ff7_audio_out_null_last(last, 480);
+    }
+    int ok = rc_open == 0 && rc_add == 0 && n == 480;
+    int bad = -1;
+    for (int i = 0; ok && i < 2 * n; i++) if (last[i] != 0.5f) { ok = 0; bad = i; }
+    CHECK("two_sources_sum", ok, "open %d, add_source %d, last block %d frames, sample[%d] = %g (wanted 0.5)",
+          rc_open, rc_add, n, bad, bad >= 0 ? last[bad] : 0.0);
+}
+
+static void third_source_rejected(void) {
+    int rc = ff7_audio_out_add_source(src_c);
+    CHECK("third_source_rejected", rc == -1, "add_source returned %d, wanted -1", rc);
+}
+
+static void pause_stops_both(void) {
+    ff7_audio_out_pause(1);
+    sleep_ms(30);   /* a tick already under way finishes */
+    int a0 = atomic_load(&calls_a), b0 = atomic_load(&calls_b);
+    sleep_ms(100);
+    int a1 = atomic_load(&calls_a), b1 = atomic_load(&calls_b);
+    ff7_audio_out_pause(0);
+    sleep_ms(100);
+    int a2 = atomic_load(&calls_a), b2 = atomic_load(&calls_b);
+    CHECK("pause_stops_both", a1 == a0 && b1 == b0 && a2 > a1 && b2 > b1,
+          "paused: A %d->%d, B %d->%d (wanted no calls); resumed: A ->%d, B ->%d (wanted more)", a0, a1, b0, b1, a2, b2);
+}
+
+int main(void) {
+    f32_to_s16_clamps();
+    two_sources_sum();
+    third_source_rejected();
+    pause_stops_both();
+    if (fails) { printf("test_audio_mix: %d FAILED\n", fails); return 1; }
+    printf("test_audio_mix: all passed\n");
+    return 0;
+}

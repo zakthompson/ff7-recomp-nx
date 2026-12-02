@@ -45,17 +45,28 @@ else()
   message(STATUS "ff7_core: base-offset guest memory (guest window)")
 endif()
 
-# Where the DirectSound mixer's stream goes (src/hle/ff7_audio_out.h): aaudio (Android) or
-# null (no device: mixed and discarded on a 10 ms timer) until the console's output exists.
+# Where the DirectSound mixer's stream goes (src/hle/ff7_audio_out.h): aaudio (Android), audren
+# (Switch 2: 48 kHz s16 stereo through aud:u) or null (no device: mixed and discarded on a 10 ms
+# timer; the Mac). null and audren also mix a second source, FFNx's SoLoud on its null driver
+# (ff7_audio_out_mix.c; patches/ffnx/nx-0005).
 if(ANDROID)
   set(_ff7_audio_default aaudio)
+elseif(NINTENDO_SWITCH)
+  set(_ff7_audio_default audren)
 else()
   set(_ff7_audio_default null)
 endif()
-set(FF7_AUDIO_OUT "${_ff7_audio_default}" CACHE STRING "Audio output backend: aaudio or null")
-set_property(CACHE FF7_AUDIO_OUT PROPERTY STRINGS aaudio null)
-if(NOT FF7_AUDIO_OUT MATCHES "^(aaudio|null)$")
-  message(FATAL_ERROR "FF7_AUDIO_OUT must be aaudio or null, not '${FF7_AUDIO_OUT}'")
+set(FF7_AUDIO_OUT "${_ff7_audio_default}" CACHE STRING "Audio output backend: aaudio, audren or null")
+set_property(CACHE FF7_AUDIO_OUT PROPERTY STRINGS aaudio audren null)
+if(NOT FF7_AUDIO_OUT MATCHES "^(aaudio|audren|null)$")
+  message(FATAL_ERROR "FF7_AUDIO_OUT must be aaudio, audren or null, not '${FF7_AUDIO_OUT}'")
+endif()
+if(FF7_AUDIO_OUT STREQUAL "audren" AND NOT NINTENDO_SWITCH)
+  message(FATAL_ERROR "FF7_AUDIO_OUT=audren needs the Switch toolchain (libounce's audren); use null here")
+endif()
+if(NINTENDO_SWITCH AND NOT FF7_AUDIO_OUT STREQUAL "audren")
+  # e.g. a build directory configured before audren existed keeps its cached null
+  message(WARNING "FF7_AUDIO_OUT=${FF7_AUDIO_OUT} on the Switch: the console plays no sound (-DFF7_AUDIO_OUT=audren)")
 endif()
 message(STATUS "ff7_core: audio output ${FF7_AUDIO_OUT}")
 option(FF7_TRACE "Lifted-function entry ring (src/host/ff7_trace.c)" OFF)
@@ -152,6 +163,9 @@ else()
 endif()
 if(FF7_AUDIO_OUT STREQUAL "aaudio")
   target_link_libraries(ff7_core PUBLIC aaudio)    # ff7_audio_out_aaudio.c (ff7_dsound.c mixer)
+else()
+  # null and audren pull their sources themselves: the DirectSound mix plus one added source
+  target_sources(ff7_core PRIVATE "${FF7HLE}/ff7_audio_out_mix.c")
 endif()
 if(ANDROID)
   target_link_libraries(ff7_core PUBLIC log)       # ff7_crash.c: __android_log_assert (the headless runner too)

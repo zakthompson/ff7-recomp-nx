@@ -1,6 +1,6 @@
 /*
  * ff7_dsound.c - DirectSound for FF7's sound effects, mixed into one output stream
- * (ff7_audio_out.h: AAudio on Android, a null output elsewhere until the console's).
+ * (ff7_audio_out.h: AAudio on Android, audren on Switch 2, a null output on the Mac).
  *
  * FF7 1.02 plays its SFX (data/sound/audio.dat, MS-ADPCM decoded through MSACM into PCM,
  * see ff7_msacm.c) with DirectSound secondary buffers: one per effect, duplicated per
@@ -420,8 +420,9 @@ const win32hle_shim ff7_dsound[] = {
     { NULL, NULL }
 };
 
-/* The game is paused while the app has no surface (src/android/ff7_android_main.cpp): stop
- * the stream, or its looping buffers would keep sounding while the device sleeps. */
+/* The game is paused while the app has no surface (src/android/ff7_android_main.cpp) or no
+ * focus (src/nx/nx_platform.c): stop the stream, or its looping buffers would keep sounding
+ * while the device sleeps. On null/audren this stops every source, FFNx's SoLoud too. */
 void ff7_dsound_suspend(int on) {
     if (!g_mixer_on) return;
     ff7_audio_out_pause(on);

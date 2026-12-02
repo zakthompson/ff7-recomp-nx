@@ -1,0 +1,101 @@
+diff --git a/src/audio.cpp b/src/audio.cpp
+index b88aad0f..c45c63a1 100644
+--- a/src/audio.cpp
++++ b/src/audio.cpp
+@@ -158,21 +158,69 @@ bool NxAudioEngine::fileExists(const char* filename)
+ extern "C" void ff7r_ffnx_audio_suspend(int on) { nxAudioEngine.ff7rSuspend(on != 0); }   // FF7Recomp
+ #endif
+ 
++#ifdef FF7_SOLOUD_NULLDRIVER
++// FF7Recomp: SoLoud on its null driver has no device. The engine's audio output (src/hle/ff7_audio_out.h:
++// null on the Mac, audren on the Switch) pulls this as its second source and sums it with the DirectSound
++// mix, at the output's rate (48 kHz, ff7_dsound.c MIX_RATE) in stereo float. cleanup() deinits the engine
++// under ff7r_mix_lock, so the output thread never mixes a torn-down engine.
++#include <cstring>
++#include <mutex>
++#include "ff7_audio_out.h"
++static std::mutex ff7r_mix_lock;
++static bool ff7r_mix_live;
++
++void NxAudioEngine::ff7rMix(float *out, unsigned int frames)
++{
++	std::lock_guard<std::mutex> lock(ff7r_mix_lock);
++	if (!ff7r_mix_live)
++	{
++		memset(out, 0, sizeof(float) * 2 * frames);
++		return;
++	}
++	while (frames > 0)
++	{
++		const unsigned int n = frames > 2048 ? 2048 : frames;   // SoLoud's scratch holds 4096 frames
++		_engine.mix(out, n);
++		out += 2 * n;
++		frames -= n;
++	}
++}
++
++extern "C" void ff7r_ffnx_audio_mix(float *out, int frames) { nxAudioEngine.ff7rMix(out, (unsigned int)frames); }
++#endif
++
+ bool NxAudioEngine::init()
+ {
+ #ifdef FF7_SOLOUD_NULLDRIVER
+ 	// FF7Recomp: SoLoud built with its null backend only (cmake/ffnx_audio.cmake FF7_SOLOUD_BACKEND=null:
+-	// Mac, Switch). AUTO never picks it; the platform pulls the mix itself (Soloud::mix).
++	// Mac, Switch). AUTO never picks it; the platform pulls the mix itself (ff7rMix above), so SoLoud runs
++	// at the platform output's rate and layout, not FFNx.toml's.
+ 	const SoLoud::Soloud::BACKENDS backend = SoLoud::Soloud::NULLDRIVER;
++	const unsigned int ff7r_rate = 48000, ff7r_channels = 2;
++	if (external_audio_sample_rate != (long)ff7r_rate || external_audio_number_of_channels != (long)ff7r_channels)
++		ffnx_info("NxAudioEngine: null driver at the engine output's %u Hz, %u channels (FFNx.toml external_audio_sample_rate = %ld, external_audio_number_of_channels = %ld are not used)\n",
++			ff7r_rate, ff7r_channels, external_audio_sample_rate, external_audio_number_of_channels);
+ #else
+ 	const SoLoud::Soloud::BACKENDS backend = SoLoud::Soloud::AUTO;
++	const unsigned int ff7r_rate = external_audio_sample_rate, ff7r_channels = external_audio_number_of_channels;
+ #endif
+-	if (_engine.init(SoLoud::Soloud::CLIP_ROUNDOFF, backend, external_audio_sample_rate, SoLoud::Soloud::AUTO, external_audio_number_of_channels) == 0)
++	if (_engine.init(SoLoud::Soloud::CLIP_ROUNDOFF, backend, ff7r_rate, SoLoud::Soloud::AUTO, ff7r_channels) == 0)
+ 	{
+ 		_engineInitialized = true;
+ 
+ 		ffnx_info("NxAudioEngine initialized: channels=%u,sample_rate=%u\n", _engine.getBackendChannels(), _engine.getBackendSamplerate());
+ 
++#ifdef FF7_SOLOUD_NULLDRIVER
++		{
++			std::lock_guard<std::mutex> lock(ff7r_mix_lock);
++			ff7r_mix_live = true;
++		}
++		if (ff7_audio_out_add_source(ff7r_ffnx_audio_mix) == 0)
++			ffnx_info("NxAudioEngine: SoLoud's mix added to the engine's audio output (second source)\n");
++		else
++			ffnx_error("NxAudioEngine: the engine's audio output refused SoLoud's mix: no music or voices\n");
++#endif
++
+ 		// 100 -> LOG_LEVEL_ALL: https://github.com/vgmstream/vgmstream/blob/4cda04d02595b381dc8cf98ec39e771c80987d18/src/util/log.c#L20
+ 		if (trace_all || trace_ambient || trace_sfx || trace_music || trace_voice) vgm_log_set_callback(NULL, 100, 0, (void *)NxAudioEngineVgmstreamCallback);
+ 
+@@ -231,6 +279,10 @@ void NxAudioEngine::flush()
+ 
+ void NxAudioEngine::cleanup()
+ {
++#ifdef FF7_SOLOUD_NULLDRIVER
++	std::lock_guard<std::mutex> lock(ff7r_mix_lock);   // FF7Recomp: no output-thread mix during or after deinit
++	ff7r_mix_live = false;
++#endif
+ 	_engine.deinit();
+ }
+ 
+diff --git a/src/audio.h b/src/audio.h
+index efc2dbad..39bad15f 100644
+--- a/src/audio.h
++++ b/src/audio.h
+@@ -240,6 +240,9 @@ public:
+ #ifdef FFNX_ANDROID
+ 	void ff7rSuspend(bool on) { _engine.setGlobalVolume(on ? 0.0f : 1.0f); }   // FF7Recomp: no surface
+ #endif
++#ifdef FF7_SOLOUD_NULLDRIVER
++	void ff7rMix(float *out, unsigned int frames);   // FF7Recomp: the engine's audio output pulls SoLoud's mix
++#endif
+ 
+ 	// SFX
+ 	int getSFXIdFromChannel(int channel);
