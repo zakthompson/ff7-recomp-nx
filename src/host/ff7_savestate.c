@@ -975,7 +975,15 @@ void ff7_savestate_test_point(const char *where) {
     fclose(f);
     fprintf(stderr, "[savestate] test: slot 99 was saved at base 0x%llX, loading at base 0x%llX%s\n", saved_base, base,
             saved_base == base ? " (the same base: run again with another FF7_GUEST_BASE)" : "");
-    if (check(raw, n, &why)) { snprintf(msg, sizeof msg, "cannot load slot 99: %s", why); test_fail(msg); }
+    if (check(raw, n, &why)) {
+        ss_cpu c;
+        if (strstr(why, "host stack differs") && cpu_record(raw, n, &c))
+            fprintf(stderr, "[savestate] test: host depth saved %llu, now %llu: the stack's top holds argv and the environment, so "
+                    "both runs need the same ones, byte for byte (tools/run_headless_mac.sh passes a fixed set)\n",
+                    (unsigned long long)c.host_depth, (unsigned long long)g_depth_now);
+        snprintf(msg, sizeof msg, "cannot load slot 99: %s", why);
+        test_fail(msg);
+    }
     uint32_t before = 0;
     if (test_checksum(raw, n, &before, &nr, &bytes)) test_fail("a range is not committed after check()");
     if (before != saved_crc) test_diff(raw, n);

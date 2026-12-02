@@ -1,45 +1,120 @@
 #!/usr/bin/env bash
-# Run the macOS headless runner (tools/build_headless_mac.sh) on game/ and keep its log: the local
-# regression run for engine changes. Copies nothing; the game is read from game/ in place.
-# The run ends at the first gap the port has not filled (today: the graphics-driver stub stop,
-# exit 93 "gfx::lock -- not ported yet"); a crash report (SIGSEGV/SIGBUS) is a regression.
-# usage: bash tools/run_headless_mac.sh [--trace] [extra args to ff7_headless]
+# Run the macOS headless runner (tools/build_headless_mac.sh) on game/ and keep its log. Copies
+# nothing; the game is read from game/ in place. The run ends at the first gap the port has not
+# filled (today: the graphics-driver stub stop, exit 93 "gfx::lock -- not ported yet"); a crash
+# report (SIGSEGV/SIGBUS) is a regression.
+#
+# THE REGRESSION RUN for every engine change:   bash tools/run_headless_mac.sh --all-bases
+#   1. the stop-point run at three window bases: 0x10000000000, 0x18000000000 and 0x10080000000
+#      (low 32 bits not zero: a host address truncated to 32 bits where a guest address belonged
+#      lands outside the window there, where 4 GB-aligned bases hide it);
+#   2. the save-state cycle (FF7_SAVESTATE_TEST=1, a fresh FF7_SAVESTATE_DIR per base): slot 99
+#      saved at each base, the 0x10000000000 one loaded at 0x10080000000 and at 0x18000000000
+#      ("checksum ok"), and the states compared offline (tools/ss_compare.py: everything but
+#      guest memory byte-identical, a few timer words of guest memory at most, no host pointer).
+#   Fails (exit 1) if any run does not end at exit 93 with its expected line. Summary at the end.
+#
+# usage: bash tools/run_headless_mac.sh [--trace] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
-# Environment (passed through to the runner):
-#   FF7_GUEST_BASE   host address of the guest window, hex (default 0x10000000000 = 1 TB; macOS
-#                    arm64 refuses reservations at about 4-480 GB). Must be above 4 GB.
+#   --all-bases      the regression run above (single run otherwise)
+# Environment:
+#   FF7_GUEST_BASE   single run: host address of the guest window, hex (default 0x10000000000;
+#                    macOS arm64 refuses reservations at about 4-480 GB). Must be above 4 GB.
 #   FF7_WATCHDOG     period of the sampling profile of the lifted code, seconds (src/host/ff7_crash.c;
 #                    default 60): a hung run prints where it spends its time
-#   FF7_RUN_TIMEOUT  wall-clock limit in seconds (default 300); a run killed by it exits 142 (SIGALRM)
-#   FF7_SAVESTATE_TEST=1  save-state relocation test at the stop point (src/host/ff7_savestate.c):
-#                    no slot 99 yet -> save it; slot 99 present -> load it and verify its checksum.
-#                    rm build/headless-mac/savestates/slot99.* to start over.
-#   FF7_SAVESTATE_DIR    where save states go (default here: build/headless-mac/savestates)
-# Log: logs/headless-mac-N.log (N = the next free number). Exit status: the runner's.
+#   FF7_RUN_TIMEOUT  wall-clock limit per run in seconds (default 300); exit 142 = timed out
+#   FF7_SAVESTATE_TEST=1  save-state test at the stop point (src/host/ff7_savestate.c): no slot 99
+#                    in FF7_SAVESTATE_DIR -> save it; present -> load it and verify its checksum
+#   FF7_SAVESTATE_DIR    single run: where states go (default build/headless-mac/savestates)
+# The runner gets a fixed, minimal environment (env -i: HOME, PATH and the FF7_* variables,
+# sorted, the base zero-padded to 16 digits): the host stack's depth, which a save state must
+# match to load, includes argv and the environment.
+# Logs: logs/headless-mac-N.log per run (N = the next free number).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-BIN="$ROOT/build/headless-mac/ff7_headless"
-if [ "${1:-}" = "--trace" ]; then BIN="$ROOT/build/headless-mac-trace/ff7_headless"; shift; fi
+BUILD="$ROOT/build/headless-mac"
+ALL=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --trace) BUILD="$ROOT/build/headless-mac-trace"; shift ;;
+    --all-bases) ALL=1; shift ;;
+    *) break ;;
+  esac
+done
+BIN="$BUILD/ff7_headless"
 [ -x "$BIN" ] || { echo "error: $BIN not built (bash tools/build_headless_mac.sh)" >&2; exit 1; }
 [ -f "$ROOT/game/ff7_en.exe" ] || { echo "error: game/ff7_en.exe missing (see game/README.md)" >&2; exit 1; }
 
 # logs/ (gitignored) lives on the store volume like build/.
 if [ ! -e "$ROOT/logs" ]; then mkdir -p "$FF7_NX_STORE/logs"; ln -s "$FF7_NX_STORE/logs" "$ROOT/logs"; fi
-n=1; while [ -e "$ROOT/logs/headless-mac-$n.log" ]; do n=$((n + 1)); done
-LOG="$ROOT/logs/headless-mac-$n.log"
 
-export FF7_GUEST_BASE="${FF7_GUEST_BASE:-0x10000000000}"
-export FF7_WATCHDOG="${FF7_WATCHDOG:-60}"
-export FF7_SAVESTATE_DIR="${FF7_SAVESTATE_DIR:-$(dirname "$BIN")/savestates}"
 TIMEOUT="${FF7_RUN_TIMEOUT:-300}"
-{
-  echo "[run_headless_mac] $(date '+%Y-%m-%d %H:%M:%S') $BIN"
-  echo "[run_headless_mac] FF7_GUEST_BASE=$FF7_GUEST_BASE FF7_WATCHDOG=$FF7_WATCHDOG FF7_SAVESTATE_TEST=${FF7_SAVESTATE_TEST:-} FF7_SAVESTATE_DIR=$FF7_SAVESTATE_DIR"
-} | tee "$LOG"
-set +e
-perl -e 'alarm shift @ARGV; exec @ARGV or die "exec: $!"' "$TIMEOUT" "$BIN" "$ROOT/game" "$@" 2>&1 | tee -a "$LOG"
-rc=${PIPESTATUS[0]}
-set -e
-echo "[run_headless_mac] exit $rc; log $LOG" | tee -a "$LOG"
-exit "$rc"
+WATCHDOG="${FF7_WATCHDOG:-60}"
+
+# run_one BASE SAVESTATE_DIR TEST(0|1) [args]: one run; sets RC and LOG.
+run_one() {
+  local base ssdir test n v
+  base="$(printf '0x%016X' "$(( $1 ))")"; ssdir="$2"; test="$3"; shift 3
+  n=1; while [ -e "$ROOT/logs/headless-mac-$n.log" ]; do n=$((n + 1)); done
+  LOG="$ROOT/logs/headless-mac-$n.log"
+  : > "$LOG"
+  local envs=(HOME="$HOME" PATH=/usr/bin:/bin)
+  # the caller's other FF7_* settings (sorted, so every run sees them in the same order)
+  while IFS= read -r v; do
+    case "$v" in FF7_GUEST_BASE=*|FF7_SAVESTATE_DIR=*|FF7_SAVESTATE_TEST=*|FF7_WATCHDOG=*|FF7_RUN_TIMEOUT=*) ;; *) envs+=("$v") ;; esac
+  done < <(env | grep '^FF7_' | LC_ALL=C sort || true)
+  envs+=(FF7_GUEST_BASE="$base" FF7_SAVESTATE_DIR="$ssdir" FF7_SAVESTATE_TEST="$test" FF7_WATCHDOG="$WATCHDOG")
+  {
+    echo "[run_headless_mac] $(date '+%Y-%m-%d %H:%M:%S') $BIN"
+    echo "[run_headless_mac] FF7_GUEST_BASE=$base FF7_WATCHDOG=$WATCHDOG FF7_RUN_TIMEOUT=$TIMEOUT FF7_SAVESTATE_TEST=$test FF7_SAVESTATE_DIR=$ssdir"
+    echo "[run_headless_mac] env -i ${envs[*]}"
+  } | tee -a "$LOG"
+  set +e
+  env -i "${envs[@]}" perl -e 'alarm shift @ARGV; exec @ARGV or die "exec: $!"' "$TIMEOUT" "$BIN" "$ROOT/game" "$@" 2>&1 | tee -a "$LOG"
+  RC=${PIPESTATUS[0]}
+  set -e
+  if [ "$RC" = 142 ]; then echo "[run_headless_mac] timed out after $TIMEOUT s (FF7_RUN_TIMEOUT)" | tee -a "$LOG"; fi
+  echo "[run_headless_mac] exit $RC; log $LOG" | tee -a "$LOG"
+}
+
+if [ "$ALL" = 0 ]; then
+  run_one "${FF7_GUEST_BASE:-0x10000000000}" "${FF7_SAVESTATE_DIR:-$BUILD/savestates}" "${FF7_SAVESTATE_TEST:-0}" "$@"
+  exit "$RC"
+fi
+
+# ---- --all-bases: the regression run ----
+A=0x10000000000; C=0x18000000000; B=0x10080000000
+SS="$(mktemp -d "$BUILD/allbases.XXXXXX")"    # fresh: a stale slot never turns a save into a load
+mkdir "$SS/a" "$SS/b" "$SS/c"
+SUMMARY=(); FAILS=0
+# expect WHAT LINE: the last run ended at exit 93, logged LINE and no crash report
+expect() {
+  local ok=PASS
+  if [ "$RC" != 93 ] || ! grep -qF -- "$2" "$LOG" || grep -qE 'SIGSEGV|SIGBUS' "$LOG"; then ok=FAIL; FAILS=$((FAILS + 1)); fi
+  SUMMARY+=("$ok  $1  (exit $RC, $(basename "$LOG"))")
+}
+STOP='[ffnx] STOP: game called gfx::lock'
+for b in $A $C $B; do
+  run_one $b "$SS/n" 0 "$@";   expect "stop point at $b" "$STOP"
+done
+run_one $A "$SS/a" 1 "$@";     expect "save slot 99 at $A" "[savestate] saved slot 99"
+run_one $B "$SS/b" 1 "$@";     expect "save slot 99 at $B" "[savestate] saved slot 99"
+run_one $C "$SS/c" 1 "$@";     expect "save slot 99 at $C" "[savestate] saved slot 99"
+run_one $B "$SS/a" 1 "$@";     expect "load slot 99 saved at $A, at $B" "[savestate] loaded slot 99, checksum ok"
+run_one $C "$SS/a" 1 "$@";     expect "load slot 99 saved at $A, at $C" "[savestate] loaded slot 99, checksum ok"
+for o in b c; do
+  other=$B; [ $o = c ] && other=$C
+  set +e
+  "$PY" -I "$ROOT/tools/ss_compare.py" "$SS/a/slot99.ff7s" "$SS/$o/slot99.ff7s" 2>&1 | tee "$SS/compare-a-$o.txt"
+  rc=${PIPESTATUS[0]}
+  set -e
+  if [ "$rc" = 0 ]; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+  SUMMARY+=("$ok  ss_compare: state saved at $A vs at $other  ($SS/compare-a-$o.txt)")
+done
+echo
+echo "[run_headless_mac] --all-bases summary (states in $SS):"
+printf '  %s\n' "${SUMMARY[@]}"
+if [ "$FAILS" = 0 ]; then echo "[run_headless_mac] --all-bases: all ${#SUMMARY[@]} checks passed"; exit 0; fi
+echo "[run_headless_mac] --all-bases: $FAILS of ${#SUMMARY[@]} checks FAILED"
+exit 1
