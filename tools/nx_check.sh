@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# The regression entry point for the Switch fork (docs/NX_NOTES.md "Testing"). Runs every check
+# of a tier, never stops at the first failure, prints a pass/fail table, exits 1 if any failed.
+# usage: bash tools/nx_check.sh [--fast | --full]
+#   --fast (default)  the guest-cast lint (must report 0 findings), pytest tests/lint tests/nx,
+#                     tools/test_guest_mem.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh
+#   --full            fast, then tools/build_headless_mac.sh, tools/run_headless_mac.sh --all-bases,
+#                     tools/interp_difftest.sh 6000 4 and tools/build_headless_android_flat.sh
+# Prerequisites, checked first (missing ones are listed and nothing runs, exit 2): bash, the
+# venv python ($PY from tools/env.sh) with pytest, a running Docker (flat-memory runs in
+# gcc:14); for --full also game/ff7_en.exe, cmake + ninja and an Android NDK under
+# ~/Library/Android/sdk/ndk/ (or FF7_FLAT_NDK).
+# Each step's output goes to logs/nx_check-<time>/<step>.log; a failed step prints its tail.
+if [ -z "${BASH_VERSION:-}" ]; then echo "nx_check.sh: run it with bash (bash tools/nx_check.sh)" >&2; exit 2; fi
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/tools/env.sh"
+TIER=fast
+for a in "$@"; do
+  case "$a" in
+    --fast) TIER=fast ;;
+    --full) TIER=full ;;
+    *) echo "usage: $0 [--fast | --full]" >&2; exit 64 ;;
+  esac
+done
+
+# ---- prerequisites ----
+missing=()
+[ -n "${PY:-}" ] && [ -x "$PY" ] || missing+=("python: \$PY (the venv, ${FF7_NX_STORE:-?}/venv/bin/python3) not found")
+[ -n "${PY:-}" ] && [ -x "$PY" ] && ! "$PY" -c 'import pytest' 2>/dev/null && missing+=("pytest: not installed in $PY ($PY -m pip install pytest)")
+if ! command -v docker >/dev/null; then missing+=("docker: not on PATH (flat-memory runs need Docker gcc:14)")
+elif ! docker info >/dev/null 2>&1; then missing+=("docker: the daemon is not running (start Docker Desktop)"); fi
+if [ "$TIER" = full ]; then
+  [ -f "$ROOT/game/ff7_en.exe" ] || missing+=("game/ff7_en.exe: missing (see game/README.md)")
+  command -v cmake >/dev/null && command -v ninja >/dev/null || missing+=("cmake/ninja: not on PATH (brew install cmake ninja)")
+  ndk="${FF7_FLAT_NDK:-$(ls -d "$HOME/Library/Android/sdk/ndk/"*/ 2>/dev/null | sed 's:/$::' | sort -V | tail -n 1)}"
+  [ -n "$ndk" ] && [ -f "$ndk/build/cmake/android.toolchain.cmake" ] || missing+=("Android NDK: none under ~/Library/Android/sdk/ndk/ (or set FF7_FLAT_NDK)")
+fi
+if [ ${#missing[@]} -ne 0 ]; then
+  echo "[nx_check] missing prerequisites ($TIER):" >&2
+  printf '  - %s\n' "${missing[@]}" >&2
+  exit 2
+fi
+
+# logs/ (gitignored) lives on the store volume like build/ (as tools/run_headless_mac.sh).
+if [ ! -e "$ROOT/logs" ]; then mkdir -p "$FF7_NX_STORE/logs"; ln -s "$FF7_NX_STORE/logs" "$ROOT/logs"; fi
+LOGS="$ROOT/logs/nx_check-$(date '+%Y%m%d-%H%M%S')"
+mkdir -p "$LOGS"
+echo "[nx_check] tier $TIER; logs in $LOGS"
+
+NAMES=(); RESULTS=(); TIMES=()
+# step NAME CMD...: run CMD from the repo root, output to $LOGS/NAME.log; record the result.
+step() {
+  local name="$1"; shift
+  local log="$LOGS/$name.log" t0 rc
+  echo "[nx_check] == $name: $*"
+  t0=$(date +%s)
+  (cd "$ROOT" && "$@") >"$log" 2>&1
+  rc=$?
+  NAMES+=("$name"); TIMES+=("$(( $(date +%s) - t0 ))s")
+  if [ "$rc" = 0 ]; then RESULTS+=(PASS); echo "[nx_check]    PASS"
+  else
+    RESULTS+=("FAIL (exit $rc)")
+    echo "[nx_check]    FAIL (exit $rc); last lines of $log:"
+    tail -n 20 "$log" | sed 's/^/    | /'
+  fi
+}
+# skip NAME WHY: a step that could not run because an earlier one failed (counts as a failure).
+skip() { NAMES+=("$1"); RESULTS+=("FAIL (not run: $2)"); TIMES+=("-"); echo "[nx_check] == $1: not run ($2)"; }
+passed() { local i; for i in "${!NAMES[@]}"; do [ "${NAMES[$i]}" = "$1" ] && [ "${RESULTS[$i]}" = PASS ] && return 0; done; return 1; }
+
+LINT_PATHS=(external/pcrecomp/runtime/win32hle external/pcrecomp/runtime/recomp32
+            src/hle src/host src/mods src/interp src/ffnx_bridge)
+step lint            "$PY" tools/lint_guest_casts.py "${LINT_PATHS[@]}"
+step pytest          "$PY" -m pytest -q tests/lint tests/nx
+step test_guest_mem  bash tools/test_guest_mem.sh
+step pcrecomp_selftests bash tools/run_pcrecomp_selftests.sh
+step test_mods       bash tools/test_mods.sh
+if [ "$TIER" = full ]; then
+  step build_headless_mac bash tools/build_headless_mac.sh
+  if passed build_headless_mac; then step run_headless_mac_all_bases bash tools/run_headless_mac.sh --all-bases
+  else skip run_headless_mac_all_bases "build_headless_mac failed"; fi
+  step interp_difftest bash tools/interp_difftest.sh 6000 4
+  step build_headless_android_flat bash tools/build_headless_android_flat.sh
+fi
+
+fails=0
+echo
+echo "[nx_check] $TIER results (logs in $LOGS):"
+printf '  %-28s %-8s %s\n' STEP TIME RESULT
+for i in "${!NAMES[@]}"; do
+  printf '  %-28s %-8s %s\n' "${NAMES[$i]}" "${TIMES[$i]}" "${RESULTS[$i]}"
+  [ "${RESULTS[$i]}" = PASS ] || fails=$((fails + 1))
+done
+if [ "$fails" = 0 ]; then echo "[nx_check] $TIER: all ${#NAMES[@]} steps passed"; exit 0; fi
+echo "[nx_check] $TIER: $fails of ${#NAMES[@]} steps FAILED"
+exit 1

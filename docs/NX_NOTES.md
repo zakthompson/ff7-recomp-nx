@@ -15,6 +15,34 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   test. Zak launches it from the homebrew menu (in title takeover) and says when FTP is back
   up. Claude then reads the logs from `/ff7-recomp-nx/logs/`.
 
+## Testing
+
+One entry point, `bash tools/nx_check.sh [--fast | --full]`. It runs every step of its tier
+(it doesn't stop at the first failure), writes each step's output to
+`logs/nx_check-<time>/<step>.log`, prints a pass/fail table and exits nonzero if any step
+failed.
+
+- **fast** (the default; a few minutes): the guest-cast lint
+  (`tools/lint_guest_casts.py` over `external/pcrecomp/runtime/{win32hle,recomp32}` and
+  `src/{hle,host,mods,interp,ffnx_bridge}`; it must report 0 findings, so the tree is held to
+  it, not only the tool), pytest on `tests/lint` and `tests/nx`, `tools/test_guest_mem.sh`,
+  `tools/run_pcrecomp_selftests.sh` and `tools/test_mods.sh`.
+- **full** (every engine change and every upstream pick; long): fast, then
+  `tools/build_headless_mac.sh`, `tools/run_headless_mac.sh --all-bases` (window bases
+  0x10000000000, 0x18000000000 and 0x10080000000, plus the save-state cycle),
+  `tools/interp_difftest.sh 6000 4` and `tools/build_headless_android_flat.sh` (the flat,
+  Android arm64 NDK build of the headless runner: a link check, it doesn't run on the Mac).
+
+Prerequisites, checked before anything runs (a missing one is listed and the check exits 2):
+the venv python (`$PY` from `tools/env.sh`) with pytest, and Docker running (the flat-memory
+runs use the `gcc:14` image). For full also `game/ff7_en.exe`, cmake and ninja, and an Android
+NDK under `~/Library/Android/sdk/ndk/` (the newest is used; `FF7_FLAT_NDK` overrides).
+
+The scripts are bash: run them as `bash tools/<name>.sh`, not from zsh. `tools/env.sh` can be
+sourced from zsh as well (to get `$PY` and `$HOST_CC` in an interactive shell).
+`tools/test_guest_mem.sh --no-docker` skips its Docker runs explicitly (logged); without the
+flag, a missing Docker is a failure.
+
 ## Memory spike (Task 9)
 
 `tools/nx/memspike` → `/switch/ff7-recomp-nx/ff7nx-memspike.nro`. Its log is

@@ -28,12 +28,17 @@ ADB="$ANDROID_SDK_ROOT/platform-tools/adb.exe"
 [ -x "$ADB" ] || ADB="$(command -v adb 2>/dev/null || echo adb)"
 SDK_CMAKE_DIR="$ANDROID_SDK_ROOT/cmake/3.30.5/bin"
 
-if [ -z "${JAVA_HOME:-}" ]; then
+# A function so zsh's nullglob stays local: sourced from zsh, an unmatched glob is an error
+# there ("no matches found") that would stop this file part-way.
+_ff7_find_jdk() {
+  [ -n "${ZSH_VERSION:-}" ] && setopt localoptions nullglob
   for _j in "/c/Program Files/Microsoft"/jdk-17* "/c/Program Files/Eclipse Adoptium"/jdk-17* "/c/Program Files/Java"/jdk-17* \
             "/c/Program Files/Android/Android Studio/jbr"; do
     [ -x "$_j/bin/java.exe" ] && { JAVA_HOME="$_j"; break; }
   done
-fi
+  return 0
+}
+[ -n "${JAVA_HOME:-}" ] || _ff7_find_jdk
 
 LLVM_DIR="$(_ff7_unix "${LLVM_DIR:-/c/Program Files/LLVM}")"
 HOST_CC="$LLVM_DIR/bin/clang.exe"
@@ -57,4 +62,4 @@ export ANDROID_SDK_ROOT ANDROID_HOME="$ANDROID_SDK_ROOT" NDK NDK_BIN ADB SDK_CMA
 # Source paths baked into binaries (__FILE__ in asserts and traces) name the build machine's
 # folders: map them to neutral names in everything the APK carries.
 _ff7_m() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
-FF7_PREFIX_MAP="-ffile-prefix-map=$(_ff7_m "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)")=ff7recomp -ffile-prefix-map=$(_ff7_m "$ANDROID_SDK_ROOT")=android-sdk"
+FF7_PREFIX_MAP="-ffile-prefix-map=$(_ff7_m "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)")=ff7recomp -ffile-prefix-map=$(_ff7_m "$ANDROID_SDK_ROOT")=android-sdk"
