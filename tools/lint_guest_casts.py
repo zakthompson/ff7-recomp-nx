@@ -30,8 +30,9 @@ _UPTR = r"\(\s*(?:std::)?uintptr_t\s*\)"
 _U32 = r"\(\s*(?:u?int32_t|uint32|u32|unsigned(?:\s+int)?|DWORD)\s*\)"
 _CAST_UPTR = r"static_cast\s*<\s*(?:std::)?uintptr_t\s*>\s*\(|reinterpret_cast\s*<\s*(?:std::)?uintptr_t\s*>\s*\("
 PATTERNS = [
-    # (T *)(uintptr_t)expr, incl. (const volatile char *), (struct foo **)
-    re.compile(r"\(\s*" + _Q + r"[A-Za-z_][\w:\s]*?[\w>]\s*\*[\s*]*(?:const\s*)?\)\s*" + _UPTR),
+    # (T *)(uintptr_t)expr, incl. (const volatile char *), (struct foo **), and a one-letter
+    # template parameter (T *)
+    re.compile(r"\(\s*" + _Q + r"[A-Za-z_](?:[\w:\s]*?[\w>])?\s*\*[\s*]*(?:const\s*)?\)\s*" + _UPTR),
     # (uint32_t)(uintptr_t)expr
     re.compile(_U32 + r"\s*\(\s*(?:std::)?(?:uintptr_t|intptr_t|size_t)\s*\)"),
     # (uint32_t)reinterpret_cast<uintptr_t>(p) / static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p))

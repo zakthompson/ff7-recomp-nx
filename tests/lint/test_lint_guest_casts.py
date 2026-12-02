@@ -34,6 +34,13 @@ def test_flags_other_forms():
         assert len(scan(s + "\n")) == 1, s
 
 
+def test_flags_one_letter_template_type():
+    # patch.h's patch_multiply_code<T>: `*(T *)(uintptr_t)offset` slipped through (two-letter minimum)
+    assert len(scan("*(T *)(uintptr_t)offset = v;\n")) == 1
+    assert len(scan("const T b = *(const T *)(uintptr_t)offset;\n")) == 1
+    assert len(scan("T *p = (T*)(uintptr_t)va;\n")) == 1
+
+
 def test_allows_g2h():
     assert scan("p = G2HT(char, va);\nu = H2G(p);\n") == []
 

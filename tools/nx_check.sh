@@ -77,8 +77,9 @@ step() {
 skip() { NAMES+=("$1"); RESULTS+=("FAIL (not run: $2)"); TIMES+=("-"); echo "[nx_check] == $1: not run ($2)"; }
 passed() { local i; for i in "${!NAMES[@]}"; do [ "${NAMES[$i]}" = "$1" ] && [ "${RESULTS[$i]}" = PASS ] && return 0; done; return 1; }
 
+# external/FFNx/src: FFNx's own sources are base-offset clean (patches/ffnx/nx-0004, M2 Task 6)
 LINT_PATHS=(external/pcrecomp/runtime/win32hle external/pcrecomp/runtime/recomp32
-            src/hle src/host src/mods src/interp src/ffnx_bridge)
+            src/hle src/host src/mods src/interp src/ffnx_bridge external/FFNx/src)
 step lint            "$PY" tools/lint_guest_casts.py "${LINT_PATHS[@]}"
 step pytest          "$PY" -m pytest -q tests/lint tests/nx
 step test_guest_mem  bash tools/test_guest_mem.sh
