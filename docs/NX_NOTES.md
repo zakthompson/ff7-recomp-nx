@@ -145,7 +145,26 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
   that fails.
 - **Renderer (FFNx nx-0008):** on the Switch, `bgfx::Init.fallback` is false. A failed init, or
   any renderer other than Vulkan, logs `ff7_bgfx_vk_trace()` to nx.log and ends through
-  `nx_fatal`.
+  `nx_fatal`. The renderer type is also checked after every `bgfx::frame`: when the device is
+  lost, bgfx's `flip()` swaps in its Noop renderer, and that ends the same way (M2-R31).
+- **Exits run on the main thread (M2-R30):** the game NRO links with
+  `--wrap=exit,--wrap=_exit,--wrap=abort`, so every call to them reaches `nx_exit.c` first.
+  - On the main thread, they pass straight through.
+  - On any other thread, the call is logged with its code and the caller's NRO offset (nm's
+    addresses), the logs are synced, and the code is handed to the main thread
+    (`nx_exit_handoff.c`, tested on the Mac). The thread then parks. `abort` hands over 134.
+  - `nx_main`'s pump takes the code and calls `exit` on the main thread, so atexit runs in
+    the order below.
+  - Watchdog: if the main thread hasn't taken the code within 3 s, or the exit hasn't
+    finished 10 s after it took it, the parked thread syncs and closes the logs and calls
+    `svcExitProcess`.
+  - `nx_fatal` off the main thread shows the error applet (in Application mode) or logs only,
+    then takes the same route.
+- **Logs before main and FFNx.log:**
+  - A failure in FFNx's guest static block (static initialisation, before `nx_startup` opens
+    nx.log) appends one fsynced line with its rc to `nx.log` before aborting. The next boot's
+    header follows that line.
+  - `nx_log_sync_game` fsyncs FFNx.log too, every second from the pump.
 - **Exit order:** atexit is last-in, first-out. The handlers are registered in this order:
   1. `nx_startup` registers `nx_log_close`, then the heap restore.
   2. The guest window's release comes next. `nx_main` registers it right after `nx_startup`,
