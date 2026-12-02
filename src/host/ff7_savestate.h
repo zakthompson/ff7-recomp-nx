@@ -28,6 +28,10 @@ typedef struct {
 } ff7_savestate_hook;
 void ff7_savestate_register(const ff7_savestate_hook *h);
 
+/* FF7_SAVESTATE_TEST=1 (headless runners): at the point the run stops, save slot 99 when it is
+ * absent, else load it and verify its checksum (exit 96 on failure). No-op otherwise. */
+void ff7_savestate_test_point(const char *where);
+
 /* Supplied by the FFNx port (weak defaults otherwise). */
 int ff7_ss_driver_mode(void);                 /* the game's current mode, for compatibility */
 int ff7_ss_can_save(const char **why);        /* 0 + reason when the game cannot be saved now */

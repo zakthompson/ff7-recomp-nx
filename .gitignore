@@ -11,6 +11,7 @@
 /build
 /out/
 /logs/
+/logs
 /tools/bin/
 *.apk
 *.aab

@@ -7,9 +7,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STORE="${FF7_NX_STORE:-/Volumes/Overflow/ff7-recomp-nx}"
 
-mkdir -p "$STORE"/{external,build,generated,analysis,game,venv}
+mkdir -p "$STORE"/{external,build,generated,analysis,game,venv,logs}
 
-for d in external build generated analysis; do
+for d in external build generated analysis logs; do
   if [ -L "$ROOT/$d" ]; then
     :
   elif [ -e "$ROOT/$d" ]; then
@@ -35,5 +35,5 @@ fi
 "$STORE/venv/bin/python3" -m pip install -q --upgrade pip
 "$STORE/venv/bin/python3" -m pip install -q capstone==5.0.7 pefile==2024.8.26 pytest
 
-ls -ld "$ROOT"/external "$ROOT"/build "$ROOT"/generated "$ROOT"/analysis "$ROOT"/game/data
+ls -ld "$ROOT"/external "$ROOT"/build "$ROOT"/generated "$ROOT"/analysis "$ROOT"/logs "$ROOT"/game/data
 "$STORE/venv/bin/python3" -c "import capstone, pefile; print('venv ok')"

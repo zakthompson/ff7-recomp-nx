@@ -24,6 +24,7 @@ using namespace guest;
 
 extern "C" int ff7_override_install(uint32_t va, uint32_t target);
 extern "C" void ff7_override_remove(uint32_t va);
+extern "C" void ff7_savestate_test_point(const char *where);   // src/host/ff7_savestate.c
 
 namespace {
 
@@ -124,6 +125,7 @@ constexpr size_t k_ncallbacks = sizeof k_callbacks / sizeof k_callbacks[0];
 
 [[noreturn]] void driver_stop(const char *name) {
     std::fprintf(stderr, "[ffnx] STOP: game called %s (from 0x%08X) -- not ported yet\n", name, g_cur_func);
+    ff7_savestate_test_point(name);   // FF7_SAVESTATE_TEST=1: the save-state test runs where the run ends
     if (!ffnx_display_status(name)) std::exit(93);
     for (;;) pause();
 }

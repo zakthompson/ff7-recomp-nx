@@ -145,10 +145,33 @@ static void ss_config(char *out, unsigned n) {
 }
 static void notify(const char *msg) { fprintf(stderr, "[savestate] %s\n", msg); fflush(stderr); ff7_ss_notify(msg); }
 
+/* FFNx's static block exists only when FFNx is linked and has set it up. Without it (the
+ * headless runner) nothing is there to save, and in base memory nothing commits it, so reading
+ * it faults: the state then has no record for it (a load needs none). Logged once. */
+static int ffnx_static_saved(uint32_t st) {
+    const char *why = NULL;
+#ifndef FF7_WITH_FFNX
+    why = "FFNx is not linked";
+#elif !defined(RECOMP_FLAT_MEMORY)
+    if (!guest_mem_committed(st, st + FFNX_STATIC_SIZE)) why = "it is not committed in the guest window";
+#endif
+    if (!why) return 1;
+    static int said;
+    if (!said) { said = 1; fprintf(stderr, "[savestate] FFNx static block [0x%08X,+0x%X) not saved: %s\n", st, FFNX_STATIC_SIZE, why); }
+    return 0;
+}
+
 /* ---- paths --------------------------------------------------------------------------------- */
 static char g_dir[1024];
 static void ss_paths(void) {
     if (g_dir[0]) return;
+    const char *e = getenv("FF7_SAVESTATE_DIR");   /* runners and tests: states somewhere else */
+    if (e && *e) {
+        snprintf(g_dir, sizeof g_dir, "%s", e);
+        mkdir(g_dir, 0775);
+        fprintf(stderr, "[savestate] FF7_SAVESTATE_DIR: states in %s\n", g_dir);
+        return;
+    }
     char cwd[900];
     if (!getcwd(cwd, sizeof cwd)) { snprintf(g_dir, sizeof g_dir, "savestates"); return; }
     char *slash = strrchr(cwd, '/');
@@ -206,7 +229,9 @@ static int capture(buf_t *b) {
     ss_config(cfg, sizeof cfg);
     if (rec(b, R_CONFIG, cfg, (uint32_t)strlen(cfg))) return -1;
 
-    if (rec_mem(b, IMG_DATA_LO, IMG_DATA_HI) || rec_mem(b, ffnx_guest_static_base(), ffnx_guest_static_base() + FFNX_STATIC_SIZE)) return -1;
+    if (rec_mem(b, IMG_DATA_LO, IMG_DATA_HI)) return -1;
+    const uint32_t st = ffnx_guest_static_base();
+    if (ffnx_static_saved(st) && rec_mem(b, st, st + FFNX_STATIC_SIZE)) return -1;
 
     /* the heap: everything between the free ranges (under the allocator lock) */
     uint32_t lo, hi;
@@ -422,10 +447,14 @@ static void shims_renumber(uint32_t va, uint32_t size) {
     }
 }
 
+static int g_test_poison;                /* FF7_SAVESTATE_TEST: fill the state's ranges first */
+static void test_poison(const uint8_t *p, size_t n);
+
 static void apply(const uint8_t *p, size_t n) {
     for (int i = 0; i < g_nhooks; i++) if (g_hooks[i]->before_load) g_hooks[i]->before_load(g_hooks[i]->ctx);
     guest_alloc_lock();
     const int renumber = shims_pair(p, n);
+    if (g_test_poison) test_poison(p, n);
     size_t at = 0;
     while (at + 8 <= n) {
         uint32_t id, len;
@@ -796,4 +825,172 @@ void ff7_savestate_frame(void) {
         free(raw);
         pthread_mutex_lock(&g_lock); g_busy = 0; pthread_mutex_unlock(&g_lock);
     }
+}
+
+/* ---- FF7_SAVESTATE_TEST=1: a save state taken at one window base, loaded at another --------
+ * The headless runner never reaches the game's frame loop, so the test runs where the run
+ * ends: ff7_savestate_test_point() at the graphics-driver stub stop (src/ffnx_bridge). No slot
+ * 99 there yet: save it, and its checksum beside it (slot99.sum). Slot 99 present: load it at
+ * the same point (same guest and host stack), with every range it holds first filled with
+ * 0xA5 so only the state's own bytes can match, and compare the checksum. A state holding
+ * only guest addresses loads under any FF7_GUEST_BASE. Exit 96 when it fails. */
+static void test_poison(const uint8_t *p, size_t n) {
+    for (size_t at = 0; at + 8 <= n;) {
+        uint32_t id, len, va;
+        memcpy(&id, p + at, 4); memcpy(&len, p + at + 4, 4);
+        if (id == R_END) break;
+        if (id == R_MEM && len > 4) { memcpy(&va, p + at + 8, 4); memset(G2H(va), 0xA5, len - 4); }
+        at += 8 + len;
+    }
+}
+
+/* crc32 over every range the state holds: its address and size, and the bytes there now
+ * (through G2H). -1 when a range is not committed. */
+static int test_checksum(const uint8_t *p, size_t n, uint32_t *crc_out, uint32_t *nranges, uint64_t *bytes) {
+    uLong crc = crc32(0L, Z_NULL, 0);
+    *nranges = 0; *bytes = 0;
+    for (size_t at = 0; at + 8 <= n;) {
+        uint32_t id, len, va, size;
+        memcpy(&id, p + at, 4); memcpy(&len, p + at + 4, 4);
+        if (id == R_END) break;
+        if (id == R_MEM && len > 4) {
+            memcpy(&va, p + at + 8, 4);
+            size = len - 4;
+#ifndef RECOMP_FLAT_MEMORY
+            if (!guest_mem_committed(va, va + size)) {
+                fprintf(stderr, "[savestate] test: range [0x%08X,+0x%X) is not committed\n", va, size);
+                return -1;
+            }
+#endif
+            crc = crc32(crc, (const Bytef *)&va, 4);
+            crc = crc32(crc, (const Bytef *)&size, 4);
+            crc = crc32(crc, (const Bytef *)G2H(va), size);
+            (*nranges)++; *bytes += size;
+        }
+        at += 8 + len;
+    }
+    *crc_out = (uint32_t)crc;
+    return 0;
+}
+
+/* Where the running game differs from the state before the load (a run is not deterministic:
+ * timers, tick counts): the number of differing 4-byte words, and the first few. */
+static void test_diff(const uint8_t *p, size_t n) {
+    uint64_t words = 0;
+    int shown = 0;
+    for (size_t at = 0; at + 8 <= n;) {
+        uint32_t id, len, va;
+        memcpy(&id, p + at, 4); memcpy(&len, p + at + 4, 4);
+        if (id == R_END) break;
+        if (id == R_MEM && len > 4) {
+            memcpy(&va, p + at + 8, 4);
+            const uint8_t *sv = p + at + 12, *now = (const uint8_t *)G2H(va);
+            for (uint32_t o = 0; o + 4 <= len - 4; o += 4) {
+                if (!memcmp(sv + o, now + o, 4)) continue;
+                words++;
+                if (shown++ < 8) {
+                    uint32_t a, b;
+                    memcpy(&a, sv + o, 4); memcpy(&b, now + o, 4);
+                    fprintf(stderr, "[savestate] test:   0x%08X saved 0x%08X now 0x%08X\n", va + o, a, b);
+                }
+            }
+        }
+        at += 8 + len;
+    }
+    fprintf(stderr, "[savestate] test: %llu words differ from the state before the load%s\n", (unsigned long long)words,
+            words > 8 ? " (first 8 above)" : "");
+}
+
+static unsigned long long test_base(void) {
+#ifdef RECOMP_FLAT_MEMORY
+    return 0;                             /* flat: guest address == host address */
+#else
+    return (unsigned long long)(uintptr_t)G2H_RAW(0);
+#endif
+}
+
+static void test_fail(const char *what) {
+    fprintf(stderr, "[savestate] test FAILED: %s\n", what);
+    exit(96);
+}
+
+void ff7_savestate_test_point(const char *where) {
+    const char *e = getenv("FF7_SAVESTATE_TEST");
+    if (!e || strcmp(e, "1")) return;
+    static int done;
+    if (done) return;
+    done = 1;
+    g_depth_now = host_depth_at(__builtin_frame_address(0));
+    char path[1100], sum[1100], msg[300];
+    slot_path("slot99", path, sizeof path);
+    snprintf(sum, sizeof sum, "%s/slot99.sum", g_dir);
+    const unsigned long long base = test_base();
+    fprintf(stderr, "[savestate] test: at %s, guest window at 0x%llX, guest esp 0x%08X, host depth %llu\n",
+            where, base, g_esp, (unsigned long long)g_depth_now);
+    uint32_t crc, nr;
+    uint64_t bytes;
+    const char *why = NULL;
+
+    if (access(path, F_OK) != 0) {        /* first run: save */
+        buf_t b = { 0 };
+        guest_alloc_lock();
+        int rc = capture(&b);
+        guest_alloc_unlock();
+        if (rc) test_fail("capture: not enough memory");
+        if (test_checksum(b.p, b.n, &crc, &nr, &bytes)) test_fail("a saved range is not committed");
+        ss_header h;
+        memset(&h, 0, sizeof h);
+        memcpy(h.magic, SS_MAGIC, 8);
+        h.version = SS_VERSION;
+        h.header_size = sizeof h;
+        snprintf(h.build, sizeof h.build, "%s", build_id());
+        h.saved_at = (int64_t)time(NULL);
+        h.mode = ff7_ss_driver_mode();
+        h.raw_size = (uint32_t)b.n;
+        snprintf(h.label, sizeof h.label, "slot99");
+        snprintf(h.location, sizeof h.location, "%s", where);
+        if (write_file(path, &h, b.p, b.n, &why)) { snprintf(msg, sizeof msg, "write %s: %s", path, why); test_fail(msg); }
+        free(b.p);
+        FILE *f = fopen(sum, "wb");
+        if (!f || fprintf(f, "crc 0x%08X ranges %u bytes %llu base 0x%llX\n", crc, nr, (unsigned long long)bytes, base) < 0 || fclose(f)) {
+            snprintf(msg, sizeof msg, "write %s", sum); test_fail(msg);
+        }
+        fprintf(stderr, "[savestate] saved slot 99 at base 0x%llX: %s (checksum 0x%08X over %u ranges, %llu bytes)\n",
+                base, path, crc, nr, (unsigned long long)bytes);
+        return;
+    }
+
+    /* next run: load */
+    ss_header h;
+    size_t n = 0;
+    uint8_t *raw = read_file(path, &h, &n, &why);
+    if (!raw) { snprintf(msg, sizeof msg, "read %s: %s", path, why); test_fail(msg); }
+    unsigned saved_crc = 0, saved_nr = 0;
+    unsigned long long saved_bytes = 0, saved_base = 0;
+    FILE *f = fopen(sum, "rb");
+    if (!f || fscanf(f, "crc 0x%X ranges %u bytes %llu base 0x%llX", &saved_crc, &saved_nr, &saved_bytes, &saved_base) != 4) {
+        if (f) fclose(f);
+        snprintf(msg, sizeof msg, "read %s", sum); test_fail(msg);
+    }
+    fclose(f);
+    fprintf(stderr, "[savestate] test: slot 99 was saved at base 0x%llX, loading at base 0x%llX%s\n", saved_base, base,
+            saved_base == base ? " (the same base: run again with another FF7_GUEST_BASE)" : "");
+    if (check(raw, n, &why)) { snprintf(msg, sizeof msg, "cannot load slot 99: %s", why); test_fail(msg); }
+    uint32_t before = 0;
+    if (test_checksum(raw, n, &before, &nr, &bytes)) test_fail("a range is not committed after check()");
+    if (before != saved_crc) test_diff(raw, n);
+    g_test_poison = 1;
+    apply(raw, n);
+    g_test_poison = 0;
+    if (test_checksum(raw, n, &crc, &nr, &bytes)) test_fail("a range is not committed after the load");
+    free(raw);
+    fprintf(stderr, "[savestate] test: running game before the load 0x%08X (%s the state's); ranges filled with 0xA5, then loaded\n",
+            before, before == saved_crc ? "same as" : "differs from");
+    if (crc != saved_crc || nr != saved_nr || bytes != saved_bytes) {
+        snprintf(msg, sizeof msg, "loaded slot 99, checksum 0x%08X over %u ranges, %llu bytes; saved 0x%08X over %u ranges, %llu bytes",
+                 crc, nr, (unsigned long long)bytes, saved_crc, saved_nr, saved_bytes);
+        test_fail(msg);
+    }
+    fprintf(stderr, "[savestate] loaded slot 99, checksum ok (0x%08X over %u ranges, %llu bytes; saved at base 0x%llX, loaded at 0x%llX)\n",
+            crc, nr, (unsigned long long)bytes, saved_base, base);
 }
