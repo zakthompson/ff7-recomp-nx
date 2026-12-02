@@ -125,8 +125,10 @@ def main():
     info = analyze_pe(exe)
     iat = build_iat_map(info)
     cat = os.path.join(ROOT, "analysis", "catalog.json")      # a local catalog run, else the committed one
-    fds = json.load(open(cat) if os.path.exists(cat) else
-                    gzip.open(os.path.join(ROOT, "config", "catalog.json.gz"), "rt"))["functions"]
+    if not os.path.exists(cat):
+        cat = os.path.join(ROOT, "config", "catalog.json.gz")
+    print(f"catalog: {os.path.relpath(cat, ROOT)}")
+    fds = json.load(gzip.open(cat, "rt") if cat.endswith(".gz") else open(cat))["functions"]
     md = Cs(CS_ARCH_X86, CS_MODE_32)
     md.detail = True
     lifter = Lifter(iat_map=iat, func_names={}, lifted={fd["address"] for fd in fds}, precise_carry=True)

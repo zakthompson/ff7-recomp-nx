@@ -5,9 +5,10 @@
 # Windows (Git Bash, LLVM clang): flat memory, the image at its own VAs.
 # macOS/Linux: base mode, guest memory in the guest window (guest_mem.c). The harness runs
 # once per base in FF7_DIFFTEST_BASES (hex host addresses, or "default" for wherever the OS
-# puts the window). Default: FF7_GUEST_BASE if set, else "default 0x10080000000" -- the
-# second has nonzero low 32 bits, so a host pointer truncated to 32 bits cannot pass for the
-# guest address (a 4 GB-aligned base would hide that).
+# puts the window). Default: "default 0x10080000000", or "$FF7_GUEST_BASE 0x10080000000" when
+# FF7_GUEST_BASE is set -- 0x10080000000 is always in, as it has nonzero low 32 bits: a host
+# pointer truncated to 32 bits cannot pass for the guest address there (a 4 GB-aligned base
+# would hide that). Set FF7_DIFFTEST_BASES to run exactly the bases it lists.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/build/interp-test"
@@ -34,7 +35,8 @@ fi
 "$CC" "${COMMON[@]}" -c "$RT/guest_mem.c" -o guest_mem.o
 "$CC" "${COMMON[@]}" -c "$RT/guest_mem_posix.c" -o guest_mem_posix.o
 "$CC" cases.o interp.o main.o guest_mem.o guest_mem_posix.o -o difftest
-BASES="${FF7_DIFFTEST_BASES:-${FF7_GUEST_BASE:-default 0x10080000000}}"
+BASES="${FF7_DIFFTEST_BASES:-${FF7_GUEST_BASE:-default} 0x10080000000}"
+[ "$BASES" = "0x10080000000 0x10080000000" ] && BASES=0x10080000000
 bad=0
 for base in $BASES; do
   echo "[interp_difftest] base $base"

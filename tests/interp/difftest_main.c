@@ -19,6 +19,7 @@
 #endif
 #include <signal.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 #include <setjmp.h>
 #include <stdio.h>
@@ -123,7 +124,12 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
         if (n) return;                                     /* retry the access */
     }
     if (g_guarded) { g_guarded = 0; siglongjmp(g_fault_jmp, 1); }
-    signal(sig, SIG_DFL);                                  /* the harness's own fault: crash */
+    char m[64] = "difftest: harness fault at 0x";          /* the harness's own fault: crash */
+    int n = 29;
+    for (int s = 60; s >= 0; s -= 4) m[n++] = "0123456789abcdef"[(h >> s) & 15];
+    m[n++] = '\n';
+    (void)!write(2, m, (size_t)n);
+    signal(sig, SIG_DFL);
 }
 
 static void collect_pages(snap_t *s) {

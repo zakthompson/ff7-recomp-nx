@@ -1,0 +1,265 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] lift32/recomp_types: imul and neg wrap, fist stores the integer indefinite
+
+Three places where the lifted C relied on behaviour C leaves undefined, which clang
+exploits (at -O1 too) and where arm64 hosts (Android, Switch, macOS) differ from x86.
+The first two were found by the interpreter difftest (tools/interp_difftest.sh) on arm64
+macOS: the interpreter (exact x86) and the lift disagreed on 5 of 5999 runs (4 random
+states each); the third by review of the same class.
+
+- imul r, r/m(, imm): emitted as a signed 32-bit product. When it overflows, clang folds
+  the sign of the product into the sign of an operand, so the `cdq` after
+  `imul eax, eax, 0xe00` read the input's sign and the following `idiv` divided the wrong
+  64-bit dividend. Now multiplied unsigned: the same low 32 bits, defined.
+- neg r/m (8/16/32): emitted as -(int32_t)a, undefined for 0x80000000; clang folds the
+  sign of the result to 0, so `neg eax ; cdq` gave edx 0 where x86 gives FFFFFFFF. Now
+  0u - (uint32_t)a.
+- fist/fistp word/dword (and qword through fp_st0_to_i64): a rounded value out of range,
+  or NaN, stores the integer indefinite (0x8000 / 0x80000000 / 0x8000...0) as x86 does.
+  The C cast saturated on arm64 (0x7FFFFFFF for a large positive value). New helpers
+  fp_to_i16 / fp_to_i32; fp_to_int is unchanged.
+
+tools/lift/test_x86_overflow.py pins the emissions (imul, neg, fist/fistp m16/m32/m64) and
+compiles the lifted lines against the runtime header at -O1/-O2 to check x86's answers.
+---
+diff --git a/runtime/recomp32/recomp_types.h b/runtime/recomp32/recomp_types.h
+index 955c2e6..ea2ebe7 100644
+--- a/runtime/recomp32/recomp_types.h
++++ b/runtime/recomp32/recomp_types.h
+@@ -944,9 +944,27 @@ static inline double fp_round_cw(double v, uint16_t cw) {
+ }
+ #define fp_to_int(v) fp_round_cw((v), _fpu_cw)
+ 
+-/* fistp qword: the exact shadow while st0 is still the value fild loaded. */
++/* fist/fistp word and dword. A rounded value that does not fit (or NaN) stores the "integer
++ * indefinite", the most negative value. C leaves that conversion undefined: x86-64 hosts
++ * happen to give the indefinite for 32 bits, arm64 saturates (0x7FFFFFFF for a large
++ * positive value). */
++static inline int32_t fp_to_i32_cw(double v, uint16_t cw) {
++    double r = fp_round_cw(v, cw);
++    return (r >= -2147483648.0 && r <= 2147483647.0) ? (int32_t)r : INT32_MIN;
++}
++static inline int16_t fp_to_i16_cw(double v, uint16_t cw) {
++    double r = fp_round_cw(v, cw);
++    return (r >= -32768.0 && r <= 32767.0) ? (int16_t)r : INT16_MIN;
++}
++#define fp_to_i32(v) fp_to_i32_cw((v), _fpu_cw)
++#define fp_to_i16(v) fp_to_i16_cw((v), _fpu_cw)
++
++/* fistp qword: the exact shadow while st0 is still the value fild loaded; out of range (or
++ * NaN), the indefinite as above. */
+ static inline int64_t fp_st0_to_i64(double v0, int64_t shadow, uint16_t cw) {
+-    return (v0 == (double)shadow) ? shadow : (int64_t)fp_round_cw(v0, cw);
++    if (v0 == (double)shadow) return shadow;
++    double r = fp_round_cw(v0, cw);
++    return (r >= -9223372036854775808.0 && r < 9223372036854775808.0) ? (int64_t)r : INT64_MIN;
+ }
+ 
+ /* The 80-bit extended format, for `fld/fstp xword`. The model's stack is
+diff --git a/tools/lift/lift32.py b/tools/lift/lift32.py
+index 009dc6e..5b95984 100644
+--- a/tools/lift/lift32.py
++++ b/tools/lift/lift32.py
+@@ -938,8 +938,10 @@ class Lifter:
+                 # as its `this` -- which is how it presents: a __thiscall
+                 # method dereferencing address 8. Unlike the cmp/sbb case
+                 # below, NEG's carry is unambiguous and purely local.
++                # The negation itself is unsigned: -(int32_t)INT_MIN is undefined, and clang
++                # folds the sign of such a result to 0 (x86: neg 0x80000000 = 0x80000000).
+                 lines.append(f"_cf = ({a}) != 0;")
+-                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)(-(int32_t){a})')}; {comment}")
++                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)(0u - (uint32_t){a})')}; {comment}")
+                 self._flag_state = ('sub', "_flag_a, _flag_b")
+ 
+         elif m == 'not':
+@@ -979,14 +981,17 @@ class Lifter:
+             self._flag_state = None
+ 
+         elif m == 'imul':
++            # 2/3-operand forms keep the low 32 bits: multiply unsigned (the same bits), as a
++            # signed product that overflows is undefined in C and clang folds the sign of the
++            # result into the sign of an operand (a following cdq then reads the wrong sign).
+             if len(ops) == 2:
+                 a = self._fmt_read(ops[0])
+                 b = self._fmt_read(ops[1])
+-                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)((int32_t){a} * (int32_t){b})')}; {comment}")
++                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)((uint32_t){a} * (uint32_t){b})')}; {comment}")
+             elif len(ops) == 3:
+                 b = self._fmt_read(ops[1])
+                 c = self._fmt_read(ops[2])
+-                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)((int32_t){b} * (int32_t){c})')}; {comment}")
++                lines.append(f"{self._fmt_write(ops[0], f'(uint32_t)((uint32_t){b} * (uint32_t){c})')}; {comment}")
+ 
+         elif m in ('div', 'idiv'):
+             if len(ops) == 1:
+@@ -1590,14 +1595,15 @@ class Lifter:
+                     lines.append(f"*(double*)ADDR({addr}) = _st[0]; {comment}")
+ 
+         elif m in ('fistp', 'fist'):
+-            # Round by the control word (fp_to_int), not by C's truncating cast.
++            # Round by the control word (fp_to_int), not by C's truncating cast; a value that
++            # does not fit stores the integer indefinite (fp_to_i16/fp_to_i32).
+             if ops and ops[0].type == X86_OP_MEM:
+                 addr = self._fmt_mem_addr(ops[0].mem)
+                 src = 'fp_pop()' if m == 'fistp' else '_st[0]'
+                 if ops[0].size == 2:
+-                    lines.append(f"MEM16({addr}) = (int16_t)fp_to_int({src}); {comment}")
++                    lines.append(f"MEM16({addr}) = (uint16_t)fp_to_i16({src}); {comment}")
+                 elif ops[0].size == 4:
+-                    lines.append(f"MEM32({addr}) = (uint32_t)(int32_t)fp_to_int({src}); {comment}")
++                    lines.append(f"MEM32({addr}) = (uint32_t)fp_to_i32({src}); {comment}")
+                 else:
+                     pop = ' (void)fp_pop();' if m == 'fistp' else ''
+                     lines.append(f"{{ int64_t _q = fp_st0_to_i64(_st[0], g_st_i64[0], _fpu_cw);{pop} "
+diff --git a/tools/lift/test_x86_overflow.py b/tools/lift/test_x86_overflow.py
+new file mode 100644
+index 0000000..ea19ac6
+--- /dev/null
++++ b/tools/lift/test_x86_overflow.py
+@@ -0,0 +1,146 @@
++"""imul, neg and fist/fistp at the edges where C and x86 part ways.
++
++The lifted C must not lean on behaviour C leaves undefined, because the
++compiler does exploit it. On arm64 (and at -O1 on any clang):
++
++  - a signed product that overflows: clang folds the product's sign into the
++    operand's, so `imul eax, eax, 0xe00 ; cdq` read the wrong sign;
++  - -(int32_t)0x80000000: clang folds the sign of the result to 0, where x86
++    gives neg 0x80000000 = 0x80000000 (and cdq then FFFFFFFF);
++  - a double -> int conversion out of range: arm64 saturates (0x7FFFFFFF),
++    x86 stores the integer indefinite (0x8000 / 0x80000000 / 0x8000...0).
++
++This pins the emissions (unsigned imul and neg; fp_to_i16 / fp_to_i32 /
++fp_st0_to_i64 for fist/fistp m16/m32/m64) and, when a C compiler is found
++($CC, clang, cc), compiles the lifted lines with the real runtime header at
++-O1 and -O2 and checks x86's answers.
++
++Run: py -3.11 tools/lift/test_x86_overflow.py
++"""
++
++import os
++import shutil
++import subprocess
++import sys
++import tempfile
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++sys.path.insert(0, HERE)
++sys.path.insert(0, os.path.join(HERE, "..", "disasm"))
++
++import capstone
++
++from lift32 import Lifter
++from disasm32 import Instruction
++
++RUNTIME = os.path.normpath(os.path.join(HERE, "..", "..", "runtime", "recomp32"))
++
++
++def lift(encodings):
++    """Lift a straight-line run; return its C lines without the address comments."""
++    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
++    md.detail = True
++    lifter = Lifter(iat_map={}, func_names={}, lifted=set(), precise_carry=True)
++    out, va = [], 0x401000
++    for enc in encodings:
++        i = next(iter(md.disasm(enc, va)))
++        va += i.size
++        ii = Instruction(i.address, i.size, i.mnemonic, i.op_str, bytes(i.bytes), list(i.operands))
++        out += [l.split(" /* 0x")[0] for l in lifter.lift_instruction(ii)]
++    return out
++
++
++def pin_emissions():
++    expect = {
++        b"\x0f\xaf\xc1": "eax = (uint32_t)((uint32_t)eax * (uint32_t)ecx);",              # imul eax, ecx
++        b"\x6b\xc0\x80": "eax = (uint32_t)((uint32_t)eax * (uint32_t)0xFFFFFF80u);",     # imul eax, eax, -0x80
++        b"\x69\xc0\x00\x0e\x00\x00": "eax = (uint32_t)((uint32_t)eax * (uint32_t)0xE00u);",
++        b"\x66\x0f\xaf\xc1": "SET_LO16(eax, (uint32_t)((uint32_t)LO16(eax) * (uint32_t)LO16(ecx)));",
++        b"\xf7\xd8": "eax = (uint32_t)(0u - (uint32_t)eax);",                            # neg eax
++        b"\x66\xf7\xd8": "SET_LO16(eax, (uint32_t)(0u - (uint32_t)LO16(eax)));",          # neg ax
++        b"\xf6\xd8": "SET_LO8(eax, (uint32_t)(0u - (uint32_t)LO8(eax)));",                # neg al
++        b"\xf7\x5d\x08": "MEM32(ebp + 0x8) = (uint32_t)(0u - (uint32_t)MEM32(ebp + 0x8));",
++        b"\xdf\x5d\x08": "MEM16(ebp + 0x8) = (uint16_t)fp_to_i16(fp_pop());",             # fistp m16
++        b"\xdf\x55\x08": "MEM16(ebp + 0x8) = (uint16_t)fp_to_i16(_st[0]);",               # fist m16
++        b"\xdb\x5d\x08": "MEM32(ebp + 0x8) = (uint32_t)fp_to_i32(fp_pop());",             # fistp m32
++        b"\xdb\x55\x08": "MEM32(ebp + 0x8) = (uint32_t)fp_to_i32(_st[0]);",               # fist m32
++        b"\xdf\x7d\x08": "{ int64_t _q = fp_st0_to_i64(_st[0], g_st_i64[0], _fpu_cw); (void)fp_pop(); "
++                         "MEM64(ebp + 0x8) = (uint64_t)_q; }",                            # fistp m64
++    }
++    for enc, want in expect.items():
++        got = lift([enc])
++        assert want in got, (enc.hex(), got)
++        text = " ".join(got)
++        assert "-(int32_t)" not in text and "(int32_t)eax *" not in text, (enc.hex(), got)
++
++
++PROBE = r"""
++#include "recomp_types.h"
++volatile uint32_t v_neg = 0x80000000u, v_mul = 0x00100000u;
++volatile double v_big = 3e9, v_mid = 40000.0, v_huge = 1e30, v_nan = 0.0;
++
++__attribute__((noinline)) static uint32_t neg_cdq(uint32_t eax) {   /* neg eax ; cdq */
++    uint32_t edx = 0, _cf = 0, _flag_a = 0, _flag_b = 0, _flag_k = 0;
++    @NEG@
++    (void)_cf; (void)_flag_a; (void)_flag_b; (void)_flag_k;
++    return edx;
++}
++__attribute__((noinline)) static uint64_t imul_cdq_idiv(uint32_t eax) {   /* imul eax,eax,0xe00 ; cdq ; mov ecx,0x16 ; idiv ecx */
++    uint32_t ecx = 0, edx = 0, _cf = 0, _flag_a = 0, _flag_b = 0, _flag_k = 0;
++    (void)_cf; (void)_flag_a; (void)_flag_b; (void)_flag_k;
++    @IMUL@
++    return ((uint64_t)edx << 32) | eax;
++}
++int main(void) {
++    printf("%08X %016llX %08X %04X %016llX %08X %04X\n", neg_cdq(v_neg),
++           (unsigned long long)imul_cdq_idiv(v_mul),
++           (uint32_t)fp_to_i32_cw(v_big, 0x027F), (uint16_t)fp_to_i16_cw(v_mid, 0x027F),
++           (unsigned long long)fp_st0_to_i64(v_huge, 0, 0x027F),
++           (uint32_t)fp_to_i32_cw(v_nan / v_nan, 0x027F), (uint16_t)fp_to_i16_cw(-2.5, 0x0E7F));
++    return 0;
++}
++"""
++
++
++def x86_expected():
++    # neg 0x80000000 -> 0x80000000; cdq -> FFFFFFFF
++    neg = 0xFFFFFFFF
++    # imul 0x00100000 * 0xE00 = 0xE0000000 (low 32 bits); cdq -> FFFFFFFF; idiv 22 truncates
++    p = (0x00100000 * 0xE00) & 0xFFFFFFFF
++    n = p - (1 << 32) if p & 0x80000000 else p
++    q = int(n / 22)
++    r = n - q * 22
++    imul = ((r & 0xFFFFFFFF) << 32) | (q & 0xFFFFFFFF)
++    # fist: 3e9 -> 80000000, 40000 (m16) -> 8000, 1e30 (m64) -> 8000000000000000,
++    # NaN -> 80000000, -2.5 chopped (cw 0x0E7F, RC=11) -> -2 = FFFE
++    return f"{neg:08X} {imul:016X} 80000000 8000 8000000000000000 80000000 FFFE"
++
++
++def run_probe():
++    cc = os.environ.get("CC") or shutil.which("clang") or shutil.which("cc") or shutil.which("gcc")
++    if not cc:
++        print("x86 overflow: C probe skipped (no C compiler: set CC)")
++        return
++    neg = "\n    ".join(lift([b"\xf7\xd8", b"\x99"]))
++    imul = "\n    ".join(lift([b"\x69\xc0\x00\x0e\x00\x00", b"\x99", b"\xb9\x16\x00\x00\x00", b"\xf7\xf9"]))
++    src = PROBE.replace("@NEG@", neg).replace("@IMUL@", imul)
++    want = x86_expected()
++    with tempfile.TemporaryDirectory() as d:
++        c = os.path.join(d, "probe.c")
++        with open(c, "w") as f:
++            f.write(src)
++        for opt in ("-O1", "-O2"):
++            exe = os.path.join(d, "probe" + opt)
++            subprocess.run([cc, opt, "-w", "-fno-strict-aliasing", "-I" + RUNTIME, c, "-lm", "-o", exe], check=True)
++            got = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.strip()
++            assert got == want, (opt, got, want)
++
++
++def main():
++    pin_emissions()
++    run_probe()
++    print("x86 overflow (imul, neg, fist/fistp m16/m32/m64): ok")
++
++
++if __name__ == "__main__":
++    main()
