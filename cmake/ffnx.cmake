@@ -186,7 +186,11 @@ endif()
 # (FF7_COMPANION) and still has raw casts, so it stays out.
 if(NOT FF7_FLAT_MEMORY)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    set(_ffnx_cast_errors -Werror=int-to-pointer-cast -Werror=pointer-to-int-cast)
+    # A gptr<T> (a guest pointer member: 4 bytes holding a VA) passed through "..." reaches the
+    # callee as the VA, not the host pointer: a printf "%s" of it faults (M2 Task 9). Clang reports
+    # it as -Wclass-varargs, or as -Wformat where the callee has a format attribute (snprintf).
+    set(_ffnx_cast_errors -Werror=int-to-pointer-cast -Werror=pointer-to-int-cast -Werror=class-varargs -Werror=format
+        -Wno-error=format-truncation)   # FFNx's 16-byte version buffer for the window title
   else()   # GCC: -Wpointer-to-int-cast is C only (C++ rejects a narrowing pointer cast without -fpermissive)
     set(_ffnx_cast_errors -Werror=int-to-pointer-cast)
   endif()

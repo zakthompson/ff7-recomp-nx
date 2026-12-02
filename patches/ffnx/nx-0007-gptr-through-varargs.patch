@@ -1,0 +1,187 @@
+diff --git a/src/common.cpp b/src/common.cpp
+index 79103983..625d47ce 100644
+--- a/src/common.cpp
++++ b/src/common.cpp
+@@ -1184,7 +1184,7 @@ void common_flip(struct game_obj *game_object)
+ 	{
+ 		char newWindowTitle[1024];
+ 
+-		strcpy_s(newWindowTitle, 1024, VREF(game_object, window_title));
++		strcpy_s(newWindowTitle, 1024, VREF(game_object, window_title).get());
+ 
+ 		// Append chosen rendering engine
+ 		if (show_renderer_backend)
+@@ -1625,21 +1625,21 @@ uint32_t load_external_texture(void* image_data, uint32_t dataSize, struct textu
+ 		if (VREF(tex_header, palettes) > 1
+ 				&& ff8_is_remastered_font_asset()
+ 				&& _strnicmp(VREF(tex_header, file.pc_name) + 512, "hires\\sysfnt00.tex", sizeof("hires\\sysfnt00.tex") - 1) == 0) {
+-			_snprintf(remasteredFilename, sizeof(remasteredFilename), "zzz://textures\\%s\\%d_hd.png", VREF(tex_header, file.pc_name) + 512, VREF(tex_header, palette_index));
++			_snprintf(remasteredFilename, sizeof(remasteredFilename), "zzz://textures\\%s\\%d_hd.png", VREF(tex_header, file.pc_name).get() + 512, VREF(tex_header, palette_index));
+ 		} else if (VREF(tex_header, palettes) > 1
+ 				&& _strnicmp(VREF(tex_header, file.pc_name) + 512, "cards\\", sizeof("cards\\") - 1) != 0
+ 				&& _strnicmp(VREF(tex_header, file.pc_name) + 512, "field.fs\\field_hd_new\\wmset_014_0", sizeof("field.fs\\field_hd_new\\wmset_014_0") - 1) != 0) {
+-			_snprintf(remasteredFilename, sizeof(remasteredFilename), "zzz://textures\\%s\\%d.png", VREF(tex_header, file.pc_name) + 512, VREF(tex_header, palette_index));
++			_snprintf(remasteredFilename, sizeof(remasteredFilename), "zzz://textures\\%s\\%d.png", VREF(tex_header, file.pc_name).get() + 512, VREF(tex_header, palette_index));
+ 		} else if (VREF(tex_header, palette_index) == 0 && _strnicmp(VREF(tex_header, file.pc_name) + 512, "cards\\text_1", sizeof("cards\\text_1") - 1) == 0) {
+ 			_snprintf(remasteredFilename, sizeof(remasteredFilename), "zzz://textures\\cards\\text_1_mask%s.png", VREF(tex_header, file.pc_name) + 512 + sizeof("cards\\text_1") - 1);
+ 		} else {
+-			_snprintf(remasteredFilename, sizeof(remasteredFilename), "zzz://textures\\%s.png", VREF(tex_header, file.pc_name) + 512);
++			_snprintf(remasteredFilename, sizeof(remasteredFilename), "zzz://textures\\%s.png", VREF(tex_header, file.pc_name).get() + 512);
+ 		}
+ 	}
+ 
+ 	if((uint32_t)VREF(tex_header, file.pc_name) > 32 && !save_textures)
+ 	{
+-		if(trace_all || trace_loaders) ffnx_trace("texture file name: %s\n", VREF(tex_header, file.pc_name));
++		if(trace_all || trace_loaders) ffnx_trace("texture file name: %s\n", VREF(tex_header, file.pc_name).get());
+ 
+ 		// Don't use palette index on fallback (for keeping compatibility with Tonberry mods)
+ 		if(ff8 && _strnicmp(VREF(tex_header, file.pc_name), "field/mapdata/", strlen("field/mapdata/") - 1) == 0) saveload_palette_index |= 0x80000000;
+@@ -1939,7 +1939,7 @@ struct texture_set *common_load_texture(struct texture_set *_texture_set, struct
+ 
+ 				if (tiledTex.bpp() != Tim::Bpp16 && !pal.isValid())
+ 				{
+-					if(trace_all || trace_vram) ffnx_trace("dll_gfx: load_texture ignored texture_set=0x%X pointer=0x%X pos=(%d, %d) bpp=%d index=%d\n", _texture_set, VREF(tex_header, image_data), tiledTex.x(), tiledTex.y(), tiledTex.bpp(), VREF(tex_header, palette_index) / 2);
++					if(trace_all || trace_vram) ffnx_trace("dll_gfx: load_texture ignored texture_set=0x%X pointer=0x%X pos=(%d, %d) bpp=%d index=%d\n", _texture_set, VREF(tex_header, image_data).va(), tiledTex.x(), tiledTex.y(), tiledTex.bpp(), VREF(tex_header, palette_index) / 2);
+ 
+ 					return _texture_set;
+ 				}
+@@ -2098,7 +2098,7 @@ uint32_t common_write_palette(uint32_t source_offset, uint32_t size, void *sourc
+ 	VOBJ(texture_set, texture_set, texture_set);
+ 	VOBJ(tex_header, tex_header, VREF(texture_set, tex_header));
+ 
+-	if(trace_all) ffnx_trace("dll_gfx: write_palette texture_set=0x%x source_offset=%i dest_offset=%i size=%i source=0x%x palette_entry=0x%x image_data=0x%X\n", texture_set, source_offset, dest_offset, size, source, palette->palette_entry, VREF(tex_header, image_data));
++	if(trace_all) ffnx_trace("dll_gfx: write_palette texture_set=0x%x source_offset=%i dest_offset=%i size=%i source=0x%x palette_entry=0x%x image_data=0x%X\n", texture_set, source_offset, dest_offset, size, source, palette->palette_entry.va(), VREF(tex_header, image_data).va());
+ 
+ 	if(palette == 0) return false;
+ 
+diff --git a/src/ff7/file.cpp b/src/ff7/file.cpp
+index c0424d61..835a5b63 100644
+--- a/src/ff7/file.cpp
++++ b/src/ff7/file.cpp
+@@ -511,7 +511,7 @@ uint32_t __read_file(uint32_t count, void *buffer, struct ff7_file *file)
+ 
+ 	if(!file || !count) return false;
+ 
+-	if(trace_all || trace_files) ffnx_trace("reading %i bytes from %s (ALT)\n", count, file->name);
++	if(trace_all || trace_files) ffnx_trace("reading %i bytes from %s (ALT)\n", count, file->name.get());
+ 
+ 	if(file->context.use_lgp) return lgp_read(file->context.lgp_num, (char*)buffer, count);
+ 
+@@ -519,7 +519,7 @@ uint32_t __read_file(uint32_t count, void *buffer, struct ff7_file *file)
+ 
+ 	if(ferror(file->fd->fd))
+ 	{
+-		ffnx_error("could not read from file %s (%i)\n", file->name, ret);
++		ffnx_error("could not read from file %s (%i)\n", file->name.get(), ret);
+ 		return -1;
+ 	}
+ 
+@@ -533,7 +533,7 @@ uint32_t read_file(uint32_t count, void *buffer, struct ff7_file *file)
+ 
+ 	if(!file || !count) return false;
+ 
+-	if(trace_all || trace_files) ffnx_trace("reading %i bytes from %s\n", count, file->name);
++	if(trace_all || trace_files) ffnx_trace("reading %i bytes from %s\n", count, file->name.get());
+ 
+ 	if(file->context.use_lgp) return lgp_read(file->context.lgp_num, (char*)buffer, count);
+ 
+@@ -541,7 +541,7 @@ uint32_t read_file(uint32_t count, void *buffer, struct ff7_file *file)
+ 
+ 	if(ret != count)
+ 	{
+-		ffnx_error("could not read from file %s (%i)\n", file->name, ret);
++		ffnx_error("could not read from file %s (%i)\n", file->name.get(), ret);
+ 		return false;
+ 	}
+ 
+@@ -564,7 +564,7 @@ uint32_t write_file(uint32_t count, void *buffer, struct ff7_file *file)
+ 
+ 	if(file->context.use_lgp) return false;
+ 
+-	if(trace_all || trace_files) ffnx_trace("writing %i bytes to %s\n", count, file->name);
++	if(trace_all || trace_files) ffnx_trace("writing %i bytes to %s\n", count, file->name.get());
+ 
+ 	// hack to emulate win95 style writes, a NULL buffer means we should write
+ 	// all zeroes
+@@ -580,7 +580,7 @@ uint32_t write_file(uint32_t count, void *buffer, struct ff7_file *file)
+ 
+ 	if(ret != count)
+ 	{
+-		ffnx_error("could not write to file %s\n", file->name);
++		ffnx_error("could not write to file %s\n", file->name.get());
+ 		return false;
+ 	}
+ 
+@@ -592,7 +592,7 @@ uint32_t get_filesize(struct ff7_file *file)
+ {
+ 	if(!file) return 0;
+ 
+-	if(trace_all || trace_files) ffnx_trace("get_filesize %s\n", file->name);
++	if(trace_all || trace_files) ffnx_trace("get_filesize %s\n", file->name.get());
+ 
+ 	if(file->context.use_lgp) return lgp_get_filesize(file->fd, file->context.lgp_num);
+ 	else
+@@ -609,7 +609,7 @@ uint32_t tell_file(struct ff7_file *file)
+ {
+ 	if(!file) return 0;
+ 
+-	if(trace_all || trace_files) ffnx_trace("tell %s\n", file->name);
++	if(trace_all || trace_files) ffnx_trace("tell %s\n", file->name.get());
+ 
+ 	if(file->context.use_lgp) return 0;
+ 
+@@ -621,12 +621,12 @@ void seek_file(struct ff7_file *file, uint32_t offset)
+ {
+ 	if(!file) return;
+ 
+-	if(trace_all || trace_files) ffnx_trace("seek %s to %i\n", file->name, offset);
++	if(trace_all || trace_files) ffnx_trace("seek %s to %i\n", file->name.get(), offset);
+ 
+ 	// it's not possible to seek within LGP archives
+ 	if(file->context.use_lgp) return;
+ 
+-	if(fseek(file->fd->fd, offset, SEEK_SET)) ffnx_error("could not seek file %s\n", file->name);
++	if(fseek(file->fd->fd, offset, SEEK_SET)) ffnx_error("could not seek file %s\n", file->name.get());
+ }
+ 
+ // construct modpath name from file context, file handle and filename
+diff --git a/src/ff7/graphics.cpp b/src/ff7/graphics.cpp
+index f76028d9..adf67f82 100644
+--- a/src/ff7/graphics.cpp
++++ b/src/ff7/graphics.cpp
+@@ -145,7 +145,7 @@ void ff7gl_field_78(struct ff7_polygon_set *polygon_set, struct ff7_game_obj *ga
+ 
+ 	if(!polygon_set->field_0) return;
+ 
+-	if(trace_all) ffnx_trace("field_78: %s (%i groups) (0x%x)\n", polygon_set->polygon_data ? polygon_set->polygon_data->pc_name : "unknown", polygon_set->numgroups, polygon_set);
++	if(trace_all) ffnx_trace("field_78: %s (%i groups) (0x%x)\n", polygon_set->polygon_data ? polygon_set->polygon_data->pc_name.get() : "unknown", polygon_set->numgroups, polygon_set);
+ 
+ 	matrix_set = polygon_set->matrix_set;
+ 
+diff --git a/src/ff7/loaders.cpp b/src/ff7/loaders.cpp
+index d47a25f1..a07772b7 100644
+--- a/src/ff7/loaders.cpp
++++ b/src/ff7/loaders.cpp
+@@ -389,7 +389,7 @@ static void restore_shadow_flare_palette(struct ff7_tex_header *tex_header)
+ 		}
+ 		if (!is_stock_palette)
+ 		{
+-			ffnx_trace("Shadow Flare: preserving custom palette for %s\n", tex_header->file.pc_name);
++			ffnx_trace("Shadow Flare: preserving custom palette for %s\n", tex_header->file.pc_name.get());
+ 			return;
+ 		}
+ 
+diff --git a/src/gl/deferred.cpp b/src/gl/deferred.cpp
+index 56b31685..7c7d4eac 100644
+--- a/src/gl/deferred.cpp
++++ b/src/gl/deferred.cpp
+@@ -501,7 +501,7 @@ uint32_t gl_defer_sorted_draw(uint32_t primitivetype, uint32_t vertextype, struc
+ 				VOBJ(texture_set, texture_set, current_state.texture_set);
+ 				VOBJ(tex_header, tex_header, VREF(texture_set, tex_header));
+ 
+-				if (trace_all) ffnx_trace("gl_defer_sorted_draw: texture_set true for texture %s%d\n", VREF(tex_header, file.pc_name), VREF(tex_header, palette_index));
++				if (trace_all) ffnx_trace("gl_defer_sorted_draw: texture_set true for texture %s%d\n", VREF(tex_header, file.pc_name).get(), VREF(tex_header, palette_index));
+ 
+ 				// texture format does not support alpha, re-order is not necessary
+ 				if (!VREF(texture_set, ogl.external) && VREF(tex_header, tex_format.alpha_bits) < 2) {
