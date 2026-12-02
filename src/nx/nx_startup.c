@@ -43,6 +43,10 @@ void nx_startup(void)
     nx_heap_install_restore();   /* after nx_log_init: runs first at exit, while nx.log is open */
     nx_heap_log_boot();
 
+    /* before the launch check: a refused launch's nx_fatal exits, which removes the marker, so a crash on the
+     * previous run would otherwise never be read back */
+    if (stale) report_previous_crash();
+
     const char *problem = nx_launch_check();
     if (problem) nx_fatal(problem);
     nx_log_redirect_stdio();   /* only now: a refusal in applet mode prints to the console */
@@ -53,6 +57,4 @@ void nx_startup(void)
     if (getenv("FF7NX_HOST_HEAP_MB"))
         nx_logf("nx: FF7NX_HOST_HEAP_MB in env.txt ignored: the heap is split before env.txt is read; "
                 "rebuild with -DFF7NX_HOST_HEAP_MB=N");
-
-    if (stale) report_previous_crash();
 }

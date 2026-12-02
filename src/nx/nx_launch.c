@@ -20,19 +20,22 @@ const char *nx_launch_check(void)
     return nx_launch_problem(&li);
 }
 
-/* Not an application (the error applet would trigger a fatalerr): the message on the console, any button to leave.
+/* Not an application (the error applet would trigger a fatalerr): the message on the console, A, B or Plus to leave.
  * stdout must still be the console, so the launch check runs before nx_log_redirect_stdio. */
 static void show_on_console(const char *msg)
 {
     consoleInit(NULL);
-    printf("ff7-recomp-nx\n\n%s\n\nPress any button to exit.\n", msg);
+    printf("ff7-recomp-nx\n\n%s\n\nPress A, B or + to exit.\n", msg);
     consoleUpdate(NULL);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
+    /* padInitialize zeroes the old state, so a button still held from the hbmenu launch would count as pressed on
+     * the first update: take that one before the loop, and dismiss only on a button newly pressed after it. */
+    padUpdate(&pad);
     while (appletMainLoop()) {
         padUpdate(&pad);
-        if (padGetButtonsDown(&pad) & ~0ull) break;
+        if (padGetButtonsDown(&pad) & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus)) break;
         consoleUpdate(NULL);
     }
     consoleExit(NULL);
