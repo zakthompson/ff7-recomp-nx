@@ -3,11 +3,13 @@
 # of a tier, never stops at the first failure, prints a pass/fail table, exits 1 if any failed.
 # usage: bash tools/nx_check.sh [--fast | --full]
 #   --fast (default)  the guest-cast lint (must report 0 findings), pytest tests/lint tests/nx,
-#                     tools/test_guest_mem.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh
+#                     tools/test_guest_mem.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh,
+#                     tests/nx/test_setup_guard.sh (setup.sh's unexported-work guard, scratch repos)
 #   --full            fast, then tools/build_headless_mac.sh, tools/run_headless_mac.sh --all-bases,
 #                     tools/interp_difftest.sh 6000 4 and tools/build_headless_android_flat.sh
 # Prerequisites, checked first (missing ones are listed and nothing runs, exit 2): bash, the
-# venv python ($PY from tools/env.sh) with pytest, a running Docker (flat-memory runs in
+# repo venv's python ($FF7_NX_STORE/venv/bin/python3, as $PY from tools/env.sh; not a system
+# fallback) with pytest, a running Docker (flat-memory runs in
 # gcc:14); for --full also game/ff7_en.exe, cmake + ninja and an Android NDK under
 # ~/Library/Android/sdk/ndk/ (or FF7_FLAT_NDK).
 # Each step's output goes to logs/nx_check-<time>/<step>.log; a failed step prints its tail.
@@ -26,7 +28,10 @@ done
 
 # ---- prerequisites ----
 missing=()
-[ -n "${PY:-}" ] && [ -x "$PY" ] || missing+=("python: \$PY (the venv, ${FF7_NX_STORE:-?}/venv/bin/python3) not found")
+VENV_PY="${FF7_NX_STORE:-?}/venv/bin/python3"
+if [ "${PY:-}" != "$VENV_PY" ] || [ ! -x "$VENV_PY" ]; then
+  missing+=("python: the repo venv $VENV_PY not found (tools/env.sh set PY=${PY:-<unset>}, a fallback; create the venv)")
+fi
 [ -n "${PY:-}" ] && [ -x "$PY" ] && ! "$PY" -c 'import pytest' 2>/dev/null && missing+=("pytest: not installed in $PY ($PY -m pip install pytest)")
 if ! command -v docker >/dev/null; then missing+=("docker: not on PATH (flat-memory runs need Docker gcc:14)")
 elif ! docker info >/dev/null 2>&1; then missing+=("docker: the daemon is not running (start Docker Desktop)"); fi
@@ -76,6 +81,7 @@ step pytest          "$PY" -m pytest -q tests/lint tests/nx
 step test_guest_mem  bash tools/test_guest_mem.sh
 step pcrecomp_selftests bash tools/run_pcrecomp_selftests.sh
 step test_mods       bash tools/test_mods.sh
+step setup_guard     bash tests/nx/test_setup_guard.sh
 if [ "$TIER" = full ]; then
   step build_headless_mac bash tools/build_headless_mac.sh
   if passed build_headless_mac; then step run_headless_mac_all_bases bash tools/run_headless_mac.sh --all-bases

@@ -1,53 +1,45 @@
 #!/usr/bin/env bash
 # Clones the pinned toolkits into external/ and re-applies our patches (bash port of setup.ps1).
 # Safe to re-run: each repo is reset to its pin before patching. Each applied patch is committed
-# in the external repo, so `git -C external/<name> diff HEAD` shows only new, unexported work.
+# in the external repo, so `git -C external/<name> diff --binary HEAD` shows only new, unexported work.
 # usage: bash tools/setup.sh [--force]
 #   Refuses to reset a repo that holds unexported work (uncommitted changes, or commits that are
 #   not on a remote, not the pin and not made by this script); --force discards that work.
 # Patch order per repo: upstream's numbered patches (NNNN-*.patch) in order, then ours
-# (nx-NNNN-*.patch) in order; any other name in a patches directory is an error.
+# (nx-NNNN-*.patch) in order; any other name in a patches directory is an error, found before
+# any repo is touched.
+# Sourcing this file (tests/nx/test_setup_guard.sh) defines the functions below and stops.
 set -euo pipefail
-FORCE=0
-for a in "$@"; do
-  case "$a" in
-    --force) FORCE=1 ;;
-    *) echo "usage: $0 [--force]" >&2; exit 64 ;;
-  esac
-done
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-EXT="$ROOT/external"
-mkdir -p "$EXT"
-if [ -z "${PY:-}" ]; then
-  if [ -x "${FF7_NX_STORE:-/Volumes/Overflow/ff7-recomp-nx}/venv/bin/python3" ]; then
-    PY="${FF7_NX_STORE:-/Volumes/Overflow/ff7-recomp-nx}/venv/bin/python3"
-  else PY="$(command -v python3 || command -v py)"; fi
-fi
 
 commit_all() {   # commit_all <dir> <message>: nothing to commit is fine
   git -C "$1" add -A
-  git -C "$1" -c user.name=nx-setup -c user.email=nx-setup@localhost commit -q --allow-empty -m "$2"
+  # identity through the environment: GIT_AUTHOR_*/GIT_COMMITTER_* in the caller's would beat -c user.*
+  GIT_AUTHOR_NAME=nx-setup GIT_AUTHOR_EMAIL=nx-setup@localhost GIT_COMMITTER_NAME=nx-setup GIT_COMMITTER_EMAIL=nx-setup@localhost \
+    git -C "$1" commit -q --allow-empty -m "$2"
 }
 
-# unexported <dir> <rev> [patches dir]: prints what a reset would lose -- uncommitted changes
-# (unless `git diff HEAD` is byte-identical to a file in the patches dir, i.e. already exported,
-# and nothing is untracked), and commits on HEAD that are on no remote, not in the pin and not
-# made by commit_all (author nx-setup).
+# unexported <dir> <rev> [patches dir]: prints what a reset would lose -- uncommitted changes,
+# and commits on HEAD that are on no remote, not in the pin and not committed by commit_all
+# (committer nx-setup: an amended or rebased setup commit is someone's work). Uncommitted
+# changes count as exported (and are not printed) only when `git diff --binary HEAD` is
+# byte-identical to a file in the patches dir, nothing is untracked, and no path has staged
+# content that differs from its worktree content (MM, AM, ...: that staged version is in
+# neither HEAD nor the diff).
 unexported() {
   local excl=(--remotes) st d p
   git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null && excl+=("$2")
   st="$(git -C "$1" status --porcelain)"
   if [ -n "$st" ]; then
     d=""
-    if [ -n "${3:-}" ] && ! grep -q '^??' <<<"$st"; then
+    if [ -n "${3:-}" ] && ! grep -q '^??' <<<"$st" && ! grep -q '^[^ ?][^ ]' <<<"$st"; then
       for p in "$3"/*.patch; do
-        [ -f "$p" ] && git -C "$1" diff HEAD | cmp -s - "$p" && { d="$p"; break; }
+        [ -f "$p" ] && git -C "$1" diff --binary HEAD | cmp -s - "$p" && { d="$p"; break; }
       done
     fi
     if [ -n "$d" ]; then echo "setup: external/$(basename "$1"): uncommitted changes are $(basename "$d") (exported)" >&2
     else sed 's/^/  uncommitted: /' <<<"$st"; fi
   fi
-  git -C "$1" log --format='%an%x09%h %s' HEAD --not "${excl[@]}" | awk -F '\t' '$1 != "nx-setup" { print "  commit: " $2 }'
+  git -C "$1" log --format='%cn%x09%h %s' HEAD --not "${excl[@]}" | awk -F '\t' '$1 != "nx-setup" { print "  commit: " $2 }'
 }
 
 # patch_list <dir>: the patches of <dir> in apply order (upstream NNNN-* first, then nx-NNNN-*).
@@ -66,6 +58,24 @@ patch_list() {
   return 0
 }
 
+[ "${BASH_SOURCE[0]}" != "$0" ] && return 0   # sourced: the functions only
+
+FORCE=0
+for a in "$@"; do
+  case "$a" in
+    --force) FORCE=1 ;;
+    *) echo "usage: $0 [--force]" >&2; exit 64 ;;
+  esac
+done
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+EXT="$ROOT/external"
+mkdir -p "$EXT"
+if [ -z "${PY:-}" ]; then
+  if [ -x "${FF7_NX_STORE:-/Volumes/Overflow/ff7-recomp-nx}/venv/bin/python3" ]; then
+    PY="${FF7_NX_STORE:-/Volumes/Overflow/ff7-recomp-nx}/venv/bin/python3"
+  else PY="$(command -v python3 || command -v py)"; fi
+fi
+
 # name|url|rev|patches
 PINS=(
   "pcrecomp|https://github.com/sp00nznet/pcrecomp.git|35548b8d0fd8aa853da67edcf7cd6134f6b9cdc7|patches/pcrecomp"
@@ -76,6 +86,12 @@ PINS=(
   "bimg|https://github.com/julianxhokaxhiu/bimg.git|671fe06dd7012a1ab85aa931019ed16112909756|"
   "bgfx|https://github.com/julianxhokaxhiu/bgfx.git|1f93b90898dcc492587b617b397e2d2285dcd0ec|patches/bgfx"
 )
+
+# Every patches directory's names are checked before any repo is reset or cleaned.
+for pin in "${PINS[@]}"; do
+  IFS='|' read -r name url rev patches <<<"$pin"
+  [ -z "$patches" ] || patch_list "$ROOT/$patches" >/dev/null || exit 1
+done
 
 for pin in "${PINS[@]}"; do
   IFS='|' read -r name url rev patches <<<"$pin"
@@ -89,7 +105,7 @@ for pin in "${PINS[@]}"; do
     else
       echo "setup: external/$name has work that is not in patches/ (a reset would lose it):" >&2
       echo "$lost" >&2
-      echo "  export it first: git -C external/$name diff HEAD > patches/$name/nx-NNNN-<slug>.patch" >&2
+      echo "  export it first: git -C external/$name diff --binary HEAD > patches/$name/nx-NNNN-<slug>.patch" >&2
       echo "  (git add -N new files first; commits: git -C external/$name format-patch), or re-run with --force to discard it" >&2
       exit 1
     fi

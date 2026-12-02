@@ -36,7 +36,7 @@ Second-screen/companion functionality is dropped entirely in this fork.
      `bash tools/setup.sh`, then re-lift with
      `bash tools/lift_local.sh "<FINAL FANTASY VII install dir>"`, then the full check below.
      `tools/setup.sh` refuses to reset an `external/<repo>` that holds unexported work: export
-     it first (`git add -N` new files, then `git -C external/<repo> diff HEAD > patches/...`),
+     it first (`git add -N` new files, then `git -C external/<repo> diff --binary HEAD > patches/...`),
      or pass `--force` to discard it.
    - **After any engine pick**: run the lint (must exit 0)
      `"$PY" tools/lint_guest_casts.py external/pcrecomp/runtime/win32hle external/pcrecomp/runtime/recomp32 src/hle src/host src/mods src/interp src/ffnx_bridge`,

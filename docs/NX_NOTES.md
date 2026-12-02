@@ -26,7 +26,8 @@ failed.
   (`tools/lint_guest_casts.py` over `external/pcrecomp/runtime/{win32hle,recomp32}` and
   `src/{hle,host,mods,interp,ffnx_bridge}`; it must report 0 findings, so the tree is held to
   it, not only the tool), pytest on `tests/lint` and `tests/nx`, `tools/test_guest_mem.sh`,
-  `tools/run_pcrecomp_selftests.sh` and `tools/test_mods.sh`.
+  `tools/run_pcrecomp_selftests.sh`, `tools/test_mods.sh` and `tests/nx/test_setup_guard.sh`
+  (`tools/setup.sh`'s unexported-work guard, on scratch repos).
 - **full** (every engine change and every upstream pick; long): fast, then
   `tools/build_headless_mac.sh`, `tools/run_headless_mac.sh --all-bases` (window bases
   0x10000000000, 0x18000000000 and 0x10080000000, plus the save-state cycle),
@@ -34,7 +35,8 @@ failed.
   Android arm64 NDK build of the headless runner: a link check, it doesn't run on the Mac).
 
 Prerequisites, checked before anything runs (a missing one is listed and the check exits 2):
-the venv python (`$PY` from `tools/env.sh`) with pytest, and Docker running (the flat-memory
+the repo venv's python (`$FF7_NX_STORE/venv/bin/python3`, which `tools/env.sh` sets as
+`$PY`; a system-python fallback doesn't count) with pytest, and Docker running (the flat-memory
 runs use the `gcc:14` image). For full also `game/ff7_en.exe`, cmake and ninja, and an Android
 NDK under `~/Library/Android/sdk/ndk/` (the newest is used; `FF7_FLAT_NDK` overrides).
 

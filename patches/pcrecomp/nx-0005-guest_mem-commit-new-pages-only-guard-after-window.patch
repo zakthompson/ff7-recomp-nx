@@ -145,18 +145,21 @@ index 3f45c6a..d9aba3a 100644
  }
  #endif
 diff --git a/runtime/recomp32/guest_mem.h b/runtime/recomp32/guest_mem.h
-index 6e8d1cc..8e2f6b7 100644
+index 6e8d1cc..84e4d35 100644
 --- a/runtime/recomp32/guest_mem.h
 +++ b/runtime/recomp32/guest_mem.h
-@@ -55,9 +55,14 @@ static inline uint32_t H2G(const void *p)
+@@ -55,9 +55,18 @@ static inline uint32_t H2G(const void *p)
  
  /* Reserve the window. want_base 0 = anywhere. FF7_GUEST_BASE (hex) in the environment overrides
   * want_base in every build. A base that cannot be honoured is an error, never a silent move.
-- * Returns 0 on success. Flat: reserves nothing, returns 0. */
 + * Base: reserves 2 * window_size (PROT_NONE) and uses the first window_size; the rest is a guard
-+ * that is never committed, so a host pointer truncated to 32 bits and turned back with G2H
-+ * faults there instead of reaching host memory (logged; FF7_GUEST_GUARD=0 reserves the window
-+ * alone). Returns 0 on success. Flat: reserves nothing, returns 0. */
++ * that is never committed (logged; FF7_GUEST_GUARD=0 reserves the window alone). With the 2 GB
++ * window, G2H of any 32-bit value lands in the window or the guard, so a host pointer
++ * truncated to 32 bits and turned back with G2H never reaches host memory. It does not always
++ * fault: for an in-window pointer at offset off it lands at window offset
++ * (low32(base) + off) mod 2^32, which is back inside the window (a wrong guest address, no
++ * fault) when that value is below window_size, and in the faulting guard otherwise.
+  * Returns 0 on success. Flat: reserves nothing, returns 0. */
  int guest_mem_init(uint64_t window_size, uint64_t want_base);
 -/* Make guest [lo,hi) readable/writable (page-rounded, idempotent). Flat: map at the low address. */
 +/* Make guest [lo,hi) readable/writable (page-rounded, idempotent). Base: under one mutex, asks
@@ -165,7 +168,7 @@ index 6e8d1cc..8e2f6b7 100644
  int guest_mem_commit(uint32_t lo, uint32_t hi);
  /* 1 if all of guest [lo,hi) has been committed through guest_mem_commit, else 0 (an empty range
   * is 1). Base: a 4 KB-page bitmap of the window, so memory committed in pieces counts. Flat: only
-@@ -67,7 +72,15 @@ int guest_mem_committed(uint32_t lo, uint32_t hi);
+@@ -67,7 +76,15 @@ int guest_mem_committed(uint32_t lo, uint32_t hi);
  
  /* Platform layer: guest_mem_posix.c (guest_mem_horizon.c later). */
  void *guest_mem_os_reserve(uint64_t size, uint64_t want_base);
