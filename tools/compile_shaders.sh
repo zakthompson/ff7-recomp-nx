@@ -6,7 +6,13 @@
 # Output: build/shaders/  usage: bash tools/compile_shaders.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SHADERC="$ROOT/external/bgfx/.build/win64_vs2022/bin/shadercRelease.exe"
+if [ "$(uname -s)" = Darwin ]; then
+  SHADERC="$ROOT/external/bgfx/.build/osx-arm64/bin/shadercRelease"
+  w() { printf '%s' "$1"; }
+else
+  SHADERC="$ROOT/external/bgfx/.build/win64_vs2022/bin/shadercRelease.exe"
+  w() { cygpath -w "$1"; }
+fi
 SRC="$ROOT/external/FFNx/misc"
 # FFNx includes <bgfx/bgfx_shader.sh>, as vcpkg installs it.
 INC="$ROOT/build/shader_include"
@@ -14,7 +20,6 @@ mkdir -p "$INC/bgfx" && cp "$ROOT"/external/bgfx/src/bgfx_*.sh "$INC/bgfx/"
 OUT="$ROOT/build/shaders"
 FLAGS=(--platform android --profile spirv)
 mkdir -p "$OUT"
-w() { cygpath -w "$1"; }
 
 SHADERS="FFNx FFNx.lighting FFNx.shadowmap FFNx.field.shadow FFNx.overlay FFNx.post FFNx.post.ntscj FFNx.blit FFNx.yuvmovie FFNx.yuvmovie.truecolor"
 SKINNED="FFNx FFNx.lighting FFNx.shadowmap"
