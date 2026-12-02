@@ -119,6 +119,24 @@ static int rec_mem(buf_t *b, uint32_t lo, uint32_t hi) {
     return buf_put(b, h, sizeof h) || buf_put(b, G2H(lo), hi - lo);
 }
 
+/* rec_mem for the committed runs of [lo,hi) only: a VirtualAlloc reservation is committed per
+ * MEM_COMMIT, and the rest is not mapped (base memory). Flat: all of it. */
+static int rec_mem_committed(buf_t *b, uint32_t lo, uint32_t hi) {
+#ifdef RECOMP_FLAT_MEMORY
+    return rec_mem(b, lo, hi);
+#else
+    const uint32_t pg = 0x1000;
+    for (uint32_t p = lo; p < hi; ) {
+        if (!guest_mem_committed(p, p + pg)) { p += pg; continue; }
+        uint32_t q = p + pg;
+        while (q < hi && guest_mem_committed(q, q + pg)) q += pg;
+        if (rec_mem(b, p, q < hi ? q : hi)) return -1;
+        p = q;
+    }
+    return 0;
+#endif
+}
+
 /* ---- hooks (the FFNx port's state) ------------------------------------------------------- */
 #define MAX_HOOKS 16
 static const ff7_savestate_hook *g_hooks[MAX_HOOKS];
@@ -263,7 +281,7 @@ static int capture(buf_t *b) {
     uint32_t vr[2 * 1024];
     int nv = ff7_virtual_regions(vr, 1024);
     if (rec(b, R_VREGIONS, vr, (uint32_t)(sizeof(uint32_t) * 2 * nv))) return -1;
-    for (int i = 0; i < nv; i++) if (rec_mem(b, vr[2 * i], vr[2 * i] + vr[2 * i + 1])) return -1;
+    for (int i = 0; i < nv; i++) if (rec_mem_committed(b, vr[2 * i], vr[2 * i] + vr[2 * i + 1])) return -1;
 
     {
         unsigned n = ff7_dsound_state_size();

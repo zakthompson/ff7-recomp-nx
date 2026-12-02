@@ -20,8 +20,22 @@ for opt in -O1 -O2; do
   for mode in debug ndebug; do
     d=(); [ "$mode" = ndebug ] && d=(-DNDEBUG)
     echo "== base $opt $mode"
-    "$CC" "$opt" -g -Wall -Werror ${d[@]+"${d[@]}"} -I"$R" "${SRC[@]}" -o "$O/$mode$opt" && "$O/$mode$opt"
+    "$CC" "$opt" -g -Wall -Werror ${d[@]+"${d[@]}"} -I"$R" "${SRC[@]}" -o "$O/$mode$opt"
+    "$O/$mode$opt"
   done
+done
+echo "== gm_pick_base (pure address picker, host)"
+"$CC" -O1 -g -Wall -Werror -I"$R" "$ROOT/tests/nx/test_guest_mem_pick.c" "$R/guest_mem_pick.c" -o "$O/pick"
+"$O/pick"
+# ff7_virtual / guest_alloc / guest_mem_init behaviours (base memory, host): idempotent init, the arena bound,
+# reserve-only VirtualAlloc.
+RW="$ROOT/external/pcrecomp/runtime/win32hle"
+for mode in debug ndebug; do
+  d=(); [ "$mode" = ndebug ] && d=(-DNDEBUG)
+  echo "== guest_virtual $mode"
+  "$CC" -O1 -g -Wall -Werror ${d[@]+"${d[@]}"} -I"$R" -I"$RW" -I"$ROOT/src/hle" "$ROOT/tests/nx/test_guest_virtual.c" \
+    "$ROOT/src/hle/ff7_virtual.c" "$RW/guest_alloc.c" "$R/guest_mem.c" "$R/guest_mem_posix.c" "$R/guest_mem_pick.c" -o "$O/virtual_$mode"
+  "$O/virtual_$mode"
 done
 echo "== flat compile-only NDEBUG (host)"
 "$CC" -O2 -Wall -Werror -DNDEBUG -DRECOMP_FLAT_MEMORY -I"$R" -c "$R/guest_mem.c" -o "$O/flat_nd.o"

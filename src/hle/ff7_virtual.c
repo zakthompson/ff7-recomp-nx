@@ -6,13 +6,15 @@
  * page aligned, exactly as on Windows. win32hle's VirtualAlloc returns an ordinary heap
  * block (16 bytes past an alignment boundary), which corrupts that arithmetic.
  *
- * Reservations come from their own guest range, [FF7_VM_LO, FF7_VM_HI), mapped once at
- * startup. Memory is always readable/writable underneath (commit is bookkeeping only);
- * a released range is zeroed so a later reservation starts clean, as Windows guarantees.
- * Base memory (no RECOMP_FLAT_MEMORY): the range is part of the reserved guest window and
- * each reservation is committed (guest_mem_commit) when it is made, so only what the game
- * reserves is backed -- a console commits physical memory for real. It stays committed
- * after a release (zeroed, reused by the next reservation there).
+ * Reservations come from their own guest range, [FF7_VM_LO, FF7_VM_HI).
+ * Flat memory: the range is mapped once at startup and always readable/writable (commit is
+ * bookkeeping only).
+ * Base memory (no RECOMP_FLAT_MEMORY): the range is part of the reserved guest window.
+ * MEM_RESERVE only claims guest addresses; MEM_COMMIT commits exactly the pages asked for
+ * (guest_mem_commit), as a console backs committed pages with physical memory. Nothing
+ * decommits: pages stay committed after a decommit or a release.
+ * A released range is zeroed (its committed pages) so a later reservation starts clean, as
+ * Windows guarantees.
  */
 #define _GNU_SOURCE
 #include <stdint.h>
@@ -54,7 +56,7 @@ int ff7_virtual_init(uint32_t lo, uint32_t hi) {
         fprintf(stderr, "[virtual] [0x%08X,0x%08X) is not inside the guest window\n", lo, hi);
         return -1;
     }
-    fprintf(stderr, "[virtual] VirtualAlloc range [0x%08X,0x%08X) in the guest window, committed per reservation\n", lo, hi);
+    fprintf(stderr, "[virtual] VirtualAlloc range [0x%08X,0x%08X) in the guest window, reserve only, committed per MEM_COMMIT\n", lo, hi);
 #endif
     g_vm_lo = lo;
     g_vm_hi = hi;
@@ -62,6 +64,23 @@ int ff7_virtual_init(uint32_t lo, uint32_t hi) {
 }
 
 void ff7_virtual_range(uint32_t *lo, uint32_t *hi) { *lo = g_vm_lo; *hi = g_vm_hi; }
+
+/* Zero guest [lo,hi) where it is backed. Flat: all of it. Base: only the committed pages (the
+ * rest of a reservation is not mapped and must not be touched). */
+static void zero_backed(uint32_t lo, uint32_t hi) {
+#ifdef RECOMP_FLAT_MEMORY
+    memset(G2H(lo), 0, hi - lo);
+#else
+    for (uint32_t p = lo & ~(PAGE - 1); p < hi; ) {
+        if (!guest_mem_committed(p, p + PAGE)) { p += PAGE; continue; }
+        uint32_t q = p + PAGE;
+        while (q < hi && guest_mem_committed(q, q + PAGE)) q += PAGE;
+        uint32_t a = p < lo ? lo : p, b = q > hi ? hi : q;
+        memset(G2H(a), 0, b - a);
+        p = q;
+    }
+#endif
+}
 
 static int region_of(uint32_t a) {
     for (int i = 0; i < g_nreg; i++)
@@ -89,12 +108,6 @@ static uint32_t reserve(uint32_t want, uint32_t size) {
         if (!base) return 0;
     }
     if (g_nreg == MAX_REGIONS) return 0;
-#ifndef RECOMP_FLAT_MEMORY
-    if (guest_mem_commit(base, base + size) != 0) {
-        fprintf(stderr, "[virtual] cannot commit the reservation [0x%08X,0x%08X)\n", base, base + size);
-        return 0;
-    }
-#endif
     int i = 0;
     while (i < g_nreg && g_reg[i].base < base) i++;
     memmove(&g_reg[i + 1], &g_reg[i], sizeof g_reg[0] * (size_t)(g_nreg - i));
@@ -102,6 +115,27 @@ static uint32_t reserve(uint32_t want, uint32_t size) {
     g_reg[i].size = size;
     g_nreg++;
     return base;
+}
+
+static void drop_region(int i) {
+    memmove(&g_reg[i], &g_reg[i + 1], sizeof g_reg[0] * (size_t)(g_nreg - i - 1));
+    g_nreg--;
+}
+
+/* Commit the pages [addr, addr+size) touches, no more. 1 on success. Flat: always backed. */
+static int commit_pages(uint32_t addr, uint32_t size) {
+#ifdef RECOMP_FLAT_MEMORY
+    (void)addr; (void)size;
+    return 1;
+#else
+    uint32_t lo = addr & ~(PAGE - 1);
+    uint64_t hi = ((uint64_t)addr + size + PAGE - 1) & ~(uint64_t)(PAGE - 1);
+    if (guest_mem_commit(lo, (uint32_t)hi) != 0) {
+        fprintf(stderr, "[virtual] cannot commit [0x%08X,0x%08llX)\n", lo, (unsigned long long)hi);
+        return 0;
+    }
+    return 1;
+#endif
 }
 
 /* VirtualAlloc(addr, size, type, protect) */
@@ -112,8 +146,15 @@ static void k_VirtualAlloc(void) {
         RET(reserve(addr, size), 4);
     }
     if (type & MEM_COMMIT) {
-        if (!addr) RET(reserve(0, size), 4);              /* commit without reserve: both */
-        if (region_of(addr) < 0) RET(0, 4);               /* commit outside any reservation */
+        if (!addr) {                                      /* commit without reserve: both */
+            uint32_t b = reserve(0, size);
+            if (!b) RET(0, 4);
+            if (!commit_pages(b, size)) { drop_region(region_of(b)); RET(0, 4); }
+            RET(b, 4);
+        }
+        int i = region_of(addr);
+        if (i < 0 || (uint64_t)addr + size > (uint64_t)g_reg[i].base + g_reg[i].size) RET(0, 4);  /* outside / leaving the reservation */
+        if (!commit_pages(addr, size)) RET(0, 4);
         RET(addr & ~(PAGE - 1), 4);
     }
     RET(0, 4);
@@ -126,15 +167,14 @@ static void k_VirtualFree(void) {
     if (i < 0) RET(0, 3);
     if (type & MEM_RELEASE) {
         if (addr != g_reg[i].base || size) RET(0, 3);
-        memset(G2H(g_reg[i].base), 0, g_reg[i].size);
-        memmove(&g_reg[i], &g_reg[i + 1], sizeof g_reg[0] * (size_t)(g_nreg - i - 1));
-        g_nreg--;
+        zero_backed(g_reg[i].base, g_reg[i].base + g_reg[i].size);
+        drop_region(i);
         RET(1, 3);
     }
     if (type & MEM_DECOMMIT) {
         uint32_t lo = addr & ~(PAGE - 1);
         uint32_t hi = size ? (addr + size + PAGE - 1) & ~(PAGE - 1) : g_reg[i].base + g_reg[i].size;
-        memset(G2H(lo), 0, hi - lo);
+        zero_backed(lo, hi);
         RET(1, 3);
     }
     RET(0, 3);
@@ -149,8 +189,17 @@ static void k_VirtualQuery(void) {
     int i = region_of(addr);
     m[0] = addr & ~(PAGE - 1);
     if (i >= 0) {
-        m[1] = g_reg[i].base; m[2] = 0x04; m[3] = g_reg[i].base + g_reg[i].size - m[0];
-        m[4] = MEM_COMMIT; m[5] = 0x04; m[6] = 0x20000;   /* PAGE_READWRITE, MEM_PRIVATE */
+        const uint32_t end = g_reg[i].base + g_reg[i].size;
+        int committed = 1;
+        uint32_t run = end;                               /* the run of pages in the same state as addr's */
+#ifndef RECOMP_FLAT_MEMORY
+        committed = guest_mem_committed(m[0], m[0] + PAGE);
+        for (uint32_t p = m[0] + PAGE; p < end; p += PAGE)
+            if (guest_mem_committed(p, p + PAGE) != committed) { run = p; break; }
+#endif
+        m[1] = g_reg[i].base; m[2] = 0x04; m[3] = run - m[0];
+        m[4] = committed ? MEM_COMMIT : MEM_RESERVE; m[5] = committed ? 0x04 : 0x01;   /* PAGE_READWRITE / NOACCESS */
+        m[6] = 0x20000;                                   /* MEM_PRIVATE */
     } else {
         m[1] = 0; m[2] = 0; m[3] = PAGE; m[4] = 0x10000; m[5] = 0x01; m[6] = 0; /* MEM_FREE, NOACCESS */
     }
@@ -173,12 +222,6 @@ void ff7_virtual_set_regions(const uint32_t *pairs, int n) {
     if (n > MAX_REGIONS) n = MAX_REGIONS;
     for (int i = 0; i < n; i++) { g_reg[i].base = pairs[2 * i]; g_reg[i].size = pairs[2 * i + 1]; }
     g_nreg = n;
-#ifndef RECOMP_FLAT_MEMORY
-    /* every reservation is committed (reserve()); the state's own bytes for them come as
-     * guest memory records, committed before they are copied (ff7_savestate.c) */
-    for (int i = 0; i < n; i++)
-        if (guest_mem_commit(g_reg[i].base, g_reg[i].base + g_reg[i].size) != 0)
-            fprintf(stderr, "[virtual] cannot commit the restored reservation [0x%08X,0x%08X)\n",
-                    g_reg[i].base, g_reg[i].base + g_reg[i].size);
-#endif
+    /* Base memory: a reservation is not committed (only MEM_COMMIT pages are); the state's
+     * guest memory records are committed before they are copied (ff7_savestate.c). */
 }

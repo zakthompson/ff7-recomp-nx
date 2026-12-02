@@ -121,13 +121,15 @@ add_library(ff7_core STATIC
   "${FF7_DEPS}/pugixml/src/pugixml.cpp"
   $<TARGET_OBJECTS:ff7_guest>)
 # Guest memory in both models: guest_mem.c holds the one g_mem_base (0 when flat) and the
-# commit/committed bookkeeping; guest_mem_posix.c is the POSIX window layer (empty when flat).
-target_sources(ff7_core PRIVATE "${RT}/recomp32/guest_mem.c")
-if(NOT NINTENDO_SWITCH)
+# commit/committed bookkeeping; guest_mem_posix.c is the POSIX window layer (empty when flat);
+# guest_mem_pick.c is the pure address picker (every platform, so the Mac tests it).
+target_sources(ff7_core PRIVATE "${RT}/recomp32/guest_mem.c" "${RT}/recomp32/guest_mem_pick.c")
+if(NINTENDO_SWITCH)
+  # Horizon has no mmap: the window layer (the guest_mem_os_* functions) is guest_mem_horizon.c (R20).
+  target_sources(ff7_core PRIVATE "${RT}/recomp32/guest_mem_horizon.c")
+else()
   target_sources(ff7_core PRIVATE "${RT}/recomp32/guest_mem_posix.c")
 endif()
-# Switch (Horizon has no mmap): the window layer (the guest_mem_os_* functions) is the console
-# platform's own file, added by the NX project, not guest_mem_posix.c.
 target_include_directories(ff7_core PUBLIC "${RT}/recomp32" "${RT}/win32hle" "${GEN}" "${HOST}" "${FF7HLE}" "${BRIDGE}" "${MODS}"
   PRIVATE "${FF7_DEPS}/lzma" "${FF7_DEPS}/pugixml/src")
 target_compile_definitions(ff7_core PUBLIC ${FF7_GUEST_DEFS})

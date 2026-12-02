@@ -1,0 +1,369 @@
+diff --git a/runtime/recomp32/guest_mem.c b/runtime/recomp32/guest_mem.c
+index d9aba3a..0bd0665 100644
+--- a/runtime/recomp32/guest_mem.c
++++ b/runtime/recomp32/guest_mem.c
+@@ -11,6 +11,8 @@ ptrdiff_t g_mem_base = 0;
+ static uint64_t s_size = 0;
+ void (*guest_mem_os_commit_observer)(void *host, uint64_t size) = 0;
+ 
++uint64_t guest_mem_window_size(void) { return s_size; }
++
+ int guest_mem_in_window(const void *p)
+ {
+ #ifdef RECOMP_FLAT_MEMORY
+@@ -65,6 +67,12 @@ static unsigned s_ncommits;
+ int guest_mem_init(uint64_t window_size, uint64_t want_base)
+ {
+     (void)want_base;
++    if (s_size) {
++        if (s_size == window_size) return 0;
++        fprintf(stderr, "[guest_mem] already initialised with window 0x%llx, not 0x%llx\n",
++                (unsigned long long)s_size, (unsigned long long)window_size);
++        return -1;
++    }
+     const char *e = getenv("FF7_GUEST_BASE");
+     if (e) fprintf(stderr, "[guest_mem] FF7_GUEST_BASE=%s ignored: flat memory has no window\n", e);
+     g_mem_base = 0;
+@@ -133,6 +141,14 @@ int guest_mem_committed(uint32_t lo, uint32_t hi)
+ 
+ int guest_mem_init(uint64_t window_size, uint64_t want_base)
+ {
++    /* Idempotent: a second call for the same size changes nothing (the platform start-up and the
++     * game boot may both ask); another size is a bug in the caller. */
++    if (s_size) {
++        if (s_size == window_size) return 0;
++        fprintf(stderr, "[guest_mem] already initialised with window 0x%llx, not 0x%llx\n",
++                (unsigned long long)s_size, (unsigned long long)window_size);
++        return -1;
++    }
+     const char *e = getenv("FF7_GUEST_BASE");
+     if (e) {
+         char *end = 0;
+@@ -144,7 +160,6 @@ int guest_mem_init(uint64_t window_size, uint64_t want_base)
+         want_base = v;
+         fprintf(stderr, "[guest_mem] FF7_GUEST_BASE=0x%llx\n", v);
+     }
+-    if (s_size) { fprintf(stderr, "[guest_mem] already initialised\n"); return -1; }
+     /* The guard (guest_mem.h): on unless FF7_GUEST_GUARD=0. */
+     int guard = 1;
+     const char *ge = getenv("FF7_GUEST_GUARD");
+diff --git a/runtime/recomp32/guest_mem.h b/runtime/recomp32/guest_mem.h
+index 84e4d35..e38c6fc 100644
+--- a/runtime/recomp32/guest_mem.h
++++ b/runtime/recomp32/guest_mem.h
+@@ -30,6 +30,8 @@ extern ptrdiff_t g_mem_base;
+ #endif
+ 
+ int  guest_mem_in_window(const void *p);
++/* The size passed to the successful guest_mem_init (0 before it). */
++uint64_t guest_mem_window_size(void);
+ /* Debug (!NDEBUG): abort with "[guest_mem] host pointer %p is outside the guest window [%p,%p)".
+  * Release: log once per call site and return (H2G then yields 0). */
+ void guest_mem_bad_ptr(const void *p);
+@@ -62,6 +64,8 @@ static inline uint32_t H2G(const void *p)
+  * fault: for an in-window pointer at offset off it lands at window offset
+  * (low32(base) + off) mod 2^32, which is back inside the window (a wrong guest address, no
+  * fault) when that value is below window_size, and in the faulting guard otherwise.
++ * Idempotent: a second call with the same window_size returns 0 and changes nothing (want_base
++ * and the environment are not looked at again); another size returns -1 and logs.
+  * Returns 0 on success. Flat: reserves nothing, returns 0. */
+ int guest_mem_init(uint64_t window_size, uint64_t want_base);
+ /* Make guest [lo,hi) readable/writable (page-rounded, idempotent). Base: under one mutex, asks
+@@ -74,7 +78,7 @@ int guest_mem_commit(uint32_t lo, uint32_t hi);
+  * themselves, which this does not see). */
+ int guest_mem_committed(uint32_t lo, uint32_t hi);
+ 
+-/* Platform layer: guest_mem_posix.c (guest_mem_horizon.c later). */
++/* Platform layer: guest_mem_posix.c; guest_mem_horizon.c on Switch (guest_mem_pick.h picks its base). */
+ void *guest_mem_os_reserve(uint64_t size, uint64_t want_base);
+ /* Make host [host, host+size) readable/writable; 0 on success. guest_mem_commit's contract with
+  * every implementation: host and size are multiples of guest_mem_os_page_size(); the range lies
+diff --git a/runtime/recomp32/guest_mem_horizon.c b/runtime/recomp32/guest_mem_horizon.c
+new file mode 100644
+index 0000000..21283ff
+--- /dev/null
++++ b/runtime/recomp32/guest_mem_horizon.c
+@@ -0,0 +1,182 @@
++/* guest_mem_horizon.c -- Horizon (Nintendo Switch) platform layer for the guest window.
++ *
++ * Ruling R20 (docs/NX_NOTES.md, "Memory spike"): Horizon has no mmap, so the window is
++ *   reserve  4 GB of address space inside the ALIAS region (virtmemAddReservation), found by an
++ *            svcQueryMemory walk, at an address whose low 32 bits are 0x80000000 (guest_mem_pick.h):
++ *            guest 0..2 GB is window, the 2 GB after it the guard, and a host pointer truncated
++ *            to 32 bits lands in the guard. libnx's virtmemFind* never return alias-region
++ *            addresses, and the kernel refuses physical memory anywhere else;
++ *   commit   svcMapPhysicalMemory, in pieces that end on 2 MB boundaries (at most 32 MB each);
++ *   release  svcUnmapPhysicalMemory of whatever is mapped, then virtmemRemoveReservation.
++ * svcMapPhysicalMemory needs SystemResourceSizeTotal > 0 (not title takeover of a game that
++ * has none): reserve checks and says what to do.
++ *
++ * Nothing here is exercised off the console. The address picking is pure and tested on the Mac
++ * (guest_mem_pick.c). */
++#if defined(__SWITCH__) && !defined(RECOMP_FLAT_MEMORY)
++#include "guest_mem.h"
++#include "guest_mem_pick.h"
++#include <inttypes.h>
++#include <stdio.h>
++#include <switch.h>
++
++#define PIECE_ALIGN ((uint64_t)0x200000)        /* 2 MB */
++#define PIECE_MAX   ((uint64_t)0x2000000)       /* 32 MB: what the memory spike measured */
++#define WINDOW_LOW32 ((uint64_t)0x80000000)     /* the base's low 32 bits (R20) */
++#define MAX_BLOCKS 2048
++
++static VirtmemReservation *s_rv;
++static uint64_t s_rv_base, s_rv_size;
++
++uint64_t guest_mem_os_page_size(void) { return 0x1000; }
++
++static const char *rcs(Result rc)
++{
++    static char b[40];
++    snprintf(b, sizeof b, "rc=0x%x (%04u-%04u)", rc, 2000 + R_MODULE(rc), R_DESCRIPTION(rc));
++    return b;
++}
++
++static int get_info(uint64_t *v, uint32_t id, const char *name)
++{
++    Result rc = svcGetInfo(v, id, CUR_PROCESS_HANDLE, 0);
++    if (R_FAILED(rc)) {
++        fprintf(stderr, "[guest_mem/nx] svcGetInfo(%s) failed: %s\n", name, rcs(rc));
++        return -1;
++    }
++    return 0;
++}
++
++void *guest_mem_os_reserve(uint64_t size, uint64_t want_base)
++{
++    uint64_t sysres = 0, alias_base = 0, alias_size = 0, alias_extra = 0;
++    if (get_info(&sysres, InfoType_SystemResourceSizeTotal, "SystemResourceSizeTotal")) return NULL;
++    if (!sysres) {
++        fprintf(stderr, "[guest_mem/nx] SystemResourceSizeTotal is 0: the kernel will not map physical memory for this "
++                        "process. Launch the homebrew menu by holding R on a different game.\n");
++        return NULL;
++    }
++    if (s_rv) {
++        fprintf(stderr, "[guest_mem/nx] the window is already reserved (0x%" PRIx64 ")\n", s_rv_base);
++        return NULL;
++    }
++    if (get_info(&alias_base, InfoType_AliasRegionAddress, "AliasRegionAddress") ||
++        get_info(&alias_size, InfoType_AliasRegionSize, "AliasRegionSize"))
++        return NULL;
++    if (R_FAILED(svcGetInfo(&alias_extra, InfoType_AliasRegionExtraSize, CUR_PROCESS_HANDLE, 0)) || alias_extra > alias_size)
++        alias_extra = 0;                              /* as virtmemSetup counts the usable region */
++    const uint64_t alias_end = alias_base + alias_size - alias_extra;
++
++    /* want_base (FF7_GUEST_BASE) is honoured exactly or not at all */
++    uint64_t lo = alias_base, hi = alias_end, low32 = WINDOW_LOW32;
++    if (want_base) {
++        if (want_base < alias_base || want_base > alias_end || alias_end - want_base < size) {
++            fprintf(stderr, "[guest_mem/nx] base 0x%" PRIx64 " is not inside the alias region [0x%" PRIx64 ",0x%" PRIx64 ")\n",
++                    want_base, alias_base, alias_end);
++            return NULL;
++        }
++        lo = want_base, hi = want_base + size, low32 = want_base & 0xFFFFFFFFull;
++    }
++
++    static gm_region map[MAX_BLOCKS];                 /* only one thread reserves: guest_mem_init */
++    size_t n = 0;
++    uint64_t base = 0;
++    int walk_failed = 0, overflow = 0;
++    Result walk_rc = 0;
++    uint64_t walk_at = 0;
++    virtmemLock();   /* nothing is logged while it is held: logging goes through fs and the console */
++    for (uint64_t addr = lo; addr < hi; ) {
++        MemoryInfo mi;
++        u32 pi;
++        Result rc = svcQueryMemory(&mi, &pi, addr);
++        if (R_FAILED(rc)) { walk_failed = 1; walk_rc = rc; walk_at = addr; break; }
++        if (n == MAX_BLOCKS) { overflow = 1; break; }
++        map[n].addr = mi.addr, map[n].size = mi.size, map[n].free = (mi.type & 0xFF) == MemType_Unmapped;
++        n++;
++        const uint64_t end = mi.addr + mi.size;
++        if (end <= addr) break;
++        addr = end;
++    }
++    if (!walk_failed && !overflow) {
++        base = gm_pick_base(map, n, lo, hi, size, low32);
++        if (base) s_rv = virtmemAddReservation((void *)base, size);
++    }
++    virtmemUnlock();
++
++    if (walk_failed) {
++        fprintf(stderr, "[guest_mem/nx] svcQueryMemory at 0x%" PRIx64 " failed: %s\n", walk_at, rcs(walk_rc));
++        return NULL;
++    }
++    if (overflow) {
++        fprintf(stderr, "[guest_mem/nx] the alias region has more than %d blocks: cannot place the window\n", MAX_BLOCKS);
++        return NULL;
++    }
++    if (!base) {
++        fprintf(stderr, "[guest_mem/nx] no 0x%" PRIx64 "-byte free range at low 32 bits 0x%" PRIx64 " in [0x%" PRIx64 ",0x%" PRIx64 ") (%zu blocks)\n",
++                size, low32, lo, hi, n);
++        return NULL;
++    }
++    if (!s_rv) {
++        fprintf(stderr, "[guest_mem/nx] virtmemAddReservation(0x%" PRIx64 ", 0x%" PRIx64 ") failed\n", base, size);
++        return NULL;
++    }
++    s_rv_base = base, s_rv_size = size;
++    fprintf(stderr, "[guest_mem/nx] reserved [0x%" PRIx64 ",0x%" PRIx64 ") in the alias region [0x%" PRIx64 ",0x%" PRIx64 ") (%zu blocks walked)\n",
++            base, base + size, alias_base, alias_end, n);
++    return (void *)base;
++}
++
++int guest_mem_os_commit(void *host, uint64_t size)
++{
++    const uint64_t start = (uint64_t)(uintptr_t)host, end = start + size;
++    uint64_t at = start;
++    while (at < end) {
++        uint64_t to = (at + PIECE_ALIGN) & ~(PIECE_ALIGN - 1);   /* the next 2 MB boundary */
++        while (to + PIECE_ALIGN <= end && to - at + PIECE_ALIGN <= PIECE_MAX) to += PIECE_ALIGN;
++        if (to > end) to = end;
++        Result rc = svcMapPhysicalMemory((void *)at, to - at);
++        if (R_FAILED(rc)) {
++            fprintf(stderr, "[guest_mem/nx] svcMapPhysicalMemory(0x%" PRIx64 ", 0x%" PRIx64 ") failed: %s\n", at, to - at, rcs(rc));
++            /* the caller marks nothing committed: give back what this call mapped, so a retry maps it afresh */
++            if (at > start) {
++                Result urc = svcUnmapPhysicalMemory((void *)start, at - start);
++                if (R_FAILED(urc))
++                    fprintf(stderr, "[guest_mem/nx] rollback svcUnmapPhysicalMemory(0x%" PRIx64 ", 0x%" PRIx64 ") failed: %s\n",
++                            start, at - start, rcs(urc));
++            }
++            return -1;
++        }
++        at = to;
++    }
++    return 0;
++}
++
++void guest_mem_os_release(void *host, uint64_t size)
++{
++    const uint64_t start = (uint64_t)(uintptr_t)host, end = start + size;
++    /* what was committed is not tracked here: unmap every mapped block in the range */
++    for (uint64_t addr = start; addr < end; ) {
++        MemoryInfo mi;
++        u32 pi;
++        Result rc = svcQueryMemory(&mi, &pi, addr);
++        if (R_FAILED(rc)) {
++            fprintf(stderr, "[guest_mem/nx] release: svcQueryMemory at 0x%" PRIx64 " failed: %s\n", addr, rcs(rc));
++            break;
++        }
++        const uint64_t bend = mi.addr + mi.size, a = addr, b = bend < end ? bend : end;
++        if ((mi.type & 0xFF) != MemType_Unmapped) {
++            Result urc = svcUnmapPhysicalMemory((void *)a, b - a);
++            if (R_FAILED(urc))
++                fprintf(stderr, "[guest_mem/nx] svcUnmapPhysicalMemory(0x%" PRIx64 ", 0x%" PRIx64 ") failed: %s\n", a, b - a, rcs(urc));
++        }
++        if (bend <= addr) break;
++        addr = bend;
++    }
++    if (s_rv && start == s_rv_base) {
++        virtmemLock();
++        virtmemRemoveReservation(s_rv);
++        virtmemUnlock();
++        s_rv = NULL, s_rv_base = s_rv_size = 0;
++    }
++}
++#endif
+diff --git a/runtime/recomp32/guest_mem_pick.c b/runtime/recomp32/guest_mem_pick.c
+new file mode 100644
+index 0000000..f7cb65b
+--- /dev/null
++++ b/runtime/recomp32/guest_mem_pick.c
+@@ -0,0 +1,34 @@
++/* guest_mem_pick.c -- see guest_mem_pick.h. Pure: no OS calls, built everywhere. */
++#include "guest_mem_pick.h"
++
++#define STEP 0x100000000ull   /* candidates keep their low 32 bits: one 4 GB step apart */
++
++/* 1 if every byte of [a, b) lies in free regions. */
++static int all_free(const gm_region *map, size_t n, uint64_t a, uint64_t b)
++{
++    uint64_t cur = a;
++    while (cur < b) {
++        uint64_t next = cur;
++        for (size_t i = 0; i < n; i++) {
++            if (map[i].addr <= cur && cur - map[i].addr < map[i].size) {
++                if (!map[i].free) return 0;
++                uint64_t end = map[i].addr + map[i].size;
++                if (end > next) next = end;
++            }
++        }
++        if (next == cur) return 0;   /* a hole in the map: unknown, so not free */
++        cur = next;
++    }
++    return 1;
++}
++
++uint64_t gm_pick_base(const gm_region *map, size_t n, uint64_t lo, uint64_t hi,
++                      uint64_t reserve_size, uint64_t low32)
++{
++    if (!n || !reserve_size || low32 >= STEP || hi <= lo || hi - lo < reserve_size) return 0;
++    uint64_t a = (lo & ~(STEP - 1)) | low32;
++    if (a < lo) a += STEP;
++    for (; a >= lo && a <= hi - reserve_size; a += STEP)
++        if (all_free(map, n, a, a + reserve_size)) return a;
++    return 0;
++}
+diff --git a/runtime/recomp32/guest_mem_pick.h b/runtime/recomp32/guest_mem_pick.h
+new file mode 100644
+index 0000000..d61bb42
+--- /dev/null
++++ b/runtime/recomp32/guest_mem_pick.h
+@@ -0,0 +1,25 @@
++/* guest_mem_pick.h -- the pure half of the Horizon guest window: where to put it.
++ * Built on every platform so the Mac can test it; guest_mem_horizon.c is its only user. */
++#ifndef GUEST_MEM_PICK_H
++#define GUEST_MEM_PICK_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* One block of an address-space map (an svcQueryMemory walk): [addr, addr+size), free or in use. */
++typedef struct { uint64_t addr, size; int free; } gm_region;
++
++/* The lowest address A such that A % 2^32 == low32, [A, A+reserve_size) lies inside [lo, hi), and
++ * every byte of it lies in free regions (adjacent free regions count together). 0 if none.
++ * The map need not be sorted. low32 must be below 2^32. */
++uint64_t gm_pick_base(const gm_region *map, size_t n, uint64_t lo, uint64_t hi,
++                      uint64_t reserve_size, uint64_t low32);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/runtime/recomp32/guest_mem_selftest.c b/runtime/recomp32/guest_mem_selftest.c
+index 3775b6f..8114f65 100644
+--- a/runtime/recomp32/guest_mem_selftest.c
++++ b/runtime/recomp32/guest_mem_selftest.c
+@@ -212,7 +212,8 @@ int main(void)
+         fprintf(stderr, "R16: overlapping commit -> 1 OS call (the new 0x80000 bytes); across 2 gaps -> 2 calls of 0x%x\n", pg);
+     }
+     CHECK(guest_mem_in_window(G2H(0x7FFFFFF0u)) && !guest_mem_in_window(&local));
+-    CHECK(guest_mem_init(0x80000000ull, 0) != 0);             /* double init fails loudly */
++    CHECK(guest_mem_init(0x80000000ull, 0) == 0);             /* same size again: idempotent, nothing moves */
++    CHECK(guest_mem_init(0x40000000ull, 0) != 0);             /* another size fails loudly */
+ 
+     /* window-end boundary: last byte is guest 0x7FFFFFFF, one past the end is rejected */
+     CHECK(H2G((char *)g_mem_base + GUEST_WINDOW_SIZE - 1) == 0x7FFFFFFFu);
+diff --git a/runtime/win32hle/guest_alloc.c b/runtime/win32hle/guest_alloc.c
+index 3afa567..e0802e5 100644
+--- a/runtime/win32hle/guest_alloc.c
++++ b/runtime/win32hle/guest_alloc.c
+@@ -92,6 +92,11 @@ int guest_alloc_init(uint32_t lo, uint32_t hi) {
+     if (g_arena_hi) return 0;
+ #ifdef GA_COMMIT_STEP
+     if (hi <= lo) { fprintf(stderr, "[guest_alloc] empty arena [0x%08X,0x%08X)\n", lo, hi); return -1; }
++    if ((uint64_t)hi > guest_mem_window_size()) {
++        fprintf(stderr, "[guest_alloc] arena [0x%08X,0x%08X) reaches past the guest window (0x%llX bytes)\n",
++                lo, hi, (unsigned long long)guest_mem_window_size());
++        return -1;
++    }
+     g_arena_lo = g_commit_hi = lo;
+     g_arena_hi = hi;
+     if (ga_commit_to(hi - lo < GA_COMMIT_STEP ? hi : lo + GA_COMMIT_STEP)) {
