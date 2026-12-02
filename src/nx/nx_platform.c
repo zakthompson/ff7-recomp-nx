@@ -14,14 +14,13 @@
 /* The game's audio while parked (src/hle/ff7_dsound.c, FFNx's audio.cpp), as the Android layer uses them. */
 extern void ff7_dsound_suspend(int on) __attribute__((weak));
 extern void ff7r_ffnx_audio_suspend(int on) __attribute__((weak));
-/* Leave the game: WM_CLOSE to its window on the game thread, as Android's Select+Start+Leave does. */
-extern void hle_post_message(uint32_t hwnd, uint32_t message, uint32_t wParam, uint32_t lParam);
-extern uint32_t hle_first_hwnd(void);
-
+/* Applet messages (focus, operation mode, exit request) are pumped by nx_main.c's main thread, the only caller of
+ * appletMainLoop: the park below and a display-size change both depend on that pump to refresh what
+ * appletGetFocusState and nwindowGetDimensions read. The game thread only reads. */
 static NWindow *g_nw;
 static nx_display g_disp;
 static int g_parked;
-static int g_closing;
+static int g_hooks_logged;
 static PadState g_pad;
 static Mutex g_pad_lock;
 static uint64_t g_phys_buttons;   /* the player's buttons as XInput bits, before ff7_pad_finish (M2-R20) */
@@ -65,36 +64,24 @@ void *ff7_platform_window(int *width, int *height)
 void *ff7_platform_frame_window(void)
 {
     platform_init();
-    if (!appletMainLoop() && !g_closing) {   /* the system asks the application to exit */
-        g_closing = 1;
-        const uint32_t hwnd = hle_first_hwnd();
-        nx_logf("nx: exit requested: WM_CLOSE to window 0x%X", (unsigned)hwnd);
-        if (hwnd) hle_post_message(hwnd, 0x0010u /* WM_CLOSE */, 0, 0);
-    }
     nx_focus_action a = nx_focus_step(&g_parked, (int)appletGetFocusState());
     if (a == NX_PARK) {
         nx_logf("nx: in the background (HOME menu or sleep): game paused");
+        if (!g_hooks_logged && (!ff7_dsound_suspend || !ff7r_ffnx_audio_suspend)) {
+            g_hooks_logged = 1;
+            nx_logf("nx: WARNING: audio suspend hook(s) not linked (ff7_dsound_suspend %s, ff7r_ffnx_audio_suspend %s): "
+                    "that audio keeps playing while parked",
+                    ff7_dsound_suspend ? "linked" : "MISSING", ff7r_ffnx_audio_suspend ? "linked" : "MISSING");
+        }
         if (ff7_dsound_suspend) ff7_dsound_suspend(1);
         if (ff7r_ffnx_audio_suspend) ff7r_ffnx_audio_suspend(1);
-        while (g_parked) {
-            svcSleepThread(50ll * 1000 * 1000);
-            if (!appletMainLoop() && !g_closing) {
-                g_closing = 1;
-                const uint32_t hwnd = hle_first_hwnd();
-                nx_logf("nx: exit requested while parked: WM_CLOSE to window 0x%X", (unsigned)hwnd);
-                if (hwnd) hle_post_message(hwnd, 0x0010u, 0, 0);
-                g_parked = 0;   /* let the game see the close */
-                break;
-            }
-            a = nx_focus_step(&g_parked, (int)appletGetFocusState());
-            if (a == NX_RESUME) break;
-        }
+        while (nx_focus_step(&g_parked, (int)appletGetFocusState()) != NX_RESUME)
+            svcSleepThread(50ll * 1000 * 1000);   /* nx_main's pump updates the focus state */
         a = NX_RESUME;
     }
     if (a == NX_RESUME) {
         if (ff7r_ffnx_audio_suspend) ff7r_ffnx_audio_suspend(0);
         if (ff7_dsound_suspend) ff7_dsound_suspend(0);
-        g_parked = 0;
         nx_logf("nx: back in focus: game resumed");
     }
     return g_nw;
@@ -109,6 +96,7 @@ void *ff7_platform_companion_window(int *width, int *height)
 
 int ff7_platform_keyboard_state(unsigned char keys[256])
 {
+    platform_init();
     memset(keys, 0, 256);
     HidKeyboardState st;
     if (hidGetKeyboardStates(&st, 1) < 1) return 0;
