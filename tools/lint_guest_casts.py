@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Find raw guest<->host casts that bypass G2H/H2G/G2HT (runtime/recomp32/guest_mem.h).
+
+Flags, outside guest_mem.{h,c}, guest_mem_posix.c and the allowlist:
+  (T *)(uintptr_t)expr                 guest address used as a host pointer
+  (uint32_t)(uintptr_t)expr            host pointer squeezed into a guest address
+  reinterpret_cast<T *>(static_cast<uintptr_t>(x)) / (uintptr_t)(x) / reinterpret_cast<uintptr_t>
+  static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)) and (uint32_t)reinterpret_cast<uintptr_t>(p)
+
+A line carrying a `/* host-only */` marker is exempt (pure host pointer work, e.g. pthread ids).
+Allowlist lines are `path:pattern  # why`; path is a suffix/glob of the file path and pattern
+is a regex searched in the offending source line.
+
+Usage: lint_guest_casts.py [--allow FILE] <files or dirs...>   exit 1 if any finding.
+"""
+import argparse
+import fnmatch
+import os
+import re
+import sys
+
+EXEMPT_FILES = {"guest_mem.h", "guest_mem.c", "guest_mem_posix.c"}
+EXTS = (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".inl")
+MARKER = "host-only"
+
+_Q = r"(?:(?:const|volatile)\s+)*"
+_UPTR = r"\(\s*(?:std::)?uintptr_t\s*\)"
+_U32 = r"\(\s*(?:u?int32_t|uint32|u32|unsigned(?:\s+int)?|DWORD)\s*\)"
+_CAST_UPTR = r"static_cast\s*<\s*(?:std::)?uintptr_t\s*>\s*\(|reinterpret_cast\s*<\s*(?:std::)?uintptr_t\s*>\s*\("
+PATTERNS = [
+    # (T *)(uintptr_t)expr, incl. (const volatile char *), (struct foo **)
+    re.compile(r"\(\s*" + _Q + r"[A-Za-z_][\w:\s]*?[\w>]\s*\*[\s*]*(?:const\s*)?\)\s*" + _UPTR),
+    # (uint32_t)(uintptr_t)expr
+    re.compile(_U32 + r"\s*" + _UPTR),
+    # (uint32_t)reinterpret_cast<uintptr_t>(p) / static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p))
+    re.compile(_U32 + r"\s*reinterpret_cast\s*<\s*(?:std::)?uintptr_t\s*>"),
+    re.compile(r"static_cast\s*<\s*(?:u?int32_t|uint32|u32|unsigned(?:\s+int)?)\s*>\s*\(\s*(?:" + _CAST_UPTR + r")"),
+    # reinterpret_cast<T *>(static_cast<uintptr_t>(x)) / reinterpret_cast<T *>((uintptr_t)x)
+    re.compile(r"reinterpret_cast\s*<[^<>;]*\*\s*>\s*\(\s*(?:" + _CAST_UPTR + r"|" + _UPTR + r")"),
+]
+
+
+def strip_noise(src):
+    """Blank out comments, string and char literals, keeping every newline (and column)."""
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        two = src[i:i + 2]
+        if two == "//":
+            while i < n and src[i] != "\n":
+                out.append(" "); i += 1
+        elif two == "/*":
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append("".join(ch if ch == "\n" else " " for ch in src[i:j])); i = j
+        elif c in "\"'":
+            q = c; out.append(q); i += 1
+            while i < n and src[i] != q and src[i] != "\n":
+                if src[i] == "\\" and i + 1 < n and src[i + 1] != "\n":
+                    out.append("  "); i += 2
+                else:
+                    out.append(" "); i += 1
+            if i < n and src[i] == q:
+                out.append(q); i += 1
+        else:
+            out.append(c); i += 1
+    return "".join(out)
+
+
+def load_allow(path):
+    rules = []
+    if not path or not os.path.exists(path):
+        return rules
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.split("#", 1)[0].strip()
+            if not line or ":" not in line:
+                continue
+            fpat, pat = line.split(":", 1)
+            rules.append((fpat.strip(), re.compile(pat.strip())))
+    return rules
+
+
+def allowed(path, text, rules):
+    p = path.replace("\\", "/")
+    for fpat, rx in rules:
+        if (p == fpat or p.endswith("/" + fpat) or fnmatch.fnmatch(p, fpat)) and rx.search(text):
+            return True
+    return False
+
+
+def scan_text(path, src, rules=()):
+    """Return [(line, text)] findings for one file's source."""
+    if os.path.basename(path) in EXEMPT_FILES:
+        return []
+    raw_lines = src.split("\n")
+    clean = strip_noise(src)
+    line_starts, pos = [], 0
+    for ln in clean.split("\n"):
+        line_starts.append(pos); pos += len(ln) + 1
+    seen, found = set(), []
+    for rx in PATTERNS:
+        for m in rx.finditer(clean):
+            lineno = clean.count("\n", 0, m.start()) + 1
+            if lineno in seen:
+                continue
+            text = raw_lines[lineno - 1].strip()
+            # marker may sit on the line or on the next line of a wrapped statement end
+            if MARKER in raw_lines[lineno - 1] or allowed(path, raw_lines[lineno - 1], rules):
+                continue
+            seen.add(lineno)
+            found.append((lineno, text))
+    return sorted(found)
+
+
+def iter_files(paths):
+    for p in paths:
+        if os.path.isdir(p):
+            for root, dirs, files in os.walk(p):
+                dirs.sort()
+                for fn in sorted(files):
+                    if fn.endswith(EXTS):
+                        yield os.path.join(root, fn)
+        elif os.path.exists(p):
+            yield p
+        else:
+            print(f"lint_guest_casts: no such path: {p}", file=sys.stderr)
+
+
+def main(argv=None):
+    here = os.path.dirname(os.path.abspath(__file__))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--allow", default=os.path.join(here, "..", "config", "guest_casts_allow.txt"))
+    ap.add_argument("paths", nargs="+")
+    a = ap.parse_args(argv)
+    rules = load_allow(a.allow)
+    total = 0
+    for f in iter_files(a.paths):
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            src = fh.read()
+        for lineno, text in scan_text(f, src, rules):
+            print(f"{f}:{lineno}: raw guest cast: {text}")
+            total += 1
+    print(f"{total} raw guest cast finding(s)")
+    return 1 if total else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
