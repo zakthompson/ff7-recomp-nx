@@ -1,6 +1,6 @@
 diff --git a/runtime/recomp32/guest_mem.c b/runtime/recomp32/guest_mem.c
 new file mode 100644
-index 0000000..55ea210
+index 0000000..e018cc0
 --- /dev/null
 +++ b/runtime/recomp32/guest_mem.c
 @@ -0,0 +1,148 @@
@@ -9,7 +9,7 @@ index 0000000..55ea210
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
-+#if defined(NDEBUG) && !defined(RECOMP_FLAT_MEMORY)
++#ifdef NDEBUG
 +#include <stdatomic.h>
 +#endif
 +
@@ -306,10 +306,10 @@ index 0000000..d830125
 +#endif
 diff --git a/runtime/recomp32/guest_mem_selftest.c b/runtime/recomp32/guest_mem_selftest.c
 new file mode 100644
-index 0000000..78fa610
+index 0000000..dcf9c06
 --- /dev/null
 +++ b/runtime/recomp32/guest_mem_selftest.c
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,144 @@
 +/* guest_mem_selftest.c: build with guest_mem.c guest_mem_posix.c; add -DRECOMP_FLAT_MEMORY for the
 + * flat variant. Prints "guest_mem selftest ok" and exits 0. */
 +#include "guest_mem.h"
@@ -361,6 +361,13 @@ index 0000000..78fa610
 +}
 +
 +/* Fork a child that does what `mode` says with a bad pointer; returns the wait status, stderr in buf. */
++/* One call site, never inlined, and not a tail call (a tail call would report the loop's unrolled call sites). */
++__attribute__((noinline)) static void bad_h2g_once(const void *p)
++{
++    uint32_t g = H2G(p);
++    __asm__ volatile("" : : "r"(g) : "memory");   /* keeps the bad_ptr call from becoming a tail call */
++}
++
 +static int run_child(int mode, char *buf, size_t cap)
 +{
 +    int local = 0, pfd[2];
@@ -372,7 +379,7 @@ index 0000000..78fa610
 +        close(pfd[0]); dup2(pfd[1], 2);
 +        if (mode == 0) { H2G(&local); }                                       /* a stack pointer */
 +        else if (mode == 1) { H2G((char *)g_mem_base + GUEST_WINDOW_SIZE); }  /* one past the end */
-+        else for (int i = 0; i < 3; i++) H2G(&local);                         /* one call site, three calls */
++        else for (int i = 0; i < 3; i++) bad_h2g_once(&local);                /* one call site, three calls */
 +        _exit(0);
 +    }
 +    close(pfd[1]);
