@@ -1,0 +1,140 @@
+// test_title.cpp - the automatic title-screen check (FF7_TEST_TITLE=1; M2 Task 9, and Task 16 on
+// the console before the manual check). Ticked once per frame from ffnx_recomp::step_code, next to
+// quickboot_frame. Off unless FF7_TEST_TITLE=1.
+//
+// The boot runs the logo movies (skipped without FFmpeg) and then the credits (MODE_CREDITS: the
+// staff names over the Prelude, about 400 frames a name at FFNx's 39 FPS, ~5 minutes before the
+// title). Once the credits' music is playing (FFNx's music channel 0) the test presses Start, as a
+// player (and quickboot.cpp) would, once a second until the credits end. If no music has started
+// 20 s into the credits it says so and presses anyway (tools/run_headless_mac.sh then fails the
+// run on the missing music trace).
+//
+// Once the game has been on the title menu (driver mode MODE_MAIN_MENU) for 1500 ms it logs
+//   [nx-test] title reached after <ms> ms, cursor <c>        (ms since the start, ff7_boot_t0)
+// presses Down for 100 ms (an injected press, as the launcher's), waits 500 ms, reads the title
+// cursor again and logs
+//   [nx-test] cursor <c0> -> <c1>
+// then exits: 0 if the cursor moved, 3 if not. The title opens on Continue (1) and the menu wraps,
+// so the expected line is "cursor 1 -> 0". If the title has not been reached 120 s after the
+// start it logs the last mode and exits 4.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <time.h>
+#include "common.h"
+#include "globals.h"
+#include "log.h"
+#include "audio.h"
+
+extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // the platform layer (src/host, src/android, src/nx)
+extern "C" long long ff7_boot_t0;                                 // src/host/ff7_boot.c (CLOCK_MONOTONIC ms)
+
+namespace {
+
+constexpr unsigned short PAD_DOWN = 0x0002, PAD_START = 0x0010;   // XInput
+// title menu: 0 New Game, 1 Continue (quickboot.cpp's TITLE_CURSOR, found with FF7_MEMDIFF)
+constexpr uint32_t TITLE_CURSOR = 0x00DD6F24u;
+// PRESS_MS: one step of the cursor. The title menu repeats a held direction after ~150 ms (9
+// frames at 60 FPS) and wraps, so the planned 250 ms hold moved it twice, back where it started
+// (1 -> 0 -> 1); 100 ms is one move at any frame rate down to 10 FPS.
+constexpr long long HOLD_MS = 1500, PRESS_MS = 100, SETTLE_MS = 500, GIVE_UP_MS = 120000;
+constexpr long long SKIP_EVERY_MS = 1000, SKIP_HOLD_MS = 100, SKIP_NO_MUSIC_MS = 20000;
+
+enum class Phase { off, wait_title, pressing, settling, done };
+Phase g_phase;                  // off until the first frame reads FF7_TEST_TITLE
+bool g_checked;
+uint32_t g_mode = ~0u;
+long long g_mode_since, g_phase_since;
+int g_cursor0;
+long long g_skip_last = -1;     // the last Start press in the credits (-1: none yet)
+
+long long now_ms() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+int title_cursor() { return *gva_ptr<volatile uint8_t>(TITLE_CURSOR); }
+
+[[noreturn]] void finish(int code) {
+    std::fflush(stderr);
+    std::exit(code);
+}
+
+}  // namespace
+
+namespace ffnx_recomp {
+
+void test_title_frame() {
+    if (!g_checked) {
+        g_checked = true;
+        const char *e = std::getenv("FF7_TEST_TITLE");
+        if (e && !std::strcmp(e, "1")) {
+            g_phase = Phase::wait_title;
+            std::fprintf(stderr, "[nx-test] FF7_TEST_TITLE=1: waiting for the title screen (up to %lld s)\n", GIVE_UP_MS / 1000);
+        }
+    }
+    if (g_phase == Phase::off || g_phase == Phase::done) return;
+
+    const long long t = now_ms();
+    struct game_mode *m = getmode_cached();
+    const uint32_t mode = m ? m->driver_mode : ~0u;
+    if (mode != g_mode) {
+        std::fprintf(stderr, "[nx-test] mode %d after %lld ms\n", (int)mode, t - ff7_boot_t0);
+        if (g_phase == Phase::wait_title) ff7_platform_pad_inject(0);   // a credits press ends with the credits
+        g_mode = mode;
+        g_mode_since = t;
+    }
+
+    switch (g_phase) {
+    case Phase::wait_title:
+        if (mode == MODE_CREDITS) {
+            const bool music = nxAudioEngine.isMusicPlaying(0);
+            if (g_skip_last < 0 && (music || t - g_mode_since >= SKIP_NO_MUSIC_MS)) {
+                if (music)
+                    std::fprintf(stderr, "[nx-test] credits: music %u playing after %lld ms; pressing Start to go to the title\n",
+                                 nxAudioEngine.currentMusicId(0), t - ff7_boot_t0);
+                else
+                    std::fprintf(stderr, "[nx-test] credits: no music %lld ms into the credits; pressing Start to go to the title\n",
+                                 t - g_mode_since);
+                g_skip_last = t - SKIP_EVERY_MS;
+            }
+            if (g_skip_last >= 0) {
+                if (t - g_skip_last >= SKIP_EVERY_MS) { ff7_platform_pad_inject(PAD_START); g_skip_last = t; }
+                else if (t - g_skip_last >= SKIP_HOLD_MS) ff7_platform_pad_inject(0);
+            }
+        }
+        if (mode == MODE_MAIN_MENU && t - g_mode_since >= HOLD_MS) {
+            g_cursor0 = title_cursor();
+            std::fprintf(stderr, "[nx-test] title reached after %lld ms, cursor %d\n", t - ff7_boot_t0, g_cursor0);
+            ff7_platform_pad_inject(PAD_DOWN);
+            g_phase = Phase::pressing;
+            g_phase_since = t;
+        } else if (t - ff7_boot_t0 > GIVE_UP_MS) {
+            std::fprintf(stderr, "[nx-test] title not reached after %lld s; last mode %d (for %lld ms)\n",
+                         GIVE_UP_MS / 1000, (int)mode, t - g_mode_since);
+            g_phase = Phase::done;
+            finish(4);
+        }
+        break;
+    case Phase::pressing:
+        if (t - g_phase_since >= PRESS_MS) {
+            ff7_platform_pad_inject(0);
+            g_phase = Phase::settling;
+            g_phase_since = t;
+        }
+        break;
+    case Phase::settling:
+        if (t - g_phase_since >= SETTLE_MS) {
+            const int c1 = title_cursor();
+            std::fprintf(stderr, "[nx-test] cursor %d -> %d\n", g_cursor0, c1);
+            g_phase = Phase::done;
+            finish(c1 != g_cursor0 ? 0 : 3);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+}  // namespace ffnx_recomp

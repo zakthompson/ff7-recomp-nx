@@ -5,11 +5,14 @@
  * usage: ff7_headless <game dir containing ff7_en.exe and data/>
  */
 #include <stdio.h>
+#include <string.h>
 #include "ff7_boot.h"
+#include "ff7_pad_common.h"
 
+/* No display: FFNx's renderer runs bgfx's Noop backend on a nominal 1280x720 surface. */
 void *ff7_platform_window(int *width, int *height) {
-    if (width) *width = 0;
-    if (height) *height = 0;
+    if (width) *width = 1280;
+    if (height) *height = 720;
     return NULL;
 }
 
@@ -26,11 +29,21 @@ int ff7_platform_keyboard_state(unsigned char keys[256]) {
     return 0;
 }
 
-int ff7_platform_pad_state(unsigned index, ff7_pad_state *out) { (void)index; (void)out; return 0; }
+/* Pad 0 is a controller nobody holds: it carries only the presses injected for the player
+ * (src/ffnx_port/test_title.cpp, quickboot.cpp), finished as on Android and the Switch
+ * (src/host/ff7_pad_common.c: the game's button mapping applied). */
+int ff7_platform_pad_state(unsigned index, ff7_pad_state *out) {
+    if (index != 0) return 0;
+    memset(out, 0, sizeof *out);
+    ff7_pad_finish(out, 0);
+    return 1;
+}
 void ff7_platform_pad_rumble(unsigned index, unsigned short l, unsigned short r) { (void)index; (void)l; (void)r; }
-void ff7_platform_pad_inject(unsigned short buttons) { (void)buttons; }
+void ff7_platform_pad_inject(unsigned short buttons) { ff7_pad_set_inject(buttons); }
+/* The player's own buttons: none here (an injected press is not the player's, and quickboot.cpp
+ * stops at the player's first press). */
 int ff7_platform_pad_buttons(void) { return 0; }
-void ff7_platform_pad_autofire(int on) { (void)on; }
+void ff7_platform_pad_autofire(int on) { ff7_pad_set_autofire(on); }
 void ff7_platform_rumble(int amplitude, int ms) { (void)amplitude; (void)ms; }
 
 int main(int argc, char **argv) {

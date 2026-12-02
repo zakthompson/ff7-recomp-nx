@@ -16,8 +16,23 @@
 #   The states (build/headless-mac/allbases.XXXXXX) are deleted when every check passes and
 #   kept, with their path printed, when any fails.
 #
-# usage: bash tools/run_headless_mac.sh [--trace] [--all-bases] [extra args to ff7_headless]
+# THE FFNx RUN (M2 Task 9):   bash tools/run_headless_mac.sh --ffnx --all-bases
+#   build/headless-mac-ffnx (FFNx linked, bgfx Noop, null SoLoud, FF7_AUDIO_OUT=null) from boot
+#   through the logos and the credits to the title screen, with FF7_TEST_TITLE=1
+#   (src/ffnx_port/test_title.cpp): "[nx-test] title reached", then an injected Down moves the
+#   title cursor ("[nx-test] cursor 0 -> 1") and the run exits 0. Each run gets a fresh run
+#   directory ($BUILD/run.XXXXXX): ff7_en.exe and data/ linked from game/, shaders/ linked to
+#   build/shaders (tools/compile_shaders.sh), FFNx's FFNx.*.toml tables, and FFNx.toml = FFNx's
+#   defaults with renderer_backend = 2 (Noop: the default case of
+#   Renderer::getUserChosenRenderer), external_audio_sample_rate = 48000, trace_music = true and
+#   trace_sfx = true. A run passes when it exits 0 with both [nx-test] lines and no crash
+#   report, and its FFNx.log (kept as logs/headless-mac-N.FFNx.log) holds an
+#   NxAudioEngine::playMusic trace line. --all-bases runs the three bases (no save-state
+#   cycle); the run directories are deleted when all pass and kept when any fails.
+#
+# usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
+#   --ffnx           the FFNx run above (build/headless-mac-ffnx; with --trace -ffnx-trace)
 #   --all-bases      the regression run above (single run otherwise)
 # Environment:
 #   FF7_GUEST_BASE   single run: host address of the guest window, hex (default 0x10000000000;
@@ -35,15 +50,19 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-BUILD="$ROOT/build/headless-mac"
-ALL=0
+ALL=0; TRACE=0; FFNX=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --trace) BUILD="$ROOT/build/headless-mac-trace"; shift ;;
+    --trace) TRACE=1; shift ;;
+    --ffnx) FFNX=1; shift ;;
     --all-bases) ALL=1; shift ;;
     *) break ;;
   esac
 done
+BUILD="$ROOT/build/headless-mac"
+[ "$FFNX" = 1 ] && BUILD="$BUILD-ffnx"
+[ "$TRACE" = 1 ] && BUILD="$BUILD-trace"
+GAME_DIR="$ROOT/game"
 BIN="$BUILD/ff7_headless"
 [ -x "$BIN" ] || { echo "error: $BIN not built (bash tools/build_headless_mac.sh)" >&2; exit 1; }
 [ -f "$ROOT/game/ff7_en.exe" ] || { echo "error: game/ff7_en.exe missing (see game/README.md)" >&2; exit 1; }
@@ -51,8 +70,34 @@ BIN="$BUILD/ff7_headless"
 # logs/ (gitignored) lives on the store volume like build/.
 if [ ! -e "$ROOT/logs" ]; then mkdir -p "$FF7_NX_STORE/logs"; ln -s "$FF7_NX_STORE/logs" "$ROOT/logs"; fi
 
+if [ "$FFNX" = 1 ]; then
+  # the build's sound output must be the null one (cmake/ff7core.cmake FF7_AUDIO_OUT)
+  grep -qx 'FF7_AUDIO_OUT:STRING=null' "$BUILD/CMakeCache.txt" \
+    || { echo "error: $BUILD is not built with FF7_AUDIO_OUT=null (bash tools/build_headless_mac.sh --ffnx)" >&2; exit 1; }
+  export FF7_TEST_TITLE=1
+  [ -f "$ROOT/build/shaders/FFNx.flat.vk.frag" ] || { echo "error: build/shaders missing (bash tools/compile_shaders.sh)" >&2; exit 1; }
+fi
+
 TIMEOUT="${FF7_RUN_TIMEOUT:-300}"
 WATCHDOG="${FF7_WATCHDOG:-60}"
+
+# make_run_dir: a fresh FFNx run directory (see the header); sets GAME_DIR.
+make_run_dir() {
+  local misc="$ROOT/external/FFNx/misc" k
+  GAME_DIR="$(mktemp -d "$BUILD/run.XXXXXX")"
+  ln -s "$ROOT/game/ff7_en.exe" "$GAME_DIR/ff7_en.exe"
+  ln -s "$ROOT/game/data" "$GAME_DIR/data"
+  ln -s "$ROOT/build/shaders" "$GAME_DIR/shaders"   # the Vulkan set: FFNx reads it for Noop too
+  cp "$misc"/FFNx.*.toml "$GAME_DIR/"
+  sed -e 's/^renderer_backend = .*/renderer_backend = 2/' \
+      -e 's/^external_audio_sample_rate = .*/external_audio_sample_rate = 48000/' \
+      -e 's/^trace_music = .*/trace_music = true/' \
+      -e 's/^trace_sfx = .*/trace_sfx = true/' \
+      "$misc/FFNx.toml" > "$GAME_DIR/FFNx.toml"
+  for k in 'renderer_backend = 2' 'external_audio_sample_rate = 48000' 'trace_music = true' 'trace_sfx = true'; do
+    grep -qx "$k" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set '$k' (FFNx's defaults changed?)" >&2; exit 1; }
+  done
+}
 
 # run_one BASE SAVESTATE_DIR TEST(0|1) [args]: one run; sets RC and LOG.
 run_one() {
@@ -73,12 +118,56 @@ run_one() {
     echo "[run_headless_mac] env -i ${envs[*]}"
   } | tee -a "$LOG"
   set +e
-  env -i "${envs[@]}" perl -e 'alarm shift @ARGV; exec @ARGV or die "exec: $!"' "$TIMEOUT" "$BIN" "$ROOT/game" "$@" 2>&1 | tee -a "$LOG"
+  env -i "${envs[@]}" perl -e 'alarm shift @ARGV; exec @ARGV or die "exec: $!"' "$TIMEOUT" "$BIN" "$GAME_DIR" "$@" 2>&1 | tee -a "$LOG"
   RC=${PIPESTATUS[0]}
   set -e
   if [ "$RC" = 142 ]; then echo "[run_headless_mac] timed out after $TIMEOUT s (FF7_RUN_TIMEOUT)" | tee -a "$LOG"; fi
   echo "[run_headless_mac] exit $RC; log $LOG" | tee -a "$LOG"
+  if [ "$FFNX" = 1 ]; then
+    if [ -f "$GAME_DIR/FFNx.log" ]; then cp "$GAME_DIR/FFNx.log" "${LOG%.log}.FFNx.log"; else : > "${LOG%.log}.FFNx.log"; fi
+    echo "[run_headless_mac] FFNx.log: ${LOG%.log}.FFNx.log (run directory $GAME_DIR)" | tee -a "$LOG"
+  fi
 }
+
+# check_ffnx: the last FFNx run passed (see the header); prints why not and returns 1 otherwise.
+# a piece of music started (NxAudioEngine::playMusic, FFNx audio.cpp; the credits' Prelude before
+# the title), not just the engine reading its config
+MUSIC_RE='NxAudioEngine::playMusic: '
+check_ffnx() {
+  local why=() music
+  [ "$RC" = 0 ] || why+=("exit $RC, not 0")
+  grep -qF '[nx-test] title reached after' "$LOG" || why+=("no '[nx-test] title reached'")
+  grep -qE '^\[nx-test\] cursor [0-9]+ -> [0-9]+$' "$LOG" || why+=("no '[nx-test] cursor'")
+  ! grep -qE 'SIGSEGV|SIGBUS' "$LOG" || why+=("crash report")
+  music="$(grep -E "$MUSIC_RE" "${LOG%.log}.FFNx.log" | head -n 1 || true)"
+  [ -n "$music" ] || why+=("no NxAudioEngine::playMusic trace in FFNx.log")
+  grep -E '^\[nx-test\] (title reached|cursor)' "$LOG" | sed 's/^/[run_headless_mac]   /'
+  [ -z "$music" ] || echo "[run_headless_mac]   music: $music"
+  if [ ${#why[@]} -ne 0 ]; then echo "[run_headless_mac] FAIL: ${why[*]}"; return 1; fi
+  return 0
+}
+
+if [ "$FFNX" = 1 ]; then
+  BASES=("${FF7_GUEST_BASE:-0x10000000000}")
+  [ "$ALL" = 1 ] && BASES=(0x10000000000 0x18000000000 0x10080000000)
+  SUMMARY=(); FAILS=0; DIRS=()
+  for b in "${BASES[@]}"; do
+    make_run_dir; DIRS+=("$GAME_DIR")
+    run_one "$b" "$GAME_DIR/savestates" 0 "$@"
+    if check_ffnx; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+    SUMMARY+=("$ok  title + cursor + music at $b  (exit $RC, $(basename "$LOG"))")
+  done
+  echo
+  echo "[run_headless_mac] --ffnx summary:"
+  printf '  %s\n' "${SUMMARY[@]}"
+  if [ "$FAILS" = 0 ]; then
+    rm -rf "${DIRS[@]}"
+    echo "[run_headless_mac] --ffnx: all ${#SUMMARY[@]} runs passed"
+    exit 0
+  fi
+  echo "[run_headless_mac] --ffnx: $FAILS of ${#SUMMARY[@]} runs FAILED; run directories kept: ${DIRS[*]}"
+  exit 1
+fi
 
 if [ "$ALL" = 0 ]; then
   run_one "${FF7_GUEST_BASE:-0x10000000000}" "${FF7_SAVESTATE_DIR:-$BUILD/savestates}" "${FF7_SAVESTATE_TEST:-0}" "$@"

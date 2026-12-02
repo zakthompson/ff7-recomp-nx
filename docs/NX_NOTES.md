@@ -32,7 +32,10 @@ failed.
   `tools/build_headless_mac.sh`, `tools/run_headless_mac.sh --all-bases` (window bases
   0x10000000000, 0x18000000000 and 0x10080000000, plus the save-state cycle),
   `tools/interp_difftest.sh 6000 4` and `tools/build_headless_android_flat.sh` (the flat,
-  Android arm64 NDK build of the headless runner: a link check, it doesn't run on the Mac).
+  Android arm64 NDK build of the headless runner: a link check, it doesn't run on the Mac),
+  `tools/nx/build_switch2.sh --core`, `tools/build_headless_mac.sh --ffnx` and
+  `tools/run_headless_mac.sh --ffnx --all-bases` (boot to the title through FFNx at the three
+  bases; see "M2 Mac bring-up").
 
 Prerequisites, checked before anything runs (a missing one is listed and the check exits 2):
 the repo venv's python (`$FF7_NX_STORE/venv/bin/python3`, which `tools/env.sh` sets as
@@ -44,6 +47,69 @@ The scripts are bash: run them as `bash tools/<name>.sh`, not from zsh. `tools/e
 sourced from zsh as well (to get `$PY` and `$HOST_CC` in an interactive shell).
 `tools/test_guest_mem.sh --no-docker` skips its Docker runs explicitly (logged); without the
 flag, a missing Docker is a failure.
+
+## M2 Mac bring-up
+
+`bash tools/run_headless_mac.sh --ffnx --all-bases` (M2 Task 9): the lifted game with FFNx in
+base-offset mode and bgfx's Noop renderer, from boot to the title screen, at the window bases
+0x10000000000, 0x18000000000 and 0x10080000000. `FF7_TEST_TITLE=1`
+(`src/ffnx_port/test_title.cpp`) waits for `MODE_MAIN_MENU` (FFNx's driver mode) to hold for
+1500 ms, presses Down for 100 ms and reads the title cursor 500 ms later. The cursor is the byte
+at guest 0x00DD6F24 (0 New Game, 1 Continue), the address `quickboot.cpp` already used
+(`TITLE_CURSOR`, found with FF7_MEMDIFF). Passing at all three bases (2026-12-02): `[nx-test]
+title reached after ~13000 ms, cursor 1`, `[nx-test] cursor 1 -> 0`, exit 0, and FFNx.log's
+`NxAudioEngine::playMusic: credits_PRE (95) on channel #0` (the Prelude, at the credits' start).
+FFNx patch numbers: nx-0006 and nx-0007 (nx-0005 stays reserved for Task 13's SoLoud null mix,
+ruling M2-R13/M2-R17). Each cause found and fixed on the way:
+
+- **Noop rejected at renderer start.** The Android check after `bgfx::init` treats any renderer
+  but Vulkan/GLES as a failed start and exits. Fix (`patches/ffnx/nx-0006-noop-renderer-headless`): Noop, when it is
+  the renderer asked for (`renderer_backend = 2`), is logged and accepted.
+- **Noop has no shader set.** `updateRendererShaderPaths` gives Noop no suffix, so FFNx looked
+  for `shaders/FFNx.post.smooth.vert` and stopped. bgfx's front end still parses each shader
+  binary (its uniforms) under Noop. Fix (nx-0006): Noop reads the Vulkan set (`.vk`, the
+  Switch's); the run directory links `shaders/` to `build/shaders` (Task 8).
+- **A guest pointer through `...` faulted in `common_flip`** (SIGSEGV in `snprintf`, at
+  0x334027c0: below 4 GB, a guest VA used as a host pointer). `strcpy_s(title, 1024,
+  VREF(game_object, window_title))` expands to `snprintf("%s", gptr<char>)`: a `gptr<T>` passed
+  through a variadic call arrives as its 4-byte VA, not the host pointer (no conversion runs
+  for `...`). The census and the lint don't see it (no cast). Clang does: `-Wclass-varargs`,
+  or `-Wformat` where the callee has a format attribute (snprintf; FFNx builds with
+  `-Wno-format`). A syntax-only pass over every FFNx and port TU without `_FORTIFY_SOURCE`
+  found 21 such arguments (window title, texture names in `_snprintf` and traces, `file->name`
+  in 10 file traces, two `0x%X` of `image_data`/`palette_entry`). Fix
+  (`patches/ffnx/nx-0007-gptr-through-varargs`): `.get()` for
+  `%s`, `.va()` for the `0x%X` traces (the guest address, as on Windows). Enforced:
+  `cmake/ffnx.cmake` adds `-Werror=class-varargs -Werror=format` (Clang, base mode) to the
+  FFNx and port sources, `-Wno-error=format-truncation` for FFNx's 16-byte version buffer.
+- **Movies (ruling M2-R16).** The boot plays `eidoslogo.avi` and `sqlogo.avi` before the
+  credits; the FFmpeg stub stopped the run there. Fix (`src/ffnx_port/movies_no_ffmpeg.cpp`):
+  `ffmpeg_prepare_movie` logs `[ffnx] movie <name> skipped: built without FFmpeg` and returns 0
+  frames, the first update reports the end (FFNx sets the game's `movie_end`), and a looping
+  movie "plays" until the game stops it.
+- **The credits take ~5 minutes, not under 120 s.** After the logos the game is in
+  `MODE_CREDITS` (the staff names over the Prelude) at FFNx's 39 FPS. Measured: the name counter
+  (guest 0xF4F324) steps every ~400 frames (~10 s) and the credits wait for it to reach 0x1D, so
+  the title comes ~5 minutes after the start, past the 120 s limit (the run ended with exit 4,
+  last mode 15). Not a port fault: the frames, the game's state machine and the music all ran.
+  Fix (`test_title.cpp`): once the credits' music is playing (FFNx channel 0) the test presses
+  Start once a second until the credits end, as a player and `quickboot.cpp` do (logged as
+  `[nx-test] credits: music 95 playing after <ms> ms; pressing Start to go to the title`; with no
+  music 20 s into the credits it presses anyway and the runner fails the music check). The title
+  comes ~13 s after the start.
+- **The title opens on Continue, and a 250 ms Down moved the cursor twice.** The cursor is 1
+  when the title appears (no save files), and the menu repeats a held direction after ~150 ms
+  (9 frames at 60 FPS) and wraps: Down held 250 ms went 1 -> 0 -> 1 (`cursor 1 -> 1`, exit 3).
+  Fix: Down is held 100 ms (one move at any frame rate down to 10 FPS), so the check reads
+  `cursor 1 -> 0`, not the plan's `0 -> 1`.
+- **Headless pad and window** (`src/host/ff7_headless_main.c`): pad 0 is connected and carries
+  only injected presses, through `ff7_pad_finish` (`src/host/ff7_pad_common.c`, the game's
+  button mapping), as on Android and the Switch; `ff7_platform_pad_buttons` (the player's own
+  buttons) stays 0, since `quickboot.cpp` stops at a real press. The window is NULL at 1280x720.
+- **Left as is:** `could not open file C:\FF7\ff7input.cfg` (a fresh install has none; the
+  pad works without it, as on Android), `COULD NOT CHANGE TO DIRECTORY C:\FF7\save` (no saves
+  in the run directory), and one `GLITCH: Non-uniform scaling: 0.000000` as the credits start
+  (frame 361, every base; not followed up).
 
 ## Memory spike (Task 9)
 
