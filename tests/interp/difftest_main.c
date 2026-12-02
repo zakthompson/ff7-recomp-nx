@@ -1,12 +1,25 @@
-/* difftest_main.c - the x86 interpreter against the lift, on real ff7_en code (Windows host).
+/* difftest_main.c - the x86 interpreter against the lift, on real ff7_en code.
  *
- * The exe image is mapped at its own VAs (0x400000..) and a scratch region (pointer targets,
- * stack) at 0x01000000..0x03000000, both with write-watch so every page a run writes is
+ * The exe image is mapped at its VAs (0x400000..) and a scratch region (pointer targets,
+ * stack) at 0x01000000..0x03000000, both with write tracking so every page a run writes is
  * found and restored. Each case runs lifted and interpreted from the same random state; a
  * case where either faults is counted apart (an invalid random pointer). See
  * tools/interp_difftest.py and tools/interp_difftest.sh.
+ *
+ * Windows (flat memory): both regions sit at their own host VAs, with MEM_WRITE_WATCH.
+ * POSIX (base mode, macOS/Linux): both regions are committed in the guest window
+ * (guest_mem.c, host = g_mem_base + va; FF7_GUEST_BASE picks the base) and kept read-only;
+ * the first write to a page faults, the handler records it and makes it writable.
  */
+#ifdef _WIN32
 #include <windows.h>
+#else
+#ifdef RECOMP_FLAT_MEMORY
+#error "difftest_main.c: flat memory is the Windows build; POSIX hosts run base mode"
+#endif
+#include <signal.h>
+#include <sys/mman.h>
+#endif
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +31,9 @@ uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;
 double g_st[8];
 int g_fp_top;
 uint16_t g_fpu_cw = 0x027F;
-ptrdiff_t g_mem_base;
+#ifdef _WIN32
+ptrdiff_t g_mem_base;          /* flat (0); elsewhere guest_mem.c owns it */
+#endif
 uint32_t g_fs_base, g_gs_base, g_cur_func;
 uint16_t g_seg_cs, g_seg_ds, g_seg_es, g_seg_fs, g_seg_gs, g_seg_ss;
 uint64_t g_mm[8];
@@ -50,12 +65,15 @@ void x86_interp_test_reset(void);
 #define IMG_SIZE 0x00B6F000u
 #define SCR_LO 0x01000000u
 #define SCR_SIZE 0x02000000u
+#define PAGE_MAX 16384u                                     /* largest host page handled */
+#define IMG_SPAN ((IMG_SIZE + PAGE_MAX - 1) & ~(PAGE_MAX - 1))   /* the image, whole pages */
+static uint32_t g_pg = 4096;                               /* write-tracking granularity */
 static uint8_t *g_img_pristine, *g_scr_pristine;
 
 static uint64_t g_rng;
 static uint32_t rnd(void) { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17; return (uint32_t)(g_rng >> 11); }
 
-typedef struct { uint32_t addr; uint8_t data[4096]; } page_t;
+typedef struct { uint32_t addr; uint8_t data[PAGE_MAX]; } page_t;
 #define MAX_PAGES 64
 typedef struct {
     uint32_t r[8];
@@ -69,6 +87,62 @@ typedef struct {
     const char *why;
 } snap_t;
 
+static const uint8_t *page_of(const snap_t *s, uint32_t a);
+
+#ifndef _WIN32
+/* Write watch without the OS. Both regions are read-only between runs; the first write to a
+ * page faults, on_fault records the page and makes it writable, and collect_pages restores it
+ * and protects it again. Any other fault is the run's own (an invalid random pointer): inside
+ * a guarded run it unwinds to run_lifted/run_interp_seh, outside one it crashes. */
+#define DIRTY_MAX ((IMG_SPAN + SCR_SIZE) / 4096u)
+static uint32_t g_dirty[DIRTY_MAX];
+static volatile unsigned g_ndirty;
+static uint8_t g_is_dirty[(SCR_LO + SCR_SIZE) >> 12];
+static sigjmp_buf g_fault_jmp;
+static volatile sig_atomic_t g_guarded;
+
+static int track_page(uint32_t va) {                       /* 1 if newly made writable */
+    va &= ~(g_pg - 1);
+    if (!((va >= IMG_LO && va < IMG_LO + IMG_SPAN) || (va >= SCR_LO && va < SCR_LO + SCR_SIZE))) return 0;
+    if (g_is_dirty[va >> 12] || g_ndirty >= DIRTY_MAX) return 0;
+    if (mprotect(G2H_RAW(va), g_pg, PROT_READ | PROT_WRITE)) return 0;
+    g_is_dirty[va >> 12] = 1;
+    g_dirty[g_ndirty++] = va;
+    return 1;
+}
+
+static void on_fault(int sig, siginfo_t *si, void *uc) {
+    (void)uc;
+    uintptr_t h = (uintptr_t)si->si_addr, b = (uintptr_t)g_mem_base;
+    if (h >= b && h - b < 0x100000000ull) {
+        uint32_t va = (uint32_t)(h - b);
+        /* the page, and the next one for an access that straddles it (a CPU may report the
+         * access's first byte when only its tail faults) */
+        int n = track_page(va);
+        if (va <= 0xFFFFFFFFu - 64u) n += track_page(va + 64u);
+        if (n) return;                                     /* retry the access */
+    }
+    if (g_guarded) { g_guarded = 0; siglongjmp(g_fault_jmp, 1); }
+    signal(sig, SIG_DFL);                                  /* the harness's own fault: crash */
+}
+
+static void collect_pages(snap_t *s) {
+    s->npages = 0;
+    for (unsigned i = 0; i < g_ndirty; i++) {
+        uint32_t a = g_dirty[i];
+        uint8_t *h = G2H_RAW(a);
+        if (s->npages < MAX_PAGES) {
+            s->pages[s->npages].addr = a;
+            memcpy(s->pages[s->npages].data, h, g_pg);
+            s->npages++;
+        }
+        memcpy(h, page_of(NULL, a), g_pg);                 /* restore */
+        mprotect(h, g_pg, PROT_READ);
+        g_is_dirty[a >> 12] = 0;
+    }
+    g_ndirty = 0;
+}
+#else
 static void collect_pages(snap_t *s) {
     s->npages = 0;
     const uint32_t lo[2] = { IMG_LO, SCR_LO }, size[2] = { IMG_SIZE, SCR_SIZE };
@@ -94,9 +168,11 @@ static void collect_pages(snap_t *s) {
         ResetWriteWatch((PVOID)(uintptr_t)lo[ri], size[ri]);           /* forget the restores */
     }
 }
+#endif
 
+/* The page at a as the snapshot saw it (NULL: the pristine page). */
 static const uint8_t *page_of(const snap_t *s, uint32_t a) {
-    for (int i = 0; i < s->npages; i++) if (s->pages[i].addr == a) return s->pages[i].data;
+    for (int i = 0; s && i < s->npages; i++) if (s->pages[i].addr == a) return s->pages[i].data;
     return a >= SCR_LO ? g_scr_pristine + (a - SCR_LO) : g_img_pristine + (a - IMG_LO);
 }
 
@@ -167,6 +243,7 @@ static void save(snap_t *o) {
     collect_pages(o);
 }
 
+#ifdef _WIN32
 static int run_lifted(void (*fn)(void)) {
     __try { fn(); } __except (EXCEPTION_EXECUTE_HANDLER) { return 1; }
     return 0;
@@ -176,10 +253,25 @@ static int run_interp_seh(uint32_t a, uint32_t b) {
     __try { x86_interp_test_range(a, b); } __except (EXCEPTION_EXECUTE_HANDLER) { return 1; }
     return 0;
 }
+#define unguard() ((void)0)
+#else
+static int run_lifted(void (*fn)(void)) {
+    if (sigsetjmp(g_fault_jmp, 1)) return 1;
+    g_guarded = 1; fn(); g_guarded = 0;
+    return 0;
+}
+
+static int run_interp_seh(uint32_t a, uint32_t b) {
+    if (sigsetjmp(g_fault_jmp, 1)) return 1;
+    g_guarded = 1; x86_interp_test_range(a, b); g_guarded = 0;
+    return 0;
+}
+#define unguard() (g_guarded = 0)                         /* the interpreter refused mid-run */
+#endif
 
 static int run_interp(uint32_t a, uint32_t b, const char **why) {
     *why = NULL;
-    if (setjmp(x86_interp_test_jmp)) { *why = x86_interp_test_why; return 2; }
+    if (setjmp(x86_interp_test_jmp)) { unguard(); *why = x86_interp_test_why; return 2; }
     return run_interp_seh(a, b);
 }
 
@@ -197,15 +289,34 @@ int main(int argc, char **argv) {
     const char *image = argc > 1 ? argv[1] : "image.bin";
     int seeds = argc > 2 ? atoi(argv[2]) : 4;
     int verbose_max = argc > 3 ? atoi(argv[3]) : 60;
+#ifdef _WIN32
     void *img = VirtualAlloc((LPVOID)(uintptr_t)IMG_LO, IMG_SIZE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_EXECUTE_READWRITE);
     void *scr = VirtualAlloc((LPVOID)(uintptr_t)SCR_LO, SCR_SIZE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
     if (img != (void *)(uintptr_t)IMG_LO || scr != (void *)(uintptr_t)SCR_LO) { printf("cannot map guest memory at its VAs\n"); return 2; }
+#else
+    /* A 4 GB window, not GUEST_WINDOW_SIZE: every 32-bit random pointer then lands in reserved
+     * (PROT_NONE) space and faults, never in a host mapping next to a 2 GB window. */
+    g_pg = (uint32_t)guest_mem_os_page_size();
+    if (g_pg > PAGE_MAX || guest_mem_init(0x100000000ull, 0) ||
+        guest_mem_commit(IMG_LO, IMG_LO + IMG_SPAN) || guest_mem_commit(SCR_LO, SCR_LO + SCR_SIZE)) {
+        printf("cannot map guest memory in the guest window\n"); return 2;
+    }
+    printf("guest window at %p (page %u)\n", (void *)g_mem_base, g_pg);
+    void *img = G2H_RAW(IMG_LO), *scr = G2H_RAW(SCR_LO);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_fault;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+#endif
     FILE *f = fopen(image, "rb");
     if (!f) { printf("cannot read %s\n", image); return 2; }
     size_t got = fread(img, 1, IMG_SIZE, f);
     fclose(f);
     if (got < 0x3B6000u) { printf("short image\n"); return 2; }
-    g_img_pristine = malloc(IMG_SIZE);
+    g_img_pristine = calloc(1, IMG_SPAN);
     memcpy(g_img_pristine, img, IMG_SIZE);
     g_scr_pristine = malloc(SCR_SIZE);
     g_rng = 0x9E3779B97F4A7C15ull;
@@ -214,8 +325,12 @@ int main(int argc, char **argv) {
         memcpy(g_scr_pristine + i, &v, 4);
     }
     memcpy(scr, g_scr_pristine, SCR_SIZE);
+#ifdef _WIN32
     ResetWriteWatch(img, IMG_SIZE);
     ResetWriteWatch(scr, SCR_SIZE);
+#else
+    if (mprotect(img, IMG_SPAN, PROT_READ) || mprotect(scr, SCR_SIZE, PROT_READ)) { printf("cannot protect guest memory\n"); return 2; }
+#endif
 
     unsigned pass = 0, fail = 0, faults = 0, refused = 0, shown = 0;
     for (unsigned ci = 0; ci < difftest_case_count; ci++) {
@@ -266,7 +381,7 @@ int main(int argc, char **argv) {
                 for (int p = 0; p < S->npages; p++) {
                     uint32_t a = S->pages[p].addr;
                     const uint8_t *x = page_of(&g_A, a), *y = page_of(&g_B, a);
-                    if (memcmp(x, y, 4096)) {
+                    if (memcmp(x, y, g_pg)) {
                         int o = 0; while (x[o] == y[o]) o++;
                         snprintf(diff + strlen(diff), sizeof diff - strlen(diff), " mem[%08X] %02X/%02X", a + (uint32_t)o, x[o], y[o]);
                         pass2 = 2; break;
@@ -295,13 +410,13 @@ int main(int argc, char **argv) {
         static const uint8_t fn2[] = { 0x81, 0xC1, 0xE8, 0x03, 0x00, 0x00, 0xC3 };   /* add ecx, 1000; ret */
         static const uint8_t fn3[] = { 0xB9, 0x05, 0, 0, 0, 0xE2, 0xFE, 0xE9, 0, 0, 0, 0 };   /* mov ecx,5; loop $; jmp NATIVE2 */
         const uint32_t F1 = 0x01001000u, F2 = 0x01001100u, F3 = 0x01001200u;
-        memcpy((void *)(uintptr_t)F1, fn1, sizeof fn1);
-        memcpy((void *)(uintptr_t)F2, fn2, sizeof fn2);
-        memcpy((void *)(uintptr_t)F3, fn3, sizeof fn3);
+        memcpy(G2H_RAW(F1), fn1, sizeof fn1);
+        memcpy(G2H_RAW(F2), fn2, sizeof fn2);
+        memcpy(G2H_RAW(F3), fn3, sizeof fn3);
         uint32_t r1 = NATIVE1 - (F1 + 18), r2 = F2 - (F1 + 23), r3 = NATIVE2 - (F3 + 12);
-        memcpy((void *)(uintptr_t)(F1 + 14), &r1, 4);
-        memcpy((void *)(uintptr_t)(F1 + 19), &r2, 4);
-        memcpy((void *)(uintptr_t)(F3 + 8), &r3, 4);
+        memcpy(G2H_RAW(F1 + 14), &r1, 4);
+        memcpy(G2H_RAW(F1 + 19), &r2, 4);
+        memcpy(G2H_RAW(F3 + 8), &r3, 4);
         int ok = 1;
         if (setjmp(x86_interp_test_jmp)) { printf("control flow: interpreter refused: %s\n", x86_interp_test_why); ok = 0; }
         else {
@@ -318,7 +433,7 @@ int main(int argc, char **argv) {
                 printf("tail jump FAIL: eax %u ecx %u esp %08X\n", g_eax, g_ecx, g_esp); ok = 0;
             }
         }
-        { snap_t tmp; collect_pages(&tmp); }
+        { static snap_t tmp; collect_pages(&tmp); }
         printf("control flow: %s\n", ok ? "pass" : "FAIL");
         if (!ok) fail++;
     }

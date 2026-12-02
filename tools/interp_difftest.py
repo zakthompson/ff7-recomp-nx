@@ -10,7 +10,7 @@ per-instruction flag effects), the x87 stack and every memory page either wrote.
 
 usage: py tools/interp_difftest.py <out dir> [max runs = 6000] [per form = 12]
 """
-import json, os, random, sys
+import gzip, json, os, random, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -124,7 +124,9 @@ def main():
     open(os.path.join(out, "image.bin"), "wb").write(img)
     info = analyze_pe(exe)
     iat = build_iat_map(info)
-    fds = json.load(open(os.path.join(ROOT, "analysis", "catalog.json")))["functions"]
+    cat = os.path.join(ROOT, "analysis", "catalog.json")      # a local catalog run, else the committed one
+    fds = json.load(open(cat) if os.path.exists(cat) else
+                    gzip.open(os.path.join(ROOT, "config", "catalog.json.gz"), "rt"))["functions"]
     md = Cs(CS_ARCH_X86, CS_MODE_32)
     md.detail = True
     lifter = Lifter(iat_map=iat, func_names={}, lifted={fd["address"] for fd in fds}, precise_carry=True)
