@@ -3,7 +3,12 @@
  */
 #ifndef FF7_HLE_H
 #define FF7_HLE_H
+#include <stdint.h>
 #include "win32hle.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Where the guest believes it is installed. Paths under it map to the host game root
  * (ff7_paths.c re-roots any absolute path at its first component found there). */
@@ -47,10 +52,18 @@ const char *ff7_guest_cwd(void);
 void ff7_restore_guest_cwd(const char *cwd);   /* save states */
 int ff7_set_guest_cwd(const char *guest_path);
 
+/* The calling host thread's id (gettid on Linux/Android, the thread id on Darwin, svcGetThreadId on
+ * Horizon). Host-only: an id for the log and the lock owner, never a guest address. */
+uint32_t ff7_thread_id(void);
+
 /* Give the machine lock to another guest thread and take it back (a blocking wait). */
 void hle_yield_machine(void);
 
 /* Register every FF7 shim module. Call before recomp_host_init(). */
 void ff7_hle_register(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

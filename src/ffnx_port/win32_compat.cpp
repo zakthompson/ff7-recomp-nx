@@ -57,7 +57,8 @@ BOOL QueryPerformanceFrequency(LARGE_INTEGER *f) { f->QuadPart = 1000000000ll; r
 void Sleep(DWORD ms) { if (ms) usleep(ms * 1000u); else sched_yield(); }
 DWORD GetLastError(void) { return t_last_error; }
 void SetLastError(DWORD e) { t_last_error = e; }
-DWORD GetCurrentThreadId(void) { return (DWORD)gettid(); }
+extern "C" uint32_t ff7_thread_id(void);   /* src/hle/ff7_kernel32.c (ff7_hle.h) */
+DWORD GetCurrentThreadId(void) { return (DWORD)ff7_thread_id(); }
 DWORD GetCurrentProcessId(void) { return (DWORD)getpid(); }
 void OutputDebugStringA(LPCSTR s) { fputs(s, stderr); }
 DWORD timeGetTime(void) { return GetTickCount(); }

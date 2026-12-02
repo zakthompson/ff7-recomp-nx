@@ -33,10 +33,14 @@
 
 #if defined(__APPLE__)
 #include <pthread.h>
-static uint32_t guest_tid(void) { uint64_t t = 0; pthread_threadid_np(NULL, &t); return (uint32_t)t; }   /* host-only: an id, never an address */
+uint32_t ff7_thread_id(void) { uint64_t t = 0; pthread_threadid_np(NULL, &t); return (uint32_t)t; }   /* host-only: an id, never an address */
+#elif defined(__SWITCH__)
+#include <switch.h>
+uint32_t ff7_thread_id(void) { u64 id = 0; svcGetThreadId(&id, CUR_THREAD_HANDLE); return (uint32_t)id; }   /* host-only */
 #else
-static uint32_t guest_tid(void) { return (uint32_t)gettid(); }   /* host-only: an id, never an address */
+uint32_t ff7_thread_id(void) { return (uint32_t)gettid(); }   /* host-only: an id, never an address */
 #endif
+static uint32_t guest_tid(void) { return ff7_thread_id(); }
 
 /* ------------------------------------------------------------------ heaps
  * Every guest heap shares the guest arena; the handle only has to be unique and
@@ -263,8 +267,16 @@ static uint64_t unix_to_filetime(time_t t) { return (uint64_t)t * 10000000ull + 
 static void k_FileTimeToLocalFileTime(void) {
     uint64_t v = filetime_of(A32(0));
     time_t s = (time_t)((v - EPOCH_DIFF_100NS) / 10000000ull);
+#ifndef __SWITCH__
     struct tm lt; localtime_r(&s, &lt);
-    put_filetime(A32(1), v + (uint64_t)((int64_t)lt.tm_gmtoff * 10000000ll));
+    int64_t gmtoff = lt.tm_gmtoff;
+#else
+    /* Horizon's newlib has no tm_gmtoff and the homebrew has no time zone: UTC offset 0. */
+    static int logged;
+    if (!logged) { logged = 1; fprintf(stderr, "[ff7] FileTimeToLocalFileTime: Horizon has no time zone here, UTC offset 0\n"); }
+    int64_t gmtoff = 0;
+#endif
+    put_filetime(A32(1), v + (uint64_t)(gmtoff * 10000000ll));
     RET(1, 2);
 }
 static void k_FileTimeToSystemTime(void) {

@@ -6,6 +6,8 @@
  * ".\\data\\movies\\...", or absolute ones built from its install path
  * ("C:\\Program Files\\...\\data\\..."). Mapping:
  *
+ *   0. a path with a device prefix ("sdmc:/": two or more characters, then ":/") or a leading
+ *      "/" is already a host path and is used as is (mods apply under the game root);
  *   1. backslashes become slashes;
  *   2. a drive letter ("C:") is dropped, and an absolute path is re-rooted at the game
  *      root from its first component that exists there case-insensitively ("data", a
@@ -80,12 +82,20 @@ int ff7_set_guest_cwd(const char *guest_path) {
     return 0;
 }
 
+/* "sdmc:/..." (Horizon's SD card), "usb:/...": a device prefix of two or more characters then
+ * ":/". One character is a Windows drive letter ("C:/"), which keeps its meaning below. */
+static int has_device_prefix(const char *s) {
+    size_t k = 0;
+    while (isalnum((unsigned char)s[k]) || s[k] == '_' || s[k] == '-') k++;
+    return k >= 2 && s[k] == ':' && s[k + 1] == '/';
+}
+
 const char *hle_host_path(const char *guest, char *buf, unsigned n) {
     if (path_trace < 0) path_trace = getenv("FF7_PATH_TRACE") != NULL;
     if (!guest || !n) return guest;
     /* A host absolute path (FFNx builds some from its base directory): already real. The
      * game's own rooted paths use backslashes or a drive letter. */
-    if (guest[0] == '/') {
+    if (guest[0] == '/' || has_device_prefix(guest)) {
         /* FFNx appends Windows-style parts to its base directory ("<base>/data\lang-en"). */
         snprintf(buf, n, "%s", guest);
         for (char *p = buf; *p; p++) if (*p == '\\') *p = '/';

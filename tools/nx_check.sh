@@ -79,6 +79,7 @@ LINT_PATHS=(external/pcrecomp/runtime/win32hle external/pcrecomp/runtime/recomp3
 step lint            "$PY" tools/lint_guest_casts.py "${LINT_PATHS[@]}"
 step pytest          "$PY" -m pytest -q tests/lint tests/nx
 step test_guest_mem  bash tools/test_guest_mem.sh
+step test_paths      bash tools/test_paths.sh
 step pcrecomp_selftests bash tools/run_pcrecomp_selftests.sh
 step test_mods       bash tools/test_mods.sh
 step setup_guard     bash tests/nx/test_setup_guard.sh
@@ -88,6 +89,7 @@ if [ "$TIER" = full ]; then
   else skip run_headless_mac_all_bases "build_headless_mac failed"; fi
   step interp_difftest bash tools/interp_difftest.sh 6000 4
   step build_headless_android_flat bash tools/build_headless_android_flat.sh
+  step switch2_core    bash tools/nx/build_switch2.sh --core
 fi
 
 fails=0

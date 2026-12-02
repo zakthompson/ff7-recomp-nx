@@ -122,7 +122,12 @@ add_library(ff7_core STATIC
   $<TARGET_OBJECTS:ff7_guest>)
 # Guest memory in both models: guest_mem.c holds the one g_mem_base (0 when flat) and the
 # commit/committed bookkeeping; guest_mem_posix.c is the POSIX window layer (empty when flat).
-target_sources(ff7_core PRIVATE "${RT}/recomp32/guest_mem.c" "${RT}/recomp32/guest_mem_posix.c")
+target_sources(ff7_core PRIVATE "${RT}/recomp32/guest_mem.c")
+if(NOT NINTENDO_SWITCH)
+  target_sources(ff7_core PRIVATE "${RT}/recomp32/guest_mem_posix.c")
+endif()
+# Switch (Horizon has no mmap): the window layer (the guest_mem_os_* functions) is the console
+# platform's own file, added by the NX project, not guest_mem_posix.c.
 target_include_directories(ff7_core PUBLIC "${RT}/recomp32" "${RT}/win32hle" "${GEN}" "${HOST}" "${FF7HLE}" "${BRIDGE}" "${MODS}"
   PRIVATE "${FF7_DEPS}/lzma" "${FF7_DEPS}/pugixml/src")
 target_compile_definitions(ff7_core PUBLIC ${FF7_GUEST_DEFS})
@@ -133,14 +138,22 @@ target_include_directories(ff7_core PRIVATE "${FF7_ROOT}/src/interp")
 set_source_files_properties("${FF7_ROOT}/src/interp/x86_interp.c" PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing;-ffp-contract=off;-O2")
 target_compile_features(ff7_core PUBLIC cxx_std_17)
 set_target_properties(ff7_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(ff7_core PUBLIC m z)    # z: save states (ff7_savestate.c)
+if(NINTENDO_SWITCH)
+  # Static libounce: no dl, no pthread to name. zlib (save states, ff7_savestate.c) is a Switch 1
+  # portlib the Switch 2 toolchain finds second.
+  find_path(FF7_ZLIB_INCLUDE zlib.h REQUIRED)
+  target_include_directories(ff7_core PRIVATE "${FF7_ZLIB_INCLUDE}")
+  target_link_libraries(ff7_core PUBLIC m z)
+else()
+  target_link_libraries(ff7_core PUBLIC m z)    # z: save states (ff7_savestate.c)
+endif()
 if(FF7_AUDIO_OUT STREQUAL "aaudio")
   target_link_libraries(ff7_core PUBLIC aaudio)    # ff7_audio_out_aaudio.c (ff7_dsound.c mixer)
 endif()
 if(ANDROID)
   target_link_libraries(ff7_core PUBLIC log)       # ff7_crash.c: __android_log_assert (the headless runner too)
 endif()
-if(NOT ANDROID)
+if(NOT ANDROID AND NOT NINTENDO_SWITCH)
   target_link_libraries(ff7_core PUBLIC pthread)
 endif()
 

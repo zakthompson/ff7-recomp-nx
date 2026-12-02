@@ -5,24 +5,33 @@
  * safe, which is acceptable for a process that is about to exit.
  */
 #define _GNU_SOURCE
+#ifndef __SWITCH__
 #include <dlfcn.h>
+#endif
 #include <signal.h>
-#if defined(__APPLE__)
+#if defined(__SWITCH__)
+/* Horizon: no ucontext, no dladdr, no fault signals to catch (a fault is the system's crash report). */
+#elif defined(__APPLE__)
 #include <sys/ucontext.h>   /* <ucontext.h> is the deprecated makecontext API on Darwin */
 #else
 #include <ucontext.h>
 #endif
+#ifndef __SWITCH__
 #include <unwind.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#ifndef __SWITCH__
 #include <sys/mman.h>
+#endif
 #include "recomp_types.h"
 #include "win32hle.h"
 
 extern const char *g_cur_import;
 void ff7_trace_dump(int last);
 
+#ifndef __SWITCH__   /* signal + dladdr handler: not on Horizon */
 /* The host pc / link register at the fault, from the signal's ucontext. */
 #if defined(__APPLE__) && defined(__aarch64__)
 #define CRASH_PC(u) ((uintptr_t)(u)->uc_mcontext->__ss.__pc)
@@ -56,11 +65,13 @@ static _Unwind_Reason_Code bt_frame(struct _Unwind_Context *ctx, void *arg) {
     return _URC_NO_REASON;
 }
 
+#endif /* !__SWITCH__ */
+
 /* True when the 4 guest bytes at va are mapped (mincore fails with ENOMEM on unmapped pages).
  * Base memory: the whole guest window is reserved (mapped, PROT_NONE where not committed), so
  * mapped is not enough -- ask the kernel whether the bytes can be read: write() of them to a
  * pipe fails with EFAULT instead of faulting. */
-#ifndef RECOMP_FLAT_MEMORY
+#if !defined(RECOMP_FLAT_MEMORY) && !defined(__SWITCH__)
 #include <errno.h>
 #include <fcntl.h>
 static int g_probe[2] = { -1, -1 };
@@ -72,6 +83,13 @@ static int guest_readable(uint32_t va) {
     return 1;
 }
 #endif
+#ifdef __SWITCH__
+/* Horizon: the window is committed in pieces through guest_mem_commit; ask its bookkeeping (no
+ * mincore, no EFAULT probe: nothing here may fault while dumping). */
+static int guest_mapped(uint32_t va) {
+    return (uint64_t)va + 4 <= GUEST_WINDOW_SIZE && guest_mem_committed(va, va + 4u);
+}
+#else
 static int guest_mapped(uint32_t va) {
     long pg = sysconf(_SC_PAGESIZE);
     unsigned char v[2];
@@ -84,6 +102,7 @@ static int guest_mapped(uint32_t va) {
     return (uint64_t)va + 4 <= GUEST_WINDOW_SIZE && guest_readable(va);
 #endif
 }
+#endif
 static int guest_text(uint32_t v) { return v >= 0x00401000u && v < 0x007BA000u; }
 
 /* The guest call chain: the ebp frame links, then return-address-like values on the top of the guest stack. */
@@ -108,6 +127,7 @@ static void guest_stack_dump(void) {
 }
 
 __attribute__((weak)) void ff7_interp_dump(void);    /* src/interp/x86_interp.c */
+#ifndef __SWITCH__   /* the signal handler and its test: Horizon has no sigaction fault path, no dladdr */
 static struct sigaction g_old_action[NSIG];   /* the handlers ours replaced, chained to after the dump */
 static void on_fault(int sig, siginfo_t *si, void *uc) {
 #if defined(CRASH_PC)
@@ -182,6 +202,15 @@ static void *test_abort(void *arg) {
     abort();
 }
 
+#endif /* !__SWITCH__ */
+
+#ifdef __SWITCH__
+void ff7_install_crash_handler(void) {
+    /* A fault on Horizon ends the process through the system's own crash report; the guest dump (the
+     * regions above) is for the Switch bring-up's own handler. Nothing to install here. */
+    fprintf(stderr, "[ff7] crash handler: none on Horizon (the watchdog still runs)\n");
+}
+#else
 void ff7_install_crash_handler(void) {
 #ifndef RECOMP_FLAT_MEMORY
     if (g_probe[0] < 0 && pipe(g_probe) == 0) {
@@ -207,6 +236,7 @@ void ff7_install_crash_handler(void) {
         if (pthread_create(&t, NULL, test_abort, (void *)(uintptr_t)atoi(ta)) == 0) pthread_detach(t);   /* host-only */
     }
 }
+#endif
 
 /* ---- watchdog (FF7_WATCHDOG=<seconds>): a sampling profile of the lifted program.
  * Every period it samples g_cur_func (the last lifted function entered) for one second

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Builds and runs tests/hle/test_paths.c on the host: src/hle/ff7_paths.c against the test's own
+# getcwd/stat/opendir stubs (renamed in via -D) and a stub mod redirect. Output goes to build/test_paths.
+# usage: bash tools/test_paths.sh
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+O="$ROOT/build/test_paths"; mkdir -p "$O"
+CC="${CC:-clang}"
+# The macros apply to ff7_paths.c only (its own getcwd/stat/opendir calls), not to the test.
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/external/pcrecomp/runtime/win32hle" -I"$ROOT/external/pcrecomp/runtime/recomp32" \
+  -I"$ROOT/src/mods" -Dgetcwd=test_getcwd -Dstat=test_stat -Dopendir=test_opendir \
+  -c "$ROOT/src/hle/ff7_paths.c" -o "$O/ff7_paths.o"
+"$CC" -O1 -g -Wall -Werror -c "$ROOT/tests/hle/test_paths.c" -o "$O/test_paths.o"
+"$CC" "$O/ff7_paths.o" "$O/test_paths.o" -o "$O/test_paths"
+"$O/test_paths"

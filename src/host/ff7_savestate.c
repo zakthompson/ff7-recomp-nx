@@ -64,6 +64,12 @@ static uint64_t host_depth_at(void *frame) {
     if (!top) {
 #if defined(__APPLE__)
         top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());   /* the stack's high end */
+#elif defined(__SWITCH__)
+        /* Horizon has no pthread_getattr_np. A thread's stack bounds are not in svcGetInfo for the
+         * current thread either (InfoType_StackRegion* is the process's stack-mapping region), so
+         * the depth is unknown: states are applied without the depth check, said once. */
+        static int logged;
+        if (!logged) { logged = 1; fprintf(stderr, "[ff7] savestate: host stack depth unavailable on Horizon; the depth check is skipped\n"); }
 #else
         pthread_attr_t a;
         void *base; size_t size;
