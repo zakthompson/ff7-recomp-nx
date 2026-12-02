@@ -1,18 +1,46 @@
-// ff7nx-bringup: the first Switch 2 NRO with graphics (M2 Task 11). nx_startup (logs, launch check, env.txt, crash
-// readback), then bgfx's Vulkan renderer (OunceVK, statically linked) on nwindowGetDefault(), clearing the screen for
-// a few seconds or until a button is pressed. Every step goes to sdmc:/ff7-recomp-nx/logs/nx.log.
-// Built by tools/nx/build_switch2.sh --bringup into build/nx-bringup/ff7nx-bringup.nro. Task 14 extends it into the
-// full console bring-up.
+// ff7nx-bringup: the console bring-up NRO (M2 Tasks 11 and 14). One launch checks the platform layer before the game
+// exists on the console. In order:
+//   nx_startup     logs, the launch check (an album/applet launch ends here with its message), the heap split
+//   cores          svcGetInfo(CoreMask); a short test thread on each core 0..3 (the game thread runs on core 1)
+//   guest window   guest_mem_init(2 GB window), 1 GB committed in 32 MB steps: fresh pages read zero, a pattern
+//                  written and verified per step and again over the whole 1 GB, then zeroed; the window's release is
+//                  registered with atexit (it must run before the heap restore)
+//   audio          ff7_audio_out_open(48000): a 440 Hz sine while Y is held, silence otherwise
+//   Vulkan         bgfx on OunceVK (no fallback) on ff7_platform_window, clearing to a colour that cycles each
+//                  second; A, B, X, Y set red, green, blue, white
+//   pad            the game's path, ff7_platform_pad_state (nx_pad_to_xinput + ff7_pad_finish), checked against
+//                  the raw HID buttons on every face-button press
+//   display/focus  every operation-mode change, window-size change and focus step (park/resume), logged
+//   exit           Plus (or the system's exit request): "bringup done", then atexit closes the audio, releases the
+//                  guest window and restores the heap
+// Every step goes to sdmc:/ff7-recomp-nx/logs/nx.log. Lines a script can judge start "[check] PASS" or
+// "[check] FAIL"; lines for a person to read start "[check] INFO". Built by tools/nx/build_switch2.sh --bringup into
+// build/nx-bringup/ff7nx-bringup.nro.
+//
+// The applet pump (M2-R25): main is the only thread that calls appletMainLoop, once per loop iteration. It does not
+// call ff7_platform_frame_window: that parks inside itself until appletGetFocusState leaves Background, and the
+// focus state only changes when appletMainLoop runs - on this same thread, so it would never return. The loop calls
+// the pure steps it is built on, nx_focus_step and nx_display_poll, itself (and ff7_platform_window for the size).
 #include <bgfx/bgfx.h>
+#include <atomic>
 #include <cinttypes>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 #include <switch.h>
 
+#include "ff7_audio_out.h"
+#include "ff7_boot.h"
+#include "guest_mem.h"
+#include "nx_display.h"
+#include "nx_guest_window.h"
 #include "nx_heap.h"
 #include "nx_launch.h"
 #include "nx_log.h"
+#include "nx_pad_map.h"
 #include "nx_startup.h"
 
 // bgfx's Vulkan start-up trace (patches/bgfx/0004, extended to NX by 0011): in release builds the renderer's
@@ -21,11 +49,291 @@ extern "C" const char *ff7_bgfx_vk_trace();
 
 namespace {
 
-constexpr uint32_t kRunSeconds = 5;
 constexpr uint32_t kReset = BGFX_RESET_VSYNC;
-// One clear colour per second (RGBA), so a photo or a look at the screen shows frames are presented.
-constexpr uint32_t kColours[] = {0x2050c0ff, 0xc03020ff, 0x20a040ff, 0xc0a020ff, 0x8020c0ff};
+constexpr uint32_t kMaxSeconds = 15 * 60;   // a forgotten bring-up ends itself (logged)
+// One clear colour per second (RGBA) while no face button is held: none of them is red, green, blue or white.
+constexpr uint32_t kCycle[] = {0x8020c0ff, 0xc0a020ff, 0x20a0a0ff, 0xc06020ff, 0x404040ff};
+constexpr uint64_t kGuestWindow = 0x80000000ull;   // guest 0..2 GB
+constexpr uint64_t kCommit = 1ull << 30;            // 1 GB committed
+constexpr uint64_t kStep = 32ull << 20;             // in 32 MB steps
+constexpr uint32_t kRate = 48000;
+constexpr double kToneHz = 440.0;
+constexpr float kToneGain = 0.25f;
 
+// ---- [check] lines ----------------------------------------------------------------------------------------------
+unsigned g_pass, g_fail;
+char g_failed[8][160];   // the first failures, repeated in the summary
+
+void vcheck(bool ok, const char *fmt, va_list ap)
+{
+    char text[480];
+    vsnprintf(text, sizeof text, fmt, ap);
+    nx_logf("[check] %s %s", ok ? "PASS" : "FAIL", text);
+    if (ok) {
+        ++g_pass;
+    } else {
+        if (g_fail < sizeof g_failed / sizeof g_failed[0]) {   // cut to fit
+            const size_t len = strnlen(text, sizeof g_failed[0] - 1);
+            memcpy(g_failed[g_fail], text, len);
+            g_failed[g_fail][len] = 0;
+        }
+        ++g_fail;
+    }
+}
+
+__attribute__((format(printf, 2, 3))) bool check(bool ok, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vcheck(ok, fmt, ap);
+    va_end(ap);
+    return ok;
+}
+
+__attribute__((format(printf, 1, 2))) void info(const char *fmt, ...)
+{
+    char text[480];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    nx_logf("[check] INFO %s", text);
+}
+
+uint64_t us_since(uint64_t t0) { return (armGetSystemTick() - t0) * 1000000 / armGetSystemTickFreq(); }
+uint64_t ms_since(uint64_t t0) { return us_since(t0) / 1000; }
+
+const char *op_mode_name(int m)
+{
+    return m == AppletOperationMode_Handheld ? "handheld" : m == AppletOperationMode_Console ? "docked" : "?";
+}
+const char *focus_name(int f)
+{
+    return f == AppletFocusState_InFocus ? "InFocus" : f == AppletFocusState_OutOfFocus ? "OutOfFocus"
+           : f == AppletFocusState_Background ? "Background" : "?";
+}
+
+// ---- applet hooks: every applet message appletMainLoop handles, logged ------------------------------------------
+AppletHookCookie g_hook;
+
+void on_applet_hook(AppletHookType hook, void *)
+{
+    static const char *const names[] = {"FocusState", "OperationMode", "PerformanceMode", "ExitRequest", "Resume",
+                                        "CaptureButtonShortPressed", "AlbumScreenShotTaken", "RequestToDisplay"};
+    const char *name = (unsigned)hook < sizeof names / sizeof names[0] ? names[hook] : "?";
+    nx_logf("bringup: applet message %s (hook %d): focus %s, operation mode %s, performance mode %d", name, (int)hook,
+            focus_name((int)appletGetFocusState()), op_mode_name((int)appletGetOperationMode()),
+            (int)appletGetPerformanceMode());
+}
+
+// ---- cores ------------------------------------------------------------------------------------------------------
+void core_probe(void *arg) { static_cast<std::atomic<int> *>(arg)->store((int)svcGetCurrentProcessorNumber()); }
+
+// Runs core_probe on `core`; returns the processor it ran on, -1 if the thread could not be made or started.
+int run_on_core(int core)
+{
+    std::atomic<int> cpu{-1};
+    Thread t;
+    Result rc = threadCreate(&t, core_probe, &cpu, nullptr, 0x10000, 0x2C, core);
+    if (R_FAILED(rc)) {
+        nx_logf("bringup: core %d: threadCreate(prio 0x2C) failed rc 0x%x", core, (unsigned)rc);
+        return -1;
+    }
+    rc = threadStart(&t);
+    if (R_FAILED(rc)) {
+        nx_logf("bringup: core %d: threadStart failed rc 0x%x", core, (unsigned)rc);
+        threadClose(&t);
+        return -1;
+    }
+    const Result wrc = threadWaitForExit(&t);
+    threadClose(&t);
+    nx_logf("bringup: core %d: test thread ran on processor %d (join rc 0x%x)", core, cpu.load(), (unsigned)wrc);
+    return cpu.load();
+}
+
+void check_cores()
+{
+    u64 mask = 0;
+    const Result rc = svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    nx_logf("bringup: svcGetInfo(CoreMask) = 0x%" PRIx64 " (rc 0x%x); main thread on processor %u", (uint64_t)mask,
+            (unsigned)rc, (unsigned)svcGetCurrentProcessorNumber());
+    check(R_SUCCEEDED(rc) && (mask & 2), "core 1 is in the core mask (0x%" PRIx64 ", rc 0x%x)", (uint64_t)mask,
+          (unsigned)rc);
+    int on1 = -1;
+    for (int core = 0; core < 4; core++) {
+        const int on = run_on_core(core);
+        if (core == 1) on1 = on;
+    }
+    check(on1 == 1, "core 1 test thread ran (on processor %d)", on1);
+}
+
+// ---- guest window -----------------------------------------------------------------------------------------------
+bool g_guest_ok;        // guest_mem_init succeeded
+uint64_t g_committed;   // bytes committed from guest 0
+
+inline uint64_t pattern(uint32_t off) { return ((uint64_t)off << 32) | (off ^ 0xA5A5A5A5u); }
+
+volatile uint64_t *guest_words(uint32_t off) { return static_cast<volatile uint64_t *>(G2H_RAW(off)); }
+
+// Mismatches of the pattern in guest [lo, lo+size); the first few are logged.
+uint64_t verify(uint32_t lo, uint64_t size, const char *pass, unsigned *logged)
+{
+    volatile uint64_t *p = guest_words(lo);
+    const uint64_t n = size / 8;
+    uint64_t bad = 0;
+    for (uint64_t k = 0; k < n; k++) {
+        const uint32_t off = lo + (uint32_t)(k * 8);
+        const uint64_t got = p[k], want = pattern(off);
+        if (got != want) {
+            if (*logged < 8) {
+                ++*logged;
+                nx_logf("bringup: mem %s: guest 0x%08x: 0x%016" PRIx64 ", expected 0x%016" PRIx64, pass, off, got, want);
+            }
+            ++bad;
+        }
+    }
+    return bad;
+}
+
+void used_memory(const char *when)
+{
+    u64 used = 0, total = 0;
+    const Result r1 = svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    const Result r2 = svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    nx_logf("bringup: process memory %s: used %" PRIu64 " MB of %" PRIu64 " MB, %" PRIu64 " MB unused (rc 0x%x, 0x%x)",
+            when, (uint64_t)used / NX_MB, (uint64_t)total / NX_MB, (uint64_t)(total > used ? total - used : 0) / NX_MB,
+            (unsigned)r1, (unsigned)r2);
+}
+
+void check_guest_window()
+{
+    used_memory("before guest_mem_init");
+    uint64_t t0 = armGetSystemTick();
+    const int rc = guest_mem_init(kGuestWindow, 0);
+    const uint64_t base = (uint64_t)g_mem_base;
+    nx_logf("bringup: guest_mem_init(0x80000000, 0) = %d in %" PRIu64 " us: g_mem_base 0x%" PRIx64 ", window %" PRIu64
+            " MB (its [guest_mem] lines are in ff7.log)", rc, us_since(t0), base, guest_mem_window_size() / NX_MB);
+    nx_log_sync_game();
+    if (!check(rc == 0, "guest_mem_init(2 GB window, any base) returned %d", rc)) return;
+    g_guest_ok = true;
+    check((base & 0xFFFFFFFFull) == 0x80000000ull,
+          "guest window base 0x%" PRIx64 ": low 32 bits 0x%08" PRIx64 " (expected 0x80000000)", base,
+          (uint64_t)(base & 0xFFFFFFFFull));
+    check(base >= 0x100000000ull, "guest window base 0x%" PRIx64 " is above 4 GB", base);
+    // After nx_startup's heap restore, before ff7_audio_out_open: atexit runs last-in first-out, so the release runs
+    // after the audio close and before the heap restore.
+    nx_guest_window_install_release();
+
+    uint64_t commit_us = 0, nonzero = 0, bad = 0;
+    unsigned logged = 0, steps = 0;
+    const uint64_t t_all = armGetSystemTick();
+    for (uint64_t lo = 0; lo < kCommit; lo += kStep) {
+        const uint32_t l = (uint32_t)lo, h = (uint32_t)(lo + kStep);
+        t0 = armGetSystemTick();
+        const int crc = guest_mem_commit(l, h);
+        const uint64_t c_us = us_since(t0);
+        commit_us += c_us;
+        if (!check(crc == 0, "guest_mem_commit step %u [0x%08x,0x%08x) returned %d after %" PRIu64 " us", steps, l, h,
+                   crc, c_us)) {
+            used_memory("at the failed commit");
+            nx_log_sync_game();
+            break;
+        }
+        volatile uint64_t *p = guest_words(l);
+        const uint64_t n = kStep / 8;
+        // freshly committed memory must read zero (the game's VirtualAlloc relies on it)
+        t0 = armGetSystemTick();
+        uint64_t nz = 0;
+        for (uint64_t k = 0; k < n; k++) nz += p[k] != 0;
+        const uint64_t z_us = us_since(t0);
+        nonzero += nz;
+        t0 = armGetSystemTick();
+        for (uint64_t k = 0; k < n; k++) p[k] = pattern(l + (uint32_t)(k * 8));
+        const uint64_t w_us = us_since(t0);
+        t0 = armGetSystemTick();
+        const uint64_t b = verify(l, kStep, "step verify", &logged);
+        const uint64_t v_us = us_since(t0);
+        bad += b;
+        nx_logf("bringup: mem step %2u [0x%08x,0x%08x): commit %" PRIu64 " us, zero scan %" PRIu64 " us (%" PRIu64
+                " non-zero words), write %" PRIu64 " us, verify %" PRIu64 " us (%" PRIu64 " bad words)",
+                steps, l, h, c_us, z_us, nz, w_us, v_us, b);
+        g_committed = lo + kStep;
+        ++steps;
+    }
+    const uint64_t all_ms = ms_since(t_all);
+    check(g_committed == kCommit,
+          "1 GB committed: %u of 32 steps of 32 MB, %" PRIu64 " MB; commit calls %" PRIu64
+          " ms in all, steps with their scans %" PRIu64 " ms",
+          steps, g_committed / NX_MB, commit_us / 1000, all_ms);
+    if (!g_committed) return;
+    check(nonzero == 0, "freshly committed memory reads zero (%" PRIu64 " MB scanned, %" PRIu64 " non-zero words)",
+          g_committed / NX_MB, nonzero);
+    check(bad == 0, "pattern verify per step (%" PRIu64 " MB, %" PRIu64 " bad words)", g_committed / NX_MB, bad);
+    // again over everything, once every step is written: two steps backed by the same memory would show here
+    t0 = armGetSystemTick();
+    const uint64_t bad2 = verify(0, g_committed, "full verify", &logged);
+    check(bad2 == 0,
+          "pattern verify of all %" PRIu64 " MB after the last step (no aliasing between steps): %" PRIu64
+          " bad words in %" PRIu64 " ms",
+          g_committed / NX_MB, bad2, ms_since(t0));
+    // zeroed again, as committed guest memory is (ff7_pad_finish reads two game words in it)
+    t0 = armGetSystemTick();
+    memset(G2H_RAW(0), 0, g_committed);
+    nx_logf("bringup: mem: %" PRIu64 " MB zeroed again in %" PRIu64 " ms", g_committed / NX_MB, ms_since(t0));
+    check(guest_mem_committed(0, (uint32_t)g_committed) == 1, "guest_mem_committed(0, 0x%08x) = 1",
+          (uint32_t)g_committed);
+    if (g_committed < kGuestWindow)
+        check(guest_mem_committed((uint32_t)g_committed, (uint32_t)g_committed + 0x1000) == 0,
+              "guest_mem_committed says the page after the committed part is not committed");
+    const uint64_t mapped = nx_guest_window_log_blocks("after the commit");
+    check(mapped == g_committed, "svcQueryMemory sees %" PRIu64 " MB mapped in the window (committed %" PRIu64 " MB)",
+          mapped / NX_MB, g_committed / NX_MB);
+    used_memory("after the commit");
+    nx_heap_log_usage();
+    nx_log_sync_game();
+}
+
+// ---- audio: a 440 Hz sine while Y is held -------------------------------------------------------------------------
+std::atomic<bool> g_tone{false};
+std::atomic<uint64_t> g_mix_calls{0}, g_mix_frames{0}, g_tone_frames{0};
+double g_phase;   // cycles, 0..1; feeder thread only, continuous across calls and across tone on/off
+float g_gain;     // ramps to the target over 5 ms, so starting and stopping do not click
+
+void mix_sine(float *out, int frames)
+{
+    const float target = g_tone.load(std::memory_order_relaxed) ? kToneGain : 0.0f;
+    const float step = kToneGain / (kRate * 0.005f);
+    uint64_t audible = 0;
+    for (int i = 0; i < frames; i++) {
+        if (g_gain < target) g_gain = g_gain + step > target ? target : g_gain + step;
+        else if (g_gain > target) g_gain = g_gain - step < target ? target : g_gain - step;
+        const float s = g_gain * sinf((float)(2.0 * M_PI * g_phase));
+        g_phase += kToneHz / kRate;
+        if (g_phase >= 1.0) g_phase -= 1.0;
+        out[2 * i] = out[2 * i + 1] = s;
+        audible += g_gain > 0.0f;
+    }
+    g_mix_calls.fetch_add(1, std::memory_order_relaxed);
+    g_mix_frames.fetch_add((uint64_t)frames, std::memory_order_relaxed);
+    g_tone_frames.fetch_add(audible, std::memory_order_relaxed);
+}
+
+void atexit_audio_note() { nx_logf("bringup: atexit: the audio output closes next (its line goes to ff7.log)"); }
+
+bool open_audio()
+{
+    nx_logf("bringup: ff7_audio_out_open(%u, 440 Hz sine while Y is held) (its [audio] lines are in ff7.log)",
+            (unsigned)kRate);
+    const uint64_t t0 = armGetSystemTick();
+    const int rc = ff7_audio_out_open((int)kRate, mix_sine);
+    nx_log_sync_game();
+    if (!check(rc == 0, "ff7_audio_out_open(48000) returned %d in %" PRIu64 " ms", rc, ms_since(t0))) return false;
+    // registered after the open's own atexit(ff7_audio_out_close), so it runs just before it
+    if (atexit(atexit_audio_note) != 0) nx_logf("bringup: atexit(atexit_audio_note) failed");
+    return true;
+}
+
+// ---- bgfx -------------------------------------------------------------------------------------------------------
 // bgfx's fatal errors to nx.log. A fatal error that is not a debug check ends the program through nx_fatal (logged,
 // shown, heap restored) in place of bgfx's abort(), which would leave no trace. traceVargs is called only by a debug
 // bgfx (BX_CONFIG_DEBUG=1); this release build's renderer traces are in ff7_bgfx_vk_trace() (log_vk_trace).
@@ -75,19 +383,72 @@ void log_vk_trace(const char *why)
 // the trace says why; then the program ends.
 [[noreturn]] void fatal_not_vulkan(const char *when)
 {
-    nx_logf("bringup: %s: bgfx's renderer is %s, not Vulkan", when, bgfx::getRendererName(bgfx::getRendererType()));
+    nx_logf("[check] FAIL %s: bgfx's renderer is %s, not Vulkan", when, bgfx::getRendererName(bgfx::getRendererType()));
     log_vk_trace(when);
     nx_heap_log_usage();
     nx_fatal("bgfx is not running Vulkan (OunceVK); see nx.log.");
 }
 
-void log_window(NWindow *nw, const char *when, uint32_t *w, uint32_t *h)
+// ---- pad --------------------------------------------------------------------------------------------------------
+// The Switch's face buttons and the XInput bit each must reach the game as, by layout (FF7NX_PAD_LAYOUT in env.txt,
+// read as nx_platform.c reads it). Nintendo (default): by position, so A (the right button) is XInput B, the
+// confirm button; Xbox: by letter. The colour each one sets.
+struct FaceButton {
+    const char *name;
+    u64 hid;
+    uint16_t xi[2];   // [nintendo, xbox]
+    uint32_t colour;
+    const char *colour_name;
+};
+constexpr FaceButton kFace[] = {
+    {"A", HidNpadButton_A, {0x2000, 0x1000}, 0xff0000ff, "red"},
+    {"B", HidNpadButton_B, {0x1000, 0x2000}, 0x00ff00ff, "green"},
+    {"X", HidNpadButton_X, {0x8000, 0x4000}, 0x0000ffff, "blue"},
+    {"Y", HidNpadButton_Y, {0x4000, 0x8000}, 0xffffffff, "white"},
+};
+constexpr u64 kFaceHid = HidNpadButton_A | HidNpadButton_B | HidNpadButton_X | HidNpadButton_Y;
+
+const char *xi_name(uint16_t bit)
 {
-    const Result rc = nwindowGetDimensions(nw, w, h);
-    u16 num = 0, den = 0;
-    const Result rci = nwindowGetPresentInterval(nw, &num, &den);
-    nx_logf("bringup: window %s: nwindowGetDimensions rc=0x%x %ux%u; present interval rc=0x%x %u/%u s", when,
-            (unsigned)rc, (unsigned)*w, (unsigned)*h, (unsigned)rci, (unsigned)num, (unsigned)den);
+    switch (bit) {
+    case 0x1: return "Up";
+    case 0x2: return "Down";
+    case 0x4: return "Left";
+    case 0x8: return "Right";
+    case 0x10: return "Start";
+    case 0x20: return "Back";
+    case 0x40: return "LThumb";
+    case 0x80: return "RThumb";
+    case 0x100: return "LB";
+    case 0x200: return "RB";
+    case 0x1000: return "A";
+    case 0x2000: return "B";
+    case 0x4000: return "X";
+    case 0x8000: return "Y";
+    default: return "?";
+    }
+}
+
+void xi_names(uint16_t b, char *out, size_t n)
+{
+    out[0] = 0;
+    for (unsigned i = 0; i < 16; i++)
+        if (b & (1u << i)) {
+            const size_t len = strlen(out);
+            snprintf(out + len, n - len, "%s%s", len ? " " : "", xi_name((uint16_t)(1u << i)));
+        }
+}
+
+void hid_names(u64 b, char *out, size_t n)
+{
+    static const char *const names[16] = {"A", "B", "X", "Y", "LStick", "RStick", "L", "R",
+                                          "ZL", "ZR", "Plus", "Minus", "Left", "Up", "Right", "Down"};
+    out[0] = 0;
+    for (unsigned i = 0; i < 16; i++)
+        if (b & (1ull << i)) {
+            const size_t len = strlen(out);
+            snprintf(out + len, n - len, "%s%s", len ? " " : "", names[i]);
+        }
 }
 
 }  // namespace
@@ -95,31 +456,39 @@ void log_window(NWindow *nw, const char *when, uint32_t *w, uint32_t *h)
 int main(int argc, char **argv)
 {
     (void)argc, (void)argv;
-    nx_startup();
-    nx_logf("bringup: start (bgfx Vulkan clear, %u s or until a button)", kRunSeconds);
+    nx_startup();   // registers the heap restore (atexit); an applet-mode launch ends here with its message
+    nx_logf("bringup: start (M2 Task 14: cores, guest window, audio, Vulkan, pad, display, focus; Plus exits)");
+    appletHook(&g_hook, on_applet_hook, nullptr);
+    nx_logf("bringup: applet type %d, operation mode %s, performance mode %d, focus %s", (int)appletGetAppletType(),
+            op_mode_name((int)appletGetOperationMode()), (int)appletGetPerformanceMode(),
+            focus_name((int)appletGetFocusState()));
 
-    NWindow *nw = nwindowGetDefault();
-    nx_logf("bringup: nwindowGetDefault() = %p, valid %d", (void *)nw, nw ? (int)nwindowIsValid(nw) : 0);
-    if (!nw) nx_fatal("No default window (nwindowGetDefault returned NULL).");
-    Result rc = nwindowSetModeDimensions(nw, 0, 0, 0, 0);
-    nx_logf("bringup: nwindowSetModeDimensions(0x0 handheld, 0x0 docked) rc=0x%x", (unsigned)rc);
-    rc = nwindowSetFrameRates(nw, 60, 60, true);
-    nx_logf("bringup: nwindowSetFrameRates(60 at 120 Hz, 60 at 60 Hz, vrr) rc=0x%x", (unsigned)rc);
-    uint32_t width = 0, height = 0;
-    log_window(nw, "before bgfx", &width, &height);
+    check_cores();
+    check_guest_window();   // registers the window release (atexit) before the audio opens
+    const bool audio = open_audio();
+
+    // ---- the window: the game's ff7_platform_window (its first call sets the focus mode, the mode sizes, the frame
+    // rates and the pad up: nx_platform.c's platform_init)
+    int pw = 0, ph = 0;
+    NWindow *nw = static_cast<NWindow *>(ff7_platform_window(&pw, &ph));
+    const int nw_valid = nw ? (int)nwindowIsValid(nw) : 0;
+    check(nw && nw_valid, "ff7_platform_window: window %p (valid %d), %dx%d", (void *)nw, nw_valid, pw, ph);
+    if (!nw) nx_fatal("ff7_platform_window returned no window.");
+    {
+        u16 num = 0, den = 0;
+        const Result rci = nwindowGetPresentInterval(nw, &num, &den);
+        nx_logf("bringup: present interval rc 0x%x %u/%u s", (unsigned)rci, (unsigned)num, (unsigned)den);
+    }
+    uint32_t width = (uint32_t)pw, height = (uint32_t)ph;
     if (width == 0 || height == 0) {
         width = 1920, height = 1080;
-        nx_logf("bringup: the window reports no size; using %ux%u", (unsigned)width, (unsigned)height);
+        nx_logf("bringup: the window reports no size; bgfx starts at %ux%u", (unsigned)width, (unsigned)height);
     }
 
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    PadState pad;
-    padInitializeDefault(&pad);
-
+    // ---- bgfx Vulkan
     // Single-threaded bgfx: renderFrame before init makes the calling thread the render thread.
     const bgfx::RenderFrame::Enum rf = bgfx::renderFrame();
     nx_logf("bringup: bgfx::renderFrame() before init = %d (single-threaded)", (int)rf);
-
     bgfx::Init init;
     init.type = bgfx::RendererType::Vulkan;
     init.swapChain.nwh = nw;
@@ -128,12 +497,12 @@ int main(int argc, char **argv)
     init.reset = kReset;
     init.callback = &g_callback;
     init.fallback = false;   // a Vulkan failure must fail init, not quietly give the Noop renderer
-    nx_logf("bringup: bgfx::init(Vulkan, no fallback, nwh %p, %ux%u, reset 0x%x)", (void *)nw, (unsigned)width, (unsigned)height,
-            (unsigned)kReset);
+    nx_logf("bringup: bgfx::init(Vulkan, no fallback, nwh %p, %ux%u, reset 0x%x)", (void *)nw, (unsigned)width,
+            (unsigned)height, (unsigned)kReset);
     const u64 freq = armGetSystemTickFreq();
     const u64 t_init = armGetSystemTick();
     if (!bgfx::init(init)) {
-        nx_logf("bringup: bgfx::init failed after %" PRIu64 " ms", (armGetSystemTick() - t_init) * 1000 / freq);
+        nx_logf("[check] FAIL bgfx::init (Vulkan) failed after %" PRIu64 " ms", ms_since(t_init));
         log_vk_trace("bgfx::init failed");
         nx_heap_log_usage();
         nx_fatal("bgfx::init (Vulkan on OunceVK) failed; see nx.log.");
@@ -141,66 +510,227 @@ int main(int argc, char **argv)
     if (bgfx::getRendererType() != bgfx::RendererType::Vulkan) fatal_not_vulkan("after bgfx::init");
     log_vk_trace("bgfx::init ok");
     const bgfx::Caps *caps = bgfx::getCaps();
-    nx_logf("bringup: bgfx::init ok in %" PRIu64 " ms: renderer %s, vendor 0x%04x device 0x%04x, %u GPU(s), "
-            "homogeneousDepth %d, originBottomLeft %d, maxTextureSize %u",
-            (armGetSystemTick() - t_init) * 1000 / freq, bgfx::getRendererName(bgfx::getRendererType()),
-            (unsigned)caps->vendorId, (unsigned)caps->deviceId, (unsigned)caps->numGPUs, (int)caps->homogeneousDepth,
-            (int)caps->originBottomLeft, (unsigned)caps->limits.maxTextureSize);
+    check(true, "bgfx::init in %" PRIu64 " ms: renderer %s, vendor 0x%04x device 0x%04x, %u GPU(s), maxTextureSize %u",
+          ms_since(t_init), bgfx::getRendererName(bgfx::getRendererType()), (unsigned)caps->vendorId,
+          (unsigned)caps->deviceId, (unsigned)caps->numGPUs, (unsigned)caps->limits.maxTextureSize);
     nx_heap_log_usage();
-
     bgfx::setViewRect(0, 0, 0, bgfx::BackbufferRatio::Equal);
+
+    // ---- the pad: the game's path, and the raw HID buttons to judge it by
+    const char *lay = getenv("FF7NX_PAD_LAYOUT");
+    const int layout = lay && (!strcmp(lay, "xbox") || !strcmp(lay, "1"));
+    // ff7_pad_finish reads two game words (0x9A864C, 0xDC16B4) through G2H: only with that memory committed
+    const bool game_pad = g_guest_ok && guest_mem_committed(0, 0x01000000);
+    if (!game_pad)
+        check(false, "the game's pad path (ff7_platform_pad_state) needs guest memory 0..16 MB committed: the buttons "
+                     "are read through nx_pad_to_xinput alone");
+    nx_logf("bringup: pad: layout %s; %s", layout ? "xbox" : "nintendo",
+            game_pad ? "ff7_platform_pad_state (nx_pad_to_xinput + ff7_pad_finish)" : "nx_pad_to_xinput only");
+    PadState raw;
+    padInitializeAny(&raw);
+    padUpdate(&raw);   // the buttons still held from the launch (R) are the starting state, not presses
+    nx_logf("bringup: buttons held at the start: hid 0x%" PRIx64, (uint64_t)padGetButtons(&raw));
+    int pad_result[4] = {0, 0, 0, 0};   // per face button: 0 not judged, 1 pass, -1 failed at least once
+
+    // ---- display and focus state
+    nx_display disp = {};
+    nx_display_poll(&disp, (uint32_t)pw, (uint32_t)ph);   // the starting size: later polls report changes
+    int op_mode = (int)appletGetOperationMode();
+    int focus = (int)appletGetFocusState();
+    int parked = 0;
+    unsigned op_changes = 0, size_changes = 0, parks = 0, resumes = 0;
+    u64 park_tick = 0;
+
+    info("now: press A, B, X and Y (red, green, blue, white), hold Y for the tone, dock and undock, HOME for 5 s and "
+         "back, then Plus");
     const u64 t0 = armGetSystemTick();
-    u64 t_sec = t0;
-    uint32_t frames = 0, frames_sec = 0, second = 0;
-    const char *why = "time up";
+    u64 t_sec = t0, last_press = 0;
+    uint32_t frames = 0, frames_sec = 0, second = 0, pressed_colour = 0;
+    uint64_t mix_frames_prev = g_mix_frames.load(), mix_calls_prev = g_mix_calls.load(), tone_prev = g_tone_frames.load();
+    bool audio_judged = false, frames_judged = false, tone_on = false;
+    uint16_t last_xi = 0;
+    u64 last_hid = padGetButtons(&raw) & 0xFFFF;
+    uint8_t last_lt = 0, last_rt = 0;
+    const char *why = "?";
     for (;;) {
+        // the only applet pump (M2-R25): focus, operation mode and the exit request are refreshed here
         if (!appletMainLoop()) {
             why = "the system asked the program to exit";
             break;
         }
-        padUpdate(&pad);
-        const u64 down = padGetButtonsDown(&pad);
-        if (down) {
-            nx_logf("bringup: buttons 0x%" PRIx64 " pressed", (uint64_t)down);
-            why = "a button was pressed";
-            break;
+        const u64 now = armGetSystemTick();
+
+        const int om = (int)appletGetOperationMode();
+        if (om != op_mode) {
+            ++op_changes;
+            info("operation mode change #%u: %s -> %s", op_changes, op_mode_name(op_mode), op_mode_name(om));
+            op_mode = om;
         }
-        uint32_t w = 0, h = 0;
-        if (R_SUCCEEDED(nwindowGetDimensions(nw, &w, &h)) && w && h && (w != width || h != height)) {
-            nx_logf("bringup: window size %ux%u -> %ux%u: bgfx::reset", (unsigned)width, (unsigned)height,
-                    (unsigned)w, (unsigned)h);
-            width = w, height = h;
+        const int fs = (int)appletGetFocusState();
+        if (fs != focus) {
+            nx_logf("bringup: focus %s -> %s", focus_name(focus), focus_name(fs));
+            focus = fs;
+        }
+        const nx_focus_action fa = nx_focus_step(&parked, fs);
+        if (fa == NX_PARK) {
+            ++parks;
+            park_tick = now;
+            info("focus park #%u: nx_focus_step -> NX_PARK (focus %s): no frames drawn, audio paused", parks,
+                 focus_name(fs));
+            if (audio) ff7_audio_out_pause(1);
+            nx_log_sync_game();
+        } else if (fa == NX_RESUME) {
+            ++resumes;
+            info("focus resume #%u: nx_focus_step -> NX_RESUME (focus %s) after %" PRIu64 " ms parked: drawing again, "
+                 "audio resumed",
+                 resumes, focus_name(fs), (now - park_tick) * 1000 / freq);
+            if (audio) ff7_audio_out_pause(0);
+            nx_log_sync_game();
+            t_sec = now;   // the per-second counts restart
+            frames_sec = 0;
+        }
+        if (parked) {
+            svcSleepThread(50ll * 1000 * 1000);
+            continue;
+        }
+
+        // the size through the game's path (ff7_platform_window logs "nx: display WxH" itself on a change)
+        pw = ph = 0;
+        ff7_platform_window(&pw, &ph);
+        const uint32_t ow = disp.w, oh = disp.h;
+        if (nx_display_poll(&disp, (uint32_t)pw, (uint32_t)ph)) {
+            ++size_changes;
+            info("display size change #%u: %ux%u -> %dx%d (operation mode %s)", size_changes, (unsigned)ow,
+                 (unsigned)oh, pw, ph, op_mode_name(op_mode));
+        }
+        if (pw > 0 && ph > 0 && ((uint32_t)pw != width || (uint32_t)ph != height)) {
+            nx_logf("bringup: bgfx::reset %ux%u -> %dx%d", (unsigned)width, (unsigned)height, pw, ph);
+            width = (uint32_t)pw, height = (uint32_t)ph;
             bgfx::SwapChain sc;   // neutral fields keep their value; only the size changes
             sc.width = width;
             sc.height = height;
             bgfx::reset(kReset, &sc);
         }
-        bgfx::setViewClear(0, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, kColours[second % (sizeof kColours / sizeof kColours[0])],
-                           1.0f, 0);
+
+        // the pad: raw HID first, then the game's path (a press landing between the two reads then shows in the
+        // game's path first, never in the raw buttons alone)
+        padUpdate(&raw);
+        const u64 hid = padGetButtons(&raw), hid_down = padGetButtonsDown(&raw);
+        ff7_pad_state st = {};
+        if (game_pad) {
+            if (!ff7_platform_pad_state(0, &st)) nx_logf("bringup: ff7_platform_pad_state(0) returned 0");
+        } else {
+            st.buttons = nx_pad_to_xinput(hid, layout);
+        }
+        if (st.buttons != last_xi || (hid & 0xFFFF) != last_hid || st.left_trigger != last_lt ||
+            st.right_trigger != last_rt) {
+            char hn[160], xn[160];
+            hid_names(hid, hn, sizeof hn);
+            xi_names(st.buttons, xn, sizeof xn);
+            nx_logf("bringup: pad hid 0x%" PRIx64 " [%s] -> xinput 0x%04x [%s], triggers %u/%u, sticks L (%d,%d) "
+                    "R (%d,%d)",
+                    (uint64_t)hid, hn, (unsigned)st.buttons, xn, (unsigned)st.left_trigger, (unsigned)st.right_trigger,
+                    st.lx, st.ly, st.rx, st.ry);
+            last_xi = st.buttons, last_hid = hid & 0xFFFF, last_lt = st.left_trigger, last_rt = st.right_trigger;
+        }
+        for (unsigned i = 0; i < 4; i++) {
+            const FaceButton &f = kFace[i];
+            if (!(hid_down & f.hid)) continue;
+            const uint16_t want = f.xi[layout], got = st.buttons & 0xF000;
+            if ((hid & kFaceHid) != f.hid) {
+                info("pad %s pressed with another face button held (hid 0x%" PRIx64 "): not judged", f.name,
+                     (uint64_t)hid);
+                continue;
+            }
+            const bool ok = got == want;
+            check(ok, "pad %s -> xinput 0x%04x (%s), expected 0x%04x (%s, %s layout)", f.name, (unsigned)got,
+                  got ? xi_name(got) : "none", (unsigned)want, xi_name(want), layout ? "xbox" : "nintendo");
+            if (pad_result[i] >= 0) pad_result[i] = ok ? 1 : -1;
+        }
+        if (hid_down & HidNpadButton_Plus) {
+            why = "Plus was pressed";
+            break;
+        }
+
+        // colour: a held face button (as the game sees it) sets its colour, kept 1.5 s after release; else the cycle
+        for (unsigned i = 0; i < 4; i++)
+            if (st.buttons & kFace[i].xi[layout]) {
+                if (pressed_colour != kFace[i].colour)
+                    nx_logf("bringup: colour %s (%s held)", kFace[i].colour_name, kFace[i].name);
+                pressed_colour = kFace[i].colour;
+                last_press = now;
+                break;
+            }
+        if (pressed_colour && now - last_press > freq * 3 / 2) pressed_colour = 0;
+        const uint32_t colour = pressed_colour ? pressed_colour : kCycle[second % (sizeof kCycle / sizeof kCycle[0])];
+
+        // the tone follows Y as the game sees it
+        const bool want_tone = (st.buttons & kFace[3].xi[layout]) != 0;
+        if (want_tone != tone_on) {
+            tone_on = want_tone;
+            g_tone.store(want_tone, std::memory_order_relaxed);
+            nx_logf("bringup: tone %s (Y %s)%s", want_tone ? "on" : "off", want_tone ? "held" : "let go",
+                    audio ? "" : ": no audio output is open");
+        }
+
+        bgfx::setViewClear(0, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, colour, 1.0f, 0);
         bgfx::touch(0);
         bgfx::frame();
         ++frames, ++frames_sec;
 
-        const u64 now = armGetSystemTick();
-        if (now - t_sec >= freq) {
-            const bgfx::Stats *st = bgfx::getStats();
-            nx_logf("bringup: second %u: renderer %s, %u frames, backbuffer %ux%u, gpu mem used %" PRId64 " of %" PRId64,
+        const u64 after = armGetSystemTick();
+        if (after - t_sec >= freq) {
+            const bgfx::Stats *bs = bgfx::getStats();
+            const uint64_t mf = g_mix_frames.load(), mc = g_mix_calls.load(), tf = g_tone_frames.load();
+            nx_logf("bringup: second %u: %s, %u frames, backbuffer %ux%u, colour 0x%08x, gpu mem %" PRId64 " of %" PRId64
+                    "; audio %" PRIu64 " mix calls, %" PRIu64 " frames (%" PRIu64 " with the tone)",
                     (unsigned)second, bgfx::getRendererName(bgfx::getRendererType()), (unsigned)frames_sec,
-                    (unsigned)st->width, (unsigned)st->height, (int64_t)st->gpuMemoryUsed, (int64_t)st->gpuMemoryMax);
-            if (bgfx::getRendererType() != bgfx::RendererType::Vulkan) fatal_not_vulkan("during the clear loop");
+                    (unsigned)bs->width, (unsigned)bs->height, (unsigned)colour, (int64_t)bs->gpuMemoryUsed,
+                    (int64_t)bs->gpuMemoryMax, mc - mix_calls_prev, mf - mix_frames_prev, tf - tone_prev);
+            if (bgfx::getRendererType() != bgfx::RendererType::Vulkan) fatal_not_vulkan("during the loop");
+            if (!frames_judged && second >= 2) {
+                frames_judged = true;
+                check(frames_sec >= 30, "frames presented: %u in second %u (at least 30 expected)",
+                      (unsigned)frames_sec, (unsigned)second);
+            }
+            if (audio && !audio_judged && second >= 2) {
+                audio_judged = true;
+                const uint64_t d = mf - mix_frames_prev;
+                check(d >= 44000 && d <= 52000,
+                      "the audren feeder pulls about 48000 frames a second: %" PRIu64 " in second %u (%" PRIu64
+                      " mix calls)",
+                      d, (unsigned)second, mc - mix_calls_prev);
+            }
+            mix_frames_prev = mf, mix_calls_prev = mc, tone_prev = tf;
             frames_sec = 0;
-            t_sec = now;
+            t_sec = after;
             ++second;
-            if (second >= kRunSeconds) break;
+            nx_log_sync_game();
+            if (second % 10 == 0) nx_heap_log_usage();
+            if (second >= kMaxSeconds) {
+                why = "the 15-minute limit";
+                break;
+            }
         }
     }
-    nx_logf("bringup: loop ended (%s): %u frames in %" PRIu64 " ms", why, (unsigned)frames,
-            (armGetSystemTick() - t0) * 1000 / freq);
+    nx_logf("bringup: loop ended (%s): %u frames in %" PRIu64 " ms", why, (unsigned)frames, ms_since(t0));
+    for (unsigned i = 0; i < 4; i++)
+        nx_logf("bringup: pad %s: %s", kFace[i].name,
+                pad_result[i] == 1 ? "PASS" : pad_result[i] < 0 ? "FAIL" : "not pressed (alone)");
+    info("display: %u operation-mode change(s), %u window-size change(s); focus: %u park(s), %u resume(s); tone "
+         "frames %" PRIu64,
+         op_changes, size_changes, parks, resumes, g_tone_frames.load());
     nx_log_sync_game();
 
     bgfx::shutdown();
     nx_logf("bringup: bgfx::shutdown done");
     nx_heap_log_usage();
-    nx_logf("bringup: exit 0");
+    nx_logf("[check] summary: %u PASS, %u FAIL (before exit; the guest window release logs its own [check] after "
+            "this)",
+            g_pass, g_fail);
+    for (unsigned i = 0; i < g_fail && i < sizeof g_failed / sizeof g_failed[0]; i++)
+        nx_logf("[check] summary: FAIL %s", g_failed[i]);
+    nx_logf("bringup done (%s); at exit: audio close, guest window release, heap restore, logs closed", why);
+    nx_log_sync_game();
     return 0;
 }

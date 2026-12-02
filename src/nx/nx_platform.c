@@ -1,6 +1,7 @@
 /* nx_platform.c - the Switch 2's ff7_platform_* (src/host/ff7_boot.h): the window, display size, focus park, pad,
  * keyboard and rumble. Pure steps are in nx_pad_map.c and nx_display.c (tested on the Mac); this file is the
- * libounce side. Linked only into the game NRO (nx_game_platform): it needs ff7_core's ff7_pad_finish. */
+ * libounce side. In nx_game_platform: the game NRO gets ff7_pad_finish from ff7_core, the bring-up NRO from its
+ * nx_bringup_rt (src/nx/CMakeLists.txt). */
 #include "ff7_boot.h"
 #include "ff7_pad_common.h"
 #include "nx_display.h"

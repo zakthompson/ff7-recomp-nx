@@ -24,12 +24,16 @@ target_include_directories(nx_entry PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(nx_entry PRIVATE NX_HOST_HEAP_MB=${FF7NX_HOST_HEAP_MB})
 target_compile_options(nx_entry PRIVATE -O1 -g -Wall -Werror)
 
-# nx_game_platform: the ff7_platform_* functions (nx_platform.c) plus the pure pad/display steps. A separate library
-# so the bring-up NRO (nx_platform only) never pulls ff7_core's ff7_pad_finish; only the game executable links it.
-# It takes ff7_boot.h and ff7_pad_common.h by include path and calls into ff7_core's symbols, which the game link
-# resolves (nx_platform.c declares the ff7_dsound/FFNx/HLE hooks it uses itself).
-add_library(nx_game_platform STATIC nx_platform.c nx_pad_map.c nx_display.c)
-target_include_directories(nx_game_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${FF7_ROOT}/src/host")
+# nx_game_platform: the ff7_platform_* functions (nx_platform.c), the pure pad/display steps and the guest window's
+# logged release at exit (nx_guest_window.c). It takes ff7_boot.h, ff7_pad_common.h and guest_mem.h by include path
+# and calls symbols it does not define: ff7_pad_finish/ff7_pad_set_* (src/host/ff7_pad_common.c), guest_mem's
+# g_mem_base/guest_mem_window_size/guest_mem_os_release (pcrecomp), and the weak ff7_dsound_suspend /
+# ff7r_ffnx_audio_suspend. The game NRO gets them from ff7_core (which calls back into this library: a link group);
+# the bring-up NRO from nx_bringup_rt below.
+add_library(nx_game_platform STATIC nx_platform.c nx_pad_map.c nx_display.c nx_guest_window.c)
+target_include_directories(nx_game_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+                           PRIVATE "${FF7_ROOT}/src/host" "${RT}/recomp32")
+target_compile_definitions(nx_game_platform PRIVATE ${FF7_GUEST_DEFS})
 target_link_libraries(nx_game_platform PRIVATE nx_platform)
 target_compile_options(nx_game_platform PRIVATE -O1 -g -Wall -Werror)
 
@@ -39,9 +43,12 @@ add_library(nx_game_main OBJECT nx_main.c)
 target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host")
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
 
-# ff7nx-bringup (tools/nx/build_switch2.sh --bringup): tests/nx/bringup/main.cpp, nx_startup and then bgfx Vulkan on
-# OunceVK (FF7_BGFX_RENDERERS=nx, cmake/bgfx.cmake) clearing the default window. Its own main, so no nx_game_main.
-option(FF7NX_BRINGUP "Build the bring-up NRO (bgfx Vulkan clear)" OFF)
+# ff7nx-bringup (tools/nx/build_switch2.sh --bringup): tests/nx/bringup/main.cpp, the console bring-up: nx_startup,
+# the guest window (1 GB committed and checked), the core mask, audren, bgfx Vulkan on OunceVK (FF7_BGFX_RENDERERS=nx,
+# cmake/bgfx.cmake) on ff7_platform_window, the game's pad path, display and focus. Its own main, so no nx_game_main.
+# It does not link ff7_core (the lift is ~146 MB of .text): nx_bringup_rt compiles only the runtime files the
+# platform layer needs, so nx_game_platform resolves against them with no cycle.
+option(FF7NX_BRINGUP "Build the bring-up NRO (console platform checks)" OFF)
 if(FF7NX_BRINGUP)
   if(NOT TARGET bgfx)
     include("${FF7_ROOT}/cmake/bgfx.cmake")
@@ -49,9 +56,19 @@ if(FF7NX_BRINGUP)
   if(NOT FF7_BGFX_RENDERERS STREQUAL "nx")
     message(FATAL_ERROR "FF7NX_BRINGUP needs FF7_BGFX_RENDERERS=nx, not '${FF7_BGFX_RENDERERS}'")
   endif()
+  # The runtime files nx_game_platform calls into (the same sources ff7_core compiles): guest memory (pcrecomp's
+  # guest_mem + the Horizon window layer), the audren output and its mixer, and the pad's common steps.
+  add_library(nx_bringup_rt STATIC
+    "${RT}/recomp32/guest_mem.c" "${RT}/recomp32/guest_mem_pick.c" "${RT}/recomp32/guest_mem_horizon.c"
+    "${FF7HLE}/ff7_audio_out_audren.c" "${FF7HLE}/ff7_audio_out_mix.c"
+    "${HOST}/ff7_pad_common.c")
+  target_include_directories(nx_bringup_rt PUBLIC "${RT}/recomp32" "${FF7HLE}" "${HOST}")
+  target_compile_definitions(nx_bringup_rt PUBLIC ${FF7_GUEST_DEFS})
+  target_compile_options(nx_bringup_rt PRIVATE -O1 -g -Wall -Wno-unused-function -Wno-unused-but-set-variable)
   add_executable(ff7nx-bringup "${FF7_ROOT}/tests/nx/bringup/main.cpp" $<TARGET_OBJECTS:nx_entry>)
   target_compile_options(ff7nx-bringup PRIVATE -O1 -g -Wall -Werror)
-  target_link_libraries(ff7nx-bringup PRIVATE nx_platform bgfx)
+  # order matters for static archives: nx_game_platform before what it calls (nx_bringup_rt, nx_platform)
+  target_link_libraries(ff7nx-bringup PRIVATE nx_game_platform nx_bringup_rt nx_platform bgfx m)
   set_target_properties(ff7nx-bringup PROPERTIES SUFFIX ".elf")
   nx_generate_nacp(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ff7nx-bringup.nacp"
                    NAME "ff7-recomp-nx bring-up" AUTHOR "ff7-recomp-nx" VERSION "0.2.0")
