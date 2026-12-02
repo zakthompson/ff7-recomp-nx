@@ -176,7 +176,10 @@ def _unchanged(conn, remote, size, mtime):
     if remote is None or remote[0] != size:
         return False
     if remote[1] is None:
-        return True  # size only (said once)
+        if conn.has_mlsd or conn.has_mdtm:
+            # the server reports mtimes, but not for this file: said once, not per file
+            conn.note("the server gave no mtime for some files (MLST without modify): those are compared by size only")
+        return True  # size only (sync said so once already when the server reports no mtimes)
     if conn.has_mfmt:
         return remote[1] == int(mtime)
     return remote[1] >= int(mtime)

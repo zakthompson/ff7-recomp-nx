@@ -153,7 +153,8 @@ static int g_unreleased;  // something could not be released: the loader's heap 
 // ---------------------------------------------------------------------------------------------
 // Info
 static struct {
-    u64 aslr_base, aslr_size, alias_base, alias_size, heap_base, heap_size, stack_base, stack_size;
+    u64 aslr_base, aslr_size, alias_base, alias_size, alias_extra, heap_base, heap_size, stack_base, stack_size;
+    u64 alias_usable;  // alias_size less the AliasRegionExtraSize tail, as virtmemSetup counts it
     u64 total, used, sysres_total, sysres_used;
 } R;
 
@@ -186,7 +187,12 @@ static void dump_info(void)
     R.aslr_size = get_info("AslrRegionSize", InfoType_AslrRegionSize, NULL);
     R.alias_base = get_info("AliasRegionAddress", InfoType_AliasRegionAddress, NULL);
     R.alias_size = get_info("AliasRegionSize", InfoType_AliasRegionSize, NULL);
-    get_info("AliasRegionExtraSize", InfoType_AliasRegionExtraSize, NULL);
+    int extra_ok = 0;
+    R.alias_extra = get_info("AliasRegionExtraSize", InfoType_AliasRegionExtraSize, &extra_ok);
+    if (!extra_ok || R.alias_extra > R.alias_size) R.alias_extra = 0;
+    R.alias_usable = R.alias_size - R.alias_extra;
+    LOG("   usable alias region (without the extra-size tail, as virtmemSetup): 0x%011" PRIx64 "-0x%011" PRIx64 " (%" PRIu64 " MB)",
+        R.alias_base, R.alias_base + R.alias_usable, R.alias_usable / MB);
     R.heap_base = get_info("HeapRegionAddress", InfoType_HeapRegionAddress, NULL);
     R.heap_size = get_info("HeapRegionSize", InfoType_HeapRegionSize, NULL);
     R.stack_base = get_info("StackRegionAddress", InfoType_StackRegionAddress, NULL);
@@ -377,14 +383,14 @@ static u64 probe_a(void)
     if (!p || !rv) {
         LOG("A1: no window (find %p, reservation %p)", p, (void *)rv);
     } else {
-        const int in_alias = (u64)p >= R.alias_base && (u64)p + WINDOW <= R.alias_base + R.alias_size;
+        const int in_alias = (u64)p >= R.alias_base && (u64)p + WINDOW <= R.alias_base + R.alias_usable;
         LOG("A1: window 0x%" PRIx64 "-0x%" PRIx64 ", %s the alias region", (u64)p, (u64)p + WINDOW, in_alias ? "inside" : "outside");
         phys_steps("A1", (u64)p, A_OFFSET, TARGET);
     }
     unreserve(rv, "A1");
 
     // A2: a window inside the alias region, found by walking it
-    const u64 base = find_unmapped("alias", R.alias_base, R.alias_size, WINDOW, HEAP_ALIGN);
+    const u64 base = find_unmapped("alias", R.alias_base, R.alias_usable, WINDOW, HEAP_ALIGN);
     rv = NULL;
     if (base) {
         LOG("A2: -> svcQueryMemory recheck + virtmemAddReservation(0x%" PRIx64 ", 2 GB)", base);
@@ -568,7 +574,7 @@ static void probe_c(u64 a_reached)
     }
 
     // C2: in the alias region, where probe A's memory can go
-    const u64 base = find_unmapped("alias", R.alias_base, R.alias_size, WINDOW, G4);
+    const u64 base = find_unmapped("alias", R.alias_base, R.alias_usable, WINDOW, G4);
     VirtmemReservation *rv = NULL;
     if (base) {
         LOG("C2: -> svcQueryMemory recheck + virtmemAddReservation(0x%" PRIx64 ", 2 GB)", base);
@@ -613,8 +619,10 @@ int main(int argc, char **argv)
 {
     (void)argc, (void)argv;
     g_freq = armGetSystemTickFreq();
-    if (mkdir(LOG_PATH_DIR1, 0777) && errno != EEXIST) printf("mkdir %s: %s\n", LOG_PATH_DIR1, strerror(errno));
-    if (mkdir(LOG_PATH_DIR2, 0777) && errno != EEXIST) printf("mkdir %s: %s\n", LOG_PATH_DIR2, strerror(errno));
+    // (no log or screen yet: the errors are kept and logged once the console is up)
+    int mkdir_err1 = 0, mkdir_err2 = 0;
+    if (mkdir(LOG_PATH_DIR1, 0777) && errno != EEXIST) mkdir_err1 = errno;
+    if (mkdir(LOG_PATH_DIR2, 0777) && errno != EEXIST) mkdir_err2 = errno;
     g_log = fopen(LOG_PATH, "w");
     LOG("memspike start (built " __DATE__ " " __TIME__ ")%s", g_log ? "" : " -- the log file could not be opened: screen only");
     LOG("-> consoleInit");
@@ -622,6 +630,8 @@ int main(int argc, char **argv)
     g_console = 1;
     LOG("FF7NX memory probe: log at " LOG_PATH);
     LOG("tick frequency %" PRIu64 " Hz", g_freq);
+    if (mkdir_err1) LOG("mkdir " LOG_PATH_DIR1 ": %s", strerror(mkdir_err1));
+    if (mkdir_err2) LOG("mkdir " LOG_PATH_DIR2 ": %s", strerror(mkdir_err2));
 
     LOG("== heap at start (__libnx_initheap)");
     LOG("   TotalMemorySize %" PRIu64 " MB (%s), UsedMemorySize %" PRIu64 " MB (%s)", g_ih.total / MB, rcs(g_ih.total_rc),
@@ -663,11 +673,15 @@ int main(int argc, char **argv)
         }
     }
     if (g_unreleased) LOG("WARNING: something above could not be released (search for \"failed\")");
+    // Anything left mapped or locked, or a heap not made whole, and the homebrew menu would be started
+    // on a broken heap: the process ends instead of returning to the loader.
+    const int exit_process = !heap_whole || g_unreleased;
     LOG("memspike done");
-    if (heap_whole)
+    if (!exit_process)
         LOG("press + to exit");
     else
-        LOG("the loader's heap could not be made whole: + closes the program (svcExitProcess), not back to the homebrew menu");
+        LOG("%s: + closes the program (svcExitProcess), not back to the homebrew menu",
+            !heap_whole ? "the loader's heap could not be made whole" : "something could not be released");
 
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
@@ -680,6 +694,6 @@ int main(int argc, char **argv)
     if (g_log) fclose(g_log);
     g_log = NULL;
     consoleExit(NULL);
-    if (!heap_whole) svcExitProcess();
+    if (exit_process) svcExitProcess();
     return 0;
 }

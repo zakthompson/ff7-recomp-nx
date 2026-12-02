@@ -26,10 +26,19 @@ logging.getLogger("pyftpdlib").setLevel(logging.WARNING)
 pytestmark = pytest.mark.filterwarnings("ignore:write permissions assigned to anonymous user",
                                         "ignore::DeprecationWarning:pyftpdlib.handlers.ftp.control")
 
+# mode: (commands the server lacks, whether its MLSD entries carry "modify")
 MODES = {
+    "mfmt": ((), True),
+    "no-mfmt": (("MFMT",), True),
+    "size-only": (("MFMT", "MLSD", "MLST", "MDTM"), True),
+    "no-modify": (("MFMT",), False),  # MLST and MDTM, but MLSD entries without modify
+}
+# the notes sync gives about how it compares, per mode: each exactly once per connection
+NOTES = {
     "mfmt": (),
-    "no-mfmt": ("MFMT",),
-    "size-only": ("MFMT", "MLSD", "MLST", "MDTM"),
+    "no-mfmt": ("can't set mtimes",),
+    "size-only": ("compares sizes only",),
+    "no-modify": ("can't set mtimes", "gave no mtime for some files"),
 }
 
 
@@ -39,10 +48,17 @@ def server(request, tmp_path):
     root.mkdir()
     auth = DummyAuthorizer()
     auth.add_anonymous(str(root), perm="elradfmwMT")
-    drop = MODES[request.param]
+    drop, modify = MODES[request.param]
+
+    def init(self, *a, **kw):
+        FTPHandler.__init__(self, *a, **kw)
+        if not modify:
+            self._current_facts = ["type", "perm", "size"]
+
     handler = type("Handler", (FTPHandler,), {
         "authorizer": auth,
         "proto_cmds": {k: v for k, v in FTPHandler.proto_cmds.items() if k not in drop},
+        "__init__": init,
     })
     srv = FTPServer(("127.0.0.1", 0), handler)
     stop = threading.Event()
@@ -91,13 +107,29 @@ def test_sync_uploads_new_skips_unchanged_reuploads_changed(server, tmp_path):
     p = local / "sub" / "b.txt"
     p.write_bytes(b"HELLO")
     os.utime(p, None)
-    if server["mode"] == "size-only":
+    if server["mode"] in ("size-only", "no-modify"):
         # size-only can't see a same-size change; a size change it does see
         p.write_bytes(b"HELLO!")
     assert sync(server, local) == 1
     assert (server["root"] / "sd" / "app" / "sub" / "b.txt").read_bytes() in (b"HELLO", b"HELLO!")
 
     assert sync(server, local) == 0
+
+
+def test_comparison_note_said_once(server, tmp_path, capsys):
+    local = tmp_path / "local"
+    for rel in ("a.bin", "b.bin", "sub/c.bin", "sub/deeper/d.bin"):
+        write(local / rel, rel.encode() * 10)
+        st = (local / rel).stat()
+        os.utime(local / rel, (st.st_atime - 300, st.st_mtime - 300))
+    with nx_ftp.connect("127.0.0.1", server["port"]) as conn:
+        assert nx_ftp.sync(conn, str(local), "/sd/app") == 4
+        assert nx_ftp.sync(conn, str(local), "/sd/app") == 0  # the same connection: no second note
+    err = capsys.readouterr().err
+    notes = NOTES[server["mode"]]
+    assert err.count("ftp.py: ") == len(notes), err
+    for note in notes:
+        assert err.count(note) == 1, err
 
 
 def test_put_get_ls_and_failure_exit(server, tmp_path, capsys):

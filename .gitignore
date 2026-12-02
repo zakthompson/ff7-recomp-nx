@@ -28,6 +28,6 @@ __pycache__/
 /android/app/asan/
 # Switch homebrew build outputs (tools/nx/memspike and later NROs)
 /tools/nx/memspike/build/
-*.nro
-*.nacp
-*.elf
+/tools/nx/**/*.nro
+/tools/nx/**/*.nacp
+/tools/nx/**/*.elf
