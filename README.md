@@ -1,3 +1,18 @@
+# ff7-recomp-nx
+
+**ff7-recomp-nx** is a private fork of [ff7-recomp-android](https://github.com/bhuiyah/ff7-recomp-android)
+that ports the FINAL FANTASY VII (1998 PC, Steam) recompilation to run as homebrew on the Nintendo
+Switch 2 first, then the Switch 1.
+
+**Status: in development, not playable yet.** The M0-M1 foundation (base-offset guest memory and a
+macOS headless runner) is in progress.
+
+- The Android app lives upstream: <https://github.com/bhuiyah/ff7-recomp-android>.
+- Second-screen/companion features are dropped in this fork.
+- Nothing else in this README has changed yet; the text below is the upstream README.
+
+---
+
 <p align="center"><img src="docs/images/banner.png" alt="FF7Recomp: FINAL FANTASY VII, native Android recomp. The app icon, the Buster Sword planted under a burning sky as a turquoise meteor falls"></p>
 
 # FF7Recomp
