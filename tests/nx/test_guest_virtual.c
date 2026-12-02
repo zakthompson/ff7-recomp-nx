@@ -98,6 +98,14 @@ static int virtual_tests(void)
     /* commit with addr 0 still reserves and commits */
     uint32_t d = call("VirtualAlloc", 4, 0, 2 * MB, VM_MEM_COMMIT);
     CHECK(d && guest_mem_committed(d, d + 2 * MB));
+    /* MEM_RESERVE|MEM_COMMIT (0x3000) reserves and commits all of it */
+    uint32_t f = call("VirtualAlloc", 4, 0, 2 * MB, VM_MEM_RESERVE | VM_MEM_COMMIT);
+    CHECK(f && guest_mem_committed(f, f + 2 * MB));
+    /* set_regions: a page committed and dirtied after a state was taken is zero after the load */
+    uint32_t pairs[2] = { f, 2 * MB };
+    memset(G2H(f + MB), 0xA5, 0x1000);
+    ff7_virtual_set_regions(pairs, 1);
+    CHECK(MEM8(f + MB) == 0 && MEM8(f + MB + 0xFFF) == 0);
     return 0;
 }
 

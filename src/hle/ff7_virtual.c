@@ -143,7 +143,11 @@ static void k_VirtualAlloc(void) {
     uint32_t addr = A32(0), size = A32(1), type = A32(2);
     if (!size) RET(0, 4);
     if (type & MEM_RESERVE) {
-        RET(reserve(addr, size), 4);
+        uint32_t b = reserve(addr, size);
+        if (b && (type & MEM_COMMIT)) {                   /* MEM_RESERVE|MEM_COMMIT: reserve and commit it all */
+            if (!commit_pages(b, size)) { drop_region(region_of(b)); RET(0, 4); }
+        }
+        RET(b, 4);
     }
     if (type & MEM_COMMIT) {
         if (!addr) {                                      /* commit without reserve: both */
@@ -220,6 +224,10 @@ int ff7_virtual_regions(uint32_t *pairs, int max) {
 }
 void ff7_virtual_set_regions(const uint32_t *pairs, int n) {
     if (n > MAX_REGIONS) n = MAX_REGIONS;
+    /* A state holds only the runs that were committed when it was taken, and its R_MEM records
+     * (applied after this) overwrite just those. Zero what is committed now first, so a page the
+     * game committed since is not left with stale bytes where Windows gives zeros. */
+    for (int i = 0; i < g_nreg; i++) zero_backed(g_reg[i].base, g_reg[i].base + g_reg[i].size);
     for (int i = 0; i < n; i++) { g_reg[i].base = pairs[2 * i]; g_reg[i].size = pairs[2 * i + 1]; }
     g_nreg = n;
     /* Base memory: a reservation is not committed (only MEM_COMMIT pages are); the state's
