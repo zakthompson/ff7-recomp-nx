@@ -1,3 +1,4 @@
 # Raw guest-cast allowlist for tools/lint_guest_casts.py.
 # One `path:pattern` per line (path = suffix or glob of the file, pattern = regex searched in the
 # offending line), each with a `# why` comment. Keep it short: the goal is an empty list.
+runtime/recomp32/main.c:\(uintptr_t\)   # pcrecomp's standalone XWA runner (Windows, sets g_mem_base itself); nothing in cmake/ or tests/ builds it

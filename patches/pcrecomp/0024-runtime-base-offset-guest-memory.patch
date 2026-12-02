@@ -1,0 +1,1029 @@
+diff --git a/runtime/recomp32/flags_selftest.c b/runtime/recomp32/flags_selftest.c
+index ebfa650..6fadc99 100644
+--- a/runtime/recomp32/flags_selftest.c
++++ b/runtime/recomp32/flags_selftest.c
+@@ -69,7 +69,7 @@ recomp_func_t recomp_lookup_import(uint32_t va) { (void)va; return NULL; }
+ int main(void) {
+     static uint32_t stack[256];
+     int fails = 0;
+-    g_esp = (uint32_t)(uintptr_t)&stack[250];
++    g_esp = H2G(&stack[250]);   /* RECOMP_FLAT_MEMORY (above): the truncation, as before */
+ 
+     for (uint32_t v = 0; v < 2; v++) {        /* both ways, so a default cannot pass */
+         g_eax = v ? 7 : 0;
+diff --git a/runtime/recomp32/image_loader.c b/runtime/recomp32/image_loader.c
+index 872ee33..7e58c88 100644
+--- a/runtime/recomp32/image_loader.c
++++ b/runtime/recomp32/image_loader.c
+@@ -8,6 +8,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "image_loader.h"
++#include "guest_mem.h"
+ 
+ #pragma pack(push, 1)
+ typedef struct {
+@@ -51,13 +52,13 @@ uint32_t recomp_load_image(const char* path, uint32_t image_base) {
+     }
+     uint32_t span = (max_end + 0xFFFu) & ~0xFFFu;
+ 
+-    void* view = VirtualAlloc((void*)(uintptr_t)image_base, span,
++    void* view = VirtualAlloc(G2H(image_base), span,
+                               MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+     if (!view) {
+         /* Already reserved for us -- a launcher that held the range through
+          * loader init (see the MSVC-host case) leaves it reserved, and
+          * MEM_RESERVE over an existing reservation fails. Commit into it. */
+-        view = VirtualAlloc((void*)(uintptr_t)image_base, span,
++        view = VirtualAlloc(G2H(image_base), span,
+                             MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+     }
+     if (!view) {
+@@ -97,7 +98,7 @@ uint32_t recomp_load_image(const char* path, uint32_t image_base) {
+         if (n > (uint32_t)sz - sec[i].roff) n = (uint32_t)sz - sec[i].roff;
+         if (sec[i].vaddr >= span) continue;
+         if (n > span - sec[i].vaddr) n = span - sec[i].vaddr;
+-        memcpy((void*)(uintptr_t)va, buf + sec[i].roff, n);
++        memcpy(G2H(va), buf + sec[i].roff, n);
+     }
+     free(buf);
+     return span;
+diff --git a/runtime/recomp32/image_loader.h b/runtime/recomp32/image_loader.h
+index 8c58904..aa00a80 100644
+--- a/runtime/recomp32/image_loader.h
++++ b/runtime/recomp32/image_loader.h
+@@ -8,8 +8,9 @@
+  *
+  * The host executable MUST be linked at a high image base (e.g. 0x70000000, via
+  * `-Wl,--image-base,0x70000000`) so the target's VA range is free and the mapping
+- * is 1:1 (g_mem_base stays 0). On a 64-bit host, pointers are formed through
+- * (uintptr_t) casts, so a fixed 32-bit VA mapping is fine.
++ * is 1:1 (g_mem_base stays 0). Host pointers are formed with G2H (guest_mem.h),
++ * so with a guest window the image lands at its VAs inside the window (a window
++ * reserved up front takes the loader's MEM_COMMIT-into-a-reservation fallback).
+  *
+  * Part of the pcrecomp toolbox.
+  */
+diff --git a/runtime/win32hle/README.md b/runtime/win32hle/README.md
+index 8934873..95d7ad1 100644
+--- a/runtime/win32hle/README.md
++++ b/runtime/win32hle/README.md
+@@ -75,11 +75,15 @@ So the host now **maps, binds, runs, draws, and takes input** for a lifted
+ ## Building the selftest
+ 
+ ```
+-gcc -m32 -O1 -Wall -Wno-unused-but-set-variable \
++gcc -m32 -O1 -Wall -Wno-unused-but-set-variable -DRECOMP_FLAT_MEMORY \
+     -Iruntime/recomp32 -Iruntime/win32hle \
+     runtime/win32hle/host_lite.c runtime/win32hle/kernel32.c \
+-    runtime/win32hle/gdi32.c runtime/win32hle/win32hle_selftest.c \
++    runtime/win32hle/gdi32.c runtime/win32hle/guest_alloc.c \
++    runtime/recomp32/guest_mem.c runtime/win32hle/win32hle_selftest.c \
+     -lpthread -lm -o /tmp/win32hle_selftest && /tmp/win32hle_selftest
+ ```
+ 
+ Expected: `win32hle_selftest: all checks passed`. Prereq: `gcc-multilib`.
++Without `-m32 -DRECOMP_FLAT_MEMORY` (a 64-bit host, base-offset memory) add
++`runtime/recomp32/guest_mem_posix.c`: the selftests then run inside the guest
++window (`guest_mem.h`; `FF7_GUEST_BASE` picks its base).
+diff --git a/runtime/win32hle/gdi32.c b/runtime/win32hle/gdi32.c
+index 31f481f..069bb36 100644
+--- a/runtime/win32hle/gdi32.c
++++ b/runtime/win32hle/gdi32.c
+@@ -56,7 +56,7 @@ static void g_CreateDIBSection(void) {
+         g_dibs[g_dib_n].h_abs = hab; g_dibs[g_dib_n].topdown = h < 0;
+         g_dib_n++;
+     }
+-    if (ppv) *ppv = (uint32_t)(uintptr_t)bits;   /* the guest draws straight into this */
++    if (ppv) *ppv = H2G(bits);                  /* the guest draws straight into this */
+     RET(g_next_handle++, 6);
+ }
+ 
+diff --git a/runtime/win32hle/guest_alloc.c b/runtime/win32hle/guest_alloc.c
+index 42386b2..3afa567 100644
+--- a/runtime/win32hle/guest_alloc.c
++++ b/runtime/win32hle/guest_alloc.c
+@@ -7,6 +7,12 @@
+  * address of -- heap blocks, the TIB, guest stacks, DIB bits -- comes from one arena
+  * reserved at a fixed low range instead.
+  *
++ * Without RECOMP_FLAT_MEMORY (base-offset memory) the arena is a guest range inside the
++ * guest window (guest_mem.h; guest_mem_init first). The arena is required there, and it
++ * is committed on demand: the first GA_COMMIT_STEP at init, then up to the high-water
++ * mark of what first-fit hands out, a step at a time. Blocks are host pointers into the
++ * window (G2H); the free list keeps guest addresses.
++ *
+  * The allocator is first-fit over an address-ordered free list with neighbour
+  * coalescing. Each block carries a 16-byte header (size + magic) so free/realloc need
+  * no lookup and catch foreign pointers. One mutex; guest calls are also serialised by
+@@ -20,8 +26,11 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "guest_alloc.h"
++#include "guest_mem.h"
+ 
+-#if UINTPTR_MAX > 0xffffffffu
++#if !defined(RECOMP_FLAT_MEMORY)
++#define GA_COMMIT_STEP 0x02000000u   /* 32 MB: the arena is committed in steps of this */
++#elif UINTPTR_MAX > 0xffffffffu
+ #include <sys/mman.h>
+ #ifndef MAP_FIXED_NOREPLACE
+ #define MAP_FIXED_NOREPLACE 0x100000
+@@ -41,18 +50,60 @@ static ga_free *g_free;           /* address-ordered free ranges (host memory, n
+ static int      g_free_n, g_free_cap;
+ static uint32_t g_arena_lo, g_arena_hi;
+ static uint64_t g_live;
++#ifdef GA_COMMIT_STEP
++static uint32_t g_commit_hi;      /* base-offset: guest [g_arena_lo, g_commit_hi) is committed */
++#endif
+ 
+ static void ga_die(const char *what, uint32_t va) {
+     fprintf(stderr, "[guest_alloc] FATAL: %s (0x%08X)\n", what, va);
+     abort();
+ }
+ 
++/* Base-offset: make sure guest [g_arena_lo, end) is committed, growing the high-water mark
++ * in GA_COMMIT_STEP steps (capped at the arena's end). 0 on success. Flat: nothing to do. */
++static int ga_commit_to(uint32_t end) {
++#ifdef GA_COMMIT_STEP
++    if (end <= g_commit_hi) return 0;
++    uint64_t to = (uint64_t)g_arena_lo
++                + ((uint64_t)end - g_arena_lo + GA_COMMIT_STEP - 1) / GA_COMMIT_STEP * GA_COMMIT_STEP;
++    if (to > g_arena_hi) to = g_arena_hi;
++    if (guest_mem_commit(g_commit_hi, (uint32_t)to)) {
++        fprintf(stderr, "[guest_alloc] cannot commit the arena [0x%08X,0x%08X)\n", g_commit_hi, (uint32_t)to);
++        return -1;
++    }
++    g_commit_hi = (uint32_t)to;
++#else
++    (void)end;
++#endif
++    return 0;
++}
++
++/* The guest address of a host pointer, or 0 if it is not guest memory (no abort: callers
++ * report a foreign pointer themselves). */
++static uint32_t ga_va(const void *p) {
++#ifdef RECOMP_FLAT_MEMORY
++    return (uint64_t)(uintptr_t)p > 0xffffffffull ? 0 : H2G(p);
++#else
++    return guest_mem_in_window(p) ? H2G(p) : 0;
++#endif
++}
++
+ int guest_alloc_init(uint32_t lo, uint32_t hi) {
+     if (g_arena_hi) return 0;
+-#ifdef GA_ARENA
+-    void *p = mmap((void *)(uintptr_t)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE,
++#ifdef GA_COMMIT_STEP
++    if (hi <= lo) { fprintf(stderr, "[guest_alloc] empty arena [0x%08X,0x%08X)\n", lo, hi); return -1; }
++    g_arena_lo = g_commit_hi = lo;
++    g_arena_hi = hi;
++    if (ga_commit_to(hi - lo < GA_COMMIT_STEP ? hi : lo + GA_COMMIT_STEP)) {
++        g_arena_lo = g_arena_hi = g_commit_hi = 0;
++        return -1;
++    }
++    fprintf(stderr, "[guest_alloc] arena [0x%08X,0x%08X) in the guest window, committed 0x%X bytes at a time\n",
++            lo, hi, GA_COMMIT_STEP);
++#elif defined(GA_ARENA)
++    void *p = mmap(G2H_RAW(lo), (size_t)(hi - lo), PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+-    if (p == MAP_FAILED || (uintptr_t)p != lo) {
++    if (p == MAP_FAILED || p != G2H_RAW(lo)) {
+         fprintf(stderr, "[guest_alloc] cannot reserve [0x%08X,0x%08X): %s\n", lo, hi, strerror(errno));
+         if (p != MAP_FAILED) munmap(p, (size_t)(hi - lo));
+         return -1;
+@@ -113,6 +164,9 @@ static uint32_t ga_take(uint32_t need) {
+ 
+ static void *ga_alloc_locked(size_t n, int zero) {
+     if (!g_arena_hi) {
++#ifndef RECOMP_FLAT_MEMORY
++        ga_die("guest_alloc_init was not called (base-offset memory: the arena is the guest heap)", 0);
++#endif
+         /* 32-bit host or no arena: malloc already gives guest-addressable memory. */
+         void *p = zero ? calloc(1, n ? n : 1) : malloc(n ? n : 1);
+ #if UINTPTR_MAX > 0xffffffffu
+@@ -124,7 +178,8 @@ static void *ga_alloc_locked(size_t n, int zero) {
+     uint32_t need = (uint32_t)((n + GA_HDR + GA_ALIGN - 1) & ~(size_t)(GA_ALIGN - 1));
+     uint32_t a = ga_take(need);
+     if (!a) return NULL;
+-    ga_hdr *h = (ga_hdr *)(uintptr_t)a;
++    if (ga_commit_to(a + need)) { ga_insert_free(a, need); return NULL; }
++    ga_hdr *h = G2HT(ga_hdr, a);
+     h->size = need;
+     h->magic = GA_MAGIC;
+     g_live += need;
+@@ -134,9 +189,9 @@ static void *ga_alloc_locked(size_t n, int zero) {
+ }
+ 
+ static ga_hdr *ga_header(void *p) {
+-    uintptr_t a = (uintptr_t)p;
+-    if (a < (uintptr_t)g_arena_lo + GA_HDR || a >= g_arena_hi) ga_die("free of a pointer outside the guest arena", (uint32_t)a);
+-    ga_hdr *h = (ga_hdr *)(a - GA_HDR);
++    uint32_t a = ga_va(p);
++    if ((uint64_t)a < (uint64_t)g_arena_lo + GA_HDR || a >= g_arena_hi) ga_die("free of a pointer outside the guest arena", a);
++    ga_hdr *h = G2HT(ga_hdr, a - GA_HDR);
+     if (h->magic != GA_MAGIC) ga_die("free of a corrupt or foreign guest block", (uint32_t)a);
+     return h;
+ }
+@@ -161,7 +216,7 @@ void guest_free(void *p) {
+     pthread_mutex_lock(&g_ga_lock);
+     if (!g_arena_hi) { free(p); pthread_mutex_unlock(&g_ga_lock); return; }
+     ga_hdr *h = ga_header(p);
+-    uint32_t a = (uint32_t)(uintptr_t)h, size = h->size;
++    uint32_t a = H2G(h), size = h->size;
+     h->magic = 0;
+     g_live -= size;
+     ga_insert_free(a, size);
+@@ -211,9 +266,18 @@ void guest_alloc_set_free_ranges(const uint32_t *pairs, uint32_t n, uint64_t liv
+     for (uint32_t i = 0; i < n; i++) { g_free[i].addr = pairs[2 * i]; g_free[i].size = pairs[2 * i + 1]; }
+     g_free_n = (int)n;
+     g_live = live;
++    /* every byte outside the free list is a live block, so must be committed: up to the start
++     * of the last free range when it runs to the arena's end, else the whole arena */
++    uint32_t top = (n && pairs[2 * (n - 1)] + pairs[2 * (n - 1) + 1] == g_arena_hi) ? pairs[2 * (n - 1)] : g_arena_hi;
++    if (ga_commit_to(top)) ga_die("cannot commit the restored arena up to", top);
+ }
+ 
+ int guest_alloc_is_guest(const void *p) {
++#ifndef RECOMP_FLAT_MEMORY
++    uint32_t a = ga_va(p);
++    return g_arena_hi ? (a >= g_arena_lo && a < g_arena_hi) : guest_mem_in_window(p);
++#else
+     uintptr_t a = (uintptr_t)p;
+     return g_arena_hi ? (a >= g_arena_lo && a < g_arena_hi) : (a <= 0xffffffffu);
++#endif
+ }
+diff --git a/runtime/win32hle/guest_alloc.h b/runtime/win32hle/guest_alloc.h
+index 5387407..3ccafc1 100644
+--- a/runtime/win32hle/guest_alloc.h
++++ b/runtime/win32hle/guest_alloc.h
+@@ -5,6 +5,9 @@
+  * DIB bits, COM objects) must lie below 4 GB under RECOMP_FLAT_MEMORY. On a 32-bit host
+  * these fall through to libc. On a 64-bit host the host first reserves a low arena with
+  * guest_alloc_init(lo, hi) -- e.g. [0x10000000, 0x70000000) -- and they are served from it.
++ * Without RECOMP_FLAT_MEMORY the arena is a guest range in the guest window (guest_mem.h),
++ * committed on demand; it is then required, and blocks are host pointers into the window
++ * (H2G gives the guest address).
+  */
+ #ifndef GUEST_ALLOC_H
+ #define GUEST_ALLOC_H
+@@ -14,7 +17,8 @@
+ extern "C" {
+ #endif
+ 
+-/* Reserve [lo, hi) for guest allocations (64-bit hosts). 0 on success. Idempotent. */
++/* Reserve [lo, hi) for guest allocations (64-bit hosts; base-offset: guest addresses in the
++ * window, after guest_mem_init). 0 on success. Idempotent. */
+ int    guest_alloc_init(uint32_t lo, uint32_t hi);
+ void  *guest_malloc(size_t n);
+ void  *guest_calloc(size_t count, size_t n);
+diff --git a/runtime/win32hle/host_lite.c b/runtime/win32hle/host_lite.c
+index b125256..6de8478 100644
+--- a/runtime/win32hle/host_lite.c
++++ b/runtime/win32hle/host_lite.c
+@@ -24,7 +24,8 @@
+ 
+ /* ------------------------------------------------------------ register file
+  * recomp_types.h declares these extern; exactly one translation unit defines
+- * them, and for a win32hle host that is here. (Mirrors native32.c.) */
++ * them, and for a win32hle host that is here. (Mirrors native32.c.) g_mem_base
++ * is not among them: recomp32/guest_mem.c defines it. */
+ uint32_t  g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;
+ double    g_st[8];
+ int       g_fp_top;
+@@ -32,7 +33,6 @@ uint16_t  g_fpu_cw = 0x027F;
+ uint16_t  g_seg_cs, g_seg_ds, g_seg_es, g_seg_fs, g_seg_gs, g_seg_ss;
+ uint64_t  g_mm[8];
+ uint32_t  g_fs_base, g_gs_base;
+-ptrdiff_t g_mem_base = 0;
+ uint32_t  g_cur_func;
+ const char *g_cur_import;
+ uint32_t  g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
+@@ -53,6 +53,9 @@ void hle_fatal(const char *fmt, ...) {
+  * One recursive mutex serialises the (global) register file. A thread holds it
+  * while running lifted code and across hle_call_guest; a shim that calls back
+  * into the guest nests the claim. */
++#if !defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP) && defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER)
++#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP PTHREAD_RECURSIVE_MUTEX_INITIALIZER   /* macOS */
++#endif
+ static pthread_mutex_t g_mach = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+ 
+ typedef struct {
+@@ -88,8 +91,8 @@ static uint32_t make_tib(uint32_t lo, uint32_t hi) {
+     t[0]        = 0xFFFFFFFFu;                 /* ExceptionList: end of chain */
+     t[1]        = hi;                          /* StackBase                   */
+     t[2]        = lo;                          /* StackLimit                  */
+-    t[0x18/4]   = (uint32_t)(uintptr_t)t;      /* Self (fs:[0x18])            */
+-    return (uint32_t)(uintptr_t)t;
++    t[0x18/4]   = H2G(t);                      /* Self (fs:[0x18])            */
++    return H2G(t);
+ }
+ 
+ typedef struct { regs_t r; int depth, inited; } mstate;
+@@ -98,7 +101,7 @@ static __thread mstate g_ms;
+ void mach_enter(void) {
+     pthread_mutex_lock(&g_mach);
+     if (!g_ms.inited) {
+-        uint32_t lo = (uint32_t)(uintptr_t)guest_calloc(1, GUEST_STACK);
++        uint32_t lo = H2G(guest_calloc(1, GUEST_STACK));
+         g_ms.r.esp    = lo + GUEST_STACK - 64;
+         g_ms.r.fs     = make_tib(lo, lo + GUEST_STACK);
+         g_ms.r.fpu_cw = 0x027F;
+diff --git a/runtime/win32hle/host_selftest.c b/runtime/win32hle/host_selftest.c
+index a1d278e..222a120 100644
+--- a/runtime/win32hle/host_selftest.c
++++ b/runtime/win32hle/host_selftest.c
+@@ -6,7 +6,8 @@
+  * on WM_PAINT by blitting a DIB through gdi32. The host maps the image, binds
+  * its one import, and calls the entry — the same path a real title takes.
+  *
+- * Build -m32 -no-pie (the image maps at ImageBase 0x00400000).
++ * Build -m32 -no-pie (the image maps at ImageBase 0x00400000), or on a 64-bit host
++ * with tools/run_pcrecomp_selftests.sh (base-offset memory, and flat in a container).
+  */
+ #define RECOMP_GENERATED_CODE
+ #define _GNU_SOURCE
+@@ -17,6 +18,7 @@
+ #include "pe_loader.h"
+ #include "win32hle.h"
+ #include "host.h"
++#include "selftest_guest.h"
+ 
+ void hle_gdi_set_target(uint32_t *pixels, int w, int h);
+ 
+@@ -43,14 +45,13 @@ static void ok(const char *w, int c) { if (!c) { printf("FAIL %s\n", w); fails++
+ #define GUEST_PROLOGUE(va) \
+     uint32_t _cf = 0; uint32_t _flag_k = FK_NONE; uint32_t _flag_a = 0, _flag_b = 0; RECOMP_ENTER(va)
+ 
+-/* host-side resources the app draws with / into */
++/* the framebuffer is host memory; what the app draws with is guest memory (main) */
+ static uint32_t fb[FB_W * FB_H];
+-static uint8_t  g_bmi[40];
+-static uint32_t g_dib[16];
+-static uint8_t  g_wc[40];
+-static uint8_t  g_msg[28];
+-static char     g_clsname[] = "appwnd";
+-static char     g_title[]   = "t";
++static uint8_t  *g_bmi;     /* 40 bytes */
++static uint32_t *g_dib;     /* 16 pixels */
++static uint8_t  *g_wc;      /* 40 bytes */
++static uint8_t  *g_msg;     /* 28 bytes */
++static char     *g_clsname, *g_title;
+ static int      g_paint_count;
+ static uint32_t src_pixel(int x, int y) { return 0xFF000000u | (uint32_t)((x << 4) | y); }
+ 
+@@ -67,7 +68,7 @@ static void app_entry(void) {
+     RECOMP_ICALL(MEM32(IMAGE_BASE + RVA_IAT));
+     uint32_t hinst = eax;
+ 
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_wc);
++    PUSH32(esp, H2G(g_wc));
+     RECOMP_ICALL(VA_RegisterClassA);
+ 
+     /* CreateWindowExA(exStyle,class,title,style,x,y,w,h,parent,menu,hinst,param) */
+@@ -80,8 +81,8 @@ static void app_entry(void) {
+     PUSH32(esp, 0);                                   /* y         */
+     PUSH32(esp, 0);                                   /* x         */
+     PUSH32(esp, 0);                                   /* style     */
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_title);        /* winName   */
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_clsname);      /* className */
++    PUSH32(esp, H2G(g_title));                        /* winName   */
++    PUSH32(esp, H2G(g_clsname));                      /* className */
+     PUSH32(esp, 0);                                   /* exStyle   */
+     RECOMP_ICALL(VA_CreateWindowExA);
+     uint32_t hwnd = eax;
+@@ -94,11 +95,11 @@ static void app_entry(void) {
+     PUSH32(esp, 0); RECOMP_ICALL(VA_PostQuitMessage);
+ 
+     for (;;) {
+-        PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, (uint32_t)(uintptr_t)g_msg);
++        PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, H2G(g_msg));
+         RECOMP_ICALL(VA_GetMessageA);
+         if (eax == 0) break;
+-        PUSH32(esp, (uint32_t)(uintptr_t)g_msg); RECOMP_ICALL(VA_TranslateMessage);
+-        PUSH32(esp, (uint32_t)(uintptr_t)g_msg); RECOMP_ICALL(VA_DispatchMessageA);
++        PUSH32(esp, H2G(g_msg)); RECOMP_ICALL(VA_TranslateMessage);
++        PUSH32(esp, H2G(g_msg)); RECOMP_ICALL(VA_DispatchMessageA);
+     }
+     eax = 0x1234;   /* exit code */
+ }
+@@ -111,7 +112,7 @@ static void app_wndproc(void) {
+         g_paint_count++;
+         /* StretchDIBits(hdc,0,0,FB_W,FB_H, 0,0,4,4, g_dib, g_bmi, 0, SRCCOPY) */
+         PUSH32(esp, 0x00CC0020u); PUSH32(esp, 0);
+-        PUSH32(esp, (uint32_t)(uintptr_t)g_bmi); PUSH32(esp, (uint32_t)(uintptr_t)g_dib);
++        PUSH32(esp, H2G(g_bmi)); PUSH32(esp, H2G(g_dib));
+         PUSH32(esp, 4); PUSH32(esp, 4); PUSH32(esp, 0); PUSH32(esp, 0);
+         PUSH32(esp, FB_H); PUSH32(esp, FB_W); PUSH32(esp, 0); PUSH32(esp, 0);
+         PUSH32(esp, 0);
+@@ -127,6 +128,39 @@ const recomp_dispatch_entry_t recomp_dispatch_table[] = {
+ };
+ const uint32_t recomp_dispatch_count = 2;
+ 
++/* The arena commits on demand, 32 MB at a time: 200 blocks of 1 MB, each written at both ends
++ * and all inside the arena's guest range; then, freed and coalesced, one 150 MB block. */
++#define ARENA_LO ST_ARENA_LO   /* 0x33000000 */
++#define ARENA_HI ST_ARENA_HI   /* 0x5B000000 */
++#define MB (1u << 20)
++static void test_arena_grows(void) {
++    ok("arena init", guest_alloc_init(ARENA_LO, ARENA_HI) == 0);
++    static uint8_t *blk[200];
++    int all = 1, inside = 1, kept = 1;
++    for (int i = 0; i < 200; i++) {
++        blk[i] = (uint8_t *)guest_malloc(MB);
++        if (!blk[i]) { all = 0; break; }
++        blk[i][0] = (uint8_t)i;
++        blk[i][MB - 1] = (uint8_t)~i;
++        uint32_t va = H2G(blk[i]);
++        if (va < ARENA_LO || va >= ARENA_HI || ARENA_HI - va < MB) inside = 0;
++    }
++    ok("200 x 1 MB allocated", all);
++    ok("every block lies in [0x33000000, 0x5B000000)", inside);
++    for (int i = 0; all && i < 200; i++)
++        if (blk[i][0] != (uint8_t)i || blk[i][MB - 1] != (uint8_t)~i) kept = 0;
++    ok("first and last byte of every block kept", all && kept);
++    for (int i = 0; i < 200; i++) guest_free(blk[i]);
++    ok("all blocks freed", guest_alloc_live_bytes() == 0);
++    uint8_t *big = (uint8_t *)guest_malloc(150 * MB);
++    ok("150 MB in one block", big != NULL);
++    if (big) {
++        big[0] = 1; big[150 * MB - 1] = 2;
++        ok("the 150 MB block is writable at both ends", big[0] == 1 && big[150 * MB - 1] == 2);
++        guest_free(big);
++    }
++}
++
+ static void put32(uint8_t *s, uint32_t rva, uint32_t v) { memcpy(s + (rva - SEC_RVA), &v, 4); }
+ static void build_pe(const char *path) {
+     uint8_t *img = (uint8_t *)calloc(1, FILE_SZ);
+@@ -161,11 +195,23 @@ static void build_pe(const char *path) {
+ }
+ 
+ int main(void) {
++#ifndef RECOMP_FLAT_MEMORY
++    if (guest_mem_init(GUEST_WINDOW_SIZE, 0)) { printf("FAIL guest_mem_init\n"); return 1; }
++#endif
++#if !defined(RECOMP_FLAT_MEMORY) || UINTPTR_MAX > 0xffffffffu
++    test_arena_grows();   /* first: it sets up the arena everything below allocates from */
++#endif
+     recomp_host_init();
+ 
+     /* the "image data" the app draws with: a window class, a 4x4 DIB, a header */
++    g_bmi = (uint8_t *)st_guest_copy(NULL, 40);
++    g_dib = (uint32_t *)st_guest_copy(NULL, 16 * 4);
++    g_wc  = (uint8_t *)st_guest_copy(NULL, 40);
++    g_msg = (uint8_t *)st_guest_copy(NULL, 28);
++    g_clsname = st_guest_str("appwnd");
++    g_title   = st_guest_str("t");
+     *(uint32_t *)(g_wc + 4)  = WNDPROC_VA;                        /* lpfnWndProc  */
+-    *(uint32_t *)(g_wc + 36) = (uint32_t)(uintptr_t)g_clsname;    /* lpszClassName */
++    *(uint32_t *)(g_wc + 36) = H2G(g_clsname);                    /* lpszClassName */
+     g_bmi[0] = 40; g_bmi[4] = 4; { int32_t h = -4; memcpy(g_bmi + 8, &h, 4); }
+     g_bmi[12] = 1; g_bmi[14] = 32;
+     for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) g_dib[y * 4 + x] = src_pixel(x, y);
+diff --git a/runtime/win32hle/kernel32.c b/runtime/win32hle/kernel32.c
+index 732bad2..a3d12ba 100644
+--- a/runtime/win32hle/kernel32.c
++++ b/runtime/win32hle/kernel32.c
+@@ -22,9 +22,14 @@ static const char g_cmdline[] = "game.exe";
+ 
+ static void k_GetProcessHeap(void)    { RET(0x00000001u, 0); }          /* a nonzero handle */
+ static void k_GetModuleHandleA(void)  { RET(0x00400000u, 1); }          /* the image base */
+-static void k_GetCommandLineA(void)   { RETP(g_cmdline, 0); }
++static char *g_cmdline_guest;   /* the guest's copy: what the guest is handed must be guest memory */
++static void k_GetCommandLineA(void)   {
++    if (!g_cmdline_guest && (g_cmdline_guest = (char *)guest_malloc(sizeof g_cmdline)))
++        memcpy(g_cmdline_guest, g_cmdline, sizeof g_cmdline);
++    RETP(g_cmdline_guest, 0);
++}
+ static void k_GetCurrentProcess(void) { RET(0xFFFFFFFFu, 0); }          /* pseudo-handle */
+-static void k_GetCurrentThreadId(void){ RET((uint32_t)(uintptr_t)pthread_self(), 0); }
++static void k_GetCurrentThreadId(void){ RET((uint32_t)(uintptr_t)pthread_self(), 0); }   /* host-only: an id, never an address */
+ /* ExitProcess ends the process at once, as on Windows: exit() would run the host's static
+  * destructors while other host threads (the UI, the audio callback) still use those objects
+  * (a destroyed mutex aborts). Output is flushed, and the log pump given a moment. */
+@@ -47,11 +52,11 @@ static void k_LocalAlloc(void) { uint32_t flags=A32(0), n=A32(1); RETP(flags&0x4
+ static void k_LocalFree(void)  { guest_free(APTR(0)); RET(0, 1); }
+ 
+ /* VirtualAlloc(addr, size, type, protect): MEM_RESERVE/COMMIT -> a plain
+- * allocation. If the guest asked for a fixed address we honour it (it is a
+- * host pointer on a 32-bit host); otherwise hand back fresh memory. */
++ * allocation. If the guest asked for a fixed address we honour it (the guest
++ * address is returned as is); otherwise hand back fresh memory. */
+ static void k_VirtualAlloc(void) {
+     uint32_t addr = A32(0), size = A32(1);
+-    RETP(addr ? (void *)(uintptr_t)addr : guest_calloc(1, size), 4);
++    RET(addr ? addr : H2G(guest_calloc(1, size)), 4);
+ }
+ static void k_VirtualFree(void) { RET(1, 3); }
+ 
+diff --git a/runtime/win32hle/kernel32_crt.c b/runtime/win32hle/kernel32_crt.c
+index f9dcce6..463048c 100644
+--- a/runtime/win32hle/kernel32_crt.c
++++ b/runtime/win32hle/kernel32_crt.c
+@@ -12,6 +12,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
++#include "guest_alloc.h"
+ #include "win32hle.h"
+ 
+ /* --- standard handles / file type --- */
+@@ -37,9 +38,11 @@ static void k_GetStringTypeA(void) { RET(1, 5); }
+ static void k_GetStringTypeW(void) { RET(1, 4); }
+ 
+ /* --- environment block: an empty, double-NUL-terminated block --- */
+-static char g_envblock[2] = { 0, 0 };
+-static void k_GetEnvironmentStrings(void)   { RETP(g_envblock, 0); }
+-static void k_GetEnvironmentStringsW(void)  { RETP(g_envblock, 0); }
++/* In guest memory (what the guest is handed must be); 4 zero bytes end the W block too. */
++static void *g_envblock;
++static void *env_block(void) { if (!g_envblock) g_envblock = guest_calloc(1, 4); return g_envblock; }
++static void k_GetEnvironmentStrings(void)   { RETP(env_block(), 0); }
++static void k_GetEnvironmentStringsW(void)  { RETP(env_block(), 0); }
+ static void k_FreeEnvironmentStringsA(void) { RET(1, 1); }
+ static void k_FreeEnvironmentStringsW(void) { RET(1, 1); }
+ static void k_GetEnvironmentVariableA(void) { RET(0, 3); }   /* not found */
+diff --git a/runtime/win32hle/kernel32_ext_selftest.c b/runtime/win32hle/kernel32_ext_selftest.c
+index 180d79b..39c839f 100644
+--- a/runtime/win32hle/kernel32_ext_selftest.c
++++ b/runtime/win32hle/kernel32_ext_selftest.c
+@@ -9,6 +9,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include "win32hle.h"
++#include "selftest_guest.h"
+ 
+ #define ENTRY_VA 0x00401000u
+ #define GENERIC_WRITE 0x40000000u
+@@ -24,16 +25,13 @@ static void ok(const char *w, int c) { if (!c) { printf("FAIL %s\n", w); fails++
+ static uint32_t V_Create, V_Read, V_Write, V_Close, V_GAlloc, V_GLock, V_GFree,
+                 V_WriteIni, V_GetIni;
+ 
+-/* scratch guest memory */
+-static char     g_path[]  = "/tmp/win32hle_k32ext.dat";
+-static char     g_ini[]   = "/tmp/win32hle_k32ext.ini";
+-static char     g_sec[]   = "video";
+-static char     g_key[]   = "width";
+-static char     g_val[]   = "1024";
+-static uint8_t  g_payload[16] = { 1,2,3,4,5,6,7,8, 9,10,11,12,13,14,15,16 };
+-static uint8_t  g_readbuf[16];
+-static char     g_inibuf[64];
+-static uint32_t g_io;     /* bytes read/written out-param */
++/* scratch guest memory (main) */
++static char     *g_path, *g_ini, *g_sec, *g_key, *g_val;
++static const uint8_t k_payload[16] = { 1,2,3,4,5,6,7,8, 9,10,11,12,13,14,15,16 };
++static uint8_t  *g_payload;   /* 16 bytes */
++static uint8_t  *g_readbuf;   /* 16 bytes */
++static char     *g_inibuf;    /* 64 bytes */
++static uint32_t *g_io;        /* bytes read/written out-param */
+ 
+ static int mem_eq;
+ static uint32_t g_global_ptr;
+@@ -44,25 +42,25 @@ static void guest(void) {
+ 
+     /* h = CreateFileA(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0) */
+     PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, CREATE_ALWAYS); PUSH32(esp, 0);
+-    PUSH32(esp, 0); PUSH32(esp, GENERIC_WRITE); PUSH32(esp, (uint32_t)(uintptr_t)g_path);
++    PUSH32(esp, 0); PUSH32(esp, GENERIC_WRITE); PUSH32(esp, H2G(g_path));
+     RECOMP_ICALL(V_Create);
+     uint32_t h = eax;
+     /* WriteFile(h, payload, 16, &io, 0) */
+-    PUSH32(esp, 0); PUSH32(esp, (uint32_t)(uintptr_t)&g_io); PUSH32(esp, 16);
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_payload); PUSH32(esp, h);
++    PUSH32(esp, 0); PUSH32(esp, H2G(g_io)); PUSH32(esp, 16);
++    PUSH32(esp, H2G(g_payload)); PUSH32(esp, h);
+     RECOMP_ICALL(V_Write);
+     PUSH32(esp, h); RECOMP_ICALL(V_Close);
+ 
+     /* h = CreateFileA(path, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0); ReadFile */
+     PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, OPEN_EXISTING); PUSH32(esp, 0);
+-    PUSH32(esp, 0); PUSH32(esp, GENERIC_READ); PUSH32(esp, (uint32_t)(uintptr_t)g_path);
++    PUSH32(esp, 0); PUSH32(esp, GENERIC_READ); PUSH32(esp, H2G(g_path));
+     RECOMP_ICALL(V_Create);
+     h = eax;
+-    PUSH32(esp, 0); PUSH32(esp, (uint32_t)(uintptr_t)&g_io); PUSH32(esp, 16);
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_readbuf); PUSH32(esp, h);
++    PUSH32(esp, 0); PUSH32(esp, H2G(g_io)); PUSH32(esp, 16);
++    PUSH32(esp, H2G(g_readbuf)); PUSH32(esp, h);
+     RECOMP_ICALL(V_Read);
+     PUSH32(esp, h); RECOMP_ICALL(V_Close);
+-    mem_eq = (g_io == 16) && memcmp(g_payload, g_readbuf, 16) == 0;
++    mem_eq = (*g_io == 16) && memcmp(g_payload, g_readbuf, 16) == 0;
+ 
+     /* p = GlobalAlloc(GMEM_ZEROINIT, 32); GlobalLock(p); write; GlobalFree */
+     PUSH32(esp, 32); PUSH32(esp, 0x40); RECOMP_ICALL(V_GAlloc);
+@@ -74,12 +72,12 @@ static void guest(void) {
+     PUSH32(esp, p); RECOMP_ICALL(V_GFree);
+ 
+     /* WritePrivateProfileStringA(sec,key,val,ini); GetPrivateProfileStringA back */
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_ini); PUSH32(esp, (uint32_t)(uintptr_t)g_val);
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_key); PUSH32(esp, (uint32_t)(uintptr_t)g_sec);
++    PUSH32(esp, H2G(g_ini)); PUSH32(esp, H2G(g_val));
++    PUSH32(esp, H2G(g_key)); PUSH32(esp, H2G(g_sec));
+     RECOMP_ICALL(V_WriteIni);
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_ini); PUSH32(esp, 64);
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_inibuf); PUSH32(esp, 0 /*default*/);
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_key); PUSH32(esp, (uint32_t)(uintptr_t)g_sec);
++    PUSH32(esp, H2G(g_ini)); PUSH32(esp, 64);
++    PUSH32(esp, H2G(g_inibuf)); PUSH32(esp, 0 /*default*/);
++    PUSH32(esp, H2G(g_key)); PUSH32(esp, H2G(g_sec));
+     RECOMP_ICALL(V_GetIni);
+     ini_ok = strcmp(g_inibuf, "1024") == 0;
+ 
+@@ -90,6 +88,16 @@ const recomp_dispatch_entry_t recomp_dispatch_table[] = { { ENTRY_VA, guest } };
+ const uint32_t recomp_dispatch_count = 1;
+ 
+ int main(void) {
++    selftest_guest_init();
++    g_path = st_guest_str("/tmp/win32hle_k32ext.dat");
++    g_ini  = st_guest_str("/tmp/win32hle_k32ext.ini");
++    g_sec  = st_guest_str("video");
++    g_key  = st_guest_str("width");
++    g_val  = st_guest_str("1024");
++    g_payload = (uint8_t *)st_guest_copy(k_payload, 16);
++    g_readbuf = (uint8_t *)st_guest_copy(NULL, 16);
++    g_inibuf  = (char *)st_guest_copy(NULL, 64);
++    g_io      = (uint32_t *)st_guest_copy(NULL, 4);
+     remove(g_ini);   /* the append-writer starts clean */
+     win32hle_register(win32hle_kernel32);
+     win32hle_register(win32hle_kernel32_ext);
+diff --git a/runtime/win32hle/pe_loader.c b/runtime/win32hle/pe_loader.c
+index 5895336..282e12b 100644
+--- a/runtime/win32hle/pe_loader.c
++++ b/runtime/win32hle/pe_loader.c
+@@ -1,6 +1,8 @@
+ /*
+- * pe_loader.c - see pe_loader.h. Maps a 32-bit PE with mmap and binds its IAT
+- * to resolver-provided addresses. No windows.h: that is the point.
++ * pe_loader.c - see pe_loader.h. Maps a 32-bit PE into guest memory and binds
++ * its IAT to resolver-provided addresses. No windows.h: that is the point.
++ * Every image address is a guest address (uint32_t); the host touches it
++ * through G2H (guest_mem.h).
+  */
+ #define _GNU_SOURCE
+ #include <stdint.h>
+@@ -11,6 +13,7 @@
+ #include <unistd.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
++#include "guest_mem.h"
+ #include "pe_format.h"
+ #include "pe_loader.h"
+ 
+@@ -35,14 +38,14 @@ void recomp_pe_relocate(uint32_t base, uint32_t reloc_rva, uint32_t reloc_size,
+     if (!reloc_rva || !reloc_size || !delta) return;
+     uint32_t off = 0;
+     while (off < reloc_size) {
+-        pe_base_reloc *blk = (pe_base_reloc *)(uintptr_t)(base + reloc_rva + off);
++        pe_base_reloc *blk = G2HT(pe_base_reloc, base + reloc_rva + off);
+         if (blk->SizeOfBlock < sizeof *blk) break;
+         uint32_t nent = (blk->SizeOfBlock - (uint32_t)sizeof *blk) / 2;
+         uint16_t *ent = (uint16_t *)(blk + 1);
+         for (uint32_t i = 0; i < nent; i++) {
+             uint32_t type = ent[i] >> 12, where = ent[i] & 0x0FFF;
+             if (type == PE_REL_HIGHLOW)
+-                *(uint32_t *)(uintptr_t)(base + blk->VirtualAddress + where) += (uint32_t)delta;
++                *G2HT(uint32_t, base + blk->VirtualAddress + where) += (uint32_t)delta;
+             /* type 0 (ABSOLUTE) is padding; others are unused on x86 PE32 */
+         }
+         off += blk->SizeOfBlock;
+@@ -65,21 +68,31 @@ int recomp_pe_map(const char *path, pe_image *img) {
+     uint32_t image_base = opt->ImageBase;
+     uint32_t span = round_up(opt->SizeOfImage, PAGE);
+ 
+-    /* Reserve the image's VA range, fixed. On a 32-bit host the VA is a real
++#ifdef RECOMP_FLAT_MEMORY
++    /* Reserve the image's VA range, fixed. With flat memory the VA is a real
+      * host address, so a 1:1 map means every MEM32(va) in lifted code lands. */
+-    void *p = mmap((void *)(uintptr_t)image_base, span, PROT_READ | PROT_WRITE,
++    void *p = mmap(G2H_RAW(image_base), span, PROT_READ | PROT_WRITE,
+                    MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+     if (p == MAP_FAILED) { free(file); fprintf(stderr, "[pe] mmap @ 0x%08X failed\n", image_base); return 1; }
+-    uint32_t base = (uint32_t)(uintptr_t)p;
++    uint32_t base = H2G(p);
++#else
++    /* Commit the image's guest range in the window. It may have been committed
++     * (and written) before, so zero it: .bss must start out zero. */
++    if (image_base + span < image_base || guest_mem_commit(image_base, image_base + span)) {
++        free(file); fprintf(stderr, "[pe] commit of guest [0x%08X,0x%08X) failed\n", image_base, image_base + span); return 1;
++    }
++    uint32_t base = image_base;
++    memset(G2H(base), 0, span);
++#endif
+ 
+     /* headers, then each section's raw data (the rest of VirtualSize is the
+      * zero MAP_ANONYMOUS already gave us, i.e. .bss). */
+-    memcpy((void *)(uintptr_t)base, file, opt->SizeOfHeaders);
++    memcpy(G2H(base), file, opt->SizeOfHeaders);
+     pe_section_header *sec = (pe_section_header *)((uint8_t *)&nt->OptionalHeader + nt->FileHeader.SizeOfOptionalHeader);
+     for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+         uint32_t copy = sec[i].SizeOfRawData < sec[i].VirtualSize ? sec[i].SizeOfRawData : sec[i].VirtualSize;
+         if (copy && (size_t)sec[i].PointerToRawData + copy <= flen)
+-            memcpy((void *)(uintptr_t)(base + sec[i].VirtualAddress), file + sec[i].PointerToRawData, copy);
++            memcpy(G2H(base + sec[i].VirtualAddress), file + sec[i].PointerToRawData, copy);
+     }
+ 
+     if (base != image_base) {
+@@ -101,11 +114,11 @@ int recomp_pe_bind(const pe_image *img, uint32_t (*resolve)(const char *name)) {
+     if (!img->import_rva) return 0;
+     uint32_t base = img->base;
+     int unresolved = 0, bound = 0;
+-    pe_import_descriptor *d = (pe_import_descriptor *)(uintptr_t)(base + img->import_rva);
++    pe_import_descriptor *d = G2HT(pe_import_descriptor, base + img->import_rva);
+     for (; d->Name; d++) {
+-        const char *dll = (const char *)(uintptr_t)(base + d->Name);
+-        uint32_t *ilt = (uint32_t *)(uintptr_t)(base + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk));
+-        uint32_t *iat = (uint32_t *)(uintptr_t)(base + d->FirstThunk);
++        const char *dll = G2HT(const char, base + d->Name);
++        uint32_t *ilt = G2HT(uint32_t, base + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk));
++        uint32_t *iat = G2HT(uint32_t, base + d->FirstThunk);
+         for (; *ilt; ilt++, iat++) {
+             uint32_t va = 0;
+             if (*ilt & PE_ORDINAL_FLAG) {
+@@ -113,7 +126,7 @@ int recomp_pe_bind(const pe_image *img, uint32_t (*resolve)(const char *name)) {
+                  * resolver to answer by "DLL#N" if it chooses. */
+                 va = 0;
+             } else {
+-                const char *name = (const char *)(uintptr_t)(base + *ilt + 2); /* skip hint word */
++                const char *name = G2HT(const char, base + *ilt + 2); /* skip hint word */
+                 va = resolve(name);
+                 if (!va) fprintf(stderr, "[pe] unresolved import %s!%s\n", dll, name);
+             }
+diff --git a/runtime/win32hle/pe_loader.h b/runtime/win32hle/pe_loader.h
+index 30b5c70..9ae15a6 100644
+--- a/runtime/win32hle/pe_loader.h
++++ b/runtime/win32hle/pe_loader.h
+@@ -15,7 +15,8 @@ typedef struct {
+     uint32_t import_rva;  /* import directory RVA (0 if none) */
+ } pe_image;
+ 
+-/* Map `path` at its preferred ImageBase (MAP_FIXED): sections to their VAs,
++/* Map `path` at its preferred ImageBase (flat memory: MAP_FIXED; otherwise
++ * committed in the guest window, guest_mem.h): sections to their VAs,
+  * .bss zero-filled, relocations applied if the base ended up different. Returns
+  * 0 and fills *img on success, nonzero on failure (prints why). */
+ int recomp_pe_map(const char *path, pe_image *img);
+diff --git a/runtime/win32hle/pe_loader_selftest.c b/runtime/win32hle/pe_loader_selftest.c
+index 9f6a8fe..68472d2 100644
+--- a/runtime/win32hle/pe_loader_selftest.c
++++ b/runtime/win32hle/pe_loader_selftest.c
+@@ -13,6 +13,7 @@
+ #include "pe_format.h"
+ #include "pe_loader.h"
+ #include "win32hle.h"
++#include "guest_mem.h"
+ 
+ /* No guest is run here, but host_lite's recomp_lookup references the dispatch
+  * table the lifted program would define; an empty one satisfies the link. */
+@@ -108,6 +109,9 @@ static void build_pe(const char *path) {
+ }
+ 
+ int main(void) {
++#ifndef RECOMP_FLAT_MEMORY
++    if (guest_mem_init(GUEST_WINDOW_SIZE, 0)) { printf("FAIL guest_mem_init\n"); return 1; }
++#endif
+     win32hle_register(win32hle_kernel32);           /* so hle_resolve answers */
+     const char *path = "/tmp/win32hle_mini_pe.bin";
+     build_pe(path);
+@@ -116,19 +120,19 @@ int main(void) {
+     ok("recomp_pe_map succeeds", recomp_pe_map(path, &img) == 0);
+     ok("mapped at ImageBase",    img.base == IMAGE_BASE);
+     ok("entry point VA",         img.entry == IMAGE_BASE + SEC_RVA);
+-    ok("section data at its VA",  *(uint32_t *)(uintptr_t)(img.base + RVA_MARKER) == 0xCAFEBABEu);
++    ok("section data at its VA",  *G2HT(uint32_t, img.base + RVA_MARKER) == 0xCAFEBABEu);
+ 
+     int unresolved = recomp_pe_bind(&img, hle_resolve);
+     ok("all imports resolved",   unresolved == 0);
+-    uint32_t *iat = (uint32_t *)(uintptr_t)(img.base + RVA_IAT);
++    uint32_t *iat = G2HT(uint32_t, img.base + RVA_IAT);
+     ok("IAT[0] -> GetTickCount shim", iat[0] == hle_resolve("GetTickCount") && iat[0] != 0);
+     ok("IAT[1] -> HeapAlloc shim",    iat[1] == hle_resolve("HeapAlloc")    && iat[1] != 0);
+ 
+     /* relocate the image +0x100000 and confirm the HIGHLOW fixup moved the
+      * absolute VA by exactly the delta. */
+-    uint32_t before = *(uint32_t *)(uintptr_t)(img.base + RVA_RELTGT);
++    uint32_t before = *G2HT(uint32_t, img.base + RVA_RELTGT);
+     recomp_pe_relocate(img.base, RVA_RELOC, 10, 0x00100000);
+-    uint32_t after = *(uint32_t *)(uintptr_t)(img.base + RVA_RELTGT);
++    uint32_t after = *G2HT(uint32_t, img.base + RVA_RELTGT);
+     ok("base reloc applied the delta", before == 0x00401000u && after == 0x00501000u);
+ 
+     if (fails == 0) printf("pe_loader_selftest: all checks passed\n");
+diff --git a/runtime/win32hle/pump_selftest.c b/runtime/win32hle/pump_selftest.c
+index ddfddfc..c8377e2 100644
+--- a/runtime/win32hle/pump_selftest.c
++++ b/runtime/win32hle/pump_selftest.c
+@@ -14,6 +14,7 @@
+ #include <stdint.h>
+ #include <stdio.h>
+ #include "win32hle.h"
++#include "selftest_guest.h"
+ 
+ #define WM_QUIT    0x0012u
+ #define WM_KEYDOWN 0x0100u
+@@ -25,7 +26,7 @@ static void ok(const char *w, int c) { if (!c) { printf("FAIL %s\n", w); fails++
+ #define GUEST_PROLOGUE(va) \
+     uint32_t _cf = 0; uint32_t _flag_k = FK_NONE; uint32_t _flag_a = 0, _flag_b = 0; RECOMP_ENTER(va)
+ 
+-static uint8_t  g_msg[28];
++static uint8_t *g_msg;      /* MSG, 28 bytes of guest memory (main) */
+ static uint32_t VA_GetMessageA;
+ static int      g_keydowns;
+ 
+@@ -41,10 +42,10 @@ static void stub_pump(void) {
+ static void guest_msgloop(void) {
+     GUEST_PROLOGUE(ENTRY_VA);
+     for (;;) {
+-        PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, (uint32_t)(uintptr_t)g_msg);
++        PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, H2G(g_msg));
+         RECOMP_ICALL(VA_GetMessageA);
+         if (eax == 0) break;
+-        if (MEM32((uint32_t)(uintptr_t)g_msg + 4) == WM_KEYDOWN) g_keydowns++;
++        if (MEM32(H2G(g_msg) + 4) == WM_KEYDOWN) g_keydowns++;
+     }
+     eax = 0;
+ }
+@@ -53,6 +54,8 @@ const recomp_dispatch_entry_t recomp_dispatch_table[] = { { ENTRY_VA, guest_msgl
+ const uint32_t recomp_dispatch_count = 1;
+ 
+ int main(void) {
++    selftest_guest_init();
++    g_msg = (uint8_t *)st_guest_copy(NULL, 28);
+     win32hle_register(win32hle_user32);
+     VA_GetMessageA = hle_resolve("GetMessageA");
+     ok("GetMessageA resolves", VA_GetMessageA != 0);
+diff --git a/runtime/win32hle/selftest_guest.h b/runtime/win32hle/selftest_guest.h
+new file mode 100644
+index 0000000..38672ec
+--- /dev/null
++++ b/runtime/win32hle/selftest_guest.h
+@@ -0,0 +1,41 @@
++/*
++ * selftest_guest.h - guest memory for the win32hle selftests' harnesses.
++ *
++ * A harness plays the lifted program, so every buffer it hands a shim (a string, a MSG, a
++ * BITMAPINFOHEADER, an out-param) must be guest memory: with base-offset memory the guest
++ * window is the only place a 32-bit address can name, and with flat memory on a 64-bit host
++ * a static's address does not fit in 32 bits. selftest_guest_init() sets up the window (base
++ * mode) and the guest arena; st_guest_copy/st_guest_str put harness data there.
++ */
++#ifndef SELFTEST_GUEST_H
++#define SELFTEST_GUEST_H
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "guest_mem.h"
++#include "guest_alloc.h"
++
++/* The selftests' arena (guest addresses); host_selftest's test_arena_grows uses the same. */
++#define ST_ARENA_LO 0x33000000u
++#define ST_ARENA_HI 0x5B000000u
++
++static void selftest_guest_init(void) {
++#ifndef RECOMP_FLAT_MEMORY
++    if (guest_mem_init(GUEST_WINDOW_SIZE, 0)) { fprintf(stderr, "selftest: guest_mem_init failed\n"); exit(2); }
++#endif
++#if !defined(RECOMP_FLAT_MEMORY) || UINTPTR_MAX > 0xffffffffu
++    /* a 32-bit flat host needs no arena: malloc is guest-addressable there */
++    if (guest_alloc_init(ST_ARENA_LO, ST_ARENA_HI)) { fprintf(stderr, "selftest: guest_alloc_init failed\n"); exit(2); }
++#endif
++}
++
++static void *st_guest_copy(const void *src, size_t n) {
++    void *p = guest_calloc(1, n);
++    if (!p) { fprintf(stderr, "selftest: guest_calloc(%zu) failed\n", n); exit(2); }
++    if (src) memcpy(p, src, n);
++    return p;
++}
++static char *st_guest_str(const char *s) { return (char *)st_guest_copy(s, strlen(s) + 1); }
++
++#endif
+diff --git a/runtime/win32hle/user32.c b/runtime/win32hle/user32.c
+index 71c30d4..7186dfd 100644
+--- a/runtime/win32hle/user32.c
++++ b/runtime/win32hle/user32.c
+@@ -76,7 +76,7 @@ uint32_t hle_first_hwnd(void) { return g_win_n ? g_win[0].hwnd : 0; }
+ static void u_RegisterClassA(void) {
+     uint32_t wc = A32(0);
+     uint32_t wndproc = MEM32(wc + 4);
+-    const char *name = (const char *)(uintptr_t)MEM32(wc + 36);
++    const char *name = (const char *)G2H(MEM32(wc + 36));
+     if (g_cls_n < MAXW && name) { strncpy(g_cls[g_cls_n].name, name, 63); g_cls[g_cls_n].wndproc = wndproc; g_cls_n++; }
+     RET(1, 1);
+ }
+@@ -85,7 +85,7 @@ static void u_RegisterClassA(void) {
+  * hInst, param) - 12 args. Look the class's WndProc up by name, mint an HWND,
+  * and remember the pair so DispatchMessage can find it. */
+ static void u_CreateWindowExA(void) {
+-    const char *cls = (const char *)(uintptr_t)A32(1);
++    const char *cls = ASTR(1);
+     uint32_t wndproc = cls ? cls_wndproc(cls) : 0;
+     uint32_t hwnd = g_next_hwnd++;
+     if (g_win_n < MAXW) { g_win[g_win_n].hwnd = hwnd; g_win[g_win_n].wndproc = wndproc; g_win_n++; }
+diff --git a/runtime/win32hle/win32hle.h b/runtime/win32hle/win32hle.h
+index 41de3b8..4c7a269 100644
+--- a/runtime/win32hle/win32hle.h
++++ b/runtime/win32hle/win32hle.h
+@@ -31,24 +31,25 @@
+ #include "recomp_types.h"   /* g_eax, g_esp, MEM*, recomp_func_t, the dispatch contract */
+ 
+ /* ---- the Win32 ABI, portably ----
+- * Win32 is 32-bit stdcall. On a 32-bit host a guest pointer is a host pointer,
+- * so HANDLE/HWND/HDC are just uint32_t the host casts as needed. */
++ * Win32 is 32-bit stdcall. HANDLE/HWND/HDC are just uint32_t; a guest pointer
++ * is a guest address, turned into a host pointer with G2H (guest_mem.h) and
++ * back with H2G. */
+ typedef uint32_t win_handle;   /* HANDLE/HWND/HDC/HMODULE/HBITMAP... */
+ 
+ /* Stdcall argument access from inside a shim. g_esp -> [ret][arg0][arg1]...,
+  * so argument i (0-based) is at g_esp + 4 + 4*i. */
+ static inline uint32_t hle_a32(int i) {
+-    return *(uint32_t *)(uintptr_t)(g_esp + 4u + 4u * (uint32_t)i);
++    return MEM32(g_esp + 4u + 4u * (uint32_t)i);
+ }
+ #define A32(i)   hle_a32(i)                       /* arg i as uint32_t */
+-#define APTR(i)  ((void *)(uintptr_t)hle_a32(i))  /* arg i as a pointer */
+-#define ASTR(i)  ((char *)(uintptr_t)hle_a32(i))  /* arg i as a char*  */
++#define APTR(i)  G2H(hle_a32(i))                  /* arg i as a host pointer (NULL for 0) */
++#define ASTR(i)  ((char *)G2H(hle_a32(i)))        /* arg i as a char* (NULL for 0) */
+ 
+ /* Return from a stdcall shim: set eax and pop ret + argc args. Every shim ends
+  * in exactly one of these; the argc is the callee's own purge. */
+ #define RET(eax, argc)   do { g_eax = (uint32_t)(eax); g_esp += 4u + 4u * (uint32_t)(argc); return; } while (0)
+ #define RETV(argc)       RET(0, argc)                       /* void-returning (eax undefined) */
+-#define RETP(ptr, argc)  RET((uint32_t)(uintptr_t)(ptr), argc)
++#define RETP(ptr, argc)  RET(H2G(ptr), argc)              /* ptr: a host pointer into guest memory */
+ 
+ /* ---- shim registry ----
+  * A shim is named by the Win32 symbol it answers. The host assigns each a
+diff --git a/runtime/win32hle/win32hle_selftest.c b/runtime/win32hle/win32hle_selftest.c
+index 1004ce6..b1e0c7c 100644
+--- a/runtime/win32hle/win32hle_selftest.c
++++ b/runtime/win32hle/win32hle_selftest.c
+@@ -14,6 +14,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include "win32hle.h"
++#include "selftest_guest.h"
+ 
+ static int fails;
+ static void ok(const char *what, int cond) {
+@@ -40,8 +41,9 @@ static uint32_t VA_CreateDIBSection, VA_StretchDIBits;
+ static uint32_t g_fb[FB_W * FB_H];
+ void hle_gdi_set_target(uint32_t *pixels, int w, int h);
+ 
+-static uint8_t  g_bmi[40];       /* BITMAPINFOHEADER: 4x4, top-down, 32bpp */
+-static uint32_t g_dibbits_slot;  /* CreateDIBSection writes the pixel ptr here */
++/* guest memory (main): what the guest hands the shims */
++static uint8_t  *g_bmi;          /* BITMAPINFOHEADER (40 bytes): 4x4, top-down, 32bpp */
++static uint32_t *g_dibbits_slot; /* CreateDIBSection writes the pixel ptr here */
+ static uint32_t src_pixel(int x, int y) { return 0xFF000000u | (uint32_t)((x << 4) | y); }
+ 
+ /* guest: p = HeapAlloc(heap, 0, 64); for (i<16) p[i]=i*i; return p;
+@@ -74,12 +76,12 @@ static void guest_draw(void) {
+     /* CreateDIBSection(hdc=0, &bmi, usage=0, &bits_slot, hSection=0, offset=0) */
+     PUSH32(esp, 0);                                   /* offset   */
+     PUSH32(esp, 0);                                   /* hSection */
+-    PUSH32(esp, (uint32_t)(uintptr_t)&g_dibbits_slot);/* ppvBits  */
++    PUSH32(esp, H2G(g_dibbits_slot));                 /* ppvBits  */
+     PUSH32(esp, 0);                                   /* usage    */
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_bmi);          /* pbmi     */
++    PUSH32(esp, H2G(g_bmi));                          /* pbmi     */
+     PUSH32(esp, 0);                                   /* hdc      */
+     RECOMP_ICALL(VA_CreateDIBSection);
+-    uint32_t bits = g_dibbits_slot;
++    uint32_t bits = *g_dibbits_slot;
+     for (uint32_t y = 0; y < 4; y++)
+         for (uint32_t x = 0; x < 4; x++)
+             MEM32(bits + 4 * (y * 4 + x)) = src_pixel((int)x, (int)y);
+@@ -87,7 +89,7 @@ static void guest_draw(void) {
+     /* StretchDIBits(hdc,0,0,8,8, 0,0,4,4, bits, &bmi, 0, SRCCOPY=0xCC0020) */
+     PUSH32(esp, 0x00CC0020u);                         /* rop     */
+     PUSH32(esp, 0);                                   /* usage   */
+-    PUSH32(esp, (uint32_t)(uintptr_t)g_bmi);          /* bmi     */
++    PUSH32(esp, H2G(g_bmi));                          /* bmi     */
+     PUSH32(esp, bits);                                /* bits    */
+     PUSH32(esp, 4); PUSH32(esp, 4);                   /* hS, wS  (pushed hS then wS) */
+     PUSH32(esp, 0); PUSH32(esp, 0);                   /* yS, xS  */
+@@ -114,6 +116,9 @@ const recomp_dispatch_entry_t recomp_dispatch_table[] = {
+ const uint32_t recomp_dispatch_count = 1;
+ 
+ int main(void) {
++    selftest_guest_init();
++    g_bmi = (uint8_t *)st_guest_copy(NULL, 40);
++    g_dibbits_slot = (uint32_t *)st_guest_copy(NULL, 4);
+     win32hle_register(win32hle_kernel32);
+     win32hle_register(win32hle_gdi32);
+     VA_HeapAlloc       = hle_resolve("HeapAlloc");
+@@ -148,7 +153,7 @@ int main(void) {
+ 
+     /* 2. guest -> shim with a pointer arg: lstrlenA. */
+     static const char msg[] = "win32hle";
+-    esi = (uint32_t)(uintptr_t)msg;
++    esi = H2G(st_guest_str(msg));
+     guest_strlen();
+     ok("lstrlenA counted the string", eax == strlen(msg));
+ 
