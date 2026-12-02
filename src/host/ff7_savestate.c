@@ -62,12 +62,16 @@ static uint64_t g_depth_now;            /* measured at the top of ff7_savestate_
 static uint64_t host_depth_at(void *frame) {
     static uintptr_t top;
     if (!top) {
+#if defined(__APPLE__)
+        top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());   /* the stack's high end */
+#else
         pthread_attr_t a;
         void *base; size_t size;
         if (pthread_getattr_np(pthread_self(), &a) == 0) {
             if (pthread_attr_getstack(&a, &base, &size) == 0) top = (uintptr_t)base + size;
             pthread_attr_destroy(&a);
         }
+#endif
     }
     return top ? (uint64_t)(top - (uintptr_t)frame) : 0;
 }
@@ -106,7 +110,7 @@ static int rec(buf_t *b, uint32_t id, const void *d, uint32_t n) {
 static int rec_mem(buf_t *b, uint32_t lo, uint32_t hi) {
     if (hi <= lo) return 0;
     uint32_t h[3] = { R_MEM, (hi - lo) + 4, lo };
-    return buf_put(b, h, sizeof h) || buf_put(b, (const void *)(uintptr_t)lo, hi - lo);
+    return buf_put(b, h, sizeof h) || buf_put(b, G2H(lo), hi - lo);
 }
 
 /* ---- hooks (the FFNx port's state) ------------------------------------------------------- */
@@ -286,6 +290,20 @@ static int check(const uint8_t *p, size_t n, const char **why) {
             if (c.esp != g_esp) { *why = "the game is somewhere a state cannot be loaded (guest stack differs)"; return -1; }
             if (c.host_depth != host_depth()) { *why = "the game is somewhere a state cannot be loaded (host stack differs)"; return -1; }
         }
+#ifndef RECOMP_FLAT_MEMORY
+        /* Base memory: a range the state holds may lie where the running game has not committed
+         * guest memory (the heap commits as it grows): commit it now, before shims_pair reads the
+         * running game's bytes there and apply copies the state's over them. */
+        if (id == R_MEM && len >= 4) {
+            uint32_t va;
+            memcpy(&va, p + at + 8, 4);
+            if ((uint64_t)va + (len - 4) > GUEST_WINDOW_SIZE || guest_mem_commit(va, va + (len - 4)) != 0) {
+                fprintf(stderr, "[savestate] cannot commit guest memory [0x%08X,+0x%X) for the state\n", va, len - 4);
+                *why = "not enough memory for the state's guest memory";
+                return -1;
+            }
+        }
+#endif
         if (id == R_DSOUND && len != ff7_dsound_state_size()) { *why = "another build (sound layout changed)"; return -1; }
         if (id == R_CONFIG) {
             have_config = 1;
@@ -358,7 +376,7 @@ static int shims_pair(const uint8_t *p, size_t n) {   /* before anything is over
                 memcpy(&s, p + at + 12 + o, 4);
                 int from = shim_index(s);
                 if (from < 0) continue;
-                memcpy(&now, (const void *)(uintptr_t)(va + o), 4);
+                memcpy(&now, G2H(va + o), 4);
                 int to = shim_index(now);
                 if (to < 0 || !hle_name(now)) continue;
                 for (int k = 0; k < SHIM_CAND; k++) {
@@ -395,11 +413,11 @@ static int shims_pair(const uint8_t *p, size_t n) {   /* before anything is over
 static void shims_renumber(uint32_t va, uint32_t size) {
     for (uint32_t a = (va + 3) & ~3u; a + 4 <= va + size; a += 4) {
         uint32_t v;
-        memcpy(&v, (const void *)(uintptr_t)a, 4);
+        memcpy(&v, G2H(a), 4);
         int from = shim_index(v);
         if (from < 0 || !g_shim_to[from] || g_shim_to[from] == from) continue;
         v = SHIM_LO + 16u * g_shim_to[from];
-        memcpy((void *)(uintptr_t)a, &v, 4);
+        memcpy(G2H(a), &v, 4);
         g_shim_fixed++;
     }
 }
@@ -426,7 +444,7 @@ static void apply(const uint8_t *p, size_t n) {
         case R_MEM: {
             uint32_t va;
             memcpy(&va, d, 4);
-            memcpy((void *)(uintptr_t)va, d + 4, len - 4);
+            memcpy(G2H(va), d + 4, len - 4);   /* committed by check() in base memory */
             if (renumber) shims_renumber(va, len - 4);
             break;
         }

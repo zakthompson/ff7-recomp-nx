@@ -1,7 +1,9 @@
 // guest_abi.h - the C++ crossing between native FFNx code and the lifted 32-bit game.
 //
 // Memory is flat (docs/FFNX_PORT.md): a guest VA zero-extends to the host address of the
-// same byte. What differs is width -- game structures hold 4-byte pointers, this process
+// same byte. (Base memory, no RECOMP_FLAT_MEMORY: the guest lives in a host window and
+// va_of / ptr_of_raw go through H2G / G2H, guest_mem.h.)
+// What differs is width -- game structures hold 4-byte pointers, this process
 // uses 8-byte ones -- and the call ABI: lifted code runs on the global register model with
 // an explicit guest stack, so neither direction of call is an ordinary C call.
 //
@@ -46,12 +48,19 @@ namespace guest {
 
 // ---- addresses ---------------------------------------------------------------------
 
-inline uint32_t va_of(const void *p) {
-    uintptr_t a = reinterpret_cast<uintptr_t>(p);
-    if (a > 0xFFFFFFFFu) fatal("host pointer given to the guest (not guest memory)", a);
-    return static_cast<uint32_t>(a);
+// Is this data pointer guest memory (and so has a guest VA)?
+inline bool is_guest_ptr(const void *p) {
+#ifdef RECOMP_FLAT_MEMORY
+    return reinterpret_cast<uintptr_t>(p) <= 0xFFFFFFFFu;
+#else
+    return guest_mem_in_window(p) != 0;
+#endif
 }
-template <typename T> inline T *ptr_of_raw(uint32_t va) { return reinterpret_cast<T *>(static_cast<uintptr_t>(va)); }
+inline uint32_t va_of(const void *p) {
+    if (p && !is_guest_ptr(p)) fatal("host pointer given to the guest (not guest memory)", reinterpret_cast<uintptr_t>(p));
+    return H2G(p);
+}
+template <typename T> inline T *ptr_of_raw(uint32_t va) { return static_cast<T *>(G2H(va)); }
 
 // ---- host handles: opaque host objects the game only stores and hands back ----------
 // FFNx's open_lgp_file returns a FILE* that the game keeps in its LGP tables and FFNx's
@@ -251,8 +260,7 @@ template <typename A> inline void put_arg(uint32_t *&w, A a) {
     else if constexpr (std::is_same_v<A, const char *>) {
         // Read-only strings may be host literals (FFNx passes __FILE__ to the game's debug
         // allocator): a host one goes over as a guest copy, made once per distinct text.
-        uintptr_t p = reinterpret_cast<uintptr_t>(a);
-        *w++ = !a ? 0 : p <= 0xFFFFFFFFu ? static_cast<uint32_t>(p) : guest_string(a);
+        *w++ = !a ? 0 : is_guest_ptr(a) ? va_of(a) : guest_string(a);
     }
     else if constexpr (std::is_pointer_v<A>) {
         using T = std::remove_pointer_t<A>;
@@ -262,10 +270,10 @@ template <typename A> inline void put_arg(uint32_t *&w, A a) {
         constexpr bool scalar_out = std::is_arithmetic_v<TU> && !std::is_same_v<TU, char> &&
                                     !std::is_same_v<TU, unsigned char> && !std::is_same_v<TU, signed char>;
         if constexpr ((std::is_class_v<T> && is_complete<T>::value && !is_host_handle<TU>::value) || scalar_out) {
-            if (reinterpret_cast<uintptr_t>(a) > 0xFFFFFFFFu) { *w++ = bounce_in(a); return; }
+            if (!is_guest_ptr(a)) { *w++ = bounce_in(a); return; }
         }
         if constexpr (std::is_same_v<A, char *>) {
-            if (reinterpret_cast<uintptr_t>(a) > 0xFFFFFFFFu) { *w++ = bounce_str(a); return; }
+            if (!is_guest_ptr(a)) { *w++ = bounce_str(a); return; }
         }
         *w++ = to_va(a);
     }

@@ -1,17 +1,26 @@
 #!/usr/bin/env bash
-# Build and run the mod overlay tests on the PC (LLVM clang for Windows): generated test
-# mods (tests/mods/make_test_mods.py) through src/mods. usage: bash tools/test_mods.sh
+# Build and run the mod overlay tests on the PC (LLVM clang for Windows; system clang on macOS /
+# Linux): generated test mods (tests/mods/make_test_mods.py) through src/mods.
+# usage: bash tools/test_mods.sh
+#   FF7_FLAT_MEMORY=ON|OFF  guest memory model of src/mods (guest_mem.h). Default: OFF (base, the
+#                           guest window; links guest_mem.c) where POSIX mmap exists, ON on Windows.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/build/mods-test"
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 CC="$HOST_CC"
 CXX="$HOST_CXX"
+RT="$ROOT/external/pcrecomp/runtime/recomp32"
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) FLAT_DEFAULT=ON ;; *) FLAT_DEFAULT=OFF ;; esac
+FLAT="${FF7_FLAT_MEMORY:-$FLAT_DEFAULT}"
+MEMDEFS=(); MEMSRC=()
+if [ "$FLAT" = ON ]; then MEMDEFS=(-DRECOMP_FLAT_MEMORY); else MEMSRC=("$RT/guest_mem.c" "$RT/guest_mem_posix.c"); fi
+echo "[test_mods] guest memory: $([ "$FLAT" = ON ] && echo flat || echo base)"
 rm -rf "$OUT"; mkdir -p "$OUT"
-py -I "$ROOT/tests/mods/make_test_mods.py" "$OUT/data"
+"${PY:-py}" -I "$ROOT/tests/mods/make_test_mods.py" "$OUT/data"
 cd "$OUT"
-"$CC" -c -O1 -I"$ROOT/src/mods" -I"$ROOT/external/deps/lzma" "$ROOT/src/mods/lzs.c" "$ROOT/external/deps/lzma/LzmaDec.c"
-"$CXX" -std=c++20 -O1 -D_CRT_SECURE_NO_WARNINGS -I"$ROOT/src/mods" -I"$ROOT/external/deps/lzma" -I"$ROOT/external/deps/pugixml/src" \
+"$CC" -c -O1 ${MEMDEFS[@]+"${MEMDEFS[@]}"} -I"$ROOT/src/mods" -I"$RT" -I"$ROOT/external/deps/lzma" "$ROOT/src/mods/lzs.c" "$ROOT/external/deps/lzma/LzmaDec.c" ${MEMSRC[@]+"${MEMSRC[@]}"}
+"$CXX" -std=c++20 -O1 -D_CRT_SECURE_NO_WARNINGS ${MEMDEFS[@]+"${MEMDEFS[@]}"} -I"$ROOT/src/mods" -I"$RT" -I"$ROOT/external/deps/lzma" -I"$ROOT/external/deps/pugixml/src" \
   "$ROOT/tests/mods/test_mods.cpp" "$ROOT/src/mods/iro.cpp" "$ROOT/src/mods/modinfo.cpp" "$ROOT/src/mods/mods.cpp" "$ROOT/src/mods/runtimevar.cpp" "$ROOT/src/mods/hext.cpp" \
-  "$ROOT/external/deps/pugixml/src/pugixml.cpp" lzs.o LzmaDec.o -o test_mods.exe
+  "$ROOT/external/deps/pugixml/src/pugixml.cpp" *.o -o test_mods.exe
 ./test_mods.exe data 2>/dev/null

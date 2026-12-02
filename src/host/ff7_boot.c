@@ -5,7 +5,8 @@
  * Maps the PE at its own VAs (flat memory), reserves the guest heap arena and the
  * VirtualAlloc region, registers FF7's shims ahead of win32hle's, binds every import (an
  * unknown one to a self-naming stub, so the first missing import stops the run with its
- * name), then calls the lifted CRT entry on the calling thread.
+ * name), then calls the lifted CRT entry on the calling thread. Base memory (no
+ * RECOMP_FLAT_MEMORY): all of it inside the guest window, reserved first (guest_mem.h).
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -13,7 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/mman.h>
-#ifndef MAP_FIXED_NOREPLACE
+#if defined(__linux__) && !defined(MAP_FIXED_NOREPLACE)
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
 #include "guest_alloc.h"
@@ -43,6 +44,9 @@ __attribute__((weak)) uint32_t ffnx_guest_static_base(void) { return 0x6B000000u
 #define FF7_ARENA_NEED 0x06000000u   /* 96 MB at least */
 static int ff7_pick_layout(uint32_t *alo, uint32_t *ahi, uint32_t *vlo, uint32_t *vhi) {
     *alo = FF7_ARENA_LO; *ahi = FF7_ARENA_HI; *vlo = FF7_VM_LO; *vhi = FF7_VM_HI;
+#ifndef RECOMP_FLAT_MEMORY
+    return 0;   /* base memory: the guest window is ours alone, so the usual layout always fits */
+#endif
     FILE *f = fopen("/proc/self/maps", "r");
     if (!f) return 0;
     /* the occupied ranges below FF7_LAYOUT_MAX, in address order (maps is sorted) */
@@ -112,15 +116,28 @@ int ff7_boot_and_run(const char *game_dir) {
     }
     const long long t_mods = boot_ms();
     uint32_t arena_lo, arena_hi, vm_lo, vm_hi;
+#ifdef RECOMP_FLAT_MEMORY
     /* Test: FF7_SIMULATE_HEAP_MB=1024 occupies what a device with that Java heap size has
      * mapped (0x12C00000 + size), as on phones whose heap reaches into the arena. */
     if (getenv("FF7_SIMULATE_HEAP_MB")) {
         uint32_t end = 0x12C00000u + (uint32_t)atoi(getenv("FF7_SIMULATE_HEAP_MB")) * 0x100000u;
         if (end > FF7_ARENA_LO && end <= FF7_LAYOUT_MAX &&
-            mmap((void *)(uintptr_t)FF7_ARENA_LO, end - FF7_ARENA_LO, PROT_NONE,
+            mmap(G2H_RAW(FF7_ARENA_LO), end - FF7_ARENA_LO, PROT_NONE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0) != MAP_FAILED)
             fprintf(stderr, "[ff7] test: [0x%08X,0x%08X) occupied\n", FF7_ARENA_LO, end);
     }
+#else
+    /* Base memory: the guest's 2 GB live in one reserved host window (FF7_GUEST_BASE=<hex>
+     * picks its host address; guest_mem.c). Nothing else can be mapped inside it, so the
+     * large-Java-heap test above has nothing to simulate. */
+    if (getenv("FF7_SIMULATE_HEAP_MB"))
+        fprintf(stderr, "[ff7] FF7_SIMULATE_HEAP_MB ignored: base memory has no Java heap in the guest's range\n");
+    if (guest_mem_init(GUEST_WINDOW_SIZE, 0) != 0) {
+        fprintf(stderr, "[ff7] cannot reserve the guest window\n");
+        return 70;
+    }
+    fprintf(stderr, "[ff7] guest window at %p (base mode)\n", G2H_RAW(0));
+#endif
     if (ff7_pick_layout(&arena_lo, &arena_hi, &vm_lo, &vm_hi) != 0) return 70;
     if (guest_alloc_init(arena_lo, arena_hi) != 0) return 70;
     if (ff7_virtual_init(vm_lo, vm_hi) != 0) return 70;

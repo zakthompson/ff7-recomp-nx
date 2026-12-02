@@ -18,8 +18,8 @@
 #include "ff7_hle.h"
 
 #define ERROR_SUCCESS 0u
-#define W8(p)  (*(uint8_t *)(uintptr_t)(p))
-#define W32(p) (*(uint32_t *)(uintptr_t)(p))
+#define W8(p)  (*G2HT(uint8_t, p))
+#define W32(p) (*G2HT(uint32_t, p))
 
 /* The game's volumes are FFNx's external_sfx_volume / external_music_volume (FFNx.toml, which
  * the launcher's Settings > Sound writes), as under FFNx on Windows. -1 there means "unset":
@@ -59,7 +59,7 @@ static void d_RegQueryValueExA(void) {
     const char *name = ASTR(1);
     uint32_t data = A32(4), pcb = A32(5);
     uint32_t cb = pcb ? W32(pcb) : 0;
-    char *out = (char *)(uintptr_t)data;
+    char *out = (char *)G2H(data);
     uint32_t ret = ERROR_SUCCESS;
     if (getenv("FF7_TRACE_REG")) fprintf(stderr, "[reg] query %s (cb=%u)\n", name ? name : "(null)", cb);
     if (!name || !data) RET(ERROR_SUCCESS, 6);

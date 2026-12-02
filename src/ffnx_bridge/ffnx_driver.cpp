@@ -159,4 +159,15 @@ void *new_dll_graphics_driver(void *game_object) {
 extern "C" void ffnx_bridge_register(void) {
     guest_export<&new_dll_graphics_driver>("new_dll_graphics_driver");
 }
+
+// Stable shim VAs live in src/ffnx_port/shim_ids.cpp (FFNx builds; they matter to save states).
+// Without FFNx: none, so host_pool keeps win32hle's sequential VA for each native function.
+namespace guest {
+bool stable_shim_pool(const char *, uint32_t (*)(void *, uint32_t)) { return false; }
+uint32_t stable_shim_va(const char *kind, void *, recomp_func_t, uint32_t) {
+    static bool said;
+    if (!said) { said = true; std::fprintf(stderr, "[bridge] no FFNx: native functions keep sequential shim VAs (%s)\n", kind); }
+    return 0;
+}
+}  // namespace guest
 #endif

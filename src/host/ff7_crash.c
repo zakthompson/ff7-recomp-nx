@@ -7,7 +7,11 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <signal.h>
+#if defined(__APPLE__)
+#include <sys/ucontext.h>   /* <ucontext.h> is the deprecated makecontext API on Darwin */
+#else
 #include <ucontext.h>
+#endif
 #include <unwind.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,6 +22,17 @@
 
 extern const char *g_cur_import;
 void ff7_trace_dump(int last);
+
+/* The host pc / link register at the fault, from the signal's ucontext. */
+#if defined(__APPLE__) && defined(__aarch64__)
+#define CRASH_PC(u) ((uintptr_t)(u)->uc_mcontext->__ss.__pc)
+#define CRASH_LR(u) ((uintptr_t)(u)->uc_mcontext->__ss.__lr)
+#elif defined(__aarch64__)
+#define CRASH_PC(u) ((uintptr_t)(u)->uc_mcontext.pc)
+#define CRASH_LR(u) ((uintptr_t)(u)->uc_mcontext.regs[30])
+#elif defined(__x86_64__) && defined(__linux__)
+#define CRASH_PC(u) ((uintptr_t)(u)->uc_mcontext.gregs[REG_RIP])
+#endif
 
 /* A host code address as "<library>+0x<offset>" (symbolize with llvm-symbolizer). */
 static void host_where(const char *what, uintptr_t a) {
@@ -41,13 +56,33 @@ static _Unwind_Reason_Code bt_frame(struct _Unwind_Context *ctx, void *arg) {
     return _URC_NO_REASON;
 }
 
-/* True when the 4 guest bytes at va are mapped (mincore fails with ENOMEM on unmapped pages). */
+/* True when the 4 guest bytes at va are mapped (mincore fails with ENOMEM on unmapped pages).
+ * Base memory: the whole guest window is reserved (mapped, PROT_NONE where not committed), so
+ * mapped is not enough -- ask the kernel whether the bytes can be read: write() of them to a
+ * pipe fails with EFAULT instead of faulting. */
+#ifndef RECOMP_FLAT_MEMORY
+#include <errno.h>
+#include <fcntl.h>
+static int g_probe[2] = { -1, -1 };
+static int guest_readable(uint32_t va) {
+    if (g_probe[0] < 0) return 0;
+    char tmp[4];
+    if (write(g_probe[1], G2H_RAW(va), 4) != 4) return 0;
+    while (read(g_probe[0], tmp, sizeof tmp) > 0) {}
+    return 1;
+}
+#endif
 static int guest_mapped(uint32_t va) {
     long pg = sysconf(_SC_PAGESIZE);
     unsigned char v[2];
     uintptr_t a = ADDR(va), b = ADDR(va + 3u);
     uintptr_t lo = a & ~(uintptr_t)(pg - 1), hi = b & ~(uintptr_t)(pg - 1);
+#ifdef RECOMP_FLAT_MEMORY
     return va <= 0xFFFFFFFCu && mincore((void *)lo, (size_t)(hi - lo + pg), v) == 0;
+#else
+    (void)v; (void)lo; (void)hi;
+    return (uint64_t)va + 4 <= GUEST_WINDOW_SIZE && guest_readable(va);
+#endif
 }
 static int guest_text(uint32_t v) { return v >= 0x00401000u && v < 0x007BA000u; }
 
@@ -75,10 +110,12 @@ static void guest_stack_dump(void) {
 __attribute__((weak)) void ff7_interp_dump(void);    /* src/interp/x86_interp.c */
 static struct sigaction g_old_action[NSIG];   /* the handlers ours replaced, chained to after the dump */
 static void on_fault(int sig, siginfo_t *si, void *uc) {
-#if defined(__aarch64__)
+#if defined(CRASH_PC)
     ucontext_t *u = (ucontext_t *)uc;
-    host_where("host pc", (uintptr_t)u->uc_mcontext.pc);
-    host_where("host lr", (uintptr_t)u->uc_mcontext.regs[30]);
+    host_where("host pc", CRASH_PC(u));
+#if defined(CRASH_LR)
+    host_where("host lr", CRASH_LR(u));
+#endif
 #else
     (void)uc;
 #endif
@@ -87,8 +124,13 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
     _Unwind_Backtrace(bt_frame, NULL);
     fprintf(stderr, "[ff7] FAULT: signal %d (%s) at host address %p",
             sig, strsignal(sig), si->si_addr);
+#ifdef RECOMP_FLAT_MEMORY
     uintptr_t a = (uintptr_t)si->si_addr;
     if (a <= 0xFFFFFFFFu) fprintf(stderr, " (guest VA 0x%08X)", (unsigned)a);
+#else
+    if (guest_mem_in_window(si->si_addr)) fprintf(stderr, " (guest VA 0x%08X)", H2G(si->si_addr));
+    else if ((uintptr_t)si->si_addr <= 0xFFFFFFFFu) fprintf(stderr, " (below 4 GB: NULL, or a raw guest VA used as a host pointer)");
+#endif
     fprintf(stderr, "\n  in lifted func 0x%08X, last import %s\n", g_cur_func, g_cur_import ? g_cur_import : "(none)");
     fprintf(stderr, "  eax=%08X ebx=%08X ecx=%08X edx=%08X esi=%08X edi=%08X ebp=%08X esp=%08X\n",
             g_eax, g_ebx, g_ecx, g_edx, g_esi, g_edi, g_ebp, g_esp);
@@ -131,7 +173,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
 #include <android/log.h>
 #endif
 static void *test_abort(void *arg) {
-    sleep((unsigned)(uintptr_t)arg);
+    sleep((unsigned)(uintptr_t)arg);   /* host-only: seconds passed through the thread argument */
     fprintf(stderr, "[ff7] FF7_TEST_ABORT: aborting from a side thread\n");
     fflush(stderr);
 #if defined(__ANDROID__)
@@ -141,6 +183,12 @@ static void *test_abort(void *arg) {
 }
 
 void ff7_install_crash_handler(void) {
+#ifndef RECOMP_FLAT_MEMORY
+    if (g_probe[0] < 0 && pipe(g_probe) == 0) {
+        fcntl(g_probe[0], F_SETFL, O_NONBLOCK);
+        fcntl(g_probe[1], F_SETFL, O_NONBLOCK);
+    }
+#endif
     static char altstack[64 * 1024];
     stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack, .ss_flags = 0 };
     sigaltstack(&ss, NULL);
@@ -156,7 +204,7 @@ void ff7_install_crash_handler(void) {
     const char *ta = getenv("FF7_TEST_ABORT");
     if (ta && atoi(ta) > 0) {
         pthread_t t;
-        if (pthread_create(&t, NULL, test_abort, (void *)(uintptr_t)atoi(ta)) == 0) pthread_detach(t);
+        if (pthread_create(&t, NULL, test_abort, (void *)(uintptr_t)atoi(ta)) == 0) pthread_detach(t);   /* host-only */
     }
 }
 
@@ -217,10 +265,10 @@ static void *memdiff(void *arg) {
     (void)arg;
     static uint8_t prev[MD_HI - MD_LO];
     sleep(10);                       /* started at boot: the exe is mapped a moment later */
-    memcpy(prev, (const void *)(uintptr_t)MD_LO, sizeof prev);
+    memcpy(prev, G2H(MD_LO), sizeof prev);
     for (int round = 0;; round++) {
         sleep(2);
-        const uint8_t *cur = (const uint8_t *)(uintptr_t)MD_LO;
+        const uint8_t *cur = G2HT(const uint8_t, MD_LO);
         int shown = 0;
         for (uint32_t i = 0; i < sizeof prev; i++) {
             uint8_t a = prev[i], b = cur[i];
@@ -243,12 +291,12 @@ static void *memdiff_counters(void *arg) {
     static uint16_t prev[N], start[N];
     static uint8_t ups[N], downs[N];
     sleep(10);
-    memcpy(prev, (const void *)(uintptr_t)MD_LO, sizeof prev);
+    memcpy(prev, G2H(MD_LO), sizeof prev);
     memcpy(start, prev, sizeof start);
     for (int round = 0;; round++) {
         for (int k = 0; k < 8; k++) {
             usleep(250000);
-            const uint16_t *cur = (const uint16_t *)(uintptr_t)MD_LO;
+            const uint16_t *cur = G2HT(const uint16_t, MD_LO);
             for (uint32_t i = 0; i < N; i++) {
                 uint16_t a = prev[i], b = cur[i];
                 if (b > a) ups[i]++; else if (b < a) downs[i]++;
@@ -298,11 +346,11 @@ static void *watch_words(void *arg) {
         for (int i = 0; i < n; i++) {
             uint32_t a = addr[i];
             if (deref[i]) {
-                a = *(volatile uint32_t *)(uintptr_t)a;
+                a = *G2HT(volatile uint32_t, a);
                 if (a < 0x400000u) { v[i] = 0; continue; }
                 a += off[i];
             }
-            v[i] = *(volatile uint16_t *)(uintptr_t)a;
+            v[i] = *G2HT(volatile uint16_t, a);
             changed |= v[i] != last[i];
             last[i] = v[i];
         }

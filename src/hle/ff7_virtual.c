@@ -9,6 +9,10 @@
  * Reservations come from their own guest range, [FF7_VM_LO, FF7_VM_HI), mapped once at
  * startup. Memory is always readable/writable underneath (commit is bookkeeping only);
  * a released range is zeroed so a later reservation starts clean, as Windows guarantees.
+ * Base memory (no RECOMP_FLAT_MEMORY): the range is part of the reserved guest window and
+ * each reservation is committed (guest_mem_commit) when it is made, so only what the game
+ * reserves is backed -- a console commits physical memory for real. It stays committed
+ * after a release (zeroed, reused by the next reservation there).
  */
 #define _GNU_SOURCE
 #include <stdint.h>
@@ -18,7 +22,7 @@
 #include "win32hle.h"
 #include "ff7_hle.h"
 
-#ifndef MAP_FIXED_NOREPLACE
+#if defined(__linux__) && !defined(MAP_FIXED_NOREPLACE)
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
 
@@ -36,12 +40,20 @@ static int g_nreg;
 static uint32_t g_vm_lo = FF7_VM_LO, g_vm_hi = FF7_VM_HI;
 
 int ff7_virtual_init(uint32_t lo, uint32_t hi) {
-    void *p = mmap((void *)(uintptr_t)lo, hi - lo, PROT_READ | PROT_WRITE,
+#ifdef RECOMP_FLAT_MEMORY
+    void *p = mmap(G2H_RAW(lo), hi - lo, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-    if (p == MAP_FAILED || (uintptr_t)p != lo) {
+    if (p == MAP_FAILED || p != G2H_RAW(lo)) {
         fprintf(stderr, "[virtual] cannot map [0x%08X,0x%08X)\n", lo, hi);
         return -1;
     }
+#else
+    if (hi <= lo || (uint64_t)hi > GUEST_WINDOW_SIZE) {
+        fprintf(stderr, "[virtual] [0x%08X,0x%08X) is not inside the guest window\n", lo, hi);
+        return -1;
+    }
+    fprintf(stderr, "[virtual] VirtualAlloc range [0x%08X,0x%08X) in the guest window, committed per reservation\n", lo, hi);
+#endif
     g_vm_lo = lo;
     g_vm_hi = hi;
     return 0;
@@ -75,6 +87,12 @@ static uint32_t reserve(uint32_t want, uint32_t size) {
         if (!base) return 0;
     }
     if (g_nreg == MAX_REGIONS) return 0;
+#ifndef RECOMP_FLAT_MEMORY
+    if (guest_mem_commit(base, base + size) != 0) {
+        fprintf(stderr, "[virtual] cannot commit the reservation [0x%08X,0x%08X)\n", base, base + size);
+        return 0;
+    }
+#endif
     int i = 0;
     while (i < g_nreg && g_reg[i].base < base) i++;
     memmove(&g_reg[i + 1], &g_reg[i], sizeof g_reg[0] * (size_t)(g_nreg - i));
@@ -106,7 +124,7 @@ static void k_VirtualFree(void) {
     if (i < 0) RET(0, 3);
     if (type & MEM_RELEASE) {
         if (addr != g_reg[i].base || size) RET(0, 3);
-        memset((void *)(uintptr_t)g_reg[i].base, 0, g_reg[i].size);
+        memset(G2H(g_reg[i].base), 0, g_reg[i].size);
         memmove(&g_reg[i], &g_reg[i + 1], sizeof g_reg[0] * (size_t)(g_nreg - i - 1));
         g_nreg--;
         RET(1, 3);
@@ -114,7 +132,7 @@ static void k_VirtualFree(void) {
     if (type & MEM_DECOMMIT) {
         uint32_t lo = addr & ~(PAGE - 1);
         uint32_t hi = size ? (addr + size + PAGE - 1) & ~(PAGE - 1) : g_reg[i].base + g_reg[i].size;
-        memset((void *)(uintptr_t)lo, 0, hi - lo);
+        memset(G2H(lo), 0, hi - lo);
         RET(1, 3);
     }
     RET(0, 3);
@@ -125,7 +143,7 @@ static void k_VirtualFree(void) {
 static void k_VirtualQuery(void) {
     uint32_t addr = A32(0), mbi = A32(1), len = A32(2);
     if (len < 28) RET(0, 3);
-    uint32_t *m = (uint32_t *)(uintptr_t)mbi;
+    uint32_t *m = G2HT(uint32_t, mbi);
     int i = region_of(addr);
     m[0] = addr & ~(PAGE - 1);
     if (i >= 0) {
@@ -153,4 +171,12 @@ void ff7_virtual_set_regions(const uint32_t *pairs, int n) {
     if (n > MAX_REGIONS) n = MAX_REGIONS;
     for (int i = 0; i < n; i++) { g_reg[i].base = pairs[2 * i]; g_reg[i].size = pairs[2 * i + 1]; }
     g_nreg = n;
+#ifndef RECOMP_FLAT_MEMORY
+    /* every reservation is committed (reserve()); the state's own bytes for them come as
+     * guest memory records, committed before they are copied (ff7_savestate.c) */
+    for (int i = 0; i < n; i++)
+        if (guest_mem_commit(g_reg[i].base, g_reg[i].base + g_reg[i].size) != 0)
+            fprintf(stderr, "[virtual] cannot commit the restored reservation [0x%08X,0x%08X)\n",
+                    g_reg[i].base, g_reg[i].base + g_reg[i].size);
+#endif
 }

@@ -1,5 +1,6 @@
 /*
- * ff7_dsound.c - DirectSound for FF7's sound effects, mixed into one AAudio stream.
+ * ff7_dsound.c - DirectSound for FF7's sound effects, mixed into one output stream
+ * (ff7_audio_out.h: AAudio on Android, a null output elsewhere until the console's).
  *
  * FF7 1.02 plays its SFX (data/sound/audio.dat, MS-ADPCM decoded through MSACM into PCM,
  * see ff7_msacm.c) with DirectSound secondary buffers: one per effect, duplicated per
@@ -8,10 +9,9 @@
  * pan maths but keeps DirectSound as the output for FF7.
  *
  * Buffers keep their PCM in guest memory (Lock hands the game pointers into it). The mixer
- * runs on AAudio's callback thread and reads that memory directly (flat memory); a mutex
- * guards the voice list and per-voice state.
+ * runs on the audio output's thread and reads that memory through G2H; a mutex guards the
+ * voice list and per-voice state.
  */
-#include <aaudio/AAudio.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -22,6 +22,7 @@
 #include "win32hle.h"
 #include "ff7_com.h"
 #include "ff7_hle.h"
+#include "ff7_audio_out.h"
 
 #define DS_OK              0u
 #define DSERR_INVALIDPARAM 0x80070057u
@@ -33,8 +34,8 @@
 #define DSBSTATUS_LOOPING  0x4u
 #define DSBLOCK_FROMWRITECURSOR 0x1u
 #define DSBLOCK_ENTIREBUFFER    0x2u
-#define W32(p) (*(uint32_t *)(uintptr_t)(p))
-#define W16(p) (*(uint16_t *)(uintptr_t)(p))
+#define W32(p) (*G2HT(uint32_t, p))
+#define W16(p) (*G2HT(uint16_t, p))
 
 #define MIX_RATE 48000
 #define MAX_VOICES 256
@@ -53,10 +54,10 @@ typedef struct voice {
 
 static voice g_voices[MAX_VOICES];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static AAudioStream *g_stream;
+static int g_mixer_on;
 static int g_trace;
 
-static voice *voice_of(uint32_t obj) { return &g_voices[W32(FF7_COM_STATE(obj))]; }
+static voice *voice_of(uint32_t obj) { return &g_voices[*(uint32_t *)FF7_COM_STATE(obj)]; }
 
 static float db100_to_gain(int32_t v) { return v <= -10000 ? 0.0f : powf(10.0f, (float)v / 2000.0f); }
 static void voice_gains(voice *v) {
@@ -67,7 +68,7 @@ static void voice_gains(voice *v) {
 }
 
 static inline float sample_at(const voice *v, uint32_t frame, int ch) {
-    const uint8_t *p = (const uint8_t *)(uintptr_t)v->data + (size_t)frame * v->block;
+    const uint8_t *p = G2HT(const uint8_t, v->data) + (size_t)frame * v->block;
     if (v->bits == 16) return (float)((const int16_t *)p)[ch < v->channels ? ch : 0] * (1.0f / 32768.0f);
     return ((float)p[ch < v->channels ? ch : 0] - 128.0f) * (1.0f / 128.0f);
 }
@@ -113,9 +114,7 @@ static void boost_and_limit(float *out, int32_t frames, float boost) {
     }
 }
 
-static aaudio_data_callback_result_t mix_cb(AAudioStream *s, void *user, void *audio, int32_t frames) {
-    (void)s; (void)user;
-    float *out = (float *)audio;
+static void mix_cb(float *out, int frames) {
     memset(out, 0, sizeof(float) * 2 * (size_t)frames);
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < MAX_VOICES; i++) {
@@ -149,24 +148,13 @@ static aaudio_data_callback_result_t mix_cb(AAudioStream *s, void *user, void *a
             tn = 0; tin = tout = 0.0f;
         }
     }
-    return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
 static int mixer_start(void) {
-    if (g_stream) return 0;
-    AAudioStreamBuilder *b;
-    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) return -1;
-    AAudioStreamBuilder_setSampleRate(b, MIX_RATE);
-    AAudioStreamBuilder_setChannelCount(b, 2);
-    AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
-    AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-    AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
-    AAudioStreamBuilder_setDataCallback(b, mix_cb, NULL);
-    aaudio_result_t r = AAudioStreamBuilder_openStream(b, &g_stream);
-    AAudioStreamBuilder_delete(b);
-    if (r != AAUDIO_OK) { fprintf(stderr, "[dsound] AAudio open failed: %s\n", AAudio_convertResultToText(r)); g_stream = NULL; return -1; }
-    AAudioStream_requestStart(g_stream);
-    fprintf(stderr, "[dsound] mixer: AAudio %d Hz stereo float, effects x%.2f\n", AAudioStream_getSampleRate(g_stream), &ff7r_sfx_boost ? ff7r_sfx_boost : 1.0f);
+    if (g_mixer_on) return 0;
+    if (ff7_audio_out_open(MIX_RATE, mix_cb) != 0) return -1;
+    g_mixer_on = 1;
+    fprintf(stderr, "[dsound] mixer: %d Hz stereo float, effects x%.2f\n", MIX_RATE, &ff7r_sfx_boost ? ff7r_sfx_boost : 1.0f);
     return 0;
 }
 
@@ -184,7 +172,7 @@ static uint32_t buffer_new(const voice *tmpl) {
     int i = voice_alloc();
     if (i < 0) { pthread_mutex_unlock(&g_lock); return 0; }
     uint32_t obj = ff7_com_new(g_buf_vtable, 4);
-    W32(FF7_COM_STATE(obj)) = (uint32_t)i;
+    *(uint32_t *)FF7_COM_STATE(obj) = (uint32_t)i;
     g_voices[i] = *tmpl;
     g_voices[i].obj = obj;
     g_voices[i].playing = 0;
@@ -205,7 +193,7 @@ static void b_Release(void) {
         /* PCM is freed with the last buffer that shares it. */
         int shared = 0;
         for (int i = 1; i < MAX_VOICES; i++) if (&g_voices[i] != v && g_voices[i].obj && g_voices[i].data == v->data) shared = 1;
-        if (!shared && v->data) guest_free((void *)(uintptr_t)v->data);
+        if (!shared && v->data) guest_free(G2H(v->data));
         memset(v, 0, sizeof *v);
         pthread_mutex_unlock(&g_lock);
     }
@@ -356,7 +344,7 @@ static void s_CreateSoundBuffer(void) {   /* (this, DSBUFFERDESC*, ppBuf, outer)
         t.bytes = bytes;
         void *pcm = guest_calloc(1, bytes ? bytes : 1);
         if (!pcm) RET(DSERR_INVALIDPARAM, 4);
-        t.data = (uint32_t)(uintptr_t)pcm;
+        t.data = H2G(pcm);
     }
     uint32_t obj = buffer_new(&t);
     if (!obj) RET(DSERR_INVALIDPARAM, 4);
@@ -369,7 +357,7 @@ static void s_GetCaps(void) {             /* (this, DSCAPS*) */
     uint32_t c = A32(1);
     if (!c) RET(DSERR_INVALIDPARAM, 2);
     uint32_t size = W32(c);
-    memset((void *)(uintptr_t)(c + 4), 0, size > 4 ? size - 4 : 0);
+    memset(G2H(c + 4), 0, size > 4 ? size - 4 : 0);
     /* PRIMARYMONO|STEREO|8BIT|16BIT, CONTINUOUSRATE, SECONDARYMONO|STEREO|8BIT|16BIT */
     W32(c + 4) = 0x1u | 0x2u | 0x4u | 0x8u | 0x10u | 0x100u | 0x200u | 0x400u | 0x800u;
     W32(c + 8) = 100; W32(c + 12) = 200000;
@@ -435,9 +423,8 @@ const win32hle_shim ff7_dsound[] = {
 /* The game is paused while the app has no surface (src/android/ff7_android_main.cpp): stop
  * the stream, or its looping buffers would keep sounding while the device sleeps. */
 void ff7_dsound_suspend(int on) {
-    if (!g_stream) return;
-    if (on) AAudioStream_requestPause(g_stream);
-    else AAudioStream_requestStart(g_stream);
+    if (!g_mixer_on) return;
+    ff7_audio_out_pause(on);
 }
 
 /* ---- save states: the voice table is plain data (guest object and buffer addresses,

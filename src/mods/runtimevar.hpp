@@ -1,8 +1,8 @@
 // runtimevar.hpp - 7th Heaven's run-time variables (AppWrapper/RuntimeVar.cs, MS-PL): what a
 // Conditional folder's <RuntimeVar Var=".." Values=".."/> checks when a file is opened.
 //
-//   spec  Byte|Short|Int:ADDRESS[:MASK]   the game's memory (1.02 addresses; here guest VA =
-//                                         host address, so read in place)
+//   spec  Byte|Short|Int:ADDRESS[:MASK]   the game's memory (1.02 addresses; read in place
+//                                         through G2H, guest_mem.h)
 //         FFString:ADDRESS:LENGTH         FF7-encoded text, Values = a|b|c
 //         Sys:Day|Month|Year|Hour|Minute|Second
 //         Counter:NAME:MOD  CounterAdv:NAME:MOD  CounterRnd:NAME:N  Random:_:N

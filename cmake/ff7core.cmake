@@ -1,7 +1,8 @@
 # The lifted game plus everything it runs on, shared by the headless runner and the app.
 #   ff7_guest  OBJECT  generated/recomp/*.c (the lift)
 #   ff7_core   STATIC  win32hle + FF7 HLE + host glue + FFNx bridge
-# Set FF7_ROOT first. Options: FF7_TRACE (entry ring), FF7_WITH_BGFX (bring-up display).
+# Set FF7_ROOT first. Options: FF7_TRACE (entry ring), FF7_WITH_BGFX (bring-up display),
+# FF7_FLAT_MEMORY (guest memory model), FF7_AUDIO_OUT (sound output backend).
 
 set(RT     "${FF7_ROOT}/external/pcrecomp/runtime")
 set(GEN    "${FF7_ROOT}/generated/recomp")
@@ -26,7 +27,37 @@ if(NOT FF7_NO_GUEST)
   endif()
 endif()
 
-set(FF7_GUEST_DEFS RECOMP_FLAT_MEMORY RECOMP_STRICT_ICALL)
+# Guest memory. Flat (Android): a guest VA is the host address of the same byte, the guest
+# mapped below 2 GB. Base (Switch, macOS: nothing can be mapped that low): the guest's 2 GB
+# live in one host window reserved above 4 GB, every crossing through G2H/H2G
+# (external/pcrecomp/runtime/recomp32/guest_mem.h).
+if(ANDROID)
+  set(_ff7_flat_default ON)
+else()
+  set(_ff7_flat_default OFF)
+endif()
+option(FF7_FLAT_MEMORY "Flat guest memory (guest VA == host address; Android)" ${_ff7_flat_default})
+if(FF7_FLAT_MEMORY)
+  set(FF7_GUEST_DEFS RECOMP_FLAT_MEMORY RECOMP_STRICT_ICALL)
+  message(STATUS "ff7_core: flat guest memory")
+else()
+  set(FF7_GUEST_DEFS RECOMP_STRICT_ICALL)
+  message(STATUS "ff7_core: base-offset guest memory (guest window)")
+endif()
+
+# Where the DirectSound mixer's stream goes (src/hle/ff7_audio_out.h): aaudio (Android) or
+# null (no device: mixed and discarded on a 10 ms timer) until the console's output exists.
+if(ANDROID)
+  set(_ff7_audio_default aaudio)
+else()
+  set(_ff7_audio_default null)
+endif()
+set(FF7_AUDIO_OUT "${_ff7_audio_default}" CACHE STRING "Audio output backend: aaudio or null")
+set_property(CACHE FF7_AUDIO_OUT PROPERTY STRINGS aaudio null)
+if(NOT FF7_AUDIO_OUT MATCHES "^(aaudio|null)$")
+  message(FATAL_ERROR "FF7_AUDIO_OUT must be aaudio or null, not '${FF7_AUDIO_OUT}'")
+endif()
+message(STATUS "ff7_core: audio output ${FF7_AUDIO_OUT}")
 option(FF7_TRACE "Lifted-function entry ring (src/host/ff7_trace.c)" OFF)
 if(FF7_TRACE)
   list(APPEND FF7_GUEST_DEFS RECOMP_TRACE)
@@ -71,6 +102,7 @@ add_library(ff7_core STATIC
   "${FF7HLE}/ff7_com.c"
   "${FF7HLE}/ff7_ddraw.c"
   "${FF7HLE}/ff7_dsound.c"
+  "${FF7HLE}/ff7_audio_out_${FF7_AUDIO_OUT}.c"
   "${FF7HLE}/ff7_msacm.c"
   "${FF7HLE}/ff7_dinput.c"
   "${BRIDGE}/ffnx_driver.cpp"
@@ -88,6 +120,11 @@ add_library(ff7_core STATIC
   "${FF7_DEPS}/lzma/LzmaDec.c"
   "${FF7_DEPS}/pugixml/src/pugixml.cpp"
   $<TARGET_OBJECTS:ff7_guest>)
+# Base memory: the window itself (guest_mem.c, the one g_mem_base) and its POSIX layer. Flat
+# builds leave them out: nothing there references them, so the Android build is unchanged.
+if(NOT FF7_FLAT_MEMORY)
+  target_sources(ff7_core PRIVATE "${RT}/recomp32/guest_mem.c" "${RT}/recomp32/guest_mem_posix.c")
+endif()
 target_include_directories(ff7_core PUBLIC "${RT}/recomp32" "${RT}/win32hle" "${GEN}" "${HOST}" "${FF7HLE}" "${BRIDGE}" "${MODS}"
   PRIVATE "${FF7_DEPS}/lzma" "${FF7_DEPS}/pugixml/src")
 target_compile_definitions(ff7_core PUBLIC ${FF7_GUEST_DEFS})
@@ -99,8 +136,11 @@ set_source_files_properties("${FF7_ROOT}/src/interp/x86_interp.c" PROPERTIES COM
 target_compile_features(ff7_core PUBLIC cxx_std_17)
 set_target_properties(ff7_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(ff7_core PUBLIC m z)    # z: save states (ff7_savestate.c)
+if(FF7_AUDIO_OUT STREQUAL "aaudio")
+  target_link_libraries(ff7_core PUBLIC aaudio)    # ff7_audio_out_aaudio.c (ff7_dsound.c mixer)
+endif()
 if(ANDROID)
-  target_link_libraries(ff7_core PUBLIC aaudio)    # ff7_dsound.c mixer
+  target_link_libraries(ff7_core PUBLIC log)       # ff7_crash.c: __android_log_assert (the headless runner too)
 endif()
 if(NOT ANDROID)
   target_link_libraries(ff7_core PUBLIC pthread)
@@ -123,6 +163,14 @@ if(FF7_WITH_FFNX)
   include("${FF7_ROOT}/cmake/ffnx.cmake")
   target_compile_definitions(ff7_core PRIVATE FF7_WITH_FFNX=1)
   target_link_libraries(ff7_core PUBLIC ffnx)    # cyclic with ffnx -> ff7_core; CMake repeats the pair
+endif()
+# Mach-O (macOS): an undefined weak reference must still be named at link time, where ELF makes
+# it 0. Without FFNx these are absent: ld leaves them to dyld, which binds a missing weak import
+# to NULL, so the `&sym ?` / `if (fn)` tests in ff7_af3dn.c, ff7_dsound.c, ff7_crash.c hold.
+if(APPLE AND NOT FF7_WITH_FFNX)
+  foreach(s external_sfx_volume external_music_volume ff7r_sfx_boost ffnx_recomp_write_manifest ffnx_recomp_report)
+    target_link_options(ff7_core INTERFACE "LINKER:-U,_${s}")
+  endforeach()
 endif()
 
 # The renderer, its libraries and the runtime are optimised in every build type (a debug
