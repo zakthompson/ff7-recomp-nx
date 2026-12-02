@@ -13,6 +13,8 @@
 #      ("checksum ok"), and the states compared offline (tools/ss_compare.py: everything but
 #      guest memory byte-identical, a few timer words of guest memory at most, no host pointer).
 #   Fails (exit 1) if any run does not end at exit 93 with its expected line. Summary at the end.
+#   The states (build/headless-mac/allbases.XXXXXX) are deleted when every check passes and
+#   kept, with their path printed, when any fails.
 #
 # usage: bash tools/run_headless_mac.sh [--trace] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
@@ -115,6 +117,10 @@ done
 echo
 echo "[run_headless_mac] --all-bases summary (states in $SS):"
 printf '  %s\n' "${SUMMARY[@]}"
-if [ "$FAILS" = 0 ]; then echo "[run_headless_mac] --all-bases: all ${#SUMMARY[@]} checks passed"; exit 0; fi
-echo "[run_headless_mac] --all-bases: $FAILS of ${#SUMMARY[@]} checks FAILED"
+if [ "$FAILS" = 0 ]; then
+  rm -rf "$SS"
+  echo "[run_headless_mac] --all-bases: all ${#SUMMARY[@]} checks passed (deleted $SS)"
+  exit 0
+fi
+echo "[run_headless_mac] --all-bases: $FAILS of ${#SUMMARY[@]} checks FAILED; states and comparisons kept in $SS"
 exit 1
