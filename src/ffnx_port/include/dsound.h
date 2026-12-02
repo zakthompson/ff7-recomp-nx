@@ -28,8 +28,8 @@ public:
         // The game hands back guest pointers in 4-byte cells.
         uint32_t *c1 = static_cast<uint32_t *>(guest_calloc(4, sizeof(uint32_t)));
         HRESULT hr = call(11, off, n, c1, n1, p2 ? c1 + 1 : (uint32_t *)nullptr, n2, flags);
-        if (p1) *p1 = (LPVOID)(uintptr_t)c1[0];
-        if (p2) *p2 = (LPVOID)(uintptr_t)c1[1];
+        if (p1) *p1 = gva_ptr<void>(c1[0]);
+        if (p2) *p2 = gva_ptr<void>(c1[1]);
         guest_free(c1);
         return hr;
     }

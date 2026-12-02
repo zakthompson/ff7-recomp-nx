@@ -29,10 +29,18 @@ _Q = r"(?:(?:const|volatile)\s+)*"
 _UPTR = r"\(\s*(?:std::)?uintptr_t\s*\)"
 _U32 = r"\(\s*(?:u?int32_t|uint32|u32|unsigned(?:\s+int)?|DWORD)\s*\)"
 _CAST_UPTR = r"static_cast\s*<\s*(?:std::)?uintptr_t\s*>\s*\(|reinterpret_cast\s*<\s*(?:std::)?uintptr_t\s*>\s*\("
+# Win32 integer typedefs: (DWORD_PTR)(uintptr_t)p is integer to integer, not a pointer cast
+# (DWORD itself is the 32-bit truncation rule below)
+_INT_TYPEDEFS = (r"DWORD_PTR|UINT_PTR|ULONG_PTR|INT_PTR|LONG_PTR|SIZE_T|SSIZE_T|DWORD64|DWORDLONG|ULONGLONG|"
+                 r"LONGLONG|ULONG64|LONG64|UINT64|INT64|QWORD|UINT|INT|ULONG|LONG|WORD|BYTE|BOOL|SHORT|USHORT|"
+                 r"UCHAR|CHAR|DWORD")
 PATTERNS = [
     # (T *)(uintptr_t)expr, incl. (const volatile char *), (struct foo **), and a one-letter
     # template parameter (T *)
-    re.compile(r"\(\s*" + _Q + r"[A-Za-z_](?:[\w:\s]*?[\w>])?\s*\*[\s*]*(?:const\s*)?\)\s*" + _UPTR),
+    # (also template arguments: (gptr<T> *)(uintptr_t)x, (std::vector<char *> *)(uintptr_t)x)
+    re.compile(r"\(\s*" + _Q + r"[A-Za-z_](?:[\w:\s<>,*]*?[\w>])?\s*\*[\s*]*(?:const\s*)?\)\s*" + _UPTR),
+    # (LPVOID)(uintptr_t)x: a typedef'd pointer type (Win32 style, ALL CAPS) that is not an integer typedef
+    re.compile(r"\(\s*(?!(?:" + _INT_TYPEDEFS + r")\s*\))[A-Z][A-Z0-9_]*\s*\)\s*" + _UPTR),
     # (uint32_t)(uintptr_t)expr
     re.compile(_U32 + r"\s*\(\s*(?:std::)?(?:uintptr_t|intptr_t|size_t)\s*\)"),
     # (uint32_t)reinterpret_cast<uintptr_t>(p) / static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p))

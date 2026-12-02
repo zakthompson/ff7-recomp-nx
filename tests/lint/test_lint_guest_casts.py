@@ -41,6 +41,23 @@ def test_flags_one_letter_template_type():
     assert len(scan("T *p = (T*)(uintptr_t)va;\n")) == 1
 
 
+def test_flags_typedef_pointer_type():
+    # dsound.h Lock(): `*p1 = (LPVOID)(uintptr_t)c1[0]` turned a guest VA into a host pointer
+    assert len(scan("*p1 = (LPVOID)(uintptr_t)c1[0];\n")) == 1
+    assert len(scan("HWND h = (HWND)(uintptr_t)va;\n")) == 1
+
+
+def test_flags_template_argument_type():
+    assert len(scan("p = *(gptr<struct ff7_file> *)(uintptr_t)0xDE644Cu;\n")) == 1
+    assert len(scan("q = (std::vector<char *> *)(uintptr_t)va;\n")) == 1
+
+
+def test_typedef_and_template_false_positives():
+    # integer typedefs and plain comparisons are not host-pointer casts
+    assert scan("DWORD_PTR a = (DWORD_PTR)(uintptr_t)p;\nULONG_PTR b = (ULONG_PTR)(uintptr_t)p;\n") == []
+    assert scan("bool c = (a < b) && (x > y); r = (a < b) * (uintptr_t)n;\n") == []
+
+
 def test_allows_g2h():
     assert scan("p = G2HT(char, va);\nu = H2G(p);\n") == []
 
