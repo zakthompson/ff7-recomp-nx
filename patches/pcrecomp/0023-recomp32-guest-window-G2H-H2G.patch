@@ -1,0 +1,367 @@
+diff --git a/runtime/recomp32/guest_mem.c b/runtime/recomp32/guest_mem.c
+new file mode 100644
+index 0000000..9ed5a93
+--- /dev/null
++++ b/runtime/recomp32/guest_mem.c
+@@ -0,0 +1,118 @@
++/* guest_mem.c -- portable half of the guest window (see guest_mem.h). */
++#include "guest_mem.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++ptrdiff_t g_mem_base = 0;
++static uint64_t s_size = 0;
++
++int guest_mem_in_window(const void *p)
++{
++#ifdef RECOMP_FLAT_MEMORY
++    return (uintptr_t)p < (uintptr_t)s_size;
++#else
++    uintptr_t a = (uintptr_t)p, b = (uintptr_t)g_mem_base;
++    return s_size && a >= b && a - b < s_size;
++#endif
++}
++
++#define BAD_SITES 64
++void guest_mem_bad_ptr(const void *p)
++{
++    void *site = __builtin_return_address(0);
++    fprintf(stderr, "[guest_mem] host pointer %p is outside the guest window [%p,%p)\n",
++            p, (void *)g_mem_base, (void *)((uintptr_t)g_mem_base + (uintptr_t)s_size));
++#if !defined(NDEBUG)
++    (void)site;
++    fflush(stderr);
++    abort();
++#else
++    static void *seen[BAD_SITES];
++    static unsigned n;
++    for (unsigned i = 0; i < n; i++)
++        if (seen[i] == site) return;
++    if (n < BAD_SITES) seen[n++] = site;
++    fprintf(stderr, "[guest_mem]   (call site %p; release build, returning guest 0)\n", site);
++#endif
++}
++
++#ifdef RECOMP_FLAT_MEMORY
++#include <errno.h>
++#include <sys/mman.h>
++#ifndef MAP_FIXED_NOREPLACE
++#define MAP_FIXED_NOREPLACE 0x100000
++#endif
++#define MAX_COMMITS 64
++static struct { uint32_t lo, hi; } s_commits[MAX_COMMITS];
++static unsigned s_ncommits;
++
++int guest_mem_init(uint64_t window_size, uint64_t want_base)
++{
++    (void)want_base;
++    const char *e = getenv("FF7_GUEST_BASE");
++    if (e) fprintf(stderr, "[guest_mem] FF7_GUEST_BASE=%s ignored: flat memory has no window\n", e);
++    g_mem_base = 0;
++    s_size = window_size;
++    return 0;
++}
++
++int guest_mem_commit(uint32_t lo, uint32_t hi)
++{
++    if (hi <= lo) return 0;
++    for (unsigned i = 0; i < s_ncommits; i++)
++        if (lo >= s_commits[i].lo && hi <= s_commits[i].hi) return 0;
++    uint64_t pg = 4096;
++    uint64_t a = lo & ~(pg - 1), b = ((uint64_t)hi + pg - 1) & ~(pg - 1);
++    void *r = mmap((void *)(uintptr_t)a, (size_t)(b - a), PROT_READ | PROT_WRITE,
++                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
++    if (r == MAP_FAILED || r != (void *)(uintptr_t)a) {
++        fprintf(stderr, "[guest_mem] flat commit [0x%08X,0x%08X) failed (errno %d)\n", lo, hi, errno);
++        if (r != MAP_FAILED) munmap(r, (size_t)(b - a));
++        return -1;
++    }
++    if (s_ncommits < MAX_COMMITS) { s_commits[s_ncommits].lo = lo; s_commits[s_ncommits].hi = hi; s_ncommits++; }
++    return 0;
++}
++#else
++int guest_mem_init(uint64_t window_size, uint64_t want_base)
++{
++    const char *e = getenv("FF7_GUEST_BASE");
++    if (e) {
++        char *end = 0;
++        unsigned long long v = strtoull(e, &end, 16);
++        if (end == e || *end) {
++            fprintf(stderr, "[guest_mem] FF7_GUEST_BASE=%s is not a hex address\n", e);
++            return -1;
++        }
++        want_base = v;
++        fprintf(stderr, "[guest_mem] FF7_GUEST_BASE=0x%llx\n", v);
++    }
++    if (s_size) { fprintf(stderr, "[guest_mem] already initialised\n"); return -1; }
++    void *w = guest_mem_os_reserve(window_size, want_base);
++    if (!w) {
++        fprintf(stderr, "[guest_mem] cannot reserve 0x%llx bytes at %s0x%llx\n",
++                (unsigned long long)window_size, want_base ? "" : "any base, requested ",
++                (unsigned long long)want_base);
++        return -1;
++    }
++    g_mem_base = (ptrdiff_t)(uintptr_t)w;
++    s_size = window_size;
++    return 0;
++}
++
++int guest_mem_commit(uint32_t lo, uint32_t hi)
++{
++    if (!s_size) { fprintf(stderr, "[guest_mem] commit before init\n"); return -1; }
++    if (hi <= lo) return 0;
++    if ((uint64_t)hi > s_size) { fprintf(stderr, "[guest_mem] commit [0x%08X,0x%08X) beyond the window\n", lo, hi); return -1; }
++    uint64_t pg = guest_mem_os_page_size();
++    uint64_t a = lo & ~(pg - 1), b = ((uint64_t)hi + pg - 1) & ~(pg - 1);
++    if (b > s_size) b = s_size;
++    if (guest_mem_os_commit((char *)(uintptr_t)g_mem_base + a, b - a)) {
++        fprintf(stderr, "[guest_mem] commit [0x%08X,0x%08X) failed\n", lo, hi);
++        return -1;
++    }
++    return 0;
++}
++#endif
+diff --git a/runtime/recomp32/guest_mem.h b/runtime/recomp32/guest_mem.h
+new file mode 100644
+index 0000000..6f00563
+--- /dev/null
++++ b/runtime/recomp32/guest_mem.h
+@@ -0,0 +1,70 @@
++/* guest_mem.h -- the guest window: the only place guest and host addresses are converted.
++ *
++ * The lifted game is 32-bit. On hosts that cannot map below 4 GB (Switch, macOS arm64) the
++ * guest's 0..2 GB lives inside one reserved host window, and every guest<->host pointer
++ * conversion goes through G2H / H2G. With RECOMP_FLAT_MEMORY the guest address IS the host
++ * address (g_mem_base == 0, G2H zero-extends, H2G truncates).
++ *
++ * Safe to include from generated code (recomp_types.h includes it in non-flat builds). */
++#ifndef GUEST_MEM_H
++#define GUEST_MEM_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define GUEST_WINDOW_SIZE 0x80000000ull   /* guest 0 .. 2 GB */
++
++/* Host address of guest address 0 (0 when flat). Defined once, in guest_mem.c. */
++extern ptrdiff_t g_mem_base;
++
++/* Null-free conversion: exactly the cost of the generated-code ADDR(): one add of a global. */
++#ifdef RECOMP_FLAT_MEMORY
++#define G2H_RAW(va)  ((void *)(uintptr_t)(uint32_t)(va))
++#else
++#define G2H_RAW(va)  ((void *)((uintptr_t)(uint32_t)(va) + (uintptr_t)g_mem_base))
++#endif
++
++int  guest_mem_in_window(const void *p);
++/* Debug (!NDEBUG): abort with "[guest_mem] host pointer %p is outside the guest window [%p,%p)".
++ * Release: log once per call site and return (H2G then yields 0). */
++void guest_mem_bad_ptr(const void *p);
++
++static inline void *G2H(uint32_t va)
++{
++    return va ? G2H_RAW(va) : (void *)0;
++}
++
++static inline uint32_t H2G(const void *p)
++{
++    if (!p) return 0;
++#ifdef RECOMP_FLAT_MEMORY
++    return (uint32_t)(uintptr_t)p;
++#else
++    if (guest_mem_in_window(p)) return (uint32_t)((uintptr_t)p - (uintptr_t)g_mem_base);
++    guest_mem_bad_ptr(p);
++    return 0;
++#endif
++}
++
++#define G2HT(T, va) ((T *)G2H(va))
++
++/* Reserve the window. want_base 0 = anywhere. FF7_GUEST_BASE (hex) in the environment overrides
++ * want_base in every build. A base that cannot be honoured is an error, never a silent move.
++ * Returns 0 on success. Flat: reserves nothing, returns 0. */
++int guest_mem_init(uint64_t window_size, uint64_t want_base);
++/* Make guest [lo,hi) readable/writable (page-rounded, idempotent). Flat: map at the low address. */
++int guest_mem_commit(uint32_t lo, uint32_t hi);
++
++/* Platform layer: guest_mem_posix.c (guest_mem_horizon.c later). */
++void *guest_mem_os_reserve(uint64_t size, uint64_t want_base);
++int   guest_mem_os_commit(void *host, uint64_t size);
++uint64_t guest_mem_os_page_size(void);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/runtime/recomp32/guest_mem_posix.c b/runtime/recomp32/guest_mem_posix.c
+new file mode 100644
+index 0000000..c037445
+--- /dev/null
++++ b/runtime/recomp32/guest_mem_posix.c
+@@ -0,0 +1,60 @@
++/* guest_mem_posix.c -- POSIX platform layer for the guest window (Linux, macOS). */
++#ifndef RECOMP_FLAT_MEMORY
++#include "guest_mem.h"
++#include <stdio.h>
++#include <unistd.h>
++#include <sys/mman.h>
++#ifdef __APPLE__
++#include <mach/mach.h>
++#include <mach/mach_vm.h>
++#endif
++#ifdef __linux__
++#ifndef MAP_FIXED_NOREPLACE
++#define MAP_FIXED_NOREPLACE 0x100000
++#endif
++#endif
++
++uint64_t guest_mem_os_page_size(void) { return (uint64_t)sysconf(_SC_PAGESIZE); }
++
++/* Reserve PROT_NONE address space. A requested base must be honoured exactly: Linux uses
++ * MAP_FIXED_NOREPLACE, macOS a non-overwriting fixed allocation, anything else a hint that is
++ * torn down if the kernel put the mapping elsewhere. MAP_FIXED proper is never used: it would
++ * silently replace whatever is mapped there. */
++void *guest_mem_os_reserve(uint64_t size, uint64_t want_base)
++{
++#ifdef __APPLE__
++    /* macOS ignores mmap hints below ~0x7000000000, so a chosen base needs a fixed allocation.
++     * VM_FLAGS_FIXED (without OVERWRITE) fails if anything is mapped there: never a silent clobber. */
++    if (want_base) {
++        mach_vm_address_t addr = (mach_vm_address_t)want_base;
++        if (mach_vm_allocate(mach_task_self(), &addr, (mach_vm_size_t)size, VM_FLAGS_FIXED) != KERN_SUCCESS) {
++            fprintf(stderr, "[guest_mem] base 0x%llx not available (range in use)\n", (unsigned long long)want_base);
++            return 0;
++        }
++        if (mprotect((void *)(uintptr_t)addr, (size_t)size, PROT_NONE)) {
++            mach_vm_deallocate(mach_task_self(), addr, (mach_vm_size_t)size);
++            return 0;
++        }
++        return (void *)(uintptr_t)addr;
++    }
++#endif
++    int fl = MAP_PRIVATE | MAP_ANON | MAP_NORESERVE;
++#ifdef __linux__
++    if (want_base) fl |= MAP_FIXED_NOREPLACE;
++#endif
++    void *p = mmap((void *)(uintptr_t)want_base, (size_t)size, PROT_NONE, fl, -1, 0);
++    if (p == MAP_FAILED) return 0;
++    if (want_base && (uint64_t)(uintptr_t)p != want_base) {
++        munmap(p, (size_t)size);
++        fprintf(stderr, "[guest_mem] base 0x%llx not available (kernel offered %p)\n",
++                (unsigned long long)want_base, p);
++        return 0;
++    }
++    return p;
++}
++
++int guest_mem_os_commit(void *host, uint64_t size)
++{
++    return mprotect(host, (size_t)size, PROT_READ | PROT_WRITE);
++}
++#endif
+diff --git a/runtime/recomp32/guest_mem_selftest.c b/runtime/recomp32/guest_mem_selftest.c
+new file mode 100644
+index 0000000..5d1cae6
+--- /dev/null
++++ b/runtime/recomp32/guest_mem_selftest.c
+@@ -0,0 +1,75 @@
++/* guest_mem_selftest.c: build with guest_mem.c guest_mem_posix.c; add -DRECOMP_FLAT_MEMORY for the
++ * flat variant. Prints "guest_mem selftest ok" and exits 0. */
++#include "guest_mem.h"
++#include "recomp_types.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <signal.h>
++#include <unistd.h>
++#include <sys/wait.h>
++
++#ifdef RECOMP_FLAT_MEMORY
++#define LO 0x10000000u   /* flat: a real low address; 0x400000 may hold the test binary itself */
++#else
++#define LO 0x00400000u
++#endif
++/* 1 TB: above 4 GB and reservable on macOS arm64 (the kernel refuses bases in 4..~480 GB there,
++ * KERN_NO_SPACE), Linux and Horizon alike. FF7_GUEST_BASE overrides it. */
++#define GM_BASE 0x10000000000ull
++#define HI (LO + 0x100000u)
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; } } while (0)
++
++int main(void)
++{
++    int local = 0; (void)local;
++    CHECK(guest_mem_init(0x80000000ull, GM_BASE) == 0);
++#ifndef RECOMP_FLAT_MEMORY
++    CHECK((uintptr_t)g_mem_base >= 0x100000000ull);          /* the window sits above 4 GB */
++#else
++    CHECK(g_mem_base == 0);
++#endif
++    CHECK(G2H(0) == NULL && H2G(NULL) == 0);
++    CHECK(guest_mem_commit(LO, HI) == 0);
++    *(uint32_t *)G2H((LO + 0x10u)) = 0xDEADBEEFu;
++    CHECK(MEM32((LO + 0x10u)) == 0xDEADBEEFu);                 /* recomp_types.h ADDR agrees */
++    CHECK(H2G(G2H((LO + 0x10u))) == (LO + 0x10u));
++    CHECK(G2HT(uint32_t, (LO + 0x10u)) == (uint32_t *)G2H((LO + 0x10u)));
++    CHECK(guest_mem_commit(LO, HI) == 0);   /* idempotent */
++#ifndef RECOMP_FLAT_MEMORY
++    CHECK(guest_mem_in_window(G2H(0x7FFFFFF0u)) && !guest_mem_in_window(&local));
++    CHECK(guest_mem_init(0x80000000ull, 0) != 0);             /* double init fails loudly */
++
++    /* a host pointer outside the window: debug aborts with the named message, release returns 0 */
++    int pfd[2];
++    CHECK(pipe(pfd) == 0);
++    fflush(NULL);
++    pid_t pid = fork();
++    CHECK(pid >= 0);
++    if (pid == 0) {
++        close(pfd[0]);
++        dup2(pfd[1], 2);
++        uint32_t g = H2G(&local);
++#ifdef NDEBUG
++        _exit(g == 0 ? 0 : 3);
++#else
++        (void)g;
++        _exit(0);                                             /* not reached: H2G aborts */
++#endif
++    }
++    close(pfd[1]);
++    char buf[512] = {0};
++    ssize_t n = read(pfd[0], buf, sizeof buf - 1);
++    (void)n;
++    int status = 0;
++    CHECK(waitpid(pid, &status, 0) == pid);
++#ifdef NDEBUG
++    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
++#else
++    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
++#endif
++    CHECK(strstr(buf, "outside the guest window") != NULL);
++#endif
++    printf("guest_mem selftest ok\n");
++    return 0;
++}
+diff --git a/runtime/recomp32/recomp_types.h b/runtime/recomp32/recomp_types.h
+index 053b82d..955c2e6 100644
+--- a/runtime/recomp32/recomp_types.h
++++ b/runtime/recomp32/recomp_types.h
+@@ -183,13 +183,14 @@ extern const uint32_t recomp_dispatch_count;
+  * ============================================================ */
+ 
+ extern ptrdiff_t g_mem_base;
++#include "guest_mem.h"   /* G2H_RAW: the null-free guest->host form */
+ 
+ #ifdef RECOMP_FLAT_MEMORY
+ /* Guest VAs ARE host addresses (a 32-bit host mapping each module at its own
+  * base): nothing to add, and no global to reload on every access. */
+ #define ADDR(va)     ((uintptr_t)(uint32_t)(va))
+ #else
+-#define ADDR(va)     ((uintptr_t)(uint32_t)(va) + g_mem_base)
++#define ADDR(va)     ((uintptr_t)G2H_RAW(va))
+ #endif
+ 
+ /* Thread-relative segment bases. In Win32, fs: points at the TIB/TEB; gs is
