@@ -32,7 +32,7 @@ void nx_log_close(void);
 /* One line to nx.log (a newline is added if missing), flushed and fsynced; before init or after shutdown a no-op. */
 void nx_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
-/* fflush + fsync of ff7.log (the game's own output); cheap enough to call every second. */
+/* fflush + fsync of ff7.log (the game's own output) and FFNx.log (when FFNx is linked); nx_main's pump calls it every second. */
 void nx_log_sync_game(void);
 
 #ifdef __cplusplus

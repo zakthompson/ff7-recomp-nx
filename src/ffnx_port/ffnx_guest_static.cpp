@@ -22,7 +22,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
+#ifdef __SWITCH__
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include "guest_mem.h"
 #undef fopen   // ffnx_prelude.h's guest-path fopen: these are host paths, read at load time
 
@@ -37,6 +42,26 @@ constexpr uintptr_t k_heap_lo = 0x33000000u, k_heap_hi = 0x6B000000u;   // FF7_A
 uintptr_t g_base;
 uintptr_t g_next;
 std::mutex g_lock;
+
+// A failure here ends the process from static initialisation, before main: on the Switch nothing reads stderr yet
+// and nx.log is not open (nx_startup opens it), so the line is also appended to nx.log itself, fsynced, before the
+// abort (M2-R31). The next boot's "==== nx boot ====" header follows it. sdmc is mounted before static constructors
+// run (libnx: __appInit, then __libc_init_array).
+[[noreturn]] void static_fatal(const char *what, int rc) {
+    std::fprintf(stderr, "[ffnx] FATAL: %s (rc %d)\n", what, rc);
+#ifdef __SWITCH__
+    mkdir("sdmc:/ff7-recomp-nx", 0777);   // nx_log.h's NX_LOG_DIR; may not exist on a first launch
+    mkdir("sdmc:/ff7-recomp-nx/logs", 0777);
+    if (FILE *f = std::fopen("sdmc:/ff7-recomp-nx/logs/nx.log", "a")) {
+        std::fprintf(f, "[ffnx] FATAL before main (static initialisation, clock %lld): %s (rc %d); aborting\n",
+                     (long long)std::time(nullptr), what, rc);
+        std::fflush(f);
+        fsync(fileno(f));
+        std::fclose(f);
+    }
+#endif
+    std::abort();
+}
 
 #ifdef RECOMP_FLAT_MEMORY
 bool reserve(uintptr_t at) {
@@ -84,14 +109,19 @@ void *ffnx_guest_static_alloc(size_t n, size_t align) {
     std::lock_guard<std::mutex> lk(g_lock);
     if (!g_base) {
 #ifndef RECOMP_FLAT_MEMORY
-        if (!g_mem_base && guest_mem_init(GUEST_WINDOW_SIZE, 0) != 0) {
-            std::fprintf(stderr, "[ffnx] FATAL: cannot reserve the guest window for the guest static block\n");
-            std::abort();
+        if (!g_mem_base) {
+            const int rc = guest_mem_init(GUEST_WINDOW_SIZE, 0);
+            if (rc != 0) {
+                char what[128];
+                std::snprintf(what, sizeof what, "cannot reserve the guest window (0x%llx bytes) for the guest static block",
+                              (unsigned long long)GUEST_WINDOW_SIZE);
+                static_fatal(what, rc);
+            }
         }
-        if (guest_mem_commit((uint32_t)k_usual, (uint32_t)(k_usual + k_size)) != 0) {
-            std::fprintf(stderr, "[ffnx] FATAL: cannot commit the guest static block at 0x%08lX\n",
-                         (unsigned long)k_usual);
-            std::abort();
+        if (const int rc = guest_mem_commit((uint32_t)k_usual, (uint32_t)(k_usual + k_size)); rc != 0) {
+            char what[96];
+            std::snprintf(what, sizeof what, "cannot commit the guest static block at 0x%08lX", (unsigned long)k_usual);
+            static_fatal(what, rc);
         }
         g_base = k_usual;
 #else
@@ -107,9 +137,9 @@ void *ffnx_guest_static_alloc(size_t n, size_t align) {
                 if (reserve(at)) g_base = at;
             }
         if (!g_base) {
-            std::fprintf(stderr, "[ffnx] FATAL: no room below 0x%08lX for the guest static block\n",
-                         (unsigned long)k_hi);
-            std::abort();
+            char what[96];
+            std::snprintf(what, sizeof what, "no room below 0x%08lX for the guest static block", (unsigned long)k_hi);
+            static_fatal(what, 0);
         }
         if (g_base != k_usual)
             std::fprintf(stderr, "[ffnx] 0x%08lX is in use: guest static block at 0x%08lX\n",
@@ -120,8 +150,9 @@ void *ffnx_guest_static_alloc(size_t n, size_t align) {
     if (align < 4) align = 4;
     uintptr_t at = (g_next + align - 1) & ~(uintptr_t)(align - 1);
     if (at + n > g_base + k_size) {
-        std::fprintf(stderr, "[ffnx] FATAL: guest static block full (%zu more bytes)\n", n);
-        std::abort();
+        char what[96];
+        std::snprintf(what, sizeof what, "guest static block full (%zu more bytes)", n);
+        static_fatal(what, 0);
     }
     g_next = at + n;
 #ifdef RECOMP_FLAT_MEMORY

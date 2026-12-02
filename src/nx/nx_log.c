@@ -34,10 +34,15 @@ void nx_logf(const char *fmt, ...)
     sync_file(g_nx_log);
 }
 
+/* FFNx's log (external/FFNx/src/log.cpp: FFNx.log in the game folder, opened by FFNx's init and never closed): a weak
+ * reference, so the NROs without FFNx link it as NULL. */
+extern FILE *app_log __attribute__((weak));
+
 void nx_log_sync_game(void)
 {
     sync_file(stdout);
     sync_file(stderr);
+    if (&app_log && app_log) sync_file(app_log);
 }
 
 /* Closes the logs and removes the marker; safe to call twice. Also the atexit handler. */
