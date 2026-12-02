@@ -49,16 +49,18 @@ def main():
                 '// joystick enumeration, the FFmpeg movie player until FFmpeg is built).\n'
                 '// Functions stop the run naming themselves; data is zeroed storage.\n'
                 '#include <cstdio>\n#include <cstdlib>\n\n'
+                '// An asm label is the exact object-file symbol; Mach-O (macOS) prefixes every name with _.\n'
+                '#ifdef __APPLE__\n#define FFNX_SYM(name) "_" name\n#else\n#define FFNX_SYM(name) name\n#endif\n\n'
                 '[[noreturn]] static void ffnx_left_out(const char *what) {\n'
                 '    std::fprintf(stderr, "[ffnx] STOP: called %s, which is not in the Android build\\n", what);\n'
                 '    std::abort();\n}\n\n')
         for i, (m, d) in enumerate(funcs):
             name = d.replace('\\', '\\\\').replace('"', '\\"')
-            f.write(f'extern "C" void ffnx_stub_fn_{i}(void) __asm__("{m}");\n'
+            f.write(f'extern "C" void ffnx_stub_fn_{i}(void) __asm__(FFNX_SYM("{m}"));\n'
                     f'extern "C" void ffnx_stub_fn_{i}(void) {{ ffnx_left_out("{name}"); }}\n')
         f.write('\n')
         for i, (m, d) in enumerate(data):
-            f.write(f'// {d}\nextern "C" __attribute__((aligned(16))) char ffnx_stub_data_{i}[65536] __asm__("{m}");\n'
+            f.write(f'// {d}\nextern "C" __attribute__((aligned(16))) char ffnx_stub_data_{i}[65536] __asm__(FFNX_SYM("{m}"));\n'
                     f'char ffnx_stub_data_{i}[65536];\n')
     print(f'{len(funcs)} function stubs, {len(data)} data stubs -> {os.path.relpath(OUT, ROOT)}')
 

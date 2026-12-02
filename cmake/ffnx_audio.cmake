@@ -1,6 +1,6 @@
 # FFNx's audio stack for Android, at FFNx's pinned versions (external/deps):
-#   ffnx_soloud    SoLoud (FFNx fork 73cea78), miniaudio backend only -- as FFNx's port
-#                  (--with-miniaudio-only); miniaudio drives AAudio/OpenSL ES on Android
+#   ffnx_soloud    SoLoud (FFNx fork 73cea78), one backend (FF7_SOLOUD_BACKEND): miniaudio only
+#                  on Android, as FFNx's port (--with-miniaudio-only); null elsewhere
 #   ffnx_vgmstream vgmstream 71e2361 with Vorbis (music_ogg) and G.722.1, as FFNx's port
 #   ffnx_ogg, ffnx_vorbis   libogg 1.3.5 / libvorbis 1.3.7 for vgmstream
 #   ffnx_openpsf   openpsf + psflib + highly_experimental (FFNx forks), PSF music
@@ -44,17 +44,38 @@ target_compile_options(ffnx_vgmstream PRIVATE -w)
 set_source_files_properties("${VGM}/base/streamfile_stdio.c" PROPERTIES
   COMPILE_OPTIONS "-include;${FF7_ROOT}/src/ffnx_port/include/ffnx_file_paths.h")
 
-# ---- SoLoud: core + miniaudio backend (+ the bundled audio sources FFNx's subclasses use)
+# ---- SoLoud: core + one backend (+ the bundled audio sources FFNx's subclasses use).
+# FF7_SOLOUD_BACKEND:
+#   miniaudio  (Android) miniaudio drives AAudio/OpenSL ES
+#   null       (Mac, Switch) WITH_NULL: no device; the platform pulls Soloud::mix() itself
+if(ANDROID)
+  set(_ff7_soloud_default miniaudio)
+else()
+  set(_ff7_soloud_default null)
+endif()
+set(FF7_SOLOUD_BACKEND "${_ff7_soloud_default}" CACHE STRING "SoLoud backend: miniaudio or null")
+set_property(CACHE FF7_SOLOUD_BACKEND PROPERTY STRINGS miniaudio null)
+if(NOT FF7_SOLOUD_BACKEND MATCHES "^(miniaudio|null)$")
+  message(FATAL_ERROR "FF7_SOLOUD_BACKEND must be miniaudio or null, not '${FF7_SOLOUD_BACKEND}'")
+endif()
+message(STATUS "ffnx: SoLoud backend ${FF7_SOLOUD_BACKEND}")
 set(SL "${FFNX_DEPS}/soloud")
 file(GLOB SOLOUD_SOURCES "${SL}/src/core/*.cpp" "${SL}/src/audiosource/wav/*.cpp" "${SL}/src/audiosource/wav/*.c"
-  "${SL}/src/filter/*.cpp" "${SL}/src/backend/miniaudio/*.cpp")
+  "${SL}/src/filter/*.cpp" "${SL}/src/backend/${FF7_SOLOUD_BACKEND}/*.cpp")
 add_library(ffnx_soloud STATIC ${SOLOUD_SOURCES})
-target_include_directories(ffnx_soloud PUBLIC "${SL}/include" PRIVATE "${SL}/src/backend/miniaudio")
-target_compile_definitions(ffnx_soloud PUBLIC WITH_MINIAUDIO)
+target_include_directories(ffnx_soloud PUBLIC "${SL}/include")
+if(FF7_SOLOUD_BACKEND STREQUAL "miniaudio")
+  target_include_directories(ffnx_soloud PRIVATE "${SL}/src/backend/miniaudio")
+  target_compile_definitions(ffnx_soloud PUBLIC WITH_MINIAUDIO)
+else()
+  target_compile_definitions(ffnx_soloud PUBLIC WITH_NULL)
+  # FFNx's NxAudioEngine::init asks for SoLoud's NULLDRIVER, not AUTO (patches/ffnx/nx-0002)
+  target_compile_definitions(ffnx PRIVATE FF7_SOLOUD_NULLDRIVER=1)
+endif()
 target_compile_options(ffnx_soloud PRIVATE -w)
 set_source_files_properties("${SL}/src/core/soloud_file.cpp" PROPERTIES
   COMPILE_OPTIONS "-include;${FF7_ROOT}/src/ffnx_port/include/ffnx_file_paths.h")
-if(ANDROID)
+if(ANDROID AND FF7_SOLOUD_BACKEND STREQUAL "miniaudio")
   target_link_libraries(ffnx_soloud PUBLIC OpenSLES aaudio log)
 endif()
 
@@ -73,7 +94,7 @@ target_include_directories(ffnx_openpsf
   PRIVATE "${FFNX_DEPS}/highly_experimental/src" "${FFNX_DEPS}/psflib/src" "${FFNX_DEPS}/openpsf/src")
 target_compile_definitions(ffnx_openpsf PRIVATE EMU_COMPILE EMU_LITTLE_ENDIAN)
 target_compile_options(ffnx_openpsf PRIVATE "SHELL:-include ${FF7_ROOT}/src/ffnx_port/include/msvc_crt.h")
-target_link_libraries(ffnx_openpsf PUBLIC z)
+target_link_libraries(ffnx_openpsf PUBLIC ffnx_zlib)
 target_compile_options(ffnx_openpsf PRIVATE -w)
 
 # ---- lz4

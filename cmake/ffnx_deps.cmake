@@ -1,7 +1,16 @@
 # Third-party libraries FFNx links against, built from source for Android at the versions
-# FFNx pins (external/deps; see tools/setup.ps1). zlib comes from the NDK.
-#   ffnx_png, ffnx_imgui, ffnx_pugixml, ffnx_xxhash
+# FFNx pins (external/deps; see tools/setup.ps1). zlib comes from the platform: the NDK's,
+# macOS's libz, or the Switch portlib (ffnx_zlib).
+#   ffnx_zlib, ffnx_png, ffnx_imgui, ffnx_pugixml, ffnx_xxhash (and ffnx_lsfg with FF7_FRAMEGEN)
 set(FFNX_DEPS "${FF7_ROOT}/external/deps")
+
+add_library(ffnx_zlib INTERFACE)
+if(NINTENDO_SWITCH)
+  # the Switch 1 portlib the Switch 2 toolchain finds second (as ff7_core, cmake/ff7core.cmake)
+  find_path(FF7_ZLIB_INCLUDE zlib.h REQUIRED)
+  target_include_directories(ffnx_zlib INTERFACE "${FF7_ZLIB_INCLUDE}")
+endif()
+target_link_libraries(ffnx_zlib INTERFACE z)
 
 # libpng 1.6.59 with NEON filters; pnglibconf.h is the stock prebuilt config.
 set(PNG_DIR "${FFNX_DEPS}/libpng")
@@ -14,7 +23,7 @@ add_library(ffnx_png STATIC
 target_include_directories(ffnx_png PUBLIC "${FFNX_GEN_INC}/libpng16" "${PNG_DIR}")
 target_compile_definitions(ffnx_png PRIVATE PNG_ARM_NEON_OPT=2)
 target_compile_options(ffnx_png PRIVATE -w)
-target_link_libraries(ffnx_png PUBLIC z)
+target_link_libraries(ffnx_png PUBLIC ffnx_zlib)
 set_target_properties(ffnx_png PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # imgui 1.92.9 (FFNx's overlay/devtools; later the dual-screen companion panels)
@@ -37,6 +46,7 @@ target_include_directories(ffnx_xxhash PUBLIC "${FFNX_DEPS}/xxhash")
 set_target_properties(ffnx_xxhash PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # lsfg-vk's frame generation engine, the performance variant (src/ffnx_port/framegen.cpp).
+if(FF7_FRAMEGEN)
 set(LSFG_DIR "${FFNX_DEPS}/lsfg-vk-android/framegen")
 file(GLOB LSFG_SOURCES "${LSFG_DIR}/src/common/*.cpp" "${LSFG_DIR}/src/core/*.cpp" "${LSFG_DIR}/src/pool/*.cpp"
   "${LSFG_DIR}/v3.1p_src/*.cpp" "${LSFG_DIR}/v3.1p_src/shaders/*.cpp")
@@ -45,3 +55,4 @@ target_include_directories(ffnx_lsfg PUBLIC "${LSFG_DIR}/public" PRIVATE "${LSFG
 target_compile_definitions(ffnx_lsfg PRIVATE VK_USE_PLATFORM_ANDROID_KHR=1 VK_NO_PROTOTYPES)
 target_compile_options(ffnx_lsfg PRIVATE -w -O2 $<$<COMPILE_LANGUAGE:CXX>:-fexceptions> $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
 set_target_properties(ffnx_lsfg PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_STANDARD 20)
+endif()

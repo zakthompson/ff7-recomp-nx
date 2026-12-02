@@ -7,6 +7,22 @@
 # BGFX_CONFIG mirrors FFNx's portfile (buffer sizes, Vulkan descriptor pool).
 #
 # include(cmake/bgfx.cmake) after setting FF7_ROOT; defines targets bx, bimg, bgfx.
+#
+# FF7_BGFX_RENDERERS, the renderers compiled in:
+#   android  (Android) Vulkan + OpenGL ES 3.1, as the app ships
+#   noop     (Mac, Switch until its Vulkan bring-up) every BGFX_CONFIG_RENDERER_* 0: only
+#            bgfx's Noop renderer, which needs no platform window or graphics library
+if(ANDROID)
+  set(_ff7_bgfx_default android)
+else()
+  set(_ff7_bgfx_default noop)
+endif()
+set(FF7_BGFX_RENDERERS "${_ff7_bgfx_default}" CACHE STRING "bgfx renderers: android or noop")
+set_property(CACHE FF7_BGFX_RENDERERS PROPERTY STRINGS android noop)
+if(NOT FF7_BGFX_RENDERERS MATCHES "^(android|noop)$")
+  message(FATAL_ERROR "FF7_BGFX_RENDERERS must be android or noop, not '${FF7_BGFX_RENDERERS}'")
+endif()
+message(STATUS "bgfx: renderers ${FF7_BGFX_RENDERERS}")
 
 set(BX_DIR   "${FF7_ROOT}/external/bx")
 set(BIMG_DIR "${FF7_ROOT}/external/bimg")
@@ -23,6 +39,11 @@ target_include_directories(bx PUBLIC "${BX_DIR}/include" "${BX_DIR}/3rdparty")
 target_compile_definitions(bx PUBLIC ${FF7_BX_DEFS})
 target_compile_features(bx PUBLIC cxx_std_20)
 target_compile_options(bx PRIVATE -w)
+if(APPLE)
+  target_include_directories(bx PRIVATE "${FF7_ROOT}/src/ffnx_port/include_macos")   # <malloc.h>
+  # bx's macOS threads/semaphores and debug output (CFRunLoop, NSLog), bgfx's autorelease pool
+  target_link_libraries(bx PUBLIC "-framework CoreFoundation" "-framework Foundation" objc)
+endif()
 
 # bimg's core decodes ASTC through the vendored astc-encoder (NEON path on arm64).
 file(GLOB FF7_ASTC_SOURCES "${BIMG_DIR}/3rdparty/astc-encoder/source/*.cpp")
@@ -51,11 +72,21 @@ add_library(bgfx STATIC "${BGFX_DIR}/src/amalgamated.cpp")
 target_include_directories(bgfx
   PUBLIC  "${BGFX_DIR}/include"
   PRIVATE "${BGFX_DIR}/3rdparty" "${BGFX_DIR}/3rdparty/khronos" "${BGFX_DIR}/3rdparty/directx-headers/include/directx")
+if(FF7_BGFX_RENDERERS STREQUAL "android")
+  target_compile_definitions(bgfx
+    PUBLIC  BGFX_CONFIG_RENDERER_VULKAN=1
+    PRIVATE BGFX_CONFIG_RENDERER_OPENGLES=31   # FF7Recomp: Settings > Renderer > OpenGL ES
+            BGFX_CONFIG_RENDERER_OPENGL=0)
+else()
+  target_compile_definitions(bgfx
+    PUBLIC  BGFX_CONFIG_RENDERER_VULKAN=0
+    PRIVATE BGFX_CONFIG_RENDERER_OPENGLES=0 BGFX_CONFIG_RENDERER_OPENGL=0
+            BGFX_CONFIG_RENDERER_AGC=0 BGFX_CONFIG_RENDERER_DIRECT3D11=0 BGFX_CONFIG_RENDERER_DIRECT3D12=0
+            BGFX_CONFIG_RENDERER_GNM=0 BGFX_CONFIG_RENDERER_METAL=0 BGFX_CONFIG_RENDERER_NVN=0
+            BGFX_CONFIG_RENDERER_WEBGPU=0)
+endif()
 target_compile_definitions(bgfx
-  PUBLIC  BGFX_CONFIG_RENDERER_VULKAN=1
-  PRIVATE BGFX_CONFIG_RENDERER_OPENGLES=31   # FF7Recomp: Settings > Renderer > OpenGL ES
-          BGFX_CONFIG_RENDERER_OPENGL=0
-          BGFX_CONFIG_PREFER_DISCRETE_GPU=0
+  PRIVATE BGFX_CONFIG_PREFER_DISCRETE_GPU=0
           BGFX_CONFIG_DYNAMIC_INDEX_BUFFER_SIZE=${FF7_BGFX_DYNAMIC_INDEX_BUFFER_SIZE}
           BGFX_CONFIG_DYNAMIC_VERTEX_BUFFER_SIZE=${FF7_BGFX_DYNAMIC_VERTEX_BUFFER_SIZE}
           BGFX_CONFIG_MAX_RECT_CACHE=${FF7_BGFX_MAX_RECT_CACHE}
@@ -64,8 +95,10 @@ target_compile_definitions(bgfx
           BGFX_CONFIG_RENDERER_VULKAN_DESCRIPTOR_SETS_PER_POOL=1024)
 target_link_libraries(bgfx PUBLIC bimg_decode bimg bx)
 target_compile_options(bgfx PRIVATE -w)
-if(ANDROID)
+if(ANDROID AND FF7_BGFX_RENDERERS STREQUAL "android")
   target_link_libraries(bgfx PUBLIC android log dl EGL GLESv3)   # GLESv3, EGL: the OpenGL ES renderer
+elseif(ANDROID)
+  target_link_libraries(bgfx PUBLIC android log dl)
 else()
   target_link_libraries(bgfx PUBLIC dl pthread)
 endif()

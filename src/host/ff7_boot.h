@@ -40,6 +40,11 @@ int ff7_platform_pad_state(unsigned index, ff7_pad_state *out);
 /* Rumble, 0..65535 per motor; ignored where the device has none. */
 void ff7_platform_pad_rumble(unsigned index, unsigned short left, unsigned short right);
 
+/* The FFNx port's (src/ffnx_port): boosters.cpp turns confirm autofire on and off (1/0) and
+ * rumble.cpp plays an effect of `amplitude` for `ms` milliseconds (amplitude 0 stops it). */
+void ff7_platform_pad_autofire(int on);
+void ff7_platform_rumble(int amplitude, int ms);
+
 #ifdef __cplusplus
 }
 #endif

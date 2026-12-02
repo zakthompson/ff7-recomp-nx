@@ -15,6 +15,9 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 #include <mutex>
 #include <windows.h>
 #include <mmsystem.h>
@@ -105,8 +108,22 @@ void GetSystemTime(LPSYSTEMTIME st) {
     st->wYear = (WORD)(t.tm_year + 1900); st->wMonth = (WORD)(t.tm_mon + 1); st->wDayOfWeek = (WORD)t.tm_wday; st->wDay = (WORD)t.tm_mday;
     st->wHour = (WORD)t.tm_hour; st->wMinute = (WORD)t.tm_min; st->wSecond = (WORD)t.tm_sec; st->wMilliseconds = (WORD)(tv.tv_usec / 1000);
 }
+// Free physical pages: sysconf on Linux/Android (and newlib); macOS has no _SC_AVPHYS_PAGES, so
+// there it is the kernel's free + inactive page counts.
+static long avail_phys_pages() {
+#if defined(_SC_AVPHYS_PAGES)
+    return sysconf(_SC_AVPHYS_PAGES);
+#elif defined(__APPLE__)
+    vm_statistics64_data_t v;
+    mach_msg_type_number_t n = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&v, &n) != KERN_SUCCESS) return 0;
+    return (long)((uint64_t)(v.free_count + v.inactive_count) * vm_page_size / (uint64_t)sysconf(_SC_PAGE_SIZE));
+#else
+#error "GlobalMemoryStatusEx: no free-memory query for this platform"
+#endif
+}
 BOOL GlobalMemoryStatusEx(LPMEMORYSTATUSEX m) {
-    long pages = sysconf(_SC_PHYS_PAGES), avail = sysconf(_SC_AVPHYS_PAGES), psz = sysconf(_SC_PAGE_SIZE);
+    long pages = sysconf(_SC_PHYS_PAGES), avail = avail_phys_pages(), psz = sysconf(_SC_PAGE_SIZE);
     m->dwMemoryLoad = pages ? (DWORD)(100 - avail * 100 / pages) : 0;
     m->ullTotalPhys = (DWORDLONG)pages * psz; m->ullAvailPhys = (DWORDLONG)avail * psz;
     m->ullTotalPageFile = m->ullTotalPhys; m->ullAvailPageFile = m->ullAvailPhys;
