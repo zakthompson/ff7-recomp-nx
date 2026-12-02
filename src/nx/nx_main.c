@@ -1,5 +1,6 @@
 /* The game executable's main: nx_startup, then the game on its own thread. (Compiled into the game NRO only, Task 15;
  * other NROs bring their own main and use nx_platform without it.) */
+#include "nx_exit.h"
 #include "nx_files.h"
 #include "nx_guest_window.h"
 #include "nx_heap.h"
@@ -81,6 +82,14 @@ int main(int argc, char **argv)
             nx_log_sync_game();
             nx_log_close();
             svcExitProcess();
+        }
+        int code;
+        if (nx_exit_pending(&code)) {
+            /* another thread called exit, _exit or abort (nx_exit.c logged it and parked it): exit here, so atexit
+             * runs on this thread in its usual order (M2-R30) */
+            nx_logf("nx: exit(%d) handed over by another thread: exiting on the main thread", code);
+            nx_log_sync_game();
+            exit(code);
         }
         const u64 now = armGetSystemTick();
         if (now - last_sync >= freq) {

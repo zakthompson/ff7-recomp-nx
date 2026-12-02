@@ -3,6 +3,7 @@
 #include "nx_pad_map.h"
 #include "nx_display.h"
 #include "nx_files.h"
+#include "nx_exit_handoff.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -243,6 +244,33 @@ static int test_nx_required_files(void)
     return 0;
 }
 
+/* M2-R30: an exit from another thread is handed to the main thread; the parked thread's watchdog */
+static int test_nx_exit_handoff(void)
+{
+    nx_exit_handoff h;
+    nx_exit_handoff_init(&h);
+    int code = -1;
+    CHECK(!nx_exit_handoff_take(&h, 100, &code) && code == -1);       /* nothing posted: the pump goes on */
+    CHECK(nx_exit_handoff_watch(&h, 100, 30, 100) == NX_EXIT_WAIT);   /* (not a poster's question yet) */
+
+    CHECK(nx_exit_handoff_post(&h, 3, 1000));                          /* the game thread's exit(3) */
+    CHECK(!nx_exit_handoff_post(&h, 1, 1001));                         /* a second thread's exit: it only parks */
+    CHECK(nx_exit_handoff_watch(&h, 1029, 30, 100) == NX_EXIT_WAIT);   /* 29 ticks: the main thread may still come */
+    CHECK(nx_exit_handoff_take(&h, 1010, &code) && code == 3);         /* the first code wins */
+    CHECK(!nx_exit_handoff_take(&h, 1011, &code));                     /* taken once */
+    CHECK(nx_exit_handoff_watch(&h, 1100, 30, 100) == NX_EXIT_WAIT);   /* taken: exit runs on the main thread */
+    CHECK(nx_exit_handoff_watch(&h, 1109, 30, 100) == NX_EXIT_WAIT);
+    CHECK(nx_exit_handoff_watch(&h, 1110, 30, 100) == NX_EXIT_EXIT_HUNG);   /* taken 100 ticks ago, still alive */
+
+    nx_exit_handoff_init(&h);                                          /* the main thread never comes */
+    CHECK(nx_exit_handoff_post(&h, NX_EXIT_ABORT_CODE, 5000));
+    CHECK(nx_exit_handoff_watch(&h, 5029, 30, 100) == NX_EXIT_WAIT);
+    CHECK(nx_exit_handoff_watch(&h, 5030, 30, 100) == NX_EXIT_NOT_TAKEN);
+    CHECK(nx_exit_handoff_take(&h, 5031, &code) && code == 134);       /* late: still taken once */
+    CHECK(NX_EXIT_ABORT_CODE == 134);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -258,6 +286,7 @@ int main(void)
     fails += test_nx_display_change();
     fails += test_nx_focus_park();
     fails += test_nx_required_files();
+    fails += test_nx_exit_handoff();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }

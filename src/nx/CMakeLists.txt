@@ -19,7 +19,7 @@ set(FF7NX_HOST_HEAP_MB 3072 CACHE STRING "host heap share in MB (nx_heap_split)"
 
 # nx_platform: self-contained static library every NRO links: logging, launch check, erpt readback, heap helpers and
 # nx_startup(). The pure parts (nx_pure.c) include no libounce headers; tools/test_nx_pure.sh builds them on the Mac.
-add_library(nx_platform STATIC nx_pure.c nx_files.c nx_log.c nx_launch.c nx_erpt.c nx_heap.c nx_startup.c)
+add_library(nx_platform STATIC nx_pure.c nx_files.c nx_exit_handoff.c nx_log.c nx_launch.c nx_erpt.c nx_heap.c nx_startup.c)
 target_include_directories(nx_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(nx_platform PRIVATE -O1 -g -Wall -Werror)
 
@@ -43,9 +43,10 @@ target_compile_definitions(nx_game_platform PRIVATE ${FF7_GUEST_DEFS})
 target_link_libraries(nx_game_platform PRIVATE nx_platform)
 target_compile_options(nx_game_platform PRIVATE -O1 -g -Wall -Werror)
 
-# nx_game_main: main() of the game NRO (ff7-recomp-nx below links $<TARGET_OBJECTS:nx_game_main>). Compiled in every
-# configuration so --core keeps it honest.
-add_library(nx_game_main OBJECT nx_main.c)
+# nx_game_main: main() of the game NRO (ff7-recomp-nx below links $<TARGET_OBJECTS:nx_game_main>) and its exit routing
+# (nx_exit.c: __wrap_exit/__wrap__exit/__wrap_abort, which call __real_*: only a link with --wrap resolves them, so
+# no other NRO takes this object). Compiled in every configuration so --core keeps it honest.
+add_library(nx_game_main OBJECT nx_main.c nx_exit.c)
 target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host")
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
 
@@ -122,6 +123,9 @@ if(FF7NX_GAME)
   target_link_options(ff7-recomp-nx PRIVATE
     "LINKER:--require-defined=ff7_dsound_suspend" "LINKER:--require-defined=ff7r_ffnx_audio_suspend"
     "LINKER:-Map=${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.map")
+  # Every process exit runs on the main thread (M2-R30): exit, _exit and abort, from any object or archive member,
+  # reach nx_exit.c's __wrap_* first; off the main thread they are handed to nx_main's pump.
+  target_link_options(ff7-recomp-nx PRIVATE "LINKER:--wrap=exit" "LINKER:--wrap=_exit" "LINKER:--wrap=abort")
   set_target_properties(ff7-recomp-nx PROPERTIES SUFFIX ".elf")
   # FF7NX_ICON: a 256x256 baseline JPEG (build_switch2.sh makes it from docs/images/icon.svg, tools/make_icon.py's
   # picture); without one, libounce's default icon.

@@ -41,6 +41,11 @@ static void show_on_console(const char *msg)
     consoleExit(NULL);
 }
 
+int nx_on_main_thread(void)
+{
+    return threadGetCurHandle() == envGetMainThreadHandle();
+}
+
 _Noreturn void nx_fatal(const char *msg)
 {
     nx_logf("nx: FATAL: %s", msg);
@@ -53,10 +58,15 @@ _Noreturn void nx_fatal(const char *msg)
         } else {
             nx_logf("nx: error applet could not be created; the message is in the log only");
         }
+    } else if (!nx_on_main_thread()) {
+        /* the console's loop pumps appletMainLoop, which only the main thread does (M2-R25) */
+        nx_logf("nx: not an application and not the main thread: the message is in the log only");
     } else {
         if (nx_log_stdio_redirected()) nx_logf("nx: stdout was already redirected: the console message may not show");
         show_on_console(msg);
         nx_logf("nx: console message dismissed");
     }
-    exit(1);   /* atexit: heap restored, then logs closed and marker removed (M2-R6) */
+    /* atexit: heap restored, then logs closed and marker removed (M2-R6). Off the main thread, the game NRO's
+     * __wrap_exit hands the exit to the main thread and parks this one (M2-R30). */
+    exit(1);
 }
