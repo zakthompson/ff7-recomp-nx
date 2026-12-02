@@ -18,7 +18,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/mman.h>
+#ifdef RECOMP_FLAT_MEMORY
+#include <sys/mman.h>   /* flat maps the range itself; base commits it through guest_mem */
+#endif
 #include "win32hle.h"
 #include "ff7_hle.h"
 

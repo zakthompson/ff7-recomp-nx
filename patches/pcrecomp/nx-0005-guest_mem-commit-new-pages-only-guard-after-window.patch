@@ -1,0 +1,338 @@
+diff --git a/runtime/recomp32/guest_mem.c b/runtime/recomp32/guest_mem.c
+index 3f45c6a..d9aba3a 100644
+--- a/runtime/recomp32/guest_mem.c
++++ b/runtime/recomp32/guest_mem.c
+@@ -9,6 +9,7 @@
+ 
+ ptrdiff_t g_mem_base = 0;
+ static uint64_t s_size = 0;
++void (*guest_mem_os_commit_observer)(void *host, uint64_t size) = 0;
+ 
+ int guest_mem_in_window(const void *p)
+ {
+@@ -97,29 +98,39 @@ int guest_mem_committed(uint32_t lo, uint32_t hi)
+     return 0;
+ }
+ #else
+-/* Which 4 KB guest pages are committed (a host page is a whole number of them): 64 KB of bits
+- * for the 2 GB window. Set with atomic ORs (commits come from several threads); never cleared,
+- * as nothing decommits. */
++#include <pthread.h>
++/* Which 4 KB guest pages are committed (a host page is a whole number of them): 128 KB of bits,
++ * every 32-bit guest address (a window may be up to 4 GB, as the interpreter difftest's). Set
++ * with atomic ORs under s_commit_lock (readers take no lock); never cleared, as nothing
++ * decommits. */
+ #define TRACK_SHIFT 12u
+-#define TRACK_PAGES (GUEST_WINDOW_SIZE >> TRACK_SHIFT)
++#define TRACK_SPAN  0x100000000ull
++#define TRACK_PAGES (TRACK_SPAN >> TRACK_SHIFT)
+ static uint64_t s_committed[TRACK_PAGES / 64];
++static pthread_mutex_t s_commit_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
+ static void mark_committed(uint64_t a, uint64_t b)
+ {
+-    if (b > GUEST_WINDOW_SIZE) b = GUEST_WINDOW_SIZE;   /* a larger window: the rest reads as uncommitted */
++    if (b > TRACK_SPAN) b = TRACK_SPAN;
+     for (uint64_t p = a >> TRACK_SHIFT; p < (b + (1u << TRACK_SHIFT) - 1) >> TRACK_SHIFT; p++)
+         __atomic_fetch_or(&s_committed[p >> 6], 1ull << (p & 63), __ATOMIC_RELEASE);
+ }
+ 
+-int guest_mem_committed(uint32_t lo, uint32_t hi)
++/* 1 if every tracked page of [a,b) is marked committed (a, b inside TRACK_SPAN). */
++static int all_marked(uint64_t a, uint64_t b)
+ {
+-    if (hi <= lo) return 1;
+-    if ((uint64_t)hi > GUEST_WINDOW_SIZE) return 0;
+-    for (uint64_t p = lo >> TRACK_SHIFT; p < ((uint64_t)hi + (1u << TRACK_SHIFT) - 1) >> TRACK_SHIFT; p++)
++    for (uint64_t p = a >> TRACK_SHIFT; p < (b + (1u << TRACK_SHIFT) - 1) >> TRACK_SHIFT; p++)
+         if (!(__atomic_load_n(&s_committed[p >> 6], __ATOMIC_ACQUIRE) & (1ull << (p & 63)))) return 0;
+     return 1;
+ }
+ 
++int guest_mem_committed(uint32_t lo, uint32_t hi)
++{
++    if (hi <= lo) return 1;
++    if ((uint64_t)hi > s_size) return 0;
++    return all_marked(lo, hi);
++}
++
+ int guest_mem_init(uint64_t window_size, uint64_t want_base)
+ {
+     const char *e = getenv("FF7_GUEST_BASE");
+@@ -134,6 +145,21 @@ int guest_mem_init(uint64_t window_size, uint64_t want_base)
+         fprintf(stderr, "[guest_mem] FF7_GUEST_BASE=0x%llx\n", v);
+     }
+     if (s_size) { fprintf(stderr, "[guest_mem] already initialised\n"); return -1; }
++    /* The guard (guest_mem.h): on unless FF7_GUEST_GUARD=0. */
++    int guard = 1;
++    const char *ge = getenv("FF7_GUEST_GUARD");
++    if (ge) {
++        if (strcmp(ge, "0") && strcmp(ge, "1")) {
++            fprintf(stderr, "[guest_mem] FF7_GUEST_GUARD=%s: must be 0 or 1\n", ge);
++            return -1;
++        }
++        guard = ge[0] == '1';
++    }
++    if (window_size > TRACK_SPAN) {
++        fprintf(stderr, "[guest_mem] window 0x%llx is larger than the 32-bit guest space\n", (unsigned long long)window_size);
++        return -1;
++    }
++    uint64_t reserve = guard ? 2 * window_size : window_size;
+     uint64_t pg = guest_mem_os_page_size();
+     if (want_base && (want_base & (pg - 1))) {
+         fprintf(stderr, "[guest_mem] base 0x%llx is not page aligned (page 0x%llx)\n",
+@@ -145,20 +171,26 @@ int guest_mem_init(uint64_t window_size, uint64_t want_base)
+                 (unsigned long long)want_base);
+         return -1;
+     }
+-    void *w = guest_mem_os_reserve(window_size, want_base);
++    void *w = guest_mem_os_reserve(reserve, want_base);
+     if (w && (uint64_t)(uintptr_t)w < GUEST_WINDOW_MIN_BASE) {
+         fprintf(stderr, "[guest_mem] reserved window at %p is below 4 GB; refusing it\n", w);
+-        guest_mem_os_release(w, window_size);
++        guest_mem_os_release(w, reserve);
+         return -1;
+     }
+     if (!w) {
+-        fprintf(stderr, "[guest_mem] cannot reserve 0x%llx bytes at %s0x%llx\n",
+-                (unsigned long long)window_size, want_base ? "" : "any base, requested ",
++        fprintf(stderr, "[guest_mem] cannot reserve 0x%llx bytes (window%s) at %s0x%llx\n",
++                (unsigned long long)reserve, guard ? " and guard" : "", want_base ? "" : "any base, requested ",
+                 (unsigned long long)want_base);
+         return -1;
+     }
+     g_mem_base = (ptrdiff_t)(uintptr_t)w;
+     s_size = window_size;
++    if (guard)
++        fprintf(stderr, "[guest_mem] window [%p,%p), guard [%p,%p) reserved, never committed (FF7_GUEST_GUARD=0 drops it)\n",
++                w, (void *)((char *)w + window_size), (void *)((char *)w + window_size), (void *)((char *)w + reserve));
++    else
++        fprintf(stderr, "[guest_mem] window [%p,%p), no guard (FF7_GUEST_GUARD=0): a truncated pointer may reach host memory\n",
++                w, (void *)((char *)w + window_size));
+     return 0;
+ }
+ 
+@@ -170,11 +202,26 @@ int guest_mem_commit(uint32_t lo, uint32_t hi)
+     uint64_t pg = guest_mem_os_page_size();
+     uint64_t a = lo & ~(pg - 1), b = ((uint64_t)hi + pg - 1) & ~(pg - 1);
+     if (b > s_size) b = s_size;
+-    if (guest_mem_os_commit((char *)(uintptr_t)g_mem_base + a, b - a)) {
+-        fprintf(stderr, "[guest_mem] commit [0x%08X,0x%08X) failed\n", lo, hi);
+-        return -1;
++    /* Only the runs of host pages not yet committed reach the platform layer, one at a time
++     * (guest_mem_os_commit's contract, guest_mem.h); each run is marked once it is committed. */
++    int rc = 0;
++    pthread_mutex_lock(&s_commit_lock);
++    for (uint64_t p = a; p < b; ) {
++        if (all_marked(p, p + pg)) { p += pg; continue; }
++        uint64_t q = p + pg;
++        while (q < b && !all_marked(q, q + pg)) q += pg;
++        char *h = (char *)(uintptr_t)g_mem_base + p;
++        if (guest_mem_os_commit_observer) guest_mem_os_commit_observer(h, q - p);
++        if (guest_mem_os_commit(h, q - p)) {
++            fprintf(stderr, "[guest_mem] commit [0x%08X,0x%08X) failed at [0x%08llX,0x%08llX)\n",
++                    lo, hi, (unsigned long long)p, (unsigned long long)q);
++            rc = -1;
++            break;
++        }
++        mark_committed(p, q);
++        p = q;
+     }
+-    mark_committed(a, b);
+-    return 0;
++    pthread_mutex_unlock(&s_commit_lock);
++    return rc;
+ }
+ #endif
+diff --git a/runtime/recomp32/guest_mem.h b/runtime/recomp32/guest_mem.h
+index 6e8d1cc..8e2f6b7 100644
+--- a/runtime/recomp32/guest_mem.h
++++ b/runtime/recomp32/guest_mem.h
+@@ -55,9 +55,14 @@ static inline uint32_t H2G(const void *p)
+ 
+ /* Reserve the window. want_base 0 = anywhere. FF7_GUEST_BASE (hex) in the environment overrides
+  * want_base in every build. A base that cannot be honoured is an error, never a silent move.
+- * Returns 0 on success. Flat: reserves nothing, returns 0. */
++ * Base: reserves 2 * window_size (PROT_NONE) and uses the first window_size; the rest is a guard
++ * that is never committed, so a host pointer truncated to 32 bits and turned back with G2H
++ * faults there instead of reaching host memory (logged; FF7_GUEST_GUARD=0 reserves the window
++ * alone). Returns 0 on success. Flat: reserves nothing, returns 0. */
+ int guest_mem_init(uint64_t window_size, uint64_t want_base);
+-/* Make guest [lo,hi) readable/writable (page-rounded, idempotent). Flat: map at the low address. */
++/* Make guest [lo,hi) readable/writable (page-rounded, idempotent). Base: under one mutex, asks
++ * the platform layer only for the runs of pages the commit bitmap shows as not yet committed,
++ * and marks each run once it is committed. Flat: map at the low address. */
+ int guest_mem_commit(uint32_t lo, uint32_t hi);
+ /* 1 if all of guest [lo,hi) has been committed through guest_mem_commit, else 0 (an empty range
+  * is 1). Base: a 4 KB-page bitmap of the window, so memory committed in pieces counts. Flat: only
+@@ -67,7 +72,15 @@ int guest_mem_committed(uint32_t lo, uint32_t hi);
+ 
+ /* Platform layer: guest_mem_posix.c (guest_mem_horizon.c later). */
+ void *guest_mem_os_reserve(uint64_t size, uint64_t want_base);
++/* Make host [host, host+size) readable/writable; 0 on success. guest_mem_commit's contract with
++ * every implementation: host and size are multiples of guest_mem_os_page_size(); the range lies
++ * inside the window (never the guard); no page of it has been committed before (an
++ * implementation may map fresh memory, as Horizon must, and need not be idempotent); calls are
++ * serialised (never two at once). */
+ int   guest_mem_os_commit(void *host, uint64_t size);
++/* Test hook (base memory): when set, guest_mem_commit calls it with each range just before it
++ * passes that range to guest_mem_os_commit. NULL (the default) in every real build. */
++extern void (*guest_mem_os_commit_observer)(void *host, uint64_t size);
+ void  guest_mem_os_release(void *host, uint64_t size);
+ uint64_t guest_mem_os_page_size(void);
+ 
+diff --git a/runtime/recomp32/guest_mem_selftest.c b/runtime/recomp32/guest_mem_selftest.c
+index 07a2eb3..3775b6f 100644
+--- a/runtime/recomp32/guest_mem_selftest.c
++++ b/runtime/recomp32/guest_mem_selftest.c
+@@ -9,6 +9,7 @@
+ #include <unistd.h>
+ #include <sys/wait.h>
+ #include <stdlib.h>
++#include <errno.h>
+ 
+ #ifdef RECOMP_FLAT_MEMORY
+ #define LO 0x10000000u   /* flat: a real low address; 0x400000 may hold the test binary itself */
+@@ -80,6 +81,65 @@ static int run_child(int mode, char *buf, size_t cap)
+     return status;
+ }
+ 
++/* R16: what guest_mem_commit hands the platform layer (guest_mem_os_commit_observer). */
++static struct { void *host; uint64_t size; } g_obs[8];
++static int g_obs_n;
++static void observe(void *host, uint64_t size)
++{
++    if (g_obs_n < 8) { g_obs[g_obs_n].host = host; g_obs[g_obs_n].size = size; }
++    g_obs_n++;
++}
++
++/* R17, in a child (the window can be reserved once per process). guard=1: at a base whose low
++ * 32 bits are not zero, an in-window pointer truncated to 32 bits and turned back with G2H lands
++ * in the guard, which is reserved and faults (probed with write(2): EFAULT, no crash).
++ * guard=0 (FF7_GUEST_GUARD=0): no guard, logged. Exit 0 = ok; stderr goes to buf. */
++static int guard_child(int guard)
++{
++    setenv("FF7_GUEST_BASE", "0x10080000000", 1);
++    if (guard) unsetenv("FF7_GUEST_GUARD"); else setenv("FF7_GUEST_GUARD", "0", 1);
++    if (guest_mem_init(GUEST_WINDOW_SIZE, 0)) return 10;
++    if (!guard) return 0;
++    if (((uint64_t)(uintptr_t)g_mem_base & 0xFFFFFFFFull) == 0) return 11;
++    if (guest_mem_commit(LO, HI)) return 12;
++    char *p = (char *)G2H(LO + 0x10u);
++    uint32_t t = (uint32_t)(uintptr_t)p;   /* host-only: the truncation under test */
++    char *q = (char *)G2H(t);
++    char *guard_lo = (char *)g_mem_base + GUEST_WINDOW_SIZE, *guard_hi = guard_lo + GUEST_WINDOW_SIZE;
++    fprintf(stderr, "guard_child: in-window %p truncated to 0x%08X, G2H -> %p; guard [%p,%p)\n",
++            (void *)p, t, (void *)q, (void *)guard_lo, (void *)guard_hi);
++    if (guest_mem_in_window(q) || q < guard_lo || q >= guard_hi) return 13;
++    int pfd[2];
++    if (pipe(pfd)) return 14;
++    if (write(pfd[1], p, 1) != 1) return 15;                  /* control: the window page reads */
++    errno = 0;
++    if (write(pfd[1], q, 1) != -1 || errno != EFAULT) return 16;
++    fprintf(stderr, "guard_child: write(2) from it -> EFAULT\n");
++    /* reserved, not merely unmapped: nothing else can be mapped there */
++    uint64_t pg = guest_mem_os_page_size();
++    fprintf(stderr, "guard_child: reserving inside the guard must fail:\n");
++    if (guest_mem_os_reserve(pg, (uint64_t)(uintptr_t)q & ~(pg - 1))) return 17;
++    return 0;
++}
++
++static int run_guard_child(int guard, char *buf, size_t cap)
++{
++    int pfd[2];
++    if (pipe(pfd)) return -1;
++    fflush(NULL);
++    pid_t pid = fork();
++    if (pid < 0) return -1;
++    if (pid == 0) { close(pfd[0]); dup2(pfd[1], 2); _exit(guard_child(guard)); }
++    close(pfd[1]);
++    memset(buf, 0, cap);
++    size_t got = 0; ssize_t r;
++    while (got < cap - 1 && (r = read(pfd[0], buf + got, cap - 1 - got)) > 0) got += (size_t)r;
++    close(pfd[0]);
++    int status = 0;
++    if (waitpid(pid, &status, 0) != pid) return -1;
++    return status;
++}
++
+ #ifdef NDEBUG
+ static int count_of(const char *hay, const char *needle)
+ {
+@@ -97,6 +157,20 @@ int main(void)
+     CHECK(init_must_fail("0x200000", "below 4 GB"));            /* Review Focus 2 */
+     CHECK(init_must_fail("0x10000000123", "not page aligned")); /* R2: no silent rounding */
+     CHECK(init_must_fail("zz", "not a hex address"));
++    setenv("FF7_GUEST_GUARD", "2", 1);
++    CHECK(init_must_fail("0x10000000000", "must be 0 or 1"));
++    unsetenv("FF7_GUEST_GUARD");
++    {   /* R17: the guard after the window */
++        char gbuf[2048];
++        int st = run_guard_child(1, gbuf, sizeof gbuf);
++        if (!(WIFEXITED(st) && WEXITSTATUS(st) == 0)) fprintf(stderr, "guard child: status 0x%x, log [%s]\n", st, gbuf);
++        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
++        CHECK(strstr(gbuf, "guard [") != NULL);
++        fprintf(stderr, "R17 guard child (FF7_GUEST_BASE=0x10080000000), its log:\n%s", gbuf);
++        st = run_guard_child(0, gbuf, sizeof gbuf);
++        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
++        CHECK(strstr(gbuf, "no guard (FF7_GUEST_GUARD=0)") != NULL);
++    }
+ #endif
+     CHECK(guest_mem_init(0x80000000ull, GM_BASE) == 0);
+ #ifndef RECOMP_FLAT_MEMORY
+@@ -118,6 +192,25 @@ int main(void)
+     CHECK(guest_mem_committed(LO + 0x200000u, LO + 0x201000u) == 0);
+     CHECK(guest_mem_committed(LO, LO) == 1);   /* empty */
+ #ifndef RECOMP_FLAT_MEMORY
++    {   /* R16: only pages not yet committed reach guest_mem_os_commit */
++        uint32_t pg = (uint32_t)guest_mem_os_page_size(), X = LO + 0x400000u;
++        guest_mem_os_commit_observer = observe;
++        g_obs_n = 0;
++        CHECK(guest_mem_commit(LO, HI) == 0 && g_obs_n == 0);                /* all committed: no OS work */
++        CHECK(guest_mem_commit(LO + 0x80000u, HI + 0x80000u) == 0);          /* overlaps [LO,HI) */
++        CHECK(g_obs_n == 1 && g_obs[0].host == G2H_RAW(HI) && g_obs[0].size == 0x80000u);
++        *(volatile uint32_t *)G2H(HI + 0x7FFF0u) = 1;                         /* the new part is usable */
++        CHECK(guest_mem_committed(LO, HI + 0x80000u) == 1);
++        g_obs_n = 0;                                                          /* islands, then across them */
++        CHECK(guest_mem_commit(X, X + pg) == 0 && guest_mem_commit(X + 2 * pg, X + 3 * pg) == 0);
++        CHECK(guest_mem_commit(X + 4 * pg, X + 5 * pg) == 0 && g_obs_n == 3);
++        g_obs_n = 0;
++        CHECK(guest_mem_commit(X, X + 5 * pg) == 0);
++        CHECK(g_obs_n == 2 && g_obs[0].host == G2H_RAW(X + pg) && g_obs[0].size == pg &&
++              g_obs[1].host == G2H_RAW(X + 3 * pg) && g_obs[1].size == pg);
++        guest_mem_os_commit_observer = NULL;
++        fprintf(stderr, "R16: overlapping commit -> 1 OS call (the new 0x80000 bytes); across 2 gaps -> 2 calls of 0x%x\n", pg);
++    }
+     CHECK(guest_mem_in_window(G2H(0x7FFFFFF0u)) && !guest_mem_in_window(&local));
+     CHECK(guest_mem_init(0x80000000ull, 0) != 0);             /* double init fails loudly */
+ 
+diff --git a/runtime/recomp32/recomp_types.h b/runtime/recomp32/recomp_types.h
+index ea2ebe7..695e1ac 100644
+--- a/runtime/recomp32/recomp_types.h
++++ b/runtime/recomp32/recomp_types.h
+@@ -182,8 +182,9 @@ extern const uint32_t recomp_dispatch_count;
+  * For fixed-base mapping, this is 0.
+  * ============================================================ */
+ 
++#include "guest_mem.h"   /* G2H_RAW: the null-free guest->host form; first, so g_mem_base is
++                            * declared extern "C" before the line below (C++ includers) */
+ extern ptrdiff_t g_mem_base;
+-#include "guest_mem.h"   /* G2H_RAW: the null-free guest->host form */
+ 
+ #ifdef RECOMP_FLAT_MEMORY
+ /* Guest VAs ARE host addresses (a 32-bit host mapping each module at its own
+diff --git a/runtime/win32hle/pe_loader.c b/runtime/win32hle/pe_loader.c
+index 282e12b..40f3a66 100644
+--- a/runtime/win32hle/pe_loader.c
++++ b/runtime/win32hle/pe_loader.c
+@@ -11,7 +11,9 @@
+ #include <string.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+-#include <sys/mman.h>
++#ifdef RECOMP_FLAT_MEMORY
++#include <sys/mman.h>   /* flat maps the image itself; base commits it through guest_mem */
++#endif
+ #include <sys/stat.h>
+ #include "guest_mem.h"
+ #include "pe_format.h"

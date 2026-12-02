@@ -13,7 +13,9 @@
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
-#include <sys/mman.h>
+#ifdef RECOMP_FLAT_MEMORY
+#include <sys/mman.h>   /* flat only: the large-heap test mapping; base memory goes through guest_mem */
+#endif
 #if defined(__linux__) && !defined(MAP_FIXED_NOREPLACE)
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
