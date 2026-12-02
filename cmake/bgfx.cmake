@@ -10,17 +10,25 @@
 #
 # FF7_BGFX_RENDERERS, the renderers compiled in:
 #   android  (Android) Vulkan + OpenGL ES 3.1, as the app ships
-#   noop     (Mac, Switch until its Vulkan bring-up) every BGFX_CONFIG_RENDERER_* 0: only
-#            bgfx's Noop renderer, which needs no platform window or graphics library
+#   noop     (Mac) every BGFX_CONFIG_RENDERER_* 0: only bgfx's Noop renderer, which needs no
+#            platform window or graphics library
+#   nx       (Switch 2, devkitA64 + libounce) Vulkan only, on OunceVK linked statically
+#            (-lvulkan): bx/bgfx as BX_PLATFORM_NX (-D__NX__), patches/bgfx/0010 takes the global
+#            Vulkan entry points from nx_vk (src/nx/nx_vk_imports.c), no dl or pthread
 if(ANDROID)
   set(_ff7_bgfx_default android)
+elseif(NINTENDO_SWITCH)
+  set(_ff7_bgfx_default nx)
 else()
   set(_ff7_bgfx_default noop)
 endif()
-set(FF7_BGFX_RENDERERS "${_ff7_bgfx_default}" CACHE STRING "bgfx renderers: android or noop")
-set_property(CACHE FF7_BGFX_RENDERERS PROPERTY STRINGS android noop)
-if(NOT FF7_BGFX_RENDERERS MATCHES "^(android|noop)$")
-  message(FATAL_ERROR "FF7_BGFX_RENDERERS must be android or noop, not '${FF7_BGFX_RENDERERS}'")
+set(FF7_BGFX_RENDERERS "${_ff7_bgfx_default}" CACHE STRING "bgfx renderers: android, noop or nx")
+set_property(CACHE FF7_BGFX_RENDERERS PROPERTY STRINGS android noop nx)
+if(NOT FF7_BGFX_RENDERERS MATCHES "^(android|noop|nx)$")
+  message(FATAL_ERROR "FF7_BGFX_RENDERERS must be android, noop or nx, not '${FF7_BGFX_RENDERERS}'")
+endif()
+if(FF7_BGFX_RENDERERS STREQUAL "nx" AND NOT NINTENDO_SWITCH)
+  message(FATAL_ERROR "FF7_BGFX_RENDERERS=nx needs the Switch 2 toolchain ($DEVKITPRO/libounce/cmake/Switch2.cmake)")
 endif()
 message(STATUS "bgfx: renderers ${FF7_BGFX_RENDERERS}")
 
@@ -43,6 +51,10 @@ if(APPLE)
   target_include_directories(bx PRIVATE "${FF7_ROOT}/src/ffnx_port/include_macos")   # <malloc.h>
   # bx's macOS threads/semaphores and debug output (CFRunLoop, NSLog), bgfx's autorelease pool
   target_link_libraries(bx PUBLIC "-framework CoreFoundation" "-framework Foundation" objc)
+endif()
+if(FF7_BGFX_RENDERERS STREQUAL "nx")
+  # devkitA64 predefines no OS macro; bx picks BX_PLATFORM_NX from __NX__ (bx, bimg, bgfx and their users)
+  target_compile_definitions(bx PUBLIC __NX__)
 endif()
 
 # bimg's core decodes ASTC through the vendored astc-encoder (NEON path on arm64).
@@ -77,6 +89,11 @@ if(FF7_BGFX_RENDERERS STREQUAL "android")
     PUBLIC  BGFX_CONFIG_RENDERER_VULKAN=1
     PRIVATE BGFX_CONFIG_RENDERER_OPENGLES=31   # FF7Recomp: Settings > Renderer > OpenGL ES
             BGFX_CONFIG_RENDERER_OPENGL=0)
+elseif(FF7_BGFX_RENDERERS STREQUAL "nx")
+  target_compile_definitions(bgfx
+    PUBLIC  BGFX_CONFIG_RENDERER_VULKAN=1
+    PRIVATE BGFX_CONFIG_RENDERER_NVN=0 BGFX_CONFIG_RENDERER_OPENGLES=0 BGFX_CONFIG_RENDERER_OPENGL=0
+            BGFX_CONFIG_RENDERER_WEBGPU=0)
 else()
   target_compile_definitions(bgfx
     PUBLIC  BGFX_CONFIG_RENDERER_VULKAN=0
@@ -99,6 +116,13 @@ if(ANDROID AND FF7_BGFX_RENDERERS STREQUAL "android")
   target_link_libraries(bgfx PUBLIC android log dl EGL GLESv3)   # GLESv3, EGL: the OpenGL ES renderer
 elseif(ANDROID)
   target_link_libraries(bgfx PUBLIC android log dl)
+elseif(FF7_BGFX_RENDERERS STREQUAL "nx")
+  # nx_vk: the 6 global Vulkan entry points by name (patches/bgfx/0010) and ff7_bgfx_vk_trace. Built without
+  # VK_NO_PROTOTYPES against OunceVK's headers; vulkan is libouncevk (a linker script: -louncevk -lstdc++ -lm).
+  add_library(nx_vk STATIC "${FF7_ROOT}/src/nx/nx_vk_imports.c")
+  target_compile_options(nx_vk PRIVATE -Wall -Werror)
+  target_link_libraries(nx_vk PUBLIC vulkan)
+  target_link_libraries(bgfx PUBLIC nx_vk)
 else()
   target_link_libraries(bgfx PUBLIC dl pthread)
 endif()

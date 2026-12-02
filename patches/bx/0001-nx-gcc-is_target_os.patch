@@ -1,0 +1,62 @@
+diff --git a/include/bx/platform.h b/include/bx/platform.h
+index 1a5291e..661813a 100644
+--- a/include/bx/platform.h
++++ b/include/bx/platform.h
+@@ -157,6 +157,17 @@
+ #	define BX_CPU_ENDIAN_LITTLE 1
+ #endif // BX_CPU_PPC
+ 
++// FF7Recomp (ff7-recomp-nx): `__has_builtin(__is_target_os) && __is_target_os(xros)` in one #elif
++// is a hard error under GCC (devkitA64), which parses `__is_target_os(...)` even when
++// __has_builtin says it is absent. Nested #ifs keep GCC from reading the call.
++#if defined(__has_builtin)
++#	if __has_builtin(__is_target_os)
++#		if __is_target_os(xros)
++#			define BX_PLATFORM_IS_TARGET_OS_XROS_ 1
++#		endif
++#	endif
++#endif // defined(__has_builtin)
++
+ // http://sourceforge.net/apps/mediawiki/predef/index.php?title=Operating_Systems
+ #if defined(_DURANGO) || defined(_XBOX_ONE)
+ #	undef  BX_PLATFORM_XBOXONE
+@@ -204,7 +215,7 @@
+ 	|| defined(__ENVIRONMENT_TV_OS_VERSION_MIN_REQUIRED__)
+ #	undef  BX_PLATFORM_IOS
+ #	define BX_PLATFORM_IOS 1
+-#elif defined(__has_builtin) && __has_builtin(__is_target_os) && __is_target_os(xros)
++#elif defined(BX_PLATFORM_IS_TARGET_OS_XROS_)
+ #	undef  BX_PLATFORM_VISIONOS
+ #	define BX_PLATFORM_VISIONOS 1
+ #elif defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+diff --git a/src/os.cpp b/src/os.cpp
+index 9b06ea2..028eeb5 100644
+--- a/src/os.cpp
++++ b/src/os.cpp
+@@ -43,6 +43,11 @@
+ #	elif BX_PLATFORM_OSX
+ #		include <mach/mach.h> // mach_task_basic_info
+ #		include <sys/mman.h>
++#	elif BX_PLATFORM_NX
++extern "C" {
++#		include <switch/result.h>     // R_FAILED (FF7Recomp: getHardwareThreads)
++#		include <switch/kernel/svc.h> // svcGetInfo
++}
+ #	endif // BX_PLATFORM_ANDROID
+ #endif // BX_PLATFORM_
+ 
+@@ -131,6 +136,14 @@ namespace bx
+ 		memSet(&si, 0, sizeof(si) );
+ 		::GetNativeSystemInfo(&si);
+ 		return max<uint32_t>(1, si.dwNumberOfProcessors);
++#elif BX_PLATFORM_NX
++		// FF7Recomp (ff7-recomp-nx): libounce has no sysconf; the cores this process may run on.
++		u64 coreMask = 0;
++		if (R_FAILED(::svcGetInfo(&coreMask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0) ) )
++		{
++			return 1;
++		}
++		return max<uint32_t>(1, uint32_t(__builtin_popcountll(coreMask) ) );
+ #elif BX_PLATFORM_POSIX && defined(_SC_NPROCESSORS_ONLN)
+ 		const long num = ::sysconf(_SC_NPROCESSORS_ONLN);
+ 		return uint32_t(max<long>(1, num) );

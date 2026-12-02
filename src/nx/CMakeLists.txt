@@ -1,7 +1,7 @@
 # ff7-recomp-nx: the Nintendo Switch 2 homebrew (devkitA64 + libounce; tools/nx/build_switch2.sh).
 # Configure with $DEVKITPRO/libounce/cmake/Switch2.cmake. This builds the engine core and
 # the lifted game (cmake/ff7core.cmake, as tests/headless does for the Mac) and nx_platform, the runtime
-# core every NRO needs; later tasks add the bring-up and game executables to it.
+# core every NRO needs; with -DFF7NX_BRINGUP=ON also the bring-up NRO (below); a later task adds the game executable.
 cmake_minimum_required(VERSION 3.20)
 project(FF7NX C CXX ASM)
 get_filename_component(FF7_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
@@ -29,3 +29,23 @@ target_compile_options(nx_entry PRIVATE -O1 -g -Wall -Werror)
 add_library(nx_game_main OBJECT nx_main.c)
 target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host")
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
+
+# ff7nx-bringup (tools/nx/build_switch2.sh --bringup): tests/nx/bringup/main.cpp, nx_startup and then bgfx Vulkan on
+# OunceVK (FF7_BGFX_RENDERERS=nx, cmake/bgfx.cmake) clearing the default window. Its own main, so no nx_game_main.
+option(FF7NX_BRINGUP "Build the bring-up NRO (bgfx Vulkan clear)" OFF)
+if(FF7NX_BRINGUP)
+  if(NOT TARGET bgfx)
+    include("${FF7_ROOT}/cmake/bgfx.cmake")
+  endif()
+  if(NOT FF7_BGFX_RENDERERS STREQUAL "nx")
+    message(FATAL_ERROR "FF7NX_BRINGUP needs FF7_BGFX_RENDERERS=nx, not '${FF7_BGFX_RENDERERS}'")
+  endif()
+  add_executable(ff7nx-bringup "${FF7_ROOT}/tests/nx/bringup/main.cpp" $<TARGET_OBJECTS:nx_entry>)
+  target_compile_options(ff7nx-bringup PRIVATE -O1 -g -Wall -Werror)
+  target_link_libraries(ff7nx-bringup PRIVATE nx_platform bgfx)
+  set_target_properties(ff7nx-bringup PROPERTIES SUFFIX ".elf")
+  nx_generate_nacp(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ff7nx-bringup.nacp"
+                   NAME "ff7-recomp-nx bring-up" AUTHOR "ff7-recomp-nx" VERSION "0.2.0")
+  nx_create_nro(ff7nx-bringup NACP "${CMAKE_CURRENT_BINARY_DIR}/ff7nx-bringup.nacp"
+                OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ff7nx-bringup.nro")
+endif()

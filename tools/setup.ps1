@@ -10,7 +10,7 @@ $pins = @(
     @{ name = 'FFNx';             url = 'https://github.com/julianxhokaxhiu/FFNx.git';      rev = '0adf0b32';                                 patches = 'patches/ffnx' },
     @{ name = 'nfsu2-recompiled'; url = 'https://github.com/codepdbh/nfsu2-recompiled.git'; rev = 'main';                                     patches = $null },
     # bgfx and its libraries: FFNx's forks at the commits FFNx pins (.vcpkg/ports/bgfx)
-    @{ name = 'bx';               url = 'https://github.com/julianxhokaxhiu/bx.git';        rev = 'c99974204c15405b69647d5097af1102e6210c91'; patches = $null },
+    @{ name = 'bx';               url = 'https://github.com/julianxhokaxhiu/bx.git';        rev = 'c99974204c15405b69647d5097af1102e6210c91'; patches = 'patches/bx' },
     @{ name = 'bimg';             url = 'https://github.com/julianxhokaxhiu/bimg.git';      rev = '671fe06dd7012a1ab85aa931019ed16112909756'; patches = $null },
     @{ name = 'bgfx';             url = 'https://github.com/julianxhokaxhiu/bgfx.git';      rev = '1f93b90898dcc492587b617b397e2d2285dcd0ec'; patches = 'patches/bgfx' }
 )

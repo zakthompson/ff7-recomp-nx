@@ -8,7 +8,8 @@
 #                     tools/ffnx_cast_census.sh (FFNx's casts at or under config/ffnx_cast_baseline.txt)
 #   --full            fast, then tools/build_headless_mac.sh, tools/run_headless_mac.sh --all-bases,
 #                     tools/interp_difftest.sh 6000 4, tools/build_headless_android_flat.sh,
-#                     tools/nx/build_switch2.sh --core, tools/build_headless_mac.sh --ffnx and
+#                     tools/nx/build_switch2.sh --core, tools/nx/build_switch2.sh --bringup (the bring-up
+#                     NRO: bgfx Vulkan on OunceVK), tools/build_headless_mac.sh --ffnx and
 #                     tools/run_headless_mac.sh --ffnx --all-bases (boot to the title through FFNx)
 # Prerequisites, checked first (missing ones are listed and nothing runs, exit 2): bash, the
 # repo venv's python ($FF7_NX_STORE/venv/bin/python3, as $PY from tools/env.sh; not a system
@@ -104,6 +105,7 @@ if [ "$TIER" = full ]; then
   step interp_difftest bash tools/interp_difftest.sh 6000 4
   step build_headless_android_flat bash tools/build_headless_android_flat.sh
   step switch2_core    bash tools/nx/build_switch2.sh --core
+  step switch2_bringup bash tools/nx/build_switch2.sh --bringup
   step build_headless_mac_ffnx bash tools/build_headless_mac.sh --ffnx
   if passed build_headless_mac_ffnx; then step run_headless_mac_ffnx bash tools/run_headless_mac.sh --ffnx --all-bases
   else skip run_headless_mac_ffnx "build_headless_mac_ffnx failed"; fi

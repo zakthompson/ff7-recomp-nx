@@ -89,7 +89,7 @@ PINS=(
   "FFNx|https://github.com/julianxhokaxhiu/FFNx.git|0adf0b32|patches/ffnx"
   "nfsu2-recompiled|https://github.com/codepdbh/nfsu2-recompiled.git|main|"
   # bgfx and its libraries: FFNx's forks at the commits FFNx pins (.vcpkg/ports/bgfx)
-  "bx|https://github.com/julianxhokaxhiu/bx.git|c99974204c15405b69647d5097af1102e6210c91|"
+  "bx|https://github.com/julianxhokaxhiu/bx.git|c99974204c15405b69647d5097af1102e6210c91|patches/bx"
   "bimg|https://github.com/julianxhokaxhiu/bimg.git|671fe06dd7012a1ab85aa931019ed16112909756|"
   "bgfx|https://github.com/julianxhokaxhiu/bgfx.git|1f93b90898dcc492587b617b397e2d2285dcd0ec|patches/bgfx"
 )

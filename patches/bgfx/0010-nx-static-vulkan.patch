@@ -1,0 +1,78 @@
+diff --git a/src/renderer_vk.cpp b/src/renderer_vk.cpp
+index 8289b11c6..e03430643 100644
+--- a/src/renderer_vk.cpp
++++ b/src/renderer_vk.cpp
+@@ -57,6 +57,13 @@ extern "C" const char* ff7_bgfx_vk_trace() { return bgfx::vk::s_ff7Trace; }
+ #	import <Metal/Metal.h>
+ #endif // BX_PLATFORM_OSX
+ 
++#if BX_PLATFORM_NX
++// FF7Recomp (ff7-recomp-nx): OunceVK, the Switch 2's Vulkan, is linked statically (-lvulkan); there
++// is no libvulkan to dlopen. The 6 global entry points of VK_IMPORT come from
++// src/nx/nx_vk_imports.c by name (NULL for a name it does not know).
++extern "C" PFN_vkVoidFunction nx_vk_global(const char* _name);
++#endif // BX_PLATFORM_NX
++
+ namespace bgfx { namespace vk
+ {
+ 	struct PrimInfo
+@@ -1438,6 +1445,11 @@ VK_IMPORT_DEVICE
+ 				|| NULL != findModule("Nvda.Graphics.Interception.dll")
+ 				);
+ 
++#if BX_PLATFORM_NX
++			// FF7Recomp (ff7-recomp-nx): no library to load; a non-NULL sentinel (bx::dlclose is a
++			// no-op on NX) marks Vulkan as loaded for the error/shutdown paths.
++			m_vulkan1Dll = (void*)uintptr_t(1);
++#else
+ 			m_vulkan1Dll = bx::dlopen(
+ #if BX_PLATFORM_WINDOWS
+ 				"vulkan-1.dll"
+@@ -1449,6 +1461,7 @@ VK_IMPORT_DEVICE
+ 				"libvulkan.so.1"
+ #endif // BX_PLATFORM_*
+ 				);
++#endif // BX_PLATFORM_NX
+ 
+ 			if (NULL == m_vulkan1Dll)
+ 			{
+@@ -1460,10 +1473,17 @@ VK_IMPORT_DEVICE
+ 
+ 			BX_TRACE("Shared library functions:");
+ 
++#if BX_PLATFORM_NX
++#define VK_IMPORT_FUNC(_optional, _func)                                 \
++	_func = (PFN_##_func)nx_vk_global(#_func);                           \
++	BX_TRACE("\t%16p %s" #_func, _func, _optional ? "[opt]" : "     ");  \
++	imported &= _optional || NULL != _func
++#else
+ #define VK_IMPORT_FUNC(_optional, _func)                                 \
+ 	_func = (PFN_##_func)bx::dlsym(m_vulkan1Dll, #_func);                \
+ 	BX_TRACE("\t%16p %s" #_func, _func, _optional ? "[opt]" : "     ");  \
+ 	imported &= _optional || NULL != _func
++#endif // BX_PLATFORM_NX
+ VK_IMPORT
+ #undef VK_IMPORT_FUNC
+ 
+@@ -8534,7 +8554,7 @@ VK_DESTROY
+ 			m_sci.imageArrayLayers      = 1;
+ 			m_sci.imageSharingMode      = VK_SHARING_MODE_EXCLUSIVE;
+ 			m_sci.queueFamilyIndexCount = 0;
+-			m_sci.preTransform          = BX_ENABLED(BX_PLATFORM_NX)
++			m_sci.preTransform          = BX_ENABLED(BX_PLATFORM_NX)   // FF7Recomp: NX sets currentTransform in createSwapChain
+ 				? VK_SURFACE_TRANSFORM_INHERIT_BIT_KHR
+ 				: VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+ 				;
+@@ -8957,6 +8977,12 @@ VK_DESTROY
+ 			return result;
+ 		}
+ 
++#if BX_PLATFORM_NX
++		// FF7Recomp (ff7-recomp-nx): OunceVK's VI surface takes the transform it reports, as
++		// Moonlight's Switch 2 renderer does (INHERIT, set at init, is the Switch 1 SDK's convention).
++		m_sci.preTransform = surfaceCapabilities.currentTransform;
++#endif // BX_PLATFORM_NX
++
+ 		const uint32_t minSwapBufferCount = bx::max<uint32_t>(surfaceCapabilities.minImageCount, 2);
+ 		const uint32_t maxSwapBufferCount = surfaceCapabilities.maxImageCount == 0
+ 			? kMaxBackBuffers
