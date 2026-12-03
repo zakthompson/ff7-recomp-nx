@@ -22,7 +22,9 @@
 //   0x9AC354  320 battle items of 6 bytes: id (u16), count, target flags, restrictions
 //                  (bit 1: not usable in battle), -
 //   targets:  0xDC3C9C u8 the actor the hand is on (0-2 party, 4-9 enemies), 0xDC3C90 u8 the
-//             targeting mode, 0xDC3C60 u16 the actors that can be chosen
+//             targeting mode (0 one, 1 the whole party, 2 all enemies; | 4 everyone), 0xDC3C60 u16
+//             the actors that can be chosen, 0xDC3C84 u16 the action's target flags (8: L1 / R1
+//             switch between one and all, 0x6E6B0E; 4: starts on all, 0x40: everyone)
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -43,7 +45,7 @@ constexpr uint32_t k_state = 0x91EF9C, k_slot = 0xDC3C7C;
 constexpr uint32_t k_rec = 0xDBA498, k_rec_stride = 0x440;
 constexpr uint32_t k_cur = 0xDC20A0, k_cur_stride = 0x700;
 constexpr uint32_t k_items = 0x9AC354;
-constexpr uint32_t k_tgt_actor = 0xDC3C9C, k_tgt_mode = 0xDC3C90, k_tgt_mask = 0xDC3C60;
+constexpr uint32_t k_tgt_actor = 0xDC3C9C, k_tgt_mode = 0xDC3C90, k_tgt_mask = 0xDC3C60, k_tgt_flags = 0xDC3C84;
 
 template <class T> T rd(uint32_t a) { T v; std::memcpy(&v, gva_ptr<const void>(a), sizeof v); return v; }
 
@@ -100,13 +102,13 @@ bool list_block(int st, uint32_t *block) {
 
 // ---- steering ---------------------------------------------------------------------------
 constexpr unsigned short PAD_UP = 0x0001, PAD_DOWN = 0x0002, PAD_LEFT = 0x0004, PAD_RIGHT = 0x0008;
-constexpr unsigned short PAD_OK = 0x2000, PAD_CANCEL = 0x1000;
+constexpr unsigned short PAD_OK = 0x2000, PAD_CANCEL = 0x1000, PAD_R1 = 0x0200;
 constexpr int k_hold = 4, k_gap = 7, k_max_steps = 90;   // 90 steps of 11 frames: ~16 s at most
 // The game ignores presses while an attack plays, so the last press (OK or Cancel) is checked:
 // if the window hasn't changed k_settle frames later it is pressed again, for about 4 seconds.
 constexpr int k_settle = 20, k_final_tries = 12;
 
-enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK };
+enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK, G_ALL };
 struct Steer {
     Goal goal = G_NONE;
     int a = 0, b = 0;          // G_CMD: column, row; G_LIST: index; G_TARGET: actor
@@ -115,7 +117,7 @@ struct Steer {
     bool final_press = false;
     int slot0 = -1;            // whose turn the tap was for; another's turn ends it
     int fin_st = 0, fin_slot = 0, fin_tries = 0;
-    int target_last = -1, target_prev = -1, target_loop = 0, same = 0, turns = 0;
+    int target_last = -1, target_prev = -1, target_loop = 0, same = 0, turns = 0, toggles = 0;
     unsigned short dir = 0;
 } g;
 
@@ -127,7 +129,8 @@ void press(unsigned short b, bool fin) {
 }  // namespace
 
 // From CompanionView (any thread): kind 1 command (a column, b row), 2 Change, 3 Defend,
-// 4 list entry (a index, b the window it was tapped in), 5 target (a actor), 6 Back.
+// 4 list entry (a index, b the window it was tapped in), 5 target (a actor), 6 Back,
+// 7 all targets at once (when the action can switch to all: R1, then OK).
 extern "C" void ff7_bm_tap(int kind, int a, int b) {
     Steer s;
     s.goal = (Goal)kind; s.a = a; s.b = b; s.state = b;
@@ -213,8 +216,8 @@ std::string ff7_bm_json() {
         j += "]}";
     }
     if (st == 0) {
-        snprintf(b, sizeof b, ",\"tgt\":{\"cur\":%u,\"mode\":%u,\"mask\":%u}", rd<uint8_t>(k_tgt_actor), rd<uint8_t>(k_tgt_mode),
-                 rd<uint16_t>(k_tgt_mask));
+        snprintf(b, sizeof b, ",\"tgt\":{\"cur\":%u,\"mode\":%u,\"mask\":%u,\"flags\":%u}", rd<uint8_t>(k_tgt_actor), rd<uint8_t>(k_tgt_mode),
+                 rd<uint16_t>(k_tgt_mask), rd<uint16_t>(k_tgt_flags));
         j += b;
     }
     if (g.goal != G_NONE) j += ",\"busy\":1";
@@ -286,6 +289,13 @@ extern "C" void ff7_bm_tick() {
         press(PAD_OK, true);
         return;
     }
+    case G_ALL: {
+        // the action's L1 / R1 switch (target flag 8) to all, then OK
+        if (st != 0 || !(rd<uint16_t>(k_tgt_flags) & 8)) { s.goal = G_NONE; return; }
+        if (!(rd<uint8_t>(k_tgt_mode) & 3)) { if (++s.toggles > 6) { s.goal = G_NONE; return; } press(PAD_R1, false); return; }
+        press(PAD_OK, true);
+        return;
+    }
     case G_TARGET: {
         // Which way the hand goes depends on where everyone stands: normally Up/Down within a side
         // (stopping at the ends) and Right to the other side, but a back attack mirrors that (Right
@@ -294,6 +304,12 @@ extern "C" void ff7_bm_tick() {
         // twice, or only sends the hand back where it was, the next direction is tried
         // (Down, Up, Right, Left), for up to ~60 presses (about 11 s).
         if (st != 0) { s.goal = G_NONE; return; }
+        // aimed at all (an All-linked spell starts that way): back to one first
+        if ((rd<uint8_t>(k_tgt_mode) & 3) && (rd<uint16_t>(k_tgt_flags) & 8)) {
+            if (++s.toggles > 6) { s.goal = G_NONE; return; }
+            press(PAD_R1, false);
+            return;
+        }
         const int cur = rd<uint8_t>(k_tgt_actor);
         if (cur == s.a) { press(PAD_OK, true); return; }
         if (s.dir == 0) {
