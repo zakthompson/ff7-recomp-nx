@@ -395,15 +395,24 @@ behaviour. Load times were slow only with `FF7_PATH_TRACE=1` (an fsync per line)
 **Decisions:** no PRs or issues to upstream FFNx; upstream to ff7-recomp-android only for something big; md1stin
 music left as vanilla; a state made by another build is refused by design (resume needs the same build).
 
-**Open:**
-- Q-M3-12 (a): Continue from a non-md1stin save gets field music.
-- Q-M3-15: the quick menu's pause on the console (battle ATB frozen for 10 s, sound paused and resumed cleanly).
-- Q-M3-13: the M3 exit test, played by hand (then "nx: M3 exit test passed on Switch 2").
-- Each minute's max frame is ~75-101 ms even in minutes without a state cycle (soak, build 2); cause not yet found.
-  Possibly addressed by the final review's I1: the frame log wrote and fsynced its lines on the game thread every 5 s
-  (the histogram left that stall out, M3-R15, but the soak's own per-minute max did not). The pump writes them now;
-  the next console soak will tell (compare the minute lines' max with and without `FF7_FRAME_LOG=0`).
-- The savestate script runs during the train-arrival scene, before player control, so its walk moves nothing; add a wait-for-control step.
+**Exit test (2026-12-03, build v2.0.10-131-g1c978eb):** passed. Q-M3-12 (a), Q-M3-14 and Q-M3-15 passed on the
+console. Zak ruled Q-M3-13 passed: about 12 minutes of play over 3 launches, all clean exits, with the other gate
+items already passed that day and the 30-minute soak standing in for the long run. A by-hand new game to the Sector 7
+slums was waived. `nx_check --full` on the final tree (5cb1ab0 plus these docs): all 26 steps passed, Docker steps included.
+
+**Open (carried to later milestones):**
+- Field frame pacing. On the exit-test build, field frames over 25 ms were 1.0% and 1.85% per launch, against the M3-R2
+  bar of under 1%. Most of the 1.85% is five 5 s windows where every frame took exactly ~200 ms, which looks like a
+  clamp or a wait rather than load. The cause is not found yet. Battle met the bar (0.4-0.6%).
+- Each soak minute's max frame was ~75-101 ms (build 2). The frame log now writes from the pump ("window took" <= 0.17 ms
+  on the console). Whether that was the cause is still to be confirmed with a soak comparing `FF7_FRAME_LOG=0`.
+- The savestate script runs during the train-arrival scene, before the player has control; add a wait-for-control step.
+- Quick menu pause limits:
+  - docking with the menu open can black the held picture;
+  - a load asked for in the hold during a transition is refused after 10 s;
+  - the game's own save and load messages show only after the close;
+  - a rumble that was playing is not restarted.
+- Android-specific code is to be removed now that the repo is Switch-only (Zak, 2026-12-03).
 
 **Quick menu pause (added after the final review):** the quick menu now pauses the game while it is open: battle ATB
 (the enemies' too), field and world-map movement, scripts, animation, minigames and the game's clocks (play time,
