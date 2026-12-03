@@ -103,18 +103,20 @@ int main(int argc, char **argv) {
     CHECK(*G2HT(uint8_t, ARENA_LO + 0x21) == 0);
     CHECK(row_of(status, "late.hext").find("\tdelayed\t") != std::string::npos);
     CHECK(*G2HT(uint8_t, ARENA_LO + 0x30) == 0);                       // not yet: the delay is 50 ms
-    // mods_delayed_logged: after the delay the byte is patched and the worker says so
-    std::string log;
-    for (int i = 0; i < 100 && log.find("[hext] delayed 1 write(s) after 50 ms") == std::string::npos; i++) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        log = slurp(logp);
-    }
-    CHECK(log.find("[hext] delayed 1 write(s) after 50 ms") != std::string::npos);
+    // M3-R27: the delay (50 ms) ends before the first ff7_hext_frame: the file waits in the queue, the worker never
+    // takes the machine lock, and the first frame applies it (the row turns "applied")
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK(*G2HT(uint8_t, ARENA_LO + 0x30) == 0);
+    CHECK(row_of(slurp(dir + "/mods/hext_status.txt"), "late.hext").find("\tdelayed\t") != std::string::npos);
+    ff7_hext_frame();                                   // the first frame
     CHECK(*G2HT(uint8_t, ARENA_LO + 0x30) == 0xF9);
+    CHECK(row_of(slurp(dir + "/mods/hext_status.txt"), "late.hext").find("\tapplied\t") != std::string::npos);
+    const std::string log = slurp(logp);
+    CHECK(log.find("[hext] delayed 1 write(s) after 50 ms") != std::string::npos);
+    CHECK(log.find("queued for the game thread's first frame") != std::string::npos);
     CHECK(log.find("stopped at") != std::string::npos);                // the unparsable line was said
     // with a frame hook ticking (the engine's step_code), the game thread applies the delayed file at its next frame
     g_files = { { "Test", "late_frame.hext", "t\nDelay=50\n33000040 = F9\n" } };
-    ff7_hext_frame();                                   // the first frame: from now on the frame applies delays
     ff7_hext_apply_mods();
     CHECK(*G2HT(uint8_t, ARENA_LO + 0x40) == 0);
     for (int i = 0; i < 200 && *G2HT(uint8_t, ARENA_LO + 0x40) != 0xF9; i++) {

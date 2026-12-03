@@ -27,8 +27,9 @@ cd "$OUT"
 if [ "$FLAT" != ON ]; then
   # ff7_hext.cpp finds the mods folder beside the game folder with ff7_paths_parent (src/hle/ff7_paths.c)
   "$CC" -c -O1 -I"$ROOT/src/mods" -I"$RT" -I"$ROOT/external/pcrecomp/runtime/win32hle" "$ROOT/src/hle/ff7_paths.c" -o ff7_paths.o
+  # (-DFF7_HEXT_FRAME_HOOK: the build with a frame loop, where the game thread applies delayed files: M3-R27)
   # hext writes against the guest window: memory not committed is an error row, not a fault
-  "$CXX" -std=c++20 -O1 -I"$ROOT/src/mods" -I"$ROOT/src/interp" -I"$RT" -I"$ROOT/external/pcrecomp/runtime/win32hle" \
+  "$CXX" -std=c++20 -O1 -DFF7_HEXT_FRAME_HOOK=1 -I"$ROOT/src/mods" -I"$ROOT/src/interp" -I"$RT" -I"$ROOT/external/pcrecomp/runtime/win32hle" \
     -I"$ROOT/src/hle" "$ROOT/tests/mods/test_hext_guest.cpp" "$ROOT/src/host/ff7_hext.cpp" "$ROOT/src/mods/hext.cpp" \
     ff7_paths.o guest_mem.o guest_mem_posix.o -o test_hext_guest.exe
   rm -rf hext && mkdir hext

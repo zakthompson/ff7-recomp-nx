@@ -316,6 +316,8 @@ REFUSED=('[savestate] test: savestate_refuse_commits_nothing passed'
          '[savestate] test: savestate_files_device_refused passed'
          '[savestate] test: savestate_files_mods_rb_allowed passed'
          '[savestate] test: savestate_files_mods_rbplus_refused passed'
+         '[savestate] test: savestate_files_modcache_rb_allowed passed'
+         '[savestate] test: savestate_files_modcache_rbplus_refused passed'
          '[savestate] test: savestate_cwd_device_refused passed'
          '[savestate] refused: R_CWD names a path with a device')
 STOP='[ffnx] STOP: game called gfx::lock'

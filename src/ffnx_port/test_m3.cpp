@@ -304,8 +304,8 @@ int ss_loaded_same() {
 }
 
 // M3 Task 7 (mods): the profile <game>/../mods/profile.xml loaded HextTest and DataTest. The hext status file is
-// written beside it, and 0x6CA3F9 (Save anywhere) holds 0xF9 once HextTest's delayed file has run (3 s after boot, in
-// a thread of its own); the "[path] ... (mod)", "[mods]" and "[hext] delayed 1 write(s) after 3000 ms" lines are on
+// written beside it, and 0x6CA3F9 (Save anywhere) holds 0xF9 once HextTest's delayed file has run (3 s after boot: the
+// delay is waited out on a thread, the write is made by the game thread at a frame); the "[path] ... (mod)", "[mods]" and "[hext] delayed 1 write(s) after 3000 ms" lines are on
 // stderr, which tools/run_headless_mac.sh checks in the run's log (check_m3).
 int mods_hext_done() {
     char status[1100];

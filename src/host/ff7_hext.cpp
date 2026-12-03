@@ -1,14 +1,15 @@
 // ff7_hext.cpp - 7th Heaven hext patches from the enabled mods, applied to guest memory at
 // boot (after the exe is mapped, before FFNx attaches: on Windows 7th Heaven patches the
-// process before the driver loads). Delayed files are applied from a background thread
-// after their delay, as 7th Heaven does.
+// process before the driver loads). Delayed files wait out their delay on a thread of their own, as
+// 7th Heaven does; where the engine has a frame loop (FF7_WITH_FFNX) the game thread applies them at
+// its next frame (ff7_hext_frame), otherwise the waiting thread applies them under the machine lock.
+// Files whose delays end together apply in no fixed order (as in 7th Heaven: each waits on its own thread).
 //
 // Writes into data take effect as on Windows. Writes into .text take effect where the lift
 // has the patched code (a code variant from a hext manifest, tools/hext_manifest.sh); each
 // code write is checked against the lift's variant table (recomp_variants.c, emitted by
 // run_lift.py), and the function holding a write with no lifted counterpart is switched to
 // the x86 interpreter (src/interp), which runs the bytes in memory -- the patch included.
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -90,7 +91,7 @@ bool readable(uint32_t va, uint32_t n) {
     // here like one outside them, not a fault.
     bool in = (va >= IMAGE_LO && e <= IMAGE_HI) || (va >= lo && e <= hi);
     if (!in && va >= vlo && e <= vhi) {           // inside one VirtualAlloc reservation
-        uint32_t pairs[2 * 1024];             // on the stack: delayed files run on their own threads
+        uint32_t pairs[2 * 1024];             // on the stack (this runs on the game thread or, without a frame hook, on a delayed file's thread; pairs[] is 8 KB)
         const int nr = ff7_virtual_regions(pairs, 1024);
         for (int i = 0; i < nr && i < 1024 && !in; i++)
             in = va >= pairs[2 * i] && e <= (uint64_t)pairs[2 * i] + pairs[2 * i + 1];
@@ -127,8 +128,15 @@ const char *code_status(uint32_t va, const std::vector<uint8_t> &before, uint32_
 }
 
 struct Ctx { int files = 0, writes = 0, data_writes = 0, code_ok = 0, code_bad = 0, errors = 0, delayed = 0, interpreted = 0; };
+// M3-R27: the frame hook is a compile-time property. Builds that link the FFNx frame loop call
+// ff7_hext_frame once per game frame (patch_recomp.cpp step_code); a delayed file's thread then only
+// queues it once its wait is over, never touching the machine lock (the game thread holds it nearly
+// always: a worker waiting for it starved for a whole run on the Mac), and a file whose delay ends
+// before the first frame waits in the queue for it. Builds with no frame loop apply on the thread.
+#ifdef FF7_WITH_FFNX
+#define FF7_HEXT_FRAME_HOOK 1
+#endif
 struct Late { std::string mod, file, text; int ms; };
-std::atomic<bool> g_frames{false};     // ff7_hext_frame has run: the game thread applies the delayed files
 std::mutex g_late_lock;
 std::vector<Late> g_late;              // delays that have passed, waiting for the game thread's next frame
 void log_late(const std::string &mod, const std::string &file, int ms, const Ctx &d) {
@@ -230,19 +238,17 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
     if (r.delay_ms >= 0) {
         c.delayed++;
         done.state = "delayed";
-        // The worker only waits out the delay. Applying needs the machine lock, which the game thread
-        // holds nearly always (hle_yield_machine's yield does not hand it over: on the Mac the worker
-        // waited for the whole run), so with a frame hook running (ff7_hext_frame) the game thread applies
-        // the file at its next frame, under the lock it already has; without one (no frame loop), the
-        // worker takes the lock itself, as before.
-        std::fprintf(stderr, "[hext] %s %s: Delay=%d, applied by the game thread's next frame after the wait\n", mod.c_str(), file.c_str(), r.delay_ms);
+#ifdef FF7_HEXT_FRAME_HOOK
+        std::fprintf(stderr, "[hext] %s %s: Delay=%d, queued for the game thread's first frame after the wait\n", mod.c_str(), file.c_str(), r.delay_ms);
+#else
+        std::fprintf(stderr, "[hext] %s %s: Delay=%d, no frame hook in this build: applied by its own thread under the machine lock\n", mod.c_str(), file.c_str(), r.delay_ms);
+#endif
         std::thread([mod, file, text, ms = r.delay_ms]() {
             std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-            if (g_frames.load()) {
-                std::lock_guard<std::mutex> lk(g_late_lock);
-                g_late.push_back({ mod, file, text, ms });
-                return;
-            }
+#ifdef FF7_HEXT_FRAME_HOOK
+            std::lock_guard<std::mutex> lk(g_late_lock);
+            g_late.push_back({ mod, file, text, ms });
+#else
             Ctx d;
             // under the machine lock, like any host thread touching the guest (guest_abi.h):
             // the game thread is running lifted code and reading the same bytes, overrides
@@ -251,6 +257,7 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
             apply_one(mod, file, text, false, d);
             mach_leave();
             log_late(mod, file, ms, d);
+#endif
         }).detach();
         return;
     }
@@ -267,7 +274,6 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
 // Once per game frame, on the game thread (ffnx_recomp::step_code: it already holds the machine lock):
 // applies the delayed files whose wait is over.
 extern "C" void ff7_hext_frame(void) {
-    g_frames.store(true);
     std::vector<Late> due;
     {
         std::lock_guard<std::mutex> lk(g_late_lock);

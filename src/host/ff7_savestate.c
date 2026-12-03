@@ -360,16 +360,21 @@ static int ss_under(const char *path, const char *root) {
 /* A mode that cannot change the file: the HLE's "rb" and FFNx's "rb"/"r". Everything else may write. */
 static int ss_mode_readonly(const char *mode) { return mode && (!strcmp(mode, "rb") || !strcmp(mode, "r")); }
 /* Under the game folder (the process's cwd: a relative path is) or the save-state folder; a
- * read-only open also under the mods folder beside game/ (M3-R26: the HLE records the host path
- * after the mod overlay, <files>/mods/<mod>/..., for a file a mod replaces; reading a mod's file
- * can change nothing, writing there is never what the game does). */
+ * read-only open also under the mods/ and modcache/ folders beside game/ (M3-R26/R28: the HLE
+ * records the host path after the mod overlay, <files>/mods/<mod>/... for a folder mod and
+ * <files>/modcache/<mod>/... for an .iro archive's extracted entry; reading a mod's file can
+ * change nothing, writing there is never what the game does). */
 static int ss_in_roots(const char *p, int readonly) {
     if (!ss_absolute(p)) return 1;
     char root[1024];
     if (getcwd(root, sizeof root) && ss_under(p, root)) return 1;
     ss_paths();
     if (ss_absolute(g_dir) && ss_under(p, g_dir)) return 1;   /* a relative g_dir is inside game/ */
-    return readonly && ff7_paths_parent(root, sizeof root, "mods") == 0 && ss_absolute(root) && ss_under(p, root);
+    if (!readonly) return 0;
+    static const char *const mod_dirs[] = { "mods", "modcache" };
+    for (size_t i = 0; i < sizeof mod_dirs / sizeof mod_dirs[0]; i++)
+        if (ff7_paths_parent(root, sizeof root, mod_dirs[i]) == 0 && ss_absolute(root) && ss_under(p, root)) return 1;
+    return 0;
 }
 /* M3-R25. The path is checked twice: as written (the HLE's reopen opens it as it is), and as the
  * game's mapping turns it into a host path (FFNx's reopen goes through ffnx_fopen ->
@@ -377,7 +382,7 @@ static int ss_in_roots(const char *p, int readonly) {
  * a mod puts in its place, which the installed mods choose, not the state. The mapping joins
  * relative paths to the running game's working directory; the state's own (R_CWD) passes this
  * same check, so the reopen's join stays inside too. `mode` is the open mode ("rb", "r": read-only,
- * which may also name a file under mods/ beside game/; NULL or any other: writable). */
+ * which may also name a file under mods/ or modcache/ beside game/; NULL or any other: writable). */
 int ff7_savestate_file_allowed(const char *path, const char *mode, const char **why) {
     if (!path || !path[0]) { *why = "an empty path"; return 0; }
     for (const char *s = path; *s;) {
@@ -1362,10 +1367,8 @@ static void test_count_commit(void *host, uint64_t size) { (void)host; (void)siz
 /* M3 Task 6 fix rounds 1-2: the state with its first record `id` replaced by a crafted one (put
  * before END if it has none) is refused for the reason `rec` ("<record>: <reason>"), and commits
  * nothing. */
-static void test_crafted(const char *name, const ss_header *h, const uint8_t *raw, size_t n,
-                         uint32_t id, const char *rec, const void *data, uint32_t len) {
-    char msg[300];
-    buf_t b = { 0 };
+/* The state with its first record `id` replaced by a crafted one (put before END if it has none). */
+static void test_splice(buf_t *b, const uint8_t *raw, size_t n, uint32_t id, const void *data, uint32_t len) {
     int put = 0;
     for (size_t at = 0; at + 8 <= n;) {
         uint32_t rid, rlen;
@@ -1373,14 +1376,33 @@ static void test_crafted(const char *name, const ss_header *h, const uint8_t *ra
         if (at + 8 + rlen > n) break;
         if (!put && (rid == id || rid == R_END)) {
             const uint32_t hd[2] = { id, len };
-            if (buf_put(&b, hd, 8) || (len && buf_put(&b, data, len))) test_fail("crafted record: out of memory");
+            if (buf_put(b, hd, 8) || (len && buf_put(b, data, len))) test_fail("crafted record: out of memory");
             put = 1;
             if (rid == id) { at += 8 + rlen; continue; }
         }
-        if (buf_put(&b, raw + at, 8 + rlen)) test_fail("crafted record: out of memory");
+        if (buf_put(b, raw + at, 8 + rlen)) test_fail("crafted record: out of memory");
         at += 8 + rlen;
         if (rid == R_END) break;
     }
+}
+/* M3-R26/R28: the crafted state is accepted by validate (end to end, not only the predicate). */
+static void test_crafted_accepted(const char *name, const ss_header *h, const uint8_t *raw, size_t n,
+                                  uint32_t id, const void *data, uint32_t len) {
+    buf_t b = { 0 };
+    const char *why = NULL;
+    test_splice(&b, raw, n, id, data, len);
+    g_test_skip_stack = 1;
+    const int rc = validate(h, b.p, b.n, &why);
+    g_test_skip_stack = 0;
+    free(b.p);
+    if (rc != 0) { char msg[300]; snprintf(msg, sizeof msg, "%s: refused (%s)", name, why ? why : "-"); test_fail(msg); }
+    fprintf(stderr, "[savestate] test: %s passed (accepted by validate)\n", name);
+}
+static void test_crafted(const char *name, const ss_header *h, const uint8_t *raw, size_t n,
+                         uint32_t id, const char *rec, const void *data, uint32_t len) {
+    char msg[300];
+    buf_t b = { 0 };
+    test_splice(&b, raw, n, id, data, len);
     const char *why = NULL;
     unsigned commits = 0;
 #ifndef RECOMP_FLAT_MEMORY
@@ -1441,25 +1463,31 @@ static void test_crafted_records(const ss_header *h, const uint8_t *raw, size_t 
     test_crafted("savestate_files_dotdot_refused", h, raw, n, R_FILES, "R_FILES: names a path through \"..\"", f, len);
     len = test_files_entry(f, 0, "rb+", 4, "C:\\FF7\\sdmc:\\atmosphere\\x", 25);    /* M3-R25: a device inside */
     test_crafted("savestate_files_device_refused", h, raw, n, R_FILES, "R_FILES: names a path with a device (':') inside", f, len);
-    /* M3-R26: a read-only open of a file under mods/ beside game/ is allowed, a writable one is not */
+    /* M3-R26/R28: a read-only open of a file under mods/ or modcache/ beside game/ is allowed, a writable one is not */
     {
-        char mods[1024], f2[1100];
-        const char *r = NULL;
-        if (ff7_paths_parent(mods, sizeof mods, "mods") == 0 && ss_absolute(mods)) {
-            snprintf(f2, sizeof f2, "%s/DataTest/data/lang-en/kernel/KERNEL.BIN", mods);
-            if (!ff7_savestate_file_allowed(f2, "rb", &r)) test_fail("savestate_files_mods_rb_allowed: refused an rb open under mods/");
-            if (!ff7_savestate_file_allowed(f2, "r", &r)) test_fail("savestate_files_mods_rb_allowed: refused an r open under mods/");
-            fprintf(stderr, "[savestate] test: savestate_files_mods_rb_allowed passed\n");
-            if (ff7_savestate_file_allowed(f2, "rb+", &r) || ff7_savestate_file_allowed(f2, "wb+", &r) || ff7_savestate_file_allowed(f2, NULL, &r))
-                test_fail("savestate_files_mods_rbplus_refused: a writable open under mods/ was allowed");
-            uint8_t big[24 + 512];
-            const size_t pl = strlen(f2);
-            if (pl < 512) {   /* the same, through the record's own check: refused as outside the folders */
-                len = test_files_entry(big, 0, "rb+", 4, f2, (uint32_t)pl);
-                test_crafted("savestate_files_mods_rbplus_refused", h, raw, n, R_FILES, "R_FILES: names a path outside the game and save-state folders", big, len);
+        static const char *const dirs[] = { "mods", "modcache" };
+        for (int d = 0; d < 2; d++) {
+            char root[1024], f2[1100], nm[80];
+            const char *r = NULL;
+            if (ff7_paths_parent(root, sizeof root, dirs[d]) != 0 || !ss_absolute(root)) {
+                fprintf(stderr, "[savestate] test: savestate_files_%s_rb_allowed skipped (no folder beside game/)\n", dirs[d]);
+                continue;
             }
-        } else {
-            fprintf(stderr, "[savestate] test: savestate_files_mods_rb_allowed skipped (no folder beside game/)\n");
+            snprintf(f2, sizeof f2, "%s/DataTest/data/lang-en/kernel/KERNEL.BIN", root);
+            if (!ff7_savestate_file_allowed(f2, "rb", &r) || !ff7_savestate_file_allowed(f2, "r", &r))
+                test_fail("a read-only open under mods/ or modcache/ was refused");
+            if (ff7_savestate_file_allowed(f2, "rb+", &r) || ff7_savestate_file_allowed(f2, "wb+", &r) ||
+                ff7_savestate_file_allowed(f2, "r+b", &r) || ff7_savestate_file_allowed(f2, NULL, &r))
+                test_fail("a writable open under mods/ or modcache/ was allowed");
+            const size_t pl = strlen(f2);
+            uint8_t big[24 + 512];
+            if (pl >= 512) continue;
+            len = test_files_entry(big, 0, "rb", 3, f2, (uint32_t)pl);
+            snprintf(nm, sizeof nm, "savestate_files_%s_rb_allowed", dirs[d]);
+            test_crafted_accepted(nm, h, raw, n, R_FILES, big, len);
+            len = test_files_entry(big, 0, "rb+", 4, f2, (uint32_t)pl);
+            snprintf(nm, sizeof nm, "savestate_files_%s_rbplus_refused", dirs[d]);
+            test_crafted(nm, h, raw, n, R_FILES, "R_FILES: names a path outside the game and save-state folders", big, len);
         }
     }
     test_crafted("savestate_cwd_device_refused", h, raw, n, R_CWD, "R_CWD: names a path with a device (':') inside", "sdmc:", 5);

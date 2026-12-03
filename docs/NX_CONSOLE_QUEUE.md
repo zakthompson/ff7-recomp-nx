@@ -142,6 +142,8 @@ needs no mod manager. (Q-M3-1 covers the detached-thread side.)
   `[mods] DataTest "M3 data test" 1.0`, `[path] ... kernel.bin -> .../mods/DataTest/data/lang-en/kernel/KERNEL.BIN
   (mod)`, `[hext] HextTest hext/save_anywhere.hext: code write 0x006CA3F9`, `[hext] delayed 1 write(s) after 3000 ms`,
   and `mods/hext_status.txt` with both HextTest rows `applied`. No `[mods] skipped` and no `[path] refused`.
+- If you save or load a state during this run, note the `sdmc:/ff7-recomp-nx/mods/...` form of any path in the
+  `[savestate]` lines (a state saved while a modded file is open names it; it must be accepted on load).
 - Also try, if you like: edit `mods/profile.xml` to add `<Mod Path="Nope"/>` and `<Mod Path="sdmc:/x"/>`: each logs
   one `[mods] skipped ...` line and the game still boots.
 
