@@ -151,6 +151,10 @@ The fork is called **ff7-recomp-nx**.
    - So shared engine files keep their companion/second-screen code behind a build switch
      (`FF7_COMPANION`, off on NX) rather than losing it. Only Android-only files
      (`android/`, `src/android/`) and companion-only files are deleted.
+   - (Zak, 2026-12-03: the repo is Switch-only.) This also deletes the Android-only tools
+     (adb, NDK, APK scripts). The companion code in shared files stays behind `FF7_COMPANION`
+     (OFF; ON is a `FATAL_ERROR` on NX, since the companion-only files are gone), so engine
+     cherry-picks still apply.
 7. **Hosting.**
    - A private GitHub repo `ff7-recomp-nx` under Zak's account (zakthompson), public when
      ready. Releases (builder, engine kits) are published there.
@@ -415,7 +419,7 @@ not mbedTLS.) The launcher writes `FFNx.toml` and the profile exactly as
 | M1 | Base-offset guest memory + Mac headless runner; Switch 2 memory spike NRO | Headless runner reaches the game loop on macOS arm64 (no raw-cast lint hits); interp difftest passes; spike NRO maps a ≥1 GB guest window on Switch 2 and reports the svc used |
 | M2 | Switch 2 boot: nx platform layer, bgfx Vulkan on VI, FFNx, input, audio | FF7 title screen with music on Switch 2, controller moves the cursor |
 | M3 | Switch 2 playable with engine features | New game to Sector 7 slums on Switch 2; save/load (game and save state), widescreen, 60 FPS, boosters, quick menu, a data mod + a hext mod via a hand-written profile; no crash in 30 min |
-| M4a | Engine kit + PC builder v1 (local FF7 folder, Mac) + upstream sync + Android removal + relaunch model with a stub launcher + TLS spike | From a clean SD on Switch 2: the builder, run on the Mac from the kit and the local Steam folder, pushes over FTP. The NRO opens the stub launcher. Play relaunches into the game, which plays (a save state and the quick menu). Quit to launcher and Quit to hbmenu both work. A second builder run keeps the card's edited `FFNx.toml` and `boosters.txt`. An HTTPS GET with certificate checking passes on Switch 2 by the chosen route. Upstream is reviewed to `5e7234a`. No Android code remains. `nx_check --full` passes |
+| M4a | Engine kit + PC builder v1 (local FF7 folder, Mac) + upstream sync + Android removal + relaunch model with a stub launcher + TLS spike | From a clean SD on Switch 2: the builder, run on the Mac from the kit and the local Steam folder, pushes over FTP. The NRO opens the stub launcher. Play relaunches into the game, which plays (a save state and the quick menu). Quit to launcher and Quit to hbmenu both work. A second builder run keeps the card's edited `FFNx.toml` and `boosters.txt`. An HTTPS GET with certificate checking passes on Switch 2 by the chosen route. Upstream is reviewed to `5e7234a`. `android/` and `src/android/` are gone; the Android-named seams the M4a plan keeps (its ruling R14) stay. `nx_check --full` passes |
 | M4b | Launcher (borealis) in place of the stub | From a clean SD: builder output copied, launcher installs a catalog mod, changes settings, plays, quits back to launcher |
 | M5 | Switch 1: GLES renderer, memory budget, portlibs, 60 FPS performance work | M3's test on Switch 1 in title-takeover mode, docked and handheld, holding 60 FPS in the base game (frame-time log over a field walk, a world-map run and a battle; no mods) |
 | M6 | Native Steam: QR sign-in, achievements, cloud saves, builder download | Achievement unlock reaches Steam; a save round-trips with the PC game; the builder downloads and verifies the game |
