@@ -6,8 +6,18 @@ extern "C" {
 #endif
 
 /* chdir to game_dir, set up guest memory and shims, map ff7_en.exe and run its lifted
- * entry on this thread. Returns the guest exit code or a small host error code. */
+ * entry on this thread. Returns the guest exit code or, when the boot failed before the
+ * entry ran, one of the host codes below (ff7_boot_game_started tells the two apart). */
 int ff7_boot_and_run(const char *game_dir);
+
+#define FF7_BOOT_ERR_GAME_DIR 66   /* chdir to game_dir failed */
+#define FF7_BOOT_ERR_MEMORY 70     /* the guest window, the game's arena or its VirtualAlloc region */
+#define FF7_BOOT_ERR_EXE 71        /* ff7_en.exe could not be mapped */
+#define FF7_BOOT_ERR_FFNX 72       /* FFNx refused the exe (DllMain: not a version it knows; see FFNx.log) */
+
+/* 1 once ff7_boot_and_run has called the game's lifted entry (its return value is then the
+ * game's), 0 before: a return with 0 here is a host code above. */
+int ff7_boot_game_started(void);
 
 /* The orderly end of the engine's host threads, before the process exits on a path that skips the game's own
  * shutdown (test_title's exit; on the Switch every exit from the game thread and the game's return: src/nx/nx_exit.c,

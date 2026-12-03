@@ -123,11 +123,15 @@ void ff7_teardown(const char *why) {
     if (g_teardown_end) g_teardown_end();
 }
 
+static atomic_int g_game_started;
+
+int ff7_boot_game_started(void) { return atomic_load(&g_game_started); }
+
 int ff7_boot_and_run(const char *game_dir) {
     const long long t0 = ff7_boot_t0 = boot_ms();
     if (chdir(game_dir) != 0) {
         perror("[ff7] chdir to game dir");
-        return 66;
+        return FF7_BOOT_ERR_GAME_DIR;
     }
     ff7_install_crash_handler();
     ff7_start_watchdog();
@@ -163,16 +167,16 @@ int ff7_boot_and_run(const char *game_dir) {
         fprintf(stderr, "[ff7] FF7_SIMULATE_HEAP_MB ignored: base memory has no Java heap in the guest's range\n");
     if (guest_mem_init(GUEST_WINDOW_SIZE, 0) != 0) {
         fprintf(stderr, "[ff7] cannot reserve the guest window\n");
-        return 70;
+        return FF7_BOOT_ERR_MEMORY;
     }
     fprintf(stderr, "[ff7] guest window at %p (base mode)\n", G2H_RAW(0));
 #ifdef __SWITCH__
     ff7_platform_guest_window_ready();   /* the window's release at exit, before anything opens audio */
 #endif
 #endif
-    if (ff7_pick_layout(&arena_lo, &arena_hi, &vm_lo, &vm_hi) != 0) return 70;
-    if (guest_alloc_init(arena_lo, arena_hi) != 0) return 70;
-    if (ff7_virtual_init(vm_lo, vm_hi) != 0) return 70;
+    if (ff7_pick_layout(&arena_lo, &arena_hi, &vm_lo, &vm_hi) != 0) return FF7_BOOT_ERR_MEMORY;
+    if (guest_alloc_init(arena_lo, arena_hi) != 0) return FF7_BOOT_ERR_MEMORY;
+    if (ff7_virtual_init(vm_lo, vm_hi) != 0) return FF7_BOOT_ERR_MEMORY;
     fprintf(stderr, "[ff7] guest arena [0x%08X,0x%08X), FFNx block 0x%08X, game dir %s\n", arena_lo, arena_hi,
             ffnx_guest_static_base(), game_dir);
 
@@ -181,7 +185,7 @@ int ff7_boot_and_run(const char *game_dir) {
     if (getenv("FF7_TRACE_IMPORTS")) win32hle_trace = 1;
     if (recomp_host_boot_permissive("ff7_en.exe") != 0) {
         fprintf(stderr, "[ff7] could not map ff7_en.exe in %s\n", game_dir);
-        return 71;
+        return FF7_BOOT_ERR_EXE;
     }
     /* The mods' hext patches: after the image is mapped, before FFNx (7th Heaven patches the
      * process before the driver loads). */
@@ -193,12 +197,13 @@ int ff7_boot_and_run(const char *game_dir) {
      * Windows it runs before WinMain, so here it runs before the entry. */
     if (ff7_ffnx_attach() != 0) {
         fprintf(stderr, "[ff7] FFNx refused this exe (see FFNx.log)\n");
-        return 72;
+        return FF7_BOOT_ERR_FFNX;
     }
 #endif
     fprintf(stderr, "[ff7] start: mods %lld ms, game image %lld ms, mod patches %lld ms, FFNx %lld ms\n",
             t_mods - t0, t_image - t_mods, t_hext - t_image, boot_ms() - t_hext);
     fprintf(stderr, "[ff7] calling lifted entry 0x%08X\n", recomp_host_entry());
+    atomic_store(&g_game_started, 1);
     uint32_t rc = recomp_host_run();
     fprintf(stderr, "[ff7] entry returned 0x%08X\n", rc);
     return (int)rc;

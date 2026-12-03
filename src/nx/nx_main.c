@@ -23,6 +23,10 @@
 #define GAME_CORE 1
 #define TEARDOWN_LIMIT_S 15   /* ff7_teardown plus a 1 s wait for each thread still running */
 
+_Static_assert(FF7_BOOT_ERR_GAME_DIR == NX_BOOT_ERR_GAME_DIR && FF7_BOOT_ERR_MEMORY == NX_BOOT_ERR_MEMORY &&
+               FF7_BOOT_ERR_EXE == NX_BOOT_ERR_EXE && FF7_BOOT_ERR_FFNX == NX_BOOT_ERR_FFNX,
+               "nx_pure.h's boot codes are ff7_boot.h's");
+
 static atomic_int g_game_done;
 static int g_game_rc;
 
@@ -40,12 +44,16 @@ __attribute__((constructor(200))) static void refuse_early(void)
     nx_fatal(refusal);    /* not reached: the same refusal, should nx_startup ever let it pass */
 }
 
+static atomic_int g_game_started;
+
 static void game_thread(void *arg)
 {
     (void)arg;
     nx_logf("nx: game thread: ff7_boot_and_run(\"%s\")", NX_GAME_DIR);
     g_game_rc = ff7_boot_and_run(NX_GAME_DIR);
-    nx_logf("nx: game thread: ff7_boot_and_run returned %d", g_game_rc);
+    atomic_store(&g_game_started, ff7_boot_game_started());
+    nx_logf("nx: game thread: ff7_boot_and_run returned %d (%s)", g_game_rc,
+            atomic_load(&g_game_started) ? "the game's own exit code" : "a host code: the boot failed before the game ran");
     nx_exit_teardown("the game returned");   /* the engine's threads end on this thread, before main joins it */
     atomic_store(&g_game_done, 1);
 }
@@ -140,6 +148,15 @@ int main(int argc, char **argv)
     }
     threadWaitForExit(&th);
     threadClose(&th);
+    if (!atomic_load(&g_game_started)) {
+        /* ff7_boot_and_run failed before the game's entry ran (a wrong ff7_en.exe passes nx_first_missing, which only
+         * sees that it exists): said here, on the main thread, with what failed and what to do (final review I2).
+         * The game thread's teardown already ran; nx_fatal's exit takes the usual way out. */
+        char msg[512];
+        nx_boot_failure_message(g_game_rc, msg, sizeof msg);
+        nx_logf("nx: the game did not start: boot error %d (%s)", g_game_rc, nx_boot_failure_name(g_game_rc));
+        nx_fatal(msg);
+    }
     nx_logf("nx: game exited with %d", g_game_rc);
     return g_game_rc;
 }

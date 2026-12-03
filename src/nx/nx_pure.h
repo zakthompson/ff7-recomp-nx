@@ -1,6 +1,7 @@
 /* nx pure helpers: no Horizon includes, so tools/test_nx_pure.sh builds them with the Mac's cc. */
 #ifndef NX_PURE_H
 #define NX_PURE_H
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -28,6 +29,21 @@ const char *nx_launch_problem(const nx_launch_info *);
  * heap split may have failed for that reason too), then heap_problem (nx_heap_problem: the split itself), else NULL.
  * nx_main.c asks it before static initialisation, which maps the guest window (final review I1). */
 const char *nx_launch_refusal(const nx_launch_info *li, const char *heap_problem);
+
+/* ff7_boot_and_run's host codes (src/host/ff7_boot.h FF7_BOOT_ERR_*: the boot failed before the game's entry ran). */
+#define NX_BOOT_ERR_GAME_DIR 66   /* chdir to the game folder */
+#define NX_BOOT_ERR_MEMORY 70     /* the guest window, the game's arena or its VirtualAlloc region */
+#define NX_BOOT_ERR_EXE 71        /* ff7_en.exe could not be mapped */
+#define NX_BOOT_ERR_FFNX 72       /* FFNx's DllMain refused the exe (not a version it knows) */
+
+/* The message for a boot that failed with host code `code` (the error applet shows it): what failed, the code, and
+ * what to do. Any other code gets a generic text naming it. Writes at most n bytes (always ended); returns the
+ * length written. */
+int nx_boot_failure_message(int code, char *buf, size_t n);
+
+/* A short name for the log: "the game folder", "the game's memory", "loading the exe", "FFNx refused the exe",
+ * else "unknown". */
+const char *nx_boot_failure_name(int code);
 
 /* KEY=VALUE lines ('#' starts a comment line) -> setenv; returns the number set, -1 if the file can't be opened. */
 int nx_env_load(const char *path);

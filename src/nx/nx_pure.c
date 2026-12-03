@@ -34,6 +34,53 @@ const char *nx_launch_refusal(const nx_launch_info *li, const char *heap_problem
     return p ? p : heap_problem;
 }
 
+int nx_boot_failure_message(int code, char *buf, size_t n)
+{
+    if (!buf || n == 0) return 0;
+    int len;
+    switch (code) {
+    case NX_BOOT_ERR_GAME_DIR:
+        len = snprintf(buf, n, "The game folder sdmc:/ff7-recomp-nx/game could not be opened (boot error 66). "
+                               "Copy the game files to the SD card again (the stage step).");
+        break;
+    case NX_BOOT_ERR_MEMORY:
+        len = snprintf(buf, n, "The game's memory could not be set up (boot error 70: the 2 GB guest window, the "
+                               "game's arena or its VirtualAlloc region). Start ff7-recomp-nx by holding R while "
+                               "starting a game (title takeover). Details: sdmc:/ff7-recomp-nx/logs/ff7.log.");
+        break;
+    case NX_BOOT_ERR_EXE:
+        len = snprintf(buf, n, "ff7_en.exe could not be loaded (boot error 71): the file is damaged or is not a "
+                               "Windows program. Copy the Steam edition's ff7_en.exe to the SD card again (the "
+                               "stage step). Details: sdmc:/ff7-recomp-nx/logs/ff7.log.");
+        break;
+    case NX_BOOT_ERR_FFNX:
+        len = snprintf(buf, n, "FFNx refused ff7_en.exe (boot error 72): it is not the 1.02 English (US) exe of "
+                               "the Steam edition. Copy the Steam edition's ff7_en.exe (ff7/resources/ff7_1.02) "
+                               "to the SD card again (the stage step). Details: sdmc:/ff7-recomp-nx/game/FFNx.log.");
+        break;
+    default:
+        len = snprintf(buf, n, "The game could not start (boot error %d). Details: "
+                               "sdmc:/ff7-recomp-nx/logs/ff7.log and nx.log.", code);
+        break;
+    }
+    if (len < 0) {
+        buf[0] = 0;
+        return 0;
+    }
+    return (size_t)len < n ? len : (int)(n - 1);
+}
+
+const char *nx_boot_failure_name(int code)
+{
+    switch (code) {
+    case NX_BOOT_ERR_GAME_DIR: return "the game folder";
+    case NX_BOOT_ERR_MEMORY: return "the game's memory";
+    case NX_BOOT_ERR_EXE: return "loading the exe";
+    case NX_BOOT_ERR_FFNX: return "FFNx refused the exe";
+    default: return "unknown";
+    }
+}
+
 int nx_env_load(const char *path)
 {
     FILE *f = fopen(path, "r");

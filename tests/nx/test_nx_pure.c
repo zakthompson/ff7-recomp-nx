@@ -65,6 +65,29 @@ static int test_nx_launch_refusal(void)
     return 0;
 }
 
+/* ff7_boot_and_run's host codes (src/host/ff7_boot.h FF7_BOOT_ERR_*) -> the message nx_main shows. */
+static int test_nx_boot_failure_message(void)
+{
+    char m[512];
+    CHECK(nx_boot_failure_message(66, m, sizeof m) > 0);
+    CHECK(strstr(m, "error 66") && strstr(m, "sdmc:/ff7-recomp-nx/game") && strstr(m, "stage step"));
+    CHECK(nx_boot_failure_message(70, m, sizeof m) > 0);
+    CHECK(strstr(m, "error 70") && strstr(m, "memory") && strstr(m, "holding R"));
+    CHECK(nx_boot_failure_message(71, m, sizeof m) > 0);
+    CHECK(strstr(m, "error 71") && strstr(m, "ff7_en.exe") && strstr(m, "stage step"));
+    CHECK(nx_boot_failure_message(72, m, sizeof m) > 0);
+    CHECK(strstr(m, "error 72") && strstr(m, "ff7_en.exe") && strstr(m, "1.02") && strstr(m, "FFNx.log"));
+    CHECK(nx_boot_failure_message(5, m, sizeof m) > 0);          /* any other code: named, and where to look */
+    CHECK(strstr(m, "error 5)") && strstr(m, "ff7.log"));
+    CHECK(nx_boot_failure_message(-3, m, sizeof m) > 0 && strstr(m, "error -3)"));
+    char small[16];
+    CHECK(nx_boot_failure_message(72, small, sizeof small) > 0 && strlen(small) == sizeof small - 1);   /* cut, ended */
+    CHECK(strcmp(nx_boot_failure_name(66), "the game folder") == 0);
+    CHECK(strcmp(nx_boot_failure_name(72), "FFNx refused the exe") == 0);
+    CHECK(strcmp(nx_boot_failure_name(9), "unknown") == 0);
+    return 0;
+}
+
 static int test_nx_env_load(void)
 {
     char path[] = "/tmp/test_nx_env_XXXXXX";
@@ -395,6 +418,7 @@ int main(void)
     fails += test_nx_heap_split();
     fails += test_nx_launch_problem();
     fails += test_nx_launch_refusal();
+    fails += test_nx_boot_failure_message();
     fails += test_nx_env_load();
     fails += test_nx_erpt_window();
     fails += test_nx_marker_time();
