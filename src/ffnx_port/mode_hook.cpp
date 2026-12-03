@@ -1,0 +1,11 @@
+// mode_hook.cpp - the game driver mode for the platform layer (built with the other ffnx_port files).
+#include "common.h"
+#include "globals.h"
+
+// The game's current driver mode for the platform layer's frame-time log (src/nx/nx_frames.c, one histogram per mode);
+// -1 before the first mode. A plain C hook so src/nx includes nothing from FFNx.
+extern "C" int ff7_current_mode(void)
+{
+    struct game_mode *m = getmode_cached();
+    return m ? (int)m->driver_mode : -1;
+}

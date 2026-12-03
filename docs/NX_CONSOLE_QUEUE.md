@@ -72,6 +72,8 @@ Status: **open**. Reads the per-mode frame-time log (M3 Task 4) against the 60 F
   `ouncevk: present/acquire/submit count .. total .. max ..` lines beside them; at the first window
   `nwindowGetPresentInterval` and `vi2QueryDisplayRefreshRate` read-backs. If the criterion fails, the result also
   sets Task 13's resolution-scale decision (a shortfall a setting can fix is fixed in M3; anything else goes to M5).
+  Note: a mode-transition frame (for example a field to battle load) is counted in the new mode, so a battle's max and
+  >25 ms include the transition hitch; the 5 s logging stall itself is excluded and reported as `nx: frames: log took`.
 
 ## Done
 

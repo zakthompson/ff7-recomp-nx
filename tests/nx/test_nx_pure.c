@@ -556,6 +556,27 @@ static int test_frames(void)
     nx_frames_add(&f, 30000, 3);
     CHECK(nx_frames_line(&f, 0, buf, sizeof buf) > 0);
     CHECK(strcmp(buf, "nx: frames: mode 3 n 3 p50 16.6ms p99 30.0ms max 30.0ms >25ms 1 (1/1/0/1/0/0 buckets)") == 0);
+    /* frames_log_stall_excluded: 60 Hz at 31.25 MHz; the window boundary frame, then 40 ms of logging */
+    {
+        const uint64_t hz = 31250000, fr = hz / 60;
+        nx_frames_clock c;
+        nx_frames_clock_rebase(&c, 1000);
+        nx_frames_reset(&f);
+        uint64_t t = 1000;
+        for (int i = 0; i < 301; i++) { t += fr; nx_frames_add(&f, nx_frames_clock_step(&c, t, hz), 1); }
+        CHECK(nx_frames_window_due(&c, t, hz, 5));
+        const uint64_t after = t + hz / 25;   /* the logging took 40 ms */
+        nx_frames_reset(&f);
+        nx_frames_clock_rebase(&c, after);
+        t = after + fr;
+        nx_frames_add(&f, nx_frames_clock_step(&c, t, hz), 1);
+        CHECK(f.over25[0] == 0 && f.max_us[0] < 17000 && !nx_frames_window_due(&c, t, hz, 5));
+        CHECK(nx_frames_window_text(&f, 40000, buf, sizeof buf) > 0 && strstr(buf, "\nnx: frames: log took 40.0ms"));
+    }
+    /* a window over the sample store says so */
+    nx_frames_reset(&f);
+    for (int i = 0; i < NX_FRAMES_SAMPLES + 5; i++) nx_frames_add(&f, 16600, 1);
+    CHECK(nx_frames_line(&f, 0, buf, sizeof buf) > 0 && strstr(buf, " (sampled 1024)"));
     /* the ninth mode is dropped and counted, not a crash */
     nx_frames_reset(&f);
     for (int m = 0; m < NX_FRAMES_MODES + 1; m++) nx_frames_add(&f, 1000, m);

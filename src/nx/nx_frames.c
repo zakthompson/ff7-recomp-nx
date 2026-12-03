@@ -53,7 +53,44 @@ int nx_frames_line(const nx_frames *f, int i, char *buf, size_t n)
                            (unsigned)f->over25[i], (unsigned)f->bucket[i][0], (unsigned)f->bucket[i][1],
                            (unsigned)f->bucket[i][2], (unsigned)f->bucket[i][3], (unsigned)f->bucket[i][4],
                            (unsigned)f->bucket[i][5]);
-    return (r < 0 || (size_t)r >= n) ? 0 : r;
+    if (r < 0 || (size_t)r >= n) return 0;
+    if (f->n[i] > f->nsamples[i]) {   /* percentiles from the first samples only */
+        const int r2 = snprintf(buf + r, n - (size_t)r, " (sampled %u)", (unsigned)NX_FRAMES_SAMPLES);
+        if (r2 < 0 || (size_t)r2 >= n - (size_t)r) return 0;
+        return r + r2;
+    }
+    return r;
+}
+
+uint64_t nx_frames_clock_step(nx_frames_clock *c, uint64_t now, uint64_t freq)
+{
+    const uint64_t dt = (now - c->last) * 1000000ull / freq;
+    c->last = now;
+    return dt;
+}
+
+int nx_frames_window_due(const nx_frames_clock *c, uint64_t now, uint64_t freq, unsigned seconds)
+{
+    return (now - c->win_start) / freq >= seconds;
+}
+
+void nx_frames_clock_rebase(nx_frames_clock *c, uint64_t after_log) { c->last = c->win_start = after_log; }
+
+int nx_frames_window_text(const nx_frames *f, uint64_t last_log_us, char *buf, size_t n)
+{
+    size_t len = 0;
+    buf[0] = 0;
+    for (int i = 0; i < f->nmodes; i++) {
+        const int r = nx_frames_line(f, i, buf + len, n - len);
+        if (!r) break;
+        len += (size_t)r;
+        if (len + 1 < n) { buf[len++] = '\n'; buf[len] = 0; }
+    }
+    if (last_log_us) {
+        const int r = snprintf(buf + len, n - len, "nx: frames: log took %.1fms", last_log_us / 1000.0);
+        if (r > 0 && (size_t)r < n - len) len += (size_t)r;
+    } else if (len && buf[len - 1] == '\n') buf[--len] = 0;
+    return (int)len;
 }
 
 #ifdef __SWITCH__
@@ -72,7 +109,8 @@ int nx_frames_line(const nx_frames *f, int i, char *buf, size_t n)
 #define NX_FRAMES_WINDOW_S 5
 
 static nx_frames g_f;
-static uint64_t g_last_tick, g_win_start;
+static nx_frames_clock g_clk;
+static uint64_t g_last_log_us;
 static int g_started, g_logged_start;
 
 static void log_start(void)
@@ -115,25 +153,26 @@ void nx_frames_tick(int mode)
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
     if (!g_started) {
         g_started = 1;
-        g_last_tick = g_win_start = now;
+        nx_frames_clock_rebase(&g_clk, now);
         return;
     }
-    const uint64_t dt_us = (now - g_last_tick) * 1000000ull / freq;
-    g_last_tick = now;
-    nx_frames_add(&g_f, dt_us, mode);
-    if ((now - g_win_start) / freq < NX_FRAMES_WINDOW_S) return;
+    nx_frames_add(&g_f, nx_frames_clock_step(&g_clk, now, freq), mode);
+    if (!nx_frames_window_due(&g_clk, now, freq, NX_FRAMES_WINDOW_S)) return;
     if (!g_logged_start) {   /* after one window, so the swapchain owns the layer before the display query opens it */
         g_logged_start = 1;
         log_start();
     }
-    char buf[256];
-    for (int i = 0; i < g_f.nmodes; i++)
-        if (nx_frames_line(&g_f, i, buf, sizeof buf)) nx_logf("%s", buf);
+    static char buf[NX_FRAMES_MODES * 192 + 128];
     if (g_f.dropped) nx_logf("nx: frames: %u frame(s) in more than %d modes not counted", (unsigned)g_f.dropped, NX_FRAMES_MODES);
+    if (nx_frames_window_text(&g_f, g_last_log_us, buf, sizeof buf)) nx_logf("%s", buf);
 #ifdef NX_HAVE_OUNCEVK_PROFILE
     log_ouncevk();
 #endif
     nx_frames_reset(&g_f);
-    g_win_start = now;
+    /* the logging above stalled the game thread (fsync): that time is not a frame, so rebase from a fresh tick, and
+     * report it on the next window's line instead (M3-R15) */
+    const uint64_t after = armGetSystemTick();
+    g_last_log_us = (after - now) * 1000000ull / freq;
+    nx_frames_clock_rebase(&g_clk, after);
 }
 #endif

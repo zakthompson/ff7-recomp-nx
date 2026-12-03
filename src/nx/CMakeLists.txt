@@ -126,7 +126,10 @@ if(FF7NX_GAME)
   # nx_platform.c reaches the game's audio-suspend hooks through weak references, which pull no archive member in:
   # named here, their objects are linked (or the link fails), so the focus park never finds them missing.
   target_link_options(ff7-recomp-nx PRIVATE
-    "LINKER:--require-defined=ff7_dsound_suspend" "LINKER:--require-defined=ff7r_ffnx_audio_suspend" "LINKER:--require-defined=ff7_current_mode"
+    "LINKER:--require-defined=ff7_dsound_suspend"
+    "LINKER:--require-defined=ff7r_ffnx_audio_suspend"
+    # ff7_current_mode (src/ffnx_port/mode_hook.cpp) feeds nx_frames_tick's per-mode histogram from nx_platform.c
+    "LINKER:--require-defined=ff7_current_mode"
     "LINKER:-Map=${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.map")
   # Every process exit runs on the main thread (M2-R30): exit, _exit and abort, from any object or archive member,
   # reach nx_exit.c's __wrap_* first; off the main thread they are handed to nx_main's pump. Every thread is
