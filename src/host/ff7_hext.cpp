@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 #include "ff7_paths.h"
+#include "ff7_rename.h"
 #include "guest_alloc.h"
 #include "guest_mem.h"
 #include "hext.hpp"
@@ -196,7 +197,7 @@ void write_status() {
         std::fprintf(f, "%s\t%s\t%s\t%d\t%d\t%d\t%d\n", r.mod.c_str(), r.file.c_str(), r.state.c_str(),
                      r.data, r.lifted, r.interpreted, r.none);
     std::fclose(f);
-    std::rename(tmp.c_str(), g_status_path.c_str());
+    ff7_rename_replace(tmp.c_str(), g_status_path.c_str());
 }
 
 void record(const std::string &mod, const std::string &file, const char *state, const Ctx &before, const Ctx &after) {

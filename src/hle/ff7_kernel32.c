@@ -296,6 +296,7 @@ static void k_DeleteFileA(void) {
     char hp[1024]; const char *p = hle_host_path(ASTR(0), hp, sizeof hp);
     RET(p && unlink(p) == 0, 1);
 }
+/* Win32 MoveFile fails when the target exists: Horizon's rename already does, POSIX's would overwrite, so no replace helper here. */
 static void k_MoveFileA(void) {
     char a[1024], b[1024];
     const char *pa = hle_host_path(ASTR(0), a, sizeof a), *pb = hle_host_path(ASTR(1), b, sizeof b);

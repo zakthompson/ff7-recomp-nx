@@ -21,6 +21,7 @@
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <errno.h>
+#include "ff7_rename.h"
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -910,8 +911,8 @@ static int write_file(const char *path, const ss_header *h, const uint8_t *raw, 
     deflateEnd(&z);
     ok = (fclose(f) == 0) && ok;
     if (!ok) { remove(tmp); *why = "cannot write the file (disk full?)"; return -1; }
-    rename(path, bak);
-    if (rename(tmp, path) != 0) { *why = "cannot replace the file"; return -1; }
+    /* Horizon's rename does not overwrite: ff7_replace_keep_bak (src/host/ff7_rename.h) */
+    if (ff7_replace_keep_bak(tmp, path, bak) != 0) { remove(tmp); *why = "cannot replace the file"; return -1; }
     return 0;
 }
 

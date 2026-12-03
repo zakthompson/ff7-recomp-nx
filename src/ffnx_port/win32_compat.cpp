@@ -15,6 +15,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include "../host/ff7_rename.h"
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
@@ -266,7 +267,12 @@ BOOL IsChild(HWND, HWND) { return FALSE; }
 BOOL WaitMessage(void) { sched_yield(); return TRUE; }
 LSTATUS RegSetValueExA(HKEY, LPCSTR, DWORD, DWORD, const BYTE *, DWORD) { return ERROR_FILE_NOT_FOUND; }
 LSTATUS RegFlushKey(HKEY) { return ERROR_SUCCESS; }
-BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD) { return rename(from, to) == 0; }
+// MOVEFILE_REPLACE_EXISTING replaces the target (Horizon's rename would not); without it the move fails when the target exists, as on Windows.
+BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) {
+    if (flags & 0x1) return ff7_rename_replace(from, to) == 0;
+    if (access(to, F_OK) == 0) return FALSE;
+    return rename(from, to) == 0;
+}
 char *StrStrIA(const char *hay, const char *needle) { return (char *)strcasestr(hay, needle); }
 BOOL AdjustWindowRect(LPRECT, DWORD, BOOL) { return TRUE; }
 

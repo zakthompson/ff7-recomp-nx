@@ -22,6 +22,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../host/ff7_rename.h"
 #if defined(__ANDROID__)
 #include <sys/system_properties.h>
 #endif
@@ -151,6 +152,6 @@ void ff7r_pcache_write(const char *basedir, uint64_t id, const void *data, uint3
     if (!f) return;
     const bool ok = fwrite(data, 1, size, f) == size;
     if (fclose(f) != 0 || !ok) { unlink(tmp.c_str()); return; }
-    if (rename(tmp.c_str(), p.c_str()) != 0) { unlink(tmp.c_str()); return; }
+    if (ff7_rename_replace(tmp.c_str(), p.c_str()) != 0) { unlink(tmp.c_str()); return; }
     ++g_stored;
 }

@@ -31,6 +31,7 @@
 #else
 #include <dirent.h>
 #include <unistd.h>
+#include "../host/ff7_rename.h"
 #endif
 
 namespace ff7mods {
@@ -826,8 +827,11 @@ struct AnimCache {
         ok = std::fclose(f) == 0 && ok;
 #if defined(_WIN32)
         if (ok) std::remove(path.c_str());
-#endif
         if (!ok || std::rename(tmp.c_str(), path.c_str()) != 0) std::remove(tmp.c_str());
+#else
+        // (rename over an existing file fails on Horizon: ff7_rename_replace is rename() everywhere else)
+        if (!ok || ff7_rename_replace(tmp.c_str(), path.c_str()) != 0) std::remove(tmp.c_str());
+#endif
     }
     static uint32_t checksum(const std::vector<uint8_t> &d) {
         uint32_t h = 2166136261u;
