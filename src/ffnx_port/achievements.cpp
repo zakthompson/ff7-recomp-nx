@@ -28,6 +28,7 @@
 #include "common.h"
 #include "globals.h"
 #include "log.h"
+#include "ff7_paths.h"
 #include "ff7.h"
 #include "rc_runtime.h"
 
@@ -238,9 +239,9 @@ extern "C" void ff7_achievements_reset() {
 extern "C" void ff7_achievements_frame() {
     if (!g_inited) {
         g_inited = true;
-        char cwd[512];
-        if (!getcwd(cwd, sizeof cwd)) return;
-        g_dir = std::string(cwd) + "/../achievements";
+        char dir[600];
+        if (ff7_paths_parent(dir, sizeof dir, "achievements") != 0) return;
+        g_dir = dir;
         mkdir(g_dir.c_str(), 0775);
         rc_runtime_init(&g_rt);
         load_set();

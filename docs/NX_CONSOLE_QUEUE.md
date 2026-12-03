@@ -29,6 +29,10 @@ Status: **open**. Verifies the `__syscall_thread_detach` signature assumption (p
   thread(s)` in nx.log.
 - **Required game-NRO observation:** in any game run that saves or loads a state, nx.log shows `nx: reaped N
   detached thread(s)` and no `join left the detached thread` line.
+- **Also (M3 Task 2, sdmc paths beside `game/`):** with the staged `sdmc:/ff7-recomp-nx/boosters.txt`, ff7.log shows
+  `[boosters] defaults:` and an `[achievements] N in the set` line (both found by `ff7_paths_parent`, no `..`), and
+  `sdmc:/ff7-recomp-nx/achievements/ff7-local.txt` exists afterwards. If `[boosters] defaults:` is missing, the parent
+  of `sdmc:/ff7-recomp-nx/game` did not resolve.
 
 ## Done
 

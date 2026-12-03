@@ -5,6 +5,7 @@
 #define FF7_HLE_H
 #include <stdint.h>
 #include "win32hle.h"
+#include "ff7_paths.h"
 
 #ifdef __cplusplus
 extern "C" {

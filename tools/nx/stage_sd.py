@@ -15,6 +15,8 @@ stage writes <out>/sd/, laid out as the SD card's root (docs/NX_NOTES.md, the M2
                                            (GameInstall.writeFfnxToml, at its defaults) and M2's console settings
     FFNx.*.toml, lighting/config.toml      FFNx's data tables and its lighting table, as the Android launcher
     save/                                  the game's save folder, empty (the NRO makes it if a sync never sent it)
+  ff7-recomp-nx/boosters.txt               beside game/, written only if absent (ruling M3-R1)
+  ff7-recomp-nx/{mods,savestates,achievements}/   empty folders beside game/ (the NRO makes them too)
 The NRO writes its own logs to ff7-recomp-nx/logs/ on the card (nx.log, ff7.log, ff7.prev.log, crash.txt), except
 FFNx.log, which FFNx writes to its working folder: ff7-recomp-nx/game/FFNx.log.
 The install is the Steam release of FINAL FANTASY VII (app 3837340) and is only read. Staging is incremental: a file
@@ -58,6 +60,10 @@ FFNX_OVERRIDES = [
     ("trace_music", "true"),
     ("trace_sfx", "true"),
 ]
+
+
+# boosters.txt beside game/ (src/ffnx_port/boosters.cpp read_defaults): the stock values, one per line
+BOOSTERS_DEFAULT = b"speed=1\nencounters=on\nbattle=off\n"
 
 
 class StageError(Exception):
@@ -166,6 +172,14 @@ def stage(install, out, nro=None, shaders=None, misc=None):
     if os.path.isfile(lighting):   # FFNx reads its lighting table from lighting/config.toml (GameInstall.writeLightingConfig)
         with open(lighting, "rb") as f:
             c.write(f.read(), os.path.join(game, "lighting", "config.toml"))
+    # M3-R1: the folders beside game/ (empty: a sync sends files only, the NRO makes them too) and boosters.txt, kept if
+    # already staged (it holds the player's own choices)
+    root = os.path.join(sd, "ff7-recomp-nx")
+    for d in ("mods", "savestates", "achievements"):
+        os.makedirs(os.path.join(root, d), exist_ok=True)
+    boosters = os.path.join(root, "boosters.txt")
+    if not os.path.exists(boosters):
+        c.write(BOOSTERS_DEFAULT, boosters)
     print(f"staged {sd}: {c.copied} copied, {c.unchanged} unchanged, {c.bytes / 1048576:.1f} MB in all "
           f"(game folder {GAME_DIR}, NRO {NRO_DIR}/{NRO_NAME})")
     return c

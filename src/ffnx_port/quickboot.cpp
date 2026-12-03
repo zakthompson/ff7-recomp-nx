@@ -21,6 +21,7 @@
 #include "common.h"
 #include "globals.h"
 #include "log.h"
+#include "ff7_paths.h"
 #include "ff7/defs.h"
 #include "ff7_savestate.h"
 
@@ -61,22 +62,21 @@ bool have_saves() {
 
 // Save-state slot `slot` ("3", or "current": savestates/current.txt) exists?
 bool have_state(const char *slot) {
-    char cwd[1024], path[1100];
-    if (!getcwd(cwd, sizeof cwd)) return false;
+    char path[1100], name[64];
     int k = std::atoi(slot);
     if (!k && std::strcmp(slot, "current")) {                 // a named state (tests)
-        std::snprintf(path, sizeof path, "%s/../savestates/%s.ff7s", cwd, slot);
-        return access(path, R_OK) == 0;
+        std::snprintf(name, sizeof name, "savestates/%s.ff7s", slot);
+        return ff7_paths_parent(path, sizeof path, name) == 0 && access(path, R_OK) == 0;
     }
     if (!k) {
-        std::snprintf(path, sizeof path, "%s/../savestates/current.txt", cwd);
         k = 1;
-        if (std::FILE *f = (std::fopen)(path, "rb")) { if (std::fscanf(f, "%d", &k) != 1) k = 1; std::fclose(f); }
-        std::snprintf(path, sizeof path, "%s/../savestates/quick.ff7s", cwd);
-        if (k == 1 && access(path, R_OK) == 0) return true;   // not migrated to slot 1 yet
+        if (ff7_paths_parent(path, sizeof path, "savestates/current.txt") == 0)
+            if (std::FILE *f = (std::fopen)(path, "rb")) { if (std::fscanf(f, "%d", &k) != 1) k = 1; std::fclose(f); }
+        if (k == 1 && ff7_paths_parent(path, sizeof path, "savestates/quick.ff7s") == 0 && access(path, R_OK) == 0)
+            return true;                                      // not migrated to slot 1 yet
     }
-    std::snprintf(path, sizeof path, "%s/../savestates/slot%02d.ff7s", cwd, k);
-    return access(path, R_OK) == 0;
+    std::snprintf(name, sizeof name, "savestates/slot%02d.ff7s", k);
+    return ff7_paths_parent(path, sizeof path, name) == 0 && access(path, R_OK) == 0;
 }
 
 int read_target() {
@@ -86,9 +86,8 @@ int read_target() {
     else {
         // files/quickboot.txt, beside the game folder the process runs in; a host path, so
         // around FFNx's fopen (which maps game paths)
-        char cwd[1024], path[1100];
-        if (getcwd(cwd, sizeof cwd)) {
-            std::snprintf(path, sizeof path, "%s/../quickboot.txt", cwd);
+        char path[1100];
+        if (ff7_paths_parent(path, sizeof path, "quickboot.txt") == 0) {
             if (std::FILE *f = (std::fopen)(path, "rb")) {
                 size_t n = std::fread(buf, 1, sizeof buf - 1, f);
                 buf[n] = 0;

@@ -196,11 +196,8 @@ static void ss_paths(void) {
         fprintf(stderr, "[savestate] FF7_SAVESTATE_DIR: states in %s\n", g_dir);
         return;
     }
-    char cwd[900];
-    if (!getcwd(cwd, sizeof cwd)) { snprintf(g_dir, sizeof g_dir, "savestates"); return; }
-    char *slash = strrchr(cwd, '/');
-    if (slash) *slash = 0;                    /* the process runs in <files>/game */
-    snprintf(g_dir, sizeof g_dir, "%s/savestates", cwd);
+    /* the process runs in <files>/game */
+    if (ff7_paths_parent(g_dir, sizeof g_dir, "savestates") != 0) snprintf(g_dir, sizeof g_dir, "savestates");
     mkdir(g_dir, 0775);
 }
 #define SS_SLOTS 10

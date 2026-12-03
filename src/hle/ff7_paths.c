@@ -21,6 +21,7 @@
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <dirent.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,7 @@
 #include <unistd.h>
 #include "win32hle.h"
 #include "mods.h"
+#include "ff7_paths.h"
 
 static int path_trace = -1;
 
@@ -80,6 +82,29 @@ int ff7_set_guest_cwd(const char *guest_path) {
     snprintf(g_cwd, sizeof g_cwd, "%s", strcmp(host, ".") ? host : "");
     if (path_trace > 0) fprintf(stderr, "[path] cwd %s -> %s\n", guest_path, g_cwd[0] ? g_cwd : ".");
     return 0;
+}
+
+/* <parent of dir>/<name>: dir with its last component removed ("sdmc:/ff7-recomp-nx/game" ->
+ * "sdmc:/ff7-recomp-nx/<name>"), never "..", which has not been checked on Horizon's sdmc. 0, or -1
+ * if dir has no parent component or the result does not fit in n bytes (out is then "").
+ */
+int ff7_paths_parent_from(const char *dir, char *out, size_t n, const char *name) {
+    if (!out || !n) return -1;
+    out[0] = 0;
+    if (!dir || !name) return -1;
+    const char *slash = strrchr(dir, '/');
+    if (!slash) return -1;
+    size_t keep = (size_t)(slash - dir);   /* the parent, without its trailing '/' ("/game" -> "") */
+    int w = snprintf(out, n, "%.*s/%s", (int)keep, dir, name);
+    if (w < 0 || (size_t)w >= n) { out[0] = 0; return -1; }
+    return 0;
+}
+
+/* <parent of the process's working directory (the game folder)>/<name>. */
+int ff7_paths_parent(char *out, size_t n, const char *name) {
+    char cwd[1024];
+    if (!getcwd(cwd, sizeof cwd)) { if (out && n) out[0] = 0; return -1; }
+    return ff7_paths_parent_from(cwd, out, n, name);
 }
 
 /* "sdmc:/..." (Horizon's SD card), "usb:/...": a device prefix of two or more characters then

@@ -111,7 +111,27 @@ def test_stage_layout(fake):
     assert (game / "save").is_dir() and os.listdir(game / "save") == []
     # nothing else at the top of the SD card
     assert sorted(os.listdir(sd)) == ["ff7-recomp-nx", "switch"]
-    assert sorted(os.listdir(sd / "ff7-recomp-nx")) == ["game"]
+    assert sorted(os.listdir(sd / "ff7-recomp-nx")) == ["achievements", "boosters.txt", "game", "mods", "savestates"]
+
+
+def test_m3_dirs_created(fake):
+    """M3-R1: mods/, savestates/ and achievements/ beside game/ (empty: a sync sends files only, the NRO makes them
+    too), and boosters.txt beside game/, not inside it."""
+    stage(fake)
+    root = fake["out"] / "sd" / "ff7-recomp-nx"
+    for d in ("mods", "savestates", "achievements"):
+        assert (root / d).is_dir() and os.listdir(root / d) == [], d
+    assert (root / "boosters.txt").is_file()
+    assert not (root / "game" / "boosters.txt").exists()
+
+
+def test_boosters_not_overwritten(fake):
+    """A boosters.txt already staged (the player's own) is kept by a restage."""
+    stage(fake)
+    b = fake["out"] / "sd" / "ff7-recomp-nx" / "boosters.txt"
+    b.write_bytes(b"speed=3\n")
+    stage(fake)
+    assert b.read_bytes() == b"speed=3\n"
 
 
 def test_ffnx_toml_overrides(fake):

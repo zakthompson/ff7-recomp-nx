@@ -18,6 +18,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "ff7_paths.h"
 #include "guest_alloc.h"
 #include "guest_mem.h"
 #include "hext.hpp"
@@ -244,13 +245,9 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
 
 extern "C" void ff7_hext_apply_mods(void) {
     Ctx c;
-    {   // <game>/../mods/hext_status.txt (the process runs in the game folder), next to profile.xml
-        char cwd[1024];
-        if (getcwd(cwd, sizeof cwd)) {
-            std::string p = cwd;
-            size_t slash = p.rfind('/');
-            if (slash != std::string::npos) g_status_path = p.substr(0, slash) + "/mods/hext_status.txt";
-        }
+    {   // <game>/../mods/hext_status.txt (ff7_paths_parent) (the process runs in the game folder), next to profile.xml
+        char sp[1100];
+        if (ff7_paths_parent(sp, sizeof sp, "mods/hext_status.txt") == 0) g_status_path = sp;
         std::lock_guard<std::mutex> lk(g_rows_lock);
         g_rows.clear();
         write_status();                              // an empty file: no hext this run
@@ -263,7 +260,9 @@ extern "C" void ff7_hext_apply_mods(void) {
     // the main menu builds its lock mask from the save data, then always unlocks Quit
     // (and cx, 0xFBFF at 0x6CA3F5). Clearing the Save bit (0x200) there as well unlocks Save
     // everywhere, without changing what is saved.
-    if (FILE *f = std::fopen("../boosters.txt", "rb")) {
+    char boosters_path[1100];
+    if (ff7_paths_parent(boosters_path, sizeof boosters_path, "boosters.txt") != 0) boosters_path[0] = 0;
+    if (FILE *f = boosters_path[0] ? std::fopen(boosters_path, "rb") : nullptr) {
         char line[64];
         bool on = false;
         while (std::fgets(line, sizeof line, f)) on |= !std::strncmp(line, "saveanywhere=on", 15);

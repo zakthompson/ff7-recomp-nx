@@ -138,14 +138,10 @@ int ff7_boot_and_run(const char *game_dir) {
     /* 7th Heaven mods: <game>/../mods/profile.xml (the launcher writes it), archive entries
      * extracted to <game>/../modcache on first use. No profile = no mods. */
     {
-        char cwd[1024], profile[1100], cache[1100];
-        if (getcwd(cwd, sizeof cwd)) {
-            char *slash = strrchr(cwd, '/');
-            if (slash) *slash = 0;
-            snprintf(profile, sizeof profile, "%s/mods/profile.xml", cwd);
-            snprintf(cache, sizeof cache, "%s/modcache", cwd);
+        char profile[1100], cache[1100];
+        if (ff7_paths_parent(profile, sizeof profile, "mods/profile.xml") == 0 &&
+            ff7_paths_parent(cache, sizeof cache, "modcache") == 0)
             ff7_mods_load(profile, cache);
-        }
     }
     const long long t_mods = boot_ms();
     uint32_t arena_lo, arena_hi, vm_lo, vm_hi;

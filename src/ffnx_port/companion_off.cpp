@@ -14,4 +14,12 @@ void ffnx_companion_frame_begin() {
 bool ffnx_companion_take_draw(uint16_t *) { return false; }        // nothing is routed to a second view
 bool ffnx_companion_extra_view(uint16_t *) { return false; }
 void ffnx_companion_route_2d(const struct nvertex *, uint32_t) {}   // battle windows stay on the one screen
-extern "C" void ff7_companion_frame() {}
+// The two per-frame engine features that are not companion UI (src/ffnx_port/boosters.cpp,
+// achievements.cpp): Android's ff7_companion_frame (companion.cpp) also ticks the bottom-screen
+// state, which has no place in this build.
+extern "C" void ff7_boosters_frame();
+extern "C" void ff7_achievements_frame();
+extern "C" void ff7_companion_frame() {
+    ff7_boosters_frame();
+    ff7_achievements_frame();
+}

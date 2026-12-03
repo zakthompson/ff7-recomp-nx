@@ -53,6 +53,17 @@ std::string join(const std::string &a, const std::string &b) {
     if (b.empty()) return a;
     return a.back() == '/' ? a + b : a + "/" + b;
 }
+// <parent of dir>/<name> by removing dir's last component, not by appending "..": a path with ".."
+// has not been checked on Horizon's sdmc (ff7_paths_parent does the same for the working directory;
+// this file also builds in host tests without the HLE). A one-component relative dir ("data") has
+// the working directory as its parent; only "." (the profile in the working directory) has none
+// to name, and ".." is the fallback there.
+std::string sibling(const std::string &dir, const std::string &name) {
+    size_t s = dir.rfind('/');
+    if (s == 0) return "/" + name;
+    if (s != std::string::npos) return join(dir.substr(0, s), name);
+    return dir.empty() || dir == "." ? join("..", name) : name;
+}
 void mkdirs(const std::string &path) {
     for (size_t i = 1; i <= path.size(); i++) {
         if (i == path.size() || path[i] == '/') {
@@ -995,7 +1006,7 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
         size_t a = s.find_first_not_of(" \t\r\n\""), b = s.find_last_not_of(" \t\r\n\"");
         return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
     };
-    if (std::FILE *tf = std::fopen(join(base, "../game/FFNx.toml").c_str(), "rb")) {
+    if (std::FILE *tf = std::fopen(sibling(base, "game/FFNx.toml").c_str(), "rb")) {
         char line[512];
         while (std::fgets(line, sizeof line, tf)) {
             std::string l = line;
@@ -1250,13 +1261,13 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     // The mod.xml at a mod's root is metadata, never a game file.
     g.map.erase("mod.xml");
     const auto t_listed = std::chrono::steady_clock::now();
-    drop_interpolated_animations(join(base, "../game"), join(base, "../modanims.bin"));
+    drop_interpolated_animations(sibling(base, "game"), sibling(base, "modanims.bin"));
     const auto t_end = std::chrono::steady_clock::now();
     auto ms = [](auto d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); };
     std::fprintf(stderr, "[mods] %zu mod(s), %zu game paths replaced (file lists %lld ms, animations %lld ms)\n",
                  g.mods.size(), g.map.size(), ms(t_listed - t_begin), ms(t_end - t_listed));
     prune_cache(g.cache, keep);
-    start_cache_limit(join(base, ".."), g.cache, keep);
+    start_cache_limit(sibling(base, ""), g.cache, keep);
     return 0;
 }
 

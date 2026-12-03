@@ -16,6 +16,7 @@
 #include "gamehacks.h"
 #include "renderer.h"
 #include "log.h"
+#include "ff7_paths.h"
 #include "cfg.h"
 #include "ff7.h"
 #include "ff7_savestate.h"
@@ -86,9 +87,8 @@ int g_speed_steps = 0;
 // files/boosters.txt beside the game folder (as quickboot.txt): "speed=3" (or 1.5),
 // "encounters=off", "battle=on", one per line. Written by the launcher at Play.
 void read_defaults() {
-    char cwd[512], path[600];
-    if (!getcwd(cwd, sizeof cwd)) return;
-    std::snprintf(path, sizeof path, "%s/../boosters.txt", cwd);
+    char path[600];
+    if (ff7_paths_parent(path, sizeof path, "boosters.txt") != 0) return;
     FILE *f = fopen(path, "rb");   // the prelude maps fopen (a host path passes through)
     if (!f) return;
     char line[64];

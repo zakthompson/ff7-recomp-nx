@@ -33,6 +33,7 @@ extern const ff7_fn_extent_t ff7_fn_extents[1] = {};
 extern const uint32_t ff7_fn_extent_count = 0;
 int ff7_interp_mark(uint32_t) { return -1; }
 uint32_t ff7_interp_function_of(uint32_t) { return 0; }
+const char *ff7_mods_redirect(const char *, char *, unsigned) { return nullptr; }   // ff7_paths.c (linked for ff7_paths_parent)
 void mach_enter(void) {}
 void mach_leave(void) {}
 void ff7_hext_apply_mods(void);

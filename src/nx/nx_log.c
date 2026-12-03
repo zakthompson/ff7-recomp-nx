@@ -84,6 +84,7 @@ int nx_log_init(void)
 {
     mkdir(NX_DIR, 0777);
     mkdir(NX_DIR "/config", 0777);
+    mkdir(NX_DIR "/mods", 0777);   /* hext_status.txt goes here (ff7_hext.cpp); the stage step makes it too */
     mkdir(NX_LOG_DIR, 0777);
     int stale = 0;
     if (FILE *old = fopen(NX_LOG_DIR "/running", "r")) {   /* the marker holds the previous boot's time */

@@ -236,8 +236,10 @@ deleted in the fork. Companion hooks inside shared files (`ffnx_display.cpp`, `b
   48 kHz in place of AAudio. The game pauses when it goes to the background
   (`appletGetFocusState`): audio stops and the game thread waits, as on Android's surface loss.
 - **Files.**
-  - `sdmc:/ff7-recomp-nx/`: `game/` (data, built image), `mods/`, `downloads/`, `save/`,
-    `states/`, `logs/`, `steam/`, `config/`.
+  - `sdmc:/ff7-recomp-nx/` (as built, M3-R1): `game/` (data, built image, `game/save/` for FF7's
+    own saves), `savestates/`, `mods/`, `achievements/`, `logs/`, `config/`, with `boosters.txt`,
+    `quickboot.txt` and `modcache.txt` beside `game/`. (`downloads/` and `steam/` arrive with the
+    launcher, M4+.)
   - Paths go through `ff7_paths.c` as on Android.
   - The NROs sit in `sdmc:/switch/ff7-recomp-nx/`.
 - **Crash handler.** Map the libnx exception handler onto `ff7_crash.c`'s report (guest
