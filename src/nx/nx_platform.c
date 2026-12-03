@@ -169,9 +169,7 @@ static HidNpadIdType g_rum_id;
 static u32 g_rum_style;
 static HidVibrationDeviceHandle g_rum_h[RUM_MAX_HANDLES];
 static int g_rum_n;
-static HidVibrationValue g_rum_cur;              /* the value last sent */
-static int g_rum_active;                         /* a non-neutral value is out */
-static uint64_t g_rum_deadline_us;               /* 0: none */
+static nx_rumble_state g_rum;                    /* the value last sent, whether it is non-neutral, its deadline */
 static unsigned g_rum_fail;
 
 static uint64_t rum_now_us(void) { return armTicksToNs(armGetSystemTick()) / 1000; }
@@ -212,12 +210,12 @@ static void rum_send_locked(const HidVibrationValue *v)
 
 static void rum_neutral_locked(void)
 {
-    HidVibrationValue z;
-    nx_rumble_map(0, &z);
-    if (g_rum_active) rum_send_locked(&z);
-    g_rum_cur = z;
-    g_rum_active = 0;
-    g_rum_deadline_us = 0;
+    if (g_rum.active) {
+        HidVibrationValue z;
+        nx_rumble_map(0, &z);
+        rum_send_locked(&z);
+    }
+    nx_rumble_state_neutral(&g_rum);
 }
 
 /* g_rum_lock held. Starts the back end on the first call, and re-initialises the handles when the pad's id or style
@@ -237,8 +235,7 @@ static int rum_refresh_locked(HidNpadIdType id, u32 style)
     }
     if (g_rum_state < 0) return 0;
     if (g_rum_have_key && id == g_rum_id && style == g_rum_style) return 1;
-    const HidVibrationValue keep = g_rum_cur;
-    const int was_active = g_rum_active;
+    const nx_rumble_state keep = g_rum;   /* value, active and deadline: a timed rumble must still end after the swap */
     rum_neutral_locked();   /* the old handles go quiet before they are replaced */
     g_rum_have_key = 1;     /* set even on failure: a failing style is not retried every frame, only when it changes */
     g_rum_id = id;
@@ -266,11 +263,7 @@ static int rum_refresh_locked(HidNpadIdType id, u32 style)
         nx_logf("nx: rumble: device %d: type %u position %u mounted %d (info rc 0x%x, mounted rc 0x%x)", i, (unsigned)info.type,
                 (unsigned)info.position, (int)mounted, (unsigned)r1, (unsigned)r2);
     }
-    if (was_active) {   /* the pad changed under a rumble in progress: it continues on the new handles */
-        rum_send_locked(&keep);
-        g_rum_cur = keep;
-        g_rum_active = 1;
-    }
+    if (nx_rumble_state_carry(&g_rum, &keep)) rum_send_locked(&g_rum.cur);   /* the rumble in progress continues on the new handles */
     return 1;
 }
 
@@ -284,10 +277,10 @@ static void rum_apply(const HidVibrationValue *v, uint64_t deadline_us)
         if (v->amp_low <= 0.0f && v->amp_high <= 0.0f) {
             rum_neutral_locked();
         } else {
-            if (!g_rum_active || memcmp(&g_rum_cur, v, sizeof *v) != 0) rum_send_locked(v);
-            g_rum_cur = *v;
-            g_rum_active = 1;
-            g_rum_deadline_us = deadline_us;
+            if (!g_rum.active || memcmp(&g_rum.cur, v, sizeof *v) != 0) rum_send_locked(v);
+            g_rum.cur = *v;
+            g_rum.active = 1;
+            g_rum.deadline_us = deadline_us;
         }
     }
     mutexUnlock(&g_rum_lock);
@@ -301,7 +294,7 @@ void nx_rumble_tick(void)
     mutexLock(&g_rum_lock);
     if (g_rum_state > 0) {   /* not started (no rumble asked for yet) or off: nothing to refresh or stop */
         rum_refresh_locked(id, style);
-        if (g_rum_active && nx_rumble_due(rum_now_us(), g_rum_deadline_us)) rum_neutral_locked();
+        if (g_rum.active && nx_rumble_due(rum_now_us(), g_rum.deadline_us)) rum_neutral_locked();
     }
     mutexUnlock(&g_rum_lock);
 }
@@ -309,7 +302,7 @@ void nx_rumble_tick(void)
 void nx_rumble_neutral(const char *why)
 {
     mutexLock(&g_rum_lock);
-    if (g_rum_active) {
+    if (g_rum.active) {
         rum_neutral_locked();
         nx_logf("nx: rumble: neutral (%s)", why);
     }

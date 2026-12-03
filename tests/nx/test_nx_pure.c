@@ -616,6 +616,21 @@ static int test_rumble(void)
     CHECK(nx_rumble_deadline(100, 0) == 0);          /* ms 0: no deadline */
     CHECK(nx_rumble_deadline(100, 165) == 100 + 165000);
     CHECK(nx_rumble_deadline(100, -4) == 0);
+    /* rumble_deadline_survives_style_change: the state saved before a handle re-init comes back with its deadline */
+    nx_rumble_state st, keep;
+    nx_rumble_state_neutral(&st);
+    CHECK(!st.active && st.deadline_us == 0 && st.cur.amp_low == 0.0f && st.cur.freq_high == 320.0f);
+    nx_rumble_map(255, &st.cur);
+    st.active = 1;
+    st.deadline_us = nx_rumble_deadline(1000, 450);
+    keep = st;
+    nx_rumble_state_neutral(&st);                        /* what the re-init does first */
+    CHECK(nx_rumble_state_carry(&st, &keep) == 1);
+    CHECK(st.active && st.deadline_us == keep.deadline_us && st.deadline_us == 1000 + 450000 && st.cur.amp_low == 1.0f);
+    CHECK(nx_rumble_due(1000 + 450000, st.deadline_us)); /* so the tick still stops it */
+    nx_rumble_state_neutral(&keep);                      /* an idle pad carries nothing over */
+    nx_rumble_state_neutral(&st);
+    CHECK(nx_rumble_state_carry(&st, &keep) == 0 && !st.active && st.deadline_us == 0);
     return 0;
 }
 

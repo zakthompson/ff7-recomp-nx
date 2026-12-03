@@ -31,3 +31,17 @@ int nx_rumble_due(uint64_t now_us, uint64_t deadline_us)
 {
     return deadline_us != 0 && now_us >= deadline_us;
 }
+
+void nx_rumble_state_neutral(nx_rumble_state *st)
+{
+    nx_rumble_map(0, &st->cur);
+    st->active = 0;
+    st->deadline_us = 0;
+}
+
+int nx_rumble_state_carry(nx_rumble_state *st, const nx_rumble_state *saved)
+{
+    if (!saved->active) return 0;
+    *st = *saved;
+    return 1;
+}
