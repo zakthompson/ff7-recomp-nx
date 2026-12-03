@@ -115,8 +115,10 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
   sampled on both channels from the first frame and remembered (a track that played only
   briefly counts); the fallback waits 40 s; and a Down press that leaves the cursor where it was
   is tried again, logged (`[nx-test] the cursor is still 1 500 ms after Down press 1 of 5:
-  pressing Down again`), up to 5 presses. A passing run's output is unchanged: one press,
-  `cursor 1 -> 0`.
+  pressing Down again`), up to 5 presses. On the console a passing run makes one press
+  (`cursor 1 -> 0`). On the back-burner Mac (background QoS, low frame rate) the first press is
+  often dropped and the retry line appears; that still passes. The retry can also hide a
+  1 -> 0 -> 1 double move (M2-R37, M3 test polish).
 - **The title opens on Continue, and a 250 ms Down moved the cursor twice.** The cursor is 1
   when the title appears (no save files), and the menu repeats a held direction after ~150 ms
   (9 frames at 60 FPS) and wraps: Down held 250 ms went 1 -> 0 -> 1 (`cursor 1 -> 1`, exit 3).
@@ -290,8 +292,8 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
 The game NRO ran on the Switch 2 under KaiHEN, launched in title takeover, in two automatic runs
 (`FF7_TEST_TITLE=1` in `sdmc:/ff7-recomp-nx/config/env.txt`) and one manual run. **M2's exit
 test passed:** the title screen came up with its music, and the cursor moved. Round 2's build is
-v2.0.10-76-g78d3822. The exit-path fixes that followed it (e1885e5) need one more confirmation
-run, which goes with the final review.
+v2.0.10-76-g78d3822. The final review's fixes were confirmed on the console with
+v2.0.10-85-gba9ce19 (rounds 3 and 4, below).
 
 - **Boot time (round 2; round 1 matched within 0.1 s):**
   - first frame (screen 15): 2989 ms after start;
@@ -315,6 +317,20 @@ run, which goes with the final review.
     only if every tracked thread has ended. In round 2: 6 made, 6 ended, and the parked game
     thread left and was closed. `svcExitProcess` (and its dialog) stays as the last resort, also
     used when the 15 s teardown watchdog fires.
+- **Round 3 (v2.0.10-85-gba9ce19, final confirmation):** three launches, all clean returns to
+  hbmenu. The last one started docked at 3840x2160 and was undocked to 1920x1080 mid-run
+  (`bgfx::reset` handled it; the host heap stayed at about 2.1 GB free of 3 GB), with HOME and
+  back. First frame 2817 ms; credits music at 10.6 s; title at 31.3 s, later than usual because
+  of the dock and HOME pauses; cursor 1 -> 0 on one press. The exit log now counts the threads
+  ("all 9 thread(s) made have ended") before "guest window release begins", then releases the
+  window and restores the heap.
+- **Round 4 (boot-failure dialog):** a 64-byte junk file put over `ff7_en.exe`. The game thread
+  returned 71; main showed the error applet ("ff7_en.exe could not be loaded (boot error 71)
+  …"); after OK, 1 thread made and ended, window released, heap restored, clean return to
+  hbmenu. Zak: the wording is a bit verbose but fine (trim in M3 polish). The real exe was put
+  back and its checksum checked.
+- **Not testable on KaiHEN:** the early launch refusal (a priority-200 constructor that runs
+  before FFNx's statics) needs a non-takeover launch (M2-R29, Switch 1 work).
 - **HOME → Close** still ends with `svcExitProcess` on the applet's exit request (M2-R22), with no
   dialog.
 - **Save folder:** FFNx needs `game/save` to exist (`COULD NOT CHANGE TO DIRECTORY C:\FF7\save`
