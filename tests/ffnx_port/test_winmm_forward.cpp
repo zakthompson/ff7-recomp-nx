@@ -5,11 +5,14 @@
 //   own_timer_not_forwarded   a timer FFNx made itself is killed in win32_compat; a guest timer with the
 //                             same number as nothing is untouched
 //   unknown_id_reports        an id nobody owns reports failure (not success)
+//   kill_logged_once_per_id   the forward's "[winmm] timeKillEvent(N)" line is logged once per timer id
 // Host test: win32_compat.cpp and ff7_winmm.c are compiled for real (tools/test_ffnx_abi.sh); the
 // symbols they need from the rest of the port are stubbed below.
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <unistd.h>
 #include <mmsystem.h>
 #include "guest_mem.h"
 
@@ -52,11 +55,39 @@ static void unknown_id_reports() {
     CHECK(timeKillEvent(0) != 0);
 }
 
+// stderr into a file for the duration of fn; returns how many times needle appears in what was written
+template <class F> static int count_in_stderr(F fn, const char *needle) {
+    char path[] = "/tmp/ff7_winmm_logXXXXXX";
+    const int fd = mkstemp(path);
+    if (fd < 0) return -1;
+    std::fflush(stderr);
+    const int saved = dup(2);
+    dup2(fd, 2);
+    fn();
+    std::fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    char text[4096] = {0};
+    const ssize_t n = pread(fd, text, sizeof text - 1, 0);
+    close(fd);
+    unlink(path);
+    int k = 0;
+    for (const char *p = n > 0 ? text : ""; (p = std::strstr(p, needle)); p++) k++;
+    return k;
+}
+
+static void kill_logged_once_per_id() {
+    // id 12 and 13: no guest timer, so each kill is forwarded; three kills of 12 log one line, 13 its own
+    CHECK(count_in_stderr([] { timeKillEvent(12); timeKillEvent(12); timeKillEvent(12); }, "timeKillEvent(12)") == 1);
+    CHECK(count_in_stderr([] { timeKillEvent(12); timeKillEvent(13); }, "[winmm] timeKillEvent(") == 1);
+}
+
 int main() {
     if (guest_mem_init(0x80000000ull, 0) != 0) { std::fprintf(stderr, "FAIL guest_mem_init\n"); return 1; }
     winmm_kill_forwards();
     own_timer_not_forwarded();
     unknown_id_reports();
+    kill_logged_once_per_id();
     if (g_fail) { std::fprintf(stderr, "test_winmm_forward: %d FAILED\n", g_fail); return 1; }
     std::printf("test_winmm_forward: ok\n");
     return 0;

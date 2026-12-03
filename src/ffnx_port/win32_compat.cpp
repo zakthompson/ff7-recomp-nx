@@ -119,10 +119,17 @@ MMRESULT timeKillEvent(UINT id) {
             return 0;
         }
     }
-    // not FFNx's: the game's own timer (made through ff7_winmm), e.g. sfx.cpp's kill of the game's sfx timer
+    // not FFNx's: the game's own timer (made through ff7_winmm), e.g. sfx.cpp's kill of the game's sfx timer.
+    // Logged once per timer id (ids 0-63; the guest's are 1-16): sfx.cpp may kill the same timer often, and a
+    // line each time would flood the log. Ids from 64 up share one line.
     const uint32_t rc = ff7_winmm_kill_timer(id);
-    fprintf(stderr, "[winmm] timeKillEvent(%u): not an FFNx timer, forwarded to the guest's timers -> %s (%u)\n",
-            id, rc == 0 ? "killed" : "no such guest timer", rc);
+    static std::atomic<uint64_t> g_kill_logged{0};
+    static std::atomic<bool> g_kill_logged_high{false};
+    const bool first = id < 64 ? !(g_kill_logged.fetch_or(1ull << id) & (1ull << id)) : !g_kill_logged_high.exchange(true);
+    if (first)
+        fprintf(stderr, "[winmm] timeKillEvent(%u): not an FFNx timer, forwarded to the guest's timers -> %s (%u)%s\n",
+                id, rc == 0 ? "killed" : "no such guest timer", rc,
+                id < 64 ? " (logged once per timer id)" : " (ids from 64 up: logged once in all)");
     return rc;
 }
 
