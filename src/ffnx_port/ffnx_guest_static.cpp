@@ -31,6 +31,13 @@
 #include "guest_mem.h"
 #undef fopen   // ffnx_prelude.h's guest-path fopen: these are host paths, read at load time
 
+#ifdef __SWITCH__
+// src/nx/nx_launch.c (the game NRO): shows the message (the launch refusal's text when the launch is refused, the
+// likelier cause, else this failure's) and ends through _exit, which on the main thread gives the guest window and the
+// loader's heap back first (final review I1). A weak reference: only the game NRO links nx_platform.
+extern "C" [[noreturn]] void nx_fatal_before_main(const char *what) __attribute__((weak));
+#endif
+
 namespace {
 constexpr uintptr_t k_usual = 0x6B000000u;
 constexpr size_t k_size = 0x10000u;   // 64 KB
@@ -44,20 +51,27 @@ uintptr_t g_next;
 std::mutex g_lock;
 
 // A failure here ends the process from static initialisation, before main: on the Switch nothing reads stderr yet
-// and nx.log is not open (nx_startup opens it), so the line is also appended to nx.log itself, fsynced, before the
-// abort (M2-R31). The next boot's "==== nx boot ====" header follows it. sdmc is mounted before static constructors
-// run (libnx: __appInit, then __libc_init_array).
+// and nx.log is not open (nx_startup opens it), so the line is also appended to nx.log itself, fsynced, first
+// (M2-R31); the next boot's "==== nx boot ====" header follows it. sdmc is mounted before static constructors run
+// (libnx: __appInit, then __libc_init_array). Then the player is told (nx_fatal_before_main: the error applet) and
+// the process returns to the loader. A launch the game NRO refuses (applet mode, no SystemResourceSize) never gets
+// here: nx_main.c's early constructor refuses it, with its message, before these statics run.
 [[noreturn]] void static_fatal(const char *what, int rc) {
     std::fprintf(stderr, "[ffnx] FATAL: %s (rc %d)\n", what, rc);
 #ifdef __SWITCH__
     mkdir("sdmc:/ff7-recomp-nx", 0777);   // nx_log.h's NX_LOG_DIR; may not exist on a first launch
     mkdir("sdmc:/ff7-recomp-nx/logs", 0777);
     if (FILE *f = std::fopen("sdmc:/ff7-recomp-nx/logs/nx.log", "a")) {
-        std::fprintf(f, "[ffnx] FATAL before main (static initialisation, clock %lld): %s (rc %d); aborting\n",
+        std::fprintf(f, "[ffnx] FATAL before main (static initialisation, clock %lld): %s (rc %d); ending with a message\n",
                      (long long)std::time(nullptr), what, rc);
         std::fflush(f);
         fsync(fileno(f));
         std::fclose(f);
+    }
+    if (nx_fatal_before_main) {
+        char text[192];
+        std::snprintf(text, sizeof text, "%s (rc %d)", what, rc);
+        nx_fatal_before_main(text);
     }
 #endif
     std::abort();

@@ -28,6 +28,12 @@ const char *nx_launch_problem(const nx_launch_info *li)
     return NULL;
 }
 
+const char *nx_launch_refusal(const nx_launch_info *li, const char *heap_problem)
+{
+    const char *p = nx_launch_problem(li);
+    return p ? p : heap_problem;
+}
+
 int nx_env_load(const char *path)
 {
     FILE *f = fopen(path, "r");

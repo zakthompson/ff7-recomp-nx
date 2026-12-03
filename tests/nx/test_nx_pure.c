@@ -49,6 +49,22 @@ static int test_nx_launch_problem(void)
     return 0;
 }
 
+/* The refusal checked before static initialisation (nx_main.c's early constructor): the launch problem first (it is
+ * the reason the heap split may also have failed), then the heap split's own problem, else none. */
+static int test_nx_launch_refusal(void)
+{
+    const char *heap = "the heap the loader gave is too small";
+    nx_launch_info ok = { 0, 48 * MB, 9001 * MB };
+    nx_launch_info nores = { 0, 0, 9001 * MB };
+    nx_launch_info applet = { 3, 48 * MB, 9001 * MB };
+    CHECK(nx_launch_refusal(&ok, NULL) == NULL);
+    CHECK(nx_launch_refusal(&ok, heap) == heap);
+    CHECK(nx_launch_refusal(&nores, NULL) && strcmp(nx_launch_refusal(&nores, NULL), MSG) == 0);
+    CHECK(nx_launch_refusal(&nores, heap) && strcmp(nx_launch_refusal(&nores, heap), MSG) == 0);
+    CHECK(nx_launch_refusal(&applet, heap) && strcmp(nx_launch_refusal(&applet, heap), MSG) == 0);
+    return 0;
+}
+
 static int test_nx_env_load(void)
 {
     char path[] = "/tmp/test_nx_env_XXXXXX";
@@ -378,6 +394,7 @@ int main(void)
     int fails = 0;
     fails += test_nx_heap_split();
     fails += test_nx_launch_problem();
+    fails += test_nx_launch_refusal();
     fails += test_nx_env_load();
     fails += test_nx_erpt_window();
     fails += test_nx_marker_time();

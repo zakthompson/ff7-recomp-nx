@@ -9,10 +9,20 @@ extern "C" {
 /* Gathers applet type, SystemResourceSizeTotal and the heap override, logs them and returns nx_launch_problem's answer. */
 const char *nx_launch_check(void);
 
+/* The refusal nx_startup would reach (nx_launch_refusal over the launch facts and nx_heap_problem), without logging:
+ * NULL when the launch is fine. */
+const char *nx_launch_refusal_now(void);
+
 /* Logs msg to nx.log, shows it (the error applet when running as an application; otherwise on the console from the
  * main thread, the log alone from another), then exit(1): atexit restores the heap. On the game NRO an exit from
  * another thread goes to the main thread (nx_exit.h, M2-R30), so a fatal on the game thread ends the same way. */
 _Noreturn void nx_fatal(const char *msg);
+
+/* A failure during static initialisation, before main (FFNx's guest static block, src/ffnx_port/ffnx_guest_static.cpp:
+ * nx.log is not open yet). Shows the launch refusal's text when there is one (the likelier cause), else "could not
+ * start: <what>", the same way as nx_fatal, then _exit(1): no destructor of the cut-short static initialisation runs,
+ * and on the game NRO __wrap__exit gives the guest window and the loader's heap back first. */
+_Noreturn void nx_fatal_before_main(const char *what);
 
 /* 1 on the process's main thread (the one main() and the applet pump run on). */
 int nx_on_main_thread(void);

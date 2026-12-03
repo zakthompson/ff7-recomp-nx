@@ -4,17 +4,33 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include <switch.h>
+
+/* What the launch check looks at. Usable from static initialisation on: the applet type is known once libnx's
+ * __appInit has run (before any constructor), and the rest are svcGetInfo and the loader's environment. */
+static Result gather(nx_launch_info *li)
+{
+    li->applet_type = (int)appletGetAppletType();
+    u64 sysres = 0;
+    const Result rc = svcGetInfo(&sysres, InfoType_SystemResourceSizeTotal, CUR_PROCESS_HANDLE, 0);
+    li->sys_resource = R_SUCCEEDED(rc) ? sysres : 0;
+    li->heap_override = nx_heap_override_size();
+    return rc;
+}
+
+const char *nx_launch_refusal_now(void)
+{
+    nx_launch_info li = {0, 0, 0};
+    gather(&li);
+    return nx_launch_refusal(&li, nx_heap_problem());
+}
 
 const char *nx_launch_check(void)
 {
     nx_launch_info li = {0, 0, 0};
-    li.applet_type = (int)appletGetAppletType();
-    u64 sysres = 0;
-    const Result rc = svcGetInfo(&sysres, InfoType_SystemResourceSizeTotal, CUR_PROCESS_HANDLE, 0);
-    li.sys_resource = R_SUCCEEDED(rc) ? sysres : 0;
-    li.heap_override = nx_heap_override_size();
+    const Result rc = gather(&li);
     nx_logf("nx: launch check: applet type %d, SystemResourceSizeTotal %" PRIu64 " MB (rc 0x%x), heap override %" PRIu64 " MB",
             li.applet_type, li.sys_resource / NX_MB, (unsigned)rc, li.heap_override / NX_MB);
     return nx_launch_problem(&li);
@@ -46,9 +62,10 @@ int nx_on_main_thread(void)
     return threadGetCurHandle() == envGetMainThreadHandle();
 }
 
-_Noreturn void nx_fatal(const char *msg)
+/* The message shown: the error applet as an application; otherwise on the console from the main thread, the log alone
+ * from another. */
+static void show_fatal(const char *msg)
 {
-    nx_logf("nx: FATAL: %s", msg);
     if (appletGetAppletType() == AppletType_Application) {
         ErrorApplicationConfig c;
         /* the dialog shows msg itself: not hidden behind "Details" */
@@ -66,7 +83,29 @@ _Noreturn void nx_fatal(const char *msg)
         show_on_console(msg);
         nx_logf("nx: console message dismissed");
     }
+}
+
+_Noreturn void nx_fatal(const char *msg)
+{
+    nx_logf("nx: FATAL: %s", msg);
+    show_fatal(msg);
     /* atexit: heap restored, then logs closed and marker removed (M2-R6). Off the main thread, the game NRO's
      * __wrap_exit hands the exit to the main thread and parks this one (M2-R30). */
     exit(1);
+}
+
+_Noreturn void nx_fatal_before_main(const char *what)
+{
+    /* a launch that cannot work is the likelier cause, and its text says what to do */
+    const char *refusal = nx_launch_refusal_now();
+    char msg[512];
+    if (refusal)
+        snprintf(msg, sizeof msg, "%s", refusal);
+    else
+        snprintf(msg, sizeof msg, "ff7-recomp-nx could not start: %s. Details: sdmc:/ff7-recomp-nx/logs/nx.log.", what);
+    nx_logf("nx: FATAL before main: %s", msg);
+    show_fatal(msg);
+    /* _exit, not exit: static initialisation was cut short, so no destructor of its may run. On the game NRO it is
+     * __wrap__exit, which releases the guest window and restores the loader's heap before returning to the loader. */
+    _exit(1);
 }
