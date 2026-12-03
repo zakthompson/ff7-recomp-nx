@@ -84,7 +84,8 @@ the picture stays behind the menu, and sound and rumble are off. The Mac fixture
 (`tools/run_headless_mac.sh --m3 quickmenu`); this checks it on the console, with the real picture and sound. See
 NX_NOTES "In-game quick menu".
 
-- **Build:** the current game NRO. **env.txt:** empty (no `FF7_QUICKMENU_PAUSE`: the pause is on).
+- **Build:** v2.0.10-131-g1c978eb (the game NRO from 1c978eb). **env.txt:** empty (no `FF7_QUICKMENU_PAUSE`: the pause
+  is on).
 - **Steps:**
   1. Get into a battle (any random battle). Wait until the party's and the enemies' ATB gauges are part-filled, not
      full, and note where they are.
@@ -93,7 +94,8 @@ NX_NOTES "In-game quick menu".
   4. Open it again, move the cursor up and down a few rows, save a state to a slot (Save state, pick a slot, A), then
      close it. Then open it once more, load that slot (Load state, the same slot, A), and close it.
   5. Optional: in the field, open the menu while Cloud is walking or an animation plays, wait, close it.
-  6. Optional: start a new game and open the menu during the opening FMV for 5 s, then close it.
+  6. Required (the only check of the FFmpeg movie clock): start a new game and open the menu during the opening FMV
+     for 5 s, then close it.
 - **Should see:**
   - while the menu is open the battle picture stays frozen behind it: no gauge moves, nothing animates, the music and
     sound effects stop; the menu still moves and answers;
@@ -108,10 +110,13 @@ NX_NOTES "In-game quick menu".
     (about 60 rounds a second); `[audio] audren: paused (voice stopped)` and `[audio] audren: resumed (voice restarted;
     the feeder refills it)` around them; for the load in the hold `[quickmenu] pause: a state was loaded: one game frame
     runs to draw it, then the game is held again (sound stays off)` and `[quickmenu] paused again (mode ...)`.
-  - nx.log: the `nx: frames:` lines for the battle stay at p50 ~16.7 ms through the pause (the held picture is presented
-    at 60 a second).
+  - nx.log: the `nx: frames:` lines through the pause show the held rounds: p50 ~16.7 ms, though some windows may sit
+    at ~33 ms (a round paces to its own 1/60 s deadline and the present may also wait for vsync, so it can drop to
+    30 Hz at times; that is fine). What must not appear is one long frame at the close: the window holding the resume
+    has no max near the time the menu was open (nothing near 10 s, nor over ~100 ms).
 - **Failed means:** the gauges move (or jump forward at the close), sound keeps playing or crackles/stutters at the
-  close, the menu stops answering, or the log has `[quickmenu] paused` without a matching `[quickmenu] resumed`.
+  close, the menu stops answering, the FMV skips ahead or drifts from its music after the close, an `nx: frames:` max
+  near the held time at the resume, or the log has `[quickmenu] paused` without a matching `[quickmenu] resumed`.
   To compare, `FF7_QUICKMENU_PAUSE=0` in env.txt gives the old behaviour (`[quickmenu] FF7_QUICKMENU_PAUSE=0: ...`).
 
 ## Done
