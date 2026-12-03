@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 #include <time.h>
 #include "common.h"
 #include "globals.h"
@@ -128,6 +129,63 @@ int ss_load() {
     ff7_savestate_request(1, SS_SLOT);
     return 1;
 }
+// savestate_unknown_shim_key_refused (M3-R19): the saved state with one FFNx shim key changed to a valid-looking
+// "off:<hex>@<this build id>" that no shim registered (2 bytes past a real one: never a function's start) must be
+// refused by the load's validation, with no guest page committed. The same state unchanged must pass it (control).
+std::string g_bad_key;
+int edit_unknown_shim_key(const char *hook, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
+    if (std::strcmp(hook, "ffnx-shims")) return 0;
+    std::vector<uint8_t> v(in, in + n);
+    size_t at = 4;
+    uint32_t count = 0;
+    if (n < 4) return 0;
+    std::memcpy(&count, in, 4);
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t len;
+        at += 4;                                                   // the VA
+        if (at + 4 > n) return 0;
+        std::memcpy(&len, in + at, 4); at += 4 + len;              // the kind
+        if (at + 4 > n) return 0;
+        std::memcpy(&len, in + at, 4);
+        const size_t key_at = at + 4;
+        if (key_at + len > n) return 0;
+        const std::string key(reinterpret_cast<const char *>(in + key_at), len);
+        at = key_at + len;
+        const size_t amp = key.find('@');
+        if (key.compare(0, 4, "off:") || amp == std::string::npos) continue;
+        char hex[32];
+        std::snprintf(hex, sizeof hex, "%llx", std::strtoull(key.c_str() + 4, nullptr, 16) + 2);
+        g_bad_key = std::string("off:") + hex + key.substr(amp);
+        std::vector<uint8_t> w(in, in + key_at - 4);
+        const uint32_t nl = (uint32_t)g_bad_key.size();
+        w.insert(w.end(), reinterpret_cast<const uint8_t *>(&nl), reinterpret_cast<const uint8_t *>(&nl) + 4);
+        w.insert(w.end(), g_bad_key.begin(), g_bad_key.end());
+        w.insert(w.end(), in + key_at + len, in + n);
+        *out = static_cast<uint8_t *>(std::malloc(w.size()));
+        if (!*out) return 0;
+        std::memcpy(*out, w.data(), w.size());
+        *out_n = w.size();
+        return 1;
+    }
+    return 0;
+}
+int ss_unknown_shim_key_refused() {
+    unsigned commits = 0;
+    const char *why = nullptr;
+    int rc = ff7_savestate_test_validate(SS_SLOT, nullptr, &commits, &why);
+    if (rc != 0) {
+        std::fprintf(stderr, "[m3-test] savestate_unknown_shim_key_refused: the unchanged state does not validate (rc %d: %s)\n", rc, why ? why : "?");
+        return -1;
+    }
+    why = nullptr;
+    rc = ff7_savestate_test_validate(SS_SLOT, edit_unknown_shim_key, &commits, &why);
+    std::fprintf(stderr, "[m3-test] savestate_unknown_shim_key_refused: key %s: rc %d (%s), %u guest commit(s)\n", g_bad_key.c_str(), rc,
+                 why ? why : "accepted", commits);
+    if (rc != -1 || commits || !why || !std::strstr(why, "unknown shim key")) return -1;
+    std::fprintf(stderr, "[m3-test] savestate_unknown_shim_key_refused passed\n");
+    return 1;
+}
+
 // done once a load has run the hook's after_load; a refused load fails at once
 int ss_loaded_same() {
     if (g_ss_result) return g_ss_result;
@@ -145,14 +203,15 @@ const Step FIELD[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
-// New game to the field, save a state, walk for 2 s, load it: the savemap is the one saved, and FFNx's texture sets
-// were rebuilt.
+// New game to the field, save a state (and check that the same state with an unknown shim key is refused), walk for
+// 2 s, load it: the savemap is the one saved, and FFNx's texture sets were rebuilt.
 const Step SAVESTATE[] = {
     {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
     {Op::call, 0, CALL_MS, field_ready, nullptr},
     {Op::expect_log, 0, QUICKBOOT_MS, nullptr, "quickboot: in the field after"},   // the opening FMV is over: a state can be saved
     {Op::call, 0, CALL_MS, ss_save, nullptr},
     {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
+    {Op::call, 0, CALL_MS, ss_unknown_shim_key_refused, nullptr},
     {Op::press, PAD_WALK, 2000, nullptr, nullptr},
     {Op::call, 0, CALL_MS, ss_load, nullptr},
     {Op::call, 0, SS_LOAD_MS, ss_loaded_same, nullptr},

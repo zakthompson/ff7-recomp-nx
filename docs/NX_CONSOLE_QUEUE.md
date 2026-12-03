@@ -100,10 +100,14 @@ PROVISIONAL until this passes.
     "<version> text <hash>" (N MB of code hashed in T ms)`; `[shims] keys are offsets from __start__ (0x...)`;
     `[savestate] saving at host stack depth D, guest esp 0x...`; `[savestate] State saved (.. MB, .. s)`;
     `[savestate] loading at host stack depth D (saved at D)`; `[m3-test] savemap checksum after the load: 0x..., at
-    the save 0x...: equal`; `[m3-test] step 9: exit 0` (FFNx.log: `savestate: N texture sets rebuilt`);
+    the save 0x...: equal`; `[m3-test] step 10: exit 0` (FFNx.log: `savestate: N texture sets rebuilt`);
     `[savestate] exit: save/load thread joined`.
   - launch B: `quickboot: resume the save state`; `[savestate] loading at host stack depth D (saved at D)` with the
     same D as launch A (and the same build id); `[shims] state: N functions, 0 placed now, 0 missing`; `State loaded`.
+  - launch A also: `[savestate] refused: unknown shim key "off:...` and `[m3-test] savestate_unknown_shim_key_refused
+    passed` (M3-R19: a state naming a host function this run did not make is refused, nothing committed).
+  - launch B: no `refused: unknown shim key` line (a resume right after the opening needs no function launch A made
+    later; if one shows, the state used a shim this launch had not made yet: note which).
   - neither launch: `host stack depth unavailable on Horizon`, `refused: made by build`, `pthread_detach rc`, or a
     `still runs after 8000 ms` line. A `Cannot load the state: the game is somewhere a state cannot be loaded (host
     stack differs)` with a `stack check:` line means the entry-frame depth is not stable on the console.

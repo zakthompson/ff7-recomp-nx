@@ -187,6 +187,10 @@ check_m3() {
   case "$M3" in savestate|savestate_save)
     grep -qE '^\[m3-test\] savemap checksum at the save: 0x' "$LOG" || why+=("no savemap checksum at the save") ;;
   esac
+  if [ "$M3" = savestate ]; then   # M3-R19: a state with an unknown shim key is refused, nothing committed
+    grep -qF '[m3-test] savestate_unknown_shim_key_refused passed' "$LOG" || why+=("savestate_unknown_shim_key_refused did not pass")
+    grep -qF '[savestate] refused: unknown shim key' "$LOG" || why+=("no '[savestate] refused: unknown shim key' line")
+  fi
   case "$M3" in savestate|savestate_resume)
     grep -qE '^\[m3-test\] savemap checksum after the load: 0x[0-9A-F]+, at the save 0x[0-9A-F]+: equal$' "$LOG" \
       || why+=("no equal savemap checksum after the load") ;;
@@ -199,7 +203,7 @@ check_m3() {
     echo "[run_headless_mac]   host stack depth: saved at $d1 (run 1), loaded at $d2 (run 2)"
     { [ -n "$d1" ] && [ "$d1" = "$d2" ]; } || why+=("host stack depth differs or is missing between the runs ('$d1' vs '$d2')")
   fi
-  grep -E '^\[m3-test\] (mode .* reached|field:|widescreen:|savemap checksum)' "$LOG" | sed 's/^/[run_headless_mac]   /'
+  grep -E '^\[m3-test\] (mode .* reached|field:|widescreen:|savemap checksum|savestate_unknown)' "$LOG" | sed 's/^/[run_headless_mac]   /'
   if [ ${#why[@]} -ne 0 ]; then echo "[run_headless_mac] FAIL: ${why[*]}"; return 1; fi
   return 0
 }

@@ -348,7 +348,8 @@ v2.0.10-85-gba9ce19 (rounds 3 and 4, below).
   `game_thread`'s frame (`ff7_savestate_set_stack_top`); FFNx's shim keys are offsets from `__start__` plus the build
   id (`src/ffnx_port/shim_ids.cpp`, `FF7_SHIM_BASE_SYMBOL`); the build id is FF7NX_VERSION and a 64-bit hash of
   `[__start__, __rodata_start)` (~150 MB, hashed once at the first shim registration); a state from another build is
-  refused. The save/load thread is joined, not detached; `ff7_teardown` waits up to 8 s for a save still being written
+  refused, and so is one naming a shim key this run has not made (M3-R19: keys are looked up, never turned into an
+  address). The save/load thread is joined, not detached; `ff7_teardown` waits up to 8 s for a save still being written
   (inside the 15 s teardown watchdog) and never joins a thread still running after that.
 - **Mac host caps:** builds and tests run back-burner by default (`tools/caps.sh`: 3 jobs at
   background QoS). For full speed, use `FF7NX_FOREGROUND=1 FF7NX_JOBS=10`.

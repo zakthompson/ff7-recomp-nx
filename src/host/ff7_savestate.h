@@ -51,8 +51,19 @@ typedef struct {
     void (*before_load)(void *ctx);   /* the state is about to replace the running game */
     void (*restore)(void *ctx, const void *data, size_t n);
     void (*after_load)(void *ctx);
+    /* Optional, at the load's validation, before anything is touched (M3-R19): 0 when this run
+     * can apply the hook's data, else -1 and *why (the whole state is refused). No side effects. */
+    int (*check)(void *ctx, const void *data, size_t n, const char **why);
 } ff7_savestate_hook;
 void ff7_savestate_register(const ff7_savestate_hook *h);
+
+/* Tests (src/ffnx_port/test_m3.cpp): read `slot`, let `edit` rewrite hook records' data (it returns
+ * 1 and a malloc'd copy in *out when it changed one, else 0), and run the load's validation on the
+ * result, with the stack checks skipped (a test is not at the safe point) and every new guest
+ * commit counted in *commits. Loads nothing. 0 accepted, -1 refused (*why), -2 no file or the edit
+ * found nothing to change. */
+typedef int (*ff7_ss_test_edit)(const char *hook, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n);
+int ff7_savestate_test_validate(const char *slot, ff7_ss_test_edit edit, unsigned *commits, const char **why);
 
 /* FF7_SAVESTATE_TEST=1 (headless runners): at the point the run stops, save slot 99 when it is
  * absent, else load it and verify its checksum (exit 96 on failure). No-op otherwise. */

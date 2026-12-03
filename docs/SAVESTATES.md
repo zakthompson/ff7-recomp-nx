@@ -108,7 +108,11 @@ Scripts and tests:
 - **Switch shim keys:** FFNx's host functions get stable guest VAs from their offset to
   `__start__` and the build id (`src/ffnx_port/shim_ids.cpp`, `FF7_SHIM_BASE_SYMBOL`; the Mac's
   headless build uses `_mh_execute_header` so the same code is tested there). Android keys them by
-  symbol name.
+  symbol name. A state file is untrusted input (M3-R19): a key is resolved only among the functions
+  this run has made (Android: or by name in the library's own symbol table), never from the
+  file's offset, and a key the run does not know refuses the whole state at validation
+  (`[savestate] refused: unknown shim key ...`). So on the Switch a state loads only once the run
+  has made every host function it uses.
 - **Slots for menus:** `ff7_savestate_slot_info`, `ff7_savestate_current_slot` and
   `ff7_savestate_set_slot` (slots 1-10). `FF7_QUICKBOOT=resume N` looks for slot N where loads
   read it (`ff7_savestate_path`, `FF7_SAVESTATE_DIR` included).

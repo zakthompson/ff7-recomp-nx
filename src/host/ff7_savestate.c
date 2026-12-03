@@ -440,6 +440,7 @@ static int capture(buf_t *b) {
 /* ---- restore ---------------------------------------------------------------------------- */
 /* Everything this build must accept, before anything is touched. It commits, writes and frees
  * nothing (M3 Task 6): a refused state leaves the running game exactly as it was. */
+static int g_test_skip_stack;            /* ff7_savestate_test_validate: not at the safe point */
 static int validate(const ss_header *h, const uint8_t *p, size_t n, const char **why) {
     if (build_guard() && strncmp(h->build, build_id(), sizeof h->build)) {
         fprintf(stderr, "[savestate] refused: made by build \"%.*s\"; this is \"%s\"\n", (int)sizeof h->build, h->build, build_id());
@@ -456,8 +457,9 @@ static int validate(const ss_header *h, const uint8_t *p, size_t n, const char *
             ss_cpu c;
             if (len != sizeof c) { *why = "another build (layout changed)"; return -1; }
             memcpy(&c, p + at + 8, sizeof c);
-            if (c.esp != g_esp) { *why = "the game is somewhere a state cannot be loaded (guest stack differs)"; return -1; }
-            if (c.host_depth != host_depth()) { *why = "the game is somewhere a state cannot be loaded (host stack differs)"; return -1; }
+            if (g_test_skip_stack) { /* the test's own call, off the safe point */ }
+            else if (c.esp != g_esp) { *why = "the game is somewhere a state cannot be loaded (guest stack differs)"; return -1; }
+            else if (c.host_depth != host_depth()) { *why = "the game is somewhere a state cannot be loaded (host stack differs)"; return -1; }
         }
 #ifndef RECOMP_FLAT_MEMORY
         if (id == R_MEM) {   /* base memory: every range inside the guest window (flat: as before, unchecked) */
@@ -467,6 +469,15 @@ static int validate(const ss_header *h, const uint8_t *p, size_t n, const char *
         }
 #endif
         if (id == R_DSOUND && len != ff7_dsound_state_size()) { *why = "another build (sound layout changed)"; return -1; }
+        if (id == R_HOOK) {   /* a hook's data this run cannot apply (an unknown shim key, M3-R19) refuses the state */
+            uint32_t nlen = 0;
+            if (len >= 4) memcpy(&nlen, p + at + 8, 4);
+            if (len < 4 || nlen > len - 4) { *why = "damaged (a hook record)"; return -1; }
+            for (int i = 0; i < g_nhooks; i++)
+                if (g_hooks[i]->check && strlen(g_hooks[i]->name) == nlen && !memcmp(g_hooks[i]->name, p + at + 12, nlen) &&
+                    g_hooks[i]->check(g_hooks[i]->ctx, p + at + 12 + nlen, len - 4 - nlen, why) != 0)
+                    return -1;
+        }
         if (id == R_CONFIG) {
             have_config = 1;
             /* loading under other frame-rate / widescreen settings crashes the game */
@@ -1302,4 +1313,63 @@ void ff7_savestate_test_point(const char *where) {
     }
     fprintf(stderr, "[savestate] loaded slot 99, checksum ok (0x%08X over %u ranges, %llu bytes; saved at base 0x%llX, loaded at 0x%llX)\n",
             crc, nr, (unsigned long long)bytes, saved_base, base);
+}
+
+/* ---- tests: validate() on an edited copy of a slot (ff7_savestate.h) ------------------------ */
+int ff7_savestate_test_validate(const char *slot, ff7_ss_test_edit edit, unsigned *commits, const char **why) {
+    char path[1100];
+    ss_header h;
+    size_t n = 0;
+    *commits = 0;
+    ff7_savestate_path(slot, path, sizeof path);
+    uint8_t *raw = read_file(path, &h, &n, why);
+    if (!raw) return -2;
+    uint8_t *p = raw;
+    size_t pn = n;
+    buf_t out = { 0 };
+    if (edit) {
+        int edited = 0;
+        for (size_t at = 0; at + 8 <= n;) {
+            uint32_t id, len, nlen = 0;
+            memcpy(&id, raw + at, 4); memcpy(&len, raw + at + 4, 4);
+            if (at + 8 + len > n) break;
+            uint8_t *np = NULL;
+            size_t nn = 0;
+            if (id == R_HOOK && len >= 4) memcpy(&nlen, raw + at + 8, 4);
+            if (id == R_HOOK && len >= 4 && nlen <= len - 4 && nlen < 64) {
+                char name[64];
+                memcpy(name, raw + at + 12, nlen);
+                name[nlen] = 0;
+                if (edit(name, raw + at + 12 + nlen, len - 4 - nlen, &np, &nn) == 1) {
+                    edited = 1;
+                    uint32_t hd[3] = { R_HOOK, (uint32_t)(4 + nlen + nn), nlen };
+                    if (buf_put(&out, hd, sizeof hd) || buf_put(&out, name, nlen) || (nn && buf_put(&out, np, nn))) { free(np); break; }
+                    free(np);
+                    at += 8 + len;
+                    continue;
+                }
+            }
+            if (buf_put(&out, raw + at, 8 + len)) break;
+            at += 8 + len;
+            if (id == R_END) break;
+        }
+        if (!edited) { free(out.p); free(raw); *why = "the edit found nothing to change"; return -2; }
+        p = out.p;
+        pn = out.n;
+    }
+#ifndef RECOMP_FLAT_MEMORY
+    void (*was)(void *, uint64_t) = guest_mem_os_commit_observer;
+    g_test_commits = 0;
+    guest_mem_os_commit_observer = test_count_commit;
+#endif
+    g_test_skip_stack = 1;
+    const int rc = validate(&h, p, pn, why);
+    g_test_skip_stack = 0;
+#ifndef RECOMP_FLAT_MEMORY
+    guest_mem_os_commit_observer = was;
+    *commits = g_test_commits;
+#endif
+    free(out.p);
+    free(raw);
+    return rc ? -1 : 0;
 }
