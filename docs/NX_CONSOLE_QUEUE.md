@@ -27,6 +27,8 @@ Status: **open**. Verifies the `__syscall_thread_detach` signature assumption (p
   the hook was not linked; a crash or abort in the check means the signature is wrong. For the game NRO (any later
   run that detaches, such as a state save): `[savestate] pthread_detach rc 0` in ff7.log and `nx: reaped N detached
   thread(s)` in nx.log.
+- **Required game-NRO observation:** in any game run that saves or loads a state, nx.log shows `nx: reaped N
+  detached thread(s)` and no `join left the detached thread` line.
 
 ## Done
 

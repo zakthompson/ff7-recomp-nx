@@ -112,6 +112,7 @@ int main(int argc, char **argv)
     const u64 freq = armGetSystemTickFreq();
     u64 last_heap = armGetSystemTick(), last_sync = last_heap, last_reap_log = last_heap;
     unsigned pump_n = 0, reaped = 0;
+    int logged_reap = 0;
     while (!atomic_load(&g_game_done)) {
         if (!appletMainLoop()) {
             /* The game thread still runs: no exit() (atexit handlers and static destructors under a live engine).
@@ -138,10 +139,11 @@ int main(int argc, char **argv)
             exit(code);
         }
         const u64 now = armGetSystemTick();
-        if (reaped && now - last_reap_log >= freq) {
+        if (reaped && (!logged_reap || now - last_reap_log >= freq)) {   /* the first at once, then once a second */
             nx_logf("nx: reaped %u detached thread(s)", reaped);
             reaped = 0;
             last_reap_log = now;
+            logged_reap = 1;
         }
         if (now - last_sync >= freq) {
             nx_log_sync_game();
@@ -153,6 +155,7 @@ int main(int argc, char **argv)
         }
         svcSleepThread(10 * 1000 * 1000);
     }
+    if (reaped) nx_logf("nx: reaped %u detached thread(s)", reaped);   /* the count the rate limit still held */
     threadWaitForExit(&th);
     threadClose(&th);
     if (!atomic_load(&g_game_started)) {

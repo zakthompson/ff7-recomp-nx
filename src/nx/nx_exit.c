@@ -177,16 +177,21 @@ static int ended_now(const nx_thread_rec *r)
     return thread_state(r) == NX_THR_ENDED;
 }
 
+static void join_one(void *thread, void *ctx)
+{
+    (void)ctx;
+    pthread_join((pthread_t)thread, NULL);   /* its return is not trusted: the registry says whether the entry left */
+}
+
+static void join_left(void *thread, void *ctx)
+{
+    (void)ctx;
+    nx_logf("nx: join left the detached thread %p registered: not retried", thread);
+}
+
 int nx_exit_reap_detached(void)
 {
-    void *out[16];
-    int total = 0, n;
-    do {
-        n = nx_thread_reg_reapable(&g_threads, out, 16, ended_now);
-        for (int i = 0; i < n; i++) pthread_join((pthread_t)out[i], NULL);
-        total += n;
-    } while (n == 16);
-    return total;
+    return nx_thread_reg_reap_pass(&g_threads, ended_now, join_one, join_left, NULL);   /* one pass, at most 16 */
 }
 
 /* ---- the teardown on the game thread (M2-R34) ---- */
@@ -229,7 +234,7 @@ void nx_exit_teardown(const char *why)
     const Handle self = threadGetCurHandle();
     int waited = 0, left = 0;
     for (int i = 0; i < n; i++) {
-        if (snap[i].handle == self || thread_state(&snap[i]) != NX_THR_LIVE) continue;
+        if (snap[i].handle == self || snap[i].detached || thread_state(&snap[i]) != NX_THR_LIVE) continue;   /* detached: the reaper's */
         waited++;
         if (R_SUCCEEDED(svcWaitSynchronizationSingle(snap[i].handle, JOIN_MS * NS_PER_MS))) continue;
         left++;

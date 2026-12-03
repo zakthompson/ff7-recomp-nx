@@ -417,6 +417,27 @@ static int test_nx_detach_not_ended(void)
     return 0;
 }
 
+static int g_joins, g_lefts;
+static void join_stub(void *t, void *ctx) { (void)t; (void)ctx; g_joins++; }   /* leaves the entry registered */
+static void left_stub(void *t, void *ctx) { (void)t; (void)ctx; g_lefts++; }
+
+static int test_nx_reaper_failed_join_bounded(void)
+{
+    static nx_thread_reg reg;
+    static char things[40];
+    for (int i = 0; i < 40; i++) {
+        nx_thread_rec r = rec(&things[i], (uint32_t)i + 1, (uint64_t)i + 1);
+        CHECK(nx_thread_reg_add(&reg, &r) == 0 && nx_thread_reg_mark_detached(&reg, &things[i]) == 1);
+    }
+    g_joins = g_lefts = 0;
+    CHECK(nx_thread_reg_reap_pass(&reg, ended_yes, join_stub, left_stub, NULL) == 0);
+    CHECK(g_joins == 16 && g_lefts == 16);                           /* one pass, at most 16, no loop */
+    CHECK(nx_thread_reg_reap_pass(&reg, ended_yes, join_stub, left_stub, NULL) == 0);
+    CHECK(g_joins == 32 && g_lefts == 32);                           /* the 16 that failed are not retried */
+    CHECK(reg.n == 40);
+    return 0;
+}
+
 static int test_nx_exit_decision(void)
 {
     nx_thread_tally t;
@@ -482,6 +503,7 @@ int main(void)
     fails += test_nx_detach_marks();
     fails += test_nx_detach_reaper();
     fails += test_nx_detach_not_ended();
+    fails += test_nx_reaper_failed_join_bounded();
     fails += test_nx_exit_decision();
     fails += test_nx_exit_finish();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");

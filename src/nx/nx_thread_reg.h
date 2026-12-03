@@ -21,6 +21,7 @@ typedef struct {
     uint64_t creator[NX_THREAD_CALLERS];  /* return addresses (NRO offsets) up the creating call chain */
     uint64_t entry;                       /* its entry (pthread start routine when made through pthread_create) */
     int detached;                         /* pthread_detach was called on it (nx_thread_detach.c): the pump joins it once it ended */
+    int reap_failed;                      /* a join left it registered: logged once, never retried by the reaper */
     int parked;                           /* it posted or joined an exit and waits for the way out (nx_exit.c) */
 } nx_thread_rec;
 
@@ -52,6 +53,12 @@ int nx_thread_reg_remove(nx_thread_reg *r, const void *thread);
 int nx_thread_reg_mark_parked(nx_thread_reg *r, uint32_t handle);
 /* 1 when the thread was there (marked detached), else 0. */
 int nx_thread_reg_mark_detached(nx_thread_reg *r, const void *thread);
+/* One bounded reaper pass: up to max (<= 16) detached entries that ended and have not failed a join are handed to
+ * join(thread, ctx). The join's return value is not trusted: an entry that is gone from the registry afterwards was
+ * reaped; one still there is marked reap_failed (never retried) and left(thread, ctx) is told once. Returns how many
+ * left the registry. No loop: stuck entries cannot spin the caller. */
+int nx_thread_reg_reap_pass(nx_thread_reg *r, int (*ended)(const nx_thread_rec *), void (*join)(void *, void *),
+                            void (*left)(void *, void *), void *ctx);
 /* Copies up to max detached entries (their Thread pointers) whose thread has ended, as ended(rec) says (it runs with
  * the lock held: a quick kernel query, no allocation). The caller joins them, which closes the handle and removes the
  * entry. Returns how many were copied. */

@@ -110,9 +110,31 @@ int nx_thread_reg_reapable(nx_thread_reg *r, void **out, int max, int (*ended)(c
     int n = 0;
     lock(r);
     for (int i = 0; i < r->n && n < max; i++)
-        if (r->rec[i].detached && ended(&r->rec[i])) out[n++] = r->rec[i].thread;
+        if (r->rec[i].detached && !r->rec[i].reap_failed && ended(&r->rec[i])) out[n++] = r->rec[i].thread;
     unlock(r);
     return n;
+}
+
+int nx_thread_reg_reap_pass(nx_thread_reg *r, int (*ended)(const nx_thread_rec *), void (*join)(void *, void *),
+                            void (*left)(void *, void *), void *ctx)
+{
+    void *out[16];
+    const int n = nx_thread_reg_reapable(r, out, 16, ended);
+    int reaped = 0;
+    for (int i = 0; i < n; i++) {
+        join(out[i], ctx);
+        int still = 0;
+        lock(r);
+        for (int j = 0; j < r->n; j++)
+            if (r->rec[j].thread == out[i]) {
+                r->rec[j].reap_failed = 1;
+                still = 1;
+                break;
+            }
+        unlock(r);
+        if (still) left(out[i], ctx); else reaped++;
+    }
+    return reaped;
 }
 
 int nx_thread_reg_snapshot(nx_thread_reg *r, nx_thread_rec *out, int max, int *overflow)

@@ -202,6 +202,7 @@ void *detach_probe(void *arg)
 void check_detach()
 {
     static std::atomic<int> ran_std, ran_pt;
+    // A detached std::thread has nothing to join and no registry here: it only has to detach without throwing and run.
     bool threw = false;
     try {
         std::thread([] { ran_std.store(1); }).detach();
