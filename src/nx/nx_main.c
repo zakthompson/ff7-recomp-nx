@@ -1,11 +1,14 @@
-/* The game executable's main: nx_startup, then the game on its own thread. (Compiled into the game NRO only, Task 15;
- * other NROs bring their own main and use nx_platform without it.) */
+/* The game executable's main: nx_startup, then the launcher or the game (M4a: one NRO, two modes, decided from the
+ * arguments; Play and Quit to launcher restart the NRO through the loader's next load, nx_exit.c). The game runs on its
+ * own thread. (Compiled into the game NRO only, Task 15; other NROs bring their own main and use nx_platform without
+ * it.) */
 #include "nx_exit.h"
 #include "nx_files.h"
 #include "nx_frames.h"
 #include "nx_guest_window.h"
 #include "nx_heap.h"
 #include "nx_launch.h"
+#include "nx_launcher.h"
 #include "nx_log.h"
 #include "nx_rumble.h"
 #include "nx_startup.h"
@@ -16,6 +19,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -73,15 +77,72 @@ static void game_thread(void *arg)
     atomic_store(&g_game_done, 1);
 }
 
+/* The arguments as the loader gave them (hbmenu: argv[0] alone; a next load: argv[0] and --play or --launcher). */
+static void log_argv(int argc, char **argv)
+{
+    char line[768];
+    int at = snprintf(line, sizeof line, "nx: argv:");
+    for (int i = 0; i < argc && argv && at >= 0 && (size_t)at < sizeof line; i++)
+        at += snprintf(line + at, sizeof line - at, " [%d] %s", i, argv[i] ? argv[i] : "(null)");
+    if (argc <= 0) snprintf(line, sizeof line, "nx: argv: none (argc %d)", argc);
+    nx_logf("%s", line);
+}
+
+/* logs/nextload.txt (nx_exit.c wrote it as it set the next load): read, deleted and the relaunch's time logged, in
+ * either mode, so a later start never logs a stale relaunch. PROVISIONAL until Q-M4a-1. */
+static void consume_nextload(void)
+{
+    FILE *f = fopen(NX_NEXTLOAD_PATH, "r");
+    if (!f) return;
+    char text[96];
+    const size_t got = fread(text, 1, sizeof text - 1, f);
+    text[got] = 0;
+    fclose(f);
+    if (remove(NX_NEXTLOAD_PATH) != 0)
+        nx_logf("nx: %s could not be deleted (errno %d): the next start may log this relaunch again", NX_NEXTLOAD_PATH, errno);
+    uint64_t tick = 0;
+    nx_next t = NX_NEXT_NONE;
+    const u64 now = armGetSystemTick();
+    if (nx_nextload_parse(text, &tick, &t) != 0) {
+        text[strcspn(text, "\r\n")] = 0;
+        nx_logf("nx: %s not understood (\"%.48s\"): deleted, no relaunch time", NX_NEXTLOAD_PATH, text);
+    } else if (tick > now) {
+        nx_logf("nx: %s is from before the console's last boot (tick %" PRIu64 " > now %" PRIu64 "): deleted, no relaunch time",
+                NX_NEXTLOAD_PATH, tick, (uint64_t)now);
+    } else {
+        nx_logf("nx: relaunched in %" PRIu64 " ms (next load: %s)", (uint64_t)((now - tick) * 1000 / armGetSystemTickFreq()),
+                nx_next_name(t));
+    }
+}
+
 int main(int argc, char **argv)
 {
-    (void)argc, (void)argv;
     /* atexit order (LIFO, so exit runs them backwards): nx_startup registers nx_log_close, the heap restore, then the
      * guest window's release; the game's DirectSoundCreate then opens audren, which registers its close.
      * Exit: audio close -> the threads counted (nx_exit_before_release) -> guest window release -> heap restore ->
      * logs closed. */
-    nx_startup();
+    nx_startup_ex(0);   /* stdout stays the console: only the game mode sends it to ff7.log (below) */
     nx_launch_set_main_started();   /* a static_fatal from here on is a runtime one (M2-R39) */
+
+    /* the mode (M4a-R1..R3): no arguments or --launcher, the launcher; --play, the game. FF7NX_RELAUNCH=0 (env.txt,
+     * read by nx_startup_ex) restores M3: no arguments runs the game, and no exit sets a next load. */
+    log_argv(argc, argv);
+    const char *rl = getenv("FF7NX_RELAUNCH");
+    const int relaunch_on = !(rl && !strcmp(rl, "0"));
+    if (!relaunch_on)
+        nx_logf("nx: relaunch off (FF7NX_RELAUNCH=0): no next load; a start with no arguments runs the game");
+    char why[96];
+    const nx_mode mode = nx_mode_from_args(argc, argv, relaunch_on, why, sizeof why);
+    nx_logf("nx: mode %s (%s)", mode == NX_MODE_GAME ? "game" : "launcher", why);
+    nx_exit_set_mode(mode, nx_self_path(argc, argv), relaunch_on);
+    consume_nextload();
+
+    if (mode == NX_MODE_LAUNCHER) {
+        /* Play: the exit sets the next load (this NRO, --play); Exit: none, back to hbmenu (nx_exit.c) */
+        nx_exit_request_next(nx_launcher_run());
+        exit(0);
+    }
+    nx_log_redirect_stdio();   /* the game mode: stdout/stderr -> ff7.log (the previous one kept as ff7.prev.log) */
 
     /* FFNx's guest static block mapped the window during static initialisation, before main; nx_startup registered
      * its release, so a fatal before the game starts (a missing file) frees it before the heap restore. */

@@ -1,0 +1,19 @@
+/* nx_launcher: the game NRO's launcher mode (ruling M4a-R3): a start with no arguments, or with --launcher. The seam
+ * M4b replaces: M4a's nx_stub_launcher.c (a libnx console screen) implements it, M4b's borealis launcher the same
+ * function. */
+#ifndef NX_LAUNCHER_H
+#define NX_LAUNCHER_H
+#include "nx_pure.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* On the main thread (it pumps appletMainLoop, M2-R25), after nx_startup_ex. Shows the launcher until the player
+ * chooses: NX_NEXT_PLAY (Play: nx_main asks for it, and the exit restarts the NRO with --play) or NX_NEXT_NONE (Exit,
+ * or the system asked the program to exit: back to hbmenu). */
+nx_next nx_launcher_run(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

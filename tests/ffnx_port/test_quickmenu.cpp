@@ -17,6 +17,7 @@ namespace {
 struct Calls {
     int save, load, speed, battles, enhance, game_menu, quit, refresh;
     int save_slot, load_slot;
+    std::vector<int> quit_targets;     // every quit(target) in order
     std::vector<int> capture;          // every ff7_pad_capture(on) in order
     std::vector<std::string> notes;    // the log lines
 } g;
@@ -29,7 +30,7 @@ void t_speed() { g.speed++; }
 void t_battles() { g.battles++; }
 void t_enhance() { g.enhance++; }
 bool t_game_menu() { g.game_menu++; return g_menu_ok; }
-void t_quit() { g.quit++; }
+void t_quit(int target) { g.quit++; g.quit_targets.push_back(target); }
 void t_capture(int on) { g.capture.push_back(on); }
 int t_current_slot() { return g_cur_slot; }
 void t_refresh() { g.refresh++; }
@@ -86,12 +87,15 @@ void test_rows() {
     reset();
     Menu m(k_targets);
     open(m);
-    const Item order[] = { SAVE, LOAD, SPEED, BATTLES, ENHANCE, GAME_MENU, QUIT };
+    const Item order[] = { SAVE, LOAD, SPEED, BATTLES, ENHANCE, GAME_MENU, QUIT_LAUNCHER, QUIT_HBMENU };
+    CHECK(N_ITEMS == 8);
     for (int i = 0; i < N_ITEMS; i++) { CHECK(m.row() == order[i]); tap(m, B_DOWN); }
     CHECK(m.row() == SAVE);
     tap(m, B_UP);
-    CHECK(m.row() == QUIT);
-    CHECK(std::strcmp(item_name(SAVE), "save state") == 0 && std::strcmp(item_name(QUIT), "quit") == 0);
+    CHECK(m.row() == QUIT_HBMENU);
+    CHECK(std::strcmp(item_name(SAVE), "save state") == 0);
+    CHECK(std::strcmp(item_name(QUIT_LAUNCHER), "quit to launcher") == 0);
+    CHECK(std::strcmp(item_name(QUIT_HBMENU), "quit to hbmenu") == 0);
     CHECK(only(nullptr));
 }
 
@@ -149,13 +153,13 @@ void test_actions() {
     tap(m, B_OK);
     CHECK(only(&Calls::game_menu) && !m.is_open() && last_capture() == 0);
 
-    // Quit: once
+    // Quit to hbmenu (the last row): once, with its target
     reset();
     open(m);
     tap(m, B_UP);
-    CHECK(m.row() == QUIT);
+    CHECK(m.row() == QUIT_HBMENU);
     tap(m, B_OK);
-    CHECK(only(&Calls::quit));
+    CHECK(only(&Calls::quit) && g.quit_targets.size() == 1 && g.quit_targets[0] == EXIT_HBMENU);
 
     // a held OK is one press: no repeat
     reset();
@@ -170,6 +174,29 @@ void test_actions() {
     tap(m2, B_BACK);
     tap(m2, B_OK); tap(m2, B_DOWN); tap(m2, B_OK);
     CHECK(only(nullptr) && !m2.is_open());
+}
+
+// quickmenu_quit_targets: rows 6 and 7 are Quit to launcher and Quit to hbmenu (M4a-R2), each calling quit once with
+// its own target
+void test_quit_targets() {
+    CHECK(QUIT_LAUNCHER == 6 && QUIT_HBMENU == 7);
+    CHECK(std::strcmp(quit_label(QUIT_LAUNCHER), "Quit to launcher") == 0);
+    CHECK(std::strcmp(quit_label(QUIT_HBMENU), "Quit to hbmenu") == 0);
+    CHECK(EXIT_LAUNCHER == 1 && EXIT_HBMENU == 2);
+    reset();
+    Menu m(k_targets);
+    open(m);
+    for (int i = 0; i < QUIT_LAUNCHER; i++) tap(m, B_DOWN);
+    CHECK(m.row() == QUIT_LAUNCHER);
+    tap(m, B_OK);
+    CHECK(only(&Calls::quit) && g.quit_targets.size() == 1 && g.quit_targets[0] == EXIT_LAUNCHER);
+    reset();
+    Menu m2(k_targets);
+    open(m2);
+    tap(m2, B_UP);                                     // wraps from the first row to the last
+    CHECK(m2.row() == QUIT_HBMENU);
+    tap(m2, B_OK);
+    CHECK(only(&Calls::quit) && g.quit_targets.size() == 1 && g.quit_targets[0] == EXIT_HBMENU);
 }
 
 // the switches (quickmenu.cpp's init): FF7_QUICKMENU=0 turns off the combo and the overlay host (no menu, icons or
@@ -242,6 +269,7 @@ int main() {
     test_open_close();
     test_rows();
     test_actions();
+    test_quit_targets();
     test_switches();
     test_pause();
     if (g_fail) { std::fprintf(stderr, "test_quickmenu: %d FAILED\n", g_fail); return 1; }

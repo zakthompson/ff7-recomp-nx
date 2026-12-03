@@ -69,6 +69,49 @@ int64_t nx_marker_time(const char *text);
 #define NX_ERPT_WHEN 0x40u
 uint32_t nx_erpt_candidates(const uint8_t *list, int64_t from, uint32_t max, uint32_t *idx);
 
+/* ---- M4a: one NRO, two modes (rulings M4a-R1..R3) ----
+ * A start with no arguments, or with --launcher, runs the launcher; --play runs the game. Play and Quit to launcher
+ * restart the NRO through the loader's next load (envSetNextLoad), never by a hand-over inside the process.
+ * FF7NX_RELAUNCH=0 (env.txt) restores M3: a start with no arguments runs the game, and no next load is ever set. */
+typedef enum { NX_MODE_UNSET = 0, NX_MODE_LAUNCHER, NX_MODE_GAME } nx_mode;
+
+/* Where the process goes after its exit. NX_NEXT_HBMENU is an explicit request for hbmenu (Quit to hbmenu): it
+ * overrides the game mode's default of LAUNCHER, and sets no next load. */
+typedef enum { NX_NEXT_NONE = 0, NX_NEXT_LAUNCHER, NX_NEXT_PLAY, NX_NEXT_HBMENU } nx_next;
+
+#define NX_NRO_PATH "sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro"
+/* hbloader's next-load buffers: the path 512 bytes, the argv text 2048 (libnx's envSetNextLoad copies into them
+ * unbounded, so what goes in must fit) */
+#define NX_NEXT_LOAD_PATH_MAX 512u
+#define NX_NEXT_LOAD_ARGV_MAX 2048u
+
+/* The mode from main's arguments (argv[1] on): --play gives GAME, --launcher LAUNCHER; no argument gives LAUNCHER
+ * when relaunch_on, else GAME. An unknown argument counts as none, and why names it. why (n bytes, may be NULL) says
+ * why for the log: "--play", "--launcher", "no arguments", or "unknown argument <arg>: as no arguments". */
+nx_mode nx_mode_from_args(int argc, char *const argv[], int relaunch_on, char *why, size_t n);
+
+/* The NRO's own path for the next load: argv[0] when it starts with "sdmc:/", ends with ".nro" and fits hbloader's
+ * path buffer (under NX_NEXT_LOAD_PATH_MAX bytes), else NX_NRO_PATH. */
+const char *nx_self_path(int argc, char *const argv[]);
+
+/* The next load's argv text: "\"<self>\" --play" (PLAY) or "\"<self>\" --launcher" (LAUNCHER). 0, or -1 for NONE,
+ * for HBMENU (no next load) or when it does not fit in n bytes (out is then empty). */
+int nx_next_load_argv(nx_next next, const char *self, char *out, size_t n);
+
+/* Where an exit goes, in this order: relaunch off, NONE; a request (Play, Quit to launcher, Quit to hbmenu) wins;
+ * the game with no request (its own exit, a boot failure) goes to the LAUNCHER; the launcher, or an exit before the
+ * mode is known (UNSET), with no request goes to hbmenu (NONE), so nothing loops. */
+nx_next nx_exit_target(nx_mode mode, nx_next requested, int relaunch_on);
+
+/* logs/nextload.txt, written just before a next load is set and consumed by the next start (the relaunch's time):
+ * "tick=<u64> target=<play|launcher>\n". format: 0, or -1 for NONE and HBMENU (no file is written for them) or
+ * when it does not fit. parse: 0 and both fields, or -1. */
+int nx_nextload_format(char *out, size_t n, uint64_t tick, nx_next t);
+int nx_nextload_parse(const char *text, uint64_t *tick, nx_next *t);
+
+/* "none", "launcher", "play" or "hbmenu" ("?" for anything else). */
+const char *nx_next_name(nx_next t);
+
 #ifdef __cplusplus
 }
 #endif

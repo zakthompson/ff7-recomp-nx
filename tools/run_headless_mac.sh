@@ -47,9 +47,9 @@
 #   field character does not move, so no battle is reached on the Mac. nx_check --full runs it with FF7_SOAK_MIN=3.
 #   "quickmenu" (M3 Task 11): pad presses open the quick menu (hold Minus, then press Plus), check the pause (3 s open:
 #   the game's timer tick, play time and frame count stand still; they move again after the close), save slot 1 in the
-#   hold, close it, load and save slot 1 with the game running, open it, load slot 1 in the hold and Quit; the run must
-#   exit 0 through the teardown with the [quickmenu] and "[m3-test] pause:" lines in order and every save and load at
-#   one host stack depth.
+#   hold, close it, load and save slot 1 with the game running, open it, load slot 1 in the hold and Quit to launcher;
+#   the run must exit 0 through the teardown with the [quickmenu] and "[m3-test] pause:" lines in order (Quit to
+#   launcher's "[ff7] exit to launcher" before the teardown) and every save and load at one host stack depth.
 #
 # usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--m3 SCRIPT] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
@@ -229,7 +229,7 @@ check_m3() {
              '[savestate] loading at host stack depth' '[savestate] saving at host stack depth' \
              '[quickmenu] open' '[quickmenu] paused (mode' '[quickmenu] load state: slot 1' '[savestate] loading at host stack depth' \
              '[quickmenu] pause: a state was loaded' '[quickmenu] paused again' \
-             '[quickmenu] quit' '[ff7] teardown (quickmenu quit)' '[ff7] teardown done'; do
+             '[quickmenu] quit to launcher' '[ff7] exit to launcher' '[ff7] teardown (quickmenu quit)' '[ff7] teardown done'; do
       n="$(grep -nF -- "$l" "$LOG" | cut -d: -f1 | awk -v a="$at" '$1 > a { print; exit }')"
       if [ -z "$n" ]; then why+=("no '$l' after line $at"); break; fi
       at="$n"

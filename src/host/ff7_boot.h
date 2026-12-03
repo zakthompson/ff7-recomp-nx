@@ -71,6 +71,13 @@ void ff7_platform_rumble(int amplitude, int ms);
  * platform has no such figure) and the live thread count (-1 when unknown). Cheap enough for once a minute. */
 void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads);
 
+/* Where the coming exit goes (the quick menu's Quit to launcher / Quit to hbmenu, ruling M4a-R2); the caller then exits
+ * as before. The Switch (src/nx/nx_platform.c) asks nx_exit.c for that target: Quit to launcher restarts the NRO into
+ * its launcher (a next load), Quit to hbmenu sets none. The headless runner only logs it. */
+#define FF7_EXIT_TO_LAUNCHER 1
+#define FF7_EXIT_TO_HBMENU 2
+void ff7_platform_exit_to(int target);
+
 #ifdef __SWITCH__
 /* The Switch's (src/nx/nx_platform.c): called by ff7_boot_and_run once the guest window is mapped (guest_mem_init
  * succeeded), before the game runs. It logs the window's blocks; the window's release is registered with atexit by

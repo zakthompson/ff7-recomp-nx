@@ -4,10 +4,10 @@
 // the menu works the same with the headless Noop renderer); tests/ffnx_port/test_quickmenu.cpp runs it with stubs.
 //
 // Rows, in this order: Save state, Load state (each opens a slot picker, slots 1-10), Speed 1x/2x/3x, Random battles
-// on/off, Battle enhancement on/off, Game menu, Quit. Up/down move (wrapping), OK (A) chooses, B goes back (the picker)
-// or closes the menu, Plus closes it. In the picker any direction steps the slot, OK saves or loads it and returns to the
-// list. Speed, random battles and battle enhancement toggle and leave the menu open; Game menu closes it when the game's
-// menu can open; Quit does not come back.
+// on/off, Battle enhancement on/off, Game menu, Quit to launcher, Quit to hbmenu (M4a-R2). Up/down move (wrapping), OK
+// (A) chooses, B goes back (the picker) or closes the menu, Plus closes it. In the picker any direction steps the slot,
+// OK saves or loads it and returns to the list. Speed, random battles and battle enhancement toggle and leave the menu
+// open; Game menu closes it when the game's menu can open; the two Quits do not come back.
 //
 // The pause (Pause below): while the menu is open the game is held, unless FF7_QUICKMENU_PAUSE=0 (pause_from).
 #pragma once
@@ -16,7 +16,11 @@
 
 namespace ff7qm {
 
-enum Item : int { SAVE, LOAD, SPEED, BATTLES, ENHANCE, GAME_MENU, QUIT, N_ITEMS };
+enum Item : int { SAVE, LOAD, SPEED, BATTLES, ENHANCE, GAME_MENU, QUIT_LAUNCHER, QUIT_HBMENU, N_ITEMS };
+
+// The two Quits' targets: Targets::quit's argument. They equal ff7_boot.h's FF7_EXIT_TO_* (quickmenu.cpp asserts it;
+// this header stays free of ff7_boot.h for the header-only test).
+constexpr int EXIT_LAUNCHER = 1, EXIT_HBMENU = 2;
 constexpr int N_SLOTS = 10;   // ff7_savestate.h FF7_SS_SLOTS
 
 // The menu's buttons: XInput bits in the game's default meaning (src/nx/nx_pad_map.c, Nintendo layout: A is 0x2000,
@@ -27,8 +31,13 @@ constexpr unsigned short B_UP = 0x0001, B_DOWN = 0x0002, B_LEFT = 0x0004, B_RIGH
 // The name each item logs under ("[quickmenu] <name>: ...").
 inline const char *item_name(int item) {
     static const char *const k[N_ITEMS] = { "save state", "load state", "speed", "random battles", "battle enhancement",
-                                            "game menu", "quit" };
+                                            "game menu", "quit to launcher", "quit to hbmenu" };
     return item >= 0 && item < N_ITEMS ? k[item] : "?";
+}
+
+// The two Quits' row labels (quickmenu.cpp's menu window); nullptr for the other rows.
+inline const char *quit_label(int item) {
+    return item == QUIT_LAUNCHER ? "Quit to launcher" : item == QUIT_HBMENU ? "Quit to hbmenu" : nullptr;
 }
 
 // What the items do (quickmenu.cpp: the save states, the boosters, the pad, exit). Each item's own log line is its
@@ -40,7 +49,7 @@ struct Targets {
     void (*battles)();              // random battles on/off
     void (*enhance)();              // battle enhancement on/off
     bool (*game_menu)();            // true: the game's menu will open once the pad is released; false: it cannot here
-    void (*quit)();                 // does not return in the game (exit)
+    void (*quit)(int target);       // EXIT_LAUNCHER or EXIT_HBMENU; does not return in the game (exit)
     void (*capture)(int on);        // ff7_pad_capture: 1 the menu has the pad, 0 give it back (after a full release)
     int (*current_slot)();          // the slot the picker starts on
     void (*refresh_slots)();        // the picker opens: read the slots' labels again (may be null)
@@ -177,7 +186,8 @@ private:
         case BATTLES: t_.battles(); break;
         case ENHANCE: t_.enhance(); break;
         case GAME_MENU: if (t_.game_menu()) close("game menu"); break;
-        case QUIT: t_.quit(); break;
+        case QUIT_LAUNCHER: t_.quit(EXIT_LAUNCHER); break;
+        case QUIT_HBMENU: t_.quit(EXIT_HBMENU); break;
         default: break;
         }
     }

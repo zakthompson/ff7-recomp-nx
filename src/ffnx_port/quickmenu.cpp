@@ -38,6 +38,7 @@
 #include "ff7.h"
 #include "overlay.h"
 #include "renderer.h"
+#include "ff7_boot.h"
 #include "ff7_savestate.h"
 #include "ff7_pad_common.h"
 #include "ff7_pad_capture.h"
@@ -51,12 +52,13 @@ int ff7_booster_no_encounters();
 int ff7_booster_battle_on();
 unsigned ff7_achievements_last(char *title, unsigned size, unsigned *points);   // achievements.cpp
 void ff7_platform_pad_inject(unsigned short buttons);                     // the platform layer
-void ff7_teardown(const char *why);                                       // src/host/ff7_boot.c
 // The game's sound, paused while the menu holds the game, as the focus park pauses it (src/nx/nx_platform.c): the
 // output's sources (src/hle/ff7_dsound.c) and FFNx's SoLoud volume (audio.cpp). Weak: absent, that sound plays on.
 void ff7_dsound_suspend(int on) __attribute__((weak));
 void ff7r_ffnx_audio_suspend(int on) __attribute__((weak));
 }
+static_assert(ff7qm::EXIT_LAUNCHER == FF7_EXIT_TO_LAUNCHER && ff7qm::EXIT_HBMENU == FF7_EXIT_TO_HBMENU,
+              "quickmenu.h's exit targets are ff7_boot.h's");
 namespace ffnx_recomp { void test_m3_frame(); }   // test_m3.cpp: the M3 fixture's script runs in the hold's rounds too
 
 namespace {
@@ -149,12 +151,16 @@ void game_menu_tick() {
     }
 }
 
-// Quit: exit(0) from the game thread. On the Switch that exit goes through the teardown and back to hbmenu (nx_exit.c:
-// the game thread's exit is handed to the main thread, which owns the process's end: ruling M3-R3, no dialog). On the
-// Mac nothing hooks exit, so the teardown is called first, as the M3 fixture's own exit does.
-void do_quit() {
-    say("[quickmenu] quit: exit(0) from the game thread (mode %d)", driver_mode());
+// Quit to launcher / Quit to hbmenu (M4a-R2): the target goes to the platform (ff7_platform_exit_to), then exit(0) from
+// the game thread. On the Switch that exit goes through the teardown (nx_exit.c: the game thread's exit is handed to
+// the main thread, which owns the process's end: ruling M3-R3, no dialog); at its way out the main thread sets the next
+// load (the NRO again, in its launcher) or none (back to hbmenu). PROVISIONAL until Q-M4a-1 (the next load on the
+// console). On the Mac nothing hooks exit, so the teardown is called first, as the M3 fixture's own exit does.
+void do_quit(int target) {
+    say("[quickmenu] %s: exit(0) from the game thread (mode %d)",
+        ff7qm::item_name(target == ff7qm::EXIT_HBMENU ? ff7qm::QUIT_HBMENU : ff7qm::QUIT_LAUNCHER), driver_mode());
     std::fflush(stderr);
+    ff7_platform_exit_to(target);
 #ifndef __SWITCH__
     ff7_teardown("quickmenu quit");
 #endif
@@ -258,11 +264,7 @@ std::string row_text(int i) {
     case ff7qm::BATTLES: return std::string("Random battles: ") + (ff7_booster_no_encounters() ? "off" : "on");
     case ff7qm::ENHANCE: return std::string("Battle enhancement: ") + (ff7_booster_battle_on() ? "on" : "off");
     case ff7qm::GAME_MENU: return "Game menu";
-#ifdef __SWITCH__
-    case ff7qm::QUIT: return "Quit to hbmenu";
-#else
-    case ff7qm::QUIT: return "Quit";
-#endif
+    case ff7qm::QUIT_LAUNCHER: case ff7qm::QUIT_HBMENU: return ff7qm::quit_label(i);
     default: return "?";
     }
 }

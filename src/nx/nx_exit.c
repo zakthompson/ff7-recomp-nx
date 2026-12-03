@@ -8,11 +8,13 @@
 #include "nx_log.h"
 #include "nx_thread_reg.h"
 #include "ff7_boot.h"
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <switch.h>
 
@@ -47,6 +49,11 @@ static atomic_ullong g_teardown_since;   /* tick the outermost teardown began, 0
 static atomic_int g_teardown_depth;      /* nx_exit_teardown and ff7_teardown nest: the outer one sets the clock */
 static atomic_uint g_game_handle;   /* the game thread (nx_main): the engine's and bgfx's API thread */
 static nx_thread_reg g_threads;
+/* the process mode and the exit's target (M4a): nx_exit_set_mode, nx_exit_request_next */
+static atomic_int g_mode;           /* nx_mode; UNSET until main has decided */
+static atomic_int g_requested;      /* nx_next; NONE until something asks */
+static int g_relaunch_on;           /* FF7NX_RELAUNCH; 0 until main has decided (no next load before that) */
+static char g_self[NX_NEXT_LOAD_PATH_MAX] = NX_NRO_PATH;
 
 /* The caller's address as an offset into the NRO (its text starts the module, so nm's addresses match). */
 static uint64_t module_offset(uintptr_t at)
@@ -306,6 +313,73 @@ static _Noreturn void leave_off_main(const char *what, int code, void *lr)
     park(what, code, lr);
 }
 
+/* ---- the process mode and the exit's target (M4a-R1..R3) ---- */
+
+void nx_exit_set_mode(nx_mode mode, const char *self, int relaunch_on)
+{
+    snprintf(g_self, sizeof g_self, "%s", self ? self : NX_NRO_PATH);   /* nx_self_path: it fits */
+    g_relaunch_on = relaunch_on;
+    atomic_store(&g_mode, (int)mode);
+}
+
+void nx_exit_request_next(nx_next next)
+{
+    atomic_store(&g_requested, (int)next);
+    nx_logf("nx: exit target requested: %s", nx_next_name(next));
+}
+
+/* The next load for target t (PLAY or LAUNCHER), on the main thread at the way out, the log still open:
+ * logs/nextload.txt first (the next start logs the relaunch's time from it), then the loader's next load. A next load
+ * that could not be set removes the file again, and the exit goes to hbmenu. PROVISIONAL until Q-M4a-1: that the
+ * Switch 2's loader (hbloader under title takeover) honours envSetNextLoad. */
+static void set_next_load(nx_next t)
+{
+    char argv_text[1024], shown[1100], file[64];
+    if (nx_next_load_argv(t, g_self, argv_text, sizeof argv_text) != 0) {
+        nx_logf("nx: next load: the argv text for \"%s\" does not fit: exit to hbmenu, no next load", g_self);
+        return;
+    }
+    int wrote = 0;
+    if (nx_nextload_format(file, sizeof file, armGetSystemTick(), t) == 0) {
+        FILE *f = fopen(NX_NEXTLOAD_PATH, "w");
+        if (f) {
+            wrote = fputs(file, f) >= 0 && fflush(f) == 0 && fsync(fileno(f)) == 0;
+            if (fclose(f) != 0) wrote = 0;
+        }
+        if (!wrote) nx_logf("nx: next load: %s could not be written (errno %d): the relaunch's time will not be logged",
+                            NX_NEXTLOAD_PATH, errno);
+    }
+    const Result rc = envSetNextLoad(g_self, argv_text);
+    /* the argv text quoted for the log: its quotes escaped */
+    size_t o = 0;
+    for (const char *p = argv_text; *p && o + 2 < sizeof shown; p++) {
+        if (*p == '"') shown[o++] = '\\';
+        shown[o++] = *p;
+    }
+    shown[o] = 0;
+    nx_logf("nx: next load: envSetNextLoad(\"%s\", \"%s\") rc 0x%x", g_self, shown, (unsigned)rc);
+    if (R_FAILED(rc)) {
+        if (wrote) remove(NX_NEXTLOAD_PATH);
+        nx_logf("nx: next load: not set (envHasNextLoad %d): exit to hbmenu", (int)envHasNextLoad());
+    }
+}
+
+/* At the way out (decide, logged): where the process goes after it. d is the decision. */
+static void route_exit(int d)
+{
+    const nx_next requested = (nx_next)atomic_load(&g_requested);
+    const nx_next t = nx_exit_target((nx_mode)atomic_load(&g_mode), requested, g_relaunch_on);
+    const int relaunch = t == NX_NEXT_PLAY || t == NX_NEXT_LAUNCHER;
+    if (d != NX_EXIT_TO_LOADER) {
+        /* M2's last resort (svcExitProcess) is unchanged: no next load can follow it */
+        if (relaunch) nx_logf("nx: exit: relaunch impossible (a thread is still running)");
+        return;
+    }
+    if (relaunch) set_next_load(t);
+    else if (t == NX_NEXT_HBMENU) nx_logf("nx: exit to hbmenu: Quit to hbmenu, no next load");
+    else nx_logf("nx: exit to hbmenu: no next load");
+}
+
 /* ---- the way out on the main thread (M2-R32, M2-R34) ---- */
 
 /* Retires the parked threads (they exit once g_leaving is set; each is awaited, then closed, which unmaps its
@@ -367,6 +441,9 @@ static int decide(int log)
         if (log && closed) nx_logf("nx: exit: %d ended thread(s) closed (their stacks unmapped)", closed);
     }
     (void)stuck;   /* a parked thread that did not leave is still registered, so it counts as running above */
+    /* the exit's target (M4a). Only in the logged decision: decide(0) is an _exit or abort straight on the main thread
+     * (stdio's locks may be held, so nothing is written): it sets no next load and returns to hbmenu. */
+    if (log) route_exit(d);
     atomic_store(&g_decision, d);
     return d;
 }

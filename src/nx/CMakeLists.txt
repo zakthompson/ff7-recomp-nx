@@ -43,10 +43,11 @@ target_compile_definitions(nx_game_platform PRIVATE ${FF7_GUEST_DEFS})
 target_link_libraries(nx_game_platform PRIVATE nx_platform)
 target_compile_options(nx_game_platform PRIVATE -O1 -g -Wall -Werror)
 
-# nx_game_main: main() of the game NRO (ff7-recomp-nx below links $<TARGET_OBJECTS:nx_game_main>) and its exit routing
+# nx_game_main: main() of the game NRO (ff7-recomp-nx below links $<TARGET_OBJECTS:nx_game_main>), its exit routing
 # (nx_exit.c: __wrap_exit/__wrap__exit/__wrap_abort, which call __real_*: only a link with --wrap resolves them, so
-# no other NRO takes this object). Compiled in every configuration so --core keeps it honest.
-add_library(nx_game_main OBJECT nx_main.c nx_exit.c)
+# no other NRO takes this object) and its launcher mode (nx_stub_launcher.c until M4b: nx_launcher.h). Compiled in
+# every configuration so --core keeps it honest.
+add_library(nx_game_main OBJECT nx_main.c nx_exit.c nx_stub_launcher.c)
 target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host")
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
 
@@ -115,8 +116,10 @@ if(FF7NX_GAME)
   endif()
   message(STATUS "ff7-recomp-nx: version ${FF7NX_VERSION} (NACP ${FF7NX_NACP_VERSION})")
   # on the files that read it: a new commit recompiles these, not all of FFNx. ff7_savestate.c: a save state's build id
-  # (the version and a hash of the NRO's code; a state from another build is refused, M3 Task 6)
-  set_property(SOURCE "${FF7_ROOT}/src/ffnx_port/pipeline_cache.cpp" "${FF7_ROOT}/src/host/ff7_savestate.c" APPEND PROPERTY
+  # (the version and a hash of the NRO's code; a state from another build is refused, M3 Task 6); nx_stub_launcher.c:
+  # the launcher's title line
+  set_property(SOURCE "${FF7_ROOT}/src/ffnx_port/pipeline_cache.cpp" "${FF7_ROOT}/src/host/ff7_savestate.c"
+               "${CMAKE_CURRENT_SOURCE_DIR}/nx_stub_launcher.c" APPEND PROPERTY
                COMPILE_DEFINITIONS FF7NX_VERSION="${FF7NX_VERSION}")
 
   add_executable(ff7-recomp-nx $<TARGET_OBJECTS:nx_game_main> $<TARGET_OBJECTS:nx_entry> $<TARGET_OBJECTS:nx_thread_detach>)

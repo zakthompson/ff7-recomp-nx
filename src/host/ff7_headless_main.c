@@ -69,6 +69,14 @@ void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads) {
 #endif
 }
 
+/* No launcher and no hbmenu here: the quick menu's Quit says where it would go, then exits as before. */
+void ff7_platform_exit_to(int target) {
+    if (target == FF7_EXIT_TO_LAUNCHER || target == FF7_EXIT_TO_HBMENU)
+        fprintf(stderr, "[ff7] exit to %s (headless: exit only)\n", target == FF7_EXIT_TO_LAUNCHER ? "launcher" : "hbmenu");
+    else
+        fprintf(stderr, "[ff7] exit to an unknown target %d (headless: exit only)\n", target);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s <game dir>\n", argv[0]);

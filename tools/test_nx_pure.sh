@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds and runs tests/nx/test_nx_pure.c on the host: src/nx/nx_pure.c, nx_pad_map.c, nx_display.c, nx_files.c, nx_exit_handoff.c, nx_thread_reg.c and nx_frames.c, nx_rumble.c (heap split, launch check and refusal, boot-failure messages, env.txt
-# loader, pad/keyboard mapping, display/focus steps, the game files check, the exit hand-off, the thread registry, the exit decision, the HD rumble mapping and the way back to the loader; no Horizon includes), and src/host/ff7_pad_capture.h (the quick
+# loader, pad/keyboard mapping, display/focus steps, the game files check, the exit hand-off, the thread registry, the exit decision, the HD rumble mapping, the way back to the loader and the process modes with their next load (M4a); no Horizon includes), and src/host/ff7_pad_capture.h (the quick
 # menu's open combo and its hold on the pad: header only). Output goes to build/test_nx_pure.
 # usage: bash tools/test_nx_pure.sh
 set -euo pipefail

@@ -43,7 +43,9 @@ static void report_previous_crash(void)
     }
 }
 
-void nx_startup(void)
+void nx_startup(void) { nx_startup_ex(1); }
+
+void nx_startup_ex(int redirect_stdio)
 {
     const int stale = nx_log_init();
     nx_heap_install_restore();   /* after nx_log_init: runs first at exit, while nx.log is open */
@@ -58,7 +60,8 @@ void nx_startup(void)
 
     const char *problem = nx_launch_check();
     if (problem) nx_fatal(problem);
-    nx_log_redirect_stdio();   /* only now: a refusal in applet mode prints to the console */
+    if (redirect_stdio) nx_log_redirect_stdio();   /* only now: a refusal in applet mode prints to the console */
+    else nx_logf("nx: stdout/stderr not redirected at startup: the game mode sends them to ff7.log, the launcher keeps the console");
     if ((problem = nx_heap_problem()) != NULL) nx_fatal(problem);
 
     const int n = nx_env_load(NX_ENV_PATH);

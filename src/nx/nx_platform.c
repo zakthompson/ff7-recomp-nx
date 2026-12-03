@@ -121,6 +121,25 @@ void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads)
     }
 }
 
+/* nx_exit_request_next lives in nx_exit.c (the game NRO's nx_game_main); the bring-up NRO links this file without it,
+ * so the reference is weak, as nx_launch.c reaches nx_exit_hold_watchdog. */
+extern void nx_exit_request_next(nx_next next) __attribute__((weak));
+
+/* The quick menu's Quit to launcher / Quit to hbmenu (M4a-R2): the target for nx_exit.c's way out. PROVISIONAL until
+ * Q-M4a-1 (that the Switch 2's loader honours the next load it leads to). */
+void ff7_platform_exit_to(int target)
+{
+    if (target != FF7_EXIT_TO_LAUNCHER && target != FF7_EXIT_TO_HBMENU) {
+        nx_logf("nx: exit to an unknown target %d: ignored (the exit's own target stands)", target);
+        return;
+    }
+    if (!nx_exit_request_next) {
+        nx_logf("nx: no exit routing in this NRO");
+        return;
+    }
+    nx_exit_request_next(target == FF7_EXIT_TO_LAUNCHER ? NX_NEXT_LAUNCHER : NX_NEXT_HBMENU);
+}
+
 void ff7_platform_guest_window_ready(void)
 {
     nx_guest_window_log_blocks("at boot");

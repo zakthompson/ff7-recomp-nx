@@ -17,6 +17,21 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#include "nx_pure.h"
+
+/* Written just before a next load is set, consumed (logged and deleted) by the next start: the relaunch's time. */
+#define NX_NEXTLOAD_PATH NX_LOG_DIR "/nextload.txt"   /* NX_LOG_DIR: nx_log.h */
+
+/* nx_main, once the mode is decided (M4a): the mode, the NRO's own path for a next load (nx_self_path) and whether
+ * relaunching is on (FF7NX_RELAUNCH). Until then the mode is UNSET and an exit sets no next load. */
+void nx_exit_set_mode(nx_mode mode, const char *self, int relaunch_on);
+
+/* Any thread: where the coming exit should go (the launcher's Play, the quick menu's Quit to launcher / Quit to
+ * hbmenu); the last request wins. Logs "nx: exit target requested: <name>". At the way out (the main thread's exit,
+ * logs still open) nx_exit_target decides: PLAY or LAUNCHER sets the loader's next load (envSetNextLoad: this NRO with
+ * --play or --launcher) and writes NX_NEXTLOAD_PATH; HBMENU and NONE set none, and the exit returns to hbmenu. An
+ * _exit or abort straight on the main thread (atexit skipped) and the svcExitProcess last resort set none either. */
+void nx_exit_request_next(nx_next next);
 
 /* The threads made and not yet closed (the soak's per-minute line). */
 int nx_exit_thread_count(void);

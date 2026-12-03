@@ -385,7 +385,7 @@ int qm_where(int want_row, int want_slot) {
 }
 int qm_picking_slot1_save() { return qm_where(0, 1); }   // row 0 Save state, the slot picker on slot 1
 int qm_picking_slot1_load() { return qm_where(1, 1); }   // row 1 Load state
-int qm_on_quit() { return qm_where(6, 0); }               // row 6 Quit, no picker
+int qm_on_quit() { return qm_where(6, 0); }               // row 6 Quit to launcher, no picker
 
 // The pause (FF7_QUICKMENU_PAUSE, on by default): while the menu is open the game's time stands still. Three counters:
 //   ticks   the game's own timer tick, 0x9A070C: its multimedia timer callback (0x40AB81, set by timeSetEvent at
@@ -562,7 +562,7 @@ const Step SAVESTATE_RESUME[] = {
 // M3 Task 11: new game to the field; open the quick menu (hold Minus, then press Plus), check the pause (3 s with the
 // menu open move none of the game's counters), save slot 1, close it (the counters move again), load slot 1 and save it
 // again with the game running, open the menu, load slot 1 (in the hold: one frame draws it, then held again), then
-// Quit: the program exits 0 through the teardown (tools/run_headless_mac.sh checks the log order).
+// Quit to launcher: the program exits 0 through the teardown (tools/run_headless_mac.sh checks the log order).
 // XInput bits: Minus 0x20, Plus 0x10, OK 0x2000 (A), back 0x1000 (B), up 0x1, down 0x2. Each tap is the button for
 // 150 ms, then 150 ms of nothing, so the menu sees every press and release.
 constexpr unsigned short QM_MINUS = 0x0020, QM_PLUS = 0x0010, QM_OK = 0x2000, QM_BACK = 0x1000, QM_UP = 0x0001, QM_DOWN = 0x0002;
@@ -598,9 +598,10 @@ const Step QUICKMENU[] = {
     QM_TAP(QM_OK),                                                   // slot 1 (applied at the held safe point)
     {Op::call, 0, SS_LOAD_MS, qm_loaded_since_mark, nullptr},
     {Op::call, 0, CALL_MS, qm_held_again, nullptr},                  // one frame drew it; held again
-    QM_TAP(QM_UP), QM_TAP(QM_UP),                                    // Load state -> Save state -> (wraps) Quit
+    QM_TAP(QM_UP), QM_TAP(QM_UP), QM_TAP(QM_UP),                     // Load state -> Save state -> (wraps) Quit to
+                                                                     // hbmenu -> Quit to launcher
     {Op::call, 0, CALL_MS, qm_on_quit, nullptr},
-    {Op::wait_exit, QM_OK, 20000, nullptr, nullptr},                 // OK on Quit: the program exits 0 by itself
+    {Op::wait_exit, QM_OK, 20000, nullptr, nullptr},                 // OK on Quit to launcher: the program exits 0 by itself
 };
 #undef QM_TAP
 #undef QM_OPEN

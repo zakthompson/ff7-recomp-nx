@@ -129,3 +129,92 @@ int nx_static_fatal_route(int main_started, int on_main)
     if (!main_started) return NX_FATAL_BEFORE_MAIN;
     return on_main ? NX_FATAL_DIALOG_NOW : NX_FATAL_HANDOFF;
 }
+
+/* ---- M4a: the process modes and the next load ---- */
+
+nx_mode nx_mode_from_args(int argc, char *const argv[], int relaunch_on, char *why, size_t n)
+{
+    const char *unknown = NULL;
+    for (int i = 1; i < argc && argv && argv[i]; i++) {
+        if (!strcmp(argv[i], "--play")) {
+            if (why && n) snprintf(why, n, "--play");
+            return NX_MODE_GAME;
+        }
+        if (!strcmp(argv[i], "--launcher")) {
+            if (why && n) snprintf(why, n, "--launcher");
+            return NX_MODE_LAUNCHER;
+        }
+        if (!unknown) unknown = argv[i];
+    }
+    if (why && n) {
+        if (unknown) snprintf(why, n, "unknown argument %s: as no arguments", unknown);
+        else snprintf(why, n, "no arguments");
+    }
+    return relaunch_on ? NX_MODE_LAUNCHER : NX_MODE_GAME;
+}
+
+const char *nx_self_path(int argc, char *const argv[])
+{
+    const char *a = argc > 0 && argv ? argv[0] : NULL;
+    if (!a) return NX_NRO_PATH;
+    const size_t len = strlen(a);
+    if (strncmp(a, "sdmc:/", 6) != 0 || len < 6 + 4 || strcmp(a + len - 4, ".nro") != 0 || len >= NX_NEXT_LOAD_PATH_MAX)
+        return NX_NRO_PATH;
+    return a;
+}
+
+int nx_next_load_argv(nx_next next, const char *self, char *out, size_t n)
+{
+    if (out && n) out[0] = 0;
+    if (!out || !n || !self || (next != NX_NEXT_PLAY && next != NX_NEXT_LAUNCHER)) return -1;
+    const int len = snprintf(out, n, "\"%s\" %s", self, next == NX_NEXT_PLAY ? "--play" : "--launcher");
+    if (len < 0 || (size_t)len >= n) {
+        out[0] = 0;
+        return -1;
+    }
+    return 0;
+}
+
+nx_next nx_exit_target(nx_mode mode, nx_next requested, int relaunch_on)
+{
+    if (!relaunch_on) return NX_NEXT_NONE;
+    if (requested != NX_NEXT_NONE) return requested;
+    return mode == NX_MODE_GAME ? NX_NEXT_LAUNCHER : NX_NEXT_NONE;
+}
+
+int nx_nextload_format(char *out, size_t n, uint64_t tick, nx_next t)
+{
+    if (out && n) out[0] = 0;
+    if (!out || !n || (t != NX_NEXT_PLAY && t != NX_NEXT_LAUNCHER)) return -1;
+    const int len = snprintf(out, n, "tick=%llu target=%s\n", (unsigned long long)tick, nx_next_name(t));
+    if (len < 0 || (size_t)len >= n) {
+        out[0] = 0;
+        return -1;
+    }
+    return 0;
+}
+
+int nx_nextload_parse(const char *text, uint64_t *tick, nx_next *t)
+{
+    unsigned long long v = 0;
+    char name[16];
+    if (!text || sscanf(text, "tick=%llu target=%15s", &v, name) != 2) return -1;
+    nx_next which;
+    if (!strcmp(name, "play")) which = NX_NEXT_PLAY;
+    else if (!strcmp(name, "launcher")) which = NX_NEXT_LAUNCHER;
+    else return -1;
+    if (tick) *tick = (uint64_t)v;
+    if (t) *t = which;
+    return 0;
+}
+
+const char *nx_next_name(nx_next t)
+{
+    switch (t) {
+    case NX_NEXT_NONE: return "none";
+    case NX_NEXT_LAUNCHER: return "launcher";
+    case NX_NEXT_PLAY: return "play";
+    case NX_NEXT_HBMENU: return "hbmenu";
+    default: return "?";
+    }
+}

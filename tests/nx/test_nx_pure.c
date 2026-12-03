@@ -699,6 +699,114 @@ static int test_rumble(void)
     return 0;
 }
 
+/* M4a Task 2: the process modes (launcher or game) from the NRO's arguments, and where an exit goes next (ruling M4a-R1..R3) */
+static int test_mode_from_args(void)
+{
+    char why[96];
+    char *none[] = { NULL };
+    char *play[] = { "x.nro", "--play", NULL };
+    char *launcher[] = { "x.nro", "--launcher", NULL };
+    char *bogus[] = { "x.nro", "--bogus", NULL };
+    char *self_only[] = { "sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro", NULL };
+    CHECK(nx_mode_from_args(0, none, 1, why, sizeof why) == NX_MODE_LAUNCHER);
+    CHECK(strcmp(why, "no arguments") == 0);
+    CHECK(nx_mode_from_args(2, play, 1, why, sizeof why) == NX_MODE_GAME && strcmp(why, "--play") == 0);
+    CHECK(nx_mode_from_args(2, launcher, 1, why, sizeof why) == NX_MODE_LAUNCHER && strcmp(why, "--launcher") == 0);
+    CHECK(nx_mode_from_args(0, none, 0, why, sizeof why) == NX_MODE_GAME);               /* FF7NX_RELAUNCH=0: M3's start */
+    CHECK(nx_mode_from_args(1, self_only, 1, why, sizeof why) == NX_MODE_LAUNCHER);      /* hbmenu's start: argv[0] only */
+    CHECK(strcmp(why, "no arguments") == 0);
+    CHECK(nx_mode_from_args(2, bogus, 1, why, sizeof why) == NX_MODE_LAUNCHER && strstr(why, "--bogus") != NULL);
+    CHECK(nx_mode_from_args(2, bogus, 0, why, sizeof why) == NX_MODE_GAME && strstr(why, "--bogus") != NULL);
+    CHECK(nx_mode_from_args(2, play, 0, NULL, 0) == NX_MODE_GAME);                       /* no why wanted */
+    return 0;
+}
+
+static int test_self_path(void)
+{
+    char *good[] = { "sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro", NULL };
+    char *null0[] = { NULL };
+    char *empty[] = { "", NULL };
+    char *romfs[] = { "romfs:/a.nro", NULL };
+    char *not_nro[] = { "sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.elf", NULL };
+    CHECK(strcmp(nx_self_path(1, good), "sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro") == 0);
+    CHECK(strcmp(nx_self_path(1, null0), NX_NRO_PATH) == 0);
+    CHECK(strcmp(nx_self_path(0, null0), NX_NRO_PATH) == 0);
+    CHECK(strcmp(nx_self_path(1, empty), NX_NRO_PATH) == 0);
+    CHECK(strcmp(nx_self_path(1, romfs), NX_NRO_PATH) == 0);
+    CHECK(strcmp(nx_self_path(1, not_nro), NX_NRO_PATH) == 0);
+    CHECK(strcmp(NX_NRO_PATH, "sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro") == 0);
+    static char long_path[NX_NEXT_LOAD_PATH_MAX + 8];                 /* past hbloader's path buffer */
+    memset(long_path, 'a', sizeof long_path - 1);
+    memcpy(long_path, "sdmc:/", 6);
+    memcpy(long_path + sizeof long_path - 5, ".nro", 4);
+    char *too_long[] = { long_path, NULL };
+    CHECK(strcmp(nx_self_path(1, too_long), NX_NRO_PATH) == 0);
+    return 0;
+}
+
+static int test_next_load_argv(void)
+{
+    char out[256];
+    CHECK(nx_next_load_argv(NX_NEXT_PLAY, NX_NRO_PATH, out, sizeof out) == 0);
+    CHECK(strcmp(out, "\"sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro\" --play") == 0);
+    CHECK(nx_next_load_argv(NX_NEXT_LAUNCHER, NX_NRO_PATH, out, sizeof out) == 0);
+    CHECK(strcmp(out, "\"sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro\" --launcher") == 0);
+    CHECK(nx_next_load_argv(NX_NEXT_NONE, NX_NRO_PATH, out, sizeof out) == -1);
+    CHECK(nx_next_load_argv(NX_NEXT_HBMENU, NX_NRO_PATH, out, sizeof out) == -1);
+    char small[10];
+    CHECK(nx_next_load_argv(NX_NEXT_PLAY, NX_NRO_PATH, small, sizeof small) == -1);
+    return 0;
+}
+
+static int test_exit_target(void)
+{
+    /* 1. relaunch off: never a next load */
+    CHECK(nx_exit_target(NX_MODE_GAME, NX_NEXT_NONE, 0) == NX_NEXT_NONE);
+    CHECK(nx_exit_target(NX_MODE_LAUNCHER, NX_NEXT_PLAY, 0) == NX_NEXT_NONE);
+    CHECK(nx_exit_target(NX_MODE_GAME, NX_NEXT_LAUNCHER, 0) == NX_NEXT_NONE);
+    /* 2. a request wins */
+    CHECK(nx_exit_target(NX_MODE_LAUNCHER, NX_NEXT_PLAY, 1) == NX_NEXT_PLAY);
+    CHECK(nx_exit_target(NX_MODE_GAME, NX_NEXT_LAUNCHER, 1) == NX_NEXT_LAUNCHER);
+    CHECK(nx_exit_target(NX_MODE_GAME, NX_NEXT_HBMENU, 1) == NX_NEXT_HBMENU);      /* Quit to hbmenu: not LAUNCHER */
+    /* 3. the game's own exit and a boot failure go to the launcher */
+    CHECK(nx_exit_target(NX_MODE_GAME, NX_NEXT_NONE, 1) == NX_NEXT_LAUNCHER);
+    /* 4. the launcher's exit (+, or a failure in it) and an exit before the mode is known: hbmenu, so nothing loops */
+    CHECK(nx_exit_target(NX_MODE_LAUNCHER, NX_NEXT_NONE, 1) == NX_NEXT_NONE);
+    CHECK(nx_exit_target(NX_MODE_UNSET, NX_NEXT_NONE, 1) == NX_NEXT_NONE);
+    return 0;
+}
+
+static int test_nextload_roundtrip(void)
+{
+    char text[64];
+    uint64_t tick = 0;
+    nx_next t = NX_NEXT_NONE;
+    CHECK(nx_nextload_format(text, sizeof text, 123456789012345ull, NX_NEXT_PLAY) == 0);
+    CHECK(strcmp(text, "tick=123456789012345 target=play\n") == 0);
+    CHECK(nx_nextload_parse(text, &tick, &t) == 0 && tick == 123456789012345ull && t == NX_NEXT_PLAY);
+    CHECK(nx_nextload_format(text, sizeof text, 7, NX_NEXT_LAUNCHER) == 0);
+    CHECK(nx_nextload_parse(text, &tick, &t) == 0 && tick == 7 && t == NX_NEXT_LAUNCHER);
+    CHECK(nx_nextload_parse("garbage", &tick, &t) == -1);
+    CHECK(nx_nextload_parse("tick=5 target=hbmenu\n", &tick, &t) == -1);   /* no file is ever written for hbmenu */
+    CHECK(nx_nextload_parse("tick=5 target=none\n", &tick, &t) == -1);
+    CHECK(nx_nextload_parse("", &tick, &t) == -1);
+    CHECK(nx_nextload_parse(NULL, &tick, &t) == -1);
+    CHECK(nx_nextload_format(text, sizeof text, 1, NX_NEXT_NONE) == -1);
+    CHECK(nx_nextload_format(text, sizeof text, 1, NX_NEXT_HBMENU) == -1);
+    char small[8];
+    CHECK(nx_nextload_format(small, sizeof small, 1, NX_NEXT_PLAY) == -1);
+    return 0;
+}
+
+static int test_next_name(void)
+{
+    CHECK(strcmp(nx_next_name(NX_NEXT_NONE), "none") == 0);
+    CHECK(strcmp(nx_next_name(NX_NEXT_LAUNCHER), "launcher") == 0);
+    CHECK(strcmp(nx_next_name(NX_NEXT_PLAY), "play") == 0);
+    CHECK(strcmp(nx_next_name(NX_NEXT_HBMENU), "hbmenu") == 0);
+    return 0;
+}
+
 /* The quick menu's hold on the pad (src/host/ff7_pad_capture.h, run by ff7_pad_common.c on every read of pad 0).
  * XInput bits as nx_pad_map.c makes them: Minus 0x20 (Back), Plus 0x10 (Start), L 0x100, A 0x2000 (Nintendo layout). */
 static int test_quickmenu_combo(void)
@@ -819,6 +927,12 @@ int main(void)
     fails += test_rumble();
     fails += test_quickmenu_combo();
     fails += test_quickmenu_masks_pad();
+    fails += test_mode_from_args();
+    fails += test_self_path();
+    fails += test_next_load_argv();
+    fails += test_exit_target();
+    fails += test_nextload_roundtrip();
+    fails += test_next_name();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }
