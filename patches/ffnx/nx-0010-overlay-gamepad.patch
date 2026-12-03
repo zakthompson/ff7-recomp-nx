@@ -1,0 +1,133 @@
+diff --git a/src/overlay.cpp b/src/overlay.cpp
+index f4e8699d..d116c907 100644
+--- a/src/overlay.cpp
++++ b/src/overlay.cpp
+@@ -31,6 +31,10 @@
+ 
+ #define IMGUI_VIEW_ID 255
+ 
++static const ff7r_overlay_host *ff7r_host;   // FF7Recomp: see overlay.h
++void ff7r_overlay_set_host(const ff7r_overlay_host *host) { ff7r_host = host; }
++const ff7r_overlay_host *ff7r_overlay_get_host() { return ff7r_host; }
++
+ inline bool Overlay::IsVkDown(int vk)
+ {
+     return (::GetKeyState(vk) & 0x8000) != 0;
+@@ -326,10 +330,17 @@ void Overlay::drawMainWindow() {
+ void Overlay::draw()
+ {
+     Update();
++    if (ff7r_host)   // FF7Recomp: the host's gamepad navigates its windows
++    {
++        ImGuiIO& io = ImGui::GetIO();
++        io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
++        io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
++        if (ff7r_host->feed) ff7r_host->feed();
++    }
+     ImGui::NewFrame();
+ 
+     // This is a placeholder UI
+-    if (visible)
++    if (enable_devtools && visible)   // FF7Recomp: the host's overlay runs it without the devtools too
+     {
+         drawMainWindow();
+         if (mem_edit.Open)
+@@ -341,6 +352,7 @@ void Overlay::draw()
+         if (!ff8 && lighting_debug_open) lighting_debug(&lighting_debug_open);
+         if (ff8 && world_debug_open) world_debug(&world_debug_open);
+     }
++    if (ff7r_host && ff7r_host->draw) ff7r_host->draw();   // FF7Recomp
+ 
+     ImGui::Render();
+     Render(ImGui::GetDrawData());
+diff --git a/src/overlay.h b/src/overlay.h
+index 4b3e5915..091d287d 100644
+--- a/src/overlay.h
++++ b/src/overlay.h
+@@ -28,6 +28,18 @@
+ #include "imgui_club/imgui_memory_editor.h"
+ #include "input.h"
+ 
++// FF7Recomp: a host overlay (src/ffnx_port/quickmenu.cpp: the Switch's quick menu, booster icons and achievement banner)
++// drawn through this one. The renderer runs the overlay in a frame when the host wants it, with or without
++// enable_devtools; feed runs before ImGui::NewFrame (the host's gamepad as ImGuiKey_Gamepad* events, its font scale),
++// draw between NewFrame and Render (its windows). Gamepad navigation is on while a host is set. Game thread only.
++struct ff7r_overlay_host {
++	bool (*want)();
++	void (*feed)();
++	void (*draw)();
++};
++void ff7r_overlay_set_host(const ff7r_overlay_host *host);
++const ff7r_overlay_host *ff7r_overlay_get_host();
++
+ class Overlay : public MouseListener, public KeyListener {
+ private:
+ 	INT64 g_Time = 0;
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index 89673688..1cdc29c7 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -471,6 +471,10 @@ void Renderer::destroyUniforms()
+     }
+ }
+ 
++// FF7Recomp: the overlay has been started (Overlay::init): by enable_devtools at init, or by the host overlay's first
++// frame (drawOverlay); ff7r_overlay_failed: its start failed once (said, not retried)
++static bool ff7r_overlay_up, ff7r_overlay_failed;
++
+ void Renderer::destroyAll()
+ {
+     destroyUniforms();
+@@ -501,8 +505,9 @@ void Renderer::destroyAll()
+             bgfx::destroy(handle);
+     }
+ 
+-    if (enable_devtools)
++    if (ff7r_overlay_up)   // FF7Recomp: started by the devtools or the host overlay
+         overlay.destroy();
++    ff7r_overlay_up = false;
+ };
+ 
+ void Renderer::resetState()
+@@ -1324,6 +1329,7 @@ void Renderer::init()
+             true
+         );
+         overlay.init(backendProgramHandles[RendererProgram::OVERLAY], window_size_x, window_size_y);
++        ff7r_overlay_up = true;
+     }
+ 
+     bgfxUniformHandles[RendererUniform::VS_FLAGS] = createUniform("VSFlags", bgfx::UniformType::Vec4);
+@@ -1737,8 +1743,31 @@ void Renderer::discardAllBindings()
+ 
+ void Renderer::drawOverlay()
+ {
+-    if (enable_devtools)
+-        overlay.draw();
++    // FF7Recomp: the host overlay (overlay.h) runs it in the frames it wants, without enable_devtools too; the overlay
++    // starts at its first such frame
++    const ff7r_overlay_host *host = ff7r_overlay_get_host();
++    if (!enable_devtools && !(host && host->want && host->want()))
++        return;
++    if (!ff7r_overlay_up)
++    {
++        if (ff7r_overlay_failed) return;
++        backendProgramHandles[RendererProgram::OVERLAY] = bgfx::createProgram(
++            getShader(vertexOverlayPath.c_str()),
++            getShader(fragmentOverlayPath.c_str()),
++            true
++        );
++        ff7r_overlay_up = bgfx::isValid(backendProgramHandles[RendererProgram::OVERLAY])
++            && overlay.init(backendProgramHandles[RendererProgram::OVERLAY], window_size_x, window_size_y);
++        if (!ff7r_overlay_up)
++        {
++            ff7r_overlay_failed = true;
++            ffnx_error("overlay: could not start (program %s): the host overlay is not drawn\n",
++                       bgfx::isValid(backendProgramHandles[RendererProgram::OVERLAY]) ? "ok" : "invalid");
++            return;
++        }
++        ffnx_info("overlay: started for the host overlay (%s)\n", currentRenderer.c_str());
++    }
++    overlay.draw();
+ }
+ 
+ void Renderer::drawFFNxLogo(float fade)
