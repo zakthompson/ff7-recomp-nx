@@ -9,6 +9,7 @@
  * RECOMP_FLAT_MEMORY): all of it inside the guest window, reserved first (guest_mem.h).
  */
 #define _GNU_SOURCE
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -94,6 +95,23 @@ static long long boot_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Weak: aaudio (Android) has no close of its own; the FFNx half exists only in builds with FFNx (win32_compat.cpp). */
+extern void ff7_audio_out_close(void) __attribute__((weak));
+extern void ff7_ffnx_teardown(void) __attribute__((weak));
+
+void ff7_teardown(const char *why) {
+    static atomic_int done;
+    if (atomic_exchange(&done, 1)) return;
+    const long long t0 = boot_ms();
+    fprintf(stderr, "[ff7] teardown (%s): audio output%s\n", why,
+            ff7_ffnx_teardown ? ", FFNx (timers, then its cleanup: ff7sound.cfg, audio engine, renderer)" : "");
+    fflush(stderr);
+    if (ff7_audio_out_close) ff7_audio_out_close();
+    if (ff7_ffnx_teardown) ff7_ffnx_teardown();
+    fprintf(stderr, "[ff7] teardown done after %lld ms\n", boot_ms() - t0);
+    fflush(stderr);
 }
 
 int ff7_boot_and_run(const char *game_dir) {

@@ -9,6 +9,13 @@ extern "C" {
  * entry on this thread. Returns the guest exit code or a small host error code. */
 int ff7_boot_and_run(const char *game_dir);
 
+/* The orderly end of the engine's host threads, before the process exits on a path that skips the game's own
+ * shutdown (test_title's exit; on the Switch every exit from the game thread and the game's return: src/nx/nx_exit.c,
+ * M2-R34). On the engine (game) thread: the audio output closes (its thread joined), then FFNx stops its multimedia
+ * timers (joined, at most 1 s) and runs its cleanup once (ff7sound.cfg, the audio engine, the renderer:
+ * bgfx::shutdown joins bgfx's render thread). Once per process; later calls return at once. why goes to the log. */
+void ff7_teardown(const char *why);
+
 /* The display the renderer draws into. The Android app provides it (ANativeWindow);
  * the headless runner has none and gets NULL. */
 void *ff7_platform_window(int *width, int *height);

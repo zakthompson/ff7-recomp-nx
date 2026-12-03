@@ -28,6 +28,7 @@
 
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // the platform layer (src/host, src/android, src/nx)
 extern "C" long long ff7_boot_t0;                                 // src/host/ff7_boot.c (CLOCK_MONOTONIC ms)
+extern "C" void ff7_teardown(const char *why);                    // src/host/ff7_boot.c
 
 namespace {
 
@@ -58,6 +59,9 @@ int title_cursor() { return *gva_ptr<volatile uint8_t>(TITLE_CURSOR); }
 
 [[noreturn]] void finish(int code) {
     std::fflush(stderr);
+    // the game's own shutdown never runs on this exit: the host's teardown stops the engine's threads (the audio
+    // output, FFNx's timers and renderer) here, on the game thread, before exit (M2-R34)
+    ff7_teardown("test_title");
     std::exit(code);
 }
 

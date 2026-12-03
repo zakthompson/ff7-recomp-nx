@@ -1,0 +1,55 @@
+diff --git a/src/common.cpp b/src/common.cpp
+index 625d47ce..c6dc4dfa 100644
+--- a/src/common.cpp
++++ b/src/common.cpp
+@@ -1066,6 +1066,11 @@ uint32_t common_init(struct game_obj *game_object)
+ // doesn't crash after we're gone
+ void common_cleanup(struct game_obj *game_object)
+ {
++	// FF7Recomp: once. The game calls it before ExitProcess, and the host's teardown (src/host/ff7_teardown.c:
++	// an exit that skips the game's own, the Switch's return to hbmenu) calls it too.
++	static bool ff7r_cleaned;
++	if (ff7r_cleaned) return;
++	ff7r_cleaned = true;
+ 	if(trace_all) ffnx_trace("dll_gfx: cleanup\n");
+ 
+ 	if (steam_edition)
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index 7676a001..89673688 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -1000,6 +1000,9 @@ void Renderer::bindTextures()
+ 
+ // PUBLIC
+ 
++// FF7Recomp: bgfx::init succeeded and bgfx::shutdown has not run (Renderer::shutdown)
++static bool ff7r_bgfx_up;
++
+ #ifdef FFNX_ANDROID
+ extern "C" const char* ff7_bgfx_vk_trace();   // FF7Recomp: patches/bgfx/0004
+ #endif
+@@ -1053,12 +1056,14 @@ void Renderer::init()
+     // a running game, with nothing said.
+     bgfxInit.fallback = false;
+     if (!bgfx::init(bgfxInit)) ff7r_nx_renderer_fatal("bgfx::init failed", bgfxInit.type, nullptr);
++    ff7r_bgfx_up = true;
+     if (bgfx::getRendererType() != bgfx::RendererType::Vulkan)
+         ff7r_nx_renderer_fatal("bgfx is not running Vulkan", bgfxInit.type, bgfx::getRendererName(bgfx::getRendererType()));
+     nx_logf("ffnx: bgfx renderer %s (no fallback), %ux%u", bgfx::getRendererName(bgfx::getRendererType()),
+             (unsigned)bgfxInit.swapChain.width, (unsigned)bgfxInit.swapChain.height);
+ #else
+     if (!bgfx::init(bgfxInit)) exit(1);
++    ff7r_bgfx_up = true;
+ #endif
+ #ifdef FFNX_ANDROID
+     // FF7Recomp nx: the Noop renderer is what the headless tests ask for (renderer_backend = 2):
+@@ -1485,6 +1490,9 @@ void Renderer::prepareEnvBrdf()
+ 
+ void Renderer::shutdown()
+ {
++    // FF7Recomp: only a started bgfx is shut down (an exit before the renderer, or bgfx::init failed), and once
++    if (!ff7r_bgfx_up) return;
++    ff7r_bgfx_up = false;
+     destroyAll();
+ 
+     bgfx::shutdown();

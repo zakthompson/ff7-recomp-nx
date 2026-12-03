@@ -21,6 +21,7 @@
 #ifdef __SWITCH__
 #include <switch.h>        // svcGetInfo
 #endif
+#include <atomic>
 #include <mutex>
 #include <windows.h>
 #include <mmsystem.h>
@@ -71,10 +72,12 @@ DWORD timeGetTime(void) { return GetTickCount(); }
 MMRESULT timeBeginPeriod(UINT) { return 0; }
 MMRESULT timeEndPeriod(UINT) { return 0; }
 // Multimedia timers: FFNx's sfx uses one for fades. A detached thread per timer that
-// calls back on schedule (periodic or once) until killed.
+// calls back on schedule (periodic or once) until killed. g_timer_threads counts the threads
+// still running, so the teardown (ff7_ffnx_teardown below) can wait for them to end.
 struct mm_timer { UINT id, delay; LPTIMECALLBACK cb; DWORD_PTR user; UINT flags; volatile bool alive; };
 static std::mutex g_timer_lock;
 static mm_timer *g_timers[64];
+static std::atomic<int> g_timer_threads;
 static void *mm_timer_thread(void *arg) {
     mm_timer *t = static_cast<mm_timer *>(arg);
     do {
@@ -82,6 +85,7 @@ static void *mm_timer_thread(void *arg) {
         if (!t->alive) break;
         t->cb(t->id, 0, t->user, 0, 0);
     } while (t->alive && (t->flags & TIME_PERIODIC));
+    g_timer_threads--;
     return nullptr;
 }
 MMRESULT timeSetEvent(UINT delay, UINT, LPTIMECALLBACK cb, DWORD_PTR user, UINT flags) {
@@ -89,7 +93,10 @@ MMRESULT timeSetEvent(UINT delay, UINT, LPTIMECALLBACK cb, DWORD_PTR user, UINT 
     for (UINT i = 0; i < 64; i++) if (!g_timers[i]) {
         mm_timer *t = new mm_timer{ i + 1, delay ? delay : 1, cb, user, flags, true };
         g_timers[i] = t;
-        pthread_t th; pthread_create(&th, nullptr, mm_timer_thread, t); pthread_detach(th);
+        g_timer_threads++;
+        pthread_t th;
+        if (pthread_create(&th, nullptr, mm_timer_thread, t) != 0) { g_timer_threads--; g_timers[i] = nullptr; delete t; return 0; }
+        pthread_detach(th);
         return t->id;
     }
     return 0;
@@ -100,6 +107,36 @@ MMRESULT timeKillEvent(UINT id) {
     g_timers[id - 1]->alive = false;   // the thread exits on its next wake; the record is leaked deliberately
     g_timers[id - 1] = nullptr;
     return 0;
+}
+
+// FF7Recomp: the FFNx half of the host's teardown (src/host/ff7_boot.c's ff7_teardown, on the game thread).
+// The timers first: their callbacks reach FFNx's sfx, which the cleanup takes down. Every timer is killed and
+// its thread awaited (it ends on its next wake), at most 1 s; then FFNx's cleanup, once (patches/ffnx/nx-0009):
+// ff7sound.cfg, the audio engine, the renderer (bgfx::shutdown joins bgfx's render thread).
+struct game_obj;
+extern "C++" void common_cleanup(struct game_obj *game_object);   // FFNx common.cpp (the driver's cleanup; C++ linkage)
+extern "C" void ff7_ffnx_teardown(void) {
+    int killed = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_timer_lock);
+        for (mm_timer *&t : g_timers)
+            if (t) { t->alive = false; t = nullptr; killed++; }
+    }
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    long ms = 0;
+    while (g_timer_threads.load() > 0 && ms < 1000) {
+        usleep(1000);
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        ms = (long)(t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000;
+    }
+    const int left = g_timer_threads.load();
+    if (left > 0)
+        fprintf(stderr, "[ffnx] teardown: %d timer(s) killed, %d timer thread(s) still running after %ld ms: left running\n", killed, left, ms);
+    else
+        fprintf(stderr, "[ffnx] teardown: %d timer(s) killed, every timer thread ended (%ld ms)\n", killed, ms);
+    common_cleanup(nullptr);   // the game object is not used by it
+    fprintf(stderr, "[ffnx] teardown: cleanup done (renderer shut down, audio engine closed)\n");
 }
 void GetLocalTime(LPSYSTEMTIME st) {
     struct timeval tv; gettimeofday(&tv, nullptr); struct tm t; time_t s = tv.tv_sec; localtime_r(&s, &t);
