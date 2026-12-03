@@ -5,9 +5,9 @@
 extern "C" {
 #endif
 
-/* Runs the startup in order: nx_log_init, the heap restore handler, the boot logs, the launch check (nx_fatal on a
- * problem), stdout/stderr -> ff7.log, the heap-split check, env.txt, the previous run's crash report. Returns
- * normally only when the launch is fine. */
+/* Runs the startup in order: nx_log_init, the heap restore handler, the guest window's release handler (when the NRO
+ * links nx_guest_window.c), the boot logs, the previous run's crash report, the launch check (nx_fatal on a problem),
+ * stdout/stderr -> ff7.log, the heap-split check (nx_fatal), env.txt. Returns normally only when the launch is fine. */
 void nx_startup(void);
 
 #ifdef __cplusplus

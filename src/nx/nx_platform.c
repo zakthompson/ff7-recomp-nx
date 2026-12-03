@@ -92,7 +92,7 @@ void *ff7_platform_frame_window(void)
 void ff7_platform_guest_window_ready(void)
 {
     nx_guest_window_log_blocks("at boot");
-    nx_guest_window_install_release();   /* once only: nx_main.c already did when the window predates main */
+    nx_guest_window_install_release();   /* nx_startup already did: nothing happens here then */
 }
 
 void *ff7_platform_companion_window(int *width, int *height)

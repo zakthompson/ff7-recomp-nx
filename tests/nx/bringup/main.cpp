@@ -3,8 +3,8 @@
 //   nx_startup     logs, the launch check (an album/applet launch ends here with its message), the heap split
 //   cores          svcGetInfo(CoreMask); a short test thread on each core 0..3 (the game thread runs on core 1)
 //   guest window   guest_mem_init(2 GB window), 1 GB committed in 32 MB steps: fresh pages read zero, a pattern
-//                  written and verified per step and again over the whole 1 GB, then zeroed; the window's release is
-//                  registered with atexit (it must run before the heap restore)
+//                  written and verified per step and again over the whole 1 GB, then zeroed; the window's release
+//                  (registered with atexit by nx_startup) runs before the heap restore
 //   audio          ff7_audio_out_open(48000): a 440 Hz sine while Y is held, silence otherwise
 //   Vulkan         bgfx on OunceVK (no fallback) on ff7_platform_window, clearing to a colour that cycles each
 //                  second; A, B, X, Y set red, green, blue, white
@@ -239,8 +239,9 @@ void check_guest_window()
           "guest window base 0x%" PRIx64 ": low 32 bits 0x%08" PRIx64 " (expected 0x80000000)", base,
           (uint64_t)(base & 0xFFFFFFFFull));
     check(base >= 0x100000000ull, "guest window base 0x%" PRIx64 " is above 4 GB", base);
-    // After nx_startup's heap restore, before ff7_audio_out_open: atexit runs last-in first-out, so the release runs
-    // after the audio close and before the heap restore.
+    // nx_startup registered the release already (right after its heap restore, so it runs before it); this call does
+    // nothing then, and keeps the bring-up correct on its own. Before ff7_audio_out_open: atexit runs last-in
+    // first-out, so the release runs after the audio close.
     nx_guest_window_install_release();
 
     uint64_t commit_us = 0, nonzero = 0, bad = 0;

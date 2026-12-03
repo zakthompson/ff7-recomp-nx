@@ -5,9 +5,11 @@
  * The link also wraps threadCreate, threadClose and pthread_create: every thread the NRO makes is registered
  * (nx_thread_reg.h) with its creator. An exit or _exit on the game thread, and the game's return, first run the
  * teardown there (ff7_teardown: the audio output, FFNx's timers and renderer; then every other thread awaited, 1 s
- * each). At the end of the main thread's exit (nx_log_close, the last atexit handler) the parked threads leave and are
- * closed, the inventory and the decision are logged, and __wrap__exit returns to hbloader only when no registered
- * thread still runs; otherwise svcExitProcess (M2-R32, M2-R34). */
+ * each). In the main thread's exit, before the guest window's release (nx_exit_before_release, right after the audio
+ * close) the parked threads leave and are closed, and the inventory and the decision are logged: with a registered
+ * thread still running, the process ends there (svcExitProcess), the window and the heap untouched; otherwise the
+ * window is released, the heap restored, and __wrap__exit returns to hbloader, giving back whatever is still held
+ * (also on an _exit or abort straight on the main thread, before main included). M2-R32, M2-R34, final review I1/M-a. */
 #ifndef NX_EXIT_H
 #define NX_EXIT_H
 #ifdef __cplusplus

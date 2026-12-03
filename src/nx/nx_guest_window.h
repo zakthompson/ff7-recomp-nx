@@ -16,10 +16,16 @@ uint64_t nx_guest_window_log_blocks(const char *when);
  * guest static block (src/ffnx_port/ffnx_guest_static.cpp) maps it during static initialisation. */
 int nx_guest_window_present(void);
 
-/* Registers the atexit handler that unmaps the window's physical memory and drops its reservation
- * (guest_mem_os_release), logging every step and a [check] PASS/FAIL line. Call it after guest_mem_init succeeded,
- * AFTER nx_startup (whose heap restore must run after it: the kernel takes the heap back only once the window's
- * physical memory is free) and BEFORE ff7_audio_out_open (whose close must run before it). Once only. */
+/* Unmaps the window's physical memory and drops its reservation (guest_mem_os_release), logging every step and a
+ * [check] PASS/FAIL line; with no window, one line and nothing else. Runs once: later calls return the first one's
+ * result. 0 when nothing of the window is left mapped, -1 when memory is still mapped (the heap restore would then
+ * be refused). The atexit handler and the game NRO's _exit (nx_exit.c) both call it. */
+int nx_guest_window_release(void);
+
+/* Registers the atexit handler that runs nx_guest_window_release. nx_startup calls it right after it registers the
+ * heap restore (which must run after it: the kernel takes the heap back only once the window's physical memory is
+ * free), so every exit from there on releases the window; it must come BEFORE ff7_audio_out_open (whose close must
+ * run before it). Later calls do nothing. */
 void nx_guest_window_install_release(void);
 
 #ifdef __cplusplus

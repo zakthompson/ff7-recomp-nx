@@ -7,9 +7,19 @@
 extern "C" {
 #endif
 
-/* Registers the atexit handler that makes the loader's heap whole again. Call once, AFTER nx_log_init: atexit runs last-in
- * first-out, so the restore then runs (and logs) while nx.log is still open. */
+/* Registers the atexit handler that makes the loader's heap whole again (nx_heap_restore; on failure the process ends
+ * with svcExitProcess). Call once, AFTER nx_log_init: atexit runs last-in first-out, so the restore then runs (and
+ * logs) while nx.log is still open. */
 void nx_heap_install_restore(void);
+
+/* 1 while the loader's heap is still short of the guest window's share (given back by __libnx_initheap, not yet
+ * restored, or its restore failed), else 0. */
+int nx_heap_needs_restore(void);
+
+/* Makes the loader's heap whole again (svcSetHeapSize back to its size as handed over), logged. 0 when it is whole
+ * (restored now or before, or never shrunk), -1 when the kernel refused (also on later calls: it is tried once). The
+ * guest window must be released first. The atexit handler and the game NRO's _exit (nx_exit.c) both call it. */
+int nx_heap_restore(void);
 
 /* NULL when the heap was split as planned, else why the launch is refused (main passes it to nx_fatal). */
 const char *nx_heap_problem(void);

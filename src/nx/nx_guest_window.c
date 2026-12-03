@@ -12,6 +12,7 @@
 #define PIECE_2MB  ((uint64_t)0x200000)
 
 static int g_installed;
+static int g_release;              /* nx_guest_window_release: 0 not run, 1 nothing left mapped, -1 memory still mapped */
 static unsigned g_mapped_blocks;   /* mapped blocks the last nx_guest_window_log_blocks walk saw */
 
 static uint64_t window_base(void) { return (uint64_t)g_mem_base; }
@@ -64,12 +65,31 @@ uint64_t nx_guest_window_log_blocks(const char *when)
     return mapped;
 }
 
+/* The game NRO's exit (src/nx/nx_exit.c): before anything is given back at exit, the threads are counted, and with one
+ * still running the process ends there instead (final review M-a). A weak reference: the other NROs have none. */
+extern void nx_exit_before_release(void) __attribute__((weak));
+
+static void guest_window_release(void);
+
+int nx_guest_window_release(void)
+{
+    if (!g_release) guest_window_release();
+    return g_release > 0 ? 0 : -1;
+}
+
 /* atexit (LIFO): after ff7_audio_out_close, before nx_heap's restore and nx_log_close. */
+static void release_at_exit(void)
+{
+    if (nx_exit_before_release) nx_exit_before_release();
+    (void)nx_guest_window_release();   /* a window left mapped fails the heap restore next, which ends the process */
+}
+
 static void guest_window_release(void)
 {
     const uint64_t base = window_base(), size = guest_mem_window_size();
     if (!base || !size) {
-        nx_logf("[check] FAIL guest window release: no window to release (base 0x%" PRIx64 ", size 0x%" PRIx64 ")", base, size);
+        g_release = 1;
+        nx_logf("nx: guest window release: there is no window (guest_mem_init never succeeded): nothing to release");
         return;
     }
     nx_logf("nx: atexit: guest window release begins (base 0x%" PRIx64 ", window %" PRIu64 " MB; the guard is never "
@@ -149,6 +169,7 @@ static void guest_window_release(void)
                 ok32, bad32, ok2, bad2);
     }
     log_used("after release");
+    g_release = left ? -1 : 1;
     nx_logf("[check] %s guest window released: %" PRIu64 " MB mapped before, %" PRIu64 " MB still mapped",
             left ? "FAIL" : "PASS", before / NX_MB, left / NX_MB);
 }
@@ -159,7 +180,7 @@ void nx_guest_window_install_release(void)
 {
     if (g_installed) return;
     g_installed = 1;
-    if (atexit(guest_window_release) != 0)
+    if (atexit(release_at_exit) != 0)
         nx_logf("nx: atexit(guest window release) FAILED: the heap restore will find the window still mapped");
     else
         nx_logf("nx: guest window release registered with atexit (runs before the heap restore)");

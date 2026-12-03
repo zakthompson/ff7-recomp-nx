@@ -9,6 +9,10 @@
 #include <time.h>
 #include <unistd.h>
 
+/* nx_guest_window.c (nx_game_platform, which needs pcrecomp's guest_mem): a weak reference, so an NRO without it
+ * links. The game NRO and the bring-up both have it (they call nx_guest_window_* themselves). */
+extern void nx_guest_window_install_release(void) __attribute__((weak));
+
 static void report_previous_crash(void)
 {
     const int64_t from = nx_log_prev_boot_time();
@@ -41,6 +45,9 @@ void nx_startup(void)
 {
     const int stale = nx_log_init();
     nx_heap_install_restore();   /* after nx_log_init: runs first at exit, while nx.log is open */
+    /* the guest window's release, right after the heap restore so it runs before it: every fatal from here on gives
+     * the window back first (the game NRO's FFNx statics mapped it before main), and the restore can then succeed */
+    if (nx_guest_window_install_release) nx_guest_window_install_release();
     nx_heap_log_boot();
 
     /* before the launch check: a refused launch's nx_fatal exits, which removes the marker, so a crash on the

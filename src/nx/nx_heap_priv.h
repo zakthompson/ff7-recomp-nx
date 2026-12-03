@@ -19,7 +19,7 @@ typedef struct {
     u64 host;       /* ... and after shrinking it */
     Result shrink_rc;
     int shrunk;
-    int restored;
+    int restored;   /* nx_heap_restore: 0 not tried, 1 done, -1 refused */
     const char *problem;
 } nx_ih;
 

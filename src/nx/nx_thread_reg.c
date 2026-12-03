@@ -124,3 +124,11 @@ int nx_exit_decision(const int *states, int n, int overflow, nx_thread_tally *t)
         }
     return t->live == 0 && !overflow ? NX_EXIT_TO_LOADER : NX_EXIT_END_PROCESS;
 }
+
+int nx_exit_finish(int decision, const nx_exit_steps *s)
+{
+    if (decision != NX_EXIT_TO_LOADER) return NX_EXIT_END_PROCESS;
+    if (s->release_window(s->ctx) != 0) return NX_EXIT_END_PROCESS;
+    if (s->restore_heap(s->ctx) != 0) return NX_EXIT_END_PROCESS;
+    return NX_EXIT_TO_LOADER;
+}

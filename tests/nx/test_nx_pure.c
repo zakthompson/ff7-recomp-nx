@@ -343,6 +343,36 @@ static int test_nx_exit_decision(void)
     return 0;
 }
 
+/* nx_exit_finish's steps, recorded: the order they ran in and what each returns. */
+typedef struct { char order[8]; int n; int release_rc, restore_rc; } steps_log;
+static int rec_release(void *c) { steps_log *l = c; l->order[l->n++] = 'W'; return l->release_rc; }
+static int rec_restore(void *c) { steps_log *l = c; l->order[l->n++] = 'H'; return l->restore_rc; }
+
+/* The way back to the loader (final review I1, M-a): the guest window, then the heap, only when no thread runs. */
+static int test_nx_exit_finish(void)
+{
+    steps_log l;
+    const nx_exit_steps s = { rec_release, rec_restore, &l };
+    /* all threads ended: the window goes, then the heap, then back to the loader */
+    memset(&l, 0, sizeof l);
+    CHECK(nx_exit_finish(NX_EXIT_TO_LOADER, &s) == NX_EXIT_TO_LOADER);
+    CHECK(l.n == 2 && l.order[0] == 'W' && l.order[1] == 'H');
+    /* a thread still runs lifted code: neither is touched (it would fault in the unmapped window), the process ends */
+    memset(&l, 0, sizeof l);
+    CHECK(nx_exit_finish(NX_EXIT_END_PROCESS, &s) == NX_EXIT_END_PROCESS && l.n == 0);
+    memset(&l, 0, sizeof l);
+    CHECK(nx_exit_finish(0, &s) == NX_EXIT_END_PROCESS && l.n == 0);   /* no decision taken: not the loader */
+    /* the window stays mapped: the heap restore would be refused, so it is not tried; the process ends */
+    memset(&l, 0, sizeof l);
+    l.release_rc = -1;
+    CHECK(nx_exit_finish(NX_EXIT_TO_LOADER, &s) == NX_EXIT_END_PROCESS && l.n == 1 && l.order[0] == 'W');
+    /* the heap restore failed: the loader would get a shrunk heap, so the process ends */
+    memset(&l, 0, sizeof l);
+    l.restore_rc = -1;
+    CHECK(nx_exit_finish(NX_EXIT_TO_LOADER, &s) == NX_EXIT_END_PROCESS && l.n == 2);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -361,6 +391,7 @@ int main(void)
     fails += test_nx_exit_handoff();
     fails += test_nx_thread_reg();
     fails += test_nx_exit_decision();
+    fails += test_nx_exit_finish();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }

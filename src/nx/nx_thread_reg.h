@@ -68,6 +68,20 @@ typedef struct { int live, ended, parked, gone; } nx_thread_tally;
 enum { NX_EXIT_TO_LOADER = 1, NX_EXIT_END_PROCESS = 2 };
 int nx_exit_decision(const int *states, int n, int overflow, nx_thread_tally *tally);
 
+/* The way back to the loader (final review I1, M-a). The loader gets its memory back only whole: the guest window
+ * released (its physical memory unmapped), then the loader's heap restored. Both run only for a decision of
+ * NX_EXIT_TO_LOADER: while a thread still runs lifted code neither is touched (it would fault in the unmapped window,
+ * a crash report instead of the logged exit), and the process ends. A step returns 0 when it is done (or there was
+ * nothing to do: they are idempotent), -1 on failure; a failed release skips the restore (the kernel refuses to take
+ * back a heap whose memory the window still maps). Returns NX_EXIT_TO_LOADER only when the decision allows it and
+ * both steps succeeded, else NX_EXIT_END_PROCESS (svcExitProcess). */
+typedef struct {
+    int (*release_window)(void *ctx);
+    int (*restore_heap)(void *ctx);
+    void *ctx;
+} nx_exit_steps;
+int nx_exit_finish(int decision, const nx_exit_steps *steps);
+
 #ifdef __cplusplus
 }
 #endif

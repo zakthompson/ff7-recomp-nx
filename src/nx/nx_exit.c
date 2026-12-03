@@ -2,6 +2,8 @@
  * nx_exit.h. */
 #include "nx_exit.h"
 #include "nx_exit_handoff.h"
+#include "nx_guest_window.h"
+#include "nx_heap.h"
 #include "nx_launch.h"
 #include "nx_log.h"
 #include "nx_thread_reg.h"
@@ -27,6 +29,7 @@ Result __wrap_threadClose(Thread *t);
 int __real_pthread_create(pthread_t *th, const pthread_attr_t *attr, void *(*start)(void *), void *arg);
 int __wrap_pthread_create(pthread_t *th, const pthread_attr_t *attr, void *(*start)(void *), void *arg);
 void nx_exit_decide_at_log_close(void);
+void nx_exit_before_release(void);
 
 #define TAKE_LIMIT_S 3       /* the main thread's pump looks every 10 ms */
 #define EXIT_LIMIT_S 10      /* exit on the main thread: atexit (audio, window, heap, logs) and static destructors */
@@ -267,7 +270,13 @@ static _Noreturn void leave_off_main(const char *what, int code, void *lr)
 
 /* Retires the parked threads (they exit once g_leaving is set; each is awaited, then closed, which unmaps its
  * stack), measures the rest and takes the decision. With log set it is all logged (the log is still open). Going
- * back to the loader, the threads that ended are closed too, so no stack stays mapped over memory it reuses. */
+ * back to the loader, the threads that ended are closed too, so no stack stays mapped over memory it reuses.
+ * Ownership assumption (final review M-b): the threadClose calls here take the registry's Thread pointers, which is
+ * safe only while every Thread a registered thread was made with outlives its handle, that is, whoever made it keeps
+ * the struct until it calls threadClose itself. nx_main's th is a local that lives until main returns; the pthread
+ * layer (libounce's, under std::thread, bx::Thread and Mesa) is assumed to keep its Thread in the thread's own record
+ * until the join that closes it (its source is not in the SDK, so this is not checked here). An owner that freed its
+ * Thread without closing it would turn these closes into a use after free; none is known. */
 static int decide(int log)
 {
     static nx_thread_rec snap[NX_THREAD_REG_MAX];
@@ -322,12 +331,43 @@ static int decide(int log)
     return d;
 }
 
+/* The guest window's and the heap's atexit handlers call this first (nx_guest_window.c, nx_heap.c: weak references);
+ * the window's runs first, after the audio close. The threads are counted BEFORE anything is given back: a thread
+ * still running lifted code (a handed-off abort skips the teardown; an exit from a thread other than the game thread
+ * leaves the game thread running) would fault in the unmapped window, a crash report instead of the logged exit.
+ * With one running, the decision is logged and synced and the process ends here, the window and the heap untouched
+ * (svcExitProcess, the last resort). When every thread has ended, the release and the restore go ahead (final
+ * review M-a). Only on the main thread's exit, once. */
+void nx_exit_before_release(void)
+{
+    if (!atomic_load(&g_exiting) || !nx_on_main_thread() || atomic_load(&g_decision)) return;
+    if (decide(1) == NX_EXIT_TO_LOADER) return;
+    nx_logf("nx: exit: the guest window and the heap are left as they are (a running thread may still use them): "
+            "ending the process");
+    nx_log_sync_game();
+    nx_log_close();
+    svcExitProcess();
+}
+
 /* nx_log_close's hook (nx_log.c, a weak reference): it runs last of the atexit handlers, so this is the end of exit's
- * work on the main thread, and the log is still open. Elsewhere (the watchdog, the applet's exit request, the heap
- * restore's failure: all end in svcExitProcess themselves) it does nothing. */
+ * work on the main thread, and the log is still open. The decision is normally taken already (nx_exit_before_release,
+ * at the window release); this covers an exit whose release handlers were never registered. Elsewhere (the watchdog,
+ * the applet's exit request, the heap restore's failure: all end in svcExitProcess themselves) it does nothing. */
 void nx_exit_decide_at_log_close(void)
 {
     if (atomic_load(&g_exiting) && nx_on_main_thread() && !atomic_load(&g_decision)) decide(1);
+}
+
+static int step_release_window(void *ctx)
+{
+    (void)ctx;
+    return nx_guest_window_release();
+}
+
+static int step_restore_heap(void *ctx)
+{
+    (void)ctx;
+    return nx_heap_restore();
 }
 
 _Noreturn void __wrap_exit(int code)
@@ -339,16 +379,25 @@ _Noreturn void __wrap_exit(int code)
     leave_off_main("exit", code, __builtin_return_address(0));
 }
 
-/* The end of every exit on the main thread: exit's own (the decision already taken and logged at log close), or
- * _exit or abort called straight (atexit skipped: decided here, not logged, since abort may come with stdio's locks
- * held). Any thread still running means svcExitProcess: returning to hbloader would let the loader reuse memory
- * that thread still runs in (M2-R32, M2-R34). Horizon cannot end another thread from here. */
+/* The end of every exit on the main thread: exit's own (the decision already taken and logged before the window
+ * release), or _exit or abort called straight (atexit skipped: decided here, the inventory not logged, since abort
+ * may come with stdio's locks held), including one during static initialisation, before main. Any thread still
+ * running means svcExitProcess: returning to hbloader would let the loader reuse memory that thread still runs in
+ * (M2-R32, M2-R34). Horizon cannot end another thread from here. Going back to the loader, the guest window is
+ * released and the loader's heap restored first, whichever path got here (both are idempotent: after exit's own
+ * handlers they are done already); if either fails the process ends instead (final review I1). */
 _Noreturn void __wrap__exit(int code)
 {
     if (nx_on_main_thread()) {
         int d = atomic_load(&g_decision);
         if (!d) d = decide(0);
-        if (d != NX_EXIT_TO_LOADER) svcExitProcess();
+        static const nx_exit_steps steps = { step_release_window, step_restore_heap, NULL };
+        if (nx_exit_finish(d, &steps) != NX_EXIT_TO_LOADER) {
+            if (d == NX_EXIT_TO_LOADER)
+                nx_logf("nx: exit: the guest window or the loader's heap could not be given back (heap still short: %d): "
+                        "ending the process", nx_heap_needs_restore());
+            svcExitProcess();
+        }
         __real__exit(code);
     }
     leave_off_main("_exit", code, __builtin_return_address(0));

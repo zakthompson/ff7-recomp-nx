@@ -39,18 +39,17 @@ static void game_thread(void *arg)
 int main(int argc, char **argv)
 {
     (void)argc, (void)argv;
-    /* atexit order (LIFO, so exit runs them backwards): nx_startup registers nx_log_close, then the heap restore;
-     * the guest window's release comes next (below, or ff7_boot_and_run's ff7_platform_guest_window_ready when the
-     * window is made there); the game's DirectSoundCreate then opens audren, which registers its close.
-     * Exit: audio close -> guest window release -> heap restore -> logs closed. */
+    /* atexit order (LIFO, so exit runs them backwards): nx_startup registers nx_log_close, the heap restore, then the
+     * guest window's release; the game's DirectSoundCreate then opens audren, which registers its close.
+     * Exit: audio close -> the threads counted (nx_exit_before_release) -> guest window release -> heap restore ->
+     * logs closed. */
     nx_startup();
 
-    /* FFNx's guest static block mapped the window during static initialisation, before main: its release is
-     * registered now, so a fatal before the game starts (a missing file) still frees it before the heap restore. */
+    /* FFNx's guest static block mapped the window during static initialisation, before main; nx_startup registered
+     * its release, so a fatal before the game starts (a missing file) frees it before the heap restore. */
     if (nx_guest_window_present()) {
         nx_logf("nx: the guest window exists before main (FFNx's guest static block, static initialisation)");
         nx_guest_window_log_blocks("before the game starts");
-        nx_guest_window_install_release();
     }
 
     const char *missing = nx_first_missing(NX_GAME_DIR);

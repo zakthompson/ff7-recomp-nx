@@ -11,22 +11,41 @@
 nx_ih g_nx_ih;
 #define g_ih g_nx_ih
 
-static void heap_restore(void)
+/* The game NRO's exit (src/nx/nx_exit.c): before anything is given back at exit, the threads are counted, and with one
+ * still running the process ends here instead (final review M-a). A weak reference: the other NROs have none. */
+extern void nx_exit_before_release(void) __attribute__((weak));
+
+int nx_heap_needs_restore(void) { return g_ih.shrunk && g_ih.restored != 1; }
+
+int nx_heap_restore(void)
 {
-    if (!g_ih.shrunk || g_ih.restored) return;
-    g_ih.restored = 1;
+    if (!g_ih.shrunk) return 0;
+    if (g_ih.restored) return g_ih.restored > 0 ? 0 : -1;
     void *p = NULL;
     nx_logf("nx: heap restore: svcSetHeapSize(%" PRIu64 " MB)", g_ih.was / NX_MB);
     const Result rc = svcSetHeapSize(&p, g_ih.was);
     if (R_FAILED(rc)) {
-        nx_logf("nx: heap restore FAILED (0x%x): the process ends instead of returning to the loader", (unsigned)rc);
+        g_ih.restored = -1;
+        nx_logf("nx: heap restore FAILED (0x%x)", (unsigned)rc);
+        return -1;
+    }
+    g_ih.restored = 1;
+    nx_logf("nx: heap restored to %" PRIu64 " MB", g_ih.was / NX_MB);
+    return 0;
+}
+
+/* atexit: after the guest window's release (registered after this one), before nx_log_close */
+static void heap_restore_at_exit(void)
+{
+    if (nx_exit_before_release) nx_exit_before_release();
+    if (nx_heap_restore() != 0) {
+        nx_logf("nx: the loader's heap could not be restored: the process ends instead of returning to the loader");
         nx_log_close();
         svcExitProcess();
     }
-    nx_logf("nx: heap restored to %" PRIu64 " MB", g_ih.was / NX_MB);
 }
 
-void nx_heap_install_restore(void) { atexit(heap_restore); }
+void nx_heap_install_restore(void) { atexit(heap_restore_at_exit); }
 
 const char *nx_heap_problem(void) { return g_ih.problem; }
 

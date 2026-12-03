@@ -59,8 +59,9 @@ void ff7_platform_rumble(int amplitude, int ms);
 
 #ifdef __SWITCH__
 /* The Switch's (src/nx/nx_platform.c): called by ff7_boot_and_run once the guest window is mapped (guest_mem_init
- * succeeded), before the game runs. It registers the window's release with atexit: after nx_startup's heap restore
- * and before DirectSoundCreate's audio close, so at exit the audio closes, then the window goes, then the heap. */
+ * succeeded), before the game runs. It logs the window's blocks; the window's release is registered with atexit by
+ * nx_startup already (after its heap restore and before DirectSoundCreate's audio close, so at exit the audio closes,
+ * then the window goes, then the heap), and the call here does nothing more. */
 void ff7_platform_guest_window_ready(void);
 #endif
 
