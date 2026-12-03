@@ -1,0 +1,75 @@
+diff --git a/src/overlay.cpp b/src/overlay.cpp
+index d116c907..0650602b 100644
+--- a/src/overlay.cpp
++++ b/src/overlay.cpp
+@@ -139,6 +139,8 @@ void Overlay::Render(ImDrawData* drawData)
+     const float width = io.DisplaySize.x;
+     const float height = io.DisplaySize.y;
+ 
++    ff7r_draws = 0;   // FF7Recomp: counted below (overlay.h)
++    ff7r_view = IMGUI_VIEW_ID;
+     bgfx::setViewName(IMGUI_VIEW_ID, "ImGui");
+     bgfx::setViewMode(IMGUI_VIEW_ID, bgfx::ViewMode::Sequential);
+ 
+@@ -150,7 +152,9 @@ void Overlay::Render(ImDrawData* drawData)
+         bgfx::setViewRect(IMGUI_VIEW_ID, 0, 0, uint16_t(width), uint16_t(height));
+     }
+ 
+-    for (int32_t ii = 0, num = drawData->CmdListsCount; ii < num; ++ii)
++    // FF7Recomp: CmdLists.Size, not CmdListsCount: ImGui 1.92.9's Render() no longer fills the obsolete CmdListsCount
++    // (it stays 0), so with it nothing was ever submitted and the overlay drew nothing
++    for (int32_t ii = 0, num = drawData->CmdLists.Size; ii < num; ++ii)
+     {
+         const ImDrawList* drawList = drawData->CmdLists[ii];
+         uint32_t numVertices = (uint32_t)drawList->VtxBuffer.size();
+@@ -212,6 +216,7 @@ void Overlay::Render(ImDrawData* drawData)
+                 bgfx::setVertexBuffer(0, &vb, 0, numVertices);
+                 bgfx::setIndexBuffer(&ib, offset, cmd.ElemCount);
+                 bgfx::submit(IMGUI_VIEW_ID, m_program);
++                ff7r_draws++;   // FF7Recomp
+             }
+ 
+             offset += cmd.ElemCount;
+diff --git a/src/overlay.h b/src/overlay.h
+index 091d287d..299d2f08 100644
+--- a/src/overlay.h
++++ b/src/overlay.h
+@@ -62,6 +62,10 @@ private:
+ 	void Render(ImDrawData* drawData);
+ 	inline bool IsVkDown(int vk);
+ public:
++	// FF7Recomp: what the last Render gave bgfx: its draw calls and the view they went to (renderer.cpp's drawOverlay
++	// says them once, at the first frame ImGui has something to draw)
++	int ff7r_draws = 0;
++	bgfx::ViewId ff7r_view = 0;
+ 	bool init(bgfx::ProgramHandle program, int width, int height);
+ 	void drawMainWindow();
+ 	void draw();
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index 1cdc29c7..a8e30cba 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -1768,6 +1768,23 @@ void Renderer::drawOverlay()
+         ffnx_info("overlay: started for the host overlay (%s)\n", currentRenderer.c_str());
+     }
+     overlay.draw();
++
++    // FF7Recomp: said once, at the first frame ImGui has something to draw: what it made, what reached bgfx and where.
++    // Draw lists with no draw call is how the overlay failed before nx-0012 (nothing on screen, nothing said).
++    static bool ff7r_overlay_said;
++    const ImDrawData *dd = ImGui::GetDrawData();
++    if (!ff7r_overlay_said && dd && dd->Valid && dd->CmdLists.Size > 0)
++    {
++        ff7r_overlay_said = true;
++        if (overlay.ff7r_draws > 0)
++            ffnx_info("overlay: first frame drawn: %d draw list(s), %d vertices, %d indices -> %d draw call(s) in view %d "
++                      "(the backbuffer, %.0fx%.0f; window %ldx%ld; the game's views so far 1..%d, its picture next)\n",
++                      dd->CmdLists.Size, dd->TotalVtxCount, dd->TotalIdxCount, overlay.ff7r_draws, (int)overlay.ff7r_view,
++                      dd->DisplaySize.x, dd->DisplaySize.y, window_size_x, window_size_y, (int)backendViewId);
++        else
++            ffnx_error("overlay: ImGui made %d draw list(s) (%d vertices) but no draw call reached bgfx: nothing is drawn\n",
++                       dd->CmdLists.Size, dd->TotalVtxCount);
++    }
+ }
+ 
+ void Renderer::drawFFNxLogo(float fade)

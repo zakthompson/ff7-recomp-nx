@@ -269,7 +269,10 @@ Quit; booster icons and the achievement banner draw through the same overlay.
   ...`, `... the pad is the game's again; Triangle down`, `... Triangle up` (and in a battle `[quickmenu] game menu: not
   here (mode N) ...`); `[quickmenu] achievement banner: "..."` if one unlocked; at Quit `[quickmenu] quit: exit(0) from the
   game thread ...`, then nx.log `nx: teardown on the game thread ...` and the usual clean exit lines; ff7.log `[quickmenu] overlay: on (...)` once at the first frame; FFNx.log `overlay:
-  started for the host overlay (Vulkan)` once and NO `overlay: could not start`. With `FF7_QUICKMENU=0`: `[quickmenu]
+  started for the host overlay (Vulkan)` once and NO `overlay: could not start`; then, when the menu first shows, FFNx.log
+  `overlay: first frame drawn: N draw list(s), V vertices, I indices -> D draw call(s) in view 255 (the backbuffer,
+  WxH; ...)` once, with D > 0 and WxH the screen's (nx-0012; before it the overlay submitted nothing and the menu was
+  invisible), and NO `overlay: ImGui made ... but no draw call reached bgfx`. With `FF7_QUICKMENU=0`: `[quickmenu]
   FF7_QUICKMENU=0: the quick menu is off ...` once and no `[quickmenu] open`. With `FF7_QUICKMENU_OVERLAY=0`:
   `[quickmenu] FF7_QUICKMENU_OVERLAY=0: FFNx's overlay is not used ...` once and no `overlay: started` in FFNx.log.
 
