@@ -15,6 +15,10 @@ extern "C" {
  * ("sdmc:/ff7-recomp-nx/game" -> "sdmc:/ff7-recomp-nx/<name>"). */
 int ff7_paths_parent(char *out, size_t n, const char *name);
 
+/* hle_host_path (the mapping every guest open goes through) without the mod overlay: what a save
+ * state's file names map to before a mod may replace the file (M3-R25). "" if refused. */
+const char *ff7_host_path_no_mods(const char *guest, char *buf, unsigned n);
+
 /* The pure part (header-inline so host tests and mods.cpp share it without the HLE): no logging.
  * -1 if dir has no '/' (a bare "." or "data" has no parent we can name without "..") or the result
  * does not fit; out is "" then. */

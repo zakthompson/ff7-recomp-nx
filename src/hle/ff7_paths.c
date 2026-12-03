@@ -114,6 +114,8 @@ static int has_device_prefix(const char *s) {
     return k >= 2 && s[k] == ':' && s[k + 1] == '/';
 }
 
+static __thread int g_no_mods;   /* ff7_host_path_no_mods: this thread's mapping skips the mod overlay */
+
 const char *hle_host_path(const char *guest, char *buf, unsigned n) {
     if (path_trace < 0) path_trace = getenv("FF7_PATH_TRACE") != NULL;
     if (!guest || !n) return guest;
@@ -144,7 +146,7 @@ const char *hle_host_path(const char *guest, char *buf, unsigned n) {
         if (gl && !strncasecmp(buf, game_root, gl) && buf[gl] == '/') {
             char rel[1024], mod[1024];
             snprintf(rel, sizeof rel, "%s", buf + gl + 1);
-            if (ff7_mods_redirect(rel, mod, sizeof mod)) {
+            if (!g_no_mods && ff7_mods_redirect(rel, mod, sizeof mod)) {
                 if (path_trace) fprintf(stderr, "[path] %s -> %s (mod)\n", guest, mod);
                 snprintf(buf, n, "%s", mod);
                 return buf;
@@ -173,6 +175,9 @@ const char *hle_host_path(const char *guest, char *buf, unsigned n) {
     char joined[1024];
     if (!absolute && !rooted && g_cwd[0]) {
         snprintf(joined, sizeof joined, "%s/%s", g_cwd, s);
+        /* a working directory that is a host absolute path (one set from FFNx's base directory):
+         * the joined path is one too, mapped as such (M3-R25: not split into a "sdmc:" part) */
+        if (g_cwd[0] == '/' || has_device_prefix(g_cwd)) return hle_host_path(joined, buf, n);
         s = joined;
     }
 
@@ -184,6 +189,17 @@ const char *hle_host_path(const char *guest, char *buf, unsigned n) {
         if (!strcmp(tok, ".")) continue;
         if (!strcmp(tok, "..")) { if (np) np--; continue; }
         parts[np++] = tok;
+    }
+
+    /* M3-R25: a guest path never becomes a device-absolute host path. A component holding ':'
+     * (the drive letter is gone by now) would, joined, read as a device ("C:\FF7\sdmc:\x" ->
+     * "sdmc:/x" on Horizon), so the path is refused: "" opens nothing. Said once. */
+    for (int i = 0; i < np; i++) {
+        if (!strchr(parts[i], ':')) continue;
+        static int said;
+        if (!said) { said = 1; fprintf(stderr, "[path] refused: \"%s\" has a ':' inside (a device): it opens nothing\n", guest); }
+        if (n) buf[0] = 0;
+        return buf;
     }
 
     /* An absolute path is re-rooted at its first component found in the game root. */
@@ -210,13 +226,22 @@ const char *hle_host_path(const char *guest, char *buf, unsigned n) {
         if (len >= sizeof out) break;
     }
     /* 7th Heaven mods (src/mods/mods.h): a replaced game file opens its replacement. */
-    if (len && ff7_mods_redirect(out, buf, n)) {
+    if (len && !g_no_mods && ff7_mods_redirect(out, buf, n)) {
         if (path_trace) fprintf(stderr, "[path] %s -> %s (mod)\n", guest, buf);
         return buf;
     }
     snprintf(buf, n, "%s", len ? out : ".");
     if (path_trace) fprintf(stderr, "[path] %s -> %s%s\n", guest, buf, missing ? " (new)" : "");
     return buf;
+}
+
+/* The mapping above without the mod overlay (save states, M3-R25): a path it puts under the game
+ * folder opens there or in the file a mod puts in its place, which the installed mods choose. */
+const char *ff7_host_path_no_mods(const char *guest, char *buf, unsigned n) {
+    g_no_mods = 1;
+    const char *r = hle_host_path(guest, buf, n);
+    g_no_mods = 0;
+    return r;
 }
 
 /* Referenced from ff7_hle_register so the linker takes this object out of the archive:

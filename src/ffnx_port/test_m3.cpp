@@ -187,30 +187,44 @@ int ss_unknown_shim_key_refused() {
     return 1;
 }
 
-// M3 Task 6 fix round 1: the state's ffnx-files list replaced by one naming a file outside the game and save-state
-// folders: the hook's check refuses it before anything is committed.
-int edit_ffnx_files_outside(const char *hook, const uint8_t *, size_t, uint8_t **out, size_t *out_n) {
+// M3 Task 6 fix rounds 1-2: the state's ffnx-files list replaced by one entry the hook's check must refuse before
+// anything is committed: a file outside the game and save-state folders, a device inside a guest path (M3-R25), a mode
+// FFNx does not open files with, a path too long.
+std::string g_ff_mode, g_ff_path;
+int edit_ffnx_files(const char *hook, const uint8_t *, size_t, uint8_t **out, size_t *out_n) {
     if (std::strcmp(hook, "ffnx-files")) return 0;
-    static const char mode[] = "rb", path[] = "/etc/hosts";
     std::vector<uint8_t> w(4, 0);
     w[0] = 1;                                                      // the version word
-    const uint32_t v[4] = { 0x00F00000u, 0, (uint32_t)std::strlen(mode), (uint32_t)std::strlen(path) };
+    const uint32_t v[4] = { 0x00F00000u, 0, (uint32_t)g_ff_mode.size(), (uint32_t)g_ff_path.size() };
     w.insert(w.end(), reinterpret_cast<const uint8_t *>(v), reinterpret_cast<const uint8_t *>(v + 4));
-    w.insert(w.end(), mode, mode + v[2]);
-    w.insert(w.end(), path, path + v[3]);
+    w.insert(w.end(), g_ff_mode.begin(), g_ff_mode.end());
+    w.insert(w.end(), g_ff_path.begin(), g_ff_path.end());
     *out = static_cast<uint8_t *>(std::malloc(w.size()));
     if (!*out) return 0;
     std::memcpy(*out, w.data(), w.size());
     *out_n = w.size();
     return 1;
 }
-int ss_ffnx_files_outside_refused() {
+int ffnx_files_case(const char *name, const char *mode, const std::string &path, const char *want) {
+    g_ff_mode = mode;
+    g_ff_path = path;
     unsigned commits = 0;
     const char *why = nullptr;
-    const int rc = ff7_savestate_test_validate(SS_SLOT, edit_ffnx_files_outside, &commits, &why);
-    std::fprintf(stderr, "[m3-test] savestate_ffnx_files_outside_refused: rc %d (%s), %u guest commit(s)\n", rc, why ? why : "accepted", commits);
-    if (rc != -1 || commits || !why || !std::strstr(why, "ffnx-files")) return -1;
-    std::fprintf(stderr, "[m3-test] savestate_ffnx_files_outside_refused passed\n");
+    const int rc = ff7_savestate_test_validate(SS_SLOT, edit_ffnx_files, &commits, &why);
+    std::fprintf(stderr, "[m3-test] %s: rc %d (%s), %u guest commit(s)\n", name, rc, why ? why : "accepted", commits);
+    if (rc != -1 || commits || !why || !std::strstr(why, want)) return -1;
+    std::fprintf(stderr, "[m3-test] %s passed\n", name);
+    return 1;
+}
+int ss_ffnx_files_refused() {
+    if (ffnx_files_case("savestate_ffnx_files_outside_refused", "rb", "/etc/hosts",
+                        "ffnx-files: names a path outside the game and save-state folders") < 0) return -1;
+    if (ffnx_files_case("savestate_ffnx_files_device_refused", "r+b", "C:\\FF7\\sdmc:\\atmosphere\\x",
+                        "ffnx-files: names a path with a device (':') inside") < 0) return -1;
+    if (ffnx_files_case("savestate_ffnx_files_mode_refused", "a", "C:\\FF7\\data\\x.lgp",
+                        "ffnx-files: has a mode FFNx does not open files with") < 0) return -1;
+    if (ffnx_files_case("savestate_ffnx_files_long_path_refused", "rb", "data/" + std::string(1100, 'x'),
+                        "ffnx-files: has an empty or overlong path") < 0) return -1;
     return 1;
 }
 
@@ -298,7 +312,7 @@ const Step FIELD[] = {
 };
 
 // New game to the field, save a state (and check that the same state with an unknown shim key, or an ffnx-files list
-// naming a file outside the game folder, is refused), walk for
+// the hook's check must refuse, is refused), walk for
 // 2 s, load it: the savemap is the one saved, and FFNx's texture sets were rebuilt.
 const Step SAVESTATE[] = {
     {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
@@ -307,7 +321,7 @@ const Step SAVESTATE[] = {
     {Op::call, 0, CALL_MS, ss_save, nullptr},
     {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
     {Op::call, 0, CALL_MS, ss_unknown_shim_key_refused, nullptr},
-    {Op::call, 0, CALL_MS, ss_ffnx_files_outside_refused, nullptr},
+    {Op::call, 0, CALL_MS, ss_ffnx_files_refused, nullptr},
     {Op::press, PAD_WALK, 2000, nullptr, nullptr},
     {Op::call, 0, CALL_MS, ss_load, nullptr},
     {Op::call, 0, SS_LOAD_MS, ss_loaded_same, nullptr},

@@ -84,6 +84,16 @@ int main(void) {
     expect("C:\\FF7\\data\\x.lgp", "data/x.lgp");
     expect("C:/FF7/data/x.lgp", "data/x.lgp");
     expect("C:\\Other\\data\\x.lgp", "data/x.lgp");
+    /* M3-R25: a guest path never maps to a device-absolute host path; a ':' inside refuses it ("") */
+    expect("C:\\FF7\\sdmc:\\atmosphere\\x", "");
+    expect("sdmc:\\atmosphere\\x", "");
+    expect("C:/FF7/a/b:c", "");
+    expect("C:\\FF7\\data\\x.lgp", "data/x.lgp");   /* still under the root */
+    ff7_restore_guest_cwd("sdmc:");                     /* a crafted working directory */
+    expect("rel.bin", "");
+    ff7_restore_guest_cwd("sdmc:/ff7-recomp-nx/game/data");   /* a host absolute one stays a host path */
+    expect("rel.bin", "sdmc:/ff7-recomp-nx/game/data/rel.bin");
+    ff7_restore_guest_cwd("");
     if (fails) { printf("test_paths: %d FAILED\n", fails); return 1; }
     printf("test_paths: all passed\n");
     return 0;

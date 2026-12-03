@@ -39,6 +39,7 @@
 #include "guest_alloc.h"
 #include "win32hle.h"
 #include "ff7_hle.h"
+#include "ff7_paths.h"
 #include "ff7_savestate.h"
 
 #define SS_MAGIC   "FF7RSS\x1a\x01"
@@ -343,9 +344,7 @@ static int ss_device_prefix(const char *s) {
     while (isalnum((unsigned char)s[k]) || s[k] == '_' || s[k] == '-') k++;
     return k >= 2 && s[k] == ':' && s[k + 1] == '/';
 }
-/* A host absolute path. A guest one ("C:\FF7\data\sound\audio.dat", as FFNx records the files it
- * opens) is not: its open maps it under the game folder (src/hle/ff7_paths.c hle_host_path
- * re-roots every guest path there), and the HLE's own records hold host paths. */
+/* A host absolute path ("/...", "sdmc:/..."). */
 static int ss_absolute(const char *s) { return s[0] == '/' || ss_device_prefix(s); }
 static int ss_under(const char *path, const char *root) {
     size_t k = strlen(root);
@@ -358,6 +357,20 @@ static int ss_under(const char *path, const char *root) {
     return k > 1 && !strncmp(path, root, k) && path[k] == '/';
 #endif
 }
+/* Under the game folder (the process's cwd: a relative path is) or the save-state folder. */
+static int ss_in_roots(const char *p) {
+    if (!ss_absolute(p)) return 1;
+    char root[1024];
+    if (getcwd(root, sizeof root) && ss_under(p, root)) return 1;
+    ss_paths();
+    return ss_absolute(g_dir) && ss_under(p, g_dir);   /* a relative g_dir is inside game/ */
+}
+/* M3-R25. The path is checked twice: as written (the HLE's reopen opens it as it is), and as the
+ * game's mapping turns it into a host path (FFNx's reopen goes through ffnx_fopen ->
+ * hle_host_path), without the mod overlay: a mapped path under the game folder may open the file
+ * a mod puts in its place, which the installed mods choose, not the state. The mapping joins
+ * relative paths to the running game's working directory; the state's own (R_CWD) passes this
+ * same check, so the reopen's join stays inside too. */
 int ff7_savestate_file_allowed(const char *path, const char **why) {
     if (!path || !path[0]) { *why = "an empty path"; return 0; }
     for (const char *s = path; *s;) {
@@ -366,13 +379,17 @@ int ff7_savestate_file_allowed(const char *path, const char **why) {
         if (e - s == 2 && s[0] == '.' && s[1] == '.') { *why = "a path through \"..\""; return 0; }
         s = *e ? e + 1 : e;
     }
-    if (!ss_absolute(path)) return 1;      /* relative or guest: under the game folder, the process's cwd */
-    char root[1024];
-    if (getcwd(root, sizeof root) && ss_under(path, root)) return 1;
-    ss_paths();
-    if (ss_absolute(g_dir) && ss_under(path, g_dir)) return 1;   /* a relative g_dir is inside game/ */
-    *why = "a path outside the game and save-state folders";
-    return 0;
+    /* a ':' only as a guest drive letter ("C:") or a host device prefix ("sdmc:/"): any other
+     * names a device ("sdmc:\\x", "C:\\FF7\\sdmc:\\x") */
+    const char *dev = ss_device_prefix(path) ? strchr(path, ':') : NULL;
+    for (const char *c = strchr(path, ':'); c; c = strchr(c + 1, ':'))
+        if (c != dev && !(c == path + 1 && isalpha((unsigned char)path[0]))) { *why = "a path with a device (':') inside"; return 0; }
+    if (!ss_in_roots(path)) { *why = "a path outside the game and save-state folders"; return 0; }
+    char mapped[1024];
+    ff7_host_path_no_mods(path, mapped, sizeof mapped);
+    if (!mapped[0]) { *why = "a path the game's mapping refuses"; return 0; }
+    if (!ss_in_roots(mapped)) { *why = "a path that maps outside the game and save-state folders"; return 0; }
+    return 1;
 }
 /* The modes the HLE's CreateFileA opens with (win32hle kernel32_ext.c); a load reopens "wb+" as
  * "rb+", never emptying the file. */
@@ -544,6 +561,20 @@ static int files_ok(const uint8_t *d, uint32_t len, const char **why) {
     }
     return 0;
 }
+/* R_CWD: the guest working directory every later relative open joins (M3-R25): the same rule
+ * as an open file's path; empty is the game folder itself. */
+static int cwd_ok(const uint8_t *d, uint32_t len, const char **why) {
+    if (!len) return 0;
+    if (len >= 512) return refuse_rec("R_CWD", "is too long", why);
+    if (memchr(d, 0, len)) return refuse_rec("R_CWD", "holds a NUL", why);
+    char cwd[512], reason[200];
+    const char *r = NULL;
+    memcpy(cwd, d, len);
+    cwd[len] = 0;
+    if (ff7_savestate_file_allowed(cwd, &r)) return 0;
+    snprintf(reason, sizeof reason, "names %s (\"%.120s\")", r, cwd);
+    return refuse_rec("R_CWD", reason, why);
+}
 static int validate(const ss_header *h, const uint8_t *p, size_t n, const char **why) {
     if (build_guard() && strncmp(h->build, build_id(), sizeof h->build)) {
         fprintf(stderr, "[savestate] refused: made by build \"%.*s\"; this is \"%s\"\n", (int)sizeof h->build, h->build, build_id());
@@ -580,6 +611,7 @@ static int validate(const ss_header *h, const uint8_t *p, size_t n, const char *
             if (!ranges_ok(p + at + 8, len)) return refuse_rec("R_VREGIONS", "has a range outside guest memory", why);
         }
         if (id == R_FILES && files_ok(p + at + 8, len, why)) return -1;
+        if (id == R_CWD && cwd_ok(p + at + 8, len, why)) return -1;
         if (id == R_DSOUND && len != ff7_dsound_state_size()) { *why = "another build (sound layout changed)"; return -1; }
         if (id == R_HOOK) {   /* a hook's data this run cannot apply (an unknown shim key, M3-R19) refuses the state */
             uint32_t nlen = 0;
@@ -1319,8 +1351,9 @@ static void test_fail(const char *what) {
 static unsigned g_test_commits;
 static void test_count_commit(void *host, uint64_t size) { (void)host; (void)size; g_test_commits++; }
 #endif
-/* M3 Task 6 fix round 1: the state with its first record `id` replaced by a crafted one (put
- * before END if it has none) is refused, the reason naming the record, and commits nothing. */
+/* M3 Task 6 fix rounds 1-2: the state with its first record `id` replaced by a crafted one (put
+ * before END if it has none) is refused for the reason `rec` ("<record>: <reason>"), and commits
+ * nothing. */
 static void test_crafted(const char *name, const ss_header *h, const uint8_t *raw, size_t n,
                          uint32_t id, const char *rec, const void *data, uint32_t len) {
     char msg[300];
@@ -1355,30 +1388,52 @@ static void test_crafted(const char *name, const ss_header *h, const uint8_t *ra
     commits = g_test_commits;
 #endif
     free(b.p);
-    if (rc == 0 || !why || !strstr(why, rec) || commits) {
+    if (rc == 0 || !why || !strstr(why, rec) || commits) {   /* rec: the record and its reason, as why holds them */
         snprintf(msg, sizeof msg, "%s: %s (%s), %u guest commit(s)", name, rc == 0 ? "accepted" : "refused", why ? why : "-", commits);
         test_fail(msg);
     }
     fprintf(stderr, "[savestate] test: %s passed (refused: %s; 0 guest commits)\n", name, why);
 }
+/* An R_FILES record of one entry. */
+static uint32_t test_files_entry(uint8_t *out, int32_t slot, const char *mode, size_t mode_n, const char *path, uint32_t plen) {
+    int64_t pos = 0;
+    uint32_t pn = (uint32_t)strlen(path);
+    memset(out, 0, 24);
+    memcpy(out, &slot, 4);
+    memcpy(out + 4, mode, mode_n);
+    memcpy(out + 12, &pos, 8);
+    memcpy(out + 20, &plen, 4);
+    memcpy(out + 24, path, pn);
+    return 24 + pn;
+}
 static void test_crafted_records(const ss_header *h, const uint8_t *raw, size_t n) {
+    uint8_t f[24 + 64];
+    uint32_t len;
     const uint8_t four[4] = { 0 };
-    test_crafted("savestate_free_len4_refused", h, raw, n, R_FREE, "R_FREE", four, 4);
+    test_crafted("savestate_free_len4_refused", h, raw, n, R_FREE, "R_FREE: has a length that is not 8 + 8n", four, 4);
+    const uint32_t fr[4] = { 0, 0, 0xFFFFF000u, 0x2000u };   /* live bytes, then a range past 4 GB */
+    test_crafted("savestate_free_range_outside_refused", h, raw, n, R_FREE, "R_FREE: has a range outside guest memory", fr, 16);
     const uint32_t vr[3] = { 0x00400000u, 0x1000u, 0 };
-    test_crafted("savestate_vregions_len_refused", h, raw, n, R_VREGIONS, "R_VREGIONS", vr, 12);
-    struct { int32_t slot; char mode[8]; int64_t pos; uint32_t plen; char path[16]; } __attribute__((packed)) f;
-    memset(&f, 0, sizeof f);
-    memcpy(f.mode, "rb", 3);
-    memcpy(f.path, "data/a.lgp", 10);
-    f.plen = 100;                                            /* past the record's end */
-    test_crafted("savestate_files_plen_overrun_refused", h, raw, n, R_FILES, "R_FILES", &f, 24 + 10);
-    f.plen = 10;
-    memcpy(f.mode, "rbrbrbrb", 8);                           /* no NUL inside mode[8] */
-    test_crafted("savestate_files_mode_no_nul_refused", h, raw, n, R_FILES, "R_FILES", &f, 24 + 10);
-    memset(f.mode, 0, sizeof f.mode);
-    memcpy(f.mode, "rb", 3);
-    memcpy(f.path, "/etc/hosts", 10);                        /* outside the game and save-state folders */
-    test_crafted("savestate_files_path_outside_refused", h, raw, n, R_FILES, "R_FILES", &f, 24 + 10);
+    test_crafted("savestate_vregions_len_refused", h, raw, n, R_VREGIONS, "R_VREGIONS: has a length that is not a multiple of 8", vr, 12);
+    const uint32_t vo[2] = { 0xFFFFF000u, 0x2000u };
+    test_crafted("savestate_vregions_range_outside_refused", h, raw, n, R_VREGIONS, "R_VREGIONS: has a range outside guest memory", vo, 8);
+    len = test_files_entry(f, 0, "rb", 3, "data/a.lgp", 100);                     /* past the record's end */
+    test_crafted("savestate_files_plen_overrun_refused", h, raw, n, R_FILES, "R_FILES: has a path past the record's end", f, len);
+    len = test_files_entry(f, 0, "rbrbrbrb", 8, "data/a.lgp", 10);                /* no NUL inside mode[8] */
+    test_crafted("savestate_files_mode_no_nul_refused", h, raw, n, R_FILES, "R_FILES: has a mode without a NUL", f, len);
+    len = test_files_entry(f, 0, "a", 2, "data/a.lgp", 10);
+    test_crafted("savestate_files_mode_a_refused", h, raw, n, R_FILES, "R_FILES: has a mode the game does not open files with", f, len);
+    len = test_files_entry(f, 0, "r+", 3, "data/a.lgp", 10);
+    test_crafted("savestate_files_mode_rplus_refused", h, raw, n, R_FILES, "R_FILES: has a mode the game does not open files with", f, len);
+    len = test_files_entry(f, 9999, "rb", 3, "data/a.lgp", 10);
+    test_crafted("savestate_files_slot_range_refused", h, raw, n, R_FILES, "R_FILES: names a file handle slot out of range", f, len);
+    len = test_files_entry(f, 0, "rb", 3, "/etc/hosts", 10);                     /* outside the game and save-state folders */
+    test_crafted("savestate_files_path_outside_refused", h, raw, n, R_FILES, "R_FILES: names a path outside the game and save-state folders", f, len);
+    len = test_files_entry(f, 0, "rb", 3, "data/../../etc/hosts", 20);
+    test_crafted("savestate_files_dotdot_refused", h, raw, n, R_FILES, "R_FILES: names a path through \"..\"", f, len);
+    len = test_files_entry(f, 0, "rb+", 4, "C:\\FF7\\sdmc:\\atmosphere\\x", 25);    /* M3-R25: a device inside */
+    test_crafted("savestate_files_device_refused", h, raw, n, R_FILES, "R_FILES: names a path with a device (':') inside", f, len);
+    test_crafted("savestate_cwd_device_refused", h, raw, n, R_CWD, "R_CWD: names a path with a device (':') inside", "sdmc:", 5);
 }
 static void test_refusals(const ss_header *h, const uint8_t *raw, size_t n) {
     test_crafted_records(h, raw, n);

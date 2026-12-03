@@ -114,9 +114,13 @@ Scripts and tests:
   table (`R_VREGIONS`, 8n bytes) hold only ranges inside guest memory; the open files (`R_FILES`
   and FFNx's `ffnx-files`) are whole entries, with a mode the game or FFNx opens files with
   (HLE `rb`/`rb+`/`wb+`, FFNx `rb`/`r`/`wb`/`w+b`/`r+b`; a `w` mode reopens as `r+`, never
-  emptying the file) and a path under the game folder or the save-state folder (no `..`; a
-  guest path such as FFNx's `C:\FF7\data\sound\audio.dat` is mapped under the game folder when
-  it is opened, so it counts as under it).
+  emptying the file) and a path under the game folder or the save-state folder. The path is
+  checked as written and as the game's path mapping turns it into a host path (the mapping
+  FFNx's reopen goes through; FFNx records guest paths such as `C:\FF7\data\sound\audio.dat`):
+  both must lie under one of the two folders. No `..`, and no `:` but a drive letter or a device
+  prefix such as `sdmc:/` (`C:\FF7\sdmc:\x` would name the SD card). The guest working directory
+  (`R_CWD`) passes the same check. The mapping itself never turns a guest path into a device path:
+  a part holding `:` makes it open nothing (`[path] refused: ...`), for the game's own opens too.
   A refusal says `[savestate] refused: <record> <reason>`. These checks catch damage, not
   malice (see the trust note under Files); only then are the state's guest ranges
   committed (`commit_ranges`) and the state applied. The save or load runs on a thread that

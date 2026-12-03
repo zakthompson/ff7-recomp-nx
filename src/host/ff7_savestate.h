@@ -25,10 +25,11 @@ void ff7_savestate_set_slot(int slot);        /* makes it current (and writes cu
 /* The file a slot name ("3", "slot3", "current", a test's "name") is kept in, in the folder
  * save states use (FF7_SAVESTATE_DIR, else savestates/ beside game/). 0. */
 int ff7_savestate_path(const char *slot, char *out, size_t n);
-/* A file a state asks to open again: 1 if `path` lies under the game folder (the process's
- * working directory) or the save-state folder, read lexically: a relative or guest path
- * ("C:\FF7\...": its open maps it under the game folder) is, a host absolute one must start
- * with one of the two, and any ".." is refused; 0 with *why set otherwise. */
+/* A file (or the working directory) a state asks to open again: 1 if `path` lies under the game
+ * folder (the process's working directory) or the save-state folder both as written and as the
+ * game's path mapping (hle_host_path, without the mod overlay) turns it into a host path. Any
+ * "..", any ':' but a guest drive letter or a host device prefix ("sdmc:/"), and a path the
+ * mapping refuses are refused; 0 with *why set then (M3-R25). */
 int ff7_savestate_file_allowed(const char *path, const char **why);
 /* 1 if [va, va+size) lies inside guest memory (base memory: the 2 GB window). */
 int ff7_savestate_guest_range_ok(uint32_t va, uint64_t size);

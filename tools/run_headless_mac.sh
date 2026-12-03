@@ -192,7 +192,9 @@ check_m3() {
   esac
   if [ "$M3" = savestate ]; then   # M3-R19: a state with an unknown shim key is refused, nothing committed
     grep -qF '[m3-test] savestate_unknown_shim_key_refused passed' "$LOG" || why+=("savestate_unknown_shim_key_refused did not pass")
-    grep -qF '[m3-test] savestate_ffnx_files_outside_refused passed' "$LOG" || why+=("savestate_ffnx_files_outside_refused did not pass")
+    for t in outside device mode long_path; do
+      grep -qF "[m3-test] savestate_ffnx_files_${t}_refused passed" "$LOG" || why+=("savestate_ffnx_files_${t}_refused did not pass")
+    done
     grep -qF '[savestate] refused: ffnx-files names a path outside the game and save-state folders' "$LOG" || why+=("no ffnx-files refusal line")
     grep -qF '[savestate] refused: unknown shim key' "$LOG" || why+=("no '[savestate] refused: unknown shim key' line")
   fi
@@ -288,7 +290,16 @@ REFUSED=('[savestate] test: savestate_refuse_commits_nothing passed'
          '[savestate] test: savestate_files_mode_no_nul_refused passed'
          '[savestate] refused: R_FILES has a mode without a NUL'
          '[savestate] test: savestate_files_path_outside_refused passed'
-         '[savestate] refused: R_FILES names a path outside the game and save-state folders')
+         '[savestate] refused: R_FILES names a path outside the game and save-state folders'
+         '[savestate] test: savestate_free_range_outside_refused passed'
+         '[savestate] test: savestate_vregions_range_outside_refused passed'
+         '[savestate] test: savestate_files_mode_a_refused passed'
+         '[savestate] test: savestate_files_mode_rplus_refused passed'
+         '[savestate] test: savestate_files_slot_range_refused passed'
+         '[savestate] test: savestate_files_dotdot_refused passed'
+         '[savestate] test: savestate_files_device_refused passed'
+         '[savestate] test: savestate_cwd_device_refused passed'
+         '[savestate] refused: R_CWD names a path with a device')
 STOP='[ffnx] STOP: game called gfx::lock'
 for b in $A $C $B; do
   run_one $b "$SS/n" 0 "$@";   expect "stop point at $b" "$STOP"

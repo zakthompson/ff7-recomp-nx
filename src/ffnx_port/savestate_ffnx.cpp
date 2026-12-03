@@ -328,8 +328,10 @@ void files_restore(void *, const void *data, size_t n) {
 // open_file: "rb", "r", "wb", "w+b", "r+b"; a load reopens a 'w' mode as "r+b", never emptying the file), its path
 // under the game or save-state folder, and its block inside guest memory (the reopen writes the FILE* there).
 int files_refuse(const char *reason, const char **why) {
+    static char msg[256];
     std::fprintf(stderr, "[savestate] refused: ffnx-files %s\n", reason);
-    *why = "damaged (ffnx-files: an open file the state cannot name)";
+    std::snprintf(msg, sizeof msg, "damaged (ffnx-files: %s)", reason);
+    *why = msg;
     return -1;
 }
 constexpr uint64_t LGP_FILE_BYTES = 24;   // ff7/file.cpp struct lgp_file (private there) on a 64-bit host
