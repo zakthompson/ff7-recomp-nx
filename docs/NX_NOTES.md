@@ -230,6 +230,46 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
   - `stage_sd.py push build/nx-stage [--host --port]` is `ftp.py sync` of `sd/` to the card's
     root.
 
+## M2 console bring-up (game NRO, Task 16)
+
+The game NRO ran on the Switch 2 under KaiHEN, launched in title takeover, in two automatic runs
+(`FF7_TEST_TITLE=1` in `sdmc:/ff7-recomp-nx/config/env.txt`) and one manual run. **M2's exit
+test passed:** the title screen came up with its music, and the cursor moved. Round 2's build is
+v2.0.10-76-g78d3822. The exit-path fixes that followed it (e1885e5) need one more confirmation
+run, which goes with the final review.
+
+- **Boot time (round 2; round 1 matched within 0.1 s):**
+  - first frame (screen 15): 2989 ms after start;
+  - credits music (PRE, id 95) playing: 10717 ms, when the test presses Start to skip them;
+  - title reached: 14173 ms, cursor 1 → 0.
+- **Manual run (Zak):** the FFNx logo, the opening and the title, with music, cursor on the
+  D-pad and the stick, HOME and back, and HOME → Close. All worked. Docked play is untested so far
+  (Zak was away from his dock), and goes with a later build.
+- **Exit, round 1: system error dialog.** The test's `std::exit` ran on the game thread.
+  The exit wraps (`-Wl,--wrap=exit,_exit,abort`, `nx_exit.c`) handed it to the main thread,
+  which found live threads (bgfx's render thread, Mesa's) and fell back to `svcExitProcess`.
+  Under title takeover that shows the system's error dialog. `svcGetThreadList` can't help:
+  on Switch 2 it is not hinted for an NRO.
+- **Exit, round 2: a clean return to hbmenu in about 1 s.** Two fixes made the difference:
+  - `ff7_teardown` (`src/host/ff7_boot.c`) runs on the game thread before the exit. It closes
+    audio out, kills FFNx's timers, then runs FFNx's cleanup once (nx-0009). That cleanup's
+    `bgfx::shutdown` joins the render thread, and `vkDestroyDevice`/`vkDestroyInstance` join
+    Mesa's threads. It took 277 ms.
+  - The NRO keeps its own thread registry (`nx_thread_reg.c`, wrapping `threadCreate`,
+    `threadClose` and `pthread_create`). At the last atexit the main thread returns to hbloader
+    only if every tracked thread has ended. In round 2: 6 made, 6 ended, and the parked game
+    thread left and was closed. `svcExitProcess` (and its dialog) stays as the last resort, also
+    used when the 15 s teardown watchdog fires.
+- **HOME → Close** still ends with `svcExitProcess` on the applet's exit request (M2-R22), with no
+  dialog.
+- **Save folder:** FFNx needs `game/save` to exist (`COULD NOT CHANGE TO DIRECTORY C:\FF7\save`
+  otherwise). It is now made at startup and by `stage_sd.py`.
+- **Known gap (→ M3/M4):** `std::thread::detach()` aborts on the Switch. libounce's
+  `pthread_detach` returns ENOSYS, and libstdc++ throws `system_error`. FFNx's mod scans and
+  ff7_hext's delayed patches detach threads, so they will abort once a mod profile exists.
+- **Mac host caps:** builds and tests run back-burner by default (`tools/caps.sh`: 3 jobs at
+  background QoS). For full speed, use `FF7NX_FOREGROUND=1 FF7NX_JOBS=10`.
+
 ## M2 bring-up (console run #1, Task 14)
 
 The bring-up NRO (`build/nx-bringup/ff7nx-bringup.nro`, commit 2ad92dd) ran on the Switch 2 under KaiHEN, launched in title takeover. The result was 59 `[check]` PASS and 0 FAIL, with no crash or freeze. Zak saw the colours cycle, A/B/X/Y set red/green/blue/white, and the tone play while Y was held.
