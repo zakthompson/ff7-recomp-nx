@@ -5,14 +5,22 @@
  *   two_sources_sum        source A writes 0.25, source B writes 0.25: the last mixed block is 0.5
  *   third_source_rejected  a third source returns -1
  *   pause_stops_both       ff7_audio_out_pause(1) stops both sources; (0) runs both again
+ *   limiter_soft_curve    below 0.8 the curve is the identity, above it tanh-shaped: monotonic, never reaches 1.0, odd
+ *   limiter_two_sources    two 0.7 sources sum to 1.4: out below 1.0 and above 0.9, no sample clips, one log line
+ *   limiter_log_rate       the engage log is at most once a second (injected clock); FF7_AUDIO_LIMITER=0 turns it off
+ *   audio_wait_*           the audren feeder's sliced frame wait (ff7_audio_wait.h): a frame ends it, a timed-out slice
+ *                          re-checks quit (shutdown is seen within one 100 ms slice), a failed wait is reported
  *   close_stops_sources    ff7_audio_out_close joins the thread: no source is called afterwards, the last
  *                          block is gone, and a second close (the atexit one) is harmless
  */
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <math.h>
 #include <time.h>
 #include "ff7_audio_out.h"
+#include "ff7_audio_out_mix.h"
+#include "ff7_audio_wait.h"
 
 static int fails;
 #define CHECK(name, cond, ...) do { \
@@ -88,7 +96,95 @@ static void close_stops_sources(void) {
           a0, a1, a2, b0, b1, b2, n);
 }
 
+static float src_amp;
+static void src_amp_fn(float *out, int frames) { for (int i = 0; i < 2 * frames; i++) out[i] = src_amp; }
+static uint64_t fake_ms;
+static uint64_t fake_clock(void) { return fake_ms; }
+
+static void limiter_soft_curve(void) {
+    int ok = 1;
+    for (float x = -0.8f; x <= 0.8f; x += 0.01f) if (limiter_soft(x) != x) ok = 0;
+    CHECK("limiter_identity_below_0_8", ok, "limiter_soft changed a sample inside +-0.8");
+    ok = 1;
+    float prev = limiter_soft(0.8f);
+    for (float x = 0.81f; x < 20.0f; x += 0.01f) {
+        float y = limiter_soft(x);
+        if (!(y >= prev) || y > 1.0f || limiter_soft(-x) != -y) ok = 0;
+        prev = y;
+    }
+    CHECK("limiter_monotonic_bounded_odd", ok, "limiter_soft not monotonic, above 1.0, or not odd");
+    CHECK("limiter_1_4", limiter_soft(1.4f) > 0.9f && limiter_soft(1.4f) < 1.0f, "limiter_soft(1.4) = %g", limiter_soft(1.4f));
+}
+
+static void limiter_two_sources(void) {
+    float out[480 * 2], scratch[480 * 2];
+    ff7_audio_mix_reset_for_test();
+    ff7_audio_mix_limiter_enable(1);
+    ff7_audio_mix_set_clock(fake_clock);
+    src_amp = 0.7f;
+    ff7_audio_mix_set_primary(src_amp_fn);
+    ff7_audio_out_add_source(src_amp_fn);
+    fake_ms = 5000;
+    ff7_audio_mix_all(out, scratch, 480);
+    int ok = 1;
+    float lo = 9, hi = -9;
+    for (int i = 0; i < 960; i++) { if (out[i] < lo) lo = out[i]; if (out[i] > hi) hi = out[i]; if (!(out[i] < 1.0f) || !(out[i] > 0.9f)) ok = 0; }
+    CHECK("limiter_two_sources", ok, "two 0.7 sources: out in [%g, %g], wanted (0.9, 1.0)", lo, hi);
+    CHECK("limiter_two_sources_logged", ff7_audio_mix_limiter_log_count() == 1, "log lines %u, wanted 1", ff7_audio_mix_limiter_log_count());
+}
+
+static void limiter_log_rate(void) {
+    float out[480 * 2], scratch[480 * 2];
+    /* continuing from limiter_two_sources: one line was said at t = 5000 ms */
+    for (int i = 0; i < 50; i++) { fake_ms += 10; ff7_audio_mix_all(out, scratch, 480); }   /* 500 ms of engaged blocks */
+    CHECK("limiter_log_rate_within_second", ff7_audio_mix_limiter_log_count() == 1, "log lines %u after 500 ms, wanted 1", ff7_audio_mix_limiter_log_count());
+    fake_ms += 600;
+    ff7_audio_mix_all(out, scratch, 480);
+    CHECK("limiter_log_rate_next_second", ff7_audio_mix_limiter_log_count() == 2, "log lines %u after 1.1 s, wanted 2", ff7_audio_mix_limiter_log_count());
+    src_amp = 0.1f;                       /* quiet: no engage, no line, samples untouched */
+    ff7_audio_mix_all(out, scratch, 480);
+    fake_ms += 5000;
+    ff7_audio_mix_all(out, scratch, 480);
+    CHECK("limiter_quiet_silent", ff7_audio_mix_limiter_log_count() == 2 && fabsf(out[0] - 0.2f) < 1e-6f, "quiet sum %g, log lines %u", out[0], ff7_audio_mix_limiter_log_count());
+    ff7_audio_mix_limiter_enable(0);      /* FF7_AUDIO_LIMITER=0: the plain sum, and the (s16) conversion clamps */
+    src_amp = 0.7f;
+    fake_ms += 5000;
+    ff7_audio_mix_all(out, scratch, 480);
+    CHECK("limiter_off_plain_sum", fabsf(out[0] - 1.4f) < 1e-6f && ff7_audio_mix_limiter_log_count() == 2, "off: sum %g, log lines %u", out[0], ff7_audio_mix_limiter_log_count());
+    ff7_audio_mix_reset_for_test();
+}
+
+struct wait_fake { int quit_after_slices, frame_after_slices, fail_at, slices, quit_checks; uint64_t last_ns; };
+static int wf_slice(void *c, uint64_t ns, uint32_t *rc) {
+    struct wait_fake *f = c;
+    f->slices++; f->last_ns = ns;
+    if (f->fail_at && f->slices == f->fail_at) { *rc = 0xBEEF; return -1; }
+    return (f->frame_after_slices && f->slices >= f->frame_after_slices) ? 0 : 1;
+}
+static int wf_quit(void *c) { struct wait_fake *f = c; f->quit_checks++; return f->quit_after_slices && f->slices >= f->quit_after_slices; }
+
+static void audio_wait(void) {
+    unsigned to = 99; uint32_t rc = 0;
+    struct wait_fake f = { .frame_after_slices = 1 };
+    int r = ff7_audio_wait_frame(wf_slice, wf_quit, &f, &to, &rc);
+    CHECK("audio_wait_frame_at_rest", r == FF7_AUDIO_WAIT_FRAME && to == 0 && f.slices == 1 && f.last_ns == 100000000ull,
+          "r %d, timeouts %u, slices %d, slice %llu ns", r, to, f.slices, (unsigned long long)f.last_ns);
+    struct wait_fake g = { .quit_after_slices = 3 };   /* no frame ever: a shutdown flag set during the wait ends it */
+    r = ff7_audio_wait_frame(wf_slice, wf_quit, &g, &to, &rc);
+    CHECK("audio_wait_quit_within_slices", r == FF7_AUDIO_WAIT_QUIT && to == 3 && g.slices == 3, "r %d, timeouts %u, slices %d", r, to, g.slices);
+    struct wait_fake h = { .frame_after_slices = 4 };
+    r = ff7_audio_wait_frame(wf_slice, wf_quit, &h, &to, &rc);
+    CHECK("audio_wait_late_frame", r == FF7_AUDIO_WAIT_FRAME && to == 3, "r %d, timeouts %u", r, to);
+    struct wait_fake k = { .fail_at = 2 };
+    r = ff7_audio_wait_frame(wf_slice, wf_quit, &k, &to, &rc);
+    CHECK("audio_wait_failure_reported", r == FF7_AUDIO_WAIT_FAILED && rc == 0xBEEF && to == 1, "r %d, rc 0x%x, timeouts %u", r, (unsigned)rc, to);
+}
+
 int main(void) {
+    audio_wait();
+    limiter_soft_curve();
+    limiter_two_sources();
+    limiter_log_rate();
     f32_to_s16_clamps();
     two_sources_sum();
     third_source_rejected();

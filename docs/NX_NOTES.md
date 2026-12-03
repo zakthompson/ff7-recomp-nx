@@ -191,7 +191,9 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
     (`bx::Thread`), std::thread (mods, hext, FFNx's BC decode pool, DirectXTex), save-state jobs,
     Mesa's (`mesa_c11_thrd_create`), and the crash watchers (only with FF7_WATCH, FF7_MEMDIFF
     or FF7_WATCHDOG). win32_compat's multimedia timers are not linked: FFNx never sets one, and
-    the game's `timeSetEvent` (ff7_winmm.c) is polled, with no thread.
+    the game's `timeSetEvent` (ff7_winmm.c) is polled, with no thread. FFNx's `timeKillEvent` of an id
+    its own table does not own (sfx.cpp kills the game's sfx timer) is forwarded to ff7_winmm.c and
+    logs `[winmm] timeKillEvent(N): not an FFNx timer, forwarded ...`.
   - **Teardown, on the game thread:** an `exit` or `_exit` there, and the game's return, run
     `nx_exit_teardown` first. It calls `ff7_teardown` (ff7_boot.c), which:
     - closes the audio output, joining the feeder;
@@ -256,7 +258,8 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
      (right after the heap restore, so every fatal from there on releases the window first;
      FFNx's guest static block mapped it before main). `ff7_platform_guest_window_ready` and
      the bring-up's own call find it registered and do nothing more.
-  2. The game's `DirectSoundCreate` opens audren, which registers its close.
+  2. The audio output opens audren, which registers its close. Since M3 Task 9 that is at startup
+     (`ff7_dsound_open_output`, `ff7_boot.c`), before the game's `DirectSoundCreate` (which then finds it open).
 
   So exit runs: audio close, the threads counted (the decision), window release, heap restore,
   logs closed.
@@ -353,6 +356,19 @@ v2.0.10-85-gba9ce19 (rounds 3 and 4, below).
   (inside the 15 s teardown watchdog) and never joins a thread still running after that.
 - **Mac host caps:** builds and tests run back-burner by default (`tools/caps.sh`: 3 jobs at
   background QoS). For full speed, use `FF7NX_FOREGROUND=1 FF7NX_JOBS=10`.
+
+## Audio switches (M3 Task 9)
+
+env.txt (or the environment on the Mac); each logs its state once, at startup:
+
+- `FF7_AUDIO_LIMITER=0`: no soft limiter on the mixed sum (default on: identity up to +-0.8, tanh-shaped above,
+  so DirectSound + SoLoud at 0.7 each sum to 1.4 and come out at 0.999 instead of clipping). Logs `[audio]
+  limiter: on|OFF ...` at open, and `[audio] limiter engaged: sum peak ...` at most once a second while it works.
+- `FF7_AUDIO_EARLY_OPEN=0`: the output opens at the game's `DirectSoundCreate` as before (default: at startup;
+  Android's AAudio keeps the old order unless `=1`). Logs `[dsound] output opened at startup` or the reverse.
+- audren's feeder waits for the frame event in 100 ms slices and re-checks its shutdown flag after each timed-out
+  slice (`[audio] audren: no frame event for ...` is logged when one times out; none at rest). PROVISIONAL until
+  console check Q-M3-7. No switch: it is the same wait with a bound.
 
 ## M2 bring-up (console run #1, Task 14)
 

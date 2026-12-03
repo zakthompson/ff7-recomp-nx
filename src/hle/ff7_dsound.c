@@ -169,6 +169,30 @@ static int mixer_start(void) {
     return 0;
 }
 
+/* F.3a: the output opens at startup (ff7_boot.c, after the shims are registered and before FFNx attaches), not
+ * at the guest's first DirectSoundCreate: audren's start, its feeder thread and the 40 ms pre-roll then
+ * happen while nothing else is loading, and FFNx's SoLoud source finds the output already running. The mix
+ * is silence until the game creates buffers. FF7_AUDIO_EARLY_OPEN=0 restores the old order (open at
+ * DirectSoundCreate); Android's AAudio keeps it by default (its device is the app's, opened lazily: not
+ * under this change), FF7_AUDIO_EARLY_OPEN=1 opens it early too. Logged either way. A failure here is
+ * logged and DirectSoundCreate tries again. */
+int ff7_dsound_open_output(void) {
+    const char *e = getenv("FF7_AUDIO_EARLY_OPEN");
+#ifdef __ANDROID__
+    const int want = e && e[0] == '1';
+#else
+    const int want = !(e && e[0] == '0');
+#endif
+    if (!want) {
+        fprintf(stderr, "[dsound] output opens at the game's DirectSoundCreate (FF7_AUDIO_EARLY_OPEN=%s)\n", e ? e : "unset, default off on Android");
+        return 0;
+    }
+    const int rc = mixer_start();
+    if (rc != 0) fprintf(stderr, "[dsound] output did not open at startup: the game's DirectSoundCreate tries again\n");
+    else fprintf(stderr, "[dsound] output opened at startup (FF7_AUDIO_EARLY_OPEN=0 opens it at DirectSoundCreate instead)\n");
+    return rc;
+}
+
 static int voice_alloc(void) {
     for (int i = 1; i < MAX_VOICES; i++) if (!g_voices[i].obj) return i;
     return -1;

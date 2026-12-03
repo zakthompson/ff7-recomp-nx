@@ -61,6 +61,18 @@ inline uint32_t va_of(const void *p) {
     if (p && !is_guest_ptr(p)) fatal("host pointer given to the guest (not guest memory)", reinterpret_cast<uintptr_t>(p));
     return H2G(p);
 }
+// guest_va_of(void *) (ffnx_port/override/patch.h): an untyped value that is a guest VA (below 4 GB) is it; a host
+// pointer into the guest window converts with H2G; any other host pointer is refused (H2G's own assert in a debug
+// build, which aborts; in a release build H2G logs and yields 0, and that is fatal here), never truncated to 32 bits.
+inline uint32_t va_of_untyped(void *p) {
+    const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+    if (a <= 0xFFFFFFFFu) return static_cast<uint32_t>(a);
+#ifndef RECOMP_FLAT_MEMORY
+    const uint32_t va = H2G(p);
+    if (va) return va;
+#endif
+    fatal("untyped native function given to a patch API (add a typed call site)", a);
+}
 // A function pointer is the guest VA itself, as a value that is never dereferenced (the only
 // things done with one are comparing it and handing it back, where an integer-classified VA
 // or a pooled thunk is chosen by type, see put_arg / gfn_t). It is not G2H'd: that would be a

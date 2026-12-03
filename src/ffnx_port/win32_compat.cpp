@@ -73,15 +73,19 @@ MMRESULT timeBeginPeriod(UINT) { return 0; }
 MMRESULT timeEndPeriod(UINT) { return 0; }
 // Multimedia timers, for FFNx code that calls timeSetEvent/timeKillEvent (mmsystem.h). FFNx's
 // sources set none today: sfx.cpp's only call is a timeKillEvent of the game's own sfx timer
-// handle, which the game made through the guest's winmm shim (src/hle/ff7_winmm.c), not here,
-// so this table has no such id and that call is a no-op. Kept for upstream code that sets one: a
-// detached thread per timer that calls back on schedule (periodic or once) until killed.
+// handle, which the game made through the guest's winmm shim (src/hle/ff7_winmm.c), not here.
+// timeKillEvent with an id this table does not own is forwarded to that shim (it used to be a
+// silent no-op, leaving the game's timer running). Kept for upstream code that sets one: a
+// detached thread per timer that calls back on schedule (periodic or once) until killed. Ids start
+// at MM_OWN_ID_BASE so they never equal a guest timer's (1..16).
 // g_timer_threads counts the threads still running, so the teardown (ff7_ffnx_teardown below)
 // can wait for them to end.
 struct mm_timer { UINT id, delay; LPTIMECALLBACK cb; DWORD_PTR user; UINT flags; volatile bool alive; };
 static std::mutex g_timer_lock;
 static mm_timer *g_timers[64];
 static std::atomic<int> g_timer_threads;
+static constexpr UINT MM_OWN_ID_BASE = 0x1000;
+extern "C" uint32_t ff7_winmm_kill_timer(uint32_t id);   // src/hle/ff7_winmm.c
 static void *mm_timer_thread(void *arg) {
     mm_timer *t = static_cast<mm_timer *>(arg);
     do {
@@ -95,7 +99,7 @@ static void *mm_timer_thread(void *arg) {
 MMRESULT timeSetEvent(UINT delay, UINT, LPTIMECALLBACK cb, DWORD_PTR user, UINT flags) {
     std::lock_guard<std::mutex> lk(g_timer_lock);
     for (UINT i = 0; i < 64; i++) if (!g_timers[i]) {
-        mm_timer *t = new mm_timer{ i + 1, delay ? delay : 1, cb, user, flags, true };
+        mm_timer *t = new mm_timer{ MM_OWN_ID_BASE + i, delay ? delay : 1, cb, user, flags, true };
         g_timers[i] = t;
         g_timer_threads++;
         pthread_t th;
@@ -106,11 +110,19 @@ MMRESULT timeSetEvent(UINT delay, UINT, LPTIMECALLBACK cb, DWORD_PTR user, UINT 
     return 0;
 }
 MMRESULT timeKillEvent(UINT id) {
-    std::lock_guard<std::mutex> lk(g_timer_lock);
-    if (id == 0 || id > 64 || !g_timers[id - 1]) return 1;
-    g_timers[id - 1]->alive = false;   // the thread exits on its next wake; the record is leaked deliberately
-    g_timers[id - 1] = nullptr;
-    return 0;
+    {
+        std::lock_guard<std::mutex> lk(g_timer_lock);
+        if (id >= MM_OWN_ID_BASE && id < MM_OWN_ID_BASE + 64 && g_timers[id - MM_OWN_ID_BASE]) {
+            g_timers[id - MM_OWN_ID_BASE]->alive = false;   // the thread exits on its next wake; the record is leaked deliberately
+            g_timers[id - MM_OWN_ID_BASE] = nullptr;
+            return 0;
+        }
+    }
+    // not FFNx's: the game's own timer (made through ff7_winmm), e.g. sfx.cpp's kill of the game's sfx timer
+    const uint32_t rc = ff7_winmm_kill_timer(id);
+    fprintf(stderr, "[winmm] timeKillEvent(%u): not an FFNx timer, forwarded to the guest's timers -> %s (%u)\n",
+            id, rc == 0 ? "killed" : "no such guest timer", rc);
+    return rc;
 }
 
 // FF7Recomp: the FFNx half of the host's teardown (src/host/ff7_boot.c's ff7_teardown, on the game thread).

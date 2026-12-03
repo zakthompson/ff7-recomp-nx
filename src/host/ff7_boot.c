@@ -179,6 +179,7 @@ int ff7_boot_and_run(const char *game_dir) {
             ffnx_guest_static_base(), game_dir);
 
     ff7_hle_register();          /* FF7 shims first: a name here wins over win32hle */
+    ff7_dsound_open_output();    /* F.3a: audio starts now, not at the game's DirectSoundCreate (FFNx's source joins later) */
     recomp_host_init();
     if (getenv("FF7_TRACE_IMPORTS")) win32hle_trace = 1;
     if (recomp_host_boot_permissive("ff7_en.exe") != 0) {

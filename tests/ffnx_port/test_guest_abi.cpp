@@ -161,6 +161,22 @@ static void null_pointers_are_guest_zero() {
     CHECK(bounces().size() == before);
 }
 
+// F.1: guest::va_of_untyped (patch.h's guest_va_of(void *)): a value below 4 GB is already a guest VA, a host
+// pointer inside the guest window converts with H2G, and a host pointer outside the window is refused (H2G's
+// assert / guest::fatal), never truncated to 32 bits.
+static void va_of_untyped_range() {
+    CHECK(va_of_untyped(nullptr) == 0);
+    CHECK(va_of_untyped(reinterpret_cast<void *>(uintptr_t(0x00401000u))) == 0x00401000u);
+#ifndef RECOMP_FLAT_MEMORY
+    CHECK(guest_mem_commit(0x1000, 0x3000) == 0);
+    CHECK(va_of_untyped(gva_ptr<int>(0x2000)) == 0x2000u);
+    int on_stack = 0;
+    CHECK(dies([&] { (void)va_of_untyped(&on_stack); }));
+    static int in_data;
+    CHECK(dies([&] { (void)va_of_untyped(&in_data); }));
+#endif
+}
+
 int main() {
     if (guest_mem_init(GUEST_WINDOW_SIZE, 0) != 0) { std::fprintf(stderr, "FAIL guest_mem_init\n"); return 1; }
     fnptr_get_arg_compiles();
@@ -171,6 +187,7 @@ int main() {
     is_guest_ptr_is_window();
     gva_ptr_is_g2h();
     null_pointers_are_guest_zero();
+    va_of_untyped_range();
     if (g_fail) { std::fprintf(stderr, "test_guest_abi: %d FAILED\n", g_fail); return 1; }
     std::printf("test_guest_abi: ok (base 0x%llx)\n", (unsigned long long)(uintptr_t)g_mem_base);
     return 0;

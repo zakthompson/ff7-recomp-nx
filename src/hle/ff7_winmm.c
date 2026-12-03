@@ -58,23 +58,29 @@ void ff7_timers_poll(void) {
     }
 }
 
-/* timeSetEvent(uDelay, uResolution, lpTimeProc, dwUser, fuEvent) -> timer id (0 = failure) */
-static void m_timeSetEvent(void) {
-    uint32_t delay = A32(0), cb = A32(2), user = A32(3), flags = A32(4);
+#define TIMERR_NOCANDO 97u
+
+/* A guest multimedia timer: its id (1..MAX_TIMERS), 0 when the table is full. */
+uint32_t ff7_winmm_set_timer(uint32_t delay, uint32_t cb, uint32_t user, uint32_t flags) {
     for (int i = 0; i < MAX_TIMERS; i++) {
         if (g_timers[i].active) continue;
         g_timers[i] = (mm_timer){ 1, delay, cb, user, flags, now_ms() + delay };
         fprintf(stderr, "[winmm] timeSetEvent(%u ms, cb 0x%08X, %s) -> %d\n", delay, cb,
                 (flags & TIME_PERIODIC) ? "periodic" : "one-shot", i + 1);
-        RET((uint32_t)(i + 1), 5);
+        return (uint32_t)(i + 1);
     }
-    RET(0, 5);
+    return 0;
 }
-static void m_timeKillEvent(void) {
-    uint32_t id = A32(0);
-    if (id >= 1 && id <= MAX_TIMERS && g_timers[id - 1].active) { g_timers[id - 1].active = 0; RET(MMSYSERR_NOERROR, 1); }
-    RET(97u /* TIMERR_NOCANDO */, 1);
+/* Kills a guest timer: MMSYSERR_NOERROR, or TIMERR_NOCANDO when `id` is not a running guest timer. Also the target
+ * of FFNx's timeKillEvent for ids FFNx's own table does not own (src/ffnx_port/win32_compat.cpp). */
+uint32_t ff7_winmm_kill_timer(uint32_t id) {
+    if (id >= 1 && id <= MAX_TIMERS && g_timers[id - 1].active) { g_timers[id - 1].active = 0; return MMSYSERR_NOERROR; }
+    return TIMERR_NOCANDO;
 }
+
+/* timeSetEvent(uDelay, uResolution, lpTimeProc, dwUser, fuEvent) -> timer id (0 = failure) */
+static void m_timeSetEvent(void) { RET(ff7_winmm_set_timer(A32(0), A32(2), A32(3), A32(4)), 5); }
+static void m_timeKillEvent(void) { RET(ff7_winmm_kill_timer(A32(0)), 1); }
 
 static void m_timeGetTime(void) {
     uint32_t t = now_ms();

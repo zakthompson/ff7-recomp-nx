@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds and runs tests/ffnx_port/test_guest_abi.cpp, test_guest_static.cpp and test_movies_stub.cpp on the host (base mode, no
+# Builds and runs tests/ffnx_port/test_guest_abi.cpp, test_guest_static.cpp and test_movies_stub.cpp and test_winmm_forward.cpp on the host (base mode, no
 # RECOMP_FLAT_MEMORY, C++17) at each of the three guest bases tools/run_headless_mac.sh --all-bases uses
 # (FF7_GUEST_BASE). They link src/ffnx_bridge/guest_abi.h, src/ffnx_port/ffnx_guest_static.cpp and the
 # pcrecomp guest_mem sources, with the stubs in tests/ffnx_port/abi_stubs.h. Output goes to build/ffnx_abi.
@@ -19,6 +19,16 @@ GM=("$O/guest_mem.o" "$O/guest_mem_posix.o" "$O/guest_mem_pick.o")
 "$CXX" -std=c++17 -O1 -g -Wall -Werror "${INC[@]}" "$ROOT/tests/ffnx_port/test_guest_static.cpp" "$O/ffnx_guest_static.o" "${GM[@]}" -o "$O/test_guest_static"
 # test_movies_stub.cpp: the no-FFmpeg movie frame clock (header only, no guest memory)
 "$CXX" -std=c++17 -O1 -g -Wall -Werror "${INC[@]}" -I"$ROOT/src/ffnx_port" "$ROOT/tests/ffnx_port/test_movies_stub.cpp" -o "$O/test_movies_stub"
+# test_winmm_forward.cpp: FFNx's timeKillEvent (win32_compat.cpp, compiled for real) forwards ids it does not own to the guest
+# timers (ff7_winmm.c, also real); the rest of the port it touches is stubbed in the test. A 2 GB window.
+"$CC" -O1 -g -Wall -Werror -I"$R" -I"$RW" -I"$ROOT/src/hle" -c "$ROOT/src/hle/ff7_winmm.c" -o "$O/ff7_winmm.o"
+FF=(-I"$ROOT/src/ffnx_port/include" -I"$ROOT/src/ffnx_port/include_stub_ffmpeg" -I"$ROOT/src/host")
+printf 'extern "C" const char *hle_host_path(const char *, char *, unsigned);\n' > "$O/winmm_pre.h"
+"$CXX" -std=c++17 -O1 -g -Wall -Werror -DFFNX_ANDROID=1 -D_GNU_SOURCE -DNOMINMAX -include "$O/winmm_pre.h" "${INC[@]}" "${FF[@]}" \
+  -c "$ROOT/src/ffnx_port/win32_compat.cpp" -o "$O/win32_compat.o"
+"$CXX" -std=c++17 -O1 -g -Wall -Werror -DFFNX_ANDROID=1 -D_GNU_SOURCE -DNOMINMAX -include "$O/winmm_pre.h" "${INC[@]}" "${FF[@]}" \
+  "$ROOT/tests/ffnx_port/test_winmm_forward.cpp" "$O/win32_compat.o" "$O/ff7_winmm.o" "${GM[@]}" -o "$O/test_winmm_forward"
+"$O/test_winmm_forward"
 "$O/test_movies_stub"
 for base in 0x10000000000 0x18000000000 0x10080000000; do
   echo "== FF7_GUEST_BASE=$base"

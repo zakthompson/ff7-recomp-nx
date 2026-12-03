@@ -9,5 +9,5 @@ O="$ROOT/build/test_audio_mix"; mkdir -p "$O"
 CC="${CC:-clang}"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" \
   "$ROOT/src/hle/ff7_audio_out_null.c" "$ROOT/src/hle/ff7_audio_out_mix.c" "$ROOT/tests/hle/test_audio_mix.c" \
-  -o "$O/test_audio_mix" -lpthread
+  -o "$O/test_audio_mix" -lpthread -lm
 "$O/test_audio_mix"

@@ -31,11 +31,9 @@ void replace_call_va(uint32_t offset, uint32_t host_va, const char *what);
 uint32_t replace_call_function_va(uint32_t offset, uint32_t host_va, const char *what);
 
 template <typename F> uint32_t guest_va_of(F *f) { return guest::gfn<F>(f).va(); }
-inline uint32_t guest_va_of(void *p) {
-    uintptr_t a = reinterpret_cast<uintptr_t>(p);
-    if (a > 0xFFFFFFFFu) guest::fatal("untyped native function given to a patch API (add a typed call site)", a);
-    return static_cast<uint32_t>(a);
-}
+// An untyped pointer: a guest VA as is, a host pointer into the guest window through H2G, anything else refused
+// (guest::va_of_untyped, tests/ffnx_port/test_guest_abi.cpp); never a truncated host address.
+inline uint32_t guest_va_of(void *p) { return guest::va_of_untyped(p); }
 }  // namespace ffnx_recomp
 
 template <typename F>

@@ -19,6 +19,13 @@
  * before the heap restore and the static destructors (both registered earlier): the feeder is
  * stopped and joined first, then the voice, the driver and audren are closed and the mempool freed.
  * svcExitProcess (M2-R22) skips it; the OS reclaims everything there.
+ *
+ * PROVISIONAL (console check Q-M3-7, docs/NX_CONSOLE_QUEUE.md): the Horizon-only hardening below cannot run on the Mac.
+ *   - the feeder waits for audren's frame event in 100 ms slices (ff7_audio_wait.h) and checks g_quit after each timed-out
+ *     slice, so a renderer that stops signalling cannot hold the teardown up (audrenWaitFrame has no timeout);
+ *   - the output is opened at startup (ff7_dsound_open_output, ff7_boot.c), not at the guest's DirectSoundCreate;
+ *   - the soft limiter on the sum (ff7_audio_out_mix.c).
+ * Q-M3-7 confirms title music + cursor SFX do not crackle, audio survives HOME / sleep, and nx.log has no timeout lines at rest.
  */
 #include <malloc.h>
 #include <stdio.h>
@@ -26,6 +33,7 @@
 #include <string.h>
 #include <switch.h>
 #include "ff7_audio_out_mix.h"
+#include "ff7_audio_wait.h"
 
 #define AR_RATE    48000
 #define AR_FRAMES  480                    /* per wave buffer: 10 ms */
@@ -63,6 +71,18 @@ static int fill(int i) {
     return audrvVoiceAddWaveBuf(&g_drv, 0, &g_wb[i]) ? 1 : 0;
 }
 
+/* the frame wait, in slices (ff7_audio_wait.h): audren's frame event, 100 ms at a time */
+static int wait_slice(void *ctx, uint64_t timeout_ns, uint32_t *rc) {
+    (void)ctx;
+    const Result r = eventWait(audrenGetFrameEvent(), timeout_ns);
+    if (R_SUCCEEDED(r)) return 0;
+    if (R_VALUE(r) == KERNELRESULT(TimedOut)) return 1;
+    *rc = (uint32_t)r;
+    return -1;
+}
+static int quit_seen(void *ctx) { (void)ctx; return __atomic_load_n(&g_quit, __ATOMIC_ACQUIRE); }
+static unsigned g_wait_timeouts, g_wait_fails;   /* feeder thread only */
+
 static void feeder(void *arg) {
     (void)arg;
     for (;;) {
@@ -97,7 +117,22 @@ static void feeder(void *arg) {
             fprintf(stderr, "[audio] audren: audrvVoiceAddWaveBuf(%d) refused (refusal %u; the first 5, then every 500th, are logged)\n", refused_id, refused);
         if (log_due(under))
             fprintf(stderr, "[audio] audren: underrun %u (all %d wave buffers had played; voice drops %u)\n", under, AR_NBUF, drops);
-        audrenWaitFrame();
+        unsigned slices = 0;
+        uint32_t wrc = 0;
+        const int w = ff7_audio_wait_frame(wait_slice, quit_seen, NULL, &slices, &wrc);
+        if (slices) {
+            /* at rest a frame arrives every 5 ms: a timed-out slice means audren stopped signalling (Q-M3-7) */
+            g_wait_timeouts += slices;
+            if (log_due(g_wait_timeouts))
+                fprintf(stderr, "[audio] audren: no frame event for %u x %llu ms (total %u timed-out slices; the first 5, then every 500th, are logged)\n",
+                        slices, (unsigned long long)(FF7_AUDIO_WAIT_SLICE_NS / 1000000ull), g_wait_timeouts);
+        }
+        if (w == FF7_AUDIO_WAIT_QUIT) break;
+        if (w == FF7_AUDIO_WAIT_FAILED) {
+            if (log_due(++g_wait_fails))
+                fprintf(stderr, "[audio] audren: frame wait failed 0x%x (failure %u; the first 5, then every 500th, are logged); retrying in 5 ms\n", (unsigned)wrc, g_wait_fails);
+            svcSleepThread(5ull * 1000 * 1000);
+        }
     }
 }
 
@@ -213,7 +248,7 @@ void ff7_audio_out_close(void) {
     g_quit = 1;
     mutexUnlock(&g_lock);
     if (!was_open) return;
-    /* audren is still started, so audrenWaitFrame keeps ticking and the feeder sees g_quit within a frame. The wait is
+    /* audren is still started, so audrenWaitFrame keeps ticking and the feeder sees g_quit within a frame (or, if audren stopped signalling, within one 100 ms wait slice). The wait is
      * bounded (1 s): this runs inside exit, and a feeder stuck elsewhere must not hang it. The exit then sees the
      * feeder alive and ends the process instead of returning to the loader (src/nx/nx_exit.c, M2-R32). */
     const Result jrc = svcWaitSynchronizationSingle(g_thread.handle, 1000ull * 1000 * 1000);

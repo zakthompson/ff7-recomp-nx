@@ -42,6 +42,8 @@ void ff7_virtual_range(uint32_t *lo, uint32_t *hi);
 /* Save states (src/host/ff7_savestate.c) */
 int ff7_virtual_regions(uint32_t *pairs, int max);
 void ff7_virtual_set_regions(const uint32_t *pairs, int n);
+/* The audio output opens here at startup instead of at DirectSoundCreate (ff7_dsound.c; FF7_AUDIO_EARLY_OPEN). 0 ok or off. */
+int ff7_dsound_open_output(void);
 unsigned ff7_dsound_state_size(void);
 void ff7_dsound_state_save(void *out);
 void ff7_dsound_state_restore(const void *in);

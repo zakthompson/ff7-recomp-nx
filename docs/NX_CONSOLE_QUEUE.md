@@ -166,6 +166,28 @@ software decode on the game thread.
   VP8 software decode at 30 fps, the heaviest case). A build without the kit logs `[ffnx] movie ... skipped: built
   without FFmpeg` instead.
 
+### Q-M3-7: audio hardening (output at startup, soft limiter, audren wait timeout)
+
+Status: **open**. The Horizon-only audio changes of M3 Task 9 (PROVISIONAL, marked in `ff7_audio_out_audren.c`): the
+output opens at startup, a soft limiter sits on the mixed sum, and the audren feeder waits for frames in 100 ms slices
+so shutdown is never held up.
+
+- **Build:** the game NRO (`bash tools/nx/build_switch2.sh --game`, staged to `build/nx-stage`), version string as
+  shown in nx.log at boot.
+- **env.txt:** no new settings (the defaults: limiter on, output opened at startup). To compare, `FF7_AUDIO_LIMITER=0`
+  in a second run.
+- **Steps:** boot to the title and listen to the music while you move the cursor (music plus cursor SFX at once); press
+  HOME and come back; put the console to sleep and wake it; then leave the game idle at the title for a minute and
+  quit from the in-game menu.
+- **Should see:** the music with the cursor SFX on top, no crackle or pop (SFX loud over the music is the case the
+  limiter is for); after HOME and after sleep/wake the audio resumes by itself; a clean exit to hbmenu with no delay.
+- **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/ff7.log`, `nx.log`): at startup `[dsound] output opened at
+  startup`, `[audio] limiter: on (...)` and `[audio] audren 48000 Hz s16 stereo: 4 wave buffers ...` (all before the
+  first `DirectSoundCreate`/`[dsound] mixer:` line); `[audio] audren: paused` / `resumed` around HOME and sleep;
+  `[audio] limiter engaged: sum peak ...` only while loud (at most one a second); NO `[audio] audren: no frame event
+  for ...` line at rest (a line during HOME or sleep is expected; one while idle at the title means audren stopped
+  signalling); at exit `[audio] audren closed: feeder joined` and no `the feeder did not stop within 1 s`.
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".
