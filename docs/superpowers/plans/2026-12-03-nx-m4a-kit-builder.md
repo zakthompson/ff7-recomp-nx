@@ -99,7 +99,7 @@ M4b (the borealis launcher) then only replaces the stub.
 | # | Ruling |
 |---|---|
 | M4a-R1 | (Zak) Play restarts the NRO: `envSetNextLoad(self, "\"self\" --play")`. There is no in-process hand-over (spec §6.4 revised). |
-| M4a-R2 | (Zak) Quick menu: "Quit to launcher" first, then "Quit to HOME menu". The game's own exit and boot failures go to the launcher. A failure in launcher mode goes to the homebrew menu, so nothing loops. "HOME menu" is the console's HOME menu: the clean teardown, then `svcExitProcess`. |
+| M4a-R2 | (Zak) Quick menu: "Quit to launcher" first, then "Quit to hbmenu". Quit to hbmenu is M3's clean exit, unchanged: `ff7_teardown`, the exit on the main thread, every thread ended, then `__real__exit` back to hbloader with no next load set. The game's own exit and boot failures go to the launcher. A failure in launcher mode goes to hbmenu, so nothing loops. No new `svcExitProcess` path: under title takeover it shows the system error dialog (NX_NOTES, M2-R30/R34), so it stays only M2's last resort for a thread still running. |
 | M4a-R3 | A start with no arguments, or with `--launcher`, runs the launcher. Until M4b the launcher is a stub: a libnx console screen with "A Play" and "+ Exit" (Exit goes to the homebrew menu). `FF7NX_RELAUNCH=0` in env.txt restores M3 behaviour: a start with no arguments runs the game, and no next load is set. |
 | M4a-R4 | The TLS spike is a bring-up NRO step. Route 1 (PL1 switch-curl over libnx `ssl`) and route 2 (curl 8.14.1 + mbedTLS + a romfs CA bundle) are built for the same console round. If route 1 passes, it is chosen. Otherwise route 2 is chosen if it passes. If both fail, stop and ask Zak. The losing route's build pieces are deleted when the spec line is corrected. |
 | M4a-R5 | (Zak) Builder v1 is a CLI on the Mac with native devkitPro + libounce, `--kit <path>` (a local zip or folder) and `--ftp host:port`. Docker and fetching the kit from GitHub wait for M7. |
@@ -163,7 +163,7 @@ M4b (the borealis launcher) then only replaces the stub.
 
 - [x] **Step 1:** Edit the spec. This was committed with the plan.
 - [ ] **Step 2: Verify.** Run
-  `grep -c "M4a TLS spike\|Quit to HOME menu\|^| M4a \|^| M4b " docs/superpowers/specs/2026-12-02-ff7-recomp-nx-design.md`.
+  `grep -c "M4a TLS spike\|Quit to hbmenu\|^| M4a \|^| M4b " docs/superpowers/specs/2026-12-02-ff7-recomp-nx-design.md`.
   Expected: 5.
 
 ### Task 2: Process modes, next-load relaunch, the stub launcher, the quit targets
@@ -184,8 +184,7 @@ This retires spec §9 risk 5 first: Q-M4a-1 is the first console check.
     - consume `logs/nextload.txt`;
   - `src/nx/nx_exit.c`:
     - add `nx_exit_set_mode` and `nx_exit_request_next`;
-    - choose the target in `decide()`;
-    - call `svcExitProcess` for HOME in `__wrap__exit`;
+    - choose the target in `decide()` (`__wrap__exit` is unchanged);
   - `src/nx/CMakeLists.txt`: add `nx_stub_launcher.c` to `nx_game_main`, and add `FF7NX_VERSION`
     to its source properties;
   - `src/host/ff7_boot.h`: add `ff7_platform_exit_to`;
@@ -200,7 +199,9 @@ This retires spec §9 risk 5 first: Q-M4a-1 is the first console check.
 **Interfaces:**
 - Produces (pure; `nx_pure.h`; Mac-tested):
   - `typedef enum { NX_MODE_UNSET = 0, NX_MODE_LAUNCHER, NX_MODE_GAME } nx_mode;`
-  - `typedef enum { NX_NEXT_NONE = 0, NX_NEXT_LAUNCHER, NX_NEXT_PLAY, NX_NEXT_HOME } nx_next;`
+  - `typedef enum { NX_NEXT_NONE = 0, NX_NEXT_LAUNCHER, NX_NEXT_PLAY, NX_NEXT_HBMENU } nx_next;`
+    `NX_NEXT_HBMENU` is an explicit request for hbmenu (Quit to hbmenu): it overrides the game
+    mode's default of LAUNCHER, and sets no next load.
   - `#define NX_NRO_PATH "sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro"`
   - `nx_mode nx_mode_from_args(int argc, char *const argv[], int relaunch_on, char *why, size_t n)`:
     - `--play` gives GAME;
@@ -210,10 +211,10 @@ This retires spec §9 risk 5 first: Q-M4a-1 is the first console check.
   - `const char *nx_self_path(int argc, char *const argv[])`: `argv[0]` when it starts with
     `sdmc:/` and ends with `.nro`, else `NX_NRO_PATH`.
   - `int nx_next_load_argv(nx_next next, const char *self, char *out, size_t n)`: writes
-    `"<self>" --play` or `"<self>" --launcher`. Returns 0, or -1 for NONE, for HOME, or when the
+    `"<self>" --play` or `"<self>" --launcher`. Returns 0, or -1 for NONE, for HBMENU, or when the
     result doesn't fit.
   - `nx_next nx_exit_target(nx_mode mode, nx_next requested, int relaunch_on)`, in this order:
-    1. relaunch off: HOME if requested, else NONE;
+    1. relaunch off: NONE;
     2. otherwise a request wins;
     3. GAME with no request gives LAUNCHER;
     4. LAUNCHER or UNSET with no request gives NONE.
@@ -229,17 +230,17 @@ This retires spec §9 risk 5 first: Q-M4a-1 is the first console check.
   - `void nx_exit_set_mode(nx_mode mode, const char *self, int relaunch_on)`.
   - `void nx_exit_request_next(nx_next next)`: atomic. It logs `nx: exit target requested: <name>`.
   - `void ff7_platform_exit_to(int target)` (`ff7_boot.h`), with `FF7_EXIT_TO_LAUNCHER 1` and
-    `FF7_EXIT_TO_HOME 2`:
+    `FF7_EXIT_TO_HBMENU 2`:
     - NX (`nx_platform.c`, in `nx_game_platform`) reaches `nx_exit_request_next` through a weak
       reference, as `nx_launch.c` reaches `nx_exit_hold_watchdog`. The bring-up NRO links
       `nx_game_platform` without `nx_exit.c`. Without the symbol it logs
       `nx: no exit routing in this NRO`;
-    - headless logs `[ff7] exit to <launcher|HOME menu> (headless: exit only)`.
-  - `ff7qm::Item`: `…, GAME_MENU, QUIT_LAUNCHER, QUIT_HOME, N_ITEMS`. `Targets::quit` becomes
-    `void (*quit)(int target)`, with `ff7qm::EXIT_LAUNCHER = 1` and `ff7qm::EXIT_HOME = 2` in
+    - headless logs `[ff7] exit to <launcher|hbmenu> (headless: exit only)`.
+  - `ff7qm::Item`: `…, GAME_MENU, QUIT_LAUNCHER, QUIT_HBMENU, N_ITEMS`. `Targets::quit` becomes
+    `void (*quit)(int target)`, with `ff7qm::EXIT_LAUNCHER = 1` and `ff7qm::EXIT_HBMENU = 2` in
     `quickmenu.h` (the header-only test sees no `ff7_boot.h`). `quickmenu.cpp`
-    `static_assert`s that they equal `FF7_EXIT_TO_*`. The labels are exactly "Quit to launcher" and "Quit to HOME
-    menu". The log names are `quit to launcher` and `quit to HOME menu`.
+    `static_assert`s that they equal `FF7_EXIT_TO_*`. The labels are exactly "Quit to launcher" and "Quit to
+    hbmenu". The log names are `quit to launcher` and `quit to hbmenu`.
 - Consumes: `decide()`, `nx_exit_finish` and `__wrap__exit` (`src/nx/nx_exit.c:320-441`), and
   `nx_first_missing` (`nx_files.c`).
 
@@ -255,10 +256,11 @@ This retires spec §9 risk 5 first: Q-M4a-1 is the first console check.
     - `NULL`, `""` and `romfs:/a.nro` give `NX_NRO_PATH`.
   - `test_next_load_argv`:
     - PLAY gives exactly `"\"sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro\" --play"`;
-    - NONE and HOME give -1;
+    - NONE and HBMENU give -1;
     - a 10-byte buffer gives -1.
   - `test_exit_target`: the table above, including:
     - LAUNCHER mode with no request gives NONE;
+    - GAME mode with an HBMENU request gives HBMENU (not LAUNCHER);
     - UNSET with no request gives NONE;
     - relaunch off with a PLAY request gives NONE.
   - `test_nextload_roundtrip`: format then parse gives the same tick and target, and the text
@@ -266,7 +268,7 @@ This retires spec §9 risk 5 first: Q-M4a-1 is the first console check.
 
   In `test_quickmenu.cpp`:
   - `quickmenu_quit_targets`: rows 6 and 7 carry the two labels. Choosing each calls
-    `quit(ff7qm::EXIT_LAUNCHER)` or `quit(ff7qm::EXIT_HOME)` exactly once.
+    `quit(ff7qm::EXIT_LAUNCHER)` or `quit(ff7qm::EXIT_HBMENU)` exactly once.
   - Update `quickmenu_actions` to match.
 - [ ] **Step 2:** Run `bash tools/test_nx_pure.sh` and `bash tools/test_ffnx_abi.sh` (it builds
   and runs `test_quickmenu`). Expected: FAIL (missing symbols and rows).
@@ -303,12 +305,12 @@ This retires spec §9 risk 5 first: Q-M4a-1 is the first console check.
     - PLAY or LAUNCHER: write `logs/nextload.txt` (fsync), call
       `envSetNextLoad(self, argv_text)`, and log
       `nx: next load: envSetNextLoad("<self>", "<argv>") rc 0x<rc>`.
-    - HOME: log `nx: exit to the HOME menu: svcExitProcess after the clean teardown`.
-    - NONE: log `nx: exit: back to the homebrew menu`.
+    - HBMENU: log `nx: exit to hbmenu: Quit to hbmenu, no next load`.
+    - NONE: log `nx: exit to hbmenu: no next load`.
+    - Neither sets a next load, and both leave by `__real__exit`, as M3's Quit does.
     - On the `svcExitProcess` branch (a thread still running) with a relaunch target, log
-      `nx: exit: relaunch impossible (a thread is still running): HOME menu`.
-    - `__wrap__exit`: when `nx_exit_finish` returns `NX_EXIT_TO_LOADER` and `t == HOME`, call
-      `svcExitProcess()` instead of `__real__exit`.
+      `nx: exit: relaunch impossible (a thread is still running)`. That branch is M2's last
+      resort and is not changed. No new `svcExitProcess` call is added anywhere (M4a-R2).
   - **The quick menu.** `do_quit(int target)` calls `ff7_platform_exit_to(target)`, then the M3
     exit path. Comment `// PROVISIONAL until Q-M4a-1` on the next-load code.
 - [ ] **Step 4:** Run `bash tools/test_nx_pure.sh` and `bash tools/test_ffnx_abi.sh`, then
@@ -324,7 +326,7 @@ This retires spec §9 risk 5 first: Q-M4a-1 is the first console check.
     2. Press A. The game reaches the title: note roughly how many seconds that took.
     3. Continue to a field. Quick menu → Quit to launcher. The stub shows again.
     4. Press A. The game starts.
-    5. Quick menu → Quit to HOME menu. The console's HOME menu shows.
+    5. Quick menu → Quit to hbmenu. hbmenu shows, with no error dialog.
     6. Start again from hbmenu, then press + on the stub. hbmenu shows.
     7. Claude sets `FF7NX_RELAUNCH=0`. Start: the game comes up with no stub. Quick menu →
        Quit to launcher: hbmenu shows.
@@ -338,10 +340,10 @@ This retires spec §9 risk 5 first: Q-M4a-1 is the first console check.
     - `nx: relaunched in N ms (next load: play)`;
     - the launch check's heap override, equal on every launch (8991 MB on Zak's title);
     - `… --launcher rc 0x0`;
-    - `nx: exit to the HOME menu: …`;
+    - `nx: exit to hbmenu: Quit to hbmenu, no next load`;
     - `nx: relaunch off (FF7NX_RELAUNCH=0) …`;
     - step 8: `nx: the game did not start: boot error 72`, then `next load … --launcher`.
-- [ ] **Step 6:** Commit with the message "nx: one NRO, two modes: --launcher/--play relaunch through envSetNextLoad, stub launcher, Quit to launcher / HOME menu (FF7NX_RELAUNCH)".
+- [ ] **Step 6:** Commit with the message "nx: one NRO, two modes: --launcher/--play relaunch through envSetNextLoad, stub launcher, Quit to launcher / hbmenu (FF7NX_RELAUNCH)".
 
 ### Task 3: TLS spike (both routes, one console round)
 
@@ -947,7 +949,7 @@ Classification (the executor records it in UPSTREAM_SYNC as one row per class):
      - a state save and a load from the quick menu;
      - Quit to launcher: the stub shows;
      - A, then Continue (or the state);
-     - Quit to HOME menu: HOME shows.
+     - Quit to hbmenu: hbmenu shows, with no error dialog.
   4. **The player's edits.** Claude changes `boosters.txt` to `speed=2` and `FFNx.toml`'s
      `show_fps = true` on the card.
   5. **Run 2.** Claude runs the builder again. Expected: `compile: 0 compiled`, and

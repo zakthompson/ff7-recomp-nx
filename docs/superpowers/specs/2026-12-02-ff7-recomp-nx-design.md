@@ -261,14 +261,16 @@ tear-down of borealis and hand-over to bgfx.)
 - **Leaving the game.** Static state in the lifted game cannot be reset in place, so every way
   back to the launcher is a relaunch: `envSetNextLoad(self, "\"self\" --launcher")`, then the
   clean exit.
-  - The quick menu offers **Quit to launcher** first, then **Quit to HOME menu**. HOME menu is
-    the console's HOME menu: the clean teardown runs, then `svcExitProcess`.
+  - The quick menu offers **Quit to launcher** first, then **Quit to hbmenu**. Quit to hbmenu
+    is M3's clean exit: the teardown, every thread ended, then back to hbloader with no next
+    load set.
   - The game's own exit and a boot failure (the boot dialog, once dismissed) go to the
     launcher.
   - A failure in the launcher goes to the homebrew menu, never back into the launcher, so a
     failure cannot loop.
   - If a thread is still running at exit, no relaunch is possible: the process ends
-    (`svcExitProcess`) and the console shows HOME, as in M3.
+    (`svcExitProcess`, M2's last resort), as in M3. No other exit uses `svcExitProcess`: under
+    title takeover it shows the system error dialog.
   - `FF7NX_RELAUNCH=0` in `env.txt` turns all of this off. A start with no arguments then runs
     the game, and every exit goes to the homebrew menu, as in M3.
 - **Until the borealis launcher exists (M4a).** The launcher is a stub: a text screen
@@ -383,7 +385,7 @@ not mbedTLS.) The launcher writes `FFNx.toml` and the profile exactly as
   - Save state and Load state (slots);
   - the speed booster (1x/2x/3x), random battles on/off, battle enhancement;
   - the game menu;
-  - Quit to launcher, then Quit to HOME menu (§6.4).
+  - Quit to launcher, then Quit to hbmenu (§6.4).
 
   The boosters keep their existing pad shortcuts. Booster icons and the achievement banner
   draw in game, through bgfx, since there is no Android view layer to draw them.
@@ -413,7 +415,7 @@ not mbedTLS.) The launcher writes `FFNx.toml` and the profile exactly as
 | M1 | Base-offset guest memory + Mac headless runner; Switch 2 memory spike NRO | Headless runner reaches the game loop on macOS arm64 (no raw-cast lint hits); interp difftest passes; spike NRO maps a ≥1 GB guest window on Switch 2 and reports the svc used |
 | M2 | Switch 2 boot: nx platform layer, bgfx Vulkan on VI, FFNx, input, audio | FF7 title screen with music on Switch 2, controller moves the cursor |
 | M3 | Switch 2 playable with engine features | New game to Sector 7 slums on Switch 2; save/load (game and save state), widescreen, 60 FPS, boosters, quick menu, a data mod + a hext mod via a hand-written profile; no crash in 30 min |
-| M4a | Engine kit + PC builder v1 (local FF7 folder, Mac) + upstream sync + Android removal + relaunch model with a stub launcher + TLS spike | From a clean SD on Switch 2: the builder, run on the Mac from the kit and the local Steam folder, pushes over FTP. The NRO opens the stub launcher. Play relaunches into the game, which plays (a save state and the quick menu). Quit to launcher and Quit to HOME menu both work. A second builder run keeps the card's edited `FFNx.toml` and `boosters.txt`. An HTTPS GET with certificate checking passes on Switch 2 by the chosen route. Upstream is reviewed to `5e7234a`. No Android code remains. `nx_check --full` passes |
+| M4a | Engine kit + PC builder v1 (local FF7 folder, Mac) + upstream sync + Android removal + relaunch model with a stub launcher + TLS spike | From a clean SD on Switch 2: the builder, run on the Mac from the kit and the local Steam folder, pushes over FTP. The NRO opens the stub launcher. Play relaunches into the game, which plays (a save state and the quick menu). Quit to launcher and Quit to hbmenu both work. A second builder run keeps the card's edited `FFNx.toml` and `boosters.txt`. An HTTPS GET with certificate checking passes on Switch 2 by the chosen route. Upstream is reviewed to `5e7234a`. No Android code remains. `nx_check --full` passes |
 | M4b | Launcher (borealis) in place of the stub | From a clean SD: builder output copied, launcher installs a catalog mod, changes settings, plays, quits back to launcher |
 | M5 | Switch 1: GLES renderer, memory budget, portlibs, 60 FPS performance work | M3's test on Switch 1 in title-takeover mode, docked and handheld, holding 60 FPS in the base game (frame-time log over a field walk, a world-map run and a battle; no mods) |
 | M6 | Native Steam: QR sign-in, achievements, cloud saves, builder download | Achievement unlock reaches Steam; a save round-trips with the PC game; the builder downloads and verifies the game |
