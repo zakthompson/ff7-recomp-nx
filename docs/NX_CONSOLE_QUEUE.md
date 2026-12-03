@@ -310,6 +310,21 @@ reached: the battles and the real heap figures are this check's.
     next boot's header says the previous run exited cleanly; no `registry FULL`; FFNx.log: `savestate: State saved` and
     `State loaded` once per cycle, and none of `Cannot load the state`.
 
+### Q-M3-11: letter widths (m w M W) and save states past the 2nd save
+
+Status: **open**. Two fixes found on the console: the built-in m/w/M/W width fix (8 -> 10, `src/host/ff7_font_width.h`
+and `ff7_hext.cpp`) and `ff7_rename_replace` (Horizon's `rename` does not overwrite: save states stopped at the 3rd save).
+
+- **Build:** the game NRO after this change. **env.txt:** no test hext installed (remove the width hext that was on the
+  console), no `FF7_FONT_WIDTH_FIX`.
+- **Should see:** field dialogue "C'mon newcomer. Follow me." and the menu's "Time" and "Limit" read cleanly (no letter
+  overdrawn after an m or a w); `[font] letter widths m w M W 8 -> 10 (FF7_FONT_WIDTH_FIX=0 disables)` is in ff7.log,
+  once per run. With `FF7_FONT_WIDTH_FIX=0` the old overdraw returns and the log says `left at 8: FF7_FONT_WIDTH_FIX=0`.
+  With a UI mod that writes the width table (Finishing Touch, Enhanced Stock UI) the log says `left at the mods' values`.
+- **Save states:** save slot 1 four or more times: every save logs `savestate: State saved`, none logs `cannot replace the
+  file`; the first use of the fallback logs `[ff7] rename over an existing file fails here (errno N): removing the target
+  first (...)` once, and slot 1's `.bak` is the previous save.
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".

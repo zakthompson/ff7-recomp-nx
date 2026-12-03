@@ -234,6 +234,9 @@ check_m3() {
   if [ "$M3" = field ]; then
     grep -qE '^\[m3-test\] field: mode [0-9]+, location \(map id\) [0-9]+' "$LOG" || why+=("no '[m3-test] field:' line")
     grep -qF '[m3-test] widescreen: aspect_ratio=2 widescreen_enabled=1 enable_uncrop=1' "$LOG" || why+=("no widescreen line")
+    # the built-in letter-width fix: said once, and the four widths are 10 (src/host/ff7_font_width.h)
+    [ "$(grep -cF '[font] letter widths m w M W 8 -> 10' "$LOG")" = 1 ] || why+=("the '[font] letter widths ... 8 -> 10' line is not there exactly once")
+    grep -qF '[m3-test] font widths m w M W: 10 10 10 10' "$LOG" || why+=("the m w M W widths are not 10")
   fi
   case "$M3" in savestate|savestate_save|savestate_battle_save)
     grep -qE '^\[m3-test\] savemap checksum at the save: 0x' "$LOG" || why+=("no savemap checksum at the save") ;;

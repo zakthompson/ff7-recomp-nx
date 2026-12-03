@@ -101,6 +101,20 @@ int field_ready() {
     return 1;
 }
 
+// The built-in letter-width fix (src/host/ff7_font_width.h, ff7_hext.cpp): m w M W (0x4D 0x57 0x2D 0x37) of the width table at
+// 0x99DDA8 are 10 once the game has filled it (a frame hook run: the first field is well after the table is filled).
+int font_widths_ready() {
+    const uint32_t at[4] = {0x99DDA8 + 0x4D, 0x99DDA8 + 0x57, 0x99DDA8 + 0x2D, 0x99DDA8 + 0x37};
+    uint8_t v[4];
+    for (int i = 0; i < 4; i++) {
+        if (!guest_mem_committed(at[i], at[i] + 1)) return 0;
+        v[i] = *G2HT(uint8_t, at[i]);
+    }
+    if (v[0] != 10 || v[1] != 10 || v[2] != 10 || v[3] != 10) return 0;   // not yet: the call times out (exit 4) if they never get there
+    std::fprintf(stderr, "[m3-test] font widths m w M W: %u %u %u %u\n", v[0], v[1], v[2], v[3]);
+    return 1;
+}
+
 // ---- save states (M3 Task 6) ----
 // A hook of the test's own (registered for the savestate* scripts only) records the savemap's checksum in every state
 // it saves, and compares it with the running game's right after a load (after_load: before a game frame runs).
@@ -375,6 +389,7 @@ const Step FIELD[] = {
     {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
     {Op::call, 0, CALL_MS, field_ready, nullptr},
     {Op::call, 0, CALL_MS, widescreen_on, nullptr},
+    {Op::call, 0, CALL_MS, font_widths_ready, nullptr},
     {Op::expect_log, 0, 0, nullptr, "quickboot: new game"},
     {Op::exit, 0, 0, nullptr, nullptr},
 };

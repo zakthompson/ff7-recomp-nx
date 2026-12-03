@@ -12,3 +12,6 @@ CC="${CC:-clang}"
 # src/host/ff7_rename.h (rename that replaces: Horizon's does not overwrite): with a failing-over-target hook and the real rename
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_rename.c" -o "$O/test_rename"
 "$O/test_rename"
+# src/host/ff7_font_width.h (the built-in m/w/M/W width fix: the step-aside decision and the table states)
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_font_width.c" -o "$O/test_font_width"
+"$O/test_font_width"

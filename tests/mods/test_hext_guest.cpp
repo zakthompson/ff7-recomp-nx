@@ -82,7 +82,12 @@ int main(int argc, char **argv) {
         { "Test", "ptr_uncommitted.hext", "t\n33800000^+4 = 01\n" },
         { "Test", "unparsable.hext",    "t\n33000020 = GG\n33000021 = 01\n" },          // stops at the bad line
         { "Test", "late.hext",          "t\nDelay=50\n33000030 = F9\n" },               // applied by the delayed worker
+        // a UI mod's letter widths (0x99DDA8 + 0x4D, "m"): the built-in width fix (ff7_font_width.h) steps aside
+        { "Test", "ui_widths.hext",     "t\nDelay=50\n99DDF5 = 09\n" },
     };
+    // the width table as the game has filled it: m w M W are the stock 8 (the built-in fix would set them to 10)
+    CHECK(guest_mem_commit(0x0099D000u, 0x0099E000u) == 0);
+    for (uint32_t c : { 0x4Du, 0x57u, 0x2Du, 0x37u }) *G2HT(uint8_t, 0x99DDA8u + c) = 8;
     // the log: the delayed worker's line is checked below (mods_delayed_logged)
     std::fflush(stderr);
     CHECK(std::freopen(logp.c_str(), "w", stderr) != nullptr);
@@ -111,6 +116,10 @@ int main(int argc, char **argv) {
     ff7_hext_frame();                                   // the first frame
     CHECK(*G2HT(uint8_t, ARENA_LO + 0x30) == 0xF9);
     CHECK(row_of(slurp(dir + "/mods/hext_status.txt"), "late.hext").find("\tapplied\t") != std::string::npos);
+    // the first frame decided: a mod writes the width table, so the built-in fix stepped aside (m is the mod's 9; w M W stay 8)
+    CHECK(*G2HT(uint8_t, 0x99DDA8u + 0x4D) == 9 && *G2HT(uint8_t, 0x99DDA8u + 0x57) == 8 && *G2HT(uint8_t, 0x99DDA8u + 0x2D) == 8);
+    CHECK(slurp(logp).find("[font] letter widths m w M W left at the mods' values: 1 hext write(s) into the width table 0x99DDA8 (first: Test ui_widths.hext)") != std::string::npos);
+    CHECK(slurp(logp).find("8 -> 10") == std::string::npos);
     const std::string log = slurp(logp);
     CHECK(log.find("[hext] delayed 1 write(s) after 50 ms") != std::string::npos);
     CHECK(log.find("queued for the game thread's first frame") != std::string::npos);

@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
@@ -20,6 +21,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "ff7_font_width.h"
 #include "ff7_paths.h"
 #include "ff7_rename.h"
 #include "guest_alloc.h"
@@ -177,6 +179,63 @@ void interpret_at(const std::string &mod, const std::string &file, uint32_t va, 
                           : rc == -3 ? "interpreter table full" : "not inside a lifted function");
 }
 
+// ---- the built-in letter-width fix (ff7_font_width.h): m w M W 8 -> 10 once the game has filled its width table.
+// Not in the Android app (it keeps upstream behaviour: built with FF7_COMPANION ON, which defines __ANDROID__ there).
+// Decided once, at the first frame, after every enabled mod's hext was scanned for writes into the table.
+#ifndef __ANDROID__
+#define FF7_FONT_WIDTH_BUILTIN 1
+#endif
+#ifdef FF7_FONT_WIDTH_BUILTIN
+int g_fw_mod_writes;                    // hext writes of enabled mods into the table (found by the scan)
+std::string g_fw_mod_first;             // the first such file, for the log
+int g_fw_mode = -1;                     // ff7_fw_decide's answer; -1 until the first frame
+int g_fw_applied;                       // times the four widths were set
+bool g_fw_unexpected_said;
+
+// What would this hext file write into the table? Nothing is written: the file is run with a write sink.
+void scan_font_writes(const std::string &mod, const std::string &file, const std::string &text) {
+    int hits = 0;
+    ff7mods::hext_run(text, false, read32, [&](uint32_t va, const uint8_t *, uint32_t n) { hits += ff7_fw_overlaps(va, n); });
+    if (!hits) return;
+    if (!g_fw_mod_writes) g_fw_mod_first = mod + " " + file;
+    g_fw_mod_writes += hits;
+}
+
+void font_width_frame() {
+    if (g_fw_mode < 0) {
+        const char *env = std::getenv("FF7_FONT_WIDTH_FIX");
+        g_fw_mode = ff7_fw_decide(env, g_fw_mod_writes);
+        if (g_fw_mode == FF7_FW_OFF_ENV)
+            std::fprintf(stderr, "[font] letter widths m w M W left at 8: FF7_FONT_WIDTH_FIX=0\n");
+        else if (g_fw_mode == FF7_FW_STEP_ASIDE)
+            std::fprintf(stderr, "[font] letter widths m w M W left at the mods' values: %d hext write(s) into the width table 0x%06X (first: %s); FF7_FONT_WIDTH_FIX=0 also turns the fix off\n",
+                         g_fw_mod_writes, FF7_FW_TABLE, g_fw_mod_first.c_str());
+    }
+    if (g_fw_mode != FF7_FW_APPLY) return;
+    uint8_t cur[4];
+    for (int i = 0; i < 4; i++) {
+        const uint32_t va = FF7_FW_TABLE + ff7_fw_chars[i];
+        if (!readable(va, 1)) return;
+        cur[i] = *static_cast<const uint8_t *>(G2H(va));
+    }
+    switch (ff7_fw_state(cur)) {
+    case FF7_FW_READY:
+        for (int i = 0; i < 4; i++) *static_cast<uint8_t *>(G2H(FF7_FW_TABLE + ff7_fw_chars[i])) = FF7_FW_NEW;
+        std::fprintf(stderr, "[font] letter widths m w M W 8 -> 10 (FF7_FONT_WIDTH_FIX=0 disables)%s\n",
+                     g_fw_applied++ ? " (the game reloaded its width table)" : "");
+        break;
+    case FF7_FW_UNEXPECTED:
+        if (!g_fw_unexpected_said) {
+            g_fw_unexpected_said = true;
+            std::fprintf(stderr, "[font] letter widths m w M W left alone: they are %u %u %u %u, not the stock 8 (FF7_FONT_WIDTH_FIX=0 disables the fix)\n",
+                         cur[0], cur[1], cur[2], cur[3]);
+        }
+        break;
+    default: break;   // not filled yet, or already ours
+    }
+}
+#endif
+
 // ---- the launcher's view: mods/hext_status.txt, one row per hext file of the last run
 // (mod file, hext file, state, data writes, code lifted, code interpreted, code without effect)
 struct Row { std::string mod, file, state; int data, lifted, interpreted, none; };
@@ -212,6 +271,9 @@ void record(const std::string &mod, const std::string &file, const char *state, 
 
 void apply_one(const std::string &mod, const std::string &file, const std::string &text, bool honour_delay, Ctx &c) {
     const Ctx before = c;
+#ifdef FF7_FONT_WIDTH_BUILTIN
+    if (honour_delay) scan_font_writes(mod, file, text);   // the start-up pass sees every file, delayed or not
+#endif
     struct Done {                                   // the row for this file, however it ends
         const std::string &mod, &file; const Ctx &before, &c; const char *state = "applied";
         ~Done() { record(mod, file, state, before, c); }
@@ -275,6 +337,9 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
 // Once per game frame, on the game thread (ffnx_recomp::step_code: it already holds the machine lock):
 // applies the delayed files whose wait is over.
 extern "C" void ff7_hext_frame(void) {
+#ifdef FF7_FONT_WIDTH_BUILTIN
+    font_width_frame();
+#endif
     std::vector<Late> due;
     {
         std::lock_guard<std::mutex> lk(g_late_lock);

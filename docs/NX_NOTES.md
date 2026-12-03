@@ -420,6 +420,15 @@ env.txt (or the environment on the Mac); each logs its state once, at startup:
   slice (`[audio] audren: no frame event for ...` is logged when one times out; none at rest). PROVISIONAL until
   console check Q-M3-7. No switch: it is the same wait with a bound.
 
+## Font width fix
+
+- `FF7_FONT_WIDTH_FIX=0` (env.txt, or the environment on the Mac): the built-in letter-width fix is off (default on). FF7's
+  glyph width table (guest 0x99DDA8, filled from window.bin) has 8 for m, w, M and W, which ink wider, so the next letter
+  was overdrawn; once the game has filled the table, the frame hook (`ff7_hext_frame`) sets the four entries to 10 (width
+  x2 in the field, x5/3 in the menu) and logs `[font] letter widths m w M W 8 -> 10 (FF7_FONT_WIDTH_FIX=0 disables)` (again
+  if the game reloads the table). If any enabled mod's hext writes into the table (the UI mods do) the fix steps aside and
+  logs `left at the mods' values`. Not in the Android app (`__ANDROID__`: upstream behaviour). Q-M3-11.
+
 ## M2 bring-up (console run #1, Task 14)
 
 The bring-up NRO (`build/nx-bringup/ff7nx-bringup.nro`, commit 2ad92dd) ran on the Switch 2 under KaiHEN, launched in title takeover. The result was 59 `[check]` PASS and 0 FAIL, with no crash or freeze. Zak saw the colours cycle, A/B/X/Y set red/green/blue/white, and the tone play while Y was held.
