@@ -2,6 +2,7 @@
 #include "nx_heap.h"
 #include "nx_log.h"
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -108,4 +109,35 @@ _Noreturn void nx_fatal_before_main(const char *what)
     /* _exit, not exit: static initialisation was cut short, so no destructor of its may run. On the game NRO it is
      * __wrap__exit, which releases the guest window and restores the loader's heap before returning to the loader. */
     _exit(1);
+}
+
+/* ---- a static_fatal after main (M2-R39) ---- */
+
+static atomic_int g_main_started;
+static atomic_int g_fatal_state;   /* 0 none, 1 a thread is writing the message, 2 ready */
+static char g_fatal_msg[256];
+
+void nx_launch_set_main_started(void) { atomic_store(&g_main_started, 1); }
+
+const char *nx_fatal_handoff_message(void)
+{
+    return atomic_load_explicit(&g_fatal_state, memory_order_acquire) == 2 ? g_fatal_msg : NULL;
+}
+
+_Noreturn void nx_fatal_static(const char *what)
+{
+    const int route = nx_static_fatal_route(atomic_load(&g_main_started), nx_on_main_thread());
+    if (route == NX_FATAL_BEFORE_MAIN) nx_fatal_before_main(what);
+    char msg[256];
+    snprintf(msg, sizeof msg, "ff7-recomp-nx stopped: %s. Details: sdmc:/ff7-recomp-nx/logs/nx.log.", what);
+    if (route == NX_FATAL_DIALOG_NOW) nx_fatal(msg);
+    /* another thread (the game's): the message goes to the main thread, which shows it from its pump; the exit(1)
+     * below is the handoff (nx_exit.c: this thread's teardown, then it parks) and main takes it (nx_main.c) */
+    int none = 0;
+    if (atomic_compare_exchange_strong(&g_fatal_state, &none, 1)) {
+        snprintf(g_fatal_msg, sizeof g_fatal_msg, "%s", msg);
+        atomic_store_explicit(&g_fatal_state, 2, memory_order_release);
+    }
+    nx_logf("nx: FATAL after main, off the main thread: %s; handing it to the main thread", msg);
+    exit(1);
 }

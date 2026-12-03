@@ -33,6 +33,12 @@ Status: **open**. Verifies the `__syscall_thread_detach` signature assumption (p
   `[boosters] defaults:` and an `[achievements] N in the set` line (both found by `ff7_paths_parent`, no `..`), and
   `sdmc:/ff7-recomp-nx/achievements/ff7-local.txt` exists afterwards. If `[boosters] defaults:` is missing, the parent
   of `sdmc:/ff7-recomp-nx/game` did not resolve.
+- **Also (M3 Task 3, log and exit hardening):** any game run's nx.log lines should still be whole lines (one write
+  each, under a lock). With `FF7_GUEST_BASE=...` added to env.txt, nx.log shows `nx: FF7_GUEST_BASE/FF7_GUEST_GUARD in
+  env.txt ignored`. `logs/crash.txt` only appears after a real crash and now appends a `==== crash report read back
+  ... ====` block per crash (a second crash keeps the first). The shortened boot-failure dialog (codes 66/70/71/72)
+  shows only if a boot fails (e.g. a damaged `ff7_en.exe`: error 71, two sentences). A runtime `static_fatal` and the
+  1->0->1 title double move (`[nx-test] the cursor moved ...`) need no special run; they are only reached by a fault.
 
 ## Done
 

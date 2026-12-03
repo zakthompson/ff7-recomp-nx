@@ -15,6 +15,10 @@ nx_ih g_nx_ih;
  * still running the process ends here instead (final review M-a). A weak reference: the other NROs have none. */
 extern void nx_exit_before_release(void) __attribute__((weak));
 
+/* nx_guest_window.c: the release result (0 released, nonzero failed), cached after the first run; a weak reference,
+ * the NROs without a window have none (M2-R40). */
+extern int nx_guest_window_release(void) __attribute__((weak));
+
 int nx_heap_needs_restore(void) { return g_ih.shrunk && g_ih.restored != 1; }
 
 int nx_heap_restore(void)
@@ -38,6 +42,12 @@ int nx_heap_restore(void)
 static void heap_restore_at_exit(void)
 {
     if (nx_exit_before_release) nx_exit_before_release();
+    /* the same rule as nx_exit_finish: a window left mapped means the restore is not tried (M2-R40) */
+    if (!nx_heap_restore_allowed(nx_guest_window_release ? nx_guest_window_release() : 0)) {
+        nx_logf("nx: the guest window release failed: the heap is not restored; ending the process");
+        nx_log_close();
+        svcExitProcess();
+    }
     if (nx_heap_restore() != 0) {
         nx_logf("nx: the loader's heap could not be restored: the process ends instead of returning to the loader");
         nx_log_close();

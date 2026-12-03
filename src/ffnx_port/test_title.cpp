@@ -54,6 +54,8 @@ uint32_t g_mode = ~0u;
 long long g_mode_since, g_phase_since;
 int g_cursor0;
 int g_presses;                  // Down presses made at the title
+int g_seen;                     // the cursor as last sampled while pressing or settling
+int g_changes;                  // how many times a sample differed from the one before (M2-R37)
 long long g_skip_last = -1;     // the last Start press in the credits (-1: none yet)
 bool g_music;                   // a piece of music has been playing on some frame since the start
 uint32_t g_music_id;
@@ -129,6 +131,8 @@ void test_title_frame() {
             std::fprintf(stderr, "[nx-test] title reached after %lld ms, cursor %d\n", t - ff7_boot_t0, g_cursor0);
             ff7_platform_pad_inject(PAD_DOWN);
             g_presses = 1;
+            g_seen = g_cursor0;
+            g_changes = 0;
             g_phase = Phase::pressing;
             g_phase_since = t;
         } else if (t - ff7_boot_t0 > GIVE_UP_MS) {
@@ -139,15 +143,32 @@ void test_title_frame() {
         }
         break;
     case Phase::pressing:
+    case Phase::settling:
+        // every tick of the two phases: which press moved the cursor, and whether it moved more than once
+        if (const int c = title_cursor(); c != g_seen) {
+            g_changes++;
+            std::fprintf(stderr, "[nx-test] the cursor moved %d -> %d, %lld ms into Down press %d (change %d)\n", g_seen, c,
+                         t - g_phase_since, g_presses, g_changes);
+            g_seen = c;
+        }
+        if (g_phase == Phase::settling) goto settle;
         if (t - g_phase_since >= PRESS_MS) {
             ff7_platform_pad_inject(0);
             g_phase = Phase::settling;
             g_phase_since = t;
         }
         break;
-    case Phase::settling:
+    settle:
         if (t - g_phase_since >= SETTLE_MS) {
             const int c1 = title_cursor();
+            if (c1 == g_cursor0 && g_changes > 0) {
+                // moved and came back (1 -> 0 -> 1): the retry below would have counted it as no move at all
+                std::fprintf(stderr, "[nx-test] the cursor moved and came back to %d (%d change(s), %d press(es)): a double move\n",
+                             c1, g_changes, g_presses);
+                g_phase = Phase::done;
+                finish(3);
+                break;
+            }
             if (c1 == g_cursor0 && g_presses < PRESSES_MAX) {
                 std::fprintf(stderr, "[nx-test] the cursor is still %d %lld ms after Down press %d of %d: pressing Down again\n",
                              c1, SETTLE_MS, g_presses, PRESSES_MAX);

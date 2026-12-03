@@ -24,6 +24,19 @@ _Noreturn void nx_fatal(const char *msg);
  * and on the game NRO __wrap__exit gives the guest window and the loader's heap back first. */
 _Noreturn void nx_fatal_before_main(const char *what);
 
+/* nx_main: main has started (nx_fatal_static then knows a static_fatal is a runtime one). */
+void nx_launch_set_main_started(void);
+
+/* What static_fatal calls (src/ffnx_port/ffnx_guest_static.cpp): before main, nx_fatal_before_main; after main, on the
+ * main thread, nx_fatal("ff7-recomp-nx stopped: <what>. ..."); on another thread, the same text is kept for the
+ * main thread (nx_fatal_handoff_message) and this thread's exit(1) hands it over (M2-R30). Not "could not start":
+ * the game was running. */
+_Noreturn void nx_fatal_static(const char *what);
+
+/* The main thread's pump: the text a thread handed over with nx_fatal_static, else NULL. When it is set and an exit
+ * is pending, the pump shows it with nx_fatal instead of exiting silently. */
+const char *nx_fatal_handoff_message(void);
+
 /* 1 on the process's main thread (the one main() and the applet pump run on). */
 int nx_on_main_thread(void);
 

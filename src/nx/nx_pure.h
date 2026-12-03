@@ -45,6 +45,17 @@ int nx_boot_failure_message(int code, char *buf, size_t n);
  * else "unknown". */
 const char *nx_boot_failure_name(int code);
 
+/* The atexit heap restore (M2-R40), by the rule nx_exit_finish follows: 1 only when the guest window's release
+ * (nx_guest_window_release: 0 released, nonzero failed) left nothing mapped. A failed release means the heap
+ * restore is skipped and the process ends. */
+int nx_heap_restore_allowed(int release_rc);
+
+/* Where a static_fatal (FFNx's guest static block) goes (M2-R39): before main, the static-initialisation path
+ * (nx_fatal_before_main); after main on the main thread, nx_fatal at once; after main on another thread, the
+ * message is handed to the main thread (an exit handoff) and the thread parks, main shows nx_fatal. */
+enum { NX_FATAL_BEFORE_MAIN, NX_FATAL_DIALOG_NOW, NX_FATAL_HANDOFF };
+int nx_static_fatal_route(int main_started, int on_main);
+
 /* KEY=VALUE lines ('#' starts a comment line) -> setenv; returns the number set, -1 if the file can't be opened. */
 int nx_env_load(const char *path);
 

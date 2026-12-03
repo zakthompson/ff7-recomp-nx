@@ -14,9 +14,11 @@
 
 #include "nx_pure.h"
 
-/* atomic: nx_log_close may run on the main thread (atexit) and on a parked thread's watchdog (nx_exit.c) at once,
- * and only one of them may fclose */
+/* g_lock covers every write and the close: a logger that had loaded the FILE* before nx_log_close exchanged it to
+ * NULL could write into a freed FILE (the parked thread's watchdog logs and closes while the pump may be mid-line,
+ * M2 F.4). Atomic still: nx_logf peeks at it without the lock to stay a no-op before init and after close. */
 static _Atomic(FILE *) g_nx_log;
+static Mutex g_lock;
 static atomic_int g_marker;
 static int g_redirected;
 static int64_t g_prev_boot;
@@ -27,16 +29,26 @@ static void sync_file(FILE *f)
     fsync(fileno(f));
 }
 
+/* One line, one fwrite from one buffer (so two threads cannot interleave a line's text with another's tail, even
+ * where the lock is not taken), the newline in the same buffer; a line over the buffer is cut and still ends in one. */
 void nx_logf(const char *fmt, ...)
 {
-    FILE *f = atomic_load(&g_nx_log);
-    if (!f) return;
+    if (!atomic_load(&g_nx_log)) return;
+    char buf[1024];
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(f, fmt, ap);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    if (!strchr(fmt, '\n')) fputc('\n', f);
-    sync_file(f);
+    if (n < 0) n = 0;
+    if ((size_t)n > sizeof buf - 2) n = (int)sizeof buf - 2;   /* cut: room for the newline */
+    if (n == 0 || buf[n - 1] != '\n') buf[n++] = '\n';
+    mutexLock(&g_lock);
+    FILE *f = atomic_load(&g_nx_log);   /* again under the lock: nx_log_close may have taken it meanwhile */
+    if (f) {
+        fwrite(buf, 1, (size_t)n, f);
+        sync_file(f);
+    }
+    mutexUnlock(&g_lock);
 }
 
 /* FFNx's log (external/FFNx/src/log.cpp: FFNx.log in the game folder, opened by FFNx's init and never closed): a weak
@@ -60,11 +72,20 @@ void nx_log_close(void)
 {
     if (nx_exit_decide_at_log_close) nx_exit_decide_at_log_close();
     if (atomic_load(&g_nx_log)) nx_logf("nx: exit (logs closed, marker removed)");
+    /* the lock, but never forever: a logger stuck in fsync must not stop the watchdog that ends the process. After
+     * ~500 ms the file is left open (the process is ending), the marker still goes. */
+    int locked = 0;
+    for (int i = 0; i < 50 && !(locked = mutexTryLock(&g_lock)); i++) svcSleepThread(10 * 1000 * 1000);
     FILE *f = atomic_exchange(&g_nx_log, NULL);
     if (f) {
-        sync_file(f);
-        fclose(f);
+        if (locked) {
+            sync_file(f);
+            fclose(f);
+        } else {
+            nx_logf("nx: log close: the log lock was held for 500 ms; the file is left open");
+        }
     }
+    if (locked) mutexUnlock(&g_lock);
     fflush(stdout);
     fflush(stderr);
     if (atomic_exchange(&g_marker, 0)) unlink(NX_LOG_DIR "/running");
@@ -122,9 +143,13 @@ void nx_log_redirect_stdio(void)
     setvbuf(stdout, NULL, _IOLBF, 0);
     /* one open file for both streams (as ff7_android_main.cpp): a second handle would clash on the offset */
     const int rc = dup2(fileno(stdout), STDERR_FILENO);
+    const int err = errno;
     setvbuf(stderr, NULL, _IONBF, 0);
     g_redirected = rc >= 0;
-    nx_logf("nx: stdout -> ff7.log; stderr dup2 %s", rc >= 0 ? "ok" : "FAILED (stderr is lost)");
+    if (rc >= 0)
+        nx_logf("nx: stdout -> ff7.log; stderr dup2 ok (fd %d)", rc);
+    else
+        nx_logf("nx: stdout -> ff7.log; stderr dup2 FAILED (rc %d, errno %d): stderr is lost", rc, err);
 }
 
 int nx_log_stdio_redirected(void) { return g_redirected; }

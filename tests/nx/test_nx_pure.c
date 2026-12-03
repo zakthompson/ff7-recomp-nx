@@ -481,6 +481,43 @@ static int test_nx_exit_finish(void)
     return 0;
 }
 
+/* M2-R40: the atexit heap restore follows nx_exit_finish's rule: no restore after a failed window release. */
+static int test_heap_restore_skipped_after_failed_release(void)
+{
+    CHECK(nx_heap_restore_allowed(0) == 1);    /* released (or no window): the restore may run */
+    CHECK(nx_heap_restore_allowed(-1) == 0);   /* the window is still mapped: the kernel would refuse it */
+    CHECK(nx_heap_restore_allowed(1) == 0);    /* any nonzero release result is a failure */
+    return 0;
+}
+
+/* M2-R39: a static_fatal after main goes through main like the boot-failure dialog. */
+static int test_static_fatal_after_main_routes_to_main(void)
+{
+    CHECK(nx_static_fatal_route(0, 1) == NX_FATAL_BEFORE_MAIN);   /* static initialisation: the old path */
+    CHECK(nx_static_fatal_route(0, 0) == NX_FATAL_BEFORE_MAIN);
+    CHECK(nx_static_fatal_route(1, 1) == NX_FATAL_DIALOG_NOW);    /* on main after main started */
+    CHECK(nx_static_fatal_route(1, 0) == NX_FATAL_HANDOFF);       /* the game thread: posts and parks, main shows it */
+    return 0;
+}
+
+/* Zak found the error-71 dialog verbose: at most two sentences and 200 characters each. */
+static int test_boot_texts_two_sentences(void)
+{
+    const int codes[] = { NX_BOOT_ERR_GAME_DIR, NX_BOOT_ERR_MEMORY, NX_BOOT_ERR_EXE, NX_BOOT_ERR_FFNX };
+    for (size_t i = 0; i < sizeof codes / sizeof codes[0]; i++) {
+        char m[512];
+        CHECK(nx_boot_failure_message(codes[i], m, sizeof m) > 0);
+        int ends = 0;
+        for (const char *c = m; *c; c++)
+            if ((*c == '.' || *c == '!' || *c == '?') && (c[1] == ' ' || c[1] == 0)) ends++;
+        if (ends > 2 || strlen(m) > 200) fprintf(stderr, "boot text %d: %d sentence ends, %zu chars\n", codes[i], ends, strlen(m));
+        CHECK(ends <= 2);
+        CHECK(strlen(m) <= 200);
+        CHECK(strstr(m, "boot error"));   /* the code stays */
+    }
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -506,6 +543,9 @@ int main(void)
     fails += test_nx_reaper_failed_join_bounded();
     fails += test_nx_exit_decision();
     fails += test_nx_exit_finish();
+    fails += test_heap_restore_skipped_after_failed_release();
+    fails += test_static_fatal_after_main_routes_to_main();
+    fails += test_boot_texts_two_sentences();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }

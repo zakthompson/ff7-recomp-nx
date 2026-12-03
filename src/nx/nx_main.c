@@ -66,6 +66,7 @@ int main(int argc, char **argv)
      * Exit: audio close -> the threads counted (nx_exit_before_release) -> guest window release -> heap restore ->
      * logs closed. */
     nx_startup();
+    nx_launch_set_main_started();   /* a static_fatal from here on is a runtime one (M2-R39) */
 
     /* FFNx's guest static block mapped the window during static initialisation, before main; nx_startup registered
      * its release, so a fatal before the game starts (a missing file) frees it before the heap restore. */
@@ -136,6 +137,8 @@ int main(int argc, char **argv)
              * runs on this thread in its usual order (M2-R30) */
             nx_logf("nx: exit(%d) handed over by another thread: exiting on the main thread", code);
             nx_log_sync_game();
+            const char *fatal = nx_fatal_handoff_message();   /* a static_fatal on the game thread: say so first */
+            if (fatal) nx_fatal(fatal);
             exit(code);
         }
         const u64 now = armGetSystemTick();

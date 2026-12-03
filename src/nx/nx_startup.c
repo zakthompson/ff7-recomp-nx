@@ -27,9 +27,11 @@ static void report_previous_crash(void)
         struct tm g;
         if (gmtime_r(&t, &g)) strftime(tm, sizeof tm, "%Y-%m-%d %H:%M:%S", &g);
         nx_logf("nx: the previous run was ended by the system: %s (report time %" PRId64 ", %s UTC)", what, when, tm);
-        FILE *f = fopen(NX_LOG_DIR "/crash.txt", "w");
+        /* appended, never overwritten: a second crash keeps the first's report. The header says when it was read back. */
+        FILE *f = fopen(NX_LOG_DIR "/crash.txt", "a");
         if (f) {
-            fprintf(f, "%s\nreport time: %" PRId64 " (%s UTC, the console's user clock)\n", what, when, tm);
+            fprintf(f, "==== crash report read back at clock %lld ====\n%s\nreport time: %" PRId64 " (%s UTC, the console's user clock)\n\n",
+                    (long long)time(NULL), what, when, tm);
             fflush(f);
             fsync(fileno(f));
             fclose(f);
@@ -64,4 +66,8 @@ void nx_startup(void)
     if (getenv("FF7NX_HOST_HEAP_MB"))
         nx_logf("nx: FF7NX_HOST_HEAP_MB in env.txt ignored: the heap is split before env.txt is read; "
                 "rebuild with -DFF7NX_HOST_HEAP_MB=N");
+    /* guest_mem_init reads these from FFNx's static initialisation, before main (M3 F.5) */
+    if (getenv("FF7_GUEST_BASE") || getenv("FF7_GUEST_GUARD"))
+        nx_logf("nx: FF7_GUEST_BASE/FF7_GUEST_GUARD in env.txt ignored: the guest window is mapped during static "
+                "initialisation, before env.txt is read");
 }

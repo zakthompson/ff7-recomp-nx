@@ -35,7 +35,7 @@
 // src/nx/nx_launch.c (the game NRO): shows the message (the launch refusal's text when the launch is refused, the
 // likelier cause, else this failure's) and ends through _exit, which on the main thread gives the guest window and the
 // loader's heap back first (final review I1). A weak reference: only the game NRO links nx_platform.
-extern "C" [[noreturn]] void nx_fatal_before_main(const char *what) __attribute__((weak));
+extern "C" [[noreturn]] void nx_fatal_static(const char *what) __attribute__((weak));
 #endif
 
 namespace {
@@ -53,7 +53,7 @@ std::mutex g_lock;
 // A failure here ends the process from static initialisation, before main: on the Switch nothing reads stderr yet
 // and nx.log is not open (nx_startup opens it), so the line is also appended to nx.log itself, fsynced, first
 // (M2-R31); the next boot's "==== nx boot ====" header follows it. sdmc is mounted before static constructors run
-// (libnx: __appInit, then __libc_init_array). Then the player is told (nx_fatal_before_main: the error applet) and
+// (libnx: __appInit, then __libc_init_array). Then the player is told (nx_fatal_static: before main nx_fatal_before_main, the error applet; after main nx_fatal through the main thread, M2-R39) and
 // the process returns to the loader. A launch the game NRO refuses (applet mode, no SystemResourceSize) never gets
 // here: nx_main.c's early constructor refuses it, with its message, before these statics run.
 [[noreturn]] void static_fatal(const char *what, int rc) {
@@ -62,16 +62,16 @@ std::mutex g_lock;
     mkdir("sdmc:/ff7-recomp-nx", 0777);   // nx_log.h's NX_LOG_DIR; may not exist on a first launch
     mkdir("sdmc:/ff7-recomp-nx/logs", 0777);
     if (FILE *f = std::fopen("sdmc:/ff7-recomp-nx/logs/nx.log", "a")) {
-        std::fprintf(f, "[ffnx] FATAL before main (static initialisation, clock %lld): %s (rc %d); ending with a message\n",
+        std::fprintf(f, "[ffnx] FATAL in the guest static block (clock %lld): %s (rc %d); ending with a message\n",
                      (long long)std::time(nullptr), what, rc);
         std::fflush(f);
         fsync(fileno(f));
         std::fclose(f);
     }
-    if (nx_fatal_before_main) {
+    if (nx_fatal_static) {   // before main: the static-initialisation path; after main: through the main thread
         char text[192];
         std::snprintf(text, sizeof text, "%s (rc %d)", what, rc);
-        nx_fatal_before_main(text);
+        nx_fatal_static(text);
     }
 #endif
     std::abort();
