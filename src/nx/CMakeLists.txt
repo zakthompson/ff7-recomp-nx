@@ -36,7 +36,7 @@ target_compile_options(nx_entry PRIVATE -O1 -g -Wall -Werror)
 # g_mem_base/guest_mem_window_size/guest_mem_os_release (pcrecomp), and the weak ff7_dsound_suspend /
 # ff7r_ffnx_audio_suspend. The game NRO gets them from ff7_core (which calls back into this library: a link group);
 # the bring-up NRO from nx_bringup_rt below.
-add_library(nx_game_platform STATIC nx_platform.c nx_frames.c nx_pad_map.c nx_display.c nx_guest_window.c)
+add_library(nx_game_platform STATIC nx_platform.c nx_frames.c nx_rumble.c nx_pad_map.c nx_display.c nx_guest_window.c)
 target_include_directories(nx_game_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
                            PRIVATE "${FF7_ROOT}/src/host" "${RT}/recomp32")
 target_compile_definitions(nx_game_platform PRIVATE ${FF7_GUEST_DEFS})

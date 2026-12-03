@@ -6,6 +6,7 @@
 #include "nx_files.h"
 #include "nx_exit_handoff.h"
 #include "nx_thread_reg.h"
+#include "nx_rumble.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -584,6 +585,40 @@ static int test_frames(void)
     return 0;
 }
 
+/* HD rumble mapping (M3 Task 10): amplitude 0..255 to the low and high band amplitudes at 160 and 320 Hz. */
+static int test_rumble(void)
+{
+    HidVibrationValue v;
+    nx_rumble_map(0, &v);   /* rumble_map_zero_is_neutral */
+    CHECK(v.amp_low == 0.0f && v.amp_high == 0.0f && v.freq_low == 160.0f && v.freq_high == 320.0f);
+    nx_rumble_map(255, &v); /* rumble_map_full */
+    CHECK(v.amp_low == 1.0f && v.amp_high == 1.0f && v.freq_low == 160.0f && v.freq_high == 320.0f);
+    nx_rumble_map(-5, &v);  /* out of range clamps */
+    CHECK(v.amp_low == 0.0f && v.amp_high == 0.0f);
+    nx_rumble_map(900, &v);
+    CHECK(v.amp_low == 1.0f && v.amp_high == 1.0f);
+    nx_rumble_map(51, &v);
+    CHECK(v.amp_low > 0.19f && v.amp_low < 0.21f && v.amp_low == v.amp_high);
+    /* rumble_pad_map: the XInput motors, 0..65535: left is the low band, right the high band */
+    nx_rumble_map_pad(0, 0, &v);
+    CHECK(v.amp_low == 0.0f && v.amp_high == 0.0f && v.freq_low == 160.0f && v.freq_high == 320.0f);
+    nx_rumble_map_pad(65535, 0, &v);
+    CHECK(v.amp_low == 1.0f && v.amp_high == 0.0f);
+    nx_rumble_map_pad(0, 65535, &v);
+    CHECK(v.amp_low == 0.0f && v.amp_high == 1.0f);
+    nx_rumble_map_pad(32768, 16384, &v);
+    CHECK(v.amp_low > 0.49f && v.amp_low < 0.51f && v.amp_high > 0.24f && v.amp_high < 0.26f);
+    /* rumble_deadline: 0 is "no deadline" (held until the next call); due from the deadline on */
+    CHECK(!nx_rumble_due(1000, 0));
+    CHECK(!nx_rumble_due(999, 1000));
+    CHECK(nx_rumble_due(1000, 1000));
+    CHECK(nx_rumble_due(5000, 1000));
+    CHECK(nx_rumble_deadline(100, 0) == 0);          /* ms 0: no deadline */
+    CHECK(nx_rumble_deadline(100, 165) == 100 + 165000);
+    CHECK(nx_rumble_deadline(100, -4) == 0);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -613,6 +648,7 @@ int main(void)
     fails += test_static_fatal_after_main_routes_to_main();
     fails += test_boot_texts_two_sentences();
     fails += test_frames();
+    fails += test_rumble();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }

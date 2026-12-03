@@ -9,6 +9,7 @@
 #include "nx_guest_window.h"
 #include "nx_log.h"
 #include "nx_pad_map.h"
+#include "nx_rumble.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +28,7 @@ static nx_display g_disp;
 static int g_parked;
 static int g_hooks_logged;
 static PadState g_pad;
-static Mutex g_pad_lock;
+static Mutex g_pad_lock;   /* the rumble state below has its own lock, g_rum_lock */
 static uint64_t g_phys_buttons;   /* the player's buttons as XInput bits, before ff7_pad_finish (M2-R20) */
 static int g_layout;              /* 0 Nintendo, 1 Xbox positions: FF7NX_PAD_LAYOUT=xbox in env.txt */
 static int g_inited;
@@ -70,9 +71,11 @@ void *ff7_platform_frame_window(void)
 {
     platform_init();
     nx_frames_tick(ff7_current_mode ? ff7_current_mode() : -1);
+    nx_rumble_tick();
     nx_focus_action a = nx_focus_step(&g_parked, (int)appletGetFocusState());
     if (a == NX_PARK) {
         nx_logf("nx: in the background (HOME menu or sleep): game paused");
+        nx_rumble_neutral("focus park");
         if (!g_hooks_logged && (!ff7_dsound_suspend || !ff7r_ffnx_audio_suspend)) {
             g_hooks_logged = 1;
             nx_logf("nx: WARNING: audio suspend hook(s) not linked (ff7_dsound_suspend %s, ff7r_ffnx_audio_suspend %s): "
@@ -151,22 +154,179 @@ int ff7_platform_pad_buttons(void)
 void ff7_platform_pad_inject(unsigned short buttons) { ff7_pad_set_inject(buttons); }
 void ff7_platform_pad_autofire(int on) { ff7_pad_set_autofire(on); }
 
-static void log_rumble_once(const char *who)
+/* ---- HD rumble (M3 Task 10). PROVISIONAL: this is Horizon-only HID code, not run on the console until Q-M3-8.
+ * The game thread calls ff7_platform_rumble / _pad_rumble; nx_rumble_tick runs on it every frame and on the main
+ * thread's pump. Every HID vibration call is made under g_rum_lock, so two threads never talk to HID at once.
+ * g_pad_lock is taken only before g_rum_lock is, never inside it (ff7_pad_finish runs under g_pad_lock). FF7_RUMBLE=0
+ * (env.txt) turns the back end off: it logs once and does nothing. */
+#define RUM_MAX_HANDLES 2
+#define RUM_LOG_FIRST 5      /* a failing vibration call logs its first few rc, then every RUM_LOG_EVERY-th */
+#define RUM_LOG_EVERY 100
+static Mutex g_rum_lock;
+static int g_rum_state;                          /* 0 not started, 1 on, -1 off (FF7_RUMBLE=0) */
+static int g_rum_have_key;                       /* handles were initialised for g_rum_id/g_rum_style */
+static HidNpadIdType g_rum_id;
+static u32 g_rum_style;
+static HidVibrationDeviceHandle g_rum_h[RUM_MAX_HANDLES];
+static int g_rum_n;
+static HidVibrationValue g_rum_cur;              /* the value last sent */
+static int g_rum_active;                         /* a non-neutral value is out */
+static uint64_t g_rum_deadline_us;               /* 0: none */
+static unsigned g_rum_fail;
+
+static uint64_t rum_now_us(void) { return armTicksToNs(armGetSystemTick()) / 1000; }
+
+/* The active id and a single style tag from the pad: handheld, else No1 with FullKey > JoyDual > JoyLeft > JoyRight. */
+static void rum_pad_key(HidNpadIdType *id, u32 *style)
 {
-    static int logged;
-    if (logged) return;
-    logged = 1;
-    nx_logf("nx: rumble requested (%s): not implemented on the Switch 2 yet, ignored (logged once)", who);
+    mutexLock(&g_pad_lock);
+    const u32 set = padGetStyleSet(&g_pad);
+    const int handheld = padIsNpadActive(&g_pad, HidNpadIdType_Handheld);
+    mutexUnlock(&g_pad_lock);
+    *id = handheld ? HidNpadIdType_Handheld : HidNpadIdType_No1;
+    *style = handheld && (set & HidNpadStyleTag_NpadHandheld) ? HidNpadStyleTag_NpadHandheld
+           : (set & HidNpadStyleTag_NpadFullKey) ? HidNpadStyleTag_NpadFullKey
+           : (set & HidNpadStyleTag_NpadJoyDual) ? HidNpadStyleTag_NpadJoyDual
+           : (set & HidNpadStyleTag_NpadJoyLeft) ? HidNpadStyleTag_NpadJoyLeft
+           : (set & HidNpadStyleTag_NpadJoyRight) ? HidNpadStyleTag_NpadJoyRight : 0;
+}
+
+static int rum_handles_for(u32 style)
+{
+    if (style == HidNpadStyleTag_NpadFullKey || style == HidNpadStyleTag_NpadHandheld || style == HidNpadStyleTag_NpadJoyDual) return 2;
+    if (style == HidNpadStyleTag_NpadJoyLeft || style == HidNpadStyleTag_NpadJoyRight) return 1;
+    return 0;
+}
+
+static void rum_send_locked(const HidVibrationValue *v)
+{
+    for (int i = 0; i < g_rum_n; i++) {
+        bool mounted = false;
+        Result rc = hidIsVibrationDeviceMounted(g_rum_h[i], &mounted);
+        if (R_SUCCEEDED(rc) && !mounted) continue;
+        if (R_SUCCEEDED(rc)) rc = hidSendVibrationValue(g_rum_h[i], v);
+        if (R_FAILED(rc) && (g_rum_fail++ < RUM_LOG_FIRST || g_rum_fail % RUM_LOG_EVERY == 0))
+            nx_logf("nx: rumble: vibration call on device %d failed, rc 0x%x (failure #%u)", i, (unsigned)rc, g_rum_fail);
+    }
+}
+
+static void rum_neutral_locked(void)
+{
+    HidVibrationValue z;
+    nx_rumble_map(0, &z);
+    if (g_rum_active) rum_send_locked(&z);
+    g_rum_cur = z;
+    g_rum_active = 0;
+    g_rum_deadline_us = 0;
+}
+
+/* g_rum_lock held. Starts the back end on the first call, and re-initialises the handles when the pad's id or style
+ * changed (undock, controller swap): the device count and each device's type and position are logged then, once. */
+static int rum_refresh_locked(HidNpadIdType id, u32 style)
+{
+    if (g_rum_state == 0) {
+        const char *e = getenv("FF7_RUMBLE");
+        if (e && !strcmp(e, "0")) {
+            g_rum_state = -1;
+            nx_logf("nx: rumble: FF7_RUMBLE=0: the HD rumble back end is off (every rumble request is ignored)");
+        } else {
+            g_rum_state = 1;
+            const Result rc = hidPermitVibration(true);
+            nx_logf("nx: rumble: HD rumble on (PROVISIONAL until console check Q-M3-8); hidPermitVibration(true) rc 0x%x", (unsigned)rc);
+        }
+    }
+    if (g_rum_state < 0) return 0;
+    if (g_rum_have_key && id == g_rum_id && style == g_rum_style) return 1;
+    const HidVibrationValue keep = g_rum_cur;
+    const int was_active = g_rum_active;
+    rum_neutral_locked();   /* the old handles go quiet before they are replaced */
+    g_rum_have_key = 1;     /* set even on failure: a failing style is not retried every frame, only when it changes */
+    g_rum_id = id;
+    g_rum_style = style;
+    g_rum_n = 0;
+    const int want = rum_handles_for(style);
+    if (!want) {
+        nx_logf("nx: rumble: pad id 0x%x style 0x%x has no vibration devices (0 devices): no rumble until the pad changes",
+                (unsigned)id, (unsigned)style);
+        return 1;
+    }
+    const Result rc = hidInitializeVibrationDevices(g_rum_h, want, id, (HidNpadStyleTag)style);
+    if (R_FAILED(rc)) {
+        nx_logf("nx: rumble: hidInitializeVibrationDevices(id 0x%x, style 0x%x, %d) failed, rc 0x%x: no rumble until the pad changes",
+                (unsigned)id, (unsigned)style, want, (unsigned)rc);
+        return 1;
+    }
+    g_rum_n = want;
+    nx_logf("nx: rumble: %d vibration device(s) for pad id 0x%x style 0x%x", want, (unsigned)id, (unsigned)style);
+    for (int i = 0; i < want; i++) {
+        HidVibrationDeviceInfo info = { 0, 0 };
+        bool mounted = false;
+        const Result r1 = hidGetVibrationDeviceInfo(g_rum_h[i], &info);
+        const Result r2 = hidIsVibrationDeviceMounted(g_rum_h[i], &mounted);
+        nx_logf("nx: rumble: device %d: type %u position %u mounted %d (info rc 0x%x, mounted rc 0x%x)", i, (unsigned)info.type,
+                (unsigned)info.position, (int)mounted, (unsigned)r1, (unsigned)r2);
+    }
+    if (was_active) {   /* the pad changed under a rumble in progress: it continues on the new handles */
+        rum_send_locked(&keep);
+        g_rum_cur = keep;
+        g_rum_active = 1;
+    }
+    return 1;
+}
+
+static void rum_apply(const HidVibrationValue *v, uint64_t deadline_us)
+{
+    HidNpadIdType id;
+    u32 style;
+    rum_pad_key(&id, &style);
+    mutexLock(&g_rum_lock);
+    if (rum_refresh_locked(id, style)) {
+        if (v->amp_low <= 0.0f && v->amp_high <= 0.0f) {
+            rum_neutral_locked();
+        } else {
+            if (!g_rum_active || memcmp(&g_rum_cur, v, sizeof *v) != 0) rum_send_locked(v);
+            g_rum_cur = *v;
+            g_rum_active = 1;
+            g_rum_deadline_us = deadline_us;
+        }
+    }
+    mutexUnlock(&g_rum_lock);
+}
+
+void nx_rumble_tick(void)
+{
+    HidNpadIdType id;
+    u32 style;
+    rum_pad_key(&id, &style);
+    mutexLock(&g_rum_lock);
+    if (g_rum_state > 0) {   /* not started (no rumble asked for yet) or off: nothing to refresh or stop */
+        rum_refresh_locked(id, style);
+        if (g_rum_active && nx_rumble_due(rum_now_us(), g_rum_deadline_us)) rum_neutral_locked();
+    }
+    mutexUnlock(&g_rum_lock);
+}
+
+void nx_rumble_neutral(const char *why)
+{
+    mutexLock(&g_rum_lock);
+    if (g_rum_active) {
+        rum_neutral_locked();
+        nx_logf("nx: rumble: neutral (%s)", why);
+    }
+    mutexUnlock(&g_rum_lock);
 }
 
 void ff7_platform_pad_rumble(unsigned index, unsigned short left, unsigned short right)
 {
-    (void)index; (void)left; (void)right;
-    log_rumble_once("pad_rumble");
+    if (index != 0) return;   /* every controller merges into pad 0, as the state */
+    HidVibrationValue v;
+    nx_rumble_map_pad(left, right, &v);
+    rum_apply(&v, 0);         /* held until the next call */
 }
 
 void ff7_platform_rumble(int amplitude, int ms)
 {
-    (void)amplitude; (void)ms;
-    log_rumble_once("rumble");
+    HidVibrationValue v;
+    nx_rumble_map(amplitude, &v);
+    rum_apply(&v, nx_rumble_deadline(rum_now_us(), ms));
 }

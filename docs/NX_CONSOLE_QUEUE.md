@@ -198,6 +198,33 @@ so shutdown is never held up.
   signalling; the line is `[audio] audren: no frame event for 100 ms: stall N begins`, said at the first timed-out slice,
   and `stall N ended: ...` when frames resume); at exit `[audio] audren closed: feeder joined` and no `the feeder did not stop within 1 s`.
 
+### Q-M3-8: HD rumble (Pro Controller, handheld, rumble booster)
+
+Status: **open**. The Horizon-only HD rumble back end of M3 Task 10 (PROVISIONAL, marked in `nx_platform.c`): the game's
+rumble events (field shakes, battle hits) play as HID vibration on the active pad, stop by a deadline from the frame tick,
+and go neutral on HOME, sleep and exit.
+
+- **Build:** the game NRO (`bash tools/nx/build_switch2.sh --game`, staged to `build/nx-stage`), version string as
+  shown in nx.log at boot.
+- **env.txt:** no new settings (default on). To compare, `FF7_RUMBLE=0` in a second run: nx.log must say the back end is off
+  and nothing vibrates.
+- **boosters.txt:** `sdmc:/ff7-recomp-nx/boosters.txt` needs the line `rumble=2` (strong; `rumble=1` is light, 70%; `rumble=0`
+  off, the default when the line is absent). Edit it before the run; keep the existing `speed=`, `encounters=` and
+  `battle=` lines.
+- **Steps:** with the Pro Controller: load a save, walk into a field screen that shakes if one is near, then fight a battle
+  (take a hit, deal a hit, let a character fall). Repeat handheld (Joy-Con attached, undocked). Optionally pull the
+  Joy-Cons off mid-run (undock or swap controllers) and trigger a hit again; press HOME during a rumble; quit from the menu.
+- **Should see:** a short buzz on each hit and during field shakes, which stops by itself within the effect's time (no
+  stuck buzz); silence after HOME and after quitting. Zak reports whether he felt it, on which pad, and whether it
+  feels too weak or too strong (the 160/320 Hz band split is a tuning call).
+- **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/nx.log`, `ff7.log`): nx.log `nx: rumble: HD rumble on ...
+  hidPermitVibration(true) rc 0x0`, `nx: rumble: 2 vibration device(s) for pad id 0x.. style 0x..` and one `nx: rumble:
+  device N: type T position P mounted M` per device (type 1 is a linear resonant actuator; a second set of lines after
+  an undock or controller swap); `nx: rumble: neutral (focus park)` and `(teardown)` when one was in progress; NO
+  `vibration call on device ... failed` lines (a few with an rc would be the first real evidence of what HID refuses on
+  the Switch 2); ff7.log `[rumble] ...` lines show the game's own events. With `FF7_RUMBLE=0`: `nx: rumble: FF7_RUMBLE=0:
+  the HD rumble back end is off` once.
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".

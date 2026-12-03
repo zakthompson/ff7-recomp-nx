@@ -6,6 +6,7 @@
 #include "nx_heap.h"
 #include "nx_launch.h"
 #include "nx_log.h"
+#include "nx_rumble.h"
 #include "nx_startup.h"
 #include "ff7_boot.h"
 #include "ff7_savestate.h"
@@ -46,6 +47,14 @@ __attribute__((constructor(200))) static void refuse_early(void)
 }
 
 static atomic_int g_game_started;
+
+/* ff7_teardown's begin hook: the pad goes neutral first (a held rumble would otherwise outlive the process), then the
+ * teardown clock starts. */
+static void teardown_begin(void)
+{
+    nx_rumble_neutral("teardown");
+    nx_exit_teardown_begin();
+}
 
 static void game_thread(void *arg)
 {
@@ -106,7 +115,7 @@ int main(int argc, char **argv)
         nx_fatal(msg);
     }
     nx_exit_set_game_thread(th.handle);
-    ff7_teardown_set_watch(nx_exit_teardown_begin, nx_exit_teardown_end);   /* every path into the teardown is watched */
+    ff7_teardown_set_watch(teardown_begin, nx_exit_teardown_end);   /* every path into the teardown is watched */
     rc = threadStart(&th);
     if (R_FAILED(rc)) {
         char msg[96];
@@ -124,6 +133,7 @@ int main(int argc, char **argv)
             /* The game thread still runs: no exit() (atexit handlers and static destructors under a live engine).
              * Everything durable is flushed, the marker removed, and the process ends (M2-R22). */
             nx_logf("nx: the system asked the program to exit while the game runs: ending the process");
+            nx_rumble_neutral("system exit request");
             nx_log_sync_game();
             nx_log_close();
             svcExitProcess();
@@ -135,6 +145,7 @@ int main(int argc, char **argv)
             nx_log_close();
             svcExitProcess();
         }
+        if (pump_n % 10 == 0) nx_rumble_tick();   /* every 100 ms: stops a rumble whose deadline passed while the game thread is parked */
         if (++pump_n % 10 == 0) reaped += (unsigned)nx_exit_reap_detached();   /* every 100 ms, before the exit checks */
         int code;
         if (nx_exit_pending(&code)) {

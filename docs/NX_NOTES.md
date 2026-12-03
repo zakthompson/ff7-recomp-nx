@@ -357,6 +357,21 @@ v2.0.10-85-gba9ce19 (rounds 3 and 4, below).
 - **Mac host caps:** builds and tests run back-burner by default (`tools/caps.sh`: 3 jobs at
   background QoS). For full speed, use `FF7NX_FOREGROUND=1 FF7NX_JOBS=10`.
 
+## Rumble (M3 Task 10)
+
+HD rumble on the Switch 2 (`src/nx/nx_rumble.c` pure mapping, `nx_platform.c` HID side). PROVISIONAL until console
+check Q-M3-8. The game's rumble booster (`boosters.txt`: `rumble=0|1|2`, off/light/strong) decides what is asked for;
+this back end plays it.
+
+- `FF7_RUMBLE=0` (env.txt): the back end logs `nx: rumble: FF7_RUMBLE=0 ...` once and ignores every request (default on).
+- `ff7_platform_rumble(amplitude 0..255, ms)`: equal low and high band amplitudes at 160 and 320 Hz, stopped by a
+  deadline checked every frame (and every 100 ms by nx_main's pump). `ff7_platform_pad_rumble(0, left, right)`: left motor
+  is the low band, right the high band (0..65535), held until the next call.
+- The pad's style picks the handles (handheld, Pro Controller, Joy-Con pair: 2; a single Joy-Con: 1) and they are
+  re-initialised when it changes; nx.log says `nx: rumble: N vibration device(s) ...` and one line per device (type,
+  position, mounted) once per (re)initialisation. A failing vibration call logs its rc (first 5, then every 100th).
+- Neutral output on focus park, at the system's exit request and in `ff7_teardown`.
+
 ## Audio switches (M3 Task 9)
 
 env.txt (or the environment on the Mac); each logs its state once, at startup:
