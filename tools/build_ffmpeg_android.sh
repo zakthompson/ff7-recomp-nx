@@ -45,8 +45,8 @@ sed -i 's|/\([a-z]\)/Users/|\U\1\E:/Users/|g' Makefile ffbuild/config.mak
 # FFmpeg compiles its configure line into the libraries (avcodec_configuration()): it names this
 # PC's folders. The APK carries these, so a neutral line instead.
 sed -i 's|^#define FFMPEG_CONFIGURATION .*|#define FFMPEG_CONFIGURATION "FF7Recomp tools/build_ffmpeg_android.sh"|' config.h
-echo "configured; building with $(nproc) jobs"
-"$MAKE" -j"$(nproc)" > "$OUT/make.log" 2>&1 || { tail -30 "$OUT/make.log"; exit 1; }
+echo "configured; building with ${FF7NX_JOBS:-$(nproc)} jobs"
+"$MAKE" -j"${FF7NX_JOBS:-$(nproc)}" > "$OUT/make.log" 2>&1 || { tail -30 "$OUT/make.log"; exit 1; }
 # install-*-headers overflows the Windows command line partway through libavutil; the
 # libraries install, the headers are copied here instead (all of each library's headers,
 # plus the two generated ones).

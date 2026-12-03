@@ -99,7 +99,7 @@ def run(item):
 
 sites = {}                         # (file, line, col, kind) -> tree it counts for
 errors = []
-with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.environ.get("FF7NX_JOBS") or 0) or os.cpu_count() or 4) as ex:
     for tu, tu_tree, rc, err in ex.map(run, tus):
         n_errors = len(errors)
         for line in err.splitlines():
