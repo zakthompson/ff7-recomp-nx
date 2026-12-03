@@ -1,4 +1,5 @@
-/* nx pure helpers (src/nx/nx_pure.c): heap split, launch check, env.txt loader. Built by tools/test_nx_pure.sh. */
+/* nx pure helpers (src/nx/nx_pure.c): heap split, launch check, env.txt loader; and the quick menu's pad hold
+ * (src/host/ff7_pad_capture.h). Built by tools/test_nx_pure.sh. */
 #include "nx_pure.h"
 #include "nx_pad_map.h"
 #include "nx_display.h"
@@ -7,6 +8,7 @@
 #include "nx_exit_handoff.h"
 #include "nx_thread_reg.h"
 #include "nx_rumble.h"
+#include "ff7_pad_capture.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -634,6 +636,93 @@ static int test_rumble(void)
     return 0;
 }
 
+/* The quick menu's hold on the pad (src/host/ff7_pad_capture.h, run by ff7_pad_common.c on every read of pad 0).
+ * XInput bits as nx_pad_map.c makes them: Minus 0x20 (Back), Plus 0x10 (Start), L 0x100, A 0x2000 (Nintendo layout). */
+static int test_quickmenu_combo(void)
+{
+    unsigned short hold = 0xFFFF, press = 0xFFFF;
+    /* the combo setting (FF7_QUICKMENU_COMBO): every name but the last is held, the last is pressed */
+    CHECK(ff7_pad_combo_parse("minus+plus", &hold, &press) == 0 && hold == 0x0020 && press == 0x0010);
+    CHECK(ff7_pad_combo_parse("l+r+plus", &hold, &press) == 0 && hold == 0x0300 && press == 0x0010);
+    CHECK(ff7_pad_combo_parse("MINUS+Y", &hold, &press) == 0 && hold == 0x0020 && press == 0x4000);
+    CHECK(ff7_pad_combo_parse("rstick", &hold, &press) == 0 && hold == 0 && press == 0x0080);
+    hold = press = 7;
+    CHECK(ff7_pad_combo_parse("minus+banana", &hold, &press) == -1 && hold == 7 && press == 7);   /* refused: nothing set */
+    CHECK(ff7_pad_combo_parse("", &hold, &press) == -1);
+    CHECK(ff7_pad_combo_parse("minus+", &hold, &press) == -1);
+    CHECK(ff7_pad_combo_parse(NULL, &hold, &press) == -1);
+    CHECK(ff7_pad_combo_parse("plus+plus", &hold, &press) == -1);   /* the pressed button cannot also be held */
+
+    ff7_pad_hold c;
+    memset(&c, 0, sizeof c);
+    /* no combo set (Android, FF7_QUICKMENU=0): Minus then Plus is the game's */
+    CHECK(ff7_pad_capture_step(&c, 0x0020, 0) == 0);
+    CHECK(ff7_pad_capture_step(&c, 0x0030, 0) == 0 && !c.open && !c.fired);
+    CHECK(ff7_pad_capture_step(&c, 0, 0) == 0);
+
+    c.hold = 0x0020; c.press = 0x0010;
+    /* Plus alone: the game's */
+    CHECK(ff7_pad_capture_step(&c, 0x0010, 0) == 0 && !c.open && !c.fired);
+    CHECK(ff7_pad_capture_step(&c, 0, 0) == 0);
+    /* Plus held, then Minus: not the combo (hold Minus, then press Plus) */
+    CHECK(ff7_pad_capture_step(&c, 0x0010, 0) == 0);
+    CHECK(ff7_pad_capture_step(&c, 0x0030, 0) == 0 && !c.open);
+    CHECK(ff7_pad_capture_step(&c, 0, 0) == 0);
+    /* Minus with L, R and the d-pad are the save-state shortcuts: never the menu */
+    CHECK(ff7_pad_capture_step(&c, 0x0020, 0) == 0);
+    CHECK(ff7_pad_capture_step(&c, 0x0120, 0) == 0 && !c.open);
+    CHECK(ff7_pad_capture_step(&c, 0x0020, 0) == 0);
+    /* Minus held, then Plus: the menu opens, and the game reads nothing from that read on */
+    CHECK(ff7_pad_capture_step(&c, 0x0030, 0) == 1 && c.open && c.fired);
+    CHECK(ff7_pad_capture_active(&c));
+    /* a second press while open does not fire it again */
+    c.fired = 0;
+    CHECK(ff7_pad_capture_step(&c, 0x0020, 0) == 1);
+    CHECK(ff7_pad_capture_step(&c, 0x0030, 0) == 1 && !c.fired);
+    return 0;
+}
+
+static int test_quickmenu_masks_pad(void)
+{
+    ff7_pad_hold c;
+    memset(&c, 0, sizeof c);
+    c.hold = 0x0020; c.press = 0x0010;
+    CHECK(ff7_pad_capture_step(&c, 0x0020, 0) == 0);
+    CHECK(ff7_pad_capture_step(&c, 0x0030, 0) == 1 && c.open);
+    /* while the menu is open, every read is masked: menu buttons, triggers, anything */
+    CHECK(ff7_pad_capture_step(&c, 0x2000, 0) == 1);
+    CHECK(ff7_pad_capture_step(&c, 0, 1) == 1);
+    CHECK(ff7_pad_capture_step(&c, 0, 0) == 1);
+    /* closed with B still held: the game still reads nothing until every button is let go */
+    CHECK(ff7_pad_capture_step(&c, 0x1000, 0) == 1);
+    ff7_pad_capture_set(&c, 0);
+    CHECK(!c.open && c.draining && ff7_pad_capture_active(&c));
+    CHECK(ff7_pad_capture_step(&c, 0x1000, 0) == 1);
+    CHECK(ff7_pad_capture_step(&c, 0x1004, 0) == 1);   /* another button pressed meanwhile: still held back */
+    CHECK(ff7_pad_capture_step(&c, 0x0004, 0) == 1);
+    CHECK(ff7_pad_capture_step(&c, 0, 1) == 1);        /* a trigger still down */
+    CHECK(ff7_pad_capture_step(&c, 0, 0) == 0 && !ff7_pad_capture_active(&c));   /* all up: the game has the pad again */
+    CHECK(ff7_pad_capture_step(&c, 0x2000, 0) == 0);   /* and sees the next press */
+    CHECK(ff7_pad_capture_step(&c, 0, 0) == 0);
+    /* closed with nothing held: the next read is the game's */
+    CHECK(ff7_pad_capture_step(&c, 0x0020, 0) == 0);
+    CHECK(ff7_pad_capture_step(&c, 0x0030, 0) == 1);
+    CHECK(ff7_pad_capture_step(&c, 0, 0) == 1);
+    ff7_pad_capture_set(&c, 0);
+    CHECK(ff7_pad_capture_step(&c, 0, 0) == 0);
+    /* opened by the menu itself (ff7_pad_capture(1)) and closed again; that is not the combo firing */
+    c.fired = 0;                                       /* the earlier opens were taken (ff7_pad_take_combo) */
+    ff7_pad_capture_set(&c, 1);
+    CHECK(c.open && !c.fired && ff7_pad_capture_step(&c, 0, 0) == 1);
+    ff7_pad_capture_set(&c, 0);
+    CHECK(ff7_pad_capture_step(&c, 0, 0) == 0);
+    /* what the game reads when masked: nothing at all */
+    ff7_pad_state st = { 0xFFFF, 255, 255, 100, -100, 200, -200 };
+    ff7_pad_capture_blank(&st);
+    CHECK(st.buttons == 0 && st.left_trigger == 0 && st.right_trigger == 0 && st.lx == 0 && st.ly == 0 && st.rx == 0 && st.ry == 0);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -664,6 +753,8 @@ int main(void)
     fails += test_boot_texts_two_sentences();
     fails += test_frames();
     fails += test_rumble();
+    fails += test_quickmenu_combo();
+    fails += test_quickmenu_masks_pad();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }

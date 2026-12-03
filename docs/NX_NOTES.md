@@ -357,6 +357,35 @@ v2.0.10-85-gba9ce19 (rounds 3 and 4, below).
 - **Mac host caps:** builds and tests run back-burner by default (`tools/caps.sh`: 3 jobs at
   background QoS). For full speed, use `FF7NX_FOREGROUND=1 FF7NX_JOBS=10`.
 
+## In-game quick menu (M3 Task 11)
+
+The quick menu replaces Android's touch deck (spec 6.8): an ImGui window drawn by FFNx's overlay through bgfx
+(`src/ffnx_port/quickmenu.cpp`; `patches/ffnx/nx-0010-overlay-gamepad.patch` lets the overlay run for it without
+`enable_devtools`, with gamepad navigation, and draw its windows). PROVISIONAL until console check Q-M3-9.
+
+- **Open:** hold Minus, then press Plus. From that press the game reads nothing from the pad (buttons, triggers,
+  sticks); after the menu closes it keeps reading nothing until every button is let go (`src/host/ff7_pad_capture.h`,
+  run by `ff7_pad_finish` on every read of pad 0, so the headless runner's injected presses drive it too). Minus alone
+  still reaches the game until Plus is pressed, as with the Minus+L/R/Left/Right save-state shortcuts, which keep
+  working (they do not fire while the menu holds the pad).
+- **Rows:** Save state and Load state (a slot picker, 1-10, starting on the current slot; the slot chosen becomes the
+  current one, so Minus+L/R use it), Speed 1x/2x/3x, Random battles on/off, Battle enhancement on/off (the boosters'
+  commands 1, 4, 5, as the touch deck sent them), Game menu (presses Triangle, the game's menu button, through the
+  inject path for 6 frames once every button is up; field and world map only), Quit (`exit(0)` from the game thread:
+  the teardown, then hbmenu; ruling M3-R3). Up/down move, A chooses, B goes back or closes, Plus closes. Save and load
+  are requested and serviced at the next frame's safe point. Every action logs `[quickmenu] <item>: ...` (ff7.log).
+- **Booster icons** (top right: speed, no random battles, Battle+) while a booster is on, and the **achievement
+  banner** (top centre, 6 s) after an unlock, through the same overlay.
+- **Legibility:** ImGui's 13 px font and the style are scaled by a whole number, the framebuffer height / 360 (720p 2,
+  1080p 3, 4K 6); `[quickmenu] overlay: framebuffer WxH, font scale N` is logged once per size.
+- env.txt (or the environment on the Mac): `FF7_QUICKMENU=0` turns the combo off (logged once; Minus and Plus then reach
+  the game; icons and banner stay). `FF7_QUICKMENU_COMBO=<names>` changes the combo: button names joined by `+`, every
+  one but the last held, the last pressed (default `minus+plus`; names `minus plus l r a b x y up down left right lstick
+  rstick`; an unknown name is logged and the default kept). Startup logs `[quickmenu] on: open with ...`.
+- Tests: `tests/nx/test_nx_pure.c` (`quickmenu_combo`, `quickmenu_masks_pad`), `tests/ffnx_port/test_quickmenu.cpp`
+  (`quickmenu_actions`: the state machine, targets stubbed) and `tools/run_headless_mac.sh --m3 quickmenu` (presses:
+  save slot 1, close, open, load slot 1, Quit; exit 0 through the teardown, the log lines in order).
+
 ## Rumble (M3 Task 10)
 
 HD rumble on the Switch 2 (`src/nx/nx_rumble.c` pure mapping, `nx_platform.c` HID side). PROVISIONAL until console

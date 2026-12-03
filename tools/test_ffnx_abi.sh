@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds and runs tests/ffnx_port/test_guest_abi.cpp, test_guest_static.cpp and test_movies_stub.cpp and test_winmm_forward.cpp on the host (base mode, no
+# Builds and runs tests/ffnx_port/test_guest_abi.cpp, test_guest_static.cpp and test_movies_stub.cpp and test_winmm_forward.cpp
+# and test_quickmenu.cpp (the quick menu's state machine, src/ffnx_port/quickmenu.h: no guest memory) on the host (base mode, no
 # RECOMP_FLAT_MEMORY, C++17) at each of the three guest bases tools/run_headless_mac.sh --all-bases uses
 # (FF7_GUEST_BASE). They link src/ffnx_bridge/guest_abi.h, src/ffnx_port/ffnx_guest_static.cpp and the
 # pcrecomp guest_mem sources, with the stubs in tests/ffnx_port/abi_stubs.h. Output goes to build/ffnx_abi.
@@ -28,8 +29,11 @@ printf 'extern "C" const char *hle_host_path(const char *, char *, unsigned);\n'
   -c "$ROOT/src/ffnx_port/win32_compat.cpp" -o "$O/win32_compat.o"
 "$CXX" -std=c++17 -O1 -g -Wall -Werror -DFFNX_ANDROID=1 -D_GNU_SOURCE -DNOMINMAX -include "$O/winmm_pre.h" "${INC[@]}" "${FF[@]}" \
   "$ROOT/tests/ffnx_port/test_winmm_forward.cpp" "$O/win32_compat.o" "$O/ff7_winmm.o" "${GM[@]}" -o "$O/test_winmm_forward"
+# test_quickmenu.cpp: the in-game quick menu's state machine (src/ffnx_port/quickmenu.h, header only; targets stubbed)
+"$CXX" -std=c++17 -O1 -g -Wall -Werror -I"$ROOT/src/ffnx_port" "$ROOT/tests/ffnx_port/test_quickmenu.cpp" -o "$O/test_quickmenu"
 "$O/test_winmm_forward"
 "$O/test_movies_stub"
+"$O/test_quickmenu"
 for base in 0x10000000000 0x18000000000 0x10080000000; do
   echo "== FF7_GUEST_BASE=$base"
   FF7_GUEST_BASE=$base "$O/test_guest_abi"

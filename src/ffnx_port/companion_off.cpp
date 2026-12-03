@@ -16,10 +16,13 @@ bool ffnx_companion_extra_view(uint16_t *) { return false; }
 void ffnx_companion_route_2d(const struct nvertex *, uint32_t) {}   // battle windows stay on the one screen
 // The two per-frame engine features that are not companion UI (src/ffnx_port/boosters.cpp,
 // achievements.cpp): Android's ff7_companion_frame (companion.cpp) also ticks the bottom-screen
-// state, which has no place in this build.
+// state, which has no place in this build. Then the in-game quick menu, booster icons and
+// achievement banner that stand in for that UI here (quickmenu.cpp, M3 Task 11).
 extern "C" void ff7_boosters_frame();
 extern "C" void ff7_achievements_frame();
+extern "C" void ff7_quickmenu_frame(void);
 extern "C" void ff7_companion_frame() {
     ff7_boosters_frame();
     ff7_achievements_frame();
+    ff7_quickmenu_frame();
 }

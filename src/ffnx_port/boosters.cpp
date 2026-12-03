@@ -1,9 +1,11 @@
 // boosters.cpp - game boosters (docs/ROADMAP.md M8), as in the console re-releases: speed
 // 1x / 2x / 3x, random battles off, battle enhancement (party HP and MP kept full, Limit gauge
-// full). Set from the bottom screen's deck (companion.cpp commands 1, 4, 5), FFNx's L3 shortcut
-// mode (R1/L1 speed, Circle battles, Cross battle enhancement) and the launcher's defaults
-// (files/boosters.txt, read once at the first frame). The top-screen icons are an Android view
-// (GameActivity) fed by the companion snapshot.
+// full). Set from the bottom screen's deck (companion.cpp commands 1, 4, 5) or, without the
+// companion (the Switch, the Mac), the in-game quick menu (quickmenu.cpp, the same commands),
+// FFNx's L3 shortcut mode (R1/L1 speed, Circle battles, Cross battle enhancement) and the
+// launcher's defaults (files/boosters.txt, read once at the first frame). The top-screen icons are
+// an Android view (GameActivity) fed by the companion snapshot; without the companion,
+// quickmenu.cpp draws them through FFNx's overlay from the accessors at the end of this file.
 //
 // Speed and random battles are FFNx's own speed hack and battle mode (gamehacks.cpp). They are not
 // in the game's memory, so save states and the game's save files leave them as they are.
@@ -212,6 +214,8 @@ extern "C" int ff7_booster_slow() { const double s = gamehacks.getCurrentSpeedha
 extern "C" int ff7_booster_speed() { const double s = gamehacks.getCurrentSpeedhack(); return s > 1.01 ? (int)(s + 0.999) : 1; }
 extern "C" double ff7_booster_speed_x() { const double s = gamehacks.getCurrentSpeedhack(); return s > 1.01 ? s : 1.0; }
 extern "C" int ff7_booster_no_encounters() { return gamehacks.companionBattlesWanted() ? 0 : 1; }
+// Battle enhancement on (1) or off: the quick menu's row and its booster icon (quickmenu.cpp).
+extern "C" int ff7_booster_battle_on() { return ff7_booster_battle ? 1 : 0; }
 
 // Enhanced Stock UI (2.967+) with "No Help/Action Boxes" (its default) loses the battle help
 // text after Tifa's or Cait Sith's reels, for the rest of the session (#93). Its reels code

@@ -1,0 +1,139 @@
+// quickmenu.h - the in-game quick menu's state machine (M3 Task 11, spec 6.8: it replaces Android's touch deck).
+// Header only and pure: no FFNx, no ImGui, no renderer. src/ffnx_port/quickmenu.cpp runs it once a frame on the game
+// thread with the real targets and draws what it holds through FFNx's ImGui overlay (drawing only reads this state, so
+// the menu works the same with the headless Noop renderer); tests/ffnx_port/test_quickmenu.cpp runs it with stubs.
+//
+// Rows, in this order: Save state, Load state (each opens a slot picker, slots 1-10), Speed 1x/2x/3x, Random battles
+// on/off, Battle enhancement on/off, Game menu, Quit. Up/down move (wrapping), OK (A) chooses, B goes back (the picker)
+// or closes the menu, Plus closes it. In the picker any direction steps the slot, OK saves or loads it and returns to the
+// list. Speed, random battles and battle enhancement toggle and leave the menu open; Game menu closes it when the game's
+// menu can open; Quit does not come back.
+#pragma once
+#include <cstdarg>
+#include <cstdio>
+
+namespace ff7qm {
+
+enum Item : int { SAVE, LOAD, SPEED, BATTLES, ENHANCE, GAME_MENU, QUIT, N_ITEMS };
+constexpr int N_SLOTS = 10;   // ff7_savestate.h FF7_SS_SLOTS
+
+// The menu's buttons: XInput bits in the game's default meaning (src/nx/nx_pad_map.c, Nintendo layout: A is 0x2000,
+// the game's OK; B is 0x1000, its cancel).
+constexpr unsigned short B_UP = 0x0001, B_DOWN = 0x0002, B_LEFT = 0x0004, B_RIGHT = 0x0008, B_PLUS = 0x0010,
+                         B_OK = 0x2000, B_BACK = 0x1000;
+
+// The name each item logs under ("[quickmenu] <name>: ...").
+inline const char *item_name(int item) {
+    static const char *const k[N_ITEMS] = { "save state", "load state", "speed", "random battles", "battle enhancement",
+                                            "game menu", "quit" };
+    return item >= 0 && item < N_ITEMS ? k[item] : "?";
+}
+
+// What the items do (quickmenu.cpp: the save states, the boosters, the pad, exit). Each item's own log line is its
+// target's ("[quickmenu] <item>: ..."); the menu logs opening, closing and the picker.
+struct Targets {
+    void (*save)(int slot);         // ask for a save into the slot (serviced at the next frame's safe point)
+    void (*load)(int slot);         // ask for a load of it
+    void (*speed)();                // the speed booster's next step
+    void (*battles)();              // random battles on/off
+    void (*enhance)();              // battle enhancement on/off
+    bool (*game_menu)();            // true: the game's menu will open once the pad is released; false: it cannot here
+    void (*quit)();                 // does not return in the game (exit)
+    void (*capture)(int on);        // ff7_pad_capture: 1 the menu has the pad, 0 give it back (after a full release)
+    int (*current_slot)();          // the slot the picker starts on
+    void (*refresh_slots)();        // the picker opens: read the slots' labels again (may be null)
+    void (*note)(const char *line); // a log line
+};
+
+class Menu {
+public:
+    explicit Menu(const Targets &t) : t_(t) {}
+
+    // Once a frame. buttons: the menu's view of pad 0 (ff7_pad_menu_buttons: never masked); combo: the open combo fired
+    // since the last frame (ff7_pad_take_combo).
+    void frame(unsigned short buttons, bool combo) {
+        const unsigned short pressed = static_cast<unsigned short>(buttons & ~prev_);
+        prev_ = buttons;   // the combo's own buttons are already down when it opens: they are not presses in the menu
+        if (!open_) {
+            if (combo) open_menu();
+            return;
+        }
+        if (picking_) { pick(pressed); return; }
+        if (pressed & B_UP) row_ = (row_ + N_ITEMS - 1) % N_ITEMS;
+        else if (pressed & B_DOWN) row_ = (row_ + 1) % N_ITEMS;
+        else if (pressed & B_OK) choose();
+        else if (pressed & B_BACK) close("B");
+        else if (pressed & B_PLUS) close("Plus");
+    }
+
+    // The menu closes (a caller's reason: the logs say why) and gives the pad back.
+    void close(const char *why) {
+        if (!open_) return;
+        open_ = picking_ = false;
+        t_.capture(0);
+        say("[quickmenu] close (%s)", why);
+    }
+
+    bool is_open() const { return open_; }
+    int row() const { return row_; }
+    bool picking() const { return picking_; }
+    int slot() const { return slot_; }
+
+private:
+    void open_menu() {
+        open_ = true;
+        picking_ = false;
+        row_ = SAVE;
+        t_.capture(1);
+        say("[quickmenu] open");
+    }
+
+    void choose() {
+        switch (row_) {
+        case SAVE: case LOAD: {
+            int s = t_.current_slot ? t_.current_slot() : 1;
+            slot_ = s >= 1 && s <= N_SLOTS ? s : 1;
+            picking_ = true;
+            if (t_.refresh_slots) t_.refresh_slots();
+            say("[quickmenu] %s: pick a slot (starting on slot %d)", item_name(row_), slot_);
+            break;
+        }
+        case SPEED: t_.speed(); break;
+        case BATTLES: t_.battles(); break;
+        case ENHANCE: t_.enhance(); break;
+        case GAME_MENU: if (t_.game_menu()) close("game menu"); break;
+        case QUIT: t_.quit(); break;
+        default: break;
+        }
+    }
+
+    void pick(unsigned short pressed) {
+        if (pressed & (B_LEFT | B_UP)) slot_ = slot_ == 1 ? N_SLOTS : slot_ - 1;
+        else if (pressed & (B_RIGHT | B_DOWN)) slot_ = slot_ == N_SLOTS ? 1 : slot_ + 1;
+        else if (pressed & B_OK) {
+            picking_ = false;
+            if (row_ == SAVE) t_.save(slot_);
+            else t_.load(slot_);
+        } else if (pressed & B_BACK) {
+            picking_ = false;
+            say("[quickmenu] %s: no slot chosen (B)", item_name(row_));
+        } else if (pressed & B_PLUS) close("Plus");
+    }
+
+    __attribute__((format(printf, 2, 3))) void say(const char *fmt, ...) {
+        if (!t_.note) return;
+        char line[160];
+        va_list ap;
+        va_start(ap, fmt);
+        std::vsnprintf(line, sizeof line, fmt, ap);
+        va_end(ap);
+        t_.note(line);
+    }
+
+    Targets t_;
+    unsigned short prev_ = 0;
+    bool open_ = false, picking_ = false;
+    int row_ = SAVE, slot_ = 1;
+};
+
+}  // namespace ff7qm

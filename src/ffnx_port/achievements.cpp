@@ -183,7 +183,8 @@ void unlock(uint32_t id) {
         std::fclose(f);
     }
     std::fprintf(stderr, "[achievements] unlocked %u \"%s\"\n", id, title);
-    // shown by GameActivity's overlay (BoosterIcons.java) from the companion snapshot
+    // shown by GameActivity's overlay (BoosterIcons.java) from the companion snapshot, or by the
+    // quick menu's banner through FFNx's overlay (quickmenu.cpp)
     g_last_title = title;
     g_last_points = a ? a->points : 0;
     g_seq++;
@@ -213,8 +214,8 @@ bool gameplay(int mode) {
 
 }  // namespace
 
-// The latest unlock for the companion snapshot (companion.cpp): its sequence number (0 = none
-// this session), title and points.
+// The latest unlock for the companion snapshot (companion.cpp) and, without the companion, the
+// in-game banner (quickmenu.cpp): its sequence number (0 = none this session), title and points.
 extern "C" unsigned ff7_achievements_last(char *title, unsigned size, unsigned *points) {
     if (size) std::snprintf(title, size, "%s", g_last_title.c_str());
     if (points) *points = g_last_points;

@@ -143,10 +143,16 @@ int ff7_platform_pad_state(unsigned index, ff7_pad_state *out)
     return 1;
 }
 
+/* The player's own buttons (the save-state shortcuts Minus+L/R/Left/Right, src/host/ff7_savestate.c, and quickboot's
+ * "stopped by a button press"): none while the quick menu holds the pad (src/ffnx_port/quickmenu.cpp; open, or closed
+ * and waiting for every button to be let go), so a press made in the menu is never also a shortcut. The open combo
+ * itself (default hold Minus, then press Plus: Minus is nx_pad_map.c's 0x20, Plus 0x10; FF7_QUICKMENU_COMBO) is
+ * detected in ff7_pad_finish (src/host/ff7_pad_capture.h), on the same buttons the game reads, so the headless runner's
+ * injected presses exercise it too. PROVISIONAL until console check Q-M3-9. */
 int ff7_platform_pad_buttons(void)
 {
     mutexLock(&g_pad_lock);
-    const int b = (int)g_phys_buttons;
+    const int b = ff7_pad_captured() ? 0 : (int)g_phys_buttons;
     mutexUnlock(&g_pad_lock);
     return b;
 }

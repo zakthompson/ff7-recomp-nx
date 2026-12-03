@@ -42,6 +42,8 @@
 #   "savestate_battle_resume" is the same pair with run 1 saving after the first field's battle (M3-R23: the
 #   "[shims] made N" lines of both runs measure the cross-launch gap). On the Mac its run 1 does not reach the battle (the headless
 #   first field does not move the player): kept for the console.
+#   "quickmenu" (M3 Task 11): pad presses open the quick menu (hold Minus, then press Plus), save slot 1, close it, open
+#   it, load slot 1 and Quit; the run must exit 0 through the teardown with the [quickmenu] lines in order.
 #
 # usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--m3 SCRIPT] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
@@ -205,7 +207,22 @@ check_m3() {
   local why=()
   [ "$RC" = 0 ] || why+=("exit $RC, not 0")
   grep -qF "[m3-test] FF7_TEST_M3=$M3:" "$LOG" || why+=("no '[m3-test] FF7_TEST_M3=$M3' line")
-  grep -qE '^\[m3-test\] step [0-9]+: exit 0 ' "$LOG" || why+=("the exit step was not reached")
+  if [ "$M3" = quickmenu ]; then
+    # M3 Task 11: the run ends by the quick menu's Quit (exit 0 through the teardown), not an exit step; these lines
+    # appear in this order
+    grep -qE '^\[m3-test\] step [0-9]+: wait_exit: ' "$LOG" || why+=("the wait_exit step was not reached")
+    local at=0 n l
+    for l in '[quickmenu] on: open with' '[quickmenu] open' '[quickmenu] save state: slot 1' '[savestate] saving at host stack depth' \
+             '[quickmenu] close' '[quickmenu] open' '[quickmenu] load state: slot 1' '[savestate] loading at host stack depth' \
+             '[quickmenu] quit' '[ff7] teardown (quickmenu quit)' '[ff7] teardown done'; do
+      n="$(grep -nF -- "$l" "$LOG" | cut -d: -f1 | awk -v a="$at" '$1 > a { print; exit }')"
+      if [ -z "$n" ]; then why+=("no '$l' after line $at"); break; fi
+      at="$n"
+    done
+    grep -E '^\[quickmenu\] ' "$LOG" | sed 's/^/[run_headless_mac]   /'
+  else
+    grep -qE '^\[m3-test\] step [0-9]+: exit 0 ' "$LOG" || why+=("the exit step was not reached")
+  fi
   ! grep -qF '[m3-test] FAIL' "$LOG" || why+=("a step failed")
   if [ "$FFMPEG" = 1 ]; then local m; m="$(movies_ok)" || why+=("$m"); fi
   ! grep -qE 'SIGSEGV|SIGBUS' "$LOG" || why+=("crash report")

@@ -225,6 +225,48 @@ and go neutral on HOME, sleep and exit.
   the Switch 2); ff7.log `[rumble] ...` lines show the game's own events. With `FF7_RUMBLE=0`: `nx: rumble: FF7_RUMBLE=0:
   the HD rumble back end is off` once.
 
+### Q-M3-9: in-game quick menu, booster icons, achievement banner, Quit
+
+Status: **open**. M3 Task 11 (PROVISIONAL, marked in `quickmenu.cpp` and `nx_platform.c`): the quick menu is an ImGui
+window drawn by FFNx's overlay (nx-0010), opened by a button combo, driving save states, the boosters, the game's menu and
+Quit; booster icons and the achievement banner draw through the same overlay.
+
+- **Build:** the game NRO (`bash tools/nx/build_switch2.sh --game`, staged to `build/nx-stage`), version string as
+  shown in nx.log at boot.
+- **env.txt:** no new settings (the quick menu is on by default, combo `minus+plus`). To compare, `FF7_QUICKMENU=0` in a
+  second run: the combo must do nothing (Minus and Plus reach the game as before).
+- **Steps:** load a save into a field. Hold **−** (Minus), and while holding it press **+** (Plus): the quick menu opens
+  in the middle of the screen. Note whether the text is easy to read handheld. Move with the d-pad, choose with **A**,
+  back/close with **B**, close with **+**.
+  1. Choose *Save state*, pick slot 2 with the d-pad, press A; wait for "State saved"; close with B.
+  2. Walk a few steps, open the menu again (hold −, press +), choose *Load state*, slot 2, A: you are back where you saved.
+  3. Choose *Speed* once (2x): the speed icon appears top right; choose it twice more (3x, then 1x: the icon goes).
+     Toggle *Random battles* off (icon "No random battles") and back on.
+  4. Close the menu with B while still holding B a moment: the game must not react to that B (no cancel sound or
+     action) until you let go.
+  5. Open the menu, choose *Game menu*: the quick menu closes and the game's own menu opens.
+  6. Dock the console and repeat opening the menu on the TV: note whether the text is readable at the TV's resolution.
+  7. Start a battle (walk until one starts), open the quick menu in the battle, toggle *Battle enhancement* on (icon
+     "Battle+"), close; the party's HP/MP stay full. Optionally open the menu during the battle and choose *Game menu*:
+     it must say nothing happens there (no Triangle press in battle).
+  8. Open the menu and choose *Quit to hbmenu*: a clean return to hbmenu, no dialog, no hang.
+  If an achievement unlocks during the run, a banner shows top centre for 6 s.
+- **Should see:** the menu opens only with − held before +, never with + alone; neither − nor + nor the button that closed
+  the menu does anything in the game; the save and load work as with −+L/−+R; the booster icons show while a booster is
+  on; Quit returns to hbmenu.
+- **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/ff7.log`, `nx.log`, `FFNx.log`): ff7.log `[quickmenu] on: open with
+  minus+plus (buttons 0x0020 held, then 0x0010 pressed; ...)` once at the first frame; `[quickmenu] overlay: framebuffer
+  1920x1080, font scale 3 ...` (handheld) and a second one docked if the TV mode differs (e.g. `3840x2160, font scale 6`);
+  `[quickmenu] open` / `[quickmenu] close (B)` per use; `[quickmenu] save state: slot 2 (asked for; ...)` then
+  `[savestate] saving at host stack depth ...` (FFNx.log `savestate: State saved`); `[quickmenu] load state: slot 2 ...`
+  then `[savestate] loading at ...` (FFNx.log `savestate: State loaded`); `[quickmenu] speed: 2x|3x|1x`, `[quickmenu]
+  random battles: off|on`, `[quickmenu] battle enhancement: on|off`; `[quickmenu] game menu: Triangle (0x8000) pressed
+  ...`, `... the pad is the game's again; Triangle down`, `... Triangle up` (and in a battle `[quickmenu] game menu: not
+  here (mode N) ...`); `[quickmenu] achievement banner: "..."` if one unlocked; at Quit `[quickmenu] quit: exit(0) from the
+  game thread ...`, then nx.log `nx: teardown on the game thread ...` and the usual clean exit lines; FFNx.log `overlay:
+  started for the host overlay (Vulkan)` once and NO `overlay: could not start`. With `FF7_QUICKMENU=0`: `[quickmenu]
+  FF7_QUICKMENU=0: the quick menu is off ...` once and no `[quickmenu] open`.
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".

@@ -8,8 +8,11 @@
 //   {call fn, timeout_ms}         fn() returns 1 = done, 0 = not yet (called again each tick until the timeout), -1 = fail
 //   {expect_log substring, timeout_ms} FFNx.log holds the substring (waits up to timeout_ms; 0 = LOG_WAIT_MS)
 //   {exit code}                   finish the run with that exit code (0 = pass)
+//   {wait_exit buttons, timeout_ms} inject the buttons (0 = none) and wait for the program to end the run itself (the
+//                                 quick menu's Quit: exit 0 through the teardown, which this press chooses); fail if it
+//                                 is still running after timeout_ms. tools/run_headless_mac.sh checks the exit code.
 // Every step logs "[m3-test] step i: ..." when it starts; a script that ends without an exit step fails (exit 6).
-// Exit codes: 0 pass, 4 a wait_mode or call timed out, 5 a step failed (call returned -1, expect_log not found),
+// Exit codes: 0 pass, 4 a wait_mode or call timed out (or wait_exit: the program did not exit), 5 a step failed (call returned -1, expect_log not found),
 // 6 script error (unknown script, ran off the end), 2 FF7_TEST_M3 names no script.
 // The run's first lines: "[m3-test] FF7_TEST_M3=<name>: <n> steps".
 //
@@ -33,14 +36,16 @@ extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // the platfo
 extern "C" long long ff7_boot_t0;                                 // src/host/ff7_boot.c (CLOCK_MONOTONIC ms)
 extern "C" void ff7_teardown(const char *why);
 extern "C" size_t ff7_shims_made(void);                            // src/ffnx_port/shim_ids.cpp (M3-R23)
+extern "C" int ff7_quickmenu_open(void);                           // src/ffnx_port/quickmenu.cpp (M3 Task 11)
+extern "C" void ff7_quickmenu_where(int *row, int *slot);
 
 namespace {
 
-enum class Op { wait_mode, press, call, expect_log, exit };
+enum class Op { wait_mode, press, call, expect_log, exit, wait_exit };
 struct Step {
     Op op;
-    uint32_t arg;               // wait_mode: the mode; press: the buttons; exit: the code
-    long long ms;               // wait_mode/call: timeout; press: hold; expect_log: timeout (0 = LOG_WAIT_MS)
+    uint32_t arg;               // wait_mode: the mode; press, wait_exit: the buttons; exit: the code
+    long long ms;               // wait_mode/call/wait_exit: timeout; press: hold; expect_log: timeout (0 = LOG_WAIT_MS)
     int (*fn)();                // call
     const char *text;           // expect_log: the substring
 };
@@ -326,6 +331,22 @@ int mods_hext_done() {
     return 1;
 }
 
+// ---- the quick menu (M3 Task 11) ----
+// Driven only by pad presses (the fixture's press step: ff7_platform_pad_inject, which ff7_pad_finish merges into pad 0
+// as it does the player's buttons). The field's player does not move on the Mac, so nothing here depends on movement.
+int qm_is_open() { return ff7_quickmenu_open() ? 1 : 0; }
+int qm_is_closed() { return ff7_quickmenu_open() ? 0 : 1; }
+int qm_where(int want_row, int want_slot) {
+    int row = -1, slot = -1;
+    ff7_quickmenu_where(&row, &slot);
+    if (row == want_row && slot == want_slot) return 1;
+    std::fprintf(stderr, "[m3-test] quick menu: row %d, slot %d; expected row %d, slot %d\n", row, slot, want_row, want_slot);
+    return -1;
+}
+int qm_picking_slot1_save() { return qm_where(0, 1); }   // row 0 Save state, the slot picker on slot 1
+int qm_picking_slot1_load() { return qm_where(1, 1); }   // row 1 Load state
+int qm_on_quit() { return qm_where(6, 0); }               // row 6 Quit, no picker
+
 // ---- the script table: one entry per script ----
 
 const Step FIELD[] = {
@@ -403,6 +424,39 @@ const Step SAVESTATE_RESUME[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// M3 Task 11: new game to the field; open the quick menu (hold Minus, then press Plus), save slot 1, close it, open it,
+// load slot 1, then Quit: the program exits 0 through the teardown (tools/run_headless_mac.sh checks the log order).
+// XInput bits: Minus 0x20, Plus 0x10, OK 0x2000 (A), back 0x1000 (B), up 0x1, down 0x2. Each tap is the button for
+// 150 ms, then 150 ms of nothing, so the menu sees every press and release.
+constexpr unsigned short QM_MINUS = 0x0020, QM_PLUS = 0x0010, QM_OK = 0x2000, QM_BACK = 0x1000, QM_UP = 0x0001, QM_DOWN = 0x0002;
+#define QM_TAP(b) {Op::press, b, 150, nullptr, nullptr}, {Op::press, 0, 150, nullptr, nullptr}
+#define QM_OPEN {Op::press, QM_MINUS, 300, nullptr, nullptr}, {Op::press, QM_MINUS | QM_PLUS, 300, nullptr, nullptr}, \
+                {Op::press, 0, 200, nullptr, nullptr}, {Op::call, 0, CALL_MS, qm_is_open, nullptr}
+const Step QUICKMENU[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, field_ready, nullptr},
+    {Op::expect_log, 0, QUICKBOOT_MS, nullptr, "quickboot: in the field after"},   // the opening FMV is over: a state can be saved
+    {Op::press, QM_PLUS, 300, nullptr, nullptr}, {Op::press, 0, 200, nullptr, nullptr},   // Plus alone: no menu
+    {Op::call, 0, CALL_MS, qm_is_closed, nullptr},
+    QM_OPEN,
+    QM_TAP(QM_OK),                                                   // Save state: the slot picker
+    {Op::call, 0, CALL_MS, qm_picking_slot1_save, nullptr},
+    QM_TAP(QM_OK),                                                   // slot 1
+    {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
+    QM_TAP(QM_BACK),                                                 // close
+    {Op::call, 0, CALL_MS, qm_is_closed, nullptr},
+    QM_OPEN,
+    QM_TAP(QM_DOWN), QM_TAP(QM_OK),                                  // Load state: the slot picker
+    {Op::call, 0, CALL_MS, qm_picking_slot1_load, nullptr},
+    QM_TAP(QM_OK),                                                   // slot 1
+    {Op::expect_log, 0, SS_LOAD_MS, nullptr, "savestate: State loaded"},
+    QM_TAP(QM_UP), QM_TAP(QM_UP),                                    // Load state -> Save state -> (wraps) Quit
+    {Op::call, 0, CALL_MS, qm_on_quit, nullptr},
+    {Op::wait_exit, QM_OK, 20000, nullptr, nullptr},                 // OK on Quit: the program exits 0 by itself
+};
+#undef QM_TAP
+#undef QM_OPEN
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
@@ -411,7 +465,8 @@ const Script SCRIPTS[] = {
     SCRIPT("savestate_resume", SAVESTATE_RESUME),
     SCRIPT("savestate_battle_save", SAVESTATE_BATTLE_SAVE),
     SCRIPT("mods", MODS),
-    // quickmenu, soak: added by tasks 11, 12
+    SCRIPT("quickmenu", QUICKMENU),
+    // soak: added by task 12
 };
 #undef SCRIPT
 
@@ -489,8 +544,11 @@ void test_m3_frame() {
         case Op::call: std::fprintf(stderr, "[m3-test] step %zu: call (up to %lld ms)\n", g_i, s.ms); break;
         case Op::expect_log: std::fprintf(stderr, "[m3-test] step %zu: expect_log \"%s\" (up to %lld ms)\n", g_i, s.text, s.ms ? s.ms : LOG_WAIT_MS); break;
         case Op::exit: std::fprintf(stderr, "[m3-test] step %zu: exit %u after %lld ms\n", g_i, s.arg, t - ff7_boot_t0); break;
+        case Op::wait_exit:
+            std::fprintf(stderr, "[m3-test] step %zu: wait_exit: press 0x%04X, the program exits by itself (up to %lld ms)\n", g_i, s.arg, s.ms);
+            break;
         }
-        if (s.op == Op::press) { ff7_platform_pad_inject((unsigned short)s.arg); }
+        if (s.op == Op::press || s.op == Op::wait_exit) { ff7_platform_pad_inject((unsigned short)s.arg); }
     }
     const long long in_step = t - g_step_t;
     switch (s.op) {
@@ -517,6 +575,9 @@ void test_m3_frame() {
         break;
     case Op::exit:
         finish((int)s.arg);
+    case Op::wait_exit:
+        if (in_step > s.ms) fail(4, "wait_exit: the program did not exit");
+        break;
     }
 }
 

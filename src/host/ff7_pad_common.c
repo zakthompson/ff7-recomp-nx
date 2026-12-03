@@ -1,11 +1,13 @@
 /* ff7_pad_common.c - see ff7_pad_common.h. Moved from src/android/ff7_android_main.cpp (its
  * ff7_platform_pad_state), the order of the steps unchanged. */
 #include "ff7_pad_common.h"
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <time.h>
 #include "guest_mem.h"
 #include "ff7_pad_remap.h"
+#include "ff7_pad_capture.h"
 
 // Hold confirm to repeat (GitHub #33; Settings > Controller, battles only, set each frame by
 // src/ffnx_port/boosters.cpp): while the button that has OK (Circle, 0x2000, unless
@@ -39,6 +41,42 @@ static struct pad_slot {
 void ff7_pad_set_autofire(int on) { atomic_store(&g_autofire, on != 0); }
 void ff7_pad_set_inject(unsigned short buttons) { atomic_store(&g_inject, buttons); }
 
+// The quick menu's hold on the pad (ff7_pad_capture.h). The menu (game thread) and the reads (the
+// platform's pad thread: the game thread on the Switch and the headless runner) share it.
+static ff7_pad_hold g_cap;
+static pthread_mutex_t g_cap_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void ff7_pad_set_combo(unsigned short hold, unsigned short press) {
+    pthread_mutex_lock(&g_cap_lock);
+    g_cap.hold = hold;
+    g_cap.press = press;
+    pthread_mutex_unlock(&g_cap_lock);
+}
+void ff7_pad_capture(int on) {
+    pthread_mutex_lock(&g_cap_lock);
+    ff7_pad_capture_set(&g_cap, on);
+    pthread_mutex_unlock(&g_cap_lock);
+}
+int ff7_pad_captured(void) {
+    pthread_mutex_lock(&g_cap_lock);
+    const int r = ff7_pad_capture_active(&g_cap);
+    pthread_mutex_unlock(&g_cap_lock);
+    return r;
+}
+int ff7_pad_take_combo(void) {
+    pthread_mutex_lock(&g_cap_lock);
+    const int r = g_cap.fired;
+    g_cap.fired = 0;
+    pthread_mutex_unlock(&g_cap_lock);
+    return r;
+}
+unsigned short ff7_pad_menu_buttons(void) {
+    pthread_mutex_lock(&g_cap_lock);
+    const unsigned short b = g_cap.prev;
+    pthread_mutex_unlock(&g_cap_lock);
+    return b;
+}
+
 static long long now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -49,6 +87,20 @@ void ff7_pad_finish(ff7_pad_state *out, int index) {
     if (index < 0 || index >= FF7_PAD_MAX) return;
     struct pad_slot *s = &g_slot[index];
     const volatile uint32_t *map = (const volatile uint32_t *)G2H(FF7_PAD_MAP);
+    // The quick menu's combo and hold (ff7_pad_capture.h), first: on pad 0's buttons with any
+    // injected press merged in, before the game's mapping. While it holds the pad the game reads
+    // nothing from any pad, and none of the steps below run.
+    pthread_mutex_lock(&g_cap_lock);
+    const int masked = index == 0
+        ? ff7_pad_capture_step(&g_cap, (unsigned short)(out->buttons | atomic_load(&g_inject)),
+                               out->left_trigger >= K_TRIGGER_ON || out->right_trigger >= K_TRIGGER_ON)
+        : ff7_pad_capture_active(&g_cap);
+    pthread_mutex_unlock(&g_cap_lock);
+    if (masked) {
+        ff7_pad_capture_blank(out);
+        s->fire_held = 0;
+        return;
+    }
     // Select+L1 / Select+R1 / Select+Left / Select+Right are the save-state buttons
     // (src/host/ff7_savestate.c): the game does not see those combinations.
     if ((out->buttons & 0x0020) && (out->buttons & 0x030C)) out->buttons &= (unsigned short)~0x032C;
