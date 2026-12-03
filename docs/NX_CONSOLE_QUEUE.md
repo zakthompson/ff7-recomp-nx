@@ -100,12 +100,23 @@ PROVISIONAL until this passes.
     "<version> text <hash>" (N MB of code hashed in T ms)`; `[shims] keys are offsets from __start__ (0x...)`;
     `[savestate] saving at host stack depth D, guest esp 0x...`; `[savestate] State saved (.. MB, .. s)`;
     `[savestate] loading at host stack depth D (saved at D)`; `[m3-test] savemap checksum after the load: 0x..., at
-    the save 0x...: equal`; `[m3-test] step 10: exit 0` (FFNx.log: `savestate: N texture sets rebuilt`);
+    the save 0x...: equal`; `[m3-test] step 11: exit 0` (FFNx.log: `savestate: N texture sets rebuilt`);
     `[savestate] exit: save/load thread joined`.
   - launch B: `quickboot: resume the save state`; `[savestate] loading at host stack depth D (saved at D)` with the
     same D as launch A (and the same build id); `[shims] state: N functions, 0 placed now, 0 missing`; `State loaded`.
   - launch A also: `[savestate] refused: unknown shim key "off:...` and `[m3-test] savestate_unknown_shim_key_refused
-    passed` (M3-R19: a state naming a host function this run did not make is refused, nothing committed).
+    passed` (M3-R19: a state naming a host function this run did not make is refused, nothing committed);
+    `[savestate] refused: ffnx-files names a path outside the game and save-state folders` and `[m3-test]
+    savestate_ffnx_files_outside_refused passed` (fix round 1: a state's open files only under game/ or savestates/;
+    if a real save in launch A is refused with an `R_FILES`/`ffnx-files` line, note the path: the console's paths
+    are spelled differently from the Mac's).
+  - **How long a save takes on the console** (fix round 1, an observation, not a pass/fail): note the `State saved
+    (.. MB, .. s)` figures from launch A and from the Minus+L saves in launch B, and how long the game visibly pauses
+    at the save (the Mac: ~31 MB, ~0.1 s pause; the write is on the worker thread). Several seconds of write is fine;
+    a visible pause over ~0.5 s is worth a note.
+  - both launches (fix round 1, M3-R23): note the `[shims] made N (at the load's check; the state lists M)` lines. In
+    launch B, N below M means the resume was refused for a shim the new launch had not made yet (the cross-launch
+    gap); the Mac shows 212 and 212 at the first field.
   - launch B: no `refused: unknown shim key` line (a resume right after the opening needs no function launch A made
     later; if one shows, the state used a shim this launch had not made yet: note which).
   - neither launch: `host stack depth unavailable on Horizon`, `refused: made by build`, `pthread_detach rc`, or a

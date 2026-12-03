@@ -30,6 +30,7 @@
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // the platform layer (src/host, src/android, src/nx)
 extern "C" long long ff7_boot_t0;                                 // src/host/ff7_boot.c (CLOCK_MONOTONIC ms)
 extern "C" void ff7_teardown(const char *why);
+extern "C" size_t ff7_shims_made(void);                            // src/ffnx_port/shim_ids.cpp (M3-R23)
 
 namespace {
 
@@ -186,6 +187,99 @@ int ss_unknown_shim_key_refused() {
     return 1;
 }
 
+// M3 Task 6 fix round 1: the state's ffnx-files list replaced by one naming a file outside the game and save-state
+// folders: the hook's check refuses it before anything is committed.
+int edit_ffnx_files_outside(const char *hook, const uint8_t *, size_t, uint8_t **out, size_t *out_n) {
+    if (std::strcmp(hook, "ffnx-files")) return 0;
+    static const char mode[] = "rb", path[] = "/etc/hosts";
+    std::vector<uint8_t> w(4, 0);
+    w[0] = 1;                                                      // the version word
+    const uint32_t v[4] = { 0x00F00000u, 0, (uint32_t)std::strlen(mode), (uint32_t)std::strlen(path) };
+    w.insert(w.end(), reinterpret_cast<const uint8_t *>(v), reinterpret_cast<const uint8_t *>(v + 4));
+    w.insert(w.end(), mode, mode + v[2]);
+    w.insert(w.end(), path, path + v[3]);
+    *out = static_cast<uint8_t *>(std::malloc(w.size()));
+    if (!*out) return 0;
+    std::memcpy(*out, w.data(), w.size());
+    *out_n = w.size();
+    return 1;
+}
+int ss_ffnx_files_outside_refused() {
+    unsigned commits = 0;
+    const char *why = nullptr;
+    const int rc = ff7_savestate_test_validate(SS_SLOT, edit_ffnx_files_outside, &commits, &why);
+    std::fprintf(stderr, "[m3-test] savestate_ffnx_files_outside_refused: rc %d (%s), %u guest commit(s)\n", rc, why ? why : "accepted", commits);
+    if (rc != -1 || commits || !why || !std::strstr(why, "ffnx-files")) return -1;
+    std::fprintf(stderr, "[m3-test] savestate_ffnx_files_outside_refused passed\n");
+    return 1;
+}
+
+// ---- M3-R23: the cross-launch gap, measured ----
+// "[shims] made N": how many host functions the run has made at a point of the game. A state lists every function
+// its run had made; a later launch refuses it until it has made them all (M3-R19), so N at the save against N at the
+// next launch's first field is the gap.
+long long now_ms();
+int shims_log(const char *where) {
+    std::fprintf(stderr, "[shims] made %zu (%s)\n", ff7_shims_made(), where);
+    return 1;
+}
+int shims_first_field() { return shims_log("the first field"); }
+int shims_in_battle() { return shims_log("in the battle"); }
+int shims_after_battle() { return shims_log("back in the field after the battle"); }
+
+
+constexpr unsigned short PAD_OK = 0x2000;       // XInput B: OK (Circle), as quickboot presses it
+constexpr unsigned short PAD_DIRS[] = { 0x0001, 0x0004, 0x0002, 0x0008 };   // up, left, down, right
+long long g_walk_t0;
+uint32_t driver_mode() { struct game_mode *m = getmode_cached(); return m ? m->driver_mode : ~0u; }
+// Walk the first field (a second each way, round and round) until the guards' battle starts (the swirl, then battle).
+int walk_to_battle() {
+    const uint32_t mode = driver_mode();
+    if (mode == MODE_SWIRL || mode == MODE_BATTLE) {
+        ff7_platform_pad_inject(0);
+        std::fprintf(stderr, "[m3-test] a battle starts (mode %u)\n", mode);
+        return 1;
+    }
+    const long long t = now_ms();
+    if (!g_walk_t0) g_walk_t0 = t;
+    const long long k = (t - g_walk_t0) / 1000;
+    static long long said = -1;
+    if (k % 3 == 0 && k != said) {   // where the player is, every 3 s (the walk moves him, or the field holds him)
+        said = k;
+        const short id = ff7_externals.field_player_model_id ? *ff7_externals.field_player_model_id : -1;
+        field_event_data *ev = ff7_externals.field_event_data_ptr ? (field_event_data *)*ff7_externals.field_event_data_ptr : nullptr;
+        if (ev && id >= 0) std::fprintf(stderr, "[m3-test] walk %llds: player model %d at (%d, %d), mode %u\n", k, id, ev[id].model_pos.x >> 12,
+                                        ev[id].model_pos.y >> 12, mode);
+        else std::fprintf(stderr, "[m3-test] walk %llds: no player model yet, mode %u\n", k, mode);
+    }
+    // every 4th second press OK too, for any line of dialogue in the way
+    ff7_platform_pad_inject((unsigned short)(PAD_DIRS[k % 4] | (((t - g_walk_t0) % 4000) < 120 ? PAD_OK : 0)));
+    return 0;
+}
+int wait_battle_mode() { return driver_mode() == MODE_BATTLE ? 1 : 0; }
+// Press OK (80 ms on, 170 off) through the battle: Attack, its target, the victory screens; done back in the field.
+long long g_ok_t0;
+int win_battle() {
+    const uint32_t mode = driver_mode();
+    if (mode == MODE_FIELD) {
+        ff7_platform_pad_inject(0);
+        std::fprintf(stderr, "[m3-test] the battle is over: back in the field\n");
+        return 1;
+    }
+    const long long t = now_ms();
+    if (!g_ok_t0) g_ok_t0 = t;
+    ff7_platform_pad_inject(((t - g_ok_t0) % 250) < 80 ? PAD_OK : 0);
+    return 0;
+}
+// a moment in the field after the battle before the save (the field's own lines and fade-in)
+long long g_settle_t0;
+int settle_in_field() {
+    const long long t = now_ms();
+    if (!g_settle_t0) g_settle_t0 = t;
+    if (driver_mode() != MODE_FIELD) return -1;
+    return t - g_settle_t0 >= 3000 ? 1 : 0;
+}
+
 // done once a load has run the hook's after_load; a refused load fails at once
 int ss_loaded_same() {
     if (g_ss_result) return g_ss_result;
@@ -203,7 +297,8 @@ const Step FIELD[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
-// New game to the field, save a state (and check that the same state with an unknown shim key is refused), walk for
+// New game to the field, save a state (and check that the same state with an unknown shim key, or an ffnx-files list
+// naming a file outside the game folder, is refused), walk for
 // 2 s, load it: the savemap is the one saved, and FFNx's texture sets were rebuilt.
 const Step SAVESTATE[] = {
     {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
@@ -212,6 +307,7 @@ const Step SAVESTATE[] = {
     {Op::call, 0, CALL_MS, ss_save, nullptr},
     {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
     {Op::call, 0, CALL_MS, ss_unknown_shim_key_refused, nullptr},
+    {Op::call, 0, CALL_MS, ss_ffnx_files_outside_refused, nullptr},
     {Op::press, PAD_WALK, 2000, nullptr, nullptr},
     {Op::call, 0, CALL_MS, ss_load, nullptr},
     {Op::call, 0, SS_LOAD_MS, ss_loaded_same, nullptr},
@@ -225,6 +321,27 @@ const Step SAVESTATE_SAVE[] = {
     {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
     {Op::call, 0, CALL_MS, field_ready, nullptr},
     {Op::expect_log, 0, QUICKBOOT_MS, nullptr, "quickboot: in the field after"},   // the opening FMV is over: a state can be saved
+    {Op::call, 0, CALL_MS, shims_first_field, nullptr},
+    {Op::call, 0, CALL_MS, ss_save, nullptr},
+    {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+// M3-R23: run 1 of the battle pair (--m3 savestate_battle_resume): the first field, its guards' battle (won by pressing
+// OK), back in the field, then the save; "[shims] made N" at each. Run 2 is savestate_resume.
+// On the Mac it does not reach the battle (fix round 1): in the headless first field the player does not move (the walk
+// logs the same position for 90 s) and Triangle does not open the menu, so the field holds the pad; kept for the
+// console, where the opening plays as on a PC.
+const Step SAVESTATE_BATTLE_SAVE[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, field_ready, nullptr},
+    {Op::expect_log, 0, QUICKBOOT_MS, nullptr, "quickboot: in the field after"},
+    {Op::call, 0, CALL_MS, shims_first_field, nullptr},
+    {Op::call, 0, 30000, walk_to_battle, nullptr},
+    {Op::call, 0, 30000, wait_battle_mode, nullptr},
+    {Op::call, 0, CALL_MS, shims_in_battle, nullptr},
+    {Op::call, 0, 300000, win_battle, nullptr},
+    {Op::call, 0, CALL_MS, settle_in_field, nullptr},
+    {Op::call, 0, CALL_MS, shims_after_battle, nullptr},
     {Op::call, 0, CALL_MS, ss_save, nullptr},
     {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
     {Op::exit, 0, 0, nullptr, nullptr},
@@ -244,6 +361,7 @@ const Script SCRIPTS[] = {
     SCRIPT("savestate", SAVESTATE),
     SCRIPT("savestate_save", SAVESTATE_SAVE),
     SCRIPT("savestate_resume", SAVESTATE_RESUME),
+    SCRIPT("savestate_battle_save", SAVESTATE_BATTLE_SAVE),
     // mods, quickmenu, soak: added by tasks 7, 11, 12
 };
 #undef SCRIPT

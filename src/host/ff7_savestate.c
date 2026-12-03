@@ -19,12 +19,14 @@
  * Files: <files>/savestates/quick.ff7s (+ .bak of the previous one).
  */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -106,7 +108,9 @@ static uint64_t host_depth(void) { return g_depth_now; }
 #define FF7NX_VERSION "unversioned"
 #endif
 #if defined(__SWITCH__)
-/* libounce's switch.ld: the NRO's code runs from __start__ up to the read-only data */
+/* libounce's switch.ld: the NRO's code runs from __start__ up to the read-only data.
+ * PROVISIONAL until Q-M3-4: that [__start__, __rodata_start) is the whole code and only code (the
+ * hash changes with a build and with nothing else); the console's build-id lines confirm it. */
 extern const uint8_t __start__[] __attribute__((visibility("hidden")));
 extern const uint8_t __rodata_start[] __attribute__((visibility("hidden")));
 #endif
@@ -189,7 +193,7 @@ static int build_guard(void) {
     if (on < 0) {
         const char *e = getenv("FF7_SAVESTATE_ANY_BUILD");
         on = !(e && !strcmp(e, "1"));
-        if (!on) fprintf(stderr, "[savestate] FF7_SAVESTATE_ANY_BUILD=1: states made by other builds are not refused\n");
+        if (!on) fprintf(stderr, "[savestate] FF7_SAVESTATE_ANY_BUILD=1: the build check is off (another build's shim keys are still refused: a key embeds its build id)\n");
     }
     return on;
 #endif
@@ -279,7 +283,14 @@ static void ss_config(char *out, unsigned n) {
     l = strlen(out);
     if (st != FFNX_STATIC_LO && l < n) snprintf(out + l, n - l, ", FFNx block at 0x%08X", st);
 }
-static void notify(const char *msg) { fprintf(stderr, "[savestate] %s\n", msg); fflush(stderr); ff7_ss_notify(msg); }
+/* Set once ff7_savestate_shutdown begins: the game's on-screen notes are being torn down, so a
+ * job finishing during the exit only logs (M3 Task 6 fix round 1). */
+static int g_shutting_down;
+static void notify(const char *msg) {
+    fprintf(stderr, "[savestate] %s\n", msg);
+    fflush(stderr);
+    if (!__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE)) ff7_ss_notify(msg);
+}
 
 /* FFNx's static block exists only when FFNx is linked and has set it up. Without it (the
  * headless runner) nothing is there to save, and in base memory nothing commits it, so reading
@@ -317,6 +328,56 @@ static void ss_paths(void) {
     }
     mkdir(g_dir, 0775);
 }
+
+/* ---- what a state may name (M3 Task 6 fix round 1) ------------------------------------------ */
+#ifndef RECOMP_FLAT_MEMORY
+#define SS_GUEST_LIMIT GUEST_WINDOW_SIZE
+#else
+#define SS_GUEST_LIMIT 0x100000000ull       /* flat: any 32-bit VA, but no range wraps */
+#endif
+int ff7_savestate_guest_range_ok(uint32_t va, uint64_t size) { return (uint64_t)va + size <= SS_GUEST_LIMIT; }
+
+/* "sdmc:/..." (Horizon), "usb:/...": a device of two or more characters, then ":/" */
+static int ss_device_prefix(const char *s) {
+    size_t k = 0;
+    while (isalnum((unsigned char)s[k]) || s[k] == '_' || s[k] == '-') k++;
+    return k >= 2 && s[k] == ':' && s[k + 1] == '/';
+}
+/* A host absolute path. A guest one ("C:\FF7\data\sound\audio.dat", as FFNx records the files it
+ * opens) is not: its open maps it under the game folder (src/hle/ff7_paths.c hle_host_path
+ * re-roots every guest path there), and the HLE's own records hold host paths. */
+static int ss_absolute(const char *s) { return s[0] == '/' || ss_device_prefix(s); }
+static int ss_under(const char *path, const char *root) {
+    size_t k = strlen(root);
+    while (k > 1 && root[k - 1] == '/') k--;
+#ifdef __ANDROID__
+    /* shared storage ignores case, and FFNx lower-cases some paths it builds from its base
+     * directory (src/hle/ff7_paths.c hle_host_path) */
+    return k > 1 && !strncasecmp(path, root, k) && path[k] == '/';
+#else
+    return k > 1 && !strncmp(path, root, k) && path[k] == '/';
+#endif
+}
+int ff7_savestate_file_allowed(const char *path, const char **why) {
+    if (!path || !path[0]) { *why = "an empty path"; return 0; }
+    for (const char *s = path; *s;) {
+        const char *e = s;
+        while (*e && *e != '/' && *e != '\\') e++;
+        if (e - s == 2 && s[0] == '.' && s[1] == '.') { *why = "a path through \"..\""; return 0; }
+        s = *e ? e + 1 : e;
+    }
+    if (!ss_absolute(path)) return 1;      /* relative or guest: under the game folder, the process's cwd */
+    char root[1024];
+    if (getcwd(root, sizeof root) && ss_under(path, root)) return 1;
+    ss_paths();
+    if (ss_absolute(g_dir) && ss_under(path, g_dir)) return 1;   /* a relative g_dir is inside game/ */
+    *why = "a path outside the game and save-state folders";
+    return 0;
+}
+/* The modes the HLE's CreateFileA opens with (win32hle kernel32_ext.c); a load reopens "wb+" as
+ * "rb+", never emptying the file. */
+static int hle_mode_ok(const char *m) { return !strcmp(m, "rb") || !strcmp(m, "rb+") || !strcmp(m, "wb+"); }
+
 #define SS_SLOTS 10
 static int g_cur = 1;                     /* the slot the buttons use (savestates/current.txt) */
 static int slot_number(const char *slot) {
@@ -441,6 +502,48 @@ static int capture(buf_t *b) {
 /* Everything this build must accept, before anything is touched. It commits, writes and frees
  * nothing (M3 Task 6): a refused state leaves the running game exactly as it was. */
 static int g_test_skip_stack;            /* ff7_savestate_test_validate: not at the safe point */
+/* A record whose shape this build cannot apply safely: said, and the state refused. */
+static int refuse_rec(const char *rec, const char *reason, const char **why) {
+    static char msg[256];
+    fprintf(stderr, "[savestate] refused: %s %s\n", rec, reason);
+    snprintf(msg, sizeof msg, "damaged (%s: %s)", rec, reason);
+    *why = msg;
+    return -1;
+}
+/* Every (start, size) pair of a free-list or region record inside guest memory. */
+static int ranges_ok(const uint8_t *d, uint32_t len) {
+    for (uint32_t q = 0; q + 8 <= len; q += 8) {
+        uint32_t r[2];
+        memcpy(r, d + q, 8);
+        if (!ff7_savestate_guest_range_ok(r[0], r[1])) return 0;
+    }
+    return 1;
+}
+/* R_FILES: slot, mode[8], position, path length, path; each entry whole, its mode one the HLE
+ * opens with, its path under the game or save-state folder. */
+static int files_ok(const uint8_t *d, uint32_t len, const char **why) {
+    size_t q = 0;
+    while (q < len) {
+        if (len - q < 24) return refuse_rec("R_FILES", "ends inside an entry", why);
+        int32_t slot; char mode[8]; uint32_t plen;
+        memcpy(&slot, d + q, 4); memcpy(mode, d + q + 4, 8); memcpy(&plen, d + q + 20, 4);
+        if (plen > len - q - 24) return refuse_rec("R_FILES", "has a path past the record's end", why);
+        if (!memchr(mode, 0, sizeof mode)) return refuse_rec("R_FILES", "has a mode without a NUL", why);
+        if (!hle_mode_ok(mode)) return refuse_rec("R_FILES", "has a mode the game does not open files with", why);
+        if (slot < 0 || slot >= hle_file_slots()) return refuse_rec("R_FILES", "names a file handle slot out of range", why);
+        if (plen == 0 || plen >= 512 || memchr(d + q + 24, 0, plen)) return refuse_rec("R_FILES", "has an empty, overlong or NUL-holding path", why);
+        char path[512], reason[200];
+        const char *r = NULL;
+        memcpy(path, d + q + 24, plen);
+        path[plen] = 0;
+        if (!ff7_savestate_file_allowed(path, &r)) {
+            snprintf(reason, sizeof reason, "names %s (\"%.120s\")", r, path);
+            return refuse_rec("R_FILES", reason, why);
+        }
+        q += 24 + (size_t)plen;
+    }
+    return 0;
+}
 static int validate(const ss_header *h, const uint8_t *p, size_t n, const char **why) {
     if (build_guard() && strncmp(h->build, build_id(), sizeof h->build)) {
         fprintf(stderr, "[savestate] refused: made by build \"%.*s\"; this is \"%s\"\n", (int)sizeof h->build, h->build, build_id());
@@ -468,6 +571,15 @@ static int validate(const ss_header *h, const uint8_t *p, size_t n, const char *
             if (len < 4 || (uint64_t)va + (len - 4) > GUEST_WINDOW_SIZE) { *why = "damaged (a range outside guest memory)"; return -1; }
         }
 #endif
+        if (id == R_FREE) {   /* the live byte count, then (start, size) pairs */
+            if (len < 8 || (len - 8) % 8) return refuse_rec("R_FREE", "has a length that is not 8 + 8n", why);
+            if (!ranges_ok(p + at + 16, len - 8)) return refuse_rec("R_FREE", "has a range outside guest memory", why);
+        }
+        if (id == R_VREGIONS) {
+            if (len % 8) return refuse_rec("R_VREGIONS", "has a length that is not a multiple of 8", why);
+            if (!ranges_ok(p + at + 8, len)) return refuse_rec("R_VREGIONS", "has a range outside guest memory", why);
+        }
+        if (id == R_FILES && files_ok(p + at + 8, len, why)) return -1;
         if (id == R_DSOUND && len != ff7_dsound_state_size()) { *why = "another build (sound layout changed)"; return -1; }
         if (id == R_HOOK) {   /* a hook's data this run cannot apply (an unknown shim key, M3-R19) refuses the state */
             uint32_t nlen = 0;
@@ -653,6 +765,7 @@ static void apply(const uint8_t *p, size_t n) {
         }
         case R_FREE: {
             uint64_t live;
+            if (len < 8 || (len - 8) % 8) break;   /* validate() refuses it; never reached */
             {   /* diagnostics: is this the heap layout the running game has? */
                 uint32_t ncur = guest_alloc_free_ranges(NULL, 0);
                 uint32_t *cur = malloc(sizeof(uint32_t) * 2 * (ncur + 1));
@@ -679,9 +792,11 @@ static void apply(const uint8_t *p, size_t n) {
         case R_FILES: {
             int keep[256] = { 0 };
             size_t q = 0;
-            while (q + 24 <= len) {
+            while (q + 24 <= len) {   /* the shape, modes and paths were checked by validate() */
                 int32_t slot; char mode[8]; int64_t pos; uint32_t plen;
                 memcpy(&slot, d + q, 4); memcpy(mode, d + q + 4, 8); memcpy(&pos, d + q + 12, 8); memcpy(&plen, d + q + 20, 4);
+                if (plen > len - q - 24) break;
+                mode[7] = 0;
                 char path[512];
                 uint32_t c = plen < sizeof path - 1 ? plen : (uint32_t)sizeof path - 1;
                 memcpy(path, d + q + 24, c);
@@ -841,19 +956,28 @@ static void *load_worker(void *arg) {
     return NULL;
 }
 
-/* The previous job's thread: it has returned, or is about to (it cleared g_busy last). */
+/* The previous job's thread: it has returned, or is about to (it cleared g_busy last).
+ * g_worker and g_worker_live are taken under g_lock (a request may come off the game thread,
+ * M3 Task 11), and the join runs outside it: the thread locks g_lock on its way out. */
 static void join_worker(const char *when) {
-    if (!g_worker_live) return;
-    const int rc = pthread_join(g_worker, NULL);
+    pthread_mutex_lock(&g_lock);
+    const int live = g_worker_live;
+    const pthread_t t = g_worker;
     g_worker_live = 0;
+    pthread_mutex_unlock(&g_lock);
+    if (!live) return;
+    const int rc = pthread_join(t, NULL);
     if (rc) fprintf(stderr, "[savestate] %s: joining the previous save/load thread failed (rc %d)\n", when, rc);
 }
 
 static void start(void *(*fn)(void *), job_t *j) {
     join_worker("a new save/load");
-    pthread_mutex_lock(&g_lock); g_worker_running = 1; pthread_mutex_unlock(&g_lock);
-    const int rc = pthread_create(&g_worker, NULL, fn, j);
-    if (rc == 0) { g_worker_live = 1; return; }
+    pthread_mutex_lock(&g_lock);
+    g_worker_running = 1;
+    const int rc = pthread_create(&g_worker, NULL, fn, j);   /* the thread waits for g_lock if it needs it */
+    if (rc == 0) g_worker_live = 1;
+    pthread_mutex_unlock(&g_lock);
+    if (rc == 0) return;
     /* no thread: the job runs here (a hitch, but the save or load still happens) */
     fprintf(stderr, "[savestate] pthread_create failed (rc %d): the job runs on this thread\n", rc);
     fn(j);
@@ -865,7 +989,11 @@ static void start(void *(*fn)(void *), job_t *j) {
  * teardown has 15 s in all on the Switch, docs/NX_NOTES.md). */
 #define SS_EXIT_WAIT_MS 8000
 void ff7_savestate_shutdown(void) {
-    if (!g_worker_live) return;
+    __atomic_store_n(&g_shutting_down, 1, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&g_lock);
+    const int live = g_worker_live;
+    pthread_mutex_unlock(&g_lock);
+    if (!live) return;
     int running = 1, waited = 0;
     for (; waited <= SS_EXIT_WAIT_MS; waited += 10) {
         pthread_mutex_lock(&g_lock); running = g_worker_running; pthread_mutex_unlock(&g_lock);
@@ -1176,7 +1304,12 @@ static void test_fail(const char *what) {
     exit(96);
 }
 
-/* M3 Task 6: two states the load must refuse, tried before the real load.
+/* M3 Task 6: states the load must refuse, tried before the real load.
+ *   The crafted records (fix round 1, test_crafted_records): savestate_free_len4_refused (R_FREE of 4
+ *     bytes), savestate_vregions_len_refused (R_VREGIONS of 12), savestate_files_plen_overrun_refused
+ *     (an R_FILES path length past the record's end), savestate_files_mode_no_nul_refused (a mode[8]
+ *     with no NUL), savestate_files_path_outside_refused ("/etc/hosts"): each refused with
+ *     "[savestate] refused: <record> <reason>" and no guest commit.
  *   savestate_refuse_commits_nothing: the state with its tail damaged (its END record replaced by a
  *     range at a guest page nothing has committed, then a cut-off record) is refused, and no guest
  *     page is committed for it (guest_mem_os_commit_observer counts every new commit).
@@ -1186,7 +1319,69 @@ static void test_fail(const char *what) {
 static unsigned g_test_commits;
 static void test_count_commit(void *host, uint64_t size) { (void)host; (void)size; g_test_commits++; }
 #endif
+/* M3 Task 6 fix round 1: the state with its first record `id` replaced by a crafted one (put
+ * before END if it has none) is refused, the reason naming the record, and commits nothing. */
+static void test_crafted(const char *name, const ss_header *h, const uint8_t *raw, size_t n,
+                         uint32_t id, const char *rec, const void *data, uint32_t len) {
+    char msg[300];
+    buf_t b = { 0 };
+    int put = 0;
+    for (size_t at = 0; at + 8 <= n;) {
+        uint32_t rid, rlen;
+        memcpy(&rid, raw + at, 4); memcpy(&rlen, raw + at + 4, 4);
+        if (at + 8 + rlen > n) break;
+        if (!put && (rid == id || rid == R_END)) {
+            const uint32_t hd[2] = { id, len };
+            if (buf_put(&b, hd, 8) || (len && buf_put(&b, data, len))) test_fail("crafted record: out of memory");
+            put = 1;
+            if (rid == id) { at += 8 + rlen; continue; }
+        }
+        if (buf_put(&b, raw + at, 8 + rlen)) test_fail("crafted record: out of memory");
+        at += 8 + rlen;
+        if (rid == R_END) break;
+    }
+    const char *why = NULL;
+    unsigned commits = 0;
+#ifndef RECOMP_FLAT_MEMORY
+    void (*was)(void *, uint64_t) = guest_mem_os_commit_observer;
+    g_test_commits = 0;
+    guest_mem_os_commit_observer = test_count_commit;
+#endif
+    g_test_skip_stack = 1;
+    const int rc = validate(h, b.p, b.n, &why);
+    g_test_skip_stack = 0;
+#ifndef RECOMP_FLAT_MEMORY
+    guest_mem_os_commit_observer = was;
+    commits = g_test_commits;
+#endif
+    free(b.p);
+    if (rc == 0 || !why || !strstr(why, rec) || commits) {
+        snprintf(msg, sizeof msg, "%s: %s (%s), %u guest commit(s)", name, rc == 0 ? "accepted" : "refused", why ? why : "-", commits);
+        test_fail(msg);
+    }
+    fprintf(stderr, "[savestate] test: %s passed (refused: %s; 0 guest commits)\n", name, why);
+}
+static void test_crafted_records(const ss_header *h, const uint8_t *raw, size_t n) {
+    const uint8_t four[4] = { 0 };
+    test_crafted("savestate_free_len4_refused", h, raw, n, R_FREE, "R_FREE", four, 4);
+    const uint32_t vr[3] = { 0x00400000u, 0x1000u, 0 };
+    test_crafted("savestate_vregions_len_refused", h, raw, n, R_VREGIONS, "R_VREGIONS", vr, 12);
+    struct { int32_t slot; char mode[8]; int64_t pos; uint32_t plen; char path[16]; } __attribute__((packed)) f;
+    memset(&f, 0, sizeof f);
+    memcpy(f.mode, "rb", 3);
+    memcpy(f.path, "data/a.lgp", 10);
+    f.plen = 100;                                            /* past the record's end */
+    test_crafted("savestate_files_plen_overrun_refused", h, raw, n, R_FILES, "R_FILES", &f, 24 + 10);
+    f.plen = 10;
+    memcpy(f.mode, "rbrbrbrb", 8);                           /* no NUL inside mode[8] */
+    test_crafted("savestate_files_mode_no_nul_refused", h, raw, n, R_FILES, "R_FILES", &f, 24 + 10);
+    memset(f.mode, 0, sizeof f.mode);
+    memcpy(f.mode, "rb", 3);
+    memcpy(f.path, "/etc/hosts", 10);                        /* outside the game and save-state folders */
+    test_crafted("savestate_files_path_outside_refused", h, raw, n, R_FILES, "R_FILES", &f, 24 + 10);
+}
 static void test_refusals(const ss_header *h, const uint8_t *raw, size_t n) {
+    test_crafted_records(h, raw, n);
     const char *why = NULL;
 #ifndef RECOMP_FLAT_MEMORY
     char msg[300];

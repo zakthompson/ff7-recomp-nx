@@ -51,6 +51,12 @@ Files:
 - A `quick.ff7s` from before slots existed becomes slot 1.
 - Save states are game data, as personal and copyrighted as the game itself: never share or
   commit them.
+- **A save state is as trusted as a program: load only states you made.** A state is the
+  game's memory, and that memory holds host objects, not just game data: FFNx keeps native
+  host pointers inside the guest heap (an `lgp_file`'s `FILE*`, a texture set's `std::map`s of
+  host nodes), and the game's own data steers what the host does with them. A load checks the
+  state's shape (below) and refuses what it can see is wrong, but it cannot tell a crafted
+  state's memory from a real one. A state from someone else can do anything this app can.
 
 Scripts and tests:
 - `bash tools/ss_cmd.sh save|load [slot]` asks the running game to save or load. The slot can
@@ -99,9 +105,20 @@ Scripts and tests:
   layout differs is refused before anything is touched. Elsewhere (the Switch, the Mac's
   headless runs) the header's build id is the version (git describe) and a hash of the running
   code, and a state from another build is refused (`[savestate] refused: made by build ...`;
-  `FF7_SAVESTATE_ANY_BUILD=1` turns that off).
+  `FF7_SAVESTATE_ANY_BUILD=1` turns that check off, but it does not admit another build's shim
+  keys: a key `off:<hex>@<build id>` embeds the build id, so such a state is still refused at
+  its first FFNx function, `[savestate] refused: unknown shim key ...`).
 - **Loading** (M3 Task 6): `validate` checks the header and every record and touches nothing,
-  so a refused state leaves the running game as it was; only then are the state's guest ranges
+  so a refused state leaves the running game as it was. Besides the build, settings and stack
+  it checks each record's shape: the free list (`R_FREE`, 8 + 8n bytes) and the VirtualAlloc
+  table (`R_VREGIONS`, 8n bytes) hold only ranges inside guest memory; the open files (`R_FILES`
+  and FFNx's `ffnx-files`) are whole entries, with a mode the game or FFNx opens files with
+  (HLE `rb`/`rb+`/`wb+`, FFNx `rb`/`r`/`wb`/`w+b`/`r+b`; a `w` mode reopens as `r+`, never
+  emptying the file) and a path under the game folder or the save-state folder (no `..`; a
+  guest path such as FFNx's `C:\FF7\data\sound\audio.dat` is mapped under the game folder when
+  it is opened, so it counts as under it).
+  A refusal says `[savestate] refused: <record> <reason>`. These checks catch damage, not
+  malice (see the trust note under Files); only then are the state's guest ranges
   committed (`commit_ranges`) and the state applied. The save or load runs on a thread that
   the next request joins; the exit waits up to 8 s for a save still being written, then joins
   it.

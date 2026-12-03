@@ -39,6 +39,9 @@
 #   Save states (M3 Task 6): "savestate" saves slot 1 in the field, walks 2 s and loads it (the savemap checksum after
 #   the load equals the one saved); "savestate_resume" is the cross-launch pair: a savestate_save run, then a run in the
 #   same run directory with FF7_QUICKBOOT="resume 1" that must load it (same savemap checksum, same host stack depth).
+#   "savestate_battle_resume" is the same pair with run 1 saving after the first field's battle (M3-R23: the
+#   "[shims] made N" lines of both runs measure the cross-launch gap). On the Mac its run 1 does not reach the battle (the headless
+#   first field does not move the player): kept for the console.
 #
 # usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--m3 SCRIPT] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
@@ -184,11 +187,13 @@ check_m3() {
     grep -qE '^\[m3-test\] field: mode [0-9]+, location \(map id\) [0-9]+' "$LOG" || why+=("no '[m3-test] field:' line")
     grep -qF '[m3-test] widescreen: aspect_ratio=2 widescreen_enabled=1 enable_uncrop=1' "$LOG" || why+=("no widescreen line")
   fi
-  case "$M3" in savestate|savestate_save)
+  case "$M3" in savestate|savestate_save|savestate_battle_save)
     grep -qE '^\[m3-test\] savemap checksum at the save: 0x' "$LOG" || why+=("no savemap checksum at the save") ;;
   esac
   if [ "$M3" = savestate ]; then   # M3-R19: a state with an unknown shim key is refused, nothing committed
     grep -qF '[m3-test] savestate_unknown_shim_key_refused passed' "$LOG" || why+=("savestate_unknown_shim_key_refused did not pass")
+    grep -qF '[m3-test] savestate_ffnx_files_outside_refused passed' "$LOG" || why+=("savestate_ffnx_files_outside_refused did not pass")
+    grep -qF '[savestate] refused: ffnx-files names a path outside the game and save-state folders' "$LOG" || why+=("no ffnx-files refusal line")
     grep -qF '[savestate] refused: unknown shim key' "$LOG" || why+=("no '[savestate] refused: unknown shim key' line")
   fi
   case "$M3" in savestate|savestate_resume)
@@ -211,22 +216,25 @@ check_m3() {
 if [ "$FFNX" = 1 ]; then
   BASES=("${FF7_GUEST_BASE:-0x10000000000}")
   [ "$ALL" = 1 ] && BASES=(0x10000000000 0x18000000000 0x10080000000)
-  SUMMARY=(); FAILS=0; DIRS=()
+  SUMMARY=(); FAILS=0; DIRS=(); PAIR="$M3"
   for b in "${BASES[@]}"; do
     make_run_dir; DIRS+=("$GAME_DIR")
-    if [ "$M3" = savestate_resume ]; then
-      # the cross-launch pair (M3 Task 6): run 1 saves slot 1 (savestate_save), run 2 starts in the same run directory
-      # with FF7_QUICKBOOT="resume 1" and must load it
-      export FF7_TEST_M3=savestate_save FF7_QUICKBOOT=newgame
-      M3=savestate_save
+    M3="$PAIR"
+    if [ "$PAIR" = savestate_resume ] || [ "$PAIR" = savestate_battle_resume ]; then
+      # the cross-launch pair (M3 Task 6): run 1 saves slot 1 (savestate_save; savestate_battle_save: after the first
+      # field's battle, M3-R23), run 2 starts in the same run directory with FF7_QUICKBOOT="resume 1" and must load it
+      M3=savestate_save; [ "$PAIR" = savestate_battle_resume ] && M3=savestate_battle_save
+      export FF7_TEST_M3="$M3" FF7_QUICKBOOT=newgame
       run_one "$b" "$GAME_DIR/savestates" 0 "$@"
       if check_m3; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
-      SUMMARY+=("$ok  m3 savestate_save (pair run 1) at $b  (exit $RC, $(basename "$LOG"))")
+      SUMMARY+=("$ok  m3 $M3 (pair run 1) at $b  (exit $RC, $(basename "$LOG"))")
+      grep -E '^\[shims\] made ' "$LOG" | sed 's/^/[run_headless_mac]   run 1: /' || true
       SAVE_LOG="$LOG"
       M3=savestate_resume
       export FF7_TEST_M3=savestate_resume FF7_QUICKBOOT="resume 1"
     fi
     run_one "$b" "$GAME_DIR/savestates" 0 "$@"
+    [ "$M3" = savestate_resume ] && { grep -E '^\[shims\] (made|state:)|refused: unknown shim key' "$LOG" | sed 's/^/[run_headless_mac]   run 2: /' || true; }
     if [ -n "$M3" ]; then
       if check_m3; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
       SUMMARY+=("$ok  m3 $M3 at $b  (exit $RC, $(basename "$LOG"))")
@@ -266,10 +274,21 @@ expect() {
   [ "$ok" = PASS ] || FAILS=$((FAILS + 1))
   SUMMARY+=("$ok  $what  (exit $RC, $(basename "$LOG"))")
 }
-# the load runs also refuse two states first (M3 Task 6, src/host/ff7_savestate.c test_refusals)
-REFUSED1='[savestate] test: savestate_refuse_commits_nothing passed'
-REFUSED2='[savestate] test: savestate_cross_build_refused passed'
-REFUSED3='[savestate] refused: made by build'
+# the load runs also refuse damaged and crafted states first, each committing nothing (M3 Task 6 and its fix
+# round 1, src/host/ff7_savestate.c test_refusals)
+REFUSED=('[savestate] test: savestate_refuse_commits_nothing passed'
+         '[savestate] test: savestate_cross_build_refused passed'
+         '[savestate] refused: made by build'
+         '[savestate] test: savestate_free_len4_refused passed'
+         '[savestate] refused: R_FREE has a length that is not 8 + 8n'
+         '[savestate] test: savestate_vregions_len_refused passed'
+         '[savestate] refused: R_VREGIONS has a length that is not a multiple of 8'
+         '[savestate] test: savestate_files_plen_overrun_refused passed'
+         '[savestate] refused: R_FILES has a path past the record'"'"'s end'
+         '[savestate] test: savestate_files_mode_no_nul_refused passed'
+         '[savestate] refused: R_FILES has a mode without a NUL'
+         '[savestate] test: savestate_files_path_outside_refused passed'
+         '[savestate] refused: R_FILES names a path outside the game and save-state folders')
 STOP='[ffnx] STOP: game called gfx::lock'
 for b in $A $C $B; do
   run_one $b "$SS/n" 0 "$@";   expect "stop point at $b" "$STOP"
@@ -277,8 +296,8 @@ done
 run_one $A "$SS/a" 1 "$@";     expect "save slot 99 at $A" "[savestate] saved slot 99"
 run_one $B "$SS/b" 1 "$@";     expect "save slot 99 at $B" "[savestate] saved slot 99"
 run_one $C "$SS/c" 1 "$@";     expect "save slot 99 at $C" "[savestate] saved slot 99"
-run_one $B "$SS/a" 1 "$@";     expect "load slot 99 saved at $A, at $B" "[savestate] loaded slot 99, checksum ok" "$REFUSED1" "$REFUSED2" "$REFUSED3"
-run_one $C "$SS/a" 1 "$@";     expect "load slot 99 saved at $A, at $C" "[savestate] loaded slot 99, checksum ok" "$REFUSED1" "$REFUSED2" "$REFUSED3"
+run_one $B "$SS/a" 1 "$@";     expect "load slot 99 saved at $A, at $B" "[savestate] loaded slot 99, checksum ok" "${REFUSED[@]}"
+run_one $C "$SS/a" 1 "$@";     expect "load slot 99 saved at $A, at $C" "[savestate] loaded slot 99, checksum ok" "${REFUSED[@]}"
 for o in b c; do
   other=$B; [ $o = c ] && other=$C
   set +e
@@ -288,6 +307,8 @@ for o in b c; do
   if [ "$rc" = 0 ]; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
   SUMMARY+=("$ok  ss_compare: state saved at $A vs at $other  ($SS/compare-a-$o.txt)")
 done
+# after the comparisons: the refusals at the third base too
+run_one $A "$SS/c" 1 "$@";     expect "load slot 99 saved at $C, at $A" "[savestate] loaded slot 99, checksum ok" "${REFUSED[@]}"
 echo
 echo "[run_headless_mac] --all-bases summary (states in $SS):"
 printf '  %s\n' "${SUMMARY[@]}"

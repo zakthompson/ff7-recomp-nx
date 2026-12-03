@@ -324,6 +324,41 @@ void files_restore(void *, const void *data, size_t n) {
         g_files_restored.push_back(std::move(f));
     }
 }
+// Before anything is loaded (M3 Task 6 fix round 1): each entry whole, its mode one FFNx records (ff7/file.cpp
+// open_file: "rb", "r", "wb", "w+b", "r+b"; a load reopens a 'w' mode as "r+b", never emptying the file), its path
+// under the game or save-state folder, and its block inside guest memory (the reopen writes the FILE* there).
+int files_refuse(const char *reason, const char **why) {
+    std::fprintf(stderr, "[savestate] refused: ffnx-files %s\n", reason);
+    *why = "damaged (ffnx-files: an open file the state cannot name)";
+    return -1;
+}
+constexpr uint64_t LGP_FILE_BYTES = 24;   // ff7/file.cpp struct lgp_file (private there) on a 64-bit host
+bool ffnx_mode_ok(const std::string &m) { return m == "rb" || m == "r" || m == "wb" || m == "w+b" || m == "r+b"; }
+int files_check(void *, const void *data, size_t n, const char **why) {
+    const uint8_t *p = (const uint8_t *)data, *end = p + n;
+    if (n < 4 || p[0] != 1) return files_refuse("has an unknown version", why);
+    p += 4;
+    while (p < end) {
+        if (end - p < 16) return files_refuse("ends inside an entry", why);
+        uint32_t v[4];
+        std::memcpy(v, p, 16); p += 16;
+        if (v[2] == 0 || v[2] > 7) return files_refuse("has a mode of a bad length", why);
+        if (v[3] == 0 || v[3] > 1023) return files_refuse("has an empty or overlong path", why);
+        if ((size_t)(end - p) < (size_t)v[2] + v[3]) return files_refuse("has a path past the record's end", why);
+        const std::string mode((const char *)p, v[2]), path((const char *)p + v[2], v[3]);
+        p += v[2] + v[3];
+        if (mode.find('\0') != std::string::npos || path.find('\0') != std::string::npos) return files_refuse("has a NUL inside a mode or path", why);
+        if (!ffnx_mode_ok(mode)) return files_refuse("has a mode FFNx does not open files with", why);
+        const char *r = nullptr;
+        if (!ff7_savestate_file_allowed(path.c_str(), &r)) {
+            char reason[200];
+            std::snprintf(reason, sizeof reason, "names %s (\"%.120s\")", r, path.c_str());
+            return files_refuse(reason, why);
+        }
+        if (!v[0] || !ff7_savestate_guest_range_ok(v[0], LGP_FILE_BYTES)) return files_refuse("has a file block outside guest memory", why);
+    }
+    return 0;
+}
 void files_after_load(void *) {
     if (!g_files_record) {
         // A state made before 1.1.60 has no list. The one file FF7 1.02 keeps open all game is
@@ -341,7 +376,7 @@ void files_after_load(void *) {
     g_files_restored.clear();
     g_files_record = false;
 }
-const ff7_savestate_hook g_files_hook = { "ffnx-files", nullptr, files_save, files_before_load, files_restore, files_after_load };
+const ff7_savestate_hook g_files_hook = { "ffnx-files", nullptr, files_save, files_before_load, files_restore, files_after_load, files_check };
 
 struct Register {
     Register() { ff7_savestate_register(&g_hook); ff7_savestate_register(&g_facial_hook); ff7_savestate_register(&g_scene_hook); ff7_savestate_register(&g_prompts_hook);

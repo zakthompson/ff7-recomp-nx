@@ -57,7 +57,18 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_mixer_on;
 static int g_trace;
 
-static voice *voice_of(uint32_t obj) { return &g_voices[*(uint32_t *)FF7_COM_STATE(obj)]; }
+/* The voice a buffer object names: its index lives in guest memory (a save state, or a damaged
+ * object, can hold anything), so one out of range is said once and treated as no voice: a
+ * zeroed scratch voice the mixer never plays (M3 Task 6 fix round 1). */
+static voice g_no_voice;
+static voice *voice_of(uint32_t obj) {
+    const uint32_t i = *(uint32_t *)FF7_COM_STATE(obj);
+    if (i < MAX_VOICES) return &g_voices[i];
+    static int said;
+    if (!said) { said = 1; fprintf(stderr, "[dsound] buffer 0x%08X names voice %u (of %d): treated as no voice\n", obj, i, MAX_VOICES); }
+    memset(&g_no_voice, 0, sizeof g_no_voice);
+    return &g_no_voice;
+}
 
 static float db100_to_gain(int32_t v) { return v <= -10000 ? 0.0f : powf(10.0f, (float)v / 2000.0f); }
 static void voice_gains(voice *v) {

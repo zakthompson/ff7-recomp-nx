@@ -524,7 +524,7 @@ unverified console behaviour is marked provisional in the ledger until its queue
   - `void ff7_quickmenu_frame(void)`, called from `ff7_companion_frame()` on NX after the boosters;
   - `int ff7_quickmenu_open(void)`.
 - Menu items, in this order (spec §6.8):
-  1. Save state (slot picker, 0–9);
+  1. Save state (slot picker, 1–10);
   2. Load state;
   3. Speed 1x/2x/3x;
   4. Random battles on/off;

@@ -50,7 +50,9 @@ static atomic_int g_game_started;
 static void game_thread(void *arg)
 {
     (void)arg;
-    /* the host stack depth a save state must match is measured from this frame, the same in every launch (M3 Task 6) */
+    /* the host stack depth a save state must match is measured from this frame, the same in every launch (M3 Task 6).
+     * PROVISIONAL until Q-M3-4: that this frame sits at the same depth in game_thread's stack every launch (libnx
+     * threads start at a fixed frame); the console's cross-launch depth lines confirm it. */
     ff7_savestate_set_stack_top(__builtin_frame_address(0));
     nx_logf("nx: game thread: ff7_boot_and_run(\"%s\")", NX_GAME_DIR);
     g_game_rc = ff7_boot_and_run(NX_GAME_DIR);

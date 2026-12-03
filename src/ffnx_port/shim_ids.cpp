@@ -27,6 +27,8 @@
 // (ss_check). So with these keys a state loads only once this run has made every function it
 // uses; one taken where the game had made more (a battle's callbacks) is refused, not crashed.
 #if defined(__SWITCH__) && !defined(FF7_SHIM_BASE_SYMBOL)
+/* PROVISIONAL until Q-M3-4: that __start__ is the NRO's load base (libounce's switch.ld), so an offset from it is the
+ * same launch to launch; the console's cross-launch load confirms it. */
 #define FF7_SHIM_BASE_SYMBOL __start__
 #endif
 #ifndef FF7_SHIM_BASE_SYMBOL
@@ -295,6 +297,7 @@ int resolve(const Entry &e, void **fn, uint32_t (**pool)(void *, uint32_t)) {
 int ss_check(void *, const void *data, size_t n, const char **why) {
     std::vector<Entry> es;
     if (!parse(data, n, es)) { *why = "damaged (its list of host functions)"; return -1; }
+    std::fprintf(stderr, "[shims] made %zu (at the load's check; the state lists %zu)\n", made().size(), es.size());
     for (const Entry &e : es) {
         void *fn;
         uint32_t (*pool)(void *, uint32_t);
@@ -332,3 +335,7 @@ const ff7_savestate_hook g_hook = { "ffnx-shims", nullptr, ss_save, nullptr, ss_
 struct Register { Register() { ff7_savestate_register(&g_hook); } } g_register;
 
 }  // namespace
+
+// M3-R23: how many host functions this run has made so far (the cross-launch gap: a state lists the ones its run made;
+// a run that has made fewer refuses it). Logged by tests as "[shims] made N".
+extern "C" size_t ff7_shims_made(void) { return made().size(); }
