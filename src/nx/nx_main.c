@@ -8,10 +8,12 @@
 #include "nx_log.h"
 #include "nx_startup.h"
 #include "ff7_boot.h"
+#include <errno.h>
 #include <inttypes.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <switch.h>
@@ -19,6 +21,7 @@
 #define GAME_STACK (64u * 1024 * 1024)
 #define GAME_PRIO 0x2C
 #define GAME_CORE 1
+#define TEARDOWN_LIMIT_S 15   /* ff7_teardown plus a 1 s wait for each thread still running */
 
 static atomic_int g_game_done;
 static int g_game_rc;
@@ -29,6 +32,7 @@ static void game_thread(void *arg)
     nx_logf("nx: game thread: ff7_boot_and_run(\"%s\")", NX_GAME_DIR);
     g_game_rc = ff7_boot_and_run(NX_GAME_DIR);
     nx_logf("nx: game thread: ff7_boot_and_run returned %d", g_game_rc);
+    nx_exit_teardown("the game returned");   /* the engine's threads end on this thread, before main joins it */
     atomic_store(&g_game_done, 1);
 }
 
@@ -56,6 +60,16 @@ int main(int argc, char **argv)
         nx_fatal(msg);
     }
     nx_logf("nx: game files present in %s (ff7_en.exe, kernel, menu, sound, shaders, FFNx.toml)", NX_GAME_DIR);
+    /* the game's save folder (C:\FF7\save): FFNx changes into it at the menu. The stage step makes it, but an FTP sync
+     * sends files only, so an empty one may never reach the card. */
+    {
+        struct stat st;
+        const char *save = NX_GAME_DIR "/save";
+        if (stat(save, &st) != 0) {
+            if (mkdir(save, 0777) == 0) nx_logf("nx: %s was missing: made", save);
+            else nx_logf("nx: %s is missing and could not be made (errno %d): the game cannot save", save, errno);
+        }
+    }
 
     Thread th;
     Result rc = threadCreate(&th, game_thread, NULL, NULL, GAME_STACK, GAME_PRIO, GAME_CORE);
@@ -64,6 +78,7 @@ int main(int argc, char **argv)
         snprintf(msg, sizeof msg, "Could not create the game thread (0x%x).", (unsigned)rc);
         nx_fatal(msg);
     }
+    nx_exit_set_game_thread(th.handle);
     rc = threadStart(&th);
     if (R_FAILED(rc)) {
         char msg[96];
@@ -79,6 +94,13 @@ int main(int argc, char **argv)
             /* The game thread still runs: no exit() (atexit handlers and static destructors under a live engine).
              * Everything durable is flushed, the marker removed, and the process ends (M2-R22). */
             nx_logf("nx: the system asked the program to exit while the game runs: ending the process");
+            nx_log_sync_game();
+            nx_log_close();
+            svcExitProcess();
+        }
+        if (nx_exit_teardown_overdue(TEARDOWN_LIMIT_S)) {
+            /* the game thread's teardown (bgfx::shutdown, a join) is stuck: nothing else will end the process */
+            nx_logf("nx: the teardown on the game thread has not finished after %d s: ending the process", TEARDOWN_LIMIT_S);
             nx_log_sync_game();
             nx_log_close();
             svcExitProcess();

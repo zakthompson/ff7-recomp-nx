@@ -4,6 +4,7 @@
 #include "nx_display.h"
 #include "nx_files.h"
 #include "nx_exit_handoff.h"
+#include "nx_thread_reg.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -271,14 +272,74 @@ static int test_nx_exit_handoff(void)
     return 0;
 }
 
-/* M2-R32: back to the loader only when the main thread is alone; otherwise (or uncounted) the process ends */
+/* M2-R34: the threads the game NRO made (--wrap=threadCreate/threadClose), and how its exit ends */
+static nx_thread_rec rec(void *t, uint32_t h, uint64_t tid)
+{
+    nx_thread_rec r;
+    memset(&r, 0, sizeof r);
+    r.thread = t;
+    r.handle = h;
+    r.tid = tid;
+    r.creator[0] = 0x100 + tid;
+    r.entry = 0x200 + tid;
+    return r;
+}
+
+static int test_nx_thread_reg(void)
+{
+    static nx_thread_reg reg;   /* zero: empty */
+    int a = 0, b = 0, c = 0, d = 0;
+    nx_thread_rec ra = rec(&a, 10, 1), rb = rec(&b, 11, 2), rc = rec(&c, 12, 3);
+    CHECK(nx_thread_reg_add(&reg, &ra) == 0 && nx_thread_reg_add(&reg, &rb) == 0 && nx_thread_reg_add(&reg, &rc) == 0);
+    CHECK(reg.created == 3);
+    CHECK(nx_thread_reg_mark_parked(&reg, 11) == 1);                 /* b posted an exit and parks */
+    CHECK(nx_thread_reg_mark_parked(&reg, 99) == 0);                 /* not ours */
+    CHECK(nx_thread_reg_remove(&reg, &a) == 1);                      /* threadClose(&a) */
+    CHECK(nx_thread_reg_remove(&reg, &a) == 0);
+    CHECK(nx_thread_reg_remove(&reg, &d) == 0);
+    nx_thread_rec snap[8];
+    int overflow = -1;
+    const int n = nx_thread_reg_snapshot(&reg, snap, 8, &overflow);
+    CHECK(n == 2 && overflow == 0);
+    CHECK(snap[0].thread == &b && snap[0].parked && snap[1].thread == &c && !snap[1].parked);   /* order kept */
+    nx_thread_rec one[1];
+    CHECK(nx_thread_reg_snapshot(&reg, one, 1, &overflow) == 1 && overflow == 1);   /* more than fit: said */
+    nx_thread_rec rd = rec(&d, 13, 4);
+    rd.entry = rb.entry;                                             /* d: b's entry, another caller: its own kind */
+    CHECK(nx_thread_reg_add(&reg, &rd) == 0);
+    nx_thread_rec rd2 = rd;
+    rd2.thread = &a;                                                 /* the same kind again (a's struct reused) */
+    CHECK(nx_thread_reg_add(&reg, &rd2) == 0 && nx_thread_reg_remove(&reg, &a) == 1);
+    nx_thread_kind kinds[8];
+    uint32_t om = 9, oc = 9;
+    CHECK(nx_thread_reg_kinds(&reg, kinds, 8, &om, &oc) == 4 && om == 0 && oc == 0);
+    CHECK(kinds[0].entry == ra.entry && kinds[0].made == 1 && kinds[0].closed == 1);   /* a: made, closed */
+    CHECK(kinds[1].made == 1 && kinds[1].closed == 0 && kinds[2].made == 1);
+    CHECK(kinds[3].entry == rb.entry && kinds[3].creator[0] == rd.creator[0] && kinds[3].made == 2 && kinds[3].closed == 1);
+
+    static nx_thread_reg full;
+    for (int i = 0; i < NX_THREAD_REG_MAX; i++) {
+        nx_thread_rec r = rec((char *)&full + i, (uint32_t)i, (uint64_t)i);
+        CHECK(nx_thread_reg_add(&full, &r) == 0);
+    }
+    nx_thread_rec r = rec(&d, 1, 1);
+    CHECK(nx_thread_reg_add(&full, &r) == -1 && full.overflow);      /* untracked from here: never "all ended" */
+    nx_thread_kind k1[1];
+    CHECK(nx_thread_reg_kinds(&full, k1, 1, &om, &oc) == 1 && full.nkinds == NX_THREAD_KINDS);
+    CHECK(om == NX_THREAD_REG_MAX - NX_THREAD_KINDS);   /* kinds past the table counted apart (the 257th is kind 1) */
+    return 0;
+}
+
 static int test_nx_exit_decision(void)
 {
-    CHECK(nx_exit_decision(1) == NX_EXIT_TO_LOADER);      /* main alone */
-    CHECK(nx_exit_decision(2) == NX_EXIT_END_PROCESS);    /* a parked game thread, a render thread, a timer... */
-    CHECK(nx_exit_decision(40) == NX_EXIT_END_PROCESS);
-    CHECK(nx_exit_decision(-1) == NX_EXIT_END_PROCESS);   /* svcGetThreadList not hinted or failed: not known */
-    CHECK(nx_exit_decision(0) == NX_EXIT_END_PROCESS);    /* the caller is always listed: 0 is a bad count */
+    nx_thread_tally t;
+    CHECK(nx_exit_decision(NULL, 0, 0, &t) == NX_EXIT_TO_LOADER && t.live == 0);   /* no thread ever made */
+    const int ended[] = { NX_THR_ENDED, NX_THR_GONE, NX_THR_PARKED, NX_THR_ENDED };
+    CHECK(nx_exit_decision(ended, 4, 0, &t) == NX_EXIT_TO_LOADER);   /* the parked one exits on the way out */
+    CHECK(t.ended == 2 && t.gone == 1 && t.parked == 1 && t.live == 0);
+    const int one_live[] = { NX_THR_ENDED, NX_THR_LIVE, NX_THR_PARKED };
+    CHECK(nx_exit_decision(one_live, 3, 0, &t) == NX_EXIT_END_PROCESS && t.live == 1);   /* bgfx's render thread... */
+    CHECK(nx_exit_decision(ended, 4, 1, &t) == NX_EXIT_END_PROCESS); /* the registry overflowed: not known */
     return 0;
 }
 
@@ -298,6 +359,7 @@ int main(void)
     fails += test_nx_focus_park();
     fails += test_nx_required_files();
     fails += test_nx_exit_handoff();
+    fails += test_nx_thread_reg();
     fails += test_nx_exit_decision();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;

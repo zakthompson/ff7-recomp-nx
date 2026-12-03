@@ -160,20 +160,42 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
     `svcExitProcess`.
   - `nx_fatal` off the main thread shows the error applet (in Application mode) or logs only,
     then takes the same route.
-- **Back to hbmenu only when the main thread is alone (M2-R32):** after exit's handlers run,
-  threads may still be alive: a parked one, bgfx's render thread, the mm timers, the mods
-  threads. libnx releases only exited threads, and once the loader reuses the memory, the next
-  wakeup of any of them crashes.
-  - `nx_log_close` (the last atexit handler) counts this process's threads with
-    `svcGetThreadList` (only when the loader hints that svc). It logs
-    `nx: exit: N other thread(s) alive -> svcExitProcess (HOME menu)` or
-    `nx: exit: the main thread is alone -> return to hbloader`, and stores the decision.
-  - `__wrap__exit` on the main thread follows the decision. `_exit` or `abort` called directly
-    skip atexit, so they count there, without logging.
-  - Uncounted (not hinted, or failed) means `svcExitProcess`. Horizon can't end another
-    thread; making every thread stop in order is M3 work.
+- **Back to hbmenu with no thread left running (M2-R32, M2-R34):** after exit's handlers run,
+  any thread still alive would crash on its next wakeup once the loader reuses the memory, and
+  under title takeover `svcExitProcess` shows the system error dialog. `svcGetThreadList` is
+  not hinted for NROs on the Switch 2 (console run 1), so the NRO tracks its threads itself.
+  - The game NRO links with `--wrap=threadCreate,--wrap=threadClose,--wrap=pthread_create`.
+    libounce's pthread runs on `threadCreate`, so std::thread, `bx::Thread` and Mesa's threads
+    are seen too. `nx_thread_reg.c` (tested on the Mac) keeps every thread not yet closed, and an
+    inventory by creator (entry point and calling chain, as NRO offsets for `addr2line`).
+  - Threads the NRO makes: the game thread (`nx_main`), the audren feeder, bgfx's render thread
+    (`bx::Thread`), std::thread (mods, hext, FFNx's BC decode pool, DirectXTex), save-state jobs,
+    Mesa's (`mesa_c11_thrd_create`), and the crash watchers (only with FF7_WATCH, FF7_MEMDIFF
+    or FF7_WATCHDOG). win32_compat's multimedia timers are not linked: FFNx never sets one, and
+    the game's `timeSetEvent` (ff7_winmm.c) is polled, with no thread.
+  - **Teardown, on the game thread:** an `exit` or `_exit` there, and the game's return, run
+    `nx_exit_teardown` first. It calls `ff7_teardown` (ff7_boot.c), which:
+    - closes the audio output, joining the feeder;
+    - stops FFNx's timers;
+    - runs FFNx's `common_cleanup` once (nx-0009): ff7sound.cfg, the audio engine, then
+      `bgfx::shutdown`, which joins the render thread.
+
+    Then every other registered thread is awaited, 1 s each. `test_title` calls `ff7_teardown`
+    itself, so the Mac runs it too. `abort` skips the teardown. A teardown still running after
+    15 s ends the process from the pump.
+  - **The way out:** at log close (the last atexit handler), the parked threads see a "leaving"
+    flag (polled every 10 ms) and call `threadExit`. Main waits for each (300 ms) and closes it,
+    which unmaps its stack (the game thread's handle is `nx_main`'s `th`). Main then checks
+    every remaining thread's handle and logs the inventory and the decision:
+    `nx: exit: all N thread(s) made have ended ... -> return to hbloader`, or each thread still
+    running and `-> svcExitProcess (HOME menu)`.
+  - Going back to the loader, ended but unclosed threads (detached pthreads) are closed too, so
+    no stack stays mapped. `__wrap__exit` follows the decision. `_exit`/`abort` straight on main
+    decide there, without logging.
   - `nx_log_close` is idempotent across threads (atomic exchange). audren's close waits at most
-    1 s for its feeder; a feeder still running is left alone and logged.
+    1 s for its feeder.
+- **Save folder:** `game/save` (the game's `C:\FF7\save`) is made by `stage_sd.py stage` and,
+  when missing, by the NRO at start (logged): an FTP sync sends files only.
 - **Logs before main and FFNx.log:**
   - A failure in FFNx's guest static block (static initialisation, before `nx_startup` opens
     nx.log) appends one fsynced line with its rc to `nx.log` before aborting. The next boot's

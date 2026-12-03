@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Builds and runs tests/nx/test_nx_pure.c on the host: src/nx/nx_pure.c, nx_pad_map.c, nx_display.c, nx_files.c and nx_exit_handoff.c (heap split, launch check, env.txt
-# loader, pad/keyboard mapping, display/focus steps, the game files check, the exit hand-off; no Horizon includes). Output goes to build/test_nx_pure.
+# Builds and runs tests/nx/test_nx_pure.c on the host: src/nx/nx_pure.c, nx_pad_map.c, nx_display.c, nx_files.c, nx_exit_handoff.c and nx_thread_reg.c (heap split, launch check, env.txt
+# loader, pad/keyboard mapping, display/focus steps, the game files check, the exit hand-off, the thread registry; no Horizon includes). Output goes to build/test_nx_pure.
 # usage: bash tools/test_nx_pure.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 O="$ROOT/build/test_nx_pure"; mkdir -p "$O"
 CC="${CC:-clang}"
-"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/nx" "$ROOT/src/nx/nx_pure.c" "$ROOT/src/nx/nx_pad_map.c" "$ROOT/src/nx/nx_display.c" "$ROOT/src/nx/nx_files.c" "$ROOT/src/nx/nx_exit_handoff.c" "$ROOT/tests/nx/test_nx_pure.c" -o "$O/test_nx_pure"
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/nx" "$ROOT/src/nx/nx_pure.c" "$ROOT/src/nx/nx_pad_map.c" "$ROOT/src/nx/nx_display.c" "$ROOT/src/nx/nx_files.c" "$ROOT/src/nx/nx_exit_handoff.c" "$ROOT/src/nx/nx_thread_reg.c" "$ROOT/tests/nx/test_nx_pure.c" -o "$O/test_nx_pure"
 "$O/test_nx_pure"

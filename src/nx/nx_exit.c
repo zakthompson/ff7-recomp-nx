@@ -1,10 +1,16 @@
-/* exit, _exit and abort on the game NRO (M2-R30): see nx_exit.h. */
+/* exit, _exit and abort on the game NRO (M2-R30), the game's threads and the way back to hbmenu (M2-R34): see
+ * nx_exit.h. */
 #include "nx_exit.h"
 #include "nx_exit_handoff.h"
 #include "nx_launch.h"
 #include "nx_log.h"
+#include "nx_thread_reg.h"
+#include "ff7_boot.h"
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 #include <switch.h>
 
@@ -14,75 +20,193 @@ _Noreturn void __real_abort(void);
 _Noreturn void __wrap_exit(int code);
 _Noreturn void __wrap__exit(int code);
 _Noreturn void __wrap_abort(void);
+Result __real_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_mem, size_t stack_sz, int prio, int cpuid);
+Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_mem, size_t stack_sz, int prio, int cpuid);
+Result __real_threadClose(Thread *t);
+Result __wrap_threadClose(Thread *t);
+int __real_pthread_create(pthread_t *th, const pthread_attr_t *attr, void *(*start)(void *), void *arg);
+int __wrap_pthread_create(pthread_t *th, const pthread_attr_t *attr, void *(*start)(void *), void *arg);
 void nx_exit_decide_at_log_close(void);
 
-#define TAKE_LIMIT_S 3    /* the main thread's pump looks every 10 ms */
-#define EXIT_LIMIT_S 10   /* exit on the main thread: atexit (audio, window, heap, logs) and static destructors */
+#define TAKE_LIMIT_S 3       /* the main thread's pump looks every 10 ms */
+#define EXIT_LIMIT_S 10      /* exit on the main thread: atexit (audio, window, heap, logs) and static destructors */
+#define JOIN_MS 1000         /* the teardown's wait for each thread still running */
+#define PARKED_MS 300        /* the way out's wait for a parked thread to leave */
+#define CREATE_LOG_MAX 32    /* thread creations logged one by one (the inventory at exit counts all of them) */
+#define NS_PER_MS 1000000ull
 
 static nx_exit_handoff g_handoff;   /* zero: idle */
 static atomic_int g_exiting;        /* the main thread is in exit: its atexit handlers run */
 static atomic_int g_decision;       /* NX_EXIT_TO_LOADER or NX_EXIT_END_PROCESS once taken, 0 before */
-
-#define SVC_GET_THREAD_LIST 0x66
-
-/* This process's live threads, the caller included; -1 (and why) when they cannot be counted. svcGetThreadList is
- * privileged: it is called only when the loader hints it. */
-static int32_t count_threads(const char **why, Result *rc)
-{
-    *rc = 0;
-    if (!envIsSyscallHinted(SVC_GET_THREAD_LIST)) {
-        *why = "svcGetThreadList is not available to this program";
-        return -1;
-    }
-    s32 n = 0;
-    u64 tids[64];   /* only the count matters: the kernel counts past max_tids */
-    *rc = svcGetThreadList(&n, tids, 64, CUR_PROCESS_HANDLE);
-    if (R_FAILED(*rc)) {
-        *why = "svcGetThreadList failed";
-        return -1;
-    }
-    return n;
-}
-
-/* How the process ends (M2-R32): counted now, stored for __wrap__exit, logged when log is set. */
-static int decide(int log)
-{
-    const char *why = "";
-    Result rc;
-    const int32_t n = count_threads(&why, &rc);
-    const int d = nx_exit_decision(n);
-    if (log) {
-        if (n < 0)
-            nx_logf("nx: exit: threads not counted (%s, rc 0x%x) -> svcExitProcess (HOME menu)", why, (unsigned)rc);
-        else if (d == NX_EXIT_TO_LOADER)
-            nx_logf("nx: exit: the main thread is alone -> return to hbloader");
-        else
-            nx_logf("nx: exit: %d other thread(s) alive -> svcExitProcess (HOME menu)", (int)(n - 1));
-    }
-    atomic_store(&g_decision, d);
-    return d;
-}
-
-/* nx_log_close's hook (nx_log.c, a weak reference): it runs last of the atexit handlers, so this is the end of exit's
- * work on the main thread, and the log is still open. Elsewhere (the watchdog, the applet's exit request, the heap
- * restore's failure: all end in svcExitProcess themselves) it does nothing. */
-void nx_exit_decide_at_log_close(void)
-{
-    if (atomic_load(&g_exiting) && nx_on_main_thread()) decide(1);
-}
-
-int nx_exit_pending(int *code)
-{
-    return nx_exit_handoff_take(&g_handoff, armGetSystemTick(), code);
-}
+static atomic_int g_leaving;        /* the main thread is on its way back to the loader: parked threads exit */
+static atomic_int g_torn;           /* the teardown ran (once) */
+static atomic_ullong g_teardown_since;   /* tick the teardown began, 0 when none runs */
+static atomic_uint g_game_handle;   /* the game thread (nx_main): the engine's and bgfx's API thread */
+static nx_thread_reg g_threads;
 
 /* The caller's address as an offset into the NRO (its text starts the module, so nm's addresses match). */
 static uint64_t module_offset(uintptr_t at)
 {
     MemoryInfo mi;
     u32 pi;
-    if (R_FAILED(svcQueryMemory(&mi, &pi, at))) return 0;
+    if (!at || R_FAILED(svcQueryMemory(&mi, &pi, at))) return 0;
     return at - mi.addr;
+}
+
+/* Return addresses up the frame-record chain from fp (NRO offsets), as far as it stays inside fp's stack mapping. */
+static void callers(uintptr_t fp, uint64_t out[NX_THREAD_CALLERS])
+{
+    memset(out, 0, sizeof(uint64_t) * NX_THREAD_CALLERS);
+    MemoryInfo mi;
+    u32 pi;
+    if (!fp || R_FAILED(svcQueryMemory(&mi, &pi, fp))) return;
+    const uintptr_t lo = mi.addr, hi = mi.addr + mi.size;
+    for (int i = 0; i < NX_THREAD_CALLERS; i++) {
+        if (fp < lo || fp + 16 > hi || (fp & 15)) return;
+        const uintptr_t next = ((const uintptr_t *)fp)[0], lr = ((const uintptr_t *)fp)[1];
+        out[i] = module_offset(lr);
+        if (next <= fp) return;
+        fp = next;
+    }
+}
+
+static const char *kind_text(char *buf, size_t n, uint64_t entry, const uint64_t c[NX_THREAD_CALLERS])
+{
+    snprintf(buf, n, "entry +0x%llx, made from +0x%llx < +0x%llx < +0x%llx < +0x%llx", (unsigned long long)entry,
+             (unsigned long long)c[0], (unsigned long long)c[1], (unsigned long long)c[2], (unsigned long long)c[3]);
+    return buf;
+}
+
+/* ---- the thread registry: every threadCreate / threadClose of the game NRO (M2-R34) ---- */
+
+/* pthread_create (pthreads, std::thread, bx::Thread) is threadCreate underneath (libounce's newlib glue): its start
+ * routine and caller chain are kept here for the threadCreate it then makes on this thread. */
+static __thread void *t_pending_start;
+static __thread uint64_t t_pending_callers[NX_THREAD_CALLERS];
+static __thread int t_pending;
+
+int __wrap_pthread_create(pthread_t *th, const pthread_attr_t *attr, void *(*start)(void *), void *arg)
+{
+    t_pending_start = (void *)start;
+    callers((uintptr_t)__builtin_frame_address(0), t_pending_callers);
+    t_pending = 1;
+    const int rc = __real_pthread_create(th, attr, start, arg);
+    t_pending = 0;
+    return rc;
+}
+
+Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_mem, size_t stack_sz, int prio, int cpuid)
+{
+    nx_thread_rec r;
+    memset(&r, 0, sizeof r);
+    if (t_pending) {
+        r.entry = module_offset((uintptr_t)t_pending_start);
+        memcpy(r.creator, t_pending_callers, sizeof r.creator);
+        t_pending = 0;
+    } else {
+        r.entry = module_offset((uintptr_t)entry);
+        callers((uintptr_t)__builtin_frame_address(0), r.creator);
+    }
+    const Result rc = __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid);
+    if (R_FAILED(rc)) return rc;
+    r.thread = t;
+    r.handle = t->handle;
+    if (R_FAILED(svcGetThreadId(&r.tid, t->handle))) r.tid = 0;
+    const int full = nx_thread_reg_add(&g_threads, &r);
+    const uint32_t made = g_threads.created;
+    if (made <= CREATE_LOG_MAX || full) {
+        char k[160];
+        nx_logf("nx: thread %u made: id %llu, %s, stack %zu KB, priority 0x%x, core %d%s%s", (unsigned)made,
+                (unsigned long long)r.tid, kind_text(k, sizeof k, r.entry, r.creator), stack_sz >> 10, prio, cpuid,
+                full ? " (registry FULL: this one is not tracked)" : "",
+                made == CREATE_LOG_MAX ? " (the last one logged; the inventory at exit counts the rest)" : "");
+    }
+    return rc;
+}
+
+Result __wrap_threadClose(Thread *t)
+{
+    nx_thread_reg_remove(&g_threads, t);
+    return __real_threadClose(t);
+}
+
+/* What the kernel says of r now. */
+static int thread_state(const nx_thread_rec *r)
+{
+    if (r->parked) return NX_THR_PARKED;
+    u64 tid = 0;
+    if (R_FAILED(svcGetThreadId(&tid, r->handle)) || (r->tid && tid != r->tid)) return NX_THR_GONE;
+    return R_SUCCEEDED(svcWaitSynchronizationSingle(r->handle, 0)) ? NX_THR_ENDED : NX_THR_LIVE;
+}
+
+static void log_inventory(void)
+{
+    static nx_thread_kind kinds[NX_THREAD_KINDS];
+    uint32_t om, oc;
+    const int n = nx_thread_reg_kinds(&g_threads, kinds, NX_THREAD_KINDS, &om, &oc);
+    nx_logf("nx: threads: %u made in all, %d kind(s) by creator (offsets: aarch64-none-elf-addr2line -f -e ff7-recomp-nx.elf)",
+            (unsigned)g_threads.created, n);
+    for (int i = 0; i < n; i++) {
+        char k[160];
+        nx_logf("nx: threads:   %u made, %u closed: %s", (unsigned)kinds[i].made, (unsigned)kinds[i].closed,
+                kind_text(k, sizeof k, kinds[i].entry, kinds[i].creator));
+    }
+    if (om) nx_logf("nx: threads:   %u made, %u closed: other kinds (past the table)", (unsigned)om, (unsigned)oc);
+}
+
+/* ---- the teardown on the game thread (M2-R34) ---- */
+
+void nx_exit_set_game_thread(uint32_t handle)
+{
+    atomic_store(&g_game_handle, handle);
+}
+
+static int on_game_thread(void)
+{
+    const uint32_t g = atomic_load(&g_game_handle);
+    return g && g == threadGetCurHandle();
+}
+
+void nx_exit_teardown(const char *why)
+{
+    if (atomic_exchange(&g_torn, 1)) return;
+    const u64 t0 = armGetSystemTick(), freq = armGetSystemTickFreq();
+    atomic_store(&g_teardown_since, t0 | 1);
+    nx_logf("nx: teardown on the game thread (%s): the engine's threads stop here (src/host/ff7_boot.c ff7_teardown)", why);
+    nx_log_sync_game();
+    ff7_teardown(why);
+    /* then every other thread still running, each awaited at most JOIN_MS (the main thread is not registered) */
+    static nx_thread_rec snap[NX_THREAD_REG_MAX];
+    int overflow;
+    const int n = nx_thread_reg_snapshot(&g_threads, snap, NX_THREAD_REG_MAX, &overflow);
+    const Handle self = threadGetCurHandle();
+    int waited = 0, left = 0;
+    for (int i = 0; i < n; i++) {
+        if (snap[i].handle == self || thread_state(&snap[i]) != NX_THR_LIVE) continue;
+        waited++;
+        if (R_SUCCEEDED(svcWaitSynchronizationSingle(snap[i].handle, JOIN_MS * NS_PER_MS))) continue;
+        left++;
+        char k[160];
+        nx_logf("nx: teardown: thread id %llu still runs after %d ms (%s): left running",
+                (unsigned long long)snap[i].tid, JOIN_MS, kind_text(k, sizeof k, snap[i].entry, snap[i].creator));
+    }
+    atomic_store(&g_teardown_since, 0);
+    nx_logf("nx: teardown done after %llu ms: %d other thread(s) awaited, %d still running",
+            (unsigned long long)((armGetSystemTick() - t0) * 1000 / freq), waited, left);
+    nx_log_sync_game();
+}
+
+int nx_exit_teardown_overdue(unsigned seconds)
+{
+    const u64 since = atomic_load(&g_teardown_since);
+    return since && armGetSystemTick() - since >= (u64)seconds * armGetSystemTickFreq();
+}
+
+/* ---- the hand-off of an exit to the main thread (M2-R30) ---- */
+
+int nx_exit_pending(int *code)
+{
+    return nx_exit_handoff_take(&g_handoff, armGetSystemTick(), code);
 }
 
 static _Noreturn void park(const char *what, int code, void *lr)
@@ -91,13 +215,14 @@ static _Noreturn void park(const char *what, int code, void *lr)
     nx_logf("nx: %s(%d) on thread 0x%x, not the main thread, from %p (NRO +0x%llx): handing the exit to the main thread",
             what, code, (unsigned)threadGetCurHandle(), lr, (unsigned long long)module_offset(at));
     nx_log_sync_game();
-    if (!nx_exit_handoff_post(&g_handoff, code, armGetSystemTick())) {
-        nx_logf("nx: an exit is already handed to the main thread: this thread parks");
-        for (;;) svcSleepThread(1000ull * 1000 * 1000);
-    }
+    nx_thread_reg_mark_parked(&g_threads, threadGetCurHandle());
+    const int poster = nx_exit_handoff_post(&g_handoff, code, armGetSystemTick());
+    if (!poster) nx_logf("nx: an exit is already handed to the main thread: this thread parks");
     const u64 freq = armGetSystemTickFreq();
     for (;;) {
-        svcSleepThread(100ull * 1000 * 1000);
+        svcSleepThread(10 * NS_PER_MS);
+        if (atomic_load(&g_leaving)) threadExit();   /* the main thread awaits it and closes its handle */
+        if (!poster) continue;
         const int w = nx_exit_handoff_watch(&g_handoff, armGetSystemTick(), TAKE_LIMIT_S * freq, EXIT_LIMIT_S * freq);
         if (w == NX_EXIT_WAIT) continue;
         nx_logf(w == NX_EXIT_NOT_TAKEN ? "nx: the main thread did not take the exit within %d s: ending the process"
@@ -109,19 +234,99 @@ static _Noreturn void park(const char *what, int code, void *lr)
     }
 }
 
+/* exit or _exit off the main thread: on the game thread the engine's threads are stopped first (the game's own
+ * shutdown is skipped on this path), then the hand-off. abort skips the teardown: the state that aborted may be
+ * what the teardown would touch. */
+static _Noreturn void leave_off_main(const char *what, int code, void *lr)
+{
+    if (on_game_thread()) {
+        char why[48];
+        snprintf(why, sizeof why, "%s(%d)", what, code);
+        nx_exit_teardown(why);
+    }
+    park(what, code, lr);
+}
+
+/* ---- the way out on the main thread (M2-R32, M2-R34) ---- */
+
+/* Retires the parked threads (they exit once g_leaving is set; each is awaited, then closed, which unmaps its
+ * stack), measures the rest and takes the decision. With log set it is all logged (the log is still open). Going
+ * back to the loader, the threads that ended are closed too, so no stack stays mapped over memory it reuses. */
+static int decide(int log)
+{
+    static nx_thread_rec snap[NX_THREAD_REG_MAX];
+    static int state[NX_THREAD_REG_MAX];
+    if (log) log_inventory();
+    atomic_store(&g_leaving, 1);
+    int overflow;
+    int n = nx_thread_reg_snapshot(&g_threads, snap, NX_THREAD_REG_MAX, &overflow);
+    int stuck = 0;
+    for (int i = 0; i < n; i++) {
+        if (!snap[i].parked) continue;
+        if (R_SUCCEEDED(svcWaitSynchronizationSingle(snap[i].handle, PARKED_MS * NS_PER_MS))) {
+            threadClose((Thread *)snap[i].thread);
+            if (log) nx_logf("nx: exit: parked thread id %llu left and was closed", (unsigned long long)snap[i].tid);
+        } else {
+            stuck++;
+            if (log) nx_logf("nx: exit: parked thread id %llu did not leave within %d ms", (unsigned long long)snap[i].tid, PARKED_MS);
+        }
+    }
+    n = nx_thread_reg_snapshot(&g_threads, snap, NX_THREAD_REG_MAX, &overflow);
+    for (int i = 0; i < n; i++) {
+        state[i] = thread_state(&snap[i]);
+        if (state[i] == NX_THR_PARKED) state[i] = NX_THR_LIVE;   /* still registered after its wait: it did not leave */
+    }
+    nx_thread_tally t;
+    const int d = nx_exit_decision(state, n, overflow, &t);
+    if (log) {
+        for (int i = 0; i < n; i++) {
+            if (state[i] != NX_THR_LIVE) continue;
+            char k[160];
+            nx_logf("nx: exit: thread id %llu still running: %s", (unsigned long long)snap[i].tid,
+                    kind_text(k, sizeof k, snap[i].entry, snap[i].creator));
+        }
+        if (d == NX_EXIT_TO_LOADER)
+            nx_logf("nx: exit: all %u thread(s) made have ended (%d ended unclosed, %d no longer ours) -> return to hbloader",
+                    (unsigned)g_threads.created, t.ended, t.gone);
+        else
+            nx_logf("nx: exit: %d thread(s) still running%s -> svcExitProcess (HOME menu)", t.live,
+                    overflow ? ", and threads went untracked (registry full)" : "");
+    }
+    if (d == NX_EXIT_TO_LOADER) {
+        int closed = 0;
+        for (int i = 0; i < n; i++)
+            if (state[i] == NX_THR_ENDED) {
+                threadClose((Thread *)snap[i].thread);
+                closed++;
+            }
+        if (log && closed) nx_logf("nx: exit: %d ended thread(s) closed (their stacks unmapped)", closed);
+    }
+    (void)stuck;   /* a parked thread that did not leave is still registered, so it counts as running above */
+    atomic_store(&g_decision, d);
+    return d;
+}
+
+/* nx_log_close's hook (nx_log.c, a weak reference): it runs last of the atexit handlers, so this is the end of exit's
+ * work on the main thread, and the log is still open. Elsewhere (the watchdog, the applet's exit request, the heap
+ * restore's failure: all end in svcExitProcess themselves) it does nothing. */
+void nx_exit_decide_at_log_close(void)
+{
+    if (atomic_load(&g_exiting) && nx_on_main_thread() && !atomic_load(&g_decision)) decide(1);
+}
+
 _Noreturn void __wrap_exit(int code)
 {
     if (nx_on_main_thread()) {
         atomic_store(&g_exiting, 1);
         __real_exit(code);   /* atexit, static destructors, then _exit: __wrap__exit below */
     }
-    park("exit", code, __builtin_return_address(0));
+    leave_off_main("exit", code, __builtin_return_address(0));
 }
 
 /* The end of every exit on the main thread: exit's own (the decision already taken and logged at log close), or
- * _exit or abort called straight (atexit skipped: counted here, not logged, since abort may come with stdio's locks
- * held). Another thread still alive means svcExitProcess: returning to hbloader would let the loader reuse memory
- * those threads still run in (M2-R32). Horizon cannot end another thread from here; their orderly stop is M3. */
+ * _exit or abort called straight (atexit skipped: decided here, not logged, since abort may come with stdio's locks
+ * held). Any thread still running means svcExitProcess: returning to hbloader would let the loader reuse memory
+ * that thread still runs in (M2-R32, M2-R34). Horizon cannot end another thread from here. */
 _Noreturn void __wrap__exit(int code)
 {
     if (nx_on_main_thread()) {
@@ -130,7 +335,7 @@ _Noreturn void __wrap__exit(int code)
         if (d != NX_EXIT_TO_LOADER) svcExitProcess();
         __real__exit(code);
     }
-    park("_exit", code, __builtin_return_address(0));
+    leave_off_main("_exit", code, __builtin_return_address(0));
 }
 
 _Noreturn void __wrap_abort(void)

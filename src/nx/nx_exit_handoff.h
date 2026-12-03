@@ -34,13 +34,6 @@ int nx_exit_handoff_take(nx_exit_handoff *h, uint64_t now, int *code);
 enum { NX_EXIT_WAIT, NX_EXIT_NOT_TAKEN, NX_EXIT_EXIT_HUNG };
 int nx_exit_handoff_watch(const nx_exit_handoff *h, uint64_t now, uint64_t take_limit, uint64_t exit_limit);
 
-/* How the process ends once exit's handlers have run (M2-R32). threads: this process's live threads as
- * svcGetThreadList counts them, the main thread included, or < 0 when they could not be counted. Back to the loader
- * (hbmenu) only when the main thread is alone: the loader reuses the memory, and a thread left alive (a parked one,
- * bgfx's render thread, a timer) would crash on its next wakeup. Otherwise svcExitProcess (the HOME menu). */
-enum { NX_EXIT_TO_LOADER = 1, NX_EXIT_END_PROCESS = 2 };
-int nx_exit_decision(int32_t threads);
-
 #ifdef __cplusplus
 }
 #endif
