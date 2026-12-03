@@ -20,7 +20,8 @@
 #   build/headless-mac-ffnx (FFNx linked, bgfx Noop, null SoLoud, FF7_AUDIO_OUT=null) from boot
 #   through the logos and the credits to the title screen, with FF7_TEST_TITLE=1
 #   (src/ffnx_port/test_title.cpp): "[nx-test] title reached", then an injected Down moves the
-#   title cursor ("[nx-test] cursor 0 -> 1") and the run exits 0. Each run gets a fresh run
+#   title cursor ("[nx-test] cursor 1 -> 0": any change passes; a press that leaves it in place
+#   is retried, up to 5) and the run exits 0. Each run gets a fresh run
 #   directory ($BUILD/run.XXXXXX): ff7_en.exe and data/ linked from game/, shaders/ linked to
 #   build/shaders (tools/compile_shaders.sh), FFNx's FFNx.*.toml tables, and FFNx.toml = FFNx's
 #   defaults with renderer_backend = 2 (Noop: the default case of

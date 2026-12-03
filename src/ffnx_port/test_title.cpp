@@ -2,21 +2,26 @@
 // the console before the manual check). Ticked once per frame from ffnx_recomp::step_code, next to
 // quickboot_frame. Off unless FF7_TEST_TITLE=1.
 //
-// The boot runs the logo movies (skipped without FFmpeg) and then the credits (MODE_CREDITS: the
-// staff names over the Prelude, about 400 frames a name at FFNx's 39 FPS, ~5 minutes before the
-// title). Once the credits' music is playing (FFNx's music channel 0) the test presses Start, as a
-// player (and quickboot.cpp) would, once a second until the credits end. If no music has started
-// 20 s into the credits it says so and presses anyway (tools/run_headless_mac.sh then fails the
-// run on the missing music trace).
+// The boot runs the logo movies (skipped without FFmpeg) and then the credits (MODE_CREDITS, which
+// the logos are part of: the staff names over the Prelude, about 400 frames a name at FFNx's 39 FPS,
+// ~5 minutes before the title). Once a piece of music has started (FFNx's music channels, sampled
+// every frame from the first one on and remembered, so a track that played only briefly still
+// counts) and the game is in the credits, the test presses Start, as a player (and quickboot.cpp)
+// would, once a second until the credits end. If no music has started 40 s into the credits it says
+// so and presses anyway (tools/run_headless_mac.sh then fails the run on the missing music trace).
+// 40 s, not less: on a loaded Mac the logos alone have taken over 20 s; the presses then began in
+// the logos, the Prelude started only as they skipped the credits, and those runs ended with the
+// title cursor unmoved (exit 3).
 //
 // Once the game has been on the title menu (driver mode MODE_MAIN_MENU) for 1500 ms it logs
 //   [nx-test] title reached after <ms> ms, cursor <c>        (ms since the start, ff7_boot_t0)
-// presses Down for 100 ms (an injected press, as the launcher's), waits 500 ms, reads the title
-// cursor again and logs
+// presses Down for 100 ms (an injected press, as the launcher's), waits 500 ms and reads the title
+// cursor again. If it has not moved, the press is tried again (logged), up to 5 presses in all: a
+// press the title menu was not yet taking does not fail the run. Then it logs
 //   [nx-test] cursor <c0> -> <c1>
-// then exits: 0 if the cursor moved, 3 if not. The title opens on Continue (1) and the menu wraps,
-// so the expected line is "cursor 1 -> 0". If the title has not been reached 120 s after the
-// start it logs the last mode and exits 4.
+// and exits: 0 if the cursor moved, 3 if not. The title opens on Continue (1) and the menu wraps,
+// so the expected line is "cursor 1 -> 0", after the first press when all goes well. If the title
+// has not been reached 120 s after the start it logs the last mode and exits 4.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -39,7 +44,8 @@ constexpr uint32_t TITLE_CURSOR = 0x00DD6F24u;
 // frames at 60 FPS) and wraps, so the planned 250 ms hold moved it twice, back where it started
 // (1 -> 0 -> 1); 100 ms is one move at any frame rate down to 10 FPS.
 constexpr long long HOLD_MS = 1500, PRESS_MS = 100, SETTLE_MS = 500, GIVE_UP_MS = 120000;
-constexpr long long SKIP_EVERY_MS = 1000, SKIP_HOLD_MS = 100, SKIP_NO_MUSIC_MS = 20000;
+constexpr long long SKIP_EVERY_MS = 1000, SKIP_HOLD_MS = 100, SKIP_NO_MUSIC_MS = 40000;
+constexpr int PRESSES_MAX = 5;  // Down presses at the title before the cursor counts as stuck
 
 enum class Phase { off, wait_title, pressing, settling, done };
 Phase g_phase;                  // off until the first frame reads FF7_TEST_TITLE
@@ -47,7 +53,11 @@ bool g_checked;
 uint32_t g_mode = ~0u;
 long long g_mode_since, g_phase_since;
 int g_cursor0;
+int g_presses;                  // Down presses made at the title
 long long g_skip_last = -1;     // the last Start press in the credits (-1: none yet)
+bool g_music;                   // a piece of music has been playing on some frame since the start
+uint32_t g_music_id;
+long long g_music_at;           // ms since the start when it was first seen
 
 long long now_ms() {
     struct timespec ts;
@@ -92,12 +102,18 @@ void test_title_frame() {
 
     switch (g_phase) {
     case Phase::wait_title:
+        for (int ch = 0; ch < 2 && !g_music; ch++)
+            if (nxAudioEngine.isMusicPlaying(ch)) {
+                g_music = true;
+                g_music_id = nxAudioEngine.currentMusicId(ch);
+                g_music_at = t - ff7_boot_t0;
+            }
         if (mode == MODE_CREDITS) {
-            const bool music = nxAudioEngine.isMusicPlaying(0);
+            const bool music = g_music;
             if (g_skip_last < 0 && (music || t - g_mode_since >= SKIP_NO_MUSIC_MS)) {
                 if (music)
                     std::fprintf(stderr, "[nx-test] credits: music %u playing after %lld ms; pressing Start to go to the title\n",
-                                 nxAudioEngine.currentMusicId(0), t - ff7_boot_t0);
+                                 g_music_id, g_music_at);
                 else
                     std::fprintf(stderr, "[nx-test] credits: no music %lld ms into the credits; pressing Start to go to the title\n",
                                  t - g_mode_since);
@@ -112,6 +128,7 @@ void test_title_frame() {
             g_cursor0 = title_cursor();
             std::fprintf(stderr, "[nx-test] title reached after %lld ms, cursor %d\n", t - ff7_boot_t0, g_cursor0);
             ff7_platform_pad_inject(PAD_DOWN);
+            g_presses = 1;
             g_phase = Phase::pressing;
             g_phase_since = t;
         } else if (t - ff7_boot_t0 > GIVE_UP_MS) {
@@ -131,6 +148,15 @@ void test_title_frame() {
     case Phase::settling:
         if (t - g_phase_since >= SETTLE_MS) {
             const int c1 = title_cursor();
+            if (c1 == g_cursor0 && g_presses < PRESSES_MAX) {
+                std::fprintf(stderr, "[nx-test] the cursor is still %d %lld ms after Down press %d of %d: pressing Down again\n",
+                             c1, SETTLE_MS, g_presses, PRESSES_MAX);
+                ff7_platform_pad_inject(PAD_DOWN);
+                g_presses++;
+                g_phase = Phase::pressing;
+                g_phase_since = t;
+                break;
+            }
             std::fprintf(stderr, "[nx-test] cursor %d -> %d\n", g_cursor0, c1);
             g_phase = Phase::done;
             finish(c1 != g_cursor0 ? 0 : 3);
