@@ -260,6 +260,7 @@ void quickboot_frame();   // quickboot.cpp
 void test_title_frame();  // test_title.cpp (FF7_TEST_TITLE=1)
 void test_m3_frame();     // test_m3.cpp (FF7_TEST_M3=<script>)
 extern "C" void ff7_companion_frame();   // companion.cpp
+extern "C" void ff7_hext_frame();        // src/host/ff7_hext.cpp: delayed hext files
 
 // Check FFNx's code writes now, not at the next frame: code that runs before the first frame
 // (the multilanguage archive paths, opened at start-up) must already see them.
@@ -273,6 +274,7 @@ void step_code() {
     test_title_frame();
     test_m3_frame();
     ff7_companion_frame();
+    ff7_hext_frame();
     std::lock_guard<std::mutex> lk(g_lock);
     if (g_verified < g_code_writes.size()) verify_code_writes_locked();
     const uint64_t k = g_step_frame++;

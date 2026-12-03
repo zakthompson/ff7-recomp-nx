@@ -5,9 +5,12 @@
 // VirtualAlloc reservation, is applied. Built and run by tools/test_mods.sh (base memory only).
 // usage: test_hext_guest <empty scratch dir>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
+#include <chrono>
+#include <thread>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "guest_mem.h"
@@ -37,6 +40,7 @@ const char *ff7_mods_redirect(const char *, char *, unsigned) { return nullptr; 
 void mach_enter(void) {}
 void mach_leave(void) {}
 void ff7_hext_apply_mods(void);
+void ff7_hext_frame(void);
 }
 
 struct Hext { const char *mod, *file, *text; };
@@ -60,6 +64,7 @@ static std::string row_of(const std::string &status, const char *file) {   // "m
 int main(int argc, char **argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: %s <scratch dir>\n", argv[0]); return 64; }
     const std::string dir = argv[1];
+    const std::string logp = std::string(realpath(dir.c_str(), nullptr)) + "/hext.log";   // dir may be relative: the cwd moves below
     mkdir((dir + "/game").c_str(), 0775);
     mkdir((dir + "/mods").c_str(), 0775);
     if (chdir((dir + "/game").c_str()) != 0) { std::perror("chdir"); return 66; }
@@ -75,7 +80,13 @@ int main(int argc, char **argv) {
         { "Test", "vm_ok.hext",         "t\n5B000020 = 5A\n" },
         { "Test", "vm_unreserved.hext", "t\n5B100000 = 5A\n" },
         { "Test", "ptr_uncommitted.hext", "t\n33800000^+4 = 01\n" },
+        { "Test", "unparsable.hext",    "t\n33000020 = GG\n33000021 = 01\n" },          // stops at the bad line
+        { "Test", "late.hext",          "t\nDelay=50\n33000030 = F9\n" },               // applied by the delayed worker
     };
+    // the log: the delayed worker's line is checked below (mods_delayed_logged)
+    std::fflush(stderr);
+    CHECK(std::freopen(logp.c_str(), "w", stderr) != nullptr);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);   // freopen to a file makes it buffered
     ff7_hext_apply_mods();
 
     const std::string status = slurp(dir + "/mods/hext_status.txt");
@@ -88,6 +99,30 @@ int main(int argc, char **argv) {
     CHECK(row_of(status, "vm_unreserved.hext").find("\terror\t0\t") != std::string::npos);
     CHECK(row_of(status, "ptr_uncommitted.hext").find("\terror\t0\t") != std::string::npos);
 
+    CHECK(row_of(status, "unparsable.hext").find("\terror\t") != std::string::npos);   // one bad line: logged, the others load
+    CHECK(*G2HT(uint8_t, ARENA_LO + 0x21) == 0);
+    CHECK(row_of(status, "late.hext").find("\tdelayed\t") != std::string::npos);
+    CHECK(*G2HT(uint8_t, ARENA_LO + 0x30) == 0);                       // not yet: the delay is 50 ms
+    // mods_delayed_logged: after the delay the byte is patched and the worker says so
+    std::string log;
+    for (int i = 0; i < 100 && log.find("[hext] delayed 1 write(s) after 50 ms") == std::string::npos; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        log = slurp(logp);
+    }
+    CHECK(log.find("[hext] delayed 1 write(s) after 50 ms") != std::string::npos);
+    CHECK(*G2HT(uint8_t, ARENA_LO + 0x30) == 0xF9);
+    CHECK(log.find("stopped at") != std::string::npos);                // the unparsable line was said
+    // with a frame hook ticking (the engine's step_code), the game thread applies the delayed file at its next frame
+    g_files = { { "Test", "late_frame.hext", "t\nDelay=50\n33000040 = F9\n" } };
+    ff7_hext_frame();                                   // the first frame: from now on the frame applies delays
+    ff7_hext_apply_mods();
+    CHECK(*G2HT(uint8_t, ARENA_LO + 0x40) == 0);
+    for (int i = 0; i < 200 && *G2HT(uint8_t, ARENA_LO + 0x40) != 0xF9; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        ff7_hext_frame();
+    }
+    CHECK(*G2HT(uint8_t, ARENA_LO + 0x40) == 0xF9);
+    CHECK(slurp(logp).find("[hext] delayed Test late_frame.hext: 1 writes") != std::string::npos);
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -349,6 +349,7 @@ void prune_cache(const std::string &cache, const std::set<std::string> &keep) {
         for (const std::string &p : gone) remove_tree(p);
         return;
     }
+    std::fprintf(stderr, "[mods] cache prune thread started (detached)\n");
     std::thread([gone] { for (const std::string &p : gone) remove_tree(p); }).detach();
 }
 
@@ -422,6 +423,7 @@ void check_cache_limit_locked(std::unique_lock<std::mutex> &lk) {
     if (!cl.limit || cl.total <= cl.limit || cl.evicting) return;
     cl.evicting = true;
     if (cache_sync()) { lk.unlock(); evict_cache(); lk.lock(); return; }
+    std::fprintf(stderr, "[mods] cache evict thread started (detached)\n");
     std::thread(evict_cache).detach();
 }
 
@@ -465,7 +467,11 @@ void start_cache_limit(const std::string &files_dir, const std::string &cache, c
         std::fprintf(stderr, "[mods] mod cache: %zu file(s), %llu MB\n", cl.files.size(), (unsigned long long)(cl.total >> 20));
         check_cache_limit_locked(lk);
     };
-    if (cache_sync()) scan(); else std::thread(scan).detach();
+    if (cache_sync()) scan();
+    else {
+        std::fprintf(stderr, "[mods] cache scan thread started (detached)\n");
+        std::thread(scan).detach();
+    }
 }
 
 // The cached host copy of an archive entry (extracted if missing or older than the archive).
@@ -1035,7 +1041,8 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
         keep.insert(cache_name(p.substr(p.rfind('/') + 1)));
         // The launcher keeps disabled mods in the profile (their order and options survive).
         if (pugi::xml_attribute en = mn.attribute("Enabled"); en && !en.as_bool(true)) continue;
-        if (p[0] != '/' && !(p.size() > 1 && p[1] == ':')) p = join(base, p);
+        // absolute: "/...", a drive ("C:..."), or a device path ("sdmc:/..."): never joined to the profile's folder
+        if (p[0] != '/' && !(p.size() > 1 && p[1] == ':') && !ff7_paths_device_prefix(p.c_str())) p = join(base, p);
         auto m = std::make_unique<Mod>();
         m->path = p;
         m->name = p.substr(p.rfind('/') + 1);
@@ -1043,13 +1050,13 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
         const auto t_open = std::chrono::steady_clock::now();
         if (lower(p).size() > 4 && lower(p).compare(p.size() - 4, 4, ".iro") == 0) {
             m->iro = std::make_unique<IroArchive>();
-            if (!m->iro->open(p)) { std::fprintf(stderr, "[mods] %s: %s, skipped\n", m->name.c_str(), m->iro->error().c_str()); continue; }
+            if (!m->iro->open(p)) { std::fprintf(stderr, "[mods] skipped %s: %s\n", p.c_str(), m->iro->error().c_str()); continue; }
         } else if (!is_dir(p)) {
-            std::fprintf(stderr, "[mods] %s: not found, skipped\n", p.c_str());
+            std::fprintf(stderr, "[mods] skipped %s: not found\n", p.c_str());
             continue;
         }
         std::string err;
-        if (!load_modinfo(*m, err)) { std::fprintf(stderr, "[mods] %s: %s, skipped\n", m->name.c_str(), err.c_str()); continue; }
+        if (!load_modinfo(*m, err)) { std::fprintf(stderr, "[mods] skipped %s: %s\n", p.c_str(), err.c_str()); continue; }
         OptionValues chosen;
         for (pugi::xml_node o : mn.children("Option")) chosen[lower(o.attribute("ID").value())] = o.attribute("Value").as_int();
         pending.push_back({ std::move(m), std::move(chosen), since_ms(t_open) });

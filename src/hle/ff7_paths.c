@@ -106,13 +106,8 @@ int ff7_paths_parent(char *out, size_t n, const char *name) {
     return rc;
 }
 
-/* "sdmc:/..." (Horizon's SD card), "usb:/...": a device prefix of two or more characters then
- * ":/". One character is a Windows drive letter ("C:/"), which keeps its meaning below. */
-static int has_device_prefix(const char *s) {
-    size_t k = 0;
-    while (isalnum((unsigned char)s[k]) || s[k] == '_' || s[k] == '-') k++;
-    return k >= 2 && s[k] == ':' && s[k + 1] == '/';
-}
+/* see ff7_paths.h: "sdmc:/..." is device-absolute, "C:/" a drive letter */
+static int has_device_prefix(const char *s) { return ff7_paths_device_prefix(s); }
 
 static __thread int g_no_mods;   /* ff7_host_path_no_mods: this thread's mapping skips the mod overlay */
 

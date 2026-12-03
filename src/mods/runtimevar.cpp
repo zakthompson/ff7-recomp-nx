@@ -16,6 +16,12 @@ namespace {
 // 7thHeaven.var); anything outside the mapped image is refused rather than faulted on.
 bool read_in_place(uint32_t va, void *out, size_t n) {
     if (va < 0x00400000u || (uint64_t)va + n > 0x01000000u) return false;
+    // F10: a page the guest never committed faults on the host (Horizon: a mod's Conditional above
+    // the mapped image); an uncommitted variable reads as unreadable, like one outside the image
+    // (flat memory maps the image itself, which guest_mem_committed does not see there)
+#ifndef RECOMP_FLAT_MEMORY
+    if (!guest_mem_committed(va, va + (uint32_t)n)) return false;
+#endif
     std::memcpy(out, G2H(va), n);
     return true;
 }

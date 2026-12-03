@@ -14,6 +14,8 @@
 #include "mods.h"
 #include "runtimevar.hpp"
 #include "hext.hpp"
+#include "../hle/ff7_paths.h"
+#include "guest_mem.h"
 #include <map>
 
 static int g_fail, g_pass;
@@ -350,6 +352,68 @@ int main(int argc, char **argv) {
         CHECK(ff7_mods_load((ad + "/mods/other.xml").c_str(), cache.c_str()) == 0);
         CHECK(slurp(known).find("anims.iro|") == std::string::npos);
     }
+
+    // ---- M3 Task 7. mods_device_prefix_absolute + mods_profile_bad_entries: a profile with a missing
+    // folder, an "sdmc:/" path (device-absolute: never joined to the profile's folder) and a mod
+    // whose hext line does not parse. Each bad mod logs one "[mods] skipped ..." line, the good mod
+    // loads, and the load still returns 0 (the boot continues).
+    {
+        const std::string bd = dir + "/bad_entries";
+        mkdir_p(bd + "/mods/GoodMod/data/field");
+        mkdir_p(bd + "/mods/HextBad/hext");
+        mkdir_p(bd + "/mods/BrokenInfo");
+        { std::ofstream f(bd + "/mods/BrokenInfo/mod.xml"); f << "<ModInfo><Name>x"; }   // not well-formed
+        const char *info = "<?xml version=\"1.0\"?><ModInfo><ID>00000000-0000-0000-0000-0000000000b%d</ID><Name>m%d</Name><Author>t</Author><Version>1</Version></ModInfo>";
+        char xml[400];
+        std::snprintf(xml, sizeof xml, info, 1, 1); { std::ofstream f(bd + "/mods/GoodMod/mod.xml"); f << xml; }
+        std::snprintf(xml, sizeof xml, info, 2, 2); { std::ofstream f(bd + "/mods/HextBad/mod.xml"); f << xml; }
+        { std::ofstream f(bd + "/mods/GoodMod/data/field/good.bin"); f << "good"; }
+        { std::ofstream f(bd + "/mods/HextBad/hext/bad.hext"); f << "t\n1000=GG\n"; }
+        { std::ofstream f(bd + "/mods/profile.xml");
+          f << "<Profile Language=\"en\"><Mod Path=\"MissingFolder\"/><Mod Path=\"sdmc:/ff7-recomp-nx/mods/DataTest\"/>"
+               "<Mod Path=\"BrokenInfo\"/><Mod Path=\"HextBad\"/><Mod Path=\"GoodMod\"/></Profile>"; }
+        const std::string logp = bd + "/load.log";
+        std::fflush(stderr);
+        CHECK(std::freopen(logp.c_str(), "w", stderr) != nullptr);
+        const int rc = ff7_mods_load((bd + "/mods/profile.xml").c_str(), (bd + "/modcache").c_str());
+        std::fflush(stderr);
+        const std::string log = slurp(logp);
+        CHECK(rc == 0);
+        CHECK(ff7_mods_count() == 2);                                           // HextBad and GoodMod
+        CHECK(redirect("data/field/good.bin") == "good");                      // the others load
+        // the sdmc:/ path counts as absolute: logged as written, not joined to the profile's folder
+        CHECK(log.find("[mods] skipped sdmc:/ff7-recomp-nx/mods/DataTest: not found") != std::string::npos);
+        CHECK(log.find("[mods] skipped " + bd + "/mods/MissingFolder: not found") != std::string::npos);
+        CHECK(log.find("[mods] skipped " + bd + "/mods/BrokenInfo:") != std::string::npos);
+        size_t skipped = 0;
+        for (size_t at = log.find("[mods] skipped "); at != std::string::npos; at = log.find("[mods] skipped ", at + 1)) skipped++;
+        CHECK(skipped == 3);                                                    // one line each, nothing else
+        // the unparsable hext line: the file is offered, hext_run stops with an error, the engine goes on
+        struct Got { int files = 0, errors = 0; } got;
+        ff7_mods_hext([](const char *, const char *, const char *text, unsigned len, void *ctx) {
+            Got &g = *static_cast<Got *>(ctx);
+            g.files++;
+            ff7mods::HextResult r = ff7mods::hext_run(std::string(text, len), true, [](uint32_t) { return 0u; },
+                [](uint32_t, const uint8_t *, uint32_t) {});
+            if (!r.error.empty()) g.errors++;
+        }, &got);
+        CHECK(got.files == 1 && got.errors == 1);
+    }
+    // F10: the default memory reader refuses a page the guest never committed (it would fault on Horizon)
+#ifndef RECOMP_FLAT_MEMORY
+    {
+        ff7mods::set_memory_reader(nullptr);
+        CHECK(guest_mem_init(GUEST_WINDOW_SIZE, 0) == 0);
+        ff7mods::RuntimeVars rv2;
+        CHECK(!rv2.eval_var("Byte:0xB80000", "0"));                          // above the mapped image: unreadable, no fault
+        CHECK(guest_mem_commit(0xB80000, 0xB81000) == 0);
+        CHECK(rv2.eval_var("Byte:0xB80000", "0"));                           // committed: reads in place (zero)
+        ff7mods::set_memory_reader(fake_read);
+    }
+#endif
+    // sdmc:/ is an absolute path wherever the profile is
+    CHECK(ff7_paths_device_prefix("sdmc:/x") && ff7_paths_device_prefix("usb:/x"));
+    CHECK(!ff7_paths_device_prefix("C:/x") && !ff7_paths_device_prefix("rel/x") && !ff7_paths_device_prefix("/x"));
 
     // ---- no profile: nothing redirected
     CHECK(ff7_mods_load((dir + "/missing.xml").c_str(), cache.c_str()) == 0);

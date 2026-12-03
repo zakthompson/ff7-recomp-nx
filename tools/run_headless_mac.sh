@@ -104,7 +104,17 @@ WATCHDOG="${FF7_WATCHDOG:-60}"
 # make_run_dir: a fresh FFNx run directory (see the header); sets GAME_DIR.
 make_run_dir() {
   local misc="$ROOT/external/FFNx/misc" k
-  GAME_DIR="$(mktemp -d "$BUILD/run.XXXXXX")"
+  RUN_ROOT=""
+  if [ "$M3" = mods ]; then
+    # the mods folder sits beside the game folder (ff7_paths_parent): its own parent, so no other run sees the profile.
+    # Built from the game's own KERNEL.BIN, here only (tools/nx/stage_sd.py test-mods); never committed.
+    RUN_ROOT="$(mktemp -d "$BUILD/runmods.XXXXXX")"
+    GAME_DIR="$RUN_ROOT/game"; mkdir "$GAME_DIR"
+    "$PY" -I "$ROOT/tools/nx/stage_sd.py" test-mods "$ROOT/game/data" "$RUN_ROOT/mods" >/dev/null
+    export FF7_PATH_TRACE=1   # the "[path] ... (mod)" lines
+  else
+    GAME_DIR="$(mktemp -d "$BUILD/run.XXXXXX")"
+  fi
   ln -s "$ROOT/game/ff7_en.exe" "$GAME_DIR/ff7_en.exe"
   ln -s "$ROOT/game/data" "$GAME_DIR/data"
   ln -s "$ROOT/build/shaders" "$GAME_DIR/shaders"   # the Vulkan set: FFNx reads it for Noop too
@@ -190,6 +200,12 @@ check_m3() {
   case "$M3" in savestate|savestate_save|savestate_battle_save)
     grep -qE '^\[m3-test\] savemap checksum at the save: 0x' "$LOG" || why+=("no savemap checksum at the save") ;;
   esac
+  if [ "$M3" = mods ]; then   # M3 Task 7: the test profile's two mods loaded, the redirect and the delayed hext said so
+    grep -qE '^\[mods\] DataTest "M3 data test" 1\.0: ' "$LOG" || why+=("no '[mods] DataTest' line")
+    grep -qiE '^\[path\] .*kernel\.bin -> .*/DataTest/data/lang-en/kernel/KERNEL\.BIN \(mod\)' "$LOG" || why+=("no '[path] ... KERNEL.BIN -> .../DataTest/... (mod)' line")
+    grep -qF '[hext] delayed 1 write(s) after 3000 ms' "$LOG" || why+=("no '[hext] delayed 1 write(s) after 3000 ms' line")
+    ! grep -qF '[mods] skipped' "$LOG" || why+=("a mod was skipped")
+  fi
   if [ "$M3" = savestate ]; then   # M3-R19: a state with an unknown shim key is refused, nothing committed
     grep -qF '[m3-test] savestate_unknown_shim_key_refused passed' "$LOG" || why+=("savestate_unknown_shim_key_refused did not pass")
     for t in outside device mode long_path; do
@@ -220,7 +236,7 @@ if [ "$FFNX" = 1 ]; then
   [ "$ALL" = 1 ] && BASES=(0x10000000000 0x18000000000 0x10080000000)
   SUMMARY=(); FAILS=0; DIRS=(); PAIR="$M3"
   for b in "${BASES[@]}"; do
-    make_run_dir; DIRS+=("$GAME_DIR")
+    make_run_dir; DIRS+=("${RUN_ROOT:-$GAME_DIR}")
     M3="$PAIR"
     if [ "$PAIR" = savestate_resume ] || [ "$PAIR" = savestate_battle_resume ]; then
       # the cross-launch pair (M3 Task 6): run 1 saves slot 1 (savestate_save; savestate_battle_save: after the first
@@ -298,6 +314,8 @@ REFUSED=('[savestate] test: savestate_refuse_commits_nothing passed'
          '[savestate] test: savestate_files_slot_range_refused passed'
          '[savestate] test: savestate_files_dotdot_refused passed'
          '[savestate] test: savestate_files_device_refused passed'
+         '[savestate] test: savestate_files_mods_rb_allowed passed'
+         '[savestate] test: savestate_files_mods_rbplus_refused passed'
          '[savestate] test: savestate_cwd_device_refused passed'
          '[savestate] refused: R_CWD names a path with a device')
 STOP='[ffnx] STOP: game called gfx::lock'

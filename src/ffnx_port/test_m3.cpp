@@ -26,6 +26,8 @@
 #include "log.h"
 #include "ff7.h"
 #include "ff7_savestate.h"
+#include "guest_mem.h"
+#include "../hle/ff7_paths.h"
 
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // the platform layer (src/host, src/android, src/nx)
 extern "C" long long ff7_boot_t0;                                 // src/host/ff7_boot.c (CLOCK_MONOTONIC ms)
@@ -301,6 +303,29 @@ int ss_loaded_same() {
     return 0;
 }
 
+// M3 Task 7 (mods): the profile <game>/../mods/profile.xml loaded HextTest and DataTest. The hext status file is
+// written beside it, and 0x6CA3F9 (Save anywhere) holds 0xF9 once HextTest's delayed file has run (3 s after boot, in
+// a thread of its own); the "[path] ... (mod)", "[mods]" and "[hext] delayed 1 write(s) after 3000 ms" lines are on
+// stderr, which tools/run_headless_mac.sh checks in the run's log (check_m3).
+int mods_hext_done() {
+    char status[1100];
+    if (ff7_paths_parent(status, sizeof status, "mods/hext_status.txt") != 0) return -1;
+    std::FILE *f = (std::fopen)(status, "rb");
+    if (!f) return 0;
+    std::string all;
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) all.append(buf, n);
+    std::fclose(f);
+    const size_t late = all.find("save_anywhere_late.hext\t");   // its row says "delayed" until the delay has run
+    if (late == std::string::npos || all.compare(late + 24, 7, "applied") != 0) return 0;
+    if (!guest_mem_committed(0x6CA3F9, 0x6CA3FA)) return 0;
+    const uint8_t b = *G2HT(uint8_t, 0x6CA3F9);
+    if (b != 0xF9) return 0;
+    std::fprintf(stderr, "[m3-test] mods: hext_status.txt written, 0x6CA3F9 == 0x%02X\n", b);
+    return 1;
+}
+
 // ---- the script table: one entry per script ----
 
 const Step FIELD[] = {
@@ -308,6 +333,15 @@ const Step FIELD[] = {
     {Op::call, 0, CALL_MS, field_ready, nullptr},
     {Op::call, 0, CALL_MS, widescreen_on, nullptr},
     {Op::expect_log, 0, 0, nullptr, "quickboot: new game"},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
+// M3 Task 7: boot with the test profile (tools/run_headless_mac.sh --m3 mods stages HextTest and DataTest from the
+// game's own files, beside the run's game folder). No abort: the run reaches the field and exits 0.
+const Step MODS[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, field_ready, nullptr},
+    {Op::call, 0, 20000, mods_hext_done, nullptr},
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
@@ -376,7 +410,8 @@ const Script SCRIPTS[] = {
     SCRIPT("savestate_save", SAVESTATE_SAVE),
     SCRIPT("savestate_resume", SAVESTATE_RESUME),
     SCRIPT("savestate_battle_save", SAVESTATE_BATTLE_SAVE),
-    // mods, quickmenu, soak: added by tasks 7, 11, 12
+    SCRIPT("mods", MODS),
+    // quickmenu, soak: added by tasks 11, 12
 };
 #undef SCRIPT
 

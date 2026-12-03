@@ -29,8 +29,10 @@ int ff7_savestate_path(const char *slot, char *out, size_t n);
  * folder (the process's working directory) or the save-state folder both as written and as the
  * game's path mapping (hle_host_path, without the mod overlay) turns it into a host path. Any
  * "..", any ':' but a guest drive letter or a host device prefix ("sdmc:/"), and a path the
- * mapping refuses are refused; 0 with *why set then (M3-R25). */
-int ff7_savestate_file_allowed(const char *path, const char **why);
+ * mapping refuses are refused; 0 with *why set then (M3-R25). A read-only `mode` ("rb", "r") may
+ * also name a file under the mods folder beside game/ (the HLE records the path after mod
+ * redirection, M3-R26); NULL or any other mode is writable: game folder and save-state folder only. */
+int ff7_savestate_file_allowed(const char *path, const char *mode, const char **why);
 /* 1 if [va, va+size) lies inside guest memory (base memory: the 2 GB window). */
 int ff7_savestate_guest_range_ok(uint32_t va, uint64_t size);
 

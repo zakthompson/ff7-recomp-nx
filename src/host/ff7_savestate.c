@@ -357,21 +357,28 @@ static int ss_under(const char *path, const char *root) {
     return k > 1 && !strncmp(path, root, k) && path[k] == '/';
 #endif
 }
-/* Under the game folder (the process's cwd: a relative path is) or the save-state folder. */
-static int ss_in_roots(const char *p) {
+/* A mode that cannot change the file: the HLE's "rb" and FFNx's "rb"/"r". Everything else may write. */
+static int ss_mode_readonly(const char *mode) { return mode && (!strcmp(mode, "rb") || !strcmp(mode, "r")); }
+/* Under the game folder (the process's cwd: a relative path is) or the save-state folder; a
+ * read-only open also under the mods folder beside game/ (M3-R26: the HLE records the host path
+ * after the mod overlay, <files>/mods/<mod>/..., for a file a mod replaces; reading a mod's file
+ * can change nothing, writing there is never what the game does). */
+static int ss_in_roots(const char *p, int readonly) {
     if (!ss_absolute(p)) return 1;
     char root[1024];
     if (getcwd(root, sizeof root) && ss_under(p, root)) return 1;
     ss_paths();
-    return ss_absolute(g_dir) && ss_under(p, g_dir);   /* a relative g_dir is inside game/ */
+    if (ss_absolute(g_dir) && ss_under(p, g_dir)) return 1;   /* a relative g_dir is inside game/ */
+    return readonly && ff7_paths_parent(root, sizeof root, "mods") == 0 && ss_absolute(root) && ss_under(p, root);
 }
 /* M3-R25. The path is checked twice: as written (the HLE's reopen opens it as it is), and as the
  * game's mapping turns it into a host path (FFNx's reopen goes through ffnx_fopen ->
  * hle_host_path), without the mod overlay: a mapped path under the game folder may open the file
  * a mod puts in its place, which the installed mods choose, not the state. The mapping joins
  * relative paths to the running game's working directory; the state's own (R_CWD) passes this
- * same check, so the reopen's join stays inside too. */
-int ff7_savestate_file_allowed(const char *path, const char **why) {
+ * same check, so the reopen's join stays inside too. `mode` is the open mode ("rb", "r": read-only,
+ * which may also name a file under mods/ beside game/; NULL or any other: writable). */
+int ff7_savestate_file_allowed(const char *path, const char *mode, const char **why) {
     if (!path || !path[0]) { *why = "an empty path"; return 0; }
     for (const char *s = path; *s;) {
         const char *e = s;
@@ -384,11 +391,12 @@ int ff7_savestate_file_allowed(const char *path, const char **why) {
     const char *dev = ss_device_prefix(path) ? strchr(path, ':') : NULL;
     for (const char *c = strchr(path, ':'); c; c = strchr(c + 1, ':'))
         if (c != dev && !(c == path + 1 && isalpha((unsigned char)path[0]))) { *why = "a path with a device (':') inside"; return 0; }
-    if (!ss_in_roots(path)) { *why = "a path outside the game and save-state folders"; return 0; }
+    const int ro = ss_mode_readonly(mode);
+    if (!ss_in_roots(path, ro)) { *why = "a path outside the game and save-state folders"; return 0; }
     char mapped[1024];
     ff7_host_path_no_mods(path, mapped, sizeof mapped);
     if (!mapped[0]) { *why = "a path the game's mapping refuses"; return 0; }
-    if (!ss_in_roots(mapped)) { *why = "a path that maps outside the game and save-state folders"; return 0; }
+    if (!ss_in_roots(mapped, ro)) { *why = "a path that maps outside the game and save-state folders"; return 0; }
     return 1;
 }
 /* The modes the HLE's CreateFileA opens with (win32hle kernel32_ext.c); a load reopens "wb+" as
@@ -553,7 +561,7 @@ static int files_ok(const uint8_t *d, uint32_t len, const char **why) {
         const char *r = NULL;
         memcpy(path, d + q + 24, plen);
         path[plen] = 0;
-        if (!ff7_savestate_file_allowed(path, &r)) {
+        if (!ff7_savestate_file_allowed(path, mode, &r)) {
             snprintf(reason, sizeof reason, "names %s (\"%.120s\")", r, path);
             return refuse_rec("R_FILES", reason, why);
         }
@@ -571,7 +579,7 @@ static int cwd_ok(const uint8_t *d, uint32_t len, const char **why) {
     const char *r = NULL;
     memcpy(cwd, d, len);
     cwd[len] = 0;
-    if (ff7_savestate_file_allowed(cwd, &r)) return 0;
+    if (ff7_savestate_file_allowed(cwd, NULL, &r)) return 0;
     snprintf(reason, sizeof reason, "names %s (\"%.120s\")", r, cwd);
     return refuse_rec("R_CWD", reason, why);
 }
@@ -1433,6 +1441,27 @@ static void test_crafted_records(const ss_header *h, const uint8_t *raw, size_t 
     test_crafted("savestate_files_dotdot_refused", h, raw, n, R_FILES, "R_FILES: names a path through \"..\"", f, len);
     len = test_files_entry(f, 0, "rb+", 4, "C:\\FF7\\sdmc:\\atmosphere\\x", 25);    /* M3-R25: a device inside */
     test_crafted("savestate_files_device_refused", h, raw, n, R_FILES, "R_FILES: names a path with a device (':') inside", f, len);
+    /* M3-R26: a read-only open of a file under mods/ beside game/ is allowed, a writable one is not */
+    {
+        char mods[1024], f2[1100];
+        const char *r = NULL;
+        if (ff7_paths_parent(mods, sizeof mods, "mods") == 0 && ss_absolute(mods)) {
+            snprintf(f2, sizeof f2, "%s/DataTest/data/lang-en/kernel/KERNEL.BIN", mods);
+            if (!ff7_savestate_file_allowed(f2, "rb", &r)) test_fail("savestate_files_mods_rb_allowed: refused an rb open under mods/");
+            if (!ff7_savestate_file_allowed(f2, "r", &r)) test_fail("savestate_files_mods_rb_allowed: refused an r open under mods/");
+            fprintf(stderr, "[savestate] test: savestate_files_mods_rb_allowed passed\n");
+            if (ff7_savestate_file_allowed(f2, "rb+", &r) || ff7_savestate_file_allowed(f2, "wb+", &r) || ff7_savestate_file_allowed(f2, NULL, &r))
+                test_fail("savestate_files_mods_rbplus_refused: a writable open under mods/ was allowed");
+            uint8_t big[24 + 512];
+            const size_t pl = strlen(f2);
+            if (pl < 512) {   /* the same, through the record's own check: refused as outside the folders */
+                len = test_files_entry(big, 0, "rb+", 4, f2, (uint32_t)pl);
+                test_crafted("savestate_files_mods_rbplus_refused", h, raw, n, R_FILES, "R_FILES: names a path outside the game and save-state folders", big, len);
+            }
+        } else {
+            fprintf(stderr, "[savestate] test: savestate_files_mods_rb_allowed skipped (no folder beside game/)\n");
+        }
+    }
     test_crafted("savestate_cwd_device_refused", h, raw, n, R_CWD, "R_CWD: names a path with a device (':') inside", "sdmc:", 5);
 }
 static void test_refusals(const ss_header *h, const uint8_t *raw, size_t n) {

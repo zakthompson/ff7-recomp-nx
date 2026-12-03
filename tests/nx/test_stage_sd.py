@@ -125,6 +125,31 @@ def test_m3_dirs_created(fake):
     assert not (root / "game" / "boosters.txt").exists()
 
 
+def test_test_mods_generated(fake):
+    """--test-mods: mods/profile.xml, DataTest (a copy of the install's KERNEL.BIN, found whatever its case) and
+    HextTest (the engine map's 6.5 contents). Without the flag the mods folder stays empty."""
+    stage(fake)
+    assert os.listdir(fake["out"] / "sd" / "ff7-recomp-nx" / "mods") == []
+    stage(fake, test_mods=True)
+    mods = fake["out"] / "sd" / "ff7-recomp-nx" / "mods"
+    assert files_under(mods) == [
+        "DataTest/data/lang-en/kernel/KERNEL.BIN", "DataTest/mod.xml", "HextTest/hext/save_anywhere.hext",
+        "HextTest/hext/save_anywhere_late.hext", "HextTest/mod.xml", "profile.xml"]
+    assert (mods / "DataTest" / "data" / "lang-en" / "kernel" / "KERNEL.BIN").read_bytes() == b"kernel"
+    assert (mods / "profile.xml").read_text() == '<Profile Language="en"><Mod Path="HextTest"/><Mod Path="DataTest"/></Profile>\n'
+    assert (mods / "HextTest" / "hext" / "save_anywhere.hext").read_text() == "M3 hext test: unlock Save in the menu\n6CA3F9 = F9\n"
+    assert (mods / "HextTest" / "hext" / "save_anywhere_late.hext").read_text().startswith("Delay=3000\n")
+    assert "<Name>M3 data test</Name>" in (mods / "DataTest" / "mod.xml").read_text()
+    # a profile the player wrote is kept by a restage
+    (mods / "profile.xml").write_text("<Profile/>")
+    stage(fake, test_mods=True)
+    assert (mods / "profile.xml").read_text() == "<Profile/>"
+    # no KERNEL.BIN in the install: said, not skipped
+    (fake["install"] / "ff7" / "workingdir" / "data" / "lang-en" / "kernel" / "kernel.bin").unlink()
+    with pytest.raises(stage_sd.StageError, match="KERNEL.BIN"):
+        stage(fake, test_mods=True)
+
+
 def test_boosters_not_overwritten(fake):
     """A boosters.txt already staged (the player's own) is kept by a restage."""
     stage(fake)

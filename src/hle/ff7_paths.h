@@ -19,6 +19,14 @@ int ff7_paths_parent(char *out, size_t n, const char *name);
  * state's file names map to before a mod may replace the file (M3-R25). "" if refused. */
 const char *ff7_host_path_no_mods(const char *guest, char *buf, unsigned n);
 
+/* "sdmc:/..." (Horizon's SD card), "usb:/...": a device prefix of two or more characters then ":/".
+ * One character is a Windows drive letter ("C:/"). Header-inline so mods.cpp and the mapper share it. */
+static inline int ff7_paths_device_prefix(const char *s) {
+    size_t k = 0;
+    while ((s[k] >= '0' && s[k] <= '9') || (s[k] >= 'a' && s[k] <= 'z') || (s[k] >= 'A' && s[k] <= 'Z') || s[k] == '_' || s[k] == '-') k++;
+    return k >= 2 && s[k] == ':' && s[k + 1] == '/';
+}
+
 /* The pure part (header-inline so host tests and mods.cpp share it without the HLE): no logging.
  * -1 if dir has no '/' (a bare "." or "data" has no parent we can name without "..") or the result
  * does not fit; out is "" then. */

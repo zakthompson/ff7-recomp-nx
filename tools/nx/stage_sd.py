@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stage the Switch 2's SD card files for ff7-recomp-nx, and push them to the console.
 
-usage: stage_sd.py stage <ff7 install> <out> [--nro NRO] [--shaders DIR] [--misc DIR]
+usage: stage_sd.py stage <ff7 install> <out> [--nro NRO] [--shaders DIR] [--misc DIR] [--test-mods]
+       stage_sd.py test-mods <data folder> <mods folder>
        stage_sd.py push <out> [--host H] [--port P]
 
 stage writes <out>/sd/, laid out as the SD card's root (docs/NX_NOTES.md, the M2 plan's SD layout):
@@ -17,10 +18,16 @@ stage writes <out>/sd/, laid out as the SD card's root (docs/NX_NOTES.md, the M2
     save/                                  the game's save folder, empty (the NRO makes it if a sync never sent it)
   ff7-recomp-nx/boosters.txt               beside game/, written only if absent (ruling M3-R1)
   ff7-recomp-nx/{mods,savestates,achievements}/   empty folders beside game/ (the NRO makes them too)
+stage --test-mods also writes the M3 mod test (never committed, made from the player's own install): mods/profile.xml
+  (relative paths: HextTest then DataTest), mods/DataTest (a byte-identical copy of the game's KERNEL.BIN, so the
+  game boots unchanged and the log shows the redirect) and mods/HextTest (save_anywhere.hext: 6CA3F9 = F9, and
+  save_anywhere_late.hext: the same write after Delay=3000). An existing mods/profile.xml is left alone.
 The NRO writes its own logs to ff7-recomp-nx/logs/ on the card (nx.log, ff7.log, ff7.prev.log, crash.txt), except
 FFNx.log, which FFNx writes to its working folder: ff7-recomp-nx/game/FFNx.log.
 The install is the Steam release of FINAL FANTASY VII (app 3837340) and is only read. Staging is incremental: a file
 whose size and mtime match its staged copy is not copied again.
+
+test-mods writes only that mod test into any mods folder (tools/run_headless_mac.sh --m3 mods uses it).
 
 push uploads <out>/sd/ to the SD card's root through tools/nx/ftp.py sync (new or changed files only).
 Any failure prints why and exits 1. The builder (M4) reuses stage() and push().
@@ -85,6 +92,18 @@ def ffnx_toml(template_text):
     return toml
 
 
+MOD_XML = """<?xml version="1.0" encoding="utf-8"?>
+<ModInfo>
+  <ID>{id}</ID>
+  <Name>{name}</Name><Author>test</Author><Version>1.0</Version>
+</ModInfo>
+"""
+# engine map section 6.5 (relative paths only: "mods/X" would resolve to mods/mods/X)
+TEST_PROFILE = '<Profile Language="en"><Mod Path="HextTest"/><Mod Path="DataTest"/></Profile>\n'
+HEXT_SAVE = "M3 hext test: unlock Save in the menu\n6CA3F9 = F9\n"
+HEXT_SAVE_LATE = "Delay=3000\n6CA3F9 = F9\n"   # the first line is the title: Delay= still counts as the delay line
+
+
 class Copier:
     def __init__(self):
         self.copied = self.unchanged = 0
@@ -135,7 +154,7 @@ def _need(path, what, hint):
     return path
 
 
-def stage(install, out, nro=None, shaders=None, misc=None):
+def stage(install, out, nro=None, shaders=None, misc=None, test_mods=False):
     """Write out/sd/ (see the module's doc). Returns the Copier (counts and bytes)."""
     nro = nro or os.path.join(ROOT, "build", "nx-game", NRO_NAME)
     shaders = shaders or os.path.join(ROOT, "build", "shaders")
@@ -177,12 +196,47 @@ def stage(install, out, nro=None, shaders=None, misc=None):
     root = os.path.join(sd, "ff7-recomp-nx")
     for d in ("mods", "savestates", "achievements"):
         os.makedirs(os.path.join(root, d), exist_ok=True)
+    if test_mods:
+        stage_test_mods(c, data, os.path.join(root, "mods"))
     boosters = os.path.join(root, "boosters.txt")
     if not os.path.exists(boosters):
         c.write(BOOSTERS_DEFAULT, boosters)
     print(f"staged {sd}: {c.copied} copied, {c.unchanged} unchanged, {c.bytes / 1048576:.1f} MB in all "
           f"(game folder {GAME_DIR}, NRO {NRO_DIR}/{NRO_NAME})")
     return c
+
+
+def _find_ci(base, *parts):
+    """base/parts with each component matched case-insensitively (the Steam data folder's case varies), or None."""
+    cur = base
+    for part in parts:
+        try:
+            names = os.listdir(cur)
+        except OSError:
+            return None
+        hit = next((n for n in names if n.lower() == part.lower()), None)
+        if hit is None:
+            return None
+        cur = os.path.join(cur, hit)
+    return cur
+
+
+def stage_test_mods(c, data, mods):
+    """mods/{profile.xml, DataTest, HextTest} for the M3 mod test (engine map 6.5). Made from the install's own
+    KERNEL.BIN at staging time; nothing here is a committed file."""
+    kernel = _find_ci(data, "lang-en", "kernel", "KERNEL.BIN")
+    if not kernel:
+        raise StageError(f"--test-mods: no lang-en/kernel/KERNEL.BIN under {data}")
+    c.write(MOD_XML.format(id="00000000-0000-0000-0000-0000000000a1", name="M3 data test").encode(),
+            os.path.join(mods, "DataTest", "mod.xml"))
+    c.file(kernel, os.path.join(mods, "DataTest", "data", "lang-en", "kernel", "KERNEL.BIN"))
+    c.write(MOD_XML.format(id="00000000-0000-0000-0000-0000000000a2", name="M3 hext test").encode(),
+            os.path.join(mods, "HextTest", "mod.xml"))
+    c.write(HEXT_SAVE.encode(), os.path.join(mods, "HextTest", "hext", "save_anywhere.hext"))
+    c.write(HEXT_SAVE_LATE.encode(), os.path.join(mods, "HextTest", "hext", "save_anywhere_late.hext"))
+    profile = os.path.join(mods, "profile.xml")
+    if not os.path.exists(profile):   # a profile the player wrote is theirs
+        c.write(TEST_PROFILE.encode(), profile)
 
 
 def _ftp():
@@ -212,6 +266,11 @@ def build_parser():
     p.add_argument("--nro", help="the game NRO (default build/nx-game/ff7-recomp-nx.nro)")
     p.add_argument("--shaders", help="the compiled shaders (default build/shaders)")
     p.add_argument("--misc", help="FFNx's misc folder: FFNx.toml and its tables (default external/FFNx/misc)")
+    p.add_argument("--test-mods", action="store_true",
+                   help="also write mods/profile.xml, DataTest and HextTest (M3 mod test, made from the install)")
+    p = sub.add_parser("test-mods", help="write the M3 mod test (profile.xml, DataTest, HextTest) into a mods folder")
+    p.add_argument("data", help="the game's data folder (it holds lang-en/kernel/KERNEL.BIN)")
+    p.add_argument("mods")
     p = sub.add_parser("push", help="upload <out>/sd/ to the console's SD card (FTP)")
     p.add_argument("out")
     p.add_argument("--host", default=ftp.DEFAULT_HOST)
@@ -223,7 +282,9 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
     try:
         if a.cmd == "stage":
-            stage(a.install, a.out, a.nro, a.shaders, a.misc)
+            stage(a.install, a.out, a.nro, a.shaders, a.misc, a.test_mods)
+        elif a.cmd == "test-mods":
+            stage_test_mods(Copier(), a.data, a.mods)
         else:
             push(a.out, a.host, a.port)
     except StageError as e:

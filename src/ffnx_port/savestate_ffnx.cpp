@@ -352,7 +352,7 @@ int files_check(void *, const void *data, size_t n, const char **why) {
         if (mode.find('\0') != std::string::npos || path.find('\0') != std::string::npos) return files_refuse("has a NUL inside a mode or path", why);
         if (!ffnx_mode_ok(mode)) return files_refuse("has a mode FFNx does not open files with", why);
         const char *r = nullptr;
-        if (!ff7_savestate_file_allowed(path.c_str(), &r)) {
+        if (!ff7_savestate_file_allowed(path.c_str(), mode.c_str(), &r)) {
             char reason[200];
             std::snprintf(reason, sizeof reason, "names %s (\"%.120s\")", r, path.c_str());
             return files_refuse(reason, why);

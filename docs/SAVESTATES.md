@@ -117,7 +117,10 @@ Scripts and tests:
   emptying the file) and a path under the game folder or the save-state folder. The path is
   checked as written and as the game's path mapping turns it into a host path (the mapping
   FFNx's reopen goes through; FFNx records guest paths such as `C:\FF7\data\sound\audio.dat`):
-  both must lie under one of the two folders. No `..`, and no `:` but a drive letter or a device
+  both must lie under one of the two folders; a read-only mode (`rb`, `r`) may also name a file
+  under `mods/` beside `game/` (M3-R26: the HLE records the host path after mod redirection, so a
+  state saved while a modded file is open names `<files>/mods/<mod>/...`; writable modes stay
+  limited to the game folder and `savestates/`). No `..`, and no `:` but a drive letter or a device
   prefix such as `sdmc:/` (`C:\FF7\sdmc:\x` would name the SD card). The guest working directory
   (`R_CWD`) passes the same check. The mapping itself never turns a guest path into a device path:
   a part holding `:` makes it open nothing (`[path] refused: ...`), for the game's own opens too.

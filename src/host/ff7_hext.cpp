@@ -8,6 +8,7 @@
 // code write is checked against the lift's variant table (recomp_variants.c, emitted by
 // run_lift.py), and the function holding a write with no lifted counterpart is switched to
 // the x86 interpreter (src/interp), which runs the bytes in memory -- the patch included.
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -126,6 +127,16 @@ const char *code_status(uint32_t va, const std::vector<uint8_t> &before, uint32_
 }
 
 struct Ctx { int files = 0, writes = 0, data_writes = 0, code_ok = 0, code_bad = 0, errors = 0, delayed = 0, interpreted = 0; };
+struct Late { std::string mod, file, text; int ms; };
+std::atomic<bool> g_frames{false};     // ff7_hext_frame has run: the game thread applies the delayed files
+std::mutex g_late_lock;
+std::vector<Late> g_late;              // delays that have passed, waiting for the game thread's next frame
+void log_late(const std::string &mod, const std::string &file, int ms, const Ctx &d) {
+    std::fprintf(stderr, "[hext] delayed %d write(s) after %d ms\n", d.writes, ms);
+    std::fprintf(stderr, "[hext] delayed %s %s: %d writes (code: %d lifted, %d interpreted, %d without effect)\n",
+                 mod.c_str(), file.c_str(), d.writes, d.code_ok, d.interpreted, d.code_bad);
+}
+
 
 // Every function holding [va, va+n) runs interpreted from now on (ff7_functions_covering).
 void interpret_at(const std::string &mod, const std::string &file, uint32_t va, uint32_t n, const char *why, Ctx &c) {
@@ -219,8 +230,19 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
     if (r.delay_ms >= 0) {
         c.delayed++;
         done.state = "delayed";
+        // The worker only waits out the delay. Applying needs the machine lock, which the game thread
+        // holds nearly always (hle_yield_machine's yield does not hand it over: on the Mac the worker
+        // waited for the whole run), so with a frame hook running (ff7_hext_frame) the game thread applies
+        // the file at its next frame, under the lock it already has; without one (no frame loop), the
+        // worker takes the lock itself, as before.
+        std::fprintf(stderr, "[hext] %s %s: Delay=%d, applied by the game thread's next frame after the wait\n", mod.c_str(), file.c_str(), r.delay_ms);
         std::thread([mod, file, text, ms = r.delay_ms]() {
             std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            if (g_frames.load()) {
+                std::lock_guard<std::mutex> lk(g_late_lock);
+                g_late.push_back({ mod, file, text, ms });
+                return;
+            }
             Ctx d;
             // under the machine lock, like any host thread touching the guest (guest_abi.h):
             // the game thread is running lifted code and reading the same bytes, overrides
@@ -228,8 +250,7 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
             mach_enter();
             apply_one(mod, file, text, false, d);
             mach_leave();
-            std::fprintf(stderr, "[hext] delayed %s %s: %d writes (code: %d lifted, %d interpreted, %d without effect)\n",
-                         mod.c_str(), file.c_str(), d.writes, d.code_ok, d.interpreted, d.code_bad);
+            log_late(mod, file, ms, d);
         }).detach();
         return;
     }
@@ -242,6 +263,23 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
 }
 
 }  // namespace
+
+// Once per game frame, on the game thread (ffnx_recomp::step_code: it already holds the machine lock):
+// applies the delayed files whose wait is over.
+extern "C" void ff7_hext_frame(void) {
+    g_frames.store(true);
+    std::vector<Late> due;
+    {
+        std::lock_guard<std::mutex> lk(g_late_lock);
+        if (g_late.empty()) return;
+        due.swap(g_late);
+    }
+    for (const Late &l : due) {
+        Ctx d;
+        apply_one(l.mod, l.file, l.text, false, d);
+        log_late(l.mod, l.file, l.ms, d);
+    }
+}
 
 extern "C" void ff7_hext_apply_mods(void) {
     Ctx c;

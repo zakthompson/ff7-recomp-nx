@@ -124,6 +124,27 @@ PROVISIONAL until this passes.
     stack differs)` with a `stack check:` line means the entry-frame depth is not stable on the console.
 - Afterwards remove `FF7_QUICKBOOT` from env.txt (or set it back to what it was).
 
+### Q-M3-5: mods through a hand-written profile (`stage --test-mods`)
+
+Status: **open**. The mod loader on Horizon: a data mod (redirect), a hext mod (the delayed file) and a profile that
+needs no mod manager. (Q-M3-1 covers the detached-thread side.)
+
+- **Build:** the game NRO (`bash tools/nx/build_switch2.sh --game`), version string as shown in nx.log at boot.
+- **Stage:** `python3 tools/nx/stage_sd.py stage <FF7 install> build/nx-stage --test-mods` (then push, or copy
+  `sd/ff7-recomp-nx/mods/` to the card): `mods/profile.xml`, `mods/DataTest` (a copy of the game's own KERNEL.BIN) and
+  `mods/HextTest` (`6CA3F9 = F9`, and the same write after `Delay=3000`). Made from your install, never committed.
+- **env.txt:** `FF7_PATH_TRACE=1` (for the `(mod)` line).
+- **Steps:** launch, play the first field for 5 minutes (or until the main menu shows Save in a field where it is
+  normally unavailable), then quit from the in-game menu.
+- **Should see:** the game boots to the field unchanged, Save is available in the main menu, no abort in 5 minutes and
+  a clean exit to hbmenu (no dialog).
+- **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/ff7.log`):
+  `[mods] DataTest "M3 data test" 1.0`, `[path] ... kernel.bin -> .../mods/DataTest/data/lang-en/kernel/KERNEL.BIN
+  (mod)`, `[hext] HextTest hext/save_anywhere.hext: code write 0x006CA3F9`, `[hext] delayed 1 write(s) after 3000 ms`,
+  and `mods/hext_status.txt` with both HextTest rows `applied`. No `[mods] skipped` and no `[path] refused`.
+- Also try, if you like: edit `mods/profile.xml` to add `<Mod Path="Nope"/>` and `<Mod Path="sdmc:/x"/>`: each logs
+  one `[mods] skipped ...` line and the game still boots.
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".
