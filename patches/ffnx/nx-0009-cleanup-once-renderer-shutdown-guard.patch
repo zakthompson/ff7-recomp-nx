@@ -1,12 +1,12 @@
 diff --git a/src/common.cpp b/src/common.cpp
-index 625d47ce..c6dc4dfa 100644
+index 625d47ce..85107ec5 100644
 --- a/src/common.cpp
 +++ b/src/common.cpp
 @@ -1066,6 +1066,11 @@ uint32_t common_init(struct game_obj *game_object)
  // doesn't crash after we're gone
  void common_cleanup(struct game_obj *game_object)
  {
-+	// FF7Recomp: once. The game calls it before ExitProcess, and the host's teardown (src/host/ff7_teardown.c:
++	// FF7Recomp: once. The game calls it before ExitProcess, and the host's teardown (src/host/ff7_boot.c's ff7_teardown:
 +	// an exit that skips the game's own, the Switch's return to hbmenu) calls it too.
 +	static bool ff7r_cleaned;
 +	if (ff7r_cleaned) return;
