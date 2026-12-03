@@ -106,6 +106,9 @@ def test_stage_layout(fake):
     assert (game / "FFNx.music.toml").is_file() and (game / "FFNx.lighting.toml").is_file()
     assert (game / "lighting" / "config.toml").read_bytes() == b"shadowmap_resolution = 2048\n"
     assert not (game / "FFNx.frag").exists()
+    # the game's save folder (C:\FF7\save), empty: FFNx changes into it at the menu (the NRO makes it too, since a
+    # sync sends files only)
+    assert (game / "save").is_dir() and os.listdir(game / "save") == []
     # nothing else at the top of the SD card
     assert sorted(os.listdir(sd)) == ["ff7-recomp-nx", "switch"]
     assert sorted(os.listdir(sd / "ff7-recomp-nx")) == ["game"]

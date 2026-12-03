@@ -14,6 +14,7 @@ stage writes <out>/sd/, laid out as the SD card's root (docs/NX_NOTES.md, the M2
     FFNx.toml                              FFNx's template (external/FFNx/misc) with the Android launcher's settings
                                            (GameInstall.writeFfnxToml, at its defaults) and M2's console settings
     FFNx.*.toml, lighting/config.toml      FFNx's data tables and its lighting table, as the Android launcher
+    save/                                  the game's save folder, empty (the NRO makes it if a sync never sent it)
 The install is the Steam release of FINAL FANTASY VII (app 3837340) and is only read. Staging is incremental: a file
 whose size and mtime match its staged copy is not copied again.
 
@@ -156,6 +157,9 @@ def stage(install, out, nro=None, shaders=None, misc=None):
             c.file(os.path.join(misc, n), os.path.join(game, n))
     with open(template, encoding="utf-8") as f:
         c.write(ffnx_toml(f.read()).encode("utf-8"), os.path.join(game, "FFNx.toml"))
+    # the game's save folder (C:\FF7\save): FFNx changes into it at the menu. Empty, so a sync (files only) never sends
+    # it: the NRO makes it at start too (src/nx/nx_main.c).
+    os.makedirs(os.path.join(game, "save"), exist_ok=True)
     lighting = os.path.join(misc, "FFNx.lighting.toml")
     if os.path.isfile(lighting):   # FFNx reads its lighting table from lighting/config.toml (GameInstall.writeLightingConfig)
         with open(lighting, "rb") as f:
