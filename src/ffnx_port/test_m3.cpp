@@ -18,10 +18,12 @@
 //
 // The `field` script rides on quickboot `newgame` (tools/run_headless_mac.sh --m3 sets FF7_QUICKBOOT=newgame): the
 // credits, the title and the opening are quickboot's presses; this runner waits for the field and then checks it.
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <mutex>
 #include <string>
 #include <vector>
 #include <time.h>
@@ -42,6 +44,21 @@ extern "C" void ff7_quickmenu_where(int *row, int *slot);
 extern "C" void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads);   // src/host, src/nx (M3 Task 12)
 
 namespace {
+
+// ---- FFNx's log, in memory ----
+// The fixture used to reopen FFNx.log and search it. On Horizon that fails (the console showed "expect_log: not in
+// FFNx.log" with the line in the file: the file FFNx holds open for writing cannot be opened a second time; see the
+// task-12 report), so the lines are kept here instead: FFNx's debug_print calls ff7r_log_line (patches/ffnx/
+// nx-0011) after every line it writes, and the searches below read this copy. The copy is the very text written to the
+// file (with its "[frame] " prefix). Kept only when FF7_TEST_M3 is set; bounded (the oldest half goes at 8 MB).
+std::mutex g_log_mu;
+std::string g_log;
+size_t g_log_drop;                // bytes dropped from the front: a mark is an absolute position
+constexpr size_t LOG_KEEP = 8u << 20;
+bool log_kept() {
+    static const bool on = [] { const char *e = std::getenv("FF7_TEST_M3"); return e && *e; }();
+    return on;
+}
 
 enum class Op { wait_mode, press, call, expect_log, exit, wait_exit };
 struct Step {
@@ -128,6 +145,8 @@ void ssh_after_load(void *) {
 const ff7_savestate_hook g_ss_hook = {"m3-test-savemap", nullptr, ssh_save, nullptr, ssh_restore, ssh_after_load};
 
 bool log_has(const char *s);
+size_t log_mark();
+bool log_has_since(const char *s, size_t mark);
 [[noreturn]] void fail(int code, const char *why);
 
 int ss_save() {
@@ -488,24 +507,13 @@ struct Soak {
     unsigned max_us = 0;
     std::vector<SoakAct> acts;            // the pad sequence of a cycle (next one first)
     size_t act_i = 0;
-    int saves = 0, loads = 0, battles = 0, cycles = 0, saves_before = 0, loads_before = 0, retries = 0;
+    int saves = 0, loads = 0, battles = 0, cycles = 0, retries = 0;
+    size_t save_mark = 0, load_mark = 0;
     uint32_t last_mode = ~0u;
     int heap_free_min = 1 << 30, heap_used_max = -1;
 };
 Soak g_sk;
 
-int log_count(const char *s) {
-    std::FILE *f = (std::fopen)("FFNx.log", "rb");
-    if (!f) return 0;
-    std::string all;
-    char buf[8192];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) all.append(buf, n);
-    std::fclose(f);
-    int c = 0;
-    for (size_t at = all.find(s); at != std::string::npos; at = all.find(s, at + 1)) c++;
-    return c;
-}
 long long now_us() {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -621,7 +629,7 @@ int soak_run() {
                 ff7_platform_pad_inject(0);
                 std::fprintf(stderr, "[soak] menu closed, quick menu %s; save state slot 2\n", ff7_quickmenu_open() ? "STILL OPEN" : "closed");
                 if (ff7_quickmenu_open()) { ff7_platform_pad_inject(PAD_BACK_B); }   // the next phase's first tick releases it
-                g_sk.saves_before = log_count("savestate: State saved");
+                g_sk.save_mark = log_mark();
                 ff7_savestate_request(0, "2");
                 g_sk.phase = SoakPhase::save_wait;
                 g_sk.phase_t = t;
@@ -632,10 +640,10 @@ int soak_run() {
     case SoakPhase::save_wait:
         if (t - g_sk.wait_poll >= 500) {
             g_sk.wait_poll = t;
-            if (log_count("savestate: State saved") > g_sk.saves_before) {
+            if (log_has_since("savestate: State saved", g_sk.save_mark)) {
                 g_sk.saves++;
                 ff7_platform_pad_inject(0);
-                g_sk.loads_before = log_count("savestate: State loaded");
+                g_sk.load_mark = log_mark();
                 ff7_savestate_request(1, "2");
                 g_sk.phase = SoakPhase::load_wait;
                 g_sk.phase_t = t;
@@ -645,8 +653,8 @@ int soak_run() {
     case SoakPhase::load_wait:
         if (t - g_sk.wait_poll >= 500) {
             g_sk.wait_poll = t;
-            if (log_has("Cannot load the state")) { std::fprintf(stderr, "[soak] FAIL: the load was refused\n"); fail(5, "soak: load refused"); }
-            if (log_count("savestate: State loaded") > g_sk.loads_before) {
+            if (log_has_since("Cannot load the state", g_sk.load_mark)) { std::fprintf(stderr, "[soak] FAIL: the load was refused\n"); fail(5, "soak: load refused"); }
+            if (log_has_since("savestate: State loaded", g_sk.load_mark)) {
                 g_sk.loads++;
                 g_sk.phase = SoakPhase::settle;
                 g_sk.phase_t = t;
@@ -716,22 +724,39 @@ long long now_ms() {
     finish(code);
 }
 
-// FFNx.log (the run directory's, flushed on every line) holds `s`? A host read, around FFNx's fopen.
+// The position the log is at now (an absolute mark for log_has_since).
+size_t log_mark() {
+    std::lock_guard<std::mutex> lk(g_log_mu);
+    return g_log_drop + g_log.size();
+}
+// Do FFNx's log lines since `mark` (0 = all that are kept) hold `s`?
+bool log_has_since(const char *s, size_t mark) {
+    std::lock_guard<std::mutex> lk(g_log_mu);
+    return g_log.find(s, mark > g_log_drop ? mark - g_log_drop : 0) != std::string::npos;
+}
+// FFNx.log holds `s`? Searches the in-memory copy (see the top). The first call also tries to read the file, as this
+// fixture did before, and says once whether that works here.
 bool log_has(const char *s) {
-    std::FILE *f = (std::fopen)("FFNx.log", "rb");
-    if (!f) return false;
-    std::string all;
-    char buf[8192];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) all.append(buf, n);
-    std::fclose(f);
-    return all.find(s) != std::string::npos;
+    static bool probed;
+    if (!probed) {
+        probed = true;
+        std::FILE *f = (std::fopen)("FFNx.log", "rb");
+        if (f) { std::fclose(f); std::fprintf(stderr, "[m3-test] FFNx.log is readable here; the in-memory log is used all the same\n"); }
+        else std::fprintf(stderr, "[m3-test] FFNx.log unreadable here (errno %d), using the in-memory log\n", errno);
+    }
+    return log_has_since(s, 0);
 }
 
 void next() { g_i++; g_started = false; }
 
 }  // namespace
 
+extern "C" void ff7r_log_line(const char *line, size_t n) {   // FFNx log.cpp (patches/ffnx/nx-0011), any thread
+    if (!log_kept()) return;
+    std::lock_guard<std::mutex> lk(g_log_mu);
+    g_log.append(line, n);
+    if (g_log.size() > LOG_KEEP) { g_log.erase(0, LOG_KEEP / 2); g_log_drop += LOG_KEEP / 2; }
+}
 namespace ffnx_recomp {
 
 void test_m3_frame() {

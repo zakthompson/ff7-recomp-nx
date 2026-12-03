@@ -1,0 +1,21 @@
+diff --git a/src/log.cpp b/src/log.cpp
+index 04cf026d..2da6aad8 100644
+--- a/src/log.cpp
++++ b/src/log.cpp
+@@ -31,6 +31,8 @@
+ 
+ FILE *app_log;
+ 
++extern "C" void ff7r_log_line(const char *line, size_t n);   // FF7Recomp: src/ffnx_port/test_m3.cpp
++
+ void open_applog(char *path)
+ {
+ 	app_log = fopen(path, "wb");
+@@ -102,6 +104,7 @@ void debug_print(const char *str)
+ 
+ 	fwrite(tmp_str, 1, strlen(tmp_str), app_log);
+ 	fflush(app_log);
++	ff7r_log_line(tmp_str, strlen(tmp_str));   // FF7Recomp: src/ffnx_port/test_m3.cpp keeps the lines in memory (the Switch cannot reopen FFNx.log)
+ }
+ 
+ void show_popup_msg(uint8_t text_color, const char* fmt, ...)
