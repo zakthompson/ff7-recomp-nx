@@ -51,13 +51,18 @@ static inline int ff7_rename_replace(const char *from, const char *to) {
 }
 
 /* Put tmp in place of path and keep what was at path as bak: remove the old bak, path -> bak,
- * tmp -> path; if the last step fails, bak -> path puts the old file back. 0 on success.
- * path may not exist yet (then there is no bak to make). */
+ * tmp -> path; if the last step fails, bak -> path puts the old file back. 0 on success (errno
+ * is the replace's on failure). path may not exist yet (then there is no bak to make). A failed
+ * put-back is logged with both errnos and both paths: path is then missing, the old file at bak. */
 static inline int ff7_replace_keep_bak(const char *tmp, const char *path, const char *bak) {
     int had = access(path, F_OK) == 0;
     if (had && ff7_rename_replace(path, bak) != 0) return -1;     // path is untouched
     if (ff7_rename_replace(tmp, path) != 0) {
-        if (had) (void)ff7_rename_replace(bak, path);
+        const int e = errno;
+        if (had && ff7_rename_replace(bak, path) != 0)
+            fprintf(stderr, "[ff7] could not put back %s from %s (errno %d) after the replace failed (errno %d): the previous file is at %s\n",
+                    path, bak, errno, e, bak);
+        errno = e;
         return -1;
     }
     return 0;

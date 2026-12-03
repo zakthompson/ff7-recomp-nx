@@ -7,8 +7,10 @@
 #include <unistd.h>
 
 static int g_calls, g_fail_exist = 1, g_errno = EEXIST, g_any_errno;
+static const char *g_fail_from;   /* a rename from this path fails with EIO (a card error on the restore) */
 static int horizon_rename(const char *a, const char *b) {
     g_calls++;
+    if (g_fail_from && !strcmp(a, g_fail_from)) { errno = EIO; return -1; }
     if (g_fail_exist && access(b, F_OK) == 0) { errno = g_errno; return -1; }
     return rename(a, b);
 }
@@ -55,6 +57,32 @@ int main(void) {
     /* the final step fails (tmp is gone): the old file is put back, bak is not lost either */
     CHECK(ff7_replace_keep_bak(a, b, c) == -1);
     CHECK(has(b, "v5"));
+
+    /* the final step fails and so does the restore (bak -> path): both errnos and both paths are logged, -1 is
+     * returned, and the previous file is still at bak */
+    {
+        char logp[160];
+        snprintf(logp, sizeof logp, "%s/stderr.txt", dir);
+        fflush(stderr);
+        const int saved = dup(2);
+        FILE *lf = freopen(logp, "w", stderr);
+        g_fail_from = c;
+        const int rc = ff7_replace_keep_bak(a, b, c);   /* a (tmp) is gone: tmp -> path fails, ENOENT */
+        g_fail_from = NULL;
+        fflush(stderr);
+        dup2(saved, 2);
+        close(saved);
+        CHECK(lf != NULL);
+        CHECK(rc == -1 && access(b, F_OK) != 0 && has(c, "v5"));
+        char text[512] = {0}, want[512];
+        FILE *r = fopen(logp, "rb");
+        if (r) { size_t n = fread(text, 1, sizeof text - 1, r); (void)n; fclose(r); }
+        snprintf(want, sizeof want, "[ff7] could not put back %s from %s (errno %d) after the replace failed (errno %d): the previous file is at %s\n",
+                 b, c, EIO, ENOENT, c);
+        CHECK(strstr(text, want) != NULL);
+        unlink(logp);
+        rename(c, b);   /* the old file back, for the cases below */
+    }
 
     /* POSIX, rename fails for another reason (EACCES) with both files there: nothing is deleted, failure returned */
     g_fail_exist = 1; g_errno = EACCES; g_any_errno = 0;
