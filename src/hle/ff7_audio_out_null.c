@@ -47,6 +47,7 @@ static void *null_thread(void *arg) {
         ff7_audio_mix_all(buf, scratch, frames);
         g_last_frames = frames;
         pthread_mutex_unlock(&g_last_lock);
+        ff7_audio_mix_limiter_report();
     }
     pthread_mutex_lock(&g_last_lock);
     g_last = NULL;

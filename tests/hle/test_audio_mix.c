@@ -126,6 +126,9 @@ static void limiter_two_sources(void) {
     ff7_audio_out_add_source(src_amp_fn);
     fake_ms = 5000;
     ff7_audio_mix_all(out, scratch, 480);
+    /* the mix itself says nothing (audren calls it under its lock; a line is an fsynced write on the console) */
+    CHECK("limiter_mix_does_not_log", ff7_audio_mix_limiter_log_count() == 0, "mix_all logged (%u lines) before the report", ff7_audio_mix_limiter_log_count());
+    ff7_audio_mix_limiter_report();
     int ok = 1;
     float lo = 9, hi = -9;
     for (int i = 0; i < 960; i++) { if (out[i] < lo) lo = out[i]; if (out[i] > hi) hi = out[i]; if (!(out[i] < 1.0f) || !(out[i] > 0.9f)) ok = 0; }
@@ -136,20 +139,24 @@ static void limiter_two_sources(void) {
 static void limiter_log_rate(void) {
     float out[480 * 2], scratch[480 * 2];
     /* continuing from limiter_two_sources: one line was said at t = 5000 ms */
-    for (int i = 0; i < 50; i++) { fake_ms += 10; ff7_audio_mix_all(out, scratch, 480); }   /* 500 ms of engaged blocks */
+    for (int i = 0; i < 50; i++) { fake_ms += 10; ff7_audio_mix_all(out, scratch, 480); ff7_audio_mix_limiter_report(); }   /* 500 ms of engaged blocks */
     CHECK("limiter_log_rate_within_second", ff7_audio_mix_limiter_log_count() == 1, "log lines %u after 500 ms, wanted 1", ff7_audio_mix_limiter_log_count());
     fake_ms += 600;
     ff7_audio_mix_all(out, scratch, 480);
+    ff7_audio_mix_limiter_report();
     CHECK("limiter_log_rate_next_second", ff7_audio_mix_limiter_log_count() == 2, "log lines %u after 1.1 s, wanted 2", ff7_audio_mix_limiter_log_count());
     src_amp = 0.1f;                       /* quiet: no engage, no line, samples untouched */
     ff7_audio_mix_all(out, scratch, 480);
+    ff7_audio_mix_limiter_report();
     fake_ms += 5000;
     ff7_audio_mix_all(out, scratch, 480);
+    ff7_audio_mix_limiter_report();
     CHECK("limiter_quiet_silent", ff7_audio_mix_limiter_log_count() == 2 && fabsf(out[0] - 0.2f) < 1e-6f, "quiet sum %g, log lines %u", out[0], ff7_audio_mix_limiter_log_count());
     ff7_audio_mix_limiter_enable(0);      /* FF7_AUDIO_LIMITER=0: the plain sum, and the (s16) conversion clamps */
     src_amp = 0.7f;
     fake_ms += 5000;
     ff7_audio_mix_all(out, scratch, 480);
+    ff7_audio_mix_limiter_report();
     CHECK("limiter_off_plain_sum", fabsf(out[0] - 1.4f) < 1e-6f && ff7_audio_mix_limiter_log_count() == 2, "off: sum %g, log lines %u", out[0], ff7_audio_mix_limiter_log_count());
     ff7_audio_mix_reset_for_test();
 }
@@ -161,22 +168,34 @@ static int wf_slice(void *c, uint64_t ns, uint32_t *rc) {
     if (f->fail_at && f->slices == f->fail_at) { *rc = 0xBEEF; return -1; }
     return (f->frame_after_slices && f->slices >= f->frame_after_slices) ? 0 : 1;
 }
+static int stall_calls, stall_slices_at_call;
+static void wf_stall(void *c) { struct wait_fake *f = c; stall_calls++; stall_slices_at_call = f->slices; }
 static int wf_quit(void *c) { struct wait_fake *f = c; f->quit_checks++; return f->quit_after_slices && f->slices >= f->quit_after_slices; }
 
 static void audio_wait(void) {
     unsigned to = 99; uint32_t rc = 0;
     struct wait_fake f = { .frame_after_slices = 1 };
-    int r = ff7_audio_wait_frame(wf_slice, wf_quit, &f, &to, &rc);
+    int r = ff7_audio_wait_frame(wf_slice, wf_quit, wf_stall, &f, &to, &rc);
     CHECK("audio_wait_frame_at_rest", r == FF7_AUDIO_WAIT_FRAME && to == 0 && f.slices == 1 && f.last_ns == 100000000ull,
           "r %d, timeouts %u, slices %d, slice %llu ns", r, to, f.slices, (unsigned long long)f.last_ns);
     struct wait_fake g = { .quit_after_slices = 3 };   /* no frame ever: a shutdown flag set during the wait ends it */
-    r = ff7_audio_wait_frame(wf_slice, wf_quit, &g, &to, &rc);
+    r = ff7_audio_wait_frame(wf_slice, wf_quit, wf_stall, &g, &to, &rc);
     CHECK("audio_wait_quit_within_slices", r == FF7_AUDIO_WAIT_QUIT && to == 3 && g.slices == 3, "r %d, timeouts %u, slices %d", r, to, g.slices);
     struct wait_fake h = { .frame_after_slices = 4 };
-    r = ff7_audio_wait_frame(wf_slice, wf_quit, &h, &to, &rc);
+    r = ff7_audio_wait_frame(wf_slice, wf_quit, wf_stall, &h, &to, &rc);
     CHECK("audio_wait_late_frame", r == FF7_AUDIO_WAIT_FRAME && to == 3, "r %d, timeouts %u", r, to);
+    /* a first 1 s stall (10 slices, then a frame): the stall hook fired once, at the first timed-out slice */
+    stall_calls = 0;
+    struct wait_fake m = { .frame_after_slices = 11 };
+    r = ff7_audio_wait_frame(wf_slice, wf_quit, wf_stall, &m, &to, &rc);
+    CHECK("audio_wait_stall_logged_at_first_slice", r == FF7_AUDIO_WAIT_FRAME && to == 10 && stall_calls == 1 && stall_slices_at_call == 1,
+          "r %d, timeouts %u, hook calls %d (wanted 1), at slice %d (wanted 1)", r, to, stall_calls, stall_slices_at_call);
+    stall_calls = 0;
+    struct wait_fake q2 = { .frame_after_slices = 1 };
+    ff7_audio_wait_frame(wf_slice, wf_quit, wf_stall, &q2, &to, &rc);
+    CHECK("audio_wait_no_stall_hook_at_rest", stall_calls == 0, "hook called %d times with a frame at once", stall_calls);
     struct wait_fake k = { .fail_at = 2 };
-    r = ff7_audio_wait_frame(wf_slice, wf_quit, &k, &to, &rc);
+    r = ff7_audio_wait_frame(wf_slice, wf_quit, wf_stall, &k, &to, &rc);
     CHECK("audio_wait_failure_reported", r == FF7_AUDIO_WAIT_FAILED && rc == 0xBEEF && to == 1, "r %d, rc 0x%x, timeouts %u", r, (unsigned)rc, to);
 }
 

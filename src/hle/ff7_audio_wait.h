@@ -16,13 +16,15 @@
 /* One wait slice: 0 = a frame arrived, 1 = timed out, -1 = the wait failed (`*rc` = the platform's code). */
 typedef int (*ff7_audio_wait_slice_fn)(void *ctx, uint64_t timeout_ns, uint32_t *rc);
 typedef int (*ff7_audio_quit_fn)(void *ctx);
+/* Called once per wait, when its first slice times out (the stall's start), so a stall that never ends is visible. May be NULL. */
+typedef void (*ff7_audio_stall_fn)(void *ctx);
 
 enum { FF7_AUDIO_WAIT_FRAME = 1, FF7_AUDIO_WAIT_QUIT = 0, FF7_AUDIO_WAIT_FAILED = -1 };
 
 /* Waits for a frame: FF7_AUDIO_WAIT_FRAME when one arrived, FF7_AUDIO_WAIT_QUIT when quit() was seen after a
  * timed-out slice (or before the first), FF7_AUDIO_WAIT_FAILED when a slice failed (the caller logs *rc, backs off
  * and calls again). *timeouts counts the slices that timed out in this call (0 at rest: frames arrive every 5 ms). */
-static inline int ff7_audio_wait_frame(ff7_audio_wait_slice_fn slice, ff7_audio_quit_fn quit, void *ctx,
+static inline int ff7_audio_wait_frame(ff7_audio_wait_slice_fn slice, ff7_audio_quit_fn quit, ff7_audio_stall_fn on_stall, void *ctx,
                                        unsigned *timeouts, uint32_t *rc) {
     *timeouts = 0;
     for (;;) {
@@ -30,7 +32,7 @@ static inline int ff7_audio_wait_frame(ff7_audio_wait_slice_fn slice, ff7_audio_
         const int r = slice(ctx, FF7_AUDIO_WAIT_SLICE_NS, rc);
         if (r == 0) return FF7_AUDIO_WAIT_FRAME;
         if (r < 0) return FF7_AUDIO_WAIT_FAILED;
-        (*timeouts)++;
+        if (++*timeouts == 1 && on_stall) on_stall(ctx);
     }
 }
 #endif

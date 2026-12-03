@@ -21,7 +21,8 @@ static atomic_int g_limiter = -1;
 static _Atomic(uint64_t (*)(void)) g_clock;
 static unsigned g_lim_blocks;          /* engaged blocks since the last line (output thread only) */
 static float g_lim_peak;               /* the peak of those blocks' sums (output thread only) */
-static uint64_t g_lim_last_ms;         /* the last line's time; 0 = none yet (output thread only) */
+static uint64_t g_lim_last_ms;         /* when a line was last marked due; 0 = none yet (output thread only) */
+static int g_lim_due;                  /* a line is due: ff7_audio_mix_limiter_report says it (output thread only) */
 static atomic_uint g_lim_lines;
 
 #define LIM_KNEE 0.8f
@@ -49,7 +50,7 @@ void ff7_audio_mix_reset_for_test(void) {
     atomic_store(&g_limiter, -1);
     atomic_store(&g_clock, NULL);
     atomic_store(&g_lim_lines, 0);
-    g_second_heard = 0; g_lim_blocks = 0; g_lim_peak = 0; g_lim_last_ms = 0;
+    g_second_heard = 0; g_lim_blocks = 0; g_lim_peak = 0; g_lim_last_ms = 0; g_lim_due = 0;
 }
 
 void ff7_audio_mix_set_primary(ff7_audio_mix_fn mix) {
@@ -103,15 +104,23 @@ void ff7_audio_mix_all(float *out, float *scratch, int frames) {
     if (peak == 0.0f) return;
     g_lim_blocks++;
     if (peak > g_lim_peak) g_lim_peak = peak;
+    /* No logging here: the caller's lock may be held (audren's g_lock) and stderr is an fsynced SD write on the
+     * console. Only mark a line due (at most one a second); ff7_audio_mix_limiter_report says it, lock released. */
     uint64_t (*clk)(void) = atomic_load(&g_clock);
     const uint64_t now = clk ? clk() : mono_ms();
-    if (g_lim_last_ms == 0 || now - g_lim_last_ms >= 1000) {
+    if (!g_lim_due && (g_lim_last_ms == 0 || now - g_lim_last_ms >= 1000)) {
         g_lim_last_ms = now ? now : 1;
-        atomic_fetch_add(&g_lim_lines, 1);
-        fprintf(stderr, "[audio] limiter engaged: sum peak %.2f over %u block(s) since the last line (at most one line a second)\n",
-                (double)g_lim_peak, g_lim_blocks);
-        g_lim_blocks = 0; g_lim_peak = 0.0f;
+        g_lim_due = 1;
     }
+}
+
+void ff7_audio_mix_limiter_report(void) {
+    if (!g_lim_due) return;
+    g_lim_due = 0;
+    atomic_fetch_add(&g_lim_lines, 1);
+    fprintf(stderr, "[audio] limiter engaged: sum peak %.2f over %u block(s) since the last line (at most one line a second)\n",
+            (double)g_lim_peak, g_lim_blocks);
+    g_lim_blocks = 0; g_lim_peak = 0.0f;
 }
 
 void ff7_audio_f32_to_s16(const float *in, int16_t *out, size_t n) {

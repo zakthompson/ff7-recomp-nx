@@ -81,7 +81,14 @@ static int wait_slice(void *ctx, uint64_t timeout_ns, uint32_t *rc) {
     return -1;
 }
 static int quit_seen(void *ctx) { (void)ctx; return __atomic_load_n(&g_quit, __ATOMIC_ACQUIRE); }
-static unsigned g_wait_timeouts, g_wait_fails;   /* feeder thread only */
+static unsigned g_stall_events, g_wait_timeouts, g_wait_fails;   /* feeder thread only */
+/* the first timed-out slice of a stall, said at once (a stall that never ends still shows); not under g_lock */
+static void stall_begins(void *ctx) {
+    (void)ctx;
+    if (log_due(g_stall_events + 1))
+        fprintf(stderr, "[audio] audren: no frame event for %llu ms: stall %u begins (the first 5, then every 500th, are logged)\n",
+                (unsigned long long)(FF7_AUDIO_WAIT_SLICE_NS / 1000000ull), g_stall_events + 1);
+}
 
 static void feeder(void *arg) {
     (void)arg;
@@ -111,6 +118,7 @@ static void feeder(void *arg) {
         }
         mutexUnlock(&g_lock);
         if (quit) break;
+        ff7_audio_mix_limiter_report();   /* after the unlock: the limiter's line is an fsynced write */
         if (log_due(upd))
             fprintf(stderr, "[audio] audren: audrvUpdate failed 0x%x (failure %u; the first 5, then every 500th, are logged)\n", (unsigned)urc, upd);
         if (log_due(refused))
@@ -119,13 +127,14 @@ static void feeder(void *arg) {
             fprintf(stderr, "[audio] audren: underrun %u (all %d wave buffers had played; voice drops %u)\n", under, AR_NBUF, drops);
         unsigned slices = 0;
         uint32_t wrc = 0;
-        const int w = ff7_audio_wait_frame(wait_slice, quit_seen, NULL, &slices, &wrc);
+        const int w = ff7_audio_wait_frame(wait_slice, quit_seen, stall_begins, NULL, &slices, &wrc);
         if (slices) {
-            /* at rest a frame arrives every 5 ms: a timed-out slice means audren stopped signalling (Q-M3-7) */
+            /* at rest a frame arrives every 5 ms: a timed-out slice means audren stopped signalling (Q-M3-7).
+             * Rate-limited by stall events, not slices (a 1 s stall is 10 slices). */
             g_wait_timeouts += slices;
-            if (log_due(g_wait_timeouts))
-                fprintf(stderr, "[audio] audren: no frame event for %u x %llu ms (total %u timed-out slices; the first 5, then every 500th, are logged)\n",
-                        slices, (unsigned long long)(FF7_AUDIO_WAIT_SLICE_NS / 1000000ull), g_wait_timeouts);
+            if (log_due(++g_stall_events))
+                fprintf(stderr, "[audio] audren: stall %u ended: no frame event for %u x %llu ms (total %u timed-out slices; the first 5, then every 500th, stalls are logged)\n",
+                        g_stall_events, slices, (unsigned long long)(FF7_AUDIO_WAIT_SLICE_NS / 1000000ull), g_wait_timeouts);
         }
         if (w == FF7_AUDIO_WAIT_QUIT) break;
         if (w == FF7_AUDIO_WAIT_FAILED) {

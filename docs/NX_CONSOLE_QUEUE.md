@@ -181,12 +181,22 @@ so shutdown is never held up.
   quit from the in-game menu.
 - **Should see:** the music with the cursor SFX on top, no crackle or pop (SFX loud over the music is the case the
   limiter is for); after HOME and after sleep/wake the audio resumes by itself; a clean exit to hbmenu with no delay.
+- **Also (winmm forward, M3 Task 9):** FFNx's `ff7_sfx_stop_channel_6` (external/FFNx/src/sfx.cpp:534) calls
+  `timeKillEvent` on the game's channel-6 stop timer when that timer handle is set. A headless title or field run never
+  reaches it (the Mac `--ffnx` and `--m3 field` runs log the game's 17 ms `timeSetEvent` and no kill). Channel 6 is the
+  game's special long-effect sound channel; no single action is known to set its stop timer, so: add `trace_sfx = true`
+  to FFNx.toml, then play a field and one battle (cast a spell or summon, use Limit breaks, let a few turns pass) and
+  open and close the menu. Note which actions put `ff7_sfx_stop_channel_6` in FFNx.log.
 - **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/ff7.log`, `nx.log`): at startup `[dsound] output opened at
   startup`, `[audio] limiter: on (...)` and `[audio] audren 48000 Hz s16 stereo: 4 wave buffers ...` (all before the
   first `DirectSoundCreate`/`[dsound] mixer:` line); `[audio] audren: paused` / `resumed` around HOME and sleep;
+  for the winmm forward, each `[winmm] timeKillEvent(N): not an FFNx timer, forwarded to the guest's timers -> killed (0)`
+  line (with `ff7_sfx_stop_channel_6` just before it in FFNx.log); a `-> no such guest timer (97)` line instead means the
+  handle was stale or not the game's (note it);
   `[audio] limiter engaged: sum peak ...` only while loud (at most one a second); NO `[audio] audren: no frame event
   for ...` line at rest (a line during HOME or sleep is expected; one while idle at the title means audren stopped
-  signalling); at exit `[audio] audren closed: feeder joined` and no `the feeder did not stop within 1 s`.
+  signalling; the line is `[audio] audren: no frame event for 100 ms: stall N begins`, said at the first timed-out slice,
+  and `stall N ended: ...` when frames resume); at exit `[audio] audren closed: feeder joined` and no `the feeder did not stop within 1 s`.
 
 ## Done
 

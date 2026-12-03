@@ -21,9 +21,12 @@ float limiter_soft(float x);
 
 /* The limiter's state: FF7_AUDIO_LIMITER (0 = off, default on) is read at ff7_audio_mix_set_primary
  * and logged once. ff7_audio_mix_limiter_enable overrides it (tests). When a block engages the
- * limiter a line is logged, at most once a second (the sum's peak and the blocks since the last
+ * limiter a line becomes due and ff7_audio_mix_limiter_report logs it, at most once a second (the sum's peak and the blocks since the last
  * line); ff7_audio_mix_limiter_log_count is how many lines were said. ff7_audio_mix_set_clock
  * replaces the monotonic millisecond clock the rate limit reads (NULL restores it). */
+/* ff7_audio_mix_all only records that the limiter engaged; the output thread calls this after it has released any
+ * lock it holds around the mix (audren's g_lock) and prints the line if one is due (no-op otherwise). */
+void ff7_audio_mix_limiter_report(void);
 void ff7_audio_mix_limiter_enable(int on);
 unsigned ff7_audio_mix_limiter_log_count(void);
 void ff7_audio_mix_set_clock(uint64_t (*now_ms)(void));
