@@ -234,7 +234,11 @@ Quit; booster icons and the achievement banner draw through the same overlay.
 - **Build:** the game NRO (`bash tools/nx/build_switch2.sh --game`, staged to `build/nx-stage`), version string as
   shown in nx.log at boot.
 - **env.txt:** no new settings (the quick menu is on by default, combo `minus+plus`). To compare, `FF7_QUICKMENU=0` in a
-  second run: the combo must do nothing (Minus and Plus reach the game as before).
+  second run: the combo must do nothing (Minus and Plus reach the game as before), and no icons or banner draw.
+  **Fallback:** if the overlay misbehaves (a hang, a crash or garbage on screen when the menu opens, a booster is on or
+  an achievement unlocks), add the line `FF7_QUICKMENU_OVERLAY=0` to env.txt: FFNx's overlay is then never started (no
+  menu window, icons or banner; the combo still opens the menu undrawn and its actions still work), so the rest of the
+  game can still be played and checked. Note what happened before the fallback.
 - **Steps:** load a save into a field. Hold **−** (Minus), and while holding it press **+** (Plus): the quick menu opens
   in the middle of the screen. Note whether the text is easy to read handheld. Move with the d-pad, choose with **A**,
   back/close with **B**, close with **+**.
@@ -251,8 +255,9 @@ Quit; booster icons and the achievement banner draw through the same overlay.
      it must say nothing happens there (no Triangle press in battle).
   8. Open the menu and choose *Quit to hbmenu*: a clean return to hbmenu, no dialog, no hang.
   If an achievement unlocks during the run, a banner shows top centre for 6 s.
-- **Should see:** the menu opens only with − held before +, never with + alone; neither − nor + nor the button that closed
-  the menu does anything in the game; the save and load work as with −+L/−+R; the booster icons show while a booster is
+- **Should see:** the menu opens only with − held before +, never with + alone; the − press itself does reach the game
+  before + is pressed (by design, as with −+L/−+R; e.g. in the field it may toggle the pointer), but + and the button
+  that closed the menu do nothing in the game; the save and load work as with −+L/−+R; the booster icons show while a booster is
   on; Quit returns to hbmenu.
 - **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/ff7.log`, `nx.log`, `FFNx.log`): ff7.log `[quickmenu] on: open with
   minus+plus (buttons 0x0020 held, then 0x0010 pressed; ...)` once at the first frame; `[quickmenu] overlay: framebuffer
@@ -263,9 +268,10 @@ Quit; booster icons and the achievement banner draw through the same overlay.
   random battles: off|on`, `[quickmenu] battle enhancement: on|off`; `[quickmenu] game menu: Triangle (0x8000) pressed
   ...`, `... the pad is the game's again; Triangle down`, `... Triangle up` (and in a battle `[quickmenu] game menu: not
   here (mode N) ...`); `[quickmenu] achievement banner: "..."` if one unlocked; at Quit `[quickmenu] quit: exit(0) from the
-  game thread ...`, then nx.log `nx: teardown on the game thread ...` and the usual clean exit lines; FFNx.log `overlay:
+  game thread ...`, then nx.log `nx: teardown on the game thread ...` and the usual clean exit lines; ff7.log `[quickmenu] overlay: on (...)` once at the first frame; FFNx.log `overlay:
   started for the host overlay (Vulkan)` once and NO `overlay: could not start`. With `FF7_QUICKMENU=0`: `[quickmenu]
-  FF7_QUICKMENU=0: the quick menu is off ...` once and no `[quickmenu] open`.
+  FF7_QUICKMENU=0: the quick menu is off ...` once and no `[quickmenu] open`. With `FF7_QUICKMENU_OVERLAY=0`:
+  `[quickmenu] FF7_QUICKMENU_OVERLAY=0: FFNx's overlay is not used ...` once and no `overlay: started` in FFNx.log.
 
 ## Done
 

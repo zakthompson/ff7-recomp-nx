@@ -15,9 +15,11 @@
 // on, or a banner showing -- with or without enable_devtools, and feeds ImGui's gamepad navigation from the same pad
 // state. With the headless Noop renderer the same calls run and draw nothing visible; the menu works the same.
 //
-// Settings (env.txt on the Switch, the environment on the Mac): FF7_QUICKMENU=0 turns the combo off (logged once; the
-// buttons then reach the game as before); FF7_QUICKMENU_COMBO=<names> changes it ("minus+plus", the default; every
-// name but the last is held, the last pressed; names in ff7_pad_capture.h). The icons and the banner stay either way.
+// Settings (env.txt on the Switch, the environment on the Mac), each logged once: FF7_QUICKMENU=0 turns the quick menu
+// off (the combo does nothing, the buttons reach the game as before) and its overlay with it; FF7_QUICKMENU_OVERLAY=0
+// keeps FFNx's overlay out of it (no menu window, booster icons or banner: the fallback if the overlay misbehaves on a
+// console); FF7_QUICKMENU_COMBO=<names> changes the combo ("minus+plus", the default; every name but the last is held,
+// the last pressed; names in ff7_pad_capture.h).
 // Horizon behaviour (the combo on the console's pads, the legibility at 1080p and 4K, Quit to hbmenu) is PROVISIONAL
 // until console check Q-M3-9.
 #include <chrono>
@@ -177,6 +179,7 @@ const ff7qm::Targets k_targets = { do_save, do_load, do_speed, do_battles, do_en
                                    current_slot, refresh_slots, note };
 ff7qm::Menu g_menu(k_targets);
 bool g_inited;
+bool g_overlay;   // the overlay host is set (FF7_QUICKMENU / FF7_QUICKMENU_OVERLAY)
 
 // ---- the achievement banner: the latest unlock, for BANNER_S seconds ----
 constexpr int BANNER_S = 6;
@@ -194,7 +197,8 @@ void banner_tick() {
     g_banner_title = title;
     g_banner_points = points;
     g_banner_until = Clock::now() + std::chrono::seconds(BANNER_S);
-    say("[quickmenu] achievement banner: \"%s\" (%u points), %d s", title, points, BANNER_S);
+    if (g_overlay) say("[quickmenu] achievement banner: \"%s\" (%u points), %d s", title, points, BANNER_S);
+    else say("[quickmenu] achievement banner: \"%s\" (%u points): not drawn (the overlay is off)", title, points);
 }
 bool banner_on() { return !g_banner_title.empty() && Clock::now() < g_banner_until; }
 
@@ -327,10 +331,12 @@ const ff7r_overlay_host k_host = { host_want, host_feed, host_draw };
 
 void init() {
     g_inited = true;
-    const char *off = std::getenv("FF7_QUICKMENU");
-    if (off && !std::strcmp(off, "0")) {
-        say("[quickmenu] FF7_QUICKMENU=0: the quick menu is off (its combo does nothing; those buttons reach the game). "
-            "The booster icons and the achievement banner still draw");
+    const char *qm = std::getenv("FF7_QUICKMENU");
+    const char *ov = std::getenv("FF7_QUICKMENU_OVERLAY");
+    const ff7qm::Switches sw = ff7qm::switches_from(qm, ov);
+    if (!sw.combo) {
+        say("[quickmenu] FF7_QUICKMENU=0: the quick menu is off (its combo does nothing; those buttons reach the game), "
+            "and so is its overlay (no booster icons, no achievement banner)");
     } else {
         unsigned short hold = 0x0020, press = 0x0010;   // Minus, Plus (src/nx/nx_pad_map.c)
         const char *combo = std::getenv("FF7_QUICKMENU_COMBO");
@@ -347,7 +353,15 @@ void init() {
     }
     char title[8];
     g_ach_seq = ff7_achievements_last(title, sizeof title, nullptr);   // an unlock from before this point shows no banner
-    ff7r_overlay_set_host(&k_host);
+    g_overlay = sw.overlay;
+    if (sw.overlay) {
+        ff7r_overlay_set_host(&k_host);
+        say("[quickmenu] overlay: on (menu window, booster icons, achievement banner through FFNx's overlay; "
+            "FF7_QUICKMENU_OVERLAY=0 turns it off)");
+    } else if (sw.combo) {
+        say("[quickmenu] FF7_QUICKMENU_OVERLAY=0: FFNx's overlay is not used: no menu window (the menu still opens and "
+            "acts, undrawn), no booster icons, no achievement banner");
+    }
 }
 
 }  // namespace

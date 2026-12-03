@@ -378,10 +378,16 @@ The quick menu replaces Android's touch deck (spec 6.8): an ImGui window drawn b
   banner** (top centre, 6 s) after an unlock, through the same overlay.
 - **Legibility:** ImGui's 13 px font and the style are scaled by a whole number, the framebuffer height / 360 (720p 2,
   1080p 3, 4K 6); `[quickmenu] overlay: framebuffer WxH, font scale N` is logged once per size.
-- env.txt (or the environment on the Mac): `FF7_QUICKMENU=0` turns the combo off (logged once; Minus and Plus then reach
-  the game; icons and banner stay). `FF7_QUICKMENU_COMBO=<names>` changes the combo: button names joined by `+`, every
-  one but the last held, the last pressed (default `minus+plus`; names `minus plus l r a b x y up down left right lstick
-  rstick`; an unknown name is logged and the default kept). Startup logs `[quickmenu] on: open with ...`.
+- env.txt (or the environment on the Mac), each logged once at the first frame:
+  - `FF7_QUICKMENU=0`: the quick menu is off: the combo does nothing (Minus and Plus reach the game) and FFNx's overlay
+    is not used for it (no icons, no banner).
+  - `FF7_QUICKMENU_OVERLAY=0`: FFNx's overlay is not used (no menu window, no booster icons, no achievement banner; the
+    overlay is never started for them). The combo still opens the menu and its actions work, undrawn. The fallback if
+    the overlay misbehaves on a console. Logs `[quickmenu] FF7_QUICKMENU_OVERLAY=0: ...`; on, `[quickmenu] overlay: on`.
+  - `FF7_QUICKMENU_COMBO=<names>` changes the combo: button names joined by `+`, every one but the last held, the last
+    pressed (default `minus+plus`; names `minus plus l r a b x y up down left right lstick rstick`; an unknown name is
+    logged and the default kept). Startup logs `[quickmenu] on: open with ...`.
+  The decision is `ff7qm::switches_from` (quickmenu.h), tested in `tests/ffnx_port/test_quickmenu.cpp`.
 - Tests: `tests/nx/test_nx_pure.c` (`quickmenu_combo`, `quickmenu_masks_pad`), `tests/ffnx_port/test_quickmenu.cpp`
   (`quickmenu_actions`: the state machine, targets stubbed) and `tools/run_headless_mac.sh --m3 quickmenu` (presses:
   save slot 1, close, open, load slot 1, Quit; exit 0 through the teardown, the log lines in order).

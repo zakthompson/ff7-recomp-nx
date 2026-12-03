@@ -45,6 +45,16 @@ struct Targets {
     void (*note)(const char *line); // a log line
 };
 
+// The switches (quickmenu.cpp reads them once, at the first frame): FF7_QUICKMENU and FF7_QUICKMENU_OVERLAY, each on
+// unless it is "0". combo: the open combo is set (ff7_pad_set_combo). overlay: FFNx's overlay gets this file's host, so
+// the menu window, the booster icons and the achievement banner draw; off, the overlay is never started for them.
+// FF7_QUICKMENU=0 turns both off; FF7_QUICKMENU_OVERLAY=0 only the overlay (the combo still opens the menu, undrawn).
+struct Switches { bool combo, overlay; };
+inline Switches switches_from(const char *quickmenu, const char *overlay) {
+    const bool combo = !(quickmenu && quickmenu[0] == '0' && !quickmenu[1]);
+    return { combo, combo && !(overlay && overlay[0] == '0' && !overlay[1]) };
+}
+
 class Menu {
 public:
     explicit Menu(const Targets &t) : t_(t) {}

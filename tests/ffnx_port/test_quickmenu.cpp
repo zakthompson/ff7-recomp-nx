@@ -171,12 +171,32 @@ void test_actions() {
     CHECK(only(nullptr) && !m2.is_open());
 }
 
+// the switches (quickmenu.cpp's init): FF7_QUICKMENU=0 turns off the combo and the overlay host (no menu, icons or
+// banner); FF7_QUICKMENU_OVERLAY=0 turns off the overlay host alone (no icons, no banner, no menu window)
+void test_switches() {
+    Switches w = switches_from(nullptr, nullptr);
+    CHECK(w.combo && w.overlay);                       // the default: both on
+    w = switches_from("1", "1");
+    CHECK(w.combo && w.overlay);
+    w = switches_from("", "");
+    CHECK(w.combo && w.overlay);
+    w = switches_from("0", nullptr);
+    CHECK(!w.combo && !w.overlay);                     // the quick menu off: no host either
+    w = switches_from("0", "1");
+    CHECK(!w.combo && !w.overlay);
+    w = switches_from(nullptr, "0");
+    CHECK(w.combo && !w.overlay);                      // the overlay off: the combo still opens the (undrawn) menu
+    w = switches_from("1", "0");
+    CHECK(w.combo && !w.overlay);
+}
+
 }  // namespace
 
 int main() {
     test_open_close();
     test_rows();
     test_actions();
+    test_switches();
     if (g_fail) { std::fprintf(stderr, "test_quickmenu: %d FAILED\n", g_fail); return 1; }
     std::printf("test_quickmenu: ok\n");
     return 0;

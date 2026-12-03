@@ -212,7 +212,7 @@ check_m3() {
     # appear in this order
     grep -qE '^\[m3-test\] step [0-9]+: wait_exit: ' "$LOG" || why+=("the wait_exit step was not reached")
     local at=0 n l
-    for l in '[quickmenu] on: open with' '[quickmenu] open' '[quickmenu] save state: slot 1' '[savestate] saving at host stack depth' \
+    for l in '[quickmenu] on: open with' '[quickmenu] overlay: on' '[quickmenu] open' '[quickmenu] save state: slot 1' '[savestate] saving at host stack depth' \
              '[quickmenu] close' '[quickmenu] open' '[quickmenu] load state: slot 1' '[savestate] loading at host stack depth' \
              '[quickmenu] quit' '[ff7] teardown (quickmenu quit)' '[ff7] teardown done'; do
       n="$(grep -nF -- "$l" "$LOG" | cut -d: -f1 | awk -v a="$at" '$1 > a { print; exit }')"
