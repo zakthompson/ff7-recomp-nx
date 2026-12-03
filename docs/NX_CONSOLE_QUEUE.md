@@ -328,6 +328,26 @@ and `ff7_hext.cpp`) and `ff7_rename_replace` (Horizon's `rename` does not overwr
   file`; the first use of the fallback logs `[ff7] rename over an existing file fails here (errno N): removing the target
   first (...)` once, and slot 1's `.bak` is the previous save.
 
+### Q-M3-12: field music after Continue (title screen, FF7's own save file)
+
+Status: **open**. The console report "no field music after Continue until the first battle" came from a save in
+md1stin (field 116, the opening's train-station field). The game's own field music code skips that field on purpose
+(`cmp field_id, 0x74` at 0x00613C74, in the exe; the opening movie starts the music there, at movie frame 1760), so
+silence there until a battle is the original game's behaviour, not the port's. This check confirms that every other
+field gets its music. See `.superpowers/sdd/2026-12-03-nx-m3-switch2-playable/fix-music-report.md`.
+
+- **Build:** any current game NRO. **env.txt:** empty (no `FF7_QUICKBOOT`).
+- **Steps:** (a) Continue from a save made anywhere other than md1stin (any save point, e.g. the end of the first
+  reactor or Sector 7); (b) optionally Continue from the md1stin save.
+- **Should see (a):** music starts on arriving in the field. FFNx.log, after `END OF MENU SYSTEM!!!` / `MODE_FIELD` /
+  `Field Start`: `ff7_field_music_id_to_midi_id: field_music_id=N`, then `ff7_music_sound_operation_fix: AKAO call
+  type=10 ...` (or 14), then `NxAudioEngine::playMusic: field_<name>_N (M) ...` and `ff7_play_midi: music_id=M`.
+- **Should see (b):** silence until the first battle ends (expected, vanilla). The log has the field id 116
+  (`ambient/field_116...`), `ff7_field_music_id_to_midi_id: field_music_id=0`, no `AKAO call type=10` and no
+  `ff7_play_midi` after it; after the battle `sfx_operation_resume_music` plays `OB (2)`.
+- **Failed means:** (a) also shows `ff7_field_music_id_to_midi_id` without a following `AKAO call type=10/14` or
+  `ff7_play_midi`, on a field other than 116.
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".
