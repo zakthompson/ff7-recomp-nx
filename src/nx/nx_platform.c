@@ -6,6 +6,8 @@
 #include "ff7_pad_common.h"
 #include "nx_display.h"
 #include "nx_exit.h"
+
+int nx_exit_thread_count(void) __attribute__((weak));   /* the game NRO's nx_exit.c; see ff7_platform_stats */
 #include "nx_frames.h"
 #include "nx_guest_window.h"
 #include "nx_log.h"
@@ -102,7 +104,14 @@ void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads)
     const u64 total = heapGetTotalSize(), free_b = heapGetFreeSize();   /* the lines "nx: heap total N MB, free M MB" are these */
     *heap_free_mb = (int)(free_b >> 20);
     *heap_used_mb = (int)((total - free_b) >> 20);
-    *threads = nx_exit_thread_count();
+    /* nx_exit_thread_count lives in nx_exit.c (the game NRO's nx_game_main, with the registry it reads); the bring-up NRO
+     * links this file without it, so the reference is weak: -1 there, logged once. */
+    if (nx_exit_thread_count) *threads = nx_exit_thread_count();
+    else {
+        static int said;
+        *threads = -1;
+        if (!said) { said = 1; nx_logf("nx: stats: no thread registry in this NRO (threads reported as -1)"); }
+    }
 }
 
 void ff7_platform_guest_window_ready(void)
