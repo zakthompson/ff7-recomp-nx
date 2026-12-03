@@ -36,5 +36,5 @@ command -v cmake >/dev/null && command -v ninja >/dev/null || { echo "error: nee
 cmake -S "$ROOT/tests/headless" -B "$OUT" -G Ninja \
   -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFF7_FLAT_MEMORY=OFF -DFF7_TRACE=$TRACE -DFF7_HEADLESS_FFNX=$FFNX
-cmake --build "$OUT" -- -j "$(sysctl -n hw.ncpu)"
+cmake --build "$OUT" -- -j "$FF7NX_JOBS"
 ls -la "$OUT/ff7_headless"

@@ -11,7 +11,7 @@ cd "$ROOT/external/bgfx"
 if [ "$(uname -s)" = Darwin ]; then
   # macOS (arm64): GENie gmake + make; output .build/osx-arm64/bin/shadercRelease
   ../bx/tools/bin/darwin/genie --with-tools --gcc=osx-arm64 gmake > /dev/null
-  make -C .build/projects/gmake-osx-arm64 shaderc config=release -j"$(sysctl -n hw.ncpu)" > .build/shaderc_build.log 2>&1 \
+  make -C .build/projects/gmake-osx-arm64 shaderc config=release -j"$FF7NX_JOBS" > .build/shaderc_build.log 2>&1 \
     || { grep -E 'error' .build/shaderc_build.log | head -20; exit 1; }
   ls -la .build/osx-arm64/bin/shadercRelease
   exit 0

@@ -12,6 +12,7 @@
 # Output goes to build/nx-<mode>.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$ROOT/tools/caps.sh"   # FF7NX_JOBS -> CMAKE_BUILD_PARALLEL_LEVEL, background QoS
 MODE=""
 for a in "$@"; do
   case "$a" in

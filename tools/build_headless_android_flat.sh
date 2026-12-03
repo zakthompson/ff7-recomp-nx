@@ -11,6 +11,7 @@
 # Output: build/headless-android-flat/ff7_headless (aarch64, API 29).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/tools/caps.sh"   # FF7NX_JOBS, background QoS
 OUT="$ROOT/build/headless-android-flat"
 CLEAN=0
 for a in "$@"; do
@@ -33,5 +34,5 @@ echo "[build_headless_android_flat] NDK $NDK_DIR"
 cmake -S "$ROOT/tests/headless" -B "$OUT" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$TC" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFF7_FLAT_MEMORY=ON -DFF7_TRACE=OFF
-cmake --build "$OUT" -- -j "$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
+cmake --build "$OUT" -- -j "$FF7NX_JOBS"
 file "$OUT/ff7_headless"

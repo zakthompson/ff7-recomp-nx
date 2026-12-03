@@ -8,6 +8,9 @@
 #   LLVM_DIR          LLVM for Windows (clang.exe), for host tools (default: Program Files\LLVM)
 #   MSBUILD           Visual Studio 2022 MSBuild (default: found with vswhere)
 
+# Back-burner caps on the Mac (FF7NX_JOBS, FF7NX_FOREGROUND): see tools/caps.sh.
+. "$(dirname "${BASH_SOURCE[0]:-$0}")/caps.sh"
+
 # Nintendo Switch port host (macOS): no cygpath, no .exe, system clang, the venv's python.
 case "$(uname -s)" in Darwin) FF7_NX=1 ;; esac
 export FF7_NX="${FF7_NX:-}"
