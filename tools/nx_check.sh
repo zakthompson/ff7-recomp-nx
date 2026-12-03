@@ -119,6 +119,8 @@ if [ "$TIER" = full ]; then
   else skip run_headless_mac_all_bases "build_headless_mac failed"; fi
   step interp_difftest bash tools/interp_difftest.sh 6000 4
   step build_headless_android_flat bash tools/build_headless_android_flat.sh
+  # M3 Task 8: FFmpeg n9.0.2 for libounce, built once when missing (the game NRO below links it: FFNx movies)
+  step ffmpeg_switch2  bash -c '[ -f build/ffmpeg-switch2/lib/libavcodec.a ] || bash tools/build_ffmpeg_switch2.sh'
   step switch2_core    bash tools/nx/build_switch2.sh --core
   step switch2_bringup bash tools/nx/build_switch2.sh --bringup
   step switch2_game    bash tools/nx/build_switch2.sh --game

@@ -16,17 +16,21 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 TRACE=OFF
 FFNX=OFF
+FFMPEG=OFF
 CLEAN=0
 for a in "$@"; do
   case "$a" in
     --ffnx) FFNX=ON ;;
+    --ffmpeg) FFNX=ON; FFMPEG=ON ;;   # --ffnx with the FFmpeg movie player (needs bash tools/build_ffmpeg_switch2.sh --mac)
     --trace) TRACE=ON ;;
     --clean) CLEAN=1 ;;
-    *) echo "usage: $0 [--ffnx] [--trace] [--clean]" >&2; exit 64 ;;
+    *) echo "usage: $0 [--ffnx | --ffmpeg] [--trace] [--clean]" >&2; exit 64 ;;
   esac
 done
 OUT="$ROOT/build/headless-mac"
 [ "$FFNX" = ON ] && OUT="$OUT-ffnx"
+[ "$FFMPEG" = ON ] && OUT="$OUT-ffmpeg"
+[ "$FFMPEG" = ON ] && [ ! -f "$ROOT/build/ffmpeg-mac/lib/libavcodec.a" ] && { echo "error: build/ffmpeg-mac missing (bash tools/build_ffmpeg_switch2.sh --mac)" >&2; exit 1; }
 [ "$TRACE" = ON ] && OUT="$OUT-trace"
 [ "$(uname -s)" = Darwin ] || { echo "error: macOS only (Android: tools/build_headless.sh)" >&2; exit 1; }
 command -v cmake >/dev/null && command -v ninja >/dev/null || { echo "error: needs cmake and ninja (brew install cmake ninja)" >&2; exit 1; }
@@ -35,6 +39,6 @@ command -v cmake >/dev/null && command -v ninja >/dev/null || { echo "error: nee
 # Always (re)configure: the options below are the build's definition, whatever an older cache says.
 cmake -S "$ROOT/tests/headless" -B "$OUT" -G Ninja \
   -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
-  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFF7_FLAT_MEMORY=OFF -DFF7_TRACE=$TRACE -DFF7_HEADLESS_FFNX=$FFNX
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DFF7_FLAT_MEMORY=OFF -DFF7_TRACE=$TRACE -DFF7_HEADLESS_FFNX=$FFNX -DFF7_MAC_FFMPEG=$FFMPEG
 cmake --build "$OUT" -- -j "$FF7NX_JOBS"
 ls -la "$OUT/ff7_headless"

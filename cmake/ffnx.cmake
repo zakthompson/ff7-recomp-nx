@@ -20,6 +20,7 @@ else()
 endif()
 option(FF7_COMPANION "Dual-screen companion (Android)" ${_ff7_android_feature})
 option(FF7_FRAMEGEN "lsfg frame generation (Android Vulkan)" ${_ff7_android_feature})
+option(FF7_MAC_FFMPEG "Mac: use the FFmpeg kit of tools/build_ffmpeg_switch2.sh --mac (movie player proof)" OFF)
 message(STATUS "ffnx: companion ${FF7_COMPANION}, framegen ${FF7_FRAMEGEN}")
 
 set(FFNX_DIR  "${FF7_ROOT}/external/FFNx")
@@ -64,10 +65,16 @@ if(NOT DEFINED FFNX_SOURCES)
   list(FILTER FFNX_SOURCES EXCLUDE REGEX "^(ff8/|ff8_|fake_dd\\.cpp$|patch\\.cpp$|crashdump\\.cpp$|joystick\\.cpp$|video/)")
 endif()
 
-# FFmpeg (tools/build_ffmpeg_android.sh): FFNx's movie player and NTSC-J gamut code. Android
-# only: other platforms (Mac, Switch) build against the stub headers, movies are named stops.
+# FFmpeg (tools/build_ffmpeg_android.sh, tools/build_ffmpeg_switch2.sh): FFNx's movie player and NTSC-J gamut code.
+# Android and Switch 2 when their kit is built; the Mac only with -DFF7_MAC_FFMPEG=ON and tools/build_ffmpeg_switch2.sh --mac
+# (to prove the player without a console). Otherwise the stub headers and movies_no_ffmpeg.cpp.
 set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-android")
-if(ANDROID AND EXISTS "${FF7_FFMPEG_DIR}/lib/libavcodec.a")
+if(NINTENDO_SWITCH)
+  set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-switch2")
+elseif(APPLE AND FF7_MAC_FFMPEG)
+  set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-mac")
+endif()
+if((ANDROID OR NINTENDO_SWITCH OR (APPLE AND FF7_MAC_FFMPEG)) AND EXISTS "${FF7_FFMPEG_DIR}/lib/libavcodec.a")
   set(FF7_HAVE_FFMPEG ON)
   list(APPEND FFNX_SOURCES "video/movies.cpp" "video/ntscj.cpp")
   set(FF7_FFMPEG_INC "${FF7_FFMPEG_DIR}/include")
@@ -249,10 +256,15 @@ if(FF7_HAVE_FFMPEG)
   foreach(lib avformat avcodec swscale swresample avutil)
     target_link_libraries(ffnx PUBLIC "${FF7_FFMPEG_DIR}/lib/lib${lib}.a")
   endforeach()
-  target_link_libraries(ffnx PUBLIC z m)
-  # FFmpeg's aarch64 assembly addresses its tables with adrp/add, which a shared library
-  # cannot do against exported (preemptible) symbols: keep static libraries' symbols local.
-  target_link_options(ffnx INTERFACE "-Wl,--exclude-libs,ALL")
+  if(NOT NINTENDO_SWITCH)
+    target_link_libraries(ffnx PUBLIC z)   # libounce has no zlib; the kit is built without it
+  endif()
+  target_link_libraries(ffnx PUBLIC m)
+  if(ANDROID)
+    # FFmpeg's aarch64 assembly addresses its tables with adrp/add, which a shared library
+    # cannot do against exported (preemptible) symbols: keep static libraries' symbols local.
+    target_link_options(ffnx INTERFACE "-Wl,--exclude-libs,ALL")
+  endif()
 endif()
 # FFNx defines globals in headers and links with /FORCE:MULTIPLE (its CMakeLists.txt):
 # one definition is kept and every reference binds to it. lld's equivalent

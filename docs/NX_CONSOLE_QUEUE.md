@@ -147,6 +147,25 @@ needs no mod manager. (Q-M3-1 covers the detached-thread side.)
 - Also try, if you like: edit `mods/profile.xml` to add `<Mod Path="Nope"/>` and `<Mod Path="sdmc:/x"/>`: each logs
   one `[mods] skipped ...` line and the game still boots.
 
+### Q-M3-6: FFNx movies with FFmpeg (the logos and the opening FMV)
+
+Status: **open**. The FFmpeg n9.0.2 kit (VP8, Vorbis, Matroska) cross-built for libounce, linked into the game NRO;
+software decode on the game thread.
+
+- **Build:** the game NRO (`bash tools/nx/build_switch2.sh --game`; the kit is `tools/build_ffmpeg_switch2.sh`), version
+  string as shown in nx.log at boot.
+- **env.txt:** no new settings (the defaults); add `trace_movies = true` to FFNx's own config only if the frame lines
+  below are missing.
+- **Steps:** boot from a new start and watch the logos (Eidos, Square) and the opening FMV with the sound on; let the
+  opening play to the first field.
+- **Should see:** the logos and the opening play with picture and sound in sync, no stall, then the field. (If a movie is
+  black or silent, say which.)
+- **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/ff7.log`, FFNx.log under `game/`): `FFMpeg movie player plugin
+  loaded` and one `prepare_movie: eidoslogo...; vp8/vorbis 1280x960` line per movie (no `movies are skipped`), no
+  `prepare_movie: couldn't ...` error, and the `nx: frames:` lines during the movies (p50/p99 frame time of 1280x960
+  VP8 software decode at 30 fps, the heaviest case). A build without the kit logs `[ffnx] movie ... skipped: built
+  without FFmpeg` instead.
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".

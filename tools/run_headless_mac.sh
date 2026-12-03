@@ -45,6 +45,7 @@
 #
 # usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--m3 SCRIPT] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
+#   --ffmpeg         --ffnx on build/headless-mac-ffnx-ffmpeg (FFmpeg n9.0.2 Mac kit: the real movie player)
 #   --ffnx           the FFNx run above (build/headless-mac-ffnx; with --trace -ffnx-trace)
 #   --all-bases      the regression run above (single run otherwise)
 # Environment:
@@ -63,11 +64,12 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-ALL=0; TRACE=0; FFNX=0; M3=""
+ALL=0; TRACE=0; FFNX=0; FFMPEG=0; M3=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --trace) TRACE=1; shift ;;
     --ffnx) FFNX=1; shift ;;
+    --ffmpeg) FFNX=1; FFMPEG=1; shift ;;   # the FFNx run on build/headless-mac-ffnx-ffmpeg (tools/build_headless_mac.sh --ffmpeg)
     --all-bases) ALL=1; shift ;;
     --m3) [ $# -ge 2 ] || { echo "error: --m3 needs a script name (field)" >&2; exit 64; }; M3="$2"; FFNX=1; shift 2 ;;
     *) break ;;
@@ -75,6 +77,7 @@ while [ $# -gt 0 ]; do
 done
 BUILD="$ROOT/build/headless-mac"
 [ "$FFNX" = 1 ] && BUILD="$BUILD-ffnx"
+[ "$FFMPEG" = 1 ] && BUILD="$BUILD-ffmpeg"
 [ "$TRACE" = 1 ] && BUILD="$BUILD-trace"
 GAME_DIR="$ROOT/game"
 BIN="$BUILD/ff7_headless"
@@ -124,6 +127,10 @@ make_run_dir() {
       -e 's/^trace_music = .*/trace_music = true/' \
       -e 's/^trace_sfx = .*/trace_sfx = true/' \
       "$misc/FFNx.toml" > "$GAME_DIR/FFNx.toml"
+  if [ "$FFMPEG" = 1 ]; then   # the movie player's prepare/update traces, which the check below reads
+    sed -i.bak -e 's/^trace_movies = .*/trace_movies = true/' "$GAME_DIR/FFNx.toml"; rm -f "$GAME_DIR/FFNx.toml.bak"
+    grep -qx 'trace_movies = true' "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set trace_movies" >&2; exit 1; }
+  fi
   if [ -n "$M3" ]; then
     # as tools/nx/stage_sd.py stages the console's FFNx.toml
     sed -i.bak -e 's/^aspect_ratio = .*/aspect_ratio = 2/' -e 's/^enable_uncrop = .*/enable_uncrop = true/' "$GAME_DIR/FFNx.toml"
@@ -167,6 +174,13 @@ run_one() {
   fi
 }
 
+# movies_ok: --ffmpeg runs: FFNx's FFmpeg player opened the eidoslogo movie (VP8 + Vorbis) and a movie ran to its end.
+movies_ok() {
+  local f="${LOG%.log}.FFNx.log"
+  grep -qE 'INFO: prepare_movie: data/movies/eidoslogo\.avi; vp8/vorbis ' "$f" || { echo "no FFmpeg prepare_movie line for eidoslogo.avi"; return 1; }
+  grep -qF 'TRACE: movie end' "$f" || { echo "no 'movie end' in FFNx.log"; return 1; }
+}
+
 # check_ffnx: the last FFNx run passed (see the header); prints why not and returns 1 otherwise.
 # a piece of music started (NxAudioEngine::playMusic, FFNx audio.cpp; the credits' Prelude before
 # the title), not just the engine reading its config
@@ -177,6 +191,7 @@ check_ffnx() {
   grep -qF '[nx-test] title reached after' "$LOG" || why+=("no '[nx-test] title reached'")
   grep -qE '^\[nx-test\] cursor [0-9]+ -> [0-9]+$' "$LOG" || why+=("no '[nx-test] cursor'")
   ! grep -qE 'SIGSEGV|SIGBUS' "$LOG" || why+=("crash report")
+  if [ "$FFMPEG" = 1 ]; then local m; m="$(movies_ok)" || why+=("$m"); fi
   music="$(grep -E "$MUSIC_RE" "${LOG%.log}.FFNx.log" | head -n 1 || true)"
   [ -n "$music" ] || why+=("no NxAudioEngine::playMusic trace in FFNx.log")
   grep -E '^\[nx-test\] (title reached|cursor)' "$LOG" | sed 's/^/[run_headless_mac]   /'
@@ -192,6 +207,7 @@ check_m3() {
   grep -qF "[m3-test] FF7_TEST_M3=$M3:" "$LOG" || why+=("no '[m3-test] FF7_TEST_M3=$M3' line")
   grep -qE '^\[m3-test\] step [0-9]+: exit 0 ' "$LOG" || why+=("the exit step was not reached")
   ! grep -qF '[m3-test] FAIL' "$LOG" || why+=("a step failed")
+  if [ "$FFMPEG" = 1 ]; then local m; m="$(movies_ok)" || why+=("$m"); fi
   ! grep -qE 'SIGSEGV|SIGBUS' "$LOG" || why+=("crash report")
   if [ "$M3" = field ]; then
     grep -qE '^\[m3-test\] field: mode [0-9]+, location \(map id\) [0-9]+' "$LOG" || why+=("no '[m3-test] field:' line")

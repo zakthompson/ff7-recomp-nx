@@ -122,8 +122,16 @@ if(FF7NX_GAME)
   add_executable(ff7-recomp-nx $<TARGET_OBJECTS:nx_game_main> $<TARGET_OBJECTS:nx_entry> $<TARGET_OBJECTS:nx_thread_detach>)
   # ff7_core, ffnx and nx_game_platform call each other (ff7_core -> ff7_platform_* -> ff7_pad_finish, guest_mem and
   # the audio hooks; ff7_core <-> ffnx): one link group, scanned until nothing new resolves.
+  # FFmpeg's libraries (when tools/build_ffmpeg_switch2.sh has made the kit: FF7_HAVE_FFMPEG) go inside the group too, so
+  # nothing they and FFNx's movie player resolve between each other is order-dependent.
+  set(_ff7nx_av)
+  if(FF7_HAVE_FFMPEG)
+    foreach(_lib avformat avcodec swscale swresample avutil)
+      list(APPEND _ff7nx_av "${FF7_FFMPEG_DIR}/lib/lib${_lib}.a")
+    endforeach()
+  endif()
   target_link_libraries(ff7-recomp-nx PRIVATE
-    "-Wl,--start-group" nx_game_platform ff7_core ffnx nx_platform "-Wl,--end-group" bgfx m)
+    "-Wl,--start-group" nx_game_platform ff7_core ffnx nx_platform ${_ff7nx_av} "-Wl,--end-group" bgfx m)
   # nx_platform.c reaches the game's audio-suspend hooks through weak references, which pull no archive member in:
   # named here, their objects are linked (or the link fails), so the focus park never finds them missing.
   target_link_options(ff7-recomp-nx PRIVATE
