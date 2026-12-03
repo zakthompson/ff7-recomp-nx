@@ -11,11 +11,75 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'external', 'FFNx', 'src')
 
-# FF7Recomp CRT filter, the end of FFNx's post shaders (FSHDRFlags.z: crt_filter).
+# FF7Recomp CRT styles (GitHub #114: better CRT shaders), before the post shaders' main().
+# After Timothy Lottes' public-domain CRT shader: the frame is read as a grid of 240 lines of
+# square cells, each line drawn as a Gaussian beam with its cells spread across their
+# neighbours (in linear light), then a phosphor mask on the screen's own pixels.
+CRT_FUNCS = """// FF7Recomp (#114): CRT styles 2-4 (FSHDRFlags.z: 1 + crt_style)
+vec3 ff7rCrtFetch(vec2 cell, vec2 res)
+{
+	// one cell of the 240-line grid (a bilinear tap of the frame at its centre), in linear light
+	vec3 c = texture2D(tex_0, (cell + vec2_splat(0.5)) / res).rgb;
+	return c * c;
+}
+
+vec3 ff7rCrtLine(vec2 cell, vec2 res, vec3 w)
+{
+	// one scanline: its three nearest cells, weighted by the beam's Gaussian across x
+	return (ff7rCrtFetch(cell + vec2(-1.0, 0.0), res) * w.x + ff7rCrtFetch(cell, res) * w.y + ff7rCrtFetch(cell + vec2(1.0, 0.0), res) * w.z) / (w.x + w.y + w.z);
+}
+
+vec3 ff7rCrtMask(vec2 frag, float shadow, float dark, float light)
+{
+	// aperture grille: RGB stripes one pixel wide; shadow mask: two pixels wide, shifted per row
+	float x = shadow > 0.5 ? fract((floor(frag.x) + floor(frag.y) * 3.0) / 6.0) : fract(floor(frag.x) / 3.0);
+	vec3 m = vec3_splat(dark);
+	if (x < 0.333) m.r = light;
+	else if (x < 0.666) m.g = light;
+	else m.b = light;
+	return m;
+}
+
+vec3 ff7rCrtStyled(vec2 uv, vec2 frag, float style)
+{
+	// 2: curved TV (shadow mask), 3: flat sharp monitor (aperture grille), 4: soft TV
+	vec2 ts = vec2(textureSize(tex_0, 0));
+	vec2 res = vec2(floor(240.0 * ts.x / ts.y + 0.5), 240.0);
+	vec2 warp = vec2(1.0 / 32.0, 1.0 / 24.0);
+	float hardScan = -8.0;
+	float hardPix = -3.0;
+	vec3 mask = ff7rCrtMask(frag, 1.0, 0.5, 1.5);
+	float boost = 1.5;
+	if (style > 2.5 && style < 3.5) {
+		warp = vec2_splat(0.0); hardScan = -12.0; hardPix = -4.0;
+		mask = ff7rCrtMask(frag, 0.0, 0.6, 1.4); boost = 1.6;
+	} else if (style > 3.5) {
+		warp = vec2(1.0 / 48.0, 1.0 / 36.0); hardScan = -5.0; hardPix = -1.5;
+		mask = ff7rCrtMask(frag, 1.0, 0.75, 1.25); boost = 1.15;
+	}
+	vec2 pos = uv * 2.0 - vec2_splat(1.0);
+	pos *= vec2(1.0 + pos.y * pos.y * warp.x, 1.0 + pos.x * pos.x * warp.y);
+	pos = pos * 0.5 + vec2_splat(0.5);
+	if (pos.x < 0.0 || pos.x > 1.0 || pos.y < 0.0 || pos.y > 1.0) return vec3_splat(0.0);
+	vec2 cell = floor(pos * res);
+	vec2 d = pos * res - cell - vec2_splat(0.5);   // from the cell's centre, -0.5 to 0.5
+	vec3 w = vec3(exp2(hardPix * (d.x + 1.0) * (d.x + 1.0)), exp2(hardPix * d.x * d.x), exp2(hardPix * (d.x - 1.0) * (d.x - 1.0)));
+	// this line and the nearer neighbour (the farther one is at least a line away: under 4%)
+	float side = d.y < 0.0 ? -1.0 : 1.0;
+	vec3 col = ff7rCrtLine(cell, res, w) * exp2(hardScan * d.y * d.y)
+	         + ff7rCrtLine(cell + vec2(0.0, side), res, w) * exp2(hardScan * (1.0 - abs(d.y)) * (1.0 - abs(d.y)));
+	return sqrt(clamp(col * mask * boost, 0.0, 1.0));
+}
+
+"""
+
+# FF7Recomp CRT filter, the end of FFNx's post shaders (FSHDRFlags.z: 1 + crt_style, 0 off).
 CRT_BLOCK = (
     '\t// FF7Recomp: CRT filter (crt_filter): scanlines over the game\'s 240 lines, an\n'
     '\t// aperture-grille mask on the screen\'s pixels, a soft vignette.\n'
-    '\tif (FSHDRFlags.z > 0.0) {\n'
+    '\tif (FSHDRFlags.z > 1.5) {\n'
+    '\t\tcolor.rgb = ff7rCrtStyled(v_texcoord0.xy, gl_FragCoord.xy, FSHDRFlags.z);   // #114\n'
+    '\t} else if (FSHDRFlags.z > 0.0) {\n'
     '\t\tfloat scan = 0.5 + 0.5 * cos(6.2831853 * v_texcoord0.y * 240.0);\n'
     '\t\tcolor.rgb *= mix(0.68, 1.0, scan);\n'
     '\t\tfloat px = mod(gl_FragCoord.x, 3.0);\n'
@@ -549,12 +613,13 @@ EDITS = [
     # passed to the post shaders in FSHDRFlags.z (unused there): scanlines over the game's 240
     # lines, a light aperture-grille mask on the screen's pixels and a soft vignette.
     ('cfg.h', 'extern bool enable_ntscj_gamut_mode;\n',
-     'extern bool enable_ntscj_gamut_mode;\nextern bool crt_filter;   // FF7Recomp\n'),
+     'extern bool enable_ntscj_gamut_mode;\nextern bool crt_filter;   // FF7Recomp\nextern long crt_style;   // FF7Recomp (#114)\n'),
     ('cfg.cpp', 'bool enable_ntscj_gamut_mode;\n',
-     'bool enable_ntscj_gamut_mode;\nbool crt_filter;   // FF7Recomp\n'),
+     'bool enable_ntscj_gamut_mode;\nbool crt_filter;   // FF7Recomp\nlong crt_style;   // FF7Recomp (#114)\n'),
     ('cfg.cpp', '\tenable_ntscj_gamut_mode = config["enable_ntscj_gamut_mode"].value_or(false);\n',
      '\tenable_ntscj_gamut_mode = config["enable_ntscj_gamut_mode"].value_or(false);\n'
-     '\tcrt_filter = config["crt_filter"].value_or(false);   // FF7Recomp\n'),
+     '\tcrt_filter = config["crt_filter"].value_or(false);   // FF7Recomp\n'
+     '\tcrt_style = config["crt_style"].value_or(0);   // FF7Recomp (#114): 0 classic, 1 curved TV, 2 sharp monitor, 3 soft TV\n'),
     ('renderer.cpp',
      '    internalState.FSHDRFlags = {\n'
      '        (float)internalState.bIsHDR,\n'
@@ -564,12 +629,14 @@ EDITS = [
      '        (float)internalState.bIsHDR,\n'
      '        (float)hdr_max_nits,\n'
      '#ifdef FFNX_ANDROID\n'
-     '        crt_filter ? 1.0f : 0.0f,   // FF7Recomp: the post shaders\' CRT filter\n'
+     '        crt_filter ? 1.0f + (float)crt_style : 0.0f,   // FF7Recomp: the post shaders\' CRT filter and its style (#114)\n'
      '#else\n'
      '        NULL,\n'
      '#endif\n'),
     ('../misc/FFNx.post.frag', '\tgl_FragColor = color;\n', CRT_BLOCK + '\tgl_FragColor = color;\n'),
     ('../misc/FFNx.post.ntscj.frag', '\tgl_FragColor = color;\n', CRT_BLOCK + '\tgl_FragColor = color;\n'),
+    ('../misc/FFNx.post.frag', 'void main()\n{\n', CRT_FUNCS + 'void main()\n{\n'),         # #114
+    ('../misc/FFNx.post.ntscj.frag', 'void main()\n{\n', CRT_FUNCS + 'void main()\n{\n'),   # #114
     # The game's only _beginthread (0x68944F, battle effects such as Climhazzard: GitHub/Reddit
     # reports) starts 0x6893CA, which sets the effect object's state to 2, runs its job
     # ([obj+8]), sets state 3 and ends the thread. The runtime has no guest threads
