@@ -25,6 +25,10 @@ void nx_exit_set_game_thread(uint32_t handle);
 /* On the game thread: the teardown, once (later calls return at once). why goes to the log. */
 void nx_exit_teardown(const char *why);
 
+/* The teardown clock: begin/end nest (nx_exit_teardown and ff7_teardown, which nx_main hooks to them). */
+void nx_exit_teardown_begin(void);
+void nx_exit_teardown_end(void);
+
 /* The pump: 1 when a teardown has run for seconds or more (it is stuck: the process is ended instead). */
 int nx_exit_teardown_overdue(unsigned seconds);
 

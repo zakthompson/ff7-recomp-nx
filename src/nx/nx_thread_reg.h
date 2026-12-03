@@ -1,8 +1,8 @@
 /* nx thread registry (M2-R34): every thread the game NRO makes. The link wraps threadCreate and threadClose
  * (src/nx/nx_exit.c), so pthreads, std::thread, bgfx's render thread and the audio feeder are all seen: libounce's
  * pthread is threadCreate/threadStart underneath. An entry goes in when a thread is made and out when its handle is
- * closed; the exit asks the kernel whether each remaining one has ended. Pure: C11 atomics, no libounce headers
- * (tools/test_nx_pure.sh builds it on the Mac). */
+ * closed; the exit asks the kernel whether each remaining one has ended. Pure apart from the lock (a libnx Mutex under
+ * __SWITCH__): tools/test_nx_pure.sh builds it on the Mac. */
 #ifndef NX_THREAD_REG_H
 #define NX_THREAD_REG_H
 #include <stdatomic.h>
@@ -31,6 +31,9 @@ typedef struct {
 } nx_thread_kind;
 
 typedef struct {
+    /* The lock: a libnx Mutex on the Switch (mutex_word: it sleeps in the kernel with priority inheritance, so a
+     * higher-priority thread never spins out a lower-priority holder), the atomic_flag elsewhere (the Mac tests). */
+    uint32_t mutex_word;
     atomic_flag lock;
     int n, overflow;
     uint32_t created;                     /* every thread registered so far */

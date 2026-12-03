@@ -101,9 +101,17 @@ static long long boot_ms(void) {
 extern void ff7_audio_out_close(void) __attribute__((weak));
 extern void ff7_ffnx_teardown(void) __attribute__((weak));
 
+static void (*g_teardown_begin)(void), (*g_teardown_end)(void);
+
+void ff7_teardown_set_watch(void (*begin)(void), void (*end)(void)) {
+    g_teardown_begin = begin;
+    g_teardown_end = end;
+}
+
 void ff7_teardown(const char *why) {
     static atomic_int done;
     if (atomic_exchange(&done, 1)) return;
+    if (g_teardown_begin) g_teardown_begin();
     const long long t0 = boot_ms();
     fprintf(stderr, "[ff7] teardown (%s): audio output%s\n", why,
             ff7_ffnx_teardown ? ", FFNx (timers, then its cleanup: ff7sound.cfg, audio engine, renderer)" : "");
@@ -112,6 +120,7 @@ void ff7_teardown(const char *why) {
     if (ff7_ffnx_teardown) ff7_ffnx_teardown();
     fprintf(stderr, "[ff7] teardown done after %lld ms\n", boot_ms() - t0);
     fflush(stderr);
+    if (g_teardown_end) g_teardown_end();
 }
 
 int ff7_boot_and_run(const char *game_dir) {

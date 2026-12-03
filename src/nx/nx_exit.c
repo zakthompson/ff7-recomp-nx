@@ -40,7 +40,8 @@ static atomic_int g_exiting;        /* the main thread is in exit: its atexit ha
 static atomic_int g_decision;       /* NX_EXIT_TO_LOADER or NX_EXIT_END_PROCESS once taken, 0 before */
 static atomic_int g_leaving;        /* the main thread is on its way back to the loader: parked threads exit */
 static atomic_int g_torn;           /* the teardown ran (once) */
-static atomic_ullong g_teardown_since;   /* tick the teardown began, 0 when none runs */
+static atomic_ullong g_teardown_since;   /* tick the outermost teardown began, 0 when none runs */
+static atomic_int g_teardown_depth;      /* nx_exit_teardown and ff7_teardown nest: the outer one sets the clock */
 static atomic_uint g_game_handle;   /* the game thread (nx_main): the engine's and bgfx's API thread */
 static nx_thread_reg g_threads;
 
@@ -124,10 +125,13 @@ Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_m
     return rc;
 }
 
+/* Untracked only once the close succeeded: a thread whose close failed still has its handle (and may still run). The
+ * Thread struct is the caller's and is not freed by the close, so its address still names the entry afterwards. */
 Result __wrap_threadClose(Thread *t)
 {
-    nx_thread_reg_remove(&g_threads, t);
-    return __real_threadClose(t);
+    const Result rc = __real_threadClose(t);
+    if (R_SUCCEEDED(rc)) nx_thread_reg_remove(&g_threads, t);
+    return rc;
 }
 
 /* What the kernel says of r now. */
@@ -167,11 +171,23 @@ static int on_game_thread(void)
     return g && g == threadGetCurHandle();
 }
 
+/* The teardown clock nx_main's pump watches (nx_exit_teardown_overdue). ff7_teardown calls these too (registered by
+ * nx_main through ff7_teardown_set_watch), so test_title's direct call is watched as well (M2-R34). */
+void nx_exit_teardown_begin(void)
+{
+    if (atomic_fetch_add(&g_teardown_depth, 1) == 0) atomic_store(&g_teardown_since, armGetSystemTick() | 1);
+}
+
+void nx_exit_teardown_end(void)
+{
+    if (atomic_fetch_sub(&g_teardown_depth, 1) == 1) atomic_store(&g_teardown_since, 0);
+}
+
 void nx_exit_teardown(const char *why)
 {
     if (atomic_exchange(&g_torn, 1)) return;
     const u64 t0 = armGetSystemTick(), freq = armGetSystemTickFreq();
-    atomic_store(&g_teardown_since, t0 | 1);
+    nx_exit_teardown_begin();
     nx_logf("nx: teardown on the game thread (%s): the engine's threads stop here (src/host/ff7_boot.c ff7_teardown)", why);
     nx_log_sync_game();
     ff7_teardown(why);
@@ -190,7 +206,7 @@ void nx_exit_teardown(const char *why)
         nx_logf("nx: teardown: thread id %llu still runs after %d ms (%s): left running",
                 (unsigned long long)snap[i].tid, JOIN_MS, kind_text(k, sizeof k, snap[i].entry, snap[i].creator));
     }
-    atomic_store(&g_teardown_since, 0);
+    nx_exit_teardown_end();
     nx_logf("nx: teardown done after %llu ms: %d other thread(s) awaited, %d still running",
             (unsigned long long)((armGetSystemTick() - t0) * 1000 / freq), waited, left);
     nx_log_sync_game();

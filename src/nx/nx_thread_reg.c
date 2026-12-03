@@ -1,15 +1,29 @@
 #include "nx_thread_reg.h"
 #include <string.h>
+#ifdef __SWITCH__
+#include <switch.h>
+_Static_assert(sizeof(Mutex) == sizeof(uint32_t), "nx_thread_reg.mutex_word holds a libnx Mutex");
+#else
+#include <sched.h>
+#endif
 
+#ifdef __SWITCH__
+/* A libnx Mutex (zero is unlocked, as the registry's static storage starts): waiters sleep in the kernel and the
+ * holder inherits their priority, so a strict-priority scheduler cannot livelock it (M2-R34 review). */
+static void lock(nx_thread_reg *r) { mutexLock((Mutex *)&r->mutex_word); }
+static void unlock(nx_thread_reg *r) { mutexUnlock((Mutex *)&r->mutex_word); }
+#else
+/* The Mac tests: a spin lock that yields the CPU while it waits. */
 static void lock(nx_thread_reg *r)
 {
-    while (atomic_flag_test_and_set_explicit(&r->lock, memory_order_acquire)) {}
+    while (atomic_flag_test_and_set_explicit(&r->lock, memory_order_acquire)) sched_yield();
 }
 
 static void unlock(nx_thread_reg *r)
 {
     atomic_flag_clear_explicit(&r->lock, memory_order_release);
 }
+#endif
 
 static int same_kind(const nx_thread_kind *k, const nx_thread_rec *rec)
 {

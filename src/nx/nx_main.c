@@ -79,6 +79,7 @@ int main(int argc, char **argv)
         nx_fatal(msg);
     }
     nx_exit_set_game_thread(th.handle);
+    ff7_teardown_set_watch(nx_exit_teardown_begin, nx_exit_teardown_end);   /* every path into the teardown is watched */
     rc = threadStart(&th);
     if (R_FAILED(rc)) {
         char msg[96];

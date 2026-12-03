@@ -181,8 +181,12 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
       `bgfx::shutdown`, which joins the render thread.
 
     Then every other registered thread is awaited, 1 s each. `test_title` calls `ff7_teardown`
-    itself, so the Mac runs it too. `abort` skips the teardown. A teardown still running after
-    15 s ends the process from the pump.
+    itself, so the Mac runs it too. `abort` skips the teardown.
+  - **Teardown watchdog:** a teardown still running after 15 s ends the process from the pump.
+    The clock starts in `ff7_teardown` itself (`ff7_teardown_set_watch`, which `nx_main`
+    registers), so every path into the teardown is watched, test_title's direct call included.
+  - The registry drops a thread only after its `threadClose` succeeded. Its lock is a libnx
+    `Mutex` on the Switch: waiters sleep, and the holder inherits their priority.
   - **The way out:** at log close (the last atexit handler), the parked threads see a "leaving"
     flag (polled every 10 ms) and call `threadExit`. Main waits for each (300 ms) and closes it,
     which unmaps its stack (the game thread's handle is `nx_main`'s `th`). Main then checks

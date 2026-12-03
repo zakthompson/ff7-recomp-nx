@@ -16,6 +16,11 @@ int ff7_boot_and_run(const char *game_dir);
  * bgfx::shutdown joins bgfx's render thread). Once per process; later calls return at once. why goes to the log. */
 void ff7_teardown(const char *why);
 
+/* The platform's watch over ff7_teardown (the Switch: nx_main's pump ends the process when a teardown runs too
+ * long, M2-R34): begin is called before its first step and end after its last, on every path into it (test_title's
+ * own call included). Set once at start, before the game thread runs; NULL (the default) watches nothing. */
+void ff7_teardown_set_watch(void (*begin)(void), void (*end)(void));
+
 /* The display the renderer draws into. The Android app provides it (ANativeWindow);
  * the headless runner has none and gets NULL. */
 void *ff7_platform_window(int *width, int *height);
