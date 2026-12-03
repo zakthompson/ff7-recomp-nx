@@ -17,6 +17,15 @@
 #include <stdio.h>
 #include <unistd.h>
 
+/* 1 where rename never overwrites (Horizon); a test defines it to simulate that. */
+#ifndef FF7_RENAME_ANY_ERRNO
+#ifdef __SWITCH__
+#define FF7_RENAME_ANY_ERRNO 1
+#else
+#define FF7_RENAME_ANY_ERRNO 0
+#endif
+#endif
+
 #ifndef FF7_RENAME_IMPL
 #define FF7_RENAME_IMPL rename
 #endif
@@ -26,6 +35,13 @@ static inline int ff7_rename_replace(const char *from, const char *to) {
     if (FF7_RENAME_IMPL(from, to) == 0) return 0;
     int e = errno;
     if (access(from, F_OK) != 0 || access(to, F_OK) != 0) { errno = e; return -1; }   // no source, or no target in the way: a real failure
+    /* Only where rename cannot overwrite (Horizon, whatever errno it gives) or the errno says the target exists.
+     * Any other failure (EXDEV, EACCES, ENOSPC, EIO ...) deletes nothing: the target may be the only good copy. */
+    if (!FF7_RENAME_ANY_ERRNO && e != EEXIST && e != ENOTEMPTY) {
+        fprintf(stderr, "[ff7] rename %s -> %s failed (errno %d): target kept\n", from, to, e);
+        errno = e;
+        return -1;
+    }
     if (!logged) {
         logged = 1;
         fprintf(stderr, "[ff7] rename over an existing file fails here (errno %d): removing the target first (%s)\n", e, to);

@@ -6,13 +6,14 @@
 #include <string.h>
 #include <unistd.h>
 
-static int g_calls, g_fail_exist = 1;
+static int g_calls, g_fail_exist = 1, g_errno = EEXIST, g_any_errno;
 static int horizon_rename(const char *a, const char *b) {
     g_calls++;
-    if (g_fail_exist && access(b, F_OK) == 0) { errno = EEXIST; return -1; }
+    if (g_fail_exist && access(b, F_OK) == 0) { errno = g_errno; return -1; }
     return rename(a, b);
 }
 #define FF7_RENAME_IMPL horizon_rename
+#define FF7_RENAME_ANY_ERRNO g_any_errno
 #include "ff7_rename.h"
 
 static int fails;
@@ -54,6 +55,18 @@ int main(void) {
     /* the final step fails (tmp is gone): the old file is put back, bak is not lost either */
     CHECK(ff7_replace_keep_bak(a, b, c) == -1);
     CHECK(has(b, "v5"));
+
+    /* POSIX, rename fails for another reason (EACCES) with both files there: nothing is deleted, failure returned */
+    g_fail_exist = 1; g_errno = EACCES; g_any_errno = 0;
+    put(a, "n"); put(b, "keep");
+    CHECK(ff7_rename_replace(a, b) == -1 && errno == EACCES && has(b, "keep") && has(a, "n"));
+    put(c, "oldbak");
+    CHECK(ff7_replace_keep_bak(a, b, c) == -1 && has(b, "keep") && has(a, "n") && has(c, "oldbak"));
+    /* ENOTEMPTY counts as "target exists"; Horizon (any errno) replaces whatever the errno */
+    g_errno = ENOTEMPTY; CHECK(ff7_rename_replace(a, b) == 0 && has(b, "n"));
+    put(a, "m"); g_errno = EACCES; g_any_errno = 1;
+    CHECK(ff7_rename_replace(a, b) == 0 && has(b, "m"));
+    g_errno = EEXIST; g_any_errno = 0; unlink(c);
 
     /* POSIX: the real rename succeeds first time, nothing removed first */
     g_fail_exist = 0; g_calls = 0;
