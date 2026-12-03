@@ -1166,6 +1166,10 @@ static void poll_cmd_file(void) {
     else if (!strcmp(what, "load")) ff7_savestate_request(1, slot);
 }
 
+/* States applied so far (ff7_savestate_loads_applied); written and read on the game thread. */
+static unsigned g_loads_applied;
+unsigned ff7_savestate_loads_applied(void) { return g_loads_applied; }
+
 void ff7_savestate_frame(void) {
     g_depth_now = host_depth_at(__builtin_frame_address(0));
     poll_buttons();
@@ -1254,6 +1258,7 @@ void ff7_savestate_frame(void) {
                 fprintf(stderr, "[savestate] loading at host stack depth %llu (saved at %llu), guest esp 0x%08X\n",
                         (unsigned long long)host_depth(), (unsigned long long)c.host_depth, g_esp);
             apply(raw, n);
+            g_loads_applied++;
             ff7_achievements_reset();   /* nothing unlocks from the jump itself */
             snprintf(msg, sizeof msg, "State loaded%s", other_build ? " (made by another build)" : "");
         }

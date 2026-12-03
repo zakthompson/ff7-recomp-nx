@@ -19,9 +19,11 @@
 // off (the combo does nothing, the buttons reach the game as before) and its overlay with it; FF7_QUICKMENU_OVERLAY=0
 // keeps FFNx's overlay out of it (no menu window, booster icons or banner: the fallback if the overlay misbehaves on a
 // console); FF7_QUICKMENU_COMBO=<names> changes the combo ("minus+plus", the default; every name but the last is held,
-// the last pressed; names in ff7_pad_capture.h).
+// the last pressed; names in ff7_pad_capture.h); FF7_QUICKMENU_PAUSE=0 keeps the game running behind the open menu
+// (the behaviour before the pause; by default the menu pauses it: ff7r_pause_hold at the end of this file).
 // Horizon behaviour (the combo on the console's pads, the legibility at 1080p and 4K, Quit to hbmenu) is PROVISIONAL
-// until console check Q-M3-9.
+// until console check Q-M3-9; the pause on the console until Q-M3-15.
+#include <atomic>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -29,11 +31,13 @@
 #include <cstring>
 #include <ctime>
 #include <string>
+#include <thread>
 #include "common.h"
 #include "globals.h"
 #include "log.h"
 #include "ff7.h"
 #include "overlay.h"
+#include "renderer.h"
 #include "ff7_savestate.h"
 #include "ff7_pad_common.h"
 #include "ff7_pad_capture.h"
@@ -48,7 +52,12 @@ int ff7_booster_battle_on();
 unsigned ff7_achievements_last(char *title, unsigned size, unsigned *points);   // achievements.cpp
 void ff7_platform_pad_inject(unsigned short buttons);                     // the platform layer
 void ff7_teardown(const char *why);                                       // src/host/ff7_boot.c
+// The game's sound, paused while the menu holds the game, as the focus park pauses it (src/nx/nx_platform.c): the
+// output's sources (src/hle/ff7_dsound.c) and FFNx's SoLoud volume (audio.cpp). Weak: absent, that sound plays on.
+void ff7_dsound_suspend(int on) __attribute__((weak));
+void ff7r_ffnx_audio_suspend(int on) __attribute__((weak));
 }
+namespace ffnx_recomp { void test_m3_frame(); }   // test_m3.cpp: the M3 fixture's script runs in the hold's rounds too
 
 namespace {
 
@@ -180,6 +189,7 @@ const ff7qm::Targets k_targets = { do_save, do_load, do_speed, do_battles, do_en
 ff7qm::Menu g_menu(k_targets);
 bool g_inited;
 bool g_overlay;   // the overlay host is set (FF7_QUICKMENU / FF7_QUICKMENU_OVERLAY)
+bool g_pause_on;  // the menu pauses the game (FF7_QUICKMENU_PAUSE)
 
 // ---- the achievement banner: the latest unlock, for BANNER_S seconds ----
 constexpr int BANNER_S = 6;
@@ -351,6 +361,14 @@ void init() {
         say("[quickmenu] on: open with %s (buttons 0x%04X held, then 0x%04X pressed; FF7_QUICKMENU_COMBO; FF7_QUICKMENU=0 "
             "turns it off)", used, hold, press);
     }
+    g_pause_on = sw.combo && ff7qm::pause_from(std::getenv("FF7_QUICKMENU_PAUSE"));
+    if (g_pause_on)
+        say("[quickmenu] pause: on (while the menu is open the game is held at the end of a presented frame: no game "
+            "frame runs, so battle ATB, field and world-map movement, scripts, minigames and the game's timers stop; the "
+            "picture stays with the menu over it, sound and rumble off; FF7_QUICKMENU_PAUSE=0 turns it off)");
+    else if (sw.combo)
+        say("[quickmenu] FF7_QUICKMENU_PAUSE=0: the menu does not pause the game (it runs on behind the menu; only the "
+            "pad is held from it)");
     char title[8];
     g_ach_seq = ff7_achievements_last(title, sizeof title, nullptr);   // an unlock from before this point shows no banner
     g_overlay = sw.overlay;
@@ -382,4 +400,140 @@ extern "C" int ff7_quickmenu_open(void) { return g_menu.is_open() ? 1 : 0; }
 extern "C" void ff7_quickmenu_where(int *row, int *slot) {
     if (row) *row = g_menu.row();
     if (slot) *slot = g_menu.picking() ? g_menu.slot() : 0;
+}
+
+// ---- the pause (FF7_QUICKMENU_PAUSE; quickmenu.h's Pause is the state machine) ----
+// FFNx's common_flip (patches/ffnx/nx-0013) calls ff7r_pause_hold at the end of every game frame, once the frame is
+// presented. While the menu is open the call does not let the flip return to the game: it returns 1 after each round,
+// and the flip then runs the save-state safe point (ff7_savestate_frame, the same call as every frame's) and calls it
+// again. Nothing of the game runs in the hold: the game's frame (battle ATB, field and world-map movement, scripts,
+// animation, minigames) advances only when the mode's loop runs, and its clocks -- the play time and the countdowns,
+// which a multimedia timer callback advances (0x40AB81, set with timeSetEvent at 0x40AB37) -- run only
+// when the game polls timeGetTime or Sleep (src/hle/ff7_winmm.c: the callbacks run on the game thread at those polls).
+// After the hold the timer has fallen behind by more than 4 periods and resyncs to now, without a burst, and FFNx's
+// limiter (ff7_limit_fps) runs the next frame at once and paces from it, so nothing catches up. The movie clocks,
+// which are wall time, leave the held time out (ff7_game_paused_ms: FFNx's movies.cpp through nx-0013, and
+// movies_no_ffmpeg.cpp). FFNx's SoLoud (music, movie audio) is mixed only when the platform output pulls it, so it
+// stands still while the output is paused.
+//
+// A round: wait for the next 1/60 s, read pad 0 (the platform's ff7_platform_pad_state: its capture step is what the
+// menu reads), run the M3 fixture's script (it drives the menu on the Mac) and the menu, then either present the held
+// picture again (Renderer::ff7rPresentHeld: the last frame's picture, still in the frame buffer, with the overlay) or
+// let the game go: the menu closed (resume), or a state was loaded at the safe point (one frame runs to draw it, then
+// the game is held again). Quit's exit(0) and the fixture's own exit run from a round as they did from a frame.
+namespace {
+
+ff7qm::Pause g_pause;
+bool g_rounds;                                 // the last call returned 1: this call is a round, not a frame's end
+unsigned g_loads_seen;                         // ff7_savestate_loads_applied at the last look
+Clock::time_point g_round_due, g_held_since;
+unsigned long g_held_rounds;
+unsigned g_holds;                              // holds started (paused, paused again)
+std::atomic<long long> g_paused_ms_done{0};    // held time of the finished pauses
+std::atomic<long long> g_held_since_ms{-1};    // the current pause's start (steady ms), -1 when none
+constexpr auto ROUND = std::chrono::microseconds(16667);
+
+long long steady_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+
+void sound_off(bool off) {
+    if (ff7_dsound_suspend) ff7_dsound_suspend(off ? 1 : 0);
+    if (ff7r_ffnx_audio_suspend) ff7r_ffnx_audio_suspend(off ? 1 : 0);
+}
+
+void on_pause(const char *how) {
+    const int mode = driver_mode();
+    g_held_since = Clock::now();
+    g_held_rounds = 0;
+    g_holds++;
+    g_held_since_ms.store(steady_ms());
+    if (!std::strcmp(how, "paused")) {
+        sound_off(true);
+        ff7_platform_pad_rumble(0, 0, 0);   // a rumble the game started stops (it sets it again when it wants it)
+        say("[quickmenu] paused (mode %d %s): the game is held at the end of its frame; sound and rumble off", mode,
+            ff7qm::mode_name(mode));
+    } else {
+        say("[quickmenu] paused again (mode %d %s) after the loaded state's frame", mode, ff7qm::mode_name(mode));
+    }
+    g_round_due = Clock::now();
+}
+
+void end_hold_time() {
+    const long long since = g_held_since_ms.exchange(-1);
+    if (since >= 0) g_paused_ms_done.fetch_add(steady_ms() - since);
+}
+
+void on_resume() {
+    end_hold_time();
+    const double s = std::chrono::duration<double>(Clock::now() - g_held_since).count();
+    sound_off(false);
+    const int mode = driver_mode();
+    say("[quickmenu] resumed (mode %d %s) after %.1f s held (%lu rounds); sound on", mode, ff7qm::mode_name(mode), s,
+        g_held_rounds);
+}
+
+// One round of the hold; true: present and hold on.
+bool round() {
+    const Clock::time_point now = Clock::now();
+    g_round_due += std::chrono::duration_cast<Clock::duration>(ROUND);
+    if (g_round_due > now) std::this_thread::sleep_until(g_round_due);
+    else if (now - g_round_due > std::chrono::duration_cast<Clock::duration>(ROUND)) g_round_due = now;   // behind: resync
+    g_held_rounds++;
+    const unsigned loads = ff7_savestate_loads_applied();
+    const bool loaded = loads != g_loads_seen;
+    g_loads_seen = loads;
+    ff7_pad_state st;
+    std::memset(&st, 0, sizeof st);
+    ff7_platform_pad_state(0, &st);   // the read the capture step (and so the menu) sees; the game reads nothing here
+    ffnx_recomp::test_m3_frame();
+    ff7_quickmenu_frame();
+    switch (g_pause.round(g_pause_on && g_menu.is_open(), loaded)) {
+    case ff7qm::Pause::HOLD:
+        newRenderer.ff7rPresentHeld();
+        return true;
+    case ff7qm::Pause::STEP:
+        end_hold_time();
+        say("[quickmenu] pause: a state was loaded: one game frame runs to draw it, then the game is held again "
+            "(sound stays off)");
+        return false;
+    case ff7qm::Pause::RESUME:
+        on_resume();
+        return false;
+    default:
+        return false;
+    }
+}
+
+}  // namespace
+
+// FFNx common_flip (nx-0013), game thread: at the end of each presented frame, then once per round while held.
+// 1: the game is held (call again after the safe point); 0: the flip returns to the game.
+extern "C" int ff7r_pause_hold(void) {
+    if (!g_rounds) {   // the end of a game frame
+        if (!g_pause.sound_off() && !(g_pause_on && g_menu.is_open())) return 0;   // the usual case: nothing to do
+        g_loads_seen = ff7_savestate_loads_applied();
+        switch (g_pause.frame_end(g_pause_on && g_menu.is_open(), newRenderer.ff7rFrameShown())) {
+        case ff7qm::Pause::PAUSE: on_pause("paused"); break;
+        case ff7qm::Pause::REPAUSE: on_pause("again"); break;
+        case ff7qm::Pause::RESUME: on_resume(); return 0;
+        default: return 0;   // not yet: a sped-up frame that was not shown (the next drawn one is held)
+        }
+    }
+    g_rounds = round();
+    return g_rounds ? 1 : 0;
+}
+
+// 1 while the menu holds the game (or runs the one frame of a state loaded in the hold): its sound is paused. The
+// Switch's focus park (nx_platform.c) leaves the sound paused at its resume then; the M3 fixture checks it.
+extern "C" int ff7_quickmenu_paused(void) { return g_pause.sound_off() ? 1 : 0; }
+
+// How many times the menu has started holding the game (the M3 fixture: held again after a load's frame).
+extern "C" unsigned ff7_quickmenu_holds(void) { return g_holds; }
+
+// Milliseconds the menu has held the game since the start (the movie clocks leave them out: FFNx movies.cpp and
+// movies_no_ffmpeg.cpp).
+extern "C" long long ff7_game_paused_ms(void) {
+    const long long since = g_held_since_ms.load();
+    return g_paused_ms_done.load() + (since >= 0 ? steady_ms() - since : 0);
 }

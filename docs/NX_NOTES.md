@@ -397,6 +397,7 @@ music left as vanilla; a state made by another build is refused by design (resum
 
 **Open:**
 - Q-M3-12 (a): Continue from a non-md1stin save gets field music.
+- Q-M3-15: the quick menu's pause on the console (battle ATB frozen for 10 s, sound paused and resumed cleanly).
 - Q-M3-13: the M3 exit test, played by hand (then "nx: M3 exit test passed on Switch 2").
 - Each minute's max frame is ~75-101 ms even in minutes without a state cycle (soak, build 2); cause not yet found.
   Possibly addressed by the final review's I1: the frame log wrote and fsynced its lines on the game thread every 5 s
@@ -404,9 +405,11 @@ music left as vanilla; a state made by another build is refused by design (resum
   the next console soak will tell (compare the minute lines' max with and without `FF7_FRAME_LOG=0`).
 - The savestate script runs during the train-arrival scene, before player control, so its walk moves nothing; add a wait-for-control step.
 
-**Known behaviour:** the quick menu does not pause the game yet. While it is open the game keeps running (only the
-pad is held from it), so in battle the ATB gauges, the enemies' too, keep filling. Pausing is planned (a separate
-task).
+**Quick menu pause (added after the final review):** the quick menu now pauses the game while it is open: battle ATB
+(the enemies' too), field and world-map movement, scripts, animation, minigames and the game's clocks (play time,
+countdowns) stop, the picture stays with the menu over it, and sound and rumble are off. `FF7_QUICKMENU_PAUSE=0`
+(env.txt) restores the old behaviour, where the game ran on behind the menu. See "In-game quick menu" below; console
+check Q-M3-15.
 
 ## Frame log (M3 Task 4; off the game thread since the final review's I1)
 
@@ -428,7 +431,8 @@ task).
 
 The quick menu replaces Android's touch deck (spec 6.8): an ImGui window drawn by FFNx's overlay through bgfx
 (`src/ffnx_port/quickmenu.cpp`; `patches/ffnx/nx-0010-overlay-gamepad.patch` lets the overlay run for it without
-`enable_devtools`, with gamepad navigation, and draw its windows). PROVISIONAL until console check Q-M3-9.
+`enable_devtools`, with gamepad navigation, and draw its windows). PROVISIONAL until console check Q-M3-9 (the pause:
+Q-M3-15).
 
 - **Open:** hold Minus, then press Plus. From that press the game reads nothing from the pad (buttons, triggers,
   sticks); after the menu closes it keeps reading nothing until every button is let go (`src/host/ff7_pad_capture.h`,
@@ -454,10 +458,49 @@ The quick menu replaces Android's touch deck (spec 6.8): an ImGui window drawn b
   - `FF7_QUICKMENU_COMBO=<names>` changes the combo: button names joined by `+`, every one but the last held, the last
     pressed (default `minus+plus`; names `minus plus l r a b x y up down left right lstick rstick`; an unknown name is
     logged and the default kept). Startup logs `[quickmenu] on: open with ...`.
-  The decision is `ff7qm::switches_from` (quickmenu.h), tested in `tests/ffnx_port/test_quickmenu.cpp`.
+  - `FF7_QUICKMENU_PAUSE=0`: the menu does not pause the game (it runs on behind the menu, only the pad held from it:
+    the behaviour before the pause). Logs `[quickmenu] FF7_QUICKMENU_PAUSE=0: ...`; on (the default),
+    `[quickmenu] pause: on (...)`.
+  The decision is `ff7qm::switches_from` and `ff7qm::pause_from` (quickmenu.h), tested in
+  `tests/ffnx_port/test_quickmenu.cpp`.
+- **Pause** (`ff7r_pause_hold` in quickmenu.cpp, the state machine `ff7qm::Pause` in quickmenu.h, FFNx
+  `patches/ffnx/nx-0013-quickmenu-pause.patch`). FFNx's `common_flip` asks `ff7r_pause_hold` at the end of every
+  presented frame whether the game is held; while the menu is open the flip does not return to the game. It loops:
+  the save-state call at the top of `common_flip` (the same call as every frame's, so a state saved or loaded in the
+  hold has every frame's host stack depth), then a round: wait for the next 1/60 s, read pad 0, run the M3 fixture's
+  script and the menu, and present the held picture again (`Renderer::ff7rPresentHeld`: the last frame's picture,
+  still in the frame buffer, through the final pass, with the overlay over it). No game code runs in the hold, so:
+  - the game's frame (battle ATB and every battle timer, field and world-map movement, scripts and animation,
+    minigames) does not advance: it advances only when the mode's loop runs;
+  - its clocks stand still: the play time and the countdown are advanced by a multimedia timer callback (0x40AB81,
+    set with `timeSetEvent` at 0x40AB37; 0x444/65536 s per tick), and `src/hle/ff7_winmm.c` runs guest timer callbacks
+    only when the game polls `timeGetTime` or `Sleep`. After the hold the timer is more than 4 periods behind and
+    resyncs to now (one tick, no burst), and FFNx's limiter (`ff7_limit_fps`) runs the next frame at once and paces
+    from it, so nothing catches up. The movie clocks (wall time: FFNx's FFmpeg player, `src/video/movies.cpp`,
+    and the no-FFmpeg stub) leave the held time out (`ff7_game_paused_ms`), so a movie the menu paused carries on
+    instead of dropping frames to catch up.
+  - Sound: the output's sources and FFNx's SoLoud are paused as the focus park pauses them (`ff7_dsound_suspend`,
+    `ff7r_ffnx_audio_suspend`) and resumed at the close; a park that ends while the menu holds the game leaves them
+    paused. Rumble is set neutral at the pause.
+  - It holds only at the end of a frame that was drawn and presented: with the speed booster's frame skipping, a
+    skipped frame leaves an older picture and queued clears, so the hold waits for the next drawn frame (at most 2 at
+    3x).
+  - Save and load in the hold run at that safe point. A load lets one game frame run so the loaded state is drawn,
+    then the game is held again (the sound stays off): `[quickmenu] pause: a state was loaded ...`, then
+    `[quickmenu] paused again ...`. Game menu closes the menu (the game resumes, then Triangle is pressed once every
+    button is up); speed and random battles change in the hold and take effect at the resume; Quit's `exit(0)` runs
+    from a round.
+  - Logs: `[quickmenu] paused (mode M <name>): ...` and `[quickmenu] resumed (mode M <name>) after S s held (N
+    rounds); sound on` (ff7.log).
+  - Known limits: docking or undocking while the menu is open makes FFNx rebuild its frame buffer, so the held
+    picture behind the menu is lost (black) until the menu closes. A load the save-state code defers (the game in a
+    nested loop such as a transition) waits up to 10 s and is then refused, since the hold stops the game reaching its
+    own loop; close the menu and load again.
 - Tests: `tests/nx/test_nx_pure.c` (`quickmenu_combo`, `quickmenu_masks_pad`), `tests/ffnx_port/test_quickmenu.cpp`
-  (`quickmenu_actions`: the state machine, targets stubbed) and `tools/run_headless_mac.sh --m3 quickmenu` (presses:
-  save slot 1, close, open, load slot 1, Quit; exit 0 through the teardown, the log lines in order).
+  (`quickmenu_actions`: the state machine, targets stubbed; `test_pause`: the pause's states) and
+  `tools/run_headless_mac.sh --m3 quickmenu` (presses: the pause holds for 3 s with the game's timer tick (0x9A070C),
+  the savemap play time and the game frame count unchanged, save slot 1 in the hold, close (all three move again), load and save slot 1 with the game running, open, load slot 1 in the hold (held again after one
+  frame), Quit; exit 0 through the teardown, the log lines in order, every save and load at one host stack depth).
 
 ## Rumble (M3 Task 10)
 

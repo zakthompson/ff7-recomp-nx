@@ -76,6 +76,44 @@ keys the new run does not have yet. Q-M3-4 and the soak loaded states only in th
   battle are missing after the relaunch; the planned remedy is to make the battle shims at boot (a registrar), not
   done unless this check fails.
 
+### Q-M3-15: the quick menu pauses the game
+
+Status: **open**. The quick menu now holds the game while it is open (`FF7_QUICKMENU_PAUSE`, on by default): no game
+frame runs, so the battle's ATB gauges and timers, field and world-map movement and the play-time clock stand still,
+the picture stays behind the menu, and sound and rumble are off. The Mac fixture proves the game's counters stand still
+(`tools/run_headless_mac.sh --m3 quickmenu`); this checks it on the console, with the real picture and sound. See
+NX_NOTES "In-game quick menu".
+
+- **Build:** the current game NRO. **env.txt:** empty (no `FF7_QUICKMENU_PAUSE`: the pause is on).
+- **Steps:**
+  1. Get into a battle (any random battle). Wait until the party's and the enemies' ATB gauges are part-filled, not
+     full, and note where they are.
+  2. Open the quick menu (hold Minus, press Plus). Leave it open for 10 s, touching nothing.
+  3. Close it with B. Watch the gauges at the moment the menu closes.
+  4. Open it again, move the cursor up and down a few rows, save a state to a slot (Save state, pick a slot, A), then
+     close it. Then open it once more, load that slot (Load state, the same slot, A), and close it.
+  5. Optional: in the field, open the menu while Cloud is walking or an animation plays, wait, close it.
+  6. Optional: start a new game and open the menu during the opening FMV for 5 s, then close it.
+- **Should see:**
+  - while the menu is open the battle picture stays frozen behind it: no gauge moves, nothing animates, the music and
+    sound effects stop; the menu still moves and answers;
+  - when it closes, the gauges carry on from where they were (no jump), and the music picks up where it stopped,
+    without a crackle or a stutter;
+  - (step 6) the movie carries on from the frame it stopped on, in time with its music, without skipping ahead;
+  - the save and the load work from the paused menu ("State saved", "State loaded"; after the load the loaded scene
+    shows behind the menu);
+  - ff7.log: `[quickmenu] pause: on (...)` once at start; for each opening `[quickmenu] open`, then
+    `[quickmenu] paused (mode 1 battle): the game is held at the end of its frame; sound and rumble off`, and at the
+    close `[quickmenu] close (B)`, then `[quickmenu] resumed (mode 1 battle) after 10.x s held (6xx rounds); sound on`
+    (about 60 rounds a second); `[audio] audren: paused (voice stopped)` and `[audio] audren: resumed (voice restarted;
+    the feeder refills it)` around them; for the load in the hold `[quickmenu] pause: a state was loaded: one game frame
+    runs to draw it, then the game is held again (sound stays off)` and `[quickmenu] paused again (mode ...)`.
+  - nx.log: the `nx: frames:` lines for the battle stay at p50 ~16.7 ms through the pause (the held picture is presented
+    at 60 a second).
+- **Failed means:** the gauges move (or jump forward at the close), sound keeps playing or crackles/stutters at the
+  close, the menu stops answering, or the log has `[quickmenu] paused` without a matching `[quickmenu] resumed`.
+  To compare, `FF7_QUICKMENU_PAUSE=0` in env.txt gives the old behaviour (`[quickmenu] FF7_QUICKMENU_PAUSE=0: ...`).
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".
@@ -88,6 +126,6 @@ keys the new run does not have yet. Q-M3-4 and the soak loaded states only in th
 - Q-M3-6 (2026-12-03, build 1): passed. Logos and the opening FMV play; `sqlogo.avi` is absent in the Steam install (expected).
 - Q-M3-7 (2026-12-03, build 1): passed. Limiter engaged at most once per second, one stall, one underrun, audio fine; HOME during a battle and back OK. Doc fix: HOME uses the system suspend, so no focus-park/paused/resumed lines are logged (do not expect them).
 - Q-M3-8 (2026-12-03, build 2): passed. Rumble on the Pro Controller and the handheld Joy-Con (boosters rumble=2).
-- Q-M3-9 (2026-12-03): build 2 failed (the overlay drew nothing: FFNx `Overlay::Render` looped on ImGui 1.92.9's always-0 `CmdListsCount`); fixed by nx-0012 (c236667); build 3 (v2.0.10-123-gc236667) passed. Docked 3840x2160 scale 6 and handheld 1920x1080 scale 3, both readable; speed 1-3x, Game menu (Triangle), save/load slot 3, Quit exit(0); FFNx.log `overlay: first frame drawn: 1 draw list(s), 460 vertices ... 2 draw call(s) in view 255`. Known behaviour (final review): the menu does not pause the game yet (in battle the ATB gauges keep filling while it is open); pausing is planned (NX_NOTES "M3").
+- Q-M3-9 (2026-12-03): build 2 failed (the overlay drew nothing: FFNx `Overlay::Render` looped on ImGui 1.92.9's always-0 `CmdListsCount`); fixed by nx-0012 (c236667); build 3 (v2.0.10-123-gc236667) passed. Docked 3840x2160 scale 6 and handheld 1920x1080 scale 3, both readable; speed 1-3x, Game menu (Triangle), save/load slot 3, Quit exit(0); FFNx.log `overlay: first frame drawn: 1 draw list(s), 460 vertices ... 2 draw call(s) in view 255`. Known behaviour (final review) then: the menu did not pause the game (in battle the ATB gauges kept filling while it was open). The menu now pauses the game (FF7_QUICKMENU_PAUSE, on by default; NX_NOTES "In-game quick menu"); the pause on the console is Q-M3-15 (open).
 - Q-M3-10 (2026-12-03, build 2, docked): passed. 30 minutes: exit 0 after 1825.7 s, 107608 frames, saves 10 / loads 10, heap free 2144-2150 MB (one +4 MB step at minute 26, flat after), threads 9 flat, p50 16.7 ms, p99 19.7-20.9 ms. No battle reached from the slot. Observation: each minute's max frame is ~75-101 ms even without a state cycle (open in NX_NOTES "M3").
 - Q-M3-11 (2026-12-03, build 2): passed. The built-in font fix applied once with the test hext neutralised (`[font] letter widths m w M W 8 -> 10`), text overlap gone; 5 saves in a row to slot 1, 0 failures; the Horizon rename returns EEXIST (errno 17) and the helper's fallback logged once.

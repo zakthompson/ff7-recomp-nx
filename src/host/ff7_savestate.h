@@ -13,6 +13,9 @@ void ff7_savestate_frame(void);
 
 /* Ask for a save (load = 0) or a load into/from a slot ("quick", "slot1", ...). */
 void ff7_savestate_request(int load, const char *slot);
+/* How many states ff7_savestate_frame has applied since the start (game thread): the quick menu's pause
+ * (src/ffnx_port/quickmenu.cpp) lets one frame run after a load made while it holds the game. */
+unsigned ff7_savestate_loads_applied(void);
 
 /* The numbered slots, for menus (M3 Task 11's quick menu). A slot is 1..FF7_SS_SLOTS, the NN of
  * savestates/slotNN.ff7s. slot_info: 0 (exists 0 for an empty slot), -1 for a number out of

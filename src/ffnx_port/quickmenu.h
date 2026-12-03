@@ -8,6 +8,8 @@
 // or closes the menu, Plus closes it. In the picker any direction steps the slot, OK saves or loads it and returns to the
 // list. Speed, random battles and battle enhancement toggle and leave the menu open; Game menu closes it when the game's
 // menu can open; Quit does not come back.
+//
+// The pause (Pause below): while the menu is open the game is held, unless FF7_QUICKMENU_PAUSE=0 (pause_from).
 #pragma once
 #include <cstdarg>
 #include <cstdio>
@@ -54,6 +56,69 @@ inline Switches switches_from(const char *quickmenu, const char *overlay) {
     const bool combo = !(quickmenu && quickmenu[0] == '0' && !quickmenu[1]);
     return { combo, combo && !(overlay && overlay[0] == '0' && !overlay[1]) };
 }
+
+// FF7_QUICKMENU_PAUSE (read once with the switches above): on unless it is "0". Off, the menu does not pause the game
+// (the behaviour before the pause existed: the game runs on behind it, only the pad held from it).
+inline bool pause_from(const char *v) { return !(v && v[0] == '0' && !v[1]); }
+
+// The game's driver modes by name, for the pause's log lines (FFNx common.h's MODE_* order).
+inline const char *mode_name(int mode) {
+    static const char *const k[] = { "field", "battle", "world map", "menu", "highway", "chocobo race", "snowboard",
+                                     "condor", "submarine", "coaster", "cd check", "exit", "swirl", "game over",
+                                     "ending movie", "credits", "intro", "card game", "unknown", "after battle",
+                                     "main menu" };
+    return mode >= 0 && mode < (int)(sizeof k / sizeof k[0]) ? k[mode] : "?";
+}
+
+// The pause's state machine (quickmenu.cpp's ff7r_pause_hold runs it; tests/ffnx_port/test_quickmenu.cpp tests it).
+// While the menu is open (and FF7_QUICKMENU_PAUSE is on) the game thread does not go back to the game at the end of a
+// frame (FFNx's common_flip, patches/ffnx/nx-0013): it holds there in rounds, each one re-presenting the last picture
+// with the menu over it, reading the pad and running the menu, with the save-state safe point between rounds. It is
+// held only at the end of a frame that was drawn and presented: a sped-up frame the booster skipped left the picture
+// of an earlier frame and queued work the next presented frame would run, so the hold waits for a drawn one. A state
+// loaded in the hold lets one game frame run so the loaded state's picture is drawn, then holds again (the sound stays
+// off across that frame). Sound and rumble are off from the hold to the resume.
+class Pause {
+public:
+    enum Act {
+        RUN,       // nothing changes: the game runs on (or still waits for a drawn frame to hold at)
+        PAUSE,     // the game stops now: say so, sound and rumble off, then the first round
+        REPAUSE,   // stops again after a loaded state's frame (the sound is still off), then a round
+        HOLD,      // a round is done and the game stays stopped: present the held picture, another round
+        STEP,      // a state was loaded in the round: one game frame runs to draw it (the sound stays off)
+        RESUME,    // the game runs again: say so, sound on
+    };
+    // At the end of a game frame. wanted: the pause is on and the menu is open; shown: this frame was drawn and
+    // presented (not skipped by the speed booster).
+    Act frame_end(bool wanted, bool shown) {
+        switch (state_) {
+        case RUNNING:
+            if (!wanted || !shown) return RUN;
+            state_ = HELD;
+            return PAUSE;
+        case STEPPING:
+            if (!wanted) { state_ = RUNNING; return RESUME; }
+            if (!shown) return RUN;
+            state_ = HELD;
+            return REPAUSE;
+        default:
+            return HOLD;
+        }
+    }
+    // After a round's menu frame. loaded: a state was applied at the safe point before this round.
+    Act round(bool wanted, bool loaded) {
+        if (state_ != HELD) return RUN;
+        if (!wanted) { state_ = RUNNING; return RESUME; }
+        if (loaded) { state_ = STEPPING; return STEP; }
+        return HOLD;
+    }
+    bool held() const { return state_ == HELD; }            // the game thread is in the hold's rounds
+    bool sound_off() const { return state_ != RUNNING; }    // from PAUSE to RESUME, a loaded state's frame included
+
+private:
+    enum State { RUNNING, HELD, STEPPING };
+    State state_ = RUNNING;
+};
 
 class Menu {
 public:

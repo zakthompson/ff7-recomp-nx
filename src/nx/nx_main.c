@@ -154,6 +154,7 @@ int main(int argc, char **argv)
             /* another thread called exit, _exit or abort (nx_exit.c logged it and parked it): exit here, so atexit
              * runs on this thread in its usual order (M2-R30) */
             nx_logf("nx: exit(%d) handed over by another thread: exiting on the main thread", code);
+            nx_frames_drain();   /* the frame log's last queued lines (the quick menu's Quit comes this way), as the normal end does */
             nx_log_sync_game();
             const char *fatal = nx_fatal_handoff_message();   /* a static_fatal on the game thread: say so first */
             if (fatal) nx_fatal(fatal);

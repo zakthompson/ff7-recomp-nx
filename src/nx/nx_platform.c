@@ -23,6 +23,9 @@ extern void ff7_dsound_suspend(int on) __attribute__((weak));
 extern void ff7r_ffnx_audio_suspend(int on) __attribute__((weak));
 /* The game's driver mode (src/ffnx_port/test_title.cpp); absent in the bring-up NRO (no FFNx there): mode -1. */
 extern int ff7_current_mode(void) __attribute__((weak));
+/* 1 while the quick menu holds the game with its sound paused (src/ffnx_port/quickmenu.cpp, FF7_QUICKMENU_PAUSE); absent
+ * in the bring-up NRO. A park that ends while it holds leaves the sound paused: the menu's resume turns it on. */
+extern int ff7_quickmenu_paused(void) __attribute__((weak));
 /* Applet messages (focus, operation mode, exit request) are pumped by nx_main.c's main thread, the only caller of
  * appletMainLoop: the park below and a display-size change both depend on that pump to refresh what
  * appletGetFocusState and nwindowGetDimensions read. The game thread only reads. */
@@ -92,9 +95,13 @@ void *ff7_platform_frame_window(void)
         a = NX_RESUME;
     }
     if (a == NX_RESUME) {
-        if (ff7r_ffnx_audio_suspend) ff7r_ffnx_audio_suspend(0);
-        if (ff7_dsound_suspend) ff7_dsound_suspend(0);
-        nx_logf("nx: back in focus: game resumed");
+        if (ff7_quickmenu_paused && ff7_quickmenu_paused()) {
+            nx_logf("nx: back in focus: the quick menu still holds the game; its sound stays paused until the menu closes");
+        } else {
+            if (ff7r_ffnx_audio_suspend) ff7r_ffnx_audio_suspend(0);
+            if (ff7_dsound_suspend) ff7_dsound_suspend(0);
+            nx_logf("nx: back in focus: game resumed");
+        }
     }
     return g_nw;
 }

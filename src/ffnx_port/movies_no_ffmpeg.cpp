@@ -33,9 +33,18 @@
 #include "video/movies.h"
 #include "video/ntscj.h"
 
+// The time the quick menu has held the game (src/ffnx_port/quickmenu.cpp; weak: 0 without it). The game is stopped
+// then, so the movie clock leaves it out: a script waiting for a frame of a looping movie does not see it jump ahead
+// by the held time after the menu closes.
+extern "C" long long ff7_game_paused_ms(void) __attribute__((weak));
+
 namespace {
+uint64_t game_now() {
+    const uint64_t held = ff7_game_paused_ms ? (uint64_t)ff7_game_paused_ms() : 0;
+    return movie_stub_clock::default_now() - held;
+}
 bool g_loop_skipped;   // ffmpeg_loop was called for the skipped movie: it "plays" (looping) until stopped
-movie_stub_clock g_clock;   // the frame number scripts poll (see movie_stub_clock.h)
+movie_stub_clock g_clock{game_now};   // the frame number scripts poll (see movie_stub_clock.h), held time left out
 bool g_clock_said;
 }
 

@@ -269,6 +269,10 @@ void verify_code_writes() {
     if (g_verified < g_code_writes.size()) verify_code_writes_locked();
 }
 
+// Game frames so far: step_code runs once per game frame (ff7_limit_fps, or the "Original" rate's per-frame hook), never
+// while the quick menu holds the game (the M3 fixture's pause check reads it; game thread).
+uint64_t game_frames() { return g_step_frame; }
+
 void step_code() {
     quickboot_frame();
     test_title_frame();

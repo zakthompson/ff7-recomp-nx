@@ -45,8 +45,11 @@
 #   "soak" (M3 Task 12): FF7_SOAK_MIN minutes (default 30) of walking, menus, a state save and load every 3 minutes and
 #   one "[soak] min N: ..." line a minute (heap, threads, saves/loads, frame p50/p99); exit 0 at the end. The headless
 #   field character does not move, so no battle is reached on the Mac. nx_check --full runs it with FF7_SOAK_MIN=3.
-#   "quickmenu" (M3 Task 11): pad presses open the quick menu (hold Minus, then press Plus), save slot 1, close it, open
-#   it, load slot 1 and Quit; the run must exit 0 through the teardown with the [quickmenu] lines in order.
+#   "quickmenu" (M3 Task 11): pad presses open the quick menu (hold Minus, then press Plus), check the pause (3 s open:
+#   the game's timer tick, play time and frame count stand still; they move again after the close), save slot 1 in the
+#   hold, close it, load and save slot 1 with the game running, open it, load slot 1 in the hold and Quit; the run must
+#   exit 0 through the teardown with the [quickmenu] and "[m3-test] pause:" lines in order and every save and load at
+#   one host stack depth.
 #
 # usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--m3 SCRIPT] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
@@ -217,14 +220,25 @@ check_m3() {
     # appear in this order
     grep -qE '^\[m3-test\] step [0-9]+: wait_exit: ' "$LOG" || why+=("the wait_exit step was not reached")
     local at=0 n l
-    for l in '[quickmenu] on: open with' '[quickmenu] overlay: on' '[quickmenu] open' '[quickmenu] save state: slot 1' '[savestate] saving at host stack depth' \
-             '[quickmenu] close' '[quickmenu] open' '[quickmenu] load state: slot 1' '[savestate] loading at host stack depth' \
+    # The pause (FF7_QUICKMENU_PAUSE, on): held while open, the game's counters frozen for 3 s, running again after the
+    # close; slot 1 saved in the hold, loaded and saved again with the game running, loaded in the hold (one frame
+    # draws it, then held again).
+    for l in '[quickmenu] on: open with' '[quickmenu] pause: on' '[quickmenu] overlay: on' '[quickmenu] open' '[quickmenu] paused (mode' \
+             '[m3-test] pause: frozen' '[quickmenu] save state: slot 1' '[savestate] saving at host stack depth' \
+             '[quickmenu] close' '[quickmenu] resumed (mode' '[m3-test] pause: running again' \
+             '[savestate] loading at host stack depth' '[savestate] saving at host stack depth' \
+             '[quickmenu] open' '[quickmenu] paused (mode' '[quickmenu] load state: slot 1' '[savestate] loading at host stack depth' \
+             '[quickmenu] pause: a state was loaded' '[quickmenu] paused again' \
              '[quickmenu] quit' '[ff7] teardown (quickmenu quit)' '[ff7] teardown done'; do
       n="$(grep -nF -- "$l" "$LOG" | cut -d: -f1 | awk -v a="$at" '$1 > a { print; exit }')"
       if [ -z "$n" ]; then why+=("no '$l' after line $at"); break; fi
       at="$n"
     done
-    grep -E '^\[quickmenu\] ' "$LOG" | sed 's/^/[run_headless_mac]   /'
+    # every save and load, in the hold or not, at one host stack depth (the same safe point)
+    local depths
+    depths="$(grep -oE '^\[savestate\] (saving|loading) at host stack depth [0-9]+' "$LOG" | awk '{print $NF}' | sort -u | tr '\n' ' ')"
+    [ "$(wc -w <<<"$depths" | tr -d ' ')" = 1 ] || why+=("save/load host stack depths differ: $depths")
+    grep -E '^\[quickmenu\] |^\[m3-test\] pause: ' "$LOG" | sed 's/^/[run_headless_mac]   /'
   else
     grep -qE '^\[m3-test\] step [0-9]+: exit 0 ' "$LOG" || why+=("the exit step was not reached")
   fi

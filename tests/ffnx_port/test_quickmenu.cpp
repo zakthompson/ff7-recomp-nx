@@ -1,5 +1,6 @@
 // test_quickmenu.cpp - the in-game quick menu's state machine (src/ffnx_port/quickmenu.h; M3 Task 11), with every target
-// stubbed: opening and closing, the rows in order, the slot picker, and each item calling its target exactly once.
+// stubbed: opening and closing, the rows in order, the slot picker, each item calling its target exactly once, and the
+// pause's state machine (Pause: when the game is held, stepped after a load and resumed).
 // No FFNx, no ImGui, no renderer: the drawing (quickmenu.cpp's overlay window) only reads this state.
 // Built and run by tools/test_ffnx_abi.sh.
 #include "quickmenu.h"
@@ -190,6 +191,51 @@ void test_switches() {
     CHECK(w.combo && !w.overlay);
 }
 
+// the pause (quickmenu.cpp's ff7r_pause_hold): held only at the end of a drawn frame while the menu is open, released
+// when it closes; a state loaded in the hold runs one frame (sound still off) and holds again
+void test_pause() {
+    CHECK(pause_from(nullptr) && pause_from("") && pause_from("1") && pause_from("00"));
+    CHECK(!pause_from("0"));                           // FF7_QUICKMENU_PAUSE=0: the old, non-pausing behaviour
+    CHECK(std::strcmp(mode_name(0), "field") == 0 && std::strcmp(mode_name(1), "battle") == 0 &&
+          std::strcmp(mode_name(2), "world map") == 0 && std::strcmp(mode_name(20), "main menu") == 0);
+    CHECK(std::strcmp(mode_name(-1), "?") == 0 && std::strcmp(mode_name(99), "?") == 0);
+
+    Pause p;
+    CHECK(!p.held() && !p.sound_off());
+    CHECK(p.frame_end(false, true) == Pause::RUN);     // the menu closed: frames run on
+    CHECK(p.round(true, false) == Pause::RUN);         // a round outside the hold does nothing
+    CHECK(p.frame_end(true, false) == Pause::RUN);     // open, but a sped-up frame that was not shown: wait
+    CHECK(!p.held() && !p.sound_off());
+    CHECK(p.frame_end(true, true) == Pause::PAUSE);    // the next drawn frame: held
+    CHECK(p.held() && p.sound_off());
+    for (int i = 0; i < 5; i++) CHECK(p.round(true, false) == Pause::HOLD);   // rounds while the menu stays open
+    CHECK(p.round(false, false) == Pause::RESUME);     // closed: the game runs again
+    CHECK(!p.held() && !p.sound_off());
+    CHECK(p.frame_end(false, true) == Pause::RUN);
+
+    // a load in the hold: one frame runs (sound off), then held again at the end of a drawn frame
+    CHECK(p.frame_end(true, true) == Pause::PAUSE);
+    CHECK(p.round(true, true) == Pause::STEP);
+    CHECK(!p.held() && p.sound_off());
+    CHECK(p.frame_end(true, false) == Pause::RUN);     // that frame was skipped (sped up): one more
+    CHECK(!p.held() && p.sound_off());
+    CHECK(p.frame_end(true, true) == Pause::REPAUSE);
+    CHECK(p.held() && p.sound_off());
+    CHECK(p.round(true, false) == Pause::HOLD);
+    // a load and the close in one round: the close wins (no frame is held back for the picture)
+    CHECK(p.round(false, true) == Pause::RESUME);
+    CHECK(!p.held() && !p.sound_off());
+    // the menu closed during the loaded state's frame: resumed at that frame's end
+    CHECK(p.frame_end(true, true) == Pause::PAUSE);
+    CHECK(p.round(true, true) == Pause::STEP);
+    CHECK(p.frame_end(false, true) == Pause::RESUME);
+    CHECK(!p.held() && !p.sound_off());
+    // the pause switched off (wanted is never true): never held
+    Pause off;
+    for (int i = 0; i < 3; i++) CHECK(off.frame_end(false, true) == Pause::RUN);
+    CHECK(!off.held() && !off.sound_off());
+}
+
 }  // namespace
 
 int main() {
@@ -197,6 +243,7 @@ int main() {
     test_rows();
     test_actions();
     test_switches();
+    test_pause();
     if (g_fail) { std::fprintf(stderr, "test_quickmenu: %d FAILED\n", g_fail); return 1; }
     std::printf("test_quickmenu: ok\n");
     return 0;

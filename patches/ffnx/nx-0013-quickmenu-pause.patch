@@ -1,0 +1,245 @@
+diff --git a/src/common.cpp b/src/common.cpp
+index 85107ec5..b040d0f5 100644
+--- a/src/common.cpp
++++ b/src/common.cpp
+@@ -1120,10 +1120,22 @@ uint32_t common_unlock(uint32_t surface)
+ // called by the game at the end of each frame to swap the front and back
+ // buffers
+ extern "C" void ff7_savestate_frame(void);   // FF7Recomp: src/host/ff7_savestate.c
++extern "C" int ff7r_pause_hold(void) __attribute__((weak));   // FF7Recomp nx (nx-0013): src/ffnx_port/quickmenu.cpp (absent: no pause)
+ 
+ void common_flip(struct game_obj *game_object)
+ {
++	// FF7Recomp nx (nx-0013): the quick menu's pause. At the end of this function, once the frame is presented,
++	// ff7r_pause_hold says whether the game is held (the menu is open). While it is, the flip does not return to the
++	// game: it comes back here, to the one save-state call below (a state taken or applied in the hold has the host
++	// stack depth of every other frame's), and each ff7r_pause_hold round presents the held picture with the menu.
++	bool ff7r_held = false;
++ff7r_safe_point:
+ 	ff7_savestate_frame();   // FF7Recomp: the save-state safe point
++	if (ff7r_held)
++	{
++		if (ff7r_pause_hold()) goto ff7r_safe_point;
++		return;   // the game runs on (or one frame runs to draw a state loaded in the hold)
++	}
+ 	if (trace_all) ffnx_trace("dll_gfx: flip (%i)\n", frame_counter);
+ 
+ 	VOBJ(game_obj, game_object, game_object);
+@@ -1386,6 +1398,12 @@ void common_flip(struct game_obj *game_object)
+ 	if(enable_steam_achievements)
+ 		SteamAPI_RunCallbacks();
+ 
++	// FF7Recomp nx (nx-0013): the quick menu holds the game (see the top)
++	if (!ff8 && ff7r_pause_hold && ff7r_pause_hold())
++	{
++		ff7r_held = true;
++		goto ff7r_safe_point;
++	}
+ }
+ 
+ // called by the game to clear an aspect of the back buffer, mostly called from
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index a8e30cba..c1f00c49 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -1860,12 +1860,88 @@ void Renderer::drawFFNxLogo(float fade)
+ 	draw();
+ }
+ 
++// FF7Recomp nx (nx-0013): bgfx::frame and the platform's checks around it (the window, the device, the surface size),
++// for a game frame (show) and for a held one (ff7rPresentHeld).
++void Renderer::ff7rFrame(uint8_t frameFlags)
++{
++#ifdef FFNX_ANDROID
++    if (void *nwh = ff7_platform_frame_window(); nwh && nwh != bgfxInit.swapChain.nwh)   // FF7Recomp
++    {
++        bgfxInit.swapChain.nwh = nwh;
++        bgfx::reset(bgfxInit.reset, &bgfxInit.swapChain);
++    }
++#endif
++    bgfx::frame(frameFlags);
++#ifdef __SWITCH__
++    // FF7Recomp nx (M2-R31): bgfx's flip() swaps in its Noop renderer when the device is lost (bgfx.cpp,
++    // isDeviceRemoved): a black screen over a running game, with nothing said. Checked every frame.
++    if (bgfx::getRendererType() != bgfx::RendererType::Vulkan)
++        ff7r_nx_renderer_fatal("the Vulkan device was lost (bgfx switched renderers)", bgfx::RendererType::Vulkan,
++                               bgfx::getRendererName(bgfx::getRendererType()),
++                               "The graphics device (Vulkan) was lost. See sdmc:/ff7-recomp-nx/logs/nx.log.");
++#endif
++#ifdef FFNX_ANDROID
++    {   // FF7Recomp (#66): the surface changed size
++        int sw = 0, sh = 0;
++        ff7_platform_window(&sw, &sh);
++        if (sw > 0 && sh > 0 && (sw != window_size_x || sh != window_size_y))
++        {
++            ffnx_info("FF7Recomp: surface %dx%d (was %ldx%ld): picture recalculated\n", sw, sh, window_size_x, window_size_y);
++            window_size_x = sw;
++            window_size_y = sh;
++            viewOffsetX = viewOffsetY = 0;
++            x_offset = y_offset = 0;
++            reset();
++        }
++    }
++#endif
++}
++
++// FF7Recomp nx (nx-0013): the last show() drew and presented its frame (false: the speed booster skipped it, so
++// backendFrameBuffer holds an earlier picture and the skipped frame's clears wait in bgfx's queue).
++static bool ff7r_frame_shown;
++bool Renderer::ff7rFrameShown()
++{
++    return ff7r_frame_shown;
++}
++
++// FF7Recomp nx (nx-0013): the quick menu's pause (src/ffnx_port/quickmenu.cpp, ff7r_pause_hold). The game is held at
++// the end of a frame it drew and presented (ff7rFrameShown): nothing has drawn into backendFrameBuffer since, so it
++// still holds that frame's picture. This presents it again with the host overlay over it, as common_flip and show()
++// do for a game frame, without the game's per-frame work: no frame skipping (a sped-up next frame must not swallow
++// this one, and ffnx_frame_skip_next is not run: it is the boosters' per-frame step) and no game state touched.
++void Renderer::ff7rPresentHeld()
++{
++#ifdef FFNX_ANDROID
++    const bool skip = ffnx_skip_frame;
++    ffnx_skip_frame = false;
++#endif
++    drawOverlay();
++    resetState();
++    renderFrame();
++    bgfx::update(vertexBufferHandle, 0, bgfx::copy(vertexBufferData.data(), vectorSizeOf(vertexBufferData)));
++    bgfx::update(indexBufferHandle, 0, bgfx::copy(indexBufferData.data(), vectorSizeOf(indexBufferData)));
++    ff7rFrame(BGFX_FRAME_NONE);
++
++    internalState.bHasDrawBeenDone = false;
++    internalState.bHasColorClearBeenDone = false;
++    bgfx::dbgTextClear();
++    backendViewId = 1;
++    vertexBufferData.clear();
++    indexBufferData.clear();
++    bgfx::setViewMode(backendViewId, bgfx::ViewMode::Sequential);
++#ifdef FFNX_ANDROID
++    ffnx_skip_frame = skip;
++#endif
++}
++
+ void Renderer::show()
+ {
+     // Reset internal state
+     resetState();
+ #ifdef FFNX_ANDROID
+     if (ffnx_skip_frame) {             // FF7Recomp: nothing drawn, nothing presented
++        ff7r_frame_shown = false;        // FF7Recomp nx (nx-0013)
+         bgfx::discard(BGFX_DISCARD_ALL);
+         internalState.bHasDrawBeenDone = false;
+         internalState.bHasColorClearBeenDone = false;
+@@ -1878,6 +1954,7 @@ void Renderer::show()
+ 
+     const bool presentFrame = internalState.bHasDrawBeenDone
+         || internalState.bHasColorClearBeenDone;
++    ff7r_frame_shown = true;   // FF7Recomp nx (nx-0013): drawn and presented, or nothing drawn (the picture is unchanged)
+ 
+     if (presentFrame && !internalState.bHasDrawBeenDone)
+     {
+@@ -1910,37 +1987,7 @@ void Renderer::show()
+ 
+     uint8_t frameFlags = doCaptureFrame ? BGFX_FRAME_DEBUG_CAPTURE : BGFX_FRAME_NONE;
+     if (!presentFrame) frameFlags |= BGFX_FRAME_FLUSH;
+-#ifdef FFNX_ANDROID
+-    if (void *nwh = ff7_platform_frame_window(); nwh && nwh != bgfxInit.swapChain.nwh)   // FF7Recomp
+-    {
+-        bgfxInit.swapChain.nwh = nwh;
+-        bgfx::reset(bgfxInit.reset, &bgfxInit.swapChain);
+-    }
+-#endif
+-    bgfx::frame(frameFlags);
+-#ifdef __SWITCH__
+-    // FF7Recomp nx (M2-R31): bgfx's flip() swaps in its Noop renderer when the device is lost (bgfx.cpp,
+-    // isDeviceRemoved): a black screen over a running game, with nothing said. Checked every frame.
+-    if (bgfx::getRendererType() != bgfx::RendererType::Vulkan)
+-        ff7r_nx_renderer_fatal("the Vulkan device was lost (bgfx switched renderers)", bgfx::RendererType::Vulkan,
+-                               bgfx::getRendererName(bgfx::getRendererType()),
+-                               "The graphics device (Vulkan) was lost. See sdmc:/ff7-recomp-nx/logs/nx.log.");
+-#endif
+-#ifdef FFNX_ANDROID
+-    {   // FF7Recomp (#66): the surface changed size
+-        int sw = 0, sh = 0;
+-        ff7_platform_window(&sw, &sh);
+-        if (sw > 0 && sh > 0 && (sw != window_size_x || sh != window_size_y))
+-        {
+-            ffnx_info("FF7Recomp: surface %dx%d (was %ldx%ld): picture recalculated\n", sw, sh, window_size_x, window_size_y);
+-            window_size_x = sw;
+-            window_size_y = sh;
+-            viewOffsetX = viewOffsetY = 0;
+-            x_offset = y_offset = 0;
+-            reset();
+-        }
+-    }
+-#endif
++    ff7rFrame(frameFlags);   // FF7Recomp nx (nx-0013): shared with ff7rPresentHeld
+ 
+     internalState.bHasDrawBeenDone = false;
+     internalState.bHasColorClearBeenDone = false;
+diff --git a/src/renderer.h b/src/renderer.h
+index c539d791..a36ef946 100644
+--- a/src/renderer.h
++++ b/src/renderer.h
+@@ -517,6 +517,9 @@ public:
+     void drawOverlay();
+     void drawFFNxLogo(float fade);
+     void show();
++    void ff7rFrame(uint8_t frameFlags);   // FF7Recomp nx (nx-0013): bgfx::frame and the platform's checks around it
++    bool ff7rFrameShown();                // FF7Recomp nx (nx-0013): the last show() presented its frame
++    void ff7rPresentHeld();               // FF7Recomp nx (nx-0013): the held frame again, with the host overlay
+ 
+     void printText(uint16_t x, uint16_t y, uint32_t attr, const char* text);
+     void toggleCaptureFrame();
+diff --git a/src/video/movies.cpp b/src/video/movies.cpp
+index bb27511a..dbe06de1 100644
+--- a/src/video/movies.cpp
++++ b/src/video/movies.cpp
+@@ -102,6 +102,16 @@ bool first_audio_packet;
+ time_t timer_freq;
+ time_t start_time;
+ 
++// FF7Recomp nx (nx-0013): the movie clock leaves out the time the quick menu held the game (src/ffnx_port/quickmenu.cpp
++// ff7_game_paused_ms), so a movie the menu paused carries on from where it stopped instead of dropping frames to catch
++// up with the wall clock.
++extern "C" long long ff7_game_paused_ms(void) __attribute__((weak));
++static void ff7r_movie_clock(time_t *t)
++{
++	QueryPerformanceCounter((LARGE_INTEGER *)t);
++	if (ff7_game_paused_ms) *t -= (time_t)(ff7_game_paused_ms() * (timer_freq / 1000));
++}
++
+ static bool shader_supports_pixel_format(AVPixelFormat format)
+ {
+ 	switch (format) {
+@@ -752,9 +762,9 @@ uint32_t ffmpeg_update_movie_sample(bool use_movie_fps)
+ 	if(!format_ctx) return false;
+ 
+ 	// keep track of when we started playing this movie
+-	if(movie_frame_counter == 0) QueryPerformanceCounter((LARGE_INTEGER *)&start_time);
++	if(movie_frame_counter == 0) ff7r_movie_clock(&start_time);   // FF7Recomp nx (nx-0013)
+ 	if (!first_audio_packet) {
+-		QueryPerformanceCounter((LARGE_INTEGER *)&now);
++		ff7r_movie_clock(&now);   // FF7Recomp nx (nx-0013)
+ 		presentation_time = int64_t(double(now - start_time) * 1000000.0 / timer_freq);
+ 		double audio_time = audiostream >= 0 ? nxAudioEngine.getStreamPlaybackTime() : -1.0;
+ 		if (audio_time >= 0.0) {
+@@ -1040,7 +1050,7 @@ packet_loop_exit:
+ 		first_audio_packet = false;
+ 
+ 		// reset start time so video syncs up properly
+-		QueryPerformanceCounter((LARGE_INTEGER *)&start_time);
++		ff7r_movie_clock(&start_time);   // FF7Recomp nx (nx-0013)
+ 
+ 		nxAudioEngine.playStream();
+ 	}
+@@ -1082,7 +1092,7 @@ packet_loop_exit:
+ 		// wait for the next frame
+ 		do
+ 		{
+-			QueryPerformanceCounter((LARGE_INTEGER *)&now);
++			ff7r_movie_clock(&now);   // FF7Recomp nx (nx-0013)
+ 		} while(LAG < 0.0);
+ 	}
+ 

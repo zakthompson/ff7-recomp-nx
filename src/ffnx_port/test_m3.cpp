@@ -19,6 +19,7 @@
 // The `field` script rides on quickboot `newgame` (tools/run_headless_mac.sh --m3 sets FF7_QUICKBOOT=newgame): the
 // credits, the title and the opening are quickboot's presses; this runner waits for the field and then checks it.
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -41,6 +42,9 @@ extern "C" void ff7_teardown(const char *why);
 extern "C" size_t ff7_shims_made(void);                            // src/ffnx_port/shim_ids.cpp (M3-R23)
 extern "C" int ff7_quickmenu_open(void);                           // src/ffnx_port/quickmenu.cpp (M3 Task 11)
 extern "C" void ff7_quickmenu_where(int *row, int *slot);
+extern "C" int ff7_quickmenu_paused(void);                         // the menu holds the game (FF7_QUICKMENU_PAUSE)
+extern "C" unsigned ff7_quickmenu_holds(void);                     // how many times it has started holding it
+namespace ffnx_recomp { uint64_t game_frames(); }                  // patch_recomp.cpp: step_code's count
 extern "C" void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads);   // src/host, src/nx (M3 Task 12)
 
 namespace {
@@ -383,6 +387,100 @@ int qm_picking_slot1_save() { return qm_where(0, 1); }   // row 0 Save state, th
 int qm_picking_slot1_load() { return qm_where(1, 1); }   // row 1 Load state
 int qm_on_quit() { return qm_where(6, 0); }               // row 6 Quit, no picker
 
+// The pause (FF7_QUICKMENU_PAUSE, on by default): while the menu is open the game's time stands still. Three counters:
+//   ticks   the game's own timer tick, 0x9A070C: its multimedia timer callback (0x40AB81, set by timeSetEvent at
+//           0x40AB37) adds 1 on every tick, about 60 a second of wall time, whenever the game polls timeGetTime or Sleep
+//           (src/hle/ff7_winmm.c). The callback is what moves the game's clocks, so a tick that stands still is a clock
+//           that stands still;
+//   play    the savemap's play time in 1/65536 s: seconds (+0xB80) and the fraction the same callback adds 0x444 to
+//           per tick (+0xB88, 0xDC08C0); the countdown timer (+0xB84/+0xB8C) moves with it. The callback skips both
+//           while the game's own flags 0xDC0E6C or 0xDC0E70 are set; in the first field they are clear, so it moves;
+//   frames  game frames: ffnx_recomp::step_code's count (once per frame of the mode's loop: battle ATB, field and
+//           world-map movement and scripts advance only in those frames).
+constexpr uint32_t QM_TICKS = 0x9A070C;
+static_assert(offsetof(struct savemap, seconds) == 0xB80, "savemap layout: play time seconds at +0xB80");
+struct QmClocks { uint32_t ticks; uint64_t play; uint64_t frames; long long t; };
+QmClocks qm_clocks() {
+    QmClocks c{};
+    c.ticks = *G2HT(uint32_t, QM_TICKS);
+    if (const uint8_t *sm = reinterpret_cast<const uint8_t *>(ff7_externals.savemap)) {
+        uint32_t sec, frac;
+        std::memcpy(&sec, sm + 0xB80, 4);
+        std::memcpy(&frac, sm + 0xB88, 4);
+        c.play = (uint64_t)sec * 65536u + (frac & 0xFFFFu);
+    }
+    c.frames = ffnx_recomp::game_frames();
+    c.t = now_ms();
+    return c;
+}
+QmClocks g_qm_clk;
+int qm_clocks_mark(const char *what) {
+    g_qm_clk = qm_clocks();
+    std::fprintf(stderr, "[m3-test] pause: %s: ticks %u, play time %.3f s, game frames %llu, quick menu %s\n", what, g_qm_clk.ticks,
+                 g_qm_clk.play / 65536.0, (unsigned long long)g_qm_clk.frames, ff7_quickmenu_paused() ? "holding the game" : "not holding");
+    return 1;
+}
+// The menu is open and holds the game: the counters from here must stand still.
+int qm_pause_held() {
+    if (!ff7_quickmenu_paused()) return 0;   // the hold starts at the end of a presented frame
+    return qm_clocks_mark("held");
+}
+// After 3 s with the menu open: nothing moved.
+int qm_pause_frozen() {
+    const QmClocks c = qm_clocks();
+    const long long dt = c.t - g_qm_clk.t;
+    const uint32_t dticks = c.ticks - g_qm_clk.ticks;
+    const uint64_t dplay = c.play - g_qm_clk.play, dframes = c.frames - g_qm_clk.frames;
+    const bool ok = ff7_quickmenu_paused() && !dticks && !dplay && !dframes;
+    std::fprintf(stderr, "[m3-test] pause: %s: after %lld ms held: ticks +%u, play time +%.3f s, game frames +%llu\n",
+                 ok ? "frozen" : "NOT FROZEN", dt, dticks, dplay / 65536.0, (unsigned long long)dframes);
+    return ok ? 1 : -1;
+}
+// The menu closed: the counters move again.
+int qm_resumed_mark() {
+    if (ff7_quickmenu_paused()) return 0;
+    return qm_clocks_mark("resumed");
+}
+int qm_running_again() {
+    const QmClocks c = qm_clocks();
+    const uint32_t dticks = c.ticks - g_qm_clk.ticks;
+    const uint64_t dplay = c.play - g_qm_clk.play, dframes = c.frames - g_qm_clk.frames;
+    if (c.t - g_qm_clk.t < 2000 || !dticks || !dplay || !dframes) return 0;   // 2 s at least, then until all three moved
+    std::fprintf(stderr, "[m3-test] pause: running again: after %lld ms: ticks +%u, play time +%.3f s, game frames +%llu\n",
+                 c.t - g_qm_clk.t, dticks, dplay / 65536.0, (unsigned long long)dframes);
+    return 1;
+}
+// Save states across the two safe points: the one every frame reaches and the held one (the same call in common_flip,
+// so the same host stack depth). Slot 1 saved in the hold is loaded with the game running, saved again running and
+// loaded in the hold (the menu's load further on).
+size_t g_qm_mark;
+unsigned g_qm_holds;
+int qm_mark() { g_qm_mark = log_mark(); g_qm_holds = ff7_quickmenu_holds(); return 1; }
+int qm_saw_since_mark(const char *ok) {
+    if (log_has_since("Cannot load the state", g_qm_mark) || log_has_since("Cannot save now", g_qm_mark)) return -1;
+    return log_has_since(ok, g_qm_mark) ? 1 : 0;
+}
+int qm_load1_running() {
+    qm_mark();
+    std::fprintf(stderr, "[m3-test] pause: load slot 1 (saved in the hold) with the game running\n");
+    ff7_savestate_request(1, "1");
+    return 1;
+}
+int qm_save1_running() {
+    qm_mark();
+    std::fprintf(stderr, "[m3-test] pause: save slot 1 with the game running (the menu loads it in the hold)\n");
+    ff7_savestate_request(0, "1");
+    return 1;
+}
+int qm_loaded_since_mark() { return qm_saw_since_mark("savestate: State loaded"); }
+int qm_saved_since_mark() { return qm_saw_since_mark("savestate: State saved"); }
+// The menu's load in the hold: one frame runs to draw the state, then the game is held again.
+int qm_held_again() {
+    // the hold restarted since the mark (the load's frame ran: "[quickmenu] paused again" on stderr)
+    if (!ff7_quickmenu_paused() || !ff7_quickmenu_open() || ff7_quickmenu_holds() == g_qm_holds) return 0;
+    return qm_clocks_mark("held again after the load");
+}
+
 // ---- the script table: one entry per script ----
 
 const Step FIELD[] = {
@@ -461,8 +559,10 @@ const Step SAVESTATE_RESUME[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
-// M3 Task 11: new game to the field; open the quick menu (hold Minus, then press Plus), save slot 1, close it, open it,
-// load slot 1, then Quit: the program exits 0 through the teardown (tools/run_headless_mac.sh checks the log order).
+// M3 Task 11: new game to the field; open the quick menu (hold Minus, then press Plus), check the pause (3 s with the
+// menu open move none of the game's counters), save slot 1, close it (the counters move again), load slot 1 and save it
+// again with the game running, open the menu, load slot 1 (in the hold: one frame draws it, then held again), then
+// Quit: the program exits 0 through the teardown (tools/run_headless_mac.sh checks the log order).
 // XInput bits: Minus 0x20, Plus 0x10, OK 0x2000 (A), back 0x1000 (B), up 0x1, down 0x2. Each tap is the button for
 // 150 ms, then 150 ms of nothing, so the menu sees every press and release.
 constexpr unsigned short QM_MINUS = 0x0020, QM_PLUS = 0x0010, QM_OK = 0x2000, QM_BACK = 0x1000, QM_UP = 0x0001, QM_DOWN = 0x0002;
@@ -476,17 +576,28 @@ const Step QUICKMENU[] = {
     {Op::press, QM_PLUS, 300, nullptr, nullptr}, {Op::press, 0, 200, nullptr, nullptr},   // Plus alone: no menu
     {Op::call, 0, CALL_MS, qm_is_closed, nullptr},
     QM_OPEN,
+    {Op::call, 0, CALL_MS, qm_pause_held, nullptr},                  // the pause: held, the counters marked
+    {Op::press, 0, 3000, nullptr, nullptr},                          // 3 s with the menu open
+    {Op::call, 0, CALL_MS, qm_pause_frozen, nullptr},                // nothing moved
     QM_TAP(QM_OK),                                                   // Save state: the slot picker
     {Op::call, 0, CALL_MS, qm_picking_slot1_save, nullptr},
-    QM_TAP(QM_OK),                                                   // slot 1
+    QM_TAP(QM_OK),                                                   // slot 1 (saved at the held safe point)
     {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
     QM_TAP(QM_BACK),                                                 // close
     {Op::call, 0, CALL_MS, qm_is_closed, nullptr},
+    {Op::call, 0, CALL_MS, qm_resumed_mark, nullptr},
+    {Op::call, 0, CALL_MS, qm_running_again, nullptr},               // the counters move again
+    {Op::call, 0, CALL_MS, qm_load1_running, nullptr},               // the held save, loaded with the game running
+    {Op::call, 0, SS_LOAD_MS, qm_loaded_since_mark, nullptr},
+    {Op::call, 0, CALL_MS, qm_save1_running, nullptr},               // a running save, for the menu's load below
+    {Op::call, 0, SS_SAVE_MS, qm_saved_since_mark, nullptr},
     QM_OPEN,
     QM_TAP(QM_DOWN), QM_TAP(QM_OK),                                  // Load state: the slot picker
     {Op::call, 0, CALL_MS, qm_picking_slot1_load, nullptr},
-    QM_TAP(QM_OK),                                                   // slot 1
-    {Op::expect_log, 0, SS_LOAD_MS, nullptr, "savestate: State loaded"},
+    {Op::call, 0, CALL_MS, qm_mark, nullptr},
+    QM_TAP(QM_OK),                                                   // slot 1 (applied at the held safe point)
+    {Op::call, 0, SS_LOAD_MS, qm_loaded_since_mark, nullptr},
+    {Op::call, 0, CALL_MS, qm_held_again, nullptr},                  // one frame drew it; held again
     QM_TAP(QM_UP), QM_TAP(QM_UP),                                    // Load state -> Save state -> (wraps) Quit
     {Op::call, 0, CALL_MS, qm_on_quit, nullptr},
     {Op::wait_exit, QM_OK, 20000, nullptr, nullptr},                 // OK on Quit: the program exits 0 by itself
