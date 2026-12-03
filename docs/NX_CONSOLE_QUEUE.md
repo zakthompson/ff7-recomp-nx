@@ -50,6 +50,32 @@ Status: **open**. The M3 "Switch 2 playable" gate, played by hand by Zak on the 
   - 30 minutes with no crash (the soak, Q-M3-10, passed 2026-12-03; this is the same bar in the play session).
 - **Pass:** every item holds; then commit "nx: M3 exit test passed on Switch 2".
 
+### Q-M3-14: battle save state resumed after a relaunch
+
+Status: **open** (final review I2). A save state names the host functions (FFNx shims) the game had made when it was
+taken, by shim key; a load refuses a key this run has not made (M3-R19, `ss_check`). Some shims are made lazily, the
+first time a battle needs them, so a state taken in a battle and loaded in a fresh launch, before any battle, may name
+keys the new run does not have yet. Q-M3-4 and the soak loaded states only in the run that made them, or from the field.
+
+- **Build:** the current game NRO; the same NRO for both launches (a state from another build is refused by design).
+  **env.txt:** empty (no `FF7_QUICKBOOT`).
+- **Steps:**
+  1. Play into any battle. During the battle, save a state with **Minus+L** (it saves to the current slot; Minus+Left
+     or Minus+Right before it shows and changes the slot, "Slot N: ..."). Wait for "State saved (... MB, ... s)".
+  2. Quit from the quick menu (hold Minus, press Plus; Quit). Relaunch ff7-recomp-nx from hbmenu.
+  3. Continue (or New Game) from the title and, in the field before any battle, load that slot (a load at the title
+     screen is refused by design): **Minus+R** (loads the current slot, which is remembered across launches), or the
+     quick menu's Load state and pick the same slot. (`FF7_QUICKBOOT=resume N` in env.txt does the same at boot, but
+     keep env.txt empty here so the run is the player's path.)
+- **Should see:** the state loads into the battle and the battle carries on (commands work, it can be won or fled).
+  ff7.log: `[shims] state: N functions, P placed now, 0 missing`, then `[savestate] loading at host stack depth ...`;
+  the "State loaded" message (FFNx.log `savestate: State loaded`).
+- **Failed means:** the load is refused. ff7.log: `[savestate] refused: unknown shim key "<key>" at 0x... (no function
+  this run made has it)`, and the message "Cannot load the state: it calls a host function this run does not know (an
+  unknown shim key)" (FFNx.log `savestate: Cannot load the state: ...`). That would mean shims made lazily in
+  battle are missing after the relaunch; the planned remedy is to make the battle shims at boot (a registrar), not
+  done unless this check fails.
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".
