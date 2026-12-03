@@ -8,3 +8,5 @@ patches/ffnx/0002-field-eye-lighting-4ff9444.patch -text
 # Our FFNx patches are `git -C external/FFNx diff --binary HEAD` byte for byte (setup.sh's guard
 # compares them so) and FFNx has CRLF files: keep their bytes exactly.
 patches/ffnx/nx-*.patch -text
+# cmake/ffnx.cmake is an upstream CRLF file the fork edits: keep its bytes exact so upstream merges stay clean.
+cmake/ffnx.cmake -text
