@@ -325,6 +325,7 @@ template <typename A> inline void put_arg(uint32_t *&w, A a) {
             if (!is_guest_ptr(a)) { *w++ = bounce_in(a); return; }
         }
         if constexpr (std::is_same_v<A, char *>) {
+            if (!a) { *w++ = 0; return; }   // a null name (_load_texture(1, PT_S2D, struc_3, 0, ...)) stays null
             if (!is_guest_ptr(a)) { *w++ = bounce_str(a); return; }
         }
         *w++ = to_va(a);

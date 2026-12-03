@@ -102,6 +102,7 @@ add_library(ffnx STATIC ${FFNX_SOURCES}
   "${FF7_ROOT}/src/ffnx_port/quickboot.cpp"
   # FF7_TEST_TITLE=1: the automatic title-screen check (M2 Task 9)
   "${FF7_ROOT}/src/ffnx_port/test_title.cpp"
+  "${FF7_ROOT}/src/ffnx_port/test_m3.cpp"
   "${FF7_ROOT}/src/ffnx_port/mode_hook.cpp"
   "${FF7_ROOT}/src/ffnx_port/savestate_ffnx.cpp"
   "${FF7_ROOT}/src/ffnx_port/shim_ids.cpp"

@@ -6,7 +6,8 @@
 #                     tools/test_guest_mem.sh, tools/test_nx_pure.sh, tools/test_audio_mix.sh (the null output's two
 #                     mix sources, f32->s16), tools/test_ffnx_abi.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh,
 #                     tests/nx/test_setup_guard.sh (setup.sh's unexported-work guard, scratch repos),
-#                     tools/ffnx_cast_census.sh (FFNx's casts at or under config/ffnx_cast_baseline.txt)
+#                     tools/ffnx_cast_census.sh (FFNx's casts at or under config/ffnx_cast_baseline.txt),
+#                     m3_field: tools/run_headless_mac.sh --ffnx --m3 field (needs the FFNx headless build, game/, build/shaders)
 #   --full            fast, then the shaders (tools/compile_shaders.sh into build/shaders, after
 #                     tools/build_shaderc.sh when shaderc is not built yet, then tests/nx/test_shaders.sh: the
 #                     game NRO's stage step and the FFNx runs read them), tools/build_headless_mac.sh,
@@ -103,6 +104,8 @@ step pcrecomp_selftests bash tools/run_pcrecomp_selftests.sh
 step test_mods       bash tools/test_mods.sh
 step setup_guard     bash tests/nx/test_setup_guard.sh
 step ffnx_census     bash tools/ffnx_cast_census.sh
+# M3 Task 5: new game to the first field through FFNx (one base); needs game/, build/shaders and the FFNx headless build
+step m3_field        bash tools/run_headless_mac.sh --ffnx --m3 field
 if [ "$TIER" = full ]; then
   # build/shaders first: every later step that reads it (the FFNx runs, stage_sd.py) gets this build's shaders
   step shaders bash -c '[ -x external/bgfx/.build/osx-arm64/bin/shadercRelease ] || bash tools/build_shaderc.sh

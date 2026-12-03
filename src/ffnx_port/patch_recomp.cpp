@@ -258,6 +258,7 @@ static void verify_code_writes_locked() {
 
 void quickboot_frame();   // quickboot.cpp
 void test_title_frame();  // test_title.cpp (FF7_TEST_TITLE=1)
+void test_m3_frame();     // test_m3.cpp (FF7_TEST_M3=<script>)
 extern "C" void ff7_companion_frame();   // companion.cpp
 
 // Check FFNx's code writes now, not at the next frame: code that runs before the first frame
@@ -270,6 +271,7 @@ void verify_code_writes() {
 void step_code() {
     quickboot_frame();
     test_title_frame();
+    test_m3_frame();
     ff7_companion_frame();
     std::lock_guard<std::mutex> lk(g_lock);
     if (g_verified < g_code_writes.size()) verify_code_writes_locked();

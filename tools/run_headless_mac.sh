@@ -31,7 +31,13 @@
 #   NxAudioEngine::playMusic trace line. --all-bases runs the three bases (no save-state
 #   cycle); the run directories are deleted when all pass and kept when any fails.
 #
-# usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--all-bases] [extra args to ff7_headless]
+# THE M3 FIXTURE (M3 Task 5):   bash tools/run_headless_mac.sh --m3 <script> [--all-bases]
+#   --ffnx run with FF7_TEST_M3=<script> and FF7_QUICKBOOT=newgame instead of FF7_TEST_TITLE
+#   (src/ffnx_port/test_m3.cpp: scripts are rows of one table; "field" = new game to the first field, mode field, the
+#   savemap location set, 16:9 + uncrop in effect). FFNx.toml gets aspect_ratio = 2 and enable_uncrop = true, as
+#   tools/nx/stage_sd.py stages them. A run passes when it exits 0 with the script's "[m3-test] step" lines and no crash report.
+#
+# usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--m3 SCRIPT] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
 #   --ffnx           the FFNx run above (build/headless-mac-ffnx; with --trace -ffnx-trace)
 #   --all-bases      the regression run above (single run otherwise)
@@ -51,12 +57,13 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-ALL=0; TRACE=0; FFNX=0
+ALL=0; TRACE=0; FFNX=0; M3=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --trace) TRACE=1; shift ;;
     --ffnx) FFNX=1; shift ;;
     --all-bases) ALL=1; shift ;;
+    --m3) [ $# -ge 2 ] || { echo "error: --m3 needs a script name (field)" >&2; exit 64; }; M3="$2"; FFNX=1; shift 2 ;;
     *) break ;;
   esac
 done
@@ -75,7 +82,13 @@ if [ "$FFNX" = 1 ]; then
   # the build's sound output must be the null one (cmake/ff7core.cmake FF7_AUDIO_OUT)
   grep -qx 'FF7_AUDIO_OUT:STRING=null' "$BUILD/CMakeCache.txt" \
     || { echo "error: $BUILD is not built with FF7_AUDIO_OUT=null (bash tools/build_headless_mac.sh --ffnx)" >&2; exit 1; }
-  export FF7_TEST_TITLE=1
+  if [ -n "$M3" ]; then
+    # the M3 fixture (src/ffnx_port/test_m3.cpp): quickboot newgame to the first field, the named script's steps
+    export FF7_TEST_M3="$M3" FF7_QUICKBOOT=newgame
+    unset FF7_TEST_TITLE
+  else
+    export FF7_TEST_TITLE=1
+  fi
   [ -f "$ROOT/build/shaders/FFNx.flat.vk.frag" ] || { echo "error: build/shaders missing (bash tools/compile_shaders.sh)" >&2; exit 1; }
 fi
 
@@ -95,6 +108,14 @@ make_run_dir() {
       -e 's/^trace_music = .*/trace_music = true/' \
       -e 's/^trace_sfx = .*/trace_sfx = true/' \
       "$misc/FFNx.toml" > "$GAME_DIR/FFNx.toml"
+  if [ -n "$M3" ]; then
+    # as tools/nx/stage_sd.py stages the console's FFNx.toml
+    sed -i.bak -e 's/^aspect_ratio = .*/aspect_ratio = 2/' -e 's/^enable_uncrop = .*/enable_uncrop = true/' "$GAME_DIR/FFNx.toml"
+    rm -f "$GAME_DIR/FFNx.toml.bak"
+    for k in 'aspect_ratio = 2' 'enable_uncrop = true'; do
+      grep -qx "$k" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set '$k' (FFNx's defaults changed?)" >&2; exit 1; }
+    done
+  fi
   for k in 'renderer_backend = 2' 'external_audio_sample_rate = 48000' 'trace_music = true' 'trace_sfx = true'; do
     grep -qx "$k" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set '$k' (FFNx's defaults changed?)" >&2; exit 1; }
   done
@@ -148,6 +169,23 @@ check_ffnx() {
   return 0
 }
 
+# check_m3: the last --m3 run passed: exit 0, every step logged, the exit step reached, no crash report.
+check_m3() {
+  local why=()
+  [ "$RC" = 0 ] || why+=("exit $RC, not 0")
+  grep -qF "[m3-test] FF7_TEST_M3=$M3:" "$LOG" || why+=("no '[m3-test] FF7_TEST_M3=$M3' line")
+  grep -qE '^\[m3-test\] step [0-9]+: exit 0 ' "$LOG" || why+=("the exit step was not reached")
+  ! grep -qF '[m3-test] FAIL' "$LOG" || why+=("a step failed")
+  ! grep -qE 'SIGSEGV|SIGBUS' "$LOG" || why+=("crash report")
+  if [ "$M3" = field ]; then
+    grep -qE '^\[m3-test\] field: mode [0-9]+, location \(map id\) [0-9]+' "$LOG" || why+=("no '[m3-test] field:' line")
+    grep -qF '[m3-test] widescreen: aspect_ratio=2 widescreen_enabled=1 enable_uncrop=1' "$LOG" || why+=("no widescreen line")
+  fi
+  grep -E '^\[m3-test\] (mode .* reached|field:|widescreen:)' "$LOG" | sed 's/^/[run_headless_mac]   /'
+  if [ ${#why[@]} -ne 0 ]; then echo "[run_headless_mac] FAIL: ${why[*]}"; return 1; fi
+  return 0
+}
+
 if [ "$FFNX" = 1 ]; then
   BASES=("${FF7_GUEST_BASE:-0x10000000000}")
   [ "$ALL" = 1 ] && BASES=(0x10000000000 0x18000000000 0x10080000000)
@@ -155,8 +193,13 @@ if [ "$FFNX" = 1 ]; then
   for b in "${BASES[@]}"; do
     make_run_dir; DIRS+=("$GAME_DIR")
     run_one "$b" "$GAME_DIR/savestates" 0 "$@"
-    if check_ffnx; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
-    SUMMARY+=("$ok  title + cursor + music at $b  (exit $RC, $(basename "$LOG"))")
+    if [ -n "$M3" ]; then
+      if check_m3; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+      SUMMARY+=("$ok  m3 $M3 at $b  (exit $RC, $(basename "$LOG"))")
+    else
+      if check_ffnx; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+      SUMMARY+=("$ok  title + cursor + music at $b  (exit $RC, $(basename "$LOG"))")
+    fi
   done
   echo
   echo "[run_headless_mac] --ffnx summary:"
