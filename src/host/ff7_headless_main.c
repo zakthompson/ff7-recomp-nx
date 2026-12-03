@@ -6,7 +6,9 @@
  */
 #include <stdio.h>
 #include <string.h>
+#ifdef __APPLE__
 #include <mach/mach.h>
+#endif
 #include "ff7_boot.h"
 #include "ff7_pad_common.h"
 #include "ff7_savestate.h"
@@ -53,6 +55,7 @@ void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads) {
     *heap_free_mb = -1;
     *heap_used_mb = -1;
     *threads = -1;
+#ifdef __APPLE__
     task_vm_info_data_t vi;
     mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n) == KERN_SUCCESS) *heap_used_mb = (int)(vi.phys_footprint >> 20);
@@ -63,6 +66,7 @@ void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads) {
         for (mach_msg_type_number_t i = 0; i < cnt; i++) mach_port_deallocate(mach_task_self(), list[i]);
         vm_deallocate(mach_task_self(), (vm_address_t)list, cnt * sizeof *list);
     }
+#endif
 }
 
 int main(int argc, char **argv) {

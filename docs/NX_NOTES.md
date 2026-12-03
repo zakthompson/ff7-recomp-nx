@@ -357,6 +357,50 @@ v2.0.10-85-gba9ce19 (rounds 3 and 4, below).
 - **Mac host caps:** builds and tests run back-burner by default (`tools/caps.sh`: 3 jobs at
   background QoS). For full speed, use `FF7NX_FOREGROUND=1 FF7NX_JOBS=10`.
 
+## M3: Switch 2 playable (milestone notes)
+
+**Delivered, by task** (`git log --oneline 4717863..HEAD`):
+
+1. Detached threads: `pthread_detach` works through a libsysbase hook; the pump reaps detached threads, bounded and verified.
+2. Paths and boot: per-frame engine hook (boosters, achievements); M3 SD folders; files beside `game/`; steam and mods share one path function.
+3. Fatal handling: fatal dialog holds the park watchdog; runtime `static_fatal` through main; one-write log lines; `crash.txt` history; `FF7_TEST_FATAL`.
+4. Frame timing: per-mode frame-time histogram and OunceVK present stats in nx.log.
+5. Mac M3 field fixture: scripted headless steps (`--m3 field`); null host pointers pass as guest 0.
+6. Save states: validate before commit, shim keys, Horizon stack depth, build guard, cross-launch resume; the thread is joined.
+7. Mods: device-prefix paths, committed-only runtime vars, hext delayed log; staged DataTest/HextTest profile.
+8. Movies: FFmpeg n9.0.2 cross-built for libounce; FFNx movies on Switch 2; the no-FFmpeg build advances a frame clock.
+9. Audio hardening: output opens at start, soft limiter, audren wait timeout; winmm kill forwarding.
+10. HD rumble back end (keeps its deadline across a pad style change).
+11. In-game quick menu (FFNx overlay), booster icons, achievement banner, Quit; overlay toggle `FF7_QUICKMENU_OVERLAY=0`.
+12. Soak and fixes: 30-minute soak script; `nx_exit_thread_count`; rename-replace helper (Horizon rename does not overwrite), so saves past the 2nd work; built-in m/w/M/W width fix; overlay fix nx-0012 (ImGui 1.92.9 `CmdListsCount`).
+13. This exit-test preparation.
+
+**Mac results** (`bash tools/nx_check.sh --full`, 2026-12-03, run alone at background QoS): 25 of 26 steps passed
+on the first run; `build_headless_android_flat` failed because `src/host/ff7_headless_main.c` included
+`<mach/mach.h>` unguarded (the soak's Mac stats, 36d9d0e). Fixed by guarding the include and the stats body with
+`__APPLE__`; that step then passed on its own (the Mac build and run steps had already passed). The other
+steps: lint, pytest, guest_mem, paths, nx_pure, audio_mix, ffnx_abi, pcrecomp selftests, mods, setup_guard, cast
+census, m3_field, shaders, headless Mac and all bases, interp_difftest, ffmpeg_switch2, switch2 core/bringup/game,
+Mac FFNx build and all bases, m3_savestate, m3_savestate_resume, m3_soak: all PASS. The game NRO was rebuilt and
+staged with `--test-mods`.
+
+**Console results** (Switch 2, 2026-12-03; builds v2.0.10-110-g326b23e, -122-gb66bca1, -123-gc236667): Q-M3-1 to
+Q-M3-11 passed (details in `docs/NX_CONSOLE_QUEUE.md` "Done"). Highlights: 60 FPS steady (p99 <= 18 ms) in field,
+battle, menu; save states 27 MB in 0.6 s with equal checksums and refusal checks; 30-minute soak, exit 0, 10 saves
+and 10 loads, heap flat, 9 threads, p99 ~20 ms; quick menu readable docked (scale 6) and handheld (scale 3) after
+nx-0012 (build 2 drew nothing); rumble on the Pro Controller and Joy-Con; font fix and five saves in a row.
+Q-M3-12 (b) observed: no music after Continue from an md1stin save until the first battle is the original game's
+behaviour. Load times were slow only with `FF7_PATH_TRACE=1` (an fsync per line).
+
+**Decisions:** no PRs or issues to upstream FFNx; upstream to ff7-recomp-android only for something big; md1stin
+music left as vanilla; a state made by another build is refused by design (resume needs the same build).
+
+**Open:**
+- Q-M3-12 (a): Continue from a non-md1stin save gets field music.
+- Q-M3-13: the M3 exit test, played by hand (then "nx: M3 exit test passed on Switch 2").
+- Each minute's max frame is ~75-101 ms even in minutes without a state cycle (soak, build 2); cause not yet found.
+- The savestate script runs during the train-arrival scene, before player control, so its walk moves nothing; add a wait-for-control step.
+
 ## In-game quick menu (M3 Task 11)
 
 The quick menu replaces Android's touch deck (spec 6.8): an ImGui window drawn by FFNx's overlay through bgfx
