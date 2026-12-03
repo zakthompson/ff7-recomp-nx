@@ -248,15 +248,31 @@ deleted in the fork. Companion hooks inside shared files (`ffnx_display.cpp`, `b
   and core pinning are tuned on device. The game thread runs on its own core, and audio runs
   above it.
 
-### 6.4 Launcher and game in one process
+### 6.4 Launcher and game: one NRO, a new process for each
 
-- **One NRO holds both.** The launcher runs first (borealis). Pressing Play tears borealis
-  down completely: GPU device, swapchain and textures. The game then starts on the same
-  thread with bgfx.
-- **Returning from the game.** Static state in the lifted game cannot be reset in place, so
-  "Quit to launcher" restarts the NRO through `envSetNextLoad(self, "--launcher")`. Where the
-  loader does not offer that, it exits to the homebrew menu with a note. Check this early on
-  Switch 2's loader.
+(Revised 2026-12-03 by Zak for M4: Play relaunches the NRO. This replaces the in-process
+tear-down of borealis and hand-over to bgfx.)
+
+- **One NRO holds both, but they never share a process.** A start with no arguments, or with
+  `--launcher`, runs the launcher. Pressing Play calls `envSetNextLoad(self, "\"self\" --play")`
+  and exits cleanly. The loader then starts the same NRO again, and `--play` runs the game.
+  The game always starts in a fresh process: no GPU, SDL or audio hand-over, and nothing left
+  behind by the launcher.
+- **Leaving the game.** Static state in the lifted game cannot be reset in place, so every way
+  back to the launcher is a relaunch: `envSetNextLoad(self, "\"self\" --launcher")`, then the
+  clean exit.
+  - The quick menu offers **Quit to launcher** first, then **Quit to HOME menu**. HOME menu is
+    the console's HOME menu: the clean teardown runs, then `svcExitProcess`.
+  - The game's own exit and a boot failure (the boot dialog, once dismissed) go to the
+    launcher.
+  - A failure in the launcher goes to the homebrew menu, never back into the launcher, so a
+    failure cannot loop.
+  - If a thread is still running at exit, no relaunch is possible: the process ends
+    (`svcExitProcess`) and the console shows HOME, as in M3.
+  - `FF7NX_RELAUNCH=0` in `env.txt` turns all of this off. A start with no arguments then runs
+    the game, and every exit goes to the homebrew menu, as in M3.
+- **Until the borealis launcher exists (M4a).** The launcher is a stub: a text screen
+  (libnx console) with Play and Exit. M4b replaces it behind the same entry point.
 - **Quick boot.** Continue straight into the game from a save or save-state slot (`quickboot.cpp`)
   works as on Android.
 
@@ -285,11 +301,23 @@ deleted in the fork. Companion hooks inside shared files (`ffnx_display.cpp`, `b
 - **Rebuild on update.** The console reads the engine version from the NRO, sees a newer
   release and says "update available: run the builder again". The builder caches the lift, so
   an update only re-links.
+- **Builder v1 (M4a; rulings of 2026-12-03).**
+  - A command line on the Mac with the native devkitPro and libounce install.
+  - The kit is given as a local `--kit <path>`. Fetching it from GitHub, and the Docker image,
+    wait for M7.
+  - Upload with `--ftp host:port`.
+  - Files the launcher or the player edits (`FFNx.toml`, `boosters.txt`,
+    `lighting/config.toml`, `mods/profile.xml`) are seed-only: written only when absent on the
+    card, never overwritten.
+  - A packing gate keeps game bytes out of the kit (an `ar`/`nm` scan for lifted code).
+  - The version comes from the kit, not from git on the player's machine.
+  - Only the Steam 1.02 exe is accepted. No GOG hash is known yet, so GOG copies are refused
+    with a message that asks the player to report the SHA-1.
 
 ### 6.6 Native Steam client (`src/steam`, M6)
 
-- **Transport and messages.** C++17, WebSocket to Steam CM servers (TLS through mbedTLS, as
-  curl uses on the consoles), protobuf messages (SteamDatabase/Protobufs, protobuf-lite or
+- **Transport and messages.** C++17, WebSocket to Steam CM servers (TLS by the route the M4a
+  TLS spike decides, §6.7), protobuf messages (SteamDatabase/Protobufs, protobuf-lite or
   nanopb).
 - **Features matching Android's JavaSteam use.**
   - QR sign-in, shown on screen, with only the refresh token stored (`steam/`).
@@ -336,9 +364,12 @@ Every Android launcher page is ported except the ones listed under the non-goals
 - **Menu sounds:** FF7's own menu sounds, from the player's data or the active mods, through the
   same lookup as `Sfx.java`.
 
-Network access is libcurl with mbedTLS (devkitPro's switch-curl; built for the Switch 2
-portlibs if the package is missing). The launcher writes `FFNx.toml` and the profile exactly as
-`GameInstall.writeFfnxToml` and `ModLibrary` do.
+Network access is libcurl. The TLS back end is decided by the M4a TLS spike. The two routes
+are devkitPro's switch-curl over the system `ssl` service with the system's CA store, or curl
+with mbedTLS and a CA bundle in romfs. (devkitPro's switch-curl uses the system `ssl` service,
+not mbedTLS.) The launcher writes `FFNx.toml` and the profile exactly as
+`GameInstall.writeFfnxToml` and `ModLibrary` do. It starts each `FFNx.toml` from
+`game/FFNx.template.toml`, which the builder stages.
 
 ### 6.8 In-game
 
@@ -352,7 +383,7 @@ portlibs if the package is missing). The launcher writes `FFNx.toml` and the pro
   - Save state and Load state (slots);
   - the speed booster (1x/2x/3x), random battles on/off, battle enhancement;
   - the game menu;
-  - Quit to launcher.
+  - Quit to launcher, then Quit to HOME menu (§6.4).
 
   The boosters keep their existing pad shortcuts. Booster icons and the achievement banner
   draw in game, through bgfx, since there is no Android view layer to draw them.
@@ -382,7 +413,8 @@ portlibs if the package is missing). The launcher writes `FFNx.toml` and the pro
 | M1 | Base-offset guest memory + Mac headless runner; Switch 2 memory spike NRO | Headless runner reaches the game loop on macOS arm64 (no raw-cast lint hits); interp difftest passes; spike NRO maps a ≥1 GB guest window on Switch 2 and reports the svc used |
 | M2 | Switch 2 boot: nx platform layer, bgfx Vulkan on VI, FFNx, input, audio | FF7 title screen with music on Switch 2, controller moves the cursor |
 | M3 | Switch 2 playable with engine features | New game to Sector 7 slums on Switch 2; save/load (game and save state), widescreen, 60 FPS, boosters, quick menu, a data mod + a hext mod via a hand-written profile; no crash in 30 min |
-| M4 | Launcher (borealis) + PC builder v1 (local FF7 folder) | From a clean SD: builder output copied, launcher installs a catalog mod, changes settings, plays, quits back to launcher |
+| M4a | Engine kit + PC builder v1 (local FF7 folder, Mac) + upstream sync + Android removal + relaunch model with a stub launcher + TLS spike | From a clean SD on Switch 2: the builder, run on the Mac from the kit and the local Steam folder, pushes over FTP. The NRO opens the stub launcher. Play relaunches into the game, which plays (a save state and the quick menu). Quit to launcher and Quit to HOME menu both work. A second builder run keeps the card's edited `FFNx.toml` and `boosters.txt`. An HTTPS GET with certificate checking passes on Switch 2 by the chosen route. Upstream is reviewed to `5e7234a`. No Android code remains. `nx_check --full` passes |
+| M4b | Launcher (borealis) in place of the stub | From a clean SD: builder output copied, launcher installs a catalog mod, changes settings, plays, quits back to launcher |
 | M5 | Switch 1: GLES renderer, memory budget, portlibs, 60 FPS performance work | M3's test on Switch 1 in title-takeover mode, docked and handheld, holding 60 FPS in the base game (frame-time log over a field walk, a world-map run and a battle; no mods) |
 | M6 | Native Steam: QR sign-in, achievements, cloud saves, builder download | Achievement unlock reaches Steam; a save round-trips with the PC game; the builder downloads and verifies the game |
 | M7 | Release: builder packaging (Docker + native), kit publishing, README, CI | A fresh machine builds SD folders for both consoles from the README alone |
@@ -430,7 +462,8 @@ portlibs if the package is missing). The launcher writes `FFNx.toml` and the pro
    - 120 FPS is not offered on Switch 1.
 4. **Memory on Switch 1:** heavy texture mods may not fit. The launcher warns from the
    profile's texture size.
-5. **Loader support for relaunch** (`envSetNextLoad`) on Switch 2's HBLauncher.
+5. **Loader support for relaunch** (`envSetNextLoad`) on Switch 2's HBLauncher. Play and every
+   quit to the launcher rest on it (§6.4). It is retired by M4a's first console check.
 6. **switch-mesa GLES differences** from Android drivers in FFNx's shaders.
 7. **Steam protocol drift:** pin to the protobufs JavaSteam's version uses.
 
