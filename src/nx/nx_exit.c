@@ -261,6 +261,11 @@ int nx_exit_pending(int *code)
     return nx_exit_handoff_take(&g_handoff, armGetSystemTick(), code);
 }
 
+void nx_exit_hold_watchdog(int on)
+{
+    nx_exit_handoff_hold(&g_handoff, on, armGetSystemTick());
+}
+
 static _Noreturn void park(const char *what, int code, void *lr)
 {
     const uintptr_t at = (uintptr_t)lr;

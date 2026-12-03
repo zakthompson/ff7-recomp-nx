@@ -63,6 +63,9 @@ int nx_on_main_thread(void)
     return threadGetCurHandle() == envGetMainThreadHandle();
 }
 
+/* The game NRO's nx_exit.c: the park watchdog waits while the dialog is up. A weak reference: the other NROs have none. */
+extern void nx_exit_hold_watchdog(int on) __attribute__((weak));
+
 /* The message shown: the error applet as an application; otherwise on the console from the main thread, the log alone
  * from another. */
 static void show_fatal(const char *msg)
@@ -89,7 +92,10 @@ static void show_fatal(const char *msg)
 _Noreturn void nx_fatal(const char *msg)
 {
     nx_logf("nx: FATAL: %s", msg);
+    /* a parked thread's exit-hung watchdog (nx_exit.c) must not end the process under the dialog */
+    if (nx_exit_hold_watchdog && nx_on_main_thread()) nx_exit_hold_watchdog(1);
     show_fatal(msg);
+    if (nx_exit_hold_watchdog && nx_on_main_thread()) nx_exit_hold_watchdog(0);
     /* atexit: heap restored, then logs closed and marker removed (M2-R6). Off the main thread, the game NRO's
      * __wrap_exit hands the exit to the main thread and parks this one (M2-R30). */
     exit(1);

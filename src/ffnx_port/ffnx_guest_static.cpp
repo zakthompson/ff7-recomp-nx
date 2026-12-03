@@ -176,6 +176,11 @@ void *ffnx_guest_static_alloc(size_t n, size_t align) {
 #endif
 }
 
+// FF7_TEST_FATAL=1 (src/ffnx_port/test_title.cpp): the same fatal a full block takes, forced at run time.
+extern "C" [[noreturn]] void ffnx_guest_static_test_fatal(void) {
+    static_fatal("FF7_TEST_FATAL=1: a forced guest static block failure", 0);
+}
+
 // Where the block is (save states record it); its usual place before anything was allocated.
 extern "C" uint32_t ffnx_guest_static_base(void) {
     std::lock_guard<std::mutex> lk(g_lock);

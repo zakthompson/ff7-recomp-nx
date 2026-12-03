@@ -40,6 +40,22 @@ Status: **open**. Verifies the `__syscall_thread_detach` signature assumption (p
   shows only if a boot fails (e.g. a damaged `ff7_en.exe`: error 71, two sentences). A runtime `static_fatal` and the
   1->0->1 title double move (`[nx-test] the cursor moved ...`) need no special run; they are only reached by a fault.
 
+### Q-M3-2: runtime static_fatal dialog (`FF7_TEST_FATAL=1`)
+
+Status: **open**. Verifies that a fatal dialog raised on the game thread after main stays up and exits cleanly (M3
+Task 3 fix round 1: the park watchdog must not end the process under the dialog).
+
+- **Build:** the game NRO (`bash tools/nx/build_switch2.sh --game`, staged to `build/nx-stage`) with the Task 3 fix round.
+- **env.txt:** `FF7_TEST_FATAL=1`.
+- **Steps:** launch the game from hbmenu (title takeover). About 5 s after the first frame the error applet appears.
+  Leave it up for at least 20 s, then press OK.
+- **Should see:** the dialog text starts "ff7-recomp-nx stopped: FF7_TEST_FATAL=1: a forced guest static block
+  failure"; after OK a clean return to hbmenu (the heap is restored; no crash).
+- **Log lines Claude reads:** nx.log `nx: FATAL after main, off the main thread: ff7-recomp-nx stopped: ...`, `nx: exit(1)
+  handed over by another thread`, `nx: FATAL: ff7-recomp-nx stopped: ...`, `nx: error applet shown`, `nx: heap restored`,
+  `nx: exit (logs closed, marker removed)`; and NO `exit on the main thread has not finished` line. ff7.log shows
+  `[nx-test] FF7_TEST_FATAL=1: ...`. Remove the setting afterwards.
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".

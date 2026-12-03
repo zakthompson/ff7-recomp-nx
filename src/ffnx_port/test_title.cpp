@@ -33,7 +33,8 @@
 
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // the platform layer (src/host, src/android, src/nx)
 extern "C" long long ff7_boot_t0;                                 // src/host/ff7_boot.c (CLOCK_MONOTONIC ms)
-extern "C" void ff7_teardown(const char *why);                    // src/host/ff7_boot.c
+extern "C" void ff7_teardown(const char *why);
+extern "C" [[noreturn]] void ffnx_guest_static_test_fatal(void);   // src/ffnx_port/ffnx_guest_static.cpp                    // src/host/ff7_boot.c
 
 namespace {
 
@@ -61,6 +62,10 @@ bool g_music;                   // a piece of music has been playing on some fra
 uint32_t g_music_id;
 long long g_music_at;           // ms since the start when it was first seen
 
+bool g_fatal_checked;
+long long g_fatal_at;           // FF7_TEST_FATAL=1: when to force the fatal (ms, now_ms clock); 0: none
+constexpr long long FATAL_AFTER_MS = 5000;   // after the first frame (a few seconds: the game is plainly running)
+
 long long now_ms() {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -82,6 +87,19 @@ int title_cursor() { return *gva_ptr<volatile uint8_t>(TITLE_CURSOR); }
 namespace ffnx_recomp {
 
 void test_title_frame() {
+    if (!g_fatal_checked) {
+        g_fatal_checked = true;
+        const char *f = std::getenv("FF7_TEST_FATAL");
+        if (f && !std::strcmp(f, "1")) {
+            g_fatal_at = now_ms() + FATAL_AFTER_MS;
+            std::fprintf(stderr, "[nx-test] FF7_TEST_FATAL=1: a runtime static_fatal in %lld ms, on the game thread\n", FATAL_AFTER_MS);
+        }
+    }
+    if (g_fatal_at && now_ms() >= g_fatal_at) {
+        g_fatal_at = 0;
+        std::fprintf(stderr, "[nx-test] FF7_TEST_FATAL=1: forcing the guest static block's fatal now\n");
+        ffnx_guest_static_test_fatal();   // does not return
+    }
     if (!g_checked) {
         g_checked = true;
         const char *e = std::getenv("FF7_TEST_TITLE");
@@ -102,6 +120,15 @@ void test_title_frame() {
         g_mode_since = t;
     }
 
+    if (g_phase == Phase::pressing || g_phase == Phase::settling) {
+        // every tick of the two phases: which press moved the cursor, and how many times it moved
+        if (const int c = title_cursor(); c != g_seen) {
+            g_changes++;
+            std::fprintf(stderr, "[nx-test] the cursor moved %d -> %d, %lld ms into Down press %d (change %d)\n", g_seen, c,
+                         t - g_phase_since, g_presses, g_changes);
+            g_seen = c;
+        }
+    }
     switch (g_phase) {
     case Phase::wait_title:
         for (int ch = 0; ch < 2 && !g_music; ch++)
@@ -143,31 +170,22 @@ void test_title_frame() {
         }
         break;
     case Phase::pressing:
-    case Phase::settling:
-        // every tick of the two phases: which press moved the cursor, and whether it moved more than once
-        if (const int c = title_cursor(); c != g_seen) {
-            g_changes++;
-            std::fprintf(stderr, "[nx-test] the cursor moved %d -> %d, %lld ms into Down press %d (change %d)\n", g_seen, c,
-                         t - g_phase_since, g_presses, g_changes);
-            g_seen = c;
-        }
-        if (g_phase == Phase::settling) goto settle;
         if (t - g_phase_since >= PRESS_MS) {
             ff7_platform_pad_inject(0);
             g_phase = Phase::settling;
             g_phase_since = t;
         }
         break;
-    settle:
+    case Phase::settling:
         if (t - g_phase_since >= SETTLE_MS) {
             const int c1 = title_cursor();
-            if (c1 == g_cursor0 && g_changes > 0) {
-                // moved and came back (1 -> 0 -> 1): the retry below would have counted it as no move at all
-                std::fprintf(stderr, "[nx-test] the cursor moved and came back to %d (%d change(s), %d press(es)): a double move\n",
-                             c1, g_changes, g_presses);
+            if (g_changes > 1 || (c1 == g_cursor0 && g_changes > 0)) {
+                // moved more than once, or moved and came back (1 -> 0 -> 1, 0 -> 1 -> 0 -> 1): a double move. The
+                // retry below would have counted a cursor back where it started as no move at all (M2-R37)
+                std::fprintf(stderr, "[nx-test] the cursor moved %d time(s) over %d press(es) and is at %d (started at %d): a double move\n",
+                             g_changes, g_presses, c1, g_cursor0);
                 g_phase = Phase::done;
                 finish(3);
-                break;
             }
             if (c1 == g_cursor0 && g_presses < PRESSES_MAX) {
                 std::fprintf(stderr, "[nx-test] the cursor is still %d %lld ms after Down press %d of %d: pressing Down again\n",

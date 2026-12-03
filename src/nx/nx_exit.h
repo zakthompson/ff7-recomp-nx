@@ -21,6 +21,10 @@ extern "C" {
 /* The pump (main thread): 1 and *code when another thread asked to exit. */
 int nx_exit_pending(int *code);
 
+/* The main thread, around a fatal dialog (nx_fatal): the parked poster's watchdog waits while it is up, and gives the
+ * exit that follows its whole limit (a dialog is read for as long as the player likes). */
+void nx_exit_hold_watchdog(int on);
+
 /* The pump: joins the detached threads (pthread_detach, nx_thread_detach.c) that have ended; returns how many. */
 int nx_exit_reap_detached(void);
 

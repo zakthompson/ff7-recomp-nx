@@ -17,6 +17,7 @@ typedef struct {
     atomic_int state;            /* idle, claimed (a poster is writing), posted, taken */
     int code;
     uint64_t posted_at, taken_at;
+    atomic_int hold;             /* the main thread shows a fatal dialog: the watchdog waits (fix round 1, I1) */
 } nx_exit_handoff;
 
 void nx_exit_handoff_init(nx_exit_handoff *h);
@@ -27,6 +28,11 @@ int nx_exit_handoff_post(nx_exit_handoff *h, int code, uint64_t now);
 
 /* The main thread's pump: 1 and *code when a posted exit is there (taken once, at tick now), else 0. */
 int nx_exit_handoff_take(nx_exit_handoff *h, uint64_t now, int *code);
+
+/* The main thread's fatal dialog (nx_fatal's errorApplicationShow blocks until the player dismisses it): while on is 1
+ * the watchdog below keeps waiting whatever the ticks; with 0 the taken time restarts at now, so the exit that follows
+ * the dialog gets its whole exit_limit. */
+void nx_exit_handoff_hold(nx_exit_handoff *h, int on, uint64_t now);
 
 /* The parked poster's watchdog at tick now: NX_EXIT_NOT_TAKEN when the main thread has not taken the exit within
  * take_limit ticks of the post, NX_EXIT_EXIT_HUNG when it took it exit_limit ticks ago and the process still runs

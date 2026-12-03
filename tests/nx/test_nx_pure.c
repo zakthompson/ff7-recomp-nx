@@ -308,6 +308,17 @@ static int test_nx_exit_handoff(void)
     CHECK(nx_exit_handoff_watch(&h, 5030, 30, 100) == NX_EXIT_NOT_TAKEN);
     CHECK(nx_exit_handoff_take(&h, 5031, &code) && code == 134);       /* late: still taken once */
     CHECK(NX_EXIT_ABORT_CODE == 134);
+
+    /* a fatal dialog on the main thread (I1): taken, then up for far longer than the limit, the watchdog waits */
+    nx_exit_handoff_init(&h);
+    CHECK(nx_exit_handoff_post(&h, 1, 7000));
+    CHECK(nx_exit_handoff_take(&h, 7010, &code) && code == 1);
+    nx_exit_handoff_hold(&h, 1, 7010);
+    CHECK(nx_exit_handoff_watch(&h, 7010 + 100, 30, 100) == NX_EXIT_WAIT);        /* the limit passed: still waits */
+    CHECK(nx_exit_handoff_watch(&h, 7010 + 100000, 30, 100) == NX_EXIT_WAIT);     /* a long-read dialog */
+    nx_exit_handoff_hold(&h, 0, 7010 + 100000);                                   /* dismissed: the exit now runs */
+    CHECK(nx_exit_handoff_watch(&h, 7010 + 100099, 30, 100) == NX_EXIT_WAIT);     /* its own limit restarts */
+    CHECK(nx_exit_handoff_watch(&h, 7010 + 100100, 30, 100) == NX_EXIT_EXIT_HUNG);
     return 0;
 }
 

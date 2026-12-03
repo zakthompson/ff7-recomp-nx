@@ -76,13 +76,15 @@ void nx_log_close(void)
      * ~500 ms the file is left open (the process is ending), the marker still goes. */
     int locked = 0;
     for (int i = 0; i < 50 && !(locked = mutexTryLock(&g_lock)); i++) svcSleepThread(10 * 1000 * 1000);
-    FILE *f = atomic_exchange(&g_nx_log, NULL);
+    FILE *f = atomic_exchange(&g_nx_log, NULL);   /* nx_logf is a no-op from here: the line below goes to the FILE */
     if (f) {
         if (locked) {
             sync_file(f);
             fclose(f);
         } else {
-            nx_logf("nx: log close: the log lock was held for 500 ms; the file is left open");
+            /* the lock's holder is stuck: write straight to the file (no lock) and leave it open */
+            fputs("nx: log close: the log lock was held for 500 ms; the file is left open\n", f);
+            sync_file(f);
         }
     }
     if (locked) mutexUnlock(&g_lock);
