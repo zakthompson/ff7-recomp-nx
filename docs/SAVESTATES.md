@@ -78,7 +78,10 @@ Scripts and tests:
 - **When**: at the driver's flip (`common_flip`), once per frame after the mode's loop has
   returned, so no game-mode code is on the host stack. A state records the host stack depth
   and the guest `esp` there and is only applied where both match (the same call chain), which
-  is what lets it load across modes and launches.
+  is what lets it load across modes and launches. Where the platform records the game thread's
+  entry frame (`ff7_savestate_set_stack_top`: the Switch's `game_thread`, the headless runner's
+  `main`) the depth is measured from it, so it is the same in every launch; Android measures from
+  the thread's stack end, as before.
 - **What**: the guest registers, flags and x87 stack; the exe's .data/.bss, FFNx's static
   block, every allocated range of the guest heap (the guest stack is one) and the VirtualAlloc
   regions; and the host-side bookkeeping that memory depends on: the heap's free list
@@ -92,9 +95,23 @@ Scripts and tests:
   (set on scene entry, which a load skips) are put back too.
 - **Format**: a header and deflated tagged records. The header (version 3, 216 bytes) holds the
   version, build, time, mode, label, location and play time. The launcher reads it in
-  `SaveStates.java`. A state from
-  another build loads with a note; one whose layout differs is refused before anything is
-  touched.
+  `SaveStates.java`. On Android a state from another build loads with a note; one whose
+  layout differs is refused before anything is touched. Elsewhere (the Switch, the Mac's
+  headless runs) the header's build id is the version (git describe) and a hash of the running
+  code, and a state from another build is refused (`[savestate] refused: made by build ...`;
+  `FF7_SAVESTATE_ANY_BUILD=1` turns that off).
+- **Loading** (M3 Task 6): `validate` checks the header and every record and touches nothing,
+  so a refused state leaves the running game as it was; only then are the state's guest ranges
+  committed (`commit_ranges`) and the state applied. The save or load runs on a thread that
+  the next request joins; the exit waits up to 8 s for a save still being written, then joins
+  it.
+- **Switch shim keys:** FFNx's host functions get stable guest VAs from their offset to
+  `__start__` and the build id (`src/ffnx_port/shim_ids.cpp`, `FF7_SHIM_BASE_SYMBOL`; the Mac's
+  headless build uses `_mh_execute_header` so the same code is tested there). Android keys them by
+  symbol name.
+- **Slots for menus:** `ff7_savestate_slot_info`, `ff7_savestate_current_slot` and
+  `ff7_savestate_set_slot` (slots 1-10). `FF7_QUICKBOOT=resume N` looks for slot N where loads
+  read it (`ff7_savestate_path`, `FF7_SAVESTATE_DIR` included).
 
 ## Not done yet
 

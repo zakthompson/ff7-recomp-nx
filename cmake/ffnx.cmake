@@ -215,6 +215,9 @@ if(NOT FF7_FLAT_MEMORY)
 endif()
 if(APPLE)
   target_include_directories(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/include_macos")   # <malloc.h>
+  # the Switch's save-state shim keys (offsets from a linker symbol; src/ffnx_port/shim_ids.cpp) in the headless tests
+  set_property(SOURCE "${FF7_ROOT}/src/ffnx_port/shim_ids.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+               FF7_SHIM_BASE_SYMBOL=_mh_execute_header)
 endif()
 if(NINTENDO_SWITCH)
   # newlib declares strcasestr (StrStrIA) and FNM_CASEFOLD (FindFirstFileA) only for _GNU_SOURCE, which g++ for

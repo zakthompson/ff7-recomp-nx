@@ -29,6 +29,10 @@
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#include <mach-o/getsect.h>
+#endif
 #include "recomp_types.h"
 #include "guest_alloc.h"
 #include "win32hle.h"
@@ -57,19 +61,29 @@ typedef struct {
 
 /* How deep the host stack is here: the same call chain gives the same depth, so a state is
  * only applied where it was taken from (the flip of the game's own frame loop, not a flip
- * some nested loading loop made). */
+ * some nested loading loop made).
+ * The top it is measured from: the game thread's entry frame where the platform records it
+ * (ff7_savestate_set_stack_top: the Switch's game_thread, the headless runner's main), so the
+ * depth is the same launch to launch whatever lies above that frame (argv, the environment);
+ * otherwise the thread's stack end (Android, as before). */
 static uint64_t g_depth_now;            /* measured at the top of ff7_savestate_frame */
+static uintptr_t g_stack_top;           /* ff7_savestate_set_stack_top */
+void ff7_savestate_set_stack_top(const void *frame) {
+    g_stack_top = (uintptr_t)frame;
+    fprintf(stderr, "[savestate] host stack depths are measured from the game thread's entry frame\n");
+}
 static uint64_t host_depth_at(void *frame) {
     static uintptr_t top;
+    if (!top) top = g_stack_top;
     if (!top) {
 #if defined(__APPLE__)
         top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());   /* the stack's high end */
 #elif defined(__SWITCH__)
-        /* Horizon has no pthread_getattr_np. A thread's stack bounds are not in svcGetInfo for the
-         * current thread either (InfoType_StackRegion* is the process's stack-mapping region), so
-         * the depth is unknown: states are applied without the depth check, said once. */
+        /* Horizon has no pthread_getattr_np, and svcGetInfo's stack region is the process's, not
+         * this thread's: without the recorded entry frame (nx_main.c's game_thread sets it) the
+         * depth is unknown, and states are applied without the depth check, said once. */
         static int logged;
-        if (!logged) { logged = 1; fprintf(stderr, "[ff7] savestate: host stack depth unavailable on Horizon; the depth check is skipped\n"); }
+        if (!logged) { logged = 1; fprintf(stderr, "[ff7] savestate: host stack depth unavailable on Horizon (no entry frame recorded); the depth check is skipped\n"); }
 #else
         pthread_attr_t a;
         void *base; size_t size;
@@ -79,9 +93,107 @@ static uint64_t host_depth_at(void *frame) {
         }
 #endif
     }
-    return top ? (uint64_t)(top - (uintptr_t)frame) : 0;
+    return top > (uintptr_t)frame ? (uint64_t)(top - (uintptr_t)frame) : 0;
 }
 static uint64_t host_depth(void) { return g_depth_now; }
+
+/* ---- the build a state was made by ---------------------------------------------------------
+ * A state holds host function VAs and the host stack depth of the build that made it, so it is
+ * only loaded by that build (M3-R7): its id is the version (git describe, FF7NX_VERSION from
+ * src/nx/CMakeLists.txt and tests/headless/CMakeLists.txt) and a hash of the running code, which
+ * also tells apart two builds of one version (a -dirty tree, a configure that was not rerun). */
+#ifndef FF7NX_VERSION
+#define FF7NX_VERSION "unversioned"
+#endif
+#if defined(__SWITCH__)
+/* libounce's switch.ld: the NRO's code runs from __start__ up to the read-only data */
+extern const uint8_t __start__[] __attribute__((visibility("hidden")));
+extern const uint8_t __rodata_start[] __attribute__((visibility("hidden")));
+#endif
+int ff7_savestate_image_text(const void **lo, size_t *n) {
+#if defined(__SWITCH__)
+    *lo = __start__;
+    *n = (size_t)(__rodata_start - __start__);
+    return 1;
+#elif defined(__APPLE__)
+    Dl_info i;
+    unsigned long size = 0;
+    if (!dladdr((const void *)&ff7_savestate_image_text, &i) || !i.dli_fbase) return 0;
+    uint8_t *p = getsectiondata((const struct mach_header_64 *)i.dli_fbase, "__TEXT", "__text", &size);
+    if (!p || !size) return 0;
+    *lo = p;
+    *n = (size_t)size;
+    return 1;
+#else
+    (void)lo; (void)n;
+    return 0;
+#endif
+}
+
+/* 64 bits over the code, four lanes at a time (tens of ms for the ~150 MB lift). */
+static uint64_t text_hash(const uint8_t *p, size_t n) {
+    const uint64_t K = 0x9E3779B97F4A7C15ull;
+#define SS_ROTL(x, r) (((x) << (r)) | ((x) >> (64 - (r))))
+    uint64_t a = n, b = ~(uint64_t)n, c = K, d = K ^ n, w[4];
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        memcpy(w, p + i, 32);
+        a = SS_ROTL((a ^ w[0]) * K, 31); b = SS_ROTL((b ^ w[1]) * K, 31);
+        c = SS_ROTL((c ^ w[2]) * K, 31); d = SS_ROTL((d ^ w[3]) * K, 31);
+    }
+    for (; i < n; i++) a = SS_ROTL((a ^ p[i]) * K, 31);
+    uint64_t h = a ^ SS_ROTL(b, 13) ^ SS_ROTL(c, 29) ^ SS_ROTL(d, 47);
+#undef SS_ROTL
+    h ^= h >> 33; h *= 0xFF51AFD7ED558CCDull; h ^= h >> 33; h *= 0xC4CEB9FE1A85EC53ull; h ^= h >> 33;
+    return h;
+}
+
+static char g_build[64];                 /* < sizeof ss_header.build, so a header holds all of it */
+static pthread_mutex_t g_build_lock = PTHREAD_MUTEX_INITIALIZER;
+const char *ff7_savestate_build_id(void) {
+    pthread_mutex_lock(&g_build_lock);
+    if (!g_build[0]) {
+#ifdef __ANDROID__
+        /* as before: Android loads states from other builds with a note (its shim keys are
+         * function names, which hold across builds) */
+        snprintf(g_build, sizeof g_build, "%s", __DATE__ " " __TIME__);
+#else
+        const void *lo;
+        size_t n;
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        if (ff7_savestate_image_text(&lo, &n)) {
+            const unsigned long long h = (unsigned long long)text_hash((const uint8_t *)lo, n);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            snprintf(g_build, sizeof g_build, "%.40s text %016llx", FF7NX_VERSION, h);
+            fprintf(stderr, "[savestate] build id \"%s\" (%.1f MB of code hashed in %.0f ms)\n", g_build, n / 1048576.0,
+                    (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+        } else {
+            snprintf(g_build, sizeof g_build, "%.40s %s", FF7NX_VERSION, __DATE__ " " __TIME__);
+            fprintf(stderr, "[savestate] build id \"%s\" (where the code is is not known here: no code hash)\n", g_build);
+        }
+#endif
+    }
+    pthread_mutex_unlock(&g_build_lock);
+    return g_build;
+}
+static const char *build_id(void) { return ff7_savestate_build_id(); }
+
+/* The guard: a state from another build is refused before anything is touched. Off on Android
+ * (see above); FF7_SAVESTATE_ANY_BUILD=1 turns it off elsewhere, said once. */
+static int build_guard(void) {
+#ifdef __ANDROID__
+    return 0;
+#else
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("FF7_SAVESTATE_ANY_BUILD");
+        on = !(e && !strcmp(e, "1"));
+        if (!on) fprintf(stderr, "[savestate] FF7_SAVESTATE_ANY_BUILD=1: states made by other builds are not refused\n");
+    }
+    return on;
+#endif
+}
 
 typedef struct {
     char magic[8];
@@ -326,8 +438,14 @@ static int capture(buf_t *b) {
 }
 
 /* ---- restore ---------------------------------------------------------------------------- */
-static int check(const uint8_t *p, size_t n, const char **why) {
-    /* everything this build must accept before anything is touched */
+/* Everything this build must accept, before anything is touched. It commits, writes and frees
+ * nothing (M3 Task 6): a refused state leaves the running game exactly as it was. */
+static int validate(const ss_header *h, const uint8_t *p, size_t n, const char **why) {
+    if (build_guard() && strncmp(h->build, build_id(), sizeof h->build)) {
+        fprintf(stderr, "[savestate] refused: made by build \"%.*s\"; this is \"%s\"\n", (int)sizeof h->build, h->build, build_id());
+        *why = "it was made by another build of FF7 Recomp; save the state again in this one";
+        return -1;
+    }
     size_t at = 0;
     int have_config = 0;
     while (at + 8 <= n) {
@@ -342,17 +460,10 @@ static int check(const uint8_t *p, size_t n, const char **why) {
             if (c.host_depth != host_depth()) { *why = "the game is somewhere a state cannot be loaded (host stack differs)"; return -1; }
         }
 #ifndef RECOMP_FLAT_MEMORY
-        /* Base memory: a range the state holds may lie where the running game has not committed
-         * guest memory (the heap commits as it grows): commit it now, before shims_pair reads the
-         * running game's bytes there and apply copies the state's over them. */
-        if (id == R_MEM && len >= 4) {
-            uint32_t va;
-            memcpy(&va, p + at + 8, 4);
-            if ((uint64_t)va + (len - 4) > GUEST_WINDOW_SIZE || guest_mem_commit(va, va + (len - 4)) != 0) {
-                fprintf(stderr, "[savestate] cannot commit guest memory [0x%08X,+0x%X) for the state\n", va, len - 4);
-                *why = "not enough memory for the state's guest memory";
-                return -1;
-            }
+        if (id == R_MEM) {   /* base memory: every range inside the guest window (flat: as before, unchecked) */
+            uint32_t va = 0;
+            if (len >= 4) memcpy(&va, p + at + 8, 4);
+            if (len < 4 || (uint64_t)va + (len - 4) > GUEST_WINDOW_SIZE) { *why = "damaged (a range outside guest memory)"; return -1; }
         }
 #endif
         if (id == R_DSOUND && len != ff7_dsound_state_size()) { *why = "another build (sound layout changed)"; return -1; }
@@ -377,6 +488,32 @@ static int check(const uint8_t *p, size_t n, const char **why) {
     }
     *why = "damaged (no end)";
     return -1;
+}
+
+/* Once the state is known good, right before apply: in base memory a range it holds may lie
+ * where the running game has not committed guest memory (the heap commits as it grows). Commit
+ * them before shims_pair reads the running game's bytes there and apply copies the state's over
+ * them. A commit only adds zeroed pages, so one that fails leaves the running game as it was. */
+static int commit_ranges(const uint8_t *p, size_t n, const char **why) {
+#ifndef RECOMP_FLAT_MEMORY
+    for (size_t at = 0; at + 8 <= n;) {
+        uint32_t id, len, va;
+        memcpy(&id, p + at, 4); memcpy(&len, p + at + 4, 4);
+        if (id == R_END) break;
+        if (id == R_MEM && len >= 4) {
+            memcpy(&va, p + at + 8, 4);
+            if (guest_mem_commit(va, va + (len - 4)) != 0) {
+                fprintf(stderr, "[savestate] cannot commit guest memory [0x%08X,+0x%X) for the state\n", va, len - 4);
+                *why = "not enough memory for the state's guest memory";
+                return -1;
+            }
+        }
+        at += 8 + len;
+    }
+#else
+    (void)p; (void)n; (void)why;
+#endif
+    return 0;
 }
 
 /* The state's CPU record (for the log when a load is refused). */
@@ -499,7 +636,7 @@ static void apply(const uint8_t *p, size_t n) {
         case R_MEM: {
             uint32_t va;
             memcpy(&va, d, 4);
-            memcpy(G2H(va), d + 4, len - 4);   /* committed by check() in base memory */
+            memcpy(G2H(va), d + 4, len - 4);   /* committed by commit_ranges() in base memory */
             if (renumber) shims_renumber(va, len - 4);
             break;
         }
@@ -573,7 +710,6 @@ static void apply(const uint8_t *p, size_t n) {
 }
 
 /* ---- files ----------------------------------------------------------------------------------- */
-static const char *build_id(void) { return __DATE__ " " __TIME__; }
 
 static int write_file(const char *path, const ss_header *h, const uint8_t *raw, size_t n, const char **why) {
     char tmp[1100], bak[1100];
@@ -643,8 +779,16 @@ static uint8_t *g_loaded;                 /* a read state waiting for the safe p
 static struct timespec g_wait_since;      /* a load waiting for the game's own frame loop */
 static size_t g_loaded_n;
 static ss_header g_loaded_h;
+/* The job's thread (M3 Task 6): joined, not detached. g_busy lets one job run at a time, so the
+ * next request joins the previous thread, which has returned or is about to; the exit joins the
+ * last one (ff7_savestate_shutdown, bounded). */
+static pthread_t g_worker;
+static int g_worker_live;                 /* g_worker was made and is not joined yet */
+static int g_worker_running;              /* its function has not returned yet (g_lock) */
 
 typedef struct { char path[1100]; ss_header h; uint8_t *raw; size_t n; } job_t;
+
+static void worker_done(void) { pthread_mutex_lock(&g_lock); g_worker_running = 0; pthread_mutex_unlock(&g_lock); }
 
 static void *save_worker(void *arg) {
     job_t *j = arg;
@@ -661,6 +805,7 @@ static void *save_worker(void *arg) {
     free(j->raw);
     free(j);
     pthread_mutex_lock(&g_lock); g_busy = 0; pthread_mutex_unlock(&g_lock);
+    worker_done();
     return NULL;
 }
 
@@ -681,17 +826,86 @@ static void *load_worker(void *arg) {
         pthread_mutex_unlock(&g_lock);
     }
     free(j);
+    worker_done();
     return NULL;
 }
 
+/* The previous job's thread: it has returned, or is about to (it cleared g_busy last). */
+static void join_worker(const char *when) {
+    if (!g_worker_live) return;
+    const int rc = pthread_join(g_worker, NULL);
+    g_worker_live = 0;
+    if (rc) fprintf(stderr, "[savestate] %s: joining the previous save/load thread failed (rc %d)\n", when, rc);
+}
+
 static void start(void *(*fn)(void *), job_t *j) {
-    pthread_t t;
-    pthread_create(&t, NULL, fn, j);
-#ifdef __SWITCH__
-    int rc = pthread_detach(t); fprintf(stderr, "[savestate] pthread_detach rc %d\n", rc); fflush(stderr);   /* Q-M3-1 */
-#else
-    pthread_detach(t);
-#endif
+    join_worker("a new save/load");
+    pthread_mutex_lock(&g_lock); g_worker_running = 1; pthread_mutex_unlock(&g_lock);
+    const int rc = pthread_create(&g_worker, NULL, fn, j);
+    if (rc == 0) { g_worker_live = 1; return; }
+    /* no thread: the job runs here (a hitch, but the save or load still happens) */
+    fprintf(stderr, "[savestate] pthread_create failed (rc %d): the job runs on this thread\n", rc);
+    fn(j);
+}
+
+/* The exit (ff7_teardown): a save still being written is given up to SS_EXIT_WAIT_MS to finish
+ * (a player who saves and quits keeps the state), then its thread is joined. A thread still
+ * running after that is left alone and said so: the exit never waits on it further (the
+ * teardown has 15 s in all on the Switch, docs/NX_NOTES.md). */
+#define SS_EXIT_WAIT_MS 8000
+void ff7_savestate_shutdown(void) {
+    if (!g_worker_live) return;
+    int running = 1, waited = 0;
+    for (; waited <= SS_EXIT_WAIT_MS; waited += 10) {
+        pthread_mutex_lock(&g_lock); running = g_worker_running; pthread_mutex_unlock(&g_lock);
+        if (!running) break;
+        if (waited == 0) fprintf(stderr, "[savestate] exit: a save or load is still working; waiting up to %d ms\n", SS_EXIT_WAIT_MS);
+        struct timespec ts = { 0, 10 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+    if (running) {
+        fprintf(stderr, "[savestate] exit: the save/load thread still runs after %d ms: not joined (the exit goes on)\n", SS_EXIT_WAIT_MS);
+        return;
+    }
+    join_worker("exit");
+    fprintf(stderr, "[savestate] exit: save/load thread joined%s\n", waited ? " (it finished during the exit)" : "");
+    pthread_mutex_lock(&g_lock);
+    free(g_loaded); g_loaded = NULL; g_want_load = 0;   /* a state read but not applied: nothing will apply it now */
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* ---- slots for the menus (M3 Task 11's quick menu) -------------------------------------------- */
+int ff7_savestate_slot_info(int slot, ff7_slot_info *out) {
+    if (!out) return -1;
+    memset(out, 0, sizeof *out);
+    if (slot < 1 || slot > SS_SLOTS) return -1;
+    slots_init();
+    char path[1100];
+    snprintf(path, sizeof path, "%s/slot%02d.ff7s", g_dir, slot);
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    out->exists = 1;
+    out->mtime = (int64_t)st.st_mtime;
+    ss_header h;
+    FILE *f = fopen(path, "rb");
+    const int ok = f && fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, SS_MAGIC, 8) && h.version == SS_VERSION;
+    if (f) fclose(f);
+    if (!ok) snprintf(out->label, sizeof out->label, "%s", "from an older version");
+    else snprintf(out->label, sizeof out->label, "%.*s", (int)(sizeof out->label - 1), h.location[0] ? h.location : "?");
+    return 0;
+}
+int ff7_savestate_current_slot(void) { slots_init(); return g_cur; }
+void ff7_savestate_set_slot(int slot) {
+    if (slot < 1 || slot > SS_SLOTS) { fprintf(stderr, "[savestate] set slot %d: not a slot (1-%d); the slot stays %d\n", slot, SS_SLOTS, g_cur); return; }
+    slots_init();
+    g_cur = slot;
+    save_current();
+    fprintf(stderr, "[savestate] current slot %d\n", g_cur);
+}
+int ff7_savestate_path(const char *slot, char *out, size_t n) {
+    slots_init();
+    slot_path(slot ? slot : "current", out, n);
+    return 0;
 }
 
 static void slot_note(int k) {
@@ -806,6 +1020,7 @@ void ff7_savestate_frame(void) {
         ff7_ss_location(j->h.location, sizeof j->h.location, &j->h.play_seconds);
         slot_path(g_slot, j->path, sizeof j->path);
         j->raw = b.p; j->n = b.n;
+        fprintf(stderr, "[savestate] saving at host stack depth %llu, guest esp 0x%08X (%s)\n", (unsigned long long)host_depth(), g_esp, j->path);
         notify("Saving state...");
         start(save_worker, j);
         return;
@@ -817,10 +1032,10 @@ void ff7_savestate_frame(void) {
         pthread_mutex_unlock(&g_lock);
         const char *why = NULL;
         char msg[256];
-        /* any mode: the safe point is the same flip in every mode (the stack checks in check()
+        /* any mode: the safe point is the same flip in every mode (the stack checks in validate()
            hold the rest), and the FFNx hooks rebuild what scene entry would have set up */
         if (!why) ff7_ss_can_load(h.mode, &why);   /* the title screen: before a game is running (#21) */
-        if (!why) check(raw, n, &why);
+        if (!why) validate(&h, raw, n, &why);
         if (why && strstr(why, "somewhere a state cannot be loaded")) {
             /* a nested loop (a loading screen, a transition) is flipping: wait for the game's
                own frame loop, up to 10 s */
@@ -840,16 +1055,22 @@ void ff7_savestate_frame(void) {
         if (why && strstr(why, "stack differs")) {
             ss_cpu c;
             if (cpu_record(raw, n, &c))
-                fprintf(stderr, "[savestate] stack check: saved host %llu guest 0x%08X, now host %llu guest 0x%08X; built \"%s\", now \"%s\"\n",
-                        (unsigned long long)c.host_depth, c.esp, (unsigned long long)host_depth(), g_esp, h.build, build_id());
+                fprintf(stderr, "[savestate] stack check: saved host %llu guest 0x%08X, now host %llu guest 0x%08X; built \"%.*s\", now \"%s\"\n",
+                        (unsigned long long)c.host_depth, c.esp, (unsigned long long)host_depth(), g_esp, (int)sizeof h.build, h.build, build_id());
         }
-        if (why && strstr(why, "host stack differs") && strcmp(h.build, build_id()))
+        const int other_build = strncmp(h.build, build_id(), sizeof h.build) != 0;
+        if (why && strstr(why, "host stack differs") && other_build)
             why = "it was made by another version of FF7Recomp; save the state again in this version";
+        if (!why) commit_ranges(raw, n, &why);   /* known good: only now is anything touched */
         if (why) snprintf(msg, sizeof msg, "Cannot load the state: %s", why);
         else {
+            ss_cpu c;
+            if (cpu_record(raw, n, &c))
+                fprintf(stderr, "[savestate] loading at host stack depth %llu (saved at %llu), guest esp 0x%08X\n",
+                        (unsigned long long)host_depth(), (unsigned long long)c.host_depth, g_esp);
             apply(raw, n);
             ff7_achievements_reset();   /* nothing unlocks from the jump itself */
-            snprintf(msg, sizeof msg, "State loaded%s", strcmp(h.build, build_id()) ? " (made by another build)" : "");
+            snprintf(msg, sizeof msg, "State loaded%s", other_build ? " (made by another build)" : "");
         }
         notify(msg);
         free(raw);
@@ -944,6 +1165,55 @@ static void test_fail(const char *what) {
     exit(96);
 }
 
+/* M3 Task 6: two states the load must refuse, tried before the real load.
+ *   savestate_refuse_commits_nothing: the state with its tail damaged (its END record replaced by a
+ *     range at a guest page nothing has committed, then a cut-off record) is refused, and no guest
+ *     page is committed for it (guest_mem_os_commit_observer counts every new commit).
+ *   savestate_cross_build_refused: the state under a header naming another build is refused, with
+ *     "[savestate] refused: made by build ...". */
+#ifndef RECOMP_FLAT_MEMORY
+static unsigned g_test_commits;
+static void test_count_commit(void *host, uint64_t size) { (void)host; (void)size; g_test_commits++; }
+#endif
+static void test_refusals(const ss_header *h, const uint8_t *raw, size_t n) {
+    const char *why = NULL;
+#ifndef RECOMP_FLAT_MEMORY
+    char msg[300];
+    uint32_t spare = 0;                    /* a guest page nothing has committed */
+    for (uint32_t va = 0x70000000u; va >= 0x10000000u && !spare; va -= 0x01000000u)
+        if (!guest_mem_committed(va, va + 0x1000)) spare = va;
+    if (!spare) test_fail("savestate_refuse_commits_nothing: no uncommitted guest page to aim the damaged state at");
+    if (n < 8) test_fail("savestate_refuse_commits_nothing: the state is too short");
+    const size_t keep = n - 8;             /* everything but the END record */
+    uint8_t *bad = malloc(keep + 12 + 0x1000 + 4);
+    if (!bad) test_fail("savestate_refuse_commits_nothing: out of memory");
+    memcpy(bad, raw, keep);
+    const uint32_t mh[3] = { R_MEM, 0x1000 + 4, spare };
+    memcpy(bad + keep, mh, sizeof mh);
+    memset(bad + keep + 12, 0x5A, 0x1000);
+    memcpy(bad + keep + 12 + 0x1000, "\x02\x00\x00", 4);   /* a record header cut short: the damaged tail */
+    void (*was)(void *, uint64_t) = guest_mem_os_commit_observer;
+    g_test_commits = 0;
+    guest_mem_os_commit_observer = test_count_commit;
+    const int rc = validate(h, bad, keep + 12 + 0x1000 + 4, &why);
+    guest_mem_os_commit_observer = was;
+    free(bad);
+    if (rc == 0) test_fail("savestate_refuse_commits_nothing: the damaged state was accepted");
+    if (g_test_commits || guest_mem_committed(spare, spare + 0x1000)) {
+        snprintf(msg, sizeof msg, "savestate_refuse_commits_nothing: refused (%s), but %u guest range(s) were committed for it "
+                 "(page 0x%08X %s)", why, g_test_commits, spare, guest_mem_committed(spare, spare + 0x1000) ? "committed" : "not committed");
+        test_fail(msg);
+    }
+    fprintf(stderr, "[savestate] test: savestate_refuse_commits_nothing passed (refused: %s; 0 guest commits, page 0x%08X untouched)\n",
+            why, spare);
+#endif
+    ss_header other = *h;
+    snprintf(other.build, sizeof other.build, "%s", "v0.0.0-test-other-build text 0000000000000000");
+    why = NULL;
+    if (validate(&other, raw, n, &why) == 0) test_fail("savestate_cross_build_refused: a state from another build was accepted");
+    fprintf(stderr, "[savestate] test: savestate_cross_build_refused passed (%s)\n", why);
+}
+
 void ff7_savestate_test_point(const char *where) {
     const char *e = getenv("FF7_SAVESTATE_TEST");
     if (!e || strcmp(e, "1")) return;
@@ -1005,17 +1275,18 @@ void ff7_savestate_test_point(const char *where) {
     fclose(f);
     fprintf(stderr, "[savestate] test: slot 99 was saved at base 0x%llX, loading at base 0x%llX%s\n", saved_base, base,
             saved_base == base ? " (the same base: run again with another FF7_GUEST_BASE)" : "");
-    if (check(raw, n, &why)) {
+    test_refusals(&h, raw, n);
+    if (validate(&h, raw, n, &why) || commit_ranges(raw, n, &why)) {
         ss_cpu c;
         if (strstr(why, "host stack differs") && cpu_record(raw, n, &c))
-            fprintf(stderr, "[savestate] test: host depth saved %llu, now %llu: the stack's top holds argv and the environment, so "
-                    "both runs need the same ones, byte for byte (tools/run_headless_mac.sh passes a fixed set)\n",
-                    (unsigned long long)c.host_depth, (unsigned long long)g_depth_now);
+            fprintf(stderr, "[savestate] test: host depth saved %llu, now %llu (measured from %s)\n",
+                    (unsigned long long)c.host_depth, (unsigned long long)g_depth_now,
+                    g_stack_top ? "the runner's main frame" : "the stack's top, which holds argv and the environment: both runs need the same ones");
         snprintf(msg, sizeof msg, "cannot load slot 99: %s", why);
         test_fail(msg);
     }
     uint32_t before = 0;
-    if (test_checksum(raw, n, &before, &nr, &bytes)) test_fail("a range is not committed after check()");
+    if (test_checksum(raw, n, &before, &nr, &bytes)) test_fail("a range is not committed after commit_ranges()");
     if (before != saved_crc) test_diff(raw, n);
     g_test_poison = 1;
     apply(raw, n);

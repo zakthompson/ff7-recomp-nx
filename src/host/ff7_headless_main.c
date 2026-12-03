@@ -8,6 +8,7 @@
 #include <string.h>
 #include "ff7_boot.h"
 #include "ff7_pad_common.h"
+#include "ff7_savestate.h"
 
 /* No display: FFNx's renderer runs bgfx's Noop backend on a nominal 1280x720 surface. */
 void *ff7_platform_window(int *width, int *height) {
@@ -53,5 +54,8 @@ int main(int argc, char **argv) {
     }
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
+    /* save states measure the host stack's depth from here, not from the stack's top (which holds
+     * argv and the environment): a state loads in a run started with other arguments */
+    ff7_savestate_set_stack_top(__builtin_frame_address(0));
     return ff7_boot_and_run(argv[1]);
 }

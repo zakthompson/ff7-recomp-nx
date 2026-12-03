@@ -25,6 +25,7 @@
 #include "win32hle.h"
 #include "ff7_hle.h"
 #include "ff7_boot.h"
+#include "ff7_savestate.h"
 #include "mods.h"
 
 void ff7_install_crash_handler(void);
@@ -116,6 +117,7 @@ void ff7_teardown(const char *why) {
     fprintf(stderr, "[ff7] teardown (%s): audio output%s\n", why,
             ff7_ffnx_teardown ? ", FFNx (timers, then its cleanup: ff7sound.cfg, audio engine, renderer)" : "");
     fflush(stderr);
+    ff7_savestate_shutdown();   /* a save still being written finishes (bounded), and its thread is joined */
     if (ff7_audio_out_close) ff7_audio_out_close();
     if (ff7_ffnx_teardown) ff7_ffnx_teardown();
     fprintf(stderr, "[ff7] teardown done after %lld ms\n", boot_ms() - t0);

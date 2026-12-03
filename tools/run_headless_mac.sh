@@ -36,6 +36,9 @@
 #   (src/ffnx_port/test_m3.cpp: scripts are rows of one table; "field" = new game to the first field, mode field, the
 #   savemap location set, 16:9 + uncrop in effect). FFNx.toml gets aspect_ratio = 2 and enable_uncrop = true, as
 #   tools/nx/stage_sd.py stages them. A run passes when it exits 0 with the script's "[m3-test] step" lines and no crash report.
+#   Save states (M3 Task 6): "savestate" saves slot 1 in the field, walks 2 s and loads it (the savemap checksum after
+#   the load equals the one saved); "savestate_resume" is the cross-launch pair: a savestate_save run, then a run in the
+#   same run directory with FF7_QUICKBOOT="resume 1" that must load it (same savemap checksum, same host stack depth).
 #
 # usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--m3 SCRIPT] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
@@ -181,7 +184,22 @@ check_m3() {
     grep -qE '^\[m3-test\] field: mode [0-9]+, location \(map id\) [0-9]+' "$LOG" || why+=("no '[m3-test] field:' line")
     grep -qF '[m3-test] widescreen: aspect_ratio=2 widescreen_enabled=1 enable_uncrop=1' "$LOG" || why+=("no widescreen line")
   fi
-  grep -E '^\[m3-test\] (mode .* reached|field:|widescreen:)' "$LOG" | sed 's/^/[run_headless_mac]   /'
+  case "$M3" in savestate|savestate_save)
+    grep -qE '^\[m3-test\] savemap checksum at the save: 0x' "$LOG" || why+=("no savemap checksum at the save") ;;
+  esac
+  case "$M3" in savestate|savestate_resume)
+    grep -qE '^\[m3-test\] savemap checksum after the load: 0x[0-9A-F]+, at the save 0x[0-9A-F]+: equal$' "$LOG" \
+      || why+=("no equal savemap checksum after the load") ;;
+  esac
+  if [ "$M3" = savestate_resume ]; then
+    # the host stack depth the state was saved at (run 1) is the one it is loaded at (run 2)
+    local d1 d2
+    d1="$(sed -n 's/^\[savestate\] saving at host stack depth \([0-9]*\).*/\1/p' "$SAVE_LOG" | tail -n 1)"
+    d2="$(sed -n 's/^\[savestate\] loading at host stack depth \([0-9]*\).*/\1/p' "$LOG" | tail -n 1)"
+    echo "[run_headless_mac]   host stack depth: saved at $d1 (run 1), loaded at $d2 (run 2)"
+    { [ -n "$d1" ] && [ "$d1" = "$d2" ]; } || why+=("host stack depth differs or is missing between the runs ('$d1' vs '$d2')")
+  fi
+  grep -E '^\[m3-test\] (mode .* reached|field:|widescreen:|savemap checksum)' "$LOG" | sed 's/^/[run_headless_mac]   /'
   if [ ${#why[@]} -ne 0 ]; then echo "[run_headless_mac] FAIL: ${why[*]}"; return 1; fi
   return 0
 }
@@ -192,6 +210,18 @@ if [ "$FFNX" = 1 ]; then
   SUMMARY=(); FAILS=0; DIRS=()
   for b in "${BASES[@]}"; do
     make_run_dir; DIRS+=("$GAME_DIR")
+    if [ "$M3" = savestate_resume ]; then
+      # the cross-launch pair (M3 Task 6): run 1 saves slot 1 (savestate_save), run 2 starts in the same run directory
+      # with FF7_QUICKBOOT="resume 1" and must load it
+      export FF7_TEST_M3=savestate_save FF7_QUICKBOOT=newgame
+      M3=savestate_save
+      run_one "$b" "$GAME_DIR/savestates" 0 "$@"
+      if check_m3; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+      SUMMARY+=("$ok  m3 savestate_save (pair run 1) at $b  (exit $RC, $(basename "$LOG"))")
+      SAVE_LOG="$LOG"
+      M3=savestate_resume
+      export FF7_TEST_M3=savestate_resume FF7_QUICKBOOT="resume 1"
+    fi
     run_one "$b" "$GAME_DIR/savestates" 0 "$@"
     if [ -n "$M3" ]; then
       if check_m3; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
@@ -223,12 +253,19 @@ A=0x10000000000; C=0x18000000000; B=0x10080000000
 SS="$(mktemp -d "$BUILD/allbases.XXXXXX")"    # fresh: a stale slot never turns a save into a load
 mkdir "$SS/a" "$SS/b" "$SS/c"
 SUMMARY=(); FAILS=0
-# expect WHAT LINE: the last run ended at exit 93, logged LINE and no crash report
+# expect WHAT LINE [LINE...]: the last run ended at exit 93, logged every LINE and no crash report
 expect() {
-  local ok=PASS
-  if [ "$RC" != 93 ] || ! grep -qF -- "$2" "$LOG" || grep -qE 'SIGSEGV|SIGBUS' "$LOG"; then ok=FAIL; FAILS=$((FAILS + 1)); fi
-  SUMMARY+=("$ok  $1  (exit $RC, $(basename "$LOG"))")
+  local ok=PASS what="$1" l
+  shift
+  if [ "$RC" != 93 ] || grep -qE 'SIGSEGV|SIGBUS' "$LOG"; then ok=FAIL; fi
+  for l in "$@"; do grep -qF -- "$l" "$LOG" || { ok=FAIL; echo "[run_headless_mac] missing: $l"; }; done
+  [ "$ok" = PASS ] || FAILS=$((FAILS + 1))
+  SUMMARY+=("$ok  $what  (exit $RC, $(basename "$LOG"))")
 }
+# the load runs also refuse two states first (M3 Task 6, src/host/ff7_savestate.c test_refusals)
+REFUSED1='[savestate] test: savestate_refuse_commits_nothing passed'
+REFUSED2='[savestate] test: savestate_cross_build_refused passed'
+REFUSED3='[savestate] refused: made by build'
 STOP='[ffnx] STOP: game called gfx::lock'
 for b in $A $C $B; do
   run_one $b "$SS/n" 0 "$@";   expect "stop point at $b" "$STOP"
@@ -236,8 +273,8 @@ done
 run_one $A "$SS/a" 1 "$@";     expect "save slot 99 at $A" "[savestate] saved slot 99"
 run_one $B "$SS/b" 1 "$@";     expect "save slot 99 at $B" "[savestate] saved slot 99"
 run_one $C "$SS/c" 1 "$@";     expect "save slot 99 at $C" "[savestate] saved slot 99"
-run_one $B "$SS/a" 1 "$@";     expect "load slot 99 saved at $A, at $B" "[savestate] loaded slot 99, checksum ok"
-run_one $C "$SS/a" 1 "$@";     expect "load slot 99 saved at $A, at $C" "[savestate] loaded slot 99, checksum ok"
+run_one $B "$SS/a" 1 "$@";     expect "load slot 99 saved at $A, at $B" "[savestate] loaded slot 99, checksum ok" "$REFUSED1" "$REFUSED2" "$REFUSED3"
+run_one $C "$SS/a" 1 "$@";     expect "load slot 99 saved at $A, at $C" "[savestate] loaded slot 99, checksum ok" "$REFUSED1" "$REFUSED2" "$REFUSED3"
 for o in b c; do
   other=$B; [ $o = c ] && other=$C
   set +e

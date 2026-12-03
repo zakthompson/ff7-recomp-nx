@@ -344,6 +344,12 @@ v2.0.10-85-gba9ce19 (rounds 3 and 4, below).
   (which would force `svcExitProcess`). The hook's signature is inferred from libsysbase's tail call
   (PROVISIONAL until Q-M3-1). Static destructors never run at exit: `__libc_fini_array` is discarded by
   `--gc-sections`; only atexit handlers do.
+- **Save states (M3 task 6, PROVISIONAL until Q-M3-4):** the host stack depth a state must match is measured from
+  `game_thread`'s frame (`ff7_savestate_set_stack_top`); FFNx's shim keys are offsets from `__start__` plus the build
+  id (`src/ffnx_port/shim_ids.cpp`, `FF7_SHIM_BASE_SYMBOL`); the build id is FF7NX_VERSION and a 64-bit hash of
+  `[__start__, __rodata_start)` (~150 MB, hashed once at the first shim registration); a state from another build is
+  refused. The save/load thread is joined, not detached; `ff7_teardown` waits up to 8 s for a save still being written
+  (inside the 15 s teardown watchdog) and never joins a thread still running after that.
 - **Mac host caps:** builds and tests run back-burner by default (`tools/caps.sh`: 3 jobs at
   background QoS). For full speed, use `FF7NX_FOREGROUND=1 FF7NX_JOBS=10`.
 

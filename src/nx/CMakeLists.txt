@@ -114,8 +114,9 @@ if(FF7NX_GAME)
     set(FF7NX_NACP_VERSION "${FF7NX_VERSION}")
   endif()
   message(STATUS "ff7-recomp-nx: version ${FF7NX_VERSION} (NACP ${FF7NX_NACP_VERSION})")
-  # on the one file that reads it: a new commit recompiles pipeline_cache.cpp, not all of FFNx
-  set_property(SOURCE "${FF7_ROOT}/src/ffnx_port/pipeline_cache.cpp" APPEND PROPERTY
+  # on the files that read it: a new commit recompiles these, not all of FFNx. ff7_savestate.c: a save state's build id
+  # (the version and a hash of the NRO's code; a state from another build is refused, M3 Task 6)
+  set_property(SOURCE "${FF7_ROOT}/src/ffnx_port/pipeline_cache.cpp" "${FF7_ROOT}/src/host/ff7_savestate.c" APPEND PROPERTY
                COMPILE_DEFINITIONS FF7NX_VERSION="${FF7NX_VERSION}")
 
   add_executable(ff7-recomp-nx $<TARGET_OBJECTS:nx_game_main> $<TARGET_OBJECTS:nx_entry> $<TARGET_OBJECTS:nx_thread_detach>)

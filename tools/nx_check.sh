@@ -15,7 +15,8 @@
 #                     tools/build_headless_android_flat.sh, tools/nx/build_switch2.sh --core,
 #                     tools/nx/build_switch2.sh --bringup (the bring-up NRO: bgfx Vulkan on OunceVK),
 #                     tools/nx/build_switch2.sh --game (the game NRO), tools/build_headless_mac.sh --ffnx and
-#                     tools/run_headless_mac.sh --ffnx --all-bases (boot to the title through FFNx)
+#                     tools/run_headless_mac.sh --ffnx --all-bases (boot to the title through FFNx), and the save-state
+#                     scripts: tools/run_headless_mac.sh --m3 savestate and --m3 savestate_resume (M3 Task 6)
 # Prerequisites, checked first (missing ones are listed and nothing runs, exit 2): bash, the
 # repo venv's python ($FF7_NX_STORE/venv/bin/python3, as $PY from tools/env.sh; not a system
 # fallback) with pytest, a running Docker (flat-memory runs in
@@ -124,6 +125,13 @@ if [ "$TIER" = full ]; then
   step build_headless_mac_ffnx bash tools/build_headless_mac.sh --ffnx
   if passed build_headless_mac_ffnx; then step run_headless_mac_ffnx bash tools/run_headless_mac.sh --ffnx --all-bases
   else skip run_headless_mac_ffnx "build_headless_mac_ffnx failed"; fi
+  # M3 Task 6: save, walk, load in the field; and the cross-launch pair (FF7_QUICKBOOT="resume 1")
+  if passed build_headless_mac_ffnx; then
+    step m3_savestate        bash tools/run_headless_mac.sh --m3 savestate
+    step m3_savestate_resume bash tools/run_headless_mac.sh --m3 savestate_resume
+  else
+    skip m3_savestate "build_headless_mac_ffnx failed"; skip m3_savestate_resume "build_headless_mac_ffnx failed"
+  fi
 fi
 
 fails=0

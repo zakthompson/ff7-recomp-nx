@@ -24,6 +24,7 @@
 #include "globals.h"
 #include "log.h"
 #include "ff7.h"
+#include "ff7_savestate.h"
 
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // the platform layer (src/host, src/android, src/nx)
 extern "C" long long ff7_boot_t0;                                 // src/host/ff7_boot.c (CLOCK_MONOTONIC ms)
@@ -72,6 +73,68 @@ int field_ready() {
     return 1;
 }
 
+// ---- save states (M3 Task 6) ----
+// A hook of the test's own (registered for the savestate* scripts only) records the savemap's checksum in every state
+// it saves, and compares it with the running game's right after a load (after_load: before a game frame runs).
+// The cross-launch pair compares the checksum run 1 saved with the one run 2 loaded.
+
+constexpr long long SS_SAVE_MS = 30000, SS_LOAD_MS = 60000, QUICKBOOT_MS = 45000;   // quickboot gives up at 40 s
+constexpr const char *SS_SLOT = "1";            // the first numbered slot (savestates/slot01.ff7s)
+constexpr unsigned short PAD_WALK = 0x0001;     // XInput DPAD_UP
+
+uint32_t savemap_sum() {
+    const uint8_t *p = reinterpret_cast<const uint8_t *>(ff7_externals.savemap);
+    if (!p) return 0;
+    uint32_t h = 2166136261u;                    // FNV-1a over the whole savemap
+    for (size_t i = 0; i < sizeof(struct savemap); i++) { h ^= p[i]; h *= 16777619u; }
+    return h;
+}
+uint32_t g_ss_saved_sum;
+bool g_ss_have_sum;
+int g_ss_result;                                 // 0 no load yet, 1 the checksums matched, -1 they did not
+
+int ssh_save(void *, ff7_ss_writer put, void *buf) {
+    const uint32_t s = savemap_sum();
+    std::fprintf(stderr, "[m3-test] savemap checksum at the save: 0x%08X\n", s);
+    return put(buf, &s, sizeof s);
+}
+void ssh_restore(void *, const void *d, size_t n) {
+    g_ss_have_sum = n >= sizeof g_ss_saved_sum;
+    if (g_ss_have_sum) std::memcpy(&g_ss_saved_sum, d, sizeof g_ss_saved_sum);
+}
+void ssh_after_load(void *) {
+    const uint32_t now = savemap_sum();
+    if (!g_ss_have_sum) {
+        std::fprintf(stderr, "[m3-test] savemap checksum after the load: 0x%08X; the state has no m3-test record\n", now);
+        g_ss_result = -1;
+        return;
+    }
+    std::fprintf(stderr, "[m3-test] savemap checksum after the load: 0x%08X, at the save 0x%08X: %s\n", now, g_ss_saved_sum,
+                 now == g_ss_saved_sum ? "equal" : "DIFFERENT");
+    g_ss_result = now == g_ss_saved_sum ? 1 : -1;
+    g_ss_have_sum = false;
+}
+const ff7_savestate_hook g_ss_hook = {"m3-test-savemap", nullptr, ssh_save, nullptr, ssh_restore, ssh_after_load};
+
+bool log_has(const char *s);
+
+int ss_save() {
+    std::fprintf(stderr, "[m3-test] save state: slot %s\n", SS_SLOT);
+    ff7_savestate_request(0, SS_SLOT);
+    return 1;
+}
+int ss_load() {
+    std::fprintf(stderr, "[m3-test] savemap checksum before the load: 0x%08X; load state: slot %s\n", savemap_sum(), SS_SLOT);
+    ff7_savestate_request(1, SS_SLOT);
+    return 1;
+}
+// done once a load has run the hook's after_load; a refused load fails at once
+int ss_loaded_same() {
+    if (g_ss_result) return g_ss_result;
+    if (log_has("Cannot load the state")) return -1;
+    return 0;
+}
+
 // ---- the script table: one entry per script ----
 
 const Step FIELD[] = {
@@ -82,10 +145,47 @@ const Step FIELD[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// New game to the field, save a state, walk for 2 s, load it: the savemap is the one saved, and FFNx's texture sets
+// were rebuilt.
+const Step SAVESTATE[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, field_ready, nullptr},
+    {Op::expect_log, 0, QUICKBOOT_MS, nullptr, "quickboot: in the field after"},   // the opening FMV is over: a state can be saved
+    {Op::call, 0, CALL_MS, ss_save, nullptr},
+    {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
+    {Op::press, PAD_WALK, 2000, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, ss_load, nullptr},
+    {Op::call, 0, SS_LOAD_MS, ss_loaded_same, nullptr},
+    {Op::expect_log, 0, 0, nullptr, "texture sets rebuilt"},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
+// The cross-launch pair (tools/run_headless_mac.sh --m3 savestate_resume runs both in one run directory):
+// run 1 saves a state in the field and exits;
+const Step SAVESTATE_SAVE[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, field_ready, nullptr},
+    {Op::expect_log, 0, QUICKBOOT_MS, nullptr, "quickboot: in the field after"},   // the opening FMV is over: a state can be saved
+    {Op::call, 0, CALL_MS, ss_save, nullptr},
+    {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+// run 2 starts with FF7_QUICKBOOT="resume 1": quickboot loads it in the field, and the savemap is run 1's.
+const Step SAVESTATE_RESUME[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::expect_log, 0, 0, nullptr, "quickboot: resume the save state"},
+    {Op::call, 0, SS_LOAD_MS, ss_loaded_same, nullptr},
+    {Op::expect_log, 0, 0, nullptr, "texture sets rebuilt"},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
-    // savestate, mods, quickmenu, soak: added by tasks 6, 7, 11, 12
+    SCRIPT("savestate", SAVESTATE),
+    SCRIPT("savestate_save", SAVESTATE_SAVE),
+    SCRIPT("savestate_resume", SAVESTATE_RESUME),
+    // mods, quickmenu, soak: added by tasks 7, 11, 12
 };
 #undef SCRIPT
 
@@ -145,6 +245,7 @@ void test_m3_frame() {
             finish(2);
         }
         std::fprintf(stderr, "[m3-test] FF7_TEST_M3=%s: %zu steps\n", e, g_script->n);
+        if (!std::strncmp(e, "savestate", 9)) ff7_savestate_register(&g_ss_hook);   // before any state is saved or loaded
     }
     if (!g_script) return;
     if (g_i >= g_script->n) fail(6, "the script ended without an exit step");

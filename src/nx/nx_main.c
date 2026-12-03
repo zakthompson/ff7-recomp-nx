@@ -8,6 +8,7 @@
 #include "nx_log.h"
 #include "nx_startup.h"
 #include "ff7_boot.h"
+#include "ff7_savestate.h"
 #include <errno.h>
 #include <inttypes.h>
 #include <stdatomic.h>
@@ -49,6 +50,8 @@ static atomic_int g_game_started;
 static void game_thread(void *arg)
 {
     (void)arg;
+    /* the host stack depth a save state must match is measured from this frame, the same in every launch (M3 Task 6) */
+    ff7_savestate_set_stack_top(__builtin_frame_address(0));
     nx_logf("nx: game thread: ff7_boot_and_run(\"%s\")", NX_GAME_DIR);
     g_game_rc = ff7_boot_and_run(NX_GAME_DIR);
     atomic_store(&g_game_started, ff7_boot_game_started());

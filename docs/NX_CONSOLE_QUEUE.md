@@ -29,6 +29,9 @@ Status: **open**. Verifies the `__syscall_thread_detach` signature assumption (p
   thread(s)` in nx.log.
 - **Required game-NRO observation:** in any game run that saves or loads a state, nx.log shows `nx: reaped N
   detached thread(s)` and no `join left the detached thread` line.
+- **Superseded in part by M3 Task 6:** save states no longer detach their thread (it is joined: Q-M3-4), so a state
+  save no longer logs `[savestate] pthread_detach rc` or causes a reap. The game-NRO reap observation now needs a
+  thread that detaches (a mod profile's hext or mod-cache threads, M3 Task 7).
 - **Also (M3 Task 2, sdmc paths beside `game/`):** with the staged `sdmc:/ff7-recomp-nx/boosters.txt`, ff7.log shows
   `[boosters] defaults:` and an `[achievements] N in the set` line (both found by `ff7_paths_parent`, no `..`), and
   `sdmc:/ff7-recomp-nx/achievements/ff7-local.txt` exists afterwards. If `[boosters] defaults:` is missing, the parent
@@ -74,6 +77,37 @@ Status: **open**. Reads the per-mode frame-time log (M3 Task 4) against the 60 F
   sets Task 13's resolution-scale decision (a shortfall a setting can fix is fixed in M3; anything else goes to M5).
   Note: a mode-transition frame (for example a field to battle load) is counted in the new mode, so a battle's max and
   >25 ms include the transition hitch; the 5 s logging stall itself is excluded and reported as `nx: frames: log took`.
+- Also confirms the first-field null-pointer fix (Task 5, guest_abi.h): the field loads without a crash and nx.log may show one `[guest_abi] null host pointer passed as guest 0` line.
+
+### Q-M3-4: save states on Horizon (save, load, cross-launch resume)
+
+Status: **open**. Confirms the M3 Task 6 code that only the console runs: the host stack depth measured from the game
+thread's entry frame (`nx_main.c` game_thread), the shim keys as offsets from `__start__`, the build id (the version
+and a hash of the NRO's code from `__start__` to `__rodata_start`), and the joined save/load thread. All of it is
+PROVISIONAL until this passes.
+
+- **Build:** the game NRO with M3 Task 6 (`bash tools/nx/build_switch2.sh --game`, staged to `build/nx-stage`); its
+  version is the `[savestate] build id "v2.0.10-...` line in ff7.log.
+- **Launch A (same-session cycle, scripted):** env.txt `FF7_QUICKBOOT=newgame` and `FF7_TEST_M3=savestate`. Launch from
+  hbmenu and put the controller down: quickboot starts a new game, and at the first field (after the opening movie)
+  the script saves slot 1, walks up for 2 s, loads slot 1 and exits to hbmenu by itself (about 40 s after the title).
+  Should see: Cloud jump back to where he stood at the save; a clean return to hbmenu.
+- **Launch B (cross-launch resume):** env.txt `FF7_QUICKBOOT=resume 1` only (remove `FF7_TEST_M3`). Launch: quickboot
+  starts a new game again and, in the field, loads slot 1 from launch A. Should see: Cloud at the same position as at
+  launch A's save. Then play a little: Minus+L saves, Minus+R loads (slot 1); quit with HOME -> Close.
+- **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/ff7.log` and `nx.log`; launch A's ff7.log is `ff7.prev.log` after launch B):
+  - launch A: `[savestate] host stack depths are measured from the game thread's entry frame`; `[savestate] build id
+    "<version> text <hash>" (N MB of code hashed in T ms)`; `[shims] keys are offsets from __start__ (0x...)`;
+    `[savestate] saving at host stack depth D, guest esp 0x...`; `[savestate] State saved (.. MB, .. s)`;
+    `[savestate] loading at host stack depth D (saved at D)`; `[m3-test] savemap checksum after the load: 0x..., at
+    the save 0x...: equal`; `[m3-test] step 9: exit 0` (FFNx.log: `savestate: N texture sets rebuilt`);
+    `[savestate] exit: save/load thread joined`.
+  - launch B: `quickboot: resume the save state`; `[savestate] loading at host stack depth D (saved at D)` with the
+    same D as launch A (and the same build id); `[shims] state: N functions, 0 placed now, 0 missing`; `State loaded`.
+  - neither launch: `host stack depth unavailable on Horizon`, `refused: made by build`, `pthread_detach rc`, or a
+    `still runs after 8000 ms` line. A `Cannot load the state: the game is somewhere a state cannot be loaded (host
+    stack differs)` with a `stack check:` line means the entry-frame depth is not stable on the console.
+- Afterwards remove `FF7_QUICKBOOT` from env.txt (or set it back to what it was).
 
 ## Done
 

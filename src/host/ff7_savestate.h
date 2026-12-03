@@ -14,6 +14,32 @@ void ff7_savestate_frame(void);
 /* Ask for a save (load = 0) or a load into/from a slot ("quick", "slot1", ...). */
 void ff7_savestate_request(int load, const char *slot);
 
+/* The numbered slots, for menus (M3 Task 11's quick menu). A slot is 1..FF7_SS_SLOTS, the NN of
+ * savestates/slotNN.ff7s. slot_info: 0 (exists 0 for an empty slot), -1 for a number out of
+ * range. label: the state's place in the game, or "from an older version"; mtime: the file's. */
+#define FF7_SS_SLOTS 10
+typedef struct { int exists; int64_t mtime; char label[32]; } ff7_slot_info;
+int ff7_savestate_slot_info(int slot, ff7_slot_info *out);
+int ff7_savestate_current_slot(void);         /* the slot "current" and the buttons use (savestates/current.txt) */
+void ff7_savestate_set_slot(int slot);        /* makes it current (and writes current.txt); out of range: logged, ignored */
+/* The file a slot name ("3", "slot3", "current", a test's "name") is kept in, in the folder
+ * save states use (FF7_SAVESTATE_DIR, else savestates/ beside game/). 0. */
+int ff7_savestate_path(const char *slot, char *out, size_t n);
+
+/* The platform's game thread records its entry frame (__builtin_frame_address(0)) before the
+ * game starts: the host stack depth a state must match is measured from it, so it is the same
+ * launch to launch (src/nx/nx_main.c game_thread, src/host/ff7_headless_main.c main). */
+void ff7_savestate_set_stack_top(const void *frame);
+/* At the exit (ff7_teardown): a save still being written gets a few seconds to finish, then
+ * its thread is joined; never waits longer. */
+void ff7_savestate_shutdown(void);
+/* The build a state must come from: FF7NX_VERSION and a hash of the running code (M3-R7);
+ * Android: the compile time, as before (states from other builds load there with a note). */
+const char *ff7_savestate_build_id(void);
+/* The running executable's code (Horizon: the NRO's, from __start__; macOS: this image's
+ * __TEXT,__text): 1 and the range, or 0 where it is not known (Android, Linux). */
+int ff7_savestate_image_text(const void **lo, size_t *n);
+
 /* State the rest of the program keeps outside guest memory (the FFNx port's graphics and
  * audio): `save` appends bytes with `put`, `restore` gets them back, `after_load` runs once
  * guest memory and everything else is restored. */

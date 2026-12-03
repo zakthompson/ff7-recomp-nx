@@ -60,23 +60,15 @@ bool have_saves() {
     return any;
 }
 
-// Save-state slot `slot` ("3", or "current": savestates/current.txt) exists?
+// Save-state slot `slot` ("3", "current": savestates/current.txt, or a test's named state) exists? Asked of the
+// save-state code, so the file is the one a load reads (FF7_SAVESTATE_DIR included: a cross-launch resume in a
+// test run looked beside game/ and started a new game instead, M3 Task 6).
 bool have_state(const char *slot) {
-    char path[1100], name[64];
-    int k = std::atoi(slot);
-    if (!k && std::strcmp(slot, "current")) {                 // a named state (tests)
-        std::snprintf(name, sizeof name, "savestates/%s.ff7s", slot);
-        return ff7_paths_parent(path, sizeof path, name) == 0 && access(path, R_OK) == 0;
-    }
-    if (!k) {
-        k = 1;
-        if (ff7_paths_parent(path, sizeof path, "savestates/current.txt") == 0)
-            if (std::FILE *f = (std::fopen)(path, "rb")) { if (std::fscanf(f, "%d", &k) != 1) k = 1; std::fclose(f); }
-        if (k == 1 && ff7_paths_parent(path, sizeof path, "savestates/quick.ff7s") == 0 && access(path, R_OK) == 0)
-            return true;                                      // not migrated to slot 1 yet
-    }
-    std::snprintf(name, sizeof name, "savestates/slot%02d.ff7s", k);
-    return ff7_paths_parent(path, sizeof path, name) == 0 && access(path, R_OK) == 0;
+    char path[1100];
+    ff7_savestate_path(slot, path, sizeof path);
+    if (access(path, R_OK) == 0) return true;
+    ffnx_info("quickboot: no save state at %s\n", path);
+    return false;
 }
 
 int read_target() {

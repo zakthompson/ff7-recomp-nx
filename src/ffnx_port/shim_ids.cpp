@@ -13,7 +13,18 @@
 // its place in this library, which holds within one build. Collisions take the next free
 // place. A save state lists the VAs it uses with what they are, and a load puts any this run has
 // not made yet (or made at another place) where the state has them.
-#ifndef __SWITCH__
+//
+// Base-symbol keys (FF7_SHIM_BASE_SYMBOL; M3 Task 6): Horizon has no dladdr (static libounce) and
+// the NRO's symbol table is not at hand, so a function is keyed by its offset from a linker
+// symbol at the start of the image, "off:<offset>@<build id>": __start__ (libounce's switch.ld)
+// on the Switch. Such a key holds within one build only, which is enough: a state from another
+// build is refused before it is applied (ff7_savestate.c, build id = FF7NX_VERSION + a hash of
+// the code). The Mac's headless build sets FF7_SHIM_BASE_SYMBOL=_mh_execute_header (cmake/ffnx.cmake)
+// so this code runs in its save-state tests too; only __start__ itself is the console's.
+#if defined(__SWITCH__) && !defined(FF7_SHIM_BASE_SYMBOL)
+#define FF7_SHIM_BASE_SYMBOL __start__
+#endif
+#ifndef FF7_SHIM_BASE_SYMBOL
 #include <dlfcn.h>   // static libounce has no dladdr
 #endif
 #include <cstdint>
@@ -29,23 +40,14 @@ extern "C" {
 }
 #include "ff7_savestate.h"
 
+#define FF7_SHIM_STR2(x) #x
+#define FF7_SHIM_STR(x) FF7_SHIM_STR2(x)
+
 namespace guest {
 uint32_t stable_shim_va(const char *kind, void *fn, recomp_func_t thunk, uint32_t want);
 bool stable_shim_pool(const char *kind, uint32_t (*reg)(void *fn, uint32_t want));
 }
 
-#ifdef __SWITCH__
-// Horizon: no dladdr, and the NRO's symbol table is not at hand. Stable shim VAs are needed only
-// by save states (M3): without them every shim gets the sequential VA, as before they existed.
-namespace guest {
-bool stable_shim_pool(const char *, uint32_t (*)(void *, uint32_t)) { return false; }
-uint32_t stable_shim_va(const char *, void *, recomp_func_t, uint32_t) {
-    static bool said;
-    if (!said) { said = true; std::fprintf(stderr, "[shims] stable shim VAs are off on Horizon (save states need them: M3)\n"); }
-    return 0;
-}
-}  // namespace guest
-#else
 namespace {
 
 struct Known { std::string kind, fkey; };
@@ -53,6 +55,47 @@ struct Known { std::string kind, fkey; };
 // function-local statics: pools register themselves while the library's constructors run
 std::map<uint32_t, Known> &known() { static std::map<uint32_t, Known> m; return m; }
 std::map<std::string, uint32_t (*)(void *, uint32_t)> &pools() { static std::map<std::string, uint32_t (*)(void *, uint32_t)> m; return m; }
+
+#ifdef FF7_SHIM_BASE_SYMBOL
+}  // namespace
+extern "C" const char FF7_SHIM_BASE_SYMBOL[] __attribute__((visibility("hidden")));   // the image's first byte
+namespace {
+
+uintptr_t image_base() { return reinterpret_cast<uintptr_t>(FF7_SHIM_BASE_SYMBOL); }
+
+// fn is in this image's code (ff7_savestate_image_text): only those have an offset that holds
+bool in_image(void *fn) {
+    static const void *lo;
+    static size_t n;
+    static const bool known_text = [] {
+        const bool ok = ff7_savestate_image_text(&lo, &n) != 0;
+        std::fprintf(stderr, "[shims] keys are offsets from %s (0x%llx)%s\n", FF7_SHIM_STR(FF7_SHIM_BASE_SYMBOL),
+                     (unsigned long long)image_base(), ok ? "" : "; the code's range is not known: every function is taken as the image's");
+        return ok;
+    }();
+    if (!known_text) return reinterpret_cast<uintptr_t>(fn) >= image_base();
+    return reinterpret_cast<uintptr_t>(fn) >= reinterpret_cast<uintptr_t>(lo) &&
+           reinterpret_cast<uintptr_t>(fn) < reinterpret_cast<uintptr_t>(lo) + n;
+}
+
+std::string fkey_of(void *fn) {
+    char b[160];
+    if (in_image(fn)) {
+        std::snprintf(b, sizeof b, "off:%llx@%s", (unsigned long long)(reinterpret_cast<uintptr_t>(fn) - image_base()), ff7_savestate_build_id());
+        return b;
+    }
+    std::snprintf(b, sizeof b, "abs:%p", fn);   // not in this image: this run only
+    return b;
+}
+
+void *fn_of(const std::string &fkey) {
+    if (fkey.compare(0, 4, "off:") != 0) return nullptr;
+    const size_t at = fkey.find('@');
+    if (at == std::string::npos || fkey.compare(at + 1, std::string::npos, ff7_savestate_build_id()) != 0) return nullptr;
+    return reinterpret_cast<void *>(image_base() + std::strtoull(fkey.c_str() + 4, nullptr, 16));   /* host-only */
+}
+
+#else  // dladdr: names from the library's symbol table where it has them (Android)
 
 const char *build_tag() { return __DATE__ " " __TIME__; }
 
@@ -138,6 +181,8 @@ void *fn_of(const std::string &fkey) {
     return nullptr;
 }
 
+#endif  // FF7_SHIM_BASE_SYMBOL
+
 uint32_t home_of(const std::string &key) {
     uint64_t h = 1469598103934665603ull;   // FNV-1a
     for (unsigned char c : key) { h ^= c; h *= 1099511628211ull; }
@@ -156,6 +201,15 @@ bool stable_shim_pool(const char *kind, uint32_t (*reg)(void *fn, uint32_t want)
 
 // fn's stable VA (0 when the fixed range is full); with `want`, fn is also put at that VA
 uint32_t stable_shim_va(const char *kind, void *fn, recomp_func_t thunk, uint32_t want) {
+    // FF7_STABLE_SHIMS=0: every shim keeps its sequential VA (as on Horizon before M3 Task 6); save states then only
+    // load in the run that made them
+    static const bool off = [] {
+        const char *e = std::getenv("FF7_STABLE_SHIMS");
+        const bool o = e && !std::strcmp(e, "0");
+        if (o) std::fprintf(stderr, "[shims] FF7_STABLE_SHIMS=0: stable shim VAs are off (sequential VAs, as before)\n");
+        return o;
+    }();
+    if (off) return 0;
     const std::string fkey = fkey_of(fn);
     const char *name = strdup(fkey.c_str());
     if (want) {
@@ -233,4 +287,3 @@ const ff7_savestate_hook g_hook = { "ffnx-shims", nullptr, ss_save, nullptr, ss_
 struct Register { Register() { ff7_savestate_register(&g_hook); } } g_register;
 
 }  // namespace
-#endif  // !__SWITCH__

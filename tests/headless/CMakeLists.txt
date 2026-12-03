@@ -11,5 +11,15 @@ option(FF7_HEADLESS_FFNX "Build FFNx and link it into ff7_headless" OFF)
 set(FF7_WITH_FFNX ${FF7_HEADLESS_FFNX})
 include("${FF7_ROOT}/cmake/ff7core.cmake")
 
+# A save state's build id (src/host/ff7_savestate.c): the version, as the Switch's NRO has it (git describe at configure;
+# tools/build_headless_mac.sh configures every time), and a hash of the executable's code.
+execute_process(COMMAND git -C "${FF7_ROOT}" describe --tags --always --dirty
+                OUTPUT_VARIABLE FF7NX_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_QUIET)
+if(NOT _rc AND FF7NX_VERSION)
+  set_property(SOURCE "${FF7_ROOT}/src/host/ff7_savestate.c" APPEND PROPERTY COMPILE_DEFINITIONS FF7NX_VERSION="${FF7NX_VERSION}")
+else()
+  message(STATUS "ff7_headless: git describe failed: save states carry the code hash with the version \"unversioned\"")
+endif()
+
 add_executable(ff7_headless "${FF7_ROOT}/src/host/ff7_headless_main.c")
 target_link_libraries(ff7_headless PRIVATE ff7_core)
