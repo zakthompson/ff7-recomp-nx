@@ -369,6 +369,54 @@ static int test_nx_thread_reg(void)
     return 0;
 }
 
+static int ended_yes(const nx_thread_rec *r) { (void)r; return 1; }
+static int ended_no(const nx_thread_rec *r) { (void)r; return 0; }
+
+static int test_nx_detach_marks(void)
+{
+    static nx_thread_reg reg;
+    int a = 0, b = 0, c = 0, d = 0;
+    nx_thread_rec ra = rec(&a, 10, 1), rb = rec(&b, 11, 2), rc = rec(&c, 12, 3);
+    CHECK(nx_thread_reg_add(&reg, &ra) == 0 && nx_thread_reg_add(&reg, &rb) == 0 && nx_thread_reg_add(&reg, &rc) == 0);
+    CHECK(nx_thread_reg_mark_detached(&reg, &b) == 1);
+    CHECK(nx_thread_reg_mark_detached(&reg, &d) == 0);               /* not ours */
+    nx_thread_rec snap[4];
+    int overflow;
+    CHECK(nx_thread_reg_snapshot(&reg, snap, 4, &overflow) == 3);
+    CHECK(!snap[0].detached && snap[1].detached == 1 && !snap[2].detached);
+    return 0;
+}
+
+static int test_nx_detach_reaper(void)
+{
+    static nx_thread_reg reg;
+    static char things[300];
+    for (int i = 0; i < 300; i++) {
+        nx_thread_rec r = rec(&things[i], (uint32_t)i + 1, (uint64_t)i + 1);
+        CHECK(nx_thread_reg_add(&reg, &r) == 0);
+        CHECK(nx_thread_reg_mark_detached(&reg, &things[i]) == 1);
+        void *out[4];
+        const int n = nx_thread_reg_reapable(&reg, out, 4, ended_yes);
+        CHECK(n == 1 && out[0] == &things[i]);
+        CHECK(nx_thread_reg_remove(&reg, out[0]) == 1);              /* the join's threadClose */
+    }
+    CHECK(reg.overflow == 0 && reg.n == 0 && reg.created == 300);
+    return 0;
+}
+
+static int test_nx_detach_not_ended(void)
+{
+    static nx_thread_reg reg;
+    int a, b;
+    nx_thread_rec ra = rec(&a, 10, 1), rb = rec(&b, 11, 2);
+    CHECK(nx_thread_reg_add(&reg, &ra) == 0 && nx_thread_reg_add(&reg, &rb) == 0);
+    CHECK(nx_thread_reg_mark_detached(&reg, &a) == 1);
+    void *out[4];
+    CHECK(nx_thread_reg_reapable(&reg, out, 4, ended_no) == 0);      /* detached but still running */
+    CHECK(nx_thread_reg_reapable(&reg, out, 4, ended_yes) == 1 && out[0] == &a);   /* b is not detached: never reaped */
+    return 0;
+}
+
 static int test_nx_exit_decision(void)
 {
     nx_thread_tally t;
@@ -431,6 +479,9 @@ int main(void)
     fails += test_nx_required_files();
     fails += test_nx_exit_handoff();
     fails += test_nx_thread_reg();
+    fails += test_nx_detach_marks();
+    fails += test_nx_detach_reaper();
+    fails += test_nx_detach_not_ended();
     fails += test_nx_exit_decision();
     fails += test_nx_exit_finish();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");

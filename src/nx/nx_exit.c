@@ -32,7 +32,7 @@ void nx_exit_decide_at_log_close(void);
 void nx_exit_before_release(void);
 
 #define TAKE_LIMIT_S 3       /* the main thread's pump looks every 10 ms */
-#define EXIT_LIMIT_S 10      /* exit on the main thread: atexit (audio, window, heap, logs) and static destructors */
+#define EXIT_LIMIT_S 10      /* exit on the main thread: atexit (audio, window, heap, logs); static destructors never run */
 #define JOIN_MS 1000         /* the teardown's wait for each thread still running */
 #define PARKED_MS 300        /* the way out's wait for a parked thread to leave */
 #define CREATE_LOG_MAX 32    /* thread creations logged one by one (the inventory at exit counts all of them) */
@@ -137,6 +137,14 @@ Result __wrap_threadClose(Thread *t)
     return rc;
 }
 
+/* pthread_detach's hook (nx_thread_detach.c): the thread is joined by the pump once it has ended. */
+int nx_exit_mark_detached(void *thread)
+{
+    const int found = nx_thread_reg_mark_detached(&g_threads, thread);
+    if (!found) nx_logf("nx: pthread_detach on a thread the registry does not hold (%p): it is not reaped", thread);
+    return found;
+}
+
 /* What the kernel says of r now. */
 static int thread_state(const nx_thread_rec *r)
 {
@@ -159,6 +167,26 @@ static void log_inventory(void)
                 kind_text(k, sizeof k, kinds[i].entry, kinds[i].creator));
     }
     if (om) nx_logf("nx: threads:   %u made, %u closed: other kinds (past the table)", (unsigned)om, (unsigned)oc);
+}
+
+/* The pump's reaper: joins each detached thread that has ended. pthread_join (libsysbase, not wrapped) reaches
+ * __syscall_thread_join, which waits (at once, the thread has ended), threadCloses (the wrapped one removes the registry
+ * entry) and frees the Thread. Returns how many were reaped. */
+static int ended_now(const nx_thread_rec *r)
+{
+    return thread_state(r) == NX_THR_ENDED;
+}
+
+int nx_exit_reap_detached(void)
+{
+    void *out[16];
+    int total = 0, n;
+    do {
+        n = nx_thread_reg_reapable(&g_threads, out, 16, ended_now);
+        for (int i = 0; i < n; i++) pthread_join((pthread_t)out[i], NULL);
+        total += n;
+    } while (n == 16);
+    return total;
 }
 
 /* ---- the teardown on the game thread (M2-R34) ---- */
@@ -374,7 +402,7 @@ _Noreturn void __wrap_exit(int code)
 {
     if (nx_on_main_thread()) {
         atomic_store(&g_exiting, 1);
-        __real_exit(code);   /* atexit, static destructors, then _exit: __wrap__exit below */
+        __real_exit(code);   /* atexit handlers, then _exit (__wrap__exit below); static destructors never run: __libc_fini_array is discarded by --gc-sections */
     }
     leave_off_main("exit", code, __builtin_return_address(0));
 }

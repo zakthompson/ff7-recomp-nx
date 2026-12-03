@@ -50,6 +50,11 @@ add_library(nx_game_main OBJECT nx_main.c nx_exit.c)
 target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host")
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
 
+# nx_thread_detach: libsysbase's weak __syscall_thread_detach (pthread_detach, std::thread::detach). A weak reference
+# pulls no archive member in, so each NRO executable lists $<TARGET_OBJECTS:nx_thread_detach> itself.
+add_library(nx_thread_detach OBJECT nx_thread_detach.c)
+target_compile_options(nx_thread_detach PRIVATE -O1 -g -Wall -Werror)
+
 # ff7nx-bringup (tools/nx/build_switch2.sh --bringup): tests/nx/bringup/main.cpp, the console bring-up: nx_startup,
 # the guest window (1 GB committed and checked), the core mask, audren, bgfx Vulkan on OunceVK (FF7_BGFX_RENDERERS=nx,
 # cmake/bgfx.cmake) on ff7_platform_window, the game's pad path, display and focus. Its own main, so no nx_game_main.
@@ -72,7 +77,7 @@ if(FF7NX_BRINGUP)
   target_include_directories(nx_bringup_rt PUBLIC "${RT}/recomp32" "${FF7HLE}" "${HOST}")
   target_compile_definitions(nx_bringup_rt PUBLIC ${FF7_GUEST_DEFS})
   target_compile_options(nx_bringup_rt PRIVATE -O1 -g -Wall -Wno-unused-function -Wno-unused-but-set-variable)
-  add_executable(ff7nx-bringup "${FF7_ROOT}/tests/nx/bringup/main.cpp" $<TARGET_OBJECTS:nx_entry>)
+  add_executable(ff7nx-bringup "${FF7_ROOT}/tests/nx/bringup/main.cpp" $<TARGET_OBJECTS:nx_entry> $<TARGET_OBJECTS:nx_thread_detach>)
   target_compile_options(ff7nx-bringup PRIVATE -O1 -g -Wall -Werror)
   # order matters for static archives: nx_game_platform before what it calls (nx_bringup_rt, nx_platform)
   target_link_libraries(ff7nx-bringup PRIVATE nx_game_platform nx_bringup_rt nx_platform bgfx m)
@@ -113,7 +118,7 @@ if(FF7NX_GAME)
   set_property(SOURCE "${FF7_ROOT}/src/ffnx_port/pipeline_cache.cpp" APPEND PROPERTY
                COMPILE_DEFINITIONS FF7NX_VERSION="${FF7NX_VERSION}")
 
-  add_executable(ff7-recomp-nx $<TARGET_OBJECTS:nx_game_main> $<TARGET_OBJECTS:nx_entry>)
+  add_executable(ff7-recomp-nx $<TARGET_OBJECTS:nx_game_main> $<TARGET_OBJECTS:nx_entry> $<TARGET_OBJECTS:nx_thread_detach>)
   # ff7_core, ffnx and nx_game_platform call each other (ff7_core -> ff7_platform_* -> ff7_pad_finish, guest_mem and
   # the audio hooks; ff7_core <-> ffnx): one link group, scanned until nothing new resolves.
   target_link_libraries(ff7-recomp-nx PRIVATE

@@ -110,7 +110,8 @@ int main(int argc, char **argv)
     nx_logf("nx: game thread started (stack %u MB, priority 0x%x, core %d); main loop", GAME_STACK >> 20, GAME_PRIO, GAME_CORE);
 
     const u64 freq = armGetSystemTickFreq();
-    u64 last_heap = armGetSystemTick(), last_sync = last_heap;
+    u64 last_heap = armGetSystemTick(), last_sync = last_heap, last_reap_log = last_heap;
+    unsigned pump_n = 0, reaped = 0;
     while (!atomic_load(&g_game_done)) {
         if (!appletMainLoop()) {
             /* The game thread still runs: no exit() (atexit handlers and static destructors under a live engine).
@@ -127,6 +128,7 @@ int main(int argc, char **argv)
             nx_log_close();
             svcExitProcess();
         }
+        if (++pump_n % 10 == 0) reaped += (unsigned)nx_exit_reap_detached();   /* every 100 ms, before the exit checks */
         int code;
         if (nx_exit_pending(&code)) {
             /* another thread called exit, _exit or abort (nx_exit.c logged it and parked it): exit here, so atexit
@@ -136,6 +138,11 @@ int main(int argc, char **argv)
             exit(code);
         }
         const u64 now = armGetSystemTick();
+        if (reaped && now - last_reap_log >= freq) {
+            nx_logf("nx: reaped %u detached thread(s)", reaped);
+            reaped = 0;
+            last_reap_log = now;
+        }
         if (now - last_sync >= freq) {
             nx_log_sync_game();
             last_sync = now;

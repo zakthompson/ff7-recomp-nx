@@ -685,7 +685,7 @@ static void *load_worker(void *arg) {
 static void start(void *(*fn)(void *), job_t *j) {
     pthread_t t;
     pthread_create(&t, NULL, fn, j);
-    pthread_detach(t);
+    int rc = pthread_detach(t); fprintf(stderr, "[savestate] pthread_detach rc %d\n", rc); fflush(stderr);   /* 0; nx.log shows it on the Switch (Q-M3-1) */
 }
 
 static void slot_note(int k) {

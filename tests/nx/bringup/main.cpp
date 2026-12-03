@@ -29,6 +29,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <pthread.h>
+#include <system_error>
+#include <thread>
 
 #include <switch.h>
 
@@ -184,6 +187,38 @@ void check_cores()
         if (core == 1) on1 = on;
     }
     check(on1 == 1, "core 1 test thread ran (on processor %d)", on1);
+}
+
+// ---- detached threads (M3 task 1; Q-M3-1) ----------------------------------------------------------------------
+// libsysbase's pthread_detach returned ENOSYS and std::thread::detach() threw (and aborted) until nx_thread_detach.c
+// defined __syscall_thread_detach. The bring-up has no thread registry or pump reaper, so the reap is done by hand here
+// with the join the game's pump does (it returns at once for an ended thread, closes the handle and frees the Thread).
+void *detach_probe(void *arg)
+{
+    static_cast<std::atomic<int> *>(arg)->store(1);
+    return nullptr;
+}
+
+void check_detach()
+{
+    static std::atomic<int> ran_std, ran_pt;
+    bool threw = false;
+    try {
+        std::thread([] { ran_std.store(1); }).detach();
+    } catch (const std::system_error &e) {
+        threw = true;
+        nx_logf("bringup: std::thread::detach threw: %s (code %d)", e.what(), e.code().value());
+    }
+    pthread_t t;
+    const int crc = pthread_create(&t, nullptr, detach_probe, &ran_pt);
+    const int drc = crc == 0 ? pthread_detach(t) : -1;
+    nx_logf("bringup: pthread_create rc %d, pthread_detach rc %d", crc, drc);
+    svcSleepThread(300ull * 1000 * 1000);
+    const int jrc = crc == 0 ? pthread_join(t, nullptr) : -1;   // the reap: the thread ended long ago, so it returns at once
+    nx_logf("bringup: pthread_join (reap) of the detached thread rc %d", jrc);
+    check(!threw && drc == 0 && jrc == 0 && ran_std.load() == 1 && ran_pt.load() == 1,
+          "detach: std::thread detach %s, pthread_detach rc %d, both ran %d/%d, reaped by join rc %d", threw ? "threw" : "returned",
+          drc, ran_std.load(), ran_pt.load(), jrc);
 }
 
 // ---- guest window -----------------------------------------------------------------------------------------------
@@ -485,6 +520,7 @@ int main(int argc, char **argv)
             focus_name((int)appletGetFocusState()));
 
     check_cores();
+    check_detach();
     check_guest_window();   // registers the window release (atexit) before the audio opens
     const bool audio = open_audio();
 

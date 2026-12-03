@@ -335,9 +335,15 @@ v2.0.10-85-gba9ce19 (rounds 3 and 4, below).
   dialog.
 - **Save folder:** FFNx needs `game/save` to exist (`COULD NOT CHANGE TO DIRECTORY C:\FF7\save`
   otherwise). It is now made at startup and by `stage_sd.py`.
-- **Known gap (→ M3/M4):** `std::thread::detach()` aborts on the Switch. libounce's
-  `pthread_detach` returns ENOSYS, and libstdc++ throws `system_error`. FFNx's mod scans and
-  ff7_hext's delayed patches detach threads, so they will abort once a mod profile exists.
+- **Detached threads (M3 task 1):** libsysbase's `pthread_detach` returned ENOSYS (libounce defines no
+  `__syscall_thread_detach`), so `std::thread::detach()` aborted. `nx_thread_detach.c` defines the hook: it
+  marks the registry entry `detached` and touches nothing else (the thread still runs on its `Thread`). The
+  main thread's pump joins each detached thread that has ended, every 100 ms (`nx_exit_reap_detached`): the
+  join closes the handle and frees the struct, the wrapped `threadClose` drops the entry, and `nx: reaped N
+  detached thread(s)` is logged at most once a second. So detached threads never reach the registry's 256 cap
+  (which would force `svcExitProcess`). The hook's signature is inferred from libsysbase's tail call
+  (PROVISIONAL until Q-M3-1). Static destructors never run at exit: `__libc_fini_array` is discarded by
+  `--gc-sections`; only atexit handlers do.
 - **Mac host caps:** builds and tests run back-burner by default (`tools/caps.sh`: 3 jobs at
   background QoS). For full speed, use `FF7NX_FOREGROUND=1 FF7NX_JOBS=10`.
 

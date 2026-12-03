@@ -12,7 +12,21 @@ build covers it).
 
 ## Open
 
-(none yet: the M3 work is being planned)
+### Q-M3-1: detached threads (`pthread_detach` hook)
+
+Status: **open**. Verifies the `__syscall_thread_detach` signature assumption (platform map E.3).
+
+- **Build:** the bring-up NRO (`bash tools/nx/build_switch2.sh --bringup`, staged to `build/nx-stage`), version
+  string from its NACP ("ff7-recomp-nx bring-up" 0.2.0, git describe of the M3 task 1 commit).
+- **env.txt:** no new settings (the defaults).
+- **Steps:** launch the bring-up NRO from hbmenu and let it run to its normal end (the pad and tone checks are
+  optional for this entry).
+- **Should see:** no abort at startup; the run reaches "bringup done".
+- **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/nx.log`): `bringup: pthread_create rc 0, pthread_detach rc 0`,
+  `bringup: pthread_join (reap) of the detached thread rc 0` and `[check] PASS detach`. A `pthread_detach rc 88` means
+  the hook was not linked; a crash or abort in the check means the signature is wrong. For the game NRO (any later
+  run that detaches, such as a state save): `[savestate] pthread_detach rc 0` in ff7.log and `nx: reaped N detached
+  thread(s)` in nx.log.
 
 ## Done
 

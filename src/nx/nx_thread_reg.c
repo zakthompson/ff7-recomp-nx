@@ -91,6 +91,30 @@ int nx_thread_reg_mark_parked(nx_thread_reg *r, uint32_t handle)
     return found;
 }
 
+int nx_thread_reg_mark_detached(nx_thread_reg *r, const void *thread)
+{
+    int found = 0;
+    lock(r);
+    for (int i = 0; i < r->n; i++)
+        if (r->rec[i].thread == thread) {
+            r->rec[i].detached = 1;
+            found = 1;
+            break;
+        }
+    unlock(r);
+    return found;
+}
+
+int nx_thread_reg_reapable(nx_thread_reg *r, void **out, int max, int (*ended)(const nx_thread_rec *))
+{
+    int n = 0;
+    lock(r);
+    for (int i = 0; i < r->n && n < max; i++)
+        if (r->rec[i].detached && ended(&r->rec[i])) out[n++] = r->rec[i].thread;
+    unlock(r);
+    return n;
+}
+
 int nx_thread_reg_snapshot(nx_thread_reg *r, nx_thread_rec *out, int max, int *overflow)
 {
     lock(r);

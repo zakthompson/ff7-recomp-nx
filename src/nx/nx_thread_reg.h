@@ -20,6 +20,7 @@ typedef struct {
     uint64_t tid;                         /* svcGetThreadId at creation: a reused handle is not this thread */
     uint64_t creator[NX_THREAD_CALLERS];  /* return addresses (NRO offsets) up the creating call chain */
     uint64_t entry;                       /* its entry (pthread start routine when made through pthread_create) */
+    int detached;                         /* pthread_detach was called on it (nx_thread_detach.c): the pump joins it once it ended */
     int parked;                           /* it posted or joined an exit and waits for the way out (nx_exit.c) */
 } nx_thread_rec;
 
@@ -49,6 +50,12 @@ int nx_thread_reg_add(nx_thread_reg *r, const nx_thread_rec *rec);
 int nx_thread_reg_remove(nx_thread_reg *r, const void *thread);
 /* 1 when the thread with this handle was there (marked parked), else 0. */
 int nx_thread_reg_mark_parked(nx_thread_reg *r, uint32_t handle);
+/* 1 when the thread was there (marked detached), else 0. */
+int nx_thread_reg_mark_detached(nx_thread_reg *r, const void *thread);
+/* Copies up to max detached entries (their Thread pointers) whose thread has ended, as ended(rec) says (it runs with
+ * the lock held: a quick kernel query, no allocation). The caller joins them, which closes the handle and removes the
+ * entry. Returns how many were copied. */
+int nx_thread_reg_reapable(nx_thread_reg *r, void **out, int max, int (*ended)(const nx_thread_rec *));
 /* Copies up to max entries in registration order; *overflow is 1 when entries were left out or the registry ever
  * overflowed. Returns how many were copied. */
 int nx_thread_reg_snapshot(nx_thread_reg *r, nx_thread_rec *out, int max, int *overflow);

@@ -21,6 +21,9 @@ extern "C" {
 /* The pump (main thread): 1 and *code when another thread asked to exit. */
 int nx_exit_pending(int *code);
 
+/* The pump: joins the detached threads (pthread_detach, nx_thread_detach.c) that have ended; returns how many. */
+int nx_exit_reap_detached(void);
+
 /* nx_main: the game thread's handle (the engine's and bgfx's API thread, where the teardown may run). */
 void nx_exit_set_game_thread(uint32_t handle);
 
