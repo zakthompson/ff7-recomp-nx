@@ -5,6 +5,7 @@
 #include "ff7_boot.h"
 #include "ff7_pad_common.h"
 #include "nx_display.h"
+#include "nx_frames.h"
 #include "nx_guest_window.h"
 #include "nx_log.h"
 #include "nx_pad_map.h"
@@ -16,6 +17,8 @@
 /* The game's audio while parked (src/hle/ff7_dsound.c, FFNx's audio.cpp), as the Android layer uses them. */
 extern void ff7_dsound_suspend(int on) __attribute__((weak));
 extern void ff7r_ffnx_audio_suspend(int on) __attribute__((weak));
+/* The game's driver mode (src/ffnx_port/test_title.cpp); absent in the bring-up NRO (no FFNx there): mode -1. */
+extern int ff7_current_mode(void) __attribute__((weak));
 /* Applet messages (focus, operation mode, exit request) are pumped by nx_main.c's main thread, the only caller of
  * appletMainLoop: the park below and a display-size change both depend on that pump to refresh what
  * appletGetFocusState and nwindowGetDimensions read. The game thread only reads. */
@@ -66,6 +69,7 @@ void *ff7_platform_window(int *width, int *height)
 void *ff7_platform_frame_window(void)
 {
     platform_init();
+    nx_frames_tick(ff7_current_mode ? ff7_current_mode() : -1);
     nx_focus_action a = nx_focus_step(&g_parked, (int)appletGetFocusState());
     if (a == NX_PARK) {
         nx_logf("nx: in the background (HOME menu or sleep): game paused");

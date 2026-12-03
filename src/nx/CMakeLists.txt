@@ -36,7 +36,7 @@ target_compile_options(nx_entry PRIVATE -O1 -g -Wall -Werror)
 # g_mem_base/guest_mem_window_size/guest_mem_os_release (pcrecomp), and the weak ff7_dsound_suspend /
 # ff7r_ffnx_audio_suspend. The game NRO gets them from ff7_core (which calls back into this library: a link group);
 # the bring-up NRO from nx_bringup_rt below.
-add_library(nx_game_platform STATIC nx_platform.c nx_pad_map.c nx_display.c nx_guest_window.c)
+add_library(nx_game_platform STATIC nx_platform.c nx_frames.c nx_pad_map.c nx_display.c nx_guest_window.c)
 target_include_directories(nx_game_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
                            PRIVATE "${FF7_ROOT}/src/host" "${RT}/recomp32")
 target_compile_definitions(nx_game_platform PRIVATE ${FF7_GUEST_DEFS})
@@ -126,7 +126,7 @@ if(FF7NX_GAME)
   # nx_platform.c reaches the game's audio-suspend hooks through weak references, which pull no archive member in:
   # named here, their objects are linked (or the link fails), so the focus park never finds them missing.
   target_link_options(ff7-recomp-nx PRIVATE
-    "LINKER:--require-defined=ff7_dsound_suspend" "LINKER:--require-defined=ff7r_ffnx_audio_suspend"
+    "LINKER:--require-defined=ff7_dsound_suspend" "LINKER:--require-defined=ff7r_ffnx_audio_suspend" "LINKER:--require-defined=ff7_current_mode"
     "LINKER:-Map=${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.map")
   # Every process exit runs on the main thread (M2-R30): exit, _exit and abort, from any object or archive member,
   # reach nx_exit.c's __wrap_* first; off the main thread they are handed to nx_main's pump. Every thread is

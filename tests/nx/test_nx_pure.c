@@ -2,6 +2,7 @@
 #include "nx_pure.h"
 #include "nx_pad_map.h"
 #include "nx_display.h"
+#include "nx_frames.h"
 #include "nx_files.h"
 #include "nx_exit_handoff.h"
 #include "nx_thread_reg.h"
@@ -529,6 +530,39 @@ static int test_boot_texts_two_sentences(void)
     return 0;
 }
 
+static int test_frames(void)
+{
+    static nx_frames f;
+    char buf[256];
+    /* frames_p99 */
+    nx_frames_reset(&f);
+    for (int i = 0; i < 99; i++) nx_frames_add(&f, 16600, 1);
+    nx_frames_add(&f, 40000, 1);
+    CHECK(f.nmodes == 1 && f.n[0] == 100 && f.over25[0] == 1);
+    CHECK(nx_frames_line(&f, 0, buf, sizeof buf) > 0);
+    CHECK(strstr(buf, "p99 16.6ms") && strstr(buf, "max 40.0ms"));
+    /* frames_modes_separate */
+    nx_frames_reset(&f);
+    nx_frames_add(&f, 16600, 1);
+    nx_frames_add(&f, 33300, 2);
+    CHECK(f.nmodes == 2);
+    CHECK(nx_frames_line(&f, 0, buf, sizeof buf) > 0 && strstr(buf, "mode 1 n 1"));
+    CHECK(nx_frames_line(&f, 1, buf, sizeof buf) > 0 && strstr(buf, "mode 2 n 1"));
+    CHECK(nx_frames_line(&f, 2, buf, sizeof buf) == 0);
+    /* frames_line_format: 3 frames of mode 3: 8 ms, 16.6 ms, 30 ms */
+    nx_frames_reset(&f);
+    nx_frames_add(&f, 8000, 3);
+    nx_frames_add(&f, 16600, 3);
+    nx_frames_add(&f, 30000, 3);
+    CHECK(nx_frames_line(&f, 0, buf, sizeof buf) > 0);
+    CHECK(strcmp(buf, "nx: frames: mode 3 n 3 p50 16.6ms p99 30.0ms max 30.0ms >25ms 1 (1/1/0/1/0/0 buckets)") == 0);
+    /* the ninth mode is dropped and counted, not a crash */
+    nx_frames_reset(&f);
+    for (int m = 0; m < NX_FRAMES_MODES + 1; m++) nx_frames_add(&f, 1000, m);
+    CHECK(f.nmodes == NX_FRAMES_MODES && f.dropped == 1);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -557,6 +591,7 @@ int main(void)
     fails += test_heap_restore_skipped_after_failed_release();
     fails += test_static_fatal_after_main_routes_to_main();
     fails += test_boot_texts_two_sentences();
+    fails += test_frames();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }

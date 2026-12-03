@@ -56,6 +56,23 @@ Task 3 fix round 1: the park watchdog must not end the process under the dialog)
   `nx: exit (logs closed, marker removed)`; and NO `exit on the main thread has not finished` line. ff7.log shows
   `[nx-test] FF7_TEST_FATAL=1: ...`. Remove the setting afterwards.
 
+### Q-M3-3: 60 FPS frame-time evidence (M3-R2)
+
+Status: **open**. Reads the per-mode frame-time log (M3 Task 4) against the 60 FPS criterion.
+
+- **Build:** the game NRO (`bash tools/nx/build_switch2.sh --game`, staged to `build/nx-stage`), version string as
+  shown in nx.log at boot.
+- **env.txt:** nothing extra.
+- **Steps:** handheld: launch the game and play about 2 minutes: walk around a field, enter one battle (fight a few
+  turns), open the menu for a while. If at the dock, do the same docked (a second run).
+- **Should see:** smooth 60 FPS. M3-R2 passes when, per mode, p99 frame time is at most 20 ms and under 1% of frames
+  are above 25 ms.
+- **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/nx.log`): one `nx: frames: mode M n N p50 .. p99 .. max ..
+  >25ms K (b0/b1/b2/b3/b4/b5 buckets)` line per game mode every 5 s (buckets: <8.4, <16.8, <25, <33.4, <50, >=50 ms);
+  `ouncevk: present/acquire/submit count .. total .. max ..` lines beside them; at the first window
+  `nwindowGetPresentInterval` and `vi2QueryDisplayRefreshRate` read-backs. If the criterion fails, the result also
+  sets Task 13's resolution-scale decision (a shortfall a setting can fix is fixed in M3; anything else goes to M5).
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".
