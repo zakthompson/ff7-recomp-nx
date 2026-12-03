@@ -15,6 +15,8 @@ stage writes <out>/sd/, laid out as the SD card's root (docs/NX_NOTES.md, the M2
                                            (GameInstall.writeFfnxToml, at its defaults) and M2's console settings
     FFNx.*.toml, lighting/config.toml      FFNx's data tables and its lighting table, as the Android launcher
     save/                                  the game's save folder, empty (the NRO makes it if a sync never sent it)
+The NRO writes its own logs to ff7-recomp-nx/logs/ on the card (nx.log, ff7.log, ff7.prev.log, crash.txt), except
+FFNx.log, which FFNx writes to its working folder: ff7-recomp-nx/game/FFNx.log.
 The install is the Steam release of FINAL FANTASY VII (app 3837340) and is only read. Staging is incremental: a file
 whose size and mtime match its staged copy is not copied again.
 

@@ -71,9 +71,13 @@ void OutputDebugStringA(LPCSTR s) { fputs(s, stderr); }
 DWORD timeGetTime(void) { return GetTickCount(); }
 MMRESULT timeBeginPeriod(UINT) { return 0; }
 MMRESULT timeEndPeriod(UINT) { return 0; }
-// Multimedia timers: FFNx's sfx uses one for fades. A detached thread per timer that
-// calls back on schedule (periodic or once) until killed. g_timer_threads counts the threads
-// still running, so the teardown (ff7_ffnx_teardown below) can wait for them to end.
+// Multimedia timers, for FFNx code that calls timeSetEvent/timeKillEvent (mmsystem.h). FFNx's
+// sources set none today: sfx.cpp's only call is a timeKillEvent of the game's own sfx timer
+// handle, which the game made through the guest's winmm shim (src/hle/ff7_winmm.c), not here,
+// so this table has no such id and that call is a no-op. Kept for upstream code that sets one: a
+// detached thread per timer that calls back on schedule (periodic or once) until killed.
+// g_timer_threads counts the threads still running, so the teardown (ff7_ffnx_teardown below)
+// can wait for them to end.
 struct mm_timer { UINT id, delay; LPTIMECALLBACK cb; DWORD_PTR user; UINT flags; volatile bool alive; };
 static std::mutex g_timer_lock;
 static mm_timer *g_timers[64];

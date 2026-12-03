@@ -13,7 +13,15 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   `450 failed to open file` on RETR. The console's clock was about 7 s ahead of the Mac's.
 - **Test loop**: Claude builds the program, uploads it with `tools/nx/ftp.py`, and says what to
   test. Zak launches it from the homebrew menu (in title takeover) and says when FTP is back
-  up. Claude then reads the logs from `/ff7-recomp-nx/logs/`.
+  up. Claude then reads the logs from `/ff7-recomp-nx/logs/`, and FFNx.log from
+  `/ff7-recomp-nx/game/`.
+- **Where the logs are on the SD card:** `sdmc:/ff7-recomp-nx/logs/` holds `nx.log` (the
+  platform's lines, fsynced per line), `ff7.log` (the game's stdout and stderr; the previous
+  run's is `ff7.prev.log`), `crash.txt` (the previous run's error report, when there was one)
+  and the `running` marker while the program runs. **FFNx.log is in
+  `sdmc:/ff7-recomp-nx/game/`**, not in `logs/`: FFNx opens it in its working folder (the game
+  folder), as upstream does. The M2 plan's SD layout lists it under `logs/`; the plan is wrong
+  there.
 
 ## Testing
 
@@ -98,8 +106,17 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
   Fix (`test_title.cpp`): once the credits' music is playing (FFNx channel 0) the test presses
   Start once a second until the credits end, as a player and `quickboot.cpp` do (logged as
   `[nx-test] credits: music 95 playing after <ms> ms; pressing Start to go to the title`; with no
-  music 20 s into the credits it presses anyway and the runner fails the music check). The title
+  music 40 s into the credits it presses anyway and the runner fails the music check). The title
   comes ~13 s after the start.
+- **Load-sensitive runs (final review).** On a loaded Mac the logos (part of `MODE_CREDITS`)
+  took over 20 s; the old 20 s no-music fallback then pressed Start through them, the credits'
+  Prelude started only as the presses skipped it, and three runs in a row ended `cursor 1 -> 1`
+  (exit 3), though FFNx.log had the Prelude's `playMusic`. Fixes (`test_title.cpp`): music is
+  sampled on both channels from the first frame and remembered (a track that played only
+  briefly counts); the fallback waits 40 s; and a Down press that leaves the cursor where it was
+  is tried again, logged (`[nx-test] the cursor is still 1 500 ms after Down press 1 of 5:
+  pressing Down again`), up to 5 presses. A passing run's output is unchanged: one press,
+  `cursor 1 -> 0`.
 - **The title opens on Continue, and a 250 ms Down moved the cursor twice.** The cursor is 1
   when the title appears (no save files), and the menu repeats a held direction after ~150 ms
   (9 frames at 60 FPS) and wraps: Down held 250 ms went 1 -> 0 -> 1 (`cursor 1 -> 1`, exit 3).
@@ -187,32 +204,70 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
     registers), so every path into the teardown is watched, test_title's direct call included.
   - The registry drops a thread only after its `threadClose` succeeded. Its lock is a libnx
     `Mutex` on the Switch: waiters sleep, and the holder inherits their priority.
-  - **The way out:** at log close (the last atexit handler), the parked threads see a "leaving"
-    flag (polled every 10 ms) and call `threadExit`. Main waits for each (300 ms) and closes it,
-    which unmaps its stack (the game thread's handle is `nx_main`'s `th`). Main then checks
-    every remaining thread's handle and logs the inventory and the decision:
+  - **The way out:** the threads are counted BEFORE anything is given back (final review M-a).
+    The guest window's atexit handler (and the heap restore's, should it run first) calls
+    `nx_exit_before_release` first, right after the audio close. The parked threads see a
+    "leaving" flag (polled every 10 ms) and call `threadExit`. Main waits for each (300 ms) and
+    closes it, which unmaps its stack (the game thread's handle is `nx_main`'s `th`). Main then
+    checks every remaining thread's handle and logs the inventory and the decision:
     `nx: exit: all N thread(s) made have ended ... -> return to hbloader`, or each thread still
-    running and `-> svcExitProcess (HOME menu)`.
+    running and `-> svcExitProcess (HOME menu)`. With a thread still running (a handed-off
+    `abort`, which skips the teardown, or an exit from a thread other than the game thread,
+    which leaves the game thread running lifted code), the process ends right there with
+    `svcExitProcess`: the window is not unmapped under a running thread and the heap is not
+    restored, so the log ends with the decision instead of a crash report. So in nx.log the
+    inventory and the decision now come before `atexit: guest window release begins`.
   - Going back to the loader, ended but unclosed threads (detached pthreads) are closed too, so
-    no stack stays mapped. `__wrap__exit` follows the decision. `_exit`/`abort` straight on main
-    decide there, without logging.
+    no stack stays mapped. This takes the registry's `Thread` pointers, assuming each owner keeps
+    its `Thread` until it closes it (`nx_exit.c`, final review M-b).
+  - **`__wrap__exit` gives everything back first (final review I1).** Whichever path reaches it
+    (exit's handlers already ran, or `_exit`/`abort` straight on main, which decide there
+    without logging the inventory, including one during static initialisation), it follows the
+    decision and, going back to the loader, runs `nx_exit_finish` (`nx_thread_reg.c`, tested on
+    the Mac): the guest window's release, then the heap restore. Both are idempotent (after
+    exit's handlers they are done already). If either fails, the process ends with
+    `svcExitProcess` instead of handing the loader a shrunk heap.
   - `nx_log_close` is idempotent across threads (atomic exchange). audren's close waits at most
     1 s for its feeder.
 - **Save folder:** `game/save` (the game's `C:\FF7\save`) is made by `stage_sd.py stage` and,
   when missing, by the NRO at start (logged): an FTP sync sends files only.
+- **A refused launch says so before static initialisation (final review I1).** FFNx's
+  file-scope statics map the guest window during static initialisation, before main. A launch
+  that can't work (applet mode, `SystemResourceSizeTotal` 0, a failed heap split) used to fail
+  there, in `guest_mem_init`, with no message, and return to hbmenu with the loader's heap still
+  short by ~5.9 GB. Now `nx_main.c`'s `refuse_early`, a constructor at priority 200 (after
+  libounce's malloc set-up at 101, before every default-priority constructor: libounce's
+  `switch.ld` sorts `.init_array` by priority), asks `nx_launch_refusal_now`. On a refusal it
+  runs `nx_startup`, which logs and shows the launch-problem text (hold R while starting a game)
+  through `nx_fatal`; the exit gives the heap back. A fine launch leaves it at once.
 - **Logs before main and FFNx.log:**
   - A failure in FFNx's guest static block (static initialisation, before `nx_startup` opens
-    nx.log) appends one fsynced line with its rc to `nx.log` before aborting. The next boot's
-    header follows that line.
-  - `nx_log_sync_game` fsyncs FFNx.log too, every second from the pump.
+    nx.log) appends one fsynced line with its rc to `nx.log`. The next boot's header follows
+    that line. Then `nx_fatal_before_main` (`nx_launch.c`) shows a message the same way as
+    `nx_fatal` (the launch refusal's text when there is one, else `ff7-recomp-nx could not
+    start: <what> (rc N)`) and calls `_exit(1)`: no static destructor runs, and
+    `__wrap__exit` releases the window and restores the heap before going back to the loader.
+  - FFNx.log is in the game folder (`sdmc:/ff7-recomp-nx/game/FFNx.log`), not in `logs/`.
+    `nx_log_sync_game` fsyncs it too, every second from the pump.
 - **Exit order:** atexit is last-in, first-out. The handlers are registered in this order:
-  1. `nx_startup` registers `nx_log_close`, then the heap restore.
-  2. The guest window's release comes next. `nx_main` registers it right after `nx_startup`,
-     because FFNx's guest static block already mapped the window during static initialisation.
-     `ff7_boot_and_run`'s `ff7_platform_guest_window_ready` registers it if not.
-  3. The game's `DirectSoundCreate` opens audren, which registers its close.
+  1. `nx_startup` registers `nx_log_close`, the heap restore, then the guest window's release
+     (right after the heap restore, so every fatal from there on releases the window first;
+     FFNx's guest static block mapped it before main). `ff7_platform_guest_window_ready` and
+     the bring-up's own call find it registered and do nothing more.
+  2. The game's `DirectSoundCreate` opens audren, which registers its close.
 
-  So exit runs: audio close, window release, heap restore, logs closed.
+  So exit runs: audio close, the threads counted (the decision), window release, heap restore,
+  logs closed.
+- **A boot failure says what failed (final review I2).** `ff7_boot_and_run` returns a host
+  code when the boot fails before the game's entry runs (`ff7_boot.h`: 66 the game folder, 70
+  the game's memory, 71 `ff7_en.exe` could not be mapped, 72 FFNx refused the exe);
+  `ff7_boot_game_started` tells that apart from the game's own exit code. The game thread's
+  teardown runs as usual; then main logs `nx: the game did not start: boot error N (<what>)`
+  and shows `nx_boot_failure_message`'s text (`nx_pure.c`, tested on the Mac) through
+  `nx_fatal`: what failed, the code, and what to do (for 72: not the Steam edition's 1.02 US
+  `ff7_en.exe`; copy it again with the stage step; details in `game/FFNx.log`). A wrong exe
+  passes `nx_first_missing`, which only checks that the file exists. A game exit shows no
+  dialog.
 - **Game files check:** before the game thread starts, `nx_first_missing` (`nx_files.c`) checks
   for `ff7_en.exe`, `data/lang-en/kernel/KERNEL.BIN`, `data/menu`, `data/sound/audio.dat`,
   `shaders/FFNx.flat.vk.vert` and `FFNx.toml`, in any case. A missing one gives
