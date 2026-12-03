@@ -40,9 +40,24 @@ vec3 ff7rCrtMask(vec2 frag, float shadow, float dark, float light)
 	return m;
 }
 
-vec3 ff7rCrtStyled(vec2 uv, vec2 frag, float style)
+vec2 ff7rCrtWarp(vec2 uv, vec2 warp)
 {
-	// 2: curved TV (shadow mask), 3: flat sharp monitor (aperture grille), 4: soft TV
+	// the tube's curvature: the picture bulges out towards its corners
+	vec2 pos = uv * 2.0 - vec2_splat(1.0);
+	pos *= vec2(1.0 + pos.y * pos.y * warp.x, 1.0 + pos.x * pos.x * warp.y);
+	return pos * 0.5 + vec2_splat(0.5);
+}
+
+float ff7rCrtVignette(vec2 pos)
+{
+	// a tube's darker edges and corners
+	return pow(clamp(16.0 * pos.x * pos.y * (1.0 - pos.x) * (1.0 - pos.y), 0.0, 1.0), 0.18);
+}
+
+vec3 ff7rCrtStyled(vec2 uv, vec2 frag, float style, float curve, float vignette)
+{
+	// 2: TV (shadow mask), 3: flat sharp monitor (aperture grille), 4: soft TV
+	// #114 follow-up: curvature and vignette are switches of their own (FSHDRFlags.w: 1, 2)
 	vec2 ts = vec2(textureSize(tex_0, 0));
 	vec2 res = vec2(floor(240.0 * ts.x / ts.y + 0.5), 240.0);
 	vec2 warp = vec2(1.0 / 32.0, 1.0 / 24.0);
@@ -51,15 +66,13 @@ vec3 ff7rCrtStyled(vec2 uv, vec2 frag, float style)
 	vec3 mask = ff7rCrtMask(frag, 1.0, 0.5, 1.5);
 	float boost = 1.5;
 	if (style > 2.5 && style < 3.5) {
-		warp = vec2_splat(0.0); hardScan = -12.0; hardPix = -4.0;
+		warp = vec2(1.0 / 48.0, 1.0 / 36.0); hardScan = -12.0; hardPix = -4.0;
 		mask = ff7rCrtMask(frag, 0.0, 0.6, 1.4); boost = 1.6;
 	} else if (style > 3.5) {
 		warp = vec2(1.0 / 48.0, 1.0 / 36.0); hardScan = -5.0; hardPix = -1.5;
 		mask = ff7rCrtMask(frag, 1.0, 0.75, 1.25); boost = 1.15;
 	}
-	vec2 pos = uv * 2.0 - vec2_splat(1.0);
-	pos *= vec2(1.0 + pos.y * pos.y * warp.x, 1.0 + pos.x * pos.x * warp.y);
-	pos = pos * 0.5 + vec2_splat(0.5);
+	vec2 pos = curve > 0.5 ? ff7rCrtWarp(uv, warp) : uv;
 	if (pos.x < 0.0 || pos.x > 1.0 || pos.y < 0.0 || pos.y > 1.0) return vec3_splat(0.0);
 	vec2 cell = floor(pos * res);
 	vec2 d = pos * res - cell - vec2_splat(0.5);   // from the cell's centre, -0.5 to 0.5
@@ -68,7 +81,8 @@ vec3 ff7rCrtStyled(vec2 uv, vec2 frag, float style)
 	float side = d.y < 0.0 ? -1.0 : 1.0;
 	vec3 col = ff7rCrtLine(cell, res, w) * exp2(hardScan * d.y * d.y)
 	         + ff7rCrtLine(cell + vec2(0.0, side), res, w) * exp2(hardScan * (1.0 - abs(d.y)) * (1.0 - abs(d.y)));
-	return sqrt(clamp(col * mask * boost, 0.0, 1.0));
+	col = sqrt(clamp(col * mask * boost, 0.0, 1.0));
+	return vignette > 0.5 ? col * ff7rCrtVignette(pos) : col;
 }
 
 """
@@ -77,15 +91,23 @@ vec3 ff7rCrtStyled(vec2 uv, vec2 frag, float style)
 CRT_BLOCK = (
     '\t// FF7Recomp: CRT filter (crt_filter): scanlines over the game\'s 240 lines, an\n'
     '\t// aperture-grille mask on the screen\'s pixels, a soft vignette.\n'
+    '\t// #114: FSHDRFlags.w: 1 curvature, 2 vignette (switches of their own, for every style)\n'
+    '\tfloat crtCurve = mod(FSHDRFlags.w, 2.0);\n'
+    '\tfloat crtVignette = FSHDRFlags.w > 1.5 ? 1.0 : 0.0;\n'
     '\tif (FSHDRFlags.z > 1.5) {\n'
-    '\t\tcolor.rgb = ff7rCrtStyled(v_texcoord0.xy, gl_FragCoord.xy, FSHDRFlags.z);   // #114\n'
+    '\t\tcolor.rgb = ff7rCrtStyled(v_texcoord0.xy, gl_FragCoord.xy, FSHDRFlags.z, crtCurve, crtVignette);   // #114\n'
     '\t} else if (FSHDRFlags.z > 0.0) {\n'
-    '\t\tfloat scan = 0.5 + 0.5 * cos(6.2831853 * v_texcoord0.y * 240.0);\n'
+    '\t\tvec2 cpos = v_texcoord0.xy;\n'
+    '\t\tif (crtCurve > 0.5) {\n'
+    '\t\t\tcpos = ff7rCrtWarp(cpos, vec2(1.0 / 48.0, 1.0 / 36.0));\n'
+    '\t\t\tcolor = (cpos.x < 0.0 || cpos.x > 1.0 || cpos.y < 0.0 || cpos.y > 1.0) ? vec4(0.0, 0.0, 0.0, 1.0) : texture2D(tex_0, cpos);\n'
+    '\t\t}\n'
+    '\t\tfloat scan = 0.5 + 0.5 * cos(6.2831853 * cpos.y * 240.0);\n'
     '\t\tcolor.rgb *= mix(0.68, 1.0, scan);\n'
     '\t\tfloat px = mod(gl_FragCoord.x, 3.0);\n'
     '\t\tvec3 mask = px < 1.0 ? vec3(1.0, 0.8, 0.8) : (px < 2.0 ? vec3(0.8, 1.0, 0.8) : vec3(0.8, 0.8, 1.0));\n'
-    '\t\tvec2 d = v_texcoord0.xy - vec2(0.5, 0.5);\n'
-    '\t\tcolor.rgb = clamp(color.rgb * mask * 1.3 * (1.0 - 0.3 * dot(d, d)), 0.0, 1.0);\n'
+    '\t\tvec2 d = cpos - vec2(0.5, 0.5);\n'
+    '\t\tcolor.rgb = clamp(color.rgb * mask * 1.3 * (crtVignette > 0.5 ? 1.0 - 0.3 * dot(d, d) : 1.0), 0.0, 1.0);\n'
     '\t}\n'
 )
 
@@ -613,26 +635,35 @@ EDITS = [
     # passed to the post shaders in FSHDRFlags.z (unused there): scanlines over the game's 240
     # lines, a light aperture-grille mask on the screen's pixels and a soft vignette.
     ('cfg.h', 'extern bool enable_ntscj_gamut_mode;\n',
-     'extern bool enable_ntscj_gamut_mode;\nextern bool crt_filter;   // FF7Recomp\nextern long crt_style;   // FF7Recomp (#114)\n'),
+     'extern bool enable_ntscj_gamut_mode;\nextern bool crt_filter;   // FF7Recomp\nextern long crt_style;   // FF7Recomp (#114)\n'
+     'extern bool crt_curvature;   // FF7Recomp (#114)\nextern bool crt_vignette;   // FF7Recomp (#114)\n'),
     ('cfg.cpp', 'bool enable_ntscj_gamut_mode;\n',
-     'bool enable_ntscj_gamut_mode;\nbool crt_filter;   // FF7Recomp\nlong crt_style;   // FF7Recomp (#114)\n'),
+     'bool enable_ntscj_gamut_mode;\nbool crt_filter;   // FF7Recomp\nlong crt_style;   // FF7Recomp (#114)\n'
+     'bool crt_curvature;   // FF7Recomp (#114)\nbool crt_vignette;   // FF7Recomp (#114)\n'),
     ('cfg.cpp', '\tenable_ntscj_gamut_mode = config["enable_ntscj_gamut_mode"].value_or(false);\n',
      '\tenable_ntscj_gamut_mode = config["enable_ntscj_gamut_mode"].value_or(false);\n'
      '\tcrt_filter = config["crt_filter"].value_or(false);   // FF7Recomp\n'
-     '\tcrt_style = config["crt_style"].value_or(0);   // FF7Recomp (#114): 0 classic, 1 curved TV, 2 sharp monitor, 3 soft TV\n'),
+     '\tcrt_style = config["crt_style"].value_or(0);   // FF7Recomp (#114): 0 classic, 1 TV, 2 sharp monitor, 3 soft TV\n'
+     '\tcrt_curvature = config["crt_curvature"].value_or(false);   // FF7Recomp (#114)\n'
+     '\tcrt_vignette = config["crt_vignette"].value_or(false);   // FF7Recomp (#114)\n'),
     ('renderer.cpp',
      '    internalState.FSHDRFlags = {\n'
      '        (float)internalState.bIsHDR,\n'
      '        (float)hdr_max_nits,\n'
-     '        NULL,\n',
+     '        NULL,\n'
+     '        NULL\n'
+     '    };\n',
      '    internalState.FSHDRFlags = {\n'
      '        (float)internalState.bIsHDR,\n'
      '        (float)hdr_max_nits,\n'
      '#ifdef FFNX_ANDROID\n'
      '        crt_filter ? 1.0f + (float)crt_style : 0.0f,   // FF7Recomp: the post shaders\' CRT filter and its style (#114)\n'
+     '        (crt_curvature ? 1.0f : 0.0f) + (crt_vignette ? 2.0f : 0.0f)   // FF7Recomp (#114): its curvature and vignette switches\n'
      '#else\n'
      '        NULL,\n'
-     '#endif\n'),
+     '        NULL\n'
+     '#endif\n'
+     '    };\n'),
     ('../misc/FFNx.post.frag', '\tgl_FragColor = color;\n', CRT_BLOCK + '\tgl_FragColor = color;\n'),
     ('../misc/FFNx.post.ntscj.frag', '\tgl_FragColor = color;\n', CRT_BLOCK + '\tgl_FragColor = color;\n'),
     ('../misc/FFNx.post.frag', 'void main()\n{\n', CRT_FUNCS + 'void main()\n{\n'),         # #114
