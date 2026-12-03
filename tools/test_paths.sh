@@ -10,6 +10,6 @@ CC="${CC:-clang}"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/external/pcrecomp/runtime/win32hle" -I"$ROOT/external/pcrecomp/runtime/recomp32" \
   -I"$ROOT/src/mods" -Dgetcwd=test_getcwd -Dstat=test_stat -Dopendir=test_opendir \
   -c "$ROOT/src/hle/ff7_paths.c" -o "$O/ff7_paths.o"
-"$CC" -O1 -g -Wall -Werror -c "$ROOT/tests/hle/test_paths.c" -o "$O/test_paths.o"
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -c "$ROOT/tests/hle/test_paths.c" -o "$O/test_paths.o"
 "$CC" "$O/ff7_paths.o" "$O/test_paths.o" -o "$O/test_paths"
 "$O/test_paths"

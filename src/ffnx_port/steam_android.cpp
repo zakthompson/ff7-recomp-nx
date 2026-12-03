@@ -7,9 +7,10 @@
 //   files/steam/pending.txt  appended here when FFNx unlocks one: "<API name>\t<unix time>";
 //                            the app sends these to Steam and clears them.
 //
-// The game runs in files/game, so the folder is ../steam.
+// The game runs in files/game, so the folder is <files>/steam (ff7_paths_parent).
 #include "steamworkssdk/steam_api.h"
 
+#include "ff7_paths.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -37,9 +38,9 @@ std::map<std::string, Ach> g_ach;
 void load() {
     if (g_loaded) return;
     g_loaded = true;
-    char cwd[512];
-    if (!getcwd(cwd, sizeof cwd)) return;
-    g_dir = std::string(cwd) + "/../steam";
+    char dir[600];
+    if (ff7_paths_parent(dir, sizeof dir, "steam") != 0) return;
+    g_dir = dir;
     mkdir(g_dir.c_str(), 0775);
     FILE *f = fopen((g_dir + "/state.txt").c_str(), "rb");
     if (!f) return;

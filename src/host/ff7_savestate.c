@@ -197,7 +197,12 @@ static void ss_paths(void) {
         return;
     }
     /* the process runs in <files>/game */
-    if (ff7_paths_parent(g_dir, sizeof g_dir, "savestates") != 0) snprintf(g_dir, sizeof g_dir, "savestates");
+    if (ff7_paths_parent(g_dir, sizeof g_dir, "savestates") != 0) {
+        /* no absolute place is known: the relative folder is inside game/, which is where a state
+         * would otherwise land unannounced */
+        snprintf(g_dir, sizeof g_dir, "savestates");
+        fprintf(stderr, "[savestate] cannot find the folder beside game/: states go in ./savestates (inside the game folder)\n");
+    }
     mkdir(g_dir, 0775);
 }
 #define SS_SLOTS 10

@@ -25,6 +25,9 @@ static std::string slurp(const std::string &p) {
 }
 static std::string as_str(const std::vector<uint8_t> &v) { return std::string(v.begin(), v.end()); }
 #include <sys/stat.h>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 #if defined(_WIN32)
 #include <direct.h>
 static void mkdir_one(const std::string &d) { _mkdir(d.c_str()); }
@@ -60,7 +63,9 @@ static void poke16(uint32_t va, uint16_t v) { g_mem[va] = v & 0xFF; g_mem[va + 1
 int main(int argc, char **argv) {
     ff7mods::set_memory_reader(fake_read);
     if (argc < 2) { std::printf("usage: test_mods <dir>\n"); return 2; }
-    const std::string dir = argv[1];
+    // absolute: a profile folder with no '/' has no parent ff7_paths_parent_from can name (no ".." paths)
+    char real[4096];
+    const std::string dir = realpath(argv[1], real) ? std::string(real) : std::string(argv[1]);
 #if defined(_WIN32)
     _putenv("FF7_MODS_PRUNE_SYNC=1");                  // unused mod cache folders go at once
 #else
@@ -349,6 +354,17 @@ int main(int argc, char **argv) {
     // ---- no profile: nothing redirected
     CHECK(ff7_mods_load((dir + "/missing.xml").c_str(), cache.c_str()) == 0);
     CHECK(ff7_mods_count() == 0 && redirect("data/field/raw.bin") == "<none>");
+
+    // ---- a profile in the working directory ("." has no parent to name): logged, not "..";
+    // the profile still loads, and what needs the parent (FFNx.toml, animations, cache limit) is skipped
+    {
+        char here[4096];
+        CHECK(getcwd(here, sizeof here) != nullptr);
+        CHECK(chdir(dir.c_str()) == 0);
+        CHECK(ff7_mods_load("profile_default.xml", cache.c_str()) == 0);
+        CHECK(ff7_mods_count() > 0 && redirect("data/textures/shared.png") == "from folder mod");
+        CHECK(chdir(here) == 0);
+    }
 
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

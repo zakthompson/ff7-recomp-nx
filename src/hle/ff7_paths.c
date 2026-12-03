@@ -84,27 +84,26 @@ int ff7_set_guest_cwd(const char *guest_path) {
     return 0;
 }
 
-/* <parent of dir>/<name>: dir with its last component removed ("sdmc:/ff7-recomp-nx/game" ->
- * "sdmc:/ff7-recomp-nx/<name>"), never "..", which has not been checked on Horizon's sdmc. 0, or -1
- * if dir has no parent component or the result does not fit in n bytes (out is then "").
- */
-int ff7_paths_parent_from(const char *dir, char *out, size_t n, const char *name) {
-    if (!out || !n) return -1;
-    out[0] = 0;
-    if (!dir || !name) return -1;
-    const char *slash = strrchr(dir, '/');
-    if (!slash) return -1;
-    size_t keep = (size_t)(slash - dir);   /* the parent, without its trailing '/' ("/game" -> "") */
-    int w = snprintf(out, n, "%.*s/%s", (int)keep, dir, name);
-    if (w < 0 || (size_t)w >= n) { out[0] = 0; return -1; }
-    return 0;
-}
-
 /* <parent of the process's working directory (the game folder)>/<name>. */
 int ff7_paths_parent(char *out, size_t n, const char *name) {
     char cwd[1024];
-    if (!getcwd(cwd, sizeof cwd)) { if (out && n) out[0] = 0; return -1; }
-    return ff7_paths_parent_from(cwd, out, n, name);
+    int rc = -1;
+    if (getcwd(cwd, sizeof cwd)) rc = ff7_paths_parent_from(cwd, out, n, name);
+    else { cwd[0] = 0; if (out && n) out[0] = 0; }
+    if (rc != 0) {
+        /* the features that read files beside game/ turn off on this: say so, once per name */
+        enum { SEEN_MAX = 16 };
+        static char seen[SEEN_MAX][48];
+        static int nseen;
+        int k = 0;
+        while (k < nseen && strncmp(seen[k], name ? name : "", sizeof seen[k] - 1)) k++;
+        if (k == nseen && nseen < SEEN_MAX) {
+            snprintf(seen[nseen++], sizeof seen[0], "%s", name ? name : "");
+            fprintf(stderr, "[paths] cannot place \"%s\" beside the game folder (cwd \"%s\"%s): the feature that reads it is off\n",
+                    name ? name : "(null)", cwd, cwd[0] ? "" : ", getcwd failed");
+        }
+    }
+    return rc;
 }
 
 /* "sdmc:/..." (Horizon's SD card), "usb:/...": a device prefix of two or more characters then

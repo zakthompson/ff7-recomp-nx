@@ -2,6 +2,7 @@
 // AddIROFilesToMappedFiles / AddFolderFilesToMappedFiles, VFile.cs MapFile) and AppCore's
 // Profile.GetRuntime, MS-PL.
 #include "mods.h"
+#include "../hle/ff7_paths.h"
 #include <sys/stat.h>
 #include <cctype>
 #include <chrono>
@@ -53,16 +54,14 @@ std::string join(const std::string &a, const std::string &b) {
     if (b.empty()) return a;
     return a.back() == '/' ? a + b : a + "/" + b;
 }
-// <parent of dir>/<name> by removing dir's last component, not by appending "..": a path with ".."
-// has not been checked on Horizon's sdmc (ff7_paths_parent does the same for the working directory;
-// this file also builds in host tests without the HLE). A one-component relative dir ("data") has
-// the working directory as its parent; only "." (the profile in the working directory) has none
-// to name, and ".." is the fallback there.
+// <parent of dir>/<name>, by removing dir's last component, not by appending "..": a path with ".."
+// has not been checked on Horizon's sdmc. Shares ff7_paths_parent_from with the engine. A profile dir
+// with no '/' has no parent we can name: logged, and "" (the callers skip what needs it).
 std::string sibling(const std::string &dir, const std::string &name) {
-    size_t s = dir.rfind('/');
-    if (s == 0) return "/" + name;
-    if (s != std::string::npos) return join(dir.substr(0, s), name);
-    return dir.empty() || dir == "." ? join("..", name) : name;
+    char buf[1100];
+    if (ff7_paths_parent_from(dir.c_str(), buf, sizeof buf, name.c_str()) == 0) return buf;
+    std::fprintf(stderr, "[mods] cannot place \"%s\" beside the mods folder \"%s\": use a profile path with a folder\n", name.c_str(), dir.c_str());
+    return std::string();
 }
 void mkdirs(const std::string &path) {
     for (size_t i = 1; i <= path.size(); i++) {
@@ -1261,13 +1260,16 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     // The mod.xml at a mod's root is metadata, never a game file.
     g.map.erase("mod.xml");
     const auto t_listed = std::chrono::steady_clock::now();
-    drop_interpolated_animations(sibling(base, "game"), sibling(base, "modanims.bin"));
+    {
+        const std::string game_dir = sibling(base, "game"), anim_cache = sibling(base, "modanims.bin");
+        if (!game_dir.empty() && !anim_cache.empty()) drop_interpolated_animations(game_dir, anim_cache);
+    }
     const auto t_end = std::chrono::steady_clock::now();
     auto ms = [](auto d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); };
     std::fprintf(stderr, "[mods] %zu mod(s), %zu game paths replaced (file lists %lld ms, animations %lld ms)\n",
                  g.mods.size(), g.map.size(), ms(t_listed - t_begin), ms(t_end - t_listed));
     prune_cache(g.cache, keep);
-    start_cache_limit(sibling(base, ""), g.cache, keep);
+    if (const std::string root = sibling(base, ""); !root.empty()) start_cache_limit(root, g.cache, keep);
     return 0;
 }
 

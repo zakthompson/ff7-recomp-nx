@@ -6,12 +6,12 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <stdlib.h>
 #include <unistd.h>
+#include "ff7_paths.h"
 
 const char *hle_host_path(const char *guest, char *buf, unsigned n);
 void ff7_restore_guest_cwd(const char *cwd);
-int ff7_paths_parent(char *out, size_t n, const char *name);
-int ff7_paths_parent_from(const char *cwd, char *out, size_t n, const char *name);
 
 /* ---- stubs ---- */
 const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n) { (void)rel; (void)buf; (void)n; return 0; }
@@ -41,7 +41,29 @@ static void expect_parent(const char *cwd, const char *name, size_t n, int want_
     if (!ok) fails++;
 }
 
+/* paths_parent_failure_logs: a failing ff7_paths_parent says so on stderr once per name (stderr is
+ * redirected to a file here and read back), and the pure _from stays silent. */
+static void check_failure_logs(void) {
+    char buf[8], text[1024] = "", tmpl[] = "/tmp/test_paths_errXXXXXX";
+    int fd = mkstemp(tmpl), saved = dup(2);
+    fflush(stderr);
+    dup2(fd, 2);
+    int rc1 = ff7_paths_parent(buf, sizeof buf, "boosters.txt");   /* /test/game: "/test/boosters.txt" does not fit */
+    int rc2 = ff7_paths_parent(buf, sizeof buf, "boosters.txt");
+    int rc3 = ff7_paths_parent(buf, sizeof buf, "quickboot.txt");
+    fflush(stderr);
+    dup2(saved, 2); close(saved); close(fd);
+    FILE *f = fopen(tmpl, "r");
+    size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0; text[n] = 0; if (f) fclose(f);
+    remove(tmpl);
+    int lines = 0; for (char *p = text; *p; p++) lines += *p == '\n';
+    int ok = rc1 == -1 && rc2 == -1 && rc3 == -1 && lines == 2 && strstr(text, "boosters.txt") && strstr(text, "/test/game") && strstr(text, "quickboot.txt");
+    printf("%s  paths_parent_failure_logs (%d lines)\n", ok ? "ok  " : "FAIL", lines);
+    if (!ok) { fails++; printf("%s", text); }
+}
+
 int main(void) {
+    check_failure_logs();
     expect_parent("/a/b/game", "boosters.txt", 64, 0, "/a/b/boosters.txt");                                  /* paths_parent_basic */
     expect_parent("sdmc:/ff7-recomp-nx/game", "boosters.txt", 64, 0, "sdmc:/ff7-recomp-nx/boosters.txt");   /* paths_parent_sdmc */
     expect_parent("/a/b/game", "boosters.txt", 16, -1, "");                                                 /* paths_parent_too_long */
