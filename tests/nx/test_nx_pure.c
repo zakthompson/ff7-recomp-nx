@@ -559,7 +559,9 @@ static int test_frames(void)
     nx_frames_add(&f, 30000, 3);
     CHECK(nx_frames_line(&f, 0, buf, sizeof buf) > 0);
     CHECK(strcmp(buf, "nx: frames: mode 3 n 3 p50 16.6ms p99 30.0ms max 30.0ms >25ms 1 (1/1/0/1/0/0 buckets)") == 0);
-    /* frames_log_stall_excluded: 60 Hz at 31.25 MHz; the window boundary frame, then 40 ms of logging */
+    /* frames_window_boundary: 60 Hz at 31.25 MHz; the window is due at the boundary frame, the next window starts at
+     * that frame's tick, and the game thread's formatting (1 ms here) lands in the next frame (no rebase past it: the
+     * fsync stall M3-R15 left out is now on the pump, final review I1) */
     {
         const uint64_t hz = 31250000, fr = hz / 60;
         nx_frames_clock c;
@@ -568,13 +570,14 @@ static int test_frames(void)
         uint64_t t = 1000;
         for (int i = 0; i < 301; i++) { t += fr; nx_frames_add(&f, nx_frames_clock_step(&c, t, hz), 1); }
         CHECK(nx_frames_window_due(&c, t, hz, 5));
-        const uint64_t after = t + hz / 25;   /* the logging took 40 ms */
         nx_frames_reset(&f);
-        nx_frames_clock_rebase(&c, after);
-        t = after + fr;
+        nx_frames_clock_rebase(&c, t);   /* the window frame's own tick */
+        t += fr + hz / 1000;              /* the next frame, plus 1 ms of formatting */
         nx_frames_add(&f, nx_frames_clock_step(&c, t, hz), 1);
-        CHECK(f.over25[0] == 0 && f.max_us[0] < 17000 && !nx_frames_window_due(&c, t, hz, 5));
-        CHECK(nx_frames_window_text(&f, 40000, buf, sizeof buf) > 0 && strstr(buf, "\nnx: frames: log took 40.0ms"));
+        CHECK(f.max_us[0] >= 17600 && f.max_us[0] < 17800 && !nx_frames_window_due(&c, t, hz, 5));
+        nx_frames_add(&f, 16600, 2);
+        CHECK(nx_frames_window_text(&f, buf, sizeof buf) > 0 && strstr(buf, "mode 1 n 1") && strstr(buf, "\nnx: frames: mode 2 n 1"));
+        CHECK(buf[strlen(buf) - 1] != '\n' && !strstr(buf, "took"));
     }
     /* a window over the sample store says so */
     nx_frames_reset(&f);
@@ -584,6 +587,66 @@ static int test_frames(void)
     nx_frames_reset(&f);
     for (int m = 0; m < NX_FRAMES_MODES + 1; m++) nx_frames_add(&f, 1000, m);
     CHECK(f.nmodes == NX_FRAMES_MODES && f.dropped == 1);
+    return 0;
+}
+
+/* The frame log's queue to the pump (final review I1): one producer, one consumer, 4 slots, oldest first; a full
+ * queue loses the window and the next slot queued says how many were lost. */
+static int test_frames_queue(void)
+{
+    static nx_frames_queue q;
+    memset(&q, 0, sizeof q);
+    CHECK(nx_frames_queue_front(&q) == NULL);   /* frames_queue_empty */
+    nx_frames_queue_pop(&q);                     /* popping an empty queue does nothing */
+    CHECK(nx_frames_queue_front(&q) == NULL);
+    /* frames_queue_order: two windows come out in order */
+    char *t = nx_frames_queue_begin(&q);
+    CHECK(t && t[0] == 0);
+    strcpy(t, "a\n");
+    CHECK(nx_frames_queue_front(&q) == NULL);   /* not visible before the commit */
+    nx_frames_queue_commit(&q);
+    t = nx_frames_queue_begin(&q);
+    CHECK(t && t[0] == 0);
+    strcpy(t, "b\n");
+    nx_frames_queue_commit(&q);
+    CHECK(nx_frames_queue_front(&q) && !strcmp(nx_frames_queue_front(&q), "a\n"));
+    nx_frames_queue_pop(&q);
+    CHECK(nx_frames_queue_front(&q) && !strcmp(nx_frames_queue_front(&q), "b\n"));
+    nx_frames_queue_pop(&q);
+    CHECK(nx_frames_queue_front(&q) == NULL);
+    /* frames_queue_full_loses_and_says: fill all slots; two more windows are lost; after one pop the next slot starts
+     * with the loss line */
+    for (int i = 0; i < NX_FRAMES_QSLOTS; i++) {
+        t = nx_frames_queue_begin(&q);
+        CHECK(t != NULL);
+        snprintf(t, NX_FRAMES_QTEXT, "w%d\n", i);
+        nx_frames_queue_commit(&q);
+    }
+    CHECK(nx_frames_queue_begin(&q) == NULL && nx_frames_queue_begin(&q) == NULL && q.lost == 2);
+    CHECK(!strcmp(nx_frames_queue_front(&q), "w0\n"));
+    nx_frames_queue_pop(&q);
+    t = nx_frames_queue_begin(&q);
+    CHECK(t && !strcmp(t, "nx: frames: 2 window(s) not logged: the pump was behind\n") && q.lost == 0);
+    strcat(t, "w4\n");
+    nx_frames_queue_commit(&q);
+    for (int i = 1; i < NX_FRAMES_QSLOTS; i++) {
+        char want[8];
+        snprintf(want, sizeof want, "w%d\n", i);
+        CHECK(nx_frames_queue_front(&q) && !strcmp(nx_frames_queue_front(&q), want));
+        nx_frames_queue_pop(&q);
+    }
+    CHECK(nx_frames_queue_front(&q) && strstr(nx_frames_queue_front(&q), "2 window(s) not logged") && strstr(nx_frames_queue_front(&q), "\nw4\n"));
+    nx_frames_queue_pop(&q);
+    CHECK(nx_frames_queue_front(&q) == NULL);
+    /* frames_queue_wraps: the counters run past the slot count many times */
+    for (int i = 0; i < 1000; i++) {
+        t = nx_frames_queue_begin(&q);
+        CHECK(t && t[0] == 0);
+        snprintf(t, NX_FRAMES_QTEXT, "%d", i);
+        nx_frames_queue_commit(&q);
+        CHECK(atoi(nx_frames_queue_front(&q)) == i);
+        nx_frames_queue_pop(&q);
+    }
     return 0;
 }
 
@@ -752,6 +815,7 @@ int main(void)
     fails += test_static_fatal_after_main_routes_to_main();
     fails += test_boot_texts_two_sentences();
     fails += test_frames();
+    fails += test_frames_queue();
     fails += test_rumble();
     fails += test_quickmenu_combo();
     fails += test_quickmenu_masks_pad();

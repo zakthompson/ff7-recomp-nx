@@ -74,9 +74,9 @@ int nx_frames_window_due(const nx_frames_clock *c, uint64_t now, uint64_t freq, 
     return (now - c->win_start) / freq >= seconds;
 }
 
-void nx_frames_clock_rebase(nx_frames_clock *c, uint64_t after_log) { c->last = c->win_start = after_log; }
+void nx_frames_clock_rebase(nx_frames_clock *c, uint64_t t) { c->last = c->win_start = t; }
 
-int nx_frames_window_text(const nx_frames *f, uint64_t last_log_us, char *buf, size_t n)
+int nx_frames_window_text(const nx_frames *f, char *buf, size_t n)
 {
     size_t len = 0;
     buf[0] = 0;
@@ -86,15 +86,49 @@ int nx_frames_window_text(const nx_frames *f, uint64_t last_log_us, char *buf, s
         len += (size_t)r;
         if (len + 1 < n) { buf[len++] = '\n'; buf[len] = 0; }
     }
-    if (last_log_us) {
-        const int r = snprintf(buf + len, n - len, "nx: frames: log took %.1fms", last_log_us / 1000.0);
-        if (r > 0 && (size_t)r < n - len) len += (size_t)r;
-    } else if (len && buf[len - 1] == '\n') buf[--len] = 0;
+    if (len && buf[len - 1] == '\n') buf[--len] = 0;
     return (int)len;
+}
+
+/* ---- the queue to the pump (one producer, one consumer; see nx_frames.h) ---- */
+
+char *nx_frames_queue_begin(nx_frames_queue *q)
+{
+    const uint32_t head = atomic_load_explicit(&q->head, memory_order_relaxed);   /* only this thread writes it */
+    const uint32_t tail = atomic_load_explicit(&q->tail, memory_order_acquire);   /* the pump is done with that slot */
+    if (head - tail >= NX_FRAMES_QSLOTS) { q->lost++; return NULL; }
+    char *t = q->text[head % NX_FRAMES_QSLOTS];
+    t[0] = 0;
+    if (q->lost) {
+        snprintf(t, NX_FRAMES_QTEXT, "nx: frames: %u window(s) not logged: the pump was behind\n", (unsigned)q->lost);
+        q->lost = 0;
+    }
+    return t;
+}
+
+void nx_frames_queue_commit(nx_frames_queue *q)
+{
+    const uint32_t head = atomic_load_explicit(&q->head, memory_order_relaxed);
+    atomic_store_explicit(&q->head, head + 1, memory_order_release);   /* the text above is visible before the count */
+}
+
+const char *nx_frames_queue_front(nx_frames_queue *q)
+{
+    const uint32_t tail = atomic_load_explicit(&q->tail, memory_order_relaxed);   /* only the pump writes it */
+    const uint32_t head = atomic_load_explicit(&q->head, memory_order_acquire);
+    return head == tail ? NULL : q->text[tail % NX_FRAMES_QSLOTS];
+}
+
+void nx_frames_queue_pop(nx_frames_queue *q)
+{
+    const uint32_t tail = atomic_load_explicit(&q->tail, memory_order_relaxed);
+    if (tail == atomic_load_explicit(&q->head, memory_order_acquire)) return;
+    atomic_store_explicit(&q->tail, tail + 1, memory_order_release);   /* the slot is free once the count moves */
 }
 
 #ifdef __SWITCH__
 #include "nx_log.h"
+#include <stdarg.h>
 #include <switch.h>
 #if defined(__has_include)
 #if __has_include(<ouncevk/profile.h>)
@@ -110,69 +144,121 @@ int nx_frames_window_text(const nx_frames *f, uint64_t last_log_us, char *buf, s
 
 static nx_frames g_f;
 static nx_frames_clock g_clk;
-static uint64_t g_last_log_us;
-static int g_started, g_logged_start;
+static nx_frames_queue g_q;   /* to nx_main's pump (nx_frames_drain) */
+static int g_started, g_off, g_logged_start;
 
-static void log_start(void)
+/* Appends one line (and its newline) to a queue slot; a line past the slot's end is cut, and still ends in a newline. */
+static void put(char *t, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void put(char *t, const char *fmt, ...)
+{
+    size_t len = strlen(t);
+    if (len + 2 >= NX_FRAMES_QTEXT) return;
+    const size_t cap = NX_FRAMES_QTEXT - len - 1;   /* one byte kept for the newline */
+    va_list ap;
+    va_start(ap, fmt);
+    const int r = vsnprintf(t + len, cap, fmt, ap);
+    va_end(ap);
+    if (r < 0) { t[len] = 0; return; }
+    len += (size_t)r < cap ? (size_t)r : cap - 1;
+    t[len++] = '\n';
+    t[len] = 0;
+}
+
+/* The display read-backs, once, after the first window (so the swapchain owns the layer before the query opens it). */
+static void put_start(char *t)
 {
     u16 num = 0, den = 0;
     const Result rc = nwindowGetPresentInterval(nwindowGetDefault(), &num, &den);
-    nx_logf("nx: nwindowGetPresentInterval rc 0x%x -> %u/%u", (unsigned)rc, (unsigned)num, (unsigned)den);
+    put(t, "nx: nwindowGetPresentInterval rc 0x%x -> %u/%u", (unsigned)rc, (unsigned)num, (unsigned)den);
 #ifdef NX_HAVE_VI2_REFRESH
     Vi2Display *d = NULL;
     u32 hz = 0;
     bool vrr = false;
     Result r2 = nwindowGetVi2Display(nwindowGetDefault(), &d);
     if (R_SUCCEEDED(r2)) r2 = vi2QueryDisplayRefreshRate(d, &hz, &vrr);
-    nx_logf("nx: vi2QueryDisplayRefreshRate rc 0x%x -> %u Hz vrr %d", (unsigned)r2, (unsigned)hz, (int)vrr);
+    put(t, "nx: vi2QueryDisplayRefreshRate rc 0x%x -> %u Hz vrr %d", (unsigned)r2, (unsigned)hz, (int)vrr);
 #endif
 #ifndef NX_HAVE_OUNCEVK_PROFILE
-    nx_logf("nx: ouncevk/profile.h not found: no ouncevk present stats");
+    put(t, "nx: ouncevk/profile.h not found: no ouncevk present stats");
 #endif
 }
 
 #ifdef NX_HAVE_OUNCEVK_PROFILE
-static void log_ouncevk(void)
+static void put_ouncevk(char *t)
 {
     struct ouncevk_profile p;
-    if (!ouncevk_profile_read(&p, true)) { nx_logf("nx: ouncevk: profile unavailable (native GPU device not open)"); return; }
-    static const enum ouncevk_profile_timer t[3] = { OUNCEVK_PROFILE_PRESENT, OUNCEVK_PROFILE_ACQUIRE, OUNCEVK_PROFILE_SUBMIT };
+    if (!ouncevk_profile_read(&p, true)) { put(t, "nx: ouncevk: profile unavailable (native GPU device not open)"); return; }
+    static const enum ouncevk_profile_timer k[3] = { OUNCEVK_PROFILE_PRESENT, OUNCEVK_PROFILE_ACQUIRE, OUNCEVK_PROFILE_SUBMIT };
     char line[256];
     int n = snprintf(line, sizeof line, "ouncevk:");
     for (int i = 0; i < 3 && n > 0 && n < (int)sizeof line; i++) {
-        const struct ouncevk_profile_timer_stats *s = &p.timers[t[i]];
-        n += snprintf(line + n, sizeof line - (size_t)n, " %s count %llu total %lluus max %lluus;", ouncevk_profile_timer_name(t[i]),
+        const struct ouncevk_profile_timer_stats *s = &p.timers[k[i]];
+        n += snprintf(line + n, sizeof line - (size_t)n, " %s count %llu total %lluus max %lluus;", ouncevk_profile_timer_name(k[i]),
                       (unsigned long long)s->count, (unsigned long long)s->total_us, (unsigned long long)s->max_us);
     }
-    nx_logf("%s", line);
+    put(t, "%s", line);
 }
 #endif
 
 void nx_frames_tick(int mode)
 {
+    if (g_off) return;
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
     if (!g_started) {
         g_started = 1;
+        const char *e = getenv("FF7_FRAME_LOG");
+        g_off = e && !strcmp(e, "0");
+        char *t = nx_frames_queue_begin(&g_q);
+        if (t) {
+            if (g_off)
+                put(t, "nx: frames: FF7_FRAME_LOG=0: the frame log is off (no frame-time, display or OunceVK lines)");
+            else
+                put(t, "nx: frames: frame log on: a line per game mode every %d s, written by the main thread's pump "
+                       "(FF7_FRAME_LOG=0 turns it off)", NX_FRAMES_WINDOW_S);
+            nx_frames_queue_commit(&g_q);
+        }
         nx_frames_clock_rebase(&g_clk, now);
         return;
     }
     nx_frames_add(&g_f, nx_frames_clock_step(&g_clk, now, freq), mode);
     if (!nx_frames_window_due(&g_clk, now, freq, NX_FRAMES_WINDOW_S)) return;
-    if (!g_logged_start) {   /* after one window, so the swapchain owns the layer before the display query opens it */
-        g_logged_start = 1;
-        log_start();
-    }
-    static char buf[NX_FRAMES_MODES * 192 + 128];
-    if (g_f.dropped) nx_logf("nx: frames: %u frame(s) in more than %d modes not counted", (unsigned)g_f.dropped, NX_FRAMES_MODES);
-    if (nx_frames_window_text(&g_f, g_last_log_us, buf, sizeof buf)) nx_logf("%s", buf);
+    /* the window's text goes to a queue slot; nx_main's pump writes it (an fsync per line, off this thread). A full
+     * queue drops the window (counted, said in the next slot); its OunceVK counters carry over to the next one. */
+    char *t = nx_frames_queue_begin(&g_q);
+    if (t) {
+        if (!g_logged_start) {
+            g_logged_start = 1;
+            put_start(t);
+        }
+        if (g_f.dropped) put(t, "nx: frames: %u frame(s) in more than %d modes not counted", (unsigned)g_f.dropped, NX_FRAMES_MODES);
+        const size_t len = strlen(t);
+        const int r = len + 2 < NX_FRAMES_QTEXT ? nx_frames_window_text(&g_f, t + len, NX_FRAMES_QTEXT - len - 1) : 0;
+        if (r > 0) { t[len + (size_t)r] = '\n'; t[len + (size_t)r + 1] = 0; }
 #ifdef NX_HAVE_OUNCEVK_PROFILE
-    log_ouncevk();
+        put_ouncevk(t);
 #endif
+        /* this thread's share of the frame log, on the window's own text (it used to be the fsync stall, reported a
+         * window late) */
+        put(t, "nx: frames: window took %.2fms on the game thread", (armGetSystemTick() - now) * 1000000ull / freq / 1000.0);
+        nx_frames_queue_commit(&g_q);
+    }
     nx_frames_reset(&g_f);
-    /* the logging above stalled the game thread (fsync): that time is not a frame, so rebase from a fresh tick, and
-     * report it on the next window's line instead (M3-R15) */
-    const uint64_t after = armGetSystemTick();
-    g_last_log_us = (after - now) * 1000000ull / freq;
-    nx_frames_clock_rebase(&g_clk, after);
+    /* the next window starts at this frame's tick: the formatting above is counted in the next frame (M3-R15's
+     * exclusion was for the fsync stall, which no longer happens here; see nx_frames.h) */
+    nx_frames_clock_rebase(&g_clk, now);
+}
+
+void nx_frames_drain(void)
+{
+    const char *t;
+    while ((t = nx_frames_queue_front(&g_q))) {
+        for (const char *p = t; *p;) {
+            const char *e = strchr(p, '\n');
+            const int n = e ? (int)(e - p) : (int)strlen(p);
+            if (n) nx_logf("%.*s", n, p);
+            p += n + (e ? 1 : 0);
+        }
+        nx_frames_queue_pop(&g_q);
+    }
 }
 #endif

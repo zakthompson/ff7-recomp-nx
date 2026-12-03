@@ -2,6 +2,7 @@
  * other NROs bring their own main and use nx_platform without it.) */
 #include "nx_exit.h"
 #include "nx_files.h"
+#include "nx_frames.h"
 #include "nx_guest_window.h"
 #include "nx_heap.h"
 #include "nx_launch.h"
@@ -146,6 +147,7 @@ int main(int argc, char **argv)
             svcExitProcess();
         }
         if (pump_n % 10 == 0) nx_rumble_tick();   /* every 100 ms: stops a rumble whose deadline passed while the game thread is parked */
+        if (pump_n % 10 == 0) nx_frames_drain();   /* every 100 ms: the frame log's lines, queued by the game thread */
         if (++pump_n % 10 == 0) reaped += (unsigned)nx_exit_reap_detached();   /* every 100 ms, before the exit checks */
         int code;
         if (nx_exit_pending(&code)) {
@@ -176,6 +178,7 @@ int main(int argc, char **argv)
     }
     if (reaped) nx_logf("nx: reaped %u detached thread(s)", reaped);   /* the count the rate limit still held */
     threadWaitForExit(&th);
+    nx_frames_drain();   /* the last window the game thread queued */
     threadClose(&th);
     if (!atomic_load(&g_game_started)) {
         /* ff7_boot_and_run failed before the game's entry ran (a wrong ff7_en.exe passes nx_first_missing, which only

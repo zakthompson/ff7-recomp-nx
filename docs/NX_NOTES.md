@@ -364,7 +364,7 @@ v2.0.10-85-gba9ce19 (rounds 3 and 4, below).
 1. Detached threads: `pthread_detach` works through a libsysbase hook; the pump reaps detached threads, bounded and verified.
 2. Paths and boot: per-frame engine hook (boosters, achievements); M3 SD folders; files beside `game/`; steam and mods share one path function.
 3. Fatal handling: fatal dialog holds the park watchdog; runtime `static_fatal` through main; one-write log lines; `crash.txt` history; `FF7_TEST_FATAL`.
-4. Frame timing: per-mode frame-time histogram and OunceVK present stats in nx.log.
+4. Frame timing: per-mode frame-time histogram and OunceVK present stats in nx.log (see "Frame log" below).
 5. Mac M3 field fixture: scripted headless steps (`--m3 field`); null host pointers pass as guest 0.
 6. Save states: validate before commit, shim keys, Horizon stack depth, build guard, cross-launch resume; the thread is joined.
 7. Mods: device-prefix paths, committed-only runtime vars, hext delayed log; staged DataTest/HextTest profile.
@@ -399,7 +399,26 @@ music left as vanilla; a state made by another build is refused by design (resum
 - Q-M3-12 (a): Continue from a non-md1stin save gets field music.
 - Q-M3-13: the M3 exit test, played by hand (then "nx: M3 exit test passed on Switch 2").
 - Each minute's max frame is ~75-101 ms even in minutes without a state cycle (soak, build 2); cause not yet found.
+  Possibly addressed by the final review's I1: the frame log wrote and fsynced its lines on the game thread every 5 s
+  (the histogram left that stall out, M3-R15, but the soak's own per-minute max did not). The pump writes them now;
+  the next console soak will tell (compare the minute lines' max with and without `FF7_FRAME_LOG=0`).
 - The savestate script runs during the train-arrival scene, before player control, so its walk moves nothing; add a wait-for-control step.
+
+## Frame log (M3 Task 4; off the game thread since the final review's I1)
+
+- Every 5 s, nx.log gets one line per game mode seen (`nx: frames: mode M n N p50 ... p99 ... max ... >25ms K
+  (buckets)`), the OunceVK present/acquire/submit stats (`ouncevk: ...`) and `nx: frames: window took X.XXms on the
+  game thread`; after the first window, the display read-backs (`nwindowGetPresentInterval`,
+  `vi2QueryDisplayRefreshRate`) once. The M3-R2 evidence.
+- The game thread only formats these lines, into one of 4 static slots (`nx_frames_queue`, `src/nx/nx_frames.c`); the
+  main thread's pump writes the queued slots every 100 ms (`nx_frames_drain`; `nx_logf` fsyncs each line). Before I1
+  the game thread wrote and fsynced them itself, a stall every 5 s that the histogram left out (M3-R15) but the player
+  saw. The window's formatting is now counted in the next frame like any other work. If the pump falls 4 windows
+  behind, a window is dropped and the next slot says `nx: frames: N window(s) not logged: the pump was behind`.
+- `FF7_FRAME_LOG=0` (env.txt): no frame log at all (no frame, display or OunceVK lines). Default on. Logged once at
+  the first frame: `nx: frames: FF7_FRAME_LOG=0: the frame log is off ...`, or `nx: frames: frame log on: ...`.
+- Tests: `tests/nx/test_nx_pure.c` (`test_frames`: lines, window boundary; `test_frames_queue`: order, full queue,
+  wrap-around).
 
 ## In-game quick menu (M3 Task 11)
 
