@@ -404,6 +404,10 @@ music left as vanilla; a state made by another build is refused by design (resum
   the next console soak will tell (compare the minute lines' max with and without `FF7_FRAME_LOG=0`).
 - The savestate script runs during the train-arrival scene, before player control, so its walk moves nothing; add a wait-for-control step.
 
+**Known behaviour:** the quick menu does not pause the game yet. While it is open the game keeps running (only the
+pad is held from it), so in battle the ATB gauges, the enemies' too, keep filling. Pausing is planned (a separate
+task).
+
 ## Frame log (M3 Task 4; off the game thread since the final review's I1)
 
 - Every 5 s, nx.log gets one line per game mode seen (`nx: frames: mode M n N p50 ... p99 ... max ... >25ms K
