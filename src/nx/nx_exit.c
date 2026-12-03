@@ -25,6 +25,8 @@ _Noreturn void __wrap_abort(void);
 Result __real_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_mem, size_t stack_sz, int prio, int cpuid);
 Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_mem, size_t stack_sz, int prio, int cpuid);
 Result __real_threadClose(Thread *t);
+int nx_exit_thread_count(void) { return nx_thread_reg_count(&g_threads); }
+
 Result __wrap_threadClose(Thread *t);
 int __real_pthread_create(pthread_t *th, const pthread_attr_t *attr, void *(*start)(void *), void *arg);
 int __wrap_pthread_create(pthread_t *th, const pthread_attr_t *attr, void *(*start)(void *), void *arg);

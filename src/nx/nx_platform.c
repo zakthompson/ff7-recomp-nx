@@ -5,6 +5,7 @@
 #include "ff7_boot.h"
 #include "ff7_pad_common.h"
 #include "nx_display.h"
+#include "nx_exit.h"
 #include "nx_frames.h"
 #include "nx_guest_window.h"
 #include "nx_log.h"
@@ -94,6 +95,14 @@ void *ff7_platform_frame_window(void)
         nx_logf("nx: back in focus: game resumed");
     }
     return g_nw;
+}
+
+void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads)
+{
+    const u64 total = heapGetTotalSize(), free_b = heapGetFreeSize();   /* the lines "nx: heap total N MB, free M MB" are these */
+    *heap_free_mb = (int)(free_b >> 20);
+    *heap_used_mb = (int)((total - free_b) >> 20);
+    *threads = nx_exit_thread_count();
 }
 
 void ff7_platform_guest_window_ready(void)

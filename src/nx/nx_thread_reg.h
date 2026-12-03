@@ -63,6 +63,8 @@ int nx_thread_reg_reap_pass(nx_thread_reg *r, int (*ended)(const nx_thread_rec *
  * the lock held: a quick kernel query, no allocation). The caller joins them, which closes the handle and removes the
  * entry. Returns how many were copied. */
 int nx_thread_reg_reapable(nx_thread_reg *r, void **out, int max, int (*ended)(const nx_thread_rec *));
+/* How many threads are registered now (made and not yet closed). */
+int nx_thread_reg_count(nx_thread_reg *r);
 /* Copies up to max entries in registration order; *overflow is 1 when entries were left out or the registry ever
  * overflowed. Returns how many were copied. */
 int nx_thread_reg_snapshot(nx_thread_reg *r, nx_thread_rec *out, int max, int *overflow);

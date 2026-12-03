@@ -167,6 +167,10 @@ extern "C" uint32_t hle_first_hwnd(void);
 
 extern "C" void ff7_platform_pad_autofire(int on) { ff7_pad_set_autofire(on); }
 
+extern "C" void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads) {   // the soak is not run on Android
+    *heap_free_mb = *heap_used_mb = *threads = -1;
+}
+
 extern "C" int ff7_platform_pad_state(unsigned index, ff7_pad_state *out) {
     if (index != 0) return 0;          // the Thor's built-in controls (and any paired pad) are pad 0
     std::lock_guard<std::mutex> lk(g_pad_lock);

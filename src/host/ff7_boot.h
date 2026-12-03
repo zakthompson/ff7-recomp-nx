@@ -67,6 +67,10 @@ void ff7_platform_pad_rumble(unsigned index, unsigned short left, unsigned short
 void ff7_platform_pad_autofire(int on);
 void ff7_platform_rumble(int amplitude, int ms);
 
+/* The soak's per-minute numbers (src/ffnx_port/test_m3.cpp, M3 Task 12): host heap free and used in MB (-1 where the
+ * platform has no such figure) and the live thread count (-1 when unknown). Cheap enough for once a minute. */
+void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads);
+
 #ifdef __SWITCH__
 /* The Switch's (src/nx/nx_platform.c): called by ff7_boot_and_run once the guest window is mapped (guest_mem_init
  * succeeded), before the game runs. It logs the window's blocks; the window's release is registered with atexit by

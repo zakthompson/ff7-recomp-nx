@@ -18,6 +18,9 @@ extern "C" {
 
 #include <stdint.h>
 
+/* The threads made and not yet closed (the soak's per-minute line). */
+int nx_exit_thread_count(void);
+
 /* The pump (main thread): 1 and *code when another thread asked to exit. */
 int nx_exit_pending(int *code);
 

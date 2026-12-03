@@ -131,8 +131,10 @@ if [ "$TIER" = full ]; then
   if passed build_headless_mac_ffnx; then
     step m3_savestate        bash tools/run_headless_mac.sh --m3 savestate
     step m3_savestate_resume bash tools/run_headless_mac.sh --m3 savestate_resume
+    step m3_soak             env FF7_SOAK_MIN=3 bash tools/run_headless_mac.sh --m3 soak   # M3 Task 12 (3 minutes; the 30-minute run is by hand)
   else
     skip m3_savestate "build_headless_mac_ffnx failed"; skip m3_savestate_resume "build_headless_mac_ffnx failed"
+    skip m3_soak "build_headless_mac_ffnx failed"
   fi
 fi
 

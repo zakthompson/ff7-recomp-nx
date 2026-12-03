@@ -273,6 +273,43 @@ Quit; booster icons and the achievement banner draw through the same overlay.
   FF7_QUICKMENU=0: the quick menu is off ...` once and no `[quickmenu] open`. With `FF7_QUICKMENU_OVERLAY=0`:
   `[quickmenu] FF7_QUICKMENU_OVERLAY=0: FFNx's overlay is not used ...` once and no `overlay: started` in FFNx.log.
 
+### Q-M3-10: 30-minute soak (state cycling, heap, threads, frame times)
+
+Status: **open**. M3 Task 12: `FF7_TEST_M3=soak` (`src/ffnx_port/test_m3.cpp`) plays by itself for `FF7_SOAK_MIN` minutes
+(default 30) with the console left alone, and logs one line a minute. The Mac soak (3 and 30 minutes) proved the loop, the
+state cycling and flat heap and thread counts, but the headless field character does not move there, so no battle was
+reached: the battles and the real heap figures are this check's.
+
+- **Build:** the game NRO (`bash tools/nx/build_switch2.sh --game`, staged to `build/nx-stage`), version string as shown
+  in nx.log at boot (and in ff7.log's `[savestate] build id "v2.0.10-...`).
+- **env.txt:** two lines, `FF7_TEST_M3=soak` and `FF7_QUICKBOOT=resume 1` (loads save-state slot 1 in a field: any state
+  with the party in a field where a random battle can start, e.g. a Sector 7 slums state made with the quick menu; with
+  none, the quickboot starts a new game, where the opening's guards are the only battle and the soak mostly walks).
+  Optional: `FF7_SOAK_MIN=N` for a shorter run. The soak saves and loads **slot 2** (never slot 1).
+- **Steps:** launch from hbmenu and put the controller down. **Leave the console alone for 30 minutes**, docked or
+  handheld (docked is the case to cover first: TV-mode clocks; handheld on a second pass if time allows, on the charger).
+  Auto-sleep must be off for the 30 minutes (Settings > Sleep Mode > Auto-Sleep: Never, both for playing and for media),
+  and no touching of the pad, no HOME. The run ends by itself: the game returns to hbmenu (about 31 minutes after launch).
+- **Should see:** Cloud walking the four directions in the field; now and then the game's menu opening and closing, the
+  quick menu opening and closing, and the screen jumping back when the slot 2 load lands (every 3 minutes, the first at 1
+  minute); battles playing themselves out with OK presses when they start. No game over, no freeze, no crash dialog; a
+  clean return to hbmenu.
+- **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/ff7.log`, `nx.log`, `FFNx.log`):
+  - one line a minute, grep `[soak] min` in ff7.log:
+    `[soak] min N: heap free X MB used U MB, threads T, saves S loads L, battles B, mode M, frames p50/p99 A/B ms (n F, max C ms)`
+    (minute 0 is the baseline; X is nx's heapGetFreeSize, T the registered threads). Trend to judge: free heap monotonic
+    within a few MB (no growth over 50 MB across the run), threads flat, p99 <= 20 ms in the field, saves and loads rising
+    by one per cycle, battles rising when the party meets some;
+  - `[soak] start: 30 minute(s) ...` first, `[soak] begin: mode 0` when the loop starts, `[soak] cycle N: ...` and
+    `[soak] cycle N done: saves S loads L` per cycle, and at the end `[soak] done: 30 minutes, F frames, saves S loads L,
+    battles B, heap free min X MB ..., threads T` then `[m3-test] step 3: exit 0` (a `[soak] FAIL:` line or
+    `[m3-test] FAIL` means exit 4 or 5: game over, a stuck save or load, or a refused load);
+  - nx.log: `nx: frames: mode M ...` every 5 s (the console's own frame histogram, to compare with the
+    soak's p50/p99), `nx: thread N made` lines (a count that keeps climbing between the first and last minute is a leak),
+    `nx: exit: all N thread(s) made have ended` at the end, and no `EXCEPTION`/crash report (`logs/crash.txt` absent); the
+    next boot's header says the previous run exited cleanly; no `registry FULL`; FFNx.log: `savestate: State saved` and
+    `State loaded` once per cycle, and none of `Cannot load the state`.
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".

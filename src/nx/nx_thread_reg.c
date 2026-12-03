@@ -137,6 +137,14 @@ int nx_thread_reg_reap_pass(nx_thread_reg *r, int (*ended)(const nx_thread_rec *
     return reaped;
 }
 
+int nx_thread_reg_count(nx_thread_reg *r)
+{
+    lock(r);
+    const int n = r->n;
+    unlock(r);
+    return n;
+}
+
 int nx_thread_reg_snapshot(nx_thread_reg *r, nx_thread_rec *out, int max, int *overflow)
 {
     lock(r);

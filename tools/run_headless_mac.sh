@@ -42,6 +42,9 @@
 #   "savestate_battle_resume" is the same pair with run 1 saving after the first field's battle (M3-R23: the
 #   "[shims] made N" lines of both runs measure the cross-launch gap). On the Mac its run 1 does not reach the battle (the headless
 #   first field does not move the player): kept for the console.
+#   "soak" (M3 Task 12): FF7_SOAK_MIN minutes (default 30) of walking, menus, a state save and load every 3 minutes and
+#   one "[soak] min N: ..." line a minute (heap, threads, saves/loads, frame p50/p99); exit 0 at the end. The headless
+#   field character does not move, so no battle is reached on the Mac. nx_check --full runs it with FF7_SOAK_MIN=3.
 #   "quickmenu" (M3 Task 11): pad presses open the quick menu (hold Minus, then press Plus), save slot 1, close it, open
 #   it, load slot 1 and Quit; the run must exit 0 through the teardown with the [quickmenu] lines in order.
 #
@@ -104,6 +107,8 @@ if [ "$FFNX" = 1 ]; then
 fi
 
 TIMEOUT="${FF7_RUN_TIMEOUT:-300}"
+# the soak (M3 Task 12) runs FF7_SOAK_MIN minutes (default 30) after the boot: its limit follows unless set
+[ "$M3" = soak ] && TIMEOUT="${FF7_RUN_TIMEOUT:-$(( (${FF7_SOAK_MIN:-30} + 6) * 60 ))}"
 WATCHDOG="${FF7_WATCHDOG:-60}"
 
 # make_run_dir: a fresh FFNx run directory (see the header); sets GAME_DIR.
@@ -233,6 +238,13 @@ check_m3() {
   case "$M3" in savestate|savestate_save|savestate_battle_save)
     grep -qE '^\[m3-test\] savemap checksum at the save: 0x' "$LOG" || why+=("no savemap checksum at the save") ;;
   esac
+  if [ "$M3" = soak ]; then   # M3 Task 12: the loop ran, cycled a state, logged every minute and ended itself
+    grep -qE '^\[soak\] min [0-9]+: heap free -?[0-9]+ MB used -?[0-9]+ MB, threads [0-9]+, saves [0-9]+ loads [0-9]+, battles [0-9]+, mode [0-9]+, frames p50/p99 ' "$LOG" || why+=("no [soak] minute line")
+    grep -qE '^\[soak\] done: ' "$LOG" || why+=("no [soak] done line")
+    grep -qE '^\[soak\] cycle 1 done: saves 1 loads 1' "$LOG" || why+=("no completed state cycle")
+    ! grep -qE '^\[soak\] FAIL' "$LOG" || why+=("[soak] FAIL")
+    grep -E '^\[soak\] ' "$LOG" | sed 's/^/[run_headless_mac]   /'
+  fi
   if [ "$M3" = mods ]; then   # M3 Task 7: the test profile's two mods loaded, the redirect and the delayed hext said so
     grep -qE '^\[mods\] DataTest "M3 data test" 1\.0: ' "$LOG" || why+=("no '[mods] DataTest' line")
     grep -qiE '^\[path\] .*kernel\.bin -> .*/DataTest/data/lang-en/kernel/KERNEL\.BIN \(mod\)' "$LOG" || why+=("no '[path] ... KERNEL.BIN -> .../DataTest/... (mod)' line")

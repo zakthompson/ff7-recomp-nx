@@ -6,6 +6,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <mach/mach.h>
 #include "ff7_boot.h"
 #include "ff7_pad_common.h"
 #include "ff7_savestate.h"
@@ -46,6 +47,23 @@ void ff7_platform_pad_inject(unsigned short buttons) { ff7_pad_set_inject(button
 int ff7_platform_pad_buttons(void) { return 0; }
 void ff7_platform_pad_autofire(int on) { ff7_pad_set_autofire(on); }
 void ff7_platform_rumble(int amplitude, int ms) { (void)amplitude; (void)ms; }
+/* The Mac has no "free heap": the process's physical footprint stands in for the used heap, the task's thread count for
+ * the threads. */
+void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads) {
+    *heap_free_mb = -1;
+    *heap_used_mb = -1;
+    *threads = -1;
+    task_vm_info_data_t vi;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n) == KERN_SUCCESS) *heap_used_mb = (int)(vi.phys_footprint >> 20);
+    thread_act_array_t list;
+    mach_msg_type_number_t cnt;
+    if (task_threads(mach_task_self(), &list, &cnt) == KERN_SUCCESS) {
+        *threads = (int)cnt;
+        for (mach_msg_type_number_t i = 0; i < cnt; i++) mach_port_deallocate(mach_task_self(), list[i]);
+        vm_deallocate(mach_task_self(), (vm_address_t)list, cnt * sizeof *list);
+    }
+}
 
 int main(int argc, char **argv) {
     if (argc < 2) {

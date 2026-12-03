@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include <time.h>
@@ -38,6 +39,7 @@ extern "C" void ff7_teardown(const char *why);
 extern "C" size_t ff7_shims_made(void);                            // src/ffnx_port/shim_ids.cpp (M3-R23)
 extern "C" int ff7_quickmenu_open(void);                           // src/ffnx_port/quickmenu.cpp (M3 Task 11)
 extern "C" void ff7_quickmenu_where(int *row, int *slot);
+extern "C" void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads);   // src/host, src/nx (M3 Task 12)
 
 namespace {
 
@@ -126,6 +128,7 @@ void ssh_after_load(void *) {
 const ff7_savestate_hook g_ss_hook = {"m3-test-savemap", nullptr, ssh_save, nullptr, ssh_restore, ssh_after_load};
 
 bool log_has(const char *s);
+[[noreturn]] void fail(int code, const char *why);
 
 int ss_save() {
     std::fprintf(stderr, "[m3-test] save state: slot %s\n", SS_SLOT);
@@ -457,6 +460,223 @@ const Step QUICKMENU[] = {
 #undef QM_TAP
 #undef QM_OPEN
 
+
+// ---- the soak (M3 Task 12; platform map G.2) ----
+// FF7_TEST_M3=soak, FF7_SOAK_MIN minutes (default 30; tools/nx_check.sh --full runs 3). From a resumed state or a new
+// game (FF7_QUICKBOOT), one call step runs the whole loop, frame by frame:
+//   walk        Left, Right, Up, Down, 2.5 s each (OK for 120 ms every 4 s, for any line of dialogue in the way);
+//   battle      MODE_BATTLE (or the swirl into it): OK pulses (80 ms on, 170 off) until it is over;
+//   a cycle     at 1 min, then every 3 min: the game's own menu (Triangle) opened and closed, the quick menu opened and
+//               closed (Minus held, Plus: the combo of ff7_pad_finish), a save state to slot 2 and a load of it;
+//   every minute one line:
+//     [soak] min N: heap free X MB used U MB, threads T, saves S loads L, battles B, mode M, frames p50/p99 A/B ms (n N, max C ms)
+//   (X is -1 on the Mac, where the footprint is the "used" figure; T is the registered threads on the console and the
+//   task's on the Mac);
+//   the end     at FF7_SOAK_MIN: "[soak] done: ..." and exit 0 through the teardown; exit 4 on MODE_GAMEOVER
+//               (external/FFNx/src/common.h: the driver mode enum) or a cycle stuck for 60 s.
+// The headless Mac player's field character does not move (the presses do not walk Cloud), so the Mac soak reaches no battle;
+// it proves the loop, the state cycling and flat heap and thread counts. The battles are the console's.
+constexpr unsigned short PAD_MENU_Y = 0x8000, PAD_BACK_B = 0x1000, PAD_MINUS = 0x0020, PAD_PLUS_ = 0x0010;
+constexpr long long SOAK_FIRST_CYCLE_MS = 60000, SOAK_CYCLE_MS = 180000, SOAK_WAIT_MS = 60000, SOAK_READY_MS = 180000;
+struct SoakAct { unsigned short b; int ms; };
+enum class SoakPhase { ready, play, acts, save_wait, load_wait, settle };
+struct Soak {
+    SoakPhase phase = SoakPhase::ready;
+    long long t0 = 0, minutes = 0, next_min = 60000, next_cycle = SOAK_FIRST_CYCLE_MS, last_us = 0, phase_t = 0, act_t = 0, wait_poll = 0;
+    long long frames = 0, min_frames = 0;
+    std::vector<unsigned> dt_us;          // this minute's frame times
+    unsigned max_us = 0;
+    std::vector<SoakAct> acts;            // the pad sequence of a cycle (next one first)
+    size_t act_i = 0;
+    int saves = 0, loads = 0, battles = 0, cycles = 0, saves_before = 0, loads_before = 0, retries = 0;
+    uint32_t last_mode = ~0u;
+    int heap_free_min = 1 << 30, heap_used_max = -1;
+};
+Soak g_sk;
+
+int log_count(const char *s) {
+    std::FILE *f = (std::fopen)("FFNx.log", "rb");
+    if (!f) return 0;
+    std::string all;
+    char buf[8192];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) all.append(buf, n);
+    std::fclose(f);
+    int c = 0;
+    for (size_t at = all.find(s); at != std::string::npos; at = all.find(s, at + 1)) c++;
+    return c;
+}
+long long now_us() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+void soak_minute_line(long long e_ms, uint32_t mode) {
+    int fr = -1, used = -1, thr = -1;
+    ff7_platform_stats(&fr, &used, &thr);
+    if (fr >= 0 && fr < g_sk.heap_free_min) g_sk.heap_free_min = fr;
+    if (used > g_sk.heap_used_max) g_sk.heap_used_max = used;
+    double p50 = 0, p99 = 0;
+    if (!g_sk.dt_us.empty()) {
+        std::sort(g_sk.dt_us.begin(), g_sk.dt_us.end());
+        p50 = g_sk.dt_us[g_sk.dt_us.size() / 2] / 1000.0;
+        p99 = g_sk.dt_us[std::min(g_sk.dt_us.size() - 1, g_sk.dt_us.size() * 99 / 100)] / 1000.0;
+    }
+    std::fprintf(stderr, "[soak] min %lld: heap free %d MB used %d MB, threads %d, saves %d loads %d, battles %d, mode %u, frames p50/p99 %.1f/%.1f ms (n %lld, max %.1f ms)\n",
+                 e_ms / 60000, fr, used, thr, g_sk.saves, g_sk.loads, g_sk.battles, mode, p50, p99, g_sk.min_frames, g_sk.max_us / 1000.0);
+    g_sk.dt_us.clear();
+    g_sk.min_frames = 0;
+    g_sk.max_us = 0;
+}
+
+void soak_queue_cycle() {
+    g_sk.cycles++;
+    g_sk.acts = {
+        {0, 500},
+        {PAD_MENU_Y, 150}, {0, 1500},                   // the game's menu: open, ...
+        {PAD_BACK_B, 150}, {0, 1000},                   // ... close
+        {PAD_MINUS, 300}, {PAD_MINUS | PAD_PLUS_, 300}, {0, 600},   // the quick menu: open (Minus, then Plus), ...
+        {PAD_BACK_B, 150}, {0, 800},                    // ... close
+    };
+    g_sk.act_i = 0;
+    g_sk.act_t = 0;
+    g_sk.phase = SoakPhase::acts;
+    std::fprintf(stderr, "[soak] cycle %d: menu, quick menu, save state slot 2, load it\n", g_sk.cycles);
+}
+
+int soak_run() {
+    const long long t = now_ms(), tu = now_us();
+    const uint32_t mode = driver_mode();
+    if (g_sk.phase == SoakPhase::ready) {
+        if (!g_sk.t0) {
+            g_sk.t0 = t;
+            const char *e = std::getenv("FF7_SOAK_MIN");
+            g_sk.minutes = e && *e && std::atoll(e) > 0 ? std::atoll(e) : 30;
+            std::fprintf(stderr, "[soak] start: %lld minute(s) (FF7_SOAK_MIN), game over = mode %d, first cycle at %lld s, then every %lld s\n",
+                         g_sk.minutes, (int)MODE_GAMEOVER, SOAK_FIRST_CYCLE_MS / 1000, SOAK_CYCLE_MS / 1000);
+        }
+        // quickboot's end ("in the field", or "..., loading the save state"), then a few seconds for a resumed state to land
+        if (log_has("quickboot: in the field")) {
+            if (!g_sk.phase_t) g_sk.phase_t = t;
+            if (t - g_sk.phase_t < 8000 || mode != MODE_FIELD) return 0;
+        } else if (t - g_sk.t0 > SOAK_READY_MS) {
+            std::fprintf(stderr, "[soak] FAIL: quickboot did not reach the field\n");
+            fail(4, "soak: not ready");
+        } else return 0;
+        g_sk.t0 = t;
+        g_sk.last_us = tu;
+        g_sk.phase = SoakPhase::play;
+        std::fprintf(stderr, "[soak] begin: mode %u\n", mode);
+        soak_minute_line(0, mode);   // minute 0: the baseline
+        return 0;
+    }
+
+    const long long e = t - g_sk.t0;
+    if (mode == MODE_GAMEOVER) {
+        std::fprintf(stderr, "[soak] FAIL: game over (mode %u) at %lld s\n", mode, e / 1000);
+        fail(4, "soak: game over");
+    }
+    if (g_sk.last_us) {
+        const unsigned dt = (unsigned)(tu - g_sk.last_us);
+        g_sk.dt_us.push_back(dt);
+        if (dt > g_sk.max_us) g_sk.max_us = dt;
+        g_sk.frames++;
+        g_sk.min_frames++;
+    }
+    g_sk.last_us = tu;
+    if ((mode == MODE_BATTLE) != (g_sk.last_mode == MODE_BATTLE) && mode == MODE_BATTLE) g_sk.battles++;
+    if (mode != g_sk.last_mode && g_sk.last_mode != ~0u) std::fprintf(stderr, "[soak] mode %u -> %u at %lld s\n", g_sk.last_mode, mode, e / 1000);
+    g_sk.last_mode = mode;
+
+    if (e >= g_sk.next_min) {
+        soak_minute_line(e, mode);
+        g_sk.next_min += 60000;
+    }
+    if (e >= g_sk.minutes * 60000) {
+        ff7_platform_pad_inject(0);
+        int fr = -1, used = -1, thr = -1;
+        ff7_platform_stats(&fr, &used, &thr);
+        std::fprintf(stderr, "[soak] done: %lld minutes, %lld frames, saves %d loads %d, battles %d, heap free min %d MB (end %d), used max %d MB, threads %d\n",
+                     e / 60000, g_sk.frames, g_sk.saves, g_sk.loads, g_sk.battles, g_sk.heap_free_min == (1 << 30) ? -1 : g_sk.heap_free_min, fr,
+                     g_sk.heap_used_max, thr);
+        return 1;
+    }
+
+    switch (g_sk.phase) {
+    case SoakPhase::acts: {
+        if (!g_sk.act_t) g_sk.act_t = t, ff7_platform_pad_inject(g_sk.acts[g_sk.act_i].b);
+        if (t - g_sk.act_t >= g_sk.acts[g_sk.act_i].ms) {
+            g_sk.act_t = 0;
+            if (++g_sk.act_i >= g_sk.acts.size() && mode != MODE_FIELD && g_sk.retries < 20) {
+                // the game's menu (or something else) is still up: back out of it, a slow press at a time (the Mac
+                // runs at ~8 frames a second, where a 150 ms press can fall between two frames)
+                g_sk.retries++;
+                std::fprintf(stderr, "[soak] mode %u after the menus: back out (try %d)\n", mode, g_sk.retries);
+                g_sk.acts.push_back({PAD_BACK_B, 400});
+                g_sk.acts.push_back({0, 600});
+            }
+            if (g_sk.act_i >= g_sk.acts.size()) {
+                g_sk.retries = 0;
+                ff7_platform_pad_inject(0);
+                std::fprintf(stderr, "[soak] menu closed, quick menu %s; save state slot 2\n", ff7_quickmenu_open() ? "STILL OPEN" : "closed");
+                if (ff7_quickmenu_open()) { ff7_platform_pad_inject(PAD_BACK_B); }   // the next phase's first tick releases it
+                g_sk.saves_before = log_count("savestate: State saved");
+                ff7_savestate_request(0, "2");
+                g_sk.phase = SoakPhase::save_wait;
+                g_sk.phase_t = t;
+            }
+        }
+        return 0;
+    }
+    case SoakPhase::save_wait:
+        if (t - g_sk.wait_poll >= 500) {
+            g_sk.wait_poll = t;
+            if (log_count("savestate: State saved") > g_sk.saves_before) {
+                g_sk.saves++;
+                ff7_platform_pad_inject(0);
+                g_sk.loads_before = log_count("savestate: State loaded");
+                ff7_savestate_request(1, "2");
+                g_sk.phase = SoakPhase::load_wait;
+                g_sk.phase_t = t;
+            } else if (t - g_sk.phase_t > SOAK_WAIT_MS) { std::fprintf(stderr, "[soak] FAIL: the save did not finish in 60 s\n"); fail(4, "soak: save stuck"); }
+        }
+        return 0;
+    case SoakPhase::load_wait:
+        if (t - g_sk.wait_poll >= 500) {
+            g_sk.wait_poll = t;
+            if (log_has("Cannot load the state")) { std::fprintf(stderr, "[soak] FAIL: the load was refused\n"); fail(5, "soak: load refused"); }
+            if (log_count("savestate: State loaded") > g_sk.loads_before) {
+                g_sk.loads++;
+                g_sk.phase = SoakPhase::settle;
+                g_sk.phase_t = t;
+                std::fprintf(stderr, "[soak] cycle %d done: saves %d loads %d\n", g_sk.cycles, g_sk.saves, g_sk.loads);
+            } else if (t - g_sk.phase_t > SOAK_WAIT_MS) { std::fprintf(stderr, "[soak] FAIL: the load did not finish in 60 s\n"); fail(4, "soak: load stuck"); }
+        }
+        return 0;
+    case SoakPhase::settle:
+        if (t - g_sk.phase_t >= 3000) { g_sk.phase = SoakPhase::play; g_sk.next_cycle += SOAK_CYCLE_MS; }
+        return 0;
+    default: break;
+    }
+
+    // play: a battle is OK pulses; otherwise the cycle when due, otherwise the walk
+    if (mode == MODE_BATTLE || mode == MODE_SWIRL) {
+        ff7_platform_pad_inject(((t - g_sk.t0) % 250) < 80 ? PAD_OK : 0);
+        return 0;
+    }
+    if (e >= g_sk.next_cycle && mode == MODE_FIELD) { ff7_platform_pad_inject(0); soak_queue_cycle(); return 0; }
+    ff7_platform_pad_inject((unsigned short)(PAD_DIRS[(e / 2500) % 4] | ((e % 4000) < 120 ? PAD_OK : 0)));
+    return 0;
+}
+
+const Step SOAK[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, field_ready, nullptr},
+    {Op::call, 0, 12LL * 3600 * 1000, soak_run, nullptr},     // the whole run (its own ready/stuck limits inside)
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
@@ -466,7 +686,7 @@ const Script SCRIPTS[] = {
     SCRIPT("savestate_battle_save", SAVESTATE_BATTLE_SAVE),
     SCRIPT("mods", MODS),
     SCRIPT("quickmenu", QUICKMENU),
-    // soak: added by task 12
+    SCRIPT("soak", SOAK),
 };
 #undef SCRIPT
 
