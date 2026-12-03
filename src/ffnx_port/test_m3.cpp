@@ -6,7 +6,7 @@
 //   {wait_mode M, timeout_ms}     wait until the game driver mode is M (getmode_cached()->driver_mode); fail on timeout
 //   {press buttons, hold_ms}      inject the XInput buttons (ff7_platform_pad_inject) for hold_ms, then release
 //   {call fn, timeout_ms}         fn() returns 1 = done, 0 = not yet (called again each tick until the timeout), -1 = fail
-//   {expect_log substring}        FFNx.log holds the substring (waits up to LOG_WAIT_MS for it)
+//   {expect_log substring, timeout_ms} FFNx.log holds the substring (waits up to timeout_ms; 0 = LOG_WAIT_MS)
 //   {exit code}                   finish the run with that exit code (0 = pass)
 // Every step logs "[m3-test] step i: ..." when it starts; a script that ends without an exit step fails (exit 6).
 // Exit codes: 0 pass, 4 a wait_mode or call timed out, 5 a step failed (call returned -1, expect_log not found),
@@ -35,7 +35,7 @@ enum class Op { wait_mode, press, call, expect_log, exit };
 struct Step {
     Op op;
     uint32_t arg;               // wait_mode: the mode; press: the buttons; exit: the code
-    long long ms;               // wait_mode/call: timeout; press: hold; expect_log: unused
+    long long ms;               // wait_mode/call: timeout; press: hold; expect_log: timeout (0 = LOG_WAIT_MS)
     int (*fn)();                // call
     const char *text;           // expect_log: the substring
 };
@@ -96,7 +96,6 @@ bool g_checked;
 size_t g_i;                      // the current step
 bool g_started;                  // the current step has been announced
 long long g_step_t;              // when it started (now_ms)
-bool g_released = true;          // a press is not under way
 
 long long now_ms() {
     struct timespec ts;
@@ -161,10 +160,10 @@ void test_m3_frame() {
         case Op::wait_mode: std::fprintf(stderr, "[m3-test] step %zu: wait_mode %u (up to %lld ms)\n", g_i, s.arg, s.ms); break;
         case Op::press: std::fprintf(stderr, "[m3-test] step %zu: press 0x%04X for %lld ms\n", g_i, s.arg, s.ms); break;
         case Op::call: std::fprintf(stderr, "[m3-test] step %zu: call (up to %lld ms)\n", g_i, s.ms); break;
-        case Op::expect_log: std::fprintf(stderr, "[m3-test] step %zu: expect_log \"%s\"\n", g_i, s.text); break;
+        case Op::expect_log: std::fprintf(stderr, "[m3-test] step %zu: expect_log \"%s\" (up to %lld ms)\n", g_i, s.text, s.ms ? s.ms : LOG_WAIT_MS); break;
         case Op::exit: std::fprintf(stderr, "[m3-test] step %zu: exit %u after %lld ms\n", g_i, s.arg, t - ff7_boot_t0); break;
         }
-        if (s.op == Op::press) { ff7_platform_pad_inject((unsigned short)s.arg); g_released = false; }
+        if (s.op == Op::press) { ff7_platform_pad_inject((unsigned short)s.arg); }
     }
     const long long in_step = t - g_step_t;
     switch (s.op) {
@@ -176,7 +175,7 @@ void test_m3_frame() {
         }
         break;
     case Op::press:
-        if (in_step >= s.ms) { ff7_platform_pad_inject(0); g_released = true; next(); }
+        if (in_step >= s.ms) { ff7_platform_pad_inject(0); next(); }
         break;
     case Op::call: {
         const int r = s.fn();
@@ -187,7 +186,7 @@ void test_m3_frame() {
     }
     case Op::expect_log:
         if (log_has(s.text)) next();
-        else if (in_step > LOG_WAIT_MS) fail(5, "expect_log: not in FFNx.log");
+        else if (in_step > (s.ms ? s.ms : LOG_WAIT_MS)) fail(5, "expect_log: not in FFNx.log");
         break;
     case Op::exit:
         finish((int)s.arg);

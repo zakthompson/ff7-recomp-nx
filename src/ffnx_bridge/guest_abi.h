@@ -23,6 +23,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <typeinfo>
 #include <vector>
 #include <type_traits>
 #include <tuple>
@@ -316,6 +317,15 @@ template <typename A> inline void put_arg(uint32_t *&w, A a) {
     }
     else if constexpr (std::is_pointer_v<A>) {
         using T = std::remove_pointer_t<A>;
+        // A host NULL is guest 0 for every kind of pointer (0 <-> nullptr, as G2H/H2G): no bounce buffer, so nothing is
+        // copied from it or back through it. The game's own _load_texture(1, PT_S2D, struc_3, 0, ...) passes one. Faithful,
+        // not a fallback, but news: one line per argument type.
+        if (!a) {
+            static bool logged = false;
+            if (!logged) { logged = true; std::fprintf(stderr, "[guest_abi] null host pointer passed as guest 0 (argument type %s)\n", typeid(A).name()); }
+            *w++ = 0;
+            return;
+        }
         // Structs, and scalars that are not characters (out-parameters such as &size; char
         // pointers are strings or byte buffers, handled below or left to fail loudly).
         using TU = std::remove_cv_t<T>;
@@ -325,7 +335,6 @@ template <typename A> inline void put_arg(uint32_t *&w, A a) {
             if (!is_guest_ptr(a)) { *w++ = bounce_in(a); return; }
         }
         if constexpr (std::is_same_v<A, char *>) {
-            if (!a) { *w++ = 0; return; }   // a null name (_load_texture(1, PT_S2D, struc_3, 0, ...)) stays null
             if (!is_guest_ptr(a)) { *w++ = bounce_str(a); return; }
         }
         *w++ = to_va(a);

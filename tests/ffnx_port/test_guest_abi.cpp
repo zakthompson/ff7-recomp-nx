@@ -123,6 +123,44 @@ static void gva_ptr_is_g2h() {
     CHECK(H2G(gva_ptr<int>(0x2000)) == 0x2000u);
 }
 
+// A host NULL is guest 0 for every pointer kind (the struct/scalar out-param branch and the char * branch used to memcpy /
+// strnlen it: the first field of the Noop headless run crashed in _load_texture(1, PT_S2D, struc_3, 0, ...)).
+struct null_probe { int a, b; };
+// the guest heap is not under test: a bump allocator inside the committed guest window (see guest_mem_commit above)
+static uint8_t *s_heap;
+void *guest_malloc(size_t n) { void *p = s_heap; s_heap += (n + 15) & ~size_t(15); return p; }
+void *guest_calloc(size_t c, size_t n) { void *p = guest_malloc(c * n); std::memset(p, 0, c * n); return p; }
+void guest_free(void *) {}
+static void null_pointers_are_guest_zero() {
+    CHECK(guest_mem_commit(0x4000, 0x8000) == 0);
+    s_heap = static_cast<uint8_t *>(G2H(0x4000));
+    const size_t before = bounces().size();
+    uint32_t words[5] = { 7, 7, 7, 7, 7 }, *w = words;
+    put_arg(w, static_cast<null_probe *>(nullptr));         // struct: bounce_in branch
+    put_arg(w, static_cast<int *>(nullptr));                // scalar out-parameter
+    put_arg(w, static_cast<char *>(nullptr));               // name buffer: bounce_str branch
+    put_arg(w, static_cast<const null_probe *>(nullptr));   // const struct
+    put_arg(w, static_cast<void *>(nullptr));
+    CHECK(w == words + 5);
+    for (uint32_t v : words) CHECK(v == 0);
+    CHECK(bounces().size() == before);                      // no bounce buffer: nothing copied from or back through NULL
+    {
+        bounce_scope sc;                                    // and a scope over such arguments has nothing to copy back
+        uint32_t x[1], *p = x;
+        put_arg(p, static_cast<char *>(nullptr));
+        CHECK(x[0] == 0);
+    }
+    // a non-null host struct still bounces
+    null_probe real{1, 2};
+    {
+        bounce_scope sc;
+        uint32_t x[1], *p = x;
+        put_arg(p, &real);
+        CHECK(x[0] != 0 && bounces().size() == before + 1);
+    }
+    CHECK(bounces().size() == before);
+}
+
 int main() {
     if (guest_mem_init(GUEST_WINDOW_SIZE, 0) != 0) { std::fprintf(stderr, "FAIL guest_mem_init\n"); return 1; }
     fnptr_get_arg_compiles();
@@ -132,6 +170,7 @@ int main() {
     int_is_guest_va();
     is_guest_ptr_is_window();
     gva_ptr_is_g2h();
+    null_pointers_are_guest_zero();
     if (g_fail) { std::fprintf(stderr, "test_guest_abi: %d FAILED\n", g_fail); return 1; }
     std::printf("test_guest_abi: ok (base 0x%llx)\n", (unsigned long long)(uintptr_t)g_mem_base);
     return 0;

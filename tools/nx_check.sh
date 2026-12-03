@@ -46,8 +46,11 @@ if ! command -v docker >/dev/null; then missing+=("docker: not on PATH (flat-mem
 elif ! docker info >/dev/null 2>&1; then missing+=("docker: the daemon is not running (start Docker Desktop)"); fi
 # cmake + ninja: every tier (the fast tier's ffnx_census configures the FFNx build)
 command -v cmake >/dev/null && command -v ninja >/dev/null || missing+=("cmake/ninja: not on PATH (brew install cmake ninja)")
+# m3_field (fast and full): the FFNx headless build and what its run reads
+[ -f "$ROOT/game/ff7_en.exe" ] || missing+=("game/ff7_en.exe: missing (see game/README.md; the m3_field step runs the game)")
+[ -f "$ROOT/build/shaders/FFNx.flat.vk.frag" ] || missing+=("build/shaders: missing (bash tools/compile_shaders.sh; the m3_field step's FFNx run reads it)")
+[ -x "$ROOT/build/headless-mac-ffnx/ff7_headless" ] || missing+=("build/headless-mac-ffnx/ff7_headless: not built (bash tools/build_headless_mac.sh --ffnx; the m3_field step runs it)")
 if [ "$TIER" = full ]; then
-  [ -f "$ROOT/game/ff7_en.exe" ] || missing+=("game/ff7_en.exe: missing (see game/README.md)")
   ndk="${FF7_FLAT_NDK:-$(ls -d "$HOME/Library/Android/sdk/ndk/"*/ 2>/dev/null | sed 's:/$::' | sort -V | tail -n 1)}"
   [ -n "$ndk" ] && [ -f "$ndk/build/cmake/android.toolchain.cmake" ] || missing+=("Android NDK: none under ~/Library/Android/sdk/ndk/ (or set FF7_FLAT_NDK)")
 fi
