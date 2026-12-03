@@ -18,9 +18,15 @@
 // field background) is "playing" until the game stops it: after ffmpeg_loop the updates report a
 // frame (with nothing to draw), as a looping movie never ends by itself.
 //
+// Ruling M3-R8 (platform map A.6): ffmpeg_get_movie_frame() is a synthetic 15 fps clock from
+// ffmpeg_prepare_movie (restarted by ffmpeg_loop, 0 after a stop), so a script that polls the frame
+// against a threshold, as the field scripts do for a looping movie, no longer stalls. Movies still end
+// at once (movie_end) and a looping one still never ends by itself.
+//
 // If tools/ffnx_link_stubs.py is ever re-run on a census taken without FFmpeg, it will list
 // these again: drop them from its output.
 #include <cstdio>
+#include "movie_stub_clock.h"
 #include "renderer.h"
 #include "cfg.h"
 #include "log.h"
@@ -29,6 +35,8 @@
 
 namespace {
 bool g_loop_skipped;   // ffmpeg_loop was called for the skipped movie: it "plays" (looping) until stopped
+movie_stub_clock g_clock;   // the frame number scripts poll (see movie_stub_clock.h)
+bool g_clock_said;
 }
 
 // ---- no movie playing: benign
@@ -36,8 +44,8 @@ bool g_loop_skipped;   // ffmpeg_loop was called for the skipped movie: it "play
 void ffmpeg_movie_init() {
     ffnx_warning("FFmpeg is not in this build: movies are skipped\n");
 }
-void ffmpeg_release_movie_objects() { g_loop_skipped = false; }   // nothing was ever allocated
-void ffmpeg_stop_movie() { g_loop_skipped = false; }
+void ffmpeg_release_movie_objects() { g_loop_skipped = false; g_clock.stop(); }   // nothing was ever allocated
+void ffmpeg_stop_movie() { g_loop_skipped = false; g_clock.stop(); }
 
 ColorGamutType ntscj_get_overall_color_gamut() {
     static bool said = false;
@@ -73,6 +81,11 @@ uint32_t ffmpeg_prepare_movie(const char *name, bool) {
     std::fprintf(stderr, "[ffnx] movie %s skipped: built without FFmpeg\n", name);
     ffnx_info("movie %s skipped: built without FFmpeg\n", name);
     g_loop_skipped = false;
+    if (!g_clock_said) {
+        g_clock_said = true;
+        ffnx_info("movies are skipped: ffmpeg_get_movie_frame() synthesises frames at 15 fps so scripts waiting on a movie frame finish\n");
+    }
+    g_clock.start();
     return 0;   // no frames
 }
 // FF8's (zzz/bink streams); FF8 is not ported
@@ -82,8 +95,8 @@ uint32_t ffmpeg_prepare_movie_from_io(const char *name, void *, int (*)(void *, 
 }
 // 0: the movie has ended (it has no frames); 1 after ffmpeg_loop (a looping movie goes on)
 uint32_t ffmpeg_update_movie_sample(bool) { return g_loop_skipped ? 1 : 0; }
-void ffmpeg_loop() { g_loop_skipped = true; }
+void ffmpeg_loop() { g_loop_skipped = true; g_clock.loop(); }
 void ffmpeg_draw_current_frame() {}      // no frame
 void draw_yuv_frame(uint32_t) {}
-uint32_t ffmpeg_get_movie_frame() { return 0; }
+uint32_t ffmpeg_get_movie_frame() { return g_clock.frame(); }   // a clock, not a constant 0 (A.6)
 short ffmpeg_get_fps_ratio() { return 1; }   // the game's own 15 FPS timing: nothing to scale
