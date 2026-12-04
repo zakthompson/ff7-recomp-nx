@@ -2,7 +2,7 @@
 # The regression entry point for the Switch fork (docs/NX_NOTES.md "Testing"). Runs every check
 # of a tier, never stops at the first failure, prints a pass/fail table, exits 1 if any failed.
 # usage: bash tools/nx_check.sh [--fast | --full]
-#   --fast (default)  the guest-cast lint (must report 0 findings), pytest tests/lint tests/nx,
+#   --fast (default)  the guest-cast lint (must report 0 findings), pytest tests/lint tests/nx tests/builder,
 #                     tools/test_guest_mem.sh, tools/test_nx_pure.sh, tools/test_audio_mix.sh (the null output's two
 #                     mix sources, f32->s16), tools/test_ffnx_abi.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh,
 #                     tests/nx/test_setup_guard.sh (setup.sh's unexported-work guard, scratch repos),
@@ -95,7 +95,7 @@ while IFS= read -r f; do PORT_FILES+=("$f"); done < <(cd "$ROOT" && find src/ffn
 LINT_PATHS=(external/pcrecomp/runtime/win32hle external/pcrecomp/runtime/recomp32
             src/hle src/host src/mods src/interp src/ffnx_bridge external/FFNx/src src/nx "${PORT_FILES[@]}")
 step lint            "$PY" tools/lint_guest_casts.py "${LINT_PATHS[@]}"
-step pytest          "$PY" -m pytest -q tests/lint tests/nx
+step pytest          "$PY" -m pytest -q tests/lint tests/nx tests/builder
 step test_guest_mem  bash tools/test_guest_mem.sh
 step test_paths      bash tools/test_paths.sh
 step test_nx_pure    bash tools/test_nx_pure.sh
