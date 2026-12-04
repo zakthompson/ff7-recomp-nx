@@ -78,7 +78,9 @@ Mac collections are deterministic. A collection with `--keep`, then `--against <
 replacing the device's set of 2026-11-09 (e8bd49a), which predated 67 FFNx-edit commits: every hook target
 (the fixed shim VAs, 3c927fc), one more hook (0.1.20's `_beginthread` at 0x0068944F), two more data writes,
 and 8 world-map stepped sites in modes 4/4b that no longer step (0.1.23 runs the world map at 60 in the
-120 FPS mode, so their x2 quotients are exact). `--check` against it gives 10 of 10 equal.
+120 FPS mode, so their x2 quotients are exact). `--check` against it gives 10 of 10 equal. Hook targets outside game .text (host shim VAs, which move with
+every rebuild) are masked in that compare and counted in its "equal" line; kind, site, order and in-.text
+targets stay exact, and `--exact` compares every target. A refresh is needed only when the masked compare differs.
 A title run declares only the stepped sites FFNx patches at start-up; a site stepped first in a later mode
 would be missed (none is today: every stepped site in the device's set is in the Mac's or is explained above).
 

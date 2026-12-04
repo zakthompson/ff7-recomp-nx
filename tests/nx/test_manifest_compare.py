@@ -47,10 +47,42 @@ def test_differs_on_bytes(tmp_path):
     assert "0x00420000" in r.stdout
 
 
-def test_differs_on_hook_target(tmp_path):
+def test_host_shim_hook_target_masked(tmp_path):
+    # a shim VA moves with every rebuild (FNV of kind|off@build id): outside .text it is not compared
     other = json.loads(json.dumps(BASE))
     other["hooks"][0]["target"] = "0x7F001020"
     r = run(tmp_path, BASE, other)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "2 host-shim hook targets masked" in r.stdout
+
+
+def test_hook_target_in_text_still_compared(tmp_path):
+    # a replace_call into FFNx-written x86 in .text: its target is exact
+    a = json.loads(json.dumps(BASE))
+    a["hooks"][1]["target"] = "0x00500000"
+    b = json.loads(json.dumps(a))
+    b["hooks"][1]["target"] = "0x00500010"
+    r = run(tmp_path, a, b)
+    assert r.returncode == 1
+    assert "hooks" in r.stdout and "0x00402000" in r.stdout
+
+
+def test_hook_site_and_kind_still_compared(tmp_path):
+    other = json.loads(json.dumps(BASE))
+    other["hooks"][0]["site"] = "0x00401004"
+    assert run(tmp_path, BASE, other).returncode == 1
+    other = json.loads(json.dumps(BASE))
+    other["hooks"][0]["kind"] = "replace_call_function"
+    assert run(tmp_path, BASE, other).returncode == 1
+
+
+def test_exact_compares_host_shim_hook_target(tmp_path):
+    pa, pb = tmp_path / "a.json", tmp_path / "b.json"
+    other = json.loads(json.dumps(BASE))
+    other["hooks"][0]["target"] = "0x7F001020"
+    pa.write_text(json.dumps(BASE))
+    pb.write_text(json.dumps(other))
+    r = subprocess.run([sys.executable, "-I", TOOL, "--exact", str(pa), str(pb)], capture_output=True, text=True)
     assert r.returncode == 1
     assert "hooks" in r.stdout and "0x00401000" in r.stdout
 

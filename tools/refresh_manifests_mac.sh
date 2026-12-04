@@ -15,7 +15,8 @@
 #
 # usage: bash tools/refresh_manifests_mac.sh [--check | --against DIR] [--keep] [modes = "1 2 3 4 4b"] [aspects = "0 2", of 0 2]
 #   --check   collect into a temporary folder only and compare each manifest with the committed one
-#             (tools/manifest_compare.py: as the lift sees them, stepped sites by declared variant):
+#             (tools/manifest_compare.py: as the lift sees them, stepped sites by declared variant, host-shim hook
+#             targets masked: a shim VA moves with every rebuild):
 #             "manifests: N of M equal to config/ffnx_manifests"; exit 1 on any difference (the temporary
 #             folder is then kept, its path printed). Nothing is written.
 #   --against DIR  the same, against the manifests in DIR (an earlier --keep folder) instead of the committed
@@ -24,8 +25,8 @@
 #   --keep    keep the temporary folder (manifests, runs, comparisons) even when everything is equal
 #   (no --check/--against)  collect, then copy each manifest that differs over config/ffnx_manifests; when any
 #             changed, prints the re-lift command (the lift reads the manifests).
-# The committed set was collected with this script in M4a Task 5 (the upstream sync to 2.0.21); --check gives
-# "manifests: 10 of 10 equal to config/ffnx_manifests" against it.
+# The committed set was refreshed with this script in M4a (6c69616); --check gives
+# "manifests: 10 of 10 equal to config/ffnx_manifests" against it unless something besides shim VAs changed.
 # A run must reach the title with no crash report (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT) and no timeout (exit 142).
 # One failure after the title is logged and accepted: the title fixture's cursor step alone (exit 3 with no
 # "[nx-test] cursor" line, a double move at 90/120 FPS); any other is refused. FF7_MANIFEST_STRICT=1 requires the

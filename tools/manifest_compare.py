@@ -19,8 +19,12 @@ lift (tools/run_lift.py manifest_patches) does not use them as fixed either:
     from memory, so any value works). Heap addresses and shim VAs land here.
   - a 5-byte replace_call_function's rel32 (run_lift.py: "the E8; its rel32 is the hook's business", masked in dyn):
     the opcode byte is compared, the rel32 is not.
-Hooks are compared exactly, their targets included (the lift does not read hooks; a changed target is still news).
---exact compares every byte as written (the old rule). The "equal" line says how many writes each rule covered.
+Hooks: kind, site and order are compared exactly. A hook's target is masked when it lies outside game .text
+[0x00401000, 0x007B6000): those are host shims, whose VA is the FNV hash of "kind|off:<offset>@<build id>"
+(src/ffnx_port/shim_ids.cpp) and the build id hashes the code, so every re-lift and rebuild moves every one.
+A target inside .text (a replace_call into FFNx-written x86) stays exact: a change there is news.
+--exact compares every byte and every hook target as written (the old rule). The "equal" line says how many
+writes and hook targets each rule covered.
 
 tools/refresh_manifests_mac.sh --check / --against runs it on each fresh manifest.
 """
@@ -28,6 +32,7 @@ import json
 import sys
 
 SECTIONS = ("hooks", "code_writes", "code_variants", "data_writes")
+TEXT_START, TEXT_END = 0x00401000, 0x007B6000   # game .text; a hook target outside it is a host shim
 DWORD_VALUE_KINDS = {"patch_code_uint", "patch_code_dword", "patch_code_int"}   # = tools/run_lift.py
 
 
@@ -80,6 +85,23 @@ def normalise_writes(m, exact, counts):
     return out, outside
 
 
+def hooks_view(m, exact, counts):
+    """The manifest's hooks, with a target outside game .text (a host shim VA) masked unless exact."""
+    out = []
+    for h in m["hooks"]:
+        n = dict(h)
+        if not exact and "target" in n:
+            try:
+                t = int(n["target"], 16)
+            except (TypeError, ValueError):
+                t = None
+            if t is not None and not TEXT_START <= t < TEXT_END:
+                n["target"] = "<host shim>"
+                counts["hooks"] += 1
+        out.append(n)
+    return out
+
+
 def where(entry):
     for k in ("offset", "site"):
         if k in entry:
@@ -102,8 +124,8 @@ def first_list_difference(name, a, b):
 def compare(a, b, exact=False, counts=None):
     """The first difference between manifests a and b as a line, or None when they are equal."""
     counts = counts if counts is not None else {}
-    counts.update(stepped=0, dword=0, rel32=0)
-    d = first_list_difference("hooks", a["hooks"], b["hooks"])
+    counts.update(stepped=0, dword=0, rel32=0, hooks=0)
+    d = first_list_difference("hooks", hooks_view(a, exact, counts), hooks_view(b, exact, {"hooks": 0}))
     if d:
         return d
     if exact:
@@ -116,7 +138,7 @@ def compare(a, b, exact=False, counts=None):
     if d:
         return d
     wa, outa = normalise_writes(a, exact, counts)
-    wb, outb = normalise_writes(b, exact, {"stepped": 0, "dword": 0, "rel32": 0})
+    wb, outb = normalise_writes(b, exact, {"stepped": 0, "dword": 0, "rel32": 0, "hooks": 0})
     for side, outside in (("a", outa), ("b", outb)):
         if outside:
             w, declared = outside[0]
@@ -146,7 +168,7 @@ def main(argv):
     d = compare(a, b, exact, counts)
     if d is None:
         rule = ("every byte exact (--exact)" if exact else
-                f"{counts['stepped']} at stepped sites by declared variant, {counts['dword']} live dword operands and "
+                f"{counts['hooks']} host-shim hook targets masked, {counts['stepped']} at stepped sites by declared variant, {counts['dword']} live dword operands and "
                 f"{counts['rel32']} call rel32s masked as the lift does")
         print(f"equal: {args[0]} == {args[1]} ({len(a['hooks'])} hooks, {len(a['code_writes'])} code writes: {rule}; "
               f"{len(a['code_variants'])} variants, {a['data_writes']} data writes)")

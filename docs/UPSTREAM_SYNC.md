@@ -47,7 +47,9 @@ Second-screen/companion functionality is dropped entirely in this fork.
    - **FFNx patch changes** (`tools/ffnx_edit_android.py`, `patches/ffnx`): rebuild the FFNx headless build
      (`bash tools/build_headless_mac.sh --ffnx`), then `bash tools/refresh_manifests_mac.sh --check`. On a
      difference, refresh (no `--check`), commit `config/ffnx_manifests/` naming the cause, re-lift
-     (`bash tools/lift_local.sh "<install>"`) and rebuild; `--check` must then give 10 of 10 equal.
+     (`bash tools/lift_local.sh "<install>"`) and rebuild. `--check` masks the host-shim hook targets (a shim VA
+     is a hash that includes the build id, so every rebuild moves it): a refresh is needed only when the masked
+     compare differs (`--exact` is the old every-byte rule), and after a refresh `--check` gives 10 of 10 equal.
    - **Lifter changes** (upstream patches that touch `external/pcrecomp/tools/lift`):
      `bash tools/setup.sh`, then re-lift with
      `bash tools/lift_local.sh "<FINAL FANTASY VII install dir>"`, then the full check below.
