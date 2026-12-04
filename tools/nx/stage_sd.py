@@ -45,6 +45,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "builder"))
 from ff7nx import ftp as nxftp  # noqa: E402
+
+DEFAULT_HOST = "192.168.1.27"   # the developer's Switch 2; the builder's ftp module has no default host
 from ff7nx.check import Install, InputError, check_install  # noqa: E402
 from ff7nx.stage import (BOOSTERS_DEFAULT, FFNX_DEV_OVERRIDES, FFNX_OVERRIDES, GAME_DIR, NRO_DIR, NRO_NAME,  # noqa: E402,F401
                          Copier, StageError, StageReport, StageSources, ffnx_toml, stage_sd, stage_test_mods, toml_set)
@@ -84,7 +86,7 @@ def build_parser():
     p.add_argument("mods")
     p = sub.add_parser("push", help="upload <out>/sd/ and <out>/sd-seed/ (seed-only) to the console's SD card (FTP)")
     p.add_argument("out")
-    p.add_argument("--host", default=nxftp.DEFAULT_HOST)
+    p.add_argument("--host", default=DEFAULT_HOST)
     p.add_argument("--port", type=int, default=nxftp.DEFAULT_PORT)
     p.add_argument("--reseed", action="store_true", help="overwrite the card's seed files (FFNx.toml, boosters.txt, ...)")
     return ap
