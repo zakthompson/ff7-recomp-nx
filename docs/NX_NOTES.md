@@ -209,6 +209,9 @@ dialog.
   the opening) and `--ffmpeg --m3 movie_quit` (the teardown during the opening). Before the fix both failed with
   the movie still open (task threads 7 before and after the load); after it they pass (7 -> 4 after the load, 2
   after the teardown).
+- No toggle: the release of an open movie at a load and at the teardown has no setting. It is a pure leak fix:
+  what it releases is a host decoder that nothing owns once the load or the exit has left the game with no
+  movie, so there is no behaviour of the old path a player could want back.
 
 **Interfaces for M4b:**
 - `nx_next nx_launcher_run(void)` (`src/nx/nx_launcher.h`): M4b's borealis launcher replaces
@@ -233,6 +236,28 @@ dialog.
   Display settings (`1c4d5bc`, `15bc9d8`). `src/launcher/un7z.c` is kept for the launcher.
 
 **Open items (M4b or later):**
+- I3 (first M4b item): `bash tools/run_headless_mac.sh --ffmpeg --m3 savestate_movie` and `movie_quit` are in no
+  `nx_check` tier. Add them to `--full`, which needs the `headless-mac-ffnx-ffmpeg` build.
+- M1: `RECOMP_ICALL_AT(site, target_va)` (`src/host/portable_guest.h:84-87`) embeds Mac-collected shim VAs at 5 sites:
+  0x00634342, 0x006E6913, 0x006E69E3, 0x006E6AAD, 0x0074BF6B. Harmless as shipped, because `FF7_CALLSITE_HOOKED`
+  routes through `g_cs`. It is reached with `FF7_FFNX_HOOKS=0` (STOP: ICALL to unlifted VA, exit 90), with a full
+  call-site table, or after an unreplace. Fix: the lifter reads a masked call target live, as
+  `site+5+MEM32(site+1)`.
+- M2: `config/ffnx_manifests/ffnx_manifest_worldmesh.json` is stale: it is from upstream c02a415 with sequential
+  shim VAs 0x7F0011xx, and `refresh_manifests_mac.sh` and `--check` do not cover it. It adds dead duplicate
+  variants at the 5 sites above.
+- Task 11a minors: `kit_gate` with a corrupt-deflate `.gz` gives a `zlib.error` traceback
+  (`kit_gate.py:54,103`; catch `zlib.error`); the gate does not check the `FF7_NX_STORE` path (the `build/` symlink,
+  FFmpeg unmapped; 11b runs `strings -a` for `/Volumes/` and `/Users/`); the refusal hint always says "repo root
+  mapped" (`kit_gate.py:107`); NX_NOTES:145 says the `.tmp.d` cleanup is total (a gate refusal keeps it); NX_NOTES:174
+  states the launcher exit contract against the Q-M4a-1 step 9 open item; NX_NOTES:152 says "this commit" (it ran on
+  6e270ba); `make_kit`'s `PACK_ERRORS` swallows `ValueError`/`KeyError` tracebacks (add a debug toggle); brittle
+  tests (the `BadGzipFile` text pin, `test_lift_local` needs `$PY`, `test_cache:208` two changes).
+- Task 11 fix minors: (3) a state saved between a movie's prepare (PMVIE) and its start (MOVIE) loads with the
+  movie skipped (logged); fix: re-prepare in `after_load`, or refuse saves while `global_movie_flag` is set and no
+  movie is playing. (4) The stub build's log says "its decoder threads are joined" though the stub has no decoder.
+- Commit `6c69616`'s message says only hook targets moved. Shim-VA dwords and rel32s and per-collection
+  stepped-phase captures moved too: 61 `patch_divide_code` lines, and 4 `step_alternate` lines in `l4b_ar2`.
 - Q-M4a-1 step 9: HOME → Close on the stub launcher is not seen by the stub (the system ends the process; the next
   boot says the previous run did not exit cleanly). The M4b launcher must handle the exit request as game mode does
   (M2-R22).
