@@ -8,6 +8,8 @@
 /external/
 /external
 /build*/
+# the builder (builder/ff7nx) is source, though /build*/ matches its name
+!/builder/
 /build
 /out/
 /logs/

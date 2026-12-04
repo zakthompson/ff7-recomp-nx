@@ -5,6 +5,15 @@
 cmake_minimum_required(VERSION 3.20)
 project(FF7NX C CXX ASM)
 get_filename_component(FF7_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+# FF7NX_KIT: the engine kit's build (tools/nx/build_kit.sh, build/nx-kit): the game NRO's configuration without the lift
+# (FF7_NO_GUEST: ff7_core holds src/host/ff7_no_guest.c in its place). The ELF is not built (the player's builder links
+# it from the kit); tools/nx/make_kit.py reads its link line from Ninja and the version from ff7nx_version.txt.
+option(FF7NX_KIT "Build the engine kit's libraries and objects (no lift, no NRO)" OFF)
+if(FF7NX_KIT)
+  set(FF7NX_GAME ON CACHE BOOL "Build the game NRO (ff7-recomp-nx.nro)" FORCE)
+  set(FF7_NO_GUEST ON CACHE BOOL "Build the runtime without generated/recomp (on-device kit)" FORCE)
+  message(STATUS "ff7-recomp-nx: engine kit build (FF7NX_KIT: FF7NX_GAME and FF7_NO_GUEST on)")
+endif()
 # FF7NX_GAME: the game NRO (tools/nx/build_switch2.sh --game): the lift, the engine core and FFNx (cmake/ffnx.cmake, with
 # bgfx on OunceVK), so FF7_WITH_FFNX is on before ff7core.cmake reads it.
 option(FF7NX_GAME "Build the game NRO (ff7-recomp-nx.nro)" OFF)
@@ -75,6 +84,9 @@ if(FF7NX_GAME OR FF7NX_BRINGUP)
     set(FF7NX_NACP_VERSION "${FF7NX_VERSION}")
   endif()
   message(STATUS "ff7-recomp-nx: version ${FF7NX_VERSION} (NACP ${FF7NX_NACP_VERSION})")
+  if(FF7NX_KIT)   # the kit's VERSION and NACP_VERSION: the version compiled into its objects (ruling M4a-R8)
+    file(WRITE "${CMAKE_BINARY_DIR}/ff7nx_version.txt" "version=${FF7NX_VERSION}\nnacp=${FF7NX_NACP_VERSION}\n")
+  endif()
 endif()
 
 # ff7nx-bringup (tools/nx/build_switch2.sh --bringup): tests/nx/bringup/main.cpp, the console bring-up: nx_startup,
@@ -182,6 +194,10 @@ if(FF7NX_GAME)
   target_link_options(ff7-recomp-nx PRIVATE "LINKER:--wrap=exit" "LINKER:--wrap=_exit" "LINKER:--wrap=abort"
     "LINKER:--wrap=threadCreate" "LINKER:--wrap=threadClose" "LINKER:--wrap=pthread_create")
   set_target_properties(ff7-recomp-nx PROPERTIES SUFFIX ".elf")
+  if(FF7NX_KIT)   # no lift to link: the target stays for its link line (make_kit.py), and no NRO is made
+    set_target_properties(ff7-recomp-nx PROPERTIES EXCLUDE_FROM_ALL ON)
+    return()
+  endif()
   # FF7NX_ICON: a 256x256 baseline JPEG (build_switch2.sh makes it from docs/images/icon.svg, tools/make_icon.py's
   # picture); without one, libounce's default icon.
   set(FF7NX_ICON "" CACHE FILEPATH "NRO icon (256x256 JPEG); empty: libounce's default_icon.jpg")
