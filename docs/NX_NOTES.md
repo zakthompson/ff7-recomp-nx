@@ -149,8 +149,25 @@ before the zip is written:
   reused), the same `.text sha256` both runs, and the lift equal to the in-tree `generated/recomp`.
 - `tools/lift_local.sh` now passes the manifests in byte (C) order, as the builder does; en_US collation had put
   `l1_ar2` before `l1` (7 lift files reordered, re-lifted in tree).
-- `nx_check --fast`: all steps pass on this commit. `nx_check --full` and the clean-tree kit build are the gate's
-  next run (Task 11 Step 3); their results go here.
+- `nx_check --fast`: all steps pass on `6e270ba` (the commits after it, to `c26be7e`, are docs only).
+
+**Mac results, the gate's run** (Task 11 Step 3, 2026-12-04, on `c26be7e` with a clean tree):
+- `bash tools/nx_check.sh --full`: **all 28 steps passed** in 3 h 27 min (12451 s; caps.sh's 3 jobs at background
+  QoS). The long steps: switch2_game 2649 s, switch2_core 2504 s, builder_e2e 2306 s, build_headless_mac 1504 s,
+  build_headless_mac_ffnx 1500 s, kit 1033 s; everything else under 4 minutes.
+- builder_e2e on the clean kit: run 1 2234 s (836 compiled), run 2 29 s (836 reused), the same `.text sha256`, the
+  lift equal to the in-tree lift (837 files).
+- **The exit-test kit:** `build/kit/kit-switch2-v2.0.10-174-gc26be7e.zip`, VERSION `v2.0.10-174-gc26be7e` (NACP
+  `c26be7e`, no `-dirty`), 18380870 bytes (17.5 MB; 87.2 MB unpacked, 33 rt files), sha256 `d9b954f6…a4a4d836`. It
+  is the zip `--full`'s kit step made: the tree was clean, so its `--allow-dirty` was never used (make_kit reads it
+  only for a `-dirty` VERSION) and the build is the one `bash tools/nx/build_kit.sh` makes; it was not rebuilt.
+- **Gate:** `gate: PASS (28 archives, 0 recomp_ members, 0 sub_ symbols)`, with the repo root and `$HOME` as the
+  refused paths: the first real proof of the home-path strip (11a).
+- **Privacy scan** (`strings -a` over all 164 unpacked files, `catalog.json.gz` unpacked too): `/Volumes/` 0,
+  `/Users/` 0, `$HOME` (as text and as its value) 0, the user name 0 case-sensitive. One case-insensitive match, in
+  `rt/libbimg_decode.a` (`image_decode.o`): the bytes `5a 61 6b 25 38` are aarch64 code across two instructions
+  (the end of a `cneg`, then `strb w1, [x27, x5]`), not text. No build-store (`/Volumes/Overflow`) paths. The mapped
+  `ff7recomp/` paths are where the strip puts them (libffnx 30, libbgfx 10, libbx 9, libbimg_decode 3, libbimg 2).
 
 **Console results:**
 - Q-M4a-1 (2026-12-03, `v2.0.10-137-g86817c1`): passed; relaunches 3690-4184 ms, both quits clean, the boot-error

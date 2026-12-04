@@ -18,9 +18,9 @@ Status: **open**. The M4a milestone gate (plan Task 11). The game NRO is built o
 player's own FF7 and the clean-tree engine kit, staged and pushed over FTP by the builder itself.
 
 - **Build:** the kit `bash tools/nx/build_kit.sh` makes from the "nx: M4a ready for the console exit test" commit,
-  without `--allow-dirty`: `build/kit/kit-switch2-<V>.zip`. **`<V>` is a placeholder:** it is that commit's
-  `git describe`, printed by the build (no `-dirty`), and is filled in here when the kit is built (Task 11b). The NRO
-  and the stub launcher show it.
+  without `--allow-dirty`: `build/kit/kit-switch2-v2.0.10-174-gc26be7e.zip` (VERSION `v2.0.10-174-gc26be7e`, no
+  `-dirty`; 18380870 bytes, sha256 `d9b954f6…a4a4d836`; built and gated in Task 11b, see NX_NOTES "M4a"). The NRO
+  and the stub launcher show `v2.0.10-174-gc26be7e`.
 - **Prerequisites:**
   - FTP up on the console (`192.168.1.27:1337`);
   - the kit from the "nx: M4a ready" commit (above);
@@ -33,7 +33,7 @@ player's own FF7 and the clean-tree engine kit, staged and pushed over FTP by th
      `/ff7-recomp-nx.m3/switch-nro` (out of `/switch`, so hbmenu doesn't list the old NRO). The card is clean and
      M3's saves are kept.
   2. **Run 1 (Claude, on the Mac):**
-     `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<V>.zip --ff7 "/Volumes/Overflow/FINAL FANTASY VII Steam Edition" --out build/m4a-exit --ftp 192.168.1.27:1337`.
+     `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-174-gc26be7e.zip --ff7 "/Volumes/Overflow/FINAL FANTASY VII Steam Edition" --out build/m4a-exit --ftp 192.168.1.27:1337`.
      Expected: exit 0, and `ftp: … 0 seed files kept`.
   3. **Zak plays:**
      - start from hbmenu: the stub shows the kit's version;
