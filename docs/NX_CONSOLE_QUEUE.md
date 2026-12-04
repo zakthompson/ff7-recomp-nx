@@ -12,7 +12,29 @@ build covers it).
 
 ## Open
 
-None.
+### Q-M4a-3: the synced engine (upstream 2.0.11–2.0.21) with the CRT filter
+
+Status: **open**. The game NRO after M4a Task 5: the engine picks from upstream 2.0.13–2.0.20 (movie skip, accented
+text, CRT styles and switches, the #116 sound-mod fixes, long field animations at 60/120 FPS), re-lifted from the
+Mac-refreshed FFNx manifests. It checks that the re-lifted game holds M3-R2's frame times with the CRT filter on.
+
+- **Build:** `v2.0.10-161-gf35953b` (NACP `f35953b`), the game NRO (`bash tools/nx/build_switch2.sh --game`, staged to
+  `build/nx-stage`). nx.log names the version at boot.
+- **env.txt:** nothing extra.
+- **Before (Claude, over FTP):** in `sdmc:/ff7-recomp-nx/game/FFNx.toml`, keep a copy of the file, then set (adding
+  the lines if they are absent) `crt_filter = true`, `crt_style = 1`, `crt_curvature = true` and `crt_vignette = true`.
+  Since 2.0.17, curvature and vignette are switches of their own, so style 1 alone is a flat TV; the four together are
+  2.0.16's "Curved TV" look.
+- **Zak's steps:** launch the game, Continue from a save, and play about 5 minutes: walk around a field, fight one
+  battle (a few turns), open the menu for a while. Then quit to hbmenu from the quick menu.
+- **Should see:** the Curved TV look over the whole game: scanlines on 240 lines, a shadow mask, a picture that bulges
+  towards its corners with black outside the curve, and darker edges and corners. The game plays at a steady 60 FPS
+  as in Q-M3-3.
+- **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/nx.log`): the `nx: frames: mode M n N p50 .. p99 .. max ..
+  >25ms K (b0/b1/b2/b3/b4/b5 buckets)` lines (one per game mode every 5 s). M3-R2 passes as in Q-M3-3 when, per mode
+  (field, battle, menu), p99 is at most 20 ms and under 1% of frames are above 25 ms. No new `[check]`-style lines
+  apply.
+- **After (Claude, over FTP):** restore `FFNx.toml` from the copy.
 
 ## Done
 
