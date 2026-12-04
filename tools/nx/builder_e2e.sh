@@ -22,7 +22,7 @@ FF7_INSTALL="${FF7_INSTALL:-/Volumes/Overflow/FINAL FANTASY VII Steam Edition}"
 [ -d "$FF7_INSTALL" ] || fail "no FF7 install at $FF7_INSTALL (set FF7_INSTALL)"
 KIT="$(ls -t "$ROOT"/build/kit/kit-switch2-*.zip 2>/dev/null | head -n 1 || true)"
 [ -n "$KIT" ] || fail "no kit in build/kit (bash tools/nx/build_kit.sh)"
-[ -d "$ROOT/generated/recomp" ] || fail "no generated/recomp to compare the lift with (bash tools/lift_local.sh)"
+[ -d "$ROOT/generated/recomp" ] || fail "no generated/recomp to compare the lift with (bash tools/lift_local.sh \"$FF7_INSTALL\")"
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 E2E="$ROOT/build/builder-e2e"
 OUT="$E2E/out"
@@ -40,7 +40,8 @@ build() {   # build <log>: the builder, its output to the terminal and <log>; se
   set -e
   SECS=$(( $(date +%s) - t0 ))
 }
-has() { grep -q -- "$1" "$2"; }
+has() { grep -q -- "$1" "$2"; }     # a pattern (the builder's log lines)
+hasf() { grep -qF -- "$1" "$2"; }   # a fixed string (a path)
 text_sha() { sed -n 's/^\[builder\] link: .*, \.text sha256 \([0-9a-f]*\)$/\1/p' "$1"; }
 
 # ---- 1. run 1 ----
@@ -56,13 +57,13 @@ NRO="$OUT/sd/switch/ff7-recomp-nx/ff7-recomp-nx.nro"
 MAP="$WORK/ff7-recomp-nx.map"
 OBJ="$(sed -n 's/^\[builder\] compile: .* jobs (.*), objects in \(.*\)$/\1/p' "$E2E/run1.log")"
 for o in recomp_dispatch.o recomp_0100.o; do
-  has "$OBJ/$o" "$MAP" || fail "run 1: the link map $MAP does not name the guest object $OBJ/$o"
+  hasf "$OBJ/$o" "$MAP" || fail "run 1: the link map $MAP does not name the guest object $OBJ/$o"
 done
 SHA1=$(text_sha "$E2E/run1.log")
 echo "[e2e] run 1: exit 0 in ${RUN1}s; lift done; $N compiled, 0 reused; NRO $(wc -c < "$NRO" | tr -d ' ') bytes; .text sha256 $SHA1"
 
 # ---- 2. the lift is deterministic ----
-"$PY" - "$RECOMP" "$ROOT/generated/recomp" <<'EOF' || fail "the lift differs from the in-tree generated/recomp"
+"$PY" - "$RECOMP" "$ROOT/generated/recomp" <<'EOF' || fail "the lift differs from the in-tree generated/recomp: if that predates the manifests or the lifter, re-run bash tools/lift_local.sh \"$FF7_INSTALL\" and this check"
 import hashlib, os, sys
 SKIP = {"lift_stats.json"}   # the lift's counts and its time
 def tree(d):

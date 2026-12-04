@@ -186,3 +186,46 @@ def test_rsp_with_gcc(tmp_path):
     write_rsp([str(d / "main.c")], str(rsp))
     r = subprocess.run([cc, "-fsyntax-only", f"@{rsp}"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_first_failure_stops_new_work(kit_dir, dkp_dir, tmp_path):
+    """jobs=1: the second of eight sources fails, so the six after it are never compiled (no new work after a
+    failure); the one before it is kept."""
+    from ff7nx.compile import CompileError
+    kit = open_kit(kit_dir, str(tmp_path / "work"))
+    tc = find_toolchain({"DEVKITPRO": dkp_dir})
+    g, obj = gen_dir(tmp_path, 8), tmp_path / "obj"
+    write(str(g / "recomp_0001.c"), b"#error refused\n")
+    with pytest.raises(CompileError) as e:
+        compile_guest(kit, tc, str(g), str(obj), 1, False)
+    assert "recomp_0001.c failed" in str(e.value) and "1 objects were compiled before it stopped" in str(e.value)
+    compiled = [json.loads(line)[-3] for line in open(os.path.join(dkp_dir, "fakecc.log"))
+                if json.loads(line)[0] == "gcc" and "-c" in json.loads(line)]
+    assert [os.path.basename(c) for c in compiled] == ["recomp_0000.c", "recomp_0001.c"], compiled
+    assert sorted(os.listdir(obj)) == ["recomp_0000.o"]
+
+
+def test_obj_dir_keyed_by_this_gcc(kit_dir, tmp_path):
+    """The object cache names this machine's GCC: objects an --allow-toolchain-mismatch build made with another GCC
+    are not reused."""
+    from conftest import make_fake_dkp
+    from ff7nx.compile import obj_dir_for
+    kit = open_kit(kit_dir, str(tmp_path / "work"))
+    tc_a = find_toolchain({"DEVKITPRO": make_fake_dkp(tmp_path / "a", "16.1.0")})
+    tc_b = find_toolchain({"DEVKITPRO": make_fake_dkp(tmp_path / "b", "16.2.0")})
+    a = obj_dir_for(str(tmp_path / "work"), "k", kit, tc_a, False)
+    b = obj_dir_for(str(tmp_path / "work"), "k", kit, tc_b, True)
+    assert os.path.basename(a) == f"k-{kit.compileversion}-gcc16.1.0-nog", a
+    assert os.path.basename(b) == f"k-{kit.compileversion}-gcc16.2.0-g", b
+
+
+def test_comma_in_kit_path_refused(steam_install, tmp_path):
+    from conftest import make_fake_kit
+    from ff7nx.kitformat import KitError
+    kit_dir = make_fake_kit(tmp_path, name="kit,1")
+    work = tmp_path / "work"
+    kit = open_kit(kit_dir, str(work))
+    inst = check.check_install(str(steam_install))
+    with pytest.raises(KitError, match=r"holds a ',' .*--manifests list cannot carry"):
+        ensure_lift(kit, inst, str(work), sys.executable, log=lambda m: None)
+    assert not (work / "lift").exists()

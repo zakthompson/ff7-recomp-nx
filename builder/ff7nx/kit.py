@@ -17,7 +17,10 @@ from .kitformat import DEVKITPRO, GEN, GUEST_RSP, KIT, KitError, OUT, TOKENS  # 
 from .util import sha256_file
 
 _TOKEN = re.compile(r"@[A-Z][A-Z0-9_]*@")
-_DEBUG = re.compile(r"-g(gdb)?[0-3]?")   # the debug-info flags dropped from the guest compile without --guest-debug
+# the debug-info flags dropped from the guest compile without --guest-debug: -g, -g0..3, -ggdb[N], -gdwarf[-N],
+# -gsplit-dwarf, -gline-tables-only, -gz[=type], -gcolumn-info, -gno-column-info, -gbtf, -gctf[N]
+_DEBUG = re.compile(r"-g(?:gdb|dwarf(?:-[2-5])?|split-dwarf|line-tables-only|z(?:=[a-z-]+)?|(?:no-)?column-info"
+                    r"|btf|ctf)?[0-3]?")
 DAMAGED = "the kit is damaged; download it again"
 # the tokens each template may use: what compile_cmd and link_cmd map
 COMPILE_TOKENS = frozenset((KIT, GEN, DEVKITPRO))
@@ -52,7 +55,9 @@ def verify(root):
             lines = f.read().splitlines()
     except FileNotFoundError:
         raise KitError(f"{kf.MANIFEST} is missing from the kit {root}: {DAMAGED}") from None
-    except (OSError, UnicodeDecodeError) as e:
+    except OSError as e:   # there but unreadable: not damage (permissions, a disk error); say what the system said
+        raise KitError(f"{mpath} could not be read: {e.strerror or e}") from None
+    except UnicodeDecodeError as e:
         raise KitError(f"{mpath} could not be read ({e}): {DAMAGED}") from None
     if not lines:
         raise KitError(f"{kf.MANIFEST} in {root} is empty: {DAMAGED}")
@@ -63,8 +68,10 @@ def verify(root):
         p = os.path.join(root, *_safe_rel(rel))
         try:
             ok = sha256_file(p) == sha
-        except OSError:
-            ok = False
+        except FileNotFoundError:
+            raise KitError(f"kit file {rel} is missing: {DAMAGED}") from None
+        except OSError as e:   # there but unreadable: not damage; say what the system said
+            raise KitError(f"kit file {rel} could not be read: {e.strerror or e} ({p})") from None
         if not ok:
             raise KitError(f"kit file {rel} does not match its manifest: {DAMAGED}")
 
@@ -113,8 +120,10 @@ def _read(root, name):
     try:
         with open(os.path.join(root, name), encoding="utf-8") as f:
             return f.read()
+    except FileNotFoundError:
+        raise KitError(f"kit file {name} is missing: {DAMAGED}") from None
     except OSError as e:
-        raise KitError(f"kit file {name} could not be read ({e.strerror}): {DAMAGED}") from None
+        raise KitError(f"kit file {name} could not be read: {e.strerror or e}") from None
 
 
 def _json(root, name):

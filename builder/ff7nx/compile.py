@@ -1,12 +1,13 @@
 """The guest compile: every recomp_*.c of the lift (the set cmake/ff7core.cmake globs) to an object, with the kit's
 compile.args, in a pool of `jobs` threads (FF7NX_JOBS, else 3: ruling M4a-R15).
 
-Objects are cached in <work>/obj/<lift_key>-<COMPILEVERSION>-<g|nog>/: each is compiled to x.o.tmp and renamed to
-x.o when the compiler succeeds, so an existing x.o is whole and is reused. The objects never go into an archive: the
-link reads them through a response file (M4a-R11, link.py).
+Objects are cached in <work>/obj/<lift_key>-<COMPILEVERSION>-gcc<this GCC's version>-<g|nog>/: each is compiled
+to x.o.tmp and renamed to x.o when the compiler succeeds, so an existing x.o is whole and is reused. The objects
+never go into an archive: the link reads them through a response file (M4a-R11, link.py).
 """
 import glob
 import os
+import re
 import subprocess
 import threading
 import time
@@ -29,8 +30,12 @@ class CompileReport:
     seconds: float
 
 
-def obj_dir_for(work, lift_key, kit, debug):
-    return os.path.join(os.path.abspath(work), "obj", f"{lift_key}-{kit.compileversion}-{'g' if debug else 'nog'}")
+def obj_dir_for(work, lift_key, kit, tc, debug):
+    """The object cache: the lift, the kit's COMPILEVERSION (its headers, compile.args and the kit's GCC) and this
+    machine's GCC (under --allow-toolchain-mismatch it differs from the kit's: its objects are its own)."""
+    gcc = re.sub(r"[^A-Za-z0-9._+-]", "_", tc.gcc_version)
+    return os.path.join(os.path.abspath(work), "obj",
+                        f"{lift_key}-{kit.compileversion}-gcc{gcc}-{'g' if debug else 'nog'}")
 
 
 def guest_sources(gen_dir):

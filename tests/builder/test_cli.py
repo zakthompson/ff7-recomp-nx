@@ -242,3 +242,15 @@ def test_cli_kit_token_refused_exit3(which, token, install, dkp_dir, tmp_path, c
     work = tmp_path / "out" / ".work"
     assert not (work / "obj").exists() and not (work / "lift").exists()
     assert not fakecc_calls(dkp_dir, "gcc") or all("-c" not in c for c in fakecc_calls(dkp_dir, "gcc"))
+
+
+def test_line_writer_flushes_a_final_partial_line(tmp_path, capsys):
+    """push()'s output goes through the log line by line; a last line without a newline is not lost."""
+    log = ff7nx_build.Log()
+    log.open(str(tmp_path / "builder.log"))
+    w = ff7nx_build._LineWriter(log)
+    w.write("first\nsecond, no newline")
+    w.finish()
+    w.finish()   # once only
+    log.close()
+    assert (tmp_path / "builder.log").read_text() == "[builder] ftp: first\n[builder] ftp: second, no newline\n"

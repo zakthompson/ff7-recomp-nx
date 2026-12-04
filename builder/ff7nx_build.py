@@ -136,7 +136,8 @@ class Log:
 
 
 class _LineWriter:
-    """A stdout for push(): each line it prints goes through the log as `ftp: <line>`."""
+    """A stdout for push(): each line it prints goes through the log as `ftp: <line>`; finish() sends a last line that
+    had no newline."""
 
     def __init__(self, log):
         self.log, self.buf, self.stdout = log, "", sys.stdout   # the terminal: not this writer itself
@@ -149,7 +150,12 @@ class _LineWriter:
         return len(s)
 
     def flush(self):
-        pass
+        pass   # print(..., flush=True) comes mid-line too: lines go out whole, at their newline or at finish()
+
+    def finish(self):
+        if self.buf:
+            self.log._out("[builder] ftp: " + self.buf, self.stdout)
+            self.buf = ""
 
 
 def _oserror(e):
@@ -224,7 +230,7 @@ def _build(a, env, log):
             return log.fail(EXIT_REFUSED, "lift", e)
 
         step = "compile"
-        obj_dir = guest.obj_dir_for(work, lift.lift_key(inst.sha1, kit), kit, a.guest_debug)
+        obj_dir = guest.obj_dir_for(work, lift.lift_key(inst.sha1, kit), kit, tc, a.guest_debug)
         log(f"compile: {a.jobs} jobs ({a.jobs_from}), objects in {obj_dir}")
         rep = guest.compile_guest(kit, tc, gen, obj_dir, a.jobs, a.guest_debug, log=log)
         how = "with -g: --guest-debug" if a.guest_debug else "without -g; --guest-debug keeps it"
@@ -247,8 +253,12 @@ def _build(a, env, log):
             host, port = a.ftp
             log(f"ftp: pushing {out}/sd and {out}/sd-seed to {host}:{port}"
                 + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
-            with contextlib.redirect_stdout(_LineWriter(log)):
-                sr = ftp.push(out, host, port, reseed=a.reseed)
+            w = _LineWriter(log)
+            try:
+                with contextlib.redirect_stdout(w):
+                    sr = ftp.push(out, host, port, reseed=a.reseed)
+            finally:
+                w.finish()
             log(f"ftp: {sr.uploaded} uploaded, {sr.skipped} unchanged, {sr.kept} seed files kept")
         else:
             log(f"ftp: not asked: copy {out}/sd and {out}/sd-seed to the SD card's root (seed files only where the "

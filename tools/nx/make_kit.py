@@ -15,7 +15,8 @@ the tokens are builder/ff7nx/kitformat.py's; this writes <out_dir>/kit-switch2-<
 VERSION comes from the build's ff7nx_version.txt (src/nx/CMakeLists.txt, FF7NX_KIT): the git describe compiled into
 rt/. A -dirty VERSION is refused unless --allow-dirty is given (logged; ruling M4a-R8). The gate
 (tools/nx/kit_gate.py) checks the kit before the zip is written, this machine's paths (the repo root, $HOME) included.
-Exit codes: 0 written; 1 the gate refused or a harvest error; 2 a -dirty VERSION without --allow-dirty.
+Exit codes: 0 written; 1 the gate refused, or a harvest or packing error (one line; an unreadable file or a malformed
+Ninja line too: the half-made <name>.tmp.d is removed); 2 a -dirty VERSION without --allow-dirty.
 """
 import argparse
 import hashlib
@@ -323,13 +324,26 @@ def _du(kit_dir):
     return sum(os.path.getsize(os.path.join(kit_dir, r)) for r in _tree(kit_dir))
 
 
+# what a harvest or the pack can raise besides KitError (an unreadable or vanished file, a malformed Ninja line or
+# TOOLCHAIN): each is a refusal with one line, and the half-made stage is removed
+PACK_ERRORS = (KitError, OSError, IndexError, ValueError, KeyError)
+
+
+def _why(e):
+    if isinstance(e, KitError):
+        return str(e)
+    if isinstance(e, OSError) and e.strerror:
+        return f"{e.filename + ': ' if e.filename else ''}{e.strerror}"
+    return f"{type(e).__name__}: {e} (an unexpected harvest or packing error)"
+
+
 def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None):
     """Pack <out_dir>/kit-switch2-<VERSION>.zip from the kit build build_dir. Returns the exit code."""
     devkitpro = devkitpro or os.environ.get("DEVKITPRO", "/opt/devkitpro")
     try:
         version, nacp = read_version(build_dir)
-    except KitError as e:
-        print(f"make_kit: {e}", file=sys.stderr)
+    except PACK_ERRORS as e:
+        print(f"make_kit: {_why(e)}", file=sys.stderr)
         return 1
     if version.endswith("-dirty"):
         if not allow_dirty:
@@ -416,8 +430,8 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
               j(kf.SD, "7thHeaven.var"))
         _copy(os.path.join(build_dir, "icon.jpg"), j(kf.SD, "icon.jpg"))
         seal(stage)
-    except KitError as e:
-        print(f"make_kit: {e}", file=sys.stderr)
+    except PACK_ERRORS as e:
+        print(f"make_kit: {_why(e)}", file=sys.stderr)
         shutil.rmtree(stage, ignore_errors=True)
         return 1
 
@@ -431,9 +445,16 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         return 1
     print(kit_gate.pass_line(stage), flush=True)
     zpath = os.path.join(out_dir, kf.ZIP_NAME.format(version=version))
-    _zip(stage, zpath + ".tmp")
-    os.replace(zpath + ".tmp", zpath)
-    unpacked = _du(stage)
+    try:
+        _zip(stage, zpath + ".tmp")
+        os.replace(zpath + ".tmp", zpath)
+        unpacked = _du(stage)
+    except OSError as e:
+        print(f"make_kit: writing {zpath} failed: {_why(e)}", file=sys.stderr)
+        if os.path.exists(zpath + ".tmp"):
+            os.remove(zpath + ".tmp")
+        shutil.rmtree(stage, ignore_errors=True)
+        return 1
     shutil.rmtree(stage)
     packed = os.path.getsize(zpath)
     log(f"unpacked {unpacked / 1048576:.1f} MB ({unpacked} bytes), packed {packed} bytes")

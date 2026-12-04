@@ -225,7 +225,6 @@ def test_refresh_refuses_failure_before_the_title(tmp_path):
     assert written == []
 
 
-
 @pytest.mark.parametrize("sig", ["SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE", "SIGABRT"])
 def test_refresh_refuses_crash_report(tmp_path, sig):
     out = TITLE + f"host: caught {sig} at 0x1234\n" + EXIT3 + CURSOR_FAIL
@@ -241,7 +240,7 @@ def test_refresh_refuses_timeout(tmp_path):
            "[run_headless_mac] FAIL: exit 142, not 0 no '[nx-test] cursor'\n")
     r, _, written = refresh(tmp_path, out, 1)
     assert r.returncode == 1, r.stdout + r.stderr
-    assert "142" in r.stderr
+    assert "timed out" in r.stderr
     assert written == []
 
 

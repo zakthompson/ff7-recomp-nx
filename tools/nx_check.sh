@@ -24,7 +24,10 @@
 # Prerequisites, checked first (missing ones are listed and nothing runs, exit 2): bash, the
 # repo venv's python ($FF7_NX_STORE/venv/bin/python3, as $PY from tools/env.sh; not a system
 # fallback) with pytest, a running Docker (flat-memory runs in
-# gcc:14), cmake + ninja, game/ff7_en.exe.
+# gcc:14), cmake + ninja, game/ff7_en.exe. --full also: devkitPro at $DEVKITPRO (default /opt/devkitpro) with
+# devkitA64 and libounce (the Switch builds and the kit), the FF7 Steam install at $FF7_INSTALL (default
+# /Volumes/Overflow/FINAL FANTASY VII Steam Edition; builder_e2e builds from it) and generated/recomp (the in-tree lift
+# builder_e2e compares with: bash tools/lift_local.sh "$FF7_INSTALL").
 # Each step's output goes to logs/nx_check-<time>/<step>.log; a failed step prints its tail.
 if [ -z "${BASH_VERSION:-}" ]; then echo "nx_check.sh: run it with bash (bash tools/nx_check.sh)" >&2; exit 2; fi
 set -uo pipefail
@@ -55,6 +58,15 @@ command -v cmake >/dev/null && command -v ninja >/dev/null || missing+=("cmake/n
 [ -f "$ROOT/game/data/field/flevel.lgp" ] || missing+=("game/data/field/flevel.lgp: missing (tools/import_game.py links game/data; the movie_skip step reads it)")
 [ -f "$ROOT/build/shaders/FFNx.flat.vk.frag" ] || missing+=("build/shaders: missing (bash tools/compile_shaders.sh; the m3_field step's FFNx run reads it)")
 [ -x "$ROOT/build/headless-mac-ffnx/ff7_headless" ] || missing+=("build/headless-mac-ffnx/ff7_headless: not built (bash tools/build_headless_mac.sh --ffnx; the m3_field step runs it)")
+if [ "$TIER" = full ]; then
+  _dkp="${DEVKITPRO:-/opt/devkitpro}"
+  [ -x "$_dkp/devkitA64/bin/aarch64-none-elf-gcc" ] && [ -f "$_dkp/libounce/cmake/Switch2.cmake" ] \
+    || missing+=("devkitPro: no devkitA64 + libounce at $_dkp (set DEVKITPRO; the Switch builds and the kit need it)")
+  _ff7="${FF7_INSTALL:-/Volumes/Overflow/FINAL FANTASY VII Steam Edition}"
+  [ -d "$_ff7" ] || missing+=("FF7_INSTALL: no FF7 Steam install at $_ff7 (set FF7_INSTALL; builder_e2e builds from it)")
+  [ -f "$ROOT/generated/recomp/recomp_dispatch.c" ] \
+    || missing+=("generated/recomp: no in-tree lift (bash tools/lift_local.sh \"$_ff7\"; builder_e2e compares with it)")
+fi
 if [ ${#missing[@]} -ne 0 ]; then
   echo "[nx_check] missing prerequisites ($TIER):" >&2
   printf '  - %s\n' "${missing[@]}" >&2

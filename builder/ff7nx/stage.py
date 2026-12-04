@@ -46,7 +46,7 @@ FFNX_OVERRIDES = [
     ("aspect_ratio", "2"),                 # 16:9
     ("enable_uncrop", "true"),
     ("internal_resolution_scale", "2"),    # renderScaleCap at Performance 1 for a 1080-line screen
-    # M2 (Switch 2): audren's rate, and every music and SFX call traced in FFNx.log for the console checks
+    # M2 (Switch 2): audren's rate (the music and SFX traces are the developer stager's: FFNX_DEV_OVERRIDES)
     ("external_audio_sample_rate", "48000"),
 ]
 # the developer stager's own: every music and SFX call traced in FFNx.log for the console checks (M4a-R10)
@@ -101,6 +101,7 @@ class Copier:
         self.linked = 0
         self.log = log
         self._said = False
+        self._said_unlink = False
 
     def file(self, src, dst):
         """dst is src afterwards: a hard link when they share a volume, else a copy (said once)."""
@@ -108,8 +109,13 @@ class Copier:
         self.bytes += st.st_size
         try:
             d = os.stat(dst)
-            if (d.st_ino, d.st_dev) == (st.st_ino, st.st_dev) or (
-                    d.st_size == st.st_size and int(d.st_mtime) == int(st.st_mtime)):
+            linked = (d.st_ino, d.st_dev) == (st.st_ino, st.st_dev)
+            if linked and self.copy:   # --copy over an earlier run's hard link: made a copy below
+                if not self._said_unlink:
+                    self._said_unlink = True
+                    self.log("stage: --copy: a staged file was a hard link to the install: replaced by a copy "
+                             "(so is every other)")
+            elif linked or (d.st_size == st.st_size and int(d.st_mtime) == int(st.st_mtime)):
                 self.unchanged += 1
                 return
             os.unlink(dst)   # never write through a link into the install

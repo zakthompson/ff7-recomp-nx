@@ -128,3 +128,35 @@ def test_zip_of_another_kit_same_version_unpacked_again(kit_dir, tmp_path):
     kit = open_kit(zip_kit(other, str(tmp_path / "b.zip")), str(work), log=logs.append)
     assert kit.toolchain["gcc"] == "16.2.0"
     assert any("holds another kit of version v0.0.0-test" in m for m in logs), logs
+
+
+@pytest.mark.parametrize("flag", ["-g", "-g0", "-g3", "-ggdb", "-ggdb3", "-gdwarf", "-gdwarf-4", "-gdwarf-5", "-gz",
+                                  "-gz=zlib", "-gsplit-dwarf", "-gline-tables-only", "-gcolumn-info",
+                                  "-gno-column-info", "-gbtf", "-gctf2"])
+def test_compile_cmd_drops_every_debug_form(kit_dir, dkp_dir, tmp_path, flag):
+    kit = open_kit(kit_dir, str(tmp_path / "work"))
+    kit.compile_args = kit.compile_args + [flag, "-gnu-not-a-debug-flag", "-O1"]
+    tc = find_toolchain({"DEVKITPRO": dkp_dir})
+    cmd = compile_cmd(kit, tc, "/gen", "/gen/a.c", "/obj/a.o", False)
+    assert flag not in cmd and "-gnu-not-a-debug-flag" in cmd and "-O1" in cmd
+    assert flag in compile_cmd(kit, tc, "/gen", "/gen/a.c", "/obj/a.o", True)
+
+
+def test_unreadable_kit_file_names_strerror(tmp_path):
+    kit = make_fake_kit(tmp_path)
+    p = os.path.join(kit, "link.args")
+    os.chmod(p, 0)
+    try:
+        with pytest.raises(KitError) as e:
+            open_kit(kit, str(tmp_path / "work"))
+    finally:
+        os.chmod(p, 0o644)
+    assert "kit file link.args could not be read: Permission denied" in str(e.value)
+    assert "damaged" not in str(e.value)
+
+
+def test_missing_kit_file_is_damage(tmp_path):
+    kit = make_fake_kit(tmp_path)
+    os.remove(os.path.join(kit, "link.args"))
+    with pytest.raises(KitError, match="kit file link.args is missing: the kit is damaged; download it again"):
+        open_kit(kit, str(tmp_path / "work"))

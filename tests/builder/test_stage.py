@@ -121,3 +121,20 @@ def test_copy_forces_copies(src, tmp_path, capsys):
     assert staged.read_bytes() == FAKE_EXE
     assert os.stat(staged).st_ino != os.stat(src.install.exe).st_ino
     assert capsys.readouterr().out.count("stage: copying (--copy)") == 1
+
+
+def test_copy_converts_hard_linked_staging(src, tmp_path, capsys):
+    """--copy over a staging folder an earlier run hard-linked: each link to the install becomes a copy (logged)."""
+    out = go(src, tmp_path)
+    staged = out / "sd" / "ff7-recomp-nx" / "game" / "ff7_en.exe"
+    assert os.stat(staged).st_ino == os.stat(src.install.exe).st_ino
+    capsys.readouterr()
+    go(src, tmp_path, copy=True)
+    assert staged.read_bytes() == FAKE_EXE
+    assert os.stat(staged).st_ino != os.stat(src.install.exe).st_ino
+    log = capsys.readouterr().out
+    assert log.count("stage: --copy: a staged file was a hard link to the install: replaced by a copy (so is every "
+                     "other)") == 1, log
+    # a third run with --copy: the copies stand (unchanged), nothing is converted again
+    go(src, tmp_path, copy=True)
+    assert "a hard link to the install" not in capsys.readouterr().out

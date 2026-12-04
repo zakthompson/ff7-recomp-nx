@@ -73,6 +73,11 @@ def ensure_lift(kit, install, work, python: str, log=print) -> str:
     if not manifests:
         raise KitError(f"the kit has no FFNx manifests in {os.path.join(cfg, 'ffnx_manifests')}: the kit is "
                        "damaged; download it again")
+    comma = next((m for m in manifests if "," in m), None)
+    if comma:   # run_lift.py takes them as one comma-separated list
+        raise KitError(f"the kit's folder path holds a ',' ({os.path.dirname(comma)}), which the lifter's "
+                       "--manifests list cannot carry: put the kit (a folder kit) or --work (a zip kit is unpacked "
+                       "there) on a path without one")
     tmp = final + ".tmp"
     if os.path.lexists(tmp):
         shutil.rmtree(tmp)

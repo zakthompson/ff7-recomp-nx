@@ -334,3 +334,38 @@ def test_machine_path_in_rt_refused(tmp_path, capsys):
     assert f"REFUSED rt/nx_thread_detach.o: holds this machine's path {root}" in log.out
     assert "the gate refused the kit: no zip written" in log.err
     assert not list(out.glob("*.zip"))
+
+
+# ---- errors besides KitError: one line, exit 1, no half-made stage left ----
+
+@needs_a64
+def test_unreadable_source_refused_and_stage_removed(tmp_path, capsys):
+    version = "v2.0.10-170-gabcdef1-dirty"
+    root, dkp, build = _fake_tree(tmp_path, version)
+    hooks = root / "config" / "hooks.txt"
+    hooks.chmod(0)
+    try:
+        out = tmp_path / "kitout"
+        rc = make_kit.make_kit(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    finally:
+        hooks.chmod(0o644)
+    err = capsys.readouterr().err
+    assert rc == 1, err
+    assert f"make_kit: {hooks}: Permission denied" in err, err
+    assert "Traceback" not in err
+    assert not list(out.iterdir()), list(out.iterdir())   # no .tmp.d, no zip
+
+
+@needs_a64
+def test_malformed_compile_line_refused(tmp_path, capsys):
+    version = "v2.0.10-170-gabcdef1-dirty"
+    root, dkp, build = _fake_tree(tmp_path, version)
+    ninja = build / "build.ninja"
+    ninja.write_text(ninja.read_text().replace("src/host/ff7_no_guest.c\nrule link",
+                                               "src/host/ff7_no_guest.c -include\nrule link", 1))
+    out = tmp_path / "kitout"
+    rc = make_kit.make_kit(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    err = capsys.readouterr().err
+    assert rc == 1, err
+    assert err.startswith("make_kit: IndexError: ") and "(an unexpected harvest or packing error)" in err, err
+    assert not out.exists() or not list(out.iterdir())

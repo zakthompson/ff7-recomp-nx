@@ -7,6 +7,7 @@
 #   3. make_kit.py build/nx-kit build/kit: build/kit/kit-switch2-<VERSION>.zip
 # usage: bash tools/nx/build_kit.sh [--allow-dirty]
 #   --allow-dirty  pack a tree with uncommitted changes (make_kit.py logs it; refused without it, exit 2)
+#   FF7NX_KIT_DEFAULT_ICON=1  libounce's default icon when docs/images/icon.svg cannot be made one (tools/nx/kit_icon.sh)
 # Needs $DEVKITPRO (default /opt/devkitpro) with libounce, build/ffmpeg-switch2 (tools/build_ffmpeg_switch2.sh) and
 # build/shaders (tools/compile_shaders.sh).
 set -euo pipefail
@@ -25,14 +26,9 @@ TC="$DEVKITPRO/libounce/cmake/Switch2.cmake"
 command -v cmake >/dev/null && command -v ninja >/dev/null || { echo "error: needs cmake and ninja" >&2; exit 1; }
 OUT="$ROOT/build/nx-kit"
 mkdir -p "$OUT"
-# the NRO's icon (sd/icon.jpg in the kit; the builder's elf2nro takes it), made as build_switch2.sh --game makes it
-if command -v sips >/dev/null && [ -f "$ROOT/docs/images/icon.svg" ] \
-   && sips -s format jpeg -z 256 256 "$ROOT/docs/images/icon.svg" --out "$OUT/icon.jpg" >/dev/null 2>&1; then
-  :
-else
-  cp "$DEVKITPRO/libounce/default_icon.jpg" "$OUT/icon.jpg"
-  echo "note: no sips (macOS), no docs/images/icon.svg, or sips failed: the kit carries libounce's default icon" >&2
-fi
+# the NRO's icon (sd/icon.jpg in the kit; the builder's elf2nro takes it): refused without sips unless
+# FF7NX_KIT_DEFAULT_ICON=1 (libounce's default icon, logged)
+bash "$ROOT/tools/nx/kit_icon.sh" "$ROOT/docs/images/icon.svg" "$OUT/icon.jpg" || { echo "error: no kit icon" >&2; exit 1; }
 # the repo root out of the kit's objects (__FILE__ in bx/bgfx asserts, FFNx traces): tools/env.sh FF7_PREFIX_MAP;
 # kit_gate.py refuses a kit that still holds the root or $HOME. Two space-separated options: a root with a space (or a
 # ';', CMake's list separator) cannot be passed whole, so it is refused here rather than half-mapped.
