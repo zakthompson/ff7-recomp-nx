@@ -11,7 +11,6 @@ import sys
 import time
 from dataclasses import dataclass
 
-DEFAULT_HOST = "192.168.1.27"
 DEFAULT_PORT = 1337
 
 
@@ -167,7 +166,7 @@ class Conn:
         return self.stat(rpath) is not None
 
 
-def connect(host=DEFAULT_HOST, port=DEFAULT_PORT, user="anonymous", password="", timeout=30.0):
+def connect(host, port=DEFAULT_PORT, user="anonymous", password="", timeout=30.0):
     return Conn(host, port, user, password, timeout)
 
 
@@ -250,7 +249,7 @@ def mv(conn, src, dst):
     print(f"mv {_abs(src)} -> {_abs(dst)}")
 
 
-def push(out, host=DEFAULT_HOST, port=DEFAULT_PORT, reseed=False):
+def push(out, host, port=DEFAULT_PORT, reseed=False):
     """out/sd/ to the SD card's root, then out/sd-seed/ seed-only (written only where absent on the card; --reseed
     overwrites them). Returns the two SyncReports summed."""
     sd, seed = os.path.join(out, "sd"), os.path.join(out, "sd-seed")

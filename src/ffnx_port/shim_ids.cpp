@@ -27,8 +27,8 @@
 // (ss_check). So with these keys a state loads only once this run has made every function it
 // uses; one taken where the game had made more (a battle's callbacks) is refused, not crashed.
 #if defined(__SWITCH__) && !defined(FF7_SHIM_BASE_SYMBOL)
-/* PROVISIONAL until Q-M3-4: that __start__ is the NRO's load base (libounce's switch.ld), so an offset from it is the
- * same launch to launch; the console's cross-launch load confirms it. */
+/* __start__ is the NRO's load base (libounce's switch.ld), so an offset from it is the same launch to launch
+ * (console-checked: the cross-launch load, Q-M3-4, 2026-12). */
 #define FF7_SHIM_BASE_SYMBOL __start__
 #endif
 #ifndef FF7_SHIM_BASE_SYMBOL
