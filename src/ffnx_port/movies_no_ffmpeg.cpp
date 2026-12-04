@@ -50,6 +50,11 @@ bool g_clock_said;
 
 // ---- no movie playing: benign
 
+// video/movies.cpp's frame count of the open movie, read by upstream 2.0.13's movie skip (#107,
+// tools/ffnx_edit_android.py: ff7_get_movie_frame, "extern uint32_t movie_frames"). No movie is ever opened
+// here, so it stays 0, and a skip reads as upstream's fallback for an unknown length (0x7FFF).
+uint32_t movie_frames = 0;
+
 void ffmpeg_movie_init() {
     ffnx_warning("FFmpeg is not in this build: movies are skipped\n");
 }
