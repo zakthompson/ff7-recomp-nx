@@ -1,14 +1,14 @@
-/* The bring-up's TLS spike (M4a Task 3, ruling M4a-R4): tls_check.c, built in when FF7NX_TLS is libnx or mbedtls
- * (src/nx/CMakeLists.txt; main.cpp then defines FF7NX_TLS_CHECK). */
+/* The bring-up's HTTPS check (M4a Task 3, ruling M4a-R4: route 1, libnx ssl): tls_check.c, built in when FF7NX_TLS
+ * is libnx (src/nx/CMakeLists.txt; main.cpp then defines FF7NX_TLS_CHECK). */
 #ifndef FF7NX_BRINGUP_TLS_CHECK_H
 #define FF7NX_BRINGUP_TLS_CHECK_H
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Brings up sockets, nifm and curl (and, for route 2, romfs and csrng), logs each rc, then makes three HTTPS GETs
- * with certificate checks on and logs one [check] PASS/FAIL line for each: two that must succeed (the 7th Heaven
- * catalog's qhimm.xml on github.com, setups.json on raw.githubusercontent.com) and three that must be refused
+/* Brings up sockets, nifm and curl, logs each rc, then makes five HTTPS GETs with certificate checks on and logs one
+ * [check] PASS/FAIL line for each: two that must succeed (the 7th Heaven catalog's qhimm.xml on github.com,
+ * setups.json on raw.githubusercontent.com) and three that must be refused
  * (expired.badssl.com, untrusted-root.badssl.com, wrong.host.badssl.com). Everything it brought up is closed again
  * before it returns. It runs on the main thread, so the applet pump waits meanwhile: normally a few seconds; at most
  * 5 x 30 s (CURLOPT_TIMEOUT) plus each name lookup, which only the system resolver bounds. With no network (nifm

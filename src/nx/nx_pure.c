@@ -250,8 +250,9 @@ int nx_tls_verdict(const nx_tls_result *r, const char *expect_first, int expect_
             return 1;
         }
         if (r->curl_code == 0) {
-            snprintf(why, n, "certificate verification is off: the expired certificate was accepted (http %ld)",
-                     r->http);
+            /* the caller's line names the check the GET tests (date, chain, host name) */
+            snprintf(why, n, "certificate verification is off: a certificate that must be refused was accepted "
+                             "(http %ld)", r->http);
             return 0;
         }
         snprintf(why, n, "expected a refusal (curl 60 or 35), got curl %d: the handshake was never judged",

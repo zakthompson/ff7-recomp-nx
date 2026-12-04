@@ -923,7 +923,7 @@ static int test_tls_verdict(void)
     r = tls_res(60, 0, 0, "");                           /* a refusal where success was expected */
     CHECK(nx_tls_verdict(&r, "<", 0, why, sizeof why) == 0);
     CHECK(strstr(why, "curl 60") != NULL);
-    /* refusal expected (expired.badssl.com) */
+    /* refusal expected (expired, untrusted-root and wrong.host on badssl.com) */
     r = tls_res(60, 0, 0, "");                           /* CURLE_PEER_FAILED_VERIFICATION */
     CHECK(nx_tls_verdict(&r, NULL, 1, why, sizeof why) == 1);
     r = tls_res(35, 0, 0, "");                           /* CURLE_SSL_CONNECT_ERROR */
@@ -931,6 +931,7 @@ static int test_tls_verdict(void)
     r = tls_res(0, 200, 600, "<!DOC");
     CHECK(nx_tls_verdict(&r, NULL, 1, why, sizeof why) == 0);
     CHECK(strstr(why, "verification is off") != NULL);
+    CHECK(strstr(why, "expired") == NULL);               /* the same text for every refusal GET (date, chain, host) */
     r = tls_res(6, 0, 0, "");                            /* CURLE_COULDNT_RESOLVE_HOST proves no refusal */
     CHECK(nx_tls_verdict(&r, NULL, 1, why, sizeof why) == 0);
     /* no why buffer, and a NULL result */
