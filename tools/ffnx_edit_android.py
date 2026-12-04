@@ -668,6 +668,42 @@ EDITS = [
     ('../misc/FFNx.post.ntscj.frag', '\tgl_FragColor = color;\n', CRT_BLOCK + '\tgl_FragColor = color;\n'),
     ('../misc/FFNx.post.frag', 'void main()\n{\n', CRT_FUNCS + 'void main()\n{\n'),         # #114
     ('../misc/FFNx.post.ntscj.frag', 'void main()\n{\n', CRT_FUNCS + 'void main()\n{\n'),   # #114
+    # GitHub #116 (sound mods: the battle swirl sometimes silent or cut short, Knights of the
+    # Round's sounds sometimes muted). SoLoud mixes 16 voices at most and silences the quietest
+    # past that; battle effects (channel 6) keep every earlier voice playing, and with a sound
+    # mod's music, ambience and layered effects the limit is reached. And channel 6 kept each
+    # replaced stream under its sound id, overwriting (leaking) the one already there, so those
+    # voices were never stopped by the game's unload of that sound.
+    ('audio.cpp', '\t\t_engineInitialized = true;\n',
+     '\t\t_engineInitialized = true;\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\t\t_engine.setMaxActiveVoiceCount(64);   // FF7Recomp (#116): 16 by default\n'
+     '#endif\n'),
+    ('audio.cpp', 'void NxAudioEngine::unloadSFX(int id)\n{\n',
+     '#ifdef FFNX_ANDROID\n'
+     'static std::multimap<int, SoLoud::VGMStream*> ff7_sfx_older;   // FF7Recomp (#116): see playSFX\n'
+     '#endif\n'
+     'void NxAudioEngine::unloadSFX(int id)\n{\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\t{\n'
+     '\t\tauto range = ff7_sfx_older.equal_range(id);\n'
+     '\t\tfor (auto o = range.first; o != range.second; ++o) delete o->second;\n'
+     '\t\tff7_sfx_older.erase(range.first, range.second);\n'
+     '\t}\n'
+     '#endif\n'),
+    ('audio.cpp', '\t\t\t_sfxEffectsHandler[options->game_id] = options->stream;\n',
+     '#ifdef FFNX_ANDROID\n'
+     '\t\t\t{   // FF7Recomp (#116): one kept stream per sound id, as the game has one buffer per id\n'
+     '\t\t\t\t// an older stream of this id may still sound (a long or looped effect): kept until it is\n'
+     '\t\t\t\t// silent or the game unloads the id, instead of being overwritten here and never stopped\n'
+     '\t\t\t\tauto kept = _sfxEffectsHandler.find(options->game_id);\n'
+     '\t\t\t\tif (kept != _sfxEffectsHandler.end() && kept->second != nullptr && kept->second != options->stream) ff7_sfx_older.emplace(options->game_id, kept->second);\n'
+     '\t\t\t\tfor (auto o = ff7_sfx_older.begin(); o != ff7_sfx_older.end();)\n'
+     '\t\t\t\t\tif (_engine.countAudioSource(*o->second) == 0) { delete o->second; o = ff7_sfx_older.erase(o); }\n'
+     '\t\t\t\t\telse ++o;\n'
+     '\t\t\t}\n'
+     '#endif\n'
+     '\t\t\t_sfxEffectsHandler[options->game_id] = options->stream;\n'),
     # The game's only _beginthread (0x68944F, battle effects such as Climhazzard: GitHub/Reddit
     # reports) starts 0x6893CA, which sets the effect object's state to 2, runs its job
     # ([obj+8]), sets state 3 and ends the thread. The runtime has no guest threads
