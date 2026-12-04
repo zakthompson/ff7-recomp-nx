@@ -1,0 +1,57 @@
+diff --git a/src/video/movies.cpp b/src/video/movies.cpp
+index dbe06de1..75352005 100644
+--- a/src/video/movies.cpp
++++ b/src/video/movies.cpp
+@@ -67,6 +67,7 @@ std::vector<uint8_t> video_bitstream;
+ std::vector<bgfx::VideoDecoderAu> video_access_units;
+ uint8_t* audio_conversion_buffer = nullptr;
+ unsigned int audio_conversion_buffer_size = 0;
++static char ff7r_movie_name[512];   // FF7Recomp nx (nx-0014): the open movie's file (ff7r_movie_open), empty when none
+ 
+ int videostream;
+ int audiostream;
+@@ -360,6 +361,7 @@ void ffmpeg_release_movie_objects()
+ 	sws_ctx = nullptr;
+ 
+ 	audio_must_be_converted = false;
++	ff7r_movie_name[0] = 0;   // FF7Recomp nx (nx-0014)
+ 
+ 	for(i = 0; i < VIDEO_BUFFER_SIZE; i++)
+ 	{
+@@ -376,6 +378,13 @@ void ffmpeg_release_movie_objects()
+ 	newRenderer.useTexture(0, RendererTextureSlot::TEX_V);
+ }
+ 
++// FF7Recomp nx (nx-0014): a movie is open from a successful prepare until the release (a failed prepare releases what it
++// opened). An open movie's video decoder holds FFmpeg's frame threads (thread_count 3), joined only by its release.
++const char *ff7r_movie_open()
++{
++	return (format_ctx || codec_ctx || acodec_ctx) ? ff7r_movie_name : nullptr;
++}
++
+ // prepare a movie for playback
+ uint32_t ffmpeg_prepare_movie(const char *name, bool with_audio)
+ {
+@@ -388,6 +397,7 @@ uint32_t ffmpeg_prepare_movie(const char *name, bool with_audio)
+ 
+ 	movie_frames = 0;
+ 	first_audio_packet = false;
++	snprintf(ff7r_movie_name, sizeof(ff7r_movie_name), "%s", name);   // FF7Recomp nx (nx-0014): a failed prepare releases (and clears) it
+ 
+ #ifdef FFNX_ANDROID
+ 	char ffnx_host_name[1024];
+diff --git a/src/video/movies.h b/src/video/movies.h
+index ff05a8bb..d0ee93e5 100644
+--- a/src/video/movies.h
++++ b/src/video/movies.h
+@@ -37,6 +37,10 @@ void ffmpeg_draw_current_frame();
+ void ffmpeg_loop();
+ uint32_t ffmpeg_get_movie_frame();
+ 
++// FF7Recomp nx (nx-0014): the movie the player holds open (its file, as prepared), or nullptr when none is. A save-state
++// load and the host's teardown release one that is still open (src/ffnx_port/savestate_ffnx.cpp, win32_compat.cpp).
++const char *ff7r_movie_open();
++
+ short ffmpeg_get_fps_ratio();
+ 
+ void draw_yuv_frame(uint32_t buffer_index);

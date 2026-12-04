@@ -50,6 +50,12 @@
 #   hold, close it, load and save slot 1 with the game running, open it, load slot 1 in the hold and Quit to launcher;
 #   the run must exit 0 through the teardown with the [quickmenu] and "[m3-test] pause:" lines in order (Quit to
 #   launcher's "[ff7] exit to launcher" before the teardown) and every save and load at one host stack depth.
+#   A movie still open at a load or at the exit (M4a, Q-M4a-4; --ffmpeg only, the stub's movies end at once; both run
+#   with FF7_QUICKBOOT=off, the script itself pressing New Game, so the opening FMV plays):
+#   "savestate_movie" is a pair as savestate_resume: run 1 savestate_save, run 2 loads slot 1 while the opening plays and
+#   must log "[savestate] load: the open movie (...) was released first" and no movie open after the load;
+#   "movie_quit" runs the teardown while the opening plays and must log "[ffnx] teardown: a movie was still open" and no
+#   movie open after it.
 #
 # usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--m3 SCRIPT] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
@@ -87,6 +93,9 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+case "$M3" in savestate_movie|movie_quit)
+  [ "$FFMPEG" = 1 ] || { echo "error: --m3 $M3 needs the FFmpeg movie player: --ffmpeg --m3 $M3 (without FFmpeg a movie ends at its first frame)" >&2; exit 64; } ;;
+esac
 BUILD="$ROOT/build/headless-mac"
 [ "$FFNX" = 1 ] && BUILD="$BUILD-ffnx"
 [ "$FFMPEG" = 1 ] && BUILD="$BUILD-ffmpeg"
@@ -106,6 +115,7 @@ if [ "$FFNX" = 1 ]; then
   if [ -n "$M3" ]; then
     # the M3 fixture (src/ffnx_port/test_m3.cpp): quickboot newgame to the first field, the named script's steps
     export FF7_TEST_M3="$M3" FF7_QUICKBOOT=newgame
+    [ "$M3" = movie_quit ] && export FF7_QUICKBOOT=off   # the script presses New Game itself: the opening FMV plays
     unset FF7_TEST_TITLE
   else
     export FF7_TEST_TITLE=1
@@ -263,8 +273,28 @@ check_m3() {
     depths="$(grep -oE '^\[savestate\] (saving|loading) at host stack depth [0-9]+' "$LOG" | awk '{print $NF}' | sort -u | tr '\n' ' ')"
     [ "$(wc -w <<<"$depths" | tr -d ' ')" = 1 ] || why+=("save/load host stack depths differ: $depths")
     grep -E '^\[quickmenu\] |^\[m3-test\] pause: ' "$LOG" | sed 's/^/[run_headless_mac]   /'
+  elif [ "$M3" = movie_quit ]; then
+    # the script's last call runs the teardown in the movie and ends the run (no exit step)
+    local at=0 n l
+    for l in '[m3-test] movie open: ' '[ff7] teardown (test_m3 movie_quit)' '[ffnx] teardown: a movie was still open (' \
+             '[ff7] teardown done' '[m3-test] after the teardown: no movie open'; do
+      n="$(grep -nF -- "$l" "$LOG" | cut -d: -f1 | awk -v a="$at" '$1 > a { print; exit }')"
+      if [ -z "$n" ]; then why+=("no '$l' after line $at"); break; fi
+      at="$n"
+    done
+    grep -E '^\[m3-test\] (movie open|after the teardown)|^\[ffnx\] teardown: a movie' "$LOG" | sed 's/^/[run_headless_mac]   /'
   else
     grep -qE '^\[m3-test\] step [0-9]+: exit 0 ' "$LOG" || why+=("the exit step was not reached")
+  fi
+  if [ "$M3" = savestate_movie ]; then
+    local at=0 n l
+    for l in '[m3-test] movie open: ' '[savestate] loading at host stack depth' '[savestate] load: the open movie (' \
+             '[m3-test] after the load: no movie open'; do
+      n="$(grep -nF -- "$l" "$LOG" | cut -d: -f1 | awk -v a="$at" '$1 > a { print; exit }')"
+      if [ -z "$n" ]; then why+=("no '$l' after line $at"); break; fi
+      at="$n"
+    done
+    grep -E '^\[m3-test\] (movie open|after the load)|^\[savestate\] load: the' "$LOG" | sed 's/^/[run_headless_mac]   /'
   fi
   ! grep -qF '[m3-test] FAIL' "$LOG" || why+=("a step failed")
   if [ "$FFMPEG" = 1 ]; then local m; m="$(movies_ok)" || why+=("$m"); fi
@@ -300,7 +330,7 @@ check_m3() {
     grep -qF '[savestate] refused: ffnx-files names a path outside the game and save-state folders' "$LOG" || why+=("no ffnx-files refusal line")
     grep -qF '[savestate] refused: unknown shim key' "$LOG" || why+=("no '[savestate] refused: unknown shim key' line")
   fi
-  case "$M3" in savestate|savestate_resume)
+  case "$M3" in savestate|savestate_resume|savestate_movie)
     grep -qE '^\[m3-test\] savemap checksum after the load: 0x[0-9A-F]+, at the save 0x[0-9A-F]+: equal$' "$LOG" \
       || why+=("no equal savemap checksum after the load") ;;
   esac
@@ -324,7 +354,7 @@ if [ "$FFNX" = 1 ]; then
   for b in "${BASES[@]}"; do
     make_run_dir; DIRS+=("${RUN_ROOT:-$GAME_DIR}")
     M3="$PAIR"
-    if [ "$PAIR" = savestate_resume ] || [ "$PAIR" = savestate_battle_resume ]; then
+    if [ "$PAIR" = savestate_resume ] || [ "$PAIR" = savestate_battle_resume ] || [ "$PAIR" = savestate_movie ]; then
       # the cross-launch pair (M3 Task 6): run 1 saves slot 1 (savestate_save; savestate_battle_save: after the first
       # field's battle, M3-R23), run 2 starts in the same run directory with FF7_QUICKBOOT="resume 1" and must load it
       M3=savestate_save; [ "$PAIR" = savestate_battle_resume ] && M3=savestate_battle_save
@@ -336,6 +366,10 @@ if [ "$FFNX" = 1 ]; then
       SAVE_LOG="$LOG"
       M3=savestate_resume
       export FF7_TEST_M3=savestate_resume FF7_QUICKBOOT="resume 1"
+      if [ "$PAIR" = savestate_movie ]; then   # run 2 presses New Game itself (the opening plays) and loads in it
+        M3=savestate_movie
+        export FF7_TEST_M3=savestate_movie FF7_QUICKBOOT=off
+      fi
     fi
     run_one "$b" "$GAME_DIR/savestates" 0 "$@"
     [ "$M3" = savestate_resume ] && { grep -E '^\[shims\] (made|state:)|refused: unknown shim key' "$LOG" | sed 's/^/[run_headless_mac]   run 2: /' || true; }

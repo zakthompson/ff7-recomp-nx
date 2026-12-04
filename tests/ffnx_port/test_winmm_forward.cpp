@@ -6,6 +6,8 @@
 //                             same number as nothing is untouched
 //   unknown_id_reports        an id nobody owns reports failure (not success)
 //   kill_logged_once_per_id   the forward's "[winmm] timeKillEvent(N)" line is logged once per timer id
+//   teardown_releases_open_movie   ff7_ffnx_teardown (M4a, Q-M4a-4) releases a movie still open, with the game's own
+//                             release, before FFNx's cleanup, and says so; with none open it releases nothing
 // Host test: win32_compat.cpp and ff7_winmm.c are compiled for real (tools/test_ffnx_abi.sh); the
 // symbols they need from the rest of the port are stubbed below.
 #include <cerrno>
@@ -27,7 +29,15 @@ void *ff7_platform_window(int *, int *) { return nullptr; }
 const char *hle_host_path(const char *p, char *, unsigned) { return p; }
 }
 struct game_obj;
-extern "C++" void common_cleanup(struct game_obj *) {}
+// A fake movie player: ff7r_movie_open (patches/ffnx nx-0014) names the open movie until ff7_release_movie_objects;
+// the order of the release and the cleanup is recorded.
+static const char *g_movie;                 // the open movie, or nullptr
+static char g_calls[8];                     // 'r' release, 'c' cleanup, in order
+static void called(char c) { size_t n = std::strlen(g_calls); if (n + 1 < sizeof g_calls) g_calls[n] = c; }
+extern "C++" const char *ff7r_movie_open() { return g_movie; }
+extern "C++" void ff7_release_movie_objects() { called('r'); g_movie = nullptr; }
+extern "C++" void common_cleanup(struct game_obj *) { called('c'); }
+extern "C" void ff7_ffnx_teardown(void);
 HWND gameHwnd;
 
 static int g_fail;
@@ -82,12 +92,26 @@ static void kill_logged_once_per_id() {
     CHECK(count_in_stderr([] { timeKillEvent(12); timeKillEvent(13); }, "[winmm] timeKillEvent(") == 1);
 }
 
+static void teardown_releases_open_movie() {
+    // none open: nothing released, nothing said
+    g_movie = nullptr; g_calls[0] = 0;
+    CHECK(count_in_stderr([] { ff7_ffnx_teardown(); }, "a movie was still open") == 0);
+    CHECK(std::strcmp(g_calls, "c") == 0);
+    // one open (a state loaded during a movie, or Quit during one): released first, then the cleanup
+    g_movie = "C:\\FF7\\data\\movies\\opening.avi"; g_calls[0] = 0;
+    CHECK(count_in_stderr([] { ff7_ffnx_teardown(); },
+                          "[ffnx] teardown: a movie was still open (C:\\FF7\\data\\movies\\opening.avi): released (its decoder threads joined)") == 1);
+    CHECK(std::strcmp(g_calls, "rc") == 0);
+    CHECK(g_movie == nullptr);
+}
+
 int main() {
     if (guest_mem_init(0x80000000ull, 0) != 0) { std::fprintf(stderr, "FAIL guest_mem_init\n"); return 1; }
     winmm_kill_forwards();
     own_timer_not_forwarded();
     unknown_id_reports();
     kill_logged_once_per_id();
+    teardown_releases_open_movie();
     if (g_fail) { std::fprintf(stderr, "test_winmm_forward: %d FAILED\n", g_fail); return 1; }
     std::printf("test_winmm_forward: ok\n");
     return 0;

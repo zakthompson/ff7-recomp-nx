@@ -26,6 +26,8 @@
 #include "music.h"
 #include "ff7_savestate.h"
 #include "ff7_text_utf8.h"
+#include "movies.h"         // ff7_release_movie_objects, is_movie_bgfield (FFNx movies.cpp)
+#include "video/movies.h"   // ff7r_movie_open (patches/ffnx nx-0014; movies_no_ffmpeg.cpp without FFmpeg)
 #include <algorithm>
 
 void stop_music_for_channel(int channel);   // music.cpp
@@ -382,8 +384,39 @@ void files_after_load(void *) {
 }
 const ff7_savestate_hook g_files_hook = { "ffnx-files", nullptr, files_save, files_before_load, files_restore, files_after_load, files_check };
 
+// ---- a movie open at the load (M4a, Q-M4a-4) ----
+// The movie player (video/movies.cpp: FFmpeg's demuxer and decoders, and the video decoder's 3 frame threads) is host
+// state the game drives through its movie object in guest memory. States are saved with no movie playing
+// (ff7_ss_can_save), and a load replaces that object with the saved one: a movie open at the load (the opening FMV, a
+// field movie) is then one the loaded game knows nothing of, so it never releases it. On the console its frame threads
+// ran until the exit, and the exit (which waits for every thread) ended in svcExitProcess and the system's error dialog.
+// So before the load the movie is released the way the game releases one (ff7_release_movie_objects: its sound stopped,
+// the player's objects freed; avcodec_free_context joins the frame threads), and is_movie_bgfield, which only a movie's
+// end clears, is cleared: the loaded game has no movie playing.
+void movie_before_load(void *) {
+    const char *open = ff7r_movie_open();
+    if (!open) return;
+    const std::string name = open;
+    ff7_release_movie_objects();
+    is_movie_bgfield = false;
+    if (const char *still = ff7r_movie_open())
+        std::fprintf(stderr, "[savestate] load: the open movie (%s) was released first, but a movie is still open (%s)\n", name.c_str(), still);
+    else
+        std::fprintf(stderr, "[savestate] load: the open movie (%s) was released first (the loaded game knows of no movie; its decoder threads are joined)\n",
+                     name.c_str());
+}
+// A state saved between a movie's prepare and its start (the game's flag set, not yet playing) loads with no movie open:
+// the game's start then finds none and the movie ends at its first update (ffmpeg_update_movie_sample: no movie loaded).
+void movie_after_load(void *) {
+    struct movie_obj *m = ff7_externals.movie_object;
+    if (m && m->global_movie_flag && !ff7r_movie_open())
+        std::fprintf(stderr, "[savestate] load: the state was saved with a movie prepared but not started; none is open now, so it ends when the game starts it\n");
+}
+const ff7_savestate_hook g_movie_hook = { "ffnx-movie", nullptr, nullptr, movie_before_load, nullptr, movie_after_load };
+
 struct Register {
-    Register() { ff7_savestate_register(&g_hook); ff7_savestate_register(&g_facial_hook); ff7_savestate_register(&g_scene_hook); ff7_savestate_register(&g_prompts_hook);
+    Register() { ff7_savestate_register(&g_movie_hook);   // first: the movie goes before the rest is replaced
+                 ff7_savestate_register(&g_hook); ff7_savestate_register(&g_facial_hook); ff7_savestate_register(&g_scene_hook); ff7_savestate_register(&g_prompts_hook);
                  ff7_savestate_register(&g_deferred_hook); ff7_savestate_register(&g_kernel2_hook); ff7_savestate_register(&g_files_hook); }
 } g_register;
 

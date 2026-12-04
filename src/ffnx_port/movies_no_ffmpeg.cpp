@@ -46,6 +46,7 @@ uint64_t game_now() {
 bool g_loop_skipped;   // ffmpeg_loop was called for the skipped movie: it "plays" (looping) until stopped
 movie_stub_clock g_clock{game_now};   // the frame number scripts poll (see movie_stub_clock.h), held time left out
 bool g_clock_said;
+char g_open[512];        // the movie prepared and not yet released (ff7r_movie_open), empty when none
 }
 
 // ---- no movie playing: benign
@@ -58,7 +59,7 @@ uint32_t movie_frames = 0;
 void ffmpeg_movie_init() {
     ffnx_warning("FFmpeg is not in this build: movies are skipped\n");
 }
-void ffmpeg_release_movie_objects() { g_loop_skipped = false; g_clock.stop(); }   // nothing was ever allocated
+void ffmpeg_release_movie_objects() { g_loop_skipped = false; g_clock.stop(); g_open[0] = 0; }   // nothing was ever allocated
 void ffmpeg_stop_movie() { g_loop_skipped = false; g_clock.stop(); }
 
 ColorGamutType ntscj_get_overall_color_gamut() {
@@ -92,6 +93,7 @@ void Renderer::prepareGamutLUTs() {
 // ---- movie playback: skipped (M2-R16)
 
 uint32_t ffmpeg_prepare_movie(const char *name, bool) {
+    std::snprintf(g_open, sizeof g_open, "%s", name);
     std::fprintf(stderr, "[ffnx] movie %s skipped: built without FFmpeg\n", name);
     ffnx_info("movie %s skipped: built without FFmpeg\n", name);
     g_loop_skipped = false;
@@ -114,3 +116,6 @@ void ffmpeg_draw_current_frame() {}      // no frame
 void draw_yuv_frame(uint32_t) {}
 uint32_t ffmpeg_get_movie_frame() { return g_clock.frame(); }   // a clock, not a constant 0 (A.6)
 short ffmpeg_get_fps_ratio() { return 1; }   // the game's own 15 FPS timing: nothing to scale
+// patches/ffnx nx-0014: the movie open now, as video/movies.cpp says it (from the prepare to the release; a stop leaves it
+// open). Nothing is decoded here, but the save-state load and the teardown release it all the same, as with FFmpeg.
+const char *ff7r_movie_open() { return g_open[0] ? g_open : nullptr; }

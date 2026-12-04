@@ -35,6 +35,7 @@
 #include "ff7_savestate.h"
 #include "guest_mem.h"
 #include "../hle/ff7_paths.h"
+#include "video/movies.h"   // ff7r_movie_open (patches/ffnx nx-0014; movies_no_ffmpeg.cpp without FFmpeg)
 
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // the platform layer (src/host, src/android, src/nx)
 extern "C" long long ff7_boot_t0;                                 // src/host/ff7_boot.c (CLOCK_MONOTONIC ms)
@@ -166,6 +167,7 @@ bool log_has(const char *s);
 size_t log_mark();
 bool log_has_since(const char *s, size_t mark);
 [[noreturn]] void fail(int code, const char *why);
+[[noreturn]] void finish(int code);
 
 int ss_save() {
     std::fprintf(stderr, "[m3-test] save state: slot %s\n", SS_SLOT);
@@ -607,6 +609,99 @@ const Step QUICKMENU[] = {
 #undef QM_OPEN
 
 
+// ---- a movie still open at a load or at the exit (M4a, Q-M4a-4) ----
+// The console's "a problem occurred" exit: a state loaded during the opening FMV replaced the game that knew of the movie,
+// so nobody released it, and its FFmpeg decoder's frame threads ran on until the exit (svcExitProcess). Both scripts need
+// the real movie player (tools/run_headless_mac.sh --ffmpeg: without FFmpeg a movie ends at its first frame) and run
+// without quickboot (FF7_QUICKBOOT=off: quickboot skips the opening), so the opening plays as it does for a player:
+//   savestate_movie  run 2 of a pair (run 1, savestate_save, saves slot 1 in the field): New Game, load slot 1 while the
+//                    opening plays; after the load no movie may be open (the loaded game knows of none);
+//   movie_quit       New Game, then the teardown while the opening plays (the quick menu's Quit during a movie): after it
+//                    no movie may be open.
+// "threads" is the task's thread count (ff7_platform_stats), logged to show the decoder's frame threads end.
+constexpr uint32_t TITLE_CURSOR = 0x00DD6F24u;   // the title menu: 0 New Game, 1 Continue (as quickboot.cpp)
+constexpr unsigned short PAD_START = 0x0010, PAD_UP = 0x0001;
+long long g_ng_mode_since, g_ng_last_press;
+uint32_t g_ng_mode = ~0u;
+bool g_ng_ok_pressed;
+// One press: held ~80 ms, then released, at most every `gap` ms (as quickboot.cpp's).
+void ng_press(unsigned short b, long long t, int gap) {
+    if (t - g_ng_last_press >= gap) { ff7_platform_pad_inject(b); g_ng_last_press = t; }
+    else if (t - g_ng_last_press >= 80) ff7_platform_pad_inject(0);
+}
+// The credits (Start), the title (New Game, OK): done in the field.
+int to_new_game() {
+    const long long t = now_ms();
+    const uint32_t mode = driver_mode();
+    if (mode != g_ng_mode) { g_ng_mode = mode; g_ng_mode_since = t; ff7_platform_pad_inject(0); }
+    switch (mode) {
+    case MODE_FIELD: ff7_platform_pad_inject(0); return 1;
+    case MODE_CREDITS: if (t - g_ng_mode_since > 300) ng_press(PAD_START, t, 250); break;
+    case MODE_MAIN_MENU:
+        if (t - g_ng_mode_since < 800) break;            // the menu fading in
+        if (g_ng_ok_pressed) { ff7_platform_pad_inject(0); break; }
+        if (*gva_ptr<volatile uint8_t>(TITLE_CURSOR) != 0) ng_press(PAD_UP, t, 300);
+        else if (t - g_ng_last_press >= 300) { ng_press(PAD_OK, t, 0); g_ng_ok_pressed = true; }
+        else ff7_platform_pad_inject(0);
+        break;
+    default: ff7_platform_pad_inject(0); break;
+    }
+    return 0;
+}
+int threads_now() { int fr = -1, used = -1, thr = -1; ff7_platform_stats(&fr, &used, &thr); return thr; }
+int g_movie_threads = -1;          // the task's threads while the movie played
+long long g_movie_since;
+// The opening plays: a movie is open (the player's) and the game plays it, 2 s in (its decoder threads are all up).
+int movie_playing() {
+    const char *open = ff7r_movie_open();
+    if (driver_mode() != MODE_FIELD || !open || !ff7_externals.movie_object || !ff7_externals.movie_object->is_playing) { g_movie_since = 0; return 0; }
+    const long long t = now_ms();
+    if (!g_movie_since) g_movie_since = t;
+    if (t - g_movie_since < 2000) return 0;
+    g_movie_threads = threads_now();
+    std::fprintf(stderr, "[m3-test] movie open: %s, playing (frame %u); threads %d\n", open, ffmpeg_get_movie_frame(), g_movie_threads);
+    return 1;
+}
+// After the load: the loaded game holds no movie (states are saved with none playing), so none may be open.
+int movie_closed_after_load() {
+    const char *open = ff7r_movie_open();
+    const int flag = ff7_externals.movie_object ? (int)ff7_externals.movie_object->global_movie_flag : -1;
+    const int playing = ff7_externals.movie_object ? (int)ff7_externals.movie_object->is_playing : -1;
+    if (open) {
+        std::fprintf(stderr, "[m3-test] after the load a movie is still open: %s (the loaded game: global_movie_flag %d, is_playing %d); threads %d (%d with the movie)\n",
+                     open, flag, playing, threads_now(), g_movie_threads);
+        return -1;
+    }
+    std::fprintf(stderr, "[m3-test] after the load: no movie open (the loaded game: global_movie_flag %d, is_playing %d); threads %d (%d with the movie)\n",
+                 flag, playing, threads_now(), g_movie_threads);
+    return 1;
+}
+// The quick menu's Quit during a movie: the teardown, then no movie may be open. Ends the run (the engine is down).
+int teardown_in_movie() {
+    ff7_platform_pad_inject(0);
+    ff7_teardown("test_m3 movie_quit");
+    const char *open = ff7r_movie_open();
+    if (open) {
+        std::fprintf(stderr, "[m3-test] after the teardown a movie is still open: %s; threads %d (%d with the movie)\n", open, threads_now(), g_movie_threads);
+        fail(5, "the teardown left a movie open");
+    }
+    std::fprintf(stderr, "[m3-test] after the teardown: no movie open; threads %d (%d with the movie)\n", threads_now(), g_movie_threads);
+    finish(0);
+}
+const Step SAVESTATE_MOVIE[] = {
+    {Op::call, 0, BOOT_TO_FIELD_MS, to_new_game, nullptr},
+    {Op::call, 0, 60000, movie_playing, nullptr},
+    {Op::call, 0, CALL_MS, ss_load, nullptr},
+    {Op::call, 0, SS_LOAD_MS, ss_loaded_same, nullptr},
+    {Op::call, 0, CALL_MS, movie_closed_after_load, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+const Step MOVIE_QUIT[] = {
+    {Op::call, 0, BOOT_TO_FIELD_MS, to_new_game, nullptr},
+    {Op::call, 0, 60000, movie_playing, nullptr},
+    {Op::call, 0, CALL_MS, teardown_in_movie, nullptr},
+};
+
 // ---- the soak (M3 Task 12; platform map G.2) ----
 // FF7_TEST_M3=soak, FF7_SOAK_MIN minutes (default 30; tools/nx_check.sh --full runs 3). From a resumed state or a new
 // game (FF7_QUICKBOOT), one call step runs the whole loop, frame by frame:
@@ -822,6 +917,8 @@ const Script SCRIPTS[] = {
     SCRIPT("mods", MODS),
     SCRIPT("quickmenu", QUICKMENU),
     SCRIPT("soak", SOAK),
+    SCRIPT("savestate_movie", SAVESTATE_MOVIE),
+    SCRIPT("movie_quit", MOVIE_QUIT),
 };
 #undef SCRIPT
 

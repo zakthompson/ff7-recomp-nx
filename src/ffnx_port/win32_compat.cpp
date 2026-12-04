@@ -24,6 +24,7 @@
 #endif
 #include <atomic>
 #include <mutex>
+#include <string>
 #include <windows.h>
 #include <mmsystem.h>
 #include <shlwapi.h>
@@ -139,6 +140,8 @@ MMRESULT timeKillEvent(UINT id) {
 // ff7sound.cfg, the audio engine, the renderer (bgfx::shutdown joins bgfx's render thread).
 struct game_obj;
 extern "C++" void common_cleanup(struct game_obj *game_object);   // FFNx common.cpp (the driver's cleanup; C++ linkage)
+extern "C++" const char *ff7r_movie_open();         // FFNx video/movies.cpp (patches/ffnx nx-0014), movies_no_ffmpeg.cpp
+extern "C++" void ff7_release_movie_objects();       // FFNx movies.cpp: the game's movie release
 extern "C" void ff7_ffnx_teardown(void) {
     int killed = 0;
     {
@@ -159,6 +162,17 @@ extern "C" void ff7_ffnx_teardown(void) {
         fprintf(stderr, "[ffnx] teardown: %d timer(s) killed, %d timer thread(s) still running after %ld ms: left running\n", killed, left, ms);
     else
         fprintf(stderr, "[ffnx] teardown: %d timer(s) killed, every timer thread ended (%ld ms)\n", killed, ms);
+    // A movie still open (nobody released it: the quick menu's Quit during a movie, or a leak like Q-M4a-4's, a state
+    // loaded during a movie) is released first, while the renderer and the audio engine are up, as the game's WM_CLOSE
+    // does (FFNx common.cpp): avcodec_free_context joins its decoder's frame threads, which the Switch's exit would
+    // otherwise find running (svcExitProcess and the system's error dialog).
+    if (const char *open = ff7r_movie_open()) {
+        const std::string name = open;
+        ff7_release_movie_objects();
+        const char *still = ff7r_movie_open();
+        fprintf(stderr, "[ffnx] teardown: a movie was still open (%s): %s\n", name.c_str(),
+                still ? "released, but a movie is STILL open" : "released (its decoder threads joined)");
+    }
     common_cleanup(nullptr);   // the game object is not used by it
     fprintf(stderr, "[ffnx] teardown: cleanup done (renderer shut down, audio engine closed)\n");
 }
