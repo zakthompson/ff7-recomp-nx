@@ -24,8 +24,9 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_HOST = "192.168.1.27"   # the developer's Switch 2; the builder (builder/ff7nx/ftp.py) has no default host
 sys.path.insert(0, os.path.join(ROOT, "builder"))
-from ff7nx.ftp import (DEFAULT_HOST, DEFAULT_PORT, Conn, FtpToolError, SyncReport, _abs, connect, mv, push,  # noqa: E402,F401
+from ff7nx.ftp import (DEFAULT_PORT, Conn, FtpToolError, SyncReport, _abs, connect, mv, push,  # noqa: E402,F401
                        sync)
 
 
