@@ -37,8 +37,11 @@ Retires spec §9 risk 5: does the Switch 2's loader (hbloader under title takeov
      then press A. The boot error dialog shows (boot error 72; 71 if the 4-byte file already fails at
      the map step: either proves the path). Dismiss it: the stub shows. Press +.
      Claude restores the exe.
-- **What Zak should see:** no system error dialog at any step; each Play and Quit to launcher
-  comes back on its own (no trip through hbmenu); step 5, 6 and 7 end in hbmenu.
+  9. Start again from hbmenu. On the stub, press HOME, then Close software. The app closes with no
+     dialog, and the HOME menu stays.
+- **What Zak should see:** no system error dialog at any step, apart from step 8's deliberate boot
+  error dialog; each Play and Quit to launcher comes back on its own (no trip through hbmenu); steps 5,
+  6 and 7 end in hbmenu; step 9 ends on the HOME menu with the app closed.
 - **Log lines Claude reads** (`logs/nx.log`, one `==== nx boot ====` block per launch):
   - step 1: `nx: argv: [0] sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro`, `nx: mode launcher (no arguments)`,
     `nx: launcher: the stub launcher (version v2.0.10-137-g86817c1)`;
@@ -57,7 +60,18 @@ Retires spec §9 risk 5: does the Switch 2's loader (hbloader under title takeov
     `nx: exit to hbmenu: no next load`;
   - step 8: `nx: the game did not start: boot error 72` (or 71), then `nx: next load: envSetNextLoad(…, "\"…\" --launcher") rc 0x0`,
     then `nx: mode launcher (--launcher)`, `nx: launcher: Exit`.
+  - step 9: `nx: mode launcher (no arguments)`, then `nx: launcher: the system asked the program to exit`,
+    `nx: exit target requested: none` and `nx: exit to hbmenu: no next load` (a clean return to
+    hbloader while the system's exit request is pending: the stub leaves by `exit(0)`, not by the
+    game mode's `svcExitProcess`; M2-R22).
   - Not expected anywhere: `nx: exit: relaunch impossible (a thread is still running)`, `-> svcExitProcess`.
+- **Failed means** (step 9): a system error dialog after Close software, or hbmenu loading into the
+  closing app (hbmenu appears, or the app hangs or faults). The nx.log of step 9 looks the same either
+  way: the two lines above are written before the return to hbloader, so the failure is on screen,
+  not in that block. If the system ended the process before the logs closed, the next start's block
+  says `nx: the previous run did not exit cleanly` and reads back its error report
+  (`nx: the previous run was ended by the system: …`). The fix would be the game mode's path for a
+  pending exit request (M2-R22) in the launcher too.
 
 ## Done
 
