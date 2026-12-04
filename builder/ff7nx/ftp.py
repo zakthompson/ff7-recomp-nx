@@ -1,0 +1,267 @@
+"""FTP to the Switch 2 (the ftpd homebrew on the console), shared by the builder and the dev tool tools/nx/ftp.py.
+
+connect(), Conn.put/get/mv, sync() (new or changed files; with seed_only, files already on the card are kept) and
+push() (out/sd/, then out/sd-seed/ seed-only). The command line is tools/nx/ftp.py.
+"""
+import calendar
+import ftplib
+import os
+import posixpath
+import sys
+import time
+from dataclasses import dataclass
+
+DEFAULT_HOST = "192.168.1.27"
+DEFAULT_PORT = 1337
+
+
+class FtpToolError(Exception):
+    pass
+
+
+def _mtime_from_fact(s):
+    """'YYYYMMDDHHMMSS[.sss]' (UTC, RFC 3659) -> epoch seconds."""
+    s = s.strip()[:14]
+    return calendar.timegm(time.strptime(s, "%Y%m%d%H%M%S"))
+
+
+def _fact_from_mtime(t):
+    return time.strftime("%Y%m%d%H%M%S", time.gmtime(int(t)))
+
+
+def _abs(remote):
+    return posixpath.normpath("/" + remote.lstrip("/")) if remote not in ("", "/") else "/"
+
+
+class Conn:
+    def __init__(self, host, port, user="anonymous", password="", timeout=30.0):
+        self.ftp = ftplib.FTP()
+        feat = set()
+        try:
+            self.ftp.connect(host, port, timeout=timeout)
+            self.ftp.login(user, password)
+            self.ftp.set_pasv(True)
+            self.ftp.voidcmd("TYPE I")
+            try:
+                for line in self.ftp.sendcmd("FEAT").splitlines()[1:-1]:
+                    if line.strip():
+                        feat.add(line.split()[0].upper())
+            except ftplib.error_perm:
+                pass  # no FEAT: no extensions
+        except BaseException:
+            self.ftp.close()
+            raise
+        self.has_mlsd = "MLST" in feat  # RFC 3659: MLST implies MLSD
+        self.has_mdtm = "MDTM" in feat
+        self.has_size = "SIZE" in feat
+        self.has_mfmt = "MFMT" in feat
+        self._said = set()
+        self._dirs = {"/"}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        try:
+            self.ftp.quit()
+        except ftplib.all_errors:
+            self.ftp.close()
+
+    def note(self, msg):
+        """Say something about the server once per connection (stderr)."""
+        if msg not in self._said:
+            self._said.add(msg)
+            print(f"ftp.py: {msg}", file=sys.stderr)
+
+    # remote metadata ------------------------------------------------------------------------
+    def list_dir(self, rdir):
+        """{name: (type, size, mtime or None)} via MLSD, or None if the folder is missing.
+        Only with MLSD; without it, callers use stat()."""
+        try:
+            out = {}
+            for name, facts in self.ftp.mlsd(rdir):
+                t = facts.get("type", "").lower()
+                if t in ("cdir", "pdir") or name in (".", ".."):
+                    continue
+                size = int(facts["size"]) if "size" in facts else None
+                mtime = _mtime_from_fact(facts["modify"]) if "modify" in facts else None
+                out[name] = (t, size, mtime)
+            return out
+        except ftplib.error_perm:
+            # servers differ on a missing folder (550, 501): it is missing if we can't enter it
+            try:
+                self.ftp.cwd(rdir)
+            except ftplib.error_perm:
+                return None
+            raise
+
+    def stat(self, rpath):
+        """(size, mtime or None) of a remote file via SIZE/MDTM, or None if missing."""
+        if not self.has_size:
+            return None
+        try:
+            size = self.ftp.size(rpath)
+        except ftplib.error_perm as e:
+            if str(e).startswith("550"):
+                return None
+            raise
+        mtime = None
+        if self.has_mdtm:
+            mtime = _mtime_from_fact(self.ftp.voidcmd(f"MDTM {rpath}").split()[1])
+        return (size, mtime)
+
+    # transfers ------------------------------------------------------------------------------
+    def ensure_dir(self, rdir):
+        rdir = _abs(rdir)
+        if rdir in self._dirs:
+            return
+        parent = posixpath.dirname(rdir)
+        if parent != rdir:
+            self.ensure_dir(parent)
+        try:
+            self.ftp.cwd(rdir)
+        except ftplib.error_perm:
+            self.ftp.mkd(rdir)
+        self._dirs.add(rdir)
+
+    def put(self, local, remote, mtime=None):
+        remote = _abs(remote)
+        self.ensure_dir(posixpath.dirname(remote))
+        with open(local, "rb") as f:
+            self.ftp.storbinary(f"STOR {remote}", f)
+        if mtime is not None and self.has_mfmt:
+            try:
+                self.ftp.voidcmd(f"MFMT {_fact_from_mtime(mtime)} {remote}")
+            except ftplib.error_perm as e:
+                self.has_mfmt = False
+                self.note(f"MFMT failed ({e}): comparing mtimes as for a server without MFMT")
+
+    def get(self, remote, local):
+        remote = _abs(remote)
+        parent = os.path.dirname(os.path.abspath(local))
+        os.makedirs(parent, exist_ok=True)
+        tmp = local + ".part"
+        try:
+            with open(tmp, "wb") as f:
+                self.ftp.retrbinary(f"RETR {remote}", f.write)
+            os.replace(tmp, local)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
+
+    def mv(self, src, dst):
+        """Rename a remote file (RNFR/RNTO), making the destination's folders."""
+        src, dst = _abs(src), _abs(dst)
+        self.ensure_dir(posixpath.dirname(dst))
+        self.ftp.rename(src, dst)
+
+    def exists(self, rpath, listing=None):
+        """Whether a remote file is on the card: from the folder's MLSD listing when given, else SIZE."""
+        if listing is not None:
+            e = listing.get(posixpath.basename(rpath))
+            return bool(e and e[0] == "file")
+        return self.stat(rpath) is not None
+
+
+def connect(host=DEFAULT_HOST, port=DEFAULT_PORT, user="anonymous", password="", timeout=30.0):
+    return Conn(host, port, user, password, timeout)
+
+
+def _unchanged(conn, remote, size, mtime):
+    """remote: (size, mtime or None) or None."""
+    if remote is None or remote[0] != size:
+        return False
+    if remote[1] is None:
+        if conn.has_mlsd or conn.has_mdtm:
+            # the server reports mtimes, but not for this file: said once, not per file
+            conn.note("the server gave no mtime for some files (MLST without modify): those are compared by size only")
+        return True  # size only (sync said so once already when the server reports no mtimes)
+    if conn.has_mfmt:
+        return remote[1] == int(mtime)
+    return remote[1] >= int(mtime)
+
+
+@dataclass
+class SyncReport:
+    uploaded: int = 0
+    skipped: int = 0   # unchanged on the card
+    kept: int = 0      # seed-only files that were already on the card
+
+    def __add__(self, other):
+        return SyncReport(self.uploaded + other.uploaded, self.skipped + other.skipped, self.kept + other.kept)
+
+
+def sync(conn, localdir, remotedir, seed_only=False, force=False):
+    """Upload the files under localdir that are new or changed. With seed_only, a file already on the card is kept
+    (said per file); with force, every file is uploaded. Returns a SyncReport."""
+    if not os.path.isdir(localdir):
+        raise FtpToolError(f"{localdir}: not a folder")
+    remotedir = _abs(remotedir)
+    if seed_only and not (conn.has_mlsd or conn.has_size):
+        raise FtpToolError("the server has neither MLSD nor SIZE, so seed-only files can't be told from absent ones: "
+                           "refusing to overwrite the card's copies (use --reseed to overwrite them)")
+    if not (conn.has_mlsd or conn.has_mdtm):
+        conn.note("the server reports no mtimes (no MLST/MDTM): sync compares sizes only, so a changed file of the same size is not re-uploaded")
+    elif not conn.has_mfmt:
+        conn.note("the server can't set mtimes (no MFMT): a file counts as unchanged when its size matches and the remote copy is no older than the local one")
+    if not conn.has_mlsd and not conn.has_size:
+        conn.note("the server has neither MLSD nor SIZE: every file is uploaded")
+    rep = SyncReport()
+    for dirpath, dirnames, filenames in os.walk(localdir):
+        dirnames.sort()
+        rel = os.path.relpath(dirpath, localdir)
+        rdir = remotedir if rel == "." else posixpath.join(remotedir, *rel.split(os.sep))
+        listing = conn.list_dir(rdir) if conn.has_mlsd else None
+        for name in sorted(filenames):
+            lpath = os.path.join(dirpath, name)
+            st = os.stat(lpath)
+            rpath = posixpath.join(rdir, name)
+            if seed_only and not force:
+                if conn.has_mlsd:
+                    on_card = conn.exists(rpath, listing or {})
+                else:
+                    on_card = conn.exists(rpath)
+                if on_card:
+                    rep.kept += 1
+                    print(f"kept {rpath} (seed-only: already on the card)")
+                    continue
+            if conn.has_mlsd:
+                entry = (listing or {}).get(name)
+                remote = (entry[1], entry[2]) if entry and entry[0] == "file" else None
+            else:
+                remote = conn.stat(rpath)
+            if not force and _unchanged(conn, remote, st.st_size, st.st_mtime):
+                rep.skipped += 1
+                continue
+            conn.put(lpath, rpath, mtime=st.st_mtime)
+            rep.uploaded += 1
+            print(f"put {rpath} ({st.st_size} bytes)")
+    print(f"sync {localdir} -> {remotedir}: {rep.uploaded} uploaded, {rep.skipped} unchanged"
+          + (f", {rep.kept} kept" if seed_only else ""))
+    return rep
+
+
+def mv(conn, src, dst):
+    conn.mv(src, dst)
+    print(f"mv {_abs(src)} -> {_abs(dst)}")
+
+
+def push(out, host=DEFAULT_HOST, port=DEFAULT_PORT, reseed=False):
+    """out/sd/ to the SD card's root, then out/sd-seed/ seed-only (written only where absent on the card; --reseed
+    overwrites them). Returns the two SyncReports summed."""
+    sd, seed = os.path.join(out, "sd"), os.path.join(out, "sd-seed")
+    if not os.path.isdir(sd):
+        raise FtpToolError(f"nothing staged: {sd} is not a folder (run stage first)")
+    with connect(host, port) as conn:
+        rep = sync(conn, sd, "/")
+        if os.path.isdir(seed):
+            if reseed:
+                print("push: --reseed: the card's seed files are overwritten")
+            rep = rep + sync(conn, seed, "/", seed_only=not reseed, force=reseed)
+        else:
+            print(f"push: no {seed} folder: no seed files pushed")
+    return rep

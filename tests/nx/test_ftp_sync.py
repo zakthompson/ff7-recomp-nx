@@ -82,7 +82,7 @@ def write(path, data):
 
 def sync(server, local):
     with nx_ftp.connect("127.0.0.1", server["port"]) as conn:
-        return nx_ftp.sync(conn, str(local), "/sd/app")
+        return nx_ftp.sync(conn, str(local), "/sd/app").uploaded
 
 
 def test_sync_uploads_new_skips_unchanged_reuploads_changed(server, tmp_path):
@@ -123,8 +123,8 @@ def test_comparison_note_said_once(server, tmp_path, capsys):
         st = (local / rel).stat()
         os.utime(local / rel, (st.st_atime - 300, st.st_mtime - 300))
     with nx_ftp.connect("127.0.0.1", server["port"]) as conn:
-        assert nx_ftp.sync(conn, str(local), "/sd/app") == 4
-        assert nx_ftp.sync(conn, str(local), "/sd/app") == 0  # the same connection: no second note
+        assert nx_ftp.sync(conn, str(local), "/sd/app").uploaded == 4
+        assert nx_ftp.sync(conn, str(local), "/sd/app").uploaded == 0  # the same connection: no second note
     err = capsys.readouterr().err
     notes = NOTES[server["mode"]]
     assert err.count("ftp.py: ") == len(notes), err
@@ -143,3 +143,67 @@ def test_put_get_ls_and_failure_exit(server, tmp_path, capsys):
     assert nx_ftp.main(args + ["get", "/switch/ff7-recomp-nx/x.bin", str(dst)]) == 0
     assert dst.read_bytes() == src.read_bytes()
     assert nx_ftp.main(args + ["get", "/nope/missing.txt", str(tmp_path / "m.txt")]) != 0
+
+
+# ---- seed-only sync, push (sd/ then sd-seed/), mv
+
+def conn_to(server):
+    return nx_ftp.connect("127.0.0.1", server["port"])
+
+
+def test_seed_only_keeps_remote(server, tmp_path, capsys):
+    local = tmp_path / "seed"
+    write(local / "game" / "FFNx.toml", b"template")
+    write(local / "boosters.txt", b"speed=1\n")
+    write(server["root"] / "game" / "FFNx.toml", b"edited")
+    with conn_to(server) as conn:
+        rep = nx_ftp.sync(conn, str(local), "/", seed_only=True)
+    assert (server["root"] / "game" / "FFNx.toml").read_bytes() == b"edited"
+    assert (server["root"] / "boosters.txt").read_bytes() == b"speed=1\n"
+    assert (rep.uploaded, rep.kept) == (1, 1)
+    assert "kept /game/FFNx.toml (seed-only: already on the card)" in capsys.readouterr().out
+
+
+def make_out(tmp_path):
+    out = tmp_path / "out"
+    write(out / "sd" / "app" / "a.bin", b"owned")
+    write(out / "sd-seed" / "game" / "FFNx.toml", b"template")
+    write(out / "sd-seed" / "boosters.txt", b"speed=1\n")
+    return out
+
+
+def test_push_reseed_overwrites(server, tmp_path, capsys):
+    out = make_out(tmp_path)
+    write(server["root"] / "game" / "FFNx.toml", b"edited")
+    nx_ftp.push(str(out), "127.0.0.1", server["port"])
+    assert (server["root"] / "game" / "FFNx.toml").read_bytes() == b"edited"
+    assert (server["root"] / "app" / "a.bin").read_bytes() == b"owned"
+    assert "--reseed" not in capsys.readouterr().out
+    nx_ftp.push(str(out), "127.0.0.1", server["port"], reseed=True)
+    assert (server["root"] / "game" / "FFNx.toml").read_bytes() == b"template"
+    assert "push: --reseed: the card's seed files are overwritten" in capsys.readouterr().out
+
+
+def test_push_returns_summed_report(server, tmp_path):
+    out = make_out(tmp_path)
+    write(server["root"] / "game" / "FFNx.toml", b"edited")
+    for p in (out / "sd" / "app" / "a.bin",):
+        st = p.stat()
+        os.utime(p, (st.st_atime - 300, st.st_mtime - 300))
+    first = nx_ftp.push(str(out), "127.0.0.1", server["port"])
+    assert (first.uploaded, first.kept) == (2, 1)   # a.bin and boosters.txt; FFNx.toml kept
+    second = nx_ftp.push(str(out), "127.0.0.1", server["port"])
+    assert (second.uploaded, second.kept) == (0, 2)
+    assert second.skipped == 1
+
+
+def test_mv_renames(server, tmp_path, capsys):
+    write(server["root"] / "x" / "a.bin", b"data")
+    args = ["--host", "127.0.0.1", "--port", str(server["port"])]
+    assert nx_ftp.main(args + ["mv", "/x/a.bin", "/y/b.bin"]) == 0
+    assert (server["root"] / "y" / "b.bin").read_bytes() == b"data"
+    assert not (server["root"] / "x" / "a.bin").exists()
+    with conn_to(server) as conn:
+        nx_ftp.mv(conn, "/y/b.bin", "/y/c.bin")
+    assert (server["root"] / "y" / "c.bin").exists()
+    assert nx_ftp.main(args + ["mv", "/nope", "/z"]) != 0

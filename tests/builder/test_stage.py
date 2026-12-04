@@ -1,0 +1,100 @@
+"""builder/ff7nx/stage.py: the owned (sd/) and seed-only (sd-seed/) split, on a fake install (no game bytes)."""
+import os
+
+import pytest
+
+from conftest import FAKE_EXE, write
+from ff7nx import check, stage
+
+TEMPLATE = b"renderer_backend = 0\ntrace_music = false\ntrace_sfx = false\ngame_language = 0\n"
+SEED = ["boosters.txt", "game/FFNx.toml", "game/lighting/config.toml"]
+SEED_ROOT = "ff7-recomp-nx/"
+
+
+@pytest.fixture
+def src(steam_install, tmp_path):
+    for lang in ("en", "fr", "de", "es", "ja"):
+        write(str(steam_install / "ff7" / "workingdir" / "data" / f"lang-{lang}" / "kernel" / "kernel.bin"), b"k")
+    write(str(steam_install / "ff7" / "workingdir" / "data" / "lang-en" / "kernel" / "KERNEL.BIN"), b"kernel")
+    write(str(steam_install / "ff7" / "workingdir" / "ff7input.cfg"), b"cfg")
+    shaders = tmp_path / "shaders"
+    write(str(shaders / "FFNx.flat.vk.frag"), b"FSH")
+    misc = tmp_path / "misc"
+    write(str(misc / "FFNx.toml"), TEMPLATE)
+    write(str(misc / "FFNx.music.toml"), b"# music\n")
+    write(str(misc / "FFNx.lighting.toml"), b"shadowmap_resolution = 2048\n")
+    nro = tmp_path / "game.nro"
+    write(str(nro), b"NRO0")
+    var = tmp_path / "7thHeaven.var"
+    write(str(var), b"var bytes\n")
+    return stage.StageSources(check.check_install(str(steam_install)), str(nro), str(shaders), str(misc), str(var))
+
+
+def files_under(d):
+    return sorted(os.path.relpath(os.path.join(dp, n), d).replace(os.sep, "/")
+                  for dp, _, ns in os.walk(d) for n in ns)
+
+
+def go(src, tmp_path, **kw):
+    out = tmp_path / "out"
+    stage.stage_sd(src, str(out), **kw)
+    return out
+
+
+def test_seed_split(src, tmp_path):
+    out = go(src, tmp_path)
+    assert files_under(out / "sd-seed" / "ff7-recomp-nx") == SEED
+    owned = files_under(out / "sd")
+    for s in SEED:
+        assert SEED_ROOT + s not in owned
+    assert "ff7-recomp-nx/mods/profile.xml" not in owned
+
+
+def test_seed_split_test_mods(src, tmp_path):
+    out = go(src, tmp_path, test_mods=True)
+    assert files_under(out / "sd-seed" / "ff7-recomp-nx") == sorted(SEED + ["mods/profile.xml"])
+    assert "ff7-recomp-nx/mods/profile.xml" not in files_under(out / "sd")
+    assert (out / "sd" / "ff7-recomp-nx" / "mods" / "HextTest" / "mod.xml").is_file()
+
+
+def test_template_is_pristine(src, tmp_path):
+    out = go(src, tmp_path)
+    t = (out / "sd" / "ff7-recomp-nx" / "game" / "FFNx.template.toml").read_bytes()
+    assert t == TEMPLATE
+    assert (out / "sd-seed" / "ff7-recomp-nx" / "game" / "FFNx.toml").read_bytes() != TEMPLATE
+
+
+def test_shipped_ffnx_toml_has_no_dev_traces(src, tmp_path):
+    toml = lambda o: (o / "sd-seed" / "ff7-recomp-nx" / "game" / "FFNx.toml").read_text()
+    assert "trace_music = true" not in toml(go(src, tmp_path))
+    dev = toml(go(src, tmp_path / "dev", dev=True))
+    assert "trace_music = true" in dev and "trace_sfx = true" in dev
+
+
+def test_7thheaven_var_staged(src, tmp_path):
+    out = go(src, tmp_path)
+    assert (out / "sd" / "ff7-recomp-nx" / "mods" / "7thHeaven.var").read_bytes() == b"var bytes\n"
+
+
+def test_languages(src, tmp_path):
+    data = lambda o: sorted(os.listdir(o / "sd" / "ff7-recomp-nx" / "game" / "data"))
+    d = data(go(src, tmp_path))
+    assert [x for x in d if x.startswith("lang-")] == ["lang-de", "lang-en", "lang-es", "lang-fr"]
+    d = data(go(src, tmp_path / "en", languages=("en",)))
+    assert [x for x in d if x.startswith("lang-")] == ["lang-en"]
+
+
+def test_hardlinks_same_volume(src, tmp_path):
+    out = go(src, tmp_path)
+    staged = out / "sd" / "ff7-recomp-nx" / "game" / "ff7_en.exe"
+    assert staged.read_bytes() == FAKE_EXE
+    assert os.stat(staged).st_ino == os.stat(src.install.exe).st_ino
+
+
+def test_copy_said_once_when_linking_fails(src, tmp_path, monkeypatch, capsys):
+    def nolink(*a, **k):
+        raise OSError(18, "Invalid cross-device link")
+    monkeypatch.setattr(os, "link", nolink)
+    out = go(src, tmp_path)
+    assert (out / "sd" / "ff7-recomp-nx" / "game" / "ff7_en.exe").read_bytes() == FAKE_EXE
+    assert capsys.readouterr().out.count("stage: copying (the install is on another volume)") == 1

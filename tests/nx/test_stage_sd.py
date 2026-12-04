@@ -83,7 +83,16 @@ def fake(tmp_path):
 def stage(f, **kw):
     args = dict(nro=str(f["nro"]), shaders=str(f["shaders"]), misc=str(f["misc"]))
     args.update(kw)
-    return stage_sd.stage(str(f["install"]), str(f["out"]), **args)
+    inst = f["install"]
+    # an Install built straight from the fake's paths: check_install's hash and size checks have their own tests
+    # (tests/builder/test_check.py), and the fake holds no game bytes
+    install = stage_sd.Install(str(inst), str(inst / "ff7" / "resources" / "ff7_1.02" / "ff7_en"),
+                               str(inst / "ff7" / "workingdir" / "data"), "", "steam")
+    return stage_sd.stage(install, str(f["out"]), **args)
+
+
+def seed(f):
+    return f["out"] / "sd-seed" / "ff7-recomp-nx"
 
 
 def files_under(d):
@@ -104,14 +113,17 @@ def test_stage_layout(fake):
     assert files_under(game / "shaders") == ["FFNx.flat.vk.frag", "FFNx.flat.vk.vert", "FFNx.smooth.vk.frag"]
     # FFNx's data tables beside FFNx.toml, and the lighting table where FFNx reads it (as the Android launcher)
     assert (game / "FFNx.music.toml").is_file() and (game / "FFNx.lighting.toml").is_file()
-    assert (game / "lighting" / "config.toml").read_bytes() == b"shadowmap_resolution = 2048\n"
+    assert (seed(fake) / "game" / "lighting" / "config.toml").read_bytes() == b"shadowmap_resolution = 2048\n"
     assert not (game / "FFNx.frag").exists()
     # the game's save folder (C:\FF7\save), empty: FFNx changes into it at the menu (the NRO makes it too, since a
     # sync sends files only)
     assert (game / "save").is_dir() and os.listdir(game / "save") == []
     # nothing else at the top of the SD card
     assert sorted(os.listdir(sd)) == ["ff7-recomp-nx", "switch"]
-    assert sorted(os.listdir(sd / "ff7-recomp-nx")) == ["achievements", "boosters.txt", "game", "mods", "savestates"]
+    assert sorted(os.listdir(sd / "ff7-recomp-nx")) == ["achievements", "game", "mods", "savestates"]
+    # the launcher-edited files are seed-only: FFNx.toml, boosters.txt and the lighting table (M4a-R6)
+    assert files_under(seed(fake)) == ["boosters.txt", "game/FFNx.toml", "game/lighting/config.toml"]
+    assert not (game / "FFNx.toml").exists() and not (game / "lighting").exists()
 
 
 def test_m3_dirs_created(fake):
@@ -120,30 +132,33 @@ def test_m3_dirs_created(fake):
     stage(fake)
     root = fake["out"] / "sd" / "ff7-recomp-nx"
     for d in ("mods", "savestates", "achievements"):
-        assert (root / d).is_dir() and os.listdir(root / d) == [], d
-    assert (root / "boosters.txt").is_file()
-    assert not (root / "game" / "boosters.txt").exists()
+        # empty, but mods/ holds 7thHeaven.var (M4a-R10)
+        assert (root / d).is_dir() and os.listdir(root / d) == (["7thHeaven.var"] if d == "mods" else []), d
+    assert (seed(fake) / "boosters.txt").is_file()
+    assert not (root / "boosters.txt").exists() and not (root / "game" / "boosters.txt").exists()
 
 
 def test_test_mods_generated(fake):
     """--test-mods: mods/profile.xml, DataTest (a copy of the install's KERNEL.BIN, found whatever its case) and
     HextTest (the engine map's 6.5 contents). Without the flag the mods folder stays empty."""
     stage(fake)
-    assert os.listdir(fake["out"] / "sd" / "ff7-recomp-nx" / "mods") == []
+    assert os.listdir(fake["out"] / "sd" / "ff7-recomp-nx" / "mods") == ["7thHeaven.var"]
     stage(fake, test_mods=True)
     mods = fake["out"] / "sd" / "ff7-recomp-nx" / "mods"
     assert files_under(mods) == [
-        "DataTest/data/lang-en/kernel/KERNEL.BIN", "DataTest/mod.xml", "HextTest/hext/save_anywhere.hext",
-        "HextTest/hext/save_anywhere_late.hext", "HextTest/mod.xml", "profile.xml"]
+        "7thHeaven.var", "DataTest/data/lang-en/kernel/KERNEL.BIN", "DataTest/mod.xml",
+        "HextTest/hext/save_anywhere.hext", "HextTest/hext/save_anywhere_late.hext", "HextTest/mod.xml"]
+    mods_seed = seed(fake) / "mods"   # the profile is seed-only: the launcher rewrites it on the card
+    assert files_under(mods_seed) == ["profile.xml"]
     assert (mods / "DataTest" / "data" / "lang-en" / "kernel" / "KERNEL.BIN").read_bytes() == b"kernel"
-    assert (mods / "profile.xml").read_text() == '<Profile Language="en"><Mod Path="HextTest"/><Mod Path="DataTest"/></Profile>\n'
+    assert (mods_seed / "profile.xml").read_text() == '<Profile Language="en"><Mod Path="HextTest"/><Mod Path="DataTest"/></Profile>\n'
     assert (mods / "HextTest" / "hext" / "save_anywhere.hext").read_text() == "M3 hext test: unlock Save in the menu\n6CA3F9 = F9\n"
     assert (mods / "HextTest" / "hext" / "save_anywhere_late.hext").read_text().startswith("Delay=3000\n")
     assert "<Name>M3 data test</Name>" in (mods / "DataTest" / "mod.xml").read_text()
     # a profile the player wrote is kept by a restage
-    (mods / "profile.xml").write_text("<Profile/>")
+    (mods_seed / "profile.xml").write_text("<Profile/>")
     stage(fake, test_mods=True)
-    assert (mods / "profile.xml").read_text() == "<Profile/>"
+    assert (mods_seed / "profile.xml").read_text() == "<Profile/>"
     # no KERNEL.BIN in the install: said, not skipped
     (fake["install"] / "ff7" / "workingdir" / "data" / "lang-en" / "kernel" / "kernel.bin").unlink()
     with pytest.raises(stage_sd.StageError, match="KERNEL.BIN"):
@@ -153,7 +168,7 @@ def test_test_mods_generated(fake):
 def test_boosters_not_overwritten(fake):
     """A boosters.txt already staged (the player's own) is kept by a restage."""
     stage(fake)
-    b = fake["out"] / "sd" / "ff7-recomp-nx" / "boosters.txt"
+    b = seed(fake) / "boosters.txt"
     b.write_bytes(b"speed=3\n")
     stage(fake)
     assert b.read_bytes() == b"speed=3\n"
@@ -161,7 +176,7 @@ def test_boosters_not_overwritten(fake):
 
 def test_ffnx_toml_overrides(fake):
     stage(fake)
-    text = (fake["out"] / "sd" / "ff7-recomp-nx" / "game" / "FFNx.toml").read_text()
+    text = (seed(fake) / "game" / "FFNx.toml").read_text()
     toml = tomllib.loads(text)
     for k, v in WANT.items():
         assert toml[k] == v, k
@@ -176,9 +191,16 @@ def test_ffnx_toml_real_template(fake):
     if not os.path.isfile(template):
         pytest.skip("external/FFNx not set up (tools/setup.sh)")
     stage(fake, misc=os.path.dirname(template), shaders=str(fake["shaders"]))
-    toml = tomllib.loads((fake["out"] / "sd" / "ff7-recomp-nx" / "game" / "FFNx.toml").read_text())
+    toml = tomllib.loads((seed(fake) / "game" / "FFNx.toml").read_text())
     for k, v in WANT.items():
         assert toml[k] == v, k
+
+
+def test_dev_stage_keeps_english_only_and_traces(fake):
+    """The developer stager (M4a-R10): English only, with its trace overrides."""
+    assert stage_sd.main(["stage", str(fake["install"]), str(fake["out"])]) == 1   # check_install refuses the fake
+    stage(fake)
+    assert "trace_music = true" in (seed(fake) / "game" / "FFNx.toml").read_text()
 
 
 def test_restage_is_incremental(fake, capsys):
@@ -187,7 +209,10 @@ def test_restage_is_incremental(fake, capsys):
     stage(fake)
     out = capsys.readouterr().out
     assert "0 copied" in out
-    write(fake["install"] / "ff7" / "workingdir" / "data" / "menu" / "menu_us.lgp", b"menu, changed")
+    # a new file, as an installer writes it (the staged copy is a hard link: writing in place would change both)
+    changed = fake["install"] / "ff7" / "workingdir" / "data" / "menu" / "menu_us.lgp"
+    changed.unlink()
+    write(changed, b"menu, changed")
     stage(fake)
     assert "1 copied" in capsys.readouterr().out
     assert (fake["out"] / "sd" / "ff7-recomp-nx" / "game" / "data" / "menu" / "menu_us.lgp").read_bytes() == b"menu, changed"
@@ -213,7 +238,14 @@ def test_missing_nro_or_shaders_fails(fake, tmp_path):
         stage(fake, shaders=str(tmp_path / "noshaders"))
 
 
-def test_cli_stage_exit_codes(fake):
+def test_cli_stage_exit_codes(fake, monkeypatch):
+    inst = fake["install"]
+    def fake_check(root):
+        if not os.path.isdir(root):
+            raise stage_sd.InputError(f"no ff7_en under {root}")
+        return stage_sd.Install(root, str(inst / "ff7" / "resources" / "ff7_1.02" / "ff7_en"),
+                                str(inst / "ff7" / "workingdir" / "data"), "", "steam")
+    monkeypatch.setattr(stage_sd, "check_install", fake_check)
     args = ["stage", str(fake["install"]), str(fake["out"]), "--nro", str(fake["nro"]),
             "--shaders", str(fake["shaders"]), "--misc", str(fake["misc"])]
     assert stage_sd.main(args) == 0
@@ -249,7 +281,8 @@ def test_push_syncs_sd_folder(fake, tmp_path):
         assert stage_sd.main(args) == 0
         assert (root / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").read_bytes() == b"NRO0 fake"
         assert (root / "ff7-recomp-nx" / "game" / "data" / "lang-en" / "kernel" / "kernel.bin").read_bytes() == b"kernel"
-        assert files_under(root) == files_under(fake["out"] / "sd")
+        # sd/ and sd-seed/ both land at the card's root (the dev push is seed-only for the seed files too)
+        assert files_under(root) == sorted(files_under(fake["out"] / "sd") + files_under(fake["out"] / "sd-seed"))
         # nothing staged: push refuses before connecting
         assert stage_sd.main(["push", str(tmp_path / "empty"), "--host", "127.0.0.1",
                               "--port", str(srv.address[1])]) == 1
