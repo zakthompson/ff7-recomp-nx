@@ -12,7 +12,52 @@ build covers it).
 
 ## Open
 
-(none: the M3 console checks are all done.)
+### Q-M4a-1: relaunch probe (one NRO, two modes; `envSetNextLoad`) — open
+
+Retires spec §9 risk 5: does the Switch 2's loader (hbloader under title takeover) honour
+`envSetNextLoad`? Code resting on it is marked `PROVISIONAL until Q-M4a-1` (`src/nx/nx_exit.c`,
+`nx_main.c`, `nx_platform.c`, `src/ffnx_port/quickmenu.cpp`).
+
+- **Build:** `v2.0.10-137-g86817c1` (game NRO `build/nx-game/ff7-recomp-nx.nro`, staged in
+  `build/nx-stage`; the stub launcher's title line shows this version).
+- **env.txt** (`sdmc:/ff7-recomp-nx/config/env.txt`): no `FF7NX_RELAUNCH` line for steps 1–6;
+  Claude adds `FF7NX_RELAUNCH=0` before step 7 and removes it after.
+- **Zak's steps** (start each launch by holding R on a game, title takeover, as usual):
+  1. Start FF7 Recomp NX from hbmenu. The stub text shows: `FF7 Recomp NX  v2.0.10-137-g86817c1`,
+     "Launcher placeholder: …", `A  Play`, `+  Exit to the homebrew menu`.
+  2. Press A. The game reaches the title: note roughly how many seconds that took.
+  3. Continue to a field. Quick menu (Minus, then Plus) → **Quit to launcher** (row 7 of 8). The
+     stub shows again.
+  4. Press A. The game starts.
+  5. Quick menu → **Quit to hbmenu** (the last row). hbmenu shows, with no error dialog.
+  6. Start again from hbmenu, then press + on the stub. hbmenu shows.
+  7. Claude sets `FF7NX_RELAUNCH=0`. Start: the game comes up with no stub. Quick menu → Quit to
+     launcher: hbmenu shows.
+  8. Claude removes `FF7NX_RELAUNCH=0` and replaces `game/ff7_en.exe` with a 4-byte file. Start,
+     then press A. The boot error dialog shows (boot error 72; 71 if the 4-byte file already fails at
+     the map step: either proves the path). Dismiss it: the stub shows. Press +.
+     Claude restores the exe.
+- **What Zak should see:** no system error dialog at any step; each Play and Quit to launcher
+  comes back on its own (no trip through hbmenu); step 5, 6 and 7 end in hbmenu.
+- **Log lines Claude reads** (`logs/nx.log`, one `==== nx boot ====` block per launch):
+  - step 1: `nx: argv: [0] sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro`, `nx: mode launcher (no arguments)`,
+    `nx: launcher: the stub launcher (version v2.0.10-137-g86817c1)`;
+  - step 2: `nx: launcher: Play`, `nx: exit target requested: play`,
+    `nx: next load: envSetNextLoad("sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro", "\"sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro\" --play") rc 0x0`;
+    then the next block: `nx: argv: [0] sdmc:/… [1] --play`, `nx: mode game (--play)`,
+    `nx: relaunched in N ms (next load: play)`;
+  - every launch: the launch check's heap override (`nx: launch check: … heap override N MB`), equal on
+    every launch (8991 MB on Zak's title), relaunched ones included;
+  - step 3: `nx: exit target requested: launcher`, `… --launcher") rc 0x0`, then `nx: mode launcher (--launcher)`
+    and `nx: relaunched in N ms (next load: launcher)`;
+  - step 5: `nx: exit target requested: hbmenu`, `nx: exit to hbmenu: Quit to hbmenu, no next load`;
+  - step 6: `nx: mode launcher (no arguments)` with no `relaunched` line, `nx: launcher: Exit`,
+    `nx: exit to hbmenu: no next load`;
+  - step 7: `nx: relaunch off (FF7NX_RELAUNCH=0) …`, `nx: mode game (no arguments)`, then
+    `nx: exit to hbmenu: no next load`;
+  - step 8: `nx: the game did not start: boot error 72` (or 71), then `nx: next load: envSetNextLoad(…, "\"…\" --launcher") rc 0x0`,
+    then `nx: mode launcher (--launcher)`, `nx: launcher: Exit`.
+  - Not expected anywhere: `nx: exit: relaunch impossible (a thread is still running)`, `-> svcExitProcess`.
 
 ## Done
 
