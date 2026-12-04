@@ -19,8 +19,8 @@ player's own FF7 and the clean-tree engine kit, staged and pushed over FTP by th
 
 - **Build:** the kit `bash tools/nx/build_kit.sh` makes from the "nx: M4a ready for the console exit test" commit,
   without `--allow-dirty`: `build/kit/kit-switch2-v2.0.10-174-gc26be7e.zip` (VERSION `v2.0.10-174-gc26be7e`, no
-  `-dirty`; 18380870 bytes, sha256 `d9b954f6…a4a4d836`; built and gated in Task 11b, see NX_NOTES "M4a"). The NRO
-  and the stub launcher show `v2.0.10-174-gc26be7e`.
+  `-dirty`; 18380870 bytes, sha256 `d9b954f6c91218310b368c9b450956429d1460e56f44c2b90f2e51da8253e94b`; built
+  and gated in Task 11b, see NX_NOTES "M4a"). The NRO and the stub launcher show `v2.0.10-174-gc26be7e`.
 - **Prerequisites:**
   - FTP up on the console (`192.168.1.27:1337`);
   - the kit from the "nx: M4a ready" commit (above);

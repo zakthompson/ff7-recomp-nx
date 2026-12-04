@@ -158,9 +158,10 @@ before the zip is written:
 - builder_e2e on the clean kit: run 1 2234 s (836 compiled), run 2 29 s (836 reused), the same `.text sha256`, the
   lift equal to the in-tree lift (837 files).
 - **The exit-test kit:** `build/kit/kit-switch2-v2.0.10-174-gc26be7e.zip`, VERSION `v2.0.10-174-gc26be7e` (NACP
-  `c26be7e`, no `-dirty`), 18380870 bytes (17.5 MB; 87.2 MB unpacked, 33 rt files), sha256 `d9b954f6…a4a4d836`. It
-  is the zip `--full`'s kit step made: the tree was clean, so its `--allow-dirty` was never used (make_kit reads it
-  only for a `-dirty` VERSION) and the build is the one `bash tools/nx/build_kit.sh` makes; it was not rebuilt.
+  `c26be7e`, no `-dirty`), 18380870 bytes (17.5 MB; 87.2 MB unpacked, 33 rt files), sha256
+  `d9b954f6c91218310b368c9b450956429d1460e56f44c2b90f2e51da8253e94b`. It is the zip `--full`'s kit step made: the
+  tree was clean, so its `--allow-dirty` was never used (make_kit reads it only for a `-dirty` VERSION) and the
+  build is the one `bash tools/nx/build_kit.sh` makes; it was not rebuilt.
 - **Gate:** `gate: PASS (28 archives, 0 recomp_ members, 0 sub_ symbols)`, with the repo root and `$HOME` as the
   refused paths: the first real proof of the home-path strip (11a).
 - **Privacy scan** (`strings -a` over all 164 unpacked files, `catalog.json.gz` unpacked too): `/Volumes/` 0,
