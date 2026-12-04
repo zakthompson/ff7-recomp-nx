@@ -125,8 +125,8 @@ void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads)
  * so the reference is weak, as nx_launch.c reaches nx_exit_hold_watchdog. */
 extern void nx_exit_request_next(nx_next next) __attribute__((weak));
 
-/* The quick menu's Quit to launcher / Quit to hbmenu (M4a-R2): the target for nx_exit.c's way out. PROVISIONAL until
- * Q-M4a-1 (that the Switch 2's loader honours the next load it leads to). */
+/* The quick menu's Quit to launcher / Quit to hbmenu (M4a-R2): the target for nx_exit.c's way out. Q-M4a-1
+ * (2026-12-03) confirmed that the Switch 2's loader honours the next load it leads to. */
 void ff7_platform_exit_to(int target)
 {
     if (target != FF7_EXIT_TO_LAUNCHER && target != FF7_EXIT_TO_HBMENU) {

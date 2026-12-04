@@ -741,6 +741,23 @@ static int test_self_path(void)
     memcpy(long_path + sizeof long_path - 5, ".nro", 4);
     char *too_long[] = { long_path, NULL };
     CHECK(strcmp(nx_self_path(1, too_long), NX_NRO_PATH) == 0);
+    /* the why for the log: argv[0] used, or why the default (NX_NRO_PATH) stands in */
+    char why[160];
+    CHECK(nx_self_path_why(1, good, why, sizeof why) == good[0] && strcmp(why, "argv[0]") == 0);
+    CHECK(strcmp(nx_self_path_why(1, null0, why, sizeof why), NX_NRO_PATH) == 0);
+    CHECK(strcmp(why, "no argv[0]: the default") == 0);
+    nx_self_path_why(0, null0, why, sizeof why);
+    CHECK(strcmp(why, "no argv[0]: the default") == 0);
+    CHECK(strcmp(nx_self_path_why(1, romfs, why, sizeof why), NX_NRO_PATH) == 0);
+    CHECK(strcmp(why, "argv[0] \"romfs:/a.nro\" is not an sdmc:/ .nro path: the default") == 0);
+    nx_self_path_why(1, empty, why, sizeof why);
+    CHECK(strcmp(why, "argv[0] \"\" is not an sdmc:/ .nro path: the default") == 0);
+    CHECK(strcmp(nx_self_path_why(1, too_long, why, sizeof why), NX_NRO_PATH) == 0);
+    char want[96];
+    snprintf(want, sizeof want, "argv[0] is %zu bytes, over the loader's %u: the default", strlen(long_path),
+             NX_NEXT_LOAD_PATH_MAX - 1);
+    CHECK(strcmp(why, want) == 0);
+    CHECK(nx_self_path_why(1, good, NULL, 0) == good[0]);                          /* no why wanted */
     return 0;
 }
 

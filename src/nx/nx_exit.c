@@ -330,8 +330,8 @@ void nx_exit_request_next(nx_next next)
 
 /* The next load for target t (PLAY or LAUNCHER), on the main thread at the way out, the log still open:
  * logs/nextload.txt first (the next start logs the relaunch's time from it), then the loader's next load. A next load
- * that could not be set removes the file again, and the exit goes to hbmenu. PROVISIONAL until Q-M4a-1: that the
- * Switch 2's loader (hbloader under title takeover) honours envSetNextLoad. */
+ * that could not be set removes the file again, and the exit goes to hbmenu. Q-M4a-1 (2026-12-03) confirmed that the
+ * Switch 2's loader (hbloader under title takeover) honours envSetNextLoad: relaunches in about 3.7 s. */
 static void set_next_load(nx_next t)
 {
     char argv_text[1024], shown[1100], file[64];

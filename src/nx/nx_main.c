@@ -89,7 +89,7 @@ static void log_argv(int argc, char **argv)
 }
 
 /* logs/nextload.txt (nx_exit.c wrote it as it set the next load): read, deleted and the relaunch's time logged, in
- * either mode, so a later start never logs a stale relaunch. PROVISIONAL until Q-M4a-1. */
+ * either mode, so a later start never logs a stale relaunch. Console-checked by Q-M4a-1 (2026-12-03). */
 static void consume_nextload(void)
 {
     FILE *f = fopen(NX_NEXTLOAD_PATH, "r");
@@ -134,7 +134,10 @@ int main(int argc, char **argv)
     char why[96];
     const nx_mode mode = nx_mode_from_args(argc, argv, relaunch_on, why, sizeof why);
     nx_logf("nx: mode %s (%s)", mode == NX_MODE_GAME ? "game" : "launcher", why);
-    nx_exit_set_mode(mode, nx_self_path(argc, argv), relaunch_on);
+    char self_why[NX_NEXT_LOAD_PATH_MAX + 64];
+    const char *self = nx_self_path_why(argc, argv, self_why, sizeof self_why);
+    nx_logf("nx: self path for a next load: %s (%s)", self, self_why);
+    nx_exit_set_mode(mode, self, relaunch_on);
     consume_nextload();
 
     if (mode == NX_MODE_LAUNCHER) {

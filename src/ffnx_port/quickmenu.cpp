@@ -154,8 +154,9 @@ void game_menu_tick() {
 // Quit to launcher / Quit to hbmenu (M4a-R2): the target goes to the platform (ff7_platform_exit_to), then exit(0) from
 // the game thread. On the Switch that exit goes through the teardown (nx_exit.c: the game thread's exit is handed to
 // the main thread, which owns the process's end: ruling M3-R3, no dialog); at its way out the main thread sets the next
-// load (the NRO again, in its launcher) or none (back to hbmenu). PROVISIONAL until Q-M4a-1 (the next load on the
-// console). On the Mac nothing hooks exit, so the teardown is called first, as the M3 fixture's own exit does.
+// load (the NRO again, in its launcher) or none (back to hbmenu). Console-checked by Q-M4a-1 (2026-12-03: both quits
+// and the relaunch on the Switch 2). On the Mac nothing hooks exit, so the teardown is called first, as the M3
+// fixture's own exit does.
 void do_quit(int target) {
     say("[quickmenu] %s: exit(0) from the game thread (mode %d)",
         ff7qm::item_name(target == ff7qm::EXIT_HBMENU ? ff7qm::QUIT_HBMENU : ff7qm::QUIT_LAUNCHER), driver_mode());

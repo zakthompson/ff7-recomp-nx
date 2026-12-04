@@ -153,14 +153,30 @@ nx_mode nx_mode_from_args(int argc, char *const argv[], int relaunch_on, char *w
     return relaunch_on ? NX_MODE_LAUNCHER : NX_MODE_GAME;
 }
 
-const char *nx_self_path(int argc, char *const argv[])
+const char *nx_self_path_why(int argc, char *const argv[], char *why, size_t n)
 {
     const char *a = argc > 0 && argv ? argv[0] : NULL;
-    if (!a) return NX_NRO_PATH;
-    const size_t len = strlen(a);
-    if (strncmp(a, "sdmc:/", 6) != 0 || len < 6 + 4 || strcmp(a + len - 4, ".nro") != 0 || len >= NX_NEXT_LOAD_PATH_MAX)
+    if (!a) {
+        if (why && n) snprintf(why, n, "no argv[0]: the default");
         return NX_NRO_PATH;
+    }
+    const size_t len = strlen(a);
+    if (len >= NX_NEXT_LOAD_PATH_MAX) {
+        if (why && n) snprintf(why, n, "argv[0] is %zu bytes, over the loader's %u: the default", len,
+                               NX_NEXT_LOAD_PATH_MAX - 1);
+        return NX_NRO_PATH;
+    }
+    if (strncmp(a, "sdmc:/", 6) != 0 || len < 6 + 4 || strcmp(a + len - 4, ".nro") != 0) {
+        if (why && n) snprintf(why, n, "argv[0] \"%s\" is not an sdmc:/ .nro path: the default", a);
+        return NX_NRO_PATH;
+    }
+    if (why && n) snprintf(why, n, "argv[0]");
     return a;
+}
+
+const char *nx_self_path(int argc, char *const argv[])
+{
+    return nx_self_path_why(argc, argv, NULL, 0);
 }
 
 int nx_next_load_argv(nx_next next, const char *self, char *out, size_t n)

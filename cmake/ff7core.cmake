@@ -27,10 +27,11 @@ if(NOT FF7_NO_GUEST)
   endif()
 endif()
 
-# Guest memory. Flat (ON; upstream's Android model, still tested in Docker gcc:14 by
-# tools/test_guest_mem.sh): a guest VA is the host address of the same byte, the guest mapped below
-# 2 GB. Base (the default; Switch, macOS: nothing can be mapped that low): the guest's 2 GB live in
-# one host window reserved above 4 GB, every crossing through G2H/H2G
+# Guest memory. Flat (ON; upstream's Android model; the guest_mem layer is still tested flat, in
+# Docker gcc:14 by tools/test_guest_mem.sh, but a flat link of the whole runtime is no longer
+# checked): a guest VA is the host address of the same byte, the guest mapped below 2 GB. Base
+# (the default; Switch, macOS: nothing can be mapped that low): the guest's 2 GB live in one host
+# window reserved above 4 GB, every crossing through G2H/H2G
 # (external/pcrecomp/runtime/recomp32/guest_mem.h).
 option(FF7_FLAT_MEMORY "Flat guest memory (guest VA == host address)" OFF)
 if(FF7_FLAT_MEMORY)

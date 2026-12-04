@@ -17,10 +17,11 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#include "nx_log.h"
 #include "nx_pure.h"
 
 /* Written just before a next load is set, consumed (logged and deleted) by the next start: the relaunch's time. */
-#define NX_NEXTLOAD_PATH NX_LOG_DIR "/nextload.txt"   /* NX_LOG_DIR: nx_log.h */
+#define NX_NEXTLOAD_PATH NX_LOG_DIR "/nextload.txt"
 
 /* nx_main, once the mode is decided (M4a): the mode, the NRO's own path for a next load (nx_self_path) and whether
  * relaunching is on (FF7NX_RELAUNCH). Until then the mode is UNSET and an exit sets no next load. */

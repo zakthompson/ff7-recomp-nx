@@ -93,6 +93,10 @@ nx_mode nx_mode_from_args(int argc, char *const argv[], int relaunch_on, char *w
 /* The NRO's own path for the next load: argv[0] when it starts with "sdmc:/", ends with ".nro" and fits hbloader's
  * path buffer (under NX_NEXT_LOAD_PATH_MAX bytes), else NX_NRO_PATH. */
 const char *nx_self_path(int argc, char *const argv[]);
+/* nx_self_path, and why (n bytes, may be NULL) for the log: "argv[0]", or why the default NX_NRO_PATH stands in
+ * ("no argv[0]: the default", "argv[0] \"<arg>\" is not an sdmc:/ .nro path: the default", "argv[0] is <n> bytes,
+ * over the loader's <max>: the default"). */
+const char *nx_self_path_why(int argc, char *const argv[], char *why, size_t n);
 
 /* The next load's argv text: "\"<self>\" --play" (PLAY) or "\"<self>\" --launcher" (LAUNCHER). 0, or -1 for NONE,
  * for HBMENU (no next load) or when it does not fit in n bytes (out is then empty). */
