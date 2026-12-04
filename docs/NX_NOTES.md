@@ -186,7 +186,17 @@ before the zip is written:
   M3-R2 passes. Claude restored the card's `FFNx.toml` afterwards (CRT off again).
 - **Ruling (M3-R2, 2026-12-04):** field movie frames (content rate, 66.7 ms at a movie's 15 fps) are left out of
   M3-R2's over-25 ms count: they are the movie's rate, not frame pacing.
-- Q-M4a-4 (the exit test): first run failed at Quit to hbmenu (below); re-run queued (`docs/NX_CONSOLE_QUEUE.md`).
+- Q-M4a-4 (the exit test): **passed** 2026-12-04 on the re-run (kit `v2.0.10-180-g6c69616`). The first run (v2.0.10-174-gc26be7e)
+  failed at Quit to hbmenu (below). Builder run 1b: lift and compile from the kit, 2017 files pushed, 0 seed files kept;
+  run 2 (DEVKITPRO unset): 0 compiled, 0 uploaded, 3 seed files kept, and Zak saw 2x speed and the FPS counter (the
+  player's edits survived). Relaunches 3721/3744/3728 ms. On the re-run: ff7.log `[savestate] load: the open movie
+  (...opening.avi) was released first`, and a Quit to hbmenu during a movie `[ffnx] teardown: a movie was still open
+  (...opening.avi): released`; both Quit to hbmenu exits `teardown done ...: 0 still running`, `all 14 thread(s) made
+  have ended`, no `svcExitProcess`. The card's test edits were reverted afterwards.
+- **Seen on the Q-M4a-4 re-run, not an M4a blocker (ruling 2026-12-04):** one launch of 7 ended in a system data abort
+  (error 2168-0002) about 5 s in, during the first logo movie, just after its FFmpeg frame threads were made; the
+  next launches were fine. Faults never reach `__libnx_exception_handler` on Switch 2, so there is no pc; `crash.txt`
+  has only the error code. Queued as Q-M4b-1.
 
 **The movie leak at a load (Q-M4a-4's failure, 2026-12-04).** Zak loaded a state during the opening FMV, played on and
 chose Quit to hbmenu: the teardown found 3 threads still running (entry FFmpeg `frame_worker_thread`, made by
@@ -236,6 +246,14 @@ dialog.
   Display settings (`1c4d5bc`, `15bc9d8`). `src/launcher/un7z.c` is kept for the launcher.
 
 **Open items (M4b or later):**
+- Q-M4b-1, first: the intermittent data abort during a logo movie (above). The movie fix's only boot-time code is the
+  name record in prepare; this NRO is also the first from the refreshed manifests (stepped-phase bytes changed). With
+  no pc, the leads are a race or an uninitialised read at movie start (FFmpeg frame threads, the Vulkan upload) and a
+  repro on the Mac (`--ffmpeg` logo playback in a loop, ASan/TSan).
+- Movies at game speed 2x/3x play at a lower frame rate than at 1x, very stuttery (Zak, 2026-12-04; low priority).
+  `ffnx_frame_skip_next` never skips during a movie, but the speed hack still scales FFNx's clock. Upstream
+  (ff7-recomp-android `src/ffnx_port/boosters.cpp`) has the same code, so it likely has the same stutter: confirm there
+  before fixing (Q-M4b-2 gathers the frame lines).
 - I3 (first M4b item): `bash tools/run_headless_mac.sh --ffmpeg --m3 savestate_movie` and `movie_quit` are in no
   `nx_check` tier. Add them to `--full`, which needs the `headless-mac-ffnx-ffmpeg` build.
 - M1: `RECOMP_ICALL_AT(site, target_va)` (`src/host/portable_guest.h:84-87`) embeds Mac-collected shim VAs at 5 sites:

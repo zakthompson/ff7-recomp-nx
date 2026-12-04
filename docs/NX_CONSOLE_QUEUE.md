@@ -12,68 +12,29 @@ build covers it).
 
 ## Open
 
-### Q-M4a-4: the M4a exit test (the builder's NRO from the engine kit, relaunch, seed files kept)
+### Q-M4b-1: the logo-movie data abort (how often, and when)
 
-Status: **open**. The M4a milestone gate (plan Task 11). The game NRO is built on the Mac by builder v1 from the
-player's own FF7 and the clean-tree engine kit, staged and pushed over FTP by the builder itself.
+Status: **open**. Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
+abort (error 2168-0002) about 5 s after start, during the first logo movie. No pc is available on Switch 2.
 
-- **Build:** the kit `bash tools/nx/build_kit.sh` makes from the "nx: M4a ready for the console exit test" commit,
-  without `--allow-dirty`: `build/kit/kit-switch2-v2.0.10-174-gc26be7e.zip` (VERSION `v2.0.10-174-gc26be7e`, no
-  `-dirty`; 18380870 bytes, sha256 `d9b954f6c91218310b368c9b450956429d1460e56f44c2b90f2e51da8253e94b`; built
-  and gated in Task 11b, see NX_NOTES "M4a"). The NRO and the stub launcher show `v2.0.10-174-gc26be7e`.
-- **Prerequisites:**
-  - FTP up on the console (`192.168.1.27:1337`);
-  - the kit from the "nx: M4a ready" commit (above);
-  - Q-M4a-3 read and its `FFNx.toml` restored on the card, so step 1's move doesn't carry the CRT-on file into
-    `.m3`: **met** (2026-12-04; Q-M4a-3 is Done below).
-- **env.txt:** nothing extra.
-- **Steps:**
-  1. **The card (Claude).** Move M3's folders off the card's paths with `ftp.py mv` (paths relative to the card's
-     root, no `sdmc:` prefix): `/ff7-recomp-nx` to `/ff7-recomp-nx.m3`, and `/switch/ff7-recomp-nx` to
-     `/ff7-recomp-nx.m3/switch-nro` (out of `/switch`, so hbmenu doesn't list the old NRO). The card is clean and
-     M3's saves are kept.
-  2. **Run 1 (Claude, on the Mac):**
-     `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-174-gc26be7e.zip --ff7 "/Volumes/Overflow/FINAL FANTASY VII Steam Edition" --out build/m4a-exit --ftp 192.168.1.27:1337`.
-     Expected: exit 0, and `ftp: … 0 seed files kept`.
-  3. **Zak plays:**
-     - start from hbmenu: the stub shows the kit's version;
-     - A: the game starts;
-     - a new game to the first field;
-     - a state save and a load from the quick menu;
-     - Quit to launcher: the stub shows;
-     - A, then Continue (or the state);
-     - Quit to hbmenu: hbmenu shows, with no error dialog.
-  4. **The player's edits (Claude, over FTP).** Change `boosters.txt` to `speed=2` and `FFNx.toml`'s
-     `show_fps = true` on the card.
-  5. **Run 2 (Claude).** Run the builder again, the same command. Expected: `compile: 0 compiled`, and
-     `ftp: … K seed files kept` with K ≥ 2.
-  6. **Zak:** start, then A. The FPS counter shows and the speed is 2x: the edits survived.
-  7. **TLS.** Q-M4a-2 passed by the chosen route (route 1, libnx `ssl`), and the spec line (§6.6/6.7) says which.
-- **Log lines Claude reads:**
-  - `sdmc:/ff7-recomp-nx/logs/nx.log`: for each launch the mode (`nx: mode game|launcher (...)`), next-load
-    (`nx: next load: envSetNextLoad(...) rc 0x0`, `nx: exit to hbmenu: ...`) and relaunch (`nx: relaunched in N ms
-    (next load: ...)`) lines, and no `FAIL`;
-  - the frame lines (`nx: frames: mode M ...`, M3-R2: per mode p99 at most 20 ms and under 1% over 25 ms, field
-    movie frames left out by the M4a ruling);
-  - `build/m4a-exit/builder.log` from both runs.
-- **First run (2026-12-04, v2.0.10-174-gc26be7e): failed at the last Quit to hbmenu** (the system's "a problem
-  occurred" dialog; nx.log `exit: 3 thread(s) still running -> svcExitProcess`). Zak had loaded a state during the
-  opening FMV; the movie's FFmpeg decoder, which the loaded game no longer knew of, kept its 3 frame threads to the
-  exit. Fixed: a load releases the open movie first, and the teardown releases any movie still open (NX_NOTES "M4a",
-  "The movie leak at a load"). Needs a kit with the fix.
-- **Re-run after the movie-leak fix** (with steps 1-7 above, on the new kit):
-  - Kit `kit-switch2-v2.0.10-180-g6c69616.zip` (sha256 b2be892acfcdd45f03e56985558abce0d64912eb5e0969c0c6e5fbf56fa3ae5c), built and staged 2026-12-04 (builder run 3, no
-    `--ftp`: link .text sha256 57fd4be4…f63ffa, 56 files changed). Claude pushes it with `--ftp` when the Switch is back;
-    the card's test edits (boosters.txt speed=2, FFNx.toml show_fps=true) are reverted after this re-run.
-  1. New Game, then load a state during the opening FMV (quick menu, Load state).
-  2. Play briefly, then Quit to hbmenu: hbmenu shows, with no error.
-  3. nx.log shows the movie-release line and no svcExitProcess: ff7.log `[savestate] load: the open movie
-     (...opening.avi) was released first (...)`, and nx.log `teardown done after N ms: K other thread(s) awaited,
-     0 still running` with no `svcExitProcess` line.
-  - Also worth a look (same fix, the teardown half): Quit to hbmenu *during* a field movie. ff7.log
-    `[ffnx] teardown: a movie was still open (...): released (its decoder threads joined)`, and hbmenu with no error.
-- **After:** when it passes, Claude marks spec §9 risk 5 retired (done 2026-12-03 by Q-M4a-1; check it still says
-  so) and commits "nx: M4a exit test passed on Switch 2".
+- **Build:** whatever is on the card (v2.0.10-180-g6c69616 or later); no special setup.
+- **Steps (Zak), whenever convenient, alongside other checks:**
+  1. Launch from hbmenu and Play about 10 times, letting the logo movies play each time (don't skip them).
+  2. Note any crash: which launch, and roughly when (which logo, how many seconds in), and whether it came straight
+     after a Quit to launcher relaunch (the one crash did).
+- **Log lines Claude reads:** `logs/crash.txt` (every crash is appended), `nx.log` (`previous run did NOT exit
+  cleanly`, the boot clock, the threads made before the end), `ff7.log`/`ff7.prev.log` when the crash was one of the
+  last two launches.
+
+### Q-M4b-2: movies at 2x/3x game speed (frame lines)
+
+Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower than the 1x rate).
+
+- **Build:** as on the card.
+- **Steps (Zak):** the opening FMV (New Game) at 1x, then again at 2x (quick menu or boosters.txt), letting each
+  play for 20 s or so.
+- **Log lines Claude reads:** `nx.log` `nx: frames: mode 0 ...` lines for each window (frame times and the >25 ms
+  share at 1x against 2x), and `ff7.log`'s movie lines.
 
 ## Done
 
@@ -97,3 +58,8 @@ player's own FF7 and the clean-tree engine kit, staged and pushed over FTP by th
 - Q-M4a-1 (2026-12-03, build v2.0.10-137-g86817c1): passed. Steps 1-6: relaunches in 3690, 3728, 3708 and 4184 ms, heap override 8791 MB on every launch, Quit to hbmenu and the stub's Exit both a clean exit with no next load. Step 8: boot error 71 (loading the exe), relaunch to the stub in 3726 ms, Exit. Step 7 (`FF7NX_RELAUNCH=0`) skipped by ruling (the Mac tests cover it). Step 9 (HOME → Close on the stub): no dialog, but nx.log ends after the stub line and the next boot said the previous run did not exit cleanly, with no error report: the system ended the process before the stub saw the exit request. Carried to M4b: the real launcher must handle the pending exit request as game mode does (M2-R22).
 - Q-M4a-2 (2026-12-03, build v2.0.10-142-g89e72c3): route 1 (switch-curl over libnx `ssl`) chosen. Run 1: 4/5 on each route, a curl 28 connect timeout to badssl.com (route 1 `expired`, route 2 `untrusted`), so rerun by the queue rule. Run 2: route 1 5/5 (summary 53 PASS / 0 FAIL; catalog 200, 119709 bytes; setups 200, 3776 bytes; expired, untrusted and wronghost all curl 60); route 2 5/5 (55/0; mbedTLS named expiry, untrusted CA and CN mismatch). Route 2 removed. See NX_NOTES "TLS (M4a)".
 - Q-M4a-3 (2026-12-04, build v2.0.10-161-gf35953b, Curved TV CRT on; Zak played the reactor escape at 1x: "smooth 60fps throughout"): passed. Field (mode 0): 9391 frames, 2.91% over 25 ms raw; 251 of the 273 are 66.7 ms frames from the escape's field FMVs at their source 15 fps (five consecutive 5 s windows with p50 66.7 ms). Excluding those, about 0.25%; typical per-window p99 16.9 ms, with isolated 190-367 ms hitches at transitions. Battle: 4730 frames, 0.17%, p99 median 16.9 ms. Menu: 777 frames, 0.77%, p99 median 19.2 ms. M3-R2 PASS (field FMV frames, content rate, are excluded from its over-25 ms count: M4a ruling, NX_NOTES "M4a"). Claude restored the card's FFNx.toml from the copy.
+- Q-M4a-4 (2026-12-04, kits v2.0.10-174-gc26be7e then v2.0.10-180-g6c69616): passed on the re-run. The builder's
+  NRO from the kit played; relaunches 3721/3744/3728 ms; the player's edits (2x, FPS counter) survived run 2 (3 seed
+  files kept); the first run's Quit to hbmenu failure (a movie decoder left open by a load during the opening FMV)
+  is fixed and proven (load and teardown release lines, 0 threads still running). Card test edits reverted. One logo-
+  movie data abort seen on the re-run: Q-M4b-1. Details in NX_NOTES "M4a".
