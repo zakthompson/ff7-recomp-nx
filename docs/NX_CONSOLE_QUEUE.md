@@ -73,6 +73,55 @@ Retires spec §9 risk 5: does the Switch 2's loader (hbloader under title takeov
   (`nx: the previous run was ended by the system: …`). The fix would be the game mode's path for a
   pending exit request (M2-R22) in the launcher too.
 
+### Q-M4a-2: TLS spike (route 1 libnx `ssl`, route 2 curl + mbedTLS) — open
+
+Decides how HTTPS works inside our libounce NRO (ruling M4a-R4), for M4b's mod catalogs and downloads.
+Code resting on it is marked `PROVISIONAL until Q-M4a-2` (`src/nx/CMakeLists.txt` `FF7NX_TLS`,
+`tools/nx/build_switch2.sh --bringup-tls2`, `tools/build_curl_switch2.sh`).
+
+- **Builds:** `v2.0.10-140-g63d7709`, two bring-up NROs (not the game NRO: Q-M4a-1's
+  `/switch/ff7-recomp-nx/` is left alone, so both checks can run in one session, in either order):
+  - route 1 (devkitPro's switch-curl 7.69.1 over the system's `ssl` service and its CA store):
+    `build/nx-bringup/ff7nx-bringup.nro` → `sdmc:/switch/ff7nx-bringup/ff7nx-bringup.nro`
+    (hbmenu: "ff7-recomp-nx bring-up");
+  - route 2 (curl 8.14.1 + mbedTLS 2.28.10, curl.se's CA bundle `cacert-2026-12-03.pem` in the NRO's romfs):
+    `build/nx-bringup-tls2/ff7nx-bringup-tls2.nro` → `sdmc:/switch/ff7nx-bringup-tls2/ff7nx-bringup-tls2.nro`
+    (hbmenu: "ff7-recomp-nx bring-up TLS2"). hbmenu lists one NRO per folder, hence two folders.
+- **env.txt:** none. The bring-up reads env.txt but ignores `FF7NX_RELAUNCH`, so whatever Q-M4a-1 left in it
+  does not matter.
+- **Zak's steps** (Wi-Fi connected; start each launch by holding R on a game, title takeover, as usual):
+  1. Start "ff7-recomp-nx bring-up" from hbmenu. The TLS check runs before the bring-up's first frame: the
+     screen stays as it is for a few seconds (up to about 2 minutes if the network is down). Don't press HOME
+     meanwhile (the applet pump waits for the GETs). When the colours start to cycle, press +. hbmenu shows.
+  2. Start "ff7-recomp-nx bring-up TLS2" the same way, wait for the colours, press +.
+- **What Zak should see:** nothing to judge on screen: a still screen, then the colour cycle, then hbmenu after +.
+- **Log lines Claude reads** (`logs/nx.log`, one `==== nx boot ====` block per launch):
+  - the route: `[check] INFO tls: route libnx-ssl, libcurl/7.69.1 …` (route 1) and
+    `[check] INFO tls: route mbedtls, libcurl/8.14.1 mbedTLS/2.28.10 zlib/1.3.1` (route 2), then
+    `bringup: tls: build v2.0.10-140-g63d7709; 3 GETs, VERIFYPEER 1, VERIFYHOST 2, …`;
+  - the init rcs: `[check] INFO tls: socketInitializeDefault rc 0x0`,
+    `[check] INFO tls: nifmInitialize(NifmServiceType_User) rc 0x0`,
+    `bringup: tls: internet connection rc 0x0: type 1 (1 Wi-Fi, 2 Ethernet), strength N, status 4 (4 connected)`;
+    route 2 also `[check] INFO tls: romfsInit rc 0x0`, `bringup: tls: romfs:/cacert.pem: 189475 bytes`,
+    `[check] INFO tls: csrngInitialize rc 0x0`; then
+    `[check] INFO tls: curl_global_init(CURL_GLOBAL_DEFAULT) rc 0 (No error…)` (route 1's carries its libnx
+    backend's own `ssl`/csrng/nifm init);
+  - three lines per route, expected:
+    `[check] PASS tls catalog: curl 0 http 200 ~119709 bytes in N ms (the body starts "<?xml")`,
+    `[check] PASS tls setups: curl 0 http 200 ~3776 bytes in N ms (the body starts "{.  "")`,
+    `[check] PASS tls expired: curl 60 http 0 0 bytes in N ms (the certificate was refused as expected (curl 60))`
+    (curl 35 also passes for `expired`);
+  - each GET's detail line `bringup: tls <name>: <curl's text>; N redirect(s), last URL …; ssl verify result N;
+    first bytes "…"` (catalog: 1 redirect, last URL on `release-assets.githubusercontent.com`), then
+    `bringup: tls: done in N ms; curl, nifm and sockets closed again`;
+  - the summary `[check] summary: N PASS, 0 FAIL` (any FAIL is listed under it).
+- **Decision (M4a-R4):** route 1 if its three `tls` lines PASS; else route 2 if its three PASS; else stop and
+  ask Zak. Then Task 3 Step 7 (spec §6.6/§6.7, delete the losing route, NX_NOTES "TLS (M4a)").
+- **Failed means:** a `[check] FAIL tls …` line. `tls expired` failing with `certificate verification is off`
+  means that route accepted an expired certificate. curl 6, 7 or 28 on every GET (with `status` not 4) is the
+  network, not TLS: rerun with Wi-Fi up before judging. Route 2 with curl 77 means the CA bundle did not load
+  from romfs.
+
 ## Done
 
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".
