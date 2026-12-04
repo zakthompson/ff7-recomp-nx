@@ -124,14 +124,16 @@ Code resting on it is marked `PROVISIONAL until Q-M4a-2` (`src/nx/CMakeLists.txt
 - **Decision (M4a-R4):** route 1 if its five `tls` lines PASS; else route 2 if its five PASS; else stop and ask
   Zak. Then Task 3 Step 7 (spec §6.6/§6.7, delete the losing route, NX_NOTES "TLS (M4a)"). These outcomes are
   not a route failure and do not switch to route 2 on their own: rerun that route, or stop and ask Zak:
-  - a network-coded FAIL (curl 6, 7 or 28) on one or more GETs while the others got through;
+  - a network-coded FAIL (curl 6, 7 or 28) on one or more GETs, all five included, whatever nifm's status said
+    (status 4 with every GET at curl 6 is DNS or the uplink, not TLS): rerun with the network checked;
   - every GET skipped with `no network: GETs not run` (nifm's status was not 4): rerun with Wi-Fi up;
   - a refusal-expected GET that FAILs with a code other than 60/35 while its detail line names the certificate
     (the check did refuse, through another code): Claude reads the curl text and asks Zak before judging.
 - **Failed means:**
   - a `[check] FAIL tls …` line not covered above. A refusal GET failing with `certificate verification is off`
     means that route accepted a bad certificate (`expired`: no date check; `untrusted`: no chain check;
-    `wronghost`: no host-name check). Route 2 with curl 77 means the CA bundle did not load from romfs;
+    `wronghost`: no host-name check). The verdict text reads "the expired certificate was accepted" for all
+    three refusal GETs (to be reworded in Step 7). Route 2 with curl 77 means the CA bundle did not load from romfs;
   - a crash or error dialog: no `tls` lines (or not all five) in that run's block, or the next boot's block says
     `nx: the previous run did not exit cleanly` (with the error report read back). That route fails.
 
