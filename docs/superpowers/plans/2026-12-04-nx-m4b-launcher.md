@@ -30,7 +30,7 @@ All of this from a clean SD card on Switch 2, in two console rounds.
 
 **Tech Stack:**
 - C11/C++20 (devkitA64 GCC 16.1 + libounce for Switch 2; Apple clang for the Mac tests);
-- borealis `zakthompson/borealis@9d0453bd` (`switch2-network`), with SDL3 `XITRIX/SDL@cca2894a6`
+- borealis `zakthompson/borealis@6bd27895` (`switch2-network`), with SDL3 `XITRIX/SDL@cca2894a6`
   (branch `moonlight`) and NanoVG-Vulkan (in borealis' tree);
 - PL1 switch-curl 7.69.1 over libnx `ssl`, PL1 `libminizip.a` and `libz.a`;
 - the LZMA SDK 24.09 7z reader (`external/deps/lzma`);
@@ -130,7 +130,7 @@ These are copied from design §5, plus the M4a constraints that still bind.
 
 | # | Ruling |
 |---|---|
-| M4b-R1 | **Pins.** Borealis is pinned the way every other toolkit here is: a `tools/setup.sh` REPOS entry, `borealis\|https://github.com/zakthompson/borealis.git\|9d0453bd31c3aadbad587e52e24d57ce19739c48\|patches/borealis`, cloned to `external/borealis`. SDL3 is a submodule of borealis, so it gets its own entry, `sdl3-brls\|https://github.com/XITRIX/SDL.git\|cca2894a6791954a1bbe5a5b502c6b6322535c58\|patches/sdl3-brls`, cloned to `external/sdl3-brls`. `external/deps/SDL3` is FFNx's header copy and stays. NanoVG-Vulkan is a plain tree inside borealis, so it needs no pin. Our borealis changes are `patches/borealis/nx-NNNN-*.patch`. Moonlight pins the same commit as a git submodule; using setup.sh instead keeps one mechanism and its reset guard (`tests/nx/test_setup_guard.sh`). |
+| M4b-R1 | **Pins.** Borealis is pinned the way every other toolkit here is: a `tools/setup.sh` REPOS entry, `borealis\|https://github.com/zakthompson/borealis.git\|6bd27895d190bf9ae1f34b9fc9da367c195f4edf\|patches/borealis`, cloned to `external/borealis`. SDL3 is a submodule of borealis, so it gets its own entry, `sdl3-brls\|https://github.com/XITRIX/SDL.git\|cca2894a6791954a1bbe5a5b502c6b6322535c58\|patches/sdl3-brls`, cloned to `external/sdl3-brls`. `external/deps/SDL3` is FFNx's header copy and stays. NanoVG-Vulkan is a plain tree inside borealis, so it needs no pin. Our borealis changes are `patches/borealis/nx-NNNN-*.patch`. Moonlight pins the same commit (6bd27895, "Switch: stop controller rumble at startup", one after 9d0453bd; same SDL3) as a git submodule; using setup.sh instead keeps one mechanism and its reset guard (`tests/nx/test_setup_guard.sh`). |
 | M4b-R2 | **The build.** Borealis is built with its own `library/CMakeLists.txt` (`add_subdirectory`), with `PLATFORM_SWITCH=ON`, `PLATFORM_SWITCH2=ON`, `USE_SDL3=ON` and `BOREALIS_USE_VULKAN=ON`, and with Moonlight's definitions `PLATFORM_SWITCH PLATFORM_SWITCH2 HAS_SOCKLEN_T=1` (LM D.7). Our `SDL3::SDL3` target is added first, so borealis skips its empty submodule path. `switch_wrapper.c` is not compiled: it is app-level in Moonlight, and its `userAppInit` would run in game mode too. The launcher is a build toggle, `-DFF7NX_LAUNCHER=brls\|stub` (default `brls`). `stub` keeps M4a's `nx_stub_launcher.c`; this is the toggle for the whole launcher change. |
 | M4b-R3 | **The SDL clash.** FFNx's SDL calls and the stubs in `src/ffnx_port/input_android.cpp` are renamed by compile definitions on the `ffnx` target (`SDL_PollEvent=ffnx_SDL_PollEvent`, and so on for every function the stubs define). This applies in every build, so the Mac and NX share one code path. The real SDL3 is then borealis' alone. A check asserts that no `SDL_*` symbol is defined in `libffnx.a`. No toggle: it is a link fix with no behaviour change. |
 | M4b-R4 | **Launcher-only services.** `src/launcher/nx_services.c` opens, in launcher mode only, exactly what `switch_wrapper.c:userAppInit` opens, in its order: `appletLockExit`, `socketInitialize` (default config, `num_bsd_sessions` 12 and `sb_efficiency` 8 as the wrapper's Application branch; not the UDP probe), `romfsInit`, `hidsysInitialize`, `inssInitialize`, `plInitialize(User)`, `setsysInitialize`, `setInitialize`, `psmInitialize`, `nifmInitialize(User)`, `lblInitialize`. It closes them in reverse order, with `appletUnlockExit` last. Game mode never calls it, so the game is unaffected (design §6.2). |
@@ -320,7 +320,7 @@ named.
     `ImeManager::openForText`, `Dialog`, `RecyclerFrame`, `BooleanCell`.
 
 - [ ] **Step 1: Pins.** Add both REPOS entries and run `bash tools/setup.sh`. Expected:
-  `borealis @ 9d0453bd`, `sdl3-brls @ cca2894a6`. Then run `bash tests/nx/test_setup_guard.sh`.
+  `borealis @ 6bd27895`, `sdl3-brls @ cca2894a6`. Then run `bash tests/nx/test_setup_guard.sh`.
   Expected: PASS with the new entries.
 - [ ] **Step 2: The SDL clash.** Write `test_sdl_names.sh` and run it on the current Mac FFNx build.
   Expected: FAIL, listing `SDL_PollEvent` and the other stubs. Add the renames to `cmake/ffnx.cmake`, one
@@ -381,7 +381,7 @@ named.
     - at each exit: `all N thread(s) made have ended`, and no `svcExitProcess`;
     - step 7: `nx: launcher: the system asked the program to exit`, then the same clean exit lines,
       and on the next start no "previous run did not exit cleanly" line.
-- [ ] **Step 6:** Commit with the message "nx: borealis spike: zakthompson/borealis@9d0453bd + SDL3 in
+- [ ] **Step 6:** Commit with the message "nx: borealis spike: zakthompson/borealis@6bd27895 + SDL3 in
   launcher mode, FFNx's SDL stubs renamed, launcher-only services (FF7NX_LAUNCHER=brls|stub)". Tasks 3-13
   may proceed while Q-M4b-3 waits (M4b-R17).
 - [ ] **Step 7: When Zak has run Q-M4b-3:** read the logs and record the idle heap, the thread count

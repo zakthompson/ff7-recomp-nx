@@ -36,7 +36,7 @@ M4b replaces the stub launcher (`src/nx/nx_stub_launcher.c`) with a borealis lau
    - verifying against Steam is M6.
 3. **Get mods.** All of map A.3 and A.4 except Setups and Community:
    - **Catalogs:** the default catalogs (Qhimm, Sega) and user subscriptions (iros:// URLs). There is a 24 h cache, and a refresh can be forced.
-   - **Browsing:** the lists All, Latest, Installed and Updates (when any exist), and the categories with counts. Search covers name, author and tags.
+   - **Browsing:** the lists All, Latest, Installed and Updates (when any exist), and the categories with counts. Search covers what the Java searches: name, author, category, tags and description (plan M4b-R26).
    - **The mod page:** previews are cached and downscaled.
    - **Installing:**
      - install, update and remove;
@@ -120,7 +120,7 @@ Fixed by earlier milestones:
 - **Process model (§6.4):** launcher and game are separate launches of one NRO (`--launcher` / `--play` through `envSetNextLoad`). Borealis never hands the GPU to the game in-process, so map D.5's main risk does not apply. Borealis starts once per process.
 - **TLS (Q-M4a-2):** PL1 switch-curl 7.69.1 over libnx `ssl` and the system CA store, with no CA bundle. Check that each curl option used exists in 7.69.1 ("TLS (M4a)" in `docs/NX_NOTES.md`).
 - **The kit:** the launcher is engine-side code with no game bytes. It goes into the kit and is linked by the builder:
-  - borealis, SDL3, curl and the romfs go into the kit's `link.args` and `TOOLCHAIN` pins;
+  - borealis and SDL3, built from source, go into the kit's `rt/` and `link.args`. PL1's curl and minizip go into the `TOOLCHAIN` pins. The romfs goes into the kit's `romfs/`;
   - the builder adds the romfs to the NRO (`elf2nro --romfsdir`).
 - **The guest window** is reserved before `main` even in launcher mode (FFNx's guest static block). Borealis, NanoVG and a 7z dictionary of up to 256 MB must fit beside it.
 
@@ -143,7 +143,7 @@ Fixed by earlier milestones:
 2. **Borealis spike, the first console round.** Build borealis (Zak's fork) into the NRO's launcher mode and show one page with a list, a toggle and a dialog on the Switch 2. It retires:
    - the link: FFNx's stub SDL symbols (`src/ffnx_port/input_android.cpp`) against borealis' real SDL3, and the game's `pthread_create` and `threadCreate` wraps seeing borealis' threads (map D.5 and D.7);
    - memory: the heap in launcher mode at idle, logged with `svcGetInfo`;
-   - exit: a clean Quit to hbmenu and HOME → Close from the launcher; and Play relaunching into the game with the game unaffected, since borealis' `userAppInit` services stay open in launcher mode only;
+   - exit: a clean Quit to hbmenu and HOME → Close from the launcher; and Play relaunching into the game with the game unaffected, with the services borealis needs opened by launcher-only init and exit calls (borealis' link-time `userAppInit` is not used, since in one NRO it would also run in game mode; plan M4b-R4);
    - swkbd under HEN on Switch 2 (map F.2 risk 6).
 
    If the spike shows the plan is wrong, the design is revisited before the library work.
@@ -184,7 +184,7 @@ The game sets `nwindowSetFrameRates(60, 60, vrr)` itself (`src/nx/nx_platform.c:
 
 Android's `ButtonMap` is a full per-button permutation. NX has only the Nintendo/Xbox swap (`FF7NX_PAD_LAYOUT` in `env.txt`).
 
-M4b adds an engine file, `config/buttons.txt` (the exact name is left to the builder), read in `nx_pad_to_xinput` (`src/nx/nx_pad_map.h`), with its pure step tested on the Mac. The launcher writes it.
+M4b adds an engine file, `config/buttons.txt`, applied as a pure remap step just before `nx_pad_to_xinput` (`src/nx/nx_pad_map.h`) and tested on the Mac. The launcher writes it. The quick-menu combo reads the physical buttons, so a map can never lock the player out of the quick menu (a departure from Android, plan M4b-R12).
 
 ### 6.6 Upstream
 
