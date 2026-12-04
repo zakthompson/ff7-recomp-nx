@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """The engine kit's no-game-bytes gate (ruling M4a-R7): a kit holds no part of the game.
 
-usage: kit_gate.py <kit.zip | kit folder> [--nm NM] [--ar AR]
+usage: kit_gate.py <kit.zip | kit folder> [--nm NM] [--ar AR] [--path P ...]
 
 It refuses:
   - any archive member named recomp_* (a lifted file: `ar t`), and any loose recomp_*.c/.o/.obj file;
   - any defined symbol sub_XXXXXXXX (8 hex digits: a lifted function; `nm --defined-only` on every archive and
     object). An undefined reference is the engine calling into the player's own build, and passes;
-  - any file named ff7_en* or *.lgp (the game's exe and data archives), in any case.
+  - any file named ff7_en* or *.lgp (the game's exe and data archives), in any case;
+  - any file holding this machine's paths as a string (privacy, not game bytes: a kit is published): the packer's repo
+    root and $HOME, as given and resolved, or each --path instead (a .gz is read unpacked too). The kit build maps the repo root away
+    (-ffile-prefix-map, tools/env.sh FF7_PREFIX_MAP, src/nx/CMakeLists.txt FF7NX_PREFIX_MAP); this catches what slips.
 A file nm or ar cannot read is refused too: what is not read is not known to be clean.
-It prints `gate: PASS (<n> archives, 0 recomp_ members, 0 sub_ symbols)` and exits 0, or one line
+It prints the paths it looks for (`gate: no file may hold <p>, ...`), then
+`gate: PASS (<n> archives, 0 recomp_ members, 0 sub_ symbols)` and exits 0, or one line
 `REFUSED <file>: <why>` per problem and exits 1. A zip is unpacked to a temporary folder first.
 nm and ar default to devkitA64's ($DEVKITPRO, else /opt/devkitpro). tools/nx/make_kit.py runs gate() before it
 writes a kit.
 """
 import argparse
+import gzip
 import os
 import re
 import subprocess
@@ -24,6 +29,30 @@ import zipfile
 
 SUB = re.compile(r"^sub_[0-9A-Fa-f]{8}$")
 LIFTED_SUFFIXES = (".c", ".o", ".obj")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def machine_paths(root=ROOT, home=None):
+    """The paths of this machine no kit file may hold: the repo root and $HOME, each as given and resolved (no
+    duplicates, no bare "/"). A path under another is kept too: its own hit names the source better."""
+    home = os.environ.get("HOME", "") if home is None else home
+    out = []
+    for p in (root, home):
+        if not p:
+            continue
+        for q in (os.path.normpath(os.path.abspath(p)), os.path.realpath(p)):
+            if q != os.sep and q not in out:
+                out.append(q)
+    return out
+
+
+def _path_hits(full, paths):
+    """The paths of `paths` that the file holds anywhere in its bytes (a .gz: in its unpacked bytes too)."""
+    with open(full, "rb") as f:
+        data = f.read()
+    if full.lower().endswith(".gz"):
+        data += b"\0" + gzip.decompress(data)
+    return [p for p in paths if p.encode() in data]
 
 
 def _files(kit_dir):
@@ -63,10 +92,20 @@ def _summary(items, limit=3):
     return ", ".join(items[:limit]) + more
 
 
-def gate(kit_dir, nm, ar):
-    """The problems of the kit folder kit_dir, one line `REFUSED <file>: <why>` each; [] when it is clean."""
+def gate(kit_dir, nm, ar, paths=None):
+    """The problems of the kit folder kit_dir, one line `REFUSED <file>: <why>` each; [] when it is clean. paths: the
+    machine paths no file may hold (default machine_paths())."""
+    paths = machine_paths() if paths is None else paths
     problems = []
     for rel, full in _files(kit_dir):
+        try:
+            hits = _path_hits(full, paths)
+        except (OSError, EOFError, gzip.BadGzipFile) as e:
+            problems.append(f"REFUSED {rel}: cannot read it: {getattr(e, 'strerror', None) or e}")
+            continue
+        if hits:
+            problems.append(f"REFUSED {rel}: holds this machine's path {_summary(hits)} (build with the repo root "
+                            "mapped: tools/nx/build_kit.sh passes FF7_PREFIX_MAP)")
         name = os.path.basename(rel).lower()
         if name.startswith("ff7_en") or name.endswith(".lgp"):
             problems.append(f"REFUSED {rel}: a game file's name (ff7_en* or *.lgp)")
@@ -97,6 +136,10 @@ def count_archives(kit_dir):
     return sum(1 for rel, _ in _files(kit_dir) if rel.lower().endswith(".a"))
 
 
+def paths_line(paths):
+    return "gate: no file may hold " + (", ".join(paths) if paths else "(no machine paths given)")
+
+
 def pass_line(kit_dir):
     return f"gate: PASS ({count_archives(kit_dir)} archives, 0 recomp_ members, 0 sub_ symbols)"
 
@@ -107,18 +150,22 @@ def main(argv=None):
     ap.add_argument("kit", help="a kit zip (kit-switch2-<VERSION>.zip) or an unpacked kit folder")
     ap.add_argument("--nm", default=os.path.join(dkp_bin, "aarch64-none-elf-nm"))
     ap.add_argument("--ar", default=os.path.join(dkp_bin, "aarch64-none-elf-ar"))
+    ap.add_argument("--path", action="append", dest="paths", metavar="P",
+                    help="a machine path no file may hold (repeatable; default: this repo's root and $HOME)")
     a = ap.parse_args(argv)
+    paths = a.paths if a.paths else machine_paths()
+    print(paths_line(paths), flush=True)
     for tool in (a.nm, a.ar):
         if not os.path.isfile(tool):
             print(f"kit_gate: {tool} not found (install devkitA64, set DEVKITPRO, or give --nm/--ar)", file=sys.stderr)
             return 1
     if os.path.isdir(a.kit):
-        problems, line = gate(a.kit, a.nm, a.ar), pass_line(a.kit)
+        problems, line = gate(a.kit, a.nm, a.ar, paths), pass_line(a.kit)
     else:
         with tempfile.TemporaryDirectory(prefix="kit_gate-") as tmp:
             with zipfile.ZipFile(a.kit) as z:
                 z.extractall(tmp)
-            problems, line = gate(tmp, a.nm, a.ar), pass_line(tmp)
+            problems, line = gate(tmp, a.nm, a.ar, paths), pass_line(tmp)
     if problems:
         print("\n".join(problems))
         return 1

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build and pack the Switch 2 engine kit: the game NRO's engine without the lift (tools/nx/make_kit.py has the layout).
 # Needs no game files, and the kit holds none (tools/nx/kit_gate.py checks it before the zip is written).
-#   1. configure build/nx-kit as tools/nx/build_switch2.sh --game does, with -DFF7NX_KIT=ON (FF7_NO_GUEST: no lift)
+#   1. configure build/nx-kit as tools/nx/build_switch2.sh --game does, with -DFF7NX_KIT=ON (FF7_NO_GUEST: no lift) and
+#      -DFF7NX_PREFIX_MAP (tools/env.sh FF7_PREFIX_MAP: the repo root mapped to "ff7recomp" in every object)
 #   2. build what the game ELF links (the --game target list, plus nx_thread_detach, which --game's link builds)
 #   3. make_kit.py build/nx-kit build/kit: build/kit/kit-switch2-<VERSION>.zip
 # usage: bash tools/nx/build_kit.sh [--allow-dirty]
@@ -32,8 +33,13 @@ else
   cp "$DEVKITPRO/libounce/default_icon.jpg" "$OUT/icon.jpg"
   echo "note: no sips (macOS), no docs/images/icon.svg, or sips failed: the kit carries libounce's default icon" >&2
 fi
+# the repo root out of the kit's objects (__FILE__ in bx/bgfx asserts, FFNx traces): tools/env.sh FF7_PREFIX_MAP;
+# kit_gate.py refuses a kit that still holds the root or $HOME. Two space-separated options: a root with a space (or a
+# ';', CMake's list separator) cannot be passed whole, so it is refused here rather than half-mapped.
+case "$ROOT" in *[[:space:]\;]*) echo "error: the repo root $ROOT holds a space or ';': the kit's path strip (FF7_PREFIX_MAP) cannot name it; move the checkout" >&2; exit 1 ;; esac
+echo "build_kit: path strip $FF7_PREFIX_MAP"
 cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
-  -DFF7NX_KIT=ON -DFF7_BGFX_RENDERERS=nx -DFF7_AUDIO_OUT=audren
+  -DFF7NX_KIT=ON -DFF7_BGFX_RENDERERS=nx -DFF7_AUDIO_OUT=audren -DFF7NX_PREFIX_MAP="$FF7_PREFIX_MAP"
 cmake --build "$OUT" --target ff7_core ffnx nx_game_platform nx_platform nx_entry nx_game_main nx_thread_detach bgfx \
   -- -k 0 || { echo "error: the kit build failed" >&2; exit 1; }
 "$PY" -I "$ROOT/tools/nx/make_kit.py" "$OUT" "$ROOT/build/kit" ${ALLOW[@]+"${ALLOW[@]}"}

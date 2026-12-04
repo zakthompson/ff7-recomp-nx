@@ -7,13 +7,14 @@ The kit holds no game code (ruling M4a-R7). On the player's PC the builder (buil
 player's own ff7_en.exe with the kit's lifter, compiles the C with the kit's compile.args and links it with the
 kit's rt/ through link.args into the game NRO, the way tools/nx/build_switch2.sh --game links it here. The layout and
 the tokens are builder/ff7nx/kitformat.py's; this writes <out_dir>/kit-switch2-<VERSION>.zip:
-  compile.args   harvested from the build's ff7_no_guest.c compile (the guest's flags; -g kept: the builder decides)
+  compile.args   harvested from the build's ff7_no_guest.c compile (the guest's flags; -g kept: the builder decides;
+                 the kit build's -f*-prefix-map path strip dropped, logged)
   link.args      harvested from `ninja -t commands ff7-recomp-nx.elf`'s link, @GUEST_RSP@ before -Wl,--start-group
   rt/            every archive and object the link names from the build or build/ffmpeg-switch2, debug info stripped
   include/, lift/, sd/, VERSION, NACP_VERSION, nacp.json, TOOLCHAIN, LIFTVERSION, COMPILEVERSION, MANIFEST.sha256
 VERSION comes from the build's ff7nx_version.txt (src/nx/CMakeLists.txt, FF7NX_KIT): the git describe compiled into
 rt/. A -dirty VERSION is refused unless --allow-dirty is given (logged; ruling M4a-R8). The gate
-(tools/nx/kit_gate.py) checks the kit before the zip is written.
+(tools/nx/kit_gate.py) checks the kit before the zip is written, this machine's paths (the repo root, $HOME) included.
 Exit codes: 0 written; 1 the gate refused or a harvest error; 2 a -dirty VERSION without --allow-dirty.
 """
 import argparse
@@ -52,6 +53,8 @@ LINKED_PINS = {"vulkan": "portlibs/switch2/lib/libvulkan.a", "z": "portlibs/swit
 PACKAGES = ["devkitA64", "libounce", "ouncevk", "switch-zlib", "switch-curl", "switch-tools"]
 LIFT_SCRIPTS = ("run_lift.py", "gen_retn_table.py", "gen_extents.py")
 STORED = (".gz", ".jpg")   # already compressed
+# the kit build's path strip (tools/env.sh FF7_PREFIX_MAP through FF7NX_PREFIX_MAP): harvest_compile_args drops these
+PREFIX_MAPS = ("-ffile-prefix-map=", "-fmacro-prefix-map=", "-fdebug-prefix-map=")
 
 
 def log(msg):
@@ -120,6 +123,9 @@ def harvest_compile_args(line, root, devkitpro):
             i += 1
         elif x in ("-MT", "-MF", "-o", "-c"):
             i += 2
+        elif x.startswith(PREFIX_MAPS):   # the kit build's own path strip (FF7NX_PREFIX_MAP): not the player's
+            log(f"compile.args: dropped {x.split('=', 1)[0]} (the kit build's path strip; the guest is the player's)")
+            i += 1
         elif x == "-include":
             if os.path.normpath(a[i + 1]) != pguest:
                 raise KitError(f"unexpected forced include {a[i + 1]} (the guest's is {pguest})")
@@ -415,7 +421,9 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         shutil.rmtree(stage, ignore_errors=True)
         return 1
 
-    problems = kit_gate.gate(stage, nm, ar)
+    paths = kit_gate.machine_paths(root)
+    print(kit_gate.paths_line(paths), flush=True)
+    problems = kit_gate.gate(stage, nm, ar, paths)
     if problems:
         print("\n".join(problems))
         print(f"make_kit: the gate refused the kit: no zip written (the refused tree is kept in {stage})",

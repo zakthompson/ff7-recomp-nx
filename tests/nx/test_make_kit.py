@@ -304,3 +304,33 @@ def test_allow_dirty_logged(tmp_path, capsys):
                          capture_output=True, text=True, check=True).stdout
     assert ".debug_info" not in sec
     assert not list(out.glob("*.tmp")) and not [p for p in out.iterdir() if p.is_dir()]
+
+
+# ---- the path strip (tools/env.sh FF7_PREFIX_MAP through FF7NX_PREFIX_MAP) ----
+
+def test_compile_args_drop_prefix_maps(capsys):
+    pm = f"-ffile-prefix-map={GROOT}=ff7recomp -fmacro-prefix-map={GROOT}=ff7recomp -fdebug-prefix-map={GROOT}=x"
+    args = make_kit.harvest_compile_args(COMPILE_LINE.replace(" -g ", f" -g {pm} ", 1), GROOT, DKP)
+    assert args == make_kit.harvest_compile_args(COMPILE_LINE, GROOT, DKP)
+    log = capsys.readouterr().out
+    for opt in ("-ffile-prefix-map", "-fmacro-prefix-map", "-fdebug-prefix-map"):
+        assert f"make_kit: compile.args: dropped {opt} (the kit build's path strip" in log, log
+
+
+@needs_a64
+def test_machine_path_in_rt_refused(tmp_path, capsys):
+    version = "v2.0.10-170-gabcdef1-dirty"
+    root, dkp, build = _fake_tree(tmp_path, version)
+    src = root / "external" / "bx" / "src" / "bx.c"
+    src.parent.mkdir(parents=True)
+    src.write_text("const char *where(void) { return __FILE__; }\n")
+    obj = build / "CMakeFiles" / "nx_thread_detach.dir" / "nx_thread_detach.o"
+    subprocess.run([_a64("gcc"), "-c", str(src), "-o", str(obj)], check=True)
+    out = tmp_path / "kitout"
+    rc = make_kit.make_kit(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    log = capsys.readouterr()
+    assert rc == 1, log.out + log.err
+    assert f"gate: no file may hold {root}" in log.out
+    assert f"REFUSED rt/nx_thread_detach.o: holds this machine's path {root}" in log.out
+    assert "the gate refused the kit: no zip written" in log.err
+    assert not list(out.glob("*.zip"))

@@ -36,7 +36,11 @@ fi
 export LLVM_DIR HOST_CC HOST_CXX MSBUILD
 
 # Source paths baked into binaries (__FILE__ in asserts and traces) name the build machine's
-# folders: map the repo root to a neutral name in what is shipped (M4a Task 11 applies it to the
-# engine kit's objects).
+# folders: map the repo root to a neutral name in what is shipped. tools/nx/build_kit.sh passes it
+# to the engine kit's build (src/nx FF7NX_PREFIX_MAP); tools/nx/kit_gate.py refuses a kit that
+# still holds the root or $HOME. -fmacro-prefix-map is implied by -ffile-prefix-map in GCC and
+# clang; it is spelled out for __FILE__'s sake.
 _ff7_m() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
-FF7_PREFIX_MAP="-ffile-prefix-map=$(_ff7_m "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)")=ff7recomp"
+_ff7_root="$(_ff7_m "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)")"
+FF7_PREFIX_MAP="-ffile-prefix-map=$_ff7_root=ff7recomp -fmacro-prefix-map=$_ff7_root=ff7recomp"
+unset _ff7_root

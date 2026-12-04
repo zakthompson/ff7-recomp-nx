@@ -96,7 +96,90 @@ def test_gate_cli_zip(tmp_path):
                 zf.write(full, os.path.relpath(full, kit))
     r = subprocess.run([sys.executable, "-I", TOOL, str(z), "--nm", NM, "--ar", AR], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert r.stdout.strip() == "gate: PASS (1 archives, 0 recomp_ members, 0 sub_ symbols)"
+    assert r.stdout.strip().splitlines()[-1] == "gate: PASS (1 archives, 0 recomp_ members, 0 sub_ symbols)"
     cc(kit / "rt" / "lifted.o", "void sub_00401000(void) {}\n")
     r = subprocess.run([sys.executable, "-I", TOOL, str(kit), "--nm", NM, "--ar", AR], capture_output=True, text=True)
-    assert r.returncode == 1 and r.stdout.startswith("REFUSED rt/lifted.o: "), r.stdout + r.stderr
+    assert r.returncode == 1 and r.stdout.splitlines()[1].startswith("REFUSED rt/lifted.o: "), r.stdout + r.stderr
+
+
+# ---- this machine's paths (privacy: a published kit must not name the packer's folders) ----
+
+FILE_SRC = '#include "inline/assert.inl"\nconst char *where(void) { return __FILE__; }\n'
+INL = "static const char *inl_where(void) { return __FILE__; }\nconst char *(*inl_p)(void) = inl_where;\n"
+
+
+def path_kit(tmp_path, *flags):
+    """A clean kit plus rt/libbx.a, compiled from a fake repo root under tmp_path with __FILE__ in a .c and in an
+    included .inl (as bx's asserts), with the given extra compile flags. Returns (kit, the fake root)."""
+    kit = clean_kit(tmp_path)
+    root = tmp_path / "home" / "dev" / "repo"
+    (root / "src" / "inline").mkdir(parents=True)
+    (root / "src" / "inline" / "assert.inl").write_text(INL)
+    src = root / "src" / "bx.c"
+    src.write_text(FILE_SRC)
+    obj = tmp_path / "w3" / "bx.o"
+    obj.parent.mkdir(parents=True)
+    subprocess.run([GCC, *flags, "-c", str(src), "-o", str(obj)], check=True)
+    ar(kit / "rt" / "libbx.a", obj)
+    return kit, root
+
+
+def test_gate_refuses_machine_path_in_object(tmp_path):
+    kit, root = path_kit(tmp_path)
+    problems = kit_gate.gate(str(kit), NM, AR, [str(root)])
+    assert len(problems) == 1, problems
+    assert problems[0].startswith(f"REFUSED rt/libbx.a: holds this machine's path {root} "), problems
+
+
+def test_gate_passes_prefix_mapped_object(tmp_path):
+    """-ffile-prefix-map (and -fmacro-prefix-map) of the root, as tools/env.sh FF7_PREFIX_MAP: __FILE__ in the .c and
+    in the included .inl both lose the root, and the gate passes."""
+    kit, root = path_kit(tmp_path, f"-ffile-prefix-map={tmp_path / 'home' / 'dev' / 'repo'}=ff7recomp",
+                         f"-fmacro-prefix-map={tmp_path / 'home' / 'dev' / 'repo'}=ff7recomp")
+    assert kit_gate.gate(str(kit), NM, AR, [str(root), str(tmp_path / "home" / "dev")]) == []
+    strings = subprocess.run(["strings", "-a", str(kit / "rt" / "libbx.a")], capture_output=True, text=True).stdout
+    assert "ff7recomp/src/bx.c" in strings and "ff7recomp/src/inline/assert.inl" in strings, strings
+
+
+def test_gate_refuses_home_in_any_file(tmp_path):
+    kit = clean_kit(tmp_path)
+    home = tmp_path / "home" / "dev"
+    (kit / "lift" / "config" / "paths.txt").write_text(f"base = {home}/ff7\n")
+    paths = kit_gate.machine_paths(str(tmp_path / "elsewhere" / "repo"), str(home))
+    assert str(home) in paths
+    problems = kit_gate.gate(str(kit), NM, AR, paths)
+    assert problems == [f"REFUSED lift/config/paths.txt: holds this machine's path {home} (build with the repo root "
+                        "mapped: tools/nx/build_kit.sh passes FF7_PREFIX_MAP)"], problems
+
+
+def test_machine_paths_resolved_and_no_root_slash(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    os.symlink(real, link)
+    paths = kit_gate.machine_paths(str(link), "/")
+    assert paths == [str(link), os.path.realpath(real)], paths
+    assert kit_gate.machine_paths(str(link), "") == paths
+    # the default: this repo's root and $HOME
+    assert kit_gate.machine_paths()[0] == os.path.normpath(ROOT)
+
+
+def test_gate_cli_path_option(tmp_path):
+    kit, root = path_kit(tmp_path)
+    r = subprocess.run([sys.executable, "-I", TOOL, str(kit), "--nm", NM, "--ar", AR, "--path", str(root)],
+                       capture_output=True, text=True)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == f"gate: no file may hold {root}"
+    assert r.stdout.splitlines()[1].startswith("REFUSED rt/libbx.a: holds this machine's path "), r.stdout
+
+
+def test_gate_reads_inside_gz(tmp_path):
+    import gzip
+    kit = clean_kit(tmp_path)
+    home = tmp_path / "home" / "dev"
+    (kit / "lift" / "config" / "catalog.json.gz").write_bytes(gzip.compress(f'{{"src": "{home}/x.c"}}'.encode()))
+    (kit / "lift" / "config" / "bad.gz").write_bytes(b"not gzip")
+    problems = kit_gate.gate(str(kit), NM, AR, [str(home)])
+    assert problems[0] == (f"REFUSED lift/config/bad.gz: cannot read it: Not a gzipped file (b'no')"), problems
+    assert problems[1].startswith(f"REFUSED lift/config/catalog.json.gz: holds this machine's path {home} "), problems
+    assert len(problems) == 2

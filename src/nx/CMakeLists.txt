@@ -14,6 +14,17 @@ if(FF7NX_KIT)
   set(FF7_NO_GUEST ON CACHE BOOL "Build the runtime without generated/recomp (on-device kit)" FORCE)
   message(STATUS "ff7-recomp-nx: engine kit build (FF7NX_KIT: FF7NX_GAME and FF7_NO_GUEST on)")
 endif()
+# FF7NX_PREFIX_MAP: compile options that map the build machine's paths away (tools/nx/build_kit.sh passes tools/env.sh's
+# FF7_PREFIX_MAP: -ffile-prefix-map/-fmacro-prefix-map of the repo root), on every target this configure makes. Empty:
+# off (paths stay; tools/nx/kit_gate.py refuses such a kit). make_kit.py drops them from the kit's compile.args.
+set(FF7NX_PREFIX_MAP "" CACHE STRING "path-strip compile options for shipped objects (space-separated; empty = off)")
+if(FF7NX_PREFIX_MAP)
+  separate_arguments(_ff7nx_prefix_map UNIX_COMMAND "${FF7NX_PREFIX_MAP}")
+  add_compile_options(${_ff7nx_prefix_map})
+  message(STATUS "ff7-recomp-nx: path strip on: ${FF7NX_PREFIX_MAP}")
+else()
+  message(STATUS "ff7-recomp-nx: path strip off (FF7NX_PREFIX_MAP empty): objects name this machine's paths")
+endif()
 # FF7NX_GAME: the game NRO (tools/nx/build_switch2.sh --game): the lift, the engine core and FFNx (cmake/ffnx.cmake, with
 # bgfx on OunceVK), so FF7_WITH_FFNX is on before ff7core.cmake reads it.
 option(FF7NX_GAME "Build the game NRO (ff7-recomp-nx.nro)" OFF)
