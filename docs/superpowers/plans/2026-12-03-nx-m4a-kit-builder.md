@@ -109,7 +109,7 @@ M4b (the borealis launcher) then only replaces the stub.
 | M4a-R9 | Only the Steam 1.02 exe (SHA-1 `ac306ae92615af75ff36bba6347c67ca1284151d`) is accepted. GOG hashes are unknown and none are invented. Any other exe is refused with a message that names its SHA-1 and asks GOG owners to report theirs. |
 | M4a-R10 | The builder stages the two gaps: `mods/7thHeaven.var` and `game/FFNx.template.toml` (FFNx's pristine template), both builder-owned. The builder stages `lang-en/fr/de/es` (spec §8) and skips `lang-ja`. The developer stager keeps English only plus its trace overrides. |
 | M4a-R11 | The guest objects never go into an archive: they reach the link through a response file. That is always on, since it is cheap. The guest compiles without `-g` by default (`-g` changes no code), and `--guest-debug` keeps `-g`. |
-| M4a-R12 | The kit vendors no devkitPro libraries. `TOOLCHAIN` pins the GCC version and the SHA-256 of `libounce.a`, PL2 `libvulkan.a`, PL1 `libz.a` and `switch.specs`. A GCC mismatch is refused (exit 3) unless `--allow-toolchain-mismatch` is given (logged). A library hash mismatch is a warning line. |
+| M4a-R12 | The kit vendors no devkitPro libraries. `TOOLCHAIN` pins the GCC version and the SHA-256 of `libounce.a`, PL2 `libvulkan.a`, PL1 `libz.a`, PL1 `libcurl.a` (the TLS route Q-M4a-2 chose) and `switch.specs`. A GCC mismatch is refused (exit 3) unless `--allow-toolchain-mismatch` is given (logged). A library hash mismatch is a warning line. |
 | M4a-R13 | Upstream picks are taken unedited (upstream's own toggles stay as they are). One exception: 2.0.18 (`df8065e`, `0664cdc`) is split by hand, because one file (`ffnx_edit_android.py`) mixes the #116 audio edits with the librashader edits; the result is upstream's final form of the audio part. librashader and the RetroArch shader presets are skipped and recorded. The fork's bgfx patches `0010-nx-*` and `0011-nx-*` are renamed `nx-0001-*` and `nx-0002-*`, because upstream now uses `0010`. |
 | M4a-R14 | Removal scope (Task 7): `android/`, `src/android/` (`un7z.c` moves to `src/launcher/un7z.c` for M4b), the companion-only files `companion.cpp` and `companion_render.cpp` (spec §6.1), the Android tools listed in BM F.1, the flat Android link step, the cmake `ANDROID` branches, the Android half of `env.sh` and `tests/probe_lowmem/`. Kept: the `FFNX_ANDROID` seam, `ffnx_edit_android.py`, the `*_android.cpp` files the NRO compiles, the GLES path, `server/` and `setups/`. Also kept: `framegen*.cpp` and `patches/lsfg-vk-android/`, held until the Switch 2 frame-generation decision. |
 | M4a-R15 | The builder's compile pool defaults to `FF7NX_JOBS`, else 3. `--jobs N` overrides it. M7 revisits the default for players. |
@@ -588,7 +588,7 @@ Classification (the executor records it in UPSTREAM_SYNC as one row per class):
       scripts, the pcrecomp tools, `config/*.txt`, the catalog, the manifests). A new kit whose
       lifter is unchanged keeps the lift (spec §6.5: an update only re-links);
     - `COMPILEVERSION`: SHA-1 of `include/`, `compile.args` and `TOOLCHAIN`'s `gcc`;
-    - `TOOLCHAIN` (JSON: `gcc`, `sha256` of `libounce.a`, PL2 `libvulkan.a`, PL1 `libz.a`,
+    - `TOOLCHAIN` (JSON: `gcc`, `sha256` of `libounce.a`, PL2 `libvulkan.a`, PL1 `libz.a`, PL1 `libcurl.a`,
       `switch.specs`; `packages`, the dkp packages a user needs);
     - `nacp.json` (`name` "FF7 Recomp NX", `author` "ff7-recomp-nx", `version`).
   - **Argument templates:**

@@ -74,6 +74,43 @@ Mac collections are deterministic. A collection with `--keep`, then `--against <
 FFNx patch changes. Task 5, the upstream sync, refreshes it, so until then `--check` (against the committed
 set) fails at `hooks[0]`.
 
+## TLS (M4a)
+
+**Route 1 is chosen** (Q-M4a-2, 2026-12-03, build `v2.0.10-142-g89e72c3`, ruling M4a-R4): devkitPro's
+switch-curl 7.69.1 from the Switch 1 portlibs (`$DEVKITPRO/portlibs/switch/lib/libcurl.a` + `libz.a`), whose TLS
+back end is the system's `ssl` service (`Curl_ssl_libnx`), verified against the system's CA store. It links
+against libounce as it is: every `ssl*`, `csrng*`, `nifm*` and `socket*` symbol it imports is in `libounce.a`, and
+`ssl.h`, `csrng.h` and `socket.h` are byte-identical to libnx's. Its `curl_global_init` opens `ssl`, csrng and
+nifm itself. No CA bundle ships and nothing is built from source. The M4b launcher uses this curl.
+
+- **The check** is in the bring-up NRO (`--bringup`, `-DFF7NX_TLS=libnx`, `tests/nx/bringup/tls_check.c`). It
+  makes five GETs with `VERIFYPEER 1`, `VERIFYHOST 2`, `NOSIGNAL 1`, up to 8 redirects and 30 s each, after
+  `socketInitializeDefault` and `nifmInitialize(User)`:
+  - `catalog`: the 7th Heaven canary `qhimm.xml` on github.com, one redirect to release-assets;
+  - `setups`: `setups.json` on raw.githubusercontent.com;
+  - three badssl.com hosts that must be refused, one per `SslVerifyOption` bit: `expired` (DateCheck),
+    `untrusted` (PeerCa, untrusted-root) and `wronghost` (HostName, wrong.host).
+  With no network (nifm's status not 4) the GETs are skipped, one FAIL line each.
+- **Results, run 2** (both routes, Wi-Fi):
+  - route 1: 5/5 PASS, `[check] summary: 53 PASS, 0 FAIL`. `catalog`: curl 0, http 200, 119709 bytes. `setups`:
+    curl 0, http 200, 3776 bytes. `expired`, `untrusted` and `wronghost`: each curl 60 ("SSL peer certificate
+    or SSH remote key was not OK"), so the system's `ssl` service checks the date, the chain and the host name.
+  - route 2 (curl 8.14.1 + mbedTLS 2.28.10 + curl.se's `cacert-2026-12-03.pem` in romfs): also 5/5 PASS
+    (55/0). mbedTLS named each refusal: validity expired, not correctly signed by the trusted CA, and CN
+    mismatch. As the rule says, route 1 wins when it passes. Route 2's build pieces (`tools/build_curl_switch2.sh`,
+    `--bringup-tls2`, the `FF7NX_TLS=mbedtls` branch, the romfs CA bundle) are deleted; its recipe is in
+    `63d7709` if it is ever needed. It was Moonlight-Switch's deps with SHA-256 pins and explicit mbedTLS/zlib
+    paths: libounce's toolchain also searches PL1, which has its own mbedTLS and zlib.
+- **Run 1** was 4/5 on each route. Route 1's `expired` and route 2's `untrusted` hit curl 28, a 30 s connect
+  timeout to badssl.com, which answered slowly from the Mac too (4.1 s to connect to untrusted-root). The queue
+  rule treats a network-coded FAIL as "rerun", not as a route failure.
+- **The kit:** the builder links this `libcurl.a` from the player's devkitPro. Ruling M4a-R12's `TOOLCHAIN`
+  pins must therefore include the SHA-256 of PL1 `libcurl.a` beside `libz.a`. The plan's R12 and Task 6's
+  `TOOLCHAIN` line now say so.
+- **For M4b:** curl 7.69.1 dates from 2020, so check that an option is in its headers
+  (`$DEVKITPRO/portlibs/switch/include/curl/`) before relying on it. The name lookup is synchronous (no threaded
+  resolver) and bounded only by the system resolver; keep downloads off the UI thread.
+
 ## M2 Mac bring-up
 
 `bash tools/run_headless_mac.sh --ffnx --all-bases` (M2 Task 9): the lifted game with FFNx in

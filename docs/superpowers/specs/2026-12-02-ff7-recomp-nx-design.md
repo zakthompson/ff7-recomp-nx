@@ -322,9 +322,9 @@ tear-down of borealis and hand-over to bgfx.)
 
 ### 6.6 Native Steam client (`src/steam`, M6)
 
-- **Transport and messages.** C++17, WebSocket to Steam CM servers (TLS by the route the M4a
-  TLS spike decides, §6.7), protobuf messages (SteamDatabase/Protobufs, protobuf-lite or
-  nanopb).
+- **Transport and messages.** C++17, WebSocket to Steam CM servers (TLS by devkitPro's
+  switch-curl over the system `ssl` service, §6.7), protobuf messages (SteamDatabase/Protobufs,
+  protobuf-lite or nanopb).
 - **Features matching Android's JavaSteam use.**
   - QR sign-in, shown on screen, with only the refresh token stored (`steam/`).
   - Achievements set through user stats (from FFNx's achievement triggers, as now).
@@ -370,10 +370,11 @@ Every Android launcher page is ported except the ones listed under the non-goals
 - **Menu sounds:** FF7's own menu sounds, from the player's data or the active mods, through the
   same lookup as `Sfx.java`.
 
-Network access is libcurl. The TLS back end is decided by the M4a TLS spike. The two routes
-are devkitPro's switch-curl over the system `ssl` service with the system's CA store, or curl
-with mbedTLS and a CA bundle in romfs. (devkitPro's switch-curl uses the system `ssl` service,
-not mbedTLS.) The launcher writes `FFNx.toml` and the profile exactly as
+Network access is libcurl: devkitPro's switch-curl (Switch 1 portlibs) over the system `ssl`
+service, verified against the system's CA store, so no CA bundle ships. The M4a TLS spike
+chose it (Q-M4a-2): on Switch 2 it fetched the catalog and `setups.json` and refused an
+expired certificate, an untrusted root and a wrong host name, and the rule picks it whenever it
+passes (curl + mbedTLS with a romfs bundle also passed). The launcher writes `FFNx.toml` and the profile exactly as
 `GameInstall.writeFfnxToml` and `ModLibrary` do. It starts each `FFNx.toml` from
 `game/FFNx.template.toml`, which the builder stages.
 
