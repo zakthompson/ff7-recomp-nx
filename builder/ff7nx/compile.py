@@ -14,8 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
 from .kit import compile_cmd
-
-TAIL = 20   # the compiler's lines shown when a compile fails
+from .util import tail
 
 
 class CompileError(Exception):
@@ -93,9 +92,8 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
                     g.cancel()
     if failures:
         src, code, output = failures[0]
-        tail = output.rstrip("\n").splitlines()[-TAIL:]
+        n, lines = tail(output)
         how = f"exit {code}" if code is not None else "not run"
-        raise CompileError(f"{os.path.basename(src)} failed ({how}); the compiler's last {len(tail)} lines:\n"
-                           + "\n".join("  | " + line for line in tail)
+        raise CompileError(f"{os.path.basename(src)} failed ({how}); the compiler's last {n} lines:\n{lines}"
                            + f"\n{compiled} objects were compiled before it stopped; they are kept for the next run")
     return CompileReport(objs=objs, compiled=compiled, reused=reused, seconds=time.time() - t0)

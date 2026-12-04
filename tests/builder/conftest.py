@@ -96,15 +96,15 @@ FAKE_LIFT_SOURCES = ["recomp_0000.c", "recomp_0001.c", "recomp_0002.c", "recomp_
 FFNX_TEMPLATE = b"renderer_backend = 0\ngame_language = 0\n"
 
 
-def make_fake_kit(base, gcc=KIT_GCC, lift_error=False, name="kit"):
+def make_fake_kit(base, gcc=KIT_GCC, lift_error=False, name="kit", compile_args=COMPILE_ARGS, link_args=LINK_ARGS):
     """A sealed kit folder (tools/nx/make_kit.py's seal) with the fake lift scripts; returns its path."""
     kit = os.path.join(str(base), name)
     files = {
         "VERSION": b"v0.0.0-test\n", "NACP_VERSION": b"test\n",
         "TOOLCHAIN": json.dumps({"gcc": gcc, "sha256": {}, "packages": ["devkitA64"]}).encode(),
         "nacp.json": json.dumps({"name": "FF7 Recomp NX", "author": "ff7-recomp-nx", "version": "test"}).encode(),
-        "compile.args": ("\n".join(COMPILE_ARGS) + "\n").encode(),
-        "link.args": ("\n".join(LINK_ARGS) + "\n").encode(),
+        "compile.args": ("\n".join(compile_args) + "\n").encode(),
+        "link.args": ("\n".join(link_args) + "\n").encode(),
         "rt/nx_main.o": b"rt object\n", "rt/libff7_core.a": b"!<arch>\n",
         "include/portable_guest.h": b"/* guest */\n",
         "lift/tools/run_lift.py": FAKE_RUN_LIFT.format(error=lift_error).encode(),

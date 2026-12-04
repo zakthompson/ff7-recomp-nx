@@ -7,16 +7,15 @@ ff7-recomp-nx.nacp and ff7-recomp-nx.nro. A relink that gives the same NRO bytes
 staging and FTP see it unchanged.
 """
 import filecmp
-import hashlib
 import os
 import subprocess
 import time
 from dataclasses import dataclass
 
 from .kit import link_cmd
+from .util import sha256_file, tail
 
 BASE = "ff7-recomp-nx"
-TAIL = 20
 
 
 class LinkError(Exception):
@@ -49,18 +48,9 @@ def _run(cmd, what):
     except OSError as e:
         raise LinkError(f"{what}: {cmd[0]} could not be run: {e.strerror}") from None
     if r.returncode != 0:
-        tail = r.stdout.rstrip("\n").splitlines()[-TAIL:]
-        raise LinkError(f"{what} failed (exit {r.returncode}); its last {len(tail)} lines:\n"
-                        + "\n".join("  | " + line for line in tail))
+        n, lines = tail(r.stdout)
+        raise LinkError(f"{what} failed (exit {r.returncode}); its last {n} lines:\n{lines}")
     return r.stdout
-
-
-def _sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            h.update(b)
-    return h.hexdigest()
 
 
 def link_nro(kit, tc, objs, out_dir) -> LinkReport:
@@ -89,7 +79,7 @@ def link_nro(kit, tc, objs, out_dir) -> LinkReport:
         _run([tc.objcopy, "-O", "binary", "--only-section=.text", elf, text], "objcopy .text")
         if not os.path.getsize(text):
             raise LinkError(f"{elf} has no .text")
-        sha = _sha256(text)
+        sha = sha256_file(text)
     finally:
         if os.path.lexists(text):
             os.unlink(text)

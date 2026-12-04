@@ -4,7 +4,6 @@ A kit zip is unpacked once, to <work>/kit/<VERSION>/ (again only when the folder
 MANIFEST.sha256: a kit rebuilt under the same version); a kit folder is used in place. Every open checks every file
 MANIFEST.sha256 lists, so a damaged download or a changed file is refused before anything is built with it.
 """
-import hashlib
 import json
 import os
 import re
@@ -15,10 +14,14 @@ from dataclasses import dataclass, field
 
 from . import kitformat as kf
 from .kitformat import DEVKITPRO, GEN, GUEST_RSP, KIT, KitError, OUT, TOKENS  # noqa: F401  (re-exported)
+from .util import sha256_file
 
 _TOKEN = re.compile(r"@[A-Z][A-Z0-9_]*@")
 _DEBUG = re.compile(r"-g(gdb)?[0-3]?")   # the debug-info flags dropped from the guest compile without --guest-debug
 DAMAGED = "the kit is damaged; download it again"
+# the tokens each template may use: what compile_cmd and link_cmd map
+COMPILE_TOKENS = frozenset((KIT, GEN, DEVKITPRO))
+LINK_TOKENS = frozenset((KIT, DEVKITPRO, GUEST_RSP, OUT))
 
 
 @dataclass
@@ -32,14 +35,6 @@ class Kit:
     nacp: dict
     compile_args: list = field(default_factory=list)   # compile.args, the tokens left in
     link_args: list = field(default_factory=list)      # link.args, the tokens left in
-
-
-def _sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            h.update(b)
-    return h.hexdigest()
 
 
 def _safe_rel(rel):
@@ -67,7 +62,7 @@ def verify(root):
             raise KitError(f"{kf.MANIFEST} in {root} has a bad line {line[:80]!r}: {DAMAGED}")
         p = os.path.join(root, *_safe_rel(rel))
         try:
-            ok = _sha256(p) == sha
+            ok = sha256_file(p) == sha
         except OSError:
             ok = False
         if not ok:
@@ -151,10 +146,23 @@ def open_kit(path: str, work: str, log=lambda m: None) -> Kit:
         raise KitError(f"kit file {kf.TOOLCHAIN} lacks gcc or sha256: {DAMAGED}")
     if not isinstance(nacp, dict) or not all(k in nacp for k in ("name", "author")):
         raise KitError(f"kit file {kf.NACP_JSON} lacks name or author: {DAMAGED}")
+    compile_args = _read(root, kf.COMPILE_ARGS).splitlines()
+    link_args = _read(root, kf.LINK_ARGS).splitlines()
+    _check_tokens(kf.COMPILE_ARGS, compile_args, COMPILE_TOKENS)
+    _check_tokens(kf.LINK_ARGS, link_args, LINK_TOKENS)
     return Kit(root=root, version=_read(root, kf.VERSION).strip(), nacp_version=_read(root, kf.NACP_VERSION).strip(),
                liftversion=_read(root, kf.LIFTVERSION).strip(), compileversion=_read(root, kf.COMPILEVERSION).strip(),
-               toolchain=tc, nacp=nacp, compile_args=_read(root, kf.COMPILE_ARGS).splitlines(),
-               link_args=_read(root, kf.LINK_ARGS).splitlines())
+               toolchain=tc, nacp=nacp, compile_args=compile_args, link_args=link_args)
+
+
+def _check_tokens(name, args, allowed):
+    """Every token in a template is one its command maps: a kit is refused at open, before anything is built."""
+    for a in args:
+        for t in _TOKEN.findall(a):
+            if t not in allowed:
+                why = ("which this builder's command for it does not map" if t in TOKENS
+                       else "which this builder does not know (a newer kit?)")
+                raise KitError(f"kit file {name} uses the token {t}, {why}: use the builder that came with this kit")
 
 
 def substitute(tokens: list, mapping: dict) -> list:

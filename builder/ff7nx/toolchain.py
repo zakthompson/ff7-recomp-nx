@@ -1,10 +1,11 @@
 """The builder's second input check: the player's devkitPro (ruling M4a-R12). The kit vendors no devkitPro
 libraries; its TOOLCHAIN pins the GCC version and the SHA-256 of the libraries and switch.specs."""
-import hashlib
 import os
 import subprocess
 from dataclasses import dataclass
 from typing import Mapping
+
+from .util import sha256_file
 
 
 DEFAULT_DEVKITPRO = "/opt/devkitpro"
@@ -57,14 +58,6 @@ def find_toolchain(env: Mapping[str, str]) -> Toolchain:
     return Toolchain(devkitpro=dkp, gcc_version=r.stdout.strip(), defaulted=defaulted, **paths)
 
 
-def _sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            h.update(b)
-    return h.hexdigest()
-
-
 def compare(tc: Toolchain, kit_toolchain: dict, allow_mismatch: bool) -> list:
     """The kit's TOOLCHAIN against this machine's: raises ToolchainError on a GCC mismatch unless allow_mismatch
     (the warning then says so); returns the warnings (a GCC mismatch allowed, a library whose hash differs)."""
@@ -83,7 +76,7 @@ def compare(tc: Toolchain, kit_toolchain: dict, allow_mismatch: bool) -> list:
                             f"(dkp-pacman -S {' '.join(kit_toolchain.get('packages', []))})")
             continue
         try:
-            got = _sha256(p)
+            got = sha256_file(p)
         except OSError as e:
             raise ToolchainError(f"{p} could not be read ({e.strerror}); the game links against it. Make it readable "
                                  f"or reinstall it (dkp-pacman -S {' '.join(kit_toolchain.get('packages', []))})"

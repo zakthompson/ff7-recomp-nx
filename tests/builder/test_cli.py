@@ -6,7 +6,8 @@ import sys
 import pytest
 
 import ff7nx_build
-from conftest import (FAKE_LIFT_SOURCES, KIT_GCC, fakecc_calls, make_fake_dkp, make_fake_kit, write)
+from conftest import (COMPILE_ARGS, FAKE_LIFT_SOURCES, KIT_GCC, LINK_ARGS, fakecc_calls, make_fake_dkp, make_fake_kit,
+                      write)
 
 
 @pytest.fixture
@@ -225,3 +226,19 @@ def test_cli_ftp_push_local(install, kit_dir, dkp_dir, tmp_path, capsys, ftp_ser
 def test_cli_reseed_needs_ftp(install, kit_dir, dkp_dir, tmp_path, capsys):
     assert run(args(kit_dir, install, tmp_path, "--reseed"), dkp_dir) == 64
     assert "--reseed" in lines(capsys)
+
+
+@pytest.mark.parametrize("which,token", [("compile.args", "@NEWER@"), ("link.args", "@NEWER@"),
+                                         ("link.args", "@GEN@")])   # @GEN@ is mapped for the compile only
+def test_cli_kit_token_refused_exit3(which, token, install, dkp_dir, tmp_path, capsys):
+    extra = [f"-I{token}/x"]
+    kit = make_fake_kit(tmp_path, name="kit-token",
+                        compile_args=COMPILE_ARGS + (extra if which == "compile.args" else []),
+                        link_args=LINK_ARGS + (extra if which == "link.args" else []))
+    assert run(args(kit, install, tmp_path), dkp_dir) == 3
+    out = lines(capsys)
+    assert "Traceback" not in out
+    assert f"[builder] kit: refused: kit file {which} uses the token {token}" in out
+    work = tmp_path / "out" / ".work"
+    assert not (work / "obj").exists() and not (work / "lift").exists()
+    assert not fakecc_calls(dkp_dir, "gcc") or all("-c" not in c for c in fakecc_calls(dkp_dir, "gcc"))
