@@ -109,3 +109,14 @@ def test_check_real_install(monkeypatch):
     i = check_install(os.environ["FF7_INSTALL"])
     assert i.layout == "steam"
     assert i.sha1 == real
+
+
+def test_check_unreadable_exe_refused(steam_install):
+    exe = steam_install / "ff7" / "resources" / "ff7_1.02" / "ff7_en"
+    exe.chmod(0)
+    try:
+        with pytest.raises(InputError) as e:
+            check_install(str(steam_install))
+    finally:
+        exe.chmod(0o644)
+    assert f"{exe} could not be read" in str(e.value) and "\n" not in str(e.value)

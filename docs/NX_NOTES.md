@@ -41,7 +41,8 @@ failed.
   0x10000000000, 0x18000000000 and 0x10080000000, plus the save-state cycle),
   `tools/interp_difftest.sh 6000 4` (the Android NDK flat link check, `build_headless_android_flat`,
   left with Android in M4a Task 7), `tools/nx/build_switch2.sh --core`, `--bringup` and `--game`
-  (the game NRO),
+  (the game NRO), the engine kit (`tools/nx/build_kit.sh --allow-dirty`, logged: the tree may hold
+  uncommitted work) and the builder end to end (`tools/nx/builder_e2e.sh`, see "Builder v1"),
   `tools/build_headless_mac.sh --ffnx` and `tools/run_headless_mac.sh --ffnx --all-bases` (boot
   to the title through FFNx at the three bases; see "M2 Mac bring-up"). Its first step builds
   `build/shaders` (`tools/compile_shaders.sh`, after `tools/build_shaderc.sh` if shaderc isn't
@@ -114,6 +115,67 @@ nifm itself. No CA bundle ships and nothing is built from source. The M4b launch
 - **For M4b:** curl 7.69.1 dates from 2020, so check that an option is in its headers
   (`$DEVKITPRO/portlibs/switch/include/curl/`) before relying on it. The name lookup is synchronous (no threaded
   resolver) and bounded only by the system resolver; keep downloads off the UI thread.
+
+## Builder v1 (M4a Task 10)
+
+`builder/ff7nx_build.py` builds the game NRO on the player's Mac from their own FF7 (Steam) and the engine kit
+(`tools/nx/build_kit.sh`; it holds no game bytes), then stages the SD card's files:
+
+```
+"$PY" builder/ff7nx_build.py --kit kit-switch2-<VERSION>.zip --ff7 "<FINAL FANTASY VII Steam folder>" \
+    [--out DIR] [--work DIR] [--ftp HOST:PORT] [--jobs N] [--guest-debug] [--languages en,fr,de,es] [--reseed] \
+    [--allow-toolchain-mismatch] [--copy]
+```
+
+- **Steps**, in order, each logging `[builder] <step>: ...` to the terminal and to `<out>/builder.log`:
+  - `check`: the FF7 folder (`ff7nx/check.py`: only the Steam 1.02 exe, its data folder, and `ff7input.cfg`
+    beside it);
+  - `kit: version V`: the kit opened, every file in `MANIFEST.sha256` checked on every open;
+  - `toolchain`: this machine's devkitPro (`$DEVKITPRO`, else `/opt/devkitpro`, said in the log) against the kit's
+    `TOOLCHAIN`. A GCC other than the kit's is refused (exit 3) unless `--allow-toolchain-mismatch` (a warning line);
+    a pinned library whose hash differs is a warning line (M4a-R12);
+  - `lift: cached|done in Ns`: the kit's lifter (`<kit>/lift/tools/run_lift.py lift ... --chunk-bytes 600000
+    --manifests <all the kit's>`, `gen_retn_table.py`, `gen_extents.py`, with `PCRECOMP=<kit>/lift/pcrecomp`) on
+    the player's exe. The exe is seen as `ff7_en.exe` (a link in the lift's folder), the name on the card, so the
+    lift is the in-tree `generated/recomp` byte for byte. The manifests go in byte (C) order, as
+    `tools/lift_local.sh` now passes them too: their order is the order of the patched-code variants in the lift,
+    and en_US collation (`l1_ar2` before `l1`) reordered 7 files. It needs `capstone` and `pefile` in the Python that runs
+    the builder; without them it stops with the `pip install` line (exit 3) before lifting anything;
+  - `compile: C compiled, R reused in Ns (without -g; --guest-debug keeps it)`: every `recomp_*.c` (the set
+    `cmake/ff7core.cmake` globs) with the kit's `compile.args`, in `--jobs` threads (default `$FF7NX_JOBS`, else
+    3: M4a-R15). `-g` is dropped from the guest compile unless `--guest-debug` (M4a-R11: it changes no code); the
+    first failure stops new compiles and shows the compiler's last 20 lines;
+  - `link: Ns, .text sha256 H` and `nro: path (bytes)`: the kit's `link.args` with the objects in a response file
+    (`<work>/guest.rsp`, one double-quoted path per line, GCC's quoting) in the `@GUEST_RSP@` slot, never an
+    archive (M4a-R11); then `nacptool --create` and `elf2nro` with the kit's icon. The `.text` hash is the linked
+    code's (`objcopy -O binary --only-section=.text`): the same lift and kit give the same hash, so save states
+    survive a rebuild. A relink that gives the same NRO bytes keeps the old file, so staging and FTP see no change;
+  - `stage`: `ff7nx/stage.py` into `<out>/sd/` and `<out>/sd-seed/` (the Staging notes below), from the kit's
+    `sd/` (shaders, FFNx's tables, `7thHeaven.var`) and the install. Hard links when the install is on the same
+    volume, copies otherwise (said once), and copies always with `--copy` (M4a-R17);
+  - `ftp: U uploaded, S unchanged, K seed files kept`: with `--ftp HOST:PORT`, `ff7nx/ftp.py`'s `push` (`sd/`,
+    then `sd-seed/` only where the card has none; `--reseed` overwrites them and needs `--ftp`).
+  Until check, kit and toolchain have all passed nothing is lifted, compiled or staged: the only writes are a zip
+  kit's unpack and `builder.log` (when `--out` exists already).
+- **Exit codes:** 0 done; 1 a build step failed (lift, compile, link, stage, FTP); 2 the FF7 folder was refused
+  (also an unreadable exe); 3 the kit (damaged, truncated, unknown token) or the toolchain (GCC mismatch, a gcc that
+  can't run, an unreadable pinned library, the lift's Python packages missing) was refused; 64 usage (`--ftp`
+  without a port, `--reseed` without `--ftp`, a bad `--jobs`/`FF7NX_JOBS` or `--languages`). Errors are one line
+  (plus a tool's last lines), never a traceback.
+- **Paths and caches:** `--out` defaults to `./ff7nx-out`, `--work` to `<out>/.work` (M4a-R17):
+  - `<work>/kit/<VERSION>/`: a zip kit, unpacked once (again only when the folder holds another kit's manifest,
+    or no longer matches its own: both logged). A kit folder is used in place;
+  - `<work>/lift/<sha1[:12]>-<LIFTVERSION>/recomp/`: the lift, written to `<key>.tmp` and renamed when whole; a
+    leftover `<key>.tmp` is deleted first (`lift: removed an unfinished lift (<key>.tmp)`);
+  - `<work>/obj/<lift key>-<COMPILEVERSION>-<g|nog>/`: one object per source, compiled to `x.o.tmp` and renamed,
+    so an existing `x.o` is whole and reused;
+  - `<work>/guest.rsp`, `ff7-recomp-nx.elf`, `.map` (kept for crash addresses), `.nacp`, `.nro`;
+  - `<out>/builder.log`, `<out>/sd/`, `<out>/sd-seed/`.
+- **End to end:** `tools/nx/builder_e2e.sh` (in `nx_check --full`, after `kit`) runs the builder twice on the real
+  install (`FF7_INSTALL`) and the newest kit in `build/builder-e2e/`: run 1 lifts and compiles everything, the lift
+  equals the in-tree `generated/recomp` (`lift_stats.json` aside: it holds the lift's time), `-g` changes none of
+  `recomp_0100.c`'s allocated sections or relocations, run 2 reuses everything with the same `.text sha256`, and
+  `FFNx.toml` is under `sd-seed/` only.
 
 ## M2 Mac bring-up
 
@@ -326,13 +388,13 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
   teardown runs as usual; then main logs `nx: the game did not start: boot error N (<what>)`
   and shows `nx_boot_failure_message`'s text (`nx_pure.c`, tested on the Mac) through
   `nx_fatal`: what failed, the code, and what to do (for 72: not the Steam edition's 1.02 US
-  `ff7_en.exe`; copy it again with the stage step; details in `game/FFNx.log`). A wrong exe
+  `ff7_en.exe`; run the builder again to copy it; details in `game/FFNx.log`). A wrong exe
   passes `nx_first_missing`, which only checks that the file exists. A game exit shows no
   dialog.
 - **Game files check:** before the game thread starts, `nx_first_missing` (`nx_files.c`) checks
   for `ff7_en.exe`, `data/lang-en/kernel/KERNEL.BIN`, `data/menu`, `data/sound/audio.dat`,
   `shaders/FFNx.flat.vk.vert` and `FFNx.toml`, in any case. A missing one gives
-  `Missing game file: <path>. Run the stage step again.`
+  `Missing game file: <path>. Run the builder again.` (M4a Task 10: the player's texts name the builder.)
 - **Staging:**
   - `"$PY" tools/nx/stage_sd.py stage "<FF7 Steam install>" build/nx-stage` writes
     `build/nx-stage/sd/` as the SD card's root. That holds the NRO under

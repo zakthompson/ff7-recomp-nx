@@ -154,7 +154,7 @@ int main(int argc, char **argv)
     const char *missing = nx_first_missing(NX_GAME_DIR);
     if (missing) {
         char msg[256];
-        snprintf(msg, sizeof msg, "Missing game file: %s/%s. Run the stage step again.", NX_GAME_DIR, missing);
+        snprintf(msg, sizeof msg, "Missing game file: %s/%s. Run the builder again.", NX_GAME_DIR, missing);
         nx_fatal(msg);
     }
     nx_logf("nx: game files present in %s (ff7_en.exe, kernel, menu, sound, shaders, FFNx.toml)", NX_GAME_DIR);

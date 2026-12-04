@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# The builder end to end (M4a Task 10): builder/ff7nx_build.py on the real FF7 install and the newest engine kit,
+# twice, in build/builder-e2e/ (gitignored; started afresh each time). It stops at the first unmet expectation:
+#   1. run 1: exit 0, `lift: done`, `compile: N compiled, 0 reused` (N = the lift's recomp_*.c files), the NRO, and
+#      the guest objects in the link (the map names the lift's recomp_dispatch.o and recomp_0100.o);
+#   2. the lift is deterministic: it equals the in-tree generated/recomp (same exe, same manifests), file by file,
+#      lift_stats.json aside (it holds the lift's time);
+#   3. -g changes no code: recomp_0100.c compiled with and without -g has the same code: every allocated section's
+#      bytes (the .text.* of -ffunction-sections, .rodata, ...) and their relocations (offset, type, symbol, addend);
+#   4. run 2: exit 0, `lift: cached`, `compile: 0 compiled, N reused`, and run 1's `.text sha256` (save states
+#      survive a rebuild);
+#   5. the staged tree: sd-seed/ff7-recomp-nx/game/FFNx.toml exists, sd/ff7-recomp-nx/game/FFNx.toml doesn't.
+# usage: bash tools/nx/builder_e2e.sh
+#   FF7_INSTALL  the FF7 Steam folder (default /Volumes/Overflow/FINAL FANTASY VII Steam Edition)
+#   the kit: the newest build/kit/kit-switch2-*.zip (bash tools/nx/build_kit.sh)
+# A heavy job (a full guest compile, ~800 files at $FF7NX_JOBS): run it alone. No FTP.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$ROOT/tools/env.sh"   # caps (FF7NX_JOBS, background QoS) and $PY
+fail() { echo "[e2e] FAIL: $*" >&2; exit 1; }
+FF7_INSTALL="${FF7_INSTALL:-/Volumes/Overflow/FINAL FANTASY VII Steam Edition}"
+[ -d "$FF7_INSTALL" ] || fail "no FF7 install at $FF7_INSTALL (set FF7_INSTALL)"
+KIT="$(ls -t "$ROOT"/build/kit/kit-switch2-*.zip 2>/dev/null | head -n 1 || true)"
+[ -n "$KIT" ] || fail "no kit in build/kit (bash tools/nx/build_kit.sh)"
+[ -d "$ROOT/generated/recomp" ] || fail "no generated/recomp to compare the lift with (bash tools/lift_local.sh)"
+export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
+E2E="$ROOT/build/builder-e2e"
+OUT="$E2E/out"
+WORK="$OUT/.work"
+rm -rf "$E2E"
+mkdir -p "$E2E"
+echo "[e2e] kit $KIT; install $FF7_INSTALL; in $E2E; FF7NX_JOBS=$FF7NX_JOBS"
+
+build() {   # build <log>: the builder, its output to the terminal and <log>; sets RC and SECS
+  local t0
+  t0=$(date +%s)
+  set +e
+  "$PY" "$ROOT/builder/ff7nx_build.py" --kit "$KIT" --ff7 "$FF7_INSTALL" --out "$OUT" 2>&1 | tee "$1"
+  RC=${PIPESTATUS[0]}
+  set -e
+  SECS=$(( $(date +%s) - t0 ))
+}
+has() { grep -q -- "$1" "$2"; }
+text_sha() { sed -n 's/^\[builder\] link: .*, \.text sha256 \([0-9a-f]*\)$/\1/p' "$1"; }
+
+# ---- 1. run 1 ----
+build "$E2E/run1.log"
+RUN1=$SECS
+[ "$RC" = 0 ] || fail "run 1 exited $RC (see $E2E/run1.log)"
+RECOMP="$(sed -n 's/^\[builder\] lift: done in [0-9]*s (\(.*\))$/\1/p' "$E2E/run1.log")"
+[ -n "$RECOMP" ] && [ -d "$RECOMP" ] || fail "run 1: no 'lift: done' line naming the lift"
+N=$(find "$RECOMP" -maxdepth 1 -name 'recomp_*.c' | wc -l | tr -d ' ')
+has "^\[builder\] compile: $N compiled, 0 reused in " "$E2E/run1.log" || fail "run 1: not 'compile: $N compiled, 0 reused'"
+NRO="$OUT/sd/switch/ff7-recomp-nx/ff7-recomp-nx.nro"
+[ -s "$NRO" ] || fail "run 1: no NRO at $NRO"
+MAP="$WORK/ff7-recomp-nx.map"
+OBJ="$(sed -n 's/^\[builder\] compile: .* jobs (.*), objects in \(.*\)$/\1/p' "$E2E/run1.log")"
+for o in recomp_dispatch.o recomp_0100.o; do
+  has "$OBJ/$o" "$MAP" || fail "run 1: the link map $MAP does not name the guest object $OBJ/$o"
+done
+SHA1=$(text_sha "$E2E/run1.log")
+echo "[e2e] run 1: exit 0 in ${RUN1}s; lift done; $N compiled, 0 reused; NRO $(wc -c < "$NRO" | tr -d ' ') bytes; .text sha256 $SHA1"
+
+# ---- 2. the lift is deterministic ----
+"$PY" - "$RECOMP" "$ROOT/generated/recomp" <<'EOF' || fail "the lift differs from the in-tree generated/recomp"
+import hashlib, os, sys
+SKIP = {"lift_stats.json"}   # the lift's counts and its time
+def tree(d):
+    return {n: hashlib.sha256(open(os.path.join(d, n), "rb").read()).hexdigest()
+            for n in sorted(os.listdir(d)) if n not in SKIP and os.path.isfile(os.path.join(d, n))}
+a, b = tree(sys.argv[1]), tree(sys.argv[2])
+if a != b:
+    diff = sorted(n for n in set(a) | set(b) if a.get(n) != b.get(n))
+    print(f"[e2e] {len(diff)} files differ, e.g. {', '.join(diff[:8])}", file=sys.stderr)
+    sys.exit(1)
+h = hashlib.sha256("".join(f"{n} {s}\n" for n, s in a.items()).encode()).hexdigest()
+print(f"[e2e] lift equals the in-tree lift ({len(a)} files, tree sha256 {h[:16]}; lift_stats.json aside)")
+EOF
+
+# ---- 3. -g changes no code ----
+"$PY" - "$ROOT/builder" "$KIT" "$WORK" "$RECOMP" "$E2E/gcheck" <<'EOF' || fail "-g changes recomp_0100.c's code"
+import os, struct, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from ff7nx.kit import compile_cmd, open_kit
+from ff7nx.toolchain import find_toolchain
+kit, tc = open_kit(sys.argv[2], sys.argv[3]), find_toolchain(os.environ)
+gen, out = sys.argv[4], sys.argv[5]
+os.makedirs(out, exist_ok=True)
+src = os.path.join(gen, "recomp_0100.c")
+
+def elf(path):
+    """{allocated section: (bytes, [(offset, type, symbol, addend)])} of an ELF64 little-endian object."""
+    b = open(path, "rb").read()
+    assert b[:4] == b"\x7fELF" and b[4] == 2 and b[5] == 1, path
+    shoff, = struct.unpack_from("<Q", b, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", b, 0x3A)
+    sh = [struct.unpack_from("<IIQQQQIIQQ", b, shoff + i * shentsize) for i in range(shnum)]
+    def cstr(off):
+        return b[off:b.index(b"\0", off)].decode()
+    names = [cstr(sh[shstrndx][4] + h[0]) for h in sh]
+    symtab = next(i for i, h in enumerate(sh) if h[1] == 2)
+    so, ss, strtab = sh[symtab][4], sh[symtab][5], sh[sh[symtab][6]][4]
+    syms = []
+    for off in range(so, so + ss, 24):
+        st_name, st_info, _o, st_shndx, _v, _s = struct.unpack_from("<IBBHQQ", b, off)
+        syms.append(names[st_shndx] if (st_info & 0xF) == 3 else cstr(strtab + st_name))   # STT_SECTION: its name
+    out = {}
+    for i, h in enumerate(sh):
+        if h[2] & 2:   # SHF_ALLOC
+            data = b"" if h[1] == 8 else b[h[4]:h[4] + h[5]]   # SHT_NOBITS: size only
+            out[names[i]] = [data, h[5], []]
+    for h in sh:
+        if h[1] == 4 and names[h[7]] in out:   # SHT_RELA for an allocated section
+            for off in range(h[4], h[4] + h[5], 24):
+                r_off, r_info, r_add = struct.unpack_from("<QQq", b, off)
+                out[names[h[7]]][2].append((r_off, r_info & 0xFFFFFFFF, syms[r_info >> 32], r_add))
+    return out
+
+got = {}
+for debug in (False, True):
+    obj = os.path.join(out, f"recomp_0100.{'g' if debug else 'nog'}.o")
+    cmd = compile_cmd(kit, tc, gen, src, obj, debug)
+    assert ("-g" in cmd) == debug
+    subprocess.run(cmd, check=True)
+    got[debug] = elf(obj)
+a, b = got[False], got[True]
+if a != b:
+    diff = sorted(n for n in set(a) | set(b) if a.get(n) != b.get(n))
+    print(f"[e2e] -g changes {len(diff)} sections: {', '.join(diff[:8])}", file=sys.stderr)
+    sys.exit(1)
+text = {n: v for n, v in a.items() if n.startswith(".text")}
+print(f"[e2e] -g changes no code: recomp_0100.c's {len(a)} allocated sections ({len(text)} .text*, "
+      f"{sum(v[1] for v in text.values())} bytes of code, {sum(len(v[2]) for v in a.values())} relocations) are equal")
+EOF
+
+# ---- 4. run 2 ----
+build "$E2E/run2.log"
+RUN2=$SECS
+[ "$RC" = 0 ] || fail "run 2 exited $RC (see $E2E/run2.log)"
+has "^\[builder\] lift: cached" "$E2E/run2.log" || fail "run 2: the lift was not cached"
+has "^\[builder\] compile: 0 compiled, $N reused in " "$E2E/run2.log" || fail "run 2: not 'compile: 0 compiled, $N reused'"
+SHA2=$(text_sha "$E2E/run2.log")
+[ -n "$SHA1" ] && [ "$SHA1" = "$SHA2" ] || fail "run 2's .text sha256 $SHA2 is not run 1's $SHA1"
+echo "[e2e] run 2: exit 0 in ${RUN2}s; lift cached; 0 compiled, $N reused; the same .text sha256"
+
+# ---- 5. the staged tree ----
+[ -f "$OUT/sd-seed/ff7-recomp-nx/game/FFNx.toml" ] || fail "no sd-seed/ff7-recomp-nx/game/FFNx.toml"
+[ ! -e "$OUT/sd/ff7-recomp-nx/game/FFNx.toml" ] || fail "sd/ff7-recomp-nx/game/FFNx.toml exists (it is seed-only)"
+echo "[e2e] staged: FFNx.toml under sd-seed/ only"
+echo "[e2e] PASS (run 1 ${RUN1}s, run 2 ${RUN2}s)"

@@ -117,7 +117,11 @@ def check_install(root: str) -> Install:
                          "on Steam today (ff7/resources/ff7_1.02/ff7_en).")
     found, text_mode, is_2013, other = None, None, bool(launchers) or bool(_child(root, LAUNCHER)), None
     for p in uniq:
-        sha = _sha1(p)
+        try:
+            sha = _sha1(p)
+        except OSError as e:
+            raise InputError(f"{p} could not be read ({e.strerror}). Make it readable (check its permissions, and "
+                             "that its drive is connected), then run the builder again.") from None
         if sha == STEAM_102_SHA1:
             found = (p, sha)
             break

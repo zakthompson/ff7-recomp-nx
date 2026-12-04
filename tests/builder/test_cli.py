@@ -1,0 +1,227 @@
+"""builder/ff7nx_build.py: the pipeline end to end on a fake kit, a fake install and fakecc.py as devkitPro."""
+import os
+import re
+import sys
+
+import pytest
+
+import ff7nx_build
+from conftest import (FAKE_LIFT_SOURCES, KIT_GCC, fakecc_calls, make_fake_dkp, make_fake_kit, write)
+
+
+@pytest.fixture
+def install(steam_install):
+    write(str(steam_install / "ff7" / "workingdir" / "ff7input.cfg"), b"cfg")
+    return steam_install
+
+
+def args(kit, ff7, tmp_path, *extra, out="out", work=None):
+    a = ["--kit", str(kit), "--ff7", str(ff7), "--out", str(tmp_path / out)]
+    if work:
+        a += ["--work", str(tmp_path / work)]
+    return a + list(extra)
+
+
+def run(argv, dkp, **env):
+    return ff7nx_build.main(argv, env={"DEVKITPRO": str(dkp), **env})
+
+
+def lines(capsys):
+    o = capsys.readouterr()
+    return o.out + o.err
+
+
+def test_cli_build_and_rebuild(install, kit_dir, dkp_dir, tmp_path, capsys):
+    assert run(args(kit_dir, install, tmp_path), dkp_dir) == 0
+    out = lines(capsys)
+    nro = tmp_path / "out" / "sd" / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro"
+    assert nro.is_file()
+    assert (tmp_path / "out" / "sd-seed" / "ff7-recomp-nx" / "game" / "FFNx.toml").is_file()
+    assert not (tmp_path / "out" / "sd" / "ff7-recomp-nx" / "game" / "FFNx.toml").exists()
+    n = len(FAKE_LIFT_SOURCES)
+    stages = ["check: ", "kit: version v0.0.0-test", "toolchain: ", "lift: done in ",
+              f"compile: {n} compiled, 0 reused in ", "link: ", "nro: ", "stage: ", "ftp: "]
+    log = (tmp_path / "out" / "builder.log").read_text()
+    at = [next(i for i, line in enumerate(log.splitlines()) if line.startswith("[builder] " + s)) for s in stages]
+    assert at == sorted(at), log
+    assert f"compile: {n} compiled, 0 reused in " in out and "(without -g; --guest-debug keeps it)" in out
+    assert "[builder] compile: 3 jobs (default)" in out
+    work = tmp_path / "out" / ".work"
+    assert (work / "kit").exists() is False   # a folder kit is used in place
+    assert (work / "guest.rsp").is_file()
+    gcc = fakecc_calls(dkp_dir, "gcc")
+    compiles = [c for c in gcc if "-c" in c]
+    assert len(compiles) == n and not any("-g" in c for c in compiles)
+    link = fakecc_calls(dkp_dir, "g++")[-1]
+    assert f"@{work}/guest.rsp" in link
+    text = next(line for line in out.splitlines() if line.startswith("[builder] link: "))
+    assert ".text sha256 " in text
+
+    assert run(args(kit_dir, install, tmp_path), dkp_dir) == 0
+    out2 = lines(capsys)
+    assert "[builder] lift: cached" in out2 and f"compile: 0 compiled, {n} reused in " in out2
+    sha = lambda s: next(line for line in s.splitlines() if "link: " in line).split(".text sha256 ")[1]  # noqa: E731
+    assert sha(out) == sha(out2)
+
+
+def test_cli_bad_input_exit2_writes_nothing(kit_dir, dkp_dir, tmp_path, capsys):
+    empty = tmp_path / "not-ff7"
+    empty.mkdir()
+    assert run(args(kit_dir, empty, tmp_path, work="work"), dkp_dir) == 2
+    assert not (tmp_path / "out").exists() and not (tmp_path / "work").exists()
+    assert "No ff7_en game file was found" in lines(capsys)
+
+
+def test_cli_unreadable_exe_exit2(install, kit_dir, dkp_dir, tmp_path, capsys):
+    exe = install / "ff7" / "resources" / "ff7_1.02" / "ff7_en"
+    exe.chmod(0)
+    try:
+        assert run(args(kit_dir, install, tmp_path), dkp_dir) == 2
+    finally:
+        exe.chmod(0o644)
+    out = lines(capsys)
+    assert "Traceback" not in out and str(exe) in out and "could not be read" in out
+    assert not (tmp_path / "out").exists()
+
+
+def test_toolchain_mismatch_refused_before_compile(install, dkp_dir, tmp_path, capsys):
+    kit = make_fake_kit(tmp_path, gcc="99.0", name="kit99")
+    assert run(args(kit, install, tmp_path), dkp_dir) == 3
+    out = lines(capsys)
+    assert "99.0" in out and KIT_GCC in out and "--allow-toolchain-mismatch" in out
+    work = tmp_path / "out" / ".work"
+    assert not (work / "obj").exists() and not (work / "lift").exists()
+
+
+def test_toolchain_mismatch_allowed_is_logged(install, dkp_dir, tmp_path, capsys):
+    kit = make_fake_kit(tmp_path, gcc="99.0", name="kit99")
+    assert run(args(kit, install, tmp_path, "--allow-toolchain-mismatch"), dkp_dir) == 0
+    assert "[builder] toolchain: warning: GCC mismatch allowed" in lines(capsys)
+
+
+def test_cli_toolchain_probe_failure_exit3(install, kit_dir, dkp_dir, tmp_path, capsys):
+    os.chmod(os.path.join(dkp_dir, "devkitA64", "bin", "aarch64-none-elf-gcc"), 0o644)   # not executable
+    assert run(args(kit_dir, install, tmp_path), dkp_dir) == 3
+    out = lines(capsys)
+    assert "Traceback" not in out and "aarch64-none-elf-gcc" in out
+
+
+def test_cli_lift_deps_missing_exit3(install, kit_dir, dkp_dir, tmp_path, capsys, monkeypatch):
+    bare = tmp_path / "bare-python"
+    bare.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
+    bare.chmod(0o755)
+    monkeypatch.setattr(ff7nx_build, "PYTHON", str(bare))
+    assert run(args(kit_dir, install, tmp_path), dkp_dir) == 3
+    out = lines(capsys)
+    assert "-m pip install capstone pefile" in out
+    assert not (tmp_path / "out" / ".work" / "lift").exists()
+
+
+def test_cli_ftp_arg(kit_dir, dkp_dir, install, tmp_path, capsys):
+    a = ff7nx_build.parse_args(args(kit_dir, install, tmp_path, "--ftp", "192.168.1.27:1337"), {})
+    assert a.ftp == ("192.168.1.27", 1337)
+    assert run(args(kit_dir, install, tmp_path, "--ftp", "hostonly"), dkp_dir) == 64
+    assert "HOST:PORT" in lines(capsys)
+    assert not (tmp_path / "out").exists()
+
+
+def test_cli_jobs_default(kit_dir, install, tmp_path):
+    base = args(kit_dir, install, tmp_path)
+    assert ff7nx_build.parse_args(base, {}).jobs == 3
+    assert ff7nx_build.parse_args(base, {"FF7NX_JOBS": "5"}).jobs == 5
+    assert ff7nx_build.parse_args(base + ["--jobs", "2"], {"FF7NX_JOBS": "5"}).jobs == 2
+    with pytest.raises(SystemExit) as e:
+        ff7nx_build.parse_args(base, {"FF7NX_JOBS": "lots"})
+    assert e.value.code == 64
+
+
+def test_cli_copy_and_guest_debug(install, kit_dir, dkp_dir, tmp_path, capsys):
+    assert run(args(kit_dir, install, tmp_path, "--copy", "--guest-debug", "--languages", "en"), dkp_dir) == 0
+    out = lines(capsys)
+    assert "[builder] stage: copying (--copy)" in out
+    assert "(with -g: --guest-debug)" in out
+    compiles = [c for c in fakecc_calls(dkp_dir, "gcc") if "-c" in c]
+    assert compiles and all("-g" in c for c in compiles)
+    data = tmp_path / "out" / "sd" / "ff7-recomp-nx" / "game" / "data"
+    exe = install / "ff7" / "resources" / "ff7_1.02" / "ff7_en"
+    staged = tmp_path / "out" / "sd" / "ff7-recomp-nx" / "game" / "ff7_en.exe"
+    assert os.stat(staged).st_ino != os.stat(exe).st_ino
+    assert data.is_dir()
+
+
+@pytest.mark.parametrize("code", [0, 1, 2, 3, 64])
+def test_cli_exit_codes(code, install, tmp_path, capsys):
+    dkp = make_fake_dkp(tmp_path)
+    kit = make_fake_kit(tmp_path, lift_error=(code == 1))
+    ff7 = install
+    extra = []
+    if code == 2:
+        ff7 = tmp_path / "no-ff7"
+        ff7.mkdir()
+    elif code == 3:
+        with open(os.path.join(kit, "rt", "libff7_core.a"), "ab") as f:
+            f.write(b"tampered")
+    elif code == 64:
+        extra = ["--ftp", "hostonly"]
+    assert run(args(kit, ff7, tmp_path, *extra), dkp) == code
+    out = lines(capsys)
+    assert "Traceback" not in out
+    nro = tmp_path / "out" / "sd" / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro"
+    assert nro.is_file() == (code == 0)
+    if code == 1:
+        assert "recomp_0001.c" in out and "error: #error" in out
+    if code == 3:
+        assert "kit file rt/libff7_core.a does not match its manifest" in out
+
+
+@pytest.fixture
+def ftp_server(tmp_path):
+    """pyftpdlib on localhost (as tests/nx/test_ftp_sync.py): an anonymous user who may write."""
+    import logging
+    import threading
+    pytest.importorskip("pyftpdlib")
+    from pyftpdlib.authorizers import DummyAuthorizer
+    from pyftpdlib.handlers import FTPHandler
+    from pyftpdlib.servers import FTPServer
+    logging.getLogger("pyftpdlib").setLevel(logging.WARNING)
+    root = tmp_path / "card"
+    root.mkdir()
+    auth = DummyAuthorizer()
+    auth.add_anonymous(str(root), perm="elradfmwMT")
+    srv = FTPServer(("127.0.0.1", 0), type("Handler", (FTPHandler,), {"authorizer": auth}))
+    stop = threading.Event()
+
+    def serve():
+        while not stop.is_set():
+            srv.serve_forever(timeout=0.05, blocking=False, handle_exit=False)
+        srv.close_all()
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    yield srv.address[1], root
+    stop.set()
+    t.join(5)
+
+
+@pytest.mark.filterwarnings("ignore:write permissions assigned to anonymous user",
+                            "ignore::DeprecationWarning:pyftpdlib.handlers.ftp.control")
+def test_cli_ftp_push_local(install, kit_dir, dkp_dir, tmp_path, capsys, ftp_server):
+    port, card = ftp_server
+    write(str(card / "ff7-recomp-nx" / "boosters.txt"), b"speed=2\n")   # the player's own: a seed file kept
+    assert run(args(kit_dir, install, tmp_path, "--ftp", f"127.0.0.1:{port}"), dkp_dir) == 0
+    out = lines(capsys)
+    assert (card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").is_file()
+    assert (card / "ff7-recomp-nx" / "game" / "FFNx.toml").is_file()
+    assert (card / "ff7-recomp-nx" / "boosters.txt").read_bytes() == b"speed=2\n"
+    line = next(x for x in out.splitlines() if re.match(r"\[builder\] ftp: \d+ uploaded", x))
+    up = int(line.split()[2])
+    assert up > 0 and line.endswith(" uploaded, 0 unchanged, 1 seed files kept"), line
+    assert "put /switch/ff7-recomp-nx/ff7-recomp-nx.nro" in (tmp_path / "out" / "builder.log").read_text()
+    assert run(args(kit_dir, install, tmp_path, "--ftp", f"127.0.0.1:{port}"), dkp_dir) == 0
+    line = next(x for x in lines(capsys).splitlines() if re.match(r"\[builder\] ftp: \d+ uploaded", x))
+    assert line.startswith("[builder] ftp: 0 uploaded, ") and line.endswith(" seed files kept"), line
+
+
+def test_cli_reseed_needs_ftp(install, kit_dir, dkp_dir, tmp_path, capsys):
+    assert run(args(kit_dir, install, tmp_path, "--reseed"), dkp_dir) == 64
+    assert "--reseed" in lines(capsys)

@@ -80,3 +80,22 @@ def test_missing_lib_warns(tmp_path):
     kit["sha256"]["portlibs/switch/lib/libz.a"] = "0" * 64
     w = compare(tc, kit, False)
     assert len(w) == 1 and "libz.a is missing" in w[0]
+
+
+def test_gcc_not_runnable_refused(tmp_path):
+    dkp = fake_dkp(tmp_path)
+    (dkp / "devkitA64" / "bin" / "aarch64-none-elf-gcc").chmod(0o644)
+    with pytest.raises(ToolchainError, match="aarch64-none-elf-gcc could not be run"):
+        find_toolchain({"DEVKITPRO": str(dkp)})
+
+
+def test_unreadable_lib_refused(tmp_path):
+    dkp = fake_dkp(tmp_path)
+    tc = find_toolchain({"DEVKITPRO": str(dkp)})
+    lib = dkp / "libounce" / "lib" / "libounce.a"
+    lib.chmod(0)
+    try:
+        with pytest.raises(ToolchainError, match="libounce.a could not be read"):
+            compare(tc, kit_tc(dkp), False)
+    finally:
+        lib.chmod(0o644)

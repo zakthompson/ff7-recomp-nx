@@ -1,0 +1,100 @@
+"""The player's lift: the kit's lifter (lift/tools/, lift/pcrecomp/, lift/config/) run on the player's ff7_en, as
+tools/lift_local.sh runs it in the repo. It is cached in <work>/lift/<lift_key>/recomp: the key is the exe's SHA-1
+and the kit's LIFTVERSION, so a kit with the same lifter keeps the lift. A lift is written to <key>.tmp and renamed
+when whole; a <key>.tmp left by an interrupted run is deleted first (logged)."""
+import glob
+import os
+import shutil
+import subprocess
+import time
+
+from .kitformat import LIFT, KitError
+from .toolchain import ToolchainError
+
+CHUNK_BYTES = 600000   # tools/lift_local.sh's --chunk-bytes: even files, so the parallel compiles finish together
+DEPS = ("capstone", "pefile")
+EXE_NAME = "ff7_en.exe"   # the name the lift sees (its files' headers name it), as on the SD card and in the repo
+
+
+class LiftError(Exception):
+    """A lift script failed; the message says which (its output was logged)."""
+
+
+def lift_key(sha1: str, kit) -> str:
+    return f"{sha1[:12]}-{kit.liftversion}"
+
+
+def missing_deps(python):
+    """The lift's Python packages that python cannot import ([] when it has them all)."""
+    probe = ("import importlib.util as u\n"
+             f"print(' '.join(m for m in {DEPS!r} if u.find_spec(m) is None))")
+    try:
+        r = subprocess.run([python, "-c", probe], capture_output=True, text=True)
+    except OSError as e:
+        raise ToolchainError(f"the Python that runs the lift ({python}) could not be run: {e.strerror}") from None
+    if r.returncode != 0:
+        raise ToolchainError(f"the Python that runs the lift ({python}) failed: {r.stderr.strip()[-300:]}")
+    return r.stdout.split()
+
+
+def _run(cmd, env, log, what):
+    log(f"lift: {what}")
+    try:
+        p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             errors="replace")
+    except OSError as e:
+        raise LiftError(f"{os.path.basename(cmd[1])} could not be started: {e.strerror}") from None
+    with p:
+        for line in p.stdout:
+            log("lift: | " + line.rstrip("\n"))
+    if p.returncode != 0:
+        raise LiftError(f"{os.path.basename(cmd[1])} failed (exit {p.returncode}); its output is above. The "
+                        "unfinished lift is removed by the next run")
+
+
+def ensure_lift(kit, install, work, python: str, log=print) -> str:
+    """<work>/lift/<key>/recomp, lifted now unless it is there. ToolchainError when python lacks capstone or
+    pefile (with the pip line), LiftError when a lift script fails."""
+    key = lift_key(install.sha1, kit)
+    base = os.path.join(os.path.abspath(work), "lift")
+    final = os.path.join(base, key)
+    recomp = os.path.join(final, "recomp")
+    if os.path.isdir(recomp):
+        log(f"lift: cached ({recomp})")
+        return recomp
+    missing = missing_deps(python)
+    if missing:
+        raise ToolchainError(f"the lift needs the Python packages {' and '.join(missing)}, which {python} lacks. "
+                             f'Install them: "{python}" -m pip install capstone pefile')
+    lt = os.path.join(kit.root, LIFT)
+    tools, cfg = os.path.join(lt, "tools"), os.path.join(lt, "config")
+    catalog = os.path.join(cfg, "catalog.json.gz")
+    manifests = sorted(glob.glob(os.path.join(cfg, "ffnx_manifests", "*.json")))
+    if not manifests:
+        raise KitError(f"the kit has no FFNx manifests in {os.path.join(cfg, 'ffnx_manifests')}: the kit is "
+                       "damaged; download it again")
+    tmp = final + ".tmp"
+    if os.path.lexists(tmp):
+        shutil.rmtree(tmp)
+        log(f"lift: removed an unfinished lift ({key}.tmp)")
+    if os.path.lexists(final):   # a folder without recomp/: not a lift this builder finished
+        shutil.rmtree(final)
+        log(f"lift: removed an incomplete lift ({key}: no recomp/)")
+    out = os.path.join(tmp, "recomp")
+    os.makedirs(out)
+    exe = os.path.join(tmp, EXE_NAME)
+    os.symlink(install.exe, exe)
+    # the kit stays as its manifest says: no __pycache__ written into it
+    env = dict(os.environ, PCRECOMP=os.path.join(lt, "pcrecomp"), PYTHONDONTWRITEBYTECODE="1")
+    t0 = time.time()
+    _run([python, os.path.join(tools, "run_lift.py"), "lift", exe, catalog, out, "--chunk-bytes", str(CHUNK_BYTES),
+          "--manifests", ",".join(manifests)], env, log,
+         f"lifting {install.exe} (as {EXE_NAME}) with the kit's lifter and its {len(manifests)} FFNx manifests")
+    _run([python, os.path.join(tools, "gen_retn_table.py")],
+         dict(env, FF7_CATALOG=catalog, FF7_EXE=exe, FF7_RETN_OUT=os.path.join(out, "recomp_retn.c")), log,
+         "the callee-pop table (gen_retn_table.py)")
+    _run([python, os.path.join(tools, "gen_extents.py"), out], env, log, "the function extents (gen_extents.py)")
+    os.unlink(exe)
+    os.rename(tmp, final)
+    log(f"lift: done in {time.time() - t0:.0f}s ({recomp})")
+    return recomp

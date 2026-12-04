@@ -74,11 +74,11 @@ static int test_nx_boot_failure_message(void)
 {
     char m[512];
     CHECK(nx_boot_failure_message(66, m, sizeof m) > 0);
-    CHECK(strstr(m, "error 66") && strstr(m, "sdmc:/ff7-recomp-nx/game") && strstr(m, "stage step"));
+    CHECK(strstr(m, "error 66") && strstr(m, "sdmc:/ff7-recomp-nx/game") && strstr(m, "builder"));
     CHECK(nx_boot_failure_message(70, m, sizeof m) > 0);
     CHECK(strstr(m, "error 70") && strstr(m, "memory") && strstr(m, "holding R"));
     CHECK(nx_boot_failure_message(71, m, sizeof m) > 0);
-    CHECK(strstr(m, "error 71") && strstr(m, "ff7_en.exe") && strstr(m, "stage step"));
+    CHECK(strstr(m, "error 71") && strstr(m, "ff7_en.exe") && strstr(m, "builder"));
     CHECK(nx_boot_failure_message(72, m, sizeof m) > 0);
     CHECK(strstr(m, "error 72") && strstr(m, "ff7_en.exe") && strstr(m, "1.02") && strstr(m, "FFNx.log"));
     CHECK(nx_boot_failure_message(5, m, sizeof m) > 0);          /* any other code: named, and where to look */

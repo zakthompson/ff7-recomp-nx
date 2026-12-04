@@ -20,7 +20,9 @@ fi
 "$PY" -I tools/import_game.py "$1"
 "$PY" -I tools/check_inputs.py
 
-manifests=$(ls config/ffnx_manifests/*.json | tr '\n' ',' | sed 's/,$//')
+# the manifests in byte (C) order, as the builder passes them (builder/ff7nx/lift.py): their order is the order of
+# the patched-code variants in the lift, and a locale's collation (l1_ar2 before l1 in en_US) would change the files
+manifests=$(printf '%s\n' config/ffnx_manifests/*.json | LC_ALL=C sort | paste -sd , -)
 mkdir -p generated/recomp build
 time "$PY" tools/run_lift.py lift game/ff7_en.exe config/catalog.json.gz generated/recomp \
   --chunk-bytes 600000 --manifests "$manifests"

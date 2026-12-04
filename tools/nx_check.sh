@@ -15,7 +15,10 @@
 #                     tools/run_headless_mac.sh --all-bases, tools/interp_difftest.sh 6000 4,
 #                     tools/nx/build_switch2.sh --core,
 #                     tools/nx/build_switch2.sh --bringup (the bring-up NRO: bgfx Vulkan on OunceVK),
-#                     tools/nx/build_switch2.sh --game (the game NRO), tools/build_headless_mac.sh --ffnx and
+#                     tools/nx/build_switch2.sh --game (the game NRO), the engine kit (tools/nx/build_kit.sh
+#                     --allow-dirty: nx_check may run on a tree with uncommitted work, so the kit may be -dirty; logged),
+#                     the builder end to end (tools/nx/builder_e2e.sh: the kit's newest zip, the real FF7 install at
+#                     $FF7_INSTALL, a full guest compile, twice), tools/build_headless_mac.sh --ffnx and
 #                     tools/run_headless_mac.sh --ffnx --all-bases (boot to the title through FFNx), and the save-state
 #                     scripts: tools/run_headless_mac.sh --m3 savestate and --m3 savestate_resume (M3 Task 6)
 # Prerequisites, checked first (missing ones are listed and nothing runs, exit 2): bash, the
@@ -122,6 +125,11 @@ if [ "$TIER" = full ]; then
   step switch2_core    bash tools/nx/build_switch2.sh --core
   step switch2_bringup bash tools/nx/build_switch2.sh --bringup
   step switch2_game    bash tools/nx/build_switch2.sh --game
+  # M4a Task 10: the engine kit, then the builder on it (each a heavy job: they run one after the other)
+  echo "[nx_check] kit: build_kit.sh --allow-dirty (this tree may hold uncommitted work: the kit's VERSION says -dirty)"
+  step kit             bash tools/nx/build_kit.sh --allow-dirty
+  if passed kit; then step builder_e2e bash tools/nx/builder_e2e.sh
+  else skip builder_e2e "kit failed"; fi
   step build_headless_mac_ffnx bash tools/build_headless_mac.sh --ffnx
   if passed build_headless_mac_ffnx; then step run_headless_mac_ffnx bash tools/run_headless_mac.sh --ffnx --all-bases
   else skip run_headless_mac_ffnx "build_headless_mac_ffnx failed"; fi

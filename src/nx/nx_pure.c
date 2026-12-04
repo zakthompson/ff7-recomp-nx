@@ -42,7 +42,7 @@ int nx_boot_failure_message(int code, char *buf, size_t n)
     /* two sentences and 200 characters at most each (tests/nx/test_nx_pure.c): what failed, then what to do */
     case NX_BOOT_ERR_GAME_DIR:
         len = snprintf(buf, n, "The game folder sdmc:/ff7-recomp-nx/game could not be opened (boot error 66). "
-                               "Copy the game files to the SD card again (the stage step).");
+                               "Run the builder again to copy the game files to the SD card.");
         break;
     case NX_BOOT_ERR_MEMORY:
         len = snprintf(buf, n, "The game's memory could not be set up (boot error 70). Start ff7-recomp-nx by "
@@ -50,11 +50,11 @@ int nx_boot_failure_message(int code, char *buf, size_t n)
         break;
     case NX_BOOT_ERR_EXE:
         len = snprintf(buf, n, "ff7_en.exe could not be loaded (boot error 71): it is damaged or not a Windows "
-                               "program. Copy it to the SD card again (the stage step).");
+                               "program. Run the builder again to copy it to the SD card.");
         break;
     case NX_BOOT_ERR_FFNX:
         len = snprintf(buf, n, "FFNx refused ff7_en.exe (boot error 72): it is not the Steam 1.02 English (US) exe. "
-                               "Copy that exe to the SD card again (the stage step); see game/FFNx.log.");
+                               "Run the builder again to copy that exe to the SD card; see game/FFNx.log.");
         break;
     default:
         len = snprintf(buf, n, "The game could not start (boot error %d). Details: "

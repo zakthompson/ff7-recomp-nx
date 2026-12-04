@@ -47,7 +47,11 @@ def find_toolchain(env: Mapping[str, str]) -> Toolchain:
     if missing:
         raise ToolchainError(f"devkitPro at {dkp} ({how}) lacks: {', '.join(missing)}. "
                              "Install them: dkp-pacman -S devkitA64 switch-tools")
-    r = subprocess.run([paths["gcc"], "-dumpfullversion"], capture_output=True, text=True)
+    try:
+        r = subprocess.run([paths["gcc"], "-dumpfullversion"], capture_output=True, text=True)
+    except OSError as e:
+        raise ToolchainError(f"{paths['gcc']} could not be run ({e.strerror}). Reinstall it: dkp-pacman -S devkitA64"
+                             ) from None
     if r.returncode != 0 or not r.stdout.strip():
         raise ToolchainError(f"{paths['gcc']} -dumpfullversion failed: {r.stderr.strip()}")
     return Toolchain(devkitpro=dkp, gcc_version=r.stdout.strip(), defaulted=defaulted, **paths)
@@ -77,7 +81,14 @@ def compare(tc: Toolchain, kit_toolchain: dict, allow_mismatch: bool) -> list:
         if not os.path.isfile(p):
             warnings.append(f"{rel} is missing from {tc.devkitpro}; the kit was linked against it "
                             f"(dkp-pacman -S {' '.join(kit_toolchain.get('packages', []))})")
-        elif _sha256(p) != sha:
-            warnings.append(f"{rel} differs from the kit's copy (SHA-256 {_sha256(p)[:12]} instead of "
+            continue
+        try:
+            got = _sha256(p)
+        except OSError as e:
+            raise ToolchainError(f"{p} could not be read ({e.strerror}); the game links against it. Make it readable "
+                                 f"or reinstall it (dkp-pacman -S {' '.join(kit_toolchain.get('packages', []))})"
+                                 ) from None
+        if got != sha:
+            warnings.append(f"{rel} differs from the kit's copy (SHA-256 {got[:12]} instead of "
                             f"{sha[:12]}): the build may not link or run the same")
     return warnings

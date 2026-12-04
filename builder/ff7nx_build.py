@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""ff7nx_build: build ff7-recomp-nx for the Switch 2 from your own FINAL FANTASY VII (Steam) and the engine kit.
+
+usage: ff7nx_build.py --kit KIT --ff7 DIR [--out DIR] [--work DIR] [--ftp HOST:PORT] [--jobs N] [--guest-debug]
+                      [--languages en,fr,de,es] [--reseed] [--allow-toolchain-mismatch] [--copy]
+
+The steps, in order: check (the FF7 folder: the Steam 1.02 exe and its data), kit (opened, every file checked
+against its manifest), toolchain (this machine's devkitPro against the kit's TOOLCHAIN), lift (the exe to C with the
+kit's lifter; cached), compile (the C to objects; cached), link (the NRO), stage (out/sd and out/sd-seed, laid out as
+the SD card's root) and, with --ftp, the push to the console's FTP server. Until check, kit and toolchain have all
+passed, nothing is lifted, compiled or staged: the only writes are a zip kit's unpack under <work>/kit/ and
+builder.log (when --out exists).
+Every step logs `[builder] <step>: ...` here and in <out>/builder.log.
+Exit codes: 0 done; 1 a build step failed; 2 the FF7 folder was refused; 3 the kit or the toolchain was refused;
+64 usage.
+"""
+import argparse
+import contextlib
+import ftplib
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from ff7nx import check, ftp, stage, toolchain  # noqa: E402
+from ff7nx import compile as guest  # noqa: E402
+from ff7nx import kit as kitmod  # noqa: E402
+from ff7nx import lift, link  # noqa: E402
+from ff7nx.kitformat import KitError  # noqa: E402
+
+PYTHON = sys.executable   # runs the kit's lift scripts (it needs capstone and pefile)
+EXIT_OK, EXIT_BUILD, EXIT_INPUT, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2, 3, 64
+DEFAULT_JOBS = 3          # ruling M4a-R15: FF7NX_JOBS, else 3 (M7 revisits the default for players)
+BUILD_ERRORS = (lift.LiftError, guest.CompileError, link.LinkError, stage.StageError, ftp.FtpToolError, ftplib.Error)
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(f"{self.prog}: error: {message}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE)
+
+
+def ftp_target(s):
+    host, sep, port = s.rpartition(":")
+    if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise argparse.ArgumentTypeError(f"{s!r} is not HOST:PORT (the console's FTP server, e.g. 192.168.1.27:1337)")
+    return host, int(port)
+
+
+def languages(s):
+    langs = tuple(x.strip() for x in s.split(",") if x.strip())
+    unknown = [x for x in langs if x not in stage.ALL_LANGS]
+    if not langs or unknown:
+        raise argparse.ArgumentTypeError(f"{s!r}: the languages are a comma-separated list of "
+                                         f"{', '.join(stage.ALL_LANGS)}")
+    return langs
+
+
+def positive(s):
+    if not s.isdigit() or int(s) < 1:
+        raise argparse.ArgumentTypeError(f"{s!r} is not a positive number")
+    return int(s)
+
+
+def parse_args(argv, env):
+    p = _Parser(prog="ff7nx_build.py", description=__doc__.split("\n")[1],
+                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--kit", required=True, help="the engine kit: kit-switch2-<VERSION>.zip (or its unpacked folder)")
+    p.add_argument("--ff7", required=True, help="your FINAL FANTASY VII folder (Steam)")
+    p.add_argument("--out", default="ff7nx-out", help="where the SD card's files go (default ./ff7nx-out)")
+    p.add_argument("--work", help="the caches: unpacked kit, lift, objects, link (default <out>/.work)")
+    p.add_argument("--ftp", type=ftp_target, metavar="HOST:PORT", help="push out/ to the console's FTP server")
+    p.add_argument("--jobs", type=positive, help=f"parallel compiles (default $FF7NX_JOBS, else {DEFAULT_JOBS})")
+    p.add_argument("--guest-debug", action="store_true", help="keep -g in the game code's compile (changes no code)")
+    p.add_argument("--languages", type=languages, default=stage.DEFAULT_LANGS, metavar="en,fr,de,es",
+                   help=f"the game languages staged (default {','.join(stage.DEFAULT_LANGS)})")
+    p.add_argument("--reseed", action="store_true",
+                   help="with --ftp: overwrite the card's seed files (FFNx.toml, boosters.txt, ...)")
+    p.add_argument("--allow-toolchain-mismatch", action="store_true",
+                   help="build with a GCC other than the kit's (logged)")
+    p.add_argument("--copy", action="store_true", help="stage copies, never hard links into the FF7 folder")
+    a = p.parse_args(argv)
+    if a.reseed and not a.ftp:
+        p.error("--reseed overwrites the card's seed files during the push: it needs --ftp HOST:PORT")
+    if a.jobs:
+        a.jobs_from = "--jobs"
+    elif env.get("FF7NX_JOBS"):
+        try:
+            a.jobs = positive(env["FF7NX_JOBS"])
+        except argparse.ArgumentTypeError as e:
+            p.error(f"FF7NX_JOBS: {e}")
+        a.jobs_from = "FF7NX_JOBS"
+    else:
+        a.jobs, a.jobs_from = DEFAULT_JOBS, "default"
+    return a
+
+
+class Log:
+    """`[builder] ...` lines to the terminal and to builder.log; lines before the log file opens are kept for it."""
+
+    def __init__(self):
+        self.f = None
+        self.pending = []
+
+    def open(self, path):
+        self.f = open(path, "w", encoding="utf-8")
+        self.f.writelines(line + "\n" for line in self.pending)
+        self.f.flush()
+        self.pending = None
+
+    def close(self):
+        if self.f:
+            self.f.close()
+
+    def _out(self, line, stream):
+        print(line, file=stream, flush=True)
+        if self.f:
+            self.f.write(line + "\n")
+            self.f.flush()
+        else:
+            self.pending.append(line)
+
+    def __call__(self, msg):
+        for line in str(msg).splitlines() or [""]:
+            self._out("[builder] " + line, sys.stdout)
+
+    def fail(self, code, step, err):
+        lines = str(err).splitlines() or [""]
+        self._out(f"[builder] {step}: refused: {lines[0]}" if code in (EXIT_INPUT, EXIT_REFUSED)
+                  else f"[builder] {step}: failed: {lines[0]}", sys.stderr)
+        for line in lines[1:]:
+            self._out("[builder] " + line, sys.stderr)
+        return code
+
+
+class _LineWriter:
+    """A stdout for push(): each line it prints goes through the log as `ftp: <line>`."""
+
+    def __init__(self, log):
+        self.log, self.buf, self.stdout = log, "", sys.stdout   # the terminal: not this writer itself
+
+    def write(self, s):
+        self.buf += s
+        while "\n" in self.buf:
+            line, self.buf = self.buf.split("\n", 1)
+            self.log._out("[builder] ftp: " + line, self.stdout)
+        return len(s)
+
+    def flush(self):
+        pass
+
+
+def _oserror(e):
+    return f"{e.filename + ': ' if e.filename else ''}{e.strerror or e}"
+
+
+def main(argv=None, env=None):
+    env = os.environ if env is None else env
+    try:
+        a = parse_args(argv, env)
+    except SystemExit as e:   # argparse: usage errors (64) and --help (0)
+        return e.code
+    log = Log()
+    try:
+        return _build(a, env, log)
+    finally:
+        log.close()
+
+
+def _build(a, env, log):
+    t0 = time.time()
+    out = os.path.abspath(a.out)
+    work = os.path.abspath(a.work) if a.work else os.path.join(out, ".work")
+    if os.path.isdir(out):
+        log.open(os.path.join(out, "builder.log"))
+
+    # check: the FF7 folder
+    try:
+        inst = check.check_install(a.ff7)
+        cfg = os.path.join(os.path.dirname(inst.data), "ff7input.cfg")
+        if not os.path.isfile(cfg):
+            raise check.InputError(f"The pad configuration {cfg} was not found beside the game's data folder. "
+                                   "Is this the FINAL FANTASY VII (Steam) folder?")
+    except check.InputError as e:
+        return log.fail(EXIT_INPUT, "check", e)
+    except OSError as e:
+        return log.fail(EXIT_INPUT, "check", f"{_oserror(e)}: the FF7 folder could not be read")
+    log(f"check: {inst.exe} is the Steam 1.02 exe (SHA-1 {inst.sha1[:12]}); data {inst.data} ({inst.layout} layout)")
+
+    # kit
+    try:
+        kit = kitmod.open_kit(a.kit, work, log=log)
+    except KitError as e:
+        return log.fail(EXIT_REFUSED, "kit", e)
+    except OSError as e:
+        return log.fail(EXIT_REFUSED, "kit", f"{_oserror(e)}: the kit could not be read")
+    log(f"kit: version {kit.version} ({kit.root}; lift {kit.liftversion}, compile {kit.compileversion})")
+
+    # toolchain
+    try:
+        tc = toolchain.find_toolchain(env)
+        if tc.defaulted:
+            log(f"toolchain: $DEVKITPRO is not set: using {tc.devkitpro}")
+        warnings = toolchain.compare(tc, kit.toolchain, a.allow_toolchain_mismatch)
+    except toolchain.ToolchainError as e:
+        return log.fail(EXIT_REFUSED, "toolchain", e)
+    except OSError as e:
+        return log.fail(EXIT_REFUSED, "toolchain", f"{_oserror(e)}: devkitPro could not be read")
+    log(f"toolchain: devkitPro {tc.devkitpro}, GCC {tc.gcc_version}")
+    for w in warnings:
+        log(f"toolchain: warning: {w}")
+
+    # from here on, the build writes
+    step = "lift"
+    try:
+        os.makedirs(out, exist_ok=True)
+        if not log.f:
+            log.open(os.path.join(out, "builder.log"))
+        try:
+            gen = lift.ensure_lift(kit, inst, work, PYTHON, log=log)
+        except (toolchain.ToolchainError, KitError) as e:   # the lift's Python packages; a kit without manifests
+            return log.fail(EXIT_REFUSED, "lift", e)
+
+        step = "compile"
+        obj_dir = guest.obj_dir_for(work, lift.lift_key(inst.sha1, kit), kit, a.guest_debug)
+        log(f"compile: {a.jobs} jobs ({a.jobs_from}), objects in {obj_dir}")
+        rep = guest.compile_guest(kit, tc, gen, obj_dir, a.jobs, a.guest_debug, log=log)
+        how = "with -g: --guest-debug" if a.guest_debug else "without -g; --guest-debug keeps it"
+        log(f"compile: {rep.compiled} compiled, {rep.reused} reused in {rep.seconds:.0f}s ({how})")
+
+        step = "link"
+        lr = link.link_nro(kit, tc, rep.objs, work)
+        log(f"link: {lr.seconds:.0f}s, .text sha256 {lr.text_sha256}")
+        log(f"nro: {lr.nro} ({os.path.getsize(lr.nro)} bytes{'' if lr.changed else ', the same as the last build'})")
+
+        step = "stage"
+        sd = os.path.join(kit.root, "sd")
+        src = stage.StageSources(install=inst, nro=lr.nro, shaders=os.path.join(sd, "shaders"), misc=sd,
+                                 var7h=os.path.join(sd, "7thHeaven.var"))
+        stage.stage_sd(src, out, languages=a.languages, copy=a.copy,
+                       log=lambda m: log(m if m.startswith("stage:") else "stage: " + m))
+
+        step = "ftp"
+        if a.ftp:
+            host, port = a.ftp
+            log(f"ftp: pushing {out}/sd and {out}/sd-seed to {host}:{port}"
+                + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
+            with contextlib.redirect_stdout(_LineWriter(log)):
+                sr = ftp.push(out, host, port, reseed=a.reseed)
+            log(f"ftp: {sr.uploaded} uploaded, {sr.skipped} unchanged, {sr.kept} seed files kept")
+        else:
+            log(f"ftp: not asked: copy {out}/sd and {out}/sd-seed to the SD card's root (seed files only where the "
+                "card has none), or pass --ftp HOST:PORT")
+    except BUILD_ERRORS as e:
+        return log.fail(EXIT_BUILD, step, e)
+    except OSError as e:   # a file the build reads or writes; the FTP connection (refused, timed out, reset)
+        return log.fail(EXIT_BUILD, step, _oserror(e))
+    except EOFError:   # ftplib: the server closed the connection
+        return log.fail(EXIT_BUILD, step, "the FTP server closed the connection")
+    log(f"done in {time.time() - t0:.0f}s: {out}")
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())
