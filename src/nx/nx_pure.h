@@ -112,6 +112,19 @@ int nx_nextload_parse(const char *text, uint64_t *tick, nx_next *t);
 /* "none", "launcher", "play" or "hbmenu" ("?" for anything else). */
 const char *nx_next_name(nx_next t);
 
+/* ---- M4a: the TLS spike (bring-up, ruling M4a-R4) ----
+ * One HTTPS GET as the bring-up's tls_check.c saw it: curl's code (CURLcode), the HTTP status, the body's size and
+ * its first bytes (head: at most 15, NUL-ended; empty for no body). */
+typedef struct { int curl_code; long http; size_t bytes; char head[16]; } nx_tls_result;
+
+/* 1 for PASS, 0 for FAIL; why (n bytes, may be NULL) says why for the log line.
+ * expect_refused 0: success expected, curl 0, http 200, bytes > 0, and head[0] one of expect_first (a set of
+ * accepted first characters, "<" or "{["; NULL or "" accepts any).
+ * expect_refused 1: the server's certificate must be refused, curl 60 (CURLE_PEER_FAILED_VERIFICATION) or 35
+ * (CURLE_SSL_CONNECT_ERROR). curl 0 there fails with "certificate verification is off"; any other code proves no
+ * refusal (the request never reached the handshake) and fails too. */
+int nx_tls_verdict(const nx_tls_result *r, const char *expect_first, int expect_refused, char *why, size_t n);
+
 #ifdef __cplusplus
 }
 #endif

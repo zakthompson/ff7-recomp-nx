@@ -11,6 +11,8 @@
 //   pad            the game's path, ff7_platform_pad_state (nx_pad_to_xinput + ff7_pad_finish), checked against
 //                  the raw HID buttons on every face-button press
 //   display/focus  every operation-mode change, window-size change and focus step (park/resume), logged
+//   tls            with FF7NX_TLS libnx or mbedtls (M4a's TLS spike, tls_check.c), before the loop starts: three HTTPS
+//                  GETs with certificate checks on, one [check] line each (up to about 100 s with no network)
 //   exit           Plus (or the system's exit request): "bringup done", then atexit closes the audio, releases the
 //                  guest window and restores the heap
 // Every step goes to sdmc:/ff7-recomp-nx/logs/nx.log. Lines a script can judge start "[check] PASS" or
@@ -45,6 +47,7 @@
 #include "nx_log.h"
 #include "nx_pad_map.h"
 #include "nx_startup.h"
+#include "tls_check.h"
 
 // bgfx's Vulkan start-up trace (patches/bgfx/0004, extended to NX by 0011): in release builds the renderer's
 // BX_TRACE lines and failed BX_WARN checks go to this in-memory buffer, not to the callback below.
@@ -93,14 +96,19 @@ __attribute__((format(printf, 2, 3))) bool check(bool ok, const char *fmt, ...)
     return ok;
 }
 
-__attribute__((format(printf, 1, 2))) void info(const char *fmt, ...)
+void vinfo(const char *fmt, va_list ap)
 {
     char text[480];
+    vsnprintf(text, sizeof text, fmt, ap);
+    nx_logf("[check] INFO %s", text);
+}
+
+__attribute__((format(printf, 1, 2))) void info(const char *fmt, ...)
+{
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(text, sizeof text, fmt, ap);
+    vinfo(fmt, ap);
     va_end(ap);
-    nx_logf("[check] INFO %s", text);
 }
 
 uint64_t us_since(uint64_t t0) { return (armGetSystemTick() - t0) * 1000000 / armGetSystemTickFreq(); }
@@ -509,6 +517,24 @@ void hid_names(u64 b, char *out, size_t n)
 
 }  // namespace
 
+// The [check] helpers for the C checks (tls_check.c): counted in the summary like main's own lines.
+extern "C" int bringup_check(int ok, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vcheck(ok != 0, fmt, ap);
+    va_end(ap);
+    return ok != 0;
+}
+
+extern "C" void bringup_info(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vinfo(fmt, ap);
+    va_end(ap);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc, (void)argv;
@@ -599,6 +625,14 @@ int main(int argc, char **argv)
     unsigned op_changes = 0, size_changes = 0, parks = 0, resumes = 0;
     u64 park_tick = 0, prev_iter = 0;
     unsigned gaps = 0;
+
+#ifdef FF7NX_TLS_CHECK
+    // M4a's TLS spike (FF7NX_TLS): after the display checks, before the loop (the loop's per-second counts start after)
+    bringup_tls_check();
+    nx_heap_log_usage();
+#else
+    nx_logf("bringup: tls: not built in (FF7NX_TLS=off)");
+#endif
 
     info("now: press A, B, X and Y (red, green, blue, white), hold Y for the tone, dock and undock, HOME for 5 s and "
          "back, then Plus");

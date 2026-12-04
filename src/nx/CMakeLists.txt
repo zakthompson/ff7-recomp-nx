@@ -56,12 +56,44 @@ target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
 add_library(nx_thread_detach OBJECT nx_thread_detach.c)
 target_compile_options(nx_thread_detach PRIVATE -O1 -g -Wall -Werror)
 
+# The build's version (git describe), for the game NRO and the bring-up: FFNx's pipeline cache key
+# (src/ffnx_port/pipeline_cache.cpp: a cache written by another build is not reused), the NRO's version, and the
+# bring-up's TLS lines. The NACP field holds 15 characters: a longer describe (v2.0.10-64-g79f24b4) gives the NACP its
+# abbreviated hash alone. Read at configure time (touch this file for a fresh one).
+option(FF7NX_BRINGUP "Build the bring-up NRO (console platform checks)" OFF)
+if(FF7NX_GAME OR FF7NX_BRINGUP)
+  execute_process(COMMAND git -C "${FF7_ROOT}" describe --tags --always --dirty
+                  OUTPUT_VARIABLE FF7NX_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_QUIET)
+  if(_rc OR NOT FF7NX_VERSION)
+    message(FATAL_ERROR "git describe failed in ${FF7_ROOT}: the NRO needs its version (FF7NX_VERSION)")
+  endif()
+  string(LENGTH "${FF7NX_VERSION}" _len)
+  if(_len GREATER 15)
+    execute_process(COMMAND git -C "${FF7_ROOT}" describe --always --dirty --abbrev=7 --exclude=*
+                    OUTPUT_VARIABLE FF7NX_NACP_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
+  else()
+    set(FF7NX_NACP_VERSION "${FF7NX_VERSION}")
+  endif()
+  message(STATUS "ff7-recomp-nx: version ${FF7NX_VERSION} (NACP ${FF7NX_NACP_VERSION})")
+endif()
+
 # ff7nx-bringup (tools/nx/build_switch2.sh --bringup): tests/nx/bringup/main.cpp, the console bring-up: nx_startup,
 # the guest window (1 GB committed and checked), the core mask, audren, bgfx Vulkan on OunceVK (FF7_BGFX_RENDERERS=nx,
 # cmake/bgfx.cmake) on ff7_platform_window, the game's pad path, display and focus. Its own main, so no nx_game_main.
 # It does not link ff7_core (the lift is ~146 MB of .text): nx_bringup_rt compiles only the runtime files the
 # platform layer needs, so nx_game_platform resolves against them with no cycle.
-option(FF7NX_BRINGUP "Build the bring-up NRO (console platform checks)" OFF)
+#
+# FF7NX_TLS (bring-up only): M4a's TLS spike (ruling M4a-R4), tests/nx/bringup/tls_check.c, three HTTPS GETs with
+# certificate checks. off: not built in. libnx (--bringup): route 1, devkitPro's switch-curl 7.69.1 and zlib from the
+# Switch 1 portlibs, TLS by the system's ssl service; their include path is given to tls_check.c alone.
+# mbedtls (--bringup-tls2): route 2, build/curl-switch2 (tools/build_curl_switch2.sh: curl 8.14.1, mbedTLS 2.28.10,
+# zlib 1.3.1) and a romfs holding its cacert.pem; the NRO is ff7nx-bringup-tls2.nro, so both routes can sit on the
+# card at once. PROVISIONAL until Q-M4a-2 picks the route (the loser's branch is then deleted).
+set(FF7NX_TLS "off" CACHE STRING "bring-up TLS spike: off | libnx | mbedtls")
+set_property(CACHE FF7NX_TLS PROPERTY STRINGS off libnx mbedtls)
+if(NOT FF7NX_TLS MATCHES "^(off|libnx|mbedtls)$")
+  message(FATAL_ERROR "FF7NX_TLS must be off, libnx or mbedtls, not '${FF7NX_TLS}'")
+endif()
 if(FF7NX_BRINGUP)
   if(NOT TARGET bgfx)
     include("${FF7_ROOT}/cmake/bgfx.cmake")
@@ -79,14 +111,51 @@ if(FF7NX_BRINGUP)
   target_compile_definitions(nx_bringup_rt PUBLIC ${FF7_GUEST_DEFS})
   target_compile_options(nx_bringup_rt PRIVATE -O1 -g -Wall -Wno-unused-function -Wno-unused-but-set-variable)
   add_executable(ff7nx-bringup "${FF7_ROOT}/tests/nx/bringup/main.cpp" $<TARGET_OBJECTS:nx_entry> $<TARGET_OBJECTS:nx_thread_detach>)
+  target_include_directories(ff7nx-bringup PRIVATE "${FF7_ROOT}/tests/nx/bringup")
   target_compile_options(ff7nx-bringup PRIVATE -O1 -g -Wall -Werror)
   # order matters for static archives: nx_game_platform before what it calls (nx_bringup_rt, nx_platform)
   target_link_libraries(ff7nx-bringup PRIVATE nx_game_platform nx_bringup_rt nx_platform bgfx m)
   set_target_properties(ff7nx-bringup PROPERTIES SUFFIX ".elf")
-  nx_generate_nacp(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ff7nx-bringup.nacp"
-                   NAME "ff7-recomp-nx bring-up" AUTHOR "ff7-recomp-nx" VERSION "0.2.0")
-  nx_create_nro(ff7nx-bringup NACP "${CMAKE_CURRENT_BINARY_DIR}/ff7nx-bringup.nacp"
-                OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ff7nx-bringup.nro")
+  set(_bringup_nro ff7nx-bringup)
+  set(_bringup_name "ff7-recomp-nx bring-up")
+  set(_bringup_romfs)
+  if(NOT FF7NX_TLS STREQUAL "off")
+    set(_tls_c "${FF7_ROOT}/tests/nx/bringup/tls_check.c")
+    if(FF7NX_TLS STREQUAL "libnx")
+      set(_tls_dir "${DEVKITPRO}/portlibs/switch")
+      set(_tls_libs "${_tls_dir}/lib/libcurl.a" "${_tls_dir}/lib/libz.a")
+      set(_tls_def FF7NX_TLS_ROUTE_LIBNX)
+    else()
+      set(_tls_dir "${FF7_ROOT}/build/curl-switch2")
+      set(_tls_libs)
+      foreach(_lib curl mbedtls mbedx509 mbedcrypto z)
+        list(APPEND _tls_libs "${_tls_dir}/lib/lib${_lib}.a")
+      endforeach()
+      set(_tls_def FF7NX_TLS_ROUTE_MBEDTLS)
+      set(_bringup_nro ff7nx-bringup-tls2)
+      set(_bringup_name "ff7-recomp-nx bring-up TLS2")
+      set(_bringup_romfs ROMFS "${_tls_dir}/romfs")
+      if(NOT EXISTS "${_tls_dir}/romfs/cacert.pem")
+        message(FATAL_ERROR "FF7NX_TLS=mbedtls: ${_tls_dir}/romfs/cacert.pem is missing (bash tools/build_curl_switch2.sh)")
+      endif()
+    endif()
+    foreach(_lib ${_tls_libs})
+      if(NOT EXISTS "${_lib}")
+        message(FATAL_ERROR "FF7NX_TLS=${FF7NX_TLS}: ${_lib} is missing")
+      endif()
+    endforeach()
+    message(STATUS "ff7nx-bringup: TLS spike route ${FF7NX_TLS}: ${_tls_libs}")
+    target_sources(ff7nx-bringup PRIVATE "${_tls_c}")
+    # the route's curl headers for tls_check.c alone (the Switch 1 portlibs also hold an mbedTLS and zlib)
+    set_source_files_properties("${_tls_c}" PROPERTIES INCLUDE_DIRECTORIES "${_tls_dir}/include"
+                                COMPILE_DEFINITIONS "${_tls_def};FF7NX_VERSION=\"${FF7NX_VERSION}\"")
+    target_compile_definitions(ff7nx-bringup PRIVATE FF7NX_TLS_CHECK)
+    target_link_libraries(ff7nx-bringup PRIVATE ${_tls_libs})
+  endif()
+  nx_generate_nacp(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${_bringup_nro}.nacp"
+                   NAME "${_bringup_name}" AUTHOR "ff7-recomp-nx" VERSION "0.2.0")
+  nx_create_nro(ff7nx-bringup NACP "${CMAKE_CURRENT_BINARY_DIR}/${_bringup_nro}.nacp" ${_bringup_romfs}
+                OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${_bringup_nro}.nro")
 endif()
 
 # ff7-recomp-nx (tools/nx/build_switch2.sh --game): the game NRO. nx_main.c's main (nx_startup, the game files check,
@@ -99,23 +168,7 @@ if(FF7NX_GAME)
   if(NOT FF7_AUDIO_OUT STREQUAL "audren")
     message(FATAL_ERROR "FF7NX_GAME needs FF7_AUDIO_OUT=audren, not '${FF7_AUDIO_OUT}' (the console would play no sound)")
   endif()
-  # The build's version (git describe): FFNx's pipeline cache key (src/ffnx_port/pipeline_cache.cpp: a cache written by
-  # another build is not reused) and the NRO's version. The NACP field holds 15 characters: a longer describe
-  # (v2.0.10-64-g79f24b4) gives the NACP its abbreviated hash alone.
-  execute_process(COMMAND git -C "${FF7_ROOT}" describe --tags --always --dirty
-                  OUTPUT_VARIABLE FF7NX_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_QUIET)
-  if(_rc OR NOT FF7NX_VERSION)
-    message(FATAL_ERROR "git describe failed in ${FF7_ROOT}: the game NRO needs its version (FF7NX_VERSION)")
-  endif()
-  string(LENGTH "${FF7NX_VERSION}" _len)
-  if(_len GREATER 15)
-    execute_process(COMMAND git -C "${FF7_ROOT}" describe --always --dirty --abbrev=7 --exclude=*
-                    OUTPUT_VARIABLE FF7NX_NACP_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
-  else()
-    set(FF7NX_NACP_VERSION "${FF7NX_VERSION}")
-  endif()
-  message(STATUS "ff7-recomp-nx: version ${FF7NX_VERSION} (NACP ${FF7NX_NACP_VERSION})")
-  # on the files that read it: a new commit recompiles these, not all of FFNx. ff7_savestate.c: a save state's build id
+  # The version (FF7NX_VERSION, above) on the files that read it: a new commit recompiles these, not all of FFNx. ff7_savestate.c: a save state's build id
   # (the version and a hash of the NRO's code; a state from another build is refused, M3 Task 6); nx_stub_launcher.c:
   # the launcher's title line
   set_property(SOURCE "${FF7_ROOT}/src/ffnx_port/pipeline_cache.cpp" "${FF7_ROOT}/src/host/ff7_savestate.c"

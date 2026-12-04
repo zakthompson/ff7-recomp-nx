@@ -218,3 +218,67 @@ const char *nx_next_name(nx_next t)
     default: return "?";
     }
 }
+
+/* ---- M4a: the TLS spike's verdict on one GET ---- */
+#define NX_CURLE_SSL_CONNECT_ERROR 35
+#define NX_CURLE_PEER_FAILED_VERIFICATION 60
+
+/* The body's first bytes for the log, printable: at most 5, anything else shown as '.'. */
+static void tls_head_text(const nx_tls_result *r, char out[6])
+{
+    size_t len = strnlen(r->head, sizeof r->head);
+    if (len > r->bytes) len = r->bytes;
+    if (len > 5) len = 5;
+    for (size_t i = 0; i < len; i++) {
+        const unsigned char c = (unsigned char)r->head[i];
+        out[i] = c >= 0x20 && c < 0x7f ? (char)c : '.';
+    }
+    out[len] = 0;
+}
+
+int nx_tls_verdict(const nx_tls_result *r, const char *expect_first, int expect_refused, char *why, size_t n)
+{
+    char sink[8], head[6];
+    if (!why || n == 0) why = sink, n = sizeof sink;   /* the verdict alone is wanted */
+    if (!r) {
+        snprintf(why, n, "no result");
+        return 0;
+    }
+    if (expect_refused) {
+        if (r->curl_code == NX_CURLE_PEER_FAILED_VERIFICATION || r->curl_code == NX_CURLE_SSL_CONNECT_ERROR) {
+            snprintf(why, n, "the certificate was refused as expected (curl %d)", r->curl_code);
+            return 1;
+        }
+        if (r->curl_code == 0) {
+            snprintf(why, n, "certificate verification is off: the expired certificate was accepted (http %ld)",
+                     r->http);
+            return 0;
+        }
+        snprintf(why, n, "expected a refusal (curl 60 or 35), got curl %d: the handshake was never judged",
+                 r->curl_code);
+        return 0;
+    }
+    if (r->curl_code != 0) {
+        snprintf(why, n, "curl %d, expected 0", r->curl_code);
+        return 0;
+    }
+    if (r->http != 200) {
+        snprintf(why, n, "http %ld, expected 200", r->http);
+        return 0;
+    }
+    if (r->bytes == 0) {
+        snprintf(why, n, "empty body");
+        return 0;
+    }
+    if (r->head[0] == 0) {   /* strchr would match the set's terminator */
+        snprintf(why, n, "the body starts with a NUL byte");
+        return 0;
+    }
+    tls_head_text(r, head);
+    if (expect_first && expect_first[0] && !strchr(expect_first, r->head[0])) {
+        snprintf(why, n, "the body starts \"%s\", expected one of \"%s\" first", head, expect_first);
+        return 0;
+    }
+    snprintf(why, n, "the body starts \"%s\"", head);
+    return 1;
+}

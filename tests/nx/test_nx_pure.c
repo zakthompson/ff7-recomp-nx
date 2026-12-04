@@ -894,6 +894,52 @@ static int test_quickmenu_masks_pad(void)
     return 0;
 }
 
+/* M4a TLS spike (bring-up): the verdict on one HTTPS GET */
+static nx_tls_result tls_res(int code, long http, size_t bytes, const char *head)
+{
+    nx_tls_result r;
+    memset(&r, 0, sizeof r);
+    r.curl_code = code, r.http = http, r.bytes = bytes;
+    if (head) snprintf(r.head, sizeof r.head, "%s", head);
+    return r;
+}
+
+static int test_tls_verdict(void)
+{
+    char why[160];
+    nx_tls_result r = tls_res(0, 200, 5000, "<?xml");
+    CHECK(nx_tls_verdict(&r, "<", 0, why, sizeof why) == 1);
+    r = tls_res(0, 200, 12, "{\"a\"");
+    CHECK(nx_tls_verdict(&r, "{[", 0, why, sizeof why) == 1);
+    r = tls_res(0, 200, 5, "[1,2]");
+    CHECK(nx_tls_verdict(&r, "{[", 0, why, sizeof why) == 1);
+    r = tls_res(0, 200, 900, "<html");                   /* a sign-in or error page, not the JSON */
+    CHECK(nx_tls_verdict(&r, "{[", 0, why, sizeof why) == 0);
+    CHECK(strstr(why, "<html") != NULL);
+    r = tls_res(0, 200, 0, "");                          /* 0 bytes */
+    CHECK(nx_tls_verdict(&r, "<", 0, why, sizeof why) == 0);
+    r = tls_res(0, 404, 120, "<?xml");                   /* not 200 */
+    CHECK(nx_tls_verdict(&r, "<", 0, why, sizeof why) == 0);
+    r = tls_res(60, 0, 0, "");                           /* a refusal where success was expected */
+    CHECK(nx_tls_verdict(&r, "<", 0, why, sizeof why) == 0);
+    CHECK(strstr(why, "curl 60") != NULL);
+    /* refusal expected (expired.badssl.com) */
+    r = tls_res(60, 0, 0, "");                           /* CURLE_PEER_FAILED_VERIFICATION */
+    CHECK(nx_tls_verdict(&r, NULL, 1, why, sizeof why) == 1);
+    r = tls_res(35, 0, 0, "");                           /* CURLE_SSL_CONNECT_ERROR */
+    CHECK(nx_tls_verdict(&r, NULL, 1, why, sizeof why) == 1);
+    r = tls_res(0, 200, 600, "<!DOC");
+    CHECK(nx_tls_verdict(&r, NULL, 1, why, sizeof why) == 0);
+    CHECK(strstr(why, "verification is off") != NULL);
+    r = tls_res(6, 0, 0, "");                            /* CURLE_COULDNT_RESOLVE_HOST proves no refusal */
+    CHECK(nx_tls_verdict(&r, NULL, 1, why, sizeof why) == 0);
+    /* no why buffer, and a NULL result */
+    r = tls_res(0, 200, 5000, "<?xml");
+    CHECK(nx_tls_verdict(&r, "<", 0, NULL, 0) == 1);
+    CHECK(nx_tls_verdict(NULL, "<", 0, why, sizeof why) == 0);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -933,6 +979,7 @@ int main(void)
     fails += test_exit_target();
     fails += test_nextload_roundtrip();
     fails += test_next_name();
+    fails += test_tls_verdict();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }

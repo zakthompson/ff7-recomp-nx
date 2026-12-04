@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Build ff7-recomp-nx for Switch 2 with devkitA64 + libounce (needs $DEVKITPRO, default /opt/devkitpro).
-# usage: bash tools/nx/build_switch2.sh --core | --bringup | --game
+# usage: bash tools/nx/build_switch2.sh --core | --bringup | --bringup-tls2 | --game
 #   --core      the engine core and the lifted game as static libraries (compile only, nothing linked)
 #   --bringup   the bring-up NRO (tests/nx/bringup: nx_startup, the guest window, cores, audren, bgfx Vulkan on
-#               OunceVK, pad, display and focus checks): build/nx-bringup/ff7nx-bringup.nro, and its ELF
+#               OunceVK, pad, display and focus checks, and M4a's TLS spike by route 1, -DFF7NX_TLS=libnx: the Switch 1
+#               portlibs' curl over the system's ssl service): build/nx-bringup/ff7nx-bringup.nro, and its ELF
 #               ff7nx-bringup.elf next to it
+#   --bringup-tls2  the same NRO with the TLS spike by route 2 (-DFF7NX_TLS=mbedtls: curl 8.14.1 + mbedTLS and a romfs
+#               CA bundle, from tools/build_curl_switch2.sh, which runs first when build/curl-switch2 is missing):
+#               build/nx-bringup-tls2/ff7nx-bringup-tls2.nro and ff7nx-bringup.elf. PROVISIONAL until Q-M4a-2.
 #   --game      the game NRO (the lift, the engine core, FFNx, bgfx Vulkan on OunceVK, src/nx's main):
 #               build/nx-game/ff7-recomp-nx.nro, its ELF ff7-recomp-nx.elf and link map ff7-recomp-nx.map next to it;
 #               prints the ELF's .text and .bss, the NRO's size and the link time. Icon: docs/images/icon.svg
@@ -18,11 +22,12 @@ for a in "$@"; do
   case "$a" in
     --core) MODE=core ;;
     --bringup) MODE=bringup ;;
+    --bringup-tls2) MODE=bringup-tls2 ;;
     --game) MODE=game ;;
-    *) echo "usage: $0 --core | --bringup | --game" >&2; exit 64 ;;
+    *) echo "usage: $0 --core | --bringup | --bringup-tls2 | --game" >&2; exit 64 ;;
   esac
 done
-[ -n "$MODE" ] || { echo "usage: $0 --core | --bringup | --game" >&2; exit 64; }
+[ -n "$MODE" ] || { echo "usage: $0 --core | --bringup | --bringup-tls2 | --game" >&2; exit 64; }
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 TC="$DEVKITPRO/libounce/cmake/Switch2.cmake"
 [ -f "$TC" ] || { echo "error: $TC not found (install devkitPro with libounce; set DEVKITPRO)" >&2; exit 1; }
@@ -35,12 +40,21 @@ case "$MODE" in
     # -k 0: report every failing file, not just the first.
     cmake --build "$OUT" -- -k 0
     echo "== nx-$MODE built: $OUT" ;;
-  bringup)
+  bringup|bringup-tls2)
+    TLS=libnx; NRO="$OUT/ff7nx-bringup.nro"
+    if [ "$MODE" = bringup-tls2 ]; then
+      TLS=mbedtls; NRO="$OUT/ff7nx-bringup-tls2.nro"
+      C2="$ROOT/build/curl-switch2"
+      if [ ! -f "$C2/lib/libcurl.a" ] || [ ! -f "$C2/romfs/cacert.pem" ]; then
+        echo "== $C2 is missing: tools/build_curl_switch2.sh first"
+        bash "$ROOT/tools/build_curl_switch2.sh"
+      fi
+    fi
+    echo "== nx-$MODE: TLS spike route FF7NX_TLS=$TLS"
     cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
-      -DFF7NX_BRINGUP=ON -DFF7_BGFX_RENDERERS=nx -DFF7_AUDIO_OUT=audren
+      -DFF7NX_BRINGUP=ON -DFF7_BGFX_RENDERERS=nx -DFF7_AUDIO_OUT=audren -DFF7NX_TLS="$TLS"
     # only the NRO and what it links (not the lifted game)
     cmake --build "$OUT" --target ff7nx-bringup_nro -- -k 0
-    NRO="$OUT/ff7nx-bringup.nro"
     [ -f "$NRO" ] || { echo "error: $NRO was not made" >&2; exit 1; }
     echo "== nx-$MODE built: $NRO ($(wc -c <"$NRO" | tr -d ' ') bytes)" ;;
   game)
