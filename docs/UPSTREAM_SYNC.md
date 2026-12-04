@@ -90,8 +90,8 @@ commit), **port in M4b** (a launcher item for the Switch launcher, by hand), **s
 | `932c841` | android-only | Second screen: `BattleHud`, `CompanionView`, `GameActivity`; README, images | skipped |
 | `5e7234a` 2.0.21 | android-only | Second screen: `CompanionView` button sizes | skipped |
 
-Skipped by decision: **librashader** (RetroArch `.slangp` presets, 2.0.18, #114), Zak 2026-12-03. It is a Rust
-library with no Horizon build; revisit if it ever builds for Horizon.
+Skipped by decision: **librashader** (RetroArch `.slangp` presets, 2.0.18, #114): Claude's ruling at planning; Zak
+OK'd 2026-12-04. It is a Rust library with no Horizon build; revisit if it ever builds for Horizon.
 
 Follow-ups of this sync:
 - `patches/bgfx` renamed our two patches `nx-0001-static-vulkan`, `nx-0002-vulkan-startup-traces` (`3d55745`), since

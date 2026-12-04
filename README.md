@@ -9,7 +9,6 @@ Switch 2 first, then the Switch 1.
 **Status: in development, not playable yet.** The M0-M1 foundation (base-offset guest memory and a
 macOS headless runner) is in progress.
 
-- The Android app lives upstream: <https://github.com/bhuiyah/ff7-recomp-android>.
 - Second-screen/companion features are dropped in this fork.
 - Apart from the `tools/env.sh` variables under "Building the APK", the text below is the upstream
   README: the Android build and tools it names (`build_all.sh`, `refresh_manifests.sh`, the APK)

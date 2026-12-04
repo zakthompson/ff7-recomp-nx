@@ -539,8 +539,8 @@ Classification (the executor records it in UPSTREAM_SYNC as one row per class):
 - [ ] **Step 5:** Update `docs/UPSTREAM_SYNC.md`:
   - "Last upstream commit reviewed: `5e7234a` (2.0.21)";
   - the table above, with a status per row (picked, port in M4b, skipped);
-  - a "Skipped by decision" line: librashader, Zak 2026-12-03, revisit if it ever builds for
-    Horizon;
+  - a "Skipped by decision" line: librashader, Claude's ruling at planning; Zak OK'd 2026-12-04,
+    revisit if it ever builds for Horizon;
   - under Procedure: bgfx patches follow the same `NNNN-`/`nx-NNNN-` rule as pcrecomp.
 - [ ] **Step 6:** Run `bash tools/nx_check.sh --full`, alone (M4a-R16). Expected: all steps pass.
   Build `--game`, then queue **Q-M4a-3** (the synced engine):

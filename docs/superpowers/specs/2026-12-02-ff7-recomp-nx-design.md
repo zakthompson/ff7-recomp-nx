@@ -470,7 +470,8 @@ passes (curl + mbedTLS with a romfs bundle also passed). The launcher writes `FF
 4. **Memory on Switch 1:** heavy texture mods may not fit. The launcher warns from the
    profile's texture size.
 5. **Loader support for relaunch** (`envSetNextLoad`) on Switch 2's HBLauncher. Play and every
-   quit to the launcher rest on it (§6.4). It is retired by M4a's first console check.
+   quit to the launcher rest on it (§6.4). Retired 2026-12-03 by M4a's first console check
+   (Q-M4a-1): the Switch 2's loader honoured the next load both ways, relaunching in about 3.7 s.
 6. **switch-mesa GLES differences** from Android drivers in FFNx's shaders.
 7. **Steam protocol drift:** pin to the protobufs JavaSteam's version uses.
 
