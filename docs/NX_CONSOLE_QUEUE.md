@@ -79,7 +79,7 @@ Decides how HTTPS works inside our libounce NRO (ruling M4a-R4), for M4b's mod c
 Code resting on it is marked `PROVISIONAL until Q-M4a-2` (`src/nx/CMakeLists.txt` `FF7NX_TLS`,
 `tools/nx/build_switch2.sh --bringup-tls2`, `tools/build_curl_switch2.sh`).
 
-- **Builds:** `v2.0.10-140-g63d7709`, two bring-up NROs (not the game NRO: Q-M4a-1's
+- **Builds:** `v2.0.10-142-g89e72c3`, two bring-up NROs (not the game NRO: Q-M4a-1's
   `/switch/ff7-recomp-nx/` is left alone, so both checks can run in one session, in either order):
   - route 1 (devkitPro's switch-curl 7.69.1 over the system's `ssl` service and its CA store):
     `build/nx-bringup/ff7nx-bringup.nro` → `sdmc:/switch/ff7nx-bringup/ff7nx-bringup.nro`
@@ -90,15 +90,18 @@ Code resting on it is marked `PROVISIONAL until Q-M4a-2` (`src/nx/CMakeLists.txt
 - **env.txt:** none. The bring-up reads env.txt but ignores `FF7NX_RELAUNCH`, so whatever Q-M4a-1 left in it
   does not matter.
 - **Zak's steps** (Wi-Fi connected; start each launch by holding R on a game, title takeover, as usual):
-  1. Start "ff7-recomp-nx bring-up" from hbmenu. The TLS check runs before the bring-up's first frame: the
-     screen stays as it is for a few seconds (up to about 2 minutes if the network is down). Don't press HOME
-     meanwhile (the applet pump waits for the GETs). When the colours start to cycle, press +. hbmenu shows.
+  1. Start "ff7-recomp-nx bring-up" from hbmenu. Five HTTPS GETs run before the bring-up's first frame: the
+     screen stays as it is, normally for a few seconds (at most 5 x 30 s plus the system's name lookups). Don't
+     press HOME meanwhile (the applet pump waits for the GETs). When the colours start to cycle, press +. hbmenu
+     shows.
   2. Start "ff7-recomp-nx bring-up TLS2" the same way, wait for the colours, press +.
+  - If either run shows an error dialog or crashes (route 1 links a library built for libnx into libounce, so a
+    crash is a possible outcome), dismiss it, note which run and what it said, and still do the other run.
 - **What Zak should see:** nothing to judge on screen: a still screen, then the colour cycle, then hbmenu after +.
 - **Log lines Claude reads** (`logs/nx.log`, one `==== nx boot ====` block per launch):
   - the route: `[check] INFO tls: route libnx-ssl, libcurl/7.69.1 …` (route 1) and
     `[check] INFO tls: route mbedtls, libcurl/8.14.1 mbedTLS/2.28.10 zlib/1.3.1` (route 2), then
-    `bringup: tls: build v2.0.10-140-g63d7709; 3 GETs, VERIFYPEER 1, VERIFYHOST 2, …`;
+    `bringup: tls: build v2.0.10-142-g89e72c3; 5 GETs, VERIFYPEER 1, VERIFYHOST 2, NOSIGNAL 1, …`;
   - the init rcs: `[check] INFO tls: socketInitializeDefault rc 0x0`,
     `[check] INFO tls: nifmInitialize(NifmServiceType_User) rc 0x0`,
     `bringup: tls: internet connection rc 0x0: type 1 (1 Wi-Fi, 2 Ethernet), strength N, status 4 (4 connected)`;
@@ -106,21 +109,31 @@ Code resting on it is marked `PROVISIONAL until Q-M4a-2` (`src/nx/CMakeLists.txt
     `[check] INFO tls: csrngInitialize rc 0x0`; then
     `[check] INFO tls: curl_global_init(CURL_GLOBAL_DEFAULT) rc 0 (No error…)` (route 1's carries its libnx
     backend's own `ssl`/csrng/nifm init);
-  - three lines per route, expected:
+  - five lines per route, expected:
     `[check] PASS tls catalog: curl 0 http 200 ~119709 bytes in N ms (the body starts "<?xml")`,
-    `[check] PASS tls setups: curl 0 http 200 ~3776 bytes in N ms (the body starts "{.  "")`,
-    `[check] PASS tls expired: curl 60 http 0 0 bytes in N ms (the certificate was refused as expected (curl 60))`
-    (curl 35 also passes for `expired`);
+    `[check] PASS tls setups: curl 0 http 200 ~3776 bytes in N ms (the body starts "{.  "")`, then three
+    refusals, one per part of certificate checking (libnx `ssl` has separate DateCheck, PeerCa and HostName
+    bits):
+    `[check] PASS tls expired: curl 60 http 0 0 bytes in N ms (the certificate was refused as expected (curl 60))`,
+    the same for `tls untrusted` (untrusted-root.badssl.com: the chain) and `tls wronghost` (wrong.host.badssl.com:
+    the host name). curl 35 also passes for a refusal;
   - each GET's detail line `bringup: tls <name>: <curl's text>; N redirect(s), last URL …; ssl verify result N;
     first bytes "…"` (catalog: 1 redirect, last URL on `release-assets.githubusercontent.com`), then
     `bringup: tls: done in N ms; curl, nifm and sockets closed again`;
   - the summary `[check] summary: N PASS, 0 FAIL` (any FAIL is listed under it).
-- **Decision (M4a-R4):** route 1 if its three `tls` lines PASS; else route 2 if its three PASS; else stop and
-  ask Zak. Then Task 3 Step 7 (spec §6.6/§6.7, delete the losing route, NX_NOTES "TLS (M4a)").
-- **Failed means:** a `[check] FAIL tls …` line. `tls expired` failing with `certificate verification is off`
-  means that route accepted an expired certificate. curl 6, 7 or 28 on every GET (with `status` not 4) is the
-  network, not TLS: rerun with Wi-Fi up before judging. Route 2 with curl 77 means the CA bundle did not load
-  from romfs.
+- **Decision (M4a-R4):** route 1 if its five `tls` lines PASS; else route 2 if its five PASS; else stop and ask
+  Zak. Then Task 3 Step 7 (spec §6.6/§6.7, delete the losing route, NX_NOTES "TLS (M4a)"). These outcomes are
+  not a route failure and do not switch to route 2 on their own: rerun that route, or stop and ask Zak:
+  - a network-coded FAIL (curl 6, 7 or 28) on one or more GETs while the others got through;
+  - every GET skipped with `no network: GETs not run` (nifm's status was not 4): rerun with Wi-Fi up;
+  - a refusal-expected GET that FAILs with a code other than 60/35 while its detail line names the certificate
+    (the check did refuse, through another code): Claude reads the curl text and asks Zak before judging.
+- **Failed means:**
+  - a `[check] FAIL tls …` line not covered above. A refusal GET failing with `certificate verification is off`
+    means that route accepted a bad certificate (`expired`: no date check; `untrusted`: no chain check;
+    `wronghost`: no host-name check). Route 2 with curl 77 means the CA bundle did not load from romfs;
+  - a crash or error dialog: no `tls` lines (or not all five) in that run's block, or the next boot's block says
+    `nx: the previous run did not exit cleanly` (with the error report read back). That route fails.
 
 ## Done
 
