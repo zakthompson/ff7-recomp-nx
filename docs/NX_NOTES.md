@@ -184,7 +184,29 @@ before the zip is written:
   M3-R2 passes. Claude restored the card's `FFNx.toml` afterwards (CRT off again).
 - **Ruling (M3-R2, 2026-12-04):** field movie frames (content rate, 66.7 ms at a movie's 15 fps) are left out of
   M3-R2's over-25 ms count: they are the movie's rate, not frame pacing.
-- Q-M4a-4 (the exit test): queued (`docs/NX_CONSOLE_QUEUE.md`).
+- Q-M4a-4 (the exit test): first run failed at Quit to hbmenu (below); re-run queued (`docs/NX_CONSOLE_QUEUE.md`).
+
+**The movie leak at a load (Q-M4a-4's failure, 2026-12-04).** Zak loaded a state during the opening FMV, played on and
+chose Quit to hbmenu: the teardown found 3 threads still running (entry FFmpeg `frame_worker_thread`, made by
+`ff_frame_thread_init` from `ff7_prepare_movie`), and the exit ended in `svcExitProcess` and the system's error
+dialog.
+- Cause: the movie player (FFNx `video/movies.cpp`: FFmpeg's demuxer and decoders, `thread_count` 3) is host state;
+  the game knows of the movie only through its movie object in guest memory. States are saved with no movie playing,
+  so a load during a movie leaves the loaded game with no movie (`global_movie_flag` 0) and a host decoder nobody
+  releases. The teardown did not release movies either.
+- Fix: `patches/ffnx/nx-0014-movie-open-query.patch` adds `ff7r_movie_open()` (the open movie's file, or none; the
+  no-FFmpeg stub has the same). A save-state hook, `ffnx-movie` (`src/ffnx_port/savestate_ffnx.cpp`), releases the
+  open movie before the load with the game's own release (`ff7_release_movie_objects`: `avcodec_free_context` joins
+  the frame threads), logging `[savestate] load: the open movie (<file>) was released first (...)`. A state saved
+  between a movie's prepare and its start loads with none open (logged; the movie ends when the game starts it).
+  `ff7_ffnx_teardown` (`win32_compat.cpp`) releases any movie still open before FFNx's cleanup, logging
+  `[ffnx] teardown: a movie was still open (<file>): released (...)`. That also covers Quit during a movie, which
+  would have failed the same way.
+- Mac tests (FFmpeg build only; the stub's movies end at their first frame): `bash tools/run_headless_mac.sh
+  --ffmpeg --m3 savestate_movie` (a pair: run 1 saves in the field, run 2 presses New Game itself and loads during
+  the opening) and `--ffmpeg --m3 movie_quit` (the teardown during the opening). Before the fix both failed with
+  the movie still open (task threads 7 before and after the load); after it they pass (7 -> 4 after the load, 2
+  after the teardown).
 
 **Interfaces for M4b:**
 - `nx_next nx_launcher_run(void)` (`src/nx/nx_launcher.h`): M4b's borealis launcher replaces

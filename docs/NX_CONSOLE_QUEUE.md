@@ -56,6 +56,19 @@ player's own FF7 and the clean-tree engine kit, staged and pushed over FTP by th
   - the frame lines (`nx: frames: mode M ...`, M3-R2: per mode p99 at most 20 ms and under 1% over 25 ms, field
     movie frames left out by the M4a ruling);
   - `build/m4a-exit/builder.log` from both runs.
+- **First run (2026-12-04, v2.0.10-174-gc26be7e): failed at the last Quit to hbmenu** (the system's "a problem
+  occurred" dialog; nx.log `exit: 3 thread(s) still running -> svcExitProcess`). Zak had loaded a state during the
+  opening FMV; the movie's FFmpeg decoder, which the loaded game no longer knew of, kept its 3 frame threads to the
+  exit. Fixed: a load releases the open movie first, and the teardown releases any movie still open (NX_NOTES "M4a",
+  "The movie leak at a load"). Needs a kit with the fix.
+- **Re-run after the movie-leak fix** (with steps 1-7 above, on the new kit):
+  1. New Game, then load a state during the opening FMV (quick menu, Load state).
+  2. Play briefly, then Quit to hbmenu: hbmenu shows, with no error.
+  3. nx.log shows the movie-release line and no svcExitProcess: ff7.log `[savestate] load: the open movie
+     (...opening.avi) was released first (...)`, and nx.log `teardown done after N ms: K other thread(s) awaited,
+     0 still running` with no `svcExitProcess` line.
+  - Also worth a look (same fix, the teardown half): Quit to hbmenu *during* a field movie. ff7.log
+    `[ffnx] teardown: a movie was still open (...): released (its decoder threads joined)`, and hbmenu with no error.
 - **After:** when it passes, Claude marks spec §9 risk 5 retired (done 2026-12-03 by Q-M4a-1; check it still says
   so) and commits "nx: M4a exit test passed on Switch 2".
 
