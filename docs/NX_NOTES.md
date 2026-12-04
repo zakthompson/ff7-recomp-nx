@@ -70,9 +70,13 @@ lift reads. The Android device is retired, and the NX build has no manifest writ
 - `--exact` compares every byte.
 
 Mac collections are deterministic. A collection with `--keep`, then `--against <that folder>`, gives
-"10 of 10 equal". The committed set dates from 2026-11-09 (the device, e8bd49a) and predates a month of
-FFNx patch changes. Task 5, the upstream sync, refreshes it, so until then `--check` (against the committed
-set) fails at `hooks[0]`.
+"10 of 10 equal". The committed set was collected on the Mac in M4a Task 5 (the upstream sync to 2.0.21),
+replacing the device's set of 2026-11-09 (e8bd49a), which predated 67 FFNx-edit commits: every hook target
+(the fixed shim VAs, 3c927fc), one more hook (0.1.20's `_beginthread` at 0x0068944F), two more data writes,
+and 8 world-map stepped sites in modes 4/4b that no longer step (0.1.23 runs the world map at 60 in the
+120 FPS mode, so their x2 quotients are exact). `--check` against it gives 10 of 10 equal.
+A title run declares only the stepped sites FFNx patches at start-up; a site stepped first in a later mode
+would be missed (none is today: every stepped site in the device's set is in the Mac's or is explained above).
 
 ## TLS (M4a)
 

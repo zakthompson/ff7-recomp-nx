@@ -23,9 +23,8 @@
 #   --keep    keep the temporary folder (manifests, runs, comparisons) even when everything is equal
 #   (no --check/--against)  collect, then copy each manifest that differs over config/ffnx_manifests; when any
 #             changed, prints the re-lift command (the lift reads the manifests).
-# The committed set dates from 2026-11-09 (collected on the Android device at e8bd49a) and predates a month of
-# FFNx patch changes; it is refreshed with this script in M4a Task 5 (the upstream sync). Until then --check
-# fails at hooks[0] (shim VAs, 3c927fc) and on the patches changed since.
+# The committed set was collected with this script in M4a Task 5 (the upstream sync to 2.0.21); --check gives
+# "manifests: 10 of 10 equal to config/ffnx_manifests" against it.
 # A run must reach the title with no crash report (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT) and no timeout (exit 142).
 # One failure after the title is logged and accepted: the title fixture's cursor step alone (exit 3 with no
 # "[nx-test] cursor" line, a double move at 90/120 FPS); any other is refused. FF7_MANIFEST_STRICT=1 requires the
