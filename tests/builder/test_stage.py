@@ -98,3 +98,26 @@ def test_copy_said_once_when_linking_fails(src, tmp_path, monkeypatch, capsys):
     out = go(src, tmp_path)
     assert (out / "sd" / "ff7-recomp-nx" / "game" / "ff7_en.exe").read_bytes() == FAKE_EXE
     assert capsys.readouterr().out.count("stage: copying (the install is on another volume)") == 1
+
+
+@pytest.mark.parametrize("test_mods", [False, True])
+def test_stale_seed_files_removed_from_sd(src, tmp_path, test_mods, capsys):
+    """Seed files an older staging left under sd/ would be pushed owned and overwrite the card's: they are removed."""
+    sd_root = tmp_path / "out" / "sd" / "ff7-recomp-nx"
+    stale = [sd_root / p for p in ("game/FFNx.toml", "boosters.txt", "game/lighting/config.toml", "mods/profile.xml")]
+    for p in stale:
+        write(str(p), b"old")
+    go(src, tmp_path, test_mods=test_mods)
+    for p in stale:
+        assert not p.exists(), p
+    out = capsys.readouterr().out
+    assert f"stage: removed {stale[0]} from sd/ (seed-only now: sd-seed/)" in out
+    assert (tmp_path / "out" / "sd-seed" / "ff7-recomp-nx" / "boosters.txt").read_bytes() != b"old"
+
+
+def test_copy_forces_copies(src, tmp_path, capsys):
+    out = go(src, tmp_path, copy=True)
+    staged = out / "sd" / "ff7-recomp-nx" / "game" / "ff7_en.exe"
+    assert staged.read_bytes() == FAKE_EXE
+    assert os.stat(staged).st_ino != os.stat(src.install.exe).st_ino
+    assert capsys.readouterr().out.count("stage: copying (--copy)") == 1

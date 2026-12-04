@@ -94,7 +94,8 @@ HEXT_SAVE_LATE = "Delay=3000\n6CA3F9 = F9\n"   # the first line is the title: De
 class Copier:
     COPY_NOTE = "stage: copying (the install is on another volume)"
 
-    def __init__(self, log=print):
+    def __init__(self, log=print, copy=False):
+        self.copy = copy   # force copies: no hard link shares an inode with the install
         self.copied = self.unchanged = 0
         self.bytes = 0
         self.linked = 0
@@ -116,8 +117,14 @@ class Copier:
             pass
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         try:
-            os.link(src, dst)
-            self.linked += 1
+            if self.copy:
+                if not self._said:
+                    self._said = True
+                    self.log("stage: copying (--copy)")
+                shutil.copy2(src, dst)
+            else:
+                os.link(src, dst)
+                self.linked += 1
         except OSError as e:
             if e.errno not in (errno.EXDEV, errno.EPERM, errno.EMLINK, errno.ENOTSUP):
                 raise
@@ -179,7 +186,12 @@ def _need(path, what, hint):
     return path
 
 
-def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, log=print):
+# the seed-only files, relative to the card's root (M4a-R6; mods/profile.xml is staged only with test_mods)
+SEED_PATHS = ("ff7-recomp-nx/game/FFNx.toml", "ff7-recomp-nx/boosters.txt", "ff7-recomp-nx/game/lighting/config.toml",
+              "ff7-recomp-nx/mods/profile.xml")
+
+
+def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, copy=False, log=print):
     """Write out/sd/ (builder-owned) and out/sd-seed/ (seed-only); see the module's doc."""
     inst = src.install
     steam = "Is this the FINAL FANTASY VII (Steam 2026) install folder?"
@@ -202,7 +214,12 @@ def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, l
     game = os.path.join(sd, *GAME_DIR.split("/"))
     sgame = os.path.join(seed, *GAME_DIR.split("/"))
     root, sroot = os.path.join(sd, "ff7-recomp-nx"), os.path.join(seed, "ff7-recomp-nx")
-    c = Copier(log)
+    c = Copier(log, copy=copy)
+    for rel in SEED_PATHS:   # an older staging left seed files under sd/: ftp would push them as owned
+        stale = os.path.join(sd, *rel.split("/"))
+        if os.path.lexists(stale):
+            os.unlink(stale)
+            log(f"stage: removed {stale} from sd/ (seed-only now: sd-seed/)")
     c.file(src.nro, os.path.join(sd, *NRO_DIR.split("/"), NRO_NAME))
     c.file(exe, os.path.join(game, "ff7_en.exe"))
     c.file(cfg, os.path.join(game, "ff7input.cfg"))

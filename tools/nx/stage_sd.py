@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage the Switch 2's SD card files for ff7-recomp-nx, and push them to the console.
 
-usage: stage_sd.py stage <ff7 install> <out> [--nro NRO] [--shaders DIR] [--misc DIR] [--test-mods]
+usage: stage_sd.py stage <ff7 install> <out> [--nro NRO] [--shaders DIR] [--misc DIR] [--test-mods] [--copy]
        stage_sd.py test-mods <data folder> <mods folder>
        stage_sd.py push <out> [--host H] [--port P] [--reseed]
 
@@ -53,7 +53,7 @@ from ff7nx.ftp import push  # noqa: E402,F401
 VAR7H = os.path.join(ROOT, "external", "7th-Heaven", "AppUI", "Resources", "7thHeaven.var")
 
 
-def stage(install, out, nro=None, shaders=None, misc=None, test_mods=False, languages=("en",)):
+def stage(install, out, nro=None, shaders=None, misc=None, test_mods=False, languages=("en",), copy=False):
     """The developer's staging: English only, with the trace overrides (M4a-R10). `install` is an Install, or the
     Steam folder (checked with the builder's check_install)."""
     if not isinstance(install, Install):
@@ -63,7 +63,7 @@ def stage(install, out, nro=None, shaders=None, misc=None, test_mods=False, lang
                        shaders or os.path.join(ROOT, "build", "shaders"),
                        misc or os.path.join(ROOT, "external", "FFNx", "misc"),
                        VAR7H)
-    return stage_sd(src, out, languages=languages, dev=True, test_mods=test_mods)
+    return stage_sd(src, out, languages=languages, dev=True, test_mods=test_mods, copy=copy)
 
 
 def build_parser():
@@ -75,6 +75,8 @@ def build_parser():
     p.add_argument("--nro", help="the game NRO (default build/nx-game/ff7-recomp-nx.nro)")
     p.add_argument("--shaders", help="the compiled shaders (default build/shaders)")
     p.add_argument("--misc", help="FFNx's misc folder: FFNx.toml and its tables (default external/FFNx/misc)")
+    p.add_argument("--copy", action="store_true",
+                   help="copy files instead of hard-linking them to the install (a link shares the install's inode)")
     p.add_argument("--test-mods", action="store_true",
                    help="also write mods/profile.xml (seed), DataTest and HextTest (M3 mod test, made from the install)")
     p = sub.add_parser("test-mods", help="write the M3 mod test (profile.xml, DataTest, HextTest) into a mods folder")
@@ -92,7 +94,7 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
     try:
         if a.cmd == "stage":
-            stage(a.install, a.out, a.nro, a.shaders, a.misc, a.test_mods)
+            stage(a.install, a.out, a.nro, a.shaders, a.misc, a.test_mods, copy=a.copy)
         elif a.cmd == "test-mods":
             stage_test_mods(Copier(), a.data, a.mods)
         else:
