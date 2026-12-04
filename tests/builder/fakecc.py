@@ -2,7 +2,8 @@
 """A stand-in devkitPro for the builder tests (no compiler runs): fakecc.py <tool> <args...>.
 
 Every call appends [tool, args...] as one JSON line to $FAKECC_LOG (the side file). `-dumpfullversion` prints
-$FAKECC_VERSION. gcc copies its -c input to its -o output and exits 1 when the source holds `#error` (30 lines of
+$FAKECC_VERSION. Every other call needs $DEVKITPRO to be this fake devkitPro ($FAKECC_DKP), as libounce's switch.specs
+does (getenv: "environment variable 'DEVKITPRO' not defined"); the value each call saw goes to $FAKECC_LOG.env. gcc copies its -c input to its -o output and exits 1 when the source holds `#error` (30 lines of
 noise first, so the builder's 20-line tail is visible); g++ (the link) concatenates the objects its @response file
 names (GCC's quoting, which shlex's POSIX mode reads) into -o and writes the -Wl,-Map= file; objcopy copies its input
 to its output; nacptool writes its --create fields; elf2nro copies the ELF to the NRO.
@@ -23,6 +24,16 @@ def main():
     if args == ["-dumpfullversion"]:
         print(os.environ.get("FAKECC_VERSION", "16.1.0"))
         return 0
+    dkp = os.environ.get("DEVKITPRO")
+    if log:
+        with open(log + ".env", "a", encoding="utf-8") as f:
+            f.write(json.dumps([tool, dkp]) + "\n")
+    if not dkp:
+        print(f"aarch64-none-elf-{tool}: fatal error: environment variable 'DEVKITPRO' not defined", file=sys.stderr)
+        return 1
+    if os.environ.get("FAKECC_DKP") and dkp != os.environ["FAKECC_DKP"]:
+        print(f"fakecc: DEVKITPRO is {dkp}, not this devkitPro {os.environ['FAKECC_DKP']}", file=sys.stderr)
+        return 1
     if tool == "gcc":
         src, out = args[args.index("-c") + 1], args[args.index("-o") + 1]
         with open(src, "rb") as f:

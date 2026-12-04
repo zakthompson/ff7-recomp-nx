@@ -29,6 +29,13 @@ class Toolchain:
     defaulted: bool = False   # $DEVKITPRO was unset, so DEFAULT_DEVKITPRO was used (the CLI prints it)
 
 
+def tool_env(tc: Toolchain) -> dict:
+    """The environment for every devkitPro tool the builder runs: this process's, with DEVKITPRO set to the
+    toolchain's (libounce's switch.specs reads it: without it the link fails, and $DEVKITPRO may be unset, the
+    default /opt/devkitpro used)."""
+    return dict(os.environ, DEVKITPRO=tc.devkitpro)
+
+
 def find_toolchain(env: Mapping[str, str]) -> Toolchain:
     dkp = env.get("DEVKITPRO") or ""
     defaulted = not dkp
@@ -49,7 +56,8 @@ def find_toolchain(env: Mapping[str, str]) -> Toolchain:
         raise ToolchainError(f"devkitPro at {dkp} ({how}) lacks: {', '.join(missing)}. "
                              "Install them: dkp-pacman -S devkitA64 switch-tools")
     try:
-        r = subprocess.run([paths["gcc"], "-dumpfullversion"], capture_output=True, text=True)
+        r = subprocess.run([paths["gcc"], "-dumpfullversion"], capture_output=True, text=True,
+                           env=dict(os.environ, DEVKITPRO=dkp))
     except OSError as e:
         raise ToolchainError(f"{paths['gcc']} could not be run ({e.strerror}). Reinstall it: dkp-pacman -S devkitA64"
                              ) from None

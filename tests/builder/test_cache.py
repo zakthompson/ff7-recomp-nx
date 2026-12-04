@@ -229,3 +229,20 @@ def test_comma_in_kit_path_refused(steam_install, tmp_path):
     with pytest.raises(KitError, match=r"holds a ',' .*--manifests list cannot carry"):
         ensure_lift(kit, inst, str(work), sys.executable, log=lambda m: None)
     assert not (work / "lift").exists()
+
+
+def test_tools_get_devkitpro_when_the_shell_has_none(kit_dir, dkp_dir, tmp_path):
+    """Exit test Q-M4a-4 run 1: $DEVKITPRO unset, so the link's switch.specs failed. The compile and the link (and
+    nacptool, elf2nro, objcopy) run with DEVKITPRO = the toolchain's devkitPro."""
+    from conftest import fakecc_envs
+    from ff7nx.link import link_nro
+    assert "DEVKITPRO" not in os.environ
+    kit = open_kit(kit_dir, str(tmp_path / "work"))
+    tc = find_toolchain({"DEVKITPRO": dkp_dir})
+    rep = compile_guest(kit, tc, str(gen_dir(tmp_path)), str(tmp_path / "obj"), 2, False)
+    assert rep.compiled == 3
+    lr = link_nro(kit, tc, rep.objs, str(tmp_path / "link"))
+    assert os.path.isfile(lr.nro)
+    envs = fakecc_envs(dkp_dir)
+    assert sorted({t for t, _ in envs}) == ["elf2nro", "g++", "gcc", "nacptool", "objcopy"]
+    assert all(d == tc.devkitpro for _, d in envs), envs

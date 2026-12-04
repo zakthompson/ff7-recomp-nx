@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 
 from .kit import link_cmd
+from .toolchain import tool_env
 from .util import sha256_file, tail
 
 BASE = "ff7-recomp-nx"
@@ -42,9 +43,10 @@ def write_rsp(objs: list, path: str):
             f.write(_quote(o) + "\n")
 
 
-def _run(cmd, what):
+def _run(cmd, what, env):
     try:
-        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                           env=env)
     except OSError as e:
         raise LinkError(f"{what}: {cmd[0]} could not be run: {e.strerror}") from None
     if r.returncode != 0:
@@ -55,6 +57,7 @@ def _run(cmd, what):
 
 def link_nro(kit, tc, objs, out_dir) -> LinkReport:
     t0 = time.time()
+    env = tool_env(tc)
     os.makedirs(out_dir, exist_ok=True)
     base = os.path.join(os.path.abspath(out_dir), BASE)
     rsp = os.path.join(os.path.abspath(out_dir), "guest.rsp")
@@ -63,12 +66,12 @@ def link_nro(kit, tc, objs, out_dir) -> LinkReport:
     for p in (elf, base + ".map"):   # a failed link leaves no ELF from an earlier one
         if os.path.lexists(p):
             os.unlink(p)
-    _run(link_cmd(kit, tc, rsp, base), "the link")
+    _run(link_cmd(kit, tc, rsp, base), "the link", env)
     if not os.path.isfile(elf):
         raise LinkError(f"the link wrote no {elf}")
-    _run([tc.nacptool, "--create", kit.nacp["name"], kit.nacp["author"], kit.nacp_version, nacp], "nacptool")
+    _run([tc.nacptool, "--create", kit.nacp["name"], kit.nacp["author"], kit.nacp_version, nacp], "nacptool", env)
     _run([tc.elf2nro, elf, nro + ".tmp", f"--icon={os.path.join(kit.root, 'sd', 'icon.jpg')}", f"--nacp={nacp}"],
-         "elf2nro")
+         "elf2nro", env)
     changed = not (os.path.isfile(nro) and filecmp.cmp(nro, nro + ".tmp", shallow=False))
     if changed:
         os.replace(nro + ".tmp", nro)
@@ -76,7 +79,7 @@ def link_nro(kit, tc, objs, out_dir) -> LinkReport:
         os.unlink(nro + ".tmp")
     text = base + ".text.bin"
     try:
-        _run([tc.objcopy, "-O", "binary", "--only-section=.text", elf, text], "objcopy .text")
+        _run([tc.objcopy, "-O", "binary", "--only-section=.text", elf, text], "objcopy .text", env)
         if not os.path.getsize(text):
             raise LinkError(f"{elf} has no .text")
         sha = sha256_file(text)

@@ -131,10 +131,26 @@ def make_fake_dkp(base, version=KIT_GCC):
     for d, tool, name in [(a64, t, "aarch64-none-elf-" + t) for t in ("gcc", "g++", "objcopy", "strip")] + \
                          [(tools, t, t) for t in ("nacptool", "elf2nro")]:
         p = os.path.join(d, name)
-        write(p, (f'#!/bin/sh\nFAKECC_VERSION="{version}" FAKECC_LOG="{log}" exec "{sys.executable}" "{FAKECC}" '
-                  f'{tool} "$@"\n').encode())
+        write(p, (f'#!/bin/sh\nFAKECC_VERSION="{version}" FAKECC_LOG="{log}" FAKECC_DKP="{dkp}" exec '
+                  f'"{sys.executable}" "{FAKECC}" {tool} "$@"\n').encode())
         os.chmod(p, 0o755)
     return dkp
+
+
+def fakecc_envs(dkp):
+    """[tool, the DEVKITPRO it saw] per fakecc.py call (not -dumpfullversion)."""
+    p = os.path.join(str(dkp), "fakecc.log.env")
+    if not os.path.exists(p):
+        return []
+    with open(p, encoding="utf-8") as f:
+        return [json.loads(line) for line in f]
+
+
+@pytest.fixture(autouse=True)
+def no_devkitpro_env(monkeypatch):
+    """Every test runs as a player whose shell has no $DEVKITPRO: the builder must hand its devkitPro to the tools
+    (switch.specs reads it). Tests give the builder its devkitPro through main(env=...) or find_toolchain(env)."""
+    monkeypatch.delenv("DEVKITPRO", raising=False)
 
 
 def fakecc_calls(dkp, tool=None):

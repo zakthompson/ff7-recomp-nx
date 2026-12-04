@@ -254,3 +254,17 @@ def test_line_writer_flushes_a_final_partial_line(tmp_path, capsys):
     w.finish()   # once only
     log.close()
     assert (tmp_path / "builder.log").read_text() == "[builder] ftp: first\n[builder] ftp: second, no newline\n"
+
+
+def test_cli_devkitpro_handed_to_the_tools(install, kit_dir, dkp_dir, tmp_path, capsys, monkeypatch):
+    """The builder's toolchain (here from main's env; a player's default /opt/devkitpro the same way) reaches every
+    tool it runs, although the process environment has no $DEVKITPRO."""
+    from conftest import fakecc_envs
+    assert "DEVKITPRO" not in os.environ
+    assert run(args(kit_dir, install, tmp_path), dkp_dir) == 0
+    out = lines(capsys)
+    assert f"[builder] toolchain: devkitPro {dkp_dir}, GCC {KIT_GCC}; DEVKITPRO={dkp_dir} is passed to the compile " \
+           "and the link" in out
+    envs = fakecc_envs(dkp_dir)
+    assert envs and all(d == dkp_dir for _, d in envs), envs
+    assert "DEVKITPRO" not in os.environ   # the builder's own environment is left alone

@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
 from .kit import compile_cmd
+from .toolchain import tool_env
 from .util import tail
 
 
@@ -60,6 +61,7 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     stop = threading.Event()
     lock = threading.Lock()
     failures = []
+    env = tool_env(tc)
     step = max(1, len(todo) // 10)
 
     def one(src, obj):
@@ -68,7 +70,7 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
         tmp = obj + ".tmp"
         try:
             r = subprocess.run(compile_cmd(kit, tc, gen_dir, src, tmp, debug), stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, errors="replace")
+                               stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
             code, output = r.returncode, r.stdout
         except OSError as e:
             code, output = None, f"{tc.gcc} could not be run: {e.strerror}"

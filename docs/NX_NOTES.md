@@ -285,7 +285,8 @@ nifm itself. No CA bundle ships and nothing is built from source. The M4b launch
   - `check`: the FF7 folder (`ff7nx/check.py`: only the Steam 1.02 exe, its data folder, and `ff7input.cfg`
     beside it);
   - `kit: version V`: the kit opened, every file in `MANIFEST.sha256` checked on every open;
-  - `toolchain`: this machine's devkitPro (`$DEVKITPRO`, else `/opt/devkitpro`, said in the log) against the kit's
+  - `toolchain`: this machine's devkitPro (`$DEVKITPRO`, else `/opt/devkitpro`, said in the log; every tool the
+    builder runs gets it as `DEVKITPRO`, which libounce's `switch.specs` reads) against the kit's
     `TOOLCHAIN`. A GCC other than the kit's is refused (exit 3) unless `--allow-toolchain-mismatch` (a warning line);
     a pinned library whose hash differs is a warning line (M4a-R12);
   - `lift: cached|done in Ns`: the kit's lifter (`<kit>/lift/tools/run_lift.py lift ... --chunk-bytes 600000

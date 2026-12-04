@@ -214,7 +214,8 @@ def _build(a, env, log):
         return log.fail(EXIT_REFUSED, "toolchain", e)
     except OSError as e:
         return log.fail(EXIT_REFUSED, "toolchain", f"{_oserror(e)}: devkitPro could not be read")
-    log(f"toolchain: devkitPro {tc.devkitpro}, GCC {tc.gcc_version}")
+    log(f"toolchain: devkitPro {tc.devkitpro}, GCC {tc.gcc_version}; DEVKITPRO={tc.devkitpro} is passed to the "
+        "compile and the link")
     for w in warnings:
         log(f"toolchain: warning: {w}")
 

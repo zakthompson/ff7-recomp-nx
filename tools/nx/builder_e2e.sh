@@ -23,6 +23,8 @@ FF7_INSTALL="${FF7_INSTALL:-/Volumes/Overflow/FINAL FANTASY VII Steam Edition}"
 KIT="$(ls -t "$ROOT"/build/kit/kit-switch2-*.zip 2>/dev/null | head -n 1 || true)"
 [ -n "$KIT" ] || fail "no kit in build/kit (bash tools/nx/build_kit.sh)"
 [ -d "$ROOT/generated/recomp" ] || fail "no generated/recomp to compare the lift with (bash tools/lift_local.sh \"$FF7_INSTALL\")"
+# this script's own checks (the -g compile below) read $DEVKITPRO; the builder runs without it (env -u), as a player's
+# shell would: it must default to /opt/devkitpro and hand that to its tools (exit test Q-M4a-4 run 1)
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 E2E="$ROOT/build/builder-e2e"
 OUT="$E2E/out"
@@ -35,7 +37,7 @@ build() {   # build <log>: the builder, its output to the terminal and <log>; se
   local t0
   t0=$(date +%s)
   set +e
-  "$PY" "$ROOT/builder/ff7nx_build.py" --kit "$KIT" --ff7 "$FF7_INSTALL" --out "$OUT" 2>&1 | tee "$1"
+  env -u DEVKITPRO "$PY" "$ROOT/builder/ff7nx_build.py" --kit "$KIT" --ff7 "$FF7_INSTALL" --out "$OUT" 2>&1 | tee "$1"
   RC=${PIPESTATUS[0]}
   set -e
   SECS=$(( $(date +%s) - t0 ))
@@ -48,6 +50,8 @@ text_sha() { sed -n 's/^\[builder\] link: .*, \.text sha256 \([0-9a-f]*\)$/\1/p'
 build "$E2E/run1.log"
 RUN1=$SECS
 [ "$RC" = 0 ] || fail "run 1 exited $RC (see $E2E/run1.log)"
+has '^\[builder\] toolchain: \$DEVKITPRO is not set: using ' "$E2E/run1.log" \
+  || fail "run 1: the builder ran without \$DEVKITPRO but did not say it used the default"
 RECOMP="$(sed -n 's/^\[builder\] lift: done in [0-9]*s (\(.*\))$/\1/p' "$E2E/run1.log")"
 [ -n "$RECOMP" ] && [ -d "$RECOMP" ] || fail "run 1: no 'lift: done' line naming the lift"
 N=$(find "$RECOMP" -maxdepth 1 -name 'recomp_*.c' | wc -l | tr -d ' ')
@@ -83,7 +87,7 @@ EOF
 import os, struct, subprocess, sys
 sys.path.insert(0, sys.argv[1])
 from ff7nx.kit import compile_cmd, open_kit
-from ff7nx.toolchain import find_toolchain
+from ff7nx.toolchain import find_toolchain, tool_env
 kit, tc = open_kit(sys.argv[2], sys.argv[3]), find_toolchain(os.environ)
 gen, out = sys.argv[4], sys.argv[5]
 os.makedirs(out, exist_ok=True)
@@ -122,7 +126,7 @@ for debug in (False, True):
     obj = os.path.join(out, f"recomp_0100.{'g' if debug else 'nog'}.o")
     cmd = compile_cmd(kit, tc, gen, src, obj, debug)
     assert ("-g" in cmd) == debug
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, env=tool_env(tc))
     got[debug] = elf(obj)
 a, b = got[False], got[True]
 if a != b:
