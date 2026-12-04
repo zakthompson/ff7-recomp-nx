@@ -7,7 +7,8 @@
 #                     mix sources, f32->s16), tools/test_ffnx_abi.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh,
 #                     tests/nx/test_setup_guard.sh (setup.sh's unexported-work guard, scratch repos),
 #                     tools/ffnx_cast_census.sh (FFNx's casts at or under config/ffnx_cast_baseline.txt),
-#                     m3_field: tools/run_headless_mac.sh --ffnx --m3 field (needs the FFNx headless build, game/, build/shaders)
+#                     m3_field: tools/run_headless_mac.sh --ffnx --m3 field (needs the FFNx headless build, game/, build/shaders),
+#                     movie_skip: tests/movie_skip/movie_skip_test.py on game/data/field/flevel.lgp (upstream 2.0.13, #107)
 #   --full            fast, then the shaders (tools/compile_shaders.sh into build/shaders, after
 #                     tools/build_shaderc.sh when shaderc is not built yet, then tests/nx/test_shaders.sh: the
 #                     game NRO's stage step and the FFNx runs read them), tools/build_headless_mac.sh,
@@ -49,6 +50,7 @@ elif ! docker info >/dev/null 2>&1; then missing+=("docker: the daemon is not ru
 command -v cmake >/dev/null && command -v ninja >/dev/null || missing+=("cmake/ninja: not on PATH (brew install cmake ninja)")
 # m3_field (fast and full): the FFNx headless build and what its run reads
 [ -f "$ROOT/game/ff7_en.exe" ] || missing+=("game/ff7_en.exe: missing (see game/README.md; the m3_field step runs the game)")
+[ -f "$ROOT/game/data/field/flevel.lgp" ] || missing+=("game/data/field/flevel.lgp: missing (tools/import_game.py links game/data; the movie_skip step reads it)")
 [ -f "$ROOT/build/shaders/FFNx.flat.vk.frag" ] || missing+=("build/shaders: missing (bash tools/compile_shaders.sh; the m3_field step's FFNx run reads it)")
 [ -x "$ROOT/build/headless-mac-ffnx/ff7_headless" ] || missing+=("build/headless-mac-ffnx/ff7_headless: not built (bash tools/build_headless_mac.sh --ffnx; the m3_field step runs it)")
 if [ "$TIER" = full ]; then
@@ -110,6 +112,8 @@ step setup_guard     bash tests/nx/test_setup_guard.sh
 step ffnx_census     bash tools/ffnx_cast_census.sh
 # M3 Task 5: new game to the first field through FFNx (one base); needs game/, build/shaders and the FFNx headless build
 step m3_field        bash tools/run_headless_mac.sh --ffnx --m3 field
+# upstream 2.0.13 (#107): a skipped field movie must not soft-lock a script waiting for a movie frame (needs game/)
+step movie_skip      "$PY" -I tests/movie_skip/movie_skip_test.py game/data/field/flevel.lgp
 if [ "$TIER" = full ]; then
   # build/shaders first: every later step that reads it (the FFNx runs, stage_sd.py) gets this build's shaders
   step shaders bash -c '[ -x external/bgfx/.build/osx-arm64/bin/shadercRelease ] || bash tools/build_shaderc.sh
