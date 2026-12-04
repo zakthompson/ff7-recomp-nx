@@ -32,7 +32,7 @@ OUT="$ROOT/build/headless-mac"
 [ "$FFMPEG" = ON ] && OUT="$OUT-ffmpeg"
 [ "$FFMPEG" = ON ] && [ ! -f "$ROOT/build/ffmpeg-mac/lib/libavcodec.a" ] && { echo "error: build/ffmpeg-mac missing (bash tools/build_ffmpeg_switch2.sh --mac)" >&2; exit 1; }
 [ "$TRACE" = ON ] && OUT="$OUT-trace"
-[ "$(uname -s)" = Darwin ] || { echo "error: macOS only (Android: tools/build_headless.sh)" >&2; exit 1; }
+[ "$(uname -s)" = Darwin ] || { echo "error: macOS only (the Android headless build lives upstream)" >&2; exit 1; }
 command -v cmake >/dev/null && command -v ninja >/dev/null || { echo "error: needs cmake and ninja (brew install cmake ninja)" >&2; exit 1; }
 [ "$CLEAN" = 1 ] && rm -rf "$OUT"
 

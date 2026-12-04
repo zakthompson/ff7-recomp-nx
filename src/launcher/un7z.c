@@ -1,3 +1,6 @@
+// src/launcher/un7z.c: moved from src/android/ (Android removal, M4a Task 7) for the Switch launcher.
+// Not built yet: M4b ports its mmap path (Horizon has no mmap; LM B.5) and builds it into the launcher.
+//
 // un7z.c: unpack a .7z mod download for the launcher (ModDownloader.java), with the LZMA SDK's 7z
 // reader (7-Zip 24.09 C sources, public domain; tools/fetch_deps.sh).
 //

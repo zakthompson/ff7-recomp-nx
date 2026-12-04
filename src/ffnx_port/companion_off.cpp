@@ -1,7 +1,7 @@
 // companion_off.cpp - FFNx's dual-screen companion hooks in a build without the companion
-// (FF7_COMPANION OFF, cmake/ffnx.cmake: every platform but Android). companion.cpp and
-// companion_render.cpp are not compiled; FFNx's renderer and gl.cpp and patch_recomp.cpp still
-// call these each frame, and the answer is "there is no bottom screen".
+// (FF7_COMPANION OFF, cmake/ffnx.cmake: every build of this fork). Upstream's Android-only
+// companion.cpp and companion_render.cpp are removed here (spec 6.1); FFNx's renderer and gl.cpp
+// and patch_recomp.cpp still call these each frame, and the answer is "there is no bottom screen".
 #include <cstdint>
 #include <cstdio>
 

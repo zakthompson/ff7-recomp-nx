@@ -1,4 +1,4 @@
-# FFNx compiled for the lifted game on Android (see docs/FFNX_PORT.md).
+# FFNx compiled for the lifted game (Switch 2, Mac; see docs/FFNX_PORT.md).
 #
 #   ffnx  STATIC  FFNx's own sources (external/FFNx/src, with tools/ffnx_port.py applied)
 #                 against src/ffnx_port/include (Win32/DirectX shims in 32-bit layout)
@@ -6,20 +6,20 @@
 # FFNX_SOURCES is the list of FFNx files ported so far; it grows module by module.
 # Set FF7_ROOT and include cmake/bgfx.cmake first.
 #
-# Options (the defaults are today's Android build on Android, the Switch's everywhere else):
-#   FF7_COMPANION  the dual-screen companion (companion*.cpp; Android only, spec 5.6). OFF:
+# Options (both OFF by default):
+#   FF7_COMPANION  upstream's dual-screen companion (companion.cpp, companion_render.cpp; Android
+#                  only, spec 5.6). Removed in this fork (spec 6.1): ON is a configure error.
 #                  src/ffnx_port/companion_off.cpp answers FFNx's hooks with "no bottom screen".
 #   FF7_FRAMEGEN   lsfg frame generation (framegen*.cpp, ffnx_lsfg; Android's AHardwareBuffer
-#                  and Vulkan). OFF: src/ffnx_port/framegen_off.cpp's framegen_init says so.
+#                  and Vulkan; kept until the Switch 2 frame-generation decision, M4a-R14).
+#                  OFF: src/ffnx_port/framegen_off.cpp's framegen_init says so.
 #   FF7_SOLOUD_BACKEND, FF7_BGFX_RENDERERS: cmake/ffnx_audio.cmake, cmake/bgfx.cmake.
 
-if(ANDROID)
-  set(_ff7_android_feature ON)
-else()
-  set(_ff7_android_feature OFF)
+option(FF7_COMPANION "Dual-screen companion (upstream's Android app; removed in this fork)" OFF)
+if(FF7_COMPANION)
+  message(FATAL_ERROR "the companion files are removed in this fork (spec §6.1)")
 endif()
-option(FF7_COMPANION "Dual-screen companion (Android)" ${_ff7_android_feature})
-option(FF7_FRAMEGEN "lsfg frame generation (Android Vulkan)" ${_ff7_android_feature})
+option(FF7_FRAMEGEN "lsfg frame generation (Android Vulkan)" OFF)
 option(FF7_MAC_FFMPEG "Mac: use the FFmpeg kit of tools/build_ffmpeg_switch2.sh --mac (movie player proof)" OFF)
 message(STATUS "ffnx: companion ${FF7_COMPANION}, framegen ${FF7_FRAMEGEN}")
 
@@ -65,27 +65,23 @@ if(NOT DEFINED FFNX_SOURCES)
   list(FILTER FFNX_SOURCES EXCLUDE REGEX "^(ff8/|ff8_|fake_dd\\.cpp$|patch\\.cpp$|crashdump\\.cpp$|joystick\\.cpp$|video/)")
 endif()
 
-# FFmpeg (tools/build_ffmpeg_android.sh, tools/build_ffmpeg_switch2.sh): FFNx's movie player and NTSC-J gamut code.
-# Android and Switch 2 when their kit is built; the Mac only with -DFF7_MAC_FFMPEG=ON and tools/build_ffmpeg_switch2.sh --mac
+# FFmpeg (tools/build_ffmpeg_switch2.sh): FFNx's movie player and NTSC-J gamut code.
+# Switch 2 when its kit is built; the Mac only with -DFF7_MAC_FFMPEG=ON and tools/build_ffmpeg_switch2.sh --mac
 # (to prove the player without a console). Otherwise the stub headers and movies_no_ffmpeg.cpp.
-set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-android")
+set(FF7_FFMPEG_DIR "")
 if(NINTENDO_SWITCH)
   set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-switch2")
 elseif(APPLE AND FF7_MAC_FFMPEG)
   set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-mac")
 endif()
-if((ANDROID OR NINTENDO_SWITCH OR (APPLE AND FF7_MAC_FFMPEG)) AND EXISTS "${FF7_FFMPEG_DIR}/lib/libavcodec.a")
+if(FF7_FFMPEG_DIR AND EXISTS "${FF7_FFMPEG_DIR}/lib/libavcodec.a")
   set(FF7_HAVE_FFMPEG ON)
   list(APPEND FFNX_SOURCES "video/movies.cpp" "video/ntscj.cpp")
   set(FF7_FFMPEG_INC "${FF7_FFMPEG_DIR}/include")
 else()
   set(FF7_HAVE_FFMPEG OFF)
   set(FF7_FFMPEG_INC "${FF7_ROOT}/src/ffnx_port/include_stub_ffmpeg")
-  if(ANDROID)
-    message(WARNING "FFmpeg not built (tools/build_ffmpeg_android.sh): movies are named stops")
-  else()
-    message(STATUS "ffnx: FFmpeg stub (movies are named stops)")
-  endif()
+  message(STATUS "ffnx: FFmpeg stub (movies are named stops)")
 endif()
 list(TRANSFORM FFNX_SOURCES PREPEND "${FFNX_SRC}/")
 
@@ -129,12 +125,8 @@ add_library(ffnx STATIC ${FFNX_SOURCES}
   "${FF7_ROOT}/src/ffnx_port/ffnx_boot.cpp"
   # fixed guest block for FFNx globals the game reads
   "${FF7_ROOT}/src/ffnx_port/ffnx_guest_static.cpp")
-if(FF7_COMPANION)
-  target_sources(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/companion.cpp" "${FF7_ROOT}/src/ffnx_port/companion_render.cpp")
-else()
-  # without the companion: the in-game quick menu, booster icons and achievement banner (M3 Task 11)
-  target_sources(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/companion_off.cpp" "${FF7_ROOT}/src/ffnx_port/quickmenu.cpp")
-endif()
+# without the companion: the in-game quick menu, booster icons and achievement banner (M3 Task 11)
+target_sources(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/companion_off.cpp" "${FF7_ROOT}/src/ffnx_port/quickmenu.cpp")
 if(FF7_FRAMEGEN)
   target_sources(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/framegen.cpp" "${FF7_ROOT}/src/ffnx_port/framegen_game.cpp")
 else()
@@ -143,7 +135,7 @@ endif()
 # ff7_bgfx_vk_trace (FFNx's renderer.cpp) comes from patches/bgfx/0004, in bgfx's Android
 # Vulkan renderer (and Switch 2's: patches/bgfx/0011 extends 0004's guard to NX); any other
 # bgfx build gets the "no trace" answer.
-if(NOT (ANDROID AND FF7_BGFX_RENDERERS STREQUAL "android") AND NOT FF7_BGFX_RENDERERS STREQUAL "nx")
+if(NOT FF7_BGFX_RENDERERS STREQUAL "nx")
   target_sources(ffnx PRIVATE "${FF7_ROOT}/src/ffnx_port/bgfx_trace_off.cpp")
 endif()
 # FFNx code left out of this build (FF8-only, crash dialog): named stops, generated by
@@ -203,8 +195,7 @@ endif()
 # Base memory (no FF7_FLAT_MEMORY: Mac, Switch): a guest VA is not a host address, so FFNx's own
 # sources (external/FFNx/src, patches/ffnx/nx-0004; tools/ffnx_cast_census.sh counts 0) and the
 # port's (src/ffnx_port, M2 Task 7; tools/lint_guest_casts.py counts 0) must not cast between
-# 32-bit integers and pointers at all. Source properties. companion*.cpp is Android-only
-# (FF7_COMPANION) and still has raw casts, so it stays out.
+# 32-bit integers and pointers at all. Source properties.
 if(NOT FF7_FLAT_MEMORY)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # A gptr<T> (a guest pointer member: 4 bytes holding a VA) passed through "..." reaches the
@@ -216,7 +207,6 @@ if(NOT FF7_FLAT_MEMORY)
     set(_ffnx_cast_errors -Werror=int-to-pointer-cast)
   endif()
   file(GLOB _ffnx_port_sources "${FF7_ROOT}/src/ffnx_port/*.cpp")
-  list(FILTER _ffnx_port_sources EXCLUDE REGEX "/companion[^/]*\\.cpp$")
   set_property(SOURCE ${FFNX_SOURCES} ${_ffnx_port_sources} APPEND PROPERTY COMPILE_OPTIONS ${_ffnx_cast_errors})
   list(JOIN _ffnx_cast_errors " " _ffnx_cast_errors_text)
   message(STATUS "ffnx: base memory, FFNx and port sources build with ${_ffnx_cast_errors_text}")
@@ -261,11 +251,6 @@ if(FF7_HAVE_FFMPEG)
     target_link_libraries(ffnx PUBLIC z)   # libounce has no zlib; the kit is built without it
   endif()
   target_link_libraries(ffnx PUBLIC m)
-  if(ANDROID)
-    # FFmpeg's aarch64 assembly addresses its tables with adrp/add, which a shared library
-    # cannot do against exported (preemptible) symbols: keep static libraries' symbols local.
-    target_link_options(ffnx INTERFACE "-Wl,--exclude-libs,ALL")
-  endif()
 endif()
 # FFNx defines globals in headers and links with /FORCE:MULTIPLE (its CMakeLists.txt):
 # one definition is kept and every reference binds to it. lld's equivalent

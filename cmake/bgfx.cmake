@@ -1,4 +1,4 @@
-# bx, bimg and bgfx as static libraries for Android arm64 (or any clang/Linux target),
+# bx, bimg and bgfx as static libraries for the Switch 2 and the Mac (or any clang/GCC target),
 # from FFNx's own forks at the commits FFNx pins (.vcpkg/ports/bgfx/portfile.cmake):
 #   julianxhokaxhiu/bx   c99974204c15405b69647d5097af1102e6210c91
 #   julianxhokaxhiu/bimg 671fe06dd7012a1ab85aa931019ed16112909756
@@ -9,15 +9,14 @@
 # include(cmake/bgfx.cmake) after setting FF7_ROOT; defines targets bx, bimg, bgfx.
 #
 # FF7_BGFX_RENDERERS, the renderers compiled in:
-#   android  (Android) Vulkan + OpenGL ES 3.1, as the app ships
+#   android  Vulkan + OpenGL ES 3.1, as upstream's Android app ships (the GLES path; no platform
+#            here defaults to it, and this fork links no EGL/GLES libraries for it)
 #   noop     (Mac) every BGFX_CONFIG_RENDERER_* 0: only bgfx's Noop renderer, which needs no
 #            platform window or graphics library
 #   nx       (Switch 2, devkitA64 + libounce) Vulkan only, on OunceVK linked statically
 #            (-lvulkan): bx/bgfx as BX_PLATFORM_NX (-D__NX__), patches/bgfx/0010 takes the global
 #            Vulkan entry points from nx_vk (src/nx/nx_vk_imports.c), no dl or pthread
-if(ANDROID)
-  set(_ff7_bgfx_default android)
-elseif(NINTENDO_SWITCH)
+if(NINTENDO_SWITCH)
   set(_ff7_bgfx_default nx)
 else()
   set(_ff7_bgfx_default noop)
@@ -112,11 +111,7 @@ target_compile_definitions(bgfx
           BGFX_CONFIG_RENDERER_VULKAN_DESCRIPTOR_SETS_PER_POOL=1024)
 target_link_libraries(bgfx PUBLIC bimg_decode bimg bx)
 target_compile_options(bgfx PRIVATE -w)
-if(ANDROID AND FF7_BGFX_RENDERERS STREQUAL "android")
-  target_link_libraries(bgfx PUBLIC android log dl EGL GLESv3)   # GLESv3, EGL: the OpenGL ES renderer
-elseif(ANDROID)
-  target_link_libraries(bgfx PUBLIC android log dl)
-elseif(FF7_BGFX_RENDERERS STREQUAL "nx")
+if(FF7_BGFX_RENDERERS STREQUAL "nx")
   # nx_vk: the 6 global Vulkan entry points by name (patches/bgfx/0010). Built without
   # VK_NO_PROTOTYPES against OunceVK's headers; vulkan is libouncevk (a linker script: -louncevk -lstdc++ -lm).
   add_library(nx_vk STATIC "${FF7_ROOT}/src/nx/nx_vk_imports.c")

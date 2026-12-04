@@ -47,14 +47,10 @@ set_source_files_properties("${VGM}/base/streamfile_stdio.c" PROPERTIES
 
 # ---- SoLoud: core + one backend (+ the bundled audio sources FFNx's subclasses use).
 # FF7_SOLOUD_BACKEND:
-#   miniaudio  (Android) miniaudio drives AAudio/OpenSL ES
-#   null       (Mac, Switch) WITH_NULL: no device; the platform pulls Soloud::mix() itself
-if(ANDROID)
-  set(_ff7_soloud_default miniaudio)
-else()
-  set(_ff7_soloud_default null)
-endif()
-set(FF7_SOLOUD_BACKEND "${_ff7_soloud_default}" CACHE STRING "SoLoud backend: miniaudio or null")
+#   null       (the default: Mac, Switch) WITH_NULL: no device; the platform pulls Soloud::mix() itself
+#   miniaudio  miniaudio picks the platform's device (upstream's Android default, where it drives
+#              AAudio/OpenSL ES; this fork links no Android audio libraries for it)
+set(FF7_SOLOUD_BACKEND "null" CACHE STRING "SoLoud backend: miniaudio or null")
 set_property(CACHE FF7_SOLOUD_BACKEND PROPERTY STRINGS miniaudio null)
 if(NOT FF7_SOLOUD_BACKEND MATCHES "^(miniaudio|null)$")
   message(FATAL_ERROR "FF7_SOLOUD_BACKEND must be miniaudio or null, not '${FF7_SOLOUD_BACKEND}'")
@@ -76,9 +72,6 @@ endif()
 target_compile_options(ffnx_soloud PRIVATE -w)
 set_source_files_properties("${SL}/src/core/soloud_file.cpp" PROPERTIES
   COMPILE_OPTIONS "-include;${FF7_ROOT}/src/ffnx_port/include/ffnx_file_paths.h")
-if(ANDROID AND FF7_SOLOUD_BACKEND STREQUAL "miniaudio")
-  target_link_libraries(ffnx_soloud PUBLIC OpenSLES aaudio log)
-endif()
 
 # ---- openpsf (PSF music): highly_experimental + psflib + openpsf
 add_library(ffnx_openpsf STATIC

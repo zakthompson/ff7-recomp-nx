@@ -13,7 +13,7 @@
 #                     tools/build_shaderc.sh when shaderc is not built yet, then tests/nx/test_shaders.sh: the
 #                     game NRO's stage step and the FFNx runs read them), tools/build_headless_mac.sh,
 #                     tools/run_headless_mac.sh --all-bases, tools/interp_difftest.sh 6000 4,
-#                     tools/build_headless_android_flat.sh, tools/nx/build_switch2.sh --core,
+#                     tools/nx/build_switch2.sh --core,
 #                     tools/nx/build_switch2.sh --bringup (the bring-up NRO: bgfx Vulkan on OunceVK),
 #                     tools/nx/build_switch2.sh --game (the game NRO), tools/build_headless_mac.sh --ffnx and
 #                     tools/run_headless_mac.sh --ffnx --all-bases (boot to the title through FFNx), and the save-state
@@ -21,8 +21,7 @@
 # Prerequisites, checked first (missing ones are listed and nothing runs, exit 2): bash, the
 # repo venv's python ($FF7_NX_STORE/venv/bin/python3, as $PY from tools/env.sh; not a system
 # fallback) with pytest, a running Docker (flat-memory runs in
-# gcc:14), cmake + ninja; for --full also game/ff7_en.exe and an Android NDK under
-# ~/Library/Android/sdk/ndk/ (or FF7_FLAT_NDK).
+# gcc:14), cmake + ninja, game/ff7_en.exe.
 # Each step's output goes to logs/nx_check-<time>/<step>.log; a failed step prints its tail.
 if [ -z "${BASH_VERSION:-}" ]; then echo "nx_check.sh: run it with bash (bash tools/nx_check.sh)" >&2; exit 2; fi
 set -uo pipefail
@@ -53,10 +52,6 @@ command -v cmake >/dev/null && command -v ninja >/dev/null || missing+=("cmake/n
 [ -f "$ROOT/game/data/field/flevel.lgp" ] || missing+=("game/data/field/flevel.lgp: missing (tools/import_game.py links game/data; the movie_skip step reads it)")
 [ -f "$ROOT/build/shaders/FFNx.flat.vk.frag" ] || missing+=("build/shaders: missing (bash tools/compile_shaders.sh; the m3_field step's FFNx run reads it)")
 [ -x "$ROOT/build/headless-mac-ffnx/ff7_headless" ] || missing+=("build/headless-mac-ffnx/ff7_headless: not built (bash tools/build_headless_mac.sh --ffnx; the m3_field step runs it)")
-if [ "$TIER" = full ]; then
-  ndk="${FF7_FLAT_NDK:-$(ls -d "$HOME/Library/Android/sdk/ndk/"*/ 2>/dev/null | sed 's:/$::' | sort -V | tail -n 1)}"
-  [ -n "$ndk" ] && [ -f "$ndk/build/cmake/android.toolchain.cmake" ] || missing+=("Android NDK: none under ~/Library/Android/sdk/ndk/ (or set FF7_FLAT_NDK)")
-fi
 if [ ${#missing[@]} -ne 0 ]; then
   echo "[nx_check] missing prerequisites ($TIER):" >&2
   printf '  - %s\n' "${missing[@]}" >&2
@@ -91,12 +86,12 @@ skip() { NAMES+=("$1"); RESULTS+=("FAIL (not run: $2)"); TIMES+=("-"); echo "[nx
 passed() { local i; for i in "${!NAMES[@]}"; do [ "${NAMES[$i]}" = "$1" ] && [ "${RESULTS[$i]}" = PASS ] && return 0; done; return 1; }
 
 # external/FFNx/src: FFNx's own sources are base-offset clean (patches/ffnx/nx-0004, M2 Task 6)
-# src/ffnx_port (M2 Task 7) minus companion*.cpp (Android-only, FF7_COMPANION; raw casts remain)
-# and src/nx. The lint takes files or dirs, so the port tree is passed as its files.
+# src/ffnx_port (M2 Task 7) and src/nx. The lint takes files or dirs; the port tree is passed as its
+# source files.
 PORT_FILES=()
 while IFS= read -r f; do PORT_FILES+=("$f"); done < <(cd "$ROOT" && find src/ffnx_port -type f \
   \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' -o -name '*.h' -o -name '*.hpp' -o -name '*.inl' \) \
-  ! -name 'companion*' | sort)
+  | sort)
 LINT_PATHS=(external/pcrecomp/runtime/win32hle external/pcrecomp/runtime/recomp32
             src/hle src/host src/mods src/interp src/ffnx_bridge external/FFNx/src src/nx "${PORT_FILES[@]}")
 step lint            "$PY" tools/lint_guest_casts.py "${LINT_PATHS[@]}"
@@ -122,7 +117,6 @@ if [ "$TIER" = full ]; then
   if passed build_headless_mac; then step run_headless_mac_all_bases bash tools/run_headless_mac.sh --all-bases
   else skip run_headless_mac_all_bases "build_headless_mac failed"; fi
   step interp_difftest bash tools/interp_difftest.sh 6000 4
-  step build_headless_android_flat bash tools/build_headless_android_flat.sh
   # M3 Task 8: FFmpeg n9.0.2 for libounce, built once when missing (the game NRO below links it: FFNx movies)
   step ffmpeg_switch2  bash -c '[ -f build/ffmpeg-switch2/lib/libavcodec.a ] || bash tools/build_ffmpeg_switch2.sh'
   step switch2_core    bash tools/nx/build_switch2.sh --core

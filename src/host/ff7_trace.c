@@ -4,7 +4,7 @@
  * pcrecomp's recomp_trace.c is Windows-only; this keeps just its ring: every
  * RECOMP_ENTER records the function VA, and ff7_trace_dump() prints the last
  * RECOMP_ENTER_SIZE entries (oldest first) -- the path into a crash.
- * Enable with -DFF7_TRACE=ON (tools/build_headless.sh --trace).
+ * Enable with -DFF7_TRACE=ON (tools/build_headless_mac.sh --trace).
  */
 #include <stdio.h>
 #include "recomp_types.h"
@@ -30,6 +30,6 @@ void ff7_trace_dump(int last) {
 #else
 void ff7_trace_dump(int last) {
     (void)last;
-    fprintf(stderr, "  (entry trace off: rebuild with tools/build_headless.sh --trace)\n");
+    fprintf(stderr, "  (entry trace off: rebuild with tools/build_headless_mac.sh --trace, or -DFF7_TRACE=ON)\n");
 }
 #endif

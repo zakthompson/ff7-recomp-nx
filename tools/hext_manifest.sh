@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Lift the code of 7th Heaven mods' hext patches into the APK (docs/ROADMAP.md M4 hext).
+# Lift the code of 7th Heaven mods' hext patches into the build (docs/ROADMAP.md M4 hext).
 # Hext writes into game data work on the device as they are; writes into the game's code only
 # run where the lift has the patched code. This writes one manifest per mod (and per profile
 # given) into analysis/ffnx_manifests/hext_*.json; tools/refresh_manifests_mac.sh (or a re-lift
 # with --manifests) then lifts them, and the device runs a mod's patched code whenever the
-# mod is enabled. On the device, [hext] lines in logcat name every code write that has no
+# mod is enabled. On the device, [hext] lines in the log name every code write that has no
 # lifted counterpart.
 #
 # usage: bash tools/hext_manifest.sh <profile.xml | mod.iro | mod folder>...
 #   e.g. the 7th Heaven library on this PC:  bash tools/hext_manifest.sh /c/Games/7th\ Heaven/mods/*.iro
-#        the profile on the Thor:           adb pull .../files/mods/profile.xml && bash tools/hext_manifest.sh profile.xml
+#        the profile on the Switch:         python3 tools/nx/ftp.py get /ff7-recomp-nx/mods/profile.xml profile.xml && bash tools/hext_manifest.sh profile.xml
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/build/hext-manifest"

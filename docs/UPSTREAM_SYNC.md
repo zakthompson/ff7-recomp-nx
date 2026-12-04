@@ -23,9 +23,18 @@ Second-screen/companion functionality is dropped entirely in this fork.
    - **Part of a mixed commit**: `git cherry-pick -n <commit>`, then drop the paths you don't
      want with `git restore --staged --worktree <paths>`, then `git commit -c <commit>` (keep
      upstream's message and name the upstream commit in it).
-   - **Audio**: upstream's AAudio code lives in `src/hle/ff7_dsound.c`; ours was split out to
-     `src/hle/ff7_audio_out_aaudio.c` (behind `src/hle/ff7_audio_out.h`). Upstream hunks to the
-     AAudio parts of `ff7_dsound.c` go to `ff7_audio_out_aaudio.c` by hand.
+   - **Audio**: upstream's AAudio code lives in `src/hle/ff7_dsound.c`. This fork has no AAudio
+     output (`src/hle/ff7_audio_out_aaudio.c` was removed with Android, M4a Task 7): skip upstream
+     hunks to the AAudio parts of `ff7_dsound.c`; pick the mixer's other hunks as usual.
+   - **Android removed** (M4a Task 7): `android/`, `src/android/`, `companion.cpp`/`companion_render.cpp`
+     and upstream's Android tools (`build_all.sh`, `make_device_kit.py`, `build_headless.sh`, the
+     adb/NDK scripts) are not in this fork.
+     - To read the launcher's Java/Kotlin for a launcher item, use `git show upstream/main:android/<path>`
+       or the read-only upstream checkout `~/repos/ff7-recomp-android`.
+     - `tests/ff7_text/ff7_text_test.py` reads `android/app/src/main/java/com/ff7recomp/GameFont.java`:
+       run it in an upstream checkout (`~/repos/ff7-recomp-android`), not here.
+     - An upstream commit that touches a deleted file shows as a modify/delete conflict on a pick:
+       resolve it by keeping the file deleted (`git rm <path>`).
    - **pcrecomp patch naming** (R15): `patches/pcrecomp` holds upstream's numbered patches
      (`NNNN-<slug>.patch`, upstream's names, unchanged) and ours (`nx-NNNN-<slug>.patch`).
      `tools/setup.sh` applies all upstream numbered patches first, in order, then ours, in

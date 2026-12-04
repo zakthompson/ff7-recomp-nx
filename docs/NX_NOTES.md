@@ -39,9 +39,9 @@ failed.
 - **full** (every engine change and every upstream pick; long): fast, then
   `tools/build_headless_mac.sh`, `tools/run_headless_mac.sh --all-bases` (window bases
   0x10000000000, 0x18000000000 and 0x10080000000, plus the save-state cycle),
-  `tools/interp_difftest.sh 6000 4` and `tools/build_headless_android_flat.sh` (the flat,
-  Android arm64 NDK build of the headless runner: a link check, it doesn't run on the Mac),
-  `tools/nx/build_switch2.sh --core`, `--bringup` and `--game` (the game NRO),
+  `tools/interp_difftest.sh 6000 4` (the Android NDK flat link check, `build_headless_android_flat`,
+  left with Android in M4a Task 7), `tools/nx/build_switch2.sh --core`, `--bringup` and `--game`
+  (the game NRO),
   `tools/build_headless_mac.sh --ffnx` and `tools/run_headless_mac.sh --ffnx --all-bases` (boot
   to the title through FFNx at the three bases; see "M2 Mac bring-up"). Its first step builds
   `build/shaders` (`tools/compile_shaders.sh`, after `tools/build_shaderc.sh` if shaderc isn't
@@ -51,8 +51,8 @@ failed.
 Prerequisites, checked before anything runs (a missing one is listed and the check exits 2):
 the repo venv's python (`$FF7_NX_STORE/venv/bin/python3`, which `tools/env.sh` sets as
 `$PY`; a system-python fallback doesn't count) with pytest, and Docker running (the flat-memory
-runs use the `gcc:14` image). For full also `game/ff7_en.exe`, cmake and ninja, and an Android
-NDK under `~/Library/Android/sdk/ndk/` (the newest is used; `FF7_FLAT_NDK` overrides).
+runs use the `gcc:14` image), cmake and ninja, and `game/ff7_en.exe` (no Android NDK since M4a
+Task 7).
 
 The scripts are bash: run them as `bash tools/<name>.sh`, not from zsh. `tools/env.sh` can be
 sourced from zsh as well (to get `$PY` and `$HOST_CC` in an interactive shell).

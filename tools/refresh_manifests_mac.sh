@@ -2,7 +2,8 @@
 # Recollect FFNx's code-patch manifests (config/ffnx_manifests/ffnx_manifest_l<mode>[_ar2].json) on the
 # Mac: one headless FFNx title run (tools/run_headless_mac.sh --ffnx) per FFNx frame-rate mode and
 # aspect ratio, since FFNx installs its patches at start-up and they differ per combination. The Mac
-# counterpart of the device's tools/refresh_manifests.sh: the same modes, aspects and file names.
+# counterpart of upstream's Android refresh_manifests.sh (not in this fork): the same modes, aspects
+# and file names.
 #   mode 1 2 3 4   ff7_fps_limiter = <mode>, FF7_BATTLE120=0
 #   mode 4b        ff7_fps_limiter = 4 with 120 FPS battles (FF7_BATTLE120=1: x8 battle patches, not x4)
 #   aspect 0       aspect_ratio = 0, enable_uncrop = false   -> ffnx_manifest_l<mode>.json

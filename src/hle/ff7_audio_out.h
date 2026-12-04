@@ -3,7 +3,7 @@
  *
  * One stereo float stream. The backend owns the thread: it calls `mix` whenever it needs
  * `frames` frames (interleaved L/R, 2 * frames floats) and plays what it gets.
- *   ff7_audio_out_aaudio.c  Android (AAudio, low latency)
+ *   (upstream's ff7_audio_out_aaudio.c, Android's AAudio output, is not in this fork)
  *   ff7_audio_out_audren.c  Switch 2 (audren through aud:u: 48 kHz s16 stereo, 4 x 480-frame wave
  *                           buffers, a feeder thread at priority 0x2B on core 2)
  *   ff7_audio_out_null.c    no device: a thread mixes every 10 ms into a discarded buffer, so
@@ -12,8 +12,8 @@
  *
  * A second source (null and audren only; ff7_audio_out_mix.c): FFNx's SoLoud, built with its null
  * driver (cmake/ffnx_audio.cmake FF7_SOLOUD_BACKEND=null), has no device of its own, so FFNx adds
- * its mixer here (patches/ffnx/nx-0005) and the backend sums it with the DirectSound mix. On Android
- * SoLoud plays through miniaudio and nothing adds a source.
+ * its mixer here (patches/ffnx/nx-0005) and the backend sums it with the DirectSound mix. (Upstream's
+ * Android build plays SoLoud through miniaudio and adds no source.)
  */
 #ifndef FF7_AUDIO_OUT_H
 #define FF7_AUDIO_OUT_H

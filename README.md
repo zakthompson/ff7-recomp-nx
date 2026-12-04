@@ -1,5 +1,7 @@
 # ff7-recomp-nx
 
+This fork targets the Nintendo Switch; the Android app lives upstream (bhuiyah/ff7-recomp-android).
+
 **ff7-recomp-nx** is a private fork of [ff7-recomp-android](https://github.com/bhuiyah/ff7-recomp-android)
 that ports the FINAL FANTASY VII (1998 PC, Steam) recompilation to run as homebrew on the Nintendo
 Switch 2 first, then the Switch 1.
@@ -9,7 +11,9 @@ macOS headless runner) is in progress.
 
 - The Android app lives upstream: <https://github.com/bhuiyah/ff7-recomp-android>.
 - Second-screen/companion features are dropped in this fork.
-- Nothing else in this README has changed yet; the text below is the upstream README.
+- Apart from the `tools/env.sh` variables under "Building the APK", the text below is the upstream
+  README: the Android build and tools it names (`build_all.sh`, `refresh_manifests.sh`, the APK)
+  are removed in this fork.
 
 ---
 
@@ -194,7 +198,7 @@ The APK is built on **Windows** (Git Bash) and needs no game files.
 | [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/downloads/) | "Desktop development with C++" (bgfx's shader compiler, LLVM's tablegen) |
 
 `tools/env.sh` finds these in their standard install locations. If yours are elsewhere, set
-`ANDROID_SDK_ROOT`, `JAVA_HOME`, `LLVM_DIR` or `MSBUILD`.
+`LLVM_DIR` or `MSBUILD`.
 
 ### 2. Build
 

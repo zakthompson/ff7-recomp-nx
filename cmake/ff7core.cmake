@@ -12,8 +12,8 @@ set(BRIDGE "${FF7_ROOT}/src/ffnx_bridge")
 set(MODS   "${FF7_ROOT}/src/mods")
 set(FF7_DEPS "${FF7_ROOT}/external/deps")
 
-# FF7_NO_GUEST: the runtime alone, without the lift (the APK's on-device kit: the player's
-# device lifts and compiles its own exe and links it with these archives; tools/build_device_kit.sh).
+# FF7_NO_GUEST: the runtime alone, without the lift (the engine kit: the player's builder lifts and
+# compiles its own exe and links it with these archives; tools/nx/build_kit.sh, src/nx FF7NX_KIT).
 option(FF7_NO_GUEST "Build the runtime without generated/recomp (on-device kit)" OFF)
 if(NOT FF7_NO_GUEST)
   if(NOT EXISTS "${GEN}/recomp_dispatch.c")
@@ -27,16 +27,12 @@ if(NOT FF7_NO_GUEST)
   endif()
 endif()
 
-# Guest memory. Flat (Android): a guest VA is the host address of the same byte, the guest
-# mapped below 2 GB. Base (Switch, macOS: nothing can be mapped that low): the guest's 2 GB
-# live in one host window reserved above 4 GB, every crossing through G2H/H2G
+# Guest memory. Flat (ON; upstream's Android model, still tested in Docker gcc:14 by
+# tools/test_guest_mem.sh): a guest VA is the host address of the same byte, the guest mapped below
+# 2 GB. Base (the default; Switch, macOS: nothing can be mapped that low): the guest's 2 GB live in
+# one host window reserved above 4 GB, every crossing through G2H/H2G
 # (external/pcrecomp/runtime/recomp32/guest_mem.h).
-if(ANDROID)
-  set(_ff7_flat_default ON)
-else()
-  set(_ff7_flat_default OFF)
-endif()
-option(FF7_FLAT_MEMORY "Flat guest memory (guest VA == host address; Android)" ${_ff7_flat_default})
+option(FF7_FLAT_MEMORY "Flat guest memory (guest VA == host address)" OFF)
 if(FF7_FLAT_MEMORY)
   set(FF7_GUEST_DEFS RECOMP_FLAT_MEMORY RECOMP_STRICT_ICALL)
   message(STATUS "ff7_core: flat guest memory")
@@ -45,21 +41,22 @@ else()
   message(STATUS "ff7_core: base-offset guest memory (guest window)")
 endif()
 
-# Where the DirectSound mixer's stream goes (src/hle/ff7_audio_out.h): aaudio (Android), audren
-# (Switch 2: 48 kHz s16 stereo through aud:u) or null (no device: mixed and discarded on a 10 ms
-# timer; the Mac). null and audren also mix a second source, FFNx's SoLoud on its null driver
-# (ff7_audio_out_mix.c; patches/ffnx/nx-0005).
-if(ANDROID)
-  set(_ff7_audio_default aaudio)
-elseif(NINTENDO_SWITCH)
+# Where the DirectSound mixer's stream goes (src/hle/ff7_audio_out.h): audren (Switch 2: 48 kHz
+# s16 stereo through aud:u) or null (no device: mixed and discarded on a 10 ms timer; the Mac).
+# Both also mix a second source, FFNx's SoLoud on its null driver (ff7_audio_out_mix.c;
+# patches/ffnx/nx-0005). Upstream's aaudio (Android) output is not in this fork.
+if(NINTENDO_SWITCH)
   set(_ff7_audio_default audren)
 else()
   set(_ff7_audio_default null)
 endif()
-set(FF7_AUDIO_OUT "${_ff7_audio_default}" CACHE STRING "Audio output backend: aaudio, audren or null")
-set_property(CACHE FF7_AUDIO_OUT PROPERTY STRINGS aaudio audren null)
-if(NOT FF7_AUDIO_OUT MATCHES "^(aaudio|audren|null)$")
-  message(FATAL_ERROR "FF7_AUDIO_OUT must be aaudio, audren or null, not '${FF7_AUDIO_OUT}'")
+set(FF7_AUDIO_OUT "${_ff7_audio_default}" CACHE STRING "Audio output backend: audren or null")
+set_property(CACHE FF7_AUDIO_OUT PROPERTY STRINGS audren null)
+if(FF7_AUDIO_OUT STREQUAL "aaudio")
+  message(FATAL_ERROR "FF7_AUDIO_OUT=aaudio: the Android AAudio output is removed in this fork (it lives upstream); use audren or null")
+endif()
+if(NOT FF7_AUDIO_OUT MATCHES "^(audren|null)$")
+  message(FATAL_ERROR "FF7_AUDIO_OUT must be audren or null, not '${FF7_AUDIO_OUT}'")
 endif()
 if(FF7_AUDIO_OUT STREQUAL "audren" AND NOT NINTENDO_SWITCH)
   message(FATAL_ERROR "FF7_AUDIO_OUT=audren needs the Switch toolchain (libounce's audren); use null here")
@@ -161,16 +158,9 @@ if(NINTENDO_SWITCH)
 else()
   target_link_libraries(ff7_core PUBLIC m z)    # z: save states (ff7_savestate.c)
 endif()
-if(FF7_AUDIO_OUT STREQUAL "aaudio")
-  target_link_libraries(ff7_core PUBLIC aaudio)    # ff7_audio_out_aaudio.c (ff7_dsound.c mixer)
-else()
-  # null and audren pull their sources themselves: the DirectSound mix plus one added source
-  target_sources(ff7_core PRIVATE "${FF7HLE}/ff7_audio_out_mix.c")
-endif()
-if(ANDROID)
-  target_link_libraries(ff7_core PUBLIC log)       # ff7_crash.c: __android_log_assert (the headless runner too)
-endif()
-if(NOT ANDROID AND NOT NINTENDO_SWITCH)
+# null and audren pull their sources themselves: the DirectSound mix plus one added source
+target_sources(ff7_core PRIVATE "${FF7HLE}/ff7_audio_out_mix.c")
+if(NOT NINTENDO_SWITCH)
   target_link_libraries(ff7_core PUBLIC pthread)
 endif()
 
@@ -202,8 +192,8 @@ if(APPLE AND NOT FF7_WITH_FFNX)
   endforeach()
 endif()
 
-# The renderer, its libraries and the runtime are optimised in every build type (a debug
-# APK at -O0 runs FFNx/bgfx far below the game's frame rate). The lift keeps its own -O1.
+# The renderer, its libraries and the runtime are optimised in every build type (at -O0
+# FFNx/bgfx run far below the game's frame rate). The lift keeps its own -O1.
 foreach(t ff7_core ffnx bgfx bx bimg bimg_decode astcenc ffnx_png ffnx_imgui ffnx_pugixml ffnx_xxhash
           ffnx_ogg ffnx_vorbis ffnx_vgmstream ffnx_soloud ffnx_openpsf ffnx_lz4)
   if(TARGET ${t})
@@ -211,9 +201,9 @@ foreach(t ff7_core ffnx bgfx bx bimg bimg_decode astcenc ffnx_png ffnx_imgui ffn
   endif()
 endforeach()
 
-# AddressSanitizer for the runtime (FF7_ASAN, gradle -Pasan=ON with -PbundleGame=ON): FFNx, bgfx,
-# the port and the HLE, not the lift (its writes stay in the guest's own memory). The APK then
-# carries the NDK's wrap.sh and ASan runtime (tools/asan/setup.sh, build.gradle).
+# AddressSanitizer for the runtime (FF7_ASAN): FFNx, bgfx, the port and the HLE, not the lift (its
+# writes stay in the guest's own memory). Upstream's APK packaging of it (gradle -Pasan, tools/asan/)
+# is not in this fork.
 option(FF7_ASAN "Build the native runtime with AddressSanitizer (development)" OFF)
 if(FF7_ASAN)
   foreach(t ff7_core ffnx bgfx bx bimg bimg_decode astcenc ffnx_png ffnx_imgui ffnx_pugixml ffnx_xxhash
