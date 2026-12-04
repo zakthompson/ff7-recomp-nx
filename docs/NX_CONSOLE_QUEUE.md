@@ -62,6 +62,9 @@ player's own FF7 and the clean-tree engine kit, staged and pushed over FTP by th
   exit. Fixed: a load releases the open movie first, and the teardown releases any movie still open (NX_NOTES "M4a",
   "The movie leak at a load"). Needs a kit with the fix.
 - **Re-run after the movie-leak fix** (with steps 1-7 above, on the new kit):
+  - Kit `kit-switch2-v2.0.10-180-g6c69616.zip` (sha256 b2be892acfcdd45f03e56985558abce0d64912eb5e0969c0c6e5fbf56fa3ae5c), built and staged 2026-12-04 (builder run 3, no
+    `--ftp`: link .text sha256 57fd4be4…f63ffa, 56 files changed). Claude pushes it with `--ftp` when the Switch is back;
+    the card's test edits (boosters.txt speed=2, FFNx.toml show_fps=true) are reverted after this re-run.
   1. New Game, then load a state during the opening FMV (quick menu, Load state).
   2. Play briefly, then Quit to hbmenu: hbmenu shows, with no error.
   3. nx.log shows the movie-release line and no svcExitProcess: ff7.log `[savestate] load: the open movie
