@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TOOL = os.path.join(ROOT, "tools", "manifest_compare.py")
 
@@ -142,3 +144,124 @@ def test_exact_compares_every_byte(tmp_path):
     r = subprocess.run([sys.executable, "-I", TOOL, "--exact", str(pa), str(pb)], capture_output=True, text=True)
     assert r.returncode == 1
     assert "0x00450000" in r.stdout
+
+
+# ---- tools/refresh_manifests_mac.sh: which runs it accepts, and what it checks before any run or copy ----
+# The runner, the manifests folder and the work folder are replaced through the script's test seams
+# (FF7_REFRESH_RUNNER, FF7_REFRESH_MANIFESTS, FF7_REFRESH_WORK); the fake runner prints a canned
+# run_headless_mac.sh output, writes a manifest to FF7_FFNX_MANIFEST and exits with a given code.
+REFRESH = os.path.join(ROOT, "tools", "refresh_manifests_mac.sh")
+FAKE_RUNNER = """#!/usr/bin/env bash
+echo "$*" >> "$FAKE_CALLS"
+cat "$FAKE_OUT"
+if [ -n "${FAKE_MANIFEST:-}" ]; then cp "$FAKE_MANIFEST" "$FF7_FFNX_MANIFEST"; fi
+exit "$FAKE_RC"
+"""
+TITLE = "[nx-test] title reached after 13000 ms, cursor 1\n"
+EXIT3 = "[run_headless_mac] exit 3; log /x/headless-mac-1.log\n"
+CURSOR_FAIL = "[run_headless_mac] FAIL: exit 3, not 0 no '[nx-test] cursor'\n"
+
+
+def refresh(tmp_path, out, rc, manifest=BASE, args=("1", "0"), extra_env=None):
+    runner = tmp_path / "runner.sh"
+    runner.write_text(FAKE_RUNNER)
+    (tmp_path / "out.txt").write_text(out)
+    mpath = tmp_path / "fresh.json"
+    if isinstance(manifest, str):
+        mpath.write_text(manifest)
+    else:
+        mpath.write_text(json.dumps(manifest))
+    mdir, work = tmp_path / "manifests", tmp_path / "work"
+    mdir.mkdir(exist_ok=True)
+    work.mkdir(exist_ok=True)
+    env = dict(os.environ, FF7_REFRESH_RUNNER=str(runner), FF7_REFRESH_MANIFESTS=str(mdir),
+               FF7_REFRESH_WORK=str(work), FAKE_CALLS=str(tmp_path / "calls.txt"),
+               FAKE_OUT=str(tmp_path / "out.txt"), FAKE_MANIFEST=str(mpath), FAKE_RC=str(rc))
+    env.pop("FF7_MANIFEST_STRICT", None)
+    env.update(extra_env or {})
+    r = subprocess.run(["bash", REFRESH, *args], capture_output=True, text=True, env=env)
+    calls = (tmp_path / "calls.txt").read_text().splitlines() if (tmp_path / "calls.txt").exists() else []
+    return r, calls, sorted(p.name for p in mdir.iterdir())
+
+
+def test_refresh_passing_run_writes_new_manifest(tmp_path):
+    r, calls, written = refresh(tmp_path, TITLE + "[run_headless_mac] exit 0; log /x/l.log\n", 0)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert calls == ["--ffnx"]
+    assert written == ["ffnx_manifest_l1.json"]
+
+
+def test_refresh_accepts_cursor_step_failure(tmp_path):
+    r, _, written = refresh(tmp_path, TITLE + EXIT3 + CURSOR_FAIL, 1)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "accepted for the manifest" in r.stdout
+    assert written == ["ffnx_manifest_l1.json"]
+
+
+def test_refresh_refuses_cursor_failure_under_strict(tmp_path):
+    r, _, written = refresh(tmp_path, TITLE + EXIT3 + CURSOR_FAIL, 1, extra_env={"FF7_MANIFEST_STRICT": "1"})
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert written == []
+
+
+def test_refresh_refuses_unmoved_cursor(tmp_path):
+    # the cursor line is there (1 -> 1) and only the exit code failed: not the cursor-step failure the script accepts
+    out = TITLE + "[nx-test] cursor 1 -> 1\n" + EXIT3 + "[run_headless_mac] FAIL: exit 3, not 0\n"
+    r, _, written = refresh(tmp_path, out, 1)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert written == []
+
+
+def test_refresh_refuses_other_failures_beside_the_cursor(tmp_path):
+    out = TITLE + EXIT3 + "[run_headless_mac] FAIL: exit 3, not 0 no '[nx-test] cursor' no NxAudioEngine::playMusic trace in FFNx.log\n"
+    r, _, written = refresh(tmp_path, out, 1)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert written == []
+
+
+def test_refresh_refuses_failure_before_the_title(tmp_path):
+    r, _, written = refresh(tmp_path, EXIT3 + CURSOR_FAIL, 1)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert written == []
+
+
+
+@pytest.mark.parametrize("sig", ["SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE", "SIGABRT"])
+def test_refresh_refuses_crash_report(tmp_path, sig):
+    out = TITLE + f"host: caught {sig} at 0x1234\n" + EXIT3 + CURSOR_FAIL
+    r, _, written = refresh(tmp_path, out, 1)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert sig in r.stderr
+    assert written == []
+
+
+def test_refresh_refuses_timeout(tmp_path):
+    out = (TITLE + "[run_headless_mac] timed out after 300 s (FF7_RUN_TIMEOUT)\n"
+           "[run_headless_mac] exit 142; log /x/l.log\n"
+           "[run_headless_mac] FAIL: exit 142, not 0 no '[nx-test] cursor'\n")
+    r, _, written = refresh(tmp_path, out, 1)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "142" in r.stderr
+    assert written == []
+
+
+def test_refresh_refuses_malformed_fresh_manifest(tmp_path):
+    r, _, written = refresh(tmp_path, TITLE + "[run_headless_mac] exit 0; log /x/l.log\n", 0,
+                            manifest='{"hooks": []}')
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "ffnx_manifest_l1" in r.stderr and "not a manifest" in r.stderr
+    assert written == []
+
+
+@pytest.mark.parametrize("args", [("1", "1"), ("1", "0 1"), ("1", "3")])
+def test_refresh_aspect_is_0_or_2_only(tmp_path, args):
+    r, calls, written = refresh(tmp_path, "", 0, args=args)
+    assert r.returncode == 64, r.stdout + r.stderr
+    assert calls == [] and written == []
+
+
+@pytest.mark.parametrize("args", [("1 9", "0"), ("1 2", "0 5")])
+def test_refresh_validates_lists_before_any_run(tmp_path, args):
+    r, calls, written = refresh(tmp_path, "", 0, args=args)
+    assert r.returncode == 64, r.stdout + r.stderr
+    assert calls == [] and written == []
