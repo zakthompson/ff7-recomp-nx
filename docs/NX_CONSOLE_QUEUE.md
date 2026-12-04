@@ -12,29 +12,52 @@ build covers it).
 
 ## Open
 
-### Q-M4a-3: the synced engine (upstream 2.0.11–2.0.21) with the CRT filter
+### Q-M4a-4: the M4a exit test (the builder's NRO from the engine kit, relaunch, seed files kept)
 
-Status: **open**. The game NRO after M4a Task 5: the engine picks from upstream 2.0.13–2.0.20 (movie skip, accented
-text, CRT styles and switches, the #116 sound-mod fixes, long field animations at 60/120 FPS), re-lifted from the
-Mac-refreshed FFNx manifests. It checks that the re-lifted game holds M3-R2's frame times with the CRT filter on.
+Status: **open**. The M4a milestone gate (plan Task 11). The game NRO is built on the Mac by builder v1 from the
+player's own FF7 and the clean-tree engine kit, staged and pushed over FTP by the builder itself.
 
-- **Build:** `v2.0.10-161-gf35953b` (NACP `f35953b`), the game NRO (`bash tools/nx/build_switch2.sh --game`, staged to
-  `build/nx-stage`). nx.log names the version at boot.
+- **Build:** the kit `bash tools/nx/build_kit.sh` makes from the "nx: M4a ready for the console exit test" commit,
+  without `--allow-dirty`: `build/kit/kit-switch2-<V>.zip`. **`<V>` is a placeholder:** it is that commit's
+  `git describe`, printed by the build (no `-dirty`), and is filled in here when the kit is built (Task 11b). The NRO
+  and the stub launcher show it.
+- **Prerequisites:**
+  - FTP up on the console (`192.168.1.27:1337`);
+  - the kit from the "nx: M4a ready" commit (above);
+  - Q-M4a-3 read and its `FFNx.toml` restored on the card, so step 1's move doesn't carry the CRT-on file into
+    `.m3`: **met** (2026-12-04; Q-M4a-3 is Done below).
 - **env.txt:** nothing extra.
-- **Before (Claude, over FTP):** in `sdmc:/ff7-recomp-nx/game/FFNx.toml`, keep a copy of the file, then set (adding
-  the lines if they are absent) `crt_filter = true`, `crt_style = 1`, `crt_curvature = true` and `crt_vignette = true`.
-  Since 2.0.17, curvature and vignette are switches of their own, so style 1 alone is a flat TV; the four together are
-  2.0.16's "Curved TV" look.
-- **Zak's steps:** launch the game, Continue from a save, and play about 5 minutes: walk around a field, fight one
-  battle (a few turns), open the menu for a while. Then quit to hbmenu from the quick menu.
-- **Should see:** the Curved TV look over the whole game: scanlines on 240 lines, a shadow mask, a picture that bulges
-  towards its corners with black outside the curve, and darker edges and corners. The game plays at a steady 60 FPS
-  as in Q-M3-3.
-- **Log lines Claude reads** (`sdmc:/ff7-recomp-nx/logs/nx.log`): the `nx: frames: mode M n N p50 .. p99 .. max ..
-  >25ms K (b0/b1/b2/b3/b4/b5 buckets)` lines (one per game mode every 5 s). M3-R2 passes as in Q-M3-3 when, per mode
-  (field, battle, menu), p99 is at most 20 ms and under 1% of frames are above 25 ms. No new `[check]`-style lines
-  apply.
-- **After (Claude, over FTP):** restore `FFNx.toml` from the copy.
+- **Steps:**
+  1. **The card (Claude).** Move M3's folders off the card's paths with `ftp.py mv` (paths relative to the card's
+     root, no `sdmc:` prefix): `/ff7-recomp-nx` to `/ff7-recomp-nx.m3`, and `/switch/ff7-recomp-nx` to
+     `/ff7-recomp-nx.m3/switch-nro` (out of `/switch`, so hbmenu doesn't list the old NRO). The card is clean and
+     M3's saves are kept.
+  2. **Run 1 (Claude, on the Mac):**
+     `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<V>.zip --ff7 "/Volumes/Overflow/FINAL FANTASY VII Steam Edition" --out build/m4a-exit --ftp 192.168.1.27:1337`.
+     Expected: exit 0, and `ftp: … 0 seed files kept`.
+  3. **Zak plays:**
+     - start from hbmenu: the stub shows the kit's version;
+     - A: the game starts;
+     - a new game to the first field;
+     - a state save and a load from the quick menu;
+     - Quit to launcher: the stub shows;
+     - A, then Continue (or the state);
+     - Quit to hbmenu: hbmenu shows, with no error dialog.
+  4. **The player's edits (Claude, over FTP).** Change `boosters.txt` to `speed=2` and `FFNx.toml`'s
+     `show_fps = true` on the card.
+  5. **Run 2 (Claude).** Run the builder again, the same command. Expected: `compile: 0 compiled`, and
+     `ftp: … K seed files kept` with K ≥ 2.
+  6. **Zak:** start, then A. The FPS counter shows and the speed is 2x: the edits survived.
+  7. **TLS.** Q-M4a-2 passed by the chosen route (route 1, libnx `ssl`), and the spec line (§6.6/6.7) says which.
+- **Log lines Claude reads:**
+  - `sdmc:/ff7-recomp-nx/logs/nx.log`: for each launch the mode (`nx: mode game|launcher (...)`), next-load
+    (`nx: next load: envSetNextLoad(...) rc 0x0`, `nx: exit to hbmenu: ...`) and relaunch (`nx: relaunched in N ms
+    (next load: ...)`) lines, and no `FAIL`;
+  - the frame lines (`nx: frames: mode M ...`, M3-R2: per mode p99 at most 20 ms and under 1% over 25 ms, field
+    movie frames left out by the M4a ruling);
+  - `build/m4a-exit/builder.log` from both runs.
+- **After:** when it passes, Claude marks spec §9 risk 5 retired (done 2026-12-03 by Q-M4a-1; check it still says
+  so) and commits "nx: M4a exit test passed on Switch 2".
 
 ## Done
 
@@ -57,3 +80,4 @@ Mac-refreshed FFNx manifests. It checks that the re-lifted game holds M3-R2's fr
 - Q-M3-13 (2026-12-03, build v2.0.10-131-g1c978eb): passed by Zak's ruling. The play session was about 12 minutes over 3 launches, all clean exits (return to hbloader), covering the pause, the battle state after a relaunch, and Continue music. The other gate items had passed on the console earlier the same day (Q-M3-3 frames, Q-M3-4 states, Q-M3-5 mods, Q-M3-9 quick menu and booster, the 30-minute Q-M3-10 soak). Zak waived a by-hand new game to the Sector 7 slums: the soak covers leaks, and frame pacing will be watched in later milestones. Frames in this session: battle 0.37-0.58% over 25 ms (p99 median 17-21 ms). Field 1.0% and 1.85% over 25 ms; most of the latter is five 5 s windows of frames at exactly ~200 ms, cause unknown (open in NX_NOTES "M3"). The frame-log pump's "window took" stayed at or under 0.17 ms.
 - Q-M4a-1 (2026-12-03, build v2.0.10-137-g86817c1): passed. Steps 1-6: relaunches in 3690, 3728, 3708 and 4184 ms, heap override 8791 MB on every launch, Quit to hbmenu and the stub's Exit both a clean exit with no next load. Step 8: boot error 71 (loading the exe), relaunch to the stub in 3726 ms, Exit. Step 7 (`FF7NX_RELAUNCH=0`) skipped by ruling (the Mac tests cover it). Step 9 (HOME → Close on the stub): no dialog, but nx.log ends after the stub line and the next boot said the previous run did not exit cleanly, with no error report: the system ended the process before the stub saw the exit request. Carried to M4b: the real launcher must handle the pending exit request as game mode does (M2-R22).
 - Q-M4a-2 (2026-12-03, build v2.0.10-142-g89e72c3): route 1 (switch-curl over libnx `ssl`) chosen. Run 1: 4/5 on each route, a curl 28 connect timeout to badssl.com (route 1 `expired`, route 2 `untrusted`), so rerun by the queue rule. Run 2: route 1 5/5 (summary 53 PASS / 0 FAIL; catalog 200, 119709 bytes; setups 200, 3776 bytes; expired, untrusted and wronghost all curl 60); route 2 5/5 (55/0; mbedTLS named expiry, untrusted CA and CN mismatch). Route 2 removed. See NX_NOTES "TLS (M4a)".
+- Q-M4a-3 (2026-12-04, build v2.0.10-161-gf35953b, Curved TV CRT on; Zak played the reactor escape at 1x: "smooth 60fps throughout"): passed. Field (mode 0): 9391 frames, 2.91% over 25 ms raw; 251 of the 273 are 66.7 ms frames from the escape's field FMVs at their source 15 fps (five consecutive 5 s windows with p50 66.7 ms). Excluding those, about 0.25%; typical per-window p99 16.9 ms, with isolated 190-367 ms hitches at transitions. Battle: 4730 frames, 0.17%, p99 median 16.9 ms. Menu: 777 frames, 0.77%, p99 median 19.2 ms. M3-R2 PASS (field FMV frames, content rate, are excluded from its over-25 ms count: M4a ruling, NX_NOTES "M4a"). Claude restored the card's FFNx.toml from the copy.

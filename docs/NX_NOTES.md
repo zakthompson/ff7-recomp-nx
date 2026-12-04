@@ -39,21 +39,24 @@ failed.
 - **full** (every engine change and every upstream pick; long): fast, then
   `tools/build_headless_mac.sh`, `tools/run_headless_mac.sh --all-bases` (window bases
   0x10000000000, 0x18000000000 and 0x10080000000, plus the save-state cycle),
-  `tools/interp_difftest.sh 6000 4` (the Android NDK flat link check, `build_headless_android_flat`,
-  left with Android in M4a Task 7), `tools/nx/build_switch2.sh --core`, `--bringup` and `--game`
+  `tools/interp_difftest.sh 6000 4`, `tools/nx/build_switch2.sh --core`, `--bringup` and `--game`
   (the game NRO), the engine kit (`tools/nx/build_kit.sh --allow-dirty`, logged: the tree may hold
   uncommitted work) and the builder end to end (`tools/nx/builder_e2e.sh`, see "Builder v1"),
   `tools/build_headless_mac.sh --ffnx` and `tools/run_headless_mac.sh --ffnx --all-bases` (boot
   to the title through FFNx at the three bases; see "M2 Mac bring-up"). Its first step builds
   `build/shaders` (`tools/compile_shaders.sh`, after `tools/build_shaderc.sh` if shaderc isn't
   built yet) and checks it with `tests/nx/test_shaders.sh`, so the FFNx runs and the stage step
-  read this build's shaders.
+  read this build's shaders. The Android NDK flat link of the whole runtime
+  (`build_headless_android_flat`) left with Android in M4a Task 7, so no tier checks it now.
 
 Prerequisites, checked before anything runs (a missing one is listed and the check exits 2):
 the repo venv's python (`$FF7_NX_STORE/venv/bin/python3`, which `tools/env.sh` sets as
 `$PY`; a system-python fallback doesn't count) with pytest, and Docker running (the flat-memory
 runs use the `gcc:14` image), cmake and ninja, and `game/ff7_en.exe` (no Android NDK since M4a
-Task 7).
+Task 7). `--full` also needs devkitPro at `$DEVKITPRO` (default `/opt/devkitpro`) with devkitA64 and
+libounce, the FF7 Steam install at `$FF7_INSTALL` (default `/Volumes/Overflow/FINAL FANTASY VII Steam
+Edition`; `builder_e2e` builds from it) and the in-tree lift `generated/recomp` (`builder_e2e` compares
+with it; `bash tools/lift_local.sh "$FF7_INSTALL"` makes it).
 
 The scripts are bash: run them as `bash tools/<name>.sh`, not from zsh. `tools/env.sh` can be
 sourced from zsh as well (to get `$PY` and `$HOST_CC` in an interactive shell).
@@ -78,6 +81,139 @@ and 8 world-map stepped sites in modes 4/4b that no longer step (0.1.23 runs the
 120 FPS mode, so their x2 quotients are exact). `--check` against it gives 10 of 10 equal.
 A title run declares only the stepped sites FFNx patches at start-up; a site stepped first in a later mode
 would be missed (none is today: every stepped site in the device's set is in the Mac's or is explained above).
+
+## M4a: engine kit, builder v1, relaunch (milestone notes)
+
+Plan `docs/superpowers/plans/2026-12-03-nx-m4a-kit-builder.md` (rulings M4a-R1..R17).
+
+**Delivered, by task** (`git log --oneline 2f10c8f..HEAD`):
+
+1. Spec edits: §6.4 revised (one NRO, a new process for each), §6.5 builder v1, the M4a/M4b rows (`518584d`,
+   `56fabf8`).
+2. One NRO, two modes: `--launcher`/`--play` relaunch through `envSetNextLoad`, the stub launcher, Quit to launcher
+   and Quit to hbmenu, `FF7NX_RELAUNCH` (`86817c1`; "Modes and relaunch" below).
+3. TLS spike: route 1 (PL1 switch-curl over libnx `ssl`) chosen, route 2 removed (`63d7709`..`0043fce`; "TLS (M4a)").
+4. The FFNx manifest refresh on the Mac headless runner, variant-aware compare (`440ba96`, `513960f`; "FFNx patch
+   manifests").
+5. Upstream sync `617385b..5e7234a` (2.0.11-2.0.21): engine picked, launcher items listed for M4b, librashader
+   skipped; manifests refreshed and the game re-lifted (`3d55745`..`f35953b`; `docs/UPSTREAM_SYNC.md`).
+6. The engine kit: packer and the no-game-bytes gate (`8a074c3`); the repo root mapped out of the kit's objects and
+   the gate's machine-path check (`819049d`; "Engine kit" below).
+7. Android removal: the repo is Switch-only (`1313392`).
+8. Builder inputs: the FF7 folder check (Steam 1.02 only) and the toolchain check (`a9b174e`).
+9. Staging and FTP shared by the builder and the dev tools; seed-only files in `sd-seed/`; `--copy` (`0954e01`,
+   `b7213e7`).
+10. Builder v1 CLI and its end-to-end check (`799444f`, `aca023d`; "Builder v1").
+11. This gate: the deferred minors of Tasks 2-10 (`0edec95`, `6e270ba`), these notes and Q-M4a-4.
+
+**Modes and relaunch (Task 2, M4a-R1..R3).** One NRO, two processes; `nx_main.c` picks the mode from argv
+(`nx_mode_from_args`, `nx_pure.c`, Mac-tested):
+- `--play`: the game (M3's flow: stdio to `ff7.log`, the game files check, the game thread).
+- `--launcher`, or no argument: the launcher, `nx_launcher_run()` on the main thread. Until M4b it is the stub
+  (`nx_stub_launcher.c`): a libnx console screen with the kit's version, "A Play" and "+ Exit". Play is refused while
+  a game file is missing, so the game's fatal and the launcher can't loop into each other.
+- An unknown argument counts as none, and the mode line names it.
+- The next load is set on the main thread at the way out (`nx_exit.c`): `logs/nextload.txt` first (the tick and the
+  target), then `envSetNextLoad(self, "\"<self>\" --play|--launcher")`. Play asks for `--play`; the game's exit
+  with no request, and the quick menu's Quit to launcher, ask for `--launcher`; Quit to hbmenu and the stub's Exit set
+  none. A next load that can't be set removes the file again and the exit goes to hbmenu (logged).
+- `self` is `argv[0]` when it is an `sdmc:/` `.nro` path that fits the loader's buffer, else `NX_NRO_PATH`
+  (`sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro`); the log says which, and why.
+- Every start reads and deletes `logs/nextload.txt`, in either mode, and logs the relaunch's time.
+- **`FF7NX_RELAUNCH=0`** (env.txt) restores M3: a start with no argument runs the game, and no next load is ever
+  set. Default on. Logged: `nx: relaunch off (FF7NX_RELAUNCH=0): no next load; a start with no arguments runs the
+  game`.
+- nx.log, each launch: `nx: argv: [0] <path> [1] --play`, `nx: mode game|launcher (<why>)`, `nx: self path for a
+  next load: <path> (<why>)`, `nx: relaunched in N ms (next load: play|launcher)`; at the exit `nx: exit target
+  requested: <name>` and `nx: next load: envSetNextLoad("<self>", "<argv>") rc 0x0`, or `nx: exit to hbmenu: ...`.
+- Console: Q-M4a-1 (2026-12-03) relaunched in about 3.7 s both ways; spec §9 risk 5 is retired.
+
+**Engine kit (Task 6, M4a-R7/R8/R12).** `bash tools/nx/build_kit.sh [--allow-dirty]` builds the game NRO's engine
+without the lift (`-DFF7NX_KIT=ON`) in `build/nx-kit` and packs `build/kit/kit-switch2-<VERSION>.zip`
+(`tools/nx/make_kit.py`; the layout is `builder/ff7nx/kitformat.py`'s). `tools/nx/kit_gate.py` checks the tree
+before the zip is written:
+- no game bytes: no `recomp_*` member, no defined `sub_XXXXXXXX` symbol, no `ff7_en*` file;
+- **no build-machine paths** (`819049d`): a file holding the packer's repo root or `$HOME` (as given and resolved;
+  a `.gz` is read unpacked) is refused. The kit build maps the repo root to `ff7recomp` with
+  `-ffile-prefix-map`/`-fmacro-prefix-map` (`tools/env.sh` `FF7_PREFIX_MAP`, passed as `FF7NX_PREFIX_MAP` to every
+  target of the configure; empty = off, logged). The 54 paths the first kit held were all `__FILE__` strings under
+  the repo root (libffnx 30, libbgfx 10, libbx 9, libbimg_decode 3, libbimg 2); none named devkitPro, FFmpeg or
+  another folder, so nothing else needs a map. `make_kit.py` drops the map from `compile.args` (logged: the guest
+  compile is the player's).
+- The NRO icon is `docs/images/icon.svg` made a JPEG by `sips` (`tools/nx/kit_icon.sh`). Without it the kit build
+  stops; `FF7NX_KIT_DEFAULT_ICON=1` ships libounce's default icon instead (logged).
+- `make_kit.py`'s errors are one line, exit 1, and the half-made `<name>.tmp.d` and `.tmp` zip are removed.
+
+**Mac results** (before the gate's 11b run):
+- `tools/nx/builder_e2e.sh`: PASS (Task 10). Run 1 2357 s (lift, 836-source compile, link), run 2 26 s (everything
+  reused), the same `.text sha256` both runs, and the lift equal to the in-tree `generated/recomp`.
+- `tools/lift_local.sh` now passes the manifests in byte (C) order, as the builder does; en_US collation had put
+  `l1_ar2` before `l1` (7 lift files reordered, re-lifted in tree).
+- `nx_check --fast`: all steps pass on this commit. `nx_check --full` and the clean-tree kit build are the gate's
+  next run (Task 11 Step 3); their results go here.
+
+**Console results:**
+- Q-M4a-1 (2026-12-03, `v2.0.10-137-g86817c1`): passed; relaunches 3690-4184 ms, both quits clean, the boot-error
+  path relaunches to the stub. HOME → Close on the stub is not seen by the stub (open item below).
+- Q-M4a-2 (2026-12-03, `v2.0.10-142-g89e72c3`): route 1 chosen ("TLS (M4a)").
+- **Q-M4a-3 (2026-12-04, `v2.0.10-161-gf35953b`): passed.** The synced engine with the Curved TV CRT filter on;
+  Zak played the reactor escape at 1x: "smooth 60fps throughout". From nx.log:
+  - field (mode 0): 9391 frames, 2.91% over 25 ms raw. 251 of those 273 are 66.7 ms frames, five consecutive 5 s
+    windows with p50 66.7 ms: the escape's field movies at their source 15 fps. Leaving them out, about 0.25%;
+    per-window p99 typically 16.9 ms, with isolated single hitches of 190-367 ms at transitions;
+  - battle: 4730 frames, 0.17%, p99 median 16.9 ms;
+  - menu: 777 frames, 0.77%, p99 median 19.2 ms.
+  M3-R2 passes. Claude restored the card's `FFNx.toml` afterwards (CRT off again).
+- **Ruling (M3-R2, 2026-12-04):** field movie frames (content rate, 66.7 ms at a movie's 15 fps) are left out of
+  M3-R2's over-25 ms count: they are the movie's rate, not frame pacing.
+- Q-M4a-4 (the exit test): queued (`docs/NX_CONSOLE_QUEUE.md`).
+
+**Interfaces for M4b:**
+- `nx_next nx_launcher_run(void)` (`src/nx/nx_launcher.h`): M4b's borealis launcher replaces
+  `nx_stub_launcher.c` and keeps the contract: on the main thread (it pumps `appletMainLoop`), after
+  `nx_startup_ex`; it returns `NX_NEXT_PLAY` (Play) or `NX_NEXT_NONE` (Exit, or the system asked the program to
+  exit). `nx_main` hands the result to `nx_exit_request_next` and calls `exit(0)`.
+- `void nx_exit_request_next(nx_next)` (atomic, logged) and `void ff7_platform_exit_to(int target)` (`ff7_boot.h`:
+  `FF7_EXIT_TO_LAUNCHER` 1, `FF7_EXIT_TO_HBMENU` 2; the quick menu's two Quit rows). The arguments are `--launcher`
+  and `--play`; `FF7NX_RELAUNCH=0` turns relaunching off.
+- The kit's templates: `compile.args` may use `@KIT@`, `@GEN@`, `@DEVKITPRO@`; `link.args` `@KIT@`, `@DEVKITPRO@`,
+  `@GUEST_RSP@`, `@OUT@` (`builder/ff7nx/kitformat.py`; any other token is refused when the kit opens, exit 3).
+  M4b adds borealis, SDL3, curl and a romfs to the kit's link (`link.args` harvested from the `--game` link, and the
+  `TOOLCHAIN` pins).
+- `game/FFNx.template.toml` (FFNx's pristine template, builder-owned: the launcher resets `FFNx.toml` from it) and
+  the seed-only class (`builder/ff7nx/stage.py` `SEED_PATHS`: `game/FFNx.toml`, `boosters.txt`,
+  `game/lighting/config.toml`, and `mods/profile.xml` with test mods). They are staged to `sd-seed/`, and FTP writes
+  them only where the card has none (`--reseed` overwrites), so the launcher's edits survive a rebuild (M4a-R6).
+- The TLS route: PL1 switch-curl 7.69.1 over libnx `ssl` and the system CA store; `TOOLCHAIN` pins its `libcurl.a`
+  ("TLS (M4a)", which lists what to check in curl 7.69.1).
+- `docs/UPSTREAM_SYNC.md`'s "port in M4b" rows: the cache refresh keyed on the kit version (`562e903`), the Mod
+  Trimmer (`c5209b6`, native part to `src/launcher/`), Save files on the Save states page (`7d44826`) and the CRT
+  Display settings (`1c4d5bc`, `15bc9d8`). `src/launcher/un7z.c` is kept for the launcher.
+
+**Open items (M4b or later):**
+- Q-M4a-1 step 9: HOME → Close on the stub launcher is not seen by the stub (the system ends the process; the next
+  boot says the previous run did not exit cleanly). The M4b launcher must handle the exit request as game mode does
+  (M2-R22).
+- `consume_nextload` doesn't flag a stale `nextload.txt` whose target differs from this start's argument (it could
+  log a misleading "relaunched" line if the loader ever ignored `envSetNextLoad`).
+- The frame log could tag movie frames, so that leaving them out of M3-R2's count is mechanical, not a reading.
+- The flat runtime link is unchecked: `tools/test_guest_mem.sh` still tests the guest_mem layer flat, but the
+  whole-runtime flat link (`build_headless_android_flat`) left with Android.
+- Android leftovers outside M4a-R14: `tools/ffnx_link_stubs.py` and `tools/ffnx_missing_headers.py` NDK default
+  paths, `fetch_deps.sh`'s python-android fetch, the `FFNX_LINK_PROBE` target with no driver, `ffnx_deps.cmake`'s
+  "NDK's" zlib comment.
+- Task 3 (TLS bring-up): `curl_easy_getinfo`'s return codes are ignored in `tls_check.c`, and its first-bytes
+  formatting duplicates `nx_pure.c`'s.
+- Task 4 (manifest refresh; (1)-(4) closed in `513960f`): (5) `FF7_FFNX_TOML_SET` is ignored without `--ffnx`/`--m3`
+  or after a newline, silently; (6) `hext_manifest.sh`'s pointer wording; (7) a docstring note on non-operand dwords
+  inside variant regions.
+- Task 5: the refresh's "wrote config/ffnx_manifests/..." message ignores the `FF7_REFRESH_MANIFESTS` seam.
+- Task 8 (FF7 folder check): `_scan` follows symlinks with no breadth cap and an unguarded `listdir`;
+  `FF7_Launcher.exe` anywhere (not only under the root) is read as the 2013 release (message only); test gaps
+  (several candidate exes, the missing-data-folder message, the `listdir` branch on macOS).
+- Task 9 (staging): a Windows exFAT/FAT link failure (EINVAL) would crash instead of copying (builder v1 is
+  Mac-only; M7); `COPY_NOTE` fires on any source's link failure and can mislead; an interrupted seed upload is kept
+  forever (upload to a temporary name, then rename); the seed-only refusal path is untested.
 
 ## TLS (M4a)
 
@@ -167,8 +303,9 @@ nifm itself. No CA bundle ships and nothing is built from source. The M4b launch
     or no longer matches its own: both logged). A kit folder is used in place;
   - `<work>/lift/<sha1[:12]>-<LIFTVERSION>/recomp/`: the lift, written to `<key>.tmp` and renamed when whole; a
     leftover `<key>.tmp` is deleted first (`lift: removed an unfinished lift (<key>.tmp)`);
-  - `<work>/obj/<lift key>-<COMPILEVERSION>-<g|nog>/`: one object per source, compiled to `x.o.tmp` and renamed,
-    so an existing `x.o` is whole and reused;
+  - `<work>/obj/<lift key>-<COMPILEVERSION>-gcc<this GCC's version>-<g|nog>/`: one object per source, compiled to
+    `x.o.tmp` and renamed, so an existing `x.o` is whole and reused. This machine's GCC is in the name, so objects
+    an `--allow-toolchain-mismatch` build made with another GCC are never reused;
   - `<work>/guest.rsp`, `ff7-recomp-nx.elf`, `.map` (kept for crash addresses), `.nacp`, `.nro`;
   - `<out>/builder.log`, `<out>/sd/`, `<out>/sd-seed/`.
 - **End to end:** `tools/nx/builder_e2e.sh` (in `nx_check --full`, after `kit`) runs the builder twice on the real
@@ -399,14 +536,19 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
   - `"$PY" tools/nx/stage_sd.py stage "<FF7 Steam install>" build/nx-stage` writes
     `build/nx-stage/sd/` as the SD card's root. That holds the NRO under
     `switch/ff7-recomp-nx/`, and `ff7-recomp-nx/game/` in the Android layout: `ff7_en.exe`,
-    `data/` without lang-de/es/fr/ja, `ff7input.cfg`, `shaders/*.vk.*`, FFNx's tables,
-    `lighting/config.toml` and `FFNx.toml`.
+    `data/` without lang-de/es/fr/ja, `ff7input.cfg`, `shaders/*.vk.*`, FFNx's tables and
+    `FFNx.template.toml`. Since M4a Task 9 the seed-only files (`game/FFNx.toml`, `boosters.txt`,
+    `game/lighting/config.toml`, and `mods/profile.xml` with `--test-mods`) go to `build/nx-stage/sd-seed/`
+    instead, with the same layout (M4a-R6).
   - `FFNx.toml` is FFNx's template with the Android launcher's settings at their defaults, plus
-    `renderer_backend = 5`, `external_audio_sample_rate = 48000`, `trace_music` and `trace_sfx`.
+    `renderer_backend = 5`, `external_audio_sample_rate = 48000`, and, for the developer stager only,
+    `trace_music` and `trace_sfx` (the builder leaves those out).
     `internal_resolution_scale` is 2, the launcher's cap for a 1080-line screen.
   - The game folder is about 2.9 GB. Staging copies only new or changed files.
-  - `stage_sd.py push build/nx-stage [--host --port]` is `ftp.py sync` of `sd/` to the card's
-    root.
+  - `stage_sd.py push build/nx-stage [--host --port] [--reseed]` goes through the builder's `push`
+    (`builder/ff7nx/ftp.py`, M4a Task 9): `ftp.py sync` of `sd/` to the card's root, then `sd-seed/` (the
+    launcher-edited files: `FFNx.toml`, `boosters.txt`, `lighting/config.toml`) only where the card has none.
+    `--reseed` overwrites the card's seed files.
 
 ## M2 console bring-up (game NRO, Task 16)
 
@@ -521,7 +663,9 @@ slums was waived. `nx_check --full` on the final tree (5cb1ab0 plus these docs):
 **Open (carried to later milestones):**
 - Field frame pacing. On the exit-test build, field frames over 25 ms were 1.0% and 1.85% per launch, against the M3-R2
   bar of under 1%. Most of the 1.85% is five 5 s windows where every frame took exactly ~200 ms, which looks like a
-  clamp or a wait rather than load. The cause is not found yet. Battle met the bar (0.4-0.6%).
+  clamp or a wait rather than load. The cause is not found yet. Battle met the bar (0.4-0.6%). M4a (Q-M4a-3,
+  2026-12-04) measured about 0.25% in the field with the field movies' 66.7 ms frames left out (M4a ruling: they are
+  content rate, not pacing; see "M4a"). Whether M3's ~200 ms windows were movie or load windows is unconfirmed.
 - Each soak minute's max frame was ~75-101 ms (build 2). The frame log now writes from the pump ("window took" <= 0.17 ms
   on the console). Whether that was the cause is still to be confirmed with a soak comparing `FF7_FRAME_LOG=0`.
 - The savestate script runs during the train-arrival scene, before the player has control; add a wait-for-control step.
@@ -530,7 +674,8 @@ slums was waived. `nx_check --full` on the final tree (5cb1ab0 plus these docs):
   - a load asked for in the hold during a transition is refused after 10 s;
   - the game's own save and load messages show only after the close;
   - a rumble that was playing is not restarted.
-- Android-specific code is to be removed now that the repo is Switch-only (Zak, 2026-12-03).
+- Android-specific code is to be removed now that the repo is Switch-only (Zak, 2026-12-03). Done in M4a Task 7
+  (`1313392`); the leftovers outside its scope are listed in "M4a" open items.
 
 **Quick menu pause (added after the final review):** the quick menu now pauses the game while it is open: battle ATB
 (the enemies' too), field and world-map movement, scripts, animation, minigames and the game's clocks (play time,
