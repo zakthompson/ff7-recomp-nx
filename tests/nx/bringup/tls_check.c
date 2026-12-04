@@ -4,7 +4,13 @@
  *            (Curl_ssl_libnx): the system's CA store verifies. Its curl_global_init opens ssl, csrng and nifm itself.
  *   mbedtls  route 2: curl 8.14.1 over mbedTLS 2.28.10 (tools/build_curl_switch2.sh), entropy from csrng, verified
  *            against curl.se's CA bundle in the NRO's romfs (CURLOPT_CAINFO romfs:/cacert.pem).
- * Three GETs, each with VERIFYPEER 1 and VERIFYHOST 2: two must succeed, one (an expired certificate) must be refused.
+ * Five GETs, each with VERIFYPEER 1 and VERIFYHOST 2: two must succeed and three must be refused, one for each part of
+ * certificate checking (in libnx's ssl service, SslVerifyOption's DateCheck, PeerCa and HostName are separate bits,
+ * so each is proven on its own): an expired certificate, a chain to an untrusted root, and a name that is not the
+ * host's. A refusal is curl 60 or 35 on either route (curl reports a host-name mismatch as 60 too).
+ * No network (nifm's status known and not Connected): the GETs are not run, one FAIL line each, so nothing stalls.
+ * With a network, each GET is bounded by CURLOPT_TIMEOUT (30 s); the name lookup before it is synchronous (no threaded
+ * resolver) and bounded only by the system resolver, since CURLOPT_NOSIGNAL is set (Horizon has no SIGALRM).
  * Each logs one line, "[check] PASS|FAIL tls <name>: curl <code> http <status> <bytes> bytes in <ms> ms (<why>)",
  * judged by nx_tls_verdict (src/nx/nx_pure.c), and a "bringup: tls <name>:" detail line (curl's error text, redirects,
  * the last URL, the first bytes). The route is chosen from Q-M4a-2's lines (docs/NX_CONSOLE_QUEUE.md). */
@@ -43,8 +49,11 @@ typedef struct {
 static const tls_get_spec kGets[] = {
     {"catalog", "https://github.com/tsunamods-codes/7th-Heaven-Catalogs/releases/download/canary/qhimm.xml", "<", 0},
     {"setups", "https://raw.githubusercontent.com/bhuiyah/ff7-recomp-android/main/setups/setups.json", "{[", 0},
-    {"expired", "https://expired.badssl.com/", NULL, 1},
+    {"expired", "https://expired.badssl.com/", NULL, 1},              /* the date check */
+    {"untrusted", "https://untrusted-root.badssl.com/", NULL, 1},     /* the chain to a trusted root */
+    {"wronghost", "https://wrong.host.badssl.com/", NULL, 1},         /* the host name */
 };
+#define TLS_GET_TIMEOUT_S 30L
 
 /* The body is counted, not kept: only its first bytes are. */
 typedef struct {
@@ -91,7 +100,8 @@ static void tls_get(const tls_get_spec *g)
     TLS_SET(CURLOPT_SSL_VERIFYHOST, 2L);
     TLS_SET(CURLOPT_FOLLOWLOCATION, 1L);
     TLS_SET(CURLOPT_MAXREDIRS, 8L);
-    TLS_SET(CURLOPT_TIMEOUT, 30L);
+    TLS_SET(CURLOPT_TIMEOUT, TLS_GET_TIMEOUT_S);
+    TLS_SET(CURLOPT_NOSIGNAL, 1L);   /* no SIGALRM around the synchronous name lookup (none on Horizon) */
     TLS_SET(CURLOPT_USERAGENT, TLS_UA);
     TLS_SET(CURLOPT_WRITEFUNCTION, on_body);
     TLS_SET(CURLOPT_WRITEDATA, &sink);
@@ -142,24 +152,33 @@ void bringup_tls_check(void)
     const uint64_t t0 = armGetSystemTick();
     bringup_info("tls: route " TLS_ROUTE ", %s", curl_version());
 #ifdef TLS_CAINFO
-    nx_logf("bringup: tls: build %s; %u GETs, VERIFYPEER 1, VERIFYHOST 2, up to 8 redirects, 30 s each, user agent "
-            TLS_UA ", CA bundle " TLS_CAINFO, FF7NX_VERSION, (unsigned)(sizeof kGets / sizeof kGets[0]));
+    nx_logf("bringup: tls: build %s; %u GETs, VERIFYPEER 1, VERIFYHOST 2, NOSIGNAL 1, up to 8 redirects, %ld s each, "
+            "user agent " TLS_UA ", CA bundle " TLS_CAINFO, FF7NX_VERSION, (unsigned)(sizeof kGets / sizeof kGets[0]),
+            TLS_GET_TIMEOUT_S);
 #else
-    nx_logf("bringup: tls: build %s; %u GETs, VERIFYPEER 1, VERIFYHOST 2, up to 8 redirects, 30 s each, user agent "
-            TLS_UA ", the system's CA store (ssl service)", FF7NX_VERSION, (unsigned)(sizeof kGets / sizeof kGets[0]));
+    nx_logf("bringup: tls: build %s; %u GETs, VERIFYPEER 1, VERIFYHOST 2, NOSIGNAL 1, up to 8 redirects, %ld s each, "
+            "user agent " TLS_UA ", the system's CA store (ssl service)", FF7NX_VERSION,
+            (unsigned)(sizeof kGets / sizeof kGets[0]), TLS_GET_TIMEOUT_S);
 #endif
 
     const Result rc_sock = socketInitializeDefault();
     bringup_info("tls: socketInitializeDefault rc 0x%x", (unsigned)rc_sock);
     const Result rc_nifm = nifmInitialize(NifmServiceType_User);
     bringup_info("tls: nifmInitialize(NifmServiceType_User) rc 0x%x", (unsigned)rc_nifm);
+    /* the network: known down means the GETs are not run (each FAILs at once); unknown (nifm or its status call
+     * failed) means they run anyway, and the log says so */
+    int net_down = 0;
     if (R_SUCCEEDED(rc_nifm)) {
         NifmInternetConnectionType type = (NifmInternetConnectionType)0;
         NifmInternetConnectionStatus status = (NifmInternetConnectionStatus)0;
         u32 strength = 0;
         const Result rs = nifmGetInternetConnectionStatus(&type, &strength, &status);
+        net_down = R_SUCCEEDED(rs) && status != NifmInternetConnectionStatus_Connected;
         nx_logf("bringup: tls: internet connection rc 0x%x: type %d (1 Wi-Fi, 2 Ethernet), strength %u, status %d "
-                "(4 connected)", (unsigned)rs, (int)type, (unsigned)strength, (int)status);
+                "(4 connected)%s", (unsigned)rs, (int)type, (unsigned)strength, (int)status,
+                R_FAILED(rs) ? ": status unknown, the GETs run anyway" : net_down ? ": no network" : "");
+    } else {
+        nx_logf("bringup: tls: nifm did not open: the network's status is unknown, the GETs run anyway");
     }
 #ifdef FF7NX_TLS_ROUTE_MBEDTLS
     const Result rc_romfs = romfsInit();
@@ -181,10 +200,11 @@ void bringup_tls_check(void)
 #endif
 
     const unsigned n = (unsigned)(sizeof kGets / sizeof kGets[0]);
-    if (R_FAILED(rc_sock) || rc_curl != CURLE_OK) {
-        for (unsigned i = 0; i < n; i++)
-            bringup_check(0, "tls %s: not run (%s failed)", kGets[i].name,
-                          R_FAILED(rc_sock) ? "socketInitializeDefault" : "curl_global_init");
+    if (R_FAILED(rc_sock) || rc_curl != CURLE_OK || net_down) {
+        const char *why = net_down ? "no network: GETs not run (nifm's status is not connected)"
+                          : R_FAILED(rc_sock) ? "not run (socketInitializeDefault failed)"
+                                              : "not run (curl_global_init failed)";
+        for (unsigned i = 0; i < n; i++) bringup_check(0, "tls %s: %s", kGets[i].name, why);
     } else {
         for (unsigned i = 0; i < n; i++) tls_get(&kGets[i]);
     }

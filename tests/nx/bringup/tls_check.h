@@ -8,9 +8,11 @@ extern "C" {
 
 /* Brings up sockets, nifm and curl (and, for route 2, romfs and csrng), logs each rc, then makes three HTTPS GETs
  * with certificate checks on and logs one [check] PASS/FAIL line for each: two that must succeed (the 7th Heaven
- * catalog's qhimm.xml on github.com, setups.json on raw.githubusercontent.com) and one that must be refused
- * (expired.badssl.com). Everything it brought up is closed again before it returns. Up to about 100 s with no
- * network; it runs on the main thread, so the applet pump waits meanwhile. */
+ * catalog's qhimm.xml on github.com, setups.json on raw.githubusercontent.com) and three that must be refused
+ * (expired.badssl.com, untrusted-root.badssl.com, wrong.host.badssl.com). Everything it brought up is closed again
+ * before it returns. It runs on the main thread, so the applet pump waits meanwhile: normally a few seconds; at most
+ * 5 x 30 s (CURLOPT_TIMEOUT) plus each name lookup, which only the system resolver bounds. With no network (nifm
+ * says not connected) the GETs are skipped at once, one FAIL line each. */
 void bringup_tls_check(void);
 
 /* main.cpp's [check] helpers, for tls_check.c: one "[check] PASS|FAIL <text>" line counted in the summary, and one

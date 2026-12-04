@@ -11,8 +11,9 @@
 //   pad            the game's path, ff7_platform_pad_state (nx_pad_to_xinput + ff7_pad_finish), checked against
 //                  the raw HID buttons on every face-button press
 //   display/focus  every operation-mode change, window-size change and focus step (park/resume), logged
-//   tls            with FF7NX_TLS libnx or mbedtls (M4a's TLS spike, tls_check.c), before the loop starts: three HTTPS
-//                  GETs with certificate checks on, one [check] line each (up to about 100 s with no network)
+//   tls            with FF7NX_TLS libnx or mbedtls (M4a's TLS spike, tls_check.c), before the loop starts: five HTTPS
+//                  GETs with certificate checks on, one [check] line each (normally seconds; at most 5 x 30 s plus
+//                  the system resolver's name lookups; skipped at once when nifm says there is no network)
 //   exit           Plus (or the system's exit request): "bringup done", then atexit closes the audio, releases the
 //                  guest window and restores the heap
 // Every step goes to sdmc:/ff7-recomp-nx/logs/nx.log. Lines a script can judge start "[check] PASS" or

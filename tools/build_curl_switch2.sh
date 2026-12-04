@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # TLS route 2 of the M4a spike (ruling M4a-R4): curl 8.14.1 over mbedTLS 2.28.10 and zlib 1.3.1, built for Switch 2
 # with devkitA64 + libounce, and curl.se's CA bundle for the bring-up NRO's romfs (CURLOPT_CAINFO).
+# PROVISIONAL until Q-M4a-2 (docs/NX_CONSOLE_QUEUE.md) picks the route: if route 1 wins, this script is deleted.
 # Recipe: Moonlight-Switch's scripts/switch2/dependencies.sh (~/repos/Moonlight-Switch, 841fc35), its
 # sources.sha256 hashes and its mbedtls_entropy.c: mbedTLS with MBEDTLS_NO_PLATFORM_ENTROPY and
 # MBEDTLS_ENTROPY_HARDWARE_ALT over the system's csrng service, TIMING/HAVEGE/NET off; curl with mbedTLS, no threaded
