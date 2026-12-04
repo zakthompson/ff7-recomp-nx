@@ -10,3 +10,5 @@ patches/ffnx/0002-field-eye-lighting-4ff9444.patch -text
 patches/ffnx/nx-*.patch -text
 # cmake/ffnx.cmake is an upstream CRLF file the fork edits: keep its bytes exact so upstream merges stay clean.
 cmake/ffnx.cmake -text
+# src/ffnx_port/savestate_ffnx.cpp is upstream's CRLF file the fork edits: keep its bytes exact so upstream merges stay clean.
+src/ffnx_port/savestate_ffnx.cpp -text
