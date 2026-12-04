@@ -2,7 +2,7 @@
 
 Upstream: <https://github.com/bhuiyah/ff7-recomp-android> (remote `upstream`).
 
-Last upstream commit reviewed: `617385b` (2.0.10).
+Last upstream commit reviewed: `5e7234a` (2.0.21).
 
 ## Classes
 
@@ -32,6 +32,13 @@ Second-screen/companion functionality is dropped entirely in this fork.
      order, and refuses any other name. Our changes always go in a new `nx-NNNN` patch (the
      next free number), never into an upstream one. If a new upstream patch conflicts with one
      of ours, fix ours.
+   - **bgfx and FFNx patch naming**: `patches/bgfx` and `patches/ffnx` follow the same rule as pcrecomp:
+     upstream's `NNNN-<slug>.patch` in order, then ours, `nx-NNNN-<slug>.patch`, in order. (Our bgfx patches
+     were renamed `nx-0001`/`nx-0002` when upstream added its own `0010` in 2.0.18.)
+   - **FFNx patch changes** (`tools/ffnx_edit_android.py`, `patches/ffnx`): rebuild the FFNx headless build
+     (`bash tools/build_headless_mac.sh --ffnx`), then `bash tools/refresh_manifests_mac.sh --check`. On a
+     difference, refresh (no `--check`), commit `config/ffnx_manifests/` naming the cause, re-lift
+     (`bash tools/lift_local.sh "<install>"`) and rebuild; `--check` must then give 10 of 10 equal.
    - **Lifter changes** (upstream patches that touch `external/pcrecomp/tools/lift`):
      `bash tools/setup.sh`, then re-lift with
      `bash tools/lift_local.sh "<FINAL FANTASY VII install dir>"`, then the full check below.
@@ -44,14 +51,47 @@ Second-screen/companion functionality is dropped entirely in this fork.
      before the pick is pushed.
 5. Update "Last upstream commit reviewed" above.
 
-## Commits after 617385b
+## Commits after 617385b (reviewed to 5e7234a, M4a Task 5)
 
-| Upstream commit | Class | Action | Status |
+Range reviewed: `617385b..5e7234a` (2.0.11–2.0.21), 12 commits. One row per class. Status: **picked** (our
+commit), **port in M4b** (a launcher item for the Switch launcher, by hand), **skipped**.
+
+| Upstream commit | Class | What | Status |
 |---|---|---|---|
-| `562e903` 2.0.11: caches cleared after app and mod updates; optional picture-in-picture (#106) | launcher (cache clearing; `LauncherActivity`, `ModLibrary`, `TestControl`) | Port by hand once the Switch launcher has an app/mod update path | pending |
-| `562e903` (same commit) | android-only (picture-in-picture; `GameActivity`, `AndroidManifest.xml`, `build.gradle` version bump, release image) | Skip | skipped |
+| `562e903` 2.0.11 (#106) | launcher | Cache refresh after app/mod updates (`refreshCaches`, `modcache.stamps`, "Clear it after updates"), keyed on the kit version | port in M4b |
+| `562e903` | android-only | Picture-in-picture (`GameActivity`, `AndroidManifest.xml`), version, release image | skipped |
+| `c5209b6` 2.0.12 (#106) | engine | `docs/NOTES.md` hunk (Mod Trimmer notes) | picked: `7cac2a9` |
+| `c5209b6` | launcher | Mod Trimmer (`ModTrimmer.java`, `LauncherActivity`, `ModLibrary`, native `src/android/mod_trim.cpp`: port to `src/launcher/`) | port in M4b |
+| `c5209b6` | android-only | gradle, release images | skipped |
+| `09e9e4f` 2.0.13 (#107) | engine | Movie skip no longer soft-locks scenes waiting for a movie frame: `tools/ffnx_edit_android.py`, `tests/movie_skip/` | picked: `5e9e08d` |
+| `09e9e4f` | android-only | gradle | skipped |
+| `acfbd8f` 2.0.14 (#111) | engine | Accented letters as UTF-8: `src/ffnx_port/ff7_text_utf8.h`, `battle_menu.cpp`, `savestate_ffnx.cpp`, `tests/ff7_text/` | picked: `0f81402` |
+| `acfbd8f` | android-only | `src/ffnx_port/companion.cpp` (companion-only, removed by M4a Task 7), gradle, image | skipped |
+| `7d44826` 2.0.15 (#112) | launcher | Save files on the Save states page: move, swap, delete Save 1-10 (`SaveFiles.java`, `PsxSaves`, `LauncherActivity`) | port in M4b |
+| `7d44826` | android-only | gradle, images | skipped |
+| `1c4d5bc` 2.0.16, `15bc9d8` 2.0.17 (#114) | engine | CRT styles, curvature and vignette (`crt_style`, `crt_curvature`, `crt_vignette`): `tools/ffnx_edit_android.py` | picked: `d7a9a61`, `580df20` |
+| `1c4d5bc`, `15bc9d8` | launcher | The Display settings for them (`GameInstall`, `LauncherActivity`) | port in M4b |
+| `1c4d5bc`, `15bc9d8` | android-only | README, gradle, images, `TestControl` | skipped |
+| `df8065e`, `0664cdc` 2.0.18 (#116) | engine | Sound-mod voice limit (64 voices) and channel-6 stream leak: the `audio.cpp` entries of `tools/ffnx_edit_android.py`, ported by hand in upstream's final (`0664cdc`) form (M4a-R13's exception) | picked: `02a6513` |
+| `df8065e`, `0664cdc` (#114) | skipped by decision | librashader and RetroArch shader presets: `slang.cpp`, `patches/bgfx/0010-slang-preset-hook.patch`, `src/third_party/librashader/`, `build_librashader.sh`, the `renderer.cpp` slang edit, the `ffnx.cmake`/`ffnx_boot.cpp` lines, `SlangShaders.java`, the launcher page, `make_device_kit.py`/`build_all.sh`/`setup.ps1` lines | skipped |
+| `df8065e`, `0664cdc` | android-only | README, gradle, images, `TestControl` | skipped |
+| `8dc3450` 2.0.19 (#113) | engine | Long field animations stay visible at 60/120 FPS: `tools/ffnx_edit_android.py` | picked: `5f7f2ce` |
+| `8dc3450` | android-only | gradle, image | skipped |
+| `932c841` 2.0.20 | engine | `src/ffnx_port/battle_menu.cpp` hunk (all-targets switch, target flags; a shared file, kept per spec §5 decision 6) | picked: `bd8695a` |
+| `932c841` | android-only | Second screen: `BattleHud`, `CompanionView`, `GameActivity`; README, images | skipped |
+| `5e7234a` 2.0.21 | android-only | Second screen: `CompanionView` button sizes | skipped |
 
-Range reviewed: `617385b..upstream/main` (562e903), 1 commit. The commit touches no engine paths.
+Skipped by decision: **librashader** (RetroArch `.slangp` presets, 2.0.18, #114), Zak 2026-12-03. It is a Rust
+library with no Horizon build; revisit if it ever builds for Horizon.
+
+Follow-ups of this sync:
+- `patches/bgfx` renamed our two patches `nx-0001-static-vulkan`, `nx-0002-vulkan-startup-traces` (`3d55745`), since
+  upstream now uses `0010`.
+- The FFNx edits changed FFNx's code patches, so `config/ffnx_manifests/` was refreshed on the Mac and the game
+  re-lifted (see NX_NOTES "FFNx patch manifests").
+- `tools/nx_check.sh --fast` runs `tests/movie_skip` (needs `game/`; `19f0b29`).
+- The movie skip reads FFNx's `movie_frames`, which a build without FFmpeg (the Mac headless builds) did not
+  define: `src/ffnx_port/movies_no_ffmpeg.cpp` defines it as 0 (`2cdef73`; upstream's edit unedited).
 
 ## Non-main upstream branches
 
