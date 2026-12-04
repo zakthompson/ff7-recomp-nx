@@ -1,6 +1,6 @@
 # M4b design: the borealis launcher
 
-Date: 2026-12-04. Status: draft, for Zak's review (builder check done; the one open question answered by Zak).
+Date: 2026-12-04. Status: approved by Zak, 2026-12-04.
 
 Parent spec: `docs/superpowers/specs/2026-12-02-ff7-recomp-nx-design.md`:
 - §6.4 is the process model;
