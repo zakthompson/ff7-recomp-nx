@@ -59,6 +59,21 @@ sourced from zsh as well (to get `$PY` and `$HOST_CC` in an interactive shell).
 `tools/test_guest_mem.sh --no-docker` skips its Docker runs explicitly (logged); without the
 flag, a missing Docker is a failure.
 
+### FFNx patch manifests (M4a Task 4)
+
+The Mac is the source of record for `config/ffnx_manifests/ffnx_manifest_l<mode>[_ar2].json`, which the
+lift reads. The Android device is retired, and the NX build has no manifest writer (`src/host/ff7_crash.c`).
+`bash tools/refresh_manifests_mac.sh` collects them in ten sequential headless FFNx title runs (about
+11 minutes). `tools/manifest_compare.py` compares manifests as the lift sees them:
+- at a stepped site, the bytes count as equal when they are one of its declared variants;
+- live dword operands and call rel32s are masked;
+- `--exact` compares every byte.
+
+Mac collections are deterministic. A collection with `--keep`, then `--against <that folder>`, gives
+"10 of 10 equal". The committed set dates from 2026-11-09 (the device, e8bd49a) and predates a month of
+FFNx patch changes. Task 5, the upstream sync, refreshes it, so until then `--check` (against the committed
+set) fails at `hooks[0]`.
+
 ## M2 Mac bring-up
 
 `bash tools/run_headless_mac.sh --ffnx --all-bases` (M2 Task 9): the lifted game with FFNx in

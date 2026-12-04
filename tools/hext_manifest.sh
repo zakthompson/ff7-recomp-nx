@@ -2,7 +2,7 @@
 # Lift the code of 7th Heaven mods' hext patches into the APK (docs/ROADMAP.md M4 hext).
 # Hext writes into game data work on the device as they are; writes into the game's code only
 # run where the lift has the patched code. This writes one manifest per mod (and per profile
-# given) into analysis/ffnx_manifests/hext_*.json; tools/refresh_manifests.sh (or a re-lift
+# given) into analysis/ffnx_manifests/hext_*.json; tools/refresh_manifests_mac.sh (or a re-lift
 # with --manifests) then lifts them, and the device runs a mod's patched code whenever the
 # mod is enabled. On the device, [hext] lines in logcat name every code write that has no
 # lifted counterpart.
@@ -27,4 +27,4 @@ fi
 args=()
 for a in "$@"; do args+=("$(cygpath -m "$a")"); done
 "$OUT/hext_manifest.exe" "$(cygpath -m "$ROOT/game/ff7_en.exe")" "$(cygpath -m "$ROOT/analysis/ffnx_manifests")" "${args[@]}" 2> >(grep -v '^\[mods\]' >&2)
-echo "next: bash tools/refresh_manifests.sh (Thor connected), or re-lift with these manifests"
+echo "next: bash tools/refresh_manifests_mac.sh, or re-lift with these manifests"

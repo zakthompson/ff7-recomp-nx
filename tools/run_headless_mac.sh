@@ -65,6 +65,10 @@
 #   FF7_SAVESTATE_TEST=1  save-state test at the stop point (src/host/ff7_savestate.c): no slot 99
 #                    in FF7_SAVESTATE_DIR -> save it; present -> load it and verify its checksum
 #   FF7_SAVESTATE_DIR    single run: where states go (default build/headless-mac/savestates)
+#   FF7_FFNX_TOML_SET    --ffnx/--m3: "key=value;key=value" set in the run directory's FFNx.toml after
+#                    the settings above (a "[run_headless_mac] FFNx.toml: key = value" line each; a key
+#                    missing from FFNx's defaults is an error). Not passed to the runner.
+#                    tools/refresh_manifests_mac.sh sets ff7_fps_limiter, aspect_ratio and enable_uncrop.
 # The runner gets a fixed, minimal environment (env -i: HOME, PATH and the FF7_* variables,
 # sorted, the base zero-padded to 16 digits): the host stack's depth, which a save state must
 # match to load, includes argv and the environment.
@@ -152,6 +156,26 @@ make_run_dir() {
   for k in 'renderer_backend = 2' 'external_audio_sample_rate = 48000' 'trace_music = true' 'trace_sfx = true'; do
     grep -qx "$k" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set '$k' (FFNx's defaults changed?)" >&2; exit 1; }
   done
+  toml_set
+}
+
+# toml_set: FF7_FFNX_TOML_SET="k=v;k=v" (tools/refresh_manifests_mac.sh) set last in the run directory's FFNx.toml,
+# over the settings above; each key must already be in FFNx's defaults. One log line per key.
+toml_set() {
+  local kv key val kvs
+  [ -n "${FF7_FFNX_TOML_SET:-}" ] || return 0
+  IFS=';' read -ra kvs <<<"$FF7_FFNX_TOML_SET"
+  for kv in "${kvs[@]}"; do
+    [ -n "$kv" ] || continue
+    key="${kv%%=*}"; val="${kv#*=}"
+    if [ "$key" = "$kv" ] || ! [[ "$key" =~ ^[A-Za-z0-9_]+$ ]] || [[ "$val" =~ [/\\\&] ]] || [ -z "$val" ]; then
+      echo "error: FF7_FFNX_TOML_SET: '$kv' is not key=value (key [A-Za-z0-9_], a value without / \\ &)" >&2; exit 64
+    fi
+    grep -q "^$key = " "$GAME_DIR/FFNx.toml" || { echo "error: FF7_FFNX_TOML_SET: no '$key = ' line in FFNx.toml" >&2; exit 1; }
+    sed -i.bak -e "s/^$key = .*/$key = $val/" "$GAME_DIR/FFNx.toml"; rm -f "$GAME_DIR/FFNx.toml.bak"
+    grep -qxF "$key = $val" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set '$key = $val'" >&2; exit 1; }
+    echo "[run_headless_mac] FFNx.toml: $key = $val (FF7_FFNX_TOML_SET)"
+  done
 }
 
 # run_one BASE SAVESTATE_DIR TEST(0|1) [args]: one run; sets RC and LOG.
@@ -164,7 +188,7 @@ run_one() {
   local envs=(HOME="$HOME" PATH=/usr/bin:/bin)
   # the caller's other FF7_* settings (sorted, so every run sees them in the same order)
   while IFS= read -r v; do
-    case "$v" in FF7_GUEST_BASE=*|FF7_SAVESTATE_DIR=*|FF7_SAVESTATE_TEST=*|FF7_WATCHDOG=*|FF7_RUN_TIMEOUT=*) ;; *) envs+=("$v") ;; esac
+    case "$v" in FF7_GUEST_BASE=*|FF7_SAVESTATE_DIR=*|FF7_SAVESTATE_TEST=*|FF7_WATCHDOG=*|FF7_RUN_TIMEOUT=*|FF7_FFNX_TOML_SET=*) ;; *) envs+=("$v") ;; esac
   done < <(env | grep '^FF7_' | LC_ALL=C sort || true)
   envs+=(FF7_GUEST_BASE="$base" FF7_SAVESTATE_DIR="$ssdir" FF7_SAVESTATE_TEST="$test" FF7_WATCHDOG="$WATCHDOG")
   {
