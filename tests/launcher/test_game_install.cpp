@@ -1,0 +1,342 @@
+// test_game_install.cpp: Task 4 of M4b: the engine-file writers (GameInstall, FfnxOptions, env.txt). The expected texts are
+// written by hand from the Java's rules (GameInstall.java:383-606), so they serve as golden files.
+#include "check.hpp"
+
+#include "env_file.hpp"
+#include "ffnx_options.hpp"
+#include "fsutil.hpp"
+#include "game_install.hpp"
+#include "paths.hpp"
+
+#include <sys/stat.h>
+#include <sys/time.h>
+
+using namespace ff7l;
+using ff7l_test::TempDir;
+
+extern "C" int ff7l_test_rename(const char *a, const char *b) { return rename(a, b); }
+
+static std::string slurp(const std::string &p) { bool ok = false; return read_file(p, &ok); }
+static void put(const std::string &p, const std::string &s) { std::string e; CHECK(write_atomic(p, s, &e)); }
+
+static const char *kTemplate = "renderer_backend = 0\nff7_fps_limiter = 0\nshow_fps = false\naspect_ratio = 0\n"
+                               "internal_resolution_scale = 0\nexternal_audio_sample_rate = 0\n";
+
+struct Fx {
+    TempDir td;
+    Paths p;
+    GameInstall gi;
+    Fx(const char *tmpl = kTemplate) : p{td.path()}, gi(p) { put(p.game() + "/FFNx.template.toml", tmpl); }
+    std::string toml() { return slurp(p.game() + "/FFNx.toml"); }
+    bool write(int fps, bool turbo, int aspect, bool fpsshow, const std::vector<Mod> &m, int cap) {
+        std::string e;
+        bool ok = gi.write_ffnx_toml(fps, turbo, aspect, fpsshow, m, cap, &e);
+        if (!ok) std::fprintf(stderr, "write_ffnx_toml: %s\n", e.c_str());
+        return ok;
+    }
+};
+
+static Mod mk(const char *file, std::vector<FfnxSetting> s, bool enabled = true) {
+    Mod m;
+    m.file = file;
+    m.enabled = enabled;
+    m.ffnx = std::move(s);
+    return m;
+}
+
+TEST(toml_value_cases) {
+    CHECK_EQ(GameInstall::toml_value(" 3 "), "3");
+    CHECK_EQ(GameInstall::toml_value("1.50"), "1.50");
+    CHECK_EQ(GameInstall::toml_value("TRUE"), "true");
+    CHECK_EQ(GameInstall::toml_value("[1, 2]"), "[1, 2]");
+    CHECK_EQ(GameInstall::toml_value("\"x\""), "\"x\"");
+    CHECK_EQ(GameInstall::toml_value("a, 2"), "[\"a\", 2]");
+    CHECK_EQ(GameInstall::toml_value("C:\\x\"y"), "\"C:\\\\x\\\"y\"");
+    CHECK_EQ(GameInstall::toml_value("-4"), "-4");
+    CHECK_EQ(GameInstall::toml_value("1."), "\"1.\"");
+}
+
+TEST(toml_set_cases) {
+    CHECK_EQ(GameInstall::toml_set("a = 1\nshow_fps = false # c\nb = 2\n", "show_fps", "true"), "a = 1\nshow_fps = true\nb = 2\n");
+    CHECK_EQ(GameInstall::toml_set("show_fps_x = 1\n", "show_fps", "true"), "show_fps_x = 1\n\nshow_fps = true\n");
+    CHECK_EQ(GameInstall::toml_set("#show_fps = false\n", "show_fps", "true"), "#show_fps = false\n\nshow_fps = true\n");
+    CHECK_EQ(GameInstall::toml_set("show_fps\t=false", "show_fps", "true"), "show_fps = true");
+    CHECK_EQ(GameInstall::toml_set("", "k", "v"), "\nk = v\n");
+}
+
+TEST(toml_set_crlf_kept) {
+    CHECK_EQ(GameInstall::toml_set("a = 1\r\nshow_fps = false\r\nb = 2\r\n", "show_fps", "true"), "a = 1\r\nshow_fps = true\r\nb = 2\r\n");
+    CHECK_EQ(GameInstall::toml_set("x=1\rshow_fps = false\rb\r", "show_fps", "true"), "x=1\rshow_fps = true\rb\r");
+}
+
+TEST(ffnx_toml_golden) {
+    Fx f;
+    f.gi.game_language = 3;   // no data/lang-de: falls back to 1
+    CHECK(f.write(3, false, 2, true, {}, 2));
+    CHECK_EQ(f.toml(),
+             "renderer_backend = 5\nff7_fps_limiter = 3\nshow_fps = true\naspect_ratio = 2\n"
+             "internal_resolution_scale = 2\nexternal_audio_sample_rate = 48000\n"
+             "\nfullscreen = true\n\nspeedhack_min = 1.0\n\ncrt_filter = false\n\nshow_version = false\n"
+             "\nshow_renderer_backend = false\n\nenable_steam_achievements = false\n\ntrace_achievement = false\n"
+             "\ngame_language = 1\n\nenable_uncrop = true\n");
+}
+
+TEST(ffnx_toml_language_present) {
+    Fx f;
+    f.gi.game_language = 3;
+    make_dirs(f.p.game() + "/data/lang-de");
+    CHECK(f.gi.has_language(3) && !f.gi.has_language(2) && !f.gi.has_language(9));
+    CHECK(f.write(0, false, 0, false, {}, 0));
+    CHECK(f.toml().find("\ngame_language = 3\n") != std::string::npos);
+}
+
+TEST(ffnx_toml_turbo_caps_120) {
+    Fx f;
+    CHECK(f.write(4, true, 0, false, {}, 0));
+    CHECK(f.toml().find("ff7_fps_limiter = 3\n") != std::string::npos);
+    CHECK(f.toml().find("\nspeedhack_min = 2.0\n") != std::string::npos);
+    Fx g;
+    CHECK(g.write(4, false, 0, false, {}, 0));
+    CHECK(g.toml().find("ff7_fps_limiter = 4\n") != std::string::npos);
+}
+
+TEST(ffnx_toml_mods_reverse_first_wins) {
+    Fx f;
+    std::vector<Mod> mods = {mk("a", {{"enable_lighting", "true", ""}, {"only_a", "1", ""}}),
+                             mk("b", {{"enable_lighting", "false", ""}, {"mod_b", "x", ""}}),
+                             mk("off", {{"from_disabled", "1", ""}}, false),
+                             mk("bad", {{"from_error", "1", ""}})};
+    mods[3].error = "broken";
+    CHECK(f.write(0, false, 0, false, mods, 0));
+    std::string t = f.toml();
+    CHECK(t.find("enable_lighting = true\n") != std::string::npos);
+    CHECK(t.find("enable_lighting = false") == std::string::npos);
+    CHECK(t.find("mod_b = \"x\"") != std::string::npos);
+    CHECK(t.find("from_disabled") == std::string::npos);
+    CHECK(t.find("from_error") == std::string::npos);
+}
+
+TEST(ffnx_toml_mod_fps_limiter_skipped) {
+    Fx f;
+    CHECK(f.write(2, false, 0, false, {mk("m", {{"FF7_FPS_LIMITER", "1", ""}, {"ff7_fps_limiter", "1", ""}})}, 0));
+    CHECK(f.toml().find("ff7_fps_limiter = 2\n") != std::string::npos);
+    CHECK(f.toml().find("FF7_FPS_LIMITER") == std::string::npos);
+}
+
+TEST(ffnx_toml_options_match) {
+    Mod m = mk("m", {{"k_match", "1", "speed=1"}, {"k_no", "1", "speed=2"}, {"k_unknown", "1", "nope=1"},
+                     {"k_nan", "1", "speed=x"}, {"k_skip", "1", "=1"}, {"k_both", "1", "speed=1; SPEED = 1"}});
+    ModOption o;
+    o.id = "Speed";
+    o.default_value = 0;
+    m.options.push_back(o);
+    m.chosen["speed"] = 1;
+    CHECK(m.options_match("") && m.options_match("speed=1") && !m.options_match("speed=2"));
+    CHECK(!m.options_match("nope=1") && !m.options_match("speed=x") && m.options_match("=1") && m.options_match(";;"));
+    Fx f;
+    CHECK(f.write(0, false, 0, false, {m}, 0));
+    std::string t = f.toml();
+    CHECK(t.find("k_match = 1\n") != std::string::npos);
+    CHECK(t.find("k_skip = 1\n") != std::string::npos);
+    CHECK(t.find("k_both = 1\n") != std::string::npos);
+    CHECK(t.find("k_no") == std::string::npos && t.find("k_unknown") == std::string::npos && t.find("k_nan") == std::string::npos);
+    m.chosen.clear();   // the option's default 0
+    CHECK(!m.options_match("speed=1") && m.options_match("speed=0"));
+}
+
+TEST(mod_basics) {
+    Mod m;
+    m.file = "f.iro";
+    CHECK_EQ(m.title(), "f.iro");
+    m.name = "N";
+    CHECK_EQ(m.title(), "N");
+    m.category = " user INTERFACE ";
+    CHECK(m.is_ui());
+    m.error = "x";
+    CHECK(!m.is_ui());
+    m.lock(OptionValues{{"a", 1}});
+    CHECK(m.locked && m.locked->at("a") == 1);
+    m.lock(std::nullopt);
+    CHECK(!m.locked);
+}
+
+TEST(ffnx_toml_options_then_platform_then_extra) {
+    Fx f;
+    f.gi.ffnx_options["external_music_volume"] = "50";
+    f.gi.ffnx_extra["trace_music"] = "true";
+    f.gi.ffnx_extra["renderer_backend"] = "1";   // an extra is applied last, whatever it is
+    CHECK(f.write(0, false, 0, false, {mk("m", {{"renderer_backend", "1", ""}, {"external_audio_sample_rate", "44100", ""}})}, 0));
+    std::string t = f.toml();
+    CHECK(t.find("external_music_volume = 50\n") != std::string::npos);
+    CHECK(t.find("external_audio_sample_rate = 48000\n") != std::string::npos);
+    CHECK(t.find("renderer_backend = 1\n") == 0);   // the extra won
+    const std::string tail = "\ntrace_music = true\n";
+    CHECK_EQ(t.substr(t.size() - tail.size()), tail);   // the extra came last
+}
+
+TEST(ffnx_toml_platform_wins_over_mod) {
+    Fx f;
+    CHECK(f.write(0, false, 0, false, {mk("m", {{"renderer_backend", "1", ""}, {"fullscreen", "false", ""}})}, 0));
+    CHECK(f.toml().find("renderer_backend = 5\n") == 0);
+    CHECK(f.toml().find("fullscreen = true\n") != std::string::npos);
+    CHECK(f.toml().find("fullscreen = false") == std::string::npos);
+}
+
+TEST(ffnx_toml_shadow_key_not_in_toml) {
+    Fx f;
+    f.gi.ffnx_options[FfnxOptions::SHADOW_KEY] = "2048";
+    CHECK(f.write(0, false, 0, false, {}, 0));
+    CHECK(f.toml().find("ff7r_shadowmap_resolution") == std::string::npos);
+}
+
+TEST(ffnx_toml_resolution) {
+    Fx a;
+    a.gi.resolution_scale = 3;
+    CHECK(a.write(0, false, 0, false, {mk("m", {{"internal_resolution_scale", "4", ""}})}, 2));
+    CHECK(a.toml().find("internal_resolution_scale = 3\n") != std::string::npos);
+    Fx b("internal_resolution_scale = 4\n");
+    CHECK(b.write(0, false, 0, false, {}, 2));
+    CHECK(b.toml().find("internal_resolution_scale = 2\n") != std::string::npos);
+    Fx c("internal_resolution_scale = 1\n");
+    CHECK(c.write(0, false, 0, false, {}, 2));
+    CHECK(c.toml().find("internal_resolution_scale = 1\n") != std::string::npos);
+    Fx d("internal_resolution_scale = 4\n");
+    CHECK(d.write(0, false, 0, false, {}, 0));   // cap 0: as the mods set it
+    CHECK(d.toml().find("internal_resolution_scale = 4\n") != std::string::npos);
+}
+
+TEST(ffnx_toml_missing_template) {
+    TempDir td;
+    Paths p{td.path()};
+    GameInstall gi(p);
+    std::string e;
+    CHECK(!gi.write_ffnx_toml(0, false, 0, false, {}, 0, &e) && !e.empty());
+}
+
+TEST(ffnx_toml_analog_and_crt) {
+    Fx f;
+    f.gi.analog_controls = true;
+    f.gi.crt_filter = true;
+    CHECK(f.write(0, false, 0, false, {}, 0));
+    CHECK(f.toml().find("crt_filter = true\n") != std::string::npos);
+    CHECK(f.toml().find("enable_analogue_controls = true") != std::string::npos);
+    CHECK(f.toml().find("enable_auto_run = true") != std::string::npos);
+    CHECK(!is_file(f.p.game() + "/FFNx.toml.part"));
+}
+
+TEST(lighting_config) {
+    Fx f;
+    std::string out = f.p.game() + "/lighting/config.toml", e;
+    CHECK(f.gi.write_lighting_config(&e));
+    CHECK(!is_file(out));   // no FFNx.lighting.toml: nothing written
+    put(f.p.game() + "/FFNx.lighting.toml", "shadowmap_resolution = 4096\nx = 1\n");
+    f.gi.ffnx_options[FfnxOptions::SHADOW_KEY] = "2048";
+    CHECK(f.gi.write_lighting_config(&e));
+    CHECK_EQ(slurp(out), "shadowmap_resolution = 2048\nx = 1\n");
+    struct timeval tv[2] = {{1000000000, 0}, {1000000000, 0}};
+    CHECK(utimes(out.c_str(), tv) == 0);
+    CHECK(f.gi.write_lighting_config(&e));
+    CHECK_EQ(mtime_ms(out), 1000000000LL * 1000);   // an identical second call does not rewrite it
+    f.gi.ffnx_options[FfnxOptions::SHADOW_KEY] = "x";   // not a number (the Java's NUMBER; "-1" is one): the template's own value
+    CHECK(f.gi.write_lighting_config(&e));
+    CHECK_EQ(slurp(out), "shadowmap_resolution = 4096\nx = 1\n");
+}
+
+TEST(boosters_exact) {
+    TempDir td;
+    Paths p{td.path()};
+    GameInstall gi(p);
+    std::string e;
+    CHECK(gi.write_boosters(Boosters{}, &e));
+    CHECK_EQ(slurp(p.at("boosters.txt")),
+             "speed=1\nspeedsteps=0\nencounters=on\nbattle=off\nframeskip=on\nsaveanywhere=off\ngil=1\nexp=1\nap=1\nautofire=off\nrumble=0\nalwaysrun=off\n");
+    Boosters b;
+    b.speed = "2.5"; b.speed_steps = 3; b.no_encounters = true; b.battle_plus = true; b.frameskip = false;
+    b.save_anywhere = true; b.gil = 4; b.exp = 8; b.ap = 2; b.autofire = true; b.rumble = 2; b.always_run = true;
+    CHECK(gi.write_boosters(b, &e));
+    CHECK_EQ(slurp(p.at("boosters.txt")),
+             "speed=2.5\nspeedsteps=3\nencounters=off\nbattle=on\nframeskip=off\nsaveanywhere=on\ngil=4\nexp=8\nap=2\nautofire=on\nrumble=2\nalwaysrun=on\n");
+}
+
+TEST(modcache_limit_exact) {
+    TempDir td;
+    Paths p{td.path()};
+    GameInstall gi(p);
+    std::string e;
+    CHECK(gi.write_mod_cache_limit(-5, &e));
+    CHECK_EQ(slurp(p.at("modcache.txt")), "limit_mb=0\n");
+    CHECK(gi.write_mod_cache_limit(500, &e));
+    CHECK_EQ(slurp(p.at("modcache.txt")), "limit_mb=500\n");
+}
+
+TEST(quickboot_cases) {
+    TempDir td;
+    Paths p{td.path()};
+    GameInstall gi(p);
+    std::string e;
+    CHECK(gi.write_quickboot("resume 3", &e));
+    CHECK_EQ(slurp(p.at("quickboot.txt")), "resume 3");
+    CHECK(gi.write_quickboot("", &e));
+    CHECK(!is_file(p.at("quickboot.txt")));
+    CHECK(gi.write_quickboot("", &e));   // already gone: fine
+}
+
+TEST(env_keeps_other_lines_crlf) {
+    TempDir td;
+    Paths p{td.path()};
+    put(p.config("env.txt"), "# c\r\nFOO=1\r\nFF7_BATTLE30=1\r\n");
+    std::string e;
+    CHECK(write_launcher_env(p, 3, true, &e));
+    CHECK_EQ(slurp(p.config("env.txt")), "# c\r\nFOO=1\r\nFF7_BATTLE30=0\r\nFF7NX_PAD_LAYOUT=xbox\n");
+    CHECK(write_launcher_env(p, 5, false, &e));
+    CHECK_EQ(slurp(p.config("env.txt")), "# c\r\nFOO=1\r\nFF7_BATTLE30=1\r\nFF7NX_PAD_LAYOUT=nintendo\n");
+}
+
+TEST(env_created) {
+    TempDir td;
+    Paths p{td.path()};
+    std::string e;
+    CHECK(write_launcher_env(p, 5, false, &e));
+    CHECK_EQ(slurp(p.config("env.txt")), "FF7_BATTLE30=1\nFF7NX_PAD_LAYOUT=nintendo\n");
+}
+
+TEST(env_no_final_newline_and_prefix_keys) {
+    TempDir td;
+    Paths p{td.path()};
+    put(p.config("env.txt"), "#FF7_BATTLE30=9\nFF7_BATTLE30X=2\nA=b");
+    std::string e;
+    CHECK(write_launcher_env(p, 0, false, &e));
+    CHECK_EQ(slurp(p.config("env.txt")), "#FF7_BATTLE30=9\nFF7_BATTLE30X=2\nA=b\nFF7_BATTLE30=0\nFF7NX_PAD_LAYOUT=nintendo\n");
+    CHECK(!is_file(p.config("env.txt.part")));
+}
+
+TEST(ffnx_options_tables) {
+    namespace F = FfnxOptions;
+    const auto &s = F::sound();
+    const auto &g = F::game();
+    CHECK_EQ(s.size(), (size_t)8);
+    CHECK_EQ(g.size(), (size_t)7);
+    const char *skeys[] = {"external_music_volume", "external_sfx_volume", "ffmpeg_video_volume", "external_voice_volume",
+                           "external_ambient_volume", "ff7_footsteps", "enable_voice_music_fade", "enable_voice_auto_text"};
+    const char *sdef[] = {"-1", "-1", "-1", "-1", "-1", "false", "false", "true"};
+    for (size_t i = 0; i < 8; i++) { CHECK_EQ(std::string(s[i].key), skeys[i]); CHECK_EQ(std::string(s[i].def), sdef[i]); }
+    const char *gkeys[] = {"external_music_resume", "mdef_fix", "ff7_field_autosize_text_box", F::SHADOW_KEY, "enable_bilinear",
+                           "enable_lighting", "ff7r_lighting_off_in_battle"};
+    const char *gdef[] = {"true", "true", "false", "-1", "false", "false", "false"};
+    for (size_t i = 0; i < 7; i++) { CHECK_EQ(std::string(g[i].key), gkeys[i]); CHECK_EQ(std::string(g[i].def), gdef[i]); }
+    auto vals = [](const F::Row &r) { std::string o; for (auto &c : r.choices) o += c.first + ","; return o; };
+    CHECK_EQ(vals(s[0]), "-1,100,90,80,70,60,50,40,30,20,10,0,");
+    CHECK_EQ(s[0].choices.back().second, "Off");
+    CHECK_EQ(vals(s[1]), "-1,400,300,250,200,175,150,125,100,90,80,70,60,50,40,30,20,10,0,");
+    CHECK_EQ(vals(s[2]), vals(s[1]));
+    CHECK_EQ(vals(s[3]), vals(s[0]));
+    CHECK_EQ(vals(g[3]), "-1,4096,2048,1024,");
+    CHECK(s[5].choices.empty() && g[0].choices.empty());
+    CHECK_EQ(std::string(F::PREFIX), "ffnx.");
+}
+
+TEST(languages) {
+    CHECK_EQ(kLanguages[1].code, 2);
+    CHECK_EQ(std::string(kLanguages[1].name), "Fran\xC3\xA7" "ais");
+    CHECK_EQ(std::string(kLanguages[3].dir), "es");
+}

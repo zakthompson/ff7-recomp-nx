@@ -8,13 +8,19 @@ add_library(ff7_launcher_core STATIC
   "${FF7L_CORE}/cancel.cpp"
   "${FF7L_CORE}/paths.cpp"
   "${FF7L_CORE}/fsutil.cpp"
-  "${FF7L_CORE}/settings.cpp")
+  "${FF7L_CORE}/settings.cpp"
+  "${FF7L_CORE}/mod.cpp"
+  "${FF7L_CORE}/ffnx_options.cpp"
+  "${FF7L_CORE}/game_install.cpp"
+  "${FF7L_CORE}/env_file.cpp"
+  "${FF7L_CORE}/profile_xml.cpp")
 target_compile_features(ff7_launcher_core PUBLIC cxx_std_20)
 # core/ (own headers), src/host (ff7_rename.h), src/nx (nx_log.h: NX_DIR, nx_logf), and borealis' include folder for the
 # one nlohmann header (M4b-R6; core/json.hpp is the only file that names it)
 target_include_directories(ff7_launcher_core PUBLIC
   "${FF7L_CORE}" "${CMAKE_CURRENT_LIST_DIR}" "${FF7_ROOT}/src/host" "${FF7_ROOT}/src/nx"
-  "${FF7_ROOT}/external/borealis/library/include")
+  "${FF7_ROOT}/external/borealis/library/include"
+  "${FF7_ROOT}/src/mods")   # modinfo.hpp (OptionValues), header use only
 target_compile_options(ff7_launcher_core PRIVATE -O1 -g -Wall -Werror)
 
 # The launcher's whole NX dependency list, in one place. Later tasks add to this function only.

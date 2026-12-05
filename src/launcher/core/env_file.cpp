@@ -1,0 +1,44 @@
+// env_file.cpp: see env_file.hpp (M4b-R11). Lines match as the game's nx_env_load reads them: "KEY=value", key at the
+// start of the line.
+#include "env_file.hpp"
+
+#include "fsutil.hpp"
+
+namespace ff7l {
+
+bool EnvFile::load(const std::string &path) {
+    path_ = path;
+    bool ok = false;
+    text_ = read_file(path, &ok);
+    if (!ok) text_.clear();
+    return ok;
+}
+
+void EnvFile::set(const std::string &k, const std::string &v) {
+    const std::string want = k + "=";
+    size_t pos = 0;
+    while (pos < text_.size()) {
+        size_t end = text_.find_first_of("\r\n", pos);
+        if (end == std::string::npos) end = text_.size();
+        if (text_.compare(pos, want.size(), want) == 0) {   // the first line with the key; its terminator stays
+            text_.replace(pos + want.size(), end - pos - want.size(), v);
+            return;
+        }
+        pos = end;
+        if (pos < text_.size() && text_[pos] == '\r' && pos + 1 < text_.size() && text_[pos + 1] == '\n') pos++;
+        if (pos < text_.size()) pos++;
+    }
+    if (!text_.empty() && text_.back() != '\n' && text_.back() != '\r') text_ += "\n";
+    text_ += want + v + "\n";
+}
+
+bool EnvFile::save(std::string *err) { return write_atomic(path_, text_, err); }
+
+bool write_launcher_env(const Paths &p, int fps, bool xbox_layout, std::string *err) {
+    EnvFile e;
+    e.load(p.config("env.txt"));
+    e.set("FF7_BATTLE30", fps == 5 ? "1" : "0");
+    e.set("FF7NX_PAD_LAYOUT", xbox_layout ? "xbox" : "nintendo");
+    return e.save(err);
+}
+}  // namespace ff7l

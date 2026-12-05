@@ -1,0 +1,205 @@
+// game_install.cpp: see game_install.hpp. The Java's line numbers are GameInstall.java's.
+#include "game_install.hpp"
+
+#include <cerrno>
+#include <cstdlib>
+
+#include "ffnx_options.hpp"
+#include "fsutil.hpp"
+
+namespace ff7l {
+
+const Language kLanguages[4] = {
+    {1, "English", "en"}, {2, "Fran\xC3\xA7" "ais", "fr"}, {3, "Deutsch", "de"}, {4, "Espa\xC3\xB1ol", "es"},
+};
+
+namespace {
+std::string jtrim(const std::string &s) {   // Java's String.trim(): every char <= ' '
+    size_t a = 0, b = s.size();
+    while (a < b && (unsigned char)s[a] <= ' ') a++;
+    while (b > a && (unsigned char)s[b - 1] <= ' ') b--;
+    return s.substr(a, b - a);
+}
+bool is_digit(char c) { return c >= '0' && c <= '9'; }
+// NUMBER = -?\d+(\.\d+)? as a full match
+bool is_number(const std::string &t) {
+    size_t i = 0;
+    if (i < t.size() && t[i] == '-') i++;
+    size_t d = i;
+    while (i < t.size() && is_digit(t[i])) i++;
+    if (i == d) return false;
+    if (i == t.size()) return true;
+    if (t[i] != '.') return false;
+    i++;
+    d = i;
+    while (i < t.size() && is_digit(t[i])) i++;
+    return i > d && i == t.size();
+}
+// Java's \s: [ \t\n\x0B\f\r]
+bool jspace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\x0B' || c == '\f' || c == '\r'; }
+bool eq_nocase(const std::string &a, const char *b) { return lower_ascii(a) == b; }
+
+// The first match of (?m)^<key>\s*=  : the index just past the '=' (npos when none), and the line start in *at.
+// Java's ^ (multiline) is the input's start or just after a line terminator (\n, \r, \r\n as one).
+size_t find_key(const std::string &toml, const std::string &key, size_t *at) {
+    for (size_t i = 0; i <= toml.size(); i++) {
+        bool bol = i == 0 || toml[i - 1] == '\n' || (toml[i - 1] == '\r' && !(i < toml.size() && toml[i] == '\n'));
+        if (!bol || toml.compare(i, key.size(), key) != 0) continue;
+        size_t j = i + key.size();
+        while (j < toml.size() && jspace(toml[j])) j++;
+        if (j < toml.size() && toml[j] == '=') { *at = i; return j + 1; }
+    }
+    return std::string::npos;
+}
+}  // namespace
+
+std::string GameInstall::toml_value(const std::string &v) {   // :588-598
+    std::string t = jtrim(v);
+    if (is_number(t) || eq_nocase(t, "true") || eq_nocase(t, "false")) return lower_ascii(t);
+    if (!t.empty() && (t[0] == '[' || t[0] == '"')) return t;
+    if (t.find(',') != std::string::npos) {   // a list from <key><item/>...</key>
+        std::vector<std::string> parts;       // Java's split(","): trailing empty pieces dropped
+        size_t from = 0;
+        for (;;) {
+            size_t c = t.find(',', from);
+            if (c == std::string::npos) { parts.push_back(t.substr(from)); break; }
+            parts.push_back(t.substr(from, c - from));
+            from = c + 1;
+        }
+        while (!parts.empty() && parts.back().empty()) parts.pop_back();
+        std::string b = "[";
+        for (const std::string &s : parts) b += (b.size() > 1 ? ", " : "") + toml_value(s);
+        return b + "]";
+    }
+    std::string o = "\"";
+    for (char c : t) {
+        if (c == '\\') o += "\\\\";
+        else if (c == '"') o += "\\\"";
+        else o += c;
+    }
+    return o + "\"";
+}
+
+std::string GameInstall::toml_set(const std::string &toml, const std::string &key, const std::string &value) {   // :601-606
+    size_t at;
+    size_t after = find_key(toml, key, &at);
+    if (after != std::string::npos) {
+        size_t end = toml.find_first_of("\r\n", after);   // .*$ : up to the line terminator
+        if (end == std::string::npos) end = toml.size();
+        return toml.substr(0, at) + key + " = " + value + toml.substr(end);
+    }
+    return toml + "\n" + key + " = " + value + "\n";
+}
+
+bool GameInstall::has_language(int code) const {   // :424
+    for (const Language &l : kLanguages)
+        if (l.code == code) return is_dir(paths_.game() + "/data/lang-" + l.dir);
+    return false;
+}
+
+bool GameInstall::write_ffnx_toml(int fps_limiter, bool turbo, int aspect_ratio, bool show_fps, const std::vector<Mod> &mods,
+                                  int scale_cap, std::string *err) {   // :468-531
+    bool ok = false;
+    std::string toml = read_file(paths_.game() + "/FFNx.template.toml", &ok);
+    if (!ok) {
+        if (err) *err = "cannot read FFNx.template.toml";
+        return false;
+    }
+    auto set = [&](const char *k, const std::string &v) { toml = toml_set(toml, k, v); };
+    set("renderer_backend", "5");   // Vulkan: NX has no OpenGL ES (the Java: openGl ? 1 : 5)
+    set("fullscreen", "true");
+    // 2x speed: FFNx's speedhack at 2x from the start; 120 FPS at 2x is a 60 FPS game shown at 120
+    if (turbo && fps_limiter > 3) fps_limiter = 3;
+    set("ff7_fps_limiter", std::to_string(fps_limiter));
+    set("speedhack_min", turbo ? "2.0" : "1.0");
+    set("show_fps", show_fps ? "true" : "false");
+    set("crt_filter", crt_filter ? "true" : "false");
+    set("show_version", "false");
+    set("show_renderer_backend", "false");
+    set("enable_steam_achievements", "false");   // NX (M4b-R9): the Java's steamAchievements; Steam sign-in is M6
+    set("trace_achievement", "false");           // NX (M4b-R9)
+    set("game_language", std::to_string(has_language(game_language) ? game_language : 1));
+    set("aspect_ratio", std::to_string(aspect_ratio));
+    set("enable_uncrop", aspect_ratio > 1 ? "true" : "false");
+    if (analog_controls) {
+        set("enable_analogue_controls", "true");
+        set("enable_auto_run", "true");
+    }
+    for (size_t i = mods.size(); i-- > 0;) {   // later mods first, so the highest-priority mod's values win
+        const Mod &m = mods[i];
+        if (!m.enabled || !m.error.empty()) continue;
+        for (const FfnxSetting &kv : m.ffnx) {
+            // the frame rate is Settings > Frame rate's, whatever a mod asks for (GitHub #63, #70)
+            if (eq_nocase(kv.key, "ff7_fps_limiter")) continue;
+            if (m.options_match(kv.when)) toml = toml_set(toml, kv.key, toml_value(kv.value));
+        }
+    }
+    for (const auto &o : ffnx_options) {
+        if (o.first == FfnxOptions::SHADOW_KEY) continue;   // lighting/config.toml's (write_lighting_config)
+        toml = toml_set(toml, o.first, o.second);
+    }
+    // NX (M4b-R9): the platform keys again, so no mod can pick another renderer (the stager's FFNX_OVERRIDES)
+    set("renderer_backend", "5");
+    set("fullscreen", "true");
+    set("external_audio_sample_rate", "48000");
+    if (resolution_scale > 0) {
+        set("internal_resolution_scale", std::to_string(resolution_scale));
+    } else if (scale_cap > 0) {
+        // at most scale_cap times 640x480 (mods ask for 4x); (?m)^internal_resolution_scale\s*=\s*(\d+)
+        int cur = 0;
+        size_t at, p = find_key(toml, "internal_resolution_scale", &at);
+        if (p != std::string::npos) {
+            while (p < toml.size() && jspace(toml[p])) p++;
+            size_t d = p;
+            while (d < toml.size() && is_digit(toml[d])) d++;
+            if (d > p) {
+                long long v = std::strtoll(toml.substr(p, d - p).c_str(), nullptr, 10);
+                cur = v > 2147483647LL ? 2147483647 : (int)v;   // (Java's parseInt would throw: never in a real template)
+            }
+        }
+        if (cur == 0 || cur > scale_cap) set("internal_resolution_scale", std::to_string(scale_cap));
+    }
+    for (const auto &o : ffnx_extra) toml = toml_set(toml, o.first, o.second);   // NX (M4b-R9) (4): last
+    if (!write_atomic(paths_.game() + "/FFNx.toml", toml, err)) return false;
+    return write_lighting_config(err);
+}
+
+bool GameInstall::write_lighting_config(std::string *err) {   // :540-551
+    bool ok = false;
+    std::string toml = read_file(paths_.game() + "/FFNx.lighting.toml", &ok);
+    if (!ok) return true;   // no template: nothing to write
+    auto it = ffnx_options.find(FfnxOptions::SHADOW_KEY);
+    if (it != ffnx_options.end() && is_number(it->second)) toml = toml_set(toml, "shadowmap_resolution", it->second);
+    std::string out = paths_.game() + "/lighting/config.toml";
+    bool had = false;
+    std::string cur = read_file(out, &had);
+    if (had && cur == toml) return true;   // identical: not rewritten
+    return write_atomic(out, toml, err);
+}
+
+bool GameInstall::write_boosters(const Boosters &b, std::string *err) {   // :560-571
+    std::string s = "speed=" + b.speed + "\nspeedsteps=" + std::to_string(b.speed_steps) + "\nencounters=" +
+                    (b.no_encounters ? "off" : "on") + "\nbattle=" + (b.battle_plus ? "on" : "off") + "\nframeskip=" +
+                    (b.frameskip ? "on" : "off") + "\nsaveanywhere=" + (b.save_anywhere ? "on" : "off") + "\ngil=" +
+                    std::to_string(b.gil) + "\nexp=" + std::to_string(b.exp) + "\nap=" + std::to_string(b.ap) + "\nautofire=" +
+                    (b.autofire ? "on" : "off") + "\nrumble=" + std::to_string(b.rumble) + "\nalwaysrun=" +
+                    (b.always_run ? "on" : "off") + "\n";
+    return write_atomic(paths_.at("boosters.txt"), s, err);
+}
+
+bool GameInstall::write_mod_cache_limit(int mb, std::string *err) {   // :574
+    return write_atomic(paths_.at("modcache.txt"), "limit_mb=" + std::to_string(mb < 0 ? 0 : mb) + "\n", err);
+}
+
+bool GameInstall::write_quickboot(const std::string &mode, std::string *err) {   // :580
+    std::string f = paths_.at("quickboot.txt");
+    if (mode.empty()) {
+        if (is_file(f) && !remove_tree(f)) {
+            if (err) *err = "cannot remove " + f;
+            return false;
+        }
+        return true;
+    }
+    return write_atomic(f, mode, err);
+}
+}  // namespace ff7l

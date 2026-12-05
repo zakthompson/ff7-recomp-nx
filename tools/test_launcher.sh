@@ -15,12 +15,12 @@ CXX="${CXX:-clang++}"
 O="$ROOT/build/launcher-test"
 mkdir -p "$O/obj" "$O/tmp" "$O/bin"
 CORE="$ROOT/src/launcher/core"
-CORE_SRCS=(log.cpp cancel.cpp paths.cpp fsutil.cpp settings.cpp)
-INCS=(-I"$CORE" -I"$ROOT/src/launcher" -I"$ROOT/src/host" -I"$ROOT/src/nx" -I"$ROOT/tests/launcher"
+CORE_SRCS=(log.cpp cancel.cpp paths.cpp fsutil.cpp settings.cpp mod.cpp ffnx_options.cpp game_install.cpp env_file.cpp profile_xml.cpp)
+INCS=(-I"$CORE" -I"$ROOT/src/mods" -I"$ROOT/src/launcher" -I"$ROOT/src/host" -I"$ROOT/src/nx" -I"$ROOT/tests/launcher"
       -I"$ROOT/external/borealis/library/include" -I"$ROOT/external/deps/pugixml/src")
 FLAGS=(-std=c++20 -O1 -g -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined
        -DFF7_RENAME_IMPL=ff7l_test_rename)
-LIBS=()   # the Mac's side of ff7l_link_deps: the Task 3 core needs none
+LIBS=("$O/obj/ff7mods.a")   # the Mac's side of ff7l_link_deps: the game's src/mods (profile_xml reads back through it)
 
 for f in "${CORE_SRCS[@]}"; do [ -f "$CORE/$f" ] || { echo "test_launcher: missing $CORE/$f" >&2; exit 1; }; done
 TESTS=()
@@ -31,6 +31,19 @@ for t in "$ROOT"/tests/launcher/test_*.cpp; do [ -f "$t" ] && TESTS+=("$t"); don
 PUGI="$ROOT/external/deps/pugixml/src/pugixml.cpp"
 if [ ! -f "$O/obj/pugixml.o" ] || [ "$PUGI" -nt "$O/obj/pugixml.o" ]; then
   "$CXX" -std=c++20 -O1 -w -c "$PUGI" -o "$O/obj/pugixml.o"
+fi
+
+# src/mods (the game's profile reader), once, as tools/test_mods.sh builds it (base guest memory: POSIX mmap): third-party
+# to this harness, so no -Werror and no sanitizers. Rebuilt when a source is newer.
+RT="$ROOT/external/pcrecomp/runtime/recomp32"
+MODSRCS=("$ROOT"/src/mods/{iro,modinfo,mods,runtimevar,hext}.cpp)
+MODC=("$ROOT/src/mods/lzs.c" "$ROOT/external/deps/lzma/LzmaDec.c" "$RT/guest_mem.c" "$RT/guest_mem_posix.c" "$ROOT/src/hle/ff7_paths.c")
+if [ ! -f "$O/obj/ff7mods.a" ] || [ -n "$(find "$ROOT/src/mods" "$RT" "$ROOT/src/hle/ff7_paths.c" -newer "$O/obj/ff7mods.a" \( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' \) -print -quit)" ]; then
+  MI=(-I"$ROOT/src/mods" -I"$RT" -I"$ROOT/external/deps/lzma" -I"$ROOT/external/deps/pugixml/src" -I"$ROOT/external/pcrecomp/runtime/win32hle")
+  rm -rf "$O/modsobj"; mkdir -p "$O/modsobj"
+  for f in "${MODSRCS[@]}"; do "$CXX" -std=c++20 -O1 -w "${MI[@]}" -c "$f" -o "$O/modsobj/$(basename "$f").o"; done
+  for f in "${MODC[@]}"; do "${CC:-clang}" -O1 -w "${MI[@]}" -c "$f" -o "$O/modsobj/$(basename "$f").o"; done
+  rm -f "$O/obj/ff7mods.a"; ar rcs "$O/obj/ff7mods.a" "$O"/modsobj/*.o
 fi
 
 # the core objects and the tests' objects, FF7NX_JOBS at a time (make's pool: macOS bash 3.2 has no wait -n)
