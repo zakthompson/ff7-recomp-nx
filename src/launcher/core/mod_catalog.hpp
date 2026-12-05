@@ -1,6 +1,11 @@
 // mod_catalog.hpp: 7th Heaven's mod catalogs in the launcher (ModCatalog.java): subscriptions, the merged list of catalog
 // mods, and which of them are installed at which version ("update available"). Catalogs are cached in catalogs/ and
 // re-fetched after a day or on request; the network is the Fetcher seam (Task 7's ModDownloader::get).
+//
+// Threading: refresh() may run on a pool thread (it fetches, then rebuilds). rebuild() and every read of mods, subs or a
+// CatalogMod * (by_id, search, latest, installed, updates, view()) belong to one thread, the main thread: rebuild() replaces
+// `mods`, so every CatalogMod * taken before it dangles afterwards. Call refresh() off-thread only when nothing else touches
+// the catalog until it returns, then re-read.
 #pragma once
 #include <cstdint>
 #include <functional>

@@ -8,6 +8,7 @@
 
 #include "fsutil.hpp"
 #include "json.hpp"
+#include "log.hpp"
 #include "mod_catalog.hpp"
 
 using namespace ff7l;
@@ -426,4 +427,109 @@ TEST(preview_decode_halves) {
     Rgba bad;
     CHECK(!PreviewCache::decode(junk, 1600, bad));
     CHECK(!PreviewCache::decode(t.at("absent.img"), 1600, bad));
+}
+
+// ---- fix round 1 -------------------------------------------------------------------------------------------------------
+
+static std::vector<std::string> g_lines;
+static void hook(const char *l) { g_lines.push_back(l); }
+static bool logged(const char *needle) {
+    for (const std::string &l : g_lines) if (l.find(needle) != std::string::npos) return true;
+    return false;
+}
+
+TEST(failed_saves_are_logged) {
+    TempDir t;
+    Fake fk;
+    two_catalogs(fk);
+    ModCatalog c(Paths{t.path()}, fk.f());
+    set_log_hook_for_tests(hook);
+    g_lines.clear();
+    // a folder where the file belongs: write_atomic's rename cannot replace it
+    make_dirs(t.at("catalogs/subscriptions.json/x"));
+    std::string err;
+    CHECK(!c.save_subs(&err));
+    CHECK(!err.empty());
+    CHECK(logged("launcher: cannot save subscriptions.json: "));
+    CHECK(logged(err.c_str()));   // the reason is in the line
+    g_lines.clear();
+    make_dirs(t.at("mods/catalog_installed.json/x"));
+    CHECK(!c.save_installed(&err));
+    CHECK(logged("launcher: cannot save catalog_installed.json: "));
+    g_lines.clear();
+    c.mark_installed(mk("ID1", "1.0"), "A.iro");   // the silent callers log too
+    CHECK(logged("launcher: cannot save catalog_installed.json: "));
+    g_lines.clear();
+    make_dirs(t.at("catalogs/Qhimm_Catalog.xml/x"));
+    const std::string r = c.refresh(true, 1000);
+    CHECK(r.find("Qhimm Catalog: cannot write the cache") == 0);
+    CHECK(logged("launcher: cannot write the catalog cache "));
+    CHECK(logged("launcher: catalog problem: Qhimm Catalog: cannot write the cache"));
+    set_log_hook_for_tests(nullptr);
+}
+
+TEST(preview_link_fails_closed) {
+    TempDir t;
+    Fake fk;
+    fk.body["HTTP://example.test/up.png"] = fx("wide1600.png");
+    fk.body["ftp://x"] = fx("wide1600.png");
+    fk.body["file:///x"] = fx("wide1600.png");
+    PreviewCache pc(Paths{t.path()}, fk.f());
+    std::string err;
+    CHECK(!pc.fetch("ftp://x", &err));
+    CHECK_EQ(err, "not a picture link");
+    CHECK(!pc.fetch("file:///x", &err));
+    CHECK_EQ(err, "not a picture link");
+    CHECK(!pc.fetch("iros://ExternalUrl/foo", &err));
+    CHECK_EQ(err, "not a picture link");
+    CHECK_EQ(fk.calls, 0);   // never reached the fetcher
+    CHECK(pc.fetch("HTTP://example.test/up.png", &err));   // plain http(s) is kept, case-insensitively
+    CHECK_EQ(fk.calls, 1);
+}
+
+TEST(preview_size_caps) {
+    TempDir t;
+    Fake fk;
+    fk.body["https://example.test/big.png"] = std::string(16u * 1024 * 1024 + 1, 'x');
+    PreviewCache pc(Paths{t.path()}, fk.f());
+    std::string err;
+    CHECK(!pc.fetch("https://example.test/big.png", &err));
+    CHECK_EQ(err, "picture is over 16 MB");
+    CHECK(!is_file(pc.file_for("https://example.test/big.png")));
+    // a body over 16 MB already on disk is not decoded; neither is a picture over 16 MP
+    write_atomic(t.at("big.img"), std::string(16u * 1024 * 1024 + 1, 'x'), nullptr);
+    Rgba r;
+    CHECK(!PreviewCache::decode(t.at("big.img"), 1600, r));
+    write_atomic(t.at("huge.img"), fx("huge.png"), nullptr);
+    CHECK(!PreviewCache::decode(t.at("huge.img"), 1600, r));
+}
+
+TEST(catalog_deep_nesting_and_size_cap) {
+    const int N = 100000;
+    std::string deep = "<Catalog><Mods><Mod><ID>deep</ID><Name>";
+    for (int i = 0; i < N; i++) deep += "<x>a";
+    for (int i = 0; i < N; i++) deep += "</x>";
+    deep += "</Name></Mod></Mods>";
+    for (int i = 0; i < N; i++) deep += "<y>";
+    for (int i = 0; i < N; i++) deep += "</y>";
+    deep += "</Catalog>";
+    std::vector<CatalogMod> out;
+    std::string err;
+    CHECK(ModCatalog::parse(deep, "Deep", out, &err));   // no stack overflow under ASan
+    CHECK_EQ(out.size(), (size_t)1);
+    CHECK_EQ(out[0].id, "deep");
+    CHECK_EQ(out[0].name.size(), (size_t)N);   // the text of every level, in order
+    std::vector<CatalogMod> none;
+    CHECK(!ModCatalog::parse(std::string(16u * 1024 * 1024 + 1, ' '), "Big", none, &err));
+    CHECK_EQ(err, "catalog is over 16 MB");
+}
+
+TEST(subscriptions_json_huge_number) {
+    TempDir t;
+    Fake fk;
+    CHECK(write_atomic(t.at("catalogs/subscriptions.json"),
+                       R"([{"name":"Mine","url":"https://m.example/m.xml","lastCheck":1e300,"count":-1e300}])", nullptr));
+    ModCatalog c(Paths{t.path()}, fk.f());   // no out-of-range cast
+    CHECK_EQ(c.subs[0].last_check, 0LL);
+    CHECK_EQ(c.subs[0].count, 0);
 }

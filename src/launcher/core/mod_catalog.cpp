@@ -15,6 +15,8 @@
 namespace ff7l {
 namespace {
 
+constexpr size_t MAX_CATALOG_BYTES = 16u * 1024 * 1024;   // a bigger body is not a catalog
+
 using Json = nlohmann::json;
 
 std::string replace_all(std::string s, const std::string &from, const std::string &to) {
@@ -49,30 +51,34 @@ std::string host_of(const std::string &url) {   // new URL(url).getHost()
     return rest.empty() ? "Catalog" : rest;
 }
 
-// Element.getTextContent(): every text node below, in order
-void collect_text(const pugi::xml_node &n, std::string &out) {
-    for (pugi::xml_node c = n.first_child(); c; c = c.next_sibling()) {
-        if (c.type() == pugi::node_pcdata || c.type() == pugi::node_cdata) out += c.value();
-        else if (c.type() == pugi::node_element) collect_text(c, out);
+// Element.getTextContent(): every text node below, in order. Iterative (pugi's tree walker): the XML is remote, and a deeply
+// nested body must not run the small thread stacks out.
+struct TextWalker : pugi::xml_tree_walker {
+    std::string text;
+    bool for_each(pugi::xml_node &n) override {
+        if (n.type() == pugi::node_pcdata || n.type() == pugi::node_cdata) text += n.value();
+        return true;
     }
-}
-std::string text_of(const pugi::xml_node &n) {
-    std::string s;
-    collect_text(n, s);
-    return jtrim(s);
+};
+std::string text_of(pugi::xml_node n) {
+    TextWalker w;
+    n.traverse(w);
+    return jtrim(w.text);
 }
 std::string child_text(const pugi::xml_node &e, const char *name) {
     pugi::xml_node c = e.child(name);
     return c ? text_of(c) : std::string();
 }
 
-void collect_mods(const pugi::xml_node &n, std::vector<pugi::xml_node> &out) {   // getElementsByTagName("Mod")
-    for (pugi::xml_node c = n.first_child(); c; c = c.next_sibling()) {
-        if (c.type() != pugi::node_element) continue;
-        if (std::string(c.name()) == "Mod") out.push_back(c);
-        collect_mods(c, out);
+// getElementsByTagName("Mod") whose parent is <Mods> (Requirement etc. hold <ModID>, not <Mod>), in document order
+struct ModWalker : pugi::xml_tree_walker {
+    std::vector<pugi::xml_node> found;
+    bool for_each(pugi::xml_node &n) override {
+        if (n.type() == pugi::node_element && std::string(n.name()) == "Mod" && std::string(n.parent().name()) == "Mods")
+            found.push_back(n);
+        return true;
     }
-}
+};
 
 std::string jstr(const Json &o, const char *key) {
     auto it = o.find(key);
@@ -81,7 +87,9 @@ std::string jstr(const Json &o, const char *key) {
 long long jnum(const Json &o, const char *key) {
     auto it = o.find(key);
     if (it == o.end() || !it->is_number()) return 0;
-    return it->is_number_integer() ? it->get<long long>() : (long long)it->get<double>();
+    if (it->is_number_integer()) return it->get<long long>();
+    const double d = it->get<double>();
+    return std::isfinite(d) && std::fabs(d) < 9e18 ? (long long)d : 0;   // a double outside the range: not a valid cast
 }
 
 bool ieq(const std::string &a, const std::string &b) { return lower_ascii(a) == lower_ascii(b); }
@@ -175,7 +183,11 @@ bool ModCatalog::save_subs(std::string *err) {
         if (!s.error.empty()) o["error"] = s.error;
         a.push_back(o);
     }
-    return write_atomic(subs_path(), a.dump(2), err);
+    std::string e;
+    if (write_atomic(subs_path(), a.dump(2), &e)) return true;
+    log("launcher: cannot save subscriptions.json: %s", e.c_str());
+    if (err) *err = e;
+    return false;
 }
 
 std::string ModCatalog::add_subscription(const std::string &link, const std::string &name) {
@@ -223,7 +235,10 @@ std::string ModCatalog::refresh(bool force, long long now) {
         if (url.empty()) err = "not a downloadable link";
         else if (!fetch_ || !fetch_(url, xml, &err)) { if (err.empty()) err = "download failed"; }
         else if (!parse(xml, s.name, check, &err)) {}                 // checked before the cache is replaced
-        else if (!write_atomic(cache, xml, nullptr)) err = "cannot write the cache";   // .part, then a rename
+        else if (std::string we; !write_atomic(cache, xml, &we)) {   // .part, then a rename
+            err = "cannot write the cache" + (we.empty() ? std::string() : ": " + we);
+            log("launcher: cannot write the catalog cache %s: %s", cache.c_str(), we.c_str());
+        }
         else { s.last_check = now; s.error.clear(); continue; }
         s.error = err;
         problem(s);
@@ -264,15 +279,15 @@ void ModCatalog::rebuild() {
 }
 
 bool ModCatalog::parse(const std::string &xml, const std::string &catalog, std::vector<CatalogMod> &out, std::string *err) {
+    if (xml.size() > MAX_CATALOG_BYTES) { if (err) *err = "catalog is over 16 MB"; return false; }
     pugi::xml_document doc;
     pugi::xml_parse_result r = doc.load_buffer(xml.data(), xml.size());
     if (!r) { if (err) *err = std::string("catalog is not valid XML: ") + r.description(); return false; }
     const pugi::xml_node root = doc.document_element();
     if (std::string(root.name()) != "Catalog") { if (err) *err = "not a 7th Heaven catalog"; return false; }
-    std::vector<pugi::xml_node> list;
-    collect_mods(doc, list);
-    for (const pugi::xml_node &e : list) {
-        if (std::string(e.parent().name()) != "Mods") continue;   // Requirement etc. hold <ModID>, not <Mod>
+    ModWalker walker;
+    doc.traverse(walker);
+    for (const pugi::xml_node &e : walker.found) {
         CatalogMod m;
         m.id = child_text(e, "ID");
         if (m.id.empty()) continue;
@@ -332,7 +347,11 @@ void ModCatalog::load_installed() {
 bool ModCatalog::save_installed(std::string *err) {
     Json o = Json::object();
     for (const Entry &e : inst_) o[e.id] = {{"file", e.in.file}, {"version", e.in.version}, {"name", e.in.name}};
-    return write_atomic(installed_path(), o.dump(2), err);
+    std::string e;
+    if (write_atomic(installed_path(), o.dump(2), &e)) return true;
+    log("launcher: cannot save catalog_installed.json: %s", e.c_str());
+    if (err) *err = e;
+    return false;
 }
 
 void ModCatalog::mark_installed(const CatalogMod &m, const std::string &file) {

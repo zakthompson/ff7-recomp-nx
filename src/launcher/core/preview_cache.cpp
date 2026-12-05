@@ -27,6 +27,10 @@
 #endif
 
 namespace ff7l {
+namespace {
+constexpr size_t MAX_PICTURE_BYTES = 16u * 1024 * 1024;
+constexpr long long MAX_PICTURE_PIXELS = 16LL * 1024 * 1024;   // stb decodes to full RGBA first: 64 MB at the cap
+}  // namespace
 
 PreviewCache::PreviewCache(const Paths &p, Fetcher fetch) : p_(p), fetch_(std::move(fetch)) {}
 
@@ -63,24 +67,30 @@ std::string PreviewCache::file_for(const std::string &url) const {
 bool PreviewCache::fetch(const std::string &url, std::string *err) {
     const std::string f = file_for(url);
     if (is_file(f)) return true;
-    const std::string resolved = resolve_link(url);
+    std::string resolved = resolve_link(url);
+    if (resolved.empty()) {   // a raw link is tried only when it is plain http(s); anything else (ftp:, file:) fails closed
+        const std::string l = lower_ascii(jtrim(url));
+        if (l.rfind("http://", 0) != 0 && l.rfind("https://", 0) != 0) { if (err) *err = "not a picture link"; return false; }
+        resolved = url;
+    }
     std::string body, e;
-    if (!fetch_ || !fetch_(resolved.empty() ? url : resolved, body, &e)) {
+    if (!fetch_ || !fetch_(resolved, body, &e)) {
         if (err) *err = e.empty() ? "download failed" : e;
         return false;
     }
     if (body.empty()) { if (err) *err = "empty picture"; return false; }
+    if (body.size() > MAX_PICTURE_BYTES) { if (err) *err = "picture is over 16 MB"; return false; }
     return write_atomic(f, body, err);
 }
 
 bool PreviewCache::decode(const std::string &file, int max_w, Rgba &out) {
     bool ok = false;
     const std::string data = read_file(file, &ok);
-    if (!ok || data.empty()) return false;
+    if (!ok || data.empty() || data.size() > MAX_PICTURE_BYTES) return false;
     const unsigned char *src = (const unsigned char *)data.data();
     int w = 0, h = 0, comp = 0;
     if (!stbi_info_from_memory(src, (int)data.size(), &w, &h, &comp) || w <= 0 || h <= 0) return false;
-    if ((long long)w * h > 64LL * 1024 * 1024) { log("launcher: preview too large to decode (%dx%d)", w, h); return false; }
+    if ((long long)w * h > MAX_PICTURE_PIXELS) { log("launcher: preview too large to decode (%dx%d)", w, h); return false; }
     stbi_uc *px = stbi_load_from_memory(src, (int)data.size(), &w, &h, &comp, 4);
     if (!px) return false;
     int s = 1;

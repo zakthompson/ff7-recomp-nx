@@ -43,6 +43,17 @@ def png(w, h):
         chunk(b"IDAT", zlib.compress(row * h)) + chunk(b"IEND", b"")
 
 
+def big_png(w, h):
+    """A w x h solid PNG, compressed row by row (the raw pixels would be w*h*4 bytes)."""
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    z = zlib.compressobj(9)
+    row = b"\x00" + bytes((10, 20, 30, 255)) * w
+    data = b"".join(z.compress(row) for _ in range(h)) + z.flush()
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", data) + chunk(b"IEND", b"")
+
+
 def main():
     out = os.path.join(sys.argv[1], "catalog")
     os.makedirs(out, exist_ok=True)
@@ -78,6 +89,7 @@ def main():
     w("broken.xml", "<Catalog><Mods><Mod>")
     w("wide4000.png", png(4000, 16))
     w("wide1600.png", png(1600, 8))
+    w("huge.png", big_png(4200, 4000))   # 16.8 MP: over the 16 MP decode cap, a few KB on disk
     w("notpng.bin", b"not a picture")
 
 
