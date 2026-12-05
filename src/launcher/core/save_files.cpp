@@ -5,6 +5,7 @@
 #include <utime.h>
 
 #include "fsutil.hpp"
+#include "log.hpp"
 #include "psx_saves.hpp"
 
 namespace ff7l::SaveFiles {
@@ -15,7 +16,45 @@ bool check(int n, std::string *err) {   // :87-89
     return false;
 }
 bool exists(const std::string &p) { return file_size(p) >= 0 || is_dir(p); }
+
+bool rename_or_copy(const std::string &from, const std::string &to) {
+    if (std::rename(from.c_str(), to.c_str()) == 0) return true;
+    bool ok = false;
+    const std::string data = read_file(from, &ok);
+    if (!ok || !write_atomic(to, data, nullptr)) return false;
+    return remove_tree(from);
+}
 }  // namespace
+
+bool recover_swap(const std::string &save_dir, const std::string &trash, std::string *err) {
+    const std::string tmp = save_dir + "/swap.tmp";
+    if (!exists(tmp)) return true;
+    for (int n = 1; n <= FILES; n++) {
+        const std::string f = file(save_dir, n);
+        if (exists(f)) continue;
+        if (std::rename(tmp.c_str(), f.c_str()) == 0) {
+            log("save_files: recovered an interrupted swap as Save %d", n);
+            return true;
+        }
+        break;
+    }
+    if (!trash.empty()) {
+        make_dirs(trash);
+        // a name no earlier orphan has: swap-<time>.ff7, swap-<time>-1.ff7, ...
+        const std::string stem = trash + "/swap-" + std::to_string((long long)::time(nullptr));
+        for (int i = 0; i < 1000; i++) {
+            const std::string keep = stem + (i ? "-" + std::to_string(i) : "") + ".ff7";
+            if (exists(keep)) continue;
+            if (rename_or_copy(tmp, keep)) {
+                log("save_files: an interrupted swap's save went to %s", keep.c_str());
+                return true;
+            }
+            break;
+        }
+    }
+    if (err) *err = "an earlier swap was interrupted and its save (swap.tmp) cannot be recovered; free a save file first";
+    return false;
+}
 
 std::string file(const std::string &save_dir, int n) {
     char b[32];
@@ -37,6 +76,8 @@ std::optional<std::string> describe(const std::string &save_dir, int n) {
     const std::string f = file(save_dir, n);
     if (!is_file(f)) return std::nullopt;
     bool ok = false;
+    const int64_t sz = file_size(f);
+    if (sz != PsxSaves::PC_SIZE) return "Not a FINAL FANTASY VII save file (" + std::to_string(sz < 0 ? 0 : sz) + " bytes)";   // no read
     const std::string raw = read_file(f, &ok);
     if (!ok) return "Cannot be read";
     const std::vector<uint8_t> b(raw.begin(), raw.end());
@@ -58,7 +99,7 @@ std::optional<std::string> describe(const std::string &save_dir, int n) {
     return sb;
 }
 
-bool move(const std::string &save_dir, int from, int to, std::string *err) {
+bool move(const std::string &save_dir, int from, int to, std::string *err, const std::string &trash) {
     if (from == to) return true;
     if (!check(from, err) || !check(to, err)) return false;
     auto fail = [&](const std::string &why) {
@@ -70,7 +111,7 @@ bool move(const std::string &save_dir, int from, int to, std::string *err) {
     // plain rename(2), as the Java's renameTo: b is moved away first, so no target exists (Horizon's never replaces)
     if (exists(b)) {
         const std::string tmp = save_dir + "/swap.tmp";
-        remove_tree(tmp);
+        if (!recover_swap(save_dir, trash, err)) return false;   // never delete a swap.tmp (it may be the only copy)
         if (std::rename(b.c_str(), tmp.c_str()) != 0) return fail("cannot move Save " + std::to_string(to));
         if (std::rename(a.c_str(), b.c_str()) != 0) {
             std::rename(tmp.c_str(), b.c_str());

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <utime.h>
 
 #include "file_browser.hpp"
 #include "fsutil.hpp"
@@ -256,8 +257,60 @@ TEST(savefiles_move_and_swap) {
     CHECK_EQ(err, "no Save 11");
     CHECK(!SaveFiles::move(d, 0, 1, &err));
     CHECK_EQ(err, "no Save 0");
-    // both files count as changed now (Steam Cloud)
-    CHECK(mtime_ms(SaveFiles::file(d, 2)) >= (int64_t)time(nullptr) * 1000 - 5000);
+    // both files count as changed now (Steam Cloud): from an old mtime (an hour ago) they advance
+    const time_t old = time(nullptr) - 3600;
+    const utimbuf ub{old, old};
+    CHECK(utime(SaveFiles::file(d, 2).c_str(), &ub) == 0 && utime(SaveFiles::file(d, 3).c_str(), &ub) == 0);
+    CHECK_EQ(mtime_ms(SaveFiles::file(d, 2)), (int64_t)old * 1000);
+    CHECK(SaveFiles::move(d, 2, 3, &err));
+    CHECK(mtime_ms(SaveFiles::file(d, 2)) > (int64_t)old * 1000 + 1800 * 1000);
+    CHECK(mtime_ms(SaveFiles::file(d, 3)) > (int64_t)old * 1000 + 1800 * 1000);
+}
+
+TEST(savefiles_stale_swap_tmp_survives) {
+    ff7l_test::TempDir t;
+    const std::string d = t.at("save"), trash = t.at("save-trash");
+    std::string err;
+    // a crash left swap.tmp (the only copy of one save); a free file exists: it comes back as a save
+    put(d + "/swap.tmp", Bytes{9});
+    put(SaveFiles::file(d, 1), Bytes{1});
+    put(SaveFiles::file(d, 2), Bytes{2});
+    CHECK(SaveFiles::move(d, 1, 2, &err, trash));
+    CHECK(!is_file(d + "/swap.tmp"));
+    CHECK_EQ(slurp(SaveFiles::file(d, 1)), Bytes{2});
+    CHECK_EQ(slurp(SaveFiles::file(d, 2)), Bytes{1});
+    CHECK_EQ(slurp(SaveFiles::file(d, 3)), Bytes{9});   // the first free number
+    // every number taken: it goes to the trash under its own name, and nothing it held is lost
+    for (int n = 4; n <= 10; n++) put(SaveFiles::file(d, n), Bytes{(uint8_t)n});
+    put(d + "/swap.tmp", Bytes{7});
+    CHECK(SaveFiles::move(d, 1, 2, &err, trash));
+    CHECK(!is_file(d + "/swap.tmp"));
+    int found = 0;
+    for (const std::string &n : list_dir(trash))
+        if (n.rfind("swap-", 0) == 0 && slurp(trash + "/" + n) == Bytes{7}) found++;
+    CHECK_EQ(found, 1);
+    // a second orphan does not replace the first
+    put(d + "/swap.tmp", Bytes{8});
+    CHECK(SaveFiles::move(d, 2, 1, &err, trash));
+    CHECK_EQ(list_dir(trash).size(), (size_t)2);
+    // no free number and no trash: the move is refused and swap.tmp is untouched
+    put(d + "/swap.tmp", Bytes{6});
+    const Bytes before = slurp(SaveFiles::file(d, 1));
+    CHECK(!SaveFiles::move(d, 1, 2, &err));
+    CHECK(!err.empty());
+    CHECK_EQ(slurp(d + "/swap.tmp"), Bytes{6});
+    CHECK(slurp(SaveFiles::file(d, 1)) == before);
+    // recover_swap alone (the list path)
+    CHECK(SaveFiles::recover_swap(d, trash, &err));
+    CHECK_EQ(list_dir(trash).size(), (size_t)3);
+    CHECK(SaveFiles::recover_swap(d, trash, &err));   // nothing left: fine
+}
+
+TEST(savefiles_describe_wrong_size_not_read) {
+    ff7l_test::TempDir t;
+    const std::string d = t.at("save");
+    put(SaveFiles::file(d, 1), Bytes(3 << 20, 5));
+    CHECK_EQ(desc(d, 1), "Not a FINAL FANTASY VII save file (3145728 bytes)");
 }
 
 TEST(savefiles_delete_to_trash) {
@@ -472,6 +525,11 @@ TEST(browse_listing) {
     put(d + "/BASCUS-94163FF7-S01", Bytes{1, 2});
     put(d + "/pic.png", Bytes{1});
     put(d + "/Bee.srm", Bytes{1});
+    put(d + "/._card.mcr", Bytes{1});   // hidden: AppleDouble, .Trashes, .fseventsd
+    put(d + "/.hidden.zip", Bytes{1});
+    make_dirs(d + "/.Trashes");
+    make_dirs(d + "/.fseventsd");
+    CHECK(browse(d + "/").size() == browse(d).size());
     auto es = browse(d);
     std::vector<std::string> names;
     for (const auto &e : es) names.push_back(e.name + (e.dir ? "/" : ""));
@@ -479,4 +537,31 @@ TEST(browse_listing) {
     CHECK_EQ(es[3].size, 1LL);
     CHECK_EQ(es[6].size, 3LL);
     CHECK(browse(d + "/nope").empty());
+}
+
+TEST(savestates_location_invalid_utf8) {
+    ff7l_test::TempDir t;
+    const Paths p{t.path()};
+    SaveStates ss(p);
+    Bytes h = state_header(3, 216, 1, 0, "");
+    const uint8_t loc[] = {'A', 0xFF, 'B', 0xC3, 0xA9, 'C', 0xE2, 0x82, 'D', 0xC0, 0x80, 'E', 0xED, 0xA0, 0x80, 'F', 0xF0, 0x9F, 0x98, 0};
+    for (size_t i = 0; i < sizeof loc; i++) h[160 + i] = loc[i];
+    put(ss.file(1), h);
+    // U+FFFD (EF BF BD) per bad sequence: FF; the truncated E2 82; C0 and 80; ED A0 80 (a surrogate) as three; the cut F0 9F 98
+    const std::string fffd = "\xEF\xBF\xBD";
+    CHECK_EQ(ss.read(1).location, "A" + fffd + "B\xC3\xA9" "C" + fffd + "D" + fffd + fffd + "E" + fffd + fffd + fffd + "F" + fffd);
+}
+
+TEST(savestates_current_reads_8_bytes) {
+    ff7l_test::TempDir t;
+    const Paths p{t.path()};
+    SaveStates ss(p);
+    Bytes big(1 << 20, ' ');
+    big[0] = '7';
+    put(p.savestates() + "/current.txt", big);
+    CHECK_EQ(ss.current(), 7);
+    Bytes late(100, ' ');   // the digit is past the 8th byte: the Java never sees it
+    late[50] = '5';
+    put(p.savestates() + "/current.txt", late);
+    CHECK_EQ(ss.current(), 1);
 }
