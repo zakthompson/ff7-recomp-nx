@@ -33,13 +33,14 @@ handlers are as in try 3 (tests/nx/test_exit_path_guard.py, also run on the link
 - **Round 6, after the teardown:** the whole arena again, with the threads' own stacks left out (round 5 counted
   them as lent), waited up to 3 s. If a block is still lent and the exit would load the game, the launcher sets no
   next load and does not return to hbmenu either (hbloader loads both into this heap). The screen stays black until
-  HOME -> Close; the process then ends through exit() with no next load.
+  HOME -> Close; the process then ends through exit() with no next load. If HOME -> Close came already, after Play
+  was pressed (during its 3 s wait, say), the launcher sets no next load and exits at once.
 - **Controls:** `FF7NX_L_FAILSAFE=0` (rotation variant `nofailsafe`) is round 5's Play: no close and check at Play,
   and a lease still held after the teardown is only logged. `FF7NX_L_CONVERGE=0` with it (variant `legacy`) is try
   3's exit.
 
-- **Build:** `v2.0.10-223-g5229694` (fix round 6, commit 5229694; NRO 181688529 bytes, built and linked on the Mac,
-  not staged or uploaded), `tools/nx/build_switch2.sh --game` (brls), pushed with `stage_sd.py push` (no --reseed),
+- **Build:** `v2.0.10-225-gf60672b` (fix round 6 and its review fixes, commit f60672b; NRO 181688529 bytes, built and
+  linked on the Mac, not staged or uploaded), `tools/nx/build_switch2.sh --game` (brls), pushed with `stage_sd.py push` (no --reseed),
   once the controller approves. The hbmenu title line shows the version.
 - **Card, before the push:** remove try 4's `logs/boot_stage.txt` and `logs/ab_rotate.txt`; rename any
   `logs/nextload.txt` and `logs/crash.txt` to `*.try4.txt`; keep a copy of the card's `config/env.txt`.
@@ -70,7 +71,9 @@ handlers are as in try 3 (tests/nx/test_exit_path_guard.py, also run on the link
     FF7NX_L_FAILSAFE=1: the default` (run B: `FF7NX_L_FAILSAFE=0` and no `: the default`);
   - the watch, at start and after the keyboard: `nx: launcher: lease watch: <socket|audren|swkbd> holds 0x<addr>
     +0x<size> (<kb> KB): the Play check waits for it`. Expected: one `socket` line at each start, one `audren` line
-    at the first sound; a `swkbd` line only if the keyboard's memory was still lent once it closed;
+    at the first sound; a `swkbd` line only if the keyboard's memory was still lent once it closed. Device-mapped
+    heap new in a watch gets `nx: launcher: lease watch: <what> device-maps 0x<addr> +0x<size> (<kb> KB): logged
+    only, not waited for` (audren's mempool, if the audio service maps it for the DSP);
   - Play (run A): `nx: launcher: Play`, `nx: launcher services: socket closed at Play (the rest close after
     borealis)`, then one of:
     - `nx: launcher: Play check: <n> watched lease(s), <k> still held at first, all given back after <ms> ms (<p>
@@ -81,7 +84,11 @@ handlers are as in try 3 (tests/nx/test_exit_path_guard.py, also run on the link
   - a later Play in the same launcher start: `nx: launcher: Play refused: the fail-safe stopped a Play earlier in this
     launcher start`;
   - after the teardown (both runs): `nx: launcher exit: heap leases: ...` as in round 5, now ending in `; thread stacks
-    left out: <kb> KB (<n> block(s) only stacks)` when there were any, and the `heap block` lines;
+    left out: <kb> KB (<n> block(s) only stacks); <g> stack(s) whose mirror was not seen counted as leases` when
+    there were any (expected `<g>` = 0), and the `heap block` lines;
+  - HOME -> Close after Play was pressed: `nx: launcher exit: FAIL-SAFE: the system asked the program to exit after
+    play was chosen (<n> block(s) still lent): exit() with no next load` (run B: `... after play was chosen; the
+    exit goes ahead (FF7NX_L_FAILSAFE=0)`);
   - run A, still lent after the teardown: `nx: launcher exit: FAIL-SAFE after the teardown: <n> block(s) still lent:
     no next load and no return to hbmenu ...`, any `nx: launcher exit: FAIL-SAFE: <n> block(s) still lent after <s>
     s (was <m>) ...` while it waits, then at HOME -> Close `nx: launcher exit: FAIL-SAFE: the system asked the program
