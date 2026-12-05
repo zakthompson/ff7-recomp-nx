@@ -12,9 +12,73 @@ build covers it).
 
 ## Open
 
+### Q-M4b-3 try 4: launcher -> Play dies before the game's first log line (diagnostic build)
+
+Status: **open**, uploaded 2026-12-05 (Build below). M4b Task 2 fix round 4. Try 3 passed the exits (no `still
+running` lines) but Play still crashes now and then: "Something went wrong" with no code, and the `--play` load
+writes nothing. Across tries 2 and 3, Play from a launcher started from hbmenu crashed 1 time in 3; Play from a
+launcher reached by Quit to launcher crashed 2 times in 2. This build changes nothing by default. It adds:
+
+- `logs/boot_stage.txt`: every load and every exit writes its stages, each one flushed, from the moment the SD card
+  is mounted inside libnx's start-up to the old NRO's last call before it returns to hbloader. The next start
+  copies the file into nx.log as `nx: boot trail:` lines, then empties it;
+- a failed relaunch is now noticed: the next start finds `nextload.txt` still there, with a target that does not
+  match how it was started. It then reads every error report since the Play (any error code, not only 2168-)
+  into nx.log and `crash.txt`;
+- launcher-only A/B switches in env.txt, rotated so that one pass tries them all with no env.txt edits;
+- borealis', SDL's and Mesa's own output in launcher mode goes to `logs/launcher.log`.
+
+- **Build:** `v2.0.10-210-g49564a7` (Task 2 fix round 4, commit 49564a7), `tools/nx/build_switch2.sh --game` (brls), pushed with
+  `stage_sd.py push` (no --reseed). The hbmenu title line shows the version.
+- **env.txt (set by Claude on 2026-12-05, with try 3's `nextload.txt` and `crash.txt` renamed to `*.try3.txt` so
+  that they don't look like a new failure):** one line,
+  `FF7NX_L_ROTATE=base,all,stub,base,all,gpuearly`
+  Each launcher start (from hbmenu or by Quit to launcher) takes the next variant, in turn, and logs it. The count
+  is kept in `logs/ab_rotate.txt` (not on the card yet, so the pass starts at `base`). The variants:
+  - `base`: as try 3 (the control for the crash itself);
+  - `all`: no exit lock, `SDL_Quit()` after borealis, and the focus-handling and wireless modes put back to the
+    defaults before the exit;
+  - `stub`: M4a's console page instead of borealis, with no launcher services (the control: no borealis at all);
+  - `gpuearly`: Mesa's GPU device and the window closed by the launcher while nx.log is still open, not by the
+    process exit.
+- **Steps (Zak), about 20 minutes:**
+  1. Start FF7 Recomp NX from hbmenu.
+  2. Press Play. When the game reaches the title (or the logos), open the quick menu → Quit to launcher. On the
+     `stub` variant the page is the plain text console: press A for Play there.
+  3. Repeat step 2 until **24 Plays** in all (4 rounds of the 6 variants). Play from both kinds of launcher start
+     counts.
+  4. Whenever "Something went wrong" shows: press OK, start FF7 Recomp NX again from hbmenu and carry on counting.
+     Note roughly which Play numbers crashed (it helps, but the logs have it too).
+  5. Leave the card as it is: Claude reads the logs over FTP.
+  If `all` never crashes and `base` does, Claude splits `all` into `exitlock0`, `sdlquit` and `applet` for a try 5.
+- **Log lines Claude reads (nx.log, exact text, `<...>` is a value):**
+  - at each launcher start: `nx: launcher A/B: rotation start <n> of '<list>' (6 variants): variant '<name>'`, then
+    `nx: launcher A/B (env.txt): FF7NX_LAUNCHER_UI=<brls|stub> FF7NX_L_EXITLOCK=<0|1> ...`;
+  - at each start: `nx: boot trail (<file>, <n> line(s), ...)`, one `nx: boot trail: t=<ms> <stage>` line for each
+    stage, then `nx: boot trail: the last stage before this load: t=<ms> <stage>`. The stage names are
+    `exit: ...` (the old NRO: `__nx_gpu_exit begins/done`, `__nx_win_exit ...`, `appletExit ...`,
+    `_serviceGuardCloseAll ...`, `back to hbloader next (__nx_exit)`) and `load: ...` (`sdmc mounted`, `userAppInit`,
+    `static initialisation begins`, `main`);
+  - after a crash, on the next start: `nx: FAILED RELAUNCH: the next load (play) set <n> ms ago never reached its
+    main; this start is <...>`, then `nx: error report <k>/<n>: <code>: <meaning> (report time ...)` and
+    `nx: error report <k>/<n> fields: <key=value; ...>` (or `nx: no error report since then`). The same text is
+    appended to `logs/crash.txt` with the line `last boot stage before this start: <stage>`;
+  - a good Play: `nx: relaunched in <n> ms (next load: play)` in the game's log;
+  - `gpuearly`: `nx: launcher A/B: __nx_gpu_exit returned after <n> ms; __nx_win_exit now`, and in
+    `logs/launcher.log` Mesa's `Native GPU at exit: ...` lines;
+  - `all`: `nx: launcher A/B: SDL_Quit() done` and `nx: launcher A/B: focus handling mode SuspendHomeSleep (rc 0x<rc>),
+    wireless priority Default (rc 0x<rc>)`.
+- **What decides it:** the stage at which a failed Play stopped. If it is in the old NRO's exit (no `back to hbloader
+  next`), the teardown is at fault, and the last `exit:` line names the step. If it is after `back to hbloader next`
+  with no `load:` line, it is hbloader or the new NRO's crt0 before the SD card is mounted, and the error code says
+  which (`2347-` hbloader, `2345-` libnx's start-up, `2168-` a fault). If it is a `load:` line, the new NRO died at
+  that point. Then: the crash rate for each variant (`stub` crashing as well rules borealis out).
+- **Files Claude fetches:** `logs/nx.log`, `logs/crash.txt`, `logs/boot_stage.txt`,
+  `logs/launcher.log`, `logs/ab_rotate.txt`.
+
 ### Q-M4b-3: console round 1, the borealis spike
 
-Status: **open**, try 3 uploaded 2026-12-05 (see Build (try 3)). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4; the exit lock is released by the process exit, M4b-R4/R5 as amended). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
+Status: **open**, try 3 run (exits passed; Play still crashes now and then: see Q-M4b-3 try 4 above), try 3 uploaded 2026-12-05 (see Build (try 3)). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4; the exit lock is released by the process exit, M4b-R4/R5 as amended). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
 
 - **Try 1 (v2.0.10-197-g2f05ea3): FAILED at start.** Up to `nx: launcher: borealis up (1920x1080)` (heap free
   3043 -> 2822 MB), then `nx: launcher: borealis failed: Unable to load XML file "romfs:/xml/xml/spike.xml": error 3`
