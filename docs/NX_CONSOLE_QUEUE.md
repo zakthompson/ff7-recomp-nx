@@ -14,7 +14,7 @@ build covers it).
 
 ### Q-M4b-3: console round 1, the borealis spike
 
-Status: **open**, try 2 uploaded 2026-12-04 (the Task 2 fix round 2 commit; see Build). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4; the exit lock is released by the process exit, M4b-R4/R5 as amended). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
+Status: **open**, try 3 uploaded 2026-12-05 (see Build (try 3)). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4; the exit lock is released by the process exit, M4b-R4/R5 as amended). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
 
 - **Try 1 (v2.0.10-197-g2f05ea3): FAILED at start.** Up to `nx: launcher: borealis up (1920x1080)` (heap free
   3043 -> 2822 MB), then `nx: launcher: borealis failed: Unable to load XML file "romfs:/xml/xml/spike.xml": error 3`
@@ -23,9 +23,24 @@ Status: **open**, try 2 uploaded 2026-12-04 (the Task 2 fix round 2 commit; see 
   svcExitProcess. Fixed in try 2: the name is "spike.xml" (checked by tests/nx/test_launcher_xml.sh, in the `--game`
   build and nx_check --fast), and the failure path runs borealis' own exit (quit + one mainLoop pass), which deletes
   the platform and so ends both threads. Log copy: `/Volumes/Overflow/ff7-recomp-nx/archive/sdd-m4b/console/qm4b3-try1/nx.log`.
-- **Build (try 2):** the commit that last changed this entry, Task 2 fix round 2 (`git describe --tags`
-  v2.0.10-<n>-g<its hash>; the NRO's title line in hbmenu shows the hash), `tools/nx/build_switch2.sh --game` with
-  FF7NX_LAUNCHER=brls, staged in `build/nx-stage` and pushed with `stage_sd.py push` (no --reseed).
+- **Try 2 and 2b (v2.0.10-205-gc644cbd): the page passed, Quit to launcher FAILED.**
+  - The launcher page steps passed. The borealis cost was about 222 MB of heap. Play reached the game.
+  - Try 2's first Play: the `--play` NRO died before its log header. This is plausibly the same cause.
+  - Quick menu → Quit to launcher (try 2b, nx.log lines 1580-1690): `nx: exit: thread id <n> still running: entry
+    +0x9b5f1a0, made from +0x9b5f2c4 < +0x9365274 < +0xf5954 < ...` three times, then `3 thread(s) still running ->
+    svcExitProcess (HOME menu)` and "Something went wrong".
+  - The cause: borealis' global thread pool (`ThreadPool::_global = new ThreadPool(...)`, thread_pool.cpp:105,
+    made from `_GLOBAL__sub_I_thread_pool.cpp`). It started its worker threads at static initialisation, before main,
+    in game mode too, where nothing stops them.
+  - The fix (try 3): `patches/borealis/nx-0001-lazy-global-thread-pool.patch` makes the pool on first use. The
+    `--game` build now runs `tests/nx/test_static_init_threads.py`, which fails if any `.init_array` entry reaches a
+    thread start; on the try 2 ELF it names this pool.
+  - Logs: `/Volumes/Overflow/ff7-recomp-nx/archive/sdd-m4b/console/qm4b3-try2/` and `.../qm4b3-try2b/`.
+- **Build (try 3):** `v2.0.10-207-g6e60240` (Task 2 fix round 3, commit 6e60240; the NRO's title line in hbmenu
+  shows it), `tools/nx/build_switch2.sh --game` with FF7NX_LAUNCHER=brls, staged in `build/nx-stage` and pushed with
+  `stage_sd.py push` (no --reseed).
+- **Try 3, what to look at first:** at each Quit to launcher, and at the game's exit, the line `nx: exit: all <n>
+  thread(s) made have ended (...) -> return to hbloader`, with no `still running` lines. Then the whole list below.
 - **env.txt:** unchanged (no `FF7NX_RELAUNCH` line).
 - **Steps (Zak):**
   1. Start FF7 Recomp NX from hbmenu. The spike page shows within a few seconds, at full resolution, with text drawn.
