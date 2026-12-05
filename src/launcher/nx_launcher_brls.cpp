@@ -11,9 +11,15 @@
 #include "nx_heap.h"
 #include "nx_log.h"
 #include "nx_services.h"
+#include "core/log.hpp"
+#include "core/paths.hpp"
+#include "core/settings.hpp"
+#include "core/sfx.hpp"
+#include "ui/nx_audio_player.hpp"
 
 #include <borealis.hpp>
 #include <borealis/core/thread_pool.hpp>
+#include <borealis/platforms/switch/switch_platform.hpp>
 
 #include <SDL3/SDL.h>
 #include <switch.h>
@@ -247,11 +253,45 @@ class SpikeActivity : public brls::Activity
     }
 };
 
+// The menu sounds (M4b Task 10): FF7's own, or the mods', decoded on borealis' pool; the player is borealis' AudioPlayer
+// (SwitchPlatform::setAudioPlayer, patches/borealis/nx-0002) over audren, opened on the first sound. The launcher owns
+// both: the platform does not delete the player, so finish() can close audren after borealis has gone and before the
+// heap-lease wait. menu_sounds (config/launcher.json) sets set_enabled; Task 14's settings page calls it for a change.
+Sfx::Bank* g_sfx_bank = nullptr;
+NxAudioPlayer* g_audio = nullptr;
+
+void install_menu_sounds()
+{
+    const ff7l::Paths paths = ff7l::Paths::sd();
+    ff7l::LauncherSettings settings(paths.config("launcher.json"));
+    std::string why;
+    settings.load(&why);
+    g_sfx_bank = new Sfx::Bank();
+    g_audio = new NxAudioPlayer(*g_sfx_bank);
+    g_audio->set_enabled(settings.get_bool("menu_sounds"));
+    static_cast<brls::SwitchPlatform*>(brls::Application::getPlatform())->setAudioPlayer(g_audio);
+    const std::string profile = paths.mods() + "/profile.xml";
+    brls::async([paths, profile]() { g_sfx_bank->load(paths, profile); });
+}
+
+// Closes audren (the voices, the mempool detached and removed, audrvClose, audrenExit, then the memory freed), on this, the
+// main thread. Not from a destructor or an atexit handler: nothing here may be left lent to a service at process exit.
+// Borealis' thread pool, which runs the bank's load, is gone by now (Application::exit), so nothing reads the bank.
+void close_menu_sounds()
+{
+    if (g_audio) g_audio->close();
+    delete g_audio;
+    g_audio = nullptr;
+    delete g_sfx_bank;
+    g_sfx_bank = nullptr;
+}
+
 // The end of every borealis path, before nx_main's exit: the convergence, the services closed, then the wait for
 // heap still lent to a service (the socket service's transfer memory is handed back to malloc by socketExit before
 // bsd has let go of it). Returns next.
 nx_next finish(const LauncherAB& ab, nx_next next)
 {
+    close_menu_sounds();   // first: the audio service lets go of the mempool before anything else is wound down
     if (ab.converge) converge_before_exit();
     nx_launcher_services_exit();
     nx_launcher_heap_leases(ab.converge ? LEASE_WAIT_MS : 0);
@@ -292,6 +332,7 @@ nx_next run_borealis(const LauncherAB& ab)
         g_stage = Stage::Window;
         nx_logf("nx: launcher: borealis up (%ux%u)", brls::Application::windowWidth, brls::Application::windowHeight);
         nx_heap_log_usage();
+        install_menu_sounds();
 
         brls::Application::pushActivity(new SpikeActivity());   // PROVISIONAL until Q-M4b-3
         bool first = true;

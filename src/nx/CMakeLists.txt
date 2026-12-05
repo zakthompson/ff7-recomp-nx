@@ -74,7 +74,8 @@ endif()
 # nx_stub_launcher.c is in both: the brls build's FF7NX_LAUNCHER_UI=stub control (env.txt) runs it instead of borealis
 # (M4b fix round 4), and there it defines nx_stub_launcher_run only (FF7NX_LAUNCHER_BRLS).
 if(FF7NX_GAME AND FF7NX_LAUNCHER STREQUAL "brls")
-  set(_ff7nx_launcher_src nx_stub_launcher.c "${FF7_ROOT}/src/launcher/nx_launcher_brls.cpp" "${FF7_ROOT}/src/launcher/nx_services.c")
+  set(_ff7nx_launcher_src nx_stub_launcher.c "${FF7_ROOT}/src/launcher/nx_launcher_brls.cpp" "${FF7_ROOT}/src/launcher/nx_services.c"
+      "${FF7_ROOT}/src/launcher/ui/nx_audio_player.cpp")
 else()
   set(_ff7nx_launcher_src nx_stub_launcher.c)
 endif()
@@ -86,7 +87,8 @@ endif()
 # nx_boot_stage.c: logs/boot_stage.txt, "load: main" at main's first line (M4b fix rounds 4-5; nothing in libnx's
 # start-up or exit).
 add_library(nx_game_main OBJECT nx_main.c nx_exit.c nx_boot_stage.c ${_ff7nx_launcher_src})
-target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host" "${FF7_ROOT}/src/launcher")
+target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host" "${FF7_ROOT}/src/launcher"
+                           "${FF7_ROOT}/src/launcher/core")   # the launcher core's headers include each other by name
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
 if(FF7NX_GAME AND FF7NX_LAUNCHER STREQUAL "brls")
   target_compile_definitions(nx_game_main PRIVATE FF7NX_LAUNCHER_BRLS=1)

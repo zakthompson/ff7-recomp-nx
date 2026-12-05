@@ -1,0 +1,54 @@
+diff --git a/library/include/borealis/platforms/switch/switch_platform.hpp b/library/include/borealis/platforms/switch/switch_platform.hpp
+index c7a8f4b3..102dd7c8 100644
+--- a/library/include/borealis/platforms/switch/switch_platform.hpp
++++ b/library/include/borealis/platforms/switch/switch_platform.hpp
+@@ -51,6 +51,10 @@ class SwitchPlatform : public Platform
+ 
+     VideoContext* getVideoContext() override;
+     AudioPlayer* getAudioPlayer() override;
++    // Replaces the audio player (nx-0002): the stock SwitchAudioPlayer is deleted. The new one is NOT owned by the
++    // platform: its owner deletes it, after Application's exit has deleted the platform, so the owner can close its audio
++    // service while the process is still running its own shutdown. nullptr puts a NullAudioPlayer back.
++    void setAudioPlayer(AudioPlayer* player);
+     InputManager* getInputManager() override;
+     FontLoader* getFontLoader() override;
+     bool canShowBatteryLevel() override;
+@@ -78,7 +82,8 @@ class SwitchPlatform : public Platform
+     ThemeVariant themeVariant;
+     std::string locale;
+ 
+-    SwitchAudioPlayer* audioPlayer;
++    AudioPlayer* audioPlayer;
++    bool ownsAudioPlayer = true;
+     SwitchInputManager* inputManager;
+     SwitchImeManager* imeManager;
+ 
+diff --git a/library/lib/platforms/switch/switch_platform.cpp b/library/lib/platforms/switch/switch_platform.cpp
+index 8b52b410..8d4b91ba 100644
+--- a/library/lib/platforms/switch/switch_platform.cpp
++++ b/library/lib/platforms/switch/switch_platform.cpp
+@@ -280,6 +280,14 @@ AudioPlayer* SwitchPlatform::getAudioPlayer()
+     return this->audioPlayer;
+ }
+ 
++void SwitchPlatform::setAudioPlayer(AudioPlayer* player)
++{
++    if (this->ownsAudioPlayer)
++        delete this->audioPlayer;
++    this->audioPlayer     = player ? player : new NullAudioPlayer();
++    this->ownsAudioPlayer = player == nullptr;
++}
++
+ InputManager* SwitchPlatform::getInputManager()
+ {
+     return this->inputManager;
+@@ -317,7 +325,8 @@ SwitchPlatform::~SwitchPlatform()
+ {
+     appletUnhook(&applet_hook_cookie);
+ 
+-    delete this->audioPlayer;
++    if (this->ownsAudioPlayer)
++        delete this->audioPlayer;
+     delete this->inputManager;
+     delete this->videoContext;
+     delete this->imeManager;

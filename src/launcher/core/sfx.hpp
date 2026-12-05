@@ -1,0 +1,72 @@
+// sfx.hpp: the launcher's menu sounds (Sfx.java, M4b Task 10): FF7's own, from data/sound/audio.fmt + audio.dat
+// (MS-ADPCM, as FFNx's sfx.cpp reads them), or the enabled mods' (sfx/config.toml, sfx/<id>.ogg, through mod_files). This
+// is decoding and bookkeeping only; the output (audren) is src/launcher/ui/nx_audio_player.cpp. Android wrote the
+// decoded sounds to WAV files because its SoundPool loads by path; here four short sounds stay in memory.
+#pragma once
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "paths.hpp"
+
+namespace Sfx {
+
+constexpr int CURSOR = 1, ERROR = 3, CANCEL = 4, OK = 1;   // Sfx.java:30: the ids the game's menus play
+constexpr int USED[] = {CURSOR, ERROR, CANCEL, OK};        // :31
+
+struct Pcm {
+    int channels = 0, rate = 0;
+    std::vector<int16_t> samples;   // interleaved
+};
+
+// audio.fmt: length and offset in audio.dat, a WAVEFORMATEX and its cbSize extra bytes, one entry per id from 1.
+// fmt and dat are file paths. False for an empty or missing entry, a codec other than PCM / MS-ADPCM, more than two
+// channels, a rate of 0, over 8 MB, or data past the end of audio.dat.   (:132-162)
+bool decode_stock(const std::string &fmt, const std::string &dat, int id, Pcm &out);
+
+// Microsoft ADPCM, block by block; c1/c2 are the coefficient pairs. Empty when there are no coefficients.   (:165-197)
+std::vector<int16_t> adpcm(const uint8_t *d, size_t n, int ch, int align, const std::vector<int> &c1,
+                           const std::vector<int> &c2);
+
+// The enabled mods' file for each used id (sfx/config.toml's first entry of the id's section, else sfx/<id>.ogg),
+// through the mod overlay; the cache folder takes what is extracted from archives. An id no mod has is absent; a profile
+// that is not there maps nothing.   (:92-125)
+std::map<int, std::string> mod_sounds(const std::string &profile, const std::string &cache_dir);
+
+// An .ogg file (libvorbisfile), mono or stereo, up to 8 MB of samples.
+bool decode_ogg(const std::string &file, Pcm &out);
+
+// What borealis asks for, as the game's ids (LM E.1)
+enum class UiSound { FocusChange, Click, Back, ClickError, Other };
+int id_for(UiSound s);   // 1, 1, 4, 3, 0
+
+// The loaded set.
+class Bank {
+public:
+    // Decodes the mods' sounds, else the game's, for every used id. Blocking: on a worker thread. A second load replaces
+    // the set (the mods changed).
+    void load(const ff7l::Paths &p, const std::string &profile);
+    bool ready() const { return ready_.load(); }
+    // Single-threaded use (tests); the audio player takes snapshot().
+    const Pcm *get(int id) const;
+    std::vector<std::pair<int, Pcm>> snapshot(long long *stamp) const;   // a copy, taken under the lock
+    // profile.xml's state when this set was made: a new set after the mods change (Sfx.java:50)
+    long long profile_stamp() const;
+    // Menu sounds are not a click per D-pad step: the cursor id is let through at most every 45 ms (:78-82)
+    bool allow(int id, long long now_ms);
+
+private:
+    mutable std::mutex mu_;
+    std::map<int, Pcm> pcm_;
+    long long stamp_ = -1;
+    std::atomic<bool> ready_{false};
+    bool has_last_ = false;
+    long long last_cursor_ = 0;
+};
+
+}  // namespace Sfx
