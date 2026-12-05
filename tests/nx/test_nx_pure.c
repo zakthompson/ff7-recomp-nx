@@ -1226,6 +1226,15 @@ static int test_frame_rate_max(void)
     return 0;
 }
 
+static int test_frame_rate_should_apply(void)
+{
+    CHECK(nx_frame_rate_should_apply(120, 60) == 1);   /* a change: ask */
+    CHECK(nx_frame_rate_should_apply(120, 120) == 0);  /* already asked (applied or failed): not again, no per-frame retry */
+    CHECK(nx_frame_rate_should_apply(60, 120) == 1);   /* back to 60: ask once more */
+    CHECK(nx_frame_rate_should_apply(60, 60) == 0);
+    return 0;
+}
+
 static int test_button_map_parse(void)
 {
     uint8_t m[NX_BUTTON_MAP_N];
@@ -1309,6 +1318,7 @@ int main(void)
     fails += test_next_name();
     fails += test_tls_verdict();
     fails += test_frame_rate_max();
+    fails += test_frame_rate_should_apply();
     fails += test_button_map_parse();
     fails += test_pad_remap();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");

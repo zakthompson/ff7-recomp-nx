@@ -24,6 +24,10 @@ nx_focus_action nx_focus_step(int *parked, int focus_state);
  * allow is set (FF7NX_120HZ is not 0), else 60. */
 int nx_frame_rate_max(long fps_limiter, int allow);
 
+/* 1 when the frame-rate request should be made: want differs from the value last attempted (whether it succeeded or
+ * failed), so a failing call is logged once per change, not every frame. */
+int nx_frame_rate_should_apply(int want, int last_attempted);
+
 /* Game NRO only (nx_platform.c): sets the window back to 60 if a 120 request was applied, and logs it. Called on the
  * main thread before exit() (nx_main.c), never from the atexit handlers or a wrap. A no-op when 120 was never asked. */
 void nx_display_withdraw_120hz(void);

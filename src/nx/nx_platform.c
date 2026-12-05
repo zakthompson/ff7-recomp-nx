@@ -42,7 +42,8 @@ static int g_inited;
 static uint8_t g_map[NX_BUTTON_MAP_N] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };   /* config/buttons.txt (M4b-R12); identity if none */
 static int g_allow_120 = 1;       /* FF7NX_120HZ=0 in env.txt turns the 120 Hz request off (M4b-R13) */
 static int g_120_logged_off;
-static int g_fr_max = 60;         /* the ceiling nwindowSetFrameRates was last given */
+static int g_fr_max = 60;         /* the ceiling nwindowSetFrameRates last accepted */
+static int g_fr_tried = 60;       /* the ceiling it was last asked for, accepted or not: a failure is not retried every frame */
 
 /* FFNx's ff7_fps_limiter once its config is read, else -1 (src/ffnx_port/ffnx_boot.cpp); absent in the bring-up NRO. */
 extern long ff7_ffnx_fps_limiter(void) __attribute__((weak));
@@ -76,7 +77,8 @@ static void frame_rate_step(void)
         nx_logf("nx: 120 Hz off (FF7NX_120HZ=0)");
     }
     const int want = nx_frame_rate_max(lim, g_allow_120);
-    if (want == g_fr_max) return;
+    if (!nx_frame_rate_should_apply(want, g_fr_tried)) return;
+    g_fr_tried = want;
     const Result rc = nwindowSetFrameRates(g_nw, (u32)want, 60, true);
     nx_logf("nx: nwindowSetFrameRates(%d,60,vrr) rc 0x%x (fps limiter %ld)", want, (unsigned)rc, lim);
     if (R_SUCCEEDED(rc)) g_fr_max = want;
@@ -86,6 +88,7 @@ static void frame_rate_step(void)
  * state left set is one theory for the launcher's Play crash. Not run from an atexit handler or a wrap. */
 void nx_display_withdraw_120hz(void)
 {
+    /* g_fr_max is read without a lock: the game thread, the only writer, has finished or is parked in nx_exit.c's park */
     if (g_fr_max == 60 || !g_nw) return;
     const Result rc = nwindowSetFrameRates(g_nw, 60, 60, true);
     nx_logf("nx: 120 Hz request withdrawn at exit rc 0x%x", (unsigned)rc);

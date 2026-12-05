@@ -22,3 +22,8 @@ int nx_frame_rate_max(long fps_limiter, int allow)
 {
     return fps_limiter == 4 && allow ? 120 : 60;   /* 4: FPS_LIMITER_120FPS (external/FFNx/src/cfg.h) */
 }
+
+int nx_frame_rate_should_apply(int want, int last_attempted)
+{
+    return want != last_attempted;
+}
