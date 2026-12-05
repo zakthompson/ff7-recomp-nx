@@ -592,9 +592,13 @@ int nx_range_overlaps(uint64_t addr, uint64_t size, const nx_range *r, size_t n)
     return 0;
 }
 
-nx_fs_action nx_failsafe_action(nx_fs_stage stage, int checked, unsigned still, nx_next target, int failsafe_on)
+nx_fs_action nx_failsafe_action(nx_fs_stage stage, int checked, unsigned still, nx_next target, int failsafe_on,
+                                int exit_requested)
 {
-    if (!failsafe_on || !checked || !still) return NX_FS_PROCEED;
+    if (!failsafe_on) return NX_FS_PROCEED;
+    if (stage == NX_FS_AFTER_TEARDOWN && exit_requested && (target == NX_NEXT_PLAY || target == NX_NEXT_LAUNCHER))
+        return NX_FS_NO_NEXT_LOAD_EXIT;
+    if (!checked || !still) return NX_FS_PROCEED;
     if (stage == NX_FS_AT_PLAY) return target == NX_NEXT_PLAY ? NX_FS_DIALOG_STAY : NX_FS_PROCEED;
     if (stage == NX_FS_AFTER_TEARDOWN)
         return (target == NX_NEXT_PLAY || target == NX_NEXT_LAUNCHER) ? NX_FS_NO_NEXT_LOAD_WAIT : NX_FS_PROCEED;
@@ -607,6 +611,7 @@ const char *nx_failsafe_action_name(nx_fs_action a)
     case NX_FS_PROCEED: return "proceed";
     case NX_FS_DIALOG_STAY: return "dialog-and-stay";
     case NX_FS_NO_NEXT_LOAD_WAIT: return "no-next-load-and-wait";
+    case NX_FS_NO_NEXT_LOAD_EXIT: return "no-next-load-exit";
     default: return "?";
     }
 }

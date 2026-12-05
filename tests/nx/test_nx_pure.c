@@ -1011,33 +1011,43 @@ static int test_range_residual(void)
 static int test_failsafe_action(void)
 {
     /* the toggle off (FF7NX_L_FAILSAFE=0): always the old behaviour */
-    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 3, NX_NEXT_PLAY, 0) == NX_FS_PROCEED);
-    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 3, NX_NEXT_PLAY, 0) == NX_FS_PROCEED);
-    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 3, NX_NEXT_LAUNCHER, 0) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 3, NX_NEXT_PLAY, 0, 0) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 3, NX_NEXT_PLAY, 0, 0) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 3, NX_NEXT_LAUNCHER, 0, 0) == NX_FS_PROCEED);
     /* clean (nothing held, or all given back within the wait): proceed */
-    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 0, NX_NEXT_PLAY, 1) == NX_FS_PROCEED);
-    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 0, NX_NEXT_PLAY, 1) == NX_FS_PROCEED);
-    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 0, NX_NEXT_LAUNCHER, 1) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 0, NX_NEXT_PLAY, 1, 0) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 0, NX_NEXT_PLAY, 1, 0) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 0, NX_NEXT_LAUNCHER, 1, 0) == NX_FS_PROCEED);
     /* not checked (no heap override from the loader): nothing known, proceed as before */
-    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 0, 0, NX_NEXT_PLAY, 1) == NX_FS_PROCEED);
-    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 0, 0, NX_NEXT_PLAY, 1) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 0, 0, NX_NEXT_PLAY, 1, 0) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 0, 0, NX_NEXT_PLAY, 1, 0) == NX_FS_PROCEED);
     /* still held at Play: the dialog, borealis stays up */
-    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 1, NX_NEXT_PLAY, 1) == NX_FS_DIALOG_STAY);
-    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 7, NX_NEXT_PLAY, 1) == NX_FS_DIALOG_STAY);
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 1, NX_NEXT_PLAY, 1, 0) == NX_FS_DIALOG_STAY);
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 7, NX_NEXT_PLAY, 1, 0) == NX_FS_DIALOG_STAY);
     /* at Play only a Play is judged */
-    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 1, NX_NEXT_NONE, 1) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 1, NX_NEXT_NONE, 1, 0) == NX_FS_PROCEED);
     /* still held after the teardown, the exit would load this NRO again: no next load, wait for HOME -> Close */
-    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 1, NX_NEXT_PLAY, 1) == NX_FS_NO_NEXT_LOAD_WAIT);
-    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 2, NX_NEXT_LAUNCHER, 1) == NX_FS_NO_NEXT_LOAD_WAIT);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 1, NX_NEXT_PLAY, 1, 0) == NX_FS_NO_NEXT_LOAD_WAIT);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 2, NX_NEXT_LAUNCHER, 1, 0) == NX_FS_NO_NEXT_LOAD_WAIT);
     /* ... but an exit to hbmenu goes ahead (the ruling covers Play and Launcher) */
-    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 1, NX_NEXT_NONE, 1) == NX_FS_PROCEED);
-    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 1, NX_NEXT_HBMENU, 1) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 1, NX_NEXT_NONE, 1, 0) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 1, NX_NEXT_HBMENU, 1, 0) == NX_FS_PROCEED);
     /* an unknown stage changes nothing */
-    CHECK(nx_failsafe_action((nx_fs_stage)0, 1, 1, NX_NEXT_PLAY, 1) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action((nx_fs_stage)0, 1, 1, NX_NEXT_PLAY, 1, 0) == NX_FS_PROCEED);
     CHECK(!strcmp(nx_failsafe_action_name(NX_FS_PROCEED), "proceed"));
     CHECK(!strcmp(nx_failsafe_action_name(NX_FS_DIALOG_STAY), "dialog-and-stay"));
     CHECK(!strcmp(nx_failsafe_action_name(NX_FS_NO_NEXT_LOAD_WAIT), "no-next-load-and-wait"));
     CHECK(!strcmp(nx_failsafe_action_name((nx_fs_action)9), "?"));
+    /* the exit request already taken by borealis' last applet loop (HOME -> Close after Play's click) */
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 2, NX_NEXT_PLAY, 1, 1) == NX_FS_NO_NEXT_LOAD_EXIT);   /* held */
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 0, NX_NEXT_PLAY, 1, 1) == NX_FS_NO_NEXT_LOAD_EXIT);   /* clean */
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 0, 0, NX_NEXT_LAUNCHER, 1, 1) == NX_FS_NO_NEXT_LOAD_EXIT); /* unchecked */
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 2, NX_NEXT_NONE, 1, 1) == NX_FS_PROCEED);     /* to hbmenu anyway */
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 2, NX_NEXT_HBMENU, 1, 1) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 2, NX_NEXT_PLAY, 0, 1) == NX_FS_PROCEED);     /* toggle off: as before */
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 1, NX_NEXT_PLAY, 1, 1) == NX_FS_DIALOG_STAY);       /* not looked at at Play */
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 0, NX_NEXT_PLAY, 1, 1) == NX_FS_PROCEED);
+    CHECK(!strcmp(nx_failsafe_action_name(NX_FS_NO_NEXT_LOAD_EXIT), "no-next-load-exit"));
     return 0;
 }
 

@@ -171,17 +171,37 @@ def test_launcher_play_failsafe():
     assert text.count("choose(NX_NEXT_PLAY)") == 1 and "if (play_is_safe()) choose(NX_NEXT_PLAY);" in text, \
         "Play must go through play_is_safe()"
     fin = " ".join(body_of(text, text.index("nx_next finish(const LauncherAB& ab, nx_next next)")).split())
-    ok, pos = in_order(fin, "nx_launcher_heap_leases(", "nx_failsafe_action(NX_FS_AFTER_TEARDOWN",
-                       "stay_until_exit_request(still);", "return NX_NEXT_NONE;", "return next;")
+    ok, pos = in_order(fin, "nx_launcher_heap_leases(", "g_exit_requested.load()", "nx_failsafe_action(NX_FS_AFTER_TEARDOWN",
+                       "exit_requested ? 1 : 0)", "if (a == NX_FS_NO_NEXT_LOAD_EXIT) {", "unhook_exit_request();",
+                       "return NX_NEXT_NONE;", "if (a == NX_FS_NO_NEXT_LOAD_WAIT) {", "stay_until_exit_request(still);",
+                       "unhook_exit_request();", "return NX_NEXT_NONE;", "unhook_exit_request();", "return next;")
     assert ok, f"finish() fail-safe order wrong: {pos}"
+    assert len(re.findall(r"\breturn\b", fin)) == 3, "finish() has three ways out, each after unhook_exit_request()"
+    # round 6 fix: the exit request borealis' loop took is seen through a hook of the launcher's own (memory only)
+    hook = " ".join(body_of(text, text.index("void on_exit_hook(AppletHookType hook, void*)")).split())
+    assert hook == "if (hook == AppletHookType_OnExitRequest) g_exit_requested.store(true);", \
+        f"the exit hook only records the request: {hook}"
+    run = " ".join(body_of(text, text.index("nx_next run_borealis(const LauncherAB& ab)\n{")).split())
+    ok, pos = in_order(run, "appletHook(&g_exit_hook, on_exit_hook, nullptr);", "g_exit_hooked = true;",
+                       "brls::Application::init()")
+    assert ok, f"the exit hook must be in place before borealis starts: {pos}"
     stay = " ".join(body_of(text, text.index("void stay_until_exit_request(unsigned still)")).split())
     assert "while (appletMainLoop())" in stay, "the wait must pump the applet loop (HOME -> Close reaches it there)"
     stay = re.sub(r'"(?:\\.|[^"\\])*"', '""', stay)   # its log text names exit(); the calls are what count
     for bad in ("exit(", "svcExitProcess", "envSetNextLoad", "appletUnlockExit", "nx_exit_request_next", "appletLockExit"):
         assert bad not in stay, f"the fail-safe's wait must end through nx_main's exit(), not {bad}"
     kb = " ".join(body_of(text, text.index('auto* type = view<brls::DetailCell>(this, "spike/type");')).split())
-    ok, pos = in_order(kb, "nx_launcher_lease_watch_begin();", "openForText(", 'nx_launcher_lease_watch_end("swkbd");')
-    assert ok, f"the keyboard must be watched: {pos}"
+    ok, pos = in_order(kb, "{ SwkbdOpen kb_open;", 'NxLeaseWatch watch("swkbd");', "openForText(", '"Type", "", 32); }')
+    assert ok, f"the keyboard must be watched, the watch a scope: {pos}"
+    hdr = strip_comments((ROOT / "src/launcher/nx_services.h").read_text())
+    guard = " ".join(hdr[hdr.index("class NxLeaseWatch"):].split())
+    ok, pos = in_order(guard, "explicit NxLeaseWatch(const char *what) : what_(what) { nx_launcher_lease_watch_begin(); }",
+                       "~NxLeaseWatch() { nx_launcher_lease_watch_end(what_); }")
+    assert ok, f"NxLeaseWatch must begin when made and end when destroyed: {pos}"
+    for f in ("src/launcher/nx_launcher_brls.cpp", "src/launcher/ui/nx_audio_player.cpp"):
+        cpp = strip_comments((ROOT / f).read_text())
+        assert "nx_launcher_lease_watch_begin" not in cpp and "nx_launcher_lease_watch_end" not in cpp, \
+            f"{f}: C++ watches go through NxLeaseWatch (a throw must not leave the depth raised)"
     svc = strip_comments((ROOT / "src/launcher/nx_services.c").read_text())
     sock = " ".join(body_of(svc, svc.index("static Result open_sockets(void)")).split())
     ok, pos = in_order(sock, "nx_launcher_lease_watch_begin();", "socketInitialize(&cfg)",
@@ -189,9 +209,16 @@ def test_launcher_play_failsafe():
     assert ok, f"the sockets' open must be watched: {pos}"
     aud = strip_comments((ROOT / "src/launcher/ui/nx_audio_player.cpp").read_text())
     ens = " ".join(body_of(aud, aud.index("static bool ensure_open(NxAudioPlayer::Impl &im, const Sfx::Bank &bank)")).split())
-    ok, pos = in_order(ens, "nx_launcher_lease_watch_begin();", "im.open_driver()", "im.build(set)",
-                       'nx_launcher_lease_watch_end("audren");')
-    assert ok, f"audren's open must be watched: {pos}"
+    ok, pos = in_order(ens, '{ NxLeaseWatch watch("audren");', "im.open_driver()", "im.build(set); }",
+                       "if (!opened) return false;")
+    assert ok, f"audren's open must be watched, the watch a scope: {pos}"
+    # round 6 fix: a stack is left out only when its mirror was seen; the watch keeps every new piece (or says so)
+    stk = " ".join(body_of(svc, svc.index("static unsigned thread_stacks(nx_range *out, unsigned max, unsigned *guessed)")).split())
+    ok, pos = in_order(stk, "MemType_MappedMemory", "(*guessed)++; continue; }", "out[k].addr = st[i].mem;")
+    assert ok, f"a stack whose mirror was not seen must stay in the scan: {pos}"
+    we = " ".join(body_of(svc, svc.index("void nx_launcher_lease_watch_end(const char *what)")).split())
+    assert "g_before.r, g_before.n, part, PIECES_MAX, &bytes); if (parts > PIECES_MAX)" in we, \
+        "the watch must keep up to PIECES_MAX new pieces of a block and log any beyond"
 
 
 def check_elf(elf):

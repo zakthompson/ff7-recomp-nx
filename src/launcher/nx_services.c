@@ -144,29 +144,30 @@ static int arena(u64 *from, u64 *to)
 extern char __tls_start[], __tls_end[];   /* the linker's: threadCreate and threadClose size the mirror with them */
 
 /* The registered threads' stacks (nx_exit.c's registry: made, not yet closed): the heap libounce's threadCreate
- * mirrored with svcMapMemory, locked (MemAttr_IsBorrowed, no access) until threadClose. The locked size is the
- * mirror's (stack, TLS and reent, page-rounded), read from the mirror's block. When that block cannot be read
- * (*guessed counts them), threadClose's own size is used: (TLS rounded to 16 + stack_sz + 0x126f) & ~0xfff
- * (libounce thread.o, threadClose +0x30..+0x50, the size it passes to svcUnmapMemory). */
+ * mirrored with svcMapMemory, locked (MemAttr_IsBorrowed, no access) until threadClose. The size is threadCreate's
+ * own: it maps (TLS rounded to 16 + 0x123f + s) & ~0xfff (thread.o +0xb4..+0xc4) and keeps stack_sz = s - 0x30
+ * (+0x160, +0x188), so (TLS16 + stack_sz + 0x126f) & ~0xfff, the size threadClose unmaps (+0x30..+0x50). A stack is
+ * left out only when its mirror is there to see: the block at the mirror is MappedMemory and covers the whole size
+ * (svcQueryMemory merges neighbours, so the block may be larger, never smaller). Else (*guessed counts them) the
+ * stack stays in the scan as a lease: a false alarm, never a hidden lease. */
 static unsigned thread_stacks(nx_range *out, unsigned max, unsigned *guessed)
 {
     static nx_thread_stack st[STACKS_MAX];
     int more = 0;
     const int n = nx_exit_thread_stacks(st, STACKS_MAX, &more);
+    const u64 tls = ((u64)(__tls_end - __tls_start) + 0xF) & ~0xFull;
     unsigned k = 0;
     *guessed = 0;
     for (int i = 0; i < n && k < max; i++) {
         if (!st[i].mem) continue;
+        const u64 size = (tls + st[i].size + 0x126F) & ~0xFFFull;
         MemoryInfo mi;
         u32 pi;
-        u64 size;
-        if (st[i].mirror && R_SUCCEEDED(svcQueryMemory(&mi, &pi, st[i].mirror)) && mi.addr == st[i].mirror &&
-            (mi.type & 0xff) == MemType_MappedMemory)
-            size = mi.size;
-        else {
-            const u64 tls = ((u64)(__tls_end - __tls_start) + 0xF) & ~0xFull;
-            size = (tls + st[i].size + 0x126F) & ~0xFFFull;
+        if (!st[i].mirror || R_FAILED(svcQueryMemory(&mi, &pi, st[i].mirror)) ||
+            (mi.type & 0xff) != MemType_MappedMemory || mi.addr > st[i].mirror ||
+            mi.addr + mi.size < st[i].mirror + size) {
             (*guessed)++;
+            continue;
         }
         out[k].addr = st[i].mem;
         out[k].size = size;
@@ -175,14 +176,30 @@ static unsigned thread_stacks(nx_range *out, unsigned max, unsigned *guessed)
     return k;
 }
 
+/* Adds ranges to a set; one that does not fit sets more. */
+static void set_add(lease_set *set, const nx_range *r, size_t n)
+{
+    for (size_t j = 0; set && j < n; j++) {
+        if (set->n >= PIECES_MAX) {
+            set->more = 1;
+            return;
+        }
+        set->r[set->n++] = r[j];
+    }
+}
+
 /* One pass over [from, to): svcQueryMemory block by block (at most 4096), the threads' stacks taken out of each lent
  * or IPC-mapped block. log_blocks: each block of a lease kind is logged (the first 16). pieces (may be NULL): the
- * lent or IPC-mapped parts beyond the stacks. */
-static lease_scan scan_leases(u64 from, u64 to, const nx_range *stacks, unsigned nst, int log_blocks, lease_set *pieces)
+ * lent or IPC-mapped parts beyond the stacks. devices (may be NULL): the device-mapped blocks that are neither
+ * (nothing waits for them; the lease watch names the new ones). Both clipped to [from, to). */
+static lease_scan scan_leases(u64 from, u64 to, const nx_range *stacks, unsigned nst, int log_blocks, lease_set *pieces,
+                              lease_set *devices)
 {
+    static nx_range part[PIECES_MAX];
     lease_scan s = {0, 0, 0, 0, 0};
     unsigned logged = 0;
     if (pieces) pieces->n = 0, pieces->more = 0;
+    if (devices) devices->n = 0, devices->more = 0;
     u64 at = from;
     for (unsigned n = 0; at < to && n < 4096; n++) {
         MemoryInfo mi;
@@ -194,19 +211,19 @@ static lease_scan scan_leases(u64 from, u64 to, const nx_range *stacks, unsigned
             u64 left = 0;
             char st[64] = "";
             size_t parts = 0;
+            const u64 a = mi.addr > from ? mi.addr : from, e = mi.addr + mi.size, b = e < to ? e : to;
+            if (!nx_lease_must_wait(k) && (k & NX_LEASE_DEVICE) && devices) {
+                const nx_range r = {a, b - a};
+                set_add(devices, &r, 1);
+            }
             if (nx_lease_must_wait(k)) {
-                nx_range part[8];
-                const u64 a = mi.addr > from ? mi.addr : from, e = mi.addr + mi.size, b = e < to ? e : to;
-                parts = nx_range_residual(a, b - a, stacks, nst, part, 8, &left);
+                parts = nx_range_residual(a, b - a, stacks, nst, part, PIECES_MAX, &left);
                 if (left) {
                     s.waiting++;
                     s.bytes_waiting += left;
-                    for (size_t j = 0; pieces && j < parts; j++) {
-                        if (j >= 8 || pieces->n >= PIECES_MAX) {
-                            pieces->more = 1;
-                            break;
-                        }
-                        pieces->r[pieces->n++] = part[j];
+                    if (pieces) {
+                        set_add(pieces, part, parts < PIECES_MAX ? parts : PIECES_MAX);
+                        if (parts > PIECES_MAX) pieces->more = 1;
                     }
                 } else
                     s.stack_only++;
@@ -233,13 +250,13 @@ static lease_scan scan_leases(u64 from, u64 to, const nx_range *stacks, unsigned
 }
 
 /* One pass with the stacks read now (threads may end, or be made, while the launcher waits). */
-static lease_scan scan_now(u64 from, u64 to, int log_blocks, lease_set *pieces, unsigned *guessed)
+static lease_scan scan_now(u64 from, u64 to, int log_blocks, lease_set *pieces, lease_set *devices, unsigned *guessed)
 {
     static nx_range stacks[STACKS_MAX];
     unsigned g = 0;
     const unsigned nst = thread_stacks(stacks, STACKS_MAX, &g);
     if (guessed) *guessed = g;
-    return scan_leases(from, to, stacks, nst, log_blocks, pieces);
+    return scan_leases(from, to, stacks, nst, log_blocks, pieces, devices);
 }
 
 static u64 ms_since(u64 t0) { return (armGetSystemTick() - t0) * 1000 / armGetSystemTickFreq(); }
@@ -255,21 +272,21 @@ unsigned nx_launcher_heap_leases(unsigned wait_ms, int *checked)
     if (checked) *checked = 1;
     const u64 t0 = armGetSystemTick();
     unsigned guessed = 0;
-    const lease_scan first = scan_now(from, to, 1, NULL, &guessed);
+    const lease_scan first = scan_now(from, to, 1, NULL, NULL, &guessed);
     lease_scan s = first;
     u64 ms = 0;
     unsigned passes = 1;
     while (s.waiting && ms < wait_ms) {
         svcSleepThread(10 * 1000000ull);
-        s = scan_now(from, to, 0, NULL, NULL);
+        s = scan_now(from, to, 0, NULL, NULL, NULL);
         passes++;
         ms = ms_since(t0);
     }
-    char stacks[160] = "";
+    char stacks[192] = "";
     if (first.bytes_stacks || guessed)
-        snprintf(stacks, sizeof stacks, "; thread stacks left out: %llu KB (%u block(s) only stacks)%s",
-                 (unsigned long long)(first.bytes_stacks >> 10), first.stack_only,
-                 guessed ? "; a mirror unreadable: threadClose's size used" : "");
+        snprintf(stacks, sizeof stacks, "; thread stacks left out: %llu KB (%u block(s) only stacks); %u stack(s) whose "
+                 "mirror was not seen counted as leases", (unsigned long long)(first.bytes_stacks >> 10),
+                 first.stack_only, guessed);
     if (!first.blocks)
         nx_logf("nx: launcher exit: heap leases: none in the arena [0x%llx, 0x%llx)", (unsigned long long)from,
                 (unsigned long long)to);
@@ -282,7 +299,7 @@ unsigned nx_launcher_heap_leases(unsigned wait_ms, int *checked)
         nx_logf("nx: launcher exit: heap leases: STILL LENT after %llu ms (%u pass(es)): %u block(s), %llu KB; the next "
                 "load reuses these addresses%s", (unsigned long long)ms, passes, s.waiting,
                 (unsigned long long)(s.bytes_waiting >> 10), stacks);
-        scan_now(from, to, 1, NULL, NULL);
+        scan_now(from, to, 1, NULL, NULL, NULL);
     }
     return s.waiting;
 }
@@ -291,12 +308,13 @@ unsigned nx_launcher_heap_leases_now(void)
 {
     u64 from, to;
     if (!arena(&from, &to)) return 0;
-    return scan_now(from, to, 0, NULL, NULL).waiting;
+    return scan_now(from, to, 0, NULL, NULL, NULL).waiting;
 }
 
 /* ---- the lease watch and the Play check (M4b fix round 6) ---- */
 
 static lease_set g_before;            /* the lent pieces when the outermost watch began */
+static lease_set g_before_dev;        /* the device-mapped ones then (logged when new, never waited for) */
 static int g_watch_depth;             /* watches nest: the outermost one counts */
 static nx_range g_tracked[TRACK_MAX]; /* what a service was seen to take: the Play check waits for these */
 static const char *g_tracked_what[TRACK_MAX];
@@ -309,7 +327,9 @@ void nx_launcher_lease_watch_begin(void)
     u64 from, to;
     g_before.n = 0;
     g_before.more = 0;
-    if (arena(&from, &to)) scan_now(from, to, 0, &g_before, NULL);
+    g_before_dev.n = 0;
+    g_before_dev.more = 0;
+    if (arena(&from, &to)) scan_now(from, to, 0, &g_before, &g_before_dev, NULL);
 }
 
 void nx_launcher_lease_watch_end(const char *what)
@@ -317,16 +337,21 @@ void nx_launcher_lease_watch_end(const char *what)
     if (g_watch_depth <= 0 || --g_watch_depth) return;
     u64 from, to;
     if (!arena(&from, &to)) return;
-    static lease_set after;
-    scan_now(from, to, 0, &after, NULL);
-    if (g_before.more || after.more)
-        nx_logf("nx: launcher: lease watch (%s): more than %d lent pieces in the arena: some may be missed or taken for "
-                "new", what, PIECES_MAX);
+    static lease_set after, after_dev;
+    static nx_range part[PIECES_MAX];
+    scan_now(from, to, 0, &after, &after_dev, NULL);
+    if (g_before.more || after.more || g_before_dev.more || after_dev.more)
+        nx_logf("nx: launcher: lease watch (%s): more than %d lent or device-mapped pieces in the arena: some may be "
+                "missed or taken for new", what, PIECES_MAX);
     for (unsigned i = 0; i < after.n; i++) {
-        nx_range part[4];
         u64 bytes = 0;
-        const size_t parts = nx_range_residual(after.r[i].addr, after.r[i].size, g_before.r, g_before.n, part, 4, &bytes);
-        for (size_t j = 0; j < parts && j < 4; j++) {
+        const size_t parts =
+            nx_range_residual(after.r[i].addr, after.r[i].size, g_before.r, g_before.n, part, PIECES_MAX, &bytes);
+        if (parts > PIECES_MAX)
+            nx_logf("nx: launcher: lease watch (%s): 0x%llx +0x%llx is new in %zu pieces; the %zu past %d are not watched",
+                    what, (unsigned long long)after.r[i].addr, (unsigned long long)after.r[i].size, parts,
+                    parts - PIECES_MAX, PIECES_MAX);
+        for (size_t j = 0; j < parts && j < PIECES_MAX; j++) {
             if (g_ntracked >= TRACK_MAX) {
                 if (!g_track_full) nx_logf("nx: launcher: lease watch: more than %d leases: the rest are not watched",
                                            TRACK_MAX);
@@ -340,6 +365,20 @@ void nx_launcher_lease_watch_end(const char *what)
                     (unsigned long long)part[j].addr, (unsigned long long)part[j].size,
                     (unsigned long long)(part[j].size >> 10));
         }
+    }
+    /* Device-mapped heap new in the watch (audren's mempool, if the audio service maps it for the DSP): named so a
+     * run that shows it lingering can say whose it is; the Play check does not wait for it. */
+    for (unsigned i = 0; i < after_dev.n; i++) {
+        u64 bytes = 0;
+        const size_t parts = nx_range_residual(after_dev.r[i].addr, after_dev.r[i].size, g_before_dev.r, g_before_dev.n,
+                                               part, PIECES_MAX, &bytes);
+        for (size_t j = 0; j < parts && j < PIECES_MAX; j++)
+            nx_logf("nx: launcher: lease watch: %s device-maps 0x%llx +0x%llx (%llu KB): logged only, not waited for",
+                    what, (unsigned long long)part[j].addr, (unsigned long long)part[j].size,
+                    (unsigned long long)(part[j].size >> 10));
+        if (parts > PIECES_MAX)
+            nx_logf("nx: launcher: lease watch (%s): %zu more device-mapped pieces not logged", what,
+                    parts - PIECES_MAX);
     }
 }
 

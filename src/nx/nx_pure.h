@@ -200,14 +200,22 @@ typedef enum {
     NX_FS_DIALOG_STAY,          /* at Play: no teardown and no next load; borealis says why, and Play stays disabled */
     NX_FS_NO_NEXT_LOAD_WAIT,    /* after the teardown: no next load and no return to hbmenu; the process stays alive
                                  * until the system asks it to exit (HOME -> Close), then exit() with no next load */
+    NX_FS_NO_NEXT_LOAD_EXIT,    /* after the teardown, the system already asked the program to exit (borealis' last
+                                 * applet loop took the request): no next load, and exit() at once (the stay would
+                                 * never see the request again and the exit lock's 15 s would end the process) */
 } nx_fs_action;
 /* The decision. checked: the scan ran (0: the loader gave no heap override, so nothing is known: proceed, as before);
  * still: blocks still lent or IPC-mapped once the wait was over (0: clean, whether or not some had to be waited for);
- * target: where the exit would go; failsafe_on: FF7NX_L_FAILSAFE (0: the old behaviour, always proceed). At Play only
- * a Play is judged; after the teardown only a Play or Launcher target (each sets a next load of this NRO, whose heap
- * starts where the launcher's did). An exit to hbmenu (none, hbmenu) proceeds. */
-nx_fs_action nx_failsafe_action(nx_fs_stage stage, int checked, unsigned still, nx_next target, int failsafe_on);
-/* "proceed", "dialog-and-stay", "no-next-load-and-wait" ("?" for anything else). */
+ * target: where the exit would go; failsafe_on: FF7NX_L_FAILSAFE (0: the old behaviour, always proceed);
+ * exit_requested: the system's exit request (HOME -> Close) reached the launcher's applet loop already. At Play only a
+ * Play is judged (exit_requested is not looked at: a request then is still queued). After the teardown only a Play or
+ * Launcher target (each sets a next load of this NRO, whose heap starts where the launcher's did): with the exit
+ * already requested it gets no next load and exits at once, clean or not (the process is being closed: a next load
+ * would only race the system's end of it); else held means no next load and wait. An exit to hbmenu (none, hbmenu)
+ * proceeds. */
+nx_fs_action nx_failsafe_action(nx_fs_stage stage, int checked, unsigned still, nx_next target, int failsafe_on,
+                                int exit_requested);
+/* "proceed", "dialog-and-stay", "no-next-load-and-wait", "no-next-load-exit" ("?" for anything else). */
 const char *nx_failsafe_action_name(nx_fs_action a);
 
 /* "none", "launcher", "play" or "hbmenu" ("?" for anything else). */

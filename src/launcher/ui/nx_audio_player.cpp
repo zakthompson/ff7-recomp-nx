@@ -246,11 +246,13 @@ static bool ensure_open(NxAudioPlayer::Impl &im, const Sfx::Bank &bank) {
     if (im.nv > 0 && im.stamp == stamp) return true;
     // audren's work buffer (transfer memory) and the mempool are heap lent to the audio service: the watch records
     // them, so the launcher's Play check can wait for the service to let go after close() (M4b fix round 6)
-    nx_launcher_lease_watch_begin();
-    const bool opened = im.drv_open || im.open_driver();
-    if (opened && im.nv > 0) im.release_pool(false);   // a new set: the old pool back first (freed only if proven detached)
-    const bool built = opened && im.build(set);
-    nx_launcher_lease_watch_end("audren");
+    bool opened = false, built = false;
+    {
+        NxLeaseWatch watch("audren");   // ends with the scope, a throw included
+        opened = im.drv_open || im.open_driver();
+        if (opened && im.nv > 0) im.release_pool(false);   // a new set: the old pool back first (freed only if proven detached)
+        built = opened && im.build(set);
+    }
     if (!opened) return false;
     if (!built) { im.failed = true; im.close_all(); return false; }
     im.stamp = stamp;
