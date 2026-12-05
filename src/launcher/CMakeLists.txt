@@ -24,7 +24,11 @@ add_library(ff7_launcher_core STATIC
   "${FF7L_CORE}/mod_downloader.cpp"
   "${FF7L_CORE}/download_queue.cpp"
   "${FF7L_CORE}/unzip.cpp"
-  "${FF7L_CORE}/uninstall.cpp")
+  "${FF7L_CORE}/uninstall.cpp"
+  "${FF7L_CORE}/save_states.cpp"
+  "${FF7L_CORE}/save_files.cpp"
+  "${FF7L_CORE}/psx_saves.cpp"
+  "${FF7L_CORE}/file_browser.cpp")
 target_compile_features(ff7_launcher_core PUBLIC cxx_std_20)
 # core/ (own headers), src/host (ff7_rename.h), src/nx (nx_log.h: NX_DIR, nx_logf), and borealis' include folder for the
 # one nlohmann header (M4b-R6; core/json.hpp is the only file that names it)

@@ -17,7 +17,8 @@ mkdir -p "$O/obj" "$O/tmp" "$O/bin"
 CORE="$ROOT/src/launcher/core"
 CORE_SRCS=(log.cpp cancel.cpp paths.cpp fsutil.cpp settings.cpp mod.cpp ffnx_options.cpp game_install.cpp env_file.cpp profile_xml.cpp
           mod_info.cpp mod_library.cpp conflict_checker.cpp mod_catalog.cpp preview_cache.cpp http.cpp mod_downloader.cpp
-          download_queue.cpp unzip.cpp uninstall.cpp)
+          download_queue.cpp unzip.cpp uninstall.cpp
+          save_states.cpp save_files.cpp psx_saves.cpp file_browser.cpp)
 INCS=(-I"$CORE" -I"$ROOT/src/mods" -I"$ROOT/src/launcher" -I"$ROOT/src/host" -I"$ROOT/src/nx" -I"$ROOT/tests/launcher"
       -I"$ROOT/external/borealis/library/include" -I"$ROOT/external/deps/pugixml/src" -I"$ROOT/external/deps")
 FLAGS=(-std=c++20 -O1 -g -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined
