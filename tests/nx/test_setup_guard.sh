@@ -86,5 +86,20 @@ v="$(grep -n 'patch_list "\$ROOT/\$patches" >/dev/null || exit 1' "$ROOT/tools/s
 r="$(grep -n 'reset -q --hard' "$ROOT/tools/setup.sh" | head -n1 | cut -d: -f1)"
 if [ -n "$v" ] && [ -n "$r" ] && [ "$v" -lt "$r" ]; then ok "names are validated (line $v) before the first reset (line $r)"; else bad "name validation ($v) is not before the reset ($r)"; fi
 
+# 5. M4b-R1's pins: borealis (zakthompson's fork, Moonlight's commit) and the SDL3 it builds with, each a PINS entry
+# that parses into name|url|rev|patches, with its patches directory present (git keeps it through a .gitkeep, which
+# patch_list ignores: it reads only *.patch)
+expect_pin() {   # expect_pin <name> <url> <rev> <patches>
+  local line n u r p
+  line="$(grep -E "^[[:space:]]*\"$1\|" "$ROOT/tools/setup.sh" | head -n1 | sed -E 's/^[[:space:]]*"//; s/"[[:space:]]*$//' || true)"
+  if [ -z "$line" ]; then bad "pin $1: no PINS entry in tools/setup.sh"; return; fi
+  IFS='|' read -r n u r p <<<"$line"
+  if [ "$n|$u|$r|$p" = "$1|$2|$3|$4" ]; then ok "pin $1: $u @ $r, patches $p"; else bad "pin $1: got '$line'"; fi
+  if [ -f "$ROOT/$4/.gitkeep" ] && patch_list "$ROOT/$4" >/dev/null; then ok "pin $1: $4 exists (.gitkeep ignored by patch_list)"
+  else bad "pin $1: $4 has no .gitkeep, or patch_list refuses it"; fi
+}
+expect_pin borealis https://github.com/zakthompson/borealis.git 6bd27895d190bf9ae1f34b9fc9da367c195f4edf patches/borealis
+expect_pin sdl3-brls https://github.com/XITRIX/SDL.git cca2894a6791954a1bbe5a5b502c6b6322535c58 patches/sdl3-brls
+
 if [ "$fails" = 0 ]; then echo "test_setup_guard: all passed"; exit 0; fi
 echo "test_setup_guard: $fails failure(s)"; exit 1

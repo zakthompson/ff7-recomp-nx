@@ -63,13 +63,35 @@ target_compile_definitions(nx_game_platform PRIVATE ${FF7_GUEST_DEFS})
 target_link_libraries(nx_game_platform PRIVATE nx_platform)
 target_compile_options(nx_game_platform PRIVATE -O1 -g -Wall -Werror)
 
+# FF7NX_LAUNCHER (M4b-R2): the game NRO's launcher mode (nx_launcher.h). brls: borealis (src/launcher/
+# nx_launcher_brls.cpp, with the launcher-only services of nx_services.c; cmake/borealis.cmake), in the --game build;
+# stub: M4a's libnx console screen (nx_stub_launcher.c). Builds without the game NRO (--core) always take the stub.
+set(FF7NX_LAUNCHER "brls" CACHE STRING "the game NRO's launcher: brls (borealis) | stub (M4a's console screen)")
+set_property(CACHE FF7NX_LAUNCHER PROPERTY STRINGS brls stub)
+if(NOT FF7NX_LAUNCHER MATCHES "^(brls|stub)$")
+  message(FATAL_ERROR "FF7NX_LAUNCHER must be brls or stub, not '${FF7NX_LAUNCHER}'")
+endif()
+if(FF7NX_GAME AND FF7NX_LAUNCHER STREQUAL "brls")
+  set(_ff7nx_launcher_src "${FF7_ROOT}/src/launcher/nx_launcher_brls.cpp" "${FF7_ROOT}/src/launcher/nx_services.c")
+else()
+  set(_ff7nx_launcher_src nx_stub_launcher.c)
+endif()
+
 # nx_game_main: main() of the game NRO (ff7-recomp-nx below links $<TARGET_OBJECTS:nx_game_main>), its exit routing
 # (nx_exit.c: __wrap_exit/__wrap__exit/__wrap_abort, which call __real_*: only a link with --wrap resolves them, so
-# no other NRO takes this object) and its launcher mode (nx_stub_launcher.c until M4b: nx_launcher.h). Compiled in
-# every configuration so --core keeps it honest.
-add_library(nx_game_main OBJECT nx_main.c nx_exit.c nx_stub_launcher.c)
-target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host")
+# no other NRO takes this object) and its launcher mode (FF7NX_LAUNCHER, above: nx_launcher.h). Compiled in every
+# configuration so --core keeps it honest.
+add_library(nx_game_main OBJECT nx_main.c nx_exit.c ${_ff7nx_launcher_src})
+target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host" "${FF7_ROOT}/src/launcher")
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
+if(FF7NX_GAME)
+  include("${FF7_ROOT}/cmake/borealis.cmake")
+  if(FF7NX_LAUNCHER STREQUAL "brls")
+    ff7nx_add_borealis(nx_game_main)   # borealis' headers and definitions for the launcher; the NRO links it below
+    ff7nx_launcher_romfs("${CMAKE_BINARY_DIR}/romfs")
+  endif()
+  message(STATUS "ff7-recomp-nx: launcher ${FF7NX_LAUNCHER} (FF7NX_LAUNCHER)")
+endif()
 
 # nx_thread_detach: libsysbase's weak __syscall_thread_detach (pthread_detach, std::thread::detach). A weak reference
 # pulls no archive member in, so each NRO executable lists $<TARGET_OBJECTS:nx_thread_detach> itself.
@@ -172,7 +194,7 @@ if(FF7NX_GAME)
   endif()
   # The version (FF7NX_VERSION, above) on the files that read it: a new commit recompiles these, not all of FFNx. ff7_savestate.c: a save state's build id
   # (the version and a hash of the NRO's code; a state from another build is refused, M3 Task 6); nx_stub_launcher.c:
-  # the launcher's title line
+  # the stub launcher's title line
   set_property(SOURCE "${FF7_ROOT}/src/ffnx_port/pipeline_cache.cpp" "${FF7_ROOT}/src/host/ff7_savestate.c"
                "${CMAKE_CURRENT_SOURCE_DIR}/nx_stub_launcher.c" APPEND PROPERTY
                COMPILE_DEFINITIONS FF7NX_VERSION="${FF7NX_VERSION}")
@@ -190,6 +212,9 @@ if(FF7NX_GAME)
   endif()
   target_link_libraries(ff7-recomp-nx PRIVATE
     "-Wl,--start-group" nx_game_platform ff7_core ffnx nx_platform ${_ff7nx_av} "-Wl,--end-group" bgfx m)
+  if(FF7NX_LAUNCHER STREQUAL "brls")   # the launcher's objects (in nx_game_main) call borealis and SDL3
+    ff7nx_add_borealis(ff7-recomp-nx)
+  endif()
   # nx_platform.c reaches the game's audio-suspend hooks through weak references, which pull no archive member in:
   # named here, their objects are linked (or the link fails), so the focus park never finds them missing.
   target_link_options(ff7-recomp-nx PRIVATE
@@ -220,6 +245,11 @@ if(FF7NX_GAME)
   message(STATUS "ff7-recomp-nx: icon ${_icon}")
   nx_generate_nacp(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.nacp"
                    NAME "FF7 Recomp NX" AUTHOR "ff7-recomp-nx" VERSION "${FF7NX_NACP_VERSION}")
-  nx_create_nro(ff7-recomp-nx ICON "${_icon}" NACP "${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.nacp"
+  # the launcher's romfs (brls: ${CMAKE_BINARY_DIR}/romfs, ff7nx_launcher_romfs above); the stub needs none
+  set(_romfs)
+  if(TARGET ff7nx_romfs)
+    set(_romfs ROMFS ff7nx_romfs)
+  endif()
+  nx_create_nro(ff7-recomp-nx ICON "${_icon}" NACP "${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.nacp" ${_romfs}
                 OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.nro")
 endif()

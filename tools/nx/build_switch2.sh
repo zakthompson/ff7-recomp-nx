@@ -10,6 +10,8 @@
 #               build/nx-game/ff7-recomp-nx.nro, its ELF ff7-recomp-nx.elf and link map ff7-recomp-nx.map next to it;
 #               prints the ELF's .text and .bss, the NRO's size and the link time. Icon: docs/images/icon.svg
 #               (tools/make_icon.py's picture) as a 256x256 JPEG made by macOS sips; elsewhere libounce's default.
+#               The launcher (M4b-R2): FF7NX_LAUNCHER=brls (default: borealis, its romfs in build/nx-game/romfs,
+#               printed) or FF7NX_LAUNCHER=stub (M4a's console screen, no romfs), given on every configure.
 # Output goes to build/nx-<mode>.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -56,10 +58,14 @@ case "$MODE" in
     else
       echo "note: no sips (macOS) or no docs/images/icon.svg: libounce's default icon" >&2
     fi
+    LAUNCHER="${FF7NX_LAUNCHER:-brls}"
+    case "$LAUNCHER" in brls|stub) ;; *) echo "error: FF7NX_LAUNCHER must be brls or stub, not '$LAUNCHER'" >&2; exit 64 ;; esac
     cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
-      -DFF7NX_GAME=ON -DFF7_BGFX_RENDERERS=nx -DFF7_AUDIO_OUT=audren -DFF7NX_ICON="$ICON"
+      -DFF7NX_GAME=ON -DFF7_BGFX_RENDERERS=nx -DFF7_AUDIO_OUT=audren -DFF7NX_ICON="$ICON" -DFF7NX_LAUNCHER="$LAUNCHER"
+    UI=()
+    [ "$LAUNCHER" = brls ] && UI=(borealis SDL3-static)
     # the libraries the ELF links first (-k 0: every failing file), then the link alone, timed
-    cmake --build "$OUT" --target ff7_core ffnx nx_game_platform nx_platform nx_entry nx_game_main bgfx -- -k 0 \
+    cmake --build "$OUT" --target ff7_core ffnx nx_game_platform nx_platform nx_entry nx_game_main bgfx ${UI[@]+"${UI[@]}"} -- -k 0 \
       || { echo "error: the game build failed" >&2; exit 1; }
     ELF="$OUT/ff7-recomp-nx.elf"
     NRO="$OUT/ff7-recomp-nx.nro"
@@ -75,5 +81,10 @@ case "$MODE" in
     mb() { awk -v b="$1" 'BEGIN { printf "%.1f MB", b / 1048576 }'; }
     echo "== nx-$MODE: .text $text bytes ($(mb "$text")), .bss $bss bytes ($(mb "$bss"))"
     echo "== nx-$MODE: link step $((t1 - t0)) s (the ELF is relinked only when something changed)"
+    if [ "$LAUNCHER" = brls ]; then
+      echo "== nx-$MODE: launcher brls, romfs $OUT/romfs ($(find "$OUT/romfs" -type f | wc -l | tr -d ' ') files)"
+    else
+      echo "== nx-$MODE: launcher stub (no romfs)"
+    fi
     echo "== nx-$MODE built: $NRO ($nro bytes, $(mb "$nro"))" ;;
 esac

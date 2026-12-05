@@ -12,6 +12,36 @@ build covers it).
 
 ## Open
 
+### Q-M4b-3: console round 1, the borealis spike
+
+Status: **open**, staged, not uploaded (the Switch is with Zak). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
+
+- **Build:** the commit that adds this entry (`git describe` v2.0.10-196-g<its hash>; the NRO's title line in hbmenu
+  shows the hash), `tools/nx/build_switch2.sh --game` with FF7NX_LAUNCHER=brls, staged in `build/nx-stage`.
+- **env.txt:** unchanged (no `FF7NX_RELAUNCH` line).
+- **Steps (Zak):**
+  1. Start FF7 Recomp NX from hbmenu. The spike page shows within a few seconds, at full resolution, with text drawn.
+  2. Scroll the 20 rows with the D-pad and the stick, flip the toggle, open the dialog and close it with A and with B.
+  3. "Type": the system keyboard shows. Type `abc`, then OK. The row shows `abc`. Open it again and press B (cancel).
+  4. Leave the page idle for 10 seconds.
+  5. Play: the game reaches the title. Watch the logos (Q-M4b-1). Quick menu → Quit to launcher: the spike page
+     shows. Do Play and Quit to launcher five times in all, noting any crash during the logos.
+  6. On the spike page, "Quit to hbmenu": hbmenu shows, with no error dialog.
+  7. Start again from hbmenu. Press HOME, then Close the software. Start again from hbmenu: the spike page shows, with
+     no message about the last run.
+- **Log lines Claude reads (nx.log):**
+  - `nx: mode launcher (no arguments)`;
+  - `nx: launcher services: opened (0 failed)` (a failure names the service and its rc first);
+  - `nx: launcher: borealis up (1920x1080)` (or the handheld size);
+  - two `nx_heap_log_usage` lines: at start and at idle (3 s after the first frame). The idle heap is recorded as the
+    borealis cost;
+  - `nx: launcher: swkbd done (3 chars)`, then `nx: launcher: swkbd done (0 chars): cancelled, ...`;
+  - `nx: launcher: Play`, then `nx: next load: envSetNextLoad(... --play) rc 0x0`;
+  - in game mode: no `launcher services` line, so the game is unaffected, and its M3 frame lines;
+  - at each exit: `nx: launcher services: closed`, `all N thread(s) made have ended`, and no `svcExitProcess`;
+  - step 6: `nx: launcher: Exit`; step 7: `nx: launcher: the system asked the program to exit`, then the same clean
+    exit lines, and on the next start no "previous run did not exit cleanly" line.
+
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
 Status: **deferred: report a repeat; no dedicated run** (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data

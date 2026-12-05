@@ -8,6 +8,8 @@
 //                  never opens a gamepad (sdl_gamepad.cpp); everything else is inert.
 //   DirectInput    joystick.cpp (DirectInput 8 + WMI enumeration) is not built; Joystick
 //                  reports "not connected", so ff7/misc.cpp's DInput branch never runs.
+// The SDL_* names below (and FFNx's calls to them) compile as ffnx_SDL_*: cmake/ffnx.cmake renames them, so the
+// game NRO's real SDL3 (borealis', launcher mode) is not replaced by these stubs (M4b-R3).
 #include <SDL3/SDL.h>
 #include <cstring>
 #include "joystick.h"

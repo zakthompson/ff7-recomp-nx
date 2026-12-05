@@ -92,6 +92,10 @@ PINS=(
   "bx|https://github.com/julianxhokaxhiu/bx.git|c99974204c15405b69647d5097af1102e6210c91|patches/bx"
   "bimg|https://github.com/julianxhokaxhiu/bimg.git|671fe06dd7012a1ab85aa931019ed16112909756|"
   "bgfx|https://github.com/julianxhokaxhiu/bgfx.git|1f93b90898dcc492587b617b397e2d2285dcd0ec|patches/bgfx"
+  # the launcher (M4b-R1): borealis at the commit Moonlight-Switch runs (Switch 2: Vulkan over OunceVK), and the SDL3
+  # its library/lib/extern/SDL3 submodule names, cloned beside it (setup.sh fetches no submodules; cmake/borealis.cmake)
+  "borealis|https://github.com/zakthompson/borealis.git|6bd27895d190bf9ae1f34b9fc9da367c195f4edf|patches/borealis"
+  "sdl3-brls|https://github.com/XITRIX/SDL.git|cca2894a6791954a1bbe5a5b502c6b6322535c58|patches/sdl3-brls"
 )
 
 # Every patches directory's names are checked before any repo is reset or cleaned.

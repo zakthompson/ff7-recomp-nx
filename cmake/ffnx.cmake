@@ -169,6 +169,24 @@ target_compile_definitions(ffnx PUBLIC
   DIRECTINPUT_VERSION=0x0800
   NOMINMAX
   FFNX_ANDROID=1)
+# The SDL clash (M4b-R3): the game NRO also links the real SDL3 (borealis', launcher mode), so FFNx's SDL calls and
+# their "no device" stubs (src/ffnx_port/input_android.cpp) take ffnx_SDL_* names, one per function the stubs define.
+# Every build (the Mac and the console share the code path); private, so only FFNx's own sources are renamed.
+# tests/nx/test_sdl_names.sh checks that libffnx.a defines no SDL_* symbol. No toggle: a link fix, no behaviour change.
+target_compile_definitions(ffnx PRIVATE
+  SDL_SetHint=ffnx_SDL_SetHint
+  SDL_InitSubSystem=ffnx_SDL_InitSubSystem
+  SDL_QuitSubSystem=ffnx_SDL_QuitSubSystem
+  SDL_AddGamepadMappingsFromFile=ffnx_SDL_AddGamepadMappingsFromFile
+  SDL_PollEvent=ffnx_SDL_PollEvent
+  SDL_OpenGamepad=ffnx_SDL_OpenGamepad
+  SDL_CloseGamepad=ffnx_SDL_CloseGamepad
+  SDL_GetGamepadName=ffnx_SDL_GetGamepadName
+  SDL_GetGamepadType=ffnx_SDL_GetGamepadType
+  SDL_GetGamepadButton=ffnx_SDL_GetGamepadButton
+  SDL_GetGamepadProperties=ffnx_SDL_GetGamepadProperties
+  SDL_GetBooleanProperty=ffnx_SDL_GetBooleanProperty
+  SDL_RumbleGamepad=ffnx_SDL_RumbleGamepad)
 target_compile_options(ffnx PRIVATE
   "SHELL:-include ${FF7_ROOT}/src/ffnx_port/include/ffnx_prelude.h"
   # MSVC semantics FFNx relies on: null checks after arithmetic on possibly-null game

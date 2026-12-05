@@ -34,8 +34,10 @@ bash "$ROOT/tools/nx/kit_icon.sh" "$ROOT/docs/images/icon.svg" "$OUT/icon.jpg" |
 # ';', CMake's list separator) cannot be passed whole, so it is refused here rather than half-mapped.
 case "$ROOT" in *[[:space:]\;]*) echo "error: the repo root $ROOT holds a space or ';': the kit's path strip (FF7_PREFIX_MAP) cannot name it; move the checkout" >&2; exit 1 ;; esac
 echo "build_kit: path strip $FF7_PREFIX_MAP"
+# the stub launcher (FF7NX_LAUNCHER=stub) until the kit packs borealis, SDL3 and the romfs (M4b-R30): make_kit.py's
+# REQUIRED_RT still names nx_stub_launcher.o, so the player's NRO keeps M4a's launcher until then
 cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
-  -DFF7NX_KIT=ON -DFF7_BGFX_RENDERERS=nx -DFF7_AUDIO_OUT=audren -DFF7NX_PREFIX_MAP="$FF7_PREFIX_MAP"
+  -DFF7NX_KIT=ON -DFF7_BGFX_RENDERERS=nx -DFF7_AUDIO_OUT=audren -DFF7NX_PREFIX_MAP="$FF7_PREFIX_MAP" -DFF7NX_LAUNCHER=stub
 cmake --build "$OUT" --target ff7_core ffnx nx_game_platform nx_platform nx_entry nx_game_main nx_thread_detach bgfx \
   -- -k 0 || { echo "error: the kit build failed" >&2; exit 1; }
 "$PY" -I "$ROOT/tools/nx/make_kit.py" "$OUT" "$ROOT/build/kit" ${ALLOW[@]+"${ALLOW[@]}"}
