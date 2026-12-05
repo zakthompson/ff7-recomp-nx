@@ -15,6 +15,20 @@
 
 #include "sfx.hpp"
 
+// The calls of the teardown, the only part of audren the Mac harness drives (a recording stand-in in tests/launcher/
+// test_sfx.cpp pins their order). The Switch's implementation is in nx_audio_player.cpp.
+struct NxAudrenOps {
+    virtual ~NxAudrenOps() = default;
+    virtual void voice_stop(int voice) = 0;
+    virtual void voice_drop(int voice) = 0;
+    virtual bool update() = 0;                     // audrvUpdate succeeded
+    virtual bool pool_detach(int mempool) = 0;
+    virtual bool pool_remove(int mempool) = 0;     // false while the pool is still Attached or RequestDetach
+    virtual void driver_close() = 0;
+    virtual void audren_exit() = 0;
+    virtual void free_mem(void *pool) = 0;
+};
+
 class NxAudioPlayer : public brls::AudioPlayer {
 public:
     explicit NxAudioPlayer(Sfx::Bank &bank);
@@ -29,6 +43,10 @@ public:
     // pool's memory. Safe twice, and safe if audren never opened. After it, play returns false.
     void close();
     void set_clock_for_tests(std::function<long long()> now);
+    // tests: a player as if audren were open with `voices` voices and one mempool; close() / retire_pool_for_tests() then
+    // run the real teardown logic through `ops`
+    void seed_for_tests(NxAudrenOps *ops, int voices, int mempool, void *pool);
+    void retire_pool_for_tests();   // the rebuild path's release of the current pool (audren stays open)
 
     struct Impl;   // the audren state (the Switch's half of the .cpp)
 

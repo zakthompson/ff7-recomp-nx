@@ -158,6 +158,7 @@ enum class Stage {
     Exiting,   // Application::exit has started (exitEvent): never run it again
 };
 Stage g_stage = Stage::None;
+bool g_failed_in_exit = false;   // an exception inside borealis' Application::exit (the catch below)
 
 // PROVISIONAL until Q-M4b-3: the spike's state (Task 14 replaces it)
 nx_next g_choice = NX_NEXT_NONE;   // PROVISIONAL until Q-M4b-3
@@ -277,9 +278,14 @@ void install_menu_sounds()
 // Closes audren (the voices, the mempool detached and removed, audrvClose, audrenExit, then the memory freed), on this, the
 // main thread. Not from a destructor or an atexit handler: nothing here may be left lent to a service at process exit.
 // Borealis' thread pool, which runs the bank's load, is gone by now (Application::exit), so nothing reads the bank.
+//
+// g_failed_in_exit (set in run_borealis' catch when the failure was inside borealis' own exit): borealis' pool may still
+// be running the bank's load. Audren is closed all the same, but the player and the bank are left alive (leaked, on purpose): the
+// load and a late play must not find them freed.
 void close_menu_sounds()
 {
     if (g_audio) g_audio->close();
+    if (g_failed_in_exit) return;
     delete g_audio;
     g_audio = nullptr;
     delete g_sfx_bank;
@@ -371,6 +377,7 @@ nx_next run_borealis(const LauncherAB& ab)
             }
             break;
         case Stage::Exiting:
+            g_failed_in_exit = true;
             nx_logf("nx: launcher: the failure was inside borealis' exit: not run again");
             break;
         }

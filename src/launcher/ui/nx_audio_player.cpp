@@ -3,6 +3,7 @@
 #include "ui/nx_audio_player.hpp"
 
 #include <chrono>
+#include <vector>
 
 #include "log.hpp"
 
@@ -40,7 +41,6 @@ long long steady_ms() {
 }  // namespace
 
 #ifdef __SWITCH__
-
 namespace {
 const AudioRendererConfig kCfg = {
     .output_rate = AudioRendererOutputRate_48kHz, .num_voices = 4, .num_effects = 0,
@@ -49,84 +49,130 @@ const AudioRendererConfig kCfg = {
 const u8 kSinkCh[2] = {0, 1};
 constexpr int MAX_SOUNDS = 4;
 constexpr float VOLUME = 0.8f;   // Sfx.java:83
+
+struct SwitchOps : NxAudrenOps {
+    AudioDriver *drv = nullptr;
+    void voice_stop(int v) override { audrvVoiceStop(drv, v); }
+    void voice_drop(int v) override { audrvVoiceDrop(drv, v); }
+    bool update() override {
+        const Result rc = audrvUpdate(drv);
+        if (R_FAILED(rc)) ff7l::log("audio: audrvUpdate failed 0x%x", (unsigned)rc);
+        return R_SUCCEEDED(rc);
+    }
+    bool pool_detach(int m) override { return audrvMemPoolDetach(drv, m); }
+    bool pool_remove(int m) override { return audrvMemPoolRemove(drv, m); }
+    void driver_close() override { audrvClose(drv); }
+    void audren_exit() override { audrenExit(); }
+    void free_mem(void *p) override { free(p); }
+};
 }  // namespace
+#endif
 
 struct NxAudioPlayer::Impl {
+    NxAudrenOps *ops = nullptr;   // the Switch's, or a test's
+    bool audren = false, drv_open = false, failed = false, renderer = false;
+    void *pool = nullptr;         // lent to the service while mempool >= 0
+    size_t pool_sz = 0;
+    int mempool = -1;
+    long long stamp = -2;         // the bank's profile stamp this pool was built from
+    int nv = 0;
+    std::vector<void *> retired;  // buffers a rebuild could not prove detached: freed after audrenExit, never before
+
+    // The pool back from the service. Order: stop the voices, update, detach, update, remove (it only succeeds once the
+    // update has made the pool Detached: it is false while Attached or RequestDetach), then the voices dropped.
+    // The memory is NOT freed on the final path (close_all frees it after audrenExit). On the rebuild path (audren stays
+    // up) it is freed here only when Remove succeeded after the update, which proves the server let go; otherwise it is
+    // retired until close_all.
+    void release_pool(bool final) {
+        bool lent = false;
+        if (drv_open && ops) {
+            for (int i = 0; i < nv; i++) ops->voice_stop(i);
+            ops->update();   // the stops reach the server before the memory is detached
+            if (mempool >= 0) {
+                lent = true;
+                ops->pool_detach(mempool);
+                const bool updated = ops->update();   // the server lets go
+                if (updated && ops->pool_remove(mempool)) lent = false;
+                else ff7l::log("audio: mempool %d not removed (%s): its memory stays until audrenExit", mempool,
+                               updated ? "Remove refused" : "the update failed");
+                mempool = -1;
+            }
+            for (int i = 0; i < nv; i++) ops->voice_drop(i);
+        }
+        nv = 0;
+        if (!pool) return;
+        if (final) return;   // close_all
+        if (lent) retired.push_back(pool);
+        else if (ops) ops->free_mem(pool);
+        pool = nullptr;
+        pool_sz = 0;
+    }
+
+    // audrvClose, audrenExit, and only then every buffer the service had been lent
+    void close_all() {
+        release_pool(true);
+        if (ops) {
+            if (drv_open) ops->driver_close();
+            drv_open = false;
+            if (audren) ops->audren_exit();
+            audren = false;
+            if (pool) ops->free_mem(pool);
+            for (void *r : retired) ops->free_mem(r);
+        }
+        pool = nullptr;
+        pool_sz = 0;
+        retired.clear();
+        renderer = false;
+    }
+
+    void fail(const char *what, unsigned rc) {
+        ff7l::log("audio: menu sounds off: %s (0x%x)", what, rc);
+        failed = true;
+        close_all();
+    }
+#ifdef __SWITCH__
     struct Voice {
         int id = 0;                 // the game's sound id
         size_t offset = 0, bytes = 0;
         int channels = 0, frames = 0;
         AudioDriverWaveBuf wb;
     };
-    bool audren = false, drv_open = false, failed = false, renderer = false;
     AudioDriver drv;
-    void *pool = nullptr;
-    size_t pool_sz = 0;
-    int mempool = -1;
-    long long stamp = -2;   // the bank's profile stamp this pool was built from
+    SwitchOps real;
     Voice v[MAX_SOUNDS];
-    int nv = 0;
+
+    Impl() { real.drv = &drv; ops = &real; }
 
     Voice *voice_for(int id) {
         for (int i = 0; i < nv; i++) if (v[i].id == id) return &v[i];
         return nullptr;
     }
 
-    // Everything lent to the service, given back, and the memory freed last. audren stays up.
-    void release_pool() {
-        if (drv_open) {
-            for (int i = 0; i < nv; i++) audrvVoiceStop(&drv, i);
-            audrvUpdate(&drv);   // the stops reach the server before the memory is detached
-            if (mempool >= 0) {
-                audrvMemPoolDetach(&drv, mempool);
-                audrvMemPoolRemove(&drv, mempool);
-                mempool = -1;
-            }
-            const Result rc = audrvUpdate(&drv);   // the server lets go
-            if (R_FAILED(rc)) ff7l::log("audio: audrvUpdate after the mempool detach failed 0x%x", (unsigned)rc);
-            for (int i = 0; i < nv; i++) audrvVoiceDrop(&drv, i);
-        }
-        nv = 0;
-        free(pool);   // only now
-        pool = nullptr;
-        pool_sz = 0;
-    }
-
-    void fail(const char *what, Result rc) {
-        ff7l::log("audio: menu sounds off: %s (0x%x)", what, (unsigned)rc);
-        failed = true;
-        close_all();
-    }
-
-    void close_all() {
-        release_pool();
-        if (drv_open) { audrvClose(&drv); drv_open = false; }
-        if (audren) { audrenExit(); audren = false; }
-        renderer = false;
-    }
-
     bool open_driver() {
         Result rc = audrenInitialize(&kCfg);
-        if (R_FAILED(rc)) { fail("audrenInitialize", rc); return false; }
+        if (R_FAILED(rc)) { fail("audrenInitialize", (unsigned)rc); return false; }
         audren = true;
         rc = audrvCreate(&drv, &kCfg, 2);
-        if (R_FAILED(rc)) { fail("audrvCreate", rc); return false; }
+        if (R_FAILED(rc)) { fail("audrvCreate", (unsigned)rc); return false; }
         drv_open = true;
         return true;
     }
 
-    // one mempool holding every PCM buffer (0x1000-aligned), one voice per sound at the sound's own rate
+    // one mempool holding every PCM buffer (0x1000-aligned), one voice per sound at the sound's own rate. A sound whose
+    // voice cannot be made is skipped (the others still play); a pool that cannot be made fails the session.
     bool build(const std::vector<std::pair<int, Sfx::Pcm>> &set) {
         size_t total = 0;
         for (auto &s : set) total += (s.second.samples.size() * 2 + AUDREN_MEMPOOL_ALIGNMENT - 1) & ~(size_t)(AUDREN_MEMPOOL_ALIGNMENT - 1);
         if (set.empty() || set.size() > (size_t)MAX_SOUNDS || total == 0) return false;
         pool = memalign(AUDREN_MEMPOOL_ALIGNMENT, total);
-        if (!pool) { ff7l::log("audio: no memory for the %zu-byte mempool", total); failed = true; return false; }
+        if (!pool) { ff7l::log("audio: no memory for the %zu-byte mempool", total); return false; }
         pool_sz = total;
         memset(pool, 0, pool_sz);
         size_t off = 0;
+        std::vector<int> rates;   // per voice slot (a skipped sound has none)
+        std::vector<const Sfx::Pcm *> src;
         for (auto &s : set) {
-            Voice &vo = v[nv];
+            Voice &vo = v[src.size()];
             vo = Voice();
             vo.id = s.first;
             vo.offset = off;
@@ -135,25 +181,26 @@ struct NxAudioPlayer::Impl {
             vo.frames = (int)(s.second.samples.size() / (size_t)s.second.channels);
             memcpy((char *)pool + off, s.second.samples.data(), vo.bytes);
             off += (vo.bytes + AUDREN_MEMPOOL_ALIGNMENT - 1) & ~(size_t)(AUDREN_MEMPOOL_ALIGNMENT - 1);
-            nv++;
+            src.push_back(&s.second);
         }
         armDCacheFlush(pool, pool_sz);
         mempool = audrvMemPoolAdd(&drv, pool, pool_sz);
         if (mempool < 0 || !audrvMemPoolAttach(&drv, mempool)) {
             ff7l::log("audio: mempool add/attach failed (id %d)", mempool);
-            release_pool();   // a mempool that was added is removed again; the memory is freed after the update
+            release_pool(false);   // nothing is lent if the add failed; if it was added, the order above
             return false;
         }
         if (!renderer) {
             const int sink = audrvDeviceSinkAdd(&drv, AUDREN_DEFAULT_DEVICE_NAME, 2, kSinkCh);
-            if (sink < 0) { ff7l::log("audio: audrvDeviceSinkAdd failed (%d)", sink); release_pool(); return false; }
+            if (sink < 0) { ff7l::log("audio: audrvDeviceSinkAdd failed (%d)", sink); release_pool(false); return false; }
         }
-        for (int i = 0; i < nv; i++) {
-            Voice &vo = v[i];
-            if (!audrvVoiceInit(&drv, i, vo.channels, PcmFormat_Int16, set[(size_t)i].second.rate)) {
-                ff7l::log("audio: audrvVoiceInit(%d ch, %d Hz) failed", vo.channels, set[(size_t)i].second.rate);
-                release_pool();
-                return false;
+        int made = 0;
+        for (size_t k = 0; k < src.size(); k++) {
+            Voice vo = v[k];
+            const int i = made;
+            if (!audrvVoiceInit(&drv, i, vo.channels, PcmFormat_Int16, src[k]->rate)) {
+                ff7l::log("audio: sound %d skipped: audrvVoiceInit(%d ch, %d Hz) failed", vo.id, vo.channels, src[k]->rate);
+                continue;
             }
             audrvVoiceSetDestinationMix(&drv, i, AUDREN_FINAL_MIX_ID);
             if (vo.channels == 1) {
@@ -170,34 +217,39 @@ struct NxAudioPlayer::Impl {
             vo.wb.size = vo.bytes;
             vo.wb.start_sample_offset = 0;
             vo.wb.end_sample_offset = vo.frames;
+            v[made++] = vo;
         }
+        nv = made;
         Result rc = audrvUpdate(&drv);   // the mempool and sink reach the renderer before it starts
         if (R_FAILED(rc)) ff7l::log("audio: audrvUpdate before start failed 0x%x", (unsigned)rc);
         if (!renderer) {
             rc = audrenStartAudioRenderer();
-            if (R_FAILED(rc)) { ff7l::log("audio: audrenStartAudioRenderer failed 0x%x", (unsigned)rc); release_pool(); return false; }
+            if (R_FAILED(rc)) { ff7l::log("audio: audrenStartAudioRenderer failed 0x%x", (unsigned)rc); release_pool(false); return false; }
             renderer = true;
         }
-        return true;
+        return nv > 0;
     }
+#endif
 };
 
+#ifdef __SWITCH__
 // Opens audren on first use, and rebuilds the pool when the bank is a new set (the mods changed)
 static bool ensure_open(NxAudioPlayer::Impl &im, const Sfx::Bank &bank) {
     if (im.failed) return false;
+    if (im.nv > 0 && im.stamp == bank.profile_stamp()) return true;   // no copy of the PCM unless a rebuild is due
     long long stamp = 0;
     auto set = bank.snapshot(&stamp);
     if (set.empty()) return false;
     if (im.nv > 0 && im.stamp == stamp) return true;
     if (!im.drv_open && !im.open_driver()) return false;
-    if (im.nv > 0) im.release_pool();   // a new set: the old pool back first
-    if (!im.build(set)) { if (!im.failed) im.failed = true; im.close_all(); return false; }
+    if (im.nv > 0) im.release_pool(false);   // a new set: the old pool back first (freed only if proven detached)
+    if (!im.build(set)) { im.failed = true; im.close_all(); return false; }
     im.stamp = stamp;
-    ff7l::log("audio: menu sounds ready (%zu sounds, mempool %zu bytes)", set.size(), im.pool_sz);
+    ff7l::log("audio: menu sounds ready (%d of %zu sounds, mempool %zu bytes)", im.nv, set.size(), im.pool_sz);
     return true;
 }
 
-static bool backend_play(NxAudioPlayer::Impl &im, int id, float pitch) {
+static bool backend_play(NxAudioPlayer::Impl &im, int id) {
     NxAudioPlayer::Impl::Voice *vo = im.voice_for(id);
     if (!vo) return false;
     const int idx = (int)(vo - im.v);
@@ -207,18 +259,14 @@ static bool backend_play(NxAudioPlayer::Impl &im, int id, float pitch) {
         audrvVoiceStop(&im.drv, idx);   // the same sound again: from the start
         audrvUpdate(&im.drv);
     }
-    audrvVoiceSetPitch(&im.drv, idx, pitch);
+    audrvVoiceSetPitch(&im.drv, idx, 1.0f);   // Sfx.java:83 plays at rate 1: borealis' random pitch is ignored
     if (!audrvVoiceAddWaveBuf(&im.drv, idx, &vo->wb)) return false;
     audrvVoiceStart(&im.drv, idx);
     return R_SUCCEEDED(audrvUpdate(&im.drv));
 }
-
 #else  // not the Switch: no audio behind it; the gating above it is what the Mac tests
-
-struct NxAudioPlayer::Impl {};
 static bool ensure_open(NxAudioPlayer::Impl &, const Sfx::Bank &) { return true; }
-static bool backend_play(NxAudioPlayer::Impl &, int, float) { return true; }
-
+static bool backend_play(NxAudioPlayer::Impl &, int) { return true; }
 #endif
 
 NxAudioPlayer::NxAudioPlayer(Sfx::Bank &bank) : bank_(bank), clock_(steady_ms), impl_(new Impl) {}
@@ -241,14 +289,25 @@ bool NxAudioPlayer::play(Sound s, float pitch) {
     if (closed_ || !enabled_ || !known(id)) return false;
     if (!bank_.allow(id, clock_())) return false;
     if (!ensure_open(*impl_, bank_)) return false;
-    return backend_play(*impl_, id, pitch);
+    (void)pitch;   // M2: always 1.0
+    return backend_play(*impl_, id);
 }
 
 void NxAudioPlayer::close() {
     if (closed_) return;
     closed_ = true;
-#ifdef __SWITCH__
     impl_->close_all();
-    ff7l::log("audio: closed: voices stopped, mempool detached, audrvClose, audrenExit, memory freed");
+#ifdef __SWITCH__
+    ff7l::log("audio: closed: voices stopped, update, mempool detached, update, removed, audrvClose, audrenExit, memory freed");
 #endif
 }
+
+void NxAudioPlayer::seed_for_tests(NxAudrenOps *ops, int voices, int mempool, void *pool) {
+    impl_->ops = ops;
+    impl_->audren = impl_->drv_open = true;
+    impl_->nv = voices;
+    impl_->mempool = mempool;
+    impl_->pool = pool;
+}
+
+void NxAudioPlayer::retire_pool_for_tests() { impl_->release_pool(false); }

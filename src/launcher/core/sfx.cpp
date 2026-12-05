@@ -21,6 +21,8 @@ namespace {
 
 const int ADAPT[16] = {230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230};   // :130
 constexpr size_t MAX_BYTES = 8u << 20;   // :145 (len > 8 << 20)
+constexpr uint32_t MIN_RATE = 8000, MAX_RATE = 192000;   // beyond the Java: no menu sound is outside this
+constexpr size_t MAX_LINE = 256;   // a config.toml line longer than this is skipped before std::regex sees it
 
 unsigned u16(const std::string &b, size_t p) { return (uint8_t)b[p] | ((unsigned)(uint8_t)b[p + 1] << 8); }
 uint32_t u32(const std::string &b, size_t p) { return u16(b, p) | ((uint32_t)u16(b, p + 2) << 16); }
@@ -45,7 +47,7 @@ bool decode_stock(const std::string &fmt, const std::string &dat, int id, Pcm &o
     const uint32_t rate = u32(f, p + 28);
     const unsigned align = u16(f, p + 36), cb = u16(f, p + 40);
     // (the Java's len is an int: a length with the top bit set is negative there, and over 8 MB here)
-    if (len == 0 || ch < 1 || ch > 2 || rate == 0 || rate > 0x7FFFFFFFu || len > MAX_BYTES) return false;
+    if (len == 0 || ch < 1 || ch > 2 || rate < MIN_RATE || rate > MAX_RATE || len > MAX_BYTES) return false;
     FILE *fp = std::fopen(dat.c_str(), "rb");
     if (!fp) return false;
     std::string data(len, '\0');
@@ -63,6 +65,7 @@ bool decode_stock(const std::string &fmt, const std::string &dat, int id, Pcm &o
         for (size_t i = 0; i < ncoef; i++) { c1[i] = s16(f, p + 46 + 4 * i); c2[i] = s16(f, p + 48 + 4 * i); }
         pcm = adpcm(reinterpret_cast<const uint8_t *>(data.data()), data.size(), (int)ch, (int)align, c1, c2);
     } else return false;
+    if (pcm.empty()) return false;   // nothing decoded (no coefficients, a short block, one byte of PCM)
     out.channels = (int)ch;
     out.rate = (int)rate;
     out.samples = std::move(pcm);
@@ -99,7 +102,8 @@ std::vector<int16_t> adpcm(const uint8_t *d, size_t n, int ch, int align, const 
                 if (out.size() < cap) out.push_back((int16_t)v);
                 s2[c] = s1[c];
                 s1[c] = (int)v;
-                // int in the Java (wraps); the int64 here is cut to 32 bits again, the same value
+                // the Java's int wraps in the multiply; the int64 here is cut to 32 bits afterwards: the same for any
+                // stream a real encoder makes, different only for hostile ones
                 delta[c] = (int32_t)(uint32_t)std::max<int64_t>(16, ((int64_t)ADAPT[nib] * delta[c]) >> 8);
             }
         }
@@ -126,6 +130,7 @@ std::map<int, std::string> mod_sounds(const std::string &profile, const std::str
             std::string l = text.substr(pos, nl - pos);
             pos = nl + 1;
             if (!l.empty() && l.back() == '\r') l.pop_back();
+            if (l.size() > MAX_LINE) continue;   // std::regex recurses per character: a hostile line could overflow a pool thread's stack
             std::smatch m;
             if (std::regex_search(l, m, SECTION)) {
                 if (!ff7l::jparse_int(m[1].str(), &section)) {   // NumberFormatException: the Java stopped reading
@@ -157,7 +162,7 @@ bool decode_ogg(const std::string &file, Pcm &out) {
     if (ov_fopen(file.c_str(), &vf) != 0) return false;   // (closes the file itself on failure)
     bool ok = false;
     const vorbis_info *vi = ov_info(&vf, -1);
-    if (vi && (vi->channels == 1 || vi->channels == 2) && vi->rate > 0) {
+    if (vi && (vi->channels == 1 || vi->channels == 2) && vi->rate >= (long)MIN_RATE && vi->rate <= (long)MAX_RATE) {
         const int ch = vi->channels, rate = (int)vi->rate;
         std::vector<int16_t> pcm;
         char buf[4096];

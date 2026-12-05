@@ -40,6 +40,7 @@ static std::string entry(uint32_t len, uint32_t off, unsigned tag, unsigned ch, 
     return e;
 }
 static std::string empty_entry() { return entry(0, 0, 0, 0, 0, 0, ""); }
+// the ADPCM extra: samples per block, the pair count, the pairs; padded to cbSize 32 (7 pairs: 2 + 2 + 28 bytes)
 static std::string coefs(std::initializer_list<std::pair<int, int>> c) {
     std::string x;
     le16(x, 4);   // samples per block
@@ -47,6 +48,7 @@ static std::string coefs(std::initializer_list<std::pair<int, int>> c) {
     for (auto &p : c) { le16(x, (unsigned)p.first & 0xFFFF); le16(x, (unsigned)p.second & 0xFFFF); }
     return x;
 }
+static std::string coefs7() { return coefs({{256, 0}, {512, -256}, {0, 0}, {192, 64}, {240, 0}, {460, -208}, {392, -232}}); }
 // the one ADPCM mono block of adpcm_ramp: predictor 0, delta 16, s1 = s2 = 0, nibbles all 1
 static std::string ramp_block() {
     std::string b;
@@ -89,8 +91,12 @@ static Stock make_stock(const TempDir &td) {
     Stock s;
     s.fmt = td.at("audio.fmt");
     s.dat = td.at("audio.dat");
-    put(s.fmt, entry(16, 0, 1, 1, 22050, 2, "") + empty_entry() + entry((uint32_t)blk.size(), 16, 2, 1, 11025, 11, coefs({{256, 0}})));
-    put(s.dat, pcm + blk);
+    // entry 4: PCM after an ADPCM entry with a cbSize of 32, so the walk must skip `+ cb` to reach it
+    std::string pcm2;
+    for (int i = 0; i < 4; i++) le16(pcm2, (unsigned)(1000 + i));
+    put(s.fmt, entry(16, 0, 1, 1, 22050, 2, "") + empty_entry() +
+               entry((uint32_t)blk.size(), 16, 2, 1, 11025, 11, coefs7()) + entry(8, 27, 1, 1, 8000, 2, ""));
+    put(s.dat, pcm + blk + pcm2);
     return s;
 }
 
@@ -103,7 +109,10 @@ TEST(fmt_walk) {
     CHECK_EQ(p.rate, 11025);
     CHECK(p.samples == (std::vector<int16_t>{0, 0, 16, 32, 48, 64, 80, 96, 112, 128}));
     CHECK(!Sfx::decode_stock(s.fmt, s.dat, 2, p));   // an empty slot
-    CHECK(!Sfx::decode_stock(s.fmt, s.dat, 4, p));   // past the end
+    CHECK(Sfx::decode_stock(s.fmt, s.dat, 4, p));    // after entry 3's 32 extra bytes
+    CHECK_EQ(p.rate, 8000);
+    CHECK(p.samples == (std::vector<int16_t>{1000, 1001, 1002, 1003}));
+    CHECK(!Sfx::decode_stock(s.fmt, s.dat, 5, p));   // past the end
     CHECK(!Sfx::decode_stock(s.fmt, s.dat, 0, p));
     CHECK(!Sfx::decode_stock(td.at("none.fmt"), s.dat, 1, p));
 }
@@ -129,6 +138,14 @@ TEST(rejects) {
     CHECK(!Sfx::decode_stock(td.at("big.fmt"), td.at("dat"), 1, p));
     put(td.at("short.fmt"), entry(16, 24, 1, 1, 22050, 2, ""));   // the data runs past the end of audio.dat
     CHECK(!Sfx::decode_stock(td.at("short.fmt"), td.at("dat"), 1, p));
+    put(td.at("rate1.fmt"), entry(16, 0, 1, 1, 7999, 2, ""));     // outside 8000..192000 Hz
+    CHECK(!Sfx::decode_stock(td.at("rate1.fmt"), td.at("dat"), 1, p));
+    put(td.at("rate2.fmt"), entry(16, 0, 1, 1, 192001, 2, ""));
+    CHECK(!Sfx::decode_stock(td.at("rate2.fmt"), td.at("dat"), 1, p));
+    put(td.at("one.fmt"), entry(1, 0, 1, 1, 22050, 2, ""));       // one byte of PCM: no samples
+    CHECK(!Sfx::decode_stock(td.at("one.fmt"), td.at("dat"), 1, p));
+    put(td.at("nocoef.fmt"), entry(11, 0, 2, 1, 22050, 11, coefs({})));   // ADPCM with no coefficients
+    CHECK(!Sfx::decode_stock(td.at("nocoef.fmt"), td.at("dat"), 1, p));
     put(td.at("tag.fmt"), entry(16, 0, 7, 1, 22050, 2, ""));      // a codec this does not know
     CHECK(!Sfx::decode_stock(td.at("tag.fmt"), td.at("dat"), 1, p));
 }
@@ -161,6 +178,12 @@ TEST(mod_sounds_config) {
     m = Sfx::mod_sounds(prof, td3.at("cache/modfiles"));
     CHECK_EQ(read_file(m[3]), "seven");
     CHECK_EQ(m.count(1), (size_t)0);
+    // a line over 256 characters is skipped (never reaches std::regex); the lines around it still count
+    TempDir td4;
+    prof = make_profile(td4, {{"sfx/config.toml", "[3]\n" + std::string(100000, ' ') + "shuffle = [ 9 ]\nsequential = [ 7 ]\n"},
+                              {"sfx/9.ogg", "nine"}, {"sfx/7.ogg", "seven"}});
+    m = Sfx::mod_sounds(prof, td4.at("cache/modfiles"));
+    CHECK_EQ(read_file(m[3]), "seven");
     // an empty profile name maps nothing; so does a profile that is not there
     CHECK(Sfx::mod_sounds("", td.at("cache/modfiles")).empty());
     CHECK(Sfx::mod_sounds(td.at("mods/none.xml"), td.at("cache/modfiles")).empty());
@@ -305,4 +328,88 @@ TEST(audio_player_gating) {
     CHECK(!pl.play(brls::SOUND_CLICK));               // closed: silent
     NxAudioPlayer never_opened(bank);
     never_opened.close();                             // never used: safe
+}
+
+// The teardown's order, through a recording stand-in for the audren calls (the Mac has none)
+struct Rec : NxAudrenOps {
+    std::vector<std::string> log;
+    bool update_ok = true, remove_ok = true;
+    int updates = 0;
+    void voice_stop(int v) override { log.push_back("stop" + std::to_string(v)); }
+    void voice_drop(int v) override { log.push_back("drop" + std::to_string(v)); }
+    bool update() override { log.push_back("update"); updates++; return update_ok || updates == 1; }   // only the one after the detach fails
+    bool pool_detach(int) override { log.push_back("detach"); return true; }
+    bool pool_remove(int) override { log.push_back("remove"); return remove_ok; }
+    void driver_close() override { log.push_back("audrvClose"); }
+    void audren_exit() override { log.push_back("audrenExit"); }
+    void free_mem(void *) override { log.push_back("free"); }
+};
+static std::string joined(const std::vector<std::string> &v) {
+    std::string o;
+    for (auto &s : v) o += (o.empty() ? "" : ",") + s;
+    return o;
+}
+
+TEST(teardown_order) {
+    Sfx::Bank bank;
+    int block;
+    Rec r;
+    {
+        NxAudioPlayer pl(bank);
+        pl.seed_for_tests(&r, 2, 5, &block);
+        pl.close();
+        pl.close();   // twice: nothing more
+    }
+    // stop voices, update, detach, update, remove, then close, exit, and the memory last
+    CHECK_EQ(joined(r.log), "stop0,stop1,update,detach,update,remove,drop0,drop1,audrvClose,audrenExit,free");
+}
+
+TEST(teardown_never_frees_before_exit) {
+    Sfx::Bank bank;
+    int block;
+    {   // the update after the detach failed: Remove is not even tried, the memory still goes last
+        Rec r; r.update_ok = false;
+        NxAudioPlayer pl(bank);
+        pl.seed_for_tests(&r, 1, 0, &block);
+        pl.close();
+        CHECK_EQ(joined(r.log), "stop0,update,detach,update,drop0,audrvClose,audrenExit,free");
+    }
+    {   // Remove refused: the same
+        Rec r; r.remove_ok = false;
+        NxAudioPlayer pl(bank);
+        pl.seed_for_tests(&r, 1, 0, &block);
+        pl.close();
+        CHECK_EQ(joined(r.log), "stop0,update,detach,update,remove,drop0,audrvClose,audrenExit,free");
+    }
+}
+
+TEST(rebuild_frees_only_when_detached) {
+    Sfx::Bank bank;
+    int block;
+    {   // Remove succeeded after the update: freed at once (audren stays open)
+        Rec r;
+        NxAudioPlayer pl(bank);
+        pl.seed_for_tests(&r, 1, 0, &block);
+        pl.retire_pool_for_tests();
+        CHECK_EQ(joined(r.log), "stop0,update,detach,update,remove,drop0,free");
+    }
+    {   // not proven detached: kept, and freed after audrenExit with the rest
+        Rec r; r.remove_ok = false;
+        NxAudioPlayer pl(bank);
+        pl.seed_for_tests(&r, 1, 0, &block);
+        pl.retire_pool_for_tests();
+        CHECK_EQ(joined(r.log), "stop0,update,detach,update,remove,drop0");
+        pl.close();
+        CHECK_EQ(r.log.back(), "free");
+        CHECK_EQ(r.log[r.log.size() - 2], "audrenExit");
+    }
+    {   // the update failed: the same
+        Rec r; r.update_ok = false;
+        NxAudioPlayer pl(bank);
+        pl.seed_for_tests(&r, 1, 0, &block);
+        pl.retire_pool_for_tests();
+        CHECK_EQ(joined(r.log), "stop0,update,detach,update,drop0");
+        pl.close();
+        CHECK_EQ(r.log.back(), "free");
+    }
 }
