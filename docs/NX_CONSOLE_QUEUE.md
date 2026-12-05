@@ -14,7 +14,7 @@ build covers it).
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
-Status: **open**. Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
+Status: **deferred: report a repeat; no dedicated run** (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
 abort (error 2168-0002) about 5 s after start, during the first logo movie. No pc is available on Switch 2.
 
 - **Build:** whatever is on the card (v2.0.10-180-g6c69616 or later); no special setup.

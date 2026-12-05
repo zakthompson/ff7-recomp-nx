@@ -246,7 +246,8 @@ dialog.
   Display settings (`1c4d5bc`, `15bc9d8`). `src/launcher/un7z.c` is kept for the launcher.
 
 **Open items (M4b or later):**
-- Q-M4b-1, first: the intermittent data abort during a logo movie (above). The movie fix's only boot-time code is the
+- Q-M4b-1, deferred to a polish round (Zak, 2026-12-04: it looks like a fluke; investigate only if it repeats, and
+  round 1 boots through the logos five times, which is enough to notice): the intermittent data abort during a logo movie (above). The movie fix's only boot-time code is the
   name record in prepare; this NRO is also the first from the refreshed manifests (stepped-phase bytes changed). With
   no pc, the leads are a race or an uninitialised read at movie start (FFmpeg frame threads, the Vulkan upload) and a
   repro on the Mac (`--ffmpeg` logo playback in a loop, ASan/TSan).
@@ -254,8 +255,6 @@ dialog.
   `ffnx_frame_skip_next` never skips during a movie, but the speed hack still scales FFNx's clock. Upstream
   (ff7-recomp-android `src/ffnx_port/boosters.cpp`) has the same code, so it likely has the same stutter: confirm there
   before fixing (Q-M4b-2 gathers the frame lines).
-- I3 (first M4b item): `bash tools/run_headless_mac.sh --ffmpeg --m3 savestate_movie` and `movie_quit` are in no
-  `nx_check` tier. Add them to `--full`, which needs the `headless-mac-ffnx-ffmpeg` build.
 - M1: `RECOMP_ICALL_AT(site, target_va)` (`src/host/portable_guest.h:84-87`) embeds Mac-collected shim VAs at 5 sites:
   0x00634342, 0x006E6913, 0x006E69E3, 0x006E6AAD, 0x0074BF6B. Harmless as shipped, because `FF7_CALLSITE_HOOKED`
   routes through `g_cs`. It is reached with `FF7_FFNX_HOOKS=0` (STOP: ICALL to unlifted VA, exit 90), with a full
