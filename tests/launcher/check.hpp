@@ -36,6 +36,11 @@ inline std::string show(const T &v) {
 }
 inline std::string show(const std::string &v) { return "\"" + v + "\""; }
 inline std::string show(const char *v) { return std::string("\"") + v + "\""; }
+inline std::string show(const std::vector<std::string> &v) {
+    std::string o = "[";
+    for (size_t i = 0; i < v.size(); i++) o += (i ? ", \"" : "\"") + v[i] + "\"";
+    return o + "]";
+}
 inline std::string show(bool v) { return v ? "true" : "false"; }
 
 inline void fail(const char *file, int line, const std::string &what) {

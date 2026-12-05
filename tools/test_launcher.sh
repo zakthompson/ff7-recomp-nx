@@ -15,7 +15,8 @@ CXX="${CXX:-clang++}"
 O="$ROOT/build/launcher-test"
 mkdir -p "$O/obj" "$O/tmp" "$O/bin"
 CORE="$ROOT/src/launcher/core"
-CORE_SRCS=(log.cpp cancel.cpp paths.cpp fsutil.cpp settings.cpp mod.cpp ffnx_options.cpp game_install.cpp env_file.cpp profile_xml.cpp)
+CORE_SRCS=(log.cpp cancel.cpp paths.cpp fsutil.cpp settings.cpp mod.cpp ffnx_options.cpp game_install.cpp env_file.cpp profile_xml.cpp
+          mod_info.cpp mod_library.cpp conflict_checker.cpp)
 INCS=(-I"$CORE" -I"$ROOT/src/mods" -I"$ROOT/src/launcher" -I"$ROOT/src/host" -I"$ROOT/src/nx" -I"$ROOT/tests/launcher"
       -I"$ROOT/external/borealis/library/include" -I"$ROOT/external/deps/pugixml/src")
 FLAGS=(-std=c++20 -O1 -g -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -58,11 +59,16 @@ for o in "${OBJS[@]}" "${TOBJS[@]}"; do printf '%s: %s\n' "$o" "${HDRS[*]// /\\ 
 make -s -f "$MK" -j "$JOBS" "${OBJS[@]}" "${TOBJS[@]}" CXX="$CXX" FLAGS="${FLAGS[*]} ${INCS[*]}" \
   || { echo "test_launcher: a compile failed" >&2; exit 1; }
 
+# generated test mods (tests/mods/make_test_mods.py: no game bytes), for the mod library's tests
+rm -rf "$O/data"
+"${PY:-python3}" -I "$ROOT/tests/mods/make_test_mods.py" "$O/data" >/dev/null
+
 total=0
 for i in "${!TESTS[@]}"; do
   n="$(basename "${TESTS[$i]}" .cpp)"
   "$CXX" "${FLAGS[@]}" "${TOBJS[$i]}" "${OBJS[@]}" "$O/obj/pugixml.o" ${LIBS[@]+"${LIBS[@]}"} -o "$O/bin/$n"
-  out="$(FF7L_TEST_TMP="$O/tmp" "$O/bin/$n")" || { echo "$out"; echo "test_launcher: $n FAILED" >&2; exit 1; }
+  # (src/mods is built without ASan: its std::vector code would trip ASan's container annotations when mixed with ours)
+  out="$(ASAN_OPTIONS=detect_container_overflow=0 FF7L_TEST_TMP="$O/tmp" FF7L_TEST_DATA="$O/data" "$O/bin/$n")" || { echo "$out"; echo "test_launcher: $n FAILED" >&2; exit 1; }
   echo "$out" | grep -v '^ok ' || true
   p="$(echo "$out" | sed -n 's/^ff7l_tests passed=\([0-9]*\) failed=0$/\1/p')"
   [ -n "$p" ] || { echo "$out"; echo "test_launcher: $n gave no summary" >&2; exit 1; }

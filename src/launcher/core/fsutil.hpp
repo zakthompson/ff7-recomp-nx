@@ -23,4 +23,6 @@ int64_t file_size(const std::string &path);  // -1 when absent
 uint64_t free_space(const std::string &path);   // M4b-R24; 0 when unknown
 void set_free_space_for_tests(std::function<uint64_t(const std::string &)> f);   // null restores the real one
 std::string lower_ascii(std::string s);
+std::string jtrim(const std::string &s);          // Java's String.trim(): every char <= ' '
+bool jparse_int(const std::string &s, int *out);   // Integer.parseInt: sign, digits, fits an int
 }  // namespace ff7l

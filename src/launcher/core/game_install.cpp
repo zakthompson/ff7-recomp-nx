@@ -14,12 +14,6 @@ const Language kLanguages[4] = {
 };
 
 namespace {
-std::string jtrim(const std::string &s) {   // Java's String.trim(): every char <= ' '
-    size_t a = 0, b = s.size();
-    while (a < b && (unsigned char)s[a] <= ' ') a++;
-    while (b > a && (unsigned char)s[b - 1] <= ' ') b--;
-    return s.substr(a, b - a);
-}
 bool is_digit(char c) { return c >= '0' && c <= '9'; }
 // NUMBER = -?\d+(\.\d+)? as a full match
 bool is_number(const std::string &t) {

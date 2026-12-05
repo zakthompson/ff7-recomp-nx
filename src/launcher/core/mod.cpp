@@ -7,28 +7,6 @@
 #include "fsutil.hpp"
 
 namespace ff7l {
-namespace {
-// Java's String.trim(): every char <= ' '
-std::string jtrim(const std::string &s) {
-    size_t a = 0, b = s.size();
-    while (a < b && (unsigned char)s[a] <= ' ') a++;
-    while (b > a && (unsigned char)s[b - 1] <= ' ') b--;
-    return s.substr(a, b - a);
-}
-// Integer.parseInt: optional sign, digits, fits an int; else NumberFormatException
-bool jparse_int(const std::string &s, int *out) {
-    size_t i = 0;
-    if (i < s.size() && (s[i] == '+' || s[i] == '-')) i++;
-    if (i == s.size()) return false;
-    for (size_t k = i; k < s.size(); k++)
-        if (s[k] < '0' || s[k] > '9') return false;
-    errno = 0;
-    long long v = std::strtoll(s.c_str(), nullptr, 10);
-    if (errno != 0 || v < -2147483648LL || v > 2147483647LL) return false;
-    *out = (int)v;
-    return true;
-}
-}  // namespace
 
 bool Mod::is_ui() const {   // :55 error == null && category != null && category.trim().equalsIgnoreCase("User Interface")
     return error.empty() && lower_ascii(jtrim(category)) == "user interface";

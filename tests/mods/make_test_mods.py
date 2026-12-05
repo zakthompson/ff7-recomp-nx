@@ -124,8 +124,61 @@ def make_animation_mods(root):
         '<Profile Language="en">\n  <Mod Path="anims.iro"/>\n  <Mod Path="low"/>\n</Profile>\n')
 
 
+LIB_ALPHA_XML = """<?xml version="1.0" encoding="utf-8"?>
+<ModInfo>
+  <ID>AAAAAAAA-1111-0000-0000-000000000001</ID>
+  <Name>Alpha Pack</Name>
+  <Author>Gen Erator</Author>
+  <Version>2.5</Version>
+  <Category>Gameplay</Category>
+  <Description>Two options and some settings.</Description>
+  <Link>https://example.invalid/alpha</Link>
+  <ConfigOption>
+    <Type>List</Type><Default>1</Default><ID>Look</ID><Name>Look</Name><Description>Which look. Beta Folder required.</Description>
+    <Option Value="1" Name="Plain" PreviewFile="preview\\one.png"/><Option Value="2" Name="Fancy" PreviewFile="preview\\two.png"/>
+  </ConfigOption>
+  <ConfigOption><Type>Bool</Type><Default>0</Default><ID>Extra</ID><Name>Extra</Name></ConfigOption>
+  <ModFolder Folder="base"/>
+  <FFNxConfig>
+    <external_music_path>music/alpha</external_music_path>
+    <anisotropic_level look="2" extra="1">4</anisotropic_level>
+  </FFNxConfig>
+  <Compatibility>
+    <Require ModID="CCCCCCCC-1111-0000-0000-000000000003">Needs the Gamma pack</Require>
+    <Forbid ModID="DDDDDDDD-1111-0000-0000-000000000004"></Forbid>
+    <Forbid ModID="EEEEEEEE-1111-0000-0000-000000000005">clashes with it</Forbid>
+  </Compatibility>
+  <OrderConstraints><Before>99999999-1111-0000-0000-000000000009</Before><After>FFFFFFFF-1111-0000-0000-000000000006</After></OrderConstraints>
+  <LoadLibrary>plugin.dll</LoadLibrary>
+</ModInfo>
+"""
+
+
+def make_library_mods(root):
+    """library/: mods for the launcher core's tests. alpha.iro (options with previews, FFNxConfig, Compatibility, order
+    constraints, an unsupported plugin) and beta_ui (a folder mod, category User Interface) both replace field/shared.bin
+    and sfx/1.ogg (beta above alpha wins); broken.iro is not an archive."""
+    os.makedirs(os.path.join(root, "beta_ui", "base", "field"), exist_ok=True)
+    os.makedirs(os.path.join(root, "beta_ui", "base", "sfx"), exist_ok=True)
+    write_iro(os.path.join(root, "alpha.iro"), [
+        ("mod.xml", 0, LIB_ALPHA_XML.encode("utf-8")),
+        ("preview\\one.png", 0, b"picture one"),
+        ("preview\\two.png", 0, b"picture two"),
+        ("base\\field\\shared.bin", 0, b"alpha shared"),
+        ("base\\sfx\\1.ogg", 0, b"alpha sound"),
+        ("base\\field\\only_alpha.bin", 0, b"only alpha"),
+    ])
+    open(os.path.join(root, "beta_ui", "mod.xml"), "w").write(
+        "<ModInfo><ID>BBBBBBBB-1111-0000-0000-000000000002</ID><Name>Beta Folder</Name><Category>User Interface</Category>"
+        '<ModFolder Folder="base"/></ModInfo>\n')
+    open(os.path.join(root, "beta_ui", "base", "field", "shared.bin"), "wb").write(b"beta shared")
+    open(os.path.join(root, "beta_ui", "base", "sfx", "1.ogg"), "wb").write(b"beta sound")
+    open(os.path.join(root, "broken.iro"), "wb").write(b"this is not an archive, just text of some length")
+
+
 def main():
     out = sys.argv[1]
+    make_library_mods(os.path.join(out, "library"))
     make_animation_mods(os.path.join(out, "anim"))
     os.makedirs(out, exist_ok=True)
     write_iro(os.path.join(out, "test.iro"), [

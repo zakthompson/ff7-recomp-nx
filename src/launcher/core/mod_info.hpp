@@ -1,0 +1,27 @@
+// mod_info.hpp: what a mod is, read with the game's own code (src/mods), as the Android launcher's native side did
+// (src/android/ff7_launcher_jni.cpp: nativeModInfo, nativeModFile, Sfx_nativeModFiles).
+#pragma once
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace ff7l {
+
+// The mod's info JSON: keys kind, hasModXml, files, id, name, author, version, category, description, link, options,
+// ffnx, requires, forbids, before, after, unsupported; or {"error": "..."}.
+std::string mod_json(const std::string &path);
+
+// One file from inside a mod (an IRO entry, or a file under a mod folder: "\" read as "/"), e.g. an option's preview
+// picture. False when it is not there, is empty, is larger than 32 MB, or the name is empty or has "..".
+bool read_mod_file(const std::string &mod_path, const std::string &name, std::vector<uint8_t> &out);
+
+// Where the game would read each of `rels` (paths relative to the game folder) with the profile's enabled mods: the
+// replacing file (an IRO entry is extracted into cache_dir), or "" where no mod replaces it.
+std::vector<std::string> mod_files(const std::string &profile, const std::string &cache_dir,
+                                   const std::vector<std::string> &rels);
+
+// The mod overlay is one global set (src/mods/mods.cpp): the conflict report and mod_files each load it, one at a time.
+std::mutex &overlay_mutex();
+
+}  // namespace ff7l

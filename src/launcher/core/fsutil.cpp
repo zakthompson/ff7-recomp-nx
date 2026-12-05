@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
@@ -174,4 +175,24 @@ std::string lower_ascii(std::string s) {
     return s;
 }
 
+
+std::string jtrim(const std::string &s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (unsigned char)s[a] <= ' ') a++;
+    while (b > a && (unsigned char)s[b - 1] <= ' ') b--;
+    return s.substr(a, b - a);
+}
+
+bool jparse_int(const std::string &s, int *out) {
+    size_t i = 0;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) i++;
+    if (i == s.size()) return false;
+    for (size_t k = i; k < s.size(); k++)
+        if (s[k] < '0' || s[k] > '9') return false;
+    errno = 0;
+    long long v = std::strtoll(s.c_str(), nullptr, 10);
+    if (errno != 0 || v < -2147483648LL || v > 2147483647LL) return false;
+    *out = (int)v;
+    return true;
+}
 }  // namespace ff7l
