@@ -59,7 +59,8 @@ All of this from a clean SD card on Switch 2, in two console rounds.
 - **The upstream C++ to lift:**
   - `src/android/ff7_launcher_jni.cpp` (`mod_json`, `nativeModFile`, `nativeConflicts`,
     `Sfx_nativeModFiles`);
-  - `src/android/mod_trim.cpp` (lines 1-410 are pure C++).
+  - `src/android/mod_trim.cpp` (lines 1-393 are the trimmer; `<jni.h>` at :16 and the JNI glue at :395-441
+    are dropped).
   Both at `upstream/main`.
 - **`docs/NX_NOTES.md`:**
   - "M4a", with its "Interfaces for M4b" and "Open items";
@@ -131,10 +132,10 @@ These are copied from design §5, plus the M4a constraints that still bind.
 | # | Ruling |
 |---|---|
 | M4b-R1 | **Pins.** Borealis is pinned the way every other toolkit here is: a `tools/setup.sh` REPOS entry, `borealis\|https://github.com/zakthompson/borealis.git\|6bd27895d190bf9ae1f34b9fc9da367c195f4edf\|patches/borealis`, cloned to `external/borealis`. SDL3 is a submodule of borealis, so it gets its own entry, `sdl3-brls\|https://github.com/XITRIX/SDL.git\|cca2894a6791954a1bbe5a5b502c6b6322535c58\|patches/sdl3-brls`, cloned to `external/sdl3-brls`. `external/deps/SDL3` is FFNx's header copy and stays. NanoVG-Vulkan is a plain tree inside borealis, so it needs no pin. Our borealis changes are `patches/borealis/nx-NNNN-*.patch`. Moonlight pins the same commit (6bd27895, "Switch: stop controller rumble at startup", one after 9d0453bd; same SDL3) as a git submodule; using setup.sh instead keeps one mechanism and its reset guard (`tests/nx/test_setup_guard.sh`). |
-| M4b-R2 | **The build.** Borealis is built with its own `library/CMakeLists.txt` (`add_subdirectory`), with `PLATFORM_SWITCH=ON`, `PLATFORM_SWITCH2=ON`, `USE_SDL3=ON` and `BOREALIS_USE_VULKAN=ON`, and with Moonlight's definitions `PLATFORM_SWITCH PLATFORM_SWITCH2 HAS_SOCKLEN_T=1` (LM D.7). Our `SDL3::SDL3` target is added first, so borealis skips its empty submodule path. `switch_wrapper.c` is not compiled: it is app-level in Moonlight, and its `userAppInit` would run in game mode too. The launcher is a build toggle, `-DFF7NX_LAUNCHER=brls\|stub` (default `brls`). `stub` keeps M4a's `nx_stub_launcher.c`; this is the toggle for the whole launcher change. |
+| M4b-R2 | **The build.** Borealis is built with its own `library/CMakeLists.txt` (`add_subdirectory`), with `PLATFORM_SWITCH=ON`, `PLATFORM_SWITCH2=ON`, `USE_SDL3=ON` and `BOREALIS_USE_VULKAN=ON`, and with Moonlight's definitions `PLATFORM_SWITCH PLATFORM_SWITCH2 HAS_SOCKLEN_T=1` (LM D.7). Our `SDL3::SDL3` target is added first, so borealis skips its empty submodule path. `switch_wrapper.c` is not compiled: it is app-level in Moonlight, and its `userAppInit` would run in game mode too. The launcher is a build toggle, `-DFF7NX_LAUNCHER=brls\|stub` (default `brls`). `stub` keeps M4a's `nx_stub_launcher.c`. The toggle covers the entry point and borealis; the core library (`ff7_launcher_core`, with curl, minizip, un7z) stays linked in both. |
 | M4b-R3 | **The SDL clash.** FFNx's SDL calls and the stubs in `src/ffnx_port/input_android.cpp` are renamed by compile definitions on the `ffnx` target (`SDL_PollEvent=ffnx_SDL_PollEvent`, and so on for every function the stubs define). This applies in every build, so the Mac and NX share one code path. The real SDL3 is then borealis' alone. A check asserts that no `SDL_*` symbol is defined in `libffnx.a`. No toggle: it is a link fix with no behaviour change. |
 | M4b-R4 | **Launcher-only services.** `src/launcher/nx_services.c` opens, in launcher mode only, exactly what `switch_wrapper.c:userAppInit` opens, in its order: `appletLockExit`, `socketInitialize` (default config, `num_bsd_sessions` 12 and `sb_efficiency` 8 as the wrapper's Application branch; not the UDP probe), `romfsInit`, `hidsysInitialize`, `inssInitialize`, `plInitialize(User)`, `setsysInitialize`, `setInitialize`, `psmInitialize`, `nifmInitialize(User)`, `lblInitialize`. It closes them in reverse order, with `appletUnlockExit` last. Game mode never calls it, so the game is unaffected (design §6.2). |
-| M4b-R5 | **Exit.** HOME→Close and Quit to hbmenu both end borealis' main loop: `appletMainLoop()` returns false (the exit lock is held, so the request is delivered), or `Application::quit()` is called. The shutdown order is: `ff7l::request_shutdown()` (every curl progress callback then aborts), then `DownloadQueue::shutdown()` (pause without writing `queue.paused`, cancel any unpack, join the worker), then `Sfx` and audren closed, then borealis' own `Application::exit()` (its pool and `Threading::stop`), then services closed. `nx_launcher_run` returns `NX_NEXT_NONE`, and `nx_main` calls `exit(0)`. `decide()` must log `all N thread(s) made have ended`; a launcher that reaches the `svcExitProcess` branch fails the round. |
+| M4b-R5 | **Exit.** HOME→Close and Quit to hbmenu both end borealis' main loop: `appletMainLoop()` returns false (the exit lock is held, so the request is delivered), or `Application::quit()` is called. The shutdown order is: `ff7l::request_shutdown()` (every curl progress callback then aborts), then `DownloadQueue::shutdown()` (pause without writing `queue.paused`, cancel any unpack, join the worker), then `Sfx` and audren closed, then borealis' own `Application::exit()` (its pool and `Threading::stop`), then `http::global_cleanup()` (curl's global state; `http::global_init()` runs on the main thread right after `nx_launcher_services_init`, since PL1 curl's global init opens ssl, csrng and nifm and is not thread-safe), then services closed. `nx_launcher_run` returns `NX_NEXT_NONE`, and `nx_main` calls `exit(0)`. `decide()` must log `all N thread(s) made have ended`; a launcher that reaches the `svcExitProcess` branch fails the round. |
 | M4b-R6 | **JSON and XML.** JSON is nlohmann/json, the single header borealis bundles (`external/borealis/library/include/borealis/extern/nlohmann/json.hpp`, MIT). The core and the UI include that one copy, so no second JSON library and no ODR risk; the Mac tests include the same file. XML is pugixml (`external/deps/pugixml`, already linked into the game) for catalogs, profiles and `mod.xml`. Borealis' tinyxml2 stays internal to borealis. |
 | M4b-R7 | **Paths.** `ff7l::Paths::root` is `sdmc:/ff7-recomp-nx`, which is Android's `files` (a temp folder in the tests). Existing: `game/`, `game/save/`, `savestates/`, `mods/`, `modcache/`, `config/`, `logs/`, `boosters.txt`, `quickboot.txt`, `modcache.txt`. New: `config/launcher.json`, `config/buttons.txt`, `catalogs/` (`subscriptions.json`, `<name>.xml`, `previews/`), `downloads/`, `profiles/` (`<name>.xml`, `active.txt`; not under `mods/`, ModLibrary.java:113), `cache/modfiles/` and `cache/sfx/` (Android's `getCacheDir()`), `modcache.stamps` and `save-trash/`. |
 | M4b-R8 | **`config/launcher.json`** is one flat JSON object whose keys are the Android pref keys, with their Android defaults (Task 3's table, each with its Java line). NX adds `pad_layout` (`"nintendo"`/`"xbox"`), `frameskip` (default true: Android's `perf != 2` with the default `perf` 1), `ffnx_extra` (an object of FFNx keys set last; for console tests) and `cache_app_version` as a string. FfnxOptions keys keep their `ffnx.` prefix (FfnxOptions.java PREFIX). Unknown keys survive a save. A missing file gives the defaults; there is no first-run import (design §6.3a). An unreadable or corrupt file is renamed `launcher.json.bad`, the defaults are used, and this is logged. A key of the wrong type reads as its default. |
@@ -152,11 +153,11 @@ These are copied from design §5, plus the M4a constraints that still bind.
 | M4b-R20 | **Engine files are written only at Play,** as Android does (design §6.3a). Settings changes go to `launcher.json` at once. |
 | M4b-R21 | **"Clear it when the game closes"** (`modcache_clear_on_close`, LauncherActivity.java:2457): Android clears the cache when the game process ends. On NX that becomes the next launcher start, when the setting is on. Only the game writes the cache, so the effect is the same. |
 | M4b-R22 | **The cache refresh** (LauncherActivity.java:2406-2448, upstream `562e903`) is keyed on the kit's version string (`FF7NX_VERSION`, stored in `cache_app_version`) instead of Android's `versionCode`. `modcache.stamps` sits at the root, beside `modcache/` (Android: `files/`). |
-| M4b-R23 | **Curl options** are restricted to names in PL1 curl 7.69.1's `curl.h`, which a test checks (`curl_options_in_pl1`). `CURLOPT_PROTOCOLS_STR` does not exist there, so the code uses `CURLOPT_PROTOCOLS`/`CURLOPT_REDIR_PROTOCOLS` = HTTP\|HTTPS. The Java's `HttpURLConnection` settings map to: user agent `FF7Recomp-Launcher` (ModDownloader.java:237-255), `FOLLOWLOCATION` with `MAXREDIRS` 8, `CONNECTTIMEOUT_MS` 20000, `LOW_SPEED_LIMIT` 1 over `LOW_SPEED_TIME` 60 (for the 60000 ms read timeout), `RESUME_FROM_LARGE` (for `Range: bytes=<from>-`), `VERIFYPEER` 1, `VERIFYHOST` 2 and `NOSIGNAL` 1. One addition: an in-memory cookie engine per handle (`COOKIEFILE ""`), because Google Drive's confirm step may set a `download_warning` cookie, and a second GDrive round would cost a console round. |
+| M4b-R23 | **Curl options** are restricted to names in PL1 curl 7.69.1's `curl.h`, which a test checks (`tests/launcher/test_curl_options_in_pl1.py`, with the 7.69.1 names vendored for machines without devkitPro). `CURLOPT_PROTOCOLS_STR` does not exist there, so the code uses `CURLOPT_PROTOCOLS`/`CURLOPT_REDIR_PROTOCOLS` = HTTP\|HTTPS. The Java's `HttpURLConnection` settings map to: user agent `FF7Recomp-Launcher` (ModDownloader.java:237-255), `FOLLOWLOCATION` with `MAXREDIRS` 8, `CONNECTTIMEOUT_MS` 20000, `LOW_SPEED_LIMIT` 1 over `LOW_SPEED_TIME` 60 (for the 60000 ms read timeout), `RESUME_FROM_LARGE` (for `Range: bytes=<from>-`), `VERIFYPEER` 1, `VERIFYHOST` 2 and `NOSIGNAL` 1. One addition: an in-memory cookie engine per handle (`COOKIEFILE ""`), because Google Drive's confirm step may set a `download_warning` cookie, and a second GDrive round would cost a console round. |
 | M4b-R24 | **Free space** is `statvfs(path)` first; when that fails or reports 0 blocks, `fsFsGetFreeSpace` on the SD filesystem (`fsdevGetDeviceFileSystem("sdmc")`). The Mac has `statvfs` only. |
 | M4b-R25 | **Threads.** Every launcher thread is cancellable through `ff7l::shutdown_requested()`: one `DownloadQueue` worker (`std::thread`, which passes the `pthread_create` wrap), and borealis' pool for catalog refresh, previews, the mod-info warm-up and the Sfx loader. A curl transfer polls the token in its `XFERINFOFUNCTION`; un7z polls `ff7_un7z_cancel`. |
-| M4b-R26 | **Search** ports ModCatalog.search (ModCatalog.java:343-355): every word must occur in name, author, category, tags or description. That is a superset of design §2.3's "name, author and tags". The Java is kept, so upstream stays diffable. |
-| M4b-R27 | **The Mod Trimmer's native part** is upstream `src/android/mod_trim.cpp:1-410`, copied to `src/launcher/core/mod_trim.cpp` with the JNI section dropped, `statvfs` going through `free_space` (M4b-R24) and the header comment kept. Its JSON result is unchanged. |
+| M4b-R26 | **Search** ports ModCatalog.search (ModCatalog.java:343-355): every word must occur in name, author, category, tags or description. The Java is kept, so upstream stays diffable. |
+| M4b-R27 | **The Mod Trimmer's native part** is upstream `src/android/mod_trim.cpp` lines 1-393, copied to `src/launcher/core/mod_trim.cpp`: `#include <jni.h>` (:16) and the JNI glue (:395-441: `to_options`, `str`, the exports) are dropped; `run_trim` moves out of the anonymous namespace (:34); `trim_progress`/`trim_cancel` are new accessors over its `g_done/g_total/g_cancel`; `statvfs` goes through `free_space` (M4b-R24). The file's own `read_file`/`is_dir`/`lower` helpers stay (diffability), not replaced by `fsutil`. The header comment is kept. Its JSON result is unchanged. |
 | M4b-R28 | **A Mac desktop build** of the launcher UI (design §8) gets one attempt in Task 14 Step 1: `tools/build_launcher_mac.sh`, borealis `PLATFORM_DESKTOP` with `USE_SDL3` and OpenGL, on the pinned sources with no new patches. If it builds, the pages are smoke-run on the Mac before round 2. It is not an `nx_check` step. If it fails, the result is recorded in NX_NOTES and the attempt is dropped. Switch-only calls in `ui/` (swkbd, audren, `svcGetInfo`, `envSetNextLoad`) sit behind `#ifdef __SWITCH__`, with logged desktop fallbacks. |
 | M4b-R29 | **The kit's romfs.** The kit gains `romfs/` (`kitformat.ROMFS = "romfs"`), copied from the `--game` build's romfs folder. It holds borealis' `resources/` (i18n, material icons, images) and `src/launcher/res/` (our XML and strings, and the catalog defaults as text). `kit_gate` scans it: no `.lgp`, no `ff7_en*`, no machine paths. The builder passes `--romfsdir=<kit>/romfs` to `elf2nro`. |
 | M4b-R30 | **Kit libraries.** Borealis, SDL3 and their static deps (`fmt`, `tweeny`, `yogacore`, `tinyxml2`) are built from the pinned source and harvested into `rt/` like every other build-dir input (`make_kit.harvest_link_args`). PL1 `libcurl.a`, `libz.a` and, new here, `libminizip.a` come from the player's devkitPro and are pinned by SHA-256 in `TOOLCHAIN` (M4a-R12 extended). |
@@ -207,12 +208,13 @@ named.
    `env_keeps_other_lines_crlf` (Task 4), `library_load_missing_mod_dropped` and
    `profiles_active_missing_default` (Task 5), and `button_map_invalid_identity` (Task 12).
 5. **An exit at any moment:**
-   - HOME→Close during a download, a 7z unpack, a catalog refresh, or with swkbd open;
+   - HOME→Close during a download, a 7z unpack, a catalog refresh, or at idle;
    - Quit to hbmenu with the queue paused.
 
    Every thread is joined, there is no `svcExitProcess`, and the queue comes back on the next start.
    Pinned by `cancel_token_aborts_curl` and `queue_shutdown_joins_mid_fetch` (Task 7),
-   `un7z_cancel_mid_block` (Task 8), and Q-M4b-4's HOME→Close rows (Task 18).
+   `un7z_cancel_mid_block` (Task 8), and Q-M4b-4's HOME→Close rows: during a download, during a 7z
+   unpack, and at idle (Task 18). A catalog refresh aborts through the same curl token as a download.
 
 ---
 
@@ -246,7 +248,8 @@ five times, which is enough to notice a repeat.
 **Files:**
 - Modify:
   - `tools/setup.sh`: the two REPOS entries of M4b-R1;
-  - `tests/nx/test_setup_guard.sh`: both entries parse, and the patch dirs exist;
+  - `tests/nx/test_setup_guard.sh`: both entries parse, and the patch dirs exist (each holds a `.gitkeep`,
+    which `patch_list` ignores since it reads only `*.patch`);
   - `cmake/ffnx.cmake`: the M4b-R3 renames;
   - `src/nx/CMakeLists.txt`:
     - the `FF7NX_LAUNCHER` option;
@@ -257,12 +260,14 @@ five times, which is enough to notice a repeat.
 - Create:
   - `cmake/borealis.cmake`: `ff7nx_add_borealis()` (M4b-R2), and `ff7nx_launcher_romfs(<dir>)`, which
     copies `external/borealis/resources` and `src/launcher/res`;
-  - `patches/borealis/` and `patches/sdl3-brls/`, empty;
+  - `patches/borealis/.gitkeep` and `patches/sdl3-brls/.gitkeep` (git tracks no empty folder);
   - `src/launcher/nx_services.c` and `.h` (M4b-R4);
-  - `src/launcher/nx_launcher_brls.cpp`: `nx_launcher_run` with the spike page, replaced in Task 14;
+  - `src/launcher/nx_launcher_brls.cpp`: `nx_launcher_run` with the spike page. The file stays the
+    `nx_launcher_run` home; Task 14 replaces the spike with a call to `ff7l_ui_run()`;
   - `src/launcher/res/xml/spike.xml`;
   - `tests/nx/test_sdl_names.sh`: `nm --defined-only` on `libffnx.a` (the Mac `headless-mac-ffnx` build,
-    or the NX build when given) prints no `SDL_` symbol.
+    or the NX build when given) prints no `SDL_` symbol. On the Mac it strips Mach-O's leading `_`
+    before matching.
 - Test: `test_setup_guard.sh`, `test_sdl_names.sh`, and the `--game` link.
 
 **Interfaces:**
@@ -272,7 +277,8 @@ five times, which is enough to notice a repeat.
     `appletUnlockExit`.
   - `nx_launcher_run()` keeps M4a's contract (`src/nx/nx_launcher.h`).
   - The CMake option `FF7NX_LAUNCHER` (`brls` or `stub`) and the function
-    `ff7nx_add_borealis(<target>)`, which links `borealis` and `SDL3::SDL3-static`.
+    `ff7nx_add_borealis(<target>)`, which links `borealis` and `SDL3::SDL3` (our alias of SDL3's static
+    build target, the name borealis' CMake links).
   - The romfs folder `${CMAKE_BINARY_DIR}/romfs`.
 - Consumes:
   - `nx_heap_log_usage()` (`src/nx/nx_heap.c`);
@@ -281,15 +287,17 @@ five times, which is enough to notice a repeat.
   - borealis `Application::init/createWindow/pushActivity/mainLoop/quit`,
     `ImeManager::openForText`, `Dialog`, `RecyclerFrame`, `BooleanCell`.
 
-- [ ] **Step 1: Pins.** Add both REPOS entries and run `bash tools/setup.sh`. Expected:
-  `borealis @ 6bd27895`, `sdl3-brls @ cca2894a6`. Then run `bash tests/nx/test_setup_guard.sh`.
-  Expected: PASS with the new entries.
+- [ ] **Step 1: Pins.** Extend `test_setup_guard.sh` first and run it: `bash tests/nx/test_setup_guard.sh`.
+  Expected: FAIL (no borealis or sdl3-brls entry, no patch dirs). Add both REPOS entries and the two
+  `.gitkeep` files, then run `bash tools/setup.sh`. Expected: `borealis @ 6bd27895`, `sdl3-brls @ cca2894a6`.
+  Then run `bash tests/nx/test_setup_guard.sh`. Expected: PASS with the new entries.
 - [ ] **Step 2: The SDL clash.** Write `test_sdl_names.sh` and run it on the current Mac FFNx build.
   Expected: FAIL, listing `SDL_PollEvent` and the other stubs. Add the renames to `cmake/ffnx.cmake`, one
   `NAME=ffnx_NAME` per function `input_android.cpp` defines (`SDL_SetHint`, `SDL_InitSubSystem`,
   `SDL_QuitSubSystem`, `SDL_AddGamepadMappingsFromFile`, `SDL_PollEvent`, `SDL_OpenGamepad`,
   `SDL_CloseGamepad`, `SDL_GetGamepadName`, `SDL_GetGamepadType`, `SDL_GetGamepadButton`,
-  `SDL_GetGamepadProperties`, `SDL_GetBooleanProperty`, `SDL_RumbleGamepad`, and the joystick stubs).
+  `SDL_GetGamepadProperties`, `SDL_GetBooleanProperty`, `SDL_RumbleGamepad`: the 13 `SDL_*` functions.
+  The `Joystick::` stubs are C++ members, not `SDL_*` symbols, and need no rename).
   Then run `bash tools/build_headless_mac.sh --ffnx && bash tests/nx/test_sdl_names.sh`. Expected: PASS.
   Then `bash tools/run_headless_mac.sh --ffnx`. Expected: PASS, so the game's input is unchanged.
 - [ ] **Step 3: Borealis into the build.** Write `cmake/borealis.cmake` and the services, then
@@ -361,12 +369,17 @@ five times, which is enough to notice a repeat.
     names the path;
   - `src/launcher/core/settings.hpp` and `.cpp` (`LauncherSettings`, M4b-R8);
   - `src/launcher/core/cancel.hpp` and `.cpp` (M4b-R25);
-  - `src/launcher/CMakeLists.txt`: the `ff7_launcher_core` STATIC library (C++20). The core files grow
-    task by task;
+  - `src/launcher/CMakeLists.txt`: the `ff7_launcher_core` STATIC library (C++20). Its sources are listed
+    task by task, and one function, `ff7l_link_deps(<target>)`, keeps the whole NX dependency list in one
+    place: PL1 `curl` (with libnx's `ssl`/`nifm`/`csrng` through libounce, as the bring-up NRO links it),
+    PL1 `minizip` and `z`, `src/launcher/un7z.c` with the `external/deps/lzma` sources, pugixml, and the
+    `ffnx_ogg`/`ffnx_vorbis` targets. Later tasks add to that function only; `tools/test_launcher.sh`
+    mirrors the list for the Mac;
   - `tools/test_launcher.sh`: Apple clang++ `-std=c++20 -O1 -g -Wall -Werror -fsanitize=address,undefined`.
-    It builds `tests/launcher/test_*.cpp` with the core sources, pugixml and the nlohmann header into
-    `build/launcher-test/`, runs each binary, and prints `test_launcher: N passed`. The core never touches
-    the guest window, so ASan is safe here;
+    It sources `tools/env.sh` and `tools/caps.sh` (background QoS), compiles and runs the test binaries
+    with at most `$FF7NX_JOBS` in parallel, builds `tests/launcher/test_*.cpp` with the core sources,
+    pugixml and the nlohmann header into `build/launcher-test/`, runs each binary, and prints
+    `test_launcher: N passed`. The core never touches the guest window, so ASan is safe here;
   - `tests/launcher/check.hpp`: `CHECK(c)`, `CHECK_EQ(a,b)` and `TEST(name)` (a static registry), and
     `ff7l_test::TempDir`, a fresh folder under `build/launcher-test/tmp` per test that is removed on
     success;
@@ -404,6 +417,7 @@ std::vector<std::string> list_dir(const std::string &dir);   // names, sorted, n
 int64_t mtime_ms(const std::string &path);           // -1 when absent
 int64_t file_size(const std::string &path);          // -1 when absent
 uint64_t free_space(const std::string &path);        // M4b-R24; 0 when unknown
+void set_free_space_for_tests(std::function<uint64_t(const std::string &)> f);   // null restores the real one
 std::string lower_ascii(std::string s);
 // cancel
 void request_shutdown();  bool shutdown_requested();   // process-wide, atomic
@@ -479,11 +493,13 @@ extern const SettingDefault kSettingDefaults[];  extern const size_t kSettingDef
   - `paths_layout`: each `Paths` getter on root `/r` gives the exact string of M4b-R7 (for example
     `config("launcher.json") == "/r/config/launcher.json"`);
   - `cancel_token`: `request_shutdown()` makes `shutdown_requested()` true, and the test reset clears it.
+  - `free_space_test_seam`: `set_free_space_for_tests` returning 10 MB makes `free_space("/x")` 10 MB;
+    `nullptr` restores the real value.
 - [ ] **Step 2:** Run `bash tools/test_launcher.sh`. Expected: FAIL (missing sources).
 - [ ] **Step 3: Implement.** `free_space` is M4b-R24; on NX it uses `fsFsGetFreeSpace` under
   `__SWITCH__`. The `.bad` rename uses `ff7_rename_replace`. The log lines go through a `ff7l::log(fmt,
   ...)` hook, which is `nx_logf` on NX and stderr on the Mac: `launcher: settings: <why>`.
-- [ ] **Step 4:** Run `bash tools/test_launcher.sh`. Expected: `test_launcher: 10 passed`. Then run
+- [ ] **Step 4:** Run `bash tools/test_launcher.sh`. Expected: `test_launcher: 11 passed`. Then run
   `bash tools/nx_check.sh --fast`. Expected: PASS, with the `test_launcher` step listed.
 - [ ] **Step 5:** Commit with the message "launcher: core library scaffolding: Paths, atomic writes,
   launcher.json (Android pref keys and defaults), Mac harness in nx_check --fast".
@@ -797,7 +813,7 @@ public:
     std::vector<const CatalogMod *> updates() const;
     std::vector<const CatalogMod *> search(const std::string &query, const std::string &category) const;  // :343-355 (M4b-R26)
     std::vector<const CatalogMod *> latest() const;          // newestFirst :338
-    std::vector<const CatalogMod *> installed() const;
+    std::vector<const CatalogMod *> installed() const;   // the Java's search(installedOnly) as its own list
     std::vector<std::pair<std::string, int>> category_counts() const;
     CatalogView view() const;
     static std::string date_key(const std::string &d);       // :332
@@ -814,6 +830,14 @@ public:
 };
 ```
 
+- [ ] **Step 0: Check the picture headers** in the pinned borealis tree:
+  `ls external/borealis/library/include/borealis/extern/nanovg/stb_image.h` and
+  `find external/borealis -name stb_image_write.h -not -path '*/glfw/*'`. Moonlight's checkout of the same
+  commit has `stb_image.h` there and `stb_image_write.h` only under glfw's unfetched submodule. Fallbacks:
+  without `stb_image.h`, `tools/fetch_deps.sh` fetches `stb_image.h` from nothings/stb at a commit pinned
+  in that script, into `external/deps/stb/`; without `stb_image_write.h`, `make_catalog.py` writes the test
+  PNG itself with Python's `zlib` and `struct` (no new dependency). Record which applies in the commit
+  message.
 - [ ] **Step 1: Write the failing tests** in `test_catalog.cpp`, over XML generated by
   `make_catalog.py`:
   - `parse_root_refused`: `<Foo/>` gives `"not a 7th Heaven catalog"`.
@@ -838,7 +862,8 @@ public:
   - `category_counts`: the counts add up to `mods.size()`.
   - `cache_name_rule`: `"Qhimm Catalog"` gives `Qhimm_Catalog.xml`.
   - `preview_file_name`: `file_for("abc")` ends in `17862.img`, Java's `"abc".hashCode()` in hex.
-  - `preview_decode_halves`: a generated 4000×16 PNG (stb_image_write) decodes to 1000×4. Halving:
+  - `preview_decode_halves`: a generated 4000×16 PNG (stb_image_write, or Step 0's fallback) decodes to
+    1000×4. Halving:
     4000/2 = 2000 is over 1600 and 4000/4 = 1000 is not, so the sample is 4. A 1600-wide picture is not
     scaled.
 - [ ] **Step 2:** Run `bash tools/test_launcher.sh`. Expected: FAIL.
@@ -846,6 +871,8 @@ public:
   nlohmann, written with `write_atomic`. Image decoding is `stb_image.h` from borealis' nanovg folder,
   with `STB_IMAGE_STATIC` and the implementation in `preview_cache.cpp`, so it clashes with nothing.
   Downscaling averages each sample block. The UI makes the texture with `nvgCreateImageRGBA` (Task 15).
+  `refresh` logs `launcher: catalog refresh: <n> catalogs, <m> mods`, and one
+  `launcher: catalog problem: <name: error>` line per problem (Q-M4b-4 reads them).
 - [ ] **Step 4:** Run `bash tools/test_launcher.sh`. Expected: PASS. Then `nx_check --fast`.
 - [ ] **Step 5:** Commit with the message "launcher: ModCatalog (subscriptions, 24 h cache, merge,
   search, latest/installed/updates, catalog_installed.json) and the preview cache".
@@ -855,15 +882,18 @@ public:
 **Files:**
 - Create:
   - `src/launcher/core/mod_downloader.hpp` and `.cpp`: `ModDownloader`, the network half
-    (ModDownloader.java:53-300, 459-490); Task 8 adds `place`;
+    (ModDownloader.java:53-300, 459-490). `place` is declared here and defined as a stub that throws
+    `DlError("unpacking comes in Task 8")` until Task 8, so `mod_downloader.cpp` links from this task on;
   - `src/launcher/core/http.hpp` and `.cpp`: one curl easy handle per transfer, with M4b-R23's options;
   - `src/launcher/core/download_queue.hpp` and `.cpp`: `DownloadQueue` (DownloadQueue.java);
   - `tests/launcher/http_fixture.py` (M4b-R16): started by the test binary through `popen`, it prints its
     port;
   - `tests/launcher/test_downloader.cpp` and `test_queue.cpp`;
-  - `tests/launcher/test_curl_opts.py`: pytest. It collects every `CURLOPT_*`/`CURLINFO_*` name in
-    `src/launcher/` and checks each against `$DEVKITPRO/portlibs/switch/include/curl/curl.h` (skipped
-    when `DEVKITPRO` is unset).
+  - `tests/launcher/test_curl_options_in_pl1.py` (M4b-R23): pytest. It collects every
+    `CURLOPT_*`/`CURLINFO_*` name in `src/launcher/` and checks each against
+    `$DEVKITPRO/portlibs/switch/include/curl/curl.h`. When that header is absent, it checks against a list
+    of the 7.69.1 option and info names vendored in the test (generated once from that header, with the
+    command in a comment), so it always asserts something.
 - Modify:
   - `tools/test_launcher.sh`: link the Mac's system `-lcurl`;
   - `tools/nx_check.sh`: add `tests/launcher` to the pytest step.
@@ -877,11 +907,14 @@ struct Transfer {                          // the UI reads it; the worker writes
     void update(const char *phase, long long have, long long total);   // p.update(...)
 };
 namespace http {                           // M4b-R23
+    bool global_init();                    // curl_global_init on the main thread, after the services (M4b-R5)
+    void global_cleanup();                 // after DownloadQueue::shutdown and Application::exit (M4b-R5)
     struct Response { long code = 0; std::string content_type, disposition, effective_url; };
     // body appended to `sink` (a file opened for append, or a string); resume_from > 0 sends the Range
     bool get(const std::string &url, long long resume_from, FILE *sink, std::string *body,
              Transfer *t, Response &r, std::string *err);
 }
+struct DlError : std::runtime_error { using std::runtime_error::runtime_error; };   // the Java's IOException
 class ModDownloader {
 public:
     static constexpr const char *CANCELLED = "cancelled", *PAUSED = "paused";
@@ -908,7 +941,11 @@ public:
     struct Item { std::string id; bool update = false; State state = State::QUEUED; std::string phase, error, file;
                   long long have = 0, total = 0; };
     using OnInstalled = std::function<void(const CatalogMod &, const std::string &file, bool was_update)>;
-    DownloadQueue(const Paths &p, ModCatalog &cat, ModDownloader &dl, OnInstalled done);
+    using Installer = std::function<ModDownloader::Result(const std::string &id, const std::string &base,
+                                                          const std::vector<std::string> &links,
+                                                          long long size, Transfer &t)>;
+    DownloadQueue(const Paths &p, ModCatalog &cat, ModDownloader &dl, OnInstalled done);   // binds dl.install
+    DownloadQueue(const Paths &p, ModCatalog &cat, Installer install, OnInstalled done);   // the tests' fake
     void restore();                                     // :110-142
     void add(const std::vector<const CatalogMod *> &mods, bool update);   // :169; resumes a paused queue
     void cancel(const std::string &id);                 // :189
@@ -919,6 +956,7 @@ public:
     std::vector<Item> snapshot() const;
     int percent() const;                                // :40
     void on_changed(std::function<void()> cb);          // coalesced to 100 ms
+    void set_clock_for_tests(std::function<long long()> now_ms);   // the coalescer's clock
     void shutdown();                                    // M4b-R5: pause (no queue.paused), cancel unpack, join
 };
 ```
@@ -958,14 +996,14 @@ public:
   - `gdrive_confirm_form`: `drive_confirm` on the fixture page gives the `/f/5000` URL with every input,
     and the fetch through it gives 5000 bytes.
   - `gdrive_quota_message`: exactly `"Google Drive: this file's download quota is used up for today; try later"`.
-  - `install_free_space_message`: with `free_space` stubbed at 10 MB and an expected 20 MB, exactly
+  - `install_free_space_message`: with `free_space` stubbed at 10 MB (`set_free_space_for_tests`) and an expected 20 MB, exactly
     `"Not enough free space: needs about 40 MB, 10 MB free"`.
   - `install_browser_link`: `"this mod's download needs a browser (mega.nz)"`.
   - `cancel_token_aborts_curl`: `request_shutdown()` during `/f/50000000` (the fixture throttled) ends the
     fetch within 1 s with `CANCELLED`.
   - `pause_keeps_part_cancel_deletes` (:118-124).
 
-  In `test_queue.cpp`, with a fake ModDownloader through a `std::function` seam so no network is used:
+  In `test_queue.cpp`, with a fake installer through the `Installer` constructor, so no network is used:
   - `queue_file_format`: `queue.txt` holds `id\tupdate` lines for QUEUED/RUNNING only, and is deleted
     when empty; `queue.paused` exists only while paused.
   - `queue_restore_resumes`: entries come back QUEUED; with `queue.paused` they stay paused.
@@ -977,7 +1015,8 @@ public:
     download. The base name is `in.file` minus `.iro` for an update, else `m.name`; the expected size is
     `m.size_kb * 1024`.
   - `queue_paused_requeued`: a PAUSED result puts the item back QUEUED.
-  - `queue_changed_coalesced`: 50 progress updates within 100 ms give at most 2 callbacks.
+  - `queue_changed_coalesced`: with a fake clock (`set_clock_for_tests`), 50 progress updates at the
+    same tick give 1 callback, and one more after the clock moves 100 ms gives a second.
   - `queue_shutdown_joins_mid_fetch`: `shutdown()` during a blocking fake fetch returns within 1 s.
     Afterwards no thread is running (a counter in the fake), and `queue.paused` was not written.
   - `sweep_removes_orphans` (:155): `*.unpack` and the `.part` of ids not queued are deleted.
@@ -990,8 +1029,14 @@ public:
   - `http::get` installs `XFERINFOFUNCTION` and returns an abort when `t->cancel` is set or
     `shutdown_requested()`.
   - The `.part` file is opened in append mode and fsync'd every 8 MB, so a power cut loses little.
+  - `http::global_init()`/`global_cleanup()` own `curl_global_init`/`curl_global_cleanup` (M4b-R5); the
+    tests call them once per binary.
+  - Log lines (Q-M4b-4 reads them): `restore()` logs `launcher: queue: restored <id> (resume from <bytes>)`
+    per item; each phase change logs `launcher: queue: <id> <phase>`; `fetch` logs
+    `launcher: fetch <id>: HTTP <code> from <bytes>` per request, so a resume shows `HTTP 206`.
 - [ ] **Step 4:** Run `bash tools/test_launcher.sh`, then `"$PY" -m pytest tests/launcher -q`. Expected:
-  PASS. Then `nx_check --fast`. Expected: PASS.
+  PASS. Then `bash tools/nx/build_switch2.sh --game`. Expected: it links with `ff7l_link_deps`. Then
+  `nx_check --fast`. Expected: PASS.
 - [ ] **Step 5:** Commit with the message "launcher: ModDownloader (resolve, curl fetch with resume,
   GDrive confirm, free space) and DownloadQueue (queue.txt/queue.paused, restore, sweep, one worker)".
 
@@ -1006,7 +1051,9 @@ public:
   - `tools/nx_workspace.sh`: `py7zr==0.22.0` (M4b-R16);
   - `tools/test_launcher.sh`: compile un7z (with `external/deps/lzma`) and minizip; link `-lz`.
 - Create:
-  - `src/launcher/core/unzip.hpp` and `.cpp`: `unzip_to(archive, outdir, err)` over minizip;
+  - `src/launcher/core/unzip.hpp` and `.cpp`: `zip_read_entries` (the one minizip read loop) and
+    `unzip_to(archive, outdir, err)` on top of it. Task 9's `PsxSaves::unzip` is a thin caller of the same
+    loop;
   - `src/launcher/core/uninstall.hpp` and `.cpp`;
   - `tests/launcher/make_archives.py`: zip and 7z fixtures from generated mods;
   - `tests/launcher/test_place.cpp`.
@@ -1017,9 +1064,22 @@ public:
 int  ff7_un7z(const char *archive, const char *outdir, char *err, size_t errlen);   /* 0 ok, -1 error */
 void ff7_un7z_cancel(void);
 void ff7_un7z_progress(unsigned long long *done, unsigned long long *total);
-#define FF7_UN7Z_HEAP_MAX (256u << 20)                                               /* M4b-R15 */
+#define FF7_UN7Z_HEAP_MAX (256u << 20)                                               /* M4b-R15, the default */
+void ff7_un7z_set_heap_max(size_t bytes);           /* runtime cap; 0 restores FF7_UN7Z_HEAP_MAX */
+/* weak hooks the core defines */
+unsigned long long ff7_un7z_free_space(const char *dir);                 /* forwards to ff7l::free_space */
+void ff7_un7z_on_open(unsigned long long dict_bytes, unsigned long long unpacked);  /* after SzArEx_Open */
 ```
 ```cpp
+struct ZipEntry { std::string path; bool dir; uint64_t size; };   // path with '\\' read as '/'
+// Calls `cb` for each entry in order; `read(buf, n)` inside `cb` streams that entry's bytes; `cb` returns
+// false to stop. Opens a path, or bytes in memory (Task 9).
+bool zip_read_entries(const std::string &path,
+                      const std::function<bool(const ZipEntry &, const std::function<long(void *, size_t)> &read)> &cb,
+                      std::string *err);
+bool zip_read_entries(const std::vector<uint8_t> &bytes, /* same callback */
+                      const std::function<bool(const ZipEntry &, const std::function<long(void *, size_t)> &read)> &cb,
+                      std::string *err);
 bool unzip_to(const std::string &zip, const std::string &outdir, Transfer *t, std::string *err);
 enum class Kind { NONE, IRO, ZIP, SEVENZ, RAR, HTML, OTHER };
 Kind sniff(const std::string &file);                          // 6 bytes (:306-344)
@@ -1055,9 +1115,10 @@ std::string cache_name(const std::string &file);              // LauncherActivit
   - `place_7z_multi_file_no_mmap`: a solid 7z of 20 files is split from `.7zblock0` by reads. The bytes
     are right, and no `.7zblock` is left.
   - `un7z_bcj_heap`: a BCJ+LZMA2 7z of 2 MB decodes through the heap path.
-  - `un7z_filter_over_cap_refused`: with `FF7_UN7Z_HEAP_MAX` overridden to 1 MB in the test build, that
-    archive gives `"this archive uses a filter the Switch cannot unpack (2 MB in one block)"`.
-  - `un7z_free_space_refused`: with `free_space` stubbed, the message is `"not enough free space: this mod
+  - `un7z_filter_over_cap_refused`: after `ff7_un7z_set_heap_max(1 << 20)`, that archive gives
+    `"this archive uses a filter the Switch cannot unpack (2 MB in one block)"`. The test then calls
+    `ff7_un7z_set_heap_max(0)`, and `un7z_bcj_heap` (run after it too) still passes.
+  - `un7z_free_space_refused`: with `free_space` stubbed (`set_free_space_for_tests`), the message is `"not enough free space: this mod
     unpacks to ..."`.
   - `un7z_cancel_mid_block`: `ff7_un7z_cancel()` from another thread ends it with `"cancelled"`, and
     nothing is left in `outdir`'s target.
@@ -1077,14 +1138,23 @@ std::string cache_name(const std::string &file);              // LauncherActivit
 - [ ] **Step 3: Implement.**
   - `un7z.c`: drop `<sys/mman.h>`. Streamed multi-file blocks are split by sequential reads of the temp
     file. A non-streamed block goes through `malloc(size)` when `size <= FF7_UN7Z_HEAP_MAX`, else the
-    refusal (M4b-R15). `statvfs` goes through a weak `ff7_un7z_free_space(const char*)` that the core
-    defines as `free_space` (M4b-R24). The free-space check stays `total + 64 MB`.
+    refusal (M4b-R15); the cap is a variable set by `ff7_un7z_set_heap_max`. `statvfs` goes through the
+    weak `ff7_un7z_free_space(const char*)`, which the core defines to forward to `ff7l::free_space`
+    (M4b-R24), test seam included. The free-space check stays `total + 64 MB`.
+  - `ff7_un7z_on_open` is called after `SzArEx_Open` with the largest LZMA/LZMA2 dictionary of the
+    archive's folders (from the coder properties) and the unpacked total. The core's definition logs
+    `launcher: un7z: dictionary <n> MB, unpacks to <m> MB` and calls `nx_heap_log_usage()` (under
+    `__SWITCH__`; nothing on the Mac). `place` calls it again when `ff7_un7z` returns.
+    Q-M4b-4 reads these lines.
   - `place` unpacks to `downloads/<base>.unpack`, then follows the Java's choice order. It places through
-    `.old` for both kinds (M4b-R14), and the failure message is `"cannot move the mod folder into place"`.
+    `.old` for both kinds (M4b-R14). The failure messages are the Java's: a folder gives
+    `"cannot move the mod folder into place"` (:339), an `.iro` `"cannot move the mod into the mod folder"`
+    (:367).
   - The `.installing` marker is created before `place` and deleted after it, success or not
     (:114-131). So only a process that dies mid-unpack leaves it.
 - [ ] **Step 4:** Run `bash tools/test_launcher.sh`. Expected: PASS. Then
-  `grep -c mmap src/launcher/un7z.c`. Expected: 0 outside comments. Then `nx_check --fast`.
+  `grep -v '^\s*\(//\|\*\)' src/launcher/un7z.c | grep -c 'mmap\|sys/mman'`. Expected: 0. Then
+  `bash tools/nx/build_switch2.sh --game`. Expected: it links. Then `nx_check --fast`.
 - [ ] **Step 5:** Commit with the message "launcher: sniff/place/unpack (.iro, zip via minizip, 7z via
   un7z off mmap), .old placement for archives and folders, uninstall with its caches".
 
@@ -1130,7 +1200,8 @@ namespace PsxSaves {
     bool slot_used(const uint8_t *pc, int slot);
     uint16_t crc(const uint8_t *b, size_t slot_start);         // CRC-16/CCITT over 4..SLOT, inverted
     Result import_any(const std::vector<uint8_t> &data, const std::string &save_dir);   // throws ImportError(msg)
-    std::vector<Entry> unzip(const std::vector<uint8_t> &zip);  // :56-78
+    std::vector<Entry> unzip(const std::vector<uint8_t> &zip);  // :56-78; a thin caller of zip_read_entries
+                                                                // (Task 8) keeping its 64-entry / 1 MB caps
     bool save_name(const std::string &name);                    // :81-86
     std::vector<Result> import_file(const std::string &path, const std::string &save_dir, std::vector<std::string> *errors);
 }
@@ -1155,7 +1226,7 @@ std::vector<BrowseEntry> browse(const std::string &dir);       // folders first,
   - `psx_crc_empty_slot`: `crc` of an all-zero slot is `0x4D1D`, the value `slot_used` treats as empty.
   - `psx_import_card`: a raw 128 KiB card (`MC` at 0) with frame 1 at 0x80 set to `0x51`, the name
     `BASCUS-94163FF7-S01` at 0x8A, and a nonzero slot at block 1 + 0x200. The result is `saves 1`,
-    `game_number 1`, and a file of 65145 bytes starting `71 73 27 06`, with `pc[5] == 0x01`, bit 2 of
+    `game_number 1`, and a file of `PC_SIZE` (65109) bytes starting `71 73 27 06`, with `pc[5] == 0x01`, bit 2 of
     slot byte 0x10DA cleared, and the slot's first two bytes equal to `crc(pc, 9)`.
   - `psx_import_card_wrappers`: the same card at offsets 0x0F40 (`.gme`), 0x80 (`.vmp`) and 0x40 (VGS).
   - `psx_import_unknown_region_skipped`: region `12345` gives
@@ -1261,7 +1332,7 @@ public:
 
 **Files:**
 - Create:
-  - `src/launcher/core/mod_trim.cpp` and `.hpp` (M4b-R27, from upstream `c5209b6`'s `mod_trim.cpp:1-410`);
+  - `src/launcher/core/mod_trim.cpp` and `.hpp` (M4b-R27, from upstream `c5209b6`'s `mod_trim.cpp:1-393`);
   - `src/launcher/core/mod_trimmer.hpp` and `.cpp`: `ModTrimmer` (ModTrimmer.java);
   - `src/launcher/core/cache_refresh.hpp` and `.cpp` (LauncherActivity.java:2336-2457, upstream
     `562e903`);
@@ -1284,7 +1355,6 @@ namespace ModTrimmer {                                   // mods/trimmed.json
     std::string size(long long b);                                                              // :108-112 (decimal)
 }
 namespace CacheRefresh {
-    std::string cache_name(const std::string &file);                                            // :2324 (Task 8's)
     void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const std::string &kit_version);  // :2406-2448
     long long cache_bytes(const Paths &p);                  // modcache/ + cache/modfiles/
     void clear(const Paths &p);                             // "Clear the mod cache"
@@ -1314,10 +1384,11 @@ namespace CacheRefresh {
     nothing is cleared.
   - `clear_on_start`: with `modcache_clear_on_close=true`, `modcache/` is emptied at start.
 - [ ] **Step 2:** Run `bash tools/test_launcher.sh`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Copy upstream's `mod_trim.cpp:1-410` with
-  `git -C ~/repos/ff7-recomp-nx show upstream/main:src/android/mod_trim.cpp`, then drop the JNI and
-  route free space through M4b-R24. Its includes of `src/mods` stay. Port `CacheRefresh` line for line
-  (M4b-R22).
+- [ ] **Step 3: Implement.** Copy upstream's `mod_trim.cpp:1-393` with
+  `git -C ~/repos/ff7-recomp-nx show upstream/main:src/android/mod_trim.cpp`, then apply M4b-R27: drop
+  `<jni.h>` and :395-441, move `run_trim` out of the anonymous namespace, add `trim_progress` and
+  `trim_cancel`, and route free space through M4b-R24. Its includes of `src/mods` stay. Port `CacheRefresh` line for line
+  (M4b-R22); its cache keys come from Task 8's `ff7l::cache_name`.
 - [ ] **Step 4:** Run `bash tools/test_launcher.sh`. Expected: PASS. Then `nx_check --fast`.
 - [ ] **Step 5:** Commit with the message "launcher: Mod Trimmer (c5209b6, native part in
   src/launcher) and the mod cache refresh keyed on the kit version (562e903)".
@@ -1402,9 +1473,12 @@ extern const char *const kButtonNames[10];   // NX labels: A B X Y L R ZL ZR Min
 - Modify:
   - `builder/ff7nx/kitformat.py`: `ROMFS = "romfs"` (M4b-R29);
   - `tools/nx/make_kit.py`:
-    - `REQUIRED_RT`: swap `nx_stub_launcher.o` for `nx_launcher_brls.o`, and add `libff7_launcher_core.a`,
-      `libborealis.a`, `libSDL3.a`, `libfmt.a`, `libtweeny.a`, `libyogacore.a` and `libtinyxml2.a`, as
-      the `--game` link names them (M4b-R30);
+    - `REQUIRED_RT` (M4b-R2, M4b-R30): `libff7_launcher_core.a` is always required, since the core stays
+      linked in both launcher modes. The entry depends on the build's `FF7NX_LAUNCHER`, read from the
+      link line: a `brls` build requires `nx_launcher_brls.o`, `nx_services.o`, `libborealis.a`,
+      `libSDL3.a`, `libfmt.a`, `libtweeny.a`, `libyogacore.a` and `libtinyxml2.a` (Task 14 adds
+      `libff7_launcher_ui.a`); a `stub` build requires `nx_stub_launcher.o` and none of the borealis
+      archives. A link line naming neither entry object is refused;
     - `PINS` gains `portlibs/switch/lib/libminizip.a`; `LINKED_PINS` gains `"minizip"` and `"curl"`;
     - `PACKAGES`: the package that owns `libminizip.a` (`pacman -Qo`);
     - the build's `romfs/` copied into the kit, and its files listed in the MANIFEST;
@@ -1415,6 +1489,7 @@ extern const char *const kButtonNames[10];   // NX labels: A B X Y L R ZL ZR Min
   - `tools/nx/builder_e2e.sh`: assert that the NRO holds a romfs (`nro_has_romfs`: the NRO header's asset
     section, `ASET`, with a non-zero romfs size);
   - `tests/builder/test_kit.py` and `tests/nx/test_make_kit.py`, `tests/nx/test_kit_gate.py`;
+  - `tests/builder/test_stage.py`: design §4's anti-goal (the builder never writes the launcher's files);
   - a new link test, `tests/builder/test_link.py`.
 - Test: the pytest files above, `bash tools/nx/build_kit.sh --allow-dirty` and `bash tools/nx/builder_e2e.sh`.
 
@@ -1427,8 +1502,9 @@ extern const char *const kButtonNames[10];   // NX labels: A B X Y L R ZL ZR Min
 - [ ] **Step 1: Write the failing tests:**
   - `test_make_kit.py::test_romfs_packed`: a fake build with `romfs/xml/a.xml` packs to `romfs/xml/a.xml`
     in the MANIFEST.
-  - `test_make_kit.py::test_required_rt_launcher`: a link line without `libborealis.a` is refused, naming
-    it.
+  - `test_make_kit.py::test_required_rt_launcher`: a `brls` link line without `libborealis.a` is refused,
+    naming it; a `stub` link line (`nx_stub_launcher.o`, no borealis archives) is accepted; either without
+    `libff7_launcher_core.a` is refused; a line with neither entry object is refused.
   - `test_make_kit.py::test_minizip_pinned`: `TOOLCHAIN` has the `libminizip.a` sha256.
   - `test_kit_gate.py::test_romfs_lgp_refused`: a `romfs/x.lgp` is refused.
   - `test_kit_gate.py::test_romfs_machine_path_refused`: a romfs file containing `/Users/` is refused.
@@ -1436,6 +1512,9 @@ extern const char *const kButtonNames[10];   // NX labels: A B X Y L R ZL ZR Min
   - `test_link.py::test_elf2nro_romfsdir`: with a kit romfs, the `elf2nro` argv ends with
     `--romfsdir=<kit>/romfs`; without one, it has no such argument.
   - `test_kit.py::test_romfs_manifest_checked`: a changed romfs file fails the open, exit 3.
+  - `test_stage.py::test_launcher_files_never_staged`: after a staging run (with and without test mods),
+    neither `sd/` nor `sd-seed/` holds `ff7-recomp-nx/config/launcher.json`, `catalogs/`, `profiles/` or
+    `downloads/`.
 - [ ] **Step 2:** Run `"$PY" -m pytest tests/nx tests/builder -q`. Expected: FAIL in those tests.
 - [ ] **Step 3: Implement.** `harvest_link_args` already maps build-dir inputs to `@KIT@/rt/<name>`.
   Check that borealis' and SDL3's archives arrive by that route. Any `-L` under `external/` gets the
@@ -1458,15 +1537,20 @@ Start only after Q-M4b-3 has passed (M4b-R17).
   - `src/launcher/core/play.hpp` and `.cpp`: `LauncherActivity.play` (:3415-3466) and its helpers;
   - `src/launcher/core/settings_rows.hpp` and `.cpp`: the Settings table (design §2.5), titles and
     details copied from the Java;
-  - `src/launcher/ui/app.cpp`: `nx_launcher_run`, replacing the spike. It does: services, then
-    `Application::init`, then the core objects, then the `TabFrame`, then the main loop, then the
-    shutdown (M4b-R5);
+  - `src/launcher/ui/app.cpp`: `nx_next ff7l_ui_run(void)`. It does: `http::global_init()`, then
+    `Application::init`, then the core objects, then the `TabFrame` (its tabs from one table,
+    `kTabs[]`, which Tasks 15 and 16 extend), then the main loop, then the shutdown (M4b-R5);
+  - the `ff7_launcher_ui` STATIC library in `src/launcher/CMakeLists.txt` (`app.cpp` and the tab files);
   - `src/launcher/ui/home_tab.cpp`, `game_files_tab.cpp` and `settings_tab.cpp`, and `ui_util.hpp`
     (`run_bg(fn, done)` = `brls::async` + `brls::sync`; `toast(text)`; `confirm(text, yes)`);
   - `src/launcher/res/xml/*.xml` and `res/i18n/en-US/launcher.json`;
   - `tools/build_launcher_mac.sh` (M4b-R28, one attempt);
   - `tests/launcher/test_play.cpp`.
-- Delete: the spike's page (`src/launcher/res/xml/spike.xml` and its code).
+- Modify:
+  - `src/launcher/nx_launcher_brls.cpp`: stays the `nx_launcher_run` file. It opens the services, calls
+    `ff7l_ui_run()`, closes the services and returns the result;
+  - `tools/nx/make_kit.py`: `REQUIRED_RT` for a `brls` build adds `libff7_launcher_ui.a` (Task 13).
+- Delete: the spike's page (`src/launcher/res/xml/spike.xml` and its code in `nx_launcher_brls.cpp`).
 
 **Interfaces (produced):**
 ```cpp
@@ -1489,10 +1573,12 @@ const std::vector<SettingsRow> &settings_rows();
 ```
 
 - [ ] **Step 1: Mac desktop attempt (M4b-R28).** Write `tools/build_launcher_mac.sh`: borealis
-  `PLATFORM_DESKTOP=ON`, `USE_SDL3=ON`, OpenGL, our SDL3 pin, `src/launcher/ui` and core. It takes
-  `--root <dir>` for `Paths::root`. One attempt.
+  `PLATFORM_DESKTOP=ON`, `USE_SDL3=ON`, OpenGL, our SDL3 pin, `src/launcher/ui` and core. It sources
+  `tools/env.sh` and `tools/caps.sh` and builds with at most `$FF7NX_JOBS` jobs. It takes `--root <dir>`
+  for `Paths::root`. One attempt.
   - If it builds, add a smoke mode, `FF7L_SMOKE=1` (desktop only): it opens each tab in turn, runs each
-    page's refresh against `http_fixture.py`'s catalog, logs `smoke: <tab> ok`, and quits with 0. Use it
+    page's refresh against `http_fixture.py`'s catalog, logs `smoke: <tab> ok`, and quits with 0. A tab
+    whose refresh returns an error logs `smoke: <tab> FAIL: <error>`, and the run exits non-zero. Use it
     in Steps 6, and in Tasks 15 and 16.
   - If it does not build, record the error in NX_NOTES and go on. The pages are then checked by the
     `--game` build and round 2.
@@ -1501,6 +1587,8 @@ const std::vector<SettingsRow> &settings_rows();
     `game/FFNx.toml`, `boosters.txt`, `modcache.txt` (`limit_mb=0\n`), `config/env.txt`
     (`FF7_BATTLE30=0`, `FF7NX_PAD_LAYOUT=nintendo`) and `mods/profile.xml` (`Language="en"`). It writes
     `game/lighting/config.toml` when `FFNx.lighting.toml` exists, and no `quickboot.txt`.
+    `config/buttons.txt` is absent for the identity `button_map` and holds `map=1,0,2,...` for an A/B
+    swap (Task 12's `write_button_map`).
   - `play_override_resume`: the override `"resume 3"` writes exactly that; `""` with
     `quickboot="newgame"` writes `newgame`.
   - `play_fps5_battle30`: fps 5 gives `ff7_fps_limiter = 3` and `FF7_BATTLE30=1`.
@@ -1530,7 +1618,8 @@ const std::vector<SettingsRow> &settings_rows();
 - [ ] **Step 4: Implement the core,** then the pages:
   - **Home:**
     - Play, and Continue (override `"continue"`);
-    - the start option (a `SelectorCell` over the four quickboot values, :2296);
+    - the start option (a `SelectorCell` over the Java's four quickboot values, :2290-2296: Normal
+      (`""`, none), `newgame`, `continue`, `resume`; design §2.1 names the three that write a file);
     - the kit version;
     - a line for the download queue's progress;
     - "Quit to hbmenu". `+` also quits.
@@ -1545,7 +1634,8 @@ const std::vector<SettingsRow> &settings_rows();
   - **Play:**
     1. When the queue is running, confirm: "Downloads pause now and continue when you come back to the
        launcher."
-    2. `write_engine_files`. On failure, a toast with the error, and no relaunch.
+    2. `write_engine_files`, which includes `write_button_map(paths, s.get_string("button_map"), err)`
+       (Task 12). On failure, a toast with the error, and no relaunch.
     3. The shutdown (M4b-R5).
     4. Return `NX_NEXT_PLAY`.
   - **At start:**
@@ -1554,7 +1644,8 @@ const std::vector<SettingsRow> &settings_rows();
     - `DownloadQueue::restore`;
     - the Sfx bank on the pool.
 - [ ] **Step 5:** Run `bash tools/test_launcher.sh`. Expected: PASS. Then `bash tools/nx/build_switch2.sh
-  --game`. Expected: it links.
+  --game`. Expected: it links, with the launcher's dependencies coming only from `ff7l_link_deps`
+  (Task 3), now that the UI references them.
 - [ ] **Step 6:** If the desktop build exists, run
   `FF7L_SMOKE=1 build/launcher-mac/ff7-launcher --root <tmp>`. Expected: `smoke: home ok`,
   `smoke: game_files ok` and `smoke: settings ok`, exit 0. Then `nx_check --fast`.
@@ -1575,6 +1666,9 @@ const std::vector<SettingsRow> &settings_rows();
   - `src/launcher/core/install_plan.hpp` and `.cpp`: `add_with_requirements` and the batch choice of
     `installMods` (LauncherActivity.java:1596-1647);
   - `tests/launcher/test_install_plan.cpp`.
+- Modify:
+  - `src/launcher/ui/app.cpp`: register the Get mods and Mods tabs in `kTabs[]`;
+  - `src/launcher/CMakeLists.txt`: the new sources in `ff7_launcher_ui` and `ff7_launcher_core`.
 
 **Interfaces (produced):**
 ```cpp
@@ -1592,13 +1686,14 @@ std::string link_kind_message(const CatalogMod &m);   // "" when some link resol
   - `installed_requirement_skipped`: a requirement that is already installed is not queued.
   - `batch_skips_installed_and_pending`: an installed mod with no update, and a mod already in the queue,
     are dropped.
-  - `link_kind_message`: a mod with only `iros://mega/...` links gives the browser message.
+  - `link_kind_message`: a mod with only `iros://mega/...` links gives the browser message. The Java's
+    text stands; design §2.3's quoted "can't be downloaded here" is descriptive.
 - [ ] **Step 2:** Run `bash tools/test_launcher.sh`. Expected: FAIL. Then implement `install_plan`.
   Expected: PASS.
 - [ ] **Step 3: Implement the pages.**
   - **Get mods:**
-    - catalog refresh on the pool at the page's first show (`refresh(false)`), plus a "Refresh" action
-      (`refresh(true)`);
+    - catalog refresh on the pool at the page's first show (`refresh(false, now_ms)`), plus a "Refresh"
+      action (`refresh(true, now_ms)`);
     - the problems line shows the `name: error` lines;
     - search opens swkbd (`ImeManager::openForText`), and the result list follows M4b-R26.
   - **The mod page:**
@@ -1642,7 +1737,9 @@ std::string link_kind_message(const CatalogMod &m);   // "" when some link resol
     A picked file goes to `PsxSaves::import_file`, and the result toasts as "Imported N save(s) as Save M"
     or the error text.
 - Modify:
-  - `src/launcher/ui/app.cpp`: install `NxAudioPlayer` through `setAudioPlayer` (the borealis
+  - `src/launcher/CMakeLists.txt`: the two new sources in `ff7_launcher_ui`;
+  - `src/launcher/ui/app.cpp`: register the Save states and saves tab in `kTabs[]`; install
+    `NxAudioPlayer` through `setAudioPlayer` (the borealis
     `nx-0001` patch); follow `menu_sounds` live; reload the bank when `ModLibrary`'s profile stamp
     changes (Sfx.java:44, LauncherActivity.java:225-235);
   - `src/launcher/core/sfx.cpp`: a `UiSound` mapping used by `NxAudioPlayer` (Task 10's `id_for`).
@@ -1743,29 +1840,38 @@ tests in the same commit.
         press HOME and Close. Start again: Downloads shows it continuing from about 30 %, not 0. Let it
         finish if it is a `.7z` under 1 GB (this measures the memory during a 7z unpack); otherwise
         cancel it.
-    11. **Save import:** Save states and saves → Import → `sdmc:/ff7-import/` → the save file. The toast
+    11. **HOME → Close during a 7z unpack:** install the `.7z` mod Claude names (over 100 MB unpacked; step
+        10's mod when it is one). While Downloads shows Installing, press HOME and Close. Start again:
+        Mods never lists a half mod; Downloads lists the item again and it installs from the kept download
+        (or shows Failed with the Java's "the launcher closed while installing this mod. Retry, or remove
+        it from the list" if the process died, and Retry installs it).
+    12. **Save import:** Save states and saves → Import → `sdmc:/ff7-import/` → the save file. The toast
         says it was imported as Save 1. Play → Continue: that save loads.
-    12. **HOME → Close** from the launcher at idle. Start again: no message about the last run.
-    13. **Menu sounds:** cursor, OK, back and error are audible. Settings → Menu sounds off: silent. Then
+    13. **HOME → Close** from the launcher at idle. Start again: no message about the last run.
+    14. **Menu sounds:** cursor, OK, back and error are audible. Settings → Menu sounds off: silent. Then
         on again.
-    14. **120 FPS:** Settings → Frame rate → "120 FPS (experimental)" → Play. The counter reads near 120
+    15. **120 FPS:** Settings → Frame rate → "120 FPS (experimental)" → Play. The counter reads near 120
         on a field. Quit to launcher, and set 60 FPS again.
-    15. **Button map:** Controller → swap A and B → Play. A cancels in a menu. Quit to launcher, then
+    16. **Button map:** Controller → swap A and B → Play. A cancels in a menu. Quit to launcher, then
         Reset.
-    16. **Quit to hbmenu** from Home: clean.
+    17. **Quit to hbmenu** from Home: clean.
   - **What Claude reads:**
     - nx.log at each launcher start:
       - `nx: mode launcher`;
       - `nx: launcher services: opened (0 failed)`;
       - the heap lines;
-      - `launcher: catalog refresh: 2 catalogs, N mods`;
-      - each install's phase lines;
-      - the 7z unpack's heap line (the dictionary size and free heap);
+      - `launcher: catalog refresh: 2 catalogs, N mods` and any `launcher: catalog problem:` lines (Task 6);
+      - each install's `launcher: queue: <id> <phase>` and `launcher: fetch <id>: HTTP <code> from <bytes>`
+        lines (Task 7);
+      - for a 7z, `launcher: un7z: dictionary <n> MB, unpacks to <m> MB` with the heap lines before and
+        after (Task 8);
       - `nx: launcher: Play`, and the next-load line;
     - nx.log at each exit: `all N thread(s) made have ended`, and no `svcExitProcess`;
-    - for step 12, `nx: launcher: the system asked the program to exit`, and no unclean marker on the
-      next start;
-    - for step 10, `launcher: queue: restored 1 (resume from <bytes>)` and a 206 resume line;
+    - for steps 10, 11 and 13, `nx: launcher: the system asked the program to exit`, the clean exit lines,
+      and no unclean marker on the next start;
+    - for step 10, `launcher: queue: restored <id> (resume from <bytes>)` and
+      `launcher: fetch <id>: HTTP 206 from <bytes>`;
+    - for step 11, the unpack's `cancelled` and, on the next start, the item's restore line;
     - in game mode:
       - `nx: button map 1,0,2,...`;
       - `nx: nwindowSetFrameRates(120,60,vrr) rc 0x0 (fps limiter 4)`, then 60 again;
@@ -1776,13 +1882,15 @@ tests in the same commit.
       `mods/catalog_installed.json`, and `game/FFNx.toml` with `show_fps = true` and `aspect_ratio = 0`.
 - [ ] **Step 4: When Zak has run Q-M4b-4:**
   - read the logs and the card;
-  - fix what fails, with each fix in its own commit and review. A fix is checked by re-running only the
-    failing rows of Q-M4b-4 on a new kit, as Q-M4a-4 was re-run. No new check is added to that re-run;
+  - fix what fails, with each fix in its own commit and review, verified on the Mac. Failing rows stay
+    open in the queue as Q-M4b-4 follow-ups, to be batched into Zak's next console pass. That is not a new
+    round of this plan: the plan ends at Mac-verified fixes plus the queued re-check;
   - record the results in NX_NOTES;
   - remove the `PROVISIONAL` comments that passed;
   - restore the card's test edits.
 
-  Commit with the message "nx: M4b exit test passed on Switch 2" once it passes. Claude may push `nx` to
+  Commit with the message "nx: M4b exit test passed on Switch 2" once every row has passed (a row that
+  passes in a later console pass completes it). Claude may push `nx` to
   origin after the review is clean.
 
 ---
@@ -1816,6 +1924,8 @@ tests in the same commit.
 - **Type consistency:**
   - `OptionValues` is `src/mods/modinfo.hpp`'s;
   - `Paths`, `LauncherSettings`, `Mod`, `CatalogMod`, `Transfer` and `Fetcher` are each defined once
-    (Tasks 3-7) and consumed by name later.
+    (Tasks 3-7) and consumed by name later;
+  - `ff7l::cache_name` (Task 8) and `zip_read_entries` (Task 8) are each defined once; Task 11's
+    `CacheRefresh` and Task 9's `PsxSaves::unzip` call them.
 - **Proportion:** signatures, test names, assertions and pinned values. Bodies are only where the Java
   is the specification.

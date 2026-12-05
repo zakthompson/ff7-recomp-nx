@@ -139,6 +139,7 @@ Fixed by earlier milestones:
 1. **Before the launcher:**
    - Q-M4b-1, the intermittent logo-movie data abort. Look for a Mac repro: `--ffmpeg` logo playback in a loop, under ASan and TSan. Read the movie-start code for races and uninitialised reads, and fix what is found.
    - I3: put the FFmpeg movie scripts into `nx_check --full`.
+   - Q-M4b-1 was deferred by Zak on 2026-12-04 (plan M4b-R18): only I3 is done before the launcher. A repeat on the console is reported, with no dedicated run.
    - If no cause is found after a bounded effort, record what was ruled out and move on. Q-M4b-1 keeps collecting console data.
 2. **Borealis spike, the first console round.** Build borealis (Zak's fork) into the NRO's launcher mode and show one page with a list, a toggle and a dialog on the Switch 2. It retires:
    - the link: FFNx's stub SDL symbols (`src/ffnx_port/input_android.cpp`) against borealis' real SDL3, and the game's `pthread_create` and `threadCreate` wraps seeing borealis' threads (map D.5 and D.7);
