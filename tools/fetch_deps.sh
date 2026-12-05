@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fetch dependencies of the mod overlay into external/ (gitignored), pinned:
 #   external/deps/lzma      LZMA SDK decoder (public domain), 7-Zip 24.09 C sources
+#   external/deps/minizip   minizip (zlib license), zlib 1.3.1's contrib/minizip: the launcher's zip reader, Mac tests only
 #   external/7th-Heaven     7th Heaven 4.6.1 (MS-PL): reference for the IRO / mod.xml formats
 #   external/deps/*        FFNx's libraries (SDL3, bgfx helpers, audio codecs, ...), pinned by commit
 # usage: bash tools/fetch_deps.sh
@@ -11,6 +12,13 @@ mkdir -p "$L"
 # the 7z reader too (src/launcher/un7z.c: the launcher unpacks .7z mods in native code)
 for f in LzmaDec.c LzmaDec.h 7zTypes.h Precomp.h Compiler.h 7zWindows.h          7z.h 7zArcIn.c 7zBuf.c 7zBuf.h 7zCrc.c 7zCrc.h 7zCrcOpt.c 7zDec.c 7zStream.c 7zAlloc.c 7zAlloc.h          7zFile.c 7zFile.h Bcj2.c Bcj2.h Bra.c Bra.h Bra86.c BraIA64.c CpuArch.c CpuArch.h Delta.c Delta.h          Lzma2Dec.c Lzma2Dec.h RotateDefs.h Alloc.h; do
   [ -f "$L/$f" ] || curl -sfL -o "$L/$f" "https://raw.githubusercontent.com/ip7z/7zip/24.09/C/$f"
+done
+# minizip: the launcher's Mac tests compile it (tools/test_launcher.sh, for src/launcher/core/unzip.cpp); the NRO links
+# PL1's libminizip.a, built from the same zlib 1.3.1 sources (its unzip.h is this one)
+M="$ROOT/external/deps/minizip"
+mkdir -p "$M"
+for f in unzip.c unzip.h ioapi.c ioapi.h crypt.h; do
+  [ -f "$M/$f" ] || curl -sfL -o "$M/$f" "https://raw.githubusercontent.com/madler/zlib/v1.3.1/contrib/minizip/$f"
 done
 if [ ! -d "$ROOT/external/7th-Heaven" ]; then
   git -c advice.detachedHead=false clone -q --depth 1 --branch 4.6.1 https://github.com/tsunamods-codes/7th-Heaven.git "$ROOT/external/7th-Heaven" \

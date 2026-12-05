@@ -1,18 +1,40 @@
-// mod_downloader.cpp: ModDownloader.java's network half, line for line where it matters (ModDownloader.java:53-300,
-// 459-490). The Java's regular expressions are hand-written matchers here (the HTML is remote: no backtracking engine
-// on a small worker stack); each keeps its pattern in a comment.
+// mod_downloader.cpp: ModDownloader.java, line for line where it matters (ModDownloader.java:53-490). The Java's regular
+// expressions are hand-written matchers here (the HTML is remote: no backtracking engine on a small worker stack); each
+// keeps its pattern in a comment.
 #include "mod_downloader.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "cancel.hpp"
 #include "fsutil.hpp"
 #include "log.hpp"
+#include "un7z.h"
+#include "unzip.hpp"
+
+#ifdef __SWITCH__
+#include "nx_heap.h"   // nx_heap_log_usage
+#endif
+
+// un7z's hooks (un7z.h): free space through ff7l::free_space (M4b-R24, with its test seam), and the archive's
+// dictionary and size logged with the heap, which round 2 reads (Q-M4b-4). place() logs them again when the unpack ends.
+static std::atomic<unsigned long long> g_un7z_dict{0}, g_un7z_unpacked{0};
+extern "C" unsigned long long ff7_un7z_free_space(const char *dir) { return ff7l::free_space(dir); }
+extern "C" void ff7_un7z_on_open(unsigned long long dict_bytes, unsigned long long unpacked) {
+    g_un7z_dict = dict_bytes;
+    g_un7z_unpacked = unpacked;
+    ff7l::log("launcher: un7z: dictionary %llu MB, unpacks to %llu MB", dict_bytes >> 20, unpacked >> 20);
+#ifdef __SWITCH__
+    nx_heap_log_usage();
+#endif
+}
 
 namespace ff7l {
 namespace {
@@ -149,7 +171,63 @@ std::string base_name(const std::string &path) {
     return s == std::string::npos ? path : path.substr(s + 1);
 }
 
+std::atomic<int> g_place_crash{0};   // set_place_crash_for_tests
+void crash_point(int step) {
+    if (g_place_crash.load() == step) throw std::runtime_error("simulated stop after step " + std::to_string(step));
+}
+
+bool exists(const std::string &path) { return is_file(path) || is_dir(path); }
+
+// findFirst (:436-442): the first file in dir whose name ends in ext (any case), files before subfolders, recursively
+std::string find_first(const std::string &dir, const std::string &ext) {
+    const std::vector<std::string> names = list_dir(dir);
+    for (const std::string &n : names)
+        if (is_file(dir + "/" + n) && ends(lower_ascii(n), ext.c_str())) return dir + "/" + n;
+    for (const std::string &n : names)
+        if (is_dir(dir + "/" + n)) {
+            const std::string x = find_first(dir + "/" + n, ext);
+            if (!x.empty()) return x;
+        }
+    return std::string();
+}
+
+// findFirstNamed (:444-450): the same for a file named `name` (any case)
+std::string find_first_named(const std::string &dir, const std::string &name) {
+    const std::vector<std::string> names = list_dir(dir);
+    for (const std::string &n : names)
+        if (is_file(dir + "/" + n) && lower_ascii(n) == lower_ascii(name)) return dir + "/" + n;
+    for (const std::string &n : names)
+        if (is_dir(dir + "/" + n)) {
+            const std::string x = find_first_named(dir + "/" + n, name);
+            if (!x.empty()) return x;
+        }
+    return std::string();
+}
+
+// soleChild (:372-376): an archive that is one folder holding everything gives that folder
+std::string sole_child(const std::string &dir) {
+    const std::vector<std::string> names = list_dir(dir);
+    return names.size() == 1 && is_dir(dir + "/" + names[0]) ? dir + "/" + names[0] : dir;
+}
+
 }  // namespace
+
+Kind sniff(const std::string &file) {   // :308-319
+    unsigned char sig[6] = {0};
+    FILE *f = std::fopen(file.c_str(), "rb");
+    if (!f) return Kind::NONE;
+    const size_t n = std::fread(sig, 1, sizeof sig, f);
+    std::fclose(f);
+    if (n < 4) return Kind::NONE;
+    if (sig[0] == 'I' && sig[1] == 'R' && sig[2] == 'O' && sig[3] == 'S') return Kind::IRO;
+    if (sig[0] == 'P' && sig[1] == 'K' && sig[2] == 3 && sig[3] == 4) return Kind::ZIP;
+    if (sig[0] == 0x37 && sig[1] == 0x7A && sig[2] == 0xBC && sig[3] == 0xAF) return Kind::SEVENZ;
+    if (sig[0] == 'R' && sig[1] == 'a' && sig[2] == 'r' && sig[3] == '!') return Kind::RAR;
+    // new String(sig, ISO_8859_1).toLowerCase(): the bytes read (Java's array keeps zeros past them)
+    const std::string head = lower_ascii(std::string((const char *)sig, sizeof sig));
+    if (head.compare(0, 5, "<!doc") == 0 || head.compare(0, 5, "<html") == 0) return Kind::HTML;
+    return Kind::OTHER;
+}
 
 // ModCatalog and the preview cache resolve catalog links through the downloader (mod_catalog.hpp)
 std::string resolve_link(const std::string &link) { return ModDownloader::resolve(link).value_or(std::string()); }
@@ -398,8 +476,163 @@ std::string ModDownloader::fetch(const std::string &url0, const std::string &par
     throw DlError("download kept stopping; try again to resume");
 }
 
-std::string ModDownloader::place(const std::string &, const std::string &, const std::string &, Transfer &) {
-    throw DlError("unpacking comes in Task 8");
+void ModDownloader::set_place_crash_for_tests(int after_step) { g_place_crash = after_step; }
+
+// src in as dst, the one there first set aside as dst.old (placeIro :362-370; M4b-R14 for a folder: the Java deletes the
+// old tree first, which leaves a window with no mod). A stop between the steps leaves dst.old, which recover_old settles
+// at the next start. No toggle: only what a stop leaves behind changes (design §4's anti-goal).
+std::string ModDownloader::swap_in(const std::string &src, const std::string &dst, const char *move_failed) {
+    make_dirs(p_.mods());
+    const std::string old = dst + ".old";
+    if (exists(old) && !exists(dst)) std::rename(old.c_str(), dst.c_str());   // an earlier stop's, not recovered yet
+    remove_tree(old);
+    const bool had = exists(dst);
+    if (had && std::rename(dst.c_str(), old.c_str()) != 0) throw DlError("cannot replace " + base_name(dst));
+    crash_point(1);
+    if (std::rename(src.c_str(), dst.c_str()) != 0) {
+        if (had) std::rename(old.c_str(), dst.c_str());
+        throw DlError(move_failed);
+    }
+    crash_point(2);
+    remove_tree(old);
+    return base_name(dst);
+}
+
+std::string ModDownloader::place_iro(const std::string &src, const std::string &base) {   // :362-370
+    return swap_in(src, p_.mods() + "/" + base + ".iro", "cannot move the mod into the mod folder");
+}
+
+void ModDownloader::recover_old(const Paths &p) {   // M4b-R14
+    for (const std::string &n : list_dir(p.mods())) {
+        if (!ends(n, ".old") || n.size() == 4) continue;
+        const std::string old = p.mods() + "/" + n, cur = old.substr(0, old.size() - 4);
+        if (exists(cur)) {
+            remove_tree(old);
+            log("launcher: mods: deleted %s, left by a placement that finished", n.c_str());
+        } else if (std::rename(old.c_str(), cur.c_str()) == 0) {
+            log("launcher: mods: put %s back (a placement stopped before the new copy was in)", n.c_str());
+        } else {
+            log("launcher: mods: cannot put %s back: %s", n.c_str(), strerror(errno));
+        }
+    }
+}
+
+std::string ModDownloader::target(const std::string &root, const std::string &entry) {   // :372-376
+    // new File(root, name).getCanonicalPath() must stay under root: ".." may not climb out, and the entry may not name
+    // root itself. An absolute entry is refused too (Java would read it under root; no archive a mod comes in needs it).
+    std::string name = entry;
+    for (char &c : name) if (c == '\\') c = '/';
+    std::vector<std::string> parts;
+    bool bad = !name.empty() && name[0] == '/';
+    for (size_t at = 0; !bad && at <= name.size();) {
+        size_t slash = name.find('/', at);
+        if (slash == std::string::npos) slash = name.size();
+        const std::string c = name.substr(at, slash - at);
+        if (c == "..") {
+            if (parts.empty()) bad = true;
+            else parts.pop_back();
+        } else if (!c.empty() && c != ".") {
+            parts.push_back(c);
+        }
+        at = slash + 1;
+    }
+    if (bad || parts.empty()) throw DlError("bad path in archive: " + entry);
+    std::string out = root;
+    for (const std::string &c : parts) out += "/" + c;
+    return out;
+}
+
+// un7z (:410-434): ff7_un7z on this thread, with the Java's poller beside it: progress once a second ("Installing"), and
+// here also the stop flags (t.cancel, shutdown_requested()) passed on to ff7_un7z_cancel every 50 ms (M4b-R25). The
+// poller is joined before this returns.
+void ModDownloader::un7z(const std::string &archive, const std::string &into, Transfer &t) {
+    std::atomic<bool> running{true};
+    std::thread poll([&] {
+        for (int tick = 1; running.load(); tick++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            if (t.cancel || shutdown_requested()) ff7_un7z_cancel();
+            if (tick % 20 == 0) {
+                unsigned long long done = 0, total = 0;
+                ff7_un7z_progress(&done, &total);
+                if (total > 0) t.update("Installing", (long long)done, (long long)total);
+            }
+        }
+    });
+    char err[512];
+    const int rc = ff7_un7z(archive.c_str(), into.c_str(), err, sizeof err);
+    running = false;
+    poll.join();
+    ff7_un7z_on_open(g_un7z_dict, g_un7z_unpacked);   // the heap again, at the end (Q-M4b-4)
+    if (rc != 0) throw DlError(err);
+}
+
+std::string ModDownloader::place(const std::string &part, const std::string &server_name, const std::string &base_name_,
+                                 Transfer &t) {   // :306-344
+    const std::string base = safe(base_name_);
+    const Kind kind = sniff(part);
+    switch (kind) {
+    case Kind::NONE: throw DlError("empty download");
+    case Kind::IRO: return place_iro(part, base);
+    case Kind::RAR: throw DlError(server_name + ": RAR archives are not supported yet");
+    case Kind::HTML: throw DlError("the download link gave a web page, not the mod");
+    case Kind::OTHER: throw DlError(server_name + ": not an .iro, .zip or .7z file");
+    case Kind::ZIP:
+    case Kind::SEVENZ: break;
+    }
+    const std::string tmp = downloads_ + "/" + base + ".unpack";
+    remove_tree(tmp);
+    make_dirs(tmp);
+    try {
+        if (kind == Kind::ZIP) {
+            std::string err;
+            if (!unzip_to(part, tmp, &t, &err)) throw DlError(err);
+        } else {
+            un7z(part, tmp, t);
+        }
+    } catch (const DlError &) {
+        remove_tree(tmp);   // a half-unpacked mod can be gigabytes
+        if (t.cancel || shutdown_requested()) throw DlError(CANCELLED);
+        throw;
+    }
+    std::string result;
+    const std::string iro = find_first(tmp, ".iro");
+    if (!iro.empty()) {
+        result = place_iro(iro, base);
+    } else {
+        const std::string mod_xml = find_first_named(tmp, "mod.xml");
+        const std::string root = !mod_xml.empty() ? mod_xml.substr(0, mod_xml.find_last_of('/')) : sole_child(tmp);
+        result = swap_in(root, p_.mods() + "/" + base, "cannot move the mod folder into place");
+    }
+    remove_tree(tmp);
+    return result;
+}
+
+std::string ModDownloader::install_local(const std::string &file) {   // :350-360
+    std::string base = base_name(file);
+    const std::string low = lower_ascii(base);
+    for (const char *x : {".iro", ".zip", ".7z", ".rar"})   // replaceFirst("(?i)\\.(iro|zip|7z|rar)$", "")
+        if (ends(low, x)) { base.resize(base.size() - strlen(x)); break; }
+    // Nexus Mods names files "<name>-<mod id>-<version>-<upload time>": keep the name. replaceFirst("(-\\d+){3,}$", "")
+    size_t cut = base.size();
+    int groups = 0;
+    for (size_t i = base.size(); i > 0;) {
+        size_t j = i;
+        while (j > 0 && base[j - 1] >= '0' && base[j - 1] <= '9') j--;
+        if (j == i || j == 0 || base[j - 1] != '-') break;
+        i = j - 1;
+        groups++;
+        if (groups >= 3) cut = i;
+    }
+    if (cut > 0) base.resize(cut);   // if (!plain.isEmpty()) base = plain
+    Transfer t;
+    try {
+        const std::string r = place(file, base_name(file), base, t);
+        std::remove(file.c_str());
+        return r;
+    } catch (...) {
+        std::remove(file.c_str());
+        throw;
+    }
 }
 
 ModDownloader::Result ModDownloader::install(const std::string &id, const std::string &base,

@@ -17,14 +17,20 @@ mkdir -p "$O/obj" "$O/tmp" "$O/bin"
 CORE="$ROOT/src/launcher/core"
 CORE_SRCS=(log.cpp cancel.cpp paths.cpp fsutil.cpp settings.cpp mod.cpp ffnx_options.cpp game_install.cpp env_file.cpp profile_xml.cpp
           mod_info.cpp mod_library.cpp conflict_checker.cpp mod_catalog.cpp preview_cache.cpp http.cpp mod_downloader.cpp
-          download_queue.cpp)
+          download_queue.cpp unzip.cpp uninstall.cpp)
 INCS=(-I"$CORE" -I"$ROOT/src/mods" -I"$ROOT/src/launcher" -I"$ROOT/src/host" -I"$ROOT/src/nx" -I"$ROOT/tests/launcher"
-      -I"$ROOT/external/borealis/library/include" -I"$ROOT/external/deps/pugixml/src")
+      -I"$ROOT/external/borealis/library/include" -I"$ROOT/external/deps/pugixml/src" -I"$ROOT/external/deps")
 FLAGS=(-std=c++20 -O1 -g -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined
        -DFF7_RENAME_IMPL=ff7l_test_rename)
-# the Mac's side of ff7l_link_deps: the game's src/mods (profile_xml reads back through it), and the Mac's system curl (the
-# NRO links PL1 curl 7.69.1; tests/launcher/test_curl_options_in_pl1.py keeps the options to that version's names)
-LIBS=("$O/obj/ff7mods.a" -lcurl)
+# the Mac's side of ff7l_link_deps: the game's src/mods (profile_xml reads back through it), un7z (src/launcher/un7z.c,
+# built with the core's flags) and its LZMA SDK sources, minizip (external/deps/minizip: zlib 1.3.1's contrib, as PL1's
+# libminizip.a is), the Mac's zlib, and the Mac's system curl (the NRO links PL1 curl 7.69.1;
+# tests/launcher/test_curl_options_in_pl1.py keeps the options to that version's names)
+CFLAGS=(-O1 -g -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+LZMA="$ROOT/external/deps/lzma"
+UN7Z_DEPS=("$LZMA"/{7zArcIn,7zBuf,7zCrc,7zCrcOpt,7zDec,7zStream,7zAlloc,7zFile,Bcj2,Bra,Bra86,BraIA64,CpuArch,Delta,Lzma2Dec,LzmaDec}.c
+           "$ROOT"/external/deps/minizip/{unzip,ioapi}.c)
+LIBS=("$O/obj/un7z.o" "$O/obj/ff7mods.a" "$O/obj/un7zdeps.a" -lz -lcurl)
 
 for f in "${CORE_SRCS[@]}"; do [ -f "$CORE/$f" ] || { echo "test_launcher: missing $CORE/$f" >&2; exit 1; }; done
 TESTS=()
@@ -35,6 +41,15 @@ for t in "$ROOT"/tests/launcher/test_*.cpp; do [ -f "$t" ] && TESTS+=("$t"); don
 PUGI="$ROOT/external/deps/pugixml/src/pugixml.cpp"
 if [ ! -f "$O/obj/pugixml.o" ] || [ "$PUGI" -nt "$O/obj/pugixml.o" ]; then
   "$CXX" -std=c++20 -O1 -w -c "$PUGI" -o "$O/obj/pugixml.o"
+fi
+
+# the LZMA SDK's 7z reader and minizip, once (third-party: no -Werror, no sanitizers; rebuilt when a source is newer;
+# tools/fetch_deps.sh fetches them). The LZMA decoder at -O2: the 7z tests decode tens of MB.
+for f in "${UN7Z_DEPS[@]}"; do [ -f "$f" ] || { echo "test_launcher: missing $f (bash tools/fetch_deps.sh)" >&2; exit 1; }; done
+if [ ! -f "$O/obj/un7zdeps.a" ] || [ -n "$(find "$LZMA" "$ROOT/external/deps/minizip" -newer "$O/obj/un7zdeps.a" -name '*.[ch]' -print -quit)" ]; then
+  rm -rf "$O/un7zobj"; mkdir -p "$O/un7zobj"
+  for f in "${UN7Z_DEPS[@]}"; do "${CC:-clang}" -O2 -w -I"$LZMA" -c "$f" -o "$O/un7zobj/$(basename "$f" .c).o"; done
+  rm -f "$O/obj/un7zdeps.a"; ar rcs "$O/obj/un7zdeps.a" "$O"/un7zobj/*.o
 fi
 
 # src/mods (the game's profile reader), once, as tools/test_mods.sh builds it (base guest memory: POSIX mmap): third-party
@@ -56,10 +71,12 @@ OBJS=(); TOBJS=()
 for f in "${CORE_SRCS[@]}"; do OBJS+=("$O/obj/${f%.cpp}.o"); printf '%s: %s\n\t$(CXX) $(FLAGS) -c $< -o $@\n' "$O/obj/${f%.cpp}.o" "$CORE/$f" >> "$MK"; done
 for t in "${TESTS[@]}"; do n="$(basename "$t" .cpp)"; TOBJS+=("$O/obj/$n.o")
   printf '%s: %s %s\n\t$(CXX) $(FLAGS) -c %s -o $@\n' "$O/obj/$n.o" "$t" "$ROOT/tests/launcher/check.hpp" "$t" >> "$MK"; done
+printf '%s: %s %s\n\t$(CC) $(CFLAGS) -c $< -o $@\n' "$O/obj/un7z.o" "$ROOT/src/launcher/un7z.c" "$ROOT/src/launcher/un7z.h" >> "$MK"
 # headers: any change rebuilds every object (the core is small)
-HDRS=("$CORE"/*.hpp "$ROOT"/src/host/ff7_rename.h)
+HDRS=("$CORE"/*.hpp "$ROOT"/src/host/ff7_rename.h "$ROOT"/src/launcher/un7z.h)
 for o in "${OBJS[@]}" "${TOBJS[@]}"; do printf '%s: %s\n' "$o" "${HDRS[*]// /\\ }" >> "$MK"; done
-make -s -f "$MK" -j "$JOBS" "${OBJS[@]}" "${TOBJS[@]}" CXX="$CXX" FLAGS="${FLAGS[*]} ${INCS[*]}" \
+make -s -f "$MK" -j "$JOBS" "${OBJS[@]}" "${TOBJS[@]}" "$O/obj/un7z.o" CXX="$CXX" FLAGS="${FLAGS[*]} ${INCS[*]}" \
+  CC="${CC:-clang}" CFLAGS="${CFLAGS[*]} -I$ROOT/src/launcher -I$LZMA" \
   || { echo "test_launcher: a compile failed" >&2; exit 1; }
 
 # generated test mods (tests/mods/make_test_mods.py: no game bytes), for the mod library's tests
@@ -69,13 +86,22 @@ rm -rf "$O/data"
 # generated catalogs and pictures (tests/launcher/make_catalog.py: no game bytes, no network), for the catalog tests
 "${PY:-python3}" -I "$ROOT/tests/launcher/make_catalog.py" "$O/data" >/dev/null
 
+# generated .zip and .7z mods (tests/launcher/make_archives.py: py7zr 0.22.0 from tools/nx_workspace.sh, M4b-R16), for
+# the placement tests. Kept between runs (the 7z fixtures take a few seconds), remade when the generator changes.
+ARC="$O/archives"
+if [ ! -f "$ARC/done" ] || [ "$ROOT/tests/launcher/make_archives.py" -nt "$ARC/done" ] || [ "$ROOT/tests/mods/make_test_mods.py" -nt "$ARC/done" ]; then
+  rm -rf "$ARC"
+  "${PY:-python3}" -I "$ROOT/tests/launcher/make_archives.py" "$ARC" >/dev/null
+  touch "$ARC/done"
+fi
+
 total=0
 for i in "${!TESTS[@]}"; do
   n="$(basename "${TESTS[$i]}" .cpp)"
   "$CXX" "${FLAGS[@]}" "${TOBJS[$i]}" "${OBJS[@]}" "$O/obj/pugixml.o" ${LIBS[@]+"${LIBS[@]}"} -o "$O/bin/$n"
   # (src/mods is built without ASan: its std::vector code would trip ASan's container annotations when mixed with ours)
   # (test_downloader starts tests/launcher/http_fixture.py with FF7L_TEST_PY: a server on 127.0.0.1 only)
-  out="$(ASAN_OPTIONS=detect_container_overflow=0 FF7L_TEST_TMP="$O/tmp" FF7L_TEST_DATA="$O/data" \
+  out="$(ASAN_OPTIONS=detect_container_overflow=0 FF7L_TEST_TMP="$O/tmp" FF7L_TEST_DATA="$O/data" FF7L_TEST_ARCHIVES="$ARC" \
          FF7L_TEST_PY="${PY:-python3}" FF7L_TEST_SRC="$ROOT/tests/launcher" "$O/bin/$n")" || { echo "$out"; echo "test_launcher: $n FAILED" >&2; exit 1; }
   echo "$out" | grep -v '^ok ' || true
   p="$(echo "$out" | sed -n 's/^ff7l_tests passed=\([0-9]*\) failed=0$/\1/p')"

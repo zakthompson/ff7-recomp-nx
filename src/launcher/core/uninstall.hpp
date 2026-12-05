@@ -1,0 +1,23 @@
+// uninstall.hpp: removing a mod from the launcher (LauncherActivity.java removeMod :824-840 and uninstall :1539-1555)
+// with everything kept for it: its file or folder in mods/, its mod cache, the catalog's record of it, its profile line.
+#pragma once
+#include <string>
+
+#include "paths.hpp"
+
+namespace ff7l {
+
+class ModLibrary;
+class ModCatalog;
+
+// A mod's folder in the mod cache, as mods.cpp names it: its file name in ASCII lower case, '/', '\' and ':' as '_';
+// "", "." and ".." are "_"   (LauncherActivity.java:2150 cacheName)
+std::string cache_name(const std::string &file);
+
+// Deletes mods/<file> (an .iro or a folder), modcache/<cache_name(file)> and cache/modfiles/<cache_name(file)>, drops
+// file's catalog_installed.json entry, then re-reads the library and saves it (the profile loses the mod's line). A
+// file with a '/' or that is "", "." or ".." is refused (:825). The trimmed.json entry is Task 11's (ModTrimmer::forget).
+// false with *err when refused, when the mod could not be deleted, or when the profile could not be saved.
+bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::string &file, std::string *err);
+
+}  // namespace ff7l

@@ -383,12 +383,12 @@ TEST(install_browser_link) {
     CHECK_EQ(r.error, std::string("no usable download link"));
 }
 
-TEST(install_place_stub_keeps_part) {   // until Task 8: the fetched .part stays, the .installing marker goes
+TEST(install_place_failure_keeps_part) {   // :126-131: a download place() refuses keeps its .part; the marker goes
     ff7l_test::TempDir d;
     ModDownloader dl(paths_in(d));
     Transfer t;
     auto r = dl.install("stub", "Stub", {"iros://mega/x", url("/f/1000")}, 0, t);
-    CHECK_EQ(r.error, std::string("unpacking comes in Task 8"));
+    CHECK_EQ(r.error, std::string("1000: not an .iro, .zip or .7z file"));
     CHECK(read_file(dl.part_path("stub")) == payload(1000));
     CHECK(!is_file(dl.marker_path("stub")));
     CHECK_EQ(t.phase_now(), std::string("Installing"));

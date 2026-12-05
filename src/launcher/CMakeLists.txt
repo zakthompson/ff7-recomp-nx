@@ -22,7 +22,9 @@ add_library(ff7_launcher_core STATIC
   "${FF7L_CORE}/preview_cache.cpp"
   "${FF7L_CORE}/http.cpp"
   "${FF7L_CORE}/mod_downloader.cpp"
-  "${FF7L_CORE}/download_queue.cpp")
+  "${FF7L_CORE}/download_queue.cpp"
+  "${FF7L_CORE}/unzip.cpp"
+  "${FF7L_CORE}/uninstall.cpp")
 target_compile_features(ff7_launcher_core PUBLIC cxx_std_20)
 # core/ (own headers), src/host (ff7_rename.h), src/nx (nx_log.h: NX_DIR, nx_logf), and borealis' include folder for the
 # one nlohmann header (M4b-R6; core/json.hpp is the only file that names it)
@@ -32,12 +34,26 @@ target_include_directories(ff7_launcher_core PUBLIC
   "${FF7_ROOT}/src/mods")   # modinfo.hpp (OptionValues), header use only
 target_compile_options(ff7_launcher_core PRIVATE -O1 -g -Wall -Werror)
 
+# un7z: the .7z unpacker (un7z.c, no file mapping since M4b-R15) with the LZMA SDK's 7z reader (external/deps/lzma,
+# public domain; tools/fetch_deps.sh). Its hooks are weak there and defined by the core (mod_downloader.cpp). LzmaDec.c is
+# in ff7_core as well (the game's .iro reader): the same source, so whichever archive member the link takes first serves
+# both. The decoder runs at -O2 (a 2 GB mod decodes for minutes).
+set(FF7L_LZMA "${FF7_ROOT}/external/deps/lzma")
+add_library(ff7_un7z STATIC
+  "${CMAKE_CURRENT_LIST_DIR}/un7z.c"
+  "${FF7L_LZMA}/7zArcIn.c" "${FF7L_LZMA}/7zBuf.c" "${FF7L_LZMA}/7zCrc.c" "${FF7L_LZMA}/7zCrcOpt.c" "${FF7L_LZMA}/7zDec.c"
+  "${FF7L_LZMA}/7zStream.c" "${FF7L_LZMA}/7zAlloc.c" "${FF7L_LZMA}/7zFile.c" "${FF7L_LZMA}/Bcj2.c" "${FF7L_LZMA}/Bra.c"
+  "${FF7L_LZMA}/Bra86.c" "${FF7L_LZMA}/BraIA64.c" "${FF7L_LZMA}/CpuArch.c" "${FF7L_LZMA}/Delta.c"
+  "${FF7L_LZMA}/Lzma2Dec.c" "${FF7L_LZMA}/LzmaDec.c")
+target_include_directories(ff7_un7z PUBLIC "${CMAKE_CURRENT_LIST_DIR}" PRIVATE "${FF7L_LZMA}")
+target_compile_options(ff7_un7z PRIVATE -O2 -g)
+set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/un7z.c" PROPERTIES COMPILE_OPTIONS "-Wall;-Werror")
+
 # The launcher's whole NX dependency list, in one place. Later tasks add to this function only.
 #  - PL1 (devkitPro's Switch 1 portlibs) curl 7.69.1, TLS through libnx's ssl service (ssl, nifm and csrng come with
 #    libounce's libnx, as the bring-up NRO links it: FF7NX_TLS=libnx), minizip and zlib
 #  - pugixml and the ogg/vorbis targets, which the game's build already defines (cmake/ffnx_deps.cmake, ffnx_audio.cmake)
-#  - NOT YET: src/launcher/un7z.c with the external/deps/lzma sources. un7z.c still maps files with mmap, which Horizon
-#    lacks; the task that ports it (M4b-R15) adds it here.
+#  - ff7_un7z (above), before minizip and zlib
 function(ff7l_link_deps target)
   set(_pl1 "$ENV{DEVKITPRO}/portlibs/switch")
   foreach(_lib libcurl.a libminizip.a libz.a)
@@ -47,7 +63,7 @@ function(ff7l_link_deps target)
   endforeach()
   target_include_directories(${target} PRIVATE "${_pl1}/include")
   target_link_libraries(${target} PUBLIC
-    ffnx_pugixml ffnx_ogg ffnx_vorbis
+    ffnx_pugixml ffnx_ogg ffnx_vorbis ff7_un7z
     "${_pl1}/lib/libcurl.a" "${_pl1}/lib/libminizip.a" "${_pl1}/lib/libz.a")
 endfunction()
 ff7l_link_deps(ff7_launcher_core)

@@ -80,6 +80,7 @@ void DownloadQueue::restore() {   // :110-142
         }
     const long long freed = files_.sweep(ids);
     if (freed > 0) log("launcher: queue: freed %lld MB of unfinished downloads and unpack folders", freed >> 20);
+    ModDownloader::recover_old(p_);   // a placement stopped between its renames (M4b-R14)
     if (!ok) return;
     for (const std::string &line : lines_of(text)) {
         const auto f = split_tab(line);
@@ -163,7 +164,7 @@ void DownloadQueue::cancel(const std::string &id) {   // :189-192
             save_locked();
             now = true;
         } else if (e->it.state == State::RUNNING && cur_) {
-            cur_->cancel = true;   // the download (or, from Task 8, the unpack: it polls the same flag)
+            cur_->cancel = true;   // the download, or the unpack (it polls the same flag)
         }
     }
     if (now) changed(false);

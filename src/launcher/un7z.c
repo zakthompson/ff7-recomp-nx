@@ -1,5 +1,5 @@
-// src/launcher/un7z.c: moved from src/android/ (Android removal, M4a Task 7) for the Switch launcher.
-// Not built yet: M4b ports its mmap path (Horizon has no mmap; LM B.5) and builds it into the launcher.
+// src/launcher/un7z.c: moved from src/android/ (Android removal, M4a Task 7) for the Switch launcher, and ported to
+// Horizon in M4b (M4b-R15): Horizon cannot map files, so nothing here maps one.
 //
 // un7z.c: unpack a .7z mod download for the launcher (ModDownloader.java), with the LZMA SDK's 7z
 // reader (7-Zip 24.09 C sources, public domain; tools/fetch_deps.sh).
@@ -13,10 +13,16 @@
 //
 // An LZMA or LZMA2 block (what 7-Zip writes for mods) is decoded as a stream through a buffer of
 // its dictionary size and written out as it goes: memory stays at the dictionary (64-256 MB),
-// whatever the size of the mod. Decoding a 2.4 GB block into one memory-mapped file (SYW Unified
-// Fields Textures) put gigabytes of dirty pages in the launcher's process and got it killed.
-// Other methods (BCJ2, filters) still go through a memory-mapped file. ff7_un7z_cancel() stops a
-// streaming decode.
+// whatever the size of the mod. A streamed block holding several files is then split into them by
+// sequential reads of its temp file (1 MB at a time, CRC while copying). Other methods (BCJ2,
+// filters) decode into one heap buffer of the block's size, up to FF7_UN7Z_HEAP_MAX (a run-time
+// cap: ff7_un7z_set_heap_max); a larger block is refused (M4b-R15). ff7_un7z_cancel() stops a
+// streaming decode and a split.
+//
+// Free space comes from the weak hook ff7_un7z_free_space and the archive's sizes go to
+// ff7_un7z_on_open; the launcher core defines both (un7z.h).
+
+#include "un7z.h"
 
 #include "7z.h"
 #include "7zAlloc.h"
@@ -27,21 +33,27 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <unistd.h>
 
 static const ISzAlloc g_alloc = { SzAlloc, SzFree };
-static volatile int g_cancel;
-static volatile UInt64 g_done, g_total;   /* unpacked bytes so far / in all (progress) */
-void ff7_un7z_cancel(void) { g_cancel = 1; }
-void ff7_un7z_progress(unsigned long long *done, unsigned long long *total) { *done = g_done; *total = g_total; }
+static atomic_int g_cancel;
+static _Atomic unsigned long long g_done, g_total;   /* unpacked bytes so far / in all (progress) */
+static _Atomic size_t g_heap_max = FF7_UN7Z_HEAP_MAX;
+void ff7_un7z_cancel(void) { atomic_store(&g_cancel, 1); }
+void ff7_un7z_progress(unsigned long long *done, unsigned long long *total) { *done = atomic_load(&g_done); *total = atomic_load(&g_total); }
+void ff7_un7z_set_heap_max(size_t bytes) { atomic_store(&g_heap_max, bytes ? bytes : (size_t)FF7_UN7Z_HEAP_MAX); }
 #define SZ_CANCELLED 1000
+#define COPY_BUF (1u << 20)   /* a streamed block's split reads 1 MB at a time (M4b-R15) */
 static const ISzAlloc g_alloc_temp = { SzAllocTemp, SzFreeTemp };
+
+/* The weak defaults (un7z.h): free space unknown (the check is skipped), nothing logged */
+__attribute__((weak)) unsigned long long ff7_un7z_free_space(const char *dir) { (void)dir; return 0; }
+__attribute__((weak)) void ff7_un7z_on_open(unsigned long long dict_bytes, unsigned long long unpacked) { (void)dict_bytes; (void)unpacked; }
 
 static void fail(char *err, size_t n, const char *what, const char *detail) {
     snprintf(err, n, "%s%s%s", what, detail && *detail ? ": " : "", detail ? detail : "");
@@ -62,8 +74,8 @@ static const char *sres_name(SRes r) {
     }
 }
 
-/* name of file i as UTF-8, '\\' turned into '/'; NULL if it would leave the output folder */
-static char *entry_path(const CSzArEx *db, UInt32 i) {
+/* name of file i as UTF-8, '\\' turned into '/'; NULL when out of memory */
+static char *entry_name(const CSzArEx *db, UInt32 i) {
     size_t n = SzArEx_GetFileNameUtf16(db, i, NULL);
     UInt16 *w = (UInt16 *)malloc(n * sizeof(UInt16));
     char *s = (char *)malloc(n * 4 + 1);
@@ -84,16 +96,59 @@ static char *entry_path(const CSzArEx *db, UInt32 i) {
     }
     s[o] = 0;
     free(w);
-    // no absolute paths, no ".." components
-    if (s[0] == '/') { free(s); return NULL; }
-    for (char *p = s; *p;) {
+    return s;
+}
+
+/* outdir/<file i> into path; -1 with err set when the name is absolute or has a ".." component (it would leave
+ * outdir: "bad path in archive: <name>", as ModDownloader.target words it) */
+static int out_path(const CSzArEx *db, UInt32 i, const char *outdir, char *path, size_t pathlen, char *err, size_t errlen) {
+    char *s = entry_name(db, i);
+    if (!s) { fail(err, errlen, "cannot unpack", "out of memory"); return -1; }
+    int bad = s[0] == '/' || s[0] == 0;
+    for (char *p = s; *p && !bad;) {
         char *e = strchr(p, '/');
         size_t len = e ? (size_t)(e - p) : strlen(p);
-        if (len == 2 && p[0] == '.' && p[1] == '.') { free(s); return NULL; }
+        if (len == 2 && p[0] == '.' && p[1] == '.') bad = 1;
         if (!e) break;
         p = e + 1;
     }
-    return s;
+    if (bad) { fail(err, errlen, "bad path in archive", s); free(s); return -1; }
+    int n = snprintf(path, pathlen, "%s/%s", outdir, s);
+    free(s);
+    if (n < 0 || (size_t)n >= pathlen) { fail(err, errlen, "cannot unpack", "a path in the archive is too long"); return -1; }
+    return 0;
+}
+
+/* Dictionary size of an LZMA or LZMA2 coder, from its properties; 0 for other coders */
+static UInt64 coder_dict(const CSzCoderInfo *c, const Byte *props) {
+    if (c->MethodID == 0x21) {
+        if (c->PropsSize != 1 || props[0] > 40) return 0;
+        return props[0] == 40 ? 0xFFFFFFFFu : ((UInt64)(2 | (props[0] & 1)) << (props[0] / 2 + 11));
+    }
+    if (c->MethodID == 0x30101) {
+        if (c->PropsSize < 5) return 0;
+        return props[1] | ((UInt32)props[2] << 8) | ((UInt32)props[3] << 16) | ((UInt32)props[4] << 24);
+    }
+    return 0;
+}
+
+/* The largest LZMA/LZMA2 dictionary among the archive's blocks (what ff7_un7z_on_open logs) */
+static UInt64 largest_dict(const CSzArEx *db) {
+    const CSzAr *p = &db->db;
+    UInt64 best = 0;
+    for (UInt32 f = 0; f < p->NumFolders; f++) {
+        CSzFolder folder;
+        CSzData sd;
+        const Byte *data = p->CodersData + p->FoCodersOffsets[f];
+        sd.Data = data;
+        sd.Size = p->FoCodersOffsets[(size_t)f + 1] - p->FoCodersOffsets[f];
+        if (SzGetNextFolderItem(&folder, &sd) != SZ_OK) continue;
+        for (UInt32 k = 0; k < folder.NumCoders; k++) {
+            UInt64 d = coder_dict(&folder.Coders[k], data + folder.Coders[k].PropsOffset);
+            if (d > best) best = d;
+        }
+    }
+    return best;
 }
 
 static int mkdirs(const char *path) {   /* path: a directory */
@@ -147,14 +202,8 @@ static SRes stream_folder(const CSzArEx *db, UInt32 f, ILookInStreamPtr look, in
     int lzma2 = c->MethodID == 0x21;
     if (!lzma2 && c->MethodID != 0x30101) return SZ_ERROR_UNSUPPORTED;
     const Byte *props = data + c->PropsOffset;
-    UInt64 dict;
-    if (lzma2) {
-        if (c->PropsSize != 1 || props[0] > 40) return SZ_ERROR_UNSUPPORTED;
-        dict = props[0] == 40 ? 0xFFFFFFFFu : ((UInt64)(2 | (props[0] & 1)) << (props[0] / 2 + 11));
-    } else {
-        if (c->PropsSize < 5) return SZ_ERROR_UNSUPPORTED;
-        dict = props[1] | ((UInt32)props[2] << 8) | ((UInt32)props[3] << 16) | ((UInt32)props[4] << 24);
-    }
+    UInt64 dict = coder_dict(c, props);
+    if (lzma2 ? c->PropsSize != 1 || props[0] > 40 : c->PropsSize < 5) return SZ_ERROR_UNSUPPORTED;
     if (dict > size) dict = size;
     if (dict < (1u << 20)) dict = 1u << 20;
     size_t dicSize = (size_t)dict;
@@ -187,7 +236,7 @@ static SRes stream_folder(const CSzArEx *db, UInt32 f, ILookInStreamPtr look, in
     UInt64 out = 0, synced = 0;
     UInt32 sum = CRC_INIT_VAL;
     for (;;) {
-        if (g_cancel) { res = SZ_CANCELLED; break; }
+        if (atomic_load(&g_cancel)) { res = SZ_CANCELLED; break; }
         const void *inBuf = NULL;
         size_t lookahead = 1 << 18;
         if (lookahead > inSize) lookahead = (size_t)inSize;
@@ -209,10 +258,14 @@ static SRes stream_folder(const CSzArEx *db, UInt32 f, ILookInStreamPtr look, in
             if (write_all(fd, dic + start, made) != 0) { res = SZ_ERROR_WRITE; break; }
             sum = CrcUpdate(sum, dic + start, made);
             out += made;
-            g_done += made;
-            if (out - synced >= (256u << 20)) {   /* keep the page cache from piling up */
+            atomic_fetch_add(&g_done, made);
+            if (out - synced >= (256u << 20)) {   /* keep the page cache from piling up (Linux; elsewhere a flush) */
+#ifdef POSIX_FADV_DONTNEED
                 fdatasync(fd);
                 posix_fadvise(fd, 0, (off_t)out, POSIX_FADV_DONTNEED);
+#else
+                fsync(fd);
+#endif
                 synced = out;
             }
         }
@@ -228,10 +281,51 @@ static SRes stream_folder(const CSzArEx *db, UInt32 f, ILookInStreamPtr look, in
     return res;
 }
 
+/* Copies len bytes at off of the block file fd into the new file path, COPY_BUF at a time (sequential reads, no
+ * mapping: M4b-R15); *crc gets their CRC32. */
+static SRes copy_out(int fd, UInt64 off, UInt64 len, const char *path, Byte *buf, UInt32 *crc) {
+    if (lseek(fd, (off_t)off, SEEK_SET) < 0) return SZ_ERROR_READ;
+    if (mkparent(path) != 0) return SZ_ERROR_WRITE;
+    int ofd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0664);
+    if (ofd < 0) return SZ_ERROR_WRITE;
+    UInt32 sum = CRC_INIT_VAL;
+    SRes res = SZ_OK;
+    while (len) {
+        if (atomic_load(&g_cancel)) { res = SZ_CANCELLED; break; }
+        ssize_t n = read(fd, buf, len > COPY_BUF ? COPY_BUF : (size_t)len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { res = n == 0 ? SZ_ERROR_DATA : SZ_ERROR_READ; break; }
+        if (write_all(ofd, buf, (size_t)n) != 0) { res = SZ_ERROR_WRITE; break; }
+        sum = CrcUpdate(sum, buf, (size_t)n);
+        len -= (UInt64)n;
+    }
+    if (close(ofd) != 0 && res == SZ_OK) res = SZ_ERROR_WRITE;
+    *crc = CRC_GET_DIGEST(sum);
+    return res;
+}
+
+static void fail_res(char *err, size_t errlen, SRes r) {
+    if (r == SZ_CANCELLED) fail(err, errlen, "cancelled", NULL);
+    else fail(err, errlen, "cannot unpack", sres_name(r));
+}
+
+/* Files first..last-1 of a block (directories skipped) must lie inside its size64 bytes */
+static int block_files_fit(const CSzArEx *db, UInt32 first, UInt32 last, UInt64 size64) {
+    UInt64 start = db->UnpackPositions[first];
+    for (UInt32 i = first; i < last; i++) {
+        if (SzArEx_IsDir(db, i)) continue;
+        UInt64 off = db->UnpackPositions[i] - start, len = SzArEx_GetFileSize(db, i);
+        if (off > size64 || len > size64 - off) return 0;
+    }
+    return 1;
+}
+
 /* Returns 0 and leaves err empty on success; otherwise a message in err. */
 int ff7_un7z(const char *archive, const char *outdir, char *err, size_t errlen) {
     err[0] = 0;
-    g_cancel = 0;
+    atomic_store(&g_cancel, 0);
+    atomic_store(&g_done, 0);
+    atomic_store(&g_total, 0);
     static int crc_ready;
     if (!crc_ready) { CrcGenerateTable(); crc_ready = 1; }
 
@@ -244,38 +338,34 @@ int ff7_un7z(const char *archive, const char *outdir, char *err, size_t errlen) 
     look.buf = (Byte *)malloc(look.bufSize);
     look.realStream = &in.vt;
     LookToRead2_INIT(&look);
+    Byte *copy = NULL;   /* the split's read buffer, COPY_BUF, made when first needed */
 
     CSzArEx db;
     SzArEx_Init(&db);
     int rc = -1;
     SRes r = look.buf ? SzArEx_Open(&db, &look.vt, &g_alloc, &g_alloc_temp) : SZ_ERROR_MEM;
     if (r != SZ_OK) { fail(err, errlen, "cannot read the 7z archive", sres_name(r)); goto done; }
-    if (mkdirs(outdir) != 0) { fail(err, errlen, "cannot create the unpack folder", strerror(errno)); goto done; }
-    {   /* everything unpacks before the archive is deleted: check the room first */
+    {
         UInt64 total = 0;
         for (UInt32 f = 0; f < db.db.NumFolders; f++) total += SzAr_GetFolderUnpackSize(&db.db, f);
-        g_done = 0;
-        g_total = total;
-        struct statvfs st;
-        if (statvfs(outdir, &st) == 0) {
-            UInt64 freeb = (UInt64)st.f_bavail * st.f_frsize;
-            if (freeb < total + (64u << 20)) {
-                char d[160];
-                snprintf(d, sizeof d, "this mod unpacks to %.1f GB, %.1f GB free", total / 1073741824.0, freeb / 1073741824.0);
-                fail(err, errlen, "not enough free space", d);
-                goto done;
-            }
+        atomic_store(&g_total, total);
+        ff7_un7z_on_open(largest_dict(&db), total);
+        if (mkdirs(outdir) != 0) { fail(err, errlen, "cannot create the unpack folder", strerror(errno)); goto done; }
+        /* everything unpacks before the archive is deleted: check the room first */
+        UInt64 freeb = ff7_un7z_free_space(outdir);   /* 0: unknown, not checked */
+        if (freeb != 0 && freeb < total + (64u << 20)) {
+            char d[160];
+            snprintf(d, sizeof d, "this mod unpacks to %.1f GB, %.1f GB free", total / 1073741824.0, freeb / 1073741824.0);
+            fail(err, errlen, "not enough free space", d);
+            goto done;
         }
     }
 
     // directories and empty files (no folder)
     for (UInt32 i = 0; i < db.NumFiles; i++) {
         if (db.FileToFolder[i] != (UInt32)-1) continue;
-        char *rel = entry_path(&db, i);
-        if (!rel) { fail(err, errlen, "bad path in archive", NULL); goto done; }
         char path[4096];
-        snprintf(path, sizeof path, "%s/%s", outdir, rel);
-        free(rel);
+        if (out_path(&db, i, outdir, path, sizeof path, err, errlen) != 0) goto done;
         if (SzArEx_IsDir(&db, i)) { if (mkdirs(path) != 0) { fail(err, errlen, "cannot create folder", strerror(errno)); goto done; } }
         else {
             if (mkparent(path) != 0) { fail(err, errlen, "cannot create folder", strerror(errno)); goto done; }
@@ -286,91 +376,85 @@ int ff7_un7z(const char *archive, const char *outdir, char *err, size_t errlen) 
     }
 
     for (UInt32 f = 0; f < db.db.NumFolders; f++) {
+        if (atomic_load(&g_cancel)) { fail_res(err, errlen, SZ_CANCELLED); goto done; }
         UInt64 size64 = SzAr_GetFolderUnpackSize(&db.db, f);
         if (size64 == 0) continue;
-        if (size64 > (UInt64)(SIZE_MAX / 2)) { fail(err, errlen, "archive block too large", NULL); goto done; }
-        size_t size = (size_t)size64;
+        UInt32 first = db.FolderToFile[f], last = db.FolderToFile[f + 1];
+        if (!block_files_fit(&db, first, last, size64)) { fail(err, errlen, "cannot unpack", "damaged data"); goto done; }
+        UInt64 start = db.UnpackPositions[first];
+        UInt32 nfiles = 0, only = first;
+        for (UInt32 i = first; i < last; i++) if (!SzArEx_IsDir(&db, i)) { nfiles++; only = i; }
+        int one_file = nfiles == 1 && SzArEx_GetFileSize(&db, only) == size64;
+
         char tmp[4096];
         snprintf(tmp, sizeof tmp, "%s/.7zblock%u", outdir, (unsigned)f);
         int fd = open(tmp, O_RDWR | O_CREAT | O_TRUNC, 0664);
         if (fd < 0) { fail(err, errlen, "cannot write", strerror(errno)); goto done; }
-        UInt32 first = db.FolderToFile[f], last = db.FolderToFile[f + 1];
         UInt32 folder_crc = 0;
         r = stream_folder(&db, f, &look.vt, fd, size64, &folder_crc);
-        int streamed = r == SZ_OK;
-        if (r != SZ_OK && r != SZ_ERROR_UNSUPPORTED) { fail(err, errlen, "cannot unpack", sres_name(r)); close(fd); unlink(tmp); goto done; }
-        if (streamed) {
-            /* the block is exactly one file (the common .iro mod): its CRC is the block's */
-            UInt32 nf = 0, one = first;
-            for (UInt32 i = first; i < last; i++) if (!SzArEx_IsDir(&db, i)) { nf++; one = i; }
-            if (nf == 1 && SzArEx_GetFileSize(&db, one) == size64) {
+        if (r == SZ_OK) {
+            if (one_file) {
+                /* the block is exactly one file (the common .iro mod): its CRC is the block's; it becomes that file */
                 close(fd);
-                if (SzBitWithVals_Check(&db.CRCs, one) && folder_crc != db.CRCs.Vals[one]) {
+                char path[4096];
+                if (SzBitWithVals_Check(&db.CRCs, only) && folder_crc != db.CRCs.Vals[only]) {
                     fail(err, errlen, "cannot unpack", "checksum mismatch"); unlink(tmp); goto done;
                 }
-                char *rel = entry_path(&db, one);
-                if (!rel) { fail(err, errlen, "bad path in archive", NULL); unlink(tmp); goto done; }
-                char path[4096];
-                snprintf(path, sizeof path, "%s/%s", outdir, rel);
-                free(rel);
+                if (out_path(&db, only, outdir, path, sizeof path, err, errlen) != 0) { unlink(tmp); goto done; }
                 if (mkparent(path) != 0 || rename(tmp, path) != 0) { fail(err, errlen, "cannot write", strerror(errno)); unlink(tmp); goto done; }
                 continue;
             }
-        } else if (ftruncate(fd, (off_t)size) != 0) { fail(err, errlen, "not enough free space", strerror(errno)); close(fd); goto done; }
-        /* several files in the block (or a block not streamed): split it from the mapped file */
-        Byte *buf = (Byte *)mmap(NULL, size, streamed ? PROT_READ : PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (buf == MAP_FAILED) { fail(err, errlen, "cannot map the unpack file", strerror(errno)); close(fd); unlink(tmp); goto done; }
-        if (!streamed) {
-            r = SzAr_DecodeFolder(&db.db, f, &look.vt, db.dataPos, buf, size, &g_alloc);
-            if (r != SZ_OK) { fail(err, errlen, "cannot unpack", sres_name(r)); munmap(buf, size); close(fd); unlink(tmp); goto done; }
-            g_done += size64;
+            /* several files in the block: split them out of the block file by sequential reads */
+            if (!copy && !(copy = (Byte *)malloc(COPY_BUF))) { fail_res(err, errlen, SZ_ERROR_MEM); close(fd); unlink(tmp); goto done; }
+            for (UInt32 i = first; i < last; i++) {
+                if (SzArEx_IsDir(&db, i)) continue;
+                char path[4096];
+                if (out_path(&db, i, outdir, path, sizeof path, err, errlen) != 0) { close(fd); unlink(tmp); goto done; }
+                UInt32 crc = 0;
+                r = copy_out(fd, db.UnpackPositions[i] - start, SzArEx_GetFileSize(&db, i), path, copy, &crc);
+                if (r == SZ_OK && SzBitWithVals_Check(&db.CRCs, i) && crc != db.CRCs.Vals[i]) r = SZ_ERROR_CRC;
+                if (r != SZ_OK) { fail_res(err, errlen, r); close(fd); unlink(tmp); goto done; }
+            }
+            close(fd);
+            unlink(tmp);
+            continue;
         }
+        close(fd);
+        unlink(tmp);
+        if (r != SZ_ERROR_UNSUPPORTED) { fail_res(err, errlen, r); goto done; }
 
-        UInt64 start = db.UnpackPositions[first];
-        UInt32 nfiles = 0, only = first;
+        /* A block that cannot be streamed (BCJ2, a filter): decoded into the heap, up to the cap (M4b-R15) */
+        if (size64 > (UInt64)atomic_load(&g_heap_max)) {
+            snprintf(err, errlen, "this archive uses a filter the Switch cannot unpack (%llu MB in one block)",
+                     (unsigned long long)((size64 + (1u << 20) - 1) >> 20));
+            goto done;
+        }
+        size_t size = (size_t)size64;
+        Byte *buf = (Byte *)malloc(size);
+        if (!buf) { fail_res(err, errlen, SZ_ERROR_MEM); goto done; }
+        r = SzAr_DecodeFolder(&db.db, f, &look.vt, db.dataPos, buf, size, &g_alloc);
+        if (r == SZ_OK && atomic_load(&g_cancel)) r = SZ_CANCELLED;
+        if (r != SZ_OK) { fail_res(err, errlen, r); free(buf); goto done; }
+        atomic_fetch_add(&g_done, size64);
         for (UInt32 i = first; i < last; i++) {
             if (SzArEx_IsDir(&db, i)) continue;
             UInt64 off = db.UnpackPositions[i] - start, len = SzArEx_GetFileSize(&db, i);
-            if (off + len > size64) { fail(err, errlen, "cannot unpack", "damaged data"); munmap(buf, size); close(fd); unlink(tmp); goto done; }
-            if (SzBitWithVals_Check(&db.CRCs, i) && CrcCalc(buf + off, (size_t)len) != db.CRCs.Vals[i]) {
-                fail(err, errlen, "cannot unpack", "checksum mismatch"); munmap(buf, size); close(fd); unlink(tmp); goto done;
-            }
-            nfiles++;
-            only = i;
-        }
-        int renamed = 0;
-        if (nfiles == 1 && SzArEx_GetFileSize(&db, only) == size64) {
-            // the block is exactly one file (the common .iro mod): it becomes that file
-            munmap(buf, size);
-            close(fd);
-            char *rel = entry_path(&db, only);
-            if (!rel) { fail(err, errlen, "bad path in archive", NULL); unlink(tmp); goto done; }
             char path[4096];
-            snprintf(path, sizeof path, "%s/%s", outdir, rel);
-            free(rel);
-            if (mkparent(path) != 0 || rename(tmp, path) != 0) { fail(err, errlen, "cannot write", strerror(errno)); unlink(tmp); goto done; }
-            renamed = 1;
-        } else {
-            for (UInt32 i = first; i < last; i++) {
-                if (SzArEx_IsDir(&db, i)) continue;
-                char *rel = entry_path(&db, i);
-                if (!rel) { fail(err, errlen, "bad path in archive", NULL); munmap(buf, size); close(fd); unlink(tmp); goto done; }
-                char path[4096];
-                snprintf(path, sizeof path, "%s/%s", outdir, rel);
-                free(rel);
-                int ofd = mkparent(path) == 0 ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0664) : -1;
-                int ok = ofd >= 0 && write_all(ofd, buf + (db.UnpackPositions[i] - start), (size_t)SzArEx_GetFileSize(&db, i)) == 0;
-                if (ofd >= 0) close(ofd);
-                if (!ok) { fail(err, errlen, "cannot write", strerror(errno)); munmap(buf, size); close(fd); unlink(tmp); goto done; }
+            if (SzBitWithVals_Check(&db.CRCs, i) && CrcCalc(buf + off, (size_t)len) != db.CRCs.Vals[i]) {
+                fail(err, errlen, "cannot unpack", "checksum mismatch"); free(buf); goto done;
             }
-            munmap(buf, size);
-            close(fd);
+            if (out_path(&db, i, outdir, path, sizeof path, err, errlen) != 0) { free(buf); goto done; }
+            int ofd = mkparent(path) == 0 ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0664) : -1;
+            int ok = ofd >= 0 && write_all(ofd, buf + off, (size_t)len) == 0;
+            if (ofd >= 0 && close(ofd) != 0) ok = 0;
+            if (!ok) { fail(err, errlen, "cannot write", strerror(errno)); free(buf); goto done; }
         }
-        if (!renamed) unlink(tmp);
+        free(buf);
     }
     rc = 0;
 
 done:
+    free(copy);
     SzArEx_Free(&db, &g_alloc);
     free(look.buf);
     File_Close(&in.file);

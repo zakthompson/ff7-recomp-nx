@@ -1,0 +1,43 @@
+// uninstall.cpp: LauncherActivity.java's removeMod (:824-840) and uninstall (:1539-1555), which do the same deletes:
+// the mod, its caches, the catalog's record of it, then library.load and saveProfile.
+#include "uninstall.hpp"
+
+#include "fsutil.hpp"
+#include "log.hpp"
+#include "mod_catalog.hpp"
+#include "mod_library.hpp"
+
+namespace ff7l {
+
+std::string cache_name(const std::string &file) {   // LauncherActivity.java:2150-2158
+    std::string n;
+    n.reserve(file.size());
+    for (char c : file) {
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        else if (c == '/' || c == '\\' || c == ':') c = '_';
+        n += c;
+    }
+    return n.empty() || n == "." || n == ".." ? "_" : n;
+}
+
+bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::string &file, std::string *err) {
+    auto fail = [&](const std::string &why) {
+        log("launcher: uninstall %s: %s", file.c_str(), why.c_str());
+        if (err) *err = why;
+        return false;
+    };
+    if (file.empty() || file.find('/') != std::string::npos || file == "." || file == "..")   // :825
+        return fail("not a mod in the mod folder");
+    const std::string key = cache_name(file);
+    if (!remove_tree(lib.mods_dir() + "/" + file)) return fail("cannot delete " + file);
+    remove_tree(p.modcache() + "/" + key);
+    remove_tree(p.cache("modfiles") + "/" + key);
+    cat.forget(file);
+    lib.load();
+    std::string e;
+    if (!lib.save(&e)) return fail("Could not save the mod list: " + e);   // saveProfile (:3609-3611)
+    log("launcher: uninstalled %s", file.c_str());
+    return true;
+}
+
+}  // namespace ff7l

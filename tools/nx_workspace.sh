@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Nintendo Switch port workspace: big outputs live on the Overflow volume (the system volume is
 # small), the repo's gitignored dirs are symlinks there, and a Python venv holds the lifter tools
-# (and pyftpdlib, for tests/nx/test_ftp_sync.py).
+# (and pyftpdlib, for tests/nx/test_ftp_sync.py; py7zr, for the launcher's .7z test fixtures, M4b-R16).
 # usage: bash tools/nx_workspace.sh        (idempotent)
 #   FF7_NX_STORE  where the big stuff lives (default /Volumes/Overflow/ff7-recomp-nx)
 set -euo pipefail
@@ -34,7 +34,7 @@ if [ ! -x "$STORE/venv/bin/python3" ]; then
   python3 -m venv "$STORE/venv"
 fi
 "$STORE/venv/bin/python3" -m pip install -q --upgrade pip
-"$STORE/venv/bin/python3" -m pip install -q capstone==5.0.7 pefile==2024.8.26 pytest pyftpdlib==2.2.0
+"$STORE/venv/bin/python3" -m pip install -q capstone==5.0.7 pefile==2024.8.26 pytest pyftpdlib==2.2.0 py7zr==0.22.0
 
 ls -ld "$ROOT"/external "$ROOT"/build "$ROOT"/generated "$ROOT"/analysis "$ROOT"/logs "$ROOT"/game/data
 "$STORE/venv/bin/python3" -c "import capstone, pefile; print('venv ok')"

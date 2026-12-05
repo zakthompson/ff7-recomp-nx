@@ -1,6 +1,7 @@
 // mod_downloader.hpp: ModDownloader.java's network half (ModDownloader.java:53-300, 459-490): a catalog mod's links
 // resolved and fetched into downloads/<id>.part over curl (http.hpp), resuming with Range, through Google Drive's
-// virus-scan page, checked against the free space. `place` (the unpack into mods/) is Task 8's.
+// virus-scan page, checked against the free space; then placed into mods/ (ModDownloader.java:306-378): an .iro as it
+// is, a .zip through minizip (unzip.hpp), a .7z through un7z (un7z.h), each through a <name>.old swap (M4b-R14).
 #pragma once
 #include <optional>
 #include <stdexcept>
@@ -14,6 +15,10 @@ namespace ff7l {
 
 struct DlError : std::runtime_error { using std::runtime_error::runtime_error; };   // the Java's IOException
 
+// What a download is, from its first bytes (ModDownloader.java:308-319). NONE: fewer than 4 bytes (or unreadable).
+enum class Kind { NONE, IRO, ZIP, SEVENZ, RAR, HTML, OTHER };
+Kind sniff(const std::string &file);
+
 class ModDownloader {
 public:
     static constexpr const char *CANCELLED = "cancelled", *PAUSED = "paused";   // :43
@@ -25,8 +30,22 @@ public:
                    long long expected_size, Transfer &t);
     // url into the file `part`, resuming what is there (:188-235). Returns the server's file name; throws DlError.
     std::string fetch(const std::string &url, const std::string &part, Transfer &t);
-    // The download into mods/ (unpacking archives) (:306-344). Returns the mod's name there; throws DlError. Task 8.
+    // The download into mods/ (unpacking archives through downloads/<base>.unpack) (:306-344). Returns the mod's name
+    // there; throws DlError (CANCELLED when t.cancel or shutdown_requested() stopped the unpack).
     std::string place(const std::string &part, const std::string &server_name, const std::string &base, Transfer &t);
+    // src renamed to mods/<base>.iro, the one there first set aside as <base>.iro.old until it is in (:362-370)
+    std::string place_iro(const std::string &src, const std::string &base);
+    // A mod file the player picked (:350-360): the name without .iro/.zip/.7z/.rar and Nexus Mods' "-<id>-<version>-<time>"
+    // tail ((-\d+){3,}$) is the base. The file is deleted afterwards, placed or not.
+    std::string install_local(const std::string &file);
+    // root/entry, entry's '\' read as '/'; throws "bad path in archive: <entry>" when it is absolute or leaves root
+    // (:372-376)
+    static std::string target(const std::string &root, const std::string &entry);
+    // At start (M4b-R14): in mods/, a <name>.old with no <name> is renamed back; any other .old is deleted
+    static void recover_old(const Paths &p);
+    // tests: place_iro and place's folder swap stop (throw) after step 1 (the old one set aside) or 2 (the new one in);
+    // 0 = off
+    static void set_place_crash_for_tests(int after_step);
     static std::optional<std::string> resolve(const std::string &link);   // :53-76; nullopt: needs a browser
     static bool get(const std::string &url, std::string &body, std::string *err);   // :477 (200 only); ModCatalog's Fetcher
     static std::string drive_confirm(const std::string &html, const std::string &page_url);   // :268-284; "" = none
@@ -46,6 +65,8 @@ public:
 private:
     Paths p_;
     std::string downloads_;
+    std::string swap_in(const std::string &src, const std::string &dst, const char *move_failed);
+    void un7z(const std::string &archive, const std::string &into, Transfer &t);
 };
 
 }  // namespace ff7l
