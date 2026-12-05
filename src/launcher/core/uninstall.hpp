@@ -16,7 +16,7 @@ std::string cache_name(const std::string &file);
 
 // Deletes mods/<file> (an .iro or a folder), modcache/<cache_name(file)> and cache/modfiles/<cache_name(file)>, drops
 // file's catalog_installed.json entry, then re-reads the library and saves it (the profile loses the mod's line). A
-// file with a '/' or that is "", "." or ".." is refused (:825). The trimmed.json entry is Task 11's (ModTrimmer::forget).
+// file with a '/' or that is "", "." or ".." is refused (:825). Its trimmed.json entry goes too (ModTrimmer::forget), after the mod is gone.
 // false with *err when refused, when the mod could not be deleted, or when the profile could not be saved.
 bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::string &file, std::string *err);
 

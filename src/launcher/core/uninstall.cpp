@@ -6,6 +6,7 @@
 #include "log.hpp"
 #include "mod_catalog.hpp"
 #include "mod_library.hpp"
+#include "mod_trimmer.hpp"
 
 namespace ff7l {
 
@@ -30,6 +31,7 @@ bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::stri
         return fail("not a mod in the mod folder");
     const std::string key = cache_name(file);
     if (!remove_tree(lib.mods_dir() + "/" + file)) return fail("cannot delete " + file);
+    ModTrimmer::forget(lib.mods_dir(), file);   // only now that the mod is gone: a failed delete keeps its lock
     remove_tree(p.modcache() + "/" + key);
     remove_tree(p.cache("modfiles") + "/" + key);
     cat.forget(file);

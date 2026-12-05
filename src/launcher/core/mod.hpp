@@ -38,9 +38,13 @@ struct Mod {   // ModLibrary.java:49-101
     std::string hext;   // hext status as the last run applied it ("" = none)
     bool hext_problem = false;
     bool pending = false;                 // mod.xml not read yet
-    std::optional<OptionValues> locked;   // the Mod Trimmer's lock (Task 11)
+    std::optional<OptionValues> locked;   // the Mod Trimmer's lock (ModTrimmer::lock_all)
 
-    void lock(const std::optional<OptionValues> &v) { locked = v; }   // :76-79
+    // ModLibrary.java:75-78 (c5209b6): a trimmed mod's options are the values it was trimmed with
+    void lock(const std::optional<OptionValues> &v) {
+        locked = v;
+        if (v) chosen = *v;
+    }
     bool is_ui() const;                                                // :55
     std::string title() const;                                         // :82
     int value(const ModOption &o) const;                               // :83-86

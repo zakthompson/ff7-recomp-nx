@@ -10,6 +10,7 @@
 #include "fsutil.hpp"
 #include "json.hpp"
 #include "log.hpp"
+#include "mod_trimmer.hpp"
 #include "mod_info.hpp"
 #include "profile_xml.hpp"
 
@@ -196,6 +197,7 @@ bool ModLibrary::load(bool only_cached) {   // :161-219
         loaded.erase(loaded.begin() + me);
         loaded.insert(loaded.begin() + at, std::move(m));
     }
+    ModTrimmer::lock_all(dir_, loaded);   // trimmed mods: their options are locked (#106)   (:215)
     mods = std::move(loaded);
     read_hext_status();
     return complete;
@@ -550,6 +552,7 @@ bool ModLibrary::apply(const std::string &name, std::vector<ProfileEntry> entrie
         m.enabled = e.enabled;
         // a setup that sets no options leaves the mod's own; a saved profile has them all
         if (!was_waiting || !e.chosen.empty()) m.chosen = e.chosen;
+        if (m.locked) m.lock(m.locked);   // trimmed: its options can't change (#106)   (:620)
         placed.push_back(std::move(m));
     }
     for (Mod &m : rest) { m.enabled = false; placed.push_back(std::move(m)); }

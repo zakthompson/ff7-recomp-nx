@@ -17,7 +17,7 @@ mkdir -p "$O/obj" "$O/tmp" "$O/bin"
 CORE="$ROOT/src/launcher/core"
 CORE_SRCS=(log.cpp cancel.cpp paths.cpp fsutil.cpp settings.cpp mod.cpp ffnx_options.cpp game_install.cpp env_file.cpp profile_xml.cpp
           mod_info.cpp mod_library.cpp conflict_checker.cpp mod_catalog.cpp preview_cache.cpp http.cpp mod_downloader.cpp
-          download_queue.cpp unzip.cpp uninstall.cpp
+          download_queue.cpp unzip.cpp uninstall.cpp mod_trim.cpp mod_trimmer.cpp cache_refresh.cpp
           save_states.cpp save_files.cpp psx_saves.cpp file_browser.cpp sfx.cpp)
 # the launcher's NX-side sources the Mac can build: their non-__SWITCH__ halves (src/launcher/ui)
 UI_SRCS=(nx_audio_player.cpp)

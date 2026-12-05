@@ -1,0 +1,472 @@
+// test_trim.cpp: Task 11 of M4b: the Mod Trimmer (mod_trim.cpp, ModTrimmer.java) and the cache refresh. Every fixture is
+// generated here (no game bytes): folder mods and .iro archives whose mod.xml has folders keyed on an option.
+#include "check.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <unistd.h>
+
+#include "cache_refresh.hpp"
+#include "fsutil.hpp"
+#include "iro.hpp"
+#include "json.hpp"
+#include "mod_catalog.hpp"
+#include "mod_library.hpp"
+#include "mod_trim.hpp"
+#include "mod_trimmer.hpp"
+#include "paths.hpp"
+#include "settings.hpp"
+#include "uninstall.hpp"
+
+// the Mac's rename replaces, as ff7_rename_replace wants (tools/test_launcher.sh: -DFF7_RENAME_IMPL)
+extern "C" int ff7l_test_rename(const char *a, const char *b) { return rename(a, b); }
+
+using namespace ff7l;
+using nlohmann::json;
+using ff7l_test::TempDir;
+
+namespace {
+
+void put(const std::string &p, const std::string &text) {
+    std::string e;
+    CHECK(write_atomic(p, text, &e));
+}
+std::string slurp(const std::string &p) { bool ok = false; std::string s = read_file(p, &ok); CHECK(ok); return s; }
+
+// "Style" picks alt (1); Fps is set to match the frame rate; ffnx_foo is an FFNx.toml value; the language can change in
+// Settings. base is always on. previews\* are pictures mod.xml names.
+const char *MOD_XML =
+    "<?xml version=\"1.0\"?><ModInfo><ID>trim-a</ID><Name>Trim A</Name><PreviewFile>previews\\a.png</PreviewFile>"
+    "<ConfigOption><Type>List</Type><Default>0</Default><ID>Style</ID><Name>Style</Name>"
+    "<Option Value=\"0\" Name=\"A\" PreviewFile=\"previews\\s0.png\"/><Option Value=\"1\" Name=\"B\" PreviewFile=\"alt\\pic.png\"/></ConfigOption>"
+    "<ConfigOption><Type>Bool</Type><Default>0</Default><ID>Fps</ID><Name>Fps</Name></ConfigOption>"
+    "<ModFolder Folder=\"base\"/>"
+    "<ModFolder Folder=\"alt\" ActiveWhen=\"Style = 1\"/>"
+    "<ModFolder Folder=\"ffx\" ActiveWhen=\"ffnx_foo = 1\"/>"
+    "<ModFolder Folder=\"fps60\" ActiveWhen=\"Fps = 1\"/>"
+    "<ModFolder Folder=\"lang\"><ActiveWhen><GameLanguage>fr</GameLanguage></ActiveWhen></ModFolder>"
+    "<FFNxConfig><ff7_fps_limiter Fps=\"1\">1</ff7_fps_limiter></FFNxConfig>"
+    "</ModInfo>";
+
+using Files = std::vector<std::pair<std::string, std::string>>;   // name (with '/'), bytes
+Files mod_files() {
+    return {{"mod.xml", MOD_XML},
+            {"readme.txt", "read me"},
+            {"previews/a.png", "pic a"},
+            {"previews/s0.png", "pic s0"},
+            {"alt/pic.png", "alt picture"},
+            {"alt/y.bin", "dropped y bytes"},
+            {"alt/sub/z.bin", "dropped z"},
+            {"base/x.bin", "base bytes"},
+            {"ffx/f.bin", "ffnx folder"},
+            {"fps60/g.bin", "frame rate folder"},
+            {"lang/l.bin", "language folder"},
+            {"other/o.bin", "outside declared folders"}};
+}
+const OptionValues STYLE0 = {{"style", 0}};
+
+void make_folder_mod(const std::string &path) {
+    for (const auto &f : mod_files()) put(path + "/" + f.first, f.second);
+}
+
+// IRO 0x10002 (what tests/mods/make_test_mods.py writes), names with backslashes, every entry stored raw
+void make_iro(const std::string &path, const Files &files, const std::string &filler = "") {
+    std::string data(16, '\0');
+    struct E { std::string name; size_t off, len; };
+    std::vector<E> es;
+    for (const auto &f : files) {
+        es.push_back({f.first, data.size(), f.second.size()});
+        data += f.second;
+    }
+    if (!filler.empty()) { es.push_back({"base\\big.bin", data.size(), filler.size()}); data += filler; }
+    const uint32_t dir = (uint32_t)data.size();
+    auto le = [&](uint64_t v, int n) { for (int i = 0; i < n; i++) data += (char)(v >> (8 * i)); };
+    le((uint32_t)es.size(), 4);
+    for (const E &e : es) {
+        std::string n;
+        for (char c : e.name) { n += c == '/' ? '\\' : c; n += '\0'; }
+        le(4 + n.size() + 16, 2);
+        le(n.size(), 2);
+        data += n;
+        le(0, 4);
+        le(e.off, 8);
+        le(e.len, 4);
+    }
+    const uint32_t hdr[4] = {0x534F5249, 0x10002, 0, dir};
+    for (int i = 0; i < 4; i++) for (int b = 0; b < 4; b++) data[i * 4 + b] = (char)(hdr[i] >> (8 * b));
+    put(path, data);
+}
+Files iro_files() {
+    Files v;
+    for (const auto &f : mod_files()) {
+        std::string n = f.first;
+        for (char &c : n) if (c == '/') c = '\\';
+        v.push_back({n, f.second});
+    }
+    return v;
+}
+
+// every file under dir -> its size, to see that nothing changed
+void snapshot(const std::string &dir, const std::string &rel, std::map<std::string, std::string> &out) {
+    for (const std::string &n : list_dir(dir)) {
+        const std::string p = dir + "/" + n, r = rel.empty() ? n : rel + "/" + n;
+        if (is_dir(p)) { out[r] = "<dir>"; snapshot(p, r, out); }
+        else out[r] = slurp(p);
+    }
+}
+std::map<std::string, std::string> snap(const std::string &dir) {
+    std::map<std::string, std::string> m;
+    snapshot(dir, "", m);
+    return m;
+}
+json run(const std::string &path, const OptionValues &o, const std::string &mods, bool go) {
+    return json::parse(run_trim(path, o, mods, go));
+}
+
+}  // namespace
+
+TEST(trim_dry_run_lists) {
+    TempDir td;
+    const std::string mods = td.at("mods"), m = mods + "/fold";
+    make_folder_mod(m);
+    const auto before = snap(td.path());
+    json j = run(m, STYLE0, mods, false);
+    CHECK(!j.contains("error"));
+    CHECK_EQ(j["kind"].get<std::string>(), "folder");
+    CHECK_EQ(j["files"].get<int>(), 2);   // alt/y.bin and alt/sub/z.bin; the preview alt/pic.png stays
+    CHECK_EQ(j["bytes"].get<int>(), 15 + 9);
+    CHECK_EQ(j["dropped"].size(), (size_t)1);
+    CHECK_EQ(j["dropped"][0].get<std::string>(), "alt");
+    CHECK(snap(td.path()) == before);   // nothing on disk changed
+    // the archive form: the file is byte-identical and no .trimming appears
+    make_iro(mods + "/pack.iro", iro_files());
+    const std::string iro_before = slurp(mods + "/pack.iro");
+    json k = run(mods + "/pack.iro", STYLE0, mods, false);
+    CHECK_EQ(k["kind"].get<std::string>(), "iro");
+    CHECK_EQ(k["files"].get<int>(), 2);
+    CHECK_EQ(slurp(mods + "/pack.iro"), iro_before);
+    CHECK(!is_file(mods + "/pack.iro.trimming"));
+}
+
+TEST(trim_run_folder) {
+    TempDir td;
+    const std::string mods = td.at("mods"), m = mods + "/fold";
+    make_folder_mod(m);
+    json j = run(m, STYLE0, mods, true);
+    CHECK(!j.contains("error"));
+    CHECK_EQ(j["files"].get<int>(), 2);
+    CHECK(!is_file(m + "/alt/y.bin"));
+    CHECK(!is_dir(m + "/alt/sub"));   // emptied folders go
+    // kept: the previews (also the one inside alt), mod.xml, what lies outside the declared folders, the ffnx_* folder,
+    // the language folder, the frame-rate option's folder, the always-on folder
+    for (const char *k : {"mod.xml", "readme.txt", "previews/a.png", "previews/s0.png", "alt/pic.png", "base/x.bin", "ffx/f.bin",
+                          "fps60/g.bin", "lang/l.bin", "other/o.bin"})
+        CHECK(is_file(m + "/" + k));
+    CHECK_EQ(j["keptFiles"].get<int>(), 10);
+    // chosen Style=1 keeps alt, drops nothing else that is keyed on Style
+    TempDir t2;
+    make_folder_mod(t2.at("mods/f2"));
+    json k = run(t2.at("mods/f2"), OptionValues{{"style", 1}}, t2.at("mods"), true);
+    CHECK_EQ(k["files"].get<int>(), 0);
+    CHECK(is_file(t2.at("mods/f2/alt/y.bin")));
+}
+
+TEST(trim_run_iro_rewrites) {
+    TempDir td;
+    const std::string mods = td.at("mods"), path = mods + "/pack.iro";
+    make_iro(path, iro_files(), std::string(70000, 'q'));
+    json j = run(path, STYLE0, mods, true);
+    CHECK(!j.contains("error"));
+    CHECK_EQ(j["files"].get<int>(), 2);
+    CHECK(!is_file(path + ".trimming"));   // renamed over the original
+    ff7mods::IroArchive a;
+    CHECK(a.open(path));
+    CHECK(a.find("alt\\y.bin") == nullptr);
+    CHECK(a.find("alt\\sub\\z.bin") == nullptr);
+    size_t kept = 0;
+    for (const auto &f : iro_files()) {
+        if (f.first.rfind("alt\\y", 0) == 0 || f.first.rfind("alt\\sub", 0) == 0) continue;
+        std::vector<uint8_t> v;
+        CHECK(a.read(f.first, v));
+        CHECK_EQ(std::string(v.begin(), v.end()), f.second);
+        kept++;
+    }
+    std::vector<uint8_t> big;
+    CHECK(a.read("base\\big.bin", big));
+    CHECK_EQ(big.size(), (size_t)70000);
+    CHECK_EQ(a.entries().size(), kept + 1);
+}
+
+TEST(trim_cancel) {
+    TempDir td;
+    const std::string mods = td.at("mods"), path = mods + "/pack.iro";
+    make_iro(path, iro_files(), std::string(3 << 20, 'q'));
+    const std::string before = slurp(path);
+    set_trim_step_hook_for_tests([] { trim_cancel(); });   // mid-run: the first copy step
+    json j = run(path, STYLE0, mods, true);
+    set_trim_step_hook_for_tests(nullptr);
+    CHECK_EQ(j["error"].get<std::string>(), "cancelled");
+    CHECK_EQ(slurp(path), before);   // byte-identical
+    CHECK(!is_file(path + ".trimming"));
+    // a write that fails (no space) leaves the same state
+    set_free_space_for_tests([](const std::string &) { return (uint64_t)1000; });
+    json k = run(path, STYLE0, mods, true);
+    set_free_space_for_tests(nullptr);
+    CHECK(k["error"].get<std::string>().find("not enough free space") == 0);
+    CHECK_EQ(slurp(path), before);
+    CHECK(!is_file(path + ".trimming"));
+    // and a later run, not cancelled, works
+    CHECK(!run(path, STYLE0, mods, true).contains("error"));
+}
+
+TEST(trim_confined_to_the_mod) {
+    TempDir td;
+    const std::string mods = td.at("mods"), m = mods + "/evil";
+    // ModFolders from a hostile mod.xml: climbing out, absolute, a device
+    put(m + "/mod.xml",
+        "<ModInfo><ID>evil</ID><ConfigOption><Type>Bool</Type><Default>0</Default><ID>Style</ID><Name>S</Name></ConfigOption>"
+        "<ModFolder Folder=\"../../x\" ActiveWhen=\"Style = 1\"/><ModFolder Folder=\"..\" ActiveWhen=\"Style = 1\"/>"
+        "<ModFolder Folder=\"/\" ActiveWhen=\"Style = 1\"/><ModFolder Folder=\"sdmc:/x\" ActiveWhen=\"Style = 1\"/>"
+        "<ModFolder Folder=\"alt/../../../x\" ActiveWhen=\"Style = 1\"/><PreviewFile>../../x/p.png</PreviewFile></ModInfo>");
+    put(m + "/inside.bin", "inside");
+    put(td.at("x/victim.txt"), "outside the mod");
+    put(mods + "/other/keep.bin", "another mod");
+    put(td.at("victim2.txt"), "root");
+    const auto outside = snap(td.path());
+    for (bool go : {false, true}) {
+        json j = run(m, OptionValues{{"style", 0}}, mods, go);
+        CHECK(!j.contains("error"));
+        CHECK_EQ(j["files"].get<int>(), 0);   // none of them is a folder of this mod: all are kept
+        CHECK_EQ(j["dropped"].size(), (size_t)0);
+        CHECK(snap(td.path()) == outside);
+    }
+    // a path that is not a mod directly inside mods/, and a link out of mods/, are refused with nothing touched
+    json k = run(td.at("x"), OptionValues{}, mods, true);
+    CHECK(k.contains("error"));
+    CHECK(is_file(td.at("x/victim.txt")));
+    make_folder_mod(td.at("outside_mod"));
+    CHECK_EQ(symlink(td.at("outside_mod").c_str(), (mods + "/link").c_str()), 0);
+    json l = run(mods + "/link", STYLE0, mods, true);
+    CHECK(l.contains("error"));
+    CHECK(is_file(td.at("outside_mod/alt/y.bin")));
+}
+
+TEST(trimmed_json_roundtrip) {
+    TempDir td;
+    const std::string mods = td.at("mods");
+    make_folder_mod(mods + "/Mod");
+    make_folder_mod(mods + "/two");
+    CHECK(!ModTrimmer::locked(mods, "Mod").has_value());
+    std::string err;
+    CHECK(ModTrimmer::mark(mods, "Mod", OptionValues{{"Style", 1}, {"FPS", 0}}, 1234, &err));
+    auto v = ModTrimmer::locked(mods, "Mod");
+    CHECK(v.has_value());
+    CHECK((*v == OptionValues{{"style", 1}, {"fps", 0}}));   // lower-case keys
+    json j = json::parse(slurp(mods + "/trimmed.json"));
+    CHECK_EQ(j["mod"]["bytes"].get<long long>(), 1234LL);
+    CHECK(j["mod"]["options"].contains("style"));
+    CHECK(j["mod"].contains("stamp") && j["mod"].contains("when"));
+    // a changed stamp (the mod installed again) is not trimmed any more
+    put(mods + "/Mod/mod.xml", std::string(MOD_XML) + " ");
+    CHECK(!ModTrimmer::locked(mods, "Mod").has_value());
+    // forget: one entry of two keeps the file; the last one deletes it
+    CHECK(ModTrimmer::mark(mods, "two", OptionValues{{"style", 0}}, 1, &err));
+    ModTrimmer::forget(mods, "Mod");
+    CHECK(is_file(mods + "/trimmed.json"));
+    CHECK(ModTrimmer::locked(mods, "two").has_value());
+    ModTrimmer::forget(mods, "two");
+    CHECK(!is_file(mods + "/trimmed.json"));
+    CHECK(!is_file(mods + "/trimmed.json.part"));
+    ModTrimmer::forget(mods, "two");   // nothing to forget: no file made
+    CHECK(!is_file(mods + "/trimmed.json"));
+    // an unreadable trimmed.json is "nothing trimmed", and a mark replaces it
+    put(mods + "/trimmed.json", "not json");
+    CHECK(!ModTrimmer::locked(mods, "two").has_value());
+    CHECK(ModTrimmer::mark(mods, "two", OptionValues{{"style", 0}}, 1, &err));
+    CHECK(ModTrimmer::locked(mods, "two").has_value());
+}
+
+TEST(lock_all_sets_chosen) {
+    TempDir td;
+    Paths p{td.path()};
+    make_folder_mod(p.mods() + "/m");
+    make_folder_mod(p.mods() + "/free");
+    std::string err;
+    CHECK(ModTrimmer::mark(p.mods(), "m", OptionValues{{"style", 1}}, 10, &err));
+    ModLibrary lib(p);
+    CHECK(lib.load());
+    const Mod *m = lib.by_file("m"), *f = lib.by_file("free");
+    CHECK(m && f);
+    CHECK(m->locked.has_value());
+    CHECK((m->chosen == OptionValues{{"style", 1}}));
+    CHECK(!f->locked.has_value());
+    CHECK(f->chosen.empty());
+    // a profile that says otherwise cannot change a locked mod (ModLibrary.java:620)
+    ProfileEntry e;
+    e.path = "m";
+    e.enabled = true;
+    e.chosen = {{"style", 0}};
+    CHECK(lib.write_profile("Other", {e}, &err));
+    CHECK(lib.switch_profile("Other", nullptr, &err));
+    CHECK((lib.by_file("m")->chosen == OptionValues{{"style", 1}}));
+    // lock_all with no trimmed.json clears the lock but leaves the choices
+    ModTrimmer::forget(p.mods(), "m");
+    std::vector<Mod> v = lib.mods;
+    ModTrimmer::lock_all(p.mods(), v);
+    for (const Mod &x : v) CHECK(!x.locked.has_value());
+    CHECK((v[0].chosen == OptionValues{{"style", 1}}) || (v[1].chosen == OptionValues{{"style", 1}}));
+}
+
+TEST(uninstall_forgets_the_mark) {
+    TempDir td;
+    Paths p{td.path()};
+    make_folder_mod(p.mods() + "/m");
+    make_folder_mod(p.mods() + "/n");
+    std::string err;
+    CHECK(ModTrimmer::mark(p.mods(), "m", OptionValues{{"style", 1}}, 1, &err));
+    CHECK(ModTrimmer::mark(p.mods(), "n", OptionValues{{"style", 1}}, 1, &err));
+    ModLibrary lib(p);
+    lib.load();
+    ModCatalog cat(p, [](const std::string &, std::string &, std::string *) { return false; });
+    CHECK(uninstall(p, lib, cat, "m", &err));
+    CHECK(!is_dir(p.mods() + "/m"));
+    CHECK(!json::parse(slurp(p.mods() + "/trimmed.json")).contains("m"));
+    CHECK(ModTrimmer::locked(p.mods(), "n").has_value());
+    // a refused uninstall leaves the mark
+    CHECK(!uninstall(p, lib, cat, "../n", &err));
+    CHECK(ModTrimmer::locked(p.mods(), "n").has_value());
+    CHECK(uninstall(p, lib, cat, "n", &err));
+    CHECK(!is_file(p.mods() + "/trimmed.json"));
+}
+
+TEST(size_decimal) {
+    CHECK_EQ(ModTrimmer::size(1500000000LL), "1.5 GB");
+    CHECK_EQ(ModTrimmer::size(2000000LL), "2 MB");
+    CHECK_EQ(ModTrimmer::size(10), "1 KB");
+    CHECK_EQ(ModTrimmer::size(999999999LL), "1000 MB");   // %.0f of 999.999999 MB
+    CHECK_EQ(ModTrimmer::size(2500000LL), "3 MB");        // half up
+    CHECK_EQ(ModTrimmer::size(0), "1 KB");
+}
+
+// ---------------------------------------------------------------- the cache refresh
+namespace {
+struct CacheFix {
+    TempDir td;
+    Paths p{td.path()};
+    LauncherSettings s{p.config("launcher.json")};
+    ModLibrary lib{p};
+    CacheFix() {
+        for (const char *m : {"a", "Beta"}) put(p.mods() + "/" + m + "/mod.xml", "<ModInfo><ID>x</ID></ModInfo>");
+        CHECK(lib.load());
+        std::string e;
+        CHECK(s.save(&e));
+    }
+    std::string stamps() const { return slurp(p.at("modcache.stamps")); }
+    std::string line(const char *key, const char *file) const { return std::string(key) + "\t" + ModLibrary::stamp(p.mods() + "/" + file) + "\n"; }
+    std::string expected() const {   // one line per mod, in the library's order
+        std::string e;
+        for (const Mod &m : lib.mods) e += line(lower_ascii(m.file).c_str(), m.file.c_str());
+        return e;
+    }
+    void fill() {   // a file in each cache, for two mods
+        for (const char *k : {"a", "beta"}) {
+            put(p.modcache() + "/" + k + "/f", "m");
+            put(p.cache("modfiles") + "/" + k + "/f", "mf");
+        }
+        put(p.cache("sfx") + "/s.ogg", "sfx");
+    }
+};
+}  // namespace
+
+TEST(refresh_off_noop) {
+    CacheFix f;
+    f.s.set_bool("cache_refresh", false);
+    f.fill();
+    const auto before = snap(f.td.path());
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
+    CHECK(snap(f.td.path()) == before);
+    CHECK_EQ(f.s.get_string("cache_app_version"), "");
+}
+
+TEST(refresh_version_change_clears) {
+    CacheFix f;
+    f.s.set_string("cache_app_version", "kit0");
+    f.fill();
+    put(f.p.mods() + "/keep.bin", "not a cache");
+    put(f.p.at("downloads/x.part"), "not a cache");
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
+    CHECK(!is_dir(f.p.modcache() + "/a"));
+    CHECK(!is_dir(f.p.cache("modfiles")));
+    CHECK(!is_dir(f.p.cache("sfx")));
+    CHECK(is_file(f.p.mods() + "/keep.bin"));
+    CHECK(is_file(f.p.at("downloads/x.part")));
+    CHECK_EQ(f.s.get_string("cache_app_version"), "kit1");
+    LauncherSettings again(f.p.config("launcher.json"));   // stored
+    std::string why;
+    CHECK(again.load(&why));
+    CHECK_EQ(again.get_string("cache_app_version"), "kit1");
+    CHECK_EQ(f.stamps(), f.expected());
+    // the same version again clears nothing
+    f.fill();
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
+    CHECK(is_file(f.p.modcache() + "/a/f"));
+    CHECK(is_file(f.p.cache("sfx") + "/s.ogg"));
+}
+
+TEST(refresh_stamp_change_clears_one) {
+    CacheFix f;
+    f.s.set_string("cache_app_version", "kit1");
+    f.fill();
+    put(f.p.at("modcache.stamps"), f.line("a", "a") + "beta\tf1/1\n");
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
+    CHECK(is_file(f.p.modcache() + "/a/f"));
+    CHECK(is_file(f.p.cache("modfiles") + "/a/f"));
+    CHECK(!is_dir(f.p.modcache() + "/beta"));
+    CHECK(!is_dir(f.p.cache("modfiles") + "/beta"));
+    CHECK(is_file(f.p.cache("sfx") + "/s.ogg"));
+    CHECK_EQ(f.stamps(), f.expected());   // rewritten as key<TAB>stamp lines
+    CHECK(!is_file(f.p.at("modcache.stamps.part")));
+}
+
+TEST(refresh_new_mod) {
+    CacheFix f;
+    f.s.set_string("cache_app_version", "kit1");
+    // no stamps file at all: nothing is cleared, the file is made
+    f.fill();
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
+    CHECK(is_file(f.p.modcache() + "/a/f") && is_file(f.p.modcache() + "/beta/f"));
+    CHECK_EQ(f.stamps(), f.expected());
+    // a stamps file that does not know "beta": its cache is cleared, a's is kept
+    put(f.p.at("modcache.stamps"), f.line("a", "a"));
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
+    CHECK(is_file(f.p.modcache() + "/a/f"));
+    CHECK(!is_dir(f.p.modcache() + "/beta"));
+    CHECK(!is_dir(f.p.cache("modfiles") + "/beta"));
+    CHECK(is_file(f.p.cache("modfiles") + "/a/f"));
+}
+
+TEST(clear_on_start) {
+    CacheFix f;
+    f.fill();
+    CacheRefresh::clear_on_start_if_set(f.p, f.s);   // off: nothing
+    CHECK(is_file(f.p.modcache() + "/a/f"));
+    f.s.set_bool("modcache_clear_on_close", true);
+    CacheRefresh::clear_on_start_if_set(f.p, f.s);
+    CHECK(is_dir(f.p.modcache()));
+    CHECK(list_dir(f.p.modcache()).empty());
+    CHECK(is_file(f.p.cache("modfiles") + "/a/f"));   // only the mod cache
+    CHECK(is_dir(f.p.mods()));
+}
+
+TEST(cache_bytes_and_clear) {
+    CacheFix f;
+    f.fill();
+    CHECK_EQ(CacheRefresh::cache_bytes(f.p), (long long)(2 * 1 + 2 * 2));   // modcache 1 byte x2, modfiles 2 bytes x2
+    CacheRefresh::clear(f.p);
+    CHECK_EQ(CacheRefresh::cache_bytes(f.p), 0LL);
+    CHECK(!is_dir(f.p.modcache() + "/a"));
+    CHECK(!is_dir(f.p.cache("modfiles") + "/a"));
+    CHECK(is_dir(f.p.mods() + "/a"));   // the mods stay
+    CHECK(is_file(f.p.cache("sfx") + "/s.ogg"));
+}
