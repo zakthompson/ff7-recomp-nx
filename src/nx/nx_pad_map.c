@@ -1,6 +1,41 @@
 #include "nx_pad_map.h"
+#include <string.h>
 
 #define HB(n) (1ull << (n))
+
+const uint8_t nx_button_map_hid_bit[NX_BUTTON_MAP_N] = { 0, 1, 2, 3, 6, 7, 8, 9, 11, 10 };
+
+int nx_button_map_parse(const char *text, uint8_t map[NX_BUTTON_MAP_N])
+{
+    for (int i = 0; i < NX_BUTTON_MAP_N; i++) map[i] = (uint8_t)i;
+    if (!text || strncmp(text, "map=", 4) != 0) return 0;
+    const char *p = text + 4;
+    uint8_t m[NX_BUTTON_MAP_N];
+    unsigned seen = 0;
+    for (int i = 0; i < NX_BUTTON_MAP_N; i++) {
+        if (*p < '0' || *p > '9') return 0;
+        unsigned v = 0;
+        while (*p >= '0' && *p <= '9') { v = v * 10 + (unsigned)(*p++ - '0'); if (v > 99) return 0; }
+        if (v >= NX_BUTTON_MAP_N || (seen & (1u << v))) return 0;
+        seen |= 1u << v;
+        m[i] = (uint8_t)v;
+        if (i < NX_BUTTON_MAP_N - 1) { if (*p++ != ',') return 0; }
+    }
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p) return 0;   /* more values than ten */
+    memcpy(map, m, sizeof m);
+    return 1;
+}
+
+uint64_t nx_pad_remap(uint64_t hid, const uint8_t map[NX_BUTTON_MAP_N])
+{
+    uint64_t mapped = 0, out;
+    for (int i = 0; i < NX_BUTTON_MAP_N; i++) mapped |= HB(nx_button_map_hid_bit[i]);
+    out = hid & ~mapped;
+    for (int i = 0; i < NX_BUTTON_MAP_N; i++)
+        if (hid & HB(nx_button_map_hid_bit[i])) out |= HB(nx_button_map_hid_bit[map[i]]);
+    return out;
+}
 
 uint16_t nx_pad_to_xinput(uint64_t hid, int layout)
 {

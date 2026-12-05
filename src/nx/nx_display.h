@@ -20,6 +20,14 @@ typedef enum { NX_RUN, NX_PARK, NX_RESUME } nx_focus_action;
  * over the game) keeps running. NX_PARK once on entering Background, NX_RESUME once on leaving it, else NX_RUN. */
 nx_focus_action nx_focus_step(int *parked, int focus_state);
 
+/* The frame rate ceiling to ask the window for (M4b-R13): 120 when FFNx's ff7_fps_limiter is 4 (FPS_LIMITER_120FPS) and
+ * allow is set (FF7NX_120HZ is not 0), else 60. */
+int nx_frame_rate_max(long fps_limiter, int allow);
+
+/* Game NRO only (nx_platform.c): sets the window back to 60 if a 120 request was applied, and logs it. Called on the
+ * main thread before exit() (nx_main.c), never from the atexit handlers or a wrap. A no-op when 120 was never asked. */
+void nx_display_withdraw_120hz(void);
+
 #ifdef __cplusplus
 }
 #endif

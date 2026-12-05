@@ -1,6 +1,7 @@
 // game_install.cpp: see game_install.hpp. The Java's line numbers are GameInstall.java's.
 #include "game_install.hpp"
 
+#include <array>
 #include <cerrno>
 #include <cstdlib>
 
@@ -195,5 +196,61 @@ bool GameInstall::write_quickboot(const std::string &mode, std::string *err) {  
         return true;
     }
     return write_atomic(f, mode, err);
+}
+
+const char *const kButtonNames[10] = { "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Minus", "Plus" };
+
+namespace {
+// ButtonMap.read (:14-29) on a csv: ten distinct values 0-9, else the identity.
+std::array<int, 10> read_button_csv(const std::string &csv) {
+    std::array<int, 10> id, m;
+    for (int i = 0; i < 10; i++) id[i] = i;
+    size_t pos = 0;
+    unsigned seen = 0;
+    for (int i = 0; i < 10; i++) {
+        if (pos >= csv.size() || csv[pos] < '0' || csv[pos] > '9') return id;
+        int v = 0;
+        while (pos < csv.size() && csv[pos] >= '0' && csv[pos] <= '9') {
+            v = v * 10 + (csv[pos++] - '0');
+            if (v > 99) return id;
+        }
+        if (v > 9 || (seen & (1u << v))) return id;
+        seen |= 1u << v;
+        m[i] = v;
+        if (i < 9) {
+            if (pos >= csv.size() || csv[pos] != ',') return id;
+            pos++;
+        }
+    }
+    return pos == csv.size() ? m : id;
+}
+
+std::string button_csv(const std::array<int, 10> &m) {
+    std::string s;
+    for (int v : m) s += (s.empty() ? "" : ",") + std::to_string(v);
+    return s;
+}
+}  // namespace
+
+bool write_button_map(const Paths &p, const std::string &csv, std::string *err) {
+    const std::string f = p.config("buttons.txt");
+    const std::string norm = button_csv(read_button_csv(csv));
+    if (norm == "0,1,2,3,4,5,6,7,8,9") {
+        if (is_file(f) && !remove_tree(f)) {
+            if (err) *err = "cannot remove " + f;
+            return false;
+        }
+        return true;
+    }
+    return write_atomic(f, "map=" + norm + "\n", err);
+}
+
+std::string button_map_choose(const std::string &csv, int button, int as) {
+    std::array<int, 10> m = read_button_csv(csv);
+    if (button < 0 || button > 9 || as < 0 || as > 9) return button_csv(m);
+    for (int i = 0; i < 10; i++)
+        if (m[i] == as) m[i] = m[button];
+    m[button] = as;
+    return button_csv(m);
 }
 }  // namespace ff7l

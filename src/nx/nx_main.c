@@ -3,6 +3,7 @@
  * own thread. (Compiled into the game NRO only, Task 15; other NROs bring their own main and use nx_platform without
  * it.) */
 #include "nx_boot_stage.h"
+#include "nx_display.h"
 #include "nx_exit.h"
 #include "nx_files.h"
 #include "nx_frames.h"
@@ -243,6 +244,7 @@ int main(int argc, char **argv)
             nx_log_sync_game();
             const char *fatal = nx_fatal_handoff_message();   /* a static_fatal on the game thread: say so first */
             if (fatal) nx_fatal(fatal);
+            nx_display_withdraw_120hz();   /* before exit(): the window still open, no code after the atexit handlers */
             exit(code);
         }
         const u64 now = armGetSystemTick();
@@ -276,5 +278,6 @@ int main(int argc, char **argv)
         nx_fatal(msg);
     }
     nx_logf("nx: game exited with %d", g_game_rc);
+    nx_display_withdraw_120hz();   /* before main returns into exit() */
     return g_game_rc;
 }

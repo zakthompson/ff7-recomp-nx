@@ -281,6 +281,29 @@ TEST(quickboot_cases) {
     CHECK(gi.write_quickboot("", &e));   // already gone: fine
 }
 
+TEST(button_map_file) {
+    TempDir td;
+    Paths p{td.path()};
+    std::string e;
+    CHECK(write_button_map(p, "1,0,2,3,4,5,6,7,8,9", &e));
+    CHECK_EQ(slurp(p.config("buttons.txt")), "map=1,0,2,3,4,5,6,7,8,9\n");
+    CHECK(write_button_map(p, "0,1,2,3,4,5,6,7,8,9", &e));
+    CHECK(!is_file(p.config("buttons.txt")));
+    CHECK(write_button_map(p, "1,0,2,3,4,5,6,7,8,9", &e));
+    CHECK(write_button_map(p, "", &e));
+    CHECK(!is_file(p.config("buttons.txt")));
+    CHECK(write_button_map(p, "", &e));   // already gone: fine
+}
+
+TEST(button_map_choose_swaps) {
+    CHECK_EQ(button_map_choose("", 0, 1), "1,0,2,3,4,5,6,7,8,9");   // ButtonMap.choose :31-38
+    CHECK_EQ(button_map_choose("1,0,2,3,4,5,6,7,8,9", 0, 0), "0,1,2,3,4,5,6,7,8,9");
+    CHECK_EQ(button_map_choose("bad", 9, 8), "0,1,2,3,4,5,6,7,9,8");
+    CHECK_EQ(std::string(kButtonNames[0]), "A");
+    CHECK_EQ(std::string(kButtonNames[6]), "ZL");
+    CHECK_EQ(std::string(kButtonNames[9]), "Plus");
+}
+
 TEST(env_keeps_other_lines_crlf) {
     TempDir td;
     Paths p{td.path()};

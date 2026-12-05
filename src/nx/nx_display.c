@@ -17,3 +17,8 @@ nx_focus_action nx_focus_step(int *parked, int focus_state)
     if (!bg && *parked) { *parked = 0; return NX_RESUME; }
     return NX_RUN;
 }
+
+int nx_frame_rate_max(long fps_limiter, int allow)
+{
+    return fps_limiter == 4 && allow ? 120 : 60;   /* 4: FPS_LIMITER_120FPS (external/FFNx/src/cfg.h) */
+}

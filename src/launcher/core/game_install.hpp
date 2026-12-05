@@ -48,4 +48,12 @@ public:
 private:
     Paths paths_;
 };
+
+// The button map (M4b-R12): config/buttons.txt holds "map=i0,...,i9" in ButtonMap's order. Identity, empty or invalid
+// deletes the file (no file means M4a behaviour).
+extern const char *const kButtonNames[10];   // NX labels: A B X Y L R ZL ZR Minus Plus
+bool write_button_map(const Paths &p, const std::string &csv, std::string *err);
+// ButtonMap.choose (:31-38): button now acts as `as`, and the button that was `as` takes button's old action. Returns the
+// new csv ("0,1,...,9" when csv is empty or invalid and nothing changes).
+std::string button_map_choose(const std::string &csv, int button, int as);
 }  // namespace ff7l

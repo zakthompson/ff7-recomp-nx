@@ -1209,6 +1209,57 @@ static int test_tls_verdict(void)
     return 0;
 }
 
+
+static int is_identity(const uint8_t m[NX_BUTTON_MAP_N])
+{
+    for (int i = 0; i < NX_BUTTON_MAP_N; i++) if (m[i] != i) return 0;
+    return 1;
+}
+
+static int test_frame_rate_max(void)
+{
+    CHECK(nx_frame_rate_max(4, 1) == 120);
+    CHECK(nx_frame_rate_max(4, 0) == 60);
+    CHECK(nx_frame_rate_max(3, 1) == 60);
+    CHECK(nx_frame_rate_max(-1, 1) == 60);
+    CHECK(nx_frame_rate_max(0, 1) == 60);
+    return 0;
+}
+
+static int test_button_map_parse(void)
+{
+    uint8_t m[NX_BUTTON_MAP_N];
+    CHECK(nx_button_map_parse("map=0,1,2,3,4,5,6,7,8,9\n", m) == 1 && is_identity(m));
+    CHECK(nx_button_map_parse("map=1,0,2,3,4,5,6,7,8,9", m) == 1);
+    CHECK(m[0] == 1 && m[1] == 0 && m[2] == 2 && m[9] == 9);
+    CHECK(nx_button_map_parse("map=0,1,2,3,4,5,6,7,8", m) == 0 && is_identity(m));          /* nine values */
+    CHECK(nx_button_map_parse("map=0,1,2,3,4,5,6,7,8,10", m) == 0 && is_identity(m));       /* a 10 */
+    CHECK(nx_button_map_parse("map=0,1,2,3,4,5,6,7,8,8", m) == 0 && is_identity(m));        /* a repeat */
+    CHECK(nx_button_map_parse("map=0,0,0,0,0,0,0,0,0,0", m) == 0 && is_identity(m));        /* button_map_invalid_identity */
+    CHECK(nx_button_map_parse("x", m) == 0 && is_identity(m));
+    CHECK(nx_button_map_parse(NULL, m) == 0 && is_identity(m));
+    return 0;
+}
+
+static int test_pad_remap(void)
+{
+    uint8_t id[NX_BUTTON_MAP_N], ab[NX_BUTTON_MAP_N], zp[NX_BUTTON_MAP_N];
+    CHECK(nx_button_map_parse("map=0,1,2,3,4,5,6,7,8,9", id) == 1);
+    CHECK(nx_button_map_parse("map=1,0,2,3,4,5,6,7,8,9", ab) == 1);
+    for (int b = 0; b < 16; b++) CHECK(nx_pad_remap(1ull << b, id) == (1ull << b));
+    CHECK(nx_pad_remap(1ull << 0, ab) == (1ull << 1));
+    CHECK(nx_pad_remap(1ull << 1, ab) == (1ull << 0));
+    CHECK(nx_pad_remap(3ull, ab) == 3ull);
+    /* sticks' clicks (4, 5) and the D-pad (12..15) pass through */
+    const uint64_t other = (1ull << 4) | (1ull << 5) | (0xFull << 12);
+    CHECK(nx_pad_remap(other | 1ull, ab) == (other | 2ull));
+    /* ZL (index 6) and Plus (index 9) swapped: ZL's bit 8 becomes Plus' bit 10, and Plus' goes to ZL */
+    CHECK(nx_button_map_parse("map=0,1,2,3,4,5,9,7,8,6", zp) == 1);
+    CHECK(nx_pad_remap(1ull << 8, zp) == (1ull << 10));
+    CHECK(nx_pad_remap(1ull << 10, zp) == (1ull << 8));
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -1257,6 +1308,9 @@ int main(void)
     fails += test_failsafe_action();
     fails += test_next_name();
     fails += test_tls_verdict();
+    fails += test_frame_rate_max();
+    fails += test_button_map_parse();
+    fails += test_pad_remap();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
     return fails ? 1 : 0;
 }

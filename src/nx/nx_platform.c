@@ -14,6 +14,7 @@ int nx_exit_thread_count(void) __attribute__((weak));   /* the game NRO's nx_exi
 #include "nx_pad_map.h"
 #include "nx_rumble.h"
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <switch.h>
@@ -38,6 +39,58 @@ static Mutex g_pad_lock;   /* the rumble state below has its own lock, g_rum_loc
 static uint64_t g_phys_buttons;   /* the player's buttons as XInput bits, before ff7_pad_finish (M2-R20) */
 static int g_layout;              /* 0 Nintendo, 1 Xbox positions: FF7NX_PAD_LAYOUT=xbox in env.txt */
 static int g_inited;
+static uint8_t g_map[NX_BUTTON_MAP_N] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };   /* config/buttons.txt (M4b-R12); identity if none */
+static int g_allow_120 = 1;       /* FF7NX_120HZ=0 in env.txt turns the 120 Hz request off (M4b-R13) */
+static int g_120_logged_off;
+static int g_fr_max = 60;         /* the ceiling nwindowSetFrameRates was last given */
+
+/* FFNx's ff7_fps_limiter once its config is read, else -1 (src/ffnx_port/ffnx_boot.cpp); absent in the bring-up NRO. */
+extern long ff7_ffnx_fps_limiter(void) __attribute__((weak));
+
+/* config/buttons.txt, read once: one line "map=i0,...,i9". No file is the identity (M4a behaviour); a file that is not a
+ * valid permutation is logged and ignored. */
+static void read_button_map(void)
+{
+    char buf[128];
+    size_t n = 0;
+    FILE *f = fopen(NX_DIR "/config/buttons.txt", "rb");
+    if (f) { n = fread(buf, 1, sizeof buf - 1, f); fclose(f); }
+    buf[n] = 0;
+    if (!f) { nx_logf("nx: button map identity (config/buttons.txt)"); return; }
+    if (!nx_button_map_parse(buf, g_map)) { nx_logf("nx: button map invalid (config/buttons.txt): identity"); return; }
+    char csv[48];
+    int o = 0;
+    for (int i = 0; i < NX_BUTTON_MAP_N; i++) o += snprintf(csv + o, sizeof csv - (size_t)o, "%s%d", i ? "," : "", g_map[i]);
+    nx_logf("nx: button map %s (config/buttons.txt)", csv);
+}
+
+/* The frame rate request (M4b-R13). PROVISIONAL until Q-M4b-4: 120 when FFNx's limiter is in 120 mode, 60 otherwise,
+ * asked again only when the value changes. Needs FFNx's config read, so it runs from the frame step. */
+static void frame_rate_step(void)
+{
+    if (!ff7_ffnx_fps_limiter) return;
+    const long lim = ff7_ffnx_fps_limiter();
+    if (lim < 0) return;
+    if (!g_allow_120 && !g_120_logged_off) {
+        g_120_logged_off = 1;
+        nx_logf("nx: 120 Hz off (FF7NX_120HZ=0)");
+    }
+    const int want = nx_frame_rate_max(lim, g_allow_120);
+    if (want == g_fr_max) return;
+    const Result rc = nwindowSetFrameRates(g_nw, (u32)want, 60, true);
+    nx_logf("nx: nwindowSetFrameRates(%d,60,vrr) rc 0x%x (fps limiter %ld)", want, (unsigned)rc, lim);
+    if (R_SUCCEEDED(rc)) g_fr_max = want;
+}
+
+/* Before exit() on the main thread (nx_main.c): the 120 request is withdrawn with the window still open, since display
+ * state left set is one theory for the launcher's Play crash. Not run from an atexit handler or a wrap. */
+void nx_display_withdraw_120hz(void)
+{
+    if (g_fr_max == 60 || !g_nw) return;
+    const Result rc = nwindowSetFrameRates(g_nw, 60, 60, true);
+    nx_logf("nx: 120 Hz request withdrawn at exit rc 0x%x", (unsigned)rc);
+    g_fr_max = 60;
+}
 
 static void platform_init(void)
 {
@@ -57,6 +110,9 @@ static void platform_init(void)
     const char *lay = getenv("FF7NX_PAD_LAYOUT");
     g_layout = lay && (!strcmp(lay, "xbox") || !strcmp(lay, "1"));
     nx_logf("nx: pad layout %s", g_layout ? "xbox" : "nintendo");
+    read_button_map();
+    const char *hz = getenv("FF7NX_120HZ");
+    g_allow_120 = !(hz && !strcmp(hz, "0"));
 }
 
 void *ff7_platform_window(int *width, int *height)
@@ -76,6 +132,7 @@ void *ff7_platform_window(int *width, int *height)
 void *ff7_platform_frame_window(void)
 {
     platform_init();
+    frame_rate_step();
     nx_frames_tick(ff7_current_mode ? ff7_current_mode() : -1);
     nx_rumble_tick();
     nx_focus_action a = nx_focus_step(&g_parked, (int)appletGetFocusState());
@@ -175,12 +232,15 @@ int ff7_platform_pad_state(unsigned index, ff7_pad_state *out)
     padUpdate(&g_pad);
     const u64 hid = padGetButtons(&g_pad);
     const HidAnalogStickState l = padGetStickPos(&g_pad, 0), r = padGetStickPos(&g_pad, 1);
-    out->buttons = nx_pad_to_xinput(hid, g_layout);
-    out->left_trigger = nx_trigger_to_xinput(hid, 0);
-    out->right_trigger = nx_trigger_to_xinput(hid, 1);
+    const uint64_t m = nx_pad_remap(hid, g_map);   /* the button map (M4b-R12): before the layout swap and the triggers */
+    out->buttons = nx_pad_to_xinput(m, g_layout);
+    out->left_trigger = nx_trigger_to_xinput(m, 0);
+    out->right_trigger = nx_trigger_to_xinput(m, 1);
     nx_stick_to_xinput(l.x, l.y, &out->lx, &out->ly);
     nx_stick_to_xinput(r.x, r.y, &out->rx, &out->ry);
-    g_phys_buttons = out->buttons;
+    /* the quick-menu and booster combos read the player's own buttons, unmapped, so a map can never lock the player out
+     * of the quick menu (M4b-R12; Android maps before everything, this is a stated departure) */
+    g_phys_buttons = nx_pad_to_xinput(hid, g_layout);
     /* the game's button mapping, save-state combos, autofire, injected presses and Customize's waits */
     ff7_pad_finish(out, 0);
     mutexUnlock(&g_pad_lock);

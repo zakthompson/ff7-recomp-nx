@@ -25,10 +25,18 @@ extern "C" void ffnx_bridge_register(void) {
     guest::guest_export<&new_dll_graphics_driver>("new_dll_graphics_driver");
 }
 
+extern long ff7_fps_limiter;                                                // FFNx cfg.cpp
+static bool g_ffnx_config_read;
+
+// ff7_fps_limiter once DllMain has read FFNx.toml, else -1. nx_platform.c reaches it through a weak reference
+// (the 120 Hz request, M4b-R13); the bring-up NRO has no FFNx, so there it is absent.
+extern "C" long ff7_ffnx_fps_limiter(void) { return g_ffnx_config_read ? ff7_fps_limiter : -1; }
+
 extern "C" int ff7_ffnx_attach(void) {
     framegen_init();   // before the renderer starts
     std::fprintf(stderr, "[ffnx] DllMain(DLL_PROCESS_ATTACH)\n");
     BOOL ok = DllMain(FFNX_MODULE, DLL_PROCESS_ATTACH, nullptr);
+    g_ffnx_config_read = ok;
     ffnx_recomp_report();
     std::fprintf(stderr, "[ffnx] DllMain returned %d\n", (int)ok);
     return ok ? 0 : 1;

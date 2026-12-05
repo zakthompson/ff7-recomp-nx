@@ -21,6 +21,19 @@ void nx_stick_to_xinput(int32_t x, int32_t y, int16_t *lx, int16_t *ly);
 /* A HID keyboard usage id (HidKeyboardKey_*, 0..255) to the DirectInput scan code (DIK_*), 0 if none. */
 uint8_t nx_hid_key_to_dik(unsigned hid_key);
 
+/* The button map (M4b-R12), in ButtonMap.java's NAMES order A B X Y L R ZL ZR Minus Plus. nx_button_map_hid_bit[i] is
+ * the HID bit of button i: {0,1,2,3,6,7,8,9,11,10}. */
+#define NX_BUTTON_MAP_N 10
+extern const uint8_t nx_button_map_hid_bit[NX_BUTTON_MAP_N];
+
+/* "map=a,b,...,j" (ten distinct values 0-9; the rule is ButtonMap.read, :14-29): 1 and map filled. Anything else
+ * (NULL, nine values, a 10, a repeat): 0 and map is the identity. */
+int nx_button_map_parse(const char *text, uint8_t map[NX_BUTTON_MAP_N]);
+
+/* The HID word with the mapped buttons moved: physical button i acts as button map[i]. Every other bit (the stick
+ * clicks, the D-pad) passes through. */
+uint64_t nx_pad_remap(uint64_t hid, const uint8_t map[NX_BUTTON_MAP_N]);
+
 #ifdef __cplusplus
 }
 #endif
