@@ -155,6 +155,27 @@ nx_relaunch nx_relaunch_check(const char *text, nx_next started_as, uint64_t now
 int nx_boot_stage_format(char *out, size_t n, uint64_t ms, const char *stage);
 int nx_boot_trail_last_before(const char *text, uint64_t before_ms, char *out, size_t n);
 
+/* ---- M4b fix round 5: memory the launcher lent out, still lent at its exit ----
+ * One block of svcQueryMemory over the launcher's malloc arena (the loader's heap override, which the next load of the
+ * NRO reuses at the same addresses). libnx's tmemClose frees a buffer it allocated (the socket service's transfer
+ * memory, Perm_None) as soon as it has closed its own handle, without waiting for the service to let go; the blocking
+ * software keyboard's work buffer is freed by swkbdClose the same way. Until the holder lets go the block stays
+ * borrowed and unreadable, and the next load's malloc can hand it out.
+ * type, attr, perm: MemoryInfo's (MemType_*, MemAttr_*, Perm_*). The kinds: */
+enum {
+    NX_LEASE_LENT = 1,     /* MemAttr_IsBorrowed: transfer memory or a mapped stack, the owner's access reduced */
+    NX_LEASE_IPC = 2,      /* MemAttr_IsIpcMapped: a request in flight with a buffer here */
+    NX_LEASE_DEVICE = 4,   /* MemAttr_IsDeviceMapped: mapped for the GPU or another device */
+    NX_LEASE_PERM = 8,     /* heap whose permission is not read-write, with no borrow to explain it */
+};
+/* The kinds of one block; 0 for ordinary memory and for every type other than MemType_Heap (0x05). */
+unsigned nx_lease_kinds(uint32_t type, uint32_t attr, uint32_t perm);
+/* 1 when the launcher waits for the block before its exit: lent or IPC-mapped (the holder gives both back on its own
+ * time). Device mappings and odd permissions are only logged. */
+int nx_lease_must_wait(unsigned kinds);
+/* "lent+ipc+device+perm" (the kinds present, in that order) or "none", into out (n bytes). */
+const char *nx_lease_name(unsigned kinds, char *out, size_t n);
+
 /* "none", "launcher", "play" or "hbmenu" ("?" for anything else). */
 const char *nx_next_name(nx_next t);
 

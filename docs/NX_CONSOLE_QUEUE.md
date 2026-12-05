@@ -12,9 +12,67 @@ build covers it).
 
 ## Open
 
+### Q-M4b-3 try 5: launcher -> Play with the launcher's convergence before exit
+
+Status: **not uploaded, awaiting controller** (M4b Task 2 fix round 5, 2026-12-05). Nothing goes to the card until
+the controller says so; Zak's ruling is that the console comes back only when we are very confident the launcher exits
+cleanly.
+
+Fix round 5 reverted try 4's exit-path instrumentation (it made things worse, see try 4) and changes the launcher's
+own exit, before exit(), in launcher mode only. The --play load, game mode and the exit path after the atexit handlers
+are as in try 3. Once borealis has gone:
+
+- `SDL_Quit()` (SDL video was never quit), the focus handling mode back to SuspendHomeSleep, the wireless priority
+  back to Default, and the default window's swap interval 1 (borealis' 120 Hz request withdrawn);
+- the launcher services closed as before;
+- the malloc arena (the heap the next load reuses at the same addresses) is walked with svcQueryMemory. The launcher
+  waits up to 1.5 s while any block is still lent to a service or IPC-mapped, and logs what it found.
+
+`FF7NX_L_CONVERGE=0` (or the rotation variant `legacy`) is try 3's exit, as the control. The arena is still walked
+and logged then, but the launcher does not wait.
+
+- **Build:** the fix round 5 commit, `tools/nx/build_switch2.sh --game` (brls), pushed with `stage_sd.py push` (no
+  --reseed), once the controller approves.
+- **env.txt:** `FF7NX_L_ROTATE=base,legacy`. Before the push, remove try 4's `logs/boot_stage.txt` and
+  `logs/ab_rotate.txt`, and rename any `logs/nextload.txt` and `logs/crash.txt` to `*.try4.txt`.
+- **Steps (Zak), about 20 minutes.** Every borealis Play that crashed in tries 2 and 3 came after the launcher had
+  been interrupted (the keyboard opened, or HOME and back). The one quick Play was fine. So every Play here is
+  interrupted first:
+  1. Start FF7 Recomp NX from hbmenu.
+  2. On the launcher page: open "Type", type 3 letters and press OK, then press HOME and go back to the game.
+  3. Press Play. At the title (or the logos), open the quick menu and choose Quit to launcher.
+  4. Repeat steps 2-3 until there are **16 Plays** (8 per variant). Plays from both kinds of launcher start count.
+  5. Whenever "Something went wrong" shows, press OK, start FF7 Recomp NX again from hbmenu and carry on.
+  6. Leave the card as it is: Claude reads the logs over FTP.
+- **Log lines Claude reads (nx.log, exact text; `<...>` is a value):**
+  - `nx: launcher A/B: rotation start <n> of 'base,legacy' (2 variants): variant '<base|legacy>'`;
+  - base only: `nx: launcher exit: SDL_Quit done; focus handling mode SuspendHomeSleep (rc 0x<rc>), wireless
+    priority Default (rc 0x<rc>), swap interval 1, the 120 Hz request withdrawn (rc 0x<rc>)`;
+  - both variants, one of:
+    - `nx: launcher exit: heap leases: none in the arena [0x<a>, 0x<b>)`;
+    - `nx: launcher exit: heap leases: <n> block(s) of a lease kind, <k> lent or IPC-mapped (<kb> KB), ...`;
+    - `nx: launcher exit: heap leases: STILL LENT after <ms> ms ...`;
+  - the blocks behind them: `nx: launcher exit: heap block 0x<addr> +0x<size> (<kb> KB): <lent|ipc|device|perm>
+    (type ... attr ... perm ..., ipc refs <n>, device refs <n>)`;
+  - after a crash, at the next start: `nx: FAILED RELAUNCH: ...` and the `nx: error report <k>/<n>: ...` lines (try
+    4's read-back is kept);
+  - a good Play: `nx: relaunched in <n> ms (next load: play)`.
+- **What decides it:**
+  - `base` never crashes and `legacy` does: the fix is confirmed (8 interrupted Plays each).
+  - A crash comes right after a launcher whose exit logged a lent block, or STILL LENT: the lease hypothesis is
+    confirmed, whatever the variant.
+  - `base` crashes with "heap leases: none": the convergence is not enough. Try 6 rotates the remaining launcher-only
+    state one item at a time (sockets not opened, the system-button thread off, no PadPointer).
+- **Files Claude fetches:** `logs/nx.log`, `logs/crash.txt`, `logs/launcher.log`, `logs/ab_rotate.txt`,
+  `logs/nextload.txt` if present.
+
 ### Q-M4b-3 try 4: launcher -> Play dies before the game's first log line (diagnostic build)
 
-Status: **open**, uploaded 2026-12-05 (Build below). M4b Task 2 fix round 4. Try 3 passed the exits (no `still
+Status: **failed, harmful, reverted** (2026-12-05). Both Plays crashed at once (variants `base` and `all`). Each
+crash also left KaiHEN unable to open hbmenu until a reboot, which try 3's crashes never did. Both exit trails stop
+right after `__nx_win_exit done`. The instrumentation itself (the --wrap on libounce's exit calls, and the raw
+fsp-srv session held through `__appExit`) is the prime suspect. Fix round 5 removed all of it, and
+tests/nx/test_exit_path_guard.py keeps it out. The text below is kept as it was run. M4b Task 2 fix round 4. Try 3 passed the exits (no `still
 running` lines) but Play still crashes now and then: "Something went wrong" with no code, and the `--play` load
 writes nothing. Across tries 2 and 3, Play from a launcher started from hbmenu crashed 1 time in 3; Play from a
 launcher reached by Quit to launcher crashed 2 times in 2. This build changes nothing by default. It adds:

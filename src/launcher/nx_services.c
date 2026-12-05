@@ -1,9 +1,11 @@
 /* nx_services.c - the launcher's system services (nx_services.h, ruling M4b-R4 as amended): borealis' switch_wrapper.c
  * userAppInit/userAppExit, opened in launcher mode only. The socket set-up is the wrapper's Application branch without
  * its Switch 2 UDP receive-buffer probe (that is for Moonlight's video stream). Only what opened is closed. The exit
- * lock is released last of all, from userAppExit (nx_launcher_libnx_exit below), as switch_wrapper.c does. */
+ * lock is released last of all, by userAppExit (below), as switch_wrapper.c does. */
 #include "nx_services.h"
+#include "nx_heap_priv.h"
 #include "nx_log.h"
+#include "nx_pure.h"
 
 #include <stdatomic.h>
 
@@ -85,12 +87,85 @@ void nx_launcher_services_exit(void)
     nx_logf("nx: launcher services: closed (the exit lock is released at the process exit)");
 }
 
-/* From libnx's userAppExit (src/nx/nx_boot_stage.c, __libnx_exit -> __appExit): after the atexit handlers, so after
- * nx_exit.c's thread count, nx_log_close and the clean-exit marker's removal; before libnx closes its own services.
- * Releases the exit lock the launcher took: a pending exit request (HOME -> Close) then proceeds with the process
- * already shut down cleanly. Game mode never takes the lock, so there it does nothing. Never reached on the
- * svcExitProcess paths, which end the process themselves. */
-void nx_launcher_libnx_exit(void)
+typedef struct {
+    unsigned blocks;    /* blocks of any lease kind */
+    unsigned waiting;   /* ... of them lent or IPC-mapped */
+    u64 bytes_waiting;
+} lease_scan;
+
+/* One pass over [from, to): svcQueryMemory block by block (at most 4096). log_blocks: each block of a lease kind is
+ * logged (the first 16). */
+static lease_scan scan_leases(u64 from, u64 to, int log_blocks)
+{
+    lease_scan s = {0, 0, 0};
+    unsigned logged = 0;
+    u64 at = from;
+    for (unsigned n = 0; at < to && n < 4096; n++) {
+        MemoryInfo mi;
+        u32 pi;
+        if (R_FAILED(svcQueryMemory(&mi, &pi, at))) break;
+        const unsigned k = nx_lease_kinds(mi.type & 0xff, mi.attr, mi.perm);
+        if (k) {
+            s.blocks++;
+            if (nx_lease_must_wait(k)) s.waiting++, s.bytes_waiting += mi.size;
+            if (log_blocks && logged < 16) {
+                char name[48];
+                nx_logf("nx: launcher exit: heap block 0x%llx +0x%llx (%llu KB): %s (type 0x%x attr 0x%x perm 0x%x, "
+                        "ipc refs %u, device refs %u)", (unsigned long long)mi.addr, (unsigned long long)mi.size,
+                        (unsigned long long)(mi.size >> 10), nx_lease_name(k, name, sizeof name), (unsigned)mi.type,
+                        (unsigned)mi.attr, (unsigned)mi.perm, (unsigned)mi.ipc_refcount, (unsigned)mi.device_refcount);
+                logged++;
+            }
+        }
+        const u64 next = mi.addr + mi.size;
+        if (next <= at) break;
+        at = next;
+    }
+    return s;
+}
+
+unsigned nx_launcher_heap_leases(unsigned wait_ms)
+{
+    if (!g_nx_ih.override || !g_nx_ih.override_size) {
+        nx_logf("nx: launcher exit: heap leases not checked (no heap override from the loader)");
+        return 0;
+    }
+    const u64 from = g_nx_ih.override_addr;
+    u64 to = from + g_nx_ih.override_size;
+    if (g_nx_ih.shrunk && g_nx_ih.base + g_nx_ih.host < to) to = g_nx_ih.base + g_nx_ih.host;   /* the rest is given back */
+    const u64 t0 = armGetSystemTick();
+    const lease_scan first = scan_leases(from, to, 1);
+    lease_scan s = first;
+    u64 ms = 0;
+    unsigned passes = 1;
+    while (s.waiting && ms < wait_ms) {
+        svcSleepThread(10 * 1000000ull);
+        s = scan_leases(from, to, 0);
+        passes++;
+        ms = (armGetSystemTick() - t0) * 1000 / armGetSystemTickFreq();
+    }
+    if (!first.blocks)
+        nx_logf("nx: launcher exit: heap leases: none in the arena [0x%llx, 0x%llx)", (unsigned long long)from,
+                (unsigned long long)to);
+    else if (!s.waiting)
+        nx_logf("nx: launcher exit: heap leases: %u block(s) of a lease kind, %u lent or IPC-mapped (%llu KB)%s%llu ms, "
+                "%u pass(es)", first.blocks, first.waiting, (unsigned long long)(first.bytes_waiting >> 10),
+                first.waiting ? ", all given back after " : ", nothing to wait for; ", (unsigned long long)ms, passes);
+    else {
+        nx_logf("nx: launcher exit: heap leases: STILL LENT after %llu ms (%u pass(es)): %u block(s), %llu KB; the next "
+                "load reuses these addresses", (unsigned long long)ms, passes, s.waiting,
+                (unsigned long long)(s.bytes_waiting >> 10));
+        scan_leases(from, to, 1);
+    }
+    return s.waiting;
+}
+
+/* libnx's weak hook (__libnx_exit -> __appExit): after the atexit handlers, so after nx_exit.c's thread count,
+ * nx_log_close and the clean-exit marker's removal; before libnx closes its own services. Releases the exit lock the
+ * launcher took: a pending exit request (HOME -> Close) then proceeds with the process already shut down cleanly. Game
+ * mode never takes the lock, so there it does nothing. Never reached on the svcExitProcess paths, which end the
+ * process themselves. */
+void userAppExit(void)
 {
     if (atomic_exchange(&g_exit_locked, 0)) appletUnlockExit();
 }

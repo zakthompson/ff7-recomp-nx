@@ -513,6 +513,39 @@ int nx_boot_trail_last_before(const char *text, uint64_t before_ms, char *out, s
     return found;
 }
 
+/* ---- M4b fix round 5: memory still lent at the launcher's exit (nx_pure.h) ---- */
+
+unsigned nx_lease_kinds(uint32_t type, uint32_t attr, uint32_t perm)
+{
+    if (type != 0x05) return 0;   /* MemType_Heap only: the arena is heap; anything else there is not ours to judge */
+    unsigned k = 0;
+    if (attr & 0x1) k |= NX_LEASE_LENT;     /* MemAttr_IsBorrowed */
+    if (attr & 0x2) k |= NX_LEASE_IPC;      /* MemAttr_IsIpcMapped */
+    if (attr & 0x4) k |= NX_LEASE_DEVICE;   /* MemAttr_IsDeviceMapped */
+    if (!(attr & 0x1) && (perm & 0x3) != 0x3) k |= NX_LEASE_PERM;   /* Perm_Rw */
+    return k;
+}
+
+int nx_lease_must_wait(unsigned kinds) { return (kinds & (NX_LEASE_LENT | NX_LEASE_IPC)) != 0; }
+
+const char *nx_lease_name(unsigned kinds, char *out, size_t n)
+{
+    static const struct { unsigned bit; const char *name; } names[] = {
+        {NX_LEASE_LENT, "lent"}, {NX_LEASE_IPC, "ipc"}, {NX_LEASE_DEVICE, "device"}, {NX_LEASE_PERM, "perm"},
+    };
+    if (!out || !n) return "";
+    out[0] = 0;
+    size_t at = 0;
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        if (!(kinds & names[i].bit)) continue;
+        const int w = snprintf(out + at, n - at, "%s%s", at ? "+" : "", names[i].name);
+        if (w < 0 || (size_t)w >= n - at) break;
+        at += (size_t)w;
+    }
+    if (!at) snprintf(out, n, "none");
+    return out;
+}
+
 const char *nx_next_name(nx_next t)
 {
     switch (t) {

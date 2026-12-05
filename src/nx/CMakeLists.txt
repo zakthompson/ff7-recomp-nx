@@ -83,8 +83,8 @@ endif()
 # (nx_exit.c: __wrap_exit/__wrap__exit/__wrap_abort, which call __real_*: only a link with --wrap resolves them, so
 # no other NRO takes this object) and its launcher mode (FF7NX_LAUNCHER, above: nx_launcher.h). Compiled in every
 # configuration so --core keeps it honest.
-# nx_boot_stage.c: logs/boot_stage.txt, the stages each load and exit reached, with libnx's userAppInit/userAppExit
-# and the exit's --wrap hooks below (M4b fix round 4).
+# nx_boot_stage.c: logs/boot_stage.txt, "load: main" at main's first line (M4b fix rounds 4-5; nothing in libnx's
+# start-up or exit).
 add_library(nx_game_main OBJECT nx_main.c nx_exit.c nx_boot_stage.c ${_ff7nx_launcher_src})
 target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host" "${FF7_ROOT}/src/launcher")
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
@@ -243,11 +243,8 @@ if(FF7NX_GAME)
   # std::thread, bx::Thread and Mesa's threads are seen too) and pthread_create (its start routine and caller).
   target_link_options(ff7-recomp-nx PRIVATE "LINKER:--wrap=exit" "LINKER:--wrap=_exit" "LINKER:--wrap=abort"
     "LINKER:--wrap=threadCreate" "LINKER:--wrap=threadClose" "LINKER:--wrap=pthread_create")
-  # The boot stages (nx_boot_stage.c, M4b fix round 4): libounce's init_malloc.o calls these from __appInit,
-  # __appExit and __libnx_exit, so each one's wrapper appends its stage to logs/boot_stage.txt around the real call.
-  target_link_options(ff7-recomp-nx PRIVATE "LINKER:--wrap=__nx_win_init" "LINKER:--wrap=__nx_gpu_exit"
-    "LINKER:--wrap=__nx_win_exit" "LINKER:--wrap=appletExit" "LINKER:--wrap=_serviceGuardCloseAll"
-    "LINKER:--wrap=_threadReleaseExited")
+  # No --wrap of a libnx start-up or exit symbol (__appInit, __appExit, __libnx_exit and what they call): M4b fix
+  # round 5, after try 4's exit-path wraps crashed every Play. tests/nx/test_exit_path_guard.py enforces it.
   set_target_properties(ff7-recomp-nx PROPERTIES SUFFIX ".elf")
   if(FF7NX_KIT)   # no lift to link: the target stays for its link line (make_kit.py), and no NRO is made
     set_target_properties(ff7-recomp-nx PROPERTIES EXCLUDE_FROM_ALL ON)

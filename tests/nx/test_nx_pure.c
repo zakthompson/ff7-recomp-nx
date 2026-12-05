@@ -928,6 +928,41 @@ static int test_erpt_meaning(void)
     return 0;
 }
 
+/* M4b fix round 5: the launcher's exit waits for heap still lent to a service (the socket service's transfer memory,
+ * the software keyboard's work buffer), and only for that */
+static int test_lease_kinds(void)
+{
+    char b[48];
+    /* ordinary heap: nothing */
+    CHECK(nx_lease_kinds(0x05, 0, 3) == 0);
+    /* transfer memory with Perm_None: lent, waited for */
+    CHECK(nx_lease_kinds(0x05, 0x1, 0) == NX_LEASE_LENT);
+    CHECK(nx_lease_must_wait(nx_lease_kinds(0x05, 0x1, 0)));
+    /* a request in flight: waited for */
+    CHECK(nx_lease_kinds(0x05, 0x2, 3) == NX_LEASE_IPC);
+    CHECK(nx_lease_must_wait(NX_LEASE_IPC));
+    /* device mapped (the GPU): logged, not waited for */
+    CHECK(nx_lease_kinds(0x05, 0x4, 3) == NX_LEASE_DEVICE);
+    CHECK(!nx_lease_must_wait(NX_LEASE_DEVICE));
+    /* read-only heap with no borrow: logged, not waited for */
+    CHECK(nx_lease_kinds(0x05, 0, 1) == NX_LEASE_PERM);
+    CHECK(!nx_lease_must_wait(NX_LEASE_PERM));
+    /* uncached alone is not a lease */
+    CHECK(nx_lease_kinds(0x05, 0x8, 3) == 0);
+    /* other types are never judged: unmapped, code, a thread's stack mirror, shared memory */
+    CHECK(nx_lease_kinds(0x00, 0x1, 0) == 0);
+    CHECK(nx_lease_kinds(0x03, 0x1, 0) == 0);
+    CHECK(nx_lease_kinds(0x0B, 0, 3) == 0);
+    CHECK(nx_lease_kinds(0x06, 0x4, 3) == 0);
+    /* several at once */
+    CHECK(nx_lease_kinds(0x05, 0x7, 0) == (NX_LEASE_LENT | NX_LEASE_IPC | NX_LEASE_DEVICE));
+    CHECK(!strcmp(nx_lease_name(0, b, sizeof b), "none"));
+    CHECK(!strcmp(nx_lease_name(NX_LEASE_LENT, b, sizeof b), "lent"));
+    CHECK(!strcmp(nx_lease_name(NX_LEASE_LENT | NX_LEASE_DEVICE | NX_LEASE_PERM, b, sizeof b), "lent+device+perm"));
+    CHECK(!strcmp(nx_lease_name(NX_LEASE_IPC | NX_LEASE_LENT, b, 5), "lent"));   /* cut cleanly when out is short */
+    return 0;
+}
+
 static int test_boot_trail(void)
 {
     char line[64];
@@ -1129,6 +1164,7 @@ int main(void)
     fails += test_erpt_report_body();
     fails += test_erpt_meaning();
     fails += test_boot_trail();
+    fails += test_lease_kinds();
     fails += test_next_name();
     fails += test_tls_verdict();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");
