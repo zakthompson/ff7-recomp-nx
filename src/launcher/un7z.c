@@ -74,13 +74,16 @@ static const char *sres_name(SRes r) {
     }
 }
 
-/* name of file i as UTF-8, '\\' turned into '/'; NULL when out of memory */
-static char *entry_name(const CSzArEx *db, UInt32 i) {
+/* name of file i as UTF-8, '\\' turned into '/'; NULL when out of memory. *nul: the name holds a NUL before its end
+ * (the UTF-8 copy stops there) */
+static char *entry_name(const CSzArEx *db, UInt32 i, int *nul) {
     size_t n = SzArEx_GetFileNameUtf16(db, i, NULL);
     UInt16 *w = (UInt16 *)malloc(n * sizeof(UInt16));
     char *s = (char *)malloc(n * 4 + 1);
     if (!w || !s) { free(w); free(s); return NULL; }
     SzArEx_GetFileNameUtf16(db, i, w);
+    *nul = 0;
+    for (size_t k = 0; k + 1 < n; k++) if (!w[k]) *nul = 1;
     size_t o = 0;
     for (size_t k = 0; k < n && w[k]; k++) {
         UInt32 c = w[k];
@@ -99,12 +102,14 @@ static char *entry_name(const CSzArEx *db, UInt32 i) {
     return s;
 }
 
-/* outdir/<file i> into path; -1 with err set when the name is absolute or has a ".." component (it would leave
- * outdir: "bad path in archive: <name>", as ModDownloader.target words it) */
+/* outdir/<file i> into path; -1 with err set when the name is absolute, has a ".." component (it would leave
+ * outdir), a ':' (a device on Horizon: "sdmc:") or a NUL: "bad path in archive: <name>", as ModDownloader.target
+ * words it */
 static int out_path(const CSzArEx *db, UInt32 i, const char *outdir, char *path, size_t pathlen, char *err, size_t errlen) {
-    char *s = entry_name(db, i);
+    int nul = 0;
+    char *s = entry_name(db, i, &nul);
     if (!s) { fail(err, errlen, "cannot unpack", "out of memory"); return -1; }
-    int bad = s[0] == '/' || s[0] == 0;
+    int bad = nul || s[0] == '/' || s[0] == 0 || strchr(s, ':') != NULL;
     for (char *p = s; *p && !bad;) {
         char *e = strchr(p, '/');
         size_t len = e ? (size_t)(e - p) : strlen(p);
@@ -326,8 +331,11 @@ int ff7_un7z(const char *archive, const char *outdir, char *err, size_t errlen) 
     atomic_store(&g_cancel, 0);
     atomic_store(&g_done, 0);
     atomic_store(&g_total, 0);
-    static int crc_ready;
-    if (!crc_ready) { CrcGenerateTable(); crc_ready = 1; }
+    /* the CRC table once, whichever thread comes first (0 none, 1 being made, 2 ready); the others wait for it */
+    static atomic_int crc_state;
+    int expect = 0;
+    if (atomic_compare_exchange_strong(&crc_state, &expect, 1)) { CrcGenerateTable(); atomic_store(&crc_state, 2); }
+    else while (atomic_load(&crc_state) != 2) { }
 
     CFileInStream in;
     if (InFile_Open(&in.file, archive) != 0) { fail(err, errlen, "cannot open the download", strerror(errno)); return -1; }

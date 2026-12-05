@@ -115,6 +115,12 @@ def main():
             [{"id": py7zr.FILTER_LZMA2, "preset": 0, "dict_size": 1 * MB}])
     os.remove(os.path.join(exp, "big", "Big.iro"))   # only its size matters (32 MB)
 
+    # 7z: names that would leave the unpack folder. py7zr's public writers refuse them, so its _writestr (no check)
+    # writes them as given (a backslash stays in the name on POSIX)
+    for i, name in enumerate(("..\\evil.txt", "/abs.txt", "../x.txt")):
+        with py7zr.SevenZipFile(os.path.join(out, "evil%d.7z" % i), "w") as z:
+            z._writestr(b"evil\n", name)
+
     # not archives
     put(out, "rar.bin", b"Rar!\x1a\x07\x00")
     put(out, "html.bin", b"<!DOCTYPE html><html></html>")

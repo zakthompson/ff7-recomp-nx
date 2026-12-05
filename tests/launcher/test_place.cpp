@@ -5,12 +5,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
 
 #include "cancel.hpp"
+#include "download_queue.hpp"
 #include "fsutil.hpp"
 #include "http.hpp"
 #include "log.hpp"
@@ -324,6 +326,16 @@ TEST(target_rejects_traversal) {   // :372-376
         }
         CHECK_EQ(got, std::string("bad path in archive: ") + bad);
     }
+    for (const std::string &bad : {std::string("a\0b", 3), std::string("c:/x"), std::string("sdmc:x"), std::string("a/b:c")}) {
+        std::string got = "(no error)";
+        try {
+            ModDownloader::target("/r", bad);
+        } catch (const DlError &e) {
+            got = e.what();
+        }
+        // (what() is a C string: the NUL entry's name ends at its NUL)
+        CHECK_EQ(got, "bad path in archive: " + bad.substr(0, bad.find('\0')));
+    }
     CHECK_EQ(ModDownloader::target("/r", "a/./b"), std::string("/r/a/b"));
     CHECK_EQ(ModDownloader::target("/r", "a\\b/../c"), std::string("/r/a/c"));
     CHECK_EQ(ModDownloader::target("/r", "dir/"), std::string("/r/dir"));
@@ -333,6 +345,22 @@ TEST(target_rejects_traversal) {   // :372-376
     CHECK_EQ(place_err(dl, part_of(dl, "evil.zip", "e"), "evil.zip", "E"), std::string("bad path in archive: ../evil.txt"));
     CHECK(!is_file(d.at("downloads/evil.txt")));
     CHECK(!is_dir(d.at("downloads/E.unpack")));
+}
+
+TEST(un7z_rejects_traversal) {   // un7z's own name check (out_path), on archives that carry such names
+    const char *names[] = {"../evil.txt", "/abs.txt", "../x.txt"};   // evil0's "..\\evil.txt" reads as ../evil.txt
+    for (int i = 0; i < 3; i++) {
+        ff7l_test::TempDir d;
+        const std::string a = "evil" + std::to_string(i) + ".7z";
+        CHECK_EQ(un7z_err(arc(a), d.at("u/out")), std::string("bad path in archive: ") + names[i]);
+        CHECK_EQ(list_dir(d.at("u")), std::vector<std::string>{"out"});   // nothing beside the unpack folder
+        CHECK(list_dir(d.at("u/out")).empty());
+        ModDownloader dl(Paths{d.path()});
+        CHECK_EQ(place_err(dl, part_of(dl, a, "e"), a, "E"), std::string("bad path in archive: ") + names[i]);
+        CHECK(!is_dir(d.at("downloads/E.unpack")));
+        CHECK(!is_file(d.at("downloads/evil.txt")) && !is_file(d.at("downloads/x.txt")) && !is_file("/abs.txt"));
+        CHECK(!is_dir(d.at("mods")) || list_dir(d.at("mods")).empty());
+    }
 }
 
 TEST(place_iro_crash_points) {   // M4b-R14: a stop after each step; recover_old leaves one complete <base>.iro
@@ -352,8 +380,10 @@ TEST(place_iro_crash_points) {   // M4b-R14: a stop after each step; recover_old
         ModDownloader::set_place_crash_for_tests(0);
         CHECK(stopped);
         CHECK(is_file(d.at("mods/C.iro.old")));
+        CHECK(is_file(d.at("downloads/C.iro.placing")));
         ModDownloader::recover_old(p);
         CHECK_EQ(list_dir(d.at("mods")), std::vector<std::string>{"C.iro"});
+        CHECK(!is_file(d.at("downloads/C.iro.placing")));
         if (step == 1) CHECK_EQ(read_file(d.at("mods/C.iro")), std::string("IROS the old one"));
         else CHECK(same_file(d.at("mods/C.iro"), arc("plain.iro")));
     }
@@ -376,25 +406,115 @@ TEST(place_folder_crash_points) {   // M4b-R14 for a folder mod
         ModDownloader::set_place_crash_for_tests(0);
         CHECK(stopped);
         CHECK(is_dir(d.at("mods/F.old")));
+        CHECK(is_file(d.at("downloads/F.placing")));
         ModDownloader::recover_old(p);
+        CHECK(!is_file(d.at("downloads/F.placing")));
         CHECK_EQ(list_dir(d.at("mods")), std::vector<std::string>{"F"});
         CHECK_EQ(list_dir(d.at("mods/F")), (std::vector<std::string>{"mod.xml", "v.txt"}));
         CHECK_EQ(read_file(d.at("mods/F/v.txt")), std::string(step == 1 ? "version 1\n" : "version 2\n"));
     }
 }
 
-TEST(old_left_over_recovered) {   // M4b-R14 at start
+TEST(old_left_over_recovered) {   // M4b-R14 at start: only names with a placement journal are touched
     ff7l_test::TempDir d;
     const Paths p{d.path()};
     make_dirs(d.at("mods/A.old/sub"));
     write_file(d.at("mods/A.old/sub/f.txt"), "a");
+    write_file(d.at("downloads/A.placing"), "");
     write_file(d.at("mods/B.iro.old"), "old b");
     write_file(d.at("mods/B.iro"), "new b");
+    write_file(d.at("downloads/B.iro.placing"), "");
     write_file(d.at("mods/C.iro"), "c");
+    make_dirs(d.at("mods/Y.old"));   // a mod the player named so, no Y: not ours, untouched
+    write_file(d.at("mods/Y.old/mod.xml"), "<ModInfo/>");
+    write_file(d.at("mods/Z.iro.old"), "z");   // the same for a file, next to its "base"
+    write_file(d.at("mods/Z.iro"), "z new");
     ModDownloader::recover_old(p);
-    CHECK_EQ(list_dir(d.at("mods")), (std::vector<std::string>{"A", "B.iro", "C.iro"}));
+    CHECK_EQ(list_dir(d.at("mods")), (std::vector<std::string>{"A", "B.iro", "C.iro", "Y.old", "Z.iro", "Z.iro.old"}));
     CHECK_EQ(read_file(d.at("mods/A/sub/f.txt")), std::string("a"));
     CHECK_EQ(read_file(d.at("mods/B.iro")), std::string("new b"));
+    CHECK(is_file(d.at("mods/Y.old/mod.xml")));
+    CHECK(list_dir(d.at("downloads")).empty());
+}
+
+TEST(old_suffix_reserved) {   // S4: a placed mod's name never ends in .old, so recover_old cannot take it for a leftover
+    CHECK_EQ(ModDownloader::reserve_old("X.old"), std::string("X.old_"));
+    CHECK_EQ(ModDownloader::reserve_old("X.OLD"), std::string("X.OLD_"));
+    CHECK_EQ(ModDownloader::reserve_old("Gold"), std::string("Gold"));
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    ModDownloader dl(p);
+    Transfer t;
+    CHECK_EQ(dl.place(part_of(dl, "mod_xml.zip", "x"), "mod_xml.zip", "X", t), std::string("X"));
+    copy_file(arc("mod_xml.zip"), d.at("downloads/X.old.zip"));
+    CHECK_EQ(dl.install_local(d.at("downloads/X.old.zip")), std::string("X.old_"));
+    CHECK_EQ(dl.place(part_of(dl, "plain.iro", "i"), "plain.iro", "I.old", t), std::string("I.old_.iro"));
+    ModDownloader::recover_old(p);
+    CHECK_EQ(list_dir(d.at("mods")), (std::vector<std::string>{"I.old_.iro", "X", "X.old_"}));
+    CHECK(is_file(d.at("mods/X.old_/mod.xml")));
+    // a mod of the player's named <base>.old stands in the swap's way: refused, nothing moved
+    make_dirs(d.at("mods/X.old"));
+    CHECK_EQ(place_err(dl, part_of(dl, "mod_xml.zip", "x"), "mod_xml.zip", "X"), std::string("cannot replace X: X.old is in the way"));
+    CHECK(is_dir(d.at("mods/X.old")) && is_file(d.at("mods/X/mod.xml")));
+}
+
+TEST(swap_settles_a_stale_old) {   // a stop's leftovers met by the next placement of the same name, before recover_old
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    ModDownloader dl(p);
+    write_file(d.at("mods/S.iro.old"), "IROS the only copy");
+    write_file(d.at("downloads/S.iro.placing"), "");
+    // M2: the rename back fails: the old copy and the journal stay, and the placement is refused
+    ModDownloader::set_rename_hook_for_tests([&](const std::string &from, const std::string &) { return from == d.at("mods/S.iro.old"); });
+    CHECK_EQ(place_err(dl, part_of(dl, "plain.iro", "s"), "plain.iro", "S"), std::string("cannot replace S.iro"));
+    ModDownloader::set_rename_hook_for_tests(nullptr);
+    CHECK_EQ(read_file(d.at("mods/S.iro.old")), std::string("IROS the only copy"));
+    CHECK(is_file(d.at("downloads/S.iro.placing")));
+    // it works: the old one goes back, then is replaced
+    Transfer t;
+    CHECK_EQ(dl.place(part_of(dl, "plain.iro", "s"), "plain.iro", "S", t), std::string("S.iro"));
+    CHECK_EQ(list_dir(d.at("mods")), std::vector<std::string>{"S.iro"});
+    CHECK(same_file(d.at("mods/S.iro"), arc("plain.iro")));
+    CHECK(!is_file(d.at("downloads/S.iro.placing")));
+}
+
+TEST(swap_rollback_failure_keeps_old) {   // M2: the new one cannot go in and the old one cannot come back
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    ModDownloader dl(p);
+    write_file(d.at("mods/R.iro"), "IROS the old one");
+    const std::string dst = d.at("mods/R.iro");
+    ModDownloader::set_rename_hook_for_tests([&](const std::string &, const std::string &to) { return to == dst; });
+    CHECK_EQ(place_err(dl, part_of(dl, "plain.iro", "r"), "plain.iro", "R"), std::string("cannot replace R.iro"));
+    ModDownloader::set_rename_hook_for_tests(nullptr);
+    CHECK_EQ(read_file(d.at("mods/R.iro.old")), std::string("IROS the old one"));
+    CHECK(is_file(d.at("downloads/R.iro.placing")));
+    ModDownloader::recover_old(p);
+    CHECK_EQ(list_dir(d.at("mods")), std::vector<std::string>{"R.iro"});
+    CHECK_EQ(read_file(dst), std::string("IROS the old one"));
+    // only the new one cannot go in: the old one comes back, the Java's message
+    ModDownloader::set_rename_hook_for_tests([&](const std::string &from, const std::string &to) { return to == dst && from != dst + ".old"; });
+    CHECK_EQ(place_err(dl, part_of(dl, "plain.iro", "r"), "plain.iro", "R"), std::string("cannot move the mod into the mod folder"));
+    ModDownloader::set_rename_hook_for_tests(nullptr);
+    CHECK_EQ(list_dir(d.at("mods")), std::vector<std::string>{"R.iro"});
+    CHECK_EQ(read_file(dst), std::string("IROS the old one"));
+    CHECK(!is_file(d.at("downloads/R.iro.placing")));
+}
+
+TEST(queue_restore_recovers_old) {   // DownloadQueue::restore runs recover_old before any worker
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    make_dirs(d.at("mods/Q.old"));
+    write_file(d.at("mods/Q.old/v.txt"), "q");
+    write_file(d.at("downloads/Q.placing"), "");
+    ModCatalog cat(p, [](const std::string &, std::string &, std::string *) { return false; });
+    DownloadQueue q(p, cat, DownloadQueue::Installer([](const std::string &, const std::string &, const std::vector<std::string> &,
+                                                        long long, Transfer &) { return ModDownloader::Result{}; }),
+                    nullptr);
+    q.restore();
+    CHECK_EQ(read_file(d.at("mods/Q/v.txt")), std::string("q"));
+    CHECK(!is_dir(d.at("mods/Q.old")));
+    CHECK(!is_file(d.at("downloads/Q.placing")));
 }
 
 TEST(install_local_strips_counter) {   // :350-360
@@ -459,4 +579,119 @@ TEST(uninstall_removes_all) {   // LauncherActivity.java removeMod / uninstall
     CHECK(profile.find("Kept.iro") != std::string::npos);
     CHECK(lib.by_file("Gone Mod.iro") == nullptr);
     CHECK(lib.by_file("Kept.iro") != nullptr);
+    // a folder mod: its tree and its cache
+    write_file(d.at("mods/Folder Mod/mod.xml"), "<ModInfo><Name>Folder</Name></ModInfo>");
+    write_file(d.at("mods/Folder Mod/data/a.bin"), "a");
+    write_file(d.at("modcache/folder mod/x"), "x");
+    lib.load();
+    CHECK(lib.save(nullptr));
+    CHECK(read_file(lib.profile_path()).find("Folder Mod") != std::string::npos);
+    CHECK(uninstall(p, lib, cat, "Folder Mod", &err));
+    CHECK(!is_dir(d.at("mods/Folder Mod")));
+    CHECK(!is_dir(d.at("modcache/folder mod")));
+    CHECK(read_file(lib.profile_path()).find("Folder Mod") == std::string::npos);
+    CHECK(lib.by_file("Kept.iro") != nullptr);
+}
+
+// I1: un7z is one at a time. The first unpack is held inside ff7_un7z (in its free-space call) while a second waits.
+namespace {
+struct Gate {   // the free-space seam: its first call blocks until released
+    std::mutex m;
+    std::condition_variable cv;
+    bool released = false;
+    std::atomic<int> calls{0};
+    Gate() {
+        set_free_space_for_tests([this](const std::string &) {
+            if (calls++ == 0) {
+                std::unique_lock<std::mutex> l(m);
+                cv.wait(l, [this] { return released; });
+            }
+            return (uint64_t)0;
+        });
+    }
+    ~Gate() { release(); set_free_space_for_tests(nullptr); }
+    void release() { { std::lock_guard<std::mutex> l(m); released = true; } cv.notify_all(); }
+    void wait_entered() { for (int i = 0; i < 3000 && calls.load() == 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+};
+struct Placing {   // dl.place on its own thread
+    std::string result, error;
+    Transfer t;
+    std::thread th;
+    void start(ModDownloader &dl, const std::string &part, const std::string &base) {
+        th = std::thread([&, part, base] {
+            try {
+                result = dl.place(part, base + ".7z", base, t);
+            } catch (const std::exception &e) {
+                error = e.what();
+            }
+        });
+    }
+};
+}  // namespace
+
+TEST(un7z_one_at_a_time) {   // both finish, each with its own bytes
+    ff7l_test::TempDir d;
+    ModDownloader dl(Paths{d.path()});
+    Placing a, b;
+    {
+        Gate g;
+        a.start(dl, part_of(dl, "one.7z", "a"), "One");
+        g.wait_entered();
+        b.start(dl, part_of(dl, "multi.7z", "b"), "Multi");
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));   // b waits on the lock meanwhile
+        CHECK_EQ(g.calls.load(), 1);
+        g.release();
+        a.th.join();
+        b.th.join();
+    }
+    CHECK_EQ(a.error + b.error, std::string());
+    CHECK_EQ(a.result, std::string("One.iro"));
+    CHECK_EQ(b.result, std::string("Multi"));
+    CHECK(same_file(d.at("mods/One.iro"), expected("one/One.iro")));
+    CHECK(same_file(d.at("mods/Multi/part19.bin"), expected("multi/Multi/part19.bin")));
+}
+
+TEST(un7z_cancel_is_its_own) {   // cancelling the running unpack does not cancel the one waiting
+    ff7l_test::TempDir d;
+    ModDownloader dl(Paths{d.path()});
+    Placing a, b;
+    {
+        Gate g;
+        a.start(dl, part_of(dl, "one.7z", "a"), "One");
+        g.wait_entered();
+        b.start(dl, part_of(dl, "bcj.7z", "b"), "Bcj");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        a.t.cancel = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));   // a's poller passes it on while a is held
+        g.release();
+        a.th.join();
+        b.th.join();
+    }
+    CHECK_EQ(a.error, std::string(ModDownloader::CANCELLED));
+    CHECK_EQ(b.error, std::string());
+    CHECK(same_file(d.at("mods/Bcj.iro"), expected("bcj/Bcj.iro")));
+    CHECK(!is_file(d.at("mods/One.iro")));
+}
+
+TEST(un7z_waiting_unpack_cancels) {   // a waiting unpack honours its own cancel; the running one is untouched
+    ff7l_test::TempDir d;
+    ModDownloader dl(Paths{d.path()});
+    Placing a, b;
+    {
+        Gate g;
+        a.start(dl, part_of(dl, "one.7z", "a"), "One");
+        g.wait_entered();
+        b.start(dl, part_of(dl, "bcj.7z", "b"), "Bcj");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        b.t.cancel = true;
+        b.th.join();   // returns while a still holds the lock
+        CHECK_EQ(g.calls.load(), 1);
+        g.release();
+        a.th.join();
+    }
+    CHECK_EQ(b.error, std::string(ModDownloader::CANCELLED));
+    CHECK_EQ(a.error, std::string());
+    CHECK(same_file(d.at("mods/One.iro"), expected("one/One.iro")));
+    CHECK(!is_file(d.at("mods/Bcj.iro")));
+    CHECK(!is_dir(d.at("downloads/Bcj.unpack")));
 }

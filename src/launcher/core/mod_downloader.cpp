@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -177,6 +178,16 @@ void crash_point(int step) {
 }
 
 bool exists(const std::string &path) { return is_file(path) || is_dir(path); }
+
+std::mutex g_rename_hook_m;   // set_rename_hook_for_tests
+std::function<bool(const std::string &, const std::string &)> g_rename_hook;
+bool do_rename(const std::string &from, const std::string &to) {   // a plain rename: dst is never there (swap_in)
+    {
+        std::lock_guard<std::mutex> l(g_rename_hook_m);
+        if (g_rename_hook && g_rename_hook(from, to)) { errno = EIO; return false; }
+    }
+    return std::rename(from.c_str(), to.c_str()) == 0;
+}
 
 // findFirst (:436-442): the first file in dir whose name ends in ext (any case), files before subfolders, recursively
 std::string find_first(const std::string &dir, const std::string &ext) {
@@ -477,53 +488,85 @@ std::string ModDownloader::fetch(const std::string &url0, const std::string &par
 }
 
 void ModDownloader::set_place_crash_for_tests(int after_step) { g_place_crash = after_step; }
+void ModDownloader::set_rename_hook_for_tests(std::function<bool(const std::string &, const std::string &)> fail_if) {
+    std::lock_guard<std::mutex> l(g_rename_hook_m);
+    g_rename_hook = std::move(fail_if);
+}
+
+// <dst>.old is reserved for the swap below: a placed mod's name never ends in ".old" (any case); such a base gets a "_"
+// (a departure from the Java, which has no .old for folders: M4b-R14). The .iro placement's dst ends in ".iro", so its
+// <dst>.old, "<base>.iro.old", is reserved by the same rule.
+std::string ModDownloader::reserve_old(const std::string &base) {
+    return ends(lower_ascii(base), ".old") ? base + "_" : base;
+}
+
+// A stopped swap's leftovers for one mod name: <name>.old goes back when <name> is missing, else it is deleted. Only a
+// name with a journal entry (downloads/<name>.placing, written before the swap's first rename) is touched, so a mod the
+// player named "*.old" is never moved. false (journal and .old kept) when the rename back fails.
+bool ModDownloader::settle(const Paths &p, const std::string &name) {
+    const std::string journal = p.downloads() + "/" + name + ".placing";
+    const std::string dst = p.mods() + "/" + name, old = dst + ".old";
+    if (exists(old)) {
+        if (exists(dst)) {
+            remove_tree(old);
+            log("launcher: mods: deleted %s.old, left by a placement that finished", name.c_str());
+        } else if (do_rename(old, dst)) {
+            log("launcher: mods: put %s.old back (a placement stopped before the new copy was in)", name.c_str());
+        } else {
+            log("launcher: mods: cannot put %s.old back: %s", name.c_str(), strerror(errno));
+            return false;
+        }
+    }
+    std::remove(journal.c_str());
+    return true;
+}
 
 // src in as dst, the one there first set aside as dst.old (placeIro :362-370; M4b-R14 for a folder: the Java deletes the
-// old tree first, which leaves a window with no mod). A stop between the steps leaves dst.old, which recover_old settles
-// at the next start. No toggle: only what a stop leaves behind changes (design §4's anti-goal).
+// old tree first, which leaves a window with no mod). The journal downloads/<name>.placing exists from before the first
+// rename until dst.old is gone: a stop between the steps leaves both, which recover_old settles at the next start (or the
+// next placement of the same name, here). No toggle: only what a stop leaves behind changes (design §4's anti-goal).
 std::string ModDownloader::swap_in(const std::string &src, const std::string &dst, const char *move_failed) {
     make_dirs(p_.mods());
-    const std::string old = dst + ".old";
-    if (exists(old) && !exists(dst)) std::rename(old.c_str(), dst.c_str());   // an earlier stop's, not recovered yet
-    remove_tree(old);
+    const std::string name = base_name(dst), old = dst + ".old", journal = downloads_ + "/" + name + ".placing";
+    const std::string cannot_replace = "cannot replace " + name;
+    if (is_file(journal) && !settle(p_, name)) throw DlError(cannot_replace);   // an earlier stop's, not settled yet
+    if (exists(old)) throw DlError(cannot_replace + ": " + name + ".old is in the way");   // not ours: left alone
+    if (!write_atomic(journal, "", nullptr)) throw DlError(cannot_replace);
     const bool had = exists(dst);
-    if (had && std::rename(dst.c_str(), old.c_str()) != 0) throw DlError("cannot replace " + base_name(dst));
+    if (had && !do_rename(dst, old)) {
+        std::remove(journal.c_str());
+        throw DlError(cannot_replace);
+    }
     crash_point(1);
-    if (std::rename(src.c_str(), dst.c_str()) != 0) {
-        if (had) std::rename(old.c_str(), dst.c_str());
+    if (!do_rename(src, dst)) {
+        // the old one back; if even that fails, it stays as .old with the journal, for recover_old
+        if (had && !do_rename(old, dst)) throw DlError(cannot_replace);
+        std::remove(journal.c_str());
         throw DlError(move_failed);
     }
     crash_point(2);
     remove_tree(old);
-    return base_name(dst);
+    std::remove(journal.c_str());
+    return name;
 }
 
 std::string ModDownloader::place_iro(const std::string &src, const std::string &base) {   // :362-370
-    return swap_in(src, p_.mods() + "/" + base + ".iro", "cannot move the mod into the mod folder");
+    return swap_in(src, p_.mods() + "/" + reserve_old(base) + ".iro", "cannot move the mod into the mod folder");
 }
 
-void ModDownloader::recover_old(const Paths &p) {   // M4b-R14
-    for (const std::string &n : list_dir(p.mods())) {
-        if (!ends(n, ".old") || n.size() == 4) continue;
-        const std::string old = p.mods() + "/" + n, cur = old.substr(0, old.size() - 4);
-        if (exists(cur)) {
-            remove_tree(old);
-            log("launcher: mods: deleted %s, left by a placement that finished", n.c_str());
-        } else if (std::rename(old.c_str(), cur.c_str()) == 0) {
-            log("launcher: mods: put %s back (a placement stopped before the new copy was in)", n.c_str());
-        } else {
-            log("launcher: mods: cannot put %s back: %s", n.c_str(), strerror(errno));
-        }
-    }
+void ModDownloader::recover_old(const Paths &p) {   // M4b-R14, through the journal
+    for (const std::string &n : list_dir(p.downloads()))
+        if (ends(n, ".placing") && n.size() > 8) settle(p, n.substr(0, n.size() - 8));
 }
 
 std::string ModDownloader::target(const std::string &root, const std::string &entry) {   // :372-376
     // new File(root, name).getCanonicalPath() must stay under root: ".." may not climb out, and the entry may not name
-    // root itself. An absolute entry is refused too (Java would read it under root; no archive a mod comes in needs it).
+    // root itself. Refused as well (departures; no mod archive needs them): an absolute entry (Java would read it under
+    // root), a ':' (a device on Horizon, "sdmc:") and a NUL (the C path would end there).
     std::string name = entry;
     for (char &c : name) if (c == '\\') c = '/';
     std::vector<std::string> parts;
-    bool bad = !name.empty() && name[0] == '/';
+    bool bad = (!name.empty() && name[0] == '/') || name.find(':') != std::string::npos || name.find('\0') != std::string::npos;
     for (size_t at = 0; !bad && at <= name.size();) {
         size_t slash = name.find('/', at);
         if (slash == std::string::npos) slash = name.size();
@@ -543,9 +586,15 @@ std::string ModDownloader::target(const std::string &root, const std::string &en
 }
 
 // un7z (:410-434): ff7_un7z on this thread, with the Java's poller beside it: progress once a second ("Installing"), and
-// here also the stop flags (t.cancel, shutdown_requested()) passed on to ff7_un7z_cancel every 50 ms (M4b-R25). The
-// poller is joined before this returns.
+// here also the stop flags (t.cancel, shutdown_requested()) passed on to ff7_un7z_cancel every 50 ms (M4b-R25).
+// One unpack at a time: un7z's cancel flag and progress are process-wide (un7z.h), so a second unpack (install_local
+// while the queue's worker unpacks) waits here, in 50 ms steps, and its own stop flags end the wait with CANCELLED. The
+// lock is held until the poller has been joined, so no poller can reach another unpack's ff7_un7z_cancel.
 void ModDownloader::un7z(const std::string &archive, const std::string &into, Transfer &t) {
+    static std::timed_mutex one_at_a_time;
+    std::unique_lock<std::timed_mutex> lock(one_at_a_time, std::defer_lock);
+    while (!lock.try_lock_for(std::chrono::milliseconds(50)))
+        if (t.cancel || shutdown_requested()) throw DlError(CANCELLED);
     std::atomic<bool> running{true};
     std::thread poll([&] {
         for (int tick = 1; running.load(); tick++) {
@@ -568,7 +617,7 @@ void ModDownloader::un7z(const std::string &archive, const std::string &into, Tr
 
 std::string ModDownloader::place(const std::string &part, const std::string &server_name, const std::string &base_name_,
                                  Transfer &t) {   // :306-344
-    const std::string base = safe(base_name_);
+    const std::string base = reserve_old(safe(base_name_));
     const Kind kind = sniff(part);
     switch (kind) {
     case Kind::NONE: throw DlError("empty download");

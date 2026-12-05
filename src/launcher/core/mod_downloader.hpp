@@ -3,6 +3,7 @@
 // virus-scan page, checked against the free space; then placed into mods/ (ModDownloader.java:306-378): an .iro as it
 // is, a .zip through minizip (unzip.hpp), a .7z through un7z (un7z.h), each through a <name>.old swap (M4b-R14).
 #pragma once
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -41,11 +42,16 @@ public:
     // root/entry, entry's '\' read as '/'; throws "bad path in archive: <entry>" when it is absolute or leaves root
     // (:372-376)
     static std::string target(const std::string &root, const std::string &entry);
-    // At start (M4b-R14): in mods/, a <name>.old with no <name> is renamed back; any other .old is deleted
+    // At start (M4b-R14): for each placement journal left in downloads/ (<name>.placing), mods/<name>.old is renamed back
+    // when mods/<name> is missing, else deleted. A mod named "*.old" with no journal is not touched.
     static void recover_old(const Paths &p);
+    // A placed mod's name never ends in ".old": such a base gets "_" appended (.old is the swap's)
+    static std::string reserve_old(const std::string &base);
     // tests: place_iro and place's folder swap stop (throw) after step 1 (the old one set aside) or 2 (the new one in);
     // 0 = off
     static void set_place_crash_for_tests(int after_step);
+    // tests: the swap's renames fail (as Horizon's would) when fail_if(from, to) is true; null = off
+    static void set_rename_hook_for_tests(std::function<bool(const std::string &, const std::string &)> fail_if);
     static std::optional<std::string> resolve(const std::string &link);   // :53-76; nullopt: needs a browser
     static bool get(const std::string &url, std::string &body, std::string *err);   // :477 (200 only); ModCatalog's Fetcher
     static std::string drive_confirm(const std::string &html, const std::string &page_url);   // :268-284; "" = none
@@ -66,6 +72,7 @@ private:
     Paths p_;
     std::string downloads_;
     std::string swap_in(const std::string &src, const std::string &dst, const char *move_failed);
+    static bool settle(const Paths &p, const std::string &name);
     void un7z(const std::string &archive, const std::string &into, Transfer &t);
 };
 
