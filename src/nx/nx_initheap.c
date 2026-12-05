@@ -32,6 +32,7 @@ void __libnx_initheap(void)
     extern char *fake_heap_start, *fake_heap_end;
     u8 *addr = NULL;
     u64 size = 0;
+    g_nx_ih.start_tick = armGetSystemTick();
     g_nx_ih.total_rc = svcGetInfo(&g_nx_ih.total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     g_nx_ih.used_rc = svcGetInfo(&g_nx_ih.used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
     g_nx_ih.want_host = (u64)NX_HOST_HEAP_MB * NX_MB;

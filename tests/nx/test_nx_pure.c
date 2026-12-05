@@ -798,20 +798,148 @@ static int test_nextload_roundtrip(void)
     char text[64];
     uint64_t tick = 0;
     nx_next t = NX_NEXT_NONE;
-    CHECK(nx_nextload_format(text, sizeof text, 123456789012345ull, NX_NEXT_PLAY) == 0);
-    CHECK(strcmp(text, "tick=123456789012345 target=play\n") == 0);
+    int64_t when = -1;
+    CHECK(nx_nextload_format(text, sizeof text, 123456789012345ull, NX_NEXT_PLAY, 1796451538) == 0);
+    CHECK(strcmp(text, "tick=123456789012345 target=play time=1796451538\n") == 0);
     CHECK(nx_nextload_parse(text, &tick, &t) == 0 && tick == 123456789012345ull && t == NX_NEXT_PLAY);
-    CHECK(nx_nextload_format(text, sizeof text, 7, NX_NEXT_LAUNCHER) == 0);
+    CHECK(nx_nextload_parse_ex(text, &tick, &t, &when) == 0 && when == 1796451538);
+    CHECK(nx_nextload_format(text, sizeof text, 7, NX_NEXT_LAUNCHER, 0) == 0);
     CHECK(nx_nextload_parse(text, &tick, &t) == 0 && tick == 7 && t == NX_NEXT_LAUNCHER);
+    /* the file try 3 left (before the time field): understood, its time unknown */
+    when = -1;
+    CHECK(nx_nextload_parse_ex("tick=1067981851973 target=play\n", &tick, &t, &when) == 0);
+    CHECK(tick == 1067981851973ull && t == NX_NEXT_PLAY && when == 0);
     CHECK(nx_nextload_parse("garbage", &tick, &t) == -1);
     CHECK(nx_nextload_parse("tick=5 target=hbmenu\n", &tick, &t) == -1);   /* no file is ever written for hbmenu */
     CHECK(nx_nextload_parse("tick=5 target=none\n", &tick, &t) == -1);
     CHECK(nx_nextload_parse("", &tick, &t) == -1);
     CHECK(nx_nextload_parse(NULL, &tick, &t) == -1);
-    CHECK(nx_nextload_format(text, sizeof text, 1, NX_NEXT_NONE) == -1);
-    CHECK(nx_nextload_format(text, sizeof text, 1, NX_NEXT_HBMENU) == -1);
+    CHECK(nx_nextload_format(text, sizeof text, 1, NX_NEXT_NONE, 5) == -1);
+    CHECK(nx_nextload_format(text, sizeof text, 1, NX_NEXT_HBMENU, 5) == -1);
     char small[8];
-    CHECK(nx_nextload_format(small, sizeof small, 1, NX_NEXT_PLAY) == -1);
+    CHECK(nx_nextload_format(small, sizeof small, 1, NX_NEXT_PLAY, 5) == -1);
+    return 0;
+}
+
+static int test_start_target(void)
+{
+    char *none[] = {"sdmc:/x.nro"}, *play[] = {"sdmc:/x.nro", "--play"}, *launcher[] = {"sdmc:/x.nro", "--launcher"};
+    char *skip[] = {"sdmc:/x.nro", "--bogus", "--play"};
+    CHECK(nx_start_target(1, none) == NX_NEXT_NONE);
+    CHECK(nx_start_target(0, NULL) == NX_NEXT_NONE);
+    CHECK(nx_start_target(2, play) == NX_NEXT_PLAY);
+    CHECK(nx_start_target(2, launcher) == NX_NEXT_LAUNCHER);
+    CHECK(nx_start_target(3, skip) == NX_NEXT_PLAY);   /* as nx_mode_from_args: an unknown argument is passed over */
+    return 0;
+}
+
+/* Q-M4b-3 try 3: Play set the next load, the --play load died before its main, and Zak started the NRO from hbmenu
+ * 27.85 s later (no argument): the file is still there, and this start is not its target. */
+static int test_relaunch_check(void)
+{
+    const uint64_t f = 31250000, set = 1000ull * f, now = set + 27850ull * f / 1000;
+    nx_next target = NX_NEXT_NONE;
+    uint64_t ms = 1;
+    int64_t at = 1;
+    CHECK(nx_relaunch_check("tick=31250000000 target=play time=1796451543\n", NX_NEXT_NONE, now, f, 1796451570, &target,
+                            &ms, &at) == NX_RELAUNCH_FAILED);
+    CHECK(target == NX_NEXT_PLAY && ms == 27850 && at == 1796451543);   /* the file's own time wins */
+    /* the relaunch that worked: the --play start finds the file */
+    CHECK(nx_relaunch_check("tick=31250000000 target=play time=1796451543\n", NX_NEXT_PLAY, now, f, 1796451570, NULL,
+                            NULL, NULL) == NX_RELAUNCH_OK);
+    /* no time in the file (try 3's): the user clock less the elapsed whole seconds */
+    CHECK(nx_relaunch_check("tick=31250000000 target=play\n", NX_NEXT_NONE, now, f, 1796451570, NULL, &ms, &at) ==
+          NX_RELAUNCH_FAILED);
+    CHECK(ms == 27850 && at == 1796451570 - 27);
+    CHECK(nx_relaunch_check("tick=31250000000 target=play\n", NX_NEXT_NONE, now, f, 0, NULL, NULL, &at) ==
+          NX_RELAUNCH_FAILED && at == 0);   /* neither known */
+    /* Quit to launcher that died: the next start is the launcher from hbmenu (no argument), or the game */
+    CHECK(nx_relaunch_check("tick=31250000000 target=launcher time=9\n", NX_NEXT_LAUNCHER, now, f, 99, NULL, NULL, NULL) ==
+          NX_RELAUNCH_OK);
+    CHECK(nx_relaunch_check("tick=31250000000 target=launcher time=9\n", NX_NEXT_NONE, now, f, 99, &target, NULL, NULL) ==
+          NX_RELAUNCH_FAILED && target == NX_NEXT_LAUNCHER);
+    CHECK(nx_relaunch_check("tick=31250000000 target=launcher time=9\n", NX_NEXT_PLAY, now, f, 99, NULL, NULL, NULL) ==
+          NX_RELAUNCH_FAILED);
+    /* a tick from before the console's boot: stale, no elapsed time */
+    CHECK(nx_relaunch_check("tick=31250000000 target=play time=5\n", NX_NEXT_NONE, 10, f, 99, NULL, &ms, &at) ==
+          NX_RELAUNCH_STALE && ms == 0 && at == 5);
+    CHECK(nx_relaunch_check("tick=31250000000 target=play\n", NX_NEXT_NONE, 10, f, 99, NULL, NULL, &at) ==
+          NX_RELAUNCH_STALE && at == 0);
+    CHECK(nx_relaunch_check("garbage", NX_NEXT_NONE, now, f, 99, NULL, NULL, NULL) == NX_RELAUNCH_BAD);
+    CHECK(nx_relaunch_check(NULL, NX_NEXT_NONE, now, f, 99, NULL, NULL, NULL) == NX_RELAUNCH_BAD);
+    return 0;
+}
+
+/* an erpt report body: a msgpack map (fixstr keys; a string, a uint32, true, bin8, an array, a negative fixint) */
+static size_t sample_report(uint8_t *b)
+{
+    size_t n = 0;
+#define PUT(...) do { const uint8_t x_[] = {__VA_ARGS__}; memcpy(b + n, x_, sizeof x_); n += sizeof x_; } while (0)
+#define PUTS(s) do { b[n++] = (uint8_t)(0xA0 | strlen(s)); memcpy(b + n, s, strlen(s)); n += strlen(s); } while (0)
+    PUT(0x87);
+    PUTS("ErrorCode"); PUTS("2168-0002");
+    PUTS("ProgramId"); PUTS("0100000000001000");
+    PUTS("OccurrenceTimestamp"); PUT(0xCE, 0x6B, 0x12, 0x34, 0x56);
+    PUTS("AbortFlag"); PUT(0xC3);
+    PUTS("Trace"); PUT(0xC4, 0x04, 0xDE, 0xAD, 0xBE, 0xEF);
+    PUTS("List"); PUT(0x92, 0x01, 0xA2, 'h', 'i');
+    PUTS("Neg"); PUT(0xFF);
+#undef PUT
+#undef PUTS
+    return n;
+}
+
+static int test_erpt_report_body(void)
+{
+    uint8_t b[256];
+    const size_t n = sample_report(b);
+    char code[32], out[512];
+    CHECK(nx_erpt_error_code(b, n, code, sizeof code) == 1 && strcmp(code, "2168-0002") == 0);
+    CHECK(nx_erpt_fields(b, n, out, sizeof out) == 7);
+    CHECK(strcmp(out, "ErrorCode=2168-0002; ProgramId=0100000000001000; OccurrenceTimestamp=1796355158; AbortFlag=true; "
+                      "Trace=deadbeef; List=[2]; Neg=-1; ") == 0);
+    /* cut short mid-field: the fields before it, and no more */
+    CHECK(nx_erpt_fields(b, 30, out, sizeof out) == 1 && strcmp(out, "ErrorCode=2168-0002; ") == 0);
+    /* a small out: ended, cut short */
+    char tiny[12];
+    nx_erpt_fields(b, n, tiny, sizeof tiny);
+    CHECK(strlen(tiny) == sizeof tiny - 1 && strncmp(tiny, "ErrorCode=2", 11) == 0);
+    /* no ErrorCode field */
+    const uint8_t nocode[] = {0x81, 0xA1, 'A', 0x01};
+    CHECK(nx_erpt_error_code(nocode, sizeof nocode, code, sizeof code) == 0);
+    /* not a map at the start: the byte scan the first reader used still finds "ErrorCode" + a string */
+    uint8_t odd[64] = {0x00, 0x13, 0x37};
+    memcpy(odd + 3, "\xA9" "ErrorCode" "\xA9" "2347-0018", 20);
+    CHECK(nx_erpt_error_code(odd, 23, code, sizeof code) == 1 && strcmp(code, "2347-0018") == 0);
+    CHECK(nx_erpt_error_code(b, 0, code, sizeof code) == 0);
+    return 0;
+}
+
+static int test_erpt_meaning(void)
+{
+    CHECK(strstr(nx_erpt_meaning("2168-0002"), "data abort") != NULL);
+    CHECK(strstr(nx_erpt_meaning("2168-0006"), "break") != NULL);
+    CHECK(strstr(nx_erpt_meaning("2345-0031"), "applet") != NULL);         /* LibnxError_InitFail_AM */
+    CHECK(strstr(nx_erpt_meaning("2347-0018"), "homebrew loader") != NULL);
+    CHECK(strstr(nx_erpt_meaning("2347-0099"), "homebrew loader") != NULL);   /* any loader code names the loader */
+    CHECK(strstr(nx_erpt_meaning("2001-0106"), "kernel") != NULL);
+    CHECK(strstr(nx_erpt_meaning("2124-4025"), "does not know") != NULL);
+    CHECK(strstr(nx_erpt_meaning(""), "does not know") != NULL);
+    return 0;
+}
+
+static int test_boot_trail(void)
+{
+    char line[64];
+    CHECK(nx_boot_stage_format(line, sizeof line, 1234, "load: main") == 0 && strcmp(line, "t=1234 load: main\n") == 0);
+    char small[8];
+    CHECK(nx_boot_stage_format(small, sizeof small, 1234, "load: main") == -1 && small[0] == 0);
+    const char *trail = "t=100 exit: userAppExit\nt=200 exit: back to hbloader\nnoise\nt=5000 load: userAppInit\nt=5100 load: main";
+    CHECK(nx_boot_trail_last_before(trail, 4000, line, sizeof line) == 1 && strcmp(line, "t=200 exit: back to hbloader") == 0);
+    CHECK(nx_boot_trail_last_before(trail, 99999, line, sizeof line) == 1 && strcmp(line, "t=5100 load: main") == 0);
+    CHECK(nx_boot_trail_last_before(trail, 50, line, sizeof line) == 0);
+    CHECK(nx_boot_trail_last_before("", 50, line, sizeof line) == 0);
+    CHECK(nx_boot_trail_last_before(trail, 150, small, sizeof small) == 1 && strcmp(small, "t=100 e") == 0);   /* cut */
     return 0;
 }
 
@@ -996,6 +1124,11 @@ int main(void)
     fails += test_next_load_argv();
     fails += test_exit_target();
     fails += test_nextload_roundtrip();
+    fails += test_start_target();
+    fails += test_relaunch_check();
+    fails += test_erpt_report_body();
+    fails += test_erpt_meaning();
+    fails += test_boot_trail();
     fails += test_next_name();
     fails += test_tls_verdict();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");

@@ -1,7 +1,7 @@
 /* nx_services.c - the launcher's system services (nx_services.h, ruling M4b-R4 as amended): borealis' switch_wrapper.c
  * userAppInit/userAppExit, opened in launcher mode only. The socket set-up is the wrapper's Application branch without
  * its Switch 2 UDP receive-buffer probe (that is for Moonlight's video stream). Only what opened is closed. The exit
- * lock is released last of all, by userAppExit (below), as switch_wrapper.c does. */
+ * lock is released last of all, from userAppExit (nx_launcher_libnx_exit below), as switch_wrapper.c does. */
 #include "nx_services.h"
 #include "nx_log.h"
 
@@ -11,9 +11,14 @@
 
 /* 1 once appletLockExit succeeded (launcher mode only); userAppExit releases the lock then */
 static atomic_int g_exit_locked;
+/* FF7NX_L_EXITLOCK=0 (env.txt, M4b fix round 4's A/B): no exit lock at all */
+static int g_exit_lock_wanted = 1;
+
+void nx_launcher_services_set_exit_lock(int on) { g_exit_lock_wanted = on; }
 
 static Result open_exit_lock(void)
 {
+    if (!g_exit_lock_wanted) return 0;   /* not taken: g_exit_locked stays 0, so nothing is released either */
     const Result rc = appletLockExit();
     if (R_SUCCEEDED(rc)) atomic_store(&g_exit_locked, 1);
     return rc;
@@ -80,12 +85,12 @@ void nx_launcher_services_exit(void)
     nx_logf("nx: launcher services: closed (the exit lock is released at the process exit)");
 }
 
-/* libnx's weak hook (__libnx_exit -> __appExit): after the atexit handlers, so after nx_exit.c's thread count,
- * nx_log_close and the clean-exit marker's removal; before libnx closes its own services. Releases the exit lock the
- * launcher took: a pending exit request (HOME -> Close) then proceeds with the process already shut down cleanly. Game
- * mode never takes the lock, so there it does nothing. Never reached on the svcExitProcess paths, which end the
- * process themselves. */
-void userAppExit(void)
+/* From libnx's userAppExit (src/nx/nx_boot_stage.c, __libnx_exit -> __appExit): after the atexit handlers, so after
+ * nx_exit.c's thread count, nx_log_close and the clean-exit marker's removal; before libnx closes its own services.
+ * Releases the exit lock the launcher took: a pending exit request (HOME -> Close) then proceeds with the process
+ * already shut down cleanly. Game mode never takes the lock, so there it does nothing. Never reached on the
+ * svcExitProcess paths, which end the process themselves. */
+void nx_launcher_libnx_exit(void)
 {
     if (atomic_exchange(&g_exit_locked, 0)) appletUnlockExit();
 }

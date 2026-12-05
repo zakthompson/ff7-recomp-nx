@@ -13,6 +13,10 @@ extern "C" {
  * or the system asked the program to exit: back to hbmenu). */
 nx_next nx_launcher_run(void);
 
+/* M4a's console screen (nx_stub_launcher.c), with nx_launcher_run's contract: the stub build's launcher, and the
+ * borealis build's FF7NX_LAUNCHER_UI=stub control. */
+nx_next nx_stub_launcher_run(void);
+
 #ifdef __cplusplus
 }
 #endif

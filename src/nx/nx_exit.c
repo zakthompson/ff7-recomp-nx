@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <switch.h>
@@ -334,13 +335,13 @@ void nx_exit_request_next(nx_next next)
  * Switch 2's loader (hbloader under title takeover) honours envSetNextLoad: relaunches in about 3.7 s. */
 static void set_next_load(nx_next t)
 {
-    char argv_text[1024], shown[1100], file[64];
+    char argv_text[1024], shown[1100], file[96];
     if (nx_next_load_argv(t, g_self, argv_text, sizeof argv_text) != 0) {
         nx_logf("nx: next load: the argv text for \"%s\" does not fit: exit to hbmenu, no next load", g_self);
         return;
     }
     int wrote = 0;
-    if (nx_nextload_format(file, sizeof file, armGetSystemTick(), t) == 0) {
+    if (nx_nextload_format(file, sizeof file, armGetSystemTick(), t, (int64_t)time(NULL)) == 0) {
         FILE *f = fopen(NX_NEXTLOAD_PATH, "w");
         if (f) {
             wrote = fputs(file, f) >= 0 && fflush(f) == 0 && fsync(fileno(f)) == 0;

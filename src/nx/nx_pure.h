@@ -69,6 +69,18 @@ int64_t nx_marker_time(const char *text);
 #define NX_ERPT_WHEN 0x40u
 uint32_t nx_erpt_candidates(const uint8_t *list, int64_t from, uint32_t max, uint32_t *idx);
 
+/* A report's body (erpt:r IReport::Read) is a msgpack map of fields. nx_erpt_error_code copies its "ErrorCode"
+ * string (e.g. "2168-0002") into code (cn bytes): 1 found, 0 not. nx_erpt_fields writes the map's top-level fields as
+ * "key=value; " (strings as they are, integers in decimal, binary data as hex (its first 16 bytes), arrays and maps as
+ * "[n]") into out (on bytes, always ended, cut short when full) and returns how many fields it wrote; a body cut off
+ * mid-field ends the list there. */
+int nx_erpt_error_code(const uint8_t *rep, size_t n, char *code, size_t cn);
+uint32_t nx_erpt_fields(const uint8_t *rep, size_t n, char *out, size_t on);
+
+/* What an error code means, in words: the processor faults (2168-xxxx), libnx's own stops (2345-xxxx), the homebrew
+ * loader's (2347-xxxx) and the kernel's (2001-xxxx); anything else "an error code this program does not know". */
+const char *nx_erpt_meaning(const char *code);
+
 /* ---- M4a: one NRO, two modes (rulings M4a-R1..R3) ----
  * A start with no arguments, or with --launcher, runs the launcher; --play runs the game. Play and Quit to launcher
  * restart the NRO through the loader's next load (envSetNextLoad), never by a hand-over inside the process.
@@ -108,10 +120,40 @@ int nx_next_load_argv(nx_next next, const char *self, char *out, size_t n);
 nx_next nx_exit_target(nx_mode mode, nx_next requested, int relaunch_on);
 
 /* logs/nextload.txt, written just before a next load is set and consumed by the next start (the relaunch's time):
- * "tick=<u64> target=<play|launcher>\n". format: 0, or -1 for NONE and HBMENU (no file is written for them) or
- * when it does not fit. parse: 0 and both fields, or -1. */
-int nx_nextload_format(char *out, size_t n, uint64_t tick, nx_next t);
+ * "tick=<u64> target=<play|launcher> time=<s64>\n" (time: the user system clock when it was set; 0 unknown).
+ * format: 0, or -1 for NONE and HBMENU (no file is written for them) or when it does not fit. parse: 0 and the tick
+ * and target, or -1; parse_ex also gives the time (0 when the file has none: the format before M4b fix round 4). */
+int nx_nextload_format(char *out, size_t n, uint64_t tick, nx_next t, int64_t when);
 int nx_nextload_parse(const char *text, uint64_t *tick, nx_next *t);
+int nx_nextload_parse_ex(const char *text, uint64_t *tick, nx_next *t, int64_t *when);
+
+/* What this start was asked to be, from main's arguments as nx_mode_from_args reads them: NX_NEXT_PLAY for --play,
+ * NX_NEXT_LAUNCHER for --launcher, NX_NEXT_NONE for neither (hbmenu passes no argument). */
+nx_next nx_start_target(int argc, char *const argv[]);
+
+/* A nextload.txt found at a start (M4b fix round 4). A relaunch that worked starts with its target's argument and
+ * consumes the file; one that died before its main left the file, and the next start (from hbmenu) finds it with an
+ * argument that does not match. */
+typedef enum {
+    NX_RELAUNCH_BAD = -1,   /* not understood */
+    NX_RELAUNCH_OK = 0,     /* this start is that relaunch */
+    NX_RELAUNCH_FAILED,     /* this start is not: the relaunch died before its main */
+    NX_RELAUNCH_STALE,      /* its tick is from before the console's last boot */
+} nx_relaunch;
+/* text: the file; started_as: nx_start_target; now_tick/freq: armGetSystemTick and its frequency; now_time: the user
+ * system clock (0 unknown). Gives the target, the milliseconds since the next load was set (0 when STALE) and when it
+ * was set on the user clock (the file's time, else now_time less the elapsed seconds; 0 when neither is known). Any
+ * out pointer may be NULL. */
+nx_relaunch nx_relaunch_check(const char *text, nx_next started_as, uint64_t now_tick, uint64_t freq, int64_t now_time,
+                              nx_next *target, uint64_t *ms, int64_t *set_time);
+
+/* logs/boot_stage.txt (M4b fix round 4): one line per stage a load or an exit reached, "t=<ms since the console's
+ * boot> <stage>\n", appended and flushed as it happens, so a load that dies leaves its last stage on the card.
+ * format: 0, or -1 when it does not fit (out is then empty). last_before: the last line whose t is below before_ms
+ * (this start's first moment), without its newline, into out (n bytes): 1 found, 0 none (lines not starting with t=
+ * are skipped). */
+int nx_boot_stage_format(char *out, size_t n, uint64_t ms, const char *stage);
+int nx_boot_trail_last_before(const char *text, uint64_t before_ms, char *out, size_t n);
 
 /* "none", "launcher", "play" or "hbmenu" ("?" for anything else). */
 const char *nx_next_name(nx_next t);

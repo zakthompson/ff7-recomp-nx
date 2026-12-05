@@ -122,6 +122,224 @@ uint32_t nx_erpt_candidates(const uint8_t *list, int64_t from, uint32_t max, uin
     return n;
 }
 
+/* ---- M4b fix round 4: an erpt report's body (msgpack) ---- */
+
+typedef enum { MP_BAD, MP_STR, MP_BIN, MP_UINT, MP_INT, MP_BOOL, MP_NIL, MP_FLOAT, MP_ARRAY, MP_MAP } mp_kind;
+typedef struct {
+    mp_kind kind;
+    const uint8_t *data;   /* MP_STR/MP_BIN: the bytes */
+    uint64_t len;          /* MP_STR/MP_BIN: their length; MP_ARRAY/MP_MAP: the element count */
+    uint64_t u;            /* MP_UINT, MP_BOOL */
+    int64_t i;             /* MP_INT */
+} mp_val;
+
+static uint64_t mp_be(const uint8_t *p, unsigned bytes)
+{
+    uint64_t v = 0;
+    for (unsigned k = 0; k < bytes; k++) v = v << 8 | p[k];
+    return v;
+}
+
+/* One value's head at p (at most end): its kind, and where its contents (or, for scalars, the next value) begin.
+ * NULL when it runs past end or the byte is not msgpack. */
+static const uint8_t *mp_head(const uint8_t *p, const uint8_t *end, mp_val *v)
+{
+    if (p >= end) return NULL;
+    const uint8_t b = *p++;
+    memset(v, 0, sizeof *v);
+    unsigned n = 0;   /* length bytes (str/bin/array/map) or value bytes (numbers) */
+    if (b <= 0x7F) { v->kind = MP_UINT; v->u = b; return p; }
+    if (b >= 0xE0) { v->kind = MP_INT; v->i = (int8_t)b; return p; }
+    if ((b & 0xF0) == 0x80) { v->kind = MP_MAP; v->len = b & 15; return p; }
+    if ((b & 0xF0) == 0x90) { v->kind = MP_ARRAY; v->len = b & 15; return p; }
+    if ((b & 0xE0) == 0xA0) {
+        v->kind = MP_STR;
+        v->len = b & 31;
+    } else {
+        switch (b) {
+        case 0xC0: v->kind = MP_NIL; return p;
+        case 0xC2: case 0xC3: v->kind = MP_BOOL; v->u = b == 0xC3; return p;
+        case 0xC4: case 0xC5: case 0xC6: v->kind = MP_BIN; n = 1u << (b - 0xC4); break;
+        case 0xD9: case 0xDA: case 0xDB: v->kind = MP_STR; n = 1u << (b - 0xD9); break;
+        case 0xCA: case 0xCB:
+            v->kind = MP_FLOAT;
+            n = b == 0xCA ? 4 : 8;
+            return (size_t)(end - p) < n ? NULL : p + n;
+        case 0xCC: case 0xCD: case 0xCE: case 0xCF:
+            v->kind = MP_UINT;
+            n = 1u << (b - 0xCC);
+            if ((size_t)(end - p) < n) return NULL;
+            v->u = mp_be(p, n);
+            return p + n;
+        case 0xD0: case 0xD1: case 0xD2: case 0xD3: {
+            v->kind = MP_INT;
+            n = 1u << (b - 0xD0);
+            if ((size_t)(end - p) < n) return NULL;
+            const uint64_t raw = mp_be(p, n), sign = 1ull << (n * 8 - 1);
+            v->i = n == 8 ? (int64_t)raw : (int64_t)(raw ^ sign) - (int64_t)sign;
+            return p + n;
+        }
+        case 0xDC: case 0xDD: case 0xDE: case 0xDF:
+            v->kind = b <= 0xDD ? MP_ARRAY : MP_MAP;
+            n = (b == 0xDC || b == 0xDE) ? 2 : 4;
+            if ((size_t)(end - p) < n) return NULL;
+            v->len = mp_be(p, n);
+            return p + n;
+        default: return NULL;   /* ext types and the reserved byte: not in erpt's reports */
+        }
+        if ((size_t)(end - p) < n) return NULL;
+        v->len = mp_be(p, n);
+        p += n;
+    }
+    if ((uint64_t)(end - p) < v->len) return NULL;
+    v->data = p;
+    return p + v->len;
+}
+
+/* Past one whole value (arrays and maps with their elements); NULL when it runs past end or nests too deep. */
+static const uint8_t *mp_skip(const uint8_t *p, const uint8_t *end, int depth)
+{
+    mp_val v;
+    if (depth > 16 || !(p = mp_head(p, end, &v))) return NULL;
+    const uint64_t items = v.kind == MP_ARRAY ? v.len : v.kind == MP_MAP ? 2 * v.len : 0;
+    for (uint64_t k = 0; k < items && p; k++) p = mp_skip(p, end, depth + 1);
+    return p;
+}
+
+/* Calls each(key, value, ctx) for the body's top-level fields until it returns nonzero; stops at the first field that
+ * is cut off or not string-keyed. */
+typedef int (*mp_field_fn)(const mp_val *key, const mp_val *val, void *ctx);
+static void mp_walk(const uint8_t *p, const uint8_t *end, mp_field_fn each, void *ctx)
+{
+    mp_val map, key, val;
+    if (!(p = mp_head(p, end, &map)) || map.kind != MP_MAP) return;
+    for (uint64_t k = 0; k < map.len; k++) {
+        const uint8_t *vp = mp_head(p, end, &key);
+        if (!vp || key.kind != MP_STR || !mp_head(vp, end, &val)) return;
+        const uint8_t *next = mp_skip(vp, end, 0);
+        if (!next || each(&key, &val, ctx)) return;
+        p = next;
+    }
+}
+
+typedef struct { char *code; size_t cn; int found; } code_ctx;
+static int find_code(const mp_val *key, const mp_val *val, void *ctx)
+{
+    code_ctx *c = ctx;
+    if (key->len != 9 || memcmp(key->data, "ErrorCode", 9) || val->kind != MP_STR) return 0;
+    const size_t k = val->len < c->cn - 1 ? (size_t)val->len : c->cn - 1;
+    memcpy(c->code, val->data, k);
+    c->code[k] = 0;
+    c->found = 1;
+    return 1;
+}
+
+int nx_erpt_error_code(const uint8_t *rep, size_t n, char *code, size_t cn)
+{
+    if (!code || !cn) return 0;
+    code[0] = 0;
+    if (!rep || !n) return 0;
+    code_ctx c = {code, cn, 0};
+    mp_walk(rep, rep + n, find_code, &c);
+    if (c.found) return 1;
+    /* not a map at the start (or no such field in it): the first reader's byte scan, "ErrorCode" then a fixstr */
+    for (size_t at = 0; at + 10 < n; at++) {
+        if (memcmp(rep + at, "ErrorCode", 9) || (rep[at + 9] & 0xE0) != 0xA0) continue;
+        size_t len = rep[at + 9] & 31;
+        if (at + 10 + len > n) len = n - at - 10;
+        if (len > cn - 1) len = cn - 1;
+        memcpy(code, rep + at + 10, len);
+        code[len] = 0;
+        return 1;
+    }
+    return 0;
+}
+
+typedef struct { char *out; size_t on, at; uint32_t count; } fields_ctx;
+static void fields_put(fields_ctx *c, const char *s, size_t len)
+{
+    if (c->at + 1 >= c->on) return;
+    const size_t room = c->on - 1 - c->at, k = len < room ? len : room;
+    memcpy(c->out + c->at, s, k);
+    c->at += k;
+    c->out[c->at] = 0;
+}
+static int put_field(const mp_val *key, const mp_val *val, void *ctx)
+{
+    fields_ctx *c = ctx;
+    char tmp[48];
+    fields_put(c, (const char *)key->data, (size_t)key->len);
+    fields_put(c, "=", 1);
+    switch (val->kind) {
+    case MP_STR: fields_put(c, (const char *)val->data, (size_t)val->len); break;
+    case MP_UINT: fields_put(c, tmp, (size_t)snprintf(tmp, sizeof tmp, "%llu", (unsigned long long)val->u)); break;
+    case MP_INT: fields_put(c, tmp, (size_t)snprintf(tmp, sizeof tmp, "%lld", (long long)val->i)); break;
+    case MP_BOOL: fields_put(c, val->u ? "true" : "false", val->u ? 4 : 5); break;
+    case MP_NIL: fields_put(c, "nil", 3); break;
+    case MP_FLOAT: fields_put(c, "(float)", 7); break;
+    case MP_BIN:
+        for (uint64_t k = 0; k < val->len && k < 16; k++)
+            fields_put(c, tmp, (size_t)snprintf(tmp, sizeof tmp, "%02x", val->data[k]));
+        if (val->len > 16)
+            fields_put(c, tmp, (size_t)snprintf(tmp, sizeof tmp, "..(%llu bytes)", (unsigned long long)val->len));
+        break;
+    case MP_ARRAY: case MP_MAP:
+        fields_put(c, tmp, (size_t)snprintf(tmp, sizeof tmp, "[%llu]", (unsigned long long)val->len));
+        break;
+    default: fields_put(c, "?", 1); break;
+    }
+    fields_put(c, "; ", 2);
+    c->count++;
+    return 0;
+}
+
+uint32_t nx_erpt_fields(const uint8_t *rep, size_t n, char *out, size_t on)
+{
+    if (!out || !on) return 0;
+    out[0] = 0;
+    if (!rep || !n) return 0;
+    fields_ctx c = {out, on, 0, 0};
+    mp_walk(rep, rep + n, put_field, &c);
+    return c.count;
+}
+
+const char *nx_erpt_meaning(const char *code)
+{
+    if (!code) code = "";
+    static const struct { const char *code, *text; } known[] = {
+        {"2168-0000", "an instruction the processor doesn't know (undefined instruction)"},
+        {"2168-0001", "a jump to a place with no code (instruction abort)"},
+        {"2168-0002", "memory read or written where there is none (data abort)"},
+        {"2168-0003", "a misaligned access"},
+        {"2168-0006", "the program ended itself (a break: libnx's diagAbortWithResult, or abort)"},
+        {"2168-0008", "a system call the kernel didn't allow (forbidden SVC)"},
+        /* libnx's LibnxError (switch/result.h): its own start-up stops */
+        {"2345-0002", "libnx: out of memory"},
+        {"2345-0015", "libnx: a heap allocation failed"},
+        {"2345-0030", "libnx: the start-up could not open sm (the service manager)"},
+        {"2345-0031", "libnx: the start-up could not open the applet service (am: appletInitialize)"},
+        {"2345-0032", "libnx: the start-up could not open hid"},
+        {"2345-0033", "libnx: the start-up could not open fs"},
+        {"2345-0038", "libnx: the start-up could not open time"},
+        /* nx-hbloader's diagAbortWithResult codes (its loadNro as in the upstream source; the loader on the card may
+         * differ) */
+        {"2347-0003", "the homebrew loader (hbloader) could not open the next NRO"},
+        {"2347-0009", "the homebrew loader (hbloader) could not set up its heap"},
+        {"2347-0018", "the homebrew loader (hbloader) could not map the next NRO's code (svcMapProcessCodeMemory)"},
+        {"2347-0024", "the homebrew loader (hbloader) could not unmap the previous NRO's .text"},
+        {"2347-0025", "the homebrew loader (hbloader) could not unmap the previous NRO's .rodata"},
+        {"2347-0026", "the homebrew loader (hbloader) could not unmap the previous NRO's .data/.bss"},
+        {"2347-0404", "the homebrew loader (hbloader) could not mount the SD card"},
+    };
+    for (size_t k = 0; k < sizeof known / sizeof known[0]; k++)
+        if (!strcmp(code, known[k].code)) return known[k].text;
+    if (!strncmp(code, "2168-", 5)) return "a processor fault";
+    if (!strncmp(code, "2345-", 5)) return "libnx (the runtime) stopped the program itself";
+    if (!strncmp(code, "2347-", 5)) return "the homebrew loader (hbloader) stopped itself";
+    if (!strncmp(code, "2001-", 5)) return "a kernel result";
+    return "an error code this program does not know";
+}
+
 int nx_heap_restore_allowed(int release_rc) { return release_rc == 0; }
 
 int nx_static_fatal_route(int main_started, int on_main)
@@ -198,11 +416,12 @@ nx_next nx_exit_target(nx_mode mode, nx_next requested, int relaunch_on)
     return mode == NX_MODE_GAME ? NX_NEXT_LAUNCHER : NX_NEXT_NONE;
 }
 
-int nx_nextload_format(char *out, size_t n, uint64_t tick, nx_next t)
+int nx_nextload_format(char *out, size_t n, uint64_t tick, nx_next t, int64_t when)
 {
     if (out && n) out[0] = 0;
     if (!out || !n || (t != NX_NEXT_PLAY && t != NX_NEXT_LAUNCHER)) return -1;
-    const int len = snprintf(out, n, "tick=%llu target=%s\n", (unsigned long long)tick, nx_next_name(t));
+    const int len = snprintf(out, n, "tick=%llu target=%s time=%lld\n", (unsigned long long)tick, nx_next_name(t),
+                             (long long)when);
     if (len < 0 || (size_t)len >= n) {
         out[0] = 0;
         return -1;
@@ -210,18 +429,88 @@ int nx_nextload_format(char *out, size_t n, uint64_t tick, nx_next t)
     return 0;
 }
 
-int nx_nextload_parse(const char *text, uint64_t *tick, nx_next *t)
+int nx_nextload_parse_ex(const char *text, uint64_t *tick, nx_next *t, int64_t *when)
 {
     unsigned long long v = 0;
+    long long w = 0;
     char name[16];
-    if (!text || sscanf(text, "tick=%llu target=%15s", &v, name) != 2) return -1;
+    if (!text) return -1;
+    const int got = sscanf(text, "tick=%llu target=%15s time=%lld", &v, name, &w);
+    if (got < 2) return -1;
     nx_next which;
     if (!strcmp(name, "play")) which = NX_NEXT_PLAY;
     else if (!strcmp(name, "launcher")) which = NX_NEXT_LAUNCHER;
     else return -1;
     if (tick) *tick = (uint64_t)v;
     if (t) *t = which;
+    if (when) *when = got == 3 && w > 0 ? (int64_t)w : 0;
     return 0;
+}
+
+int nx_nextload_parse(const char *text, uint64_t *tick, nx_next *t) { return nx_nextload_parse_ex(text, tick, t, NULL); }
+
+nx_next nx_start_target(int argc, char *const argv[])
+{
+    for (int i = 1; i < argc && argv && argv[i]; i++) {
+        if (!strcmp(argv[i], "--play")) return NX_NEXT_PLAY;
+        if (!strcmp(argv[i], "--launcher")) return NX_NEXT_LAUNCHER;
+    }
+    return NX_NEXT_NONE;
+}
+
+nx_relaunch nx_relaunch_check(const char *text, nx_next started_as, uint64_t now_tick, uint64_t freq, int64_t now_time,
+                              nx_next *target, uint64_t *ms, int64_t *set_time)
+{
+    uint64_t tick = 0;
+    nx_next t = NX_NEXT_NONE;
+    int64_t when = 0;
+    if (target) *target = NX_NEXT_NONE;
+    if (ms) *ms = 0;
+    if (set_time) *set_time = 0;
+    if (nx_nextload_parse_ex(text, &tick, &t, &when) != 0) return NX_RELAUNCH_BAD;
+    if (target) *target = t;
+    if (tick > now_tick) {   /* the tick counts from the console's boot: this one is from an earlier boot */
+        if (set_time) *set_time = when;
+        return NX_RELAUNCH_STALE;
+    }
+    const uint64_t elapsed_ms = freq ? (now_tick - tick) * 1000 / freq : 0;
+    if (ms) *ms = elapsed_ms;
+    if (set_time) *set_time = when ? when : (now_time > 0 ? now_time - (int64_t)(elapsed_ms / 1000) : 0);
+    return t == started_as ? NX_RELAUNCH_OK : NX_RELAUNCH_FAILED;
+}
+
+/* ---- M4b fix round 4: the boot stages (logs/boot_stage.txt) ---- */
+
+int nx_boot_stage_format(char *out, size_t n, uint64_t ms, const char *stage)
+{
+    if (!out || !n) return -1;
+    const int len = snprintf(out, n, "t=%llu %s\n", (unsigned long long)ms, stage ? stage : "?");
+    if (len < 0 || (size_t)len >= n) {
+        out[0] = 0;
+        return -1;
+    }
+    return 0;
+}
+
+int nx_boot_trail_last_before(const char *text, uint64_t before_ms, char *out, size_t n)
+{
+    int found = 0;
+    if (out && n) out[0] = 0;
+    for (const char *p = text; p && *p;) {
+        const char *end = strchr(p, '\n');
+        const size_t len = end ? (size_t)(end - p) : strlen(p);
+        unsigned long long t = 0;
+        if (!strncmp(p, "t=", 2) && sscanf(p, "t=%llu", &t) == 1 && t < before_ms) {
+            found = 1;
+            if (out && n) {
+                const size_t k = len < n - 1 ? len : n - 1;
+                memcpy(out, p, k);
+                out[k] = 0;
+            }
+        }
+        p = end ? end + 1 : p + len;
+    }
+    return found;
 }
 
 const char *nx_next_name(nx_next t)

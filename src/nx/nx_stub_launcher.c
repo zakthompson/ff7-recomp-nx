@@ -12,7 +12,7 @@
 #define FF7NX_VERSION "unknown"   /* the --core build gives none (src/nx/CMakeLists.txt sets it for the game NRO) */
 #endif
 
-nx_next nx_launcher_run(void)
+nx_next nx_stub_launcher_run(void)
 {
     const char *missing = nx_first_missing(NX_GAME_DIR);
     consoleInit(NULL);
@@ -51,3 +51,9 @@ nx_next nx_launcher_run(void)
     consoleExit(NULL);
     return next;
 }
+
+/* The stub build's launcher. The borealis build compiles this file too (FF7NX_LAUNCHER_BRLS): its
+ * FF7NX_LAUNCHER_UI=stub control runs nx_stub_launcher_run instead of borealis (M4b fix round 4). */
+#ifndef FF7NX_LAUNCHER_BRLS
+nx_next nx_launcher_run(void) { return nx_stub_launcher_run(); }
+#endif

@@ -21,6 +21,7 @@ typedef struct {
     int shrunk;
     int restored;   /* nx_heap_restore: 0 not tried, 1 done, -1 refused */
     const char *problem;
+    u64 start_tick;   /* armGetSystemTick() at __libnx_initheap's start: this load's first moment (nx_boot_stage.c) */
 } nx_ih;
 
 

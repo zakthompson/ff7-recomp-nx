@@ -7,6 +7,7 @@
  * keyboard, Play and Quit to hbmenu, with the heap logged at start and at idle. Task 14 replaces the page with
  * ff7l_ui_run(); this file stays nx_launcher_run's home. */
 #include "nx_launcher.h"
+#include "nx_boot_stage.h"
 #include "nx_files.h"
 #include "nx_heap.h"
 #include "nx_log.h"
@@ -15,10 +16,146 @@
 #include <borealis.hpp>
 #include <borealis/core/thread_pool.hpp>
 
+#include <SDL3/SDL.h>
+#include <switch.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <string>
+#include <unistd.h>
 
 namespace {
+
+// The A/B switches of Task 2's fix round 4 (Q-M4b-3 try 4: launcher -> Play dies, intermittently, before the --play
+// load's first log line). Each reverts one thing the launcher leaves behind in the hbloader process, or probes a
+// stronger suspect; read from env.txt (nx_startup_ex loads it) in launcher mode only, and logged at the start.
+// PROVISIONAL until Q-M4b-3 try 4 is read: the defaults are the try-3 behaviour (the baseline).
+struct LauncherAB {
+    bool stub = false;            // FF7NX_LAUNCHER_UI=stub: M4a's console page, no borealis, no services (the control)
+    bool exit_lock = true;        // FF7NX_L_EXITLOCK=0: no appletLockExit
+    bool sdl_quit = false;        // FF7NX_L_SDLQUIT=1: SDL_Quit() after borealis (psm, hid touch/keyboard/mouse,
+                                  // swkbd, SDL's applet hook, the focus handling mode back to SuspendHomeSleep)
+    bool applet_restore = false;  // FF7NX_L_APPLET=restore: focus handling mode SuspendHomeSleep and wireless priority
+                                  // Default (borealis' SwitchPlatform set NoSuspend and OptimizedForWlan)
+    bool gpu_early = false;       // FF7NX_L_GPUEXIT=early: __nx_gpu_exit and __nx_win_exit with nx.log open
+    unsigned settle_ms = 0;       // FF7NX_L_SETTLE_MS=<n>: a pause at the very end of the exit (0-5000)
+    bool all = false;             // FF7NX_L_ALL=1: EXITLOCK=0, SDLQUIT=1 and APPLET=restore together
+};
+
+bool env_is(const char* name, const char* value)
+{
+    const char* v = std::getenv(name);
+    return v && !std::strcmp(v, value);
+}
+
+// FF7NX_L_ROTATE=<variant>,<variant>,...: each launcher start takes the next variant of the list, in turn (the count is
+// kept in logs/ab_rotate.txt), so one batched console pass interleaves them with no env.txt edits between. It replaces
+// the single switches. Variants: base, all, stub, exitlock0, sdlquit, applet, gpuearly, settle<ms>.
+bool rotate_ab(LauncherAB& ab)
+{
+    const char* list = std::getenv("FF7NX_L_ROTATE");
+    if (!list || !*list) return false;
+    char names[256];
+    std::snprintf(names, sizeof names, "%s", list);
+    char* v[16];
+    int n = 0;
+    for (char* tok = std::strtok(names, ", "); tok && n < 16; tok = std::strtok(nullptr, ", ")) v[n++] = tok;
+    if (!n) return false;
+    unsigned long count = 0;
+    if (FILE* f = std::fopen(NX_LOG_DIR "/ab_rotate.txt", "r")) {
+        if (std::fscanf(f, "%lu", &count) != 1) count = 0;
+        std::fclose(f);
+    }
+    if (FILE* f = std::fopen(NX_LOG_DIR "/ab_rotate.txt", "w")) {
+        std::fprintf(f, "%lu\n", count + 1);
+        std::fflush(f);
+        fsync(fileno(f));
+        std::fclose(f);
+    }
+    const char* pick = v[count % (unsigned long)n];
+    bool known = true;
+    if (!std::strcmp(pick, "base")) {
+    } else if (!std::strcmp(pick, "all")) {
+        ab.all = true, ab.exit_lock = false, ab.sdl_quit = true, ab.applet_restore = true;
+    } else if (!std::strcmp(pick, "stub")) {
+        ab.stub = true;
+    } else if (!std::strcmp(pick, "exitlock0")) {
+        ab.exit_lock = false;
+    } else if (!std::strcmp(pick, "sdlquit")) {
+        ab.sdl_quit = true;
+    } else if (!std::strcmp(pick, "applet")) {
+        ab.applet_restore = true;
+    } else if (!std::strcmp(pick, "gpuearly")) {
+        ab.gpu_early = true;
+    } else if (!std::strncmp(pick, "settle", 6) && pick[6]) {
+        const long ms = std::strtol(pick + 6, nullptr, 10);
+        ab.settle_ms = ms < 0 ? 0 : ms > 5000 ? 5000 : (unsigned)ms;
+    } else {
+        known = false;
+    }
+    nx_logf("nx: launcher A/B: rotation start %lu of '%s' (%d variants): variant '%s'%s", count + 1, list, n, pick,
+            known ? "" : " NOT KNOWN: run as base");
+    return true;
+}
+
+LauncherAB read_ab()
+{
+    LauncherAB ab;
+    if (rotate_ab(ab)) return ab;
+    ab.stub = env_is("FF7NX_LAUNCHER_UI", "stub");
+    ab.all = env_is("FF7NX_L_ALL", "1");
+    ab.exit_lock = !(ab.all || env_is("FF7NX_L_EXITLOCK", "0"));
+    ab.sdl_quit = ab.all || env_is("FF7NX_L_SDLQUIT", "1");
+    ab.applet_restore = ab.all || env_is("FF7NX_L_APPLET", "restore");
+    ab.gpu_early = env_is("FF7NX_L_GPUEXIT", "early");
+    if (const char* v = std::getenv("FF7NX_L_SETTLE_MS")) {
+        const long ms = std::strtol(v, nullptr, 10);
+        ab.settle_ms = ms < 0 ? 0 : ms > 5000 ? 5000 : (unsigned)ms;
+    }
+    return ab;
+}
+
+void log_ab(const LauncherAB& ab)
+{
+    nx_logf("nx: launcher A/B (env.txt): FF7NX_LAUNCHER_UI=%s FF7NX_L_EXITLOCK=%d FF7NX_L_SDLQUIT=%d FF7NX_L_APPLET=%s "
+            "FF7NX_L_GPUEXIT=%s FF7NX_L_SETTLE_MS=%u (FF7NX_L_ALL=%d)%s",
+            ab.stub ? "stub" : "brls", ab.exit_lock ? 1 : 0, ab.sdl_quit ? 1 : 0, ab.applet_restore ? "restore" : "leave",
+            ab.gpu_early ? "early" : "late", ab.settle_ms, ab.all ? 1 : 0,
+            (!ab.stub && ab.exit_lock && !ab.sdl_quit && !ab.applet_restore && !ab.gpu_early && !ab.settle_ms)
+                ? ": the baseline (try 3's behaviour)" : "");
+}
+
+// borealis', SDL's and Mesa's own output (stdout/stderr) in launcher mode: logs/launcher.log, made new at each launcher
+// start (the game mode sends them to ff7.log). Mesa's "Native GPU at exit" lines land here under FF7NX_L_GPUEXIT=early.
+void redirect_stdio()
+{
+    if (!std::freopen(NX_LOG_DIR "/launcher.log", "w", stdout)) {
+        nx_logf("nx: launcher: launcher.log could not be opened (errno %d): stdout/stderr stay where they were", errno);
+        return;
+    }
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    const int rc = dup2(fileno(stdout), STDERR_FILENO);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    nx_logf("nx: launcher: stdout/stderr -> launcher.log (stderr dup2 %s)", rc >= 0 ? "ok" : "FAILED");
+}
+
+// What the A/B asks for once borealis has gone (its platform deleted, so SDL's window too), before nx_main's exit.
+void finish_ab(const LauncherAB& ab)
+{
+    if (ab.sdl_quit) {
+        SDL_Quit();
+        nx_logf("nx: launcher A/B: SDL_Quit() done");
+    }
+    if (ab.applet_restore) {
+        const Result f = appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleep);
+        const Result w = appletSetWirelessPriorityMode(AppletWirelessPriorityMode_Default);
+        nx_logf("nx: launcher A/B: focus handling mode SuspendHomeSleep (rc 0x%x), wireless priority Default (rc 0x%x)",
+                (unsigned)f, (unsigned)w);
+    }
+}
 
 // How far borealis got, for the failure path's teardown (nx_launcher_run's catch)
 enum class Stage {
@@ -124,16 +261,46 @@ class SpikeActivity : public brls::Activity
     }
 };
 
+// The end of every borealis path: the A/B's reverts, the services closed, then the A/B's exit probes. Returns next.
+nx_next finish(const LauncherAB& ab, nx_next next)
+{
+    finish_ab(ab);
+    nx_launcher_services_exit();
+    if (ab.gpu_early) nx_boot_gpu_exit_early();
+    if (ab.settle_ms) {
+        nx_boot_set_exit_settle_ms(ab.settle_ms);
+        nx_logf("nx: launcher A/B: a %u ms pause at the very end of the exit (before the return to hbloader)", ab.settle_ms);
+    }
+    std::fflush(stdout);
+    return next;
+}
+
+nx_next run_borealis(const LauncherAB& ab);
+
 }  // namespace
 
 extern "C" nx_next nx_launcher_run(void)
+{
+    const LauncherAB ab = read_ab();
+    log_ab(ab);
+    if (ab.stub) {
+        nx_logf("nx: launcher A/B: FF7NX_LAUNCHER_UI=stub: M4a's console page, no borealis and no launcher services");
+        return nx_stub_launcher_run();
+    }
+    redirect_stdio();
+    nx_launcher_services_set_exit_lock(ab.exit_lock);
+    return run_borealis(ab);
+}
+
+namespace {
+
+nx_next run_borealis(const LauncherAB& ab)
 {
     nx_launcher_services_init();
     try {
         if (!brls::Application::init()) {
             nx_logf("nx: launcher: borealis could not start (Application::init)");
-            nx_launcher_services_exit();
-            return NX_NEXT_NONE;
+            return finish(ab, NX_NEXT_NONE);
         }
         g_stage = Stage::Inited;
         brls::Application::getExitEvent()->subscribe([]() { g_stage = Stage::Exiting; });
@@ -182,13 +349,13 @@ extern "C" nx_next nx_launcher_run(void)
             nx_logf("nx: launcher: the failure was inside borealis' exit: not run again");
             break;
         }
-        nx_launcher_services_exit();
-        return NX_NEXT_NONE;
+        return finish(ab, NX_NEXT_NONE);
     }
     // mainLoop returned false: borealis has run Application::exit (its activities, worker threads and platform:
     // Vulkan and the window) before returning
     if (!g_chosen) nx_logf("nx: launcher: the system asked the program to exit");
     else if (g_choice == NX_NEXT_NONE) nx_logf("nx: launcher: Exit");
-    nx_launcher_services_exit();
-    return g_choice;
+    return finish(ab, g_choice);
 }
+
+}  // namespace

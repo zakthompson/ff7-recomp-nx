@@ -2,6 +2,7 @@
  * arguments; Play and Quit to launcher restart the NRO through the loader's next load, nx_exit.c). The game runs on its
  * own thread. (Compiled into the game NRO only, Task 15; other NROs bring their own main and use nx_platform without
  * it.) */
+#include "nx_boot_stage.h"
 #include "nx_exit.h"
 #include "nx_files.h"
 #include "nx_frames.h"
@@ -21,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <switch.h>
@@ -89,8 +91,11 @@ static void log_argv(int argc, char **argv)
 }
 
 /* logs/nextload.txt (nx_exit.c wrote it as it set the next load): read, deleted and the relaunch's time logged, in
- * either mode, so a later start never logs a stale relaunch. Console-checked by Q-M4a-1 (2026-12-03). */
-static void consume_nextload(void)
+ * either mode, so a later start never logs a stale relaunch. Console-checked by Q-M4a-1 (2026-12-03).
+ * A file whose target is not what this start was asked to be (M4b fix round 4) is a relaunch that died before its main
+ * (Q-M4b-3: launcher -> Play, before the --play load's first log line): the error reports since the next load was set
+ * are read back (crash.txt), with the last boot stage the failed load reached (nx_boot_stage.c). */
+static void consume_nextload(int argc, char **argv)
 {
     FILE *f = fopen(NX_NEXTLOAD_PATH, "r");
     if (!f) return;
@@ -100,18 +105,32 @@ static void consume_nextload(void)
     fclose(f);
     if (remove(NX_NEXTLOAD_PATH) != 0)
         nx_logf("nx: %s could not be deleted (errno %d): the next start may log this relaunch again", NX_NEXTLOAD_PATH, errno);
-    uint64_t tick = 0;
-    nx_next t = NX_NEXT_NONE;
+    nx_next target = NX_NEXT_NONE;
+    uint64_t ms = 0;
+    int64_t set_at = 0;
+    const nx_next started_as = nx_start_target(argc, argv);
     const u64 now = armGetSystemTick();
-    if (nx_nextload_parse(text, &tick, &t) != 0) {
+    switch (nx_relaunch_check(text, started_as, now, armGetSystemTickFreq(), (int64_t)time(NULL), &target, &ms, &set_at)) {
+    case NX_RELAUNCH_BAD:
         text[strcspn(text, "\r\n")] = 0;
         nx_logf("nx: %s not understood (\"%.48s\"): deleted, no relaunch time", NX_NEXTLOAD_PATH, text);
-    } else if (tick > now) {
-        nx_logf("nx: %s is from before the console's last boot (tick %" PRIu64 " > now %" PRIu64 "): deleted, no relaunch time",
-                NX_NEXTLOAD_PATH, tick, (uint64_t)now);
-    } else {
-        nx_logf("nx: relaunched in %" PRIu64 " ms (next load: %s)", (uint64_t)((now - tick) * 1000 / armGetSystemTickFreq()),
-                nx_next_name(t));
+        break;
+    case NX_RELAUNCH_STALE:
+        nx_logf("nx: %s is from before the console's last boot (now tick %" PRIu64 "): deleted, no relaunch time",
+                NX_NEXTLOAD_PATH, (uint64_t)now);
+        break;
+    case NX_RELAUNCH_OK:
+        nx_logf("nx: relaunched in %" PRIu64 " ms (next load: %s)", ms, nx_next_name(target));
+        break;
+    case NX_RELAUNCH_FAILED: {
+        char what[160];
+        snprintf(what, sizeof what, "FAILED RELAUNCH: the next load (%s) set %" PRIu64 " ms ago never reached its main; "
+                 "this start is %s", nx_next_name(target), ms, started_as == NX_NEXT_NONE ? "from hbmenu (no argument)" :
+                 nx_next_name(started_as));
+        nx_logf("nx: %s", what);
+        nx_startup_report_failed_relaunch(set_at, what, nx_boot_trail_before_this_load());
+        break;
+    }
     }
 }
 
@@ -121,8 +140,10 @@ int main(int argc, char **argv)
      * guest window's release; the game's DirectSoundCreate then opens audren, which registers its close.
      * Exit: audio close -> the threads counted (nx_exit_before_release) -> guest window release -> heap restore ->
      * logs closed. */
+    nx_boot_stage_main(argc, argv);   /* logs/boot_stage.txt: this load reached main (nx_boot_stage.h) */
     nx_startup_ex(0);   /* stdout stays the console: only the game mode sends it to ff7.log (below) */
     nx_launch_set_main_started();   /* a static_fatal from here on is a runtime one (M2-R39) */
+    nx_boot_trail_log();   /* the stages since the last start: the previous exit's, a failed load's, this load's */
 
     /* the mode (M4a-R1..R3): no arguments or --launcher, the launcher; --play, the game. FF7NX_RELAUNCH=0 (env.txt,
      * read by nx_startup_ex) restores M3: no arguments runs the game, and no exit sets a next load. */
@@ -138,7 +159,7 @@ int main(int argc, char **argv)
     const char *self = nx_self_path_why(argc, argv, self_why, sizeof self_why);
     nx_logf("nx: self path for a next load: %s (%s)", self, self_why);
     nx_exit_set_mode(mode, self, relaunch_on);
-    consume_nextload();
+    consume_nextload(argc, argv);
 
     if (mode == NX_MODE_LAUNCHER) {
         /* Play: the exit sets the next load (this NRO, --play); Exit: none, back to hbmenu (nx_exit.c) */
