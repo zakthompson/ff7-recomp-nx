@@ -28,12 +28,14 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <mutex>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
 #include "fsutil.hpp"
+#include "log.hpp"
 #include "iro.hpp"
 #include "mod_trim.hpp"
 #include "modinfo.hpp"
@@ -43,7 +45,8 @@ using namespace ff7mods;
 
 std::atomic<unsigned long long> g_done{0}, g_total{0};
 std::atomic<bool> g_cancel{false};
-std::function<void()> g_step_hook;   // NX: tests only
+std::function<bool()> g_step_hook;   // NX: tests only: false = the write fails here
+std::mutex g_swap;                    // NX: the swap of an archive and recover_trim do not interleave
 
 std::string lower(std::string s) {
     for (char &c : s) c = (char)std::tolower((unsigned char)c);
@@ -269,7 +272,7 @@ bool copy_range(std::FILE *in, uint64_t off, uint32_t len, std::FILE *out, uint6
     static thread_local std::vector<uint8_t> buf(1 << 20);
     if (!seek(in, off)) return false;
     while (len) {
-        if (g_step_hook) g_step_hook();   // NX: tests only
+        if (g_step_hook && !g_step_hook()) return false;   // NX: tests only
         if (g_cancel) return false;
         size_t n = std::min<size_t>(len, buf.size());
         if (std::fread(buf.data(), 1, n, in) != n) return false;
@@ -283,12 +286,16 @@ bool copy_range(std::FILE *in, uint64_t off, uint32_t len, std::FILE *out, uint6
 
 std::string trim_iro(const std::string &path, const Plan &p, bool run, unsigned long long &files_out,
                      unsigned long long &bytes_out, unsigned long long &files_kept, unsigned long long &bytes_kept) {
-    IroArchive a;
-    if (!a.open(path)) return a.error();
-    std::vector<const IroArchive::Entry *> keep;
-    for (const auto &e : a.entries()) {
-        if (p.removable(key_of(e.name))) { files_out++; bytes_out += e.length; }
-        else { keep.push_back(&e); files_kept++; bytes_kept += e.length; }
+    // NX: the entries are copied and the archive closed at once: its FILE* must not be open on the original when it is
+    // replaced (Horizon may refuse to unlink an open file)
+    std::vector<IroArchive::Entry> keep;
+    {
+        IroArchive a;
+        if (!a.open(path)) return a.error();
+        for (const auto &e : a.entries()) {
+            if (p.removable(key_of(e.name))) { files_out++; bytes_out += e.length; }
+            else { keep.push_back(e); files_kept++; bytes_kept += e.length; }
+        }
     }
     if (!run || files_out == 0) return std::string();
 
@@ -301,7 +308,7 @@ std::string trim_iro(const std::string &path, const Plan &p, bool run, unsigned 
     std::vector<std::string> names(keep.size());
     uint64_t dir_bytes = 4;
     for (size_t i = 0; i < keep.size(); i++) {
-        utf8_to_utf16le(keep[i]->name, names[i]);
+        utf8_to_utf16le(keep[i].name, names[i]);
         if (4 + names[i].size() + 16 > 0xFFFF) { std::fclose(in); return "a file name in the mod is too long"; }
         dir_bytes += 4 + names[i].size() + 16;
     }
@@ -333,12 +340,12 @@ std::string trim_iro(const std::string &path, const Plan &p, bool run, unsigned 
         uint16_t sz[2] = { (uint16_t)(4 + names[i].size() + 16), (uint16_t)names[i].size() };
         int64_t off = (int64_t)at;
         ok = std::fwrite(sz, 2, 2, out) == 2 && std::fwrite(names[i].data(), 1, names[i].size(), out) == names[i].size() &&
-             std::fwrite(&keep[i]->flags, 4, 1, out) == 1 && std::fwrite(&off, 8, 1, out) == 1 &&
-             std::fwrite(&keep[i]->length, 4, 1, out) == 1;
-        at += keep[i]->length;
+             std::fwrite(&keep[i].flags, 4, 1, out) == 1 && std::fwrite(&off, 8, 1, out) == 1 &&
+             std::fwrite(&keep[i].length, 4, 1, out) == 1;
+        at += keep[i].length;
     }
     std::vector<uint64_t> hashes(keep.size(), 0xCBF29CE484222325ull);
-    for (size_t i = 0; ok && i < keep.size(); i++) ok = copy_range(in, keep[i]->offset, keep[i]->length, out, hashes[i]);
+    for (size_t i = 0; ok && i < keep.size(); i++) ok = copy_range(in, keep[i].offset, keep[i].length, out, hashes[i]);
     std::fclose(in);
     if (std::fflush(out) != 0 || fsync(fileno(out)) != 0) ok = false;
     if (std::fclose(out) != 0) ok = false;
@@ -353,7 +360,7 @@ std::string trim_iro(const std::string &path, const Plan &p, bool run, unsigned 
         if (err.empty() && !chk) err = "cannot read the trimmed mod back";
         for (size_t i = 0; err.empty() && i < keep.size(); i++) {
             const auto &e = b.entries()[i];
-            if (e.name != keep[i]->name || e.flags != keep[i]->flags || e.length != keep[i]->length) { err = "the trimmed mod's list differs at " + e.name; break; }
+            if (e.name != keep[i].name || e.flags != keep[i].flags || e.length != keep[i].length) { err = "the trimmed mod's list differs at " + e.name; break; }
             uint64_t h = 0xCBF29CE484222325ull;
             if (!copy_range(chk, e.offset, e.length, nullptr, h)) { err = g_cancel ? "cancelled" : "cannot read " + e.name + " back"; break; }
             if (h != hashes[i]) { err = "the trimmed mod's copy of " + e.name + " differs"; break; }
@@ -361,8 +368,26 @@ std::string trim_iro(const std::string &path, const Plan &p, bool run, unsigned 
         if (chk) std::fclose(chk);
     }
     if (!err.empty()) { std::remove(tmp.c_str()); return err; }
-    // NX: Horizon's rename never replaces, so rename_replace; the original stays whole until it succeeds
-    if (!ff7l::rename_replace(tmp, path)) { std::remove(tmp.c_str()); return "cannot replace the mod with the trimmed copy"; }
+    // NX: Horizon's rename never replaces, and ff7_rename_replace unlinks the target before its retry: a mod that must not be
+    // lost goes through ff7_replace_keep_bak (the original set aside as <mod>.bak, put back if the new copy cannot go in).
+    // The trimmed copy is removed only while the mod is at `path`: if even the put-back failed, the original is at .bak and
+    // the new copy at .trimming, and recover_trim (at the next run_trim and ModLibrary::load) settles it.
+    const std::string bak = path + ".bak";
+    std::lock_guard<std::mutex> swap(g_swap);
+    if (!ff7l::replace_keep_bak(tmp, path, bak)) {
+        if (ff7l::is_file(path)) std::remove(tmp.c_str());
+        return "cannot replace the mod with the trimmed copy";
+    }
+    bool good = false;
+    {
+        IroArchive c;
+        good = c.open(path) && c.entries().size() == keep.size();
+    }
+    if (!good) {   // the new copy does not read back from its place: the original goes back
+        ff7l::rename_replace(bak, path);
+        return "the trimmed mod does not read back; the original was put back";
+    }
+    std::remove(bak.c_str());
     return std::string();
 }
 
@@ -389,6 +414,7 @@ std::string trim_folder(const std::string &path, const Plan &p, bool run, unsign
         g_done++;
     }
     std::sort(dirs.begin(), dirs.end(), [](const std::string &a, const std::string &b) { return a.size() > b.size(); });
+    // (upstream's sweep: every empty folder in the mod goes, not only those this trim emptied)
     for (const std::string &d : dirs) rmdir((path + "/" + d).c_str());     // only the ones now empty go
     if (failed && err.empty()) err = std::to_string(failed) + (failed == 1 ? " file" : " files") + " could not be removed";
     return err;
@@ -414,10 +440,51 @@ static bool mod_is_confined(const std::string &path, const std::string &mods_dir
     return true;
 }
 
+// NX: a trimmed archive that is whole: its directory's entries end exactly at the end of the file (the copy writes the
+// directory first and the data after it, in order, so a stopped copy is shorter)
+static bool whole_iro(const std::string &path) {
+    IroArchive a;
+    if (!a.open(path)) return false;
+    uint64_t end = 16;
+    for (const auto &e : a.entries()) end = std::max<uint64_t>(end, e.offset + e.length);
+    return (int64_t)end <= ff7l::file_size(path);
+}
+
+void recover_trim(const std::string &mods_dir) {
+    if (mods_dir.empty()) return;
+    std::lock_guard<std::mutex> swap(g_swap);
+    auto ends = [](const std::string &n, const char *suf) {
+        const std::string l = lower_ascii(n), x = std::string(".iro") + suf;
+        return l.size() > x.size() && l.compare(l.size() - x.size(), x.size(), x) == 0;
+    };
+    for (const std::string &n : list_dir(mods_dir)) {   // single names: nothing outside mods_dir is built
+        const bool bak = ends(n, ".bak"), trimming = ends(n, ".trimming");
+        if (!bak && !trimming) continue;
+        const std::string base = n.substr(0, n.size() - (bak ? 4 : 9)), mod = mods_dir + "/" + base, part = mods_dir + "/" + n;
+        if (is_file(mod)) {
+            // the mod is in place: its backup goes once it reads back (a stale .trimming is run_trim's to remove)
+            if (bak && whole_iro(mod) && std::remove(part.c_str()) == 0) log("launcher: trim: removed %s, the mod reads back", n.c_str());
+        } else if (!is_dir(mod)) {
+            if (bak) {
+                if (rename_replace(part, mod)) {
+                    log("launcher: trim: put %s back from %s", base.c_str(), n.c_str());
+                    std::remove((mod + ".trimming").c_str());   // the new copy that never got in
+                }
+            } else if (whole_iro(part) && !is_file(mod + ".bak")) {
+                if (rename_replace(part, mod)) log("launcher: trim: put %s back from %s", base.c_str(), n.c_str());
+            }
+        }
+    }
+}
+
+void trim_begin() { g_cancel = false; }
+
 std::string run_trim(const std::string &path, const OptionValues &chosen, const std::string &mods_dir, bool run) {
-    g_cancel = false;
     g_done = 0;
     g_total = 0;
+    if (run && mods_dir.empty()) return "{\"error\":\"no mod folder\",\"files\":0,\"bytes\":0}";   // nothing to confine to
+    if (run && g_cancel) return "{\"error\":\"cancelled\",\"files\":0,\"bytes\":0}";   // backed out before it started
+    if (run) recover_trim(mods_dir);
     std::string p_clean = path;
     while (p_clean.size() > 1 && p_clean.back() == '/') p_clean.pop_back();
     std::string why;
@@ -445,6 +512,6 @@ void trim_progress(long long *done, long long *total) {
 
 void trim_cancel() { g_cancel = true; }
 
-void set_trim_step_hook_for_tests(std::function<void()> hook) { g_step_hook = std::move(hook); }
+void set_trim_step_hook_for_tests(std::function<bool()> hook) { g_step_hook = std::move(hook); }
 
 }  // namespace ff7l

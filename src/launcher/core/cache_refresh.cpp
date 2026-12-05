@@ -68,6 +68,8 @@ void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const s
 
 long long cache_bytes(const Paths &p) { return (long long)(tree_bytes(p.modcache()) + tree_bytes(p.cache("modfiles"))); }
 
+// Departure from the Java (which deletes the mod cache folder only): cache/modfiles/ holds the unpacked files of the same mods
+// (cache_bytes counts both), and a "cleared" cache that kept half of them would not free the space shown.
 void clear(const Paths &p) {
     remove_tree(p.modcache());
     remove_tree(p.cache("modfiles"));
@@ -76,7 +78,8 @@ void clear(const Paths &p) {
 void clear_on_start_if_set(const Paths &p, const LauncherSettings &s) {   // M4b-R21
     if (!s.get_bool("modcache_clear_on_close")) return;
     const long long n = (long long)tree_bytes(p.modcache());
-    for (const std::string &name : list_dir(p.modcache())) remove_tree(p.modcache() + "/" + name);
+    remove_tree(p.modcache());   // lstat-based: a symlinked modcache is unlinked, its target left alone
+    make_dirs(p.modcache());
     log("launcher: mod cache cleared at start (%s)", ModDownloader::human(n).c_str());
 }
 

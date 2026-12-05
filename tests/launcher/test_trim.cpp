@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <unistd.h>
 
@@ -20,7 +21,10 @@
 #include "uninstall.hpp"
 
 // the Mac's rename replaces, as ff7_rename_replace wants (tools/test_launcher.sh: -DFF7_RENAME_IMPL)
-extern "C" int ff7l_test_rename(const char *a, const char *b) { return rename(a, b); }
+// The default is a plain rename. A test can install a stand-in for Horizon's: it refuses to replace an existing target
+// (EEXIST, which ff7_rename_replace answers by unlinking the target and retrying) and can fail chosen renames.
+static std::function<int(const char *, const char *)> g_rename_hook;
+extern "C" int ff7l_test_rename(const char *a, const char *b) { return g_rename_hook ? g_rename_hook(a, b) : rename(a, b); }
 
 using namespace ff7l;
 using nlohmann::json;
@@ -121,6 +125,7 @@ std::map<std::string, std::string> snap(const std::string &dir) {
     return m;
 }
 json run(const std::string &path, const OptionValues &o, const std::string &mods, bool go) {
+    trim_begin();
     return json::parse(run_trim(path, o, mods, go));
 }
 
@@ -203,7 +208,7 @@ TEST(trim_cancel) {
     const std::string mods = td.at("mods"), path = mods + "/pack.iro";
     make_iro(path, iro_files(), std::string(3 << 20, 'q'));
     const std::string before = slurp(path);
-    set_trim_step_hook_for_tests([] { trim_cancel(); });   // mid-run: the first copy step
+    set_trim_step_hook_for_tests([] { trim_cancel(); return true; });   // mid-run: the first copy step
     json j = run(path, STYLE0, mods, true);
     set_trim_step_hook_for_tests(nullptr);
     CHECK_EQ(j["error"].get<std::string>(), "cancelled");
@@ -250,6 +255,176 @@ TEST(trim_confined_to_the_mod) {
     json l = run(mods + "/link", STYLE0, mods, true);
     CHECK(l.contains("error"));
     CHECK(is_file(td.at("outside_mod/alt/y.bin")));
+}
+
+TEST(trim_cancel_before_the_run) {
+    TempDir td;
+    const std::string mods = td.at("mods"), m = mods + "/fold";
+    make_folder_mod(m);
+    make_iro(mods + "/pack.iro", iro_files());
+    const auto before = snap(td.path());
+    trim_begin();   // queued ...
+    trim_cancel();  // ... and backed out of
+    json j = json::parse(run_trim(m, STYLE0, mods, true));
+    CHECK_EQ(j["error"].get<std::string>(), "cancelled");
+    json k = json::parse(run_trim(mods + "/pack.iro", STYLE0, mods, true));
+    CHECK_EQ(k["error"].get<std::string>(), "cancelled");
+    CHECK(snap(td.path()) == before);   // nothing deleted
+    // trim_begin starts a new trim: the old cancel is gone
+    CHECK(!run(m, STYLE0, mods, true).contains("error"));
+    CHECK(!is_file(m + "/alt/y.bin"));
+}
+
+TEST(trim_run_needs_a_mod_folder) {
+    TempDir td;
+    make_folder_mod(td.at("mods/fold"));
+    const auto before = snap(td.path());
+    json j = run(td.at("mods/fold"), STYLE0, "", true);
+    CHECK(j.contains("error"));
+    CHECK(snap(td.path()) == before);
+}
+
+TEST(trim_links_in_a_dropped_folder_are_not_followed) {
+    TempDir td;
+    const std::string mods = td.at("mods"), m = mods + "/fold";
+    make_folder_mod(m);
+    put(td.at("x/victim.txt"), "outside the mod");
+    CHECK_EQ(symlink("../../x", (m + "/alt/link").c_str()), 0);   // alt is dropped; the link points out of the mod
+    json j = run(m, STYLE0, mods, true);
+    CHECK(!j.contains("error"));
+    CHECK(!is_file(m + "/alt/y.bin"));
+    CHECK(is_file(td.at("x/victim.txt")));
+    CHECK_EQ(slurp(td.at("x/victim.txt")), "outside the mod");
+}
+
+TEST(trim_write_failure_keeps_the_original) {
+    TempDir td;
+    const std::string mods = td.at("mods"), path = mods + "/pack.iro";
+    make_iro(path, iro_files(), std::string(3 << 20, 'q'));
+    const std::string before = slurp(path);
+    int calls = 0;
+    set_trim_step_hook_for_tests([&] { return ++calls < 3; });   // the third copy step: the write fails part way
+    json j = run(path, STYLE0, mods, true);
+    set_trim_step_hook_for_tests(nullptr);
+    CHECK(calls >= 3);
+    CHECK(j["error"].get<std::string>().find("writing the trimmed mod failed") == 0);
+    CHECK_EQ(slurp(path), before);
+    CHECK(!is_file(path + ".trimming"));
+    CHECK(!is_file(path + ".bak"));
+}
+
+// Horizon's rename: it never replaces
+static int horizon_rename(const char *a, const char *b) {
+    if (access(b, F_OK) == 0) { errno = EEXIST; return -1; }
+    return rename(a, b);
+}
+
+TEST(trim_replace_on_horizon) {
+    TempDir td;
+    const std::string mods = td.at("mods"), path = mods + "/pack.iro";
+    make_iro(path, iro_files());
+    const std::string before = slurp(path);
+    // 1) the stand-in works: the trimmed mod is in place, no .bak or .trimming left
+    g_rename_hook = horizon_rename;
+    json j = run(path, STYLE0, mods, true);
+    g_rename_hook = nullptr;
+    CHECK(!j.contains("error"));
+    ff7mods::IroArchive a;
+    CHECK(a.open(path));
+    CHECK(a.find("alt\\y.bin") == nullptr);
+    CHECK(!is_file(path + ".bak") && !is_file(path + ".trimming"));
+    // 2) the new copy cannot go in (and the retry fails): the original is put back and a mod is still at path
+    make_iro(path, iro_files());
+    g_rename_hook = [](const char *x, const char *y) {
+        if (std::string(x).size() > 9 && std::string(x).compare(std::string(x).size() - 9, 9, ".trimming") == 0) { errno = EIO; return -1; }
+        return horizon_rename(x, y);
+    };
+    json k = run(path, STYLE0, mods, true);
+    g_rename_hook = nullptr;
+    CHECK(k.contains("error"));
+    CHECK_EQ(slurp(path), before);
+    CHECK(!is_file(path + ".trimming") && !is_file(path + ".bak"));
+    // 3) even the put-back fails: path is missing, the original is at .bak and the new copy at .trimming, and recovery
+    // (run_trim, ModLibrary::load) puts the original back
+    int n = 0;
+    g_rename_hook = [&](const char *x, const char *y) {
+        const std::string xs = x;
+        if (xs.size() > 9 && xs.compare(xs.size() - 9, 9, ".trimming") == 0) { errno = EIO; return -1; }
+        if (xs.size() > 4 && xs.compare(xs.size() - 4, 4, ".bak") == 0) { errno = EIO; return -1; }   // bak -> path
+        n++;
+        return horizon_rename(x, y);
+    };
+    json l = run(path, STYLE0, mods, true);
+    g_rename_hook = nullptr;
+    CHECK(l.contains("error"));
+    CHECK(!is_file(path));
+    CHECK(is_file(path + ".bak"));
+    CHECK(is_file(path + ".trimming"));   // kept: the mod is not at path
+    Paths p{td.path()};
+    ModLibrary lib(p);
+    CHECK(lib.load());
+    CHECK_EQ(slurp(path), before);
+    CHECK(lib.by_file("pack.iro") != nullptr);
+    CHECK(!is_file(path + ".bak"));
+}
+
+TEST(trim_recovery) {
+    TempDir td;
+    const std::string mods = td.at("mods");
+    const std::string orig = [&] { make_iro(td.at("o.iro"), iro_files()); return slurp(td.at("o.iro")); }();
+    // a whole trimmed copy, and half of one
+    make_iro(td.at("t.iro"), iro_files());
+    ff7mods::IroArchive probe;
+    const std::string whole = slurp(td.at("t.iro")), half = whole.substr(0, whole.size() / 2);
+    // .bak only: restored
+    put(mods + "/a.iro.bak", orig);
+    // .trimming only, whole: restored
+    put(mods + "/b.iro.trimming", whole);
+    // .trimming only, cut short: left alone
+    put(mods + "/c.iro.trimming", half);
+    // both: the .bak (the original) wins, the stale .trimming goes
+    put(mods + "/d.iro.bak", orig);
+    put(mods + "/d.iro.trimming", whole);
+    // the mod is there: its .bak goes once it reads back; an unreadable mod keeps its .bak
+    put(mods + "/e.iro", whole);
+    put(mods + "/e.iro.bak", orig);
+    put(mods + "/f.iro", "not an archive");
+    put(mods + "/f.iro.bak", orig);
+    // neither: nothing; a folder mod and files that are not trim leftovers are not touched
+    put(mods + "/g.iro", whole);
+    put(mods + "/h/mod.xml", "<ModInfo/>");
+    put(mods + "/notes.bak", "x");
+    put(mods + "/z.zip.trimming", whole);
+    put(td.at("outside.iro.bak"), orig);   // outside mods/: never looked at
+    recover_trim(mods);
+    CHECK_EQ(slurp(mods + "/a.iro"), orig);
+    CHECK(!is_file(mods + "/a.iro.bak"));
+    CHECK_EQ(slurp(mods + "/b.iro"), whole);
+    CHECK(!is_file(mods + "/b.iro.trimming"));
+    CHECK(!is_file(mods + "/c.iro"));
+    CHECK(is_file(mods + "/c.iro.trimming"));
+    CHECK_EQ(slurp(mods + "/d.iro"), orig);
+    CHECK(!is_file(mods + "/d.iro.bak") && !is_file(mods + "/d.iro.trimming"));
+    CHECK_EQ(slurp(mods + "/e.iro"), whole);
+    CHECK(!is_file(mods + "/e.iro.bak"));
+    CHECK_EQ(slurp(mods + "/f.iro"), "not an archive");
+    CHECK(is_file(mods + "/f.iro.bak"));
+    CHECK_EQ(slurp(mods + "/g.iro"), whole);
+    CHECK(is_file(mods + "/h/mod.xml") && is_file(mods + "/notes.bak") && is_file(mods + "/z.zip.trimming"));
+    CHECK(is_file(td.at("outside.iro.bak")));
+    recover_trim("");   // no folder: nothing
+    // an uninstalled mod's leftovers do not bring it back
+    Paths p{td.path()};
+    make_iro(p.mods() + "/u.iro", iro_files());
+    put(p.mods() + "/u.iro.bak", orig);
+    ModLibrary lib(p);
+    lib.load();
+    ModCatalog cat(p, [](const std::string &, std::string &, std::string *) { return false; });
+    std::string err;
+    CHECK(uninstall(p, lib, cat, "u.iro", &err));
+    CHECK(!is_file(p.mods() + "/u.iro.bak"));
+    lib.load();
+    CHECK(lib.by_file("u.iro") == nullptr);
 }
 
 TEST(trimmed_json_roundtrip) {
@@ -444,6 +619,17 @@ TEST(refresh_new_mod) {
     CHECK(!is_dir(f.p.modcache() + "/beta"));
     CHECK(!is_dir(f.p.cache("modfiles") + "/beta"));
     CHECK(is_file(f.p.cache("modfiles") + "/a/f"));
+}
+
+TEST(clear_on_start_does_not_follow_a_link) {
+    CacheFix f;
+    put(f.td.at("elsewhere/keep.bin"), "outside");
+    CHECK_EQ(symlink(f.td.at("elsewhere").c_str(), f.p.modcache().c_str()), 0);
+    f.s.set_bool("modcache_clear_on_close", true);
+    CacheRefresh::clear_on_start_if_set(f.p, f.s);
+    CHECK(is_file(f.td.at("elsewhere/keep.bin")));
+    CHECK(is_dir(f.p.modcache()));
+    CHECK(list_dir(f.p.modcache()).empty());
 }
 
 TEST(clear_on_start) {

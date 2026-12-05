@@ -10,6 +10,7 @@
 #include "fsutil.hpp"
 #include "json.hpp"
 #include "log.hpp"
+#include "mod_trim.hpp"
 #include "mod_trimmer.hpp"
 #include "mod_info.hpp"
 #include "profile_xml.hpp"
@@ -144,6 +145,7 @@ void ModLibrary::warm() {   // :146-152
 }
 
 bool ModLibrary::load(bool only_cached) {   // :161-219
+    recover_trim(dir_);   // a mod a stopped trim left at <mod>.iro.bak: back before the folder is read
     std::vector<Mod> loaded;
     std::vector<Mod> saved;   // the profile's order; a repeated path keeps its first place and its last values
     std::map<std::string, size_t> saved_at;
