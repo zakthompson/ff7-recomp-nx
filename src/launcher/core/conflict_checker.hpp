@@ -45,11 +45,11 @@ void option_needs(Report &r, const ModLibrary &lib, const CatalogView &cat);
 // :242-255. Interface mods belong above a content mod whose menu textures win over theirs (call after the pairs are filled).
 void interface_order(Report &r, const ModLibrary &lib);
 // The conflicts JSON turned into a Report, then option_needs and interface_order added (the three calls the launcher
-// makes in a row, LauncherActivity.java:870-872). An empty or unreadable JSON gives an empty report.   (:257-329)
+// makes in a row, LauncherActivity.java:870-872). An empty or unreadable JSON skips only the JSON part: the other two still run.   (:257-329)
 Report report(const std::string &conflicts_json, const CatalogView &cat, const ModLibrary &lib);
 
 // The saved profile's enabled mods loaded as the game loads them: the game files two of them both replace, and their
-// Compatibility declarations (src/mods ff7_mods_conflicts_json), under the overlay mutex. "" when the check failed.
+// Compatibility declarations (src/mods ff7_mods_conflicts_json), under the overlay mutex. "{}" when the check gave nothing.
 std::string conflicts_json(const std::string &profile_path);
 
 }  // namespace ff7l::ConflictChecker

@@ -248,10 +248,10 @@ void interface_order(Report &r, const ModLibrary &lib) {   // :232-255 (see the 
     }
 }
 
-Report report(const std::string &conflicts_json, const CatalogView &cat, const ModLibrary &lib) {   // :257-329
-    Report r;
+// the native JSON's part of the report (:257-329); an unreadable or empty JSON adds nothing
+static void from_json(Report &r, const std::string &conflicts_json, const CatalogView &cat) {
     nlohmann::json j = nlohmann::json::parse(conflicts_json, nullptr, false);
-    if (!j.is_object()) return r;
+    if (!j.is_object()) return;
     auto arr = [&](const char *k) -> const nlohmann::json * {
         auto it = j.find(k);
         return it != j.end() && it->is_array() ? &*it : nullptr;
@@ -269,7 +269,7 @@ Report report(const std::string &conflicts_json, const CatalogView &cat, const M
         return it != o.end() && it->is_boolean() && it->get<bool>();
     };
     const nlohmann::json *mods = arr("mods");
-    if (!mods) return r;
+    if (!mods) return;
     std::vector<std::string> file, name;
     for (const auto &m : *mods) {
         file.push_back(m.is_object() ? str(m, "file") : "");
@@ -344,6 +344,12 @@ Report report(const std::string &conflicts_json, const CatalogView &cat, const M
             r.note(file[l], std::to_string(n) + (n == 1 ? " file" : " files") + " overridden by " + name[w]);
             r.overlaps++;
         }
+}
+
+Report report(const std::string &conflicts_json, const CatalogView &cat, const ModLibrary &lib) {
+    Report r;
+    from_json(r, conflicts_json, cat);
+    // the Java caller always runs both, whatever the native JSON gave (LauncherActivity.java:870-872)
     option_needs(r, lib, cat);
     interface_order(r, lib);
     return r;

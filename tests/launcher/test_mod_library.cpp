@@ -136,7 +136,12 @@ TEST(library_only_cached_pending_then_warm) {   // :146-219
     CHECK_EQ(lib.mods[0].name, "Alpha Pack");
     // a changed file is read again
     cp(data() + "/library/broken.iro", p.mods() + "/a.iro");
-    CHECK(!lib.load(true) || !lib.mods[0].error.empty() || lib.mods[0].name == "Alpha Pack");
+    CHECK(!lib.load(true));   // the stamp changed: the cached Alpha entry must not be served
+    CHECK(lib.mods[0].pending);
+    lib.warm();
+    CHECK(lib.load(true));
+    CHECK(!lib.mods[0].error.empty());
+    CHECK(lib.mods[0].name.empty());
 }
 
 TEST(library_error_mod_kept) {

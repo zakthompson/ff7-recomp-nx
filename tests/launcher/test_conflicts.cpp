@@ -265,3 +265,21 @@ TEST(interface_order) {   // :242-255
     interface_order(r3, lib);
     CHECK(r3.lines.empty());
 }
+
+TEST(report_runs_option_needs_without_native_json) {   // LauncherActivity.java:870-872: both always run
+    TempDir td;
+    ModLibrary lib(Paths{td.path()});
+    Mod m = have("m", "Finishing Touch");
+    ModOption o;
+    o.id = "ui"; o.name = "UI Theme";
+    o.description = "Enhanced Stock UI mod required.";
+    m.options = {o};
+    m.chosen["ui"] = 1;
+    lib.mods = {m};
+    std::vector<CatalogMod> cat = {want("e1", "Enhanced Stock UI")};
+    for (const char *json : {"", "not json", "{}"}) {
+        Report r = report(json, view_of(&cat), lib);
+        CHECK_EQ(r.lines.size(), (size_t)1);
+        CHECK_EQ(r.problems, 1);
+    }
+}
