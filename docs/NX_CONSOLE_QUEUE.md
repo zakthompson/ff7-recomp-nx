@@ -14,10 +14,18 @@ build covers it).
 
 ### Q-M4b-3: console round 1, the borealis spike
 
-Status: **open**, uploaded 2026-12-04 (v2.0.10-197-g2f05ea3). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4; the exit lock is released by the process exit, M4b-R4/R5 as amended). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
+Status: **open**, try 2 uploaded 2026-12-04 (the Task 2 fix round 2 commit; see Build). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4; the exit lock is released by the process exit, M4b-R4/R5 as amended). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
 
-- **Build:** the commit that last changed this entry, the Task 2 review fix (`git describe` v2.0.10-197-g<its hash>;
-  the NRO's title line in hbmenu shows the hash), `tools/nx/build_switch2.sh --game` with FF7NX_LAUNCHER=brls, staged in `build/nx-stage`.
+- **Try 1 (v2.0.10-197-g2f05ea3): FAILED at start.** Up to `nx: launcher: borealis up (1920x1080)` (heap free
+  3043 -> 2822 MB), then `nx: launcher: borealis failed: Unable to load XML file "romfs:/xml/xml/spike.xml": error 3`
+  (the code passed "xml/spike.xml"; borealis prepends "xml/"). The failure path stopped borealis' workers, but the
+  NVK device thread and SwitchInputManager's system button thread were still running, so the exit took
+  svcExitProcess. Fixed in try 2: the name is "spike.xml" (checked by tests/nx/test_launcher_xml.sh, in the `--game`
+  build and nx_check --fast), and the failure path runs borealis' own exit (quit + one mainLoop pass), which deletes
+  the platform and so ends both threads. Log copy: `/Volumes/Overflow/ff7-recomp-nx/archive/sdd-m4b/console/qm4b3-try1/nx.log`.
+- **Build (try 2):** the commit that last changed this entry, Task 2 fix round 2 (`git describe --tags`
+  v2.0.10-<n>-g<its hash>; the NRO's title line in hbmenu shows the hash), `tools/nx/build_switch2.sh --game` with
+  FF7NX_LAUNCHER=brls, staged in `build/nx-stage` and pushed with `stage_sd.py push` (no --reseed).
 - **env.txt:** unchanged (no `FF7NX_RELAUNCH` line).
 - **Steps (Zak):**
   1. Start FF7 Recomp NX from hbmenu. The spike page shows within a few seconds, at full resolution, with text drawn.
@@ -53,8 +61,13 @@ Status: **open**, uploaded 2026-12-04 (v2.0.10-197-g2f05ea3). M4b Task 2: boreal
     `==== nx boot ==== (clock <n>; previous run exited cleanly; ...)` and there is no
     `nx: the previous run did not exit cleanly; ...` line;
   - lines that must NOT appear anywhere in the round: `nx: launcher: Play refused: <file> missing` (the card's game
-    folder is complete), `nx: launcher: borealis failed: <what>`, `nx: launcher: borealis' worker threads stopped
-    after the failure` and `nx: launcher: borealis could not start (Application::init)`.
+    folder is complete), `nx: launcher: borealis failed: <what>`, `nx: launcher: borealis could not start
+    (Application::init)`, and the failure path's teardown lines: `nx: launcher: borealis shut down after the failure
+    (Application::exit)`, `nx: launcher: borealis' worker threads stopped after the failure (no window)`,
+    `nx: launcher: borealis' shutdown after the failure failed too: <what>` and `nx: launcher: the failure was inside
+    borealis' exit: not run again`. If a failure does happen, the teardown line after it must be followed by the
+    `all <n> thread(s) made have ended` exit line (no svcExitProcess) when it is the `shut down ... (Application::exit)`
+    one.
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 

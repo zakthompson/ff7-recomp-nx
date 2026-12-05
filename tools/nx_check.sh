@@ -7,6 +7,7 @@
 #                     harness, ASan/UBSan), tools/test_audio_mix.sh (the null output's two
 #                     mix sources, f32->s16), tools/test_ffnx_abi.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh,
 #                     tests/nx/test_setup_guard.sh (setup.sh's unexported-work guard, scratch repos),
+#                     tests/nx/test_launcher_xml.sh (the launcher's XML names against the romfs's sources),
 #                     tools/ffnx_cast_census.sh (FFNx's casts at or under config/ffnx_cast_baseline.txt),
 #                     m3_field: tools/run_headless_mac.sh --ffnx --m3 field (needs the FFNx headless build, game/, build/shaders),
 #                     movie_skip: tests/movie_skip/movie_skip_test.py on game/data/field/flevel.lgp (upstream 2.0.13, #107)
@@ -123,6 +124,8 @@ step test_launcher   bash tools/test_launcher.sh
 step pcrecomp_selftests bash tools/run_pcrecomp_selftests.sh
 step test_mods       bash tools/test_mods.sh
 step setup_guard     bash tests/nx/test_setup_guard.sh
+# M4b Task 2 (Q-M4b-3 try 1): every XML the launcher loads exists where borealis reads it (romfs:/xml/<name>)
+step launcher_xml    bash tests/nx/test_launcher_xml.sh
 step ffnx_census     bash tools/ffnx_cast_census.sh
 # M3 Task 5: new game to the first field through FFNx (one base); needs game/, build/shaders and the FFNx headless build
 step m3_field        bash tools/run_headless_mac.sh --ffnx --m3 field

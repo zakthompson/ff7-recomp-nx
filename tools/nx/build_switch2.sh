@@ -11,7 +11,8 @@
 #               prints the ELF's .text and .bss, the NRO's size and the link time. Icon: docs/images/icon.svg
 #               (tools/make_icon.py's picture) as a 256x256 JPEG made by macOS sips; elsewhere libounce's default.
 #               The launcher (M4b-R2): FF7NX_LAUNCHER=brls (default: borealis, its romfs in build/nx-game/romfs,
-#               printed) or FF7NX_LAUNCHER=stub (M4a's console screen, no romfs), given on every configure.
+#               printed, its XML names checked by tests/nx/test_launcher_xml.sh) or FF7NX_LAUNCHER=stub (M4a's
+#               console screen, no romfs), given on every configure.
 # Output goes to build/nx-<mode>.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -83,6 +84,9 @@ case "$MODE" in
     echo "== nx-$MODE: link step $((t1 - t0)) s (the ELF is relinked only when something changed)"
     if [ "$LAUNCHER" = brls ]; then
       echo "== nx-$MODE: launcher brls, romfs $OUT/romfs ($(find "$OUT/romfs" -type f | wc -l | tr -d ' ') files)"
+      # every XML the launcher loads, at the path borealis reads (romfs:/xml/<name>; Q-M4b-3 try 1)
+      bash "$ROOT/tests/nx/test_launcher_xml.sh" "$OUT/romfs" | sed "s/^/== nx-$MODE: romfs XML: /" \
+        || { echo "== nx-$MODE: FAILED: an XML the launcher loads is not in the romfs" >&2; exit 1; }
     else
       echo "== nx-$MODE: launcher stub (no romfs)"
     fi

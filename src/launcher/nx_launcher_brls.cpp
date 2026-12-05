@@ -20,9 +20,15 @@
 
 namespace {
 
-// true from a successful Application::init (it starts borealis' task loop thread) until Application::exit has stopped
-// its workers (exitDoneEvent): Threading::stop joins without checking, so the failure path must not run it twice
-bool g_workers = false;
+// How far borealis got, for the failure path's teardown (nx_launcher_run's catch)
+enum class Stage {
+    None,      // Application::init has not returned true: no worker thread, nothing to undo
+    Inited,    // init ran (Threading::start), createWindow did not return: the platform's video context and input
+               // manager may be unset (SwitchPlatform leaves them uninitialised), so Application::exit cannot run
+    Window,    // createWindow returned: Application::exit can run (quit + one mainLoop pass)
+    Exiting,   // Application::exit has started (exitEvent): never run it again
+};
+Stage g_stage = Stage::None;
 
 // PROVISIONAL until Q-M4b-3: the spike's state (Task 14 replaces it)
 nx_next g_choice = NX_NEXT_NONE;   // PROVISIONAL until Q-M4b-3
@@ -57,11 +63,11 @@ T* view(brls::Activity* a, const char* id)   // PROVISIONAL until Q-M4b-3
     return v;   // PROVISIONAL until Q-M4b-3
 }
 
-// PROVISIONAL until Q-M4b-3: the spike page (romfs:/xml/spike.xml)
+// PROVISIONAL until Q-M4b-3: the spike page (romfs:/xml/spike.xml: createFromXMLResource prepends "xml/")
 class SpikeActivity : public brls::Activity
 {
   public:
-    CONTENT_FROM_XML_RES("xml/spike.xml");   // PROVISIONAL until Q-M4b-3
+    CONTENT_FROM_XML_RES("spike.xml");   // PROVISIONAL until Q-M4b-3
 
     void onContentAvailable() override   // PROVISIONAL until Q-M4b-3
     {
@@ -129,9 +135,10 @@ extern "C" nx_next nx_launcher_run(void)
             nx_launcher_services_exit();
             return NX_NEXT_NONE;
         }
-        g_workers = true;
-        brls::Application::getExitDoneEvent()->subscribe([]() { g_workers = false; });
+        g_stage = Stage::Inited;
+        brls::Application::getExitEvent()->subscribe([]() { g_stage = Stage::Exiting; });
         brls::Application::createWindow("FF7 Recomp NX");
+        g_stage = Stage::Window;
         nx_logf("nx: launcher: borealis up (%ux%u)", brls::Application::windowWidth, brls::Application::windowHeight);
         nx_heap_log_usage();
 
@@ -144,14 +151,36 @@ extern "C" nx_next nx_launcher_run(void)
             }
         }
     } catch (const std::exception& e) {
-        // borealis' fatal() and a failed window throw, before its exit has run: its worker threads are stopped here,
-        // so the process exit finds every thread ended (no svcExitProcess); the rest (Vulkan, the window) ends with the
-        // process. PROVISIONAL until Q-M4b-3: the spike shows whether this is ever seen
+        // borealis' fatal() throws (a missing XML file or view, a failed window). Its threads must end before the
+        // process exit, or nx_exit.c falls to svcExitProcess: the task loop and thread pool (Threading::start), and
+        // once the window is up the platform's (the NVK device thread, ended by vkDestroyInstance in the video
+        // context; SwitchInputManager's system button thread, joined by its destructor), which only
+        // Application::exit's `delete platform` ends. exit() is private: quit() and one mainLoop pass run it, as a
+        // normal quit does.
+        // PROVISIONAL until Q-M4b-3: the spike shows whether this is ever seen
         nx_logf("nx: launcher: borealis failed: %s", e.what());
-        if (g_workers) {
+        switch (g_stage) {
+        case Stage::None:
+            break;
+        case Stage::Inited:
+            // no window: only the workers can be stopped; a half-made video context's threads, if any, remain
             brls::ThreadPool::shutdownGlobal();
             brls::Threading::stop();
-            nx_logf("nx: launcher: borealis' worker threads stopped after the failure");
+            nx_logf("nx: launcher: borealis' worker threads stopped after the failure (no window)");
+            break;
+        case Stage::Window:
+            try {
+                brls::Application::quit();
+                while (brls::Application::mainLoop()) {
+                }
+                nx_logf("nx: launcher: borealis shut down after the failure (Application::exit)");
+            } catch (const std::exception& e2) {
+                nx_logf("nx: launcher: borealis' shutdown after the failure failed too: %s", e2.what());
+            }
+            break;
+        case Stage::Exiting:
+            nx_logf("nx: launcher: the failure was inside borealis' exit: not run again");
+            break;
         }
         nx_launcher_services_exit();
         return NX_NEXT_NONE;
