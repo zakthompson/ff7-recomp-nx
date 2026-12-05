@@ -11,6 +11,7 @@
 #include "fsutil.hpp"
 #include "json.hpp"
 #include "log.hpp"
+#include "mod_downloader.hpp"   // resolve_link, ModDownloader::safe
 
 namespace ff7l {
 namespace {
@@ -23,21 +24,6 @@ std::string replace_all(std::string s, const std::string &from, const std::strin
     size_t at = 0;
     while ((at = s.find(from, at)) != std::string::npos) { s.replace(at, from.size(), to); at += to.size(); }
     return s;
-}
-bool starts(const std::string &s, const char *p) { return s.compare(0, std::char_traits<char>::length(p), p) == 0; }
-
-// ModDownloader.safe (:459-462): path-hostile characters and controls to '_', trimmed, "mod" if empty, at most 80 chars
-std::string safe_name(const std::string &s) {
-    std::string t;
-    for (unsigned char c : s) t += (c < 32 || c == 127 || std::string("\\/:*?\"<>|").find((char)c) != std::string::npos) ? '_' : (char)c;
-    t = jtrim(t);
-    if (t.empty()) return "mod";
-    if (t.size() > 80) {
-        size_t n = 80;
-        while (n > 0 && ((unsigned char)t[n] & 0xC0) == 0x80) n--;   // not in the middle of a UTF-8 sequence
-        t.resize(n);
-    }
-    return t;
 }
 
 std::string host_of(const std::string &url) {   // new URL(url).getHost()
@@ -95,25 +81,6 @@ long long jnum(const Json &o, const char *key) {
 bool ieq(const std::string &a, const std::string &b) { return lower_ascii(a) == lower_ascii(b); }
 
 }  // namespace
-
-std::string resolve_link(const std::string &link) {
-    const std::string l = jtrim(link);
-    const std::string lower = lower_ascii(l);
-    if (starts(lower, "http://") || starts(lower, "https://")) return replace_all(l, " ", "%20");
-    if (starts(lower, "iros://url/")) {
-        const std::string rest = l.substr(11);
-        const std::string rl = lower_ascii(rest);
-        std::string u;
-        if (starts(rl, "http://") || starts(rl, "https://")) u = rest;
-        else if (starts(rl, "http$") || starts(rl, "https$")) {
-            const size_t d = rest.find('$');
-            u = rest.substr(0, d) + "://" + rest.substr(d + 1);
-        } else u = "https://" + rest;
-        return replace_all(replace_all(replace_all(replace_all(u, " ", "%20"), "[", "%5B"), "]", "%5D"), "&amp;", "&");
-    }
-    if (starts(lower, "iros://gdrive/")) return "https://docs.google.com/uc?id=" + l.substr(14) + "&export=download";
-    return std::string();
-}
 
 const std::vector<Subscription> &ModCatalog::defaults() {
     static const std::vector<Subscription> d = [] {
@@ -489,7 +456,7 @@ CatalogView ModCatalog::view() const {
     return v;
 }
 
-std::string ModCatalog::cache_name(const std::string &sub) { return replace_all(safe_name(sub), " ", "_") + ".xml"; }
+std::string ModCatalog::cache_name(const std::string &sub) { return replace_all(ModDownloader::safe(sub), " ", "_") + ".xml"; }
 
 double ModCatalog::number(const std::string &str) {   // Double.parseDouble(s.trim().replace(',', '.')) or 0
     std::string s = jtrim(str);

@@ -22,8 +22,8 @@ namespace ff7l {
 // Gets a URL (already resolved) into body. false + *err on failure.
 using Fetcher = std::function<bool(const std::string &url, std::string &body, std::string *err)>;
 
-// ModDownloader.resolve (ModDownloader.java:53-76): an iros://Url/..., iros://GDrive/... or http(s) link as a downloadable
-// URL; "" when it is none of those (ExternalUrl, MegaSharedFolder, ...). Task 7's downloader may take this over.
+// ModDownloader::resolve (ModDownloader.java:53-76) as a string: an iros://Url/..., iros://GDrive/... or http(s) link as a
+// downloadable URL; "" when it is none of those (ExternalUrl, MegaSharedFolder, ...). Defined in mod_downloader.cpp.
 std::string resolve_link(const std::string &link);
 
 struct Subscription {   // ModCatalog.java:46-51

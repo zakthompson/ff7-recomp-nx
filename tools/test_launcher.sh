@@ -16,12 +16,15 @@ O="$ROOT/build/launcher-test"
 mkdir -p "$O/obj" "$O/tmp" "$O/bin"
 CORE="$ROOT/src/launcher/core"
 CORE_SRCS=(log.cpp cancel.cpp paths.cpp fsutil.cpp settings.cpp mod.cpp ffnx_options.cpp game_install.cpp env_file.cpp profile_xml.cpp
-          mod_info.cpp mod_library.cpp conflict_checker.cpp mod_catalog.cpp preview_cache.cpp)
+          mod_info.cpp mod_library.cpp conflict_checker.cpp mod_catalog.cpp preview_cache.cpp http.cpp mod_downloader.cpp
+          download_queue.cpp)
 INCS=(-I"$CORE" -I"$ROOT/src/mods" -I"$ROOT/src/launcher" -I"$ROOT/src/host" -I"$ROOT/src/nx" -I"$ROOT/tests/launcher"
       -I"$ROOT/external/borealis/library/include" -I"$ROOT/external/deps/pugixml/src")
 FLAGS=(-std=c++20 -O1 -g -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined
        -DFF7_RENAME_IMPL=ff7l_test_rename)
-LIBS=("$O/obj/ff7mods.a")   # the Mac's side of ff7l_link_deps: the game's src/mods (profile_xml reads back through it)
+# the Mac's side of ff7l_link_deps: the game's src/mods (profile_xml reads back through it), and the Mac's system curl (the
+# NRO links PL1 curl 7.69.1; tests/launcher/test_curl_options_in_pl1.py keeps the options to that version's names)
+LIBS=("$O/obj/ff7mods.a" -lcurl)
 
 for f in "${CORE_SRCS[@]}"; do [ -f "$CORE/$f" ] || { echo "test_launcher: missing $CORE/$f" >&2; exit 1; }; done
 TESTS=()
@@ -71,7 +74,9 @@ for i in "${!TESTS[@]}"; do
   n="$(basename "${TESTS[$i]}" .cpp)"
   "$CXX" "${FLAGS[@]}" "${TOBJS[$i]}" "${OBJS[@]}" "$O/obj/pugixml.o" ${LIBS[@]+"${LIBS[@]}"} -o "$O/bin/$n"
   # (src/mods is built without ASan: its std::vector code would trip ASan's container annotations when mixed with ours)
-  out="$(ASAN_OPTIONS=detect_container_overflow=0 FF7L_TEST_TMP="$O/tmp" FF7L_TEST_DATA="$O/data" "$O/bin/$n")" || { echo "$out"; echo "test_launcher: $n FAILED" >&2; exit 1; }
+  # (test_downloader starts tests/launcher/http_fixture.py with FF7L_TEST_PY: a server on 127.0.0.1 only)
+  out="$(ASAN_OPTIONS=detect_container_overflow=0 FF7L_TEST_TMP="$O/tmp" FF7L_TEST_DATA="$O/data" \
+         FF7L_TEST_PY="${PY:-python3}" FF7L_TEST_SRC="$ROOT/tests/launcher" "$O/bin/$n")" || { echo "$out"; echo "test_launcher: $n FAILED" >&2; exit 1; }
   echo "$out" | grep -v '^ok ' || true
   p="$(echo "$out" | sed -n 's/^ff7l_tests passed=\([0-9]*\) failed=0$/\1/p')"
   [ -n "$p" ] || { echo "$out"; echo "test_launcher: $n gave no summary" >&2; exit 1; }
