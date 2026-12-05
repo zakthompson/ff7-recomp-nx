@@ -183,3 +183,38 @@ def test_gate_reads_inside_gz(tmp_path):
     assert problems[0] == (f"REFUSED lift/config/bad.gz: cannot read it: Not a gzipped file (b'no')"), problems
     assert problems[1].startswith(f"REFUSED lift/config/catalog.json.gz: holds this machine's path {home} "), problems
     assert len(problems) == 2
+
+
+# ---- Task 13: the kit's romfs (M4b-R29) ----
+
+def test_romfs_lgp_refused(tmp_path):
+    kit = clean_kit(tmp_path)
+    (kit / "romfs" / "xml").mkdir(parents=True)
+    (kit / "romfs" / "xml" / "ok.xml").write_text("<x/>\n")
+    (kit / "romfs" / "x.lgp").write_bytes(b"\0")
+    (kit / "romfs" / "ff7_en.png").write_bytes(b"\0")
+    problems = kit_gate.gate(str(kit), NM, AR)
+    assert problems == ["REFUSED romfs/ff7_en.png: a game file's name (ff7_en* or *.lgp)",
+                        "REFUSED romfs/x.lgp: a game file's name (ff7_en* or *.lgp)"], problems
+
+
+def test_romfs_machine_path_refused(tmp_path):
+    kit = clean_kit(tmp_path)
+    (kit / "romfs" / "xml").mkdir(parents=True)
+    (kit / "romfs" / "xml" / "a.xml").write_text("<!-- /Users/someone/ff7/a.xml -->\n")
+    problems = kit_gate.gate(str(kit), NM, AR, ["/Users/someone"])
+    assert len(problems) == 1 and problems[0].startswith("REFUSED romfs/xml/a.xml: holds this machine's path "), problems
+
+
+def test_corrupt_gz_message(tmp_path):
+    """A .gz that is not deflate data (a good header, a bad stream) is one REFUSED line, not a zlib traceback."""
+    import gzip
+    kit = clean_kit(tmp_path)
+    good = gzip.compress(b"x" * 1000)
+    (kit / "lift" / "config").mkdir(parents=True, exist_ok=True)
+    (kit / "lift" / "config" / "bad.gz").write_bytes(good[:10] + b"\xff" * 20 + good[30:])
+    problems = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert len(problems) == 1 and problems[0].startswith("REFUSED lift/config/bad.gz: cannot read it: "), problems
+    r = subprocess.run([sys.executable, "-I", TOOL, str(kit), "--nm", NM, "--ar", AR, "--path", "/nowhere"],
+                       capture_output=True, text=True)
+    assert r.returncode == 1 and "Traceback" not in r.stdout + r.stderr, r.stdout + r.stderr

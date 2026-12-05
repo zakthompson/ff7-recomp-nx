@@ -160,3 +160,23 @@ def test_missing_kit_file_is_damage(tmp_path):
     os.remove(os.path.join(kit, "link.args"))
     with pytest.raises(KitError, match="kit file link.args is missing: the kit is damaged; download it again"):
         open_kit(kit, str(tmp_path / "work"))
+
+
+def test_romfs_manifest_checked(tmp_path):
+    kit_dir = make_fake_kit(tmp_path, name="kit-romfs", extra={"romfs/xml/a.xml": b"<x/>\n"})
+    open_kit(kit_dir, str(tmp_path / "work"))
+    flip(os.path.join(kit_dir, "romfs", "xml", "a.xml"))
+    with pytest.raises(KitError) as e:
+        open_kit(kit_dir, str(tmp_path / "work"))
+    assert str(e.value) == ("kit file romfs/xml/a.xml does not match its manifest: the kit is damaged; "
+                            "download it again")
+
+
+def test_romfs_file_not_in_manifest_refused(tmp_path):
+    """The whole romfs/ goes to elf2nro: a file the manifest does not list is not the kit's."""
+    kit_dir = make_fake_kit(tmp_path, name="kit-romfs", extra={"romfs/xml/a.xml": b"<x/>\n"})
+    with open(os.path.join(kit_dir, "romfs", "extra.xml"), "wb") as f:
+        f.write(b"<y/>")
+    with pytest.raises(KitError, match=r"kit file romfs/extra\.xml is not in the manifest: the kit is damaged"):
+        open_kit(kit_dir, str(tmp_path / "work"))
+

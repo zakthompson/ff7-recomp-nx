@@ -14,6 +14,8 @@ A kit is a zip (kit-switch2-<VERSION>.zip) of a folder holding:
   include/                the headers the lifted C includes (recomp32's, portable_guest.h)
   lift/                   tools/ (run_lift.py, gen_retn_table.py, gen_extents.py), pcrecomp/tools/{pe,disasm,lift},
                           config/ (*.txt, catalog.json.gz, ffnx_manifests/)
+  romfs/                  the launcher's romfs (M4b-R29): borealis' resources and src/launcher/res; the builder gives it
+                          to elf2nro as --romfsdir (a stub-launcher kit has none)
   sd/                     shaders/, FFNx.toml (FFNx's template), FFNx.*.toml, 7thHeaven.var, icon.jpg
   MANIFEST.sha256         written last: "<sha256>  <path>" for every other file, sorted by path
 The templates' tokens stand for paths only the player's machine knows; the builder substitutes them.
@@ -39,6 +41,7 @@ RT = "rt"
 INCLUDE = "include"
 LIFT = "lift"
 SD = "sd"
+ROMFS = "romfs"
 ZIP_NAME = "kit-switch2-{version}.zip"
 
 

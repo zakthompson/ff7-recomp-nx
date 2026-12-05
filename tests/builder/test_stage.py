@@ -138,3 +138,20 @@ def test_copy_converts_hard_linked_staging(src, tmp_path, capsys):
     # a third run with --copy: the copies stand (unchanged), nothing is converted again
     go(src, tmp_path, copy=True)
     assert "a hard link to the install" not in capsys.readouterr().out
+
+
+LAUNCHER_OWNED = ("ff7-recomp-nx/config/launcher.json", "ff7-recomp-nx/catalogs", "ff7-recomp-nx/profiles",
+                  "ff7-recomp-nx/downloads")
+
+
+@pytest.mark.parametrize("test_mods", [False, True])
+def test_launcher_files_never_staged(src, tmp_path, test_mods):
+    """Design 4's anti-goal: the builder never writes the launcher's own files (its settings, catalogs, profiles and
+    downloads are the player's, made on the console); neither sd/ nor sd-seed/ holds them, so a push never touches them."""
+    out = go(src, tmp_path, test_mods=test_mods)
+    for top in ("sd", "sd-seed"):
+        for rel in LAUNCHER_OWNED:
+            assert not (out / top / rel).exists(), f"{top}/{rel}"
+        staged = files_under(out / top)
+        for rel in LAUNCHER_OWNED:
+            assert not [f for f in staged if f == rel or f.startswith(rel + "/")], (top, rel)

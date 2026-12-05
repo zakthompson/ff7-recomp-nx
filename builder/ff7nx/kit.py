@@ -74,6 +74,14 @@ def verify(root):
             raise KitError(f"kit file {rel} could not be read: {e.strerror or e} ({p})") from None
         if not ok:
             raise KitError(f"kit file {rel} does not match its manifest: {DAMAGED}")
+    # romfs/ goes to elf2nro whole (--romfsdir): a file the manifest does not list is not the kit's
+    listed = {line.partition("  ")[2] for line in lines}
+    for dp, dn, fn in os.walk(os.path.join(root, kf.ROMFS)):
+        dn.sort()
+        for n in sorted(fn):
+            rel = os.path.relpath(os.path.join(dp, n), root).replace(os.sep, "/")
+            if rel not in listed:
+                raise KitError(f"kit file {rel} is not in the manifest: {DAMAGED}")
 
 
 def _unpack(zpath, work, log, force=False):

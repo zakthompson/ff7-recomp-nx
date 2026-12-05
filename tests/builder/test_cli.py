@@ -268,3 +268,14 @@ def test_cli_devkitpro_handed_to_the_tools(install, kit_dir, dkp_dir, tmp_path, 
     envs = fakecc_envs(dkp_dir)
     assert envs and all(d == dkp_dir for _, d in envs), envs
     assert "DEVKITPRO" not in os.environ   # the builder's own environment is left alone
+
+
+def test_cli_changed_romfs_file_exit3(install, dkp_dir, tmp_path, capsys):
+    """A changed romfs file fails the kit's open: exit 3, nothing built (M4b-R29)."""
+    kit = make_fake_kit(tmp_path, name="kit-romfs", extra={"romfs/xml/a.xml": b"<x/>\n"})
+    with open(os.path.join(kit, "romfs", "xml", "a.xml"), "wb") as f:
+        f.write(b"<changed/>")
+    assert run(args(kit, install, tmp_path), dkp_dir) == 3
+    out = lines(capsys)
+    assert "[builder] kit: refused: kit file romfs/xml/a.xml does not match its manifest" in out
+    assert "Traceback" not in out

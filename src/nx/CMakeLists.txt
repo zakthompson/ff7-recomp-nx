@@ -223,11 +223,9 @@ if(FF7NX_GAME)
   endif()
   target_link_libraries(ff7-recomp-nx PRIVATE
     "-Wl,--start-group" nx_game_platform ff7_core ffnx nx_platform ${_ff7nx_av} "-Wl,--end-group" bgfx m)
-  # the core, after the group (nothing in it calls the core). Not in the kit's link line yet: its curl/minizip/zlib are
-  # PL1 libraries the kit must pin and ship first (M4b-R30, a later task)
-  if(NOT FF7NX_KIT)
-    target_link_libraries(ff7-recomp-nx PRIVATE ff7_launcher_core)
-  endif()
+  # the core, after the group (nothing in it calls the core), in both launcher modes and in the kit's link line
+  # (M4b-R2, R30): its curl, minizip and zlib are PL1 libraries the kit pins (make_kit.py PINS)
+  target_link_libraries(ff7-recomp-nx PRIVATE ff7_launcher_core)
   if(FF7NX_LAUNCHER STREQUAL "brls")   # the launcher's objects (in nx_game_main) call borealis and SDL3
     ff7nx_add_borealis(ff7-recomp-nx)
   endif()

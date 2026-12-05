@@ -1,5 +1,5 @@
 """The game NRO: the guest objects linked with the kit's rt/ through link.args (the objects reach the link through a
-response file in its @GUEST_RSP@ slot, never an archive: M4a-R11), then the NACP and the NRO, as src/nx/CMakeLists.txt
+response file in its @GUEST_RSP@ slot, never an archive: M4a-R11), then the NACP and the NRO (with the kit's romfs/ when it has one), as src/nx/CMakeLists.txt
 makes them (nx_generate_nacp, nx_create_nro with the kit's icon).
 
 link_nro writes into out_dir: guest.rsp, ff7-recomp-nx.elf and .map (kept: crash addresses resolve against them),
@@ -12,6 +12,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
+from . import kitformat as kf
 from .kit import link_cmd
 from .toolchain import tool_env
 from .util import sha256_file, tail
@@ -70,8 +71,11 @@ def link_nro(kit, tc, objs, out_dir) -> LinkReport:
     if not os.path.isfile(elf):
         raise LinkError(f"the link wrote no {elf}")
     _run([tc.nacptool, "--create", kit.nacp["name"], kit.nacp["author"], kit.nacp_version, nacp], "nacptool", env)
-    _run([tc.elf2nro, elf, nro + ".tmp", f"--icon={os.path.join(kit.root, 'sd', 'icon.jpg')}", f"--nacp={nacp}"],
-         "elf2nro", env)
+    cmd = [tc.elf2nro, elf, nro + ".tmp", f"--icon={os.path.join(kit.root, 'sd', 'icon.jpg')}", f"--nacp={nacp}"]
+    romfs = os.path.join(kit.root, kf.ROMFS)
+    if os.path.isdir(romfs):   # the launcher's romfs (borealis' resources, our XML): a stub-launcher kit has none
+        cmd.append(f"--romfsdir={romfs}")
+    _run(cmd, "elf2nro", env)
     changed = not (os.path.isfile(nro) and filecmp.cmp(nro, nro + ".tmp", shallow=False))
     if changed:
         os.replace(nro + ".tmp", nro)

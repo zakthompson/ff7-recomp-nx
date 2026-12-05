@@ -96,7 +96,8 @@ FAKE_LIFT_SOURCES = ["recomp_0000.c", "recomp_0001.c", "recomp_0002.c", "recomp_
 FFNX_TEMPLATE = b"renderer_backend = 0\ngame_language = 0\n"
 
 
-def make_fake_kit(base, gcc=KIT_GCC, lift_error=False, name="kit", compile_args=COMPILE_ARGS, link_args=LINK_ARGS):
+def make_fake_kit(base, gcc=KIT_GCC, lift_error=False, name="kit", compile_args=COMPILE_ARGS, link_args=LINK_ARGS,
+                  extra=None):
     """A sealed kit folder (tools/nx/make_kit.py's seal) with the fake lift scripts; returns its path."""
     kit = os.path.join(str(base), name)
     files = {
@@ -117,6 +118,7 @@ def make_fake_kit(base, gcc=KIT_GCC, lift_error=False, name="kit", compile_args=
         "sd/shaders/FFNx.flat.vk.frag": b"FSH", "sd/FFNx.toml": FFNX_TEMPLATE, "sd/FFNx.music.toml": b"# music\n",
         "sd/7thHeaven.var": b"var\n", "sd/icon.jpg": b"\xff\xd8jpeg",
     }
+    files.update(extra or {})   # e.g. {"romfs/xml/a.xml": b"<x/>"}
     for rel, data in files.items():
         write(os.path.join(kit, *rel.split("/")), data)
     make_kit.seal(kit)

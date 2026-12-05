@@ -9,6 +9,9 @@
 #      bytes (the .text.* of -ffunction-sections, .rodata, ...) and their relocations (offset, type, symbol, addend);
 #   4. run 2: exit 0, `lift: cached`, `compile: 0 compiled, N reused`, and run 1's `.text sha256` (save states
 #      survive a rebuild);
+#      the NRO holds the launcher's romfs (nro_has_romfs: the NRO header's asset section, ASET, with a non-zero romfs
+#      size) and its link map names the kit's rt/nx_launcher_brls.o (M4b-R29, R30); tests/nx/test_exit_path_guard.py's
+#      ELF check (as build_switch2.sh makes it) runs on the ELF the builder linked, so a player's build is covered too;
 #   5. the staged tree: sd-seed/ff7-recomp-nx/game/FFNx.toml exists, sd/ff7-recomp-nx/game/FFNx.toml doesn't.
 # usage: bash tools/nx/builder_e2e.sh
 #   FF7_INSTALL  the FF7 Steam folder (default /Volumes/Overflow/FINAL FANTASY VII Steam Edition)
@@ -63,6 +66,23 @@ OBJ="$(sed -n 's/^\[builder\] compile: .* jobs (.*), objects in \(.*\)$/\1/p' "$
 for o in recomp_dispatch.o recomp_0100.o; do
   hasf "$OBJ/$o" "$MAP" || fail "run 1: the link map $MAP does not name the guest object $OBJ/$o"
 done
+hasf "/rt/nx_launcher_brls.o" "$MAP" || fail "run 1: the link map $MAP does not name the kit's rt/nx_launcher_brls.o"
+# nro_has_romfs: the launcher's romfs (M4b-R29): the NRO header's size field (0x18) is where the asset section ASET
+# starts; its romfs {offset, size} sits at +0x28, after the version, the icon and the NACP
+"$PY" -I - "$NRO" <<'PYEOF' || fail "run 1: the NRO holds no romfs (nro_has_romfs)"
+import struct, sys
+b = open(sys.argv[1], "rb").read()
+assert b[0x10:0x14] == b"NRO0", "not an NRO"
+end, = struct.unpack_from("<I", b, 0x18)
+assert b[end:end + 4] == b"ASET", "no ASET asset section"
+off, size = struct.unpack_from("<QQ", b, end + 0x28)
+assert size > 0 and end + off + size <= len(b), f"romfs size {size}"
+print(f"[e2e] nro_has_romfs: ASET romfs {size} bytes")
+PYEOF
+# the console-safety guard on the ELF a player's build links, the check build_switch2.sh makes on its own: a diagnostic
+# build once broke KaiHEN until a reboot (nothing may be added after atexit). The builder keeps the ELF in its work dir.
+"$PY" -I "$ROOT/tests/nx/test_exit_path_guard.py" "$WORK/ff7-recomp-nx.elf" \
+  || fail "run 1: the exit-path guard refused the player's ELF $WORK/ff7-recomp-nx.elf"
 SHA1=$(text_sha "$E2E/run1.log")
 echo "[e2e] run 1: exit 0 in ${RUN1}s; lift done; $N compiled, 0 reused; NRO $(wc -c < "$NRO" | tr -d ' ') bytes; .text sha256 $SHA1"
 

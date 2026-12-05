@@ -6,6 +6,7 @@ recomp_0000.c's: the kit build's ff7_no_guest.c line has the same flags (cmake/f
 The end-to-end pack runs on a fake tree with tiny objects compiled by devkitA64 (no game bytes anywhere).
 """
 import gzip
+import hashlib
 import importlib.util
 import os
 import subprocess
@@ -229,7 +230,7 @@ def _fake_tree(tmp_path, version):
         p.write_text(text)
     (root / "config" / "catalog.json.gz").write_bytes(gzip.compress(b"{}"))
     for rel in ("libounce/lib/libounce.a", "libounce/switch.specs", "portlibs/switch2/lib/libvulkan.a",
-                "portlibs/switch/lib/libz.a", "portlibs/switch/lib/libcurl.a"):
+                "portlibs/switch/lib/libz.a", "portlibs/switch/lib/libcurl.a", "portlibs/switch/lib/libminizip.a"):
         p = dkp / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(rel)
@@ -248,6 +249,8 @@ def _fake_tree(tmp_path, version):
         _cc(text, build / "CMakeFiles" / rel)
     _cc("extern void sub_00401000(void);\nvoid engine(void) { sub_00401000(); }\n", build / "o" / "engine.o")
     _ar(build / "libff7_core.a", build / "o" / "engine.o")
+    _cc("void launcher_core(void) {}\n", build / "o" / "core.o")
+    _ar(build / "launcher" / "libff7_launcher_core.a", build / "o" / "core.o")
     av = root / "build" / "ffmpeg-switch2" / "lib"
     for n in ("avformat", "avcodec", "swscale", "swresample", "avutil"):
         _cc(f"void av_{n}(void) {{}}\n", build / "o" / f"{n}.o")
@@ -261,7 +264,8 @@ def _fake_tree(tmp_path, version):
     link_line = (f": && {dkp}/devkitA64/bin/aarch64-none-elf-g++ -g -L{dkp}/portlibs/switch2/lib "
                  f"-L{dkp}/libounce/lib -L{dkp}/portlibs/switch/lib -fPIE -specs={dkp}/libounce/switch.specs "
                  f"-Wl,-Map={build}/ff7-recomp-nx.map " + " ".join(f"CMakeFiles/{r}" for r in objs)
-                 + f" -o ff7-recomp-nx.elf -Wl,--start-group libff7_core.a {avs} -Wl,--end-group -lvulkan -lz -lnx -lm && :")
+                 + f" -o ff7-recomp-nx.elf -Wl,--start-group libff7_core.a {avs} -Wl,--end-group launcher/libff7_launcher_core.a "
+                 f"{dkp}/portlibs/switch/lib/libcurl.a {dkp}/portlibs/switch/lib/libminizip.a -lvulkan -lz -lnx -lm && :")
     (build / "build.ninja").write_text(
         f"rule cc\n  command = {compile_line}\n"
         f"rule link\n  command = {link_line}\n"
@@ -279,9 +283,9 @@ def test_allow_dirty_logged(tmp_path, capsys):
     log = capsys.readouterr().out
     assert rc == 0, log
     assert f"make_kit: packing a dirty tree (--allow-dirty): VERSION {version}" in log
-    assert "gate: PASS (6 archives, 0 recomp_ members, 0 sub_ symbols)" in log
+    assert "gate: PASS (7 archives, 0 recomp_ members, 0 sub_ symbols)" in log
     zpath = out / f"kit-switch2-{version}.zip"
-    assert f"kit: {zpath} (" in log and f"version {version}, 11 rt files" in log
+    assert f"kit: {zpath} (" in log and f"version {version}, 12 rt files" in log
     with zipfile.ZipFile(zpath) as z:
         names = set(z.namelist())
         assert z.read("VERSION").decode().strip() == version
@@ -369,3 +373,135 @@ def test_malformed_compile_line_refused(tmp_path, capsys):
     assert rc == 1, err
     assert err.startswith("make_kit: IndexError: ") and "(an unexpected harvest or packing error)" in err, err
     assert not out.exists() or not list(out.iterdir())
+
+
+# ---- Task 13: the launcher in the kit (M4b-R2, R29, R30) ----
+
+BREL_ARCHIVES = ("libborealis.a", "libSDL3.a", "libfmt.a", "libyogacore.a", "libtinyxml2.a")   # tweeny: header-only
+
+
+def _rt_names(launcher, core=True, drop=()):
+    """The rt/ names of a link line of the given launcher mode (the stub line is the recorded M4a one)."""
+    names = {"nx_main.o", "nx_exit.o", "nx_initheap.o", "nx_thread_detach.o", "libff7_core.a", "libavformat.a",
+             "libavcodec.a", "libswscale.a", "libswresample.a", "libavutil.a"}
+    if core:
+        names.add("libff7_launcher_core.a")
+    if launcher == "brls":
+        names |= {"nx_stub_launcher.o", "nx_launcher_brls.o", "nx_services.o", *BREL_ARCHIVES}
+    elif launcher == "stub":
+        names.add("nx_stub_launcher.o")
+    return {n: "/x/" + n for n in names - set(drop)}
+
+
+def test_required_rt_launcher():
+    make_kit.check_required_rt(_rt_names("brls"))
+    make_kit.check_required_rt(_rt_names("stub"))
+    with pytest.raises(kitformat.KitError, match="libborealis.a"):
+        make_kit.check_required_rt(_rt_names("brls", drop=("libborealis.a",)))
+    for n in ("nx_services.o", "libSDL3.a", "libfmt.a", "libyogacore.a", "libtinyxml2.a"):
+        with pytest.raises(kitformat.KitError, match=n.replace(".", r"\.")):
+            make_kit.check_required_rt(_rt_names("brls", drop=(n,)))
+    for mode in ("brls", "stub"):
+        with pytest.raises(kitformat.KitError, match="libff7_launcher_core.a"):
+            make_kit.check_required_rt(_rt_names(mode, core=False))
+    with pytest.raises(kitformat.KitError, match="nx_launcher_brls.o nor nx_stub_launcher.o"):
+        make_kit.check_required_rt(_rt_names("none"))
+
+
+def test_required_rt_from_the_link_line():
+    """The recorded stub line, plus the core: accepted; a brls entry object without borealis: refused."""
+    line = LINK_LINE.replace("libbgfx.a -lm", "libbgfx.a libff7_launcher_core.a -lm", 1)
+    _args, rt = make_kit.harvest_link_args(line, GBUILD, DKP)
+    make_kit.check_required_rt(rt)
+    brls = line.replace("nx_stub_launcher.o", "nx_stub_launcher.o CMakeFiles/nx_game_main.dir/nx_launcher_brls.o")
+    _args, rt = make_kit.harvest_link_args(brls, GBUILD, DKP)
+    with pytest.raises(kitformat.KitError, match="libborealis.a"):
+        make_kit.check_required_rt(rt)
+
+
+def test_borealis_archives_arrive_as_rt():
+    """Borealis' and SDL3's archives (built under the build dir, in a subfolder) are rt/ inputs like the rest, and an
+    -L under the build dir or external/ maps to the kit's rt/ (a path of this machine never reaches link.args)."""
+    line = LINK_LINE.replace("libbgfx.a -lm", f"{GBUILD}/borealis/lib/libborealis.a {GBUILD}/sdl3-brls/libSDL3.a "
+                             f"{GBUILD}/borealis/lib/extern/libfmt.a libbgfx.a -lm", 1)
+    args, rt = make_kit.harvest_link_args(line, GBUILD, DKP)
+    for n in ("libborealis.a", "libSDL3.a", "libfmt.a"):
+        assert f"@KIT@/rt/{n}" in args and n in rt
+    line = line.replace("-fPIE", f"-fPIE -L{GBUILD}/sdl3-brls -L{GROOT}/external/borealis/lib", 1)
+    args, _rt = make_kit.harvest_link_args(line, GBUILD, DKP, root=GROOT)
+    assert "-L@KIT@/rt" in args and args.count("-L@KIT@/rt") == 1
+    assert not [a for a in args if GROOT in a], args
+    with pytest.raises(kitformat.KitError, match="/Users/x/lib"):
+        make_kit.harvest_link_args(line.replace("-fPIE", "-fPIE -L/Users/x/lib", 1), GBUILD, DKP, root=GROOT)
+
+
+def test_minizip_pinned(tmp_path):
+    assert "portlibs/switch/lib/libminizip.a" in make_kit.PINS
+    assert {"minizip", "curl"} <= set(make_kit.LINKED_PINS)
+    root, dkp, build = _fake_tree(tmp_path, "v2.0.10-170-gabcdef1-dirty")
+    tc = make_kit._toolchain(str(dkp), os.path.join(A64, "bin", "aarch64-none-elf-gcc"))
+    want = hashlib.sha256(b"portlibs/switch/lib/libminizip.a").hexdigest()   # the fake tree writes its path as content
+    assert tc["sha256"]["portlibs/switch/lib/libminizip.a"] == want
+    assert "switch-zlib" in make_kit.PACKAGES   # `pacman -Qo libminizip.a`: switch-zlib owns it
+
+
+@needs_a64
+@pytest.mark.parametrize("lib", ["libcurl.a", "libminizip.a"])
+def test_link_without_curl_or_minizip_refused(lib, tmp_path, capsys):
+    root, dkp, build = _fake_tree(tmp_path, "v2.0.10-170-gabcdef1-dirty")
+    ninja = build / "build.ninja"
+    ninja.write_text(ninja.read_text().replace(f"{dkp}/portlibs/switch/lib/{lib}", ""))
+    rc = make_kit.make_kit(str(build), str(tmp_path / "kitout"), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    assert rc == 1
+    assert lib in capsys.readouterr().err
+
+
+def _romfs_tree(tmp_path, launcher):
+    root, dkp, build = _fake_tree(tmp_path, "v2.0.10-170-gabcdef1-dirty")
+    if launcher == "brls":
+        ninja = build / "build.ninja"
+        ninja.write_text(ninja.read_text().replace("CMakeFiles/nx_game_main.dir/nx_stub_launcher.o",
+                                                   "CMakeFiles/nx_game_main.dir/nx_stub_launcher.o "
+                                                   "CMakeFiles/nx_game_main.dir/nx_launcher_brls.o "
+                                                   "CMakeFiles/nx_game_main.dir/nx_services.o"))
+        for n in ("nx_launcher_brls", "nx_services"):
+            _cc(f"void {n}_x(void) {{}}\n", build / "CMakeFiles" / "nx_game_main.dir" / f"{n}.o")
+        for n in BREL_ARCHIVES:
+            _cc(f"void {n[3:-2]}_x(void) {{}}\n", build / "o" / f"{n}.o")
+            _ar(build / "brls" / n, build / "o" / f"{n}.o")
+        ninja.write_text(ninja.read_text().replace(" -lvulkan", " " + " ".join(f"brls/{n}" for n in BREL_ARCHIVES)
+                                                   + " -lvulkan", 1))
+    return root, dkp, build
+
+
+@needs_a64
+def test_romfs_packed(tmp_path, capsys):
+    root, dkp, build = _romfs_tree(tmp_path, "brls")
+    (build / "romfs" / "xml").mkdir(parents=True)
+    (build / "romfs" / "xml" / "a.xml").write_text("<x/>\n")
+    (build / "romfs" / "i18n").mkdir()
+    (build / "romfs" / "i18n" / "en-US.json").write_text("{}\n")
+    out = tmp_path / "kitout"
+    rc = make_kit.make_kit(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    log = capsys.readouterr().out
+    assert rc == 0, log
+    with zipfile.ZipFile(next(out.glob("*.zip"))) as z:
+        names = set(z.namelist())
+        man = z.read(kitformat.MANIFEST).decode()
+    assert {"romfs/xml/a.xml", "romfs/i18n/en-US.json"} <= names
+    assert "  romfs/xml/a.xml" in man
+
+
+@needs_a64
+def test_brls_kit_without_romfs_refused(tmp_path, capsys):
+    root, dkp, build = _romfs_tree(tmp_path, "brls")
+    rc = make_kit.make_kit(str(build), str(tmp_path / "kitout"), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    assert rc == 1
+    assert "romfs" in capsys.readouterr().err
+
+
+@needs_a64
+def test_stub_kit_needs_no_romfs(tmp_path, capsys):
+    root, dkp, build = _romfs_tree(tmp_path, "stub")
+    rc = make_kit.make_kit(str(build), str(tmp_path / "kitout"), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    assert rc == 0, capsys.readouterr()

@@ -7,7 +7,7 @@ It refuses:
   - any archive member named recomp_* (a lifted file: `ar t`), and any loose recomp_*.c/.o/.obj file;
   - any defined symbol sub_XXXXXXXX (8 hex digits: a lifted function; `nm --defined-only` on every archive and
     object). An undefined reference is the engine calling into the player's own build, and passes;
-  - any file named ff7_en* or *.lgp (the game's exe and data archives), in any case;
+  - any file named ff7_en* or *.lgp (the game's exe and data archives), in any case, romfs/ included (M4b-R29);
   - any file holding this machine's paths as a string (privacy, not game bytes: a kit is published): the packer's repo
     root and $HOME, as given and resolved, or each --path instead (a .gz is read unpacked too). The kit build maps the repo root away
     (-ffile-prefix-map, tools/env.sh FF7_PREFIX_MAP, src/nx/CMakeLists.txt FF7NX_PREFIX_MAP); this catches what slips.
@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 
 SUB = re.compile(r"^sub_[0-9A-Fa-f]{8}$")
 LIFTED_SUFFIXES = (".c", ".o", ".obj")
@@ -100,7 +101,7 @@ def gate(kit_dir, nm, ar, paths=None):
     for rel, full in _files(kit_dir):
         try:
             hits = _path_hits(full, paths)
-        except (OSError, EOFError, gzip.BadGzipFile) as e:
+        except (OSError, EOFError, gzip.BadGzipFile, zlib.error) as e:
             problems.append(f"REFUSED {rel}: cannot read it: {getattr(e, 'strerror', None) or e}")
             continue
         if hits:

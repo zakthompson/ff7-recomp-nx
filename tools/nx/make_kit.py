@@ -11,6 +11,7 @@ the tokens are builder/ff7nx/kitformat.py's; this writes <out_dir>/kit-switch2-<
                  the kit build's -f*-prefix-map path strip dropped, logged)
   link.args      harvested from `ninja -t commands ff7-recomp-nx.elf`'s link, @GUEST_RSP@ before -Wl,--start-group
   rt/            every archive and object the link names from the build or build/ffmpeg-switch2, debug info stripped
+  romfs/         the build's romfs (borealis' resources and src/launcher/res; brls builds only), M4b-R29
   include/, lift/, sd/, VERSION, NACP_VERSION, nacp.json, TOOLCHAIN, LIFTVERSION, COMPILEVERSION, MANIFEST.sha256
 VERSION comes from the build's ff7nx_version.txt (src/nx/CMakeLists.txt, FF7NX_KIT): the git describe compiled into
 rt/. A -dirty VERSION is refused unless --allow-dirty is given (logged; ruling M4a-R8). The gate
@@ -43,14 +44,21 @@ _spec.loader.exec_module(kit_gate)
 ELF = "ff7-recomp-nx.elf"
 NACP_NAME, NACP_AUTHOR = "FF7 Recomp NX", "ff7-recomp-nx"   # src/nx/CMakeLists.txt's nx_generate_nacp
 # what the link names besides the libraries: a kit without one of these cannot make the game NRO
-REQUIRED_RT = ("nx_main.o", "nx_exit.o", "nx_stub_launcher.o", "nx_initheap.o", "nx_thread_detach.o", "libff7_core.a",
+REQUIRED_RT = ("nx_main.o", "nx_exit.o", "nx_initheap.o", "nx_thread_detach.o", "libff7_core.a", "libff7_launcher_core.a",
                "libavformat.a", "libavcodec.a", "libswscale.a", "libswresample.a", "libavutil.a")
+# the launcher's entry (M4b-R2, R30): the build's FF7NX_LAUNCHER, read from the link line. nx_stub_launcher.o is in both
+# modes (the brls build's FF7NX_LAUNCHER_UI=stub control), so the brls entry object decides.
+BRLS_ENTRY, STUB_ENTRY = "nx_launcher_brls.o", "nx_stub_launcher.o"
+REQUIRED_RT_BRLS = (BRLS_ENTRY, "nx_services.o", "libborealis.a", "libSDL3.a", "libfmt.a", "libyogacore.a", "libtinyxml2.a")
+# (tweeny is header-only: an INTERFACE target, no archive; the brief named a libtweeny.a that no build makes)
 # TOOLCHAIN (ruling M4a-R12): the files the kit was linked against, devkitPro-relative. libvulkan.a and libz.a are
 # what the link's -lvulkan and -lz resolve to (checked below); libcurl.a is PL1's switch-curl, the TLS route
 # Q-M4a-2 chose (M4a-R4), for M4b's launcher.
 PINS = ("libounce/lib/libounce.a", "libounce/switch.specs", "portlibs/switch2/lib/libvulkan.a",
-        "portlibs/switch/lib/libz.a", "portlibs/switch/lib/libcurl.a")
-LINKED_PINS = {"vulkan": "portlibs/switch2/lib/libvulkan.a", "z": "portlibs/switch/lib/libz.a"}
+        "portlibs/switch/lib/libz.a", "portlibs/switch/lib/libcurl.a", "portlibs/switch/lib/libminizip.a")
+# the libraries the link resolves (by -l<name> through its -L order, or by path) to a pinned file (M4b-R30)
+LINKED_PINS = {"vulkan": "portlibs/switch2/lib/libvulkan.a", "z": "portlibs/switch/lib/libz.a",
+               "minizip": "portlibs/switch/lib/libminizip.a", "curl": "portlibs/switch/lib/libcurl.a"}
 PACKAGES = ["devkitA64", "libounce", "ouncevk", "switch-zlib", "switch-curl", "switch-tools"]
 LIFT_SCRIPTS = ("run_lift.py", "gen_retn_table.py", "gen_extents.py")
 STORED = (".gz", ".jpg")   # already compressed
@@ -145,18 +153,38 @@ def harvest_compile_args(line, root, devkitpro):
     return _no_raw_paths(out)
 
 
+def check_required_rt(rt):
+    """KitError unless the link's rt/ names (a dict or any container) can make the game NRO: REQUIRED_RT, and the
+    launcher's own entry (brls: REQUIRED_RT_BRLS; stub: nx_stub_launcher.o)."""
+    need = list(REQUIRED_RT)
+    if BRLS_ENTRY in rt:
+        need += REQUIRED_RT_BRLS
+    elif STUB_ENTRY in rt:
+        need.append(STUB_ENTRY)
+    else:
+        raise KitError(f"the link names neither {BRLS_ENTRY} nor {STUB_ENTRY}: no launcher (FF7NX_LAUNCHER=brls|stub)")
+    missing = [n for n in need if n not in rt]
+    if missing:
+        raise KitError(f"the link names no {', '.join(missing)}: the kit could not link the game NRO (FFmpeg's "
+                       "libraries: bash tools/build_ffmpeg_switch2.sh, then build_kit.sh again)")
+
+
 def _under(p, d):
     d = os.path.normpath(d)
     return p == d or p.startswith(d + os.sep)
 
 
-def harvest_link_args(line, build_dir, devkitpro, ffmpeg_dir=None):
+def harvest_link_args(line, build_dir, devkitpro, ffmpeg_dir=None, root=None):
     """(the link's arguments without the linker, {rt/ name: the file it is made from}). Inputs under build_dir or
-    ffmpeg_dir (default: build_dir's sibling ffmpeg-switch2) become @KIT@/rt/<name>; devkitPro's paths @DEVKITPRO@."""
+    ffmpeg_dir (default: build_dir's sibling ffmpeg-switch2) become @KIT@/rt/<name>; devkitPro's paths @DEVKITPRO@. A
+    library folder (-L) under build_dir, ffmpeg_dir or root's external/ becomes @KIT@/rt (once): what the link finds
+    there by -l<name> is in rt/ only when the line also names it as a file, as CMake does for its targets."""
     build_dir = os.path.normpath(build_dir)
     ffmpeg_dir = os.path.normpath(ffmpeg_dir or os.path.join(os.path.dirname(build_dir), "ffmpeg-switch2"))
     a = _command(line)[1:]
     dk = [(devkitpro, kf.DEVKITPRO)]
+    local = [build_dir, ffmpeg_dir] + ([os.path.join(os.path.normpath(root), "external")] if root else [])
+    is_local = lambda p: any(_under(p, d) for d in local)   # noqa: E731
     out, rt, i = [], {}, 0
     while i < len(a):
         x = a[i]
@@ -166,6 +194,9 @@ def harvest_link_args(line, build_dir, devkitpro, ffmpeg_dir=None):
             i += 1
         elif x.startswith("-Wl,-Map="):
             out.append("-Wl,-Map=" + kf.OUT + ".map")
+        elif x.startswith("-L") and len(x) > 2 and is_local(os.path.normpath(x[2:])):
+            if f"-L{kf.KIT}/{kf.RT}" not in out:
+                out.append(f"-L{kf.KIT}/{kf.RT}")
         elif x.startswith("-"):
             if x == "-Wl,--start-group" and kf.GUEST_RSP not in out:
                 out.append(kf.GUEST_RSP)
@@ -258,16 +289,23 @@ def _ninja_commands(build_dir):
 
 
 def _check_pins(link_args, devkitpro):
-    """The link's -lvulkan and -lz resolve, through its -L order, to the pinned files; -specs is the pinned one."""
+    """Each library of LINKED_PINS the link names resolves to its pinned file: by -l<name> through the link's -L order,
+    or as the file itself (CMake links PL1's curl, minizip and z by path); the link names each; -specs is the pinned
+    one."""
     lpath = [os.path.join(devkitpro, a[len("-L" + kf.DEVKITPRO + "/"):]) for a in link_args
              if a.startswith("-L" + kf.DEVKITPRO + "/")]
     for lib, pin in LINKED_PINS.items():
-        if "-l" + lib not in link_args:
-            raise KitError(f"the link has no -l{lib}: TOOLCHAIN's pin {pin} would mean nothing")
-        hit = next((d for d in lpath if os.path.isfile(os.path.join(d, f"lib{lib}.a"))), None)
-        got = os.path.relpath(os.path.join(hit, f"lib{lib}.a"), devkitpro) if hit else None
-        if got != pin:
-            raise KitError(f"the link's -l{lib} resolves to {got or 'nothing'}, not the pinned {pin}")
+        by_path = [a for a in link_args if os.path.basename(a) == f"lib{lib}.a"]
+        wrong = [a for a in by_path if a != f"{kf.DEVKITPRO}/{pin}"]
+        if wrong:
+            raise KitError(f"the link names lib{lib}.a as {wrong[0]}, not the pinned {kf.DEVKITPRO}/{pin}")
+        if "-l" + lib in link_args:
+            hit = next((d for d in lpath if os.path.isfile(os.path.join(d, f"lib{lib}.a"))), None)
+            got = os.path.relpath(os.path.join(hit, f"lib{lib}.a"), devkitpro) if hit else None
+            if got != pin:
+                raise KitError(f"the link's -l{lib} resolves to {got or 'nothing'}, not the pinned {pin}")
+        elif not by_path:
+            raise KitError(f"the link names no lib{lib}.a (-l{lib}): TOOLCHAIN's pin {pin} would mean nothing")
     if "-specs=" + kf.DEVKITPRO + "/libounce/switch.specs" not in link_args:
         raise KitError("the link does not use libounce's switch.specs, the pinned one")
 
@@ -367,11 +405,12 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
             raise KitError(f"no link of {ELF} in {build_dir}")
         compile_a = harvest_compile_args(compile_line, root, devkitpro)
         link_a, rt = harvest_link_args(link_line, build_dir, devkitpro,
-                                       os.path.join(root, "build", "ffmpeg-switch2"))
-        missing = [n for n in REQUIRED_RT if n not in rt]
-        if missing:
-            raise KitError(f"the link names no {', '.join(missing)}: the kit could not link the game NRO (FFmpeg's "
-                           "libraries: bash tools/build_ffmpeg_switch2.sh, then build_kit.sh again)")
+                                       os.path.join(root, "build", "ffmpeg-switch2"), root)
+        check_required_rt(rt)
+        brls = BRLS_ENTRY in rt
+        romfs = os.path.join(build_dir, kf.ROMFS)
+        if brls and not os.path.isdir(romfs):
+            raise KitError(f"no {romfs}: a brls kit carries the launcher's romfs (M4b-R29; build_kit.sh builds it)")
         unbuilt = [src for src in rt.values() if not os.path.isfile(src)]
         if unbuilt:
             raise KitError(f"not built: {', '.join(unbuilt)} (tools/nx/build_kit.sh builds the link's inputs)")
@@ -429,6 +468,12 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         _copy(os.path.join(root, "external", "7th-Heaven", "AppUI", "Resources", "7thHeaven.var"),
               j(kf.SD, "7thHeaven.var"))
         _copy(os.path.join(build_dir, "icon.jpg"), j(kf.SD, "icon.jpg"))
+        if os.path.isdir(romfs):   # borealis' resources and src/launcher/res, as ff7nx_launcher_romfs copied them
+            for dp, dn, fn in os.walk(romfs):
+                dn.sort()
+                for f in sorted(fn):
+                    full = os.path.join(dp, f)
+                    _copy(full, j(kf.ROMFS, os.path.relpath(full, romfs)))
         seal(stage)
     except PACK_ERRORS as e:
         print(f"make_kit: {_why(e)}", file=sys.stderr)
