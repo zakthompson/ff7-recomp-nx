@@ -546,6 +546,71 @@ const char *nx_lease_name(unsigned kinds, char *out, size_t n)
     return out;
 }
 
+/* ---- M4b fix round 6: the launcher's Play fail-safe (nx_pure.h) ---- */
+
+size_t nx_range_residual(uint64_t addr, uint64_t size, const nx_range *ex, size_t nex, nx_range *out, size_t max,
+                         uint64_t *bytes)
+{
+    const uint64_t end = addr + size;
+    uint64_t cur = addr, total = 0;
+    size_t parts = 0;
+    while (cur < end) {
+        /* past every exclusion that covers cur (they may chain) */
+        int moved = 1;
+        while (moved && cur < end) {
+            moved = 0;
+            for (size_t i = 0; i < nex; i++) {
+                const uint64_t a = ex[i].addr, b = ex[i].addr + ex[i].size;
+                if (a <= cur && cur < b) {
+                    cur = b;
+                    moved = 1;
+                }
+            }
+        }
+        if (cur >= end) break;
+        /* cur is uncovered: the part runs to the next exclusion's start, or to the end */
+        uint64_t stop = end;
+        for (size_t i = 0; i < nex; i++)
+            if (ex[i].size && ex[i].addr > cur && ex[i].addr < stop) stop = ex[i].addr;
+        if (parts < max && out) {
+            out[parts].addr = cur;
+            out[parts].size = stop - cur;
+        }
+        parts++;
+        total += stop - cur;
+        cur = stop;
+    }
+    if (bytes) *bytes = total;
+    return parts;
+}
+
+int nx_range_overlaps(uint64_t addr, uint64_t size, const nx_range *r, size_t n)
+{
+    if (!size) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (r[i].size && r[i].addr < addr + size && addr < r[i].addr + r[i].size) return 1;
+    return 0;
+}
+
+nx_fs_action nx_failsafe_action(nx_fs_stage stage, int checked, unsigned still, nx_next target, int failsafe_on)
+{
+    if (!failsafe_on || !checked || !still) return NX_FS_PROCEED;
+    if (stage == NX_FS_AT_PLAY) return target == NX_NEXT_PLAY ? NX_FS_DIALOG_STAY : NX_FS_PROCEED;
+    if (stage == NX_FS_AFTER_TEARDOWN)
+        return (target == NX_NEXT_PLAY || target == NX_NEXT_LAUNCHER) ? NX_FS_NO_NEXT_LOAD_WAIT : NX_FS_PROCEED;
+    return NX_FS_PROCEED;
+}
+
+const char *nx_failsafe_action_name(nx_fs_action a)
+{
+    switch (a) {
+    case NX_FS_PROCEED: return "proceed";
+    case NX_FS_DIALOG_STAY: return "dialog-and-stay";
+    case NX_FS_NO_NEXT_LOAD_WAIT: return "no-next-load-and-wait";
+    default: return "?";
+    }
+}
+
 const char *nx_next_name(nx_next t)
 {
     switch (t) {

@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <switch.h>
+#include "nx_services.h"   // the lease watch (M4b fix round 6)
 #endif
 
 using brls::Sound;
@@ -243,9 +244,15 @@ static bool ensure_open(NxAudioPlayer::Impl &im, const Sfx::Bank &bank) {
     auto set = bank.snapshot(&stamp);
     if (set.empty()) return false;
     if (im.nv > 0 && im.stamp == stamp) return true;
-    if (!im.drv_open && !im.open_driver()) return false;
-    if (im.nv > 0) im.release_pool(false);   // a new set: the old pool back first (freed only if proven detached)
-    if (!im.build(set)) { im.failed = true; im.close_all(); return false; }
+    // audren's work buffer (transfer memory) and the mempool are heap lent to the audio service: the watch records
+    // them, so the launcher's Play check can wait for the service to let go after close() (M4b fix round 6)
+    nx_launcher_lease_watch_begin();
+    const bool opened = im.drv_open || im.open_driver();
+    if (opened && im.nv > 0) im.release_pool(false);   // a new set: the old pool back first (freed only if proven detached)
+    const bool built = opened && im.build(set);
+    nx_launcher_lease_watch_end("audren");
+    if (!opened) return false;
+    if (!built) { im.failed = true; im.close_all(); return false; }
     im.stamp = stamp;
     ff7l::log("audio: menu sounds ready (%d of %zu sounds, mempool %zu bytes)", im.nv, set.size(), im.pool_sz);
     return true;

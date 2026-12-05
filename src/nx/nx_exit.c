@@ -123,6 +123,9 @@ Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_m
     if (R_FAILED(rc)) return rc;
     r.thread = t;
     r.handle = t->handle;
+    r.stack = (uint64_t)(uintptr_t)t->stack_mem;
+    r.stack_mirror = (uint64_t)(uintptr_t)t->stack_mirror;
+    r.stack_sz = t->stack_sz;
     if (R_FAILED(svcGetThreadId(&r.tid, t->handle))) r.tid = 0;
     const int full = nx_thread_reg_add(&g_threads, &r);
     const uint32_t made = g_threads.created;
@@ -137,6 +140,22 @@ Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_m
 }
 
 int nx_exit_thread_count(void) { return nx_thread_reg_count(&g_threads); }
+
+int nx_exit_thread_stacks(nx_thread_stack *out, int max, int *more)
+{
+    static nx_thread_rec snap[NX_THREAD_REG_MAX];   /* the main thread only (the launcher's scans): not decide()'s */
+    int overflow = 0;
+    const int n = nx_thread_reg_snapshot(&g_threads, snap, NX_THREAD_REG_MAX, &overflow);
+    int k = 0;
+    for (int i = 0; i < n && k < max; i++) {
+        out[k].mem = snap[i].stack;
+        out[k].mirror = snap[i].stack_mirror;
+        out[k].size = snap[i].stack_sz;
+        k++;
+    }
+    if (more) *more = overflow || n > max;
+    return k;
+}
 
 /* Untracked only once the close succeeded: a thread whose close failed still has its handle (and may still run). The
  * Thread struct is the caller's and is not freed by the close, so its address still names the entry afterwards. */

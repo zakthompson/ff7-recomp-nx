@@ -19,13 +19,39 @@ void nx_launcher_services_init(void);
  * system exit request cannot end the process before its clean exit is written (ruling M4b-R4/R5 as amended). */
 void nx_launcher_services_exit(void);
 
+/* M4b fix round 6, at Play while borealis is still up: closes only the socket service (if open), so bsd lets go of
+ * its transfer memory while the launcher can still say why it will not start the game. nx_launcher_services_exit then
+ * skips it. Logs "nx: launcher services: socket closed at Play ...". nifm stays open: borealis' status bar asks it
+ * for the network state, and it lends no heap. */
+void nx_launcher_services_close_sockets(void);
+
 /* M4b fix round 5, launcher mode only: after nx_launcher_services_exit, before nx_launcher_run returns (so before
  * exit()). Walks the malloc arena (the loader's heap override, which the next load of this NRO reuses at the same
  * addresses) with svcQueryMemory and, at most wait_ms, waits while a block is still lent or IPC-mapped (nx_pure.h,
  * nx_lease_kinds): libnx's tmemClose hands the socket service's transfer memory back to malloc before the service has
- * let go of it. Logs what it found ("nx: launcher exit: heap leases: ..."), how long it waited and what was still held.
- * wait_ms 0 only looks. Returns the number of blocks still waited for at the end (0: none). */
-unsigned nx_launcher_heap_leases(unsigned wait_ms);
+ * let go of it. Round 6: the registered threads' stacks (heap that threadCreate mirrored, so lent until threadClose)
+ * are taken out of each block first; they are never waited for (nx_exit.c's way out deals with every thread). Logs
+ * what it found ("nx: launcher exit: heap leases: ..."), how long it waited and what was still held. wait_ms 0 only
+ * looks. *checked (may be NULL): 1 when the arena could be walked, 0 when the loader gave no heap override. Returns the
+ * number of blocks still waited for at the end (0: none). */
+unsigned nx_launcher_heap_leases(unsigned wait_ms, int *checked);
+/* The same count, one quiet pass, no wait and no log (the fail-safe's wait for HOME -> Close follows it). */
+unsigned nx_launcher_heap_leases_now(void);
+
+/* M4b fix round 6, the lease watch (main thread): around an operation that may lend heap to a service (the sockets'
+ * open, audren's open, the system keyboard), begin takes the arena's lent pieces and end takes them again; what is
+ * lent after and not before (thread stacks left out) is remembered under what (a string literal: it is kept) and
+ * logged as "nx: launcher: lease watch: <what> holds 0x<addr> +0x<size> (<kb> KB) ...". Watches nest; the outermost
+ * one counts. */
+void nx_launcher_lease_watch_begin(void);
+void nx_launcher_lease_watch_end(const char *what);
+
+/* M4b fix round 6, at Play while borealis is still up, after the menu sounds and the sockets were closed: waits at
+ * most wait_ms while any watched lease is still lent or IPC-mapped. Only the watched ones: with borealis up the arena
+ * also holds what it still uses (the GPU driver's transfer memory, the input's), which the teardown gives back and the
+ * check after it covers. Logs one line ("nx: launcher: Play check: ..."). *still: the watched leases still held at the
+ * end; *bytes: their size. Returns 1 when checked, 0 when the loader gave no heap override (nothing known). */
+int nx_launcher_play_leases(unsigned wait_ms, unsigned *still, unsigned long long *bytes);
 
 /* libnx's weak userAppExit (called by __appExit, inside __libnx_exit), defined here: the game NRO has no other.
  * appletUnlockExit when nx_launcher_services_init's appletLockExit succeeded, else nothing (game mode). A stub-launcher

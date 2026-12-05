@@ -23,6 +23,8 @@ typedef struct {
     int detached;                         /* pthread_detach was called on it (nx_thread_detach.c): the pump joins it once it ended */
     int reap_failed;                      /* a join left it registered: logged once, never retried by the reaper */
     int parked;                           /* it posted or joined an exit and waits for the way out (nx_exit.c) */
+    uint64_t stack, stack_mirror, stack_sz;   /* its Thread's stack_mem, stack_mirror, stack_sz at creation (M4b fix round 6:
+                                           * the launcher's lease scans leave the mirrored stack out) */
 } nx_thread_rec;
 
 /* The inventory: threads made, by creator (entry and calling chain), and how many of them were closed. */

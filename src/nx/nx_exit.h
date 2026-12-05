@@ -37,6 +37,12 @@ void nx_exit_request_next(nx_next next);
 /* The threads made and not yet closed (the soak's per-minute line). */
 int nx_exit_thread_count(void);
 
+/* M4b fix round 6 (the launcher's lease scans, nx_services.c): the stacks of the threads made and not yet closed, as
+ * their Thread had them at creation (stack_mem, stack_mirror, stack_sz), up to max into out. Returns how many were
+ * copied; *more (may be NULL) is 1 when some were left out or the registry ever overflowed (a thread went untracked). */
+typedef struct { uint64_t mem, mirror, size; } nx_thread_stack;
+int nx_exit_thread_stacks(nx_thread_stack *out, int max, int *more);
+
 /* The pump (main thread): 1 and *code when another thread asked to exit. */
 int nx_exit_pending(int *code);
 

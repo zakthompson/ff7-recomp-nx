@@ -37,12 +37,15 @@ namespace {
 // The launcher's A/B switches (Q-M4b-3: launcher -> Play died, intermittently, before the --play load's main). Read
 // from env.txt (nx_startup_ex loads it) in launcher mode only, and logged at the start. Fix round 5 made the
 // convergence before exit the default (converge_before_exit, nx_launcher_heap_leases); FF7NX_L_CONVERGE=0 is the
-// control that leaves try 3's exit as it was. Nothing here runs after exit()'s atexit handlers.
+// control that leaves try 3's exit as it was. Fix round 6 added the Play fail-safe (play_is_safe, finish);
+// FF7NX_L_FAILSAFE=0 is its control. Nothing here runs after exit()'s atexit handlers.
 struct LauncherAB {
     bool stub = false;       // FF7NX_LAUNCHER_UI=stub: M4a's console page, no borealis, no services (the control)
     bool exit_lock = true;   // FF7NX_L_EXITLOCK=0: no appletLockExit
     bool converge = true;    // FF7NX_L_CONVERGE=0: try 3's exit (SDL, the applet modes and the 120 Hz request left
-                             // as borealis set them; heap leases only logged, never waited for)
+                             // as borealis set them; heap leases only logged, never waited for unless the fail-safe is on)
+    bool failsafe = true;    // FF7NX_L_FAILSAFE=0: round 5's Play (no close and check at Play; a lease still held after
+                             // the teardown is logged, and the next load is set all the same)
 };
 
 bool env_is(const char* name, const char* value)
@@ -53,7 +56,8 @@ bool env_is(const char* name, const char* value)
 
 // FF7NX_L_ROTATE=<variant>,<variant>,...: each launcher start takes the next variant of the list, in turn (the count is
 // kept in logs/ab_rotate.txt), so one batched console pass interleaves them with no env.txt edits between. It replaces
-// the single switches. Variants: base (the default), legacy (FF7NX_L_CONVERGE=0), stub, exitlock0.
+// the single switches. Variants: base (the default), legacy (try 3's exit: FF7NX_L_CONVERGE=0 and FF7NX_L_FAILSAFE=0),
+// nofailsafe (FF7NX_L_FAILSAFE=0), stub, exitlock0.
 bool rotate_ab(LauncherAB& ab)
 {
     const char* list = std::getenv("FF7NX_L_ROTATE");
@@ -80,6 +84,9 @@ bool rotate_ab(LauncherAB& ab)
     if (!std::strcmp(pick, "base")) {
     } else if (!std::strcmp(pick, "legacy")) {
         ab.converge = false;
+        ab.failsafe = false;
+    } else if (!std::strcmp(pick, "nofailsafe")) {
+        ab.failsafe = false;
     } else if (!std::strcmp(pick, "stub")) {
         ab.stub = true;
     } else if (!std::strcmp(pick, "exitlock0")) {
@@ -99,14 +106,15 @@ LauncherAB read_ab()
     ab.stub = env_is("FF7NX_LAUNCHER_UI", "stub");
     ab.exit_lock = !env_is("FF7NX_L_EXITLOCK", "0");
     ab.converge = !env_is("FF7NX_L_CONVERGE", "0");
+    ab.failsafe = !env_is("FF7NX_L_FAILSAFE", "0");
     return ab;
 }
 
 void log_ab(const LauncherAB& ab)
 {
-    nx_logf("nx: launcher A/B (env.txt): FF7NX_LAUNCHER_UI=%s FF7NX_L_EXITLOCK=%d FF7NX_L_CONVERGE=%d%s",
-            ab.stub ? "stub" : "brls", ab.exit_lock ? 1 : 0, ab.converge ? 1 : 0,
-            (!ab.stub && ab.exit_lock && ab.converge) ? ": the default" : "");
+    nx_logf("nx: launcher A/B (env.txt): FF7NX_LAUNCHER_UI=%s FF7NX_L_EXITLOCK=%d FF7NX_L_CONVERGE=%d "
+            "FF7NX_L_FAILSAFE=%d%s", ab.stub ? "stub" : "brls", ab.exit_lock ? 1 : 0, ab.converge ? 1 : 0,
+            ab.failsafe ? 1 : 0, (!ab.stub && ab.exit_lock && ab.converge && ab.failsafe) ? ": the default" : "");
 }
 
 // borealis', SDL's and Mesa's own output (stdout/stderr) in launcher mode: logs/launcher.log, made new at each launcher
@@ -146,8 +154,19 @@ void converge_before_exit()
             (unsigned)r);
 }
 
-// How long the launcher waits for heap still lent to a service before it returns (nx_launcher_heap_leases)
-constexpr unsigned LEASE_WAIT_MS = 1500;
+// How long the launcher waits for heap still lent to a service before it returns (nx_launcher_heap_leases). Round 5's
+// 1.5 s only logged; round 6 lets the result stop the next load, so a slow but healthy service gets 3 s before it
+// counts as stuck. It is spent only while something is still held: a clean exit does not wait at all.
+constexpr unsigned LEASE_WAIT_MS = 3000;
+// How long Play waits for the watched leases (the sockets', audren's, a keyboard's) after closing the sockets and the
+// menu sounds, borealis still up (play_is_safe). Each service lets go when its session closes, normally within a few
+// ms; 3 s bounds the frozen page in the bad case (borealis draws nothing meanwhile), stays well inside the exit
+// lock's 15 s (a HOME -> Close during it is handled right after), and beyond it a lease is stuck, not slow, so the
+// dialog is the right answer.
+constexpr unsigned PLAY_LEASE_WAIT_MS = 3000;
+// The fail-safe's text at Play (and again at each later Play)
+constexpr const char* UNSAFE_TEXT =
+    "The game can't be started safely right now. Press HOME and close the software, then start it again.";
 
 // How far borealis got, for the failure path's teardown (nx_launcher_run's catch)
 enum class Stage {
@@ -159,6 +178,12 @@ enum class Stage {
 };
 Stage g_stage = Stage::None;
 bool g_failed_in_exit = false;   // an exception inside borealis' Application::exit (the catch below)
+
+LauncherAB g_ab;              // this start's switches (nx_launcher_run): Play's click reads failsafe
+bool g_play_refused = false;  // the fail-safe stopped a Play: Play stays disabled for this launcher start
+bool g_swkbd_open = false;    // the system keyboard is up (openForText blocks the main thread until it closes)
+
+bool play_is_safe();   // below, with the menu sounds it closes
 
 // PROVISIONAL until Q-M4b-3: the spike's state (Task 14 replaces it)
 nx_next g_choice = NX_NEXT_NONE;   // PROVISIONAL until Q-M4b-3
@@ -224,13 +249,19 @@ class SpikeActivity : public brls::Activity
 
         auto* type = view<brls::DetailCell>(this, "spike/type");   // PROVISIONAL until Q-M4b-3
         type->registerClickAction([type](brls::View*) {   // PROVISIONAL until Q-M4b-3
-            // swkbdShow blocks this (the main) thread until the keyboard closes; a cancel calls no callback
+            // swkbdShow blocks this (the main) thread until the keyboard closes; a cancel calls no callback. Its work
+            // buffer is heap lent to the keyboard applet and freed by swkbdClose without a wait: the lease watch
+            // records any of it still lent once the keyboard has gone, and Play waits for it (M4b fix round 6)
+            g_swkbd_open = true;
+            nx_launcher_lease_watch_begin();
             const bool done = brls::Application::getImeManager()->openForText(   // PROVISIONAL until Q-M4b-3
                 [type](std::string text) {
                     nx_logf("nx: launcher: swkbd done (%zu chars)", text.size());   // PROVISIONAL until Q-M4b-3
                     type->setDetailText(text);   // PROVISIONAL until Q-M4b-3
                 },
                 "Type", "", 32);   // PROVISIONAL until Q-M4b-3
+            nx_launcher_lease_watch_end("swkbd");
+            g_swkbd_open = false;
             if (!done) nx_logf("nx: launcher: swkbd done (0 chars): cancelled, or the keyboard did not open");   // PROVISIONAL until Q-M4b-3
             return true;
         });
@@ -242,7 +273,7 @@ class SpikeActivity : public brls::Activity
                 nx_logf("nx: launcher: Play refused: %s missing", missing);   // PROVISIONAL until Q-M4b-3
             else {
                 nx_logf("nx: launcher: Play");   // PROVISIONAL until Q-M4b-3
-                choose(NX_NEXT_PLAY);   // PROVISIONAL until Q-M4b-3
+                if (play_is_safe()) choose(NX_NEXT_PLAY);   // the fail-safe (M4b fix round 6); else its dialog shows
             }
             return true;
         });
@@ -292,16 +323,97 @@ void close_menu_sounds()
     g_sfx_bank = nullptr;
 }
 
+void show_unsafe_dialog()
+{
+    auto* dialog = new brls::Dialog(UNSAFE_TEXT);
+    dialog->addButton("OK", []() {});
+    dialog->open();
+}
+
+// M4b fix round 6: Play's fail-safe, on the main thread (Play's click), borealis still up. Everything that lent heap
+// to a service and can go now goes: the downloads (none run in the spike: Task 14 calls DownloadQueue::shutdown()
+// here, Task 7's clean stop), the keyboard (openForText blocks this thread, so it is closed by now; g_swkbd_open
+// says so), the menu sounds' audren (the player stays, silent: finish() deletes it), the sockets (nifm stays: it lends
+// nothing). Then the watched leases get PLAY_LEASE_WAIT_MS to be given back. True: Play goes ahead. False: no
+// teardown, no next load; the dialog says what to do and Play stays disabled for this launcher start (the rest of the
+// page still works, offline and silent). FF7NX_L_FAILSAFE=0: true at once, round 5's Play.
+bool play_is_safe()
+{
+    if (!g_ab.failsafe) return true;
+    if (g_play_refused) {
+        nx_logf("nx: launcher: Play refused: the fail-safe stopped a Play earlier in this launcher start");
+        show_unsafe_dialog();
+        return false;
+    }
+    if (g_swkbd_open) {   // cannot happen (the keyboard blocks this thread); refused rather than closed under it
+        nx_logf("nx: launcher: Play refused: the system keyboard is still open");
+        return false;
+    }
+    if (g_audio) g_audio->close();
+    nx_launcher_services_close_sockets();
+    unsigned still = 0;
+    unsigned long long bytes = 0;
+    const int checked = nx_launcher_play_leases(PLAY_LEASE_WAIT_MS, &still, &bytes);
+    const nx_fs_action a = nx_failsafe_action(NX_FS_AT_PLAY, checked, still, NX_NEXT_PLAY, 1);
+    if (a == NX_FS_PROCEED) return true;
+    g_play_refused = true;
+    nx_logf("nx: launcher: FAIL-SAFE at Play (%s): %u lease(s), %llu KB still held after %u ms: no teardown and no next "
+            "load; the dialog asks for HOME -> Close, and Play stays disabled (FF7NX_L_FAILSAFE=0 turns this off)",
+            nx_failsafe_action_name(a), still, bytes >> 10, PLAY_LEASE_WAIT_MS);
+    show_unsafe_dialog();
+    return false;
+}
+
+// M4b fix round 6: the fail-safe after the teardown. Heap is still lent and the exit would load this NRO again, whose
+// heap starts where the launcher's did (Play); hbloader would read hbmenu into the same heap too (nx-hbloader main.c
+// loadNro: nrobuf = g_heapAddr), so the process neither sets a next load nor returns to hbmenu. It stays alive with nothing on screen (borealis has gone; no new service is opened for a message) and pumps
+// the applet loop until the system asks it to exit (HOME -> Close: appletMainLoop false, through the exit lock). Then
+// it returns and nx_main's normal exit() runs with no next load; userAppExit releases the lock and the system ends the
+// process (applet.h: the exit is delayed until appletUnlockExit). Without the exit lock (FF7NX_L_EXITLOCK=0) the
+// system ends the process at HOME -> Close directly. The arena is looked at again each second, quietly; a change is
+// logged (a lease given back late does not restart Play: only HOME -> Close ends this).
+void stay_until_exit_request(unsigned still)
+{
+    nx_logf("nx: launcher exit: FAIL-SAFE after the teardown: %u block(s) still lent: no next load and no return to "
+            "hbmenu (hbloader loads either into this heap). The screen stays black until HOME -> Close", still);
+    std::fflush(stdout);
+    const u64 freq = armGetSystemTickFreq(), t0 = armGetSystemTick();
+    u64 last = t0;
+    unsigned seen = still;
+    while (appletMainLoop()) {
+        svcSleepThread(50 * 1000000ull);
+        const u64 now = armGetSystemTick();
+        if (now - last < freq) continue;
+        last = now;
+        const unsigned n = nx_launcher_heap_leases_now();
+        if (n != seen)
+            nx_logf("nx: launcher exit: FAIL-SAFE: %u block(s) still lent after %llu s (was %u); still waiting for "
+                    "HOME -> Close", n, (unsigned long long)((now - t0) / freq), seen);
+        seen = n;
+    }
+    nx_logf("nx: launcher exit: FAIL-SAFE: the system asked the program to exit after %llu s (%u block(s) still lent): "
+            "exit() with no next load", (unsigned long long)((armGetSystemTick() - t0) / freq), seen);
+}
+
 // The end of every borealis path, before nx_main's exit: the convergence, the services closed, then the wait for
 // heap still lent to a service (the socket service's transfer memory is handed back to malloc by socketExit before
-// bsd has let go of it). Returns next.
+// bsd has let go of it), then the fail-safe's decision (round 6). Returns where the exit goes.
 nx_next finish(const LauncherAB& ab, nx_next next)
 {
     close_menu_sounds();   // first: the audio service lets go of the mempool before anything else is wound down
     if (ab.converge) converge_before_exit();
     nx_launcher_services_exit();
-    nx_launcher_heap_leases(ab.converge ? LEASE_WAIT_MS : 0);
+    int checked = 0;
+    const unsigned still = nx_launcher_heap_leases((ab.converge || ab.failsafe) ? LEASE_WAIT_MS : 0, &checked);
     std::fflush(stdout);
+    const nx_fs_action a = nx_failsafe_action(NX_FS_AFTER_TEARDOWN, checked, still, next, ab.failsafe);
+    if (a == NX_FS_NO_NEXT_LOAD_WAIT) {
+        stay_until_exit_request(still);
+        return NX_NEXT_NONE;
+    }
+    if (still)
+        nx_logf("nx: launcher exit: %u block(s) still lent; exit to %s goes ahead (%s)", still, nx_next_name(next),
+                ab.failsafe ? "the fail-safe holds back only a Play or Launcher load" : "FF7NX_L_FAILSAFE=0");
     return next;
 }
 
@@ -312,6 +424,7 @@ nx_next run_borealis(const LauncherAB& ab);
 extern "C" nx_next nx_launcher_run(void)
 {
     const LauncherAB ab = read_ab();
+    g_ab = ab;
     log_ab(ab);
     if (ab.stub) {
         nx_logf("nx: launcher A/B: FF7NX_LAUNCHER_UI=stub: M4a's console page, no borealis and no launcher services");

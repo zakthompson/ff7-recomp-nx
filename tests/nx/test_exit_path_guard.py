@@ -15,7 +15,10 @@ removes something. This test fails when any of it comes back:
   - a static constructor in nx_boot_stage.c (its stages are written from main on).
 
 It also checks the launcher's fix: before it returns to nx_main's exit, finish() converges (SDL_Quit, the focus
-handling mode, the wireless priority, the 120 Hz request), closes the services, then waits for heap still lent.
+handling mode, the wireless priority, the 120 Hz request), closes the services, then waits for heap still lent; and
+round 6's Play fail-safe: at Play the menu sounds and the sockets close and the watched leases are waited for before
+borealis goes, and after the teardown a lease still held keeps the next load unset and the process in the applet loop
+until the system's exit request, all before exit() and with no exit call of its own.
 
 Run by pytest (tools/nx_check.sh). With an ELF argument (tools/nx/build_switch2.sh), it checks the linked game NRO's
 __wrap_ symbols instead: python3 -I tests/nx/test_exit_path_guard.py <elf>.
@@ -140,6 +143,55 @@ def test_launcher_converges_before_exit():
     returns = re.findall(r"\breturn\b[^;]*;", run)
     assert returns and all(r.startswith("return finish(") for r in returns), \
         f"every way out of run_borealis must go through finish(): {returns}"
+
+
+def in_order(text, *needles):
+    """Each needle found after the one before it."""
+    pos, at = [], 0
+    for n in needles:
+        i = text.find(n, at)
+        pos.append(i)
+        if i < 0:
+            break
+        at = i + len(n)
+    return -1 not in pos, dict(zip(needles, pos))
+
+
+def test_launcher_play_failsafe():
+    text = strip_comments((ROOT / "src/launcher/nx_launcher_brls.cpp").read_text())
+    assert re.search(r"bool failsafe = true;", text), "the fail-safe must be the default"
+    assert 'env_is("FF7NX_L_FAILSAFE", "0")' in text, "FF7NX_L_FAILSAFE=0 must turn the fail-safe off"
+    assert "FF7NX_L_FAILSAFE=%d" in text, "log_ab must log FF7NX_L_FAILSAFE"
+    play = " ".join(body_of(text, text.index("bool play_is_safe()\n{")).split())
+    assert play.startswith("if (!g_ab.failsafe) return true;"), f"FF7NX_L_FAILSAFE=0 must be round 5's Play: {play[:80]}"
+    ok, pos = in_order(play, "g_audio->close()", "nx_launcher_services_close_sockets()",
+                       "nx_launcher_play_leases(PLAY_LEASE_WAIT_MS", "nx_failsafe_action(NX_FS_AT_PLAY",
+                       "g_play_refused = true;", "show_unsafe_dialog();", "return false;")
+    assert ok, f"play_is_safe order wrong: {pos}"
+    assert text.count("choose(NX_NEXT_PLAY)") == 1 and "if (play_is_safe()) choose(NX_NEXT_PLAY);" in text, \
+        "Play must go through play_is_safe()"
+    fin = " ".join(body_of(text, text.index("nx_next finish(const LauncherAB& ab, nx_next next)")).split())
+    ok, pos = in_order(fin, "nx_launcher_heap_leases(", "nx_failsafe_action(NX_FS_AFTER_TEARDOWN",
+                       "stay_until_exit_request(still);", "return NX_NEXT_NONE;", "return next;")
+    assert ok, f"finish() fail-safe order wrong: {pos}"
+    stay = " ".join(body_of(text, text.index("void stay_until_exit_request(unsigned still)")).split())
+    assert "while (appletMainLoop())" in stay, "the wait must pump the applet loop (HOME -> Close reaches it there)"
+    stay = re.sub(r'"(?:\\.|[^"\\])*"', '""', stay)   # its log text names exit(); the calls are what count
+    for bad in ("exit(", "svcExitProcess", "envSetNextLoad", "appletUnlockExit", "nx_exit_request_next", "appletLockExit"):
+        assert bad not in stay, f"the fail-safe's wait must end through nx_main's exit(), not {bad}"
+    kb = " ".join(body_of(text, text.index('auto* type = view<brls::DetailCell>(this, "spike/type");')).split())
+    ok, pos = in_order(kb, "nx_launcher_lease_watch_begin();", "openForText(", 'nx_launcher_lease_watch_end("swkbd");')
+    assert ok, f"the keyboard must be watched: {pos}"
+    svc = strip_comments((ROOT / "src/launcher/nx_services.c").read_text())
+    sock = " ".join(body_of(svc, svc.index("static Result open_sockets(void)")).split())
+    ok, pos = in_order(sock, "nx_launcher_lease_watch_begin();", "socketInitialize(&cfg)",
+                       'nx_launcher_lease_watch_end("socket");')
+    assert ok, f"the sockets' open must be watched: {pos}"
+    aud = strip_comments((ROOT / "src/launcher/ui/nx_audio_player.cpp").read_text())
+    ens = " ".join(body_of(aud, aud.index("static bool ensure_open(NxAudioPlayer::Impl &im, const Sfx::Bank &bank)")).split())
+    ok, pos = in_order(ens, "nx_launcher_lease_watch_begin();", "im.open_driver()", "im.build(set)",
+                       'nx_launcher_lease_watch_end("audren");')
+    assert ok, f"audren's open must be watched: {pos}"
 
 
 def check_elf(elf):

@@ -963,6 +963,84 @@ static int test_lease_kinds(void)
     return 0;
 }
 
+static int test_range_residual(void)
+{
+    nx_range out[4];
+    uint64_t bytes = 99;
+    /* nothing excluded: the block itself */
+    CHECK(nx_range_residual(0x1000, 0x3000, NULL, 0, out, 4, &bytes) == 1);
+    CHECK(out[0].addr == 0x1000 && out[0].size == 0x3000 && bytes == 0x3000);
+    /* a thread stack covering all of it (a lent block that is only a stack): nothing left */
+    const nx_range all[] = {{0x0, 0x10000}};
+    CHECK(nx_range_residual(0x1000, 0x3000, all, 1, out, 4, &bytes) == 0 && bytes == 0);
+    /* a stack merged with a lease after it (svcQueryMemory joins blocks of the same attributes) */
+    const nx_range head[] = {{0x1000, 0x1000}};
+    CHECK(nx_range_residual(0x1000, 0x3000, head, 1, out, 4, &bytes) == 1);
+    CHECK(out[0].addr == 0x2000 && out[0].size == 0x2000 && bytes == 0x2000);
+    /* a stack in the middle: two parts, in address order */
+    const nx_range mid[] = {{0x2000, 0x1000}};
+    CHECK(nx_range_residual(0x1000, 0x3000, mid, 1, out, 4, &bytes) == 2);
+    CHECK(out[0].addr == 0x1000 && out[0].size == 0x1000 && out[1].addr == 0x3000 && out[1].size == 0x1000);
+    CHECK(bytes == 0x2000);
+    /* exclusions out of order, overlapping each other and the block's edges */
+    const nx_range messy[] = {{0x3800, 0x1000}, {0x0, 0x1400}, {0x1200, 0x400}, {0x2000, 0x100}};
+    CHECK(nx_range_residual(0x1000, 0x3000, messy, 4, out, 4, &bytes) == 2);
+    CHECK(out[0].addr == 0x1600 && out[0].size == 0xA00 && out[1].addr == 0x2100 && out[1].size == 0x1700);
+    CHECK(bytes == 0xA00 + 0x1700);
+    /* exclusions that miss, or are empty */
+    const nx_range miss[] = {{0x0, 0x1000}, {0x4000, 0x1000}, {0x2000, 0}};
+    CHECK(nx_range_residual(0x1000, 0x3000, miss, 3, out, 4, &bytes) == 1 && bytes == 0x3000);
+    /* more parts than room: counted and summed, only max stored */
+    const nx_range comb[] = {{0x1100, 0x100}, {0x1300, 0x100}, {0x1500, 0x100}};
+    CHECK(nx_range_residual(0x1000, 0x700, comb, 3, out, 2, &bytes) == 4);
+    CHECK(out[0].addr == 0x1000 && out[1].addr == 0x1200 && bytes == 0x400);
+    CHECK(nx_range_residual(0x1000, 0x700, comb, 3, NULL, 0, NULL) == 4);
+    /* an empty block */
+    CHECK(nx_range_residual(0x1000, 0, NULL, 0, out, 4, &bytes) == 0 && bytes == 0);
+    /* the overlap test */
+    const nx_range tracked[] = {{0x10000, 0x8000}, {0x40000, 0x1000}};
+    CHECK(nx_range_overlaps(0x17000, 0x2000, tracked, 2) == 1);   /* its last page */
+    CHECK(nx_range_overlaps(0x18000, 0x1000, tracked, 2) == 0);   /* just past it */
+    CHECK(nx_range_overlaps(0xF000, 0x1000, tracked, 2) == 0);    /* just before it */
+    CHECK(nx_range_overlaps(0x0, 0x100000, tracked, 2) == 1);     /* around both */
+    CHECK(nx_range_overlaps(0x40000, 0, tracked, 2) == 0);        /* empty */
+    CHECK(nx_range_overlaps(0x40000, 0x1000, tracked, 0) == 0);   /* nothing tracked */
+    return 0;
+}
+
+static int test_failsafe_action(void)
+{
+    /* the toggle off (FF7NX_L_FAILSAFE=0): always the old behaviour */
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 3, NX_NEXT_PLAY, 0) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 3, NX_NEXT_PLAY, 0) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 3, NX_NEXT_LAUNCHER, 0) == NX_FS_PROCEED);
+    /* clean (nothing held, or all given back within the wait): proceed */
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 0, NX_NEXT_PLAY, 1) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 0, NX_NEXT_PLAY, 1) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 0, NX_NEXT_LAUNCHER, 1) == NX_FS_PROCEED);
+    /* not checked (no heap override from the loader): nothing known, proceed as before */
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 0, 0, NX_NEXT_PLAY, 1) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 0, 0, NX_NEXT_PLAY, 1) == NX_FS_PROCEED);
+    /* still held at Play: the dialog, borealis stays up */
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 1, NX_NEXT_PLAY, 1) == NX_FS_DIALOG_STAY);
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 7, NX_NEXT_PLAY, 1) == NX_FS_DIALOG_STAY);
+    /* at Play only a Play is judged */
+    CHECK(nx_failsafe_action(NX_FS_AT_PLAY, 1, 1, NX_NEXT_NONE, 1) == NX_FS_PROCEED);
+    /* still held after the teardown, the exit would load this NRO again: no next load, wait for HOME -> Close */
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 1, NX_NEXT_PLAY, 1) == NX_FS_NO_NEXT_LOAD_WAIT);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 2, NX_NEXT_LAUNCHER, 1) == NX_FS_NO_NEXT_LOAD_WAIT);
+    /* ... but an exit to hbmenu goes ahead (the ruling covers Play and Launcher) */
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 1, NX_NEXT_NONE, 1) == NX_FS_PROCEED);
+    CHECK(nx_failsafe_action(NX_FS_AFTER_TEARDOWN, 1, 1, NX_NEXT_HBMENU, 1) == NX_FS_PROCEED);
+    /* an unknown stage changes nothing */
+    CHECK(nx_failsafe_action((nx_fs_stage)0, 1, 1, NX_NEXT_PLAY, 1) == NX_FS_PROCEED);
+    CHECK(!strcmp(nx_failsafe_action_name(NX_FS_PROCEED), "proceed"));
+    CHECK(!strcmp(nx_failsafe_action_name(NX_FS_DIALOG_STAY), "dialog-and-stay"));
+    CHECK(!strcmp(nx_failsafe_action_name(NX_FS_NO_NEXT_LOAD_WAIT), "no-next-load-and-wait"));
+    CHECK(!strcmp(nx_failsafe_action_name((nx_fs_action)9), "?"));
+    return 0;
+}
+
 static int test_boot_trail(void)
 {
     char line[64];
@@ -1165,6 +1243,8 @@ int main(void)
     fails += test_erpt_meaning();
     fails += test_boot_trail();
     fails += test_lease_kinds();
+    fails += test_range_residual();
+    fails += test_failsafe_action();
     fails += test_next_name();
     fails += test_tls_verdict();
     puts(fails ? "test_nx_pure: FAILED" : "test_nx_pure: all passed");

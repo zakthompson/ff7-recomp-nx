@@ -176,6 +176,40 @@ int nx_lease_must_wait(unsigned kinds);
 /* "lent+ipc+device+perm" (the kinds present, in that order) or "none", into out (n bytes). */
 const char *nx_lease_name(unsigned kinds, char *out, size_t n);
 
+/* ---- M4b fix round 6: the launcher's Play fail-safe ----
+ * Address ranges [addr, addr + size). A thread's stack is heap that svcMapMemory mirrored (libounce's threadCreate),
+ * so its source shows as lent (MemAttr_IsBorrowed) until threadClose, and svcQueryMemory merges it with a lent
+ * neighbour of the same attributes. The scans therefore take the registered threads' stacks out of each lent block by
+ * range: nx_exit.c's way out already deals with every thread (a live one ends the process, an ended one is closed
+ * before the return to the loader), so a stack is never a lease the next load inherits. */
+typedef struct { uint64_t addr, size; } nx_range;
+/* The parts of [addr, addr + size) that no range of ex[0..nex) covers, in address order: the first max of them into
+ * out (out may be NULL when max is 0). *bytes (may be NULL) gets the total size of all the parts, stored or not.
+ * Returns how many parts there are (it may exceed max). Ranges of ex may overlap each other and need no order. */
+size_t nx_range_residual(uint64_t addr, uint64_t size, const nx_range *ex, size_t nex, nx_range *out, size_t max,
+                         uint64_t *bytes);
+/* 1 when [addr, addr + size) shares a byte with one of r[0..n), else 0 (an empty range shares none). */
+int nx_range_overlaps(uint64_t addr, uint64_t size, const nx_range *r, size_t n);
+
+/* Where the fail-safe looks: at Play, while borealis is still up (the menu sounds and the sockets just closed), only
+ * at the memory the launcher saw a service take (nx_services.c's lease watch: the sockets, audren, the keyboard);
+ * after the teardown, at the whole arena. */
+typedef enum { NX_FS_AT_PLAY = 1, NX_FS_AFTER_TEARDOWN = 2 } nx_fs_stage;
+typedef enum {
+    NX_FS_PROCEED = 0,          /* as before: Play goes ahead, the exit sets its next load */
+    NX_FS_DIALOG_STAY,          /* at Play: no teardown and no next load; borealis says why, and Play stays disabled */
+    NX_FS_NO_NEXT_LOAD_WAIT,    /* after the teardown: no next load and no return to hbmenu; the process stays alive
+                                 * until the system asks it to exit (HOME -> Close), then exit() with no next load */
+} nx_fs_action;
+/* The decision. checked: the scan ran (0: the loader gave no heap override, so nothing is known: proceed, as before);
+ * still: blocks still lent or IPC-mapped once the wait was over (0: clean, whether or not some had to be waited for);
+ * target: where the exit would go; failsafe_on: FF7NX_L_FAILSAFE (0: the old behaviour, always proceed). At Play only
+ * a Play is judged; after the teardown only a Play or Launcher target (each sets a next load of this NRO, whose heap
+ * starts where the launcher's did). An exit to hbmenu (none, hbmenu) proceeds. */
+nx_fs_action nx_failsafe_action(nx_fs_stage stage, int checked, unsigned still, nx_next target, int failsafe_on);
+/* "proceed", "dialog-and-stay", "no-next-load-and-wait" ("?" for anything else). */
+const char *nx_failsafe_action_name(nx_fs_action a);
+
 /* "none", "launcher", "play" or "hbmenu" ("?" for anything else). */
 const char *nx_next_name(nx_next t);
 
