@@ -289,7 +289,9 @@ TEST(trim_links_in_a_dropped_folder_are_not_followed) {
     const std::string mods = td.at("mods"), m = mods + "/fold";
     make_folder_mod(m);
     put(td.at("x/victim.txt"), "outside the mod");
-    CHECK_EQ(symlink("../../x", (m + "/alt/link").c_str()), 0);   // alt is dropped; the link points out of the mod
+    // alt is dropped; the link points out of the mod, at <td>/x: mods/fold/alt/link -> ../../../x
+    CHECK_EQ(symlink("../../../x", (m + "/alt/link").c_str()), 0);
+    CHECK(is_file(m + "/alt/link/victim.txt"));   // it really resolves to the victim's folder
     json j = run(m, STYLE0, mods, true);
     CHECK(!j.contains("error"));
     CHECK(!is_file(m + "/alt/y.bin"));
@@ -366,6 +368,64 @@ TEST(trim_replace_on_horizon) {
     CHECK_EQ(slurp(path), before);
     CHECK(lib.by_file("pack.iro") != nullptr);
     CHECK(!is_file(path + ".bak"));
+}
+
+TEST(trim_recovery_leaves_what_is_not_stale_alone) {
+    TempDir td;
+    const std::string mods = td.at("mods");
+    make_iro(td.at("t.iro"), iro_files());
+    const std::string whole = slurp(td.at("t.iro"));
+    // a whole .trimming beside a whole mod is stale and goes (it must not come back over a mod absent mid-placement)
+    put(mods + "/s.iro", whole);
+    put(mods + "/s.iro.trimming", whole);
+    // a mod with a placement journal (Task 8: downloads/<name>.placing) is left to recover_old: nothing of it is touched
+    put(td.at("downloads/j.iro.placing"), "x");
+    put(mods + "/j.iro.bak", whole);                 // mod missing
+    put(mods + "/k.iro", whole);
+    put(mods + "/k.iro.trimming", whole);
+    put(td.at("downloads/k.iro.placing"), "x");
+    put(mods + "/k.iro.bak", whole);
+    recover_trim(mods);
+    CHECK(!is_file(mods + "/s.iro.trimming"));
+    CHECK(is_file(mods + "/s.iro"));
+    CHECK(!is_file(mods + "/j.iro") && is_file(mods + "/j.iro.bak"));
+    CHECK(is_file(mods + "/k.iro.trimming") && is_file(mods + "/k.iro.bak"));
+    // while a rewrite is writing its .trimming, a load's recovery leaves it alone
+    const std::string path = mods + "/pack.iro";
+    make_iro(path, iro_files(), std::string(1 << 20, 'q'));
+    bool seen = false;
+    set_trim_step_hook_for_tests([&] {
+        recover_trim(mods);
+        seen = is_file(path + ".trimming");
+        return true;
+    });
+    json j = run(path, STYLE0, mods, true);
+    set_trim_step_hook_for_tests(nullptr);
+    CHECK(!j.contains("error"));
+    CHECK(seen);
+}
+
+TEST(trim_refuses_while_a_bak_is_kept) {
+    TempDir td;
+    const std::string mods = td.at("mods");
+    make_iro(td.at("t.iro"), iro_files());
+    const std::string whole = slurp(td.at("t.iro"));
+    // the mod is not whole, so recovery keeps its .bak; replacing the mod would unlink that .bak
+    put(mods + "/x.iro", "not an archive");
+    put(mods + "/x.iro.bak", whole);
+    json j = run(mods + "/x.iro", STYLE0, mods, true);
+    CHECK(j["error"].get<std::string>().find(".bak") != std::string::npos);
+    CHECK(j["error"].get<std::string>().find("restart the launcher") != std::string::npos);
+    CHECK_EQ(slurp(mods + "/x.iro.bak"), whole);
+    // a placement journal makes recovery skip the mod: the same refusal
+    make_iro(mods + "/y.iro", iro_files());
+    put(mods + "/y.iro.bak", whole);
+    put(td.at("downloads/y.iro.placing"), "x");
+    const std::string y = slurp(mods + "/y.iro");
+    json k = run(mods + "/y.iro", STYLE0, mods, true);
+    CHECK(k.contains("error"));
+    CHECK_EQ(slurp(mods + "/y.iro"), y);
+    CHECK_EQ(slurp(mods + "/y.iro.bak"), whole);
 }
 
 TEST(trim_recovery) {

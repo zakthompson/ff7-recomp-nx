@@ -46,6 +46,7 @@ using namespace ff7mods;
 std::atomic<unsigned long long> g_done{0}, g_total{0};
 std::atomic<bool> g_cancel{false};
 std::function<bool()> g_step_hook;   // NX: tests only: false = the write fails here
+std::atomic<bool> g_rewriting{false};   // NX: an archive rewrite is writing its .trimming
 std::mutex g_swap;                    // NX: the swap of an archive and recover_trim do not interleave
 
 std::string lower(std::string s) {
@@ -325,6 +326,7 @@ std::string trim_iro(const std::string &path, const Plan &p, bool run, unsigned 
         }
     }
     const std::string tmp = path + ".trimming";
+    struct Rewriting { Rewriting() { g_rewriting = true; } ~Rewriting() { g_rewriting = false; } } rewriting;   // recover_trim leaves .trimming alone
     std::FILE *out = std::fopen(tmp.c_str(), "wb");
     if (!out) { std::fclose(in); return "cannot write next to the mod"; }
     g_done = 0;
@@ -384,8 +386,8 @@ std::string trim_iro(const std::string &path, const Plan &p, bool run, unsigned 
         good = c.open(path) && c.entries().size() == keep.size();
     }
     if (!good) {   // the new copy does not read back from its place: the original goes back
-        ff7l::rename_replace(bak, path);
-        return "the trimmed mod does not read back; the original was put back";
+        if (ff7l::rename_replace(bak, path)) return "the trimmed mod does not read back; the original was put back";
+        return "the trimmed mod does not read back; the original is kept as " + bak + " and is recovered at the next start";
     }
     std::remove(bak.c_str());
     return std::string();
@@ -453,6 +455,10 @@ static bool whole_iro(const std::string &path) {
 void recover_trim(const std::string &mods_dir) {
     if (mods_dir.empty()) return;
     std::lock_guard<std::mutex> swap(g_swap);
+    // Task 8's placement journal is downloads/<mod>.placing, beside mods/ (Paths): a mod with one is mid-placement (its
+    // <mod>.old is ModDownloader::recover_old's), so its .bak and .trimming are left alone
+    const size_t cut = mods_dir.find_last_of('/');
+    const std::string downloads = (cut == std::string::npos ? std::string(".") : mods_dir.substr(0, cut)) + "/downloads";
     auto ends = [](const std::string &n, const char *suf) {
         const std::string l = lower_ascii(n), x = std::string(".iro") + suf;
         return l.size() > x.size() && l.compare(l.size() - x.size(), x.size(), x) == 0;
@@ -460,18 +466,21 @@ void recover_trim(const std::string &mods_dir) {
     for (const std::string &n : list_dir(mods_dir)) {   // single names: nothing outside mods_dir is built
         const bool bak = ends(n, ".bak"), trimming = ends(n, ".trimming");
         if (!bak && !trimming) continue;
-        const std::string base = n.substr(0, n.size() - (bak ? 4 : 9)), mod = mods_dir + "/" + base, part = mods_dir + "/" + n;
+        const std::string name = n.substr(0, n.size() - (bak ? 4 : 9)), mod = mods_dir + "/" + name, part = mods_dir + "/" + n;
+        if (is_file(downloads + "/" + name + ".placing")) continue;
         if (is_file(mod)) {
-            // the mod is in place: its backup goes once it reads back (a stale .trimming is run_trim's to remove)
-            if (bak && whole_iro(mod) && std::remove(part.c_str()) == 0) log("launcher: trim: removed %s, the mod reads back", n.c_str());
+            // the mod is in place: its backup goes once it reads back; so does a .trimming no rewrite is writing (it must
+            // not come back later over a mod that is absent mid-placement)
+            if ((bak || !g_rewriting) && whole_iro(mod) && std::remove(part.c_str()) == 0)
+                log("launcher: trim: removed %s, the mod reads back", n.c_str());
         } else if (!is_dir(mod)) {
             if (bak) {
                 if (rename_replace(part, mod)) {
-                    log("launcher: trim: put %s back from %s", base.c_str(), n.c_str());
+                    log("launcher: trim: put %s back from %s", name.c_str(), n.c_str());
                     std::remove((mod + ".trimming").c_str());   // the new copy that never got in
                 }
-            } else if (whole_iro(part) && !is_file(mod + ".bak")) {
-                if (rename_replace(part, mod)) log("launcher: trim: put %s back from %s", base.c_str(), n.c_str());
+            } else if (!g_rewriting && whole_iro(part) && !is_file(mod + ".bak")) {
+                if (rename_replace(part, mod)) log("launcher: trim: put %s back from %s", name.c_str(), n.c_str());
             }
         }
     }
@@ -489,6 +498,8 @@ std::string run_trim(const std::string &path, const OptionValues &chosen, const 
     while (p_clean.size() > 1 && p_clean.back() == '/') p_clean.pop_back();
     std::string why;
     if (!mod_is_confined(p_clean, mods_dir, why)) return "{\"error\":\"" + esc(why) + "\",\"files\":0,\"bytes\":0}";
+    if (run && is_file(p_clean + ".bak"))   // recovery kept it: the mod it backs up is not whole; replacing would unlink it
+        return "{\"error\":\"" + esc("a stopped trim left " + p_clean.substr(p_clean.find_last_of('/') + 1) + ".bak: restart the launcher to recover it") + "\",\"files\":0,\"bytes\":0}";
     Plan p = make_plan(p_clean, chosen, mods_dir);
     std::string j = "{";
     if (!p.error.empty()) return "{\"error\":\"" + esc(p.error) + "\",\"files\":0,\"bytes\":0}";
