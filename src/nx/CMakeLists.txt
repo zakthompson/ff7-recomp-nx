@@ -91,6 +91,8 @@ if(FF7NX_GAME)
     ff7nx_launcher_romfs("${CMAKE_BINARY_DIR}/romfs")
   endif()
   message(STATUS "ff7-recomp-nx: launcher ${FF7NX_LAUNCHER} (FF7NX_LAUNCHER)")
+  # the launcher's core library (curl, minizip, ...), linked in both launcher modes (M4b-R2)
+  add_subdirectory("${FF7_ROOT}/src/launcher" "${CMAKE_BINARY_DIR}/launcher")
 endif()
 
 # nx_thread_detach: libsysbase's weak __syscall_thread_detach (pthread_detach, std::thread::detach). A weak reference
@@ -212,6 +214,11 @@ if(FF7NX_GAME)
   endif()
   target_link_libraries(ff7-recomp-nx PRIVATE
     "-Wl,--start-group" nx_game_platform ff7_core ffnx nx_platform ${_ff7nx_av} "-Wl,--end-group" bgfx m)
+  # the core, after the group (nothing in it calls the core). Not in the kit's link line yet: its curl/minizip/zlib are
+  # PL1 libraries the kit must pin and ship first (M4b-R30, a later task)
+  if(NOT FF7NX_KIT)
+    target_link_libraries(ff7-recomp-nx PRIVATE ff7_launcher_core)
+  endif()
   if(FF7NX_LAUNCHER STREQUAL "brls")   # the launcher's objects (in nx_game_main) call borealis and SDL3
     ff7nx_add_borealis(ff7-recomp-nx)
   endif()
