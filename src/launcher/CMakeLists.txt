@@ -13,7 +13,9 @@ add_library(ff7_launcher_core STATIC
   "${FF7L_CORE}/ffnx_options.cpp"
   "${FF7L_CORE}/game_install.cpp"
   "${FF7L_CORE}/env_file.cpp"
-  "${FF7L_CORE}/profile_xml.cpp")
+  "${FF7L_CORE}/profile_xml.cpp"
+  "${FF7L_CORE}/mod_catalog.cpp"
+  "${FF7L_CORE}/preview_cache.cpp")
 target_compile_features(ff7_launcher_core PUBLIC cxx_std_20)
 # core/ (own headers), src/host (ff7_rename.h), src/nx (nx_log.h: NX_DIR, nx_logf), and borealis' include folder for the
 # one nlohmann header (M4b-R6; core/json.hpp is the only file that names it)

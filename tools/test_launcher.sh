@@ -16,7 +16,7 @@ O="$ROOT/build/launcher-test"
 mkdir -p "$O/obj" "$O/tmp" "$O/bin"
 CORE="$ROOT/src/launcher/core"
 CORE_SRCS=(log.cpp cancel.cpp paths.cpp fsutil.cpp settings.cpp mod.cpp ffnx_options.cpp game_install.cpp env_file.cpp profile_xml.cpp
-          mod_info.cpp mod_library.cpp conflict_checker.cpp)
+          mod_info.cpp mod_library.cpp conflict_checker.cpp mod_catalog.cpp preview_cache.cpp)
 INCS=(-I"$CORE" -I"$ROOT/src/mods" -I"$ROOT/src/launcher" -I"$ROOT/src/host" -I"$ROOT/src/nx" -I"$ROOT/tests/launcher"
       -I"$ROOT/external/borealis/library/include" -I"$ROOT/external/deps/pugixml/src")
 FLAGS=(-std=c++20 -O1 -g -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -62,6 +62,9 @@ make -s -f "$MK" -j "$JOBS" "${OBJS[@]}" "${TOBJS[@]}" CXX="$CXX" FLAGS="${FLAGS
 # generated test mods (tests/mods/make_test_mods.py: no game bytes), for the mod library's tests
 rm -rf "$O/data"
 "${PY:-python3}" -I "$ROOT/tests/mods/make_test_mods.py" "$O/data" >/dev/null
+
+# generated catalogs and pictures (tests/launcher/make_catalog.py: no game bytes, no network), for the catalog tests
+"${PY:-python3}" -I "$ROOT/tests/launcher/make_catalog.py" "$O/data" >/dev/null
 
 total=0
 for i in "${!TESTS[@]}"; do
