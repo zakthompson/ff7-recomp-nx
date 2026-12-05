@@ -14,10 +14,10 @@ build covers it).
 
 ### Q-M4b-3: console round 1, the borealis spike
 
-Status: **open**, staged, not uploaded (the Switch is with Zak). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
+Status: **open**, staged, not uploaded (the Switch is with Zak). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4; the exit lock is released by the process exit, M4b-R4/R5 as amended). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
 
-- **Build:** the commit that adds this entry (`git describe` v2.0.10-196-g<its hash>; the NRO's title line in hbmenu
-  shows the hash), `tools/nx/build_switch2.sh --game` with FF7NX_LAUNCHER=brls, staged in `build/nx-stage`.
+- **Build:** the commit that last changed this entry, the Task 2 review fix (`git describe` v2.0.10-197-g<its hash>;
+  the NRO's title line in hbmenu shows the hash), `tools/nx/build_switch2.sh --game` with FF7NX_LAUNCHER=brls, staged in `build/nx-stage`.
 - **env.txt:** unchanged (no `FF7NX_RELAUNCH` line).
 - **Steps (Zak):**
   1. Start FF7 Recomp NX from hbmenu. The spike page shows within a few seconds, at full resolution, with text drawn.
@@ -29,18 +29,32 @@ Status: **open**, staged, not uploaded (the Switch is with Zak). M4b Task 2: bor
   6. On the spike page, "Quit to hbmenu": hbmenu shows, with no error dialog.
   7. Start again from hbmenu. Press HOME, then Close the software. Start again from hbmenu: the spike page shows, with
      no message about the last run.
-- **Log lines Claude reads (nx.log):**
-  - `nx: mode launcher (no arguments)`;
-  - `nx: launcher services: opened (0 failed)` (a failure names the service and its rc first);
+- **Log lines Claude reads (nx.log), exact text (`<...>` is a value):**
+  - start: `nx: mode launcher (no arguments)`;
+  - `nx: launcher services: opened (0 failed)` (a failure is logged first as
+    `nx: launcher services: <service> failed (rc 0x<rc>)`);
   - `nx: launcher: borealis up (1920x1080)` (or the handheld size);
-  - two `nx_heap_log_usage` lines: at start and at idle (3 s after the first frame). The idle heap is recorded as the
-    borealis cost;
-  - `nx: launcher: swkbd done (3 chars)`, then `nx: launcher: swkbd done (0 chars): cancelled, ...`;
-  - `nx: launcher: Play`, then `nx: next load: envSetNextLoad(... --play) rc 0x0`;
-  - in game mode: no `launcher services` line, so the game is unaffected, and its M3 frame lines;
-  - at each exit: `nx: launcher services: closed`, `all N thread(s) made have ended`, and no `svcExitProcess`;
-  - step 6: `nx: launcher: Exit`; step 7: `nx: launcher: the system asked the program to exit`, then the same clean
-    exit lines, and on the next start no "previous run did not exit cleanly" line.
+  - two heap lines, `nx: heap total <n> MB, free <n> MB`: the first straight after `borealis up` (at start), the
+    second 3 s after the first frame (at idle). The idle heap is recorded as the borealis cost;
+  - step 2: `nx: launcher: toggle on` (and `nx: launcher: toggle off` for each flip back), and
+    `nx: launcher: dialog OK` for the A close (the B close logs nothing);
+  - step 3: `nx: launcher: swkbd done (3 chars)`, then
+    `nx: launcher: swkbd done (0 chars): cancelled, or the keyboard did not open`;
+  - step 5: `nx: launcher: Play`, then `nx: next load: envSetNextLoad("<self>", "<... --play>") rc 0x0`. In game mode:
+    no `nx: launcher services:` line (the game is unaffected), and its M3 frame lines;
+  - at each launcher exit (Play, step 6, step 7):
+    `nx: launcher services: closed (the exit lock is released at the process exit)`, then
+    `nx: exit: all <n> thread(s) made have ended (<n> ended unclosed, <n> no longer ours) -> return to hbloader`; never
+    `nx: exit: <n> thread(s) still running ... -> svcExitProcess (HOME menu)`;
+  - step 6: `nx: launcher: Exit`;
+  - step 7: `nx: launcher: the system asked the program to exit`, then the same exit lines. The exit lock is released
+    only by the process exit (libnx's `userAppExit`, after the atexit handlers: the thread line, the logs' close and the
+    clean-exit marker; ruling M4b-R4/R5 as amended), so the next start's boot line reads
+    `==== nx boot ==== (clock <n>; previous run exited cleanly; ...)` and there is no
+    `nx: the previous run did not exit cleanly; ...` line;
+  - lines that must NOT appear anywhere in the round: `nx: launcher: Play refused: <file> missing` (the card's game
+    folder is complete), `nx: launcher: borealis failed: <what>`, `nx: launcher: borealis' worker threads stopped
+    after the failure` and `nx: launcher: borealis could not start (Application::init)`.
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 

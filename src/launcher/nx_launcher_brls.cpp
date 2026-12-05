@@ -13,11 +13,16 @@
 #include "nx_services.h"
 
 #include <borealis.hpp>
+#include <borealis/core/thread_pool.hpp>
 
 #include <exception>
 #include <string>
 
 namespace {
+
+// true from a successful Application::init (it starts borealis' task loop thread) until Application::exit has stopped
+// its workers (exitDoneEvent): Threading::stop joins without checking, so the failure path must not run it twice
+bool g_workers = false;
 
 // PROVISIONAL until Q-M4b-3: the spike's state (Task 14 replaces it)
 nx_next g_choice = NX_NEXT_NONE;   // PROVISIONAL until Q-M4b-3
@@ -124,6 +129,8 @@ extern "C" nx_next nx_launcher_run(void)
             nx_launcher_services_exit();
             return NX_NEXT_NONE;
         }
+        g_workers = true;
+        brls::Application::getExitDoneEvent()->subscribe([]() { g_workers = false; });
         brls::Application::createWindow("FF7 Recomp NX");
         nx_logf("nx: launcher: borealis up (%ux%u)", brls::Application::windowWidth, brls::Application::windowHeight);
         nx_heap_log_usage();
@@ -137,10 +144,15 @@ extern "C" nx_next nx_launcher_run(void)
             }
         }
     } catch (const std::exception& e) {
-        // borealis' fatal() and a failed window throw; the main loop has not run its exit, so nothing more is undone
-        // here than the services: nx_main's exit ends the process (PROVISIONAL until Q-M4b-3: the spike shows whether
-        // this is ever seen)
+        // borealis' fatal() and a failed window throw, before its exit has run: its worker threads are stopped here,
+        // so the process exit finds every thread ended (no svcExitProcess); the rest (Vulkan, the window) ends with the
+        // process. PROVISIONAL until Q-M4b-3: the spike shows whether this is ever seen
         nx_logf("nx: launcher: borealis failed: %s", e.what());
+        if (g_workers) {
+            brls::ThreadPool::shutdownGlobal();
+            brls::Threading::stop();
+            nx_logf("nx: launcher: borealis' worker threads stopped after the failure");
+        }
         nx_launcher_services_exit();
         return NX_NEXT_NONE;
     }
