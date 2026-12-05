@@ -12,7 +12,8 @@
 #               (tools/make_icon.py's picture) as a 256x256 JPEG made by macOS sips; elsewhere libounce's default.
 #               The launcher (M4b-R2): FF7NX_LAUNCHER=brls (default: borealis, its romfs in build/nx-game/romfs,
 #               printed, its XML names checked by tests/nx/test_launcher_xml.sh) or FF7NX_LAUNCHER=stub (M4a's
-#               console screen, no romfs), given on every configure.
+#               console screen, no romfs), given on every configure. The game ELF's static initialisers are checked
+#               to start no thread (tests/nx/test_static_init_threads.py).
 # Output goes to build/nx-<mode>.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -82,6 +83,10 @@ case "$MODE" in
     mb() { awk -v b="$1" 'BEGIN { printf "%.1f MB", b / 1048576 }'; }
     echo "== nx-$MODE: .text $text bytes ($(mb "$text")), .bss $bss bytes ($(mb "$bss"))"
     echo "== nx-$MODE: link step $((t1 - t0)) s (the ELF is relinked only when something changed)"
+    # no static initialiser may start a thread: it runs before main in game mode too, where nothing stops it (Q-M4b-3
+    # try 2b: borealis' global thread pool; patches/borealis/nx-0001)
+    python3 -I "$ROOT/tests/nx/test_static_init_threads.py" "$ELF" | sed "s/^/== nx-$MODE: /" \
+      || { echo "== nx-$MODE: FAILED: a static initialiser starts a thread before main" >&2; exit 1; }
     if [ "$LAUNCHER" = brls ]; then
       echo "== nx-$MODE: launcher brls, romfs $OUT/romfs ($(find "$OUT/romfs" -type f | wc -l | tr -d ' ') files)"
       # every XML the launcher loads, at the path borealis reads (romfs:/xml/<name>; Q-M4b-3 try 1)

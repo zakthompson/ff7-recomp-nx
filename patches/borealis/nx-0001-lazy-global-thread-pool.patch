@@ -1,0 +1,63 @@
+diff --git a/library/include/borealis/core/thread_pool.hpp b/library/include/borealis/core/thread_pool.hpp
+index 6d386527..dcd4ee78 100644
+--- a/library/include/borealis/core/thread_pool.hpp
++++ b/library/include/borealis/core/thread_pool.hpp
+@@ -31,7 +31,10 @@ public:
+ 
+     void async(std::function<void(void)> func);
+ 
+-    static ThreadPool* global() { return _global; }
++    // The shared pool, made on first use (nx-0001: not at static initialisation, so a program that links borealis
++    // but never uses it starts no thread before main). Thread-safe; after shutdownGlobal() the next call makes a new one.
++    static ThreadPool* global();
++    // Stops and deletes the shared pool, if one was made; global() then returns a new one.
+     static void shutdownGlobal();
+ private:
+ 
+diff --git a/library/lib/core/thread_pool.cpp b/library/lib/core/thread_pool.cpp
+index 6ab5b961..3707b58a 100644
+--- a/library/lib/core/thread_pool.cpp
++++ b/library/lib/core/thread_pool.cpp
+@@ -101,8 +101,21 @@ unsigned defaultThreadPoolSize() {
+ } // namespace
+ #endif
+ 
+-// Create global ThreadPool with default amount of threads (probably should be configurable)
+-ThreadPool* ThreadPool::_global = new ThreadPool(defaultThreadPoolSize());
++// The global ThreadPool, with the default amount of threads, made on first use by global() (nx-0001: a static
++// initialiser here started its threads before main in every program that links borealis). The mutex is constant-
++// initialised (constexpr constructor), so this file has no dynamic initialisation left.
++ThreadPool* ThreadPool::_global = nullptr;
++
++namespace {
++std::mutex globalLock;
++} // namespace
++
++ThreadPool* ThreadPool::global() {
++    std::lock_guard<std::mutex> l(globalLock);
++    if (!_global)
++        _global = new ThreadPool(defaultThreadPoolSize());
++    return _global;
++}
+ 
+ ThreadPool::ThreadPool(int threads) : shutdown_(false) {
+     // Create the specified number of threads
+@@ -138,11 +151,13 @@ void ThreadPool::async(std::function<void(void)> func) {
+ }
+ 
+ void ThreadPool::shutdownGlobal() {
+-    ThreadPool* global = _global;
+-    if (!global)
+-        return;
+-
+-    _global = nullptr;
++    ThreadPool* global;
++    {
++        // taken out under the lock, joined outside it (a job may call global())
++        std::lock_guard<std::mutex> l(globalLock);
++        global  = _global;
++        _global = nullptr;
++    }
+     delete global;
+ }
+ 
