@@ -39,8 +39,8 @@ public:
     bool load(brls::Sound s) override;
     bool play(brls::Sound s, float pitch = 1) override;
     void set_enabled(bool on);   // the menu_sounds setting; off: nothing plays (audren may stay open)
-    // Stops every voice; detaches and removes the mempool, then audrvUpdate; audrvClose, audrenExit; only then frees the
-    // pool's memory. Safe twice, and safe if audren never opened. After it, play returns false.
+    // Stops every voice, audrvUpdate; detaches the mempool, audrvUpdate; removes it (only if both updates succeeded, and
+    // Remove said true); drops the voices; audrvClose, audrenExit; only then frees the pool's memory. Safe twice, and safe if audren never opened. After it, play returns false.
     void close();
     void set_clock_for_tests(std::function<long long()> now);
     // tests: a player as if audren were open with `voices` voices and one mempool; close() / retire_pool_for_tests() then

@@ -374,6 +374,7 @@ nx_next run_borealis(const LauncherAB& ab)
                 nx_logf("nx: launcher: borealis shut down after the failure (Application::exit)");
             } catch (const std::exception& e2) {
                 nx_logf("nx: launcher: borealis' shutdown after the failure failed too: %s", e2.what());
+                g_failed_in_exit = true;   // the second exit threw: the bank and player stay alive (close_menu_sounds)
             }
             break;
         case Stage::Exiting:

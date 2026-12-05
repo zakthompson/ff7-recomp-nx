@@ -87,14 +87,16 @@ struct NxAudioPlayer::Impl {
         bool lent = false;
         if (drv_open && ops) {
             for (int i = 0; i < nv; i++) ops->voice_stop(i);
-            ops->update();   // the stops reach the server before the memory is detached
+            const bool stopped = ops->update();   // the stops reach the server before the memory is detached
             if (mempool >= 0) {
                 lent = true;
                 ops->pool_detach(mempool);
                 const bool updated = ops->update();   // the server lets go
-                if (updated && ops->pool_remove(mempool)) lent = false;
+                // Remove proves the server let go only if both updates reached it: libounce's Detach moves a pool still in
+                // RequestAttach straight to Detached locally, so a Remove after a lost first update proves local state only
+                if (stopped && updated && ops->pool_remove(mempool)) lent = false;
                 else ff7l::log("audio: mempool %d not removed (%s): its memory stays until audrenExit", mempool,
-                               updated ? "Remove refused" : "the update failed");
+                               !stopped || !updated ? "an update failed" : "Remove refused");
                 mempool = -1;
             }
             for (int i = 0; i < nv; i++) ops->voice_drop(i);
@@ -298,7 +300,7 @@ void NxAudioPlayer::close() {
     closed_ = true;
     impl_->close_all();
 #ifdef __SWITCH__
-    ff7l::log("audio: closed: voices stopped, update, mempool detached, update, removed, audrvClose, audrenExit, memory freed");
+    ff7l::log("audio: closed: voices stopped, update, mempool detached, update, removed, voices dropped, audrvClose, audrenExit, memory freed");
 #endif
 }
 

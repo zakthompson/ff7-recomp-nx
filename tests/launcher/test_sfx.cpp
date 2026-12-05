@@ -333,11 +333,11 @@ TEST(audio_player_gating) {
 // The teardown's order, through a recording stand-in for the audren calls (the Mac has none)
 struct Rec : NxAudrenOps {
     std::vector<std::string> log;
-    bool update_ok = true, remove_ok = true;
+    bool update_ok = true, remove_ok = true, first_update_fails = false;
     int updates = 0;
     void voice_stop(int v) override { log.push_back("stop" + std::to_string(v)); }
     void voice_drop(int v) override { log.push_back("drop" + std::to_string(v)); }
-    bool update() override { log.push_back("update"); updates++; return update_ok || updates == 1; }   // only the one after the detach fails
+    bool update() override { log.push_back("update"); updates++; return first_update_fails ? updates != 1 : (update_ok || updates == 1); }   // update_ok=false: the one after the detach fails
     bool pool_detach(int) override { log.push_back("detach"); return true; }
     bool pool_remove(int) override { log.push_back("remove"); return remove_ok; }
     void driver_close() override { log.push_back("audrvClose"); }
@@ -402,6 +402,16 @@ TEST(rebuild_frees_only_when_detached) {
         pl.close();
         CHECK_EQ(r.log.back(), "free");
         CHECK_EQ(r.log[r.log.size() - 2], "audrenExit");
+    }
+    {   // the first update (after the stops) failed, the second succeeded: Remove proves local state only, no free yet
+        Rec r; r.first_update_fails = true;
+        NxAudioPlayer pl(bank);
+        pl.seed_for_tests(&r, 1, 0, &block);
+        pl.retire_pool_for_tests();
+        CHECK_EQ(joined(r.log), "stop0,update,detach,update,drop0");
+        pl.close();
+        CHECK_EQ(r.log[r.log.size() - 2], "audrenExit");
+        CHECK_EQ(r.log.back(), "free");
     }
     {   // the update failed: the same
         Rec r; r.update_ok = false;
