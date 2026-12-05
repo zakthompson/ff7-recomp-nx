@@ -14,7 +14,7 @@ build covers it).
 
 ### Q-M4b-3: console round 1, the borealis spike
 
-Status: **open**, staged, not uploaded (the Switch is with Zak). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4; the exit lock is released by the process exit, M4b-R4/R5 as amended). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
+Status: **open**, uploaded 2026-12-04 (v2.0.10-197-g2f05ea3). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4; the exit lock is released by the process exit, M4b-R4/R5 as amended). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
 
 - **Build:** the commit that last changed this entry, the Task 2 review fix (`git describe` v2.0.10-197-g<its hash>;
   the NRO's title line in hbmenu shows the hash), `tools/nx/build_switch2.sh --game` with FF7NX_LAUNCHER=brls, staged in `build/nx-stage`.
