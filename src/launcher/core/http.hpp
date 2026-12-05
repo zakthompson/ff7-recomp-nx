@@ -26,6 +26,12 @@ struct Transfer {
 
 namespace http {
 
+// CURLOPT_REDIR_PROTOCOLS for a request to `url`: HTTP|HTTPS, but HTTPS alone when `url` is https (any case), so a
+// redirect never drops TLS. A departure from the Java, whose open() follows a Location to any scheme.
+long redirect_protocols(const std::string &url);
+// tests: a file sink fails (EFBIG) once a transfer has written this many bytes into it; < 0 = off
+void set_write_limit_for_tests(long long bytes);
+
 bool global_init();      // curl_global_init, on the main thread, after the launcher services (M4b-R5)
 void global_cleanup();   // after DownloadQueue::shutdown and Application::exit, before the services close (M4b-R5)
 
@@ -33,6 +39,10 @@ struct Response {
     long code = 0;
     std::string content_type, disposition, effective_url;
     long long length = -1;   // the final response's Content-Length; -1 when it sent none
+    // when get() returns false after the body began: `cut` = it broke off in a way a Range retry resumes (the
+    // connection closed early, a receive error, the 60 s stall, a 200 answered to a Range request); `write_failed` = the
+    // file sink could not take the bytes (*err says why: a full card, FAT32's 4 GB limit)
+    bool cut = false, write_failed = false;
 };
 
 // Where a response's body goes: appended to `file` (opened for append; fsync'd every 8 MB), or to `str` (capped at

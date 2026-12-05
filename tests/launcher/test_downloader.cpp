@@ -4,9 +4,13 @@
 
 #include <chrono>
 #include <csignal>
+#include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <thread>
+
+#include <curl/curl.h>   // CURLPROTO_*: the redirect rule
 
 #include "cancel.hpp"
 #include "fsutil.hpp"
@@ -296,6 +300,47 @@ TEST(gdrive_page_scan_bounded) {   // a hostile page cannot pin the worker (an e
     CHECK_EQ(ModDownloader::drive_confirm(std::string(8u << 20, '<'), "p"), std::string());
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     CHECK(ms < 1000);
+}
+
+TEST(redirects_never_leave_https) {   // the controller's no-downgrade ruling (I1): http -> https stays allowed
+    CHECK_EQ(http::redirect_protocols("https://x.org/a"), (long)CURLPROTO_HTTPS);
+    CHECK_EQ(http::redirect_protocols("HTTPS://x.org/a"), (long)CURLPROTO_HTTPS);   // resolve() keeps the link's case
+    CHECK_EQ(http::redirect_protocols("http://x.org/a"), (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+    CHECK_EQ(http::redirect_protocols("HTTP://x.org/a"), (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+}
+
+TEST(gdrive_confirm_downgrade_refused) {
+    CHECK_EQ(ModDownloader::downgrade_error("https://docs.google.com/uc?id=A", "http://drive.usercontent.google.com/x?id=A"),
+             std::string("Google Drive offered the file without https; not downloaded"));
+    CHECK_EQ(ModDownloader::downgrade_error("HTTPS://docs.google.com/uc?id=A", "HtTp://evil/x"),
+             std::string("Google Drive offered the file without https; not downloaded"));
+    CHECK_EQ(ModDownloader::downgrade_error("https://docs.google.com/uc?id=A", "HTTPS://drive.usercontent.google.com/x"), std::string());
+    CHECK_EQ(ModDownloader::downgrade_error("http://127.0.0.1:1/gd/confirm", "http://127.0.0.1:1/f/5000"), std::string());
+}
+
+TEST(gdrive_resumed_part_rereads_page) {   // I2: a .part from an earlier try, and Google answers the Range with the page
+    ff7l_test::TempDir d;
+    ModDownloader dl(paths_in(d));
+    Transfer t;
+    const std::string part = dl.part_path("gdr");
+    write_file(part, std::string(1000, 'x'));
+    dl.fetch(url("/gd/confirm?docs.google.com&resumed"), part, t);
+    CHECK(read_file(part) == payload(5000));
+}
+
+TEST(fetch_write_failure_reported) {   // I3: the card refusing bytes is said as such, and not retried
+    ff7l_test::TempDir d;
+    ModDownloader dl(paths_in(d));
+    http::set_write_limit_for_tests(100000);
+    const std::string e = fetch_err(dl, url("/f/300001"), dl.part_path("wf"));
+    http::set_write_limit_for_tests(-1);
+    CHECK_EQ(e, std::string("cannot write the download: ") + strerror(EFBIG));
+    CHECK_EQ(seen("/f/300001").size(), (size_t)1);
+    // the .part's place taken by a folder: it cannot be opened
+    const std::string part = dl.part_path("dir");
+    CHECK(make_dirs(part));
+    const std::string e2 = fetch_err(dl, url("/f/1000"), part);
+    CHECK(e2.rfind("cannot write the download " + part + ": ", 0) == 0);
 }
 
 TEST(gdrive_quota_message) {

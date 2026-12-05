@@ -4,6 +4,7 @@
 #include "mod_downloader.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
@@ -254,6 +255,15 @@ std::string ModDownloader::drive_confirm(const std::string &page, const std::str
     return std::string();
 }
 
+// The confirm URL comes from the page itself (its form action, or the page's own URL). A page fetched over https may
+// not send the download to plain http. A departure from the Java, which follows any scheme (ModDownloader.java:204-206,
+// open()): a download is never moved off TLS, as http::redirect_protocols keeps redirects on it.
+std::string ModDownloader::downgrade_error(const std::string &page_url, const std::string &next) {
+    if (starts(lower_ascii(page_url), "https://") && !starts(lower_ascii(next), "https://"))
+        return "Google Drive offered the file without https; not downloaded";
+    return std::string();
+}
+
 std::string ModDownloader::part_path(const std::string &id) const { return downloads_ + "/" + safe(id) + ".part"; }
 std::string ModDownloader::marker_path(const std::string &id) const { return downloads_ + "/" + safe(id) + ".installing"; }
 
@@ -332,7 +342,7 @@ std::string ModDownloader::fetch(const std::string &url0, const std::string &par
             }
             f = std::fopen(part.c_str(), append ? "ab" : "wb");
             if (!f) {
-                refused = "cannot write the download " + part;
+                refused = "cannot write the download " + part + ": " + strerror(errno);
                 *err = refused;
                 return false;
             }
@@ -355,15 +365,28 @@ std::string ModDownloader::fetch(const std::string &url0, const std::string &par
         if (r.code == 416) return named ? name : guess_name(url);   // already complete
         if (r.code != 200 && r.code != 206) throw DlError("download failed: HTTP " + std::to_string(r.code));
         if (is_html) {
+            if (!ok && have > 0) {
+                // a resumed GDrive download: Google answers the Range with the page (200), which curl will not take
+                // as a resume. The Java reads the page and deletes the .part; here the .part goes and the page is
+                // asked for again, whole
+                std::remove(part.c_str());
+                continue;
+            }
             if (!ok) throw DlError("download failed: " + err);
             if (html.find("Quota exceeded") != std::string::npos)
                 throw DlError("Google Drive: this file's download quota is used up for today; try later");
-            const std::string next = drive_confirm(html, r.effective_url);
+            const std::string page = r.effective_url.empty() ? url : r.effective_url;
+            const std::string next = drive_confirm(html, page);
             if (next.empty()) throw DlError("Google Drive did not offer the file (permissions)");
+            const std::string down = downgrade_error(page, next);
+            if (!down.empty()) throw DlError(down);
             url = next;
             std::remove(part.c_str());
             continue;
         }
+        // only a cut-off transfer is resumed; a write failure (a full card, FAT32's 4 GB limit) or any other error is
+        // reported as itself, not as "download kept stopping"
+        if (!ok && !r.cut) throw DlError(r.write_failed ? err : "download failed: " + err);
         const int64_t got = file_size(part);
         const long long done = got > 0 ? got : 0;
         // cut off: resume. Also a 200 to a Range request: curl stops it after the headers (it will not resume onto a

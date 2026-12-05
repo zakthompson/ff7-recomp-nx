@@ -42,6 +42,7 @@ constexpr long long PROGRESS_EVERY = 1LL << 20;  // ModDownloader.java:226
 constexpr size_t MAX_STRING_BODY = 32u << 20;    // an in-memory body (a catalog, a GDrive page) is never bigger
 
 bool g_inited = false;   // main thread only (M4b-R5)
+std::atomic<long long> g_write_limit{-1};
 
 bool istarts(const std::string &s, const char *lower_prefix) {
     const size_t k = strlen(lower_prefix);
@@ -68,6 +69,8 @@ struct State {
     bool stopped = false;     // t->cancel or the shutdown token stopped it
     bool discarded = false;   // a body we do not keep (an error page) ended the transfer early
     bool too_big = false;
+    bool write_failed = false;
+    long long written = 0;    // into the file sink, this transfer
     std::string fail;         // on_headers' or the writer's reason
     long long since_sync = 0, last_shown = 0;
 };
@@ -121,10 +124,14 @@ size_t on_body(char *buf, size_t size, size_t n, void *ud) {
     if (stop_now(s)) { s.stopped = true; return 0; }
     if (!s.keep) { s.discarded = true; return 0; }   // only a 200/206 body is kept
     if (s.to.file) {
-        if (fwrite(buf, 1, len, s.to.file) != len) {
+        const long long limit = g_write_limit.load();
+        if (limit >= 0 && s.written + (long long)len > limit) errno = EFBIG;
+        if ((limit >= 0 && s.written + (long long)len > limit) || fwrite(buf, 1, len, s.to.file) != len) {
             s.fail = std::string("cannot write the download: ") + strerror(errno);
+            s.write_failed = true;
             return 0;
         }
+        s.written += (long long)len;
         s.since_sync += (long long)len;
         if (s.since_sync >= SYNC_EVERY) {
             fflush(s.to.file);
@@ -150,6 +157,13 @@ int on_progress(void *ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
 }
 
 }  // namespace
+
+long redirect_protocols(const std::string &url) {
+    const bool https = url.size() >= 8 && istarts(url, "https://");
+    return https ? (long)CURLPROTO_HTTPS : (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS);
+}
+
+void set_write_limit_for_tests(long long bytes) { g_write_limit = bytes; }
 
 bool global_init() {
     if (g_inited) return true;
@@ -196,7 +210,8 @@ bool get(const std::string &url, long long resume_from, Sink to, Transfer *t, Re
     char ebuf[CURL_ERROR_SIZE] = {0};
     curl_easy_setopt(h, CURLOPT_URL, url.c_str());
     curl_easy_setopt(h, CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));   // first request and every hop
-    curl_easy_setopt(h, CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+    // no downgrade: an https request follows https redirects only (the Java's open() follows any scheme)
+    curl_easy_setopt(h, CURLOPT_REDIR_PROTOCOLS, redirect_protocols(url));
     curl_easy_setopt(h, CURLOPT_USERAGENT, "FF7Recomp-Launcher");   // ModDownloader.java:244
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_MAXREDIRS, 8L);                     // :239
@@ -228,10 +243,13 @@ bool get(const std::string &url, long long resume_from, Sink to, Transfer *t, Re
     }
     if (started) *started = s.started;
     if (s.stopped || stop_now(s)) return fail("cancelled");
+    r.write_failed = s.write_failed;
     if (!s.fail.empty()) return fail(s.fail);
     if (s.too_big) return fail("the answer is too big");
     if (c == CURLE_OK || (c == CURLE_WRITE_ERROR && s.discarded)) return true;
     if (c == CURLE_TOO_MANY_REDIRECTS) return fail("too many redirects");   // ModDownloader.java:254
+    r.cut = s.started && (c == CURLE_PARTIAL_FILE || c == CURLE_RECV_ERROR || c == CURLE_OPERATION_TIMEDOUT ||
+                          c == CURLE_RANGE_ERROR);
     return fail(ebuf[0] ? std::string(ebuf) : std::string(curl_easy_strerror(c)));
 }
 

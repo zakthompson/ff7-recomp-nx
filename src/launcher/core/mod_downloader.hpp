@@ -30,6 +30,8 @@ public:
     static std::optional<std::string> resolve(const std::string &link);   // :53-76; nullopt: needs a browser
     static bool get(const std::string &url, std::string &body, std::string *err);   // :477 (200 only); ModCatalog's Fetcher
     static std::string drive_confirm(const std::string &html, const std::string &page_url);   // :268-284; "" = none
+    // "" when a confirm URL may be followed from that page; else why not (an https page never leads to plain http)
+    static std::string downgrade_error(const std::string &page_url, const std::string &next);
     static std::string file_name(const std::string &disposition, const std::string &url);     // :286-294
     static std::string guess_name(const std::string &url);                                    // :296-301
     static std::string safe(const std::string &s);                                            // :459

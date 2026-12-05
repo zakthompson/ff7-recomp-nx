@@ -1,5 +1,6 @@
 # src/launcher: the launcher's core library (M4b): pure C++ logic ported from the Android Java launcher, tested on the
-# Mac by tools/test_launcher.sh. Added by src/nx/CMakeLists.txt in the --game build; linked into the NRO in both
+# Mac by tools/test_launcher.sh, whose CORE_SRCS lists the same files (tests/launcher/test_core_sources.py checks both
+# lists against src/launcher/core/*.cpp). Added by src/nx/CMakeLists.txt in the --game build; linked into the NRO in both
 # launcher modes (FF7NX_LAUNCHER=brls|stub, M4b-R2). Later tasks add their sources to ff7_launcher_core below and
 # their libraries to ff7l_link_deps (tools/test_launcher.sh mirrors that list for the Mac).
 set(FF7L_CORE "${CMAKE_CURRENT_LIST_DIR}/core")
@@ -14,6 +15,9 @@ add_library(ff7_launcher_core STATIC
   "${FF7L_CORE}/game_install.cpp"
   "${FF7L_CORE}/env_file.cpp"
   "${FF7L_CORE}/profile_xml.cpp"
+  "${FF7L_CORE}/mod_info.cpp"
+  "${FF7L_CORE}/mod_library.cpp"
+  "${FF7L_CORE}/conflict_checker.cpp"
   "${FF7L_CORE}/mod_catalog.cpp"
   "${FF7L_CORE}/preview_cache.cpp"
   "${FF7L_CORE}/http.cpp"
