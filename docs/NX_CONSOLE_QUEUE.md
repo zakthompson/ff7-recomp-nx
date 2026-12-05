@@ -12,59 +12,95 @@ build covers it).
 
 ## Open
 
-### Q-M4b-3 try 5: launcher -> Play with the launcher's convergence before exit
+### Q-M4b-3 try 5: launcher -> Play with the Play fail-safe (rounds 5 and 6)
 
-Status: **not uploaded, awaiting controller** (M4b Task 2 fix round 5, 2026-12-05). Nothing goes to the card until
+Status: **not uploaded, awaiting controller** (M4b Task 2 fix round 6, 2026-12-05). Nothing goes to the card until
 the controller says so; Zak's ruling is that the console comes back only when we are very confident the launcher exits
-cleanly.
+cleanly. This entry replaces round 5's try 5 (never run): the build below has round 5's changes too.
 
-Fix round 5 reverted try 4's exit-path instrumentation (it made things worse, see try 4) and changes the launcher's
-own exit, before exit(), in launcher mode only. The --play load, game mode and the exit path after the atexit handlers
-are as in try 3. Once borealis has gone:
+Everything new runs in the launcher, before exit(). Game mode, the --play load and the exit path after the atexit
+handlers are as in try 3 (tests/nx/test_exit_path_guard.py, also run on the linked ELF).
 
-- `SDL_Quit()` (SDL video was never quit), the focus handling mode back to SuspendHomeSleep, the wireless priority
-  back to Default, and the default window's swap interval 1 (borealis' 120 Hz request withdrawn);
-- the launcher services closed as before;
-- the malloc arena (the heap the next load reuses at the same addresses) is walked with svcQueryMemory. The launcher
-  waits up to 1.5 s while any block is still lent to a service or IPC-mapped, and logs what it found.
+- **Round 5 (kept):** once borealis has gone, `SDL_Quit()`, the focus handling mode and the wireless priority back to
+  the defaults, the 120 Hz request withdrawn; the services closed; the malloc arena (the heap the next load reuses at
+  the same addresses) walked with svcQueryMemory and waited for while a block is still lent or IPC-mapped.
+- **Round 6, at Play (borealis still up):** the menu sounds' audren and the sockets are closed, then the launcher waits
+  up to 3 s for the memory it saw those services take: the sockets' at start, audren's at the first sound, and any
+  keyboard memory still lent after the keyboard closed (the "lease watch").
+  - All given back: borealis is torn down and Play goes ahead as before.
+  - Still held: no teardown and no next load. A dialog says "The game can't be started safely right now. Press HOME
+    and close the software, then start it again." Play stays disabled; the rest of the page works (silent, offline).
+- **Round 6, after the teardown:** the whole arena again, with the threads' own stacks left out (round 5 counted
+  them as lent), waited up to 3 s. If a block is still lent and the exit would load the game, the launcher sets no
+  next load and does not return to hbmenu either (hbloader loads both into this heap). The screen stays black until
+  HOME -> Close; the process then ends through exit() with no next load.
+- **Controls:** `FF7NX_L_FAILSAFE=0` (rotation variant `nofailsafe`) is round 5's Play: no close and check at Play,
+  and a lease still held after the teardown is only logged. `FF7NX_L_CONVERGE=0` with it (variant `legacy`) is try
+  3's exit.
 
-`FF7NX_L_CONVERGE=0` (or the rotation variant `legacy`) is try 3's exit, as the control. The arena is still walked
-and logged then, but the launcher does not wait.
-
-- **Build:** the fix round 5 commit, `tools/nx/build_switch2.sh --game` (brls), pushed with `stage_sd.py push` (no
-  --reseed), once the controller approves.
-- **env.txt:** `FF7NX_L_ROTATE=base,legacy`. Before the push, remove try 4's `logs/boot_stage.txt` and
-  `logs/ab_rotate.txt`, and rename any `logs/nextload.txt` and `logs/crash.txt` to `*.try4.txt`.
-- **Steps (Zak), about 20 minutes.** Every borealis Play that crashed in tries 2 and 3 came after the launcher had
-  been interrupted (the keyboard opened, or HOME and back). The one quick Play was fine. So every Play here is
-  interrupted first:
+- **Build:** `v2.0.10-223-g5229694` (fix round 6, commit 5229694; NRO 181688529 bytes, built and linked on the Mac,
+  not staged or uploaded), `tools/nx/build_switch2.sh --game` (brls), pushed with `stage_sd.py push` (no --reseed),
+  once the controller approves. The hbmenu title line shows the version.
+- **Card, before the push:** remove try 4's `logs/boot_stage.txt` and `logs/ab_rotate.txt`; rename any
+  `logs/nextload.txt` and `logs/crash.txt` to `*.try4.txt`; keep a copy of the card's `config/env.txt`.
+- **env.txt for run A:** no `FF7NX_L_` lines at all (every switch at its default; the fail-safe on).
+- **Run A, steps (Zak), about 20 minutes.** Every borealis Play that crashed in tries 2 and 3 came after the launcher
+  had been interrupted (the keyboard opened, or HOME and back), so every Play here is interrupted first:
   1. Start FF7 Recomp NX from hbmenu.
   2. On the launcher page: open "Type", type 3 letters and press OK, then press HOME and go back to the game.
-  3. Press Play. At the title (or the logos), open the quick menu and choose Quit to launcher.
-  4. Repeat steps 2-3 until there are **16 Plays** (8 per variant). Plays from both kinds of launcher start count.
-  5. Whenever "Something went wrong" shows, press OK, start FF7 Recomp NX again from hbmenu and carry on.
-  6. Leave the card as it is: Claude reads the logs over FTP.
+  3. Press Play. One of four things happens; note which, with the Play's number:
+     - the game starts: at the title (or the logos), open the quick menu and choose Quit to launcher;
+     - the dialog "The game can't be started safely right now...": press OK, then HOME, Close the software, and start
+       FF7 Recomp NX again from hbmenu;
+     - the screen stays black for more than 15 seconds after Play: press HOME, Close the software, and start again
+       from hbmenu;
+     - "Something went wrong": press OK and start again from hbmenu.
+  4. Repeat steps 2-3 until there are **16 Plays**. Plays from both kinds of launcher start count.
+  5. Leave the card as it is: Claude reads the logs over FTP.
+- **Run B, the control (after Claude has read run A, about 10 minutes):** Claude sets env.txt to the one line
+  `FF7NX_L_FAILSAFE=0`. Zak repeats steps 1-4 for **8 Plays**. This is round 5's Play: a crash here, with run A clean,
+  says the fail-safe is what helps. Claude puts env.txt back afterwards.
+- **Restore, at once, if KaiHEN or hbmenu misbehaves at all** (hbmenu does not open, another homebrew will not start,
+  any KaiHEN error, an error that names the loader): stop the run. Claude puts back the M4a NRO,
+  `build/m4a-exit/sd/switch/ff7-recomp-nx/ff7-recomp-nx.nro` (v2.0.10-180-g6c69616), at
+  `/switch/ff7-recomp-nx/ff7-recomp-nx.nro` over FTP, and Zak reboots the console. If FTP is not up, Zak reboots
+  first (try 4's breakage cleared with a reboot), then Claude restores the NRO.
 - **Log lines Claude reads (nx.log, exact text; `<...>` is a value):**
-  - `nx: launcher A/B: rotation start <n> of 'base,legacy' (2 variants): variant '<base|legacy>'`;
-  - base only: `nx: launcher exit: SDL_Quit done; focus handling mode SuspendHomeSleep (rc 0x<rc>), wireless
-    priority Default (rc 0x<rc>), swap interval 1, the 120 Hz request withdrawn (rc 0x<rc>)`;
-  - both variants, one of:
-    - `nx: launcher exit: heap leases: none in the arena [0x<a>, 0x<b>)`;
-    - `nx: launcher exit: heap leases: <n> block(s) of a lease kind, <k> lent or IPC-mapped (<kb> KB), ...`;
-    - `nx: launcher exit: heap leases: STILL LENT after <ms> ms ...`;
-  - the blocks behind them: `nx: launcher exit: heap block 0x<addr> +0x<size> (<kb> KB): <lent|ipc|device|perm>
-    (type ... attr ... perm ..., ipc refs <n>, device refs <n>)`;
-  - after a crash, at the next start: `nx: FAILED RELAUNCH: ...` and the `nx: error report <k>/<n>: ...` lines (try
-    4's read-back is kept);
-  - a good Play: `nx: relaunched in <n> ms (next load: play)`.
+  - start: `nx: launcher A/B (env.txt): FF7NX_LAUNCHER_UI=brls FF7NX_L_EXITLOCK=1 FF7NX_L_CONVERGE=1
+    FF7NX_L_FAILSAFE=1: the default` (run B: `FF7NX_L_FAILSAFE=0` and no `: the default`);
+  - the watch, at start and after the keyboard: `nx: launcher: lease watch: <socket|audren|swkbd> holds 0x<addr>
+    +0x<size> (<kb> KB): the Play check waits for it`. Expected: one `socket` line at each start, one `audren` line
+    at the first sound; a `swkbd` line only if the keyboard's memory was still lent once it closed;
+  - Play (run A): `nx: launcher: Play`, `nx: launcher services: socket closed at Play (the rest close after
+    borealis)`, then one of:
+    - `nx: launcher: Play check: <n> watched lease(s), <k> still held at first, all given back after <ms> ms (<p>
+      pass(es))`: Play goes ahead;
+    - `nx: launcher: Play check: no service was seen taking heap (...)`: Play goes ahead;
+    - `nx: launcher: Play check: STILL HELD after <ms> ms ...: <k> of <n> watched lease(s), <kb> KB; the first:
+      <what> 0x<addr> +0x<size>`, then `nx: launcher: FAIL-SAFE at Play (dialog-and-stay): ...`: the dialog;
+  - a later Play in the same launcher start: `nx: launcher: Play refused: the fail-safe stopped a Play earlier in this
+    launcher start`;
+  - after the teardown (both runs): `nx: launcher exit: heap leases: ...` as in round 5, now ending in `; thread stacks
+    left out: <kb> KB (<n> block(s) only stacks)` when there were any, and the `heap block` lines;
+  - run A, still lent after the teardown: `nx: launcher exit: FAIL-SAFE after the teardown: <n> block(s) still lent:
+    no next load and no return to hbmenu ...`, any `nx: launcher exit: FAIL-SAFE: <n> block(s) still lent after <s>
+    s (was <m>) ...` while it waits, then at HOME -> Close `nx: launcher exit: FAIL-SAFE: the system asked the program
+    to exit after <s> s ...` and `nx: exit to hbmenu: no next load`;
+  - run B, still lent: `nx: launcher exit: <n> block(s) still lent; exit to play goes ahead (FF7NX_L_FAILSAFE=0)`;
+  - a good Play: `nx: next load: envSetNextLoad(...) rc 0x0`, then at the game's start `nx: relaunched in <n> ms
+    (next load: play)`;
+  - after a crash, at the next start: `nx: FAILED RELAUNCH: ...` and the `nx: error report <k>/<n>: ...` lines.
 - **What decides it:**
-  - `base` never crashes and `legacy` does: the fix is confirmed (8 interrupted Plays each).
-  - A crash comes right after a launcher whose exit logged a lent block, or STILL LENT: the lease hypothesis is
-    confirmed, whatever the variant.
-  - `base` crashes with "heap leases: none": the convergence is not enough. Try 6 rotates the remaining launcher-only
-    state one item at a time (sockets not opened, the system-button thread off, no PadPointer).
-- **Files Claude fetches:** `logs/nx.log`, `logs/crash.txt`, `logs/launcher.log`, `logs/ab_rotate.txt`,
-  `logs/nextload.txt` if present.
+  - Run A has no crash in 16 interrupted Plays (dialogs and black screens allowed, each with its log lines): the
+    fail-safe holds. If run B then crashes, the leases were the cause.
+  - A dialog or a black screen comes with the block that was held: that block names the service (socket, audren,
+    swkbd, or after the teardown its address and size). That is the next fix's target.
+  - Run A crashes with a clean Play check and clean heap leases: the leases are not the (only) cause; theory 1b
+    (applet, display or hid state) is next, and the launcher -> hbmenu -> Play route becomes the fallback to discuss.
+  - Every Play in run A gets the dialog: the watch is catching something that is never given back while borealis is
+    up (a false alarm). Run B's lines and the watched block's address say which; FF7NX_L_FAILSAFE=0 is the way round
+    until it is fixed.
+- **Files Claude fetches:** `logs/nx.log`, `logs/crash.txt`, `logs/launcher.log`, `logs/nextload.txt` if present.
 
 ### Q-M4b-3 try 4: launcher -> Play dies before the game's first log line (diagnostic build)
 
