@@ -42,8 +42,10 @@ namespace {
 // convergence before exit the default (converge_before_exit, nx_launcher_heap_leases); FF7NX_L_CONVERGE=0 is the
 // control that leaves try 3's exit as it was. Fix round 6 added the Play fail-safe (play_is_safe, finish);
 // FF7NX_L_FAILSAFE=0 is its control. Nothing here runs after exit()'s atexit handlers.
-// FF7NX_L_SETTLE_MS's default: Play after a focus change (a library applet's return, HOME and back) waits 3 s
-constexpr unsigned SETTLE_MS_DEFAULT = 3000;
+// FF7NX_L_SETTLE_MS's default: 0, no wait (round 8). Round 7 had Play wait 3 s after a focus change (a library applet's
+// return, HOME and back); console arm K measured it useless: the crashes came 3-8 s after the keyboard had returned.
+// FF7NX_L_SETTLE_MS=<ms> brings the wait back.
+constexpr unsigned SETTLE_MS_DEFAULT = 0;
 
 struct LauncherAB {
     bool stub = false;       // FF7NX_LAUNCHER_UI=stub: M4a's console page, no borealis, no services (the control)
@@ -60,6 +62,11 @@ struct LauncherAB {
                                               // long (and no library applet is open), Fix B; 0 is the control
     bool drain = true;         // FF7NX_L_DRAIN=0: finish() does not pump the applet messages before exit() (Fix B's
                                // second half); its focus line and the nextload.txt numbers are written all the same
+    // M4b Task 2 round 8 (Q-M4b-3 try 7, q-m4b-3-sdl-borealis-investigation.md Fix 1a): SDL3's SWITCH_VideoInit sets the
+    // application focus handling mode SuspendHomeSleepNotify, and a focus loss in that mode can kill the NEXT NRO loaded
+    // into the process before its main. FF7NX_L_FOCUSMODE=default (the default): the launcher sets SuspendHomeSleep (the
+    // stub launcher's clean mode) right after borealis' createWindow; sdl: it leaves the mode as SDL set it (the control)
+    bool focus_sdl = false;
 };
 
 bool env_is(const char* name, const char* value)
@@ -113,8 +120,8 @@ bool rotate_ab(LauncherAB& ab)
     return true;
 }
 
-// Round 7's switches (LauncherAB): FF7NX_L_KBD, FF7NX_L_SETTLE_MS, FF7NX_L_DRAIN. An unknown value is logged and the
-// default kept.
+// Round 7's switches (LauncherAB): FF7NX_L_KBD, FF7NX_L_SETTLE_MS, FF7NX_L_DRAIN; round 8's: FF7NX_L_FOCUSMODE. An
+// unknown value is logged and the default kept.
 void read_round7(LauncherAB& ab)
 {
     if (const char* k = std::getenv("FF7NX_L_KBD")) {
@@ -129,7 +136,16 @@ void read_round7(LauncherAB& ab)
         else nx_logf("nx: launcher A/B: FF7NX_L_SETTLE_MS='%s' not understood (0 to 60000): %u", v, ab.settle_ms);
     }
     ab.drain = !env_is("FF7NX_L_DRAIN", "0");
+    if (const char* f = std::getenv("FF7NX_L_FOCUSMODE")) {
+        if (!std::strcmp(f, "sdl")) ab.focus_sdl = true;
+        else if (std::strcmp(f, "default"))
+            nx_logf("nx: launcher A/B: FF7NX_L_FOCUSMODE='%s' not known (default or sdl): default", f);
+    }
 }
+
+// FF7NX_L_SYSBTN_CLEAR (borealis' nx-0003, Fix C): read inside borealis; the launcher reads it only to show it in
+// log_ab's line. Round 8: off unless it is "1" (on the console the clear swallowed HOME).
+bool sysbtn_clear_on() { return env_is("FF7NX_L_SYSBTN_CLEAR", "1"); }
 
 LauncherAB read_ab()
 {
@@ -147,11 +163,13 @@ LauncherAB read_ab()
 void log_ab(const LauncherAB& ab)
 {
     const bool def = !ab.stub && ab.exit_lock && ab.converge && ab.failsafe && !ab.kbd_system &&
-                     ab.settle_ms == SETTLE_MS_DEFAULT && ab.drain;
+                     ab.settle_ms == SETTLE_MS_DEFAULT && ab.drain && !ab.focus_sdl && !sysbtn_clear_on();
     nx_logf("nx: launcher A/B (env.txt): FF7NX_LAUNCHER_UI=%s FF7NX_L_EXITLOCK=%d FF7NX_L_CONVERGE=%d "
-            "FF7NX_L_FAILSAFE=%d FF7NX_L_KBD=%s FF7NX_L_SETTLE_MS=%u FF7NX_L_DRAIN=%d%s", ab.stub ? "stub" : "brls",
+            "FF7NX_L_FAILSAFE=%d FF7NX_L_KBD=%s FF7NX_L_SETTLE_MS=%u FF7NX_L_DRAIN=%d "
+            "FF7NX_L_FOCUSMODE=%s FF7NX_L_SYSBTN_CLEAR=%d%s", ab.stub ? "stub" : "brls",
             ab.exit_lock ? 1 : 0, ab.converge ? 1 : 0, ab.failsafe ? 1 : 0, ab.kbd_system ? "system" : "picker",
-            ab.settle_ms, ab.drain ? 1 : 0, def ? ": the default" : "");
+            ab.settle_ms, ab.drain ? 1 : 0, ab.focus_sdl ? "sdl" : "default", sysbtn_clear_on() ? 1 : 0,
+            def ? ": the default" : "");
 }
 
 // borealis', SDL's and Mesa's own output (stdout/stderr) in launcher mode: logs/launcher.log, made new at each launcher
@@ -259,6 +277,10 @@ unsigned g_focus_changes = 0;      // events whose state differed from the one b
 u64 g_focus_change_tick = 0;       // the last change's tick (0: none since the start)
 unsigned g_outoffocus_seen = 0;    // changes to OutOfFocus
 unsigned g_background_seen = 0;    // changes to Background (HOME, sleep)
+// Round 8: every applet hook type the focus hook is called with (the census), shown in the focus timeline line. The hook
+// runs on the main thread only (appletMainLoop's, libnx's wait in a library applet, finish()'s drain), so plain counters
+unsigned g_hook_focus = 0, g_hook_resume = 0, g_hook_opmode = 0, g_hook_perfmode = 0, g_hook_other = 0;
+bool g_borealis_exited = false;    // mainLoop returned false: borealis' own exit ran (finish's drain needs it, round 8)
 unsigned g_la_shown = 0;           // library applets the launcher showed (the system keyboard, FF7NX_L_KBD=system)
 u64 g_la_return_tick = 0;          // when the last one returned (libnx's wait may coalesce its focus messages: P16)
 u64 g_start_tick = 0;              // the launcher's start (the hooks' install)
@@ -292,7 +314,21 @@ void record_focus(int st)
 
 void on_focus_hook(AppletHookType hook, void*)
 {
-    if (hook == AppletHookType_OnFocusState) record_focus((int)appletGetFocusState());
+    switch (hook) {
+    case AppletHookType_OnFocusState:
+        g_hook_focus++;
+        record_focus((int)appletGetFocusState());
+        break;
+    case AppletHookType_OnResume:
+        // round 8 (review minor 7): a suspend may coalesce the focus messages so that HOME leaves no change; a resume
+        // is a change for the gate and the timeline all the same
+        g_hook_resume++;
+        g_focus_change_tick = armGetSystemTick();
+        break;
+    case AppletHookType_OnOperationMode: g_hook_opmode++; break;
+    case AppletHookType_OnPerformanceMode: g_hook_perfmode++; break;
+    default: g_hook_other++; break;   // exit request, capture button, album messages
+    }
 }
 
 // Every focus message recorded since the last call, one nx.log line each (main thread).
@@ -326,7 +362,7 @@ void log_focus_timeline(u64 now)
 {
     flush_focus_log();
     char last[96], la[96];
-    if (g_focus_changes)
+    if (g_focus_change_tick)
         std::snprintf(last, sizeof last, "last %s %llu ms before Play", focus_name(g_focus_state),
                       (unsigned long long)ticks_ms(now - g_focus_change_tick));
     else
@@ -336,8 +372,10 @@ void log_focus_timeline(u64 now)
                       (unsigned long long)ticks_ms(now - g_la_return_tick));
     else
         std::snprintf(la, sizeof la, "library applets shown %u", g_la_shown);
-    nx_logf("nx: launcher: focus timeline: %u change(s); %s; %s; OutOfFocus seen %u; Background (HOME) seen %u",
-            g_focus_changes, last, la, g_outoffocus_seen, g_background_seen);
+    nx_logf("nx: launcher: focus timeline: %u change(s); %s; %s; OutOfFocus seen %u; Background (HOME) seen %u; hooks: "
+            "focus %u, resume %u, operation-mode %u, performance-mode %u, other %u", g_focus_changes, last, la,
+            g_outoffocus_seen, g_background_seen, g_hook_focus, g_hook_resume, g_hook_opmode, g_hook_perfmode,
+            g_hook_other);
 }
 
 nx_settle play_settle_now(unsigned* left)
@@ -687,7 +725,10 @@ void settle_before_exit(const LauncherAB& ab)
     bool exit_req = false;
     char types[192] = "";
     size_t at = 0;
-    if (ab.drain) {
+    // Round 8 (review minor 4): pump only after borealis' own exit has run. On its failure paths SwitchPlatform may
+    // still be alive, with its hook in libnx's list; a drained message would then reach a half torn-down borealis.
+    const bool pump = ab.drain && g_borealis_exited;
+    if (pump) {
         for (;;) {
             u32 m = 0;
             while (!exit_req && R_SUCCEEDED(appletGetMessage(&m))) {
@@ -717,8 +758,10 @@ void settle_before_exit(const LauncherAB& ab)
     nx_logf("nx: launcher exit: before exit(): focus %s held %llu ms, %u applet message(s) drained (%s), operation mode "
             "%d, exit request %d (%s, %llu ms)", focus_name(focus), held, msgs, msgs ? types : "none",
             (int)appletGetOperationMode(), g_exit_requested.load() ? 1 : 0,
-            ab.drain ? "drained" : "FF7NX_L_DRAIN=0: not drained", (unsigned long long)ticks_ms(now - t0));
-    nx_exit_set_nextload_note(g_la_shown, focus == AppletFocusState_InFocus ? held : 0, msgs);
+            !ab.drain ? "FF7NX_L_DRAIN=0: not drained" : pump ? "drained" : "not drained: borealis did not exit normally",
+            (unsigned long long)ticks_ms(now - t0));
+    nx_exit_set_nextload_note(g_la_shown, focus == AppletFocusState_InFocus ? held : 0, msgs,
+                              ab.focus_sdl ? "sdl" : "default");   // memory only: the arm named in a FAILED RELAUNCH line
 }
 
 // The end of every borealis path, before nx_main's exit: the convergence, the services closed, then the wait for
@@ -784,6 +827,8 @@ nx_next run_borealis(const LauncherAB& ab)
     g_exit_hooked = true;
     g_start_tick = armGetSystemTick();   // round 7: the focus timeline (on_focus_hook), unhooked with the exit hook
     g_focus_state = (int)appletGetFocusState();
+    // No toggle: a memory-only list node (no IPC), the focus timeline's and the census's source; the things that depend on
+    // it have switches (FF7NX_L_SETTLE_MS=0, FF7NX_L_DRAIN=0)
     appletHook(&g_focus_hook, on_focus_hook, nullptr);
     g_focus_hooked = true;
     nx_logf("nx: launcher: focus at the start: %s; Type uses %s; Play settles %u ms after a focus change",
@@ -798,6 +843,15 @@ nx_next run_borealis(const LauncherAB& ab)
         brls::Application::getExitEvent()->subscribe([]() { g_stage = Stage::Exiting; });
         brls::Application::createWindow("FF7 Recomp NX");
         g_stage = Stage::Window;
+        // Round 8 (Q-M4b-3 try 7): createWindow has run SDL's SWITCH_VideoInit (SuspendHomeSleepNotify) after borealis'
+        // SwitchPlatform (NoSuspend). FF7NX_L_FOCUSMODE=sdl keeps that; the default is libnx's own SuspendHomeSleep.
+        // One public libnx call on the main thread, before any focus can be lost; nothing in the exit path.
+        if (ab.focus_sdl) {
+            nx_logf("nx: launcher: focus mode left as SDL set it (SuspendHomeSleepNotify)");
+        } else {
+            const Result rc = appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleep);
+            nx_logf("nx: launcher: focus mode SuspendHomeSleep after createWindow rc 0x%x", (unsigned)rc);
+        }
         nx_logf("nx: launcher: borealis up (%ux%u)", brls::Application::windowWidth, brls::Application::windowHeight);
         nx_heap_log_usage();
         install_menu_sounds();
@@ -850,6 +904,7 @@ nx_next run_borealis(const LauncherAB& ab)
     }
     // mainLoop returned false: borealis has run Application::exit (its activities, worker threads and platform:
     // Vulkan and the window) before returning
+    g_borealis_exited = true;
     if (!g_chosen) nx_logf("nx: launcher: the system asked the program to exit");
     else if (g_choice == NX_NEXT_NONE) nx_logf("nx: launcher: Exit");
     return finish(ab, g_choice);

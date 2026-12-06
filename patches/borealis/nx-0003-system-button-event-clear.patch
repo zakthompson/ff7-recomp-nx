@@ -17,13 +17,13 @@ index 0ed40d13..7d3ac626 100644
 +// nx-0003 (ff7-recomp-nx, Q-M4b-3 Fix C): the system-button events are acquired with autoclear off, and the early
 +// returns below (no override mode, no half-Joy-Con claim) left them signalled, so after the first HOME or Capture press
 +// this priority-0x20 thread woke at once on every wait until the process ended. An event nobody claims is now cleared
-+// before the return. FF7NX_L_SYSBTN_CLEAR=0 (env.txt) keeps the old returns, as the control.
++// before the return. Round 8: OFF unless FF7NX_L_SYSBTN_CLEAR=1 (env.txt): on the console it swallowed HOME.
 +static bool clearUnclaimedSystemButtonEvents()
 +{
 +    static const bool on = []
 +    {
 +        const char* v = std::getenv("FF7NX_L_SYSBTN_CLEAR");
-+        return !(v && v[0] == '0' && v[1] == 0);
++        return v && v[0] == '1' && v[1] == 0;
 +    }();
 +    return on;
 +}

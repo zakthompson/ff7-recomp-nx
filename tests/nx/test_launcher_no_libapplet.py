@@ -11,7 +11,7 @@ Source checks (pytest, tools/nx_check.sh):
     (getImeManager), called once, in the Type row's branch after `if (!g_ab.kbd_system) return type_with_picker(...)`;
     no other launcher source calls swkbd*, libapplet*, appletCreateLibraryApplet, openForText or getImeManager;
   - the picker is the default (FF7NX_L_KBD=system the only way to the keyboard), the gate's and the drain's switches
-    are there (FF7NX_L_SETTLE_MS default 3000, FF7NX_L_DRAIN=0);
+    are there (FF7NX_L_SETTLE_MS default 0 since round 8, FF7NX_L_DRAIN=0);
   - finish() drains before its decision, and the drain calls no exit, svcExitProcess, envSetNextLoad or exit lock;
   - nextload.txt's focus numbers go through nx_exit.c's one existing write.
 
@@ -97,7 +97,10 @@ def test_system_keyboard_only_behind_the_switch():
     assert 'std::getenv("FF7NX_L_KBD")' in rd and '!std::strcmp(k, "system")) ab.kbd_system = true;' in rd, \
         "FF7NX_L_KBD=system must be the only way to the system keyboard"
     assert 'std::getenv("FF7NX_L_SETTLE_MS")' in rd and 'ab.drain = !env_is("FF7NX_L_DRAIN", "0");' in rd
-    assert "constexpr unsigned SETTLE_MS_DEFAULT = 3000;" in code
+    assert "constexpr unsigned SETTLE_MS_DEFAULT = 0;" in code, "round 8: the settle wait is off by default"
+    assert 'std::getenv("FF7NX_L_FOCUSMODE")' in rd and 'ab.focus_sdl = true;' in rd and 'bool focus_sdl = false;' in code, \
+        "round 8: FF7NX_L_FOCUSMODE=sdl is the only way to leave SDL's mode"
+    assert 'env_is("FF7NX_L_SYSBTN_CLEAR", "1")' in code, "log_ab shows the (off by default) borealis clear switch"
     assert "read_round7(ab);" in squash(body_of(code, code.index("LauncherAB read_ab()"))), \
         "round 7's switches must be read with FF7NX_L_ROTATE too"
 
@@ -128,7 +131,7 @@ def test_play_gate_and_drain():
                                    "nx_failsafe_action(NX_FS_AFTER_TEARDOWN")]
     assert -1 not in order and order == sorted(order), f"finish() must drain before its decision: {fin}"
     drain = squash(strip_strings(body_of(code, code.index("void settle_before_exit(const LauncherAB& ab)"))))
-    for call in ("if (ab.drain) {", "appletGetMessage(&m)", "appletProcessMessage(m)", "svcSleepThread(",
+    for call in ("if (pump) {", "ab.drain && g_borealis_exited", "appletGetMessage(&m)", "appletProcessMessage(m)", "svcSleepThread(",
                  "g_exit_requested.store(true);", "nx_exit_set_nextload_note("):
         assert call in drain, f"settle_before_exit lacks {call}"
     for bad in ("exit(", "svcExitProcess", "envSetNextLoad", "appletUnlockExit", "appletLockExit", "nx_exit_request_next"):
@@ -136,7 +139,9 @@ def test_play_gate_and_drain():
     unhook = squash(body_of(code, code.index("void unhook_exit_request()")))
     assert "appletUnhook(&g_focus_hook);" in unhook, "the focus hook leaves libnx's list with the exit hook"
     hook = squash(body_of(code, code.index("void on_focus_hook(AppletHookType hook, void*)")))
-    assert hook == "if (hook == AppletHookType_OnFocusState) record_focus((int)appletGetFocusState());", hook
+    assert "record_focus((int)appletGetFocusState());" in hook and "g_focus_change_tick = armGetSystemTick();" in hook, hook
+    for bad in ("nx_logf", "exit(", "appletGetMessage", "appletSetFocusHandlingMode"):
+        assert bad not in hook, f"the hook only counts and records: {bad}"
     rec = squash(strip_strings(body_of(code, code.index("void record_focus(int st)"))))
     assert "nx_logf" not in rec, "the hook only records; the main loop logs"
 
@@ -146,8 +151,9 @@ def test_nextload_note_rides_the_existing_write():
     assert ex.count("fopen(NX_NEXTLOAD_PATH") == 1, "nextload.txt has one write"
     snl = squash(body_of(ex, ex.index("static void set_next_load(nx_next t)")))
     assert "nx_nextload_format_note(file, sizeof file," in snl and "g_note_set ? &g_note : NULL" in snl
-    setter = squash(body_of(ex, ex.index("void nx_exit_set_nextload_note(unsigned la, uint64_t focus_ms, unsigned msgs)")))
-    assert setter == "g_note.la = la; g_note.focus_ms = focus_ms; g_note.msgs = msgs; g_note_set = 1;", setter
+    setter = squash(body_of(ex, ex.index("void nx_exit_set_nextload_note(unsigned la, uint64_t focus_ms, unsigned msgs, const char *fm)")))
+    assert setter == ('g_note.la = la; g_note.focus_ms = focus_ms; g_note.msgs = msgs; '
+                      'snprintf(g_note.fm, sizeof g_note.fm, "%s", fm ? fm : ""); g_note_set = 1;'), setter
 
 
 # ---- ELF checks ----
@@ -161,6 +167,10 @@ ALLOWED_CALLERS = ("_ZN12_GLOBAL__N_115system_keyboardEv", "_ZN12_GLOBAL__N_1L15
 ALLOWED_CALLEE = "_ZN4brls11Application13getImeManagerEv"
 APPLET_PUMP = re.compile(r"^(appletGetMessage|appletProcessMessage|appletMainLoop|appletGetFocusState)$")
 EXIT_ROOTS = ("__libnx_exit", "__appExit", "exit", "__wrap_exit", "_exit", "__wrap__exit")
+# The atexit handlers are reached through function pointers, which the walk does not follow: they are roots of their own
+# (round 8, review minor 6). A name missing from the ELF (inlined, or not in this build) is skipped.
+ATEXIT_ROOTS = ("release_at_exit", "heap_restore_at_exit", "nx_log_close", "ff7_audio_out_close",
+                "nx_exit_before_release", "nx_exit_decide_at_log_close")
 STOP = re.compile(r"(^_Unwind_|^__cxa_(throw|rethrow|bad_|pure_virtual|deleted_virtual|call_unexpected)"
                   r"|^_ZSt\d+__throw_|^_ZSt9terminatev$|^_ZN10__cxxabiv1|^__assert_func$|^__stack_chk_fail$)")
 LAUNCHER_OBJ = re.compile(r"(/src/launcher/|libff7_launcher_core\.a\()")
@@ -333,7 +343,7 @@ def check_elf(elf, map_path):
     for fn in sorted(pumpers):
         if not launcher[fn].endswith("nx_launcher_brls.o"):
             fails.append(f"{funcs[fn][1]} ({os.path.basename(launcher[fn])}) pumps the applet outside nx_launcher_brls.o")
-    seen, queue = set(), [by_name[n] for n in EXIT_ROOTS if n in by_name and by_name[n] in funcs]
+    seen, queue = set(), [by_name[n] for n in EXIT_ROOTS + ATEXIT_ROOTS if n in by_name and by_name[n] in funcs]
     roots = len(queue)
     while queue:
         fn = queue.pop()
@@ -344,7 +354,7 @@ def check_elf(elf, map_path):
             continue
         queue.extend(callees(fn))
     for fn in sorted(pumpers & seen):
-        fails.append(f"{funcs[fn][1]} pumps the applet and is reached from the exit path ({', '.join(EXIT_ROOTS)})")
+        fails.append(f"{funcs[fn][1]} pumps the applet and is reached from the exit path ({', '.join(EXIT_ROOTS + ATEXIT_ROOTS)})")
 
     if fails:
         for f in fails:
