@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""test_launcher_no_libapplet.py - the launcher shows no library applet (M4b Task 2 round 7, Q-M4b-3 Fix A and B).
+
+Q-M4b-3: Play from the launcher killed the process, intermittently, after the system keyboard (swkbd, a library
+applet) had been shown: 7 of 16 Plays against 0 of 8 without one (q-m4b-3-focus-investigation.md). Fix A types text
+with the D-pad picker (ui/nx_char_picker.cpp) instead; the system keyboard stays only behind FF7NX_L_KBD=system, the
+console's control arm. Fix B pumps the queued applet messages in finish(), before nx_main's exit().
+
+Source checks (pytest, tools/nx_check.sh):
+  - the launcher's sources name the system keyboard in one place only: nx_launcher_brls.cpp's system_keyboard()
+    (getImeManager), called once, in the Type row's branch after `if (!g_ab.kbd_system) return type_with_picker(...)`;
+    no other launcher source calls swkbd*, libapplet*, appletCreateLibraryApplet, openForText or getImeManager;
+  - the picker is the default (FF7NX_L_KBD=system the only way to the keyboard), the gate's and the drain's switches
+    are there (FF7NX_L_SETTLE_MS default 3000, FF7NX_L_DRAIN=0);
+  - finish() drains before its decision, and the drain calls no exit, svcExitProcess, envSetNextLoad or exit lock;
+  - nextload.txt's focus numbers go through nx_exit.c's one existing write.
+
+ELF checks (tools/nx/build_switch2.sh, on the linked game NRO, with its link map beside it):
+  python3 -I tests/nx/test_launcher_no_libapplet.py <elf> [<map>]
+  - no function from a launcher object (src/launcher/*, libff7_launcher_core.a) calls swkbdShow, swkbdCreate,
+    swkbdInline*, appletCreateLibraryApplet, libappletLaunch, libappletStart, SwitchImeManager::openForText or
+    Application::getImeManager, except getImeManager in (anonymous namespace)::system_keyboard();
+  - following direct calls (BL and B; linker veneers resolved) from every launcher function but system_keyboard(), no
+    path reaches swkbdShow, appletCreateLibraryApplet, libappletLaunch or SwitchImeManager::openForText (virtual calls,
+    BLR, are not followed: openForText itself is one, which is why getImeManager is the call that counts);
+  - the launcher functions that call appletGetMessage, appletProcessMessage, appletMainLoop or appletGetFocusState are
+    in nx_launcher_brls.o only, and none is reached by direct calls from __libnx_exit, __appExit or exit.
+Exit 0: all hold; 1: a finding (printed); 2: the ELF, the map or nm could not be read.
+"""
+import bisect
+import os
+import re
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BRLS = ROOT / "src/launcher/nx_launcher_brls.cpp"
+
+LIBAPPLET_CALLS = ("swkbdShow", "swkbdCreate", "swkbdInline", "appletCreateLibraryApplet", "libappletLaunch",
+                   "libappletStart", "openForText", "getImeManager", "errorApplicationShow", "webPageShow")
+
+
+def strip_comments(text):
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    return re.sub(r"//[^\n]*", " ", text)
+
+
+def strip_strings(text):
+    return re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
+
+
+def body_of(text, start):
+    i = text.index("{", start)
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] == "{":
+            depth += 1
+        elif text[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[i + 1:j]
+    raise AssertionError("unbalanced braces")
+
+
+def squash(text):
+    return " ".join(text.split())
+
+
+def launcher_sources():
+    for p in sorted((ROOT / "src/launcher").rglob("*")):
+        if p.suffix in (".c", ".cpp", ".h", ".hpp") and p.is_file():
+            yield p
+
+
+# ---- source checks ----
+
+def test_only_system_keyboard_names_the_ime():
+    code = strip_strings(strip_comments(BRLS.read_text()))
+    assert code.count("getImeManager") == 1, "getImeManager must be named once, in system_keyboard()"
+    sk = squash(body_of(code, code.index("brls::ImeManager* system_keyboard()")))
+    assert "brls::Application::getImeManager()" in sk, f"system_keyboard() must hold the getImeManager call: {sk}"
+    assert len(re.findall(r"\bsystem_keyboard\(\)", code)) == 2, "system_keyboard() is defined once and called once"
+    assert code.count("openForText(") == 1, "openForText is called once, on system_keyboard()'s result"
+    assert "system_keyboard()->openForText(" in code
+
+
+def test_system_keyboard_only_behind_the_switch():
+    code = strip_comments(BRLS.read_text())
+    lam = squash(body_of(code, code.index('auto* type = view<brls::DetailCell>(this, "spike/type");')))
+    gate = "if (!g_ab.kbd_system) return type_with_picker(type);"
+    assert lam.startswith(gate), f"the Type row must take the picker unless FF7NX_L_KBD=system: {lam[:120]}"
+    assert lam.index(gate) < lam.index("system_keyboard()->openForText("), "the keyboard only past the switch"
+    assert re.search(r"bool kbd_system = false;", code), "the picker must be the default"
+    rd = squash(body_of(code, code.index("void read_round7(LauncherAB& ab)")))
+    assert 'std::getenv("FF7NX_L_KBD")' in rd and '!std::strcmp(k, "system")) ab.kbd_system = true;' in rd, \
+        "FF7NX_L_KBD=system must be the only way to the system keyboard"
+    assert 'std::getenv("FF7NX_L_SETTLE_MS")' in rd and 'ab.drain = !env_is("FF7NX_L_DRAIN", "0");' in rd
+    assert "constexpr unsigned SETTLE_MS_DEFAULT = 3000;" in code
+    assert "read_round7(ab);" in squash(body_of(code, code.index("LauncherAB read_ab()"))), \
+        "round 7's switches must be read with FF7NX_L_ROTATE too"
+
+
+def test_no_other_launcher_source_shows_a_library_applet():
+    bad = []
+    for p in launcher_sources():
+        if p == BRLS:
+            continue
+        code = strip_strings(strip_comments(p.read_text(errors="replace")))
+        for name in LIBAPPLET_CALLS:
+            if re.search(r"\b" + name + r"\w*\s*\(", code):
+                bad.append(f"{p.relative_to(ROOT)}: {name}")
+    assert not bad, "a launcher source calls a library applet:\n" + "\n".join(bad)
+    picker = strip_comments((ROOT / "src/launcher/ui/nx_char_picker.cpp").read_text())
+    assert "brls::SelectorCell" in picker and "picker_text(" in picker, "the picker is SelectorCells (Dropdowns)"
+
+
+def test_play_gate_and_drain():
+    code = strip_comments(BRLS.read_text())
+    click = squash(body_of(code, code.index('g_play_row->registerClickAction([](brls::View*) {')))
+    i_gate, i_safe = click.find("if (!play_gate_go()) return true;"), click.find("if (play_is_safe()) choose(NX_NEXT_PLAY);")
+    assert -1 < i_gate < i_safe, f"Play must pass the settle gate before the fail-safe: {click}"
+    gate = squash(body_of(code, code.index("nx_settle play_settle_now(unsigned* left)")))
+    assert "nx_play_settle(" in gate and "g_swkbd_open ? 1 : 0, g_ab.settle_ms, left)" in gate
+    fin = squash(body_of(code, code.index("nx_next finish(const LauncherAB& ab, nx_next next)")))
+    order = [fin.find(s) for s in ("nx_launcher_heap_leases(", "settle_before_exit(ab);", "g_exit_requested.load()",
+                                   "nx_failsafe_action(NX_FS_AFTER_TEARDOWN")]
+    assert -1 not in order and order == sorted(order), f"finish() must drain before its decision: {fin}"
+    drain = squash(strip_strings(body_of(code, code.index("void settle_before_exit(const LauncherAB& ab)"))))
+    for call in ("if (ab.drain) {", "appletGetMessage(&m)", "appletProcessMessage(m)", "svcSleepThread(",
+                 "g_exit_requested.store(true);", "nx_exit_set_nextload_note("):
+        assert call in drain, f"settle_before_exit lacks {call}"
+    for bad in ("exit(", "svcExitProcess", "envSetNextLoad", "appletUnlockExit", "appletLockExit", "nx_exit_request_next"):
+        assert bad not in drain, f"the drain must not call {bad}"
+    unhook = squash(body_of(code, code.index("void unhook_exit_request()")))
+    assert "appletUnhook(&g_focus_hook);" in unhook, "the focus hook leaves libnx's list with the exit hook"
+    hook = squash(body_of(code, code.index("void on_focus_hook(AppletHookType hook, void*)")))
+    assert hook == "if (hook == AppletHookType_OnFocusState) record_focus((int)appletGetFocusState());", hook
+    rec = squash(strip_strings(body_of(code, code.index("void record_focus(int st)"))))
+    assert "nx_logf" not in rec, "the hook only records; the main loop logs"
+
+
+def test_nextload_note_rides_the_existing_write():
+    ex = strip_comments((ROOT / "src/nx/nx_exit.c").read_text())
+    assert ex.count("fopen(NX_NEXTLOAD_PATH") == 1, "nextload.txt has one write"
+    snl = squash(body_of(ex, ex.index("static void set_next_load(nx_next t)")))
+    assert "nx_nextload_format_note(file, sizeof file," in snl and "g_note_set ? &g_note : NULL" in snl
+    setter = squash(body_of(ex, ex.index("void nx_exit_set_nextload_note(unsigned la, uint64_t focus_ms, unsigned msgs)")))
+    assert setter == "g_note.la = la; g_note.focus_ms = focus_ms; g_note.msgs = msgs; g_note_set = 1;", setter
+
+
+# ---- ELF checks ----
+
+FORBIDDEN = re.compile(r"^(swkbdShow|swkbdCreate|swkbdInline\w*|appletCreateLibraryApplet|libappletLaunch|libappletStart"
+                       r"|_ZN4brls16SwitchImeManager11openForText\w*|_ZN4brls11Application13getImeManagerEv)$")
+REACH_FORBIDDEN = re.compile(r"^(swkbdShow|appletCreateLibraryApplet|libappletLaunch"
+                             r"|_ZN4brls16SwitchImeManager11openForText\w*)$")
+# (anonymous namespace)::system_keyboard(); GCC marks the internal-linkage name with L (_ZN12_GLOBAL__N_1L15...)
+ALLOWED_CALLERS = ("_ZN12_GLOBAL__N_115system_keyboardEv", "_ZN12_GLOBAL__N_1L15system_keyboardEv")
+ALLOWED_CALLEE = "_ZN4brls11Application13getImeManagerEv"
+APPLET_PUMP = re.compile(r"^(appletGetMessage|appletProcessMessage|appletMainLoop|appletGetFocusState)$")
+EXIT_ROOTS = ("__libnx_exit", "__appExit", "exit", "__wrap_exit", "_exit", "__wrap__exit")
+STOP = re.compile(r"(^_Unwind_|^__cxa_(throw|rethrow|bad_|pure_virtual|deleted_virtual|call_unexpected)"
+                  r"|^_ZSt\d+__throw_|^_ZSt9terminatev$|^_ZN10__cxxabiv1|^__assert_func$|^__stack_chk_fail$)")
+LAUNCHER_OBJ = re.compile(r"(/src/launcher/|libff7_launcher_core\.a\()")
+
+
+def die(msg):
+    print(f"test_launcher_no_libapplet: {msg}")
+    sys.exit(2)
+
+
+def load_segments(path):
+    with open(path, "rb") as f:
+        head = f.read(64)
+        if head[:4] != b"\x7fELF" or head[4] != 2 or head[5] != 1:
+            die(f"{path}: not a little-endian ELF64")
+        e_phoff = struct.unpack_from("<Q", head, 0x20)[0]
+        e_phentsize, e_phnum = struct.unpack_from("<HH", head, 0x36)
+        loads = []
+        for i in range(e_phnum):
+            f.seek(e_phoff + i * e_phentsize)
+            p_type, _flags, p_offset, p_vaddr, _paddr, p_filesz = struct.unpack("<IIQQQQ", f.read(40))
+            if p_type == 1:
+                loads.append((p_vaddr, p_offset, p_filesz))
+    return loads
+
+
+def launcher_ranges(map_path):
+    """[(addr, size, object)] of the .text input sections from launcher objects, from the link map."""
+    out, pending = [], None
+    sec = re.compile(r"^ (\.text\S*)\s*$")
+    full = re.compile(r"^ (\.text\S*)?\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+(\S.*)$")
+    in_map = False
+    with open(map_path, errors="replace") as f:
+        for line in f:
+            if not in_map:
+                in_map = line.startswith("Linker script and memory map")
+                continue
+            m = sec.match(line)
+            if m:
+                pending = m.group(1)
+                continue
+            m = full.match(line)
+            if m and (m.group(1) or pending):
+                addr, size, obj = int(m.group(2), 16), int(m.group(3), 16), m.group(4).strip()
+                if size and addr and LAUNCHER_OBJ.search(obj):
+                    out.append((addr, size, obj))
+            pending = None
+    return out
+
+
+def check_elf(elf, map_path):
+    nm = os.path.join(os.environ.get("DEVKITPRO", "/opt/devkitpro"), "devkitA64/bin/aarch64-none-elf-nm")
+    if not os.path.isfile(elf):
+        die(f"no ELF at {elf}")
+    if not os.path.isfile(map_path):
+        die(f"no link map at {map_path}")
+    try:
+        out = subprocess.run([nm, "-S", "--defined-only", elf], check=True, capture_output=True, text=True).stdout
+    except (OSError, subprocess.CalledProcessError) as e:
+        die(f"{nm} failed: {e}")
+    funcs, by_name = {}, {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 4 or parts[2] not in "tTwW":
+            continue
+        start, size, name = int(parts[0], 16), int(parts[1], 16), parts[3]
+        if size and (start not in funcs or funcs[start][1].startswith("$")):
+            funcs[start] = (size, name)
+        by_name.setdefault(name, start)
+    starts = sorted(funcs)
+    loads = load_segments(elf)
+    fh = open(elf, "rb")
+
+    def holder(addr):
+        i = bisect.bisect_right(starts, addr) - 1
+        if i >= 0 and addr < starts[i] + funcs[starts[i]][0]:
+            return starts[i]
+        return None
+
+    def read(vaddr, size):
+        for base, off, filesz in loads:
+            if base <= vaddr and vaddr + size <= base + filesz:
+                fh.seek(off + vaddr - base)
+                return fh.read(size)
+        return None
+
+    callee_cache = {}
+
+    def callees(fn):
+        if fn in callee_cache:
+            return callee_cache[fn]
+        size = funcs[fn][0]
+        code = read(fn, size & ~3) or b""
+        res = []
+        for k, (insn,) in enumerate(struct.iter_unpack("<I", code)):
+            if insn & 0xFC000000 not in (0x94000000, 0x14000000):   # BL, B
+                continue
+            imm = insn & 0x03FFFFFF
+            if imm & 0x02000000:
+                imm -= 0x04000000
+            target = fn + 4 * k + 4 * imm
+            if fn <= target < fn + size:
+                continue
+            h = holder(target)
+            if h is None:
+                continue
+            m = re.match(r"^__(.+)_veneer$", funcs[h][1])
+            if m and m.group(1) in by_name and by_name[m.group(1)] in funcs:
+                h = by_name[m.group(1)]
+            res.append(h)
+        callee_cache[fn] = res
+        return res
+
+    ranges = launcher_ranges(map_path)
+    if not ranges:
+        die(f"{map_path}: no .text section from a launcher object (src/launcher, libff7_launcher_core.a)")
+    launcher = {}   # function start -> object
+    for addr, size, obj in ranges:
+        i = bisect.bisect_left(starts, addr)
+        while i < len(starts) and starts[i] < addr + size:
+            launcher[starts[i]] = obj
+            i += 1
+    fails = []
+
+    # 1. direct calls from launcher functions
+    allowed_seen = 0
+    for fn in sorted(launcher):
+        name = funcs[fn][1]
+        for c in callees(fn):
+            cname = funcs[c][1]
+            if not FORBIDDEN.match(cname):
+                continue
+            if name in ALLOWED_CALLERS and cname == ALLOWED_CALLEE:
+                allowed_seen += 1
+                continue
+            fails.append(f"{name} ({os.path.basename(launcher[fn])}) calls {cname}")
+    if not allowed_seen:
+        fails.append(f"{ALLOWED_CALLERS[0]} (the FF7NX_L_KBD=system branch) was not found calling {ALLOWED_CALLEE}: "
+                     "the check would not see the keyboard")
+
+    # 2. what launcher functions reach by direct calls (system_keyboard() left out)
+    parent = {}
+    queue = []
+    for fn in launcher:
+        if funcs[fn][1] not in ALLOWED_CALLERS:
+            parent[fn] = None
+            queue.append(fn)
+    reached_bad = []
+    while queue:
+        fn = queue.pop()
+        name = funcs[fn][1]
+        if REACH_FORBIDDEN.match(name):
+            reached_bad.append(fn)
+            continue
+        if STOP.search(name) or name in ALLOWED_CALLERS:
+            continue
+        for c in callees(fn):
+            if c not in parent:
+                parent[c] = fn
+                queue.append(c)
+    for fn in reached_bad:
+        chain = []
+        while fn is not None:
+            chain.append(funcs[fn][1])
+            fn = parent[fn]
+        fails.append("a launcher function reaches a library applet by direct calls: " + " <- ".join(chain))
+
+    # 3. the applet pump's callers in the launcher: nx_launcher_brls.o only, and not reached from the exit path
+    pumpers = {fn for fn in launcher if any(APPLET_PUMP.match(funcs[c][1]) for c in callees(fn))}
+    for fn in sorted(pumpers):
+        if not launcher[fn].endswith("nx_launcher_brls.o"):
+            fails.append(f"{funcs[fn][1]} ({os.path.basename(launcher[fn])}) pumps the applet outside nx_launcher_brls.o")
+    seen, queue = set(), [by_name[n] for n in EXIT_ROOTS if n in by_name and by_name[n] in funcs]
+    roots = len(queue)
+    while queue:
+        fn = queue.pop()
+        if fn in seen:
+            continue
+        seen.add(fn)
+        if STOP.search(funcs[fn][1]):
+            continue
+        queue.extend(callees(fn))
+    for fn in sorted(pumpers & seen):
+        fails.append(f"{funcs[fn][1]} pumps the applet and is reached from the exit path ({', '.join(EXIT_ROOTS)})")
+
+    if fails:
+        for f in fails:
+            print("test_launcher_no_libapplet: FAIL: " + f)
+        return 1
+    print(f"test_launcher_no_libapplet: {len(launcher)} launcher functions: no library applet call (getImeManager only "
+          f"in system_keyboard(), FF7NX_L_KBD=system), none reached by direct calls; applet pump in "
+          f"{', '.join(sorted(funcs[f][1] for f in pumpers)) or 'none'} (nx_launcher_brls.o), not reached from "
+          f"{roots} exit root(s) ({len(seen)} functions walked)")
+    return 0
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if not args or len(args) > 2:
+        print("usage: test_launcher_no_libapplet.py <elf> [<map>]", file=sys.stderr)
+        sys.exit(2)
+    elf = args[0]
+    sys.exit(check_elf(elf, args[1] if len(args) == 2 else os.path.splitext(elf)[0] + ".map"))

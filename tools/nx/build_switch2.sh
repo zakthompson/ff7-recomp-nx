@@ -14,7 +14,9 @@
 #               printed, its XML names checked by tests/nx/test_launcher_xml.sh) or FF7NX_LAUNCHER=stub (M4a's
 #               console screen, no romfs), given on every configure. The game ELF's static initialisers are checked
 #               to start no thread (tests/nx/test_static_init_threads.py), and its __wrap_ symbols to be nx_exit.c's
-#               six only (tests/nx/test_exit_path_guard.py: nothing after the atexit handlers, M4b fix round 5).
+#               six only (tests/nx/test_exit_path_guard.py: nothing after the atexit handlers, M4b fix round 5); with brls,
+#               no launcher object shows a library applet but FF7NX_L_KBD=system's branch
+#               (tests/nx/test_launcher_no_libapplet.py, M4b Task 2 round 7).
 # Output goes to build/nx-<mode>.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -96,6 +98,10 @@ case "$MODE" in
       # every XML the launcher loads, at the path borealis reads (romfs:/xml/<name>; Q-M4b-3 try 1)
       bash "$ROOT/tests/nx/test_launcher_xml.sh" "$OUT/romfs" | sed "s/^/== nx-$MODE: romfs XML: /" \
         || { echo "== nx-$MODE: FAILED: an XML the launcher loads is not in the romfs" >&2; exit 1; }
+      # no library applet from the launcher's objects but the FF7NX_L_KBD=system branch, and the applet pump before
+      # exit() in nx_launcher_brls.o only, unreached from the exit path (M4b Task 2 round 7, Q-M4b-3)
+      python3 -I "$ROOT/tests/nx/test_launcher_no_libapplet.py" "$ELF" "$OUT/ff7-recomp-nx.map" | sed "s/^/== nx-$MODE: /" \
+        || { echo "== nx-$MODE: FAILED: the launcher calls a library applet outside FF7NX_L_KBD=system" >&2; exit 1; }
     else
       echo "== nx-$MODE: launcher stub (no romfs)"
     fi

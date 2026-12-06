@@ -8,6 +8,7 @@
  * ff7l_ui_run(); this file stays nx_launcher_run's home. */
 #include "nx_launcher.h"
 #include "nx_files.h"
+#include "nx_exit.h"
 #include "nx_heap.h"
 #include "nx_log.h"
 #include "nx_services.h"
@@ -16,6 +17,7 @@
 #include "core/settings.hpp"
 #include "core/sfx.hpp"
 #include "ui/nx_audio_player.hpp"
+#include "ui/nx_char_picker.hpp"
 
 #include <borealis.hpp>
 #include <borealis/core/thread_pool.hpp>
@@ -40,6 +42,9 @@ namespace {
 // convergence before exit the default (converge_before_exit, nx_launcher_heap_leases); FF7NX_L_CONVERGE=0 is the
 // control that leaves try 3's exit as it was. Fix round 6 added the Play fail-safe (play_is_safe, finish);
 // FF7NX_L_FAILSAFE=0 is its control. Nothing here runs after exit()'s atexit handlers.
+// FF7NX_L_SETTLE_MS's default: Play after a focus change (a library applet's return, HOME and back) waits 3 s
+constexpr unsigned SETTLE_MS_DEFAULT = 3000;
+
 struct LauncherAB {
     bool stub = false;       // FF7NX_LAUNCHER_UI=stub: M4a's console page, no borealis, no services (the control)
     bool exit_lock = true;   // FF7NX_L_EXITLOCK=0: no appletLockExit
@@ -47,6 +52,14 @@ struct LauncherAB {
                              // as borealis set them; heap leases only logged, never waited for unless the fail-safe is on)
     bool failsafe = true;    // FF7NX_L_FAILSAFE=0: round 5's Play (no close and check at Play; a lease still held after
                              // the teardown is logged, and the next load is set all the same)
+    // M4b Task 2 round 7 (Q-M4b-3, q-m4b-3-focus-investigation.md section 2). Read in both ways (single switches and
+    // FF7NX_L_ROTATE), since the console round sets them per arm:
+    bool kbd_system = false;   // FF7NX_L_KBD=system: the Type row opens the system keyboard (a library applet: the
+                               // console's control arm); the default (FF7NX_L_KBD=picker) is the D-pad picker, Fix A
+    unsigned settle_ms = SETTLE_MS_DEFAULT;   // FF7NX_L_SETTLE_MS=<ms>: Play waits until focus has been InFocus this
+                                              // long (and no library applet is open), Fix B; 0 is the control
+    bool drain = true;         // FF7NX_L_DRAIN=0: finish() does not pump the applet messages before exit() (Fix B's
+                               // second half); its focus line and the nextload.txt numbers are written all the same
 };
 
 bool env_is(const char* name, const char* value)
@@ -100,22 +113,45 @@ bool rotate_ab(LauncherAB& ab)
     return true;
 }
 
+// Round 7's switches (LauncherAB): FF7NX_L_KBD, FF7NX_L_SETTLE_MS, FF7NX_L_DRAIN. An unknown value is logged and the
+// default kept.
+void read_round7(LauncherAB& ab)
+{
+    if (const char* k = std::getenv("FF7NX_L_KBD")) {
+        if (!std::strcmp(k, "system")) ab.kbd_system = true;
+        else if (std::strcmp(k, "picker"))
+            nx_logf("nx: launcher A/B: FF7NX_L_KBD='%s' not known (system or picker): the picker", k);
+    }
+    if (const char* v = std::getenv("FF7NX_L_SETTLE_MS")) {
+        char* end = nullptr;
+        const unsigned long ms = std::strtoul(v, &end, 10);
+        if (end != v && !*end && ms <= 60000) ab.settle_ms = (unsigned)ms;
+        else nx_logf("nx: launcher A/B: FF7NX_L_SETTLE_MS='%s' not understood (0 to 60000): %u", v, ab.settle_ms);
+    }
+    ab.drain = !env_is("FF7NX_L_DRAIN", "0");
+}
+
 LauncherAB read_ab()
 {
     LauncherAB ab;
-    if (rotate_ab(ab)) return ab;
-    ab.stub = env_is("FF7NX_LAUNCHER_UI", "stub");
-    ab.exit_lock = !env_is("FF7NX_L_EXITLOCK", "0");
-    ab.converge = !env_is("FF7NX_L_CONVERGE", "0");
-    ab.failsafe = !env_is("FF7NX_L_FAILSAFE", "0");
+    if (!rotate_ab(ab)) {
+        ab.stub = env_is("FF7NX_LAUNCHER_UI", "stub");
+        ab.exit_lock = !env_is("FF7NX_L_EXITLOCK", "0");
+        ab.converge = !env_is("FF7NX_L_CONVERGE", "0");
+        ab.failsafe = !env_is("FF7NX_L_FAILSAFE", "0");
+    }
+    read_round7(ab);
     return ab;
 }
 
 void log_ab(const LauncherAB& ab)
 {
+    const bool def = !ab.stub && ab.exit_lock && ab.converge && ab.failsafe && !ab.kbd_system &&
+                     ab.settle_ms == SETTLE_MS_DEFAULT && ab.drain;
     nx_logf("nx: launcher A/B (env.txt): FF7NX_LAUNCHER_UI=%s FF7NX_L_EXITLOCK=%d FF7NX_L_CONVERGE=%d "
-            "FF7NX_L_FAILSAFE=%d%s", ab.stub ? "stub" : "brls", ab.exit_lock ? 1 : 0, ab.converge ? 1 : 0,
-            ab.failsafe ? 1 : 0, (!ab.stub && ab.exit_lock && ab.converge && ab.failsafe) ? ": the default" : "");
+            "FF7NX_L_FAILSAFE=%d FF7NX_L_KBD=%s FF7NX_L_SETTLE_MS=%u FF7NX_L_DRAIN=%d%s", ab.stub ? "stub" : "brls",
+            ab.exit_lock ? 1 : 0, ab.converge ? 1 : 0, ab.failsafe ? 1 : 0, ab.kbd_system ? "system" : "picker",
+            ab.settle_ms, ab.drain ? 1 : 0, def ? ": the default" : "");
 }
 
 // borealis', SDL's and Mesa's own output (stdout/stderr) in launcher mode: logs/launcher.log, made new at each launcher
@@ -207,6 +243,190 @@ void on_exit_hook(AppletHookType hook, void*)
     if (hook == AppletHookType_OnExitRequest) g_exit_requested.store(true);
 }
 
+// M4b Task 2 round 7 (Q-M4b-3 Fix B, q-m4b-3-focus-investigation.md 2.2): the focus timeline. A second cookie of the
+// launcher's own in libnx's hook list (memory only, no IPC; hooked next to the exit hook, unhooked with it): each
+// AppletHookType_OnFocusState is recorded with its tick. OutOfFocus is a library applet on top (the system keyboard),
+// Background the HOME menu (or sleep): nx.log had no HOME before, so swkbd and HOME could not be told apart (run A).
+// All of it runs on the main thread: the hook is called by appletMainLoop (borealis' loop, libnx's wait inside a
+// library applet, finish()'s drain), and the log is written from the main loop (flush_focus_log), not from the hook.
+constexpr unsigned FOCUS_RING = 32;
+struct FocusEvent { u64 tick; int state; };
+FocusEvent g_focus_ring[FOCUS_RING];
+unsigned g_focus_recorded = 0;     // events recorded (the ring keeps the last FOCUS_RING)
+unsigned g_focus_logged = 0;       // events written to nx.log
+int g_focus_state = 0;             // the state last seen (appletGetFocusState at the hook's install, then the hook's)
+unsigned g_focus_changes = 0;      // events whose state differed from the one before
+u64 g_focus_change_tick = 0;       // the last change's tick (0: none since the start)
+unsigned g_outoffocus_seen = 0;    // changes to OutOfFocus
+unsigned g_background_seen = 0;    // changes to Background (HOME, sleep)
+unsigned g_la_shown = 0;           // library applets the launcher showed (the system keyboard, FF7NX_L_KBD=system)
+u64 g_la_return_tick = 0;          // when the last one returned (libnx's wait may coalesce its focus messages: P16)
+u64 g_start_tick = 0;              // the launcher's start (the hooks' install)
+AppletHookCookie g_focus_hook;
+bool g_focus_hooked = false;
+
+u64 ticks_ms(u64 ticks) { return armTicksToNs(ticks) / 1000000ull; }
+
+const char* focus_name(int st)
+{
+    switch (st) {
+    case AppletFocusState_InFocus: return "InFocus";
+    case AppletFocusState_OutOfFocus: return "OutOfFocus";
+    case AppletFocusState_Background: return "Background";
+    default: return "unknown";
+    }
+}
+
+void record_focus(int st)
+{
+    const u64 now = armGetSystemTick();
+    g_focus_ring[g_focus_recorded % FOCUS_RING] = FocusEvent{now, st};
+    g_focus_recorded++;
+    if (st == g_focus_state) return;   // the same state again (a start's InFocus message): not a change
+    g_focus_state = st;
+    g_focus_changes++;
+    g_focus_change_tick = now;
+    if (st == AppletFocusState_OutOfFocus) g_outoffocus_seen++;
+    else if (st == AppletFocusState_Background) g_background_seen++;
+}
+
+void on_focus_hook(AppletHookType hook, void*)
+{
+    if (hook == AppletHookType_OnFocusState) record_focus((int)appletGetFocusState());
+}
+
+// Every focus message recorded since the last call, one nx.log line each (main thread).
+void flush_focus_log()
+{
+    if (g_focus_logged + FOCUS_RING < g_focus_recorded) {
+        nx_logf("nx: launcher: focus: %u message(s) not logged (more than %u between two looks)",
+                g_focus_recorded - FOCUS_RING - g_focus_logged, FOCUS_RING);
+        g_focus_logged = g_focus_recorded - FOCUS_RING;
+    }
+    for (; g_focus_logged < g_focus_recorded; g_focus_logged++) {
+        const FocusEvent& e = g_focus_ring[g_focus_logged % FOCUS_RING];
+        nx_logf("nx: launcher: focus: %s at %llu ms after the launcher start%s", focus_name(e.state),
+                (unsigned long long)ticks_ms(e.tick - g_start_tick),
+                e.state == AppletFocusState_Background ? " (HOME menu or sleep)"
+                : e.state == AppletFocusState_OutOfFocus ? " (a library applet on top)" : "");
+    }
+}
+
+// The later of the last focus change and the last library applet's return (0: neither)
+u64 last_focus_event_tick() { return g_la_return_tick > g_focus_change_tick ? g_la_return_tick : g_focus_change_tick; }
+
+// Fix B's Play gate (round 7): Play's click asks nx_play_settle (nx_pure.c). WAIT refuses the click with a toast and
+// marks the Play row until the gate would let it through (poll_play_gate, from the main loop); REFUSE is a library
+// applet still open. Each click logs the focus timeline and the gate's answer, before finish() and so before exit().
+brls::DetailCell* g_play_row = nullptr;   // the spike's Play row (the spike page stays below every other page)
+bool g_play_waiting = false;              // a click was told to wait: the row shows it until the gate would go
+u64 g_gate_first_wait = 0;                // the first refused click's tick since the last go (0: none)
+
+void log_focus_timeline(u64 now)
+{
+    flush_focus_log();
+    char last[96], la[96];
+    if (g_focus_changes)
+        std::snprintf(last, sizeof last, "last %s %llu ms before Play", focus_name(g_focus_state),
+                      (unsigned long long)ticks_ms(now - g_focus_change_tick));
+    else
+        std::snprintf(last, sizeof last, "no change since the start (%s)", focus_name((int)appletGetFocusState()));
+    if (g_la_return_tick)
+        std::snprintf(la, sizeof la, "library applets shown %u (last returned %llu ms before Play)", g_la_shown,
+                      (unsigned long long)ticks_ms(now - g_la_return_tick));
+    else
+        std::snprintf(la, sizeof la, "library applets shown %u", g_la_shown);
+    nx_logf("nx: launcher: focus timeline: %u change(s); %s; %s; OutOfFocus seen %u; Background (HOME) seen %u",
+            g_focus_changes, last, la, g_outoffocus_seen, g_background_seen);
+}
+
+nx_settle play_settle_now(unsigned* left)
+{
+    const u64 last = last_focus_event_tick();
+    return nx_play_settle(ticks_ms(armGetSystemTick()), last ? ticks_ms(last) : 0, (int)appletGetFocusState(),
+                          g_swkbd_open ? 1 : 0, g_ab.settle_ms, left);
+}
+
+bool play_gate_go()
+{
+    const u64 now = armGetSystemTick();
+    log_focus_timeline(now);
+    unsigned left = 0;
+    const nx_settle s = play_settle_now(&left);
+    if (s == NX_SETTLE_GO) {
+        if (g_gate_first_wait)
+            nx_logf("nx: launcher: Play gate (settle %u ms): waited %llu ms", g_ab.settle_ms,
+                    (unsigned long long)ticks_ms(now - g_gate_first_wait));
+        else
+            nx_logf("nx: launcher: Play gate (settle %u ms): go", g_ab.settle_ms);
+        g_gate_first_wait = 0;
+        g_play_waiting = false;
+        return true;
+    }
+    if (s == NX_SETTLE_REFUSE) {
+        nx_logf("nx: launcher: Play gate (settle %u ms): refused: library applet open", g_ab.settle_ms);
+        return false;
+    }
+    if (!g_gate_first_wait) g_gate_first_wait = now;
+    const int focus = (int)appletGetFocusState();
+    nx_logf("nx: launcher: Play gate (settle %u ms): wait %u ms more (focus %s): not yet (FF7NX_L_SETTLE_MS=0 turns "
+            "the wait off)", g_ab.settle_ms, left, focus_name(focus));
+    char note[80];
+    if (focus != AppletFocusState_InFocus) std::snprintf(note, sizeof note, "One moment: Play is ready once back in focus");
+    else std::snprintf(note, sizeof note, "One moment: Play is ready in %u.%u s", left / 1000, (left % 1000) / 100);
+    brls::Application::notify(note);
+    if (g_play_row) g_play_row->setDetailText("one moment");
+    g_play_waiting = true;
+    return false;
+}
+
+// Main loop, each frame: the Play row's mark goes once the gate would let Play through
+void poll_play_gate()
+{
+    if (!g_play_waiting || play_settle_now(nullptr) != NX_SETTLE_GO) return;
+    g_play_waiting = false;
+    if (g_play_row) g_play_row->setDetailText("");
+}
+
+// Fix A (round 7): the Type row's default, the D-pad character picker (ui/nx_char_picker.hpp): no library applet.
+// PROVISIONAL until Q-M4b-3: what the Type row holds (a plain array: a global std::string's destructor would run in
+// the process exit's atexit handlers)
+char g_typed[33] = "";
+bool type_with_picker(brls::DetailCell* type)
+{
+    nx_logf("nx: launcher: picker opened (Type, 32 positions): no library applet");
+    ff7l::open_char_picker(
+        "Type", g_typed, 32,
+        [type](std::string text) {
+            nx_logf("nx: launcher: picker done (%zu chars)", text.size());
+            std::snprintf(g_typed, sizeof g_typed, "%s", text.c_str());
+            type->setDetailText(text);
+        },
+        []() { nx_logf("nx: launcher: picker cancelled (0 chars)"); });
+    return true;
+}
+
+// FF7NX_L_KBD=system only (the Type row's control branch, the console's control arm): the one launcher function that
+// names borealis' IME manager, whose openForText shows the system keyboard (swkbdShow: a library applet).
+// tests/nx/test_launcher_no_libapplet.py allows that call here and nowhere else in the launcher's objects. It counts
+// the library applet (the focus timeline's "library applets shown").
+__attribute__((noinline)) brls::ImeManager* system_keyboard()
+{
+    g_la_shown++;
+    nx_logf("nx: launcher: library applet: the system keyboard (FF7NX_L_KBD=system), %u in this start", g_la_shown);
+    return brls::Application::getImeManager();
+}
+
+// After the system keyboard has returned: its return counts as a focus change for the gate (libnx's wait inside the
+// library applet may take its focus messages: in run A's P16 only one InFocus was logged)
+void system_keyboard_returned()
+{
+    g_la_return_tick = armGetSystemTick();
+    flush_focus_log();
+    nx_logf("nx: launcher: library applet returned (the system keyboard); focus now %s",
+            focus_name((int)appletGetFocusState()));
+}
+
 // PROVISIONAL until Q-M4b-3: the spike's state (Task 14 replaces it)
 nx_next g_choice = NX_NEXT_NONE;   // PROVISIONAL until Q-M4b-3
 bool g_chosen = false;             // PROVISIONAL until Q-M4b-3: Play or Quit to hbmenu was pressed
@@ -271,6 +491,8 @@ class SpikeActivity : public brls::Activity
 
         auto* type = view<brls::DetailCell>(this, "spike/type");   // PROVISIONAL until Q-M4b-3
         type->registerClickAction([type](brls::View*) {   // PROVISIONAL until Q-M4b-3
+            // Fix A (round 7): the D-pad picker, no library applet. Only FF7NX_L_KBD=system gets past this line.
+            if (!g_ab.kbd_system) return type_with_picker(type);
             // swkbdShow blocks this (the main) thread until the keyboard closes; a cancel calls no callback. Its work
             // buffer is heap lent to the keyboard applet and freed by swkbdClose without a wait: the lease watch
             // records any of it still lent once the keyboard has gone, and Play waits for it (M4b fix round 6)
@@ -278,24 +500,27 @@ class SpikeActivity : public brls::Activity
             {
                 SwkbdOpen kb_open;            // g_swkbd_open for the scope, a throw included
                 NxLeaseWatch watch("swkbd");  // ends with the scope (before g_swkbd_open is cleared), a throw included
-                done = brls::Application::getImeManager()->openForText(   // PROVISIONAL until Q-M4b-3
+                done = system_keyboard()->openForText(   // PROVISIONAL until Q-M4b-3
                     [type](std::string text) {
                         nx_logf("nx: launcher: swkbd done (%zu chars)", text.size());   // PROVISIONAL until Q-M4b-3
                         type->setDetailText(text);   // PROVISIONAL until Q-M4b-3
                     },
                     "Type", "", 32);   // PROVISIONAL until Q-M4b-3
             }
+            system_keyboard_returned();
             if (!done) nx_logf("nx: launcher: swkbd done (0 chars): cancelled, or the keyboard did not open");   // PROVISIONAL until Q-M4b-3
             return true;
         });
 
-        view<brls::DetailCell>(this, "spike/play")->registerClickAction([](brls::View*) {   // PROVISIONAL until Q-M4b-3
+        g_play_row = view<brls::DetailCell>(this, "spike/play");   // PROVISIONAL until Q-M4b-3
+        g_play_row->registerClickAction([](brls::View*) {   // PROVISIONAL until Q-M4b-3
             // as M4a's stub: refused while a game file is missing, so a missing file cannot loop the game's fatal and
             // the launcher into each other
             if (const char* missing = nx_first_missing(NX_GAME_DIR))   // PROVISIONAL until Q-M4b-3
                 nx_logf("nx: launcher: Play refused: %s missing", missing);   // PROVISIONAL until Q-M4b-3
             else {
                 nx_logf("nx: launcher: Play");   // PROVISIONAL until Q-M4b-3
+                if (!play_gate_go()) return true;   // Fix B (round 7): the focus-settle gate; it logs and says why
                 if (play_is_safe()) choose(NX_NEXT_PLAY);   // the fail-safe (M4b fix round 6); else its dialog shows
             }
             return true;
@@ -418,10 +643,82 @@ void stay_until_exit_request(unsigned still)
             "exit() with no next load", (unsigned long long)((armGetSystemTick() - t0) / freq), seen);
 }
 
+// The launcher's applet hooks out of libnx's list (the exit hook, and round 7's focus hook with it), before each of
+// finish()'s returns
 void unhook_exit_request()
 {
     if (g_exit_hooked) appletUnhook(&g_exit_hook);
     g_exit_hooked = false;
+    if (g_focus_hooked) appletUnhook(&g_focus_hook);
+    g_focus_hooked = false;
+}
+
+// Fix B's second half (round 7, q-m4b-3-focus-investigation.md 2.2 step 3), in finish() before its decision, so
+// before nx_main's exit(): the applet messages still queued are taken, each named, for at most DRAIN_MS, stopping
+// early once focus has been InFocus for DRAIN_FOCUS_HELD_MS. It is appletMainLoop's own two steps (appletGetMessage,
+// appletProcessMessage), so each message can be named; the launcher's hooks see them as before. An exit request taken
+// here sets g_exit_requested (the exit hook does too), so the fail-safe's decision gives NX_FS_NO_NEXT_LOAD_EXIT: no
+// next load. Logs the focus state before exit() and leaves the focus numbers for nextload.txt
+// (nx_exit_set_nextload_note: memory only; nx_exit.c's existing write takes them). FF7NX_L_DRAIN=0: no pump, the line
+// and the numbers all the same. It opens nothing and holds nothing: the applet proxy is libnx's own.
+constexpr unsigned DRAIN_MS = 500;
+constexpr unsigned DRAIN_FOCUS_HELD_MS = 200;
+
+const char* applet_message_name(u32 m)
+{
+    switch (m) {
+    case AppletMessage_ExitRequest: return "ExitRequest";
+    case AppletMessage_FocusStateChanged: return "FocusStateChanged";
+    case AppletMessage_Resume: return "Resume";
+    case AppletMessage_OperationModeChanged: return "OperationModeChanged";
+    case AppletMessage_PerformanceModeChanged: return "PerformanceModeChanged";
+    case AppletMessage_RequestToDisplay: return "RequestToDisplay";
+    case AppletMessage_CaptureButtonShortPressed: return "CaptureButtonShortPressed";
+    case AppletMessage_AlbumScreenShotTaken: return "AlbumScreenShotTaken";
+    case AppletMessage_AlbumRecordingSaved: return "AlbumRecordingSaved";
+    default: return nullptr;
+    }
+}
+
+void settle_before_exit(const LauncherAB& ab)
+{
+    const u64 t0 = armGetSystemTick();
+    unsigned msgs = 0;
+    bool exit_req = false;
+    char types[192] = "";
+    size_t at = 0;
+    if (ab.drain) {
+        for (;;) {
+            u32 m = 0;
+            while (!exit_req && R_SUCCEEDED(appletGetMessage(&m))) {
+                msgs++;
+                const char* name = applet_message_name(m);
+                if (at < sizeof types) {
+                    const int n = name ? std::snprintf(types + at, sizeof types - at, "%s%s", at ? " " : "", name)
+                                       : std::snprintf(types + at, sizeof types - at, "%s%u", at ? " " : "", (unsigned)m);
+                    if (n > 0) at += (size_t)n;
+                }
+                if (!appletProcessMessage(m)) exit_req = true;   // ExitRequest: the hooks ran, appletMainLoop's false
+            }
+            if (exit_req) break;
+            const u64 now = armGetSystemTick(), last = last_focus_event_tick();
+            if (appletGetFocusState() == AppletFocusState_InFocus &&
+                (!last || ticks_ms(now - last) >= DRAIN_FOCUS_HELD_MS))
+                break;
+            if (ticks_ms(now - t0) >= DRAIN_MS) break;
+            svcSleepThread(10 * 1000000ull);
+        }
+    }
+    if (exit_req) g_exit_requested.store(true);
+    flush_focus_log();
+    const u64 now = armGetSystemTick(), last = last_focus_event_tick();
+    const unsigned long long held = ticks_ms(now - (last ? last : g_start_tick));
+    const int focus = (int)appletGetFocusState();
+    nx_logf("nx: launcher exit: before exit(): focus %s held %llu ms, %u applet message(s) drained (%s), operation mode "
+            "%d, exit request %d (%s, %llu ms)", focus_name(focus), held, msgs, msgs ? types : "none",
+            (int)appletGetOperationMode(), g_exit_requested.load() ? 1 : 0,
+            ab.drain ? "drained" : "FF7NX_L_DRAIN=0: not drained", (unsigned long long)ticks_ms(now - t0));
+    nx_exit_set_nextload_note(g_la_shown, focus == AppletFocusState_InFocus ? held : 0, msgs);
 }
 
 // The end of every borealis path, before nx_main's exit: the convergence, the services closed, then the wait for
@@ -435,6 +732,7 @@ nx_next finish(const LauncherAB& ab, nx_next next)
     int checked = 0;
     const unsigned still = nx_launcher_heap_leases((ab.converge || ab.failsafe) ? LEASE_WAIT_MS : 0, &checked);
     std::fflush(stdout);
+    settle_before_exit(ab);   // round 7, Fix B: the queued applet messages and the focus, logged before exit()
     const bool exit_requested = g_exit_requested.load();
     const nx_fs_action a =
         nx_failsafe_action(NX_FS_AFTER_TEARDOWN, checked, still, next, ab.failsafe, exit_requested ? 1 : 0);
@@ -484,6 +782,13 @@ nx_next run_borealis(const LauncherAB& ab)
     nx_launcher_services_init();
     appletHook(&g_exit_hook, on_exit_hook, nullptr);   // before borealis' and SDL's: the order does not matter
     g_exit_hooked = true;
+    g_start_tick = armGetSystemTick();   // round 7: the focus timeline (on_focus_hook), unhooked with the exit hook
+    g_focus_state = (int)appletGetFocusState();
+    appletHook(&g_focus_hook, on_focus_hook, nullptr);
+    g_focus_hooked = true;
+    nx_logf("nx: launcher: focus at the start: %s; Type uses %s; Play settles %u ms after a focus change",
+            focus_name(g_focus_state), ab.kbd_system ? "the system keyboard (FF7NX_L_KBD=system: a library applet)"
+                                                     : "the D-pad picker (no library applet)", ab.settle_ms);
     try {
         if (!brls::Application::init()) {
             nx_logf("nx: launcher: borealis could not start (Application::init)");
@@ -500,6 +805,8 @@ nx_next run_borealis(const LauncherAB& ab)
         brls::Application::pushActivity(new SpikeActivity());   // PROVISIONAL until Q-M4b-3
         bool first = true;
         while (brls::Application::mainLoop()) {
+            flush_focus_log();   // round 7: each focus change as it came (the hook only records)
+            poll_play_gate();
             if (first) {   // PROVISIONAL until Q-M4b-3: the idle heap, 3 s after the first frame (borealis' cost)
                 first = false;
                 brls::delay(3000, []() { nx_heap_log_usage(); });
