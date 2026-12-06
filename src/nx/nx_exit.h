@@ -37,7 +37,7 @@ void nx_exit_request_next(nx_next next);
 /* M4b Task 2 round 7 (Q-M4b-3): the launcher's focus numbers (nx_pure.h, nx_nextload_note), set by its finish()
  * before nx_main's exit(). A next load set afterwards writes them into NX_NEXTLOAD_PATH with the rest (the existing
  * write, nothing new on the way out), so the next start's FAILED RELAUNCH line can print them. Memory only. */
-void nx_exit_set_nextload_note(unsigned la, uint64_t focus_ms, unsigned msgs);
+void nx_exit_set_nextload_note(unsigned la, uint64_t focus_ms, unsigned msgs, const char *fm);
 
 /* The threads made and not yet closed (the soak's per-minute line). */
 int nx_exit_thread_count(void);

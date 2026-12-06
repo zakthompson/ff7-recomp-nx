@@ -130,12 +130,15 @@ int nx_nextload_parse_ex(const char *text, uint64_t *tick, nx_next *t, int64_t *
 /* M4b Task 2 round 7 (Q-M4b-3): the launcher's focus numbers, appended to nextload.txt by the same write (nx_exit.c),
  * so a FAILED RELAUNCH line on the next start can print the dead start's timeline (launcher.log is remade at each
  * start). la: library applets the launcher showed (the system keyboard); focus_ms: how long focus had been InFocus
- * just before exit(); msgs: applet messages finish() drained before exit().
- * format_note: nx_nextload_format's text, then " la=<u> focus_ms=<u64> msgs=<u>" when note is not NULL (NULL gives
- * exactly nx_nextload_format's text). parse_note: 1 and the note when the file has all three; 0 and a zeroed note
- * when it has not (the formats before round 7, a game exit's, or one cut short); -1 when the file is not understood
- * (nx_nextload_parse_ex fails). note may be NULL. nx_nextload_parse_ex reads both formats. */
-typedef struct { unsigned la; uint64_t focus_ms; unsigned msgs; } nx_nextload_note;
+ * just before exit(); msgs: applet messages finish() drained before exit(). Round 8 adds fm: the launcher's
+ * FF7NX_L_FOCUSMODE arm ("default" or "sdl"; at most 7 characters of a-z, 0-9, _ and -), so a FAILED RELAUNCH line
+ * names the arm; an empty fm is left out of the line.
+ * format_note: nx_nextload_format's text, then " la=<u> focus_ms=<u64> msgs=<u>[ fm=<s>]" when note is not NULL (NULL
+ * gives exactly nx_nextload_format's text). parse_note: 1 and the note when the file has la, focus_ms and msgs (fm
+ * empty when the file has none: round 7's format); 0 and a zeroed note when it has not (the formats before round 7, a
+ * game exit's, or one cut short); -1 when the file is not understood (nx_nextload_parse_ex fails). note may be NULL.
+ * nx_nextload_parse_ex reads all formats. */
+typedef struct { unsigned la; uint64_t focus_ms; unsigned msgs; char fm[8]; } nx_nextload_note;
 int nx_nextload_format_note(char *out, size_t n, uint64_t tick, nx_next t, int64_t when, const nx_nextload_note *note);
 int nx_nextload_parse_note(const char *text, nx_nextload_note *note);
 

@@ -345,11 +345,12 @@ void nx_exit_set_mode(nx_mode mode, const char *self, int relaunch_on)
     atomic_store(&g_mode, (int)mode);
 }
 
-void nx_exit_set_nextload_note(unsigned la, uint64_t focus_ms, unsigned msgs)
+void nx_exit_set_nextload_note(unsigned la, uint64_t focus_ms, unsigned msgs, const char *fm)
 {
     g_note.la = la;
     g_note.focus_ms = focus_ms;
     g_note.msgs = msgs;
+    snprintf(g_note.fm, sizeof g_note.fm, "%s", fm ? fm : "");
     g_note_set = 1;
 }
 
@@ -372,7 +373,8 @@ static void set_next_load(nx_next t)
         return;
     }
     int wrote = 0;
-    /* the launcher's focus numbers ride along when it set them (round 7): the same write, one longer line */
+    /* the launcher's focus numbers ride along when it set them (round 7; fm= round 8): the same write, one longer line.
+     * No toggle: a memory-only format change, the one fopen/fputs/fsync below is unchanged */
     if (nx_nextload_format_note(file, sizeof file, armGetSystemTick(), t, (int64_t)time(NULL),
                                 g_note_set ? &g_note : NULL) == 0) {
         FILE *f = fopen(NX_NEXTLOAD_PATH, "w");

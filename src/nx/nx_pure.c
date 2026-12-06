@@ -449,13 +449,22 @@ int nx_nextload_parse_ex(const char *text, uint64_t *tick, nx_next *t, int64_t *
 
 int nx_nextload_parse(const char *text, uint64_t *tick, nx_next *t) { return nx_nextload_parse_ex(text, tick, t, NULL); }
 
+static int nx_fm_char(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+}
+
 int nx_nextload_format_note(char *out, size_t n, uint64_t tick, nx_next t, int64_t when, const nx_nextload_note *note)
 {
     if (nx_nextload_format(out, n, tick, t, when) != 0) return -1;
     if (!note) return 0;
     const size_t at = strlen(out) - 1;   /* over the newline */
-    const int len = snprintf(out + at, n - at, " la=%u focus_ms=%llu msgs=%u\n", note->la,
-                             (unsigned long long)note->focus_ms, note->msgs);
+    /* fm is written only when it is a short word of the characters the reader takes (round 8) */
+    size_t fl = 0;
+    while (fl < sizeof note->fm && note->fm[fl] && nx_fm_char(note->fm[fl])) fl++;
+    const int fm_ok = fl > 0 && fl < sizeof note->fm && !note->fm[fl];
+    const int len = snprintf(out + at, n - at, " la=%u focus_ms=%llu msgs=%u%s%s\n", note->la,
+                             (unsigned long long)note->focus_ms, note->msgs, fm_ok ? " fm=" : "", fm_ok ? note->fm : "");
     if (len < 0 || (size_t)len >= n - at) {
         out[0] = 0;
         return -1;
@@ -478,6 +487,12 @@ int nx_nextload_parse_note(const char *text, nx_nextload_note *note)
         note->la = la;
         note->focus_ms = (uint64_t)focus;
         note->msgs = msgs;
+        const char *fm = strstr(text, " fm=");
+        if (fm) {
+            size_t i = 0;
+            for (fm += 4; i < sizeof note->fm - 1 && nx_fm_char(fm[i]); i++) note->fm[i] = fm[i];
+            note->fm[i] = 0;
+        }
     }
     return 1;
 }

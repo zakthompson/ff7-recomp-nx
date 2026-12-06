@@ -100,7 +100,7 @@ static void consume_nextload(int argc, char **argv)
 {
     FILE *f = fopen(NX_NEXTLOAD_PATH, "r");
     if (!f) return;
-    char text[160];   /* round 7: a launcher's line carries la=, focus_ms=, msgs= too */
+    char text[192];   /* a launcher's line carries la=, focus_ms=, msgs= (round 7) and fm= (round 8) too */
     const size_t got = fread(text, 1, sizeof text - 1, f);
     text[got] = 0;
     fclose(f);
@@ -126,10 +126,15 @@ static void consume_nextload(int argc, char **argv)
     case NX_RELAUNCH_FAILED: {
         /* the launcher's focus numbers before the load that died (M4b Task 2 round 7), when its line has them */
         nx_nextload_note note;
-        char seen[96] = "";
-        if (nx_nextload_parse_note(text, &note) == 1)
+        char seen[128] = "";
+        if (nx_nextload_parse_note(text, &note) == 1) {
             snprintf(seen, sizeof seen, "; the launcher before it: la=%u focus_ms=%" PRIu64 " msgs=%u", note.la,
                      note.focus_ms, note.msgs);
+            if (note.fm[0]) {   /* round 8: the launcher's FF7NX_L_FOCUSMODE arm */
+                const size_t at = strlen(seen);
+                snprintf(seen + at, sizeof seen - at, " fm=%s", note.fm);
+            }
+        }
         char what[256];
         snprintf(what, sizeof what, "FAILED RELAUNCH: the next load (%s) set %" PRIu64 " ms ago never reached its main; "
                  "this start is %s%s", nx_next_name(target), ms, started_as == NX_NEXT_NONE ? "from hbmenu (no argument)" :

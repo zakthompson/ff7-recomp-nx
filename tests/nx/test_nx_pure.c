@@ -828,8 +828,8 @@ static int test_nextload_note(void)
     uint64_t tick = 0;
     nx_next t = NX_NEXT_NONE;
     int64_t when = -1;
-    nx_nextload_note note = {7, 7, 7};
-    const nx_nextload_note mine = {1, 448, 3};
+    nx_nextload_note note = {7, 7, 7, "x"};
+    const nx_nextload_note mine = {1, 448, 3, ""};
     CHECK(nx_nextload_format_note(text, sizeof text, 123456789012345ull, NX_NEXT_PLAY, 1796451538, &mine) == 0);
     CHECK(strcmp(text, "tick=123456789012345 target=play time=1796451538 la=1 focus_ms=448 msgs=3\n") == 0);
     /* the old parser still reads the new format */
@@ -837,7 +837,25 @@ static int test_nextload_note(void)
           when == 1796451538);
     CHECK(nx_relaunch_check(text, NX_NEXT_NONE, 123456789012345ull + 31250000ull, 31250000, 0, NULL, NULL, NULL) ==
           NX_RELAUNCH_FAILED);
-    CHECK(nx_nextload_parse_note(text, &note) == 1 && note.la == 1 && note.focus_ms == 448 && note.msgs == 3);
+    CHECK(nx_nextload_parse_note(text, &note) == 1 && note.la == 1 && note.focus_ms == 448 && note.msgs == 3 &&
+          note.fm[0] == 0);
+    /* round 8: fm= names the launcher's focus-mode arm; the reader and the old parser take it */
+    const nx_nextload_note arm_default = {0, 12, 1, "default"}, arm_sdl = {2, 0, 0, "sdl"};
+    CHECK(nx_nextload_format_note(text, sizeof text, 5, NX_NEXT_PLAY, 9, &arm_default) == 0);
+    CHECK(strcmp(text, "tick=5 target=play time=9 la=0 focus_ms=12 msgs=1 fm=default\n") == 0);
+    CHECK(nx_nextload_parse_ex(text, &tick, &t, &when) == 0 && tick == 5 && t == NX_NEXT_PLAY && when == 9);
+    CHECK(nx_nextload_parse_note(text, &note) == 1 && note.la == 0 && note.focus_ms == 12 && note.msgs == 1 &&
+          strcmp(note.fm, "default") == 0);
+    CHECK(nx_nextload_format_note(text, sizeof text, 5, NX_NEXT_LAUNCHER, 9, &arm_sdl) == 0);
+    CHECK(strcmp(text, "tick=5 target=launcher time=9 la=2 focus_ms=0 msgs=0 fm=sdl\n") == 0);
+    CHECK(nx_nextload_parse_note(text, &note) == 1 && note.la == 2 && strcmp(note.fm, "sdl") == 0);
+    /* an fm that is not a short word is left out (never a broken line); a long one read back is cut to 7 */
+    const nx_nextload_note bad_fm = {1, 2, 3, "a b"};
+    CHECK(nx_nextload_format_note(text, sizeof text, 5, NX_NEXT_PLAY, 9, &bad_fm) == 0 &&
+          strcmp(text, "tick=5 target=play time=9 la=1 focus_ms=2 msgs=3\n") == 0);
+    CHECK(nx_nextload_parse_note("tick=5 target=play time=9 la=1 focus_ms=2 msgs=3 fm=abcdefghijk\n", &note) == 1 &&
+          strcmp(note.fm, "abcdefg") == 0);
+    CHECK(nx_nextload_parse_note("tick=5 target=play time=9 la=1 focus_ms=2 msgs=3 fm=\n", &note) == 1 && note.fm[0] == 0);
     /* no note: exactly nx_nextload_format's text (a game exit, Quit to launcher) */
     CHECK(nx_nextload_format_note(text, sizeof text, 7, NX_NEXT_LAUNCHER, 9, NULL) == 0);
     CHECK(strcmp(text, "tick=7 target=launcher time=9\n") == 0);
@@ -858,10 +876,11 @@ static int test_nextload_note(void)
     char small[40];
     CHECK(nx_nextload_format_note(small, sizeof small, 1, NX_NEXT_PLAY, 5, &mine) == -1 && small[0] == 0);
     /* the largest note fits the 160 bytes nx_exit.c and nx_main.c use */
-    const nx_nextload_note big = {4294967295u, 18446744073709551615ull, 4294967295u};
+    const nx_nextload_note big = {4294967295u, 18446744073709551615ull, 4294967295u, "default"};
     CHECK(nx_nextload_format_note(text, sizeof text, 18446744073709551615ull, NX_NEXT_LAUNCHER, -9223372036854775807ll,
                                   &big) == 0);
-    CHECK(nx_nextload_parse_note(text, &note) == 1 && note.la == 4294967295u && note.focus_ms == 18446744073709551615ull);
+    CHECK(nx_nextload_parse_note(text, &note) == 1 && note.la == 4294967295u && note.focus_ms == 18446744073709551615ull &&
+          strcmp(note.fm, "default") == 0);
     return 0;
 }
 
