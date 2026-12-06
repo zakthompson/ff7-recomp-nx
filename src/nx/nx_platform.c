@@ -99,8 +99,19 @@ static void platform_init(void)
 {
     if (g_inited) return;
     g_inited = 1;
-    Result rc = appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleepNotify);
-    nx_logf("nx: appletSetFocusHandlingMode(SuspendHomeSleepNotify) rc 0x%x", (unsigned)rc);
+    /* FF7NX_G_FOCUSMODE=notify|default (env.txt; M4b Task 2 round 8, Q-M4b-3): the game's mode. Unset or notify: today's
+     * SuspendHomeSleepNotify. The game depends on it: only Notify delivers the Background focus state that
+     * ff7_platform_frame_window's park (audio suspend, rumble neutral, "game paused") reacts to; under SuspendHomeSleep
+     * the process is suspended by the system on HOME and that code never runs. So notify stays the default; default
+     * (libnx's SuspendHomeSleep, the launcher's clean mode) is the switch for the console's Quit-from-game arm. */
+    const char *fm = getenv("FF7NX_G_FOCUSMODE");
+    const int plain = fm && !strcmp(fm, "default");
+    if (fm && !plain && strcmp(fm, "notify"))
+        nx_logf("nx: FF7NX_G_FOCUSMODE='%s' not known (default or notify): notify", fm);
+    Result rc = appletSetFocusHandlingMode(plain ? AppletFocusHandlingMode_SuspendHomeSleep
+                                                 : AppletFocusHandlingMode_SuspendHomeSleepNotify);
+    nx_logf("nx: appletSetFocusHandlingMode(%s) rc 0x%x", plain ? "SuspendHomeSleep" : "SuspendHomeSleepNotify",
+            (unsigned)rc);
     g_nw = nwindowGetDefault();
     /* 0x0: the console's default resolution for handheld and docked (1920x1080, up to the TV setting) */
     rc = nwindowSetModeDimensions(g_nw, 0, 0, 0, 0);
