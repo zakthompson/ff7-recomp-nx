@@ -26,8 +26,8 @@ SWITCH_VideoInit; the stub launcher, which keeps libnx's SuspendHomeSleep, was 5
   its HOME pause (audio and rumble) needs the Background focus state, which only Notify delivers.
   `FF7NX_G_FOCUSMODE=default` gives the game SuspendHomeSleep, which trades the in-game HOME pause for the test (arm G).
   The focus timeline line now counts every applet hook type. nextload.txt carries `fm=default|sdl`.
-- **Build:** `v2.0.10-235-gb36a95d` (commit b36a95d), `tools/nx/build_switch2.sh --game` (brls), kept at
-  `build/try7/ff7-recomp-nx.nro` (181729489 bytes, sha256 16af1b5a9d1aa64cbd1bba3385d895e5f6abf698755706ff1739d0d3a2416d7f). Not staged or uploaded. Pushed to the card, once the controller
+- **Build:** `v2.0.10-237-gf185684` (commit f185684; borealis re-patched with tools/setup.sh first, round 8 fix round 1), `tools/nx/build_switch2.sh --game` (brls), kept at
+  `build/try7/ff7-recomp-nx.nro` (181729489 bytes, sha256 823640315dbae5aa79a3e1b8e630380c5688e44a2793890d38163890747d5256). Not staged or uploaded. Pushed to the card, once the controller
   approves, as try 6 would have been (that one file with `tools/nx/ftp.py put`). The hbmenu title line shows the version.
 - **env.txt per arm (Claude sets it over FTP; Zak uses FF7NX_L_KBD=system for keyboard runs):**
   - arm F: `FF7NX_L_KBD=system` for the keyboard half, none for the HOME half (shipping defaults: launcher default,
