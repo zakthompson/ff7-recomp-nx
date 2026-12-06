@@ -12,9 +12,124 @@ build covers it).
 
 ## Open
 
+### Q-M4b-3 try 6: launcher -> Play with no library applet (round 7: Fixes A, B, C), arms 1, 3, 4, 5 (2 optional)
+
+Status: **not uploaded, awaiting controller** (M4b Task 2 fix round 7, 2026-12-05). Nothing goes to the card until the
+controller says so. Why: try 5 run A crashed 7 of 16 Plays, every one after the system keyboard (and Zak pressed HOME
+on each of those Plays too); run C, with no keyboard and no HOME, crashed 0 of 8
+(.superpowers/sdd/2026-12-04-nx-m4b-launcher/q-m4b-3-focus-investigation.md). nx.log did not log HOME, so the keyboard
+and HOME were never separated. This round separates them.
+
+Everything new runs in the launcher, before exit(). Game mode, the --play load and the exit path after the atexit
+handlers are as in try 5 (tests/nx/test_exit_path_guard.py unchanged, also run on the linked ELF; the new
+tests/nx/test_launcher_no_libapplet.py checks on the ELF that no launcher function calls a library applet except the
+`FF7NX_L_KBD=system` branch).
+
+- **Fix A (the default):** "Type" opens a borealis page instead of the system keyboard: an OK row, then
+  "Character 1" to "Character 32", each opening a list of characters (A picks, B backs out of the list). The text so
+  far shows at the top. OK (or +) keeps it; B on the page goes back without it. No library applet is shown.
+  `FF7NX_L_KBD=system` brings the system keyboard back (the control arms).
+- **Fix B:** Play waits until focus has been InFocus for `FF7NX_L_SETTLE_MS` (default 3000) since the last focus change
+  or keyboard return, and never while the keyboard is open. A Play pressed too early shows "One moment: Play is ready in
+  N s" at the bottom and "one moment" on the Play row; the row clears when Play is allowed, and Play is pressed again.
+  `FF7NX_L_SETTLE_MS=0` turns the wait off. After borealis has gone, the launcher takes the applet messages still
+  queued (at most 0.5 s) and logs the focus before exit(); `FF7NX_L_DRAIN=0` turns that off. Every focus change
+  (keyboard on top = OutOfFocus, HOME = Background, back = InFocus) is now an nx.log line.
+- **Fix C:** borealis' system-button thread no longer spins after a HOME or Capture press (patches/borealis/nx-0003;
+  `FF7NX_L_SYSBTN_CLEAR=0` is the old behaviour).
+
+- **Build:** `v2.0.10-231-g454f4de` (commit 454f4de), `tools/nx/build_switch2.sh --game` (brls), kept at
+  `build/try6/ff7-recomp-nx.nro` (181729489 bytes, sha256 56dad91c51c5ac50d257fd83db60d6737b42195a6638cf77494931e1fc493219). Not staged or uploaded. Pushed, once the
+  controller approves, as try 5 was: that one file with `tools/nx/ftp.py put` to `/switch/ff7-recomp-nx/ff7-recomp-nx.nro`
+  (the romfs is inside the NRO; nothing else on the card changes). The hbmenu title line shows the version.
+- **Card, before the push (Claude, over FTP):** rename any `logs/nextload.txt`, `logs/crash.txt` and
+  `logs/ab_rotate.txt` to `*.try5.txt`; keep a copy of `config/env.txt` if there is one, then remove it (arm 1 runs
+  on the defaults). Note nx.log's line count, so each arm's lines can be found.
+- **env.txt per arm (Claude sets it over FTP before each arm, and reads nx.log after it):**
+  - arm 1: no env.txt (or no `FF7NX_L_` lines): the picker, settle 3000, drain on;
+  - arm 3: `FF7NX_L_KBD=system` and `FF7NX_L_SETTLE_MS=0`;
+  - arm 4: `FF7NX_L_SETTLE_MS=0`;
+  - arm 5: `FF7NX_L_KBD=system` and `FF7NX_L_SETTLE_MS=0`;
+  - arm 2 (optional, last): `FF7NX_L_KBD=system` (settle at its default, 3000).
+  Each launcher start logs its switches, so a mixed-up env.txt shows in the log.
+- **Zak's steps, 8 Plays per arm, in the order 1, 3, 4, 5, then 2 if there is time (about 50 minutes in all).** In
+  every arm, after each Play note what happened, with the Play's number:
+  - the game starts: at the title (or the logos) open the quick menu and choose Quit to launcher;
+  - "Something went wrong" / "Problem occurred": press OK and start FF7 Recomp NX again from hbmenu;
+  - the dialog "The game can't be started safely right now...": OK, then HOME, Close the software, start again;
+  - the screen stays black for more than 15 seconds after Play: HOME, Close the software, start again.
+  1. **Arm 1 (Fix A):** start FF7 Recomp NX from hbmenu. Choose "Type": the picker page opens. Set Character 1, 2 and
+     3 to any letters (A on a row, pick a letter, A), check the text at the top, then OK. The Type row shows the 3
+     letters. Press Play at once. **Do not press HOME** in this arm. Repeat from "Type" (on the launcher page that Quit
+     to launcher brings back, or after a fresh start) for 8 Plays.
+  2. **Arm 3 (the control: the system keyboard alone):** choose "Type": the system keyboard opens. Type 3 letters,
+     OK. Press Play at once. **Do not press HOME.** 8 Plays.
+  3. **Arm 4 (HOME alone):** use the picker as in arm 1 (3 letters, OK), then press HOME, wait on the HOME menu for
+     about 2 seconds, and go back to the game. Press Play at once. 8 Plays.
+  4. **Arm 5 (keyboard, then hbmenu):** start from hbmenu, choose "Type", type 3 letters on the system keyboard, OK.
+     Then choose "Quit to hbmenu" (not Play). hbmenu should show: note it if it does not, or if anything else goes
+     wrong there. Start FF7 Recomp NX again from hbmenu and press Play at once, with no "Type" and no HOME in this
+     start. That is 1 Play; 8 in all.
+  5. **Arm 2 (optional, Fix B alone with the keyboard):** as arm 3, but Play may say "One moment". Wait for the Play
+     row's "one moment" to clear (about 3 seconds after the keyboard closed), then press Play. 8 Plays.
+  6. Leave the card as it is: Claude reads the logs over FTP.
+- **What Zak should see:**
+  - arms 1 and 4: no system keyboard at all; the picker page with an OK row and 32 character rows;
+  - arms 3, 5, 2: the system keyboard, as in try 5;
+  - arm 2: a "One moment: Play is ready in N s" message when Play is pressed within 3 s of the keyboard closing;
+  - in no arm should Play show "One moment" when nothing took the focus (arm 1), and no arm should break hbmenu or
+    KaiHEN.
+- **Restore, at once, if KaiHEN or hbmenu misbehaves at all** (hbmenu does not open, another homebrew will not start,
+  any KaiHEN error, an error that names the loader): stop the run. Claude puts back the M4a NRO,
+  `build/m4a-exit/sd/switch/ff7-recomp-nx/ff7-recomp-nx.nro` (v2.0.10-180-g6c69616), at
+  `/switch/ff7-recomp-nx/ff7-recomp-nx.nro` over FTP, and Zak reboots the console. If FTP is not up, Zak reboots
+  first, then Claude restores the NRO.
+- **Log lines Claude reads (nx.log, exact text; `<...>` is a value):**
+  - each launcher start: `nx: launcher A/B (env.txt): FF7NX_LAUNCHER_UI=brls FF7NX_L_EXITLOCK=1 FF7NX_L_CONVERGE=1
+    FF7NX_L_FAILSAFE=1 FF7NX_L_KBD=<picker|system> FF7NX_L_SETTLE_MS=<0|3000> FF7NX_L_DRAIN=1` (arm 1 ends in
+    `: the default`), then `nx: launcher: focus at the start: <InFocus|...>; Type uses <the D-pad picker (no library
+    applet)|the system keyboard (FF7NX_L_KBD=system: a library applet)>; Play settles <S> ms after a focus change`;
+  - the picker (arms 1, 4): `nx: launcher: picker opened (Type, 32 positions): no library applet`, then `nx:
+    launcher: picker done (3 chars)` (or `nx: launcher: picker cancelled (0 chars)`);
+  - the keyboard (arms 3, 5, 2): `nx: launcher: library applet: the system keyboard (FF7NX_L_KBD=system), <k> in this
+    start`, the focus lines, `nx: launcher: library applet returned (the system keyboard); focus now <state>`, then
+    `nx: launcher: swkbd done (3 chars)`;
+  - every focus change, as it came: `nx: launcher: focus: <InFocus|OutOfFocus|Background> at <ms> ms after the
+    launcher start` plus ` (a library applet on top)` for OutOfFocus and ` (HOME menu or sleep)` for Background (arm
+    4 must show a Background line before each Play; arms 1 and 3 none);
+  - each Play: `nx: launcher: Play`, then `nx: launcher: focus timeline: <n> change(s); <last <state> <ms> ms before
+    Play|no change since the start (<state>)>; library applets shown <k>[ (last returned <ms> ms before Play)];
+    OutOfFocus seen <h>; Background (HOME) seen <b>`, then one of `nx: launcher: Play gate (settle <S> ms): go`,
+    `... waited <W> ms`, `... wait <ms> ms more (focus <state>): not yet (FF7NX_L_SETTLE_MS=0 turns the wait off)` or
+    `... refused: library applet open`; then try 5's `Play check` line;
+  - after borealis has gone, before exit(): `nx: launcher exit: before exit(): focus <state> held <ms> ms, <m> applet
+    message(s) drained (<types>|none), operation mode <0|1>, exit request <0|1> (drained, <t> ms)`;
+  - a good Play: `nx: next load: envSetNextLoad(...) rc 0x0`, then `nx: relaunched in <n> ms (next load: play)`;
+  - a crash, at the next start: `nx: FAILED RELAUNCH: the next load (play) set <ms> ms ago never reached its main;
+    this start is from hbmenu (no argument); the launcher before it: la=<k> focus_ms=<ms> msgs=<m>` and the error
+    report lines (la is the number of keyboards shown in the dead launcher start; focus_ms how long it had been in
+    focus at exit());
+  - launcher.log (only the last start's survives): `SWITCH_SYSTEM_BUTTON: button=1 not claimed: event cleared
+    (nx-0003)` after a HOME press (button 0 is Capture).
+- **What decides it** (0 crashes in 8 at try 5's rate has a chance of about 1%):
+  - **Arm 1 0/8 and arm 3 at least 2/8:** the keyboard is the trigger and Fix A removes it. Keep the picker.
+  - **Arm 3 0/8:** the keyboard alone does not trigger it; try 5's crashes needed HOME as well (or were chance).
+    Arm 4 then decides.
+  - **Arm 4 crashes:** HOME alone is a trigger. Keep Fix B on (`FF7NX_L_SETTLE_MS=3000`, the default) and repeat arm 4
+    at the default next round; the timeline and before-exit lines give each crash's timing.
+  - **Arm 5:** Quit to hbmenu and the next Play fine while arm 3 crashes: the bad state is the launcher process's own
+    (H1), not KaiHEN's reload (H2). A crash here (at hbmenu, or the Play after it) points to the reload (H2), and the
+    "exit to hbmenu and start the game from there" fallback would not help.
+  - **Arm 2 0/8 with arm 3 crashing:** the settle wait alone is enough (H1a, a time window).
+  - **Arm 1 crashes:** Fix A is not enough. The FAILED RELAUNCH line should show `la=0`; the next step is exit-path or
+    loader work, which goes back to Zak.
+- **Files Claude fetches:** `logs/nx.log`, `logs/crash.txt`, `logs/launcher.log`, `logs/nextload.txt` if present.
+
 ### Q-M4b-3 try 5: launcher -> Play with the Play fail-safe (rounds 5 and 6)
 
-Status: **not uploaded, awaiting controller** (M4b Task 2 fix round 6, 2026-12-05). Nothing goes to the card until
+Status: **failed, superseded by try 6** (run 2026-12-05: run A, 16 interrupted Plays, 7 crashed before the game's main
+with clean Play checks and clean heap leases; run C, 8 Plays with no keyboard and no HOME, 0 crashed). The text below
+is kept as it was run. Was: **not uploaded, awaiting controller** (M4b Task 2 fix round 6, 2026-12-05). Nothing goes to the card until
 the controller says so; Zak's ruling is that the console comes back only when we are very confident the launcher exits
 cleanly. This entry replaces round 5's try 5 (never run): the build below has round 5's changes too.
 
