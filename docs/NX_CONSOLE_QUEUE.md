@@ -12,9 +12,52 @@ build covers it).
 
 ## Open
 
+### Q-M4b-3 try 7: launcher -> Play with the focus handling mode fixed (round 8), arms F, C (G optional)
+
+Status: **not uploaded, awaiting controller** (M4b Task 2 fix round 8, 2026-12-06). Nothing goes to the card until the
+controller says so. Why: try 6 showed any focus loss (system keyboard or HOME) while the application's focus handling
+mode is SuspendHomeSleepNotify can make the NEXT NRO loaded into the process die before main. SDL3 sets that mode in
+SWITCH_VideoInit; the stub launcher, which keeps libnx's SuspendHomeSleep, was 5/5 clean
+(.superpowers/sdd/2026-12-04-nx-m4b-launcher/q-m4b-3-sdl-borealis-investigation.md).
+
+- **Changes:** the launcher sets SuspendHomeSleep right after borealis' createWindow (`FF7NX_L_FOCUSMODE=default`, the
+  default; `sdl` leaves SDL's mode, the control). `FF7NX_L_SETTLE_MS` now defaults to 0 and borealis' nx-0003 clear is
+  off unless `FF7NX_L_SYSBTN_CLEAR=1`. The game keeps SuspendHomeSleepNotify by default (`FF7NX_G_FOCUSMODE=notify`):
+  its HOME pause (audio and rumble) needs the Background focus state, which only Notify delivers.
+  `FF7NX_G_FOCUSMODE=default` gives the game SuspendHomeSleep, which trades the in-game HOME pause for the test (arm G).
+  The focus timeline line now counts every applet hook type. nextload.txt carries `fm=default|sdl`.
+- **Build:** `v2.0.10-235-gb36a95d` (commit b36a95d), `tools/nx/build_switch2.sh --game` (brls), kept at
+  `build/try7/ff7-recomp-nx.nro` (181729489 bytes, sha256 16af1b5a9d1aa64cbd1bba3385d895e5f6abf698755706ff1739d0d3a2416d7f). Not staged or uploaded. Pushed to the card, once the controller
+  approves, as try 6 would have been (that one file with `tools/nx/ftp.py put`). The hbmenu title line shows the version.
+- **env.txt per arm (Claude sets it over FTP; Zak uses FF7NX_L_KBD=system for keyboard runs):**
+  - arm F: `FF7NX_L_KBD=system` for the keyboard half, none for the HOME half (shipping defaults: launcher default,
+    game notify);
+  - arm C: `FF7NX_L_KBD=system` and `FF7NX_L_FOCUSMODE=sdl`;
+  - arm G (optional): `FF7NX_G_FOCUSMODE=default`.
+- **Zak's steps (about 10-15 minutes):**
+  1. **Arm F (shipping defaults):** 8 times: Type with the system keyboard, OK, Play at once (no HOME). Then 8 times:
+     press HOME in the launcher, wait about 2 s, go back, Play. Expect 0/16 if the mode is the cause.
+  2. **Arm C (`FF7NX_L_FOCUSMODE=sdl`):** 8 times: system keyboard, OK, Play. Expect about 3/8 (try 6 arm K).
+  3. **Arm G (optional, `FF7NX_G_FOCUSMODE=default`; this trades the in-game HOME pause for the test):** 5 times: start
+     the game, press HOME in the game and come back, then Quit to launcher from the quick menu. Expect 0 crashes.
+  After a crash: "Something went wrong": OK and start again from hbmenu; a black screen over 15 s: HOME, Close the
+  software, start again. Restore as in try 6 if KaiHEN or hbmenu misbehave.
+- **Log lines Claude reads (nx.log):**
+  - the start: `nx: launcher A/B (env.txt): ... FF7NX_L_SETTLE_MS=0 FF7NX_L_DRAIN=1 FF7NX_L_FOCUSMODE=<default|sdl>
+    FF7NX_L_SYSBTN_CLEAR=0: the default`;
+  - arms F and G: `nx: launcher: focus mode SuspendHomeSleep after createWindow rc 0x0`; arm C: `nx: launcher: focus mode
+    left as SDL set it (SuspendHomeSleepNotify)`;
+  - arm G in the game: `nx: appletSetFocusHandlingMode(SuspendHomeSleep) rc 0x0` (default games log `(SuspendHomeSleepNotify)`);
+  - each Play: `nx: launcher: focus timeline: ...; hooks: focus N, resume N, operation-mode N, performance-mode N, other N`;
+  - a crash at the next start: `nx: FAILED RELAUNCH: ...; the launcher before it: la=<k> focus_ms=<ms> msgs=<m> fm=<default|sdl>`.
+- **What decides it:** arm F 0/16 and arm C crashing: the mode is the cause, keep the launcher call (and consider the SDL
+  source patch for LunaNX). Arm F crashing after HOME only: add borealis' system-button patch (the investigation's
+  secondary fix). Arm F crashing after the keyboard: the mode is not enough; back to Zak. Arm G crashing: the game's
+  Notify mode matters on the way out; keep the game on notify and look at the exit.
+
 ### Q-M4b-3 try 6: launcher -> Play with no library applet (round 7: Fixes A, B, C), arms 1, 3, 4, 5 (2 optional)
 
-Status: **not uploaded, awaiting controller** (M4b Task 2 fix round 7, 2026-12-05). Nothing goes to the card until the
+Status: **superseded by try 7** (console: any focus loss under SDL's SuspendHomeSleepNotify mode can kill the next NRO). Was: **not uploaded, awaiting controller** (M4b Task 2 fix round 7, 2026-12-05). Nothing goes to the card until the
 controller says so. Why: try 5 run A crashed 7 of 16 Plays, every one after the system keyboard (and Zak pressed HOME
 on each of those Plays too); run C, with no keyboard and no HOME, crashed 0 of 8
 (.superpowers/sdd/2026-12-04-nx-m4b-launcher/q-m4b-3-focus-investigation.md). nx.log did not log HOME, so the keyboard
@@ -92,8 +135,8 @@ tests/nx/test_launcher_no_libapplet.py checks on the ELF that no launcher functi
   - the picker (arms 1, 4): `nx: launcher: picker opened (Type, 32 positions): no library applet`, then `nx:
     launcher: picker done (3 chars)` (or `nx: launcher: picker cancelled (0 chars)`);
   - the keyboard (arms 3, 5, 2): `nx: launcher: library applet: the system keyboard (FF7NX_L_KBD=system), <k> in this
-    start`, the focus lines, `nx: launcher: library applet returned (the system keyboard); focus now <state>`, then
-    `nx: launcher: swkbd done (3 chars)`;
+    start`, then `nx: launcher: swkbd done (3 chars)` (borealis calls back before openForText returns), the focus
+    lines, and last `nx: launcher: library applet returned (the system keyboard); focus now <state>`;
   - every focus change, as it came: `nx: launcher: focus: <InFocus|OutOfFocus|Background> at <ms> ms after the
     launcher start` plus ` (a library applet on top)` for OutOfFocus and ` (HOME menu or sleep)` for Background (arm
     4 must show a Background line before each Play; arms 1 and 3 none);
