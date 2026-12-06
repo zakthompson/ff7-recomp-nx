@@ -345,6 +345,10 @@ def check_elf(elf, map_path):
             fails.append(f"{funcs[fn][1]} ({os.path.basename(launcher[fn])}) pumps the applet outside nx_launcher_brls.o")
     seen, queue = set(), [by_name[n] for n in EXIT_ROOTS + ATEXIT_ROOTS if n in by_name and by_name[n] in funcs]
     roots = len(queue)
+    # round 8 fix round 1: every exit root and every atexit root must resolve in the ELF, or the walk silently covers less
+    for n in EXIT_ROOTS + ATEXIT_ROOTS:
+        if not (n in by_name and by_name[n] in funcs):
+            fails.append(f"exit root {n} does not resolve to a function in the ELF: the walk would not start from it")
     while queue:
         fn = queue.pop()
         if fn in seen:

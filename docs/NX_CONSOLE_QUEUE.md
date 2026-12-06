@@ -43,17 +43,24 @@ SWITCH_VideoInit; the stub launcher, which keeps libnx's SuspendHomeSleep, was 5
   After a crash: "Something went wrong": OK and start again from hbmenu; a black screen over 15 s: HOME, Close the
   software, start again. Restore as in try 6 if KaiHEN or hbmenu misbehave.
 - **Log lines Claude reads (nx.log):**
-  - the start: `nx: launcher A/B (env.txt): ... FF7NX_L_SETTLE_MS=0 FF7NX_L_DRAIN=1 FF7NX_L_FOCUSMODE=<default|sdl>
-    FF7NX_L_SYSBTN_CLEAR=0: the default`;
+  - the start, `nx: launcher A/B (env.txt): FF7NX_LAUNCHER_UI=brls FF7NX_L_EXITLOCK=1 FF7NX_L_CONVERGE=1
+    FF7NX_L_FAILSAFE=1 FF7NX_L_KBD=<k> FF7NX_L_SETTLE_MS=0 FF7NX_L_DRAIN=1 FF7NX_L_FOCUSMODE=<m> FF7NX_L_SYSBTN_CLEAR=0<end>`,
+    per arm: arm F's keyboard half `KBD=system FOCUSMODE=default`, no `: the default`; arm F's HOME half `KBD=picker
+    FOCUSMODE=default`, ending `: the default`; arm C `KBD=system FOCUSMODE=sdl`, no `: the default`; arm G `KBD=picker
+    FOCUSMODE=default`, ending `: the default` (FF7NX_G_FOCUSMODE is the game's and not in this line);
   - arms F and G: `nx: launcher: focus mode SuspendHomeSleep after createWindow rc 0x0`; arm C: `nx: launcher: focus mode
     left as SDL set it (SuspendHomeSleepNotify)`;
   - arm G in the game: `nx: appletSetFocusHandlingMode(SuspendHomeSleep) rc 0x0` (default games log `(SuspendHomeSleepNotify)`);
-  - each Play: `nx: launcher: focus timeline: ...; hooks: focus N, resume N, operation-mode N, performance-mode N, other N`;
+  - each Play: `nx: launcher: focus timeline: ...; hooks: focus N, resume N, operation-mode N, performance-mode N, other N`
+    (a resume with no focus message stamps the time, so it shows as `0 change(s)` with a last-change time; the census's
+    `resume` count tells that case apart from no event at all);
   - a crash at the next start: `nx: FAILED RELAUNCH: ...; the launcher before it: la=<k> focus_ms=<ms> msgs=<m> fm=<default|sdl>`.
 - **What decides it:** arm F 0/16 and arm C crashing: the mode is the cause, keep the launcher call (and consider the SDL
   source patch for LunaNX). Arm F crashing after HOME only: add borealis' system-button patch (the investigation's
-  secondary fix). Arm F crashing after the keyboard: the mode is not enough; back to Zak. Arm G crashing: the game's
-  Notify mode matters on the way out; keep the game on notify and look at the exit.
+  secondary fix). Arm F crashing after the keyboard: the mode is not enough; back to Zak. Arm G runs the game under
+  SuspendHomeSleep, so a crash there means the game's mode is NOT the cause (the exit crashes without Notify too: look
+  at the exit path itself); 0/5 there says nothing against Notify. **No arm tests the shipping game path** (game on
+  notify, HOME in the game, Quit to launcher); if try 7 is clean it stays untested until a later run.
 
 ### Q-M4b-3 try 6: launcher -> Play with no library applet (round 7: Fixes A, B, C), arms 1, 3, 4, 5 (2 optional)
 
