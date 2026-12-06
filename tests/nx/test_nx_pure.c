@@ -821,6 +821,87 @@ static int test_nextload_roundtrip(void)
     return 0;
 }
 
+/* M4b Task 2 round 7: the launcher's focus numbers in nextload.txt (la=, focus_ms=, msgs=), the FAILED RELAUNCH line's */
+static int test_nextload_note(void)
+{
+    char text[160];
+    uint64_t tick = 0;
+    nx_next t = NX_NEXT_NONE;
+    int64_t when = -1;
+    nx_nextload_note note = {7, 7, 7};
+    const nx_nextload_note mine = {1, 448, 3};
+    CHECK(nx_nextload_format_note(text, sizeof text, 123456789012345ull, NX_NEXT_PLAY, 1796451538, &mine) == 0);
+    CHECK(strcmp(text, "tick=123456789012345 target=play time=1796451538 la=1 focus_ms=448 msgs=3\n") == 0);
+    /* the old parser still reads the new format */
+    CHECK(nx_nextload_parse_ex(text, &tick, &t, &when) == 0 && tick == 123456789012345ull && t == NX_NEXT_PLAY &&
+          when == 1796451538);
+    CHECK(nx_relaunch_check(text, NX_NEXT_NONE, 123456789012345ull + 31250000ull, 31250000, 0, NULL, NULL, NULL) ==
+          NX_RELAUNCH_FAILED);
+    CHECK(nx_nextload_parse_note(text, &note) == 1 && note.la == 1 && note.focus_ms == 448 && note.msgs == 3);
+    /* no note: exactly nx_nextload_format's text (a game exit, Quit to launcher) */
+    CHECK(nx_nextload_format_note(text, sizeof text, 7, NX_NEXT_LAUNCHER, 9, NULL) == 0);
+    CHECK(strcmp(text, "tick=7 target=launcher time=9\n") == 0);
+    /* the formats before round 7: understood, no note (zeros) */
+    note.la = 7;
+    CHECK(nx_nextload_parse_note("tick=7 target=play time=9\n", &note) == 0 && note.la == 0 && note.focus_ms == 0 &&
+          note.msgs == 0);
+    CHECK(nx_nextload_parse_note("tick=1067981851973 target=play\n", &note) == 0);
+    /* a note cut short: not a note */
+    CHECK(nx_nextload_parse_note("tick=7 target=play time=9 la=2 focus_ms=5\n", &note) == 0 && note.la == 0);
+    /* not understood at all */
+    CHECK(nx_nextload_parse_note("garbage", &note) == -1);
+    CHECK(nx_nextload_parse_note(NULL, &note) == -1);
+    CHECK(nx_nextload_parse_note("tick=7 target=play time=9 la=1 focus_ms=2 msgs=3\n", NULL) == 1);
+    /* no file for hbmenu or none; too small a buffer */
+    CHECK(nx_nextload_format_note(text, sizeof text, 1, NX_NEXT_NONE, 5, &mine) == -1);
+    CHECK(nx_nextload_format_note(text, sizeof text, 1, NX_NEXT_HBMENU, 5, &mine) == -1);
+    char small[40];
+    CHECK(nx_nextload_format_note(small, sizeof small, 1, NX_NEXT_PLAY, 5, &mine) == -1 && small[0] == 0);
+    /* the largest note fits the 160 bytes nx_exit.c and nx_main.c use */
+    const nx_nextload_note big = {4294967295u, 18446744073709551615ull, 4294967295u};
+    CHECK(nx_nextload_format_note(text, sizeof text, 18446744073709551615ull, NX_NEXT_LAUNCHER, -9223372036854775807ll,
+                                  &big) == 0);
+    CHECK(nx_nextload_parse_note(text, &note) == 1 && note.la == 4294967295u && note.focus_ms == 18446744073709551615ull);
+    return 0;
+}
+
+/* M4b Task 2 round 7 (Q-M4b-3 Fix B): Play waits until focus has been InFocus for the settle time, and never while a
+ * library applet is open. 1 is AppletFocusState_InFocus, 2 OutOfFocus, 3 Background. */
+static int test_play_settle(void)
+{
+    unsigned left = 99;
+    /* a library applet open: refused, whatever else */
+    CHECK(nx_play_settle(10000, 0, 1, 1, 3000, &left) == NX_SETTLE_REFUSE && left == 0);
+    CHECK(nx_play_settle(10000, 9999, 2, 1, 0, &left) == NX_SETTLE_REFUSE);
+    /* not in focus: wait (the settle time starts once focus is back) */
+    left = 99;
+    CHECK(nx_play_settle(10000, 9000, 2, 0, 3000, &left) == NX_SETTLE_WAIT && left == 3000);
+    CHECK(nx_play_settle(10000, 0, 3, 0, 3000, &left) == NX_SETTLE_WAIT && left == 3000);
+    CHECK(nx_play_settle(10000, 0, 0, 0, 3000, &left) == NX_SETTLE_WAIT);   /* an unknown state is not InFocus */
+    /* in focus, changed too recently: wait, and the time left is exact */
+    CHECK(nx_play_settle(10000, 9552, 1, 0, 3000, &left) == NX_SETTLE_WAIT && left == 2552);
+    CHECK(nx_play_settle(10000, 7001, 1, 0, 3000, &left) == NX_SETTLE_WAIT && left == 1);
+    /* settled */
+    left = 99;
+    CHECK(nx_play_settle(10000, 7000, 1, 0, 3000, &left) == NX_SETTLE_GO && left == 0);
+    CHECK(nx_play_settle(10000, 1, 1, 0, 3000, &left) == NX_SETTLE_GO);
+    /* settle 0 (the control arm): go whenever in focus and no library applet is open */
+    CHECK(nx_play_settle(10000, 10000, 1, 0, 0, &left) == NX_SETTLE_GO && left == 0);
+    CHECK(nx_play_settle(10000, 20000, 1, 0, 0, &left) == NX_SETTLE_GO);
+    CHECK(nx_play_settle(10000, 10000, 2, 0, 0, &left) == NX_SETTLE_WAIT && left == 0);
+    /* a change stamped after now (a clock oddity): wait the whole settle time */
+    CHECK(nx_play_settle(10000, 10001, 1, 0, 3000, &left) == NX_SETTLE_WAIT && left == 3000);
+    /* no change since the start's first InFocus: go */
+    CHECK(nx_play_settle(500, 0, 1, 0, 3000, &left) == NX_SETTLE_GO && left == 0);
+    /* wait_left may be NULL */
+    CHECK(nx_play_settle(10000, 9552, 1, 0, 3000, NULL) == NX_SETTLE_WAIT);
+    CHECK(!strcmp(nx_play_settle_name(NX_SETTLE_GO), "go"));
+    CHECK(!strcmp(nx_play_settle_name(NX_SETTLE_WAIT), "wait"));
+    CHECK(!strcmp(nx_play_settle_name(NX_SETTLE_REFUSE), "refuse"));
+    CHECK(!strcmp(nx_play_settle_name((nx_settle)9), "?"));
+    return 0;
+}
+
 static int test_start_target(void)
 {
     char *none[] = {"sdmc:/x.nro"}, *play[] = {"sdmc:/x.nro", "--play"}, *launcher[] = {"sdmc:/x.nro", "--launcher"};
@@ -1307,6 +1388,8 @@ int main(void)
     fails += test_next_load_argv();
     fails += test_exit_target();
     fails += test_nextload_roundtrip();
+    fails += test_nextload_note();
+    fails += test_play_settle();
     fails += test_start_target();
     fails += test_relaunch_check();
     fails += test_erpt_report_body();

@@ -449,6 +449,73 @@ int nx_nextload_parse_ex(const char *text, uint64_t *tick, nx_next *t, int64_t *
 
 int nx_nextload_parse(const char *text, uint64_t *tick, nx_next *t) { return nx_nextload_parse_ex(text, tick, t, NULL); }
 
+int nx_nextload_format_note(char *out, size_t n, uint64_t tick, nx_next t, int64_t when, const nx_nextload_note *note)
+{
+    if (nx_nextload_format(out, n, tick, t, when) != 0) return -1;
+    if (!note) return 0;
+    const size_t at = strlen(out) - 1;   /* over the newline */
+    const int len = snprintf(out + at, n - at, " la=%u focus_ms=%llu msgs=%u\n", note->la,
+                             (unsigned long long)note->focus_ms, note->msgs);
+    if (len < 0 || (size_t)len >= n - at) {
+        out[0] = 0;
+        return -1;
+    }
+    return 0;
+}
+
+int nx_nextload_parse_note(const char *text, nx_nextload_note *note)
+{
+    if (note) memset(note, 0, sizeof *note);
+    if (nx_nextload_parse_ex(text, NULL, NULL, NULL) != 0) return -1;
+    unsigned long long tick = 0, focus = 0;
+    long long when = 0;
+    unsigned la = 0, msgs = 0;
+    char name[16];
+    if (sscanf(text, "tick=%llu target=%15s time=%lld la=%u focus_ms=%llu msgs=%u", &tick, name, &when, &la, &focus,
+               &msgs) != 6)
+        return 0;
+    if (note) {
+        note->la = la;
+        note->focus_ms = (uint64_t)focus;
+        note->msgs = msgs;
+    }
+    return 1;
+}
+
+nx_settle nx_play_settle(uint64_t now_ms, uint64_t last_change_ms, int focus, int la_open, unsigned settle_ms,
+                         unsigned *wait_left_ms)
+{
+    unsigned sink;
+    if (!wait_left_ms) wait_left_ms = &sink;
+    *wait_left_ms = 0;
+    if (la_open) return NX_SETTLE_REFUSE;
+    if (focus != 1) {   /* AppletFocusState_InFocus */
+        *wait_left_ms = settle_ms;
+        return NX_SETTLE_WAIT;
+    }
+    if (settle_ms == 0 || last_change_ms == 0) return NX_SETTLE_GO;
+    if (last_change_ms > now_ms) {
+        *wait_left_ms = settle_ms;
+        return NX_SETTLE_WAIT;
+    }
+    const uint64_t held = now_ms - last_change_ms;
+    if (held < settle_ms) {
+        *wait_left_ms = (unsigned)(settle_ms - held);
+        return NX_SETTLE_WAIT;
+    }
+    return NX_SETTLE_GO;
+}
+
+const char *nx_play_settle_name(nx_settle s)
+{
+    switch (s) {
+    case NX_SETTLE_GO: return "go";
+    case NX_SETTLE_WAIT: return "wait";
+    case NX_SETTLE_REFUSE: return "refuse";
+    default: return "?";
+    }
+}
+
 nx_next nx_start_target(int argc, char *const argv[])
 {
     for (int i = 1; i < argc && argv && argv[i]; i++) {

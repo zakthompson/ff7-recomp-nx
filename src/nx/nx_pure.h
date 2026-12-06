@@ -127,6 +127,32 @@ int nx_nextload_format(char *out, size_t n, uint64_t tick, nx_next t, int64_t wh
 int nx_nextload_parse(const char *text, uint64_t *tick, nx_next *t);
 int nx_nextload_parse_ex(const char *text, uint64_t *tick, nx_next *t, int64_t *when);
 
+/* M4b Task 2 round 7 (Q-M4b-3): the launcher's focus numbers, appended to nextload.txt by the same write (nx_exit.c),
+ * so a FAILED RELAUNCH line on the next start can print the dead start's timeline (launcher.log is remade at each
+ * start). la: library applets the launcher showed (the system keyboard); focus_ms: how long focus had been InFocus
+ * just before exit(); msgs: applet messages finish() drained before exit().
+ * format_note: nx_nextload_format's text, then " la=<u> focus_ms=<u64> msgs=<u>" when note is not NULL (NULL gives
+ * exactly nx_nextload_format's text). parse_note: 1 and the note when the file has all three; 0 and a zeroed note
+ * when it has not (the formats before round 7, a game exit's, or one cut short); -1 when the file is not understood
+ * (nx_nextload_parse_ex fails). note may be NULL. nx_nextload_parse_ex reads both formats. */
+typedef struct { unsigned la; uint64_t focus_ms; unsigned msgs; } nx_nextload_note;
+int nx_nextload_format_note(char *out, size_t n, uint64_t tick, nx_next t, int64_t when, const nx_nextload_note *note);
+int nx_nextload_parse_note(const char *text, nx_nextload_note *note);
+
+/* M4b Task 2 round 7 (Q-M4b-3 Fix B): the launcher's Play gate. Play goes ahead only once focus has been InFocus for
+ * settle_ms since the last focus change (or the last library applet's return), and never while a library applet is
+ * open. now_ms, last_change_ms: milliseconds since the console's boot; last_change_ms 0: no change since the start's
+ * first InFocus. focus: AppletFocusState (1 InFocus, 2 OutOfFocus, 3 Background). la_open: a library applet is showing.
+ * settle_ms: FF7NX_L_SETTLE_MS (0: the control arm, go whenever InFocus and no library applet is open).
+ * REFUSE: a library applet is open. WAIT: not InFocus (*wait_left_ms: settle_ms, the settle starts once focus is
+ * back), or InFocus for less than settle_ms (*wait_left_ms: exactly what is left), or a change stamped after now (a
+ * clock oddity: the whole settle_ms). GO: settled (*wait_left_ms 0). wait_left_ms may be NULL. */
+typedef enum { NX_SETTLE_GO = 0, NX_SETTLE_WAIT, NX_SETTLE_REFUSE } nx_settle;
+nx_settle nx_play_settle(uint64_t now_ms, uint64_t last_change_ms, int focus, int la_open, unsigned settle_ms,
+                         unsigned *wait_left_ms);
+/* "go", "wait", "refuse" ("?" for anything else). */
+const char *nx_play_settle_name(nx_settle s);
+
 /* What this start was asked to be, from main's arguments as nx_mode_from_args reads them: NX_NEXT_PLAY for --play,
  * NX_NEXT_LAUNCHER for --launcher, NX_NEXT_NONE for neither (hbmenu passes no argument). */
 nx_next nx_start_target(int argc, char *const argv[]);

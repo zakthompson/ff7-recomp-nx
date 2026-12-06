@@ -55,6 +55,9 @@ static atomic_int g_mode;           /* nx_mode; UNSET until main has decided */
 static atomic_int g_requested;      /* nx_next; NONE until something asks */
 static int g_relaunch_on;           /* FF7NX_RELAUNCH; 0 until main has decided (no next load before that) */
 static char g_self[NX_NEXT_LOAD_PATH_MAX] = NX_NRO_PATH;
+/* the launcher's focus numbers for nextload.txt (M4b Task 2 round 7): nx_exit_set_nextload_note, main thread */
+static nx_nextload_note g_note;
+static int g_note_set;
 
 /* The caller's address as an offset into the NRO (its text starts the module, so nm's addresses match). */
 static uint64_t module_offset(uintptr_t at)
@@ -342,6 +345,14 @@ void nx_exit_set_mode(nx_mode mode, const char *self, int relaunch_on)
     atomic_store(&g_mode, (int)mode);
 }
 
+void nx_exit_set_nextload_note(unsigned la, uint64_t focus_ms, unsigned msgs)
+{
+    g_note.la = la;
+    g_note.focus_ms = focus_ms;
+    g_note.msgs = msgs;
+    g_note_set = 1;
+}
+
 void nx_exit_request_next(nx_next next)
 {
     atomic_store(&g_requested, (int)next);
@@ -350,17 +361,20 @@ void nx_exit_request_next(nx_next next)
 
 /* The next load for target t (PLAY or LAUNCHER), on the main thread at the way out, the log still open:
  * logs/nextload.txt first (the next start logs the relaunch's time from it), then the loader's next load. A next load
- * that could not be set removes the file again, and the exit goes to hbmenu. Q-M4a-1 (2026-12-03) confirmed that the
+ * that could not be set removes the file again, and the exit goes to hbmenu. A launcher exit adds its focus numbers
+ * (la=, focus_ms=, msgs=: nx_exit_set_nextload_note) to the same line. Q-M4a-1 (2026-12-03) confirmed that the
  * Switch 2's loader (hbloader under title takeover) honours envSetNextLoad: relaunches in about 3.7 s. */
 static void set_next_load(nx_next t)
 {
-    char argv_text[1024], shown[1100], file[96];
+    char argv_text[1024], shown[1100], file[160];
     if (nx_next_load_argv(t, g_self, argv_text, sizeof argv_text) != 0) {
         nx_logf("nx: next load: the argv text for \"%s\" does not fit: exit to hbmenu, no next load", g_self);
         return;
     }
     int wrote = 0;
-    if (nx_nextload_format(file, sizeof file, armGetSystemTick(), t, (int64_t)time(NULL)) == 0) {
+    /* the launcher's focus numbers ride along when it set them (round 7): the same write, one longer line */
+    if (nx_nextload_format_note(file, sizeof file, armGetSystemTick(), t, (int64_t)time(NULL),
+                                g_note_set ? &g_note : NULL) == 0) {
         FILE *f = fopen(NX_NEXTLOAD_PATH, "w");
         if (f) {
             wrote = fputs(file, f) >= 0 && fflush(f) == 0 && fsync(fileno(f)) == 0;
