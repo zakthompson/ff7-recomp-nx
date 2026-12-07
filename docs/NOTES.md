@@ -1246,3 +1246,17 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
 - #120: Storage.probe (write / read back / delete 4 MB) before a move, and "Write test" in reports.
 - #117 Launcher rotation (Settings > Display), #118 Quick Launch (Settings > Start), #119 home-screen
   shortcut per mod profile (Mods > Home shortcut...).
+
+## 2026-12-07: 2.0.23 -- catch-up frame skipping no longer sticks (#124)
+- 2.0.22's catch-up (#123) summed "time behind" over every frame. FFNx's limiter (ff7_limit_fps)
+  waits a full period after each frame and never banks lost time, so dt never drops below the
+  period and the sum could only grow (sleep overshoot alone gets it there in seconds): once over one
+  period it skipped 3 frames of 4 until a stall over 250 ms -- 15 drawn FPS "everywhere", worse after
+  battles (#124, a slower phone at 60 FPS). It also used base_rate(), which is 120 in the 120 FPS
+  mode where the limiter runs menus, swirl and the world map at 60, so those always looked behind.
+- Now only drawn frames are judged, against limiter_rate() (a copy of ff7_limit_fps's table, floored
+  by the measured display refresh): two drawn frames in a row over 1.25 periods skip the next 1-3
+  (by how slow the last one was), then the next drawn frame is judged again. A model of both rules
+  (relative limiter + 0-0.3 ms overshoot): old 15.7 drawn FPS on a device that keeps up, new 59.5;
+  menu in the 120 FPS mode old 14.9, new 59.5. Thor (60 Hz): 120 and 60 FPS modes, field and menu
+  hold 60.0 with no skips after the first 10 s of loading.

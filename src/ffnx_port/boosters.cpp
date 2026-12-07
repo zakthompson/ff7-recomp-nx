@@ -195,37 +195,69 @@ extern "C" void ff7_boosters_command(int cmd) {
 // every 3rd -- so the GPU draws as many frames as at 1x. Never during a movie.
 namespace ffnx_recomp { void step_code(); }   // patch_recomp.cpp
 
-// Catch-up at normal speed (GitHub #123). The game advances one step per frame, so a device that
-// cannot draw a heavy moment at the chosen rate plays it slowly -- spells, limits and summons at 60
-// FPS on an Adreno 610 at 2x resolution ran in slow motion while their sounds kept real time. With
-// frame skipping on, a frame that ends more than one frame period behind real time has the next
-// one run without being drawn (the GPU's share of a frame is most of it), at most 3 in a row so
-// the picture keeps moving. A long stall (loading, the app in the background) is not caught up.
+// The rate FFNx's limiter (ff7_limit_fps) actually paces the current mode at, at 1x. Menus and the
+// swirl run at 60 and the world map at 60 even in the 120 FPS mode, so base_rate() is not it there.
+static double limiter_rate(int mode) {
+    if (ff7_fps_limiter < FPS_LIMITER_60FPS) {
+        switch (mode) {
+        case MODE_BATTLE: return ff7_fps_limiter < FPS_LIMITER_30FPS ? 15.0 : 30.0;
+        case MODE_SNOWBOARD: case MODE_COASTER: case MODE_CONDOR: case MODE_MENU: case MODE_MAIN_MENU: return 60.0;
+        case MODE_CREDITS: return 39.0;
+        default: return 30.0;
+        }
+    }
+    extern int ff7r_world_frame_multiplier;   // FFNx common.cpp
+    switch (mode) {
+    case MODE_FIELD: return 30.0 * common_frame_multiplier;
+    case MODE_WORLDMAP: return 30.0 * ff7r_world_frame_multiplier;
+    case MODE_BATTLE: return 15.0 * battle_frame_multiplier;
+    case MODE_SWIRL: case MODE_SNOWBOARD: case MODE_SUBMARINE: case MODE_COASTER: case MODE_CONDOR:
+    case MODE_MENU: case MODE_MAIN_MENU: return 60.0;
+    case MODE_CREDITS: return 39.0;
+    default: return 30.0;
+    }
+}
+
+// Catch-up at normal speed (GitHub #123, reworked for #124). The game advances one step per frame,
+// so a device that cannot draw a heavy moment at the chosen rate plays it slowly -- spells, limits
+// and summons at 60 FPS on an Adreno 610 at 2x resolution ran in slow motion while their sounds kept
+// real time. FFNx's limiter waits a full frame period after every frame (it does not bank lost
+// time), so a frame left undrawn still takes one period and lost time is never won back: the only
+// gain is that an undrawn frame costs one period where a slow drawn one costs more. 2.0.22 summed
+// "time behind" over all frames; with that limiter the sum could only grow, so after one hitch (or
+// a mode paced slower than it assumed: menus and the world map in the 120 FPS mode) it skipped 3
+// frames of 4 for good (#124: drops everywhere, under 30 after battles). Now only DRAWN frames are
+// judged: when two in a row take over 1.25 periods, the next 1-3 frames (more the slower the last
+// drawn one was) run undrawn, and the next drawn frame is judged again. A device that keeps up
+// never skips; a lone hitch never skips.
 static bool catch_up_skip() {
     using clk = std::chrono::steady_clock;
     static clk::time_point last;
-    static double behind = 0;       // seconds behind real time
-    static int run = 0, skipped = 0, window_frames = 0;
+    static int run = 0, want = 0, slow_run = 0, skipped = 0, window_frames = 0;
+    static bool last_skipped = false;
     static clk::time_point window;
     const clk::time_point now = clk::now();
     struct game_mode *m = getmode_cached();
-    // never shorter than the screen's refresh: 120 FPS on a 60 Hz screen plays at 60 (2.0.1) and
-    // is not "behind" (on the maintainer's Thor at 60 Hz it skipped 3 frames of 4 until this)
+    // never shorter than the screen's refresh: 120 FPS on a 60 Hz screen plays at 60 (2.0.1)
     double hz = 60.0;
     {
         extern float ff7r_display_hz;   // src/android/ff7_android_main.cpp: Display.getRefreshRate, 0 = unknown
         if (ff7r_display_hz > 20.0f) hz = ff7r_display_hz;
     }
-    const double period = std::max(1.0 / base_rate(m ? (int)m->driver_mode : -1), 1.0 / (hz + 0.5));
+    const double period = std::max(1.0 / limiter_rate(m ? (int)m->driver_mode : -1), 1.0 / (hz + 0.5));
     if (last.time_since_epoch().count() == 0) { last = window = now; return false; }
     const double dt = std::chrono::duration<double>(now - last).count();
     last = now;
-    if (dt > 0.25) { behind = 0; run = 0; return false; }       // a stall, not a slow frame
-    behind += dt - period;
-    if (behind < -period) behind = -period;                  // being early is not banked
-    if (behind > 4 * period) behind = 4 * period;
-    bool skip = behind > period && run < 3;
-    run = skip ? run + 1 : 0;
+    if (dt > 0.25) { run = want = slow_run = 0; last_skipped = false; return false; }   // a stall, not a slow frame
+    if (!last_skipped) {                        // the frame that just ended was drawn: judge it
+        const double ratio = dt / period;
+        slow_run = ratio > 1.25 ? slow_run + 1 : 0;
+        want = slow_run >= 2 ? std::min(3, std::max(1, (int)((ratio - 1.0) * 2.0 + 0.999))) : 0;
+        run = 0;
+    }
+    const bool skip = run < want;
+    if (skip) run++;
+    last_skipped = skip;
     window_frames++;
     if (skip) skipped++;
     if (std::chrono::duration<double>(now - window).count() >= 10.0) {
