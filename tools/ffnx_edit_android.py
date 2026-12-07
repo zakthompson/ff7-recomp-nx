@@ -1061,7 +1061,9 @@ EDITS = [
      'extern "C" void ff7_savestate_frame(void);   // FF7Recomp: src/host/ff7_savestate.c\n\n'
      'void common_flip(struct game_obj *game_object)\n{\n\tff7_savestate_frame();   // FF7Recomp: the save-state safe point\n'),
     ('ff7/misc.cpp', 'void ff7_limit_fps()\n{\n\tstatic time_t last_gametime;\n',
-     'namespace ffnx_recomp { void step_code(); }   // FF7Recomp: src/ffnx_port/patch_recomp.cpp\n\n'
+     'namespace ffnx_recomp { void step_code(); }   // FF7Recomp: src/ffnx_port/patch_recomp.cpp\n'
+     'extern "C" int ffnx_catch_up_bank();                // FF7Recomp: src/ffnx_port/boosters.cpp (#124)\n'
+     'extern "C" void ffnx_catch_up_owed(double periods);\n\n'
      'void ff7_limit_fps()\n{\n\tffnx_recomp::step_code();   // FF7Recomp: per-frame stepped code values (120 FPS mode)\n'
      '\tstatic time_t last_gametime;\n'),
     ('ff7/battle/animations.cpp', '    WORD &ff7_odin_steel_frames_AEEC14 = ffnx_guest_static<WORD>();\n',
@@ -1802,7 +1804,8 @@ EDITS = [
     ('ff7/misc.cpp', '#include <algorithm>\n', '#include <algorithm>\n#include <chrono>\n#include <thread>\n'),
     ('ff7/misc.cpp',
      '\tdo qpc_get_time(&gametime);\n'
-     '\twhile (gametime > last_gametime && qpc_diff_time(&gametime, &last_gametime, nullptr) < frame_time);\n',
+     '\twhile (gametime > last_gametime && qpc_diff_time(&gametime, &last_gametime, nullptr) < frame_time);\n'
+     '\n\tlast_gametime = gametime;\n',
      '#ifdef FFNX_ANDROID\n'
      '\t// FF7Recomp: sleep through most of the wait instead of spinning a core\n'
      '\tfor (;;)\n'
@@ -1817,6 +1820,23 @@ EDITS = [
      '#else\n'
      '\tdo qpc_get_time(&gametime);\n'
      '\twhile (gametime > last_gametime && qpc_diff_time(&gametime, &last_gametime, nullptr) < frame_time);\n'
+     '#endif\n'
+     '\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\t// FF7Recomp: catch-up (#124). FFNx paces each frame from when the last one ended, so a frame\n'
+     '\t// left undrawn still waits a full period and lost time is never won back. While catch-up is\n'
+     '\t// on (boosters.cpp), the next deadline is one period after this one instead, so frames run\n'
+     '\t// without waiting until the game is back on time; at most `bank` periods stay owed, and\n'
+     '\t// after a stall (8+ periods late: loading) it paces from now again.\n'
+     '\t{\n'
+     '\t\tconst int bank = mode->driver_mode == MODE_SUBMARINE ? 0 : ffnx_catch_up_bank();\n'
+     '\t\tconst double late = gametime > last_gametime ? (double)qpc_diff_time(&gametime, &last_gametime, nullptr) - frame_time : 0.0;\n'
+     '\t\tconst double owed = (bank > 0 && late > 0.0 && late < 8.0 * frame_time) ? std::min(late, bank * frame_time) : 0.0;\n'
+     '\t\tlast_gametime = gametime - (time_t)owed;\n'
+     '\t\tffnx_catch_up_owed(owed / frame_time);   // the skipping follows it\n'
+     '\t}\n'
+     '#else\n'
+     '\tlast_gametime = gametime;\n'
      '#endif\n'),
     ('renderer.cpp', '#include "ff7/widescreen.h"\n',
      '#include "ff7/widescreen.h"\n'
