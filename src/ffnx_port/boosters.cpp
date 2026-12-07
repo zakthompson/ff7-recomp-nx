@@ -311,7 +311,48 @@ static bool catch_up_skip() {
     return skip;
 }
 
+// #124 (2.0.27): a frame that is not drawn now also skips FFNx's CPU side of drawing (normals,
+// vertex copies, uniforms: renderer.cpp / gl.cpp via ffnx_edit_android.py). FF7_UNDRAWN_FULL=1
+// in files/env.txt turns that off again (A/B timing).
+extern "C" bool ffnx_undrawn_lite() {
+    static const bool lite = [] { const char *v = std::getenv("FF7_UNDRAWN_FULL"); return !(v && v[0] == '1'); }();
+    return lite;
+}
+
+// How long frames take without the limiter's wait: from the end of the wait (ffnx_catch_up_owed)
+// to the next show (below), drawn and undrawn apart. Logged every 10 s when frames were skipped, so
+// a report shows whether undrawn frames are cheap enough for skipping to win time back.
+static std::chrono::steady_clock::time_point g_wait_end;
+static bool g_this_skipped;   // the frame now being shown was not drawn
+static void frame_work_sample() {
+    using clk = std::chrono::steady_clock;
+    static double sum[2];
+    static int n[2];
+    static clk::time_point window;
+    const clk::time_point now = clk::now();
+    if (window.time_since_epoch().count() == 0) window = now;
+    if (g_wait_end.time_since_epoch().count() != 0) {
+        const double w = std::chrono::duration<double>(now - g_wait_end).count();
+        if (w >= 0 && w < 0.25) { sum[g_this_skipped] += w; n[g_this_skipped]++; }
+        g_wait_end = {};
+    }
+    if (std::chrono::duration<double>(now - window).count() >= 10.0) {
+        if (n[1]) std::fprintf(stderr, "[boosters] frame work (no waits): drawn %.1f ms x%d, not drawn %.1f ms x%d%s\n",
+                               n[0] ? 1000.0 * sum[0] / n[0] : 0.0, n[0], 1000.0 * sum[1] / n[1], n[1],
+                               ffnx_undrawn_lite() ? "" : " (FF7_UNDRAWN_FULL)");
+        sum[0] = sum[1] = 0; n[0] = n[1] = 0;
+        window = now;
+    }
+}
+
+static bool frame_skip_next(bool movie);
 extern "C" bool ffnx_frame_skip_next(bool movie) {
+    frame_work_sample();
+    g_this_skipped = frame_skip_next(movie);
+    return g_this_skipped;
+}
+
+static bool frame_skip_next(bool movie) {
     // Frame rate "Original": FFNx installs none of its frame-limiter hooks (ff7_limit_fps), so the
     // per-frame work hung there -- quickboot (the Start setting), the bottom screen's buttons and
     // boosters, achievements -- never ran. It runs here instead, once per presented frame. And
@@ -333,7 +374,7 @@ extern "C" bool ffnx_frame_skip_next(bool movie) {
 // movies). Capped, so a long slow stretch never turns into a burst of fast frames.
 extern "C" int ffnx_catch_up_bank() { return g_catch_up_active && g_catch_up_bank_ok ? 3 : 0; }
 // ... and, right after, how many periods it still owes (0 when not banking).
-extern "C" void ffnx_catch_up_owed(double periods) { g_owed = periods; }
+extern "C" void ffnx_catch_up_owed(double periods) { g_owed = periods; g_wait_end = std::chrono::steady_clock::now(); }
 
 // Slow motion in percent of normal speed (50, 25), 0 when off.
 extern "C" int ff7_booster_slow() { const double s = gamehacks.getCurrentSpeedhack(); return s < 0.99 ? (int)(s * 100 + 0.5) : 0; }

@@ -1275,3 +1275,19 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   enemies" for Attack and attack magic, not for Cure or Potion. That side's rows are up to 150 dp
   tall with larger names; the other side's are 60 dp but still there to pick. Thor, Mako Reactor 1:
   Thunder -> enemies big, party small; Potion -> party big, enemies small.
+
+## 2026-12-07: 2.0.27 -- frames that are not drawn skip FFNx's CPU drawing work (#124)
+- 2.0.26 on the #124 reporter's phone (Helio G99, power saving on, 60 FPS, heavy mods + Advanced
+  lighting, GLES): "skipping did not win ... undrawn frames 16.7-23.9 ms, period 16.7 ms". An undrawn
+  frame still did all of FFNx's CPU side of drawing: per-vertex normals (game lighting / Advanced
+  lighting; animated battle models miss the normals cache every frame), copies of every vertex and
+  index, uniforms, texture binds, view setup. Only the final submit was dropped.
+- Now (ffnx_edit_android.py, #124 tuples): Renderer::draw returns right after the companion take
+  (ffnx_frame_is_skipped), gl_draw_indexed_primitive binds no vertex/index data, and the two plain
+  normals call sites in gl_draw_with/without_lighting only size the vector (kawai effects and the
+  facial cache still compute normals). FF7_UNDRAWN_FULL=1 in env.txt turns the early outs off.
+- New log line every 10 s when frames were skipped: "frame work (no waits): drawn X ms, not drawn
+  Y ms" (from the end of the limiter's wait to the next show).
+- Thor, Mako Reactor 1 battle (test-mb-mr2), 120 FPS, game lighting + Advanced lighting, 2x speed
+  (every other frame undrawn): undrawn 1.0 ms with FF7_UNDRAWN_FULL=1, 0.2-0.3 ms without (drawn
+  1.3-1.5 ms in both). Drawn frames look right (models, lighting, shadows, HUD).
