@@ -1268,3 +1268,10 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   the other columns' commands are sized for the party member with the most (battle_menu.cpp sends
   "xmax"). Thor, Mako Reactor 1: Cloud (Limit, Magic, -, Item, Defend) and Barret (Attack, -, -,
   Item, Defend) have Item and Defend in the same places; Barret's Item opens his Item list.
+
+## 2026-12-07: 2.0.25 -- target buttons sized for the action's side
+- Maintainer request: when aiming, the side the action is for gets the big buttons. The game's
+  targeting flags (0xDC3C84, the bottom screen's "tgt.flags") have 0x02 "hand starts on the
+  enemies" for Attack and attack magic, not for Cure or Potion. That side's rows are up to 150 dp
+  tall with larger names; the other side's are 60 dp but still there to pick. Thor, Mako Reactor 1:
+  Thunder -> enemies big, party small; Potion -> party big, enemies small.
