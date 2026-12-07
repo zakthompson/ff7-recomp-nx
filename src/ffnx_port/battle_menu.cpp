@@ -25,6 +25,7 @@
 //             targeting mode (0 one, 1 the whole party, 2 all enemies; | 4 everyone), 0xDC3C60 u16
 //             the actors that can be chosen, 0xDC3C84 u16 the action's target flags (8: L1 / R1
 //             switch between one and all, 0x6E6B0E; 4: starts on all, 0x40: everyone)
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -175,6 +176,17 @@ std::string ff7_bm_json() {
         first = false;
     }
     j += "]";
+    // the most commands past the first column any party member has, so the bottom screen can
+    // keep every character's buttons in the same places (Barret without Magic, Cloud with Steal)
+    int xmax = 0;
+    for (int s = 0; s < 3; s++) {
+        const uint32_t r2 = k_rec + k_rec_stride * (uint32_t)s;
+        int x = 0;
+        for (int i = 4; i < 16; i++) if (rd<uint8_t>(r2 + 0x4C + 6 * i) != 0xFF) x++;
+        xmax = std::max(xmax, std::min(x, 8));
+    }
+    snprintf(b, sizeof b, ",\"xmax\":%d", xmax);
+    j += b;
     uint32_t block;
     if (list_block(st, &block)) {
         const Cursor lc = cursor(slot, block);

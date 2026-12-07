@@ -1260,3 +1260,11 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   (relative limiter + 0-0.3 ms overshoot): old 15.7 drawn FPS on a device that keeps up, new 59.5;
   menu in the 120 FPS mode old 14.9, new 59.5. Thor (60 Hz): 120 and 60 FPS modes, field and menu
   hold 60.0 with no skips after the first 10 s of loading.
+
+## 2026-12-07: 2.0.24 -- bottom-screen battle commands keep their places
+- Maintainer report: Barret (no Magic) had Defend in a different place from Cloud, because the
+  bottom screen packed whatever commands a character had. Now the game's first column has fixed
+  cells (Magic | Summon, Item | Defend), an empty one is drawn as a faint outline, and the rows for
+  the other columns' commands are sized for the party member with the most (battle_menu.cpp sends
+  "xmax"). Thor, Mako Reactor 1: Cloud (Limit, Magic, -, Item, Defend) and Barret (Attack, -, -,
+  Item, Defend) have Item and Defend in the same places; Barret's Item opens his Item list.
