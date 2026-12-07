@@ -9,6 +9,8 @@
 //
 // Speed and random battles are FFNx's own speed hack and battle mode (gamehacks.cpp). They are not
 // in the game's memory, so save states and the game's save files leave them as they are.
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -193,6 +195,47 @@ extern "C" void ff7_boosters_command(int cmd) {
 // every 3rd -- so the GPU draws as many frames as at 1x. Never during a movie.
 namespace ffnx_recomp { void step_code(); }   // patch_recomp.cpp
 
+// Catch-up at normal speed (GitHub #123). The game advances one step per frame, so a device that
+// cannot draw a heavy moment at the chosen rate plays it slowly -- spells, limits and summons at 60
+// FPS on an Adreno 610 at 2x resolution ran in slow motion while their sounds kept real time. With
+// frame skipping on, a frame that ends more than one frame period behind real time has the next
+// one run without being drawn (the GPU's share of a frame is most of it), at most 3 in a row so
+// the picture keeps moving. A long stall (loading, the app in the background) is not caught up.
+static bool catch_up_skip() {
+    using clk = std::chrono::steady_clock;
+    static clk::time_point last;
+    static double behind = 0;       // seconds behind real time
+    static int run = 0, skipped = 0, window_frames = 0;
+    static clk::time_point window;
+    const clk::time_point now = clk::now();
+    struct game_mode *m = getmode_cached();
+    // never shorter than the screen's refresh: 120 FPS on a 60 Hz screen plays at 60 (2.0.1) and
+    // is not "behind" (on the maintainer's Thor at 60 Hz it skipped 3 frames of 4 until this)
+    double hz = 60.0;
+    {
+        extern float ff7r_display_hz;   // src/android/ff7_android_main.cpp: Display.getRefreshRate, 0 = unknown
+        if (ff7r_display_hz > 20.0f) hz = ff7r_display_hz;
+    }
+    const double period = std::max(1.0 / base_rate(m ? (int)m->driver_mode : -1), 1.0 / (hz + 0.5));
+    if (last.time_since_epoch().count() == 0) { last = window = now; return false; }
+    const double dt = std::chrono::duration<double>(now - last).count();
+    last = now;
+    if (dt > 0.25) { behind = 0; run = 0; return false; }       // a stall, not a slow frame
+    behind += dt - period;
+    if (behind < -period) behind = -period;                  // being early is not banked
+    if (behind > 4 * period) behind = 4 * period;
+    bool skip = behind > period && run < 3;
+    run = skip ? run + 1 : 0;
+    window_frames++;
+    if (skip) skipped++;
+    if (std::chrono::duration<double>(now - window).count() >= 10.0) {
+        if (skipped) std::fprintf(stderr, "[boosters] keeping speed: %d of %d frames not drawn in the last 10 s\n", skipped, window_frames);
+        skipped = window_frames = 0;
+        window = now;
+    }
+    return skip;
+}
+
 extern "C" bool ffnx_frame_skip_next(bool movie) {
     // Frame rate "Original": FFNx installs none of its frame-limiter hooks (ff7_limit_fps), so the
     // per-frame work hung there -- quickboot (the Start setting), the bottom screen's buttons and
@@ -201,6 +244,7 @@ extern "C" bool ffnx_frame_skip_next(bool movie) {
     // skipping frames for it only made the game look slower (GitHub issue #11).
     if (ff7_fps_limiter < FPS_LIMITER_DEFAULT) { ffnx_recomp::step_code(); g_skip_acc = 0; return false; }
     const double speed = gamehacks.getCurrentSpeedhack();
+    if (g_frameskip && !movie && speed > 0.99 && speed <= 1.01) return catch_up_skip();
     if (!g_frameskip || movie || speed <= 1.01) { g_skip_acc = 0; return false; }
     g_skip_acc += 1.0 / speed;
     if (g_skip_acc >= 0.999) { g_skip_acc -= 1.0; return false; }

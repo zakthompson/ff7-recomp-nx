@@ -25,10 +25,13 @@
 //             targeting mode (0 one, 1 the whole party, 2 all enemies; | 4 everyone), 0xDC3C60 u16
 //             the actors that can be chosen, 0xDC3C84 u16 the action's target flags (8: L1 / R1
 //             switch between one and all, 0x6E6B0E; 4: starts on all, 0x40: everyone)
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 #include "common.h"
 #include "globals.h"
 #include "ff7.h"
@@ -46,6 +49,8 @@ constexpr uint32_t k_rec = 0xDBA498, k_rec_stride = 0x440;
 constexpr uint32_t k_cur = 0xDC20A0, k_cur_stride = 0x700;
 constexpr uint32_t k_items = 0x9AC354;
 constexpr uint32_t k_tgt_actor = 0xDC3C9C, k_tgt_mode = 0xDC3C90, k_tgt_mask = 0xDC3C60, k_tgt_flags = 0xDC3C84;
+constexpr uint32_t k_tgt_index = 0xDC3C98;   // the targeting code's moving index, copied to k_tgt_actor
+constexpr uint32_t k_tgt_start = 0xDC3C94;   // where the set-up starts it (copied to k_tgt_index)
 
 template <class T> T rd(uint32_t a) { T v; std::memcpy(&v, gva_ptr<const void>(a), sizeof v); return v; }
 
@@ -119,6 +124,7 @@ struct Steer {
     int fin_st = 0, fin_slot = 0, fin_tries = 0;
     int target_last = -1, target_prev = -1, target_loop = 0, same = 0, turns = 0, toggles = 0;
     unsigned short dir = 0;
+    bool move_only = false;    // the D-pad's moves (ff7_bm_filter_pad): no OK at the goal
 } g;
 
 void press(unsigned short b, bool fin) {
@@ -286,6 +292,7 @@ extern "C" void ff7_bm_tick() {
         if (row > want_row) { press(PAD_UP, false); return; }
         if ((int)c.col < want_col) { press(PAD_RIGHT, false); return; }
         if ((int)c.col > want_col) { press(PAD_LEFT, false); return; }
+        if (s.move_only) { s.goal = G_NONE; return; }
         press(PAD_OK, true);
         return;
     }
@@ -311,7 +318,7 @@ extern "C" void ff7_bm_tick() {
             return;
         }
         const int cur = rd<uint8_t>(k_tgt_actor);
-        if (cur == s.a) { press(PAD_OK, true); return; }
+        if (cur == s.a) { if (s.move_only) { s.goal = G_NONE; return; } press(PAD_OK, true); return; }
         if (s.dir == 0) {
             const bool want_party = s.a < 4, on_party = cur < 4;
             s.dir = want_party != on_party ? PAD_RIGHT : s.a > cur ? PAD_DOWN : PAD_UP;

@@ -1210,3 +1210,39 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   app-owned copies (folder 6 files, .iro 7 files; kept .iro entries byte-identical). Files adb pushed belong to the
   shell user and the app cannot delete them: such a folder trim reports it and no longer locks the options.
   Ninostyle Chibi plan (not run): 8956 files, 649 MB of 1.75 GB.
+
+## 2026-12-07: 2.0.22 -- field model lists, D-pad in the dual-screen battle menu, catch-up, #115-#123
+- Field model lists (#122 + the maintainer's own crash, nmkin_2): the #91 check left out ANY chunk.3
+  whose count differed from the scripts' and fell back to the field's own list. New Threat 1.5's
+  cargoin has scripts for 6 models and a list of 8 (own 5); with ChaOS above Echo-S, nmkin_2's
+  scripts (Echo-S) use 3 and ChaOS's list has 2 (own 2). Both crashed animating a model never
+  loaded (0x60CE26 / 0x638BAB, null + 8 / + 0xC). Now only a list SHORTER than the scripts' count
+  is replaced: by the next mod's list for the field that is long enough (ff7_mods_redirect_nth,
+  src/mods/mods.cpp), else the field's own if long enough, else kept. Folded into the #91 edit's
+  replacement in tools/ffnx_edit_android.py (a follow-up edit on its output makes #91 re-apply).
+  Thor: the reporter-style save at nmkin_2 logs "the next mod's list (3 models, 1 below)" and plays.
+- D-pad in the bottom screen's battle menu (maintainer report): target choice and lists moved the
+  game's own cursor by the top screen's layout. Targets: the game keeps the hand in 0xDC3C94
+  (0x6E5E3B moves it by screen direction, then copies it to 0xDC3C9C every frame; 0xDC3C98 is the
+  other moving index). ff7_bm_filter_pad (called from ff7_platform_pad_state, real pad only) takes
+  Up/Down and writes 0xDC3C94/98/9C to the next actor in the bottom list's order (enemies 4..9,
+  then party, by 0xDC3C60). Writing 9C alone was undone next frame. Lists (Item/Magic/Summon/
+  E.Skill/Limit): the entries that exist, 1 or 2 per row as CompanionView draws (nativeBattleMenu-
+  Layout), steered with move_only G_LIST. Thor: Grunt A -> B -> C one press each, top hand and
+  label follow; Item list Down/Up/Right as drawn. Command menu keeps the game's layout.
+- Catch-up (#123): at normal speed with frame skipping on, a frame ending more than one period
+  behind real time has the next one run undrawn (at most 3 in a row; stalls > 250 ms ignored).
+  The period is never shorter than the measured screen refresh (GameActivity nativeDisplayHz): on
+  the Thor at 60 Hz with 120 FPS chosen the first build skipped 450 of 600 frames.
+- #121: ESUI prefixes item names with icon glyphs (0x77 items, 0x61 weapons, 0x75 armor, 0x76
+  accessories, 0xB8 key items) that are accented letters in the game's font; 2.0.14's accent table
+  showed them. A leading 0x60..0xBF byte followed by a capital/digit is dropped (ff7_text_utf8.h).
+- #116: ff7_sfx_stop_channel_6 left sfx_state[5] "looped", so that id was skipped on channel 6
+  until restart; cleared now, and a looped state with no sounding voice replays. Channel-6
+  volume/speed are set after the play (they went to the previous voice).
+- #115: a mod field script with the game's entities that lacks scripts the 2026 release has and adds
+  none is a copy of the old PC script; lastmap only (grey tiles) is taken from the game. ESUI has
+  364 such copies; the rest are kept (logged as a count).
+- #120: Storage.probe (write / read back / delete 4 MB) before a move, and "Write test" in reports.
+- #117 Launcher rotation (Settings > Display), #118 Quick Launch (Settings > Start), #119 home-screen
+  shortcut per mod profile (Mods > Home shortcut...).

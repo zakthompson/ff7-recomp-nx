@@ -1421,6 +1421,8 @@ extern "C" unsigned ff7_mods_count(void) {
     return (unsigned)g.map.size();
 }
 
+static thread_local unsigned g_redirect_skip = 0;   // ff7_mods_redirect_nth
+
 extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned n) {
     if (!rel_in || !n) return nullptr;
     std::lock_guard<std::mutex> lk(g.lock);
@@ -1444,9 +1446,11 @@ extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned
         auto it = g.map.find(rel.substr(p.size()));
         if (it == g.map.end()) continue;
         // VFile.MapFile: the first override whose folder is active for this file wins.
+        // (ff7_mods_redirect_nth: the nth active one, for a caller that needs the one below.)
         const std::string key = rel.substr(p.size());
         const Override *pick = nullptr;
-        for (const Override &c : it->second) if (cond_active(c.cond, key)) { pick = &c; break; }
+        unsigned skip = g_redirect_skip;
+        for (const Override &c : it->second) if (cond_active(c.cond, key)) { if (skip) { skip--; continue; } pick = &c; break; }
         if (!pick) continue;
         const Override &o = *pick;
         const Mod &m = *g.mods[o.mod];
@@ -1456,4 +1460,13 @@ extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned
         return buf;
     }
     return nullptr;
+}
+
+// The nth mod's copy of a game file (0 = the one ff7_mods_redirect gives), for FFNx's field chunk
+// loader: a model list that is too short for the scripts falls back to the next mod's (#122).
+extern "C" const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char *buf, unsigned n) {
+    g_redirect_skip = nth;
+    const char *r = ff7_mods_redirect(rel, buf, n);
+    g_redirect_skip = 0;
+    return r;
 }
