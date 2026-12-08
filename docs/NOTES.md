@@ -1291,3 +1291,24 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
 - Thor, Mako Reactor 1 battle (test-mb-mr2), 120 FPS, game lighting + Advanced lighting, 2x speed
   (every other frame undrawn): undrawn 1.0 ms with FF7_UNDRAWN_FULL=1, 0.2-0.3 ms without (drawn
   1.3-1.5 ms in both). Drawn frames look right (models, lighting, shadows, HUD).
+
+## 2026-12-08: 2.0.28 -- RetroArch shader presets on the OpenGL ES renderer (#125)
+- librashader 0.12.1 already has an OpenGL ES path in its GL runtime (ES 3.0/3.1/3.2 GLSL from the
+  context's version, GL_EXT_sRGB_write_control, no primitive restart, ClampToBorder -> ClampToEdge).
+  tools/build_librashader.sh now builds runtime-vulkan + runtime-opengl into the one librashader.so.
+- patches/bgfx/0011: at ff7_slang_view (the empty view FFNx's renderFrame touches after the post
+  pass; ffnx_edit_android.py now opens it for OpenGLES too) the GL renderer calls
+  ff7_slang_record_gl with the frame texture's GL name/format/size and m_msaaBackBufferFbo.
+- slang.cpp record_gl: chain from libra_gl_filter_chain_create (loader: libGLESv3.so dlsym, then
+  eglGetProcAddress; glsl_version 0 = from the context; no DSA), output into an immutable RGBA8
+  texture the picture's size, glBlitFramebuffer onto the picture's rectangle (bottom-up y). A new
+  EGL context (eglGetCurrentContext changed) rebuilds the chain from settings.txt; the old chain is
+  dropped, not freed.
+- Two GL traps: (1) bgfx's render-target textures are glTexImage2D with 1 level and the default
+  MAX_LEVEL 1000, and librashader's samplers always use a *_MIPMAP_* min filter, so on ES the input
+  is incomplete and samples black (FF9's attempt hit exactly this). BASE/MAX_LEVEL are set to 0 on
+  the input each frame. (2) librashader's EnterFixedFunctionState only restores enable flags; bgfx
+  caches bindings across views and frames, so record_gl saves/restores FBOs, program, VAO, buffers
+  (incl. indexed UBOs 0-7), texture + sampler on units 0-15, viewport, scissor, masks, pixel store.
+- Thor (GLES, renderer_backend 1), Mako Reactor 1 battle: crt-geom and crt-royale draw, upright,
+  60 FPS, status "on". Vulkan with crt-geom unchanged.
