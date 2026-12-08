@@ -1332,3 +1332,16 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   shown HP. rumble.cpp's bookkeeping now runs with rumble off too (only the vibration is gated).
   Thor, rumble off, Mako Reactor 1: the "38" number on Grunt A at 6.0 s, its bar drops at 6.1 s
   (HUD polls every 66 ms); Cloud 98 -> 94 with the Sweeper's shot.
+
+## 2026-12-08: 2.0.30 -- bottom-screen commands laid out as the game's menu; "Always the full view"
+- Reddit (on 2.0.21): with the stick/D-pad the game's cursor moves in the game's order, which did
+  not match the bottom screen (Attack across the top, then Magic|Summon, Item|Defend, two per row).
+  drawCommands now draws the game's grid: column c, row r (cmds' c = slot/4, r = slot%4), as
+  many columns as the party member with the most (xmax), empty places outlined; Change row as a
+  tall button on the left (the game's Left past column 0) and Defend on the right (Right past
+  the last column); Back and More/Close below.
+- Settings > Display > Battle menu "Always the full view" (battle_menu_full): bmMore starts true in
+  each battle (header, tabs, enemy tiles, party, touch deck around the commands); Close still closes.
+- Thor, Mako Reactor 1 (Cloud, Limit ready): from Change, Right -> Limit, Down -> Magic, Down ->
+  Item (the empty Summon place skipped, as the game does), Right -> Defend, the bottom screen's
+  gold outline on each. Full view on: the battle opens with the full layout.
