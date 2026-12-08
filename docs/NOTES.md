@@ -1312,3 +1312,23 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   (incl. indexed UBOs 0-7), texture + sampler on units 0-15, viewport, scissor, masks, pixel store.
 - Thor (GLES, renderer_backend 1), Mako Reactor 1 battle: crt-geom and crt-royale draw, upright,
   60 FPS, status "on". Vulkan with crt-geom unchanged.
+
+## 2026-12-08: 2.0.29 -- Mods folder (#120); battle HP drops on impact
+- #120 (Retroid Pocket 4 Pro: the SD card takes mod downloads but the game import/build fails
+  there): Settings > Storage > Mods folder keeps mods/, profiles/ and downloads/ in a folder of
+  their own (All files access), e.g. on the SD card while the game stays internal. Storage.modsRoot
+  is used by ModLibrary/ModCatalog/ModDownloader/DownloadQueue/Reports/GameInstall; the game
+  gets FF7_MODS_DIR (profile.xml, hext_status.txt) and FF7_FILES_DIR (game/, modanims.bin,
+  modcache) from Storage.exportEnv. Moving copies first and deletes the old copy only after the
+  whole copy succeeded. Started by the 23:13Z hourly run (saved as 3b03a49), finished here.
+  Thor: a test folder outside the app's own with one mod: launcher "Mods: 1 of 1", game
+  "[mods] 1 mod(s), 585 game paths replaced", new game runs. A save state made with another mod
+  set crashed after "State loaded (made by another build)": the known states-vs-mods limit, not
+  the folder.
+- HP at impact (user request: "health bars aren't spoiling"): the companion snapshot's battle HP
+  (top-screen BattleHud, bottom screen) came from battle_actor_vars.currentHP, which drops when
+  the action starts. Now ff7_battle_hp_at_impact (rumble.cpp): the shown HP (0x9A8B14 records)
+  less the damage of numbers already up (rumble's credits), never below currentHP; heals as the
+  shown HP. rumble.cpp's bookkeeping now runs with rumble off too (only the vibration is gated).
+  Thor, rumble off, Mako Reactor 1: the "38" number on Grunt A at 6.0 s, its bar drops at 6.1 s
+  (HUD polls every 66 ms); Cloud 98 -> 94 with the Sweeper's shot.
