@@ -505,6 +505,16 @@ EDITS = [
      '        }\n'
      '    }\n'
      '#endif\n'),
+    # GitHub #132: Sharpen and the CRT filter are in our post shaders; a shader mod's copies have neither.
+    ('renderer.cpp',
+     'void Renderer::updateRendererShaderPaths()\n{\n',
+     '#ifdef FFNX_ANDROID\n'
+     'extern "C" void ff7_mods_keep_post_shaders(int on);   // FF7Recomp (#132): src/mods/mods.cpp\n'
+     '#endif\n'
+     'void Renderer::updateRendererShaderPaths()\n{\n'
+     '#ifdef FFNX_ANDROID\n'
+     '    ff7_mods_keep_post_shaders(crt_filter || sharpen > 0);   // FF7Recomp (#132)\n'
+     '#endif\n'),
     # GitHub #90: bgfx offers each Vulkan pipeline's VkPipelineCache blob to these callbacks;
     # FFNx kept none, so every launch compiled every pipeline again, and Mali's compiler aborted
     # in its own worker thread while a battle built its pipelines. Kept on disk:

@@ -1383,3 +1383,22 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
 - #116 (found in code, not reproduced): a sound replayed on its channel while sounding shared its decoder with
   the old voice; both cut short, and the old voice never counted as ended. The old voice is stopped first.
   ff7.log says "[audio] N sounds playing at once" from 40 up.
+
+## 2026-12-09: 2.0.38 -- sounds cut off until a restart (#116, the cause), Sharpen and CRT with shader mods (#132)
+- #116: the game streams a single effect over 0x20000 bytes (play_sfx_effects 0x745606; a Cait Sith critical,
+  id 34, some enemy attacks, id 73) and starts an 80 ms timer (0x746404, callback 0x74647F, handle 0xDE65B0).
+  The callback calls 0x746451 to kill the timer when no stream is left. With a sound mod FFNx replaces 0x746451
+  (ff7_sfx_stop_channel_6: stop channel 6, kill the timer), but its timeKillEvent was win32_compat.cpp's, which
+  had a timer table of its own: the game's timer ran on and stopped channel 6 every 80 ms until the game closed.
+  The swirl (id 43) and the summons are on channel 6. ff7.log of the #116 reports has "timeSetEvent(80 ms, cb
+  0x0074647F, periodic) -> 2". timeKillEvent now goes to the game's table (ff7_winmm.c, logged); called from the
+  timer itself, a sound that ends by itself may finish, and the timer is killed even if its handle is lost (a
+  state saved while it ran on).
+- Thor, same save and steps, Cosmo Memory, trace_sfx: 2.0.37: stopped every 4-5 frames after the first streamed
+  sound, Bahamut's layers cut after 0-5 frames. 2.0.38: timeKillEvent(2), Odin's layers and the next swirl whole.
+  To reproduce: a mod folder with kernel/KERNEL.BIN whose weapons' hit sounds (+0x24, +0x25) are 34, then Attack.
+- #132: PSX Battle Shadows ships all of FFNx's shaders, the post ones too, which have no Sharpen or CRT filter.
+  With either on, shaders/FFNx.post.* are ours (ff7_mods_keep_post_shaders); off, the mod's as before. Thor, both
+  renderers, with a mod of old post shaders.
+- Testing with a late save: the Thor is signed in to RetroAchievements and Steam. Make directories named
+  achievements/ra-pending.txt and steam/pending.txt first (nothing can be queued or sent), remove them after.
