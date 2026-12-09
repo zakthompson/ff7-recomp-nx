@@ -87,13 +87,40 @@ vec3 ff7rCrtStyled(vec2 uv, vec2 frag, float style, float curve, float vignette)
 
 """
 
+# FF7Recomp sharpening (#132: what vkBasalt's CAS does on Windows emulators), right after the post
+# shaders read the frame. FidelityFX CAS's idea on a 5-sample cross: the weight of the four
+# neighbours follows how much room the local contrast leaves, so flat areas (noise) and hard edges
+# (halos) are left alone. FSHDRFlags.w carries the level above its two CRT bits: 4 * (0..10).
+SHARPEN_FUNCS = """// FF7Recomp (#132): contrast-adaptive sharpening
+vec3 ff7rSharpen(vec2 uv, vec3 c, float amount)
+{
+	vec2 px = vec2(1.0, 1.0) / vec2(textureSize(tex_0, 0));
+	vec3 n = texture2D(tex_0, uv - vec2(0.0, px.y)).rgb;
+	vec3 s = texture2D(tex_0, uv + vec2(0.0, px.y)).rgb;
+	vec3 w = texture2D(tex_0, uv - vec2(px.x, 0.0)).rgb;
+	vec3 e = texture2D(tex_0, uv + vec2(px.x, 0.0)).rgb;
+	vec3 lo = min(c, min(min(n, s), min(w, e)));
+	vec3 hi = max(c, max(max(n, s), max(w, e)));
+	vec3 room = sqrt(clamp(min(lo, vec3_splat(1.0) - hi) / max(hi, vec3_splat(0.001)), 0.0, 1.0));
+	vec3 k = room * (-amount / mix(8.0, 5.0, amount));
+	return clamp((c + (n + s + w + e) * k) / (vec3_splat(1.0) + 4.0 * k), 0.0, 1.0);
+}
+
+"""
+SHARPEN_READ = (
+    '\tvec4 color = texture2D(tex_0, v_texcoord0.xy);\n'
+    '\t// FF7Recomp (#132): Settings > Display > Sharpen\n'
+    '\tfloat ff7rSharp = floor(FSHDRFlags.w / 4.0) / 10.0;\n'
+    '\tif (ff7rSharp > 0.0) color.rgb = ff7rSharpen(v_texcoord0.xy, color.rgb, ff7rSharp);\n'
+)
+
 # FF7Recomp CRT filter, the end of FFNx's post shaders (FSHDRFlags.z: 1 + crt_style, 0 off).
 CRT_BLOCK = (
     '\t// FF7Recomp: CRT filter (crt_filter): scanlines over the game\'s 240 lines, an\n'
     '\t// aperture-grille mask on the screen\'s pixels, a soft vignette.\n'
     '\t// #114: FSHDRFlags.w: 1 curvature, 2 vignette (switches of their own, for every style)\n'
     '\tfloat crtCurve = mod(FSHDRFlags.w, 2.0);\n'
-    '\tfloat crtVignette = FSHDRFlags.w > 1.5 ? 1.0 : 0.0;\n'
+    '\tfloat crtVignette = mod(FSHDRFlags.w, 4.0) > 1.5 ? 1.0 : 0.0;\n'
     '\tif (FSHDRFlags.z > 1.5) {\n'
     '\t\tcolor.rgb = ff7rCrtStyled(v_texcoord0.xy, gl_FragCoord.xy, FSHDRFlags.z, crtCurve, crtVignette);   // #114\n'
     '\t} else if (FSHDRFlags.z > 0.0) {\n'
@@ -636,16 +663,20 @@ EDITS = [
     # lines, a light aperture-grille mask on the screen's pixels and a soft vignette.
     ('cfg.h', 'extern bool enable_ntscj_gamut_mode;\n',
      'extern bool enable_ntscj_gamut_mode;\nextern bool crt_filter;   // FF7Recomp\nextern long crt_style;   // FF7Recomp (#114)\n'
-     'extern bool crt_curvature;   // FF7Recomp (#114)\nextern bool crt_vignette;   // FF7Recomp (#114)\n'),
+     'extern bool crt_curvature;   // FF7Recomp (#114)\nextern bool crt_vignette;   // FF7Recomp (#114)\n'
+     'extern long sharpen;   // FF7Recomp (#132)\n'),
     ('cfg.cpp', 'bool enable_ntscj_gamut_mode;\n',
      'bool enable_ntscj_gamut_mode;\nbool crt_filter;   // FF7Recomp\nlong crt_style;   // FF7Recomp (#114)\n'
-     'bool crt_curvature;   // FF7Recomp (#114)\nbool crt_vignette;   // FF7Recomp (#114)\n'),
+     'bool crt_curvature;   // FF7Recomp (#114)\nbool crt_vignette;   // FF7Recomp (#114)\n'
+     'long sharpen;   // FF7Recomp (#132)\n'),
     ('cfg.cpp', '\tenable_ntscj_gamut_mode = config["enable_ntscj_gamut_mode"].value_or(false);\n',
      '\tenable_ntscj_gamut_mode = config["enable_ntscj_gamut_mode"].value_or(false);\n'
      '\tcrt_filter = config["crt_filter"].value_or(false);   // FF7Recomp\n'
      '\tcrt_style = config["crt_style"].value_or(0);   // FF7Recomp (#114): 0 classic, 1 TV, 2 sharp monitor, 3 soft TV\n'
      '\tcrt_curvature = config["crt_curvature"].value_or(false);   // FF7Recomp (#114)\n'
-     '\tcrt_vignette = config["crt_vignette"].value_or(false);   // FF7Recomp (#114)\n'),
+     '\tcrt_vignette = config["crt_vignette"].value_or(false);   // FF7Recomp (#114)\n'
+     '\tsharpen = config["sharpen"].value_or(0);   // FF7Recomp (#132): 0 off .. 10\n'
+     '\tif (sharpen < 0 || sharpen > 10) sharpen = 0;\n'),
     ('renderer.cpp',
      '    internalState.FSHDRFlags = {\n'
      '        (float)internalState.bIsHDR,\n'
@@ -659,6 +690,7 @@ EDITS = [
      '#ifdef FFNX_ANDROID\n'
      '        crt_filter ? 1.0f + (float)crt_style : 0.0f,   // FF7Recomp: the post shaders\' CRT filter and its style (#114)\n'
      '        (crt_curvature ? 1.0f : 0.0f) + (crt_vignette ? 2.0f : 0.0f)   // FF7Recomp (#114): its curvature and vignette switches\n'
+     '            + 4.0f * (float)sharpen   // FF7Recomp (#132)\n'
      '#else\n'
      '        NULL,\n'
      '        NULL\n'
@@ -666,8 +698,10 @@ EDITS = [
      '    };\n'),
     ('../misc/FFNx.post.frag', '\tgl_FragColor = color;\n', CRT_BLOCK + '\tgl_FragColor = color;\n'),
     ('../misc/FFNx.post.ntscj.frag', '\tgl_FragColor = color;\n', CRT_BLOCK + '\tgl_FragColor = color;\n'),
-    ('../misc/FFNx.post.frag', 'void main()\n{\n', CRT_FUNCS + 'void main()\n{\n'),         # #114
-    ('../misc/FFNx.post.ntscj.frag', 'void main()\n{\n', CRT_FUNCS + 'void main()\n{\n'),   # #114
+    ('../misc/FFNx.post.frag', '\tvec4 color = texture2D(tex_0, v_texcoord0.xy);\n', SHARPEN_READ),   # #132
+    ('../misc/FFNx.post.ntscj.frag', '\tvec4 color = texture2D(tex_0, v_texcoord0.xy);\n', SHARPEN_READ),
+    ('../misc/FFNx.post.frag', 'void main()\n{\n', SHARPEN_FUNCS + CRT_FUNCS + 'void main()\n{\n'),         # #114
+    ('../misc/FFNx.post.ntscj.frag', 'void main()\n{\n', SHARPEN_FUNCS + CRT_FUNCS + 'void main()\n{\n'),   # #114
     # GitHub #116 (sound mods: the battle swirl sometimes silent or cut short, Knights of the
     # Round's sounds sometimes muted). SoLoud mixes 16 voices at most and silences the quietest
     # past that; battle effects (channel 6) keep every earlier voice playing, and with a sound
@@ -2714,6 +2748,33 @@ EDITS = [
      '\t\t\t\telse memset((void *)(uintptr_t)ff7r_battle_shadow_va, 0x90, sizeof(ff7r_battle_shadow_orig));\n'
      '\t\t\t}\n'
      '\t\t}\n'),
+    # GitHub #116: a sound played again on its channel while it still sounds reused its cached
+    # stream, whose one decoder then fed two voices: each got half the sound (cut short), and the
+    # one that met the end of the data first never counted as ended, a silent voice for good. They
+    # pile up on a channel that repeats a sound (Knights of the Round) until they crowd out new ones.
+    # The old voice is stopped first (the game's own buffers start over too), and a stream with
+    # nothing more to give has ended.
+    ('audio.cpp',
+     '\tif (cached && stream->mStream->loop_flag && _engine.isValidVoiceHandle(options->handle)) return true;\n',
+     '\tif (cached && stream->mStream->loop_flag && _engine.isValidVoiceHandle(options->handle)) return true;\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\tif (cached) _engine.stopAudioSource(*stream);   // FF7Recomp (#116)\n'
+     '\t{   // FF7Recomp (#116): ff7.log shows it when sounds pile up\n'
+     '\t\tstatic uint32_t logged;\n'
+     '\t\tconst unsigned voices = _engine.getVoiceCount();\n'
+     '\t\tif (voices >= 40 && (!logged || frame_counter - logged > 1800))\n'
+     '\t\t{\n'
+     '\t\t\tlogged = frame_counter ? frame_counter : 1;\n'
+     '\t\t\tfprintf(stderr, "[audio] %u sounds playing at once (%u heard)\\n", voices, _engine.getActiveVoiceCount());\n'
+     '\t\t}\n'
+     '\t}\n'
+     '#endif\n'),
+    ('audio/vgmstream/vgmstream.cpp',
+     '\t\tmOffset += sample_count;\n',
+     '\t\tmOffset += sample_count;\n'
+     '#ifdef FFNX_ANDROID\n'
+     '\t\tif (sample_count <= 0 && aSamplesToRead > 0 && !(mFlags & AudioSourceInstance::LOOPING)) mOffset = mParent->mSampleCount;   // FF7Recomp (#116): the data ran out, so it has ended\n'
+     '#endif\n'),
     # GitHub #116: with a sound mod (Cosmo Memory), the battle swirl and Knights of the Round went
     # silent or were cut short, and once it happened it stayed so until the game was restarted.
     # Channel 6 (effects started by ff7_sfx_load_and_play_with_speed and the game's channel-6

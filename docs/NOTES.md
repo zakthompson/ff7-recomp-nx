@@ -1360,3 +1360,26 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   its extra model left out) grey on 2.0.35, clean on 2.0.36; ESUI with Field Icons on clean. Not run:
   the whole New Threat 2.0 mod, and its added scene after the fight.
 - Testing note: starting with another mods/profile.xml also rewrites profiles/<active>.xml; back up both.
+
+## 2026-12-09: 2.0.37 -- state loads after a language change (#133), panel font (#130), shortcut cache clear (#131), Sharpen (#132), replayed sounds (#116)
+- #133 crash on the first sound after a state load: the state was saved in English, the game then set to
+  French. FFNx's language patches register 4 more host functions and use 0x840 bytes more guest heap before
+  DirectInput/DirectSound, so the COM vtables have other shim numbers AND sit elsewhere: pairing by place
+  (#74) found nothing and Stop/Lock reached other methods with other argument counts. States now record
+  every shim's name (R_SHIMS); older states: a run of consecutive numbers as long as an interface has methods
+  is that interface's vtable. ff7_dsound's cached buffer vtable is taken from the state's own buffers.
+  Thor: an English no-mods state loaded in French crashed on 2.0.36 (IDirectSoundBuffer::Lock), fine on
+  2.0.37 (67 renumbered); French state in English too. Needs no sound mod: those bypass DirectSound.
+- #133's missing regular save is NOT explained: with an empty save folder, in French, a save is written and
+  Continue is there after a restart. Continue greyed = no save file found.
+- Known, not new: a state saved without ESUI crashes when loaded with it (ESUI's code lives in the exe's
+  data range, which the state overwrites).
+- #130: usfont_*_00 is the grey palette, _14 the white one; a smoothed "j" reaches into the "i" cell's last
+  column, which made "i" as wide as the cell (GameFont.dropOverhang).
+- #131: a profile shortcut pressed Play from onCreate, before the first onResume, which took modcache_used
+  for a game that had ended. Thor: launched with the shortcut's intent, cleared once, after the game closed.
+- #132: contrast-adaptive sharpening in the post shaders, FFNx.toml sharpen 0..10 (FSHDRFlags.w = CRT bits
+  + 4 * level). Same result with Vulkan and OpenGL ES. Not with the styled CRT filters.
+- #116 (found in code, not reproduced): a sound replayed on its channel while sounding shared its decoder with
+  the old voice; both cut short, and the old voice never counted as ended. The old voice is stopped first.
+  ff7.log says "[audio] N sounds playing at once" from 40 up.
