@@ -2,6 +2,9 @@
 // 0x00..0x5E are ASCII shifted down by 0x20; 0x60..0xBF are the font's accented letters and
 // symbols (the same table GameFont.java draws them from, #111: translations such as Spanish
 // use them, "Poción"); 0xFF ends the text, other codes (control codes, names) are left out.
+// For the panels (json), a font code without a letter here (0x60..0xD1: the font's blank cells and
+// the ones a language mod draws its own letters into, #129) becomes U+E000 + code, which
+// GameFont.java draws from the font the game uses.
 #pragma once
 
 #include <string>
@@ -39,8 +42,13 @@ inline void append(std::string &out, const char *s, size_t n, bool json) {
             char a = (char)(c + 0x20);
             if (json && (a == '"' || a == '\\')) continue;
             out += a;
-        } else {
+        } else if (*high(c) || !json || c > 0xD1) {
             out += high(c);
+        } else {
+            const unsigned u = 0xE000u + c;      // 3-byte UTF-8
+            out += (char)(0xE0 | (u >> 12));
+            out += (char)(0x80 | ((u >> 6) & 0x3F));
+            out += (char)(0x80 | (u & 0x3F));
         }
     }
 }
