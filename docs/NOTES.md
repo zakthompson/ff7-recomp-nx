@@ -1345,3 +1345,18 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
 - Thor, Mako Reactor 1 (Cloud, Limit ready): from Change, Right -> Limit, Down -> Magic, Down ->
   Item (the empty Summon place skipped, as the game does), Right -> Defend, the bottom screen's
   gold outline on each. Full view on: the battle opens with the full layout.
+
+## 2026-12-09: 2.0.36 -- the field before Bizarro Sephiroth with New Threat (#115)
+- Cause of the grey tiles: lastmap's "disp" entity starts the field with background layers (params) 3
+  and 4 on; layer 3 is 187 half-transparent tiles. The 2026 release's AD3 script 3 begins with a
+  request of disp script 1 (3 and 4 off, 5 state 1 on) that scripts made from the older PC release
+  lack (they request it later). Nothing else in the field turns 3 or 4 on.
+- Fix (src/mods/mods.cpp fix_lastmap_scripts): a mod's lastmap.chunk.1 whose disp script 0 is only
+  BGCLR/BGON/BGOFF gets "on 3/0" and "on 4/0" rewritten to "on 5/1" (4 bytes, same length), served
+  from <files>/modfix. Replaces 2.0.22's rule (ESUI's copy dropped for the game's own; New Threat's
+  kept, so still grey). ESUI's own script with its boxes and portraits is used again. The scan of every mod's
+  field scripts at start is gone with it.
+- Thor, a reporter's save at the field, Vulkan: New Threat's script (ESUI's copy for NT, run on its own,
+  its extra model left out) grey on 2.0.35, clean on 2.0.36; ESUI with Field Icons on clean. Not run:
+  the whole New Threat 2.0 mod, and its added scene after the fight.
+- Testing note: starting with another mods/profile.xml also rewrites profiles/<active>.xml; back up both.
