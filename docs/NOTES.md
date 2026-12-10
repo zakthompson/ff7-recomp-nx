@@ -1402,3 +1402,15 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   renderers, with a mod of old post shaders.
 - Testing with a late save: the Thor is signed in to RetroAchievements and Steam. Make directories named
   achievements/ra-pending.txt and steam/pending.txt first (nothing can be queued or sent), remove them after.
+
+## 2026-12-09: 2.0.39 -- RetroAchievements unlocks survive an expired sign-in (found by the FF9 port)
+- sync() took every refusal as final, so with an expired token each unlock was dropped. RA answers a bad token with
+  HTTP 401 {"Status":401,"Code":"invalid_credentials"} (checked live). Now 401/credential/token refusals keep the
+  unlocks and write retroachievements.expired (app-private); no more requests while playing until prepare() gets
+  through or the player signs in. 429 and 5xx keep them too. Only a refusal of the achievement itself drops it.
+- ra-owner.txt names the account the waiting unlocks belong to. Another account signing in puts them aside
+  (ra-waiting-NAME.txt); they come back with their own account.
+- prepare() gets the set first, then sends, then asks for the unlocks; a refused startsession no longer empties
+  ra-unlocks.txt. runnable() matches case-insensitively (0xh1234, i:).
+- Tested on the PC: the class compiled with stubs against a local HTTP server (expired, busy, account switch and
+  back, unknown achievement). Thor: the real sign-in, 109 of 207, game starts.
