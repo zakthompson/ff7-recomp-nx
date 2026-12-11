@@ -31,7 +31,7 @@ M4b tasks carried over.
   from the commit that is then the tip and use the version that build prints.
 - **Mods (M4b-R31; catalogs fetched 2026-12-11 from the two default catalogs, `qhimm.xml` and `sega.xml`; a catalog's
   `DownloadSize` is in KB):**
-  - **Exit-test mod (steps 2, 3, 6, 7): AbyssWolf Avatars** (Qhimm catalog, User Interface, `iros://Url/...AbyssWolf.7z`,
+  - **Exit-test mod (found in step 2, installed in step 4, checked in steps 6, 7 and 8): AbyssWolf Avatars** (Qhimm catalog, User Interface, `iros://Url/...AbyssWolf.7z`,
     a `.7z` Url, 3440 KB in the catalog, 440 KB on the server, mod author AbyssWolf). The catalog says "Custom character
     avatars by AbyssWolf": in game, the character avatars in the main menu (and on the save/load screen) are AbyssWolf's
     art, not the original portraits. Search for `AbyssWolf`.
@@ -74,8 +74,9 @@ M4b tasks carried over.
      Installed. Then install Jessie Mod too (the small `.7z` Url path).
   5. Settings → Display: turn on "Show the frame-rate counter", and set the aspect to "4:3, original".
   6. Mods: AbyssWolf Avatars is listed and enabled.
-  7. Play (three times over the round, quitting back to the launcher each time: 0 crashes). The game shows the FPS counter,
-     the 4:3 side bars, and AbyssWolf's avatars in the main menu.
+  7. Play. The game shows the FPS counter, the 4:3 side bars, and AbyssWolf's avatars in the main menu. (Every Play in
+     this round, here and in steps 13, 16, 17, 18 and 19, must reach the game: write down any that crashes before the game
+     starts, with the step number. No extra Plays are needed.)
   8. Quick menu → Quit to launcher. Mods: the mod is still installed and enabled. Settings still show the changes.
   9. On Home, "Quit to hbmenu": hbmenu shows, with no error dialog.
 - **Also in this round:**
@@ -88,8 +89,11 @@ M4b tasks carried over.
       half mod; Downloads lists the item again and it installs from the kept download (or shows Failed with the Java's
       "the launcher closed while installing this mod. Retry, or remove it from the list" if the process died, and Retry
       installs it).
-  13. **Save import:** Save states and saves → Import → `sdmc:/ff7-import/` → the save file. The toast says it was imported
-      as Save 1. Play → Continue: that save loads.
+  13. **Save import:** Save states and saves → "Import saves…". The file browser starts at the top of the card
+      (`sdmc:/`): pick the folder `ff7-import`, then the save file (only folders, zips and save-named files are listed; B
+      closes the browser). A "Reading the saves…" toast shows, then a message reading `<file name>: 1 save imported into
+      Save 1. In game: Continue, then pick Save 1.` (the number may differ if Save 1 is in use). Play → Continue: that
+      save loads.
   14. **HOME → Close** from the launcher at idle. Start again: no message about the last run.
   15. **Menu sounds:** cursor, OK, back and error are audible. Settings → Menu sounds off: silent. Then on again. At the
       end of a list, holding the D-pad: the error buzz must not stutter at the key-repeat rate (listen).
@@ -107,7 +111,8 @@ M4b tasks carried over.
       effects are not cut off after a while or until a restart, and a repeated sound restarts cleanly. A mod with a
       field-model list does not crash the game.
   21. **Mod Trimmer, "Waiting…":** on a mod's page, Trim… while the start-up mod check is still running (right after a
-      start with many mods): the dialog says "Waiting for the mod check to finish…", then "Trimming <mod>…", then done;
+      start with many mods): the dialog shows "Trimming <mod>…" with "Waiting for the mod check to finish…" on a line under it at the same time (that
+      line becomes a percentage once the trim runs), then closes when done;
       Cancel while it waits leaves the mod untouched. Trim an `.iro` once and look at the mod afterwards (Horizon unlink of
       an open file; a `.bak` replaced through `replace_keep_bak`).
   22. **Start-up warm-up time:** with the real mods folder (the mods above plus Zak's own, if any), note how long after the
@@ -133,7 +138,8 @@ M4b tasks carried over.
   - for step 12, the unpack's `cancelled` and, on the next start, the item's restore line. Also (the carried
     `std::timed_mutex` note): if a second 7z is queued while one unpacks and then cancelled while waiting, the cancel must
     return within a second (Horizon emulates the timed mutex; fallback `try_lock` + `sleep_for(50ms)`);
-  - for step 15, `launcher.log`'s menu-sounds close line: `update ok`, `Remove true`, no `retired`;
+  - for step 15, `launcher.log` has the `audio: closed: voices stopped, update, mempool detached, update, removed, voices dropped, audrvClose,
+    audrenExit, memory freed` line and no `audio: mempool <n> not removed (...)` line;
   - for step 21, `launcher: trim <file> queued`, `started`, `done, N file(s), M bytes`, and any `launcher: trim: put ... back`;
   - for step 22, the `launcher:` warm-up lines and the time between Home and the last "Checking" row;
   - for the `utime` note: a save import or a mod placement logs no `utime` failure;
