@@ -19,7 +19,7 @@ entries below stay as the record; do not run them. The one new check is Q-M4b-5,
 
 ### Q-M4b-5: the in-app keyboard (round 9, build/try8), BATCHED with the next console round (Tasks 14-16), not run on its own
 
-Status: **open**, queued 2026-12-10. Build: the Task 14-16 round's NRO (build/try8 is the round 9 record build).
+Status: **open**, queued 2026-12-10. Build: the Task 14-16 round's NRO. Record build (round 9, not uploaded): `v2.0.10-240-g096681d`, `build/try8/ff7-recomp-nx.nro`, 181733585 bytes, sha256 60c30832c45ef7bd375fa82e20235a6e2dc809717a171f3c9798aec08a87d53e.
 1. From hbmenu start FF7 Recomp NX (no env.txt, so `FF7NX_L_KBD=onscreen`). Choose "Type": the keyboard page opens.
 2. With the D-pad type a name (say `Cloud`), using Shift (Y, or the key) for the capital: Shift is one-shot, so only
    the next character is capital. Use X (or the Space key) for a space, B for Backspace.
