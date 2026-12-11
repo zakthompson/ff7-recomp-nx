@@ -26,10 +26,11 @@ bool g_played = false;
 
 namespace ff7l::host {
 bool play_gate() { return true; }   // no focus to settle on the desktop
-void play_commit() {
+Commit play_commit() {
     g_played = true;
     log("desktop: Play: the engine files are written; the desktop build has no game to start");
     brls::Application::quit();
+    return Commit::Playing;
 }
 void quit() { brls::Application::quit(); }
 void set_menu_sounds(bool) {}   // no menu sounds on the desktop

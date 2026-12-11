@@ -134,9 +134,15 @@ def test_no_other_launcher_source_shows_a_library_applet():
 def test_play_gate_and_drain():
     code = strip_comments(BRLS.read_text())
     # Play (M4b Task 14): ui/app.cpp's play() asks the host's gate (play_gate_go) before anything, write_and_commit
-    # writes the engine files, then the host's commit runs the fail-safe and only then chooses Play
+    # writes the engine files, then the host's commit asks the gate again (fix round 1: the confirm and the write sit
+    # between the click and the commit), and only past it aborts curl, runs the fail-safe and chooses Play
     assert squash(body_of(code, code.index("bool play_gate()\n{"))) == "return play_gate_go();"
-    assert squash(body_of(code, code.index("void play_commit()\n{"))) == "if (play_is_safe()) choose(NX_NEXT_PLAY);"
+    commit = squash(body_of(code, code.index("Commit play_commit()\n{")))
+    assert commit.startswith("if (!play_gate_go()) return Commit::Wait;"), f"the commit re-asks the gate first: {commit}"
+    i_gate2, i_abort, i_safe = (commit.find("if (!play_gate_go()) return Commit::Wait;"),
+                                commit.find("ff7l::request_shutdown();"),
+                                commit.find("if (play_is_safe()) choose(NX_NEXT_PLAY);"))
+    assert -1 < i_gate2 < i_abort < i_safe, f"the commit: gate, then request_shutdown, then the fail-safe: {commit}"
     app = strip_comments((ROOT / "src/launcher/ui/app.cpp").read_text())
     play = squash(body_of(app, app.index("void play(const std::string &quickboot_override) {")))
     i_miss, i_gate, i_write = (play.find("nx_first_missing("), play.find("if (!host::play_gate()) return;"),
@@ -147,6 +153,10 @@ def test_play_gate_and_drain():
     assert -1 < i_files < i_commit and wc.count("host::play_commit()") == 1, \
         f"the fail-safe and the choice come after the engine files are written: {wc}"
     assert "if (!*ok) {" in wc and wc.index("if (!*ok) {") < i_commit, "a failed write never relaunches"
+    assert "request_shutdown(" not in wc, "curl is aborted by the host's commit, past its gate, not before it"
+    after = wc[i_commit:]
+    assert "if (r == host::Commit::Wait) {" in after and after.index("make_queue();") < after.index("restore();"), \
+        f"a wait at the commit lets the downloads carry on: {after}"
     assert len(re.findall(r"\bhost::play_commit\(", squash(app))) == 1, "one way to Play"
     gate = squash(body_of(code, code.index("nx_settle play_settle_now(unsigned* left)")))
     assert "nx_play_settle(" in gate and "g_swkbd_open ? 1 : 0, g_ab.settle_ms, left)" in gate

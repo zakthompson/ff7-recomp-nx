@@ -12,11 +12,19 @@ namespace brls { class DetailCell; }
 
 namespace ff7l::host {
 
-// Play's focus-settle gate (Q-M4b-3 Fix B): true = go; false = not now (the host has logged and said why).
+// Play's focus-settle gate (Q-M4b-3 Fix B): true = go; false = not now (the host has logged and said why). Asked at
+// Play's click, so nothing is written while it says wait; play_commit asks it again.
 bool play_gate();
-// The engine files are written: the fail-safe (Play's lease check, M4b fix round 6), then the main loop ends and the
-// launcher returns NX_NEXT_PLAY. When the fail-safe refuses, the host shows its dialog and Play stays disabled.
-void play_commit();
+// What play_commit did
+enum class Commit {
+    Playing,   // Play is chosen: the main loop ends and the launcher returns NX_NEXT_PLAY
+    Wait,      // the focus-settle gate said not now (it has said why); nothing was stopped: the downloads may go on
+    Refused,   // the fail-safe refused (its dialog shows); the network is closed and Play stays disabled this start
+};
+// The engine files are written. The gate again, at the moment Play is really chosen (Task 14 fix round 1: a HOME
+// round trip during the download confirm or the write must be judged), then request_shutdown (M4b-R5's first step)
+// and the fail-safe (Play's lease check, M4b fix round 6).
+Commit play_commit();
 // Quit to hbmenu: the main loop ends and the launcher returns NX_NEXT_NONE.
 void quit();
 // menu_sounds changed in Settings

@@ -15,6 +15,7 @@
 #include "nx_heap.h"
 #include "nx_log.h"
 #include "nx_services.h"
+#include "core/cancel.hpp"
 #include "core/http.hpp"
 #include "core/log.hpp"
 #include "core/paths.hpp"
@@ -732,11 +733,17 @@ bool play_gate()
     return play_gate_go();
 }
 
-// The engine files are written: the fail-safe (M4b fix round 6), then the main loop ends with NX_NEXT_PLAY. Refused:
-// its dialog shows and Play stays disabled for this launcher start.
-void play_commit()
+// The engine files are written (ui/app.cpp). Task 14 fix round 1: the gate is asked again here, at the moment Play is
+// really chosen: the download confirm and the write sit between Play's click and this, and a HOME round trip in that
+// time must be judged like one before the click (the gate's log line then times the real Play). A wait stops nothing:
+// request_shutdown (M4b-R5's first step: every curl transfer aborts) runs only once the gate has let Play through, right
+// before the fail-safe closes the sockets. Refused: the fail-safe's dialog shows and Play stays disabled this start.
+Commit play_commit()
 {
+    if (!play_gate_go()) return Commit::Wait;
+    ff7l::request_shutdown();
     if (play_is_safe()) choose(NX_NEXT_PLAY);
+    return g_chosen && g_choice == NX_NEXT_PLAY ? Commit::Playing : Commit::Refused;
 }
 
 void quit()

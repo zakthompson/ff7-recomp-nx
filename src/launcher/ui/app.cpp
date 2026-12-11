@@ -105,9 +105,16 @@ void write_and_commit(const std::string &override_) {
                 core().queue->restore();
                 return;
             }
-            // every curl transfer stops before the host's fail-safe closes the sockets (M4b-R5's first step, early)
-            request_shutdown();
-            host::play_commit();
+            // the gate again, request_shutdown and the fail-safe: the host's (launcher_host.hpp)
+            const host::Commit r = host::play_commit();
+            if (r == host::Commit::Wait) {
+                // not now (the gate has said why); the files written stay (Play writes them all again): the downloads
+                // carry on, as after a failed write
+                log("nx: launcher: Play: the gate said wait after the engine files were written; no relaunch yet");
+                make_queue();
+                core().queue->restore();
+            }
+            // Refused: the fail-safe's dialog shows; the sockets are closed, so the downloads stay stopped
         });
     });
 }
