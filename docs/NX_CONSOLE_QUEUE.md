@@ -26,7 +26,7 @@ M4b tasks carried over.
 
 - **Build:** the kit `build/kit/kit-switch2-<VERSION>.zip`, built by `bash tools/nx/build_kit.sh` (no `--allow-dirty`) from
   the clean tree at the commit "nx: M4b ready for the console exit test". `<VERSION>` is `git describe` of that commit
-  (`v2.0.10-267-g<hash>`); it is printed by the build and recorded in
+  (`v2.0.10-<N>-g<hash>`); it is printed by the build and recorded in
   `.superpowers/sdd/2026-12-04-nx-m4b-launcher/task-18-report.md`. Any later commit changes the kit's version, so rebuild
   from the commit that is then the tip and use the version that build prints.
 - **Mods (M4b-R31; catalogs fetched 2026-12-11 from the two default catalogs, `qhimm.xml` and `sega.xml`; a catalog's
