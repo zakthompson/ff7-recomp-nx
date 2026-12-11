@@ -53,6 +53,7 @@ public:
     // tests: the swap's renames fail (as Horizon's would) when fail_if(from, to) is true; null = off
     static void set_rename_hook_for_tests(std::function<bool(const std::string &, const std::string &)> fail_if);
     static std::optional<std::string> resolve(const std::string &link);   // :53-76; nullopt: needs a browser
+    static std::string host(const std::string &link);   // :464-469: what the "needs a browser" message names
     static bool get(const std::string &url, std::string &body, std::string *err);   // :477 (200 only); ModCatalog's Fetcher
     static std::string drive_confirm(const std::string &html, const std::string &page_url);   // :268-284; "" = none
     // "" when a confirm URL may be followed from that page; else why not (an https page never leads to plain http)

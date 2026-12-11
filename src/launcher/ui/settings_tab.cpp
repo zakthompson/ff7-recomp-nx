@@ -1,8 +1,8 @@
 // settings_tab.cpp: Settings (design §2.5): one cell per settings_rows() row, in its order, under its section's header.
 // Each change is written to config/launcher.json at once (M4b-R20); the engine files are written only at Play. The
 // actions: the button map (a Dropdown per button, ButtonMap.choose, and a Reset: fillButtonMap :3573-3587), the mod
-// catalogs (catalogSettings :1675-1710: the list, and Remove for a catalog that is not a default one; adding one needs a
-// text field, which the Get mods work brings), the mod cache's size and its clear (modCacheSettings :2336-2360).
+// catalogs (catalogSettings :1675-1711: the list, Remove for a catalog that is not a default one, and "Add a catalog…"
+// through the in-app keyboard), the mod cache's size and its clear (modCacheSettings :2336-2360).
 #include <borealis.hpp>
 
 #include <cstring>
@@ -10,6 +10,7 @@
 
 #include "cache_refresh.hpp"
 #include "game_install.hpp"
+#include "fsutil.hpp"
 #include "log.hpp"
 #include "mod_downloader.hpp"
 #include "settings_rows.hpp"
@@ -20,15 +21,6 @@
 namespace ff7l::ui {
 
 namespace {
-
-// A Dropdown on top; on_pick runs once it has gone (a Dropdown calls its first callback before it pops itself, so a
-// dialog or another Dropdown opened from there would be the one popped). Cancel (B) calls nothing.
-void pick(const std::string &title, const std::vector<std::string> &values, int selected, std::function<void(int)> on_pick) {
-    auto *dd = new brls::Dropdown(title, values, [](int) {}, selected, [on_pick](int i) {
-        if (i >= 0 && on_pick) on_pick(i);
-    });
-    brls::Application::pushActivity(new brls::Activity(dd));
-}
 
 // ButtonMap.read through Task 12's parser: button_map_choose with no change gives the map as it reads, "i0,...,i9"
 std::vector<int> button_map_now() {
@@ -70,7 +62,25 @@ void open_button_map() {   // fillButtonMap (:3573-3587)
     });
 }
 
-void open_subscriptions() {   // catalogSettings (:1675-1710)
+// catalogSettings' "Add a catalog…" (:1689-1709): the link, then a name (optional), each from the in-app keyboard
+// (host::text_input, M4b-R32), then ModCatalog::add_subscription, rebuild and a refresh of the new one on the pool
+void add_catalog() {
+    host::text_input("Add a mod catalog: iros://Url/https$... or https://...catalog.xml", "", 300, [](const std::string &url) {
+        if (jtrim(url).empty()) return;
+        host::text_input("Name (optional)", "", 60, [url](const std::string &name) {
+            if (busy().catalog) { message("Not now: the mod catalogs are being checked. Try again in a moment."); return; }
+            ModCatalog &c = core().catalog;
+            const std::string err = c.add_subscription(url, name);
+            if (!err.empty()) { message(err); return; }
+            c.rebuild();   // the catalogs as cached (the new one has none yet): every CatalogMod * taken before has gone
+            changed(Change::Catalog);
+            log("launcher: catalog %s added", c.subs.back().name.c_str());
+            refresh_catalogs(false, true);   // "Checking the new catalog": only it is older than a day
+        });
+    });
+}
+
+void open_subscriptions() {   // catalogSettings (:1675-1711)
     ModCatalog &cat = core().catalog;
     std::vector<std::string> rows;
     for (const Subscription &s : cat.subs) {
@@ -78,12 +88,10 @@ void open_subscriptions() {   // catalogSettings (:1675-1710)
         if (!s.error.empty()) line += " (" + s.error + ")";
         rows.push_back(line);
     }
-    if (rows.empty()) {
-        toast("No catalogs");
-        return;
-    }
+    rows.push_back("Add a catalog\xE2\x80\xA6");   // :1689
     pick("Mod catalogs", rows, 0, [](int i) {
         ModCatalog &c = core().catalog;
+        if (i == (int)c.subs.size()) { add_catalog(); return; }
         if (i < 0 || i >= (int)c.subs.size()) return;
         const Subscription s = c.subs[i];
         bool is_default = false;
@@ -93,9 +101,12 @@ void open_subscriptions() {   // catalogSettings (:1675-1710)
             return;
         }
         confirm("Remove " + s.name + "?", "Remove", [s]() {
+            // a refresh on the pool writes subscriptions.json and replaces subs when it ends: a remove now would be undone
+            if (busy().catalog) { message("Not now: the mod catalogs are being checked. Try again in a moment."); return; }
             ModCatalog &c2 = core().catalog;
             if (!c2.remove_subscription(s.url)) return;
-            c2.rebuild();
+            c2.rebuild();   // remove_subscription needs the caller's rebuild; every CatalogMod * taken before has gone
+            changed(Change::Catalog);
             log("launcher: catalog %s removed", s.name.c_str());
         });
     });
@@ -193,11 +204,15 @@ private:
     }
 
     void clear_cache() {
+        // Play's engine files refresh the same cache folders: Play waits while this runs (app.cpp play, Busy::cache_clear).
+        // No toggle: two pool jobs deleting in one folder is never wanted.
+        if (busy().cache_clear) return;
+        busy().cache_clear = true;
         if (size_cell_) size_cell_->setDetailText("clearing\xE2\x80\xA6");
-        run_bg(life(), []() {
+        run_job(life(), []() {
             CacheRefresh::clear(core().paths);
             log("launcher: mod cache cleared");
-        }, [this]() { count_cache(); });
+        }, []() { busy().cache_clear = false; }, [this]() { count_cache(); });
     }
 };
 }  // namespace

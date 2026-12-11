@@ -9,7 +9,9 @@
 // http::global_cleanup() and the services.
 #pragma once
 #include <cstddef>
+#include <functional>
 #include <string>
+#include <vector>
 
 #include "download_queue.hpp"
 #include "mod_catalog.hpp"
@@ -18,6 +20,7 @@
 #include "settings.hpp"
 
 namespace brls { class View; }
+namespace ff7l { class ModLibrary; }
 
 namespace ff7l::ui {
 
@@ -45,20 +48,66 @@ struct Tab {
 extern const Tab kTabs[];
 extern const size_t kTabCount;
 
-// The pages (home_tab.cpp, game_files_tab.cpp, settings_tab.cpp)
+// The pages (home_tab.cpp, game_files_tab.cpp, get_mods_tab.cpp, mods_tab.cpp, settings_tab.cpp)
 brls::View *home_tab();
 brls::View *game_files_tab();
+brls::View *get_mods_tab();
+brls::View *mods_tab();
 brls::View *settings_tab();
 std::string home_refresh();
 std::string game_files_refresh();
+std::string get_mods_refresh();
+std::string mods_refresh();
 std::string settings_refresh();
+
+// Pages pushed on top of the TabFrame (each an activity of its own; B returns): a catalog mod's page (mod_page.cpp; by id,
+// since a catalog refresh frees every CatalogMod) and the download queue (downloads_page.cpp)
+void open_mod_page(const std::string &id);
+void open_downloads();
+
+// LauncherActivity.installMods (:1597-1617; mod_page.cpp): the batch (install_plan's install_batch), then the conflict
+// check before an install (a Dialog when it warns: "Install anyway" or Cancel), then the queue. Main thread.
+void install_mods(const std::vector<const CatalogMod *> &wanted);
+// LauncherActivity.uninstall (:1656-1672; mod_page.cpp): a confirm, then ff7l::uninstall of the mod's installed file
+void uninstall_catalog_mod(const std::string &id);
+// queueLabel (:1339-1352): "Queued", "Downloading 40%", "Installing…"; long_form: with sizes. version_text: the catalog mod's
+// version text for DONE updates ("" when it has left the catalogs).
+std::string queue_label(const DownloadQueue::Item &q, bool long_form, const std::string &version_text);
+// The queue's item for id that waits or runs (queue.pending, DownloadQueue.java:150), or null
+const DownloadQueue::Item *pending_item(const std::vector<DownloadQueue::Item> &items, const std::string &id);
+
+// Pool jobs the pages must not overlap, and why (main thread only; made by start(), never freed)
+struct Busy {
+    bool catalog = false;       // refresh_catalogs: Settings' catalog add and remove wait (subscriptions.json, subs)
+    bool cache_clear = false;   // Settings' mod cache clear: Play waits (its cache refresh deletes in the same folders)
+    int reading_mods = 0;       // the Mods page's mod-info warm-up and conflict check running: they read the mods, so a
+                                // trim and a remove wait (Horizon cannot rename or delete a file another thread has open)
+    std::string trimming;       // the library file the Mod Trimmer is rewriting ("" = none): its remove and its update wait
+};
+Busy &busy();
+
+// What changed, for the pages that show it (main thread): the queue (any item), the catalog (a refresh replaced its mods:
+// every CatalogMod * taken before has gone), the library (a mod was installed, removed or trimmed; the profile changed)
+enum class Change { Queue, Catalog, Library };
+int listen(std::function<void(Change)> fn);   // a handle for unlisten; the listener runs on the main thread
+void unlisten(int handle);
+void changed(Change c);
+
+// The catalogs re-fetched (ModCatalog::refresh, :160-184) on the pool, into a copy of the subscriptions: the main
+// thread's catalog stays as it is meanwhile; then on the main thread its subs and mods are replaced and Change::Catalog
+// told. tell: the problems are shown in a dialog afterwards ("Some catalogs could not be checked:"). False when a refresh
+// already runs (nothing is started).
+bool refresh_catalogs(bool force, bool tell);
+// The last refresh's "name: error" lines ("" = none) and whether one runs now
+const std::string &catalog_problems();
 
 // After borealis' window exists, on the main thread: the start-up steps (ModDownloader::recover_old, M4b-R14;
 // CacheRefresh::clear_on_start_if_set, M4b-R21; the catalog from its cache; DownloadQueue::restore), the exit event's
 // subscription, then the TabFrame activity. kit_version: the kit's version string (FF7NX_VERSION).
 void start(const Paths &p, const std::string &kit_version);
-// borealis' exit event (Application::exit's first step, the pool still running): request_shutdown(), then the queue's
-// shutdown (M4b-R5). Idempotent.
+// borealis' exit event (Application::exit's first step, the pool still running): request_shutdown(), a running trim
+// stopped (trim_cancel), then the queue's shutdown (M4b-R5), then the installs it finished that the main loop has not
+// recorded yet (OnInstalled's main-thread half: enable_new, mark_installed). Idempotent.
 void on_exit();
 
 // Play (Home's Play and Continue): the missing-file refusal, the host's gate, the download confirm, the engine files
@@ -66,6 +115,9 @@ void on_exit();
 void play(const std::string &quickboot_override);
 // launcher.json written now (M4b-R20); a failure is shown
 void save_settings();
+// The library's game language (the mods' language-specific files), from the settings, as Play::write_engine_files sets
+// it, so a profile.xml the pages save reads as Play's does
+void set_language(ModLibrary &lib);
 // The download queue's line for Home ("" while there is nothing to say), and a hook run on the main thread when it may
 // have changed (one at a time: the page that shows it; null clears)
 std::string queue_line();

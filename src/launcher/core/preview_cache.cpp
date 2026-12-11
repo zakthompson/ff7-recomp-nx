@@ -86,7 +86,11 @@ bool PreviewCache::fetch(const std::string &url, std::string *err) {
 bool PreviewCache::decode(const std::string &file, int max_w, Rgba &out) {
     bool ok = false;
     const std::string data = read_file(file, &ok);
-    if (!ok || data.empty() || data.size() > MAX_PICTURE_BYTES) return false;
+    return ok && decode_bytes(data, max_w, out);
+}
+
+bool PreviewCache::decode_bytes(const std::string &data, int max_w, Rgba &out) {
+    if (data.empty() || data.size() > MAX_PICTURE_BYTES) return false;
     const unsigned char *src = (const unsigned char *)data.data();
     int w = 0, h = 0, comp = 0;
     if (!stbi_info_from_memory(src, (int)data.size(), &w, &h, &comp) || w <= 0 || h <= 0) return false;

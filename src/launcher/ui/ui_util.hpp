@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <borealis.hpp>
 
@@ -35,8 +36,29 @@ inline void run_bg(const Life &life, std::function<void()> fn, std::function<voi
     });
 }
 
+// run_bg for a job guarded by a busy flag (app.hpp's Busy): `always` runs on the main thread whether the page still lives
+// or not (it clears the flag, so a page left meanwhile cannot leave the job marked running), then done if the page lives
+inline void run_job(const Life &life, std::function<void()> fn, std::function<void()> always, std::function<void()> done) {
+    std::weak_ptr<bool> tok = life.token();
+    brls::async([tok, fn = std::move(fn), always = std::move(always), done = std::move(done)]() {
+        fn();
+        brls::sync([tok, always, done]() {
+            if (always) always();
+            auto a = tok.lock();
+            if (a && *a && done) done();
+        });
+    });
+}
+
 // A short note at the screen's corner (borealis' notification)
 inline void toast(const std::string &text) { brls::Application::notify(text); }
+
+// A message with OK (the Java's toastDialog: text that must be read, not a corner note)
+inline void message(const std::string &text) {
+    auto *dialog = new brls::Dialog(text);
+    dialog->addButton("OK", []() {});
+    dialog->open();
+}
 
 // A question with Cancel and `yes_label`; yes runs on the main thread when chosen
 inline void confirm(const std::string &text, const std::string &yes_label, std::function<void()> yes) {
@@ -48,9 +70,67 @@ inline void confirm(const std::string &text, const std::string &yes_label, std::
 
 // A text line for a page (dim when `dim`), wrapping
 brls::Label *text_line(const std::string &text, bool dim = false, float size = 0);
+// The Java launcher's colours for a note that needs attention (0xFFFFC060) and a softer one (0xFFE0C080)
+inline NVGcolor warn_color() { return nvgRGB(0xFF, 0xC0, 0x60); }
+inline NVGcolor note_color() { return nvgRGB(0xE0, 0xC0, 0x80); }
+// text_line in a colour
+inline brls::Label *color_line(const std::string &text, NVGcolor color, float size = 0) {
+    brls::Label *l = text_line(text, false, size);
+    l->setTextColor(color);
+    return l;
+}
+
+// A dialog's content (brls::Dialog(Box *)): col as it is, or, when it is long, in a scrolling frame of a fixed height. A
+// ScrollingFrame's content does not size it (borealis detaches it), and a dialog's height is its content's, so the frame
+// needs a height of its own. NATURAL: the D-pad scrolls text that has nothing to focus.   // PROVISIONAL until Q-M4b-4
+inline brls::Box *dialog_content(brls::Box *col, bool long_content) {
+    auto *box = new brls::Box(brls::Axis::COLUMN);
+    if (!long_content) {
+        box->addView(col);
+        return box;
+    }
+    auto *sf = new brls::ScrollingFrame();
+    sf->setScrollingBehavior(brls::ScrollingBehavior::NATURAL);
+    sf->setFocusable(true);
+    sf->setHeight(440);
+    sf->setContentView(col);
+    box->addView(sf);
+    return box;
+}
+
+// A Box whose Life ends with it: a dialog's content that a pool job or a timer may still want to change after the
+// dialog has gone (a Dialog's button closes it, and its views with it)
+class LifeBox : public brls::Box {
+public:
+    explicit LifeBox(brls::Axis axis = brls::Axis::COLUMN) : brls::Box(axis) {}
+    const Life &life() const { return life_; }
+
+private:
+    Life life_;
+};
+
+// A picture decoded on the pool (RGBA, 8 bits a channel) made a texture on the main thread and shown in img
+// (nvgCreateImageRGBA, then Image::innerSetImage, which frees the texture with the view)
+inline void set_rgba(brls::Image *img, int w, int h, const unsigned char *px) {
+    if (!img || w <= 0 || h <= 0 || !px) return;
+    const int tex = nvgCreateImageRGBA(brls::Application::getNVGContext(), w, h, 0, px);
+    if (tex > 0) img->innerSetImage(tex);
+}
 
 // Fills `page` with the pages' shared frame (res/xml/launcher/page.xml, a scrolling column) and returns the column
 brls::Box *page_column(brls::Box *page);
+// B on v (a tab page's top view) goes to the sidebar, whatever the input type (page_column's, for the pages that lay
+// themselves out)
+void back_to_sidebar(brls::View *v);
+
+// A Dropdown on top; on_pick runs once it has gone (a Dropdown calls its first callback before it pops itself, so a
+// dialog or another Dropdown opened from there would be the one popped). Cancel (B) calls nothing.
+inline void pick(const std::string &title, const std::vector<std::string> &values, int selected, std::function<void(int)> on_pick) {
+    auto *dd = new brls::Dropdown(title, values, [](int) {}, selected, [on_pick](int i) {
+        if (i >= 0 && on_pick) on_pick(i);
+    });
+    brls::Application::pushActivity(new brls::Activity(dd));
+}
 
 // A tab's page: the frame, its column, and its Life (run_bg's done runs only while the page is shown)
 class Page : public brls::Box {

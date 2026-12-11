@@ -100,7 +100,8 @@ target_compile_options(m_mods PRIVATE -w)
 file(GLOB _core "${R}/src/launcher/core/*.cpp")
 add_executable(ff7-launcher-mac ${_core} "${R}/src/nx/nx_files.c"
   "${R}/src/launcher/ui/app.cpp" "${R}/src/launcher/ui/home_tab.cpp" "${R}/src/launcher/ui/game_files_tab.cpp"
-  "${R}/src/launcher/ui/settings_tab.cpp" "${R}/src/launcher/ui/nx_text_keyboard.cpp"
+  "${R}/src/launcher/ui/get_mods_tab.cpp" "${R}/src/launcher/ui/mod_page.cpp" "${R}/src/launcher/ui/downloads_page.cpp"
+  "${R}/src/launcher/ui/mods_tab.cpp" "${R}/src/launcher/ui/settings_tab.cpp" "${R}/src/launcher/ui/nx_text_keyboard.cpp"
   "${R}/src/launcher/ui/desktop_main.cpp")
 target_include_directories(ff7-launcher-mac PRIVATE "${R}/src/launcher/core" "${R}/src/launcher" "${R}/src/launcher/ui"
   "${R}/src/mods" "${R}/src/host" "${R}/src/nx" "${R}/external/deps/pugixml/src" "${R}/external/deps" "${OGG_GEN}"

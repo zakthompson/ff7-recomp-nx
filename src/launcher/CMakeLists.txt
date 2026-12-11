@@ -35,7 +35,8 @@ add_library(ff7_launcher_core STATIC
   "${FF7L_CORE}/cache_refresh.cpp"
   "${FF7L_CORE}/text_keyboard_text.cpp"
   "${FF7L_CORE}/play.cpp"
-  "${FF7L_CORE}/settings_rows.cpp")
+  "${FF7L_CORE}/settings_rows.cpp"
+  "${FF7L_CORE}/install_plan.cpp")
 target_compile_features(ff7_launcher_core PUBLIC cxx_std_20)
 # core/ (own headers), src/host (ff7_rename.h), src/nx (nx_log.h: NX_DIR, nx_logf), and borealis' include folder for the
 # one nlohmann header (M4b-R6; core/json.hpp is the only file that names it)
@@ -90,6 +91,10 @@ if(FF7NX_LAUNCHER STREQUAL "brls")
     "${FF7L_UI}/app.cpp"
     "${FF7L_UI}/home_tab.cpp"
     "${FF7L_UI}/game_files_tab.cpp"
+    "${FF7L_UI}/get_mods_tab.cpp"
+    "${FF7L_UI}/mod_page.cpp"
+    "${FF7L_UI}/downloads_page.cpp"
+    "${FF7L_UI}/mods_tab.cpp"
     "${FF7L_UI}/settings_tab.cpp")
   target_link_libraries(ff7_launcher_ui PUBLIC ff7_launcher_core)
   target_compile_options(ff7_launcher_ui PRIVATE -O1 -g -Wall -Werror)

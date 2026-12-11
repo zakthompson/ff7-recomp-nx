@@ -4,10 +4,15 @@
 
 #include <borealis.hpp>
 
+#include <chrono>
+#include <mutex>
+
 #include "cache_refresh.hpp"
 #include "cancel.hpp"
+#include "game_install.hpp"
 #include "log.hpp"
 #include "mod_library.hpp"
+#include "mod_trim.hpp"
 #include "nx_files.h"
 #include "play.hpp"
 #include "ui/launcher_host.hpp"
@@ -20,6 +25,8 @@ namespace ff7l::ui {
 const Tab kTabs[] = {
     {"home", "launcher/tabs/home", home_tab, home_refresh},
     {"game_files", "launcher/tabs/game_files", game_files_tab, game_files_refresh},
+    {"get_mods", "launcher/tabs/get_mods", get_mods_tab, get_mods_refresh},
+    {"mods", "launcher/tabs/mods", mods_tab, mods_refresh},
     {"settings", "launcher/tabs/settings", settings_tab, settings_refresh},
 };
 const size_t kTabCount = sizeof(kTabs) / sizeof(kTabs[0]);
@@ -32,19 +39,51 @@ bool g_play_busy = false;   // Play's engine files are being written (on the poo
 bool g_exited = false;      // on_exit ran
 brls::View *g_sidebar = nullptr;   // the TabFrame's sidebar (lives as long as the activity)
 
-// A newly installed catalog mod (DownloadQueue's OnInstalled, on its worker thread): as LauncherActivity.queueFor
-// (:284-293), a new mod is switched on in a library of its own (an update keeps its place, state and options); the
-// catalog's record is the main thread's (ModCatalog's contract)
-void on_installed(const CatalogMod &m, const std::string &file, bool was_update) {
-    if (!was_update) {
-        ModLibrary l(core().paths);
-        l.enable_new(file);
+Busy *g_busy = nullptr;            // busy(): made by start()
+std::string *g_problems = nullptr;   // catalog_problems(): made by start()
+struct Listener { int handle; std::function<void(Change)> fn; };
+std::vector<Listener> *g_listeners = nullptr;   // listen(): made by start()
+int g_next_listener = 1;
+
+// A catalog mod the queue's worker has installed, waiting for the main thread (OnInstalled's main-thread half)
+struct DoneInstall { CatalogMod m; std::string file; bool was_update; };
+std::mutex *g_installed_m = nullptr;              // made by start()
+std::vector<DoneInstall> *g_installed = nullptr;    // under *g_installed_m
+
+// OnInstalled's main-thread half, for every install the worker has finished: as LauncherActivity.queueFor (:284-293), a
+// new mod is switched on in the library (ModLibrary::enable_new: load, enable, save; an update keeps its place, state and
+// options), then the catalog's record (ModCatalog::mark_installed, which saves catalog_installed.json; DownloadQueue.java:253).
+// Both on the main thread: the catalog is the main thread's (its contract), and so is every profile.xml write the pages
+// make, so an install cannot save a library over the Mods page's change (or the reverse).
+void record_installed() {
+    std::vector<DoneInstall> done;
+    {
+        std::lock_guard<std::mutex> l(*g_installed_m);
+        done.swap(*g_installed);
     }
-    brls::sync([m, file]() {
-        if (!g_core || g_exited) return;
-        g_core->catalog.mark_installed(m, file);
-        std::string e;
-        if (!g_core->catalog.save_installed(&e)) log("launcher: catalog_installed.json not saved: %s", e.c_str());
+    if (done.empty()) return;
+    for (const DoneInstall &d : done) {
+        if (!d.was_update) {
+            ModLibrary lib(core().paths);
+            set_language(lib);
+            lib.enable_new(d.file);
+        }
+        g_core->catalog.mark_installed(d.m, d.file);
+        log("launcher: installed %s as %s%s", d.m.id.c_str(), d.file.c_str(), d.was_update ? " (update)" : "");
+    }
+    if (!g_exited) changed(Change::Library);
+}
+
+// DownloadQueue's OnInstalled, on its worker thread: kept for the main thread, which records it at its next frame, or at
+// the exit (on_exit, after the worker is joined): an install that finishes just before the launcher leaves is not lost
+// with a sync the main loop never ran (Task 7's mark_installed ordering)
+void on_installed(const CatalogMod &m, const std::string &file, bool was_update) {
+    {
+        std::lock_guard<std::mutex> l(*g_installed_m);
+        g_installed->push_back({m, file, was_update});
+    }
+    brls::sync([]() {
+        if (!g_exited) record_installed();   // after the exit event, on_exit has recorded it
     });
 }
 
@@ -53,9 +92,15 @@ void make_queue() {
     c.queue = new DownloadQueue(c.paths, c.catalog, c.downloader, on_installed);   // never freed (app.hpp)
     c.queue->on_changed([]() {
         brls::sync([]() {
-            if (g_queue_listener && !g_exited) g_queue_listener();
+            if (g_exited) return;
+            if (g_queue_listener) g_queue_listener();
+            changed(Change::Queue);
         });
     });
+}
+
+long long now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
 // The TabFrame (res/xml/launcher/main.xml), its tabs from kTabs[]
@@ -140,6 +185,11 @@ bool started() { return g_core != nullptr; }
 void start(const Paths &p, const std::string &kit_version) {
     ModDownloader::recover_old(p);   // M4b-R14: a .old left by a placement cut short
     g_core = new Core(p, kit_version);   // never freed (app.hpp)
+    g_busy = new Busy();                     // these too: leaked, so no destructor runs at the process exit
+    g_problems = new std::string();
+    g_listeners = new std::vector<Listener>();
+    g_installed_m = new std::mutex();
+    g_installed = new std::vector<DoneInstall>();
     std::string why;
     const bool settings_ok = g_core->settings.load(&why);
     CacheRefresh::clear_on_start_if_set(p, g_core->settings);   // M4b-R21
@@ -160,12 +210,23 @@ void on_exit() {
     g_exited = true;
     g_queue_listener = nullptr;
     request_shutdown();   // M4b-R5: every curl progress callback aborts from here on
+    // a Mod Trimmer run on the pool stops at its next step (the original untouched), so the pool can be joined
+    if (g_busy && !g_busy->trimming.empty()) trim_cancel();
     if (g_core && g_core->queue) g_core->queue->shutdown();
+    // the worker is joined: what it installed and the main loop has not recorded yet is recorded now, before borealis'
+    // exit goes on (this is the exit event, not the process exit: nothing here runs after the atexit handlers)
+    if (g_installed_m) record_installed();
     log("launcher: exit: shutdown requested, the download queue stopped (M4b-R5)");
 }
 
 void play(const std::string &quickboot_override) {
     if (g_play_busy || g_exited) return;
+    // the engine files' cache refresh deletes in the folders a mod cache clear is emptying (and a trim rewrites a mod
+    // Play's profile reads): Play waits for them. No toggle: two pool jobs on the same files is never wanted.
+    if (busy().cache_clear || !busy().trimming.empty()) {
+        toast(busy().cache_clear ? "Not now: the mod cache is being cleared." : "Not now: a mod is being trimmed.");
+        return;
+    }
     Core &c = core();
     const std::string game = c.paths.game();
     // as M4a's stub: refused while a game file is missing, so a missing file cannot loop the game's fatal and the
@@ -191,6 +252,14 @@ void save_settings() {
     if (core().settings.save(&e)) return;
     log("launcher: settings not saved: %s", e.c_str());
     toast("Settings not saved: " + e);
+}
+
+void set_language(ModLibrary &lib) {   // play.cpp write_engine_files' rule
+    GameInstall install(core().paths);
+    install.game_language = core().settings.get_int("game_language");
+    lib.language = "en";
+    for (const Language &l : kLanguages)
+        if (l.code == install.game_language && install.has_language(l.code)) lib.language = l.dir;
 }
 
 std::string queue_line() {
@@ -221,6 +290,85 @@ std::string queue_line() {
 
 void set_queue_listener(void (*listener)()) { g_queue_listener = listener; }
 
+Busy &busy() { return *g_busy; }
+
+int listen(std::function<void(Change)> fn) {
+    const int h = g_next_listener++;
+    g_listeners->push_back({h, std::move(fn)});
+    return h;
+}
+
+void unlisten(int handle) {
+    if (!g_listeners) return;
+    for (size_t i = 0; i < g_listeners->size(); i++)
+        if ((*g_listeners)[i].handle == handle) { g_listeners->erase(g_listeners->begin() + (long)i); return; }
+}
+
+void changed(Change c) {
+    if (!g_listeners || g_exited) return;
+    const std::vector<Listener> now = *g_listeners;   // a listener may unlisten (or listen) while it runs
+    for (const Listener &l : now) {
+        bool still = false;
+        for (const Listener &x : *g_listeners) still = still || x.handle == l.handle;
+        if (still) l.fn(c);
+    }
+}
+
+bool refresh_catalogs(bool force, bool tell) {
+    if (!g_core || g_exited || busy().catalog) return false;
+    busy().catalog = true;
+    changed(Change::Catalog);   // the pages show "Checking the mod catalogs"
+    // the pool works on its own ModCatalog (the subscriptions copied here): the main thread's stays whole meanwhile,
+    // and every CatalogMod * the pages hold stays valid until the result is applied below, on the main thread
+    auto subs = std::make_shared<std::vector<Subscription>>(g_core->catalog.subs);
+    auto mods = std::make_shared<std::vector<CatalogMod>>();
+    auto problems = std::make_shared<std::string>();
+    const long long now = now_ms();
+    log("launcher: catalog refresh started%s", force ? " (forced)" : "");
+    brls::async([force, tell, now, subs, mods, problems]() {
+        ModCatalog tmp(core().paths, ModDownloader::get);   // curl aborts at request_shutdown (M4b-R25)
+        tmp.subs = *subs;
+        *problems = tmp.refresh(force, now);
+        *subs = std::move(tmp.subs);
+        *mods = std::move(tmp.mods);
+        brls::sync([tell, subs, mods, problems]() {
+            busy().catalog = false;
+            if (g_exited) return;
+            ModCatalog &c = g_core->catalog;
+            c.subs = std::move(*subs);
+            c.mods = std::move(*mods);   // ModCatalog::rebuild's result: every CatalogMod * taken before has gone
+            *g_problems = *problems;
+            changed(Change::Catalog);
+            if (tell && !problems->empty()) message("Some catalogs could not be checked:\n" + *problems);   // :1122
+        });
+    });
+    return true;
+}
+
+const std::string &catalog_problems() { return *g_problems; }
+
+const DownloadQueue::Item *pending_item(const std::vector<DownloadQueue::Item> &items, const std::string &id) {
+    for (const DownloadQueue::Item &it : items)
+        if (it.id == id && (it.state == DownloadQueue::State::QUEUED || it.state == DownloadQueue::State::RUNNING)) return &it;
+    return nullptr;
+}
+
+std::string queue_label(const DownloadQueue::Item &q, bool long_form, const std::string &version_text) {   // :1339-1352
+    switch (q.state) {
+    case DownloadQueue::State::QUEUED: return "Queued";
+    case DownloadQueue::State::RUNNING: {
+        if (q.phase != "Downloading") return q.phase + "\xE2\x80\xA6";
+        const int pc = DownloadQueue::percent(q);
+        if (!long_form) return pc >= 0 ? "Downloading " + std::to_string(pc) + "%" : "Downloading\xE2\x80\xA6";
+        return "Downloading " + ModDownloader::human(q.have) + (q.total > 0 ? " of " + ModDownloader::human(q.total) : "") +
+               (pc >= 0 ? "  (" + std::to_string(pc) + "%)" : "");
+    }
+    case DownloadQueue::State::DONE: return q.update ? "Updated to " + version_text : "Installed";
+    case DownloadQueue::State::CANCELLED: return "Cancelled";
+    default: return "Failed: " + q.error;
+    }
+}
+
 bool queue_running() {
     if (!g_core || !g_core->queue || g_core->queue->paused()) return false;
     for (const DownloadQueue::Item &it : g_core->queue->snapshot())
@@ -235,12 +383,15 @@ brls::Box *page_column(brls::Box *page) {
     page->addView(brls::View::createFromXMLResource("launcher/page.xml"));
     auto *col = dynamic_cast<brls::Box *>(page->getView("launcher/page/column"));
     if (!col) brls::fatal("launcher/page.xml has no Box launcher/page/column");
-    if (auto *scroll = page->getView("launcher/page/scroll"))
-        scroll->registerAction("Back", brls::BUTTON_B, [](brls::View *) {
-            if (g_sidebar) brls::Application::giveFocus(g_sidebar);
-            return true;
-        }, false, false, brls::SOUND_BACK);
+    if (auto *scroll = page->getView("launcher/page/scroll")) back_to_sidebar(scroll);
     return col;
+}
+
+void back_to_sidebar(brls::View *v) {
+    v->registerAction("Back", brls::BUTTON_B, [](brls::View *) {
+        if (g_sidebar) brls::Application::giveFocus(g_sidebar);
+        return true;
+    }, false, false, brls::SOUND_BACK);
 }
 
 }  // namespace ff7l::ui

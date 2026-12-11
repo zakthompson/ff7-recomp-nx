@@ -34,7 +34,7 @@ public:
     // mods whose info is not cached are listed by file name and marked pending instead of opened; false if any is pending:
     // warm() and load again.   (:161-219)
     bool load(bool only_cached = false);
-    // Read every mod in the folder that is not cached yet (on a background thread).   (:146-152)
+    // Read every mod in the folder that is not cached yet (on a background thread; stops at shutdown_requested, M4b-R25).   (:146-152)
     void warm();
     // Write profile.xml and the active profile's own copy.
     bool save(std::string *err);

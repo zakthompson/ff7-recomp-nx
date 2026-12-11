@@ -1,0 +1,56 @@
+// install_plan.cpp: see install_plan.hpp.
+#include "install_plan.hpp"
+
+#include <algorithm>
+
+#include "download_queue.hpp"
+#include "mod_catalog.hpp"
+#include "mod_downloader.hpp"
+
+namespace ff7l {
+
+namespace {
+bool contains(const std::vector<const CatalogMod *> &v, const CatalogMod *m) { return std::find(v.begin(), v.end(), m) != v.end(); }
+
+// queue.pending(m) (DownloadQueue.java:150-154; DownloadQueue::pending_locked): an item for m.id waits or runs
+bool pending(const std::vector<DownloadQueue::Item> &items, const CatalogMod &m) {
+    for (const DownloadQueue::Item &it : items)
+        if (it.id == m.id && (it.state == DownloadQueue::State::QUEUED || it.state == DownloadQueue::State::RUNNING)) return true;
+    return false;
+}
+}  // namespace
+
+void add_with_requirements(const ModCatalog &cat, const CatalogMod &m, std::vector<const CatalogMod *> &order, int depth) {
+    if (contains(order, &m) || depth > 8) return;   // :1641
+    for (const auto &req : m.requirements) {
+        const CatalogMod *rm = cat.by_id(req.first);
+        if (rm && !cat.installed_of(*rm)) add_with_requirements(cat, *rm, order, depth + 1);
+    }
+    // the Java adds m here unconditionally (:1646), so a requirement cycle (A needs B needs A) put both in twice; asked
+    // again here, each goes in once (Task 15's requirements_cycle). A fix with no toggle: a mod queued twice is never wanted.
+    if (!contains(order, &m)) order.push_back(&m);
+}
+
+std::vector<const CatalogMod *> install_batch(const ModCatalog &cat, const DownloadQueue &q,
+                                              const std::vector<const CatalogMod *> &wanted) {
+    std::vector<const CatalogMod *> order;
+    for (const CatalogMod *m : wanted) if (m) add_with_requirements(cat, *m, order, 0);
+    const std::vector<DownloadQueue::Item> items = q.snapshot();
+    std::vector<const CatalogMod *> todo;
+    for (const CatalogMod *m : order) {
+        if (cat.installed_of(*m) && !cat.update_available(*m)) continue;   // :1603
+        if (!pending(items, *m)) todo.push_back(m);                        // :1604
+    }
+    return todo;
+}
+
+std::string link_kind_message(const CatalogMod &m) {
+    std::string last;
+    for (const std::string &l : m.links) {   // modPage's browserOnly (:1544-1545)
+        if (ModDownloader::resolve(l)) return std::string();
+        last = "this mod's download needs a browser (" + ModDownloader::host(l) + ")";   // ModDownloader.java:112
+    }
+    return last;
+}
+
+}  // namespace ff7l

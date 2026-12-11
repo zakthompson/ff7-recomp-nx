@@ -243,6 +243,8 @@ Kind sniff(const std::string &file) {   // :308-319
 // ModCatalog and the preview cache resolve catalog links through the downloader (mod_catalog.hpp)
 std::string resolve_link(const std::string &link) { return ModDownloader::resolve(link).value_or(std::string()); }
 
+std::string ModDownloader::host(const std::string &link) { return ff7l::host(link); }   // the helper above, for install_plan
+
 ModDownloader::ModDownloader(const Paths &p) : p_(p), downloads_(p.downloads()) { make_dirs(downloads_); }
 
 std::optional<std::string> ModDownloader::resolve(const std::string &link) {   // :53-76

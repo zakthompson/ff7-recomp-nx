@@ -7,6 +7,7 @@
 
 #include <pugixml.hpp>
 
+#include "cancel.hpp"
 #include "fsutil.hpp"
 #include "json.hpp"
 #include "log.hpp"
@@ -139,6 +140,7 @@ std::string ModLibrary::stamp(const std::string &path) {   // :125-132; Java's l
 
 void ModLibrary::warm() {   // :146-152
     for (const std::string &n : present_mods(dir_)) {
+        if (shutdown_requested()) return;   // M4b-R25: on borealis' pool, which the exit joins
         std::string ignored;
         info(dir_ + "/" + n, false, &ignored);
     }

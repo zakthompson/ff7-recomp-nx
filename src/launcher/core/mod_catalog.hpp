@@ -95,6 +95,8 @@ public:
     std::string file_for(const std::string &url) const;      // catalogs/previews/<hex Java hashCode>.img
     bool fetch(const std::string &url, std::string *err);    // when absent; resolves the link as the Java does
     static bool decode(const std::string &file, int max_w, Rgba &out);   // halve until w/s <= max_w (:1585); 1600 in the UI
+    // decode() of a picture already read (a mod option's preview, read_mod_file)
+    static bool decode_bytes(const std::string &data, int max_w, Rgba &out);
     static std::string java_hash_hex(const std::string &s);
 
 private:
