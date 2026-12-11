@@ -9,12 +9,14 @@
 
 #include "cache_refresh.hpp"
 #include "cancel.hpp"
+#include "fsutil.hpp"
 #include "game_install.hpp"
 #include "log.hpp"
 #include "mod_library.hpp"
 #include "mod_trim.hpp"
 #include "nx_files.h"
 #include "play.hpp"
+#include "sfx.hpp"
 #include "ui/launcher_host.hpp"
 #include "ui/ui_util.hpp"
 
@@ -27,6 +29,7 @@ const Tab kTabs[] = {
     {"game_files", "launcher/tabs/game_files", game_files_tab, game_files_refresh},
     {"get_mods", "launcher/tabs/get_mods", get_mods_tab, get_mods_refresh},
     {"mods", "launcher/tabs/mods", mods_tab, mods_refresh},
+    {"saves", "launcher/tabs/saves", saves_tab, saves_refresh},
     {"settings", "launcher/tabs/settings", settings_tab, settings_refresh},
 };
 const size_t kTabCount = sizeof(kTabs) / sizeof(kTabs[0]);
@@ -50,6 +53,8 @@ struct DoneInstall { CatalogMod m; std::string file; bool was_update; };
 bool g_warm_running = false;   // warm_mods: a warm-up on the pool
 bool g_warm_waiting = false;   // warm_mods: one is wanted, once no trim writes
 std::vector<std::function<void()>> *g_warm_then = nullptr;   // warm_mods' callers, for when it ends: made by start()
+bool g_sfx_again = false;     // follow_menu_sounds: asked while the bank loaded (check again when it ends)
+bool g_sfx_waiting = false;   // follow_menu_sounds: a poll for a trim's run or a cache clear to end is set
 std::mutex *g_installed_m = nullptr;              // made by start()
 std::vector<DoneInstall> *g_installed = nullptr;    // under *g_installed_m
 
@@ -119,7 +124,13 @@ public:
         // B on the sidebar would reach the AppletFrame, which pops the last activity and quits: taken here (hidden), so
         // the only ways out stay Play, Quit to hbmenu (+) and the system's exit request, as in Task 2's spike
         if (g_sidebar) g_sidebar->registerAction("", brls::BUTTON_B, [](brls::View *) { return true; }, true);
-        for (size_t i = 0; i < kTabCount; i++) tabs->addTab(brls::getStr(kTabs[i].label), kTabs[i].create);
+        // each tab shown asks for the menu sounds of the profile as it is now: the Switch's nearest to the Java's
+        // onResume (:422), since the Mods page, which saves profile.xml, has gone when another tab shows
+        for (size_t i = 0; i < kTabCount; i++)
+            tabs->addTab(brls::getStr(kTabs[i].label), [i]() {
+                follow_menu_sounds();
+                return kTabs[i].create();
+            });
         getContentView()->registerAction("Quit to hbmenu", brls::BUTTON_START, [](brls::View *) {
             log("nx: launcher: Quit to hbmenu (+)");
             host::quit();
@@ -202,6 +213,10 @@ void start(const Paths &p, const std::string &kit_version) {
     g_core->catalog.rebuild();   // the cached catalogs; the network is Get mods' (Task 15)
     make_queue();
     g_core->queue->restore();
+    // Task 16 (Task 14 review Minor 1): the menu sounds' first load comes after the file steps above (a placement cut
+    // short recovered, the mod cache cleared), so it reads the mods as they are. No toggle: an order fix.
+    follow_menu_sounds();
+    listen([](Change c) { if (c == Change::Library) follow_menu_sounds(); });   // an install, remove or trim
     brls::Application::getExitEvent()->subscribe([]() { on_exit(); });
     brls::Application::pushActivity(new LauncherActivity());
     // the mod-info cache is in memory only: read every installed mod now, on the pool, so an Install's conflict warnings
@@ -230,8 +245,10 @@ void play(const std::string &quickboot_override) {
     if (g_play_busy || g_exited) return;
     // the engine files' cache refresh deletes in the folders a mod cache clear is emptying (and a trim rewrites a mod
     // Play's profile reads): Play waits for them. No toggle: two pool jobs on the same files is never wanted.
-    if (busy().cache_clear || !busy().trimming.empty()) {
-        toast(busy().cache_clear ? "Not now: the mod cache is being cleared." : "Not now: a mod is being trimmed.");
+    // Task 16 adds the menu sounds' load (it unpacks into the cache the refresh deletes in) and a save job (the relaunch
+    // would cut it short; the Java's background() disabled Play the same way, :4240-4241). Busy::play_wait_reason.
+    if (const char *why = busy().play_wait_reason()) {
+        toast(why);
         return;
     }
     Core &c = core();
@@ -325,6 +342,58 @@ void warm_mods(std::function<void()> then) {
             then.swap(*g_warm_then);
             if (g_exited) return;
             for (auto &f : then) f();
+        });
+    });
+}
+
+bool save_job(bool tell, std::function<void()> fn, std::function<void()> then) {
+    if (g_exited) return true;   // nothing starts after the exit event; nothing to ask again either
+    if (busy().saves) {
+        if (tell) toast(SAVES_BUSY);
+        return false;
+    }
+    busy().saves = true;
+    run_always([fn]() {
+        if (!shutdown_requested()) fn();
+    }, [then]() {
+        busy().saves = false;
+        if (!g_exited && then) then();
+    });
+    return true;
+}
+
+void follow_menu_sounds() {
+    Sfx::Bank *bank = host::menu_sounds_bank();
+    if (!bank || !g_core || g_exited) return;
+    if (busy().sfx_loading) {   // the running load checks again when it ends
+        g_sfx_again = true;
+        return;
+    }
+    const std::string profile = core().paths.mods() + "/profile.xml";
+    // No toggle: the Java's loadSounds (Sfx.java:44, LauncherActivity.java:223-232), a stat of profile.xml when unchanged
+    if (bank->matches(mtime_ms(profile))) return;
+    if (!busy().sfx_load_may_start()) {   // a trim writes or the mod cache is cleared: after it (one poll chain)
+        if (g_sfx_waiting) return;
+        g_sfx_waiting = true;
+        brls::delay(250, []() {
+            g_sfx_waiting = false;
+            follow_menu_sounds();
+        });
+        return;
+    }
+    busy().sfx_loading = true;
+    busy().reading_mods++;
+    g_sfx_again = false;
+    const Paths paths = core().paths;
+    brls::async([bank, paths, profile]() {
+        bank->load(paths, profile);   // stops at shutdown_requested (M4b-R25)
+        brls::sync([]() {
+            busy().sfx_loading = false;
+            busy().reading_mods--;
+            if (g_sfx_again && !g_exited) {
+                g_sfx_again = false;
+                follow_menu_sounds();
+            }
         });
     });
 }

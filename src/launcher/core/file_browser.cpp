@@ -30,4 +30,35 @@ std::vector<BrowseEntry> browse(const std::string &dir) {
     return dirs;
 }
 
+namespace {
+std::string with_slash(const std::string &d) { return !d.empty() && d.back() == '/' ? d : d + "/"; }
+
+// dir as root + steps (no trailing '/'), or root (with its '/') when dir is not a plain folder under it
+std::string confine(const std::string &root, const std::string &dir) {
+    const std::string r = with_slash(root), d = with_slash(dir);
+    if (d.compare(0, r.size(), r) != 0) return r;
+    const std::string rest = d.substr(r.size());   // "a/b/" or ""
+    for (size_t p = 0; p < rest.size();) {
+        const size_t s = rest.find('/', p);
+        const std::string step = rest.substr(p, s - p);
+        if (step.empty() || step == "." || step == "..") return r;
+        p = s + 1;
+    }
+    return rest.empty() ? r : r + rest.substr(0, rest.size() - 1);
+}
+}  // namespace
+
+bool browse_is_root(const std::string &root, const std::string &dir) { return confine(root, dir) == with_slash(root); }
+
+std::string browse_up(const std::string &root, const std::string &dir) {
+    const std::string d = confine(root, dir);
+    if (d == with_slash(root)) return d;
+    return confine(root, d.substr(0, d.find_last_of('/')));
+}
+
+std::string browse_into(const std::string &root, const std::string &dir, const std::string &name) {
+    const std::string d = confine(root, dir);
+    if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos) return d;
+    return confine(root, with_slash(d) + name);
+}
 }  // namespace ff7l

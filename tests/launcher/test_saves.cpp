@@ -565,3 +565,58 @@ TEST(savestates_current_reads_8_bytes) {
     put(p.savestates() + "/current.txt", late);
     CHECK_EQ(ss.current(), 1);
 }
+
+// Task 16: the SD browser's folder moves (browse() does no confinement: the UI's job). It starts at the root, and ".."
+// never climbs above it, whatever path it is handed.
+TEST(browse_confined_to_root) {
+    const std::string r = "sdmc:/";
+    CHECK(browse_is_root(r, "sdmc:/"));
+    CHECK(browse_is_root(r, "sdmc:"));
+    CHECK(!browse_is_root(r, "sdmc:/saves"));
+    CHECK_EQ(browse_into(r, "sdmc:/", "saves"), std::string("sdmc:/saves"));
+    CHECK_EQ(browse_into(r, "sdmc:/saves", "psx"), std::string("sdmc:/saves/psx"));
+    CHECK_EQ(browse_into(r, "sdmc:/saves/", "psx"), std::string("sdmc:/saves/psx"));
+    CHECK_EQ(browse_up(r, "sdmc:/saves/psx"), std::string("sdmc:/saves"));
+    CHECK_EQ(browse_up(r, "sdmc:/saves"), std::string("sdmc:/"));
+    CHECK_EQ(browse_up(r, "sdmc:/"), std::string("sdmc:/"));   // the top: ".." stays
+    // a name that is not one folder does not move (and never climbs)
+    CHECK_EQ(browse_into(r, "sdmc:/saves", ".."), std::string("sdmc:/saves"));
+    CHECK_EQ(browse_into(r, "sdmc:/saves", "."), std::string("sdmc:/saves"));
+    CHECK_EQ(browse_into(r, "sdmc:/saves", ""), std::string("sdmc:/saves"));
+    CHECK_EQ(browse_into(r, "sdmc:/saves", "a/b"), std::string("sdmc:/saves"));
+    // a folder outside the root, or one with "..", "." or an empty step in it, is the root
+    CHECK_EQ(browse_up(r, "romfs:/x"), std::string("sdmc:/"));
+    CHECK_EQ(browse_into(r, "sdmc:/a/../..", "b"), std::string("sdmc:/b"));
+    CHECK_EQ(browse_up(r, "sdmc:/a//b"), std::string("sdmc:/"));
+    CHECK(browse_is_root(r, "sdmc:/a/./b"));
+    CHECK(browse_is_root(r, "sdmcx:/a"));
+    // a root with no trailing '/' (the Mac's temp folder in a test) works the same
+    ff7l_test::TempDir t;
+    const std::string root = t.at("sd");
+    make_dirs(root + "/in");
+    CHECK_EQ(browse_into(root, root, "in"), root + "/in");
+    CHECK_EQ(browse_up(root, root + "/in"), root + "/");
+    CHECK(browse_is_root(root, root + "/"));
+    CHECK_EQ(browse_up(root, t.at("")), root + "/");   // the root's own parent is out of bounds
+}
+
+// Task 16: LauncherActivity.importOne's line (:3133-3135), a zip entry's prefixed with its name (importPsx, :3117)
+TEST(psx_import_line) {
+    PsxSaves::Result one{1, 2, ""};
+    CHECK_EQ(PsxSaves::import_line(one), std::string("1 save imported into Save 2. In game: Continue, then pick Save 2."));
+    PsxSaves::Result many{3, 10, "save00.ff7"};
+    CHECK_EQ(PsxSaves::import_line(many),
+             std::string("save00.ff7: 3 saves imported into Save 10. In game: Continue, then pick Save 10."));
+    // import_file names a zip's entries
+    ff7l_test::TempDir t;
+    Bytes pc = pc_save();
+    fill_slot(pc, 0, "CLOUD", 3, "Kalm");
+    put(t.at("in/pack.zip"), make_zip({{"save00.ff7", pc}}));
+    put(t.at("in/save01.ff7"), pc);
+    auto rs = PsxSaves::import_file(t.at("in/pack.zip"), t.at("save"), nullptr);
+    CHECK_EQ(rs.size(), (size_t)1);
+    CHECK_EQ(rs[0].name, std::string("save00.ff7"));
+    rs = PsxSaves::import_file(t.at("in/save01.ff7"), t.at("save"), nullptr);
+    CHECK_EQ(rs.size(), (size_t)1);
+    CHECK_EQ(rs[0].name, std::string(""));   // a plain file: no prefix
+}

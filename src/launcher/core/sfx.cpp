@@ -11,6 +11,7 @@
 #include <vorbis/vorbisfile.h>
 #pragma GCC diagnostic pop
 
+#include "cancel.hpp"
 #include "fsutil.hpp"
 #include "log.hpp"
 #include "mod_info.hpp"
@@ -197,12 +198,14 @@ int id_for(UiSound s) {
 bool dpad_echo(UiSound s, unsigned raw, unsigned nav) { return s == UiSound::ClickError && (raw & nav & 15u) != 0; }
 
 void Bank::load(const ff7l::Paths &p, const std::string &profile) {
+    if (ff7l::shutdown_requested()) return;   // M4b-R25: the set stays as it was
     const long long stamp = profile.empty() ? -1 : ff7l::mtime_ms(profile);
     const std::string fmt = p.game() + "/data/sound/audio.fmt", dat = p.game() + "/data/sound/audio.dat";
     const bool have_game = ff7l::is_file(fmt) && ff7l::is_file(dat);   // :57
     const std::map<int, std::string> modded = mod_sounds(profile, p.cache("modfiles"));
     std::map<int, Pcm> set;
     for (int id : USED) {
+        if (ff7l::shutdown_requested()) return;   // M4b-R25: a set cut short is not kept
         if (set.count(id)) continue;   // OK == CURSOR
         Pcm pcm;
         const auto m = modded.find(id);

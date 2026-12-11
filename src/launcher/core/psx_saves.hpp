@@ -29,6 +29,7 @@ constexpr int MAX_FILE = 1 << 20, MAX_ZIP = 32 << 20, MAX_ENTRIES = 64;         
 struct Result {
     int saves = 0;        // FF7 saves found
     int game_number = 0;  // the "Save N" they went to (1-based)
+    std::string name;     // the zip entry it came from ("" for a picked file itself)
 };
 struct Entry {
     std::string name;
@@ -47,6 +48,9 @@ Result import_any(const std::vector<uint8_t> &data, const std::string &save_dir)
 std::vector<Entry> unzip(const std::vector<uint8_t> &zip);
 // A name a save or a memory card would have (anything else in a zip is passed over quietly) (:81-86)
 bool save_name(const std::string &name);
+// LauncherActivity.importOne's line (:3133-3135), prefixed "<name>: " for a zip's entry (importPsx, :3117):
+// "3 saves imported into Save 2. In game: Continue, then pick Save 2."
+std::string import_line(const Result &r);
 // One picked file (LauncherActivity.importPsx, java:2706-2760): a zip's saves each, else the file itself. One Result per
 // save file made; *errors gets one line per failure, as the Java's: "Not imported: ..." (entries are prefixed "<name>: ").
 std::vector<Result> import_file(const std::string &path, const std::string &save_dir, std::vector<std::string> *errors);

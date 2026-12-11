@@ -36,3 +36,38 @@ TEST(is_trimming_ignores_case) {
     CHECK(b.is_trimming("big.iro"));
     CHECK(!b.is_trimming("other.iro"));
 }
+
+// Task 16: the menu sounds' bank load reads the mods (it counts as a reader) and unpacks their sounds into cache/modfiles,
+// which the mod cache clear empties: it waits for a trim's run and for a clear, and a clear waits for it
+TEST(sfx_load_rules) {
+    Busy b;
+    CHECK(b.sfx_load_may_start());
+    b.trim_writing = true;
+    CHECK(!b.sfx_load_may_start());
+    b.trim_writing = false;
+    b.trimming = "Big.iro";                // a dry run only reads: the load overlaps it
+    CHECK(b.sfx_load_may_start());
+    b.cache_clear = true;
+    CHECK(!b.sfx_load_may_start());
+    b.cache_clear = false;
+    CHECK(b.cache_clear_may_start());
+    b.sfx_loading = true;
+    CHECK(!b.cache_clear_may_start());
+}
+
+// Play waits for every job its engine files (the cache refresh) or its relaunch would cut short
+TEST(play_wait_reason) {
+    Busy b;
+    CHECK(b.play_wait_reason() == nullptr);
+    b.reading_mods = 1;                    // the warm-up and the conflict check never hold Play
+    CHECK(b.play_wait_reason() == nullptr);
+    b.saves = true;
+    CHECK_EQ(std::string(b.play_wait_reason()), std::string("Not now: the save files are being changed."));
+    b.saves = false;
+    b.sfx_loading = true;
+    CHECK_EQ(std::string(b.play_wait_reason()), std::string("Not now: the menu sounds are loading."));
+    b.trimming = "a.iro";
+    CHECK_EQ(std::string(b.play_wait_reason()), std::string("Not now: a mod is being trimmed."));
+    b.cache_clear = true;
+    CHECK_EQ(std::string(b.play_wait_reason()), std::string("Not now: the mod cache is being cleared."));
+}

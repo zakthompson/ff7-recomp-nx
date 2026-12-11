@@ -143,7 +143,10 @@ private:
                 settings_set(core().settings, r, on ? "true" : "false");
                 save_settings();   // M4b-R20
                 log("launcher: setting %s = %s", key.c_str(), on ? "true" : "false");
-                if (key == "menu_sounds") host::set_menu_sounds(on);
+                if (key == "menu_sounds") {
+                    host::set_menu_sounds(on);
+                    follow_menu_sounds();   // :1735's loadSounds
+                }
             });
             col->addView(cell);
             return;
@@ -207,6 +210,11 @@ private:
         // Play's engine files refresh the same cache folders: Play waits while this runs (app.cpp play, Busy::cache_clear).
         // No toggle: two pool jobs deleting in one folder is never wanted.
         if (busy().cache_clear) return;
+        // the menu sounds' load unpacks into cache/modfiles (Task 16): the clear waits for it. No toggle, as above.
+        if (!busy().cache_clear_may_start()) {
+            toast("Not now: the menu sounds are loading. Try again in a moment.");
+            return;
+        }
         busy().cache_clear = true;
         if (size_cell_) size_cell_->setDetailText("clearing\xE2\x80\xA6");
         run_job(life(), []() {

@@ -49,22 +49,28 @@ struct Tab {
 extern const Tab kTabs[];
 extern const size_t kTabCount;
 
-// The pages (home_tab.cpp, game_files_tab.cpp, get_mods_tab.cpp, mods_tab.cpp, settings_tab.cpp)
+// The pages (home_tab.cpp, game_files_tab.cpp, get_mods_tab.cpp, mods_tab.cpp, saves_tab.cpp, settings_tab.cpp)
 brls::View *home_tab();
 brls::View *game_files_tab();
 brls::View *get_mods_tab();
 brls::View *mods_tab();
+brls::View *saves_tab();
 brls::View *settings_tab();
 std::string home_refresh();
 std::string game_files_refresh();
 std::string get_mods_refresh();
 std::string mods_refresh();
+std::string saves_refresh();
 std::string settings_refresh();
 
 // Pages pushed on top of the TabFrame (each an activity of its own; B returns): a catalog mod's page (mod_page.cpp; by id,
 // since a catalog refresh frees every CatalogMod) and the download queue (downloads_page.cpp)
 void open_mod_page(const std::string &id);
 void open_downloads();
+// The SD browser (file_browser.cpp; the Java's PICK_PSX picker): folders from sdmc:/ down, never above it. A picked file
+// is imported (PsxSaves::import_file, on the pool as a save job: busy().saves) and the result shown; then `imported` runs on
+// the main thread (the Save states page reloads: the callback checks that page's own life).
+void open_import_browser(std::function<void()> imported);
 
 // LauncherActivity.installMods (:1597-1617; mod_page.cpp): the batch (install_plan's install_batch), then the conflict
 // check before an install (a Dialog when it warns: "Install anyway" or Cancel), then the queue. Main thread.
@@ -85,6 +91,10 @@ Busy &busy();
 // while one runs: `then` waits for it. start() warms once, so the pages' cached-only loads (ModLibrary::load(true)) find
 // the mods' Forbid and Require entries.
 void warm_mods(std::function<void()> then);
+// A save job (the Save states page and the SD browser's import): fn on the pool, then `then` on the main thread (not after
+// the exit event; it checks its own page's life), one at a time (busy().saves). False while another runs: nothing
+// started (tell: a toast says so). fn is skipped once shutdown is requested (M4b-R25: each is one short file step).
+bool save_job(bool tell, std::function<void()> fn, std::function<void()> then);
 // fn on the main thread once no mod reader runs (busy().trim_write_may_start()): the Mod Trimmer's run waits so
 void after_mod_readers(std::function<void()> fn);
 
@@ -94,6 +104,12 @@ enum class Change { Queue, Catalog, Library };
 int listen(std::function<void(Change)> fn);   // a handle for unlisten; the listener runs on the main thread
 void unlisten(int handle);
 void changed(Change c);
+
+// LauncherActivity.loadSounds (:223-232): the menu sounds' bank (the host's, host::menu_sounds_bank) loaded again, on the
+// pool, unless it is loaded from profile.xml as it is now (Sfx::Bank::matches). A mod reader (busy().sfx_loading and
+// reading_mods): it waits while a trim writes or the mod cache is cleared. Asked by start() (after its file steps), on
+// each tab shown and Change::Library (the profile and the mods change there), and when Settings' menu_sounds changes.
+void follow_menu_sounds();
 
 // The catalogs re-fetched (ModCatalog::refresh, :160-184) on the pool, into a copy of the subscriptions: the main
 // thread's catalog stays as it is meanwhile; then on the main thread its subs and mods are replaced and Change::Catalog

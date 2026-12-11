@@ -34,6 +34,7 @@ Commit play_commit() {
 }
 void quit() { brls::Application::quit(); }
 void set_menu_sounds(bool) {}   // no menu sounds on the desktop
+Sfx::Bank *menu_sounds_bank() { return nullptr; }
 void set_play_row(brls::DetailCell *) {}
 void text_input(const std::string &title, const std::string &initial, size_t max_len,
                 std::function<void(const std::string &)> on_ok) {

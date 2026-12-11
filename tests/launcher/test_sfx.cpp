@@ -10,6 +10,7 @@
 
 #include <vorbis/vorbisenc.h>
 
+#include "cancel.hpp"
 #include "fsutil.hpp"
 #include "paths.hpp"
 #include "profile_xml.hpp"
@@ -310,6 +311,29 @@ TEST(bank_load) {
     b2.load(p2, p2.mods() + "/profile.xml");
     CHECK(b2.get(1) != nullptr);
     CHECK(b2.get(3) == nullptr);
+}
+
+// Task 16: LauncherActivity.loadSounds (:224): the set is kept while it is ready and made from profile.xml as it is now;
+// a load stops at shutdown_requested (M4b-R25), leaving the set as it was
+TEST(bank_matches_profile_stamp) {
+    TempDir td;
+    Paths p{td.path()};
+    const std::string prof = p.mods() + "/profile.xml";
+    Sfx::Bank b;
+    CHECK(!b.matches(-1));                 // nothing loaded yet: load
+    b.load(p, prof);                       // no profile.xml: no mods' sounds, the stamp of a missing file
+    CHECK(b.matches(mtime_ms(prof)));
+    put(prof, "<Profile Language=\"en\">\n</Profile>\n");
+    CHECK(!b.matches(mtime_ms(prof)));     // the mods changed: a new set
+    b.load(p, prof);
+    CHECK(b.matches(mtime_ms(prof)));
+    CHECK(!b.matches(mtime_ms(prof) + 1000));
+    Sfx::Bank late;
+    request_shutdown();
+    late.load(p, prof);
+    reset_shutdown_for_tests();
+    CHECK(!late.ready());
+    CHECK(!late.matches(mtime_ms(prof)));
 }
 
 // NxAudioPlayer: the settings gate, the debounce and a close that is safe to repeat (the Mac build has no audren)

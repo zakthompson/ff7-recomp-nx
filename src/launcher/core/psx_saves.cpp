@@ -228,6 +228,7 @@ std::vector<Result> import_file(const std::string &path, const std::string &save
     auto one = [&](const std::vector<uint8_t> &d, const std::string &label) {
         try {
             results.push_back(import_any(d, save_dir));
+            results.back().name = label.empty() ? "" : label.substr(0, label.size() - 2);   // "<name>: "
         } catch (const ImportError &e) {
             note(label + "Not imported: " + e.what());
         }
@@ -265,6 +266,12 @@ std::vector<Result> import_file(const std::string &path, const std::string &save
     }
     one(b, "");
     return results;
+}
+
+std::string import_line(const Result &r) {
+    const std::string game = "Save " + std::to_string(r.game_number);
+    return (r.name.empty() ? "" : r.name + ": ") + std::to_string(r.saves) + (r.saves == 1 ? " save" : " saves") +
+           " imported into " + game + ". In game: Continue, then pick " + game + ".";
 }
 
 }  // namespace ff7l::PsxSaves

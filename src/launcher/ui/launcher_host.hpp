@@ -9,6 +9,7 @@
 #include <string>
 
 namespace brls { class DetailCell; }
+namespace Sfx { class Bank; }
 
 namespace ff7l::host {
 
@@ -29,6 +30,10 @@ Commit play_commit();
 void quit();
 // menu_sounds changed in Settings
 void set_menu_sounds(bool on);
+// The menu sounds' set (Sfx::Bank), or null where there are none (the desktop host). The host owns it and its player and
+// frees them after borealis' exit (M4b-R5 as amended at Task 14); the UI loads it, on borealis' pool (app.cpp's
+// follow_menu_sounds, Task 16: after the start-up's file steps, and again when profile.xml changes).
+Sfx::Bank *menu_sounds_bank();
 // The row the Play gate marks "one moment" while it waits (null: the page that held it has gone)
 void set_play_row(brls::DetailCell *row);
 // Every launcher text entry (M4b-R32): the in-app keyboard (ff7l::open_text_keyboard), or the system keyboard only with

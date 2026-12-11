@@ -95,6 +95,8 @@ if(FF7NX_LAUNCHER STREQUAL "brls")
     "${FF7L_UI}/mod_page.cpp"
     "${FF7L_UI}/downloads_page.cpp"
     "${FF7L_UI}/mods_tab.cpp"
+    "${FF7L_UI}/saves_tab.cpp"
+    "${FF7L_UI}/file_browser.cpp"
     "${FF7L_UI}/settings_tab.cpp")
   target_link_libraries(ff7_launcher_ui PUBLIC ff7_launcher_core)
   target_compile_options(ff7_launcher_ui PRIVATE -O1 -g -Wall -Werror)

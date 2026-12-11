@@ -9,12 +9,34 @@
 
 namespace ff7l {
 
+// What a save job asked for while another runs is told (app.hpp's save_job; play_wait_reason)
+constexpr const char *SAVES_BUSY = "Not now: the save files are being changed.";
+
 struct Busy {
     bool catalog = false;       // refresh_catalogs: Settings' catalog add and remove wait (subscriptions.json, subs)
     bool cache_clear = false;   // Settings' mod cache clear: Play waits (its cache refresh deletes in the same folders)
     int reading_mods = 0;       // mod readers running: the mod-info warm-up and the Mods page's conflict check
     std::string trimming;       // the library file the Mod Trimmer has open ("" = none): its dry run or its run
     bool trim_writing = false;  // the Mod Trimmer's run (it rewrites `trimming`) waits to start or runs
+    bool sfx_loading = false;   // the menu sounds' bank loads (app.cpp follow_menu_sounds): a mod reader, counted in
+                                // reading_mods too, that also unpacks the mods' sounds into cache/modfiles
+    bool saves = false;         // a save job on the pool (the Save states page: the list's swap recovery, a move, a delete,
+                                // an import): one at a time, as they pick and rename files in game/save and savestates/
+
+    // The bank's load reads the mods (it waits while a trim writes) and writes in cache/modfiles (it waits for the mod
+    // cache clear, which empties that folder, and the clear waits for it)
+    bool sfx_load_may_start() const { return reading_may_start() && !cache_clear; }
+    bool cache_clear_may_start() const { return !sfx_loading; }
+    // Why Play must not start now (nullptr: it may): its engine files' cache refresh deletes in the folders a mod cache
+    // clear or the bank's load is using, a trim rewrites a mod the profile names, and the relaunch would cut a save job
+    // short (the Java's busy flag disabled Play through background(), :4240-4241). The mod readers never hold Play.
+    const char *play_wait_reason() const {
+        if (cache_clear) return "Not now: the mod cache is being cleared.";
+        if (!trimming.empty()) return "Not now: a mod is being trimmed.";
+        if (sfx_loading) return "Not now: the menu sounds are loading.";
+        if (saves) return SAVES_BUSY;
+        return nullptr;
+    }
 
     // The Mod Trimmer's dry run (run_trim with run = false) only reads the mod, as the readers do: it overlaps them (the
     // options dialog's own save starts a conflict check just before it) and waits only for another trim.

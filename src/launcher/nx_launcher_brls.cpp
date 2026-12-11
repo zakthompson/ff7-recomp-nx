@@ -484,6 +484,8 @@ void choose(nx_next next)
 // (SwitchPlatform::setAudioPlayer, patches/borealis/nx-0002) over audren, opened on the first sound. The launcher owns
 // both: the platform does not delete the player, so finish() can close audren after borealis has gone and before the
 // heap-lease wait. menu_sounds (config/launcher.json) sets set_enabled; Settings calls host::set_menu_sounds for a change.
+// The bank is loaded by the UI (host::menu_sounds_bank; ui/app.cpp's follow_menu_sounds, Task 16): first after ui::start's
+// file steps (a .old placement recovered, the mod cache cleared at start), then whenever profile.xml has changed.
 Sfx::Bank* g_sfx_bank = nullptr;
 NxAudioPlayer* g_audio = nullptr;
 
@@ -506,8 +508,6 @@ void install_menu_sounds()
                (st.buttons[brls::BUTTON_NAV_DOWN] ? Sfx::DIR_DOWN : 0u) | (st.buttons[brls::BUTTON_NAV_LEFT] ? Sfx::DIR_LEFT : 0u);
     });
     static_cast<brls::SwitchPlatform*>(brls::Application::getPlatform())->setAudioPlayer(g_audio);
-    const std::string profile = paths.mods() + "/profile.xml";
-    brls::async([paths, profile]() { g_sfx_bank->load(paths, profile); });
 }
 
 // Closes audren (the voices, the mempool detached and removed, audrvClose, audrenExit, then the memory freed), on this, the
@@ -754,6 +754,11 @@ void quit()
 void set_menu_sounds(bool on)
 {
     if (g_audio) g_audio->set_enabled(on);
+}
+
+Sfx::Bank* menu_sounds_bank()
+{
+    return g_sfx_bank;
 }
 
 void set_play_row(brls::DetailCell* row)

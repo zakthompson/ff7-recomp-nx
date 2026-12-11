@@ -61,7 +61,7 @@ bool dpad_echo(UiSound s, unsigned raw, unsigned nav);
 class Bank {
 public:
     // Decodes the mods' sounds, else the game's, for every used id. Blocking: on a worker thread. A second load replaces
-    // the set (the mods changed).
+    // the set (the mods changed). Stops at shutdown_requested (M4b-R25), leaving the set as it was.
     void load(const ff7l::Paths &p, const std::string &profile);
     bool ready() const { return ready_.load(); }
     // Single-threaded use (tests); the audio player takes snapshot().
@@ -69,6 +69,9 @@ public:
     std::vector<std::pair<int, Pcm>> snapshot(long long *stamp) const;   // a copy, taken under the lock
     // profile.xml's state when this set was made: a new set after the mods change (Sfx.java:50)
     long long profile_stamp() const;
+    // LauncherActivity.loadSounds' keep test (:224): a set is loaded, made from profile.xml at this stamp (mtime_ms; -1
+    // when it is missing)
+    bool matches(long long profile_stamp) const { return ready() && this->profile_stamp() == profile_stamp; }
     // Menu sounds are not a click per D-pad step: the cursor id is let through at most every 45 ms (:78-82)
     bool allow(int id, long long now_ms);
 
