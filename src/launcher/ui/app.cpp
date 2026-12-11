@@ -38,7 +38,7 @@ const size_t kTabCount = sizeof(kTabs) / sizeof(kTabs[0]);
 namespace {
 Core *g_core = nullptr;
 void (*g_queue_listener)() = nullptr;
-bool g_play_busy = false;   // Play's engine files are being written (on the pool)
+bool g_play_waits = false;  // a Play waits for the menu sounds' load to end (play)
 bool g_exited = false;      // on_exit ran
 brls::View *g_sidebar = nullptr;   // the TabFrame's sidebar (lives as long as the activity)
 
@@ -139,10 +139,33 @@ public:
     }
 };
 
+// Play again once the menu sounds' load has ended (polled every 100 ms; nothing after the exit event)
+void play_after_sounds(const std::string &override_) {
+    brls::delay(100, [override_]() {
+        if (g_exited) return;
+        if (busy().sfx_loading) {
+            play_after_sounds(override_);
+            return;
+        }
+        g_play_waits = false;
+        play(override_);
+    });
+}
+
 // The engine files on the pool (the Java's background()), then the host's commit on the main thread
 void write_and_commit(const std::string &override_) {
     Core &c = core();
-    g_play_busy = true;
+    // busy().play_writing: the menu sounds' load waits while the files are written (fix round 1). Cleared below on every
+    // way back (failed write, Wait, Refused; Playing ends the launcher)
+    busy().play_writing = true;
+    // a menu sounds' load that started after the click (a Library change during the download confirm) ends first; none
+    // starts from here on (sfx_load_may_start)
+    if (busy().sfx_loading) {
+        brls::delay(100, [override_]() {
+            if (!g_exited) write_and_commit(override_);
+        });
+        return;
+    }
     // The confirm's "Downloads pause now": the running download stops and keeps its .part, with no queue.paused, and the
     // worker is joined (M4b-R5's DownloadQueue::shutdown), so no install can change mods/ while the files are written
     c.queue->shutdown();
@@ -155,7 +178,7 @@ void write_and_commit(const std::string &override_) {
         *ok = Play::write_engine_files(core().paths, core().settings, lib, override_, core().kit_version, err.get());
         brls::sync([err, ok]() {
             brls::Application::unblockInputs();
-            g_play_busy = false;
+            busy().play_writing = false;
             if (g_exited) return;
             if (!*ok) {
                 log("nx: launcher: Play: the engine files were not written: %s; no relaunch", err->c_str());
@@ -242,13 +265,22 @@ void on_exit() {
 }
 
 void play(const std::string &quickboot_override) {
-    if (g_play_busy || g_exited) return;
+    if (busy().play_writing || g_play_waits || g_exited) return;
     // the engine files' cache refresh deletes in the folders a mod cache clear is emptying (and a trim rewrites a mod
     // Play's profile reads): Play waits for them. No toggle: two pool jobs on the same files is never wanted.
     // Task 16 adds the menu sounds' load (it unpacks into the cache the refresh deletes in) and a save job (the relaunch
     // would cut it short; the Java's background() disabled Play the same way, :4240-4241). Busy::play_wait_reason.
     if (const char *why = busy().play_wait_reason()) {
         toast(why);
+        return;
+    }
+    // Fix round 1 (review Minor 1): the menu sounds' load (a start's first, short) unpacks into cache/modfiles, which the
+    // engine files' cache refresh deletes in: Play waits for it to end, then goes on (asked again from the top), so a
+    // Play pressed just after start is delayed, not refused. One wait at a time; a press meanwhile is dropped.
+    if (busy().sfx_loading) {
+        log("nx: launcher: Play waits for the menu sounds' load");
+        g_play_waits = true;
+        play_after_sounds(quickboot_override);
         return;
     }
     Core &c = core();

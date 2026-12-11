@@ -20,20 +20,23 @@ struct Busy {
     bool trim_writing = false;  // the Mod Trimmer's run (it rewrites `trimming`) waits to start or runs
     bool sfx_loading = false;   // the menu sounds' bank loads (app.cpp follow_menu_sounds): a mod reader, counted in
                                 // reading_mods too, that also unpacks the mods' sounds into cache/modfiles
+    bool play_writing = false;  // Play's engine files are being written (app.cpp write_and_commit): its cache refresh
+                                // deletes in cache/modfiles
     bool saves = false;         // a save job on the pool (the Save states page: the list's swap recovery, a move, a delete,
                                 // an import): one at a time, as they pick and rename files in game/save and savestates/
 
     // The bank's load reads the mods (it waits while a trim writes) and writes in cache/modfiles (it waits for the mod
-    // cache clear, which empties that folder, and the clear waits for it)
-    bool sfx_load_may_start() const { return reading_may_start() && !cache_clear; }
+    // cache clear, which empties that folder, and the clear waits for it; and for Play's write, whose cache refresh
+    // deletes there: Task 16 fix round 1)
+    bool sfx_load_may_start() const { return reading_may_start() && !cache_clear && !play_writing; }
     bool cache_clear_may_start() const { return !sfx_loading; }
-    // Why Play must not start now (nullptr: it may): its engine files' cache refresh deletes in the folders a mod cache
-    // clear or the bank's load is using, a trim rewrites a mod the profile names, and the relaunch would cut a save job
-    // short (the Java's busy flag disabled Play through background(), :4240-4241). The mod readers never hold Play.
+    // Why Play must not start now (nullptr: it may): its engine files' cache refresh deletes in the folder a mod cache
+    // clear is emptying, a trim rewrites a mod the profile names, and the relaunch would cut a save job short (the Java's
+    // busy flag disabled Play through background(), :4240-4241). The mod readers never hold Play, and the bank's load
+    // (sfx_loading, which also unpacks into cache/modfiles) is waited for, not refused (app.cpp play; fix round 1).
     const char *play_wait_reason() const {
         if (cache_clear) return "Not now: the mod cache is being cleared.";
         if (!trimming.empty()) return "Not now: a mod is being trimmed.";
-        if (sfx_loading) return "Not now: the menu sounds are loading.";
         if (saves) return SAVES_BUSY;
         return nullptr;
     }

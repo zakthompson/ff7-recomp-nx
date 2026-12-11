@@ -64,10 +64,20 @@ TEST(play_wait_reason) {
     b.saves = true;
     CHECK_EQ(std::string(b.play_wait_reason()), std::string("Not now: the save files are being changed."));
     b.saves = false;
-    b.sfx_loading = true;
-    CHECK_EQ(std::string(b.play_wait_reason()), std::string("Not now: the menu sounds are loading."));
+    b.sfx_loading = true;                  // fix round 1 (Minor 1): Play waits for the bank's load, it is not refused
+    CHECK(b.play_wait_reason() == nullptr);
     b.trimming = "a.iro";
     CHECK_EQ(std::string(b.play_wait_reason()), std::string("Not now: a mod is being trimmed."));
     b.cache_clear = true;
     CHECK_EQ(std::string(b.play_wait_reason()), std::string("Not now: the mod cache is being cleared."));
+}
+
+// Task 16 fix round 1 (review Important 1): Play's engine-file write deletes in cache/modfiles (its cache refresh), so the
+// bank's load waits for it too, whichever way it was asked (a Library change at the write's start, a poll after a trim)
+TEST(sfx_load_waits_for_play_write) {
+    Busy b;
+    b.play_writing = true;
+    CHECK(!b.sfx_load_may_start());
+    b.play_writing = false;
+    CHECK(b.sfx_load_may_start());
 }
