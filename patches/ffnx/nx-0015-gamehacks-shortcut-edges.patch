@@ -1,0 +1,66 @@
+diff --git a/src/gamehacks.cpp b/src/gamehacks.cpp
+index 19a42b36..8996c149 100644
+--- a/src/gamehacks.cpp
++++ b/src/gamehacks.cpp
+@@ -25,6 +25,8 @@
+ #include "gamepad.h"
+ #include "joystick.h"
+ #include "sdl_gamepad.h"
++#include <chrono>
++#include "ff7r_shortcuts.h"   // FF7Recomp nx (nx-0015): src/ffnx_port/include
+ 
+ GameHacks gamehacks;
+ 
+@@ -267,26 +269,34 @@ void GameHacks::processGamepadInput()
+ 	{
+ 		if (gamepad.Refresh())
+ 		{
++			// FF7Recomp nx (nx-0015, M4b-R42): each shortcut fires on its press, and a held L1/R1 repeats on wall-clock time
++			// (400 ms, then every 150 ms; src/ffnx_port/include/ff7r_shortcuts.h). The 30-frame hold below no longer gates this
++			// branch: it re-armed only at idle and counts frames, which shrink with the frame rate and the speed hack, so a
++			// held or chorded press stepped the speed on every frame (Q-M4b-4 F3). No toggle: a bug fix back to one step per press.
++			static ff7r_shortcuts::Shortcuts ff7r_keys;
++			const uint64_t ff7r_now_ms = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
++				std::chrono::steady_clock::now().time_since_epoch()).count();
+ 			if(gamepad.IsIdle())
+ 			{
+ 				hold_input_for_frames = 0;
+ 				enable_hold_input = true;
+ 			}
+ 
+-			if(hold_input_for_frames > 0)
+-			{
+-				drawnInput();
+-				return;
+-			}
++			if(hold_input_for_frames > 0) drawnInput();   // FF7Recomp nx (nx-0015): counted down, no longer a gate
+ 
+ #ifdef FFNX_ANDROID
+-			if (!ff8 && ff7_externals.movie_object->is_playing && gamepad.IsPressed(XINPUT_GAMEPAD_START))
++			const bool ff7r_movie_start = !ff8 && ff7_externals.movie_object->is_playing && gamepad.IsPressed(XINPUT_GAMEPAD_START);
++#else
++			const bool ff7r_movie_start = false;
++#endif
++			const ff7r_shortcuts::Shortcuts::Step ff7r_step = ff7r_keys.frame(gamepad.GetState()->wButtons,
++				gamepad.leftTrigger > 0.85f || gamepad.rightTrigger > 0.85f, ff7r_movie_start, isGamepadShortcutMode, ff7r_now_ms);
++			if (ff7r_movie_start)
+ 			{
+-				skipMovies();
++				if (ff7r_step.skip_movie) skipMovies();
+ 				return;
+ 			}
+-#endif
+-			if (gamepad.IsPressed(XINPUT_GAMEPAD_LEFT_THUMB)) // L2
++			if (ff7r_step.toggle_mode) // L3
+ 			{
+ 				isGamepadShortcutMode = !isGamepadShortcutMode;
+ 				if(isGamepadShortcutMode) show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Waiting for shortcut input..");
+@@ -294,7 +304,7 @@ void GameHacks::processGamepadInput()
+ 				holdInput();
+ 			}
+ 
+-			if(!isGamepadShortcutMode) return;
++			if(!isGamepadShortcutMode || ff7r_step.fire == ff7r_shortcuts::NONE) return;   // FF7Recomp nx (nx-0015)
+ 
+ 			// Soft reset on START+SELECT
+ 			if (
