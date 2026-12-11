@@ -58,7 +58,7 @@ struct LauncherAB {
     // FF7NX_L_ROTATE), since the console round sets them per arm:
     bool kbd_system = false;   // FF7NX_L_KBD=system: the Type row opens the system keyboard (a library applet: the
                                // console's control arm); the default (FF7NX_L_KBD=onscreen) is the in-app keyboard
-                               // (round 9, M4b-R21: Q-M4b-3 Fix A, replacing round 7's D-pad picker)
+                               // (round 9, M4b-R32: Q-M4b-3 Fix A, replacing round 7's D-pad picker)
     unsigned settle_ms = SETTLE_MS_DEFAULT;   // FF7NX_L_SETTLE_MS=<ms>: Play waits until focus has been InFocus this
                                               // long (and no library applet is open), Fix B; 0 is the control
     bool drain = true;         // FF7NX_L_DRAIN=0: finish() does not pump the applet messages before exit() (Fix B's

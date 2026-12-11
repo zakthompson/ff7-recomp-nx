@@ -1,3 +1,16 @@
+//
+//  english_layout.cpp
+//  Moonlight
+//
+//  Created by Даниил Виноградов on 22.06.2021.
+//
+//
+//  keyboard_locales.cpp
+//  Moonlight
+//
+//  Created by Даниил Виноградов on 09.01.2022.
+//
+// ---- the header above is Moonlight-Switch's, kept verbatim (GPL-3.0). This file is adapted from keyboards/english_layout.cpp and keyboard_locales.cpp. ----
 // text_keyboard_text: the text logic of the launcher's in-app keyboard (ui/nx_text_keyboard.cpp), M4b Task 2 round 9
 // (Q-M4b-3: the system keyboard is a library applet and costs the next load, so the launcher types in its own view).
 // Adapted from Moonlight-Switch (XITRIX), GPL-3.0 (app/src/keyboards/english_layout.cpp, keyboard_locales.cpp): its

@@ -1,3 +1,16 @@
+//
+//  english_layout.cpp
+//  Moonlight
+//
+//  Created by Даниил Виноградов on 22.06.2021.
+//
+//
+//  keyboard_locales.cpp
+//  Moonlight
+//
+//  Created by Даниил Виноградов on 09.01.2022.
+//
+// ---- the header above is Moonlight-Switch's, kept verbatim (GPL-3.0). This file is adapted from keyboards/english_layout.cpp and keyboard_locales.cpp. ----
 // text_keyboard_text.cpp: see text_keyboard_text.hpp. Layout adapted from Moonlight-Switch (XITRIX), GPL-3.0:
 // app/src/keyboards/english_layout.cpp (the key rows) and keyboard_locales.cpp (the English shifted symbols).
 #include "text_keyboard_text.hpp"
@@ -48,8 +61,9 @@ size_t char_at(const std::string &text, size_t i)
 
 const std::vector<std::vector<KbKey>> &kb_layout()
 {
-    static const std::vector<std::vector<KbKey>> rows = make_layout();
-    return rows;
+    // leaked on purpose: a function-local static vector would register an atexit destructor (exit-path rule)
+    static const auto *const rows = new std::vector<std::vector<KbKey>>(make_layout());
+    return *rows;
 }
 
 std::string kb_key_label(const KbKey &key, bool shift)

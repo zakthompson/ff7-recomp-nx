@@ -3,7 +3,7 @@
 
 Q-M4b-3: Play from the launcher killed the process, intermittently, after the system keyboard (swkbd, a library
 applet) had been shown: 7 of 16 Plays against 0 of 8 without one (q-m4b-3-focus-investigation.md). Fix A types text
-with an in-app keyboard instead (round 9, M4b-R21: ui/nx_text_keyboard.cpp, from Moonlight-Switch; round 7's D-pad picker
+with an in-app keyboard instead (round 9, M4b-R32: ui/nx_text_keyboard.cpp, from Moonlight-Switch; round 7's D-pad picker
 was too clunky); the system keyboard stays only behind FF7NX_L_KBD=system, the
 console's control arm. Fix B pumps the queued applet messages in finish(), before nx_main's exit().
 

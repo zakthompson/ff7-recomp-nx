@@ -143,3 +143,16 @@ TEST(multibyte_initial_text_counts_toward_max_len) {
     type(st, "ab");
     CHECK_EQ(st.text, std::string("\xC3\xA9\xC3\xA9" "a"));
 }
+
+TEST(every_layout_output_is_ascii_so_32_characters_fit_g_typed) {
+    // nx_launcher_brls.cpp's g_typed[33] holds 32 characters only while every key types one ASCII byte
+    for (const auto &row : kb_layout())
+        for (const auto &k : row) {
+            for (const char *s : {k.plain, k.shifted})
+                for (const char *c = s; *c; c++) CHECK(((unsigned char)*c) < 0x80);
+            if (k.action == KbAction::Char) {
+                CHECK_EQ(std::string(k.plain).size(), (size_t)1);
+                CHECK_EQ(std::string(k.shifted).size(), (size_t)1);
+            }
+        }
+}

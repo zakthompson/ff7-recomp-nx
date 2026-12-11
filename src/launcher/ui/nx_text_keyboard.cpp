@@ -1,5 +1,12 @@
+//
+//  keyboard_view.cpp
+//  Moonlight
+//
+//  Created by Даниил Виноградов on 14.06.2021.
+//
+// ---- the header above is Moonlight-Switch's, kept verbatim (GPL-3.0). This file is adapted from keyboard_view.cpp. ----
 // nx_text_keyboard.cpp: see nx_text_keyboard.hpp.
-// Adapted from Moonlight-Switch (XITRIX), GPL-3.0: app/src/keyboard_view.cpp, Copyright (C) Daniil Vinogradov (created
+// Adapted from Moonlight-Switch (XITRIX), GPL-3.0: app/src/keyboard_view.cpp (original author above, created
 // 14.06.2021), the key view (a focusable Box with a centred Label, rounded, shadowed, a tap recognizer for touch) and
 // getParentNavigationDecision (moving up or down lands on the key at the same relative place in the next row). Left
 // out: its per-frame controller polling and key-down/key-up states (it sends PC key codes; this makes text), the
@@ -55,24 +62,23 @@ struct KeyboardPage
         const KbPress r = kb_press(st, key);
         if (r == KbPress::Ok) {
             done = true;
-            if (on_ok) on_ok(st.text);
-            brls::Application::popActivity();
+            // pop first, then hand the text on (after the pop's fade): a callback that pushes a dialog or page must not
+            // have its new activity popped instead of this one (fix round 1)
+            brls::Application::popActivity(brls::TransitionAnimation::FADE,
+                                           [cb = on_ok, text = st.text] { if (cb) cb(text); });
             return true;
         }
         if (r == KbPress::Changed) refresh();
         return true;
     }
 
-    // B: Backspace, and on empty text the page's cancel (on_ok is not called)
+    // B: Backspace; on empty text it is not consumed (false), so borealis falls through to AppletFrame's own B (back),
+    // which does not repeat: holding B clears the text and stops, a fresh press on empty text cancels (on_ok not called)
     bool back()
     {
         if (done) return true;
-        if (kb_backspace(st)) {
-            refresh();
-            return true;
-        }
-        done = true;
-        brls::Application::popActivity();
+        if (!kb_backspace(st)) return false;
+        refresh();
         return true;
     }
 };
@@ -128,8 +134,13 @@ void open_text_keyboard(const std::string &title, const std::string &initial, si
     rows->setBackgroundColor(nvgRGBA(120, 120, 120, 200));
     rows->setPadding(18, 12, 18, 12);
     rows->setCornerRadius(10);
-    for (const auto &row_def : kb_layout()) {
+    // focus starts on q (the QWERTY row's first key), or on OK when there is text to keep (fix round 1)
+    const bool has_text = !page->st.text.empty();
+    const auto &layout = kb_layout();
+    rows->setDefaultFocusedIndex(has_text ? (int)layout.size() - 1 : 1);
+    for (const auto &row_def : layout) {
         auto *row = new brls::Box(brls::Axis::ROW);
+        if (has_text && &row_def == &layout.back()) row->setDefaultFocusedIndex((int)row_def.size() - 1);   // OK is last
         for (const KbKey &def : row_def) {
             auto *key = new brls::Box(brls::Axis::COLUMN);
             key->setFocusable(true);
@@ -171,7 +182,7 @@ void open_text_keyboard(const std::string &title, const std::string &initial, si
         return nullptr;
     };
     // The shortcuts, on the page so they work from any focused key and show in the hint bar. B is taken here, before
-    // AppletFrame's own B (back), and repeats while held.
+    // AppletFrame's own B (back). Repeat is on so holding B clears the text; back() lets the empty-text press fall through.
     root->registerAction("Backspace", brls::BUTTON_B, [page](brls::View *) { return page->back(); }, false, true);
     root->registerAction("Space", brls::BUTTON_X, [page, sp = find_key(KbAction::Space)](brls::View *) {
         return sp ? page->press(*sp) : true; });
