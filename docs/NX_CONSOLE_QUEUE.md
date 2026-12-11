@@ -13,18 +13,18 @@ build covers it).
 ## Open
 
 **Q-M4b-3 is closed as worked around (2026-12-10, M4b round 9).** The in-app keyboard (`ff7l::open_text_keyboard`,
-M4b-R21) removes the trigger: no library applet, no focus loss, and the launcher was clean without one (16/16 and 8/8).
+M4b-R32) removes the trigger: no library applet, no focus loss, and the launcher was clean without one (16/16 and 8/8).
 HOME-then-next-load remains a known issue (try 6 and try 7 data; LunaNX reproduces it, so it is not our code). The Q-M4b-3
 entries below stay as the record; do not run them. The one new check is Q-M4b-5, below.
 
 ### Q-M4b-5: the in-app keyboard (round 9, build/try8), BATCHED with the next console round (Tasks 14-16), not run on its own
 
-Status: **open**, queued 2026-12-10. Build: the Task 14-16 round's NRO. Record build (round 9, not uploaded): `v2.0.10-240-g096681d`, `build/try8/ff7-recomp-nx.nro`, 181733585 bytes, sha256 60c30832c45ef7bd375fa82e20235a6e2dc809717a171f3c9798aec08a87d53e.
-1. From hbmenu start FF7 Recomp NX (no env.txt, so `FF7NX_L_KBD=onscreen`). Choose "Type": the keyboard page opens.
+Status: **open**, queued 2026-12-10. Build: the Task 14-16 round's NRO. Record build (round 9, not uploaded): `v2.0.10-240-g096681d`, `build/try8/ff7-recomp-nx.nro`, 181733585 bytes, sha256 60c30832c45ef7bd375fa82e20235a6e2dc809717a171f3c9798aec08a87d53e. This record build predates round 9 fix round 1 (held-B, pop-before-on_ok, focus start, atexit-free layout); the next console build (Tasks 14-16) carries the fixes and runs the ELF guards.
+1. From hbmenu start FF7 Recomp NX (no env.txt, so `FF7NX_L_KBD=onscreen`). Choose "Type": the keyboard page opens. (After using touch, the first A press only switches borealis back to button input and presses nothing; press A again.)
 2. With the D-pad type a name (say `Cloud`), using Shift (Y, or the key) for the capital: Shift is one-shot, so only
    the next character is capital. Use X (or the Space key) for a space, B for Backspace.
 3. Again with touch only: tap keys, tap Shift, tap Del, tap OK. The row shows the text.
-4. Reopen "Type": it starts with the text. Press B until empty, then B once more: the page closes and the row is unchanged.
+4. Reopen "Type": it starts with the text and focus is on OK. Hold B until the text is empty (the page stays open), release B, then press B once more: the page closes and the row is unchanged.
 5. Reach 32 characters: further keys do nothing. Then OK with `+`.
 6. Play three times (Quit to hbmenu is not needed; Play returns through the game's exit as before). Expect 0 crashes
    and no focus loss logged (`nx.log` focus timeline shows no change but the start).
