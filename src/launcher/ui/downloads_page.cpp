@@ -115,17 +115,34 @@ public:
     }
 };
 
+// Q-M4b-4 F7: the rows sat PAGE_SIDES right of the page's text and ran off the right edge. borealis' RecyclerFrame lays its
+// rows out from its onLayout, which Yoga's layout pass calls (the NodeLayout event); there reloadData's removeCell and
+// setContentOffsetY invalidate the frame, which lays the whole tree out again from inside that pass. Yoga then goes on with
+// the outer pass's cross-axis step (YGNodelayoutImpl STEP 7), which adds the parent's leading padding to the position the
+// inner pass has already set: in a column page with a left padding the frame ends up at twice that padding (40 + 40),
+// its rows as wide as before. So the page that holds a RecyclerFrame has no side padding: the frame's own padding (its
+// rows' inset, not a Yoga padding) and the other views' margins make the sides. (Get mods' list is in a row page, whose
+// cross axis is the vertical, with no top padding: it was never moved.)
+void page_sides(brls::View *v) {
+    v->setMarginLeft(PAGE_SIDES);
+    v->setMarginRight(PAGE_SIDES);
+}
+
 class DownloadsPage : public LifeBox {
 public:
     DownloadsPage() {
         setGrow(1.0f);
-        setPadding(10, 40, 10, 40);
-        addView(text_line("Mods download one at a time, top first. The launcher stays usable meanwhile. Pause stops them and "
-                          "keeps what is downloaded.", true, 16));   // :1358-1360, the Android-only parts left out
+        setPadding(10, 0, 10, 0);   // no side padding: see page_sides
+        brls::Label *intro = text_line("Mods download one at a time, top first. The launcher stays usable meanwhile. Pause stops "
+                                       "them and keeps what is downloaded.", true, 16);   // :1358-1360, the Android-only parts left out
+        page_sides(intro);
+        addView(intro);
         paused_ = color_line("Paused. Continue goes on where the downloads stopped.", nvgRGB(0x80, 0xD0, 0x90), 17);   // :1362
+        page_sides(paused_);
         addView(paused_);
         recycler_ = new brls::RecyclerFrame();
         recycler_->setGrow(1.0f);
+        recycler_->setPadding(0, PAGE_SIDES, 0, PAGE_SIDES);   // the rows' sides (RecyclerFrame's own, not Yoga's)
         recycler_->estimatedRowHeight = 70;
         recycler_->registerCell("Row", []() {
             auto *c = new brls::DetailCell();

@@ -132,14 +132,18 @@ public:
     }
 };
 
+// The controls' column (Q-M4b-4 F5: 400 wide, beside a 410 sidebar, left the mods' names ~310 px). With the 250 sidebar
+// (ui_util.hpp) the list is 1280 - 250 - 280 = 750 wide, a name ~540 px (about 50 characters at 22 px)
+constexpr float CONTROLS_WIDTH = 280;
+
 class GetModsPage : public LifeBox {
 public:
     GetModsPage() : LifeBox(brls::Axis::ROW) {
         setGrow(1.0f);
         auto *left = new brls::Box(brls::Axis::COLUMN);
-        left->setPadding(20, 10, 20, 30);
+        left->setPadding(20, 8, 20, 16);
         auto *left_scroll = new brls::ScrollingFrame();
-        left_scroll->setWidth(400);
+        left_scroll->setWidth(CONTROLS_WIDTH);
         left_scroll->setContentView(left);
         addView(left_scroll);
         back_to_sidebar(left_scroll);
@@ -215,7 +219,9 @@ public:
 
         recycler_ = new brls::RecyclerFrame();
         recycler_->setGrow(1.0f);
-        recycler_->setPadding(20, 30, 20, 10);
+        // the list's own padding (RecyclerFrame lays its rows out itself); in a row page, so its parent's padding is never
+        // added twice (downloads_page.cpp's note on borealis' re-entrant layout)
+        recycler_->setPadding(20, PAGE_SIDES, 20, 10);
         recycler_->estimatedRowHeight = 70;
         recycler_->registerCell("Mod", []() { return new brls::DetailCell(); });
         rows_ = new Rows();

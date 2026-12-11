@@ -13,9 +13,16 @@
 
 namespace ff7l::ui {
 
-// A row's note's spacing (add_row_with_note)
+// The launcher's layout metrics at 1280 x 720, in one place (Q-M4b-4 F5-F7). install_layout_metrics (app.cpp, before the
+// TabFrame is made) gives borealis' style the sidebar's and the pages' (res/xml/launcher/page.xml reads
+// @style/ff7l/page/padding_sides); the pushed pages (Downloads, the SD browser, a mod's page) use PAGE_SIDES in code.
+constexpr float SIDEBAR_WIDTH = 250;          // the tab sidebar (borealis' 410): "Save states" at 22 px needs ~120
+constexpr float SIDEBAR_PADDING_LEFT = 30;    // borealis' 80
+constexpr float SIDEBAR_PADDING_RIGHT = 20;   // borealis' 40
+constexpr float PAGE_SIDES = 40;              // a page's left and right margin (a tab page's left was the sidebar's 80)
 constexpr float ROW_TEXT_INDENT = 16;         // a DetailCell's text inset (borealis' brls/listitem/descriptionIndent)
 constexpr float ROW_NOTE_GAP = 10;            // under a row's note, before its separator line
+void install_layout_metrics();
 
 // A page's liveness: alive() until the page's destructor calls end()
 class Life {

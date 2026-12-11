@@ -1,4 +1,5 @@
-<!-- A launcher tab's page (src/launcher/ui/app.cpp page_column): a scrolling column the page fills from code -->
+<!-- A launcher tab's page (src/launcher/ui/app.cpp page_column): a scrolling column the page fills from code. Its sides are
+     ui_util.hpp's PAGE_SIDES (app.cpp install_layout_metrics); top and bottom stay borealis' sidebar values -->
 <brls:ScrollingFrame
     id="launcher/page/scroll"
     width="auto"
@@ -12,8 +13,8 @@
         axis="column"
         alignItems="stretch"
         paddingTop="@style/brls/sidebar/padding_top"
-        paddingRight="@style/brls/sidebar/padding_right"
+        paddingRight="@style/ff7l/page/padding_sides"
         paddingBottom="@style/brls/sidebar/padding_bottom"
-        paddingLeft="@style/brls/sidebar/padding_left"/>
+        paddingLeft="@style/ff7l/page/padding_sides"/>
 
 </brls:ScrollingFrame>

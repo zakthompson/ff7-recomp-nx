@@ -227,6 +227,14 @@ brls::Box *add_row_with_note(brls::Box *col, brls::View *row, brls::Label *note)
     return box;
 }
 
+void install_layout_metrics() {
+    brls::Style style = brls::Application::getStyle();   // borealis' one style: what the XML's @style/ values read
+    style.addMetric("brls/tab_frame/sidebar_width", SIDEBAR_WIDTH);
+    style.addMetric("brls/sidebar/padding_left", SIDEBAR_PADDING_LEFT);
+    style.addMetric("brls/sidebar/padding_right", SIDEBAR_PADDING_RIGHT);
+    style.addMetric("ff7l/page/padding_sides", PAGE_SIDES);
+}
+
 Core::Core(const Paths &p, const std::string &kit)
     : paths(p), settings(p.config("launcher.json")), catalog(p, ModDownloader::get), downloader(p), kit_version(kit) {}
 
@@ -255,6 +263,7 @@ void start(const Paths &p, const std::string &kit_version) {
     follow_menu_sounds();
     listen([](Change c) { if (c == Change::Library) follow_menu_sounds(); });   // an install, remove or trim
     brls::Application::getExitEvent()->subscribe([]() { on_exit(); });
+    install_layout_metrics();   // before the TabFrame is inflated: its sidebar reads them
     brls::Application::pushActivity(new LauncherActivity());
     // the mod-info cache is in memory only: read every installed mod now, on the pool, so an Install's conflict warnings
     // (install_warnings) and the Mods page have the mods' Forbid and Require entries without a wait (review Important 2)

@@ -65,7 +65,7 @@ void enqueue(const std::vector<std::string> &ids) {   // :1630-1638
 class ModPage : public LifeBox {
 public:
     explicit ModPage(const std::string &id) : id_(id) {
-        setPadding(10, 40, 20, 40);
+        setPadding(10, PAGE_SIDES, 20, PAGE_SIDES);   // a ScrollingFrame's content is its own layout root: no re-entry here
         const CatalogMod *m = core().catalog.by_id(id_);
         if (m && !m->preview.empty()) add_preview(m->preview);   // made once: a rebuild keeps it (its pool job holds it)
         body_ = new brls::Box(brls::Axis::COLUMN);

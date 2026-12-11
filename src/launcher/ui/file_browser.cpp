@@ -62,11 +62,16 @@ class BrowserPage : public LifeBox {
 public:
     explicit BrowserPage(std::function<void()> imported) : imported_(std::move(imported)) {
         setGrow(1.0f);
-        setPadding(10, 40, 10, 40);
+        // no side padding on a page that holds a RecyclerFrame (Q-M4b-4 F7, downloads_page.cpp's page_sides): the frame's
+        // own padding and the line's margins make the sides
+        setPadding(10, 0, 10, 0);
         where_ = text_line(SD_ROOT, true, 16);
+        where_->setMarginLeft(PAGE_SIDES);
+        where_->setMarginRight(PAGE_SIDES);
         addView(where_);
         recycler_ = new brls::RecyclerFrame();
         recycler_->setGrow(1.0f);
+        recycler_->setPadding(0, PAGE_SIDES, 0, PAGE_SIDES);
         recycler_->estimatedRowHeight = 70;
         recycler_->registerCell("Row", []() {
             auto *c = new brls::DetailCell();
