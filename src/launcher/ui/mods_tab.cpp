@@ -270,15 +270,9 @@ private:
         if (!m.options.empty())
             cell->registerAction("Options", brls::BUTTON_Y, [this, file](brls::View *) { options(file); return true; });
         cell->registerAction("More", brls::BUTTON_BACK, [this, file](brls::View *) { more(file); return true; });
-        list_->addView(cell);
+        // the mod's line and its warnings under its title, the separator below them (as Save states' rows, Q-M4b-4 F6)
         brls::Label *note = text_line(note_of(m), true, 14);
-        note->setMarginTop(0);
-        note->setMarginLeft(40);
-        list_->addView(note);
-        auto *notes = new brls::Box(brls::Axis::COLUMN);
-        notes->setMarginLeft(40);
-        add_notes(notes, m);
-        list_->addView(notes);
+        add_notes(add_row_with_note(list_, cell, note), m);
         rows_.push_back({file, cell, note});
     }
 

@@ -34,12 +34,12 @@ public:
 
         auto *cont = new brls::DetailCell();   // Continue: this start only, the Start setting unchanged (playFrom's way)
         cont->setText("Continue");
-        cont->setDetailText("Skips the credits and loads the first save of the first save file");   // :2294
         cont->registerClickAction([](brls::View *) {
             ui::play("continue");
             return true;
         });
-        col->addView(cont);
+        // its description under it, not in the detail slot (Q-M4b-4 F4: the sentence ran left over "Continue")
+        add_row_with_note(col, cont, text_line("Skips the credits and loads the first save of the first save file", true, 16));   // :2294
 
         // the start option (:2290-2296): Normal, newgame, continue and resume; design §2.1's three write quickboot.txt
         const SettingsRow &qb = *settings_row("quickboot");
@@ -53,8 +53,7 @@ public:
             save_settings();   // M4b-R20
             log("launcher: setting quickboot = '%s'", row.choices[i].first.c_str());
         });
-        col->addView(start);
-        col->addView(text_line(qb.detail, true, 16));
+        add_row_with_note(col, start, text_line(qb.detail, true, 16));
 
         g_queue_label = text_line("", false, 18);
         col->addView(g_queue_label);

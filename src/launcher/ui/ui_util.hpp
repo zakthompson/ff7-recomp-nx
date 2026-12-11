@@ -13,6 +13,9 @@
 
 namespace ff7l::ui {
 
+// A row's note's spacing (add_row_with_note)
+constexpr float ROW_TEXT_INDENT = 16;         // a DetailCell's text inset (borealis' brls/listitem/descriptionIndent)
+constexpr float ROW_NOTE_GAP = 10;            // under a row's note, before its separator line
 
 // A page's liveness: alive() until the page's destructor calls end()
 class Life {
@@ -81,6 +84,12 @@ inline void confirm(const std::string &text, const std::string &yes_label, std::
 
 // A text line for a page (dim when `dim`), wrapping
 brls::Label *text_line(const std::string &text, bool dim = false, float size = 0);
+
+// A row with a note under it (Q-M4b-4 F4, F6): a row's description, or a slot's state, as its own line under the row's
+// title, set in to the title's text (ROW_TEXT_INDENT) and kept with the row: the row's separator line moves from the row's
+// bottom edge (where a note under it sat against the line) to below the note. Returns the note's box, for more lines.
+// (A sentence in a DetailCell's detail slot, the value at the right, runs left over the title: the slot is for a value.)
+brls::Box *add_row_with_note(brls::Box *col, brls::View *row, brls::Label *note);
 // The Java launcher's colours for a note that needs attention (0xFFFFC060) and a softer one (0xFFE0C080)
 inline NVGcolor warn_color() { return nvgRGB(0xFF, 0xC0, 0x60); }
 inline NVGcolor note_color() { return nvgRGB(0xE0, 0xC0, 0x80); }

@@ -213,6 +213,20 @@ brls::Label *text_line(const std::string &text, bool dim, float size) {
     return l;
 }
 
+brls::Box *add_row_with_note(brls::Box *col, brls::View *row, brls::Label *note) {
+    row->setLineBottom(0);   // the separator goes under the note (a RecyclerCell sets 1; its focus changes only the colour)
+    auto *box = new brls::Box(brls::Axis::COLUMN);
+    box->setPadding(0, ROW_TEXT_INDENT, ROW_NOTE_GAP, ROW_TEXT_INDENT);
+    box->setLineBottom(1);
+    box->setLineColor(brls::Application::getTheme().getColor("brls/sidebar/separator"));   // RecyclerCell's line colour
+    note->setMarginTop(0);   // the row's title sits mid-row: the row's lower half is the gap above the note
+    note->setMarginBottom(0);
+    box->addView(note);
+    col->addView(row);
+    col->addView(box);
+    return box;
+}
+
 Core::Core(const Paths &p, const std::string &kit)
     : paths(p), settings(p.config("launcher.json")), catalog(p, ModDownloader::get), downloader(p), kit_version(kit) {}
 

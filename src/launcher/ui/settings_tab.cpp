@@ -124,8 +124,11 @@ public:
                 h->setTitle(section);
                 col->addView(h);
             }
-            add_row(col, row);
-            if (row.detail[0]) col->addView(text_line(row.detail, true, 15));
+            brls::View *cell = make_row(row);
+            // a row's description under its title, the separator below it (as Home's and Save states' rows, Q-M4b-4 F6)
+            if (cell && row.detail[0]) add_row_with_note(col, cell, text_line(row.detail, true, 15));
+            else if (cell) col->addView(cell);
+            else if (row.detail[0]) col->addView(text_line(row.detail, true, 15));
         }
         count_cache();
     }
@@ -133,7 +136,8 @@ public:
 private:
     brls::DetailCell *size_cell_ = nullptr;
 
-    void add_row(brls::Box *col, const SettingsRow &row) {
+    // The row's cell (nullptr: none, a choice with nothing to choose from here)
+    brls::View *make_row(const SettingsRow &row) {
         const std::string key = row.key;
         LauncherSettings &s = core().settings;
         if (row.kind == 't') {
@@ -148,8 +152,7 @@ private:
                     follow_menu_sounds();   // :1735's loadSounds
                 }
             });
-            col->addView(cell);
-            return;
+            return cell;
         }
         if (row.kind == 'c') {
             // the language: only those this game folder has (:1741-1752)
@@ -157,7 +160,7 @@ private:
             GameInstall gi(core().paths);
             for (const auto &c : row.choices)
                 if (key != "game_language" || gi.has_language(std::atoi(c.first.c_str()))) choices.push_back(c);
-            if (choices.empty()) return;
+            if (choices.empty()) return nullptr;
             const std::string cur = settings_value(s, row);
             int selected = 0;
             std::vector<std::string> labels;
@@ -172,8 +175,7 @@ private:
                 save_settings();   // M4b-R20
                 log("launcher: setting %s = '%s'", key.c_str(), choices[i].first.c_str());
             });
-            col->addView(cell);
-            return;
+            return cell;
         }
         auto *cell = new brls::DetailCell();   // an action
         cell->setText(row.title);
@@ -193,7 +195,7 @@ private:
                 return true;
             });
         }
-        col->addView(cell);
+        return cell;
     }
 
     // Size: the mod cache (modcache/ and cache/modfiles/), counted on the pool

@@ -150,11 +150,8 @@ private:
             act();
             return true;
         });
-        body_->addView(cell);
-        brls::Label *note = text_line(line, true, 14);
-        note->setMarginTop(0);
-        note->setMarginLeft(40);
-        body_->addView(note);
+        // the slot's or the file's line under its title, the separator below it (Q-M4b-4 F6: "Empty" sat against the line)
+        add_row_with_note(body_, cell, text_line(line, true, 14));
         rows_.push_back({key, cell});
     }
 
