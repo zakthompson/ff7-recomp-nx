@@ -277,6 +277,9 @@ int ff7_platform_pad_buttons(void)
 
 void ff7_platform_pad_inject(unsigned short buttons) { ff7_pad_set_inject(buttons); }
 void ff7_platform_pad_autofire(int on) { ff7_pad_set_autofire(on); }
+/* The screen's refresh rate for boosters.cpp's catch-up (upstream 2.0.22, #123; src/android sets it from
+ * Display.getRefreshRate). 0 = unknown: boosters.cpp then takes 60 Hz, as the Mac headless main does. */
+float ff7r_display_hz = 0.0f;
 
 /* ---- HD rumble (M3 Task 10). PROVISIONAL: this is Horizon-only HID code, not run on the console until Q-M3-8.
  * The game thread calls ff7_platform_rumble / _pad_rumble; nx_rumble_tick runs on it every frame and on the main
