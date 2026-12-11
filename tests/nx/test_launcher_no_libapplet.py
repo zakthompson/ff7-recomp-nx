@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""test_launcher_no_libapplet.py - the launcher shows no library applet (M4b Task 2 round 7, Q-M4b-3 Fix A and B).
+"""test_launcher_no_libapplet.py - the launcher shows no library applet (M4b Task 2 rounds 7 and 9, Q-M4b-3 Fix A and B).
 
 Q-M4b-3: Play from the launcher killed the process, intermittently, after the system keyboard (swkbd, a library
 applet) had been shown: 7 of 16 Plays against 0 of 8 without one (q-m4b-3-focus-investigation.md). Fix A types text
-with the D-pad picker (ui/nx_char_picker.cpp) instead; the system keyboard stays only behind FF7NX_L_KBD=system, the
+with an in-app keyboard instead (round 9, M4b-R21: ui/nx_text_keyboard.cpp, from Moonlight-Switch; round 7's D-pad picker
+was too clunky); the system keyboard stays only behind FF7NX_L_KBD=system, the
 console's control arm. Fix B pumps the queued applet messages in finish(), before nx_main's exit().
 
 Source checks (pytest, tools/nx_check.sh):
   - the launcher's sources name the system keyboard in one place only: nx_launcher_brls.cpp's system_keyboard()
-    (getImeManager), called once, in the Type row's branch after `if (!g_ab.kbd_system) return type_with_picker(...)`;
+    (getImeManager), called once, in the Type row's branch after `if (!g_ab.kbd_system) return type_with_keyboard(...)`;
     no other launcher source calls swkbd*, libapplet*, appletCreateLibraryApplet, openForText or getImeManager;
-  - the picker is the default (FF7NX_L_KBD=system the only way to the keyboard), the gate's and the drain's switches
+  - the in-app keyboard is the default (FF7NX_L_KBD=system the only way to the keyboard), the gate's and the drain's switches
     are there (FF7NX_L_SETTLE_MS default 0 since round 8, FF7NX_L_DRAIN=0);
   - finish() drains before its decision, and the drain calls no exit, svcExitProcess, envSetNextLoad or exit lock;
   - nextload.txt's focus numbers go through nx_exit.c's one existing write.
@@ -89,10 +90,10 @@ def test_only_system_keyboard_names_the_ime():
 def test_system_keyboard_only_behind_the_switch():
     code = strip_comments(BRLS.read_text())
     lam = squash(body_of(code, code.index('auto* type = view<brls::DetailCell>(this, "spike/type");')))
-    gate = "if (!g_ab.kbd_system) return type_with_picker(type);"
-    assert lam.startswith(gate), f"the Type row must take the picker unless FF7NX_L_KBD=system: {lam[:120]}"
+    gate = "if (!g_ab.kbd_system) return type_with_keyboard(type);"
+    assert lam.startswith(gate), f"the Type row must take the in-app keyboard unless FF7NX_L_KBD=system: {lam[:120]}"
     assert lam.index(gate) < lam.index("system_keyboard()->openForText("), "the keyboard only past the switch"
-    assert re.search(r"bool kbd_system = false;", code), "the picker must be the default"
+    assert re.search(r"bool kbd_system = false;", code), "the in-app keyboard must be the default"
     rd = squash(body_of(code, code.index("void read_round7(LauncherAB& ab)")))
     assert 'std::getenv("FF7NX_L_KBD")' in rd and '!std::strcmp(k, "system")) ab.kbd_system = true;' in rd, \
         "FF7NX_L_KBD=system must be the only way to the system keyboard"
@@ -115,8 +116,11 @@ def test_no_other_launcher_source_shows_a_library_applet():
             if re.search(r"\b" + name + r"\w*\s*\(", code):
                 bad.append(f"{p.relative_to(ROOT)}: {name}")
     assert not bad, "a launcher source calls a library applet:\n" + "\n".join(bad)
-    picker = strip_comments((ROOT / "src/launcher/ui/nx_char_picker.cpp").read_text())
-    assert "brls::SelectorCell" in picker and "picker_text(" in picker, "the picker is SelectorCells (Dropdowns)"
+    kb = strip_strings(strip_comments((ROOT / "src/launcher/ui/nx_text_keyboard.cpp").read_text()))
+    assert "kb_press(" in kb and "brls::TapGestureRecognizer" in kb, "the in-app keyboard is borealis views over kb_press"
+    for banned in ("ImeManager", "openForText", "swkbd", "libapplet"):
+        assert banned not in kb, f"the in-app keyboard must not name {banned}"
+    assert not (ROOT / "src/launcher/ui/nx_char_picker.cpp").exists(), "round 9 removed the D-pad picker"
 
 
 def test_play_gate_and_drain():

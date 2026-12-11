@@ -17,7 +17,7 @@
 #include "core/settings.hpp"
 #include "core/sfx.hpp"
 #include "ui/nx_audio_player.hpp"
-#include "ui/nx_char_picker.hpp"
+#include "ui/nx_text_keyboard.hpp"
 
 #include <borealis.hpp>
 #include <borealis/core/thread_pool.hpp>
@@ -57,7 +57,8 @@ struct LauncherAB {
     // M4b Task 2 round 7 (Q-M4b-3, q-m4b-3-focus-investigation.md section 2). Read in both ways (single switches and
     // FF7NX_L_ROTATE), since the console round sets them per arm:
     bool kbd_system = false;   // FF7NX_L_KBD=system: the Type row opens the system keyboard (a library applet: the
-                               // console's control arm); the default (FF7NX_L_KBD=picker) is the D-pad picker, Fix A
+                               // console's control arm); the default (FF7NX_L_KBD=onscreen) is the in-app keyboard
+                               // (round 9, M4b-R21: Q-M4b-3 Fix A, replacing round 7's D-pad picker)
     unsigned settle_ms = SETTLE_MS_DEFAULT;   // FF7NX_L_SETTLE_MS=<ms>: Play waits until focus has been InFocus this
                                               // long (and no library applet is open), Fix B; 0 is the control
     bool drain = true;         // FF7NX_L_DRAIN=0: finish() does not pump the applet messages before exit() (Fix B's
@@ -126,8 +127,8 @@ void read_round7(LauncherAB& ab)
 {
     if (const char* k = std::getenv("FF7NX_L_KBD")) {
         if (!std::strcmp(k, "system")) ab.kbd_system = true;
-        else if (std::strcmp(k, "picker"))
-            nx_logf("nx: launcher A/B: FF7NX_L_KBD='%s' not known (system or picker): the picker", k);
+        else if (std::strcmp(k, "onscreen"))
+            nx_logf("nx: launcher A/B: FF7NX_L_KBD='%s' not known (onscreen or system): onscreen", k);
     }
     if (const char* v = std::getenv("FF7NX_L_SETTLE_MS")) {
         char* end = nullptr;
@@ -167,7 +168,7 @@ void log_ab(const LauncherAB& ab)
     nx_logf("nx: launcher A/B (env.txt): FF7NX_LAUNCHER_UI=%s FF7NX_L_EXITLOCK=%d FF7NX_L_CONVERGE=%d "
             "FF7NX_L_FAILSAFE=%d FF7NX_L_KBD=%s FF7NX_L_SETTLE_MS=%u FF7NX_L_DRAIN=%d "
             "FF7NX_L_FOCUSMODE=%s FF7NX_L_SYSBTN_CLEAR=%d%s", ab.stub ? "stub" : "brls",
-            ab.exit_lock ? 1 : 0, ab.converge ? 1 : 0, ab.failsafe ? 1 : 0, ab.kbd_system ? "system" : "picker",
+            ab.exit_lock ? 1 : 0, ab.converge ? 1 : 0, ab.failsafe ? 1 : 0, ab.kbd_system ? "system" : "onscreen",
             ab.settle_ms, ab.drain ? 1 : 0, ab.focus_sdl ? "sdl" : "default", sysbtn_clear_on() ? 1 : 0,
             def ? ": the default" : "");
 }
@@ -426,21 +427,18 @@ void poll_play_gate()
     if (g_play_row) g_play_row->setDetailText("");
 }
 
-// Fix A (round 7): the Type row's default, the D-pad character picker (ui/nx_char_picker.hpp): no library applet.
+// Fix A (round 9): the Type row's default, the in-app keyboard (ui/nx_text_keyboard.hpp): no library applet.
 // PROVISIONAL until Q-M4b-3: what the Type row holds (a plain array: a global std::string's destructor would run in
 // the process exit's atexit handlers)
 char g_typed[33] = "";
-bool type_with_picker(brls::DetailCell* type)
+bool type_with_keyboard(brls::DetailCell* type)
 {
-    nx_logf("nx: launcher: picker opened (Type, 32 positions): no library applet");
-    ff7l::open_char_picker(
-        "Type", g_typed, 32,
-        [type](std::string text) {
-            nx_logf("nx: launcher: picker done (%zu chars)", text.size());
-            std::snprintf(g_typed, sizeof g_typed, "%s", text.c_str());
-            type->setDetailText(text);
-        },
-        []() { nx_logf("nx: launcher: picker cancelled (0 chars)"); });
+    nx_logf("nx: launcher: keyboard opened (Type, onscreen, max 32): no library applet");
+    ff7l::open_text_keyboard("Type", g_typed, 32, [type](const std::string& text) {
+        nx_logf("nx: launcher: keyboard done (%zu chars, onscreen)", text.size());
+        std::snprintf(g_typed, sizeof g_typed, "%s", text.c_str());
+        type->setDetailText(text);
+    });   // B on empty text closes the page without this callback: nothing to log then
     return true;
 }
 
@@ -529,8 +527,8 @@ class SpikeActivity : public brls::Activity
 
         auto* type = view<brls::DetailCell>(this, "spike/type");   // PROVISIONAL until Q-M4b-3
         type->registerClickAction([type](brls::View*) {   // PROVISIONAL until Q-M4b-3
-            // Fix A (round 7): the D-pad picker, no library applet. Only FF7NX_L_KBD=system gets past this line.
-            if (!g_ab.kbd_system) return type_with_picker(type);
+            // Fix A (round 9): the in-app keyboard, no library applet. Only FF7NX_L_KBD=system gets past this line.
+            if (!g_ab.kbd_system) return type_with_keyboard(type);
             // swkbdShow blocks this (the main) thread until the keyboard closes; a cancel calls no callback. Its work
             // buffer is heap lent to the keyboard applet and freed by swkbdClose without a wait: the lease watch
             // records any of it still lent once the keyboard has gone, and Play waits for it (M4b fix round 6)
@@ -833,7 +831,7 @@ nx_next run_borealis(const LauncherAB& ab)
     g_focus_hooked = true;
     nx_logf("nx: launcher: focus at the start: %s; Type uses %s; Play settles %u ms after a focus change",
             focus_name(g_focus_state), ab.kbd_system ? "the system keyboard (FF7NX_L_KBD=system: a library applet)"
-                                                     : "the D-pad picker (no library applet)", ab.settle_ms);
+                                                     : "the in-app keyboard (no library applet)", ab.settle_ms);
     try {
         if (!brls::Application::init()) {
             nx_logf("nx: launcher: borealis could not start (Application::init)");

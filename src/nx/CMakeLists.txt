@@ -75,7 +75,7 @@ endif()
 # (M4b fix round 4), and there it defines nx_stub_launcher_run only (FF7NX_LAUNCHER_BRLS).
 if(FF7NX_GAME AND FF7NX_LAUNCHER STREQUAL "brls")
   set(_ff7nx_launcher_src nx_stub_launcher.c "${FF7_ROOT}/src/launcher/nx_launcher_brls.cpp" "${FF7_ROOT}/src/launcher/nx_services.c"
-      "${FF7_ROOT}/src/launcher/ui/nx_audio_player.cpp" "${FF7_ROOT}/src/launcher/ui/nx_char_picker.cpp")
+      "${FF7_ROOT}/src/launcher/ui/nx_audio_player.cpp" "${FF7_ROOT}/src/launcher/ui/nx_text_keyboard.cpp")
 else()
   set(_ff7nx_launcher_src nx_stub_launcher.c)
 endif()

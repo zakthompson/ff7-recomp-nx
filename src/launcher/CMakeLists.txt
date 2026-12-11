@@ -33,7 +33,7 @@ add_library(ff7_launcher_core STATIC
   "${FF7L_CORE}/mod_trim.cpp"
   "${FF7L_CORE}/mod_trimmer.cpp"
   "${FF7L_CORE}/cache_refresh.cpp"
-  "${FF7L_CORE}/char_picker_text.cpp")
+  "${FF7L_CORE}/text_keyboard_text.cpp")
 target_compile_features(ff7_launcher_core PUBLIC cxx_std_20)
 # core/ (own headers), src/host (ff7_rename.h), src/nx (nx_log.h: NX_DIR, nx_logf), and borealis' include folder for the
 # one nlohmann header (M4b-R6; core/json.hpp is the only file that names it)
