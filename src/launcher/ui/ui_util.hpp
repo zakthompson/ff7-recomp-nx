@@ -50,6 +50,14 @@ inline void run_job(const Life &life, std::function<void()> fn, std::function<vo
     });
 }
 
+// A pool job no page owns: fn on the pool, then always on the main thread (the Mod Trimmer's run, which outlives its page)
+inline void run_always(std::function<void()> fn, std::function<void()> always) {
+    brls::async([fn = std::move(fn), always = std::move(always)]() {
+        fn();
+        brls::sync([always]() { always(); });
+    });
+}
+
 // A short note at the screen's corner (borealis' notification)
 inline void toast(const std::string &text) { brls::Application::notify(text); }
 

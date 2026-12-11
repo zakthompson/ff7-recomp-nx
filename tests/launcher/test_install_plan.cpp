@@ -7,7 +7,9 @@
 #include <chrono>
 #include <thread>
 
+#include "conflict_checker.hpp"
 #include "download_queue.hpp"
+#include "fsutil.hpp"
 #include "install_plan.hpp"
 #include "mod_catalog.hpp"
 
@@ -135,4 +137,31 @@ TEST(link_kind_message) {   // ModDownloader.install's text (ModDownloader.java:
     none.links.clear();   // no link at all: the Java's browserOnly starts false (!links.isEmpty(), :1544)
     CHECK_EQ(link_kind_message(none), std::string());
     CHECK_EQ(link_kind_message(mod("u")), std::string());
+}
+
+// Review Important 2: the mod-info cache is in memory only, so at every launcher start an installed mod's Forbid entries
+// are unknown until its info is read. install_warnings refuses to answer from that cold cache; after ModLibrary::warm it
+// gives the serious warning. A synthetic folder mod (a mod.xml only).
+TEST(install_warnings_never_from_a_cold_cache) {
+    World w({mod("c1")});
+    std::string e;
+    make_dirs(w.p.mods() + "/forbidder");
+    CHECK(write_atomic(w.p.mods() + "/forbidder/mod.xml",
+                       "<ModInfo><ID>h1</ID><Name>H</Name><Compatibility><Forbid ModID=\"c1\">why</Forbid></Compatibility>"
+                       "</ModInfo>", &e));
+    CHECK(write_atomic(w.p.mods() + "/profile.xml", "<Profile>\n  <Mod Path=\"forbidder\" Enabled=\"true\"/>\n</Profile>\n", &e));
+    const std::vector<const CatalogMod *> batch = {w.cat.by_id("c1")};
+    std::vector<ConflictChecker::Warning> warn = {ConflictChecker::Warning{}};
+    ModLibrary cold(w.p);
+    CHECK(!install_warnings(w.cat, cold, batch, &warn));   // cold: no answer (the caller warms, then asks again)
+    CHECK(warn.empty());
+    ModLibrary warmer(w.p);
+    warmer.warm();
+    ModLibrary lib(w.p);
+    CHECK(install_warnings(w.cat, lib, batch, &warn));
+    CHECK_EQ(warn.size(), (size_t)1);
+    if (!warn.empty()) {
+        CHECK_EQ(warn[0].text, std::string("H says it does not work with Mod c1: why"));
+        CHECK(warn[0].serious);
+    }
 }

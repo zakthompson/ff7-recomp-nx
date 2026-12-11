@@ -86,6 +86,7 @@ private:
     brls::DetailCell *action_ = nullptr;
     std::string action_key_;
     bool rebuild_pending_ = false;
+    bool warm_asked_ = false;   // build() asked warm_mods for the conflict warnings (once per page)
 
     void rebuild_later() {   // never from a view's own callback: the cells are freed by the rebuild
         if (rebuild_pending_) return;
@@ -147,9 +148,22 @@ private:
             std::vector<const CatalogMod *> batch;
             add_with_requirements(c.catalog, *m, batch, 0);
             ModLibrary lib(c.paths);
-            lib.load(true);   // the main thread: the cached mod info only (an uncached mod's Forbid is not seen here)
-            for (const ConflictChecker::Warning &w : ConflictChecker::before_install(c.catalog.view(), lib, batch))
-                body_->addView(color_line((w.serious ? "\xE2\x9A\xA0 " : "Possible conflict: ") + w.text, w.serious ? warn_color() : note_color(), 16));
+            set_language(lib);
+            std::vector<ConflictChecker::Warning> warn;
+            if (install_warnings(c.catalog, lib, batch, &warn)) {
+                for (const ConflictChecker::Warning &w : warn)
+                    body_->addView(color_line((w.serious ? "\xE2\x9A\xA0 " : "Possible conflict: ") + w.text, w.serious ? warn_color() : note_color(), 16));
+            } else {   // an installed mod's info is not read yet (the cache is in memory only): read, then shown again
+                body_->addView(text_line("Checking your installed mods for conflicts\xE2\x80\xA6", true, 16));
+                if (!warm_asked_) {   // once per page: a mod whose file keeps changing cannot loop it
+                    warm_asked_ = true;
+                    std::weak_ptr<bool> tok = life().token();
+                    warm_mods([this, tok]() {
+                        auto a = tok.lock();
+                        if (a && *a) rebuild_later();
+                    });
+                }
+            }
         }
         const std::string browser = link_kind_message(*m);
         if (!browser.empty()) body_->addView(color_line(browser, warn_color(), 16));   // ModDownloader.java:112's text (no browser here)
@@ -214,23 +228,45 @@ void open_mod_page(const std::string &id) {
     brls::Application::pushActivity(new brls::Activity(frame));
 }
 
-void install_mods(const std::vector<const CatalogMod *> &wanted) {   // :1597-1617
+namespace {
+
+// install_mods once the batch is known: ids, looked up again (a catalog refresh may have come between). warmed: the library
+// was warmed for this install already (a mod still not cached then is one whose file changed meanwhile: its warnings are
+// left out rather than waiting again, and the log says so).
+void install_ids(const std::vector<std::string> &wanted_ids, bool warmed) {
     Core &c = core();
+    std::vector<const CatalogMod *> wanted;
+    for (const std::string &id : wanted_ids)
+        if (const CatalogMod *m = c.catalog.by_id(id)) wanted.push_back(m);
     const std::vector<const CatalogMod *> todo = install_batch(c.catalog, *c.queue, wanted);
     if (todo.empty()) return;
     std::vector<std::string> ids;
     for (const CatalogMod *m : todo) {
-        // the Mod Trimmer is rewriting this mod's file: its update waits (the queue would replace the file under it)
+        // the Mod Trimmer has this mod's file open (its dry run or its run): its update waits (the queue would replace
+        // the file under it)
         const Installed *in = c.catalog.installed_of(*m);
-        if (in && !busy().trimming.empty() && lower_ascii(in->file) == lower_ascii(busy().trimming)) {
+        if (in && busy().is_trimming(in->file)) {
             message("Not now: " + m->name + " is being trimmed. Wait for the trim to finish.");
             return;
         }
         ids.push_back(m->id);
     }
+    // the conflict check never runs on a cold mod-info cache (review Important 2): the library is warmed first
     ModLibrary lib(c.paths);
-    lib.load(true);
-    const std::vector<ConflictChecker::Warning> warn = ConflictChecker::before_install(c.catalog.view(), lib, todo);
+    set_language(lib);
+    std::vector<ConflictChecker::Warning> warn;
+    if (!install_warnings(c.catalog, lib, todo, &warn)) {
+        if (!warmed) {
+            if (busy().reading_mods > 0) toast("Checking your installed mods first\xE2\x80\xA6");
+            warm_mods([ids]() { install_ids(ids, true); });
+            return;
+        }
+        log("launcher: install: a mod changed while it was read; its conflict notes are left out");
+        ModLibrary partial(c.paths);
+        set_language(partial);
+        partial.load(true);
+        warn = ConflictChecker::before_install(c.catalog.view(), partial, todo);
+    }
     if (warn.empty()) {
         enqueue(ids);
         return;
@@ -242,6 +278,14 @@ void install_mods(const std::vector<const CatalogMod *> &wanted) {   // :1597-16
     dialog->addButton("Cancel", []() {});
     dialog->addButton(ids.size() == 1 ? "Install anyway" : "Install all anyway", [ids]() { enqueue(ids); });
     dialog->open();
+}
+
+}  // namespace
+
+void install_mods(const std::vector<const CatalogMod *> &wanted) {   // :1597-1617
+    std::vector<std::string> ids;
+    for (const CatalogMod *m : wanted) ids.push_back(m->id);
+    install_ids(ids, false);
 }
 
 void uninstall_catalog_mod(const std::string &id) {   // :1656-1672
@@ -256,8 +300,8 @@ void uninstall_catalog_mod(const std::string &id) {   // :1656-1672
     }
     const std::string name = m->name, file = in->file;
     confirm("Remove " + name + "? Its file is deleted from the device.", "Remove", [name, file]() {
-        if (lower_ascii(busy().trimming) == lower_ascii(file)) { message("Not now: " + name + " is being trimmed."); return; }
-        if (busy().reading_mods > 0) { message("Not now: the Mods page is checking which files the mods share. Try again in a moment."); return; }
+        if (busy().is_trimming(file)) { message("Not now: " + name + " is being trimmed."); return; }
+        if (busy().reading_mods > 0) { message("Not now: the launcher is reading your mods. Try again in a moment."); return; }
         ModLibrary lib(core().paths);
         std::string err;
         if (!uninstall(core().paths, lib, core().catalog, file, &err)) message("Could not remove " + name + ": " + err);

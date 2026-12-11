@@ -47,6 +47,9 @@ int g_next_listener = 1;
 
 // A catalog mod the queue's worker has installed, waiting for the main thread (OnInstalled's main-thread half)
 struct DoneInstall { CatalogMod m; std::string file; bool was_update; };
+bool g_warm_running = false;   // warm_mods: a warm-up on the pool
+bool g_warm_waiting = false;   // warm_mods: one is wanted, once no trim writes
+std::vector<std::function<void()>> *g_warm_then = nullptr;   // warm_mods' callers, for when it ends: made by start()
 std::mutex *g_installed_m = nullptr;              // made by start()
 std::vector<DoneInstall> *g_installed = nullptr;    // under *g_installed_m
 
@@ -190,6 +193,7 @@ void start(const Paths &p, const std::string &kit_version) {
     g_listeners = new std::vector<Listener>();
     g_installed_m = new std::mutex();
     g_installed = new std::vector<DoneInstall>();
+    g_warm_then = new std::vector<std::function<void()>>();
     std::string why;
     const bool settings_ok = g_core->settings.load(&why);
     CacheRefresh::clear_on_start_if_set(p, g_core->settings);   // M4b-R21
@@ -200,6 +204,9 @@ void start(const Paths &p, const std::string &kit_version) {
     g_core->queue->restore();
     brls::Application::getExitEvent()->subscribe([]() { on_exit(); });
     brls::Application::pushActivity(new LauncherActivity());
+    // the mod-info cache is in memory only: read every installed mod now, on the pool, so an Install's conflict warnings
+    // (install_warnings) and the Mods page have the mods' Forbid and Require entries without a wait (review Important 2)
+    warm_mods(nullptr);
     log("launcher: UI up (kit %s): %zu tab(s), %zu catalog mod(s), %zu download(s) restored%s", kit_version.c_str(),
         kTabCount, g_core->catalog.mods.size(), g_core->queue->snapshot().size(), g_core->queue->paused() ? " (paused)" : "");
     if (!settings_ok) toast(why);   // M4b-R8: the defaults are used, the bad file kept as launcher.json.bad
@@ -291,6 +298,42 @@ std::string queue_line() {
 void set_queue_listener(void (*listener)()) { g_queue_listener = listener; }
 
 Busy &busy() { return *g_busy; }
+
+void warm_mods(std::function<void()> then) {
+    if (g_exited) return;
+    if (then) g_warm_then->push_back(std::move(then));
+    if (g_warm_running) return;   // the running one calls it
+    if (!busy().reading_may_start()) {   // a trim writes: the warm-up starts after it (one poll chain)
+        if (g_warm_waiting) return;
+        g_warm_waiting = true;
+        brls::delay(250, []() {
+            g_warm_waiting = false;
+            warm_mods(nullptr);
+        });
+        return;
+    }
+    g_warm_running = true;
+    busy().reading_mods++;
+    const Paths paths = core().paths;
+    brls::async([paths]() {
+        ModLibrary w(paths);
+        w.warm();   // stops at shutdown_requested (M4b-R25)
+        brls::sync([]() {
+            g_warm_running = false;
+            busy().reading_mods--;
+            std::vector<std::function<void()>> then;
+            then.swap(*g_warm_then);
+            if (g_exited) return;
+            for (auto &f : then) f();
+        });
+    });
+}
+
+void after_mod_readers(std::function<void()> fn) {
+    if (g_exited) return;
+    if (busy().trim_write_may_start()) { fn(); return; }
+    brls::delay(250, [fn]() { after_mod_readers(fn); });
+}
 
 int listen(std::function<void(Change)> fn) {
     const int h = g_next_listener++;

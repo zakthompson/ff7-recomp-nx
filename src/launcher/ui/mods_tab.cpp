@@ -7,10 +7,12 @@
 // warning colour when hext_problem is set).
 //
 // Every change is saved at once (saveProfile, :4056); the engine files are written at Play. Pool work: the mod-info
-// warm-up (ModLibrary::warm), the conflict check's file reading (ConflictChecker::conflicts_json: the game's own loader;
+// warm-up (app.cpp's warm_mods), the conflict check's file reading (ConflictChecker::conflicts_json: the game's own loader;
 // the Report itself is made on the main thread, since it reads the catalog), the option previews (read_mod_file and
-// PreviewCache::decode_bytes) and the Mod Trimmer (run_trim). They overlap safely or wait (app.hpp's Busy): a trim and a
-// remove wait while the mods are read, a remove and an update wait while their mod is trimmed, Play waits for a trim.
+// PreviewCache::decode_bytes) and the Mod Trimmer (run_trim). The rules are busy.hpp's: the readers (the warm-up, the
+// conflict check, a trim's dry run) overlap; a trim's run waits for the warm-up and the conflict check, and they wait for
+// it; a remove is refused while the mods are read; a remove and an update wait while their mod is trimmed; Play waits for
+// a trim. The option previews are not counted: a read that meets a trim's rename fails, and the picture is left out.
 #include <borealis.hpp>
 
 #include <algorithm>
@@ -139,15 +141,18 @@ private:
     // ---- the library ----------------------------------------------------------------------------------------------
 
     // lib_ read again (only the cached mod info on the main thread: :161-219's only_cached); when a mod's info is not
-    // cached yet, the warm-up reads it on the pool, then this runs again (warmed: a mod still not cached then, as one
+    // cached yet, the warm-up (app.cpp's warm_mods, shared with start()'s and an Install's) reads it on the pool, then
+    // this runs again (warmed: a mod still not cached then, as one
     // whose file changes under it, is read here, so the page never waits on a second warm-up)
     void reload(bool warmed = false) {
         set_language(lib_);
         loaded_ = warmed ? lib_.load(false) : lib_.load(true);
         if (!loaded_ && !warmed) {
-            busy().reading_mods++;
-            run_job(life(), [] { ModLibrary w(core().paths); w.warm(); }, [] { busy().reading_mods--; },
-                    [this] { reload(true); });
+            std::weak_ptr<bool> tok = life().token();
+            warm_mods([this, tok] {
+                auto a = tok.lock();
+                if (a && *a) reload(true);
+            });
         }
         loaded_ = loaded_ || warmed;
         rebuild();
@@ -367,8 +372,8 @@ private:
                 "A file or folder you added it from is not touched.", "Remove", [this, tok, file, title]() {
             auto a = tok.lock();
             if (!a || !*a) return;
-            if (lower_ascii(busy().trimming) == lower_ascii(file)) { message("Not now: " + title + " is being trimmed."); return; }
-            if (busy().reading_mods > 0) { message("Not now: the Mods page is checking which files the mods share. Try again in a moment."); return; }
+            if (busy().is_trimming(file)) { message("Not now: " + title + " is being trimmed."); return; }
+            if (busy().reading_mods > 0) { message("Not now: the launcher is reading your mods. Try again in a moment."); return; }
             std::string err;
             // ff7l::uninstall: the file, its caches, its trimmed.json and catalog records, then load and save (:832-837)
             if (!uninstall(core().paths, lib_, core().catalog, file, &err)) message("Could not remove " + title + ": " + err);
@@ -504,7 +509,9 @@ private:
 
     void ensure_conflicts() {
         if (!loaded_ || lib_.enabled_count() <= 1) { report_.reset(); show_conflict_box(); return; }
-        if (checking_ || !busy().trimming.empty()) { check_again_ = true; return; }   // after this one (or the trim)
+        // after this one, or after the trim's run (its Change::Library reloads the page, which checks again); a trim's dry
+        // run does not hold it up (busy.hpp)
+        if (checking_ || !busy().reading_may_start()) { check_again_ = true; return; }
         checking_ = true;
         check_again_ = false;
         show_conflict_box();
@@ -677,8 +684,9 @@ private:
         const std::string title = m->title();
         const CatalogMod *cm = core().catalog.installed_by_file(file);
         if (cm && pending_item(core().queue->snapshot(), cm->id)) { message(title + " is in Downloads; wait for it to finish first."); return; }
-        if (!busy().trimming.empty()) { message("Not now: another mod is being trimmed."); return; }
-        if (busy().reading_mods > 0) { message("Not now: the Mods page is checking which files the mods share. Try again in a moment."); return; }
+        // the dry run only reads: it overlaps the conflict check the options' own save has just started (review
+        // Important 1); only another trim holds it up (busy.hpp)
+        if (!busy().trim_dry_run_may_start()) { message("Not now: another mod is being trimmed."); return; }
         OptionValues values;   // every option's value (:974)
         for (const ModOption &o : m->options) values[lower_ascii(o.id)] = m->value(o);
         const std::string dir = lib_.mods_dir(), path = dir + "/" + file;
@@ -726,15 +734,18 @@ private:
     }
 
     void run_trim_now(const std::string &file, const std::string &title, const OptionValues &values) {
-        if (!busy().trimming.empty() || busy().reading_mods > 0) { message("Not now: the mods are in use. Try again in a moment."); return; }
+        if (!busy().trim_dry_run_may_start()) { message("Not now: another mod is being trimmed."); return; }
+        const CatalogMod *cm = core().catalog.installed_by_file(file);
+        if (cm && pending_item(core().queue->snapshot(), cm->id)) { message(title + " is in Downloads; wait for it to finish first."); return; }
         const std::string dir = lib_.mods_dir(), path = dir + "/" + file;
         busy().trimming = file;   // its remove and its update wait; Play waits
-        trim_begin();             // mod_trim.hpp: on enqueue, before anything can cancel it
-        log("launcher: trim %s started", file.c_str());
+        busy().trim_writing = true;   // no new reader starts (the warm-up, the conflict check)
+        trim_begin();             // mod_trim.hpp: on enqueue, before anything can cancel it (a Cancel while it waits counts)
+        log("launcher: trim %s queued", file.c_str());
         auto *content = new LifeBox(brls::Axis::COLUMN);
         content->setPadding(30, 30, 20, 30);
         brls::Label *label = text_line("Trimming " + title + "\xE2\x80\xA6", false, 18);
-        brls::Label *pct = text_line("", true, 16);
+        brls::Label *pct = text_line(busy().trim_write_may_start() ? "" : "Waiting for the mod check to finish\xE2\x80\xA6", true, 16);
         content->addView(label);
         content->addView(pct);
         auto *prog = new brls::Dialog(content);
@@ -745,46 +756,51 @@ private:
         tick(content, pct, finished);
         auto result = std::make_shared<std::string>();
         auto mark_err = std::make_shared<std::string>();
-        std::weak_ptr<bool> box = content->life().token();
-        // the result and the library are settled whether this page still lives or not (always); the page then reloads
-        // through Change::Library
-        run_job(life(), [result, mark_err, path, dir, file, values] {
-            *result = run_trim(path, values, dir, true);
-            const nlohmann::json r = nlohmann::json::parse(*result, nullptr, false);
-            if (!r.is_object()) return;
-            const bool folder = jstr(r, "kind") == "folder";
-            const long long removed = jlong(r, "files");   // a stopped folder trim counts the files it did remove
-            if ((jstr(r, "error").empty() || folder) && removed > 0) {
-                std::string e;
-                if (!ModTrimmer::mark(dir, file, values, jlong(r, "bytes"), &e)) *mark_err = e.empty() ? "trimmed.json not written" : e;
-                remove_tree(core().paths.modcache() + "/" + cache_name(file));          // :1050 the mod's cache
-                remove_tree(core().paths.cache("modfiles") + "/" + cache_name(file));   // and its extracted files
-            }
-        }, [result, mark_err, finished, box, prog, file, title] {
-            *finished = true;
-            busy().trimming.clear();
-            auto b = box.lock();
-            if (b && *b) prog->close();   // still open (not cancelled)
-            ModLibrary l(core().paths);   // :1056-1057 library.load(); saveProfile(): the locked options into the profile
-            set_language(l);
-            l.load();
-            std::string se;
-            if (!l.save(&se)) log("launcher: trim: the mod list not saved: %s", se.c_str());
-            const nlohmann::json r = nlohmann::json::parse(*result, nullptr, false);
-            const std::string err = r.is_object() ? jstr(r, "error") : "the trim's answer could not be read";
-            const bool folder = r.is_object() && jstr(r, "kind") == "folder";
-            const long long removed = r.is_object() ? jlong(r, "files") : 0, bytes = r.is_object() ? jlong(r, "bytes") : 0;
-            log("launcher: trim %s: %s, %lld file(s), %lld bytes", file.c_str(), err.empty() ? "done" : err.c_str(), removed, bytes);
-            changed(Change::Library);
-            if (!err.empty())
-                message("Trimming " + title + " stopped: " + err + "." +
-                        (folder && removed > 0 ? " " + std::to_string(removed) + " files were already removed (" + ModTrimmer::size(bytes) +
-                                                     "), so its options are locked."
-                                               : " The mod is as it was."));
-            else if (!mark_err->empty()) message("Trimmed " + title + ", but its options could not be locked: " + *mark_err);
-            else message("Trimmed " + title + ": " + std::to_string(removed) + " files removed, " + ModTrimmer::size(bytes) +
-                         " freed. Its options are locked (\xE2\x9C\x82 on the Mods page).");
-        }, nullptr);
+        std::weak_ptr<bool> box = content->life().token();   // the dialog's: gone once Cancel closed it
+        // The run starts once no reader has the mods open (the conflict check the options' own save started, a warm-up):
+        // it waits on the main thread, then goes to the pool. The result and the library are settled whether this page
+        // still lives or not (nothing below uses it); the page then reloads through Change::Library.
+        after_mod_readers([result, mark_err, path, dir, file, values, finished, box, prog, title]() {
+            log("launcher: trim %s started", file.c_str());
+            run_always([result, mark_err, path, dir, file, values] {
+                *result = run_trim(path, values, dir, true);
+                const nlohmann::json r = nlohmann::json::parse(*result, nullptr, false);
+                if (!r.is_object()) return;
+                const bool folder = jstr(r, "kind") == "folder";
+                const long long removed = jlong(r, "files");   // a stopped folder trim counts the files it did remove
+                if ((jstr(r, "error").empty() || folder) && removed > 0) {
+                    std::string e;
+                    if (!ModTrimmer::mark(dir, file, values, jlong(r, "bytes"), &e)) *mark_err = e.empty() ? "trimmed.json not written" : e;
+                    remove_tree(core().paths.modcache() + "/" + cache_name(file));          // :1050 the mod's cache
+                    remove_tree(core().paths.cache("modfiles") + "/" + cache_name(file));   // and its extracted files
+                }
+            }, [result, mark_err, finished, box, prog, file, title] {
+                *finished = true;
+                busy().trimming.clear();
+                busy().trim_writing = false;
+                auto b = box.lock();
+                if (b && *b) prog->close();   // still open (not cancelled)
+                ModLibrary l(core().paths);   // :1056-1057 library.load(); saveProfile(): the locked options into the profile
+                set_language(l);
+                l.load();
+                std::string se;
+                if (!l.save(&se)) log("launcher: trim: the mod list not saved: %s", se.c_str());
+                const nlohmann::json r = nlohmann::json::parse(*result, nullptr, false);
+                const std::string err = r.is_object() ? jstr(r, "error") : "the trim's answer could not be read";
+                const bool folder = r.is_object() && jstr(r, "kind") == "folder";
+                const long long removed = r.is_object() ? jlong(r, "files") : 0, bytes = r.is_object() ? jlong(r, "bytes") : 0;
+                log("launcher: trim %s: %s, %lld file(s), %lld bytes", file.c_str(), err.empty() ? "done" : err.c_str(), removed, bytes);
+                changed(Change::Library);
+                if (!err.empty())
+                    message("Trimming " + title + " stopped: " + err + "." +
+                            (folder && removed > 0 ? " " + std::to_string(removed) + " files were already removed (" + ModTrimmer::size(bytes) +
+                                                         "), so its options are locked."
+                                                   : " The mod is as it was."));
+                else if (!mark_err->empty()) message("Trimmed " + title + ", but its options could not be locked: " + *mark_err);
+                else message("Trimmed " + title + ": " + std::to_string(removed) + " files removed, " + ModTrimmer::size(bytes) +
+                             " freed. Its options are locked (\xE2\x9C\x82 on the Mods page).");
+            });
+        });
     }
 
     // the progress (trim_progress: bytes for an archive, files for a folder), every 250 ms while the dialog is open (:1032-1040)

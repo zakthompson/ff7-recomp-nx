@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "busy.hpp"
 #include "download_queue.hpp"
 #include "mod_catalog.hpp"
 #include "mod_downloader.hpp"
@@ -76,15 +77,16 @@ std::string queue_label(const DownloadQueue::Item &q, bool long_form, const std:
 // The queue's item for id that waits or runs (queue.pending, DownloadQueue.java:150), or null
 const DownloadQueue::Item *pending_item(const std::vector<DownloadQueue::Item> &items, const std::string &id);
 
-// Pool jobs the pages must not overlap, and why (main thread only; made by start(), never freed)
-struct Busy {
-    bool catalog = false;       // refresh_catalogs: Settings' catalog add and remove wait (subscriptions.json, subs)
-    bool cache_clear = false;   // Settings' mod cache clear: Play waits (its cache refresh deletes in the same folders)
-    int reading_mods = 0;       // the Mods page's mod-info warm-up and conflict check running: they read the mods, so a
-                                // trim and a remove wait (Horizon cannot rename or delete a file another thread has open)
-    std::string trimming;       // the library file the Mod Trimmer is rewriting ("" = none): its remove and its update wait
-};
+// Pool jobs the pages must not overlap, and the rules for them (busy.hpp; main thread only; made by start(), never freed)
 Busy &busy();
+
+// Every installed mod's info read into ModLibrary's in-memory cache, on the pool (ModLibrary::warm; one at a time, counted
+// in busy().reading_mods, started once no trim writes), then `then` on the main thread (not after the exit event). Asked
+// while one runs: `then` waits for it. start() warms once, so the pages' cached-only loads (ModLibrary::load(true)) find
+// the mods' Forbid and Require entries.
+void warm_mods(std::function<void()> then);
+// fn on the main thread once no mod reader runs (busy().trim_write_may_start()): the Mod Trimmer's run waits so
+void after_mod_readers(std::function<void()> fn);
 
 // What changed, for the pages that show it (main thread): the queue (any item), the catalog (a refresh replaced its mods:
 // every CatalogMod * taken before has gone), the library (a mod was installed, removed or trimmed; the profile changed)

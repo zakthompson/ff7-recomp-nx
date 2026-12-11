@@ -82,7 +82,16 @@ public:
             case 0: queue.move(id, -1); break;
             case 1: queue.move(id, +1); break;
             case 2: queue.cancel(id); break;
-            case 3: queue.retry(id); break;
+            case 3: {   // an update the Mod Trimmer has open waits, as install_mods' does (review Minor 1)
+                const CatalogMod *m = core().catalog.by_id(id);
+                const Installed *in = m ? core().catalog.installed_of(*m) : nullptr;
+                if (in && busy().is_trimming(in->file)) {
+                    message("Not now: " + m->name + " is being trimmed. Wait for the trim to finish.");
+                    break;
+                }
+                queue.retry(id);
+                break;
+            }
             }
         });
         brls::Application::pushActivity(new brls::Activity(dd));

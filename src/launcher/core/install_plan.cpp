@@ -6,6 +6,7 @@
 #include "download_queue.hpp"
 #include "mod_catalog.hpp"
 #include "mod_downloader.hpp"
+#include "mod_library.hpp"
 
 namespace ff7l {
 
@@ -51,6 +52,14 @@ std::string link_kind_message(const CatalogMod &m) {
         last = "this mod's download needs a browser (" + ModDownloader::host(l) + ")";   // ModDownloader.java:112
     }
     return last;
+}
+
+bool install_warnings(const ModCatalog &cat, ModLibrary &lib, const std::vector<const CatalogMod *> &batch,
+                      std::vector<ConflictChecker::Warning> *out) {
+    out->clear();
+    if (!lib.load(true)) return false;   // a mod's info not cached: its Forbid and Require entries are not known yet
+    *out = ConflictChecker::before_install(cat.view(), lib, batch);
+    return true;
 }
 
 }  // namespace ff7l
