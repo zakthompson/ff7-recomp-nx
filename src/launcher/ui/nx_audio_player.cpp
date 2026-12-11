@@ -288,6 +288,7 @@ NxAudioPlayer::~NxAudioPlayer() = default;   // Impl has no destructor logic: cl
 void NxAudioPlayer::set_clock_for_tests(std::function<long long()> now) { clock_ = now ? std::move(now) : steady_ms; }
 void NxAudioPlayer::set_enabled(bool on) { enabled_ = on; }
 void NxAudioPlayer::set_dpad_probe(DpadProbe probe) { dpad_ = std::move(probe); }
+void NxAudioPlayer::set_touch_probe(TouchProbe probe) { touch_ = std::move(probe); }
 
 bool NxAudioPlayer::known(int id) const { return id > 0 && bank_.ready() && bank_.get(id) != nullptr; }
 
@@ -307,6 +308,9 @@ bool NxAudioPlayer::play(Sound s, float pitch) {
         dpad_(&raw, &nav);
         if (Sfx::dpad_echo(ui_sound(s), raw, nav)) return false;
     }
+    // A touch tap's focus sound is not a move (Sfx::touch_echo): the tap's one sound is its click at the release. No
+    // toggle: a fix (Q-M4b-4 F1).
+    if (touch_ && Sfx::touch_echo(ui_sound(s), touch_())) return false;
     if (!bank_.allow(id, clock_())) return false;
     if (!ensure_open(*impl_, bank_)) return false;
     (void)pitch;   // M2: always 1.0

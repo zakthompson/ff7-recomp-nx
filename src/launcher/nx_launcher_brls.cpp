@@ -507,6 +507,9 @@ void install_menu_sounds()
         *nav = (st.buttons[brls::BUTTON_NAV_UP] ? Sfx::DIR_UP : 0u) | (st.buttons[brls::BUTTON_NAV_RIGHT] ? Sfx::DIR_RIGHT : 0u) |
                (st.buttons[brls::BUTTON_NAV_DOWN] ? Sfx::DIR_DOWN : 0u) | (st.buttons[brls::BUTTON_NAV_LEFT] ? Sfx::DIR_LEFT : 0u);
     });
+    // No toggle: a fix (Q-M4b-4 F1). A touch tap is the focus sound at the press and the click at the release, both the
+    // cursor: the player drops the focus sound while the input is touch (Sfx::touch_echo)
+    g_audio->set_touch_probe([]() { return brls::Application::getInputType() == brls::InputType::TOUCH; });
     static_cast<brls::SwitchPlatform*>(brls::Application::getPlatform())->setAudioPlayer(g_audio);
 }
 

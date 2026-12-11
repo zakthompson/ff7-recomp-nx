@@ -57,6 +57,13 @@ constexpr unsigned DIR_UP = 1, DIR_RIGHT = 2, DIR_DOWN = 4, DIR_LEFT = 8;
 // DIR_* bits held in the frame being handled.
 bool dpad_echo(UiSound s, unsigned raw, unsigned nav);
 
+// A touch tap is two of borealis' sounds: SOUND_FOCUS_CHANGE at the press (the tapped view takes the focus: the tap
+// recognizer's UNSURE state) and the view's action sound (SOUND_CLICK) at the release, both the cursor id: the console
+// played it twice per tap (Q-M4b-4 F1). The Java plays the cursor only when the D-pad moves the focus
+// (LauncherActivity.cursorOnFocus) and OK for the click. True for that focus sound: a FocusChange while the input is touch
+// (borealis sets the gamepad input type before a D-pad move plays its chime, Application::navigate).
+bool touch_echo(UiSound s, bool touch);
+
 // The loaded set.
 class Bank {
 public:

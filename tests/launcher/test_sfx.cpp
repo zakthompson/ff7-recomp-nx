@@ -268,6 +268,19 @@ TEST(dpad_echo_rule) {
     CHECK_EQ(Sfx::id_for(UiSound::FocusError), 3);
 }
 
+// Q-M4b-4 F1: a touch tap is SOUND_FOCUS_CHANGE at the press (the tap recognizer's UNSURE state) and SOUND_CLICK at the
+// release, both the cursor id: the console played it twice. The Java plays the cursor only for a D-pad move
+// (cursorOnFocus) and OK for the click: under touch, the focus sound is the tap's echo
+TEST(touch_echo_rule) {
+    using Sfx::UiSound;
+    CHECK(Sfx::touch_echo(UiSound::FocusChange, true));
+    CHECK(!Sfx::touch_echo(UiSound::FocusChange, false));     // a D-pad or stick move: the chime
+    CHECK(!Sfx::touch_echo(UiSound::Click, true));            // the tap's release: its one sound
+    CHECK(!Sfx::touch_echo(UiSound::Back, true));
+    CHECK(!Sfx::touch_echo(UiSound::ClickError, true));
+    CHECK(!Sfx::touch_echo(UiSound::FocusError, true));
+}
+
 TEST(debounce_cursor) {
     Sfx::Bank b;
     CHECK(b.allow(Sfx::CURSOR, 0));
@@ -392,6 +405,34 @@ TEST(audio_player_dpad_echo) {
     CHECK(pl.play(brls::SOUND_FOCUS_ERROR));          // at the end of the list: the error
     raw = nav = 0;
     CHECK(pl.play(brls::SOUND_CLICK_ERROR));          // X with no action, no D-pad: the error
+}
+
+// The player with the launcher's touch probe: a tap on a row plays one sound (the click at the release), a D-pad move
+// still plays the chime
+TEST(audio_player_touch_tap) {
+    TempDir td;
+    Paths p{td.path()};
+    put(p.mods() + "/m/sfx/1.ogg", make_ogg(2205, 22050));
+    put(p.mods() + "/profile.xml", "<Profile Language=\"en\">\n  <Mod Path=\"m\"/>\n</Profile>\n");
+    Sfx::Bank bank;
+    bank.load(p, p.mods() + "/profile.xml");
+    NxAudioPlayer pl(bank);
+    long long now = 1000;
+    pl.set_clock_for_tests([&now]() { return now; });
+    bool touch = true;
+    CHECK(pl.play(brls::SOUND_FOCUS_CHANGE));         // no probe: as before
+    now += 100;
+    pl.set_touch_probe([&]() { return touch; });
+    int played = 0;
+    played += pl.play(brls::SOUND_FOCUS_CHANGE);      // the press: the tapped row takes the focus
+    now += 120;
+    played += pl.play(brls::SOUND_CLICK);             // the release: the row's action
+    CHECK_EQ(played, 1);
+    now += 100;
+    CHECK(pl.play(brls::SOUND_TOUCH));                // a press on nothing to click: its one sound
+    touch = false;
+    now += 100;
+    CHECK(pl.play(brls::SOUND_FOCUS_CHANGE));         // a D-pad move: the chime
 }
 
 // The teardown's order, through a recording stand-in for the audren calls (the Mac has none)

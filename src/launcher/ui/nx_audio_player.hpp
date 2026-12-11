@@ -43,6 +43,10 @@ public:
     // the launcher passes borealis' controller state; none (the default, and the tests' unless set) plays every error.
     using DpadProbe = std::function<void(unsigned *raw, unsigned *nav)>;
     void set_dpad_probe(DpadProbe probe);
+    // Whether the input is touch now (Sfx::touch_echo): the launcher passes borealis' input type; none (the default, and the
+    // tests' unless set) plays every focus sound.
+    using TouchProbe = std::function<bool()>;
+    void set_touch_probe(TouchProbe probe);
     // Stops every voice, audrvUpdate; detaches the mempool, audrvUpdate; removes it (only if both updates succeeded, and
     // Remove said true); drops the voices; audrvClose, audrenExit; only then frees the pool's memory. Safe twice, and safe if audren never opened. After it, play returns false.
     void close();
@@ -59,6 +63,7 @@ private:
     bool enabled_ = true, closed_ = false;
     std::function<long long()> clock_;
     DpadProbe dpad_;
+    TouchProbe touch_;
     std::unique_ptr<Impl> impl_;
     bool known(int id) const;
 };

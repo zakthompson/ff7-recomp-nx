@@ -196,6 +196,7 @@ int id_for(UiSound s) {
 }
 
 bool dpad_echo(UiSound s, unsigned raw, unsigned nav) { return s == UiSound::ClickError && (raw & nav & 15u) != 0; }
+bool touch_echo(UiSound s, bool touch) { return touch && s == UiSound::FocusChange; }
 
 void Bank::load(const ff7l::Paths &p, const std::string &profile) {
     if (ff7l::shutdown_requested()) return;   // M4b-R25: the set stays as it was
