@@ -9,7 +9,10 @@
 
 #include <borealis.hpp>
 
+#include "image_fit.hpp"
+
 namespace ff7l::ui {
+
 
 // A page's liveness: alive() until the page's destructor calls end()
 class Life {
@@ -115,6 +118,28 @@ public:
 
 private:
     Life life_;
+};
+
+// A picture at its own shape, at the top left of its view (fit_start, image_fit.hpp: Android's FIT_START, as the Java's
+// previews), and nothing drawn in the rest of the view (Q-M4b-4 F8). borealis' Image fills its whole view with the
+// picture's pattern (Image::draw with clipsToBounds, its default), so where the view is not the picture's shape the strip
+// beside the picture showed the picture's edge pixels drawn out to the view's edge: the texture is clamped. The rect is
+// worked out at each draw, from the view's frame as it is then.
+class FitImage : public brls::Image {
+public:
+    void draw(NVGcontext *vg, float x, float y, float width, float height, brls::Style style, brls::FrameContext *ctx) override {
+        (void)style;
+        (void)ctx;
+        const int tex = getTexture();
+        if (tex == 0) return;
+        const FitRect r = fit_start(width, height, getOriginalImageWidth(), getOriginalImageHeight());
+        if (r.w <= 0 || r.h <= 0) return;
+        const NVGpaint paint = nvgImagePattern(vg, x + r.x, y + r.y, r.w, r.h, 0, tex, 1.0f);
+        nvgBeginPath(vg);
+        nvgRect(vg, x + r.x, y + r.y, r.w, r.h);
+        nvgFillPaint(vg, a(paint));
+        nvgFill(vg);
+    }
 };
 
 // A picture decoded on the pool (RGBA, 8 bits a channel) made a texture on the main thread and shown in img

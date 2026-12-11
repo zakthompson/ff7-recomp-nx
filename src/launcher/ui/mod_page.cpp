@@ -199,7 +199,7 @@ private:
     }
 
     void add_preview(const std::string &url) {   // loadPreview (:1567-1593): the file cached, then decoded on the pool
-        auto *img = new brls::Image();
+        auto *img = new FitImage();   // at its shape, at the left, nothing beside it (Q-M4b-4 F8)
         img->setHeight(260);   // :1513 setMaxHeight(dp(260))
         img->setScalingType(brls::ImageScalingType::FIT);
         img->setMarginBottom(8);

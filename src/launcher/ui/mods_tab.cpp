@@ -605,7 +605,7 @@ private:
             bool has_previews = false;
             for (const std::string &p : o.previews) has_previews = has_previews || !p.empty();
             if (has_previews) {
-                pic = new brls::Image();
+                pic = new FitImage();   // FIT_START (:918), nothing beside it (Q-M4b-4 F8)
                 pic->setHeight(240);   // :918 setMaxHeight(dp(240))
                 pic->setScalingType(brls::ImageScalingType::FIT);
             }
