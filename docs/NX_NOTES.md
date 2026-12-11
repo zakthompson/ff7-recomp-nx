@@ -299,6 +299,25 @@ dialog.
   Mac-only; M7); `COPY_NOTE` fires on any source's link failure and can mislead; an interrupted seed upload is kept
   forever (upload to a temporary name, then rename); the seed-only refusal path is untested.
 
+## M4b launcher: the Mac desktop build (Task 14)
+
+`tools/build_launcher_mac.sh` builds the launcher's pages for the Mac (M4b-R28): borealis' desktop platform with
+PLATFORM_DESKTOP, USE_SDL3 and OpenGL, our SDL3 pin, the core and its libraries as `tools/test_launcher.sh` builds them,
+and `src/launcher/ui/desktop_main.cpp` as the host. `FF7L_SMOKE=1` makes each tab's page, runs its refresh and prints
+`smoke: <tab> ok` or `FAIL: <error>`.
+
+**The one attempt (2026-12-11) failed at compile.** SDL3, borealis, the core and the third-party libraries compiled
+(428 of 434 steps). Then three UI files (`app.cpp`, `home_tab.cpp`, `game_files_tab.cpp`) stopped on borealis' own
+header under Apple clang 21 with `-Werror`:
+
+    external/borealis/library/include/borealis/core/i18n.hpp:95:28: error: identifier '_i18n' preceded by whitespace in
+    a literal operator declaration is deprecated [-Werror,-Wdeprecated-literal-operator]
+        std::string operator"" _i18n(const char* str, size_t len);
+
+GCC (the Switch build) does not warn on this. Ninja stopped there, so nothing was linked and no smoke ran. The script
+now adds `-Wno-deprecated-literal-operator` to the desktop target. That change has **not been run**; the next attempt
+is the first with it.
+
 ## TLS (M4a)
 
 **Route 1 is chosen** (Q-M4a-2, 2026-12-03, build `v2.0.10-142-g89e72c3`, ruling M4a-R4): devkitPro's

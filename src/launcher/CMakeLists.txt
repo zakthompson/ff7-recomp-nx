@@ -33,7 +33,9 @@ add_library(ff7_launcher_core STATIC
   "${FF7L_CORE}/mod_trim.cpp"
   "${FF7L_CORE}/mod_trimmer.cpp"
   "${FF7L_CORE}/cache_refresh.cpp"
-  "${FF7L_CORE}/text_keyboard_text.cpp")
+  "${FF7L_CORE}/text_keyboard_text.cpp"
+  "${FF7L_CORE}/play.cpp"
+  "${FF7L_CORE}/settings_rows.cpp")
 target_compile_features(ff7_launcher_core PUBLIC cxx_std_20)
 # core/ (own headers), src/host (ff7_rename.h), src/nx (nx_log.h: NX_DIR, nx_logf), and borealis' include folder for the
 # one nlohmann header (M4b-R6; core/json.hpp is the only file that names it)
@@ -76,3 +78,20 @@ function(ff7l_link_deps target)
     "${_pl1}/lib/libcurl.a" "${_pl1}/lib/libminizip.a" "${_pl1}/lib/libz.a")
 endfunction()
 ff7l_link_deps(ff7_launcher_core)
+
+# ff7_launcher_ui: the launcher's pages (M4b Task 14; ui/app.hpp): the TabFrame and its tabs over borealis, the core
+# objects they share, Play and the UI's part of the shutdown. The borealis build only (FF7NX_LAUNCHER=brls): its host,
+# nx_launcher_brls.cpp (in nx_game_main), runs it; the Mac desktop build (tools/build_launcher_mac.sh) compiles the same
+# files with its own host. Linked before the core it calls (src/nx/CMakeLists.txt); make_kit.py's REQUIRED_RT_BRLS names
+# libff7_launcher_ui.a.
+if(FF7NX_LAUNCHER STREQUAL "brls")
+  set(FF7L_UI "${CMAKE_CURRENT_LIST_DIR}/ui")
+  add_library(ff7_launcher_ui STATIC
+    "${FF7L_UI}/app.cpp"
+    "${FF7L_UI}/home_tab.cpp"
+    "${FF7L_UI}/game_files_tab.cpp"
+    "${FF7L_UI}/settings_tab.cpp")
+  target_link_libraries(ff7_launcher_ui PUBLIC ff7_launcher_core)
+  target_compile_options(ff7_launcher_ui PRIVATE -O1 -g -Wall -Werror)
+  ff7nx_add_borealis(ff7_launcher_ui)   # borealis' headers and definitions (the NRO links borealis itself)
+endif()

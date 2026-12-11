@@ -190,8 +190,10 @@ def test_launcher_play_failsafe():
     stay = re.sub(r'"(?:\\.|[^"\\])*"', '""', stay)   # its log text names exit(); the calls are what count
     for bad in ("exit(", "svcExitProcess", "envSetNextLoad", "appletUnlockExit", "nx_exit_request_next", "appletLockExit"):
         assert bad not in stay, f"the fail-safe's wait must end through nx_main's exit(), not {bad}"
-    kb = " ".join(body_of(text, text.index('auto* type = view<brls::DetailCell>(this, "spike/type");')).split())
-    ok, pos = in_order(kb, "{ SwkbdOpen kb_open;", 'NxLeaseWatch watch("swkbd");', "openForText(", '"Type", "", 32); }')
+    kb = " ".join(body_of(text, text.index("void text_input(const std::string& title, const std::string& initial, "
+                                           "size_t max_len,")).split())
+    ok, pos = in_order(kb, "{ SwkbdOpen kb_open;", 'NxLeaseWatch watch("swkbd");', "openForText(",
+                       'title, "", (int)max_len, initial); }')
     assert ok, f"the keyboard must be watched, the watch a scope: {pos}"
     hdr = strip_comments((ROOT / "src/launcher/nx_services.h").read_text())
     guard = " ".join(hdr[hdr.index("class NxLeaseWatch"):].split())

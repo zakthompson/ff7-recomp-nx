@@ -377,7 +377,8 @@ def test_malformed_compile_line_refused(tmp_path, capsys):
 
 # ---- Task 13: the launcher in the kit (M4b-R2, R29, R30) ----
 
-BREL_ARCHIVES = ("libborealis.a", "libSDL3.a", "libfmt.a", "libyogacore.a", "libtinyxml2.a")   # tweeny: header-only
+BREL_ARCHIVES = ("libff7_launcher_ui.a", "libborealis.a", "libSDL3.a", "libfmt.a", "libyogacore.a",
+                 "libtinyxml2.a")   # tweeny: header-only
 
 
 def _rt_names(launcher, core=True, drop=()):
@@ -398,7 +399,7 @@ def test_required_rt_launcher():
     make_kit.check_required_rt(_rt_names("stub"))
     with pytest.raises(kitformat.KitError, match="libborealis.a"):
         make_kit.check_required_rt(_rt_names("brls", drop=("libborealis.a",)))
-    for n in ("nx_services.o", "libSDL3.a", "libfmt.a", "libyogacore.a", "libtinyxml2.a"):
+    for n in ("nx_services.o", "libff7_launcher_ui.a", "libSDL3.a", "libfmt.a", "libyogacore.a", "libtinyxml2.a"):
         with pytest.raises(kitformat.KitError, match=n.replace(".", r"\.")):
             make_kit.check_required_rt(_rt_names("brls", drop=(n,)))
     for mode in ("brls", "stub"):

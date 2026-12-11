@@ -76,7 +76,9 @@ TEST(ffnx_toml_golden) {
     CHECK_EQ(f.toml(),
              "renderer_backend = 5\nff7_fps_limiter = 3\nshow_fps = true\naspect_ratio = 2\n"
              "internal_resolution_scale = 2\nexternal_audio_sample_rate = 48000\n"
-             "\nfullscreen = true\n\nspeedhack_min = 1.0\n\ncrt_filter = false\n\nshow_version = false\n"
+             "\nfullscreen = true\n\nspeedhack_min = 1.0\n\ncrt_filter = false\n"
+             "\ncrt_style = 0\n\ncrt_curvature = false\n\ncrt_vignette = false\n"   // GameInstall.java:480-482
+             "\nshow_version = false\n"
              "\nshow_renderer_backend = false\n\nenable_steam_achievements = false\n\ntrace_achievement = false\n"
              "\ngame_language = 1\n\nenable_uncrop = true\n");
 }

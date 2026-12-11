@@ -3,19 +3,25 @@
  * NX_NEXT_PLAY or NX_NEXT_NONE and nx_main does the exit. The services it needs are opened here, in launcher mode only
  * (nx_services.h, M4b-R4).
  *
- * The page is the borealis spike (Task 2, console round 1, Q-M4b-3): a list of 20 rows, a toggle, a dialog, the system
- * keyboard, Play and Quit to hbmenu, with the heap logged at start and at idle. Task 14 replaces the page with
- * ff7l_ui_run(); this file stays nx_launcher_run's home. */
+ * The pages are the launcher's UI (M4b Task 14: src/launcher/ui, the ff7_launcher_ui library; ui/app.hpp describes a
+ * start). This file is the Switch's ff7l_ui_run: the services, http::global_init, borealis' init and its one window,
+ * the menu sounds, ui::start (the start-up steps, the core objects, the TabFrame), the main loop, and every way out
+ * through finish(). It keeps Task 2's machinery (Q-M4b-3): the exit lock, the convergence and the fail-safe, the
+ * focus timeline and the hook census, the Play gate, the drain and nextload note, the FF7NX_L_* switches. The pages
+ * reach it through ui/launcher_host.hpp (ff7l::host, defined below). */
 #include "nx_launcher.h"
 #include "nx_files.h"
 #include "nx_exit.h"
 #include "nx_heap.h"
 #include "nx_log.h"
 #include "nx_services.h"
+#include "core/http.hpp"
 #include "core/log.hpp"
 #include "core/paths.hpp"
 #include "core/settings.hpp"
 #include "core/sfx.hpp"
+#include "ui/app.hpp"
+#include "ui/launcher_host.hpp"
 #include "ui/nx_audio_player.hpp"
 #include "ui/nx_text_keyboard.hpp"
 
@@ -32,6 +38,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <functional>
 #include <string>
 #include <unistd.h>
 
@@ -234,6 +241,7 @@ enum class Stage {
 };
 Stage g_stage = Stage::None;
 bool g_failed_in_exit = false;   // an exception inside borealis' Application::exit (the catch below)
+bool g_http_inited = false;      // http::global_init ran (run_borealis); finish() cleans it up before the services close
 
 LauncherAB g_ab;              // this start's switches (nx_launcher_run): Play's click reads failsafe
 bool g_play_refused = false;  // the fail-safe stopped a Play: Play stays disabled for this launcher start
@@ -355,7 +363,7 @@ u64 last_focus_event_tick() { return g_la_return_tick > g_focus_change_tick ? g_
 // Fix B's Play gate (round 7): Play's click asks nx_play_settle (nx_pure.c). WAIT refuses the click with a toast and
 // marks the Play row until the gate would let it through (poll_play_gate, from the main loop); REFUSE is a library
 // applet still open. Each click logs the focus timeline and the gate's answer, before finish() and so before exit().
-brls::DetailCell* g_play_row = nullptr;   // the spike's Play row (the spike page stays below every other page)
+brls::DetailCell* g_play_row = nullptr;   // Home's Play row while Home is shown (host::set_play_row)
 bool g_play_waiting = false;              // a click was told to wait: the row shows it until the gate would go
 u64 g_gate_first_wait = 0;                // the first refused click's tick since the last go (0: none)
 
@@ -427,22 +435,19 @@ void poll_play_gate()
     if (g_play_row) g_play_row->setDetailText("");
 }
 
-// Fix A (round 9): the Type row's default, the in-app keyboard (ui/nx_text_keyboard.hpp): no library applet.
-// PROVISIONAL until Q-M4b-3: what the Type row holds (a plain array: a global std::string's destructor would run in
-// the process exit's atexit handlers)
-char g_typed[33] = "";
-bool type_with_keyboard(brls::DetailCell* type)
+// Fix A (round 9, M4b-R32): every launcher text entry's default, the in-app keyboard (ui/nx_text_keyboard.hpp): no
+// library applet
+void text_with_keyboard(const std::string& title, const std::string& initial, size_t max_len,
+                        std::function<void(const std::string&)> on_ok)
 {
-    nx_logf("nx: launcher: keyboard opened (Type, onscreen, max 32): no library applet");
-    ff7l::open_text_keyboard("Type", g_typed, 32, [type](const std::string& text) {
+    nx_logf("nx: launcher: keyboard opened (%s, onscreen, max %zu): no library applet", title.c_str(), max_len);
+    ff7l::open_text_keyboard(title, initial, max_len, [on_ok](const std::string& text) {
         nx_logf("nx: launcher: keyboard done (%zu chars, onscreen)", text.size());
-        std::snprintf(g_typed, sizeof g_typed, "%s", text.c_str());
-        type->setDetailText(text);
+        if (on_ok) on_ok(text);
     });   // B on empty text closes the page without this callback: nothing to log then
-    return true;
 }
 
-// FF7NX_L_KBD=system only (the Type row's control branch, the console's control arm): the one launcher function that
+// FF7NX_L_KBD=system only (host::text_input's control branch, the console's control arm): the one launcher function that
 // names borealis' IME manager, whose openForText shows the system keyboard (swkbdShow: a library applet).
 // tests/nx/test_launcher_no_libapplet.py allows that call here and nowhere else in the launcher's objects. It counts
 // the library applet (the focus timeline's "library applets shown").
@@ -463,116 +468,21 @@ void system_keyboard_returned()
             focus_name((int)appletGetFocusState()));
 }
 
-// PROVISIONAL until Q-M4b-3: the spike's state (Task 14 replaces it)
-nx_next g_choice = NX_NEXT_NONE;   // PROVISIONAL until Q-M4b-3
-bool g_chosen = false;             // PROVISIONAL until Q-M4b-3: Play or Quit to hbmenu was pressed
+// What the player chose: Play or Quit to hbmenu ends the main loop; the exit itself is nx_main's
+nx_next g_choice = NX_NEXT_NONE;
+bool g_chosen = false;   // Play or Quit to hbmenu was chosen (false at the loop's end: the system asked to exit)
 
-// PROVISIONAL until Q-M4b-3: the 20 rows of the list
-class SpikeRows : public brls::RecyclerDataSource
-{
-  public:
-    int numberOfRows(brls::RecyclerFrame*, int) override { return 20; }   // PROVISIONAL until Q-M4b-3
-    brls::RecyclerCell* cellForRow(brls::RecyclerFrame* recycler, brls::IndexPath index) override   // PROVISIONAL until Q-M4b-3
-    {
-        auto* cell = static_cast<brls::DetailCell*>(recycler->dequeueReusableCell("Row"));   // PROVISIONAL until Q-M4b-3
-        cell->setText("Row " + std::to_string(index.row + 1));   // PROVISIONAL until Q-M4b-3
-        return cell;   // PROVISIONAL until Q-M4b-3
-    }
-};
-
-// PROVISIONAL until Q-M4b-3: Play or Quit to hbmenu ends the main loop; the exit itself is nx_main's
 void choose(nx_next next)
 {
-    g_choice = next;       // PROVISIONAL until Q-M4b-3
-    g_chosen = true;       // PROVISIONAL until Q-M4b-3
-    brls::Application::quit();   // PROVISIONAL until Q-M4b-3
+    g_choice = next;
+    g_chosen = true;
+    brls::Application::quit();
 }
-
-template <typename T>
-T* view(brls::Activity* a, const char* id)   // PROVISIONAL until Q-M4b-3
-{
-    T* v = dynamic_cast<T*>(a->getView(id));   // PROVISIONAL until Q-M4b-3
-    if (!v) brls::fatal(std::string("spike.xml has no ") + id);   // PROVISIONAL until Q-M4b-3
-    return v;   // PROVISIONAL until Q-M4b-3
-}
-
-// PROVISIONAL until Q-M4b-3: the spike page (romfs:/xml/spike.xml: createFromXMLResource prepends "xml/")
-class SpikeActivity : public brls::Activity
-{
-  public:
-    CONTENT_FROM_XML_RES("spike.xml");   // PROVISIONAL until Q-M4b-3
-
-    void onContentAvailable() override   // PROVISIONAL until Q-M4b-3
-    {
-        if (auto* frame = dynamic_cast<brls::AppletFrame*>(getContentView()))   // PROVISIONAL until Q-M4b-3
-            frame->setTitle("FF7 Recomp NX - borealis spike");   // PROVISIONAL until Q-M4b-3
-        // B at the page's root would end the main loop (AppletFrame pops the last activity and quits): taken here, so
-        // the only ways out are Play, Quit to hbmenu and the system's exit request. PROVISIONAL until Q-M4b-3
-        view<brls::Box>(this, "spike/root")->registerAction("", brls::BUTTON_B, [](brls::View*) { return true; }, true);
-
-        auto* rows = view<brls::RecyclerFrame>(this, "spike/rows");   // PROVISIONAL until Q-M4b-3
-        rows->registerCell("Row", []() { return new brls::DetailCell(); });   // PROVISIONAL until Q-M4b-3
-        rows->setDataSource(new SpikeRows());   // PROVISIONAL until Q-M4b-3
-
-        view<brls::BooleanCell>(this, "spike/toggle")->init("Toggle", false, [](bool on) {   // PROVISIONAL until Q-M4b-3
-            nx_logf("nx: launcher: toggle %s", on ? "on" : "off");   // PROVISIONAL until Q-M4b-3
-        });
-
-        view<brls::DetailCell>(this, "spike/dialog")->registerClickAction([](brls::View*) {   // PROVISIONAL until Q-M4b-3
-            auto* dialog = new brls::Dialog("A borealis dialog. OK (A) or B closes it.");   // PROVISIONAL until Q-M4b-3
-            dialog->addButton("OK", []() { nx_logf("nx: launcher: dialog OK"); });   // PROVISIONAL until Q-M4b-3
-            dialog->open();   // PROVISIONAL until Q-M4b-3
-            return true;
-        });
-
-        auto* type = view<brls::DetailCell>(this, "spike/type");   // PROVISIONAL until Q-M4b-3
-        type->registerClickAction([type](brls::View*) {   // PROVISIONAL until Q-M4b-3
-            // Fix A (round 9): the in-app keyboard, no library applet. Only FF7NX_L_KBD=system gets past this line.
-            if (!g_ab.kbd_system) return type_with_keyboard(type);
-            // swkbdShow blocks this (the main) thread until the keyboard closes; a cancel calls no callback. Its work
-            // buffer is heap lent to the keyboard applet and freed by swkbdClose without a wait: the lease watch
-            // records any of it still lent once the keyboard has gone, and Play waits for it (M4b fix round 6)
-            bool done = false;
-            {
-                SwkbdOpen kb_open;            // g_swkbd_open for the scope, a throw included
-                NxLeaseWatch watch("swkbd");  // ends with the scope (before g_swkbd_open is cleared), a throw included
-                done = system_keyboard()->openForText(   // PROVISIONAL until Q-M4b-3
-                    [type](std::string text) {
-                        nx_logf("nx: launcher: swkbd done (%zu chars)", text.size());   // PROVISIONAL until Q-M4b-3
-                        type->setDetailText(text);   // PROVISIONAL until Q-M4b-3
-                    },
-                    "Type", "", 32);   // PROVISIONAL until Q-M4b-3
-            }
-            system_keyboard_returned();
-            if (!done) nx_logf("nx: launcher: swkbd done (0 chars): cancelled, or the keyboard did not open");   // PROVISIONAL until Q-M4b-3
-            return true;
-        });
-
-        g_play_row = view<brls::DetailCell>(this, "spike/play");   // PROVISIONAL until Q-M4b-3
-        g_play_row->registerClickAction([](brls::View*) {   // PROVISIONAL until Q-M4b-3
-            // as M4a's stub: refused while a game file is missing, so a missing file cannot loop the game's fatal and
-            // the launcher into each other
-            if (const char* missing = nx_first_missing(NX_GAME_DIR))   // PROVISIONAL until Q-M4b-3
-                nx_logf("nx: launcher: Play refused: %s missing", missing);   // PROVISIONAL until Q-M4b-3
-            else {
-                nx_logf("nx: launcher: Play");   // PROVISIONAL until Q-M4b-3
-                if (!play_gate_go()) return true;   // Fix B (round 7): the focus-settle gate; it logs and says why
-                if (play_is_safe()) choose(NX_NEXT_PLAY);   // the fail-safe (M4b fix round 6); else its dialog shows
-            }
-            return true;
-        });
-
-        view<brls::DetailCell>(this, "spike/quit")->registerClickAction([](brls::View*) {   // PROVISIONAL until Q-M4b-3
-            choose(NX_NEXT_NONE);   // PROVISIONAL until Q-M4b-3
-            return true;
-        });
-    }
-};
 
 // The menu sounds (M4b Task 10): FF7's own, or the mods', decoded on borealis' pool; the player is borealis' AudioPlayer
 // (SwitchPlatform::setAudioPlayer, patches/borealis/nx-0002) over audren, opened on the first sound. The launcher owns
 // both: the platform does not delete the player, so finish() can close audren after borealis has gone and before the
-// heap-lease wait. menu_sounds (config/launcher.json) sets set_enabled; Task 14's settings page calls it for a change.
+// heap-lease wait. menu_sounds (config/launcher.json) sets set_enabled; Settings calls host::set_menu_sounds for a change.
 Sfx::Bank* g_sfx_bank = nullptr;
 NxAudioPlayer* g_audio = nullptr;
 
@@ -585,6 +495,15 @@ void install_menu_sounds()
     g_sfx_bank = new Sfx::Bank();
     g_audio = new NxAudioPlayer(*g_sfx_bank);
     g_audio->set_enabled(settings.get_bool("menu_sounds"));
+    // No toggle: a fix (Task 14). One D-pad press is two of borealis' buttons, the raw direction (no action: the error
+    // sound) and its NAV twin (the move: the focus chime); the player drops the error when both are held (Sfx::dpad_echo)
+    g_audio->set_dpad_probe([](unsigned* raw, unsigned* nav) {
+        const brls::ControllerState& st = brls::Application::getControllerState();
+        *raw = (st.buttons[brls::BUTTON_UP] ? Sfx::DIR_UP : 0u) | (st.buttons[brls::BUTTON_RIGHT] ? Sfx::DIR_RIGHT : 0u) |
+               (st.buttons[brls::BUTTON_DOWN] ? Sfx::DIR_DOWN : 0u) | (st.buttons[brls::BUTTON_LEFT] ? Sfx::DIR_LEFT : 0u);
+        *nav = (st.buttons[brls::BUTTON_NAV_UP] ? Sfx::DIR_UP : 0u) | (st.buttons[brls::BUTTON_NAV_RIGHT] ? Sfx::DIR_RIGHT : 0u) |
+               (st.buttons[brls::BUTTON_NAV_DOWN] ? Sfx::DIR_DOWN : 0u) | (st.buttons[brls::BUTTON_NAV_LEFT] ? Sfx::DIR_LEFT : 0u);
+    });
     static_cast<brls::SwitchPlatform*>(brls::Application::getPlatform())->setAudioPlayer(g_audio);
     const std::string profile = paths.mods() + "/profile.xml";
     brls::async([paths, profile]() { g_sfx_bank->load(paths, profile); });
@@ -614,9 +533,9 @@ void show_unsafe_dialog()
     dialog->open();
 }
 
-// M4b fix round 6: Play's fail-safe, on the main thread (Play's click), borealis still up. Everything that lent heap
-// to a service and can go now goes: the downloads (none run in the spike: Task 14 calls DownloadQueue::shutdown()
-// here, Task 7's clean stop), the keyboard (openForText blocks this thread, so it is closed by now; g_swkbd_open
+// M4b fix round 6: Play's fail-safe, on the main thread (host::play_commit), borealis still up. Everything that lent heap
+// to a service and can go now goes: the downloads (the UI has already stopped them: DownloadQueue::shutdown before the
+// engine files, request_shutdown after; ui/app.cpp), the keyboard (openForText blocks this thread, so it is closed by now; g_swkbd_open
 // says so), the menu sounds' audren (the player stays, silent: finish() deletes it), the sockets (nifm stays: it lends
 // nothing). Then the watched leases get PLAY_LEASE_WAIT_MS to be given back. True: Play goes ahead. False: no
 // teardown, no next load; the dialog says what to do and Play stays disabled for this launcher start (the rest of the
@@ -769,6 +688,8 @@ nx_next finish(const LauncherAB& ab, nx_next next)
 {
     close_menu_sounds();   // first: the audio service lets go of the mempool before anything else is wound down
     if (ab.converge) converge_before_exit();
+    if (g_http_inited) ff7l::http::global_cleanup();   // M4b-R5: after the queue's shutdown and borealis' exit
+    g_http_inited = false;
     nx_launcher_services_exit();
     int checked = 0;
     const unsigned still = nx_launcher_heap_leases((ab.converge || ab.failsafe) ? LEASE_WAIT_MS : 0, &checked);
@@ -802,6 +723,76 @@ nx_next run_borealis(const LauncherAB& ab);
 
 }  // namespace
 
+// What the launcher's pages ask of this file (ui/launcher_host.hpp), on the main thread
+namespace ff7l::host {
+
+// Q-M4b-3 Fix B: the focus-settle gate (logs the focus timeline; a wait is shown on Home's Play row)
+bool play_gate()
+{
+    return play_gate_go();
+}
+
+// The engine files are written: the fail-safe (M4b fix round 6), then the main loop ends with NX_NEXT_PLAY. Refused:
+// its dialog shows and Play stays disabled for this launcher start.
+void play_commit()
+{
+    if (play_is_safe()) choose(NX_NEXT_PLAY);
+}
+
+void quit()
+{
+    choose(NX_NEXT_NONE);
+}
+
+void set_menu_sounds(bool on)
+{
+    if (g_audio) g_audio->set_enabled(on);
+}
+
+void set_play_row(brls::DetailCell* row)
+{
+    g_play_row = row;
+    if (!row) g_play_waiting = false;
+}
+
+// Every launcher text entry (M4b-R32): the in-app keyboard; the system keyboard (a library applet) only past
+// FF7NX_L_KBD=system. Task 14's pages have no text field yet (Get mods, Task 15, is the first): ff7l_text_input_root
+// (below) keeps this and system_keyboard() in the NRO through --gc-sections, so tests/nx/test_launcher_no_libapplet.py's
+// ELF check still sees the one allowed getImeManager call.
+void text_input(const std::string& title, const std::string& initial, size_t max_len,
+                                              std::function<void(const std::string&)> on_ok)
+{
+    if (!g_ab.kbd_system) return text_with_keyboard(title, initial, max_len, std::move(on_ok));
+    // swkbdShow blocks this (the main) thread until the keyboard closes; a cancel calls no callback. Its work buffer is
+    // heap lent to the keyboard applet and freed by swkbdClose without a wait: the lease watch records any of it still
+    // lent once the keyboard has gone, and Play waits for it (M4b fix round 6)
+    bool done = false;
+    {
+        SwkbdOpen kb_open;            // g_swkbd_open for the scope, a throw included
+        NxLeaseWatch watch("swkbd");  // ends with the scope (before g_swkbd_open is cleared), a throw included
+        done = system_keyboard()->openForText(
+            [on_ok](std::string text) {
+                nx_logf("nx: launcher: swkbd done (%zu chars)", text.size());
+                if (on_ok) on_ok(text);
+            },
+            title, "", (int)max_len, initial);
+    }
+    system_keyboard_returned();
+    if (!done) nx_logf("nx: launcher: swkbd done (0 chars): cancelled, or the keyboard did not open");
+}
+
+}  // namespace ff7l::host
+
+// No toggle: a link root, no behaviour. src/nx/CMakeLists.txt links with --require-defined=ff7l_text_input_root, so the
+// section holding this pointer, and through it text_input and system_keyboard(), survive --gc-sections while no page
+// calls text_input yet (GCC ignores __attribute__((retain)) for this target).
+extern "C" {
+extern void (*const ff7l_text_input_root)(const std::string&, const std::string&, size_t,
+                                          std::function<void(const std::string&)>);
+void (*const ff7l_text_input_root)(const std::string&, const std::string&, size_t,
+                                   std::function<void(const std::string&)>) = &ff7l::host::text_input;
+}
+
 extern "C" nx_next nx_launcher_run(void)
 {
     const LauncherAB ab = read_ab();
@@ -821,6 +812,9 @@ namespace {
 nx_next run_borealis(const LauncherAB& ab)
 {
     nx_launcher_services_init();
+    // M4b-R5: curl's global state on the main thread, right after the services (no thread runs yet); finish() undoes it
+    g_http_inited = ff7l::http::global_init();
+    if (!g_http_inited) nx_logf("nx: launcher: http::global_init failed: downloads will fail this start");
     appletHook(&g_exit_hook, on_exit_hook, nullptr);   // before borealis' and SDL's: the order does not matter
     g_exit_hooked = true;
     g_start_tick = armGetSystemTick();   // round 7: the focus timeline (on_focus_hook), unhooked with the exit hook
@@ -829,7 +823,7 @@ nx_next run_borealis(const LauncherAB& ab)
     // it have switches (FF7NX_L_SETTLE_MS=0, FF7NX_L_DRAIN=0)
     appletHook(&g_focus_hook, on_focus_hook, nullptr);
     g_focus_hooked = true;
-    nx_logf("nx: launcher: focus at the start: %s; Type uses %s; Play settles %u ms after a focus change",
+    nx_logf("nx: launcher: focus at the start: %s; text entry uses %s; Play settles %u ms after a focus change",
             focus_name(g_focus_state), ab.kbd_system ? "the system keyboard (FF7NX_L_KBD=system: a library applet)"
                                                      : "the in-app keyboard (no library applet)", ab.settle_ms);
     try {
@@ -854,12 +848,12 @@ nx_next run_borealis(const LauncherAB& ab)
         nx_heap_log_usage();
         install_menu_sounds();
 
-        brls::Application::pushActivity(new SpikeActivity());   // PROVISIONAL until Q-M4b-3
+        ff7l::ui::start(ff7l::Paths::sd(), FF7NX_VERSION);   // the start-up steps, the core objects, the TabFrame
         bool first = true;
         while (brls::Application::mainLoop()) {
             flush_focus_log();   // round 7: each focus change as it came (the hook only records)
             poll_play_gate();
-            if (first) {   // PROVISIONAL until Q-M4b-3: the idle heap, 3 s after the first frame (borealis' cost)
+            if (first) {   // the idle heap, 3 s after the first frame (borealis' and the UI's cost)
                 first = false;
                 brls::delay(3000, []() { nx_heap_log_usage(); });
             }
@@ -871,7 +865,6 @@ nx_next run_borealis(const LauncherAB& ab)
         // context; SwitchInputManager's system button thread, joined by its destructor), which only
         // Application::exit's `delete platform` ends. exit() is private: quit() and one mainLoop pass run it, as a
         // normal quit does.
-        // PROVISIONAL until Q-M4b-3: the spike shows whether this is ever seen
         nx_logf("nx: launcher: borealis failed: %s", e.what());
         switch (g_stage) {
         case Stage::None:

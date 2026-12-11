@@ -1,0 +1,11 @@
+<!-- The launcher's frame (M4b Task 14, src/launcher/ui/app.cpp): one TabFrame; its tabs come from kTabs[] -->
+<brls:AppletFrame
+    footerHidden="false">
+
+    <brls:TabFrame
+        id="launcher/tabs"
+        width="auto"
+        height="auto"
+        grow="1.0"/>
+
+</brls:AppletFrame>

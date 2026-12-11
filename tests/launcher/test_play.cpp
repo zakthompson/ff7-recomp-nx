@@ -1,0 +1,320 @@
+// test_play.cpp: Task 14 of M4b: Play (LauncherActivity.play, :3415-3466): every engine file written from launcher.json, and
+// the Settings page's table (design §2.5). The templates are synthetic (no game bytes).
+#include "check.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+
+#include "ffnx_options.hpp"
+#include "fsutil.hpp"
+#include "mod_library.hpp"
+#include "paths.hpp"
+#include "play.hpp"
+#include "settings.hpp"
+#include "settings_rows.hpp"
+
+using namespace ff7l;
+using ff7l_test::TempDir;
+
+extern "C" int ff7l_test_rename(const char *a, const char *b) { return rename(a, b); }
+
+static std::string slurp(const std::string &p) { bool ok = false; return read_file(p, &ok); }
+static void put(const std::string &p, const std::string &s) { std::string e; CHECK(write_atomic(p, s, &e)); }
+static bool has(const std::string &text, const std::string &part) { return text.find(part) != std::string::npos; }
+
+static const char *kTemplate = "renderer_backend = 0\nff7_fps_limiter = 0\nshow_fps = false\naspect_ratio = 0\n"
+                               "enable_uncrop = false\nspeedhack_min = 1.0\ninternal_resolution_scale = 0\n"
+                               "external_audio_sample_rate = 0\ngame_language = 1\ncrt_curvature = false\n";
+
+// A root with the game's two templates and one enabled mod (an empty folder mod, "m")
+struct Fx {
+    TempDir td;
+    Paths p;
+    LauncherSettings s;
+    ModLibrary lib;
+    std::string err;
+    Fx() : p{td.path()}, s(p.config("launcher.json")), lib(p) {
+        put(p.game() + "/FFNx.template.toml", kTemplate);
+        make_dirs(p.mods() + "/m");
+        put(p.mods() + "/profile.xml", "<Profile Language=\"en\">\n  <Mod Path=\"m\" Enabled=\"true\"/>\n</Profile>\n");
+        std::string why;
+        CHECK(s.load(&why));
+    }
+    bool play(const std::string &override_ = "") {
+        err.clear();
+        const bool ok = Play::write_engine_files(p, s, lib, override_, "v-test", &err);
+        if (!ok) std::fprintf(stderr, "write_engine_files: %s\n", err.c_str());
+        return ok;
+    }
+    std::string toml() { return slurp(p.game() + "/FFNx.toml"); }
+};
+
+TEST(play_writes_every_file) {
+    Fx f;
+    put(f.p.game() + "/FFNx.lighting.toml", "shadowmap_resolution = 4096\n");
+    CHECK(f.play());
+    CHECK(is_file(f.p.game() + "/FFNx.toml"));
+    CHECK(has(f.toml(), "renderer_backend = 5"));
+    CHECK_EQ(slurp(f.p.at("boosters.txt")),
+             "speed=1\nspeedsteps=0\nencounters=on\nbattle=off\nframeskip=on\nsaveanywhere=off\ngil=1\nexp=1\nap=1\n"
+             "autofire=off\nrumble=0\nalwaysrun=off\n");
+    CHECK_EQ(slurp(f.p.at("modcache.txt")), "limit_mb=0\n");
+    const std::string env = slurp(f.p.config("env.txt"));
+    CHECK(has(env, "FF7_BATTLE30=0\n"));
+    CHECK(has(env, "FF7NX_PAD_LAYOUT=nintendo\n"));
+    const std::string prof = slurp(f.p.mods() + "/profile.xml");
+    CHECK(has(prof, "Language=\"en\""));
+    CHECK(has(prof, "<Mod Path=\"m\" Enabled=\"true\"/>"));
+    CHECK(is_file(f.p.game() + "/lighting/config.toml"));
+    CHECK(!is_file(f.p.at("quickboot.txt")));
+    CHECK(!is_file(f.p.config("buttons.txt")));   // the identity map: no file (M4b-R12)
+    // an A/B swap: config/buttons.txt (Task 12's write_button_map)
+    f.s.set_string("button_map", "1,0,2,3,4,5,6,7,8,9");
+    CHECK(f.play());
+    CHECK_EQ(slurp(f.p.config("buttons.txt")), "map=1,0,2,3,4,5,6,7,8,9\n");
+    // and back to the identity: the file goes
+    f.s.set_string("button_map", "0,1,2,3,4,5,6,7,8,9");
+    CHECK(f.play());
+    CHECK(!is_file(f.p.config("buttons.txt")));
+}
+
+TEST(play_no_lighting_template) {
+    Fx f;
+    CHECK(f.play());
+    CHECK(!is_file(f.p.game() + "/lighting/config.toml"));
+}
+
+TEST(play_override_resume) {
+    Fx f;
+    CHECK(f.play("resume 3"));
+    CHECK_EQ(slurp(f.p.at("quickboot.txt")), "resume 3");
+    f.s.set_string("quickboot", "newgame");
+    CHECK(f.play(""));
+    CHECK_EQ(slurp(f.p.at("quickboot.txt")), "newgame");
+    f.s.set_string("quickboot", "");
+    CHECK(f.play("continue"));   // Home's Continue
+    CHECK_EQ(slurp(f.p.at("quickboot.txt")), "continue");
+    CHECK(f.play(""));
+    CHECK(!is_file(f.p.at("quickboot.txt")));   // Normal: the file goes
+}
+
+TEST(play_fps5_battle30) {
+    Fx f;
+    f.s.set_int("fps", 5);
+    CHECK(f.play());
+    CHECK(has(f.toml(), "ff7_fps_limiter = 3\n"));
+    CHECK(has(slurp(f.p.config("env.txt")), "FF7_BATTLE30=1\n"));
+    f.s.set_int("fps", 4);   // 120 FPS (experimental), M4b-R13: written as it is
+    CHECK(f.play());
+    CHECK(has(f.toml(), "ff7_fps_limiter = 4\n"));
+    CHECK(has(slurp(f.p.config("env.txt")), "FF7_BATTLE30=0\n"));
+}
+
+TEST(play_aspect3_as2) {
+    Fx f;
+    f.s.set_int("aspect", 3);
+    CHECK(f.play());
+    CHECK(has(f.toml(), "aspect_ratio = 2\n"));
+    CHECK(has(f.toml(), "enable_uncrop = true\n"));
+    CHECK_EQ(Play::aspect(f.s), 2);
+    f.s.set_int("aspect", 0);
+    CHECK(f.play());
+    CHECK(has(f.toml(), "aspect_ratio = 0\n"));
+    CHECK(has(f.toml(), "enable_uncrop = false\n"));
+}
+
+TEST(play_language) {
+    Fx f;
+    f.s.set_int("game_language", 2);
+    make_dirs(f.p.game() + "/data/lang-fr");
+    CHECK(f.play());
+    CHECK(has(f.toml(), "game_language = 2\n"));
+    CHECK(has(slurp(f.p.mods() + "/profile.xml"), "Language=\"fr\""));
+    remove_tree(f.p.game() + "/data/lang-fr");
+    CHECK(f.play());
+    CHECK(has(f.toml(), "game_language = 1\n"));
+    CHECK(has(slurp(f.p.mods() + "/profile.xml"), "Language=\"en\""));
+}
+
+TEST(play_speed) {
+    Fx f;
+    f.s.set_int("speed10", 15);
+    CHECK(f.play());
+    CHECK(has(slurp(f.p.at("boosters.txt")), "speed=1.5\n"));
+    CHECK(!Play::turbo(f.s));
+    CHECK(has(f.toml(), "speedhack_min = 1.0\n"));
+    f.s.set_int("speed10", 20);
+    CHECK(f.play());
+    CHECK(has(slurp(f.p.at("boosters.txt")), "speed=2\n"));
+    CHECK(Play::turbo(f.s));
+    CHECK(has(f.toml(), "speedhack_min = 2.0\n"));
+    CHECK_EQ(Play::speed_text(30), "3");
+    CHECK_EQ(Play::speed_text(10), "1");
+    f.s.set_int("speed10", 7);   // not one of the four: the older "speed"/"turbo" (boosterSpeed), else 1
+    CHECK_EQ(Play::speed10(f.s), 10);
+    f.s.set_bool("turbo", true);
+    CHECK_EQ(Play::speed10(f.s), 20);
+}
+
+TEST(play_crt_derived) {
+    Fx f;
+    f.s.set_int("crt_style", 1);
+    CHECK(Play::crt_curvature(f.s));
+    CHECK(!Play::crt_vignette(f.s));
+    f.s.set_int("crt_style", 0);
+    CHECK(!Play::crt_curvature(f.s));
+    CHECK(Play::crt_vignette(f.s));
+    f.s.set_int("crt_style", 3);
+    f.s.set_bool("crt_curvature", false);   // set: wins over the style
+    CHECK(!Play::crt_curvature(f.s));
+    f.s.set_int("crt_style", 1);
+    f.s.set_bool("crt_filter", true);
+    f.s.erase("crt_curvature");
+    CHECK(f.play());
+    CHECK(has(f.toml(), "crt_curvature = true\n"));
+}
+
+static std::vector<std::string> g_steps;
+static void record(const char *step) { g_steps.push_back(step); }
+
+TEST(play_refresh_caches_first) {
+    Fx f;
+    g_steps.clear();
+    Play::set_trace_for_tests(record);
+    CHECK(f.play());
+    Play::set_trace_for_tests(nullptr);
+    CHECK_EQ(g_steps, (std::vector<std::string>{"load", "refresh", "profile", "ffnx_toml", "modcache", "quickboot",
+                                                "boosters", "env", "buttons"}));
+    // the refresh ran: the kit version is stored and modcache.stamps lists the mod
+    CHECK_EQ(f.s.get_string("cache_app_version"), "v-test");
+    CHECK(has(slurp(f.p.at("modcache.stamps")), "m\t"));
+}
+
+TEST(play_write_failure_reported) {
+    Fx f;
+    remove_tree(f.p.game() + "/FFNx.template.toml");
+    CHECK(!f.play());
+    CHECK(!f.err.empty());
+}
+
+TEST(fps_names_exact) {
+    CHECK(Play::fps_modes() == (std::vector<int>{0, 1, 2, 5, 3, 4}));
+    CHECK_EQ(Play::fps_name(0), "Original");
+    CHECK_EQ(Play::fps_name(1), "Original, fixed");
+    CHECK_EQ(Play::fps_name(2), "30 FPS battles");
+    CHECK_EQ(Play::fps_name(3), "60 FPS");
+    CHECK_EQ(Play::fps_name(4), "120 FPS (experimental)");
+    CHECK_EQ(Play::fps_name(5), "60 FPS, battles at 30");
+}
+
+static std::vector<std::string> values(const SettingsRow &r) {
+    std::vector<std::string> v;
+    for (auto &c : r.choices) v.push_back(c.first);
+    return v;
+}
+static std::vector<std::string> labels(const SettingsRow &r) {
+    std::vector<std::string> v;
+    for (auto &c : r.choices) v.push_back(c.second);
+    return v;
+}
+static std::string lower(std::string s) {
+    for (char &c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
+TEST(settings_rows_cover_design) {
+    std::vector<std::string> want = {
+        "menu_sounds", "game_language", "fps", "speed10", "speed_steps", "no_encounters", "battle_plus", "save_anywhere",
+        "gil", "exp", "ap", "frameskip", "autofire", "always_run", "rumble", "aspect", "show_fps", "resolution",
+        "crt_filter", "crt_style", "crt_curvature", "crt_vignette", "pad_layout", "button_map", "analog_controls",
+        "quickboot", "modcache_limit_mb", "cache_refresh", "modcache_clear_on_close", "subscriptions", "modcache_size",
+        "modcache_clear"};
+    for (const auto *t : {&FfnxOptions::sound(), &FfnxOptions::game()})
+        for (const FfnxOptions::Row &o : *t) want.push_back(std::string(FfnxOptions::PREFIX) + o.key);
+    std::vector<std::string> keys;
+    for (const SettingsRow &r : settings_rows()) keys.push_back(r.key);
+    for (const std::string &k : want) {
+        if (std::find(keys.begin(), keys.end(), k) == keys.end()) ff7l_test::fail(__FILE__, __LINE__, "no row for " + k);
+    }
+    std::vector<std::string> sorted = keys;
+    std::sort(sorted.begin(), sorted.end());
+    CHECK(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());   // each key once
+    for (const char *k : {"subscriptions", "modcache_size", "modcache_clear", "button_map"}) CHECK_EQ(settings_row(k)->kind, 'a');
+    for (const SettingsRow &r : settings_rows()) {
+        CHECK(r.kind == 't' || r.kind == 'c' || r.kind == 'a');
+        CHECK(r.kind == 'c' ? !r.choices.empty() : r.choices.empty());
+        CHECK(std::strlen(r.title) > 0);
+        const std::string text = lower(std::string(r.section) + " " + r.title + " " + r.detail);
+        std::string all = text;
+        for (auto &c : r.choices) all += " " + lower(c.second);
+        for (const char *banned : {"frame gen", "framegen", "renderer", "vulkan", "opengl", "performance", "second screen",
+                                   "bottom screen", "touch"})
+            if (all.find(banned) != std::string::npos)
+                ff7l_test::fail(__FILE__, __LINE__, std::string(r.key) + " mentions " + banned);
+    }
+    // M4b-R10's aspect choices; :1866's speed steps; :2369's limits; :4614's multipliers; :2269-2291's rumble and start
+    CHECK_EQ(values(*settings_row("aspect")), (std::vector<std::string>{"0", "2", "1"}));
+    CHECK_EQ(labels(*settings_row("aspect")),
+             (std::vector<std::string>{"4:3, original", "16:9 widescreen", "Everything stretched to fill"}));
+    CHECK_EQ(labels(*settings_row("speed_steps")),
+             (std::vector<std::string>{"1\xC3\x97 2\xC3\x97 3\xC3\x97", "1\xC3\x97 1.5\xC3\x97 2\xC3\x97 3\xC3\x97",
+                                       "1.5\xC3\x97 on / off", "2\xC3\x97 on / off"}));
+    CHECK_EQ(values(*settings_row("modcache_limit_mb")), (std::vector<std::string>{"0", "500", "1024", "2048", "4096"}));
+    for (const char *k : {"gil", "exp", "ap"}) CHECK_EQ(values(*settings_row(k)), (std::vector<std::string>{"1", "2", "5", "10"}));
+    CHECK_EQ(labels(*settings_row("rumble")), (std::vector<std::string>{"No rumble", "Light rumble", "Strong rumble"}));
+    CHECK_EQ(values(*settings_row("quickboot")), (std::vector<std::string>{"", "newgame", "continue", "resume"}));
+    CHECK_EQ(labels(*settings_row("quickboot")),
+             (std::vector<std::string>{"Normal", "Straight into a new game", "Continue straight away",
+                                       "Resume the current save-state slot"}));
+    // 120 FPS is offered (M4b-R13), in the Java's order
+    CHECK_EQ(values(*settings_row("fps")), (std::vector<std::string>{"0", "1", "2", "5", "3", "4"}));
+    CHECK_EQ(std::string(labels(*settings_row("fps")).back()), "120 FPS (experimental)");
+}
+
+TEST(settings_value_and_set) {
+    TempDir td;
+    Paths p{td.path()};
+    LauncherSettings s(p.config("launcher.json"));
+    const SettingsRow &fps = *settings_row("fps");
+    CHECK_EQ(settings_value(s, fps), "3");
+    CHECK_EQ(settings_choice_index(s, fps), 4);   // 60 FPS, the default, is fifth
+    settings_set(s, fps, "5");
+    CHECK_EQ(s.get_int("fps"), 5);
+    const SettingsRow &ms = *settings_row("menu_sounds");
+    CHECK_EQ(settings_value(s, ms), "true");
+    settings_set(s, ms, "false");
+    CHECK(!s.get_bool("menu_sounds"));
+    const SettingsRow &qb = *settings_row("quickboot");
+    settings_set(s, qb, "resume");
+    CHECK_EQ(s.get_string("quickboot"), "resume");
+    CHECK_EQ(settings_choice_index(s, qb), 3);
+    // derived until set
+    const SettingsRow &cv = *settings_row("crt_curvature");
+    CHECK_EQ(settings_value(s, cv), "false");
+    s.set_int("crt_style", 3);
+    CHECK_EQ(settings_value(s, cv), "true");
+    settings_set(s, cv, "false");
+    CHECK(s.has("crt_curvature"));
+    CHECK_EQ(settings_value(s, cv), "false");
+    // FfnxOptions: strings; a choice's Default removes the key; a switch shows its default until set
+    const SettingsRow &music = *settings_row("ffnx.external_music_volume");
+    CHECK_EQ(settings_value(s, music), "-1");
+    settings_set(s, music, "50");
+    CHECK_EQ(s.get_string("ffnx.external_music_volume"), "50");
+    CHECK_EQ(std::string(s.ffnx_chosen().at("external_music_volume")), "50");
+    settings_set(s, music, "-1");
+    CHECK(!s.has("ffnx.external_music_volume"));
+    const SettingsRow &mdef = *settings_row("ffnx.mdef_fix");
+    CHECK_EQ(mdef.kind, 't');
+    CHECK_EQ(settings_value(s, mdef), "true");
+    settings_set(s, mdef, "false");
+    CHECK_EQ(s.get_string("ffnx.mdef_fix"), "false");
+    // saved at once by the caller: a reload sees it (M4b-R20)
+    std::string e;
+    CHECK(s.save(&e));
+    LauncherSettings back(p.config("launcher.json"));
+    CHECK(back.load(&e));
+    CHECK_EQ(back.get_int("fps"), 5);
+    CHECK_EQ(back.get_string("ffnx.mdef_fix"), "false");
+}

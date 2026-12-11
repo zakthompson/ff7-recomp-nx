@@ -109,6 +109,9 @@ bool GameInstall::write_ffnx_toml(int fps_limiter, bool turbo, int aspect_ratio,
     set("speedhack_min", turbo ? "2.0" : "1.0");
     set("show_fps", show_fps ? "true" : "false");
     set("crt_filter", crt_filter ? "true" : "false");
+    set("crt_style", std::to_string(crt_style));                         // :480 (#114)
+    set("crt_curvature", crt_curvature ? "true" : "false");              // :481
+    set("crt_vignette", crt_vignette ? "true" : "false");                // :482
     set("show_version", "false");
     set("show_renderer_backend", "false");
     set("enable_steam_achievements", "false");   // NX (M4b-R9): the Java's steamAchievements; Steam sign-in is M6

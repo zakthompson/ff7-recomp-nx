@@ -39,6 +39,10 @@ public:
     bool load(brls::Sound s) override;
     bool play(brls::Sound s, float pitch = 1) override;
     void set_enabled(bool on);   // the menu_sounds setting; off: nothing plays (audren may stay open)
+    // The D-pad's held directions now (Sfx::DIR_* bits, raw and navigation), for the D-pad's error echo (Sfx::dpad_echo):
+    // the launcher passes borealis' controller state; none (the default, and the tests' unless set) plays every error.
+    using DpadProbe = std::function<void(unsigned *raw, unsigned *nav)>;
+    void set_dpad_probe(DpadProbe probe);
     // Stops every voice, audrvUpdate; detaches the mempool, audrvUpdate; removes it (only if both updates succeeded, and
     // Remove said true); drops the voices; audrvClose, audrenExit; only then frees the pool's memory. Safe twice, and safe if audren never opened. After it, play returns false.
     void close();
@@ -54,6 +58,7 @@ private:
     Sfx::Bank &bank_;
     bool enabled_ = true, closed_ = false;
     std::function<long long()> clock_;
+    DpadProbe dpad_;
     std::unique_ptr<Impl> impl_;
     bool known(int id) const;
 };

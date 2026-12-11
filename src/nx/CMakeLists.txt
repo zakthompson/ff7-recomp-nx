@@ -205,9 +205,9 @@ if(FF7NX_GAME)
   endif()
   # The version (FF7NX_VERSION, above) on the files that read it: a new commit recompiles these, not all of FFNx. ff7_savestate.c: a save state's build id
   # (the version and a hash of the NRO's code; a state from another build is refused, M3 Task 6); nx_stub_launcher.c:
-  # the stub launcher's title line
+  # the stub launcher's title line; nx_launcher_brls.cpp: the kit's version on the borealis launcher's Home (ui::start)
   set_property(SOURCE "${FF7_ROOT}/src/ffnx_port/pipeline_cache.cpp" "${FF7_ROOT}/src/host/ff7_savestate.c"
-               "${CMAKE_CURRENT_SOURCE_DIR}/nx_stub_launcher.c" APPEND PROPERTY
+               "${CMAKE_CURRENT_SOURCE_DIR}/nx_stub_launcher.c" "${FF7_ROOT}/src/launcher/nx_launcher_brls.cpp" APPEND PROPERTY
                COMPILE_DEFINITIONS FF7NX_VERSION="${FF7NX_VERSION}")
 
   add_executable(ff7-recomp-nx $<TARGET_OBJECTS:nx_game_main> $<TARGET_OBJECTS:nx_entry> $<TARGET_OBJECTS:nx_thread_detach>)
@@ -227,6 +227,11 @@ if(FF7NX_GAME)
   # (M4b-R2, R30): its curl, minizip and zlib are PL1 libraries the kit pins (make_kit.py PINS)
   target_link_libraries(ff7-recomp-nx PRIVATE ff7_launcher_core)
   if(FF7NX_LAUNCHER STREQUAL "brls")   # the launcher's objects (in nx_game_main) call borealis and SDL3
+    # the launcher's pages (M4b Task 14), before the core they call: nx_launcher_brls.o calls ui::start, they call ff7l::host
+    target_link_libraries(ff7-recomp-nx PRIVATE ff7_launcher_ui)
+    # host::text_input (every launcher text entry, M4b-R32) has no caller until Get mods: kept through --gc-sections by its
+    # root pointer (nx_launcher_brls.cpp), so the ELF check still sees the keyboard's one allowed branch
+    target_link_options(ff7-recomp-nx PRIVATE "LINKER:--require-defined=ff7l_text_input_root")
     ff7nx_add_borealis(ff7-recomp-nx)
   endif()
   # nx_platform.c reaches the game's audio-suspend hooks through weak references, which pull no archive member in:

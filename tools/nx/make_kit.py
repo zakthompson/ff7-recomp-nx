@@ -49,7 +49,9 @@ REQUIRED_RT = ("nx_main.o", "nx_exit.o", "nx_initheap.o", "nx_thread_detach.o", 
 # the launcher's entry (M4b-R2, R30): the build's FF7NX_LAUNCHER, read from the link line. nx_stub_launcher.o is in both
 # modes (the brls build's FF7NX_LAUNCHER_UI=stub control), so the brls entry object decides.
 BRLS_ENTRY, STUB_ENTRY = "nx_launcher_brls.o", "nx_stub_launcher.o"
-REQUIRED_RT_BRLS = (BRLS_ENTRY, "nx_services.o", "libborealis.a", "libSDL3.a", "libfmt.a", "libyogacore.a", "libtinyxml2.a")
+# libff7_launcher_ui.a: the launcher's pages (M4b Task 14), which nx_launcher_brls.o runs
+REQUIRED_RT_BRLS = (BRLS_ENTRY, "nx_services.o", "libff7_launcher_ui.a", "libborealis.a", "libSDL3.a", "libfmt.a", "libyogacore.a",
+                    "libtinyxml2.a")
 # (tweeny is header-only: an INTERFACE target, no archive; the brief named a libtweeny.a that no build makes)
 # TOOLCHAIN (ruling M4a-R12): the files the kit was linked against, devkitPro-relative. libvulkan.a and libz.a are
 # what the link's -lvulkan and -lz resolve to (checked below); libcurl.a is PL1's switch-curl, the TLS route

@@ -42,8 +42,20 @@ std::map<int, std::string> mod_sounds(const std::string &profile, const std::str
 bool decode_ogg(const std::string &file, Pcm &out);
 
 // What borealis asks for, as the game's ids (LM E.1)
-enum class UiSound { FocusChange, Click, Back, ClickError, Other };
-int id_for(UiSound s);   // 1, 1, 4, 3, 0
+// (FocusError: SOUND_FOCUS_ERROR, the highlight's wiggle at the end of a list; ClickError: SOUND_CLICK_ERROR, a button
+// with no action or blocked input)
+enum class UiSound { FocusChange, Click, Back, ClickError, Other, FocusError };
+int id_for(UiSound s);   // 1, 1, 4, 3, 0, 3
+
+// D-pad directions as bits (borealis' BUTTON_UP, BUTTON_RIGHT, BUTTON_DOWN, BUTTON_LEFT order)
+constexpr unsigned DIR_UP = 1, DIR_RIGHT = 2, DIR_DOWN = 4, DIR_LEFT = 8;
+// One D-pad press is two borealis buttons: the raw direction (BUTTON_DOWN) and its navigation twin (BUTTON_NAV_DOWN), both
+// set by the input manager in the same frame. The raw one has no action, so Application::onControllerButtonPressed plays
+// SOUND_CLICK_ERROR for it, just before the twin's navigate() plays the focus sound: the console heard the cursor chime AND
+// the error for every D-pad step (touch, which has no raw button, only the chime). True for that error: a ClickError while
+// a raw direction and its twin are both down (never a FocusError: the end of a list stays audible). raw and nav are the
+// DIR_* bits held in the frame being handled.
+bool dpad_echo(UiSound s, unsigned raw, unsigned nav);
 
 // The loaded set.
 class Bank {

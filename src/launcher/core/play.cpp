@@ -1,0 +1,138 @@
+// play.cpp: see play.hpp. The Java's line numbers are LauncherActivity.java's (upstream 5e7234a) unless named.
+#include "play.hpp"
+
+#include "cache_refresh.hpp"
+#include "env_file.hpp"
+#include "game_install.hpp"
+#include "log.hpp"
+
+namespace ff7l::Play {
+
+namespace {
+void (*g_trace)(const char *) = nullptr;   // tests only (set_trace_for_tests); a plain pointer, no destructor
+void step(const char *name) {
+    if (g_trace) g_trace(name);
+}
+}  // namespace
+
+void set_trace_for_tests(void (*trace)(const char *)) { g_trace = trace; }
+
+const std::vector<int> &fps_modes() {
+    static const std::vector<int> *modes = new std::vector<int>{0, 1, 2, 5, 3, 4};   // :1794 (5: 60 FPS, battles at 30)
+    return *modes;
+}
+
+std::string fps_name(int mode) {   // :2470-2479
+    switch (mode) {
+    case 0: return "Original";
+    case 1: return "Original, fixed";
+    case 2: return "30 FPS battles";
+    case 4: return "120 FPS (experimental)";   // offered on Switch 2 (M4b-R13)
+    case 5: return "60 FPS, battles at 30";
+    default: return "60 FPS";
+    }
+}
+
+std::string fps_detail(int mode) {   // :2481-2490
+    switch (mode) {
+    case 0: return "As shipped";
+    case 1: return "As shipped, smoother pacing";
+    case 2: return "Battles at 30, the rest as shipped";
+    case 4: return "Field at 120; world map and battles at 60";
+    case 5: return "Everything at 60 but battles, for devices that slow down in battle";
+    default: return "Everything at 60";
+    }
+}
+
+// boosterSpeed10 (:3600) and boosterSpeed (:3594): speed10 when it is one of the four, else the older "speed" int or
+// "turbo" switch times ten. NX has no first-run import (design 6.3a), so a launcher.json holds those only if written by hand.
+int speed10(const LauncherSettings &s) {
+    const int t = s.get_int("speed10");
+    if (t == 10 || t == 15 || t == 20 || t == 30) return t;
+    const int speed = s.has("speed") ? s.get_int("speed") : (s.get_bool("turbo") ? 2 : 1);
+    return speed * 10;
+}
+
+std::string speed_text(int tenths) {   // speedText
+    return tenths % 10 == 0 ? std::to_string(tenths / 10) : std::to_string(tenths / 10) + "." + std::to_string(tenths % 10);
+}
+
+bool turbo(const LauncherSettings &s) { return speed10(s) / 10 > 1; }   // boosterSpeed() > 1 (play(): :3455)
+
+bool crt_curvature(const LauncherSettings &s) {   // :3505-3509
+    if (s.has("crt_curvature")) return s.get_bool("crt_curvature");
+    const int st = s.get_int("crt_style");
+    return st == 1 || st == 3;
+}
+
+bool crt_vignette(const LauncherSettings &s) {   // :3512-3515
+    if (s.has("crt_vignette")) return s.get_bool("crt_vignette");
+    return s.get_int("crt_style") == 0;
+}
+
+int aspect(const LauncherSettings &s) {   // M4b-R10; play(): aspect == 3 ? 2 : aspect (:3455)
+    const int a = s.get_int("aspect");
+    return a == 3 ? 2 : a;
+}
+
+// play() (:3415-3466), the background part, in its order. Departures: (1) the cache refresh runs first, before every write
+// (the plan's order for Task 14: the refresh reads only the mods' files and the settings, so no write depends on it); (2)
+// what the Java leaves to GameActivity or to the per-device code is written here too, last: config/env.txt (M4b-R11) and
+// config/buttons.txt (M4b-R12); (3) the frame rate is the setting itself: playFps's 120 FPS check is Android's screen
+// question, and Switch 2 can show 120 (M4b-R13, FF7NX_120HZ=0 in env.txt is the engine's off switch).
+bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
+                        const std::string &kit_version, std::string *err) {
+    step("load");
+    lib.load();
+    GameInstall install(p);
+    install.game_language = s.get_int("game_language");
+    lib.language = "en";
+    for (const Language &l : kLanguages)
+        if (l.code == install.game_language && install.has_language(l.code)) lib.language = l.dir;
+    step("refresh");
+    CacheRefresh::refresh(p, s, lib, kit_version);   // #106
+    step("profile");
+    if (!lib.save(err)) return false;
+    const int fps = s.get_int("fps");
+    install.crt_filter = s.get_bool("crt_filter");
+    install.crt_style = s.get_int("crt_style");
+    install.crt_curvature = crt_curvature(s);
+    install.crt_vignette = crt_vignette(s);
+    install.analog_controls = s.get_bool("analog_controls");
+    install.resolution_scale = s.get_int("resolution");
+    install.ffnx_options = s.ffnx_chosen();
+    install.ffnx_extra = s.ffnx_extra();
+    step("ffnx_toml");
+    if (!install.write_ffnx_toml(fps == 5 ? 3 : fps, turbo(s), aspect(s), s.get_bool("show_fps"), lib.mods, SCALE_CAP, err))
+        return false;
+    step("modcache");
+    if (!install.write_mod_cache_limit(s.get_int("modcache_limit_mb"), err)) return false;   // #75
+    step("quickboot");
+    if (!install.write_quickboot(!quickboot_override.empty() ? quickboot_override : s.get_string("quickboot"), err))
+        return false;
+    step("boosters");
+    Boosters b;
+    b.speed = speed_text(speed10(s));
+    b.speed_steps = s.get_int("speed_steps");
+    b.no_encounters = s.get_bool("no_encounters");
+    b.battle_plus = s.get_bool("battle_plus");
+    b.frameskip = s.get_bool("frameskip");   // NX (M4b-R8): the Java's perf != 2
+    b.save_anywhere = s.get_bool("save_anywhere");
+    b.gil = s.get_int("gil");
+    b.exp = s.get_int("exp");
+    b.ap = s.get_int("ap");
+    b.autofire = s.get_bool("autofire");
+    b.rumble = s.get_int("rumble");
+    b.always_run = s.get_bool("always_run");
+    if (!install.write_boosters(b, err)) return false;
+    step("env");
+    if (!write_launcher_env(p, fps, s.get_string("pad_layout") == "xbox", err)) return false;
+    step("buttons");
+    if (!write_button_map(p, s.get_string("button_map"), err)) return false;
+    log("launcher: Play: engine files written (fps %d, speed %s, language %s, %d mod(s) on, quickboot '%s')", fps,
+        b.speed.c_str(), lib.language.c_str(), lib.enabled_count(),
+        (!quickboot_override.empty() ? quickboot_override : s.get_string("quickboot")).c_str());
+    return true;
+}
+
+}  // namespace ff7l::Play

@@ -68,7 +68,7 @@ case "$MODE" in
     cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
       -DFF7NX_GAME=ON -DFF7_BGFX_RENDERERS=nx -DFF7_AUDIO_OUT=audren -DFF7NX_ICON="$ICON" -DFF7NX_LAUNCHER="$LAUNCHER"
     UI=()
-    [ "$LAUNCHER" = brls ] && UI=(borealis SDL3-static)
+    [ "$LAUNCHER" = brls ] && UI=(borealis SDL3-static ff7_launcher_ui)
     # the libraries the ELF links first (-k 0: every failing file), then the link alone, timed
     cmake --build "$OUT" --target ff7_core ffnx nx_game_platform nx_platform nx_entry nx_game_main bgfx ${UI[@]+"${UI[@]}"} -- -k 0 \
       || { echo "error: the game build failed" >&2; exit 1; }

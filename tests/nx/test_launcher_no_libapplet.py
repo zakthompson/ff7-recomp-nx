@@ -9,7 +9,9 @@ console's control arm. Fix B pumps the queued applet messages in finish(), befor
 
 Source checks (pytest, tools/nx_check.sh):
   - the launcher's sources name the system keyboard in one place only: nx_launcher_brls.cpp's system_keyboard()
-    (getImeManager), called once, in the Type row's branch after `if (!g_ab.kbd_system) return type_with_keyboard(...)`;
+    (getImeManager), called once, in ff7l::host::text_input (every launcher text entry, M4b Task 14) after
+    `if (!g_ab.kbd_system) return text_with_keyboard(...)`; text_input is kept through --gc-sections (its link root,
+    ff7l_text_input_root, and --require-defined);
     no other launcher source calls swkbd*, libapplet*, appletCreateLibraryApplet, openForText or getImeManager;
   - the in-app keyboard is the default (FF7NX_L_KBD=system the only way to the keyboard), the gate's and the drain's switches
     are there (FF7NX_L_SETTLE_MS default 0 since round 8, FF7NX_L_DRAIN=0);
@@ -18,7 +20,7 @@ Source checks (pytest, tools/nx_check.sh):
 
 ELF checks (tools/nx/build_switch2.sh, on the linked game NRO, with its link map beside it):
   python3 -I tests/nx/test_launcher_no_libapplet.py <elf> [<map>]
-  - no function from a launcher object (src/launcher/*, libff7_launcher_core.a) calls swkbdShow, swkbdCreate,
+  - no function from a launcher object (src/launcher/*, libff7_launcher_core.a, libff7_launcher_ui.a) calls swkbdShow, swkbdCreate,
     swkbdInline*, appletCreateLibraryApplet, libappletLaunch, libappletStart, SwitchImeManager::openForText or
     Application::getImeManager, except getImeManager in (anonymous namespace)::system_keyboard();
   - following direct calls (BL and B; linker veneers resolved) from every launcher function but system_keyboard(), no
@@ -89,9 +91,15 @@ def test_only_system_keyboard_names_the_ime():
 
 def test_system_keyboard_only_behind_the_switch():
     code = strip_comments(BRLS.read_text())
-    lam = squash(body_of(code, code.index('auto* type = view<brls::DetailCell>(this, "spike/type");')))
-    gate = "if (!g_ab.kbd_system) return type_with_keyboard(type);"
-    assert lam.startswith(gate), f"the Type row must take the in-app keyboard unless FF7NX_L_KBD=system: {lam[:120]}"
+    head = "void text_input(const std::string& title, const std::string& initial, size_t max_len,"
+    lam = squash(body_of(code, code.index(head)))
+    gate = "if (!g_ab.kbd_system) return text_with_keyboard(title, initial, max_len, std::move(on_ok));"
+    assert lam.startswith(gate), f"text entry must take the in-app keyboard unless FF7NX_L_KBD=system: {lam[:120]}"
+    assert "= &ff7l::host::text_input;" in code, "text_input's link root (ff7l_text_input_root) must point at it"
+    cm = (ROOT / "src/nx/CMakeLists.txt").read_text()
+    assert '"LINKER:--require-defined=ff7l_text_input_root"' in cm, \
+        "text_input must stay in the NRO with no caller yet, or the ELF check would not see the keyboard branch"
+    assert squash(code).count("return text_with_keyboard(") == 1, "one way to the in-app keyboard: text_input's"
     assert lam.index(gate) < lam.index("system_keyboard()->openForText("), "the keyboard only past the switch"
     assert re.search(r"bool kbd_system = false;", code), "the in-app keyboard must be the default"
     rd = squash(body_of(code, code.index("void read_round7(LauncherAB& ab)")))
@@ -125,9 +133,21 @@ def test_no_other_launcher_source_shows_a_library_applet():
 
 def test_play_gate_and_drain():
     code = strip_comments(BRLS.read_text())
-    click = squash(body_of(code, code.index('g_play_row->registerClickAction([](brls::View*) {')))
-    i_gate, i_safe = click.find("if (!play_gate_go()) return true;"), click.find("if (play_is_safe()) choose(NX_NEXT_PLAY);")
-    assert -1 < i_gate < i_safe, f"Play must pass the settle gate before the fail-safe: {click}"
+    # Play (M4b Task 14): ui/app.cpp's play() asks the host's gate (play_gate_go) before anything, write_and_commit
+    # writes the engine files, then the host's commit runs the fail-safe and only then chooses Play
+    assert squash(body_of(code, code.index("bool play_gate()\n{"))) == "return play_gate_go();"
+    assert squash(body_of(code, code.index("void play_commit()\n{"))) == "if (play_is_safe()) choose(NX_NEXT_PLAY);"
+    app = strip_comments((ROOT / "src/launcher/ui/app.cpp").read_text())
+    play = squash(body_of(app, app.index("void play(const std::string &quickboot_override) {")))
+    i_miss, i_gate, i_write = (play.find("nx_first_missing("), play.find("if (!host::play_gate()) return;"),
+                               play.find("write_and_commit(quickboot_override);"))
+    assert -1 < i_miss < i_gate < i_write, f"Play: the missing-file check, the settle gate, then the files: {play}"
+    wc = squash(body_of(app, app.index("void write_and_commit(const std::string &override_) {")))
+    i_files, i_commit = wc.find("Play::write_engine_files("), wc.find("host::play_commit();")
+    assert -1 < i_files < i_commit and wc.count("host::play_commit()") == 1, \
+        f"the fail-safe and the choice come after the engine files are written: {wc}"
+    assert "if (!*ok) {" in wc and wc.index("if (!*ok) {") < i_commit, "a failed write never relaunches"
+    assert len(re.findall(r"\bhost::play_commit\(", squash(app))) == 1, "one way to Play"
     gate = squash(body_of(code, code.index("nx_settle play_settle_now(unsigned* left)")))
     assert "nx_play_settle(" in gate and "g_swkbd_open ? 1 : 0, g_ab.settle_ms, left)" in gate
     fin = squash(body_of(code, code.index("nx_next finish(const LauncherAB& ab, nx_next next)")))
@@ -177,7 +197,7 @@ ATEXIT_ROOTS = ("release_at_exit", "heap_restore_at_exit", "nx_log_close", "ff7_
                 "nx_exit_before_release", "nx_exit_decide_at_log_close")
 STOP = re.compile(r"(^_Unwind_|^__cxa_(throw|rethrow|bad_|pure_virtual|deleted_virtual|call_unexpected)"
                   r"|^_ZSt\d+__throw_|^_ZSt9terminatev$|^_ZN10__cxxabiv1|^__assert_func$|^__stack_chk_fail$)")
-LAUNCHER_OBJ = re.compile(r"(/src/launcher/|libff7_launcher_core\.a\()")
+LAUNCHER_OBJ = re.compile(r"(/src/launcher/|libff7_launcher_core\.a\(|libff7_launcher_ui\.a\()")
 
 
 def die(msg):
@@ -290,7 +310,8 @@ def check_elf(elf, map_path):
 
     ranges = launcher_ranges(map_path)
     if not ranges:
-        die(f"{map_path}: no .text section from a launcher object (src/launcher, libff7_launcher_core.a)")
+        die(f"{map_path}: no .text section from a launcher object (src/launcher, libff7_launcher_core.a, "
+            "libff7_launcher_ui.a)")
     launcher = {}   # function start -> object
     for addr, size, obj in ranges:
         i = bisect.bisect_left(starts, addr)

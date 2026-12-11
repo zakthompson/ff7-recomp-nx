@@ -30,8 +30,9 @@ Sfx::UiSound ui_sound(Sound s) {
     case brls::SOUND_BACK:
         return Sfx::UiSound::Back;
     case brls::SOUND_CLICK_ERROR:
-    case brls::SOUND_FOCUS_ERROR:
         return Sfx::UiSound::ClickError;
+    case brls::SOUND_FOCUS_ERROR:
+        return Sfx::UiSound::FocusError;
     default:
         return Sfx::UiSound::Other;
     }
@@ -286,6 +287,7 @@ NxAudioPlayer::~NxAudioPlayer() = default;   // Impl has no destructor logic: cl
 
 void NxAudioPlayer::set_clock_for_tests(std::function<long long()> now) { clock_ = now ? std::move(now) : steady_ms; }
 void NxAudioPlayer::set_enabled(bool on) { enabled_ = on; }
+void NxAudioPlayer::set_dpad_probe(DpadProbe probe) { dpad_ = std::move(probe); }
 
 bool NxAudioPlayer::known(int id) const { return id > 0 && bank_.ready() && bank_.get(id) != nullptr; }
 
@@ -298,6 +300,13 @@ bool NxAudioPlayer::load(Sound s) {
 bool NxAudioPlayer::play(Sound s, float pitch) {
     const int id = Sfx::id_for(ui_sound(s));
     if (closed_ || !enabled_ || !known(id)) return false;
+    // A D-pad step's raw-button error is not an error (Sfx::dpad_echo). No toggle: a fix; the focus sound still plays,
+    // and a real error (the end of a list, a blocked or unused button) is not a D-pad echo.
+    if (dpad_ && ui_sound(s) == Sfx::UiSound::ClickError) {
+        unsigned raw = 0, nav = 0;
+        dpad_(&raw, &nav);
+        if (Sfx::dpad_echo(ui_sound(s), raw, nav)) return false;
+    }
     if (!bank_.allow(id, clock_())) return false;
     if (!ensure_open(*impl_, bank_)) return false;
     (void)pitch;   // M2: always 1.0

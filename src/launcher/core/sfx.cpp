@@ -189,9 +189,12 @@ int id_for(UiSound s) {
     case UiSound::Click: return OK;
     case UiSound::Back: return CANCEL;
     case UiSound::ClickError: return ERROR;
+    case UiSound::FocusError: return ERROR;
     default: return 0;
     }
 }
+
+bool dpad_echo(UiSound s, unsigned raw, unsigned nav) { return s == UiSound::ClickError && (raw & nav & 15u) != 0; }
 
 void Bank::load(const ff7l::Paths &p, const std::string &profile) {
     const long long stamp = profile.empty() ? -1 : ff7l::mtime_ms(profile);
