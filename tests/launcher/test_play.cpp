@@ -58,7 +58,7 @@ TEST(play_writes_every_file) {
     CHECK(has(f.toml(), "renderer_backend = 5"));
     CHECK_EQ(slurp(f.p.at("boosters.txt")),
              "speed=1\nspeedsteps=0\nencounters=on\nbattle=off\nframeskip=on\nsaveanywhere=off\ngil=1\nexp=1\nap=1\n"
-             "autofire=off\nrumble=0\nalwaysrun=off\n");
+             "autofire=off\nrumble=0\nalwaysrun=off\ncatchup=on\n");
     CHECK_EQ(slurp(f.p.at("modcache.txt")), "limit_mb=0\n");
     const std::string env = slurp(f.p.config("env.txt"));
     CHECK(has(env, "FF7_BATTLE30=0\n"));
@@ -175,6 +175,20 @@ TEST(play_crt_derived) {
     CHECK(has(f.toml(), "crt_curvature = true\n"));
 }
 
+// upstream 2.0.26 (#124) and 2.0.37 (#132): play() passes prefs "catch_up" (default true) to writeBoosters and
+// "sharpen" (default 0) to GameInstall.sharpen (LauncherActivity.java:3668, :3690, c8202c6)
+TEST(play_catch_up_and_sharpen) {
+    Fx f;
+    CHECK(f.play());
+    CHECK(has(slurp(f.p.at("boosters.txt")), "\ncatchup=on\n"));
+    CHECK(has(f.toml(), "\nsharpen = 0\n"));
+    f.s.set_bool("catch_up", false);
+    f.s.set_int("sharpen", 4);
+    CHECK(f.play());
+    CHECK(has(slurp(f.p.at("boosters.txt")), "\ncatchup=off\n"));
+    CHECK(has(f.toml(), "\nsharpen = 4\n"));
+}
+
 static std::vector<std::string> g_steps;
 static void record(const char *step) { g_steps.push_back(step); }
 
@@ -229,7 +243,7 @@ TEST(settings_rows_cover_design) {
         "gil", "exp", "ap", "frameskip", "autofire", "always_run", "rumble", "aspect", "show_fps", "resolution",
         "crt_filter", "crt_style", "crt_curvature", "crt_vignette", "pad_layout", "button_map", "analog_controls",
         "quickboot", "modcache_limit_mb", "cache_refresh", "modcache_clear_on_close", "subscriptions", "modcache_size",
-        "modcache_clear"};
+        "modcache_clear", "catch_up", "sharpen"};
     for (const auto *t : {&FfnxOptions::sound(), &FfnxOptions::game()})
         for (const FfnxOptions::Row &o : *t) want.push_back(std::string(FfnxOptions::PREFIX) + o.key);
     std::vector<std::string> keys;
@@ -267,6 +281,27 @@ TEST(settings_rows_cover_design) {
     CHECK_EQ(labels(*settings_row("quickboot")),
              (std::vector<std::string>{"Normal", "Straight into a new game", "Continue straight away",
                                        "Resume the current save-state slot"}));
+    // upstream 2.0.26 (#124): LauncherActivity.java:1885-1892 (c8202c6), a switch in Frame rate after the frame rate
+    const SettingsRow &cu = *settings_row("catch_up");
+    CHECK_EQ(cu.kind, 't');
+    CHECK_EQ(std::string(cu.section), "Frame rate");
+    CHECK_EQ(std::string(cu.title), "Skip frames to keep normal speed");
+    CHECK_EQ(std::string(cu.detail), "When the device can't draw every frame, some are left undrawn so the game keeps its "
+                                     "speed. Off: every frame is drawn, and heavy scenes play slower.");
+    CHECK_EQ(&cu - &settings_rows()[0], settings_row("fps") - &settings_rows()[0] + 1);
+    // upstream 2.0.37 (#132): LauncherActivity.java:2034-2052 (c8202c6), a 0..10 SeekBar shown "off" or 10% steps,
+    // in Display after the resolution and before the CRT filter
+    const SettingsRow &sh = *settings_row("sharpen");
+    CHECK_EQ(sh.kind, 'c');
+    CHECK_EQ(std::string(sh.section), "Display");
+    CHECK_EQ(std::string(sh.title), "Sharpen");
+    CHECK_EQ(std::string(sh.detail), "Makes small details crisper, with hardly any work for the device. The TV, Sharp "
+                                     "monitor and Soft TV styles below don't use it");
+    CHECK_EQ(values(sh), (std::vector<std::string>{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}));
+    CHECK_EQ(labels(sh), (std::vector<std::string>{"off", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%",
+                                                   "90%", "100%"}));
+    CHECK_EQ(&sh - &settings_rows()[0], settings_row("resolution") - &settings_rows()[0] + 1);
+    CHECK_EQ(settings_row("crt_filter") - &settings_rows()[0], &sh - &settings_rows()[0] + 1);
     // 120 FPS is offered (M4b-R13), in the Java's order
     CHECK_EQ(values(*settings_row("fps")), (std::vector<std::string>{"0", "1", "2", "5", "3", "4"}));
     CHECK_EQ(std::string(labels(*settings_row("fps")).back()), "120 FPS (experimental)");

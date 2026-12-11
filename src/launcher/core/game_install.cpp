@@ -110,6 +110,7 @@ bool GameInstall::write_ffnx_toml(int fps_limiter, bool turbo, int aspect_ratio,
     set("show_fps", show_fps ? "true" : "false");
     set("crt_filter", crt_filter ? "true" : "false");
     set("crt_style", std::to_string(crt_style));                         // :480 (#114)
+    set("sharpen", std::to_string(sharpen));                             // :552 (upstream c8202c6, #132)
     set("crt_curvature", crt_curvature ? "true" : "false");              // :481
     set("crt_vignette", crt_vignette ? "true" : "false");                // :482
     set("show_version", "false");
@@ -181,7 +182,8 @@ bool GameInstall::write_boosters(const Boosters &b, std::string *err) {   // :56
                     (b.frameskip ? "on" : "off") + "\nsaveanywhere=" + (b.save_anywhere ? "on" : "off") + "\ngil=" +
                     std::to_string(b.gil) + "\nexp=" + std::to_string(b.exp) + "\nap=" + std::to_string(b.ap) + "\nautofire=" +
                     (b.autofire ? "on" : "off") + "\nrumble=" + std::to_string(b.rumble) + "\nalwaysrun=" +
-                    (b.always_run ? "on" : "off") + "\n";
+                    (b.always_run ? "on" : "off") + "\ncatchup=" +
+                    (b.catch_up ? "on" : "off") + "\n";   // :642 (upstream c8202c6, #124)
     return write_atomic(paths_.at("boosters.txt"), s, err);
 }
 

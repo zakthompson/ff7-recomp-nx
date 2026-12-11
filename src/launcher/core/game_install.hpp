@@ -18,6 +18,7 @@ struct Boosters {   // writeBoosters' arguments (GameInstall.java:560)
     bool autofire = false;
     int rumble = 0;
     bool always_run = false;
+    bool catch_up = true;   // GameInstall.java:633, :642 (upstream c8202c6, #124): catchup=; LauncherActivity.java:3690
 };
 
 struct Language { int code; const char *name; const char *dir; };   // GameInstall.java:395
@@ -29,6 +30,7 @@ public:
     int game_language = 1;   // FFNx game_language (1 English, 2 French, 3 German, 4 Spanish)
     bool crt_filter = false;
     int crt_style = 0;
+    int sharpen = 0;   // GameInstall.java:456 (upstream c8202c6, #132): 0 off .. 10 (FFNx sharpen, an FF7Recomp edit)
     bool crt_curvature = false, crt_vignette = false, analog_controls = false;
     int resolution_scale = 0;   // 1-4 times the original, 0 automatic
     std::map<std::string, std::string> ffnx_options;   // FfnxOptions.chosen: key -> value

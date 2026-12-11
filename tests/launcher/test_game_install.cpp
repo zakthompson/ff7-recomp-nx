@@ -77,10 +77,17 @@ TEST(ffnx_toml_golden) {
              "renderer_backend = 5\nff7_fps_limiter = 3\nshow_fps = true\naspect_ratio = 2\n"
              "internal_resolution_scale = 2\nexternal_audio_sample_rate = 48000\n"
              "\nfullscreen = true\n\nspeedhack_min = 1.0\n\ncrt_filter = false\n"
-             "\ncrt_style = 0\n\ncrt_curvature = false\n\ncrt_vignette = false\n"   // GameInstall.java:480-482
+             "\ncrt_style = 0\n\nsharpen = 0\n\ncrt_curvature = false\n\ncrt_vignette = false\n"   // GameInstall.java:551-554 (c8202c6)
              "\nshow_version = false\n"
              "\nshow_renderer_backend = false\n\nenable_steam_achievements = false\n\ntrace_achievement = false\n"
              "\ngame_language = 1\n\nenable_uncrop = true\n");
+}
+
+TEST(ffnx_toml_sharpen) {   // upstream 2.0.37 (#132): GameInstall.java:456, :552 (c8202c6)
+    Fx f;
+    f.gi.sharpen = 7;
+    CHECK(f.write(3, false, 2, true, {}, 2));
+    CHECK(f.toml().find("\ncrt_style = 0\n\nsharpen = 7\n\ncrt_curvature = false\n") != std::string::npos);
 }
 
 TEST(ffnx_toml_language_present) {
@@ -251,13 +258,16 @@ TEST(boosters_exact) {
     std::string e;
     CHECK(gi.write_boosters(Boosters{}, &e));
     CHECK_EQ(slurp(p.at("boosters.txt")),
-             "speed=1\nspeedsteps=0\nencounters=on\nbattle=off\nframeskip=on\nsaveanywhere=off\ngil=1\nexp=1\nap=1\nautofire=off\nrumble=0\nalwaysrun=off\n");
+             "speed=1\nspeedsteps=0\nencounters=on\nbattle=off\nframeskip=on\nsaveanywhere=off\ngil=1\nexp=1\nap=1\nautofire=off\nrumble=0\nalwaysrun=off\n"
+             "catchup=on\n");   // GameInstall.java:642 (c8202c6, #124): catchUp defaults to true (LauncherActivity.java:3690)
     Boosters b;
     b.speed = "2.5"; b.speed_steps = 3; b.no_encounters = true; b.battle_plus = true; b.frameskip = false;
     b.save_anywhere = true; b.gil = 4; b.exp = 8; b.ap = 2; b.autofire = true; b.rumble = 2; b.always_run = true;
+    b.catch_up = false;
     CHECK(gi.write_boosters(b, &e));
     CHECK_EQ(slurp(p.at("boosters.txt")),
-             "speed=2.5\nspeedsteps=3\nencounters=off\nbattle=on\nframeskip=off\nsaveanywhere=on\ngil=4\nexp=8\nap=2\nautofire=on\nrumble=2\nalwaysrun=on\n");
+             "speed=2.5\nspeedsteps=3\nencounters=off\nbattle=on\nframeskip=off\nsaveanywhere=on\ngil=4\nexp=8\nap=2\nautofire=on\nrumble=2\nalwaysrun=on\n"
+             "catchup=off\n");
 }
 
 TEST(modcache_limit_exact) {

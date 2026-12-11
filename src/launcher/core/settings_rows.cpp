@@ -5,6 +5,8 @@
 // "Automatic" says what it does on NX (the Java's "As Performance sets it": NX has no Performance setting, its cap is
 // 2, M4b-R9); the boosters' in-game hint (bottom-screen buttons) is cut to its first sentence. NX-only rows (no Java):
 // frameskip (the Java's Performance "Balanced" sentence on it, M4b-R8) and pad_layout (env.txt's FF7NX_PAD_LAYOUT).
+// Sharpen (upstream 2.0.37, #132, c8202c6 :2040): the Java's "Works with Vulkan and OpenGL ES; the TV, ..." loses its
+// renderer clause (design §3), so its second sentence starts "The TV, ...". catch_up and sharpen cite c8202c6's lines.
 // A choice shows its name only (a SelectorCell); the Java's per-choice second lines are not shown.
 #include "settings_rows.hpp"
 
@@ -45,6 +47,9 @@ std::vector<SettingsRow> *build() {
     Choices fps;   // :1794-1795, fpsName
     for (int m : Play::fps_modes()) fps.emplace_back(std::to_string(m), Play::fps_name(m));
     r->push_back({"Frame rate", "fps", "Frame rate", "", 'c', fps});
+    r->push_back({"Frame rate", "catch_up", "Skip frames to keep normal speed",   // upstream c8202c6 :1885-1892 (#124)
+                  "When the device can't draw every frame, some are left undrawn so the game keeps its speed. Off: every "
+                  "frame is drawn, and heavy scenes play slower.", 't', {}});
     Choices speed;   // :1852
     for (int t : {10, 15, 20, 30}) speed.emplace_back(std::to_string(t), Play::speed_text(t) + "\xC3\x97 speed");
     r->push_back({"Game boosters", "speed10", "Speed", "How the game starts.", 'c', speed});
@@ -70,6 +75,12 @@ std::vector<SettingsRow> *build() {
                   "sharper (supersampling), but the GPU works harder: 4\xC3\x97 draws about 3 times the pixels of a 1080p "
                   "screen.", 'c',
                   ints({{0, "Automatic (recommended)"}, {1, "Original"}, {2, "2\xC3\x97"}, {3, "3\xC3\x97"}, {4, "4\xC3\x97"}})});
+    Choices sharpen;   // upstream c8202c6 :2034-2052 (#132): a 0..10 SeekBar, "off" or progress * 10 + "%"
+    sharpen.emplace_back("0", "off");
+    for (int v = 1; v <= 10; v++) sharpen.emplace_back(std::to_string(v), std::to_string(v * 10) + "%");
+    r->push_back({"Display", "sharpen", "Sharpen",
+                  "Makes small details crisper, with hardly any work for the device. The TV, Sharp monitor and Soft TV "
+                  "styles below don't use it", 'c', sharpen});
     r->push_back({"Display", "crt_filter", "CRT filter", "Scanlines and a phosphor mask, like an old TV", 't', {}});
     r->push_back({"Display", "crt_style", "CRT style", "", 'c',   // #114
                   ints({{0, "Classic"}, {1, "TV"}, {2, "Sharp monitor"}, {3, "Soft TV"}})});

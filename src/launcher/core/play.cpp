@@ -96,6 +96,7 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     const int fps = s.get_int("fps");
     install.crt_filter = s.get_bool("crt_filter");
     install.crt_style = s.get_int("crt_style");
+    install.sharpen = s.get_int("sharpen");   // :3668 (upstream c8202c6, #132)
     install.crt_curvature = crt_curvature(s);
     install.crt_vignette = crt_vignette(s);
     install.analog_controls = s.get_bool("analog_controls");
@@ -124,6 +125,7 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     b.autofire = s.get_bool("autofire");
     b.rumble = s.get_int("rumble");
     b.always_run = s.get_bool("always_run");
+    b.catch_up = s.get_bool("catch_up");   // :3690 (upstream c8202c6, #124)
     if (!install.write_boosters(b, err)) return false;
     step("env");
     if (!write_launcher_env(p, fps, s.get_string("pad_layout") == "xbox", err)) return false;

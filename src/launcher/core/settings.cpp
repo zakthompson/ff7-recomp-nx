@@ -41,6 +41,8 @@ const SettingDefault kSettingDefaults[] = {
     {"modcache_clear_on_close", 'b', 0, "", "LauncherActivity.java:2457"},
     {"button_map", 's', 0, "", "ButtonMap.java:17"},
     {"frameskip", 'b', 1, "", "NX (M4b-R8)"},
+    {"catch_up", 'b', 1, "", "LauncherActivity.java:1890 (upstream c8202c6, #124)"},
+    {"sharpen", 'i', 0, "", "LauncherActivity.java:2038 (upstream c8202c6, #132)"},
     {"pad_layout", 's', 0, "nintendo", "NX"},
     {"catalog_view", 's', 0, "all", "NX (UI state)"},
 };
