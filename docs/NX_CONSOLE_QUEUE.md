@@ -12,6 +12,26 @@ build covers it).
 
 ## Open
 
+**Q-M4b-3 is closed as worked around (2026-12-10, M4b round 9).** The in-app keyboard (`ff7l::open_text_keyboard`,
+M4b-R21) removes the trigger: no library applet, no focus loss, and the launcher was clean without one (16/16 and 8/8).
+HOME-then-next-load remains a known issue (try 6 and try 7 data; LunaNX reproduces it, so it is not our code). The Q-M4b-3
+entries below stay as the record; do not run them. The one new check is Q-M4b-5, below.
+
+### Q-M4b-5: the in-app keyboard (round 9, build/try8), BATCHED with the next console round (Tasks 14-16), not run on its own
+
+Status: **open**, queued 2026-12-10. Build: the Task 14-16 round's NRO (build/try8 is the round 9 record build).
+1. From hbmenu start FF7 Recomp NX (no env.txt, so `FF7NX_L_KBD=onscreen`). Choose "Type": the keyboard page opens.
+2. With the D-pad type a name (say `Cloud`), using Shift (Y, or the key) for the capital: Shift is one-shot, so only
+   the next character is capital. Use X (or the Space key) for a space, B for Backspace.
+3. Again with touch only: tap keys, tap Shift, tap Del, tap OK. The row shows the text.
+4. Reopen "Type": it starts with the text. Press B until empty, then B once more: the page closes and the row is unchanged.
+5. Reach 32 characters: further keys do nothing. Then OK with `+`.
+6. Play three times (Quit to hbmenu is not needed; Play returns through the game's exit as before). Expect 0 crashes
+   and no focus loss logged (`nx.log` focus timeline shows no change but the start).
+Expect in nx.log: `nx: launcher: keyboard opened (Type, onscreen, max 32): no library applet`, then
+`nx: launcher: keyboard done (<n> chars, onscreen)` for each OK (none for a B cancel), and `FF7NX_L_KBD=onscreen` in the
+A/B line. No `library applet: the system keyboard` line.
+
 ### Q-M4b-3 try 7: launcher -> Play with the focus handling mode fixed (round 8), arms F, C (G optional)
 
 Status: **not uploaded, awaiting controller** (M4b Task 2 fix round 8, 2026-12-06). Nothing goes to the card until the
@@ -440,6 +460,7 @@ Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower 
 
 ## Done
 
+- Q-M4b-3 (2026-12-10): worked around, not fixed. The in-app keyboard (round 9) removes the keyboard trigger; HOME-then-next-load remains a known issue (try 6/7 data, LunaNX reproduces). Entries above kept for the data.
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".
 - M3 console pass (2026-12-03, Switch 2, builds 1-3: v2.0.10-110-g326b23e, v2.0.10-122-gb66bca1, v2.0.10-123-gc236667). Summary in NX_NOTES "M3"; the full console results are in the SDD folder.
 - Q-M3-1 (2026-12-03, build 1 v2.0.10-110-g326b23e): passed. Bring-up 50 PASS / 0 FAIL including detach; the game reaps detached threads. Doc fixes: the bring-up NRO lives at `/switch/ff7nx-bringup/ff7nx-bringup.nro` (hbmenu lists one NRO per folder), and it runs until Plus is pressed, not "to an end".

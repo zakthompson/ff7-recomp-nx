@@ -130,7 +130,7 @@ Fixed by earlier milestones:
 
 1. **Logic first, then screens. Chosen.**
    - Port the plain launcher logic to a C++ library, `src/launcher/core/`, tested on the Mac like the rest of the engine. Then put a thin borealis page layer on top, `src/launcher/ui/`.
-   - Most of the porting is checked with no console. Each page is mostly wiring, and console rounds test only what the Switch alone can show: borealis itself, swkbd, the real network, memory and exit.
+   - Most of the porting is checked with no console. Each page is mostly wiring, and console rounds test only what the Switch alone can show: borealis itself, the real network, memory and exit.
 2. **Page by page, logic and screen together.** Screens reach the Switch sooner, but most bugs then surface only on the console, and each fix costs a console round. Rejected, because Zak prefers few batched console tests.
 3. **Separate launcher NRO.** Rejected: the parent spec (§6.4) and M4a's relaunch contract keep one NRO with two modes.
 
@@ -145,7 +145,7 @@ Fixed by earlier milestones:
    - the link: FFNx's stub SDL symbols (`src/ffnx_port/input_android.cpp`) against borealis' real SDL3, and the game's `pthread_create` and `threadCreate` wraps seeing borealis' threads (map D.5 and D.7);
    - memory: the heap in launcher mode at idle, logged with `svcGetInfo`;
    - exit: a clean Quit to hbmenu and HOME → Close from the launcher; and Play relaunching into the game with the game unaffected, with the services borealis needs opened by launcher-only init and exit calls (borealis' link-time `userAppInit` is not used, since in one NRO it would also run in game mode; plan M4b-R4);
-   - swkbd under HEN on Switch 2 (map F.2 risk 6).
+   - swkbd under HEN on Switch 2 (map F.2 risk 6). Update (2026-12-10, Q-M4b-3): text input is the launcher's own in-app keyboard (`ff7l::open_text_keyboard`, adapted from Moonlight-Switch, M4b-R21), not swkbd. swkbd is a library applet, and any focus loss under borealis + SDL3 can kill the next NRO load before its main (3 to 5 of 8 keyboard Plays); with no focus loss the launcher was clean (16/16, 8/8). `FF7NX_L_KBD=system` keeps swkbd for a later look.
 
    If the spike shows the plan is wrong, the design is revisited before the library work.
 3. **The logic library** (`src/launcher/core/`), Mac-tested. Names stay close to the Java classes (`ModCatalog`, `ModDownloader`, `DownloadQueue`, `ModLibrary`, `ConflictChecker`, `GameInstall`, `PsxSaves`, `SaveFiles`, `ModTrimmer`, `Sfx`):

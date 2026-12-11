@@ -306,7 +306,7 @@ five times, which is enough to notice a repeat.
   2. Log `nx: launcher: borealis up (<w>x<h>)` and call `nx_heap_log_usage()`.
   3. Push the spike activity: a `RecyclerFrame` of 20 rows "Row N"; a `BooleanCell` "Toggle"; "Dialog"
      (a `Dialog` with OK); "Type" (swkbd: `openForText`, max 32, which logs `nx: launcher: swkbd done
-     (<n> chars)` and shows the text in the row); "Play"; and "Quit to hbmenu". Play is refused while
+     (<n> chars)` and shows the text in the row; since round 9 the default is the in-app keyboard, `ff7l::open_text_keyboard`, M4b-R21, and swkbd only with `FF7NX_L_KBD=system`); "Play"; and "Quit to hbmenu". Play is refused while
      `nx_first_missing` names a file, logged with M4a's line.
   4. Three seconds after the first frame (`brls::delay`), call `nx_heap_log_usage()` again (the idle
      heap).
@@ -357,7 +357,7 @@ five times, which is enough to notice a repeat.
 - [ ] **Step 7: When Zak has run Q-M4b-3:** read the logs and record the idle heap, the thread count
   and the swkbd result in NX_NOTES. A failure on the link, the exit or the memory stops the plan for
   Zak (M4b-R17). A swkbd failure falls back to a D-pad character picker (`brls::Dropdown` per character),
-  recorded as a ruling. Commit with the message "nx: Q-M4b-3 results (borealis spike)".
+  recorded as a ruling; round 9 replaced that picker with the in-app keyboard (`ff7l::open_text_keyboard`, M4b-R21). Commit with the message "nx: Q-M4b-3 results (borealis spike)".
 
 ### Task 3: Launcher core scaffolding: the library, the Mac harness, `launcher.json`
 
@@ -1695,7 +1695,7 @@ std::string link_kind_message(const CatalogMod &m);   // "" when some link resol
     - catalog refresh on the pool at the page's first show (`refresh(false, now_ms)`), plus a "Refresh"
       action (`refresh(true, now_ms)`);
     - the problems line shows the `name: error` lines;
-    - search opens swkbd (`ImeManager::openForText`), and the result list follows M4b-R26.
+    - search opens the in-app keyboard (`ff7l::open_text_keyboard`, M4b-R21; not swkbd), and the result list follows M4b-R26.
   - **The mod page:**
     - the preview is fetched and decoded on the pool, then the texture is made on the UI thread
       (`nvgCreateImageRGBA` + `innerSetImage`);
@@ -1717,7 +1717,7 @@ std::string link_kind_message(const CatalogMod &m);   // "" when some link resol
     - the conflict report from `ConflictChecker::report(conflicts_json(...))`, on the pool;
     - remove calls `uninstall` after a confirm;
     - each row shows the hext status line, in a warning colour when `hext_problem` is set;
-    - profiles: switch, new (copy or empty), rename and delete, through swkbd for names;
+    - profiles: switch, new (copy or empty), rename and delete, through the in-app keyboard (`ff7l::open_text_keyboard`, M4b-R21) for names;
     - Mod Trimmer: a dry run shows "Saves <size>"; confirm, then run with progress, then `mark`.
 - [ ] **Step 4:** Run `bash tools/test_launcher.sh`, then `bash tools/nx/build_switch2.sh --game`, then
   the desktop smoke if it exists (`smoke: get_mods ok`, `smoke: downloads ok`, `smoke: mods ok`, with one
@@ -1824,7 +1824,7 @@ tests in the same commit.
     1. Start FF7 Recomp NX from hbmenu. The launcher shows Home with the kit's version. Moving the
        cursor plays FF7's cursor sound.
     2. Get mods: the catalogs refresh (the progress line, then the lists). Open Latest, then a category,
-       then search with the keyboard for the exit-test mod (M4b-R31; Claude names it in the entry).
+       then search with the in-app keyboard (`ff7l::open_text_keyboard`, M4b-R21) for the exit-test mod (M4b-R31; Claude names it in the entry).
     3. Install it. Accept the conflict dialog if one shows. Downloads shows Downloading, Installing, then
        Installed.
     4. Settings → Display: turn on "Show the frame-rate counter", and set the aspect to "4:3, original".

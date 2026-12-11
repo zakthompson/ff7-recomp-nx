@@ -294,6 +294,7 @@ FF7Recomp is GPL-3.0 (it links FFNx). It builds on:
 [rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT),
 [lsfg-vk-android](https://github.com/FrankBarretta/lsfg-vk-android) and [volk](https://github.com/zeux/volk) (MIT; frame generation),
 the [LZMA SDK](https://www.7-zip.org/sdk.html) (public domain),
+[Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) (GPL-3.0; the Switch launcher's on-screen keyboard is adapted from its keyboard view),
 [FFmpeg](https://ffmpeg.org/) (LGPL).
 The APK also carries, for the on-device build: [LLVM/clang and lld](https://llvm.org/) (Apache-2.0
 with LLVM exceptions), [Python for Android](https://www.python.org/downloads/android/) (PSF),
