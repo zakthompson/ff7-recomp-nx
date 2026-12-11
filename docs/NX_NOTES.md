@@ -299,6 +299,118 @@ dialog.
   Mac-only; M7); `COPY_NOTE` fires on any source's link failure and can mislead; an interrupted seed upload is kept
   forever (upload to a temporary name, then rename); the seed-only refusal path is untested.
 
+## M4b: the launcher (milestone notes)
+
+The M4b launcher replaces M4a's stub: a borealis (Moonlight's fork, `6bd27895`) + SDL3 UI in the same NRO, with the
+Android launcher's core ported to `src/launcher/core` (plain C++, tested on the Mac by `tools/test_launcher.sh`) and the
+pages in `src/launcher/ui`. Design: `docs/superpowers/specs/2026-12-04-nx-m4b-launcher-design.md`; plan:
+`docs/superpowers/plans/2026-12-04-nx-m4b-launcher.md`. **The console exit test (Q-M4b-4) has not run yet; its results go
+in this section as they arrive.**
+
+### Delivered, task by task
+
+| Task | What | Commits |
+|---|---|---|
+| 1 | FFmpeg movie scripts in `nx_check --full` (I3); Q-M4b-1 deferred (M4b-R18) | `fbc5aba` |
+| 2 | Borealis + SDL3 spike in launcher mode, launcher-only services, clean exit, FFNx's SDL stubs renamed, the launcher to Play handover (rounds 1-9: see below) | `cf03078`..`717f8f3` (first `cf03078`, `2f05ea3`; keyboard `178250b`, `9827282`) |
+| 3 | Core scaffolding: `Paths`, atomic writes, `launcher.json`, cancel token | `b6450e3` |
+| 4 | Engine-file writers (FFNx.toml, boosters, quickboot, modcache, profile.xml, env.txt) | `2d5cd05` |
+| 5 | `ModLibrary`, mod info, `ConflictChecker` | `8f56a36`, `b0779b8` |
+| 6 | `ModCatalog` (subscriptions, 24 h cache, merge, search), preview cache | `efbed4f`, `b54d51d` |
+| 7 | `ModDownloader` (curl, resume, GDrive confirm) and `DownloadQueue` | `7a8f7dc`, `a5cf9c3` |
+| 8 | Sniff, place and unpack (.iro, zip via minizip, 7z via un7z), uninstall | `6a4ab3b`, `966b83f` |
+| 9 | Save states, save files, PSX/PC save import | `384b40f`, `7aee116` |
+| 10 | Menu sounds (FF7's own audio, mods' `sfx/<id>.ogg`, audren) | `7abd456`, `28e56b6`, `c65bc0c` |
+| 11 | Mod Trimmer, mod cache refresh keyed on the kit version | `b488114`, `71efe51`, `bbdcd07` |
+| 12 | 120 FPS request, full button map | `d3cc8e9`, `e74b72c` |
+| 13 | Kit: borealis, SDL3, curl, minizip and the launcher romfs | `5071066` |
+| 14 | UI part 1: Home, Game files, Settings; Play writes every engine file and relaunches | `7cd4dba`, `80828b8` |
+| 15 | UI part 2: Get mods, Downloads, Mods | `8573d4f`, `23d8d0c` |
+| 16 | UI part 3: Save states and saves, menu sounds through the UI | `51a8690`, `830fac0` |
+| 17 | Upstream 2.0.22-2.0.39: 8 engine picks, 2 launcher ports (catch-up skipping's switch, Sharpen), 10 skipped | `9f3f5da`..`7639b70` |
+| 18 | These notes, the spec line, the Q-M4b-4 entry, the exit-test kit | the commit "nx: M4b ready for the console exit test" |
+
+### Mac results
+
+- `bash tools/test_launcher.sh`: 272 passed (Task 17). `bash tools/nx_check.sh --fast`: 15/15 after every Task 14-17 commit
+  that changed code.
+- `bash tools/nx_check.sh --full`, once and alone at Task 17 (`logs/t17/full.log`, on code identical to the "M4b ready"
+  commit, which changes only `docs/`): 33/33, including `test_launcher`, `movie_savestate`, `movie_quit`, `kit` and
+  `builder_e2e`. M4b-R37: it was not run again for the docs-only commit.
+- The Mac desktop build of the pages (M4b-R28) failed its one attempt; see "M4b launcher: the Mac desktop build" below.
+- Round 1 (Q-M4b-3, the borealis spike) on the Switch 2: borealis up at 1920x1080, scroll, toggles, dialog, 222 MB of heap
+  for borealis, a clean launcher exit (all threads ended, heap restored). The game-to-launcher return is clean (try 3).
+- Q-M4b-1 (the logo-movie data abort): round 1's logo boots did not settle it. Q-M4b-3 try 5's run C saw it once more
+  (erpt 2168-0002, report encrypted), so it is no longer a "fluke" and stays queued as its own game-side item (ledger
+  L-18; M4b-R18 deferred it only until it repeated). Not investigated in M4b.
+
+### Q-M4b-3: closed as worked around, not passed
+
+Round 1 passed its page and exit checks, but launcher to Play crashed intermittently in the NEXT NRO, before its log
+header, after any focus loss: the system keyboard (swkbd) or HOME. Nine fix and investigation rounds followed (borealis'
+global pool threads made lazily, a Play fail-safe, boot-stage diagnostics that made it worse and were reverted, the focus
+handling mode set back to `SuspendHomeSleep`, the settle gate). None removed it: the leading mechanism is in the
+borealis/SDL3 stack (SDL3's `SDL_switchvideo.c` sets `AppletFocusHandlingMode_SuspendHomeSleepNotify`), and LunaNX (Zak's
+borealis + SDL3 fork, none of our code) reproduces it with a HOME round trip or a keyboard search, then exit to hbmenu.
+Zak's decision (2026-12-10, M4b-R32): replace swkbd with the in-app keyboard (`ff7l::open_text_keyboard`, adapted from
+Moonlight-Switch's KeyboardView, GPL-3.0). With it there is no library applet and no focus loss: 16 of 16 and 8 of 8
+launcher to game loads reached `main`. **Known issue, left for later: HOME (press, then Close or return) and then the next
+NRO load can crash before the next NRO's log header.** swkbd stays behind `FF7NX_L_KBD=system`. The in-app keyboard's own
+console check is a step of Q-M4b-4 (M4b-R38, folded in from Q-M4b-5).
+
+### The launcher's file layout (M4b-R7)
+
+Under `sdmc:/ff7-recomp-nx` (Android's `files`): `game/` (the install; `game/save/`), `savestates/`, `mods/`
+(`profile.xml`, `catalog_installed.json`, the mods), `modcache/`, `config/` (`launcher.json`, `env.txt`, `buttons.txt`),
+`logs/` (`nx.log`, `launcher.log`), `boosters.txt`, `quickboot.txt`, `modcache.txt`. New in M4b: `catalogs/`
+(`subscriptions.json`, `<name>.xml`, `previews/`), `downloads/` (with `queue.txt`, `queue.paused`), `profiles/`
+(`<name>.xml`, `active.txt`), `cache/modfiles/`, `cache/sfx/`, `modcache.stamps` and `save-trash/`. Every file the launcher
+writes goes through `write_atomic` (`<path>.part`, fsync, `ff7_rename_replace`; M4b-R19). Engine files are written only
+at Play (M4b-R20); a setting change goes to `launcher.json` at once.
+
+### `config/launcher.json` (M4b-R8)
+
+One flat JSON object. The keys are Android's pref keys with their defaults (`src/launcher/core/settings.cpp`
+`kSettingDefaults`, 31 rows, each with its Java line): `menu_sounds`, `game_language`, `fps`, `speed10`, `speed_steps`,
+`no_encounters`, `battle_plus`, `save_anywhere`, `gil`/`exp`/`ap`, `aspect`, `show_fps`, `resolution`, `crt_filter`,
+`crt_style`, `crt_curvature`/`crt_vignette` (derived when absent), `analog_controls`, `always_run`, `autofire`, `rumble`,
+`quickboot`, `modcache_limit_mb`, `cache_refresh`, `cache_app_version`, `modcache_clear_on_close`, `button_map`; and
+`catch_up` (true) and `sharpen` (0) from Task 17. NX adds `frameskip` (true), `pad_layout` (`nintendo`|`xbox`),
+`catalog_view` (`all`), and `ffnx_extra` (an object of FFNx keys applied last, for console tests); FfnxOptions keys keep
+their `ffnx.` prefix. Unknown keys survive a save; a missing file gives the defaults; a corrupt one is renamed
+`launcher.json.bad` and logged; a key of the wrong type reads as its default.
+
+### Rulings that changed a default
+
+- **M4b-R9, FFNx.toml on NX:** `GameInstall.writeFfnxToml` line for line, with four departures: `scaleCap` 2 (1080-line
+  screen), Steam achievements off (M6), the NX platform keys set again after the options (`renderer_backend = 5`,
+  `fullscreen = true`, `external_audio_sample_rate = 48000`), and `ffnx_extra` last.
+- **M4b-R10, aspect:** `{0 "4:3, original", 2 "16:9 widescreen", 1 "Everything stretched to fill"}`; a stored 3 reads as 2.
+- **M4b-R12, button map:** an engine file `config/buttons.txt` (`map=i0,...,i9`, ButtonMap's order on the HID bits),
+  applied to the HID word before the layout swap; the quick-menu and booster combos stay unmapped so a map cannot lock the
+  player out. No file means M4a behaviour.
+- **M4b-R13, 120 FPS:** the game asks `nwindowSetFrameRates(120,60,vrr)` when FFNx's limiter is mode 4, and withdraws it at
+  its own shutdown; `FF7NX_120HZ=0` turns it off. The Settings row is always shown (Switch 2 only; M5 hides it on
+  Switch 1).
+- Also: M4b-R32 (the in-app keyboard), M4b-R11 (`env.txt` keeps every foreign line), M4b-R14 (a folder mod is placed
+  through `.old`), M4b-R22 (cache refresh keyed on the kit version).
+
+### Open items for M5 and M6
+
+- **M5 (Switch 1, polish):** hide "120 FPS (experimental)" on Switch 1; Quick Launch (#118); feed `ff7r_display_hz` the 60/120
+  request so catch-up skips at 120 FPS (M4b-R35; it is 0 on the Switch, so catch-up paces at 60 Hz); the fork-side adaptation commits
+  for #115 and #133 (M4b-R33) and the dead `battle_menu.cpp` code from the dropped `ff7_bm_filter_pad` hunk.
+- **M6:** RetroAchievements online (`60fdab2` and the launcher side were skipped here).
+- **Known issue:** HOME then the next NRO load (above). Q-M4b-1 repeat, as its own game-side item.
+- **Unverified on the console, from the Mac work (all in Q-M4b-4):** `std::timed_mutex` on Horizon (two overlapping 7z installs
+  and a cancel while waiting; fallback `try_lock` + `sleep_for(50ms)`); `utime` on Horizon; audren teardown; an `.iro` trim
+  (Horizon unlink of an open file / `replace_keep_bak`); the DNS lookup and a filter/BCJ2 7z block cannot be cancelled mid-way
+  (exit latency only); a stored 7z over 256 MB is refused.
+- **Task 13's Minor 1:** a cheap synthetic-ELF test that `check_elf` fails on a stray `__wrap_` is not written yet (the heavy
+  `builder_e2e` already runs the guard on the player's ELF).
+- **Docs:** `9fb02f9`'s message cites a dangling `7548ff9`; the pick it means is `6218a39` (and `9f3f5da`). Not reworded
+  (M4b-R36).
+
 ## M4b launcher: the Mac desktop build (Task 14)
 
 `tools/build_launcher_mac.sh` builds the launcher's pages for the Mac (M4b-R28): borealis' desktop platform with

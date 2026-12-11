@@ -12,14 +12,172 @@ build covers it).
 
 ## Open
 
-**Q-M4b-3 is closed as worked around (2026-12-10, M4b round 9).** The in-app keyboard (`ff7l::open_text_keyboard`,
-M4b-R32) removes the trigger: no library applet, no focus loss, and the launcher was clean without one (16/16 and 8/8).
-HOME-then-next-load remains a known issue (try 6 and try 7 data; LunaNX reproduces it, so it is not our code). The Q-M4b-3
-entries below stay as the record; do not run them. The one new check is Q-M4b-5, below.
+Q-M4b-3 is closed as worked around, not passed (2026-12-10, M4b-R32), and Q-M4b-5 is folded into Q-M4b-4 (M4b-R38):
+their entries are under "Closed and superseded" below. The crash after a focus loss (system keyboard or HOME, then the next NRO
+load) lives in the borealis/SDL3 stack (LunaNX reproduces it). The in-app keyboard replaced swkbd; HOME then the next load is a
+known issue left for later. Q-M4b-4 is the one console round to run; Q-M4b-1 and Q-M4b-2 wait for a repeat.
+
+### Q-M4b-4: console round 2, the M4b exit test (design §7), ONE batched pass
+
+Status: **open**, queued 2026-12-11 (M4b Task 18). The card is not touched yet: Claude does the "Card" steps below when
+Zak gives the go (FTP up). Failing rows stay open here as Q-M4b-4 follow-ups, batched into Zak's next pass (not a new round
+of the plan). This entry also carries the in-app keyboard check (Q-M4b-5, M4b-R38) as steps 2, 3 and 7, and the notes the
+M4b tasks carried over.
+
+- **Build:** the kit `build/kit/kit-switch2-<VERSION>.zip`, built by `bash tools/nx/build_kit.sh` (no `--allow-dirty`) from
+  the clean tree at the commit "nx: M4b ready for the console exit test". `<VERSION>` is `git describe` of that commit
+  (`v2.0.10-267-g<hash>`); it is printed by the build and recorded in
+  `.superpowers/sdd/2026-12-04-nx-m4b-launcher/task-18-report.md`. Any later commit changes the kit's version, so rebuild
+  from the commit that is then the tip and use the version that build prints.
+- **Mods (M4b-R31; catalogs fetched 2026-12-11 from the two default catalogs, `qhimm.xml` and `sega.xml`; a catalog's
+  `DownloadSize` is in KB):**
+  - **Exit-test mod (steps 2, 3, 6, 7): AbyssWolf Avatars** (Qhimm catalog, User Interface, `iros://Url/...AbyssWolf.7z`,
+    a `.7z` Url, 3440 KB in the catalog, 440 KB on the server, mod author AbyssWolf). The catalog says "Custom character
+    avatars by AbyssWolf": in game, the character avatars in the main menu (and on the save/load screen) are AbyssWolf's
+    art, not the original portraits. Search for `AbyssWolf`.
+  - **The `.7z` Url mod: Jessie Mod** (Qhimm catalog, Miscellaneous, `iros://Url/.../Misc/JessieMod.7z`, a `.7z` Url,
+    1980 KB in the catalog, 828 KB on the server). The Qhimm catalog still links it as a `.7z` Url, so M4b-R31's first
+    choice stands. Its change ("Talk to Jessie in the Elevator to have her temporarily join your party") needs the
+    Shinra elevator, so it is only installed here (step 4), not looked for in game.
+  - **The GDrive mod (step 9): Curse Ring Challenge** (Qhimm catalog, Gameplay, `iros://GDrive/1mHgKmHynUN7oMXtO9bUeujnooPjZEH0m`,
+    152 KB in the catalog, v1.2). Still GDrive. It installs as an `.iro` (not checked in game).
+  - **The large Url mod (steps 10, 11): [Retexture] HD Battle Scenes** (Qhimm catalog, Battle Textures,
+    `iros://Url/.../BattleTextures/[Retexture]FelixLeonhartMagochocoboBloodshotTeam_Avalanche.7z`, a `.7z` Url). The
+    server says 322,791,818 bytes (about 308 MiB; the catalog's own figure, 498,000 KB, is too high), and answers a Range
+    request with 206 (checked with curl). It is the smallest Url `.7z` over 300 MB, and under 1 GB, in either catalog.
+    Its other `.7z` Url neighbours are larger: HD Field Scenes 791 MB, SYW Spells Textures 517 MB, Finishing Touch 1.09 GB.
+    The catalog does not say what unpacks to: read `launcher: un7z: dictionary <n> MB, unpacks to <m> MB` from nx.log;
+    step 11 needs <m> over 100 MB (HD battle scenes should unpack well over that; if it does not, say so and use HD Field
+    Scenes instead).
+- **Card (Claude, before Zak):**
+  1. `ftp.py mv` M4a's folders aside: `/ff7-recomp-nx` to `/ff7-recomp-nx.m4a`, and `/switch/ff7-recomp-nx` to
+     `/ff7-recomp-nx.m4a/switch-nro`. The card is clean, and the old saves are kept.
+  2. Copy one of Zak's own PC saves from `/ff7-recomp-nx.m4a/game/save/` to `/ff7-import/` on the card, for the import row.
+  3. Run, on the Mac,
+     `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<VERSION>.zip --ff7 "<the FF7 Steam install>" --out build/m4b-exit --ftp 192.168.1.27:1337`.
+     Expected: exit 0. There is no `config/launcher.json` on the card (a first run).
+- **env.txt:** as the builder staged it (no `FF7NX_L_KBD`, so the in-app keyboard is on).
+- **Zak's steps, the exit test (design §7):**
+  1. Start FF7 Recomp NX from hbmenu. The launcher shows Home with the kit's version. Moving the cursor with the D-pad
+     plays FF7's cursor sound, once per move (not the cursor sound and an error buzz together; touch plays the cursor
+     sound only).
+  2. Get mods: the catalogs refresh (the progress line, then the lists). Open Latest, then a category, then search with the
+     in-app keyboard (`ff7l::open_text_keyboard`, M4b-R32) for `AbyssWolf`. With the D-pad type the name, Shift (Y, or the
+     key) one-shot for the capital, X or the Space key for a space, B for Backspace. After using touch, the first A press
+     only switches borealis back to button input and presses nothing; press A again.
+  3. The keyboard, in full (from Q-M4b-5): tap keys, Shift, Del and OK with touch; the row shows the text. Reopen the
+     field: it starts with the text and focus is on OK. Hold B until the text is empty (the page stays open), release B,
+     press B once more: the page closes and the row is unchanged. Reach the 32-character limit: further keys do nothing; OK with
+     `+`. Also, with the same keyboard, type a profile name (Mods page, "New profile"; the limit there is 40) and
+     open Settings → "Add a catalog…" (the catalog link field) once, then cancel with B.
+  4. Install AbyssWolf Avatars. Accept the conflict dialog if one shows. Downloads shows Downloading, Installing, then
+     Installed. Then install Jessie Mod too (the small `.7z` Url path).
+  5. Settings → Display: turn on "Show the frame-rate counter", and set the aspect to "4:3, original".
+  6. Mods: AbyssWolf Avatars is listed and enabled.
+  7. Play (three times over the round, quitting back to the launcher each time: 0 crashes). The game shows the FPS counter,
+     the 4:3 side bars, and AbyssWolf's avatars in the main menu.
+  8. Quick menu → Quit to launcher. Mods: the mod is still installed and enabled. Settings still show the changes.
+  9. On Home, "Quit to hbmenu": hbmenu shows, with no error dialog.
+- **Also in this round:**
+  10. **GDrive:** install Curse Ring Challenge. Installed.
+  11. **Resume across a relaunch:** start [Retexture] HD Battle Scenes. At about 30 %, press HOME and Close. Start again:
+      Downloads shows it continuing from about 30 %, not 0. Let it finish (it is a `.7z` under 1 GB: this measures the
+      memory during a 7z unpack).
+  12. **HOME → Close during a 7z unpack:** remove the mod, then install HD Battle Scenes again (it installs from the kept
+      download if one is left). While Downloads shows Installing, press HOME and Close. Start again: Mods never lists a
+      half mod; Downloads lists the item again and it installs from the kept download (or shows Failed with the Java's
+      "the launcher closed while installing this mod. Retry, or remove it from the list" if the process died, and Retry
+      installs it).
+  13. **Save import:** Save states and saves → Import → `sdmc:/ff7-import/` → the save file. The toast says it was imported
+      as Save 1. Play → Continue: that save loads.
+  14. **HOME → Close** from the launcher at idle. Start again: no message about the last run.
+  15. **Menu sounds:** cursor, OK, back and error are audible. Settings → Menu sounds off: silent. Then on again. At the
+      end of a list, holding the D-pad: the error buzz must not stutter at the key-repeat rate (listen).
+  16. **120 FPS:** Settings → Frame rate → "120 FPS (experimental)" → Play. The counter reads near 120 on a field. Quit to
+      launcher, and set 60 FPS again.
+  17. **Button map:** Controller → swap A and B → Play. A cancels in a menu. Quit to launcher, then Reset.
+  18. **Layouts:** Settings → Controller → "Button positions": "Xbox positions" → Play → the confirm and cancel buttons
+      follow the Xbox positions; back to "Nintendo positions" → Play → the usual ones. `config/env.txt` shows
+      `FF7NX_PAD_LAYOUT=` as chosen, and every other line of it is unchanged.
+  19. **Catch-up and Sharpen:** Settings → Frame rate → "Skip frames to keep normal speed" is on by default; play a heavy
+      field or a battle at 60 FPS and the game keeps normal speed (no slow motion). Turn it off → Play: the game may play
+      slower in a heavy scene. Turn it on again. Settings → Display → Sharpen: pick 50 % → Play: the picture is crisper
+      than at "off", then set it back to off.
+  20. **The FFNx edits of #122 and #116:** with a sound mod enabled (any mod with sfx), play a battle and a field: sound
+      effects are not cut off after a while or until a restart, and a repeated sound restarts cleanly. A mod with a
+      field-model list does not crash the game.
+  21. **Mod Trimmer, "Waiting…":** on a mod's page, Trim… while the start-up mod check is still running (right after a
+      start with many mods): the dialog says "Waiting for the mod check to finish…", then "Trimming <mod>…", then done;
+      Cancel while it waits leaves the mod untouched. Trim an `.iro` once and look at the mod afterwards (Horizon unlink of
+      an open file; a `.bak` replaced through `replace_keep_bak`).
+  22. **Start-up warm-up time:** with the real mods folder (the mods above plus Zak's own, if any), note how long after the
+      launcher shows Home the mod pages stop saying "Checking your installed mods for conflicts…"; and that Remove is
+      refused only while that warm-up runs.
+  23. **Quit to hbmenu** from Home: clean.
+- **What Claude reads:**
+  - nx.log at each launcher start:
+    - `nx: mode launcher`;
+    - `nx: launcher services: opened (0 failed)`;
+    - the heap lines;
+    - `launcher: catalog refresh: 2 catalogs, N mods` and any `launcher: catalog problem:` lines;
+    - for the keyboard: `nx: launcher: keyboard opened (<field>, onscreen, max 32): no library applet`, then
+      `nx: launcher: keyboard done (<n> chars, onscreen)` for each OK (none for a B cancel), `FF7NX_L_KBD=onscreen` in the A/B
+      line, and no `library applet: the system keyboard` line; the focus timeline shows no change but the start;
+    - each install's `launcher: queue: <id> <phase>` and `launcher: fetch <id>: HTTP <code> from <bytes>` lines;
+    - for a 7z, `launcher: un7z: dictionary <n> MB, unpacks to <m> MB` with the heap lines before and after;
+    - `nx: launcher: Play`, and the next-load line;
+  - nx.log at each exit: `all N thread(s) made have ended`, and no `svcExitProcess`;
+  - for steps 11, 12 and 14, `nx: launcher: the system asked the program to exit`, the clean exit lines, and no unclean
+    marker on the next start;
+  - for step 11, `launcher: queue: restored <id> (resume from <bytes>)` and `launcher: fetch <id>: HTTP 206 from <bytes>`;
+  - for step 12, the unpack's `cancelled` and, on the next start, the item's restore line. Also (the carried
+    `std::timed_mutex` note): if a second 7z is queued while one unpacks and then cancelled while waiting, the cancel must
+    return within a second (Horizon emulates the timed mutex; fallback `try_lock` + `sleep_for(50ms)`);
+  - for step 15, `launcher.log`'s menu-sounds close line: `update ok`, `Remove true`, no `retired`;
+  - for step 21, `launcher: trim <file> queued`, `started`, `done, N file(s), M bytes`, and any `launcher: trim: put ... back`;
+  - for step 22, the `launcher:` warm-up lines and the time between Home and the last "Checking" row;
+  - for the `utime` note: a save import or a mod placement logs no `utime` failure;
+  - in game mode:
+    - `nx: button map 1,0,2,...`;
+    - `nx: nwindowSetFrameRates(120,60,vrr) rc 0x0 (fps limiter 4)`, then 60 again, and the withdrawal line at game exit;
+    - FFNx's `show_fps`; `[boosters] defaults: ... catch-up on` (and `off` after step 19) and `sharpen` in `FFNx.toml`;
+    - the mod's overlay lines;
+    - M3-R2's frame lines;
+  - on the card: `config/launcher.json` holding the settings (`catch_up`, `sharpen`, `pad_layout`), `mods/profile.xml`,
+    `mods/catalog_installed.json`, and `game/FFNx.toml` with `show_fps = true` and `aspect_ratio = 0`.
+- **Not run here (known, left for later):** HOME followed by the next NRO load can crash before the next NRO's log header
+  (Q-M4b-3, closed as worked around). If a step above is followed by that crash, note which step and carry on; it is not a
+  Q-M4b-4 failure unless it also happens with no HOME press.
+
+### Q-M4b-1: the logo-movie data abort (how often, and when)
+
+Status: **deferred: report a repeat; no dedicated run** (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
+abort (error 2168-0002) about 5 s after start, during the first logo movie. No pc is available on Switch 2.
+
+- **Build:** whatever is on the card (v2.0.10-180-g6c69616 or later); no special setup.
+- **Steps (Zak), whenever convenient, alongside other checks:**
+  1. Launch from hbmenu and Play about 10 times, letting the logo movies play each time (don't skip them).
+  2. Note any crash: which launch, and roughly when (which logo, how many seconds in), and whether it came straight
+     after a Quit to launcher relaunch (the one crash did).
+- **Log lines Claude reads:** `logs/crash.txt` (every crash is appended), `nx.log` (`previous run did NOT exit
+  cleanly`, the boot clock, the threads made before the end), `ff7.log`/`ff7.prev.log` when the crash was one of the
+  last two launches.
+
+### Q-M4b-2: movies at 2x/3x game speed (frame lines)
+
+Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower than the 1x rate).
+
+- **Build:** as on the card.
+- **Steps (Zak):** the opening FMV (New Game) at 1x, then again at 2x (quick menu or boosters.txt), letting each
+  play for 20 s or so.
+- **Log lines Claude reads:** `nx.log` `nx: frames: mode 0 ...` lines for each window (frame times and the >25 ms
+  share at 1x against 2x), and `ff7.log`'s movie lines.
+
+## Closed and superseded (records, kept for the data; do not run)
 
 ### Q-M4b-5: the in-app keyboard (round 9, build/try8), BATCHED with the next console round (Tasks 14-16), not run on its own
 
-Status: **open**, queued 2026-12-10. Build: the Task 14-16 round's NRO. Record build (round 9, not uploaded): `v2.0.10-240-g096681d`, `build/try8/ff7-recomp-nx.nro`, 181733585 bytes, sha256 60c30832c45ef7bd375fa82e20235a6e2dc809717a171f3c9798aec08a87d53e. This record build predates round 9 fix round 1 (held-B, pop-before-on_ok, focus start, atexit-free layout); the next console build (Tasks 14-16) carries the fixes and runs the ELF guards.
+Status: **superseded by Q-M4b-4** (M4b-R38, 2026-12-11: folded into Q-M4b-4 as steps 2, 3 and 7; do not run on its own). Was: open, queued 2026-12-10. Build: the Task 14-16 round's NRO. Record build (round 9, not uploaded): `v2.0.10-240-g096681d`, `build/try8/ff7-recomp-nx.nro`, 181733585 bytes, sha256 60c30832c45ef7bd375fa82e20235a6e2dc809717a171f3c9798aec08a87d53e. This record build predates round 9 fix round 1 (held-B, pop-before-on_ok, focus start, atexit-free layout); the next console build (Tasks 14-16) carries the fixes and runs the ELF guards.
 1. From hbmenu start FF7 Recomp NX (no env.txt, so `FF7NX_L_KBD=onscreen`). Choose "Type": the keyboard page opens. (After using touch, the first A press only switches borealis back to button input and presses nothing; press A again.)
 2. With the D-pad type a name (say `Cloud`), using Shift (Y, or the key) for the capital: Shift is one-shot, so only
    the next character is capital. Use X (or the Space key) for a space, B for Backspace.
@@ -364,7 +522,7 @@ launcher reached by Quit to launcher crashed 2 times in 2. This build changes no
 
 ### Q-M4b-3: console round 1, the borealis spike
 
-Status: **open**, try 3 run (exits passed; Play still crashes now and then: see Q-M4b-3 try 4 above), try 3 uploaded 2026-12-05 (see Build (try 3)). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4; the exit lock is released by the process exit, M4b-R4/R5 as amended). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
+Status: **closed as worked around (2026-12-10; M4b-R32)**, was open, try 3 run (exits passed; Play still crashes now and then: see Q-M4b-3 try 4 above), try 3 uploaded 2026-12-05 (see Build (try 3)). M4b Task 2: borealis (zakthompson/borealis@6bd27895, Moonlight's) and SDL3 in the game NRO's launcher mode, with the launcher-only services (M4b-R4; the exit lock is released by the process exit, M4b-R4/R5 as amended). A failure on the link, the exit or the memory stops the M4b plan for Zak (M4b-R17); a swkbd failure falls back to a D-pad character picker.
 
 - **Try 1 (v2.0.10-197-g2f05ea3): FAILED at start.** Up to `nx: launcher: borealis up (1920x1080)` (heap free
   3043 -> 2822 MB), then `nx: launcher: borealis failed: Unable to load XML file "romfs:/xml/xml/spike.xml": error 3`
@@ -434,33 +592,9 @@ Status: **open**, try 3 run (exits passed; Play still crashes now and then: see 
     `all <n> thread(s) made have ended` exit line (no svcExitProcess) when it is the `shut down ... (Application::exit)`
     one.
 
-### Q-M4b-1: the logo-movie data abort (how often, and when)
-
-Status: **deferred: report a repeat; no dedicated run** (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
-abort (error 2168-0002) about 5 s after start, during the first logo movie. No pc is available on Switch 2.
-
-- **Build:** whatever is on the card (v2.0.10-180-g6c69616 or later); no special setup.
-- **Steps (Zak), whenever convenient, alongside other checks:**
-  1. Launch from hbmenu and Play about 10 times, letting the logo movies play each time (don't skip them).
-  2. Note any crash: which launch, and roughly when (which logo, how many seconds in), and whether it came straight
-     after a Quit to launcher relaunch (the one crash did).
-- **Log lines Claude reads:** `logs/crash.txt` (every crash is appended), `nx.log` (`previous run did NOT exit
-  cleanly`, the boot clock, the threads made before the end), `ff7.log`/`ff7.prev.log` when the crash was one of the
-  last two launches.
-
-### Q-M4b-2: movies at 2x/3x game speed (frame lines)
-
-Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower than the 1x rate).
-
-- **Build:** as on the card.
-- **Steps (Zak):** the opening FMV (New Game) at 1x, then again at 2x (quick menu or boosters.txt), letting each
-  play for 20 s or so.
-- **Log lines Claude reads:** `nx.log` `nx: frames: mode 0 ...` lines for each window (frame times and the >25 ms
-  share at 1x against 2x), and `ff7.log`'s movie lines.
-
 ## Done
 
-- Q-M4b-3 (2026-12-10): worked around, not fixed. The in-app keyboard (round 9) removes the keyboard trigger; HOME-then-next-load remains a known issue (try 6/7 data, LunaNX reproduces). Entries above kept for the data.
+- Q-M4b-3 (2026-12-10): worked around, not fixed. The in-app keyboard (round 9) removes the keyboard trigger; HOME-then-next-load remains a known issue (try 6/7 data, LunaNX reproduces). Entries kept under "Closed and superseded" for the data. Q-M4b-5 (2026-12-11, M4b-R38): folded into Q-M4b-4.
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".
 - M3 console pass (2026-12-03, Switch 2, builds 1-3: v2.0.10-110-g326b23e, v2.0.10-122-gb66bca1, v2.0.10-123-gc236667). Summary in NX_NOTES "M3"; the full console results are in the SDD folder.
 - Q-M3-1 (2026-12-03, build 1 v2.0.10-110-g326b23e): passed. Bring-up 50 PASS / 0 FAIL including detach; the game reaps detached threads. Doc fixes: the bring-up NRO lives at `/switch/ff7nx-bringup/ff7nx-bringup.nro` (hbmenu lists one NRO per folder), and it runs until Plus is pressed, not "to an end".

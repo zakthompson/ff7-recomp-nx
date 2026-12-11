@@ -337,6 +337,8 @@ tear-down of borealis and hand-over to bgfx.)
 
 ### 6.7 Launcher (`src/launcher`, borealis)
 
+This section is narrowed and settled for M4b by `2026-12-04-nx-m4b-launcher-design.md`; that document wins where they differ.
+
 Every Android launcher page is ported except the ones listed under the non-goals. The pages:
 
 - **Home:** Play / Continue, the quick-boot slot.
