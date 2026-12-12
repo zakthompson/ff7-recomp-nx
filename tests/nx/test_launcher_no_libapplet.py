@@ -153,6 +153,11 @@ def test_play_gate_and_drain():
     assert -1 < i_files < i_commit and wc.count("host::play_commit()") == 1, \
         f"the fail-safe and the choice come after the engine files are written: {wc}"
     assert "if (!*ok) {" in wc and wc.index("if (!*ok) {") < i_commit, "a failed write never relaunches"
+    # final review I1: the installs the joined worker finished are recorded (enable_new saves profile.xml) on the main
+    # thread before the pool's write of the same file starts, not by a sync at the next frame
+    i_shut, i_async = wc.find("c.queue->shutdown(); record_installed();"), wc.find("brls::async(")
+    assert -1 < i_shut < i_async and wc.count("record_installed();") == 1, \
+        f"write_and_commit: record_installed() right after the queue's join, before the engine files' pool job: {wc}"
     assert "request_shutdown(" not in wc, "curl is aborted by the host's commit, past its gate, not before it"
     after = wc[i_commit:]
     assert "if (r == host::Commit::Wait) {" in after and after.index("make_queue();") < after.index("restore();"), \

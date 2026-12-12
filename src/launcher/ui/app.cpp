@@ -169,6 +169,10 @@ void write_and_commit(const std::string &override_) {
     // The confirm's "Downloads pause now": the running download stops and keeps its .part, with no queue.paused, and the
     // worker is joined (M4b-R5's DownloadQueue::shutdown), so no install can change mods/ while the files are written
     c.queue->shutdown();
+    // an install the worker finished during the join (placement does not poll the cancel) is recorded now, on the main
+    // thread, as on_exit does. Left to its sync at the next frame, its ModLibrary::enable_new (a profile.xml save) would
+    // race the pool's write below on the same file (final review I1). The worker is joined, so the list is final.
+    record_installed();
     brls::Application::blockInputs(true);   // muted: a press while the files are written is not an error
     toast("Preparing");                     // the Java's progress("Preparing")
     auto err = std::make_shared<std::string>();
