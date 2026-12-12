@@ -46,7 +46,8 @@ void ff7_virtual_set_regions(const uint32_t *pairs, int n);
 int ff7_dsound_open_output(void);
 unsigned ff7_dsound_state_size(void);
 void ff7_dsound_state_save(void *out);
-void ff7_dsound_state_restore(const void *in);
+void ff7_dsound_state_restore(const void *in);   /* after guest memory */
+void ff7_dsound_register(void);                  /* the sound buffer methods, before any buffer is made */
 
 /* The guest working directory, relative to the game root ("" = the root). Set from a guest
  * path (mapped, must be an existing directory); 0 on success. Relative guest paths given

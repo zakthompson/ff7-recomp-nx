@@ -413,7 +413,8 @@ expect() {
   SUMMARY+=("$ok  $what  (exit $RC, $(basename "$LOG"))")
 }
 # the load runs also refuse damaged and crafted states first, each committing nothing (M3 Task 6 and its fix
-# round 1, src/host/ff7_savestate.c test_refusals)
+# round 1, src/host/ff7_savestate.c test_refusals), and check the host functions' renumbering by name and by COM
+# vtable (#133, test_shims)
 REFUSED=('[savestate] test: savestate_refuse_commits_nothing passed'
          '[savestate] test: savestate_cross_build_refused passed'
          '[savestate] refused: made by build'
@@ -439,7 +440,11 @@ REFUSED=('[savestate] test: savestate_refuse_commits_nothing passed'
          '[savestate] test: savestate_files_modcache_rb_allowed passed'
          '[savestate] test: savestate_files_modcache_rbplus_refused passed'
          '[savestate] test: savestate_cwd_device_refused passed'
-         '[savestate] refused: R_CWD names a path with a device')
+         '[savestate] refused: R_CWD names a path with a device'
+         '[savestate] test: savestate_shims_recorded passed'
+         '[savestate] test: savestate_shims_by_name passed'
+         '[savestate] test: savestate_shims_names_decide passed'
+         '[savestate] test: savestate_shims_by_vtable passed')
 STOP='[ffnx] STOP: game called gfx::lock'
 for b in $A $C $B; do
   run_one $b "$SS/n" 0 "$@";   expect "stop point at $b" "$STOP"

@@ -138,6 +138,13 @@ Scripts and tests:
   file's offset, and a key the run does not know refuses the whole state at validation
   (`[savestate] refused: unknown shim key ...`). So on the Switch a state loads only once the run
   has made every host function it uses.
+- **Host functions in game memory (the HLE's shims, `0x7F000000 + 16 * n`):** their numbers
+  depend on the order the run first used them, so a load pairs the state's with the running game's
+  (GitHub #74). Since upstream 2.0.37 (#133) a state also records their names (`R_SHIMS`), and a
+  load renumbers by name first: a state saved in one language crashed on its first sound when
+  loaded in another (the two heaps differ, so the address pairing missed the sound buffers'
+  vtable). A state without names has its COM vtables recognised by their length, and after a load
+  new sound buffers get the state's vtable.
 - **Slots for menus:** `ff7_savestate_slot_info`, `ff7_savestate_current_slot` and
   `ff7_savestate_set_slot` (slots 1-10). `FF7_QUICKBOOT=resume N` looks for slot N where loads
   read it (`ff7_savestate_path`, `FF7_SAVESTATE_DIR` included).

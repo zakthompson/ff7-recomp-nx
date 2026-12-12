@@ -40,6 +40,7 @@
 #include "guest_alloc.h"
 #include "win32hle.h"
 #include "ff7_hle.h"
+#include "ff7_com.h"
 #include "ff7_paths.h"
 #include "ff7_savestate.h"
 
@@ -50,7 +51,7 @@
 #define FFNX_STATIC_LO 0x6B000000u       /* src/ffnx_port/ffnx_guest_static.cpp: its usual place */
 #define FFNX_STATIC_SIZE 0x10000u
 
-enum { R_CPU = 1, R_MEM, R_FREE, R_VREGIONS, R_DSOUND, R_FILES, R_CWD, R_HOOK, R_CONFIG, R_END = 0xFFFF };
+enum { R_CPU = 1, R_MEM, R_FREE, R_VREGIONS, R_DSOUND, R_FILES, R_CWD, R_HOOK, R_CONFIG, R_SHIMS, R_END = 0xFFFF };
 
 typedef struct {
     uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
@@ -445,6 +446,29 @@ static void slots_init(void) {
     if (access(p, F_OK) == 0 && access(q, F_OK) != 0) rename(p, q);
 }
 
+/* ---- host functions by name -----------------------------------------------------------------
+ * The numbers game memory holds for the host's functions (see shims_pair below), each with its
+ * name: a load finds the running game's number by name (#133, upstream 3c8ea04). Native function
+ * pointers ("host:%p") are left out: src/ffnx_port/shim_ids.cpp records those. */
+#define SHIM_LO 0x7F000000u
+#define SHIM_N  2048u                    /* MAX_SHIMS, win32hle/host_lite.c */
+extern const char *hle_name(uint32_t va);
+
+static int shims_record(buf_t *b) {
+    buf_t t = { 0 };
+    int r = 0;
+    for (uint32_t i = 1; i < SHIM_N && !r; i++) {
+        const char *nm = hle_name(SHIM_LO + 16u * i);
+        if (!nm) break;                                  /* numbered without gaps */
+        if (!strncmp(nm, "host", 4) && strchr(nm, ':')) continue;
+        const uint16_t k[2] = { (uint16_t)i, (uint16_t)strlen(nm) };
+        r = buf_put(&t, k, sizeof k) || buf_put(&t, nm, k[1]);
+    }
+    if (!r) r = rec(b, R_SHIMS, t.p, (uint32_t)t.n);
+    free(t.p);
+    return r;
+}
+
 /* ---- capture -------------------------------------------------------------------------------- */
 static int capture(buf_t *b) {
     ss_cpu c;
@@ -526,6 +550,7 @@ static int capture(buf_t *b) {
         free(t.p);
         if (r) return -1;
     }
+    if (shims_record(b)) return -1;
     return rec(b, R_END, NULL, 0);
 }
 
@@ -705,23 +730,90 @@ static int cpu_record(const uint8_t *p, size_t n, ss_cpu *out) {
  * build, or other mods, have other numbers, so a state from there called the wrong function on
  * its first frame (GitHub #74: begin_scene reached load_group). Both moments hold most of them at
  * the same places: pair the state's with the running game's, take each one's usual
- * partner, and renumber the state's. */
-#define SHIM_LO 0x7F000000u
-#define SHIM_N  2048u                    /* MAX_SHIMS, win32hle/host_lite.c */
+ * partner, and renumber the state's. That fails for what sits in the heap when the two runs'
+ * heaps differ (GitHub #133: a state saved in English loaded in French, sound calls then reached
+ * the next methods along), so the names the state recorded decide first, and for states without
+ * them the COM vtables are recognised by their length. (Upstream 3c8ea04's form, unchanged but
+ * for where it sits: the fork's COM vtables are guest pointers through H2G, src/hle/ff7_com.c.) */
 #define SHIM_CAND 4
-extern const char *hle_name(uint32_t va);
 static int shim_index(uint32_t v) {
     return v > SHIM_LO && v < SHIM_LO + 16 * SHIM_N && !(v & 15) ? (int)((v - SHIM_LO) >> 4) : -1;
 }
 static uint16_t g_shim_to[SHIM_N];       /* the state's number -> the running game's (0 = unknown) */
 static uint32_t g_shim_fixed;            /* cells renumbered */
 
+static uint16_t g_shim_sure[SHIM_N];     /* as g_shim_to, known by name or by vtable */
+
+/* From R_SHIMS: the state's names. 1 = the state has them. */
+static int shims_by_name(const uint8_t *d, uint32_t len) {
+    char nm[256];
+    for (uint32_t q = 0; q + 4 <= len;) {
+        uint16_t k[2];
+        memcpy(k, d + q, 4);
+        q += 4;
+        if (q + k[1] > len) break;
+        if (k[0] < SHIM_N && k[1] < sizeof nm) {
+            memcpy(nm, d + q, k[1]);
+            nm[k[1]] = 0;
+            const int to = shim_index(hle_resolve(nm));
+            if (to > 0) g_shim_sure[k[0]] = (uint16_t)to;
+        }
+        q += k[1];
+    }
+    return 1;
+}
+
+/* A state without names: a vtable in its heap is a run of consecutive numbers (its methods were
+ * registered together), as long as the interface has methods. */
+static void shims_by_vtable(const uint8_t *mem, uint32_t size) {
+    for (uint32_t o = 0; o + 4 <= size;) {
+        uint32_t v, run = 0;
+        memcpy(&v, mem + o, 4);
+        const int first = shim_index(v);
+        if (first < 0) { o += 4; continue; }
+        while (o + 4 * run + 4 <= size) {
+            memcpy(&v, mem + o + 4 * run, 4);
+            if (shim_index(v) != first + (int)run) break;
+            run++;
+        }
+        const ff7_com_method *m, *hit = NULL;
+        int cnt, same = 0;
+        for (int i = 0; (m = ff7_com_interface(i, &cnt)) != NULL; i++)
+            if (run >= 5 && (uint32_t)cnt == run) { hit = m; same++; }
+        if (same == 1)
+            for (uint32_t i = 0; i < run; i++) {
+                const int to = shim_index(hle_resolve(hit[i].name));
+                if (to > 0) g_shim_sure[first + i] = (uint16_t)to;
+            }
+        o += 4 * run;
+    }
+}
+
 static int shims_pair(const uint8_t *p, size_t n) {   /* before anything is overwritten; 1 = they differ */
     struct cand { uint16_t to; uint32_t votes; };
     struct cand (*c)[SHIM_CAND] = calloc(SHIM_N, sizeof *c);
     memset(g_shim_to, 0, sizeof g_shim_to);
+    memset(g_shim_sure, 0, sizeof g_shim_sure);
     g_shim_fixed = 0;
     if (!c) return 0;
+    ff7_dsound_register();                /* the state may hold sound buffers before this run made one */
+    {
+        uint32_t lo, hi;
+        int named = 0;
+        guest_alloc_arena(&lo, &hi);
+        for (int pass = 0; pass < 2 && !named; pass++)
+            for (size_t at = 0; at + 8 <= n;) {
+                uint32_t id, len, va;
+                memcpy(&id, p + at, 4); memcpy(&len, p + at + 4, 4);
+                if (id == R_END) break;
+                if (!pass && id == R_SHIMS) named = shims_by_name(p + at + 8, len);
+                if (pass && id == R_MEM && len > 4) {
+                    memcpy(&va, p + at + 8, 4);
+                    if (va >= lo && va < hi && !(va & 3)) shims_by_vtable(p + at + 12, len - 4);
+                }
+                at += 8 + len;
+            }
+    }
     for (size_t at = 0; at + 8 <= n;) {
         uint32_t id, len;
         memcpy(&id, p + at, 4); memcpy(&len, p + at + 4, 4);
@@ -752,6 +844,7 @@ static int shims_pair(const uint8_t *p, size_t n) {   /* before anything is over
         for (int k = 0; k < SHIM_CAND; k++) if (c[i][k].votes > best) { best = c[i][k].votes; g_shim_to[i] = c[i][k].to; }
     }
     free(c);
+    for (uint32_t i = 0; i < SHIM_N; i++) if (g_shim_sure[i]) g_shim_to[i] = g_shim_sure[i];
     /* a number seen only where the running game has something else: what its neighbours say */
     for (uint32_t i = 1; i < SHIM_N; i++) {
         if (g_shim_to[i]) continue;
@@ -1498,6 +1591,133 @@ static void test_crafted_records(const ss_header *h, const uint8_t *raw, size_t 
     }
     test_crafted("savestate_cwd_device_refused", h, raw, n, R_CWD, "R_CWD: names a path with a device (':') inside", "sdmc:", 5);
 }
+/* #133 (upstream 3c8ea04, the fork's H2G form): a state records its host functions' names, and a load renumbers by
+ * them first; a state without names has its COM vtables recognised by their length. On the slot this run loads,
+ * after commit_ranges (shims_pair reads the running game's memory) and before the load:
+ *   savestate_shims_recorded: the state has an R_SHIMS record naming every number it holds, each the running game's
+ *     own (same build, same stop point);
+ *   savestate_shims_by_name: a crafted R_SHIMS that swaps two names maps each number to the other's, and skips an
+ *     unknown name, a number past the table and a cut-off entry;
+ *   savestate_shims_names_decide: that record spliced into the state wins over the address pairing in shims_pair;
+ *   savestate_shims_by_vtable: a run of consecutive numbers as long as the sound buffer's vtable (21 methods), at
+ *     numbers the running game has elsewhere, maps each to that method's number; a run of 4 maps nothing. */
+static int test_find(const uint8_t *raw, size_t n, uint32_t want, const uint8_t **d, uint32_t *len) {
+    for (size_t at = 0; at + 8 <= n;) {
+        uint32_t id, l;
+        memcpy(&id, raw + at, 4); memcpy(&l, raw + at + 4, 4);
+        if (at + 8 + l > n) return 0;
+        if (id == want) { *d = raw + at + 8; *len = l; return 1; }
+        if (id == R_END) return 0;
+        at += 8 + l;
+    }
+    return 0;
+}
+static uint32_t test_shim_entry(uint8_t *out, uint16_t num, const char *name) {
+    const uint16_t k[2] = { num, (uint16_t)strlen(name) };
+    memcpy(out, k, 4);
+    memcpy(out + 4, name, k[1]);
+    return 4u + k[1];
+}
+static void test_shims(const uint8_t *raw, size_t n) {
+    char msg[300];
+    const uint8_t *d = NULL;
+    uint32_t len = 0, names = 0, same = 0;
+    if (!test_find(raw, n, R_SHIMS, &d, &len)) test_fail("savestate_shims_recorded: the state has no R_SHIMS record");
+    for (uint32_t q = 0; q + 4 <= len;) {
+        uint16_t k[2];
+        char nm[256];
+        memcpy(k, d + q, 4);
+        q += 4;
+        if (q + k[1] > len || k[1] >= sizeof nm) test_fail("savestate_shims_recorded: an R_SHIMS entry is cut off or overlong");
+        memcpy(nm, d + q, k[1]);
+        nm[k[1]] = 0;
+        q += k[1];
+        names++;
+        const char *now = k[0] < SHIM_N ? hle_name(SHIM_LO + 16u * k[0]) : NULL;
+        if (now && !strcmp(now, nm)) same++;
+    }
+    if (names < 20 || same != names) {
+        snprintf(msg, sizeof msg, "savestate_shims_recorded: %u name(s) recorded, %u at the running game's number", names, same);
+        test_fail(msg);
+    }
+    fprintf(stderr, "[savestate] test: savestate_shims_recorded passed (%u host function names)\n", names);
+
+    /* two named host functions of the running game, a and b, and an unnamed number u between them or after */
+    uint32_t a = 0, b = 0;
+    for (uint32_t i = 1; i < SHIM_N && !b; i++) {
+        const char *nm = hle_name(SHIM_LO + 16u * i);
+        if (!nm) break;
+        if (!strncmp(nm, "host", 4) && strchr(nm, ':')) continue;
+        if (hle_resolve(nm) != SHIM_LO + 16u * i) continue;   /* a name registered twice: its first number only */
+        if (!a) a = i; else b = i;
+    }
+    if (!a || !b) test_fail("savestate_shims_by_name: the running game has fewer than two named host functions");
+    const char *na = hle_name(SHIM_LO + 16u * a), *nb = hle_name(SHIM_LO + 16u * b);
+    uint8_t rec_[1024];
+    uint32_t rl = test_shim_entry(rec_, (uint16_t)a, nb);
+    rl += test_shim_entry(rec_ + rl, (uint16_t)b, na);
+    const uint32_t swap_len = rl;
+    const uint32_t unknown = b + 1 < SHIM_N ? b + 1 : 1;
+    rl += test_shim_entry(rec_ + rl, (uint16_t)unknown, "ff7-test: no such host function");
+    rl += test_shim_entry(rec_ + rl, (uint16_t)(SHIM_N + 3), na);              /* past the table: skipped */
+    const uint16_t cut[2] = { (uint16_t)unknown, 200 };                         /* cut off: the walk ends */
+    memcpy(rec_ + rl, cut, 4);
+    rl += 4 + 3;
+    memcpy(rec_ + rl - 3, "abc", 3);
+    memset(g_shim_sure, 0, sizeof g_shim_sure);
+    shims_by_name(rec_, rl);
+    if (g_shim_sure[a] != b || g_shim_sure[b] != a || g_shim_sure[unknown]) {
+        snprintf(msg, sizeof msg, "savestate_shims_by_name: %u -> %u (want %u), %u -> %u (want %u), unknown %u -> %u (want 0)",
+                 a, g_shim_sure[a], b, b, g_shim_sure[b], a, unknown, g_shim_sure[unknown]);
+        test_fail(msg);
+    }
+    fprintf(stderr, "[savestate] test: savestate_shims_by_name passed (%s and %s swapped by name)\n", na, nb);
+
+    buf_t sp = { 0 };
+    test_splice(&sp, raw, n, R_SHIMS, rec_, swap_len);
+    guest_alloc_lock();
+    const int differ = shims_pair(sp.p, sp.n);
+    const uint16_t to_a = g_shim_to[a], to_b = g_shim_to[b];
+    guest_alloc_unlock();
+    free(sp.p);
+    if (!differ || to_a != b || to_b != a) {
+        snprintf(msg, sizeof msg, "savestate_shims_names_decide: shims_pair gave %u -> %u, %u -> %u (want %u, %u), differ %d",
+                 a, to_a, b, to_b, b, a, differ);
+        test_fail(msg);
+    }
+    fprintf(stderr, "[savestate] test: savestate_shims_names_decide passed\n");
+
+    /* the sound buffer's interface (shims_pair registered it), and a vtable of it at other numbers */
+    const ff7_com_method *m = NULL, *buf_if = NULL;
+    int cnt = 0, buf_n = 0;
+    for (int i = 0; (m = ff7_com_interface(i, &cnt)) != NULL; i++)
+        if (!strncmp(m[0].name, "IDirectSoundBuffer::", 20)) { buf_if = m; buf_n = cnt; }
+    if (!buf_if || buf_n < 5) test_fail("savestate_shims_by_vtable: the sound buffer's interface is not registered");
+    for (int i = 0; (m = ff7_com_interface(i, &cnt)) != NULL; i++)
+        if (m != buf_if && cnt == buf_n) test_fail("savestate_shims_by_vtable: another interface has the sound buffer's length");
+    const uint32_t first = SHIM_N - 64u;                 /* numbers no method of the running game has */
+    uint32_t mem[64];
+    uint32_t w = 0;
+    mem[w++] = 0x12345678u;
+    for (int i = 0; i < buf_n; i++) mem[w++] = SHIM_LO + 16u * (first + (uint32_t)i);
+    mem[w++] = 0;
+    for (uint32_t i = 0; i < 4; i++) mem[w++] = SHIM_LO + 16u * (first + 40u + i);   /* a run of 4: no vtable */
+    mem[w++] = 0xFFFFFFFFu;
+    memset(g_shim_sure, 0, sizeof g_shim_sure);
+    shims_by_vtable((const uint8_t *)mem, 4u * w);
+    for (int i = 0; i < buf_n; i++) {
+        const int want = shim_index(hle_resolve(buf_if[i].name));
+        if (want <= 0 || g_shim_sure[first + (uint32_t)i] != (uint16_t)want) {
+            snprintf(msg, sizeof msg, "savestate_shims_by_vtable: %s: %u -> %u (want %d)", buf_if[i].name,
+                     first + (uint32_t)i, g_shim_sure[first + (uint32_t)i], want);
+            test_fail(msg);
+        }
+    }
+    for (uint32_t i = 0; i < 4; i++)
+        if (g_shim_sure[first + 40u + i]) test_fail("savestate_shims_by_vtable: a run of 4 numbers was taken for a vtable");
+    memset(g_shim_sure, 0, sizeof g_shim_sure);
+    fprintf(stderr, "[savestate] test: savestate_shims_by_vtable passed (%d methods)\n", buf_n);
+}
 static void test_refusals(const ss_header *h, const uint8_t *raw, size_t n) {
     test_crafted_records(h, raw, n);
     const char *why = NULL;
@@ -1609,6 +1829,7 @@ void ff7_savestate_test_point(const char *where) {
         snprintf(msg, sizeof msg, "cannot load slot 99: %s", why);
         test_fail(msg);
     }
+    test_shims(raw, n);
     uint32_t before = 0;
     if (test_checksum(raw, n, &before, &nr, &bytes)) test_fail("a range is not committed after commit_ranges()");
     if (before != saved_crc) test_diff(raw, n);

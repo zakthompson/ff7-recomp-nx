@@ -25,7 +25,7 @@ from pathlib import Path
 
 R_MEM, R_END = 2, 0xFFFF
 NAMES = {1: "R_CPU", 2: "R_MEM", 3: "R_FREE", 4: "R_VREGIONS", 5: "R_DSOUND", 6: "R_FILES", 7: "R_CWD",
-         8: "R_HOOK", 9: "R_CONFIG", R_END: "R_END"}
+         8: "R_HOOK", 9: "R_CONFIG", 10: "R_SHIMS", R_END: "R_END"}
 WINDOW = 0x80000000
 
 
