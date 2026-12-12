@@ -25,13 +25,13 @@ run 1's follow-ups F1-F9 (their fixes and rulings are in the run 1 record under 
 review's two upstream adaptations (#133 `44705fb`, #115 `d76fc7e`), and the run 1 items Zak asked to see again. A failing
 row stays open here, batched into Zak's next pass.
 
-- **Build:** the kit `build/kit/<KIT>` (the controller fills in the file name: `kit-switch2-<VERSION>.zip`, built by
-  `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the clean tree at the tip after the final-review fix wave).
-  `<VERSION>` is the `git describe` the build prints; Home shows it.
+- **Build:** the kit `build/kit/kit-switch2-v2.0.10-287-g2df6ed4.zip` (sha256 `f54f32cd016431ea…`), built 2026-12-12 by `bash tools/nx/build_kit.sh`, no
+  `--allow-dirty`, from the clean tree at 2df6ed4 (gate PASS). `<VERSION>` below is `v2.0.10-287-g2df6ed4`; Home shows
+  it.
 - **Card (Claude, before Zak; FTP up):** keep run 1's card as it is (`config/`, `mods/`, `downloads/`, `catalogs/`, the
   saves and the save states stay: the builder never writes `config/`). Move `logs/crash.txt` aside if there is one. Run,
   on the Mac,
-  `"$PY" builder/ff7nx_build.py --kit build/kit/<KIT> --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r2 --ftp 192.168.1.27:1337`.
+  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-287-g2df6ed4.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r2 --ftp 192.168.1.27:1337`.
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged (read them back).
 - **env.txt:** as run 1 left it (`FF7_BATTLE30=0`, `FF7NX_PAD_LAYOUT=nintendo`). Step 11 alone adds a line.
 - **Zak's steps:**
