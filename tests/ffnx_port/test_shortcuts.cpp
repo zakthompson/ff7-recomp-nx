@@ -15,25 +15,47 @@ static int g_fail;
 namespace {
 using namespace ff7r_shortcuts;
 
-// What gamehacks.cpp does with each frame's answer: the mode it keeps, and every action it runs.
+// FFNx's popup (common.cpp, once per drawn frame): POPUP_TTL_MAX, then down by 1 while it has fallen under 10, then by a tenth
+// of what it has fallen. It lasts 88 frames, so its wall time shrinks with the flip rate. FFNx ended the shortcut mode with it.
+constexpr uint32_t POPUP_TTL_MAX = 10000;
+uint32_t popup_decay(uint32_t ttl) {
+    if (ttl == 0) return 0;
+    const uint32_t diff = (POPUP_TTL_MAX - ttl) / 10;
+    return diff == 0 ? ttl - 1 : diff > ttl ? 0 : ttl - diff;
+}
+
+// What gamehacks.cpp does with each frame's answer: the mode it keeps, the popup it shows, every action it runs, and the
+// speed hack (0.5 a step, 1x..8x), which multiplies the flip rate (ff7/misc.cpp: framerate *= speed).
 struct Game {
     Shortcuts keys;
     bool mode = false;
-    int toggles = 0, movies = 0;
+    int toggles = 0, movies = 0, ends = 0;
     int fired[BOOST + 1] = {};
+    int game_r1 = 0;               // frames the game reads a held R1 (canInputBeProcessed: the mode is off)
+    uint32_t popup = 0;
+    double speed = 1.0;
     uint64_t now_us = 0;
     std::vector<uint64_t> times;   // when each SPEED_UP fired (us)
     void frame(uint16_t buttons, bool trigger = false, bool movie_start = false) {
+        popup = popup_decay(popup);                    // common_flip draws the popup, then reads the pad
         const Shortcuts::Step s = keys.frame(buttons, trigger, movie_start, mode, now_us / 1000);
+        if (s.end_mode) { mode = false; popup = 0; ends++; }
         if (s.skip_movie) movies++;
-        if (s.toggle_mode) { mode = !mode; toggles++; }
-        if (s.fire != NONE) fired[s.fire]++;
-        if (s.fire == SPEED_UP) times.push_back(now_us);
+        if (!movie_start) {
+            if (s.toggle_mode) { mode = !mode; toggles++; popup = mode ? POPUP_TTL_MAX : 0; }
+            if (mode && s.fire != NONE) {
+                fired[s.fire]++;
+                popup = POPUP_TTL_MAX;
+                if (s.fire == SPEED_UP) { times.push_back(now_us); if (speed + 0.5 <= 8.0) speed += 0.5; }
+                if (s.fire == SPEED_DOWN && speed - 0.5 >= 1.0) speed -= 0.5;
+            }
+        }
+        if (!mode && (buttons & R1)) game_r1++;
     }
-    // hold `buttons` for `ms` milliseconds at `fps` frames per second (one frame at least), then advance
+    // hold `buttons` for `ms` milliseconds at `fps` x speed flips a second (one frame at least), then advance
     void hold(uint16_t buttons, int ms, int fps, bool trigger = false) {
-        const uint64_t dt = 1000000 / fps, end = now_us + uint64_t(ms) * 1000;
-        do { frame(buttons, trigger); now_us += dt; } while (now_us < end);
+        const uint64_t end = now_us + uint64_t(ms) * 1000;
+        do { frame(buttons, trigger); now_us += uint64_t(1000000 / (fps * speed)); } while (now_us < end);
     }
     void release(int fps = 120) { hold(0, 50, fps); }
     void enter_mode() { hold(L3, 30, 120); release(); }   // click L3 and let go
@@ -131,6 +153,54 @@ void test_combo_changes() {
     CHECK_EQ(g.fired[SPEED_UP], 3);
 }
 
+// fix round 1: R held from any speed at 30..960 FPS climbs to 8x by time (the mode never closes under it), L1 held climbs
+// back down to 1x, and the game never reads the held R1 while the mode is on
+void test_hold_climbs_to_max() {
+    for (int fps : { 30, 60, 120, 240, 480, 960 }) {
+        for (double start : { 1.0, 2.0, 4.0, 6.0 }) {
+            Game g; g.speed = start;
+            g.hold(L3, 30, fps); g.release(fps);
+            CHECK(g.mode);
+            g.hold(R1, 3000, fps);                     // 14 steps 1x..8x: the last at 400 + 12 x 150 = 2200 ms
+            CHECK(g.mode);
+            CHECK(g.speed == 8.0);
+            CHECK_EQ(g.game_r1, 0);
+            CHECK_EQ(g.ends, 0);
+            g.release(fps);
+            g.hold(L1, 3000, fps);
+            CHECK(g.speed == 1.0);
+            CHECK(g.mode);
+            g.release(fps);
+            CHECK_EQ(g.game_r1, 0);
+        }
+    }
+}
+
+// fix round 1: the mode lasts MODE_IDLE_MS of wall time after L3 is let go, at every flip rate: R tapped 1.4 s later steps,
+// R tapped 1.6 s later goes to the game (and the popup is gone with the mode)
+void test_mode_window_is_wall_time() {
+    for (int fps : { 30, 60, 120, 240, 480, 960 }) {
+        for (double speed : { 1.0, 2.0, 4.0, 8.0 }) {
+            for (int wait : { 1400, 1600 }) {
+                Game g; g.speed = speed;
+                g.hold(L3, 30, fps);
+                const uint64_t let_go = g.now_us;      // the first frame without L3
+                while (g.now_us < let_go + uint64_t(wait) * 1000) { g.frame(0); g.now_us += uint64_t(1000000 / (fps * g.speed)); }
+                g.hold(R1, 30, fps);
+                if (wait < (int)MODE_IDLE_MS) {
+                    CHECK_EQ(g.fired[SPEED_UP], 1);
+                    CHECK(g.mode);
+                    CHECK_EQ(g.game_r1, 0);
+                } else {
+                    CHECK_EQ(g.fired[SPEED_UP], 0);
+                    CHECK(!g.mode && g.popup == 0);
+                    CHECK(g.game_r1 > 0);
+                }
+            }
+        }
+    }
+}
+
 // START during a movie: one skip per press; that frame runs no shortcut and no L3
 void test_movie_start() {
     Game g;
@@ -166,6 +236,8 @@ int main() {
     test_held_into_mode();
     test_combo_changes();
     test_movie_start();
+    test_hold_climbs_to_max();
+    test_mode_window_is_wall_time();
     if (g_fail) { std::fprintf(stderr, "test_shortcuts: %d failure(s)\n", g_fail); return 1; }
     std::printf("test_shortcuts: ok\n");
     return 0;
