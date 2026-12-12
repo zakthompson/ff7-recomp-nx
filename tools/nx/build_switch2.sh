@@ -14,7 +14,8 @@
 #               printed, its XML names checked by tests/nx/test_launcher_xml.sh) or FF7NX_LAUNCHER=stub (M4a's
 #               console screen, no romfs), given on every configure. The game ELF's static initialisers are checked
 #               to start no thread (tests/nx/test_static_init_threads.py), and its __wrap_ symbols to be nx_exit.c's
-#               six only (tests/nx/test_exit_path_guard.py: nothing after the atexit handlers, M4b fix round 5); with brls,
+#               six only (tests/nx/test_exit_path_guard.py: nothing after the atexit handlers, M4b fix round 5), and
+#               libffnx.a to define and reference no SDL_* symbol (tests/nx/test_sdl_names.sh --nx, M4b-R3); with brls,
 #               no launcher object shows a library applet but FF7NX_L_KBD=system's branch
 #               (tests/nx/test_launcher_no_libapplet.py, M4b Task 2 round 7).
 # Output goes to build/nx-<mode>.
@@ -93,6 +94,10 @@ case "$MODE" in
     # nothing after the atexit handlers: no --wrap beyond nx_exit.c's six (M4b fix round 5, after Q-M4b-3 try 4)
     python3 -I "$ROOT/tests/nx/test_exit_path_guard.py" "$ELF" | sed "s/^/== nx-$MODE: /" \
       || { echo "== nx-$MODE: FAILED: a --wrap of a libnx start-up or exit call is linked in" >&2; exit 1; }
+    # M4b-R3 (final review M3): FFNx's SDL names are renamed (ffnx_SDL_*): libffnx.a defines no SDL_* symbol and calls
+    # none, so game mode never reaches borealis' SDL3, which only launcher mode starts
+    bash "$ROOT/tests/nx/test_sdl_names.sh" --nx "$OUT/libffnx.a" | sed "s/^/== nx-$MODE: /" \
+      || { echo "== nx-$MODE: FAILED: libffnx.a defines or references an SDL_* symbol" >&2; exit 1; }
     if [ "$LAUNCHER" = brls ]; then
       echo "== nx-$MODE: launcher brls, romfs $OUT/romfs ($(find "$OUT/romfs" -type f | wc -l | tr -d ' ') files)"
       # every XML the launcher loads, at the path borealis reads (romfs:/xml/<name>; Q-M4b-3 try 1)

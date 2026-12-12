@@ -9,6 +9,8 @@
 #                     tests/nx/test_setup_guard.sh (setup.sh's unexported-work guard, scratch repos),
 #                     tests/nx/test_launcher_xml.sh (the launcher's XML names against the romfs's sources),
 #                     tools/ffnx_cast_census.sh (FFNx's casts at or under config/ffnx_cast_baseline.txt),
+#                     sdl_names: tests/nx/test_sdl_names.sh (M4b-R3: the FFNx headless build's libffnx.a defines and
+#                     references no SDL_* symbol),
 #                     m3_field: tools/run_headless_mac.sh --ffnx --m3 field (needs the FFNx headless build, game/, build/shaders),
 #                     movie_skip: tests/movie_skip/movie_skip_test.py on game/data/field/flevel.lgp (upstream 2.0.13, #107)
 #   --full            fast, then the shaders (tools/compile_shaders.sh into build/shaders, after
@@ -127,6 +129,9 @@ step setup_guard     bash tests/nx/test_setup_guard.sh
 # M4b Task 2 (Q-M4b-3 try 1): every XML the launcher loads exists where borealis reads it (romfs:/xml/<name>)
 step launcher_xml    bash tests/nx/test_launcher_xml.sh
 step ffnx_census     bash tools/ffnx_cast_census.sh
+# M4b-R3 (final review M3): libffnx.a defines and references no SDL_* symbol (the FFNx headless build's; the NRO's is
+# checked by build_switch2.sh --game)
+step sdl_names       bash tests/nx/test_sdl_names.sh
 # M3 Task 5: new game to the first field through FFNx (one base); needs game/, build/shaders and the FFNx headless build
 step m3_field        bash tools/run_headless_mac.sh --ffnx --m3 field
 # upstream 2.0.13 (#107): a skipped field movie must not soft-lock a script waiting for a movie frame (needs game/)
