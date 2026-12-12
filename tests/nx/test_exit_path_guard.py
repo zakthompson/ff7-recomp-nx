@@ -253,6 +253,37 @@ def check_elf(elf):
     return 0
 
 
+def _synthetic_elf(tmp_path, name, wraps):
+    """A tiny AArch64 ELF linked by devkitA64 that defines __wrap_<w> for each w (and an entry point)."""
+    import pytest
+    gcc = Path(os.environ.get("DEVKITPRO", "/opt/devkitpro")) / "devkitA64/bin/aarch64-none-elf-gcc"
+    if not gcc.is_file():
+        pytest.skip(f"devkitA64 is not at {gcc} (set DEVKITPRO): the ELF form of the guard runs only with it")
+    src = tmp_path / f"{name}.c"
+    src.write_text("void _start(void) {}\n" + "".join(f"void __wrap_{w}(void) {{}}\n" for w in wraps))
+    elf = tmp_path / f"{name}.elf"
+    subprocess.run([str(gcc), "-nostdlib", "-ffreestanding", "-O0", str(src), "-o", str(elf)], check=True,
+                   capture_output=True)
+    return elf
+
+
+def test_check_elf_fails_on_a_stray_wrap(tmp_path):
+    """Task 13 Minor 1 (final review M4): the ELF form that build_switch2.sh and builder_e2e.sh run fails on a
+    __wrap_ beyond nx_exit.c's six (Q-M4b-3 try 4 wrapped appletExit), and passes nx_exit.c's own; through check_elf
+    and through the command line those scripts call."""
+    bad = _synthetic_elf(tmp_path, "stray", ["exit", "appletExit"])
+    good = _synthetic_elf(tmp_path, "clean", sorted(ALLOWED_WRAPS))
+    none = _synthetic_elf(tmp_path, "none", [])
+    assert check_elf(str(bad)) == 1
+    assert check_elf(str(good)) == 0
+    assert check_elf(str(none)) == 0
+    for elf, rc, line in ((bad, 1, "FAILED: __wrap_ symbols beyond nx_exit.c's six: appletExit"),
+                          (good, 0, "__wrap_ symbols " + ", ".join(sorted(ALLOWED_WRAPS))),
+                          (none, 0, "__wrap_ symbols none")):
+        r = subprocess.run([sys.executable, "-I", str(SELF), str(elf)], capture_output=True, text=True)
+        assert r.returncode == rc and line in r.stdout, (elf.name, r.returncode, r.stdout, r.stderr)
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         print("usage: test_exit_path_guard.py <elf>", file=sys.stderr)
