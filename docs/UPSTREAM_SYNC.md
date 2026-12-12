@@ -108,23 +108,24 @@ Follow-ups of this sync:
 
 Range reviewed: `5e7234a..c8202c6` (2.0.22–2.0.39), 18 commits. One row per class. Status as above, plus
 **ported** (our launcher commit), **needs adaptation** (an engine change that cannot be taken unedited; left out for a
-ruling), **deferred to M5/M6**. Every pick is upstream's lines unedited; where a commit was split inside a file, whole
+ruling), **adapted** (a fork commit carrying upstream's change in the fork's form, M4b-R33: the picks stay unedited),
+**deferred to M5/M6**. Every pick is upstream's lines unedited; where a commit was split inside a file, whole
 hunks were left out (named in the row and in the pick's message). Every `docs/NOTES.md` hunk of the range was picked
 (the file is upstream's notes and equals upstream's at `c8202c6`); for a commit whose other parts are not taken, that is
 its only pick ("docs only").
 
 | Upstream commit | Class | What | Status |
 |---|---|---|---|
-| `6218a39` 2.0.22 | engine | `boosters.cpp` catch-up at normal speed (#123); `ff7_text_utf8.h` icon glyphs (#121); `mods.cpp`/`mods.h` `ff7_mods_redirect_nth` and the `tools/ffnx_edit_android.py` field model list fallback (#122); the edit script's channel-6 fixes (#116); `battle_menu.cpp` (all but its last hunk); `ff7_headless_main.c` `ff7r_display_hz` (merged beside the fork's `pad_inject`); NOTES | picked: `9f3f5da`; Switch glue `9fb02f9` (`ff7r_display_hz = 0` in `src/nx/nx_platform.c`, as `2cdef73` did for `movie_frames`) |
+| `6218a39` 2.0.22 | engine | `boosters.cpp` catch-up at normal speed (#123); `ff7_text_utf8.h` icon glyphs (#121); `mods.cpp`/`mods.h` `ff7_mods_redirect_nth` and the `tools/ffnx_edit_android.py` field model list fallback (#122); the edit script's channel-6 fixes (#116); `battle_menu.cpp` (all but its last hunk); `ff7_headless_main.c` `ff7r_display_hz` (merged beside the fork's `pad_inject`); NOTES | picked: `9f3f5da`; Switch glue `9fb02f9` (`ff7r_display_hz = 0` in `src/nx/nx_platform.c`, as `2cdef73` did for `movie_frames`). Note (M4b-R36): `9fb02f9`'s message cites "upstream 2.0.22 (#123, `7548ff9`)". `7548ff9` is on no branch (a dangling object in a local clone with 2.0.22's subject, not upstream's history): the upstream commit is `6218a39`, and its pick is `9f3f5da`. The message is not reworded (that would rewrite 16 commits whose shas this table cites) |
 | `6218a39` | engine | `battle_menu.cpp`'s last hunk, `ff7_bm_filter_pad` (the D-pad follows the bottom screen's battle menu): it writes `0xDC3C94/98/9C` through raw guest casts (3 `lint_guest_casts` findings; the fork reads and writes guest memory through `gva_ptr`) | needs adaptation (only Android's `ff7_android_main.cpp` calls it) |
-| `6218a39` | engine | `mods.cpp` #115 (`drop_outdated_field_scripts`), called with `join(base, "../game")`: the fork builds no `..` path (`sibling()`, `ff7_paths_parent_from`); superseded by 2.0.36 | needs adaptation (see `b8df688`) |
+| `6218a39` | engine | `mods.cpp` #115 (`drop_outdated_field_scripts`), called with `join(base, "../game")`: the fork builds no `..` path (`sibling()`, `ff7_paths_parent_from`); superseded by 2.0.36 | superseded: not taken; #115 is adapted from `b8df688` (`d76fc7e`, see there) |
 | `6218a39` | launcher | #118 Quick Launch (start the game when the app is opened, not when the game is left back to the launcher) | deferred to M5: the Switch launcher would have to tell a cold start from a return from the game (Task 2's relaunch path); a new feature, not a fixed value |
 | `6218a39` | android-only | #117 launcher rotation, #119 home-screen profile shortcuts, #120 storage write test (`Storage.probe`, `Reports`), `ff7_android_main.cpp`, `CompanionView`, `GameActivity`, gradle, images | skipped (design §3: storage, Report a problem, touch/second screen) |
 | `f2f63f6` 2.0.23 (#124) | engine | Catch-up no longer stuck skipping 3 of 4 frames: `boosters.cpp`, NOTES | picked: `6ba8248` |
 | `f2f63f6` | android-only | gradle | skipped |
 | `718acda` 2.0.24 | engine | `battle_menu.cpp` `xmax` in `ff7_bm_json` (a shared file, kept per spec §5 decision 6), NOTES | picked: `94373d3` |
 | `718acda` | android-only | `CompanionView` (bottom-screen command places), gradle, images | skipped |
-| `b40aeed` 2.0.25 | android-only | `CompanionView` big target buttons, gradle, images | skipped (docs only: `bc65cd6`) |
+| `b40aeed` 2.0.25 | android-only | `CompanionView` big target buttons, gradle, images | skipped (design §3: the second screen; docs only: `bc65cd6`) |
 | `a79caa0` 2.0.26 (#124) | engine | Catch-up's own switch (`boosters.txt` `catchup=`) and FFNx's pacing banking owed time: `boosters.cpp`, `tools/ffnx_edit_android.py` | picked: `a171b43` |
 | `a79caa0` | launcher | Settings > Frame rate "Skip frames to keep normal speed" (pref `catch_up`, default on), `writeBoosters`' `catchup=` | ported: `e451e9e` |
 | `a79caa0` | android-only | `TestControl`, gradle, image | skipped |
@@ -132,25 +133,25 @@ its only pick ("docs only").
 | `cf78bf7` 2.0.28 (#125) | skipped by decision | RetroArch presets on OpenGL ES: `slang.cpp`, `patches/bgfx/0011-slang-preset-hook-gl.patch`, the edit script's `#114` block (not in this fork), `build_librashader.sh`, `SlangShaders.java`, the `LauncherActivity` lines; GLES besides (the Switch is Vulkan only) | skipped (librashader, as 2.0.18; docs only: `29457a7`) |
 | `cf78bf7` | android-only | README, gradle, images | skipped |
 | `fd563eb` 2.0.29 | engine | `rumble.cpp` "battle HP bars drop when the hit lands": `ff7_battle_hp_at_impact` reads the shown HP through a raw guest cast (a lint finding); its users are BattleHud and the bottom screen | needs adaptation (no user in this fork; docs only: `3ee97e5`) |
-| `fd563eb` | android-only | #120 Mods folder: `Storage`, `LauncherActivity`, `GameInstall`, `ModCatalog`, `Reports`, and its engine side (`FF7_MODS_DIR`/`FF7_FILES_DIR` in `ff7_boot.c`, `ff7_hext.cpp`, `mods.cpp`; the Switch launcher never sets them, and the `mods.cpp` hunks build `..` paths); `companion.cpp`, `GameActivity`, `TestControl`, gradle, images | skipped (design §3: storage) |
+| `fd563eb` | engine + launcher | #120 Mods folder: `Storage`, `LauncherActivity`, `GameInstall`, `ModCatalog`, `Reports`, and its engine side (`FF7_MODS_DIR`/`FF7_FILES_DIR` in `ff7_boot.c`, `ff7_hext.cpp`, `mods.cpp`; the Switch launcher never sets them, and the `mods.cpp` hunks build `..` paths); `companion.cpp`, `GameActivity`, `TestControl`, gradle, images. The `src/` hunks are engine code, not Android-only | skipped by decision (design §3: storage; the engine side serves only that Android setting) |
 | `252eefd` 2.0.30 | android-only | Bottom-screen battle commands, "Always the full view" (`CompanionView`, `GameActivity`, `LauncherActivity`), `TestControl`, gradle, images | skipped (docs only: `6b400c1`) |
-| `5ca4432` 2.0.31 (#127) | android-only | Game files copied into `Android/data/com.ff7recomp/files` (`GameInstall`, `LauncherActivity`), gradle, image | skipped |
-| `a03d64f` 2.0.32 | android-only | Bottom screen's Limit list, gradle, image | skipped |
+| `5ca4432` 2.0.31 (#127) | android-only | Game files copied into `Android/data/com.ff7recomp/files` (`GameInstall`, `LauncherActivity`), gradle, image | skipped (design §3: storage) |
+| `a03d64f` 2.0.32 | android-only | Bottom screen's Limit list, gradle, image | skipped (design §3: the second screen) |
 | `bdbca30` 2.0.33 (#128) | engine + launcher | RetroAchievements online, Casual: `achievements.cpp` (`ra-set.txt`, field id mirror), `RetroAchievementsLink.java`, `Achievements.java`, `LauncherActivity`, `GameActivity`, README, ROADMAP | deferred to M6 (achievements; M4b-R9 keeps `enable_steam_achievements` and `trace_achievement` false); no engine fix besides |
 | `bdbca30` | android-only | gradle, images | skipped |
 | `38fdc36` 2.0.34 | engine + launcher | 109 of 207 RA achievements: `achievements.cpp`, `RetroAchievementsLink`, `LauncherActivity` text, README, ROADMAP | deferred to M6 |
 | `e0440f7` 2.0.35 (#129) | engine | `ff7_text_utf8.h`: a font code with no letter becomes U+E000 + code in the panels' JSON (the fork's other user, `savestate_ffnx.cpp`, passes `json=false`) | picked: `3ac3bb5` |
 | `e0440f7` | android-only | `GameFont`, `BattleHud`, `CompanionView`, `ff7_android_main.cpp`, gradle, image | skipped |
-| `b8df688` 2.0.36 (#115) | engine | No grey tiles before Bizarro Sephiroth with New Threat: `mods.cpp` `fix_lastmap_scripts` (+ `read_override`, `patch_lastmap_script`, `Override::host`), `tests/mods/test_mods.cpp`; called as `fix_lastmap_scripts(files)` with 2.0.29's `files = join(base, "..")` | needs adaptation (docs only: `ada69b4`); the adaptation: call it with the profile folder's parent from `sibling()`/`ff7_paths_parent_from`, inside the fork's `game_dir` block in `ff7_mods_load` |
+| `b8df688` 2.0.36 (#115) | engine | No grey tiles before Bizarro Sephiroth with New Threat: `mods.cpp` `fix_lastmap_scripts` (+ `read_override`, `patch_lastmap_script`, `Override::host`), `tests/mods/test_mods.cpp`; called as `fix_lastmap_scripts(files)` with 2.0.29's `files = join(base, "..")` | adapted: `d76fc7e` (M4b-R33; docs only before it: `ada69b4`). Upstream's functions, `Override::host` and the redirect's `!o.host` unedited; the call is `fix_lastmap_scripts(sibling(base, ""))` inside the fork's `game_dir` block in `ff7_mods_load`, so the copies go to `<files>/modfix/` with no `..` path; upstream's test plus a check of that place |
 | `b8df688` | android-only | gradle, image | skipped |
 | `3c8ea04` 2.0.37 | engine | `tools/ffnx_edit_android.py`: #132 Sharpen (FFNx `sharpen`, the post shaders' CAS) and #116 a replayed sound stops its old voice, an exhausted stream has ended; NOTES | picked: `b3ee81a` |
-| `3c8ea04` | engine | #133 save states survive a language change: `ff7_com.c`/`.h`, `ff7_dsound.c`, `ff7_hle.h`, `ff7_savestate.c`. `ff7_com_vtable`'s rewrite ends `return (uint32_t)(uintptr_t)vt;` where the fork has `H2G(vt)` (guest base offset): it conflicts and cannot be taken unedited; the save-state half needs `ff7_com_register`/`ff7_com_interface`/`ff7_dsound_register` | needs adaptation |
+| `3c8ea04` | engine | #133 save states survive a language change: `ff7_com.c`/`.h`, `ff7_dsound.c`, `ff7_hle.h`, `ff7_savestate.c`. `ff7_com_vtable`'s rewrite ends `return (uint32_t)(uintptr_t)vt;` where the fork has `H2G(vt)` (guest base offset): it conflicts and cannot be taken unedited; the save-state half needs `ff7_com_register`/`ff7_com_interface`/`ff7_dsound_register` | adapted: `44705fb` (M4b-R33): upstream's lines in the fork's files, `ff7_com_vtable` ending `return H2G(vt);`; `R_SHIMS` and the by-name and by-vtable renumbering as upstream; `SS_VERSION` stays 3. In-engine tests `savestate_shims_*` on every `--all-bases` load |
 | `3c8ea04` | launcher | Settings > Display > Sharpen (pref `sharpen`, 0..10), `GameInstall.sharpen` → FFNx.toml `sharpen` | ported: `e451e9e` |
 | `3c8ea04` | android-only | #130 panel font (`GameFont`), #131 shortcut-timed mod cache clear (`LauncherActivity` home-shortcut lifecycle), `companion_render.cpp`, `TestControl`, gradle, images | skipped |
 | `82b5e13` 2.0.38 | engine | #132 a shader mod's post shaders give way to ours while Sharpen or the CRT filter is on: `mods.cpp`, `mods.h`, `tests/mods/test_mods.cpp`, the edit script's `renderer.cpp` hunk; NOTES | picked: `67423a9` |
 | `82b5e13` | engine | #116 the game's 80 ms sfx timer: the fork already forwards FFNx's `timeKillEvent` of an id it does not own to the game's timers (`win32_compat.cpp` → `ff7_winmm_kill_timer`), the same root fix. Upstream's `win32_compat.cpp` rewrite removes the FFNx timer table that the fork's `ff7_ffnx_teardown` (exit path) stops and joins; it and `ff7_winmm.c`, `ff7_hle.h`, `mmsystem.h` conflict; the edit script's `sfx.cpp` hunks (`ff7_timer_running`, `ff7rSFXLoops`) need an `ff7_timer_running` the fork does not have | needs adaptation (root fix already in the fork; exit-path code not touched) |
 | `82b5e13` | android-only | gradle, image | skipped |
-| `c8202c6` 2.0.39 | engine + launcher | RA unlocks survive an expired sign-in: `RetroAchievementsLink`, `LauncherActivity` | deferred to M6 (docs only: `60fdab2`) |
+| `c8202c6` 2.0.39 | launcher | RA unlocks survive an expired sign-in: `RetroAchievementsLink`, `LauncherActivity` (no engine file) | deferred to M6 (docs only: `60fdab2`) |
 | `c8202c6` | android-only | gradle | skipped |
 
 Counts (the review commit's message): **2 launcher ports** (catch-up's switch, Sharpen; one commit, `e451e9e`), **8
@@ -161,6 +162,12 @@ engine picks** (`6218a39`, `f2f63f6`, `718acda`, `a79caa0`, `ca96dfa`, `e0440f7`
 Needs adaptation, for a ruling: `ff7_bm_filter_pad` (raw guest casts), #115 (`..` paths), `ff7_battle_hp_at_impact`
 (raw guest cast), #133 (`H2G` in `ff7_com_vtable`), #116's `ff7_timer_running` half. Deferred: Quick Launch (M5),
 RetroAchievements online (M6).
+
+Rulings on them (M4b-R33, applied in the final-review fix wave): #133 adapted (`44705fb`) and #115 adapted (`d76fc7e`),
+each a fork commit of its own; `ff7_bm_filter_pad` skipped (only Android's bottom screen calls it; the dead code its
+dropped hunk leaves in `battle_menu.cpp` stays, so the kept hunks remain byte-identical to upstream, M4b-R34);
+#116's timer half skipped (the fork has the root fix, and the rewrite touches exit-path code). `ff7_battle_hp_at_impact`
+was not ruled on; its row stands (no user in this fork).
 
 Follow-ups of this sync:
 - `9fb02f9`: `ff7r_display_hz` (upstream's catch-up reads the screen's refresh) is 0, "unknown", on the Switch: catch-up
