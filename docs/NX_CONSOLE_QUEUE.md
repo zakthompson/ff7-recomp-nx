@@ -55,12 +55,16 @@ row stays open here, batched into Zak's next pass.
      climbs about every 150 ms (roughly 6-7 steps a second) up to 8x and stops there. Do the same from 2x and from 3x: the
      same pace at every speed, and R never reaches the game while the mode is on. Expected, not failures: while L3 is held
      the game ignores the pad (on purpose, for the L3 chord); the "Waiting for shortcut input.." popup may fade while
-     the mode is still on (it ends 1.5 s after the last press). Set 1x again.
+     the mode is still on (it ends 1.5 s after the last press). Then hold L3 for about 3 s and let go: the pad comes
+     back about 1.5 s later (note how long it felt). Then Settings → Frame rate → "120 FPS (experimental)", Play, set 2x,
+     and repeat the hold-R climb: the same pace as at 60 FPS, up to 8x, and R never reaches the game. Set 1x and 60 FPS
+     again.
   6. **Jessie Mod's text boxes (F9, M4b-R43):** Mods: Jessie Mod on. Settings → Game options → "Text boxes fit their
      text" on. Play, and go to the Reactor 1 ladder (field `nmkin_3`, where run 1 showed "My leg got s"): Jessie's
      line is shown whole. Without that setting the Jessie Mod's own window is narrower than the line (its 91 px against
      Steam's 134), so a cut there is the mod's, not the port's.
-  7. **#133, a save state across a language change:** Game files → Language: English. Play → Continue, walk a few steps,
+  7. **#133, a save state across a language change** (if Français is not offered, use any other language Game files
+     lists; if English is the only one, skip this step and say so): Game files → Language: English. Play → Continue, walk a few steps,
      save a state (− + L). Quit to launcher. Game files → Language: Français. Play → Continue, then load the state
      (− + R): it loads, and the next sound (a cursor move in the menu, a footstep, a battle) plays; no crash. Play on for
      a minute. Then set English again.
