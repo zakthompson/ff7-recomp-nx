@@ -218,6 +218,7 @@ struct Override {
     int mod;                                // index in g.mods
     std::string file;                       // archive entry name, or host path for folder mods
     const ConditionalFolder *cond;          // its Conditional folder (run-time conditions), or null
+    bool host = false;                      // file is a host path even for an archive mod (a patched copy)
 };
 
 struct State {
@@ -888,6 +889,94 @@ std::vector<uint32_t> override_frames(const Override &o, bool field, AnimCache &
     return r;
 }
 
+// ---- The field before Bizarro Sephiroth with a mod's scripts (GitHub #115) ----
+// A mod's field script (flevel.lgp/<field>.chunk.1) replaces the whole script section. lastmap's
+// "disp" entity starts the field with background layers 3 and 4 on; layer 3 is 187 half-transparent
+// tiles that show as grey blocks. The 2026 Steam release has the scene's first request switch them
+// off and layer 5 (state 1) on; mods made from the older PC release (Enhanced Stock UI, New Threat)
+// lack that request. In such a copy disp's first script now starts with the same layers the 2026
+// scene shows: "on 3" and "on 4" become "on 5, state 1" (same length). Everything else in the mod's
+// script is kept, New Threat's own scenes and characters too. Nothing else in the field turns
+// layers 3 or 4 on.
+// (Upstream b8df688 (2.0.36), these three functions unedited. The fork's adaptation is the call in
+// ff7_mods_load: upstream passes 2.0.29's files = join(base, ".."); the fork builds no ".." path, so
+// it passes sibling(base, ""), the same folder. 6218a39's drop_outdated_field_scripts, which this
+// replaced upstream, was never taken.)
+
+// Every byte of one override.
+bool read_override(const Override &o, std::vector<uint8_t> &out) {
+    const Mod &m = *g.mods[o.mod];
+    out.clear();
+    if (m.iro && !o.host) return m.iro->read(o.file, out);
+    std::FILE *f = std::fopen(o.file.c_str(), "rb");
+    if (!f) return false;
+    uint8_t b[16384];
+    size_t n;
+    while ((n = std::fread(b, 1, sizeof b, f)) > 0) out.insert(out.end(), b, b + n);
+    const bool ok = !std::ferror(f);
+    std::fclose(f);
+    return ok;
+}
+
+// Number of layer switches changed in a lastmap script section; 0 = not a copy that needs it.
+int patch_lastmap_script(std::vector<uint8_t> &s) {
+    if (s.size() < 32) return 0;
+    const size_t ne = s[2], nakao = s[6] | s[7] << 8, tab = 32 + 8 * ne + 4 * nakao;
+    if (tab + 64 * ne > s.size()) return 0;
+    for (size_t e = 0; e < ne; e++) {
+        if (std::strncmp((const char *)&s[32 + 8 * e], "disp", 8) != 0) continue;
+        const size_t start = s[tab + 64 * e] | s[tab + 64 * e + 1] << 8;
+        std::vector<size_t> on;
+        // only BGCLR (E4), BGON (E0) and BGOFF (E1) up to the RET: anything else is not this script
+        for (size_t i = start; i < s.size();) {
+            if (s[i] == 0x00) {
+                for (size_t at : on) { s[at + 2] = 5; s[at + 3] = 1; }
+                return (int)on.size();
+            }
+            const size_t len = s[i] == 0xE4 ? 3 : s[i] == 0xE0 || s[i] == 0xE1 ? 4 : 0;
+            if (len == 0 || i + len > s.size()) return 0;
+            if (s[i] == 0xE0 && s[i + 1] == 0 && (s[i + 2] == 3 || s[i + 2] == 4) && s[i + 3] == 0) on.push_back(i);
+            i += len;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+// The patched copies go to <files>/modfix, not the mod cache: its size limit could delete them.
+void fix_lastmap_scripts(const std::string &files) {
+    for (const char *key : { "flevel.lgp/lastmap.chunk.1", "direct/flevel.lgp/lastmap.chunk.1" }) {
+        auto it = g.map.find(key);
+        if (it == g.map.end()) continue;
+        for (size_t i = 0; i < it->second.size(); i++) {
+            Override &o = it->second[i];
+            std::vector<uint8_t> d;
+            if (!read_override(o, d)) continue;
+            const int n = patch_lastmap_script(d);
+            if (n == 0) continue;
+            const std::string dir = join(files, "modfix");
+            const std::string out = join(dir, std::string(key[0] == 'd' ? "d" : "f") + std::to_string(i) + "-lastmap.chunk.1"), tmp = out + ".part";
+            mkdirs(dir);
+            std::FILE *f = std::fopen(tmp.c_str(), "wb");
+            bool ok = f && std::fwrite(d.data(), 1, d.size(), f) == d.size();
+            if (f) ok = std::fclose(f) == 0 && ok;
+            if (ok && std::rename(tmp.c_str(), out.c_str()) != 0) {   // Windows will not rename over a file
+                std::remove(out.c_str());
+                ok = std::rename(tmp.c_str(), out.c_str()) == 0;
+            }
+            if (!ok) {
+                std::remove(tmp.c_str());
+                std::fprintf(stderr, "[mods] %s: cannot write %s\n", g.mods[o.mod]->name.c_str(), out.c_str());
+                continue;
+            }
+            o.file = out;
+            o.host = true;
+            std::fprintf(stderr, "[mods] %s: field script lastmap: %d background layer(s) off at the start, as in this release of the game\n",
+                         g.mods[o.mod]->name.c_str(), n);
+        }
+    }
+}
+
 // Leave out every mod animation that is the file below it with in-between frames (see above).
 // `game`: the game folder (data/field/char.lgp, data/battle/battle.lgp, data/battle/magic.lgp).
 void drop_interpolated_animations(const std::string &game, const std::string &cache_file) {
@@ -1274,6 +1363,8 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     {
         const std::string game_dir = sibling(base, "game"), anim_cache = sibling(base, "modanims.bin");
         if (!game_dir.empty() && !anim_cache.empty()) drop_interpolated_animations(game_dir, anim_cache);
+        // #115 (upstream b8df688): <files> is the mods folder's parent, named without ".." (sibling(), as game/ above)
+        if (const std::string files = sibling(base, ""); !files.empty()) fix_lastmap_scripts(files);
     }
     const auto t_end = std::chrono::steady_clock::now();
     auto ms = [](auto d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); };
@@ -1463,7 +1554,7 @@ extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned
         if (!pick) continue;
         const Override &o = *pick;
         const Mod &m = *g.mods[o.mod];
-        std::string host = m.iro ? materialize(m, o.mod, o.file) : o.file;
+        std::string host = m.iro && !o.host ? materialize(m, o.mod, o.file) : o.file;
         if (host.empty()) return nullptr;
         std::snprintf(buf, n, "%s", host.c_str());
         return buf;
