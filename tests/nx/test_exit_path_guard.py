@@ -126,6 +126,23 @@ def test_boot_stage_has_no_static_constructor():
     assert "constructor" not in text, "nx_boot_stage.c writes stages from main on, never from a static constructor"
 
 
+def test_launcher_exit_event_before_the_download_worker():
+    """Final review M1: ui::start subscribes on_exit before anything can start the download worker (make_queue,
+    restore), so a throw later in start() reaches run_borealis' catch, Application::exit's event, and on_exit's join;
+    an unjoined worker would send nx_exit.c to svcExitProcess."""
+    text = strip_comments((ROOT / "src/launcher/ui/app.cpp").read_text())
+    start = " ".join(body_of(text, text.index("void start(const Paths &p, const std::string &kit_version) {")).split())
+    ok, pos = in_order(start, "g_core = new Core(p, kit_version);",
+                       "brls::Application::getExitEvent()->subscribe([]() { on_exit(); });", "make_queue();",
+                       "g_core->queue->restore();")
+    assert ok, f"ui::start: on_exit must be subscribed right after the core objects, before the queue: {pos}"
+    assert start.count("getExitEvent()->subscribe(") == 1, "one exit subscription"
+    on_exit = " ".join(body_of(text, text.index("void on_exit() {")).split())
+    assert "if (g_core && g_core->queue) g_core->queue->shutdown();" in on_exit, "on_exit tolerates a missing queue"
+    assert "if (g_installed_m && g_installed) record_installed();" in on_exit, \
+        "on_exit tolerates a start() cut short before the install list was made"
+
+
 def test_launcher_converges_before_exit():
     text = strip_comments((ROOT / "src/launcher/nx_launcher_brls.cpp").read_text())
     conv = " ".join(body_of(text, text.index("void converge_before_exit()")).split())

@@ -248,6 +248,10 @@ bool started() { return g_core != nullptr; }
 void start(const Paths &p, const std::string &kit_version) {
     ModDownloader::recover_old(p);   // M4b-R14: a .old left by a placement cut short
     g_core = new Core(p, kit_version);   // never freed (app.hpp)
+    // final review M1: on_exit is subscribed before anything below can start the download worker (make_queue,
+    // restore): a throw later in start() reaches run_borealis' catch and Application::exit's event, so on_exit still
+    // joins the worker (an unjoined one sends nx_exit.c to svcExitProcess). on_exit tolerates what is not made yet.
+    brls::Application::getExitEvent()->subscribe([]() { on_exit(); });
     g_busy = new Busy();                     // these too: leaked, so no destructor runs at the process exit
     g_problems = new std::string();
     g_listeners = new std::vector<Listener>();
@@ -266,7 +270,6 @@ void start(const Paths &p, const std::string &kit_version) {
     // short recovered, the mod cache cleared), so it reads the mods as they are. No toggle: an order fix.
     follow_menu_sounds();
     listen([](Change c) { if (c == Change::Library) follow_menu_sounds(); });   // an install, remove or trim
-    brls::Application::getExitEvent()->subscribe([]() { on_exit(); });
     install_layout_metrics();   // before the TabFrame is inflated: its sidebar reads them
     brls::Application::pushActivity(new LauncherActivity());
     // the mod-info cache is in memory only: read every installed mod now, on the pool, so an Install's conflict warnings
@@ -287,7 +290,7 @@ void on_exit() {
     if (g_core && g_core->queue) g_core->queue->shutdown();
     // the worker is joined: what it installed and the main loop has not recorded yet is recorded now, before borealis'
     // exit goes on (this is the exit event, not the process exit: nothing here runs after the atexit handlers)
-    if (g_installed_m) record_installed();
+    if (g_installed_m && g_installed) record_installed();
     log("launcher: exit: shutdown requested, the download queue stopped (M4b-R5)");
 }
 
