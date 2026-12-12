@@ -304,8 +304,8 @@ dialog.
 The M4b launcher replaces M4a's stub: a borealis (Moonlight's fork, `6bd27895`) + SDL3 UI in the same NRO, with the
 Android launcher's core ported to `src/launcher/core` (plain C++, tested on the Mac by `tools/test_launcher.sh`) and the
 pages in `src/launcher/ui`. Design: `docs/superpowers/specs/2026-12-04-nx-m4b-launcher-design.md`; plan:
-`docs/superpowers/plans/2026-12-04-nx-m4b-launcher.md`. **The console exit test (Q-M4b-4) has not run yet; its results go
-in this section as they arrive.**
+`docs/superpowers/plans/2026-12-04-nx-m4b-launcher.md`. **The console exit test (Q-M4b-4 run 1, 2026-12-11) passed, with
+nine follow-ups (F1-F9, below); their re-check is Q-M4b-4 run 2 in `docs/NX_CONSOLE_QUEUE.md`.**
 
 ### Delivered, task by task
 
@@ -329,6 +329,8 @@ in this section as they arrive.**
 | 16 | UI part 3: Save states and saves, menu sounds through the UI | `51a8690`, `830fac0` |
 | 17 | Upstream 2.0.22-2.0.39: 8 engine picks, 2 launcher ports (catch-up skipping's switch, Sharpen), 10 skipped | `9f3f5da`..`7639b70` |
 | 18 | These notes, the spec line, the Q-M4b-4 entry, the exit-test kit | the commit "nx: M4b ready for the console exit test" |
+| Q-M4b-4 follow-ups | F1 (one sound per tap), F8 (previews), F4 + F6 (notes under rows), F5 + F7 (sidebar, page sides, Downloads rows), F3 (in-game shortcuts once per press, patches/ffnx/nx-0015) | `db11c88`, `d0bbf84`, `e3ddcd2`, `74f5c7e`, `3c52a7d`, `f0c6aeb` |
+| Final review fixes | I1 Play records a just-finished install first; M1 `on_exit` before the worker; M2 an unreadable env.txt is kept; M5 the Saves page's buttons; M6 play()'s dropped steps stated; M3 R3's SDL check in `nx_check`; M4 the synthetic-ELF guard test; I2 #133 and #115 adapted (M4b-R33) and UPSTREAM_SYNC; I3 the queue and these notes | `7a86dad`, `0d12cac`, `3552745`, `93b1f9f`, `ea1ffb4`, `ba908d4`, `12ae7af`, `44705fb`, `d76fc7e`, `597031c`, and the docs commit after them |
 
 ### Mac results
 
@@ -340,6 +342,15 @@ in this section as they arrive.**
 - The Mac desktop build of the pages (M4b-R28) failed its one attempt; see "M4b launcher: the Mac desktop build" below.
 - Round 1 (Q-M4b-3, the borealis spike) on the Switch 2: borealis up at 1920x1080, scroll, toggles, dialog, 222 MB of heap
   for borealis, a clean launcher exit (all threads ended, heap restored). The game-to-launcher return is clean (try 3).
+- **Q-M4b-4 run 1 (the exit test, 2026-12-11, kit v2.0.10-269-gdb83bee) on the Switch 2: passed.** 25 boots, each after
+  a clean exit; every exit `all N thread(s) made have ended`, no `svcExitProcess`. Install, resume across a relaunch
+  (HTTP 206), HOME → Close during a 7z unpack, the in-app keyboard (no library applet), 120 FPS (`rc 0x0`, the counter
+  near 120, the withdrawal), the button map and layouts, the save import and menu sounds all passed. Follow-ups: F1
+  (touch played the cursor sound twice), F3 (L3 then R stepped the speed several times), F4-F7 (layouts), F8 (preview
+  edges) were fixed (commits in the table above); F2 (battles at 60 in 120 FPS mode) is a known limitation, as upstream
+  (M4b-R41, `FF7_BATTLE120=1` opts in); F9 (cut text boxes with the Jessie Mod) is the mod's own windows (M4b-R43). The
+  record is under "Closed and superseded" in `docs/NX_CONSOLE_QUEUE.md`; run 2 re-checks every follow-up, plus #133 and
+  #115, catch-up and Sharpen.
 - Q-M4b-1 (the logo-movie data abort): round 1's logo boots did not settle it. Q-M4b-3 try 5's run C saw it once more
   (erpt 2168-0002, report encrypted), so it is no longer a "fluke" and stays queued as its own game-side item (ledger
   L-18; M4b-R18 deferred it only until it repeated). Not investigated in M4b.
@@ -398,18 +409,21 @@ their `ffnx.` prefix. Unknown keys survive a save; a missing file gives the defa
 ### Open items for M5 and M6
 
 - **M5 (Switch 1, polish):** hide "120 FPS (experimental)" on Switch 1; Quick Launch (#118); feed `ff7r_display_hz` the 60/120
-  request so catch-up skips at 120 FPS (M4b-R35; it is 0 on the Switch, so catch-up paces at 60 Hz); the fork-side adaptation commits
-  for #115 and #133 (M4b-R33) and the dead `battle_menu.cpp` code from the dropped `ff7_bm_filter_pad` hunk.
+  request so catch-up skips at 120 FPS (M4b-R35; it is 0 on the Switch, so catch-up paces at 60 Hz); the dead `battle_menu.cpp`
+  code from the dropped `ff7_bm_filter_pad` hunk. (#133 and #115, M4b-R33, are adapted: `44705fb`, `d76fc7e`; their
+  console check is in Q-M4b-4 run 2.)
 - **M6:** RetroAchievements online (`60fdab2` and the launcher side were skipped here).
 - **Known issue:** HOME then the next NRO load (above). Q-M4b-1 repeat, as its own game-side item.
-- **Unverified on the console, from the Mac work (all in Q-M4b-4):** `std::timed_mutex` on Horizon (two overlapping 7z installs
-  and a cancel while waiting; fallback `try_lock` + `sleep_for(50ms)`); `utime` on Horizon; audren teardown; an `.iro` trim
+- **From Q-M4b-4 run 1's logs:** no `utime` failure. The audren teardown closed 15 times, and 5 of them logged
+  `audio: mempool 0 not removed (Remove refused): its memory stays until audrenExit`, which step 15 expected never to see
+  (the memory is freed at `audrenExit` either way; not one of F1-F9, not investigated in M4b; run 2 reads it again).
+- **Unverified on the console, from the Mac work (run 1 did not reach them):** `std::timed_mutex` on Horizon (two overlapping 7z installs
+  and a cancel while waiting; fallback `try_lock` + `sleep_for(50ms)`); an `.iro` trim
   (Horizon unlink of an open file / `replace_keep_bak`); the DNS lookup and a filter/BCJ2 7z block cannot be cancelled mid-way
   (exit latency only); a stored 7z over 256 MB is refused.
-- **Task 13's Minor 1:** a cheap synthetic-ELF test that `check_elf` fails on a stray `__wrap_` is not written yet (the heavy
-  `builder_e2e` already runs the guard on the player's ELF).
-- **Docs:** `9fb02f9`'s message cites a dangling `7548ff9`; the pick it means is `6218a39` (and `9f3f5da`). Not reworded
-  (M4b-R36).
+- **Task 13's Minor 1:** done (`12ae7af`, `tests/nx/test_exit_path_guard.py`: a synthetic ELF with a stray `__wrap_`).
+- **Docs:** `9fb02f9`'s message cites a dangling `7548ff9`; the upstream commit it means is `6218a39` (picked as `9f3f5da`).
+  Not reworded (M4b-R36); the note is on `6218a39`'s row in `docs/UPSTREAM_SYNC.md`.
 
 ## M4b launcher: the Mac desktop build (Task 14)
 

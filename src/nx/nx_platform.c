@@ -65,8 +65,9 @@ static void read_button_map(void)
     nx_logf("nx: button map %s (config/buttons.txt)", csv);
 }
 
-/* The frame rate request (M4b-R13). PROVISIONAL until Q-M4b-4: 120 when FFNx's limiter is in 120 mode, 60 otherwise,
- * asked again only when the value changes. Needs FFNx's config read, so it runs from the frame step. */
+/* The frame rate request (M4b-R13; passed on the console, Q-M4b-4 run 1: rc 0x0 at limiter 4, the counter near 120,
+ * then the withdrawal): 120 when FFNx's limiter is in 120 mode, 60 otherwise, asked again only when the value changes.
+ * Needs FFNx's config read, so it runs from the frame step. */
 static void frame_rate_step(void)
 {
     if (!ff7_ffnx_fps_limiter) return;

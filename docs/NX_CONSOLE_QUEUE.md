@@ -15,14 +15,142 @@ build covers it).
 Q-M4b-3 is closed as worked around, not passed (2026-12-10, M4b-R32), and Q-M4b-5 is folded into Q-M4b-4 (M4b-R38):
 their entries are under "Closed and superseded" below. The crash after a focus loss (system keyboard or HOME, then the next NRO
 load) lives in the borealis/SDL3 stack (LunaNX reproduces it). The in-app keyboard replaced swkbd; HOME then the next load is a
-known issue left for later. Q-M4b-4 is the one console round to run; Q-M4b-1 and Q-M4b-2 wait for a repeat.
+known issue left for later. Q-M4b-4 run 1 ran on 2026-12-11 (its entry and results are under "Closed and superseded");
+Q-M4b-4 run 2, its follow-up pass, is the one to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
 
-### Q-M4b-4: console round 2, the M4b exit test (design §7), ONE batched pass
+### Q-M4b-4 run 2: the follow-up pass (F1, F3-F9 re-checked, #133, #115)
 
-Status: **open**, queued 2026-12-11 (M4b Task 18). The card is not touched yet: Claude does the "Card" steps below when
-Zak gives the go (FTP up). Failing rows stay open here as Q-M4b-4 follow-ups, batched into Zak's next pass (not a new round
-of the plan). This entry also carries the in-app keyboard check (Q-M4b-5, M4b-R38) as steps 2, 3 and 7, and the notes the
-M4b tasks carried over.
+Status: **open**, queued 2026-12-12 (the M4b final-review fix wave). One batched pass on the card run 1 left: it re-checks
+run 1's follow-ups F1-F9 (their fixes and rulings are in the run 1 record under "Closed and superseded"), the final
+review's two upstream adaptations (#133 `44705fb`, #115 `d76fc7e`), and the run 1 items Zak asked to see again. A failing
+row stays open here, batched into Zak's next pass.
+
+- **Build:** the kit `build/kit/<KIT>` (the controller fills in the file name: `kit-switch2-<VERSION>.zip`, built by
+  `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the clean tree at the tip after the final-review fix wave).
+  `<VERSION>` is the `git describe` the build prints; Home shows it.
+- **Card (Claude, before Zak; FTP up):** keep run 1's card as it is (`config/`, `mods/`, `downloads/`, `catalogs/`, the
+  saves and the save states stay: the builder never writes `config/`). Move `logs/crash.txt` aside if there is one. Run,
+  on the Mac,
+  `"$PY" builder/ff7nx_build.py --kit build/kit/<KIT> --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r2 --ftp 192.168.1.27:1337`.
+  Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged (read them back).
+- **env.txt:** as run 1 left it (`FF7_BATTLE30=0`, `FF7NX_PAD_LAYOUT=nintendo`). Step 11 alone adds a line.
+- **Zak's steps:**
+  1. **Start and F1 (touch sound):** start FF7 Recomp NX from hbmenu; Home shows `<VERSION>`. Tap a row: one cursor
+     sound, not two. Drag a list (Settings, Get mods) with the finger starting on a row: no sound at all. A D-pad move
+     still plays the cursor sound once.
+  2. **Every page fits (F4-F7):** the sidebar is narrower than in run 1 and its labels fit. Home: Continue's (and
+     Start's) note sits under its title, with the separator under the note (no overlap). Get mods: the mod names are not
+     cut by a wide sidebar (the list is wider). Save states and saves: each slot's "Empty" (or note) has space above
+     the separator. Downloads, the SD-card browser (Save states and saves → "Import saves…", then B) and Get mods: every
+     row fits between the page's left text margin and the right edge, nothing runs past the right edge. Glance at Game
+     files, Settings, Mods and a mod page too.
+  3. **Previews (F8), both picture contexts:** a mod page (Get mods → [Retexture] HD Battle Scenes, and AbyssWolf
+     Avatars) and the Mods options dialog (Mods → AbyssWolf Avatars → Y): each picture keeps its shape at the box's top
+     left, and nothing is drawn beside it (no columns of repeated edge pixels, left or right).
+  4. **Catch-up and Sharpen:** as run 1's step 19 (Settings → Frame rate → "Skip frames to keep normal speed" on by
+     default; off → Play → a heavy scene may slow; on again. Settings → Display → Sharpen 50 % → Play: crisper; back to
+     off).
+  5. **The speed shortcut (F3), in game at 1x:** click L3 (press and let go), then tap R once: the speed popup says
+     1.5x (exactly one step of +0.5x). Click L3, tap L: back to 1x. Click L3, then hold R: after a short pause it
+     climbs about every 150 ms (roughly 6-7 steps a second) up to 8x and stops there. Do the same from 2x and from 3x: the
+     same pace at every speed, and R never reaches the game while the mode is on. Expected, not failures: while L3 is held
+     the game ignores the pad (on purpose, for the L3 chord); the "Waiting for shortcut input.." popup may fade while
+     the mode is still on (it ends 1.5 s after the last press). Set 1x again.
+  6. **Jessie Mod's text boxes (F9, M4b-R43):** Mods: Jessie Mod on. Settings → Game options → "Text boxes fit their
+     text" on. Play, and go to the Reactor 1 ladder (field `nmkin_3`, where run 1 showed "My leg got s"): Jessie's
+     line is shown whole. Without that setting the Jessie Mod's own window is narrower than the line (its 91 px against
+     Steam's 134), so a cut there is the mod's, not the port's.
+  7. **#133, a save state across a language change:** Game files → Language: English. Play → Continue, walk a few steps,
+     save a state (− + L). Quit to launcher. Game files → Language: Français. Play → Continue, then load the state
+     (− + R): it loads, and the next sound (a cursor move in the menu, a footstep, a battle) plays; no crash. Play on for
+     a minute. Then set English again.
+  8. **#115, New Threat (lastmap's grey tiles):** Get mods: search `New Threat`, install it (any conflict dialog: accept),
+     and turn it on in Mods. Play to the title, then Quit to launcher (the log line below is the check). If a save at
+     the end of the game is to hand (the field before Bizarro Sephiroth): load it, and the field shows no grey blocks.
+     Turn New Threat off again afterwards if it gets in the way of the other steps.
+  9. **Quit to hbmenu** from Home: hbmenu shows, with no error dialog.
+  10. **HOME → Close** from the launcher at idle, then start again: no message about the last run.
+  11. **Optional, FF7_BATTLE120=1 (M4b-R41):** Claude adds `FF7_BATTLE120=1` to `config/env.txt` over FTP. Settings →
+      Frame rate → "120 FPS (experimental)" → Play, and fight a battle: the counter shows near 120 in battle too. Note
+      anything wrong in the battle (effects, ATB, damage numbers, sound). Quit, set 60 FPS, and Claude removes the line.
+- **What Claude reads:**
+  - nx.log at each start: `previous run exited cleanly`; at each exit: `all N thread(s) made have ended`, no
+    `svcExitProcess`; `nx: launcher: the system asked the program to exit` for step 10;
+  - launcher.log: `launcher: UI up (kit <VERSION>)`; `launcher: setting game_language = 2` (and `= 1`), `launcher: setting
+    ffnx.ff7_field_autosize_text_box = true`; no `launcher: preview <url>: ...` failure for the two previews; New Threat's
+    `launcher: queue: <id> <phase>` lines;
+  - ff7.log / ff7.prev.log, step 7: the save, then after the language change the load's lines, among them
+    `[savestate] <n> host function pointers renumbered (another build or other mods)` when the two runs numbered them
+    differently, and no `refused`; the game going on after the load (nothing new in `logs/crash.txt`);
+  - ff7.log, step 8: `[mods] <New Threat's name>: field script lastmap: 2 background layer(s) off at the start, as in this
+    release of the game` (the count may be 1), and on the card `modfix/d0-lastmap.chunk.1` (or `f0-...`) beside `game/`;
+  - launcher.log at each launcher exit: the `audio: closed: ...` line, and whether `audio: mempool <n> not removed (Remove
+    refused)` shows again (run 1 logged it at 5 of 15 closes; step 15 there expected none);
+  - step 4: `[boosters] defaults: ... catch-up on` (`off` for the off launch) and `sharpen` in `game/FFNx.toml`;
+  - step 6: `ff7_field_autosize_text_box = true` in `game/FFNx.toml`;
+  - step 11: `nx: nwindowSetFrameRates(120,60,vrr) rc 0x0 (fps limiter 4)` and the battle's frame lines; `config/env.txt`
+    with `FF7_BATTLE120=1` while it runs, and without it afterwards.
+- **Not run here (known, left for later):** HOME followed by the next NRO load can crash before the next NRO's log header
+  (Q-M4b-3). If it happens after step 10, note it and carry on.
+
+### Q-M4b-1: the logo-movie data abort (how often, and when)
+
+Status: **deferred: report a repeat; no dedicated run** (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
+abort (error 2168-0002) about 5 s after start, during the first logo movie. No pc is available on Switch 2.
+
+- **Build:** whatever is on the card (v2.0.10-180-g6c69616 or later); no special setup.
+- **Steps (Zak), whenever convenient, alongside other checks:**
+  1. Launch from hbmenu and Play about 10 times, letting the logo movies play each time (don't skip them).
+  2. Note any crash: which launch, and roughly when (which logo, how many seconds in), and whether it came straight
+     after a Quit to launcher relaunch (the one crash did).
+- **Log lines Claude reads:** `logs/crash.txt` (every crash is appended), `nx.log` (`previous run did NOT exit
+  cleanly`, the boot clock, the threads made before the end), `ff7.log`/`ff7.prev.log` when the crash was one of the
+  last two launches.
+
+### Q-M4b-2: movies at 2x/3x game speed (frame lines)
+
+Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower than the 1x rate).
+
+- **Build:** as on the card.
+- **Steps (Zak):** the opening FMV (New Game) at 1x, then again at 2x (quick menu or boosters.txt), letting each
+  play for 20 s or so.
+- **Log lines Claude reads:** `nx.log` `nx: frames: mode 0 ...` lines for each window (frame times and the >25 ms
+  share at 1x against 2x), and `ff7.log`'s movie lines.
+
+## Closed and superseded (records, kept for the data; do not run)
+
+### Q-M4b-4 run 1: console round 2, the M4b exit test (design §7), ONE batched pass
+
+Status: **run 1 done** 2026-12-11 (kit v2.0.10-269-gdb83bee): passed, but for the follow-ups F1-F9 below, which are
+fixed or ruled on and re-checked in "Q-M4b-4 run 2" (under "Open"). Queued 2026-12-11 (M4b Task 18). This entry also
+carried the in-app keyboard check (Q-M4b-5, M4b-R38) as steps 2, 3 and 7, and the notes the M4b tasks carried over.
+
+- **Run 1 results (Zak's pass; logs `logs/q-m4b-4/r1`, not committed):**
+  - Passed: 25 boots, each `previous run exited cleanly`; every exit `all N thread(s) made have ended`, no `svcExitProcess`.
+    The exit test (steps 1-9) with AbyssWolf Avatars and the Jessie Mod. GDrive (Curse Ring Challenge). Resume across
+    a relaunch: `restored ... (resume from 98532089)` then HTTP 206. HOME → Close during the 7z unpack: the item restored
+    at full size and installed from the kept download. The keyboard: in-app only, no library applet. 120 FPS:
+    `nwindowSetFrameRates(120,60,vrr) rc 0x0 (fps limiter 4)`, the counter near 120 on a field, the withdrawal at exit
+    (so M4b-R13's request is no longer provisional). Button map (`nx: button map 1,0,...`), the layouts, the save import
+    (1 save), menu sounds (but see the audio line below). Not reached: the trim's "Waiting…" (the start-up warm-up
+    was too quick to catch, a flash; Zak: fine). Catch-up and Sharpen go to run 2: the logs hold only `catch-up on`
+    launches.
+  - Not a follow-up yet: 5 of the 15 launcher audio closes logged `audio: mempool 0 not removed (Remove refused): its
+    memory stays until audrenExit`, which step 15 expected never to see (the memory is freed at `audrenExit`). Read
+    again in run 2.
+  - F1 touch played the cursor sound twice: **fixed**, `db11c88` (one sound per tap).
+  - F2 at 120 FPS, battles stay at 60: **known limitation** (M4b-R41, as upstream: mode 4 runs battles at x4 unless
+    `FF7_BATTLE120=1` is in env.txt; the row says "Field at 120; world map and battles at 60"). Optional try in run 2.
+  - F3 in game, L3 then R stepped the speed several times a tap: **fixed**, `3c52a7d` and `f0c6aeb` (patches/ffnx/nx-0015:
+    one step a press, a held L1/R1 repeats on wall-clock time, the mode ends on wall-clock time).
+  - F4 Home: Continue's note ran over its title: **fixed**, `e3ddcd2`.
+  - F5 Get mods: the sidebar too wide, mod names cut: **fixed**, `74f5c7e` (sidebar 410 → 250, page sides 40).
+  - F6 Save states: "Empty" hard against the separator: **fixed**, `e3ddcd2`.
+  - F7 Downloads (and the SD browser): rows ran past the right edge: **fixed**, `74f5c7e`.
+  - F8 previews: the picture's edge pixels drawn out to the box's edges (mod page, options dialog): **fixed**, `d0bbf84`.
+  - F9 in game, text boxes cut ("My leg got s") with the Jessie Mod: **the mod's own windows** (M4b-R43: `nmkin_3`'s
+    window is 91 px in the mod against 134 in the Steam release; it would cut on PC too). No port change; run 2 checks
+    it with "Text boxes fit their text" on.
 
 - **Build:** the kit `build/kit/kit-switch2-<VERSION>.zip`, built by `bash tools/nx/build_kit.sh` (no `--allow-dirty`) from
   the clean tree at the commit "nx: M4b ready for the console exit test". `<VERSION>` is `git describe` of that commit
@@ -154,32 +282,6 @@ M4b tasks carried over.
 - **Not run here (known, left for later):** HOME followed by the next NRO load can crash before the next NRO's log header
   (Q-M4b-3, closed as worked around). If a step above is followed by that crash, note which step and carry on; it is not a
   Q-M4b-4 failure unless it also happens with no HOME press.
-
-### Q-M4b-1: the logo-movie data abort (how often, and when)
-
-Status: **deferred: report a repeat; no dedicated run** (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
-abort (error 2168-0002) about 5 s after start, during the first logo movie. No pc is available on Switch 2.
-
-- **Build:** whatever is on the card (v2.0.10-180-g6c69616 or later); no special setup.
-- **Steps (Zak), whenever convenient, alongside other checks:**
-  1. Launch from hbmenu and Play about 10 times, letting the logo movies play each time (don't skip them).
-  2. Note any crash: which launch, and roughly when (which logo, how many seconds in), and whether it came straight
-     after a Quit to launcher relaunch (the one crash did).
-- **Log lines Claude reads:** `logs/crash.txt` (every crash is appended), `nx.log` (`previous run did NOT exit
-  cleanly`, the boot clock, the threads made before the end), `ff7.log`/`ff7.prev.log` when the crash was one of the
-  last two launches.
-
-### Q-M4b-2: movies at 2x/3x game speed (frame lines)
-
-Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower than the 1x rate).
-
-- **Build:** as on the card.
-- **Steps (Zak):** the opening FMV (New Game) at 1x, then again at 2x (quick menu or boosters.txt), letting each
-  play for 20 s or so.
-- **Log lines Claude reads:** `nx.log` `nx: frames: mode 0 ...` lines for each window (frame times and the >25 ms
-  share at 1x against 2x), and `ff7.log`'s movie lines.
-
-## Closed and superseded (records, kept for the data; do not run)
 
 ### Q-M4b-5: the in-app keyboard (round 9, build/try8), BATCHED with the next console round (Tasks 14-16), not run on its own
 
@@ -600,6 +702,7 @@ Status: **closed as worked around (2026-12-10; M4b-R32)**, was open, try 3 run (
 
 ## Done
 
+- Q-M4b-4 run 1 (2026-12-11, kit v2.0.10-269-gdb83bee): the M4b exit test passed; follow-ups F1-F9 fixed or ruled on (F2 known limitation, F9 the mod's windows), re-checked in Q-M4b-4 run 2. Record under "Closed and superseded".
 - Q-M4b-3 (2026-12-10): worked around, not fixed. The in-app keyboard (round 9) removes the keyboard trigger; HOME-then-next-load remains a known issue (try 6/7 data, LunaNX reproduces). Entries kept under "Closed and superseded" for the data. Q-M4b-5 (2026-12-11, M4b-R38): folded into Q-M4b-4.
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".
 - M3 console pass (2026-12-03, Switch 2, builds 1-3: v2.0.10-110-g326b23e, v2.0.10-122-gb66bca1, v2.0.10-123-gc236667). Summary in NX_NOTES "M3"; the full console results are in the SDD folder.
