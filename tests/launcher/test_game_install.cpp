@@ -345,6 +345,27 @@ TEST(env_no_final_newline_and_prefix_keys) {
     CHECK(!is_file(p.config("env.txt.part")));
 }
 
+// final review M2 (Task 4 Minor 2): an env.txt that is there but cannot be read is not replaced by the launcher's two
+// keys (the player's other lines would be lost for good): Play fails with the reason, and the file is kept as it was
+TEST(env_unreadable_is_kept) {
+    TempDir td;
+    Paths p{td.path()};
+    const std::string env = p.config("env.txt");
+    put(env, "FF7NX_120HZ=0\nFF7NX_L_DRAIN=0\n");
+    CHECK(::chmod(env.c_str(), 0) == 0);
+    bool readable = false;
+    read_file(env, &readable);
+    if (!readable) {   // (as root every file reads: nothing to test then)
+        std::string e;
+        CHECK(!write_launcher_env(p, 3, false, &e));
+        CHECK(e.find("cannot read") != std::string::npos);
+        CHECK(e.find("env.txt") != std::string::npos);
+        CHECK(!is_file(env + ".part"));
+    }
+    CHECK(::chmod(env.c_str(), 0644) == 0);
+    CHECK_EQ(slurp(env), "FF7NX_120HZ=0\nFF7NX_L_DRAIN=0\n");
+}
+
 TEST(ffnx_options_tables) {
     namespace F = FfnxOptions;
     const auto &s = F::sound();

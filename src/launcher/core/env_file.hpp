@@ -1,5 +1,6 @@
 // env_file.hpp: config/env.txt (M4b-R11). The launcher rewrites only FF7_BATTLE30 and FF7NX_PAD_LAYOUT; every other
-// line, comments included, is kept byte for byte. A missing key is appended; a missing file is created.
+// line, comments included, is kept byte for byte. A missing key is appended; a missing file is created; a file that is
+// there but cannot be read is left alone and the write fails ("cannot read <path>").
 #pragma once
 #include <string>
 
