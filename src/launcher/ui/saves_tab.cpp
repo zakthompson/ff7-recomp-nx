@@ -62,8 +62,11 @@ public:
     SavesPage() {
         brls::Box *col = column();
         col->addView(header("Save states"));   // :3303
-        col->addView(text_line("In game: Select+L1 saves to the current slot, Select+R1 loads it, Select+Left / Right "
-                               "picks another slot. \"Play from here\" starts the game at that moment.", true, 16));   // :3304-3305
+        // :3304-3305, with the Switch's buttons (final review M5, a stated departure): the Java names Android's Select+L1,
+        // Select+R1 and Select+Left / Right; on the Switch they are Minus (−) with L, R and the D-pad (nx_platform.c's
+        // save-state shortcuts, quickmenu.cpp's "Minus+L / Minus+R")
+        col->addView(text_line("In game: \xE2\x88\x92+L saves to the current slot, \xE2\x88\x92+R loads it, \xE2\x88\x92+Left / Right "
+                               "picks another slot. \"Play from here\" starts the game at that moment.", true, 16));
         body_ = new brls::Box(brls::Axis::COLUMN);
         col->addView(body_);
         body_->addView(text_line("Reading the saves\xE2\x80\xA6", true, 17));   // :3087's progress
