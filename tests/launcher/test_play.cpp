@@ -281,7 +281,8 @@ TEST(settings_rows_cover_design) {
     CHECK_EQ(labels(*settings_row("quickboot")),
              (std::vector<std::string>{"Normal", "Straight into a new game", "Continue straight away",
                                        "Resume the current save-state slot"}));
-    // upstream 2.0.26 (#124): LauncherActivity.java:1885-1892 (c8202c6), a switch in Frame rate after the frame rate
+    // upstream 2.0.26 (#124): LauncherActivity.java:1885-1892 (c8202c6), a switch in the Java's Performance section; NX has
+    // no Performance section (M4b-R8), so it sits in Frame rate after the frame rate (settings_rows.cpp's departures)
     const SettingsRow &cu = *settings_row("catch_up");
     CHECK_EQ(cu.kind, 't');
     CHECK_EQ(std::string(cu.section), "Frame rate");

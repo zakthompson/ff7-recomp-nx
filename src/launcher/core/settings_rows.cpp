@@ -7,6 +7,9 @@
 // frameskip (the Java's Performance "Balanced" sentence on it, M4b-R8) and pad_layout (env.txt's FF7NX_PAD_LAYOUT).
 // Sharpen (upstream 2.0.37, #132, c8202c6 :2040): the Java's "Works with Vulkan and OpenGL ES; the TV, ..." loses its
 // renderer clause (design §3), so its second sentence starts "The TV, ...". catch_up and sharpen cite c8202c6's lines.
+// catch_up's place (final review M6): the Java puts it in Performance, after the perf choices (c8202c6 :1860-1892).
+// NX has no Performance section (M4b-R8: the frameskip switch stands in for perf), so the row sits in Frame rate,
+// right after the frame rate, with the Java's title and detail unchanged.
 // A choice shows its name only (a SelectorCell); the Java's per-choice second lines are not shown.
 #include "settings_rows.hpp"
 

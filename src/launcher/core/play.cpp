@@ -79,7 +79,15 @@ int aspect(const LauncherSettings &s) {   // M4b-R10; play(): aspect == 3 ? 2 : 
 // (the plan's order for Task 14: the refresh reads only the mods' files and the settings, so no write depends on it); (2)
 // what the Java leaves to GameActivity or to the per-device code is written here too, last: config/env.txt (M4b-R11) and
 // config/buttons.txt (M4b-R12); (3) the frame rate is the setting itself: playFps's 120 FPS check is Android's screen
-// question, and Switch 2 can show 120 (M4b-R13, FF7NX_120HZ=0 in env.txt is the engine's off switch).
+// question, and Switch 2 can show 120 (M4b-R13, FF7NX_120HZ=0 in env.txt is the engine's off switch); (4) four of the
+// Java's steps are not here, each done elsewhere on NX (final review M6): install.installRuntime() (FFNx's runtime files
+// into game/, 7thHeaven.var into mods/): the builder stages both onto the card (builder/ff7nx/stage.py);
+// install.fixFontWidths() (window.bin's m/w widths rewritten): the engine fixes the width table in memory at boot
+// (src/host/ff7_font_width.h, FF7_FONT_WIDTH_FIX), so window.bin is never written; prefs "modcache_used" (set so the cache
+// is cleared after the game, :2457): NX clears it at the next launcher start instead (M4b-R21,
+// CacheRefresh::clear_on_start_if_set), with no flag; install.writeCompanion("off") (companion.txt): Android's second
+// screen, which the Switch has none of (design §3). The Steam, cloud-save, FrameGen, slang-preset and renderer steps are
+// left out by design §3 and M6 (no row for them; FFNx.toml keeps Steam achievements off, M4b-R9).
 bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
                         const std::string &kit_version, std::string *err) {
     step("load");
