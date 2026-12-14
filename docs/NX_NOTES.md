@@ -246,7 +246,7 @@ dialog.
   Display settings (`1c4d5bc`, `15bc9d8`). `src/launcher/un7z.c` is kept for the launcher.
 
 **Open items (M4b or later):**
-- Q-M4b-1, deferred to a polish round (Zak, 2026-12-04: it looks like a fluke; investigate only if it repeats, and
+- Q-M4b-1 is deferred indefinitely (Zak, 2026-12-14: not investigated; reopen if it shows up again). Earlier, deferred to a polish round (Zak, 2026-12-04: it looks like a fluke; investigate only if it repeats, and
   round 1 boots through the logos five times, which is enough to notice): the intermittent data abort during a logo movie (above). The movie fix's only boot-time code is the
   name record in prepare; this NRO is also the first from the refreshed manifests (stepped-phase bytes changed). With
   no pc, the leads are a race or an uninitialised read at movie start (FFmpeg frame threads, the Vulkan upload) and a
@@ -446,8 +446,10 @@ their `ffnx.` prefix. Unknown keys survive a save; a missing file gives the defa
   request so catch-up skips at 120 FPS (M4b-R35; it is 0 on the Switch, so catch-up paces at 60 Hz); the dead `battle_menu.cpp`
   code from the dropped `ff7_bm_filter_pad` hunk. (#133 and #115, M4b-R33, are adapted: `44705fb`, `d76fc7e`; their
   console check is in Q-M4b-4 run 2.)
+- **Goal (Zak, 2026-12-14):** a public MVP release soon.
+- **Launcher ff7-menu styling** (the FF7-menu look for the launcher) is deferred (Zak, 2026-12-14): purely cosmetic.
 - **M6:** RetroAchievements online (`60fdab2` and the launcher side were skipped here).
-- **Known issue:** HOME then the next NRO load (above). Q-M4b-1 repeat, as its own game-side item.
+- **Known issue:** HOME then the next NRO load (above). Q-M4b-1 is deferred indefinitely (2026-12-14); reopen it if it repeats.
 - **From Q-M4b-4 run 1's logs:** no `utime` failure. The audren teardown closed 15 times, and 5 of them logged
   `audio: mempool 0 not removed (Remove refused): its memory stays until audrenExit`, which step 15 expected never to see
   (the memory is freed at `audrenExit` either way; not one of F1-F9, not investigated in M4b; run 2 reads it again).
@@ -524,7 +526,17 @@ nifm itself. No CA bundle ships and nothing is built from source. The M4b launch
 "$PY" builder/ff7nx_build.py --kit kit-switch2-<VERSION>.zip --ff7 "<FINAL FANTASY VII Steam folder>" \
     [--out DIR] [--work DIR] [--ftp HOST:PORT] [--jobs N] [--guest-debug] [--languages en,fr,de,es] [--reseed] \
     [--allow-toolchain-mismatch] [--copy]
+"$PY" builder/ff7nx_build.py --push-only --out DIR --ftp HOST:PORT [--reseed]
 ```
+
+`--push-only` runs only the push, of an `--out` folder a build finished staging: a card built at queue time goes to the
+console when FTP is up, and a failed push is retried without a rebuild. It needs `--ftp`; `--kit` and `--ff7` are not
+needed, and the build-only options (`--kit --ff7 --work --jobs --guest-debug --languages --copy
+--allow-toolchain-mismatch`) are a usage error with it (ruled 2026-12-14: ignoring them would let a command line
+suggest a build that did not happen). `stage_sd` writes the marker `<out>/.staged` (`kit:` version, `staged:` time) at
+its very end and removes it at its start, outside `sd/` and `sd-seed/` so it never reaches the card; `--push-only` with no
+marker refuses (exit 1, nothing sent, the message names the fix) and logs the marker's kit version before pushing. Its
+log lines are the `ftp:` ones below, appended to `<out>/builder.log` (the build's log stays).
 
 - **Steps**, in order, each logging `[builder] <step>: ...` to the terminal and to `<out>/builder.log`:
   - `check`: the FF7 folder (`ff7nx/check.py`: only the Steam 1.02 exe, its data folder, and `ff7input.cfg`
@@ -560,7 +572,7 @@ nifm itself. No CA bundle ships and nothing is built from source. The M4b launch
 - **Exit codes:** 0 done; 1 a build step failed (lift, compile, link, stage, FTP); 2 the FF7 folder was refused
   (also an unreadable exe); 3 the kit (damaged, truncated, unknown token) or the toolchain (GCC mismatch, a gcc that
   can't run, an unreadable pinned library, the lift's Python packages missing) was refused; 64 usage (`--ftp`
-  without a port, `--reseed` without `--ftp`, a bad `--jobs`/`FF7NX_JOBS` or `--languages`). Errors are one line
+  without a port, `--reseed` or `--push-only` without `--ftp`, a build-only option with `--push-only`, a bad `--jobs`/`FF7NX_JOBS` or `--languages`). Errors are one line
   (plus a tool's last lines), never a traceback.
 - **Paths and caches:** `--out` defaults to `./ff7nx-out`, `--work` to `<out>/.work` (M4a-R17):
   - `<work>/kit/<VERSION>/`: a zip kit, unpacked once (again only when the folder holds another kit's manifest,
