@@ -29,7 +29,7 @@ constexpr int PREVIEW_MAX_W = 1600;   // LauncherActivity.java:1585 (while width
 std::string size_text(const CatalogMod &m) { return m.size_kb > 0 ? ModDownloader::human(m.size_kb * 1024) : ""; }   // ModCatalog.java:63
 
 // A scrolling column for a pushed page or a dialog. NATURAL: the D-pad scrolls the text too, not only from one
-// focusable view to the next (a mod's description has none).   // PROVISIONAL until Q-M4b-4
+// focusable view to the next (a mod's description has none).
 brls::ScrollingFrame *scroller(brls::Box *content) {
     auto *sf = new brls::ScrollingFrame();
     sf->setScrollingBehavior(brls::ScrollingBehavior::NATURAL);

@@ -304,8 +304,9 @@ dialog.
 The M4b launcher replaces M4a's stub: a borealis (Moonlight's fork, `6bd27895`) + SDL3 UI in the same NRO, with the
 Android launcher's core ported to `src/launcher/core` (plain C++, tested on the Mac by `tools/test_launcher.sh`) and the
 pages in `src/launcher/ui`. Design: `docs/superpowers/specs/2026-12-04-nx-m4b-launcher-design.md`; plan:
-`docs/superpowers/plans/2026-12-04-nx-m4b-launcher.md`. **The console exit test (Q-M4b-4 run 1, 2026-12-11) passed, with
-nine follow-ups (F1-F9, below); their re-check is Q-M4b-4 run 2 in `docs/NX_CONSOLE_QUEUE.md`.**
+`docs/superpowers/plans/2026-12-04-nx-m4b-launcher.md`. **The console exit test (Q-M4b-4) passed on the Switch 2: run 1
+(2026-12-11) with nine follow-ups (F1-F9, below), and its follow-up runs 2-6 (2026-12-13 to 2026-12-14) closed them; see "Q-M4b-4
+runs 1-6" below. The records are in `docs/NX_CONSOLE_QUEUE.md`.**
 
 ### Delivered, task by task
 
@@ -351,6 +352,19 @@ nine follow-ups (F1-F9, below); their re-check is Q-M4b-4 run 2 in `docs/NX_CONS
   (M4b-R41, `FF7_BATTLE120=1` opts in); F9 (cut text boxes with the Jessie Mod) is the mod's own windows (M4b-R43). The
   record is under "Closed and superseded" in `docs/NX_CONSOLE_QUEUE.md`; run 2 re-checks every follow-up, plus #133 and
   #115, catch-up and Sharpen.
+- **Q-M4b-4 runs 2-6 (the follow-up passes), all on the Switch 2.** Run 2 (2026-12-13, kit v2.0.10-287-g2df6ed4): F1, F3-F9
+  held; found R2-1 (an English state loaded under French crashed at the next field transition: now refused, M4b-R45, `cc3b486`)
+  and R2-2/R2-3 (launcher layout and glyphs, `71b667e`); step 11 skipped. Run 3 (kit -292-g6ca06e1): R2-1 confirmed both ways;
+  found R3-1 (the trim confirm's long text ran on one line outside the dialog: long plain-text dialogs scroll in a frame,
+  `32a3bc0`). Run 4 (kit -296-g3ca2653): the text wrapped, but was centred (R4-2), and a crash after "Trim for good" (R4-1, the
+  Mods page had rebuilt away), R4-3: fixed in `b15c919`. Run 5 (kit -300-g763bfc6): R4-1 confirmed fixed; R5-1 (text narrower
+  than the box) and R5-2 (the D-pad could not leave the options in a scrolling dialog) fixed in `bee7e46`; R5-3, a data abort
+  after Trim… and heavy D-pad use, was not located, so `bee7e46` added UI breadcrumbs to nx.log and `ba6fcc3` completed the mod
+  page's focus move and added borealis nx-0006 (a freed focused view clears the focus and is named in nx.log). Run 6 (kit
+  v2.0.10-306-ga09cea9): **passed.** R5-1 and R5-2 confirmed; about 20 options dialogs, three Trim… confirms and a trim for
+  good, no crash and no `freed the focused view` line (R5-3 not reproduced, never located); a clean exit to hbmenu (all 168
+  threads ended, no crash.txt, no `running` marker). Q-M4b-4 is complete. Q-M4b-1 and Q-M4b-2 stay open for a repeat, and
+  HOME then the next NRO load stays a known issue (M4b-R21).
 - Q-M4b-1 (the logo-movie data abort): round 1's logo boots did not settle it. Q-M4b-3 try 5's run C saw it once more
   (erpt 2168-0002, report encrypted), so it is no longer a "fluke" and stays queued as its own game-side item (ledger
   L-18; M4b-R18 deferred it only until it repeated). Not investigated in M4b.

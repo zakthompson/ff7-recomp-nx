@@ -15,38 +15,9 @@ build covers it).
 Q-M4b-3 is closed as worked around, not passed (2026-12-10, M4b-R32), and Q-M4b-5 is folded into Q-M4b-4 (M4b-R38):
 their entries are under "Closed and superseded" below. The crash after a focus loss (system keyboard or HOME, then the next NRO
 load) lives in the borealis/SDL3 stack (LunaNX reproduces it). The in-app keyboard replaced swkbd; HOME then the next load is a
-known issue left for later. Q-M4b-4 runs 1-5 ran on 2026-12-11, 2026-12-13, 2026-12-14, 2026-12-14 and 2026-12-14 (their entries and results are
-under "Closed and superseded"); Q-M4b-4 run 6, run 5's follow-ups (R5-1, R5-2, the crash after more testing), is the one
-to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
-
-### Q-M4b-4 run 6: run 5's follow-ups (R5-1, R5-2, R5-3 the crash after more testing)
-
-Status: **open**, queued 2026-12-14. A short pass on the card run 5 left.
-
-- **Build:** the kit `build/kit/kit-switch2-v2.0.10-306-ga09cea9.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
-  clean tree at or after `ba6fcc3` (the R5 fix round: borealis nx-0006) and its docs commit (gate PASS). Home shows
-  `v2.0.10-306-ga09cea9`. Run `bash tools/setup.sh` first so external/borealis carries nx-0001..nx-0006.
-- **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
-  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-306-ga09cea9.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp 192.168.1.27:1337` (run 5's --out: its lift and objects are reused, only the link and the push run).
-  Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
-- **Zak's steps:**
-  1. **A long dialog (R5-1):** Mods → a mod with options → Y → Trim…. The text is left-aligned and uses the box's
-     width (a margin like the options dialog's, the scroll bar clear of the text); the right stick scrolls it; the
-     D-pad reaches both buttons. Press Cancel.
-  2. **The options dialog's buttons (R5-2):** Y on a mod with several options (or option pictures), so the dialog
-     scrolls. D-pad down through the options: past the last one the frame scrolls toward the text under it, and the
-     focus goes on to Done / Trim… (borealis may hand the focus to the buttons before the very end of the text is
-     shown; that is expected). D-pad up goes back to the options and on to the top. Change an option, then Done.
-  3. **What crashed run 5 (R5-3), several times:** Arranged Soundtrack (or another .iro mod with options) → Y → change
-     an option → Trim… → read the confirm → Cancel; then Y again on mods with options and move around a lot with the
-     D-pad (up and down through the options and to the buttons and back), open an option's list and pick a value, B
-     out. Repeat this three or four times, mixing in B and Done. If it crashes, note roughly what was last pressed.
-  4. **Quit to hbmenu.**
-- **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), `launcher: UI up (kit v2.0.10-306-ga09cea9)`,
-  no new `logs/crash.txt`; the new breadcrumb lines (`launcher: ui: focus in ...`, `launcher: mods: options of ...`,
-  `launcher: trim ...: dry run ...`, `... confirm opened/cancelled`), and any `launcher: ui: freed the focused view
-  <class>` line (nx-0006: the focused view was freed; the launcher cleared the focus and recovered it instead of
-  crashing; the class names the place to fix).
+known issue left for later. Q-M4b-4 passed on run 6 (2026-12-14): runs 1-6 ran on 2026-12-11, 2026-12-13, 2026-12-14, 2026-12-14, 2026-12-14 and 2026-12-14
+(their entries and results are under "Closed and superseded"). What stays open is Q-M4b-1 and Q-M4b-2, which wait for a repeat,
+and M4b-R21's known issue (HOME, then the next NRO load).
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
@@ -73,6 +44,48 @@ Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower 
   share at 1x against 2x), and `ff7.log`'s movie lines.
 
 ## Closed and superseded (records, kept for the data; do not run)
+
+### Q-M4b-4 run 6: run 5's follow-ups (R5-1, R5-2, R5-3 the crash after more testing)
+
+Status: **run 6 done** 2026-12-14 (kit v2.0.10-306-ga09cea9): **passed** (Zak: "All looks good, couldn't get it to crash, chalking it
+up to either a fluke or something that the latest round fixed."). Queued 2026-12-14. A short pass on the card run 5 left.
+
+- **Run 6 results (Zak's pass; logs `logs/q-m4b-4/r6`, not committed):**
+  - Steps 1-2 passed (R5-1 text width, R5-2 the D-pad to the options dialog's buttons).
+  - Step 3: options dialogs opened about 20 times (Jessie Mod, Arranged Soundtrack, New Threat 2.0, HD Battle Scenes, Curse Ring
+    Challenge, AbyssWolf Avatars); Trim… then Cancel on Arranged Soundtrack twice and on Jessie Mod once; New Threat 2.0.iro trimmed
+    for good (756 files, 92508401 bytes; shown "trimmed" afterwards); 79 focus breadcrumbs; no `launcher: ui: freed the focused
+    view` line; no crash. R5-3 was not reproduced (never located): recorded as not reproduced after nx-0006 and the mod_page fix.
+  - Step 4: clean exit to hbmenu (`all 168 thread(s) made have ended`, `exit (logs closed, marker removed)`), no `logs/crash.txt`
+    on the card, no `running` marker.
+  - Card test edits: none were made by Claude in runs 1-6 (no env.txt line was added for a test; step 11's `FF7_BATTLE120=1`
+    was never set), so nothing to restore.
+
+
+- **Build:** the kit `build/kit/kit-switch2-v2.0.10-306-ga09cea9.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
+  clean tree at or after `ba6fcc3` (the R5 fix round: borealis nx-0006) and its docs commit (gate PASS). Home shows
+  `v2.0.10-306-ga09cea9`. Run `bash tools/setup.sh` first so external/borealis carries nx-0001..nx-0006.
+- **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
+  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-306-ga09cea9.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp 192.168.1.27:1337` (run 5's --out: its lift and objects are reused, only the link and the push run).
+  Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
+- **Zak's steps:**
+  1. **A long dialog (R5-1):** Mods → a mod with options → Y → Trim…. The text is left-aligned and uses the box's
+     width (a margin like the options dialog's, the scroll bar clear of the text); the right stick scrolls it; the
+     D-pad reaches both buttons. Press Cancel.
+  2. **The options dialog's buttons (R5-2):** Y on a mod with several options (or option pictures), so the dialog
+     scrolls. D-pad down through the options: past the last one the frame scrolls toward the text under it, and the
+     focus goes on to Done / Trim… (borealis may hand the focus to the buttons before the very end of the text is
+     shown; that is expected). D-pad up goes back to the options and on to the top. Change an option, then Done.
+  3. **What crashed run 5 (R5-3), several times:** Arranged Soundtrack (or another .iro mod with options) → Y → change
+     an option → Trim… → read the confirm → Cancel; then Y again on mods with options and move around a lot with the
+     D-pad (up and down through the options and to the buttons and back), open an option's list and pick a value, B
+     out. Repeat this three or four times, mixing in B and Done. If it crashes, note roughly what was last pressed.
+  4. **Quit to hbmenu.**
+- **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), `launcher: UI up (kit v2.0.10-306-ga09cea9)`,
+  no new `logs/crash.txt`; the new breadcrumb lines (`launcher: ui: focus in ...`, `launcher: mods: options of ...`,
+  `launcher: trim ...: dry run ...`, `... confirm opened/cancelled`), and any `launcher: ui: freed the focused view
+  <class>` line (nx-0006: the focused view was freed; the launcher cleared the focus and recovered it instead of
+  crashing; the class names the place to fix).
 
 ### Q-M4b-4 run 5: run 4's follow-ups (R4-1 the crash after a trim, R4-2, R4-3)
 
@@ -867,6 +880,7 @@ Status: **closed as worked around (2026-12-10; M4b-R32)**, was open, try 3 run (
 
 ## Done
 
+- Q-M4b-4 run 6 (2026-12-14, kit v2.0.10-306-ga09cea9): passed; R5-1 and R5-2 confirmed fixed, R5-3 (the crash after more testing) not reproduced in about 20 options dialogs and a trim for good. Q-M4b-4 is done. Record under "Closed and superseded".
 - Q-M4b-4 run 5 (2026-12-14, kit v2.0.10-300-g763bfc6): step 1 text left-aligned but narrow (R5-1), the right stick
   scrolls, the D-pad reaches the trim confirm's buttons (pass) but not the options dialog's (R5-2); step 2 "Trim for
   good" on [Retexture] HD Battle Scenes, 583 files, 523084508 bytes, no crash after the message (pass: R4-1 fixed);

@@ -138,7 +138,7 @@ private:
 // ScrollingFrame's content does not size it (borealis detaches it), and a dialog's height is its content's, so the frame
 // needs a height of its own. NATURAL: the D-pad scrolls text that has nothing to focus, and goes on from the last row
 // toward what is under it and then to the buttons (R5-2); the right stick scrolls it from anywhere (StickScrollFrame).
-// PROVISIONAL until Q-M4b-4
+// Verified on the Switch 2 (Q-M4b-4 run 6).
 inline brls::Box *dialog_content(brls::Box *col, bool long_content) {
     auto *box = new brls::Box(brls::Axis::COLUMN);
     if (!long_content) {
