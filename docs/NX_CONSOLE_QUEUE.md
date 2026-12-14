@@ -15,10 +15,60 @@ build covers it).
 Q-M4b-3 is closed as worked around, not passed (2026-12-10, M4b-R32), and Q-M4b-5 is folded into Q-M4b-4 (M4b-R38):
 their entries are under "Closed and superseded" below. The crash after a focus loss (system keyboard or HOME, then the next NRO
 load) lives in the borealis/SDL3 stack (LunaNX reproduces it). The in-app keyboard replaced swkbd; HOME then the next load is a
-known issue left for later. Q-M4b-4 runs 1 and 2 ran on 2026-12-11 and 2026-12-13 (their entries and results are under
-"Closed and superseded"); Q-M4b-4 run 3, run 2's follow-up pass, is the one to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
+known issue left for later. Q-M4b-4 runs 1, 2 and 3 ran on 2026-12-11, 2026-12-13 and 2026-12-14 (their entries and results are under
+"Closed and superseded"); Q-M4b-4 run 4, the R3-1 check, is the one to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
+
+### Q-M4b-4 run 4: R3-1 (the long dialog text)
+
+Status: **open**, queued 2026-12-14. A short check of the R3-1 fix on the card run 3 left.
+
+- **Build:** the kit `build/kit/kit-switch2-<KIT>.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
+  clean tree at or after the R3-1 fix and its docs commit (gate PASS). Home shows `<KIT>`.
+- **Card (Claude, before Zak; FTP up):** keep the card as it is. Run, on the Mac,
+  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<KIT>.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r4 --ftp 192.168.1.27:1337`.
+  Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
+- **Zak's steps:**
+  1. **Mods → the AbysWolf Avatar Pack (or any mod with options) → Trim:** the message wraps inside the box and scrolls
+     with the D-pad or stick if it is long. Then press Cancel (do not trim).
+  2. **A short message looks as before:** e.g. Mods → Remove a mod → Cancel.
+  3. **Quit to hbmenu.**
+- **What Claude reads:** nx.log: clean starts and exits; launcher.log: `launcher: UI up (kit <VERSION>)`.
+
+### Q-M4b-1: the logo-movie data abort (how often, and when)
+
+Status: **deferred: report a repeat; no dedicated run** (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
+abort (error 2168-0002) about 5 s after start, during the first logo movie. No pc is available on Switch 2.
+
+- **Build:** whatever is on the card (v2.0.10-180-g6c69616 or later); no special setup.
+- **Steps (Zak), whenever convenient, alongside other checks:**
+  1. Launch from hbmenu and Play about 10 times, letting the logo movies play each time (don't skip them).
+  2. Note any crash: which launch, and roughly when (which logo, how many seconds in), and whether it came straight
+     after a Quit to launcher relaunch (the one crash did).
+- **Log lines Claude reads:** `logs/crash.txt` (every crash is appended), `nx.log` (`previous run did NOT exit
+  cleanly`, the boot clock, the threads made before the end), `ff7.log`/`ff7.prev.log` when the crash was one of the
+  last two launches.
+
+### Q-M4b-2: movies at 2x/3x game speed (frame lines)
+
+Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower than the 1x rate).
+
+- **Build:** as on the card.
+- **Steps (Zak):** the opening FMV (New Game) at 1x, then again at 2x (quick menu or boosters.txt), letting each
+  play for 20 s or so.
+- **Log lines Claude reads:** `nx.log` `nx: frames: mode 0 ...` lines for each window (frame times and the >25 ms
+  share at 1x against 2x), and `ff7.log`'s movie lines.
+
+## Closed and superseded (records, kept for the data; do not run)
 
 ### Q-M4b-4 run 3: run 2's follow-ups (R2-1 refused, R2-2, R2-3)
+
+Status: **run 3 done** 2026-12-14 (kit v2.0.10-292-g6ca06e1): steps 1-3 and 5 passed. Step 4: both directions refused with
+the right popups (ff7.prev.log: an English state in French refused; ff7.log: a Français state in English refused), no
+crash, the ç drew right (Zak: "all looked good"); the last sub-step (an English state saved and loaded in English) left no
+line in the logs: same-language loads stand on run 2 and the Mac runs. All exits clean, no crash.txt. One new issue, R3-1
+(Mods → a mod → Trim: the confirm dialog's long text ran on one line outside the box; photo
+`logs/q-m4b-4/r3/r3-1-trim-dialog.jpg`), fixed (`text_dialog`, ui_util.hpp: long plain-text dialogs scroll in a frame) and
+re-checked in "Q-M4b-4 run 4" (under "Open"). Queued 2026-12-13. The run's entry, as it was queued:
 
 Status: **open**, queued 2026-12-13. A short pass on the card run 2 left: it re-checks run 2's three follow-ups (their
 fixes are in the run 2 record under "Closed and superseded"). A failing row stays open here, batched into Zak's next pass.
@@ -56,32 +106,6 @@ fixes are in the run 2 record under "Closed and superseded"). A failing row stay
     the game going on after it (nothing new in `logs/crash.txt`);
   - ff7.log (the English launch of step 4): `[savestate] refused: made in Français (menu_fr.lgp), the game runs in
     English (menu_us.lgp)`, then `[savestate] loading at host stack depth ...` and `[savestate] State loaded`.
-
-### Q-M4b-1: the logo-movie data abort (how often, and when)
-
-Status: **deferred: report a repeat; no dedicated run** (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
-abort (error 2168-0002) about 5 s after start, during the first logo movie. No pc is available on Switch 2.
-
-- **Build:** whatever is on the card (v2.0.10-180-g6c69616 or later); no special setup.
-- **Steps (Zak), whenever convenient, alongside other checks:**
-  1. Launch from hbmenu and Play about 10 times, letting the logo movies play each time (don't skip them).
-  2. Note any crash: which launch, and roughly when (which logo, how many seconds in), and whether it came straight
-     after a Quit to launcher relaunch (the one crash did).
-- **Log lines Claude reads:** `logs/crash.txt` (every crash is appended), `nx.log` (`previous run did NOT exit
-  cleanly`, the boot clock, the threads made before the end), `ff7.log`/`ff7.prev.log` when the crash was one of the
-  last two launches.
-
-### Q-M4b-2: movies at 2x/3x game speed (frame lines)
-
-Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower than the 1x rate).
-
-- **Build:** as on the card.
-- **Steps (Zak):** the opening FMV (New Game) at 1x, then again at 2x (quick menu or boosters.txt), letting each
-  play for 20 s or so.
-- **Log lines Claude reads:** `nx.log` `nx: frames: mode 0 ...` lines for each window (frame times and the >25 ms
-  share at 1x against 2x), and `ff7.log`'s movie lines.
-
-## Closed and superseded (records, kept for the data; do not run)
 
 ### Q-M4b-4 run 2: the follow-up pass (F1, F3-F9 re-checked, #133, #115)
 
