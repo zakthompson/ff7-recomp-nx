@@ -46,7 +46,8 @@ There are 10 slots. The in-game buttons use the *current* slot.
 - A state only loads with the game in the language it was made in (M4b-R45): it holds the
   LGP archives' tables of contents, but the archives open are the running language's, and the
   next field load crashed. The menu archive's name in the state's `.data` (0x7BAA84) is
-  compared with the running game's first, and a mismatch says
+  compared with the running game's right after the build check (before
+  the other checks), and a mismatch says
   `Cannot load the state: This save state was made with the game in English. Set the language
   back to English to load it.` and plays on (ff7.log: `[savestate] refused: made in English
   (menu_us.lgp), the game runs in Français (menu_fr.lgp)`).

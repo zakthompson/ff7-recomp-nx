@@ -387,7 +387,7 @@ if [ "$FFNX" = 1 ]; then
       done
       continue
     fi
-    if [ "$PAIR" = savestate_resume ] ||[ "$PAIR" = savestate_battle_resume ] || [ "$PAIR" = savestate_movie ]; then
+    if [ "$PAIR" = savestate_resume ] || [ "$PAIR" = savestate_battle_resume ] || [ "$PAIR" = savestate_movie ]; then
       # the cross-launch pair (M3 Task 6): run 1 saves slot 1 (savestate_save; savestate_battle_save: after the first
       # field's battle, M3-R23), run 2 starts in the same run directory with FF7_QUICKBOOT="resume 1" and must load it
       M3=savestate_save; [ "$PAIR" = savestate_battle_resume ] && M3=savestate_battle_save

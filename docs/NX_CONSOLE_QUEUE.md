@@ -38,11 +38,13 @@ fixes are in the run 2 record under "Closed and superseded"). A failing row stay
      own separator under it.
   3. **Mods (R2-3):** the plain-text labels read well: "Warning:" lines (a mod with a warning), "Moving:" (moving a mod
      in the list) and the "trimmed" note.
-  4. **A state from another language (R2-1, M4b-R45):** Game files → Language: English. Play → Continue, save a state
-     (− + L). Quit to launcher. Game files → Language: Français. Play → Continue, then load the state (− + R): it is
-     refused, with the popup "Cannot load the state: This save state was made with the game in English. Set the
-     language back to English to load it.", and the game keeps running. Walk into a new area: no crash. Quit to
-     launcher, set English, Play → Continue, and load the state: it loads. Walk into a new area.
+  4. **A state from another language (R2-1, M4b-R45), both ways:** Game files → Language: English. Play → Continue,
+     save a state (− + L). Quit to launcher. Game files → Language: Français. Play → Continue, then load the state
+     (− + R): it is refused, with the popup "Cannot load the state: This save state was made with the game in English.
+     Set the language back to English to load it.", and the game keeps running. Walk into a new area: no crash. Now
+     save a state here (− + L: this one is French). Quit to launcher, set English, Play → Continue, and load it
+     (− + R): it is refused, with "... made with the game in Français. Set the language back to Français to load it."
+     (say whether the ç draws right). Save a state (− + L) and load it (− + R): it loads. Walk into a new area.
   5. **Quit to hbmenu** from Home: hbmenu shows, with no error dialog.
 - **What Claude reads:**
   - nx.log at each start: `previous run exited cleanly`; at each exit: `all N thread(s) made have ended`, no
@@ -52,7 +54,8 @@ fixes are in the run 2 record under "Closed and superseded"). A failing row stay
     English (menu_us.lgp), the game runs in Français (menu_fr.lgp)` and `[savestate] Cannot load the state: This save
     state was made with the game in English. Set the language back to English to load it.`, no `unknown shim key`, and
     the game going on after it (nothing new in `logs/crash.txt`);
-  - ff7.log (the English launch of step 4): `[savestate] loading at host stack depth ...` and `[savestate] State loaded`.
+  - ff7.log (the English launch of step 4): `[savestate] refused: made in Français (menu_fr.lgp), the game runs in
+    English (menu_us.lgp)`, then `[savestate] loading at host stack depth ...` and `[savestate] State loaded`.
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
