@@ -24,7 +24,8 @@ to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
 Status: **open**, queued 2026-12-14. A short pass on the card run 5 left.
 
 - **Build:** the kit `build/kit/kit-switch2-<KIT>.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
-  clean tree at or after `bee7e46` and its docs commit (gate PASS). Home shows `<KIT>`.
+  clean tree at or after `ba6fcc3` (the R5 fix round: borealis nx-0006) and its docs commit (gate PASS). Home shows
+  `<KIT>`. Run `bash tools/setup.sh` first so external/borealis carries nx-0001..nx-0006.
 - **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
   Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<KIT>.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r6 --ftp 192.168.1.27:1337`.
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
@@ -33,8 +34,9 @@ Status: **open**, queued 2026-12-14. A short pass on the card run 5 left.
      width (a margin like the options dialog's, the scroll bar clear of the text); the right stick scrolls it; the
      D-pad reaches both buttons. Press Cancel.
   2. **The options dialog's buttons (R5-2):** Y on a mod with several options (or option pictures), so the dialog
-     scrolls. D-pad down through the options: past the last one the text under it scrolls into view, then the focus
-     goes to Done / Trim…; D-pad up goes back to the options and on to the top. Change an option, then Done.
+     scrolls. D-pad down through the options: past the last one the frame scrolls toward the text under it, and the
+     focus goes on to Done / Trim… (borealis may hand the focus to the buttons before the very end of the text is
+     shown; that is expected). D-pad up goes back to the options and on to the top. Change an option, then Done.
   3. **What crashed run 5 (R5-3), several times:** Arranged Soundtrack (or another .iro mod with options) → Y → change
      an option → Trim… → read the confirm → Cancel; then Y again on mods with options and move around a lot with the
      D-pad (up and down through the options and to the buttons and back), open an option's list and pick a value, B
@@ -42,9 +44,9 @@ Status: **open**, queued 2026-12-14. A short pass on the card run 5 left.
   4. **Quit to hbmenu.**
 - **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), `launcher: UI up (kit <KIT>)`,
   no new `logs/crash.txt`; the new breadcrumb lines (`launcher: ui: focus in ...`, `launcher: mods: options of ...`,
-  `launcher: trim ...: dry run ...`, `... confirm opened/cancelled`). At run 6's first boot the launcher reads run 5's
-  error report; Claude moves the resulting `logs/crash.txt` aside as `crash.r5.txt` (into the run's logs folder) before
-  reading the run's own.
+  `launcher: trim ...: dry run ...`, `... confirm opened/cancelled`), and any `launcher: ui: freed the focused view
+  <class>` line (nx-0006: the focused view was freed; the launcher cleared the focus and recovered it instead of
+  crashing; the class names the place to fix).
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
@@ -82,11 +84,16 @@ out of its content). Step 2 passed: "Trim for good" on [Retexture] HD Battle Sce
 Scenes: done, 583 file(s), 523084508 bytes`), no crash after the message (R4-1 confirmed fixed). Zak then kept testing
 (Arranged Soundtrack on, its single option off, Trim... to read the confirm, Cancel, then a lot of D-pad navigation in
 options dialogs) and the launcher died with a data abort about 20 s after that Trim... (R5-3; nx.log's last line
-`launcher: mods: [Tsunamods] Arranged Soundtrack.iro on`, its error report not read yet: it is read at run 6's first
-boot). Step 3 was not reached in that run. R5-1 and R5-2 fixed in `bee7e46`; R5-3 not located by code reading
+`launcher: mods: [Tsunamods] Arranged Soundtrack.iro on`). The error report was read at the relaunch afterwards:
+2168-0002 data abort at 15:12:53 UTC (10:12:53 local), about 1 s after nx.log's last present line, no pc (Switch 2
+reports carry none); kept as `crash.r5.txt` on the card, the local copy in `logs/q-m4b-4/r5/relaunch/`. Step 3 was not
+reached in that run. R5-1 and R5-2 fixed in `bee7e46`; R5-3 not located by code reading
 (investigation in the SDD folder, r5-investigation.md): `bee7e46` adds UI breadcrumbs to nx.log (the dialog or page
 the focus is in, the options dialog's and the trim's steps) so the next crash's last line says where it was, and fixes
-a latent freed-focus case on a mod's page. Re-checked in "Q-M4b-4 run 6" (under "Open"). Queued 2026-12-14. The run's
+a latent freed-focus case on a mod's page. The fix round `ba6fcc3` completes that mod-page fix (the focus now moves to
+a live view before the rows are freed) and adds borealis nx-0006: a freed focused view clears the focus, which is
+recovered before the next input and draw, and nx.log names its class (`launcher: ui: freed the focused view ...`).
+Re-checked in "Q-M4b-4 run 6" (under "Open"). Queued 2026-12-14. The run's
 entry, as it was queued:
 
 (Was: open, queued 2026-12-14.) - **Build:** the kit `build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
