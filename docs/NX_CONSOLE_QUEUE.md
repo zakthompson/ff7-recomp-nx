@@ -27,7 +27,7 @@ Status: **open**, queued 2026-12-14. A short pass on the card run 5 left.
   clean tree at or after `ba6fcc3` (the R5 fix round: borealis nx-0006) and its docs commit (gate PASS). Home shows
   `v2.0.10-306-ga09cea9`. Run `bash tools/setup.sh` first so external/borealis carries nx-0001..nx-0006.
 - **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
-  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-306-ga09cea9.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r6 --ftp 192.168.1.27:1337`.
+  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-306-ga09cea9.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp 192.168.1.27:1337` (run 5's --out: its lift and objects are reused, only the link and the push run).
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
 - **Zak's steps:**
   1. **A long dialog (R5-1):** Mods → a mod with options → Y → Trim…. The text is left-aligned and uses the box's
@@ -99,7 +99,7 @@ entry, as it was queued:
 (Was: open, queued 2026-12-14.) - **Build:** the kit `build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
   clean tree at or after `b15c919` and its docs commit (gate PASS). Home shows `v2.0.10-300-g763bfc6`.
 - **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
-  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp 192.168.1.27:1337`.
+  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp 192.168.1.27:1337` (run 5's --out: its lift and objects are reused, only the link and the push run).
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
 - **Zak's steps:**
   1. **A long dialog (R4-2, R4-3):** Mods → a mod with options → Y → Trim… (or the conflict report's "All details"). The
