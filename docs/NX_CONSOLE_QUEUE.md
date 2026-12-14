@@ -15,25 +15,29 @@ build covers it).
 Q-M4b-3 is closed as worked around, not passed (2026-12-10, M4b-R32), and Q-M4b-5 is folded into Q-M4b-4 (M4b-R38):
 their entries are under "Closed and superseded" below. The crash after a focus loss (system keyboard or HOME, then the next NRO
 load) lives in the borealis/SDL3 stack (LunaNX reproduces it). The in-app keyboard replaced swkbd; HOME then the next load is a
-known issue left for later. Q-M4b-4 runs 1, 2 and 3 ran on 2026-12-11, 2026-12-13 and 2026-12-14 (their entries and results are under
-"Closed and superseded"); Q-M4b-4 run 4, the R3-1 check, is the one to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
+known issue left for later. Q-M4b-4 runs 1-4 ran on 2026-12-11, 2026-12-13, 2026-12-14 and 2026-12-14 (their entries and results are under
+"Closed and superseded"); Q-M4b-4 run 5, run 4's follow-ups (the crash after a trim), is the one to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
 
-### Q-M4b-4 run 4: R3-1 (the long dialog text)
+### Q-M4b-4 run 5: run 4's follow-ups (R4-1 the crash after a trim, R4-2, R4-3)
 
-Status: **open**, queued 2026-12-14. A short check of the R3-1 fix on the card run 3 left.
+Status: **open**, queued 2026-12-14. A short pass on the card run 4 left.
 
-- **Build:** the kit `build/kit/kit-switch2-v2.0.10-296-g3ca2653.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
-  clean tree at or after the R3-1 fix and its docs commit (gate PASS). Home shows `v2.0.10-296-g3ca2653`.
-- **Card (Claude, before Zak; FTP up):** keep the card as it is. Run, on the Mac,
-  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-296-g3ca2653.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r4 --ftp 192.168.1.27:1337`.
+- **Build:** the kit `build/kit/kit-switch2-<KIT>.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
+  clean tree at or after `b15c919` and its docs commit (gate PASS). Home shows `<KIT>`.
+- **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
+  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<KIT>.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp 192.168.1.27:1337`.
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
 - **Zak's steps:**
-  1. **Mods → the AbysWolf Avatar Pack (or any mod with options) → Trim:** the message wraps inside the box and scrolls
-     with the D-pad or stick if it is long. Then move to Cancel with the D-pad (check both buttons can be reached) and
-     press it (do not trim).
-  2. **A short message looks as before:** e.g. Mods → Remove a mod → Cancel.
+  1. **A long dialog (R4-2, R4-3):** Mods → a mod with options → Y → Trim… (or the conflict report's "All details"). The
+     text is left-aligned; the right stick scrolls it up and down (the focus stays where it is); the D-pad still reaches
+     both buttons. Press Cancel.
+  2. **Trim for good (R4-1):** on a mod with options Zak doesn't mind trimming (another small mod like AbysWolf's; the
+     AbysWolf pack is trimmed already): Y → Trim… → Trim for good. The progress dialog shows, then the "Trimmed ..."
+     message: NO crash. Press OK: the focus is back on that mod's row, and its note says "trimmed".
   3. **Quit to hbmenu.**
-- **What Claude reads:** nx.log: clean starts and exits; launcher.log: `launcher: UI up (kit v2.0.10-296-g3ca2653)`.
+- **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), no new `logs/crash.txt`;
+  launcher.log: `launcher: UI up (kit <KIT>)`, and step 2's `launcher: trim <mod> queued`, `started`,
+  `<mod>: done, N file(s), M bytes`.
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
@@ -61,6 +65,33 @@ Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower 
 
 ## Closed and superseded (records, kept for the data; do not run)
 
+### Q-M4b-4 run 4: R3-1 (the long dialog text)
+
+Status: **run 4 done** 2026-12-14 (kit v2.0.10-296-g3ca2653): step 1 passed in part: the trim confirm's text wrapped
+inside the box and both buttons could be reached, but the text was centred (R4-2: Zak prefers it left-aligned) and the
+right stick did not scroll it, it moved the focus to Cancel / Trim for good instead (R4-3). Zak then pressed "Trim for
+good" on the AbysWolf Avatar Pack: the mod was trimmed (launcher log: `trim AbyssWolf Avatars: done, 1 file(s), 262292
+bytes`) and the launcher then crashed, 2168-0002 data abort (R4-1, `logs/q-m4b-4/r4/crash.txt`; the relaunch showed
+the mod trimmed). Step 2 was not reported. Quit to hbmenu after the relaunch: clean. R4-1: the "Trimmed ..." message
+was open when the Mods page rebuilt its rows (Change::Library), and closing it gave the freed row the focus back
+(borealis' focus stack); investigation in the SDD folder (r4-investigation.md). Fixed in `b15c919` (borealis nx-0004:
+a freed view leaves the focus stack; the Mods page rebuilds only while it is on top), with R4-2 (long dialog text set
+left) and R4-3 (borealis nx-0005 and StickScrollFrame: the right stick scrolls a long dialog's text). Re-checked in
+"Q-M4b-4 run 5" (under "Open"). Queued 2026-12-14. The run's entry, as it was queued:
+
+(Was: open, queued 2026-12-14.) - **Build:** the kit `build/kit/kit-switch2-v2.0.10-296-g3ca2653.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
+  clean tree at or after the R3-1 fix and its docs commit (gate PASS). Home shows `v2.0.10-296-g3ca2653`.
+- **Card (Claude, before Zak; FTP up):** keep the card as it is. Run, on the Mac,
+  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-296-g3ca2653.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r4 --ftp 192.168.1.27:1337`.
+  Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
+- **Zak's steps:**
+  1. **Mods → the AbysWolf Avatar Pack (or any mod with options) → Trim:** the message wraps inside the box and scrolls
+     with the D-pad or stick if it is long. Then move to Cancel with the D-pad (check both buttons can be reached) and
+     press it (do not trim).
+  2. **A short message looks as before:** e.g. Mods → Remove a mod → Cancel.
+  3. **Quit to hbmenu.**
+- **What Claude reads:** nx.log: clean starts and exits; launcher.log: `launcher: UI up (kit v2.0.10-296-g3ca2653)`.
+
 ### Q-M4b-4 run 3: run 2's follow-ups (R2-1 refused, R2-2, R2-3)
 
 Status: **run 3 done** 2026-12-14 (kit v2.0.10-292-g6ca06e1): steps 1-3 and 5 passed. Step 4: both directions refused with
@@ -69,7 +100,7 @@ crash, the ç drew right (Zak: "all looked good"); the last sub-step (an English
 line in the logs: same-language loads stand on run 2 and the Mac runs. All exits clean, no crash.txt. One new issue, R3-1
 (Mods → a mod → Trim: the confirm dialog's long text ran on one line outside the box; photo
 `logs/q-m4b-4/r3/r3-1-trim-dialog.jpg`), fixed (`text_dialog`, ui_util.hpp: long plain-text dialogs scroll in a frame) and
-re-checked in "Q-M4b-4 run 4" (under "Open"). Queued 2026-12-13. The run's entry, as it was queued:
+re-checked in "Q-M4b-4 run 4" (its record is above). Queued 2026-12-13. The run's entry, as it was queued:
 
 (Was: open, queued 2026-12-13.) A short pass on the card run 2 left: it re-checks run 2's three follow-ups (their
 fixes are in the run 2 record under "Closed and superseded").
@@ -787,6 +818,10 @@ Status: **closed as worked around (2026-12-10; M4b-R32)**, was open, try 3 run (
 
 ## Done
 
+- Q-M4b-4 run 4 (2026-12-14, kit v2.0.10-296-g3ca2653): the trim confirm wrapped inside the box with both buttons
+  reachable; R4-2 (long text centred: now left), R4-3 (the right stick moved the focus instead of scrolling: now it
+  scrolls) and R4-1 ("Trim for good" trimmed the mod, then a 2168-0002 crash: a closing dialog gave the focus to a row
+  the Mods page had rebuilt away) fixed in `b15c919`. Re-checked in Q-M4b-4 run 5. Record under "Closed and superseded".
 - Q-M4b-4 run 3 (2026-12-14, kit v2.0.10-292-g6ca06e1): passed but for R3-1 (the trim confirm's long text ran on one line outside the dialog: long plain-text dialogs now scroll in a frame, `32a3bc0`); the cross-language save-state refusal (M4b-R45) confirmed both ways. Re-checked in Q-M4b-4 run 4. Record under "Closed and superseded".
 - Q-M4b-4 run 2 (2026-12-13, kit v2.0.10-287-g2df6ed4): passed but for R2-1 (an English state loaded under French crashed at the next field transition: now refused, M4b-R45 `cc3b486`), R2-2 and R2-3 (launcher layout and glyphs, `71b667e`); step 11 skipped by Zak. Re-checked in Q-M4b-4 run 3. Record under "Closed and superseded".
 - Q-M4b-4 run 1 (2026-12-11, kit v2.0.10-269-gdb83bee): the M4b exit test passed; follow-ups F1-F9 fixed or ruled on (F2 known limitation, F9 the mod's windows), re-checked in Q-M4b-4 run 2. Record under "Closed and superseded".
