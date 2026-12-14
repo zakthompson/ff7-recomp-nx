@@ -42,6 +42,12 @@
 #   "savestate_battle_resume" is the same pair with run 1 saving after the first field's battle (M3-R23: the
 #   "[shims] made N" lines of both runs measure the cross-launch gap). On the Mac its run 1 does not reach the battle (the headless
 #   first field does not move the player): kept for the console.
+#   "savestate_lang" (M4b-R45): five runs in one run directory, FFNx.toml's game_language set per run (1 English,
+#   2 French): (1) English savestate_save; (2) French savestate_lang_refused with FF7_QUICKBOOT="resume 1": the state is
+#   refused, naming English (no "State loaded"), then a field transition through the field's first gateway loads the
+#   next field (before the refusal it crashed there); (3) French savestate_save; (4) English savestate_lang_refused:
+#   refused naming Français, not "unknown shim key", then the transition; (5) French savestate_lang_resume: the French
+#   state loads in French (same savemap checksum), then the transition.
 #   "soak" (M3 Task 12): FF7_SOAK_MIN minutes (default 30) of walking, menus, a state save and load every 3 minutes and
 #   one "[soak] min N: ..." line a minute (heap, threads, saves/loads, frame p50/p99); exit 0 at the end. The headless
 #   field character does not move, so no battle is reached on the Mac. nx_check --full runs it with FF7_SOAK_MIN=3.
@@ -330,10 +336,22 @@ check_m3() {
     grep -qF '[savestate] refused: ffnx-files names a path outside the game and save-state folders' "$LOG" || why+=("no ffnx-files refusal line")
     grep -qF '[savestate] refused: unknown shim key' "$LOG" || why+=("no '[savestate] refused: unknown shim key' line")
   fi
-  case "$M3" in savestate|savestate_resume|savestate_movie)
+  case "$M3" in savestate|savestate_resume|savestate_movie|savestate_lang_resume)
     grep -qE '^\[m3-test\] savemap checksum after the load: 0x[0-9A-F]+, at the save 0x[0-9A-F]+: equal$' "$LOG" \
       || why+=("no equal savemap checksum after the load") ;;
   esac
+  case "$M3" in savestate_lang_refused|savestate_lang_resume)   # M4b-R45: the next field loads after it
+    grep -qE '^\[m3-test\] field transition: [0-9]+ -> [0-9]+ .*, 5 s there, no crash$' "$LOG" || why+=("no field transition") ;;
+  esac
+  if [ "$M3" = savestate_lang_refused ]; then   # M4b-R45: refused for the language ($LANG_MADE: the state's), nothing loaded
+    grep -qF '[m3-test] savestate_lang_refused passed' "$LOG" || why+=("savestate_lang_refused did not pass")
+    grep -qF "[savestate] refused: made in $LANG_MADE (" "$LOG" || why+=("no '[savestate] refused: made in $LANG_MADE (' line")
+    grep -qF "[savestate] Cannot load the state: This save state was made with the game in $LANG_MADE. Set the language back to $LANG_MADE to load it." "$LOG" \
+      || why+=("no 'Cannot load the state: ... made with the game in $LANG_MADE ...' line")
+    ! grep -qF 'unknown shim key' "$LOG" || why+=("an 'unknown shim key' line")
+    ! grep -qF '[savestate] State loaded' "$LOG" || why+=("the state was loaded")
+    grep -E '^\[savestate\] (refused|Cannot load)' "$LOG" | sed 's/^/[run_headless_mac]   /' || true
+  fi
   if [ "$M3" = savestate_resume ]; then
     # the host stack depth the state was saved at (run 1) is the one it is loaded at (run 2)
     local d1 d2
@@ -354,7 +372,22 @@ if [ "$FFNX" = 1 ]; then
   for b in "${BASES[@]}"; do
     make_run_dir; DIRS+=("${RUN_ROOT:-$GAME_DIR}")
     M3="$PAIR"
-    if [ "$PAIR" = savestate_resume ] || [ "$PAIR" = savestate_battle_resume ] || [ "$PAIR" = savestate_movie ]; then
+    if [ "$PAIR" = savestate_lang ]; then
+      # M4b-R45 (see the header): language|script|quickboot|the language the run must name as the state's
+      for spec in '1|savestate_save|newgame|' '2|savestate_lang_refused|resume 1|English' '2|savestate_save|newgame|' \
+                  '1|savestate_lang_refused|resume 1|Français' '2|savestate_lang_resume|resume 1|'; do
+        IFS='|' read -r lang M3 qb LANG_MADE <<<"$spec"
+        sed -i.bak -e "s/^game_language = .*/game_language = $lang/" "$GAME_DIR/FFNx.toml"; rm -f "$GAME_DIR/FFNx.toml.bak"
+        grep -qx "game_language = $lang" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set game_language = $lang" >&2; exit 1; }
+        echo "[run_headless_mac] FFNx.toml: game_language = $lang (savestate_lang)"
+        export FF7_TEST_M3="$M3" FF7_QUICKBOOT="$qb"
+        run_one "$b" "$GAME_DIR/savestates" 0 "$@"
+        if check_m3; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+        SUMMARY+=("$ok  m3 $M3, game_language $lang, at $b  (exit $RC, $(basename "$LOG"))")
+      done
+      continue
+    fi
+    if [ "$PAIR" = savestate_resume ] ||[ "$PAIR" = savestate_battle_resume ] || [ "$PAIR" = savestate_movie ]; then
       # the cross-launch pair (M3 Task 6): run 1 saves slot 1 (savestate_save; savestate_battle_save: after the first
       # field's battle, M3-R23), run 2 starts in the same run directory with FF7_QUICKBOOT="resume 1" and must load it
       M3=savestate_save; [ "$PAIR" = savestate_battle_resume ] && M3=savestate_battle_save
@@ -414,7 +447,7 @@ expect() {
 }
 # the load runs also refuse damaged and crafted states first, each committing nothing (M3 Task 6 and its fix
 # round 1, src/host/ff7_savestate.c test_refusals), and check the host functions' renumbering by name and by COM
-# vtable (#133, test_shims)
+# vtable (#133, test_shims); states made in another language are refused, naming it (M4b-R45, test_language)
 REFUSED=('[savestate] test: savestate_refuse_commits_nothing passed'
          '[savestate] test: savestate_cross_build_refused passed'
          '[savestate] refused: made by build'
@@ -444,7 +477,16 @@ REFUSED=('[savestate] test: savestate_refuse_commits_nothing passed'
          '[savestate] test: savestate_shims_recorded passed'
          '[savestate] test: savestate_shims_by_name passed'
          '[savestate] test: savestate_shims_names_decide passed'
-         '[savestate] test: savestate_shims_by_vtable passed')
+         '[savestate] test: savestate_shims_by_vtable passed'
+         '[savestate] test: savestate_lang_fr_refused passed'
+         '[savestate] refused: made in Français (menu_fr.lgp), the game runs in English (menu_us.lgp)'
+         '[savestate] test: savestate_lang_de_refused passed'
+         '[savestate] test: savestate_lang_es_refused passed'
+         '[savestate] test: savestate_lang_unknown_refused passed'
+         '[savestate] refused: made in another language (menu_xx.lgp), the game runs in English (menu_us.lgp)'
+         '[savestate] test: savestate_lang_en_in_fr_refused passed'
+         '[savestate] refused: made in English (menu_us.lgp), the game runs in Français (menu_fr.lgp)'
+         '[savestate] test: savestate_lang_same_accepted passed')
 STOP='[ffnx] STOP: game called gfx::lock'
 for b in $A $C $B; do
   run_one $b "$SS/n" 0 "$@";   expect "stop point at $b" "$STOP"

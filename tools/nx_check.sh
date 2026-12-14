@@ -24,7 +24,8 @@
 #                     the builder end to end (tools/nx/builder_e2e.sh: the kit's newest zip, the real FF7 install at
 #                     $FF7_INSTALL, a full guest compile, twice), tools/build_headless_mac.sh --ffnx and
 #                     tools/run_headless_mac.sh --ffnx --all-bases (boot to the title through FFNx), and the save-state
-#                     scripts: tools/run_headless_mac.sh --m3 savestate and --m3 savestate_resume (M3 Task 6), then
+#                     scripts: tools/run_headless_mac.sh --m3 savestate and --m3 savestate_resume (M3 Task 6) and
+#                     --m3 savestate_lang (M4b-R45: states from the other language refused, both ways), then
 #                     tools/build_headless_mac.sh --ffmpeg and the FFmpeg movie scripts (--ffmpeg --m3 savestate_movie
 #                     and movie_quit; skipped with the reason when build/ffmpeg-mac is missing)
 # Prerequisites, checked first (missing ones are listed and nothing runs, exit 2): bash, the
@@ -161,9 +162,12 @@ if [ "$TIER" = full ]; then
   if passed build_headless_mac_ffnx; then
     step m3_savestate        bash tools/run_headless_mac.sh --m3 savestate
     step m3_savestate_resume bash tools/run_headless_mac.sh --m3 savestate_resume
+    # M4b-R45: a state made in the other language is refused (both ways), the game goes on through a field transition
+    step m3_savestate_lang   bash tools/run_headless_mac.sh --m3 savestate_lang
     step m3_soak             env FF7_SOAK_MIN=3 bash tools/run_headless_mac.sh --m3 soak   # M3 Task 12 (3 minutes; the 30-minute run is by hand)
   else
     skip m3_savestate "build_headless_mac_ffnx failed"; skip m3_savestate_resume "build_headless_mac_ffnx failed"
+    skip m3_savestate_lang "build_headless_mac_ffnx failed"
     skip m3_soak "build_headless_mac_ffnx failed"
   fi
   # M4b Task 1 (I3): the FFmpeg movie player's two regressions (a save state and a quit with a movie open).

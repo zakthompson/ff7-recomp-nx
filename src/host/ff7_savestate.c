@@ -48,6 +48,10 @@
 #define SS_VERSION 3   /* 3: records the graphics settings (R_CONFIG) */
 #define IMG_DATA_LO 0x007BA000u          /* ff7_en .data/.bss */
 #define IMG_DATA_HI 0x00F51000u
+/* M4b-R45: the menu archive's name in .data ("menu/menu_us.lgp" in ff7_en.exe 1.02; FFNx's French, German and
+ * Spanish data patches write menu_fr, menu_gm, menu_sp), its NUL and the padding before "wm/world_us.lgp". */
+#define SS_LANG_VA  0x007BAA84u
+#define SS_LANG_LEN 20u
 #define FFNX_STATIC_LO 0x6B000000u       /* src/ffnx_port/ffnx_guest_static.cpp: its usual place */
 #define FFNX_STATIC_SIZE 0x10000u
 
@@ -614,12 +618,66 @@ static int cwd_ok(const uint8_t *d, uint32_t len, const char **why) {
     snprintf(reason, sizeof reason, "names %s (\"%.120s\")", r, cwd);
     return refuse_rec("R_CWD", reason, why);
 }
+/* M4b-R45: the game's language. A state holds the LGP archives' tables of contents (they live in the guest heap), not
+ * the archives: those are host files this run opened at boot for its own language (FFNx's multilanguage init opens
+ * fflevel.lgp, menu_fr.lgp, world_fr.lgp, ... in French), behind the same handles in every language. A state made in
+ * another language then reads its fields at the other archive's offsets, and the next field load crashed (a SIGSEGV
+ * in fread on the Mac, a data abort on the console; upstream records no language and would crash the same way). The
+ * menu archive's name in .data, which every state holds, tells the languages apart: no record and no format change,
+ * so states already on a card are covered. The names are the launcher's (src/launcher/core/game_install.cpp). */
+static const char *lang_name(const char *menu) {
+    static const char *const names[][2] = {
+        { "menu/menu_us.lgp", "English" }, { "menu/menu_fr.lgp", "Fran\xC3\xA7" "ais" },
+        { "menu/menu_gm.lgp", "Deutsch" }, { "menu/menu_sp.lgp", "Espa\xC3\xB1ol" },
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (!strcmp(menu, names[i][0])) return names[i][1];
+    return NULL;
+}
+/* The name at `b` (up to its NUL), printable ASCII only, for the log and lang_name. */
+static void lang_archive(const uint8_t *b, char out[SS_LANG_LEN + 1]) {
+    size_t i = 0;
+    for (; i < SS_LANG_LEN && b[i]; i++) out[i] = b[i] >= 0x20 && b[i] < 0x7F ? (char)b[i] : '?';
+    out[i] = 0;
+}
+static int lang_check(const uint8_t *p, size_t n, const char **why) {
+    const uint8_t *saved = NULL;
+    for (size_t at = 0; at + 8 <= n && !saved;) {   /* the state's .data range holding the name */
+        uint32_t id, len, va;
+        memcpy(&id, p + at, 4); memcpy(&len, p + at + 4, 4);
+        if (id == R_END || len > n - at - 8) break;
+        if (id == R_MEM && len >= 4) {
+            memcpy(&va, p + at + 8, 4);
+            if (va <= SS_LANG_VA && (uint64_t)SS_LANG_VA + SS_LANG_LEN <= (uint64_t)va + (len - 4))
+                saved = p + at + 12 + (SS_LANG_VA - va);
+        }
+        at += 8 + len;
+    }
+    if (!saved) return 0;   /* none: the checks after this one refuse a damaged state */
+    const uint8_t *now = G2H(SS_LANG_VA);
+    const size_t ls = strnlen((const char *)saved, SS_LANG_LEN), ln = strnlen((const char *)now, SS_LANG_LEN);
+    if (ls == ln && !memcmp(saved, now, ls)) return 0;
+    char was[SS_LANG_LEN + 1], is[SS_LANG_LEN + 1];
+    lang_archive(saved, was);
+    lang_archive(now, is);
+    const char *lw = lang_name(was), *li = lang_name(is);
+    fprintf(stderr, "[savestate] refused: made in %s (%s), the game runs in %s (%s)\n", lw ? lw : "another language",
+            strncmp(was, "menu/", 5) ? was : was + 5, li ? li : "another language", strncmp(is, "menu/", 5) ? is : is + 5);
+    static char msg[160];
+    if (lw) snprintf(msg, sizeof msg, "This save state was made with the game in %s. Set the language back to %s to load it.", lw, lw);
+    else snprintf(msg, sizeof msg, "This save state was made with the game in another language. Set the language back to the one it was made in to load it.");
+    *why = msg;
+    return -1;
+}
 static int validate(const ss_header *h, const uint8_t *p, size_t n, const char **why) {
     if (build_guard() && strncmp(h->build, build_id(), sizeof h->build)) {
         fprintf(stderr, "[savestate] refused: made by build \"%.*s\"; this is \"%s\"\n", (int)sizeof h->build, h->build, build_id());
         *why = "it was made by another build of FF7 Recomp; save the state again in this one";
         return -1;
     }
+    /* before every record's own check: a state from the other language must say so, not fail on a symptom of it (an
+       unknown shim key: the French text wrappers are host functions an English run never makes) */
+    if (lang_check(p, n, why)) return -1;
     size_t at = 0;
     int have_config = 0;
     while (at + 8 <= n) {
@@ -1718,6 +1776,100 @@ static void test_shims(const uint8_t *raw, size_t n) {
     memset(g_shim_sure, 0, sizeof g_shim_sure);
     fprintf(stderr, "[savestate] test: savestate_shims_by_vtable passed (%d methods)\n", buf_n);
 }
+/* M4b-R45: a state made in another language is refused before anything is touched, naming that language; the same
+ * language loads. The state's menu archive name (.data 0x7BAA84) is edited in a copy for one direction, the running
+ * game's for the other (put back at once). Each refusal commits no guest page and leaves the running game's .data as
+ * it was. */
+static int test_validate_counted(const ss_header *h, const uint8_t *p, size_t n, const char **why, unsigned *commits) {
+    *commits = 0;
+#ifndef RECOMP_FLAT_MEMORY
+    void (*was)(void *, uint64_t) = guest_mem_os_commit_observer;
+    g_test_commits = 0;
+    guest_mem_os_commit_observer = test_count_commit;
+#endif
+    g_test_skip_stack = 1;
+    const int rc = validate(h, p, n, why);
+    g_test_skip_stack = 0;
+#ifndef RECOMP_FLAT_MEMORY
+    guest_mem_os_commit_observer = was;
+    *commits = g_test_commits;
+#endif
+    return rc;
+}
+static uint32_t test_data_crc(void) {
+    return (uint32_t)crc32(crc32(0L, Z_NULL, 0), (const Bytef *)G2H(IMG_DATA_LO), IMG_DATA_HI - IMG_DATA_LO);
+}
+/* A copy of the state with its menu archive name set to `menu`. */
+static uint8_t *test_lang_state(const uint8_t *raw, size_t n, const char *menu) {
+    uint8_t *c = malloc(n);
+    if (!c) test_fail("savestate_lang: out of memory");
+    memcpy(c, raw, n);
+    for (size_t at = 0; at + 8 <= n;) {
+        uint32_t id, len, va;
+        memcpy(&id, c + at, 4); memcpy(&len, c + at + 4, 4);
+        if (id == R_END || len > n - at - 8) break;
+        if (id == R_MEM && len >= 4) {
+            memcpy(&va, c + at + 8, 4);
+            if (va <= SS_LANG_VA && (uint64_t)SS_LANG_VA + SS_LANG_LEN <= (uint64_t)va + (len - 4)) {
+                uint8_t *d = c + at + 12 + (SS_LANG_VA - va);
+                memset(d, 0, SS_LANG_LEN);
+                memcpy(d, menu, strlen(menu));
+                return c;
+            }
+        }
+        at += 8 + len;
+    }
+    test_fail("savestate_lang: the state holds no range with the menu archive's name (0x7BAA84)");
+    return NULL;
+}
+static void test_lang_refused(const char *name, const ss_header *h, const uint8_t *p, size_t n, const char *want) {
+    char msg[400];
+    const char *why = NULL;
+    unsigned commits = 0;
+    const uint32_t before = test_data_crc();
+    const int rc = test_validate_counted(h, p, n, &why, &commits);
+    const uint32_t after = test_data_crc();
+    if (rc == 0 || !why || strcmp(why, want) || commits || after != before) {
+        snprintf(msg, sizeof msg, "%s: %s (%s), %u guest commit(s), .data 0x%08X -> 0x%08X; wanted refused (%s)", name,
+                 rc == 0 ? "accepted" : "refused", why ? why : "-", commits, before, after, want);
+        test_fail(msg);
+    }
+    fprintf(stderr, "[savestate] test: %s passed (refused: %s; 0 guest commits, .data unchanged)\n", name, why);
+}
+static void test_language(const ss_header *h, const uint8_t *raw, size_t n) {
+    static const struct { const char *name, *menu, *want; } cases[] = {
+        { "savestate_lang_fr_refused", "menu/menu_fr.lgp",
+          "This save state was made with the game in Fran\xC3\xA7" "ais. Set the language back to Fran\xC3\xA7" "ais to load it." },
+        { "savestate_lang_de_refused", "menu/menu_gm.lgp",
+          "This save state was made with the game in Deutsch. Set the language back to Deutsch to load it." },
+        { "savestate_lang_es_refused", "menu/menu_sp.lgp",
+          "This save state was made with the game in Espa\xC3\xB1ol. Set the language back to Espa\xC3\xB1ol to load it." },
+        { "savestate_lang_unknown_refused", "menu/menu_xx.lgp",
+          "This save state was made with the game in another language. Set the language back to the one it was made in to load it." },
+    };
+    char msg[300];
+    const char *why = NULL;
+    unsigned commits = 0;
+    uint8_t *now = G2H(SS_LANG_VA);
+    if (memcmp(now, "menu/menu_us.lgp", 17)) test_fail("savestate_lang: this run's menu archive is not menu/menu_us.lgp (an FFNx language?)");
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {   /* the state in another language, this run English */
+        uint8_t *c = test_lang_state(raw, n, cases[i].menu);
+        test_lang_refused(cases[i].name, h, c, n, cases[i].want);
+        free(c);
+    }
+    uint8_t keep[SS_LANG_LEN];                                     /* the state English, this run "French" */
+    memcpy(keep, now, sizeof keep);
+    memset(now, 0, SS_LANG_LEN);
+    memcpy(now, "menu/menu_fr.lgp", 16);
+    test_lang_refused("savestate_lang_en_in_fr_refused", h, raw, n,
+                      "This save state was made with the game in English. Set the language back to English to load it.");
+    memcpy(now, keep, sizeof keep);
+    if (test_validate_counted(h, raw, n, &why, &commits) != 0) {   /* the same language: accepted */
+        snprintf(msg, sizeof msg, "savestate_lang_same_accepted: refused (%s)", why ? why : "-");
+        test_fail(msg);
+    }
+    fprintf(stderr, "[savestate] test: savestate_lang_same_accepted passed (accepted by validate)\n");
+}
 static void test_refusals(const ss_header *h, const uint8_t *raw, size_t n) {
     test_crafted_records(h, raw, n);
     const char *why = NULL;
@@ -1756,6 +1908,7 @@ static void test_refusals(const ss_header *h, const uint8_t *raw, size_t n) {
     why = NULL;
     if (validate(&other, raw, n, &why) == 0) test_fail("savestate_cross_build_refused: a state from another build was accepted");
     fprintf(stderr, "[savestate] test: savestate_cross_build_refused passed (%s)\n", why);
+    test_language(h, raw, n);
 }
 
 void ff7_savestate_test_point(const char *where) {

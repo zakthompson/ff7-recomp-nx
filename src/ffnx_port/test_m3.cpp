@@ -350,6 +350,71 @@ int ss_loaded_same() {
     return 0;
 }
 
+// ---- M4b-R45: the language pairs (tools/run_headless_mac.sh --m3 savestate_lang) ----
+// A state holds the LGP archives' tables of contents, not the archives: this run opened its own language's at boot. An
+// English state loaded in French crashed at the next field load (the English offsets read from fflevel.lgp), so a state
+// made in the other language must be refused, for the language, before anything is touched; the game then goes on
+// from where it was.
+int ss_refused_language() {
+    if (g_ss_result) {
+        std::fprintf(stderr, "[m3-test] savestate_lang_refused: the state was loaded (it was made in the other language)\n");
+        return -1;
+    }
+    if (log_has("Cannot load the state: This save state was made with the game in ")) {
+        std::fprintf(stderr, "[m3-test] savestate_lang_refused passed (refused for the language, nothing loaded)\n");
+        return 1;
+    }
+    if (log_has("Cannot load the state")) {
+        std::fprintf(stderr, "[m3-test] savestate_lang_refused: refused, but not for the language\n");
+        return -1;
+    }
+    return 0;
+}
+// A field transition through the field's first gateway: the MAPJUMP opcode's first phase (0x6131C4) written into the
+// field object at *0xCBF9D8 (+1 = 1, +0x26 = 0, +2 = the field id, +4/+6 = x/y, +0x22 = the triangle, +0x24 = the
+// direction); the field loop then fades out and loads that field from the running language's flevel archive.
+short g_jump_from = -1, g_jump_to = -1;
+long long g_jump_t0, g_jump_arrived, g_jump_said;
+int jump_settle() {
+    if (!g_jump_t0) g_jump_t0 = now_ms();
+    if (driver_mode() != MODE_FIELD) return -1;
+    return now_ms() - g_jump_t0 >= 3000 ? 1 : 0;
+}
+int jump_gateway() {
+    field_trigger_header *h = ff7_externals.field_triggers_header ? (field_trigger_header *)*ff7_externals.field_triggers_header : nullptr;
+    uint8_t *obj = ff7_externals.field_global_object_ptr ? (uint8_t *)(ff7_modules_global_object *)*ff7_externals.field_global_object_ptr : nullptr;
+    if (!h || !obj) { std::fprintf(stderr, "[m3-test] jump: no trigger header (%p) or field object (%p)\n", (void *)h, (void *)obj); return -1; }
+    g_jump_from = (short)*common_externals.current_field_id;
+    for (int i = 0; i < 12; i++) {
+        const field_gateway &g = h->gateways[i];
+        if (g.field_id <= 0 || g.field_id >= 0x7FFF) continue;
+        g_jump_to = g.field_id;
+        obj[1] = 1;
+        *(uint16_t *)(obj + 0x26) = 0;
+        *(uint16_t *)(obj + 2) = (uint16_t)g.field_id;
+        *(uint16_t *)(obj + 4) = (uint16_t)g.destination_vertex.x;
+        *(uint16_t *)(obj + 6) = (uint16_t)g.destination_vertex.y;
+        *(uint16_t *)(obj + 0x22) = (uint16_t)g.destination_vertex.z;
+        *(uint16_t *)(obj + 0x24) = g.unknown[0];
+        std::fprintf(stderr, "[m3-test] jump: field %d -> %d (gateway %d of '%.9s')\n", g_jump_from, g_jump_to, i, (const char *)h->field_name);
+        return 1;
+    }
+    std::fprintf(stderr, "[m3-test] jump: no usable gateway in field %d\n", g_jump_from);
+    return -1;
+}
+int jump_arrived() {   // 5 s in the new field
+    const short now = (short)*common_externals.current_field_id;
+    const uint32_t mode = driver_mode();
+    if (now_ms() - g_jump_said > 1000) { g_jump_said = now_ms(); std::fprintf(stderr, "[m3-test] jump: waiting (field %d, mode %u)\n", now, mode); }
+    if (now != g_jump_to || mode != MODE_FIELD) return 0;
+    if (!g_jump_arrived) g_jump_arrived = now_ms();
+    if (now_ms() - g_jump_arrived < 5000) return 0;
+    field_trigger_header *h = (field_trigger_header *)*ff7_externals.field_triggers_header;
+    std::fprintf(stderr, "[m3-test] field transition: %d -> %d ('%.9s'), 5 s there, no crash\n", g_jump_from, now,
+                 h ? (const char *)h->field_name : "?");
+    return 1;
+}
+
 // M3 Task 7 (mods): the profile <game>/../mods/profile.xml loaded HextTest and DataTest. The hext status file is
 // written beside it, and 0x6CA3F9 (Save anywhere) holds 0xF9 once HextTest's delayed file has run (3 s after boot: the
 // delay is waited out on a thread, the write is made by the game thread at a frame); the "[path] ... (mod)", "[mods]" and "[hext] delayed 1 write(s) after 3000 ms" lines are on
@@ -558,6 +623,30 @@ const Step SAVESTATE_RESUME[] = {
     {Op::expect_log, 0, 0, nullptr, "quickboot: resume the save state"},
     {Op::call, 0, SS_LOAD_MS, ss_loaded_same, nullptr},
     {Op::expect_log, 0, 0, nullptr, "texture sets rebuilt"},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+// M4b-R45, the language pairs (tools/run_headless_mac.sh --m3 savestate_lang; run 1 is savestate_save in one language):
+// run 2 resumes it in the other language: refused for the language, nothing loaded; the game goes on and a field
+// transition loads the next field (an English state in French crashed there before the refusal).
+const Step SAVESTATE_LANG_REFUSED[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::expect_log, 0, 0, nullptr, "quickboot: resume the save state"},
+    {Op::call, 0, SS_LOAD_MS, ss_refused_language, nullptr},
+    {Op::call, 0, CALL_MS, jump_settle, nullptr},
+    {Op::call, 0, CALL_MS, jump_gateway, nullptr},
+    {Op::call, 0, 60000, jump_arrived, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+// the control: the state resumed in its own language loads (the savemap is the one saved), and the field transition
+// after it loads the next field
+const Step SAVESTATE_LANG_RESUME[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::expect_log, 0, 0, nullptr, "quickboot: resume the save state"},
+    {Op::call, 0, SS_LOAD_MS, ss_loaded_same, nullptr},
+    {Op::expect_log, 0, 0, nullptr, "texture sets rebuilt"},
+    {Op::call, 0, CALL_MS, jump_settle, nullptr},
+    {Op::call, 0, CALL_MS, jump_gateway, nullptr},
+    {Op::call, 0, 60000, jump_arrived, nullptr},
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
@@ -914,6 +1003,8 @@ const Script SCRIPTS[] = {
     SCRIPT("savestate_save", SAVESTATE_SAVE),
     SCRIPT("savestate_resume", SAVESTATE_RESUME),
     SCRIPT("savestate_battle_save", SAVESTATE_BATTLE_SAVE),
+    SCRIPT("savestate_lang_refused", SAVESTATE_LANG_REFUSED),
+    SCRIPT("savestate_lang_resume", SAVESTATE_LANG_RESUME),
     SCRIPT("mods", MODS),
     SCRIPT("quickmenu", QUICKMENU),
     SCRIPT("soak", SOAK),

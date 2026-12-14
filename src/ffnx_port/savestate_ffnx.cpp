@@ -491,7 +491,34 @@ extern "C" void ff7_ss_config(char *out, unsigned n) {
                   battle_frame_multiplier, ar, (widescreen_enabled || enable_uncrop) ? " widescreen" : "");
 }
 
+// The popup is bgfx's debug text (FFNx Renderer::printText): one glyph a byte, from the VGA font, code page 437. The
+// notes are UTF-8 (a language refused by name, M4b-R45: "Français", "Español"), so the accented letters the font has
+// are mapped to its own codes and any other character to '?'; FFNx.log keeps the UTF-8.
+static void popup_cp437(const char *s, char *out, size_t n) {
+    static constexpr struct { uint16_t cp; uint8_t c; } k437[] = {
+        {0xC7, 0x80}, {0xFC, 0x81}, {0xE9, 0x82}, {0xE2, 0x83}, {0xE4, 0x84}, {0xE0, 0x85}, {0xE5, 0x86}, {0xE7, 0x87},
+        {0xEA, 0x88}, {0xEB, 0x89}, {0xE8, 0x8A}, {0xEF, 0x8B}, {0xEE, 0x8C}, {0xEC, 0x8D}, {0xC4, 0x8E}, {0xC5, 0x8F},
+        {0xC9, 0x90}, {0xF4, 0x93}, {0xF6, 0x94}, {0xF2, 0x95}, {0xFB, 0x96}, {0xF9, 0x97}, {0xD6, 0x99}, {0xDC, 0x9A},
+        {0xE1, 0xA0}, {0xED, 0xA1}, {0xF3, 0xA2}, {0xFA, 0xA3}, {0xF1, 0xA4}, {0xD1, 0xA5}, {0xBF, 0xA8}, {0xA1, 0xAD},
+        {0xDF, 0xE1},
+    };
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p && o + 1 < n;) {
+        if (*p < 0x80) { out[o++] = (char)*p++; continue; }
+        uint32_t cp = 0;
+        if ((*p & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) { cp = ((p[0] & 0x1Fu) << 6) | (p[1] & 0x3Fu); p += 2; }
+        else { p++; while ((*p & 0xC0) == 0x80) p++; }   // a longer or broken sequence: one '?'
+        char c = '?';
+        for (const auto &k : k437)
+            if (k.cp == cp) c = (char)k.c;
+        out[o++] = c;
+    }
+    out[o] = 0;
+}
+
 extern "C" void ff7_ss_notify(const char *msg) {
     ffnx_info("savestate: %s\n", msg);
-    show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "%s", msg);
+    char text[512];
+    popup_cp437(msg, text, sizeof text);
+    show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "%s", text);
 }
