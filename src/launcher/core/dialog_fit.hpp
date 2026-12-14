@@ -15,4 +15,22 @@ constexpr bool dialog_text_fits(float wrapped_height, float room = DIALOG_TEXT_R
     return wrapped_height > 0 && wrapped_height <= room;
 }
 
+// The right stick scrolls a long dialog's text (R4-3, ui_util.hpp StickScrollFrame). axis: borealis' RIGHT_Y, -1 (up) to
+// 1 (down); the stick's rest is inside the dead zone. Full tilt is the D-pad's scrolling speed in a NATURAL ScrollingFrame
+// (scrolling_frame.cpp: 1000 px a second), growing from 0 at the dead zone's edge. A frame longer than 0.1 s (a stall)
+// counts as 0.1 s, so the text does not jump.
+constexpr float STICK_DEADZONE = 0.2f;
+constexpr float STICK_SCROLL_SPEED = 1000;   // px a second
+constexpr float STICK_FRAME_MAX = 0.1f;      // s
+
+// pixels to scroll this frame (positive: down the text)
+constexpr float stick_scroll_step(float axis, float seconds) {
+    const float a = axis < -1 ? -1 : axis > 1 ? 1 : axis;
+    const float mag = a < 0 ? -a : a;
+    if (mag <= STICK_DEADZONE || seconds <= 0) return 0;
+    const float t = seconds > STICK_FRAME_MAX ? STICK_FRAME_MAX : seconds;
+    const float px = (mag - STICK_DEADZONE) / (1 - STICK_DEADZONE) * STICK_SCROLL_SPEED * t;
+    return a < 0 ? -px : px;
+}
+
 }  // namespace ff7l::ui

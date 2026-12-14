@@ -75,16 +75,58 @@ inline void run_always(std::function<void()> fn, std::function<void()> always) {
 // A short note at the screen's corner (borealis' notification)
 inline void toast(const std::string &text) { brls::Application::notify(text); }
 
+// The right stick scrolls a long dialog's text (R4-3). borealis' right stick moves the focus as the left one does
+// (switch_input.cpp: BUTTON_NAV_* are HidNpadButton_Any*, sticks included), so on the console it took the focus to the
+// dialog's buttons. A StickScrollFrame drawn on the top activity marks the frame (g_stick_frame_drawn); after each frame
+// (Application's run-loop event, before the next frame's input) the right stick's navigation is off while one was drawn
+// (borealis nx-0005, InputManager::setRightStickNavigation) and back on once none is. RIGHT_Y then scrolls the frame,
+// whatever has the focus; the D-pad and the left stick still move the focus, to the buttons too.
+inline bool g_stick_frame_drawn = false;   // this frame (main thread)
+inline bool g_stick_hooked = false;        // the run-loop subscription is made (once)
+
+inline void hook_stick_scroll() {
+    if (g_stick_hooked) return;
+    g_stick_hooked = true;
+    brls::Application::getRunLoopEvent()->subscribe([]() {
+        brls::InputManager::setRightStickNavigation(!g_stick_frame_drawn);
+        g_stick_frame_drawn = false;
+    });
+}
+
+class StickScrollFrame : public brls::ScrollingFrame {
+public:
+    StickScrollFrame() { hook_stick_scroll(); }
+    void draw(NVGcontext *vg, float x, float y, float width, float height, brls::Style style, brls::FrameContext *ctx) override {
+        if (on_top()) {
+            g_stick_frame_drawn = true;
+            const float step = stick_scroll_step(brls::Application::getControllerState().axes[brls::RIGHT_Y],
+                                                 brls::Application::getFrameTime());
+            if (step != 0) setContentOffsetY(getContentOffsetY() + step, false);   // clamped to the text by borealis
+        }
+        brls::ScrollingFrame::draw(vg, x, y, width, height, style, ctx);
+    }
+
+private:
+    // this frame's dialog is the top activity (not one under a Dropdown, nor one fading out under the next)
+    bool on_top() {
+        brls::Activity *mine = getParentActivity();
+        if (!mine) return false;
+        const std::vector<brls::Activity *> stack = brls::Application::getActivitiesStack();
+        return !stack.empty() && stack.back() == mine;
+    }
+};
+
 // A dialog's content (brls::Dialog(Box *)): col as it is, or, when it is long, in a scrolling frame of a fixed height. A
 // ScrollingFrame's content does not size it (borealis detaches it), and a dialog's height is its content's, so the frame
-// needs a height of its own. NATURAL: the D-pad scrolls text that has nothing to focus.   // PROVISIONAL until Q-M4b-4
+// needs a height of its own. NATURAL: the D-pad scrolls text that has nothing to focus; the right stick scrolls it from
+// anywhere (StickScrollFrame).   // PROVISIONAL until Q-M4b-4
 inline brls::Box *dialog_content(brls::Box *col, bool long_content) {
     auto *box = new brls::Box(brls::Axis::COLUMN);
     if (!long_content) {
         box->addView(col);
         return box;
     }
-    auto *sf = new brls::ScrollingFrame();
+    auto *sf = new StickScrollFrame();
     sf->setScrollingBehavior(brls::ScrollingBehavior::NATURAL);
     sf->setFocusable(true);
     sf->setHeight(440);
@@ -96,7 +138,8 @@ inline brls::Box *dialog_content(brls::Box *col, bool long_content) {
 // A dialog for plain text (R3-1). brls::Dialog(std::string) gives its Label less height than the wrapped text needs when the
 // text is long, and the Label then draws one scrolling line outside the box. So: the text as it wraps at the dialog's
 // width, measured with the dialog's font; if it fits dialog_text_fits' room, brls::Dialog(text) as before; if not, the
-// paragraphs ("\n\n") as wrapping labels in dialog_content's scrolling frame, at the same font size and padding.
+// paragraphs ("\n\n") as wrapping labels in dialog_content's scrolling frame, at the same font size and padding, set
+// left (R4-2: a long text reads better left-aligned; the short form stays centred, as borealis sets it).
 inline brls::Dialog *text_dialog(const std::string &text) {
     brls::Style style = brls::Application::getStyle();
     const float font_size = style["brls/dialog/fontSize"];
@@ -126,7 +169,7 @@ inline brls::Dialog *text_dialog(const std::string &text) {
             l->setText(text.substr(at, end - at));
             l->setFontSize(font_size);
             l->setSingleLine(false);
-            l->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+            l->setHorizontalAlign(brls::HorizontalAlign::LEFT);
             l->setMarginBottom(font_size * 0.8f);
             col->addView(l);
         }

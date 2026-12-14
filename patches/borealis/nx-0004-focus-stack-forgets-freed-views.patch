@@ -1,0 +1,61 @@
+diff --git a/library/include/borealis/core/application.hpp b/library/include/borealis/core/application.hpp
+index 2b2d9397..ab32ba75 100644
+--- a/library/include/borealis/core/application.hpp
++++ b/library/include/borealis/core/application.hpp
+@@ -147,6 +147,13 @@ class Application
+      */
+     static void giveFocus(View* view);
+ 
++    /**
++     * nx-0004 (ff7-recomp-nx): called by View's destructor. A view that had the focus when an activity was
++     * pushed is kept in the focus stack and given the focus back when that activity is popped; a view freed
++     * meanwhile (a page rebuilding its rows under a dialog) is taken out here, so the pop does not use it.
++     */
++    static void forgetFocus(View* view);
++
+     inline static Style getStyle()
+     {
+         return brls::getStyle();
+diff --git a/library/lib/core/application.cpp b/library/lib/core/application.cpp
+index e834c64c..63f59712 100644
+--- a/library/lib/core/application.cpp
++++ b/library/lib/core/application.cpp
+@@ -928,6 +928,15 @@ void Application::notify(const std::string& text)
+     Application::notificationManager->notify(text);
+ }
+ 
++void Application::forgetFocus(View* view)
++{
++    // nx-0004 (ff7-recomp-nx, Q-M4b-4 R4-1): the entry stays (one per pushed activity) but no longer points at the
++    // freed view; popActivity skips it
++    for (View*& saved : Application::focusStack)
++        if (saved == view)
++            saved = nullptr;
++}
++
+ void Application::giveFocus(View* view)
+ {
+     View* oldFocus = Application::currentFocus;
+@@ -981,7 +990,9 @@ bool Application::popActivity(TransitionAnimation animation, std::function<void(
+     {
+         View* newFocus = Application::focusStack[Application::focusStack.size() - 1];
+ 
+-        if (!toShow || newFocus->getParentActivity() == toShow)
++        // nx-0004: a null entry is a view freed while this activity was on top (forgetFocus): the activity
++        // shown gets its own default focus, as for a view of another activity
++        if (newFocus && (!toShow || newFocus->getParentActivity() == toShow))
+         {
+             Logger::debug("Giving focus to {}, and removing it from the focus stack", newFocus->describe());
+             Application::giveFocus(newFocus);
+diff --git a/library/lib/core/view.cpp b/library/lib/core/view.cpp
+index 59ec77bb..69bffbfb 100644
+--- a/library/lib/core/view.cpp
++++ b/library/lib/core/view.cpp
+@@ -1531,6 +1531,7 @@ View::~View()
+     // Focus sanity check
+     if (Application::getCurrentFocus() == this)
+         Application::giveFocus(nullptr);
++    Application::forgetFocus(this);   // nx-0004
+ 
+     Application::tryDeinitFirstResponder(this);
+     for (GestureRecognizer* recognizer : this->gestureRecognizers)

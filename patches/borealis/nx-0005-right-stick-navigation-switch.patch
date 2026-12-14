@@ -1,0 +1,71 @@
+diff --git a/library/include/borealis/core/input.hpp b/library/include/borealis/core/input.hpp
+index 2d2d99df..b52992b6 100644
+--- a/library/include/borealis/core/input.hpp
++++ b/library/include/borealis/core/input.hpp
+@@ -350,6 +350,16 @@ class InputManager
+ 
+     virtual void setPointerLock(bool lock) {};
+ 
++    /**
++     * nx-0005 (ff7-recomp-nx, Q-M4b-4 R4-3): whether the right stick also moves the focus (BUTTON_NAV_*), as
++     * the left stick and the D-pad do. On by default; an app turns it off while it uses the right stick for
++     * something else (the launcher scrolls a dialog's text with it: RIGHT_Y stays in ControllerState::axes).
++     * Main thread; read by updateControllerState. The Switch's half Joy-Con mode is left alone (its one stick
++     * is the navigation).
++     */
++    static void setRightStickNavigation(bool on) { rightStickNavigation = on; }
++    static bool getRightStickNavigation() { return rightStickNavigation; }
++
+     inline Event<Point>* getMouseCusorOffsetChanged()
+     {
+         return &mouseCusorOffsetChanged;
+@@ -382,6 +392,7 @@ class InputManager
+     static ControllerButton mapControllerState(ControllerButton button);
+ 
+   private:
++    inline static bool rightStickNavigation = true;   // nx-0005
+     Event<Point> mouseCusorOffsetChanged;
+     Event<Point> mouseScrollOffsetChanged;
+     Event<KeyState> keyboardKeyStateChanged;
+diff --git a/library/lib/platforms/sdl/sdl_input.cpp b/library/lib/platforms/sdl/sdl_input.cpp
+index 031416ff..f16ee7bb 100644
+--- a/library/lib/platforms/sdl/sdl_input.cpp
++++ b/library/lib/platforms/sdl/sdl_input.cpp
+@@ -623,10 +623,12 @@ void SDLInputManager::updateControllerState(ControllerState* state, int controll
+     state->buttons[BUTTON_LT] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 3276.7f;
+     state->buttons[BUTTON_RT] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 3276.7f;
+ 
+-    state->buttons[BUTTON_NAV_UP]    = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) < -16383.5f || SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY) < -16383.5f || state->buttons[BUTTON_UP];
+-    state->buttons[BUTTON_NAV_RIGHT] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) > 16383.5f || SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTX) > 16383.5f || state->buttons[BUTTON_RIGHT];
+-    state->buttons[BUTTON_NAV_DOWN]  = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) > 16383.5f || SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY) > 16383.5f || state->buttons[BUTTON_DOWN];
+-    state->buttons[BUTTON_NAV_LEFT]  = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) < -16383.5f || SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTX) < -16383.5f || state->buttons[BUTTON_LEFT];
++    // nx-0005: the right stick navigates only while getRightStickNavigation()
++    const bool rs = InputManager::getRightStickNavigation();
++    state->buttons[BUTTON_NAV_UP]    = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) < -16383.5f || (rs && SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY) < -16383.5f) || state->buttons[BUTTON_UP];
++    state->buttons[BUTTON_NAV_RIGHT] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) > 16383.5f || (rs && SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTX) > 16383.5f) || state->buttons[BUTTON_RIGHT];
++    state->buttons[BUTTON_NAV_DOWN]  = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) > 16383.5f || (rs && SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY) > 16383.5f) || state->buttons[BUTTON_DOWN];
++    state->buttons[BUTTON_NAV_LEFT]  = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) < -16383.5f || (rs && SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTX) < -16383.5f) || state->buttons[BUTTON_LEFT];
+ 
+     for (size_t i = 0; i < SDL_GAMEPAD_AXIS_MAX; i++)
+     {
+diff --git a/library/lib/platforms/switch/switch_input.cpp b/library/lib/platforms/switch/switch_input.cpp
+index 055907c1..12c729fa 100644
+--- a/library/lib/platforms/switch/switch_input.cpp
++++ b/library/lib/platforms/switch/switch_input.cpp
+@@ -277,10 +277,15 @@ void SwitchInputManager::updateControllerStateInner(ControllerState* state, PadS
+ 
+     bool full = pad->style_set & HidNpadStyleSet_NpadFullCtrl;
+ 
++    // nx-0005: without right-stick navigation, its directions do not reach BUTTON_NAV_* (HidNpadButton_Any*)
++    uint64_t mappedKeys = keysDown;
++    if (full && !InputManager::getRightStickNavigation())
++        mappedKeys &= ~(uint64_t)(HidNpadButton_StickRLeft | HidNpadButton_StickRRight | HidNpadButton_StickRUp | HidNpadButton_StickRDown);
++
+     for (size_t i = 0; i < _BUTTON_MAX; i++)
+     {
+         uint64_t switchKey = full ? SWITCH_BUTTONS_FULL_MAPPING[i] : SWITCH_BUTTONS_HALF_MAPPING[i];
+-        state->buttons[i]  = keysDown & switchKey;
++        state->buttons[i]  = mappedKeys & switchKey;
+     }
+ 
+     state->buttons[BUTTON_GUIDE] = false;

@@ -134,6 +134,7 @@ private:
     std::string moving_;           // X picked this mod; X on another row places it there
     bool loaded_ = false;          // lib_ holds every mod's info (no pending one)
     bool rebuild_pending_ = false, reload_pending_ = false;
+    bool uncover_pending_ = false;   // a rebuild waits for the page to be on top again (covered())
     std::shared_ptr<ConflictChecker::Report> report_;
     bool checking_ = false, check_again_ = false;
     int listen_ = 0;
@@ -209,7 +210,37 @@ private:
         return false;
     }
 
+    // Another activity (a dialog, a Dropdown, a pushed page) is over this page. borealis then holds the view that had the
+    // focus when it opened (Application's focus stack) and gives it the focus back when it closes; a row freed meanwhile
+    // was given the focus after it was freed: the data abort after a trim (R4-1: the "Trimmed ..." message was open when
+    // Change::Library rebuilt the rows, and its OK gave the freed row the focus). Not covered before the page is shown.
+    bool covered() {
+        brls::Activity *mine = getParentActivity();
+        if (!mine) return false;
+        const std::vector<brls::Activity *> stack = brls::Application::getActivitiesStack();
+        return !stack.empty() && stack.back() != mine;
+    }
+
+    // The rows are rebuilt only while the page is on top: until then every 100 ms. By then the closing activity has given
+    // the row its focus back (popActivity does that first), and rebuild's own `had` moves it off the rows before they go.
+    void rebuild_when_uncovered() {
+        if (uncover_pending_) return;
+        uncover_pending_ = true;
+        std::weak_ptr<bool> tok = life().token();
+        brls::delay(100, [this, tok]() {
+            auto a = tok.lock();
+            if (!a || !*a) return;
+            uncover_pending_ = false;
+            rebuild();
+        });
+    }
+
     void rebuild() {
+        if (covered()) {
+            show_header();
+            rebuild_when_uncovered();
+            return;
+        }
         std::string focus_file;
         const bool had = focus_in_list(&focus_file);
         if (had) brls::Application::giveFocus(profile_);   // a stable view while the rows go
@@ -773,7 +804,7 @@ private:
                 busy().trimming.clear();
                 busy().trim_writing = false;
                 auto b = box.lock();
-                if (b && *b) prog->close();   // still open (not cancelled)
+                if (b && *b && open_on_top(prog)) prog->close();   // still open (not cancelled)
                 ModLibrary l(core().paths);   // :1056-1057 library.load(); saveProfile(): the locked options into the profile
                 set_language(l);
                 l.load();
@@ -795,6 +826,16 @@ private:
                              " freed. Its options are locked (trimmed, on the Mods page).");
             });
         });
+    }
+
+    // d is the top activity and not on its way out. A Cancel pops its dialog at once (popActivity gives the focus back to
+    // the page first) but deletes it, and with it the LifeBox, only at the fade's end; a close in between would pop the
+    // closing dialog a second time (R4-1 investigation, candidate 2).
+    static bool open_on_top(brls::Dialog *d) {
+        brls::Activity *act = d->getParentActivity();
+        const std::vector<brls::Activity *> stack = brls::Application::getActivitiesStack();
+        brls::View *f = brls::Application::getCurrentFocus();
+        return act && !stack.empty() && stack.back() == act && f && f->getParentActivity() == act;
     }
 
     // the progress (trim_progress: bytes for an archive, files for a folder), every 250 ms while the dialog is open (:1032-1040)
