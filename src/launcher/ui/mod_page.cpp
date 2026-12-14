@@ -102,7 +102,11 @@ private:
             action_ = nullptr;
             action_key_.clear();
             build();
-            if (had_focus && action_) brls::Application::giveFocus(action_);
+            // R5-3 investigation, candidate 8: the giveFocus above does not move the focus when the scroller's default
+            // focus is still the old action row (NATURAL: its content's last focused view), so the focus is moved here,
+            // after the rebuild, to the new row or, when build() made none (the mod gone from the catalogs), to the
+            // scroller (body_'s last focused view was cleared with its cells): never left on the freed cell
+            if (had_focus) brls::Application::giveFocus(action_ ? static_cast<brls::View *>(action_) : getParent());
         });
     }
 

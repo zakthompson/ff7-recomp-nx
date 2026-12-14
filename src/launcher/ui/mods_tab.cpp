@@ -660,9 +660,14 @@ private:
         }
         bool previews = false;
         for (const ModOption &o : m.options) for (const std::string &p : o.previews) previews = previews || !p.empty();
-        auto *d = new brls::Dialog(dialog_content(col, m.options.size() > 3 || previews || locked));
+        const bool long_form = m.options.size() > 3 || previews || locked;
+        auto *d = new brls::Dialog(dialog_content(col, long_form));
+        // R5-3 breadcrumbs: the dialog's actions in nx.log (B and the focus moves: app.cpp's focus line)
+        log("launcher: mods: options of %s opened (%zu option(s), %s form%s)", file.c_str(), m.options.size(),
+            long_form ? "scrolling" : "short", locked ? ", trimmed" : "");
         std::weak_ptr<bool> tok = life().token();
         d->addButton("Done", [this, tok, file, chosen]() {   // :959 saveProfile
+            log("launcher: mods: options of %s: Done", file.c_str());
             auto a = tok.lock();
             if (!a || !*a) return;
             if (Mod *mm = mod_mut(file)) {
@@ -672,6 +677,7 @@ private:
         });
         if (!locked)
             d->addButton("Trim\xE2\x80\xA6", [this, tok, file, chosen]() {   // :960 saveProfile, then trimMod
+                log("launcher: mods: options of %s: Trim", file.c_str());
                 auto a = tok.lock();
                 if (!a || !*a) return;
                 Mod *mm = mod_mut(file);
@@ -695,7 +701,8 @@ private:
             std::vector<uint8_t> bytes;
             if (!read_mod_file(mod_path, name, bytes)) return;
             *ok = PreviewCache::decode_bytes(std::string(bytes.begin(), bytes.end()), OPTION_PREVIEW_MAX_W, *px);
-        }, [img, px, ok]() {
+        }, [img, px, ok, name]() {
+            log("launcher: mods: option preview %s %s", name.c_str(), *ok ? "shown" : "left out");
             if (*ok) set_rgba(img, px->w, px->h, px->px.data());
             else img->setVisibility(brls::Visibility::GONE);
         });
@@ -719,8 +726,12 @@ private:
         trim_begin();
         toast("Checking which of " + title + "'s files your options use\xE2\x80\xA6");   // :976 (a note: nothing to press)
         auto plan = std::make_shared<std::string>();
+        log("launcher: trim %s: dry run started", file.c_str());
         run_job(life(), [plan, path, values, dir] { *plan = run_trim(path, values, dir, false); },
-                [] { busy().trimming.clear(); },
+                [plan, file] {
+                    busy().trimming.clear();
+                    log("launcher: trim %s: dry run answered (%zu bytes of JSON)", file.c_str(), plan->size());
+                },
                 [this, plan, file, title, values] { trim_confirm(*plan, file, title, values); });
     }
 
@@ -728,8 +739,13 @@ private:
         const nlohmann::json plan = nlohmann::json::parse(plan_json, nullptr, false);
         const std::string err = plan.is_object() ? jstr(plan, "error") : "the trim's answer could not be read";
         const long long files = plan.is_object() ? jlong(plan, "files") : 0, bytes = plan.is_object() ? jlong(plan, "bytes") : 0;
-        if (!err.empty()) { message("Nothing to trim: " + err + "."); return; }
+        if (!err.empty()) {
+            log("launcher: trim %s: nothing to trim: %s", file.c_str(), err.c_str());
+            message("Nothing to trim: " + err + ".");
+            return;
+        }
         if (files == 0) {
+            log("launcher: trim %s: nothing to trim (every file in use)", file.c_str());
             message("Nothing to trim: with these options " + title + " uses all of its files"
                     " (files that other settings or mods can switch on are always kept).");
             return;
@@ -748,8 +764,9 @@ private:
         if (jstr(plan, "kind") == "iro")
             msg += "\n\nThe kept part (" + ModTrimmer::size(jlong(plan, "keptBytes")) +
                    ") is written as a new file and checked before the old one is replaced, so that much free space is needed for a moment.";
+        log("launcher: trim %s: confirm opened (%lld file(s), %lld bytes)", file.c_str(), files, bytes);
         auto *d = ui::text_dialog("Trim " + title + "?\n\n" + msg);
-        d->addButton("Cancel", []() {});
+        d->addButton("Cancel", [file]() { log("launcher: trim %s: confirm cancelled", file.c_str()); });
         std::weak_ptr<bool> tok = life().token();
         d->addButton("Trim for good", [this, tok, file, title, values]() {
             auto a = tok.lock();

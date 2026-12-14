@@ -106,6 +106,22 @@ public:
         brls::ScrollingFrame::draw(vg, x, y, width, height, style, ctx);
     }
 
+    // R5-2: the D-pad leaves the content's rows for the dialog's buttons. borealis' NATURAL decision
+    // (scrolling_frame.cpp getParentNavigationDecision), asked by the content when it has no focusable view left that
+    // way, answers with the focused row (or the frame) and never nullptr, so Box::getNextFocus never asks the frame's
+    // parent: the focus stayed on the last option row. Once the content is at its end that way (focus_leaves_frame)
+    // the answer is nullptr: Box::getNextFocus then asks this frame's getNextFocus, which at that end goes on to the
+    // frame's parent (the dialog's buttons). Before the end, borealis' answer stands: the D-pad scrolls the content, so
+    // a preview or note under the last row is seen before the focus leaves. A text dialog's focus is on the frame
+    // itself (the content is never `from` there): unchanged.
+    brls::View *getParentNavigationDecision(brls::View *from, brls::View *newFocus, brls::FocusDirection direction) override {
+        const bool vertical = direction == brls::FocusDirection::UP || direction == brls::FocusDirection::DOWN;
+        if (!newFocus && vertical && from == contentView &&
+            focus_leaves_frame(direction == brls::FocusDirection::DOWN, getContentOffsetY(), getContentHeight(), getScrollingAreaHeight()))
+            return nullptr;
+        return brls::ScrollingFrame::getParentNavigationDecision(from, newFocus, direction);
+    }
+
 private:
     // this frame's dialog is the top activity (not one under a Dropdown, nor one fading out under the next)
     bool on_top() {
@@ -118,8 +134,9 @@ private:
 
 // A dialog's content (brls::Dialog(Box *)): col as it is, or, when it is long, in a scrolling frame of a fixed height. A
 // ScrollingFrame's content does not size it (borealis detaches it), and a dialog's height is its content's, so the frame
-// needs a height of its own. NATURAL: the D-pad scrolls text that has nothing to focus; the right stick scrolls it from
-// anywhere (StickScrollFrame).   // PROVISIONAL until Q-M4b-4
+// needs a height of its own. NATURAL: the D-pad scrolls text that has nothing to focus, and goes on from the last row
+// to the buttons once the content is at its end (R5-2); the right stick scrolls it from anywhere (StickScrollFrame).
+// PROVISIONAL until Q-M4b-4
 inline brls::Box *dialog_content(brls::Box *col, bool long_content) {
     auto *box = new brls::Box(brls::Axis::COLUMN);
     if (!long_content) {
@@ -138,8 +155,9 @@ inline brls::Box *dialog_content(brls::Box *col, bool long_content) {
 // A dialog for plain text (R3-1). brls::Dialog(std::string) gives its Label less height than the wrapped text needs when the
 // text is long, and the Label then draws one scrolling line outside the box. So: the text as it wraps at the dialog's
 // width, measured with the dialog's font; if it fits dialog_text_fits' room, brls::Dialog(text) as before; if not, the
-// paragraphs ("\n\n") as wrapping labels in dialog_content's scrolling frame, at the same font size and padding, set
-// left (R4-2: a long text reads better left-aligned; the short form stays centred, as borealis sets it).
+// paragraphs ("\n\n") as wrapping labels in dialog_content's scrolling frame, at the same font size and top/bottom
+// padding, set left (R4-2: a long text reads better left-aligned; the short form stays centred, as borealis sets it),
+// with the launcher's dialog side padding instead of borealis' 115 (R5-1: left-aligned, the text used ~490 of 720 px).
 inline brls::Dialog *text_dialog(const std::string &text) {
     brls::Style style = brls::Application::getStyle();
     const float font_size = style["brls/dialog/fontSize"];
@@ -153,13 +171,13 @@ inline brls::Dialog *text_dialog(const std::string &text) {
         nvgTextLineHeight(vg, style["brls/label/default_line_height"]);
         nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
         float b[4] = {0, 0, 0, 0};
-        nvgTextBoxBounds(vg, 0, 0, 720 - 2 * pad_lr, text.c_str(), nullptr, b);
+        nvgTextBoxBounds(vg, 0, 0, DIALOG_WIDTH - 2 * pad_lr, text.c_str(), nullptr, b);   // the short form's width
         nvgRestore(vg);
         fits = dialog_text_fits(b[3] - b[1]);
     }
     if (fits) return new brls::Dialog(text);
     auto *col = new brls::Box(brls::Axis::COLUMN);
-    col->setPadding(pad_tb, pad_lr, pad_tb, pad_lr);
+    col->setPadding(pad_tb, DIALOG_LONG_TEXT_SIDES, pad_tb, DIALOG_LONG_TEXT_SIDES);   // R5-1: the box's width, set left
     size_t at = 0;
     while (at <= text.size()) {
         size_t end = text.find("\n\n", at);

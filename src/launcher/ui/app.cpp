@@ -58,6 +58,31 @@ bool g_sfx_waiting = false;   // follow_menu_sounds: a poll for a trim's run or 
 std::mutex *g_installed_m = nullptr;              // made by start()
 std::vector<DoneInstall> *g_installed = nullptr;    // under *g_installed_m
 
+// UI breadcrumbs in nx.log (R5-3: run 5's data abort came after 18 s of UI actions the launcher did not log, so its last
+// line could not say where the user was). borealis' global focus-change event fires on focus changes only (a D-pad
+// step, a dialog or Dropdown opening or closing, a page pushed or popped), never per frame; a line is written only when
+// the focus has moved into another activity or the activity count changed, so D-pad steps inside one page or dialog
+// write nothing. While a closing activity fades it is still counted (borealis erases it at the fade's end). The
+// activity is only compared, never followed. Off from on_exit (borealis' teardown gives no focus, but nothing is
+// logged from there either way). No toggle: a log line per dialog, read only when something goes wrong.
+const void *g_crumb_activity = nullptr;
+size_t g_crumb_depth = 0;
+bool g_crumbs_off = false;
+
+void hook_breadcrumbs() {
+    brls::Application::getGlobalFocusChangeEvent()->subscribe([](brls::View *v) {
+        if (g_crumbs_off || !v) return;
+        brls::Activity *a = v->getParentActivity();
+        const size_t depth = brls::Application::getActivitiesStack().size();
+        if (a == g_crumb_activity && depth == g_crumb_depth) return;
+        g_crumb_activity = a;
+        g_crumb_depth = depth;
+        brls::View *top = a ? a->getContentView() : nullptr;
+        log("launcher: ui: focus in %s on %s (activities %zu)", top ? top->describe().c_str() : "no activity",
+            v->describe().c_str(), depth);
+    });
+}
+
 // OnInstalled's main-thread half, for every install the worker has finished: as LauncherActivity.queueFor (:284-293), a
 // new mod is switched on in the library (ModLibrary::enable_new: load, enable, save; an update keeps its place, state and
 // options), then the catalog's record (ModCatalog::mark_installed, which saves catalog_installed.json; DownloadQueue.java:253).
@@ -283,6 +308,7 @@ void start(const Paths &p, const std::string &kit_version) {
     follow_menu_sounds();
     listen([](Change c) { if (c == Change::Library) follow_menu_sounds(); });   // an install, remove or trim
     install_layout_metrics();   // before the TabFrame is inflated: its sidebar reads them
+    hook_breadcrumbs();   // before the first activity: its first focus is logged too
     brls::Application::pushActivity(new LauncherActivity());
     // the mod-info cache is in memory only: read every installed mod now, on the pool, so an Install's conflict warnings
     // (install_warnings) and the Mods page have the mods' Forbid and Require entries without a wait (review Important 2)
@@ -295,6 +321,7 @@ void start(const Paths &p, const std::string &kit_version) {
 void on_exit() {
     if (g_exited) return;
     g_exited = true;
+    g_crumbs_off = true;
     g_queue_listener = nullptr;
     request_shutdown();   // M4b-R5: every curl progress callback aborts from here on
     // a Mod Trimmer run on the pool stops at its next step (the original untouched), so the pool can be joined

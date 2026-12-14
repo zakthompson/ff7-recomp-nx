@@ -38,3 +38,27 @@ TEST(a_long_frame_does_not_jump) {
     CHECK(stick_scroll_step(1.0f, -1.0f) == 0);
 }
 TEST(out_of_range_axis_is_full_tilt) { CHECK(stick_scroll_step(3.0f, 0.1f) == stick_scroll_step(1.0f, 0.1f)); }
+
+// focus_leaves_frame (R5-2): the D-pad leaves a dialog's scrolling frame for its buttons once there is no focusable
+// view left that way in the content and the content is scrolled to its end that way (or fits)
+using ff7l::ui::focus_leaves_frame;
+
+TEST(down_mid_content_scrolls_first) { CHECK(!focus_leaves_frame(true, 100, 900, 440)); }
+TEST(down_at_the_bottom_leaves) {
+    CHECK(focus_leaves_frame(true, 900 - 440, 900, 440));
+    CHECK(focus_leaves_frame(true, 900 - 440 - 0.005f, 900, 440));   // borealis' own 0.01 px slack
+}
+TEST(up_mid_content_scrolls_first) { CHECK(!focus_leaves_frame(false, 100, 900, 440)); }
+TEST(up_at_the_top_leaves) { CHECK(focus_leaves_frame(false, 0, 900, 440)); }
+TEST(content_that_fits_leaves_both_ways) {
+    CHECK(focus_leaves_frame(true, 0, 300, 440));
+    CHECK(focus_leaves_frame(false, 0, 300, 440));
+}
+
+// R5-1: the long form's side padding leaves its text most of the dialog's width, and the scroll indicator its room
+using ff7l::ui::DIALOG_WIDTH;
+using ff7l::ui::DIALOG_LONG_TEXT_SIDES;
+TEST(long_text_uses_most_of_the_width) {
+    CHECK(DIALOG_WIDTH - 2 * DIALOG_LONG_TEXT_SIDES >= 600);
+    CHECK(DIALOG_LONG_TEXT_SIDES >= 14 + 4 + 4);   // ScrollingFrame's indicator: 14 px in from the right, 4 px wide
+}
