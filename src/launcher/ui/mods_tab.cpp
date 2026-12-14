@@ -447,7 +447,7 @@ private:
             if (!a || !*a) return;
             const std::string n = profile_name(lib_, typed, "");
             if (n.empty()) return;
-            auto *d = new brls::Dialog("Start from the mods of \xE2\x80\x9C" + lib_.active_profile() +
+            auto *d = ui::text_dialog("Start from the mods of \xE2\x80\x9C" + lib_.active_profile() +
                                        "\xE2\x80\x9D, or with every mod off. Your mods stay installed either way.");
             d->addButton("Cancel", []() {});
             d->addButton("Copy this one", [this, tok, n]() { auto b = tok.lock(); if (b && *b) make_profile(n, true); });
@@ -717,7 +717,7 @@ private:
         if (jstr(plan, "kind") == "iro")
             msg += "\n\nThe kept part (" + ModTrimmer::size(jlong(plan, "keptBytes")) +
                    ") is written as a new file and checked before the old one is replaced, so that much free space is needed for a moment.";
-        auto *d = new brls::Dialog("Trim " + title + "?\n\n" + msg);
+        auto *d = ui::text_dialog("Trim " + title + "?\n\n" + msg);
         d->addButton("Cancel", []() {});
         std::weak_ptr<bool> tok = life().token();
         d->addButton("Trim for good", [this, tok, file, title, values]() {

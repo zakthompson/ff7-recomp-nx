@@ -9,6 +9,7 @@
 
 #include <borealis.hpp>
 
+#include "dialog_fit.hpp"
 #include "image_fit.hpp"
 
 namespace ff7l::ui {
@@ -74,16 +75,76 @@ inline void run_always(std::function<void()> fn, std::function<void()> always) {
 // A short note at the screen's corner (borealis' notification)
 inline void toast(const std::string &text) { brls::Application::notify(text); }
 
+// A dialog's content (brls::Dialog(Box *)): col as it is, or, when it is long, in a scrolling frame of a fixed height. A
+// ScrollingFrame's content does not size it (borealis detaches it), and a dialog's height is its content's, so the frame
+// needs a height of its own. NATURAL: the D-pad scrolls text that has nothing to focus.   // PROVISIONAL until Q-M4b-4
+inline brls::Box *dialog_content(brls::Box *col, bool long_content) {
+    auto *box = new brls::Box(brls::Axis::COLUMN);
+    if (!long_content) {
+        box->addView(col);
+        return box;
+    }
+    auto *sf = new brls::ScrollingFrame();
+    sf->setScrollingBehavior(brls::ScrollingBehavior::NATURAL);
+    sf->setFocusable(true);
+    sf->setHeight(440);
+    sf->setContentView(col);
+    box->addView(sf);
+    return box;
+}
+
+// A dialog for plain text (R3-1). brls::Dialog(std::string) gives its Label less height than the wrapped text needs when the
+// text is long, and the Label then draws one scrolling line outside the box. So: the text as it wraps at the dialog's
+// width, measured with the dialog's font; if it fits dialog_text_fits' room, brls::Dialog(text) as before; if not, the
+// paragraphs ("\n\n") as wrapping labels in dialog_content's scrolling frame, at the same font size and padding.
+inline brls::Dialog *text_dialog(const std::string &text) {
+    brls::Style style = brls::Application::getStyle();
+    const float font_size = style["brls/dialog/fontSize"];
+    const float pad_lr = style["brls/dialog/paddingLeftRight"];
+    const float pad_tb = style["brls/dialog/paddingTopBottom"];
+    bool fits = false;
+    if (NVGcontext *vg = brls::Application::getNVGContext()) {
+        nvgSave(vg);
+        nvgFontSize(vg, font_size);
+        nvgFontFaceId(vg, brls::Application::getFont(brls::FONT_REGULAR));
+        nvgTextLineHeight(vg, style["brls/label/default_line_height"]);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+        float b[4] = {0, 0, 0, 0};
+        nvgTextBoxBounds(vg, 0, 0, 720 - 2 * pad_lr, text.c_str(), nullptr, b);
+        nvgRestore(vg);
+        fits = dialog_text_fits(b[3] - b[1]);
+    }
+    if (fits) return new brls::Dialog(text);
+    auto *col = new brls::Box(brls::Axis::COLUMN);
+    col->setPadding(pad_tb, pad_lr, pad_tb, pad_lr);
+    size_t at = 0;
+    while (at <= text.size()) {
+        size_t end = text.find("\n\n", at);
+        if (end == std::string::npos) end = text.size();
+        if (end > at) {
+            auto *l = new brls::Label();
+            l->setText(text.substr(at, end - at));
+            l->setFontSize(font_size);
+            l->setSingleLine(false);
+            l->setHorizontalAlign(brls::HorizontalAlign::CENTER);
+            l->setMarginBottom(font_size * 0.8f);
+            col->addView(l);
+        }
+        at = end + 2;
+    }
+    return new brls::Dialog(dialog_content(col, true));
+}
+
 // A message with OK (the Java's toastDialog: text that must be read, not a corner note)
 inline void message(const std::string &text) {
-    auto *dialog = new brls::Dialog(text);
+    auto *dialog = text_dialog(text);
     dialog->addButton("OK", []() {});
     dialog->open();
 }
 
 // A question with Cancel and `yes_label`; yes runs on the main thread when chosen
 inline void confirm(const std::string &text, const std::string &yes_label, std::function<void()> yes) {
-    auto *dialog = new brls::Dialog(text);
+    auto *dialog = text_dialog(text);
     dialog->addButton("Cancel", []() {});
     dialog->addButton(yes_label, [yes = std::move(yes)]() { if (yes) yes(); });
     dialog->open();
@@ -114,24 +175,6 @@ inline brls::Label *color_line(const std::string &text, NVGcolor color, float si
     brls::Label *l = text_line(text, false, size);
     l->setTextColor(color);
     return l;
-}
-
-// A dialog's content (brls::Dialog(Box *)): col as it is, or, when it is long, in a scrolling frame of a fixed height. A
-// ScrollingFrame's content does not size it (borealis detaches it), and a dialog's height is its content's, so the frame
-// needs a height of its own. NATURAL: the D-pad scrolls text that has nothing to focus.   // PROVISIONAL until Q-M4b-4
-inline brls::Box *dialog_content(brls::Box *col, bool long_content) {
-    auto *box = new brls::Box(brls::Axis::COLUMN);
-    if (!long_content) {
-        box->addView(col);
-        return box;
-    }
-    auto *sf = new brls::ScrollingFrame();
-    sf->setScrollingBehavior(brls::ScrollingBehavior::NATURAL);
-    sf->setFocusable(true);
-    sf->setHeight(440);
-    sf->setContentView(col);
-    box->addView(sf);
-    return box;
 }
 
 // A Box whose Life ends with it: a dialog's content that a pool job or a timer may still want to change after the
