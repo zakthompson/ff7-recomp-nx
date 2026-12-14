@@ -33,11 +33,12 @@ Status: **open**, queued 2026-12-14. A short pass on the card run 4 left.
      both buttons. Press Cancel.
   2. **Trim for good (R4-1):** on a mod with options Zak doesn't mind trimming (another small mod like AbysWolf's; the
      AbysWolf pack is trimmed already): Y → Trim… → Trim for good. The progress dialog shows, then the "Trimmed ..."
-     message: NO crash. Press OK: the focus is back on that mod's row, and its note says "trimmed".
+     message: NO crash. Press OK: no crash, and the mod's note says "trimmed". The focus goes back to that mod's row (if OK is pressed
+     very quickly it may land on "Profile" instead: that is fine, say which).
   3. **Quit to hbmenu.**
-- **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), no new `logs/crash.txt`;
-  launcher.log: `launcher: UI up (kit <KIT>)`, and step 2's `launcher: trim <mod> queued`, `started`,
-  `<mod>: done, N file(s), M bytes`.
+- **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), no new `logs/crash.txt`,
+  `launcher: UI up (kit <KIT>)`, and step 2's `launcher: trim <mod> queued`, `started`,
+  `<mod>: done, N file(s), M bytes` (the launcher's own lines go to nx.log, not launcher.log).
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
