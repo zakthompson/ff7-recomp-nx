@@ -23,12 +23,12 @@ known issue left for later. Q-M4b-4 runs 1 and 2 ran on 2026-12-11 and 2026-12-1
 Status: **open**, queued 2026-12-13. A short pass on the card run 2 left: it re-checks run 2's three follow-ups (their
 fixes are in the run 2 record under "Closed and superseded"). A failing row stays open here, batched into Zak's next pass.
 
-- **Build:** the kit `<KIT>` (`build/kit/kit-switch2-<VERSION>.zip`), built by `bash tools/nx/build_kit.sh`, no
-  `--allow-dirty`, from the clean tree at or after `cc3b486` and its docs commit (gate PASS). The controller fills in
-  `<KIT>` and `<VERSION>`; Home shows `<VERSION>`.
+- **Build:** the kit `build/kit/kit-switch2-v2.0.10-292-g6ca06e1.zip`, built by `bash tools/nx/build_kit.sh`, no
+  `--allow-dirty`, from the clean tree at or after `cc3b486` and its docs commit (gate PASS). Home shows
+  `v2.0.10-292-g6ca06e1`.
 - **Card (Claude, before Zak; FTP up):** keep run 2's card as it is (`config/`, `mods/`, `downloads/`, `catalogs/`, the
   saves and the save states stay). Move `logs/crash.txt` aside if there is one. Run, on the Mac,
-  `"$PY" builder/ff7nx_build.py --kit <KIT> --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r3 --ftp 192.168.1.27:1337`.
+  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-292-g6ca06e1.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r3 --ftp 192.168.1.27:1337`.
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged (read them back).
 - **env.txt:** as run 2 left it.
 - **Zak's steps:**
@@ -49,7 +49,7 @@ fixes are in the run 2 record under "Closed and superseded"). A failing row stay
 - **What Claude reads:**
   - nx.log at each start: `previous run exited cleanly`; at each exit: `all N thread(s) made have ended`, no
     `svcExitProcess`;
-  - launcher.log: `launcher: UI up (kit <VERSION>)`; `launcher: setting game_language = 2`, then `= 1`;
+  - launcher.log: `launcher: UI up (kit v2.0.10-292-g6ca06e1)`; `launcher: setting game_language = 2`, then `= 1`;
   - ff7.prev.log (the French launch of step 4; each game launch moves ff7.log there): `[savestate] refused: made in
     English (menu_us.lgp), the game runs in Français (menu_fr.lgp)` and `[savestate] Cannot load the state: This save
     state was made with the game in English. Set the language back to English to load it.`, no `unknown shim key`, and
