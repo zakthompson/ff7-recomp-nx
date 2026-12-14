@@ -28,6 +28,41 @@ known issue left for later. Q-M4b-4 passed on run 6 (2026-12-14): runs 1-6 ran o
 (their entries and results are under "Closed and superseded"). What stays open is Q-M4b-1 (deferred indefinitely, 2026-12-14) and Q-M4b-2, which wait for a repeat,
 and M4b-R21's known issue (HOME, then the next NRO load).
 
+### Q-REL-1: which compiler the release builder ships (Arm GCC or clang against today's devkitA64 GCC)
+
+Status: **open** (queued 2026-12-14). Release packaging: devkitPro asks that its toolchains not be redistributed, so the
+player download cannot bundle devkitA64. The candidates: Arm's own GNU toolchain (GCC 15.2, redistributable) or upstream
+LLVM clang (23.1.5). This compares the game code that each one compiles, at the same flags. The engine, launcher and exit
+path are unchanged: only the 836 lifted game files differ, and the link is today's devkitA64 one, with the run 6 kit
+`v2.0.10-306-ga09cea9`. Throwaway spike builds, outside the repo, in `/Volumes/Overflow/ff7-recomp-nx/spike/`: built by
+`scripts/spike_build.py` (`armgcc` or `clang`) from `build/q-m4b-4-r5`'s cached lift.
+
+| hbmenu name | on the card | game code compiled by | compile time (836 files, 3 jobs, background) | NRO |
+|---|---|---|---|---|
+| FF7 Recomp NX | `/switch/ff7-recomp-nx/ff7-recomp-nx.nro` (run 6, as is) | devkitA64 GCC 16.1.0 | about 26 min | 183.4 MB |
+| FF7 recomp (Arm GCC test) | `/switch/ff7nx-armgcc.nro` | Arm GNU Toolchain 15.2.rel1 | 27.1 min | 183.2 MB |
+| FF7 recomp (clang test) | `/switch/ff7nx-clang.nro` | LLVM clang 23.1.5 | 12.6 min | 160.5 MB |
+
+Setup (Claude, once FTP is up): put the two test NROs at the paths above and note nx.log's size, so that only this run's
+lines are read. Nothing else on the card changes. Each NRO relaunches itself (argv[0]), and nx.log records each boot's
+`self path`, so one log covers all three.
+
+Steps (Zak), once for each of the three builds, in the table's order:
+1. Only before the first: Settings → turn 120 FPS (experimental) on. The setting is shared by all three builds, and 120 FPS
+   gives 8.3 ms frames, which shows CPU headroom that 60 FPS hides.
+2. Start the build from hbmenu → Play → load the same save each time (one field screen, the same spot).
+3. Stand still for 30 s at 1x.
+4. L3 + R up to the highest speed (8x by default). Stand still for 30 s, then walk around for 20 s.
+5. Back to 1x. If a battle starts, play about 30 s of it; don't go looking for one.
+6. Quick menu → Quit to hbmenu.
+7. Note anything that looks or sounds wrong, and which build it was in (graphics, text, music, a crash).
+Afterwards, turn 120 FPS back off if you prefer it off.
+
+Claude reads nx.log, split by boot, and compares the frame lines per game mode. At 1x/120 FPS: p50, p99 and the
+share over 8.4 ms (bucket 0 → 1). At 8x: p50 and p99. Lower is better. A build that matches or beats
+devkitA64 with no visible faults is a candidate; Arm GCC is preferred on a tie (it stays the compiler we already know).
+The test NROs are deleted from the card afterwards.
+
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
 Status: **deferred indefinitely** (Zak, 2026-12-14: not investigated; reopen if it shows up again). Earlier: deferred, report a repeat, no dedicated run (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
