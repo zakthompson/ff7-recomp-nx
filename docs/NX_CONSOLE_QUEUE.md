@@ -22,10 +22,10 @@ known issue left for later. Q-M4b-4 runs 1, 2 and 3 ran on 2026-12-11, 2026-12-1
 
 Status: **open**, queued 2026-12-14. A short check of the R3-1 fix on the card run 3 left.
 
-- **Build:** the kit `build/kit/kit-switch2-<KIT>.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
-  clean tree at or after the R3-1 fix and its docs commit (gate PASS). Home shows `<KIT>`.
+- **Build:** the kit `build/kit/kit-switch2-v2.0.10-296-g3ca2653.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
+  clean tree at or after the R3-1 fix and its docs commit (gate PASS). Home shows `v2.0.10-296-g3ca2653`.
 - **Card (Claude, before Zak; FTP up):** keep the card as it is. Run, on the Mac,
-  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<KIT>.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r4 --ftp 192.168.1.27:1337`.
+  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-296-g3ca2653.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r4 --ftp 192.168.1.27:1337`.
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
 - **Zak's steps:**
   1. **Mods → the AbysWolf Avatar Pack (or any mod with options) → Trim:** the message wraps inside the box and scrolls
@@ -33,7 +33,7 @@ Status: **open**, queued 2026-12-14. A short check of the R3-1 fix on the card r
      press it (do not trim).
   2. **A short message looks as before:** e.g. Mods → Remove a mod → Cancel.
   3. **Quit to hbmenu.**
-- **What Claude reads:** nx.log: clean starts and exits; launcher.log: `launcher: UI up (kit <VERSION>)`.
+- **What Claude reads:** nx.log: clean starts and exits; launcher.log: `launcher: UI up (kit v2.0.10-296-g3ca2653)`.
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
