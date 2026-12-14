@@ -369,6 +369,26 @@ launcher to game loads reached `main`. **Known issue, left for later: HOME (pres
 NRO load can crash before the next NRO's log header.** swkbd stays behind `FF7NX_L_KBD=system`. The in-app keyboard's own
 console check is a step of Q-M4b-4 (M4b-R38, folded in from Q-M4b-5).
 
+### Save states and the game's language (M4b-R45)
+
+Q-M4b-4 run 2's R2-1: an English save state loaded with the game in French loaded and played its next sound (#133), but
+the next field transition crashed (a data abort on the Switch 2; on the Mac a SIGSEGV in `fread` < `lgp_read_file` <
+`ff7_read_field_file`). A state holds the LGP archives' tables of contents, which live in the guest heap, but not the
+archives: those are host files FFNx opened at boot for the running language (`fflevel.lgp`, `menu_fr.lgp`, ... in
+French), behind the same handles in every language, so the English offsets were read from the French archives. Making
+such a load work would mean redoing FFNx's language set-up (code patches, heap tables, archives) for the state's language,
+in effect a relaunch. So `validate()` refuses it instead (`cc3b486`): right after the build check and before any record's
+own check, it compares the menu archive's name in the state's `.data` (0x7BAA84: `menu/menu_us.lgp`, or `menu_fr`,
+`menu_gm`, `menu_sp` as FFNx's language patches write it) with the running game's. A French state in English therefore no
+longer fails on "unknown shim key" first. The popup names the launcher's language: "Cannot load the state: This save
+state was made with the game in English. Set the language back to English to load it." ff7.log says `[savestate]
+refused: made in English (menu_us.lgp), the game runs in Français (menu_fr.lgp)`. There is no new record and no format
+change, so states already on a card load in their own language and are refused in another. The popup is bgfx's code page
+437 debug text, so `ff7_ss_notify` maps "ç" and "ñ" to that font's own letters. Upstream records no language either and
+would crash the same way (its #133 check stopped at the first sound). Tests: `test_language` in the `--all-bases` load
+runs, and `--m3 savestate_lang` (both directions, then a field transition) in `nx_check --full`. Console check: Q-M4b-4
+run 3.
+
 ### The launcher's file layout (M4b-R7)
 
 Under `sdmc:/ff7-recomp-nx` (Android's `files`): `game/` (the install; `game/save/`), `savestates/`, `mods/`

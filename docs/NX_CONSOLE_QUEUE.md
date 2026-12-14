@@ -15,15 +15,94 @@ build covers it).
 Q-M4b-3 is closed as worked around, not passed (2026-12-10, M4b-R32), and Q-M4b-5 is folded into Q-M4b-4 (M4b-R38):
 their entries are under "Closed and superseded" below. The crash after a focus loss (system keyboard or HOME, then the next NRO
 load) lives in the borealis/SDL3 stack (LunaNX reproduces it). The in-app keyboard replaced swkbd; HOME then the next load is a
-known issue left for later. Q-M4b-4 run 1 ran on 2026-12-11 (its entry and results are under "Closed and superseded");
-Q-M4b-4 run 2, its follow-up pass, is the one to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
+known issue left for later. Q-M4b-4 runs 1 and 2 ran on 2026-12-11 and 2026-12-13 (their entries and results are under
+"Closed and superseded"); Q-M4b-4 run 3, run 2's follow-up pass, is the one to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
+
+### Q-M4b-4 run 3: run 2's follow-ups (R2-1 refused, R2-2, R2-3)
+
+Status: **open**, queued 2026-12-13. A short pass on the card run 2 left: it re-checks run 2's three follow-ups (their
+fixes are in the run 2 record under "Closed and superseded"). A failing row stays open here, batched into Zak's next pass.
+
+- **Build:** the kit `<KIT>` (`build/kit/kit-switch2-<VERSION>.zip`), built by `bash tools/nx/build_kit.sh`, no
+  `--allow-dirty`, from the clean tree at or after `cc3b486` and its docs commit (gate PASS). The controller fills in
+  `<KIT>` and `<VERSION>`; Home shows `<VERSION>`.
+- **Card (Claude, before Zak; FTP up):** keep run 2's card as it is (`config/`, `mods/`, `downloads/`, `catalogs/`, the
+  saves and the save states stay). Move `logs/crash.txt` aside if there is one. Run, on the Mac,
+  `"$PY" builder/ff7nx_build.py --kit <KIT> --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r3 --ftp 192.168.1.27:1337`.
+  Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged (read them back).
+- **env.txt:** as run 2 left it.
+- **Zak's steps:**
+  1. **Get mods (R2-3):** the Refresh and Installed labels show a refresh icon and a tick, not boxes. If they are boxes,
+     say so: the fallback is plain text ("Refresh", "Installed").
+  2. **Home (R2-2):** the "No downloads waiting" row lines up with the other rows (the same left text margin) and has its
+     own separator under it.
+  3. **Mods (R2-3):** the plain-text labels read well: "Warning:" lines (a mod with a warning), "Moving:" (moving a mod
+     in the list) and the "trimmed" note.
+  4. **A state from another language (R2-1, M4b-R45):** Game files → Language: English. Play → Continue, save a state
+     (− + L). Quit to launcher. Game files → Language: Français. Play → Continue, then load the state (− + R): it is
+     refused, with the popup "Cannot load the state: This save state was made with the game in English. Set the
+     language back to English to load it.", and the game keeps running. Walk into a new area: no crash. Quit to
+     launcher, set English, Play → Continue, and load the state: it loads. Walk into a new area.
+  5. **Quit to hbmenu** from Home: hbmenu shows, with no error dialog.
+- **What Claude reads:**
+  - nx.log at each start: `previous run exited cleanly`; at each exit: `all N thread(s) made have ended`, no
+    `svcExitProcess`;
+  - launcher.log: `launcher: UI up (kit <VERSION>)`; `launcher: setting game_language = 2`, then `= 1`;
+  - ff7.prev.log (the French launch of step 4; each game launch moves ff7.log there): `[savestate] refused: made in
+    English (menu_us.lgp), the game runs in Français (menu_fr.lgp)` and `[savestate] Cannot load the state: This save
+    state was made with the game in English. Set the language back to English to load it.`, no `unknown shim key`, and
+    the game going on after it (nothing new in `logs/crash.txt`);
+  - ff7.log (the English launch of step 4): `[savestate] loading at host stack depth ...` and `[savestate] State loaded`.
+
+### Q-M4b-1: the logo-movie data abort (how often, and when)
+
+Status: **deferred: report a repeat; no dedicated run** (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
+abort (error 2168-0002) about 5 s after start, during the first logo movie. No pc is available on Switch 2.
+
+- **Build:** whatever is on the card (v2.0.10-180-g6c69616 or later); no special setup.
+- **Steps (Zak), whenever convenient, alongside other checks:**
+  1. Launch from hbmenu and Play about 10 times, letting the logo movies play each time (don't skip them).
+  2. Note any crash: which launch, and roughly when (which logo, how many seconds in), and whether it came straight
+     after a Quit to launcher relaunch (the one crash did).
+- **Log lines Claude reads:** `logs/crash.txt` (every crash is appended), `nx.log` (`previous run did NOT exit
+  cleanly`, the boot clock, the threads made before the end), `ff7.log`/`ff7.prev.log` when the crash was one of the
+  last two launches.
+
+### Q-M4b-2: movies at 2x/3x game speed (frame lines)
+
+Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower than the 1x rate).
+
+- **Build:** as on the card.
+- **Steps (Zak):** the opening FMV (New Game) at 1x, then again at 2x (quick menu or boosters.txt), letting each
+  play for 20 s or so.
+- **Log lines Claude reads:** `nx.log` `nx: frames: mode 0 ...` lines for each window (frame times and the >25 ms
+  share at 1x against 2x), and `ff7.log`'s movie lines.
+
+## Closed and superseded (records, kept for the data; do not run)
 
 ### Q-M4b-4 run 2: the follow-up pass (F1, F3-F9 re-checked, #133, #115)
 
-Status: **open**, queued 2026-12-12 (the M4b final-review fix wave). One batched pass on the card run 1 left: it re-checks
-run 1's follow-ups F1-F9 (their fixes and rulings are in the run 1 record under "Closed and superseded"), the final
-review's two upstream adaptations (#133 `44705fb`, #115 `d76fc7e`), and the run 1 items Zak asked to see again. A failing
-row stays open here, batched into Zak's next pass.
+Status: **run 2 done** 2026-12-13 (kit v2.0.10-287-g2df6ed4): passed, but for R2-1, R2-2 and R2-3 below, which are
+fixed and re-checked in "Q-M4b-4 run 3" (under "Open"). Queued 2026-12-12 (the M4b final-review fix wave). One batched
+pass on the card run 1 left: it re-checked run 1's follow-ups F1-F9 (their fixes and rulings are in the run 1 record
+below), the final review's two upstream adaptations (#133 `44705fb`, #115 `d76fc7e`), and the run 1 items Zak asked to
+see again.
+
+- **Run 2 results (Zak's pass; logs `logs/q-m4b-4/r2`, not committed):**
+  - Passed: every step but the three below and step 11. #133's first part held: the English state loaded under French
+    and the next sound played.
+  - Step 11 (`FF7_BATTLE120=1`): skipped by Zak.
+  - R2-1, step 7: after the English state was loaded under French, the next field transition crashed (data abort
+    2168-0002, 2 of 2; English again was fine). The Jessie Mod was on, but it is not the cause: an English state loaded
+    under French crashes with no mods on the Mac too
+    (`.superpowers/sdd/2026-12-04-nx-m4b-launcher/r2-lang-investigation.md`). A state holds the LGP archives' tables of
+    contents, not the archives, which are the running language's. **Fixed by refusing the load** (M4b-R45, `cc3b486`): a
+    state made in another language is refused before anything is touched, with a popup naming that language, and the
+    game plays on. Re-checked in run 3.
+  - R2-2, Home: "No downloads waiting" was a bare label tucked left, above the divider. **Fixed**, `71b667e` (a row with
+    its own separator). Re-checked in run 3.
+  - R2-3, Get mods: "⟳ Refresh" and "✓ Installed" drew boxes (the Switch font lacks U+27F3 and U+2713). **Fixed**,
+    `71b667e` (Material icons for those two, plain text for the launcher's other symbols). Re-checked in run 3.
 
 - **Build:** the kit `build/kit/kit-switch2-v2.0.10-287-g2df6ed4.zip` (sha256 `f54f32cd016431ea…`), built 2026-12-12 by `bash tools/nx/build_kit.sh`, no
   `--allow-dirty`, from the clean tree at 2df6ed4 (gate PASS). `<VERSION>` below is `v2.0.10-287-g2df6ed4`; Home shows
@@ -96,32 +175,6 @@ row stays open here, batched into Zak's next pass.
     with `FF7_BATTLE120=1` while it runs, and without it afterwards.
 - **Not run here (known, left for later):** HOME followed by the next NRO load can crash before the next NRO's log header
   (Q-M4b-3). If it happens after step 10, note it and carry on.
-
-### Q-M4b-1: the logo-movie data abort (how often, and when)
-
-Status: **deferred: report a repeat; no dedicated run** (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
-abort (error 2168-0002) about 5 s after start, during the first logo movie. No pc is available on Switch 2.
-
-- **Build:** whatever is on the card (v2.0.10-180-g6c69616 or later); no special setup.
-- **Steps (Zak), whenever convenient, alongside other checks:**
-  1. Launch from hbmenu and Play about 10 times, letting the logo movies play each time (don't skip them).
-  2. Note any crash: which launch, and roughly when (which logo, how many seconds in), and whether it came straight
-     after a Quit to launcher relaunch (the one crash did).
-- **Log lines Claude reads:** `logs/crash.txt` (every crash is appended), `nx.log` (`previous run did NOT exit
-  cleanly`, the boot clock, the threads made before the end), `ff7.log`/`ff7.prev.log` when the crash was one of the
-  last two launches.
-
-### Q-M4b-2: movies at 2x/3x game speed (frame lines)
-
-Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower than the 1x rate).
-
-- **Build:** as on the card.
-- **Steps (Zak):** the opening FMV (New Game) at 1x, then again at 2x (quick menu or boosters.txt), letting each
-  play for 20 s or so.
-- **Log lines Claude reads:** `nx.log` `nx: frames: mode 0 ...` lines for each window (frame times and the >25 ms
-  share at 1x against 2x), and `ff7.log`'s movie lines.
-
-## Closed and superseded (records, kept for the data; do not run)
 
 ### Q-M4b-4 run 1: console round 2, the M4b exit test (design §7), ONE batched pass
 
@@ -706,6 +759,7 @@ Status: **closed as worked around (2026-12-10; M4b-R32)**, was open, try 3 run (
 
 ## Done
 
+- Q-M4b-4 run 2 (2026-12-13, kit v2.0.10-287-g2df6ed4): passed but for R2-1 (an English state loaded under French crashed at the next field transition: now refused, M4b-R45 `cc3b486`), R2-2 and R2-3 (launcher layout and glyphs, `71b667e`); step 11 skipped by Zak. Re-checked in Q-M4b-4 run 3. Record under "Closed and superseded".
 - Q-M4b-4 run 1 (2026-12-11, kit v2.0.10-269-gdb83bee): the M4b exit test passed; follow-ups F1-F9 fixed or ruled on (F2 known limitation, F9 the mod's windows), re-checked in Q-M4b-4 run 2. Record under "Closed and superseded".
 - Q-M4b-3 (2026-12-10): worked around, not fixed. The in-app keyboard (round 9) removes the keyboard trigger; HOME-then-next-load remains a known issue (try 6/7 data, LunaNX reproduces). Entries kept under "Closed and superseded" for the data. Q-M4b-5 (2026-12-11, M4b-R38): folded into Q-M4b-4.
 - M2 rounds 1–4 (2026-12-02/03): all passed. See NX_NOTES "M2 console bring-up".

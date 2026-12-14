@@ -43,6 +43,13 @@ There are 10 slots. The in-game buttons use the *current* slot.
   mismatched load would crash. Otherwise the game says
   `Cannot load the state: saved with other graphics settings (...)` and plays on.
   States from before format version 3 are refused (save them again).
+- A state only loads with the game in the language it was made in (M4b-R45): it holds the
+  LGP archives' tables of contents, but the archives open are the running language's, and the
+  next field load crashed. The menu archive's name in the state's `.data` (0x7BAA84) is
+  compared with the running game's first, and a mismatch says
+  `Cannot load the state: This save state was made with the game in English. Set the language
+  back to English to load it.` and plays on (ff7.log: `[savestate] refused: made in English
+  (menu_us.lgp), the game runs in Français (menu_fr.lgp)`).
 
 Files:
 - Slots are `files/savestates/slot01.ff7s` .. `slot10.ff7s`, about 3 MB each (deflated).
