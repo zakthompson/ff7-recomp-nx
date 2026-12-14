@@ -29,7 +29,8 @@ Status: **open**, queued 2026-12-14. A short check of the R3-1 fix on the card r
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
 - **Zak's steps:**
   1. **Mods → the AbysWolf Avatar Pack (or any mod with options) → Trim:** the message wraps inside the box and scrolls
-     with the D-pad or stick if it is long. Then press Cancel (do not trim).
+     with the D-pad or stick if it is long. Then move to Cancel with the D-pad (check both buttons can be reached) and
+     press it (do not trim).
   2. **A short message looks as before:** e.g. Mods → Remove a mod → Cancel.
   3. **Quit to hbmenu.**
 - **What Claude reads:** nx.log: clean starts and exits; launcher.log: `launcher: UI up (kit <VERSION>)`.
@@ -70,8 +71,8 @@ line in the logs: same-language loads stand on run 2 and the Mac runs. All exits
 `logs/q-m4b-4/r3/r3-1-trim-dialog.jpg`), fixed (`text_dialog`, ui_util.hpp: long plain-text dialogs scroll in a frame) and
 re-checked in "Q-M4b-4 run 4" (under "Open"). Queued 2026-12-13. The run's entry, as it was queued:
 
-Status: **open**, queued 2026-12-13. A short pass on the card run 2 left: it re-checks run 2's three follow-ups (their
-fixes are in the run 2 record under "Closed and superseded"). A failing row stays open here, batched into Zak's next pass.
+(Was: open, queued 2026-12-13.) A short pass on the card run 2 left: it re-checks run 2's three follow-ups (their
+fixes are in the run 2 record under "Closed and superseded").
 
 - **Build:** the kit `build/kit/kit-switch2-v2.0.10-292-g6ca06e1.zip`, built by `bash tools/nx/build_kit.sh`, no
   `--allow-dirty`, from the clean tree at or after `cc3b486` and its docs commit (gate PASS). Home shows
@@ -110,7 +111,7 @@ fixes are in the run 2 record under "Closed and superseded"). A failing row stay
 ### Q-M4b-4 run 2: the follow-up pass (F1, F3-F9 re-checked, #133, #115)
 
 Status: **run 2 done** 2026-12-13 (kit v2.0.10-287-g2df6ed4): passed, but for R2-1, R2-2 and R2-3 below, which are
-fixed and re-checked in "Q-M4b-4 run 3" (under "Open"). Queued 2026-12-12 (the M4b final-review fix wave). One batched
+fixed and re-checked in "Q-M4b-4 run 3" (passed, but for R3-1: see its record). Queued 2026-12-12 (the M4b final-review fix wave). One batched
 pass on the card run 1 left: it re-checked run 1's follow-ups F1-F9 (their fixes and rulings are in the run 1 record
 below), the final review's two upstream adaptations (#133 `44705fb`, #115 `d76fc7e`), and the run 1 items Zak asked to
 see again.
@@ -786,6 +787,7 @@ Status: **closed as worked around (2026-12-10; M4b-R32)**, was open, try 3 run (
 
 ## Done
 
+- Q-M4b-4 run 3 (2026-12-14, kit v2.0.10-292-g6ca06e1): passed but for R3-1 (the trim confirm's long text ran on one line outside the dialog: long plain-text dialogs now scroll in a frame, `32a3bc0`); the cross-language save-state refusal (M4b-R45) confirmed both ways. Re-checked in Q-M4b-4 run 4. Record under "Closed and superseded".
 - Q-M4b-4 run 2 (2026-12-13, kit v2.0.10-287-g2df6ed4): passed but for R2-1 (an English state loaded under French crashed at the next field transition: now refused, M4b-R45 `cc3b486`), R2-2 and R2-3 (launcher layout and glyphs, `71b667e`); step 11 skipped by Zak. Re-checked in Q-M4b-4 run 3. Record under "Closed and superseded".
 - Q-M4b-4 run 1 (2026-12-11, kit v2.0.10-269-gdb83bee): the M4b exit test passed; follow-ups F1-F9 fixed or ruled on (F2 known limitation, F9 the mod's windows), re-checked in Q-M4b-4 run 2. Record under "Closed and superseded".
 - Q-M4b-3 (2026-12-10): worked around, not fixed. The in-app keyboard (round 9) removes the keyboard trigger; HOME-then-next-load remains a known issue (try 6/7 data, LunaNX reproduces). Entries kept under "Closed and superseded" for the data. Q-M4b-5 (2026-12-11, M4b-R38): folded into Q-M4b-4.
