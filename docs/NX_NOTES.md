@@ -532,8 +532,8 @@ nifm itself. No CA bundle ships and nothing is built from source. The M4b launch
 `--push-only` runs only the push, of an `--out` folder a build finished staging: a card built at queue time goes to the
 console when FTP is up, and a failed push is retried without a rebuild. It needs `--ftp`; `--kit` and `--ff7` are not
 needed, and the build-only options (`--kit --ff7 --work --jobs --guest-debug --languages --copy
---allow-toolchain-mismatch`) are a usage error with it (ruled 2026-12-14: ignoring them would let a command line
-suggest a build that did not happen). `stage_sd` writes the marker `<out>/.staged` (`kit:` version, `staged:` time) at
+--allow-toolchain-mismatch`) are ignored with it, one log line naming them (ruled 2026-12-14: a failed build command is
+re-run with `--push-only` added and must just work). `stage_sd` writes the marker `<out>/.staged` (`kit:` version, `staged:` time) at
 its very end and removes it at its start, outside `sd/` and `sd-seed/` so it never reaches the card; `--push-only` with no
 marker refuses (exit 1, nothing sent, the message names the fix) and logs the marker's kit version before pushing. Its
 log lines are the `ftp:` ones below, appended to `<out>/builder.log` (the build's log stays).
@@ -572,7 +572,7 @@ log lines are the `ftp:` ones below, appended to `<out>/builder.log` (the build'
 - **Exit codes:** 0 done; 1 a build step failed (lift, compile, link, stage, FTP); 2 the FF7 folder was refused
   (also an unreadable exe); 3 the kit (damaged, truncated, unknown token) or the toolchain (GCC mismatch, a gcc that
   can't run, an unreadable pinned library, the lift's Python packages missing) was refused; 64 usage (`--ftp`
-  without a port, `--reseed` or `--push-only` without `--ftp`, a build-only option with `--push-only`, a bad `--jobs`/`FF7NX_JOBS` or `--languages`). Errors are one line
+  without a port, `--reseed` or `--push-only` without `--ftp`, a bad `--jobs`/`FF7NX_JOBS` or `--languages`). Errors are one line
   (plus a tool's last lines), never a traceback.
 - **Paths and caches:** `--out` defaults to `./ff7nx-out`, `--work` to `<out>/.work` (M4a-R17):
   - `<work>/kit/<VERSION>/`: a zip kit, unpacked once (again only when the folder holds another kit's manifest,

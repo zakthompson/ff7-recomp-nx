@@ -327,9 +327,6 @@ def test_push_only_refuses_an_unstaged_out(staged_out, fake_push, capsys):
 def test_push_only_usage(staged_out, fake_push, capsys):
     assert ff7nx_build.main(["--push-only", "--out", str(staged_out)], env={}) == 64
     assert "--ftp" in lines(capsys)
-    for extra in (["--jobs", "2"], ["--copy"], ["--languages", "en"], ["--kit", "k"], ["--work", "w"]):
-        assert ff7nx_build.main(["--push-only", "--out", str(staged_out), "--ftp", "h:1", *extra], env={}) == 64
-        assert extra[0] in lines(capsys)
     assert fake_push == []
 
 
@@ -338,3 +335,13 @@ def test_kit_and_ff7_still_required_without_push_only(capsys):
     assert "--kit, --ff7" in lines(capsys)
     assert ff7nx_build.main(["--kit", "k", "--out", "o"], env={}) == 64
     assert "--ff7" in lines(capsys)
+
+
+def test_push_only_ignores_build_options(staged_out, fake_push, capsys):
+    write(str(staged_out / ".staged"), b"kit: v1\nstaged: t\n")
+    argv = ["--kit", "k.zip", "--ff7", "x", "--jobs", "2", "--copy", "--languages", "en", "--work", "w",
+            "--guest-debug", "--allow-toolchain-mismatch", "--push-only", "--out", str(staged_out), "--ftp", "h:1"]
+    assert ff7nx_build.main(argv, env={}) == 0
+    assert fake_push == [(str(staged_out), "h", 1, False)]
+    assert ("push-only: ignoring build options: --kit, --ff7, --work, --jobs, --guest-debug, --languages, --copy, "
+            "--allow-toolchain-mismatch") in lines(capsys)

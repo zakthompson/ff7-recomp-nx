@@ -13,8 +13,8 @@ passed, nothing is lifted, compiled or staged: the only writes are a zip kit's u
 builder.log (when --out exists).
 --push-only runs just the push, of an --out folder a build finished staging (retry a failed push, or push a card
 built earlier): no check, kit, toolchain, lift, compile, link or stage. --kit and --ff7 are not needed, and the
-build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy --allow-toolchain-mismatch) are a usage
-error with it, so a command line can't suggest a build that did not happen. An --out that was never fully staged (no
+build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy --allow-toolchain-mismatch) are
+ignored with it (one log line names them), so a failed build command can be re-run with --push-only added. An --out that was never fully staged (no
 .staged marker: a stage that was interrupted, or never ran) is refused with exit 1, and nothing is sent.
 Every step logs `[builder] <step>: ...` here and in <out>/builder.log.
 Exit codes: 0 done; 1 a build step failed; 2 the FF7 folder was refused; 3 the kit or the toolchain was refused;
@@ -74,7 +74,7 @@ def parse_args(argv, env):
     p = _Parser(prog="ff7nx_build.py", description=__doc__.split("\n")[1],
                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--push-only", action="store_true",
-                   help="only push a staged --out folder to --ftp HOST:PORT (no --kit/--ff7, no build)")
+                   help="only push a staged --out folder to --ftp HOST:PORT (no --kit/--ff7 needed; build options are ignored)")
     p.add_argument("--kit",  help="the engine kit: kit-switch2-<VERSION>.zip (or its unpacked folder)")
     p.add_argument("--ff7",  help="your FINAL FANTASY VII folder (Steam)")
     p.add_argument("--out", default="ff7nx-out", help="where the SD card's files go (default ./ff7nx-out)")
@@ -98,9 +98,7 @@ def parse_args(argv, env):
         given = [f for f, v in (("--kit", a.kit), ("--ff7", a.ff7), ("--work", a.work), ("--jobs", a.jobs),
                                 ("--guest-debug", a.guest_debug), ("--languages", a.languages), ("--copy", a.copy),
                                 ("--allow-toolchain-mismatch", a.allow_toolchain_mismatch)) if v]
-        if given:
-            p.error(f"{', '.join(given)} only matter to a build: leave them out with --push-only "
-                    "(it sends the --out folder as it is)")
+        a.ignored = given
         a.languages, a.jobs_from = stage.DEFAULT_LANGS, None
         return a
     if not a.kit or not a.ff7:
@@ -217,6 +215,8 @@ def _push_only(a, log):
     out = os.path.abspath(a.out)
     if os.path.isdir(out):
         log.open(os.path.join(out, "builder.log"), "a")   # append: the build's own log stays
+    if a.ignored:
+        log(f"push-only: ignoring build options: {', '.join(a.ignored)}")
     try:
         marker = stage.read_marker(out)
     except OSError as e:

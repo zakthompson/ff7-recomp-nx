@@ -11,7 +11,7 @@ check, Claude also sets `sdmc:/ff7-recomp-nx/config/env.txt`.
 its lift and objects are cached, and their keys are unchanged when only the runtime changes, so a run costs the link and
 the stage). Build the card at queue time, without `--ftp`:
 `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<VERSION>.zip --ff7 "<the FF7 Steam install>" --out build/<out>`.
-When FTP is up, only the push remains, with `--push-only` (no `--kit`, no `--ff7`; it refuses an `--out` that was never
+When FTP is up, only the push remains, with `--push-only` (no `--kit` or `--ff7` needed, and build options are ignored with a log line; it refuses an `--out` that was never
 fully staged, and sends nothing then):
 `"$PY" builder/ff7nx_build.py --push-only --out build/<out> --ftp 192.168.1.27:1337`. The `--kit ... --ftp` command lines in
 the entries below are the older one-step form; the two-step form above does the same work.
