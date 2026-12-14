@@ -42,6 +42,8 @@ TEST(out_of_range_axis_is_full_tilt) { CHECK(stick_scroll_step(3.0f, 0.1f) == st
 // focus_leaves_frame (R5-2): the D-pad leaves a dialog's scrolling frame for its buttons once there is no focusable
 // view left that way in the content and the content is scrolled to its end that way (or fits)
 using ff7l::ui::focus_leaves_frame;
+// (The override's other guards, UP/DOWN only, from == the content and no next view in it, need borealis' views: the Mac
+// harness has none, so they are checked by reading and on the console, Q-M4b-4 run 6 step 2.)
 
 TEST(down_mid_content_scrolls_first) { CHECK(!focus_leaves_frame(true, 100, 900, 440)); }
 TEST(down_at_the_bottom_leaves) {

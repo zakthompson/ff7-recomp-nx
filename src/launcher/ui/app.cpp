@@ -17,6 +17,7 @@
 #include "nx_files.h"
 #include "play.hpp"
 #include "sfx.hpp"
+#include "ui_crumbs.hpp"
 #include "ui/launcher_host.hpp"
 #include "ui/ui_util.hpp"
 
@@ -80,6 +81,12 @@ void hook_breadcrumbs() {
         brls::View *top = a ? a->getContentView() : nullptr;
         log("launcher: ui: focus in %s on %s (activities %zu)", top ? top->describe().c_str() : "no activity",
             v->describe().c_str(), depth);
+    });
+    // borealis nx-0006: a view freed while it had the focus (borealis now clears the focus and gives the top activity's
+    // default focus back before the next input; before nx-0006 the next focus change or natural scroll used the freed
+    // view: a data abort). One line naming it: the bug that freed it is then a page's to fix.
+    brls::Application::setFocusFreedHook([](const char *mangled, const std::string &id) {
+        if (!g_crumbs_off) log("%s", freed_focus_line(mangled, id).c_str());
     });
 }
 

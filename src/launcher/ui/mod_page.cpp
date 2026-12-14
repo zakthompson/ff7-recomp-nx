@@ -97,15 +97,22 @@ private:
             if (!a || !*a) return;
             rebuild_pending_ = false;
             const bool had_focus = brls::Application::getCurrentFocus() == action_;
-            if (had_focus) brls::Application::giveFocus(getParent());   // the scroller, while the cells go
+            if (had_focus) {
+                // Off the action row before it is freed (R5 fix round 1; borealis' ~View does not clear the focus, so
+                // a focus left on it was used after the free by the next giveFocus). giveFocus(scroller) alone kept it
+                // there: the NATURAL scroller's default focus is its content's last focused view, the action row, and
+                // its top-most search hit-tests Boxes whether focusable or not. With body_ GONE for the moment both
+                // skip it (Box::getDefaultFocus and Box::hitTest return nothing for a view not VISIBLE), so the focus
+                // goes to the scroller or this page's box: live views outside body_.
+                body_->setVisibility(brls::Visibility::GONE);
+                brls::Application::giveFocus(getParent());
+                body_->setVisibility(brls::Visibility::VISIBLE);
+                if (brls::Application::getCurrentFocus() == action_) log("launcher: mod page: the focus could not leave the action row");
+            }
             body_->clearViews(true);
             action_ = nullptr;
             action_key_.clear();
             build();
-            // R5-3 investigation, candidate 8: the giveFocus above does not move the focus when the scroller's default
-            // focus is still the old action row (NATURAL: its content's last focused view), so the focus is moved here,
-            // after the rebuild, to the new row or, when build() made none (the mod gone from the catalogs), to the
-            // scroller (body_'s last focused view was cleared with its cells): never left on the freed cell
             if (had_focus) brls::Application::giveFocus(action_ ? static_cast<brls::View *>(action_) : getParent());
         });
     }

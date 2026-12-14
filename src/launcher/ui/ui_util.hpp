@@ -111,9 +111,11 @@ public:
     // way, answers with the focused row (or the frame) and never nullptr, so Box::getNextFocus never asks the frame's
     // parent: the focus stayed on the last option row. Once the content is at its end that way (focus_leaves_frame)
     // the answer is nullptr: Box::getNextFocus then asks this frame's getNextFocus, which at that end goes on to the
-    // frame's parent (the dialog's buttons). Before the end, borealis' answer stands: the D-pad scrolls the content, so
-    // a preview or note under the last row is seen before the focus leaves. A text dialog's focus is on the frame
-    // itself (the content is never `from` there): unchanged.
+    // frame's parent (the dialog's buttons). Before the end, borealis' answer stands: the D-pad scrolls toward what is
+    // under the last row. borealis may still let the focus out before the very end: held, once the last row has
+    // scrolled out of the frame, its natural scrolling moves the focus to the frame and then asks the frame's parent
+    // (scrolling_frame.cpp:160-164, :264-271), as in a text dialog. A text dialog's focus is on the frame itself (the
+    // content is never `from` there): unchanged.
     brls::View *getParentNavigationDecision(brls::View *from, brls::View *newFocus, brls::FocusDirection direction) override {
         const bool vertical = direction == brls::FocusDirection::UP || direction == brls::FocusDirection::DOWN;
         if (!newFocus && vertical && from == contentView &&
@@ -135,7 +137,7 @@ private:
 // A dialog's content (brls::Dialog(Box *)): col as it is, or, when it is long, in a scrolling frame of a fixed height. A
 // ScrollingFrame's content does not size it (borealis detaches it), and a dialog's height is its content's, so the frame
 // needs a height of its own. NATURAL: the D-pad scrolls text that has nothing to focus, and goes on from the last row
-// to the buttons once the content is at its end (R5-2); the right stick scrolls it from anywhere (StickScrollFrame).
+// toward what is under it and then to the buttons (R5-2); the right stick scrolls it from anywhere (StickScrollFrame).
 // PROVISIONAL until Q-M4b-4
 inline brls::Box *dialog_content(brls::Box *col, bool long_content) {
     auto *box = new brls::Box(brls::Axis::COLUMN);

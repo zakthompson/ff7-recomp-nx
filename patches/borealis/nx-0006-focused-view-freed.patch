@@ -1,0 +1,177 @@
+diff --git a/library/include/borealis/core/application.hpp b/library/include/borealis/core/application.hpp
+index ab32ba75..b6b5da2e 100644
+--- a/library/include/borealis/core/application.hpp
++++ b/library/include/borealis/core/application.hpp
+@@ -18,6 +18,8 @@
+ 
+ #pragma once
+ 
++#include <typeinfo>   // nx-0006
++
+ #include <borealis/core/activity.hpp>
+ #include <borealis/core/audio.hpp>
+ #include <borealis/core/font.hpp>
+@@ -154,6 +156,30 @@ class Application
+      */
+     static void forgetFocus(View* view);
+ 
++    /**
++     * nx-0006 (ff7-recomp-nx): called by View's destructor for the view that has the focus. giveFocus(nullptr)
++     * is a no-op, so borealis left currentFocus on the freed view, and the next giveFocus, navigation, input-type
++     * change or natural scrolling used it (a use-after-free). The focus is cleared instead (no callback on the
++     * dying view), the focus-freed hook (if set) is told the view's class and id, and recoverFocus() gives the top
++     * activity its default focus before the next input and the next draw.
++     */
++    static void dropFocus(View* view, const std::string& id);
++
++    /**
++     * nx-0006: while nothing has the focus (a focused view was freed), gives it to the default focus of the topmost
++     * activity that is not fading out. Called by the main loop before input and before drawing; nothing to do
++     * otherwise.
++     */
++    static void recoverFocus();
++
++    /**
++     * nx-0006: told when the focused view is freed: the class it had when it got the focus (a mangled
++     * std::type_info name: in a destructor the object's own type is already View) and its id ("" if none).
++     * Main thread. A plain function pointer, so nothing to destroy at exit.
++     */
++    using FocusFreedHook = void (*)(const char* mangledType, const std::string& id);
++    static void setFocusFreedHook(FocusFreedHook hook) { focusFreedHook = hook; }
++
+     inline static Style getStyle()
+     {
+         return brls::getStyle();
+@@ -422,6 +448,8 @@ class Application
+     inline static std::deque<View*> deletionPool;
+ 
+     inline static View* currentFocus = nullptr;
++    inline static const std::type_info* currentFocusType = nullptr;   // nx-0006: currentFocus' class when it got the focus
++    inline static FocusFreedHook focusFreedHook = nullptr;            // nx-0006
+     inline static MouseState currentMouseState;
+     inline static NotificationManager* notificationManager;
+ 
+diff --git a/library/include/borealis/core/view.hpp b/library/include/borealis/core/view.hpp
+index 227cd789..94d30e6d 100644
+--- a/library/include/borealis/core/view.hpp
++++ b/library/include/borealis/core/view.hpp
+@@ -1103,6 +1103,9 @@ class View
+      */
+     void setInFadeAnimation(bool translucent);
+ 
++    // nx-0006: true once popActivity has started fading this activity's content out (it is deleted at the end)
++    bool isInFadeAnimation() const { return inFadeAnimation; }
++
+     /**
+      * Sets the view to be focusable.
+      *
+diff --git a/library/lib/core/application.cpp b/library/lib/core/application.cpp
+index 63f59712..8cac5c07 100644
+--- a/library/lib/core/application.cpp
++++ b/library/lib/core/application.cpp
+@@ -214,6 +214,9 @@ bool Application::internalMainLoop()
+ 
+     Application::processUrlOpenQueue();
+ 
++    // nx-0006: a focused view freed since the last frame: the focus back on a live view before any input uses it
++    Application::recoverFocus();
++
+     // Mouse and touch
+     Application::processInput();
+ 
+@@ -223,6 +226,9 @@ bool Application::internalMainLoop()
+ #endif
+     Ticking::updateTickings();
+ 
++    // nx-0006: and before drawing (input or an animation's end may have freed it)
++    Application::recoverFocus();
++
+     // Render
+     Application::frame();
+ 
+@@ -664,7 +670,8 @@ bool Application::setInputType(InputType type)
+     if (type == InputType::GAMEPAD)
+     {
+         Application::setDrawCoursor(false);
+-        Application::currentFocus->onFocusGained();
++        if (Application::currentFocus)   // nx-0006: none for a moment after a focused view was freed
++            Application::currentFocus->onFocusGained();
+     }
+ 
+     return true;
+@@ -937,6 +944,35 @@ void Application::forgetFocus(View* view)
+             saved = nullptr;
+ }
+ 
++void Application::dropFocus(View* view, const std::string& id)
++{
++    // nx-0006 (ff7-recomp-nx, Q-M4b-4 R5): the freed view's own callbacks are not called (it is being destroyed)
++    if (!view || Application::currentFocus != view)
++        return;
++    const char* type = Application::currentFocusType ? Application::currentFocusType->name() : "";
++    Application::currentFocus     = nullptr;
++    Application::currentFocusType = nullptr;
++    if (Application::repetitionOldFocus == view)
++        Application::repetitionOldFocus = nullptr;
++    if (Application::focusFreedHook)
++        Application::focusFreedHook(type, id);
++}
++
++void Application::recoverFocus()
++{
++    // nx-0006: an activity fading out (popActivity) is still in the stack until its fade ends, then deleted
++    if (Application::currentFocus)
++        return;
++    for (auto it = Application::activitiesStack.rbegin(); it != Application::activitiesStack.rend(); ++it)
++    {
++        View* content = (*it)->getContentView();
++        if (!content || content->isInFadeAnimation())
++            continue;
++        Application::giveFocus((*it)->getDefaultFocus());
++        return;
++    }
++}
++
+ void Application::giveFocus(View* view)
+ {
+     View* oldFocus = Application::currentFocus;
+@@ -948,6 +984,7 @@ void Application::giveFocus(View* view)
+             oldFocus->onFocusLost();
+ 
+         Application::currentFocus = newFocus;
++        Application::currentFocusType = &typeid(*newFocus);   // nx-0006
+         Application::globalFocusChangeEvent.fire(newFocus);
+ 
+         if (newFocus)
+diff --git a/library/lib/core/view.cpp b/library/lib/core/view.cpp
+index 69bffbfb..1f3ec928 100644
+--- a/library/lib/core/view.cpp
++++ b/library/lib/core/view.cpp
+@@ -1528,9 +1528,9 @@ View::~View()
+         }
+     }
+ 
+-    // Focus sanity check
++    // Focus sanity check (nx-0006: giveFocus(nullptr) is a no-op; dropFocus clears it)
+     if (Application::getCurrentFocus() == this)
+-        Application::giveFocus(nullptr);
++        Application::dropFocus(this, this->id);
+     Application::forgetFocus(this);   // nx-0004
+ 
+     Application::tryDeinitFirstResponder(this);
+diff --git a/library/lib/views/scrolling_frame.cpp b/library/lib/views/scrolling_frame.cpp
+index 2f56d337..907f026f 100644
+--- a/library/lib/views/scrolling_frame.cpp
++++ b/library/lib/views/scrolling_frame.cpp
+@@ -153,6 +153,11 @@ void ScrollingFrame::naturalScrollingBehaviour()
+     if (behavior != ScrollingBehavior::NATURAL || Application::getInputType() == InputType::TOUCH)
+         return;
+ 
++    // nx-0006: no focus (a focused view was freed and no activity had a default focus to give): childFocused may
++    // still be set from the freed child, and everything below reads the current focus
++    if (!Application::getCurrentFocus())
++        return;
++
+     if (focused || childFocused)
+     {
+         // If current focus view is outside scrolling bounds,
