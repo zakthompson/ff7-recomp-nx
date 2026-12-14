@@ -231,6 +231,18 @@ brls::Box *add_row_with_note(brls::Box *col, brls::View *row, brls::Label *note)
     return box;
 }
 
+brls::Box *add_note_row(brls::Box *col, brls::Label *note) {
+    auto *box = new brls::Box(brls::Axis::COLUMN);
+    box->setPadding(ROW_NOTE_GAP, ROW_TEXT_INDENT, ROW_NOTE_GAP, ROW_TEXT_INDENT);
+    box->setLineBottom(1);
+    box->setLineColor(brls::Application::getTheme().getColor("brls/sidebar/separator"));
+    note->setMarginTop(0);
+    note->setMarginBottom(0);
+    box->addView(note);
+    col->addView(box);
+    return box;
+}
+
 void install_layout_metrics() {
     brls::Style style = brls::Application::getStyle();   // borealis' one style: what the XML's @style/ values read
     style.addMetric("brls/tab_frame/sidebar_width", SIDEBAR_WIDTH);

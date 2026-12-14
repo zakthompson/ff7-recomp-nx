@@ -45,7 +45,7 @@ brls::Box *warning_list(std::vector<ConflictChecker::Warning> warn, const std::s
     auto *col = new brls::Box(brls::Axis::COLUMN);
     col->setPadding(24, 30, 8, 30);
     for (const ConflictChecker::Warning &w : warn)
-        col->addView(w.serious ? color_line("\xE2\x9A\xA0 " + w.text, warn_color(), 18) : text_line("\xE2\x80\xA2 " + w.text, false, 18));
+        col->addView(w.serious ? color_line("Warning: " + w.text, warn_color(), 18) : text_line("\xE2\x80\xA2 " + w.text, false, 18));
     if (!footer.empty()) col->addView(text_line(footer, true, 15));
     return col;
 }
@@ -152,7 +152,7 @@ private:
             std::vector<ConflictChecker::Warning> warn;
             if (install_warnings(c.catalog, lib, batch, &warn)) {
                 for (const ConflictChecker::Warning &w : warn)
-                    body_->addView(color_line((w.serious ? "\xE2\x9A\xA0 " : "Possible conflict: ") + w.text, w.serious ? warn_color() : note_color(), 16));
+                    body_->addView(color_line((w.serious ? "Warning: " : "Possible conflict: ") + w.text, w.serious ? warn_color() : note_color(), 16));
             } else {   // an installed mod's info is not read yet (the cache is in memory only): read, then shown again
                 body_->addView(text_line("Checking your installed mods for conflicts\xE2\x80\xA6", true, 16));
                 if (!warm_asked_) {   // once per page: a mod whose file keeps changing cannot loop it

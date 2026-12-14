@@ -97,6 +97,15 @@ brls::Label *text_line(const std::string &text, bool dim = false, float size = 0
 // bottom edge (where a note under it sat against the line) to below the note. Returns the note's box, for more lines.
 // (A sentence in a DetailCell's detail slot, the value at the right, runs left over the title: the slot is for a value.)
 brls::Box *add_row_with_note(brls::Box *col, brls::View *row, brls::Label *note);
+// A row that is only a line of text (Home's download-queue line, Q-M4b-4 run 2 R2-2): the note's box of add_row_with_note,
+// with the same inset and gap above as below (ROW_NOTE_GAP), and its own separator line.
+brls::Box *add_note_row(brls::Box *col, brls::Label *note);
+// Glyphs the Switch's shared font lacks (U+2713 tick, U+27F3 refresh drew as empty boxes, Q-M4b-4 run 2 R2-3), as the
+// Material icons font's: borealis loads MaterialIcons-Regular.ttf and registers it as a fallback of the regular font
+// (switch_font.cpp loadFonts, after the Nintendo extension font), and its cmap has U+E5CA (check) and U+E5D5 (refresh).
+// Both sit above the Nintendo extension's range (U+E000-U+E153), so that font does not answer first.
+constexpr const char *ICON_CHECK = "\xEE\x97\x8A";     // U+E5CA
+constexpr const char *ICON_REFRESH = "\xEE\x97\x95";   // U+E5D5
 // The Java launcher's colours for a note that needs attention (0xFFFFC060) and a softer one (0xFFE0C080)
 inline NVGcolor warn_color() { return nvgRGB(0xFF, 0xC0, 0x60); }
 inline NVGcolor note_color() { return nvgRGB(0xE0, 0xC0, 0x80); }

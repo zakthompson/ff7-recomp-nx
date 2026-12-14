@@ -56,7 +56,7 @@ public:
         add_row_with_note(col, start, text_line(qb.detail, true, 16));
 
         g_queue_label = text_line("", false, 18);
-        col->addView(g_queue_label);
+        add_note_row(col, g_queue_label);
         show_queue_line();
         set_queue_listener(show_queue_line);
 

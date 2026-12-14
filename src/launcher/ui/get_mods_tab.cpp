@@ -91,7 +91,7 @@ std::string action_label(const CatalogMod &m, const std::vector<DownloadQueue::I
     const ModCatalog &cat = core().catalog;
     if (!cat.installed_of(m)) return "Install";
     if (cat.update_available(m)) return "Update";
-    return "\xE2\x9C\x93 Installed";
+    return std::string(ICON_CHECK) + " Installed";   // Material check (ui_util.hpp); the shared font has no U+2713
 }
 
 class Rows : public brls::RecyclerDataSource {
@@ -190,7 +190,7 @@ public:
         left->addView(list_cell_);
 
         refresh_cell_ = new brls::DetailCell();
-        refresh_cell_->setText("\xE2\x9F\xB3 Refresh");   // :1118
+        refresh_cell_->setText(std::string(ICON_REFRESH) + " Refresh");   // :1118
         refresh_cell_->registerClickAction([](brls::View *) {
             if (!refresh_catalogs(true, true)) toast("Checking the mod catalogs");
             return true;

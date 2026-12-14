@@ -243,7 +243,7 @@ private:
         if (update) add("update " + cm->version_text);
         if (!m.options.empty()) add(std::to_string(m.options.size()) + (m.options.size() == 1 ? " option" : " options"));
         if (!cm) add("added from a file");
-        if (m.locked) add("\xE2\x9C\x82 trimmed");
+        if (m.locked) add("trimmed");
         return note;
     }
 
@@ -254,12 +254,12 @@ private:
             return;
         }
         std::string warn;
-        for (const std::string &u : m.unsupported) warn += (warn.empty() ? "" : "\n") + ("\xE2\x9A\xA0 " + u + " (Windows code, skipped)");
+        for (const std::string &u : m.unsupported) warn += (warn.empty() ? "" : "\n") + ("Warning: " + u + " (Windows code, skipped)");
         const std::string path = lib_.mods_dir() + "/" + m.file;
         if (is_dir(path) && list_dir(path).empty())
-            warn += (warn.empty() ? "" : "\n") + std::string("\xE2\x9A\xA0 This folder is empty, so it changes nothing. Remove it.");
+            warn += (warn.empty() ? "" : "\n") + std::string("Warning: This folder is empty, so it changes nothing. Remove it.");
         if (!warn.empty()) into->addView(color_line(warn, note_color(), 15));
-        if (!m.hext.empty()) into->addView(m.hext_problem ? color_line("\xE2\x9A\xA0 " + m.hext, warn_color(), 15) : text_line(m.hext, true, 15));
+        if (!m.hext.empty()) into->addView(m.hext_problem ? color_line("Warning: " + m.hext, warn_color(), 15) : text_line(m.hext, true, 15));
     }
 
     void add_row(const Mod &m) {
@@ -284,7 +284,7 @@ private:
             if (!m) continue;
             const bool on = m->enabled && m->error.empty();
             std::string t = (on ? std::to_string(++pos) + ".  " : "") + m->title();
-            if (lower_ascii(r.file) == lower_ascii(moving_)) t = "\xE2\x86\x95 " + t;   // being moved
+            if (lower_ascii(r.file) == lower_ascii(moving_)) t = "Moving: " + t;   // being moved
             r.cell->setText(t);
             r.cell->setDetailText(!m->error.empty() ? "" : on ? "On" : "Off");
             r.cell->setDetailTextColor(brls::Application::getTheme().getColor(on ? "brls/list/listItem_value_color" : "brls/text_disabled"));
@@ -416,7 +416,7 @@ private:
         int at = 0;
         for (size_t i = 0; i < names.size(); i++) {
             const bool is = lower_ascii(names[i]) == lower_ascii(active);
-            items.push_back(names[i] + (is ? "   \xE2\x9C\x93" : ""));
+            items.push_back(names[i] + (is ? "   (current)" : ""));
             if (is) at = (int)i;
         }
         std::weak_ptr<bool> tok = life().token();
@@ -537,11 +537,11 @@ private:
             return;
         }
         if (r->lines.empty()) {
-            conflict_head_->setText("\xE2\x9C\x93 No conflicts: the enabled mods replace different game files.");
+            conflict_head_->setText("No conflicts: the enabled mods replace different game files.");
             conflict_head_->setTextColor(good_color());
             return;
         }
-        std::string head = (r->problems > 0 ? "\xE2\x9A\xA0 " + std::to_string(r->problems) + (r->problems == 1 ? " problem" : " problems") : "") +
+        std::string head = (r->problems > 0 ? "Warning: " + std::to_string(r->problems) + (r->problems == 1 ? " problem" : " problems") : "") +
                            (r->problems > 0 && r->overlaps > 0 ? ", " : "") +
                            (r->overlaps > 0 ? std::to_string(r->overlaps) + (r->overlaps == 1 ? " overlap" : " overlaps") + " between mods" : "") +
                            (checking_ ? "  (checking\xE2\x80\xA6)" : "");
@@ -561,9 +561,9 @@ private:
         col->setPadding(20, 30, 10, 30);
         col->addView(text_line("Mod conflicts", false, 22));
         for (const ConflictChecker::Warning &w : report_->lines)   // warningList (:1619-1628)
-            col->addView(w.serious ? color_line("\xE2\x9A\xA0 " + w.text, warn_color(), 17) : text_line("\xE2\x80\xA2 " + w.text, false, 17));
+            col->addView(w.serious ? color_line("Warning: " + w.text, warn_color(), 17) : text_line("\xE2\x80\xA2 " + w.text, false, 17));
         col->addView(text_line("Where two mods replace the same game file, the one higher in the Mods list is used (X moves a "
-                               "mod). Overlaps are often fine, such as a texture pack over a model pack; a \xE2\x9A\xA0 means a "
+                               "mod). Overlaps are often fine, such as a texture pack over a model pack; a Warning line means a "
                                "mod itself says something is wrong.", true, 15));   // :892-894, the Java's ▲▼ as this page's X
         auto *d = new brls::Dialog(dialog_content(col, report_->lines.size() > 3));
         d->addButton("OK", []() {});
@@ -582,7 +582,7 @@ private:
         col->setPadding(20, 30, 10, 30);
         col->addView(text_line(m.title(), false, 22));
         if (locked)
-            col->addView(color_line("\xE2\x9C\x82 Trimmed: the files for the other choices were deleted to save space, so these options "
+            col->addView(color_line("Trimmed: the files for the other choices were deleted to save space, so these options "
                                     "can't be changed. To change them, remove the mod and install it again.", note_color(), 15));
         const std::string mod_path = lib_.mods_dir() + "/" + m.file;
         for (const ModOption &o : m.options) {
@@ -792,7 +792,7 @@ private:
                                                    : " The mod is as it was."));
                 else if (!mark_err->empty()) message("Trimmed " + title + ", but its options could not be locked: " + *mark_err);
                 else message("Trimmed " + title + ": " + std::to_string(removed) + " files removed, " + ModTrimmer::size(bytes) +
-                             " freed. Its options are locked (\xE2\x9C\x82 on the Mods page).");
+                             " freed. Its options are locked (trimmed, on the Mods page).");
             });
         });
     }
