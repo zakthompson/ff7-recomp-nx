@@ -30,7 +30,14 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 ### Q-REL-1: which compiler the release builder ships (Arm GCC or clang against today's devkitA64 GCC)
 
-Status: **open** (queued 2026-12-14). Release packaging: devkitPro asks that its toolchains not be redistributed, so the
+Status: **done** (2026-12-14, Zak: "All three seemed to work well and with comparable performance"). Results from
+nx.log (`logs/q-rel-1/`, the lines after byte 743877; 6 boots, all clean exits, no crash report):
+- field at 1x, 120 FPS: all three identical: 600 frames per 5 s window, p50 8.3 ms, p99 8.5 ms;
+- field at the top speed (six windows each): devkitA64 p50 12.8 ms (~390 frames per 5 s), Arm GCC 12.8 ms (~389),
+  **clang 12.2 ms (~410), about 5% faster**;
+- battles: not controlled (speed and scenes differ), no build worse than another;
+- the Arm GCC run's 3.1 s mode-15 frame is the quick menu's pause before Quit to hbmenu, not a hitch.
+The test NROs were deleted from the card afterwards. Earlier: open (queued 2026-12-14). Release packaging: devkitPro asks that its toolchains not be redistributed, so the
 player download cannot bundle devkitA64. The candidates: Arm's own GNU toolchain (GCC 15.2, redistributable) or upstream
 LLVM clang (23.1.5). This compares the game code that each one compiles, at the same flags. The engine, launcher and exit
 path are unchanged: only the 836 lifted game files differ, and the link is today's devkitA64 one, with the run 6 kit
