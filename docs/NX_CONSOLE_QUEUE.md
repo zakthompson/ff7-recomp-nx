@@ -23,11 +23,11 @@ to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
 
 Status: **open**, queued 2026-12-14. A short pass on the card run 5 left.
 
-- **Build:** the kit `build/kit/kit-switch2-<KIT>.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
+- **Build:** the kit `build/kit/kit-switch2-v2.0.10-306-ga09cea9.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
   clean tree at or after `ba6fcc3` (the R5 fix round: borealis nx-0006) and its docs commit (gate PASS). Home shows
-  `<KIT>`. Run `bash tools/setup.sh` first so external/borealis carries nx-0001..nx-0006.
+  `v2.0.10-306-ga09cea9`. Run `bash tools/setup.sh` first so external/borealis carries nx-0001..nx-0006.
 - **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
-  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<KIT>.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r6 --ftp 192.168.1.27:1337`.
+  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-306-ga09cea9.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r6 --ftp 192.168.1.27:1337`.
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
 - **Zak's steps:**
   1. **A long dialog (R5-1):** Mods → a mod with options → Y → Trim…. The text is left-aligned and uses the box's
@@ -42,7 +42,7 @@ Status: **open**, queued 2026-12-14. A short pass on the card run 5 left.
      D-pad (up and down through the options and to the buttons and back), open an option's list and pick a value, B
      out. Repeat this three or four times, mixing in B and Done. If it crashes, note roughly what was last pressed.
   4. **Quit to hbmenu.**
-- **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), `launcher: UI up (kit <KIT>)`,
+- **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), `launcher: UI up (kit v2.0.10-306-ga09cea9)`,
   no new `logs/crash.txt`; the new breadcrumb lines (`launcher: ui: focus in ...`, `launcher: mods: options of ...`,
   `launcher: trim ...: dry run ...`, `... confirm opened/cancelled`), and any `launcher: ui: freed the focused view
   <class>` line (nx-0006: the focused view was freed; the launcher cleared the focus and recovered it instead of
