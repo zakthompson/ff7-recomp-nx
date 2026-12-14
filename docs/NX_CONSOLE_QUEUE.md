@@ -22,10 +22,10 @@ known issue left for later. Q-M4b-4 runs 1-4 ran on 2026-12-11, 2026-12-13, 2026
 
 Status: **open**, queued 2026-12-14. A short pass on the card run 4 left.
 
-- **Build:** the kit `build/kit/kit-switch2-total 758208.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
-  clean tree at or after `b15c919` and its docs commit (gate PASS). Home shows `total 758208`.
+- **Build:** the kit `build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
+  clean tree at or after `b15c919` and its docs commit (gate PASS). Home shows `v2.0.10-300-g763bfc6`.
 - **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
-  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-total 758208.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp 192.168.1.27:1337`.
+  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp 192.168.1.27:1337`.
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
 - **Zak's steps:**
   1. **A long dialog (R4-2, R4-3):** Mods → a mod with options → Y → Trim… (or the conflict report's "All details"). The
@@ -37,7 +37,7 @@ Status: **open**, queued 2026-12-14. A short pass on the card run 4 left.
      very quickly it may land on "Profile" instead: that is fine, say which).
   3. **Quit to hbmenu.**
 - **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), no new `logs/crash.txt`,
-  `launcher: UI up (kit total 758208)`, and step 2's `launcher: trim <mod> queued`, `started`,
+  `launcher: UI up (kit v2.0.10-300-g763bfc6)`, and step 2's `launcher: trim <mod> queued`, `started`,
   `<mod>: done, N file(s), M bytes` (the launcher's own lines go to nx.log, not launcher.log).
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
