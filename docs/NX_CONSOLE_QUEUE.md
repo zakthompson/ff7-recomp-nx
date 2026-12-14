@@ -15,30 +15,36 @@ build covers it).
 Q-M4b-3 is closed as worked around, not passed (2026-12-10, M4b-R32), and Q-M4b-5 is folded into Q-M4b-4 (M4b-R38):
 their entries are under "Closed and superseded" below. The crash after a focus loss (system keyboard or HOME, then the next NRO
 load) lives in the borealis/SDL3 stack (LunaNX reproduces it). The in-app keyboard replaced swkbd; HOME then the next load is a
-known issue left for later. Q-M4b-4 runs 1-4 ran on 2026-12-11, 2026-12-13, 2026-12-14 and 2026-12-14 (their entries and results are under
-"Closed and superseded"); Q-M4b-4 run 5, run 4's follow-ups (the crash after a trim), is the one to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
+known issue left for later. Q-M4b-4 runs 1-5 ran on 2026-12-11, 2026-12-13, 2026-12-14, 2026-12-14 and 2026-12-14 (their entries and results are
+under "Closed and superseded"); Q-M4b-4 run 6, run 5's follow-ups (R5-1, R5-2, the crash after more testing), is the one
+to run. Q-M4b-1 and Q-M4b-2 wait for a repeat.
 
-### Q-M4b-4 run 5: run 4's follow-ups (R4-1 the crash after a trim, R4-2, R4-3)
+### Q-M4b-4 run 6: run 5's follow-ups (R5-1, R5-2, R5-3 the crash after more testing)
 
-Status: **open**, queued 2026-12-14. A short pass on the card run 4 left.
+Status: **open**, queued 2026-12-14. A short pass on the card run 5 left.
 
-- **Build:** the kit `build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
-  clean tree at or after `b15c919` and its docs commit (gate PASS). Home shows `v2.0.10-300-g763bfc6`.
+- **Build:** the kit `build/kit/kit-switch2-<KIT>.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
+  clean tree at or after `bee7e46` and its docs commit (gate PASS). Home shows `<KIT>`.
 - **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
-  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp 192.168.1.27:1337`.
+  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<KIT>.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r6 --ftp 192.168.1.27:1337`.
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
 - **Zak's steps:**
-  1. **A long dialog (R4-2, R4-3):** Mods → a mod with options → Y → Trim… (or the conflict report's "All details"). The
-     text is left-aligned; the right stick scrolls it up and down (the focus stays where it is); the D-pad still reaches
-     both buttons. Press Cancel.
-  2. **Trim for good (R4-1):** on a mod with options Zak doesn't mind trimming (another small mod like AbysWolf's; the
-     AbysWolf pack is trimmed already): Y → Trim… → Trim for good. The progress dialog shows, then the "Trimmed ..."
-     message: NO crash. Press OK: no crash, and the mod's note says "trimmed". The focus goes back to that mod's row (if OK is pressed
-     very quickly it may land on "Profile" instead: that is fine, say which).
-  3. **Quit to hbmenu.**
-- **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), no new `logs/crash.txt`,
-  `launcher: UI up (kit v2.0.10-300-g763bfc6)`, and step 2's `launcher: trim <mod> queued`, `started`,
-  `<mod>: done, N file(s), M bytes` (the launcher's own lines go to nx.log, not launcher.log).
+  1. **A long dialog (R5-1):** Mods → a mod with options → Y → Trim…. The text is left-aligned and uses the box's
+     width (a margin like the options dialog's, the scroll bar clear of the text); the right stick scrolls it; the
+     D-pad reaches both buttons. Press Cancel.
+  2. **The options dialog's buttons (R5-2):** Y on a mod with several options (or option pictures), so the dialog
+     scrolls. D-pad down through the options: past the last one the text under it scrolls into view, then the focus
+     goes to Done / Trim…; D-pad up goes back to the options and on to the top. Change an option, then Done.
+  3. **What crashed run 5 (R5-3), several times:** Arranged Soundtrack (or another .iro mod with options) → Y → change
+     an option → Trim… → read the confirm → Cancel; then Y again on mods with options and move around a lot with the
+     D-pad (up and down through the options and to the buttons and back), open an option's list and pick a value, B
+     out. Repeat this three or four times, mixing in B and Done. If it crashes, note roughly what was last pressed.
+  4. **Quit to hbmenu.**
+- **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), `launcher: UI up (kit <KIT>)`,
+  no new `logs/crash.txt`; the new breadcrumb lines (`launcher: ui: focus in ...`, `launcher: mods: options of ...`,
+  `launcher: trim ...: dry run ...`, `... confirm opened/cancelled`). At run 6's first boot the launcher reads run 5's
+  error report; Claude moves the resulting `logs/crash.txt` aside as `crash.r5.txt` (into the run's logs folder) before
+  reading the run's own.
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
@@ -66,6 +72,41 @@ Status: **open**, low priority (Zak, 2026-12-04: movies stutter at 2x/3x, lower 
 
 ## Closed and superseded (records, kept for the data; do not run)
 
+### Q-M4b-4 run 5: run 4's follow-ups (R4-1 the crash after a trim, R4-2, R4-3)
+
+Status: **run 5 done** 2026-12-14 (kit v2.0.10-300-g763bfc6): step 1 passed in part: the trim confirm's text was
+left-aligned but used only part of the box's width (R5-1: the long form kept borealis' 115 px side padding), the right
+stick scrolled it, and the D-pad reached the trim confirm's buttons; but in a mod's options dialog (the scrolling form)
+the D-pad could not get from the option rows down to Done / Trim... (R5-2: borealis' NATURAL frame never let the focus
+out of its content). Step 2 passed: "Trim for good" on [Retexture] HD Battle Scenes (`trim [Retexture] HD Battle
+Scenes: done, 583 file(s), 523084508 bytes`), no crash after the message (R4-1 confirmed fixed). Zak then kept testing
+(Arranged Soundtrack on, its single option off, Trim... to read the confirm, Cancel, then a lot of D-pad navigation in
+options dialogs) and the launcher died with a data abort about 20 s after that Trim... (R5-3; nx.log's last line
+`launcher: mods: [Tsunamods] Arranged Soundtrack.iro on`, its error report not read yet: it is read at run 6's first
+boot). Step 3 was not reached in that run. R5-1 and R5-2 fixed in `bee7e46`; R5-3 not located by code reading
+(investigation in the SDD folder, r5-investigation.md): `bee7e46` adds UI breadcrumbs to nx.log (the dialog or page
+the focus is in, the options dialog's and the trim's steps) so the next crash's last line says where it was, and fixes
+a latent freed-focus case on a mod's page. Re-checked in "Q-M4b-4 run 6" (under "Open"). Queued 2026-12-14. The run's
+entry, as it was queued:
+
+(Was: open, queued 2026-12-14.) - **Build:** the kit `build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
+  clean tree at or after `b15c919` and its docs commit (gate PASS). Home shows `v2.0.10-300-g763bfc6`.
+- **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
+  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp 192.168.1.27:1337`.
+  Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
+- **Zak's steps:**
+  1. **A long dialog (R4-2, R4-3):** Mods → a mod with options → Y → Trim… (or the conflict report's "All details"). The
+     text is left-aligned; the right stick scrolls it up and down (the focus stays where it is); the D-pad still reaches
+     both buttons. Press Cancel.
+  2. **Trim for good (R4-1):** on a mod with options Zak doesn't mind trimming (another small mod like AbysWolf's; the
+     AbysWolf pack is trimmed already): Y → Trim… → Trim for good. The progress dialog shows, then the "Trimmed ..."
+     message: NO crash. Press OK: no crash, and the mod's note says "trimmed". The focus goes back to that mod's row (if OK is pressed
+     very quickly it may land on "Profile" instead: that is fine, say which).
+  3. **Quit to hbmenu.**
+- **What Claude reads:** nx.log: clean starts and exits (`previous run exited cleanly`), no new `logs/crash.txt`,
+  `launcher: UI up (kit v2.0.10-300-g763bfc6)`, and step 2's `launcher: trim <mod> queued`, `started`,
+  `<mod>: done, N file(s), M bytes` (the launcher's own lines go to nx.log, not launcher.log).
+
 ### Q-M4b-4 run 4: R3-1 (the long dialog text)
 
 Status: **run 4 done** 2026-12-14 (kit v2.0.10-296-g3ca2653): step 1 passed in part: the trim confirm's text wrapped
@@ -78,7 +119,7 @@ was open when the Mods page rebuilt its rows (Change::Library), and closing it g
 (borealis' focus stack); investigation in the SDD folder (r4-investigation.md). Fixed in `b15c919` (borealis nx-0004:
 a freed view leaves the focus stack; the Mods page rebuilds only while it is on top), with R4-2 (long dialog text set
 left) and R4-3 (borealis nx-0005 and StickScrollFrame: the right stick scrolls a long dialog's text). Re-checked in
-"Q-M4b-4 run 5" (under "Open"). Queued 2026-12-14. The run's entry, as it was queued:
+"Q-M4b-4 run 5" (its record is above). Queued 2026-12-14. The run's entry, as it was queued:
 
 (Was: open, queued 2026-12-14.) - **Build:** the kit `build/kit/kit-switch2-v2.0.10-296-g3ca2653.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
   clean tree at or after the R3-1 fix and its docs commit (gate PASS). Home shows `v2.0.10-296-g3ca2653`.
@@ -819,6 +860,11 @@ Status: **closed as worked around (2026-12-10; M4b-R32)**, was open, try 3 run (
 
 ## Done
 
+- Q-M4b-4 run 5 (2026-12-14, kit v2.0.10-300-g763bfc6): step 1 text left-aligned but narrow (R5-1), the right stick
+  scrolls, the D-pad reaches the trim confirm's buttons (pass) but not the options dialog's (R5-2); step 2 "Trim for
+  good" on [Retexture] HD Battle Scenes, 583 files, 523084508 bytes, no crash after the message (pass: R4-1 fixed);
+  further testing then a data abort (R5-3, not located: breadcrumbs added); step 3 not reached. R5-1, R5-2 fixed in
+  `bee7e46`. Re-checked in Q-M4b-4 run 6. Record under "Closed and superseded".
 - Q-M4b-4 run 4 (2026-12-14, kit v2.0.10-296-g3ca2653): the trim confirm wrapped inside the box with both buttons
   reachable; R4-2 (long text centred: now left), R4-3 (the right stick moved the focus instead of scrolling: now it
   scrolls) and R4-1 ("Trim for good" trimmed the mod, then a 2168-0002 crash: a closing dialog gave the focus to a row
