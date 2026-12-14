@@ -3,6 +3,7 @@
 
 usage: ff7nx_build.py --kit KIT --ff7 DIR [--out DIR] [--work DIR] [--ftp HOST:PORT] [--jobs N] [--guest-debug]
                       [--languages en,fr,de,es] [--reseed] [--allow-toolchain-mismatch] [--copy]
+       ff7nx_build.py --push-only --out DIR --ftp HOST:PORT [--reseed]
 
 The steps, in order: check (the FF7 folder: the Steam 1.02 exe and its data), kit (opened, every file checked
 against its manifest), toolchain (this machine's devkitPro against the kit's TOOLCHAIN), lift (the exe to C with the
@@ -10,6 +11,11 @@ kit's lifter; cached), compile (the C to objects; cached), link (the NRO), stage
 the SD card's root) and, with --ftp, the push to the console's FTP server. Until check, kit and toolchain have all
 passed, nothing is lifted, compiled or staged: the only writes are a zip kit's unpack under <work>/kit/ and
 builder.log (when --out exists).
+--push-only runs just the push, of an --out folder a build finished staging (retry a failed push, or push a card
+built earlier): no check, kit, toolchain, lift, compile, link or stage. --kit and --ff7 are not needed, and the
+build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy --allow-toolchain-mismatch) are a usage
+error with it, so a command line can't suggest a build that did not happen. An --out that was never fully staged (no
+.staged marker: a stage that was interrupted, or never ran) is refused with exit 1, and nothing is sent.
 Every step logs `[builder] <step>: ...` here and in <out>/builder.log.
 Exit codes: 0 done; 1 a build step failed; 2 the FF7 folder was refused; 3 the kit or the toolchain was refused;
 64 usage.
@@ -67,14 +73,16 @@ def positive(s):
 def parse_args(argv, env):
     p = _Parser(prog="ff7nx_build.py", description=__doc__.split("\n")[1],
                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--kit", required=True, help="the engine kit: kit-switch2-<VERSION>.zip (or its unpacked folder)")
-    p.add_argument("--ff7", required=True, help="your FINAL FANTASY VII folder (Steam)")
+    p.add_argument("--push-only", action="store_true",
+                   help="only push a staged --out folder to --ftp HOST:PORT (no --kit/--ff7, no build)")
+    p.add_argument("--kit",  help="the engine kit: kit-switch2-<VERSION>.zip (or its unpacked folder)")
+    p.add_argument("--ff7",  help="your FINAL FANTASY VII folder (Steam)")
     p.add_argument("--out", default="ff7nx-out", help="where the SD card's files go (default ./ff7nx-out)")
     p.add_argument("--work", help="the caches: unpacked kit, lift, objects, link (default <out>/.work)")
     p.add_argument("--ftp", type=ftp_target, metavar="HOST:PORT", help="push out/ to the console's FTP server")
     p.add_argument("--jobs", type=positive, help=f"parallel compiles (default $FF7NX_JOBS, else {DEFAULT_JOBS})")
     p.add_argument("--guest-debug", action="store_true", help="keep -g in the game code's compile (changes no code)")
-    p.add_argument("--languages", type=languages, default=stage.DEFAULT_LANGS, metavar="en,fr,de,es",
+    p.add_argument("--languages", type=languages, metavar="en,fr,de,es",
                    help=f"the game languages staged (default {','.join(stage.DEFAULT_LANGS)})")
     p.add_argument("--reseed", action="store_true",
                    help="with --ftp: overwrite the card's seed files (FFNx.toml, boosters.txt, ...)")
@@ -84,6 +92,22 @@ def parse_args(argv, env):
     a = p.parse_args(argv)
     if a.reseed and not a.ftp:
         p.error("--reseed overwrites the card's seed files during the push: it needs --ftp HOST:PORT")
+    if a.push_only:
+        if not a.ftp:
+            p.error("--push-only pushes a staged --out folder: it needs --ftp HOST:PORT")
+        given = [f for f, v in (("--kit", a.kit), ("--ff7", a.ff7), ("--work", a.work), ("--jobs", a.jobs),
+                                ("--guest-debug", a.guest_debug), ("--languages", a.languages), ("--copy", a.copy),
+                                ("--allow-toolchain-mismatch", a.allow_toolchain_mismatch)) if v]
+        if given:
+            p.error(f"{', '.join(given)} only matter to a build: leave them out with --push-only "
+                    "(it sends the --out folder as it is)")
+        a.languages, a.jobs_from = stage.DEFAULT_LANGS, None
+        return a
+    if not a.kit or not a.ff7:
+        p.error("the following arguments are required: " + ", ".join(
+            f for f, v in (("--kit", a.kit), ("--ff7", a.ff7)) if not v))
+    if a.languages is None:
+        a.languages = stage.DEFAULT_LANGS
     if a.jobs:
         a.jobs_from = "--jobs"
     elif env.get("FF7NX_JOBS"):
@@ -104,8 +128,8 @@ class Log:
         self.f = None
         self.pending = []
 
-    def open(self, path):
-        self.f = open(path, "w", encoding="utf-8")
+    def open(self, path, mode="w"):
+        self.f = open(path, mode, encoding="utf-8")
         self.f.writelines(line + "\n" for line in self.pending)
         self.f.flush()
         self.pending = None
@@ -170,9 +194,48 @@ def main(argv=None, env=None):
         return e.code
     log = Log()
     try:
-        return _build(a, env, log)
+        return _push_only(a, log) if a.push_only else _build(a, env, log)
     finally:
         log.close()
+
+
+def _push(a, out, log):
+    host, port = a.ftp
+    log(f"ftp: pushing {out}/sd and {out}/sd-seed to {host}:{port}"
+        + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
+    w = _LineWriter(log)
+    try:
+        with contextlib.redirect_stdout(w):
+            sr = ftp.push(out, host, port, reseed=a.reseed)
+    finally:
+        w.finish()
+    log(f"ftp: {sr.uploaded} uploaded, {sr.skipped} unchanged, {sr.kept} seed files kept")
+
+
+def _push_only(a, log):
+    t0 = time.time()
+    out = os.path.abspath(a.out)
+    if os.path.isdir(out):
+        log.open(os.path.join(out, "builder.log"), "a")   # append: the build's own log stays
+    try:
+        marker = stage.read_marker(out)
+    except OSError as e:
+        return log.fail(EXIT_BUILD, "ftp", f"{_oserror(e)}: the staging marker could not be read")
+    if marker is None:
+        return log.fail(EXIT_BUILD, "ftp", f"{out} was never fully staged ({stage.MARKER} is missing): nothing was sent\n"
+                        "Run the build for it first (ff7nx_build.py --kit KIT --ff7 DIR --out that folder), "
+                        "then push with --push-only.")
+    log(f"ftp: --push-only: {out} was staged from kit {marker.get('kit', 'unknown')} at {marker.get('staged', 'unknown')}")
+    try:
+        _push(a, out, log)
+    except BUILD_ERRORS as e:
+        return log.fail(EXIT_BUILD, "ftp", e)
+    except OSError as e:
+        return log.fail(EXIT_BUILD, "ftp", _oserror(e))
+    except EOFError:
+        return log.fail(EXIT_BUILD, "ftp", "the FTP server closed the connection")
+    log(f"done in {time.time() - t0:.0f}s: {out}")
+    return EXIT_OK
 
 
 def _build(a, env, log):
@@ -246,21 +309,12 @@ def _build(a, env, log):
         sd = os.path.join(kit.root, "sd")
         src = stage.StageSources(install=inst, nro=lr.nro, shaders=os.path.join(sd, "shaders"), misc=sd,
                                  var7h=os.path.join(sd, "7thHeaven.var"))
-        stage.stage_sd(src, out, languages=a.languages, copy=a.copy,
+        stage.stage_sd(src, out, languages=a.languages, copy=a.copy, kit_version=kit.version,
                        log=lambda m: log(m if m.startswith("stage:") else "stage: " + m))
 
         step = "ftp"
         if a.ftp:
-            host, port = a.ftp
-            log(f"ftp: pushing {out}/sd and {out}/sd-seed to {host}:{port}"
-                + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
-            w = _LineWriter(log)
-            try:
-                with contextlib.redirect_stdout(w):
-                    sr = ftp.push(out, host, port, reseed=a.reseed)
-            finally:
-                w.finish()
-            log(f"ftp: {sr.uploaded} uploaded, {sr.skipped} unchanged, {sr.kept} seed files kept")
+            _push(a, out, log)
         else:
             log(f"ftp: not asked: copy {out}/sd and {out}/sd-seed to the SD card's root (seed files only where the "
                 "card has none), or pass --ftp HOST:PORT")

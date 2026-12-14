@@ -13,10 +13,14 @@ stage_sd() writes two folders under `out`, each laid out as the SD card's root:
     ff7-recomp-nx/game/FFNx.toml   the template plus the launcher's defaults plus the NX overrides
     ff7-recomp-nx/boosters.txt, ff7-recomp-nx/game/lighting/config.toml
     ff7-recomp-nx/mods/profile.xml (only with test_mods)
+out/.staged   the completion marker (kit version, stage time), written at the very end of stage_sd and removed at its
+              start: an out/ without it was never fully staged (ff7nx_build.py --push-only refuses it). It is in
+              out/ itself, never under sd/ or sd-seed/, so it never reaches the card.
 Files are hard-linked when the source is on the same volume, else copied (said once in the log; M4a-R17).
 """
 import errno
 import os
+import time
 import re
 import shutil
 from dataclasses import dataclass
@@ -192,13 +196,28 @@ def _need(path, what, hint):
     return path
 
 
+MARKER = ".staged"   # out/.staged: written when stage_sd has finished (see the module's doc)
+
+
+def read_marker(out):
+    """The marker's fields ({"kit": ..., "staged": ...}), or None when out/ has none (never fully staged)."""
+    try:
+        with open(os.path.join(out, MARKER), encoding="utf-8") as f:
+            return dict(l.rstrip("\n").split(": ", 1) for l in f if ": " in l)
+    except FileNotFoundError:
+        return None
+
+
 # the seed-only files, relative to the card's root (M4a-R6; mods/profile.xml is staged only with test_mods)
 SEED_PATHS = ("ff7-recomp-nx/game/FFNx.toml", "ff7-recomp-nx/boosters.txt", "ff7-recomp-nx/game/lighting/config.toml",
               "ff7-recomp-nx/mods/profile.xml")
 
 
-def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, copy=False, log=print):
+def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, copy=False, log=print, kit_version=None):
     """Write out/sd/ (builder-owned) and out/sd-seed/ (seed-only); see the module's doc."""
+    marker = os.path.join(out, MARKER)
+    if os.path.lexists(marker):   # an interrupted stage must leave none
+        os.unlink(marker)
     inst = src.install
     steam = "Is this the FINAL FANTASY VII (Steam 2026) install folder?"
     exe = _need(inst.exe, "the 1.02 US exe (ff7_en)", steam)
@@ -261,6 +280,9 @@ def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, c
         c.write(BOOSTERS_DEFAULT, boosters)
     log(f"staged {sd} and {seed}: {c.copied} copied, {c.unchanged} unchanged, {c.bytes / 1048576:.1f} MB in all "
         f"(game folder {GAME_DIR}, NRO {NRO_DIR}/{NRO_NAME}; languages {', '.join(languages)})")
+    os.makedirs(out, exist_ok=True)
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write(f"kit: {kit_version or 'unknown'}\nstaged: {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n")
     return StageReport(sd, seed, c.copied, c.unchanged, c.bytes, c.linked)
 
 

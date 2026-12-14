@@ -155,3 +155,20 @@ def test_launcher_files_never_staged(src, tmp_path, test_mods):
         staged = files_under(out / top)
         for rel in LAUNCHER_OWNED:
             assert not [f for f in staged if f == rel or f.startswith(rel + "/")], (top, rel)
+
+
+def test_marker_written_last_outside_the_card(src, tmp_path):
+    out = go(src, tmp_path, kit_version="v1.2.3")
+    m = stage.read_marker(str(out))
+    assert m["kit"] == "v1.2.3" and m["staged"]
+    assert ".staged" not in files_under(out / "sd") + files_under(out / "sd-seed")
+    assert not any(n.endswith(".staged") for n in files_under(out / "sd") + files_under(out / "sd-seed"))
+
+
+def test_interrupted_stage_leaves_no_marker(src, tmp_path):
+    out = go(src, tmp_path)
+    assert stage.read_marker(str(out))
+    src.nro = str(tmp_path / "gone.nro")   # the next stage fails before it finishes
+    with pytest.raises(stage.StageError):
+        stage.stage_sd(src, str(out))
+    assert stage.read_marker(str(out)) is None

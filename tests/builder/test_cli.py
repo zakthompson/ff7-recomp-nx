@@ -279,3 +279,62 @@ def test_cli_changed_romfs_file_exit3(install, dkp_dir, tmp_path, capsys):
     out = lines(capsys)
     assert "[builder] kit: refused: kit file romfs/xml/a.xml does not match its manifest" in out
     assert "Traceback" not in out
+
+
+# --push-only: just the push, of an out/ that finished staging
+@pytest.fixture
+def staged_out(tmp_path):
+    out = tmp_path / "out"
+    write(str(out / "sd" / "x.bin"), b"x")
+    return out
+
+
+@pytest.fixture
+def fake_push(monkeypatch):
+    calls = []
+
+    def push(out, host, port, reseed=False):
+        calls.append((out, host, port, reseed))
+        print("put x.bin")
+        return ff7nx_build.ftp.SyncReport(uploaded=1, skipped=0, kept=0)
+
+    monkeypatch.setattr(ff7nx_build.ftp, "push", push)
+    return calls
+
+
+def test_push_only_pushes_a_staged_out(staged_out, fake_push, capsys, monkeypatch):
+    write(str(staged_out / ".staged"), b"kit: v9.9\nstaged: 2026-12-14T01:02:03+0000\n")
+    for step in (ff7nx_build.check, ff7nx_build.kitmod, ff7nx_build.toolchain, ff7nx_build.lift, ff7nx_build.link,
+                 ff7nx_build.stage, ff7nx_build.guest):
+        for name in ("check_install", "open_kit", "find_toolchain", "ensure_lift", "link_nro", "stage_sd",
+                     "compile_guest"):
+            if hasattr(step, name):
+                monkeypatch.setattr(step, name, lambda *a, **k: pytest.fail("a build step ran"))
+    assert ff7nx_build.main(["--push-only", "--out", str(staged_out), "--ftp", "h:1337", "--reseed"], env={}) == 0
+    assert fake_push == [(str(staged_out), "h", 1337, True)]
+    out = lines(capsys)
+    assert "kit v9.9" in out and "[builder] ftp: put x.bin" in out and "[builder] ftp: 1 uploaded, 0 unchanged, 0 seed" in out
+    assert (staged_out / "builder.log").read_text().count("ftp: 1 uploaded") == 1
+
+
+def test_push_only_refuses_an_unstaged_out(staged_out, fake_push, capsys):
+    assert ff7nx_build.main(["--push-only", "--out", str(staged_out), "--ftp", "h:1337"], env={}) == 1
+    assert fake_push == []
+    msg = lines(capsys)
+    assert "never fully staged" in msg and "nothing was sent" in msg and "--kit" in msg
+
+
+def test_push_only_usage(staged_out, fake_push, capsys):
+    assert ff7nx_build.main(["--push-only", "--out", str(staged_out)], env={}) == 64
+    assert "--ftp" in lines(capsys)
+    for extra in (["--jobs", "2"], ["--copy"], ["--languages", "en"], ["--kit", "k"], ["--work", "w"]):
+        assert ff7nx_build.main(["--push-only", "--out", str(staged_out), "--ftp", "h:1", *extra], env={}) == 64
+        assert extra[0] in lines(capsys)
+    assert fake_push == []
+
+
+def test_kit_and_ff7_still_required_without_push_only(capsys):
+    assert ff7nx_build.main(["--out", "o", "--ftp", "h:1"], env={}) == 64
+    assert "--kit, --ff7" in lines(capsys)
+    assert ff7nx_build.main(["--kit", "k", "--out", "o"], env={}) == 64
+    assert "--ff7" in lines(capsys)
