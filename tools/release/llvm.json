@@ -1,0 +1,32 @@
+{
+  "version": "23.1.5",
+  "release": "https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.5",
+  "license": {
+    "url": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-23.1.5/LICENSE.TXT",
+    "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"
+  },
+  "headers": "lib/clang/23/include",
+  "assets": {
+    "macos-arm64": {
+      "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/LLVM-23.1.5-macOS-ARM64.tar.xz",
+      "sha256": "aba592b4a15e8f90c634c5367b51ec8418b8bcd2829865db331a17dc9418dcff",
+      "size": 1569733272,
+      "top": "LLVM-23.1.5-macOS-ARM64",
+      "files": {"bin/clang": "bin/clang", "bin/clang-23": "bin/clang-23", "bin/ld.lld": "bin/ld.lld", "bin/lld": "bin/lld"}
+    },
+    "windows-x64": {
+      "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/clang+llvm-23.1.5-x86_64-pc-windows-msvc.tar.xz",
+      "sha256": "62fdada7f6fa2b73856486dfbbdba3d2c1882991621615bcb55c60207611c6d4",
+      "size": 901309624,
+      "top": "clang+llvm-23.1.5-x86_64-pc-windows-msvc",
+      "files": {"bin/clang.exe": "bin/clang.exe", "bin/lld.exe": "bin/ld.lld.exe"}
+    },
+    "linux-x64": {
+      "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/LLVM-23.1.5-Linux-X64.tar.xz",
+      "sha256": "f72edb0b36580ece7f52e23858f00c18fad4e87395ea7ad05d7e55c39f8fc78a",
+      "size": 2014093084,
+      "top": "LLVM-23.1.5-Linux-X64",
+      "files": {"bin/clang": "bin/clang", "bin/clang-23": "bin/clang-23", "bin/ld.lld": "bin/ld.lld", "bin/lld": "bin/lld"}
+    }
+  }
+}
