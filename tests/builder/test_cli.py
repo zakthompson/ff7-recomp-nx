@@ -144,7 +144,7 @@ def test_new_kit_reuses_lift_and_objects_by_key(install, llvm_dir, tmp_path, cap
     assert "[builder] kit: version v1.0.1" in out
     assert "[builder] lift: cached" in out and f"compile: 0 compiled, {n} reused in " in out, out
     link = fakecc_calls(llvm_dir, "ld.lld")[-1]
-    assert os.path.join(b, "link", "runtime.o") in link
+    assert os.path.join(b, "link", "runtime.o") in [os.path.normpath(a) for a in link]   # @KIT@/link/..., mixed on Windows
 
 
 def test_cli_toolchain_probe_failure_exit3(install, kit_dir, llvm_dir, tmp_path, capsys):

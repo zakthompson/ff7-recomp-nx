@@ -87,8 +87,12 @@ def test_check_empty_file_counts_missing(steam_install):
 def test_check_case_insensitive(tmp_path):
     root = tmp_path / "game"
     write(str(root / "FF7" / "Resources" / "FF7_1.02" / "FF7_EN"), FAKE_EXE)
-    make_data(str(root / "FF7" / "WorkingDir" / "Data"), skip=("field/char.lgp",))
-    write(str(root / "FF7" / "WorkingDir" / "Data" / "FIELD" / "Char.LGP"))
+    data = root / "FF7" / "WorkingDir" / "Data"
+    make_data(str(data), skip=("field/char.lgp",))
+    # one casing of the folder only (a case-sensitive filesystem would otherwise hold both field/ and FIELD/)
+    os.rename(data / "field", data / "FIELD")
+    write(str(data / "FIELD" / "Char.LGP"))
+    assert sorted(os.listdir(data / "FIELD")) == ["Char.LGP", "flevel.lgp"]
     i = check_install(str(root))
     assert i.layout == "steam"
 

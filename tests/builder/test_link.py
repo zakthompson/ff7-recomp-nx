@@ -46,7 +46,8 @@ def test_link_uses_final_args_and_nro_writer(romfs, tmp_path, llvm_dir, ran):
     assert [c[0] for c in ran] == [tc.ld]   # no nacptool, elf2nro or objcopy
     (cmd,) = [c[1:] for c in fakecc_calls(llvm_dir, "ld.lld")]
     assert cmd[0] == "--rsp-quoting=posix"
-    assert cmd[cmd.index("-T") + 1] == os.path.join(kit.root, "link", "switch.ld")
+    # the kit's args are "@KIT@/link/...": on Windows the substituted path mixes \ and /, which clang and ld.lld take
+    assert os.path.normpath(cmd[cmd.index("-T") + 1]) == os.path.join(kit.root, "link", "switch.ld")
     assert not [a for a in cmd if a.startswith(("--wrap", "-Wl,"))], cmd   # the final link never wraps
     assert cmd[-1] == "@" + os.path.join(str(tmp_path / "link"), "guest.rsp")
     ref = str(tmp_path / "ref.nro")

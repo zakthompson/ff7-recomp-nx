@@ -184,7 +184,7 @@ def test_self_test_reports_each_check(tmp_path, monkeypatch, capsys):
     calls = [json.loads(x) for x in open(app / "llvm" / "fakecc.log")]
     cc = next(c for c in calls if c[0] == "clang" and "-c" in c)
     assert "--target=aarch64-none-elf" in cc and "-g" not in cc   # the kit's compile.args, as the build uses them
-    assert any(a.endswith(os.path.join("include", "portable_guest.h")) for a in cc)
+    assert any(os.path.normpath(a).endswith(os.path.join("include", "portable_guest.h")) for a in cc)   # mixed \ / on Windows
     ld = next(c for c in calls if c[0] == "ld.lld" and c[1:] != ["--version"])
     assert ld[1] == "-r"
     # one check failing fails only itself, and the exit
