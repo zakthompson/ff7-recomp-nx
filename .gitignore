@@ -15,6 +15,8 @@
 /logs/
 /logs
 /tools/bin/
+# this machine's settings (tools/env.local.sh.example is the template)
+/tools/env.local.sh
 __pycache__/
 # Switch homebrew build outputs (tools/nx/memspike and later NROs)
 /tools/nx/memspike/build/

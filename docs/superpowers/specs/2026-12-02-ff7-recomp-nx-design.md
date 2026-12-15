@@ -2,7 +2,7 @@
 
 Status: draft for approval, 2026-12-02.
 Fork of `bhuiyah/ff7-recomp-android` @ 617385b (2.0.10). Local clone: `~/repos/ff7-recomp-nx`,
-branch `nx`. Large outputs live on `/Volumes/Overflow/ff7-recomp-nx/`.
+branch `nx`. Large outputs live on `<store>/`.
 
 ## 1. Intent
 
@@ -94,10 +94,10 @@ The fork is called **ff7-recomp-nx**.
   - Switch 1: 1280x720 handheld, 1920x1080 docked, 60 Hz.
   - Switch 2: 1920x1080 handheld at up to 120 Hz with VRR, up to 4K docked.
 - **The 1.02 exe exists in Zak's install:**
-  `/Volumes/Overflow/FINAL FANTASY VII Steam Edition/ff7/resources/ff7_1.02/ff7_en`.
+  `<the FF7 Steam install>/ff7/resources/ff7_1.02/ff7_en`.
   The data lives in `ff7/workingdir/data`.
-- **Disk space.** `/Volumes/Data` has about 15 GB free and `/Volumes/Overflow` about 275 GB.
-  Toolchains, `external/`, `build/`, `generated/` and `analysis/` go on Overflow, with symlinks
+- **Disk space.** The system disk has about 15 GB free and the store's disk (`<store>`) about 275 GB.
+  Toolchains, `external/`, `build/`, `generated/` and `analysis/` go in the store, with symlinks
   from the repo.
 - **Upstream builds on Windows only** (Git Bash, PowerShell `setup.ps1`, MSVC host tools). The
   fork's developer build runs on macOS. The builder must run on all three desktop OSes.
@@ -139,8 +139,8 @@ The fork is called **ff7-recomp-nx**.
 1. Fork name `ff7-recomp-nx`. Drop all second-screen features. Otherwise feature parity.
 2. Approach A: the PC builder compiles. An on-console build is a later follow-up.
 3. Switch 2 is the first target.
-4. Game files for development: `/Volumes/Overflow/FINAL FANTASY VII Steam Edition/`. Large
-   outputs go on `/Volumes/Overflow`.
+4. Game files for development: `<the FF7 Steam install>/`. Large
+   outputs go in `<store>`.
 5. Tools may be installed freely. Ask Zak when he can clear a blocker.
 6. **Keep up with upstream.**
    - Engine changes (`src/` outside `src/android`, `patches/`, `tools/`, `config/`) come
@@ -163,7 +163,7 @@ The fork is called **ff7-recomp-nx**.
      our own (upstream's `server/` code on Zak's Cloudflare account; Zak creates the
      account). Until one exists, the Community page says it is unavailable.
 8. **Test loop.**
-   - Claude builds and uploads over FTP (Switch 2: 192.168.1.27:1337) and says what to test.
+   - Claude builds and uploads over FTP (Switch 2: <console-ip>:1337) and says what to test.
    - Zak runs the test, describes what he saw when logs aren't enough, and says when the
      FTP server is back up.
    - Claude then reads the logs over FTP.
@@ -418,7 +418,7 @@ passes (curl + mbedTLS with a romfs bundle also passed). The launcher writes `FF
 
 | # | Milestone | Exit test |
 |---|---|---|
-| M0 | Fork and host setup: clone, Overflow symlinks, macOS port of `setup.ps1` and fetch scripts, Switch portlibs installed | Toolkits pinned and patched on the Mac; FFNx edit pipeline applies; lift of Zak's exe completes on the Mac |
+| M0 | Fork and host setup: clone, store symlinks, macOS port of `setup.ps1` and fetch scripts, Switch portlibs installed | Toolkits pinned and patched on the Mac; FFNx edit pipeline applies; lift of Zak's exe completes on the Mac |
 | M1 | Base-offset guest memory + Mac headless runner; Switch 2 memory spike NRO | Headless runner reaches the game loop on macOS arm64 (no raw-cast lint hits); interp difftest passes; spike NRO maps a ≥1 GB guest window on Switch 2 and reports the svc used |
 | M2 | Switch 2 boot: nx platform layer, bgfx Vulkan on VI, FFNx, input, audio | FF7 title screen with music on Switch 2, controller moves the cursor |
 | M3 | Switch 2 playable with engine features | New game to Sector 7 slums on Switch 2; save/load (game and save state), widescreen, 60 FPS, boosters, quick menu, a data mod + a hext mod via a hand-written profile; no crash in 30 min |

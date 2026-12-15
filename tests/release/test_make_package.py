@@ -1,6 +1,7 @@
 """tools/release/make_package.py: a player's package (the frozen builder, its LLVM and the engine kit in one zip per
 OS), and tools/release/THIRD-PARTY-NOTICES.md against the licence texts the kit and the package carry. Fake parts
-only: no PyInstaller, LLVM or kit is built here."""
+only: no PyInstaller, LLVM or kit is built here.
+public-scan: allow-file (the package scan's fixtures are the disk and home paths it refuses)."""
 import importlib.util
 import io
 import os

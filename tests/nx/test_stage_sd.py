@@ -291,7 +291,29 @@ def test_push_syncs_sd_folder(fake, tmp_path):
         t.join(5)
 
 
-def test_push_defaults_to_the_console():
+def test_push_console_comes_from_ff7nx_console(tmp_path, monkeypatch, capsys):
+    """The tracked tree names no console (release Task 16): --host/--port, else FF7NX_CONSOLE from the environment,
+    else from tools/env.local.sh; with none of them, push says what to do (argparse's exit 2) and connects nowhere.
+    The addresses are TEST-NET-1's (RFC 5737)."""
+    nc = stage_sd.nx_console
+    local = tmp_path / "env.local.sh"
+    monkeypatch.setattr(nc, "LOCAL", str(local))   # not this checkout's own file
+    monkeypatch.delenv("FF7NX_CONSOLE", raising=False)
     ap = stage_sd.build_parser()
-    a = ap.parse_args(["push", "out"])
-    assert (a.host, a.port) == ("192.168.1.27", 1337)
+
+    def got(*extra):
+        a = nc.resolve(ap, ap.parse_args(["push", "out", *extra]), 1337)
+        return a.host, a.port
+
+    with pytest.raises(SystemExit) as e:
+        stage_sd.main(["push", str(tmp_path / "empty")])
+    assert e.value.code == 2 and "FF7NX_CONSOLE" in capsys.readouterr().err
+    assert got("--host", "192.0.2.20") == ("192.0.2.20", 1337)
+    local.write_text('# FF7NX_CONSOLE=192.0.2.99:1\nexport FF7NX_CONSOLE="192.0.2.30:5000"   # the console\n')
+    assert got() == ("192.0.2.30", 5000)
+    monkeypatch.setenv("FF7NX_CONSOLE", "192.0.2.10:1337")   # the environment wins over the file
+    assert got() == ("192.0.2.10", 1337)
+    assert got("--port", "21") == ("192.0.2.10", 21)
+    assert got("--host", "192.0.2.20") == ("192.0.2.20", 1337)   # another host: FF7NX_CONSOLE's port is not its
+    monkeypatch.setenv("FF7NX_CONSOLE", "192.0.2.10")   # a host alone: the default port
+    assert got() == ("192.0.2.10", 1337)

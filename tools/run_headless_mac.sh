@@ -112,7 +112,10 @@ BIN="$BUILD/ff7_headless"
 [ -f "$ROOT/game/ff7_en.exe" ] || { echo "error: game/ff7_en.exe missing (see game/README.md)" >&2; exit 1; }
 
 # logs/ (gitignored) lives on the store volume like build/.
-if [ ! -e "$ROOT/logs" ]; then mkdir -p "$FF7_NX_STORE/logs"; ln -s "$FF7_NX_STORE/logs" "$ROOT/logs"; fi
+if [ ! -e "$ROOT/logs" ]; then
+  if [ -n "${FF7_NX_STORE:-}" ]; then mkdir -p "$FF7_NX_STORE/logs"; ln -s "$FF7_NX_STORE/logs" "$ROOT/logs"
+  else mkdir -p "$ROOT/logs"; fi
+fi
 
 if [ "$FFNX" = 1 ]; then
   # the build's sound output must be the null one (cmake/ff7core.cmake FF7_AUDIO_OUT)

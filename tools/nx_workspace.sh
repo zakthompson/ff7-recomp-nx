@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# Nintendo Switch port workspace: big outputs live on the Overflow volume (the system volume is
+# Nintendo Switch port workspace: big outputs live in the store, $FF7_NX_STORE, on a big disk (the system disk may be
 # small), the repo's gitignored dirs are symlinks there, and a Python venv holds the lifter tools
 # (and pyftpdlib, for tests/nx/test_ftp_sync.py; py7zr, for the launcher's .7z test fixtures, M4b-R16).
 # usage: bash tools/nx_workspace.sh        (idempotent)
-#   FF7_NX_STORE  where the big stuff lives (default /Volumes/Overflow/ff7-recomp-nx)
+#   FF7_NX_STORE  where the big stuff lives: no default; from the environment or tools/env.local.sh (copy
+#                 tools/env.local.sh.example), which tools/env.sh reads
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-STORE="${FF7_NX_STORE:-/Volumes/Overflow/ff7-recomp-nx}"
+. "$ROOT/tools/env.sh"
+if [ -z "${FF7_NX_STORE:-}" ]; then
+  echo "error: FF7_NX_STORE is not set: set it in tools/env.local.sh (copy tools/env.local.sh.example) or export it," >&2
+  echo "       naming a folder on a disk with tens of GB free" >&2
+  exit 2
+fi
+STORE="$FF7_NX_STORE"
 
 mkdir -p "$STORE"/{external,build,generated,analysis,game,venv,logs}
 

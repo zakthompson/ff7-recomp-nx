@@ -25,13 +25,21 @@ the console has shown, and why things are as they are.
 ### The workspace and `FF7_NX_STORE`
 
 The big outputs (the cloned dependencies, builds, the lift, logs) live outside the repo, in a folder of your choice,
-named by `FF7_NX_STORE`. `tools/env.sh`, which every script sources, reads it; set it in your environment before
-running anything:
+named by `FF7_NX_STORE`. It has no default. `tools/env.sh`, which every script sources, reads it from the environment
+or from `tools/env.local.sh`: a file of this machine's settings, gitignored (it names your folders and your console's
+address), that `tools/env.sh` sources when present. Make it from the template before running anything:
 
 ```
-export FF7_NX_STORE=<store>          # a folder on a disk with tens of GB free
+cp tools/env.local.sh.example tools/env.local.sh
+# edit it: FF7_NX_STORE=<store> (a folder on a disk with tens of GB free); FF7_INSTALL and FF7NX_CONSOLE as you need
 bash tools/nx_workspace.sh
 ```
+
+A value in the environment wins over the file's (`export FF7_NX_STORE=<store>` works too). The other settings it
+holds: `FF7_INSTALL`, the FF7 Steam install (`nx_check.sh --full` and `tools/nx/builder_e2e.sh` build from it), and
+`FF7NX_CONSOLE`, the console's FTP server as `<console-ip>:<port>` (`tools/nx/ftp.py` and `tools/nx/stage_sd.py
+push` use it when `--host`/`--port` are not given). None of them has a default in the tracked tree; a script that
+needs one says so.
 
 `tools/nx_workspace.sh` (safe to re-run) makes `external/`, `build/`, `generated/`, `analysis/`, `logs/` and
 `game/data` symlinks into the store, and a Python venv at `<store>/venv` with the pinned lifter packages (capstone
@@ -225,7 +233,8 @@ You need a Switch 2 running homebrew, with an FTP server app (such as ftpd) on i
      `logs/crash.txt` (the system's error reports, when there were any);
    - `sdmc:/ff7-recomp-nx/game/FFNx.log` (FFNx writes it in the game folder, not in `logs/`).
 
-   For example: `"$PY" tools/nx/ftp.py --host <console-ip> --port 5000 get /ff7-recomp-nx/logs/nx.log logs/nx.log`.
+   For example: `"$PY" tools/nx/ftp.py --host <console-ip> --port 5000 get /ff7-recomp-nx/logs/nx.log logs/nx.log`
+   (or, with `FF7NX_CONSOLE` set in `tools/env.local.sh`, without `--host` and `--port`).
 4. **Test switches** go in `sdmc:/ff7-recomp-nx/config/env.txt`, one `NAME=value` line each (the launcher keeps lines
    it doesn't own). `docs/NX_NOTES.md` names each one where it is described (`FF7_QUICKMENU=0`,
    `FF7NX_PAD_LAYOUT=xbox`, `FF7NX_120HZ=0`, ...).

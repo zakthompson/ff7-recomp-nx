@@ -278,7 +278,7 @@ The builder confirms each against NX_NOTES before writing, and adds any it finds
 
 - **Q1. History on the flip: accepted as it is.** `nx` keeps its history when the repo goes public:
   - the LAN address (21 commits);
-  - `/Volumes/Overflow` paths (16);
+  - `<store>` paths (16);
   - one home path (1);
   - and Zak's commit email on his commits (fine to be public).
 

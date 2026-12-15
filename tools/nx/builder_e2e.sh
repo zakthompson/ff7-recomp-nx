@@ -20,7 +20,7 @@
 #      ELF check (as build_switch2.sh makes it) runs on the ELF the builder linked, so a player's build is covered too;
 #   5. the staged tree: sd-seed/ff7-recomp-nx/game/FFNx.toml exists, sd/ff7-recomp-nx/game/FFNx.toml doesn't.
 # usage: bash tools/nx/builder_e2e.sh
-#   FF7_INSTALL  the FF7 Steam folder (default /Volumes/Overflow/FINAL FANTASY VII Steam Edition)
+#   FF7_INSTALL  the FF7 Steam folder (no default: the environment or tools/env.local.sh)
 #   the kit: the newest build/kit/kit-switch2-*.zip (bash tools/nx/build_kit.sh)
 #   LLVM_ARCHIVE  optional: an already downloaded LLVM release archive for fetch_llvm.py --archive (else it downloads;
 #                 nothing is fetched when $FF7_NX_STORE/llvm/<version> holds it already)
@@ -29,7 +29,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/tools/env.sh"   # caps (FF7NX_JOBS, background QoS) and $PY
 fail() { echo "[e2e] FAIL: $*" >&2; exit 1; }
-FF7_INSTALL="${FF7_INSTALL:-/Volumes/Overflow/FINAL FANTASY VII Steam Edition}"
+[ -n "${FF7_INSTALL:-}" ] || fail "FF7_INSTALL is not set (the FF7 Steam install: tools/env.local.sh or the environment)"
+[ -n "${FF7_NX_STORE:-}" ] || fail "FF7_NX_STORE is not set (tools/env.local.sh or the environment; the LLVM goes there)"
 [ -d "$FF7_INSTALL" ] || fail "no FF7 install at $FF7_INSTALL (set FF7_INSTALL)"
 KIT="$(ls -t "$ROOT"/build/kit/kit-switch2-*.zip 2>/dev/null | head -n 1 || true)"
 [ -n "$KIT" ] || fail "no kit in build/kit (bash tools/nx/build_kit.sh)"

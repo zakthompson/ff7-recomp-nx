@@ -67,7 +67,7 @@ leftover minors triaged.
   - `taskpolicy -b`, `FF7NX_JOBS=3`, one heavy job at a time, no reviewers alongside builds;
   - `tools/nx_check.sh --full` only for engine changes (Task 10) and at the end;
   - never search `/` or `/Volumes` (find, bfs, grep -r, mdfind): every subagent dispatch carries this line.
-- **Builder output folder:** real builds reuse `--out /Volumes/Overflow/ff7-recomp-nx/build/q-m4b-4-r5`, which keeps
+- **Builder output folder:** real builds reuse `--out <store>/build/q-m4b-4-r5`, which keeps
   the lift cache. A new folder means a fresh lift and compile.
 - **FFNx and borealis changes:** they go through `patches/ffnx/nx-NNNN` and `patches/borealis/nx-NNNN`. Run
   `tools/setup.sh` again after any patch change.
@@ -82,7 +82,7 @@ leftover minors triaged.
    (EXDEV, EPERM, EMLINK, ENOTSUP). Windows gives EINVAL or EACCES. Expect a copy with the note, no traceback.
    Task 7: `test_stage_link_falls_back_on_any_oserror`.
 3. **Paths with spaces, quotes or non-ASCII:**
-   - the source is `C:\Users\José\Steam\steamapps\common\FINAL FANTASY VII`, or the package sits in `Program Files`;
+   - the source is `D:\José\Steam\steamapps\common\FINAL FANTASY VII`, or the package sits in `Program Files`;
    - lld on Windows reads response files with Windows quoting.
 
    Expect the build to work, and the Windows console not to raise `UnicodeEncodeError`. Task 5:
@@ -242,7 +242,7 @@ The source is `docs/superpowers/plans/2026-12-04-nx-m4b-launcher-rulings.md`, "D
   the sorted external undefined symbols.
 
 - [ ] **Step 1: Generate the symbol list.** Run
-  `guest_undefs.py /Volumes/Overflow/ff7-recomp-nx/spike/out-clang/obj --nm <llvm-nm>` and save the output as
+  `guest_undefs.py <store>/spike/out-clang/obj --nm <llvm-nm>` and save the output as
   `guest_undefs.txt`. Expect 44 names: libc and math (`memset`, `memmove`, `sin`, …), `g_*` registers, `recomp_*`,
   `ff7_*`. Fail if any of `exit`, `_exit`, `abort`, `threadCreate`, `threadClose` or `pthread_create` is in it.
 - [ ] **Step 2: Write the failing tests:**
@@ -272,7 +272,7 @@ The source is `docs/superpowers/plans/2026-12-04-nx-m4b-launcher-rulings.md`, "D
     derived file.
   - `--spare-dynamic-tags=0` has no lld equivalent and is dropped. Task 3 checks the DT_ set.
 - [ ] **Step 5: Run them again.** Expect PASS. Then run it for real:
-  `taskpolicy -b $PY -I tools/nx/make_runtime_block.py build/nx-kit /Volumes/Overflow/ff7-recomp-nx/spike/block`.
+  `taskpolicy -b $PY -I tools/nx/make_runtime_block.py build/nx-kit <store>/spike/block`.
   Expect `runtime.o` to be written, and `llvm-nm -u runtime.o` to list only symbols the game objects define (check
   against `llvm-nm --defined-only` of `out-clang/obj`), plus weak undefineds. Record the counts in the report.
 - [ ] **Step 6: Commit** with "kit: the runtime block (ld -r of everything but the game), its final link arguments
@@ -289,10 +289,10 @@ The source is `docs/superpowers/plans/2026-12-04-nx-m4b-launcher-rulings.md`, "D
 - Consumes:
   - Task 1's `read_elf`;
   - Task 2's `out_dir`;
-  - the spike's clang objects (`/Volumes/Overflow/ff7-recomp-nx/spike/out-clang/obj`);
+  - the spike's clang objects (`<store>/spike/out-clang/obj`);
   - kit `v2.0.10-306-ga09cea9`'s `link.args`, in `build/q-m4b-4-r5/.work/kit/`;
   - devkitA64 `g++` for the reference link;
-  - LLVM 23.1.5's `ld.lld` and `llvm-objdump` (`/Volumes/Overflow/ff7-recomp-nx/spike/toolchains/llvm/...`).
+  - LLVM 23.1.5's `ld.lld` and `llvm-objdump` (`<store>/spike/toolchains/llvm/...`).
 - Produces: `compare(ref_elf, ref_map, new_elf, new_map, objs) -> Report`, and the CLI
   `compare_links.py --objs DIR --block DIR --old-kit DIR --ld PATH --objdump PATH --out DIR`. It exits 0 on PASS and
   1 on FAIL.
@@ -324,7 +324,7 @@ The source is `docs/superpowers/plans/2026-12-04-nx-m4b-launcher-rulings.md`, "D
   - **FAIL:**
     1. Fix in Task 2's code if the cause is in the block. Two rounds at most.
     2. If it still fails, rerun with Arm GNU `ld` from the Arm GNU Toolchain 15.2.rel1
-       (`/Volumes/Overflow/ff7-recomp-nx/spike/toolchains/arm-gcc/...`) in place of lld, adding `--rsp-quoting`
+       (`<store>/spike/toolchains/arm-gcc/...`) in place of lld, adding `--rsp-quoting`
        handling as needed. Record the result.
     3. If both fail, **stop. The release holds.** Report BLOCKED to the controller, which takes the report to Zak.
 
@@ -436,7 +436,7 @@ The source is `docs/superpowers/plans/2026-12-04-nx-m4b-launcher-rulings.md`, "D
   - `test_link_refuses_wrapped_guest_ref`: a fake object, built with `elf.py`-compatible bytes from a fixture, with
     an undefined `exit` raises `LinkError` naming `exit`.
   - `test_link_rsp_round_trips_spaces_and_unicode` (Review Focus 3): object paths
-    `C:\Users\José\a b\recomp_0000.o` and `/tmp/a "q"/x.o`. Fake `ld.lld` parses the rsp with POSIX rules and gets
+    `C:\Games\José\a b\recomp_0000.o` and `/tmp/a "q"/x.o`. Fake `ld.lld` parses the rsp with POSIX rules and gets
     them back exactly, and `--rsp-quoting=posix` is in the command.
   - `test_quarantined_clang_message` (Review Focus 4): fake clang exits -9, or raises `PermissionError`. The
     `CompileError` text names `xattr -dr com.apple.quarantine <package folder>` on macOS (monkeypatched
@@ -454,7 +454,7 @@ The source is `docs/superpowers/plans/2026-12-04-nx-m4b-launcher-rulings.md`, "D
   - Update `builder_e2e.sh` to fetch LLVM into `$FF7_NX_STORE/llvm/23.1.5` and pass `--llvm`.
 - [ ] **Step 4: Run them again.** Expect all of `tests/builder` to PASS.
 - [ ] **Step 5: The real build on the Mac.** Run
-  `taskpolicy -b $PY -I builder/ff7nx_build.py --kit build/kit/kit-switch2-<VERSION>.zip --ff7 "<the Steam FF7 folder>" --out /Volumes/Overflow/ff7-recomp-nx/build/q-m4b-4-r5 --llvm $FF7_NX_STORE/llvm/23.1.5`.
+  `taskpolicy -b $PY -I builder/ff7nx_build.py --kit build/kit/kit-switch2-<VERSION>.zip --ff7 "<the Steam FF7 folder>" --out <store>/build/q-m4b-4-r5 --llvm $FF7_NX_STORE/llvm/23.1.5`.
   Expect:
   - the lift is cached;
   - 836 objects are compiled, in about 13 minutes;
@@ -581,7 +581,7 @@ Each fix has a test that fails first, run with `tests/launcher/test_launcher.sh`
 This is controller-run. No implementer is dispatched; the controller does it after Task 10.
 
 - [ ] Run `taskpolicy -b bash tools/nx/build_kit.sh`, then the Task 5 Step 5 build command, into
-  `/Volumes/Overflow/ff7-recomp-nx/build/q-m4b-4-r5`.
+  `<store>/build/q-m4b-4-r5`.
 - [ ] Add "Q-REL-2: the release link on the console" to `docs/NX_CONSOLE_QUEUE.md` under Open:
   - the card's version;
   - Zak's steps, in one session:
@@ -640,10 +640,10 @@ This is controller-run. No implementer is dispatched; the controller does it aft
   - `test_self_test_reports_each_check`, with fake tools.
 - [ ] **Step 2: Run them, implement it, run them again.** Expect PASS.
 - [ ] **Step 3: A frozen build on the Mac.**
-  - Run `pyinstaller builder/ff7nx-builder.spec` (onedir) into `/Volumes/Overflow/ff7-recomp-nx/build/pkg/`, with
+  - Run `pyinstaller builder/ff7nx-builder.spec` (onedir) into `<store>/build/pkg/`, with
     the PyInstaller and pin versions written into the spec's header comment.
   - Place `llvm/` (from `fetch_llvm.py`) and `kit/` beside it, then run `ff7nx-builder --self-test`. Expect all PASS.
-  - Then run one full build with the frozen app into a **new** `--out /Volumes/Overflow/ff7-recomp-nx/build/frozen-e2e`.
+  - Then run one full build with the frozen app into a **new** `--out <store>/build/frozen-e2e`.
     It lifts through `--run-script`, about 7 + 13 minutes, under `taskpolicy -b`. Expect the same `.text` sha256 as
     Task 5 Step 5's ELF.
 - [ ] **Step 4: Commit** with "builder: a frozen app (PyInstaller): the lift in-process, --self-test, the package's
@@ -689,14 +689,14 @@ This is controller-run. No implementer is dispatched; the controller does it aft
   - `test_steam_roots_windows_registry_then_default`, `test_steam_roots_linux_flatpak`.
   - `test_prompt_strips_quotes_from_pasted_path` (Review Focus 3): `"C:\Games\FINAL FANTASY VII" ` with the quotes
     and a trailing space is accepted.
-  - `test_prompt_reasks_bad_ftp_address`: `192.168.1.5` with no port asks again with the example
+  - `test_prompt_reasks_bad_ftp_address`: `192.0.2.5` with no port asks again with the example
     `<console-ip>:5000`.
   - `test_guided_offers_last_settings` (Review Focus 5): with `last.json` present, the first question is "Use the
     same settings as last time?". Yes gives the same argv.
   - `test_sd_copy_keeps_seed_files`, `test_sd_copy_refuses_dest_inside_out`.
 - [ ] **Step 2: Run them, implement it, run them again.** Expect PASS.
 - [ ] **Step 3: Run it for real.** Run the frozen app (Task 12's) with no arguments on the Mac, answering with the
-  Steam folder and `--sd` to a temp folder on Overflow. Expect the files there, laid out as an SD card's root.
+  Steam folder and `--sd` to a temp folder in the store. Expect the files there, laid out as an SD card's root.
 - [ ] **Step 4: Commit** with "builder: a guided start (Steam found, SD folder or FTP, languages) and --sd".
 
 ### Task 14: Packages, notices and CI
@@ -826,7 +826,7 @@ Contents (the layout is the implementer's):
 - [ ] **Step 2: Run them, implement it, run them again.** Expect PASS.
 - [ ] **Step 3: Scrub the tree.**
   - Docs: `<user>`, `<store>` and `<console-ip>`.
-  - Tools: `FF7_NX_STORE` loses its `/Volumes/Overflow` default. It comes from `tools/env.local.sh` or the
+  - Tools: `FF7_NX_STORE` loses its `<store>` default. It comes from `tools/env.local.sh` or the
     environment, and a script that needs it says so.
   - The console address is `FF7NX_CONSOLE`.
   - Zak's own `tools/env.local.sh` is written for him and stays untracked.

@@ -25,9 +25,9 @@ their own plans, written with this plan's findings.
 - Nothing from the game is committed: `game/`, `analysis/`, `generated/`, `external/`, `build*/`
   stay gitignored. No game bytes in tests or fixtures (tests that need the exe read it from
   `game/` and skip when it is missing).
-- Large outputs live on `/Volumes/Overflow/ff7-recomp-nx/`; the repo's `external/`, `build/`,
+- Large outputs live on `<store>/`; the repo's `external/`, `build/`,
   `generated/`, `analysis/`, `game/` are symlinks there.
-- Game install for development: `/Volumes/Overflow/FINAL FANTASY VII Steam Edition/`
+- Game install for development: `<the FF7 Steam install>/`
   (exe: `ff7/resources/ff7_1.02/ff7_en`, data: `ff7/workingdir/data`).
 - Fix the toolkit through `patches/`, never the generated code. pcrecomp changes are new
   patches named `patches/pcrecomp/nx-NNNN-…`, applied after upstream's numbered 0001–0022
@@ -39,7 +39,7 @@ their own plans, written with this plan's findings.
   selected by not defining it.
 - Branch `nx` in `~/repos/ff7-recomp-nx`. Commit messages end with
   `Claude-Session: https://claude.ai/code/session_01HF4uAWuUpRc57zLMxZF2pT`.
-- Switch 2 FTP: `192.168.1.27:1337`. Protocol: Claude uploads and says what to test; Zak runs
+- Switch 2 FTP: `<console-ip>:1337`. Protocol: Claude uploads and says what to test; Zak runs
   it and says when FTP is back up; Claude reads logs.
 
 ## Review Focus
@@ -64,14 +64,14 @@ their own plans, written with this plan's findings.
 
 **Files:**
 - Create: `tools/setup.sh` (bash port of `tools/setup.ps1`: same pins, same patch order, same `ffnx_port.py`/`ffnx_edit_android.py` steps, `python3 -I` instead of `py -I`, `git apply --ignore-whitespace` for FFNx's CRLF files)
-- Create: `tools/nx_workspace.sh` (makes `/Volumes/Overflow/ff7-recomp-nx/{external,build,generated,analysis,game,venv}` and the repo symlinks; creates the venv with `capstone==5.0.7`, `pefile==2024.8.26`, `pytest`)
+- Create: `tools/nx_workspace.sh` (makes `<store>/{external,build,generated,analysis,game,venv}` and the repo symlinks; creates the venv with `capstone==5.0.7`, `pefile==2024.8.26`, `pytest`)
 - Modify: `tools/env.sh` (on Darwin/Linux: no `cygpath`, no `.exe`; `FF7_PREFIX_MAP` without `cygpath -m`; `HOST_CC`/`HOST_CXX` = `clang`/`clang++`; `PY` = the venv's `python3`)
 - Modify: `tools/fetch_deps.sh` (skip the Python-for-Android download when `FF7_NX=1`; use `shasum -a 256` when `sha256sum` is missing)
 
 **Interfaces:**
 - Produces: `source tools/env.sh` exports `PY` (venv python) and `FF7_NX=1` on Darwin; `bash tools/setup.sh` leaves `external/{pcrecomp,FFNx,bx,bimg,bgfx,nfsu2-recompiled}` at their pins with patches applied; `external/deps/*` fetched.
 
-- [ ] **Step 1:** Run `bash tools/nx_workspace.sh`. Expected: `ls -l` shows the five symlinks into `/Volumes/Overflow/ff7-recomp-nx/`, and `"$PY" -c "import capstone, pefile"` exits 0.
+- [ ] **Step 1:** Run `bash tools/nx_workspace.sh`. Expected: `ls -l` shows the five symlinks into `<store>/`, and `"$PY" -c "import capstone, pefile"` exits 0.
 - [ ] **Step 2:** Run `bash tools/setup.sh`. Expected: it prints `applied pcrecomp/0001…0022`, `applied bgfx/0001…0009` and `applied ffnx/0001…0002`; then `ffnx_port.py gptr/casts/calls/overrides` and `ffnx_edit_android.py` exit 0.
 - [ ] **Step 3:** Run `bash tools/setup.sh` a second time. Expected: the same output and exit 0 (idempotent: each repo is reset to its pin first).
 - [ ] **Step 4:** Run `bash tools/fetch_deps.sh`. Expected: it ends with `deps ok`.
@@ -89,7 +89,7 @@ their own plans, written with this plan's findings.
 - Consumes: Task 1's `PY` and `external/pcrecomp`.
 - Produces: `generated/recomp/recomp_{dispatch,variants,extents,funcs}.{c,h}` and `recomp_*.c`, the inputs `cmake/ff7core.cmake` checks for.
 
-- [ ] **Step 1:** Run `bash tools/lift_local.sh "/Volumes/Overflow/FINAL FANTASY VII Steam Edition"`. Expected: `check_inputs.py` prints the `ff7_en.exe sha1`, the lift reports no `lift_failures`, and `ls generated/recomp/recomp_dispatch.c generated/recomp/recomp_variants.c generated/recomp/recomp_extents.c` succeeds.
+- [ ] **Step 1:** Run `bash tools/lift_local.sh "<the FF7 Steam install>"`. Expected: `check_inputs.py` prints the `ff7_en.exe sha1`, the lift reports no `lift_failures`, and `ls generated/recomp/recomp_dispatch.c generated/recomp/recomp_variants.c generated/recomp/recomp_extents.c` succeeds.
 - [ ] **Step 2:** Compile one generated file as a smoke test: `clang -c -O1 -w -fno-strict-aliasing -ffp-contract=off -I external/pcrecomp/runtime/recomp32 -I generated/recomp -include src/host/portable_guest.h generated/recomp/recomp_0000.c -o /tmp/r0.o`. Expected: exit 0.
 - [ ] **Step 3:** Run `git status --short`. Expected: nothing under `game/` or `generated/` is listed (gitignored).
 - [ ] **Step 4:** Commit `tools/lift_local.sh` and any `import_game.py` change with the message "nx: lift the player's exe on macOS/Linux".
@@ -278,7 +278,7 @@ void ff7_audio_out_pause(int on);
 - Create: `tools/nx/ftp.py`:
   - commands `put <local> <remote>`, `get <remote> <local>`, `ls <remote>`, `sync <localdir> <remotedir>`;
   - `sync` skips files whose size and mtime match;
-  - `--host 192.168.1.27 --port 1337` are the defaults; Python `ftplib`, passive mode;
+  - `--host <console-ip> --port 1337` are the defaults; Python `ftplib`, passive mode;
   - the builder reuses it in M4.
 - Test: `tests/nx/test_ftp_sync.py` (`sync` against `pyftpdlib` on localhost: uploads new files, skips unchanged ones, re-uploads changed ones)
 - Create: `tools/nx/memspike/Makefile` (from `~/repos/ounce-devkit/examples/vulkan-clear/Makefile`, `TARGET := ff7nx-memspike`, `APP_TITLE := FF7NX memory probe`)

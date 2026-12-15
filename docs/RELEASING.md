@@ -26,7 +26,8 @@ The kit is built locally on a Mac with devkitPro (it needs the whole engine buil
    `windows-latest`). Until the first `windows-latest` run has passed, those tests have never run on Windows: that
    first run is the real Windows test check, so read its log, not only its status.
 4. **The public-readiness scan:** `tools/release/public_scan.py tree` finds no home path, external-volume path, LAN
-   address or secret in the tracked files; `history` finds no game data or secret.
+   address or secret in the tracked files; `history` finds no game data or secret. The report, and the allow markers
+   in use, are in `docs/release/public-scan.md`.
 
 ## A release candidate
 

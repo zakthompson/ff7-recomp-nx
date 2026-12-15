@@ -164,8 +164,8 @@ def test_cli_lift_deps_missing_exit3(install, kit_dir, llvm_dir, tmp_path, capsy
 
 
 def test_cli_ftp_arg(kit_dir, llvm_dir, install, tmp_path, capsys):
-    a = ff7nx_build.parse_args(args(kit_dir, install, tmp_path, "--ftp", "192.168.1.27:1337"), {})
-    assert a.ftp == ("192.168.1.27", 1337)
+    a = ff7nx_build.parse_args(args(kit_dir, install, tmp_path, "--ftp", "192.0.2.27:1337"), {})
+    assert a.ftp == ("192.0.2.27", 1337)
     assert run(args(kit_dir, install, tmp_path, "--ftp", "hostonly"), llvm_dir) == 64
     assert "HOST:PORT" in lines(capsys)
     assert not (tmp_path / "out").exists()

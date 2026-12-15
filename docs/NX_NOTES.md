@@ -6,7 +6,7 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
 ## Console setup
 
 - **FTP** (2026-12-02, `tools/nx/ftp.py` against the console): the Switch 2 runs an ftpd at
-  `192.168.1.27:1337` that takes an anonymous login. FEAT lists MDTM, MLST
+  `<console-ip>:1337` that takes an anonymous login. FEAT lists MDTM, MLST
   (`Type*;Size*;Modify*;Perm*;UNIX.mode;`), PASV, SIZE, TVFS and UTF8, but not MFMT. It reports
   mtimes in UTC but can't set them, so `ftp.py sync` counts a file as unchanged when its size
   matches and the remote copy is no older than the local one. A missing file gives
@@ -54,8 +54,8 @@ the repo venv's python (`$FF7_NX_STORE/venv/bin/python3`, which `tools/env.sh` s
 `$PY`; a system-python fallback doesn't count) with pytest, and Docker running (the flat-memory
 runs use the `gcc:14` image), cmake and ninja, and `game/ff7_en.exe` (no Android NDK since M4a
 Task 7). `--full` also needs devkitPro at `$DEVKITPRO` (default `/opt/devkitpro`) with devkitA64 and
-libounce, the FF7 Steam install at `$FF7_INSTALL` (default `/Volumes/Overflow/FINAL FANTASY VII Steam
-Edition`; `builder_e2e` builds from it) and the in-tree lift `generated/recomp` (`builder_e2e` compares
+libounce, the FF7 Steam install at `$FF7_INSTALL` (no default: `tools/env.local.sh` or the environment;
+`builder_e2e` builds from it) and the in-tree lift `generated/recomp` (`builder_e2e` compares
 with it; `bash tools/lift_local.sh "$FF7_INSTALL"` makes it).
 
 The scripts are bash: run them as `bash tools/<name>.sh`, not from zsh. `tools/env.sh` can be
@@ -169,7 +169,7 @@ before the zip is written:
 - **Privacy scan** (`strings -a` over all 164 unpacked files, `catalog.json.gz` unpacked too): `/Volumes/` 0,
   `/Users/` 0, `$HOME` (as text and as its value) 0, the user name 0 case-sensitive. One case-insensitive match, in
   `rt/libbimg_decode.a` (`image_decode.o`): the bytes `5a 61 6b 25 38` are aarch64 code across two instructions
-  (the end of a `cneg`, then `strb w1, [x27, x5]`), not text. No build-store (`/Volumes/Overflow`) paths. The mapped
+  (the end of a `cneg`, then `strb w1, [x27, x5]`), not text. No build-store (`<store>`) paths. The mapped
   `ff7recomp/` paths are where the strip puts them (libffnx 30, libbgfx 10, libbx 9, libbimg_decode 3, libbimg 2).
 
 **Console results:**

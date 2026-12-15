@@ -5,6 +5,27 @@
 #
 #   LLVM_DIR          LLVM for Windows (clang.exe), for host tools (default: Program Files\LLVM)
 #   MSBUILD           Visual Studio 2022 MSBuild (default: found with vswhere)
+#
+# The Switch port's machine settings have no defaults in the tracked tree: they come from the environment, or from
+# tools/env.local.sh (gitignored; copy tools/env.local.sh.example), sourced here when present:
+#   FF7_NX_STORE      the folder the big outputs live in (tools/nx_workspace.sh; $PY is its venv's python)
+#   FF7_INSTALL       the FF7 Steam install (nx_check --full, tools/nx/builder_e2e.sh)
+#   FF7NX_CONSOLE     the console's FTP server, HOST:PORT (tools/nx/ftp.py, tools/nx/stage_sd.py push)
+# A value already in the environment wins over the file's. (The file may set the caps, FF7NX_JOBS and the like, too.)
+
+_ff7_local="$(dirname "${BASH_SOURCE[0]:-$0}")/env.local.sh"
+if [ -f "$_ff7_local" ]; then
+  _ff7_keep_store="${FF7_NX_STORE:-}" _ff7_keep_install="${FF7_INSTALL:-}" _ff7_keep_console="${FF7NX_CONSOLE:-}"
+  . "$_ff7_local"
+  [ -n "$_ff7_keep_store" ] && FF7_NX_STORE="$_ff7_keep_store"
+  [ -n "$_ff7_keep_install" ] && FF7_INSTALL="$_ff7_keep_install"
+  [ -n "$_ff7_keep_console" ] && FF7NX_CONSOLE="$_ff7_keep_console"
+  unset _ff7_keep_store _ff7_keep_install _ff7_keep_console
+fi
+unset _ff7_local
+[ -n "${FF7_NX_STORE:-}" ] && export FF7_NX_STORE
+[ -n "${FF7_INSTALL:-}" ] && export FF7_INSTALL
+[ -n "${FF7NX_CONSOLE:-}" ] && export FF7NX_CONSOLE
 
 # Back-burner caps on the Mac (FF7NX_JOBS, FF7NX_FOREGROUND): see tools/caps.sh.
 . "$(dirname "${BASH_SOURCE[0]:-$0}")/caps.sh"
@@ -12,7 +33,6 @@
 # Nintendo Switch port host (macOS): no cygpath, no .exe, system clang, the venv's python.
 case "$(uname -s)" in Darwin) FF7_NX=1 ;; esac
 export FF7_NX="${FF7_NX:-}"
-FF7_NX_STORE="${FF7_NX_STORE:-/Volumes/Overflow/ff7-recomp-nx}"
 
 _ff7_unix() { if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else printf '%s' "$1"; fi; }
 
@@ -21,7 +41,7 @@ HOST_CC="$LLVM_DIR/bin/clang.exe"
 HOST_CXX="$LLVM_DIR/bin/clang++.exe"
 if [ -n "$FF7_NX" ]; then
   HOST_CC="${HOST_CC_OVERRIDE:-clang}"; HOST_CXX="${HOST_CXX_OVERRIDE:-clang++}"
-  PY="$FF7_NX_STORE/venv/bin/python3"; [ -x "$PY" ] || PY="$(command -v python3)"
+  PY="${FF7_NX_STORE:+$FF7_NX_STORE/venv/bin/python3}"; [ -n "$PY" ] && [ -x "$PY" ] || PY="$(command -v python3)"
   export PY
 fi
 

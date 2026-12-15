@@ -32,9 +32,11 @@
 # repo venv's python ($FF7_NX_STORE/venv/bin/python3, as $PY from tools/env.sh; not a system
 # fallback) with pytest, a running Docker (flat-memory runs in
 # gcc:14), cmake + ninja, game/ff7_en.exe. --full also: devkitPro at $DEVKITPRO (default /opt/devkitpro) with
-# devkitA64 and libounce (the Switch builds and the kit), the FF7 Steam install at $FF7_INSTALL (default
-# /Volumes/Overflow/FINAL FANTASY VII Steam Edition; builder_e2e builds from it) and generated/recomp (the in-tree lift
+# devkitA64 and libounce (the Switch builds and the kit), the FF7 Steam install at $FF7_INSTALL (no default: the
+# environment or tools/env.local.sh; builder_e2e builds from it) and generated/recomp (the in-tree lift
 # builder_e2e compares with: bash tools/lift_local.sh "$FF7_INSTALL").
+# FF7_NX_STORE (the store, whose venv is $PY) has no default either: tools/env.local.sh (copy
+# tools/env.local.sh.example) or the environment.
 # Each step's output goes to logs/nx_check-<time>/<step>.log; a failed step prints its tail.
 if [ -z "${BASH_VERSION:-}" ]; then echo "nx_check.sh: run it with bash (bash tools/nx_check.sh)" >&2; exit 2; fi
 set -uo pipefail
@@ -52,7 +54,9 @@ done
 # ---- prerequisites ----
 missing=()
 VENV_PY="${FF7_NX_STORE:-?}/venv/bin/python3"
-if [ "${PY:-}" != "$VENV_PY" ] || [ ! -x "$VENV_PY" ]; then
+if [ -z "${FF7_NX_STORE:-}" ]; then
+  missing+=("FF7_NX_STORE: not set (set it in tools/env.local.sh: copy tools/env.local.sh.example; or export it)")
+elif [ "${PY:-}" != "$VENV_PY" ] || [ ! -x "$VENV_PY" ]; then
   missing+=("python: the repo venv $VENV_PY not found (tools/env.sh set PY=${PY:-<unset>}, a fallback; create the venv)")
 fi
 [ -n "${PY:-}" ] && [ -x "$PY" ] && ! "$PY" -c 'import pytest' 2>/dev/null && missing+=("pytest: not installed in $PY ($PY -m pip install pytest)")
@@ -69,8 +73,9 @@ if [ "$TIER" = full ]; then
   _dkp="${DEVKITPRO:-/opt/devkitpro}"
   [ -x "$_dkp/devkitA64/bin/aarch64-none-elf-gcc" ] && [ -f "$_dkp/libounce/cmake/Switch2.cmake" ] \
     || missing+=("devkitPro: no devkitA64 + libounce at $_dkp (set DEVKITPRO; the Switch builds and the kit need it)")
-  _ff7="${FF7_INSTALL:-/Volumes/Overflow/FINAL FANTASY VII Steam Edition}"
-  [ -d "$_ff7" ] || missing+=("FF7_INSTALL: no FF7 Steam install at $_ff7 (set FF7_INSTALL; builder_e2e builds from it)")
+  _ff7="${FF7_INSTALL:-}"
+  if [ -z "$_ff7" ]; then missing+=("FF7_INSTALL: not set (the FF7 Steam install: tools/env.local.sh or the environment; builder_e2e builds from it)")
+  elif [ ! -d "$_ff7" ]; then missing+=("FF7_INSTALL: no FF7 Steam install at $_ff7 (builder_e2e builds from it)"); fi
   [ -f "$ROOT/generated/recomp/recomp_dispatch.c" ] \
     || missing+=("generated/recomp: no in-tree lift (bash tools/lift_local.sh \"$_ff7\"; builder_e2e compares with it)")
 fi
@@ -81,7 +86,10 @@ if [ ${#missing[@]} -ne 0 ]; then
 fi
 
 # logs/ (gitignored) lives on the store volume like build/ (as tools/run_headless_mac.sh).
-if [ ! -e "$ROOT/logs" ]; then mkdir -p "$FF7_NX_STORE/logs"; ln -s "$FF7_NX_STORE/logs" "$ROOT/logs"; fi
+if [ ! -e "$ROOT/logs" ]; then
+  if [ -n "${FF7_NX_STORE:-}" ]; then mkdir -p "$FF7_NX_STORE/logs"; ln -s "$FF7_NX_STORE/logs" "$ROOT/logs"
+  else mkdir -p "$ROOT/logs"; fi
+fi
 LOGS="$ROOT/logs/nx_check-$(date '+%Y%m%d-%H%M%S')"
 mkdir -p "$LOGS"
 echo "[nx_check] tier $TIER; logs in $LOGS"

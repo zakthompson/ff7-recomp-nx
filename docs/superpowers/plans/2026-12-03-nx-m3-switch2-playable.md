@@ -37,10 +37,10 @@ unverified console behaviour is marked provisional in the ledger until its queue
 §6.4, §6.8, §6.9, §7 (M3) and §8.
 
 **Inputs this plan rests on (read them; don't re-derive them):**
-- `/Volumes/Overflow/ff7-recomp-nx/analysis/m3-map-engine-features.md`: findings F1–F10, the
+- `<store>/analysis/m3-map-engine-features.md`: findings F1–F10, the
   save-state gaps, the mod profile format, the test mods (§6.5), the overlay seam (§5.3), and the
   Mac-testable table (§9).
-- `/Volumes/Overflow/ff7-recomp-nx/analysis/m3-map-platform.md`:
+- `<store>/analysis/m3-map-platform.md`:
   - A: the FFmpeg recipe;
   - B: rumble;
   - C: frame pacing and the 60 FPS pass criterion;
@@ -50,7 +50,7 @@ unverified console behaviour is marked provisional in the ledger until its queue
   - G: the soak design.
 - `docs/NX_NOTES.md` (M2 sections): how the exit path, the thread registry, the logs and the SD
   layout are built.
-- `/Volumes/Overflow/ff7-recomp-nx/archive/sdd-m2/progress.md`: the M2 rulings (R1–R40) and the
+- `<store>/archive/sdd-m2/progress.md`: the M2 rulings (R1–R40) and the
   final review's triage.
 
 ## Global Constraints

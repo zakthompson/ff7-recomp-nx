@@ -9,7 +9,7 @@ Parent spec: `docs/superpowers/specs/2026-12-02-ff7-recomp-nx-design.md`:
 
 This document narrows and settles §6.7 for M4b. Where the two differ, this one wins, and the parent spec gets a one-line note pointing here.
 
-Reference map, read but not changed: `/Volumes/Overflow/ff7-recomp-nx/analysis/m4-map-launcher.md`, called "the map" below.
+Reference map, read but not changed: `<store>/analysis/m4-map-launcher.md`, called "the map" below.
 - Section A is the Android launcher page by page.
 - Section B is catalog to install.
 - Section C is settings to files.

@@ -84,18 +84,18 @@ def test_data_dir_each_platform():
 
 
 def test_prompt_strips_quotes_from_pasted_path(games, tmp_path):
-    p = Player(f'"{GAME}" ', "2", "192.168.1.5:5000", "")
+    p = Player(f'"{GAME}" ', "2", "192.0.2.5:5000", "")
     argv = run(p, tmp_path)
     assert argv[argv.index("--ff7") + 1] == GAME
     assert len(p.prompts) == 4 and not p.answers   # accepted at once: the FF7 folder asked once
     # single quotes (PowerShell's drag and drop: & 'path') too
-    p = Player(f"& '{GAME}'", "2", "192.168.1.5:5000", "")
+    p = Player(f"& '{GAME}'", "2", "192.0.2.5:5000", "")
     argv = run(p, tmp_path)
     assert argv[argv.index("--ff7") + 1] == GAME
 
 
 def test_prompt_reasks_a_folder_that_is_not_ff7(games, tmp_path):
-    p = Player(r"C:\Games\Something Else", GAME, "2", "192.168.1.5:5000", "")
+    p = Player(r"C:\Games\Something Else", GAME, "2", "192.0.2.5:5000", "")
     argv = run(p, tmp_path)
     assert argv[argv.index("--ff7") + 1] == GAME
     assert any("No ff7_en game file" in s for s in p.said)
@@ -103,12 +103,12 @@ def test_prompt_reasks_a_folder_that_is_not_ff7(games, tmp_path):
 
 def test_prompt_reasks_bad_ftp_address(games, tmp_path):
     games["found"] = [GAME]
-    p = Player("1", "2", "192.168.1.5", "192.168.1.5:5000", "")
+    p = Player("1", "2", "192.0.2.5", "192.0.2.5:5000", "")
     argv = run(p, tmp_path)
-    assert argv[argv.index("--ftp") + 1] == "192.168.1.5:5000"
+    assert argv[argv.index("--ftp") + 1] == "192.0.2.5:5000"
     ftp_prompts = [q for q in p.prompts if "<console-ip>:5000" in q]
     assert len(ftp_prompts) == 2, p.prompts
-    i = p.said.index(next(s for s in p.said if "192.168.1.5" in s))
+    i = p.said.index(next(s for s in p.said if "192.0.2.5" in s))
     assert "<console-ip>:5000" in p.said[i]
 
 
@@ -116,7 +116,7 @@ def test_guided_found_games_numbered(games, tmp_path):
     other = r"D:\SteamLibrary\steamapps\common\FINAL FANTASY VII"
     games["found"] = [GAME, other]
     games["ok"].add(other)
-    p = Player("2", "2", "192.168.1.5:5000", "")
+    p = Player("2", "2", "192.0.2.5:5000", "")
     argv = run(p, tmp_path)
     assert argv[argv.index("--ff7") + 1] == other
     assert f"  1: {GAME}" in p.said and f"  2: {other}" in p.said
@@ -124,7 +124,7 @@ def test_guided_found_games_numbered(games, tmp_path):
     assert games["roots"][-1].endswith("Steam")
     # one game found: Enter picks it (n: not last time's settings)
     games["found"] = [GAME]
-    argv = run(Player("n", "", "2", "192.168.1.5:5000", ""), tmp_path)
+    argv = run(Player("n", "", "2", "192.0.2.5:5000", ""), tmp_path)
     assert argv[argv.index("--ff7") + 1] == GAME
 
 
@@ -161,10 +161,10 @@ def test_guided_offers_last_settings(games, tmp_path):
     assert run(p, tmp_path) == first
 
     # no: the questions again
-    p = Player("n", GAME, "2", "192.168.1.5:5000", "")
+    p = Player("n", GAME, "2", "192.0.2.5:5000", "")
     argv = run(p, tmp_path)
     assert "--ftp" in argv and "--sd" not in argv
-    assert last_json(tmp_path)["ftp"] == "192.168.1.5:5000"
+    assert last_json(tmp_path)["ftp"] == "192.0.2.5:5000"
 
 
 def test_guided_last_settings_sd_folder_gone(games, tmp_path):
@@ -184,7 +184,7 @@ def test_guided_corrupt_last_json_asks_again(games, tmp_path):
     os.makedirs(ddir(tmp_path))
     with open(os.path.join(ddir(tmp_path), "last.json"), "w") as f:
         f.write("{not json")
-    p = Player(GAME, "2", "192.168.1.5:5000", "")
+    p = Player(GAME, "2", "192.0.2.5:5000", "")
     run(p, tmp_path)
     assert not p.prompts[0].startswith("Use the same settings")
 
@@ -262,7 +262,7 @@ def test_main_guided_stopped_still_waits_on_windows(interactive, monkeypatch, ca
 def test_guided_last_settings_ff7_folder_moved(games, tmp_path):
     """Steam's "Move install folder": last time's FF7 folder fails the check, so it is asked again (and saved)."""
     moved = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY VII"
-    run(Player(GAME, "2", "192.168.1.5:5000", ""), tmp_path)
+    run(Player(GAME, "2", "192.0.2.5:5000", ""), tmp_path)
     games["ok"] = {moved}
     p = Player("", moved)
     argv = run(p, tmp_path)
@@ -273,7 +273,7 @@ def test_guided_last_settings_ff7_folder_moved(games, tmp_path):
 
 
 def test_guided_same_settings_skips_the_first_build_note(games, tmp_path):
-    run(Player(GAME, "2", "192.168.1.5:5000", ""), tmp_path)
+    run(Player(GAME, "2", "192.0.2.5:5000", ""), tmp_path)
     p = Player("")
     run(p, tmp_path)
     assert "about 20 minutes" not in p.text()
@@ -337,9 +337,9 @@ def test_guided_build_words_are_for_players(install, tmp_path, monkeypatch, caps
 
 
 def test_parse_target_spaces():
-    assert ftp.parse_target(" 192.168.1.5:5000 ") == ("192.168.1.5", 5000)
-    assert ftp.parse_target("192.168.1.5 :5000") == ("192.168.1.5", 5000)   # the host keeps no trailing space
-    assert ftp.parse_target("192.168.1.5 : 5000") == ("192.168.1.5", 5000)
-    for bad in ("192.168 .1.5:5000", "192.168.1.5", ":5000", "192.168.1.5:", "192.168.1.5:0", "192.168.1.5:5 000"):
+    assert ftp.parse_target(" 192.0.2.5:5000 ") == ("192.0.2.5", 5000)
+    assert ftp.parse_target("192.0.2.5 :5000") == ("192.0.2.5", 5000)   # the host keeps no trailing space
+    assert ftp.parse_target("192.0.2.5 : 5000") == ("192.0.2.5", 5000)
+    for bad in ("192.0 .2.5:5000", "192.0.2.5", ":5000", "192.0.2.5:", "192.0.2.5:0", "192.0.2.5:5 000"):
         with pytest.raises(ValueError):
             ftp.parse_target(bad)

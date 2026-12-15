@@ -238,7 +238,7 @@ def test_gate_passes_clean_block_kit(tmp_path):
 
 
 @pytest.mark.parametrize("text,needle", [("-specs=@DEVKITPRO@/libounce/switch.specs", "@DEVKITPRO@"),
-                                         ("-L/Volumes/Overflow/x/lib", "/Volumes/")])
+                                         ("-L/Volumes/Store/x/lib", "/Volumes/")])   # public-scan: allow
 def test_gate_refuses_devkitpro_token(tmp_path, text, needle):
     """The @DEVKITPRO@ token (a format-2 kit needs no devkitPro) and /Volumes/ (a macOS disk) in any file."""
     kit = block_kit(tmp_path)

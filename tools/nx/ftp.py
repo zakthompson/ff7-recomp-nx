@@ -15,6 +15,8 @@ what the server can do, and is said once per run on stderr:
     file is unchanged when the remote copy is no older than the local one.
   - neither: size only.
 Passive mode, binary transfers; the default login is anonymous. Any failure exits nonzero.
+The console: --host/--port, else FF7NX_CONSOLE (HOST:PORT; the environment, or tools/env.local.sh: see
+tools/nx/nx_console.py). There is no default host.
 The code is builder/ff7nx/ftp.py (shared with the builder); this is its command line.
 """
 import argparse
@@ -24,8 +26,9 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DEFAULT_HOST = "192.168.1.27"   # the developer's Switch 2; the builder (builder/ff7nx/ftp.py) has no default host
 sys.path.insert(0, os.path.join(ROOT, "builder"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import nx_console  # noqa: E402
 from ff7nx.ftp import (DEFAULT_PORT, Conn, FtpToolError, SyncReport, _abs, connect, mv, push,  # noqa: E402,F401
                        sync)
 
@@ -46,8 +49,8 @@ def ls(conn, remote):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--host", default=DEFAULT_HOST)
-    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--host", help="the console (default: FF7NX_CONSOLE's host)")
+    ap.add_argument("--port", type=int, help=f"its FTP port (default: FF7NX_CONSOLE's, else {DEFAULT_PORT})")
     ap.add_argument("--user", default="anonymous")
     ap.add_argument("--password", default="")
     ap.add_argument("--timeout", type=float, default=30.0)
@@ -57,7 +60,7 @@ def main(argv=None):
     p = sub.add_parser("ls"); p.add_argument("remote")
     p = sub.add_parser("mv"); p.add_argument("src"); p.add_argument("dst")
     p = sub.add_parser("sync"); p.add_argument("localdir"); p.add_argument("remotedir")
-    a = ap.parse_args(argv)
+    a = nx_console.resolve(ap, ap.parse_args(argv), DEFAULT_PORT)
     try:
         with connect(a.host, a.port, a.user, a.password, a.timeout) as conn:
             if a.cmd == "put":

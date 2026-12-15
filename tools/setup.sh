@@ -79,8 +79,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXT="$ROOT/external"
 mkdir -p "$EXT"
 if [ -z "${PY:-}" ]; then
-  if [ -x "${FF7_NX_STORE:-/Volumes/Overflow/ff7-recomp-nx}/venv/bin/python3" ]; then
-    PY="${FF7_NX_STORE:-/Volumes/Overflow/ff7-recomp-nx}/venv/bin/python3"
+  # the store's venv (FF7_NX_STORE: the environment, or tools/env.local.sh), else the system python
+  [ -z "${FF7_NX_STORE:-}" ] && [ -f "$ROOT/tools/env.local.sh" ] && FF7_NX_STORE="$(. "$ROOT/tools/env.local.sh"; printf '%s' "${FF7_NX_STORE:-}")"
+  if [ -n "${FF7_NX_STORE:-}" ] && [ -x "$FF7_NX_STORE/venv/bin/python3" ]; then
+    PY="$FF7_NX_STORE/venv/bin/python3"
   else PY="$(command -v python3 || command -v py)"; fi
 fi
 

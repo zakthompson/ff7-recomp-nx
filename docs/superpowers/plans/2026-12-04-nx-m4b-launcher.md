@@ -46,7 +46,7 @@ All of this from a clean SD card on Switch 2, in two console rounds.
   model), §6.7 (the launcher) and §7's M4b row.
 
 **Inputs this plan rests on (read them; don't re-derive them):**
-- **"LM":** the launcher map, `/Volumes/Overflow/ff7-recomp-nx/analysis/m4-map-launcher.md`:
+- **"LM":** the launcher map, `<store>/analysis/m4-map-launcher.md`:
   - A: the Android pages;
   - B: catalog to install (B.5: un7z's `mmap`);
   - C: settings to files;
@@ -116,7 +116,7 @@ These are copied from design §5, plus the M4a constraints that still bind.
   - the log lines Claude reads.
 
   Code that rests on an unpassed check carries `// PROVISIONAL until Q-M4b-N` until it passes. Nothing
-  goes over FTP unless FTP is known to be up (Switch 2 at `192.168.1.27:1337`).
+  goes over FTP unless FTP is known to be up (Switch 2 at `<console-ip>:1337`).
 - **SD layout (M3-R1) is unchanged.** M4b adds only the folders in M4b-R7.
 - **Static link only.** Never link `dl` or `pthread` explicitly on NX.
 - **Keep the Java names:** `ModCatalog`, `ModDownloader`, `DownloadQueue`, `ModLibrary`,
@@ -1768,7 +1768,7 @@ std::string link_kind_message(const CatalogMod &m);   // "" when some link resol
 **Interfaces:** none new. A launcher port that changes a signature of Tasks 3-16 updates that task's
 tests in the same commit.
 
-- [ ] **Step 1:** `git -C /Volumes/Data/Users/zak/repos/ff7-recomp-nx fetch upstream`, then
+- [ ] **Step 1:** `git -C <repo> fetch upstream`, then
   `git log --oneline 5e7234a..upstream/main`. Classify each commit by `UPSTREAM_SYNC.md`'s classes. When
   the range is empty, record "reviewed to `<head>`: no new commits", commit, and skip to Step 5.
 - [ ] **Step 2: Launcher items** (changes to `android/app/src/main/java/**`, `src/android/ff7_launcher_jni.cpp`,
@@ -1818,7 +1818,7 @@ tests in the same commit.
     2. Copy one of Zak's own PC saves from `/ff7-recomp-nx.m4a/game/save/` to `/ff7-import/` on the
        card, for the import row.
     3. Run, on the Mac,
-       `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<V>.zip --ff7 "/Volumes/Overflow/FINAL FANTASY VII Steam Edition" --out build/m4b-exit --ftp 192.168.1.27:1337`.
+       `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<V>.zip --ff7 "<the FF7 Steam install>" --out build/m4b-exit --ftp "$FF7NX_CONSOLE"`.
        Expected: exit 0. There is no `config/launcher.json` on the card (a first run).
   - **env.txt:** as the builder staged it.
   - **Zak's steps, the exit test (design §7):**

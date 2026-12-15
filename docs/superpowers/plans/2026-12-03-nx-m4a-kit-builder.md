@@ -37,7 +37,7 @@ M4b (the borealis launcher) then only replaces the stub.
 - §7 (rows M4a and M4b), §9 risk 5.
 
 **Inputs this plan rests on (read them; don't re-derive them):**
-- `/Volumes/Overflow/ff7-recomp-nx/analysis/m4-map-builder-platform.md` ("BM"):
+- `<store>/analysis/m4-map-builder-platform.md` ("BM"):
   - A: builder steps, times and savings;
   - B: kit split and legal check;
   - C: entry, next-load, exit;
@@ -45,7 +45,7 @@ M4b (the borealis launcher) then only replaces the stub.
   - E: upstream;
   - F: Android inventory;
   - G: risks.
-- `/Volumes/Overflow/ff7-recomp-nx/analysis/m4-map-launcher.md` ("LM"): B.6 (`7thHeaven.var`),
+- `<store>/analysis/m4-map-launcher.md` ("LM"): B.6 (`7thHeaven.var`),
   C.1 (the `FFNx.template.toml` gap), D.8 (curl and TLS facts).
 - `docs/NX_NOTES.md` "M3" (its open list) and `docs/UPSTREAM_SYNC.md` (procedure and classes).
 - The M3 plan `docs/superpowers/plans/2026-12-03-nx-m3-switch2-playable.md`: the conventions
@@ -803,7 +803,7 @@ Classification (the executor records it in UPSTREAM_SYNC as one row per class):
   - `test_missing_devkitpro_message`.
 - [ ] **Step 2:** Run `"$PY" -m pytest -q tests/builder`. Expected: FAIL.
 - [ ] **Step 3:** Implement. **Step 4:** run them with
-  `FF7_INSTALL="/Volumes/Overflow/FINAL FANTASY VII Steam Edition"`. Expected: PASS. Run
+  `FF7_INSTALL="<the FF7 Steam install>"`. Expected: PASS. Run
   `git status --short builder/`. Expected: the new files are listed, not ignored (Task 6's
   `.gitignore` line).
 - [ ] **Step 5:** Run `nx_check --fast`, then commit with the message "builder: FF7 folder check (Steam 1.02 only, diagnoses text-mode and 2013 copies) and toolchain check".
@@ -969,7 +969,7 @@ Classification (the executor records it in UPSTREAM_SYNC as one row per class):
       outside it);
     - `test_toolchain_mismatch_refused_before_compile`: a kit `gcc` of `99.0` gives exit 3 and
       no `obj/` folder;
-    - `test_cli_ftp_arg`: `192.168.1.27:1337` is parsed, and `hostonly` gives exit 64;
+    - `test_cli_ftp_arg`: `192.0.2.27:1337` is parsed, and `hostonly` gives exit 64;
     - `test_cli_exit_codes`, one case each, with `fakecc.py` as the toolchain:
       - 0: a fake kit and fake install build through to staging (no `--ftp`);
       - 1: a lifted source containing `#error` fails the compile;
@@ -979,7 +979,7 @@ Classification (the executor records it in UPSTREAM_SYNC as one row per class):
 - [ ] **Step 2:** Run `"$PY" -m pytest -q tests/builder`. Expected: the new tests FAIL.
 - [ ] **Step 3:** Implement. **Step 4:** run them. Expected: PASS.
 - [ ] **Step 5:** Write `tools/nx/builder_e2e.sh`. It sources `tools/env.sh`, takes the install
-  from `FF7_INSTALL` (default `/Volumes/Overflow/FINAL FANTASY VII Steam Edition`) and the
+  from `FF7_INSTALL` (default `<the FF7 Steam install>`) and the
   newest `build/kit/*.zip`, and works in `build/builder-e2e/`. It fails on the first unmet
   expectation:
   1. **Run 1.** Exit 0; `lift: done`; `compile: 836 compiled, 0 reused`, where the count equals
@@ -1038,7 +1038,7 @@ Classification (the executor records it in UPSTREAM_SYNC as one row per class):
      and `/switch/ff7-recomp-nx` to `/ff7-recomp-nx.m3/switch-nro` (out of `/switch`, so hbmenu
      doesn't list the old NRO). The card is clean and M3's saves are kept.
   2. **Run 1.** Claude runs, on the Mac:
-     `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<V>.zip --ff7 "/Volumes/Overflow/FINAL FANTASY VII Steam Edition" --out build/m4a-exit --ftp 192.168.1.27:1337`.
+     `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<V>.zip --ff7 "<the FF7 Steam install>" --out build/m4a-exit --ftp "$FF7NX_CONSOLE"`.
      Expected: exit 0, and `ftp: … 0 seed files kept`.
   3. **Zak plays:**
      - start from hbmenu: the stub shows the kit's version;

@@ -36,9 +36,9 @@ depends on it.
 §3, §6.2–6.4, §6.8 (frame pacing), §6.9, §7 M2 and §9.1–9.2.
 
 **Inputs this plan rests on (read them; don't re-derive them):**
-- `/Volumes/Overflow/ff7-recomp-nx/analysis/m2-map-android-ffnx.md`: the Android run path, the FFNx
+- `<store>/analysis/m2-map-android-ffnx.md`: the Android run path, the FFNx
   build, the cast census and its ranked blockers B1–B8, and the title-screen data list.
-- `/Volumes/Overflow/ff7-recomp-nx/analysis/m2-map-switch2-platform.md`: the libounce and OunceVK
+- `<store>/analysis/m2-map-switch2-platform.md`: the libounce and OunceVK
   facts, the bgfx gaps, the audren sequence and the crash-capture approach.
 - `docs/NX_NOTES.md`: the memspike findings and ruling R20.
 
@@ -46,7 +46,7 @@ depends on it.
 
 - Everything in the M0–M1 plan's Global Constraints still holds:
   - nothing from the game is committed;
-  - Overflow symlinks;
+  - store symlinks;
   - toolkit fixes go through `patches/`;
   - stay cherry-pickable;
   - toggles and logging, no silent fallbacks;
@@ -73,7 +73,7 @@ depends on it.
   - siblings: `mods/`, `save/`, `logs/`, `config/`
   - logs: `sdmc:/ff7-recomp-nx/logs/` holds `ff7.log`, `FFNx.log` (cwd-relative, as upstream),
     `nx.log`, `crash.txt` and the marker `running`.
-- **Switch 2 FTP:** `192.168.1.27:1337` via `tools/nx/ftp.py`. Each console round trip is costly:
+- **Switch 2 FTP:** `<console-ip>:1337` via `tools/nx/ftp.py`. Each console round trip is costly:
   - every console build logs generously and flushes and fsyncs every line;
   - each launch checks everything it safely can;
   - the plan says exactly what Zak should do and look at.
@@ -842,7 +842,7 @@ guest window, Vulkan, the pad, audio, display changes, focus and the launch chec
 - [ ] **Step 2:** Implement `stage_sd.py` and `nx_files.c`. Expected: the tests pass.
 - [ ] **Step 3:** Run `bash tools/nx/build_switch2.sh --game`. Expected: the NRO exists. Record
   `.text`, `.bss`, the NRO size and the link time in the commit message.
-- [ ] **Step 4:** Run `"$PY" tools/nx/stage_sd.py stage "/Volumes/Overflow/FINAL FANTASY VII Steam Edition" build/nx-stage`.
+- [ ] **Step 4:** Run `"$PY" tools/nx/stage_sd.py stage "<the FF7 Steam install>" build/nx-stage`.
   Expected: `build/nx-stage/sd/ff7-recomp-nx/game/...` is about 2.9 GB.
 - [ ] **Step 5:** Run `nx_check --full`. Commit with the message "nx: game NRO and SD staging".
 
