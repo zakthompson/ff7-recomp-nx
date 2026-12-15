@@ -28,6 +28,56 @@ known issue left for later. Q-M4b-4 passed on run 6 (2026-12-14): runs 1-6 ran o
 (their entries and results are under "Closed and superseded"). What stays open is Q-M4b-1 (deferred indefinitely, 2026-12-14) and Q-M4b-2, which wait for a repeat,
 and M4b-R21's known issue (HOME, then the next NRO load).
 
+### Q-REL-2: the release link on the console
+
+Status: open (queued 2026-12-15). One session on the release build: the clang-compiled, ld.lld-linked NRO the player's
+builder makes (kit format 2, LLVM 23.1.5), with Tasks 8-10's fixes in it. It does not block the remaining release
+work. A failure is debugged before the release (Task 17), and the release waits for it.
+
+- **Build:** the kit `build/kit/kit-switch2-0.0.0-g5334e5c.zip`, built by `bash tools/nx/build_kit.sh` from the clean tree at `5334e5c`. Home
+  shows `0.0.0-g5334e5c`. The NRO is from `builder/ff7nx_build.py --llvm .../llvm/23.1.5` into `build/q-m4b-4-r5` (.text
+  sha256 `0f692e8cc99d5716…`).
+- **Card (Claude, before Zak; FTP up):**
+  - Keep the card as it is.
+  - Move any `logs/crash.txt` aside.
+  - Push with `ff7nx_build.py ... --out /Volumes/Overflow/ff7-recomp-nx/build/q-m4b-4-r5 --push-only --ftp 192.168.1.27:1337`.
+  - Expected: exit 0, and `config/launcher.json` and `config/env.txt` unchanged.
+- **Zak's steps (one session):**
+  1. **Launcher, Play, Quit to launcher.** Start the launcher and press Play straight away, while the menu sounds are
+     still loading (U5).
+     - Play shows "One moment…" under it, then starts on its own.
+     - Play a minute, then the quick menu → Quit to launcher.
+  2. **Play's wait gives way (U5).** On the launcher that comes back, press Play straight away again. While "One moment…" shows,
+     switch to another tab.
+     - The game must not start once you have left Home.
+     - Go back to Home and press Play: it starts.
+  3. **Quit to hbmenu** from the game's quick menu. Then start the launcher again and **Quit to hbmenu from the
+     launcher** too (so both exits are covered).
+  4. **HOME → Close** from the game (start it once more from hbmenu → launcher → Play).
+  5. **A battle and a save:** one battle, then save at a save point. Restart, Continue, and check that the save loads.
+  6. **One mod install** from the Mods tab. Check the toast's count (U2): it counts only mods newly added, so pressing
+     Install again on the same mod adds none and shows no toast.
+  7. **120 FPS at 1× and 8×** (Settings, then Play): the field and one battle at each.
+  8. **The visible fixes:**
+     - Settings shows the stored aspect and speed as Play uses them (U1).
+     - The Save states page's "In game:" line names − (Minus), not Select (U6).
+     - **E1:** in the field, press L3 ("Waiting for shortcut input.."), then at once −+L to save a state. The save
+       message stays up for its usual time and is not wiped when the shortcut window ends, about 1.5 s after L3.
+     - If the launcher ever says Play was refused, note it (L7: don't try to make it happen).
+  9. Finish with Quit to hbmenu.
+- **What Claude reads (nx.log, the new lines; `logs/crash.txt`):**
+  - Every start says `previous run exited cleanly`.
+  - `launcher: UI up (kit 0.0.0-g5334e5c)`.
+  - Clean exits: `all ... thread(s) made have ended` and `exit (logs closed, marker removed)`.
+  - No new `logs/crash.txt`. If there is one, check that its reports are ours first (E2: `nx: error report k/N` lines,
+    ProgramId).
+  - U5: `the menu sounds' load has ended: Play goes ...`, and no Play start after a tab switch.
+  - L7, only if a refusal happened: `nx: launcher: Play refused: sockets <action> (...)`, then `the downloads carry on`
+    or `the network stays closed`, then a clean exit.
+  - E1 has no log line; Zak's report decides it.
+  - 120 FPS frame windows at 1× and 8×, compared with Q-REL-1's clang line: 600 frames per 5 s at 1×, p50 ~12.2 ms at
+    the top speed.
+
 ### Q-REL-1: which compiler the release builder ships (Arm GCC or clang against today's devkitA64 GCC)
 
 Status: **done** (2026-12-14, Zak: "All three seemed to work well and with comparable performance"). Results from
