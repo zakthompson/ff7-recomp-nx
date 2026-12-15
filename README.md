@@ -85,7 +85,8 @@ It then shows the command it runs (`Starting: ...`), builds, and ends with what 
 - or "The build stopped: the lines above say why. Fix that, then start the builder again: your answers are kept.",
   with where the whole log is.
 
-On Windows, the window then waits for Enter before it closes. Ctrl-C stops a build ("Stopped.").
+On Windows, the window then waits for Enter before it closes. Ctrl-C stops a build ("Stopped."). While the files go to
+the card, a line every few seconds says how many have gone so far; `builder.log` lists every file.
 
 The answers are saved, so the next run first shows them and asks "Use the same settings as last time?" (Enter: yes).
 If the game folder or the SD card's folder is no longer there, it asks for that one again.
@@ -159,7 +160,7 @@ ff7nx-builder --self-test
 - `--version`: the builder's version.
 
 Exit codes: 0 done; 1 a build step failed (or a self-test check did); 2 the FF7 folder was refused; 3 the kit or the
-compiler was refused; 64 a usage error; 130 the guided start's build was stopped with Ctrl-C. Every step logs a
+compiler was refused; 64 a usage error; 130 the build was stopped with Ctrl-C ("Stopped."). Every step logs a
 `[builder] <step>: ...` line, kept in `<out>/builder.log` too.
 
 ## Controls

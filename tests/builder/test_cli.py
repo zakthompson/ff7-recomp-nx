@@ -409,3 +409,22 @@ def test_log_survives_cp1252_console(tmp_path, monkeypatch):
     console.flush()
     assert raw.getvalue().startswith(b"[builder] Jos\xe9 ")
     assert "José → …" in (tmp_path / "builder.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("where", ["lift", "compile"])
+def test_cli_ctrl_c_says_stopped(where, install, kit_dir, llvm_dir, tmp_path, capsys, monkeypatch):
+    """A command-line build stopped with Ctrl-C ends as the guided start's does: "Stopped.", exit 130, no traceback;
+    builder.log says it was stopped."""
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ff7nx_build.lift if where == "lift" else ff7nx_build.guest,
+                        "ensure_lift" if where == "lift" else "compile_guest", interrupted)
+    try:
+        code = run(args(kit_dir, install, tmp_path), llvm_dir)
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl-C escaped main: Python's traceback would show")
+    assert code == ff7nx_build.EXIT_STOPPED == 130
+    out = capsys.readouterr()
+    assert out.out.splitlines()[-1] == "Stopped." and "Traceback" not in out.out + out.err
+    assert f"[builder] {where}: stopped (Ctrl-C)" in (tmp_path / "out" / "builder.log").read_text()

@@ -97,7 +97,9 @@ def test_copy_said_once_when_linking_fails(src, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(os, "link", nolink)
     out = go(src, tmp_path)
     assert (out / "sd" / "ff7-recomp-nx" / "game" / "ff7_en.exe").read_bytes() == FAKE_EXE
-    assert capsys.readouterr().out.count("stage: copying (the install is on another volume)") == 1
+    out = capsys.readouterr().out
+    assert out.count("stage: copying (the files can't be linked there)") == 1
+    assert "another volume" not in out   # the reason is not always another volume (EACCES, EINVAL, FAT/exFAT)
 
 
 @pytest.mark.parametrize("test_mods", [False, True])
@@ -181,4 +183,6 @@ def test_stage_link_falls_back_on_any_oserror(src, tmp_path, monkeypatch, capsys
     monkeypatch.setattr(os, "link", nolink)
     out = go(src, tmp_path)
     assert (out / "sd" / "ff7-recomp-nx" / "game" / "ff7_en.exe").read_bytes() == FAKE_EXE
-    assert capsys.readouterr().out.count("stage: copying (the install is on another volume)") == 1
+    out = capsys.readouterr().out
+    assert out.count("stage: copying (the files can't be linked there)") == 1
+    assert "another volume" not in out   # the reason is not always another volume (EACCES, EINVAL, FAT/exFAT)

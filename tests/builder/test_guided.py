@@ -2,6 +2,7 @@
 import json
 import ntpath
 import os
+import re
 import sys
 
 import pytest
@@ -314,7 +315,9 @@ def test_drive_root():
 
 def test_guided_build_words_are_for_players(install, tmp_path, monkeypatch, capsys):
     """The whole guided start in a frozen package (its kit zip and LLVM beside the app): neither the questions nor the
-    build's lines point at --kit, the repo, tools/ or pip. Runs the sh-script fake LLVM (Windows: Task 14's shims)."""
+    build's lines point at --kit, the repo, tools/, pip, --guest-debug or the lift's scripts (run_lift.py and the
+    others: its steps are named in words), and the copy to the card shows no line per file (builder.log has them).
+    Runs the sh-script fake LLVM (Windows: Task 14's shims)."""
     app = tmp_path / "app"
     zk = kitzip(make_fake_kit(tmp_path), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
     make_fake_llvm(app)
@@ -332,8 +335,49 @@ def test_guided_build_words_are_for_players(install, tmp_path, monkeypatch, caps
     text = out.out + out.err
     assert f"[builder] kit: the bundled kit {zk}" in text and "All done." in text
     assert (card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").is_file()
-    for dev in ("--kit", "tools/", "pip install", "repo", "Traceback"):
+    for dev in ("--kit", "tools/", "pip install", "repo", "Traceback", "--guest-debug", "-g", ".py"):
         assert dev not in text, dev
+    assert "[builder] lift: step 1 of 3: " in text and "[builder] compile: " in text
+    log = (tmp_path / "xdg" / "ff7-recomp-nx" / "out" / "builder.log").read_text(encoding="utf-8")
+    assert "[builder] sd: put /switch/ff7-recomp-nx/ff7-recomp-nx.nro (" in log   # every file in the log
+    assert "sd: put " not in text and re.search(r"^\[builder\] sd: \d+ copied, ", out.out, re.M)   # not on screen
+
+
+def test_guided_push_shows_progress_not_each_file(tmp_path, capsys):
+    """The guided start's push or copy: a file's line ("put ...", "kept ...") goes to builder.log only; the screen
+    gets a progress line every PROGRESS_SECONDS (files and MB so far) and every other line as it is."""
+    now = [100.0]
+    log = ff7nx_build.Log()
+    log.open(str(tmp_path / "builder.log"))
+    log.progress = ff7nx_build.PushProgress("sd", clock=lambda: now[0])
+    assert ff7nx_build.PROGRESS_SECONDS == 5
+    for i in range(12):
+        now[0] = 100.0 + i
+        log(f"sd: put /ff7-recomp-nx/game/data/f{i} (1048576 bytes)")
+    log("sd: kept /ff7-recomp-nx/boosters.txt (seed-only: already on the card)")
+    log("sd: sync /out/sd -> /: 12 uploaded, 0 unchanged")
+    log.progress = None
+    log("sd: put /after (1 bytes)")   # the command line's way: shown
+    log.close()
+    shown = capsys.readouterr().out.splitlines()
+    assert shown == ["[builder] sd: 6 files copied so far (6.0 MB)",
+                     "[builder] sd: 11 files copied so far (11.0 MB)",
+                     "[builder] sd: sync /out/sd -> /: 12 uploaded, 0 unchanged",
+                     "[builder] sd: put /after (1 bytes)"]
+    kept = (tmp_path / "builder.log").read_text().splitlines()
+    assert len([x for x in kept if x.startswith("[builder] sd: put ")]) == 13
+    assert "[builder] sd: kept /ff7-recomp-nx/boosters.txt (seed-only: already on the card)" in kept
+    assert not [x for x in kept if "so far" in x]   # builder.log reads as the command line's
+
+
+def test_guided_ftp_progress_words(tmp_path, capsys):
+    now = [0.0]
+    p = ff7nx_build.PushProgress("ftp", clock=lambda: now[0])
+    assert p.screen("[builder] ftp: put /a (2097152 bytes)") is None
+    assert p.screen("[builder] ftp: pushing x") == "[builder] ftp: pushing x"
+    now[0] = 5.0
+    assert p.screen("[builder] ftp: kept /b (seed-only: already on the card)") == \
+        "[builder] ftp: 1 file sent so far (2.0 MB), 1 seed file kept"
 
 
 def test_parse_target_spaces():

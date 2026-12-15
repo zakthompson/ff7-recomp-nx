@@ -34,13 +34,16 @@ and the lift's Python, --run-script when frozen, on a script in a non-ASCII fold
 `--run-script SCRIPT ARGS...` (not in --help) runs a kit lift script as `python SCRIPT ARGS...` would: the frozen
 app is the lift's Python (ff7nx/frozen.py).
 Exit codes: 0 done; 1 a build step failed; 2 the FF7 folder was refused; 3 the kit or the toolchain was refused;
-64 usage; 130 the guided start's build stopped with Ctrl-C.
+64 usage; 130 stopped with Ctrl-C ("Stopped.", no traceback).
+In the guided start, the push or copy to the card shows a progress line every few seconds instead of each file's line
+(builder.log has every file); the command line shows each file.
 """
 import argparse
 import contextlib
 import ftplib
 import multiprocessing
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -62,6 +65,7 @@ DEFAULT_JOBS = 3          # ruling M4a-R15: FF7NX_JOBS, else 3 (M7 revisits the 
 BUILD_ERRORS = (lift.LiftError, guest.CompileError, link.LinkError, stage.StageError, ftp.FtpToolError, ftplib.Error,
                 sdcopy.SdCopyError)
 PLATFORM = sys.platform   # the guided start's platform (tests set it)
+PROGRESS_SECONDS = 5      # the guided start's push or copy: a progress line this often (PushProgress)
 
 
 def prog():
@@ -175,12 +179,48 @@ def parse_args(argv, env):
     return a
 
 
+class PushProgress:
+    """The guided start's push (--ftp) or copy (--sd) on the screen. A first push is about 2000 files, one `put` line
+    each: here each file's line (`put ...`, `kept ...`) goes to builder.log only, and the screen gets a line every
+    PROGRESS_SECONDS with the files and MB so far; every other line shows as it is. The command line shows each file,
+    as before (a script or a developer reads them)."""
+    FILE = re.compile(r"\[builder\] (?:ftp|sd): (put|kept) ")
+    SIZE = re.compile(r" \((\d+) bytes\)$")
+
+    def __init__(self, step, clock=time.monotonic):
+        self.step, self.clock = step, clock
+        self.verb = "sent" if step == "ftp" else "copied"
+        self.files = self.kept = self.bytes = 0
+        self.shown = clock()
+
+    def screen(self, line):
+        """What the screen shows for line, which builder.log keeps as it is: line itself, a progress line, or None."""
+        m = self.FILE.match(line)
+        if not m:
+            return line
+        if m.group(1) == "kept":
+            self.kept += 1
+        else:
+            self.files += 1
+            size = self.SIZE.search(line)
+            self.bytes += int(size.group(1)) if size else 0
+        now = self.clock()
+        if now - self.shown < PROGRESS_SECONDS:
+            return None
+        self.shown = now
+        kept = f", {self.kept} seed file{'s' * (self.kept != 1)} kept" if self.kept else ""
+        return (f"[builder] {self.step}: {self.files} file{'s' * (self.files != 1)} {self.verb} so far "
+                f"({self.bytes / (1 << 20):.1f} MB){kept}")
+
+
 class Log:
     """`[builder] ...` lines to the terminal and to builder.log; lines before the log file opens are kept for it."""
 
     def __init__(self):
         self.f = None
         self.pending = []
+        self.progress = None   # a PushProgress while the guided start pushes or copies
+        self.step = None       # the step a Ctrl-C stopped (_build, _push_only), for builder.log
 
     def open(self, path, mode="w"):
         self.f = open(path, mode, encoding="utf-8")
@@ -193,11 +233,21 @@ class Log:
             self.f.close()
 
     def _out(self, line, stream):
+        shown = line if self.progress is None else self.progress.screen(line)
+        if shown is not None:
+            self._show(shown, stream)
+        self.file_only(line)
+
+    @staticmethod
+    def _show(line, stream):
         try:
             print(line, file=stream, flush=True)
         except UnicodeEncodeError:   # a console that cannot show the text (cp1252): show what it can
             enc = getattr(stream, "encoding", None) or "ascii"
             print(line.encode(enc, errors="replace").decode(enc, errors="replace"), file=stream, flush=True)
+
+    def file_only(self, line):
+        """line to builder.log only (kept for it until it opens)."""
         if self.f:
             self.f.write(line + "\n")
             self.f.flush()
@@ -277,7 +327,7 @@ def _guided(env):
         say(f"Starting: {prog()} {_cmdline(argv)}")
         say("")
         try:
-            code = main(argv, env)
+            code = main(argv, env, guided_run=True)
         except KeyboardInterrupt:   # Ctrl-C: said, no traceback
             say("")
             say("Stopped.")
@@ -296,7 +346,9 @@ def _guided(env):
                 pass
 
 
-def main(argv=None, env=None):
+def main(argv=None, env=None, guided_run=False):
+    """The builder: argv as on the command line (sys.argv[1:] by default). guided_run: argv is the guided start's
+    (its push shows progress lines, not each file; a Ctrl-C is the guided start's to say)."""
     env = os.environ if env is None else env
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["--run-script"]:   # the lift's "python" (frozen.lift_python_cmd): before argparse, hidden
@@ -310,12 +362,19 @@ def main(argv=None, env=None):
         a = parse_args(argv, env)
     except SystemExit as e:   # argparse: usage errors (64) and --help (0)
         return e.code
+    a.guided_run = guided_run
     log = Log()
     log(f"builder: ff7nx-builder {BUILDER_VERSION}")   # the log's first line; the kit's version follows at "kit:"
     try:
         if a.self_test:
             return EXIT_BUILD if selftest.run(env, llvm=a.llvm, kit=a.kit, log=log) else EXIT_OK
         return _push_only(a, log) if a.push_only else _build(a, env, log)
+    except KeyboardInterrupt:   # Ctrl-C on the command line: said as the guided start says it, no traceback
+        if guided_run:
+            raise   # the guided start says it (and on Windows waits for Enter)
+        log.file_only(f"[builder] {log.step + ': ' if log.step else ''}stopped (Ctrl-C)")
+        print("\nStopped.", flush=True)
+        return EXIT_STOPPED
     finally:
         log.close()
 
@@ -325,11 +384,13 @@ def _push(a, out, log):
     log(f"ftp: pushing {out}/sd and {out}/sd-seed to {host}:{port}"
         + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
     w = _LineWriter(log)
+    log.progress = PushProgress("ftp") if a.guided_run else None
     try:
         with contextlib.redirect_stdout(w):
             sr = ftp.push(out, host, port, reseed=a.reseed)
     finally:
         w.finish()
+        log.progress = None
     log(f"ftp: {sr.uploaded} uploaded, {sr.skipped} unchanged, {sr.kept} seed files kept")
 
 
@@ -337,7 +398,11 @@ def _copy_sd(a, out, log):
     dest = os.path.abspath(a.sd)
     log(f"sd: copying {out}/sd and {out}/sd-seed to {dest}"
         + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
-    rep = sdcopy.install_to(out, dest, a.reseed, log=lambda m: log("sd: " + m))
+    log.progress = PushProgress("sd") if a.guided_run else None
+    try:
+        rep = sdcopy.install_to(out, dest, a.reseed, log=lambda m: log("sd: " + m))
+    finally:
+        log.progress = None
     log(f"sd: {rep.uploaded} copied, {rep.skipped} unchanged, {rep.kept} seed files kept (the card's own)")
 
 
@@ -366,6 +431,9 @@ def _push_only(a, log):
         step = "ftp"
         if a.ftp:
             _push(a, out, log)
+    except KeyboardInterrupt:
+        log.step = step
+        raise
     except BUILD_ERRORS as e:
         return log.fail(EXIT_BUILD, step, e)
     except OSError as e:
@@ -439,8 +507,11 @@ def _build(a, env, log):
         obj_dir = guest.obj_dir_for(work, lift.lift_key(inst.sha1, kit), kit, tc, a.guest_debug)
         log(f"compile: {a.jobs} jobs ({a.jobs_from}), objects in {obj_dir}")
         rep = guest.compile_guest(kit, tc, gen, obj_dir, a.jobs, a.guest_debug, log=log)
-        how = "with -g: --guest-debug" if a.guest_debug else "without -g; --guest-debug keeps it"
-        log(f"compile: {rep.compiled} compiled, {rep.reused} reused in {rep.seconds:.0f}s ({how})")
+        if a.guest_debug:
+            how = " (with -g: --guest-debug)"
+        else:   # the --guest-debug hint is for developers: a player's package doesn't say it
+            how = "" if frozen.is_frozen() else " (without -g; --guest-debug keeps it)"
+        log(f"compile: {rep.compiled} compiled, {rep.reused} reused in {rep.seconds:.0f}s{how}")
 
         step = "link"
         lr = link.link_nro(kit, tc, rep.objs, work)
@@ -463,6 +534,9 @@ def _build(a, env, log):
         elif not a.sd:
             log(f"ftp: not asked: copy {out}/sd and {out}/sd-seed to the SD card's root (seed files only where the "
                 "card has none), or pass --sd DIR or --ftp HOST:PORT")
+    except KeyboardInterrupt:   # main says it
+        log.step = step
+        raise
     except BUILD_ERRORS as e:
         return log.fail(EXIT_BUILD, step, e)
     except OSError as e:   # a file the build reads or writes; the FTP connection (refused, timed out, reset)

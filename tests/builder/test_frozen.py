@@ -322,6 +322,25 @@ def test_failed_script_named(kit_dir, steam_install, tmp_path):
         lift.ensure_lift(kit, inst, str(tmp_path / "work"), cmd, log=lambda m: None)
 
 
+def test_frozen_lift_steps_in_player_words(kit_dir, steam_install, tmp_path, monkeypatch):
+    """Frozen, the lift's lines and errors name its steps in words, not its scripts (run_lift.py and the others); a
+    source run keeps the script names (test_failed_script_named)."""
+    bad = make_fake_kit(tmp_path, name="bad", lift_error=False,
+                        extra={"lift/tools/gen_extents.py": b"import sys\nsys.exit(3)\n"})
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    cmd = [sys.executable, os.path.join(ROOT, "builder", "ff7nx_build.py"), "--run-script"]
+    inst = check.check_install(str(steam_install))
+    logs = []
+    with pytest.raises(lift.LiftError) as e:
+        lift.ensure_lift(open_kit(bad, str(tmp_path / "work")), inst, str(tmp_path / "work"), cmd, log=logs.append)
+    steps = [m for m in logs if not m.startswith("lift: | ")]
+    assert [m.split(":")[1].strip() for m in steps if m.startswith("lift: step ")] == \
+        ["step 1 of 3", "step 2 of 3", "step 3 of 3"], steps
+    assert str(e.value).startswith("the lift's step 3 of 3 (")
+    for m in steps + [str(e.value)]:
+        assert ".py" not in m and "callee-pop" not in m and "manifests" not in m, m
+
+
 # ---- player messages, frozen: no repo path (a player has no repo) ----
 
 REPO_HINTS = ("tools/", "fetch_llvm", ".py", "bash ", "pip install")

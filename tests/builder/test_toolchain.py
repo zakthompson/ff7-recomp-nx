@@ -91,6 +91,25 @@ def test_compare_names_a_gnu_linker(tmp_path):
     assert len(w) == 1 and "GNU ld" in w[0], w
 
 
+def fake_popen(code=0, error=None):
+    """compile.py's subprocess.Popen for a compiler that ends with code (-9: SIGKILL) at once, or can't start (error
+    raised)."""
+    class Popen:
+        def __init__(self, cmd, **kw):
+            if error:
+                raise error
+            self.returncode = None
+
+        def communicate(self):
+            self.returncode = code
+            return "", None
+
+        def kill(self):
+            pass
+
+    return Popen
+
+
 @pytest.mark.parametrize("how", ["killed", "denied"])
 def test_quarantined_clang_message(how, tmp_path, kit_dir, llvm_dir, monkeypatch):
     """macOS kills (SIGKILL) or refuses (EPERM) a quarantined binary from an unsigned download: the error says how to
@@ -100,12 +119,8 @@ def test_quarantined_clang_message(how, tmp_path, kit_dir, llvm_dir, monkeypatch
     gen = tmp_path / "gen"
     write(str(gen / "recomp_0000.c"), b"int f;\n")
 
-    def run(cmd, **kw):
-        if how == "denied":
-            raise PermissionError(1, "Operation not permitted")
-        return subprocess.CompletedProcess(cmd, -9, stdout="")
-
-    monkeypatch.setattr("ff7nx.compile.subprocess.run", run)
+    monkeypatch.setattr("ff7nx.compile.subprocess.Popen",
+                        fake_popen(-9, PermissionError(1, "Operation not permitted") if how == "denied" else None))
     monkeypatch.setattr("sys.platform", "darwin")
     with pytest.raises(CompileError) as e:
         compile_guest(kit, tc, str(gen), str(tmp_path / "obj"), 1, False)
@@ -130,8 +145,7 @@ def test_killed_clang_elsewhere_has_no_xattr_hint(tmp_path, kit_dir, llvm_dir, m
     tc = find_toolchain({}, llvm_dir)
     gen = tmp_path / "gen"
     write(str(gen / "recomp_0000.c"), b"int f;\n")
-    monkeypatch.setattr("ff7nx.compile.subprocess.run",
-                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, -9, stdout=""))
+    monkeypatch.setattr("ff7nx.compile.subprocess.Popen", fake_popen(-9))
     monkeypatch.setattr("sys.platform", "linux")
     with pytest.raises(CompileError) as e:
         compile_guest(kit, tc, str(gen), str(tmp_path / "obj"), 1, False)

@@ -15,6 +15,10 @@ from . import frozen
 from .kitformat import LIFT, KitError
 from .toolchain import ToolchainError
 
+# the lift's steps, frozen: a player's lines and errors name them in words, not by their scripts (a source run keeps
+# the script names)
+STEPS = {"run_lift.py": "translating the game's code to C", "gen_retn_table.py": "how each function returns",
+         "gen_extents.py": "where each function ends"}
 CHUNK_BYTES = 600000   # tools/lift_local.sh's --chunk-bytes: even files, so the parallel compiles finish together
 DEPS = ("capstone", "pefile")
 EXE_NAME = "ff7_en.exe"   # the name the lift sees (its files' headers name it), as on the SD card and in the repo
@@ -44,19 +48,28 @@ def missing_deps(python_cmd):
 
 
 def _run(python_cmd, script, args, env, log, what):
-    log(f"lift: {what}")
+    """script run as python_cmd + [script, *args], its output logged. what: the source run's line; frozen, the line
+    and the errors name the step (STEPS) instead of the script."""
+    name = os.path.basename(script)
+    if frozen.is_frozen():
+        n = list(STEPS).index(name) + 1
+        log(f"lift: step {n} of {len(STEPS)}: {STEPS[name]}")
+        label = f"the lift's step {n} of {len(STEPS)} ({STEPS[name]})"
+    else:
+        log(f"lift: {what}")
+        label = name
     cmd = [*python_cmd, script, *args]
     try:
         p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              errors="replace")
     except OSError as e:
-        raise LiftError(f"{os.path.basename(script)} could not be started: {e.strerror}") from None
+        raise LiftError(f"{label} could not be started: {e.strerror}") from None
     with p:
         for line in p.stdout:
             log("lift: | " + line.rstrip("\n"))
     if p.returncode != 0:
-        raise LiftError(f"{os.path.basename(script)} failed (exit {p.returncode}); its output is above. The "
-                        "unfinished lift is removed by the next run")
+        raise LiftError(f"{label} failed (exit {p.returncode}); its output is above. The unfinished lift is removed "
+                        "by the next run")
 
 
 def ensure_lift(kit, install, work, python_cmd: list, log=print) -> str:
@@ -84,6 +97,9 @@ def ensure_lift(kit, install, work, python_cmd: list, log=print) -> str:
                        "damaged; download it again")
     comma = next((m for m in manifests if "," in m), None)
     if comma:   # run_lift.py takes them as one comma-separated list
+        if frozen.is_frozen():   # the guided start's kit is unpacked under its work folder
+            raise KitError(f"the kit's folder path holds a ',' ({os.path.dirname(comma)}), which the lift cannot "
+                           "take: put the kit or --work (the kit is unpacked there) on a path without one")
         raise KitError(f"the kit's folder path holds a ',' ({os.path.dirname(comma)}), which the lifter's "
                        "--manifests list cannot carry: put the kit (a folder kit) or --work (a zip kit is unpacked "
                        "there) on a path without one")

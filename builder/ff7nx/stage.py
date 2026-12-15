@@ -96,7 +96,8 @@ HEXT_SAVE_LATE = "Delay=3000\n6CA3F9 = F9\n"   # the first line is the title: De
 
 
 class Copier:
-    COPY_NOTE = "stage: copying (the install is on another volume)"
+    # said whatever the reason: another volume, but also a permission error or a FAT/exFAT card (EXDEV, EACCES, EINVAL)
+    COPY_NOTE = "stage: copying (the files can't be linked there)"
 
     def __init__(self, log=print, copy=False):
         self.copy = copy   # force copies: no hard link shares an inode with the install
@@ -108,7 +109,7 @@ class Copier:
         self._said_unlink = False
 
     def file(self, src, dst):
-        """dst is src afterwards: a hard link when they share a volume, else a copy (said once)."""
+        """dst is src afterwards: a hard link when one can be made, else a copy (said once)."""
         st = os.stat(src)
         self.bytes += st.st_size
         try:

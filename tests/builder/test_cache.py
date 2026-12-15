@@ -4,11 +4,12 @@ import json
 import os
 import shlex
 import sys
+import time
 
 import pytest
 
-from conftest import FAKE_LIFT_SOURCES, fake_python, write
-from fakecc import fake_object, gnu_tokenize
+from conftest import FAKE_LIFT_SOURCES, fake_python, fakecc_calls, write
+from fakecc import SLEEP_SECONDS, fake_object, gnu_tokenize
 from ff7nx import check
 from ff7nx.compile import compile_guest
 from ff7nx.kit import Kit, open_kit
@@ -204,6 +205,28 @@ def test_first_failure_stops_new_work(kit_dir, llvm_dir, tmp_path):
                 if json.loads(line)[0] == "clang" and "-c" in json.loads(line)]
     assert [os.path.basename(c) for c in compiled] == ["recomp_0000.c", "recomp_0001.c"], compiled
     assert sorted(os.listdir(obj)) == ["recomp_0000.o"]
+
+
+def test_ctrl_c_stops_the_compile_pool(kit_dir, llvm_dir, tmp_path):
+    """Ctrl-C mid-compile (the KeyboardInterrupt the main thread gets while it waits; here from its progress line):
+    it propagates at once, no queued source starts, the compile still running is stopped rather than waited for, and no
+    x.o.tmp is left. jobs=2: recomp_0001.c sleeps (fakecc's #sleep) while recomp_0000.c finishes and logs."""
+    kit = open_kit(kit_dir, str(tmp_path / "work"))
+    tc = find_toolchain({}, llvm_dir)
+    g, obj = gen_dir(tmp_path, 10), tmp_path / "obj"
+    write(str(g / "recomp_0001.c"), b"#sleep\nint f1;\n")
+
+    def log(msg):
+        raise KeyboardInterrupt
+
+    t0 = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        compile_guest(kit, tc, str(g), str(obj), 2, False, log=log)
+    took = time.monotonic() - t0
+    started = [c for c in fakecc_calls(llvm_dir, "clang") if "-c" in c]
+    assert len(started) < 10, f"{len(started)} compiles started: the queued ones ran after the Ctrl-C"
+    assert not [n for n in os.listdir(obj) if n.endswith(".tmp")]
+    assert took < SLEEP_SECONDS / 2, f"{took:.0f}s: the running compile was waited for"
 
 
 def test_obj_dir_keyed_by_this_clang(kit_dir, tmp_path):

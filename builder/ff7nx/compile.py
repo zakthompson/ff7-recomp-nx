@@ -62,6 +62,7 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     stop = threading.Event()
     lock = threading.Lock()
     failures = []
+    running = set()   # the compilers running now: a Ctrl-C (or any exception here) kills them, not waits for them
     step = max(1, len(todo) // 10)
 
     def one(src, obj):
@@ -69,10 +70,20 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
             return False
         tmp = obj + ".tmp"
         try:
-            r = subprocess.run(compile_cmd(kit, tc, gen_dir, src, tmp, debug), stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, errors="replace")
-            code, output = r.returncode, r.stdout
-            if code is not None and code < 0:   # a signal: a SIGKILL is Gatekeeper's or memory pressure
+            p = subprocess.Popen(compile_cmd(kit, tc, gen_dir, src, tmp, debug), stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, errors="replace")
+            with lock:
+                running.add(p)
+                if stop.is_set():   # stopped while this one started
+                    p.kill()
+            try:
+                output = p.communicate()[0]
+            finally:
+                with lock:
+                    running.discard(p)
+            code = p.returncode
+            # a signal: a SIGKILL is Gatekeeper's or memory pressure (unless this run is stopping: then it may be ours)
+            if code is not None and code < 0 and not stop.is_set():
                 output = (output or "") + "\n" + blocked(tc.clang, code, None, package_dir(tc), midrun=True)
         except OSError as e:
             code, output = None, blocked(tc.clang, None, e, package_dir(tc))
@@ -87,7 +98,8 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
         return True
 
     compiled = 0
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
+    pool = ThreadPoolExecutor(max_workers=jobs)
+    try:
         futures = [pool.submit(one, s, o) for s, o in todo]
         for f in as_completed(futures):
             if f.cancelled():   # not started: a compile failed first
@@ -99,6 +111,14 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
             elif stop.is_set():
                 for g in futures:
                     g.cancel()
+    except BaseException:   # Ctrl-C (KeyboardInterrupt) while waiting: nothing new starts, the running compilers die
+        stop.set()          # (a console's Ctrl-C reaches them too; a SIGINT sent to the builder alone does not)
+        with lock:
+            for p in running:
+                p.kill()
+        raise
+    finally:   # the queued compiles never start; the running ones end now (each removes its x.o.tmp)
+        pool.shutdown(wait=True, cancel_futures=True)
     if failures:
         src, code, output = failures[0]
         n, lines = tail(output)
