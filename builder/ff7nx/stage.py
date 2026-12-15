@@ -18,7 +18,6 @@ out/.staged   the completion marker (kit version, stage time), written at the ve
               out/ itself, never under sd/ or sd-seed/, so it never reaches the card.
 Files are hard-linked when the source is on the same volume, else copied (said once in the log; M4a-R17).
 """
-import errno
 import os
 import time
 import re
