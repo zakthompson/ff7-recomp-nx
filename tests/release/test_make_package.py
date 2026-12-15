@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import zipfile
+import zlib
 
 import pytest
 
@@ -125,6 +126,11 @@ def test_package_layout(os_name, tmp_path, capsys):
     assert m[f"{top}/{exe}"] == stat.S_IFREG | 0o755 and m[f"{top}/llvm/bin/clang{win}"] == stat.S_IFREG | 0o755
     assert m[f"{top}/README.md"] == stat.S_IFREG | 0o644 and stat.S_ISDIR(m[f"{top}/llvm/"])
     # the same parts give the same zip
+    with zipfile.ZipFile(zpath) as z:   # deflated, but the zips (compressed already) stored
+        kinds = {i.filename: i.compress_type for i in z.infolist() if not i.is_dir()}
+    assert kinds.pop(f"{top}/kit/kit-switch2-{V}.zip") == zipfile.ZIP_STORED
+    assert kinds.pop(f"{top}/_internal/base_library.zip") == zipfile.ZIP_STORED
+    assert set(kinds.values()) == {zipfile.ZIP_DEFLATED}, kinds
     again = open(zpath, "rb").read()
     os.remove(zpath)
     assert open(p.make(), "rb").read() == again
@@ -189,6 +195,54 @@ def test_package_refuses_home_path(tmp_path):
     ]), lines
 
 
+def pyinstaller_exe(*blobs):
+    """A stand-in PyInstaller executable: a bootloader, each blob zlib-compressed (as its PYZ holds the modules), and
+    the CArchive cookie."""
+    return b"bootloader\0" + b"".join(zlib.compress(b) + b"\0pad" for b in blobs) + mp.PYI_COOKIE + bytes(80)
+
+
+def test_package_refuses_a_path_in_a_compressed_module(tmp_path):
+    """The frozen _sysconfigdata holds the build Python's install path, zlib-compressed in the app executable: not in
+    its bytes, so the scan inflates the executable's zlib streams."""
+    p = Parts(tmp_path)
+    sysconfigdata = b"build_time_vars = {'BINDIR': '/home/packer/.local/share/uv/python/cpython-3.12/bin'}"
+    exe = pyinstaller_exe(b"import os\n" * 50, sysconfigdata)
+    assert b"/home/packer" not in exe
+    write(os.path.join(p.dist, "ff7nx-builder"), exe, 0o755)
+    with pytest.raises(mp.PackageError) as e:
+        p.make()
+    assert str(e.value) == (f"REFUSED {p.top()}/ff7nx-builder (a compressed module, zlib stream 1): holds /home/packer "
+                            "(this machine's home folder)")
+    write(os.path.join(p.dist, "ff7nx-builder"), pyinstaller_exe(b"import os\n" * 50, b"/Volumes/x"), 0o755)
+    with pytest.raises(mp.PackageError, match=r"zlib stream 1\): holds /Volumes/"):
+        p.make()
+
+
+def test_zlib_streams_finds_each_and_skips_lookalikes():
+    blobs = [b"first " * 100, b"second", b"x" * 70000]   # the last one longer than a feed
+    data = b"\x78\x9c not a stream \x78\xda" + pyinstaller_exe(*blobs) + b"\x78\x01"
+    assert list(mp.zlib_streams(data)) == blobs
+
+
+def test_builder_modules_pass_the_deep_scan(tmp_path):
+    """The builder's own modules, as the app carries them (source text and compiled code, zlib-compressed), hold
+    neither /Volumes/ nor a home folder: player text names no disk path (guided.py's SD-card hint)."""
+    import marshal
+    base = os.path.join(ROOT, "builder")
+    blobs = []
+    for dp, _, fs in os.walk(base):
+        for f in sorted(fs):
+            if f.endswith(".py"):
+                src = open(os.path.join(dp, f), "rb").read()
+                rel = os.path.relpath(os.path.join(dp, f), base).replace(os.sep, "/")
+                blobs += [src, marshal.dumps(compile(src, rel, "exec"))]
+    assert len(blobs) > 20
+    needs, _ = mp.needles({"HOME": "/home/packer"})
+    path = write(tmp_path / "ff7nx-builder", pyinstaller_exe(*blobs))
+    assert len(list(mp.zlib_streams(open(path, "rb").read()))) == len(blobs)
+    assert mp.scan_file(path, needs) == []
+
+
 def test_package_home_path_windows_spellings(tmp_path):
     """A Windows packer's home, %USERPROFILE%: either separator, any case, UTF-8 or UTF-16LE."""
     env = {"USERPROFILE": r"C:\Users\Packer"}
@@ -213,13 +267,18 @@ def test_package_accepts_third_party_build_paths(tmp_path):
 def test_package_on_a_github_runner(tmp_path, capsys):
     """The runner's home (/Users/runner) is what LLVM's macOS release holds: not looked for there; /Volumes/ is."""
     p = Parts(tmp_path)
-    env = {"HOME": "/Users/runner", "GITHUB_ACTIONS": "true"}
+    env = {"HOME": "/Users/runner", "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
     write(os.path.join(p.llvm, "bin", "clang"), b"/Users/runner/work/llvm-project/llvm-project/polly/isl.c", 0o755)
     assert os.path.isfile(p.make(env=env))
     out = capsys.readouterr().out
     assert "is a GitHub runner's" in out and "no file may hold /Volumes/ (UTF-8 or UTF-16LE)" in out
     with pytest.raises(mp.PackageError, match="REFUSED .*holds /Users/runner"):   # off the runner: refused
         p.make(env={"HOME": "/Users/runner"})
+    # a self-hosted runner is someone's machine: its home is looked for, whatever the user is called
+    with pytest.raises(mp.PackageError, match="REFUSED .*holds /Users/runner"):
+        p.make(env=dict(env, RUNNER_ENVIRONMENT="self-hosted"))
+    with pytest.raises(mp.PackageError, match="REFUSED .*holds /Users/runner"):
+        p.make(env={k: v for k, v in env.items() if k != "RUNNER_ENVIRONMENT"})
     write(os.path.join(p.dist, "_internal", "x.pyc"), b"/Volumes/Store/x")
     with pytest.raises(mp.PackageError, match="holds /Volumes/"):
         p.make(env=env)
@@ -236,6 +295,7 @@ def test_package_keeps_symlinks(tmp_path):
     assert stat.S_ISLNK(m[f"{top}/llvm/bin/ld.lld"]) and stat.S_ISLNK(m[f"{top}/llvm/bin/clang"])
     with zipfile.ZipFile(zpath) as z:
         assert z.read(f"{top}/llvm/bin/ld.lld") == b"lld"   # a symlink's data is its target
+        assert z.getinfo(f"{top}/llvm/bin/ld.lld").compress_type == zipfile.ZIP_STORED
         assert z.read(f"{top}/llvm/bin/clang") == b"clang-23"
     # a player's unzip restores them: ditto (Archive Utility's engine) and Info-ZIP's unzip, where this machine has
     # them; ld.lld keeps its name (lld picks its flavour from argv[0])

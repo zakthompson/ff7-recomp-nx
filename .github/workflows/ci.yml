@@ -29,8 +29,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # distlib: the console-script launcher (t64.exe) the Windows fake tools are made with (tests/builder/conftest.py)
       - name: the test dependencies (the release's pins; builder/ff7nx-builder.spec's header)
-        run: python -m pip install pytest==9.2.0 pyftpdlib==2.2.0 capstone==5.0.7 pefile==2024.8.26
+        run: |
+          python --version
+          python -m pip --version
+          python -m pip install pytest==9.2.0 pyftpdlib==2.2.0 capstone==5.0.7 pefile==2024.8.26 distlib==0.4.5
       - name: pytest
         env:
           PYTHONDONTWRITEBYTECODE: "1"

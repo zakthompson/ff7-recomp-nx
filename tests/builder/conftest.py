@@ -159,15 +159,19 @@ def tool(llvm, name):
 
 def _windows_launcher():
     """The console-script launcher pip makes pytest.exe with (distlib's t64.exe; t64-arm.exe, t32.exe): it runs
-    `<python> <itself> args...`, where <python> is the #! line after it and the script is the zip after that."""
+    `<python> <itself> args...`, where <python> is the #! line after it and the script is the zip after that. From the
+    distlib package when it is installed (ci.yml pins it), else from pip's vendored copy of it."""
     import importlib.util as iu
-    spec = iu.find_spec("pip")
-    if spec is None or not spec.origin:
-        raise RuntimeError("the Windows fake tools need pip's launcher (pip/_vendor/distlib/t64.exe): pip is missing")
     arm = platform.machine().lower() in ("arm64", "aarch64")
     name = "t64-arm.exe" if arm else ("t64.exe" if struct.calcsize("P") == 8 else "t32.exe")
-    with open(os.path.join(os.path.dirname(spec.origin), "_vendor", "distlib", name), "rb") as f:
-        return f.read()
+    for pkg, sub in (("distlib", ()), ("pip", ("_vendor", "distlib"))):
+        spec = iu.find_spec(pkg)
+        if spec is not None and spec.origin:
+            p = os.path.join(os.path.dirname(spec.origin), *sub, name)
+            if os.path.isfile(p):
+                with open(p, "rb") as f:
+                    return f.read()
+    raise RuntimeError(f"the Windows fake tools need distlib's launcher ({name}): pip install distlib")
 
 
 def fake_tool(path, source):

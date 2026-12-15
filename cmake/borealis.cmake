@@ -8,8 +8,12 @@
 #   so borealis' `if(NOT TARGET SDL3::SDL3)` skips its submodule path (empty: setup.sh fetches no submodules).
 #   switch_wrapper.c is not compiled (borealis globs only lib/platforms/switch/*.cpp): its userAppInit would run in
 #   game mode too. src/launcher/nx_services.c opens those services in launcher mode instead (M4b-R4).
-# ff7nx_launcher_romfs(<dir>)  makes <dir> the NRO's romfs: borealis' resources (BRLS_RESOURCES is romfs:/: i18n, its
-#   built-in XML, Material icons, fonts) and the launcher's own src/launcher/res over them. Copied at configure time
+# ff7nx_launcher_romfs(<dir>)  makes <dir> the NRO's romfs: the borealis resources the launcher uses on Switch
+#   (FF7NX_BOREALIS_ROMFS, an allow-list: BRLS_RESOURCES is romfs:/) and the launcher's own src/launcher/res over them.
+#   Borealis' fonts (switch_font.ttf, switch_icons.ttf: Nintendo's and Morisawa's, desktop_font.cpp only; on Switch
+#   switch_font.cpp loads the system's shared fonts) and its demo assets (img/pokemon, demo XML and strings, the
+#   borealis logos, the GLFW window icon) are not the project's to ship (R30), and tools/nx/kit_gate.py refuses the
+#   fonts and img/pokemon in a kit's romfs. Copied at configure time
 #   (nx_create_nro needs the folder then); each source file is a configure dependency. It also makes the asset target
 #   ff7nx_romfs (devkitPro's DKP_ASSET_FOLDER/DKP_ASSET_FILES), which nx_create_nro(... ROMFS ff7nx_romfs) turns into
 #   --romfsdir=<dir> with every copied file an input of the NRO.
@@ -55,6 +59,12 @@ function(ff7nx_add_borealis target)
   target_link_libraries(${target} PRIVATE borealis SDL3::SDL3)
 endfunction()
 
+# what the NRO takes from borealis' resources (paths relative to resources/, regexes), each from a reference in
+# borealis' Switch code: material/ (core/font.cpp: the Material icons, Apache-2.0, with their LICENSE.txt), img/sys/
+# (switch_input.cpp's cursor, widgets/battery.cpp, widgets/wireless.cpp) and the i18n strings borealis reads
+# ("hints/..."_i18n: hints.json; brls.json, its translations)
+set(FF7NX_BOREALIS_ROMFS "^material/" "^img/sys/[^/]+\\.png$" "^i18n/[^/]+/(hints|brls)\\.json$")
+
 function(ff7nx_launcher_romfs dir)
   file(REMOVE_RECURSE "${dir}")
   foreach(_src "${FF7NX_BOREALIS_DIR}/resources" "${FF7_ROOT}/src/launcher/res")
@@ -63,6 +73,18 @@ function(ff7nx_launcher_romfs dir)
     endif()
     file(GLOB_RECURSE _files LIST_DIRECTORIES false RELATIVE "${_src}" "${_src}/*")
     list(FILTER _files EXCLUDE REGEX "(^|/)\\.gitignore$")
+    if(_src STREQUAL "${FF7NX_BOREALIS_DIR}/resources")
+      set(_keep "")
+      foreach(_f IN LISTS _files)
+        foreach(_re IN LISTS FF7NX_BOREALIS_ROMFS)
+          if(_f MATCHES "${_re}")
+            list(APPEND _keep "${_f}")
+            break()
+          endif()
+        endforeach()
+      endforeach()
+      set(_files ${_keep})
+    endif()
     foreach(_f IN LISTS _files)
       # file(COPY) keeps each file's time, so the NRO is remade when a source file changes
       get_filename_component(_sub "${_f}" DIRECTORY)
@@ -76,5 +98,5 @@ function(ff7nx_launcher_romfs dir)
     add_custom_target(ff7nx_romfs)
   endif()
   set_target_properties(ff7nx_romfs PROPERTIES DKP_ASSET_FOLDER "${dir}" DKP_ASSET_FILES "${_out}")
-  message(STATUS "ff7-recomp-nx: launcher romfs ${dir} (${_n} files: borealis' resources, src/launcher/res)")
+  message(STATUS "ff7-recomp-nx: launcher romfs ${dir} (${_n} files: borealis' Switch resources, src/launcher/res)")
 endfunction()

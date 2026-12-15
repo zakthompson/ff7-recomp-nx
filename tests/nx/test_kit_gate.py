@@ -284,3 +284,71 @@ def test_gate_licence_todo_refused_only_in_a_release(tmp_path):
 def test_gate_pass_line_counts_objects(tmp_path):
     kit = block_kit(tmp_path)
     assert kit_gate.pass_line(str(kit)) == "gate: PASS (1 archives, 2 objects, 0 recomp_ members, 0 sub_ symbols)"
+
+
+# ---- Task 14 fix round 1: borealis' assets that are not the project's (R30) ----
+
+BUILD_ROMFS = os.path.join(os.environ.get("DEVKITPRO", "/opt/devkitpro"), "tools", "bin", "build_romfs")
+R30_REFUSED = ["font/switch_font.ttf", "font/switch_icons.ttf", "img/pokemon/001.png", "img/pokemon/thumbnails/001.png"]
+R30_KEPT = ["material/MaterialIcons-Regular.ttf", "material/LICENSE.txt", "img/sys/cursor.png", "i18n/en-US/hints.json",
+            "xml/launcher/main.xml", "catalogs.txt"]
+
+
+def romfs_image(tmp_path, files):
+    """nro/romfs.bin as the kit build makes it: devkitPro's build_romfs on a folder holding files."""
+    src = tmp_path / "romfs-src"
+    for rel in files:
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_bytes(b"x")
+    out = tmp_path / "romfs.bin"
+    subprocess.run([BUILD_ROMFS, str(src), str(out)], check=True, capture_output=True)
+    return out.read_bytes()
+
+
+@pytest.mark.skipif(not os.path.isfile(BUILD_ROMFS), reason="devkitPro's build_romfs (switch-tools) is not installed")
+def test_romfs_image_refuses_borealis_fonts_and_pokemon(tmp_path):
+    data = romfs_image(tmp_path, R30_REFUSED + R30_KEPT)
+    assert sorted(kit_gate.romfs_paths(data)) == sorted(R30_REFUSED + R30_KEPT)
+    kit = clean_kit(tmp_path)
+    (kit / "nro").mkdir()
+    (kit / "nro" / "romfs.bin").write_bytes(data)
+    problems = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    want = [f"REFUSED nro/romfs.bin ({p}): {kit_gate.not_ours(p)} (R30: cmake/borealis.cmake's allow-list)"
+            for p in R30_REFUSED]
+    assert sorted(problems) == sorted(want), problems
+    (kit / "nro" / "romfs.bin").write_bytes(romfs_image(tmp_path / "ok", R30_KEPT))
+    assert kit_gate.gate(str(kit), NM, AR, ["/nowhere"]) == []
+    (kit / "nro" / "romfs.bin").write_bytes(b"not a romfs image")
+    (problem,) = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert problem.startswith("REFUSED nro/romfs.bin: cannot list its files: "), problem
+
+
+def test_romfs_folder_refuses_borealis_fonts_and_pokemon(tmp_path):
+    kit = clean_kit(tmp_path)
+    for rel in R30_REFUSED + R30_KEPT:
+        (kit / "romfs" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (kit / "romfs" / rel).write_bytes(b"x")
+    problems = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert sorted(problems) == sorted(f"REFUSED romfs/{p}: {kit_gate.not_ours(p)} (R30)" for p in R30_REFUSED), problems
+
+
+def test_the_launcher_romfs_allow_list_keeps_none_of_them():
+    """cmake/borealis.cmake's FF7NX_BOREALIS_ROMFS (what the NRO takes from borealis' resources) matches none of the
+    refused paths, and every borealis resource it keeps is one the gate passes."""
+    import re
+    text = open(os.path.join(ROOT, "cmake", "borealis.cmake"), encoding="utf-8").read()
+    (line,) = [ln for ln in text.splitlines() if ln.startswith("set(FF7NX_BOREALIS_ROMFS ")]
+    regexes = [r.replace("\\\\", "\\") for r in re.findall(r'"([^"]+)"', line)]
+    assert regexes
+    for p in R30_REFUSED + ["font/x.ttf", "img/demo_icon.jpg", "img/tiles.png", "img/borealis_96.png",
+                            "icon/icon.png", "xml/views/pokemon.xml", "i18n/en-US/demo.json", "i18n/en-US/scroll.json"]:
+        assert not any(re.search(r, p) for r in regexes), p
+    for p in ("material/MaterialIcons-Regular.ttf", "material/LICENSE.txt", "img/sys/cursor.png",
+              "img/sys/wifi_0_dark.png", "i18n/en-US/hints.json", "i18n/fr/brls.json"):
+        assert any(re.search(r, p) for r in regexes), p
+    res = os.path.join(ROOT, "external", "borealis", "resources")
+    if os.path.isdir(res):
+        kept = [os.path.relpath(os.path.join(dp, f), res).replace(os.sep, "/")
+                for dp, _, fs in os.walk(res) for f in fs]
+        kept = [p for p in kept if any(re.search(r, p) for r in regexes)]
+        assert kept and not [p for p in kept if kit_gate.not_ours(p)], kept

@@ -15,6 +15,9 @@ It refuses:
   - any file holding /Volumes/ (a macOS disk: the build store's path) or the @DEVKITPRO@ token (a format-2 kit needs
     no devkitPro on the player's machine), whatever --path says;
   - anything under include/newlib/ but newlib's C headers (*.h, no c++/: libstdc++'s headers are not the kit's);
+  - borealis' assets that are not the project's to ship (R30), in the launcher's romfs (nro/romfs.bin, its RomFS
+    image read; or a romfs/ folder): font/switch_font.ttf and font/switch_icons.ttf (Nintendo's and Morisawa's fonts)
+    and anything under img/pokemon/ (cmake/borealis.cmake copies an allow-list of borealis' resources);
   - with --release, licenses/TODO-Task14: the unfinished licence list of a kit made before Task 14 (make_kit.py now
     copies every text tools/release/THIRD-PARTY-NOTICES.md names, and refuses a kit missing one).
 A file nm or ar cannot read is refused too: what is not read is not known to be clean.
@@ -42,6 +45,58 @@ FORBIDDEN = (("/Volumes/", "a macOS disk's path: the kit build's store or checko
              ("@DEVKITPRO@", "the format-1 token: a format-2 kit needs no devkitPro on the player's machine"))
 NEWLIB = "include/newlib/"
 LICENSES_TODO = "licenses/TODO-Task14"   # what make_kit.py wrote before Task 14 listed every licence text
+ROMFS_IMAGE = "nro/romfs.bin"
+# borealis' resources no kit romfs may hold (R30): (a path, or a folder ending in /), and why
+NOT_OURS = (("font/switch_font.ttf",
+             "Nintendo's and Morisawa's font: borealis' desktop font, not the project's to ship"),
+            ("font/switch_icons.ttf", "Nintendo's icon font: borealis' desktop font, not the project's to ship"),
+            ("img/pokemon/", "borealis' demo images (Pokémon): not the project's to ship"))
+
+
+def romfs_paths(data):
+    """The file paths in a RomFS image (build_romfs' romfs.bin: a 0x50 header, then the directory and file metadata
+    tables; names UTF-8). ValueError when it is not one."""
+    import struct
+    if len(data) < 0x50:
+        raise ValueError("too short for a RomFS header")
+    h = struct.unpack_from("<10Q", data, 0)
+    if h[0] != 0x50:
+        raise ValueError(f"not a RomFS image (header size {h[0]:#x})")
+    dir_off, dir_size, file_off, file_size = h[3], h[4], h[7], h[8]
+    if dir_off + dir_size > len(data) or file_off + file_size > len(data):
+        raise ValueError("its metadata tables run past its end")
+
+    def entry_name(off, at, fixed):
+        n = struct.unpack_from("<I", data, off + at)[0]
+        return data[off + fixed:off + fixed + n].decode("utf-8")
+
+    dirs = {}
+
+    def dir_path(o):
+        if o in dirs:
+            return dirs[o]
+        if o >= dir_size or len(dirs) > dir_size:
+            raise ValueError("a directory entry outside its table")
+        parent = struct.unpack_from("<I", data, dir_off + o)[0]
+        name = entry_name(dir_off + o, 0x14, 0x18)
+        dirs[o] = "" if o == 0 else (dir_path(parent) + name + "/")
+        return dirs[o]
+
+    out, o = [], 0
+    while o + 0x20 <= file_size:
+        parent = struct.unpack_from("<I", data, file_off + o)[0]
+        n = struct.unpack_from("<I", data, file_off + o + 0x1C)[0]
+        out.append(dir_path(parent) + entry_name(file_off + o, 0x1C, 0x20))
+        o += 0x20 + ((n + 3) & ~3)
+    return out
+
+
+def not_ours(path):
+    """Why the romfs path is not the kit's to ship (NOT_OURS), or None."""
+    for bad, why in NOT_OURS:
+        if path == bad or (bad.endswith("/") and path.startswith(bad)):
+            return why
+    return None
 
 
 def machine_paths(root=ROOT, home=None):
@@ -131,6 +186,21 @@ def gate(kit_dir, nm, ar, paths=None, release=False):
             problems.append(f"REFUSED {rel}: the licence list is not final (Task 14): a release kit carries every "
                             "licence text")
             continue
+        if rel.startswith("romfs/") and not_ours(rel[len("romfs/"):]):
+            problems.append(f"REFUSED {rel}: {not_ours(rel[len('romfs/'):])} (R30)")
+            continue
+        if rel == ROMFS_IMAGE:
+            try:
+                with open(full, "rb") as f:
+                    inside = romfs_paths(f.read())
+            except (OSError, ValueError, UnicodeDecodeError, IndexError) as e:
+                problems.append(f"REFUSED {rel}: cannot list its files: {getattr(e, 'strerror', None) or e}")
+                continue
+            for p in inside:
+                if not_ours(p):
+                    problems.append(f"REFUSED {rel} ({p}): {not_ours(p)} (R30: cmake/borealis.cmake's allow-list)")
+                elif os.path.basename(p).lower().startswith("ff7_en") or p.lower().endswith(".lgp"):
+                    problems.append(f"REFUSED {rel} ({p}): a game file's name (ff7_en* or *.lgp)")
         name = os.path.basename(rel).lower()
         if name.startswith("ff7_en") or name.endswith(".lgp"):
             problems.append(f"REFUSED {rel}: a game file's name (ff7_en* or *.lgp)")

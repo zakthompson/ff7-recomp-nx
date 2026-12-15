@@ -1,0 +1,6 @@
+# The release's build Python packages (builder/ff7nx-builder.spec's pins); requirements-release.txt is these with
+# every dependency's hash (its header says how to regenerate it).
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+capstone==5.0.7
+pefile==2024.8.26

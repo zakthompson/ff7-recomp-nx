@@ -107,7 +107,7 @@ def _folder_example(platform):
     if platform == "win32":
         return "for an SD card, its drive, such as E:\\"
     if platform == "darwin":
-        return "for an SD card, such as /Volumes/<card name>"
+        return "for an SD card, drag the card from Finder's sidebar into this window"   # its path, typed for you
     return "for an SD card, such as /media/<you>/<card name>"
 
 

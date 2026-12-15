@@ -1,9 +1,14 @@
 # Third-party notices
 
-ff7-recomp-nx is free software under the GNU General Public License, version 3 (`LICENSE`). Its source, and the
-exact versions of everything below, are at <https://github.com/zakthompson/ff7-recomp-nx>: `tools/setup.sh` and
-`tools/fetch_deps.sh` pin the sources, `tools/nx/build_kit.sh` builds the engine kit, and
-`builder/ff7nx-builder.spec` builds the builder app.
+ff7-recomp-nx is free software under the GNU General Public License, version 3 (`LICENSE`). The exact source of this
+release is the repository at its tag:
+
+    https://github.com/zakthompson/ff7-recomp-nx/tree/nx-v<version>
+
+where `<version>` is the one in this package's name (`ff7-recomp-nx-<version>-<os>.zip`) and in its kit's
+(`kit/kit-switch2-<version>.zip`). There, `tools/setup.sh` and `tools/fetch_deps.sh` pin the exact versions of
+everything below, `tools/nx/build_kit.sh` builds the engine kit, and `builder/ff7nx-builder.spec` builds the builder
+app.
 
 A package (`ff7-recomp-nx-<version>-<os>.zip`) holds two kinds of third-party code, and the full text of every licence
 named here ships with it:
@@ -79,7 +84,8 @@ licence text is.
 - Licence: GPL-3.0
 - The launcher's on-screen keyboard (`src/launcher/ui/nx_text_keyboard.*`) is adapted from Moonlight-Switch's
   `keyboard_view` *(runtime)*
-- Source: <https://github.com/XITRIX/Moonlight-Switch>
+- Source: the adapted keyboard's own source is in this repository at the release's tag (above); the original is
+  <https://github.com/XITRIX/Moonlight-Switch>
 - Text: kit `licenses/ff7-recomp-nx/LICENSE` (the same GPL-3.0 text)
 
 ### devkitPro's newlib (with libsysbase)
@@ -141,7 +147,10 @@ licence text is.
 - Text: kit `licenses/ffmpeg/COPYING.LGPLv2.1` and `licenses/ffmpeg/LICENSE.md`
 - **Relinking with your own FFmpeg.** The game's NRO is linked on your PC: the builder runs ld.lld on the kit's
   `link/runtime.o` (FFmpeg's object code is in it) and the game objects it compiled. To use a modified FFmpeg:
-  1. build it for the Switch 2 with `tools/build_ffmpeg_switch2.sh`'s configure line into `build/ffmpeg-switch2`;
+  1. check out this repository at the release's tag (above) and run `tools/setup.sh`; put your modified FFmpeg
+     source at `external/deps/ffmpeg`, and build it for the Switch 2 with `bash tools/build_ffmpeg_switch2.sh` (its
+     configure line) into `build/ffmpeg-switch2`. The kit build needs devkitPro (devkitA64, libounce and the
+     portlibs above) and the shaders (`tools/compile_shaders.sh`);
   2. make a kit with `bash tools/nx/build_kit.sh`: its `link/runtime.o` then holds your FFmpeg;
   3. run the builder with `--kit` and that kit: it links the NRO with your FFmpeg.
 

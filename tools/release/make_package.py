@@ -18,20 +18,24 @@ texts of the builder app's parts: tools/release/licenses/package/). It is refuse
   - the kit is not kit-switch2-<V>.zip, or its VERSION is not V;
   - any file under the folder holds /Volumes/ (a macOS disk's path) or this machine's home folder ($HOME, and on
     Windows %USERPROFILE%), as UTF-8 or UTF-16LE text, a Windows home in either separator and any case. Every file
-    is read, the kit's members unpacked. Only these: the build-machine paths in LLVM's binaries, in Python's, and
-    devkitPro's in the kit's runtime.o (newlib's __FILE__ strings, ruling R20) are third-party and pass. On a GitHub
-    runner the home folder is the runner's (/home/runner, /Users/runner, C:\\Users\\runneradmin): not personal, and
-    what LLVM's and Python's own release builds hold too, so it is not looked for there (logged);
+    is read: the kit's members unpacked, and the PyInstaller executable's zlib streams (its compressed modules)
+    inflated. Only these: the build-machine paths in LLVM's binaries, in Python's, and devkitPro's in the kit's
+    runtime.o (newlib's __FILE__ strings, ruling R20) are third-party and pass. On a GitHub-hosted runner
+    ($RUNNER_ENVIRONMENT github-hosted) the home folder is the runner's (/home/runner, /Users/runner,
+    C:\\Users\\runneradmin): not personal, and what LLVM's and Python's own release builds hold too, so it is not
+    looked for there (logged);
   - a symlink points outside its folder, or at nothing.
 
 Symlinks (LLVM's bin/clang and bin/ld.lld on macOS and Linux: lld picks its flavour from its name, so ld.lld must stay
 ld.lld) are stored as symlinks for macOS and Linux: Archive Utility (a double-click), ditto and unzip restore them.
 The Windows package has none: Explorer's unzip cannot make one, so a symlink's target is stored under the link's
-name. Each entry keeps its permissions (the executables stay executable); the dates are fixed, so the same parts
-give the same zip.
+name. Each entry keeps its permissions (the executables stay executable) and is deflated, but a zip (the kit,
+base_library.zip: compressed already) and a symlink, which are stored; the dates are fixed, so the same parts give
+the same zip.
 Exit codes: 0 written; 1 refused (one line per problem); 64 usage.
 """
 import argparse
+import io
 import os
 import re
 import shutil
@@ -101,7 +105,7 @@ def needles(env):
             p = (p or "").rstrip("/\\")
             if p and p not in homes and len(p) > 3:   # never "", "/" or "C:\"
                 homes.append(p)
-    if env.get("GITHUB_ACTIONS") == "true" and homes and all(
+    if env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_ENVIRONMENT") == "github-hosted" and homes and all(
             re.split(r"[\\/]", h)[-1].lower() in RUNNER_HOMES for h in homes):
         return out, (f"the home folder ({', '.join(homes)}) is a GitHub runner's: not personal, and LLVM's and "
                      "Python's own release builds hold it too, so it is not looked for")
@@ -129,8 +133,44 @@ def _scan_stream(read, needs):
         tail = data[-keep:] if keep > 0 else b""
 
 
+# PyInstaller's CArchive cookie (PyInstaller/archive/writers.py, the bootloader's pyi_archive.h): an app executable
+# carries its modules zlib-compressed (the PYZ's entries, the scripts), so their text is not in the file's bytes
+PYI_COOKIE = b"MEI\x0c\x0b\x0a\x0b\x0e"
+ZLIB_HEADER = re.compile(b"\x78[\x01\x5e\x9c\xda]")
+ZLIB_FEED = 1 << 16
+
+
+def zlib_streams(data):
+    """Every zlib stream in data, decompressed: each place a zlib header starts one that inflates to its end (the
+    scan goes on after it). No PyInstaller needed: its archives are zlib streams in the executable, whatever its
+    version's TOC format. A run of bytes that only looks like a header fails within a few bytes."""
+    mv = memoryview(data)
+    i, n = 0, len(data)
+    while True:
+        m = ZLIB_HEADER.search(data, i)
+        if not m:
+            return
+        i = m.start()
+        d, out, pos = zlib.decompressobj(), [], i
+        try:
+            while not d.eof and pos < n:
+                chunk = mv[pos:pos + ZLIB_FEED]
+                out.append(d.decompress(chunk))
+                pos += len(chunk)
+        except zlib.error:
+            i += 1
+            continue
+        if not d.eof:
+            i += 1
+            continue
+        yield b"".join(out)
+        i = pos - len(d.unused_data)
+
+
 def scan_file(path, needs):
-    """The needles a file holds; a zip's members are read unpacked too (each named member: needle)."""
+    """The needles a file holds: in its bytes; in a zip's members, unpacked; and in a PyInstaller executable's zlib
+    streams, inflated (its modules: the frozen _sysconfigdata holds the build Python's install path). Each hit is
+    (where, needle): where "" for the file's own bytes, a member's name, or "zlib@<offset>"."""
     with open(path, "rb") as f:
         hits = [("", n) for n in _scan_stream(f.read, needs)]
     if zipfile.is_zipfile(path):   # the kit, PyInstaller's base_library.zip
@@ -142,6 +182,16 @@ def scan_file(path, needs):
                             hits += [(info.filename, n) for n in _scan_stream(m.read, needs)]
         except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError, zlib.error):
             pass   # what looked like a zip's end but is not one (an executable's data): its bytes were read above
+    if os.path.getsize(path) < 1 << 28:   # PyInstaller's executable is a few MB; LLVM's binaries are not its
+        with open(path, "rb") as f:
+            data = f.read()
+        if PYI_COOKIE in data:
+            seen = {n for _, n in hits}
+            for k, blob in enumerate(zlib_streams(data)):
+                for n in _scan_stream(io.BytesIO(blob).read, needs):
+                    if n not in seen:
+                        seen.add(n)
+                        hits.append((f"a compressed module, zlib stream {k}", n))
     return hits
 
 
@@ -285,6 +335,8 @@ def write_zip(entries, zpath):
                 z.writestr(info, e[3].encode("utf-8"))
             else:
                 info.external_attr = (stat.S_IFREG | (0o755 if kind == "exe" else _mode(path))) << 16
+                # deflated, but a zip (the kit, base_library.zip) is stored: it is compressed already
+                info.compress_type = zipfile.ZIP_STORED if path.lower().endswith(".zip") else zipfile.ZIP_DEFLATED
                 size = os.path.getsize(path)
                 with open(path, "rb") as f, z.open(info, "w", force_zip64=size >= 1 << 31) as w:
                     shutil.copyfileobj(f, w, CHUNK)
