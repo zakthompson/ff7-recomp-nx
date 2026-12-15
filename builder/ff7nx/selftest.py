@@ -92,25 +92,36 @@ def _write_nro(tmp):
     return f"{os.path.getsize(out)} bytes, elf2nro's"
 
 
-def run(env, llvm=None, kit=None, log=print) -> int:
-    """The checks, logged as `self-test: N/5 <what>: PASS (...)` or `...: FAIL: <why>`; returns how many failed."""
-    results = [None] * len(NAMES)
-    with tempfile.TemporaryDirectory(prefix="ff7nx-selftest-") as tmp:
-        def attempt(i, fn):
-            try:
-                results[i] = ("PASS", fn())
-            except _Fail as e:
-                results[i] = ("FAIL", str(e))
-            except (KitError, toolchain.ToolchainError, ImportError, OSError) as e:
-                results[i] = ("FAIL", f"{type(e).__name__}: {e}" if isinstance(e, ImportError) else str(e))
+def _attempt(fn):
+    """("PASS", fn's detail) or ("FAIL", why): any error a check meets is its FAIL, never the self-test's end."""
+    try:
+        return "PASS", fn()
+    except (_Fail, KitError, toolchain.ToolchainError, OSError) as e:
+        return "FAIL", str(e)
+    except Exception as e:   # noqa: BLE001  e.g. capstone's CsError: the check failed, the others still run
+        return "FAIL", f"{type(e).__name__}: {e}"
 
+
+def run(env, llvm=None, kit=None, log=print) -> int:
+    """The checks, each logged as soon as it is done (`self-test: N/5 <what>: PASS (...)` or `...: FAIL: <why>`);
+    returns how many failed. The kit is opened first (checks 2 and 3 use it) and reported fifth. The temporary
+    folder's removal never fails the self-test (Windows: an antivirus may hold a file there): a leftover is named."""
+    failed = 0
+
+    def report(i, result):
+        nonlocal failed
+        status, detail = result
+        failed += status != "PASS"
+        log(f"self-test: {i}/{len(NAMES)} {NAMES[i - 1]}: {status}"
+            + (f" ({detail})" if status == "PASS" else f": {detail}"))
+
+    with tempfile.TemporaryDirectory(prefix="ff7nx-selftest-", ignore_cleanup_errors=True) as tmp:
         state = {}
 
         def open_the_kit():
             path = kit or frozen.default_kit(frozen.app_dir())
             if not path:
-                raise _Fail(f"no kit: --kit was not given and {os.path.join(frozen.app_dir(), 'kit')} holds no "
-                            f"{frozen.KIT_GLOB}")
+                raise _Fail(f"no kit: --kit was not given, and {frozen.no_kit_message(frozen.app_dir())}")
             state["kit"] = open_kit(path, os.path.join(tmp, "work"))
             return f"version {state['kit'].version}, {path}"
 
@@ -134,14 +145,15 @@ def run(env, llvm=None, kit=None, log=print) -> int:
             _tool([tc.ld, "-r", state["obj"], "-o", out], os.path.basename(tc.ld), toolchain.package_dir(tc))
             return f"{_relocatable(out, 'the -r output')} bytes"
 
-        attempt(4, open_the_kit)
-        attempt(0, _deps)
-        attempt(1, compile_sample)
-        attempt(2, link_r)
-        attempt(3, lambda: _write_nro(tmp))
-    for i, (name, (status, detail)) in enumerate(zip(NAMES, results), 1):
-        log(f"self-test: {i}/{len(NAMES)} {name}: {status}" + (f" ({detail})" if status == "PASS" else f": {detail}"))
-    failed = sum(status != "PASS" for status, _ in results)
+        report(1, _attempt(_deps))
+        kit_result = _attempt(open_the_kit)
+        report(2, _attempt(compile_sample))
+        report(3, _attempt(link_r))
+        report(4, _attempt(lambda: _write_nro(tmp)))
+        report(5, kit_result)
+    if os.path.lexists(tmp):
+        log(f"self-test: the temporary folder {tmp} could not be removed (a file in it still in use?): delete it "
+            "by hand")
     log(f"self-test: all {len(NAMES)} checks passed" if not failed
         else f"self-test: {failed} of {len(NAMES)} checks failed")
     return failed

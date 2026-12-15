@@ -52,6 +52,12 @@ def default_kit(app_dir: str):
     return kits[0] if kits else None
 
 
+def no_kit_message(app_dir: str) -> str:
+    """What the frozen app says when its package holds no kit."""
+    return (f"the package's kit/ folder ({os.path.join(app_dir, 'kit')}) holds no {KIT_GLOB}: unzip the whole "
+            "package again, or give --kit")
+
+
 def run_script(argv: list) -> int:
     """`--run-script SCRIPT ARGS...`: SCRIPT run as `python SCRIPT ARGS...` would (runpy.run_path as __main__,
     sys.argv [SCRIPT, *ARGS], the script's folder first on sys.path), with $PCRECOMP's tools/{pe,disasm,lift} on

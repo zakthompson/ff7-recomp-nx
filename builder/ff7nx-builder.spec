@@ -8,13 +8,22 @@
 #   python -m pip install pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11 capstone==5.0.7 pefile==2024.8.26
 #   pyinstaller --noconfirm --distpath DIST --workpath WORK builder/ff7nx-builder.spec
 #
+# The release builds with a relocatable CPython: python.org's installer, or actions/setup-python. A Python built
+# against Homebrew (asdf, pyenv, brew) links Homebrew's dylibs (libintl, built with a recent macOS as minos): the
+# Task 12 trial package, made with asdf's 3.14.5, runs only on macOS 26 or later. Task 14 checks the bundle's minos.
+#
 # DIST/ff7nx-builder/ is the package: the ff7nx-builder executable and _internal/. The release puts llvm/ (the bundled
 # LLVM, tools/nx/fetch_llvm.py --dest DIST/ff7nx-builder/llvm) and kit/ (the engine kit zip) beside the executable;
 # `ff7nx-builder --self-test` then checks the whole.
 #
 # The kit's lift scripts run inside the app (ff7nx-builder --run-script, builder/ff7nx/frozen.py), so the app carries
 # what they import: capstone (with its native library), pefile, and the whole standard library but its GUI, test
-# and packaging parts (a newer kit's lifter may import a module this builder never does).
+# and packaging parts (a newer kit's lifter may import a module this builder never does). readline and curses are left
+# out too: no lifter needs a terminal UI, and they would bundle GNU readline (GPL) and ncurses.
+#
+# The app runs in UTF-8 mode (the EXE's "X utf8=1" option): a frozen interpreter ignores PYTHONUTF8, and without
+# it, on Windows, a --run-script child printing a path outside the ANSI code page raises UnicodeEncodeError, and the
+# lift scripts' open() without an encoding reads and writes the ANSI code page.
 import importlib.util
 import os
 import sys
@@ -26,8 +35,9 @@ BUILDER = os.path.join(ROOT, "builder")
 SELFTEST = os.path.join(ROOT, "tests", "builder", "data", "nro")   # synthetic fixtures (no game bytes)
 SELFTEST_FILES = ("tiny.elf", "tiny.icon.jpg", "tiny.nacp", "tiny.nro")   # = ff7nx.frozen.SELFTEST_FILES
 
-STDLIB_SKIP = {"tkinter", "turtle", "turtledemo", "idlelib", "test", "ensurepip", "venv", "lib2to3", "pydoc_data",
-               "antigravity", "this", "__phello__", "__hello__"}
+STDLIB_SKIP = {"tkinter", "_tkinter", "turtle", "turtledemo", "idlelib", "test", "ensurepip", "venv", "lib2to3",
+               "pydoc_data", "readline", "curses", "_curses", "_curses_panel", "antigravity", "this", "__phello__",
+               "__hello__"}
 
 
 def _stdlib():
@@ -60,14 +70,14 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    excludes=sorted(STDLIB_SKIP - {"this", "antigravity"}),
+    excludes=sorted(STDLIB_SKIP),
     noarchive=False,
 )
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    [],
+    [("X utf8=1", None, "OPTION")],   # UTF-8 mode: the frozen interpreter ignores PYTHONUTF8
     exclude_binaries=True,
     name="ff7nx-builder",
     console=True,

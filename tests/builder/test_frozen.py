@@ -334,3 +334,126 @@ def test_frozen_push_only_hint_names_the_app(as_frozen, tmp_path, capsys):
     assert ff7nx_build.main(["--push-only", "--out", str(tmp_path / "out"), "--ftp", "h:1"], env={}) == 1
     err = capsys.readouterr().err
     assert "ff7nx-builder --ff7 DIR --out that folder" in err and no_repo_hint(err), err
+
+
+# ---- fix round 1: a self-test that always reports, UTF-8 mode, freeze_support, the package's missing kit ----
+
+def test_self_test_survives_an_unexpected_error(tmp_path, monkeypatch, capsys):
+    """capstone imports but Cs() raises its own error (not an ImportError): check 1 FAILs, the other four still
+    report, and the exit is 1."""
+    capstone = pytest.importorskip("capstone")
+
+    class CsError(Exception):
+        pass
+
+    def boom(*a, **k):
+        raise CsError("ERROR: Unsupported architecture (CS_ERR_ARCH)")
+
+    self_test_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(capstone, "Cs", boom)
+    assert ff7nx_build.main(["--self-test"], env={}) == 1
+    out = capsys.readouterr().out
+    got = checks(out)
+    assert len(got) == 5, out
+    assert "1/5 import capstone, pefile: FAIL: CsError: ERROR: Unsupported architecture" in got[0], got[0]
+    assert all(": PASS" in g for g in got[1:]), got
+    assert "[builder] self-test: 1 of 5 checks failed" in out
+
+
+def test_self_test_survives_a_cleanup_error(tmp_path, monkeypatch, capsys):
+    """Windows: Defender holds selftest.o while the temporary folder is removed (PermissionError, WinError 32). The
+    five lines and the summary are printed all the same; the leftover folder is named; a check failing (here: no
+    LLVM) still gives exit 1, and a cleanup error alone does not fail the checks."""
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "temp"))
+    (tmp_path / "temp").mkdir()
+    real_unlink = os.unlink
+
+    def held(path, *a, **k):
+        if os.path.basename(str(path)) == "selftest.o":
+            raise PermissionError(13, "The process cannot access the file because it is being used by another "
+                                      "process")
+        return real_unlink(path, *a, **k)
+
+    app = self_test_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(os, "unlink", held)
+    assert ff7nx_build.main(["--self-test"], env={}) == 0
+    out = capsys.readouterr().out
+    assert len(checks(out)) == 5 and all(": PASS" in g for g in checks(out)), out
+    assert "[builder] self-test: all 5 checks passed" in out
+    assert "could not be removed" in out and str(tmp_path / "temp") in out, out
+    write(str(app / "llvm" / "bin" / "ld.lld"),   # and with a failing check too (the -r): exit 1, five lines
+          b'#!/bin/sh\n[ "$1" = --version ] && { echo "LLD 23.1.5 (compatible with GNU linkers)"; exit 0; }\nexit 1\n')
+    os.chmod(app / "llvm" / "bin" / "ld.lld", 0o755)
+    assert ff7nx_build.main(["--self-test"], env={}) == 1
+    out = capsys.readouterr().out
+    assert len(checks(out)) == 5 and "could not be removed" in out, out
+
+
+def test_self_test_lines_printed_as_checks_finish(tmp_path, monkeypatch):
+    """Each line is logged as soon as its check is done: a check that never returns (here: write_nro raising
+    KeyboardInterrupt, which the self-test must not swallow) leaves the earlier lines printed."""
+    from ff7nx import selftest
+    self_test_app(tmp_path, monkeypatch)
+    lines = []
+
+    def stop(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(selftest, "write_nro", stop)
+    with pytest.raises(KeyboardInterrupt):
+        selftest.run({}, log=lines.append)
+    assert [x.split(":")[1].strip()[:3] for x in lines] == ["1/5", "2/5", "3/5"], lines
+
+
+def _spec_call(name):
+    import ast
+    with open(os.path.join(ROOT, "builder", "ff7nx-builder.spec"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    return next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == name), tree
+
+
+def test_spec_runs_the_app_in_utf8_mode():
+    """The frozen interpreter ignores PYTHONUTF8: the spec sets UTF-8 mode as a run-time option of the EXE."""
+    import ast
+    exe, _ = _spec_call("EXE")
+    options = ast.literal_eval(exe.args[2])
+    assert ("X utf8=1", None, "OPTION") in options, options   # the bootloader reads -X utf8[=1], not utf8_mode
+
+
+def test_spec_skips_gpl_and_gui_modules():
+    import ast
+    _, tree = _spec_call("EXE")
+    skip = next(n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                and getattr(n.targets[0], "id", None) == "STDLIB_SKIP")
+    names = ast.literal_eval(skip)
+    assert {"_tkinter", "tkinter", "readline", "curses", "_curses", "_curses_panel"} <= names, names
+    analysis, _ = _spec_call("Analysis")
+    excludes = next(k.value for k in analysis.keywords if k.arg == "excludes")
+    assert "STDLIB_SKIP" in ast.unparse(excludes) and "readline" not in ast.unparse(excludes)
+
+
+def test_main_block_calls_freeze_support_first():
+    """A kit lifter's multiprocessing (spawn) child is the app itself: freeze_support must run before argparse."""
+    import ast
+    with open(os.path.join(ROOT, "builder", "ff7nx_build.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    main_if = next(n for n in tree.body if isinstance(n, ast.If) and "__main__" in ast.unparse(n.test))
+    assert ast.unparse(main_if.body[0]) == "multiprocessing.freeze_support()", ast.unparse(main_if)
+
+
+@pytest.mark.parametrize("kitdir", ["missing", "empty"])
+def test_frozen_package_without_kit(kitdir, as_frozen, install, tmp_path, capsys):
+    if kitdir == "empty":
+        (as_frozen / "kit").mkdir()
+    assert ff7nx_build.main(["--ff7", str(install), "--out", str(tmp_path / "out")], env={}) == 3
+    err = capsys.readouterr().err
+    assert "the following arguments are required" not in err
+    assert (f"[builder] kit: refused: the package's kit/ folder ({as_frozen / 'kit'}) holds no kit-switch2-*.zip: "
+            "unzip the whole package again, or give --kit") in err, err
+
+
+def test_source_run_without_kit_still_a_usage_error(install, tmp_path, monkeypatch, capsys):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(frozen, "app_dir", lambda: str(tmp_path / "app"))
+    assert ff7nx_build.main(["--ff7", str(install), "--out", str(tmp_path / "out")], env={}) == 64
+    assert "the following arguments are required: --kit" in capsys.readouterr().err

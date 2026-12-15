@@ -34,6 +34,7 @@ Exit codes: 0 done; 1 a build step failed; 2 the FF7 folder was refused; 3 the k
 import argparse
 import contextlib
 import ftplib
+import multiprocessing
 import os
 import sys
 import time
@@ -128,12 +129,13 @@ def parse_args(argv, env):
         a.ignored = given
         a.languages, a.jobs_from = stage.DEFAULT_LANGS, None
         return a
-    if not a.kit:   # the package's kit: kit/kit-switch2-*.zip beside the app (several: refused at the kit step)
-        try:
-            a.kit = frozen.default_kit(frozen.app_dir())
-            a.kit_default = a.kit
+    if not a.kit:   # the package's kit: kit/kit-switch2-*.zip beside the app (several, or none: refused at the kit
+        try:        # step when frozen; from source, none is a usage error)
+            a.kit = a.kit_default = frozen.default_kit(frozen.app_dir())
         except KitError as e:
             a.kit_error = e
+        if not a.kit and not a.kit_error and frozen.is_frozen():
+            a.kit_error = KitError(frozen.no_kit_message(frozen.app_dir()))
     if (not a.kit and not a.kit_error) or not a.ff7:
         p.error("the following arguments are required: " + ", ".join(
             f for f, v in (("--kit", a.kit or a.kit_error), ("--ff7", a.ff7)) if not v))
@@ -379,4 +381,5 @@ def _build(a, env, log):
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()   # first: a kit lifter's multiprocessing child (spawn) is this app
     sys.exit(main())

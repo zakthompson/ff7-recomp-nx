@@ -127,7 +127,7 @@ def test_comparison_note_said_once(server, tmp_path, capsys):
         assert nx_ftp.sync(conn, str(local), "/sd/app").uploaded == 0  # the same connection: no second note
     err = capsys.readouterr().err
     notes = NOTES[server["mode"]]
-    assert err.count("ftp.py: ") == len(notes), err
+    assert err.count("ftp: ") == len(notes), err
     for note in notes:
         assert err.count(note) == 1, err
 

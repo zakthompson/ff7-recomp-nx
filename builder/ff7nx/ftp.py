@@ -75,7 +75,7 @@ class Conn:
         """Say something about the server once per connection (stderr)."""
         if msg not in self._said:
             self._said.add(msg)
-            print(f"ftp.py: {msg}", file=sys.stderr)
+            print(f"ftp: {msg}", file=sys.stderr)
 
     # remote metadata ------------------------------------------------------------------------
     def list_dir(self, rdir):
