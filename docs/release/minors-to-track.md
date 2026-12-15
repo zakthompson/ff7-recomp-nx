@@ -2,8 +2,8 @@
 
 The list awaiting the maintainer: every entry of [minors-for-zak.md](minors-for-zak.md) still suggested "track" after
 the 2026-12-15 decisions (B1-B4 fixed, the ten "drop" entries dropped), and seven new ones from the release's final
-review, plus four from the reviews of the B1-B4 fixes and the music fix (Q-REL-3). Entries keep their numbers from
-minors-for-zak.md; the new ones continue each area's numbering (B11 to B15, E4, R6 to R9, T13).
+review, plus four from the reviews of the B1-B4 fixes and the music fix (Q-REL-3), and one the maintainer noticed on the console. Entries keep their numbers from
+minors-for-zak.md; the new ones continue each area's numbering (B11 to B15, E4, E5, R6 to R9, T13).
 
 **None of these is filed anywhere.** The maintainer decides how each one is tracked. No GitHub issue is opened for any
 of them without the maintainer's explicit approval of that issue.
@@ -17,10 +17,10 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
 |---|---|---|---|
 | Builder | 3 | 5 | 8 |
 | Launcher | 18 | 0 | 18 |
-| Engine | 3 | 1 | 4 |
+| Engine | 3 | 2 | 5 |
 | Release, kit and CI | 4 | 4 | 8 |
 | Tests | 9 | 1 | 10 |
-| **All** | **37** | **11** | **48** |
+| **All** | **37** | **12** | **49** |
 
 ## Builder
 
@@ -318,6 +318,15 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
   (2) is a few extra file checks per field change, unnoticeable.
 - **Suggestion:** track (one patch revision covers 1-3).
 - **Effort:** S.
+
+### E5. The speed booster makes the movies choppier
+
+*The maintainer, on the console (2026-12-15), new; present since the boosters came in.*
+- **What:** with the speed booster on, the pre-rendered movies (FMVs) play more choppily than at 1x. Not checked yet
+  whether upstream (Android, PC) does the same.
+- **Who notices:** a player who keeps the speed booster on through a story scene.
+- **Suggestion:** track (first check upstream; if it is the port, hold the speed at 1x while a movie plays).
+- **Effort:** S to M + console.
 
 ## Release, kit and CI
 

@@ -30,7 +30,13 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 ### Q-REL-3: music with Arranged Soundtrack on Original
 
-Status: open (queued 2026-12-15). Found on the console the same day: "[Tsunamods] Arranged Soundtrack" with its option
+Status: **passed** (run 2026-12-15): music heard on both options (Zak). Run 1 (Original): one
+`music: OB not in music/vgmstream, playing the game's data/music_ogg copy` line and no "neither" line; run 2 (Arranged):
+no fallback lines. FFNx.toml had the mod's `music/vgmstream` both times; clean starts and exits, no `logs/crash.txt`.
+Run 1 logged no line for its battle (the save is in the reactor, whose scripted battles may keep the field track); the
+card's "one line per track heard" was not met to the letter, and no track went unplayed.
+
+Queued 2026-12-15. Found on the console the same day: "[Tsunamods] Arranged Soundtrack" with its option
 on **Original** played no music, because its FFNxConfig points FFNx at `music/vgmstream`, which the rerelease does not
 have. Fix: `patches/ffnx/nx-0017` (a track missing there plays the game's own `data/music_ogg` copy; NX_NOTES "Music
 under a music mod's other option").
