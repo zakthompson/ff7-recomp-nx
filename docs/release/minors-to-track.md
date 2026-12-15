@@ -2,8 +2,8 @@
 
 The list awaiting the maintainer: every entry of [minors-for-zak.md](minors-for-zak.md) still suggested "track" after
 the 2026-12-15 decisions (B1-B4 fixed, the ten "drop" entries dropped), and seven new ones from the release's final
-review. Entries keep their numbers from minors-for-zak.md; the new ones continue each area's numbering (B11, B12, R6 to
-R9, T13).
+review, plus four from the reviews of the B1-B4 fixes and the music fix (Q-REL-3). Entries keep their numbers from
+minors-for-zak.md; the new ones continue each area's numbering (B11 to B15, E4, R6 to R9, T13).
 
 **None of these is filed anywhere.** The maintainer decides how each one is tracked. No GitHub issue is opened for any
 of them without the maintainer's explicit approval of that issue.
@@ -15,12 +15,12 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
 
 | Area | From minors-for-zak.md | New | Entries |
 |---|---|---|---|
-| Builder | 3 | 2 | 5 |
+| Builder | 3 | 5 | 8 |
 | Launcher | 18 | 0 | 18 |
-| Engine | 3 | 0 | 3 |
+| Engine | 3 | 1 | 4 |
 | Release, kit and CI | 4 | 4 | 8 |
 | Tests | 9 | 1 | 10 |
-| **All** | **37** | **7** | **44** |
+| **All** | **37** | **11** | **48** |
 
 ## Builder
 
@@ -77,6 +77,36 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
 - **Who notices:** a player whose self-test shows FAIL for check 6 while the build itself would work.
 - **Suggestion:** track (read stdout alone for the line; keep stderr for the failure message).
 - **Effort:** XS.
+
+### B13. Ctrl-C leftovers
+
+*Review of the B1-B4 fixes (2026-12-15), new.*
+- **What:** (1) Ctrl-C kills the running clang processes but not any children they started (on Windows, the t64
+  launcher in front of clang is the likely case); (2) a Ctrl-C in the guided start writes no "stopped" line to
+  builder.log, so the log just ends; (3) once stop is set, the macOS Gatekeeper hint is skipped even when it was the
+  cause.
+- **Who notices:** (1) a Windows player who stops a build and finds a clang still running; (2) someone reading a
+  builder.log that was sent to them; (3) a Mac player who stops a build that Gatekeeper had already blocked.
+- **Suggestion:** track.
+- **Effort:** S.
+
+### B14. The frozen comma-path error names `--work`
+
+*Review of the B1-B4 fixes (2026-12-15), new.*
+- **What:** in the packaged builder, the error for a work folder whose path holds a comma names the `--work` option,
+  which a guided-start player never typed.
+- **Who notices:** a player whose user folder name has a comma in it.
+- **Suggestion:** track (word it as "the folder <path>" in the guided start).
+- **Effort:** XS.
+
+### B15. The push progress is silent on one slow file
+
+*Review of the B1-B4 fixes (2026-12-15), new.*
+- **What:** the guided start's push progress prints every 5 s between files, so a single large file (the NRO over a slow
+  link) shows nothing until it is done, and a push under 5 s prints no progress line at all.
+- **Who notices:** a player pushing over FTP on slow Wi-Fi: the window seems stuck for a minute.
+- **Suggestion:** track (report bytes within a file too).
+- **Effort:** S.
 
 ## Launcher
 
@@ -274,6 +304,19 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
   held from the game.
 - **Who notices:** a player at 120 FPS or at speed: the pad seems to ignore input for a moment with nothing on screen.
 - **Suggestion:** track.
+- **Effort:** S.
+
+### E4. Music fallback leftovers (nx-0017)
+
+*Review of the music fix (2026-12-15), new.*
+- **What:** (1) the once-per-track table (`NoteOnce`, `ff7r_music.h`) has no lock and no comment saying it is used from
+  the game thread only (true today: every caller is a play_music or midi hook); (2) a track already noted as missing is
+  still looked up in both folders on each try, and each name variant FFNx tries costs one more check in
+  `data/music_ogg`; (3) `tests/ffnx_port/test_music.cpp`'s comment calls its function-local static "a namespace-scope
+  object"; (4) the glue in the patch (where the log calls sit) has no host test, only the console check.
+- **Who notices:** a contributor who later calls the music lookup from another thread (1), or reads the test (3);
+  (2) is a few extra file checks per field change, unnoticeable.
+- **Suggestion:** track (one patch revision covers 1-3).
 - **Effort:** S.
 
 ## Release, kit and CI
