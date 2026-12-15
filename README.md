@@ -203,8 +203,8 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
 - **HOME in the launcher:** after you press HOME in the launcher (then come back, or close it), the app's next load
   (pressing Play, or starting it again) can fail with an error. Starting it again works. The cause is in the UI's
   libraries (borealis and SDL3); it is also why the launcher has its own keyboard instead of the system's.
-- **The opening logo movie:** a rare crash (error 2168-0002) during the logo movie at start has been seen twice. Start
-  the app again if it happens.
+- **A rare crash at start:** a crash (error 2168-0002) in the first seconds of a game start, during the logo movie
+  or while loading a save, has been seen a few times. Start the app again if it happens.
 - **120 FPS mode:** fields run at 120 FPS; battles stay at 60, as upstream.
 - **Game speed:** movies stutter at 2x and 3x speed.
 - **Switch 1:** not supported yet.

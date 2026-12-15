@@ -323,7 +323,8 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
 
 *The maintainer, on the console (2026-12-15), new; present since the boosters came in.*
 - **What:** with the speed booster on, the pre-rendered movies (FMVs) play more choppily than at 1x. Not checked yet
-  whether upstream (Android, PC) does the same.
+  whether upstream (Android, PC) does the same. README's known issues already say "movies stutter at 2x and 3x
+  speed".
 - **Who notices:** a player who keeps the speed booster on through a story scene.
 - **Suggestion:** track (first check upstream; if it is the port, hold the speed at 1x while a movie plays).
 - **Effort:** S to M + console.

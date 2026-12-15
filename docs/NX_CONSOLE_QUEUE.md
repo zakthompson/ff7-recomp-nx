@@ -28,6 +28,13 @@ known issue left for later. Q-M4b-4 passed on run 6 (2026-12-14): runs 1-6 ran o
 (their entries and results are under "Closed and superseded"). What stays open is Q-M4b-1 (deferred indefinitely, 2026-12-14) and Q-M4b-2, which wait for a repeat,
 and M4b-R21's known issue (HOME, then the next NRO load).
 
+### Q-REL-4: 0.1.0-rc1, the Windows package
+
+Status: **passed** (Zak, 2026-12-15). The `ff7-recomp-nx-0.1.0-rc1-windows-x64.zip` from the draft, on Zak's Windows PC
+with his FF7: the guided start built and pushed "without a hitch"; on the console Home showed 0.1.0-rc1 and the game
+played. One start crashed while loading a save (2168-0002, no pc): Q-M4b-1, a known issue for 0.1.0 (Zak); the retry
+was fine. Logs in `logs/q-rc1/`.
+
 ### Q-REL-3: music with Arranged Soundtrack on Original
 
 Status: **passed** (run 2026-12-15): music heard on both options (Zak). Run 1 (Original): one
@@ -173,7 +180,11 @@ The test NROs are deleted from the card afterwards.
 
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
-Status: **deferred indefinitely** (Zak, 2026-12-14: not investigated; reopen if it shows up again). Earlier: deferred, report a repeat, no dedicated run (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
+Status: **reopened, tracked after 0.1.0** (Zak, 2026-12-15: a known issue for the release, README "A rare crash at
+start"). Seen again on 0.1.0-rc1 (2026-12-15 22:29:51 UTC, the Windows-built NRO): about 7 s after a game start, while
+loading a save from the title's load menu (ff7.log's last screen 20, no screen 0), 120 FPS, a fresh pipeline cache,
+mods AbyssWolf Avatars and Arranged Soundtrack; error 2168-0002, no pc; the next start (60 FPS) was fine. Logs in
+`logs/q-rc1/`. Before: deferred indefinitely (Zak, 2026-12-14: not investigated; reopen if it shows up again). Earlier: deferred, report a repeat, no dedicated run (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
 abort (error 2168-0002) about 5 s after start, during the first logo movie. No pc is available on Switch 2.
 
 - **Build:** whatever is on the card (v2.0.10-180-g6c69616 or later); no special setup.
