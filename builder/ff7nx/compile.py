@@ -1,7 +1,7 @@
-"""The guest compile: every recomp_*.c of the lift (the set cmake/ff7core.cmake globs) to an object, with the kit's
-compile.args, in a pool of `jobs` threads (FF7NX_JOBS, else 3: ruling M4a-R15).
+"""The guest compile: every recomp_*.c of the lift (the set cmake/ff7core.cmake globs) to an object, with clang and the
+kit's compile.args, in a pool of `jobs` threads (FF7NX_JOBS, else 3: ruling M4a-R15).
 
-Objects are cached in <work>/obj/<lift_key>-<COMPILEVERSION>-gcc<this GCC's version>-<g|nog>/: each is compiled
+Objects are cached in <work>/obj/<lift_key>-<COMPILEVERSION>-clang<this clang's version>-<g|nog>/: each is compiled
 to x.o.tmp and renamed to x.o when the compiler succeeds, so an existing x.o is whole and is reused. The objects
 never go into an archive: the link reads them through a response file (M4a-R11, link.py).
 """
@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
 from .kit import compile_cmd
-from .toolchain import tool_env
+from .toolchain import blocked, package_dir
 from .util import tail
 
 
@@ -32,11 +32,12 @@ class CompileReport:
 
 
 def obj_dir_for(work, lift_key, kit, tc, debug):
-    """The object cache: the lift, the kit's COMPILEVERSION (its headers, compile.args and the kit's GCC) and this
-    machine's GCC (under --allow-toolchain-mismatch it differs from the kit's: its objects are its own)."""
-    gcc = re.sub(r"[^A-Za-z0-9._+-]", "_", tc.gcc_version)
+    """The object cache: the lift, the kit's COMPILEVERSION (its headers, compile.args and the kit's LLVM) and this
+    machine's clang (another LLVM than the kit's makes its own objects). A newer kit with the same LIFTVERSION and
+    COMPILEVERSION reuses every object."""
+    clang = re.sub(r"[^A-Za-z0-9._+-]", "_", tc.llvm_version)
     return os.path.join(os.path.abspath(work), "obj",
-                        f"{lift_key}-{kit.compileversion}-gcc{gcc}-{'g' if debug else 'nog'}")
+                        f"{lift_key}-{kit.compileversion}-clang{clang}-{'g' if debug else 'nog'}")
 
 
 def guest_sources(gen_dir):
@@ -61,7 +62,6 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     stop = threading.Event()
     lock = threading.Lock()
     failures = []
-    env = tool_env(tc)
     step = max(1, len(todo) // 10)
 
     def one(src, obj):
@@ -70,10 +70,12 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
         tmp = obj + ".tmp"
         try:
             r = subprocess.run(compile_cmd(kit, tc, gen_dir, src, tmp, debug), stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+                               stderr=subprocess.STDOUT, text=True, errors="replace")
             code, output = r.returncode, r.stdout
+            if code is not None and code < 0:   # a signal: on macOS SIGKILL is Gatekeeper's
+                output = (output or "") + blocked(tc.clang, code, None, package_dir(tc))
         except OSError as e:
-            code, output = None, f"{tc.gcc} could not be run: {e.strerror}"
+            code, output = None, blocked(tc.clang, None, e, package_dir(tc))
         if code != 0:
             if os.path.lexists(tmp):
                 os.unlink(tmp)
@@ -100,7 +102,7 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     if failures:
         src, code, output = failures[0]
         n, lines = tail(output)
-        how = f"exit {code}" if code is not None else "not run"
+        how = "not run" if code is None else f"signal {-code}" if code < 0 else f"exit {code}"
         raise CompileError(f"{os.path.basename(src)} failed ({how}); the compiler's last {n} lines:\n{lines}"
                            + f"\n{compiled} objects were compiled before it stopped; they are kept for the next run")
     return CompileReport(objs=objs, compiled=compiled, reused=reused, seconds=time.time() - t0)

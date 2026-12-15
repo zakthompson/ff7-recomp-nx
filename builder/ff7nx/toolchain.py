@@ -1,95 +1,128 @@
-"""The builder's second input check: the player's devkitPro (ruling M4a-R12). The kit vendors no devkitPro
-libraries; its TOOLCHAIN pins the GCC version and the SHA-256 of the libraries and switch.specs."""
+"""The builder's second input check: the bundled LLVM (spec 6.2, 9: the release builder is LLVM-only). clang compiles
+the game code and ld.lld links it; neither needs devkitPro or any environment. The kit's TOOLCHAIN names the LLVM it
+was made for; another version is a warning, never a refusal (this builder has one toolchain).
+
+The LLVM folder is looked for in this order: --llvm DIR, $FF7NX_LLVM, then <the builder's folder>/llvm (the
+package's). One named by --llvm or $FF7NX_LLVM is the one used: when it lacks clang that is an error, not a reason to
+look further. It holds bin/clang and bin/ld.lld (.exe on Windows), and clang's built-in headers in
+lib/clang/<major>/include (tools/nx/fetch_llvm.py unpacks just these). bin/ld.lld may be Arm's GNU ld instead (the
+fallback linker, spec 9): its --version says which.
+"""
 import os
+import re
 import subprocess
+import sys
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Mapping, Optional
 
-from .util import sha256_file
-
-
-DEFAULT_DEVKITPRO = "/opt/devkitpro"
-PREFIX = "aarch64-none-elf-"
+ENV = "FF7NX_LLVM"
+QUARANTINE_HINT = ('macOS blocked it (a download from the internet, not notarised). Clear the quarantine on the '
+                   'package folder, then run the builder again: xattr -dr com.apple.quarantine "{folder}"')
 
 
 class ToolchainError(Exception):
-    """The player's devkitPro cannot be used; the message says why and what to do."""
+    """The LLVM cannot be used (or the lift's Python lacks a package); the message says why and what to do."""
 
 
 @dataclass
 class Toolchain:
-    devkitpro: str
-    gcc: str
-    gxx: str
-    objcopy: str
-    strip: str
-    nacptool: str
-    elf2nro: str
-    gcc_version: str
-    defaulted: bool = False   # $DEVKITPRO was unset, so DEFAULT_DEVKITPRO was used (the CLI prints it)
+    clang: str
+    ld: str
+    ld_flavour: str     # "lld", or "gnu" (Arm's GNU ld as bin/ld.lld: the fallback linker)
+    llvm_version: str   # clang's, e.g. "23.1.5"
+    llvm_dir: str
 
 
-def tool_env(tc: Toolchain) -> dict:
-    """The environment for every devkitPro tool the builder runs: this process's, with DEVKITPRO set to the
-    toolchain's (libounce's switch.specs reads it: without it the link fails, and $DEVKITPRO may be unset, the
-    default /opt/devkitpro used)."""
-    return dict(os.environ, DEVKITPRO=tc.devkitpro)
+def app_dir() -> str:
+    """The builder's own folder, whose llvm/ is the package's LLVM. Task 12 moves this to frozen.app_dir (the frozen
+    executable's folder); until then it is the repo (builder/..)."""
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def find_toolchain(env: Mapping[str, str]) -> Toolchain:
-    dkp = env.get("DEVKITPRO") or ""
-    defaulted = not dkp
-    if defaulted:
-        dkp = DEFAULT_DEVKITPRO
-    how = f"$DEVKITPRO is not set, so {DEFAULT_DEVKITPRO} was tried" if defaulted else "from $DEVKITPRO"
-    if not os.path.isdir(dkp):
-        raise ToolchainError(f"devkitPro was not found at {dkp} ({how}). Install devkitPro "
-                             "(https://devkitpro.org/wiki/Getting_Started), then: dkp-pacman -S devkitA64 libounce "
-                             "ouncevk switch-zlib switch-curl switch-tools")
-    a64 = os.path.join(dkp, "devkitA64", "bin")
-    tools = os.path.join(dkp, "tools", "bin")
-    paths = dict(gcc=os.path.join(a64, PREFIX + "gcc"), gxx=os.path.join(a64, PREFIX + "g++"),
-                 objcopy=os.path.join(a64, PREFIX + "objcopy"), strip=os.path.join(a64, PREFIX + "strip"),
-                 nacptool=os.path.join(tools, "nacptool"), elf2nro=os.path.join(tools, "elf2nro"))
-    missing = [p for p in paths.values() if not os.path.isfile(p)]
-    if missing:
-        raise ToolchainError(f"devkitPro at {dkp} ({how}) lacks: {', '.join(missing)}. "
-                             "Install them: dkp-pacman -S devkitA64 switch-tools")
+def _exe(name):
+    return name + (".exe" if sys.platform == "win32" else "")
+
+
+def package_dir(tc: Toolchain) -> str:
+    """The folder a player unzipped: the app folder when the LLVM is its llvm/, else the LLVM folder itself."""
+    app = os.path.abspath(app_dir())
+    return app if os.path.abspath(tc.llvm_dir).startswith(app + os.sep) else tc.llvm_dir
+
+
+def blocked(what: str, code: Optional[int], err: Optional[OSError], folder: str) -> str:
+    """Why a tool did not run: "<what> could not be run (...)" or "<what> was killed by signal N", with the macOS
+    quarantine hint where that is the likely cause (SIGKILL or EPERM on macOS)."""
+    msg = (f"{what} could not be run ({err.strerror or err})" if err is not None
+           else f"{what} was killed by signal {-code}")
+    if sys.platform == "darwin" and (isinstance(err, PermissionError) or code == -9):
+        msg += ": " + QUARANTINE_HINT.format(folder=folder)
+    return msg
+
+
+def _version(cmd, folder):
+    """(the first line of `cmd --version`, all of its output); ToolchainError when it does not run."""
     try:
-        r = subprocess.run([paths["gcc"], "-dumpfullversion"], capture_output=True, text=True,
-                           env=dict(os.environ, DEVKITPRO=dkp))
+        r = subprocess.run([cmd, "--version"], capture_output=True, text=True, errors="replace")
     except OSError as e:
-        raise ToolchainError(f"{paths['gcc']} could not be run ({e.strerror}). Reinstall it: dkp-pacman -S devkitA64"
-                             ) from None
-    if r.returncode != 0 or not r.stdout.strip():
-        raise ToolchainError(f"{paths['gcc']} -dumpfullversion failed: {r.stderr.strip()}")
-    return Toolchain(devkitpro=dkp, gcc_version=r.stdout.strip(), defaulted=defaulted, **paths)
+        raise ToolchainError(blocked(cmd, None, e, folder)) from None
+    if r.returncode < 0:
+        raise ToolchainError(blocked(cmd, r.returncode, None, folder))
+    if r.returncode != 0:
+        raise ToolchainError(f"{cmd} --version failed (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}")
+    return r.stdout
 
 
-def compare(tc: Toolchain, kit_toolchain: dict, allow_mismatch: bool) -> list:
-    """The kit's TOOLCHAIN against this machine's: raises ToolchainError on a GCC mismatch unless allow_mismatch
-    (the warning then says so); returns the warnings (a GCC mismatch allowed, a library whose hash differs)."""
+def find_toolchain(env: Mapping[str, str], llvm_dir: Optional[str] = None) -> Toolchain:
+    """The LLVM to build with: --llvm DIR, else $FF7NX_LLVM, else <app_dir()>/llvm. ToolchainError names what was
+    looked for."""
+    clang_rel = os.path.join("bin", _exe("clang"))
+    default = os.path.join(app_dir(), "llvm")
+    if llvm_dir:
+        where, d = f"--llvm {llvm_dir}", llvm_dir
+    elif env.get(ENV):
+        where, d = f"${ENV} ({env[ENV]})", env[ENV]
+    elif os.path.isfile(os.path.join(default, clang_rel)):
+        where, d = default, default
+    else:
+        raise ToolchainError(f"LLVM (clang and ld.lld) was not found: --llvm was not given, ${ENV} is not set, and "
+                             f"{default} has no {clang_rel}. The builder's package holds it in llvm/ beside the "
+                             f"builder: unzip the whole package, or give --llvm DIR (tools/nx/fetch_llvm.py fetches it)")
+    d = os.path.abspath(d)
+    clang, ld = os.path.join(d, clang_rel), os.path.join(d, "bin", _exe("ld.lld"))
+    missing = [p for p in (clang, ld) if not os.path.isfile(p)]
+    if missing:
+        raise ToolchainError(f"the LLVM at {where} lacks {' and '.join(missing)}: give --llvm the folder that holds "
+                             f"bin/{_exe('clang')} and bin/{_exe('ld.lld')} (tools/nx/fetch_llvm.py fetches it)")
+    tc = Toolchain(clang=clang, ld=ld, ld_flavour="", llvm_version="", llvm_dir=d)
+    folder = package_dir(tc)
+    out = _version(clang, folder)
+    m = re.search(r"clang version (\d+)\.(\d+)\.(\d+)", out)
+    if not m:
+        raise ToolchainError(f"{clang} --version did not say its version: {out.strip()[:200]!r}")
+    tc.llvm_version = ".".join(m.groups())
+    headers = os.path.join(d, "lib", "clang", m.group(1), "include")
+    if not os.path.isfile(os.path.join(headers, "stddef.h")):
+        raise ToolchainError(f"the LLVM at {where} lacks clang's built-in headers "
+                             f"(lib/clang/{m.group(1)}/include/stddef.h): unzip the whole package, or fetch the LLVM "
+                             "again (tools/nx/fetch_llvm.py)")
+    out = _version(ld, folder)
+    if out.startswith("LLD ") or "compatible with GNU linkers" in out:
+        tc.ld_flavour = "lld"
+    elif out.startswith("GNU ld"):
+        tc.ld_flavour = "gnu"
+    else:
+        raise ToolchainError(f"{ld} is neither LLD nor GNU ld: its --version says {out.strip()[:200]!r}")
+    return tc
+
+
+def compare(tc: Toolchain, kit_toolchain: dict) -> list:
+    """The kit's TOOLCHAIN against this LLVM: the warnings (never raises: one toolchain, so a version mismatch is
+    built anyway and said)."""
     warnings = []
-    want = kit_toolchain["gcc"]
-    if tc.gcc_version != want:
-        msg = (f"this machine's GCC is {tc.gcc_version}, but the kit was built with GCC {want}. "
-               f"Install devkitA64 with GCC {want} (dkp-pacman), or pass --allow-toolchain-mismatch")
-        if not allow_mismatch:
-            raise ToolchainError(msg)
-        warnings.append(f"GCC mismatch allowed: {msg}")
-    for rel, sha in sorted(kit_toolchain["sha256"].items()):
-        p = os.path.join(tc.devkitpro, rel)
-        if not os.path.isfile(p):
-            warnings.append(f"{rel} is missing from {tc.devkitpro}; the kit was linked against it "
-                            f"(dkp-pacman -S {' '.join(kit_toolchain.get('packages', []))})")
-            continue
-        try:
-            got = sha256_file(p)
-        except OSError as e:
-            raise ToolchainError(f"{p} could not be read ({e.strerror}); the game links against it. Make it readable "
-                                 f"or reinstall it (dkp-pacman -S {' '.join(kit_toolchain.get('packages', []))})"
-                                 ) from None
-        if got != sha:
-            warnings.append(f"{rel} differs from the kit's copy (SHA-256 {got[:12]} instead of "
-                            f"{sha[:12]}): the build may not link or run the same")
+    want = kit_toolchain.get("llvm")
+    if want and want != tc.llvm_version:
+        warnings.append(f"the kit was made for LLVM {want}, and this is LLVM {tc.llvm_version}: the game code may "
+                        "compile differently from what was tested. Use the builder package the kit came with")
+    if tc.ld_flavour == "gnu":
+        warnings.append(f"{tc.ld} is GNU ld (the fallback linker), not ld.lld")
     return warnings

@@ -133,9 +133,9 @@ def test_unmapped_path_refused():
 def _kit_tree(tmp_path):
     kit = tmp_path / "kit"
     files = {
-        "VERSION": "v1\n", "NACP_VERSION": "v1\n", "compile.args": "-O1\n", "link.args": "-lm\n",
-        "TOOLCHAIN": '{"gcc": "16.1.0", "sha256": {}, "packages": []}\n',
-        "rt/libff7_core.a": "!<arch>\n", "include/recomp_types.h": "/* h */\n",
+        "VERSION": "v1\n", "NACP_VERSION": "v1\n", "compile.args": "-O1\n", "link/final.args": "-pie\n",
+        "TOOLCHAIN": '{"llvm": "23.1.5", "target": "aarch64-none-elf"}\n',
+        "link/runtime.o": "runtime\n", "include/recomp_types.h": "/* h */\n",
         "lift/tools/run_lift.py": "print(1)\n", "lift/config/hooks.txt": "\n", "sd/FFNx.toml": "a = 1\n",
     }
     for rel, text in files.items():
@@ -150,10 +150,10 @@ def _sealed(kit):
     return {n: (kit / n).read_text() for n in (kitformat.LIFTVERSION, kitformat.COMPILEVERSION, kitformat.MANIFEST)}
 
 
-def test_liftversion_ignores_rt(tmp_path):
+def test_liftversion_ignores_the_runtime_block(tmp_path):
     kit = _kit_tree(tmp_path)
     a = _sealed(kit)
-    (kit / "rt/libff7_core.a").write_text("!<arch>\nchanged\n")
+    (kit / "link/runtime.o").write_text("runtime\nchanged\n")
     b = _sealed(kit)
     assert a[kitformat.LIFTVERSION] == b[kitformat.LIFTVERSION]
     assert a[kitformat.COMPILEVERSION] == b[kitformat.COMPILEVERSION]
@@ -185,11 +185,10 @@ def test_compileversion_changes_with_llvm(tmp_path):
     assert len({a, b, c}) == 3
 
 
-def test_compileversion_follows_include_args_and_gcc(tmp_path):
-    """Format 1's TOOLCHAIN (gcc): the builder's fake kit seals with it until Task 5 moves the builder to format 2."""
+def test_compileversion_follows_include_and_args(tmp_path):
     kit = _kit_tree(tmp_path)
     a = _sealed(kit)[kitformat.COMPILEVERSION]
-    (kit / "TOOLCHAIN").write_text('{"gcc": "16.2.0", "sha256": {}, "packages": []}\n')
+    (kit / "include" / "recomp_types.h").write_text("/* h2 */\n")
     b = _sealed(kit)[kitformat.COMPILEVERSION]
     (kit / "compile.args").write_text("-O2\n")
     c = _sealed(kit)[kitformat.COMPILEVERSION]
@@ -201,7 +200,7 @@ def test_manifest_lists_every_file(tmp_path):
     m = _sealed(kit)[kitformat.MANIFEST].splitlines()
     paths = [line.split("  ", 1)[1] for line in m]
     assert paths == sorted(paths)
-    assert "rt/libff7_core.a" in paths and kitformat.LIFTVERSION in paths and kitformat.MANIFEST not in paths
+    assert "link/runtime.o" in paths and kitformat.LIFTVERSION in paths and kitformat.MANIFEST not in paths
 
 
 # ---- the CLI's dirty rule, and an end-to-end pack of a fake tree ----

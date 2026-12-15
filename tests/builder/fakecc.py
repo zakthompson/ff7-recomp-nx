@@ -1,18 +1,107 @@
 #!/usr/bin/env python3
-"""A stand-in devkitPro for the builder tests (no compiler runs): fakecc.py <tool> <args...>.
+"""A stand-in LLVM for the builder tests (no compiler runs): fakecc.py <tool> <args...>, tool clang or ld.lld.
 
-Every call appends [tool, args...] as one JSON line to $FAKECC_LOG (the side file). `-dumpfullversion` prints
-$FAKECC_VERSION. Every other call needs $DEVKITPRO to be this fake devkitPro ($FAKECC_DKP), as libounce's switch.specs
-does (getenv: "environment variable 'DEVKITPRO' not defined"); the value each call saw goes to $FAKECC_LOG.env. gcc copies its -c input to its -o output and exits 1 when the source holds `#error` (30 lines of
-noise first, so the builder's 20-line tail is visible); g++ (the link) concatenates the objects its @response file
-names (GCC's quoting, which shlex's POSIX mode reads) into -o and writes the -Wl,-Map= file; objcopy copies its input
-to its output; nacptool writes its --create fields; elf2nro copies the ELF to the NRO.
+Every call appends [tool, args...] as one JSON line to $FAKECC_LOG. `--version` prints the version line the builder
+reads ($FAKECC_VERSION; ld.lld prints GNU ld's line when $FAKECC_LD_FLAVOUR is gnu).
+clang -c writes a minimal ELF64 AArch64 relocatable (fake_object: a header and no sections, so no symbols) followed
+by the source's bytes, and exits 1 when the source holds `#error` (30 lines of noise first, so the builder's 20-line
+tail is visible).
+ld.lld reads its @response file as LLVM's GNU (POSIX) tokenizer does (gnu_tokenize: what --rsp-quoting=posix picks
+on every host), logs the objects it read as ["ld.lld.rsp", objects...], exits 1 if one is missing, writes the -Map=
+file (the objects, one per line) and copies $FAKECC_ELF (default tests/builder/data/nro/tiny.elf) to -o.
 """
 import json
 import os
-import shlex
 import shutil
+import struct
 import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TINY_ELF = os.path.join(HERE, "data", "nro", "tiny.elf")
+_EHDR = struct.Struct("<16sHHIQQQIHHHHHH")
+
+
+def fake_object(payload: bytes) -> bytes:
+    """An ELF64 AArch64 ET_REL header with no section table (elf.py reads it: no symbols), then payload."""
+    ident = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
+    return _EHDR.pack(ident, 1, 183, 1, 0, 0, 0, 0, 64, 0, 0, 64, 0, 0) + payload
+
+
+def gnu_tokenize(src: str) -> list:
+    """llvm::cl::TokenizeGNUCommandLine: whitespace separates; a backslash takes the next character as it is (inside
+    quotes too); single and double quotes group."""
+    out, tok, i, n = [], [], 0, len(src)
+    while i < n:
+        c = src[i]
+        if not tok and c.isspace():
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            tok.append(src[i + 1])
+            i += 2
+            continue
+        if c in "'\"":
+            i += 1
+            while i < n and src[i] != c:
+                if src[i] == "\\" and i + 1 < n:
+                    i += 1
+                tok.append(src[i])
+                i += 1
+            i += 1
+            continue
+        if c.isspace():
+            out.append("".join(tok))
+            tok = []
+        else:
+            tok.append(c)
+        i += 1
+    if tok:
+        out.append("".join(tok))
+    return out
+
+
+def clang(args):
+    if args == ["--version"]:
+        print(f"clang version {os.environ.get('FAKECC_VERSION', '23.1.5')} (fake)\nTarget: x86_64-unknown-fake")
+        return 0
+    src, out = args[args.index("-c") + 1], args[args.index("-o") + 1]
+    with open(src, "rb") as f:
+        text = f.read()
+    if b"#error" in text:
+        for i in range(30):
+            print(f"{src}:{i + 1}: note: noise line {i}", file=sys.stderr)
+        print(f"{src}:3:2: error: #error the lifted code is refused", file=sys.stderr)
+        return 1
+    with open(out, "wb") as f:
+        f.write(fake_object(text))
+    return 0
+
+
+def ld(args, log):
+    if args == ["--version"]:
+        v = os.environ.get("FAKECC_VERSION", "23.1.5")
+        if os.environ.get("FAKECC_LD_FLAVOUR") == "gnu":
+            print(f"GNU ld (Arm GNU Toolchain fake) 2.43.1 for LLVM {v}")
+        else:
+            print(f"LLD {v} (fake) (compatible with GNU linkers)")
+        return 0
+    out = args[args.index("-o") + 1]
+    rsp = next(a[1:] for a in args if a.startswith("@"))
+    with open(rsp, encoding="utf-8") as f:
+        objs = gnu_tokenize(f.read())
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps(["ld.lld.rsp"] + objs) + "\n")
+    for o in objs:
+        if not os.path.isfile(o):
+            print(f"ld.lld: error: cannot open {o}: No such file or directory", file=sys.stderr)
+            return 1
+    for a in args:
+        if a.startswith("-Map="):
+            with open(a[len("-Map="):], "w", encoding="utf-8") as f:
+                f.write("\n".join(objs) + "\n")
+    shutil.copyfile(os.environ.get("FAKECC_ELF", TINY_ELF), out)
+    return 0
 
 
 def main():
@@ -21,55 +110,10 @@ def main():
     if log:
         with open(log, "a", encoding="utf-8") as f:
             f.write(json.dumps([tool] + args) + "\n")
-    if args == ["-dumpfullversion"]:
-        print(os.environ.get("FAKECC_VERSION", "16.1.0"))
-        return 0
-    dkp = os.environ.get("DEVKITPRO")
-    if log:
-        with open(log + ".env", "a", encoding="utf-8") as f:
-            f.write(json.dumps([tool, dkp]) + "\n")
-    if not dkp:
-        print(f"aarch64-none-elf-{tool}: fatal error: environment variable 'DEVKITPRO' not defined", file=sys.stderr)
-        return 1
-    if os.environ.get("FAKECC_DKP") and dkp != os.environ["FAKECC_DKP"]:
-        print(f"fakecc: DEVKITPRO is {dkp}, not this devkitPro {os.environ['FAKECC_DKP']}", file=sys.stderr)
-        return 1
-    if tool == "gcc":
-        src, out = args[args.index("-c") + 1], args[args.index("-o") + 1]
-        with open(src, "rb") as f:
-            text = f.read()
-        if b"#error" in text:
-            for i in range(30):
-                print(f"{src}:{i + 1}: note: noise line {i}", file=sys.stderr)
-            print(f"{src}:3:2: error: #error the lifted code is refused", file=sys.stderr)
-            return 1
-        shutil.copyfile(src, out)
-        return 0
-    if tool == "g++":
-        out = args[args.index("-o") + 1]
-        rsp = next(a[1:] for a in args if a.startswith("@"))
-        with open(rsp, encoding="utf-8") as f:
-            objs = shlex.split(f.read(), posix=True)
-        with open(out, "wb") as w:
-            for o in objs:
-                with open(o, "rb") as f:
-                    w.write(f.read())
-        for a in args:
-            if a.startswith("-Wl,-Map="):
-                with open(a[len("-Wl,-Map="):], "w", encoding="utf-8") as f:
-                    f.write("\n".join(objs) + "\n")
-        return 0
-    if tool == "objcopy":
-        shutil.copyfile(args[-2], args[-1])
-        return 0
-    if tool == "nacptool":
-        assert args[0] == "--create", args
-        with open(args[4], "w", encoding="utf-8") as f:
-            json.dump(args[1:4], f)
-        return 0
-    if tool == "elf2nro":
-        shutil.copyfile(args[0], args[1])
-        return 0
+    if tool == "clang":
+        return clang(args)
+    if tool == "ld.lld":
+        return ld(args, log)
     print(f"fakecc: unknown tool {tool}", file=sys.stderr)
     return 2
 

@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """ff7nx_build: build ff7-recomp-nx for the Switch 2 from your own FINAL FANTASY VII (Steam) and the engine kit.
 
-usage: ff7nx_build.py --kit KIT --ff7 DIR [--out DIR] [--work DIR] [--ftp HOST:PORT] [--jobs N] [--guest-debug]
-                      [--languages en,fr,de,es] [--reseed] [--allow-toolchain-mismatch] [--copy]
+usage: ff7nx_build.py --kit KIT --ff7 DIR [--out DIR] [--work DIR] [--llvm DIR] [--ftp HOST:PORT] [--jobs N]
+                      [--guest-debug] [--languages en,fr,de,es] [--reseed] [--copy] [--allow-toolchain-mismatch]
        ff7nx_build.py --push-only --out DIR --ftp HOST:PORT [--reseed]
 
 The steps, in order: check (the FF7 folder: the Steam 1.02 exe and its data), kit (opened, every file checked
-against its manifest), toolchain (this machine's devkitPro against the kit's TOOLCHAIN), lift (the exe to C with the
-kit's lifter; cached), compile (the C to objects; cached), link (the NRO), stage (out/sd and out/sd-seed, laid out as
-the SD card's root) and, with --ftp, the push to the console's FTP server. Until check, kit and toolchain have all
+against its manifest), toolchain (the bundled LLVM: --llvm DIR, else $FF7NX_LLVM, else the llvm/ folder beside the
+builder; compared with the kit's TOOLCHAIN, a warning at most), lift (the exe to C with the kit's lifter; cached),
+compile (the C to objects with clang; cached), link (ld.lld with the kit's runtime block, then the NRO written in
+Python), stage (out/sd and out/sd-seed, laid out as the SD card's root) and, with --ftp, the push to the console's FTP
+server. No devkitPro is needed. --allow-toolchain-mismatch is accepted for old scripts and ignored (logged): there is
+one toolchain. Until check, kit and toolchain have all
 passed, nothing is lifted, compiled or staged: the only writes are a zip kit's unpack under <work>/kit/ and
 builder.log (when --out exists).
 --push-only runs just the push, of an --out folder a build finished staging (retry a failed push, or push a card
 built earlier): no check, kit, toolchain, lift, compile, link or stage. --kit and --ff7 are not needed, and the
-build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy --allow-toolchain-mismatch) are
+build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy --allow-toolchain-mismatch --llvm) are
 ignored with it (one log line names them), so a failed build command can be re-run with --push-only added. An --out that was never fully staged (no
 .staged marker: a stage that was interrupted, or never ran) is refused with exit 1, and nothing is sent.
 Every step logs `[builder] <step>: ...` here and in <out>/builder.log.
@@ -86,8 +89,10 @@ def parse_args(argv, env):
                    help=f"the game languages staged (default {','.join(stage.DEFAULT_LANGS)})")
     p.add_argument("--reseed", action="store_true",
                    help="with --ftp: overwrite the card's seed files (FFNx.toml, boosters.txt, ...)")
+    p.add_argument("--llvm", metavar="DIR",
+                   help="the LLVM folder (bin/clang, bin/ld.lld; default $FF7NX_LLVM, else llvm/ beside the builder)")
     p.add_argument("--allow-toolchain-mismatch", action="store_true",
-                   help="build with a GCC other than the kit's (logged)")
+                   help="ignored: this builder has one toolchain (accepted for old scripts)")
     p.add_argument("--copy", action="store_true", help="stage copies, never hard links into the FF7 folder")
     a = p.parse_args(argv)
     if a.reseed and not a.ftp:
@@ -97,7 +102,8 @@ def parse_args(argv, env):
             p.error("--push-only pushes a staged --out folder: it needs --ftp HOST:PORT")
         given = [f for f, v in (("--kit", a.kit), ("--ff7", a.ff7), ("--work", a.work), ("--jobs", a.jobs),
                                 ("--guest-debug", a.guest_debug), ("--languages", a.languages), ("--copy", a.copy),
-                                ("--allow-toolchain-mismatch", a.allow_toolchain_mismatch)) if v]
+                                ("--allow-toolchain-mismatch", a.allow_toolchain_mismatch), ("--llvm", a.llvm))
+                 if v]
         a.ignored = given
         a.languages, a.jobs_from = stage.DEFAULT_LANGS, None
         return a
@@ -269,17 +275,16 @@ def _build(a, env, log):
 
     # toolchain
     try:
-        tc = toolchain.find_toolchain(env)
-        if tc.defaulted:
-            log(f"toolchain: $DEVKITPRO is not set: using {tc.devkitpro}")
-        warnings = toolchain.compare(tc, kit.toolchain, a.allow_toolchain_mismatch)
+        tc = toolchain.find_toolchain(env, a.llvm)
     except toolchain.ToolchainError as e:
         return log.fail(EXIT_REFUSED, "toolchain", e)
     except OSError as e:
-        return log.fail(EXIT_REFUSED, "toolchain", f"{_oserror(e)}: devkitPro could not be read")
-    log(f"toolchain: devkitPro {tc.devkitpro}, GCC {tc.gcc_version}; DEVKITPRO={tc.devkitpro} is passed to the "
-        "compile and the link")
-    for w in warnings:
+        return log.fail(EXIT_REFUSED, "toolchain", f"{_oserror(e)}: the LLVM folder could not be read")
+    linker = "ld.lld" if tc.ld_flavour == "lld" else "GNU ld"
+    log(f"toolchain: LLVM {tc.llvm_version} (clang, {linker}) from {tc.llvm_dir}")
+    if a.allow_toolchain_mismatch:
+        log(f"toolchain: --allow-toolchain-mismatch is ignored: this builder has one toolchain (LLVM {tc.llvm_version})")
+    for w in toolchain.compare(tc, kit.toolchain):
         log(f"toolchain: warning: {w}")
 
     # from here on, the build writes

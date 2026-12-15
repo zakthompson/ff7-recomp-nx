@@ -1,101 +1,136 @@
-import hashlib
+"""builder/ff7nx/toolchain.py: finding the bundled LLVM (--llvm, $FF7NX_LLVM, the app folder's llvm/), its version and
+linker flavour, the kit's TOOLCHAIN compared (warnings only), and the message for a clang macOS will not run."""
 import os
-import stat
+import subprocess
 
 import pytest
 
-from ff7nx.toolchain import Toolchain, ToolchainError, compare, find_toolchain
+from conftest import make_fake_llvm, write
+from ff7nx import toolchain
+from ff7nx.compile import CompileError, compile_guest
+from ff7nx.kit import open_kit
+from ff7nx.toolchain import ToolchainError, compare, find_toolchain
 
 
-def fake_dkp(tmp_path, version="15.2.0"):
-    dkp = tmp_path / "dkp"
-    a64 = dkp / "devkitA64" / "bin"
-    tools = dkp / "tools" / "bin"
-    a64.mkdir(parents=True)
-    tools.mkdir(parents=True)
-    for n in ("gcc", "g++", "objcopy", "strip"):
-        (a64 / f"aarch64-none-elf-{n}").write_text(f'#!/bin/sh\necho {version}\n')
-        (a64 / f"aarch64-none-elf-{n}").chmod(0o755)
-    for n in ("nacptool", "elf2nro"):
-        (tools / n).write_text("#!/bin/sh\n")
-        (tools / n).chmod(0o755)
-    lib = dkp / "libounce" / "lib"
-    lib.mkdir(parents=True)
-    (lib / "libounce.a").write_bytes(b"ounce")
-    return dkp
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    """The builder's app folder (Task 12's frozen.app_dir), empty: no llvm/ in it unless a test puts one there."""
+    d = tmp_path / "app"
+    d.mkdir()
+    monkeypatch.setattr(toolchain, "app_dir", lambda: str(d))
+    return d
 
 
-def kit_tc(dkp, gcc="15.2.0", content=b"ounce"):
-    return {"gcc": gcc, "sha256": {"libounce/lib/libounce.a": hashlib.sha256(content).hexdigest()},
-            "packages": ["devkitA64", "libounce"]}
+def test_find_toolchain_order(tmp_path, app):
+    a = make_fake_llvm(tmp_path / "a", "23.1.5")
+    b = make_fake_llvm(tmp_path / "b", "23.1.4")
+    c = make_fake_llvm(app, "23.1.3")   # <app>/llvm
+    tc = find_toolchain({"FF7NX_LLVM": b}, a)
+    assert (tc.llvm_dir, tc.llvm_version, tc.ld_flavour) == (a, "23.1.5", "lld")
+    assert tc.clang == os.path.join(a, "bin", "clang") and tc.ld == os.path.join(a, "bin", "ld.lld")
+    tc = find_toolchain({"FF7NX_LLVM": b}, None)
+    assert (tc.llvm_dir, tc.llvm_version) == (b, "23.1.4")
+    tc = find_toolchain({}, None)
+    assert (tc.llvm_dir, tc.llvm_version) == (c, "23.1.3")
 
 
-def test_find_toolchain(tmp_path):
-    dkp = fake_dkp(tmp_path)
-    tc = find_toolchain({"DEVKITPRO": str(dkp)})
-    assert tc.gcc_version == "15.2.0" and tc.devkitpro == str(dkp) and not tc.defaulted
-    assert tc.gcc.endswith("aarch64-none-elf-gcc") and tc.elf2nro.endswith("elf2nro")
-
-
-def test_missing_devkitpro_message(tmp_path):
+def test_missing_llvm_message(app):
     with pytest.raises(ToolchainError) as e:
-        find_toolchain({"DEVKITPRO": str(tmp_path / "nope")})
-    assert f"devkitPro was not found at {tmp_path / 'nope'}" in str(e.value)
-    assert "dkp-pacman" in str(e.value)
+        find_toolchain({}, None)
+    msg = str(e.value)
+    assert "--llvm" in msg and "$FF7NX_LLVM" in msg and str(app / "llvm") in msg, msg
 
 
-def test_default_devkitpro_is_visible(monkeypatch, tmp_path):
-    monkeypatch.setattr("ff7nx.toolchain.DEFAULT_DEVKITPRO", str(tmp_path / "absent"))
-    with pytest.raises(ToolchainError, match="DEVKITPRO is not set, so .*absent was tried"):
-        find_toolchain({})
-
-
-def test_gcc_mismatch_refused(tmp_path):
-    dkp = fake_dkp(tmp_path, "14.1.0")
-    tc = find_toolchain({"DEVKITPRO": str(dkp)})
+def test_named_llvm_without_clang_is_refused_not_skipped(tmp_path, app):
+    """An LLVM named by --llvm or $FF7NX_LLVM is the one used: when it lacks clang the builder says so, and does not
+    fall back to another."""
+    make_fake_llvm(app)
     with pytest.raises(ToolchainError) as e:
-        compare(tc, kit_tc(dkp, gcc="15.2.0"), False)
-    assert "14.1.0" in str(e.value) and "15.2.0" in str(e.value)
+        find_toolchain({}, str(tmp_path / "nope"))
+    assert f"--llvm {tmp_path / 'nope'}" in str(e.value) and os.path.join("bin", "clang") in str(e.value)
+    with pytest.raises(ToolchainError, match=r"\$FF7NX_LLVM"):
+        find_toolchain({"FF7NX_LLVM": str(tmp_path / "nope")}, None)
 
 
-def test_gcc_mismatch_allowed_warns(tmp_path):
-    dkp = fake_dkp(tmp_path, "14.1.0")
-    tc = find_toolchain({"DEVKITPRO": str(dkp)})
-    w = compare(tc, kit_tc(dkp, gcc="15.2.0"), True)
-    assert len(w) == 1 and "14.1.0" in w[0] and "15.2.0" in w[0]
+def test_ld_flavour_gnu(tmp_path):
+    llvm = make_fake_llvm(tmp_path, ld_flavour="gnu")
+    assert find_toolchain({}, llvm).ld_flavour == "gnu"
 
 
-def test_lib_hash_mismatch_warns(tmp_path):
-    dkp = fake_dkp(tmp_path)
-    tc = find_toolchain({"DEVKITPRO": str(dkp)})
-    assert compare(tc, kit_tc(dkp), False) == []
-    w = compare(tc, kit_tc(dkp, content=b"other"), False)
-    assert len(w) == 1 and "libounce/lib/libounce.a" in w[0]
+def test_unknown_linker_refused(tmp_path):
+    llvm = make_fake_llvm(tmp_path)
+    write(os.path.join(llvm, "bin", "ld.lld"), b"#!/bin/sh\necho mystery linker 1.0\n")
+    os.chmod(os.path.join(llvm, "bin", "ld.lld"), 0o755)
+    with pytest.raises(ToolchainError, match="neither LLD nor GNU ld"):
+        find_toolchain({}, llvm)
 
 
-def test_missing_lib_warns(tmp_path):
-    dkp = fake_dkp(tmp_path)
-    tc = find_toolchain({"DEVKITPRO": str(dkp)})
-    kit = kit_tc(dkp)
-    kit["sha256"]["portlibs/switch/lib/libz.a"] = "0" * 64
-    w = compare(tc, kit, False)
-    assert len(w) == 1 and "libz.a is missing" in w[0]
+def test_clang_not_runnable_refused(tmp_path):
+    llvm = make_fake_llvm(tmp_path)
+    os.chmod(os.path.join(llvm, "bin", "clang"), 0o644)
+    with pytest.raises(ToolchainError, match="clang could not be run"):
+        find_toolchain({}, llvm)
 
 
-def test_gcc_not_runnable_refused(tmp_path):
-    dkp = fake_dkp(tmp_path)
-    (dkp / "devkitA64" / "bin" / "aarch64-none-elf-gcc").chmod(0o644)
-    with pytest.raises(ToolchainError, match="aarch64-none-elf-gcc could not be run"):
-        find_toolchain({"DEVKITPRO": str(dkp)})
+def test_builtin_headers_missing_refused(tmp_path):
+    llvm = make_fake_llvm(tmp_path)
+    os.remove(os.path.join(llvm, "lib", "clang", "23", "include", "stddef.h"))
+    with pytest.raises(ToolchainError, match=r"lib/clang/23/include"):
+        find_toolchain({}, llvm)
 
 
-def test_unreadable_lib_refused(tmp_path):
-    dkp = fake_dkp(tmp_path)
-    tc = find_toolchain({"DEVKITPRO": str(dkp)})
-    lib = dkp / "libounce" / "lib" / "libounce.a"
-    lib.chmod(0)
-    try:
-        with pytest.raises(ToolchainError, match="libounce.a could not be read"):
-            compare(tc, kit_tc(dkp), False)
-    finally:
-        lib.chmod(0o644)
+def test_compare_warns_never_raises(tmp_path):
+    tc = find_toolchain({}, make_fake_llvm(tmp_path, "23.1.4"))
+    assert compare(tc, {"llvm": "23.1.4", "target": "aarch64-none-elf"}) == []
+    w = compare(tc, {"llvm": "23.1.5", "target": "aarch64-none-elf"})
+    assert len(w) == 1 and "23.1.4" in w[0] and "23.1.5" in w[0], w
+
+
+def test_compare_names_a_gnu_linker(tmp_path):
+    tc = find_toolchain({}, make_fake_llvm(tmp_path, ld_flavour="gnu"))
+    w = compare(tc, {"llvm": tc.llvm_version})
+    assert len(w) == 1 and "GNU ld" in w[0], w
+
+
+@pytest.mark.parametrize("how", ["killed", "denied"])
+def test_quarantined_clang_message(how, tmp_path, kit_dir, llvm_dir, monkeypatch):
+    """macOS kills (SIGKILL) or refuses (EPERM) a quarantined binary from an unsigned download: the error says how to
+    clear the quarantine on the package folder."""
+    kit = open_kit(kit_dir, str(tmp_path / "work"))
+    tc = find_toolchain({}, llvm_dir)
+    gen = tmp_path / "gen"
+    write(str(gen / "recomp_0000.c"), b"int f;\n")
+
+    def run(cmd, **kw):
+        if how == "denied":
+            raise PermissionError(1, "Operation not permitted")
+        return subprocess.CompletedProcess(cmd, -9, stdout="")
+
+    monkeypatch.setattr("ff7nx.compile.subprocess.run", run)
+    monkeypatch.setattr("sys.platform", "darwin")
+    with pytest.raises(CompileError) as e:
+        compile_guest(kit, tc, str(gen), str(tmp_path / "obj"), 1, False)
+    msg = str(e.value)
+    assert "recomp_0000.c" in msg and f'xattr -dr com.apple.quarantine "{toolchain.package_dir(tc)}"' in msg, msg
+
+
+def test_quarantined_clang_found_at_toolchain_time(tmp_path, monkeypatch):
+    llvm = make_fake_llvm(tmp_path)
+    monkeypatch.setattr("ff7nx.toolchain.subprocess.run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, -9, stdout="", stderr=""))
+    monkeypatch.setattr("sys.platform", "darwin")
+    with pytest.raises(ToolchainError, match="xattr -dr com.apple.quarantine"):
+        find_toolchain({}, llvm)
+
+
+def test_killed_clang_elsewhere_has_no_xattr_hint(tmp_path, kit_dir, llvm_dir, monkeypatch):
+    kit = open_kit(kit_dir, str(tmp_path / "work"))
+    tc = find_toolchain({}, llvm_dir)
+    gen = tmp_path / "gen"
+    write(str(gen / "recomp_0000.c"), b"int f;\n")
+    monkeypatch.setattr("ff7nx.compile.subprocess.run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, -9, stdout=""))
+    monkeypatch.setattr("sys.platform", "linux")
+    with pytest.raises(CompileError) as e:
+        compile_guest(kit, tc, str(gen), str(tmp_path / "obj"), 1, False)
+    assert "signal 9" in str(e.value) and "xattr" not in str(e.value)

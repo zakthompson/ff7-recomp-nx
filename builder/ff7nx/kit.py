@@ -1,4 +1,5 @@
-"""Opening the engine kit (kitformat.py has its layout) and making its compile and link commands for this machine.
+"""Opening the engine kit (kitformat.py has its layout; format 2 only) and making its clang compile and ld.lld link
+commands for this machine.
 
 A kit zip is unpacked once, to <work>/kit/<VERSION>/ (again only when the folder there holds another kit's
 MANIFEST.sha256: a kit rebuilt under the same version); a kit folder is used in place. Every open checks every file
@@ -13,7 +14,7 @@ import zlib
 from dataclasses import dataclass, field
 
 from . import kitformat as kf
-from .kitformat import DEVKITPRO, GEN, GUEST_RSP, KIT, KitError, OUT, TOKENS  # noqa: F401  (re-exported)
+from .kitformat import FORMAT2_TOKENS, GEN, GUEST_RSP, KIT, KitError, OUT  # noqa: F401  (re-exported)
 from .util import sha256_file
 
 _TOKEN = re.compile(r"@[A-Z][A-Z0-9_]*@")
@@ -22,9 +23,14 @@ _TOKEN = re.compile(r"@[A-Z][A-Z0-9_]*@")
 _DEBUG = re.compile(r"-g(?:gdb|dwarf(?:-[2-5])?|split-dwarf|line-tables-only|z(?:=[a-z-]+)?|(?:no-)?column-info"
                     r"|btf|ctf)?[0-3]?")
 DAMAGED = "the kit is damaged; download it again"
+ICON = "sd/icon.jpg"   # the NRO's icon
+OLD_KIT = "this kit is for the devkitPro builder (kit format 1); use the builder that came with it, or a newer kit"
 # the tokens each template may use: what compile_cmd and link_cmd map
-COMPILE_TOKENS = frozenset((KIT, GEN, DEVKITPRO))
-LINK_TOKENS = frozenset((KIT, DEVKITPRO, GUEST_RSP, OUT))
+COMPILE_TOKENS = frozenset((KIT, GEN))
+LINK_TOKENS = frozenset((KIT, GUEST_RSP, OUT))
+# the folders whose files go into the NRO (the runtime block, the NACP and romfs image): each file there must be the
+# manifest's, listed or not
+SEALED_DIRS = (kf.LINK_DIR, "nro")
 
 
 @dataclass
@@ -37,7 +43,8 @@ class Kit:
     toolchain: dict
     nacp: dict
     compile_args: list = field(default_factory=list)   # compile.args, the tokens left in
-    link_args: list = field(default_factory=list)      # link.args, the tokens left in
+    final_args: list = field(default_factory=list)     # link/final.args, the tokens left in
+    wrapped: frozenset = frozenset()                   # link/WRAPPED: no game object may reference one
 
 
 def _safe_rel(rel):
@@ -74,14 +81,16 @@ def verify(root):
             raise KitError(f"kit file {rel} could not be read: {e.strerror or e} ({p})") from None
         if not ok:
             raise KitError(f"kit file {rel} does not match its manifest: {DAMAGED}")
-    # romfs/ goes to elf2nro whole (--romfsdir): a file the manifest does not list is not the kit's
+    # link/ and nro/ go into the NRO: a file there the manifest does not list is not the kit's (an unlisted
+    # nro/romfs.bin would be packed)
     listed = {line.partition("  ")[2] for line in lines}
-    for dp, dn, fn in os.walk(os.path.join(root, kf.ROMFS)):
-        dn.sort()
-        for n in sorted(fn):
-            rel = os.path.relpath(os.path.join(dp, n), root).replace(os.sep, "/")
-            if rel not in listed:
-                raise KitError(f"kit file {rel} is not in the manifest: {DAMAGED}")
+    for d in SEALED_DIRS:
+        for dp, dn, fn in os.walk(os.path.join(root, d)):
+            dn.sort()
+            for n in sorted(fn):
+                rel = os.path.relpath(os.path.join(dp, n), root).replace(os.sep, "/")
+                if rel not in listed:
+                    raise KitError(f"kit file {rel} is not in the manifest: {DAMAGED}")
 
 
 def _unpack(zpath, work, log, force=False):
@@ -142,7 +151,8 @@ def _json(root, name):
 
 
 def open_kit(path: str, work: str, log=lambda m: None) -> Kit:
-    """The kit at path (a zip, unpacked once under <work>/kit/, or a folder), its manifest checked."""
+    """The kit at path (a zip, unpacked once under <work>/kit/, or a folder), its manifest checked. A kit without
+    FORMAT is the devkitPro builder's (format 1): refused with OLD_KIT."""
     path = os.path.abspath(path)
     if os.path.isdir(path):
         root = path
@@ -157,19 +167,31 @@ def open_kit(path: str, work: str, log=lambda m: None) -> Kit:
             verify(root)
     else:
         raise KitError(f"no kit at {path}: give --kit the kit-switch2-<VERSION>.zip (or its unpacked folder)")
+    if not os.path.isfile(os.path.join(root, kf.FORMAT)):
+        raise KitError(OLD_KIT)
+    fmt = _read(root, kf.FORMAT).strip()
+    if fmt != kf.KIT_FORMAT:
+        raise KitError(f"this kit is kit format {fmt}, which this builder does not read (it reads format "
+                       f"{kf.KIT_FORMAT}): use the builder that came with the kit")
     tc = _json(root, kf.TOOLCHAIN)
     nacp = _json(root, kf.NACP_JSON)
-    if not isinstance(tc, dict) or "gcc" not in tc or not isinstance(tc.get("sha256"), dict):
-        raise KitError(f"kit file {kf.TOOLCHAIN} lacks gcc or sha256: {DAMAGED}")
+    if not isinstance(tc, dict) or not isinstance(tc.get("llvm"), str):
+        raise KitError(f"kit file {kf.TOOLCHAIN} lacks llvm: {DAMAGED}")
     if not isinstance(nacp, dict) or not all(k in nacp for k in ("name", "author")):
         raise KitError(f"kit file {kf.NACP_JSON} lacks name or author: {DAMAGED}")
     compile_args = _read(root, kf.COMPILE_ARGS).splitlines()
-    link_args = _read(root, kf.LINK_ARGS).splitlines()
+    final_args = _read(root, kf.FINAL_ARGS).splitlines()
     _check_tokens(kf.COMPILE_ARGS, compile_args, COMPILE_TOKENS)
-    _check_tokens(kf.LINK_ARGS, link_args, LINK_TOKENS)
+    _check_tokens(kf.FINAL_ARGS, final_args, LINK_TOKENS)
+    if GUEST_RSP not in final_args:
+        raise KitError(f"kit file {kf.FINAL_ARGS} has no {GUEST_RSP} argument (where the game objects go): {DAMAGED}")
+    wrapped = frozenset(x.strip() for x in _read(root, kf.WRAPPED).splitlines() if x.strip())
+    for rel in (kf.RUNTIME_O, kf.MODULE_NAME_O, kf.LINKER_SCRIPT, kf.NRO_NACP, ICON):
+        if not os.path.isfile(os.path.join(root, *rel.split("/"))):
+            raise KitError(f"kit file {rel} is missing: {DAMAGED}")
     return Kit(root=root, version=_read(root, kf.VERSION).strip(), nacp_version=_read(root, kf.NACP_VERSION).strip(),
                liftversion=_read(root, kf.LIFTVERSION).strip(), compileversion=_read(root, kf.COMPILEVERSION).strip(),
-               toolchain=tc, nacp=nacp, compile_args=compile_args, link_args=link_args)
+               toolchain=tc, nacp=nacp, compile_args=compile_args, final_args=final_args, wrapped=wrapped)
 
 
 def _check_tokens(name, args, allowed):
@@ -177,7 +199,8 @@ def _check_tokens(name, args, allowed):
     for a in args:
         for t in _TOKEN.findall(a):
             if t not in allowed:
-                why = ("which this builder's command for it does not map" if t in TOKENS
+                why = ("which this builder's command for it does not map" if t in FORMAT2_TOKENS
+                       else "the devkitPro builder's (kit format 1)" if t == kf.DEVKITPRO
                        else "which this builder does not know (a newer kit?)")
                 raise KitError(f"kit file {name} uses the token {t}, {why}: use the builder that came with this kit")
 
@@ -188,21 +211,25 @@ def substitute(tokens: list, mapping: dict) -> list:
     def one(m):
         t = m.group(0)
         if t not in mapping:
-            known = "not given for this command" if t in TOKENS else "unknown to this builder (a newer kit?)"
+            known = "not given for this command" if t in FORMAT2_TOKENS else "unknown to this builder (a newer kit?)"
             raise KitError(f"the kit's token {t} is {known}")
         return mapping[t]
     return [_TOKEN.sub(one, a) for a in tokens]
 
 
 def compile_cmd(kit, tc, gen_dir, src, obj, debug: bool) -> list:
-    """The guest compile of src into obj: compile.args for this machine; -g dropped unless debug (M4a-R11)."""
-    args = substitute(kit.compile_args, {KIT: kit.root, GEN: gen_dir, DEVKITPRO: tc.devkitpro})
+    """The guest compile of src into obj with clang: compile.args for this machine; -g dropped unless debug
+    (M4a-R11)."""
+    args = substitute(kit.compile_args, {KIT: kit.root, GEN: gen_dir})
     if not debug:
         args = [a for a in args if not _DEBUG.fullmatch(a)]
-    return [tc.gcc] + args + ["-c", src, "-o", obj]
+    return [tc.clang] + args + ["-c", src, "-o", obj]
 
 
 def link_cmd(kit, tc, rsp: str, out_base: str) -> list:
-    """The NRO's ELF link: link.args for this machine, the guest objects through @rsp, out_base.elf/.map."""
-    return [tc.gxx] + substitute(kit.link_args, {KIT: kit.root, DEVKITPRO: tc.devkitpro, GUEST_RSP: "@" + rsp,
-                                                 OUT: out_base})
+    """The NRO's ELF link: link/final.args for this machine, the guest objects through @rsp, out_base.elf/.map.
+    ld.lld is told to read the response file with POSIX quoting (link.write_rsp's) on every host: on Windows it
+    would read Windows quoting otherwise. A GNU ld reads that quoting natively and does not know the option. Nothing
+    is added to the kit's arguments besides (no --wrap: the block was wrapped at kit time)."""
+    quoting = ["--rsp-quoting=posix"] if tc.ld_flavour == "lld" else []
+    return [tc.ld] + quoting + substitute(kit.final_args, {KIT: kit.root, GUEST_RSP: "@" + rsp, OUT: out_base})

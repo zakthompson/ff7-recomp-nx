@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# The builder end to end (M4a Task 10): builder/ff7nx_build.py on the real FF7 install and the newest engine kit,
-# twice, in build/builder-e2e/ (gitignored; started afresh each time). It stops at the first unmet expectation:
-#   1. run 1: exit 0, `lift: done`, `compile: N compiled, 0 reused` (N = the lift's recomp_*.c files), the NRO, and
+# The builder end to end (M4a Task 10; LLVM since the release MVP's Task 5): builder/ff7nx_build.py on the real FF7
+# install, the newest engine kit and the release's LLVM (tools/nx/fetch_llvm.py into $FF7_NX_STORE/llvm/<version>,
+# given as --llvm), twice, in build/builder-e2e/ (gitignored; started afresh each time). It stops at the first unmet
+# expectation:
+#   1. run 1: exit 0, the toolchain line (LLVM, clang and ld.lld from that folder; no $DEVKITPRO in the builder's
+#      environment), `lift: done`, `compile: N compiled, 0 reused` (N = the lift's recomp_*.c files), the NRO, and
 #      the guest objects in the link (the map names the lift's recomp_dispatch.o and recomp_0100.o);
 #   2. the lift is deterministic: it equals the in-tree generated/recomp (same exe, same manifests), file by file,
 #      lift_stats.json aside (it holds the lift's time);
@@ -10,12 +13,14 @@
 #   4. run 2: exit 0, `lift: cached`, `compile: 0 compiled, N reused`, and run 1's `.text sha256` (save states
 #      survive a rebuild);
 #      the NRO holds the launcher's romfs (nro_has_romfs: the NRO header's asset section, ASET, with a non-zero romfs
-#      size) and its link map names the kit's rt/nx_launcher_brls.o (M4b-R29, R30); tests/nx/test_exit_path_guard.py's
+#      size) and its link map names the kit's link/runtime.o (the launcher is inside it); tests/nx/test_exit_path_guard.py's
 #      ELF check (as build_switch2.sh makes it) runs on the ELF the builder linked, so a player's build is covered too;
 #   5. the staged tree: sd-seed/ff7-recomp-nx/game/FFNx.toml exists, sd/ff7-recomp-nx/game/FFNx.toml doesn't.
 # usage: bash tools/nx/builder_e2e.sh
 #   FF7_INSTALL  the FF7 Steam folder (default /Volumes/Overflow/FINAL FANTASY VII Steam Edition)
 #   the kit: the newest build/kit/kit-switch2-*.zip (bash tools/nx/build_kit.sh)
+#   LLVM_ARCHIVE  optional: an already downloaded LLVM release archive for fetch_llvm.py --archive (else it downloads;
+#                 nothing is fetched when $FF7_NX_STORE/llvm/<version> holds it already)
 # A heavy job (a full guest compile, ~800 files at $FF7NX_JOBS): run it alone. No FTP.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -26,21 +31,26 @@ FF7_INSTALL="${FF7_INSTALL:-/Volumes/Overflow/FINAL FANTASY VII Steam Edition}"
 KIT="$(ls -t "$ROOT"/build/kit/kit-switch2-*.zip 2>/dev/null | head -n 1 || true)"
 [ -n "$KIT" ] || fail "no kit in build/kit (bash tools/nx/build_kit.sh)"
 [ -d "$ROOT/generated/recomp" ] || fail "no generated/recomp to compare the lift with (bash tools/lift_local.sh \"$FF7_INSTALL\")"
-# this script's own checks (the -g compile below) read $DEVKITPRO; the builder runs without it (env -u), as a player's
-# shell would: it must default to /opt/devkitpro and hand that to its tools (exit test Q-M4a-4 run 1)
+# the exit-path guard's ELF check reads devkitA64's nm through $DEVKITPRO; the builder runs without it (env -u), as a
+# player's shell would: it needs no devkitPro
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
+LLVM_VERSION="$("$PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT/tools/release/llvm.json")"
+LLVM="$FF7_NX_STORE/llvm/$LLVM_VERSION"
+"$PY" -I "$ROOT/tools/nx/fetch_llvm.py" --dest "$LLVM" ${LLVM_ARCHIVE:+--archive "$LLVM_ARCHIVE"} \
+  || fail "LLVM $LLVM_VERSION could not be fetched into $LLVM"
 E2E="$ROOT/build/builder-e2e"
 OUT="$E2E/out"
 WORK="$OUT/.work"
 rm -rf "$E2E"
 mkdir -p "$E2E"
-echo "[e2e] kit $KIT; install $FF7_INSTALL; in $E2E; FF7NX_JOBS=$FF7NX_JOBS"
+echo "[e2e] kit $KIT; install $FF7_INSTALL; LLVM $LLVM; in $E2E; FF7NX_JOBS=$FF7NX_JOBS"
 
 build() {   # build <log>: the builder, its output to the terminal and <log>; sets RC and SECS
   local t0
   t0=$(date +%s)
   set +e
-  env -u DEVKITPRO "$PY" "$ROOT/builder/ff7nx_build.py" --kit "$KIT" --ff7 "$FF7_INSTALL" --out "$OUT" 2>&1 | tee "$1"
+  env -u DEVKITPRO -u FF7NX_LLVM "$PY" "$ROOT/builder/ff7nx_build.py" --kit "$KIT" --ff7 "$FF7_INSTALL" --out "$OUT" \
+    --llvm "$LLVM" 2>&1 | tee "$1"
   RC=${PIPESTATUS[0]}
   set -e
   SECS=$(( $(date +%s) - t0 ))
@@ -53,8 +63,8 @@ text_sha() { sed -n 's/^\[builder\] link: .*, \.text sha256 \([0-9a-f]*\)$/\1/p'
 build "$E2E/run1.log"
 RUN1=$SECS
 [ "$RC" = 0 ] || fail "run 1 exited $RC (see $E2E/run1.log)"
-has '^\[builder\] toolchain: \$DEVKITPRO is not set: using ' "$E2E/run1.log" \
-  || fail "run 1: the builder ran without \$DEVKITPRO but did not say it used the default"
+hasf "[builder] toolchain: LLVM $LLVM_VERSION (clang, ld.lld) from $LLVM" "$E2E/run1.log" \
+  || fail "run 1: no 'toolchain: LLVM $LLVM_VERSION (clang, ld.lld) from $LLVM' line"
 RECOMP="$(sed -n 's/^\[builder\] lift: done in [0-9]*s (\(.*\))$/\1/p' "$E2E/run1.log")"
 [ -n "$RECOMP" ] && [ -d "$RECOMP" ] || fail "run 1: no 'lift: done' line naming the lift"
 N=$(find "$RECOMP" -maxdepth 1 -name 'recomp_*.c' | wc -l | tr -d ' ')
@@ -66,7 +76,7 @@ OBJ="$(sed -n 's/^\[builder\] compile: .* jobs (.*), objects in \(.*\)$/\1/p' "$
 for o in recomp_dispatch.o recomp_0100.o; do
   hasf "$OBJ/$o" "$MAP" || fail "run 1: the link map $MAP does not name the guest object $OBJ/$o"
 done
-hasf "/rt/nx_launcher_brls.o" "$MAP" || fail "run 1: the link map $MAP does not name the kit's rt/nx_launcher_brls.o"
+hasf "/link/runtime.o" "$MAP" || fail "run 1: the link map $MAP does not name the kit's link/runtime.o"
 # nro_has_romfs: the launcher's romfs (M4b-R29): the NRO header's size field (0x18) is where the asset section ASET
 # starts; its romfs {offset, size} sits at +0x28, after the version, the icon and the NACP
 "$PY" -I - "$NRO" <<'PYEOF' || fail "run 1: the NRO holds no romfs (nro_has_romfs)"
@@ -103,12 +113,12 @@ print(f"[e2e] lift equals the in-tree lift ({len(a)} files, tree sha256 {h[:16]}
 EOF
 
 # ---- 3. -g changes no code ----
-"$PY" - "$ROOT/builder" "$KIT" "$WORK" "$RECOMP" "$E2E/gcheck" <<'EOF' || fail "-g changes recomp_0100.c's code"
+"$PY" - "$ROOT/builder" "$KIT" "$WORK" "$RECOMP" "$E2E/gcheck" "$LLVM" <<'EOF' || fail "-g changes recomp_0100.c's code"
 import os, struct, subprocess, sys
 sys.path.insert(0, sys.argv[1])
 from ff7nx.kit import compile_cmd, open_kit
-from ff7nx.toolchain import find_toolchain, tool_env
-kit, tc = open_kit(sys.argv[2], sys.argv[3]), find_toolchain(os.environ)
+from ff7nx.toolchain import find_toolchain
+kit, tc = open_kit(sys.argv[2], sys.argv[3]), find_toolchain({}, sys.argv[6])
 gen, out = sys.argv[4], sys.argv[5]
 os.makedirs(out, exist_ok=True)
 src = os.path.join(gen, "recomp_0100.c")
@@ -146,7 +156,7 @@ for debug in (False, True):
     obj = os.path.join(out, f"recomp_0100.{'g' if debug else 'nog'}.o")
     cmd = compile_cmd(kit, tc, gen, src, obj, debug)
     assert ("-g" in cmd) == debug
-    subprocess.run(cmd, check=True, env=tool_env(tc))
+    subprocess.run(cmd, check=True)
     got[debug] = elf(obj)
 a, b = got[False], got[True]
 if a != b:

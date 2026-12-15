@@ -45,23 +45,24 @@ def steam_install(tmp_path):
     return root
 
 
-# ---- a fake engine kit and a fake devkitPro (fakecc.py), for the pipeline's tests (Task 10) ----
+# ---- a fake engine kit (format 2) and a fake LLVM (fakecc.py), for the pipeline's tests ----
 import gzip  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FAKECC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fakecc.py")
+NRO_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "nro")
 _spec = importlib.util.spec_from_file_location("make_kit", os.path.join(ROOT, "tools", "nx", "make_kit.py"))
 make_kit = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(make_kit)
 
-KIT_GCC = "16.1.0"
-COMPILE_ARGS = ["-DRECOMP_STRICT_ICALL", "-I@KIT@/include", "-I@GEN@", "-isystem", "@DEVKITPRO@/libounce/include",
-                "-g", "-O1", "-w", "-include", "@KIT@/include/portable_guest.h"]
-LINK_ARGS = ["-g", "-specs=@DEVKITPRO@/libounce/switch.specs", "-Wl,-Map=@OUT@.map", "@KIT@/rt/nx_main.o", "-o",
-             "@OUT@.elf", "@GUEST_RSP@", "-Wl,--start-group", "@KIT@/rt/libff7_core.a", "-Wl,--end-group", "-lnx"]
-# the fake lift scripts: the files a lift writes, from the exe's bytes (FAKE_LIFT_LOG: their arguments and env)
+KIT_LLVM = "23.1.5"
+COMPILE_ARGS = ["--target=aarch64-none-elf", "-nostdlibinc", "-DRECOMP_STRICT_ICALL", "-I@KIT@/include", "-I@GEN@",
+                "-isystem", "@KIT@/include/newlib", "-g", "-O1", "-w", "-include", "@KIT@/include/portable_guest.h"]
+FINAL_ARGS = ["-X", "-T", "@KIT@/link/switch.ld", "-pie", "--gc-sections", "--undefined=main", "-Map=@OUT@.map", "-o",
+              "@OUT@.elf", "@KIT@/link/module_name.o", "@KIT@/link/runtime.o", "@GUEST_RSP@"]
+WRAPPED = ["exit", "_exit", "abort", "threadCreate", "threadClose", "pthread_create"]
 FAKE_RUN_LIFT = r'''import hashlib, json, os, sys
 ERROR = {error}
 a = sys.argv[1:]
@@ -96,18 +97,16 @@ FAKE_LIFT_SOURCES = ["recomp_0000.c", "recomp_0001.c", "recomp_0002.c", "recomp_
 FFNX_TEMPLATE = b"renderer_backend = 0\ngame_language = 0\n"
 
 
-def make_fake_kit(base, gcc=KIT_GCC, lift_error=False, name="kit", compile_args=COMPILE_ARGS, link_args=LINK_ARGS,
-                  extra=None):
-    """A sealed kit folder (tools/nx/make_kit.py's seal) with the fake lift scripts; returns its path."""
+def make_fake_kit(base, llvm=KIT_LLVM, lift_error=False, name="kit", compile_args=COMPILE_ARGS, final_args=FINAL_ARGS,
+                  romfs=True, version="v0.0.0-test", runtime=b"runtime block\n", format1=False, extra=None):
+    """A sealed kit folder (tools/nx/make_kit.py's seal) with the fake lift scripts; returns its path. format1: the
+    devkitPro builder's layout instead (no FORMAT; TOOLCHAIN's gcc, link.args, rt/)."""
     kit = os.path.join(str(base), name)
     files = {
-        "VERSION": b"v0.0.0-test\n", "NACP_VERSION": b"test\n",
-        "TOOLCHAIN": json.dumps({"gcc": gcc, "sha256": {}, "packages": ["devkitA64"]}).encode(),
+        "VERSION": f"{version}\n".encode(), "NACP_VERSION": b"test\n",
         "nacp.json": json.dumps({"name": "FF7 Recomp NX", "author": "ff7-recomp-nx", "version": "test"}).encode(),
         "compile.args": ("\n".join(compile_args) + "\n").encode(),
-        "link.args": ("\n".join(link_args) + "\n").encode(),
-        "rt/nx_main.o": b"rt object\n", "rt/libff7_core.a": b"!<arch>\n",
-        "include/portable_guest.h": b"/* guest */\n",
+        "include/portable_guest.h": b"/* guest */\n", "include/newlib/stdio.h": b"/* newlib */\n",
         "lift/tools/run_lift.py": FAKE_RUN_LIFT.format(error=lift_error).encode(),
         "lift/tools/gen_retn_table.py": FAKE_RETN.encode(),
         "lift/tools/gen_extents.py": FAKE_EXTENTS.encode(),
@@ -118,50 +117,61 @@ def make_fake_kit(base, gcc=KIT_GCC, lift_error=False, name="kit", compile_args=
         "sd/shaders/FFNx.flat.vk.frag": b"FSH", "sd/FFNx.toml": FFNX_TEMPLATE, "sd/FFNx.music.toml": b"# music\n",
         "sd/7thHeaven.var": b"var\n", "sd/icon.jpg": b"\xff\xd8jpeg",
     }
-    files.update(extra or {})   # e.g. {"romfs/xml/a.xml": b"<x/>"}
+    if format1:
+        files.update({"TOOLCHAIN": json.dumps({"gcc": "16.1.0", "sha256": {}, "packages": ["devkitA64"]}).encode(),
+                      "link.args": b"-specs=@DEVKITPRO@/libounce/switch.specs\n-o\n@OUT@.elf\n@GUEST_RSP@\n",
+                      "rt/libff7_core.a": b"!<arch>\n"})
+    else:
+        files.update({"FORMAT": b"2\n", "TOOLCHAIN": json.dumps({"llvm": llvm, "target": "aarch64-none-elf"}).encode(),
+                      "link/final.args": ("\n".join(final_args) + "\n").encode(), "link/runtime.o": runtime,
+                      "link/module_name.o": b"module name\n", "link/switch.ld": b"/* script */\n",
+                      "link/WRAPPED": ("\n".join(WRAPPED) + "\n").encode(),
+                      "nro/ff7-recomp-nx.nacp": b"NACP".ljust(0x4000, b"\0")})
+        if romfs:
+            files["nro/romfs.bin"] = b"romfs image\n"
+    files.update(extra or {})
     for rel, data in files.items():
         write(os.path.join(kit, *rel.split("/")), data)
-    make_kit.seal(kit)
+    if format1:   # seal reads TOOLCHAIN's llvm: a format-1 kit gets its manifest only
+        lines = [f"{make_kit._sha256_file(os.path.join(kit, r))}  {r}\n" for r in make_kit._tree(kit)]
+        with open(os.path.join(kit, "MANIFEST.sha256"), "w", encoding="utf-8") as f:
+            f.writelines(lines)
+    else:
+        make_kit.seal(kit)
     return kit
 
 
-def make_fake_dkp(base, version=KIT_GCC):
-    """A devkitPro whose tools are fakecc.py; the calls are logged in <dkp>/fakecc.log."""
-    dkp = os.path.join(str(base), "dkp")
-    log = os.path.join(dkp, "fakecc.log")
-    a64, tools = os.path.join(dkp, "devkitA64", "bin"), os.path.join(dkp, "tools", "bin")
-    for d, tool, name in [(a64, t, "aarch64-none-elf-" + t) for t in ("gcc", "g++", "objcopy", "strip")] + \
-                         [(tools, t, t) for t in ("nacptool", "elf2nro")]:
-        p = os.path.join(d, name)
-        write(p, (f'#!/bin/sh\nFAKECC_VERSION="{version}" FAKECC_LOG="{log}" FAKECC_DKP="{dkp}" exec '
+def make_fake_llvm(base, version=KIT_LLVM, name="llvm", ld_flavour="lld"):
+    """An LLVM folder whose clang and ld.lld are fakecc.py (bin/, lib/clang/<major>/include/); the calls are logged
+    in <llvm>/fakecc.log. Returns its path."""
+    llvm = os.path.join(str(base), name)
+    log = os.path.join(llvm, "fakecc.log")
+    for tool in ("clang", "ld.lld"):
+        p = os.path.join(llvm, "bin", tool)
+        write(p, (f'#!/bin/sh\nFAKECC_VERSION="{version}" FAKECC_LD_FLAVOUR="{ld_flavour}" FAKECC_LOG="{log}" exec '
                   f'"{sys.executable}" "{FAKECC}" {tool} "$@"\n').encode())
         os.chmod(p, 0o755)
-    return dkp
+    write(os.path.join(llvm, "lib", "clang", version.split(".")[0], "include", "stddef.h"), b"/* clang */\n")
+    return llvm
 
 
-def fakecc_envs(dkp):
-    """[tool, the DEVKITPRO it saw] per fakecc.py call (not -dumpfullversion)."""
-    p = os.path.join(str(dkp), "fakecc.log.env")
-    if not os.path.exists(p):
-        return []
-    with open(p, encoding="utf-8") as f:
-        return [json.loads(line) for line in f]
-
-
-@pytest.fixture(autouse=True)
-def no_devkitpro_env(monkeypatch):
-    """Every test runs as a player whose shell has no $DEVKITPRO: the builder must hand its devkitPro to the tools
-    (switch.specs reads it). Tests give the builder its devkitPro through main(env=...) or find_toolchain(env)."""
-    monkeypatch.delenv("DEVKITPRO", raising=False)
-
-
-def fakecc_calls(dkp, tool=None):
-    p = os.path.join(str(dkp), "fakecc.log")
+def fakecc_calls(llvm, tool=None):
+    """[tool, args...] per fakecc.py call but the --version probes (ld.lld.rsp: the objects ld.lld read from its
+    response file)."""
+    p = os.path.join(str(llvm), "fakecc.log")
     if not os.path.exists(p):
         return []
     with open(p, encoding="utf-8") as f:
         calls = [json.loads(line) for line in f]
-    return [c for c in calls if tool is None or c[0] == tool]
+    return [c for c in calls if (tool is None or c[0] == tool) and c[1:] != ["--version"]]
+
+
+@pytest.fixture(autouse=True)
+def no_toolchain_env(monkeypatch):
+    """Every test runs as a player whose shell has neither $DEVKITPRO nor $FF7NX_LLVM: the builder needs no devkitPro,
+    and tests give it its LLVM through --llvm or main(env=...)/find_toolchain(env)."""
+    monkeypatch.delenv("DEVKITPRO", raising=False)
+    monkeypatch.delenv("FF7NX_LLVM", raising=False)
 
 
 @pytest.fixture
@@ -170,5 +180,5 @@ def kit_dir(tmp_path):
 
 
 @pytest.fixture
-def dkp_dir(tmp_path):
-    return make_fake_dkp(tmp_path)
+def llvm_dir(tmp_path):
+    return make_fake_llvm(tmp_path)

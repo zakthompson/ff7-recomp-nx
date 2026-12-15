@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from conftest import FAKE_LIFT_SOURCES, write
+from fakecc import fake_object, gnu_tokenize
 from ff7nx import check
 from ff7nx.compile import compile_guest
 from ff7nx.kit import Kit, open_kit
@@ -90,21 +91,21 @@ def gen_dir(tmp_path, n=3):
     return g
 
 
-def test_partial_object_not_reused(kit_dir, dkp_dir, tmp_path):
+def test_partial_object_not_reused(kit_dir, llvm_dir, tmp_path):
     kit = open_kit(kit_dir, str(tmp_path / "work"))
-    tc = find_toolchain({"DEVKITPRO": dkp_dir})
+    tc = find_toolchain({}, llvm_dir)
     g, obj = gen_dir(tmp_path), tmp_path / "obj"
     write(str(obj / "recomp_0000.o.tmp"), b"half an object")
     rep = compile_guest(kit, tc, str(g), str(obj), 2, False)
     assert (rep.compiled, rep.reused) == (3, 0)
     assert rep.objs == [str(obj / f"recomp_{i:04d}.o") for i in range(3)]
-    assert (obj / "recomp_0000.o").read_bytes() == b"int f0;\n"
+    assert (obj / "recomp_0000.o").read_bytes() == fake_object(b"int f0;\n")
     assert not (obj / "recomp_0000.o.tmp").exists()
 
 
-def test_reuse_counts(kit_dir, dkp_dir, tmp_path):
+def test_reuse_counts(kit_dir, llvm_dir, tmp_path):
     kit = open_kit(kit_dir, str(tmp_path / "work"))
-    tc = find_toolchain({"DEVKITPRO": dkp_dir})
+    tc = find_toolchain({}, llvm_dir)
     g, obj = gen_dir(tmp_path, 4), tmp_path / "obj"
     first = compile_guest(kit, tc, str(g), str(obj), 3, False)
     assert (first.compiled, first.reused) == (4, 0)
@@ -112,10 +113,10 @@ def test_reuse_counts(kit_dir, dkp_dir, tmp_path):
     assert (second.compiled, second.reused) == (0, 4) and second.objs == first.objs
 
 
-def test_compile_failure_stops_and_shows_tail(kit_dir, dkp_dir, tmp_path):
+def test_compile_failure_stops_and_shows_tail(kit_dir, llvm_dir, tmp_path):
     from ff7nx.compile import CompileError
     kit = open_kit(kit_dir, str(tmp_path / "work"))
-    tc = find_toolchain({"DEVKITPRO": dkp_dir})
+    tc = find_toolchain({}, llvm_dir)
     g, obj = gen_dir(tmp_path, 1), tmp_path / "obj"
     write(str(g / "recomp_0000.c"), b"#error refused\n")
     with pytest.raises(CompileError) as e:
@@ -170,7 +171,8 @@ def test_rsp_quotes_spaces(tmp_path):
     text = rsp.read_text()
     assert len(text.splitlines()) == 3
     assert gcc_buildargv(text) == objs
-    assert shlex.split(text) == objs   # fakecc.py's reading
+    assert shlex.split(text) == objs
+    assert gnu_tokenize(text) == objs   # ld.lld's reading with --rsp-quoting=posix (fakecc.py's)
 
 
 def test_rsp_with_gcc(tmp_path):
@@ -188,35 +190,34 @@ def test_rsp_with_gcc(tmp_path):
     assert r.returncode == 0, r.stderr
 
 
-def test_first_failure_stops_new_work(kit_dir, dkp_dir, tmp_path):
+def test_first_failure_stops_new_work(kit_dir, llvm_dir, tmp_path):
     """jobs=1: the second of eight sources fails, so the six after it are never compiled (no new work after a
     failure); the one before it is kept."""
     from ff7nx.compile import CompileError
     kit = open_kit(kit_dir, str(tmp_path / "work"))
-    tc = find_toolchain({"DEVKITPRO": dkp_dir})
+    tc = find_toolchain({}, llvm_dir)
     g, obj = gen_dir(tmp_path, 8), tmp_path / "obj"
     write(str(g / "recomp_0001.c"), b"#error refused\n")
     with pytest.raises(CompileError) as e:
         compile_guest(kit, tc, str(g), str(obj), 1, False)
     assert "recomp_0001.c failed" in str(e.value) and "1 objects were compiled before it stopped" in str(e.value)
-    compiled = [json.loads(line)[-3] for line in open(os.path.join(dkp_dir, "fakecc.log"))
-                if json.loads(line)[0] == "gcc" and "-c" in json.loads(line)]
+    compiled = [json.loads(line)[-3] for line in open(os.path.join(llvm_dir, "fakecc.log"))
+                if json.loads(line)[0] == "clang" and "-c" in json.loads(line)]
     assert [os.path.basename(c) for c in compiled] == ["recomp_0000.c", "recomp_0001.c"], compiled
     assert sorted(os.listdir(obj)) == ["recomp_0000.o"]
 
 
-def test_obj_dir_keyed_by_this_gcc(kit_dir, tmp_path):
-    """The object cache names this machine's GCC: objects an --allow-toolchain-mismatch build made with another GCC
-    are not reused."""
-    from conftest import make_fake_dkp
+def test_obj_dir_keyed_by_this_clang(kit_dir, tmp_path):
+    """The object cache names this machine's clang (and -g): objects another LLVM made are not reused."""
+    from conftest import make_fake_llvm
     from ff7nx.compile import obj_dir_for
     kit = open_kit(kit_dir, str(tmp_path / "work"))
-    tc_a = find_toolchain({"DEVKITPRO": make_fake_dkp(tmp_path / "a", "16.1.0")})
-    tc_b = find_toolchain({"DEVKITPRO": make_fake_dkp(tmp_path / "b", "16.2.0")})
+    tc_a = find_toolchain({}, make_fake_llvm(tmp_path / "a", "23.1.5"))
+    tc_b = find_toolchain({}, make_fake_llvm(tmp_path / "b", "23.1.6"))
     a = obj_dir_for(str(tmp_path / "work"), "k", kit, tc_a, False)
     b = obj_dir_for(str(tmp_path / "work"), "k", kit, tc_b, True)
-    assert os.path.basename(a) == f"k-{kit.compileversion}-gcc16.1.0-nog", a
-    assert os.path.basename(b) == f"k-{kit.compileversion}-gcc16.2.0-g", b
+    assert os.path.basename(a) == f"k-{kit.compileversion}-clang23.1.5-nog", a
+    assert os.path.basename(b) == f"k-{kit.compileversion}-clang23.1.6-g", b
 
 
 def test_comma_in_kit_path_refused(steam_install, tmp_path):
@@ -231,18 +232,14 @@ def test_comma_in_kit_path_refused(steam_install, tmp_path):
     assert not (work / "lift").exists()
 
 
-def test_tools_get_devkitpro_when_the_shell_has_none(kit_dir, dkp_dir, tmp_path):
-    """Exit test Q-M4a-4 run 1: $DEVKITPRO unset, so the link's switch.specs failed. The compile and the link (and
-    nacptool, elf2nro, objcopy) run with DEVKITPRO = the toolchain's devkitPro."""
-    from conftest import fakecc_envs
+def test_compile_and_link_need_no_devkitpro(kit_dir, llvm_dir, tmp_path):
+    """Exit test Q-M4a-4 run 1 failed for want of $DEVKITPRO; LLVM needs no environment at all: the compile and the
+    link run with this process's (the tests' has no $DEVKITPRO)."""
     from ff7nx.link import link_nro
     assert "DEVKITPRO" not in os.environ
     kit = open_kit(kit_dir, str(tmp_path / "work"))
-    tc = find_toolchain({"DEVKITPRO": dkp_dir})
+    tc = find_toolchain({}, llvm_dir)
     rep = compile_guest(kit, tc, str(gen_dir(tmp_path)), str(tmp_path / "obj"), 2, False)
     assert rep.compiled == 3
     lr = link_nro(kit, tc, rep.objs, str(tmp_path / "link"))
     assert os.path.isfile(lr.nro)
-    envs = fakecc_envs(dkp_dir)
-    assert sorted({t for t, _ in envs}) == ["elf2nro", "g++", "gcc", "nacptool", "objcopy"]
-    assert all(d == tc.devkitpro for _, d in envs), envs

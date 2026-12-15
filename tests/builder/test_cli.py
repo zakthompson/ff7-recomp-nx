@@ -1,4 +1,4 @@
-"""builder/ff7nx_build.py: the pipeline end to end on a fake kit, a fake install and fakecc.py as devkitPro."""
+"""builder/ff7nx_build.py: the pipeline end to end on a fake kit, a fake install and fakecc.py as LLVM."""
 import os
 import re
 import sys
@@ -6,7 +6,7 @@ import sys
 import pytest
 
 import ff7nx_build
-from conftest import (COMPILE_ARGS, FAKE_LIFT_SOURCES, KIT_GCC, LINK_ARGS, fakecc_calls, make_fake_dkp, make_fake_kit,
+from conftest import (COMPILE_ARGS, FAKE_LIFT_SOURCES, FINAL_ARGS, KIT_LLVM, fakecc_calls, make_fake_kit, make_fake_llvm,
                       write)
 
 
@@ -23,8 +23,8 @@ def args(kit, ff7, tmp_path, *extra, out="out", work=None):
     return a + list(extra)
 
 
-def run(argv, dkp, **env):
-    return ff7nx_build.main(argv, env={"DEVKITPRO": str(dkp), **env})
+def run(argv, llvm, **env):
+    return ff7nx_build.main(list(argv) + ["--llvm", str(llvm)], env=env)
 
 
 def lines(capsys):
@@ -32,8 +32,8 @@ def lines(capsys):
     return o.out + o.err
 
 
-def test_cli_build_and_rebuild(install, kit_dir, dkp_dir, tmp_path, capsys):
-    assert run(args(kit_dir, install, tmp_path), dkp_dir) == 0
+def test_cli_build_and_rebuild(install, kit_dir, llvm_dir, tmp_path, capsys):
+    assert run(args(kit_dir, install, tmp_path), llvm_dir) == 0
     out = lines(capsys)
     nro = tmp_path / "out" / "sd" / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro"
     assert nro.is_file()
@@ -50,34 +50,33 @@ def test_cli_build_and_rebuild(install, kit_dir, dkp_dir, tmp_path, capsys):
     work = tmp_path / "out" / ".work"
     assert (work / "kit").exists() is False   # a folder kit is used in place
     assert (work / "guest.rsp").is_file()
-    gcc = fakecc_calls(dkp_dir, "gcc")
-    compiles = [c for c in gcc if "-c" in c]
+    compiles = [c for c in fakecc_calls(llvm_dir, "clang") if "-c" in c]
     assert len(compiles) == n and not any("-g" in c for c in compiles)
-    link = fakecc_calls(dkp_dir, "g++")[-1]
+    link = fakecc_calls(llvm_dir, "ld.lld")[-1]
     assert f"@{work}/guest.rsp" in link
     text = next(line for line in out.splitlines() if line.startswith("[builder] link: "))
     assert ".text sha256 " in text
 
-    assert run(args(kit_dir, install, tmp_path), dkp_dir) == 0
+    assert run(args(kit_dir, install, tmp_path), llvm_dir) == 0
     out2 = lines(capsys)
     assert "[builder] lift: cached" in out2 and f"compile: 0 compiled, {n} reused in " in out2
     sha = lambda s: next(line for line in s.splitlines() if "link: " in line).split(".text sha256 ")[1]  # noqa: E731
     assert sha(out) == sha(out2)
 
 
-def test_cli_bad_input_exit2_writes_nothing(kit_dir, dkp_dir, tmp_path, capsys):
+def test_cli_bad_input_exit2_writes_nothing(kit_dir, llvm_dir, tmp_path, capsys):
     empty = tmp_path / "not-ff7"
     empty.mkdir()
-    assert run(args(kit_dir, empty, tmp_path, work="work"), dkp_dir) == 2
+    assert run(args(kit_dir, empty, tmp_path, work="work"), llvm_dir) == 2
     assert not (tmp_path / "out").exists() and not (tmp_path / "work").exists()
     assert "No ff7_en game file was found" in lines(capsys)
 
 
-def test_cli_unreadable_exe_exit2(install, kit_dir, dkp_dir, tmp_path, capsys):
+def test_cli_unreadable_exe_exit2(install, kit_dir, llvm_dir, tmp_path, capsys):
     exe = install / "ff7" / "resources" / "ff7_1.02" / "ff7_en"
     exe.chmod(0)
     try:
-        assert run(args(kit_dir, install, tmp_path), dkp_dir) == 2
+        assert run(args(kit_dir, install, tmp_path), llvm_dir) == 2
     finally:
         exe.chmod(0o644)
     out = lines(capsys)
@@ -85,43 +84,90 @@ def test_cli_unreadable_exe_exit2(install, kit_dir, dkp_dir, tmp_path, capsys):
     assert not (tmp_path / "out").exists()
 
 
-def test_toolchain_mismatch_refused_before_compile(install, dkp_dir, tmp_path, capsys):
-    kit = make_fake_kit(tmp_path, gcc="99.0", name="kit99")
-    assert run(args(kit, install, tmp_path), dkp_dir) == 3
+def test_toolchain_version_mismatch_warns(install, llvm_dir, tmp_path, capsys):
+    """A kit made for another LLVM is built with this one: one warning, never a refusal (one toolchain)."""
+    kit = make_fake_kit(tmp_path, llvm="22.1.0", name="kit22")
+    assert run(args(kit, install, tmp_path), llvm_dir) == 0
     out = lines(capsys)
-    assert "99.0" in out and KIT_GCC in out and "--allow-toolchain-mismatch" in out
-    work = tmp_path / "out" / ".work"
-    assert not (work / "obj").exists() and not (work / "lift").exists()
+    w = [x for x in out.splitlines() if x.startswith("[builder] toolchain: warning: ")]
+    assert len(w) == 1 and "22.1.0" in w[0] and KIT_LLVM in w[0], out
 
 
-def test_toolchain_mismatch_allowed_is_logged(install, dkp_dir, tmp_path, capsys):
-    kit = make_fake_kit(tmp_path, gcc="99.0", name="kit99")
-    assert run(args(kit, install, tmp_path, "--allow-toolchain-mismatch"), dkp_dir) == 0
-    assert "[builder] toolchain: warning: GCC mismatch allowed" in lines(capsys)
-
-
-def test_cli_toolchain_probe_failure_exit3(install, kit_dir, dkp_dir, tmp_path, capsys):
-    os.chmod(os.path.join(dkp_dir, "devkitA64", "bin", "aarch64-none-elf-gcc"), 0o644)   # not executable
-    assert run(args(kit_dir, install, tmp_path), dkp_dir) == 3
+def test_allow_toolchain_mismatch_ignored(install, kit_dir, llvm_dir, tmp_path, capsys):
+    assert run(args(kit_dir, install, tmp_path, "--allow-toolchain-mismatch"), llvm_dir) == 0
     out = lines(capsys)
-    assert "Traceback" not in out and "aarch64-none-elf-gcc" in out
+    line = (f"[builder] toolchain: --allow-toolchain-mismatch is ignored: this builder has one toolchain "
+            f"(LLVM {KIT_LLVM})")
+    assert out.count(line) == 1, out
+    assert line in (tmp_path / "out" / "builder.log").read_text()
 
 
-def test_cli_lift_deps_missing_exit3(install, kit_dir, dkp_dir, tmp_path, capsys, monkeypatch):
+def test_cli_toolchain_line_and_no_devkitpro(install, kit_dir, llvm_dir, tmp_path, capsys):
+    assert "DEVKITPRO" not in os.environ
+    assert run(args(kit_dir, install, tmp_path), llvm_dir) == 0
+    assert f"[builder] toolchain: LLVM {KIT_LLVM} (clang, ld.lld) from {llvm_dir}" in lines(capsys)
+
+
+def test_cli_llvm_from_env(install, kit_dir, llvm_dir, tmp_path, capsys):
+    assert ff7nx_build.main(args(kit_dir, install, tmp_path), env={"FF7NX_LLVM": llvm_dir}) == 0
+    assert f"(clang, ld.lld) from {llvm_dir}" in lines(capsys)
+
+
+def test_cli_no_llvm_exit3(install, kit_dir, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(ff7nx_build.toolchain, "app_dir", lambda: str(tmp_path / "app"))
+    assert ff7nx_build.main(args(kit_dir, install, tmp_path), env={}) == 3
+    out = lines(capsys)
+    assert "[builder] toolchain: refused: " in out and "--llvm" in out and "Traceback" not in out
+    assert not (tmp_path / "out" / ".work" / "lift").exists()
+
+
+def test_old_kit_refused_exit3(install, llvm_dir, tmp_path, capsys):
+    kit = make_fake_kit(tmp_path, name="kit-v1", format1=True)
+    assert run(args(kit, install, tmp_path), llvm_dir) == 3
+    assert ("[builder] kit: refused: this kit is for the devkitPro builder (kit format 1); use the builder that came "
+            "with it, or a newer kit") in lines(capsys)
+
+
+def test_new_kit_reuses_lift_and_objects_by_key(install, llvm_dir, tmp_path, capsys):
+    """Review Focus 5: a newer kit with the same lifter (LIFTVERSION) and compile inputs (COMPILEVERSION) keeps the
+    player's lift and objects; only the link runs again, with the new runtime block."""
+    a = make_fake_kit(tmp_path, name="kit-a", version="v1.0.0", runtime=b"runtime block 1\n")
+    b = make_fake_kit(tmp_path, name="kit-b", version="v1.0.1", runtime=b"runtime block 2\n")
+    for f in ("LIFTVERSION", "COMPILEVERSION"):
+        assert open(os.path.join(a, f)).read() == open(os.path.join(b, f)).read()
+    n = len(FAKE_LIFT_SOURCES)
+    assert run(args(a, install, tmp_path), llvm_dir) == 0
+    assert f"compile: {n} compiled, 0 reused" in lines(capsys)
+    assert run(args(b, install, tmp_path), llvm_dir) == 0
+    out = lines(capsys)
+    assert "[builder] kit: version v1.0.1" in out
+    assert "[builder] lift: cached" in out and f"compile: 0 compiled, {n} reused in " in out, out
+    link = fakecc_calls(llvm_dir, "ld.lld")[-1]
+    assert os.path.join(b, "link", "runtime.o") in link
+
+
+def test_cli_toolchain_probe_failure_exit3(install, kit_dir, llvm_dir, tmp_path, capsys):
+    os.chmod(os.path.join(llvm_dir, "bin", "clang"), 0o644)   # not executable
+    assert run(args(kit_dir, install, tmp_path), llvm_dir) == 3
+    out = lines(capsys)
+    assert "Traceback" not in out and os.path.join(llvm_dir, "bin", "clang") in out
+
+
+def test_cli_lift_deps_missing_exit3(install, kit_dir, llvm_dir, tmp_path, capsys, monkeypatch):
     bare = tmp_path / "bare-python"
     bare.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
     bare.chmod(0o755)
     monkeypatch.setattr(ff7nx_build, "PYTHON", str(bare))
-    assert run(args(kit_dir, install, tmp_path), dkp_dir) == 3
+    assert run(args(kit_dir, install, tmp_path), llvm_dir) == 3
     out = lines(capsys)
     assert "-m pip install capstone pefile" in out
     assert not (tmp_path / "out" / ".work" / "lift").exists()
 
 
-def test_cli_ftp_arg(kit_dir, dkp_dir, install, tmp_path, capsys):
+def test_cli_ftp_arg(kit_dir, llvm_dir, install, tmp_path, capsys):
     a = ff7nx_build.parse_args(args(kit_dir, install, tmp_path, "--ftp", "192.168.1.27:1337"), {})
     assert a.ftp == ("192.168.1.27", 1337)
-    assert run(args(kit_dir, install, tmp_path, "--ftp", "hostonly"), dkp_dir) == 64
+    assert run(args(kit_dir, install, tmp_path, "--ftp", "hostonly"), llvm_dir) == 64
     assert "HOST:PORT" in lines(capsys)
     assert not (tmp_path / "out").exists()
 
@@ -136,12 +182,12 @@ def test_cli_jobs_default(kit_dir, install, tmp_path):
     assert e.value.code == 64
 
 
-def test_cli_copy_and_guest_debug(install, kit_dir, dkp_dir, tmp_path, capsys):
-    assert run(args(kit_dir, install, tmp_path, "--copy", "--guest-debug", "--languages", "en"), dkp_dir) == 0
+def test_cli_copy_and_guest_debug(install, kit_dir, llvm_dir, tmp_path, capsys):
+    assert run(args(kit_dir, install, tmp_path, "--copy", "--guest-debug", "--languages", "en"), llvm_dir) == 0
     out = lines(capsys)
     assert "[builder] stage: copying (--copy)" in out
     assert "(with -g: --guest-debug)" in out
-    compiles = [c for c in fakecc_calls(dkp_dir, "gcc") if "-c" in c]
+    compiles = [c for c in fakecc_calls(llvm_dir, "clang") if "-c" in c]
     assert compiles and all("-g" in c for c in compiles)
     data = tmp_path / "out" / "sd" / "ff7-recomp-nx" / "game" / "data"
     exe = install / "ff7" / "resources" / "ff7_1.02" / "ff7_en"
@@ -152,7 +198,7 @@ def test_cli_copy_and_guest_debug(install, kit_dir, dkp_dir, tmp_path, capsys):
 
 @pytest.mark.parametrize("code", [0, 1, 2, 3, 64])
 def test_cli_exit_codes(code, install, tmp_path, capsys):
-    dkp = make_fake_dkp(tmp_path)
+    llvm = make_fake_llvm(tmp_path)
     kit = make_fake_kit(tmp_path, lift_error=(code == 1))
     ff7 = install
     extra = []
@@ -160,11 +206,11 @@ def test_cli_exit_codes(code, install, tmp_path, capsys):
         ff7 = tmp_path / "no-ff7"
         ff7.mkdir()
     elif code == 3:
-        with open(os.path.join(kit, "rt", "libff7_core.a"), "ab") as f:
+        with open(os.path.join(kit, "link", "runtime.o"), "ab") as f:
             f.write(b"tampered")
     elif code == 64:
         extra = ["--ftp", "hostonly"]
-    assert run(args(kit, ff7, tmp_path, *extra), dkp) == code
+    assert run(args(kit, ff7, tmp_path, *extra), llvm) == code
     out = lines(capsys)
     assert "Traceback" not in out
     nro = tmp_path / "out" / "sd" / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro"
@@ -172,7 +218,7 @@ def test_cli_exit_codes(code, install, tmp_path, capsys):
     if code == 1:
         assert "recomp_0001.c" in out and "error: #error" in out
     if code == 3:
-        assert "kit file rt/libff7_core.a does not match its manifest" in out
+        assert "kit file link/runtime.o does not match its manifest" in out
 
 
 @pytest.fixture
@@ -206,10 +252,10 @@ def ftp_server(tmp_path):
 
 @pytest.mark.filterwarnings("ignore:write permissions assigned to anonymous user",
                             "ignore::DeprecationWarning:pyftpdlib.handlers.ftp.control")
-def test_cli_ftp_push_local(install, kit_dir, dkp_dir, tmp_path, capsys, ftp_server):
+def test_cli_ftp_push_local(install, kit_dir, llvm_dir, tmp_path, capsys, ftp_server):
     port, card = ftp_server
     write(str(card / "ff7-recomp-nx" / "boosters.txt"), b"speed=2\n")   # the player's own: a seed file kept
-    assert run(args(kit_dir, install, tmp_path, "--ftp", f"127.0.0.1:{port}"), dkp_dir) == 0
+    assert run(args(kit_dir, install, tmp_path, "--ftp", f"127.0.0.1:{port}"), llvm_dir) == 0
     out = lines(capsys)
     assert (card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").is_file()
     assert (card / "ff7-recomp-nx" / "game" / "FFNx.toml").is_file()
@@ -218,30 +264,31 @@ def test_cli_ftp_push_local(install, kit_dir, dkp_dir, tmp_path, capsys, ftp_ser
     up = int(line.split()[2])
     assert up > 0 and line.endswith(" uploaded, 0 unchanged, 1 seed files kept"), line
     assert "put /switch/ff7-recomp-nx/ff7-recomp-nx.nro" in (tmp_path / "out" / "builder.log").read_text()
-    assert run(args(kit_dir, install, tmp_path, "--ftp", f"127.0.0.1:{port}"), dkp_dir) == 0
+    assert run(args(kit_dir, install, tmp_path, "--ftp", f"127.0.0.1:{port}"), llvm_dir) == 0
     line = next(x for x in lines(capsys).splitlines() if re.match(r"\[builder\] ftp: \d+ uploaded", x))
     assert line.startswith("[builder] ftp: 0 uploaded, ") and line.endswith(" seed files kept"), line
 
 
-def test_cli_reseed_needs_ftp(install, kit_dir, dkp_dir, tmp_path, capsys):
-    assert run(args(kit_dir, install, tmp_path, "--reseed"), dkp_dir) == 64
+def test_cli_reseed_needs_ftp(install, kit_dir, llvm_dir, tmp_path, capsys):
+    assert run(args(kit_dir, install, tmp_path, "--reseed"), llvm_dir) == 64
     assert "--reseed" in lines(capsys)
 
 
-@pytest.mark.parametrize("which,token", [("compile.args", "@NEWER@"), ("link.args", "@NEWER@"),
-                                         ("link.args", "@GEN@")])   # @GEN@ is mapped for the compile only
-def test_cli_kit_token_refused_exit3(which, token, install, dkp_dir, tmp_path, capsys):
+@pytest.mark.parametrize("which,token", [("compile.args", "@NEWER@"), ("link/final.args", "@NEWER@"),
+                                         ("link/final.args", "@GEN@"),   # @GEN@ is mapped for the compile only
+                                         ("compile.args", "@OUT@")])     # and @OUT@ for the link only
+def test_cli_kit_token_refused_exit3(which, token, install, llvm_dir, tmp_path, capsys):
     extra = [f"-I{token}/x"]
     kit = make_fake_kit(tmp_path, name="kit-token",
                         compile_args=COMPILE_ARGS + (extra if which == "compile.args" else []),
-                        link_args=LINK_ARGS + (extra if which == "link.args" else []))
-    assert run(args(kit, install, tmp_path), dkp_dir) == 3
+                        final_args=FINAL_ARGS + (extra if which == "link/final.args" else []))
+    assert run(args(kit, install, tmp_path), llvm_dir) == 3
     out = lines(capsys)
     assert "Traceback" not in out
     assert f"[builder] kit: refused: kit file {which} uses the token {token}" in out
     work = tmp_path / "out" / ".work"
     assert not (work / "obj").exists() and not (work / "lift").exists()
-    assert not fakecc_calls(dkp_dir, "gcc") or all("-c" not in c for c in fakecc_calls(dkp_dir, "gcc"))
+    assert not [c for c in fakecc_calls(llvm_dir, "clang") if "-c" in c]
 
 
 def test_line_writer_flushes_a_final_partial_line(tmp_path, capsys):
@@ -256,28 +303,14 @@ def test_line_writer_flushes_a_final_partial_line(tmp_path, capsys):
     assert (tmp_path / "builder.log").read_text() == "[builder] ftp: first\n[builder] ftp: second, no newline\n"
 
 
-def test_cli_devkitpro_handed_to_the_tools(install, kit_dir, dkp_dir, tmp_path, capsys, monkeypatch):
-    """The builder's toolchain (here from main's env; a player's default /opt/devkitpro the same way) reaches every
-    tool it runs, although the process environment has no $DEVKITPRO."""
-    from conftest import fakecc_envs
-    assert "DEVKITPRO" not in os.environ
-    assert run(args(kit_dir, install, tmp_path), dkp_dir) == 0
+def test_cli_changed_romfs_image_exit3(install, llvm_dir, tmp_path, capsys):
+    """A changed romfs image fails the kit's open: exit 3, nothing built (M4b-R29)."""
+    kit = make_fake_kit(tmp_path, name="kit-romfs")
+    with open(os.path.join(kit, "nro", "romfs.bin"), "wb") as f:
+        f.write(b"changed")
+    assert run(args(kit, install, tmp_path), llvm_dir) == 3
     out = lines(capsys)
-    assert f"[builder] toolchain: devkitPro {dkp_dir}, GCC {KIT_GCC}; DEVKITPRO={dkp_dir} is passed to the compile " \
-           "and the link" in out
-    envs = fakecc_envs(dkp_dir)
-    assert envs and all(d == dkp_dir for _, d in envs), envs
-    assert "DEVKITPRO" not in os.environ   # the builder's own environment is left alone
-
-
-def test_cli_changed_romfs_file_exit3(install, dkp_dir, tmp_path, capsys):
-    """A changed romfs file fails the kit's open: exit 3, nothing built (M4b-R29)."""
-    kit = make_fake_kit(tmp_path, name="kit-romfs", extra={"romfs/xml/a.xml": b"<x/>\n"})
-    with open(os.path.join(kit, "romfs", "xml", "a.xml"), "wb") as f:
-        f.write(b"<changed/>")
-    assert run(args(kit, install, tmp_path), dkp_dir) == 3
-    out = lines(capsys)
-    assert "[builder] kit: refused: kit file romfs/xml/a.xml does not match its manifest" in out
+    assert "[builder] kit: refused: kit file nro/romfs.bin does not match its manifest" in out
     assert "Traceback" not in out
 
 
@@ -340,8 +373,9 @@ def test_kit_and_ff7_still_required_without_push_only(capsys):
 def test_push_only_ignores_build_options(staged_out, fake_push, capsys):
     write(str(staged_out / ".staged"), b"kit: v1\nstaged: t\n")
     argv = ["--kit", "k.zip", "--ff7", "x", "--jobs", "2", "--copy", "--languages", "en", "--work", "w",
-            "--guest-debug", "--allow-toolchain-mismatch", "--push-only", "--out", str(staged_out), "--ftp", "h:1"]
+            "--guest-debug", "--allow-toolchain-mismatch", "--llvm", "l", "--push-only", "--out", str(staged_out),
+            "--ftp", "h:1"]
     assert ff7nx_build.main(argv, env={}) == 0
     assert fake_push == [(str(staged_out), "h", 1, False)]
     assert ("push-only: ignoring build options: --kit, --ff7, --work, --jobs, --guest-debug, --languages, --copy, "
-            "--allow-toolchain-mismatch") in lines(capsys)
+            "--allow-toolchain-mismatch, --llvm") in lines(capsys)

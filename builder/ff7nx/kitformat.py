@@ -28,18 +28,18 @@ A kit is a zip (kit-switch2-<VERSION>.zip) of a folder holding (format 2: the pl
   MANIFEST.sha256         written last: "<sha256>  <path>" for every other file, sorted by path
 The templates' tokens stand for paths only the player's machine knows; the builder substitutes them.
 
-Format 1 (the builder reads it until Task 5 moves it to format 2): no FORMAT; TOOLCHAIN's gcc, sha256 and packages;
-compile.args for devkitA64's gcc with @DEVKITPRO@; link.args (devkitA64's g++); rt/ (every archive and object on the
-link line); romfs/ (the launcher's romfs folder, given to elf2nro).
+Format 1 (the devkitPro builder's: no FORMAT; link.args, rt/, romfs/) is refused by this builder (kit.py says so).
 """
 
 KIT = "@KIT@"              # the unpacked kit
 GEN = "@GEN@"              # the player's lift (the folder of recomp_*.c and recomp_funcs.h)
-DEVKITPRO = "@DEVKITPRO@"  # format 1: removed in Task 5. The player's devkitPro
 GUEST_RSP = "@GUEST_RSP@"  # one link argument: "@<response file>" naming the guest objects
 OUT = "@OUT@"              # the link's output path without its suffix (@OUT@.elf, @OUT@.map)
-TOKENS = (KIT, GEN, DEVKITPRO, GUEST_RSP, OUT)   # format 1: becomes FORMAT2_TOKENS in Task 5
-FORMAT2_TOKENS = (KIT, GEN, GUEST_RSP, OUT)
+FORMAT2_TOKENS = (KIT, GEN, GUEST_RSP, OUT)   # every token a kit may hold
+# Not a kit token: the packer's (tools/nx/make_kit.py) name for devkitPro's folder in the link line it harvests at
+# kit time, before the runtime block replaces it. A kit holding it is the devkitPro builder's (format 1): kit.py
+# and the gate refuse it.
+DEVKITPRO = "@DEVKITPRO@"
 
 FORMAT = "FORMAT"
 KIT_FORMAT = "2"
@@ -64,9 +64,6 @@ INCLUDE = "include"
 LIFT = "lift"
 SD = "sd"
 ZIP_NAME = "kit-switch2-{version}.zip"
-LINK_ARGS = "link.args"   # format 1: removed in Task 5
-RT = "rt"                 # format 1: removed in Task 5
-ROMFS = "romfs"           # format 1: removed in Task 5
 
 
 class KitError(Exception):

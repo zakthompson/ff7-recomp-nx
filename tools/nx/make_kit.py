@@ -80,6 +80,11 @@ NEWLIB_LICENSE = ("devkitA64/aarch64-none-elf/COPYING.NEWLIB", "devkitA64/COPYIN
                   "devkitA64/share/doc/newlib/COPYING.NEWLIB")   # the first that exists (devkitA64 ships none today)
 LIBOUNCE_LICENSES = "libounce/licenses"
 NACPTOOL, BUILD_ROMFS = "tools/bin/nacptool", "tools/bin/build_romfs"
+BUILD_ROMFS_DIR = "romfs"   # the build folder's launcher romfs (build_romfs packs it into the kit's nro/romfs.bin)
+# the harvested link line (an input to make_runtime_block, never shipped): its rt/ names and its tokens, devkitPro's
+# folder (kf.DEVKITPRO) among them
+HARVEST_RT = "rt"
+HARVEST_TOKENS = kf.FORMAT2_TOKENS + (kf.DEVKITPRO,)
 BLOCK_DIR = "runtime-block"   # in the build folder: the block as make_runtime_block writes it, runtime.map included
 BLOCK_FILES = {"runtime.o": kf.RUNTIME_O, "module_name.o": kf.MODULE_NAME_O, "switch.ld": kf.LINKER_SCRIPT,
                "final.args": kf.FINAL_ARGS, "WRAPPED": kf.WRAPPED}   # runtime.map is not shipped (R8)
@@ -123,7 +128,7 @@ def _map_arg(x, prefixes):
     return x
 
 
-def _no_raw_paths(args, tokens=kf.TOKENS):
+def _no_raw_paths(args, tokens=HARVEST_TOKENS):
     """Fail closed: an argument holding a "/" must hold a token too (a path form the mapping above did not know)."""
     for x in args:
         if "/" in x and not any(t in x for t in tokens):
@@ -259,8 +264,8 @@ def harvest_link_args(line, build_dir, devkitpro, ffmpeg_dir=None, root=None):
         elif x.startswith("-Wl,-Map="):
             out.append("-Wl,-Map=" + kf.OUT + ".map")
         elif x.startswith("-L") and len(x) > 2 and is_local(os.path.normpath(x[2:])):
-            if f"-L{kf.KIT}/{kf.RT}" not in out:
-                out.append(f"-L{kf.KIT}/{kf.RT}")
+            if f"-L{kf.KIT}/{HARVEST_RT}" not in out:
+                out.append(f"-L{kf.KIT}/{HARVEST_RT}")
         elif x.startswith("-"):
             if x == "-Wl,--start-group" and kf.GUEST_RSP not in out:
                 out.append(kf.GUEST_RSP)
@@ -277,7 +282,7 @@ def harvest_link_args(line, build_dir, devkitpro, ffmpeg_dir=None, root=None):
                 name = name[:-4] + ".o"
             if rt.setdefault(name, src) != src:
                 raise KitError(f"two link inputs would both be rt/{name}: {rt[name]} and {src}")
-            out.append(f"{kf.KIT}/{kf.RT}/{name}")
+            out.append(f"{kf.KIT}/{HARVEST_RT}/{name}")
     if kf.GUEST_RSP not in out:
         raise KitError("no -Wl,--start-group in the link: nowhere to put the guest objects (@GUEST_RSP@)")
     if "-o" not in out:
@@ -312,8 +317,8 @@ def _sha1_16(kit_dir, rels, extra=b""):
 
 
 def seal(kit_dir):
-    """Write LIFTVERSION (the files under lift/), COMPILEVERSION (include/, compile.args, TOOLCHAIN's llvm; a format-1
-    TOOLCHAIN's gcc until Task 5 moves the builder's fake kit), then MANIFEST.sha256 (every other file)."""
+    """Write LIFTVERSION (the files under lift/), COMPILEVERSION (include/, compile.args, TOOLCHAIN's llvm), then
+    MANIFEST.sha256 (every other file)."""
     sealed = (kf.LIFTVERSION, kf.COMPILEVERSION, kf.MANIFEST)
     rels = [r for r in _tree(kit_dir) if r not in sealed]
     lift = [r for r in rels if r.startswith(kf.LIFT + "/")]
@@ -321,11 +326,9 @@ def seal(kit_dir):
         raise KitError(f"nothing under {kf.LIFT}/ in {kit_dir}")
     with open(os.path.join(kit_dir, kf.TOOLCHAIN), encoding="utf-8") as f:
         tc = json.load(f)
-    compiler = "llvm" if "llvm" in tc else "gcc"   # format 1 (gcc): removed in Task 5
     comp = [r for r in rels if r.startswith(kf.INCLUDE + "/") or r == kf.COMPILE_ARGS]
     for name, value in ((kf.LIFTVERSION, _sha1_16(kit_dir, lift)),
-                        (kf.COMPILEVERSION, _sha1_16(kit_dir, comp, compiler.encode() + b"\0"
-                                                     + tc[compiler].encode()))):
+                        (kf.COMPILEVERSION, _sha1_16(kit_dir, comp, b"llvm\0" + tc["llvm"].encode()))):
         with open(os.path.join(kit_dir, name), "w", encoding="utf-8") as f:
             f.write(value + "\n")
     lines = [f"{_sha256_file(os.path.join(kit_dir, r))}  {r}\n" for r in _tree(kit_dir) if r != kf.MANIFEST]
@@ -512,7 +515,7 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
                                        os.path.join(root, "build", "ffmpeg-switch2"), root)
         check_required_rt(rt)
         brls = BRLS_ENTRY in rt
-        romfs = os.path.join(build_dir, kf.ROMFS)
+        romfs = os.path.join(build_dir, BUILD_ROMFS_DIR)
         if brls and not os.path.isdir(romfs):
             raise KitError(f"no {romfs}: a brls kit carries the launcher's romfs (M4b-R29; build_kit.sh builds it)")
         unbuilt = [src for src in rt.values() if not os.path.isfile(src)]
