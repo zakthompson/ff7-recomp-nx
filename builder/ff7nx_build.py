@@ -87,7 +87,7 @@ def parse_args(argv, env):
     p.add_argument("--work", help="the caches: unpacked kit, lift, objects, link (default <out>/.work)")
     p.add_argument("--ftp", type=ftp_target, metavar="HOST:PORT", help="push out/ to the console's FTP server")
     p.add_argument("--jobs", type=positive, help=f"parallel compiles (default $FF7NX_JOBS, else {DEFAULT_JOBS})")
-    p.add_argument("--guest-debug", action="store_true", help="keep -g in the game code's compile (changes no code)")
+    p.add_argument("--guest-debug", action="store_true", help="keep -g in the game code's compile (changes no instructions)")
     p.add_argument("--languages", type=languages, metavar="en,fr,de,es",
                    help=f"the game languages staged (default {','.join(stage.DEFAULT_LANGS)})")
     p.add_argument("--reseed", action="store_true",

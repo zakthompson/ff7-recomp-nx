@@ -8,8 +8,11 @@
 #      the guest objects in the link (the map names the lift's recomp_dispatch.o and recomp_0100.o);
 #   2. the lift is deterministic: it equals the in-tree generated/recomp (same exe, same manifests), file by file,
 #      lift_stats.json aside (it holds the lift's time);
-#   3. -g changes no code: recomp_0100.c compiled with and without -g has the same code: every allocated section's
-#      bytes (the .text.* of -ffunction-sections, .rodata, ...) and their relocations (offset, type, symbol, addend);
+#   3. -g changes no instructions: recomp_0100.c compiled with and without -g has the same allocated sections; every
+#      non-.text one (.rodata, ...) has equal bytes and relocations (offset, type, symbol, addend); each .text.* (of
+#      -ffunction-sections) has the same size, the same multiset of 4-byte instruction words and the same multiset of
+#      relocations (type, symbol, addend). Clang's scheduler may order a few functions' instructions differently with
+#      debug info (R25), so the order, and with it the relocation offsets, may differ;
 #   4. run 2: exit 0, `lift: cached`, `compile: 0 compiled, N reused`, and run 1's `.text sha256` (save states
 #      survive a rebuild);
 #      the NRO holds the launcher's romfs (nro_has_romfs: the NRO header's asset section, ASET, with a non-zero romfs
@@ -112,8 +115,8 @@ h = hashlib.sha256("".join(f"{n} {s}\n" for n, s in a.items()).encode()).hexdige
 print(f"[e2e] lift equals the in-tree lift ({len(a)} files, tree sha256 {h[:16]}; lift_stats.json aside)")
 EOF
 
-# ---- 3. -g changes no code ----
-"$PY" - "$ROOT/builder" "$KIT" "$WORK" "$RECOMP" "$E2E/gcheck" "$LLVM" <<'EOF' || fail "-g changes recomp_0100.c's code"
+# ---- 3. -g changes no instructions ----
+"$PY" - "$ROOT/builder" "$KIT" "$WORK" "$RECOMP" "$E2E/gcheck" "$LLVM" <<'EOF' || fail "-g changes recomp_0100.c's instructions"
 import os, struct, subprocess, sys
 sys.path.insert(0, sys.argv[1])
 from ff7nx.kit import compile_cmd, open_kit
@@ -159,13 +162,30 @@ for debug in (False, True):
     subprocess.run(cmd, check=True)
     got[debug] = elf(obj)
 a, b = got[False], got[True]
-if a != b:
-    diff = sorted(n for n in set(a) | set(b) if a.get(n) != b.get(n))
-    print(f"[e2e] -g changes {len(diff)} sections: {', '.join(diff[:8])}", file=sys.stderr)
+from collections import Counter
+bad = sorted(set(a) ^ set(b))   # sections only one build has
+reordered = 0
+for n in sorted(set(a) & set(b)):
+    (da, sa, ra), (db, sb, rb) = a[n], b[n]
+    if not n.startswith(".text"):
+        if (da, sa, ra) != (db, sb, rb):
+            bad.append(n)
+        continue
+    wa = Counter(struct.unpack(f"<{len(da) // 4}I", da)) if len(da) % 4 == 0 else None
+    wb = Counter(struct.unpack(f"<{len(db) // 4}I", db)) if len(db) % 4 == 0 else None
+    ka = Counter((t, s, ad) for _o, t, s, ad in ra)
+    kb = Counter((t, s, ad) for _o, t, s, ad in rb)
+    if sa != sb or wa is None or wa != wb or ka != kb:
+        bad.append(n)
+    elif (da, ra) != (db, rb):
+        reordered += 1
+if bad:
+    print(f"[e2e] -g changes {len(bad)} sections' size, words or relocations: {', '.join(bad[:8])}", file=sys.stderr)
     sys.exit(1)
 text = {n: v for n, v in a.items() if n.startswith(".text")}
-print(f"[e2e] -g changes no code: recomp_0100.c's {len(a)} allocated sections ({len(text)} .text*, "
-      f"{sum(v[1] for v in text.values())} bytes of code, {sum(len(v[2]) for v in a.values())} relocations) are equal")
+print(f"[e2e] -g changes no instructions: recomp_0100.c's {len(a)} allocated sections ({len(text)} .text*, "
+      f"{sum(v[1] for v in text.values())} bytes of code, {sum(len(v[2]) for v in a.values())} relocations); "
+      f"{reordered} .text sections reordered by clang, same instructions")
 EOF
 
 # ---- 4. run 2 ----

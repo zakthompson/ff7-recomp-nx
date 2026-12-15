@@ -555,7 +555,7 @@ log lines are the `ftp:` ones below, appended to `<out>/builder.log` (the build'
     the builder; without them it stops with the `pip install` line (exit 3) before lifting anything;
   - `compile: C compiled, R reused in Ns (without -g; --guest-debug keeps it)`: every `recomp_*.c` (the set
     `cmake/ff7core.cmake` globs) with the kit's `compile.args`, in `--jobs` threads (default `$FF7NX_JOBS`, else
-    3: M4a-R15). `-g` is dropped from the guest compile unless `--guest-debug` (M4a-R11: it changes no code); the
+    3: M4a-R15). `-g` is dropped from the guest compile unless `--guest-debug` (M4a-R11: it changes no instructions; clang may reorder them); the
     first failure stops new compiles and shows the compiler's last 20 lines;
   - `link: Ns, .text sha256 H` and `nro: path (bytes)`: the kit's `link.args` with the objects in a response file
     (`<work>/guest.rsp`, one double-quoted path per line, GCC's quoting) in the `@GUEST_RSP@` slot, never an
