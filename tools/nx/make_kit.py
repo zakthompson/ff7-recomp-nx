@@ -357,12 +357,26 @@ def version_names(describe):
         version = f"0.0.0-g{m.group(1)}{m.group(2) or ''}"
     if not re.fullmatch(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*", version):
         raise KitError(f"cannot read a version from git describe output {describe!r}")
+    nacp = _nacp(version)
+    assert len(nacp) <= NACP_MAX
+    return version, nacp
+
+
+def _nacp(version):
+    """The NACP form of version, at most NACP_MAX characters (VERSION itself is never changed): the version if it fits;
+    else the abbreviated hash g<hash>[-dirty]; still too long, without -dirty; still too long, g + at most 14 hex."""
     if len(version) <= NACP_MAX:
-        return version, version
-    m = re.search(r"-(g[0-9a-f]+(?:-dirty)?)$", version)
-    if not m:
-        raise KitError(f"version {version} is over {NACP_MAX} characters and has no abbreviated hash for the NACP")
-    return version, m.group(1)
+        return version
+    m = re.search(r"-(g[0-9a-f]+)(-dirty)?$", version)
+    if not m:   # no hash: a dirty prerelease; drop -dirty
+        nacp = version.removesuffix("-dirty")
+        if len(nacp) > NACP_MAX:
+            raise KitError(f"version {version} is over {NACP_MAX} characters and has no abbreviated hash for the NACP")
+        return nacp
+    h, dirty = m.group(1), m.group(2) or ""
+    if len(h + dirty) <= NACP_MAX:
+        return h + dirty
+    return h[:NACP_MAX]
 
 
 def read_version(build_dir):

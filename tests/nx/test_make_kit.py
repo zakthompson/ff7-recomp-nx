@@ -643,9 +643,18 @@ def test_cli_release_flag(monkeypatch):
     ("nx-v0.1.0-rc1", ("0.1.0-rc1", "0.1.0-rc1")),
     ("abc1234", ("0.0.0-gabc1234", "0.0.0-gabc1234")),
     ("abc1234-dirty", ("0.0.0-gabc1234-dirty", "gabc1234-dirty")),
+    ("nx-v0.1.0-3-gabc123456-dirty", ("0.1.0-3-gabc123456-dirty", "gabc123456")),
+    ("nx-v0.1.0-3-gabc1234567890123456-dirty", ("0.1.0-3-gabc1234567890123456-dirty", "gabc12345678901")),
+    ("nx-v0.10.0-rc1-dirty", ("0.10.0-rc1-dirty", "0.10.0-rc1")),
 ])
 def test_version_from_describe(describe, names):
     assert make_kit.version_names(describe) == names
+    assert len(names[1]) <= 15
+
+
+def test_version_names_no_hash_too_long_raises():
+    with pytest.raises(make_kit.KitError):
+        make_kit.version_names("nx-v10.10.10-rc1.long-dirty")
 
 
 def test_version_names_cli():

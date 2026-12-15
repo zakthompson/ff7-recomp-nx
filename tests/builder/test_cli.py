@@ -393,5 +393,6 @@ def test_cli_version(capsys):
 
 def test_cli_log_first_line_names_builder(install, kit_dir, llvm_dir, tmp_path, capsys):
     assert run(args(kit_dir, install, tmp_path), llvm_dir) == 0
-    first = (tmp_path / "out" / "builder.log").read_text().splitlines()[0]
-    assert first == "[builder] builder: ff7nx-builder dev"
+    log = (tmp_path / "out" / "builder.log").read_text().splitlines()
+    assert log[0] == "[builder] builder: ff7nx-builder dev"
+    assert any(line.startswith("[builder] kit: version ") for line in log[1:])
