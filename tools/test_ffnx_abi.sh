@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds and runs tests/ffnx_port/test_guest_abi.cpp, test_guest_static.cpp and test_movies_stub.cpp and test_winmm_forward.cpp
 # and test_quickmenu.cpp (the quick menu's state machine, src/ffnx_port/quickmenu.h: no guest memory) and test_shortcuts.cpp
-# (FFNx's gamepad shortcuts step once per press, src/ffnx_port/include/ff7r_shortcuts.h: no guest memory) on the host (base mode, no
+# (FFNx's gamepad shortcuts step once per press, src/ffnx_port/include/ff7r_shortcuts.h: no guest memory) and test_music.cpp
+# (a music track missing from external_music_path plays data/music_ogg's, src/ffnx_port/include/ff7r_music.h) on the host (base mode, no
 # RECOMP_FLAT_MEMORY, C++17) at each of the three guest bases tools/run_headless_mac.sh --all-bases uses
 # (FF7_GUEST_BASE). They link src/ffnx_bridge/guest_abi.h, src/ffnx_port/ffnx_guest_static.cpp and the
 # pcrecomp guest_mem sources, with the stubs in tests/ffnx_port/abi_stubs.h. Output goes to build/ffnx_abi.
@@ -35,10 +36,14 @@ printf 'extern "C" const char *hle_host_path(const char *, char *, unsigned);\n'
 # test_shortcuts.cpp: FFNx's gamepad shortcuts, one step per press and a time-based repeat (ff7r_shortcuts.h, header only;
 # gamehacks.cpp's XInput branch through patches/ffnx/nx-0015; nx-0016: leaving the mode clears only the shortcut's own popup)
 "$CXX" -std=c++17 -O1 -g -Wall -Werror -I"$ROOT/src/ffnx_port/include" "$ROOT/tests/ffnx_port/test_shortcuts.cpp" -o "$O/test_shortcuts"
+# test_music.cpp: FFNx's music lookup, a track missing from external_music_path plays the game's data/music_ogg copy
+# (ff7r_music.h, header only; audio.cpp's getFilenameFullPath through patches/ffnx/nx-0017)
+"$CXX" -std=c++17 -O1 -g -Wall -Werror -I"$ROOT/src/ffnx_port/include" "$ROOT/tests/ffnx_port/test_music.cpp" -o "$O/test_music"
 "$O/test_winmm_forward"
 "$O/test_movies_stub"
 "$O/test_quickmenu"
 "$O/test_shortcuts"
+"$O/test_music"
 for base in 0x10000000000 0x18000000000 0x10080000000; do
   echo "== FF7_GUEST_BASE=$base"
   FF7_GUEST_BASE=$base "$O/test_guest_abi"

@@ -28,6 +28,40 @@ known issue left for later. Q-M4b-4 passed on run 6 (2026-12-14): runs 1-6 ran o
 (their entries and results are under "Closed and superseded"). What stays open is Q-M4b-1 (deferred indefinitely, 2026-12-14) and Q-M4b-2, which wait for a repeat,
 and M4b-R21's known issue (HOME, then the next NRO load).
 
+### Q-REL-3: music with Arranged Soundtrack on Original
+
+Status: open (queued 2026-12-15). Found on the console the same day: "[Tsunamods] Arranged Soundtrack" with its option
+on **Original** played no music, because its FFNxConfig points FFNx at `music/vgmstream`, which the rerelease does not
+have. Fix: `patches/ffnx/nx-0017` (a track missing there plays the game's own `data/music_ogg` copy; NX_NOTES "Music
+under a music mod's other option").
+
+- **Build:** the kit `build/kit/kit-switch2-0.0.0-g<the nx-0017 commit>.zip`, built by `bash tools/nx/build_kit.sh --release`
+  from the clean tree at the commit "ffnx: a missing external music track falls back to the game's data/music_ogg
+  (nx-0017)". The NRO is from `builder/ff7nx_build.py --kit <that kit> --ff7 "$FF7_INSTALL" --llvm <store>/llvm/23.1.5`
+  into `build/q-m4b-4-r5` (the same `--out` as Q-REL-2, so this card replaces Q-REL-2's NRO: run Q-REL-2's steps on it too
+  if Q-REL-2 has not been run yet). Home shows that kit's version.
+- **Card (Claude, before Zak; FTP up):** keep the card as it is; move any `logs/crash.txt` aside; note the sizes of
+  `logs/nx.log` and `game/FFNx.log` so only this run's lines are read; push with
+  `ff7nx_build.py --push-only --out <store>/build/q-m4b-4-r5 --ftp "$FF7NX_CONSOLE"`.
+- **Zak's steps (one session):**
+  1. In the Mods tab, Arranged Soundtrack on (on the card since Q-M4b-4; install it if not), its option on **Original**. Play, and
+     load a save or start a new game. The field music plays (the original soundtrack); move to a second field with
+     other music, then one battle (the battle theme and the fanfare play).
+  2. Quick menu → Quit to launcher. Set the option to **Tsunamods Arranged**. Play again: the same field and a battle
+     play the **arranged** music.
+  3. Quit to hbmenu.
+- **What Claude reads:**
+  - Run 1, ff7.log (and FFNx.log, the same text as INFO lines): one
+    `[ffnx] music: <name> not in music/vgmstream, playing the game's data/music_ogg copy` per track heard (the field
+    tracks, `bat`, `fanfare`), each name once however often it plays; no `is in neither ... no music for it` line for a
+    track the game asked for.
+  - Run 2: no `playing the game's data/music_ogg copy` lines at all (the mod's own files are found under
+    `music/vgmstream`). FFNx.log has no `NxAudioEngine::playMusic` traces unless trace_music is on, so Zak's report
+    (arranged music heard) decides it.
+  - Both runs: FFNx.toml (`game/FFNx.toml`) has `use_external_music` true and `external_music_path` music/vgmstream
+    (the mod's FFNxConfig, written both times), nx.log shows clean starts and exits (`previous run exited cleanly`,
+    `exit (logs closed, marker removed)`), and no new `logs/crash.txt`.
+
 ### Q-REL-2: the release link on the console
 
 Status: open (queued 2026-12-15). One session on the release build: the clang-compiled, ld.lld-linked NRO the player's

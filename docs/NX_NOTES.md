@@ -84,6 +84,33 @@ targets stay exact, and `--exact` compares every target. A refresh is needed onl
 A title run declares only the stepped sites FFNx patches at start-up; a site stepped first in a later mode
 would be missed (none is today: every stepped site in the device's set is in the Mac's or is explained above).
 
+## Music under a music mod's other option (release, nx-0017)
+
+Found on the console (2026-12-15): "[Tsunamods] Arranged Soundtrack" with its option on **Original** gave no music at all.
+Its mod.xml turns its `Music` folder on only for `TSM Arranged = 1`, but its `<FFNxConfig>` (`use_external_music = true`,
+`external_music_path = music/vgmstream`) is written to FFNx.toml whatever the option says (the launcher's
+`write_ffnx_toml`: the block has no condition). On PC, `music/vgmstream` in the game folder holds the 1998 soundtrack; the 2026 rerelease has no such folder,
+so every track was missing.
+
+How the game's own music plays: on the rerelease (af3dn.p) FFNx forces `use_external_music = true` whatever FFNx.toml
+says, and an empty `external_music_path` becomes `data/music_ogg` (common.cpp), the game's 94 tracks, played through
+vgmstream. A mod's Music folder reaches FFNx through the mod overlay: `fileExists` is `stat`, which goes through the
+game's path mapping and the active mods (`ffnx_stat`, ffnx_prelude.h), so `<game>/music/vgmstream/aseri.ogg` is the
+mod's `Music/vgmstream/aseri.ogg` while that folder is active.
+
+Fix (`patches/ffnx/nx-0017-music-game-copy-fallback`, logic in `src/ffnx_port/include/ff7r_music.h`, tested by
+`tests/ffnx_port/test_music.cpp` in `tools/test_ffnx_abi.sh`): `NxAudioEngine::getFilenameFullPath` for music looks under
+`external_music_path` as before (each `external_music_ext`, first found wins: nothing changes when the file is
+there), then tries the same name in `data/music_ogg` (the same extensions, then `ogg`). That also covers music mods that
+replace only some tracks. No second try when `external_music_path` is `data/music_ogg` already. Log lines, once per
+track (a fixed table at namespace scope, constant-initialised and trivially destructible), in FFNx.log (INFO) and
+ff7.log (`[ffnx] ` prefix):
+- `music: <name> not in music/vgmstream, playing the game's data/music_ogg copy`;
+- `music: <name> is in neither music/vgmstream nor the game's data/music_ogg: no music for it`, only for the name the
+  game asked for (play_music's last try; FFNx's own variants, `field_<map>`, `bat_<id>` and the like, are expected to
+  be missing and are not logged).
+Console check: Q-REL-3.
+
 ## M4a: engine kit, builder v1, relaunch (milestone notes)
 
 Plan `docs/superpowers/plans/2026-12-03-nx-m4a-kit-builder.md` (rulings M4a-R1..R17).

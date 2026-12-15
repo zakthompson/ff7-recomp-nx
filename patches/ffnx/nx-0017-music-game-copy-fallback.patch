@@ -1,0 +1,82 @@
+diff --git a/src/audio.cpp b/src/audio.cpp
+index 58377ec3..30ed2c41 100644
+--- a/src/audio.cpp
++++ b/src/audio.cpp
+@@ -27,6 +27,15 @@
+ #include "gamehacks.h"
+ #include "utils.h"
+ #include "sfx.h"
++#include "ff7r_music.h"   // FF7Recomp nx (nx-0017): src/ffnx_port/include
++
++// FF7Recomp nx (nx-0017): the music tracks already logged as played from data/music_ogg, or as found nowhere. Namespace
++// scope, constant-initialised, trivially destructible: nothing runs for them at start-up or exit.
++static ff7r_music::NoteOnce ff7r_music_game_copy_noted;
++static ff7r_music::NoteOnce ff7r_music_missing_noted;
++
++// FFNx.log (INFO) and ff7.log (stderr): the console checks read either
++#define FF7R_MUSIC_NOTE(fmt, ...) do { ffnx_info(fmt, __VA_ARGS__); fprintf(stderr, "[ffnx] " fmt, __VA_ARGS__); } while (0)
+ 
+ #if defined(__cplusplus)
+ extern "C" {
+@@ -114,6 +123,18 @@ bool NxAudioEngine::getFilenameFullPath(char *_out, const char* _key, NxAudioEng
+ 			break;
+ 	}
+ 
++	// FF7Recomp nx (nx-0017): music as before under external_music_path; a track missing there plays the game's own
++	// data/music_ogg copy (a music mod on its "Original" option sets external_music_path to music/vgmstream, which the
++	// rerelease does not have; a mod replacing some tracks). src/ffnx_port/include/ff7r_music.h
++	if (_type == NxAudioEngineLayer::NXAUDIOENGINE_MUSIC)
++	{
++		const ff7r_music::Found found = ff7r_music::resolve(_out, MAX_PATH, basedir, external_music_path.c_str(), _key, extensions,
++			[this](const char *path) { return fileExists(path); });
++		if (found == ff7r_music::Found::GAME_COPY && ff7r_music_game_copy_noted.first(_key))
++			FF7R_MUSIC_NOTE("music: %s not in %s, playing the game's data/music_ogg copy\n", _key, external_music_path.c_str());
++		return found != ff7r_music::Found::NONE;
++	}
++
+ 	for (const std::string &extension: extensions) {
+ 		switch (_type)
+ 		{
+@@ -658,6 +679,17 @@ bool NxAudioEngine::canPlayMusic(const char* name)
+ 	return getFilenameFullPath(filename, name, NxAudioEngineLayer::NXAUDIOENGINE_MUSIC);
+ }
+ 
++// FF7Recomp nx (nx-0017): music.cpp's play_music found nothing for the game's own track name (FFNx's variants, field_*,
++// bat_*, ..., are expected to be missing and are not logged): said once per track when the file is in neither folder.
++void NxAudioEngine::ff7rMusicMissing(const char* name)
++{
++	if (canPlayMusic(name) || !ff7r_music_missing_noted.first(name)) return;
++	if (ff7r_music::same_dir(external_music_path.c_str(), ff7r_music::GAME_MUSIC_DIR))
++		FF7R_MUSIC_NOTE("music: %s is not in %s: no music for it\n", name, external_music_path.c_str());
++	else
++		FF7R_MUSIC_NOTE("music: %s is in neither %s nor the game's data/music_ogg: no music for it\n", name, external_music_path.c_str());
++}
++
+ bool NxAudioEngine::isMusicDisabled(const char* name)
+ {
+ 	char lowercaseName[MAX_PATH];
+diff --git a/src/audio.h b/src/audio.h
+index 39bad15f..f1ac8cd0 100644
+--- a/src/audio.h
++++ b/src/audio.h
+@@ -263,6 +263,7 @@ public:
+ 
+ 	// Music
+ 	bool canPlayMusic(const char* name);
++	void ff7rMusicMissing(const char* name);   // FF7Recomp nx (nx-0017): logs, once per track, a track in neither folder
+ 	bool isMusicDisabled(const char* name);
+ 	bool playMusic(const char* name, uint32_t id, int channel, MusicOptions options = MusicOptions());
+ 	void playSynchronizedMusics(const std::vector<std::string>& names, uint32_t id, MusicOptions options = MusicOptions());
+diff --git a/src/music.cpp b/src/music.cpp
+index 62e9d114..439aa611 100644
+--- a/src/music.cpp
++++ b/src/music.cpp
+@@ -454,6 +454,8 @@ bool play_music(const char* music_name, uint32_t music_id, int channel, NxAudioE
+ 		{
+ 			// Nothing worked, switch back to default
+ 			playing = nxAudioEngine.playMusic(music_name, music_id, channel, options);
++			// FF7Recomp nx (nx-0017): a track found nowhere is said once (FFNx said nothing without trace_music)
++			if (!playing) nxAudioEngine.ff7rMusicMissing(music_name);
+ 		}
+ 
+ 		ff7_next_field_music_relative_id = -1;
