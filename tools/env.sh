@@ -11,7 +11,8 @@
 #   FF7_NX_STORE      the folder the big outputs live in (tools/nx_workspace.sh; $PY is its venv's python)
 #   FF7_INSTALL       the FF7 Steam install (nx_check --full, tools/nx/builder_e2e.sh)
 #   FF7NX_CONSOLE     the console's FTP server, HOST:PORT (tools/nx/ftp.py, tools/nx/stage_sd.py push)
-# A value already in the environment wins over the file's. (The file may set the caps, FF7NX_JOBS and the like, too.)
+# For FF7_NX_STORE, FF7_INSTALL and FF7NX_CONSOLE, a non-empty value already in the environment wins over the file's.
+# Anything else the file sets (the caps, FF7NX_JOBS and the like) replaces the environment's value.
 
 _ff7_local="$(dirname "${BASH_SOURCE[0]:-$0}")/env.local.sh"
 if [ -f "$_ff7_local" ]; then

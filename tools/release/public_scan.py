@@ -4,29 +4,33 @@
 usage: public_scan.py tree    [--repo DIR] [--json]
        public_scan.py history [--repo DIR] [--json]
 
-tree     every tracked text file (as it is in the working tree) and every tracked symlink's target, for:
-           home       a home folder's path: /Users/<name>/, /home/<name>/, C:\\Users\\<name>\\ (a placeholder name
-                      such as "player", "runner" or "x", see PLACEHOLDER_USERS, is not anyone's home)
+tree     every text file and every symlink's target in HEAD's tree (read from git: what a push publishes, whatever
+         the working tree holds), for:
+           home       a home folder's path: /Users/<name>, /home/<name>, C:\\Users\\<name> ("Users" in any case; a
+                      Windows name may hold spaces; a placeholder name such as "player", "runner" or "x", see
+                      PLACEHOLDER_USERS, is not anyone's home)
            volume     a named macOS disk's path: /Volumes/<name>
            lan-ip     a private IPv4: 10.x.x.x, 172.16-31.x.x, 192.168.x.x (192.0.2.x, TEST-NET-1, is not one)
-           secret     a token or key: GitHub (ghp_..., github_pat_...), AWS (AKIA...), a PEM private key, Slack
+           secret     a token or key: GitHub (ghp_..., github_pat_...), AWS (AKIA...), a PEM or PGP private key, Slack
                       (xoxa-/xoxb-/xoxp-...), Anthropic (sk-ant-...)
          Binary files (a NUL in the first 8 KiB) are not read: the scan targets the maintainer's machine, not the
          build strings third-party binaries carry. Exit 1 on any hit.
 history  every blob in `git rev-list --objects --all` (git cat-file --batch, sizes first), for:
            large      over 5 MB
            game-data  a game file's name (.lgp, .fgt, .flevel, the names in builder/ff7nx/check.py's REQUIRED and
-                      EXE_NAMES), a .exe or .dll with an MZ header, or any blob that is a PE image (MZ, then PE\\0\\0)
+                      EXE_NAMES), an LGP archive by its magic, a .exe or .dll with an MZ header, or any blob that is a
+                      PE image (MZ, then PE\\0\\0)
            secret     the patterns above, over every blob's bytes and every commit's and tag's message
          Exit 1 on any of those. The home, volume and lan-ip patterns are counted over the history's text blobs and
          reported by file name, and allowed: the history stays as it is (the release spec, section 10, Q1).
 
-The report names the file, the line and the kind; the value is always masked (MASKS), never printed, in the text
-report and in --json alike.
+The report names the file, the line and the kind; the value is always masked (/Users/<user>/, /Volumes/<volume>,
+<private-ipv4>, <github token>, ...), never printed, in the text report and in --json alike.
 
-Allowed lines: a line holding "public-scan: allow" (in a comment) is not a hit; a test file (tests/**/test_*) with
-"public-scan: allow-file" in its first 5 lines is skipped whole (the scanners' own tests, whose fixtures are what
-they look for). Allowed hits are counted, never shown; docs/release/public-scan.md lists each marker's use.
+Allowed lines: on a line holding "public-scan: allow" (in a comment), and in a test file (tests/**/test_*) with
+"public-scan: allow-file" in its first 5 lines (the scanners' own tests, whose fixtures are what they look for), the
+home, volume and lan-ip hits are allowed. A secret is never allowed. Allowed hits are counted, never shown;
+docs/release/public-scan.md lists each marker's use.
 """
 import argparse
 import importlib.util
@@ -52,8 +56,13 @@ _NAME = r"[^\s/\\'\"`<>${}%*()\[\]|;,]+"   # no variable ($USER, %USERNAME%) or 
 _OCT = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 # Each pattern starts with a literal, so re's prefix search keeps a 100 MB history quick; the boundaries a lookbehind
 # would check (a drive letter before ":", no word character or dot before an address) are checked in _found.
-HOME_RE = re.compile(r"/(?P<root>Users|home)/(?P<name>" + _NAME + r")/")
-WIN_HOME_RE = re.compile(r":(?P<sep>\\{1,2}|/)Users(?:\\{1,2}|/)(?P<name>" + _NAME + r")(?:\\{1,2}|/)")
+# A home path ends at a separator, a word boundary or the line's end (HOME=/Users/<name>); "Users" in any case
+# (/users/, c:\users\); a Windows user name may hold spaces when a separator follows it (C:\Users\<first> <last>\).
+_END = r"(?:[/\\]|\b|$)"
+HOME_RE = re.compile(r"/(?P<root>(?i:users)|home)/(?P<name>" + _NAME + r")" + _END, re.M)
+WIN_HOME_RE = re.compile(r":(?P<sep>\\{1,2}|/)(?i:users)(?:\\{1,2}|/)"
+                         r"(?:(?P<spaced>" + _NAME + r"(?: " + _NAME + r")+)(?:\\{1,2}|/)"
+                         r"|(?P<name>" + _NAME + r")" + _END + r")", re.M)
 VOLUME_RE = re.compile(r"/Volumes/[A-Za-z0-9][^\s/\\'\"`<>]*")
 IP_RE = re.compile(r"(?:10\." + _OCT + r"\." + _OCT + r"\." + _OCT
                    + r"|192\.168\." + _OCT + r"\." + _OCT
@@ -62,7 +71,7 @@ SECRETS = (   # (name, pattern), over bytes: a text file's and a blob's alike
     ("github token", rb"gh[pousr]_[A-Za-z0-9]{36}"),
     ("github token", rb"github_pat_[A-Za-z0-9_]{22,}"),
     ("aws key", rb"AKIA[0-9A-Z]{16}(?![0-9A-Z])"),
-    ("private key", rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"),
+    ("private key", rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"),   # PEM, OpenSSH, PGP
     ("slack token", rb"xox[abp]-[A-Za-z0-9-]{10,}"),
     ("anthropic key", rb"sk-ant-[A-Za-z0-9_-]{20,}"),
 )
@@ -72,6 +81,7 @@ TREE_KINDS = PATH_KINDS + ("secret",)
 
 GAME_EXTS = (".lgp", ".fgt", ".flevel")
 PE_EXTS = (".exe", ".dll")
+LGP_MAGIC = b"\0\0SQUARESOFT"   # an LGP archive's first bytes, whatever its name
 
 
 def _game_names():
@@ -90,15 +100,21 @@ GAME_NAMES = _game_names()
 def _found(text):
     """[(start, end, kind, masked)] for the home, volume and lan-ip patterns in text, in order."""
     out = []
-    for m in HOME_RE.finditer(text):
-        if m.group("name").lower() not in PLACEHOLDER_USERS:
-            out.append((m.start(), m.end(), "home", f"/{m.group('root')}/<user>/"))
     for m in WIN_HOME_RE.finditer(text):
         i = m.start()
         drive = i > 0 and text[i - 1].isascii() and text[i - 1].isalpha()
-        if drive and m.group("name").lower() not in PLACEHOLDER_USERS:
+        name = m.group("spaced") or m.group("name")
+        if drive and name.lower() not in PLACEHOLDER_USERS:
             sep = m.group("sep")
-            out.append((i - 1, m.end(), "home", f"<drive>:{sep}Users{sep}<user>{sep}"))
+            tail = sep if m.group(0)[-1] in "/\\" else ""
+            out.append((i - 1, m.end(), "home", f"<drive>:{sep}Users{sep}<user>{tail}"))
+    win = [(a, b) for a, b, _, _ in out]
+    for m in HOME_RE.finditer(text):
+        if any(a <= m.start() < b for a, b in win):   # C:/Users/<name>/: the Windows match has it
+            continue
+        if m.group("name").lower() not in PLACEHOLDER_USERS:
+            tail = "/" if m.group(0)[-1] in "/\\" else ""
+            out.append((m.start(), m.end(), "home", f"/{m.group('root')}/<user>{tail}"))
     out += [(m.start(), m.end(), "volume", "/Volumes/<volume>") for m in VOLUME_RE.finditer(text)]
     for m in IP_RE.finditer(text):
         i = m.start()
@@ -150,13 +166,11 @@ def scan_text(rel, data):
     whole = file_marked(rel, lines)
     hits, allowed = [], 0
     for i, line in enumerate(lines, 1):
-        found = path_hits(line) + secret_hits(line.encode("utf-8", errors="replace"))
-        if not found:
-            continue
-        if whole or LINE_MARKER in line:
-            allowed += len(found)
-        else:
-            hits += [(i, k, m) for k, m in found]
+        paths = path_hits(line)
+        if paths and (whole or LINE_MARKER in line):   # a marker exempts paths and addresses, never a secret
+            allowed += len(paths)
+            paths = []
+        hits += [(i, k, m) for k, m in paths + secret_hits(line.encode("utf-8", errors="replace"))]
     return hits, allowed
 
 
@@ -195,33 +209,32 @@ def batch(repo, shas, fmt=None):
 
 # ---- tree
 
-def scan_tree(repo):
-    hits, allowed = [], 0
-    for entry in git(repo, "ls-files", "-z", "-s").split(b"\0"):
+def scan_tree(repo, rev="HEAD"):
+    """The files of a commit (HEAD: what a push publishes), read from git, not from the working tree: a file deleted
+    or fixed only in the working tree is scanned as it is committed."""
+    try:
+        listing = git(repo, "ls-tree", "-r", "-z", rev)
+    except subprocess.CalledProcessError:   # no commit yet
+        return [], 0
+    entries = {}
+    for entry in listing.split(b"\0"):
         if not entry:
             continue
         meta, rel = entry.split(b"\t", 1)
-        mode, rel = meta.split()[0].decode(), rel.decode("utf-8", errors="replace")
-        path = os.path.join(repo, *rel.split("/"))
-        if mode == "160000":   # a submodule: its own repo
-            continue
-        if mode == "120000":   # a symlink: its target, from the working tree or else the index
-            try:
-                target = os.readlink(path)
-            except OSError:
-                target = git(repo, "cat-file", "blob", meta.split()[1].decode()).decode("utf-8", "replace")
-            hits += [(rel, "symlink", k, m) for k, m in path_hits(target) + secret_hits(target.encode())]
-            continue
-        try:
-            with open(path, "rb") as f:
-                data = f.read()
-        except OSError:   # tracked but deleted in the working tree: nothing to publish from here
-            continue
-        if not is_text(data):
-            continue
-        h, a = scan_text(rel, data)
-        hits += [(rel, ln, k, m) for ln, k, m in h]
-        allowed += a
+        mode, typ, sha = meta.decode().split()
+        if typ == "blob":   # a submodule (commit) is its own repo
+            entries[sha] = entries.get(sha, []) + [(mode, rel.decode("utf-8", errors="replace"))]
+    hits, allowed = [], 0
+    for sha, _, _, data in batch(repo, list(entries)):
+        for mode, rel in entries[sha]:
+            if mode == "120000":   # a symlink: the blob is its target
+                target = data.decode("utf-8", "replace")
+                hits += [(rel, "symlink", k, m) for k, m in path_hits(target) + secret_hits(data)]
+            elif is_text(data):
+                h, a = scan_text(rel, data)
+                hits += [(rel, ln, k, m) for ln, k, m in h]
+                allowed += a
+    hits.sort(key=lambda h: (h[0], str(h[1])))
     return hits, allowed
 
 
@@ -254,6 +267,8 @@ def game_reason(name, data):
         return f"a game archive name ({ext})"
     if base in GAME_NAMES:
         return "an FF7 file name (builder/ff7nx/check.py)"
+    if data.startswith(LGP_MAGIC):
+        return "an LGP archive (its magic)"
     if data[:2] == b"MZ":
         if ext in PE_EXTS:
             return f"a {ext} with an MZ header"

@@ -317,3 +317,23 @@ def test_push_console_comes_from_ff7nx_console(tmp_path, monkeypatch, capsys):
     assert got("--host", "192.0.2.20") == ("192.0.2.20", 1337)   # another host: FF7NX_CONSOLE's port is not its
     monkeypatch.setenv("FF7NX_CONSOLE", "192.0.2.10")   # a host alone: the default port
     assert got() == ("192.0.2.10", 1337)
+
+
+def test_console_line_that_does_not_parse_is_said(tmp_path, monkeypatch, capsys):
+    """An FF7NX_CONSOLE line in tools/env.local.sh that is not a plain value (shell syntax) is skipped with a one-line
+    note naming the file, never the value; a plain line after it still counts."""
+    nc = stage_sd.nx_console
+    local = tmp_path / "env.local.sh"
+    monkeypatch.delenv("FF7NX_CONSOLE", raising=False)
+    for bad in ('FF7NX_CONSOLE="${FF7NX_CONSOLE:-192.0.2.40:1337}"\n', "FF7NX_CONSOLE=192.0.2.41:1337; echo hi\n",
+                "export FF7NX_CONSOLE=$(cat console.txt)\n"):
+        local.write_text(bad)
+        assert nc.target({}, str(local)) == (None, None)
+        err = capsys.readouterr().err
+        assert err.count("\n") == 1 and "env.local.sh" in err and "FF7NX_CONSOLE" in err
+        assert "192.0.2.4" not in err and "echo" not in err and "cat" not in err
+    local.write_text("FF7NX_CONSOLE=${X}\nFF7NX_CONSOLE=192.0.2.42:5000\n")
+    assert nc.target({}, str(local)) == ("192.0.2.42", 5000)
+    assert "1 FF7NX_CONSOLE line" in capsys.readouterr().err
+    local.write_text("# FF7NX_CONSOLE=${X}\nFF7NX_CONSOLE=192.0.2.42:5000\n")   # a comment: no note
+    assert nc.target({}, str(local)) == ("192.0.2.42", 5000) and capsys.readouterr().err == ""

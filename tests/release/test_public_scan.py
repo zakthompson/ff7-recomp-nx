@@ -133,6 +133,66 @@ def test_tree_sees_a_symlinks_target(tmp_path):
     assert "logs: volume" in out and "symlink" in out and "rel:" not in out
 
 
+def test_tree_home_without_a_trailing_separator(tmp_path):
+    repo = make_repo(tmp_path, {"a.sh": "HOME=/Users/alice\n", "b.sh": "cd /home/alice\n",
+                                "c.txt": "C:\\Users\\Alice\n", "d.txt": "the folder /Users/alice.\n"})
+    rc, out = run("tree", "--repo", str(repo), "--json")
+    r = json.loads(out)
+    assert rc == 1 and r["counts"]["home"] == 4, out
+    assert "alice" not in out.lower()
+
+
+def test_tree_home_in_any_case(tmp_path):
+    repo = make_repo(tmp_path, {"a.txt": "c:\\users\\alice\\x\n", "b.txt": "/users/alice/x\n",
+                                "c.txt": "C:/USERS/alice/x\n"})
+    rc, out = run("tree", "--repo", str(repo), "--json")
+    r = json.loads(out)
+    assert rc == 1 and r["counts"]["home"] == 3, out
+
+
+def test_tree_windows_home_with_a_space(tmp_path):
+    repo = make_repo(tmp_path, {"a.txt": "C:\\Users\\Alice Liddell\\Documents\\x\n",
+                                "b.py": 'p = "C:\\\\Users\\\\Alice Liddell\\\\AppData"\n'})
+    rc, out = run("tree", "--repo", str(repo))
+    assert rc == 1, out
+    assert "a.txt:1: home <drive>:\\Users\\<user>\\" in out and "b.py:1: home" in out
+    assert "Alice" not in out and "Liddell" not in out
+
+
+def test_tree_reads_head_not_the_working_tree(tmp_path):
+    """What a push publishes is the commit: a file deleted, or a leak fixed, only in the working tree is still
+    scanned as committed; a leak only in the working tree is not committed yet."""
+    repo = make_repo(tmp_path, {"gone.md": f"{HOME}\n", "fixed.md": f"{LAN}\n", "clean.md": "x\n"})
+    (repo / "gone.md").unlink()
+    (repo / "fixed.md").write_text("<console-ip>\n")
+    (repo / "clean.md").write_text(f"{VOLUME}\n")
+    rc, out = run("tree", "--repo", str(repo))
+    assert rc == 1, out
+    assert "gone.md:1: home" in out and "fixed.md:1: lan-ip" in out and "clean.md" not in out
+
+
+def test_markers_never_exempt_a_secret(tmp_path):
+    repo = make_repo(tmp_path, {
+        "tools/a.py": f'T = "{TOKEN}"   # public-scan: allow\n',
+        "tests/test_y.py": f'"""public-scan: allow-file"""\n{HOME}\nT = "{TOKEN}"\n',
+    })
+    rc, out = run("tree", "--repo", str(repo), "--json")
+    r = json.loads(out)
+    assert rc == 1
+    assert sorted((h["file"], h["line"], h["kind"]) for h in r["hits"]) == [
+        ("tests/test_y.py", 3, "secret"), ("tools/a.py", 1, "secret")]
+    assert r["allowed"] == 1   # the home path in the marked test file
+
+
+def test_pgp_private_key(tmp_path):
+    key = "-----BEGIN PGP PRIVATE" + " KEY BLOCK-----\n\nlQOYBF...\n-----END PGP PRIVATE KEY BLOCK-----\n"
+    repo = make_repo(tmp_path, {"keys/k.asc": key})
+    rc, out = run("tree", "--repo", str(repo), "--json")
+    assert rc == 1 and json.loads(out)["counts"]["secret"] == 1, out
+    rc, out = run("history", "--repo", str(repo), "--json")
+    assert rc == 1 and [h["kind"] for h in json.loads(out)["fail"]] == ["secret"], out
+
+
 # ---- history
 
 def test_history_flags_mz_blob(tmp_path):
@@ -154,6 +214,13 @@ def test_history_flags_game_names_large_and_secret(tmp_path):
     fails = sorted((h["file"], h["kind"]) for h in r["fail"])
     assert fails == [("big.bin", "large"), ("data/field/flevel.lgp", "game-data"), ("menu/audio.fmt", "game-data"),
                      ("notes/k.txt", "secret"), ("x/a.fgt", "game-data")]
+
+
+def test_history_flags_an_lgp_by_its_magic(tmp_path):
+    repo = make_repo(tmp_path, {"assets/data.bin": b"\0\0SQUARESOFT" + b"\1" * 64, "README.md": "hi\n"})
+    rc, out = run("history", "--repo", str(repo), "--json")
+    r = json.loads(out)
+    assert rc == 1 and [(h["file"], h["kind"]) for h in r["fail"]] == [("assets/data.bin", "game-data")], out
 
 
 def test_history_reports_paths_and_ips_but_allows_them(tmp_path):

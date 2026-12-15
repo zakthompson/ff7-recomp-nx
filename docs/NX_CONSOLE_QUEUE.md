@@ -10,7 +10,7 @@ check, Claude also sets `sdmc:/ff7-recomp-nx/config/env.txt`.
 **The builder command for console runs (Zak, 2026-12-14):** reuse one `--out` folder across runs (one `build/q-...` folder:
 its lift and objects are cached, and their keys are unchanged when only the runtime changes, so a run costs the link and
 the stage). Build the card at queue time, without `--ftp`:
-`"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<VERSION>.zip --ff7 "<the FF7 Steam install>" --out build/<out>`.
+`"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<VERSION>.zip --ff7 "$FF7_INSTALL" --out build/<out>`.
 When FTP is up, only the push remains, with `--push-only` (no `--kit` or `--ff7` needed, and build options are ignored with a log line; it refuses an `--out` that was never
 fully staged, and sends nothing then):
 `"$PY" builder/ff7nx_build.py --push-only --out build/<out> --ftp "$FF7NX_CONSOLE"`. The `--kit ... --ftp` command lines in
@@ -172,7 +172,7 @@ up to either a fluke or something that the latest round fixed."). Queued 2026-12
   clean tree at or after `ba6fcc3` (the R5 fix round: borealis nx-0006) and its docs commit (gate PASS). Home shows
   `v2.0.10-306-ga09cea9`. Run `bash tools/setup.sh` first so external/borealis carries nx-0001..nx-0006.
 - **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
-  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-306-ga09cea9.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp "$FF7NX_CONSOLE"` (run 5's --out: its lift and objects are reused, only the link and the push run).
+  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-306-ga09cea9.zip --ff7 "$FF7_INSTALL" --out build/q-m4b-4-r5 --ftp "$FF7NX_CONSOLE"` (run 5's --out: its lift and objects are reused, only the link and the push run).
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
 - **Zak's steps:**
   1. **A long dialog (R5-1):** Mods → a mod with options → Y → Trim…. The text is left-aligned and uses the box's
@@ -218,7 +218,7 @@ entry, as it was queued:
 (Was: open, queued 2026-12-14.) - **Build:** the kit `build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
   clean tree at or after `b15c919` and its docs commit (gate PASS). Home shows `v2.0.10-300-g763bfc6`.
 - **Card (Claude, before Zak; FTP up):** keep the card as it is. Move `logs/crash.txt` aside if there is one. Run, on the
-  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r5 --ftp "$FF7NX_CONSOLE"` (run 5's --out: its lift and objects are reused, only the link and the push run).
+  Mac, `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-300-g763bfc6.zip --ff7 "$FF7_INSTALL" --out build/q-m4b-4-r5 --ftp "$FF7NX_CONSOLE"` (run 5's --out: its lift and objects are reused, only the link and the push run).
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
 - **Zak's steps:**
   1. **A long dialog (R4-2, R4-3):** Mods → a mod with options → Y → Trim… (or the conflict report's "All details"). The
@@ -250,7 +250,7 @@ left) and R4-3 (borealis nx-0005 and StickScrollFrame: the right stick scrolls a
 (Was: open, queued 2026-12-14.) - **Build:** the kit `build/kit/kit-switch2-v2.0.10-296-g3ca2653.zip`, built by `bash tools/nx/build_kit.sh`, no `--allow-dirty`, from the
   clean tree at or after the R3-1 fix and its docs commit (gate PASS). Home shows `v2.0.10-296-g3ca2653`.
 - **Card (Claude, before Zak; FTP up):** keep the card as it is. Run, on the Mac,
-  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-296-g3ca2653.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r4 --ftp "$FF7NX_CONSOLE"`.
+  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-296-g3ca2653.zip --ff7 "$FF7_INSTALL" --out build/q-m4b-4-r4 --ftp "$FF7NX_CONSOLE"`.
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged.
 - **Zak's steps:**
   1. **Mods → the AbysWolf Avatar Pack (or any mod with options) → Trim:** the message wraps inside the box and scrolls
@@ -278,7 +278,7 @@ fixes are in the run 2 record under "Closed and superseded").
   `v2.0.10-292-g6ca06e1`.
 - **Card (Claude, before Zak; FTP up):** keep run 2's card as it is (`config/`, `mods/`, `downloads/`, `catalogs/`, the
   saves and the save states stay). Move `logs/crash.txt` aside if there is one. Run, on the Mac,
-  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-292-g6ca06e1.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r3 --ftp "$FF7NX_CONSOLE"`.
+  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-292-g6ca06e1.zip --ff7 "$FF7_INSTALL" --out build/q-m4b-4-r3 --ftp "$FF7NX_CONSOLE"`.
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged (read them back).
 - **env.txt:** as run 2 left it.
 - **Zak's steps:**
@@ -337,7 +337,7 @@ see again.
 - **Card (Claude, before Zak; FTP up):** keep run 1's card as it is (`config/`, `mods/`, `downloads/`, `catalogs/`, the
   saves and the save states stay: the builder never writes `config/`). Move `logs/crash.txt` aside if there is one. Run,
   on the Mac,
-  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-287-g2df6ed4.zip --ff7 "<the FF7 Steam install>" --out build/q-m4b-4-r2 --ftp "$FF7NX_CONSOLE"`.
+  `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-v2.0.10-287-g2df6ed4.zip --ff7 "$FF7_INSTALL" --out build/q-m4b-4-r2 --ftp "$FF7NX_CONSOLE"`.
   Expected: exit 0, and `config/launcher.json` and `config/env.txt` on the card unchanged (read them back).
 - **env.txt:** as run 1 left it (`FF7_BATTLE30=0`, `FF7NX_PAD_LAYOUT=nintendo`). Step 11 alone adds a line.
 - **Zak's steps:**
@@ -466,7 +466,7 @@ carried the in-app keyboard check (Q-M4b-5, M4b-R38) as steps 2, 3 and 7, and th
      `/ff7-recomp-nx.m4a/switch-nro`. The card is clean, and the old saves are kept.
   2. Copy one of Zak's own PC saves from `/ff7-recomp-nx.m4a/game/save/` to `/ff7-import/` on the card, for the import row.
   3. Run, on the Mac,
-     `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<VERSION>.zip --ff7 "<the FF7 Steam install>" --out build/m4b-exit --ftp "$FF7NX_CONSOLE"`.
+     `"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<VERSION>.zip --ff7 "$FF7_INSTALL" --out build/m4b-exit --ftp "$FF7NX_CONSOLE"`.
      Expected: exit 0. There is no `config/launcher.json` on the card (a first run).
 - **env.txt:** as the builder staged it (no `FF7NX_L_KBD`, so the in-app keyboard is on).
 - **Zak's steps, the exit test (design §7):**

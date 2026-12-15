@@ -6,22 +6,24 @@ only: no path, address, user name or token from the scan appears here, and the s
 value is masked: `/Users/<user>/`, `/Volumes/<volume>`, `<private-ipv4>`, `<github token>`, ...).
 
 ```
-"$PY" -I tools/release/public_scan.py tree      # the tracked files: exit 1 on any hit
+"$PY" -I tools/release/public_scan.py tree      # HEAD's files: exit 1 on any hit
 "$PY" -I tools/release/public_scan.py history   # every blob, commit and tag: exit 1 on a secret, game data or a large blob
 ```
 
-Both take `--json` and `--repo DIR`. Its tests are `tests/release/test_public_scan.py`; one of them runs `tree` on
-this checkout, so a path or address that comes back into the tracked tree fails the tests.
+Both take `--json` and `--repo DIR`. `tree` reads HEAD's tree from git (`git ls-tree -r HEAD`, then `git cat-file`),
+not the working tree: it checks what a push publishes, so a file deleted, or a leak fixed, only in the working tree is
+still scanned as committed (commit the fix, then scan). Its tests are `tests/release/test_public_scan.py`; one of them
+runs `tree` on this checkout, so a path or address that comes back into the tracked tree fails the tests.
 
 ## What it looks for
 
 | Kind | Pattern | `tree` | `history` |
 |---|---|---|---|
-| `home` | `/Users/<name>/`, `/home/<name>/`, `<drive>:\Users\<name>\` | hit | reported, allowed |
+| `home` | `/Users/<name>`, `/home/<name>`, `<drive>:\Users\<name>`, ending at a separator, a word boundary or the line's end; `Users` in any case; a Windows name may hold spaces (`C:\Users\<first> <last>\`) | hit | reported, allowed |
 | `volume` | `/Volumes/<name>` (a named macOS disk) | hit | reported, allowed |
 | `lan-ip` | `10.x.x.x`, `172.16-31.x.x`, `192.168.x.x` | hit | reported, allowed |
-| `secret` | GitHub (`ghp_`, `github_pat_`, ...), AWS (`AKIA`), a PEM private key, Slack (`xoxb-`, ...), Anthropic (`sk-ant-`) | hit | fails |
-| `game-data` | `.lgp`, `.fgt`, `.flevel`, the FF7 file names in `builder/ff7nx/check.py` (`REQUIRED`, `EXE_NAMES`), a `.exe` or `.dll` with an MZ header, any PE image | - | fails |
+| `secret` | GitHub (`ghp_`, `github_pat_`, ...), AWS (`AKIA`), a PEM, OpenSSH or PGP private key (`PRIVATE KEY` or `PRIVATE KEY BLOCK`), Slack (`xoxb-`, ...), Anthropic (`sk-ant-`) | hit | fails |
+| `game-data` | `.lgp`, `.fgt`, `.flevel`, the FF7 file names in `builder/ff7nx/check.py` (`REQUIRED`, `EXE_NAMES`), an LGP archive by its magic (`\0\0SQUARESOFT`, whatever its name), a `.exe` or `.dll` with an MZ header, any PE image | - | fails |
 | `large` | a blob over 5 MB | - | fails |
 
 What it leaves alone, on purpose:
@@ -34,15 +36,16 @@ What it leaves alone, on purpose:
 - **Binary files in `tree`.** Only text files are read (no NUL in the first 8 KiB). The scan targets this
   maintainer's machine, not the build strings third-party binaries carry; `history` covers every blob's bytes with
   the secret, magic, name and size checks.
-- **Allowed lines.** A line holding `public-scan: allow` (in a comment) is not a hit, and a test file
-  (`tests/**/test_*`) with `public-scan: allow-file` in its first 5 lines is skipped whole. These are for the scanners'
-  own needles and fixtures only. Allowed hits are counted, never shown.
+- **Allowed lines.** On a line holding `public-scan: allow` (in a comment), and in a test file (`tests/**/test_*`)
+  with `public-scan: allow-file` in its first 5 lines, the `home`, `volume` and `lan-ip` hits are allowed. A `secret`
+  is never allowed, marker or not. These are for the scanners' own needles and fixtures only. Allowed hits are
+  counted, never shown.
 
 ### The allow markers in the tree
 
 | File | Marker | Hits it allows | Why |
 |---|---|---|---|
-| `tests/release/test_public_scan.py` | `allow-file` (line 2) | 5 | this scan's tests: the fixtures are the paths and addresses it looks for (its secret-shaped fixtures are put together at run time, so no blob holds one) |
+| `tests/release/test_public_scan.py` | `allow-file` (line 2) | 13 | this scan's tests: the fixtures are the paths and addresses it looks for (its secret-shaped fixtures are put together at run time, so no blob holds one) |
 | `tests/release/test_make_package.py` | `allow-file` (line 4) | 3 | the package scan's tests: their fixtures are the disk paths `make_package.py` refuses |
 | `tests/nx/test_kit_gate.py` | `allow` (one line, the gate's `/Volumes/` case) | 1 | the kit gate's fixture: a disk path the gate refuses |
 
@@ -51,7 +54,7 @@ What it leaves alone, on purpose:
 | | `home` | `volume` | `lan-ip` | `secret` | Files |
 |---|---|---|---|---|---|
 | Before (`nx` at 1187576) | 4 | 57 | 48 | 0 | 25 |
-| After (this commit) | 0 | 0 | 0 | 0 | 0 (9 more allowed by the markers above) |
+| After (this change) | 0 | 0 | 0 | 0 | 0 (17 more allowed by the markers above) |
 
 There is no tracked symlink: the `logs`, `build`, `external`, ... links into the store are made by
 `tools/nx_workspace.sh` and are gitignored. (The scan reads a tracked symlink's target and reports it like a line.)
