@@ -13,7 +13,8 @@
 # or locally python.org's installer or uv's managed CPython. A Python built against Homebrew (asdf, pyenv, brew) links
 # Homebrew's dylibs (libintl, built with a recent macOS as minos): the Task 12 trial package, made with asdf's 3.14.5,
 # runs only on macOS 26 or later; its libpython also holds the build machine's paths, which
-# tools/release/make_package.py refuses. release.yml prints the bundle's dylibs' minos (otool -l).
+# tools/release/make_package.py refuses. release.yml lists the bundle's and LLVM's minos (otool -l) and fails on one
+# newer than 14.0 (README.md: macOS 14 or later) or unreadable.
 #
 # DIST/ff7nx-builder/ is the package: the ff7nx-builder executable and _internal/. The release puts llvm/ (the bundled
 # LLVM, tools/nx/fetch_llvm.py --dest DIST/ff7nx-builder/llvm) and kit/ (the engine kit zip) beside the executable;

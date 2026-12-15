@@ -16,7 +16,17 @@ Names (spec `docs/superpowers/specs/2026-12-14-nx-release-mvp-design.md` §6.7):
 The kit is built locally on a Mac with devkitPro (it needs the whole engine build). The three packages are built by
 `.github/workflows/release.yml` on GitHub's runners, from the kit on the draft release.
 
+Every `gh` command below names the repository (`-R zakthompson/ff7-recomp-nx`): a checkout with both `origin` (this
+fork) and `upstream` remotes and no `gh` default sends a non-interactive `gh` to the upstream project.
+
 ## Before the first candidate
+
+0. **Point `gh` at this fork,** once per checkout, as a second guard beside the `-R` on every command below:
+
+   ```
+   gh repo set-default zakthompson/ff7-recomp-nx
+   gh repo set-default --view   # zakthompson/ff7-recomp-nx
+   ```
 
 1. **The leftover minors are decided.** `docs/release/minors-for-zak.md` lists the minors not fixed yet; the
    maintainer decides each (fix before the release, track, or drop). The fixes land before the candidate.
@@ -34,6 +44,7 @@ The kit is built locally on a Mac with devkitPro (it needs the whole engine buil
 With `<V>` the version and `<N>` the candidate's number:
 
 1. **Tag and push the tag.** The tag must exist on GitHub before the draft release: `release.yml` checks it first.
+   Every tag this list makes is annotated (`git tag -a`; see "The release", step 1, for why):
 
    ```
    git tag -a nx-v<V>-rc<N> -m "ff7-recomp-nx <V>-rc<N>"
@@ -54,8 +65,8 @@ With `<V>` the version and `<N>` the candidate's number:
 3. **Make the draft release with the kit on it first:**
 
    ```
-   gh release create nx-v<V>-rc<N> --draft --prerelease --verify-tag --title "ff7-recomp-nx <V>-rc<N>" \
-     --notes "Release candidate." build/kit/kit-switch2-<V>-rc<N>.zip
+   gh release create -R zakthompson/ff7-recomp-nx nx-v<V>-rc<N> --draft --prerelease --verify-tag \
+     --title "ff7-recomp-nx <V>-rc<N>" --notes "Release candidate." build/kit/kit-switch2-<V>-rc<N>.zip
    ```
 
 4. **Attach the third-party source archive** to the draft: FFNx, Highly Experimental, borealis and FFmpeg at the
@@ -74,7 +85,8 @@ With `<V>` the version and `<N>` the candidate's number:
    git -C external/deps/ffmpeg archive --prefix=ffmpeg-n9.0.2/ -o "$PWD/build/sources/ffmpeg-n9.0.2.tar.gz" HEAD
    tar -C build/sources -czf build/ff7-recomp-nx-<V>-rc<N>-third-party-sources.tar.gz \
      FFNx-0adf0b32.tar.gz highly_experimental-8a045a86.tar.gz borealis-6bd27895.tar.gz ffmpeg-n9.0.2.tar.gz
-   gh release upload nx-v<V>-rc<N> build/ff7-recomp-nx-<V>-rc<N>-third-party-sources.tar.gz
+   gh release upload -R zakthompson/ff7-recomp-nx nx-v<V>-rc<N> \
+     build/ff7-recomp-nx-<V>-rc<N>-third-party-sources.tar.gz
    ```
 
    Take the pins from the tag's `tools/setup.sh` and `tools/fetch_deps.sh` if they changed. This repository's own
@@ -82,7 +94,7 @@ With `<V>` the version and `<N>` the candidate's number:
 5. **Run the release workflow** for the tag: Actions > release > Run workflow, or
 
    ```
-   gh workflow run release.yml --ref nx -f tag=nx-v<V>-rc<N>
+   gh workflow run -R zakthompson/ff7-recomp-nx release.yml --ref nx -f tag=nx-v<V>-rc<N>
    ```
 
    Each OS builds the frozen builder, adds LLVM and the kit, packs the zip, unzips it as a player would, runs its
@@ -93,7 +105,11 @@ With `<V>` the version and `<N>` the candidate's number:
      covered by `tools/release/THIRD-PARTY-NOTICES.md`'s "The builder app" entries. A library that isn't (a new
      dependency, a different Python build) gets its entry and licence text (`tools/release/licenses/package/`)
      before the release;
-   - **"the bundle's minos"** (macOS): no library needs a macOS newer than 13.0 (the step fails if one does);
+   - **"the bundle's and LLVM's minos"** (macOS): every file listed, the bundle's libraries and `llvm/bin`'s clang and
+     lld, with a minos of 14.0 or older (README.md's "macOS 14 or later"; LLVM 23.1.5's clang and lld are built for
+     14.0). The step fails on a newer one, and on a file whose minos it cannot read;
+   - **"LLVM's DLLs are Windows' own"** (Windows): `clang.exe` and `ld.lld.exe` import only Windows' DLLs, and no
+     Visual C++ runtime (`VCRUNTIME140`, `MSVCP140`), which a clean PC may lack (the step fails if one does);
    - **"capstone's native library is bundled"** passed on each OS.
 7. **Test the candidate:**
    - on the console, the release build's check (the launcher, Play, both quits, HOME → Close, a battle and a save, a
@@ -109,7 +125,18 @@ With `<V>` the version and `<N>` the candidate's number:
 
 With the maintainer's go, once a candidate has passed:
 
-1. Tag `nx-v<V>` on the candidate's commit (or the fixed one), and push the tag.
+1. Tag `nx-v<V>` on the candidate's commit (or the fixed one), annotated, and push the tag:
+
+   ```
+   git tag -a nx-v<V> -m "ff7-recomp-nx <V>"
+   git push origin nx-v<V>
+   ```
+
+   Annotated, never lightweight: on the candidate's commit the release tag sits beside the annotated `nx-v<V>-rc<N>`,
+   and `git describe` prefers an annotated tag to a lightweight one, and of two annotated tags the newer. The kit's
+   version (`cmake/ff7nx_version.cmake`) takes a release tag on the commit itself before any candidate's whatever
+   the dates, and `release.yml` refuses a kit whose `VERSION` is not `<V>`; the annotated tag keeps `git describe`
+   saying the same everywhere else.
 2. Build the kit at the tag: `taskpolicy -b bash tools/nx/build_kit.sh --release` (its VERSION is `<V>`).
 3. Make the draft release `nx-v<V>` with the kit (step 3 above, without `--prerelease`), attach the source archive
    (step 4), and run `release.yml` for `nx-v<V>` (steps 5 and 6).

@@ -124,6 +124,18 @@ jobs:
       - name: LLVM
         run: python tools/nx/fetch_llvm.py --os "$OS_NAME" --dest "$RUNNER_TEMP/llvm"
 
+      # a clean PC may lack the Visual C++ runtime (VCRUNTIME140, MSVCP140): clang and ld.lld must not need it
+      - name: LLVM's DLLs are Windows' own (tools/release/pe_imports.py)
+        if: runner.os == 'Windows'
+        run: |
+          shopt -s nullglob
+          pe=("$RUNNER_TEMP"/llvm/bin/*.exe "$RUNNER_TEMP"/llvm/bin/*.dll)
+          if [ "${#pe[@]}" -lt 2 ]; then
+            echo "::error::llvm/bin holds ${#pe[@]} PE files, not clang.exe and ld.lld.exe"
+            exit 1
+          fi
+          python tools/release/pe_imports.py "${pe[@]}"
+
       - name: the engine kit from the draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -147,20 +159,38 @@ jobs:
           find "$app/_internal" -type f \( -name '*.so' -o -name '*.so.*' -o -name '*.dylib' -o -iname '*.dll' \
             -o -name '*.pyd' -o -name Python \) | sed "s|^$app/||" | sort
 
-      - name: the bundle's minos (the oldest macOS it runs on)
+      # README.md's "macOS 14 or later": LLVM 23.1.5's clang-23 and lld are built for 14.0. Every file is listed with
+      # its minos; one whose minos cannot be read fails the step, as does one built for a newer macOS than FLOOR.
+      - name: the bundle's and LLVM's minos (the oldest macOS they run on)
         if: runner.os == 'macOS'
+        env:
+          FLOOR: "14.0"
         run: |
           app="$RUNNER_TEMP/dist/ff7nx-builder"
-          find "$app" -type f \( -name '*.dylib' -o -name '*.so' -o -name 'Python' -o -name ff7nx-builder \) | sort |
-            while read -r f; do
-              minos=$(otool -l "$f" | awk '/LC_BUILD_VERSION/ {b=1} b && $1 == "minos" {print $2; exit}')
-              [ -n "$minos" ] || minos=$(otool -l "$f" | awk '/LC_VERSION_MIN_MACOSX/ {b=1} b && $1 == "version" {print $2; exit}')
-              printf '%-8s %s\n' "${minos:-?}" "${f#"$app"/}"
+          llvm="$RUNNER_TEMP/llvm"
+          {
+            find "$app" -type f \( -name '*.dylib' -o -name '*.so' -o -name 'Python' -o -name ff7nx-builder \)
+            find "$llvm/bin" -type f
+          } | sort | while read -r f; do
+              lc=$(otool -l "$f" 2>/dev/null || true)   # not a Mach-O file: no minos, listed as ?
+              minos=$(awk '/LC_BUILD_VERSION/ {b=1} b && $1 == "minos" {print $2; exit}' <<< "$lc")
+              [ -n "$minos" ] || minos=$(awk '/LC_VERSION_MIN_MACOSX/ {b=1} b && $1 == "version" {print $2; exit}' <<< "$lc")
+              case "$f" in "$llvm"/*) name="llvm/${f#"$llvm"/}" ;; *) name="${f#"$app"/}" ;; esac
+              printf '%-8s %s\n' "${minos:-?}" "$name"
             done | tee minos.txt
-          newest=$(awk '$1 ~ /^[0-9.]+$/ {print $1}' minos.txt | sort -V | tail -1)
-          echo "newest minos: $newest (the release supports macOS 13 and later)"
-          if [ -z "$newest" ] || [ "$(printf '%s\n13.0\n' "$newest" | sort -V | tail -1)" != 13.0 ]; then
-            echo "::error::the bundle needs macOS $newest: a library was built for a newer macOS than 13.0"
+          if ! grep -q ' llvm/bin/' minos.txt; then
+            echo "::error::no file under llvm/bin was checked"
+            exit 1
+          fi
+          unknown=$(awk '$1 !~ /^[0-9]+(\.[0-9]+)*$/ {sub(/^[^ ]+ +/, ""); print}' minos.txt | tr '\n' ' ')
+          if [ -n "$unknown" ]; then
+            echo "::error::no minos could be read for: $unknown(check them by hand, or keep them out of the package)"
+            exit 1
+          fi
+          newest=$(awk '{print $1}' minos.txt | sort -V | tail -1)
+          echo "newest minos: $newest (the release supports macOS $FLOOR and later: README.md)"
+          if [ "$(printf '%s\n%s\n' "$newest" "$FLOOR" | sort -V | tail -1)" != "$FLOOR" ]; then
+            echo "::error::built for macOS $newest, newer than $FLOOR: $(awk -v n="$newest" '$1 == n {sub(/^[^ ]+ +/, ""); print}' minos.txt | tr '\n' ' ')"
             exit 1
           fi
 

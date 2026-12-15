@@ -396,8 +396,9 @@ NACP_MAX = 15   # the NACP's version field
 
 
 def version_names(describe):
-    """The fork's version from `git describe --tags --match "nx-v*" --dirty` (or, with no nx-v tag yet, `git describe
-    --always --dirty --abbrev=7`): (VERSION, NACP_VERSION). nx-v0.1.0 -> 0.1.0; nx-v0.1.0-3-gabc1234 -> 0.1.0-3-gabc1234;
+    """The fork's version from cmake/ff7nx_version.cmake's git describe (`git describe --tags --match "nx-v*" --dirty`,
+    a release tag on the commit itself preferred to its candidate's; with no nx-v tag yet, `git describe --always
+    --dirty --abbrev=7`): (VERSION, NACP_VERSION). nx-v0.1.0 -> 0.1.0; nx-v0.1.0-3-gabc1234 -> 0.1.0-3-gabc1234;
     a bare abbreviated hash -> 0.0.0-g<hash>. The NACP field holds 15 characters: a longer VERSION gives it the
     abbreviated hash alone (g<hash>[-dirty])."""
     d = describe.strip()

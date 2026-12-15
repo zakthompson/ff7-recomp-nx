@@ -111,22 +111,16 @@ target_compile_options(nx_thread_detach PRIVATE -O1 -g -Wall -Werror)
 
 # The build's version, for the game NRO and the bring-up: FFNx's pipeline cache key (src/ffnx_port/pipeline_cache.cpp: a
 # cache written by another build is not reused), the NRO's version, and the bring-up's HTTPS lines. This fork's own line:
-# `git describe --tags --match "nx-v*" --dirty` (nx-v0.1.0 -> 0.1.0; after it 0.1.0-3-gabc1234); with no nx-v tag yet,
-# the abbreviated hash (`git describe --always --dirty --abbrev=7`) gives 0.0.0-g<hash>. tools/nx/make_kit.py
-# --version-names turns the describe into VERSION;NACP_VERSION (the one place the rule lives; the NACP field holds 15
-# characters). Upstream's v* tags play no part. Read at configure time (touch this file for a fresh one).
+# cmake/ff7nx_version.cmake's git describe (a release tag nx-v<V> on the commit itself first, even beside its candidate's
+# nx-v<V>-rc<N>; else `git describe --tags --match "nx-v*" --dirty`: nx-v0.1.0 -> 0.1.0, after it 0.1.0-3-gabc1234;
+# with no nx-v tag yet, the abbreviated hash gives 0.0.0-g<hash>). tools/nx/make_kit.py --version-names turns the
+# describe into VERSION;NACP_VERSION (the one place the rule lives; the NACP field holds 15 characters). Upstream's v*
+# tags play no part. Read at configure time (touch this file for a fresh one).
 option(FF7NX_BRINGUP "Build the bring-up NRO (console platform checks)" OFF)
 if(FF7NX_GAME OR FF7NX_BRINGUP)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  execute_process(COMMAND git -C "${FF7_ROOT}" describe --tags --match "nx-v*" --dirty
-                  OUTPUT_VARIABLE _describe OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_QUIET)
-  if(_rc OR NOT _describe)   # no nx-v tag yet
-    execute_process(COMMAND git -C "${FF7_ROOT}" describe --always --dirty --abbrev=7 --exclude=*
-                    OUTPUT_VARIABLE _describe OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_QUIET)
-  endif()
-  if(_rc OR NOT _describe)
-    message(FATAL_ERROR "git describe failed in ${FF7_ROOT}: the NRO needs its version (FF7NX_VERSION)")
-  endif()
+  include("${FF7_ROOT}/cmake/ff7nx_version.cmake")
+  ff7nx_git_describe("${FF7_ROOT}" _describe)
   execute_process(COMMAND "${Python3_EXECUTABLE}" "${FF7_ROOT}/tools/nx/make_kit.py" --version-names "${_describe}"
                   OUTPUT_VARIABLE _names OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_VARIABLE _err)
   if(_rc OR NOT _names MATCHES ";")

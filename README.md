@@ -27,7 +27,7 @@ recompilation to Android. ff7-recomp-nx 0.1.0 is this port's first public releas
   | PC | Package | Status |
   |---|---|---|
   | Windows 10 or 11, x64 | `ff7-recomp-nx-<version>-windows-x64.zip` | tested |
-  | macOS 13 or later on Apple silicon | `ff7-recomp-nx-<version>-macos-arm64.zip` | tested |
+  | macOS 14 or later on Apple silicon | `ff7-recomp-nx-<version>-macos-arm64.zip` | tested |
   | Linux x64 (glibc 2.35 or later, as in Ubuntu 22.04) | `ff7-recomp-nx-<version>-linux-x64.zip` | **untested** |
 
   The Linux package passes the same automatic self-test as the others, but nobody has built the game with it yet.

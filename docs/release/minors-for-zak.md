@@ -406,11 +406,12 @@ The four suggested for the release are all builder messages a first-time player 
 
 *Ledger, Task 14.*
 - **What:** `kit_gate`'s `romfs_paths` crashes (and so refuses: fail-closed) on a malformed romfs image instead of
-  saying why; release.yml's Windows native-library listing doesn't strip its folder prefix; the minos check skips a
-  library whose minos it can't read.
-- **Who notices:** the release manager reading the rc's logs (RELEASING.md step 6): a longer Windows listing, and a
-  macOS library with no minos would pass unchecked.
-- **Suggestion:** track (check the minos lines by eye on the rc).
+  saying why; release.yml's Windows native-library listing doesn't strip its folder prefix; ~~the minos check skips a
+  library whose minos it can't read~~ **fixed** (the final review's fix wave): the step now fails on a file whose
+  minos it can't read, and checks `llvm/bin` too, against 14.0 (README.md's floor is now macOS 14: LLVM 23.1.5's
+  clang and lld are built for 14.0).
+- **Who notices:** the release manager reading the rc's logs (RELEASING.md step 6): a longer Windows listing.
+- **Suggestion:** track.
 - **Effort:** XS to S.
 
 ### R5. `--version-names=VALUE` isn't detected

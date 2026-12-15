@@ -10,6 +10,12 @@ where `<version>` is the one in this package's name (`ff7-recomp-nx-<version>-<o
 everything below, `tools/nx/build_kit.sh` builds the engine kit, and `builder/ff7nx-builder.spec` builds the builder
 app.
 
+The sources of the third-party code built into the engine kit (FFNx, Highly Experimental, borealis and FFmpeg, at the
+commits this release pins, one `.tar.gz` each) are on the release's page, beside the packages:
+
+    https://github.com/zakthompson/ff7-recomp-nx/releases/tag/nx-v<version>
+    ff7-recomp-nx-<version>-third-party-sources.tar.gz
+
 A package (`ff7-recomp-nx-<version>-<os>.zip`) holds two kinds of third-party code, and the full text of every licence
 named here ships with it:
 
