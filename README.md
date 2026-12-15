@@ -232,6 +232,12 @@ Please don't attach game files.
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers the development set-up: devkitPro, the patched dependencies, the
 tests, the engine kit and the packages. [CONTRIBUTING.md](CONTRIBUTING.md) says what a pull request needs.
 
+## AI-assisted development
+
+The maintainer is a software engineer by trade, but ff7-recomp-nx was created with extensive use of agentic AI: AI
+coding agents wrote much of its code, tests and documentation, working under the maintainer's direction. Each release
+candidate is checked on a Switch 2 before it is released.
+
 ## Credits and licences
 
 ff7-recomp-nx is free software under the GNU General Public License, version 3 (`LICENSE`). It stands on:

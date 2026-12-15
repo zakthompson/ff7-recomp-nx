@@ -1,5 +1,9 @@
 # Minors for Zak to decide (release 0.1.0)
 
+**Decided 2026-12-15:** the four "fix before release" entries are fixed, the ten "drop" entries are dropped (each marked
+below). The entries still awaiting the maintainer, with the final review's new ones, are in
+[minors-to-track.md](minors-to-track.md).
+
 **None of these is filed anywhere.** Zak decides each one: fix it before the release (a fix task before the release
 candidate), track it (how he says), or drop it. No GitHub issue is opened for any of them without his explicit
 approval of that issue (2026-12-14).
@@ -26,16 +30,17 @@ Already fixed, listed for completeness (no decision needed):
 
 ## Summary
 
-| Area | Entries | Fix before release | Track | Drop |
+| Area | Entries | Decided: fixed | Decided: dropped | Open: track |
 |---|---|---|---|---|
 | Builder | 10 | 4 | 3 | 3 |
-| Launcher | 21 | 0 | 18 | 3 |
-| Engine | 3 | 0 | 3 | 0 |
-| Release, kit and CI | 5 | 0 | 4 | 1 |
-| Tests | 12 | 0 | 9 | 3 |
-| **All** | **51** | **4** | **37** | **10** |
+| Launcher | 21 | 0 | 3 | 18 |
+| Engine | 3 | 0 | 0 | 3 |
+| Release, kit and CI | 5 | 0 | 1 | 4 |
+| Tests | 12 | 0 | 3 | 9 |
+| **All** | **51** | **4** | **10** | **37** |
 
-The four suggested for the release are all builder messages a first-time player sees, each a few lines.
+The four fixed are all builder messages a first-time player sees (`e88c527`). The 37 open entries, with 7 new ones
+from the final review, are in [minors-to-track.md](minors-to-track.md).
 
 ## Builder
 
@@ -45,7 +50,8 @@ The four suggested for the release are all builder messages a first-time player 
 - **What:** when staging can't hard-link the game files and copies them, the log says `stage: copying (the install is
   on another volume)`, also when the reason is a permission error or a FAT/exFAT card (EACCES, EINVAL).
 - **Who notices:** a player reading the log, on Windows above all; the copy itself works.
-- **Suggestion:** fix before release (say "the files can't be linked there" whatever the reason).
+- **Decision (2026-12-15): fixed in `e88c527`.** Suggested: fix before release. The note is now `stage: copying
+  (the files can't be linked there)`, whatever the reason.
 - **Effort:** XS.
 
 ### B2. Developer wording in the frozen builder's output
@@ -54,7 +60,9 @@ The four suggested for the release are all builder messages a first-time player 
 - **What:** the frozen app still prints "without -g; --guest-debug keeps it" after the compile, and the lift's script
   names (`run_lift.py` and the others) in its lines and errors.
 - **Who notices:** every player, in the first build's output; it reads as noise, not as an error.
-- **Suggestion:** fix before release (drop the `--guest-debug` hint and name the lift's steps when frozen).
+- **Decision (2026-12-15): fixed in `e88c527`.** Suggested: fix before release. Frozen, the compile line has no
+  `--guest-debug` hint, and the lift's lines and errors say "step N of 3" and what it does, not the script's name. A
+  source run keeps the developer wording.
 - **Effort:** XS to S.
 
 ### B3. About 2000 "put" lines in the guided start's first FTP push
@@ -63,8 +71,9 @@ The four suggested for the release are all builder messages a first-time player 
 - **What:** the first push logs one line per uploaded file, about 2000, in the player's window.
 - **Who notices:** a first-time player over FTP: the window scrolls for minutes and buries the earlier lines (the
   closing "All done" still shows). `builder.log` keeps them all either way.
-- **Suggestion:** fix before release (in the guided start, a progress line every few seconds, or per folder, on the
-  screen; every file still in `builder.log`).
+- **Decision (2026-12-15): fixed in `e88c527`.** Suggested: fix before release. In the guided start, the push
+  (`--ftp`) and the copy (`--sd`) show a progress line every 5 seconds (files and MB so far, seed files kept); each
+  file's line goes to `builder.log` only. The command line still shows every file.
 - **Effort:** S.
 
 ### B4. Ctrl-C on the command line prints a traceback
@@ -73,7 +82,9 @@ The four suggested for the release are all builder messages a first-time player 
 - **What:** the guided start catches Ctrl-C ("Stopped.", exit 130); a build started with options doesn't, and
   Python's traceback shows.
 - **Who notices:** a player or script user who stops a command-line build.
-- **Suggestion:** fix before release (the same handling as the guided start).
+- **Decision (2026-12-15): fixed in `e88c527`.** Suggested: fix before release. A command-line build stopped
+  with Ctrl-C prints "Stopped." and exits 130 with no traceback (`builder.log` says which step was stopped). The
+  compile pool starts nothing new and kills the compilers still running instead of waiting for them.
 - **Effort:** XS.
 
 ### B5. The push record is keyed by the mount path
@@ -114,7 +125,7 @@ The four suggested for the release are all builder messages a first-time player 
 - **What:** "Use the same settings as last time?" checks the FF7 folder, and the build checks it again: `ff7_en.exe`
   is hashed twice.
 - **Who notices:** nobody: about a second.
-- **Suggestion:** drop.
+- **Decision (2026-12-15): dropped.** Suggested: drop.
 - **Effort:** XS.
 
 ### B9. Tests call private helpers
@@ -122,7 +133,7 @@ The four suggested for the release are all builder messages a first-time player 
 *Ledger, Task 13 (#10).*
 - **What:** some tests and modules call `_private` helpers of other modules.
 - **Who notices:** a contributor refactoring those modules.
-- **Suggestion:** drop.
+- **Decision (2026-12-15): dropped.** Suggested: drop.
 - **Effort:** XS.
 
 ### B10. The ELF reader's leftovers
@@ -131,8 +142,8 @@ The four suggested for the release are all builder messages a first-time player 
 - **What:** `elf.py`'s `put()` buffer is unbounded for a huge virtual address, and the symbol table's link type is not
   checked. The ELFs it reads are the builder's own ld.lld output.
 - **Who notices:** nobody: a malformed ELF would have to come from our own link.
-- **Suggestion:** drop. (The same line's `e_shstrndx` 0 and the fixtures' `-text` were fixed in Task 1's fix round
-  and Task 14.)
+- **Decision (2026-12-15): dropped.** Suggested: drop. (The same line's `e_shstrndx` 0 and the fixtures' `-text`
+  were fixed in Task 1's fix round and Task 14.)
 - **Effort:** XS.
 
 ## Launcher
@@ -162,7 +173,7 @@ The four suggested for the release are all builder messages a first-time player 
 *Triage table: Task 4 (6).*
 - **What:** with the key twice in `FFNx.toml`, the launcher's cap applies to the first one.
 - **Who notices:** only someone who edits `FFNx.toml` by hand and repeats the key.
-- **Suggestion:** drop.
+- **Decision (2026-12-15): dropped.** Suggested: drop.
 - **Effort:** XS.
 
 ### L4. A failed preview-cache write isn't logged
@@ -283,7 +294,7 @@ The four suggested for the release are all builder messages a first-time player 
 *Triage table: Task 15.*
 - **What:** the conflict check's "Checking…" toast appears only if a reader was already running.
 - **Who notices:** hardly: a short check shows no toast.
-- **Suggestion:** drop.
+- **Decision (2026-12-15): dropped.** Suggested: drop.
 - **Effort:** XS.
 
 ### L18. Play refusals and the download queue
@@ -317,7 +328,7 @@ The four suggested for the release are all builder messages a first-time player 
   nothing writes those keys); U2: no toast when an install adds no mods (by design: nothing was added); U5: a
   Continue press marks the Play row with "One moment…"; `settings_rows.hpp:24` is over 120 columns.
 - **Who notices:** the "One moment…" on Play after pressing Continue, briefly.
-- **Suggestion:** drop (U5's mark can ride along with any later Home change).
+- **Decision (2026-12-15): dropped.** Suggested: drop (U5's mark can ride along with any later Home change).
 - **Effort:** XS.
 
 ### L21. Leaving Home while Play waits
@@ -419,7 +430,7 @@ The four suggested for the release are all builder messages a first-time player 
 *Ledger, Task 6.*
 - **What:** `make_kit.py`'s `--version-names` is detected only in its space form; CMake uses that form.
 - **Who notices:** nobody.
-- **Suggestion:** drop.
+- **Decision (2026-12-15): dropped.** Suggested: drop.
 - **Effort:** XS.
 
 ## Tests
@@ -513,7 +524,7 @@ The four suggested for the release are all builder messages a first-time player 
   only (a manual frozen run checked the behaviour); spawn with a function a kit defines is untested (no lifter uses
   multiprocessing).
 - **Who notices:** nobody.
-- **Suggestion:** drop.
+- **Decision (2026-12-15): dropped.** Suggested: drop.
 - **Effort:** XS to S.
 
 ### T11. The ELF reader's test gaps
@@ -522,7 +533,7 @@ The four suggested for the release are all builder messages a first-time player 
 - **What:** no build-id test; no tests of the bss and data shapes; a misnamed test; no tests for XINDEX without its
   table, `SHN_ABS` or a non-STRTAB link.
 - **Who notices:** nobody.
-- **Suggestion:** drop.
+- **Decision (2026-12-15): dropped.** Suggested: drop.
 - **Effort:** XS to S.
 
 ### T12. Launcher fixes checked only by compiling
@@ -531,5 +542,5 @@ The four suggested for the release are all builder messages a first-time player 
 - **What:** the L5 and L6 fixes' UI wiring is compile-checked only (the logic is tested in the core); and the console
   queue's history quotes the old un7z line.
 - **Who notices:** nobody; the Q-REL-2 console session exercises the Mods pages.
-- **Suggestion:** drop.
+- **Decision (2026-12-15): dropped.** Suggested: drop.
 - **Effort:** XS.
