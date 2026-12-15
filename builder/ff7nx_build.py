@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
 """ff7nx_build: build ff7-recomp-nx for the Switch 2 from your own FINAL FANTASY VII (Steam) and the engine kit.
 
-usage: ff7nx_build.py --kit KIT --ff7 DIR [--out DIR] [--work DIR] [--llvm DIR] [--ftp HOST:PORT] [--jobs N]
-                      [--guest-debug] [--languages en,fr,de,es] [--reseed] [--copy] [--allow-toolchain-mismatch]
-                      [--version]
-       ff7nx_build.py --push-only --out DIR --ftp HOST:PORT [--reseed]
+usage: ff7nx_build.py --kit KIT --ff7 DIR [--out DIR] [--work DIR] [--llvm DIR] [--sd DIR] [--ftp HOST:PORT]
+                      [--jobs N] [--guest-debug] [--languages en,fr,de,es] [--reseed] [--copy]
+                      [--allow-toolchain-mismatch] [--version]
+       ff7nx_build.py --push-only --out DIR [--sd DIR] [--ftp HOST:PORT] [--reseed]
        ff7nx_build.py --self-test [--kit KIT] [--llvm DIR]
+       ff7nx_build.py   (no arguments, from a terminal: the guided start)
 (the frozen app, ff7nx-builder, takes the same; its --kit defaults to the package's kit/kit-switch2-*.zip)
 
 The steps, in order: check (the FF7 folder: the Steam 1.02 exe and its data), kit (opened, every file checked
 against its manifest), toolchain (the bundled LLVM: --llvm DIR, else $FF7NX_LLVM, else the llvm/ folder beside the
 builder; compared with the kit's TOOLCHAIN, a warning at most), lift (the exe to C with the kit's lifter; cached),
 compile (the C to objects with clang; cached), link (ld.lld with the kit's runtime block, then the NRO written in
-Python), stage (out/sd and out/sd-seed, laid out as the SD card's root) and, with --ftp, the push to the console's FTP
+Python), stage (out/sd and out/sd-seed, laid out as the SD card's root), with --sd DIR the copy to a folder (the SD
+card's root in the PC's reader: ff7nx/sdcopy.py, with the push's rules) and, with --ftp, the push to the console's FTP
 server. No devkitPro is needed. --allow-toolchain-mismatch is accepted for old scripts and ignored (logged): there is
 one toolchain. Until check, kit and toolchain have all
 passed, nothing is lifted, compiled or staged: the only writes are a zip kit's unpack under <work>/kit/ and
 builder.log (when --out exists).
---push-only runs just the push, of an --out folder a build finished staging (retry a failed push, or push a card
+With no arguments and an interactive stdin (a player double-clicking the app), the guided start (ff7nx/guided.py) asks
+for the FF7 folder (Steam's are found: ff7nx/steam.py), --sd or --ftp and the languages, then runs that build; on
+Windows, the frozen app then waits for Enter before its window closes.
+--push-only runs just the push (and with --sd, the copy), of an --out folder a build finished staging (retry a failed push, or push a card
 built earlier): no check, kit, toolchain, lift, compile, link or stage. --kit and --ff7 are not needed, and the
 build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy --allow-toolchain-mismatch --llvm) are
 ignored with it (one log line names them), so a failed build command can be re-run with --push-only added. An --out that was never fully staged (no
@@ -36,12 +41,15 @@ import contextlib
 import ftplib
 import multiprocessing
 import os
+import shlex
+import subprocess
 import sys
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ff7nx import check, frozen, ftp, selftest, stage, toolchain  # noqa: E402
+from ff7nx import check, frozen, ftp, guided, sdcopy, selftest, stage, toolchain  # noqa: E402
 from ff7nx import compile as guest  # noqa: E402
 from ff7nx import kit as kitmod  # noqa: E402
 from ff7nx import lift, link  # noqa: E402
@@ -51,7 +59,9 @@ from ff7nx.kitformat import KitError  # noqa: E402
 PYTHON_CMD = frozen.lift_python_cmd()   # runs the kit's lift scripts: this Python (capstone, pefile), or the app
 EXIT_OK, EXIT_BUILD, EXIT_INPUT, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2, 3, 64
 DEFAULT_JOBS = 3          # ruling M4a-R15: FF7NX_JOBS, else 3 (M7 revisits the default for players)
-BUILD_ERRORS = (lift.LiftError, guest.CompileError, link.LinkError, stage.StageError, ftp.FtpToolError, ftplib.Error)
+BUILD_ERRORS = (lift.LiftError, guest.CompileError, link.LinkError, stage.StageError, ftp.FtpToolError, ftplib.Error,
+                sdcopy.SdCopyError)
+PLATFORM = sys.platform   # the guided start's platform (tests set it)
 
 
 def prog():
@@ -67,10 +77,11 @@ class _Parser(argparse.ArgumentParser):
 
 
 def ftp_target(s):
-    host, sep, port = s.rpartition(":")
-    if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
-        raise argparse.ArgumentTypeError(f"{s!r} is not HOST:PORT (the console's FTP server, e.g. 192.168.1.27:1337)")
-    return host, int(port)
+    try:
+        return ftp.parse_target(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{s!r} is not HOST:PORT (the console's FTP server, such as "
+                                         f"{guided.FTP_EXAMPLE})") from None
 
 
 def languages(s):
@@ -101,13 +112,15 @@ def parse_args(argv, env):
     p.add_argument("--ff7",  help="your FINAL FANTASY VII folder (Steam)")
     p.add_argument("--out", default="ff7nx-out", help="where the SD card's files go (default ./ff7nx-out)")
     p.add_argument("--work", help="the caches: unpacked kit, lift, objects, link (default <out>/.work)")
+    p.add_argument("--sd", metavar="DIR", help="copy out/ to this folder, laid out as the SD card's root (the card's "
+                                                "root in this computer's reader); with or without --ftp")
     p.add_argument("--ftp", type=ftp_target, metavar="HOST:PORT", help="push out/ to the console's FTP server")
     p.add_argument("--jobs", type=positive, help=f"parallel compiles (default $FF7NX_JOBS, else {DEFAULT_JOBS})")
     p.add_argument("--guest-debug", action="store_true", help="keep -g in the game code's compile (changes no instructions)")
     p.add_argument("--languages", type=languages, metavar="en,fr,de,es",
                    help=f"the game languages staged (default {','.join(stage.DEFAULT_LANGS)})")
     p.add_argument("--reseed", action="store_true",
-                   help="with --ftp: overwrite the card's seed files (FFNx.toml, boosters.txt, ...)")
+                   help="with --sd or --ftp: overwrite the card's seed files (FFNx.toml, boosters.txt, ...)")
     p.add_argument("--llvm", metavar="DIR",
                    help="the LLVM folder (bin/clang, bin/ld.lld; default $FF7NX_LLVM, else llvm/ beside the builder)")
     p.add_argument("--allow-toolchain-mismatch", action="store_true",
@@ -117,11 +130,16 @@ def parse_args(argv, env):
     a.kit_error = a.kit_default = None
     if a.self_test:
         return a
-    if a.reseed and not a.ftp:
-        p.error("--reseed overwrites the card's seed files during the push: it needs --ftp HOST:PORT")
+    if a.reseed and not (a.ftp or a.sd):
+        p.error("--reseed overwrites the card's seed files during the push: it needs --sd DIR or --ftp HOST:PORT")
+    if a.sd:
+        if sdcopy.inside(a.sd, a.out):
+            p.error(f"--sd {a.sd} is inside --out {a.out}: give the SD card's folder (its root)")
+        if not os.path.isdir(a.sd):
+            p.error(f"--sd {a.sd}: no such folder (is the SD card in?)")
     if a.push_only:
-        if not a.ftp:
-            p.error("--push-only pushes a staged --out folder: it needs --ftp HOST:PORT")
+        if not (a.ftp or a.sd):
+            p.error("--push-only pushes a staged --out folder: it needs --ftp HOST:PORT or --sd DIR")
         given = [f for f, v in (("--kit", a.kit), ("--ff7", a.ff7), ("--work", a.work), ("--jobs", a.jobs),
                                 ("--guest-debug", a.guest_debug), ("--languages", a.languages), ("--copy", a.copy),
                                 ("--allow-toolchain-mismatch", a.allow_toolchain_mismatch), ("--llvm", a.llvm))
@@ -223,6 +241,54 @@ def _oserror(e):
     return f"{e.filename + ': ' if e.filename else ''}{e.strerror or e}"
 
 
+def _interactive():
+    """Whether stdin is a terminal (a player at the keyboard), not a pipe or a file."""
+    try:
+        return bool(sys.stdin) and sys.stdin.isatty()
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def _cmdline(argv):
+    return subprocess.list2cmdline(argv) if PLATFORM == "win32" else shlex.join(argv)
+
+
+def _guided(env):
+    """The guided start: the questions (guided.run_guided), then main with the command line they make. On Windows the
+    frozen app's window closes when it exits, so it waits for Enter first."""
+    def ask(prompt):
+        sys.stdout.flush()
+        return input(prompt)
+
+    def say(msg):
+        print(msg, flush=True)
+
+    code = EXIT_USAGE
+    try:
+        try:
+            argv = guided.run_guided(ask, say, PLATFORM, env, os.path.expanduser("~"))
+        except (EOFError, KeyboardInterrupt):
+            say("")
+            say("Stopped: nothing was built.")
+            return code
+        say(f"Starting: {prog()} {_cmdline(argv)}")
+        say("")
+        try:
+            code = main(argv, env)
+        except Exception:   # shown before the window can close
+            traceback.print_exc()
+            code = EXIT_BUILD
+        say("")
+        say(guided.closing(argv, code))
+        return code
+    finally:
+        if PLATFORM == "win32" and frozen.is_frozen():
+            try:
+                input("Press Enter to close.")
+            except (EOFError, KeyboardInterrupt):
+                pass
+
+
 def main(argv=None, env=None):
     env = os.environ if env is None else env
     argv = sys.argv[1:] if argv is None else list(argv)
@@ -231,6 +297,8 @@ def main(argv=None, env=None):
             print(f"{prog()}: error: --run-script SCRIPT [ARGS...]: no SCRIPT", file=sys.stderr)
             return EXIT_USAGE
         return frozen.run_script(argv[1:])
+    if not argv and _interactive():
+        return _guided(env)
     try:
         a = parse_args(argv, env)
     except SystemExit as e:   # argparse: usage errors (64) and --help (0)
@@ -258,6 +326,14 @@ def _push(a, out, log):
     log(f"ftp: {sr.uploaded} uploaded, {sr.skipped} unchanged, {sr.kept} seed files kept")
 
 
+def _copy_sd(a, out, log):
+    dest = os.path.abspath(a.sd)
+    log(f"sd: copying {out}/sd and {out}/sd-seed to {dest}"
+        + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
+    rep = sdcopy.install_to(out, dest, a.reseed, log=lambda m: log("sd: " + m))
+    log(f"sd: {rep.uploaded} copied, {rep.skipped} unchanged, {rep.kept} seed files kept (the card's own)")
+
+
 def _push_only(a, log):
     t0 = time.time()
     out = os.path.abspath(a.out)
@@ -274,15 +350,21 @@ def _push_only(a, log):
                         f"Run the build for it first ({prog()} {'' if frozen.is_frozen() else '--kit KIT '}--ff7 DIR "
                         "--out that folder), "
                         "then push with --push-only.")
-    log(f"ftp: --push-only: {out} was staged from kit {marker.get('kit', 'unknown')} at {marker.get('staged', 'unknown')}")
+    log(f"{'ftp' if a.ftp else 'sd'}: --push-only: {out} was staged from kit {marker.get('kit', 'unknown')} at "
+        f"{marker.get('staged', 'unknown')}")
+    step = "sd"
     try:
-        _push(a, out, log)
+        if a.sd:
+            _copy_sd(a, out, log)
+        step = "ftp"
+        if a.ftp:
+            _push(a, out, log)
     except BUILD_ERRORS as e:
-        return log.fail(EXIT_BUILD, "ftp", e)
+        return log.fail(EXIT_BUILD, step, e)
     except OSError as e:
-        return log.fail(EXIT_BUILD, "ftp", _oserror(e))
+        return log.fail(EXIT_BUILD, step, _oserror(e))
     except EOFError:
-        return log.fail(EXIT_BUILD, "ftp", "the FTP server closed the connection")
+        return log.fail(EXIT_BUILD, step, "the FTP server closed the connection")
     log(f"done in {time.time() - t0:.0f}s: {out}")
     return EXIT_OK
 
@@ -364,12 +446,15 @@ def _build(a, env, log):
         stage.stage_sd(src, out, languages=a.languages, copy=a.copy, kit_version=kit.version,
                        log=lambda m: log(m if m.startswith("stage:") else "stage: " + m))
 
+        if a.sd:
+            step = "sd"
+            _copy_sd(a, out, log)
         step = "ftp"
         if a.ftp:
             _push(a, out, log)
-        else:
+        elif not a.sd:
             log(f"ftp: not asked: copy {out}/sd and {out}/sd-seed to the SD card's root (seed files only where the "
-                "card has none), or pass --ftp HOST:PORT")
+                "card has none), or pass --sd DIR or --ftp HOST:PORT")
     except BUILD_ERRORS as e:
         return log.fail(EXIT_BUILD, step, e)
     except OSError as e:   # a file the build reads or writes; the FTP connection (refused, timed out, reset)

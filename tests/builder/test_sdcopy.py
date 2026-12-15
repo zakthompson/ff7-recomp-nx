@@ -1,0 +1,143 @@
+"""builder/ff7nx/sdcopy.py: out/sd and out/sd-seed copied to a folder (an SD card's root) with ftp.push's rules."""
+import json
+import os
+
+import pytest
+
+from conftest import write
+from ff7nx import sdcopy
+
+
+@pytest.fixture
+def out(tmp_path):
+    o = tmp_path / "out"
+    write(str(o / "sd" / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro"), b"NRO0")
+    write(str(o / "sd" / "ff7-recomp-nx" / "game" / "data" / "field" / "flevel.lgp"), b"lgp")
+    write(str(o / "sd-seed" / "ff7-recomp-nx" / "game" / "FFNx.toml"), b"builder's toml")
+    write(str(o / "sd-seed" / "ff7-recomp-nx" / "boosters.txt"), b"speed=1\n")
+    return o
+
+
+def rd(p):
+    return p.read_bytes()
+
+
+def test_sd_copy_keeps_seed_files(out, tmp_path):
+    card = tmp_path / "card"
+    write(str(card / "ff7-recomp-nx" / "game" / "FFNx.toml"), b"the player's toml")
+    write(str(card / "Nintendo" / "other.bin"), b"not ours")
+    said = []
+    rep = sdcopy.install_to(str(out), str(card), reseed=False, log=said.append)
+    assert (rep.uploaded, rep.skipped, rep.kept) == (3, 0, 1)
+    assert rd(card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro") == b"NRO0"
+    assert rd(card / "ff7-recomp-nx" / "game" / "data" / "field" / "flevel.lgp") == b"lgp"
+    assert rd(card / "ff7-recomp-nx" / "game" / "FFNx.toml") == b"the player's toml"   # seed: kept
+    assert rd(card / "ff7-recomp-nx" / "boosters.txt") == b"speed=1\n"                  # seed: absent, written
+    assert rd(card / "Nintendo" / "other.bin") == b"not ours"
+    assert any("kept /ff7-recomp-nx/game/FFNx.toml" in s for s in said)
+    assert not [p for p in card.rglob("*") if p.name.endswith(".part")]
+
+    # again: nothing to copy (the same content, by ftp.push's .pushed.json hashes; both seed files now on the card)
+    rep = sdcopy.install_to(str(out), str(card), reseed=False, log=said.append)
+    assert (rep.uploaded, rep.skipped, rep.kept) == (0, 2, 2)
+    keys = list(json.loads((out / ".pushed.json").read_text()))
+    assert len(keys) == 1 and keys[0].startswith("folder:")
+
+    # a changed file of the same size is copied again; the card's own copy of a seed file still kept
+    write(str(out / "sd" / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro"), b"NRO1")
+    rep = sdcopy.install_to(str(out), str(card), reseed=False, log=said.append)
+    assert (rep.uploaded, rep.skipped, rep.kept) == (1, 1, 2)
+    assert rd(card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro") == b"NRO1"
+
+    # --reseed: the seed files are overwritten
+    rep = sdcopy.install_to(str(out), str(card), reseed=True, log=said.append)
+    assert (rep.uploaded, rep.skipped, rep.kept) == (2, 2, 0)
+    assert rd(card / "ff7-recomp-nx" / "game" / "FFNx.toml") == b"builder's toml"
+
+
+def test_sd_copy_refuses_dest_inside_out(out, tmp_path):
+    for dest in (out, out / "sd", out / "sd-seed" / "ff7-recomp-nx"):
+        dest.mkdir(parents=True, exist_ok=True)
+        with pytest.raises(sdcopy.SdCopyError) as e:
+            sdcopy.install_to(str(out), str(dest), reseed=False, log=lambda m: None)
+        assert "inside" in str(e.value)
+    # the same folder spelled another way (a trailing separator, a ..)
+    with pytest.raises(sdcopy.SdCopyError):
+        sdcopy.install_to(str(out), str(out / "sd") + os.sep, reseed=False, log=lambda m: None)
+    with pytest.raises(sdcopy.SdCopyError):
+        sdcopy.install_to(str(out), str(out / "x" / ".." / "sd"), reseed=False, log=lambda m: None)
+    # a sibling whose name starts with out's is not inside it
+    sib = tmp_path / "out-card"
+    sib.mkdir()
+    assert sdcopy.install_to(str(out), str(sib), reseed=False, log=lambda m: None).uploaded == 4
+
+
+def test_sd_copy_refuses_a_missing_folder(out, tmp_path):
+    with pytest.raises(sdcopy.SdCopyError) as e:
+        sdcopy.install_to(str(out), str(tmp_path / "unplugged"), reseed=False, log=lambda m: None)
+    assert "is the SD card in" in str(e.value)
+    assert not (tmp_path / "unplugged").exists()
+
+
+def test_sd_copy_needs_a_staged_out(tmp_path):
+    card = tmp_path / "card"
+    card.mkdir()
+    with pytest.raises(sdcopy.SdCopyError):
+        sdcopy.install_to(str(tmp_path / "nothing"), str(card), reseed=False, log=lambda m: None)
+
+
+# the builder's --sd DIR
+import ff7nx_build  # noqa: E402
+
+
+@pytest.fixture
+def install(steam_install):
+    write(str(steam_install / "ff7" / "workingdir" / "ff7input.cfg"), b"cfg")
+    return steam_install
+
+
+def build(kit, ff7, llvm, tmp_path, *extra):
+    return ff7nx_build.main(["--kit", str(kit), "--ff7", str(ff7), "--out", str(tmp_path / "out"), "--llvm", str(llvm),
+                             *extra], env={})
+
+
+def test_cli_build_with_sd(install, kit_dir, llvm_dir, tmp_path, capsys):
+    card = tmp_path / "card"
+    write(str(card / "ff7-recomp-nx" / "game" / "FFNx.toml"), b"the player's toml")
+    assert build(kit_dir, install, llvm_dir, tmp_path, "--sd", str(card)) == 0
+    out = capsys.readouterr().out
+    assert (card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").read_bytes() == \
+        (tmp_path / "out" / "sd" / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").read_bytes()
+    assert (card / "ff7-recomp-nx" / "game" / "FFNx.toml").read_bytes() == b"the player's toml"
+    assert (card / "ff7-recomp-nx" / "boosters.txt").is_file()
+    assert not (card / ".staged").exists() and not (card / "sd").exists()
+    assert "[builder] sd: copying " in out and " seed files kept" in out
+    assert "ftp: not asked" not in out
+    log = (tmp_path / "out" / "builder.log").read_text()
+    assert "[builder] sd: " in log
+
+
+def test_cli_sd_usage(install, kit_dir, llvm_dir, tmp_path, capsys):
+    assert build(kit_dir, install, llvm_dir, tmp_path, "--sd", str(tmp_path / "unplugged")) == 64
+    assert "is the SD card in" in capsys.readouterr().err
+    (tmp_path / "out" / "sd").mkdir(parents=True)
+    assert build(kit_dir, install, llvm_dir, tmp_path, "--sd", str(tmp_path / "out" / "sd")) == 64
+    assert "inside --out" in capsys.readouterr().err
+    assert not (tmp_path / "out" / "builder.log").exists()   # refused before anything was built
+    card = tmp_path / "card"
+    card.mkdir()
+    a = ff7nx_build.parse_args(["--kit", "k", "--ff7", "f", "--sd", str(card), "--reseed"], {})
+    assert a.sd == str(card) and a.reseed and a.ftp is None
+
+
+def test_push_only_with_sd(tmp_path, capsys):
+    out = tmp_path / "out"
+    write(str(out / "sd" / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro"), b"NRO")
+    card = tmp_path / "card"
+    card.mkdir()
+    assert ff7nx_build.main(["--push-only", "--out", str(out), "--sd", str(card)], env={}) == 1   # not staged
+    assert not (card / "switch").exists()
+    write(str(out / ".staged"), b"kit: v1\nstaged: t\n")
+    assert ff7nx_build.main(["--push-only", "--out", str(out), "--sd", str(card)], env={}) == 0
+    assert (card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").read_bytes() == b"NRO"
+    assert "sd: 1 copied, 0 unchanged" in capsys.readouterr().out

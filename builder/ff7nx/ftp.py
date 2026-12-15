@@ -1,7 +1,8 @@
 """FTP to the Switch 2 (the ftpd homebrew on the console), shared by the builder and the dev tool tools/nx/ftp.py.
 
 connect(), Conn.put/get/mv, sync() (new or changed files; with seed_only, files already on the card are kept) and
-push() (out/sd/, then out/sd-seed/ seed-only). The command line is tools/nx/ftp.py.
+push() (out/sd/, then out/sd-seed/ seed-only: push_out, whose rules sdcopy.install_to shares). The command line is
+tools/nx/ftp.py.
 """
 import calendar
 import ftplib
@@ -168,6 +169,14 @@ class Conn:
         return self.stat(rpath) is not None
 
 
+def parse_target(s):
+    """"HOST:PORT" (the console's FTP server, as its app shows it) -> (host, port); ValueError when it is not one."""
+    host, sep, port = s.strip().rpartition(":")
+    if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError(f"{s!r} is not HOST:PORT")
+    return host, int(port)
+
+
 def connect(host, port=DEFAULT_PORT, user="anonymous", password="", timeout=30.0):
     return Conn(host, port, user, password, timeout)
 
@@ -198,13 +207,15 @@ def sha256_file(path):
 
 
 class Pushed:
-    """<out>/.pushed.json: {"<host>:<port>": {"<remote path>": "<sha256>"}}, what was last pushed to each console.
+    """<out>/.pushed.json: {"<host>:<port>": {"<remote path>": "<sha256>"}}, what was last pushed to each console
+    (and to each folder sdcopy.install_to copied to: "folder:<path>").
     A file is skipped only when the card holds a file of the same size and its sha256 is the one recorded here.
     An entry is written (atomically) after that file's upload succeeded; a corrupt file counts as empty."""
 
-    def __init__(self, out, host, port, log=print):
+    def __init__(self, out, key, log=print):
+        """key: what was pushed to: "<host>:<port>" for a console (push), "folder:<path>" for a folder (sdcopy)."""
         self.path = os.path.join(out, PUSHED_NAME)
-        self.key = f"{host}:{port}"
+        self.key = key
         self._all = {}
         self._hashes = {}   # (path, size, mtime_ns) -> sha256, for this run
         try:
@@ -312,19 +323,31 @@ def mv(conn, src, dst):
     print(f"mv {_abs(src)} -> {_abs(dst)}")
 
 
-def push(out, host, port=DEFAULT_PORT, reseed=False):
-    """out/sd/ to the SD card's root, then out/sd-seed/ seed-only (written only where absent on the card; --reseed
-    overwrites them). Returns the two SyncReports summed."""
+def push_out(conn, out, pushed, reseed=False):
+    """The push's rules, for any conn (a console's Conn, or sdcopy's folder): out/sd/ to the SD card's root, then
+    out/sd-seed/ seed-only (written only where absent on the card; reseed overwrites them); a file is skipped when
+    pushed (a Pushed) says the card has it. Returns the two SyncReports summed."""
     sd, seed = os.path.join(out, "sd"), os.path.join(out, "sd-seed")
+    rep = sync(conn, sd, "/", pushed=pushed)
+    if os.path.isdir(seed):
+        if reseed:
+            print("push: --reseed: the card's seed files are overwritten")
+        rep = rep + sync(conn, seed, "/", seed_only=not reseed, force=reseed, pushed=pushed)
+    else:
+        print(f"push: no {seed} folder: no seed files pushed")
+    return rep
+
+
+def check_staged(out):
+    """FtpToolError unless out/sd is a folder."""
+    sd = os.path.join(out, "sd")
     if not os.path.isdir(sd):
         raise FtpToolError(f"nothing staged: {sd} is not a folder (run stage first)")
-    pushed = Pushed(out, host, port, log=print)
+
+
+def push(out, host, port=DEFAULT_PORT, reseed=False):
+    """out/sd/ and out/sd-seed/ to the console's SD card root over FTP (push_out). Returns the SyncReport."""
+    check_staged(out)
+    pushed = Pushed(out, f"{host}:{port}", log=print)
     with connect(host, port) as conn:
-        rep = sync(conn, sd, "/", pushed=pushed)
-        if os.path.isdir(seed):
-            if reseed:
-                print("push: --reseed: the card's seed files are overwritten")
-            rep = rep + sync(conn, seed, "/", seed_only=not reseed, force=reseed, pushed=pushed)
-        else:
-            print(f"push: no {seed} folder: no seed files pushed")
-    return rep
+        return push_out(conn, out, pushed, reseed=reseed)

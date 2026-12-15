@@ -1,0 +1,250 @@
+"""builder/ff7nx/guided.py: the guided start (no arguments, an interactive stdin), and main's use of it."""
+import json
+import ntpath
+import os
+import sys
+
+import pytest
+
+import ff7nx_build
+from ff7nx import check, frozen, guided, steam
+
+GAME = r"C:\Games\FINAL FANTASY VII"
+
+
+class Player:
+    """ask/say for run_guided: answers given in order; every prompt and message kept."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.prompts, self.said = [], []
+
+    def ask(self, prompt):
+        self.prompts.append(prompt)
+        if not self.answers:
+            raise AssertionError(f"no answer left for {prompt!r}; said so far: {self.said}")
+        return self.answers.pop(0)
+
+    def say(self, msg):
+        self.said.append(msg)
+
+    def text(self):
+        return "\n".join(self.said + self.prompts)
+
+
+@pytest.fixture
+def games(monkeypatch):
+    """No Steam on this machine unless a test sets found; check_install accepts the folders in ok."""
+    state = {"found": [], "ok": {GAME}, "roots": None}
+
+    def find_ff7(roots):
+        state["roots"] = roots
+        return list(state["found"])
+
+    def check_install(root):
+        if root not in state["ok"]:
+            raise check.InputError(f"No ff7_en game file was found under {root}.")
+        return object()
+
+    monkeypatch.setattr(steam, "find_ff7", find_ff7)
+    monkeypatch.setattr(check, "check_install", check_install)
+    return state
+
+
+def run(player, tmp_path, platform="win32", env=None):
+    """A Windows player by default (GAME is a Windows path); %LOCALAPPDATA% is <tmp>/local."""
+    env = {"LOCALAPPDATA": str(tmp_path / "local")} if env is None else env
+    return guided.run_guided(player.ask, player.say, platform, env, str(tmp_path / "home"))
+
+
+def ddir(tmp_path):
+    """run's data_dir: a Windows path (on macOS and Linux, one odd folder name holding backslashes)."""
+    return ntpath.join(str(tmp_path / "local"), "ff7-recomp-nx")
+
+
+def last_json(tmp_path):
+    with open(os.path.join(ddir(tmp_path), "last.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def test_data_dir_each_platform():
+    assert guided.data_dir("win32", {"LOCALAPPDATA": r"C:\Users\player\AppData\Local"}, r"C:\Users\player") == \
+        r"C:\Users\player\AppData\Local\ff7-recomp-nx"
+    assert guided.data_dir("darwin", {}, "/Users/player") == "/Users/player/Library/Application Support/ff7-recomp-nx"
+    assert guided.data_dir("linux", {}, "/home/player") == "/home/player/.local/share/ff7-recomp-nx"
+    assert guided.data_dir("linux", {"XDG_DATA_HOME": "/data/player"}, "/home/player") == "/data/player/ff7-recomp-nx"
+
+
+def test_prompt_strips_quotes_from_pasted_path(games, tmp_path):
+    p = Player(f'"{GAME}" ', "2", "192.168.1.5:5000", "")
+    argv = run(p, tmp_path)
+    assert argv[argv.index("--ff7") + 1] == GAME
+    assert len(p.prompts) == 4 and not p.answers   # accepted at once: the FF7 folder asked once
+    # single quotes (PowerShell's drag and drop: & 'path') too
+    p = Player(f"& '{GAME}'", "2", "192.168.1.5:5000", "")
+    argv = run(p, tmp_path)
+    assert argv[argv.index("--ff7") + 1] == GAME
+
+
+def test_prompt_reasks_a_folder_that_is_not_ff7(games, tmp_path):
+    p = Player(r"C:\Games\Something Else", GAME, "2", "192.168.1.5:5000", "")
+    argv = run(p, tmp_path)
+    assert argv[argv.index("--ff7") + 1] == GAME
+    assert any("No ff7_en game file" in s for s in p.said)
+
+
+def test_prompt_reasks_bad_ftp_address(games, tmp_path):
+    games["found"] = [GAME]
+    p = Player("1", "2", "192.168.1.5", "192.168.1.5:5000", "")
+    argv = run(p, tmp_path)
+    assert argv[argv.index("--ftp") + 1] == "192.168.1.5:5000"
+    ftp_prompts = [q for q in p.prompts if "<console-ip>:5000" in q]
+    assert len(ftp_prompts) == 2, p.prompts
+    i = p.said.index(next(s for s in p.said if "192.168.1.5" in s))
+    assert "<console-ip>:5000" in p.said[i]
+
+
+def test_guided_found_games_numbered(games, tmp_path):
+    other = r"D:\SteamLibrary\steamapps\common\FINAL FANTASY VII"
+    games["found"] = [GAME, other]
+    games["ok"].add(other)
+    p = Player("2", "2", "192.168.1.5:5000", "")
+    argv = run(p, tmp_path)
+    assert argv[argv.index("--ff7") + 1] == other
+    assert f"  1: {GAME}" in p.said and f"  2: {other}" in p.said
+    # the Steam folders asked are the platform's
+    assert games["roots"][-1].endswith("Steam")
+    # one game found: Enter picks it (n: not last time's settings)
+    games["found"] = [GAME]
+    argv = run(Player("n", "", "2", "192.168.1.5:5000", ""), tmp_path)
+    assert argv[argv.index("--ff7") + 1] == GAME
+
+
+def test_guided_sd_target_and_languages(games, tmp_path):
+    card = tmp_path / "card"
+    card.mkdir()
+    p = Player(GAME, "1", str(tmp_path / "unplugged"), f'"{card}" ', "en,xx", " en, fr ")
+    argv = run(p, tmp_path)
+    dd = ddir(tmp_path)
+    assert argv == ["--ff7", GAME, "--out", ntpath.join(dd, "out"), "--work", ntpath.join(dd, "work"),
+                    "--languages", "en,fr", "--sd", str(card)]
+    text = p.text()
+    assert "about 20 minutes" in text and dd in text and "GB" in text
+    assert any("unplugged" in s and "is the SD card in" in s for s in p.said)
+    assert any("xx" in s for s in p.said)
+    # the default language is English (n: not last time's settings)
+    argv = run(Player("n", GAME, "1", str(card), ""), tmp_path)
+    assert argv[argv.index("--languages") + 1] == "en"
+
+
+def test_guided_offers_last_settings(games, tmp_path):
+    card = tmp_path / "card"
+    card.mkdir()
+    first = run(Player(GAME, "1", str(card), "en,de"), tmp_path)
+    saved = last_json(tmp_path)
+    assert saved["ff7"] == GAME and saved["sd"] == str(card)
+
+    p = Player("")   # Enter: yes
+    assert run(p, tmp_path) == first
+    assert p.prompts[0].startswith("Use the same settings as last time?")
+    assert GAME in "\n".join(p.said) and str(card) in "\n".join(p.said)
+
+    p = Player("y")
+    assert run(p, tmp_path) == first
+
+    # no: the questions again
+    p = Player("n", GAME, "2", "192.168.1.5:5000", "")
+    argv = run(p, tmp_path)
+    assert "--ftp" in argv and "--sd" not in argv
+    assert last_json(tmp_path)["ftp"] == "192.168.1.5:5000"
+
+
+def test_guided_last_settings_sd_folder_gone(games, tmp_path):
+    card = tmp_path / "card"
+    card.mkdir()
+    run(Player(GAME, "1", str(card), ""), tmp_path)
+    card.rmdir()
+    other = tmp_path / "card2"
+    other.mkdir()
+    p = Player("y", str(other))   # the folder is asked again
+    argv = run(p, tmp_path)
+    assert argv[argv.index("--sd") + 1] == str(other)
+    assert any("is the SD card in" in s for s in p.said)
+
+
+def test_guided_corrupt_last_json_asks_again(games, tmp_path):
+    os.makedirs(ddir(tmp_path))
+    with open(os.path.join(ddir(tmp_path), "last.json"), "w") as f:
+        f.write("{not json")
+    p = Player(GAME, "2", "192.168.1.5:5000", "")
+    run(p, tmp_path)
+    assert not p.prompts[0].startswith("Use the same settings")
+
+
+def test_guided_words_are_for_players(games, tmp_path):
+    card = tmp_path / "card"
+    card.mkdir()
+    p = Player(GAME, "1", str(card), "")
+    run(p, tmp_path)
+    text = p.text()
+    for dev in ("tools/", "pip", "--kit", "repo", "Traceback"):
+        assert dev not in text, dev
+
+
+# main: no arguments and an interactive stdin
+@pytest.fixture
+def interactive(monkeypatch):
+    monkeypatch.setattr(ff7nx_build, "_interactive", lambda: True)
+
+
+def test_main_no_args_runs_guided(interactive, monkeypatch, capsys):
+    calls = []
+
+    def run_guided(ask, say, platform, env, home):
+        calls.append(platform)
+        say("hello from the guided start")
+        return ["--push-only", "--out", "o"]   # a usage error: no --ftp or --sd
+
+    monkeypatch.setattr(guided, "run_guided", run_guided)
+    monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("asked to press Enter"))
+    assert ff7nx_build.main([], env={}) == 64
+    assert calls == [sys.platform]
+    out = capsys.readouterr()
+    assert "hello from the guided start" in out.out and "--sd" in out.err
+
+
+def test_main_not_interactive_is_a_usage_error(monkeypatch, capsys):
+    monkeypatch.setattr(ff7nx_build, "_interactive", lambda: False)
+    monkeypatch.setattr(guided, "run_guided", lambda *a: pytest.fail("guided without a terminal"))
+    assert ff7nx_build.main([], env={}) == 64
+
+
+def test_main_windows_frozen_press_enter_to_close(interactive, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(ff7nx_build, "PLATFORM", "win32")
+    monkeypatch.setattr(guided, "run_guided", lambda *a: ["--version"])
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": prompts.append(prompt) or "")
+    assert ff7nx_build.main([], env={}) == 0
+    assert prompts == ["Press Enter to close."]
+    assert frozen.is_frozen()
+
+
+def test_main_guided_stopped_still_waits_on_windows(interactive, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(ff7nx_build, "PLATFORM", "win32")
+
+    def run_guided(*a):
+        raise EOFError
+
+    monkeypatch.setattr(guided, "run_guided", run_guided)
+    prompts = []
+
+    def press(prompt=""):
+        prompts.append(prompt)
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", press)
+    assert ff7nx_build.main([], env={}) == 64
+    assert prompts == ["Press Enter to close."]
+    assert "nothing was built" in capsys.readouterr().out
