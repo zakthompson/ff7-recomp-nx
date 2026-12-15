@@ -396,3 +396,17 @@ def test_cli_log_first_line_names_builder(install, kit_dir, llvm_dir, tmp_path, 
     log = (tmp_path / "out" / "builder.log").read_text().splitlines()
     assert log[0] == "[builder] builder: ff7nx-builder dev"
     assert any(line.startswith("[builder] kit: version ") for line in log[1:])
+
+
+def test_log_survives_cp1252_console(tmp_path, monkeypatch):
+    import io
+    raw = io.BytesIO()
+    console = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", console)
+    log = ff7nx_build.Log()
+    log.open(str(tmp_path / "builder.log"))
+    log("José → …")
+    log.close()
+    console.flush()
+    assert raw.getvalue().startswith(b"[builder] Jos\xe9 ")
+    assert "José → …" in (tmp_path / "builder.log").read_text(encoding="utf-8")

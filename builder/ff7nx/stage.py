@@ -136,8 +136,8 @@ class Copier:
                 os.link(src, dst)
                 self.linked += 1
         except OSError as e:
-            if e.errno not in (errno.EXDEV, errno.EPERM, errno.EMLINK, errno.ENOTSUP):
-                raise
+            # any failure to link (another volume, a filesystem without links, no privilege: EXDEV, EPERM, EACCES,
+            # EINVAL, ...) falls back to a copy; a copy that fails too raises
             if not self._said:
                 self._said = True
                 self.log(self.COPY_NOTE)

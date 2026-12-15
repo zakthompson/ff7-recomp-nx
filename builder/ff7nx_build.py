@@ -146,7 +146,11 @@ class Log:
             self.f.close()
 
     def _out(self, line, stream):
-        print(line, file=stream, flush=True)
+        try:
+            print(line, file=stream, flush=True)
+        except UnicodeEncodeError:   # a console that cannot show the text (cp1252): show what it can
+            enc = getattr(stream, "encoding", None) or "ascii"
+            print(line.encode(enc, errors="replace").decode(enc, errors="replace"), file=stream, flush=True)
         if self.f:
             self.f.write(line + "\n")
             self.f.flush()

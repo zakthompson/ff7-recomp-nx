@@ -5,6 +5,8 @@ push() (out/sd/, then out/sd-seed/ seed-only). The command line is tools/nx/ftp.
 """
 import calendar
 import ftplib
+import hashlib
+import json
 import os
 import posixpath
 import sys
@@ -184,6 +186,59 @@ def _unchanged(conn, remote, size, mtime):
     return remote[1] >= int(mtime)
 
 
+PUSHED_NAME = ".pushed.json"
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+class Pushed:
+    """<out>/.pushed.json: {"<host>:<port>": {"<remote path>": "<sha256>"}}, what was last pushed to each console.
+    A file is skipped only when the card holds a file of the same size and its sha256 is the one recorded here.
+    An entry is written (atomically) after that file's upload succeeded; a corrupt file counts as empty."""
+
+    def __init__(self, out, host, port, log=print):
+        self.path = os.path.join(out, PUSHED_NAME)
+        self.key = f"{host}:{port}"
+        self._all = {}
+        self._hashes = {}   # (path, size, mtime_ns) -> sha256, for this run
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+            self._all = data
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            log(f"push: {PUSHED_NAME} is unreadable ({e}): treated as empty, every file is uploaded")
+        if not isinstance(self._all.get(self.key), dict):
+            self._all[self.key] = {}
+        self.entries = self._all[self.key]
+
+    def sha(self, path):
+        st = os.stat(path)
+        k = (path, st.st_size, st.st_mtime_ns)
+        if k not in self._hashes:
+            self._hashes[k] = sha256_file(path)
+        return self._hashes[k]
+
+    def matches(self, rpath, lpath):
+        return self.entries.get(rpath) == self.sha(lpath)
+
+    def record(self, rpath, lpath):
+        self.entries[rpath] = self.sha(lpath)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self._all, f, indent=1, sort_keys=True)
+        os.replace(tmp, self.path)
+
+
 @dataclass
 class SyncReport:
     uploaded: int = 0
@@ -194,9 +249,11 @@ class SyncReport:
         return SyncReport(self.uploaded + other.uploaded, self.skipped + other.skipped, self.kept + other.kept)
 
 
-def sync(conn, localdir, remotedir, seed_only=False, force=False):
+def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None):
     """Upload the files under localdir that are new or changed. With seed_only, a file already on the card is kept
-    (said per file); with force, every file is uploaded. Returns a SyncReport."""
+    (said per file); with force, every file is uploaded. With pushed (a Pushed), a file is skipped only when its size on
+    the card is equal and its sha256 is what was last pushed; otherwise (no pushed) size and mtime decide.
+    Returns a SyncReport."""
     if not os.path.isdir(localdir):
         raise FtpToolError(f"{localdir}: not a folder")
     remotedir = _abs(remotedir)
@@ -233,10 +290,16 @@ def sync(conn, localdir, remotedir, seed_only=False, force=False):
                 remote = (entry[1], entry[2]) if entry and entry[0] == "file" else None
             else:
                 remote = conn.stat(rpath)
-            if not force and _unchanged(conn, remote, st.st_size, st.st_mtime):
+            if pushed is not None:
+                same = remote is not None and remote[0] == st.st_size and pushed.matches(rpath, lpath)
+            else:
+                same = _unchanged(conn, remote, st.st_size, st.st_mtime)
+            if not force and same:
                 rep.skipped += 1
                 continue
             conn.put(lpath, rpath, mtime=st.st_mtime)
+            if pushed is not None:
+                pushed.record(rpath, lpath)
             rep.uploaded += 1
             print(f"put {rpath} ({st.st_size} bytes)")
     print(f"sync {localdir} -> {remotedir}: {rep.uploaded} uploaded, {rep.skipped} unchanged"
@@ -255,12 +318,13 @@ def push(out, host, port=DEFAULT_PORT, reseed=False):
     sd, seed = os.path.join(out, "sd"), os.path.join(out, "sd-seed")
     if not os.path.isdir(sd):
         raise FtpToolError(f"nothing staged: {sd} is not a folder (run stage first)")
+    pushed = Pushed(out, host, port, log=print)
     with connect(host, port) as conn:
-        rep = sync(conn, sd, "/")
+        rep = sync(conn, sd, "/", pushed=pushed)
         if os.path.isdir(seed):
             if reseed:
                 print("push: --reseed: the card's seed files are overwritten")
-            rep = rep + sync(conn, seed, "/", seed_only=not reseed, force=reseed)
+            rep = rep + sync(conn, seed, "/", seed_only=not reseed, force=reseed, pushed=pushed)
         else:
             print(f"push: no {seed} folder: no seed files pushed")
     return rep

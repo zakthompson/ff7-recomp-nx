@@ -88,7 +88,13 @@ def ensure_lift(kit, install, work, python: str, log=print) -> str:
     out = os.path.join(tmp, "recomp")
     os.makedirs(out)
     exe = os.path.join(tmp, EXE_NAME)
-    os.symlink(install.exe, exe)
+    try:
+        os.symlink(install.exe, exe)
+        copied = False
+    except OSError:   # Windows without developer mode, or a filesystem without symlinks: a copy, removed after
+        shutil.copyfile(install.exe, exe)
+        copied = True
+        log(f"lift: no symlinks here: {EXE_NAME} is a copy of the exe for the lift")
     # the kit stays as its manifest says: no __pycache__ written into it
     env = dict(os.environ, PCRECOMP=os.path.join(lt, "pcrecomp"), PYTHONDONTWRITEBYTECODE="1")
     t0 = time.time()

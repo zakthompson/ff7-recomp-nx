@@ -243,3 +243,17 @@ def test_compile_and_link_need_no_devkitpro(kit_dir, llvm_dir, tmp_path):
     assert rep.compiled == 3
     lr = link_nro(kit, tc, rep.objs, str(tmp_path / "link"))
     assert os.path.isfile(lr.nro)
+
+
+def test_lift_without_symlink_privilege(kit_dir, steam_install, tmp_path, monkeypatch):
+    def nosymlink(*a, **k):
+        raise OSError(1314, "A required privilege is not held by the client")
+    monkeypatch.setattr(os, "symlink", nosymlink)
+    monkeypatch.setenv("FAKE_LIFT_LOG", str(tmp_path / "lift.log"))
+    logs = []
+    kit, inst, recomp = lift(kit_dir, steam_install, tmp_path / "work", logs)
+    call = json.loads(open(tmp_path / "lift.log").readline())
+    assert call["argv"][1].endswith(os.path.join(lift_key(inst.sha1, kit) + ".tmp", "ff7_en.exe"))
+    assert "recomp_0000.c" in os.listdir(recomp)
+    assert not os.path.exists(os.path.join(os.path.dirname(os.path.dirname(recomp)), "ff7_en.exe"))
+    assert not os.path.exists(os.path.join(os.path.dirname(recomp), "ff7_en.exe"))

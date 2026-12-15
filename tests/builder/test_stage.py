@@ -172,3 +172,13 @@ def test_interrupted_stage_leaves_no_marker(src, tmp_path):
     with pytest.raises(stage.StageError):
         stage.stage_sd(src, str(out))
     assert stage.read_marker(str(out)) is None
+
+
+@pytest.mark.parametrize("code", [22, 13])   # EINVAL, EACCES
+def test_stage_link_falls_back_on_any_oserror(src, tmp_path, monkeypatch, capsys, code):
+    def nolink(*a, **k):
+        raise OSError(code, "no links here")
+    monkeypatch.setattr(os, "link", nolink)
+    out = go(src, tmp_path)
+    assert (out / "sd" / "ff7-recomp-nx" / "game" / "ff7_en.exe").read_bytes() == FAKE_EXE
+    assert capsys.readouterr().out.count("stage: copying (the install is on another volume)") == 1
