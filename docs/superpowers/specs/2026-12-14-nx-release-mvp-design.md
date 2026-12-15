@@ -1,6 +1,6 @@
 # ff7-recomp-nx: the public MVP release (design)
 
-Date: 2026-12-14. Status: draft for Zak's review.
+Date: 2026-12-14. Status: approved by Zak, 2026-12-14 (Q1 and Q2 settled in section 10).
 Parent spec: `docs/superpowers/specs/2026-12-02-ff7-recomp-nx-design.md`. Follows M4b (passed 2026-12-14, Q-M4b-4 run 6).
 Evidence: `docs/NX_CONSOLE_QUEUE.md` Q-REL-1 (the compiler test).
 
@@ -209,7 +209,7 @@ Zak's plan is to flip this repo to public. Before that:
   - secrets (tokens, keys);
   - home paths: 1 commit touches one.
 
-  What is found goes to Zak before the flip (section 9, Q1).
+  What is found goes to Zak before the flip (section 10, Q1).
 - **The upstream Android leftovers go:** the upstream Android README text and the empty `android/` tree. This is the
   planned Switch-only cleanup (decision 2026-12-03), limited to what a public reader would trip over. Deeper Android
   code removal stays a later cleanup.
@@ -273,20 +273,20 @@ The builder confirms each against NX_NOTES before writing, and adds any it finds
   object the kit build writes. It holds the same module-name data, so crash reports still name the module. The
   section 6.4 comparison checks that the bytes match.
 
-## 10. Open questions for Zak
+## 10. Decided with Zak (2026-12-14)
 
-- **Q1. History on the flip.** `nx` is on origin, and its history goes public with the repo:
+- **Q1. History on the flip: accepted as it is.** `nx` keeps its history when the repo goes public:
   - the LAN address (21 commits);
   - `/Volumes/Overflow` paths (16);
   - one home path (1);
-  - and Zak's commit email on his 296 commits.
+  - and Zak's commit email on his commits (fine to be public).
 
-  The options: (a) accept the history as it is; (b) rewrite it and force-push, which breaks the push rule and the
-  commit hashes quoted across the docs; (c) a new public repo with fresh history. Claude recommends (a): the LAN
-  address is a private one, meaningless outside the house, and the rest names a disk and a username already public as
-  the repo owner. The commit email is Zak's to accept or not.
-- **Q2. The devkitPro-built runtime in the kit.** The block in section 6.2 contains devkitPro-built newlib, libstdc++
-  and libgcc in a form that can be linked against. That is closer to their toolchain than a finished NRO. The options:
-  (a) ship it as designed; (b) ask devkitPro first and ship unless they object; (c) build those libraries from
-  source ourselves. (c) is a large piece of work: devkitPro's newlib carries their libsysbase changes, and it would
-  change the engine build. Claude recommends (b).
+  None of it is sensitive (the LAN address is private, the rest names a disk and a public username). No rewrite, no
+  force-push, no new repo. The scan in section 6.5 still runs for game bytes and secrets, and anything of that kind
+  goes to Zak before the flip.
+- **Q2. The devkitPro-built runtime in the kit: shipped as designed.** The block holds devkitPro-built libnx
+  (ISC), newlib (BSD-style), libstdc++ and libgcc (GPL with the GCC Runtime Library Exception), plus newlib's
+  headers and a linker script. Their licences allow redistribution. devkitPro's "may not be distributed" line is
+  their policy for the toolchains built from their scripts (compiler, linker, tools), and the package ships none of
+  those. THIRD-PARTY-NOTICES carries every licence text and the source location of each exact version. No permission
+  is asked; a courtesy heads-up to devkitPro after release stays optional (Zak's call, not blocking).
