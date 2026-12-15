@@ -34,9 +34,10 @@ Status: open (queued 2026-12-15). One session on the release build: the clang-co
 builder makes (kit format 2, LLVM 23.1.5), with Tasks 8-10's fixes in it. It does not block the remaining release
 work. A failure is debugged before the release (Task 17), and the release waits for it.
 
-- **Build:** the kit `build/kit/kit-switch2-0.0.0-g5334e5c.zip`, built by `bash tools/nx/build_kit.sh` from the clean tree at `5334e5c`. Home
-  shows `0.0.0-g5334e5c`. The NRO is from `builder/ff7nx_build.py --llvm .../llvm/23.1.5` into `build/q-m4b-4-r5` (.text
-  sha256 `0f692e8cc99d5716…`).
+- **Build:** the kit `build/kit/kit-switch2-0.0.0-g31de09e.zip`, built by `bash tools/nx/build_kit.sh --release` from the clean tree at
+  `31de09e` (real licence texts; the launcher romfs trimmed to what the launcher uses, R30: no borealis demo fonts or
+  images). Home shows `0.0.0-g31de09e`. The NRO is from `builder/ff7nx_build.py --llvm .../llvm/23.1.5` into `build/q-m4b-4-r5` (.text
+  sha256 `a22e2f91b6d2de61…`, NRO 156459413 bytes).
 - **Card (Claude, before Zak; FTP up):**
   - Keep the card as it is.
   - Move any `logs/crash.txt` aside.
@@ -64,6 +65,9 @@ work. A failure is debugged before the release (Task 17), and the release waits 
      - **E1:** in the field, press L3 ("Waiting for shortcut input.."), then at once −+L to save a state. The save
        message stays up for its usual time and is not wiped when the shortcut window ends, about 1.5 s after L3.
      - If the launcher ever says Play was refused, note it (L7: don't try to make it happen).
+     - **R30 (the trimmed romfs):** while moving around the launcher, check that all text shows (no empty boxes), the
+       button hints at the bottom show their A/B/+ glyphs, the battery and Wi-Fi icons top right show, and the cursor
+       highlight looks as before.
   9. Finish with Quit to hbmenu.
 - **What Claude reads (nx.log, the new lines; `logs/crash.txt`):**
   - Every start says `previous run exited cleanly`.
@@ -75,6 +79,7 @@ work. A failure is debugged before the release (Task 17), and the release waits 
   - L7, only if a refusal happened: `nx: launcher: Play refused: sockets <action> (...)`, then `the downloads carry on`
     or `the network stays closed`, then a clean exit.
   - E1 has no log line; Zak's report decides it.
+  - R30: no borealis `could not load` / missing-resource lines (`romfs:/...` not found) in nx.log.
   - 120 FPS frame windows at 1× and 8×, compared with Q-REL-1's clang line: 600 frames per 5 s at 1×, p50 ~12.2 ms at
     the top speed.
 
