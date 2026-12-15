@@ -34,7 +34,7 @@ temporary folder.
 `--run-script SCRIPT ARGS...` (not in --help) runs a kit lift script as `python SCRIPT ARGS...` would: the frozen
 app is the lift's Python (ff7nx/frozen.py).
 Exit codes: 0 done; 1 a build step failed; 2 the FF7 folder was refused; 3 the kit or the toolchain was refused;
-64 usage.
+64 usage; 130 the guided start's build stopped with Ctrl-C.
 """
 import argparse
 import contextlib
@@ -57,7 +57,7 @@ from ff7nx.version import BUILDER_VERSION  # noqa: E402
 from ff7nx.kitformat import KitError  # noqa: E402
 
 PYTHON_CMD = frozen.lift_python_cmd()   # runs the kit's lift scripts: this Python (capstone, pefile), or the app
-EXIT_OK, EXIT_BUILD, EXIT_INPUT, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2, 3, 64
+EXIT_OK, EXIT_BUILD, EXIT_INPUT, EXIT_REFUSED, EXIT_USAGE, EXIT_STOPPED = 0, 1, 2, 3, 64, 130
 DEFAULT_JOBS = 3          # ruling M4a-R15: FF7NX_JOBS, else 3 (M7 revisits the default for players)
 BUILD_ERRORS = (lift.LiftError, guest.CompileError, link.LinkError, stage.StageError, ftp.FtpToolError, ftplib.Error,
                 sdcopy.SdCopyError)
@@ -104,7 +104,8 @@ def parse_args(argv, env):
                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"ff7nx-builder {BUILDER_VERSION}")
     p.add_argument("--push-only", action="store_true",
-                   help="only push a staged --out folder to --ftp HOST:PORT (no --kit/--ff7 needed; build options are ignored)")
+                   help="only copy a staged --out folder to --sd DIR and/or push it to --ftp HOST:PORT (no --kit/--ff7 "
+                        "needed; build options are ignored)")
     p.add_argument("--self-test", action="store_true",
                    help="check this machine can build (no --ff7 needed): PASS or FAIL for each check")
     p.add_argument("--kit",  help="the engine kit: kit-switch2-<VERSION>.zip (or its unpacked folder; default the "
@@ -132,6 +133,8 @@ def parse_args(argv, env):
         return a
     if a.reseed and not (a.ftp or a.sd):
         p.error("--reseed overwrites the card's seed files during the push: it needs --sd DIR or --ftp HOST:PORT")
+    if a.sd and PLATFORM == "win32":
+        a.sd = guided.drive_root(a.sd)   # "E:" alone is the drive's current folder, not the card's root
     if a.sd:
         if sdcopy.inside(a.sd, a.out):
             p.error(f"--sd {a.sd} is inside --out {a.out}: give the SD card's folder (its root)")
@@ -275,6 +278,10 @@ def _guided(env):
         say("")
         try:
             code = main(argv, env)
+        except KeyboardInterrupt:   # Ctrl-C: said, no traceback
+            say("")
+            say("Stopped.")
+            return EXIT_STOPPED
         except Exception:   # shown before the window can close
             traceback.print_exc()
             code = EXIT_BUILD
@@ -393,7 +400,8 @@ def _build(a, env, log):
     if a.kit_error:
         return log.fail(EXIT_REFUSED, "kit", a.kit_error)
     if a.kit_default:
-        log(f"kit: --kit not given: the package's {a.kit}")
+        log(f"kit: the bundled kit {a.kit}" if frozen.is_frozen()
+            else f"kit: --kit not given: the package's {a.kit}")
     try:
         kit = kitmod.open_kit(a.kit, work, log=log)
     except KitError as e:

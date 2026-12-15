@@ -7,7 +7,15 @@ import sys
 import pytest
 
 import ff7nx_build
-from ff7nx import check, frozen, guided, steam
+from conftest import make_fake_kit, make_fake_llvm, write
+from ff7nx import check, frozen, ftp, guided, steam
+from test_frozen import kitzip
+
+
+@pytest.fixture
+def install(steam_install):
+    write(str(steam_install / "ff7" / "workingdir" / "ff7input.cfg"), b"cfg")
+    return steam_install
 
 GAME = r"C:\Games\FINAL FANTASY VII"
 
@@ -248,3 +256,90 @@ def test_main_guided_stopped_still_waits_on_windows(interactive, monkeypatch, ca
     assert ff7nx_build.main([], env={}) == 64
     assert prompts == ["Press Enter to close."]
     assert "nothing was built" in capsys.readouterr().out
+
+
+# ---- review follow-ups ----
+def test_guided_last_settings_ff7_folder_moved(games, tmp_path):
+    """Steam's "Move install folder": last time's FF7 folder fails the check, so it is asked again (and saved)."""
+    moved = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY VII"
+    run(Player(GAME, "2", "192.168.1.5:5000", ""), tmp_path)
+    games["ok"] = {moved}
+    p = Player("", moved)
+    argv = run(p, tmp_path)
+    assert argv[argv.index("--ff7") + 1] == moved
+    assert any("from last time can't be used now" in s and "No ff7_en game file" in s for s in p.said)
+    assert last_json(tmp_path)["ff7"] == moved
+    assert run(Player(""), tmp_path) == argv   # the next run: the new folder, no question
+
+
+def test_guided_same_settings_skips_the_first_build_note(games, tmp_path):
+    run(Player(GAME, "2", "192.168.1.5:5000", ""), tmp_path)
+    p = Player("")
+    run(p, tmp_path)
+    assert "about 20 minutes" not in p.text()
+
+
+def test_closing_names_the_log_only_when_it_exists(tmp_path):
+    out = tmp_path / "out"
+    argv = ["--ff7", "f", "--out", str(out), "--sd", "c"]
+    assert "builder.log" not in guided.closing(argv, 3)   # refused before out/ was made
+    out.mkdir()
+    (out / "builder.log").write_text("[builder] ...\n")
+    assert os.path.join(str(out), "builder.log") in guided.closing(argv, 1)
+
+
+def test_main_guided_ctrl_c_during_the_build(interactive, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(ff7nx_build, "PLATFORM", "win32")
+    monkeypatch.setattr(guided, "run_guided", lambda *a: ["--ff7", "f"])
+
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ff7nx_build, "parse_args", interrupted)
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": prompts.append(prompt) or "")
+    assert ff7nx_build.main([], env={}) == ff7nx_build.EXIT_STOPPED == 130
+    out = capsys.readouterr()
+    assert "Stopped." in out.out and "Traceback" not in out.out + out.err
+    assert prompts == ["Press Enter to close."]
+
+
+def test_drive_root():
+    assert guided.drive_root("E:") == "E:\\" and guided.drive_root("e:") == "e:\\"
+    assert guided.drive_root("E:\\") == "E:\\" and guided.drive_root("E:\\SD") == "E:\\SD"
+    assert guided.drive_root("/media/card") == "/media/card"
+    assert guided.clean_path('"E:"', "win32", r"C:\Users\player") == "E:\\"
+
+
+def test_guided_build_words_are_for_players(install, tmp_path, monkeypatch, capsys):
+    """The whole guided start in a frozen package (its kit zip and LLVM beside the app): neither the questions nor the
+    build's lines point at --kit, the repo, tools/ or pip. Runs the sh-script fake LLVM (Windows: Task 14's shims)."""
+    app = tmp_path / "app"
+    zk = kitzip(make_fake_kit(tmp_path), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
+    make_fake_llvm(app)
+    monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(ff7nx_build, "_interactive", lambda: True)
+    monkeypatch.setattr(ff7nx_build, "PLATFORM", "linux")
+    monkeypatch.setattr(steam, "find_ff7", lambda roots: [])
+    card = tmp_path / "card"
+    card.mkdir()
+    answers = iter([str(install), "1", str(card), ""])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    assert ff7nx_build.main([], env={"XDG_DATA_HOME": str(tmp_path / "xdg")}) == 0
+    out = capsys.readouterr()
+    text = out.out + out.err
+    assert f"[builder] kit: the bundled kit {zk}" in text and "All done." in text
+    assert (card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").is_file()
+    for dev in ("--kit", "tools/", "pip install", "repo", "Traceback"):
+        assert dev not in text, dev
+
+
+def test_parse_target_spaces():
+    assert ftp.parse_target(" 192.168.1.5:5000 ") == ("192.168.1.5", 5000)
+    assert ftp.parse_target("192.168.1.5 :5000") == ("192.168.1.5", 5000)   # the host keeps no trailing space
+    assert ftp.parse_target("192.168.1.5 : 5000") == ("192.168.1.5", 5000)
+    for bad in ("192.168 .1.5:5000", "192.168.1.5", ":5000", "192.168.1.5:", "192.168.1.5:0", "192.168.1.5:5 000"):
+        with pytest.raises(ValueError):
+            ftp.parse_target(bad)

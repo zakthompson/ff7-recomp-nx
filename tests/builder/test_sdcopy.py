@@ -141,3 +141,10 @@ def test_push_only_with_sd(tmp_path, capsys):
     assert ff7nx_build.main(["--push-only", "--out", str(out), "--sd", str(card)], env={}) == 0
     assert (card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").read_bytes() == b"NRO"
     assert "sd: 1 copied, 0 unchanged" in capsys.readouterr().out
+
+
+def test_cli_sd_bare_drive_is_its_root(monkeypatch, capsys):
+    """Windows: --sd Q: (that drive's current folder) is taken as Q:\\, the card's root."""
+    monkeypatch.setattr(ff7nx_build, "PLATFORM", "win32")
+    assert ff7nx_build.main(["--kit", "k", "--ff7", "f", "--sd", "Q:"], env={}) == 64
+    assert "--sd Q:\\: no such folder" in capsys.readouterr().err

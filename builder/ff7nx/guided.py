@@ -39,6 +39,11 @@ def data_dir(platform, env, home) -> str:
     return posixpath.join(base, APP)
 
 
+def drive_root(s):
+    """A bare Windows drive ("E:", which means that drive's current folder) as its root ("E:\\"); else s."""
+    return s + "\\" if re.fullmatch(r"[A-Za-z]:", s) else s
+
+
 def clean_path(s, platform, home):
     """A folder as typed or pasted: spaces around it, quotes ("..." or '...', and PowerShell's & '...') and, outside
     Windows, a Terminal drag and drop's backslash escapes and a leading ~ taken off. A bare drive (E:) is its root."""
@@ -48,9 +53,7 @@ def clean_path(s, platform, home):
     if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
         s = s[1:-1].strip()
     if platform == "win32":
-        if re.fullmatch(r"[A-Za-z]:", s):
-            s += "\\"
-        return s
+        return drive_root(s)
     if s == "~" or s.startswith("~/"):
         s = home + s[1:]
     if "\\" in s and not os.path.exists(s):
@@ -224,11 +227,20 @@ def run_guided(ask, say, platform, env, home) -> list:
         for line in _describe(last):
             say(f"  {line}")
         if _yes(ask, say, "Use the same settings as last time? (Enter: yes, n: no) "):
+            changed = False
+            try:   # the game may have moved since (Steam's "Move install folder"), or its drive be unplugged
+                check.check_install(last["ff7"])
+            except (check.InputError, OSError) as e:
+                why = (e.strerror or str(e)) if isinstance(e, OSError) else str(e)
+                say(f"The FINAL FANTASY VII folder from last time can't be used now: {why}")
+                last["ff7"] = _ask_ff7(ask, say, platform, env, home)
+                changed = True
             if last["target"] == "sd" and not os.path.isdir(last["sd"]):
                 say(f"{last['sd']} is not there now (is the SD card in?). Put the card in, or choose another folder.")
                 last["sd"] = _ask_folder(ask, say, platform, home, out)
+                changed = True
+            if changed:
                 _save(dd, last)
-            _first_build_note(say, dd)
             return _argv(last, dd, pm)
         say("")
     say("This makes the ff7-recomp-nx files for your Switch 2 from your own FINAL FANTASY VII (Steam).")
@@ -253,5 +265,7 @@ def closing(argv, code) -> str:
                     "ff7-recomp-nx from the homebrew menu.")
         return "All done. On your Switch 2, start ff7-recomp-nx from the homebrew menu."
     log = os.path.join(argv[argv.index("--out") + 1], "builder.log") if "--out" in argv else None
+    if log and not os.path.isfile(log):   # refused before the build made its folder (the kit, the toolchain)
+        log = None
     return ("The build stopped: the lines above say why. Fix that, then start the builder again: your answers are "
             "kept." + (f" The whole log is in {log}" if log else ""))

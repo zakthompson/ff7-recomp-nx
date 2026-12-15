@@ -171,8 +171,10 @@ class Conn:
 
 def parse_target(s):
     """"HOST:PORT" (the console's FTP server, as its app shows it) -> (host, port); ValueError when it is not one."""
-    host, sep, port = s.strip().rpartition(":")
-    if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
+    host, sep, port = s.rpartition(":")
+    host, port = host.strip(), port.strip()   # "192.168.1.5 : 5000" as typed: the spaces are not the address
+    if (not sep or not host or any(c.isspace() for c in host) or not port.isdigit()
+            or not 0 < int(port) < 65536):
         raise ValueError(f"{s!r} is not HOST:PORT")
     return host, int(port)
 
