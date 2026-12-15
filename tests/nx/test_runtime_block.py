@@ -1,0 +1,254 @@
+"""tools/nx/make_runtime_block.py: the kit's runtime block (the `ld -r` of everything the game NRO links but the game),
+its final link arguments, its linker script and module name object; and tools/nx/guest_undefs.py.
+
+The argv transforms run on a recorded fixture, data/collect2_line.txt: the collect2 line `aarch64-none-elf-g++ -###`
+printed for build/nx-kit's ff7-recomp-nx.elf link (v2.0.10-306-ga09cea9), with the machine's paths replaced by <dkp>
+(devkitPro), <build> (build/nx-kit), <root> (the repo) and <tmp>. data/libounce_switch.ld is libounce's switch.ld;
+data/nx_module_name.hex is the .nx-module-name section devkitPro ld's --nx-module-name wrote into a reference ELF
+named ff7-recomp-nx.elf.
+"""
+import importlib.util
+import os
+import stat
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "tools", "nx", name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+mrb = _load("make_runtime_block")
+gu = _load("guest_undefs")
+from ff7nx.elf import read_elf  # noqa: E402  (make_runtime_block put <root>/builder on sys.path)
+
+DKP = "/opt/devkitpro"
+GROOT = "/home/dev/ff7-recomp-nx"
+LD = DKP + "/devkitA64/bin/aarch64-none-elf-ld"
+WRAPS = ["exit", "_exit", "abort", "threadCreate", "threadClose", "pthread_create"]
+REQUIRES = ["main", "ff7l_text_input_root", "ff7_dsound_suspend", "ff7r_ffnx_audio_suspend", "ff7_current_mode"]
+UNDEFS = ["_start", "memset", "memmove", "g_eax", "recomp_lookup", "ff7_run_callsite"]
+
+
+def fixture_text():
+    with open(os.path.join(DATA, "collect2_line.txt"), encoding="utf-8") as f:
+        text = f.read()
+    for k, v in (("<dkp>", DKP), ("<build>", GROOT + "/build/nx-kit"), ("<root>", GROOT), ("<tmp>", "/tmp")):
+        text = text.replace(k, v)
+    return text
+
+
+@pytest.fixture
+def ld_argv():
+    return [LD] + mrb.collect2_argv(fixture_text())
+
+
+@pytest.fixture
+def rel(ld_argv):
+    return mrb.relocatable_argv(ld_argv, UNDEFS, "/out/runtime.o", "/out/runtime.map")
+
+
+def _inputs(argv):
+    """The input files and libraries, in order (an option's separate value is skipped)."""
+    out, skip = [], False
+    for a in argv[1:]:
+        if skip:
+            skip = False
+        elif a in ("-o", "-u", "-T", "-z", "-plugin"):
+            skip = True
+        elif a.startswith("-l") or not a.startswith("-"):
+            out.append(a)
+    return out
+
+
+# ---- the -r step ----
+
+def test_collect2_argv_reads_the_driver_line(ld_argv):
+    assert ld_argv[1] == "-plugin"
+    assert ld_argv[-1].endswith("/pic/crtn.o")
+    assert "--wrap=exit" in ld_argv and "-Map=" + GROOT + "/build/nx-kit/ff7-recomp-nx.map" in ld_argv
+
+
+def test_relocatable_keeps_wraps_and_requires(ld_argv, rel):
+    assert rel[0] == LD
+    assert "-r" in rel and "--unique=*" in rel and "--allow-multiple-definition" in rel
+    assert [a for a in rel if a.startswith("--wrap=")] == ["--wrap=" + w for w in WRAPS]
+    assert [a for a in rel if a.startswith("--require-defined=")] == ["--require-defined=" + r for r in REQUIRES]
+    assert [a for a in rel if a.startswith(("--wrap=", "--require-defined="))] == \
+        [a for a in ld_argv if a.startswith(("--wrap=", "--require-defined="))]
+
+
+def test_relocatable_drops_final_only(rel):
+    for a in ("-pie", "--gc-sections", "-T", "-z", "--nx-module-name", "--no-dynamic-linker", "-plugin"):
+        assert a not in rel, a
+    for p in ("--build-id", "--spare-dynamic-tags", "-plugin-opt"):
+        assert not [a for a in rel if a.startswith(p)], p
+
+
+def test_relocatable_output_map_and_debug(rel):
+    assert rel[rel.index("-o") + 1] == "/out/runtime.o"
+    assert [a for a in rel if a.startswith("-Map=")] == ["-Map=/out/runtime.map"]
+    assert "--strip-debug" in rel   # the kit has always shipped its runtime without debug info
+
+
+def test_relocatable_adds_one_u_per_undef(rel):
+    us = [rel[i + 1] for i, a in enumerate(rel) if a == "-u"]
+    assert us == UNDEFS
+    first_input = rel.index(_inputs(rel)[0])
+    assert max(i for i, a in enumerate(rel) if a == "-u") < first_input
+
+
+def test_relocatable_keeps_input_order(ld_argv, rel):
+    assert _inputs(rel) == _inputs(ld_argv)
+    ins = _inputs(rel)
+    assert ins[0].endswith("/pic/crti.o") and ins[1].endswith("/pic/crtbegin.o")
+    assert ins[-2].endswith("/pic/crtend.o") and ins[-1].endswith("/pic/crtn.o")
+    assert ins.index("-lpthread") < ins.index("CMakeFiles/nx_game_main.dir/nx_main.o") < ins.index("libff7_core.a")
+    assert ins.index("-lvulkan") < ins.index("-lstdc++") < ins.index("-lc")
+    # the groups stay where they were
+    assert [a for a in rel if a in ("--start-group", "--end-group")] == ["--start-group", "--end-group"] * 2
+
+
+def test_relocatable_refuses_an_unknown_option(ld_argv):
+    with pytest.raises(mrb.KitError, match="--frobnicate"):
+        mrb.relocatable_argv(ld_argv[:5] + ["--frobnicate"] + ld_argv[5:], UNDEFS, "/o.o", "/o.map")
+
+
+def test_wrapped_names(ld_argv):
+    assert mrb.wrapped_names(ld_argv) == WRAPS
+
+
+# ---- the final link ----
+
+def test_final_args_has_no_wrap(ld_argv):
+    assert not [a for a in mrb.final_args(ld_argv) if "wrap" in a]
+
+
+def test_final_args_shape(ld_argv):
+    fa = mrb.final_args(ld_argv)
+    want = (["-T", "@KIT@/link/switch.ld", "-pie", "--no-dynamic-linker", "--gc-sections", "-z", "text", "-z", "now",
+             "-z", "nodynamic-undefined-weak", "-z", "pack-relative-relocs", "--build-id=sha1"]
+            + ["--undefined=" + r for r in REQUIRES]   # lld has no --require-defined
+            + ["--allow-multiple-definition", "-Map=@OUT@.map", "-o", "@OUT@.elf", "@KIT@/link/module_name.o",
+               "@KIT@/link/runtime.o", "@GUEST_RSP@"])
+    pos = 0
+    for w in want:   # each in order (the -z values right after their -z)
+        pos = fa.index(w, pos) + 1
+    assert fa[-3:] == ["@KIT@/link/module_name.o", "@KIT@/link/runtime.o", "@GUEST_RSP@"]
+    for gone in ("--spare-dynamic-tags=0", "--nx-module-name", "-lc", "-plugin", "--start-group"):
+        assert gone not in fa
+    assert not [a for a in fa if a.startswith("--require-defined")]
+    assert not [a for a in fa if a.startswith(("-L", "-u", "--sysroot", "-plugin-opt"))]
+
+
+def test_final_args_no_absolute_paths(ld_argv):
+    fa = mrb.final_args(ld_argv)
+    assert not [a for a in fa if "/" in a and not a.startswith(("@KIT@/", "@OUT@", "-Map=@OUT@"))], fa
+    assert {t for a in fa for t in ("@KIT@", "@OUT@", "@GUEST_RSP@", "@DEVKITPRO@", "@GEN@") if t in a} == \
+        {"@KIT@", "@OUT@", "@GUEST_RSP@"}
+
+
+# ---- the linker script ----
+
+def test_linker_script_lld_compatible(tmp_path):
+    src = os.path.join(DATA, "libounce_switch.ld")
+    dst = str(tmp_path / "switch.ld")
+    mrb.derive_linker_script(src, dst)
+    with open(src, encoding="utf-8") as f:
+        orig = f.read()
+    with open(dst, encoding="utf-8") as f:
+        got = f.read()
+    expect = orig
+    for old, new, why in mrb.SCRIPT_CHANGES:
+        assert expect.count(old) == 1, old
+        expect = expect.replace(old, new)
+        assert why and why in got   # each change is explained in the derived file
+    assert got.endswith(expect)
+    head = got[:len(got) - len(expect)]
+    assert head.startswith("/*") and head.rstrip().endswith("*/")   # the rest is one leading comment
+
+
+def test_linker_script_refuses_a_changed_source(tmp_path):
+    src = tmp_path / "switch.ld"
+    src.write_text("SECTIONS { }\n")
+    if not mrb.SCRIPT_CHANGES:
+        pytest.skip("no change to look for")
+    with pytest.raises(mrb.KitError, match="libounce"):
+        mrb.derive_linker_script(str(src), str(tmp_path / "out.ld"))
+
+
+# ---- the module name ----
+
+def _ref_section():
+    with open(os.path.join(DATA, "nx_module_name.hex"), encoding="ascii") as f:
+        return bytes.fromhex(f.read().strip())
+
+
+def test_module_name_bytes():
+    assert mrb.module_name_bytes("ff7-recomp-nx") == _ref_section()
+
+
+AS = os.path.join(os.environ.get("DEVKITPRO", DKP), "devkitA64", "bin", "aarch64-none-elf-as")
+
+
+@pytest.mark.skipif(not os.path.isfile(AS), reason="devkitA64's as is not installed")
+def test_module_name_object_matches_reference(tmp_path):
+    out = str(tmp_path / "module_name.o")
+    mrb.module_name_object("ff7-recomp-nx", out, AS)
+    elf = read_elf(out)
+    sec = elf.section(".nx-module-name")
+    assert sec is not None and elf.data(sec) == _ref_section()
+    assert sec.align == 16 and sec.flags & 2   # SHF_ALLOC, aligned as ld's own section
+    assert not [s for s in elf.symbols() if s.shndx == 0 and s.name]   # it references nothing
+
+
+REF_ELF = os.environ.get("FF7NX_REF_ELF", "")   # a game ELF linked by today's GCC link (<store>/spike/out-clang/...)
+
+
+@pytest.mark.skipif(not os.path.isfile(REF_ELF), reason="needs FF7NX_REF_ELF (a game ELF from today's GCC link)")
+def test_module_name_fixture_matches_live_reference():
+    elf = read_elf(REF_ELF)
+    assert elf.data(elf.section(".nx-module-name")) == _ref_section()
+
+
+# ---- the driver ----
+
+def test_driver_ld_argv_runs_the_driver_without_the_guest_rsp(tmp_path):
+    seen = tmp_path / "argv.txt"
+    fake = tmp_path / "aarch64-none-elf-g++"
+    with open(os.path.join(DATA, "collect2_line.txt"), encoding="utf-8") as f:
+        line = f.read()
+    fake.write_text(f"#!{sys.executable}\nimport sys\nopen({str(seen)!r}, 'w').write('\\n'.join(sys.argv[1:]))\n"
+                    f"sys.stderr.write('Using built-in specs.\\n ' + {line!r})\n")
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    argv = mrb.driver_ld_argv([str(fake), "-fPIE", "@/w/guest.rsp", "@GUEST_RSP@", "-o", "x.elf"], dict(os.environ))
+    assert argv[0] == str(tmp_path / "aarch64-none-elf-ld")
+    assert argv[1:] == mrb.collect2_argv(line)
+    assert seen.read_text().split("\n") == ["-fPIE", "-o", "x.elf", "-###"]
+    with pytest.raises(mrb.KitError, match="other.rsp"):
+        mrb.driver_ld_argv([str(fake), "@other.rsp", "-o", "x.elf"], dict(os.environ))
+
+
+# ---- guest_undefs ----
+
+def test_guest_undefs_parse_nm():
+    text = "a.o:\nmemset U\ng_eax U\nweakfn w\nsub_00401000 T 0 10\n\nb.o:\ng_eax D 0 4\ng_flag_a V 0 1\n"
+    assert gu.parse_nm(text) == ({"memset", "g_eax"}, {"sub_00401000", "g_eax", "g_flag_a"})
+
+
+def test_guest_undefs_list_is_names_only_and_unwrapped():
+    with open(os.path.join(ROOT, "tools", "nx", "guest_undefs.txt"), encoding="ascii") as f:
+        names = f.read().split("\n")
+    assert names[-1] == ""
+    names = names[:-1]
+    assert names == sorted(set(names)) and len(names) == 44
+    assert not set(names) & set(WRAPS)
+    assert all(n.replace("_", "").isalnum() for n in names)
+    assert {"memset", "memmove", "sin", "g_eax", "recomp_lookup", "ff7_run_callsite"} <= set(names)
