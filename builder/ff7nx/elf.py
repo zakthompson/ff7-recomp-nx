@@ -3,6 +3,9 @@ GNU build id and the sha256 of .text. It reads both linked images (the game ELF 
 objects (ET_REL: Symbols there include the undefined ones, shndx 0), which is all the kit tools and the link checks
 need, so the builder needs no objcopy or readelf from devkitPro.
 
+Objects with more than 0xff00 sections (ELF extended numbering: e_shnum 0, e_shstrndx 0xffff, SHT_SYMTAB_SHNDX) are
+read in full.
+
 Standard library only. Anything that is not a well-formed ELF64 AArch64 file, or whose tables point outside the file,
 raises ElfError.
 """
@@ -15,8 +18,12 @@ ELFDATA2LSB = 1
 EM_AARCH64 = 183
 
 SHT_SYMTAB = 2
+SHT_STRTAB = 3
 SHT_NOTE = 7
 SHT_NOBITS = 8
+SHT_SYMTAB_SHNDX = 18
+
+SHN_XINDEX = 0xFFFF   # e_shstrndx / st_shndx: the real value is in section 0's sh_link / the SYMTAB_SHNDX table
 
 NT_GNU_BUILD_ID = 3
 
@@ -89,16 +96,26 @@ class Elf:
 
     def symbols(self) -> list:
         """The .symtab entries (without the null symbol at index 0), in table order."""
-        tab = next((s for s in self.sections if s.type == SHT_SYMTAB), None)
-        if tab is None:
+        tab_idx = next((i for i, s in enumerate(self.sections) if s.type == SHT_SYMTAB), None)
+        if tab_idx is None:
             return []
-        if tab.link >= len(self.sections):
-            raise ElfError(f"{self.path}: .symtab links to a missing string table")
+        tab = self.sections[tab_idx]
+        if tab.link >= len(self.sections) or self.sections[tab.link].type != SHT_STRTAB:
+            raise ElfError(f"{self.path}: .symtab does not link to a string table")
         strs = self.data(self.sections[tab.link])
         body = self.data(tab)
+        xndx = None
+        for s in self.sections:
+            if s.type == SHT_SYMTAB_SHNDX and s.link == tab_idx:
+                xndx = self.data(s)
+                break
         out = []
-        for off in range(_SYM.size, len(body) - _SYM.size + 1, _SYM.size):
-            name, info, _other, shndx, value, size = _SYM.unpack_from(body, off)
+        for n in range(1, len(body) // _SYM.size):
+            name, info, _other, shndx, value, size = _SYM.unpack_from(body, n * _SYM.size)
+            if shndx == SHN_XINDEX:
+                if xndx is None or (n + 1) * 4 > len(xndx):
+                    raise ElfError(f"{self.path}: a symbol needs an extended section index but there is no table for it")
+                shndx = struct.unpack_from("<I", xndx, n * 4)[0]
             out.append(Symbol(_cstr(strs, name, self.path), value, size, info >> 4, info & 0xF, shndx))
         return out
 
@@ -159,10 +176,19 @@ def read_elf(path: str) -> Elf:
             raw, phoff + i * phentsize)
         elf.segments.append(Segment(p_type, p_flags, p_offset, p_vaddr, p_filesz, p_memsz, p_align))
 
+    if shoff == 0:
+        shnum = 0   # no section header table (the counts are then meaningless)
+    elif shnum == 0:   # extended numbering: the count is section 0's sh_size
+        _table(raw, shoff, 1, shentsize, _SHDR.size, "section header", path)
+        shnum = _SHDR.unpack_from(raw, shoff)[5]
+        if shnum >= 1 << 32 or shnum * _SHDR.size > len(raw):
+            raise ElfError(f"{path}: the extended section count is larger than the file")
     _table(raw, shoff, shnum, shentsize, _SHDR.size, "section header", path)
     heads = [_SHDR.unpack_from(raw, shoff + i * shentsize) for i in range(shnum)]
+    if heads and shstrndx == SHN_XINDEX:   # extended numbering: the index is section 0's sh_link
+        shstrndx = heads[0][6]
     names = b""
-    if heads:
+    if heads and shstrndx != 0:   # 0: no name table, every name is empty
         if shstrndx >= len(heads):
             raise ElfError(f"{path}: the section name table index is out of range")
         _, st, _, _, so, ssz, *_ = heads[shstrndx]
@@ -173,7 +199,7 @@ def read_elf(path: str) -> Elf:
     for name, st, flags, addr, off, size, link, info, align, entsize in heads:
         if st != SHT_NOBITS and st != 0 and off + size > len(raw):
             raise ElfError(f"{path}: a section's data lies outside the file")
-        elf.sections.append(Section(_cstr(names, name, path), st, flags, addr, off, size, align, link, info, entsize))
+        elf.sections.append(Section(_cstr(names, name, path) if shstrndx else "", st, flags, addr, off, size, align, link, info, entsize))
     return elf
 
 
