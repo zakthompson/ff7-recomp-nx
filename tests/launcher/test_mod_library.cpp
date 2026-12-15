@@ -452,3 +452,21 @@ TEST(test_mods_tab_unknown_file_no_crash) {
     CHECK_EQ(lib.title_of("gone.iro"), std::string("gone.iro"));
     CHECK_EQ(lib.title_of("A.IRO"), std::string("Alpha Pack"));
 }
+
+// U4 (Task 15 Minor 9): a long profile name is cut to 40 characters (the Java's String.length: UTF-16 units) on a
+// character's boundary, never inside a UTF-8 sequence (the cut name is a file name and a row's text)
+TEST(test_profile_name_truncates_on_utf8_boundary) {
+    const std::string e_acute = "\xC3\xA9";        // é: 2 bytes, 1 unit
+    const std::string emoji = "\xF0\x9F\x8E\xAE";  // 🎮: 4 bytes, 2 units (a surrogate pair in Java)
+    std::string typed = "a";
+    for (int i = 0; i < 45; i++) typed += e_acute;
+    std::string want = "a";
+    for (int i = 0; i < 39; i++) want += e_acute;
+    CHECK_EQ(ModLibrary::tidy_profile_name(typed), want);   // 40 characters, 79 bytes
+    CHECK_EQ(ModLibrary::tidy_profile_name(std::string(39, 'b') + emoji), std::string(39, 'b'));   // the pair is not split
+    CHECK_EQ(ModLibrary::tidy_profile_name(std::string(38, 'b') + emoji + "c"), std::string(38, 'b') + emoji);
+    CHECK_EQ(ModLibrary::tidy_profile_name(std::string(39, 'x') + " " + e_acute), std::string(39, 'x'));   // trimmed after the cut
+    CHECK_EQ(ModLibrary::tidy_profile_name("  My \t  " + e_acute + "quipe \n "), "My " + e_acute + "quipe");
+    CHECK_EQ(ModLibrary::tidy_profile_name(std::string(40, 'z') + "tail"), std::string(40, 'z'));
+    CHECK_EQ(ModLibrary::tidy_profile_name(" \t "), std::string());
+}

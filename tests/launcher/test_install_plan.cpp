@@ -165,3 +165,75 @@ TEST(install_warnings_never_from_a_cold_cache) {
         CHECK(warn[0].serious);
     }
 }
+
+// U2 (Task 15 Minor 6): the toast after an Install counts the mods the queue took, not those already waiting or running
+// there (an Install pressed again while its confirm was open, or a requirement queued since the batch was made)
+TEST(test_enqueue_toast_counts_added_only) {
+    World w({mod("a"), mod("b"), mod("c")});
+    std::atomic<bool> started{false};
+    DownloadQueue q(w.p, w.cat,
+                    [&](const std::string &, const std::string &, const std::vector<std::string> &, long long, Transfer &t) {
+                        started = true;
+                        while (!t.cancel) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                        ModDownloader::Result r;
+                        r.error = t.pausing ? ModDownloader::PAUSED : ModDownloader::CANCELLED;
+                        return r;
+                    },
+                    [](const CatalogMod &, const std::string &, bool) {});
+    CHECK_EQ(enqueue(w.cat, q, {"a"}), 1);   // a runs (the fake holds it), then b waits
+    for (int i = 0; i < 1500 && !started; i++) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(started);
+    CHECK_EQ(enqueue(w.cat, q, {"b"}), 1);
+    CHECK_EQ(enqueue(w.cat, q, {"a", "b", "c", "gone"}), 1);   // only c is new; "gone" is in no catalog
+    CHECK_EQ(q.snapshot().size(), (size_t)3);
+    CHECK_EQ(enqueue(w.cat, q, {"a", "b"}), 0);
+    CHECK_EQ(enqueue_toast(0), std::string());
+    CHECK_EQ(enqueue_toast(1), std::string("Added to Downloads"));
+    CHECK_EQ(enqueue_toast(2), std::string("2 mods added to Downloads"));
+    q.shutdown();
+}
+
+// U3 (Task 15 minor): a mod page whose conflict check has no answer (an installed mod's info not cached) shows
+// "Checking…" while its warm-up is to come or runs; once that ended with a mod still not cached (its file changed while it
+// was read), it says the conflicts could not be checked, not "Checking…" for as long as the page is open
+TEST(test_mod_page_conflict_check_finishes_when_uncached) {
+    World w({mod("c1")});
+    std::string e;
+    make_dirs(w.p.mods() + "/forbidder");
+    CHECK(write_atomic(w.p.mods() + "/forbidder/mod.xml",
+                       "<ModInfo><ID>h1</ID><Name>H</Name><Compatibility><Forbid ModID=\"c1\">why</Forbid></Compatibility>"
+                       "</ModInfo>", &e));
+    CHECK(write_atomic(w.p.mods() + "/profile.xml", "<Profile>\n  <Mod Path=\"forbidder\" Enabled=\"true\"/>\n</Profile>\n", &e));
+    const std::vector<const CatalogMod *> batch = {w.cat.by_id("c1")};
+    std::vector<ConflictChecker::Warning> warn;
+    std::string note;
+    {
+        ModLibrary lib(w.p);
+        CHECK(!mod_page_conflicts(w.cat, lib, batch, PageWarm::NotAsked, &warn, &note));
+        CHECK_EQ(note, std::string("Checking your installed mods for conflicts\xE2\x80\xA6"));
+    }
+    {
+        ModLibrary lib(w.p);
+        CHECK(!mod_page_conflicts(w.cat, lib, batch, PageWarm::Running, &warn, &note));
+        CHECK_EQ(note, std::string("Checking your installed mods for conflicts\xE2\x80\xA6"));
+    }
+    ModLibrary warmer(w.p);
+    warmer.warm();
+    // the mod's file changed after the warm-up read it: its stamp no longer matches, so it is not cached again
+    CHECK(write_atomic(w.p.mods() + "/forbidder/mod.xml",
+                       "<ModInfo><ID>h1</ID><Name>H2</Name><Compatibility><Forbid ModID=\"c1\">why not</Forbid>"
+                       "</Compatibility></ModInfo>", &e));
+    {
+        ModLibrary lib(w.p);
+        CHECK(!mod_page_conflicts(w.cat, lib, batch, PageWarm::Ended, &warn, &note));
+        CHECK_EQ(note, std::string("Conflicts could not be checked for this mod"));
+        CHECK(warn.empty());
+    }
+    warmer.warm();   // read again (a later page's warm-up): the warnings, and no note
+    {
+        ModLibrary lib(w.p);
+        CHECK(mod_page_conflicts(w.cat, lib, batch, PageWarm::Ended, &warn, &note));
+        CHECK(note.empty());
+        CHECK_EQ(warn.size(), (size_t)1);
+    }
+}

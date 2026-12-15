@@ -21,7 +21,7 @@ const std::vector<SettingsRow> &settings_rows();
 const SettingsRow *settings_row(const std::string &key);   // null when no row has that key
 
 // What a row shows, as a string: a toggle "true"/"false" (crt_curvature and crt_vignette derived while unset: play.hpp),
-// a choice its stored value (an unset FfnxOptions row gives its default: "-1", Default, or the switch's). The int, bool and string settings
+// a choice its stored value (aspect and speed10 as Play reads them: Play::aspect, Play::speed10) (an unset FfnxOptions row gives its default: "-1", Default, or the switch's). The int, bool and string settings
 // (settings.hpp's kinds) and the "ffnx.<key>" strings (FfnxOptions.java) are each read their own way.
 std::string settings_value(const LauncherSettings &s, const SettingsRow &row);
 // The index of the row's current value in its choices (0 when none matches: the Java's RadioGroup shows none; the

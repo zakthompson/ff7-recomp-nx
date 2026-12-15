@@ -50,16 +50,10 @@ brls::Box *warning_list(std::vector<ConflictChecker::Warning> warn, const std::s
     return col;
 }
 
-void enqueue(const std::vector<std::string> &ids) {   // :1630-1638
-    Core &c = core();
-    int added = 0;
-    for (const std::string &id : ids) {
-        const CatalogMod *m = c.catalog.by_id(id);
-        if (!m) continue;
-        c.queue->add({m}, c.catalog.installed_of(*m) != nullptr);
-        added++;
-    }
-    if (added > 0) toast(added == 1 ? "Added to Downloads" : std::to_string(added) + " mods added to Downloads");
+void enqueue(const std::vector<std::string> &ids) {   // :1630-1638 (install_plan's enqueue)
+    // U2: the toast counts the mods the queue took, not those already waiting or running there
+    const std::string said = enqueue_toast(ff7l::enqueue(core().catalog, *core().queue, ids));
+    if (!said.empty()) toast(said);
 }
 
 class ModPage : public LifeBox {
@@ -74,7 +68,11 @@ public:
         listen_ = listen([this](Change ch) {
             if (ch == Change::Catalog && !busy().catalog) rebuild_later();   // the refresh is applied: new pointers
             if (ch == Change::Queue) refresh_action();
-            if (ch == Change::Library) rebuild_later();
+            if (ch == Change::Library) {   // a mod installed, removed or trimmed: a new file to read, so one warm-up more
+                if (warm_ == PageWarm::Ended) warm_ = PageWarm::NotAsked;
+                if (warm_ == PageWarm::Running) library_changed_ = true;   // the running one may have missed it
+                rebuild_later();
+            }
         });
     }
     ~ModPage() override { unlisten(listen_); }
@@ -86,7 +84,8 @@ private:
     brls::DetailCell *action_ = nullptr;
     std::string action_key_;
     bool rebuild_pending_ = false;
-    bool warm_asked_ = false;   // build() asked warm_mods for the conflict warnings (once per page)
+    PageWarm warm_ = PageWarm::NotAsked;   // the warm-up build() asks for the conflict warnings (U3)
+    bool library_changed_ = false;         // Change::Library while that warm-up ran: it ends as NotAsked (one more)
 
     void rebuild_later() {   // never from a view's own callback: the cells are freed by the rebuild
         if (rebuild_pending_) return;
@@ -161,17 +160,22 @@ private:
             ModLibrary lib(c.paths);
             set_language(lib);
             std::vector<ConflictChecker::Warning> warn;
-            if (install_warnings(c.catalog, lib, batch, &warn)) {
+            std::string note;
+            if (mod_page_conflicts(c.catalog, lib, batch, warm_, &warn, &note)) {
                 for (const ConflictChecker::Warning &w : warn)
                     body_->addView(color_line((w.serious ? "Warning: " : "Possible conflict: ") + w.text, w.serious ? warn_color() : note_color(), 16));
             } else {   // an installed mod's info is not read yet (the cache is in memory only): read, then shown again
-                body_->addView(text_line("Checking your installed mods for conflicts\xE2\x80\xA6", true, 16));
-                if (!warm_asked_) {   // once per page: a mod whose file keeps changing cannot loop it
-                    warm_asked_ = true;
+                // U3: "Checking…" until the warm-up ends; a mod still not cached then says its conflicts were not checked
+                body_->addView(text_line(note, true, 16));
+                if (warm_ == PageWarm::NotAsked) {   // once per page and library change: a file that keeps changing cannot loop it
+                    warm_ = PageWarm::Running;
                     std::weak_ptr<bool> tok = life().token();
                     warm_mods([this, tok]() {
                         auto a = tok.lock();
-                        if (a && *a) rebuild_later();
+                        if (!a || !*a) return;
+                        warm_ = library_changed_ ? PageWarm::NotAsked : PageWarm::Ended;
+                        library_changed_ = false;
+                        rebuild_later();
                     });
                 }
             }

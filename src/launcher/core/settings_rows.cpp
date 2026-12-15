@@ -168,6 +168,10 @@ const SettingsRow *settings_row(const std::string &key) {
 std::string settings_value(const LauncherSettings &s, const SettingsRow &row) {
     if (!std::strcmp(row.key, "crt_curvature")) return Play::crt_curvature(s) ? "true" : "false";
     if (!std::strcmp(row.key, "crt_vignette")) return Play::crt_vignette(s) ? "true" : "false";
+    // U1 (Task 14 Minor 2): what Play uses. A stored aspect 3 is played as 2 (M4b-R10), and a speed10 that is not one of
+    // the four falls back to the older "speed" or "turbo" (boosterSpeed10), so the page shows that, not the first choice
+    if (!std::strcmp(row.key, "aspect")) return std::to_string(Play::aspect(s));
+    if (!std::strcmp(row.key, "speed10")) return std::to_string(Play::speed10(s));
     if (const FfnxOptions::Row *o = ffnx_row(row.key)) {   // ffnxRow (:4173-4194): unset is the row's default
         const std::string v = s.has(row.key) ? s.get_string(row.key) : "";
         return v.empty() ? o->def : v;

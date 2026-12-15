@@ -11,6 +11,8 @@ namespace ff7l {
 
 // What a save job asked for while another runs is told (app.hpp's save_job; play_wait_reason)
 constexpr const char *SAVES_BUSY = "Not now: the save files are being changed.";
+// U5: the Play row's mark while a Play waits for the menu sounds' load (Busy::play_row)
+constexpr const char *PLAY_WAITS_ROW = "One moment\xE2\x80\xA6";
 
 struct Busy {
     bool catalog = false;       // refresh_catalogs: Settings' catalog add and remove wait (subscriptions.json, subs)
@@ -22,13 +24,15 @@ struct Busy {
                                 // reading_mods too, that also unpacks the mods' sounds into cache/modfiles
     bool play_writing = false;  // Play's engine files are being written (app.cpp write_and_commit): its cache refresh
                                 // deletes in cache/modfiles
+    bool play_waits = false;    // U5: a Play pressed during the bank's load waits for it to end (app.cpp play)
     bool saves = false;         // a save job on the pool (the Save states page: the list's swap recovery, a move, a delete,
                                 // an import): one at a time, as they pick and rename files in game/save and savestates/
 
     // The bank's load reads the mods (it waits while a trim writes) and writes in cache/modfiles (it waits for the mod
     // cache clear, which empties that folder, and the clear waits for it; and for Play's write, whose cache refresh
-    // deletes there: Task 16 fix round 1)
-    bool sfx_load_may_start() const { return reading_may_start() && !cache_clear && !play_writing; }
+    // deletes there: Task 16 fix round 1). U5: nor while a Play waits for a load to end (one straight after would make it
+    // wait again); Play's write then holds it, and it starts once Play has gone back.
+    bool sfx_load_may_start() const { return reading_may_start() && !cache_clear && !play_writing && !play_waits; }
     bool cache_clear_may_start() const { return cache_clear_wait_reason() == nullptr; }
     // Why Settings' mod cache clear must not start now (nullptr: it may): the bank's load unpacks into cache/modfiles,
     // and Play's engine-file write runs its cache refresh in the same folders (L4). Its row shows the reason.
@@ -47,6 +51,17 @@ struct Busy {
         if (saves) return SAVES_BUSY;
         return nullptr;
     }
+    // U5 (Task 16 Minor 1): what Play's click does now. Refused: play_wait_reason() says why. WaitForSounds: the bank's
+    // load runs (a start's first, short): Play waits for it, its row shows PLAY_WAITS_ROW, and it goes on once the load
+    // ends; it is never refused for it. Go: on to the missing-file check, the gate and the write.
+    enum class PlayNow { Go, WaitForSounds, Refused };
+    PlayNow play_now() const {
+        if (play_wait_reason()) return PlayNow::Refused;
+        if (sfx_loading) return PlayNow::WaitForSounds;
+        return PlayNow::Go;
+    }
+    // The Play row's mark for the wait: PLAY_WAITS_ROW while a Play waits, else ""
+    const char *play_row() const { return play_waits ? PLAY_WAITS_ROW : ""; }
 
     // The Mod Trimmer's dry run (run_trim with run = false) only reads the mod, as the readers do: it overlaps them (the
     // options dialog's own save starts a conflict check just before it) and waits only for another trim.

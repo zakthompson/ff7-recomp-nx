@@ -62,4 +62,27 @@ bool install_warnings(const ModCatalog &cat, ModLibrary &lib, const std::vector<
     return true;
 }
 
+int enqueue(ModCatalog &cat, DownloadQueue &q, const std::vector<std::string> &ids) {   // :1630-1638
+    int added = 0;
+    for (const std::string &id : ids) {
+        const CatalogMod *m = cat.by_id(id);
+        if (!m) continue;
+        added += q.add({m}, cat.installed_of(*m) != nullptr);   // U2: 0 when it already waits or runs there
+    }
+    return added;
+}
+
+std::string enqueue_toast(int added) {
+    if (added <= 0) return std::string();
+    return added == 1 ? "Added to Downloads" : std::to_string(added) + " mods added to Downloads";
+}
+
+bool mod_page_conflicts(const ModCatalog &cat, ModLibrary &lib, const std::vector<const CatalogMod *> &batch,
+                        PageWarm warm, std::vector<ConflictChecker::Warning> *out, std::string *note) {
+    note->clear();
+    if (install_warnings(cat, lib, batch, out)) return true;
+    *note = warm == PageWarm::Ended ? CONFLICTS_UNCHECKED : CONFLICTS_CHECKING;
+    return false;
+}
+
 }  // namespace ff7l

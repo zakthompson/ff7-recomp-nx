@@ -354,3 +354,30 @@ TEST(settings_value_and_set) {
     CHECK_EQ(back.get_int("fps"), 5);
     CHECK_EQ(back.get_string("ffnx.mdef_fix"), "false");
 }
+
+// U1 (Task 14 Minor 2): Settings shows the value Play uses. A stored aspect 3 (the Java's fourth row, M4b-R10) is played
+// as 2, so the page shows 16:9; a speed10 that is not one of the four falls back to the older "speed" int or "turbo"
+// switch (Play::speed10), so the page shows that speed, not the first choice
+TEST(test_settings_shows_stored_aspect_and_legacy_speed) {
+    TempDir td;
+    Paths p{td.path()};
+    LauncherSettings s(p.config("launcher.json"));
+    const SettingsRow &aspect = *settings_row("aspect");
+    s.set_int("aspect", 3);
+    CHECK_EQ(settings_value(s, aspect), std::to_string(Play::aspect(s)));
+    CHECK_EQ(settings_value(s, aspect), "2");
+    CHECK_EQ(std::string(labels(aspect)[settings_choice_index(s, aspect)]), std::string("16:9 widescreen"));
+    s.set_int("aspect", 1);
+    CHECK_EQ(settings_value(s, aspect), "1");
+    const SettingsRow &speed = *settings_row("speed10");
+    s.set_int("speed10", 7);   // not one of the four
+    s.set_bool("turbo", true);
+    CHECK_EQ(settings_value(s, speed), std::to_string(Play::speed10(s)));
+    CHECK_EQ(settings_value(s, speed), "20");
+    CHECK_EQ(std::string(labels(speed)[settings_choice_index(s, speed)]), std::string("2\xC3\x97 speed"));
+    s.set_int("speed", 3);   // the older int wins over the switch
+    CHECK_EQ(settings_value(s, speed), "30");
+    CHECK_EQ(settings_choice_index(s, speed), 3);
+    s.set_int("speed10", 15);   // one of the four: as stored
+    CHECK_EQ(settings_value(s, speed), "15");
+}

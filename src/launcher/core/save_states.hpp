@@ -19,6 +19,13 @@ struct SaveSlot {
 class SaveStates {
 public:
     static constexpr int SLOTS = 10;   // SaveStates.java:19
+    // The Save states page's line on the in-game buttons (LauncherActivity.java:3304-3305), with the Switch's (final review
+    // M5, U6, a stated departure): the Java names Android's Select+L1, Select+R1 and Select+Left / Right; on the Switch
+    // they are Minus (−, the glyph the Mods page shows for it) with L, R and the D-pad (nx_platform.c's
+    // save-state shortcuts; quickmenu.cpp's "Minus+L / Minus+R")
+    static constexpr const char *IN_GAME_HELP =
+        "In game: \xE2\x88\x92+L saves to the current slot, \xE2\x88\x92+R loads it, \xE2\x88\x92+Left / Right picks another "
+        "slot. \"Play from here\" starts the game at that moment.";
     explicit SaveStates(const Paths &p);
     std::string file(int n) const;     // slot%02d.ff7s
     SaveSlot read(int n) const;        // ss_header v3, 216 bytes (SaveStates.java:37-60)

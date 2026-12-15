@@ -117,7 +117,8 @@ void DownloadQueue::restore() {   // :110-142
     }
 }
 
-void DownloadQueue::add(const std::vector<const CatalogMod *> &mods, bool update) {   // :169-173
+int DownloadQueue::add(const std::vector<const CatalogMod *> &mods, bool update) {   // :169-173
+    int count = 0;
     for (const CatalogMod *m : mods) {
         if (!m) continue;
         bool added;
@@ -126,8 +127,12 @@ void DownloadQueue::add(const std::vector<const CatalogMod *> &mods, bool update
             added = queue_locked(*m, update);
             if (added && paused_) resume_locked();   // the player asked for a download
         }
-        if (added) changed(false);
+        if (added) {
+            count++;
+            changed(false);
+        }
     }
+    return count;
 }
 
 bool DownloadQueue::queue_locked(const CatalogMod &m, bool update) {   // :175-186

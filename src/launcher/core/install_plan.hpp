@@ -33,4 +33,21 @@ std::string link_kind_message(const CatalogMod &m);
 bool install_warnings(const ModCatalog &cat, ModLibrary &lib, const std::vector<const CatalogMod *> &batch,
                       std::vector<ConflictChecker::Warning> *out);
 
+// enqueue (:1630-1638; mod_page.cpp): each id the catalog still lists goes in the queue, as an update when it is
+// installed. Returns how many the queue took (U2: not one that already waits or runs there, DownloadQueue::add).
+int enqueue(ModCatalog &cat, DownloadQueue &q, const std::vector<std::string> &ids);
+// The toast after enqueue: "Added to Downloads", "<n> mods added to Downloads", or "" when none was added
+std::string enqueue_toast(int added);
+
+// U3: where a mod page's warm-up stands (the one it asks for when install_warnings has no answer)
+enum class PageWarm { NotAsked, Running, Ended };
+constexpr const char *CONFLICTS_CHECKING = "Checking your installed mods for conflicts\xE2\x80\xA6";
+constexpr const char *CONFLICTS_UNCHECKED = "Conflicts could not be checked for this mod";
+// A catalog mod's page, for a mod not installed (:1535-1540): the conflicts its install would bring. True: *out holds
+// install_warnings' answer. False: an installed mod's info is not cached, and *note is the line the page shows instead:
+// CONFLICTS_CHECKING until the page's warm-up has ended, then CONFLICTS_UNCHECKED (U3: a mod still not cached then is one
+// whose file changed while it was read; the page warms once, so a file that keeps changing cannot loop it).
+bool mod_page_conflicts(const ModCatalog &cat, ModLibrary &lib, const std::vector<const CatalogMod *> &batch,
+                        PageWarm warm, std::vector<ConflictChecker::Warning> *out, std::string *note);
+
 }  // namespace ff7l

@@ -60,6 +60,10 @@ public:
     std::string active_profile() const;   // profiles/active.txt trimmed, else DEFAULT_PROFILE
     std::vector<std::string> profile_names() const;          // sorted ignoring case, the active one included
     std::string profile_file(const std::string &name) const; // :465-469
+    // profileName's text (LauncherActivity.java:3700-3705): the typed name trimmed, each run of white space one space,
+    // at most PROFILE_NAME_MAX characters. "" = no name.
+    static constexpr size_t PROFILE_NAME_MAX = 40;
+    static std::string tidy_profile_name(const std::string &typed);
     static std::vector<ProfileEntry> read_profile(const std::string &path);
     bool write_profile(const std::string &name, const std::vector<ProfileEntry> &entries, std::string *err) const;
     // Switches to another profile (the one left keeps its changes); a name with no file yet starts with every mod off.

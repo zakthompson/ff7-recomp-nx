@@ -433,6 +433,30 @@ std::string ModLibrary::profile_file(const std::string &name) const {
     return profiles_dir_ + "/" + f + ".xml";
 }
 
+std::string ModLibrary::tidy_profile_name(const std::string &typed) {
+    std::string n;
+    for (char c : jtrim(typed)) {   // trim().replaceAll("\\s+", " ")
+        const bool sp = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+        if (sp) { if (!n.empty() && n.back() != ' ') n += ' '; }
+        else n += c;
+    }
+    // U4 (Task 15 Minor 9): substring(0, 40) counts UTF-16 units, so a character is one unit and one past U+FFFF two;
+    // the cut falls between characters, never inside a UTF-8 sequence (nor a pair: a character that would pass 40 goes)
+    size_t i = 0, units = 0;
+    while (i < n.size()) {
+        const unsigned char c = (unsigned char)n[i];
+        const size_t len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+        size_t end = i + 1;   // the lead byte, then the continuation bytes that are there (a bad sequence is cut short)
+        while (end < n.size() && end < i + len && ((unsigned char)n[end] & 0xC0) == 0x80) end++;
+        const size_t u = len == 4 ? 2 : 1;
+        if (units + u > PROFILE_NAME_MAX) break;
+        units += u;
+        i = end;
+    }
+    if (i < n.size()) n = jtrim(n.substr(0, i));
+    return n;
+}
+
 std::vector<std::string> ModLibrary::profile_names() const {
     std::vector<std::string> out;
     auto has = [&](const std::string &s) {

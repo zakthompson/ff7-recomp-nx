@@ -47,13 +47,7 @@ std::string catalog_file(const std::string &mods_dir, const std::string &id) {
 
 // profileName (:3700-3714): a name for a profile, or "" (and says why). except: the profile being renamed.
 std::string profile_name(const ModLibrary &lib, const std::string &typed, const std::string &except) {
-    std::string n;
-    for (char c : jtrim(typed)) {   // trim().replaceAll("\\s+", " ")
-        const bool sp = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
-        if (sp) { if (!n.empty() && n.back() != ' ') n += ' '; }
-        else n += c;
-    }
-    if (n.size() > 40) n = jtrim(n.substr(0, 40));
+    const std::string n = ModLibrary::tidy_profile_name(typed);   // U4: cut on a character's boundary
     if (n.empty()) { message("Give the profile a name."); return ""; }
     auto base = [&](const std::string &x) {
         const std::string f = lib.profile_file(x);

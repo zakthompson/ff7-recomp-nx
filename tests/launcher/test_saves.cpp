@@ -620,3 +620,13 @@ TEST(psx_import_line) {
     CHECK_EQ(rs.size(), (size_t)1);
     CHECK_EQ(rs[0].name, std::string(""));   // a plain file: no prefix
 }
+
+// U6 (Task 16 Minor 7, final review M5): the Save states page's in-game help names the Switch's Minus (−), not Android's
+// Select. The page shows SaveStates::IN_GAME_HELP.
+TEST(test_saves_help_names_minus_not_select) {
+    const std::string help = SaveStates::IN_GAME_HELP;
+    CHECK_EQ(help, std::string("In game: \xE2\x88\x92+L saves to the current slot, \xE2\x88\x92+R loads it, \xE2\x88\x92+Left / "
+                               "Right picks another slot. \"Play from here\" starts the game at that moment."));
+    CHECK(help.find("Select") == std::string::npos);
+    CHECK(help.find("L1") == std::string::npos);
+}

@@ -12,6 +12,7 @@ namespace ff7l::ui {
 
 namespace {
 brls::Label *g_queue_label = nullptr;   // Home's queue line while Home is shown
+brls::DetailCell *g_play_cell = nullptr;   // Home's Play row while Home is shown (show_play_row)
 
 void show_queue_line() {
     if (!g_queue_label) return;
@@ -31,6 +32,8 @@ public:
         });
         col->addView(play);
         host::set_play_row(play);   // the Play gate's "one moment" mark (Q-M4b-3 Fix B)
+        g_play_cell = play;          // U5: "One moment…" while Play waits for the menu sounds' load
+        show_play_row();
 
         auto *cont = new brls::DetailCell();   // Continue: this start only, the Start setting unchanged (playFrom's way)
         cont->setText("Continue");
@@ -73,12 +76,17 @@ public:
     ~HomePage() override {
         set_queue_listener(nullptr);
         g_queue_label = nullptr;
+        g_play_cell = nullptr;
         host::set_play_row(nullptr);
     }
 };
 }  // namespace
 
 brls::View *home_tab() { return new HomePage(); }
+
+void show_play_row() {
+    if (g_play_cell) g_play_cell->setDetailText(busy().play_row());
+}
 
 // FF7L_SMOKE: what Home reads (the settings' start option, the queue's line)
 std::string home_refresh() {

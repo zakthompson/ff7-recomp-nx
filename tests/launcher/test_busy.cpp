@@ -98,3 +98,33 @@ TEST(test_clear_cache_waits_for_cache_refresh) {
     b.sfx_loading = false;
     CHECK(b.cache_clear_may_start());
 }
+
+// U5 (Task 16 Minor 1 and its later item): a Play pressed during the menu sounds' first bank load is never refused for it.
+// It waits, its row says "One moment…", and it goes on once the load ends; no other load starts while it waits (one
+// straight after would make it wait again). A real refusal still comes first.
+TEST(test_play_waits_for_menu_sounds_with_row) {
+    Busy b;
+    b.sfx_loading = true;   // the first load (start()'s follow_menu_sounds), a mod reader
+    b.reading_mods = 1;
+    CHECK(b.play_now() == Busy::PlayNow::WaitForSounds);
+    CHECK(b.play_wait_reason() == nullptr);   // never a refusal
+    CHECK_EQ(std::string(PLAY_WAITS_ROW), std::string("One moment\xE2\x80\xA6"));
+    CHECK_EQ(std::string(b.play_row()), std::string());   // nothing waits yet
+    b.play_waits = true;   // app.cpp play: the wait starts
+    CHECK_EQ(std::string(b.play_row()), std::string("One moment\xE2\x80\xA6"));
+    // the load ends; a profile change meanwhile asked for another: it waits for Play (Play's write then holds it)
+    b.sfx_loading = false;
+    b.reading_mods = 0;
+    CHECK(!b.sfx_load_may_start());
+    CHECK(b.play_now() == Busy::PlayNow::Go);   // the poll sees the load ended: Play goes on
+    b.play_waits = false;
+    CHECK_EQ(std::string(b.play_row()), std::string());
+    CHECK(b.sfx_load_may_start());
+    // a refusal wins over the wait
+    b.sfx_loading = true;
+    b.cache_clear = true;
+    CHECK(b.play_now() == Busy::PlayNow::Refused);
+    b.cache_clear = false;
+    b.saves = true;
+    CHECK(b.play_now() == Busy::PlayNow::Refused);
+}

@@ -45,7 +45,8 @@ public:
     DownloadQueue &operator=(const DownloadQueue &) = delete;
 
     void restore();                                                      // :110-142
-    void add(const std::vector<const CatalogMod *> &mods, bool update);  // :169; resumes a paused queue
+    // :169; resumes a paused queue. Returns how many went in: a mod already waiting or running is not added again (U2)
+    int add(const std::vector<const CatalogMod *> &mods, bool update);
     void cancel(const std::string &id);                                  // :189
     void move(const std::string &id, int delta);                         // :195; only among QUEUED
     void retry(const std::string &id);                                   // :205

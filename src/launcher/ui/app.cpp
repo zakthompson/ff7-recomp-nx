@@ -39,7 +39,6 @@ const size_t kTabCount = sizeof(kTabs) / sizeof(kTabs[0]);
 namespace {
 Core *g_core = nullptr;
 void (*g_queue_listener)() = nullptr;
-bool g_play_waits = false;  // a Play waits for the menu sounds' load to end (play)
 bool g_exited = false;      // on_exit ran
 brls::View *g_sidebar = nullptr;   // the TabFrame's sidebar (lives as long as the activity)
 
@@ -171,7 +170,9 @@ public:
     }
 };
 
-// Play again once the menu sounds' load has ended (polled every 100 ms; nothing after the exit event)
+// Play again once the menu sounds' load has ended (polled every 100 ms on the main loop, so the UI stays live: Quit to
+// hbmenu, + and the system's exit request end it, since nothing runs after the exit event). U5: Home's Play row says
+// "One moment…" meanwhile (busy().play_row()); no other load starts while it waits (Busy::sfx_load_may_start).
 void play_after_sounds(const std::string &override_) {
     brls::delay(100, [override_]() {
         if (g_exited) return;
@@ -179,7 +180,9 @@ void play_after_sounds(const std::string &override_) {
             play_after_sounds(override_);
             return;
         }
-        g_play_waits = false;
+        busy().play_waits = false;
+        show_play_row();
+        log("nx: launcher: the menu sounds' load has ended: Play goes on");
         play(override_);
     });
 }
@@ -348,23 +351,27 @@ void on_exit() {
 }
 
 void play(const std::string &quickboot_override) {
-    if (busy().play_writing || g_play_waits || g_exited) return;
+    if (busy().play_writing || busy().play_waits || g_exited) return;
     // the engine files' cache refresh deletes in the folders a mod cache clear is emptying (and a trim rewrites a mod
     // Play's profile reads): Play waits for them. No toggle: two pool jobs on the same files is never wanted.
     // Task 16 adds the menu sounds' load (it unpacks into the cache the refresh deletes in) and a save job (the relaunch
     // would cut it short; the Java's background() disabled Play the same way, :4240-4241). Busy::play_wait_reason.
-    if (const char *why = busy().play_wait_reason()) {
-        toast(why);
+    // Fix round 1 (review Minor 1) and U5: the menu sounds' load (a start's first, short) unpacks into cache/modfiles,
+    // which the engine files' cache refresh deletes in: Play waits for it to end, with "One moment…" on its row, then goes
+    // on (asked again from the top), so a Play pressed just after start is delayed, never refused for it. One wait at a
+    // time; a press meanwhile is dropped. Busy::play_now.
+    switch (busy().play_now()) {
+    case Busy::PlayNow::Refused:
+        toast(busy().play_wait_reason());
         return;
-    }
-    // Fix round 1 (review Minor 1): the menu sounds' load (a start's first, short) unpacks into cache/modfiles, which the
-    // engine files' cache refresh deletes in: Play waits for it to end, then goes on (asked again from the top), so a
-    // Play pressed just after start is delayed, not refused. One wait at a time; a press meanwhile is dropped.
-    if (busy().sfx_loading) {
+    case Busy::PlayNow::WaitForSounds:
         log("nx: launcher: Play waits for the menu sounds' load");
-        g_play_waits = true;
+        busy().play_waits = true;
+        show_play_row();
         play_after_sounds(quickboot_override);
         return;
+    case Busy::PlayNow::Go:
+        break;
     }
     Core &c = core();
     const std::string game = c.paths.game();
