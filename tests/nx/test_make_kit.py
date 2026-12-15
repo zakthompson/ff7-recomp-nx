@@ -632,3 +632,24 @@ def test_cli_release_flag(monkeypatch):
     monkeypatch.setattr(make_kit, "make_kit", lambda b, o, allow_dirty=False, **kw: seen.update(allow=allow_dirty, **kw) or 0)
     assert make_kit.main(["b", "o", "--release"]) == 0 and seen == {"allow": False, "release": True}
     assert make_kit.main(["b", "o", "--allow-dirty"]) == 0 and seen == {"allow": True, "release": False}
+
+
+@pytest.mark.parametrize("describe, names", [
+    ("nx-v0.1.0", ("0.1.0", "0.1.0")),
+    ("nx-v0.1.0-3-gabc1234", ("0.1.0-3-gabc1234", "gabc1234")),
+    ("nx-v0.1.0-3-gabc1234-dirty", ("0.1.0-3-gabc1234-dirty", "gabc1234-dirty")),
+    ("nx-v0.1.0-dirty", ("0.1.0-dirty", "0.1.0-dirty")),
+    ("nx-v0.12.345", ("0.12.345", "0.12.345")),
+    ("nx-v0.1.0-rc1", ("0.1.0-rc1", "0.1.0-rc1")),
+    ("abc1234", ("0.0.0-gabc1234", "0.0.0-gabc1234")),
+    ("abc1234-dirty", ("0.0.0-gabc1234-dirty", "gabc1234-dirty")),
+])
+def test_version_from_describe(describe, names):
+    assert make_kit.version_names(describe) == names
+
+
+def test_version_names_cli():
+    r = subprocess.run([sys.executable, TOOL, "--version-names", "nx-v0.1.0-3-gabc1234"], capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.strip() == "0.1.0-3-gabc1234;gabc1234"
+    r = subprocess.run([sys.executable, TOOL, "--version-names", ""], capture_output=True, text=True)
+    assert r.returncode != 0

@@ -338,6 +338,33 @@ def seal(kit_dir):
 
 # ---- the pack ----
 
+NACP_MAX = 15   # the NACP's version field
+
+
+def version_names(describe):
+    """The fork's version from `git describe --tags --match "nx-v*" --dirty` (or, with no nx-v tag yet, `git describe
+    --always --dirty --abbrev=7`): (VERSION, NACP_VERSION). nx-v0.1.0 -> 0.1.0; nx-v0.1.0-3-gabc1234 -> 0.1.0-3-gabc1234;
+    a bare abbreviated hash -> 0.0.0-g<hash>. The NACP field holds 15 characters: a longer VERSION gives it the
+    abbreviated hash alone (g<hash>[-dirty])."""
+    d = describe.strip()
+    if d.startswith("nx-v"):
+        version = d[len("nx-v"):]
+    else:
+        m = re.fullmatch(r"([0-9a-f]{7,40})(-dirty)?", d)
+        if not m:
+            raise KitError(f"cannot read a version from git describe output {describe!r} (expected nx-v<version>[-N-g<hash>]"
+                           "[-dirty], or an abbreviated commit hash when no nx-v tag exists)")
+        version = f"0.0.0-g{m.group(1)}{m.group(2) or ''}"
+    if not re.fullmatch(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*", version):
+        raise KitError(f"cannot read a version from git describe output {describe!r}")
+    if len(version) <= NACP_MAX:
+        return version, version
+    m = re.search(r"-(g[0-9a-f]+(?:-dirty)?)$", version)
+    if not m:
+        raise KitError(f"version {version} is over {NACP_MAX} characters and has no abbreviated hash for the NACP")
+    return version, m.group(1)
+
+
 def read_version(build_dir):
     path = os.path.join(build_dir, "ff7nx_version.txt")
     try:
@@ -627,6 +654,18 @@ def main(argv=None):
     ap.add_argument("--allow-dirty", action="store_true", help="pack a tree with uncommitted changes (logged)")
     ap.add_argument("--release", action="store_true",
                     help=f"a release kit: the gate refuses {kit_gate.LICENSES_TODO} (the licence list unfinished)")
+    ap.add_argument("--version-names", metavar="DESCRIBE",
+                    help="print 'VERSION;NACP_VERSION' for a git describe output and exit (src/nx/CMakeLists.txt calls this)")
+    if argv is None:
+        argv = sys.argv[1:]
+    if "--version-names" in argv:   # the positionals are not needed for it
+        i = argv.index("--version-names")
+        try:
+            print(";".join(version_names(argv[i + 1] if i + 1 < len(argv) else "")))
+        except KitError as e:
+            print(f"make_kit: {e}", file=sys.stderr)
+            return 1
+        return 0
     a = ap.parse_args(argv)
     return make_kit(os.path.abspath(a.build_dir), os.path.abspath(a.out_dir), a.allow_dirty, release=a.release)
 

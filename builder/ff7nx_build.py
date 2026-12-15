@@ -3,6 +3,7 @@
 
 usage: ff7nx_build.py --kit KIT --ff7 DIR [--out DIR] [--work DIR] [--llvm DIR] [--ftp HOST:PORT] [--jobs N]
                       [--guest-debug] [--languages en,fr,de,es] [--reseed] [--copy] [--allow-toolchain-mismatch]
+                      [--version]
        ff7nx_build.py --push-only --out DIR --ftp HOST:PORT [--reseed]
 
 The steps, in order: check (the FF7 folder: the Steam 1.02 exe and its data), kit (opened, every file checked
@@ -36,6 +37,7 @@ from ff7nx import check, ftp, stage, toolchain  # noqa: E402
 from ff7nx import compile as guest  # noqa: E402
 from ff7nx import kit as kitmod  # noqa: E402
 from ff7nx import lift, link  # noqa: E402
+from ff7nx.version import BUILDER_VERSION  # noqa: E402
 from ff7nx.kitformat import KitError  # noqa: E402
 
 PYTHON = sys.executable   # runs the kit's lift scripts (it needs capstone and pefile)
@@ -76,6 +78,7 @@ def positive(s):
 def parse_args(argv, env):
     p = _Parser(prog="ff7nx_build.py", description=__doc__.split("\n")[1],
                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=f"ff7nx-builder {BUILDER_VERSION}")
     p.add_argument("--push-only", action="store_true",
                    help="only push a staged --out folder to --ftp HOST:PORT (no --kit/--ff7 needed; build options are ignored)")
     p.add_argument("--kit",  help="the engine kit: kit-switch2-<VERSION>.zip (or its unpacked folder)")
@@ -197,6 +200,7 @@ def main(argv=None, env=None):
     except SystemExit as e:   # argparse: usage errors (64) and --help (0)
         return e.code
     log = Log()
+    log(f"builder: ff7nx-builder {BUILDER_VERSION}")   # the log's first line; the kit's version follows at "kit:"
     try:
         return _push_only(a, log) if a.push_only else _build(a, env, log)
     finally:

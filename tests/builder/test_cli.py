@@ -379,3 +379,19 @@ def test_push_only_ignores_build_options(staged_out, fake_push, capsys):
     assert fake_push == [(str(staged_out), "h", 1, False)]
     assert ("push-only: ignoring build options: --kit, --ff7, --work, --jobs, --guest-debug, --languages, --copy, "
             "--allow-toolchain-mismatch, --llvm") in lines(capsys)
+
+
+def test_cli_version(capsys):
+    from ff7nx import version
+    with pytest.raises(SystemExit) as e:
+        ff7nx_build.parse_args(["--version"], {})
+    assert e.value.code == 0
+    assert capsys.readouterr().out.strip() == f"ff7nx-builder {version.BUILDER_VERSION}"
+    assert ff7nx_build.main(["--version"], env={}) == 0
+    assert capsys.readouterr().out.strip() == "ff7nx-builder dev"
+
+
+def test_cli_log_first_line_names_builder(install, kit_dir, llvm_dir, tmp_path, capsys):
+    assert run(args(kit_dir, install, tmp_path), llvm_dir) == 0
+    first = (tmp_path / "out" / "builder.log").read_text().splitlines()[0]
+    assert first == "[builder] builder: ff7nx-builder dev"

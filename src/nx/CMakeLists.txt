@@ -109,24 +109,31 @@ endif()
 add_library(nx_thread_detach OBJECT nx_thread_detach.c)
 target_compile_options(nx_thread_detach PRIVATE -O1 -g -Wall -Werror)
 
-# The build's version (git describe), for the game NRO and the bring-up: FFNx's pipeline cache key
-# (src/ffnx_port/pipeline_cache.cpp: a cache written by another build is not reused), the NRO's version, and the
-# bring-up's HTTPS lines. The NACP field holds 15 characters: a longer describe (v2.0.10-64-g79f24b4) gives the NACP its
-# abbreviated hash alone. Read at configure time (touch this file for a fresh one).
+# The build's version, for the game NRO and the bring-up: FFNx's pipeline cache key (src/ffnx_port/pipeline_cache.cpp: a
+# cache written by another build is not reused), the NRO's version, and the bring-up's HTTPS lines. This fork's own line:
+# `git describe --tags --match "nx-v*" --dirty` (nx-v0.1.0 -> 0.1.0; after it 0.1.0-3-gabc1234); with no nx-v tag yet,
+# the abbreviated hash (`git describe --always --dirty --abbrev=7`) gives 0.0.0-g<hash>. tools/nx/make_kit.py
+# --version-names turns the describe into VERSION;NACP_VERSION (the one place the rule lives; the NACP field holds 15
+# characters). Upstream's v* tags play no part. Read at configure time (touch this file for a fresh one).
 option(FF7NX_BRINGUP "Build the bring-up NRO (console platform checks)" OFF)
 if(FF7NX_GAME OR FF7NX_BRINGUP)
-  execute_process(COMMAND git -C "${FF7_ROOT}" describe --tags --always --dirty
-                  OUTPUT_VARIABLE FF7NX_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_QUIET)
-  if(_rc OR NOT FF7NX_VERSION)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  execute_process(COMMAND git -C "${FF7_ROOT}" describe --tags --match "nx-v*" --dirty
+                  OUTPUT_VARIABLE _describe OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_QUIET)
+  if(_rc OR NOT _describe)   # no nx-v tag yet
+    execute_process(COMMAND git -C "${FF7_ROOT}" describe --always --dirty --abbrev=7 --exclude=*
+                    OUTPUT_VARIABLE _describe OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_QUIET)
+  endif()
+  if(_rc OR NOT _describe)
     message(FATAL_ERROR "git describe failed in ${FF7_ROOT}: the NRO needs its version (FF7NX_VERSION)")
   endif()
-  string(LENGTH "${FF7NX_VERSION}" _len)
-  if(_len GREATER 15)
-    execute_process(COMMAND git -C "${FF7_ROOT}" describe --always --dirty --abbrev=7 --exclude=*
-                    OUTPUT_VARIABLE FF7NX_NACP_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
-  else()
-    set(FF7NX_NACP_VERSION "${FF7NX_VERSION}")
+  execute_process(COMMAND "${Python3_EXECUTABLE}" "${FF7_ROOT}/tools/nx/make_kit.py" --version-names "${_describe}"
+                  OUTPUT_VARIABLE _names OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_VARIABLE _err)
+  if(_rc OR NOT _names MATCHES ";")
+    message(FATAL_ERROR "make_kit.py --version-names '${_describe}' failed (${_rc}): ${_err}")
   endif()
+  list(GET _names 0 FF7NX_VERSION)
+  list(GET _names 1 FF7NX_NACP_VERSION)
   message(STATUS "ff7-recomp-nx: version ${FF7NX_VERSION} (NACP ${FF7NX_NACP_VERSION})")
   if(FF7NX_KIT)   # the kit's VERSION and NACP_VERSION: the version compiled into its objects (ruling M4a-R8)
     file(WRITE "${CMAKE_BINARY_DIR}/ff7nx_version.txt" "version=${FF7NX_VERSION}\nnacp=${FF7NX_NACP_VERSION}\n")
