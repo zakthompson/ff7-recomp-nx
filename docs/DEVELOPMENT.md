@@ -35,7 +35,8 @@ bash tools/nx_workspace.sh
 
 `tools/nx_workspace.sh` (safe to re-run) makes `external/`, `build/`, `generated/`, `analysis/`, `logs/` and
 `game/data` symlinks into the store, and a Python venv at `<store>/venv` with the pinned lifter packages (capstone
-5.0.7, pefile 2024.8.26), pytest, pyftpdlib and py7zr. `tools/env.sh` sets `$PY` to that venv's python.
+5.0.7, pefile 2024.8.26), pytest, pyftpdlib and py7zr. `tools/env.sh` sets `$PY` to that venv's python; the
+commands below use it, so source it in your shell first (from bash or zsh, at the repo root): `. tools/env.sh`.
 
 Also needed on the Mac: Xcode's command-line tools (Apple clang), cmake and ninja (`brew install cmake ninja`), and
 Docker running (the flat-memory guest tests run in the `gcc:14` image).
@@ -60,12 +61,11 @@ bash tools/fetch_deps.sh
 ```
 
 `tools/setup.sh` clones the pinned toolkits into `external/` (pcrecomp, FFNx, bx, bimg, bgfx, borealis, SDL3 and
-nfsu2-recompiled), resets
-each to its pin and applies this repo's patches in order: upstream's numbered patches (`NNNN-*.patch`), then ours
-(`nx-NNNN-*.patch`). FFNx's `nx-*` patches go on after the edit scripts (`tools/ffnx_port.py`,
-`tools/ffnx_edit_android.py`), in a commit of their own. Each applied patch is committed inside the external repo, so
-`git -C external/<name> diff --binary HEAD` shows only new work. `tools/fetch_deps.sh` fetches the libraries FFNx
-builds with (`external/deps/`), the LZMA SDK and rcheevos, at their pinned commits.
+nfsu2-recompiled), resets each to its pin and applies this repo's patches in order: upstream's numbered patches
+(`NNNN-*.patch`), then ours (`nx-NNNN-*.patch`). FFNx's `nx-*` patches go on after the edit scripts
+(`tools/ffnx_port.py`, `tools/ffnx_edit_android.py`), in a commit of their own. Each applied patch is committed inside
+the external repo, so `git -C external/<name> diff --binary HEAD` shows only new work. `tools/fetch_deps.sh` fetches the
+libraries FFNx builds with (`external/deps/`), the LZMA SDK and rcheevos, at their pinned commits.
 
 **Changing FFNx, borealis or another external repo** goes through a patch, never an edit left in `external/`:
 
@@ -157,9 +157,9 @@ bash tools/nx/build_kit.sh [--allow-dirty] [--release]
 ```
 
 builds `build/kit/kit-switch2-<VERSION>.zip` from a clean tree (`--allow-dirty` packs uncommitted work, logged).
-`VERSION` comes from `git describe` against the `nx-v` tags (`0.0.0-g<hash>` between releases). It configures
-`build/nx-kit` like the `--game` build without the lift, partially links the runtime block
-(`tools/nx/make_runtime_block.py`), and packs the kit (`tools/nx/make_kit.py`). The gate, `tools/nx/kit_gate.py`,
+`VERSION` comes from `git describe` against the `nx-v` tags (`<V>-<n>-g<hash>` after a tag; `0.0.0-g<hash>` before the
+first `nx-v` tag). It configures `build/nx-kit` like the `--game` build without the lift, partially links the runtime
+block (`tools/nx/make_runtime_block.py`), and packs the kit (`tools/nx/make_kit.py`). The gate, `tools/nx/kit_gate.py`,
 checks it before the zip is written: no game bytes (no lifted file or function, no game file), no machine paths (the
 repo root is mapped to `ff7recomp` in every object), and none of borealis' assets that aren't the project's to ship.
 `--release` also refuses an unfinished licence list. It needs devkitPro, `build/ffmpeg-switch2` and `build/shaders`.

@@ -57,9 +57,10 @@ With `<V>` the version and `<N>` the candidate's number:
      --notes "Release candidate." build/kit/kit-switch2-<V>-rc<N>.zip
    ```
 
-4. **Attach the third-party source archive** to the draft: FFNx, Highly Experimental and borealis at the commits this
-   release pins (`tools/setup.sh` and `tools/fetch_deps.sh`), so the sources of the GPL and Apache code in the kit
-   ship beside it. With the pins of 0.1.0:
+4. **Attach the third-party source archive** to the draft: FFNx, Highly Experimental, borealis and FFmpeg at the
+   commits this release pins (`tools/setup.sh`, `tools/fetch_deps.sh` and `tools/build_ffmpeg_switch2.sh`), so the
+   sources of the GPL, LGPL-2.1 (FFmpeg, linked into `runtime.o`) and Apache code in the kit ship beside it. With the
+   pins of 0.1.0:
 
    ```
    mkdir -p build/sources
@@ -68,8 +69,10 @@ With `<V>` the version and `<N>` the candidate's number:
      -o "$PWD/build/sources/highly_experimental-8a045a86.tar.gz" 8a045a8619116ce2b4c11387f527cc48636ef7a9
    git -C external/borealis archive --prefix=borealis-6bd27895/ \
      -o "$PWD/build/sources/borealis-6bd27895.tar.gz" 6bd27895d190bf9ae1f34b9fc9da367c195f4edf
+   git -C external/deps/ffmpeg describe --tags   # n9.0.2: the clone tools/build_ffmpeg_switch2.sh made
+   git -C external/deps/ffmpeg archive --prefix=ffmpeg-n9.0.2/ -o "$PWD/build/sources/ffmpeg-n9.0.2.tar.gz" HEAD
    tar -C build/sources -czf build/ff7-recomp-nx-<V>-rc<N>-third-party-sources.tar.gz \
-     FFNx-0adf0b32.tar.gz highly_experimental-8a045a86.tar.gz borealis-6bd27895.tar.gz
+     FFNx-0adf0b32.tar.gz highly_experimental-8a045a86.tar.gz borealis-6bd27895.tar.gz ffmpeg-n9.0.2.tar.gz
    gh release upload nx-v<V>-rc<N> build/ff7-recomp-nx-<V>-rc<N>-third-party-sources.tar.gz
    ```
 

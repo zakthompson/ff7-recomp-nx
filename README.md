@@ -15,7 +15,7 @@ Heaven catalogs, changes settings and manages save states before you play.
 > Enix. Nintendo Switch is a trademark of Nintendo.
 
 ff7-recomp-nx is a fork of [ff7-recomp-android](https://github.com/bhuiyah/ff7-recomp-android), which brought the same
-recompilation to Android. Version 0.1.0 is its first public release.
+recompilation to Android. ff7-recomp-nx 0.1.0 is this port's first public release.
 
 ## What you need
 
@@ -44,16 +44,17 @@ devkitPro, Python or anything else to install.
    [Releases page](https://github.com/zakthompson/ff7-recomp-nx/releases). `SHA256SUMS.txt` beside it lists each
    file's checksum.
 2. **Unzip it** anywhere you like. On Windows, right-click it, then Extract All; don't run it from inside the zip.
-3. **macOS only:** the app is not notarised, so macOS blocks it. Clear the quarantine on the unzipped folder once, in
-   Terminal:
+3. **macOS only:** the app is not notarised, so macOS quarantines the download. Clear the quarantine on the unzipped
+   folder once, in Terminal:
 
    ```
    xattr -dr com.apple.quarantine <folder>
    ```
 
    where `<folder>` is the unzipped `ff7-recomp-nx-<version>-macos-arm64` folder. You can type
-   `xattr -dr com.apple.quarantine ` and then drag the folder into the Terminal window. If you skip this step, the
-   builder stops at the compiler with a line naming this same command.
+   `xattr -dr com.apple.quarantine ` and then drag the folder into the Terminal window. Without this step, macOS may
+   refuse to open the app at all, or the builder may stop at the compiler with a line naming this same command.
+   Either way, run the command above, then start the builder again.
 4. **Windows only:** Windows may say "Windows protected your PC" for a downloaded app. Choose More info, then Run
    anyway.
 5. **Start the builder:**
@@ -112,7 +113,7 @@ What goes on the card:
 - `/switch/ff7-recomp-nx/ff7-recomp-nx.nro`, the app the homebrew menu lists;
 - `/ff7-recomp-nx/`: the game files, the settings, mods, save states and logs.
 
-The settings files the launcher edits (`FFNx.toml`, `boosters.txt`, the lighting config, the mod profile) are only
+The settings files the launcher edits (`FFNx.toml`, `boosters.txt`, the lighting config) are only
 written where the card has none, so a rebuild never overwrites your settings. FTP and the SD copy send only the files
 that changed since last time.
 
@@ -192,8 +193,8 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
   saves imported from the PC or PlayStation versions.
 - **Settings:** the language (English, French, German or Spanish, from the languages you built); the frame rate (the
   original, 60 FPS, or 120 FPS, experimental); game boosters (speed, no random battles, battle enhancement, save
-  anywhere, more gil, EXP and AP); the display (4:3 or 16:9, resolution, sharpen, a CRT filter); the controller; how
-  the game starts; mod catalogs and the mod cache.
+  anywhere, more gil, EXP and AP); the display (4:3, 16:9 or stretched, resolution, sharpen, a CRT filter); the
+  controller; how the game starts; mod catalogs and the mod cache.
 - FF7's own menu sounds (or your mods' versions of them) as you move around.
 
 ## Known issues

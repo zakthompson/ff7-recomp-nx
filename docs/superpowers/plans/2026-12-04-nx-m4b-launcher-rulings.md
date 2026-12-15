@@ -92,8 +92,8 @@ Those ledgered before 2026-12-12 were triaged by the final whole-branch review; 
 
 All of them were triaged on 2026-12-14 by the release plan (`2026-12-14-nx-release-mvp.md`, "Minors triage"). Each item
 below says how: **fixed** (with the release-plan task that fixed it), **closed, 2026-12-14** (obsolete, covered by
-later work, Java-equal by design, or comment-only), or **→ minors-for-zak** (`docs/release/minors-for-zak.md`: Zak decides
-whether each is fixed before the release, tracked or dropped).
+later work, Java-equal by design, or comment-only), or **→ minors-for-zak** (`docs/release/minors-for-zak.md`: Zak
+decides whether each is fixed before the release, tracked or dropped).
 
 - Task 1: minor (deferred): (1) a missing build/ffmpeg-mac lets --full end green with SKIPPED movie steps (global SKIPPED* pass rule) — build --mac on demand like ffmpeg_switch2, or a loud summary note; (2) overlong lines in NX_NOTES.md:56-57, NX_CONSOLE_QUEUE.md:29.
   **Triage (2026-12-14):** (1) → minors-for-zak; (2) closed, 2026-12-14.
