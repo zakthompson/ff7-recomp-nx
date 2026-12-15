@@ -90,57 +90,127 @@ Collected from the SDD ledger on 2026-12-14, when Q-M4b-4 passed and the plan's 
 
 Those ledgered before 2026-12-12 were triaged by the final whole-branch review; its must-fix ones were fixed in f0c6aeb..8f375dd. Those after it (runs 2-6 and the Task 18 close-out) are still open.
 
+All of them were triaged on 2026-12-14 by the release plan (`2026-12-14-nx-release-mvp.md`, "Minors triage"). Each item
+below says how: **fixed** (with the release-plan task that fixed it), **closed, 2026-12-14** (obsolete, covered by
+later work, Java-equal by design, or comment-only), or **→ minors-for-zak** (`docs/release/minors-for-zak.md`: Zak decides
+whether each is fixed before the release, tracked or dropped).
+
 - Task 1: minor (deferred): (1) a missing build/ffmpeg-mac lets --full end green with SKIPPED movie steps (global SKIPPED* pass rule) — build --mac on demand like ffmpeg_switch2, or a loud summary note; (2) overlong lines in NX_NOTES.md:56-57, NX_CONSOLE_QUEUE.md:29.
+  **Triage (2026-12-14):** (1) → minors-for-zak; (2) closed, 2026-12-14.
 - Task 2: minor (deferred): (2) romfs GLOB_RECURSE lacks CONFIGURE_DEPENDS (Task 14 adds XML — carry into T14 dispatch); (3) test_sdl_names.sh not in nx_check --fast, and no nm -u check for plain SDL_* refs; (4) SDL_Quit never called (optional); (5) romfs carries borealis demo assets — R29 kit task decides trimming; (6) tools/setup.ps1 stale (Switch-only repo: delete rather than sync).
+  **Triage (2026-12-14):** (2) → minors-for-zak; (3) → minors-for-zak (found already fixed: `nx_check --fast`'s
+  sdl_names step checks the definitions and the references, final review M3); (4) closed, 2026-12-14; (5) fixed by R30
+  (`31de09e`: the launcher romfs trimmed to an allow-list); (6) fixed: `tools/setup.ps1` deleted (release plan Task 15).
 - Task 3: minor (deferred): (1) comment src/launcher/CMakeLists.txt:34 omits the kit exception; kit configure still hard-requires PL1 libs (T13); (2) mtime_ms whole-second — carry to whichever task uses modcache stamps (R22): both sides via mtime_ms, or read st_mtim.tv_nsec; (3) LauncherSettings shared_ptr<Impl> copies share state (unique_ptr better); (4) test_settings.cpp:949 doesn't assert no .part left on failure; (5) test_launcher.sh:1079 header-dep space escaping misleading.
+  **Triage (2026-12-14):** (1), (3), (5) closed, 2026-12-14; (2), (4) → minors-for-zak.
 - Task 4: minor (deferred): (1) OptionValues std::map → profile.xml option order sorted, not Java insertion order (semantically same); (2) env_file load() false on unreadable existing env.txt → write_launcher_env overwrites with 2 keys, dropping user lines — final review should weigh (data loss, rare); (3) mod.hpp:598 cites nonexistent Java :76-79 for lock — placeholder until T11; (4) jtrim duplicated mod.cpp:490 / game_install.cpp:227; (5) test_profile_xml uses ff7_mods_conflicts_json not ff7_mods_load (doesn't check Option x=2 read back); (6) scale-cap reads first internal_resolution_scale line only.
+  **Triage (2026-12-14):** (1), (3), (4) closed, 2026-12-14; (2) fixed: L1 (release plan Task 8); (5), (6) →
+  minors-for-zak.
 - Task 5: minor (deferred): (3) conflict_checker.hpp:484 says "" but code returns "{}"; (4) detect_container_overflow=0 global — better build ff7mods.a with ASan or scope it; (5) rename_profile case compare assumes case-insensitive FS (fine on FAT).
+  **Triage (2026-12-14):** (3), (4), (5) closed, 2026-12-14.
 - Task 6: minor (deferred): PreviewCache::fetch doesn't log a failed write_atomic; (int)jnum narrowing at mod_catalog.cpp:166.
+  **Triage (2026-12-14):** PreviewCache → minors-for-zak; the narrowing closed, 2026-12-14.
 - Task 2: minor (deferred): Stage::Inited mislabels a throw after platform->createWindow (fonts/sounds) as "no window" and would leave threads (bad_alloc only); queue try-2 build line should state v2.0.10-205-gc644cbd; half-built Switch2VulkanContext leaks the instance (borealis patch); ~SwitchPlatform never deletes fontLoader.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - Task 2: minor (deferred): global() recreates the pool after shutdownGlobal (latent trap: an async after exit would start 8 unstopped threads; add a shut-down flag); thread.cpp:116 null check now dead; ftp.py size+date skip rule can skip a same-size NRO if clocks disagree (verify uploads by mtime).
+  **Triage (2026-12-14):** global() → minors-for-zak; the dead null check closed, 2026-12-14; ftp.py's size+date skip
+  fixed: B1 (release plan Task 7).
 - Task 7: minor (deferred): leading-edge-only progress coalescing; installed/up_to_date read at add time; DONE+queue.txt drop before main-thread mark_installed (T14: run posted mark_installed before Application::exit); DNS lookup not cancellable (PL1 sync resolver) — add a Q-M4b-4 note; per-handle cookies don't carry to the GDrive confirm (Java-equal); /redir/8 succeeds (Java fails at 8, brief mandated); fetch_200_restarts doesn't check the request sequence; no test that pause during Installing keeps unpacking; replace_all/starts duplicated; resolve_link declared in mod_catalog.hpp, defined in mod_downloader.cpp.
+  **Triage (2026-12-14):** installed/up_to_date at add time, the DNS lookup, and the two test gaps (request sequence,
+  pause during Installing) → minors-for-zak; the rest closed, 2026-12-14.
 - Task 7: minor (deferred): is_html fetch with have>0 deletes part on any failure (harmless, bounded); relative form action on https page now refused with the "without https" message.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - Task 2: minor (deferred): launcher stdout→launcher.log redirect is unconditional, so A/B 'base' ≠ byte-identical try 3 (known confound); unwritable ab_rotate.txt sticks on variant 1 (visible); names[256] truncation; erpt fields only parsed when the body starts with a msgpack map.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - Task 8: minor (deferred): M3 filter/BCJ2 block + SzArEx_Open not cancellable mid-decode (Q-M4b-4 note); M4 stored 7z >256 MB refused (stream Copy method); M5 streaming dictionary not bounded by the cap (OOM reported, not crash); M6 free-space undercount for solid blocks; M7 zip unpack has no size/free pre-pass; M10 stale dict log line; M11 non-DlError exceptions skip unpack-folder cleanup (sweep recovers); M12 target citation :378-382; M13 no RED run; M14 fixture cache ignores py7zr version; M4b-R25 thread list should name the 7z poller.
+  **Triage (2026-12-14):** M3-M7 → minors-for-zak (one item); M10 fixed: L8 (release plan Task 8); M11-M14 and the R25
+  thread list closed, 2026-12-14.
 - Task 8: minor (deferred): journal removed even when remove_tree(old) fails → that name then refused forever ("X.old is in the way") — keep the journal on failure; a concurrent same-name placement treats an in-flight journal as stale (T14: one placement per name — route install_local through the worker or guard by name).
+  **Triage (2026-12-14):** both fixed: L2 and L3 (release plan Task 8).
 - Task 2: minor (deferred): guard scans tracked files only and doesn't catch destructor/atexit registrations; converge_before_exit also runs on borealis failure paths (half-torn video state) — consider gating on Stage::Window.
+  **Triage (2026-12-14):** the guard's scope → minors-for-zak; converge_before_exit closed, 2026-12-14 (exit path: no
+  change).
 - Task 2: PARKED at the cap (open: launcher→Play intermittent crash). Proposed to Zak: one extra round — close sockets/swkbd at Play, verify no heap block is borrowed/IPC-mapped (wait a few s), relaunch only if clean else exit to hbmenu with a log line (fail-safe); asked his KaiHEN version (20261127.1+? older RO can't unload for the new hbloader). Awaiting Zak.
+  **Triage (2026-12-14):** closed, 2026-12-14 (the in-app keyboard, M4b-R32; Q-M4b-4 passed).
 - Task 9: minor (deferred): M6 test gaps (size!=216 header, hostile saved_at, remove fallback, swap rollback, truncated central dir, zero-length unzip input); M7 skipped zip entries still opened (Java-equal); browse does no confinement (caller's job, T15); sdmc://x double slash cosmetic. utime on Horizon → Q-M4b-4 note.
+  **Triage (2026-12-14):** M6 → minors-for-zak; M7, the confinement, the double slash and utime closed, 2026-12-14.
 - Task 10: minor (deferred): SOUND_FOCUS_ERROR→id 3 not debounced (list-edge buzz at key-repeat rate) → Q-M4b-4 listen check; mod_files/ff7_mods_load on a pool thread concurrency unverified → final review; no caller reloads the bank on mod change → T14.
+  **Triage (2026-12-14):** SOUND_FOCUS_ERROR and mod_files on a pool thread → minors-for-zak; the bank reload closed,
+  2026-12-14.
 - Task 10: minor (deferred): audrvMemPoolRemove has no upper id bound (libounce, ids only from Add); redundant second stamp check in ensure_open.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - Task 11: minor (deferred): trimmed.json ASCII lower-casing vs Java Locale.ROOT (consistent within NX). Carry to Q-M4b-4: console .iro trim (Horizon unlink of an open file / replace_keep_bak). Carry to T15: Trimmer UI calls trim_begin → queue → may cancel; refresh at Play and clear_on_start_if_set at startup wiring.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - Task 11: minor (deferred): crash after swap before ModTrimmer::mark leaves a trimmed mod unlocked (pre-existing window). Carry to T15: serialise trim vs uninstall of the same mod in the queue/UI; queue caller calls trim_begin() on enqueue.
+  **Triage (2026-12-14):** the crash window → minors-for-zak; the carry closed, 2026-12-14.
 - Task 11: minor (deferred): g_rewriting checked not held under g_swap (load vs run_trim start race on a stale .trimming → trim fails "cannot replace", original kept); mods_dir with trailing '/' misses journals (latent; only caller passes plain dir_); global g_rewriting defers cleanup for all mods (conservative).
+  **Triage (2026-12-14):** the g_rewriting race → minors-for-zak; the trailing '/' and the global g_rewriting closed,
+  2026-12-14.
 - Task 12: review (sonnet ab56035f2e7031e00) Approved, 0 Critical/Important; nx_main.c withdrawal deviation accepted (g_nw = nwindowGetDefault lives for the process; main thread, game thread finished or parked; HOME→Close skip correct).
 - Task 12: minor (deferred): parser edge parity with Java (trailing whitespace/comma; launcher writes canonical form); nwindowSetFrameRates source unreadable in /opt/devkitpro → lock behaviour on a parked game thread unverified (Q-M4b-4).
+  **Triage (2026-12-14):** closed, 2026-12-14 (Q-M4b-4 passed the frame rates).
 - Task 12: minor (deferred): a transiently rejected 120 request isn't retried until want changes (session-long).
+  **Triage (2026-12-14):** → minors-for-zak.
 - Task 14: minor (deferred): (1) Sfx bank load starts before recover_old (brief order recover_old→clear→restore→bank); (2) Settings shows stored aspect 3 / legacy speed+turbo wrongly (Play reads them right); (3) fail-safe refusal leaves curl aborted for that start; (4) ui::start make_queue/restore before exit subscription — a throw skips the join → svcExitProcess branch; (5) play.cpp:78 departure list omits installRuntime, fixFontWidths, modcache_used, writeCompanion("off"); (6) no PROVISIONAL marker on the D-pad fix; (7) Settings clear-cache pool job can overlap Play's CacheRefresh; (8) dead Play::fps_detail, g_played in desktop_main, orphan language detail line; (9) no test pins kind_of coverage of 't'/'c' rows; (11) Language on two pages, no per-choice details; smoke output format differs (unused, Mac build failed).
+  **Triage (2026-12-14):** (1), (5), (6), (8) and the smoke output closed, 2026-12-14; (2) fixed: U1 (release plan Task
+  9); (3) fixed: L7 (Task 8); (4) → minors-for-zak; (7) fixed: L4 (Task 8); (9), (11) → minors-for-zak.
 - Task 14: minor (deferred): unreachable g_swkbd_open refusal in play_is_safe leaves curl aborted with no queue restore (keyboard blocks the thread, so it can't happen).
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - Task 15: minor (deferred): (1) Downloads Retry skips busy().trimming; run_trim_now doesn't re-check queue pending; (2) mods_tab.cpp:12-13 comment overstates guarding (option-preview reads, worker vs conflict check unguarded, fail cleanly); (3) duplication: remove guard mod_page/mods_tab, pending vs pending_item, size_text, focus_inside, trim JSON parsed twice; (4) requirements_cycle should assert exact [a,b]; (5) installed mod page lacks per-mod conflict notes (Java :1540-1542); (6) enqueue toast overcounts; (7) Get mods recomputes choices() on every progress tick; (8) record_installed full load() on main thread (frame + on_exit); (9) profile_name byte truncation; (10) mod_of(file)->title() null check mods_tab.cpp:309; (11) mods_tab.cpp 820 lines.
+  **Triage (2026-12-14):** (1) fixed: L5 (release plan Task 8); (2), (3), (11) closed, 2026-12-14; (4), (5), (7), (8) →
+  minors-for-zak; (6) fixed: U2 (Task 9); (9) fixed: U4 (Task 9); (10) fixed: L6 (Task 8).
 - Task 15: minor (deferred): mod page can stay on "Checking your installed mods for conflicts…" if a mod stays uncached after the one warm (warm_asked_ once per page); "Checking…" toast only when a reader is already running; Remove refused during the start-up warm-up (judged acceptable). Q-M4b-4 notes: trim "Waiting…" path; start-up warm-up time on a large mods folder.
+  **Triage (2026-12-14):** the mod page's wait fixed: U3 (release plan Task 9); the "Checking…" toast → minors-for-zak;
+  Remove during the warm-up closed, 2026-12-14.
 - Task 16: minor (deferred): (1) Play/Continue refused ("Not now: the menu sounds are loading") during the first bank load — regression vs T14, time it on console [optional in fix round]; (2) no PROVISIONAL marks on saves rebuild focus-wait and browser focus sequence; (3) empty subfolder shows only ".."; (4) import messages not in Java's entry order; (5) bank_matches_profile_stamp doesn't cover a mid-loop cut on a held set; (6) bank ff7_mods_load may hold profile.xml open during Mods write_atomic rename (ms window); (7) in-game help says Select (− on Switch). Note: page order follows brief (slots first), Java has Import/files first.
+  **Triage (2026-12-14):** (1) fixed: U5 (release plan Task 9); (2), (3), (4), (6) closed, 2026-12-14; (5) →
+  minors-for-zak; (7) fixed: U6 (Task 9).
 - Task 16: minor (deferred): Play waits with no "one moment" row during the first load; a load following straight after makes Play wait again; play_writing stays set on the g_exited early returns (exit only, harmless).
+  **Triage (2026-12-14):** the two waits fixed: U5 (release plan Task 9); play_writing closed, 2026-12-14.
 - minor (deferred): battle_menu.cpp dead code left by the dropped ff7_bm_filter_pad hunk (<atomic>/<chrono>/<vector>, k_tgt_index/k_tgt_start, move_only) — revisit with the adaptation.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - minor (deferred): catch_up row lives in "Frame rate" not Java's "Performance" (M4b-R8 has none); add to settings_rows.cpp departures header; fix test_play.cpp:284 comment.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - minor (deferred): UPSTREAM_SYNC.md labels — :153 c8202c6 is launcher (M6), not engine+launcher; :135 fd563eb's src hunks are engine, skipped by decision (design §3 storage); :127/:137/:138 need the design §3 line.
+  **Triage (2026-12-14):** fixed (`597031c`; the 252eefd row's design §3 line in release plan Task 15).
 - minor (deferred): Q-M4b-4 exit-test mod bullet is one over-long line; step 15's audio line is split across two source lines.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - minor (deferred): page_sides duplicated (downloads_page.cpp:126-129 vs file_browser.cpp:69-70) → one inline helper in ui_util.hpp; note at PAGE_SIDES pointing to the RecyclerFrame-padding rule (or a deferred-reloadData borealis patch later).
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - F3: minor (deferred): M1 releasing a higher-priority combo fires a still-held lower one (key = pick(); not a regression; test_combo_changes asserts it).
+  **Triage (2026-12-14):** → minors-for-zak.
 - F3: minor (deferred): M2 movie skip once per press (better than before; back-to-back movies need a new press).
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - F3: minor (deferred): M3 test model reimplements the caller wiring; no hold-once test for Square/Triangle.
+  **Triage (2026-12-14):** → minors-for-zak (the test gaps).
 - F3: minor (deferred): M4 Refresh()==false frames not fed to Shortcuts (one instant repeat after reconnect).
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - F3: minor (deferred): M5 ff7r_shortcuts.h lives in src/ffnx_port/include (shim dir); hold_input_for_frames dead for XInput branch.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - F3: minor (deferred): held L3 keeps the mode open indefinitely, blocking all pad input to the game (deliberate for the L3+tap chord; add a line to the console check).
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - F3: minor (deferred): end_mode clear_popup_msg() also hides unrelated popups (save state, boosters, errors) shown during the window; clear only if a shortcut message.
+  **Triage (2026-12-14):** fixed: E1 (release plan Task 10).
 - F3: minor (deferred): "Waiting for shortcut input.." popup fades before the mode ends at high flip rates (no cue while input is blocked).
+  **Triage (2026-12-14):** → minors-for-zak.
 - F3: minor (deferred): test Game model is a hand copy of gamehacks.cpp wiring; restoring the popup gate in XInput branch would not be caught.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - R5: minor (deferred): crash report read-back keeps 4 newest of any program, ours can drop out; prefer our ProgramId (older code).
+  **Triage (2026-12-14):** fixed: E2 (release plan Task 10).
 - R5: minor (deferred): investigation gaps (X move mode, menu sounds, FFNx loader workers) each judged safe by reviewer.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - R5: minor (deferred): D-pad can reach Done before the content's very end (borealis behaviour); comment/report/run 6 step 2 overstate it.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - R5: minor (deferred): new tests pin helper and constants, not the borealis wiring. (Other minors in r5-review.md.)
+  **Triage (2026-12-14):** → minors-for-zak (the test gaps).
 - R5: minor (deferred): nx-0006 recoverFocus can follow a dangling Box::lastFocusedView after Box::removeView(view, true) (removeView never clears it; launcher uses clearViews only) — one-line fix in removeView.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - R5: minor (deferred): comments overstate: nx-0006 application.cpp:229 second recoverFocus "input or an animation's end may have freed it" (frees happen only at the drain); mod_page.cpp:101-103 "used after the free" true only in the no-row case; r5-report.md:90-91 stale crash.r5.txt line.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - R6: minor (deferred): closing the trim confirm with B logs no 'confirm cancelled' crumb (only the Cancel button logs, mods_tab.cpp:769).
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - Task 18: complete (commits 8cd9016..4b415ac, review clean). R18 minor (deferred): stray double blank line in NX_CONSOLE_QUEUE.md run 6 record.
+  **Triage (2026-12-14):** the R18 minor closed, 2026-12-14.
 - Builder --push-only (af3219f..1f4e7c1, review approved), deferred minors: test_marker_written_last_outside_the_card does not check the order (make a late stage step fail and assert no marker, or rename); a redundant `.staged` assertion in test_stage.py; the no-build-step guard in test_push_only_pushes_a_staged_out patches by name behind hasattr (patch _build directly); stage_sd's os.unlink raises if .staged is a directory; one docstring line past 120 columns; the hand-kept list of build-only options in parse_args can miss a future option.
+  **Triage (2026-12-14):** closed, 2026-12-14.
 - Ruling: --push-only ignores build-only options with one log line instead of refusing them — a failed push is retried by re-running the same command with --push-only added — cost if wrong: a mistyped option goes unnoticed in a push-only run (it is named in the log).

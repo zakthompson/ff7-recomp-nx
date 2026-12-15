@@ -1,5 +1,5 @@
 # Third-party libraries FFNx links against, built from source for Android at the versions
-# FFNx pins (external/deps; see tools/setup.ps1). zlib comes from the platform: the NDK's,
+# FFNx pins (external/deps; see tools/fetch_deps.sh). zlib comes from the platform: the NDK's,
 # macOS's libz, or the Switch portlib (ffnx_zlib).
 #   ffnx_zlib, ffnx_png, ffnx_imgui, ffnx_pugixml, ffnx_xxhash (and ffnx_lsfg with FF7_FRAMEGEN)
 set(FFNX_DEPS "${FF7_ROOT}/external/deps")

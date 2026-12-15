@@ -1,5 +1,5 @@
 """Source transforms that make FFNx's headers describe the *guest's* 32-bit memory on a
-64-bit host. Run on a pristine external/FFNx (tools/setup.ps1 does it after patches);
+64-bit host. Run on a pristine external/FFNx (tools/setup.sh does it after patches);
 idempotent per file (a marker line records that a file is converted).
 
   gptr   in every struct that lives in game memory, rewrite members:

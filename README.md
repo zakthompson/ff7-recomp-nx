@@ -1,307 +1,248 @@
 # ff7-recomp-nx
 
-This fork targets the Nintendo Switch; the Android app lives upstream (bhuiyah/ff7-recomp-android).
+FINAL FANTASY VII (the PC release sold on Steam) recompiled to run natively on the Nintendo Switch 2, as homebrew.
 
-**ff7-recomp-nx** is a private fork of [ff7-recomp-android](https://github.com/bhuiyah/ff7-recomp-android)
-that ports the FINAL FANTASY VII (1998 PC, Steam) recompilation to run as homebrew on the Nintendo
-Switch 2 first, then the Switch 1.
+This is a static recompilation, not an emulator: the game's 32-bit x86 code is translated to C and compiled for the
+Switch 2's ARM64 CPU, on your own PC, from your own copy of the game. The graphics go through
+[FFNx](https://github.com/julianxhokaxhiu/FFNx) on Vulkan. A launcher in the same app installs mods from the 7th
+Heaven catalogs, changes settings and manages save states before you play.
 
-**Status: in development, not playable yet.** The M0-M1 foundation (base-offset guest memory and a
-macOS headless runner) is in progress.
+> **This repository and its releases contain no game code or data.** You need your own, legally obtained copy of
+> FINAL FANTASY VII from Steam. The builder turns **your** copy into the files for your console, on your PC. Nothing
+> made from the game is ever published here.
+>
+> **Not affiliated with or endorsed by Square Enix or Nintendo.** FINAL FANTASY is a registered trademark of Square
+> Enix. Nintendo Switch is a trademark of Nintendo.
 
-- Second-screen/companion features are dropped in this fork.
-- Apart from the `tools/env.sh` variables under "Building the APK", the text below is the upstream
-  README: the Android build and tools it names (`build_all.sh`, `refresh_manifests.sh`, the APK)
-  are removed in this fork.
+ff7-recomp-nx is a fork of [ff7-recomp-android](https://github.com/bhuiyah/ff7-recomp-android), which brought the same
+recompilation to Android. Version 0.1.0 is its first public release.
 
----
+## What you need
 
-<p align="center"><img src="docs/images/banner.png" alt="FF7Recomp: FINAL FANTASY VII, native Android recomp. The app icon, the Buster Sword planted under a burning sky as a turquoise meteor falls"></p>
+- **FINAL FANTASY VII from Steam**, installed (or its folder copied) on your PC. The builder accepts the current Steam
+  release's 1.02 `ff7_en` exe only. The older "2013 Edition" is refused, with a message saying so.
+- **A Nintendo Switch 2 that runs homebrew**, with the homebrew menu (hbmenu). Switch 1 is not supported yet.
+- **A PC** to run the builder:
 
-# FF7Recomp
+  | PC | Package | Status |
+  |---|---|---|
+  | Windows 10 or 11, x64 | `ff7-recomp-nx-<version>-windows-x64.zip` | tested |
+  | macOS 13 or later on Apple silicon | `ff7-recomp-nx-<version>-macos-arm64.zip` | tested |
+  | Linux x64 (glibc 2.35 or later, as in Ubuntu 22.04) | `ff7-recomp-nx-<version>-linux-x64.zip` | **untested** |
 
-FINAL FANTASY VII (PC, the Steam release) statically recompiled to native ARM64 Android, rendered by
-[FFNx](https://github.com/julianxhokaxhiu/FFNx) on Vulkan (or OpenGL ES), with a 7th Heaven-style mod launcher.
-Built for the AYN Thor (dual screen), and meant to run on other Android handhelds and phones.
+  The Linux package passes the same automatic self-test as the others, but nobody has built the game with it yet.
+  Intel Macs are not supported.
+- **Free space:** about 3 GB on the SD card, and several GB on the PC for the builder's work (see "The first build").
+- To send the files over Wi-Fi instead of moving the SD card: an FTP server app on the console, such as ftpd.
 
-> **This repository and the APK contain no game code or data.** You need your own copy of FINAL
-> FANTASY VII (the Steam release). The app recompiles **your** `ff7_en.exe` on your device, once;
-> nothing derived from the game is ever published here.
-> Not affiliated with or endorsed by Square Enix. FINAL FANTASY is a trademark of Square Enix.
+Nothing else: the package carries its own Python, compiler (LLVM's clang and lld) and engine kit. There is no
+devkitPro, Python or anything else to install.
 
-![FF7Recomp on the AYN Thor: Cosmo Canyon on the top screen; the party, items, location, playtime and the touch deck on the bottom screen](docs/images/dual-screen-field.jpg)
+## Install
 
-## Made with AI
+1. **Download** the package for your PC from the
+   [Releases page](https://github.com/zakthompson/ff7-recomp-nx/releases). `SHA256SUMS.txt` beside it lists each
+   file's checksum.
+2. **Unzip it** anywhere you like. On Windows, right-click it, then Extract All; don't run it from inside the zip.
+3. **macOS only:** the app is not notarised, so macOS blocks it. Clear the quarantine on the unzipped folder once, in
+   Terminal:
 
-**This project was built with AI, start to finish.** I wanted a working way to play a modded
-FF7 on my AYN Thor, and over a weekend I directed an AI coding agent (Anthropic's Claude, in
-Claude Code) to build it. The AI wrote essentially all of the code here: the recompilation
-pipeline, the Android port of FFNx, the launcher, the on-device build and these docs. My part
-was deciding what to build, testing every step on the Thor, and saying what worked and what
-did not. Commits are credited to Claude for that reason.
+   ```
+   xattr -dr com.apple.quarantine <folder>
+   ```
 
-I know AI-written code is a real point of contention, so here it is up front:
+   where `<folder>` is the unzipped `ff7-recomp-nx-<version>-macos-arm64` folder. You can type
+   `xattr -dr com.apple.quarantine ` and then drag the folder into the Terminal window. If you skip this step, the
+   builder stops at the compiler with a line naming this same command.
+4. **Windows only:** Windows may say "Windows protected your PC" for a downloaded app. Choose More info, then Run
+   anyway.
+5. **Start the builder:**
+   - Windows: double-click `ff7nx-builder.exe` (it opens a console window), or run it from a terminal.
+   - macOS: double-click `ff7nx-builder` (it opens in Terminal), or run `./ff7nx-builder` in Terminal from the folder.
+   - Linux: run `./ff7nx-builder` in a terminal from the folder.
 
-- **It has not been reviewed line by line by an experienced human developer.** It works on my
-  Thor: the game boots, plays and runs mods, but expect rough edges and bugs.
-- **The hard parts were built by people.** FFNx, pcrecomp and nfsu2-recompiled, 7th Heaven,
-  bgfx, and every mod in the catalogs are human work that this project stands on (see
-  [Credits](#credits-and-licenses)). Please support those projects.
-- **I am making it public to improve it,** and so people can play it. Bug reports, testing on
-  other devices, reviews and fixes are all welcome, from people and from people using AI tools.
+### The guided start
 
-If AI-made software is not something you want to run or contribute to, that is a fair choice,
-and I would rather you know before you install it.
+Started with no options (a double-click, or no arguments in a terminal), the builder asks three questions:
 
-## What you get
+1. **The game.** It looks for FINAL FANTASY VII in Steam's libraries and shows what it found. Press Enter to use it
+   (or type its number when there are several), or paste another folder. If it finds nothing, it says how to find the
+   folder in Steam (right-click the game, then Manage > Browse local files). A pasted folder may have quotes around
+   it.
+2. **Where the files go:**
+   - `1`: a folder, such as your SD card's root, with the card in your PC's reader. On Windows, type its drive (such
+     as `E:\`); on macOS, drag the card from Finder's sidebar into the window.
+   - `2`: straight to the Switch 2 over Wi-Fi. Start the FTP server app on the console first, then type the address
+     it shows, such as `<console-ip>:5000`.
+3. **The game languages:** press Enter for English, or type the ones you want, with commas (such as `en,fr`). The
+   choices are `en` (English), `fr` (French), `de` (German) and `es` (Spanish).
 
-- The game running natively (no emulation, no Wine/FEX), at 30, 60 or 120 FPS, or 60 FPS with
-  battles at 30 for devices that slow down in battle.
-- A launcher: import your game files, browse and install mods from the 7th Heaven catalogs
-  (.iro, .zip, .7z), set mod order and options, settings, save states, achievements. It plays
-  FF7's own menu sounds (or your mods' versions of them).
-- 16:9 widescreen, controller support (A confirms, B cancels), save states.
-- Keyboard support: arrow keys or number pad move; Enter, Space or Z confirm; Backspace or X
-  cancel; Tab or C open the menu; V is Square; Q/Page Up and E/Page Down are L1/R1; 1/Home
-  and 3/End are L2/R2; Esc or P is Start; Shift or Insert is Select.
-- English, French, German or Spanish (**Settings** → **Language**), from the languages
-  your Steam copy includes. Mods that replace text stay in their own language (most are English).
-- On-screen touch controls for devices with one screen and no controller (D-pad, A/B/X/Y,
-  L1/L2/R1/R2, Start/Select); they hide when a controller is used. **Settings** → **On-screen
-  controls**: Automatic, Always or Off, their size and place, and which buttons are shown.
-- On screens wider than 16:9 (most phones), **Settings** → **Display** → **16:9, stretched to fill** removes the
-  black bars at the sides.
-- **Everything stretched to fill** (**Settings** → **Display**) stretches the whole 4:3 picture to the screen,
-  fields and movies too.
-- Frame generation (**Settings** → **Frame generation**): up to 60 frames a second shown while the game
-  keeps its own speed, with your own copy of Lossless Scaling (not included). Off by default; it adds
-  some delay.
-- Button swaps (**Settings** → **Controller**): any controller or keyboard button can work as any other.
-- A CRT filter (**Settings** → **Display**): scanlines and a phosphor mask, like an old TV.
-- Renderer (**Settings** → **Display**): Vulkan (default) or OpenGL ES, for GPUs whose Vulkan driver
-  has trouble with the game.
-- Portrait on phones (**Settings** → **Screen**): the game at the top; below it the party, location,
-  enemy HP and a touch deck (menu, save/load state, speed), then the on-screen controls.
-- One screen held sideways: a button over the game (**Settings** → **Screen** → **Button for the panels**)
-  opens the panels described next and closes them again; drag it to move it.
-- On the AYN Thor's bottom screen: party status, location, enemy HP in battle, a touch deck
-  (menu, save/load state, speed, random battles, battle enhancement); it dims during cutscenes.
-  On the world map it shows the map with where the party is, drawn from your own game files.
-  **Settings** → **Screen** → **Use the second screen** off leaves the bottom screen to other apps
-  (a guide, a browser).
-- The book at the bottom screen's top right opens [Pixel Guide](https://pixelguide.app) there,
-  over the panels, while the controller keeps playing the game; closing it brings the panels back.
-  It reopens where you left it (keep your FF7 guide open in it). Without Pixel Guide, the book
-  downloads it from its GitHub releases and Android asks you to confirm the install.
-- Game boosters as in the console re-releases (speed, no random battles, battle enhancement).
-- Steam achievements on your own Steam account (see [Steam achievements](#steam-achievements)),
-  and a local achievement set (RetroAchievements format; offline only).
+It then shows the command it runs (`Starting: ...`), builds, and ends with what to do next:
 
-## Screenshots
+- "All done. If that folder is your SD card, eject it safely, put it in your Switch 2 and start ff7-recomp-nx from the
+  homebrew menu." (over FTP: "All done. On your Switch 2, start ff7-recomp-nx from the homebrew menu.");
+- or "The build stopped: the lines above say why. Fix that, then start the builder again: your answers are kept.",
+  with where the whole log is.
 
-On the AYN Thor, with mods from the 7th Heaven catalogs (Tsunamods' Finishing Touch, Enhanced Stock UI and others) and a tester's mid-game save.
+On Windows, the window then waits for Enter before it closes. Ctrl-C stops a build ("Stopped.").
 
-| | |
+The answers are saved, so the next run first shows them and asks "Use the same settings as last time?" (Enter: yes).
+If the game folder or the SD card's folder is no longer there, it asks for that one again.
+
+The builder keeps its work and your answers in a folder of its own, outside the package:
+
+| PC | The builder's folder |
 |---|---|
-| ![Cosmo Canyon on the top screen; the party, location, playtime, the Pixel Guide book and the touch deck on the bottom screen](docs/images/dual-screen-field.jpg) | ![A battle at 118 FPS with the widescreen battle layout; enemy HP and the touch deck on the bottom screen](docs/images/dual-screen-battle.jpg) |
-| **Dual screen: field** | **Dual screen: battle** |
-| ![The world map near Wutai on the top screen; the whole world map with the party's position on the bottom screen](docs/images/dual-screen-world-map.jpg) | ![Cosmo Canyon with the CRT filter: scanlines and a phosphor mask](docs/images/crt-filter.jpg) |
-| **Dual screen: world map, with where you are** | **CRT filter** |
-| ![Get mods: the 7th Heaven catalogs by category, with search](docs/images/launcher-get-mods.jpg) | ![Mods: enable, order, options; the options one mod sets for another are shown](docs/images/launcher-mods.jpg) |
-| **Get mods** | **Your mods** |
-| ![Building the game on the device from your own copy of FF7](docs/images/launcher-build.jpg) | ![Settings: aspect ratio, frame-rate counter, renderer (Vulkan or OpenGL ES)](docs/images/launcher-settings.jpg) |
-| **First run: building the game on the device** | **Settings** |
+| Windows | `%LOCALAPPDATA%\ff7-recomp-nx` |
+| macOS | `~/Library/Application Support/ff7-recomp-nx` |
+| Linux | `$XDG_DATA_HOME/ff7-recomp-nx`, else `~/.local/share/ff7-recomp-nx` |
 
-## Playing
+There, `out/` holds the files for the SD card and `builder.log`, `work/` holds the caches, and `last.json` your
+answers.
 
-**Recommended device:** 8 GB of RAM or more, with other apps (browser tabs too) closed while you
-play. Heavy mod sets need the most memory, above all on Vulkan. On Mali GPUs (most MediaTek and
-Exynos phones), **OpenGL ES** (**Settings** → **Renderer**) is usually the steadier choice. Rare
-crashes when a battle or scene starts for the first time are most often the phone running low on
-memory while the graphics driver prepares that scene's shaders; once a scene has been seen, they
-are kept on the device and loaded from there.
+### The first build
 
-1. Download the APK from [Releases](../../releases/latest) and install it (allow installing
-   from your browser or file manager when Android asks).
-2. Open FF7Recomp → **Game files** → **Download from Steam…**. Sign in once by scanning a QR code
-   with the Steam app on your phone (you never type your Steam password into FF7Recomp); the
-   launcher downloads the game files your Steam account owns (about 3.3 GB) straight from Steam
-   and checks each one. If the download stops, press the button again: it goes on where it was.
+The first build lifts the game's code to C (about 7 minutes) and compiles it (about 13 minutes on a recent Mac), so
+expect about 20 minutes, longer on a slower PC. It needs several GB free in the builder's folder: the caches, plus the
+game files laid out for the card (about 3 GB; copies, or links to your game folder where the disk allows them). Later
+builds reuse that work and take a few minutes.
 
-   Or, if you already have the game's install folder on the device (`FINAL FANTASY VII Steam
-   Edition`, the one with `ff7` inside: internal storage, an SD card or a USB drive), use
-   **Find my FF7 folder…** and pick it.
-3. The launcher builds the game for your device: it translates your
-   `ff7_en.exe` to C, compiles it with the clang it carries and links it with the engine (FFNx,
-   the renderer, the runtime). This happens once; on an AYN Thor it takes about 8 minutes and
-   carries on in the background (a notification shows the progress). **Quiet build** halves the
-   speed to keep the fan low.
-4. Press **Play**.
+What goes on the card:
 
-**Repair from Steam** (Game files) checks every game file against Steam's copy and downloads only
-the missing or damaged ones.
+- `/switch/ff7-recomp-nx/ff7-recomp-nx.nro`, the app the homebrew menu lists;
+- `/ff7-recomp-nx/`: the game files, the settings, mods, save states and logs.
 
-No patch or older version is needed: FINAL FANTASY VII as Steam installs it today has everything
-FF7Recomp uses. Pick its main folder (not `ff7/workingdir`); the launcher checks the game files
-when you import and tells you if the folder is not the right one. Patched game files are not
-supported.
+The settings files the launcher edits (`FFNx.toml`, `boosters.txt`, the lighting config, the mod profile) are only
+written where the card has none, so a rebuild never overwrites your settings. FTP and the SD copy send only the files
+that changed since last time.
 
-**Own the 2013 version?** FF7Recomp is built from the new version, and Steam gives it free to
-everyone who owns the 2013 one. In your Steam library you'll find both **FINAL FANTASY VII** (the
-new one) and **FINAL FANTASY VII – 2013 Edition**: install the first one and pick its folder. The
-2013 Edition's folder (the one with `FF7_Launcher.exe`) won't import. The same goes for Android
-Steam apps such as DroidDeck or GameNative: download **FINAL FANTASY VII**, not the 2013 Edition.
-Your 2013 save files can still come along (see below).
+### Play
 
-**FF7 from GOG?** Pick the game's main folder: the launcher searches it for the game files and
-checks them, so the same release from another store should work if its files are the same. This
-is untested; if it says the files are not the ones it needs, please report the names and numbers
-it shows.
+On the Switch 2, open the homebrew menu **in title takeover** (hold R while you start a game) and choose ff7-recomp-nx.
+The launcher opens: press Play. Started from the album (applet mode), it stops with a message instead, because that
+mode leaves too little memory for the game.
 
-**Short on space?** With an SD card in the device, **Settings** → **Storage** moves your game
-files, mods, saves and save states to it (and back). The built game itself stays in internal
-storage, as Android runs no code from SD cards.
+### Updating
 
-**FF7 downloaded with GameNative?** GameNative keeps games in its private internal storage by
-default, which other apps cannot read. Turn on GameNative's external storage (SD card) option and
-pick `GameNative/Steam/steamapps/common/FINAL FANTASY VII` on the card, or copy the folder from a PC.
+Download the new package and unzip it (the old folder can go). Run it and answer yes to "Use the same settings as last
+time?". It reuses the work it can, rebuilds the rest and sends only what changed. Your FF7 saves, mods and settings
+on the card stay.
 
-### Bringing your saves
+**Save states don't carry across versions.** A state is tied to the exact build that made it, so after an update the
+new build refuses the old ones. Your FF7 saves are not affected: save in the game before you update.
 
-**Save states** → **Import saves (PC or PlayStation)…** takes:
+### The command line
 
-- **PC save files** (`save00.ff7`…`save09.ff7`) from the current Steam release (it keeps them in
-  `%LOCALAPPDATA%\FINAL FANTASY VII Steam Edition\<SteamID>`; Steam Cloud saves can also bring them
-  across, see below), the 2013 Steam release (`Documents\Square Enix\FINAL FANTASY VII Steam\user_…`),
-  the original PC release or a 7th Heaven install.
-- **PlayStation memory cards**: DuckStation (`.mcd`), ePSXe (`.mcr`), RetroArch (`.srm`), DexDrive
-  (`.gme`) or PSP (`.vmp`). DuckStation keeps its cards in
-  `Android/data/com.github.stenzek.duckstation/files/memcards`.
+The same app takes options, for scripts and for anyone who prefers them (`--help` lists them all). The usual ones:
 
-Copy the file somewhere you can pick it, such as Download, first. The saves go into a new save file
-(Save 2, Save 3… under **Continue**), so none of yours are overwritten.
-
-## Building the APK
-
-The APK is built on **Windows** (Git Bash) and needs no game files.
-
-### 1. Install the tools
-
-| Tool | Notes |
-|---|---|
-| [Git for Windows](https://git-scm.com/download/win) | provides Git Bash |
-| [Python 3](https://www.python.org/downloads/) | |
-| [Android Studio](https://developer.android.com/studio) or the command-line SDK | SDK Manager → SDK Tools: **NDK (Side by side) 28.2.13676358**, **CMake 3.30.5**, Android SDK Platform-Tools |
-| JDK 17 | Android Studio's bundled JBR works, or [Microsoft OpenJDK 17](https://learn.microsoft.com/java/openjdk/download) |
-| [LLVM for Windows](https://github.com/llvm/llvm-project/releases) | clang for build-time host tools |
-| [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/downloads/) | "Desktop development with C++" (bgfx's shader compiler, LLVM's tablegen) |
-
-`tools/env.sh` finds these in their standard install locations. If yours are elsewhere, set
-`LLVM_DIR` or `MSBUILD`.
-
-### 2. Build
-
-In Git Bash:
-
-```bash
-git clone <this repository> FF7Recomp
-cd FF7Recomp
-bash tools/build_all.sh
+```
+ff7nx-builder --ff7 "<FF7 folder>" --sd <SD card root>
+ff7nx-builder --ff7 "<FF7 folder>" --ftp <console-ip>:5000
+ff7nx-builder --push-only --out <the --out folder> --ftp <console-ip>:5000
+ff7nx-builder --self-test
 ```
 
-`build_all.sh` runs every step in order: the pinned toolkits (pcrecomp, FFNx, bgfx) and their
-patches, the libraries, FFmpeg, shaders, the on-device build kit (clang and lld built for Android,
-about 40 minutes the first time; Python for Android; the lifter; the engine's prebuilt archives)
-and the APK. If a step fails, fix the cause and run it again; finished steps are skipped.
+- `--ff7 DIR`: your FINAL FANTASY VII folder. `--kit` defaults to the package's own kit.
+- `--out DIR` (default `./ff7nx-out`): where the card's files are laid out. `--work DIR` (default `<out>/.work`): the
+  caches. Use the same `--out` each time, so later builds reuse the work.
+- `--sd DIR`: copy the result to a folder laid out as the SD card's root. `--ftp HOST:PORT`: push it to the console's
+  FTP server. Both can be given. With neither, copy `out/sd` and `out/sd-seed` to the card's root yourself (the
+  `sd-seed` files only where the card has none).
+- `--languages en,fr,de,es` (default: all four), `--jobs N` (parallel compiles; default `$FF7NX_JOBS`, else 3),
+  `--reseed` (overwrite the card's settings files with fresh ones), `--copy` (copy the game files, never link them).
+- `--push-only`: send an `--out` folder that a finished build staged, without building (to retry a failed push). It
+  refuses a folder that was never fully staged, and then sends nothing.
+- `--self-test`: checks that this PC can build, with no FF7 folder needed: the lifter's Python packages, clang
+  compiling a sample, ld.lld linking it, the NRO writer and the kit. It prints PASS or FAIL for each of its five
+  checks and writes only to a temporary folder.
+- `--version`: the builder's version.
 
-The APK ends up in `android/app/build/outputs/apk/debug/app-debug.apk`.
+Exit codes: 0 done; 1 a build step failed (or a self-test check did); 2 the FF7 folder was refused; 3 the kit or the
+compiler was refused; 64 a usage error; 130 the guided start's build was stopped with Ctrl-C. Every step logs a
+`[builder] <step>: ...` line, kept in `<out>/builder.log` too.
 
-`config/catalog.json.gz` (the function boundaries of the game's exe: addresses only) and
-`config/ffnx_manifests/` (FFNx's patch sites) come from the game's exe and are made on a PC that
-has it, with `tools/run_lift.py catalog` and `tools/refresh_manifests.sh`.
+## Controls
 
-## Mods
+**In the launcher:** the D-pad or the left stick moves, A chooses, B goes back, and the touch screen works too. Plus
+quits to the homebrew menu. Text (names, searches) is typed on the launcher's own keyboard.
 
-**Get mods** lists the Qhimm and Sega 7th Heaven catalogs. Install, then enable and order them
-under **Mods** (higher in the list wins). **Auto-sort** orders them as 7th Heaven's Auto-sort
-does: by category, then by each mod's own load-order rules (for example Finishing Touch above
-Enhanced Stock UI). Those rules, and the option values one mod sets for another for compatibility,
-also apply in game whatever the list order, as 7th Heaven applies them at launch. Large mods download and unpack on the device; you
-can keep using the launcher meanwhile. You can also add your own `.iro` files or mod folders.
+**In the game,** A confirms and B cancels by default (Nintendo positions), as in the official Switch release.
+Settings > Controller has the Xbox positions, a full button remap, the analog stick, always run and rumble.
 
-**Frame rate: Settings decides.** Choose it under **Settings > Frame rate** (30 FPS battles, 60 FPS,
-60 FPS with battles at 30, or 120 FPS). Frame-rate mods such as **60/30 FPS Gameplay** or **60 FPS
-Animations for ChaOS** can stay on, but you don't need them: the game adds the in-between animation
-frames itself at every frame rate. Their own copies of those frames are left out (otherwise every
-motion would play at half speed), and a frame-rate choice in a mod's options follows your Settings.
+| Buttons | What they do |
+|---|---|
+| Hold −, press + | The quick menu (below) |
+| − and L | Save a state to the current slot |
+| − and R | Load the current slot's state |
+| − and Left / Right | Choose another save-state slot |
+| L3 (press the left stick), then R or L | Step the game speed up or down (FFNx's shortcut mode) |
 
-## Steam achievements and cloud saves
+The quick menu pauses the game. It has Save state and Load state (with a slot picker), the game speed, random battles
+on or off, battle enhancement on or off, the game's own menu, Quit to launcher and Quit to hbmenu.
 
-**Achievements** → **Sign in with the Steam app…** shows a QR code: scan it in the Steam mobile
-app (Steam Guard → Scan a QR code) and approve. You never type your Steam password into
-FF7Recomp; it keeps only Steam's sign-in token, in its private storage. **Sign out** removes it.
+## The launcher
 
-FFNx's own achievement code decides when one is earned, exactly as it does on PC; FF7Recomp
-sends it to your Steam account (the FINAL FANTASY VII you own on Steam: the current release or
-the 2013 one, each with its own list). Unlocks show in game and as a notification, and are sent
-at once when online, or the next time you are. While it talks to Steam, your Steam profile may
-briefly show you playing FINAL FANTASY VII.
+- **Home:** Play; Continue (skips the credits and loads the first save); how the game starts (normally, straight into
+  a new game, continue, or resume the current save-state slot); the version; the downloads' progress.
+- **Game files:** whether every game file is on the card, and the game's language.
+- **Get mods:** browse, search and install mods from the 7th Heaven catalogs (`.iro`, `.zip`, `.7z`), with previews.
+  Downloads carry on after a restart.
+- **Mods:** turn mods on and off, set their order and options, see their conflicts, and trim large `.iro` mods.
+- **Save states:** ten save-state slots ("Play from here" starts the game at that moment), your FF7 save files, and
+  saves imported from the PC or PlayStation versions.
+- **Settings:** the language (English, French, German or Spanish, from the languages you built); the frame rate (the
+  original, 60 FPS, or 120 FPS, experimental); game boosters (speed, no random battles, battle enhancement, save
+  anywhere, more gil, EXP and AP); the display (4:3 or 16:9, resolution, sharpen, a CRT filter); the controller; how
+  the game starts; mod catalogs and the mod cache.
+- FF7's own menu sounds (or your mods' versions of them) as you move around.
 
-**Sync my saves with Steam Cloud** (Achievements → Steam Cloud saves, off until you turn it on)
-puts your save files (`save00.ff7`…`save09.ff7`) in FINAL FANTASY VII's Steam Cloud before and
-after you play, so you pick up where you left off on another device signed in to the same Steam
-account:
+## Known issues
 
-- **With the PC game too** (the default): Save 1 to Save 10 are the same files as the PC version's
-  (FINAL FANTASY VII on Steam, which keeps them in `%LOCALAPPDATA%\FINAL FANTASY VII Steam Edition\<SteamID>`).
-  The current PC release writes the same save files as the game FF7Recomp is built from, so they
-  go across unchanged. The PC picks them up the next time FINAL FANTASY VII starts there, and its
-  own saves reach Steam Cloud when the game (and its launcher) is closed.
-- **Android devices only**: the saves go to their own `FF7Recomp` folder in Steam Cloud, and the
-  PC game's saves are left alone.
+- **HOME in the launcher:** after you press HOME in the launcher (then come back, or close it), the app's next load
+  (pressing Play, or starting it again) can fail with an error. Starting it again works. The cause is in the UI's
+  libraries (borealis and SDL3); it is also why the launcher has its own keyboard instead of the system's.
+- **The opening logo movie:** a rare crash (error 2168-0002) during the logo movie at start has been seen twice. Start
+  the app again if it happens.
+- **120 FPS mode:** fields run at 120 FPS; battles stay at 60, as upstream.
+- **Game speed:** movies stutter at 2x and 3x speed.
+- **Switch 1:** not supported yet.
+- **Save states:** load only states you made with this build. A state from another version of the app is refused, and
+  so is one made with the game in another language (set the language back to load it).
+- **The quick menu:** docking or undocking while it is open blacks out the picture behind it until it closes. A state
+  load asked for during a scene transition is refused after 10 seconds: close the menu and load again.
+- **Large `.7z` mods:** an uncompressed ("stored") `.7z` over 256 MB is refused, and cancelling a `.7z` install can
+  take a while to finish the block being unpacked.
+- **Online achievements:** RetroAchievements online and Steam achievements are not supported yet.
 
-A save changed on one side only goes to the other; changed on both (or different on both sides the
-first time), the newer one is kept. Any save about to be replaced is first copied to
-`Android/data/com.ff7recomp/files/steam/cloud-backup`.
+## Reporting a problem
 
-## Reporting problems
+Please [open an issue](https://github.com/zakthompson/ff7-recomp-nx/issues) with what you did, what happened, the
+version (on the launcher's Home) and your mods. The logs help most:
 
-Please open an issue with your device, Android version, the mods you have enabled, and what
-happened. Logs are in `Android/data/com.ff7recomp/files/`: `ff7.log`, `build.log` (the first-run
-build) and `game/FFNx.log`.
+- on the SD card, in `/ff7-recomp-nx/logs/`: `nx.log`, `ff7.log`, `launcher.log`, and `crash.txt` when there was a
+  crash; and `/ff7-recomp-nx/game/FFNx.log`;
+- for a build problem, `builder.log` in the builder's `out/` folder (see "The guided start").
 
-## Known limitations
+Please don't attach game files.
 
-- Only FINAL FANTASY VII as sold on Steam today is supported, unpatched. It plays in English,
-  French, German or Spanish; the Japanese edition is not supported yet.
-- Movies decode on the CPU (no hardware decoding yet): upscaled 30 FPS movie mods work on the
-  Thor but run warmer.
-- The 120 FPS mode is experimental. It runs fields at 120; the world map and battles stay at 60.
-- RetroAchievements: offline only, until the port is approved by RetroAchievements.
-- Steam achievements: tested with "First Blood" on the current release; the others use FFNx's
-  triggers unchanged but have not each been played through here. Steam playtime is not synced.
-- Steam Cloud saves with the PC game were tested with the current PC release (a save made on each
-  side loaded on the other). Saves from the 2013 Edition can be brought in with Import saves.
+## Building from source
 
-## Credits and licenses
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers the development set-up: devkitPro, the patched dependencies, the
+tests, the engine kit and the packages. [CONTRIBUTING.md](CONTRIBUTING.md) says what a pull request needs.
 
-FF7Recomp is GPL-3.0 (it links FFNx). It builds on:
-[pcrecomp](https://github.com/sp00nznet/pcrecomp) (MIT),
-[nfsu2-recompiled](https://github.com/codepdbh/nfsu2-recompiled) (MIT; Android host),
-[FFNx](https://github.com/julianxhokaxhiu/FFNx) (GPL-3.0),
-[bgfx/bx/bimg](https://github.com/bkaradzic/bgfx) (BSD-2), [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (Apache-2.0),
-[7th Heaven](https://github.com/tsunamods-codes/7th-Heaven) (MS-PL; mod formats),
-[rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT),
-[lsfg-vk-android](https://github.com/FrankBarretta/lsfg-vk-android) and [volk](https://github.com/zeux/volk) (MIT; frame generation),
-the [LZMA SDK](https://www.7-zip.org/sdk.html) (public domain),
-[Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) (GPL-3.0; the Switch launcher's on-screen keyboard is adapted from its keyboard view),
-[FFmpeg](https://ffmpeg.org/) (LGPL).
-The APK also carries, for the on-device build: [LLVM/clang and lld](https://llvm.org/) (Apache-2.0
-with LLVM exceptions), [Python for Android](https://www.python.org/downloads/android/) (PSF),
-[Capstone](https://www.capstone-engine.org/) (BSD-3) and [pefile](https://github.com/erocarrera/pefile) (MIT).
-For Steam achievements, downloads and cloud saves: [JavaSteam](https://github.com/Longi94/JavaSteam) (MIT)
-with its libraries (protobuf, BSD-3; OkHttp, Ktor, Kotlin and kotlinx.coroutines, Apache-2.0;
-Commons Lang, Apache-2.0; [Bouncy Castle](https://www.bouncycastle.org/), MIT;
-[XZ for Java](https://tukaani.org/xz/java.html), public domain;
-[zstd-jni](https://github.com/luben/zstd-jni), BSD-2) and
-[ZXing](https://github.com/zxing/zxing) (Apache-2.0) for the QR code.
+## Credits and licences
+
+ff7-recomp-nx is free software under the GNU General Public License, version 3 (`LICENSE`). It stands on:
+
+- [ff7-recomp-android](https://github.com/bhuiyah/ff7-recomp-android), the upstream recompilation this port is forked
+  from: the recompiled engine, the FFNx port, the launcher's design and the mod support;
+- [FFNx](https://github.com/julianxhokaxhiu/FFNx) (GPL-3.0): the renderer, audio and modding layer;
+- [pcrecomp](https://github.com/sp00nznet/pcrecomp) (MIT): the lifter and its runtime;
+- [borealis](https://github.com/natinusala/borealis) (Apache-2.0): the launcher's UI, at the commit
+  [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) runs;
+- Moonlight-Switch's keyboard (GPL-3.0), which the launcher's on-screen keyboard is adapted from;
+- [7th Heaven](https://github.com/tsunamods-codes/7th-Heaven) (MS-PL): its mod formats and catalogs;
+- LLVM (clang and lld), Python, capstone and pefile in the builder, and the libraries the engine links.
+
+`THIRD-PARTY-NOTICES.md` in each package (and in `tools/release/`) lists every bundled component with its licence,
+version and source, and each package carries every licence text.

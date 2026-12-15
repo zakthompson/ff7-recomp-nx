@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Clones the pinned toolkits into external/ and re-applies our patches (bash port of setup.ps1).
+# Clones the pinned toolkits into external/ and re-applies our patches (a bash port of upstream's
+# setup.ps1, which this fork no longer carries).
 # Safe to re-run: each repo is reset to its pin before patching. Each applied patch is committed
 # in the external repo, so `git -C external/<name> diff --binary HEAD` shows only new, unexported work.
 # usage: bash tools/setup.sh [--force]

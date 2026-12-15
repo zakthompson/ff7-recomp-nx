@@ -1,0 +1,128 @@
+# Releasing
+
+How a version of ff7-recomp-nx is released: a release candidate (`-rc1`, `-rc2`, ...) that is tested, then the
+release. Every outward step (a tag pushed, a draft made, the workflow run, the release published, the repo's
+visibility) waits for the maintainer's go. No GitHub issue is opened without the maintainer's explicit approval of
+that issue.
+
+Names (spec `docs/superpowers/specs/2026-12-14-nx-release-mvp-design.md` §6.7):
+
+- the version `<V>` is semver, `0.1.0` first; a candidate is `<V>-rc<N>`;
+- the tag is `nx-v<V>` (`nx-v0.1.0-rc1`, `nx-v0.1.0`), so that `git describe` skips upstream's `v2.0.x` tags. The kit's
+  VERSION, the NACP and the builder's version all come from it;
+- the kit is `kit-switch2-<V>.zip`; the packages are `ff7-recomp-nx-<V>-<os>.zip`, with `<os>` one of `windows-x64`,
+  `macos-arm64` and `linux-x64`; the checksums are `SHA256SUMS.txt`.
+
+The kit is built locally on a Mac with devkitPro (it needs the whole engine build). The three packages are built by
+`.github/workflows/release.yml` on GitHub's runners, from the kit on the draft release.
+
+## Before the first candidate
+
+1. **The leftover minors are decided.** `docs/release/minors-for-zak.md` lists the minors not fixed yet; the
+   maintainer decides each (fix before the release, track, or drop). The fixes land before the candidate.
+2. **The tree is ready:** everything merged on `nx`, the whole-branch review done and its fixes in, then
+   `taskpolicy -b bash tools/nx_check.sh --full` green (run it alone).
+3. **CI is green on `nx`** (`.github/workflows/ci.yml`: the builder's and release tools' tests on `ubuntu-22.04` and
+   `windows-latest`). Until the first `windows-latest` run has passed, those tests have never run on Windows: that
+   first run is the real Windows test check, so read its log, not only its status.
+4. **The public-readiness scan:** `tools/release/public_scan.py tree` finds no home path, external-volume path, LAN
+   address or secret in the tracked files; `history` finds no game data or secret.
+
+## A release candidate
+
+With `<V>` the version and `<N>` the candidate's number:
+
+1. **Tag and push the tag.** The tag must exist on GitHub before the draft release: `release.yml` checks it first.
+
+   ```
+   git tag -a nx-v<V>-rc<N> -m "ff7-recomp-nx <V>-rc<N>"
+   git push origin nx-v<V>-rc<N>
+   ```
+
+2. **Build the kit at the tag**, from a clean tree, as a release kit:
+
+   ```
+   git checkout nx-v<V>-rc<N>
+   bash tools/setup.sh     # only if patches/ changed since the last setup
+   taskpolicy -b bash tools/nx/build_kit.sh --release
+   ```
+
+   Expect `build/kit/kit-switch2-<V>-rc<N>.zip` and the gate's `gate: PASS` line. `--release` refuses an unfinished
+   licence list; the kit's `VERSION` must be `<V>-rc<N>` (`release.yml` refuses any other), so build from the tag,
+   with no uncommitted change and no `--allow-dirty`.
+3. **Make the draft release with the kit on it first:**
+
+   ```
+   gh release create nx-v<V>-rc<N> --draft --prerelease --verify-tag --title "ff7-recomp-nx <V>-rc<N>" \
+     --notes "Release candidate." build/kit/kit-switch2-<V>-rc<N>.zip
+   ```
+
+4. **Attach the third-party source archive** to the draft: FFNx, Highly Experimental and borealis at the commits this
+   release pins (`tools/setup.sh` and `tools/fetch_deps.sh`), so the sources of the GPL and Apache code in the kit
+   ship beside it. With the pins of 0.1.0:
+
+   ```
+   mkdir -p build/sources
+   git -C external/FFNx archive --prefix=FFNx-0adf0b32/ -o "$PWD/build/sources/FFNx-0adf0b32.tar.gz" 0adf0b32
+   git -C external/deps/highly_experimental archive --prefix=highly_experimental-8a045a86/ \
+     -o "$PWD/build/sources/highly_experimental-8a045a86.tar.gz" 8a045a8619116ce2b4c11387f527cc48636ef7a9
+   git -C external/borealis archive --prefix=borealis-6bd27895/ \
+     -o "$PWD/build/sources/borealis-6bd27895.tar.gz" 6bd27895d190bf9ae1f34b9fc9da367c195f4edf
+   tar -C build/sources -czf build/ff7-recomp-nx-<V>-rc<N>-third-party-sources.tar.gz \
+     FFNx-0adf0b32.tar.gz highly_experimental-8a045a86.tar.gz borealis-6bd27895.tar.gz
+   gh release upload nx-v<V>-rc<N> build/ff7-recomp-nx-<V>-rc<N>-third-party-sources.tar.gz
+   ```
+
+   Take the pins from the tag's `tools/setup.sh` and `tools/fetch_deps.sh` if they changed. This repository's own
+   patches to them are in the tag's `patches/`.
+5. **Run the release workflow** for the tag: Actions > release > Run workflow, or
+
+   ```
+   gh workflow run release.yml --ref nx -f tag=nx-v<V>-rc<N>
+   ```
+
+   Each OS builds the frozen builder, adds LLVM and the kit, packs the zip, unzips it as a player would, runs its
+   `--self-test`, and uploads it to the draft; the last job adds `SHA256SUMS.txt`. Expect three packages and
+   `SHA256SUMS.txt` on the draft, and every self-test PASS. The workflow only ever adds to a draft.
+6. **Check the run's logs:**
+   - **"the bundle's native libraries"** (each OS): every library listed (`.so`, `.dylib`, `.dll`, `.pyd`) is
+     covered by `tools/release/THIRD-PARTY-NOTICES.md`'s "The builder app" entries. A library that isn't (a new
+     dependency, a different Python build) gets its entry and licence text (`tools/release/licenses/package/`)
+     before the release;
+   - **"the bundle's minos"** (macOS): no library needs a macOS newer than 13.0 (the step fails if one does);
+   - **"capstone's native library is bundled"** passed on each OS.
+7. **Test the candidate:**
+   - on the console, the release build's check (the launcher, Play, both quits, HOME → Close, a battle and a save, a
+     mod install, 120 FPS; `docs/NX_CONSOLE_QUEUE.md` holds the current card), with nx.log read for clean exits;
+   - the Windows package on a Windows PC with a real FF7: the guided start, the FTP push, then a short play;
+   - the macOS package on a Mac, unzipped from the draft (and the Gatekeeper step as the README gives it);
+   - Linux: the workflow's self-test stands for it (the README labels Linux untested).
+
+   A problem is fixed on `nx`, and the next candidate (`rc<N+1>`) starts again at step 1 with a new tag, kit and
+   draft. Delete the old candidate's draft when it is no longer needed.
+
+## The release
+
+With the maintainer's go, once a candidate has passed:
+
+1. Tag `nx-v<V>` on the candidate's commit (or the fixed one), and push the tag.
+2. Build the kit at the tag: `taskpolicy -b bash tools/nx/build_kit.sh --release` (its VERSION is `<V>`).
+3. Make the draft release `nx-v<V>` with the kit (step 3 above, without `--prerelease`), attach the source archive
+   (step 4), and run `release.yml` for `nx-v<V>` (steps 5 and 6).
+4. Write the release notes on the draft:
+   - what it is: FINAL FANTASY VII recompiled for the Switch 2, built on your PC from your own copy of FF7 (Steam);
+   - which package to download for which PC, and that the README's install steps apply (the macOS quarantine step);
+   - the known issues (the README's list);
+   - the checksums (`SHA256SUMS.txt`);
+   - that the release holds no game code or data: build your own from your copy of FF7.
+5. **Publishing is the maintainer's step**, and so is changing the repository's visibility. The workflow never
+   publishes.
+
+Afterwards: record the release in `docs/NX_CONSOLE_QUEUE.md` (the console check's result) and `docs/NX_NOTES.md`.
+
+## Building a package locally
+
+For a trial on your own Mac (not for publishing), see `docs/DEVELOPMENT.md`, "Building a package locally". It needs a
+relocatable CPython installed outside your home folder, on the system disk: `tools/release/make_package.py`'s scan
+reads every file of the package (the PyInstaller executable's compressed modules too) and refuses one holding those
+paths. `builder/ff7nx-builder.spec`'s header says which Pythons work.

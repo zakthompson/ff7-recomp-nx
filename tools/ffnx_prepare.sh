@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reset external/FFNx to its pin and re-apply every FF7Recomp transform, in setup order.
-# (tools/setup.ps1 does the same as part of the full setup.)
+# (tools/setup.sh does the same as part of the full setup.)
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FFNX="$ROOT/external/FFNx"
