@@ -12,8 +12,8 @@
 // never while a combo or L3 is held. FFNx ended it with its popup, whose life is counted in drawn frames (common.cpp: about 88), so at
 // 120 FPS x 2 speed it closed before the first repeat and the held R1 fell through to the game (fix round 1).
 // The mode's end (MODE_IDLE_MS, or an L3 click) clears the popup only while it still shows the shortcut's own message
-// (PopupClaim; patches/ffnx/nx-0016, Task 10 E1): FFNx has one popup line, and a save state's, the boosters' or an error's popup shown during
-// the window is not the mode's to hide.
+// (PopupClaim; patches/ffnx/nx-0016, Task 10 E1): FFNx has one popup line, and a save state's, the boosters' or an
+// error's popup shown during the window is not the mode's to hide.
 #pragma once
 #include <cstdint>
 #include <cstring>

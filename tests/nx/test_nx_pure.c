@@ -1028,7 +1028,7 @@ static int test_crash_reports_filtered_by_program_id(void)
     /* fewer reports than slots: all of them */
     CHECK(nx_erpt_prefer(pid, 3, ours, 4, keep) == 3 && keep[0] == 0 && keep[1] == 1 && keep[2] == 2);
     CHECK(nx_erpt_prefer(pid, 0, ours, 4, keep) == 0);
-    /* no ProgramId, or one that is not a 16-digit hex string: not found (0) */
+    /* no ProgramId, or one that is not 1-16 hex digits: not found (0) */
     const uint8_t noid[] = {0x81, 0xA1, 'A', 0x01};
     CHECK(nx_erpt_program_id(noid, sizeof noid, &pid[0]) == 0 && pid[0] == 0);
     CHECK(nx_erpt_program_id(b, report_from(b, "01000000000010g0"), &pid[0]) == 0 && pid[0] == 0);
