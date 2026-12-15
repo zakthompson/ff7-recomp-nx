@@ -324,13 +324,13 @@ def test_guided_build_words_are_for_players(install, tmp_path, monkeypatch, caps
     monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(ff7nx_build, "_interactive", lambda: True)
-    monkeypatch.setattr(ff7nx_build, "PLATFORM", "linux")
+    monkeypatch.setattr(ff7nx_build, "PLATFORM", "win32" if sys.platform == "win32" else "linux")   # the data folder in tmp_path on both
     monkeypatch.setattr(steam, "find_ff7", lambda roots: [])
     card = tmp_path / "card"
     card.mkdir()
     answers = iter([str(install), "1", str(card), ""])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
-    assert ff7nx_build.main([], env={"XDG_DATA_HOME": str(tmp_path / "xdg")}) == 0
+    assert ff7nx_build.main([], env={"XDG_DATA_HOME": str(tmp_path / "xdg"), "LOCALAPPDATA": str(tmp_path / "xdg")}) == 0
     out = capsys.readouterr()
     text = out.out + out.err
     assert f"[builder] kit: the bundled kit {zk}" in text and "All done." in text
