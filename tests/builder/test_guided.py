@@ -328,7 +328,7 @@ def test_guided_build_words_are_for_players(install, tmp_path, monkeypatch, caps
     monkeypatch.setattr(steam, "find_ff7", lambda roots: [])
     card = tmp_path / "card"
     card.mkdir()
-    answers = iter([str(install), "1", str(card), ""])
+    answers = iter([str(install), "1", str(card), ""] + ([""] if sys.platform == "win32" else []))   # Windows: "Press Enter to close."
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     assert ff7nx_build.main([], env={"XDG_DATA_HOME": str(tmp_path / "xdg"), "LOCALAPPDATA": str(tmp_path / "xdg")}) == 0
     out = capsys.readouterr()
