@@ -11,8 +11,13 @@
 // The shortcut mode (L3) ends MODE_IDLE_MS after its last activity (the L3 click, a shortcut firing, a combo or L3 held),
 // never while a combo or L3 is held. FFNx ended it with its popup, whose life is counted in drawn frames (common.cpp: about 88), so at
 // 120 FPS x 2 speed it closed before the first repeat and the held R1 fell through to the game (fix round 1).
+// The mode's end (MODE_IDLE_MS, or an L3 click) clears the popup only while it still shows the shortcut's own message
+// (PopupClaim; patches/ffnx/nx-0016, Task 10 E1): FFNx has one popup line, and a save state's, the boosters' or an error's popup shown during
+// the window is not the mode's to hide.
 #pragma once
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 
 namespace ff7r_shortcuts {
 
@@ -66,13 +71,37 @@ private:
     uint64_t next_ms_ = 0;
 };
 
+// E1: the popup line a shortcut put up. FFNx has one (common.cpp popup_msg, 1024 bytes; the newest show_popup_msg wins),
+// so the mode's end asks this before it clears: still the text the shortcut showed, and still on screen. claim() right
+// after a shortcut's own show_popup_msg (shown: popup_msg; live: it was just put up, get_popup_time() == POPUP_TTL_MAX,
+// else nothing is claimed); ours() when leaving the mode (live: get_popup_time() > 0).
+class PopupClaim {
+public:
+    static constexpr size_t SIZE = 1024;   // common.cpp's popup_msg
+    void claim(const char *shown, bool live)
+    {
+        held_ = live && shown;
+        if (!held_) return;
+        size_t k = 0;
+        for (; k < SIZE - 1 && shown[k]; k++) text_[k] = shown[k];
+        text_[k] = 0;
+    }
+    bool ours(const char *shown, bool live) const { return held_ && live && shown && std::strncmp(shown, text_, SIZE) == 0; }
+    void release() { held_ = false; }
+private:
+    char text_[SIZE] = {};
+    bool held_ = false;
+};
+
 // The XInput branch's decision for one frame. buttons/trigger: the pad now (trigger: L2 or R2 past FFNx's 0.85);
 // movie_start: Start held while an FF7 movie plays (FFNx then skips the movie and runs nothing else that frame);
 // in_mode: FFNx's isGamepadShortcutMode before this frame. The caller ends its mode on end_mode (first, on every frame),
 // then flips it on toggle_mode, and runs the shortcut its chain picks only when fire is not NONE (pick() follows the
-// same order).
+// same order). Leaving the mode (end_mode, or toggle_mode off) clears the popup only if popup.ours(); every shortcut
+// popup it shows (the mode's "Waiting for shortcut input..", the chain's) is popup.claim()ed.
 struct Shortcuts {
     Repeat mode, combo, movie;
+    PopupClaim popup;
     uint64_t mode_until_ms = 0;
     struct Step { bool skip_movie; bool end_mode; bool toggle_mode; Combo fire; };
     Step frame(uint16_t buttons, bool trigger, bool movie_start, bool in_mode, uint64_t now_ms)
@@ -90,5 +119,7 @@ struct Shortcuts {
         return s;
     }
 };
+// gamehacks.cpp keeps one in a function-local static: zero-initialised at compile time, nothing to run at exit
+static_assert(std::is_trivially_destructible<Shortcuts>::value, "Shortcuts: a function-local static in gamehacks.cpp");
 
 } // namespace ff7r_shortcuts

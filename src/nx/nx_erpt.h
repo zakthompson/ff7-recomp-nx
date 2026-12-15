@@ -17,8 +17,9 @@ typedef struct {
     char fields[1024];   /* nx_erpt_fields: "key=value; ..." */
 } nx_erpt_report;
 
-/* The reports written no earlier than from - 5 s (user system clock; 0: no bound), newest first, at most max (and the
- * newest 12): returns how many were read, -1 when erpt:r can't be asked. */
+/* The reports written no earlier than from - 5 s (user system clock; 0: no bound), newest first, at most max, from the
+ * newest 12: those of this process's ProgramId first, then the newest others (nx_erpt_prefer, Task 10 E2). Returns how
+ * many were read, -1 when erpt:r can't be asked. */
 int nx_erpt_reports_since(int64_t from, nx_erpt_report *out, int max);
 
 #ifdef __cplusplus

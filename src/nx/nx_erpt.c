@@ -25,12 +25,18 @@ int nx_erpt_reports_since(int64_t from, nx_erpt_report *out, int max)
         serviceClose(&r);
         return -1;
     }
+    /* Task 10 E2 (R5 minor): every report in the window (the newest 12) is read, and the ones of this process's ProgramId
+     * are kept first: the newest max of any program could leave ours out. A relaunch (and a start after a crash) runs
+     * under the same host title, so a crash of ours carries this id; under another title nothing matches and the newest
+     * max are kept, as before. */
+    static nx_erpt_report all[12];
+    uint64_t pid[12];
     uint32_t cand[12];
-    const uint32_t nc = nx_erpt_candidates(list, from, max < 12 ? (uint32_t)max : 12, cand);
+    const uint32_t nc = nx_erpt_candidates(list, from, 12, cand);
     for (uint32_t c = 0; c < nc; c++) {
         const uint32_t k = cand[c];
         const u8 *entry = list + 8 + k * NX_ERPT_ENTRY;
-        nx_erpt_report *o = &out[got_n];
+        nx_erpt_report *o = &all[got_n];
         memset(o, 0, sizeof *o);
         memcpy(&o->type, entry, 4);
         memcpy(&o->when, entry + NX_ERPT_WHEN, 8);
@@ -46,6 +52,7 @@ int nx_erpt_reports_since(int64_t from, nx_erpt_report *out, int max)
             o->size = size;
             nx_erpt_error_code(body, size, o->code, sizeof o->code);
             nx_erpt_fields(body, size, o->fields, sizeof o->fields);
+            nx_erpt_program_id(body, size, &pid[got_n]);
             got_n++;
         }
         serviceDispatch(&rep, 4);   /* Close */
@@ -53,5 +60,10 @@ int nx_erpt_reports_since(int64_t from, nx_erpt_report *out, int max)
     }
     serviceClose(&mgr);
     serviceClose(&r);
-    return got_n;
+    u64 self = 0;   /* this process's ProgramId (as nx_heap_log_boot logs it); unknown: 0, the newest max */
+    if (R_FAILED(svcGetInfo(&self, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0))) self = 0;
+    uint32_t keep[12];
+    const uint32_t kept = nx_erpt_prefer(pid, (uint32_t)got_n, self, (uint32_t)max, keep);
+    for (uint32_t k = 0; k < kept; k++) out[k] = all[keep[k]];
+    return (int)kept;
 }

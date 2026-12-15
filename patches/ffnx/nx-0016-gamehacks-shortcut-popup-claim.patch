@@ -1,0 +1,46 @@
+diff --git a/src/gamehacks.cpp b/src/gamehacks.cpp
+index d6f5c4a2..1be7778d 100644
+--- a/src/gamehacks.cpp
++++ b/src/gamehacks.cpp
+@@ -297,7 +297,10 @@ void GameHacks::processGamepadInput()
+ 			if (ff7r_step.end_mode)
+ 			{
+ 				isGamepadShortcutMode = false;
+-				clear_popup_msg();
++				// FF7Recomp nx (nx-0016, Task 10 E1): clear the popup only while it is the shortcut's own; a save state's, the
++				// boosters' or an error's popup shown during the window stays up
++				if (ff7r_keys.popup.ours(popup_msg, get_popup_time() > 0)) clear_popup_msg();
++				ff7r_keys.popup.release();
+ 			}
+ 			if (ff7r_movie_start)
+ 			{
+@@ -307,8 +310,17 @@ void GameHacks::processGamepadInput()
+ 			if (ff7r_step.toggle_mode) // L3
+ 			{
+ 				isGamepadShortcutMode = !isGamepadShortcutMode;
+-				if(isGamepadShortcutMode) show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Waiting for shortcut input..");
+-				else clear_popup_msg();
++				// FF7Recomp nx (nx-0016, Task 10 E1): the mode's popup is claimed, and leaving clears only that
++				if(isGamepadShortcutMode)
++				{
++					show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Waiting for shortcut input..");
++					ff7r_keys.popup.claim(popup_msg, get_popup_time() == POPUP_TTL_MAX);
++				}
++				else
++				{
++					if (ff7r_keys.popup.ours(popup_msg, get_popup_time() > 0)) clear_popup_msg();
++					ff7r_keys.popup.release();
++				}
+ 				holdInput();
+ 			}
+ 
+@@ -360,6 +372,9 @@ void GameHacks::processGamepadInput()
+ 				holdInput();
+ 			}
+ #endif
++			// FF7Recomp nx (nx-0016, Task 10 E1): the popup the shortcut just put up is the mode's to clear (a soft reset or a
++			// failed movie skip cleared it instead: nothing claimed)
++			ff7r_keys.popup.claim(popup_msg, get_popup_time() == POPUP_TTL_MAX);
+ 		}
+ 	}
+ 	else

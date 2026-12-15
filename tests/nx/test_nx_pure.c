@@ -989,6 +989,54 @@ static size_t sample_report(uint8_t *b)
     return n;
 }
 
+/* Task 10 E2: an erpt body with an ErrorCode and a ProgramId (erpt writes it as a hex string, "%016lx") */
+static size_t report_from(uint8_t *b, const char *program_id)
+{
+    size_t n = 0;
+    b[n++] = 0x82;
+    b[n++] = 0xA0 | 9; memcpy(b + n, "ErrorCode", 9); n += 9;
+    b[n++] = 0xA0 | 9; memcpy(b + n, "2168-0002", 9); n += 9;
+    b[n++] = 0xA0 | 9; memcpy(b + n, "ProgramId", 9); n += 9;
+    b[n++] = (uint8_t)(0xA0 | strlen(program_id)); memcpy(b + n, program_id, strlen(program_id)); n += strlen(program_id);
+    return n;
+}
+
+/* Task 10 E2 (R5 minor): the crash read-back has four slots and read the four newest reports of any program, so ours could
+ * drop out behind other programs' reports. Of six reports (newest first), two from our ProgramId among four others: it
+ * keeps both of ours, and fills the rest with the newest others, newest first. */
+static int test_crash_reports_filtered_by_program_id(void)
+{
+    const uint64_t ours = 0x0400486024dec000ull;   /* the host title's id: a relaunch runs under the same one */
+    const char *ids[6] = {"0100000000001000", "010000000000100D", "0400486024dec000",
+                          "0100000000001000", "010000000000100d", "0400486024DEC000"};
+    uint64_t pid[6];
+    uint8_t b[128];
+    for (int k = 0; k < 6; k++) {
+        const size_t n = report_from(b, ids[k]);
+        pid[k] = 7;
+        CHECK(nx_erpt_program_id(b, n, &pid[k]) == 1);
+    }
+    CHECK(pid[0] == 0x0100000000001000ull && pid[1] == 0x010000000000100dull && pid[2] == ours && pid[5] == ours);
+    uint32_t keep[6];
+    CHECK(nx_erpt_prefer(pid, 6, ours, 4, keep) == 4);
+    CHECK(keep[0] == 0 && keep[1] == 1 && keep[2] == 2 && keep[3] == 5);   /* both of ours kept, newest first */
+    /* none of them ours, or our id unknown: the newest four, as before */
+    CHECK(nx_erpt_prefer(pid, 6, 0x0100000000009999ull, 4, keep) == 4 && keep[0] == 0 && keep[3] == 3);
+    CHECK(nx_erpt_prefer(pid, 6, 0, 4, keep) == 4 && keep[0] == 0 && keep[1] == 1 && keep[2] == 2 && keep[3] == 3);
+    /* more of ours than slots: the newest of ours */
+    CHECK(nx_erpt_prefer(pid, 6, ours, 1, keep) == 1 && keep[0] == 2);
+    /* fewer reports than slots: all of them */
+    CHECK(nx_erpt_prefer(pid, 3, ours, 4, keep) == 3 && keep[0] == 0 && keep[1] == 1 && keep[2] == 2);
+    CHECK(nx_erpt_prefer(pid, 0, ours, 4, keep) == 0);
+    /* no ProgramId, or one that is not a 16-digit hex string: not found (0) */
+    const uint8_t noid[] = {0x81, 0xA1, 'A', 0x01};
+    CHECK(nx_erpt_program_id(noid, sizeof noid, &pid[0]) == 0 && pid[0] == 0);
+    CHECK(nx_erpt_program_id(b, report_from(b, "01000000000010g0"), &pid[0]) == 0 && pid[0] == 0);
+    CHECK(nx_erpt_program_id(b, report_from(b, ""), &pid[0]) == 0);
+    CHECK(nx_erpt_program_id(b, report_from(b, "01000000000010000"), &pid[0]) == 0);
+    return 0;
+}
+
 static int test_erpt_report_body(void)
 {
     uint8_t b[256];
@@ -1436,6 +1484,7 @@ int main(void)
     fails += test_start_target();
     fails += test_relaunch_check();
     fails += test_erpt_report_body();
+    fails += test_crash_reports_filtered_by_program_id();
     fails += test_erpt_meaning();
     fails += test_boot_trail();
     fails += test_lease_kinds();

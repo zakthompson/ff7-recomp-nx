@@ -1,10 +1,12 @@
 // test_shortcuts.cpp - FFNx's gamepad shortcuts (src/ffnx_port/include/ff7r_shortcuts.h, used by gamehacks.cpp's XInput branch
-// through patches/ffnx/nx-0015): a press steps once whatever the frame rate, a held L1/R1 repeats on wall-clock time (first
-// after 400 ms, then every 150 ms), toggles never repeat, and a held L3 toggles the shortcut mode once (Q-M4b-4 F3, M4b-R42).
+// through patches/ffnx/nx-0015 and nx-0016): a press steps once whatever the frame rate, a held L1/R1 repeats on wall-clock
+// time (first after 400 ms, then every 150 ms), toggles never repeat, and a held L3 toggles the shortcut mode once (Q-M4b-4
+// F3, M4b-R42); leaving the mode clears only the shortcut's own popup (Task 10 E1).
 // Built and run by tools/test_ffnx_abi.sh.
 #include "ff7r_shortcuts.h"
 #include <cstdio>
 #include <initializer_list>
+#include <string>
 #include <vector>
 
 static int g_fail;
@@ -14,6 +16,9 @@ static int g_fail;
 
 namespace {
 using namespace ff7r_shortcuts;
+
+// gamehacks.cpp's function-local static Shortcuts (with its PopupClaim) is constant-initialised: no guard, no constructor
+[[maybe_unused]] constexpr Shortcuts k_constant_init{};
 
 // FFNx's popup (common.cpp, once per drawn frame): POPUP_TTL_MAX, then down by 1 while it has fallen under 10, then by a tenth
 // of what it has fallen. It lasts 88 frames, so its wall time shrinks with the flip rate. FFNx ended the shortcut mode with it.
@@ -33,25 +38,35 @@ struct Game {
     int fired[BOOST + 1] = {};
     int game_r1 = 0;               // frames the game reads a held R1 (canInputBeProcessed: the mode is off)
     uint32_t popup = 0;
+    std::string popup_text;        // FFNx's one popup line (common.cpp popup_msg): the newest show_popup_msg wins
     double speed = 1.0;
     uint64_t now_us = 0;
     std::vector<uint64_t> times;   // when each SPEED_UP fired (us)
     void frame(uint16_t buttons, bool trigger = false, bool movie_start = false) {
         popup = popup_decay(popup);                    // common_flip draws the popup, then reads the pad
         const Shortcuts::Step s = keys.frame(buttons, trigger, movie_start, mode, now_us / 1000);
-        if (s.end_mode) { mode = false; popup = 0; ends++; }
+        if (s.end_mode) { mode = false; leave(); ends++; }
         if (s.skip_movie) movies++;
         if (!movie_start) {
-            if (s.toggle_mode) { mode = !mode; toggles++; popup = mode ? POPUP_TTL_MAX : 0; }
+            if (s.toggle_mode) {
+                mode = !mode; toggles++;
+                if (mode) { show("Waiting for shortcut input.."); keys.popup.claim(popup_text.c_str(), popup == POPUP_TTL_MAX); }
+                else leave();
+            }
             if (mode && s.fire != NONE) {
                 fired[s.fire]++;
-                popup = POPUP_TTL_MAX;
+                show(s.fire == SPEED_UP || s.fire == SPEED_DOWN ? "Current Speedhack" : "a shortcut's message");
+                keys.popup.claim(popup_text.c_str(), popup == POPUP_TTL_MAX);
                 if (s.fire == SPEED_UP) { times.push_back(now_us); if (speed + 0.5 <= 8.0) speed += 0.5; }
                 if (s.fire == SPEED_DOWN && speed - 0.5 >= 1.0) speed -= 0.5;
             }
         }
         if (!mode && (buttons & R1)) game_r1++;
     }
+    // show_popup_msg (log.cpp): a save state, the boosters, an error, or a shortcut's own message
+    void show(const char *text) { popup_text = text; popup = POPUP_TTL_MAX; }
+    // leaving the mode (end_mode, or L3 off): clear_popup_msg only while the popup is the shortcut's own
+    void leave() { if (keys.popup.ours(popup_text.c_str(), popup > 0)) popup = 0; keys.popup.release(); }
     // hold `buttons` for `ms` milliseconds at `fps` x speed flips a second (one frame at least), then advance
     void hold(uint16_t buttons, int ms, int fps, bool trigger = false) {
         const uint64_t end = now_us + uint64_t(ms) * 1000;
@@ -201,6 +216,46 @@ void test_mode_window_is_wall_time() {
     }
 }
 
+// E1: the end of the shortcut mode (MODE_IDLE_MS, or an L3 click) clears the popup only while it still shows the shortcut's
+// own message: a save state's (or the boosters', or an error's) popup shown during the window stays up
+void test_end_mode_keeps_other_popups() {
+    for (int fps : { 30, 120, 480 }) {
+        // the window ends by time with another popup up
+        Game g; g.enter_mode();
+        CHECK(g.mode);
+        const uint64_t t0 = g.now_us;
+        while (g.now_us < t0 + 1350 * 1000) { g.frame(0); g.now_us += uint64_t(1000000 / (fps * g.speed)); }
+        g.show("State saved");
+        while (g.ends == 0 && g.now_us < t0 + 3000 * 1000) { g.frame(0); g.now_us += uint64_t(1000000 / (fps * g.speed)); }
+        CHECK_EQ(g.ends, 1);
+        CHECK(!g.mode);
+        CHECK(g.popup > 0);
+        CHECK(g.popup_text == "State saved");
+
+        // the same with an L3 click to leave
+        Game h; h.enter_mode();
+        h.hold(0, 300, fps);
+        h.show("State saved");
+        h.hold(L3, 30, fps); h.release(fps);
+        CHECK_EQ(h.toggles, 2);
+        CHECK(!h.mode);
+        CHECK(h.popup > 0);
+        CHECK(h.popup_text == "State saved");
+    }
+    // the shortcut's own message is still cleared: at 30 FPS its popup (88 frames, about 2 s at 1.5x) outlives the window
+    Game g; g.enter_mode();
+    g.hold(R1, 30, 30); g.release(30);
+    CHECK_EQ(g.fired[SPEED_UP], 1);
+    CHECK(g.popup_text == "Current Speedhack");
+    while (g.ends == 0) { g.frame(0); g.now_us += uint64_t(1000000 / (30 * g.speed)); }
+    CHECK(!g.mode);
+    CHECK_EQ(g.popup, 0);
+    Game h; h.enter_mode();                          // and an L3 click clears its "Waiting for shortcut input.."
+    h.hold(L3, 30, 120); h.release();
+    CHECK(!h.mode);
+    CHECK_EQ(h.popup, 0);
+}
+
 // START during a movie: one skip per press; that frame runs no shortcut and no L3
 void test_movie_start() {
     Game g;
@@ -238,6 +293,7 @@ int main() {
     test_movie_start();
     test_hold_climbs_to_max();
     test_mode_window_is_wall_time();
+    test_end_mode_keeps_other_popups();
     if (g_fail) { std::fprintf(stderr, "test_shortcuts: %d failure(s)\n", g_fail); return 1; }
     std::printf("test_shortcuts: ok\n");
     return 0;

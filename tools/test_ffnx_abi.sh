@@ -33,7 +33,7 @@ printf 'extern "C" const char *hle_host_path(const char *, char *, unsigned);\n'
 # test_quickmenu.cpp: the in-game quick menu's state machine (src/ffnx_port/quickmenu.h, header only; targets stubbed)
 "$CXX" -std=c++17 -O1 -g -Wall -Werror -I"$ROOT/src/ffnx_port" "$ROOT/tests/ffnx_port/test_quickmenu.cpp" -o "$O/test_quickmenu"
 # test_shortcuts.cpp: FFNx's gamepad shortcuts, one step per press and a time-based repeat (ff7r_shortcuts.h, header only;
-# gamehacks.cpp's XInput branch through patches/ffnx/nx-0015)
+# gamehacks.cpp's XInput branch through patches/ffnx/nx-0015; nx-0016: leaving the mode clears only the shortcut's own popup)
 "$CXX" -std=c++17 -O1 -g -Wall -Werror -I"$ROOT/src/ffnx_port/include" "$ROOT/tests/ffnx_port/test_shortcuts.cpp" -o "$O/test_shortcuts"
 "$O/test_winmm_forward"
 "$O/test_movies_stub"

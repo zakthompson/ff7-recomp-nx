@@ -303,6 +303,46 @@ uint32_t nx_erpt_fields(const uint8_t *rep, size_t n, char *out, size_t on)
     return c.count;
 }
 
+typedef struct { uint64_t pid; int found; } pid_ctx;
+static int find_program_id(const mp_val *key, const mp_val *val, void *ctx)
+{
+    pid_ctx *c = ctx;
+    if (key->len != 9 || memcmp(key->data, "ProgramId", 9)) return 0;
+    if (val->kind != MP_STR || val->len == 0 || val->len > 16) return 1;
+    uint64_t v = 0;
+    for (uint64_t k = 0; k < val->len; k++) {
+        const uint8_t ch = val->data[k];
+        const int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10
+                    : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+        if (d < 0) return 1;
+        v = v << 4 | (uint64_t)d;
+    }
+    c->pid = v;
+    c->found = 1;
+    return 1;
+}
+
+int nx_erpt_program_id(const uint8_t *rep, size_t n, uint64_t *pid)
+{
+    pid_ctx c = {0, 0};
+    if (rep && n) mp_walk(rep, rep + n, find_program_id, &c);
+    if (pid) *pid = c.found ? c.pid : 0;
+    return c.found;
+}
+
+uint32_t nx_erpt_prefer(const uint64_t *pid, uint32_t n, uint64_t self, uint32_t max, uint32_t *idx)
+{
+    /* how many of ours fit (the newest of them), then the newest others fill what is left; kept in list order */
+    uint32_t mine = 0, others = 0, got = 0;
+    for (uint32_t k = 0; k < n; k++)
+        if (self && pid[k] == self && mine < max) mine++;
+    for (uint32_t k = 0, m = 0; k < n && got < max; k++) {
+        const int is_mine = self && pid[k] == self;
+        if (is_mine ? m++ < mine : others++ < max - mine) idx[got++] = k;
+    }
+    return got;
+}
+
 const char *nx_erpt_meaning(const char *code)
 {
     if (!code) code = "";

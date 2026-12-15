@@ -77,6 +77,15 @@ uint32_t nx_erpt_candidates(const uint8_t *list, int64_t from, uint32_t max, uin
 int nx_erpt_error_code(const uint8_t *rep, size_t n, char *code, size_t cn);
 uint32_t nx_erpt_fields(const uint8_t *rep, size_t n, char *out, size_t on);
 
+/* Task 10 E2: a report body's "ProgramId" field (erpt writes it as a 16-digit hex string): 1 and *pid, or 0 and *pid 0
+ * when the body has none or it is not 1-16 hex digits. */
+int nx_erpt_program_id(const uint8_t *rep, size_t n, uint64_t *pid);
+
+/* Task 10 E2: which of n reports (newest first; pid[k] each one's ProgramId, 0 unknown) the read-back keeps, at most max:
+ * the reports of `self` (this process's ProgramId) first, the newest of them when there are more than max, then the newest
+ * others to fill. idx gets the kept positions, newest first; returns how many. self 0: the newest max. */
+uint32_t nx_erpt_prefer(const uint64_t *pid, uint32_t n, uint64_t self, uint32_t max, uint32_t *idx);
+
 /* What an error code means, in words: the processor faults (2168-xxxx), libnx's own stops (2345-xxxx), the homebrew
  * loader's (2347-xxxx) and the kernel's (2001-xxxx); anything else "an error code this program does not know". */
 const char *nx_erpt_meaning(const char *code);
