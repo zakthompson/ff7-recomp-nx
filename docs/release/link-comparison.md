@@ -18,7 +18,7 @@ taskpolicy -b python3 -I tools/nx/compare_links.py --objs <store>/spike/out-clan
     --ld <llvm>/bin/ld.lld --objdump <llvm>/bin/llvm-objdump --out <store>/spike/compare/final
 ```
 
-(`<store>` is the build store, `<llvm>` the LLVM 23.1.5 release, `<dkp>` devkitPro.) It takes about 3.5 minutes: the
+(`<store>` is the build store, `<llvm>` the LLVM 23.1.5 release, `<dkp>` devkitPro.) It takes about 3.75 minutes: the
 two links (25 s and 12 s) and two full disassemblies of `.text` (check 4).
 
 ## How a difference is judged
@@ -37,23 +37,28 @@ used, and each use is listed per function under check 3:
 - **add #0 as nop**: `add xN, xN, #0, lsl #12` (a TPREL_HI12 of 0) changes nothing; ld.lld writes a `nop`.
 
 A section size difference is allowed only when the tool accounts for it byte for byte: the dynamic sections (one-line
-reasons), or the same input sections (name and size) in both maps with the rest being linker-made veneers or thunks,
-alignment padding, merged constant pools whose constants are all in the reference's, dead LSDAs no FDE points into,
-the GOT's slot targets, or `.eh_frame`'s records (check 9). Anything else fails.
+reasons), or the same map entries (name and size) in both links with the rest being veneers or thunks
+(`.text.stub`/`.text.thunk`, in code only; any other linker output, script data included, must match), merged
+constant pools whose constants are all in the reference's, dead LSDAs no FDE points into, the GOT's slot targets, or
+`.eh_frame`'s records (check 9). Padding is not "whatever is left": the tool walks each differing section's map
+entries in address order and fails on any gap (from the section's start, between entries, or to its end) that is not
+smaller than the alignment of the entry after it (ld.lld's Align column; for GNU ld's map, which has none, the largest
+power of two the entry's address allows) or, for the tail, the section's alignment. Anything else fails.
 
 ## Results
 
 | # | Check | Result |
 |---|---|---|
-| 1 | Alloc section sizes | PASS: 10 sections differ in size and 2 empty ones exist in new only, each accounted for (below) |
+| 1 | Alloc section sizes | PASS: 10 sections differ in size and 2 empty ones exist in new only, each accounted for (below); every padding gap bounded by the next entry's alignment |
 | 2 | Defined function and object symbols, relocated pointers | PASS: the same 122,605 apart from 500 GNU veneers, 8 lld thunks and 57 pool-local symbols; the 112,954 RELR pointers the same |
 | 3 | The exit path's code | PASS: 42 of 42 functions identical after normalisation |
 | 4 | Wrap resolutions | PASS: each of the six reached only from its `__wrap_`, in both; the same b/bl sites to the twelve |
 | 5 | Strong definitions in both a game object and runtime.o | PASS: none; 10 weak/weak pairs, as today |
-| 6 | `.nx-module-name`, DT_ tags | PASS: the name byte-equal; the tags differ only where the loader does not read them |
+| 6 | `.nx-module-name`, DT_ tags | PASS: the name byte-equal; `__nx_dynamic` reads exactly RELA/RELASZ/RELR/RELRSZ, which match `.rela.dyn`/`.relr.dyn` in both; no RELA relocations, no PLT or JUMP_SLOT; equal (empty) pre-init arrays (R14) |
 | 7 | TLS | PASS: the same block, `__tls_align`, STT_TLS values and 2,997 encoded TP offsets |
 | 8 | `tests/nx/test_exit_path_guard.py <new elf>` | PASS |
 | 9 | `.eh_frame` | PASS: one terminator at the end, registered from its start, the same 5 CIEs and 77,698 FDEs |
+| 10 | Linker-script boundary symbols, MOD0 header | PASS: the 22 runtime boundary symbols and the 83 other NOTYPE symbols both links define mark the same places; the 14 MOD0 pointer words point at them, the other words byte-equal |
 
 Notes on the controller's rulings:
 
@@ -67,7 +72,23 @@ Notes on the controller's rulings:
   CFA programs. The CIE count is 5 in both and each link has one terminator, so the size difference is not from
   dropped duplicate CIEs or per-input terminators.
 
+- R14 (check 6): the tag sets differ (ref RELA/RELASZ/RELAENT/BIND_NOW; new FLAGS/PREINIT_ARRAY(SZ)/GNU_HASH). That
+  is allowed only because the set of tags `__nx_dynamic` compares against is exactly RELA/RELASZ/RELR/RELRSZ in both
+  ELFs (an empty set fails); DT_RELR/RELRSZ equal `.relr.dyn`'s address and size in both and neither has a non-empty
+  `.rela.dyn` (ref's RELASZ is 0); there is no RELA relocation for new to repeat; neither ELF has a PLT, PLT tags or a
+  JUMP_SLOT relocation, so BIND_NOW's absence changes nothing; and the pre-init arrays are both 0 bytes.
+- Check 10 (fix round 1): the derived `switch.ld` changes only where things go, so every boundary symbol is compared by
+  what it marks: an output section's start or end (plus offset), the end rounded up to a power of two (`__argdata__`,
+  `ALIGN(0x1000)` after `.main.tls`), or a place in an input section (assembler labels). The MOD0 header
+  (`__nx_mod0`, 0x70 bytes, layout from libounce's `switch_crt0.o` relocations) is read as written: each PREL32 word
+  must point at its symbol, and the two links' targets must be the same place.
+
 Things the comparison found that matter beyond the gate:
+
+- GNU ld's stub section is laid out for more veneers than it builds. Its map prints `.text.stub` as 0x1f48 bytes (500
+  veneers), but its opening `b` jumps 0x2ee8 bytes and the next input starts there; the 0xfa0 bytes after the last
+  veneer are zero. The padding walk found this gap. The tool counts those bytes as the stub section's only when the
+  branch covers them and they are all zero.
 
 - The new ELF has no DWARF. `runtime.o` is built with `--strip-debug`, as rt/ always was, and the game objects carry
   none. The reference's debug info came from the old kit's unstripped `nx_*.o`. Crash addresses still resolve through
@@ -115,15 +136,15 @@ Verdict: **PASS**
 
 Allowed differences:
 
-- .text 0x89a4a70 -> 0x89a1b90: 99083 live input sections the same (name and size); linker-made code: ref .text.stub 0x1f48 (500 veneers), new .text.thunk 0x20 (8 thunks): range-extension branches for calls over 128 MB, placed by each linker's layout (checks 3 and 4 follow them to their targets); alignment padding 0x10dd8c -> 0x10cdd4
+- .text 0x89a4a70 -> 0x89a1b90: 99083 live input sections the same (name and size); linker-made code: ref .text.stub 0x1f48 (500 veneers), new .text.thunk 0x20 (8 thunks): range-extension branches for calls over 128 MB, placed by each linker's layout (checks 3 and 4 follow them to their targets); stub space GNU ld laid out for stubs it then did not build: ref: .text.stub at 0x7ee4718: 0x2ee8 bytes laid out (its opening branch jumps over them), 0x1f48 built, the 0xfa0 after the last stub all zero; alignment padding 0x10cdec -> 0x10cdd4, every gap smaller than the alignment of the input after it
 - .gnu.hash - -> 0x1c: ld.lld also writes a GNU hash table of .dynsym; nothing reads it
 - .hash 0x18 -> 0x10: the SysV hash table of .dynsym, sized by it
 - .dynsym 0x48 -> 0x18: GNU ld exports the .text and .data section symbols, ld.lld none; nothing binds dynamic symbols (no dynamic linker; __nx_dynamic reads only RELA/RELR)
-- .rodata 0x6e55e0 -> 0x6df6f8: 7858 live input sections the same (name and size); merged constant pools 0x12f1cd -> 0x1292ad bytes: every constant of new's is in ref's; ref's extra ones (cst16 72 of 202, cst32 5 of 40, cst4 30 of 148, cst8 44 of 263, str1 805 of 39171) are pieces no live code refers to: ld.lld's --gc-sections drops a mergeable section's unreferenced pieces one by one, GNU ld keeps a live mergeable section whole; alignment padding 0x416b -> 0x41a3
-- .gcc_except_table 0x28369 -> 0x2b949: 3540 live input sections the same (name and size); new holds 446 LSDAs (0x35b1 bytes) no FDE points into (dead: --gc-sections dropped their functions and FDEs; ld.lld keeps an ungrouped .gcc_except_table, GNU ld drops it with its function); alignment padding 0x155 -> 0x184
+- .rodata 0x6e55e0 -> 0x6df6f8: 7858 live input sections the same (name and size); merged constant pools 0x12f1cd -> 0x1292ad bytes: every constant of new's is in ref's; ref's extra ones (cst16 72 of 202, cst32 5 of 40, cst4 30 of 148, cst8 44 of 263, str1 805 of 39171) are pieces no live code refers to: ld.lld's --gc-sections drops a mergeable section's unreferenced pieces one by one, GNU ld keeps a live mergeable section whole; alignment padding 0x416b -> 0x41a3, every gap smaller than the alignment of the input after it
+- .gcc_except_table 0x28369 -> 0x2b949: 3540 live input sections the same (name and size); new holds 446 LSDAs (0x35b1 bytes) no FDE points into (dead: --gc-sections dropped their functions and FDEs; ld.lld keeps an ungrouped .gcc_except_table, GNU ld drops it with its function); alignment padding 0x155 -> 0x184, every gap smaller than the alignment of the input after it
 - .eh_frame_hdr: present and empty in only one link
 - .preinit_array: present and empty in only one link
-- .data.rel.ro 0x18c898 -> 0x18c8a0: 4901 live input sections the same (name and size); alignment padding 0x280 -> 0x288
+- .data.rel.ro 0x18c898 -> 0x18c8a0: 4901 live input sections the same (name and size); alignment padding 0x280 -> 0x288, every gap smaller than the alignment of the input after it
 - .got 0xba60 -> 0xba58: the same 5963 slot targets; GNU ld's GOT[0] holds _DYNAMIC (5964 slots), ld.lld reserves no such slot (nothing reads it: no dynamic linker)
 - .got.plt 0x18 -> 0x0: there is no PLT; GNU ld reserves .got.plt's three header words regardless, ld.lld does not
 
@@ -285,12 +306,20 @@ Allowed differences:
 - .nx-module-name: ref 000000000d0000006666372d7265636f6d702d6e7800, new 000000000d0000006666372d7265636f6d702d6e7800
 - ref tags: INIT, FINI, INIT_ARRAY, INIT_ARRAYSZ, FINI_ARRAY, FINI_ARRAYSZ, HASH, STRTAB, SYMTAB, STRSZ, SYMENT, DEBUG, RELA, RELASZ, RELAENT, BIND_NOW, FLAGS_1, RELR, RELRSZ, RELRENT
 - new tags: FLAGS, FLAGS_1, DEBUG, RELR, RELRSZ, RELRENT, SYMTAB, SYMENT, STRTAB, STRSZ, GNU_HASH, HASH, PREINIT_ARRAY, PREINIT_ARRAYSZ, INIT_ARRAY, INIT_ARRAYSZ, FINI_ARRAY, FINI_ARRAYSZ, INIT, FINI
-- tags __nx_dynamic (crt0's relocation, the only reader of .dynamic) compares against: RELA, RELASZ, RELRSZ, RELR
-- effective for the loader: RELASZ 0 / 0, RELRSZ 27408 / 27408
+- ref: __nx_dynamic (crt0's relocation, the only reader of .dynamic) compares against RELA, RELASZ, RELRSZ, RELR
+- new: __nx_dynamic (crt0's relocation, the only reader of .dynamic) compares against RELA, RELASZ, RELRSZ, RELR
+- ref: DT_RELA/DT_RELASZ absent (or size 0); .rela.dyn absent or empty
+- ref: DT_RELR/DT_RELRSZ 0x89a5018/0x6b10; .relr.dyn 0x89a5018/0x6b10
+- new: DT_RELA/DT_RELASZ absent (or size 0); .rela.dyn absent or empty
+- new: DT_RELR/DT_RELRSZ 0x89a2018/0x6b10; .relr.dyn 0x89a2018/0x6b10
+- ref .rela.dyn: 0 relocations; new relocates 0 of them (same place, same target, by RELR or RELA)
+- ref: PLT sections with contents none; PLT tags none; JUMP_SLOT relocations 0
+- new: PLT sections with contents none; PLT tags none; JUMP_SLOT relocations 0
+- pre-init array (__preinit_array_end - __preinit_array_start): ref 0x0, new 0x0; new's DT_PREINIT_ARRAYSZ 0x0
 
 Allowed differences:
 
-- DT_ tags only in ref: RELA, RELASZ, RELAENT, BIND_NOW; only in new: FLAGS, PREINIT_ARRAY, PREINIT_ARRAYSZ, GNU_HASH; the loader reads only RELA/RELASZ/RELR/RELRSZ, and they agree (no RELA relocations in either, the same RELR size)
+- DT_ tags only in ref: RELA, RELASZ, RELAENT, BIND_NOW; only in new: FLAGS, PREINIT_ARRAY, PREINIT_ARRAYSZ, GNU_HASH (R14): __nx_dynamic reads exactly RELA/RELASZ/RELR/RELRSZ; in both links they point at the real .rela.dyn/.relr.dyn; every ref RELA relocation is RELATIVE and new makes it too; there is no PLT or JUMP_SLOT relocation in either (BIND_NOW changes nothing); the pre-init arrays are the same size
 
 #### Check 7: TLS: PASS
 
@@ -323,3 +352,44 @@ Allowed differences:
 
 - .eh_frame 0x297a30 -> 0x297850 (-0x1e0): FDE lengths -0x1e0 (trailing DW_CFA_nop padding only, which the unwinder skips: 1928 FDEs are padded differently, their CFA programs are equal), CIEs +0x0, terminators +0x0
 
+#### Check 10: the linker script's boundary symbols and the MOD0 header: PASS
+
+- _DYNAMIC: ref 0x94de098, new 0x94d90a0: .dynamic start + 0x0
+- __bss_start__: ref 0x950b600, new 0x9506600: .bss start + 0x0
+- __bss_end__: ref 0xc0626f8, new 0xc05d6f8: .main.tls end - 0x0
+- __relro_start: ref 0x9351000, new 0x934c000: .init_array start + 0x0
+- __data_start: ref 0x94ea000, new 0x94e5000: .data start + 0x0
+- __got_start__: ref 0x94de1e8, new 0x94d91f0: .got start + 0x0
+- __got_end__: ref 0x94e9c60, new 0x94e4c48: .got.plt end - 0x0
+- __eh_frame_hdr_start: ref 0x90b9511, new 0x90b3bc9: .gcc_except_table end - 0x0
+- __eh_frame_hdr_end: ref 0x90b9511, new 0x90b3bc9: .gcc_except_table end - 0x0
+- __tdata_lma: ref 0x950b5b0, new 0x95065b0: .tdata start + 0x0
+- __tdata_lma_end: ref 0x950b5c8, new 0x95065c8: .tdata end - 0x0
+- __tls_start: ref 0xc062160, new 0xc05d160: .main.tls start + 0x0
+- __tls_end: ref 0xc0626f8, new 0xc05d6f8: .main.tls end - 0x0
+- __tls_align: ref 0x90911a0, new 0x9088278: .tls.align start + 0x0
+- __preinit_array_start: ref 0x9351000, new 0x934c000: .init_array start + 0x0
+- __preinit_array_end: ref 0x9351000, new 0x934c000: .init_array start + 0x0
+- __init_array_start: ref 0x9351000, new 0x934c000: .init_array start + 0x0
+- __init_array_end: ref 0x9351400, new 0x934c400: .fini_array start + 0x0
+- __fini_array_start: ref 0x9351400, new 0x934c400: .fini_array start + 0x0
+- __fini_array_end: ref 0x9351800, new 0x934c800: .data.rel.ro start + 0x0
+- __argdata__: ref 0xc063000, new 0xc05e000: .main.tls end rounded up to 0x1000
+- __start__: ref 0x0, new 0x0: .text start + 0x0
+- the other NOTYPE symbols both links define: 83 names, every one at the same place (11 by a section edge, 78 by an input section's place)
+- MOD0 header: ref at 0xf0, new at 0xf0, 0x70 bytes
+- MOD0 +0x4 -> _DYNAMIC: ref 0x94de098, new 0x94d90a0: .dynamic start + 0x0
+- MOD0 +0x8 -> __bss_start__: ref 0x950b600, new 0x9506600: .bss start + 0x0
+- MOD0 +0xc -> __bss_end__: ref 0xc0626f8, new 0xc05d6f8: .main.tls end - 0x0
+- MOD0 +0x10 -> __eh_frame_hdr_start: ref 0x90b9511, new 0x90b3bc9: .gcc_except_table end - 0x0
+- MOD0 +0x14 -> __eh_frame_hdr_end: ref 0x90b9511, new 0x90b3bc9: .gcc_except_table end - 0x0
+- MOD0 +0x20 -> __got_start__: ref 0x94de1e8, new 0x94d91f0: .got start + 0x0
+- MOD0 +0x24 -> __got_end__: ref 0x94e9c60, new 0x94e4c48: .got.plt end - 0x0
+- MOD0 +0x2c -> __relro_start: ref 0x9351000, new 0x934c000: .init_array start + 0x0
+- MOD0 +0x30 -> __data_start: ref 0x94ea000, new 0x94e5000: .data start + 0x0
+- MOD0 +0x50 -> __tdata_lma: ref 0x950b5b0, new 0x95065b0: .tdata start + 0x0
+- MOD0 +0x54 -> __tdata_lma_end: ref 0x950b5c8, new 0x95065c8: .tdata end - 0x0
+- MOD0 +0x5c -> __tls_start: ref 0xc062160, new 0xc05d160: .main.tls start + 0x0
+- MOD0 +0x60 -> __tls_end: ref 0xc0626f8, new 0xc05d6f8: .main.tls end - 0x0
+- MOD0 +0x68 -> __tls_align: ref 0x90911a0, new 0x9088278: .tls.align start + 0x0
+- every other header word (magics, constants) the same bytes

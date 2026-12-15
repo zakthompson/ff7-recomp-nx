@@ -14,9 +14,10 @@ usage: compare_links.py --objs DIR --block DIR --old-kit DIR --ld PATH --objdump
   --ref-elf, --ref-map  an existing reference link of exactly these objects and this kit (skips relinking it)
 
 The checks (each PASS or FAIL; a difference is allowed only where its mechanism is named and its size accounted for):
-  1 alloc sections: sizes equal, or the difference accounted for byte by byte (dynamic sections; linker-made veneers
-    and padding with every input section equal; merged constant pools with the same contents; dead LSDAs; GOT slots;
-    .eh_frame by check 9)
+  1 alloc sections: sizes equal, or the difference accounted for byte by byte (dynamic sections; every input section
+    and every other piece of linker output equal, apart from veneers/thunks in code; every gap between map entries
+    smaller than the alignment of the entry after it; merged constant pools with the same contents; dead LSDAs; GOT
+    slots; .eh_frame by check 9)
   2 defined function and object symbols: the same names, sizes and types; binding changes only hidden -> local; the
     --undefined=<sym> roots defined; the weak/weak pairs' definitions equal; every relocated pointer (RELR) the same
   3 the exit path's code (nx_exit.o's functions, every __wrap_*, exit, _exit, abort, __libnx_exit, __appExit,
@@ -24,11 +25,16 @@ The checks (each PASS or FAIL; a difference is allowed only where its mechanism 
   4 every bl/b to exit, _exit, abort, threadCreate, threadClose or pthread_create is inside the matching __wrap_*, in
     both; the same calls to the six and their __wrap_s; no game object references one of the six
   5 no symbol is strongly defined both by a game object and by runtime.o
-  6 .nx-module-name byte-equal; the DT_ tags equal, or differing only in tags the NRO's loader does not read
+  6 .nx-module-name byte-equal; __nx_dynamic reads exactly DT_RELA/RELASZ/RELR/RELRSZ and in both links they point
+    at the real .rela.dyn/.relr.dyn; ref's RELA relocations RELATIVE and made by new too; no PLT or JUMP_SLOT; the
+    pre-init arrays the same size; only then may the tag sets differ (R14)
   7 TLS: .tdata/.tbss sizes, the TLS block's start, size and alignment, the runtime's __tls_align, STT_TLS values and
     every TP-relative offset as the code encodes it
   8 tests/nx/test_exit_path_guard.py <new elf> passes
   9 .eh_frame: ends in one zero terminator, the frame_dummy registration starts at .eh_frame, the same CIEs and FDEs
+  10 the linker script's boundary symbols (the runtime's by name) and every NOTYPE symbol both links define mark the
+    same place (an output section's start or end, or a place in an input section); the MOD0 header's words point at
+    the same places, its other words the same bytes
 Exit codes: 0 PASS; 1 FAIL (or a link or tool failed).
 """
 import argparse
@@ -264,6 +270,7 @@ class MapEntry:
     addr: int
     size: int
     file: str   # the input file ("linker stubs" / "<internal>" for the linker's own)
+    align: int = 0   # ld.lld's Align column (GNU ld's map has none)
 
 
 @dataclass
@@ -280,6 +287,34 @@ _POOL = re.compile(r"\.(str(\d+)\.\d+|cst(\d+))$")
 def linker_made(e):
     """The linker's own input (veneers, thunks, synthetic sections) or the script's data, not an input file's."""
     return e.file in ("linker stubs", "<internal>") or e.name.split("(")[0] in _SCRIPT_DATA
+
+
+STUBS = (".text.stub", ".text.thunk")   # GNU ld's veneers, ld.lld's thunks
+
+
+def padding(entries, start, size, align, extent=None):
+    """The padding of an output section at start (size bytes, aligned align) around its map entries: (bytes, problems).
+    Each gap, from the section's start to the first entry and between entries, must be smaller than the alignment of
+    the entry after it (ld.lld's Align column, or the largest power of two its address allows where the map has none);
+    the tail after the last entry smaller than the section's alignment. A larger gap is bytes the map does not
+    account for, not padding. extent(entry), when given, is the bytes an entry occupies if more than the map's size
+    says (GNU ld's stub section: see _stub_extent)."""
+    pos, total, bad = start, 0, []
+    for e in sorted((e for e in entries if e.size), key=lambda e: e.addr):
+        gap = e.addr - pos
+        bound = e.align or (e.addr & -e.addr) or 1 << 64
+        if gap < 0:
+            if e.addr + e.size > pos:
+                bad.append(f"{e.name} at {e.addr:#x} overlaps what precedes it")
+            continue
+        if gap >= bound:
+            bad.append(f"a gap of {gap:#x} before {e.name} at {e.addr:#x} (aligned {bound})")
+        total += gap
+        pos = e.addr + (extent(e) if extent else e.size)
+    tail = start + size - pos
+    if tail < 0 or tail >= max(align, 1):
+        bad.append(f"a tail of {tail:#x} after the last input (the section is aligned {align})")
+    return total + max(tail, 0), bad
 
 
 def is_pool(name):
@@ -334,12 +369,12 @@ def _gnu_map(text):
 
 def _lld_map(text):
     m, cur = LinkMap("lld"), None
-    row = re.compile(r"^\s*([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+ (.*)$")
+    row = re.compile(r"^\s*([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+(\d+) (.*)$")
     for line in text.splitlines()[1:]:
         g = row.match(line)
         if not g:
             continue
-        addr, size, rest = int(g.group(1), 16), int(g.group(2), 16), g.group(3)
+        addr, size, align, rest = int(g.group(1), 16), int(g.group(2), 16), int(g.group(3)), g.group(4)
         indent = len(rest) - len(rest.lstrip(" "))
         body = rest.strip()
         if indent == 0:
@@ -351,9 +386,9 @@ def _lld_map(text):
             continue
         f = re.match(r"^(.*):\((.*)\)$", body)
         if f:
-            m.inputs[cur].append(MapEntry(f.group(2), addr, size, f.group(1)))
+            m.inputs[cur].append(MapEntry(f.group(2), addr, size, f.group(1), align))
         elif body.split("(")[0] in _SCRIPT_DATA:
-            m.inputs[cur].append(MapEntry(body, addr, size, "<script>"))
+            m.inputs[cur].append(MapEntry(body, addr, size, "<script>", align))
     return m
 
 
@@ -904,6 +939,20 @@ def _pools_equal(ref, new, out_sec):
     return bad, extra
 
 
+def _stub_extent(link, e):
+    """The bytes GNU ld's stub section occupies. It sizes the section for every stub it planned, then the map prints
+    the size of the stubs it built; the section still opens with a branch over everything it laid out (b, nop) and
+    the stubs it did not build are left zero. So the extent is the branch's distance, if every byte past the map's
+    size up to there is zero; otherwise the map's size (and any gap shows up as unaccounted)."""
+    w = link.u32(e.addr)
+    if w >> 26 != 0b000101 or link.u32(e.addr + 4) != 0xd503201f:
+        return e.size
+    far = (w & 0x3ffffff) * 4
+    if far <= e.size or any(link.read(e.addr + e.size, far - e.size)):
+        return e.size
+    return far
+
+
 def check_sections(ref, new, eh):
     c = Check(1, "alloc sections: sizes")
     rsec = {s.name: s for s in ref.sections}
@@ -975,8 +1024,13 @@ def _explain_by_inputs(ref, new, name, r, n, reh, neh):
     nin = [e for e in new.map.inputs.get(name, []) if e.size]
     if not rin or not nin:
         return "FAIL: no input sections in a map"
-    def real(es):
-        return collections.Counter((e.name, e.size) for e in es if not linker_made(e) and not is_pool(e.name))
+    exe = bool(r.flags & SHF_EXECINSTR) and bool(n.flags & SHF_EXECINSTR)
+
+    def stub(e):   # the only linker output allowed to differ: veneers / thunks in code
+        return exe and linker_made(e) and e.name in STUBS
+
+    def real(es):   # input sections and the linker's other output (script data, synthetic sections) alike
+        return collections.Counter((e.name, e.size) for e in es if not stub(e) and not is_pool(e.name))
     rk, nk = real(rin), real(nin)
     only_r, only_n = rk - nk, nk - rk
     notes = []
@@ -993,8 +1047,8 @@ def _explain_by_inputs(ref, new, name, r, n, reh, neh):
                 else:
                     dead.append(e)
             return out, dead
-        rk, rdead = live(ref, [e for e in rin if not linker_made(e)], reh)
-        nk, ndead = live(new, [e for e in nin if not linker_made(e)], neh)
+        rk, rdead = live(ref, [e for e in rin if not is_pool(e.name)], reh)
+        nk, ndead = live(new, [e for e in nin if not is_pool(e.name)], neh)
         only_r, only_n = rk - nk, nk - rk
         for tag, dead in (("ref", rdead), ("new", ndead)):
             if dead:
@@ -1016,23 +1070,34 @@ def _explain_by_inputs(ref, new, name, r, n, reh, neh):
                          f"ref's; ref's extra ones ({gone}) are pieces no live code refers to: ld.lld's "
                          "--gc-sections drops a mergeable section's unreferenced pieces one by one, GNU ld keeps a "
                          "live mergeable section whole")
-    lm = lambda es: [(e.name, e.size) for e in es if linker_made(e) and not is_pool(e.name)]  # noqa: E731
-    rl, nl = lm(rin), lm(nin)
+    rl = [(e.name, e.size) for e in rin if stub(e)]
+    nl = [(e.name, e.size) for e in nin if stub(e)]
     if rl != nl:
         nv = sum(1 for s in ref.syms if s.type == STT_FUNC and _VENEER.search(s.name) and
                  r.addr <= s.value < r.addr + r.size)
         nt = sum(1 for s in new.syms if s.type == STT_FUNC and _VENEER.search(s.name) and
                  n.addr <= s.value < n.addr + n.size)
-        notes.append(f"linker-made code: ref {_some(f'{a} {b:#x}' for a, b in rl)} ({nv} veneers), new "
-                     f"{_some(f'{a} {b:#x}' for a, b in nl)} ({nt} thunks): range-extension branches for calls over "
-                     "128 MB, placed by each linker's layout (checks 3 and 4 follow them to their targets)")
-    pad_r = r.size - sum(e.size for e in rin)
-    pad_n = n.size - sum(e.size for e in nin)
-    if pad_r != pad_n:
-        notes.append(f"alignment padding {pad_r:#x} -> {pad_n:#x}")
-    total = sum(e.size for e in nin) + pad_n - sum(e.size for e in rin) - pad_r
-    if total != n.size - r.size:
-        return "FAIL: the accounting does not add up"
+        notes.append(f"linker-made code: ref {_some(f'{a} {b:#x}' for a, b in rl) or 'none'} ({nv} veneers), new "
+                     f"{_some(f'{a} {b:#x}' for a, b in nl) or 'none'} ({nt} thunks): range-extension branches for "
+                     "calls over 128 MB, placed by each linker's layout (checks 3 and 4 follow them to their targets)")
+    unbuilt = []
+
+    def extent(link, tag):
+        def f(e):
+            x = _stub_extent(link, e) if stub(e) else e.size
+            if x != e.size:
+                unbuilt.append(f"{tag}: {e.name} at {e.addr:#x}: {x:#x} bytes laid out (its opening branch jumps "
+                               f"over them), {e.size:#x} built, the {x - e.size:#x} after the last stub all zero")
+            return x
+        return f
+    pad_r, bad_r = padding(rin, r.addr, r.size, r.align, extent(ref, "ref"))
+    pad_n, bad_n = padding(nin, n.addr, n.size, n.align, extent(new, "new"))
+    if bad_r or bad_n:
+        return f"FAIL: bytes the map does not account for: ref {_some(bad_r) or 'none'}; new {_some(bad_n) or 'none'}"
+    if unbuilt:
+        notes.append("stub space GNU ld laid out for stubs it then did not build: " + "; ".join(unbuilt))
+    notes.append(f"alignment padding {pad_r:#x} -> {pad_n:#x}, every gap smaller than the alignment of the input "
+                 "after it")
     return f"{sum(rk.values())} live input sections the same (name and size); " + "; ".join(notes)
 
 
@@ -1135,8 +1200,9 @@ def _definer(link, addr):
     return "?"
 
 
-def _check_pointers(c, ref, new):
-    """Every pointer the loader relocates (RELR): where it is and what it points to, by label."""
+def _wherer(ref, new):
+    """A relocated place, comparable across the links: the sized symbol covering it (+offset), or its section
+    (+offset where the section is the same size in both)."""
     same_size = {s.name for s in ref.sections if (new.section(s.name) and new.section(s.name).size == s.size)}
 
     def where(link, a):
@@ -1147,6 +1213,12 @@ def _check_pointers(c, ref, new):
         if sec is None:
             return f"abs:{a:#x}"
         return f"{sec.name}+{a - sec.addr:#x}" if sec.name in same_size and sec.name != ".got" else sec.name
+    return where
+
+
+def _check_pointers(c, ref, new):
+    """Every pointer the loader relocates (RELR): where it is and what it points to, by label."""
+    where = _wherer(ref, new)
 
     def table(link):
         return collections.Counter((where(link, a), link.label(link.u64(a))) for a in link.relr())
@@ -1342,6 +1414,26 @@ def check_duplicates(runtime_o, objs):
 
 # ---- check 6: module name and dynamic tags ----
 
+def loader_read_problem(read):
+    """None if the tags __nx_dynamic compares against are exactly RELA, RELASZ, RELR and RELRSZ, else why not. An
+    empty set fails: a jump table or tags compared in registers would hide what it reads."""
+    want = set(LOADER_TAGS)
+    if read == want:
+        return None
+    name = lambda t: DT_NAMES.get(t, hex(t))  # noqa: E731
+    return (f"__nx_dynamic compares against {', '.join(name(t) for t in sorted(read)) or 'no tags found'}, not exactly "
+            + ", ".join(name(t) for t in LOADER_TAGS))
+
+
+R_AARCH64_RELATIVE, R_AARCH64_JUMP_SLOT = 1027, 1026
+DT_PLTRELSZ, DT_PLTGOT, DT_JMPREL = 2, 3, 23
+
+
+def _rela(link, name):
+    s = link.section(name)
+    return list(struct.iter_unpack("<QQq", link.elf.data(s))) if s is not None and s.size else []
+
+
 def check_module_and_dynamic(ref, new, objdump):
     c = Check(6, ".nx-module-name and the DT_ tags")
     rm, nm = ref.elf.data(ref.section(".nx-module-name")), new.elf.data(new.section(".nx-module-name"))
@@ -1353,33 +1445,86 @@ def check_module_and_dynamic(ref, new, objdump):
     name = lambda t: DT_NAMES.get(t, hex(t))  # noqa: E731
     c.lines.append("ref tags: " + ", ".join(name(t) for t in rd))
     c.lines.append("new tags: " + ", ".join(name(t) for t in nd))
-    if set(rd) == set(nd):
-        return c
+
+    # (a) what the loader reads: exactly the four tags
     read = set()
-    for tag, link in (("ref", ref), ("new", new)):
-        b = _disassemble(objdump, link, ["__nx_dynamic"])
+    for tag, link, d in (("ref", ref, rd), ("new", new, nd)):
         fs = link.defined("__nx_dynamic")
         if len(fs) != 1:
             c.fail(f"{tag}: {len(fs)} definitions of __nx_dynamic")
             return c
+        b = _disassemble(objdump, link, ["__nx_dynamic"])
         imms = {int(m.group(1), 16) for _, mn, ops in b.get(fs[0].value, []) if mn == "cmp"
                 for m in [re.match(r"^x\d+, #0x([0-9a-f]+)$", ops)] if m}
-        read |= imms & (set(rd) | set(nd) | set(DT_NAMES))
-    read.discard(0)
-    c.lines.append("tags __nx_dynamic (crt0's relocation, the only reader of .dynamic) compares against: " +
-                   ", ".join(name(t) for t in sorted(read)))
-    if not read <= set(LOADER_TAGS):
-        c.fail("__nx_dynamic reads tags beyond " + ", ".join(name(t) for t in LOADER_TAGS))
-    def eff(d):
-        return d.get(DT_RELASZ, 0), d.get(DT_RELRSZ, 0)
-    c.lines.append(f"effective for the loader: RELASZ {eff(rd)[0]} / {eff(nd)[0]}, RELRSZ {eff(rd)[1]} / {eff(nd)[1]}")
-    if eff(rd) != eff(nd):
-        c.fail("the tags the loader reads say different things")
-    else:
+        mine = (imms & (set(rd) | set(nd) | set(DT_NAMES))) - {0}
+        c.lines.append(f"{tag}: __nx_dynamic (crt0's relocation, the only reader of .dynamic) compares against "
+                       + (", ".join(name(t) for t in sorted(mine)) or "no tags"))
+        why = loader_read_problem(mine)
+        if why:
+            c.fail(f"{tag}: {why}")
+        read |= mine
+
+    # (b) in both links, those tags say where the relocations are
+    for tag, link, d in (("ref", ref, rd), ("new", new, nd)):
+        for sec, at, sz in ((".rela.dyn", DT_RELA, DT_RELASZ), (".relr.dyn", DT_RELR, DT_RELRSZ)):
+            s = link.section(sec)
+            real = (s.addr, s.size) if s is not None and s.size else None
+            said = (d[at], d.get(sz, 0)) if at in d else None
+            if said is not None and not said[1]:
+                said = None if real is None else said
+            c.lines.append(f"{tag}: DT_{name(at)}/DT_{name(sz)} "
+                           f"{f'{said[0]:#x}/{said[1]:#x}' if said else 'absent (or size 0)'}; {sec} "
+                           f"{f'{real[0]:#x}/{real[1]:#x}' if real else 'absent or empty'}")
+            if said != real:
+                c.fail(f"{tag}: DT_{name(at)}/DT_{name(sz)} do not match {sec}")
+
+    # (c) every RELA relocation of ref's is RELATIVE and new relocates the same place to the same target
+    where = _wherer(ref, new)
+    rrela = _rela(ref, ".rela.dyn")
+    bad = [o for o, i, _ in rrela if i & 0xffffffff != R_AARCH64_RELATIVE]
+    if bad:
+        c.fail(f"ref: {len(bad)} .rela.dyn relocations not R_AARCH64_RELATIVE")
+    have = collections.Counter((where(new, a), new.label(new.u64(a))) for a in new.relr())
+    have += collections.Counter((where(new, o), new.label(a)) for o, i, a in _rela(new, ".rela.dyn")
+                                if i & 0xffffffff == R_AARCH64_RELATIVE)
+    want = collections.Counter((where(ref, o), ref.label(a)) for o, i, a in rrela
+                               if i & 0xffffffff == R_AARCH64_RELATIVE)
+    miss = want - have
+    c.lines.append(f"ref .rela.dyn: {len(rrela)} relocations; new relocates {sum((want - miss).values())} of them "
+                   "(same place, same target, by RELR or RELA)")
+    if miss:
+        c.fail(f"ref RELA relocations new does not make: {_some(f'{k[0]} -> {k[1]}' for k in miss)}")
+
+    # (d) no PLT, no lazy binding: what makes BIND_NOW's absence harmless
+    for tag, link, d in (("ref", ref, rd), ("new", new, nd)):
+        plt = [x for x in (".plt", ".iplt", ".rela.plt") if link.section(x) is not None and link.section(x).size]
+        tags = [name(t) if t in DT_NAMES else {2: "PLTRELSZ", 3: "PLTGOT", 23: "JMPREL"}[t]
+                for t in (DT_PLTRELSZ, DT_PLTGOT, DT_JMPREL) if d.get(t)]
+        slots = sum(1 for s in link.elf.sections if s.type == SHT_RELA and s.flags & SHF_ALLOC
+                    for _, i, _ in struct.iter_unpack("<QQq", link.elf.data(s))
+                    if i & 0xffffffff == R_AARCH64_JUMP_SLOT)
+        c.lines.append(f"{tag}: PLT sections with contents {plt or 'none'}; PLT tags {tags or 'none'}; "
+                       f"JUMP_SLOT relocations {slots}")
+        if plt or tags or slots:
+            c.fail(f"{tag}: a PLT or lazily bound relocations, so BIND_NOW matters")
+
+    # (e) the pre-init array is the same size (crt0 walks it by its boundary symbols)
+    def preinit(link):
+        a, b = (link.defined(x, (STT_NOTYPE, STT_OBJECT)) for x in ("__preinit_array_start", "__preinit_array_end"))
+        return (b[0].value - a[0].value) if len(a) == 1 and len(b) == 1 else None
+    pr, pn = preinit(ref), preinit(new)
+    c.lines.append(f"pre-init array (__preinit_array_end - __preinit_array_start): ref {_hx(pr)}, new {_hx(pn)}"
+                   + (f"; new's DT_PREINIT_ARRAYSZ {nd[33]:#x}" if 33 in nd else ""))
+    if pr is None or pr != pn or (33 in nd and nd[33] != pn) or (33 in rd and rd[33] != pr):
+        c.fail("the pre-init arrays differ")
+
+    if set(rd) != set(nd) and c.ok:
         c.allowed.append(f"DT_ tags only in ref: {', '.join(name(t) for t in sorted(set(rd) - set(nd))) or 'none'}; "
-                         f"only in new: {', '.join(name(t) for t in sorted(set(nd) - set(rd))) or 'none'}; the "
-                         "loader reads only RELA/RELASZ/RELR/RELRSZ, and they agree (no RELA relocations in either, "
-                         "the same RELR size)")
+                         f"only in new: {', '.join(name(t) for t in sorted(set(nd) - set(rd))) or 'none'} (R14): "
+                         "__nx_dynamic reads exactly RELA/RELASZ/RELR/RELRSZ; in both links they point at the real "
+                         ".rela.dyn/.relr.dyn; every ref RELA relocation is RELATIVE and new makes it too; there is "
+                         "no PLT or JUMP_SLOT relocation in either (BIND_NOW changes nothing); the pre-init arrays are "
+                         "the same size")
     return c
 
 
@@ -1548,8 +1693,157 @@ def _merge_ranges(link):
     return [(e.addr, e.addr + e.size) for es in link.map.inputs.values() for e in es if is_pool(e.name) and e.size]
 
 
+# ---- check 10: the linker script's boundary symbols and the MOD0 header ----
+
+# The boundary symbols the runtime reads: crt0's MOD0 header points at them (below), and libnx's init/fini code walks
+# the arrays between them. A wrong one in the derived switch.ld would pass checks 1-9.
+RUNTIME_BOUNDS = ("_DYNAMIC", "__bss_start__", "__bss_end__", "__relro_start", "__data_start", "__got_start__",
+                  "__got_end__", "__eh_frame_hdr_start", "__eh_frame_hdr_end", "__tdata_lma", "__tdata_lma_end",
+                  "__tls_start", "__tls_end", "__tls_align", "__preinit_array_start", "__preinit_array_end",
+                  "__init_array_start", "__init_array_end", "__fini_array_start", "__fini_array_end", "__argdata__",
+                  "__start__")
+# libounce's switch_crt0.o header at __nx_mod0, from its relocations: PREL32 words (offset from __nx_mod0 to the
+# symbol); every other word up to MOD0_SIZE (the MOD0/LNY0/LNY1/LNY2/OUN0/OTL0/OTL1/OTL2 magics, the constants and
+# the ABS32 __ounce_platform) must be the same bytes.
+MOD0_FIELDS = {0x04: "_DYNAMIC", 0x08: "__bss_start__", 0x0c: "__bss_end__", 0x10: "__eh_frame_hdr_start",
+               0x14: "__eh_frame_hdr_end", 0x20: "__got_start__", 0x24: "__got_end__", 0x2c: "__relro_start",
+               0x30: "__data_start", 0x50: "__tdata_lma", 0x54: "__tdata_lma_end", 0x5c: "__tls_start",
+               0x60: "__tls_end", 0x68: "__tls_align"}
+MOD0_SIZE = 0x70
+
+
+def boundary_facts(addr, secs, inside=()):
+    """Where addr is, in terms that survive a different layout: for each output section (name, address, size) it is
+    in or at the edge of, (name, "start", offset) and (name, "end", offset back from the end); past a section's end,
+    (name, "past", p) for the smallest power of two p that rounds the end up to it (a script's ALIGN after it); and
+    inside, its places in input sections (in it, or at its end)."""
+    out = set()
+    best = None
+    for name, a, size in secs:
+        if a <= addr <= a + size:
+            out |= {(name, "start", addr - a), (name, "end", a + size - addr)}
+        if size and a + size < addr and (best is None or a + size > best[1]):
+            best = (name, a + size)
+    if best is not None and not out:
+        name, end = best
+        p = 2
+        while p <= 1 << 16 and (end + p - 1) & -p != addr:
+            p <<= 1
+        if p <= 1 << 16:
+            out.add((name, "past", p))
+    out |= set(inside)
+    return frozenset(out)
+
+
+def same_place(a, b):
+    """Whether two boundary_facts describe the same place."""
+    return bool(a & b)
+
+
+def _fact_text(f):
+    if f[0] == "in":
+        return f"{f[2]} {f[3]:#x} + {f[4]:#x}"
+    name, kind, v = f
+    return {"start": f"{name} start + {v:#x}", "end": f"{name} end - {v:#x}",
+            "past": f"{name} end rounded up to {v:#x}"}[kind]
+
+
+def _places(link):
+    secs = [(s.name, s.addr, s.size) for s in link.sections]
+
+    def facts(addr):
+        ins = {("in", "", e.name, e.size, addr - e.addr) for e in (link._input_at(addr), link._input_at(addr - 1))
+               if e is not None and e.addr <= addr <= e.addr + e.size}
+        return boundary_facts(addr, secs, ins)
+    return facts
+
+
+def check_boundaries(ref, new):
+    c = Check(10, "the linker script's boundary symbols and the MOD0 header")
+    rf, nf = _places(ref), _places(new)
+
+    def common(a, b):
+        both = a & b
+        pick = sorted(both, key=lambda f: (f[0] == "in", f[-1], f[1] != "start", str(f)))
+        return _fact_text(pick[0]) if pick else None
+
+    def by_name(link, types):
+        out = collections.defaultdict(list)
+        for x in link.syms:
+            if x.type in types and x.shndx and x.name and not x.name.startswith("$"):
+                out[x.name].append(x)
+        return out
+    # the runtime-critical ones, whatever their type
+    rall, nall = by_name(ref, (STT_NOTYPE, STT_OBJECT, STT_FUNC)), by_name(new, (STT_NOTYPE, STT_OBJECT, STT_FUNC))
+    for n in RUNTIME_BOUNDS:
+        r, w = rall.get(n, []), nall.get(n, [])
+        if len(r) != 1 or len(w) != 1:
+            c.fail(f"{n}: {len(r)} definitions in ref, {len(w)} in new")
+            continue
+        at = common(rf(r[0].value), nf(w[0].value))
+        c.lines.append(f"{n}: ref {r[0].value:#x}, new {w[0].value:#x}: {at or 'NOT the same place'}")
+        if at is None:
+            c.fail(f"{n} marks a different place: ref {_some(_fact_text(f) for f in rf(r[0].value))}; new "
+                   f"{_some(_fact_text(f) for f in nf(w[0].value))}")
+    # every other NOTYPE symbol both links define
+    rn, nn = by_name(ref, (STT_NOTYPE,)), by_name(new, (STT_NOTYPE,))
+    names = sorted((set(rn) & set(nn)) - set(RUNTIME_BOUNDS))
+    bad, kinds = [], collections.Counter()
+    for n in names:
+        rs, ns = [rf(x.value) for x in rn[n]], [nf(x.value) for x in nn[n]]
+        if len(rs) != len(ns):
+            bad.append(f"{n}: {len(rs)} definitions in ref, {len(ns)} in new")
+            continue
+        free = list(ns)
+        for a in rs:
+            j = next((j for j, b in enumerate(free) if same_place(a, b)), None)
+            if j is None:
+                bad.append(f"{n}: ref {_some(_fact_text(f) for f in a)}; new "
+                           f"{_some(_fact_text(f) for f in nf(nn[n][0].value))}")
+                break
+            kinds["an input section's place" if all(f[0] == "in" for f in a & free[j]) else "a section edge"] += 1
+            free.pop(j)
+    c.lines.append(f"the other NOTYPE symbols both links define: {len(names)} names, every one at the same place "
+                   f"({', '.join(f'{v} by {k}' for k, v in sorted(kinds.items()))})" if not bad else
+                   f"the other NOTYPE symbols both links define: {len(names)} names")
+    if bad:
+        c.fail("NOTYPE symbols at different places: " + _some(bad))
+    only = sorted((set(rn) ^ set(nn)) - set(RUNTIME_BOUNDS))
+    if only:
+        c.lines.append(f"NOTYPE symbols in one link only: {_some(only)}")
+    # the MOD0 header as written
+    heads = {}
+    for tag, link in (("ref", ref), ("new", new)):
+        m = link.defined("__nx_mod0", (STT_NOTYPE, STT_OBJECT, STT_FUNC))
+        if len(m) != 1:
+            c.fail(f"{tag}: {len(m)} definitions of __nx_mod0")
+            return c
+        heads[tag] = (m[0].value, link.read(m[0].value, MOD0_SIZE))
+    (ra, rb), (na, nb) = heads["ref"], heads["new"]
+    c.lines.append(f"MOD0 header: ref at {ra:#x}, new at {na:#x}, {MOD0_SIZE:#x} bytes")
+    for off in range(0, MOD0_SIZE, 4):
+        rw, nw = struct.unpack_from("<I", rb, off)[0], struct.unpack_from("<I", nb, off)[0]
+        if off not in MOD0_FIELDS:
+            if rw != nw:
+                c.fail(f"MOD0 +{off:#x}: {rw:#010x} / {nw:#010x}")
+            continue
+        sym = MOD0_FIELDS[off]
+        rt, nt = (ra + _sext(rw, 32)) & (1 << 64) - 1, (na + _sext(nw, 32)) & (1 << 64) - 1
+        rv = [x.value for x in rall.get(sym, [])]
+        nv = [x.value for x in nall.get(sym, [])]
+        at = common(rf(rt), nf(nt))
+        c.lines.append(f"MOD0 +{off:#x} -> {sym}: ref {rt:#x}, new {nt:#x}: {at or 'NOT the same place'}")
+        if rv != [rt] or nv != [nt]:
+            c.fail(f"MOD0 +{off:#x} does not point at {sym}")
+        if at is None:
+            c.fail(f"MOD0 +{off:#x} ({sym}) points at different places")
+    if c.ok:
+        c.lines.append("every other header word (magics, constants) the same bytes")
+    return c
+
+
 def compare(ref_elf, ref_map, new_elf, new_map, objs, *, block, old_kit, objdump, devkitpro="/opt/devkitpro"):
-    """The nine checks of the two links (paths), the game objects objs, the block, the old kit and llvm-objdump."""
+    """The ten checks of the two links (paths), the game objects objs, the block, the old kit and llvm-objdump."""
     rep = Report()
     with open(ref_map, encoding="utf-8", errors="replace") as f:
         rmap = parse_map(f.read())
@@ -1583,6 +1877,8 @@ def compare(ref_elf, ref_map, new_elf, new_map, objs, *, block, old_kit, objdump
     log("check 8")
     rep.checks.append(check_guard(new_elf, devkitpro))
     rep.checks.append(c9)
+    log("check 10")
+    rep.checks.append(check_boundaries(ref, new))
     return rep
 
 

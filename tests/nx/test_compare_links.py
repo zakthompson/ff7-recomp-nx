@@ -284,3 +284,49 @@ def test_disasm_nop_adr_equals_adrp_add():
     b, notes = _one("0000000000000010 <f>:\n      10:      \tnop\n      14:      \tadr\tx3, 0x9100 <join_left>\n", new)
     assert a == b == ["adrp x3, <page>", "addr x3, <join_left>"]
     assert notes == ["adrp+add as nop+adr"]
+
+
+# ---- fix round 1: padding bounded gap by gap, the loader's tags, the script's boundary symbols ----
+
+def test_padding_gap_below_the_next_alignment_passes():
+    es = [cl.MapEntry(".text.a", 0x0, 0x14, "a.o", 4), cl.MapEntry(".text.b", 0x40, 0x10, "a.o", 64)]
+    pad, bad = cl.padding(es, 0x0, 0x50, 64)
+    assert (pad, bad) == (0x2c, [])
+
+
+def test_padding_gap_at_least_the_next_alignment_fails():
+    """A gap the next input's alignment cannot explain is unaccounted bytes, not padding."""
+    lld = [cl.MapEntry(".text.a", 0x0, 0x10, "a.o", 4), cl.MapEntry(".text.b", 0x40, 0x10, "a.o", 16)]
+    _, bad = cl.padding(lld, 0x0, 0x50, 64)
+    assert bad and "0x30" in bad[0]
+    gnu = [cl.MapEntry(".text.a", 0x0, 0x10, "a.o"), cl.MapEntry(".text.b", 0x48, 0x10, "a.o")]   # no Align column
+    _, bad = cl.padding(gnu, 0x0, 0x58, 64)
+    assert bad                                       # 0x38 >= 8, the alignment 0x48 can have
+    _, bad = cl.padding(lld[:1], 0x0, 0x30, 16)       # a tail past the script's ALIGN(8) and the section's alignment
+    assert bad
+
+
+def test_loader_tags_must_be_exactly_the_four():
+    assert cl.loader_read_problem({7, 8, 35, 36}) is None
+    assert cl.loader_read_problem(set())                         # nothing found proves nothing
+    assert cl.loader_read_problem({7, 8, 35})
+    assert cl.loader_read_problem({7, 8, 35, 36, 24})
+
+
+SECS = [(".got", 0x1000, 0x100), (".got.plt", 0x1100, 0x0), (".data", 0x2000, 0x80), (".bss", 0x2080, 0x40)]
+SECS_REF = [(".got", 0x5000, 0x108), (".got.plt", 0x5108, 0x18), (".data", 0x6000, 0x80), (".bss", 0x6080, 0x40)]
+
+
+def test_boundary_symbols_compare_by_the_boundary_they_mark():
+    same = cl.same_place
+    f = cl.boundary_facts
+    assert same(f(0x2080 + 0x40, SECS), f(0x6080 + 0x40, SECS_REF))            # end of .bss
+    assert same(f(0x2000, SECS), f(0x6000, SECS_REF))                          # start of .data
+    # __got_end__: the end of .got.plt in both (empty in one link, GNU's three header words in the other)
+    assert same(f(0x1100, SECS), f(0x5120, SECS_REF))
+
+
+def test_a_moved_boundary_symbol_fails():
+    f = cl.boundary_facts
+    assert not cl.same_place(f(0x2080 + 0x38, SECS), f(0x6080 + 0x40, SECS_REF))   # 8 bytes short of .bss's end
+    assert not cl.same_place(f(0x2080, SECS), f(0x6000, SECS_REF))                  # .bss's start for .data's
