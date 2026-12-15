@@ -135,6 +135,7 @@ public:
 
 private:
     brls::DetailCell *size_cell_ = nullptr;
+    brls::DetailCell *clear_cell_ = nullptr;   // the Clear row: why a clear did not start (L4)
 
     // The row's cell (nullptr: none, a choice with nothing to choose from here)
     brls::View *make_row(const SettingsRow &row) {
@@ -189,6 +190,7 @@ private:
             cell->setDetailText("counting\xE2\x80\xA6");
             cell->registerClickAction([this](brls::View *) { count_cache(); return true; });
         } else if (key == "modcache_clear") {
+            clear_cell_ = cell;
             cell->registerClickAction([this](brls::View *) {
                 confirm("Clear the mod cache? Your mods stay installed. The first time you play afterwards, places may load "
                         "a little slower while their files are unpacked again.", "Clear", [this]() { clear_cache(); });
@@ -212,11 +214,14 @@ private:
         // Play's engine files refresh the same cache folders: Play waits while this runs (app.cpp play, Busy::cache_clear).
         // No toggle: two pool jobs deleting in one folder is never wanted.
         if (busy().cache_clear) return;
-        // the menu sounds' load unpacks into cache/modfiles (Task 16): the clear waits for it. No toggle, as above.
-        if (!busy().cache_clear_may_start()) {
-            toast("Not now: the menu sounds are loading. Try again in a moment.");
+        // the menu sounds' load unpacks into cache/modfiles (Task 16), and Play's write refreshes the cache (L4): the clear
+        // does not start while either runs, and its row says why. No toggle, as above.
+        if (const char *why = busy().cache_clear_wait_reason()) {
+            if (clear_cell_) clear_cell_->setDetailText(why);
+            toast(std::string(why) + " Try again in a moment.");
             return;
         }
+        if (clear_cell_) clear_cell_->setDetailText("");
         busy().cache_clear = true;
         if (size_cell_) size_cell_->setDetailText("clearing\xE2\x80\xA6");
         run_job(life(), []() {

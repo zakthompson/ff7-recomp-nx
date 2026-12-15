@@ -20,7 +20,7 @@
 // streaming decode and a split.
 //
 // Free space comes from the weak hook ff7_un7z_free_space and the archive's sizes go to
-// ff7_un7z_on_open; the launcher core defines both (un7z.h).
+// ff7_un7z_on_open and ff7_un7z_on_block; the launcher core defines them (un7z.h).
 
 #include "un7z.h"
 
@@ -53,7 +53,8 @@ static const ISzAlloc g_alloc_temp = { SzAllocTemp, SzFreeTemp };
 
 /* The weak defaults (un7z.h): free space unknown (the check is skipped), nothing logged */
 __attribute__((weak)) unsigned long long ff7_un7z_free_space(const char *dir) { (void)dir; return 0; }
-__attribute__((weak)) void ff7_un7z_on_open(unsigned long long dict_bytes, unsigned long long unpacked) { (void)dict_bytes; (void)unpacked; }
+__attribute__((weak)) void ff7_un7z_on_open(unsigned blocks, unsigned long long dict_bytes, unsigned long long unpacked) { (void)blocks; (void)dict_bytes; (void)unpacked; }
+__attribute__((weak)) void ff7_un7z_on_block(unsigned index, unsigned blocks, unsigned long long dict_bytes, unsigned long long unpacked) { (void)index; (void)blocks; (void)dict_bytes; (void)unpacked; }
 
 static void fail(char *err, size_t n, const char *what, const char *detail) {
     snprintf(err, n, "%s%s%s", what, detail && *detail ? ": " : "", detail ? detail : "");
@@ -137,21 +138,29 @@ static UInt64 coder_dict(const CSzCoderInfo *c, const Byte *props) {
     return 0;
 }
 
-/* The largest LZMA/LZMA2 dictionary among the archive's blocks (what ff7_un7z_on_open logs) */
-static UInt64 largest_dict(const CSzArEx *db) {
+/* Block f's LZMA/LZMA2 dictionary (the largest among its coders; 0 when it has none): what ff7_un7z_on_block logs */
+static UInt64 folder_dict(const CSzArEx *db, UInt32 f) {
     const CSzAr *p = &db->db;
+    CSzFolder folder;
+    CSzData sd;
+    const Byte *data = p->CodersData + p->FoCodersOffsets[f];
+    sd.Data = data;
+    sd.Size = p->FoCodersOffsets[(size_t)f + 1] - p->FoCodersOffsets[f];
+    if (SzGetNextFolderItem(&folder, &sd) != SZ_OK) return 0;
     UInt64 best = 0;
-    for (UInt32 f = 0; f < p->NumFolders; f++) {
-        CSzFolder folder;
-        CSzData sd;
-        const Byte *data = p->CodersData + p->FoCodersOffsets[f];
-        sd.Data = data;
-        sd.Size = p->FoCodersOffsets[(size_t)f + 1] - p->FoCodersOffsets[f];
-        if (SzGetNextFolderItem(&folder, &sd) != SZ_OK) continue;
-        for (UInt32 k = 0; k < folder.NumCoders; k++) {
-            UInt64 d = coder_dict(&folder.Coders[k], data + folder.Coders[k].PropsOffset);
-            if (d > best) best = d;
-        }
+    for (UInt32 k = 0; k < folder.NumCoders; k++) {
+        UInt64 d = coder_dict(&folder.Coders[k], data + folder.Coders[k].PropsOffset);
+        if (d > best) best = d;
+    }
+    return best;
+}
+
+/* The largest dictionary among the archive's blocks (what ff7_un7z_on_open logs) */
+static UInt64 largest_dict(const CSzArEx *db) {
+    UInt64 best = 0;
+    for (UInt32 f = 0; f < db->db.NumFolders; f++) {
+        UInt64 d = folder_dict(db, f);
+        if (d > best) best = d;
     }
     return best;
 }
@@ -357,7 +366,7 @@ int ff7_un7z(const char *archive, const char *outdir, char *err, size_t errlen) 
         UInt64 total = 0;
         for (UInt32 f = 0; f < db.db.NumFolders; f++) total += SzAr_GetFolderUnpackSize(&db.db, f);
         atomic_store(&g_total, total);
-        ff7_un7z_on_open(largest_dict(&db), total);
+        ff7_un7z_on_open((unsigned)db.db.NumFolders, largest_dict(&db), total);
         if (mkdirs(outdir) != 0) { fail(err, errlen, "cannot create the unpack folder", strerror(errno)); goto done; }
         /* everything unpacks before the archive is deleted: check the room first */
         UInt64 freeb = ff7_un7z_free_space(outdir);   /* 0: unknown, not checked */
@@ -394,6 +403,7 @@ int ff7_un7z(const char *archive, const char *outdir, char *err, size_t errlen) 
         for (UInt32 i = first; i < last; i++) if (!SzArEx_IsDir(&db, i)) { nfiles++; only = i; }
         int one_file = nfiles == 1 && SzArEx_GetFileSize(&db, only) == size64;
 
+        ff7_un7z_on_block((unsigned)f + 1, (unsigned)db.db.NumFolders, folder_dict(&db, f), size64);   /* L8 */
         char tmp[4096];
         snprintf(tmp, sizeof tmp, "%s/.7zblock%u", outdir, (unsigned)f);
         int fd = open(tmp, O_RDWR | O_CREAT | O_TRUNC, 0664);

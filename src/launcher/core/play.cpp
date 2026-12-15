@@ -2,6 +2,8 @@
 #include "play.hpp"
 
 #include "cache_refresh.hpp"
+#include "cancel.hpp"
+#include "download_queue.hpp"
 #include "env_file.hpp"
 #include "game_install.hpp"
 #include "log.hpp"
@@ -143,6 +145,15 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
         b.speed.c_str(), lib.language.c_str(), lib.enabled_count(),
         (!quickboot_override.empty() ? quickboot_override : s.get_string("quickboot")).c_str());
     return true;
+}
+
+DownloadQueue &resume_after_refusal(const std::function<DownloadQueue &()> &make) {   // L7
+    withdraw_shutdown();
+    DownloadQueue &q = make();
+    q.restore();
+    log("launcher: Play refused by the fail-safe: the downloads carry on (%zu restored%s)", q.snapshot().size(),
+        q.paused() ? ", paused" : "");
+    return q;
 }
 
 }  // namespace ff7l::Play

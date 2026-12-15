@@ -56,6 +56,8 @@ public:
     std::vector<Item> snapshot() const;
     int percent() const;   // the running item's 0..100 (Item.percent, :40); -1 when none runs or its size is unknown
     static int percent(const Item &it);
+    // id's item that waits or runs (queue.pending, DownloadQueue.java:150), or null
+    static const Item *pending(const std::vector<Item> &items, const std::string &id);
     void on_changed(std::function<void()> cb);   // progress coalesced to one call per 100 ms; other changes at once
     void set_clock_for_tests(std::function<long long()> now_ms);   // the coalescer's clock
     // M4b-R5: the running download stops and keeps its .part (a pause that writes no queue.paused), an unpack is

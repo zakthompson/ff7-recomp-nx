@@ -336,7 +336,7 @@ private:
     void move(const std::string &file) {   // X: pick, then place (the Java's ▲▼, :780-794, as one move)
         if (moving_.empty() || lower_ascii(moving_) == lower_ascii(file)) {
             moving_ = moving_.empty() ? file : "";
-            if (!moving_.empty()) toast("Moving " + mod_of(file)->title() + ": press X where it goes");
+            if (!moving_.empty()) toast("Moving " + lib_.title_of(file) + ": press X where it goes");   // L6: never null
             renumber();
             return;
         }
@@ -776,9 +776,10 @@ private:
     }
 
     void run_trim_now(const std::string &file, const std::string &title, const OptionValues &values) {
-        if (!busy().trim_dry_run_may_start()) { message("Not now: another mod is being trimmed."); return; }
+        // the dry run's checks again (L5's test): an update may have been queued while the confirm was open
         const CatalogMod *cm = core().catalog.installed_by_file(file);
-        if (cm && pending_item(core().queue->snapshot(), cm->id)) { message(title + " is in Downloads; wait for it to finish first."); return; }
+        const std::string why = busy().trim_run_refusal(title, cm && pending_item(core().queue->snapshot(), cm->id));
+        if (!why.empty()) { message(why); return; }
         const std::string dir = lib_.mods_dir(), path = dir + "/" + file;
         busy().trimming = file;   // its remove and its update wait; Play waits
         busy().trim_writing = true;   // no new reader starts (the warm-up, the conflict check)

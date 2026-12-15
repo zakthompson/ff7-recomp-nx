@@ -25,6 +25,12 @@ void nx_launcher_services_exit(void);
  * for the network state, and it lends no heap. */
 void nx_launcher_services_close_sockets(void);
 
+/* L7, at a Play the fail-safe refused (host::play_commit, main thread, borealis up): opens the socket service again if
+ * nx_launcher_services_close_sockets closed it, so the downloads carry on while the launcher stays up; nothing when it
+ * is open. nx_launcher_services_exit closes it after borealis, as it does any open service. Logs "nx: launcher
+ * services: socket opened again after a refused Play ..." (or the failure, with its result code). */
+void nx_launcher_services_reopen_sockets(void);
+
 /* M4b fix round 5, launcher mode only: after nx_launcher_services_exit, before nx_launcher_run returns (so before
  * exit()). Walks the malloc arena (the loader's heap override, which the next load of this NRO reuses at the same
  * addresses) with svcQueryMemory and, at most wait_ms, waits while a block is still lent or IPC-mapped (nx_pure.h,

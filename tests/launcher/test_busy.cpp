@@ -81,3 +81,20 @@ TEST(sfx_load_waits_for_play_write) {
     b.play_writing = false;
     CHECK(b.sfx_load_may_start());
 }
+
+// L4 (Task 14 Minor 7): Play's engine-file write runs its cache refresh (deletes in cache/modfiles and modcache/), so
+// Settings' mod cache clear does not start while it runs, and the reason is what its row shows
+TEST(test_clear_cache_waits_for_cache_refresh) {
+    Busy b;
+    CHECK(b.cache_clear_may_start());
+    CHECK(b.cache_clear_wait_reason() == nullptr);
+    b.play_writing = true;
+    CHECK(!b.cache_clear_may_start());
+    CHECK_EQ(std::string(b.cache_clear_wait_reason()), std::string("Not now: Play is writing the game's files."));
+    b.play_writing = false;
+    b.sfx_loading = true;
+    CHECK(!b.cache_clear_may_start());
+    CHECK_EQ(std::string(b.cache_clear_wait_reason()), std::string("Not now: the menu sounds are loading."));
+    b.sfx_loading = false;
+    CHECK(b.cache_clear_may_start());
+}

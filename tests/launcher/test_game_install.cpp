@@ -6,6 +6,7 @@
 #include "ffnx_options.hpp"
 #include "fsutil.hpp"
 #include "game_install.hpp"
+#include "log.hpp"
 #include "paths.hpp"
 
 #include <sys/stat.h>
@@ -364,6 +365,33 @@ TEST(env_unreadable_is_kept) {
     }
     CHECK(::chmod(env.c_str(), 0644) == 0);
     CHECK_EQ(slurp(env), "FF7NX_120HZ=0\nFF7NX_L_DRAIN=0\n");
+}
+
+// L1 (Task 4 Minor 2): env.txt is there but load() fails: write_launcher_env doesn't write, says so in the log, and
+// returns false; the player's lines are kept
+TEST(test_write_env_keeps_unreadable_file) {
+    TempDir td;
+    Paths p{td.path()};
+    const std::string env = p.config("env.txt");
+    put(env, "# mine\nFF7NX_120HZ=0\n");
+    CHECK(::chmod(env.c_str(), 0) == 0);
+    bool readable = false;
+    read_file(env, &readable);
+    if (!readable) {   // (as root every file reads: nothing to test then)
+        std::vector<std::string> lines;
+        static std::vector<std::string> *sink;
+        sink = &lines;
+        set_log_hook_for_tests([](const char *l) { sink->push_back(l); });
+        std::string e;
+        CHECK(!write_launcher_env(p, 5, true, &e));
+        set_log_hook_for_tests(nullptr);
+        size_t n = 0;
+        for (auto &l : lines) if (l.find("launcher: env.txt could not be read: kept as it is") != std::string::npos) n++;
+        CHECK_EQ(n, (size_t)1);
+        CHECK(!is_file(env + ".part"));
+    }
+    CHECK(::chmod(env.c_str(), 0644) == 0);
+    CHECK_EQ(slurp(env), "# mine\nFF7NX_120HZ=0\n");
 }
 
 TEST(ffnx_options_tables) {

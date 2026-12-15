@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -24,14 +25,27 @@
 #include "nx_heap.h"   // nx_heap_log_usage
 #endif
 
-// un7z's hooks (un7z.h): free space through ff7l::free_space (M4b-R24, with its test seam), and the archive's
-// dictionary and size logged with the heap, which round 2 reads (Q-M4b-4). place() logs them again when the unpack ends.
-static std::atomic<unsigned long long> g_un7z_dict{0}, g_un7z_unpacked{0};
+// un7z's hooks (un7z.h): free space through ff7l::free_space (M4b-R24, with its test seam), and the archive's blocks,
+// size and largest dictionary at open, then each block's own dictionary as it starts, logged with the heap, which round
+// 2 reads (Q-M4b-4). ModDownloader::un7z names the last block decoded when the unpack ends (L8: never an earlier
+// block's or an earlier archive's numbers; one unpack at a time, so these are the running unpack's).
+static std::atomic<unsigned> g_un7z_block{0}, g_un7z_blocks{0};   // g_un7z_block 0: no block decoded yet
+static std::atomic<unsigned long long> g_un7z_dict{0};
 extern "C" unsigned long long ff7_un7z_free_space(const char *dir) { return ff7l::free_space(dir); }
-extern "C" void ff7_un7z_on_open(unsigned long long dict_bytes, unsigned long long unpacked) {
+extern "C" void ff7_un7z_on_open(unsigned blocks, unsigned long long dict_bytes, unsigned long long unpacked) {
+    ff7l::log("launcher: un7z: %u block(s), unpacks to %llu MB, largest dictionary %llu MB", blocks, unpacked >> 20,
+              dict_bytes >> 20);
+#ifdef __SWITCH__
+    nx_heap_log_usage();
+#endif
+}
+extern "C" void ff7_un7z_on_block(unsigned index, unsigned blocks, unsigned long long dict_bytes,
+                                  unsigned long long unpacked) {
+    g_un7z_block = index;
+    g_un7z_blocks = blocks;
     g_un7z_dict = dict_bytes;
-    g_un7z_unpacked = unpacked;
-    ff7l::log("launcher: un7z: dictionary %llu MB, unpacks to %llu MB", dict_bytes >> 20, unpacked >> 20);
+    ff7l::log("launcher: un7z: block %u of %u: dictionary %llu MB, unpacks to %llu MB", index, blocks, dict_bytes >> 20,
+              unpacked >> 20);
 #ifdef __SWITCH__
     nx_heap_log_usage();
 #endif
@@ -182,10 +196,12 @@ bool exists(const std::string &path) { return is_file(path) || is_dir(path); }
 std::mutex g_rename_hook_m;   // set_rename_hook_for_tests
 std::function<bool(const std::string &, const std::string &)> g_rename_hook;
 bool do_rename(const std::string &from, const std::string &to) {   // a plain rename: dst is never there (swap_in)
+    std::function<bool(const std::string &, const std::string &)> hook;
     {
         std::lock_guard<std::mutex> l(g_rename_hook_m);
-        if (g_rename_hook && g_rename_hook(from, to)) { errno = EIO; return false; }
+        hook = g_rename_hook;
     }
+    if (hook && hook(from, to)) { errno = EIO; return false; }   // (called unlocked: a test's hook may block one thread)
     return std::rename(from.c_str(), to.c_str()) == 0;
 }
 
@@ -220,6 +236,49 @@ std::string sole_child(const std::string &dir) {
     const std::vector<std::string> names = list_dir(dir);
     return names.size() == 1 && is_dir(dir + "/" + names[0]) ? dir + "/" + names[0] : dir;
 }
+
+// L3: one placement per name, whoever places it (the queue's worker, install_local on another thread). A claim is a key
+// in g_in_flight: "unpack:<base>" for place's downloads/<base>.unpack, "swap:<name>" for swap_in's journal and <name>.old,
+// lower-cased (FAT matches names in any case). A second placement of a claimed name waits for the first, so it never
+// takes the first one's journal for a stop's leftovers; recover_old leaves a claimed name alone. Keys are always taken
+// unpack first, then swap, so two placements cannot wait on each other. The set is made at first use and never freed:
+// nothing of it runs at exit.
+std::mutex g_in_flight_m;
+std::set<std::string> *g_in_flight = nullptr;   // under g_in_flight_m
+
+bool try_claim(const std::string &key) {
+    std::lock_guard<std::mutex> l(g_in_flight_m);
+    if (!g_in_flight) g_in_flight = new std::set<std::string>;
+    return g_in_flight->insert(key).second;
+}
+
+class NameClaim {
+public:
+    // waits, in 50 ms steps, until key is free; stop() true ends the wait with DlError(CANCELLED)
+    NameClaim(const char *kind, const std::string &name, const std::function<bool()> &stop)
+        : key_(lower_ascii(kind + (":" + name))) {
+        if (try_claim(key_)) return;
+        log("launcher: mods: %s is being placed: waiting for it", name.c_str());
+        while (!try_claim(key_)) {
+            if (stop && stop()) throw DlError(ModDownloader::CANCELLED);   // (no claim: no destructor runs)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+    NameClaim(const char *kind, const std::string &name)   // one try: held() says whether it got the name
+        : key_(lower_ascii(kind + (":" + name))), held_(try_claim(key_)) {}
+    ~NameClaim() {
+        if (!held_) return;
+        std::lock_guard<std::mutex> l(g_in_flight_m);
+        g_in_flight->erase(key_);
+    }
+    bool held() const { return held_; }
+    NameClaim(const NameClaim &) = delete;
+    NameClaim &operator=(const NameClaim &) = delete;
+
+private:
+    std::string key_;
+    bool held_ = true;
+};
 
 }  // namespace
 
@@ -504,13 +563,17 @@ std::string ModDownloader::reserve_old(const std::string &base) {
 
 // A stopped swap's leftovers for one mod name: <name>.old goes back when <name> is missing, else it is deleted. Only a
 // name with a journal entry (downloads/<name>.placing, written before the swap's first rename) is touched, so a mod the
-// player named "*.old" is never moved. false (journal and .old kept) when the rename back fails.
+// player named "*.old" is never moved. false (journal and .old kept) when the rename back or the delete fails (L2: the
+// journal is what lets a later settle finish it; without it the name would be refused for good, ".old is in the way").
 bool ModDownloader::settle(const Paths &p, const std::string &name) {
     const std::string journal = p.downloads() + "/" + name + ".placing";
     const std::string dst = p.mods() + "/" + name, old = dst + ".old";
     if (exists(old)) {
         if (exists(dst)) {
-            remove_tree(old);
+            if (!remove_tree(old)) {
+                log("launcher: mods: cannot delete %s.old yet: kept for the next start", name.c_str());
+                return false;
+            }
             log("launcher: mods: deleted %s.old, left by a placement that finished", name.c_str());
         } else if (do_rename(old, dst)) {
             log("launcher: mods: put %s.old back (a placement stopped before the new copy was in)", name.c_str());
@@ -531,6 +594,7 @@ std::string ModDownloader::swap_in(const std::string &src, const std::string &ds
     make_dirs(p_.mods());
     const std::string name = base_name(dst), old = dst + ".old", journal = downloads_ + "/" + name + ".placing";
     const std::string cannot_replace = "cannot replace " + name;
+    const NameClaim claim("swap", name, nullptr);   // L3: after another placement of this name, never beside it
     if (is_file(journal) && !settle(p_, name)) throw DlError(cannot_replace);   // an earlier stop's, not settled yet
     if (exists(old)) throw DlError(cannot_replace + ": " + name + ".old is in the way");   // not ours: left alone
     if (!write_atomic(journal, "", nullptr)) throw DlError(cannot_replace);
@@ -547,8 +611,10 @@ std::string ModDownloader::swap_in(const std::string &src, const std::string &ds
         throw DlError(move_failed);
     }
     crash_point(2);
-    remove_tree(old);
-    std::remove(journal.c_str());
+    // L2: the new copy is in; a .old that cannot be deleted now keeps its journal, for recover_old (or the next placement
+    // of this name) to finish
+    if (!remove_tree(old)) log("launcher: mods: cannot delete %s.old yet: kept for the next start", name.c_str());
+    else std::remove(journal.c_str());
     return name;
 }
 
@@ -557,8 +623,16 @@ std::string ModDownloader::place_iro(const std::string &src, const std::string &
 }
 
 void ModDownloader::recover_old(const Paths &p) {   // M4b-R14, through the journal
-    for (const std::string &n : list_dir(p.downloads()))
-        if (ends(n, ".placing") && n.size() > 8) settle(p, n.substr(0, n.size() - 8));
+    for (const std::string &n : list_dir(p.downloads())) {
+        if (!ends(n, ".placing") || n.size() <= 8) continue;
+        const std::string name = n.substr(0, n.size() - 8);
+        const NameClaim claim("swap", name);
+        if (!claim.held()) {   // L3: a placement's own journal, in flight: not a stop's leftovers
+            log("launcher: mods: %s is being placed: left alone", name.c_str());
+            continue;
+        }
+        settle(p, name);
+    }
 }
 
 std::string ModDownloader::target(const std::string &root, const std::string &entry) {   // :372-376
@@ -597,6 +671,7 @@ void ModDownloader::un7z(const std::string &archive, const std::string &into, Tr
     std::unique_lock<std::timed_mutex> lock(one_at_a_time, std::defer_lock);
     while (!lock.try_lock_for(std::chrono::milliseconds(50)))
         if (t.cancel || shutdown_requested()) throw DlError(CANCELLED);
+    g_un7z_block = 0;   // L8: this unpack's blocks only
     std::atomic<bool> running{true};
     std::thread poll([&] {
         for (int tick = 1; running.load(); tick++) {
@@ -613,7 +688,13 @@ void ModDownloader::un7z(const std::string &archive, const std::string &into, Tr
     const int rc = ff7_un7z(archive.c_str(), into.c_str(), err, sizeof err);
     running = false;
     poll.join();
-    ff7_un7z_on_open(g_un7z_dict, g_un7z_unpacked);   // the heap again, at the end (Q-M4b-4)
+    // the heap again, at the end (Q-M4b-4), with the block it ended at
+    if (g_un7z_block == 0) log("launcher: un7z: ended before any block");
+    else log("launcher: un7z: ended at block %u of %u: dictionary %llu MB", g_un7z_block.load(), g_un7z_blocks.load(),
+             g_un7z_dict.load() >> 20);
+#ifdef __SWITCH__
+    nx_heap_log_usage();
+#endif
     if (rc != 0) throw DlError(err);
 }
 
@@ -630,6 +711,8 @@ std::string ModDownloader::place(const std::string &part, const std::string &ser
     case Kind::ZIP:
     case Kind::SEVENZ: break;
     }
+    // L3: one unpack per base name (the second would delete the first one's folder)
+    const NameClaim claim("unpack", base, [&] { return t.cancel || shutdown_requested(); });
     const std::string tmp = downloads_ + "/" + base + ".unpack";
     remove_tree(tmp);
     make_dirs(tmp);

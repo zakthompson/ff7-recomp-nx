@@ -439,3 +439,16 @@ TEST(enable_new_switches_on) {   // LauncherActivity.java:1533-1537
     CHECK_EQ(again.mods.size(), (size_t)1);
     CHECK(again.mods[0].enabled);
 }
+
+// L6 (Task 15 Minor 10): the Mods page's Move names a row's mod through title_of: a file the library no longer has (gone
+// from mods/ since the rows were built; mod_of() null) shows its file name instead of dereferencing null
+TEST(test_mods_tab_unknown_file_no_crash) {
+    TempDir td;
+    Paths p{td.path()};
+    cp(data() + "/library/alpha.iro", p.mods() + "/a.iro");
+    ModLibrary lib(p);
+    lib.load();
+    CHECK(lib.by_file("gone.iro") == nullptr);
+    CHECK_EQ(lib.title_of("gone.iro"), std::string("gone.iro"));
+    CHECK_EQ(lib.title_of("A.IRO"), std::string("Alpha Pack"));
+}

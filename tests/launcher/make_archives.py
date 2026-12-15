@@ -115,6 +115,16 @@ def main():
             [{"id": py7zr.FILTER_LZMA2, "preset": 0, "dict_size": 1 * MB}])
     os.remove(os.path.join(exp, "big", "Big.iro"))   # only its size matters (32 MB)
 
+    # 7z: two blocks with their own dictionaries (1 MB, then 8 MB): py7zr's append mode adds a block (L8's log test)
+    put(exp, "two/Two/mod.xml", b"<ModInfo><Name>Two</Name></ModInfo>\n")
+    put(exp, "two/Two/a.bin", rng.randbytes(1 * MB))
+    put(exp, "two/Two/b.bin", rng.randbytes(2 * MB))
+    make_7z(os.path.join(out, "two_blocks.7z"), os.path.join(exp, "two"), ["Two/mod.xml", "Two/a.bin"],
+            [{"id": py7zr.FILTER_LZMA2, "preset": 1, "dict_size": 1 * MB}])
+    with py7zr.SevenZipFile(os.path.join(out, "two_blocks.7z"), "a",
+                            filters=[{"id": py7zr.FILTER_LZMA2, "preset": 1, "dict_size": 8 * MB}]) as z:
+        z.write(os.path.join(exp, "two", "Two/b.bin"), "Two/b.bin")
+
     # 7z: names that would leave the unpack folder. py7zr's public writers refuse them, so its _writestr (no check)
     # writes them as given (a backslash stays in the name on POSIX)
     for i, name in enumerate(("..\\evil.txt", "/abs.txt", "../x.txt")):

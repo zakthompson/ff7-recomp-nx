@@ -100,6 +100,20 @@ void nx_launcher_services_close_sockets(void)
     }
 }
 
+void nx_launcher_services_reopen_sockets(void)
+{
+    for (unsigned i = 0; i < N_SERVICES; i++) {
+        if (k_services[i].close != socketExit) continue;
+        if (g_opened[i]) return;   /* never closed (a refusal before the fail-safe closed it): nothing to do */
+        const Result rc = open_sockets();
+        g_opened[i] = R_SUCCEEDED(rc);
+        if (g_opened[i]) nx_logf("nx: launcher services: socket opened again after a refused Play (the downloads go on)");
+        else nx_logf("nx: launcher services: socket could not be opened again after a refused Play (rc 0x%x): the "
+                     "downloads fail until the next start", (unsigned)rc);
+        return;
+    }
+}
+
 void nx_launcher_services_exit(void)
 {
     for (unsigned i = N_SERVICES; i-- > 0;) {

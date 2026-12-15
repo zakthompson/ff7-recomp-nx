@@ -19,11 +19,13 @@ void ff7_un7z_progress(unsigned long long *done, unsigned long long *total);
 #define FF7_UN7Z_HEAP_MAX (256u << 20)
 void ff7_un7z_set_heap_max(size_t bytes);   /* 0 restores FF7_UN7Z_HEAP_MAX */
 
-/* Hooks: un7z.c holds weak defaults (free space unknown: not checked; nothing logged); the launcher core defines both
+/* Hooks: un7z.c holds weak defaults (free space unknown: not checked; nothing logged); the launcher core defines them all
  * (src/launcher/core/mod_downloader.cpp). */
 unsigned long long ff7_un7z_free_space(const char *dir);   /* bytes free where dir is; 0 = unknown (M4b-R24) */
-/* After SzArEx_Open: the largest LZMA/LZMA2 dictionary among the archive's blocks, and the unpacked total. */
-void ff7_un7z_on_open(unsigned long long dict_bytes, unsigned long long unpacked);
+/* After SzArEx_Open: the archive's blocks, the largest LZMA/LZMA2 dictionary among them, and the unpacked total. */
+void ff7_un7z_on_open(unsigned blocks, unsigned long long dict_bytes, unsigned long long unpacked);
+/* As block index (1-based) of blocks starts to decode: its own dictionary (0: none) and its unpacked size (L8). */
+void ff7_un7z_on_block(unsigned index, unsigned blocks, unsigned long long dict_bytes, unsigned long long unpacked);
 
 #ifdef __cplusplus
 }

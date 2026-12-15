@@ -50,6 +50,8 @@ public:
     void read_hext_status();   // :223-260
     int enabled_count() const;
     const Mod *by_file(const std::string &file) const;   // case-insensitive
+    // by_file(file)'s title, or file itself when the library has no such mod (L6: a row whose file has gone)
+    std::string title_of(const std::string &file) const;
 
     std::string mods_dir() const { return dir_; }
     std::string profile_path() const;   // mods/profile.xml

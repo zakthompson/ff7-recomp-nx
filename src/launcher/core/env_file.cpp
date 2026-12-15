@@ -3,6 +3,7 @@
 #include "env_file.hpp"
 
 #include "fsutil.hpp"
+#include "log.hpp"
 
 namespace ff7l {
 
@@ -40,6 +41,7 @@ bool write_launcher_env(const Paths &p, int fps, bool xbox_layout, std::string *
     // final review M2: a file that is there but cannot be read (a transient SD error) is not rewritten with the two keys
     // alone, which would lose the player's other lines for good: Play fails with the reason, and the file stays as it is
     if (!e.load(path) && is_file(path)) {
+        log("launcher: env.txt could not be read: kept as it is");
         if (err) *err = "cannot read " + path;
         return false;
     }

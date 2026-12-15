@@ -8,10 +8,13 @@
 #include <mutex>
 #include <thread>
 
+#include "busy.hpp"
+#include "cancel.hpp"
 #include "download_queue.hpp"
 #include "fsutil.hpp"
 #include "log.hpp"
 #include "mod_catalog.hpp"
+#include "play.hpp"
 
 // the Mac's rename replaces, as ff7_rename_replace wants (tools/test_launcher.sh: -DFF7_RENAME_IMPL)
 extern "C" int ff7l_test_rename(const char *a, const char *b) { return rename(a, b); }
@@ -448,4 +451,92 @@ TEST(sweep_removes_orphans) {   // ModDownloader.sweep (:155-169), run by restor
     q->restore();
     CHECK(is_file(dl + "/a.part"));
     CHECK(!is_file(dl + "/gone.part"));
+}
+
+// L5 (Task 15 Minor 1): Downloads' Retry of an update whose installed file the Mod Trimmer has open (its dry run or its
+// run) is refused, as Get mods' Update is: the worker would replace the file the trim reads or rewrites
+TEST(test_retry_refused_while_trimming) {
+    World w;
+    w.fake.fail["a"] = "boom";
+    auto q = w.queue();
+    q->add(w.pick({"a"}), true);
+    CHECK(wait_until([&] { return all_settled(*q); }));
+    CHECK_EQ(state(*q, "a"), State::FAILED);
+    Busy b;
+    b.trimming = "Mod A.IRO";
+    const std::string why = b.retry_refusal("Mod A", "mod a.iro");
+    CHECK_EQ(why, std::string("Not now: Mod A is being trimmed. Wait for the trim to finish."));
+    if (why.empty()) q->retry("a");   // downloads_page.cpp's Retry
+    CHECK_EQ(state(*q, "a"), State::FAILED);
+    CHECK_EQ(b.retry_refusal("Mod A", ""), std::string());            // not installed: nothing of it is trimmed
+    CHECK_EQ(b.retry_refusal("Mod B", "Mod B.iro"), std::string());   // another mod is
+    b.trimming.clear();
+    CHECK_EQ(b.retry_refusal("Mod A", "Mod A.iro"), std::string());
+}
+
+// L5: the trim's run, asked for from its confirm, asks again what the dry run asked: an update of the mod queued since
+// (the confirm was open) refuses it, with DownloadQueue::pending (queued or running) as the pages ask it
+TEST(test_run_trim_now_rechecks_pending) {
+    World w;
+    w.fake.block = true;
+    auto q = w.queue();
+    Busy b;
+    CHECK_EQ(b.trim_run_refusal("Mod A", DownloadQueue::pending(q->snapshot(), "a") != nullptr), std::string());
+    q->add(w.pick({"a", "b"}), true);   // the update arrives while the confirm is open
+    CHECK(wait_until([&] { return state(*q, "a") == State::RUNNING; }));
+    CHECK(DownloadQueue::pending(q->snapshot(), "a") != nullptr);
+    CHECK(DownloadQueue::pending(q->snapshot(), "b") != nullptr);   // queued counts too
+    CHECK_EQ(b.trim_run_refusal("Mod A", DownloadQueue::pending(q->snapshot(), "a") != nullptr),
+             std::string("Mod A is in Downloads; wait for it to finish first."));
+    q->cancel("b");
+    q->cancel("a");
+    CHECK(wait_until([&] { return all_settled(*q); }));
+    CHECK(DownloadQueue::pending(q->snapshot(), "a") == nullptr);
+    CHECK_EQ(b.trim_run_refusal("Mod A", false), std::string());
+    b.trimming = "Other.iro";   // and another trim, as before
+    CHECK_EQ(b.trim_run_refusal("Mod A", false), std::string("Not now: another mod is being trimmed."));
+}
+
+// L7 (Task 14 Minor 3): Play stops the downloads (the queue's shutdown, then play_commit's request_shutdown, which aborts
+// every curl transfer) before the fail-safe decides. When it refuses, the request is withdrawn and a new queue restores
+// the downloads from queue.txt: they carry on, as after the gate's Wait. The installer answers as ModDownloader::install
+// does: PAUSED while the shutdown is requested.
+TEST(test_failsafe_refusal_restores_downloads) {
+    reset_shutdown_for_tests();
+    World w;
+    w.fake.block = true;
+    const DownloadQueue::Installer fake = w.fake.fn();
+    const DownloadQueue::Installer like_install = [fake](const std::string &id, const std::string &base,
+                                                         const std::vector<std::string> &links, long long size,
+                                                         Transfer &t) {
+        if (shutdown_requested()) { ModDownloader::Result r; r.error = ModDownloader::PAUSED; return r; }
+        return fake(id, base, links, size, t);
+    };
+    auto make = [&]() {
+        return std::make_unique<DownloadQueue>(w.p, w.cat, like_install, [&w](const CatalogMod &m, const std::string &f, bool) {
+            std::lock_guard<std::mutex> l(w.im);
+            w.installed.push_back(m.id + " " + f);
+        });
+    };
+    auto q = make();
+    q->add(w.pick({"a", "b"}), false);
+    CHECK(wait_until([&] { return state(*q, "a") == State::RUNNING; }));
+    q->shutdown();        // app.cpp write_and_commit, before the engine files
+    request_shutdown();   // host::play_commit, once the gate lets Play through; then the fail-safe refuses
+    CHECK_EQ(read_file(w.qfile()), std::string("a\t0\nb\t0\n"));
+    w.fake.block = false;
+    w.fake.gate.set(true);
+    std::unique_ptr<DownloadQueue> q2;
+    DownloadQueue &r = Play::resume_after_refusal([&]() -> DownloadQueue & { q2 = make(); return *q2; });
+    CHECK(&r == q2.get());
+    CHECK(!shutdown_requested());   // curl works again
+    CHECK(q2 && wait_until([&] { return all_settled(*q2); }));
+    CHECK_EQ(state(*q2, "a"), State::DONE);
+    CHECK_EQ(state(*q2, "b"), State::DONE);
+    CHECK(!is_file(w.qfile()));
+    {
+        std::lock_guard<std::mutex> l(w.im);
+        CHECK_EQ(w.installed, (std::vector<std::string>{"a Mod A.iro", "b Mod B.iro"}));
+    }
+    reset_shutdown_for_tests();
 }

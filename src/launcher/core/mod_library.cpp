@@ -317,6 +317,11 @@ const Mod *ModLibrary::by_file(const std::string &file) const {
     return nullptr;
 }
 
+std::string ModLibrary::title_of(const std::string &file) const {
+    const Mod *m = by_file(file);
+    return m ? m->title() : file;
+}
+
 bool ModLibrary::interface_first() {   // :341
     std::vector<Mod> ui, rest;
     for (const Mod &m : mods) (m.is_ui() ? ui : rest).push_back(m);

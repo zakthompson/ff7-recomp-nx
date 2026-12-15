@@ -11,6 +11,8 @@
 #include <stdexcept>
 #include <thread>
 
+#include <sys/stat.h>
+
 #include "cancel.hpp"
 #include "download_queue.hpp"
 #include "fsutil.hpp"
@@ -205,8 +207,32 @@ TEST(place_7z_lzma2_streamed) {   // one file in one LZMA2 block (64 MB dictiona
     CHECK_EQ(dl.place(part_of(dl, "one.7z", "s"), "one.7z", "One", t), std::string("One.iro"));
     CHECK(same_file(d.at("mods/One.iro"), expected("one/One.iro")));
     CHECK(!is_dir(d.at("downloads/One.unpack")));
-    // ff7_un7z_on_open after SzArEx_Open, and place again at the end (Q-M4b-4 reads these)
-    CHECK_EQ(logs.count("launcher: un7z: dictionary 64 MB, unpacks to 2 MB"), (size_t)2);
+    // after SzArEx_Open, as the block starts, and at the end (Q-M4b-4 reads these, each with the heap on the Switch)
+    CHECK_EQ(logs.count("launcher: un7z: 1 block(s), unpacks to 2 MB, largest dictionary 64 MB"), (size_t)1);
+    CHECK_EQ(logs.count("launcher: un7z: block 1 of 1: dictionary 64 MB, unpacks to 2 MB"), (size_t)1);
+    CHECK_EQ(logs.count("launcher: un7z: ended at block 1 of 1: dictionary 64 MB"), (size_t)1);
+}
+
+// L8 (Task 8 M10): the dictionary line names the block being decoded, with that block's own dictionary, and the line at
+// the end names the last block decoded: never the archive's largest, nor an earlier archive's (a 7z that cannot be
+// opened decodes no block)
+TEST(test_7z_dict_log_line_current) {
+    LogCapture logs;
+    ff7l_test::TempDir d;
+    ModDownloader dl(Paths{d.path()});
+    Transfer t;
+    CHECK_EQ(dl.place(part_of(dl, "two_blocks.7z", "two"), "two_blocks.7z", "Two", t), std::string("Two"));
+    CHECK(same_file(d.at("mods/Two/a.bin"), expected("two/Two/a.bin")));
+    CHECK(same_file(d.at("mods/Two/b.bin"), expected("two/Two/b.bin")));
+    CHECK_EQ(logs.count("launcher: un7z: 2 block(s), unpacks to 3 MB, largest dictionary 8 MB"), (size_t)1);
+    CHECK_EQ(logs.count("launcher: un7z: block 1 of 2: dictionary 1 MB, unpacks to 1 MB"), (size_t)1);
+    CHECK_EQ(logs.count("launcher: un7z: block 2 of 2: dictionary 8 MB, unpacks to 2 MB"), (size_t)1);
+    CHECK_EQ(logs.count("launcher: un7z: ended at block 2 of 2: dictionary 8 MB"), (size_t)1);
+    CHECK_EQ(logs.count("dictionary"), (size_t)4);
+    // then a .7z that cannot be opened: no block, and nothing of the archive before
+    CHECK(place_err(dl, part_of(dl, "sevenz_sig.bin", "bad"), "bad.7z", "Bad").find("cannot read the 7z archive") == 0);
+    CHECK_EQ(logs.count("launcher: un7z: ended before any block"), (size_t)1);
+    CHECK_EQ(logs.count("dictionary"), (size_t)4);
 }
 
 TEST(place_7z_multi_file_no_mmap) {   // M4b-R15: a solid block of 20 files split from .7zblock0 by reads
@@ -499,6 +525,100 @@ TEST(swap_rollback_failure_keeps_old) {   // M2: the new one cannot go in and th
     CHECK_EQ(list_dir(d.at("mods")), std::vector<std::string>{"R.iro"});
     CHECK_EQ(read_file(dst), std::string("IROS the old one"));
     CHECK(!is_file(d.at("downloads/R.iro.placing")));
+}
+
+// L2 (Task 8 minor): the new copy is in but remove_tree(<name>.old) fails (a folder it cannot write): the journal stays,
+// so the next recover_old finishes the removal, and the name is not refused ("F.old is in the way") after it
+TEST(test_journal_kept_when_old_tree_remove_fails) {
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    ModDownloader dl(p);
+    Transfer t;
+    CHECK_EQ(dl.place(part_of(dl, "folder_v1.zip", "f"), "folder_v1.zip", "F", t), std::string("F"));
+    make_dirs(d.at("mods/F/ro"));
+    write_file(d.at("mods/F/ro/x.txt"), "x");
+    CHECK(::chmod(d.at("mods/F/ro").c_str(), 0555) == 0);
+    std::remove(d.at("mods/F/ro/x.txt").c_str());
+    const bool enforced = is_file(d.at("mods/F/ro/x.txt"));   // (as root every folder writes: nothing to test then)
+    if (enforced) {
+        LogCapture logs;
+        CHECK_EQ(dl.place(part_of(dl, "folder_v2.zip", "f"), "folder_v2.zip", "F", t), std::string("F"));
+        CHECK_EQ(read_file(d.at("mods/F/v.txt")), std::string("version 2\n"));
+        CHECK(is_dir(d.at("mods/F.old")));
+        CHECK(is_file(d.at("downloads/F.placing")));
+        CHECK_EQ(logs.count("launcher: mods: cannot delete F.old yet"), (size_t)1);
+        // still unwritable: recover_old keeps both, and says so again
+        ModDownloader::recover_old(p);
+        CHECK(is_dir(d.at("mods/F.old")));
+        CHECK(is_file(d.at("downloads/F.placing")));
+    }
+    CHECK(::chmod(d.at((enforced ? "mods/F.old/ro" : "mods/F/ro")).c_str(), 0755) == 0);
+    ModDownloader::recover_old(p);
+    CHECK(!is_dir(d.at("mods/F.old")));
+    CHECK(!is_file(d.at("downloads/F.placing")));
+    CHECK_EQ(list_dir(d.at("mods")), std::vector<std::string>{"F"});
+    // the name is not refused
+    CHECK_EQ(place_err(dl, part_of(dl, "folder_v1.zip", "f"), "folder_v1.zip", "F"), std::string("(no error)"));
+    CHECK_EQ(read_file(d.at("mods/F/v.txt")), std::string("version 1\n"));
+}
+
+// L3 (Task 8 minor): one placement per name. A is held between its renames (the old copy set aside, the new one not in
+// yet, the journal written); a second placement of the same name waits for it instead of taking A's journal for a
+// stop's leftovers (which would put A's .old back under A), and recover_old leaves the in-flight name alone.
+TEST(test_one_placement_per_name) {
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    ModDownloader dl(p);
+    write_file(d.at("mods/C.iro"), "IROS the old one");
+    const std::string part_a = part_of(dl, "plain.iro", "a"), part_b = dl.part_path("b");
+    write_file(part_b, "IROS the second one");
+    std::mutex m;
+    std::condition_variable cv;
+    bool entered = false, released = false;
+    ModDownloader::set_rename_hook_for_tests([&](const std::string &from, const std::string &) {
+        if (from != part_a) return false;
+        std::unique_lock<std::mutex> l(m);
+        entered = true;
+        cv.notify_all();
+        cv.wait(l, [&] { return released; });
+        return false;
+    });
+    std::string ra, rb, ea, eb;
+    std::atomic<bool> b_done{false};
+    std::thread a([&] {
+        Transfer t;
+        try { ra = dl.place(part_a, "plain.iro", "C", t); } catch (const std::exception &e) { ea = e.what(); }
+    });
+    {
+        std::unique_lock<std::mutex> l(m);
+        cv.wait(l, [&] { return entered; });
+    }
+    std::thread b([&] {
+        Transfer t;
+        try { rb = dl.place(part_b, "b.iro", "C", t); } catch (const std::exception &e) { eb = e.what(); }
+        b_done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(!b_done.load());   // B waits for A
+    CHECK_EQ(read_file(d.at("mods/C.iro.old")), std::string("IROS the old one"));   // A's journal not taken for stale
+    CHECK(is_file(d.at("downloads/C.iro.placing")));
+    ModDownloader::recover_old(p);   // nor by the start-up recovery
+    CHECK_EQ(read_file(d.at("mods/C.iro.old")), std::string("IROS the old one"));
+    CHECK(is_file(d.at("downloads/C.iro.placing")));
+    {
+        std::lock_guard<std::mutex> l(m);
+        released = true;
+    }
+    cv.notify_all();
+    a.join();
+    b.join();
+    ModDownloader::set_rename_hook_for_tests(nullptr);
+    CHECK_EQ(ea + eb, std::string());
+    CHECK_EQ(ra, std::string("C.iro"));
+    CHECK_EQ(rb, std::string("C.iro"));
+    CHECK_EQ(list_dir(d.at("mods")), std::vector<std::string>{"C.iro"});
+    CHECK_EQ(read_file(d.at("mods/C.iro")), std::string("IROS the second one"));   // B after A
+    CHECK(!is_file(d.at("downloads/C.iro.placing")));
 }
 
 TEST(queue_restore_recovers_old) {   // DownloadQueue::restore runs recover_old before any worker

@@ -257,6 +257,12 @@ std::vector<DownloadQueue::Item> DownloadQueue::snapshot() const {
     return v;
 }
 
+const DownloadQueue::Item *DownloadQueue::pending(const std::vector<Item> &items, const std::string &id) {
+    for (const Item &it : items)
+        if (it.id == id && (it.state == State::QUEUED || it.state == State::RUNNING)) return &it;
+    return nullptr;
+}
+
 int DownloadQueue::percent(const Item &it) {   // :40-43
     const long long t = it.total > 0 ? it.total : it.size;
     return t > 0 ? (int)std::min<long long>(100, it.have * 100 / t) : -1;

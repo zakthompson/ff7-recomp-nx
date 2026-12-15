@@ -232,7 +232,10 @@ void write_and_commit(const std::string &override_) {
                 make_queue();
                 core().queue->restore();
             }
-            // Refused: the fail-safe's dialog shows; the sockets are closed, so the downloads stay stopped
+            // Refused: the fail-safe's dialog shows and Play stays disabled; the host has opened the sockets again, so
+            // the shutdown request is withdrawn and the downloads carry on from queue.txt (L7)
+            if (r == host::Commit::Refused)
+                Play::resume_after_refusal([]() -> DownloadQueue & { make_queue(); return *core().queue; });
         });
     });
 }
@@ -568,9 +571,7 @@ bool refresh_catalogs(bool force, bool tell) {
 const std::string &catalog_problems() { return *g_problems; }
 
 const DownloadQueue::Item *pending_item(const std::vector<DownloadQueue::Item> &items, const std::string &id) {
-    for (const DownloadQueue::Item &it : items)
-        if (it.id == id && (it.state == DownloadQueue::State::QUEUED || it.state == DownloadQueue::State::RUNNING)) return &it;
-    return nullptr;
+    return DownloadQueue::pending(items, id);
 }
 
 std::string queue_label(const DownloadQueue::Item &q, bool long_form, const std::string &version_text) {   // :1339-1352

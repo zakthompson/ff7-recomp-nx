@@ -3,12 +3,17 @@
 // per-device parts are gone (Steam, cloud saves, frame generation, the renderer, the slang presets, the touch and
 // second-screen extras): design §3.
 #pragma once
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "mod_library.hpp"
 #include "paths.hpp"
 #include "settings.hpp"
+
+namespace ff7l {
+class DownloadQueue;
+}
 
 namespace ff7l::Play {
 
@@ -29,6 +34,12 @@ constexpr int SCALE_CAP = 2;                     // M4b-R9 (1): renderScaleCap o
 // (Continue passes "continue", a save-state slot "resume N"). false with *err at the first write that fails.
 bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
                         const std::string &kit_version, std::string *err);
+
+// L7: the host's fail-safe refused a Play (host::Commit::Refused) after play_commit's request_shutdown, which aborts
+// every curl transfer, and after the UI stopped the queue (DownloadQueue::shutdown). The request is withdrawn, so curl
+// works again (the host has opened the sockets again), and the downloads carry on from queue.txt, as after the gate's
+// Wait: make() gives a new queue (a stopped one does not start again), which is restored. Returns it.
+DownloadQueue &resume_after_refusal(const std::function<DownloadQueue &()> &make);
 
 // tests: each step's name as write_engine_files reaches it ("load", "refresh", "profile", "ffnx_toml", "modcache",
 // "quickboot", "boosters", "env", "buttons"); null removes the hook

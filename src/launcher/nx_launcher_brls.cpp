@@ -740,13 +740,16 @@ bool play_gate()
 // really chosen: the download confirm and the write sit between Play's click and this, and a HOME round trip in that
 // time must be judged like one before the click (the gate's log line then times the real Play). A wait stops nothing:
 // request_shutdown (M4b-R5's first step: every curl transfer aborts) runs only once the gate has let Play through, right
-// before the fail-safe closes the sockets. Refused: the fail-safe's dialog shows and Play stays disabled this start.
+// before the fail-safe closes the sockets. Refused: the fail-safe's dialog shows and Play stays disabled this start; the
+// sockets are opened again, and the UI withdraws the shutdown request and restores the downloads (L7).
 Commit play_commit()
 {
     if (!play_gate_go()) return Commit::Wait;
     ff7l::request_shutdown();
     if (play_is_safe()) choose(NX_NEXT_PLAY);
-    return g_chosen && g_choice == NX_NEXT_PLAY ? Commit::Playing : Commit::Refused;
+    if (g_chosen && g_choice == NX_NEXT_PLAY) return Commit::Playing;
+    if (!g_chosen) nx_launcher_services_reopen_sockets();   // the launcher stays up (no exit chosen meanwhile)
+    return Commit::Refused;
 }
 
 void quit()

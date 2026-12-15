@@ -29,7 +29,14 @@ struct Busy {
     // cache clear, which empties that folder, and the clear waits for it; and for Play's write, whose cache refresh
     // deletes there: Task 16 fix round 1)
     bool sfx_load_may_start() const { return reading_may_start() && !cache_clear && !play_writing; }
-    bool cache_clear_may_start() const { return !sfx_loading; }
+    bool cache_clear_may_start() const { return cache_clear_wait_reason() == nullptr; }
+    // Why Settings' mod cache clear must not start now (nullptr: it may): the bank's load unpacks into cache/modfiles,
+    // and Play's engine-file write runs its cache refresh in the same folders (L4). Its row shows the reason.
+    const char *cache_clear_wait_reason() const {
+        if (sfx_loading) return "Not now: the menu sounds are loading.";
+        if (play_writing) return "Not now: Play is writing the game's files.";
+        return nullptr;
+    }
     // Why Play must not start now (nullptr: it may): its engine files' cache refresh deletes in the folder a mod cache
     // clear is emptying, a trim rewrites a mod the profile names, and the relaunch would cut a save job short (the Java's
     // busy flag disabled Play through background(), :4240-4241). The mod readers never hold Play, and the bank's load
@@ -50,6 +57,20 @@ struct Busy {
     bool reading_may_start() const { return !trim_writing; }
     // file's remove or update waits while it is trimmed (its dry run too: the file is open)
     bool is_trimming(const std::string &file) const { return !trimming.empty() && lower_ascii(trimming) == lower_ascii(file); }
+    // L5: Downloads' Retry of a mod (name) whose installed file ("" = not installed) is trimmed waits, as Get mods' Update
+    // does: the worker would replace the file the trim reads or rewrites. "" = it may go back in the queue.
+    std::string retry_refusal(const std::string &name, const std::string &installed_file) const {
+        if (installed_file.empty() || !is_trimming(installed_file)) return std::string();
+        return "Not now: " + name + " is being trimmed. Wait for the trim to finish.";
+    }
+    // L5: the trim's run, asked for from its confirm, asks again what the dry run asked: no other trim, and the mod
+    // (title) not in Downloads (in_downloads: DownloadQueue::pending, an update queued while the confirm was open).
+    // "" = it may start.
+    std::string trim_run_refusal(const std::string &title, bool in_downloads) const {
+        if (!trim_dry_run_may_start()) return "Not now: another mod is being trimmed.";
+        if (in_downloads) return title + " is in Downloads; wait for it to finish first.";
+        return std::string();
+    }
 };
 
 }  // namespace ff7l
