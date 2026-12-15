@@ -15,7 +15,8 @@ anything is unpacked, then read once, as a stream, for the files llvm.json names
 links to, bin/ld.lld and the lld it links to; on Windows lld.exe, written as ld.lld.exe) and everything under
 lib/clang/<major>/include. LICENSE.TXT (the release has none in its archives) comes from the tag's source tree, sha256
 checked too. The result is assembled in <dest>.tmp and renamed into place; <dest>/.fetched names the asset, so a
-second run with the same asset does nothing.
+second run with the same asset does nothing. Only a folder holding .fetched is ever replaced: a non-empty --dest
+without it is refused and left alone.
 Exit codes: 0 fetched (or already there); 1 a download, check or unpack failed (one line; nothing left at --dest);
 64 usage.
 """
@@ -94,13 +95,16 @@ def download(url, path, want_sha):
 
 
 def _rel(name, top):
-    """The member's path under the archive's top folder, or None (outside it, or not a plain relative path)."""
+    """The member's path under the archive's top folder, or None (the top folder itself, or outside it). FetchError
+    for a path under it that is not plain (an empty, . or .. part, a backslash or a ':', which Windows reads as a
+    drive or a stream)."""
     if not name.startswith(top + "/"):
         return None
     rel = name[len(top) + 1:].rstrip("/")
-    parts = rel.split("/")
-    if not rel or any(p in ("", ".", "..") for p in parts) or "\\" in rel:
+    if not rel:
         return None
+    if any(p in ("", ".", "..") or ":" in p for p in rel.split("/")) or "\\" in rel:
+        raise FetchError(f"the archive holds {name!r}, which is not a plain path under {top}/")
     return rel
 
 
@@ -165,6 +169,10 @@ def fetch(m, os_name, dest, archive=None):
                 return
     except OSError:
         pass
+    if os.path.lexists(dest) and not os.path.isfile(os.path.join(dest, STAMP)):
+        if not os.path.isdir(dest) or os.listdir(dest):
+            raise FetchError(f"{dest} is not empty and has no {STAMP}: it is not an LLVM this script fetched, and it "
+                             "is left as it is. Give --dest a new or empty folder")
     parent = os.path.dirname(os.path.abspath(dest))
     os.makedirs(parent, exist_ok=True)
     tmp = dest + ".tmp"
@@ -187,7 +195,10 @@ def fetch(m, os_name, dest, archive=None):
         download(m["license"]["url"], lic, m["license"]["sha256"])
         with open(os.path.join(tmp, STAMP), "w", encoding="utf-8") as f:
             f.write(stamp)
-        shutil.rmtree(dest, ignore_errors=True)
+        if os.path.isfile(os.path.join(dest, STAMP)):   # an LLVM this script fetched (another asset or version)
+            shutil.rmtree(dest)
+        elif os.path.isdir(dest):   # empty (checked above)
+            os.rmdir(dest)
         os.replace(tmp, dest)
         log(f"LLVM {m['version']} ({os_name}): {', '.join(sorted(asset['files'].values()))}, {n} headers and "
             f"LICENSE.TXT in {dest} ({time.time() - t0:.0f}s to unpack)")

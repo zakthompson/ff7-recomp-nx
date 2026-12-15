@@ -18,6 +18,10 @@ from typing import Mapping, Optional
 ENV = "FF7NX_LLVM"
 QUARANTINE_HINT = ('macOS blocked it (a download from the internet, not notarised). Clear the quarantine on the '
                    'package folder, then run the builder again: xattr -dr com.apple.quarantine "{folder}"')
+# a SIGKILL in the middle of the compile: a quarantine is possible, memory pressure likelier
+MIDRUN_HINT = ('macOS may have blocked it, or the system ran short of memory (try fewer --jobs). If macOS blocked it '
+               '(a download from the internet, not notarised), clear the quarantine on the package folder, then run '
+               'the builder again: xattr -dr com.apple.quarantine "{folder}"')
 
 
 class ToolchainError(Exception):
@@ -49,13 +53,16 @@ def package_dir(tc: Toolchain) -> str:
     return app if os.path.abspath(tc.llvm_dir).startswith(app + os.sep) else tc.llvm_dir
 
 
-def blocked(what: str, code: Optional[int], err: Optional[OSError], folder: str) -> str:
+def blocked(what: str, code: Optional[int], err: Optional[OSError], folder: str, midrun: bool = False) -> str:
     """Why a tool did not run: "<what> could not be run (...)" or "<what> was killed by signal N", with the macOS
-    quarantine hint where that is the likely cause (SIGKILL or EPERM on macOS)."""
+    quarantine hint on its own line where that may be the cause (SIGKILL or EPERM on macOS). midrun: the tool was
+    killed during a long run (the compile), where memory pressure is the likelier cause of a SIGKILL."""
     msg = (f"{what} could not be run ({err.strerror or err})" if err is not None
            else f"{what} was killed by signal {-code}")
-    if sys.platform == "darwin" and (isinstance(err, PermissionError) or code == -9):
-        msg += ": " + QUARANTINE_HINT.format(folder=folder)
+    if sys.platform == "darwin" and isinstance(err, PermissionError):
+        msg += "\n" + QUARANTINE_HINT.format(folder=folder)
+    elif sys.platform == "darwin" and code == -9:
+        msg += "\n" + (MIDRUN_HINT if midrun else QUARANTINE_HINT).format(folder=folder)
     return msg
 
 

@@ -72,8 +72,8 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
             r = subprocess.run(compile_cmd(kit, tc, gen_dir, src, tmp, debug), stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, errors="replace")
             code, output = r.returncode, r.stdout
-            if code is not None and code < 0:   # a signal: on macOS SIGKILL is Gatekeeper's
-                output = (output or "") + blocked(tc.clang, code, None, package_dir(tc))
+            if code is not None and code < 0:   # a signal: a SIGKILL is Gatekeeper's or memory pressure
+                output = (output or "") + "\n" + blocked(tc.clang, code, None, package_dir(tc), midrun=True)
         except OSError as e:
             code, output = None, blocked(tc.clang, None, e, package_dir(tc))
         if code != 0:

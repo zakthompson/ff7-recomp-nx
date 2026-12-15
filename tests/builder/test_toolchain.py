@@ -112,6 +112,8 @@ def test_quarantined_clang_message(how, tmp_path, kit_dir, llvm_dir, monkeypatch
         compile_guest(kit, tc, str(gen), str(tmp_path / "obj"), 1, False)
     msg = str(e.value)
     assert "recomp_0000.c" in msg and f'xattr -dr com.apple.quarantine "{toolchain.package_dir(tc)}"' in msg, msg
+    if how == "killed":   # mid-compile, memory pressure is the likelier cause: said first, on its own line
+        assert "\n  | macOS may have blocked it, or the system ran short of memory" in msg, msg
 
 
 def test_quarantined_clang_found_at_toolchain_time(tmp_path, monkeypatch):

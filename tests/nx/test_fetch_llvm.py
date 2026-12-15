@@ -151,3 +151,58 @@ def test_the_real_manifest_names_three_assets():
         exe = ".exe" if name == "windows-x64" else ""
         assert set(a["files"].values()) >= {f"bin/clang{exe}", f"bin/ld.lld{exe}"}
     assert m["headers"] == f"lib/clang/{m['version'].split('.')[0]}/include"
+
+
+def test_refuses_non_empty_dest_without_stamp(release, tmp_path, capsys):
+    """A slip like --dest . or --dest ~/tools must not delete that folder: only a folder holding .fetched is replaced."""
+    manifest, archives = release
+    dest = tmp_path / "tools"
+    (dest / "mine").mkdir(parents=True)
+    (dest / "mine" / "notes.txt").write_text("keep me\n")
+    assert fetch_llvm.main(["--os", "linux-x64", "--dest", str(dest), "--archive", archives["linux-x64"],
+                            "--manifest", manifest]) == 1
+    err = capsys.readouterr().err
+    assert str(dest) in err and fetch_llvm.STAMP in err
+    assert (dest / "mine" / "notes.txt").read_text() == "keep me\n" and sorted(os.listdir(dest)) == ["mine"]
+    assert not os.path.exists(str(dest) + ".tmp")
+
+
+def test_empty_dest_is_used(release, tmp_path):
+    manifest, archives = release
+    dest = tmp_path / "llvm"
+    dest.mkdir()
+    assert fetch_llvm.main(["--os", "linux-x64", "--dest", str(dest), "--archive", archives["linux-x64"],
+                            "--manifest", manifest]) == 0
+    assert (dest / "bin" / "clang-23").is_file()
+
+
+def test_replaces_stamped_dest(release, tmp_path):
+    """A folder this script fetched (another asset here) is replaced whole: nothing of the old one stays."""
+    manifest, archives = release
+    dest = tmp_path / "llvm"
+    assert fetch_llvm.main(["--os", "windows-x64", "--dest", str(dest), "--archive", archives["windows-x64"],
+                            "--manifest", manifest]) == 0
+    assert (dest / "bin" / "clang.exe").is_file()
+    assert fetch_llvm.main(["--os", "linux-x64", "--dest", str(dest), "--archive", archives["linux-x64"],
+                            "--manifest", manifest]) == 0
+    got = tree(dest)
+    assert got.pop(fetch_llvm.STAMP).startswith(b"linux-x64 ")
+    assert "bin/clang.exe" not in got and got["bin/clang-23"] == b"clang binary"
+
+
+@pytest.mark.parametrize("bad", ["lib/clang/23/include/../../../../evil.h", "../evil.h",
+                                 "lib/clang/23/include/C:evil.h"])
+def test_member_outside_its_folder_refused(bad, release, tmp_path, capsys):
+    """A member path with a .. part (top/../x) or a ':' (a Windows drive or stream) is refused; nothing is written."""
+    manifest, _ = release
+    archive = str(tmp_path / "bad.tar.xz")
+    m = json.load(open(manifest))
+    m["assets"]["linux-x64"]["sha256"] = make_archive(archive, "LLVM-Linux", dict(UNIX, **{bad: b"evil"}))
+    with open(manifest, "w") as f:
+        json.dump(m, f)
+    dest = tmp_path / "out" / "llvm"
+    assert fetch_llvm.main(["--os", "linux-x64", "--dest", str(dest), "--archive", archive,
+                            "--manifest", manifest]) == 1
+    assert "not a plain path" in capsys.readouterr().err
+    assert not dest.exists() and not os.path.exists(str(dest) + ".tmp")
+    assert not [p for p in tmp_path.rglob("evil.h")]
