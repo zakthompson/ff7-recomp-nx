@@ -53,7 +53,11 @@ licence text is.
   - OpenSSL (Apache-2.0), libffi (MIT), zlib (zlib), expat (MIT) and mpdecimal (BSD-2-Clause): see `license.rst`
   - bzip2 (bzip2 licence, <https://sourceware.org/bzip2/>): package `licenses/bzip2/LICENSE`
   - XZ Utils' liblzma (0BSD, <https://tukaani.org/xz/>) and SQLite (public domain, <https://sqlite.org/>)
-  - on Windows, Microsoft's Visual C++ runtime (`VCRUNTIME140.dll`), redistributed as Python's Windows build does
+  - on Windows, Microsoft's Visual C++ runtime (`VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`) and Universal C Runtime
+    (`ucrtbase.dll` and the `api-ms-win-*.dll` forwarders), redistributed as Python's Windows build does, under
+    Microsoft's redistribution terms
+  - on Linux, libuuid from util-linux (BSD-3-Clause, <https://github.com/util-linux/util-linux>): package
+    `licenses/libuuid/COPYING`
 
 ### PyInstaller's bootloader
 
