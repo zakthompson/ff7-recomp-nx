@@ -136,6 +136,7 @@ public:
 private:
     brls::DetailCell *size_cell_ = nullptr;
     brls::DetailCell *clear_cell_ = nullptr;   // the Clear row: why a clear did not start (L4)
+    bool reason_poll_ = false;                 // clear_reason_when_free is waiting
 
     // The row's cell (nullptr: none, a choice with nothing to choose from here)
     brls::View *make_row(const SettingsRow &row) {
@@ -210,6 +211,20 @@ private:
                [n, cell]() { cell->setDetailText(ModDownloader::human(*n)); });
     }
 
+    // L4 fix round 1: the Clear row's reason goes once its cause has ended (looked at twice a second, while shown)
+    void clear_reason_when_free() {
+        if (reason_poll_) return;
+        reason_poll_ = true;
+        std::weak_ptr<bool> tok = life().token();
+        brls::delay(500, [this, tok]() {
+            auto a = tok.lock();
+            if (!a || !*a) return;
+            reason_poll_ = false;
+            if (busy().cache_clear_wait_reason()) { clear_reason_when_free(); return; }
+            if (clear_cell_ && !busy().cache_clear) clear_cell_->setDetailText("");
+        });
+    }
+
     void clear_cache() {
         // Play's engine files refresh the same cache folders: Play waits while this runs (app.cpp play, Busy::cache_clear).
         // No toggle: two pool jobs deleting in one folder is never wanted.
@@ -219,6 +234,7 @@ private:
         if (const char *why = busy().cache_clear_wait_reason()) {
             if (clear_cell_) clear_cell_->setDetailText(why);
             toast(std::string(why) + " Try again in a moment.");
+            clear_reason_when_free();
             return;
         }
         if (clear_cell_) clear_cell_->setDetailText("");

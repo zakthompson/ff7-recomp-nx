@@ -53,6 +53,10 @@ public:
     void pause();                                                        // :82
     void resume();                                                       // :93
     bool paused() const;
+    // L7 fix round 1: a Play the fail-safe refused kept the network closed. Before restore: the queue is paused for
+    // this start only (no queue.paused, so the next start carries on) and nothing resumes it (Continue, add and retry
+    // queue but do not start the worker: every download would fail for want of a network).
+    void hold_offline();
     std::vector<Item> snapshot() const;
     int percent() const;   // the running item's 0..100 (Item.percent, :40); -1 when none runs or its size is unknown
     static int percent(const Item &it);
@@ -82,6 +86,7 @@ private:
     std::thread worker_;
     bool working_ = false;     // the worker is between its first next() and the next() that ends it
     bool paused_ = false;
+    bool offline_ = false;     // hold_offline(): paused until the next start
     bool stopping_ = false;    // shutdown()
     Transfer *cur_ = nullptr;  // the running item's, while it installs
     std::mutex cb_m_;

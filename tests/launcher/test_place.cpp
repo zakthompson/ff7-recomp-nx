@@ -621,6 +621,62 @@ TEST(test_one_placement_per_name) {
     CHECK(!is_file(d.at("downloads/C.iro.placing")));
 }
 
+// L2 fix round 1: the journal kept by a failed .old delete outlives the placement. Once the new copy is in, the journal
+// says so ("in"), so a later settle only deletes <name>.old, even with <name> gone: a mod the player removed (or
+// uninstalled: uninstall also deletes <file>.old and its journal, or marks the journal "in" when it cannot) never comes
+// back as the partly deleted old copy
+TEST(test_uninstall_after_failed_old_delete_stays_removed) {
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    ModDownloader dl(p);
+    Transfer t;
+    ModCatalog cat(p, [](const std::string &, std::string &, std::string *) { return false; });
+    for (int how : {0, 1}) {   // 0: the folder removed by hand; 1: uninstalled while .old still cannot be deleted
+        CHECK_EQ(dl.place(part_of(dl, "folder_v1.zip", "f"), "folder_v1.zip", "F", t), std::string("F"));
+        make_dirs(d.at("mods/F/ro"));
+        write_file(d.at("mods/F/ro/x.txt"), "x");
+        CHECK(::chmod(d.at("mods/F/ro").c_str(), 0555) == 0);
+        std::remove(d.at("mods/F/ro/x.txt").c_str());
+        if (!is_file(d.at("mods/F/ro/x.txt"))) {   // (as root every folder writes: nothing to test then)
+            CHECK(::chmod(d.at("mods/F/ro").c_str(), 0755) == 0);
+            return;
+        }
+        CHECK_EQ(dl.place(part_of(dl, "folder_v2.zip", "f"), "folder_v2.zip", "F", t), std::string("F"));
+        CHECK(is_dir(d.at("mods/F.old")));
+        CHECK_EQ(read_file(d.at("downloads/F.placing")), std::string("in"));   // the new copy is in
+        if (how == 0) {
+            CHECK(remove_tree(d.at("mods/F")));
+            CHECK(::chmod(d.at("mods/F.old/ro").c_str(), 0755) == 0);
+        } else {
+            ModLibrary lib(p);
+            lib.load();
+            std::string err;
+            CHECK(uninstall(p, lib, cat, "F", &err));
+            CHECK(!is_dir(d.at("mods/F")));
+            CHECK(is_dir(d.at("mods/F.old")));                                   // still cannot be deleted
+            CHECK_EQ(read_file(d.at("downloads/F.placing")), std::string("in"));   // so recover_old finishes it
+            ModDownloader::recover_old(p);
+            CHECK(!is_dir(d.at("mods/F")));                                       // not brought back
+            CHECK(::chmod(d.at("mods/F.old/ro").c_str(), 0755) == 0);
+        }
+        ModDownloader::recover_old(p);
+        CHECK(!is_dir(d.at("mods/F")));
+        CHECK(!is_dir(d.at("mods/F.old")));
+        CHECK(!is_file(d.at("downloads/F.placing")));
+    }
+    // uninstall with nothing in the way: <file>.old and its journal go with it
+    CHECK_EQ(dl.place(part_of(dl, "plain.iro", "u"), "plain.iro", "U", t), std::string("U.iro"));
+    write_file(d.at("mods/U.iro.old"), "IROS old");
+    write_file(d.at("downloads/U.iro.placing"), "");
+    ModLibrary lib(p);
+    lib.load();
+    CHECK(uninstall(p, lib, cat, "U.iro", nullptr));
+    ModDownloader::recover_old(p);
+    CHECK(!is_file(d.at("mods/U.iro")));
+    CHECK(!is_file(d.at("mods/U.iro.old")));
+    CHECK(!is_file(d.at("downloads/U.iro.placing")));
+}
+
 TEST(queue_restore_recovers_old) {   // DownloadQueue::restore runs recover_old before any worker
     ff7l_test::TempDir d;
     const Paths p{d.path()};
@@ -814,4 +870,27 @@ TEST(un7z_waiting_unpack_cancels) {   // a waiting unpack honours its own cancel
     CHECK(same_file(d.at("mods/One.iro"), expected("one/One.iro")));
     CHECK(!is_file(d.at("mods/Bcj.iro")));
     CHECK(!is_dir(d.at("downloads/Bcj.unpack")));
+}
+
+// L3 fix round 1 (Minor 2): the queue's sweep (DownloadQueue::restore, also after a refused Play, L7) leaves an unpack
+// folder alone while its placement runs; an unclaimed one is still deleted
+TEST(sweep_skips_a_running_unpack) {
+    ff7l_test::TempDir d;
+    ModDownloader dl(Paths{d.path()});
+    make_dirs(d.at("downloads/Stale.unpack"));
+    write_file(d.at("downloads/Stale.unpack/x"), "x");
+    Placing a;
+    {
+        Gate g;
+        a.start(dl, part_of(dl, "one.7z", "a"), "One");
+        g.wait_entered();   // held inside ff7_un7z: downloads/One.unpack is in use
+        CHECK(is_dir(d.at("downloads/One.unpack")));
+        dl.sweep({"a"});
+        CHECK(is_dir(d.at("downloads/One.unpack")));
+        CHECK(!is_dir(d.at("downloads/Stale.unpack")));
+        g.release();
+        a.th.join();
+    }
+    CHECK_EQ(a.error, std::string());
+    CHECK(same_file(d.at("mods/One.iro"), expected("one/One.iro")));
 }

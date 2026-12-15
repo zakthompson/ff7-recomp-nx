@@ -741,15 +741,23 @@ bool play_gate()
 // time must be judged like one before the click (the gate's log line then times the real Play). A wait stops nothing:
 // request_shutdown (M4b-R5's first step: every curl transfer aborts) runs only once the gate has let Play through, right
 // before the fail-safe closes the sockets. Refused: the fail-safe's dialog shows and Play stays disabled this start; the
-// sockets are opened again, and the UI withdraws the shutdown request and restores the downloads (L7).
+// UI withdraws the shutdown request and restores the downloads (L7). The sockets are opened again only when
+// nx_reopen_sockets_action allows it (fix round 1: never while the socket's own lease is still held, nor once an exit
+// is chosen or requested): Refused, else RefusedOffline (the downloads wait for the next start).
 Commit play_commit()
 {
     if (!play_gate_go()) return Commit::Wait;
     ff7l::request_shutdown();
     if (play_is_safe()) choose(NX_NEXT_PLAY);
     if (g_chosen && g_choice == NX_NEXT_PLAY) return Commit::Playing;
-    if (!g_chosen) nx_launcher_services_reopen_sockets();   // the launcher stays up (no exit chosen meanwhile)
-    return Commit::Refused;
+    const int open = nx_launcher_services_sockets_open();
+    const int lease = open ? 0 : nx_launcher_socket_lease_held();
+    const nx_reopen_action a = nx_reopen_sockets_action(open, g_chosen ? 1 : 0, g_exit_requested.load() ? 1 : 0, lease);
+    nx_logf("nx: launcher: Play refused: sockets %s (socket lease %s)", nx_reopen_sockets_action_name(a),
+            lease > 0 ? "held" : lease == 0 ? "not held" : "unknown");
+    bool online = nx_reopen_sockets_online(a) != 0;
+    if (a == NX_REOPEN_YES) online = nx_launcher_services_reopen_sockets() != 0;   // (a failed open logs and stays offline)
+    return online ? Commit::Refused : Commit::RefusedOffline;
 }
 
 void quit()

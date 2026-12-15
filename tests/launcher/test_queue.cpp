@@ -527,7 +527,7 @@ TEST(test_failsafe_refusal_restores_downloads) {
     w.fake.block = false;
     w.fake.gate.set(true);
     std::unique_ptr<DownloadQueue> q2;
-    DownloadQueue &r = Play::resume_after_refusal([&]() -> DownloadQueue & { q2 = make(); return *q2; });
+    DownloadQueue &r = Play::resume_after_refusal([&]() -> DownloadQueue & { q2 = make(); return *q2; }, true);
     CHECK(&r == q2.get());
     CHECK(!shutdown_requested());   // curl works again
     CHECK(q2 && wait_until([&] { return all_settled(*q2); }));
@@ -538,5 +538,32 @@ TEST(test_failsafe_refusal_restores_downloads) {
         std::lock_guard<std::mutex> l(w.im);
         CHECK_EQ(w.installed, (std::vector<std::string>{"a Mod A.iro", "b Mod B.iro"}));
     }
+    reset_shutdown_for_tests();
+}
+
+// L7 fix round 1: when the host could not open the sockets again (the socket's own lease still held, or the exit
+// already asked for), the restored queue is held for this start: its items stay queued in queue.txt (no queue.paused:
+// the next start carries on), nothing runs, and neither Continue nor a new add starts the worker (curl would only fail
+// them for want of a network)
+TEST(test_failsafe_refusal_offline_holds_downloads) {
+    reset_shutdown_for_tests();
+    World w;
+    write_atomic(w.qfile(), "a\t0\nb\t0\n", nullptr);   // what the stopped queue left (Play's shutdown)
+    request_shutdown();
+    std::unique_ptr<DownloadQueue> q2;
+    DownloadQueue &r = Play::resume_after_refusal([&]() -> DownloadQueue & { q2 = w.queue(); return *q2; }, false);
+    CHECK(&r == q2.get());
+    CHECK(!shutdown_requested());
+    CHECK(q2->paused());
+    CHECK_EQ(state(*q2, "a"), State::QUEUED);
+    CHECK_EQ(state(*q2, "b"), State::QUEUED);
+    q2->resume();                    // Downloads' Continue: refused while offline
+    q2->add(w.pick({"c"}), false);   // Get mods' Install: queued, not started
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(q2->paused());
+    CHECK_EQ(state(*q2, "c"), State::QUEUED);
+    CHECK(w.fake.ids().empty());
+    CHECK_EQ(read_file(w.qfile()), std::string("a\t0\nb\t0\nc\t0\n"));
+    CHECK(!is_file(w.pfile()));   // the next start resumes them
     reset_shutdown_for_tests();
 }

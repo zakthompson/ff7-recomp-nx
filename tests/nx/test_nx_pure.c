@@ -1151,6 +1151,30 @@ static int test_failsafe_action(void)
     return 0;
 }
 
+/* L7 fix round 1: after a refused Play, whether the socket service is opened again. Never while the socket's own lease
+ * is still held (a new transfer-memory buffer could land on memory bsd still maps), nor once an exit is chosen or the
+ * system asked for one; an unknown lease state (no heap override: nothing reuses the heap) reopens. */
+static int test_reopen_sockets_action(void)
+{
+    CHECK(nx_reopen_sockets_action(0, 0, 0, 0) == NX_REOPEN_YES);
+    CHECK(nx_reopen_sockets_action(0, 0, 0, -1) == NX_REOPEN_YES);
+    CHECK(nx_reopen_sockets_action(1, 0, 0, 1) == NX_REOPEN_ALREADY_OPEN);   /* refused before the close */
+    CHECK(nx_reopen_sockets_action(0, 0, 0, 1) == NX_REOPEN_SKIP_SOCKET_LEASE);
+    CHECK(nx_reopen_sockets_action(0, 0, 1, 0) == NX_REOPEN_SKIP_EXIT_REQUESTED);
+    CHECK(nx_reopen_sockets_action(0, 1, 0, 0) == NX_REOPEN_SKIP_EXIT_CHOSEN);
+    CHECK(nx_reopen_sockets_action(0, 1, 1, 1) == NX_REOPEN_SKIP_EXIT_CHOSEN);
+    CHECK(nx_reopen_sockets_action(0, 0, 1, 1) == NX_REOPEN_SKIP_EXIT_REQUESTED);
+    CHECK(!strcmp(nx_reopen_sockets_action_name(NX_REOPEN_YES), "reopened"));
+    CHECK(!strcmp(nx_reopen_sockets_action_name(NX_REOPEN_ALREADY_OPEN), "still open"));
+    CHECK(!strcmp(nx_reopen_sockets_action_name(NX_REOPEN_SKIP_SOCKET_LEASE), "kept closed: the socket's lease is still held"));
+    CHECK(!strcmp(nx_reopen_sockets_action_name(NX_REOPEN_SKIP_EXIT_REQUESTED), "kept closed: the system asked the program to exit"));
+    CHECK(!strcmp(nx_reopen_sockets_action_name(NX_REOPEN_SKIP_EXIT_CHOSEN), "kept closed: an exit is chosen"));
+    CHECK(!strcmp(nx_reopen_sockets_action_name((nx_reopen_action)9), "?"));
+    CHECK(nx_reopen_sockets_online(NX_REOPEN_YES) && nx_reopen_sockets_online(NX_REOPEN_ALREADY_OPEN));
+    CHECK(!nx_reopen_sockets_online(NX_REOPEN_SKIP_SOCKET_LEASE) && !nx_reopen_sockets_online(NX_REOPEN_SKIP_EXIT_REQUESTED));
+    return 0;
+}
+
 static int test_boot_trail(void)
 {
     char line[64];
@@ -1417,6 +1441,7 @@ int main(void)
     fails += test_lease_kinds();
     fails += test_range_residual();
     fails += test_failsafe_action();
+    fails += test_reopen_sockets_action();
     fails += test_next_name();
     fails += test_tls_verdict();
     fails += test_frame_rate_max();

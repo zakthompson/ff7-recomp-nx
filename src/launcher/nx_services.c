@@ -100,18 +100,26 @@ void nx_launcher_services_close_sockets(void)
     }
 }
 
-void nx_launcher_services_reopen_sockets(void)
+int nx_launcher_services_sockets_open(void)
+{
+    for (unsigned i = 0; i < N_SERVICES; i++)
+        if (k_services[i].close == socketExit) return g_opened[i];
+    return 0;
+}
+
+int nx_launcher_services_reopen_sockets(void)
 {
     for (unsigned i = 0; i < N_SERVICES; i++) {
         if (k_services[i].close != socketExit) continue;
-        if (g_opened[i]) return;   /* never closed (a refusal before the fail-safe closed it): nothing to do */
+        if (g_opened[i]) return 1;   /* never closed (a refusal before the fail-safe closed it): nothing to do */
         const Result rc = open_sockets();
         g_opened[i] = R_SUCCEEDED(rc);
         if (g_opened[i]) nx_logf("nx: launcher services: socket opened again after a refused Play (the downloads go on)");
         else nx_logf("nx: launcher services: socket could not be opened again after a refused Play (rc 0x%x): the "
-                     "downloads fail until the next start", (unsigned)rc);
-        return;
+                     "downloads wait for the next start", (unsigned)rc);
+        return g_opened[i];
     }
+    return 0;
 }
 
 void nx_launcher_services_exit(void)
@@ -398,13 +406,15 @@ void nx_launcher_lease_watch_end(const char *what)
 
 /* How many watched leases are still lent or IPC-mapped now, beyond the threads' stacks (a watched range whose memory
  * is now a new thread's stack is not held); their bytes; the first one held. One pass over the arena. */
+static unsigned char g_held_by[TRACK_MAX];   /* watched_held's last pass: which watched leases were still held */
+
 static unsigned watched_held(u64 from, u64 to, u64 *bytes, int *first)
 {
     static nx_range stacks[STACKS_MAX];
-    static unsigned char held_by[TRACK_MAX];
+    unsigned char *held_by = g_held_by;
     unsigned guessed = 0;
     const unsigned nst = thread_stacks(stacks, STACKS_MAX, &guessed);
-    memset(held_by, 0, sizeof held_by);
+    memset(g_held_by, 0, sizeof g_held_by);
     u64 at = from;
     for (unsigned n = 0; at < to && n < 4096; n++) {
         MemoryInfo mi;
@@ -473,6 +483,17 @@ int nx_launcher_play_leases(unsigned wait_ms, unsigned *still, unsigned long lon
     *still = held;
     *bytes_out = bytes;
     return 1;
+}
+
+int nx_launcher_socket_lease_held(void)
+{
+    u64 from, to, bytes = 0;
+    int first = -1;
+    if (!arena(&from, &to)) return -1;
+    if (!watched_held(from, to, &bytes, &first)) return 0;
+    for (unsigned i = 0; i < g_ntracked; i++)
+        if (g_held_by[i] && g_tracked_what[i] && strcmp(g_tracked_what[i], "socket") == 0) return 1;
+    return 0;
 }
 
 /* libnx's weak hook (__libnx_exit -> __appExit): after the atexit handlers, so after nx_exit.c's thread count,

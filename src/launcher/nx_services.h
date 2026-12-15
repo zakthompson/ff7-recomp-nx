@@ -25,11 +25,14 @@ void nx_launcher_services_exit(void);
  * for the network state, and it lends no heap. */
 void nx_launcher_services_close_sockets(void);
 
-/* L7, at a Play the fail-safe refused (host::play_commit, main thread, borealis up): opens the socket service again if
- * nx_launcher_services_close_sockets closed it, so the downloads carry on while the launcher stays up; nothing when it
- * is open. nx_launcher_services_exit closes it after borealis, as it does any open service. Logs "nx: launcher
- * services: socket opened again after a refused Play ..." (or the failure, with its result code). */
-void nx_launcher_services_reopen_sockets(void);
+/* L7, at a Play the fail-safe refused (host::play_commit, main thread, borealis up), when nx_reopen_sockets_action
+ * (nx_pure.h) says so: opens the socket service again if nx_launcher_services_close_sockets closed it, so the downloads
+ * carry on while the launcher stays up; nothing when it is open. nx_launcher_services_exit closes it after borealis, as
+ * it does any open service. Logs "nx: launcher services: socket opened again after a refused Play ..." (or the
+ * failure, with its result code). Returns 1 when the socket service is open afterwards. */
+int nx_launcher_services_reopen_sockets(void);
+/* 1 when the socket service is open (nx_launcher_services_init opened it and nothing has closed it since). */
+int nx_launcher_services_sockets_open(void);
 
 /* M4b fix round 5, launcher mode only: after nx_launcher_services_exit, before nx_launcher_run returns (so before
  * exit()). Walks the malloc arena (the loader's heap override, which the next load of this NRO reuses at the same
@@ -61,6 +64,9 @@ void nx_launcher_lease_watch_end(const char *what);
  * check after it covers. Logs one line ("nx: launcher: Play check: ..."). *still: the watched leases still held at the
  * end; *bytes: their size. Returns 1 when checked, 0 when the loader gave no heap override (nothing known). */
 int nx_launcher_play_leases(unsigned wait_ms, unsigned *still, unsigned long long *bytes);
+/* L7 fix round 1, after a refused Play: one quiet pass over the arena. 1 when a lease the watch recorded for "socket"
+ * (the socket service's transfer memory) is still lent or IPC-mapped, 0 when not, -1 when unknown (no heap override). */
+int nx_launcher_socket_lease_held(void);
 
 /* libnx's weak userAppExit (called by __appExit, inside __libnx_exit), defined here: the game NRO has no other.
  * appletUnlockExit when nx_launcher_services_init's appletLockExit succeeded, else nothing (game mode). A stub-launcher

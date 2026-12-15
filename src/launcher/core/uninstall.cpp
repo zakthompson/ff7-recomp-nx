@@ -2,6 +2,8 @@
 // the mod, its caches, the catalog's record of it, then library.load and saveProfile.
 #include "uninstall.hpp"
 
+#include <cstdio>
+
 #include "fsutil.hpp"
 #include "log.hpp"
 #include "mod_catalog.hpp"
@@ -35,6 +37,19 @@ bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::stri
         remove_tree(lib.mods_dir() + "/" + file + ".trimming");   // bring the mod back (first: a load between the two deletes would restore a .bak)
     }
     if (!remove_tree(lib.mods_dir() + "/" + file)) return fail("cannot delete " + file);
+    // L2 fix round 1: a placement's leftovers must not bring the mod back either: <file>.old (a delete that failed) and
+    // its journal. A .old that still cannot be deleted keeps a journal marked "in", so recover_old deletes it later and
+    // never puts it back. Only with a journal: a "<file>.old" without one is a mod of the player's (recover_old's rule).
+    const std::string old = lib.mods_dir() + "/" + file + ".old", journal = p.downloads() + "/" + file + ".placing";
+    if (is_file(journal)) {
+        if (remove_tree(old)) {
+            std::remove(journal.c_str());
+            log("launcher: uninstall %s: its placement's .old and journal deleted", file.c_str());
+        } else {
+            write_atomic(journal, "in", nullptr);
+            log("launcher: uninstall %s: cannot delete %s.old yet: the next start deletes it", file.c_str(), file.c_str());
+        }
+    }
     ModTrimmer::forget(lib.mods_dir(), file);   // only now that the mod is gone: a failed delete keeps its lock
     remove_tree(p.modcache() + "/" + key);
     remove_tree(p.cache("modfiles") + "/" + key);

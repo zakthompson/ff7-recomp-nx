@@ -237,7 +237,19 @@ void DownloadQueue::resume() {   // :93-100
     changed(false);
 }
 
+void DownloadQueue::hold_offline() {
+    std::lock_guard<std::mutex> l(m_);
+    offline_ = true;
+    paused_ = true;   // in memory only: no queue.paused, so the next start carries on
+    for (auto &e : items_) if (e->it.state == State::QUEUED) set_phase_locked(e->it, "Paused");
+}
+
 void DownloadQueue::resume_locked() {
+    if (offline_) {   // L7 fix round 1: no network until the next start; Continue, add and retry leave it held
+        log("launcher: queue: offline until the launcher starts again (a refused Play kept the network closed): "
+            "the downloads wait");
+        return;
+    }
     paused_ = false;
     std::remove(paused_file().c_str());
     for (auto &e : items_) if (e->it.state == State::QUEUED) set_phase_locked(e->it, "Waiting");

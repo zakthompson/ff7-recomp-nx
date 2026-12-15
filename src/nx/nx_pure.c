@@ -698,6 +698,29 @@ const char *nx_failsafe_action_name(nx_fs_action a)
     }
 }
 
+nx_reopen_action nx_reopen_sockets_action(int sockets_open, int exit_chosen, int exit_requested, int socket_lease_held)
+{
+    if (sockets_open) return NX_REOPEN_ALREADY_OPEN;
+    if (exit_chosen) return NX_REOPEN_SKIP_EXIT_CHOSEN;
+    if (exit_requested) return NX_REOPEN_SKIP_EXIT_REQUESTED;
+    if (socket_lease_held > 0) return NX_REOPEN_SKIP_SOCKET_LEASE;
+    return NX_REOPEN_YES;
+}
+
+const char *nx_reopen_sockets_action_name(nx_reopen_action a)
+{
+    switch (a) {
+    case NX_REOPEN_YES: return "reopened";
+    case NX_REOPEN_ALREADY_OPEN: return "still open";
+    case NX_REOPEN_SKIP_SOCKET_LEASE: return "kept closed: the socket's lease is still held";
+    case NX_REOPEN_SKIP_EXIT_REQUESTED: return "kept closed: the system asked the program to exit";
+    case NX_REOPEN_SKIP_EXIT_CHOSEN: return "kept closed: an exit is chosen";
+    default: return "?";
+    }
+}
+
+int nx_reopen_sockets_online(nx_reopen_action a) { return a == NX_REOPEN_YES || a == NX_REOPEN_ALREADY_OPEN; }
+
 const char *nx_next_name(nx_next t)
 {
     switch (t) {

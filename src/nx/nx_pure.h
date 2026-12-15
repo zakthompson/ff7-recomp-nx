@@ -247,6 +247,25 @@ nx_fs_action nx_failsafe_action(nx_fs_stage stage, int checked, unsigned still, 
 /* "proceed", "dialog-and-stay", "no-next-load-and-wait", "no-next-load-exit" ("?" for anything else). */
 const char *nx_failsafe_action_name(nx_fs_action a);
 
+/* L7 (Task 8 fix round 1): after a Play the fail-safe refused, whether the launcher opens the socket service again so
+ * the downloads carry on. sockets_open: still open (a refusal before the fail-safe closed them); exit_chosen: Quit or
+ * another exit is already chosen; exit_requested: the system asked the program to exit (HOME -> Close); socket_lease_held:
+ * 1 when the socket service's own transfer memory is among the leases still held (tmemClose gave it back to malloc,
+ * so a new buffer could land on memory bsd still maps), 0 when not, -1 when unknown (no heap override: nothing reuses
+ * the heap). Checked in that order. */
+typedef enum {
+    NX_REOPEN_YES = 0,              /* opened again: the downloads carry on */
+    NX_REOPEN_ALREADY_OPEN,         /* never closed: the downloads carry on */
+    NX_REOPEN_SKIP_SOCKET_LEASE,    /* kept closed: the downloads wait for the next start */
+    NX_REOPEN_SKIP_EXIT_REQUESTED,  /* kept closed: the process is being closed */
+    NX_REOPEN_SKIP_EXIT_CHOSEN,     /* kept closed: the launcher is ending */
+} nx_reopen_action;
+nx_reopen_action nx_reopen_sockets_action(int sockets_open, int exit_chosen, int exit_requested, int socket_lease_held);
+/* What the log line names ("reopened", "still open", "kept closed: ..."; "?" for anything else). */
+const char *nx_reopen_sockets_action_name(nx_reopen_action a);
+/* 1 when the sockets are open after the action (the downloads may run), else 0. */
+int nx_reopen_sockets_online(nx_reopen_action a);
+
 /* "none", "launcher", "play" or "hbmenu" ("?" for anything else). */
 const char *nx_next_name(nx_next t);
 

@@ -22,6 +22,8 @@ enum class Commit {
     Wait,      // the focus-settle gate said not now (it has said why); nothing was stopped: the downloads may go on
     Refused,   // the fail-safe refused (its dialog shows); Play stays disabled this start. The sockets are open again
                // (L7): the UI withdraws the shutdown request and restores the downloads (Play::resume_after_refusal)
+    RefusedOffline,   // refused as above, but the sockets stay closed (fix round 1: the socket's lease still held, or
+                      // an exit chosen or asked for): the downloads are restored and held until the next start
 };
 // The engine files are written. The gate again, at the moment Play is really chosen (Task 14 fix round 1: a HOME
 // round trip during the download confirm or the write must be judged), then request_shutdown (M4b-R5's first step)

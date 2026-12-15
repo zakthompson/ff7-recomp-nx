@@ -147,12 +147,17 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     return true;
 }
 
-DownloadQueue &resume_after_refusal(const std::function<DownloadQueue &()> &make) {   // L7
+DownloadQueue &resume_after_refusal(const std::function<DownloadQueue &()> &make, bool online) {   // L7
     withdraw_shutdown();
     DownloadQueue &q = make();
+    if (!online) q.hold_offline();
     q.restore();
-    log("launcher: Play refused by the fail-safe: the downloads carry on (%zu restored%s)", q.snapshot().size(),
-        q.paused() ? ", paused" : "");
+    if (online)
+        log("launcher: Play refused by the fail-safe: the downloads carry on (%zu restored%s)", q.snapshot().size(),
+            q.paused() ? ", paused" : "");
+    else
+        log("launcher: Play refused by the fail-safe: the network stays closed; %zu download(s) wait for the next start",
+            q.snapshot().size());
     return q;
 }
 

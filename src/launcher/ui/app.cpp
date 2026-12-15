@@ -232,10 +232,14 @@ void write_and_commit(const std::string &override_) {
                 make_queue();
                 core().queue->restore();
             }
-            // Refused: the fail-safe's dialog shows and Play stays disabled; the host has opened the sockets again, so
-            // the shutdown request is withdrawn and the downloads carry on from queue.txt (L7)
-            if (r == host::Commit::Refused)
-                Play::resume_after_refusal([]() -> DownloadQueue & { make_queue(); return *core().queue; });
+            // Refused: the fail-safe's dialog shows and Play stays disabled; the shutdown request is withdrawn and the
+            // downloads come back from queue.txt (L7): they carry on when the host opened the sockets again, else they
+            // wait for the next start (RefusedOffline, fix round 1), and a toast says so
+            if (r == host::Commit::Refused || r == host::Commit::RefusedOffline) {
+                const bool online = r == host::Commit::Refused;
+                Play::resume_after_refusal([]() -> DownloadQueue & { make_queue(); return *core().queue; }, online);
+                if (!online) toast("Downloads are paused until the launcher starts again.");
+            }
         });
     });
 }

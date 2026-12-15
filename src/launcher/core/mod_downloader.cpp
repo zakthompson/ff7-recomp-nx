@@ -237,6 +237,8 @@ std::string sole_child(const std::string &dir) {
     return names.size() == 1 && is_dir(dir + "/" + names[0]) ? dir + "/" + names[0] : dir;
 }
 
+constexpr const char *JOURNAL_IN = "in";   // downloads/<name>.placing once the new copy is in (L2 fix round 1)
+
 // L3: one placement per name, whoever places it (the queue's worker, install_local on another thread). A claim is a key
 // in g_in_flight: "unpack:<base>" for place's downloads/<base>.unpack, "swap:<name>" for swap_in's journal and <name>.old,
 // lower-cased (FAT matches names in any case). A second placement of a claimed name waits for the first, so it never
@@ -427,9 +429,16 @@ long long ModDownloader::sweep(const std::vector<std::string> &queued_ids) {   /
     for (const std::string &id : queued_ids) keep.push_back(safe(id) + ".part");
     long long freed = 0;
     for (const std::string &n : list_dir(downloads_)) {
-        const bool stale = ends(n, ".unpack") ||
-                           (ends(n, ".part") && std::find(keep.begin(), keep.end(), n) == keep.end());
+        const bool unpack = ends(n, ".unpack");
+        const bool stale = unpack || (ends(n, ".part") && std::find(keep.begin(), keep.end(), n) == keep.end());
         if (!stale) continue;
+        // L3 fix round 1: an unpack folder whose placement runs (install_local beside a restore) is not a leftover
+        std::optional<NameClaim> claim;
+        if (unpack) claim.emplace("unpack", n.substr(0, n.size() - 7));
+        if (claim && !claim->held()) {
+            log("launcher: queue: %s is being unpacked: left alone", n.c_str());
+            continue;
+        }
         const std::string f = downloads_ + "/" + n;
         freed += (long long)tree_bytes(f);
         remove_tree(f);
@@ -568,8 +577,11 @@ std::string ModDownloader::reserve_old(const std::string &base) {
 bool ModDownloader::settle(const Paths &p, const std::string &name) {
     const std::string journal = p.downloads() + "/" + name + ".placing";
     const std::string dst = p.mods() + "/" + name, old = dst + ".old";
+    // L2 fix round 1: "in" (written once the new copy went in) means .old only waits to be deleted, even with <name>
+    // gone since (the player removed it): it never comes back. An empty journal is a stop between the renames.
+    const bool new_was_in = read_file(journal) == JOURNAL_IN;
     if (exists(old)) {
-        if (exists(dst)) {
+        if (exists(dst) || new_was_in) {
             if (!remove_tree(old)) {
                 log("launcher: mods: cannot delete %s.old yet: kept for the next start", name.c_str());
                 return false;
@@ -610,6 +622,10 @@ std::string ModDownloader::swap_in(const std::string &src, const std::string &ds
         std::remove(journal.c_str());
         throw DlError(move_failed);
     }
+    // L2 fix round 1: the journal says the new copy is in, for a settle after a failed .old delete (if this write
+    // fails, uninstall still clears the .old and the journal: a remove never brings the old copy back)
+    if (!write_atomic(journal, JOURNAL_IN, nullptr))
+        log("launcher: mods: %s: cannot mark the placement journal (the new copy is in)", name.c_str());
     crash_point(2);
     // L2: the new copy is in; a .old that cannot be deleted now keeps its journal, for recover_old (or the next placement
     // of this name) to finish
