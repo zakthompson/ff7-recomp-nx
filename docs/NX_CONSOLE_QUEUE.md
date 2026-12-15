@@ -35,11 +35,11 @@ on **Original** played no music, because its FFNxConfig points FFNx at `music/vg
 have. Fix: `patches/ffnx/nx-0017` (a track missing there plays the game's own `data/music_ogg` copy; NX_NOTES "Music
 under a music mod's other option").
 
-- **Build:** the kit `build/kit/kit-switch2-0.0.0-g<the nx-0017 commit>.zip`, built by `bash tools/nx/build_kit.sh --release`
-  from the clean tree at the commit "ffnx: a missing external music track falls back to the game's data/music_ogg
-  (nx-0017)". The NRO is from `builder/ff7nx_build.py --kit <that kit> --ff7 "$FF7_INSTALL" --llvm <store>/llvm/23.1.5`
-  into `build/q-m4b-4-r5` (the same `--out` as Q-REL-2, so this card replaces Q-REL-2's NRO: run Q-REL-2's steps on it too
-  if Q-REL-2 has not been run yet). Home shows that kit's version.
+- **Build:** the kit `build/kit/kit-switch2-0.0.0-geda4512.zip`, built by `bash tools/nx/build_kit.sh --release`
+  from the clean tree at `eda4512` ("ffnx: a missing external music track falls back to the game's data/music_ogg
+  (nx-0017)"). The NRO is from `builder/ff7nx_build.py --kit <that kit> --ff7 "$FF7_INSTALL" --llvm <store>/llvm/23.1.5`
+  into `build/q-m4b-4-r5` (.text sha256 `be2182d45e26c241…`, NRO 156463509 bytes; the same `--out` as Q-REL-2, whose
+  NRO it replaces). Home shows `0.0.0-geda4512`.
 - **Card (Claude, before Zak; FTP up):** keep the card as it is; move any `logs/crash.txt` aside; note the sizes of
   `logs/nx.log` and `game/FFNx.log` so only this run's lines are read; push with
   `ff7nx_build.py --push-only --out <store>/build/q-m4b-4-r5 --ftp "$FF7NX_CONSOLE"`.
@@ -64,7 +64,13 @@ under a music mod's other option").
 
 ### Q-REL-2: the release link on the console
 
-Status: open (queued 2026-12-15). One session on the release build: the clang-compiled, ld.lld-linked NRO the player's
+Status: **passed** (run 2026-12-15). Clean starts and exits (HOME then Close is the expected unclean one), no romfs-missing
+lines, 120 Hz requested and withdrawn. U5's "One moment…" could not be produced on Switch 2 (the menu sounds load before
+a press), so U5 stays covered by its host tests. One crash (data abort 2168-0002) came from a mod installed without the
+mod it depends on: not a port bug. No music under Arranged Soundtrack on Original led to Q-REL-3. Its NRO in
+`build/q-m4b-4-r5` has since been replaced by Q-REL-3's build; the values below are the build that was run.
+
+Queued 2026-12-15. One session on the release build: the clang-compiled, ld.lld-linked NRO the player's
 builder makes (kit format 2, LLVM 23.1.5), with Tasks 8-10's fixes in it. It does not block the remaining release
 work. A failure is debugged before the release (Task 17), and the release waits for it.
 
