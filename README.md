@@ -154,8 +154,8 @@ ff7nx-builder --self-test
 - `--push-only`: send an `--out` folder that a finished build staged, without building (to retry a failed push). It
   refuses a folder that was never fully staged, and then sends nothing.
 - `--self-test`: checks that this PC can build, with no FF7 folder needed: the lifter's Python packages, clang
-  compiling a sample, ld.lld linking it, the NRO writer and the kit. It prints PASS or FAIL for each of its five
-  checks and writes only to a temporary folder.
+  compiling a sample, ld.lld linking it, the NRO writer, the kit, and the builder running a lift script itself. It
+  prints PASS or FAIL for each of its six checks and writes only to a temporary folder.
 - `--version`: the builder's version.
 
 Exit codes: 0 done; 1 a build step failed (or a self-test check did); 2 the FF7 folder was refused; 3 the kit or the

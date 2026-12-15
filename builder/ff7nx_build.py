@@ -28,9 +28,9 @@ build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy -
 ignored with it (one log line names them), so a failed build command can be re-run with --push-only added. An --out that was never fully staged (no
 .staged marker: a stage that was interrupted, or never ran) is refused with exit 1, and nothing is sent.
 Every step logs `[builder] <step>: ...` here and in <out>/builder.log.
---self-test checks this machine can build (the lift's packages, clang and ld.lld on a sample, the NRO writer, the kit)
-and prints PASS or FAIL for each (exit 0: all passed; 1: one failed). It needs no FF7 folder and writes only to a
-temporary folder.
+--self-test checks this machine can build (the lift's packages, clang and ld.lld on a sample, the NRO writer, the kit,
+and the lift's Python, --run-script when frozen, on a script in a non-ASCII folder) and prints PASS or FAIL for each
+(exit 0: all passed; 1: one failed). It needs no FF7 folder and writes only to a temporary folder.
 `--run-script SCRIPT ARGS...` (not in --help) runs a kit lift script as `python SCRIPT ARGS...` would: the frozen
 app is the lift's Python (ff7nx/frozen.py).
 Exit codes: 0 done; 1 a build step failed; 2 the FF7 folder was refused; 3 the kit or the toolchain was refused;

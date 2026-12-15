@@ -165,11 +165,12 @@ def self_test_app(tmp_path, monkeypatch):
     return app
 
 
-CHECKS = ["import capstone, pefile", "clang compiles", "ld.lld -r", "write_nro", "the kit opens"]
+CHECKS = ["import capstone, pefile", "clang compiles", "ld.lld -r", "write_nro", "the kit opens",
+          "the lift's Python runs a script"]
 
 
 def checks(out):
-    return [line for line in out.splitlines() if line.startswith("[builder] self-test: ") and "/5 " in line]
+    return [line for line in out.splitlines() if line.startswith("[builder] self-test: ") and "/6 " in line]
 
 
 def test_self_test_reports_each_check(tmp_path, monkeypatch, capsys):
@@ -177,10 +178,10 @@ def test_self_test_reports_each_check(tmp_path, monkeypatch, capsys):
     assert ff7nx_build.main(["--self-test"], env={}) == 0
     out = capsys.readouterr().out
     got = checks(out)
-    assert len(got) == 5, out
+    assert len(got) == 6, out
     for i, (line, what) in enumerate(zip(got, CHECKS), 1):
-        assert line.startswith(f"[builder] self-test: {i}/5 {what}") and ": PASS" in line, line
-    assert "[builder] self-test: all 5 checks passed" in out
+        assert line.startswith(f"[builder] self-test: {i}/6 {what}") and ": PASS" in line, line
+    assert "[builder] self-test: all 6 checks passed" in out
     calls = [json.loads(x) for x in open(app / "llvm" / "fakecc.log")]
     cc = next(c for c in calls if c[0] == "clang" and "-c" in c)
     assert "--target=aarch64-none-elf" in cc and "-g" not in cc   # the kit's compile.args, as the build uses them
@@ -192,15 +193,78 @@ def test_self_test_reports_each_check(tmp_path, monkeypatch, capsys):
     assert ff7nx_build.main(["--self-test"], env={}) == 1
     out = capsys.readouterr().out
     got = checks(out)
-    assert [("FAIL" in g) for g in got] == [False, False, True, False, False], got
-    assert "[builder] self-test: 1 of 5 checks failed" in out
+    assert [("FAIL" in g) for g in got] == [False, False, True, False, False, False], got
+    assert "[builder] self-test: 1 of 6 checks failed" in out
 
+
+
+# ---- check 6: the lift's Python (the frozen app's --run-script) runs a script ----
+
+def test_self_test_lift_python_through_run_script(tmp_path, monkeypatch, capsys):
+    """The frozen lift's command form, [exe, --run-script], here the source builder's: the script imports capstone
+    and pefile from a folder with a non-ASCII name and prints a non-ASCII line and its path, read back whole."""
+    self_test_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(frozen, "lift_python_cmd",
+                        lambda: [sys.executable, os.path.join(ROOT, "builder", "ff7nx_build.py"), "--run-script"])
+    assert ff7nx_build.main(["--self-test"], env={}) == 0
+    got = checks(capsys.readouterr().out)
+    assert got[5].startswith("[builder] self-test: 6/6 the lift's Python runs a script"), got[5]
+    assert ": PASS (" in got[5] and "ff7nx_build.py --run-script: capstone " in got[5], got[5]
+
+
+@pytest.mark.parametrize("child, why", [
+    ("import sys; print('ModuleNotFoundError: capstone'); sys.exit(3)",
+     ["on the script failed (exit 3)", "ModuleNotFoundError: capstone"]),
+    ("print('ff7nx self-test ?? ?? ?')", ["the script printed ", "(not UTF-8?)"]),
+])
+def test_self_test_lift_python_fails_alone(child, why, tmp_path, monkeypatch, capsys):
+    """A lift Python that cannot import the packages, or prints the line damaged: check 6 FAILs and says why; the
+    other five still PASS; exit 1."""
+    self_test_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(frozen, "lift_python_cmd", lambda: [sys.executable, "-c", child])
+    assert ff7nx_build.main(["--self-test"], env={}) == 1
+    out = capsys.readouterr().out
+    got = checks(out)
+    assert [("FAIL" in g) for g in got] == [False] * 5 + [True], got
+    assert all(w in out for w in why), out
+    assert "[builder] self-test: 1 of 6 checks failed" in out
+
+
+@pytest.mark.parametrize("is_frozen", [False, True])
+def test_self_test_lift_python_utf8_mode(is_frozen, tmp_path, monkeypatch):
+    """A source run's child gets PYTHONUTF8=1 (to match the app); the frozen app's child gets no PYTHONUTF8, so only
+    the EXE's UTF-8 mode is checked. Neither gets the caller's PYTHONIOENCODING. Bytecode is off, as in the lift."""
+    import subprocess
+
+    from ff7nx import selftest
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    monkeypatch.setenv("PYTHONIOENCODING", "latin-1")
+    if is_frozen:
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+    else:
+        monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(frozen, "lift_python_cmd", lambda: ["app", "--run-script"])
+    seen = {}
+
+    def fake_run(cmd, env, **kw):
+        seen.update(cmd=cmd, env=env)
+        out = f"{cmd[-1]}\r\npath {cmd[-2]}\r\ncapstone 5, pefile 2023\r\n".encode("utf-8")
+        return subprocess.CompletedProcess(cmd, 0, out)
+
+    monkeypatch.setattr(selftest.subprocess, "run", fake_run)
+    assert selftest._lift_python(str(tmp_path)) == "app --run-script: capstone 5, pefile 2023"
+    assert seen["cmd"][:2] == ["app", "--run-script"] and seen["cmd"][-1] == selftest.LIFT_TEXT
+    assert os.path.dirname(seen["cmd"][-2]) == os.path.join(str(tmp_path), selftest.LIFT_DIR)
+    env = seen["env"]
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert "PYTHONIOENCODING" not in env
+    assert env.get("PYTHONUTF8") == (None if is_frozen else "1")
 
 def test_self_test_without_kit_or_llvm(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(frozen, "app_dir", lambda: str(tmp_path / "empty"))
     assert ff7nx_build.main(["--self-test"], env={}) == 1
     got = checks(capsys.readouterr().out)
-    assert "PASS" in got[0] and "PASS" in got[3]    # the bundled packages and write_nro need neither
+    assert all("PASS" in got[i] for i in (0, 3, 5)), got   # the packages, write_nro and the lift's Python need neither
     assert all("FAIL" in got[i] for i in (1, 2, 4)), got
 
 
@@ -334,7 +398,7 @@ def test_frozen_push_only_hint_names_the_app(as_frozen, tmp_path, capsys):
 # ---- fix round 1: a self-test that always reports, UTF-8 mode, freeze_support, the package's missing kit ----
 
 def test_self_test_survives_an_unexpected_error(tmp_path, monkeypatch, capsys):
-    """capstone imports but Cs() raises its own error (not an ImportError): check 1 FAILs, the other four still
+    """capstone imports but Cs() raises its own error (not an ImportError): check 1 FAILs, the other five still
     report, and the exit is 1."""
     capstone = pytest.importorskip("capstone")
 
@@ -349,15 +413,15 @@ def test_self_test_survives_an_unexpected_error(tmp_path, monkeypatch, capsys):
     assert ff7nx_build.main(["--self-test"], env={}) == 1
     out = capsys.readouterr().out
     got = checks(out)
-    assert len(got) == 5, out
-    assert "1/5 import capstone, pefile: FAIL: CsError: ERROR: Unsupported architecture" in got[0], got[0]
+    assert len(got) == 6, out
+    assert "1/6 import capstone, pefile: FAIL: CsError: ERROR: Unsupported architecture" in got[0], got[0]
     assert all(": PASS" in g for g in got[1:]), got
-    assert "[builder] self-test: 1 of 5 checks failed" in out
+    assert "[builder] self-test: 1 of 6 checks failed" in out
 
 
 def test_self_test_survives_a_cleanup_error(tmp_path, monkeypatch, capsys):
     """Windows: Defender holds selftest.o while the temporary folder is removed (PermissionError, WinError 32). The
-    five lines and the summary are printed all the same; the leftover folder is named; a check failing (here: no
+    six lines and the summary are printed all the same; the leftover folder is named; a check failing (here: no
     LLVM) still gives exit 1, and a cleanup error alone does not fail the checks."""
     monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "temp"))
     (tmp_path / "temp").mkdir()
@@ -373,13 +437,13 @@ def test_self_test_survives_a_cleanup_error(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(os, "unlink", held)
     assert ff7nx_build.main(["--self-test"], env={}) == 0
     out = capsys.readouterr().out
-    assert len(checks(out)) == 5 and all(": PASS" in g for g in checks(out)), out
-    assert "[builder] self-test: all 5 checks passed" in out
+    assert len(checks(out)) == 6 and all(": PASS" in g for g in checks(out)), out
+    assert "[builder] self-test: all 6 checks passed" in out
     assert "could not be removed" in out and str(tmp_path / "temp") in out, out
-    fake_ld(app / "llvm" / "bin" / "ld.lld", 1)   # and with a failing check too (the -r): exit 1, five lines
+    fake_ld(app / "llvm" / "bin" / "ld.lld", 1)   # and with a failing check too (the -r): exit 1, six lines
     assert ff7nx_build.main(["--self-test"], env={}) == 1
     out = capsys.readouterr().out
-    assert len(checks(out)) == 5 and "could not be removed" in out, out
+    assert len(checks(out)) == 6 and "could not be removed" in out, out
 
 
 def test_self_test_lines_printed_as_checks_finish(tmp_path, monkeypatch):
@@ -395,7 +459,7 @@ def test_self_test_lines_printed_as_checks_finish(tmp_path, monkeypatch):
     monkeypatch.setattr(selftest, "write_nro", stop)
     with pytest.raises(KeyboardInterrupt):
         selftest.run({}, log=lines.append)
-    assert [x.split(":")[1].strip()[:3] for x in lines] == ["1/5", "2/5", "3/5"], lines
+    assert [x.split(":")[1].strip()[:3] for x in lines] == ["1/6", "2/6", "3/6"], lines
 
 
 def _spec_call(name):
