@@ -40,6 +40,7 @@ namespace {
 Core *g_core = nullptr;
 void (*g_queue_listener)() = nullptr;
 bool g_exited = false;      // on_exit ran
+unsigned g_play_wait_seq = 0;   // the sounds' wait's number (play_after_sounds): a dropped wait's poll stops
 brls::View *g_sidebar = nullptr;   // the TabFrame's sidebar (lives as long as the activity)
 
 Busy *g_busy = nullptr;            // busy(): made by start()
@@ -170,20 +171,37 @@ public:
     }
 };
 
-// Play again once the menu sounds' load has ended (polled every 100 ms on the main loop, so the UI stays live: Quit to
-// hbmenu, + and the system's exit request end it, since nothing runs after the exit event). U5: Home's Play row says
-// "One moment…" meanwhile (busy().play_row()); no other load starts while it waits (Busy::sfx_load_may_start).
-void play_after_sounds(const std::string &override_) {
-    brls::delay(100, [override_]() {
-        if (g_exited) return;
-        if (busy().sfx_loading) {
-            play_after_sounds(override_);
+// Play again once the menu sounds' load has ended (polled every 100 ms on the main loop, so the UI stays live). U5:
+// Home's Play row says "One moment…" meanwhile (show_play_row); no other load starts while it waits
+// (Busy::sfx_load_may_start). Review Minors 1-2 (Busy::sounds_wait_step): the wait is dropped, its mark and play_waits
+// cleared, once an exit is chosen or requested (Quit or + may come in the very frame this poll runs:
+// host::exit_chosen), once Home is left (HomePage's destructor drops it too), or when the load ends with a dialog,
+// keyboard, Dropdown or page on top of the tabs. seq: the wait this poll belongs to (a dropped wait's poll stops
+// without touching a later one).
+void play_after_sounds(const std::string &override_, unsigned seq) {
+    brls::delay(100, [override_, seq]() {
+        if (g_exited || seq != g_play_wait_seq) return;
+        const bool exit_chosen = host::exit_chosen();
+        const bool home = home_shown();
+        const bool nothing_on_top = brls::Application::getActivitiesStack().size() == 1;   // the tabs only
+        switch (busy().sounds_wait_step(exit_chosen, home, nothing_on_top)) {
+        case Busy::SoundsWaitStep::KeepWaiting:
+            play_after_sounds(override_, seq);
+            return;
+        case Busy::SoundsWaitStep::Drop:
+            if (busy().play_waits)
+                log("nx: launcher: Play's wait for the menu sounds dropped: %s",
+                    exit_chosen ? "an exit was chosen" : !home ? "Home was left" : "something is open on top of Home");
+            busy().play_waits = false;
+            show_play_row();
+            return;
+        case Busy::SoundsWaitStep::Play:
+            busy().play_waits = false;
+            show_play_row();
+            log("nx: launcher: the menu sounds' load has ended: Play goes on");
+            play(override_);
             return;
         }
-        busy().play_waits = false;
-        show_play_row();
-        log("nx: launcher: the menu sounds' load has ended: Play goes on");
-        play(override_);
     });
 }
 
@@ -368,7 +386,7 @@ void play(const std::string &quickboot_override) {
         log("nx: launcher: Play waits for the menu sounds' load");
         busy().play_waits = true;
         show_play_row();
-        play_after_sounds(quickboot_override);
+        play_after_sounds(quickboot_override, ++g_play_wait_seq);
         return;
     case Busy::PlayNow::Go:
         break;

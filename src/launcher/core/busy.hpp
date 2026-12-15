@@ -60,8 +60,21 @@ struct Busy {
         if (sfx_loading) return PlayNow::WaitForSounds;
         return PlayNow::Go;
     }
-    // The Play row's mark for the wait: PLAY_WAITS_ROW while a Play waits, else ""
-    const char *play_row() const { return play_waits ? PLAY_WAITS_ROW : ""; }
+    // The Play row's one mark (review Minor 3): PLAY_WAITS_ROW while a Play waits for the sounds or the host's
+    // focus-settle gate waits (gate_waiting), else "". Both set and clear it through this, so neither clears it
+    // while the other still waits.
+    const char *play_row(bool gate_waiting) const { return play_waits || gate_waiting ? PLAY_WAITS_ROW : ""; }
+    // Review Minors 1-2: each poll of the sounds' wait (app.cpp play_after_sounds). Drop (the wait ends quietly, its
+    // mark cleared): nothing waits any more, an exit is chosen or requested (exit_chosen: Quit, +, HOME -> Close; the
+    // poll may run in the very frame Quit was pressed), or Home is no longer shown (home_shown: another tab is). While
+    // the load runs: KeepWaiting. Once it has ended: Play only with nothing on top of Home (nothing_on_top: no dialog,
+    // keyboard, Dropdown or pushed page), else Drop.
+    enum class SoundsWaitStep { KeepWaiting, Play, Drop };
+    SoundsWaitStep sounds_wait_step(bool exit_chosen, bool home_shown, bool nothing_on_top) const {
+        if (!play_waits || exit_chosen || !home_shown) return SoundsWaitStep::Drop;
+        if (sfx_loading) return SoundsWaitStep::KeepWaiting;
+        return nothing_on_top ? SoundsWaitStep::Play : SoundsWaitStep::Drop;
+    }
 
     // The Mod Trimmer's dry run (run_trim with run = false) only reads the mod, as the readers do: it overlaps them (the
     // options dialog's own save starts a conflict check just before it) and waits only for another trim.

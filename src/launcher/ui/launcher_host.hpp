@@ -31,13 +31,19 @@ enum class Commit {
 Commit play_commit();
 // Quit to hbmenu: the main loop ends and the launcher returns NX_NEXT_NONE.
 void quit();
+// An exit is chosen (Play or Quit to hbmenu) or the system has asked the program to exit (HOME -> Close): the main loop
+// is ending, so nothing new may start (review Minor 1: Play's sounds' wait). Read only.
+bool exit_chosen();
+// The focus-settle gate told a Play click to wait and would not let it through yet: Home's Play row shows the one mark
+// (ui::show_play_row) while it or the sounds' wait waits (review Minor 3). Read only.
+bool play_gate_waiting();
 // menu_sounds changed in Settings
 void set_menu_sounds(bool on);
 // The menu sounds' set (Sfx::Bank), or null where there are none (the desktop host). The host owns it and its player and
 // frees them after borealis' exit (M4b-R5 as amended at Task 14); the UI loads it, on borealis' pool (app.cpp's
 // follow_menu_sounds, Task 16: after the start-up's file steps, and again when profile.xml changes).
 Sfx::Bank *menu_sounds_bank();
-// The row the Play gate marks "one moment" while it waits (null: the page that held it has gone)
+// Home's Play row, marked "One moment…" through ui::show_play_row while the gate waits (null: Home has gone)
 void set_play_row(brls::DetailCell *row);
 // Every launcher text entry (M4b-R32): the in-app keyboard (ff7l::open_text_keyboard), or the system keyboard only with
 // FF7NX_L_KBD=system. on_ok gets the text; a cancel calls nothing.

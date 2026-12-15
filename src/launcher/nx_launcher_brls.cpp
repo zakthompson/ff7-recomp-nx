@@ -364,9 +364,8 @@ u64 last_focus_event_tick() { return g_la_return_tick > g_focus_change_tick ? g_
 // Fix B's Play gate (round 7): Play's click asks nx_play_settle (nx_pure.c). WAIT refuses the click with a toast and
 // marks the Play row until the gate would let it through (poll_play_gate, from the main loop); REFUSE is a library
 // applet still open. Each click logs the focus timeline and the gate's answer, before finish() and so before exit().
-brls::DetailCell* g_play_row = nullptr;   // Home's Play row while Home is shown (host::set_play_row)
-bool g_play_waiting = false;              // a click was told to wait: the row shows it until the gate would go
-u64 g_gate_first_wait = 0;                // the first refused click's tick since the last go (0: none)
+bool g_play_waiting = false;   // a click was told to wait: the Play row shows it (show_play_row) until the gate goes
+u64 g_gate_first_wait = 0;     // the first refused click's tick since the last go (0: none)
 
 void log_focus_timeline(u64 now)
 {
@@ -409,6 +408,7 @@ bool play_gate_go()
             nx_logf("nx: launcher: Play gate (settle %u ms): go", g_ab.settle_ms);
         g_gate_first_wait = 0;
         g_play_waiting = false;
+        ff7l::ui::show_play_row();
         return true;
     }
     if (s == NX_SETTLE_REFUSE) {
@@ -423,8 +423,8 @@ bool play_gate_go()
     if (focus != AppletFocusState_InFocus) std::snprintf(note, sizeof note, "One moment: Play is ready once back in focus");
     else std::snprintf(note, sizeof note, "One moment: Play is ready in %u.%u s", left / 1000, (left % 1000) / 100);
     brls::Application::notify(note);
-    if (g_play_row) g_play_row->setDetailText("one moment");
     g_play_waiting = true;
+    ff7l::ui::show_play_row();   // "One moment…", the sounds' wait's mark too (review Minor 3)
     return false;
 }
 
@@ -433,7 +433,7 @@ void poll_play_gate()
 {
     if (!g_play_waiting || play_settle_now(nullptr) != NX_SETTLE_GO) return;
     g_play_waiting = false;
-    if (g_play_row) g_play_row->setDetailText("");
+    ff7l::ui::show_play_row();   // cleared, unless Play still waits for the menu sounds (review Minor 3)
 }
 
 // Fix A (round 9, M4b-R32): every launcher text entry's default, the in-app keyboard (ui/nx_text_keyboard.hpp): no
@@ -765,6 +765,16 @@ void quit()
     choose(NX_NEXT_NONE);
 }
 
+bool exit_chosen()
+{
+    return g_chosen || g_exit_requested.load();
+}
+
+bool play_gate_waiting()
+{
+    return g_play_waiting;
+}
+
 void set_menu_sounds(bool on)
 {
     if (g_audio) g_audio->set_enabled(on);
@@ -777,8 +787,7 @@ Sfx::Bank* menu_sounds_bank()
 
 void set_play_row(brls::DetailCell* row)
 {
-    g_play_row = row;
-    if (!row) g_play_waiting = false;
+    if (!row) g_play_waiting = false;   // the row is ui::show_play_row's (home_tab.cpp); Home gone: nothing to mark
 }
 
 // Every launcher text entry (M4b-R32): the in-app keyboard; the system keyboard (a library applet) only past

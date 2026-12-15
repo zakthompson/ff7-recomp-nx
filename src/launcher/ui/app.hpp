@@ -131,9 +131,12 @@ void on_exit();
 // Play (Home's Play and Continue): the missing-file refusal, the host's gate, the download confirm, the engine files
 // (Play::write_engine_files) on the pool, then the host's commit. quickboot_override "" = the Start setting.
 void play(const std::string &quickboot_override);
-// Home's Play row shows busy().play_row() (U5: "One moment…" while a Play waits for the menu sounds' load); nothing when
-// Home is not shown (home_tab.cpp; Home shows it when it is made)
+// Home's Play row shows its one mark, busy().play_row(host::play_gate_waiting()) (U5 and review Minor 3: "One moment…"
+// while a Play waits for the menu sounds' load or the host's focus-settle gate); nothing when Home is not shown
+// (home_tab.cpp; Home shows it when it is made). The host calls it too, when its gate starts or stops waiting.
 void show_play_row();
+// Home is the tab shown (its page exists: TabFrame frees the tab it leaves)
+bool home_shown();
 // launcher.json written now (M4b-R20); a failure is shown
 void save_settings();
 // The library's game language (the mods' language-specific files), from the settings, as Play::write_engine_files sets

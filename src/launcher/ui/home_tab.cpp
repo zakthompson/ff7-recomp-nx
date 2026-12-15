@@ -78,6 +78,12 @@ public:
         g_queue_label = nullptr;
         g_play_cell = nullptr;
         host::set_play_row(nullptr);
+        // review Minor 2: leaving Home drops a Play that waits for the menu sounds (its poll sees it and stops); flags
+        // only, as borealis' exit frees the page too
+        if (started() && busy().play_waits) {
+            busy().play_waits = false;
+            log("nx: launcher: Play's wait for the menu sounds dropped: Home was left");
+        }
     }
 };
 }  // namespace
@@ -85,8 +91,10 @@ public:
 brls::View *home_tab() { return new HomePage(); }
 
 void show_play_row() {
-    if (g_play_cell) g_play_cell->setDetailText(busy().play_row());
+    if (g_play_cell) g_play_cell->setDetailText(busy().play_row(host::play_gate_waiting()));
 }
+
+bool home_shown() { return g_play_cell != nullptr; }
 
 // FF7L_SMOKE: what Home reads (the settings' start option, the queue's line)
 std::string home_refresh() {

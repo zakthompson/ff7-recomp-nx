@@ -22,6 +22,7 @@
 
 namespace {
 bool g_played = false;
+bool g_quit = false;   // Quit to hbmenu chosen (host::exit_chosen)
 }
 
 namespace ff7l::host {
@@ -32,7 +33,12 @@ Commit play_commit() {
     brls::Application::quit();
     return Commit::Playing;
 }
-void quit() { brls::Application::quit(); }
+void quit() {
+    g_quit = true;
+    brls::Application::quit();
+}
+bool exit_chosen() { return g_quit || g_played; }
+bool play_gate_waiting() { return false; }   // no gate on the desktop
 void set_menu_sounds(bool) {}   // no menu sounds on the desktop
 Sfx::Bank *menu_sounds_bank() { return nullptr; }
 void set_play_row(brls::DetailCell *) {}

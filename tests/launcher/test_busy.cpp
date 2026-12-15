@@ -109,16 +109,16 @@ TEST(test_play_waits_for_menu_sounds_with_row) {
     CHECK(b.play_now() == Busy::PlayNow::WaitForSounds);
     CHECK(b.play_wait_reason() == nullptr);   // never a refusal
     CHECK_EQ(std::string(PLAY_WAITS_ROW), std::string("One moment\xE2\x80\xA6"));
-    CHECK_EQ(std::string(b.play_row()), std::string());   // nothing waits yet
+    CHECK_EQ(std::string(b.play_row(false)), std::string());   // nothing waits yet
     b.play_waits = true;   // app.cpp play: the wait starts
-    CHECK_EQ(std::string(b.play_row()), std::string("One moment\xE2\x80\xA6"));
+    CHECK_EQ(std::string(b.play_row(false)), std::string("One moment\xE2\x80\xA6"));
     // the load ends; a profile change meanwhile asked for another: it waits for Play (Play's write then holds it)
     b.sfx_loading = false;
     b.reading_mods = 0;
     CHECK(!b.sfx_load_may_start());
     CHECK(b.play_now() == Busy::PlayNow::Go);   // the poll sees the load ended: Play goes on
     b.play_waits = false;
-    CHECK_EQ(std::string(b.play_row()), std::string());
+    CHECK_EQ(std::string(b.play_row(false)), std::string());
     CHECK(b.sfx_load_may_start());
     // a refusal wins over the wait
     b.sfx_loading = true;
@@ -127,4 +127,34 @@ TEST(test_play_waits_for_menu_sounds_with_row) {
     b.cache_clear = false;
     b.saves = true;
     CHECK(b.play_now() == Busy::PlayNow::Refused);
+}
+
+// Task 9 review Minors 1-3: the sounds' wait never outlives what the player did meanwhile. Each poll (app.cpp
+// play_after_sounds) asks sounds_wait_step: an exit chosen or requested (Quit, +, HOME -> Close) or Home left drops it
+// at once, even mid-load; when the load ends, Play goes on only with nothing on top of Home (a dialog, a keyboard, a
+// pushed page or a Dropdown), else it is dropped quietly. The row's one mark ("One moment…") shows while either the
+// sounds' wait or the host's focus-settle gate waits, so neither clears it while the other still waits.
+TEST(test_play_sound_wait_yields_to_quit_and_leaving_home) {
+    using Step = Busy::SoundsWaitStep;
+    Busy b;
+    CHECK(b.sounds_wait_step(false, true, true) == Step::Drop);   // nothing waits (dropped by an earlier step)
+    b.play_waits = true;
+    b.sfx_loading = true;
+    CHECK(b.sounds_wait_step(false, true, true) == Step::KeepWaiting);
+    CHECK(b.sounds_wait_step(false, true, false) == Step::KeepWaiting);   // a dialog during the load: judged at its end
+    CHECK(b.sounds_wait_step(true, true, true) == Step::Drop);           // Quit chosen in the same frame
+    CHECK(b.sounds_wait_step(false, false, true) == Step::Drop);         // Mods or Settings shown instead of Home
+    b.sfx_loading = false;
+    CHECK(b.sounds_wait_step(false, true, true) == Step::Play);
+    CHECK(b.sounds_wait_step(false, true, false) == Step::Drop);         // a dialog or keyboard open at the load's end
+    CHECK(b.sounds_wait_step(true, true, true) == Step::Drop);
+    CHECK(b.sounds_wait_step(false, false, true) == Step::Drop);
+    // the mark: either wait shows it, the same text; it goes only when neither waits
+    b.play_waits = false;
+    CHECK_EQ(std::string(b.play_row(true)), std::string(PLAY_WAITS_ROW));   // the gate alone
+    b.play_waits = true;
+    CHECK_EQ(std::string(b.play_row(false)), std::string(PLAY_WAITS_ROW));  // the gate settled: the sounds still wait
+    CHECK_EQ(std::string(b.play_row(true)), std::string(PLAY_WAITS_ROW));
+    b.play_waits = false;
+    CHECK_EQ(std::string(b.play_row(false)), std::string());
 }
