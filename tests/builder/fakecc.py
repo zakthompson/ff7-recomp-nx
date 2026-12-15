@@ -6,9 +6,10 @@ reads ($FAKECC_VERSION; ld.lld prints GNU ld's line when $FAKECC_LD_FLAVOUR is g
 clang -c writes a minimal ELF64 AArch64 relocatable (fake_object: a header and no sections, so no symbols) followed
 by the source's bytes, and exits 1 when the source holds `#error` (30 lines of noise first, so the builder's 20-line
 tail is visible).
-ld.lld reads its @response file as LLVM's GNU (POSIX) tokenizer does (gnu_tokenize: what --rsp-quoting=posix picks
-on every host), logs the objects it read as ["ld.lld.rsp", objects...], exits 1 if one is missing, writes the -Map=
-file (the objects, one per line) and copies $FAKECC_ELF (default tests/builder/data/nro/tiny.elf) to -o.
+ld.lld -r copies its one input object to -o. Otherwise ld.lld reads its @response file as LLVM's GNU (POSIX)
+tokenizer does (gnu_tokenize: what --rsp-quoting=posix picks on every host), logs the objects it read as
+["ld.lld.rsp", objects...], exits 1 if one is missing, writes the -Map= file (the objects, one per line) and copies
+$FAKECC_ELF (default tests/builder/data/nro/tiny.elf) to -o.
 """
 import json
 import os
@@ -86,6 +87,10 @@ def ld(args, log):
             print(f"LLD {v} (fake) (compatible with GNU linkers)")
         return 0
     out = args[args.index("-o") + 1]
+    if "-r" in args:   # a relocatable link (the self-test's): the one input object copied to -o
+        (obj,) = [a for i, a in enumerate(args) if a not in ("-r", "-o") and args[i - 1] != "-o"]
+        shutil.copyfile(obj, out)
+        return 0
     rsp = next(a[1:] for a in args if a.startswith("@"))
     with open(rsp, encoding="utf-8") as f:
         objs = gnu_tokenize(f.read())

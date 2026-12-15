@@ -1,0 +1,82 @@
+"""The builder as a frozen app (PyInstaller, builder/ff7nx-builder.spec; onedir): what differs from a source run.
+
+A player's package is one folder: the ff7nx-builder executable (and PyInstaller's _internal/), llvm/ (the bundled
+LLVM) and kit/ (the engine kit zip). app_dir() is that folder when frozen, the repo when run from source. The frozen
+app has no Python to run the kit's lift scripts with, so it runs them itself: `ff7nx-builder --run-script SCRIPT
+ARGS...` (run_script; hidden from --help) is the lift's "python". capstone and pefile are bundled, with the whole
+standard library (a newer kit's lifter may import a module this builder does not).
+"""
+import glob
+import os
+import runpy
+import sys
+import traceback
+
+from .kitformat import KitError
+
+KIT_GLOB = "kit-switch2-*.zip"
+# the self-test's write_nro check: tests/builder/data/nro's fixtures (synthetic: no game bytes), shipped as package
+# data under ff7nx/selftest/ (the spec's datas)
+SELFTEST_FILES = ("tiny.elf", "tiny.icon.jpg", "tiny.nacp", "tiny.nro")
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def app_dir() -> str:
+    """The folder holding the executable when frozen (the package: llvm/ and kit/ beside it), else the repo root."""
+    return os.path.dirname(os.path.realpath(sys.executable)) if is_frozen() else _REPO
+
+
+def lift_python_cmd() -> list:
+    """The command the lift's scripts run under: this Python from source; the app itself (--run-script) frozen."""
+    return [sys.executable, "--run-script"] if is_frozen() else [sys.executable]
+
+
+def selftest_data() -> str:
+    """The folder of SELFTEST_FILES: in the frozen app's bundle, or the repo's tests/builder/data/nro."""
+    if is_frozen():
+        return os.path.join(getattr(sys, "_MEIPASS", app_dir()), "ff7nx", "selftest")
+    return os.path.join(_REPO, "tests", "builder", "data", "nro")
+
+
+def default_kit(app_dir: str):
+    """The one kit/kit-switch2-*.zip in app_dir (the package's kit), None when there is none; KitError naming them
+    when there are several."""
+    kits = sorted(glob.glob(os.path.join(glob.escape(os.path.join(app_dir, "kit")), KIT_GLOB)))
+    if len(kits) > 1:
+        raise KitError(f"the package's kit/ folder holds {len(kits)} kits "
+                       f"({', '.join(os.path.basename(k) for k in kits)}): keep one there, or name one with --kit")
+    return kits[0] if kits else None
+
+
+def run_script(argv: list) -> int:
+    """`--run-script SCRIPT ARGS...`: SCRIPT run as `python SCRIPT ARGS...` would (runpy.run_path as __main__,
+    sys.argv [SCRIPT, *ARGS], the script's folder first on sys.path), with $PCRECOMP's tools/{pe,disasm,lift} on
+    sys.path next, as run_lift.py puts them from the PCRECOMP lift.py sets. No bytecode is written (the kit stays as
+    its manifest says). Returns the script's exit code: 0, sys.exit's code, or 1 for an exception (its traceback on
+    stderr) or a sys.exit message (printed on stderr)."""
+    script, args = argv[0], argv[1:]
+    saved_argv, saved_path, saved_bytecode = sys.argv, list(sys.path), sys.dont_write_bytecode
+    pcrecomp = os.environ.get("PCRECOMP")
+    extra = [os.path.join(pcrecomp, "tools", s) for s in ("pe", "disasm", "lift")] if pcrecomp else []
+    sys.argv = [script, *args]
+    sys.path[:0] = [os.path.dirname(os.path.abspath(script)), *extra]
+    sys.dont_write_bytecode = True
+    try:
+        runpy.run_path(script, run_name="__main__")
+        return 0
+    except SystemExit as e:
+        if e.code is None or isinstance(e.code, int):
+            return e.code or 0
+        print(e.code, file=sys.stderr)
+        return 1
+    except Exception:   # as the interpreter does: the traceback, exit 1
+        traceback.print_exc()
+        return 1
+    finally:
+        sys.argv, sys.path[:], sys.dont_write_bytecode = saved_argv, saved_path, saved_bytecode
+        sys.stdout.flush()
+        sys.stderr.flush()

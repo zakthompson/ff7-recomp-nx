@@ -32,7 +32,7 @@ def test_lift_key_changes_with_exe_and_kit():
 def lift(kit_dir, steam_install, work, logs):
     kit = open_kit(kit_dir, str(work))
     inst = check.check_install(str(steam_install))
-    return kit, inst, ensure_lift(kit, inst, str(work), sys.executable, log=logs.append)
+    return kit, inst, ensure_lift(kit, inst, str(work), [sys.executable], log=logs.append)
 
 
 def test_lift_runs_the_kits_scripts(kit_dir, steam_install, tmp_path, monkeypatch):
@@ -64,7 +64,7 @@ def test_stale_lift_tmp_removed(kit_dir, steam_install, tmp_path):
     key = lift_key(inst.sha1, kit)
     write(str(work / "lift" / f"{key}.tmp" / "recomp" / "stray.c"), b"left by an interrupted lift")
     logs = []
-    recomp = ensure_lift(kit, inst, str(work), sys.executable, log=logs.append)
+    recomp = ensure_lift(kit, inst, str(work), [sys.executable], log=logs.append)
     assert f"lift: removed an unfinished lift ({key}.tmp)" in logs
     assert "stray.c" not in os.listdir(recomp) and "recomp_0000.c" in os.listdir(recomp)
     assert not (work / "lift" / f"{key}.tmp").exists()
@@ -78,7 +78,7 @@ def test_lift_needs_capstone_and_pefile(kit_dir, steam_install, tmp_path):
     kit = open_kit(kit_dir, str(work))
     inst = check.check_install(str(steam_install))
     with pytest.raises(ToolchainError) as e:
-        ensure_lift(kit, inst, str(work), str(bare), log=lambda m: None)
+        ensure_lift(kit, inst, str(work), [str(bare)], log=lambda m: None)
     assert f'"{bare}" -m pip install capstone pefile' in str(e.value)
     assert not (work / "lift").exists()
 
@@ -228,7 +228,7 @@ def test_comma_in_kit_path_refused(steam_install, tmp_path):
     kit = open_kit(kit_dir, str(work))
     inst = check.check_install(str(steam_install))
     with pytest.raises(KitError, match=r"holds a ',' .*--manifests list cannot carry"):
-        ensure_lift(kit, inst, str(work), sys.executable, log=lambda m: None)
+        ensure_lift(kit, inst, str(work), [sys.executable], log=lambda m: None)
     assert not (work / "lift").exists()
 
 

@@ -5,6 +5,8 @@ usage: ff7nx_build.py --kit KIT --ff7 DIR [--out DIR] [--work DIR] [--llvm DIR] 
                       [--guest-debug] [--languages en,fr,de,es] [--reseed] [--copy] [--allow-toolchain-mismatch]
                       [--version]
        ff7nx_build.py --push-only --out DIR --ftp HOST:PORT [--reseed]
+       ff7nx_build.py --self-test [--kit KIT] [--llvm DIR]
+(the frozen app, ff7nx-builder, takes the same; its --kit defaults to the package's kit/kit-switch2-*.zip)
 
 The steps, in order: check (the FF7 folder: the Steam 1.02 exe and its data), kit (opened, every file checked
 against its manifest), toolchain (the bundled LLVM: --llvm DIR, else $FF7NX_LLVM, else the llvm/ folder beside the
@@ -21,6 +23,11 @@ build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy -
 ignored with it (one log line names them), so a failed build command can be re-run with --push-only added. An --out that was never fully staged (no
 .staged marker: a stage that was interrupted, or never ran) is refused with exit 1, and nothing is sent.
 Every step logs `[builder] <step>: ...` here and in <out>/builder.log.
+--self-test checks this machine can build (the lift's packages, clang and ld.lld on a sample, the NRO writer, the kit)
+and prints PASS or FAIL for each (exit 0: all passed; 1: one failed). It needs no FF7 folder and writes only to a
+temporary folder.
+`--run-script SCRIPT ARGS...` (not in --help) runs a kit lift script as `python SCRIPT ARGS...` would: the frozen
+app is the lift's Python (ff7nx/frozen.py).
 Exit codes: 0 done; 1 a build step failed; 2 the FF7 folder was refused; 3 the kit or the toolchain was refused;
 64 usage.
 """
@@ -33,17 +40,22 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ff7nx import check, ftp, stage, toolchain  # noqa: E402
+from ff7nx import check, frozen, ftp, selftest, stage, toolchain  # noqa: E402
 from ff7nx import compile as guest  # noqa: E402
 from ff7nx import kit as kitmod  # noqa: E402
 from ff7nx import lift, link  # noqa: E402
 from ff7nx.version import BUILDER_VERSION  # noqa: E402
 from ff7nx.kitformat import KitError  # noqa: E402
 
-PYTHON = sys.executable   # runs the kit's lift scripts (it needs capstone and pefile)
+PYTHON_CMD = frozen.lift_python_cmd()   # runs the kit's lift scripts: this Python (capstone, pefile), or the app
 EXIT_OK, EXIT_BUILD, EXIT_INPUT, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2, 3, 64
 DEFAULT_JOBS = 3          # ruling M4a-R15: FF7NX_JOBS, else 3 (M7 revisits the default for players)
 BUILD_ERRORS = (lift.LiftError, guest.CompileError, link.LinkError, stage.StageError, ftp.FtpToolError, ftplib.Error)
+
+
+def prog():
+    """The builder's name on the command line: the frozen app's, or this script's."""
+    return "ff7nx-builder" if frozen.is_frozen() else "ff7nx_build.py"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -76,12 +88,15 @@ def positive(s):
 
 
 def parse_args(argv, env):
-    p = _Parser(prog="ff7nx_build.py", description=__doc__.split("\n")[1],
+    p = _Parser(prog=prog(), description=__doc__.split("\n")[1],
                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"ff7nx-builder {BUILDER_VERSION}")
     p.add_argument("--push-only", action="store_true",
                    help="only push a staged --out folder to --ftp HOST:PORT (no --kit/--ff7 needed; build options are ignored)")
-    p.add_argument("--kit",  help="the engine kit: kit-switch2-<VERSION>.zip (or its unpacked folder)")
+    p.add_argument("--self-test", action="store_true",
+                   help="check this machine can build (no --ff7 needed): PASS or FAIL for each check")
+    p.add_argument("--kit",  help="the engine kit: kit-switch2-<VERSION>.zip (or its unpacked folder; default the "
+                                  "package's kit/kit-switch2-*.zip)")
     p.add_argument("--ff7",  help="your FINAL FANTASY VII folder (Steam)")
     p.add_argument("--out", default="ff7nx-out", help="where the SD card's files go (default ./ff7nx-out)")
     p.add_argument("--work", help="the caches: unpacked kit, lift, objects, link (default <out>/.work)")
@@ -98,6 +113,9 @@ def parse_args(argv, env):
                    help="ignored: this builder has one toolchain (accepted for old scripts)")
     p.add_argument("--copy", action="store_true", help="stage copies, never hard links into the FF7 folder")
     a = p.parse_args(argv)
+    a.kit_error = a.kit_default = None
+    if a.self_test:
+        return a
     if a.reseed and not a.ftp:
         p.error("--reseed overwrites the card's seed files during the push: it needs --ftp HOST:PORT")
     if a.push_only:
@@ -110,9 +128,15 @@ def parse_args(argv, env):
         a.ignored = given
         a.languages, a.jobs_from = stage.DEFAULT_LANGS, None
         return a
-    if not a.kit or not a.ff7:
+    if not a.kit:   # the package's kit: kit/kit-switch2-*.zip beside the app (several: refused at the kit step)
+        try:
+            a.kit = frozen.default_kit(frozen.app_dir())
+            a.kit_default = a.kit
+        except KitError as e:
+            a.kit_error = e
+    if (not a.kit and not a.kit_error) or not a.ff7:
         p.error("the following arguments are required: " + ", ".join(
-            f for f, v in (("--kit", a.kit), ("--ff7", a.ff7)) if not v))
+            f for f, v in (("--kit", a.kit or a.kit_error), ("--ff7", a.ff7)) if not v))
     if a.languages is None:
         a.languages = stage.DEFAULT_LANGS
     if a.jobs:
@@ -199,6 +223,12 @@ def _oserror(e):
 
 def main(argv=None, env=None):
     env = os.environ if env is None else env
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["--run-script"]:   # the lift's "python" (frozen.lift_python_cmd): before argparse, hidden
+        if len(argv) < 2:
+            print(f"{prog()}: error: --run-script SCRIPT [ARGS...]: no SCRIPT", file=sys.stderr)
+            return EXIT_USAGE
+        return frozen.run_script(argv[1:])
     try:
         a = parse_args(argv, env)
     except SystemExit as e:   # argparse: usage errors (64) and --help (0)
@@ -206,6 +236,8 @@ def main(argv=None, env=None):
     log = Log()
     log(f"builder: ff7nx-builder {BUILDER_VERSION}")   # the log's first line; the kit's version follows at "kit:"
     try:
+        if a.self_test:
+            return EXIT_BUILD if selftest.run(env, llvm=a.llvm, kit=a.kit, log=log) else EXIT_OK
         return _push_only(a, log) if a.push_only else _build(a, env, log)
     finally:
         log.close()
@@ -237,7 +269,8 @@ def _push_only(a, log):
         return log.fail(EXIT_BUILD, "ftp", f"{_oserror(e)}: the staging marker could not be read")
     if marker is None:
         return log.fail(EXIT_BUILD, "ftp", f"{out} was never fully staged ({stage.MARKER} is missing): nothing was sent\n"
-                        "Run the build for it first (ff7nx_build.py --kit KIT --ff7 DIR --out that folder), "
+                        f"Run the build for it first ({prog()} {'' if frozen.is_frozen() else '--kit KIT '}--ff7 DIR "
+                        "--out that folder), "
                         "then push with --push-only.")
     log(f"ftp: --push-only: {out} was staged from kit {marker.get('kit', 'unknown')} at {marker.get('staged', 'unknown')}")
     try:
@@ -273,6 +306,10 @@ def _build(a, env, log):
     log(f"check: {inst.exe} is the Steam 1.02 exe (SHA-1 {inst.sha1[:12]}); data {inst.data} ({inst.layout} layout)")
 
     # kit
+    if a.kit_error:
+        return log.fail(EXIT_REFUSED, "kit", a.kit_error)
+    if a.kit_default:
+        log(f"kit: --kit not given: the package's {a.kit}")
     try:
         kit = kitmod.open_kit(a.kit, work, log=log)
     except KitError as e:
@@ -302,7 +339,7 @@ def _build(a, env, log):
         if not log.f:
             log.open(os.path.join(out, "builder.log"))
         try:
-            gen = lift.ensure_lift(kit, inst, work, PYTHON, log=log)
+            gen = lift.ensure_lift(kit, inst, work, PYTHON_CMD, log=log)
         except (toolchain.ToolchainError, KitError) as e:   # the lift's Python packages; a kit without manifests
             return log.fail(EXIT_REFUSED, "lift", e)
 

@@ -7,6 +7,9 @@ package's). One named by --llvm or $FF7NX_LLVM is the one used: when it lacks cl
 look further. It holds bin/clang and bin/ld.lld (.exe on Windows), and clang's built-in headers in
 lib/clang/<major>/include (tools/nx/fetch_llvm.py unpacks just these). bin/ld.lld may be Arm's GNU ld instead (the
 fallback linker, spec 9): its --version says which.
+
+A frozen app's messages name no repo path (a player has no repo): where a source run points at fetch_llvm.py, the
+package's says its llvm/ folder is missing or incomplete, to unzip the whole package again.
 """
 import os
 import re
@@ -14,6 +17,8 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from typing import Mapping, Optional
+
+from . import frozen
 
 ENV = "FF7NX_LLVM"
 QUARANTINE_HINT = ('macOS blocked it (a download from the internet, not notarised). Clear the quarantine on the '
@@ -38,9 +43,13 @@ class Toolchain:
 
 
 def app_dir() -> str:
-    """The builder's own folder, whose llvm/ is the package's LLVM. Task 12 moves this to frozen.app_dir (the frozen
-    executable's folder); until then it is the repo (builder/..)."""
-    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    """The builder's own folder, whose llvm/ is the package's LLVM: the frozen executable's folder, else the repo."""
+    return frozen.app_dir()
+
+
+FETCH_HINT = "tools/nx/fetch_llvm.py fetches it"   # a source run's: never shown by the frozen app (no repo)
+PACKAGE_HINT = "the package's llvm/ folder is missing or incomplete: unzip the whole package again"
+OWN_LLVM_HINT = "or leave --llvm and $FF7NX_LLVM out to use the package's own llvm/"
 
 
 def _exe(name):
@@ -91,15 +100,22 @@ def find_toolchain(env: Mapping[str, str], llvm_dir: Optional[str] = None) -> To
     elif os.path.isfile(os.path.join(default, clang_rel)):
         where, d = default, default
     else:
+        if frozen.is_frozen():
+            raise ToolchainError(f"LLVM (clang and ld.lld) was not found: --llvm was not given, ${ENV} is not set, "
+                                 f"and {default} has no {clang_rel}: {PACKAGE_HINT}")
         raise ToolchainError(f"LLVM (clang and ld.lld) was not found: --llvm was not given, ${ENV} is not set, and "
                              f"{default} has no {clang_rel}. The builder's package holds it in llvm/ beside the "
-                             f"builder: unzip the whole package, or give --llvm DIR (tools/nx/fetch_llvm.py fetches it)")
+                             f"builder: unzip the whole package, or give --llvm DIR ({FETCH_HINT})")
+    # the frozen app's word on a folder that is not a whole LLVM: the package's llvm/, or the player's own
+    frozen_hint = (PACKAGE_HINT if where == default else
+                   f"give --llvm the folder that holds bin/{_exe('clang')} and bin/{_exe('ld.lld')}, {OWN_LLVM_HINT}")
     d = os.path.abspath(d)
     clang, ld = os.path.join(d, clang_rel), os.path.join(d, "bin", _exe("ld.lld"))
     missing = [p for p in (clang, ld) if not os.path.isfile(p)]
     if missing:
-        raise ToolchainError(f"the LLVM at {where} lacks {' and '.join(missing)}: give --llvm the folder that holds "
-                             f"bin/{_exe('clang')} and bin/{_exe('ld.lld')} (tools/nx/fetch_llvm.py fetches it)")
+        raise ToolchainError(f"the LLVM at {where} lacks {' and '.join(missing)}: "
+                             + (f"give --llvm the folder that holds bin/{_exe('clang')} and bin/{_exe('ld.lld')} "
+                                f"({FETCH_HINT})" if not frozen.is_frozen() else frozen_hint))
     tc = Toolchain(clang=clang, ld=ld, ld_flavour="", llvm_version="", llvm_dir=d)
     folder = package_dir(tc)
     out = _version(clang, folder)
@@ -110,8 +126,9 @@ def find_toolchain(env: Mapping[str, str], llvm_dir: Optional[str] = None) -> To
     headers = os.path.join(d, "lib", "clang", m.group(1), "include")
     if not os.path.isfile(os.path.join(headers, "stddef.h")):
         raise ToolchainError(f"the LLVM at {where} lacks clang's built-in headers "
-                             f"(lib/clang/{m.group(1)}/include/stddef.h): unzip the whole package, or fetch the LLVM "
-                             "again (tools/nx/fetch_llvm.py)")
+                             f"(lib/clang/{m.group(1)}/include/stddef.h): "
+                             + ("unzip the whole package, or fetch the LLVM again (tools/nx/fetch_llvm.py)"
+                                if not frozen.is_frozen() else frozen_hint))
     out = _version(ld, folder)
     if out.startswith("LLD ") or "compatible with GNU linkers" in out:
         tc.ld_flavour = "lld"

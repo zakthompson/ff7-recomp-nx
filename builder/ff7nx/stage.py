@@ -24,6 +24,7 @@ import re
 import shutil
 from dataclasses import dataclass
 
+from . import frozen
 from .check import Install
 
 NRO_NAME = "ff7-recomp-nx.nro"
@@ -189,6 +190,14 @@ class StageReport:
     linked: int
 
 
+# the frozen app's hints (a player has no repo): the shaders and FFNx.toml come from the kit, the NRO from the link
+KIT_DAMAGED = "the kit is damaged; download it again"
+
+
+def _hint(repo, player):
+    return player if frozen.is_frozen() else repo
+
+
 def _need(path, what, hint):
     if not os.path.exists(path):
         raise StageError(f"missing {what}: {path}\n  {hint}")
@@ -222,13 +231,15 @@ def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, c
     exe = _need(inst.exe, "the 1.02 US exe (ff7_en)", steam)
     data = _need(inst.data, "the game's data folder (data)", steam)
     cfg = _need(os.path.join(os.path.dirname(inst.data), "ff7input.cfg"), "the pad configuration (ff7input.cfg)", steam)
-    _need(src.nro, "the game NRO", "build it first: bash tools/nx/build_switch2.sh --game")
+    _need(src.nro, "the game NRO", _hint("build it first: bash tools/nx/build_switch2.sh --game",
+                                         "the link wrote none: run the build again"))
     shaders, misc = src.shaders, src.misc
     vk = sorted(n for n in os.listdir(shaders) if ".vk." in n) if os.path.isdir(shaders) else []
     if not vk:
-        raise StageError(f"no Vulkan shaders (*.vk.*) in {shaders}\n"
-                         "  build them first: bash tools/compile_shaders.sh (bash tools/build_shaderc.sh once before)")
-    template = _need(os.path.join(misc, "FFNx.toml"), "FFNx's FFNx.toml template", "set up external/: bash tools/setup.sh")
+        raise StageError(f"no Vulkan shaders (*.vk.*) in {shaders}\n  " + _hint(
+            "build them first: bash tools/compile_shaders.sh (bash tools/build_shaderc.sh once before)", KIT_DAMAGED))
+    template = _need(os.path.join(misc, "FFNx.toml"), "FFNx's FFNx.toml template",
+                     _hint("set up external/: bash tools/setup.sh", KIT_DAMAGED))
     unknown = [l for l in languages if l not in ALL_LANGS]
     if unknown:
         raise StageError(f"unknown language {', '.join(unknown)} (known: {', '.join(ALL_LANGS)})")

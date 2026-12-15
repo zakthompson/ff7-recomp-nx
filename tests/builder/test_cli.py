@@ -157,7 +157,7 @@ def test_cli_lift_deps_missing_exit3(install, kit_dir, llvm_dir, tmp_path, capsy
     bare = tmp_path / "bare-python"
     bare.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
     bare.chmod(0o755)
-    monkeypatch.setattr(ff7nx_build, "PYTHON", str(bare))
+    monkeypatch.setattr(ff7nx_build, "PYTHON_CMD", [str(bare)])
     assert run(args(kit_dir, install, tmp_path), llvm_dir) == 3
     out = lines(capsys)
     assert "-m pip install capstone pefile" in out
