@@ -10,6 +10,7 @@ named ff7-recomp-nx.elf.
 import importlib.util
 import os
 import stat
+import subprocess
 import sys
 
 import pytest
@@ -175,6 +176,16 @@ def test_linker_script_lld_compatible(tmp_path):
     assert head.startswith("/*") and head.rstrip().endswith("*/")   # the rest is one leading comment
 
 
+def test_linker_script_has_the_lld_edits(tmp_path):
+    """The three edits ld.lld needs, by their text (R18 d): .main.tls NOLOAD, a PT_TLS header, .relr.dyn alone."""
+    dst = tmp_path / "switch.ld"
+    mrb.derive_linker_script(os.path.join(DATA, "libounce_switch.ld"), str(dst))
+    body = dst.read_text().split("*/", 1)[1]   # the script after its leading comment
+    assert "\t.main.tls ALIGN(MAX(ALIGNOF(.tdata),ALIGNOF(.tbss))) (NOLOAD) :\n" in body
+    assert "\ttls    PT_TLS;\n" in body and body.count(":data :tls\n") == 2
+    assert ".relr.dyn : { *(.relr.dyn) }" in body and "*(.relr.*)" not in body
+
+
 def test_linker_script_refuses_a_changed_source(tmp_path):
     src = tmp_path / "switch.ld"
     src.write_text("SECTIONS { }\n")
@@ -218,6 +229,41 @@ def test_module_name_fixture_matches_live_reference():
     assert elf.data(elf.section(".nx-module-name")) == _ref_section()
 
 
+# ---- the block's symbols (R18 c) ----
+
+NM = os.path.join(os.environ.get("DEVKITPRO", DKP), "devkitA64", "bin", "aarch64-none-elf-nm")
+GCC = os.path.join(os.environ.get("DEVKITPRO", DKP), "devkitA64", "bin", "aarch64-none-elf-gcc")
+
+
+def _block_obj(tmp_path, extra=""):
+    """An object defining each wrapped name and its __wrap_ (as runtime.o does), plus extra."""
+    src = tmp_path / "block.c"
+    src.write_text("".join(f"void {w}(void) {{}}\nvoid __wrap_{w}(void) {{}}\n" for w in WRAPS) + extra)
+    obj = tmp_path / "block.o"
+    subprocess.run([GCC, "-c", str(src), "-o", str(obj)], check=True)
+    return str(obj)
+
+
+@pytest.mark.skipif(not os.path.isfile(GCC), reason="devkitA64 is not installed")
+def test_block_symbols_refuse_an_unresolved_real(tmp_path):
+    """A __real_<w> left undefined in runtime.o means the wrap did not take effect at the -r step."""
+    mrb.check_block_symbols(NM, _block_obj(tmp_path))
+    obj = _block_obj(tmp_path, "extern void __real_exit(void);\nvoid call_real(void) { __real_exit(); }\n")
+    with pytest.raises(mrb.KitError, match="__real_exit"):
+        mrb.check_block_symbols(NM, obj)
+    with pytest.raises(mrb.KitError, match="__wrap_abort"):   # the check make_block already had
+        mrb.check_block_symbols(NM, _partial_block(tmp_path))
+
+
+def _partial_block(tmp_path):
+    src = tmp_path / "partial.c"
+    src.write_text("".join(f"void {w}(void) {{}}\n" for w in WRAPS)
+                   + "".join(f"void __wrap_{w}(void) {{}}\n" for w in WRAPS if w != "abort"))
+    obj = tmp_path / "partial.o"
+    subprocess.run([GCC, "-c", str(src), "-o", str(obj)], check=True)
+    return str(obj)
+
+
 # ---- the driver ----
 
 def test_driver_ld_argv_runs_the_driver_without_the_guest_rsp(tmp_path):
@@ -240,7 +286,40 @@ def test_driver_ld_argv_runs_the_driver_without_the_guest_rsp(tmp_path):
 
 def test_guest_undefs_parse_nm():
     text = "a.o:\nmemset U\ng_eax U\nweakfn w\nsub_00401000 T 0 10\n\nb.o:\ng_eax D 0 4\ng_flag_a V 0 1\n"
-    assert gu.parse_nm(text) == ({"memset", "g_eax"}, {"sub_00401000", "g_eax", "g_flag_a"})
+    assert gu.parse_nm(text) == ({"memset", "g_eax"}, {"sub_00401000", "g_eax", "g_flag_a"}, {"weakfn"})
+
+
+def test_guest_undefs_local_definition_hides_nothing():
+    """R18 a: a local (static) helper named like a libc function is not a definition the other objects can use."""
+    undef, defined, _weak = gu.parse_nm("a.o:\nmemcpy U\nb.o:\nmemcpy t 0 10\nhelper_tab d 0 8\n")
+    assert undef == {"memcpy"} and defined == set()
+
+
+def _fake_nm(tmp_path, text):
+    """An nm that prints text (and records its arguments), and an obj_dir with one object."""
+    nm = tmp_path / "fake-nm"
+    nm.write_text(f"#!{sys.executable}\nimport sys\nopen({str(tmp_path / 'nm-args')!r}, 'w').write(' '.join(sys.argv[1:]))"
+                  f"\nsys.stdout.write({text!r})\n")
+    nm.chmod(nm.stat().st_mode | stat.S_IXUSR)
+    objs = tmp_path / "objs"
+    objs.mkdir()
+    (objs / "a.o").write_bytes(b"")
+    return str(nm), str(objs)
+
+
+def test_guest_undefs_extern_only(tmp_path):
+    nm, objs = _fake_nm(tmp_path, "a.o:\nmemcpy U\nmemcpy t 0 10\n")
+    assert gu.guest_undefs(objs, nm) == ["memcpy"]
+    assert (tmp_path / "nm-args").read_text().split()[:2] == ["-P", "--extern-only"]
+
+
+@pytest.mark.parametrize("kind", ["U", "w", "v"])
+def test_guest_undefs_refuses_a_wrapped_reference(tmp_path, kind):
+    """R18 b: a weak undefined reference to a wrapped name is refused like a strong one (the final link has no
+    wraps, so it would bind to the unwrapped function)."""
+    nm, objs = _fake_nm(tmp_path, f"a.o:\nmemcpy U\nabort {kind}\n")
+    with pytest.raises(gu.UndefsError, match="abort"):
+        gu.guest_undefs(objs, nm)
 
 
 def test_guest_undefs_list_is_names_only_and_unwrapped():

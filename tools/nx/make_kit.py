@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 """Pack the Switch 2 engine kit from a kit build (tools/nx/build_kit.sh runs this after building build/nx-kit).
 
-usage: make_kit.py <build_dir> <out_dir> [--allow-dirty]
+usage: make_kit.py <build_dir> <out_dir> [--allow-dirty] [--release]
 
-The kit holds no game code (ruling M4a-R7). On the player's PC the builder (builder/ff7nx_build.py) lifts the
-player's own ff7_en.exe with the kit's lifter, compiles the C with the kit's compile.args and links it with the
-kit's rt/ through link.args into the game NRO, the way tools/nx/build_switch2.sh --game links it here. The layout and
-the tokens are builder/ff7nx/kitformat.py's; this writes <out_dir>/kit-switch2-<VERSION>.zip:
+The kit holds no game code (ruling M4a-R7), and (format 2) nothing that needs devkitPro on the player's PC. There the
+builder lifts the player's own ff7_en.exe with the kit's lifter, compiles the C with the bundled clang and the kit's
+compile.args, links it with ld.lld, the kit's runtime block and final.args, and packs the NRO in Python with the kit's
+prebuilt NACP and romfs image. The layout and the tokens are builder/ff7nx/kitformat.py's; this writes
+<out_dir>/kit-switch2-<VERSION>.zip:
   compile.args   harvested from the build's ff7_no_guest.c compile (the guest's flags; -g kept: the builder decides;
-                 the kit build's -f*-prefix-map path strip dropped, logged)
-  link.args      harvested from `ninja -t commands ff7-recomp-nx.elf`'s link, @GUEST_RSP@ before -Wl,--start-group
-  rt/            every archive and object the link names from the build or build/ffmpeg-switch2, debug info stripped
-  romfs/         the build's romfs (borealis' resources and src/launcher/res; brls builds only), M4b-R29
-  include/, lift/, sd/, VERSION, NACP_VERSION, nacp.json, TOOLCHAIN, LIFTVERSION, COMPILEVERSION, MANIFEST.sha256
+                 the kit build's -f*-prefix-map path strip dropped, logged), then made clang's (clang_compile_args)
+  link/          the runtime block, made by tools/nx/make_runtime_block.py from the same link into
+                 <build_dir>/runtime-block (its runtime.map, which names this machine's paths, stays there)
+  nro/           the NACP (nacptool) and the launcher's romfs image (build_romfs; brls builds only, M4b-R29)
+  include/newlib devkitA64's newlib C headers (no c++/)
+  licenses/      libounce's licence texts (libounce, libnx, mimalloc), newlib's if devkitA64 has it, and TODO-Task14
+  include/, lift/, sd/, FORMAT, VERSION, NACP_VERSION, nacp.json, TOOLCHAIN, LIFTVERSION, COMPILEVERSION, MANIFEST.sha256
+The link line is still harvested and checked as before (the launcher's and FFmpeg's inputs present and built, the
+portlibs the pinned files), since the block is made from it.
 VERSION comes from the build's ff7nx_version.txt (src/nx/CMakeLists.txt, FF7NX_KIT): the git describe compiled into
-rt/. A -dirty VERSION is refused unless --allow-dirty is given (logged; ruling M4a-R8). The gate
+the runtime. A -dirty VERSION is refused unless --allow-dirty is given (logged; ruling M4a-R8). The gate
 (tools/nx/kit_gate.py) checks the kit before the zip is written, this machine's paths (the repo root, $HOME) included.
+licenses/TODO-Task14 is logged; with --release the gate refuses it (build_kit.sh --release).
 Exit codes: 0 written; 1 the gate refused, or a harvest or packing error (one line; an unreadable file or a malformed
 Ninja line too: the half-made <name>.tmp.d is removed); 2 a -dirty VERSION without --allow-dirty.
 """
@@ -31,15 +37,22 @@ import subprocess
 import sys
 import zipfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "builder"))
 from ff7nx import kitformat as kf  # noqa: E402
 from ff7nx.kitformat import KitError  # noqa: E402
 
-_spec = importlib.util.spec_from_file_location("kit_gate", os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                                        "kit_gate.py"))
-kit_gate = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(kit_gate)
+
+
+def _import(name):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+kit_gate = _import("kit_gate")
 
 ELF = "ff7-recomp-nx.elf"
 NACP_NAME, NACP_AUTHOR = "FF7 Recomp NX", "ff7-recomp-nx"   # src/nx/CMakeLists.txt's nx_generate_nacp
@@ -53,15 +66,29 @@ BRLS_ENTRY, STUB_ENTRY = "nx_launcher_brls.o", "nx_stub_launcher.o"
 REQUIRED_RT_BRLS = (BRLS_ENTRY, "nx_services.o", "libff7_launcher_ui.a", "libborealis.a", "libSDL3.a", "libfmt.a", "libyogacore.a",
                     "libtinyxml2.a")
 # (tweeny is header-only: an INTERFACE target, no archive; the brief named a libtweeny.a that no build makes)
-# TOOLCHAIN (ruling M4a-R12): the files the kit was linked against, devkitPro-relative. libvulkan.a and libz.a are
-# what the link's -lvulkan and -lz resolve to (checked below); libcurl.a is PL1's switch-curl, the TLS route
-# Q-M4a-2 chose (M4a-R4), for M4b's launcher.
-PINS = ("libounce/lib/libounce.a", "libounce/switch.specs", "portlibs/switch2/lib/libvulkan.a",
-        "portlibs/switch/lib/libz.a", "portlibs/switch/lib/libcurl.a", "portlibs/switch/lib/libminizip.a")
-# the libraries the link resolves (by -l<name> through its -L order, or by path) to a pinned file (M4b-R30)
+# the libraries the link resolves (by -l<name> through its -L order, or by path) to a pinned file (M4b-R30): what the
+# runtime block takes from the portlibs. libcurl.a is PL1's switch-curl, the TLS route Q-M4a-2 chose (M4a-R4);
+# switch-zlib owns libz.a and libminizip.a.
 LINKED_PINS = {"vulkan": "portlibs/switch2/lib/libvulkan.a", "z": "portlibs/switch/lib/libz.a",
                "minizip": "portlibs/switch/lib/libminizip.a", "curl": "portlibs/switch/lib/libcurl.a"}
-PACKAGES = ["devkitA64", "libounce", "ouncevk", "switch-zlib", "switch-curl", "switch-tools"]
+# TOOLCHAIN (format 2): the clang the release bundles (spec 6.3; 23.1.5 tested) and the guest's target
+CLANG_TARGET = "aarch64-none-elf"
+TOOLCHAIN_JSON = {"llvm": "23.1.5", "target": CLANG_TARGET}
+# what the kit takes from devkitPro at kit time (devkitPro-relative)
+NEWLIB_INCLUDE = "devkitA64/aarch64-none-elf/include"   # newlib's C headers (its c++/ is libstdc++'s: left out)
+NEWLIB_LICENSE = ("devkitA64/aarch64-none-elf/COPYING.NEWLIB", "devkitA64/COPYING.NEWLIB",
+                  "devkitA64/share/doc/newlib/COPYING.NEWLIB")   # the first that exists (devkitA64 ships none today)
+LIBOUNCE_LICENSES = "libounce/licenses"
+NACPTOOL, BUILD_ROMFS = "tools/bin/nacptool", "tools/bin/build_romfs"
+BLOCK_DIR = "runtime-block"   # in the build folder: the block as make_runtime_block writes it, runtime.map included
+BLOCK_FILES = {"runtime.o": kf.RUNTIME_O, "module_name.o": kf.MODULE_NAME_O, "switch.ld": kf.LINKER_SCRIPT,
+               "final.args": kf.FINAL_ARGS, "WRAPPED": kf.WRAPPED}   # runtime.map is not shipped (R8)
+TODO_TASK14 = """The licence texts in this folder are not the full list yet: Task 14 of the release plan completes it,
+and until then a release kit (make_kit.py --release) is refused while this file is here.
+Here now: libounce's licences (libounce, libnx, mimalloc), and newlib's COPYING.NEWLIB when devkitA64 ships it.
+Still to add: newlib's licence texts, libstdc++'s and libgcc's, the portlibs' (curl, zlib, minizip, the Vulkan loader),
+and those of every library in link/runtime.o (FFmpeg, SDL3, borealis and its libraries, bgfx, FFNx and its libraries).
+"""
 LIFT_SCRIPTS = ("run_lift.py", "gen_retn_table.py", "gen_extents.py")
 STORED = (".gz", ".jpg")   # already compressed
 # the kit build's path strip (tools/env.sh FF7_PREFIX_MAP through FF7NX_PREFIX_MAP): harvest_compile_args drops these
@@ -96,10 +123,10 @@ def _map_arg(x, prefixes):
     return x
 
 
-def _no_raw_paths(args):
+def _no_raw_paths(args, tokens=kf.TOKENS):
     """Fail closed: an argument holding a "/" must hold a token too (a path form the mapping above did not know)."""
     for x in args:
-        if "/" in x and not any(t in x for t in kf.TOKENS):
+        if "/" in x and not any(t in x for t in tokens):
             raise KitError(f"unmapped path in the argument {x}: an absolute path of this machine would reach the kit")
     return args
 
@@ -153,6 +180,41 @@ def harvest_compile_args(line, root, devkitpro):
             out.append(_map_arg(x, dk))
             i += 1
     return _no_raw_paths(out)
+
+
+def clang_compile_args(args):
+    """Format 2: harvest_compile_args' GCC arguments made the bundled clang's. -mtp=soft (devkitA64-only; the guest has
+    no TLS, Q-REL-1) and every devkitPro include (-isystem or -I) go; --target, -nostdlibinc (only clang's own
+    built-in headers besides) and newlib's C headers from the kit take their place. Any other @DEVKITPRO@ argument is
+    refused: the player has no devkitPro."""
+    newlib = ["-isystem", kf.KIT + "/" + kf.INCLUDE + "/newlib"]
+    out, i, placed = ["--target=" + CLANG_TARGET, "-nostdlibinc"], 0, False
+    while i < len(args):
+        x = args[i]
+        if x == "-isystem" and i + 1 < len(args) and args[i + 1].startswith(kf.DEVKITPRO + "/"):
+            if not placed:
+                out += newlib
+                placed = True
+            i += 2
+            continue
+        if x.startswith("-I" + kf.DEVKITPRO + "/") or x == "-mtp=soft":
+            i += 1
+            continue
+        if kf.DEVKITPRO in x:
+            raise KitError(f"compile argument {x} needs devkitPro (format 2: the player has none)")
+        out.append(x)
+        i += 1
+    if not placed:
+        out += newlib
+    return only_tokens(kf.COMPILE_ARGS, _no_raw_paths(out, kf.FORMAT2_TOKENS), (kf.KIT, kf.GEN))
+
+
+def only_tokens(name, args, allowed):
+    """args, unless one holds an @TOKEN@ outside allowed (KitError)."""
+    bad = sorted({t for a in args for t in re.findall(r"@[A-Z_]+@", a) if t not in allowed})
+    if bad:
+        raise KitError(f"{name} holds {', '.join(bad)}: only {' '.join(allowed)} belong there")
+    return args
 
 
 def check_required_rt(rt):
@@ -250,18 +312,20 @@ def _sha1_16(kit_dir, rels, extra=b""):
 
 
 def seal(kit_dir):
-    """Write LIFTVERSION (the files under lift/), COMPILEVERSION (include/, compile.args, TOOLCHAIN's gcc), then
-    MANIFEST.sha256 (every other file)."""
+    """Write LIFTVERSION (the files under lift/), COMPILEVERSION (include/, compile.args, TOOLCHAIN's llvm; a format-1
+    TOOLCHAIN's gcc until Task 5 moves the builder's fake kit), then MANIFEST.sha256 (every other file)."""
     sealed = (kf.LIFTVERSION, kf.COMPILEVERSION, kf.MANIFEST)
     rels = [r for r in _tree(kit_dir) if r not in sealed]
     lift = [r for r in rels if r.startswith(kf.LIFT + "/")]
     if not lift:
         raise KitError(f"nothing under {kf.LIFT}/ in {kit_dir}")
     with open(os.path.join(kit_dir, kf.TOOLCHAIN), encoding="utf-8") as f:
-        gcc = json.load(f)["gcc"]
+        tc = json.load(f)
+    compiler = "llvm" if "llvm" in tc else "gcc"   # format 1 (gcc): removed in Task 5
     comp = [r for r in rels if r.startswith(kf.INCLUDE + "/") or r == kf.COMPILE_ARGS]
     for name, value in ((kf.LIFTVERSION, _sha1_16(kit_dir, lift)),
-                        (kf.COMPILEVERSION, _sha1_16(kit_dir, comp, b"gcc\0" + gcc.encode()))):
+                        (kf.COMPILEVERSION, _sha1_16(kit_dir, comp, compiler.encode() + b"\0"
+                                                     + tc[compiler].encode()))):
         with open(os.path.join(kit_dir, name), "w", encoding="utf-8") as f:
             f.write(value + "\n")
     lines = [f"{_sha256_file(os.path.join(kit_dir, r))}  {r}\n" for r in _tree(kit_dir) if r != kf.MANIFEST]
@@ -312,19 +376,6 @@ def _check_pins(link_args, devkitpro):
         raise KitError("the link does not use libounce's switch.specs, the pinned one")
 
 
-def _toolchain(devkitpro, gcc):
-    r = subprocess.run([gcc, "-dumpfullversion"], capture_output=True, text=True)
-    if r.returncode != 0 or not r.stdout.strip():
-        raise KitError(f"{gcc} -dumpfullversion failed: {r.stderr.strip()}")
-    sha = {}
-    for rel in PINS:
-        p = os.path.join(devkitpro, rel)
-        if not os.path.isfile(p):
-            raise KitError(f"{p} is missing (dkp-pacman -S {' '.join(PACKAGES)})")
-        sha[rel] = _sha256_file(p)
-    return {"gcc": r.stdout.strip(), "sha256": sha, "packages": PACKAGES}
-
-
 def _copy(src, dst):
     if not os.path.isfile(src):
         raise KitError(f"missing {src}")
@@ -341,6 +392,55 @@ def _copy_py_tree(src, dst):
             if f.endswith(".py"):
                 full = os.path.join(dp, f)
                 _copy(full, os.path.join(dst, os.path.relpath(full, src)))
+
+
+def _run_tool(cmd, what):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise KitError(f"{what} failed (exit {r.returncode}): {(r.stderr.strip() or r.stdout.strip())[-500:]}")
+
+
+def _copy_newlib(devkitpro, dst):
+    """newlib's C headers (*.h) from devkitA64, without libstdc++'s c++/; the number copied."""
+    src = os.path.join(devkitpro, NEWLIB_INCLUDE)
+    if not os.path.isdir(src):
+        raise KitError(f"no {src}: newlib's headers (install devkitA64; set DEVKITPRO)")
+    n = 0
+    for dp, dn, fn in os.walk(src):
+        dn[:] = sorted(d for d in dn if d != "c++")
+        for f in sorted(fn):
+            if f.endswith(".h"):
+                full = os.path.join(dp, f)
+                _copy(full, os.path.join(dst, os.path.relpath(full, src)))
+                n += 1
+    if not n:
+        raise KitError(f"no C headers in {src}")
+    return n
+
+
+def _copy_licenses(devkitpro, dst):
+    """libounce's licence texts into licenses/libounce/, newlib's COPYING.NEWLIB if devkitA64 has it, and TODO-Task14
+    (the list Task 14 completes). Returns the texts copied."""
+    src = os.path.join(devkitpro, LIBOUNCE_LICENSES)
+    texts = sorted(f for f in os.listdir(src) if os.path.isfile(os.path.join(src, f))) if os.path.isdir(src) else []
+    if not texts:
+        raise KitError(f"no licence texts in {src} (libounce's licenses/)")
+    for f in texts:
+        _copy(os.path.join(src, f), os.path.join(dst, "libounce", f))
+    copied = ["libounce/" + f for f in texts]
+    newlib = next((p for p in (os.path.join(devkitpro, r) for r in NEWLIB_LICENSE) if os.path.isfile(p)), None)
+    if newlib:
+        _copy(newlib, os.path.join(dst, "newlib", "COPYING.NEWLIB"))
+        copied.append("newlib/COPYING.NEWLIB")
+    else:
+        log(f"licenses: devkitA64 has no COPYING.NEWLIB ({', '.join(NEWLIB_LICENSE)}): {kit_gate.LICENSES_TODO} "
+            "lists it")
+    _write(os.path.join(dst, os.path.basename(kit_gate.LICENSES_TODO)), TODO_TASK14)
+    return copied
+
+
+def _default_block():
+    return _import("make_runtime_block").make_block
 
 
 def _write(path, text):
@@ -377,8 +477,9 @@ def _why(e):
     return f"{type(e).__name__}: {e} (an unexpected harvest or packing error)"
 
 
-def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None):
-    """Pack <out_dir>/kit-switch2-<VERSION>.zip from the kit build build_dir. Returns the exit code."""
+def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None, release=False, block=None):
+    """Pack <out_dir>/kit-switch2-<VERSION>.zip from the kit build build_dir. Returns the exit code. release: the gate
+    refuses licenses/TODO-Task14. block: make_runtime_block.make_block (the tests give a stand-in)."""
     devkitpro = devkitpro or os.environ.get("DEVKITPRO", "/opt/devkitpro")
     try:
         version, nacp = read_version(build_dir)
@@ -388,16 +489,17 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
     if version.endswith("-dirty"):
         if not allow_dirty:
             print(f"make_kit: VERSION {version} is a tree with uncommitted changes: commit first (a kit's version "
-                  "names the commit its rt/ was built from), or pass --allow-dirty", file=sys.stderr)
+                  "names the commit its runtime was built from), or pass --allow-dirty", file=sys.stderr)
             return 2
         log(f"packing a dirty tree (--allow-dirty): VERSION {version}")
     stage = os.path.join(out_dir, kf.ZIP_NAME.format(version=version) + ".tmp.d")
     try:
         a64 = os.path.join(devkitpro, "devkitA64", "bin", "aarch64-none-elf-")
-        gcc, strip, nm, ar = (a64 + t for t in ("gcc", "strip", "nm", "ar"))
-        for t in (gcc, strip, nm, ar):
+        nm, ar = a64 + "nm", a64 + "ar"
+        nacptool, build_romfs = os.path.join(devkitpro, NACPTOOL), os.path.join(devkitpro, BUILD_ROMFS)
+        for t in (nm, ar, nacptool, build_romfs):
             if not os.path.isfile(t):
-                raise KitError(f"{t} not found (install devkitA64; set DEVKITPRO)")
+                raise KitError(f"{t} not found (install devkitA64 and switch-tools; set DEVKITPRO)")
         cmds = _ninja_commands(build_dir)
         compile_line = next((c for c in cmds if "ff7_no_guest.c" in c and " -c " in c), None)
         if compile_line is None:
@@ -405,7 +507,7 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         link_line = next((c for c in cmds if f" -o {ELF} " in c), None)
         if link_line is None:
             raise KitError(f"no link of {ELF} in {build_dir}")
-        compile_a = harvest_compile_args(compile_line, root, devkitpro)
+        compile_a = clang_compile_args(harvest_compile_args(compile_line, root, devkitpro))
         link_a, rt = harvest_link_args(link_line, build_dir, devkitpro,
                                        os.path.join(root, "build", "ffmpeg-switch2"), root)
         check_required_rt(rt)
@@ -417,25 +519,32 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         if unbuilt:
             raise KitError(f"not built: {', '.join(unbuilt)} (tools/nx/build_kit.sh builds the link's inputs)")
         _check_pins(link_a, devkitpro)
-        toolchain = _toolchain(devkitpro, gcc)
-        log(f"VERSION {version} (NACP {nacp}), gcc {toolchain['gcc']}; compile.args {len(compile_a)} arguments, "
-            f"link.args {len(link_a)}, {len(rt)} rt files")
+        log(f"VERSION {version} (NACP {nacp}), format {kf.KIT_FORMAT}, clang {TOOLCHAIN_JSON['llvm']}; compile.args "
+            f"{len(compile_a)} arguments; the block from {len(rt)} link inputs")
+        block_dir = os.path.join(build_dir, BLOCK_DIR)
+        (block or _default_block())(build_dir, block_dir, devkitpro=devkitpro)
+        with open(os.path.join(block_dir, "final.args"), encoding="utf-8") as f:
+            only_tokens(kf.FINAL_ARGS, f.read().splitlines(), (kf.KIT, kf.OUT, kf.GUEST_RSP))
 
         if os.path.isdir(stage):
             shutil.rmtree(stage)
         os.makedirs(stage)   # (and out_dir)
         j = lambda *p: os.path.join(stage, *p)   # noqa: E731
+        _write(j(kf.FORMAT), kf.KIT_FORMAT + "\n")
         _write(j(kf.VERSION), version + "\n")
         _write(j(kf.NACP_VERSION), nacp + "\n")
-        _write(j(kf.TOOLCHAIN), json.dumps(toolchain, indent=2, sort_keys=True) + "\n")
+        _write(j(kf.TOOLCHAIN), json.dumps(TOOLCHAIN_JSON, indent=2, sort_keys=True) + "\n")
         _write(j(kf.NACP_JSON), json.dumps({"name": NACP_NAME, "author": NACP_AUTHOR, "version": nacp}, indent=2) + "\n")
         _write(j(kf.COMPILE_ARGS), "\n".join(compile_a) + "\n")
-        _write(j(kf.LINK_ARGS), "\n".join(link_a) + "\n")
-        os.makedirs(j(kf.RT))
-        for name, src in sorted(rt.items()):
-            r = subprocess.run([strip, "--strip-debug", "-o", j(kf.RT, name), src], capture_output=True, text=True)
-            if r.returncode != 0:
-                raise KitError(f"strip --strip-debug {src} failed: {r.stderr.strip()}")
+        for name, rel in sorted(BLOCK_FILES.items()):
+            _copy(os.path.join(block_dir, name), j(rel))
+        os.makedirs(os.path.dirname(j(kf.NRO_NACP)))
+        _run_tool([nacptool, "--create", NACP_NAME, NACP_AUTHOR, nacp, j(kf.NRO_NACP)], "nacptool")
+        if os.path.isdir(romfs):   # borealis' resources and src/launcher/res, as ff7nx_launcher_romfs copied them
+            _run_tool([build_romfs, romfs, j(kf.NRO_ROMFS)], "build_romfs")
+        n_newlib = _copy_newlib(devkitpro, j(kf.INCLUDE, "newlib"))
+        licenses = _copy_licenses(devkitpro, j(kf.LICENSES))
+        log(f"include/newlib: {n_newlib} C headers; {kf.LICENSES}/: {', '.join(licenses)}")
         r32 = os.path.join(root, "external", "pcrecomp", "runtime", "recomp32")
         for f in sorted(os.listdir(r32)):
             if f.endswith(".h"):
@@ -470,21 +579,18 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         _copy(os.path.join(root, "external", "7th-Heaven", "AppUI", "Resources", "7thHeaven.var"),
               j(kf.SD, "7thHeaven.var"))
         _copy(os.path.join(build_dir, "icon.jpg"), j(kf.SD, "icon.jpg"))
-        if os.path.isdir(romfs):   # borealis' resources and src/launcher/res, as ff7nx_launcher_romfs copied them
-            for dp, dn, fn in os.walk(romfs):
-                dn.sort()
-                for f in sorted(fn):
-                    full = os.path.join(dp, f)
-                    _copy(full, j(kf.ROMFS, os.path.relpath(full, romfs)))
         seal(stage)
     except PACK_ERRORS as e:
         print(f"make_kit: {_why(e)}", file=sys.stderr)
         shutil.rmtree(stage, ignore_errors=True)
         return 1
 
+    if os.path.isfile(os.path.join(stage, kit_gate.LICENSES_TODO)) and not release:
+        log(f"{kit_gate.LICENSES_TODO}: the licence list is not final (Task 14); passed without --release, refused "
+            "with it")
     paths = kit_gate.machine_paths(root)
     print(kit_gate.paths_line(paths), flush=True)
-    problems = kit_gate.gate(stage, nm, ar, paths)
+    problems = kit_gate.gate(stage, nm, ar, paths, release)
     if problems:
         print("\n".join(problems))
         print(f"make_kit: the gate refused the kit: no zip written (the refused tree is kept in {stage})",
@@ -502,10 +608,12 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
             os.remove(zpath + ".tmp")
         shutil.rmtree(stage, ignore_errors=True)
         return 1
+    runtime_o = os.path.getsize(os.path.join(stage, kf.RUNTIME_O))
     shutil.rmtree(stage)
     packed = os.path.getsize(zpath)
     log(f"unpacked {unpacked / 1048576:.1f} MB ({unpacked} bytes), packed {packed} bytes")
-    print(f"kit: {zpath} ({packed / 1048576:.1f} MB), version {version}, {len(rt)} rt files", flush=True)
+    print(f"kit: {zpath} ({packed / 1048576:.1f} MB), version {version}, format {kf.KIT_FORMAT}, runtime.o "
+          f"{runtime_o / 1048576:.1f} MB", flush=True)
     return 0
 
 
@@ -514,8 +622,10 @@ def main(argv=None):
     ap.add_argument("build_dir", help="the kit build (build/nx-kit: src/nx configured with -DFF7NX_KIT=ON, built)")
     ap.add_argument("out_dir", help="where kit-switch2-<VERSION>.zip goes (build/kit)")
     ap.add_argument("--allow-dirty", action="store_true", help="pack a tree with uncommitted changes (logged)")
+    ap.add_argument("--release", action="store_true",
+                    help=f"a release kit: the gate refuses {kit_gate.LICENSES_TODO} (the licence list unfinished)")
     a = ap.parse_args(argv)
-    return make_kit(os.path.abspath(a.build_dir), os.path.abspath(a.out_dir), a.allow_dirty)
+    return make_kit(os.path.abspath(a.build_dir), os.path.abspath(a.out_dir), a.allow_dirty, release=a.release)
 
 
 if __name__ == "__main__":

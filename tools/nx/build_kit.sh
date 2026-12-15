@@ -4,20 +4,22 @@
 #   1. configure build/nx-kit as tools/nx/build_switch2.sh --game does, with -DFF7NX_KIT=ON (FF7_NO_GUEST: no lift) and
 #      -DFF7NX_PREFIX_MAP (tools/env.sh FF7_PREFIX_MAP: the repo root mapped to "ff7recomp" in every object)
 #   2. build what the game ELF links (the --game target list, plus nx_thread_detach, which --game's link builds)
-#   3. make_kit.py build/nx-kit build/kit: build/kit/kit-switch2-<VERSION>.zip
-# usage: bash tools/nx/build_kit.sh [--allow-dirty]
+#   3. make_kit.py build/nx-kit build/kit: build/kit/kit-switch2-<VERSION>.zip (kit format 2: the runtime block, made in
+#      build/nx-kit/runtime-block by tools/nx/make_runtime_block.py; clang compile args; the NACP and romfs image)
+# usage: bash tools/nx/build_kit.sh [--allow-dirty] [--release]
 #   --allow-dirty  pack a tree with uncommitted changes (make_kit.py logs it; refused without it, exit 2)
+#   --release      a release kit: the gate refuses licenses/TODO-Task14 (the licence list unfinished; logged without)
 #   FF7NX_KIT_DEFAULT_ICON=1  libounce's default icon when docs/images/icon.svg cannot be made one (tools/nx/kit_icon.sh)
-# Needs $DEVKITPRO (default /opt/devkitpro) with libounce, switch-curl and switch-zlib (PL1: libcurl, libminizip, libz), build/ffmpeg-switch2 (tools/build_ffmpeg_switch2.sh) and
+# Needs $DEVKITPRO (default /opt/devkitpro) with libounce, switch-curl, switch-zlib (PL1: libcurl, libminizip, libz) and switch-tools (nacptool, build_romfs), build/ffmpeg-switch2 (tools/build_ffmpeg_switch2.sh) and
 # build/shaders (tools/compile_shaders.sh).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/tools/env.sh"   # caps (FF7NX_JOBS, background QoS) and $PY
-ALLOW=()
+FLAGS=()
 for a in "$@"; do
   case "$a" in
-    --allow-dirty) ALLOW=(--allow-dirty) ;;
-    *) echo "usage: $0 [--allow-dirty]" >&2; exit 64 ;;
+    --allow-dirty|--release) FLAGS+=("$a") ;;
+    *) echo "usage: $0 [--allow-dirty] [--release]" >&2; exit 64 ;;
   esac
 done
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -42,4 +44,4 @@ cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_
 cmake --build "$OUT" --target ff7_core ffnx nx_game_platform nx_platform nx_entry nx_game_main nx_thread_detach bgfx \
   ff7_launcher_core ff7_launcher_ui borealis SDL3-static \
   -- -k 0 || { echo "error: the kit build failed" >&2; exit 1; }
-"$PY" -I "$ROOT/tools/nx/make_kit.py" "$OUT" "$ROOT/build/kit" ${ALLOW[@]+"${ALLOW[@]}"}
+"$PY" -I "$ROOT/tools/nx/make_kit.py" "$OUT" "$ROOT/build/kit" ${FLAGS[@]+"${FLAGS[@]}"}

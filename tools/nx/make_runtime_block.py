@@ -15,7 +15,9 @@ libounce's switch.specs applied. From it this writes <out_dir>/:
                   the archives on today's line; the one library before them, -lpthread, defines nothing).
                   --unique=* keeps every input section its own section, so the final --gc-sections sees the same
                   pieces GNU ld's did. Debug info is left out (--strip-debug), as make_kit has always stripped rt/.
-  runtime.map     the -r link's map (which archive member came in for which symbol)
+                  Checked: it defines each wrapped name and its __wrap_, and leaves no __real_ of one undefined.
+  runtime.map     the -r link's map (which archive member came in for which symbol); it names this machine's paths, so
+                  make_kit.py leaves it in the build folder and never ships it
   module_name.o   the .nx-module-name section devkitPro ld's --nx-module-name writes (neither lld nor Arm's ld has
                   that option)
   switch.ld       libounce's switch.ld, changed only where ld.lld refuses it or lays it out unlike GNU ld
@@ -62,7 +64,7 @@ ELF = make_kit.ELF
 MODULE_NAME = os.path.splitext(ELF)[0]   # what --nx-module-name takes from the output name ff7-recomp-nx.elf
 WRAPPED = guest_undefs.WRAPPED
 UNDEFS_TXT = os.path.join(HERE, "guest_undefs.txt")
-LINK = kf.KIT + "/link"   # the block's folder in the kit (Task 4: kitformat.LINK_DIR)
+LINK = kf.KIT + "/" + kf.LINK_DIR   # the block's folder in the kit
 OUT_FILES = ("runtime.o", "runtime.map", "module_name.o", "switch.ld", "final.args", "WRAPPED")
 GUEST_RSP_NAME = "guest.rsp"   # the builder's response file of guest objects (builder/ff7nx/link.py)
 
@@ -194,7 +196,7 @@ def final_args(ld_argv):
             LINK + "/module_name.o", LINK + "/runtime.o", kf.GUEST_RSP]
     if [a for a in out if "wrap" in a]:
         raise KitError("a --wrap reached the final link")
-    return make_kit._no_raw_paths(out)
+    return make_kit._no_raw_paths(out, kf.FORMAT2_TOKENS)
 
 
 # ---- the module name ----
@@ -296,6 +298,25 @@ class BlockReport:
     seconds: float = 0.0                        # the -r link's
 
 
+def check_block_symbols(nm, path):
+    """KitError unless the block at path defines each wrapped name and its __wrap_ (the wraps resolve), and leaves no
+    __real_<name> undefined (an undefined one means the wrap did not take effect at the -r step: the final link has no
+    --wrap to rename it)."""
+    def names(*opts):
+        r = subprocess.run([nm, *opts, path], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise KitError(f"nm {os.path.basename(path)} failed: {r.stderr.strip()}")
+        return {line.split()[-1] for line in r.stdout.splitlines() if line.strip()}
+    defined = names("--defined-only", "--extern-only")
+    missing = [n for w in WRAPPED for n in (w, "__wrap_" + w) if n not in defined]
+    if missing:
+        raise KitError(f"{os.path.basename(path)} does not define {', '.join(missing)}: the wraps would not resolve")
+    real = sorted(n for n in names("--undefined-only") if n in {"__real_" + w for w in WRAPPED})
+    if real:
+        raise KitError(f"{os.path.basename(path)} leaves {', '.join(real)} undefined: the wrap did not take effect at "
+                       "the -r step")
+
+
 def _tool(devkitpro, name):
     p = os.path.join(devkitpro, "devkitA64", "bin", "aarch64-none-elf-" + name)
     if not os.path.isfile(p):
@@ -343,13 +364,7 @@ def make_block(build_dir, out_dir, undefs_path=UNDEFS_TXT, *, devkitpro=None):
             raise KitError(f"ld -r failed: {r.stderr.strip()[-2000:]}")
         for w in r.stderr.strip().splitlines():
             log("ld -r: " + w)
-        r = subprocess.run([nm, "--defined-only", "--extern-only", j("runtime.o")], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise KitError(f"nm runtime.o failed: {r.stderr.strip()}")
-        defined = {line.split()[-1] for line in r.stdout.splitlines() if line.strip()}
-        missing = [n for w in WRAPPED for n in (w, "__wrap_" + w) if n not in defined]
-        if missing:
-            raise KitError(f"runtime.o does not define {', '.join(missing)}: the wraps would not resolve")
+        check_block_symbols(nm, j("runtime.o"))
         module_name_object(MODULE_NAME, j("module_name.o"), as_tool)
         derive_linker_script(script, j("switch.ld"))
         make_kit._write(j("final.args"), "\n".join(fa) + "\n")

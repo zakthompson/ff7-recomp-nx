@@ -1,13 +1,16 @@
-"""tools/nx/make_kit.py: the Switch 2 engine kit's packer (compile/link templates, LIFTVERSION, the dirty rule).
+"""tools/nx/make_kit.py: the Switch 2 engine kit's packer (kit format 2: compile args, the block, NRO parts, the
+versions, the dirty and release rules).
 
 The harvest fixtures are Ninja command lines recorded from build/nx-game/build.ninja (the game build of
 v2.0.10-161-gf35953b), with the machine's paths made generic (/home/dev/ff7-recomp-nx). The guest compile line is
 recomp_0000.c's: the kit build's ff7_no_guest.c line has the same flags (cmake/ff7core.cmake's ff7_guest target).
-The end-to-end pack runs on a fake tree with tiny objects compiled by devkitA64 (no game bytes anywhere).
+The end-to-end pack runs on a fake tree with tiny objects compiled by devkitA64 (no game bytes anywhere), with a
+stand-in for the runtime block (_fake_block; the real make_block is tests/nx/test_runtime_block.py's and Task 3's) and
+devkitPro's real nacptool, build_romfs and newlib headers.
 """
 import gzip
-import hashlib
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -66,6 +69,26 @@ def test_compile_args_mapped():
     for gone in ("-MD", "-MT", "-MF", "-o", "-c"):
         assert gone not in args
     assert not [a for a in args if "recomp_0000" in a or "gcc" in a]
+
+
+def test_clang_compile_args():
+    """Format 2: the player's bundled clang compiles the guest with newlib's C headers from the kit, no devkitPro."""
+    gcc = make_kit.harvest_compile_args(COMPILE_LINE, GROOT, DKP)
+    args = make_kit.clang_compile_args(gcc)
+    assert "-mtp=soft" not in args   # devkitA64-only
+    assert not [a for a in args if "@DEVKITPRO@" in a], args
+    assert "--target=aarch64-none-elf" in args and "-nostdlibinc" in args
+    i = args.index("@KIT@/include/newlib")
+    assert args[i - 1] == "-isystem"
+    for keep in ("-mcpu=cortex-a78c+crypto", "-O1", "-w", "-fno-strict-aliasing", "-ffp-contract=off",
+                 "-ffunction-sections", "-fdata-sections", "-fPIC", "-I@KIT@/include", "-I@GEN@", "-D__SWITCH2__"):
+        assert keep in args, keep
+    assert args[args.index("-include") + 1] == "@KIT@/include/portable_guest.h"
+    assert args.index("-O2") < args.index("-O1")   # the last -O wins: the guest's -O1, as today
+    assert {t for a in args for t in ("@KIT@", "@GEN@", "@OUT@", "@GUEST_RSP@") if t in a} == {"@KIT@", "@GEN@"}
+    # any other devkitPro path (not an include) is refused rather than dropped
+    with pytest.raises(kitformat.KitError, match="@DEVKITPRO@"):
+        make_kit.clang_compile_args(gcc + ["-specs=@DEVKITPRO@/libounce/switch.specs"])
 
 
 def test_link_args_guest_slot():
@@ -150,7 +173,20 @@ def test_liftversion_ignores_version_and_sd(tmp_path):
     assert c[kitformat.LIFTVERSION] != b[kitformat.LIFTVERSION]
 
 
+def test_compileversion_changes_with_llvm(tmp_path):
+    kit = _kit_tree(tmp_path)
+    (kit / "TOOLCHAIN").write_text('{"llvm": "23.1.5", "target": "aarch64-none-elf"}\n')
+    a = _sealed(kit)[kitformat.COMPILEVERSION]
+    (kit / "TOOLCHAIN").write_text('{"llvm": "23.1.6", "target": "aarch64-none-elf"}\n')
+    b = _sealed(kit)[kitformat.COMPILEVERSION]
+    (kit / "include" / "newlib").mkdir()
+    (kit / "include" / "newlib" / "stdio.h").write_text("/* stdio */\n")
+    c = _sealed(kit)[kitformat.COMPILEVERSION]
+    assert len({a, b, c}) == 3
+
+
 def test_compileversion_follows_include_args_and_gcc(tmp_path):
+    """Format 1's TOOLCHAIN (gcc): the builder's fake kit seals with it until Task 5 moves the builder to format 2."""
     kit = _kit_tree(tmp_path)
     a = _sealed(kit)[kitformat.COMPILEVERSION]
     (kit / "TOOLCHAIN").write_text('{"gcc": "16.2.0", "sha256": {}, "packages": []}\n')
@@ -187,8 +223,12 @@ def test_dirty_refused(tmp_path):
 
 
 A64 = os.path.join(os.environ.get("DEVKITPRO", DKP), "devkitA64")
-needs_a64 = pytest.mark.skipif(not os.path.isfile(os.path.join(A64, "bin", "aarch64-none-elf-gcc")),
-                               reason=f"devkitA64 not found at {A64}: the fake tree's objects need its gcc, ar and strip")
+DKP_TOOLS = os.path.join(os.environ.get("DEVKITPRO", DKP), "tools")   # nacptool, build_romfs
+needs_a64 = pytest.mark.skipif(
+    not (os.path.isfile(os.path.join(A64, "bin", "aarch64-none-elf-gcc"))
+         and all(os.path.isfile(os.path.join(DKP_TOOLS, "bin", t)) for t in ("nacptool", "build_romfs"))),
+    reason=f"devkitA64 or switch-tools not found at {A64}, {DKP_TOOLS}: the fake tree needs gcc, ar, ld, nacptool and "
+           "build_romfs")
 
 
 def _a64(tool):
@@ -234,7 +274,11 @@ def _fake_tree(tmp_path, version):
         p = dkp / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(rel)
-    os.symlink(A64, dkp / "devkitA64")
+    os.symlink(A64, dkp / "devkitA64")   # newlib's headers come from here, as in a real kit
+    os.symlink(DKP_TOOLS, dkp / "tools")
+    for n in ("libnx-ISC.txt", "libounce-ISC.txt", "mimalloc-MIT.txt"):
+        (dkp / "libounce" / "licenses").mkdir(parents=True, exist_ok=True)
+        (dkp / "libounce" / "licenses" / n).write_text(f"{n} text\n")
 
     build = root / "build" / "nx-kit"
     build.mkdir(parents=True)
@@ -274,25 +318,107 @@ def _fake_tree(tmp_path, version):
     return root, dkp, build
 
 
+def _fake_block(dkp):
+    """make_runtime_block.make_block's stand-in (the real one needs the whole engine and devkitPro's libraries; Task 3
+    compared it): runtime.o is `ld -r --whole-archive` of the link's own inputs (so a path in one reaches it, as in
+    the real block), final.args and WRAPPED have the real shape, and runtime.map names the build folder (R8: it stays
+    there, never in the kit)."""
+    def block(build_dir, out_dir, **_kw):
+        line = next(c for c in make_kit._ninja_commands(build_dir) if f" -o {make_kit.ELF} " in c)
+        _args, rt = make_kit.harvest_link_args(line, build_dir, str(dkp))
+        os.makedirs(out_dir, exist_ok=True)
+        j = lambda n: os.path.join(out_dir, n)   # noqa: E731
+        subprocess.run([_a64("ld"), "-r", "--strip-debug", "-o", j("runtime.o"), "--whole-archive"]
+                       + sorted(rt.values()), check=True)
+        subprocess.run([_a64("as"), "-o", j("module_name.o"), "/dev/null"], check=True)
+        for name, text in (("switch.ld", "SECTIONS { }\n"), ("WRAPPED", "exit\n_exit\nabort\n"),
+                           ("final.args", "-T\n@KIT@/link/switch.ld\n-pie\n-Map=@OUT@.map\n-o\n@OUT@.elf\n"
+                                          "@KIT@/link/module_name.o\n@KIT@/link/runtime.o\n@GUEST_RSP@\n"),
+                           ("runtime.map", f"{build_dir}/CMakeFiles/nx_game_main.dir/nx_main.o\n")):
+            with open(j(name), "w") as f:
+                f.write(text)
+    return block
+
+
+def _pack(build, out, allow_dirty=False, *, root, devkitpro, **kw):
+    return make_kit.make_kit(build, out, allow_dirty, root=root, devkitpro=devkitpro, block=_fake_block(devkitpro), **kw)
+
+
+FORMAT2_FILES = ("FORMAT", "VERSION", "NACP_VERSION", "LIFTVERSION", "COMPILEVERSION", "TOOLCHAIN", "nacp.json",
+                 "compile.args", "link/final.args", "link/runtime.o", "link/module_name.o", "link/switch.ld",
+                 "link/WRAPPED", "nro/ff7-recomp-nx.nacp", "nro/romfs.bin", "include/recomp_types.h",
+                 "include/portable_guest.h", "include/newlib/stdio.h", "include/newlib/sys/types.h",
+                 "include/newlib/machine/endian.h", "licenses/libounce/libnx-ISC.txt",
+                 "licenses/libounce/libounce-ISC.txt", "licenses/libounce/mimalloc-MIT.txt", "licenses/TODO-Task14",
+                 "lift/tools/run_lift.py", "lift/config/catalog.json.gz", "sd/FFNx.toml", "sd/icon.jpg", "MANIFEST.sha256")
+
+
+@needs_a64
+def test_kit_has_format_2_layout(tmp_path, capsys):
+    root, dkp, build = _romfs_tree(tmp_path, "brls")
+    (build / "romfs" / "xml").mkdir(parents=True)
+    (build / "romfs" / "xml" / "a.xml").write_text("<x/>\n")
+    out = tmp_path / "kitout"
+    rc = _pack(str(build), str(out), True, root=str(root), devkitpro=str(dkp))
+    log = capsys.readouterr()
+    assert rc == 0, log.out + log.err
+    with zipfile.ZipFile(next(out.glob("*.zip"))) as z:
+        names = set(z.namelist())
+        read = lambda n: z.read(n).decode()   # noqa: E731
+        assert read("FORMAT").strip() == kitformat.KIT_FORMAT == "2"
+        assert json.loads(read("TOOLCHAIN")) == {"llvm": "23.1.5", "target": "aarch64-none-elf"}
+        assert json.loads(read("nacp.json")) == {"name": "FF7 Recomp NX", "author": "ff7-recomp-nx",
+                                                 "version": read("NACP_VERSION").strip()}
+        nacp = z.read(kitformat.NRO_NACP)
+        romfs = z.read(kitformat.NRO_ROMFS)
+        compile_a = read("compile.args").splitlines()
+        final_a = read(kitformat.FINAL_ARGS).splitlines()
+    for want in FORMAT2_FILES:
+        assert want in names, want
+    for name in ("FINAL_ARGS", "RUNTIME_O", "MODULE_NAME_O", "LINKER_SCRIPT", "WRAPPED", "NRO_NACP", "NRO_ROMFS"):
+        assert getattr(kitformat, name) in names, name
+    assert not [n for n in names if n.startswith(("rt/", "romfs/", "include/newlib/c++/")) or n == "link.args"]
+    assert "link/runtime.map" not in names   # R8: machine paths; it stays in the build folder
+    assert (build / "runtime-block" / "runtime.map").is_file()
+    assert len(nacp) == 0x4000 and nacp[:13] == b"FF7 Recomp NX"   # nacptool's control.nacp
+    assert len(romfs) > 0x50 and b"a.xml" in romfs.replace(b"\0", b"")   # build_romfs' image (UTF-16 names)
+    assert "--target=aarch64-none-elf" in compile_a and "@KIT@/include/newlib" in compile_a
+    assert {t for a in compile_a for t in kitformat.FORMAT2_TOKENS if t in a} <= {kitformat.KIT, kitformat.GEN}
+    assert {t for a in final_a for t in kitformat.FORMAT2_TOKENS if t in a} == \
+        {kitformat.KIT, kitformat.OUT, kitformat.GUEST_RSP}
+    assert "make_kit: licenses/TODO-Task14" in log.out   # logged, not refused, without --release
+
+
+@needs_a64
+def test_release_refuses_the_licence_todo(tmp_path, capsys):
+    root, dkp, build = _fake_tree(tmp_path, "v2.0.10-170-gabcdef1")
+    out = tmp_path / "kitout"
+    rc = _pack(str(build), str(out), root=str(root), devkitpro=str(dkp), release=True)
+    log = capsys.readouterr()
+    assert rc == 1, log.out + log.err
+    assert "REFUSED licenses/TODO-Task14: " in log.out
+    assert not list(out.glob("*.zip"))
+
+
 @needs_a64
 def test_allow_dirty_logged(tmp_path, capsys):
     version = "v2.0.10-170-gabcdef1-dirty"
     root, dkp, build = _fake_tree(tmp_path, version)
     out = tmp_path / "kitout"
-    rc = make_kit.make_kit(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    rc = _pack(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
     log = capsys.readouterr().out
     assert rc == 0, log
     assert f"make_kit: packing a dirty tree (--allow-dirty): VERSION {version}" in log
-    assert "gate: PASS (7 archives, 0 recomp_ members, 0 sub_ symbols)" in log
+    assert "gate: PASS (0 archives, 2 objects, 0 recomp_ members, 0 sub_ symbols)" in log
     zpath = out / f"kit-switch2-{version}.zip"
-    assert f"kit: {zpath} (" in log and f"version {version}, 12 rt files" in log
+    assert f"kit: {zpath} (" in log and f"version {version}, format 2, runtime.o " in log
     with zipfile.ZipFile(zpath) as z:
         names = set(z.namelist())
         assert z.read("VERSION").decode().strip() == version
-        assert z.read("link.args").decode().splitlines().count(kitformat.GUEST_RSP) == 1
+        assert z.read(kitformat.FINAL_ARGS).decode().splitlines().count(kitformat.GUEST_RSP) == 1
         assert "-I@GEN@" in z.read("compile.args").decode().splitlines()
         man = z.read(kitformat.MANIFEST).decode()
-    for want in ("rt/nx_main.o", "rt/libavutil.a", "rt/libff7_core.a", "include/recomp_types.h",
+    for want in ("link/runtime.o", "include/recomp_types.h",
                  "include/portable_guest.h", "lift/tools/run_lift.py", "lift/pcrecomp/tools/lift/lift32.py",
                  "lift/config/hooks.txt", "lift/config/catalog.json.gz", "lift/config/ffnx_manifests/ffnx_manifest_l1.json",
                  "sd/shaders/FFNx.flat.vk.frag", "sd/FFNx.toml", "sd/FFNx.lighting.toml", "sd/7thHeaven.var",
@@ -301,12 +427,7 @@ def test_allow_dirty_logged(tmp_path, capsys):
     for not_wanted in ("sd/shaders/FFNx.flat.gles.frag", "sd/FFNx.vert", "lift/pcrecomp/tools/lift/notes.asm"):
         assert not_wanted not in names
     assert len(man.splitlines()) == len(names) - 1
-    # debug info stripped from what the kit ships
-    with zipfile.ZipFile(zpath) as z:
-        z.extract("rt/nx_main.o", tmp_path / "x")
-    sec = subprocess.run([_a64("objdump"), "-h", str(tmp_path / "x" / "rt" / "nx_main.o")],
-                         capture_output=True, text=True, check=True).stdout
-    assert ".debug_info" not in sec
+    assert "nro/romfs.bin" not in names   # a stub-launcher kit has no romfs
     assert not list(out.glob("*.tmp")) and not [p for p in out.iterdir() if p.is_dir()]
 
 
@@ -322,7 +443,7 @@ def test_compile_args_drop_prefix_maps(capsys):
 
 
 @needs_a64
-def test_machine_path_in_rt_refused(tmp_path, capsys):
+def test_machine_path_in_block_refused(tmp_path, capsys):
     version = "v2.0.10-170-gabcdef1-dirty"
     root, dkp, build = _fake_tree(tmp_path, version)
     src = root / "external" / "bx" / "src" / "bx.c"
@@ -331,11 +452,11 @@ def test_machine_path_in_rt_refused(tmp_path, capsys):
     obj = build / "CMakeFiles" / "nx_thread_detach.dir" / "nx_thread_detach.o"
     subprocess.run([_a64("gcc"), "-c", str(src), "-o", str(obj)], check=True)
     out = tmp_path / "kitout"
-    rc = make_kit.make_kit(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    rc = _pack(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
     log = capsys.readouterr()
     assert rc == 1, log.out + log.err
     assert f"gate: no file may hold {root}" in log.out
-    assert f"REFUSED rt/nx_thread_detach.o: holds this machine's path {root}" in log.out
+    assert f"REFUSED link/runtime.o: holds this machine's path {root}" in log.out
     assert "the gate refused the kit: no zip written" in log.err
     assert not list(out.glob("*.zip"))
 
@@ -350,7 +471,7 @@ def test_unreadable_source_refused_and_stage_removed(tmp_path, capsys):
     hooks.chmod(0)
     try:
         out = tmp_path / "kitout"
-        rc = make_kit.make_kit(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+        rc = _pack(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
     finally:
         hooks.chmod(0o644)
     err = capsys.readouterr().err
@@ -368,7 +489,7 @@ def test_malformed_compile_line_refused(tmp_path, capsys):
     ninja.write_text(ninja.read_text().replace("src/host/ff7_no_guest.c\nrule link",
                                                "src/host/ff7_no_guest.c -include\nrule link", 1))
     out = tmp_path / "kitout"
-    rc = make_kit.make_kit(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    rc = _pack(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
     err = capsys.readouterr().err
     assert rc == 1, err
     assert err.startswith("make_kit: IndexError: ") and "(an unexpected harvest or packing error)" in err, err
@@ -436,14 +557,10 @@ def test_borealis_archives_arrive_as_rt():
         make_kit.harvest_link_args(line.replace("-fPIE", "-fPIE -L/Users/x/lib", 1), GBUILD, DKP, root=GROOT)
 
 
-def test_minizip_pinned(tmp_path):
-    assert "portlibs/switch/lib/libminizip.a" in make_kit.PINS
-    assert {"minizip", "curl"} <= set(make_kit.LINKED_PINS)
-    root, dkp, build = _fake_tree(tmp_path, "v2.0.10-170-gabcdef1-dirty")
-    tc = make_kit._toolchain(str(dkp), os.path.join(A64, "bin", "aarch64-none-elf-gcc"))
-    want = hashlib.sha256(b"portlibs/switch/lib/libminizip.a").hexdigest()   # the fake tree writes its path as content
-    assert tc["sha256"]["portlibs/switch/lib/libminizip.a"] == want
-    assert "switch-zlib" in make_kit.PACKAGES   # `pacman -Qo libminizip.a`: switch-zlib owns it
+def test_minizip_pinned():
+    """The libraries the block takes from the portlibs are the pinned files (switch-zlib owns libminizip.a)."""
+    assert make_kit.LINKED_PINS["minizip"] == "portlibs/switch/lib/libminizip.a"
+    assert set(make_kit.LINKED_PINS) == {"vulkan", "z", "minizip", "curl"}
 
 
 @needs_a64
@@ -452,7 +569,7 @@ def test_link_without_curl_or_minizip_refused(lib, tmp_path, capsys):
     root, dkp, build = _fake_tree(tmp_path, "v2.0.10-170-gabcdef1-dirty")
     ninja = build / "build.ninja"
     ninja.write_text(ninja.read_text().replace(f"{dkp}/portlibs/switch/lib/{lib}", ""))
-    rc = make_kit.make_kit(str(build), str(tmp_path / "kitout"), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    rc = _pack(str(build), str(tmp_path / "kitout"), allow_dirty=True, root=str(root), devkitpro=str(dkp))
     assert rc == 1
     assert lib in capsys.readouterr().err
 
@@ -483,20 +600,22 @@ def test_romfs_packed(tmp_path, capsys):
     (build / "romfs" / "i18n").mkdir()
     (build / "romfs" / "i18n" / "en-US.json").write_text("{}\n")
     out = tmp_path / "kitout"
-    rc = make_kit.make_kit(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    rc = _pack(str(build), str(out), allow_dirty=True, root=str(root), devkitpro=str(dkp))
     log = capsys.readouterr().out
     assert rc == 0, log
     with zipfile.ZipFile(next(out.glob("*.zip"))) as z:
         names = set(z.namelist())
         man = z.read(kitformat.MANIFEST).decode()
-    assert {"romfs/xml/a.xml", "romfs/i18n/en-US.json"} <= names
-    assert "  romfs/xml/a.xml" in man
+        romfs = z.read(kitformat.NRO_ROMFS).replace(b"\0", b"")
+    assert not [n for n in names if n.startswith("romfs/")]   # format 2: the image, built at kit time
+    assert b"a.xml" in romfs and b"en-US.json" in romfs and b"<x/>" in romfs
+    assert f"  {kitformat.NRO_ROMFS}" in man
 
 
 @needs_a64
 def test_brls_kit_without_romfs_refused(tmp_path, capsys):
     root, dkp, build = _romfs_tree(tmp_path, "brls")
-    rc = make_kit.make_kit(str(build), str(tmp_path / "kitout"), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    rc = _pack(str(build), str(tmp_path / "kitout"), allow_dirty=True, root=str(root), devkitpro=str(dkp))
     assert rc == 1
     assert "romfs" in capsys.readouterr().err
 
@@ -504,5 +623,13 @@ def test_brls_kit_without_romfs_refused(tmp_path, capsys):
 @needs_a64
 def test_stub_kit_needs_no_romfs(tmp_path, capsys):
     root, dkp, build = _romfs_tree(tmp_path, "stub")
-    rc = make_kit.make_kit(str(build), str(tmp_path / "kitout"), allow_dirty=True, root=str(root), devkitpro=str(dkp))
+    rc = _pack(str(build), str(tmp_path / "kitout"), allow_dirty=True, root=str(root), devkitpro=str(dkp))
     assert rc == 0, capsys.readouterr()
+
+
+def test_cli_release_flag(monkeypatch):
+    """--release (build_kit.sh --release) reaches make_kit; --allow-dirty keeps its own meaning."""
+    seen = {}
+    monkeypatch.setattr(make_kit, "make_kit", lambda b, o, allow_dirty=False, **kw: seen.update(allow=allow_dirty, **kw) or 0)
+    assert make_kit.main(["b", "o", "--release"]) == 0 and seen == {"allow": False, "release": True}
+    assert make_kit.main(["b", "o", "--allow-dirty"]) == 0 and seen == {"allow": True, "release": False}

@@ -96,7 +96,7 @@ def test_gate_cli_zip(tmp_path):
                 zf.write(full, os.path.relpath(full, kit))
     r = subprocess.run([sys.executable, "-I", TOOL, str(z), "--nm", NM, "--ar", AR], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert r.stdout.strip().splitlines()[-1] == "gate: PASS (1 archives, 0 recomp_ members, 0 sub_ symbols)"
+    assert r.stdout.strip().splitlines()[-1] == "gate: PASS (1 archives, 1 objects, 0 recomp_ members, 0 sub_ symbols)"
     cc(kit / "rt" / "lifted.o", "void sub_00401000(void) {}\n")
     r = subprocess.run([sys.executable, "-I", TOOL, str(kit), "--nm", NM, "--ar", AR], capture_output=True, text=True)
     assert r.returncode == 1 and r.stdout.splitlines()[1].startswith("REFUSED rt/lifted.o: "), r.stdout + r.stderr
@@ -218,3 +218,69 @@ def test_corrupt_gz_message(tmp_path):
     r = subprocess.run([sys.executable, "-I", TOOL, str(kit), "--nm", NM, "--ar", AR, "--path", "/nowhere"],
                        capture_output=True, text=True)
     assert r.returncode == 1 and "Traceback" not in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+# ---- Task 4: kit format 2 (the runtime block, newlib's headers, the licences) ----
+
+def block_kit(tmp_path):
+    """A clean format-2 kit: link/runtime.o (an engine object calling a lifted function), final.args, newlib headers."""
+    kit = clean_kit(tmp_path)
+    cc(kit / "link" / "runtime.o", "extern void sub_00401000(void);\nvoid engine2(void) { sub_00401000(); }\n")
+    (kit / "link" / "final.args").write_text("-T\n@KIT@/link/switch.ld\n@KIT@/link/runtime.o\n@GUEST_RSP@\n")
+    for rel in ("include/newlib/stdio.h", "include/newlib/sys/types.h"):
+        (kit / rel).parent.mkdir(parents=True, exist_ok=True)
+        (kit / rel).write_text("/* newlib */\n")
+    return kit
+
+
+def test_gate_passes_clean_block_kit(tmp_path):
+    assert kit_gate.gate(str(block_kit(tmp_path)), NM, AR, ["/nowhere"]) == []
+
+
+@pytest.mark.parametrize("text,needle", [("-specs=@DEVKITPRO@/libounce/switch.specs", "@DEVKITPRO@"),
+                                         ("-L/Volumes/Overflow/x/lib", "/Volumes/")])
+def test_gate_refuses_devkitpro_token(tmp_path, text, needle):
+    """The @DEVKITPRO@ token (a format-2 kit needs no devkitPro) and /Volumes/ (a macOS disk) in any file."""
+    kit = block_kit(tmp_path)
+    with open(kit / "link" / "final.args", "a") as f:
+        f.write(text + "\n")
+    problems = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert len(problems) == 1 and problems[0].startswith("REFUSED link/final.args: holds "), problems
+    assert f"holds {needle} " in problems[0], problems
+
+
+def test_gate_refuses_home_path_in_runtime_o(tmp_path):
+    """The binary block is scanned like every other file: a runtime.o holding $HOME's bytes is refused."""
+    kit = block_kit(tmp_path)
+    home = os.environ["HOME"]
+    cc(kit / "link" / "runtime.o", f'const char *where(void) {{ return "{home}/src/x.c"; }}\n')
+    problems = kit_gate.gate(str(kit), NM, AR)   # the default paths: the repo root and $HOME
+    assert any(p.startswith(f"REFUSED link/runtime.o: holds this machine's path {home}") for p in problems), problems
+
+
+@pytest.mark.parametrize("rel", ["include/newlib/c++/16.1.0/vector", "include/newlib/c++/16.1.0/bits/c++config.h",
+                                 "include/newlib/cstdio"])
+def test_gate_refuses_cxx_headers_in_newlib(tmp_path, rel):
+    kit = block_kit(tmp_path)
+    (kit / rel).parent.mkdir(parents=True, exist_ok=True)
+    (kit / rel).write_text("// libstdc++\n")
+    problems = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert problems == [f"REFUSED {rel}: not one of newlib's C headers (include/newlib holds C headers only: no c++/)"], \
+        problems
+
+
+def test_gate_licence_todo_refused_only_in_a_release(tmp_path):
+    kit = block_kit(tmp_path)
+    (kit / "licenses").mkdir()
+    (kit / "licenses" / "TODO-Task14").write_text("the licence list is not final\n")
+    assert kit_gate.gate(str(kit), NM, AR, ["/nowhere"]) == []
+    problems = kit_gate.gate(str(kit), NM, AR, ["/nowhere"], release=True)
+    assert len(problems) == 1 and problems[0].startswith("REFUSED licenses/TODO-Task14: "), problems
+    r = subprocess.run([sys.executable, "-I", TOOL, str(kit), "--nm", NM, "--ar", AR, "--path", "/nowhere",
+                        "--release"], capture_output=True, text=True)
+    assert r.returncode == 1 and "REFUSED licenses/TODO-Task14: " in r.stdout, r.stdout + r.stderr
+
+
+def test_gate_pass_line_counts_objects(tmp_path):
+    kit = block_kit(tmp_path)
+    assert kit_gate.pass_line(str(kit)) == "gate: PASS (1 archives, 2 objects, 0 recomp_ members, 0 sub_ symbols)"

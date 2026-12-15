@@ -1,33 +1,48 @@
 """The engine kit's format: its tokens and file names, the one definition shared by the packer
 (tools/nx/make_kit.py) and the builder (kit.py).
 
-A kit is a zip (kit-switch2-<VERSION>.zip) of a folder holding:
-  VERSION, NACP_VERSION   the git describe of the tree it was packed from (compiled into rt/), and the NACP's form
+A kit is a zip (kit-switch2-<VERSION>.zip) of a folder holding (format 2: the player's PC needs no devkitPro):
+  FORMAT                  "2"
+  VERSION, NACP_VERSION   the git describe of the tree it was packed from (compiled into the runtime), and the NACP's form
   LIFTVERSION             SHA-1 (16 hex) of the files under lift/: an unchanged lifter keeps the player's lift
-  COMPILEVERSION          SHA-1 (16 hex) of include/, compile.args and TOOLCHAIN's gcc: what a guest object depends on
-  TOOLCHAIN               JSON: gcc (its version), sha256 (devkitPro-relative path -> hash of the pinned libraries and
-                          switch.specs), packages (the dkp packages a player installs)
-  nacp.json               name, author, version of the NRO's NACP
-  compile.args            the guest compile, one argument per line, without the compiler
-  link.args               the NRO's link, one argument per line, without the linker
-  rt/                     every archive and object on the link line, debug info stripped
-  include/                the headers the lifted C includes (recomp32's, portable_guest.h)
+  COMPILEVERSION          SHA-1 (16 hex) of include/, compile.args and TOOLCHAIN's llvm: what a guest object depends on
+  TOOLCHAIN               JSON: {"llvm": "23.1.5", "target": "aarch64-none-elf"}, the clang the release bundles
+  nacp.json               name, author, version of the NRO's NACP (kept beside the prebuilt one)
+  compile.args            the guest compile for clang, one argument per line, without the compiler; tokens @KIT@ @GEN@
+                          only (no -mtp=soft, no devkitPro include: newlib's C headers from include/newlib)
+  link/                   the runtime block (tools/nx/make_runtime_block.py): everything the game NRO links but the game
+    final.args            the ld.lld link, one argument per line, without the linker; tokens @KIT@ @OUT@ @GUEST_RSP@ only
+    runtime.o             `ld -r` of the engine, launcher, FFNx, libounce, the portlibs, libstdc++, libgcc, newlib, crt
+    module_name.o         the .nx-module-name section
+    switch.ld             libounce's linker script, changed only where ld.lld needs it
+    WRAPPED               the names wrapped at the -r step (the builder refuses game objects referencing one)
+  nro/ff7-recomp-nx.nacp  the NACP (nacptool, at kit time)
+  nro/romfs.bin           the launcher's romfs image (build_romfs, at kit time; absent in a stub-launcher kit)
+  include/                the headers the lifted C includes (recomp32's, portable_guest.h), and include/newlib/:
+                          devkitA64's aarch64-none-elf/include, C headers only (no c++/)
+  licenses/               the licence texts of what runtime.o and include/newlib hold (Task 14 lists them; until then
+                          licenses/TODO-Task14 marks the list unfinished, and a --release kit is refused)
   lift/                   tools/ (run_lift.py, gen_retn_table.py, gen_extents.py), pcrecomp/tools/{pe,disasm,lift},
                           config/ (*.txt, catalog.json.gz, ffnx_manifests/)
-  romfs/                  the launcher's romfs (M4b-R29): borealis' resources and src/launcher/res; the builder gives it
-                          to elf2nro as --romfsdir (a stub-launcher kit has none)
   sd/                     shaders/, FFNx.toml (FFNx's template), FFNx.*.toml, 7thHeaven.var, icon.jpg
   MANIFEST.sha256         written last: "<sha256>  <path>" for every other file, sorted by path
 The templates' tokens stand for paths only the player's machine knows; the builder substitutes them.
+
+Format 1 (the builder reads it until Task 5 moves it to format 2): no FORMAT; TOOLCHAIN's gcc, sha256 and packages;
+compile.args for devkitA64's gcc with @DEVKITPRO@; link.args (devkitA64's g++); rt/ (every archive and object on the
+link line); romfs/ (the launcher's romfs folder, given to elf2nro).
 """
 
 KIT = "@KIT@"              # the unpacked kit
 GEN = "@GEN@"              # the player's lift (the folder of recomp_*.c and recomp_funcs.h)
-DEVKITPRO = "@DEVKITPRO@"  # the player's devkitPro
+DEVKITPRO = "@DEVKITPRO@"  # format 1: removed in Task 5. The player's devkitPro
 GUEST_RSP = "@GUEST_RSP@"  # one link argument: "@<response file>" naming the guest objects
 OUT = "@OUT@"              # the link's output path without its suffix (@OUT@.elf, @OUT@.map)
-TOKENS = (KIT, GEN, DEVKITPRO, GUEST_RSP, OUT)
+TOKENS = (KIT, GEN, DEVKITPRO, GUEST_RSP, OUT)   # format 1: becomes FORMAT2_TOKENS in Task 5
+FORMAT2_TOKENS = (KIT, GEN, GUEST_RSP, OUT)
 
+FORMAT = "FORMAT"
+KIT_FORMAT = "2"
 VERSION = "VERSION"
 NACP_VERSION = "NACP_VERSION"
 LIFTVERSION = "LIFTVERSION"
@@ -35,14 +50,23 @@ COMPILEVERSION = "COMPILEVERSION"
 TOOLCHAIN = "TOOLCHAIN"
 NACP_JSON = "nacp.json"
 COMPILE_ARGS = "compile.args"
-LINK_ARGS = "link.args"
+LINK_DIR = "link"
+FINAL_ARGS = "link/final.args"
+RUNTIME_O = "link/runtime.o"
+MODULE_NAME_O = "link/module_name.o"
+LINKER_SCRIPT = "link/switch.ld"
+WRAPPED = "link/WRAPPED"
+NRO_NACP = "nro/ff7-recomp-nx.nacp"
+NRO_ROMFS = "nro/romfs.bin"
+LICENSES = "licenses"
 MANIFEST = "MANIFEST.sha256"
-RT = "rt"
 INCLUDE = "include"
 LIFT = "lift"
 SD = "sd"
-ROMFS = "romfs"
 ZIP_NAME = "kit-switch2-{version}.zip"
+LINK_ARGS = "link.args"   # format 1: removed in Task 5
+RT = "rt"                 # format 1: removed in Task 5
+ROMFS = "romfs"           # format 1: removed in Task 5
 
 
 class KitError(Exception):
