@@ -62,6 +62,7 @@ leftover minors triaged.
   packages. Use the placeholders `<user>`, `<store>` and `<console-ip>`.
 - **Push rules:** push `nx` after reviewed work. Never force-push or rewrite old messages. Tags, releases and the
   public flip need Zak's go.
+- **No GitHub issue is opened without Zak's explicit approval of that issue** (Zak, 2026-12-14).
 - **Resource caps:**
   - `taskpolicy -b`, `FF7NX_JOBS=3`, one heavy job at a time, no reviewers alongside builds;
   - `tools/nx_check.sh --full` only for engine changes (Task 10) and at the end;
@@ -114,14 +115,16 @@ leftover minors triaged.
 | `.github/workflows/release.yml`, `.github/workflows/ci.yml` (new) | Packages per OS; builder tests on PRs (Linux and Windows) |
 | `tools/release/public_scan.py` (new) | Tree and history scan before the flip |
 | `README.md`, `CONTRIBUTING.md`, `docs/DEVELOPMENT.md`, `docs/RELEASING.md`, `.github/ISSUE_TEMPLATE/*` | Docs |
-| `docs/release/issues-to-file.md` (new) | Minors kept as GitHub issues, filed after the flip |
+| `docs/release/minors-for-zak.md` (new) | The minors not fixed here, one by one, for Zak to decide (fix now, track how, or drop) |
 
 ## Minors triage (spec §6.6)
 
 The source is `docs/superpowers/plans/2026-12-04-nx-m4b-launcher-rulings.md`, "Deferred minors". The rules:
 - **Fix:** player-visible behaviour, crash or data-loss windows, wrong log lines a bug report relies on. Each fix
   names its task.
-- **Issue:** real, but not worth holding the release. Task 15 writes these into `docs/release/issues-to-file.md`.
+- **Issue (Zak decides):** real, but not fixed by this plan. Task 15 writes each into `docs/release/minors-for-zak.md`
+  with a short description and Claude's suggestion. **No GitHub issue is opened without Zak's explicit approval**
+  (Zak, 2026-12-14): he decides per item whether it is fixed before release, how it is tracked, or dropped.
 - **Close:** obsolete, covered by later work, Java-equal by design, or comment-only. Task 15 notes them in the rulings
   doc as closed.
 
@@ -753,7 +756,7 @@ This is controller-run. No implementer is dispatched; the controller does it aft
 
 **Files:**
 - Rewrite: `README.md`
-- Create: `CONTRIBUTING.md`, `docs/DEVELOPMENT.md`, `docs/RELEASING.md`, `docs/release/issues-to-file.md`
+- Create: `CONTRIBUTING.md`, `docs/DEVELOPMENT.md`, `docs/RELEASING.md`, `docs/release/minors-for-zak.md`
 - Modify: `.github/ISSUE_TEMPLATE/bug_report.md`, `docs/UPSTREAM_SYNC.md` (the label fixes),
   `docs/superpowers/plans/2026-12-04-nx-m4b-launcher-rulings.md` (each closed minor marked closed, 2026-12-14)
 - Delete: `tools/setup.ps1`
@@ -791,11 +794,12 @@ Contents (the layout is the implementer's):
   - the licence (GPL-3);
   - no upstream FFNx issues from this fork.
 - **`docs/RELEASING.md`:** Task 17's steps as a repeatable list.
-- **`docs/release/issues-to-file.md`:** one section per **Issue** row of the triage table, with a title and body,
-  ready for `gh issue create`.
+- **`docs/release/minors-for-zak.md`:** one entry per **Issue** row of the triage table: what it is, what a player
+  or contributor would notice, Claude's suggestion (fix before release / track / drop) and the effort. Not filed
+  anywhere: Zak decides each (see Task 17).
 
 - [ ] **Step 1: Write them.** Run `tools/nx_check.sh --fast`, since its lints cover docs line length.
-- [ ] **Step 2: Commit** with "docs: player README, development guide, contributing, releasing; issues to file;
+- [ ] **Step 2: Commit** with "docs: player README, development guide, contributing, releasing; minors for Zak;
   stale setup.ps1 removed".
 
 ### Task 16: The public-readiness scan
@@ -835,6 +839,9 @@ Contents (the layout is the implementer's):
 
 This is controller-run, with Zak, and every outward step waits for his go.
 
+- [ ] **Zak's minors decisions.** The controller brings `docs/release/minors-for-zak.md` to Zak as soon as Task 15
+  has written it. For each item he decides: fix before release (the controller adds a fix task, run like Tasks 8-10,
+  before the rc), track (as he says), or drop. Nothing is filed on GitHub unless he explicitly approves that item.
 - [ ] All tasks done, then the whole-branch review (most capable model), its fix wave, and `tools/nx_check.sh --full`.
 - [ ] With Zak's go:
   1. Tag `nx-v0.1.0-rc1` and push the tag.
@@ -854,5 +861,4 @@ This is controller-run, with Zak, and every outward step waits for his go.
   3. Run `release.yml`.
 
   Zak publishes the release and makes the repo public himself.
-- [ ] After the flip, with Zak's go: file the issues from `docs/release/issues-to-file.md` (`gh issue create`). Then
-  update the queue, NX_NOTES, the vault entity and the working memory.
+- [ ] After the flip: update the queue, NX_NOTES, the vault entity and the working memory.

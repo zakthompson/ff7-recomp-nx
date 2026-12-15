@@ -222,7 +222,8 @@ The rulings doc (`docs/superpowers/plans/2026-12-04-nx-m4b-launcher-rulings.md`)
 Each one gets a ruling:
 - **Fix now:** player-visible behaviour, crash or data-loss windows, wrong log lines a bug report would rely on.
 - **Close:** obsolete, or covered by later work.
-- **Keep as a GitHub issue after the flip:** real but not worth holding the release.
+- **Zak decides:** real but not fixed in the plan. Each goes to Zak, who decides whether it is fixed before
+  release, how it is tracked, or dropped. No GitHub issue is opened without his explicit approval (2026-12-14).
 
 The triage is a table in the plan. Fixes are batched by area, and any that touch the launcher or engine ride along
 with section 6.4's console session.
