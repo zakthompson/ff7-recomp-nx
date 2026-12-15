@@ -8,7 +8,7 @@ build_dir is the kit build (build/nx-kit, FF7_NO_GUEST). Its game NRO link (`nin
 read as tools/nx/make_kit.py reads it) is run through devkitA64's g++ with -### to get the real ld argv, with
 libounce's switch.specs applied. From it this writes <out_dir>/:
   runtime.o       `aarch64-none-elf-ld -r` of the crt objects, the engine, launcher and FFNx objects and archives,
-                  libounce, the portlibs, libstdc++, libgcc and newlib, in today's link order. The six --wrap=s, the
+                  libounce, the portlibs, libstdc++, libgcc and newlib, in today's link order. The six wraps, the
                   --require-defined=s and --allow-multiple-definition apply here, once. The game objects' external
                   undefined symbols (--undefs, default tools/nx/guest_undefs.txt) and the linker script's ENTRY are
                   each a -u, so the archives give exactly the members today's link takes (the game objects sit before
