@@ -1,0 +1,345 @@
+"""tools/release/make_package.py: a player's package (the frozen builder, its LLVM and the engine kit in one zip per
+OS), and tools/release/THIRD-PARTY-NOTICES.md against the licence texts the kit and the package carry. Fake parts
+only: no PyInstaller, LLVM or kit is built here."""
+import importlib.util
+import io
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import zipfile
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.dont_write_bytecode = True   # the tools' folders stay clean
+
+
+def _load(name, *path):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, *path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+mp = _load("make_package", "tools", "release", "make_package.py")
+make_kit = _load("make_kit", "tools", "nx", "make_kit.py")
+
+WINDOWS_HOST = sys.platform == "win32"
+needs_symlinks = pytest.mark.skipif(WINDOWS_HOST, reason="os.symlink needs a privilege on Windows, and the symlink "
+                                                         "is what is under test")
+V = "0.1.0-rc1"
+ENV = {"HOME": "/home/packer"}   # the packer's home: not this machine's, so the tests' own paths never match
+
+
+def write(path, data=b"x", mode=None):
+    os.makedirs(os.path.dirname(str(path)), exist_ok=True)
+    with open(str(path), "wb") as f:
+        f.write(data)
+    if mode is not None:
+        os.chmod(str(path), mode)
+    return str(path)
+
+
+def zip_bytes(members):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in members.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+class Parts:
+    """Fake parts for one OS: dist (PyInstaller's onedir), llvm (fetch_llvm's), kit, root (README.md, LICENSE, the
+    notices, the package's licence texts) and out."""
+
+    def __init__(self, tmp_path, os_name="macos-arm64", version=V, links=False):
+        t = tmp_path
+        self.os_name, self.version, self.out = os_name, version, str(t / "out")
+        win = os_name == "windows-x64"
+        self.dist = str(t / "dist" / "ff7nx-builder")
+        write(os.path.join(self.dist, mp.exe_name(os_name)), b"bootloader", 0o755)
+        write(os.path.join(self.dist, "_internal", "base_library.zip"), zip_bytes({"os.pyc": b"stdlib"}))
+        write(os.path.join(self.dist, "_internal", "capstone", "lib", mp.CAPSTONE_LIB[os_name]), b"\x7fELF capstone")
+        self.llvm = str(t / "llvm")
+        exe = ".exe" if win else ""
+        bin_ = os.path.join(self.llvm, "bin")
+        if links:   # as fetch_llvm.py unpacks macOS's and Linux's: clang and ld.lld are symlinks
+            write(os.path.join(bin_, "clang-23"), b"clang binary", 0o755)
+            write(os.path.join(bin_, "lld" + exe), b"lld binary", 0o755)
+            os.symlink("clang-23", os.path.join(bin_, "clang" + exe))
+            os.symlink("lld" + exe, os.path.join(bin_, "ld.lld" + exe))
+        else:
+            write(os.path.join(bin_, "clang" + exe), b"clang binary", 0o755)
+            write(os.path.join(bin_, "ld.lld" + exe), b"lld binary", 0o755)
+        write(os.path.join(self.llvm, "lib", "clang", "23", "include", "stddef.h"), b"/* clang */\n")
+        write(os.path.join(self.llvm, "LICENSE.TXT"), b"Apache-2.0 WITH LLVM-exception\n")
+        self.kit = write(t / "kit" / f"kit-switch2-{version}.zip",
+                         zip_bytes({"VERSION": f"{version}\n", "link/runtime.o": b"runtime block",
+                                    "licenses/ffnx/COPYING.TXT": b"GPL-3\n"}))
+        self.root = str(t / "root")
+        for rel, data in (("README.md", b"# ff7-recomp-nx\n"), ("LICENSE", b"GPL-3\n"),
+                          ("tools/release/THIRD-PARTY-NOTICES.md", b"# Third-party notices\n"),
+                          ("tools/release/licenses/package/python/LICENSE", b"PSF\n")):
+            write(os.path.join(self.root, *rel.split("/")), data)
+
+    def make(self, env=ENV, **kw):
+        a = dict(dist=self.dist, llvm=self.llvm, kit=self.kit, version=self.version, out=self.out)
+        a.update(kw)
+        return mp.make_package(self.os_name, a["dist"], a["llvm"], a["kit"], a["version"], a["out"], root=self.root,
+                               env=env)
+
+    def top(self):
+        return f"ff7-recomp-nx-{self.version}-{self.os_name}"
+
+
+def modes(zpath):
+    with zipfile.ZipFile(zpath) as z:
+        return {i.filename: i.external_attr >> 16 for i in z.infolist()}
+
+
+@pytest.mark.parametrize("os_name", ["macos-arm64", "linux-x64", "windows-x64"])
+def test_package_layout(os_name, tmp_path, capsys):
+    p = Parts(tmp_path, os_name)
+    write(os.path.join(p.dist, "kit", "kit-switch2-old.zip"))   # a trial run's leftovers beside the app: left out
+    zpath = p.make()
+    assert os.path.basename(zpath) == f"ff7-recomp-nx-{V}-{os_name}.zip"
+    assert os.listdir(p.out) == [os.path.basename(zpath)]   # no .tmp left
+    top, exe = p.top(), mp.exe_name(os_name)
+    win = ".exe" if os_name == "windows-x64" else ""
+    with zipfile.ZipFile(zpath) as z:
+        names = z.namelist()
+        assert z.read(f"{top}/kit/kit-switch2-{V}.zip") == open(p.kit, "rb").read()
+        assert z.read(f"{top}/README.md") == b"# ff7-recomp-nx\n"
+    assert all(n.startswith(top + "/") for n in names), names
+    for want in (exe, "_internal/base_library.zip", f"_internal/capstone/lib/{mp.CAPSTONE_LIB[os_name]}",
+                 f"llvm/bin/clang{win}", f"llvm/bin/ld.lld{win}", "llvm/lib/clang/23/include/stddef.h",
+                 "llvm/LICENSE.TXT", f"kit/kit-switch2-{V}.zip", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md",
+                 "licenses/python/LICENSE"):
+        assert f"{top}/{want}" in names, want
+    assert f"{top}/kit/kit-switch2-old.zip" not in names
+    assert "--dist also holds kit: left out" in capsys.readouterr().out
+    m = modes(zpath)
+    assert m[f"{top}/{exe}"] == stat.S_IFREG | 0o755 and m[f"{top}/llvm/bin/clang{win}"] == stat.S_IFREG | 0o755
+    assert m[f"{top}/README.md"] == stat.S_IFREG | 0o644 and stat.S_ISDIR(m[f"{top}/llvm/"])
+    # the same parts give the same zip
+    again = open(zpath, "rb").read()
+    os.remove(zpath)
+    assert open(p.make(), "rb").read() == again
+
+
+@pytest.mark.parametrize("part", ["exe", "_internal", "capstone", "clang", "ld.lld", "LICENSE.TXT", "kit", "README.md",
+                                  "LICENSE", "notices", "licenses"])
+def test_package_refuses_missing_part(part, tmp_path):
+    p = Parts(tmp_path)
+    path, why = {
+        "exe": (os.path.join(p.dist, "ff7nx-builder"), "ff7nx-builder"),
+        "_internal": (os.path.join(p.dist, "_internal"), "_internal/"),
+        "capstone": (os.path.join(p.dist, "_internal", "capstone"), "libcapstone.dylib"),
+        "clang": (os.path.join(p.llvm, "bin", "clang"), "clang"),
+        "ld.lld": (os.path.join(p.llvm, "bin", "ld.lld"), "ld.lld"),
+        "LICENSE.TXT": (os.path.join(p.llvm, "LICENSE.TXT"), "LICENSE.TXT"),
+        "kit": (p.kit, "--kit's zip"),
+        "README.md": (os.path.join(p.root, "README.md"), "README.md"),
+        "LICENSE": (os.path.join(p.root, "LICENSE"), "LICENSE"),
+        "notices": (os.path.join(p.root, "tools", "release", "THIRD-PARTY-NOTICES.md"), "THIRD-PARTY-NOTICES.md"),
+        "licenses": (os.path.join(p.root, "tools", "release", "licenses", "package"), "licence texts"),
+    }[part]
+    (shutil.rmtree if os.path.isdir(path) else os.remove)(path)
+    with pytest.raises(mp.PackageError) as e:
+        p.make()
+    assert "missing" in str(e.value) and why in str(e.value), e.value
+    assert not os.path.exists(p.out) or not os.listdir(p.out)
+
+
+def test_package_refuses_another_versions_kit(tmp_path):
+    p = Parts(tmp_path)
+    other = write(tmp_path / "k2" / f"kit-switch2-{V}.zip", zip_bytes({"VERSION": "0.0.0-gabc1234\n"}))
+    with pytest.raises(mp.PackageError, match=r"its VERSION is 0\.0\.0-gabc1234, not 0\.1\.0-rc1"):
+        p.make(kit=other)
+    renamed = write(tmp_path / "k3" / "kit-switch2-0.0.9.zip", open(p.kit, "rb").read())
+    with pytest.raises(mp.PackageError, match=r"--kit is kit-switch2-0\.0\.9\.zip, not kit-switch2-0\.1\.0-rc1\.zip"):
+        p.make(kit=renamed)
+    with pytest.raises(mp.PackageError, match="not a version"):
+        p.make(version="../x")
+
+
+def test_package_refuses_home_path(tmp_path):
+    p = Parts(tmp_path)
+    pyc = write(os.path.join(p.dist, "_internal", "ff7nx", "build.pyc"), b"\0\0/home/packer/repo/builder/x.py\0")
+    with pytest.raises(mp.PackageError) as e:
+        p.make()
+    msg = str(e.value)
+    assert msg == (f"REFUSED {p.top()}/_internal/ff7nx/build.pyc: holds /home/packer (this machine's home folder)")
+    assert not os.path.exists(p.out) or not os.listdir(p.out)
+    os.remove(pyc)
+    # /Volumes/ whoever packs; UTF-16LE (Windows binaries' strings); inside the kit's members
+    write(os.path.join(p.llvm, "lib", "clang", "23", "include", "x.h"), b"/* /Volumes/Store/build */")
+    write(os.path.join(p.dist, mp.exe_name(p.os_name)), "\0/home/packer/AppData\0".encode("utf-16-le"), 0o755)
+    write(p.kit, zip_bytes({"VERSION": f"{V}\n", "link/runtime.o": b"..../home/packer/repo/src/a.c...."}))
+    with pytest.raises(mp.PackageError) as e:
+        p.make()
+    lines = sorted(str(e.value).splitlines())
+    assert lines == sorted([
+        f"REFUSED {p.top()}/ff7nx-builder: holds /home/packer (this machine's home folder)",
+        f"REFUSED {p.top()}/llvm/lib/clang/23/include/x.h: holds /Volumes/ (a macOS disk's path)",
+        f"REFUSED {p.top()}/kit/kit-switch2-{V}.zip (link/runtime.o): holds /home/packer (this machine's home folder)",
+    ]), lines
+
+
+def test_package_home_path_windows_spellings(tmp_path):
+    """A Windows packer's home, %USERPROFILE%: either separator, any case, UTF-8 or UTF-16LE."""
+    env = {"USERPROFILE": r"C:\Users\Packer"}
+    for data in (b"c:/users/packer/AppData", r"C:\USERS\PACKER\x".encode("utf-16-le")):
+        p = Parts(tmp_path / str(len(data)), "windows-x64")
+        write(os.path.join(p.dist, "_internal", "python312.dll"), b"\0" + data + b"\0")
+        with pytest.raises(mp.PackageError, match=r"_internal/python312\.dll: holds C:\\Users\\Packer"):
+            p.make(env=env)
+
+
+def test_package_accepts_third_party_build_paths(tmp_path):
+    """R20: devkitPro's maintainer paths in the kit's runtime.o (newlib's __FILE__), and LLVM's and Python's own
+    build-machine paths, are third-party: only this machine's home and /Volumes/ are refused."""
+    p = Parts(tmp_path)
+    write(p.kit, zip_bytes({"VERSION": f"{V}\n",
+                            "link/runtime.o": b"/home/maintainer/pacman-packages/newlib/src/libc/stdio/vfprintf.c"}))
+    write(os.path.join(p.llvm, "bin", "clang"), b"/Users/runner/work/llvm-project/llvm-project/clang/lib", 0o755)
+    write(os.path.join(p.dist, "_internal", "libpython3.12.dylib"), b"/Users/builder/python/Modules/main.c")
+    assert os.path.isfile(p.make())
+
+
+def test_package_on_a_github_runner(tmp_path, capsys):
+    """The runner's home (/Users/runner) is what LLVM's macOS release holds: not looked for there; /Volumes/ is."""
+    p = Parts(tmp_path)
+    env = {"HOME": "/Users/runner", "GITHUB_ACTIONS": "true"}
+    write(os.path.join(p.llvm, "bin", "clang"), b"/Users/runner/work/llvm-project/llvm-project/polly/isl.c", 0o755)
+    assert os.path.isfile(p.make(env=env))
+    out = capsys.readouterr().out
+    assert "is a GitHub runner's" in out and "no file may hold /Volumes/ (UTF-8 or UTF-16LE)" in out
+    with pytest.raises(mp.PackageError, match="REFUSED .*holds /Users/runner"):   # off the runner: refused
+        p.make(env={"HOME": "/Users/runner"})
+    write(os.path.join(p.dist, "_internal", "x.pyc"), b"/Volumes/Store/x")
+    with pytest.raises(mp.PackageError, match="holds /Volumes/"):
+        p.make(env=env)
+
+
+# ---- symlinks: LLVM's clang and ld.lld on macOS and Linux ----
+
+@needs_symlinks
+def test_package_keeps_symlinks(tmp_path):
+    p = Parts(tmp_path, links=True)
+    zpath = p.make()
+    top = p.top()
+    m = modes(zpath)
+    assert stat.S_ISLNK(m[f"{top}/llvm/bin/ld.lld"]) and stat.S_ISLNK(m[f"{top}/llvm/bin/clang"])
+    with zipfile.ZipFile(zpath) as z:
+        assert z.read(f"{top}/llvm/bin/ld.lld") == b"lld"   # a symlink's data is its target
+        assert z.read(f"{top}/llvm/bin/clang") == b"clang-23"
+    # a player's unzip restores them: ditto (Archive Utility's engine) and Info-ZIP's unzip, where this machine has
+    # them; ld.lld keeps its name (lld picks its flavour from argv[0])
+    tools = [(t, cmd) for t, cmd in (("ditto", ["ditto", "-x", "-k", zpath]), ("unzip", ["unzip", "-q", zpath, "-d"]))
+             if shutil.which(t)]
+    if not tools:
+        pytest.skip("neither ditto nor unzip here")
+    for t, cmd in tools:
+        dest = str(tmp_path / f"unzipped-{t}")
+        subprocess.run(cmd + [dest], check=True)
+        lld = os.path.join(dest, top, "llvm", "bin", "ld.lld")
+        assert os.path.islink(lld) and os.readlink(lld) == "lld", t
+        assert open(lld, "rb").read() == b"lld binary" and os.access(lld, os.X_OK), t
+
+
+@needs_symlinks
+def test_windows_package_stores_link_targets(tmp_path):
+    """Explorer's unzip makes no symlinks: the Windows package stores the target's bytes under the link's name."""
+    p = Parts(tmp_path, "windows-x64", links=True)
+    zpath = p.make()
+    top = p.top()
+    m = modes(zpath)
+    assert m[f"{top}/llvm/bin/ld.lld.exe"] == stat.S_IFREG | 0o755
+    with zipfile.ZipFile(zpath) as z:
+        assert z.read(f"{top}/llvm/bin/ld.lld.exe") == b"lld binary"
+    assert not [n for n, mode in m.items() if stat.S_ISLNK(mode)]
+
+
+@needs_symlinks
+@pytest.mark.parametrize("target", ["/usr/bin/true", "../../outside", "gone"])
+def test_package_refuses_a_stray_symlink(target, tmp_path):
+    p = Parts(tmp_path)
+    write(tmp_path / "outside", b"not the package's")
+    os.symlink(target, os.path.join(p.llvm, "bin", "extra"))
+    with pytest.raises(mp.PackageError, match=r"bin[/\\]extra links to "):
+        p.make()
+
+
+def test_cli(tmp_path, capsys):
+    assert mp.main([]) == 64
+    p = Parts(tmp_path)
+    os.remove(p.kit)
+    argv = ["--os", p.os_name, "--dist", p.dist, "--llvm", p.llvm, "--kit", p.kit, "--version", V, "--out", p.out]
+    assert mp.main(argv) == 1
+    assert "make_package: missing --kit's zip: " in capsys.readouterr().err
+
+
+# ---- the notices ----
+
+def notices():
+    with open(os.path.join(ROOT, "tools", "release", "THIRD-PARTY-NOTICES.md"), encoding="utf-8") as f:
+        return f.read()
+
+
+# the licence folders devkitPro ships whole (KIT_LICENSES' "dkp:" folders), with the files they hold today
+DKP_FOLDERS = {"libounce/licenses": ("libnx-ISC.txt", "libounce-ISC.txt", "mimalloc-MIT.txt"),
+               "portlibs/switch2/share/licenses/ouncevk": ("README.md", "mesa-license.rst", "zlib-license.txt")}
+
+
+def fake_license_sources(tmp_path):
+    """A fake devkitPro and repo root holding every KIT_LICENSES source."""
+    dkp, root = tmp_path / "dkp", tmp_path / "root"
+    for _, src in make_kit.KIT_LICENSES:
+        if src.startswith(make_kit.DKP_PREFIX):
+            rel = src[len(make_kit.DKP_PREFIX):]
+            for f in DKP_FOLDERS.get(rel, ("",)):
+                write(os.path.join(str(dkp), *rel.split("/"), *([f] if f else [])), f"{rel} {f}\n".encode())
+        else:
+            write(os.path.join(str(root), *src.split("/")), f"{src}\n".encode())
+    return str(dkp), str(root)
+
+
+def test_notices_list_every_kit_license(tmp_path):
+    """Every file in a fake kit's licenses/ (make_kit's own copy) is named in the notices; every kit licence the
+    notices name is one the kit carries (none stale)."""
+    dkp, root = fake_license_sources(tmp_path)
+    kit_licenses = tmp_path / "kit" / "licenses"
+    copied = make_kit._copy_licenses(dkp, str(kit_licenses), root)
+    on_disk = sorted(os.path.relpath(os.path.join(dp, f), str(kit_licenses)).replace(os.sep, "/")
+                     for dp, _, fs in os.walk(str(kit_licenses)) for f in fs)
+    assert sorted(copied) == on_disk and len(on_disk) == len(set(on_disk))
+    text = notices()
+    for rel in on_disk:
+        assert f"`licenses/{rel}`" in text, rel
+    package = package_licenses()
+    named = set(re.findall(r"`licenses/([^`]+)`", text))
+    assert named == set(on_disk) | set(package), sorted(named ^ (set(on_disk) | set(package)))
+
+
+def package_licenses():
+    base = os.path.join(ROOT, "tools", "release", "licenses", "package")
+    return sorted(os.path.relpath(os.path.join(dp, f), base).replace(os.sep, "/")
+                  for dp, _, fs in os.walk(base) for f in fs)
+
+
+def test_notices_list_every_package_license():
+    text = notices()
+    assert package_licenses()
+    for rel in package_licenses():
+        assert f"package `licenses/{rel}`" in text or f"`licenses/{rel}`" in text, rel
+
+
+def test_kit_refuses_a_missing_license(tmp_path):
+    dkp, root = fake_license_sources(tmp_path)
+    os.remove(os.path.join(root, "external", "FFNx", "COPYING.TXT"))
+    with pytest.raises(make_kit.KitError, match=r"licence texts missing: .*COPYING\.TXT"):
+        make_kit._copy_licenses(dkp, str(tmp_path / "licenses"), root)

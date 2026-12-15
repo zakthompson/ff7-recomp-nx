@@ -1,0 +1,16 @@
+LZMA SDK (Igor Pavlov), the C sources of 7-Zip 24.09: the .7z reader and the LZMA/LZMA2 decoders the launcher's
+unpacker (libff7_un7z.a) and the core (LzmaDec.c) are built from.
+
+Every one of these files is in the public domain. Each one's header says so, for example:
+
+  /* LzmaDec.c -- LZMA Decoder
+  2023-04-07 : Igor Pavlov : Public domain */
+
+  /* 7zArcIn.c -- 7z Input functions
+  2023-09-07 : Igor Pavlov : Public domain */
+
+LZMA SDK's own statement (https://www.7-zip.org/sdk.html): "LZMA SDK is placed in the public domain. Anyone is free
+to copy, modify, publish, use, compile, sell, or distribute the original LZMA SDK code, either in source code form or
+as a compiled binary, for any purpose, commercial or non-commercial, and by any means."
+
+Source: https://github.com/ip7z/7zip/tree/24.09/C

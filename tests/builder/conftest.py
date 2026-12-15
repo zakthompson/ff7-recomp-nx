@@ -1,5 +1,6 @@
 """Builder tests: <root>/builder on sys.path, and a fake FF7 install of tiny synthetic files (no game bytes)."""
 import hashlib
+import io
 import os
 import sys
 
@@ -141,16 +142,83 @@ def make_fake_kit(base, llvm=KIT_LLVM, lift_error=False, name="kit", compile_arg
     return kit
 
 
+# ---- fake tools: programs the builder runs by path (LLVM's clang and ld.lld, a python), on every host ----
+import platform  # noqa: E402
+import shlex  # noqa: E402
+import struct  # noqa: E402
+import zipfile  # noqa: E402
+
+WINDOWS = sys.platform == "win32"
+EXE = ".exe" if WINDOWS else ""   # what toolchain._exe adds: the builder runs bin/clang.exe on Windows
+
+
+def tool(llvm, name):
+    """<llvm>/bin/<name> as the builder runs it (<name>.exe on Windows)."""
+    return os.path.join(str(llvm), "bin", name + EXE)
+
+
+def _windows_launcher():
+    """The console-script launcher pip makes pytest.exe with (distlib's t64.exe; t64-arm.exe, t32.exe): it runs
+    `<python> <itself> args...`, where <python> is the #! line after it and the script is the zip after that."""
+    import importlib.util as iu
+    spec = iu.find_spec("pip")
+    if spec is None or not spec.origin:
+        raise RuntimeError("the Windows fake tools need pip's launcher (pip/_vendor/distlib/t64.exe): pip is missing")
+    arm = platform.machine().lower() in ("arm64", "aarch64")
+    name = "t64-arm.exe" if arm else ("t64.exe" if struct.calcsize("P") == 8 else "t32.exe")
+    with open(os.path.join(os.path.dirname(spec.origin), "_vendor", "distlib", name), "rb") as f:
+        return f.read()
+
+
+def fake_tool(path, source):
+    """A program at path (path + ".exe" on Windows) that runs the Python source with this test's Python, its
+    arguments in sys.argv[1:] and its exit code the source's (sys.exit). Returns the path written.
+    POSIX: a #!/bin/sh wrapper (exec python -c source "$@"). Windows, which runs no #! script: pip's console-script
+    launcher with a #!python line and a zip whose __main__.py is the source, as pip writes pytest.exe."""
+    path = str(path) + EXE
+    if WINDOWS:
+        exe = sys.executable if " " not in sys.executable else f'"{sys.executable}"'
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(zipfile.ZipInfo("__main__.py", date_time=(1980, 1, 1, 0, 0, 0)), source.encode("utf-8"))
+        write(path, _windows_launcher() + b"#!" + exe.encode("utf-8") + b"\n" + buf.getvalue())
+    else:
+        write(path, f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(source)} \"$@\"\n".encode())
+        os.chmod(path, 0o755)
+    return path
+
+
+def fake_python(path):
+    """A python without site-packages (python -S): no capstone, no pefile. Returns its path."""
+    return fake_tool(path, "import subprocess, sys\nsys.exit(subprocess.call([sys.executable, '-S', *sys.argv[1:]]))\n")
+
+
+def fake_ld(path, exit_code=0, say=None, version="LLD 23.1.5 (compatible with GNU linkers)"):
+    """An ld.lld that answers --version with version and otherwise prints say (if any) and exits exit_code. Returns
+    its path."""
+    return fake_tool(path, f"import sys\nif sys.argv[1:] == ['--version']:\n    print({version!r})\n    sys.exit(0)\n"
+                           + (f"print({say!r})\n" if say else "") + f"sys.exit({exit_code})\n")
+
+
+def unrunnable(path):
+    """Make the file at path one the OS will not run: not executable (POSIX), not a program (Windows: WinError
+    193, what a damaged download gives)."""
+    if WINDOWS:
+        write(path, b"not a program\n")
+    else:
+        os.chmod(path, 0o644)
+
+
 def make_fake_llvm(base, version=KIT_LLVM, name="llvm", ld_flavour="lld"):
     """An LLVM folder whose clang and ld.lld are fakecc.py (bin/, lib/clang/<major>/include/); the calls are logged
     in <llvm>/fakecc.log. Returns its path."""
     llvm = os.path.join(str(base), name)
     log = os.path.join(llvm, "fakecc.log")
-    for tool in ("clang", "ld.lld"):
-        p = os.path.join(llvm, "bin", tool)
-        write(p, (f'#!/bin/sh\nFAKECC_VERSION="{version}" FAKECC_LD_FLAVOUR="{ld_flavour}" FAKECC_LOG="{log}" exec '
-                  f'"{sys.executable}" "{FAKECC}" {tool} "$@"\n').encode())
-        os.chmod(p, 0o755)
+    env = {"FAKECC_VERSION": version, "FAKECC_LD_FLAVOUR": ld_flavour, "FAKECC_LOG": log}
+    for t in ("clang", "ld.lld"):
+        fake_tool(os.path.join(llvm, "bin", t),
+                  f"import os, runpy, sys\nos.environ.update({env!r})\nsys.argv = [{FAKECC!r}, {t!r}] + sys.argv[1:]\n"
+                  f"runpy.run_path({FAKECC!r}, run_name='__main__')\n")
     write(os.path.join(llvm, "lib", "clang", version.split(".")[0], "include", "stddef.h"), b"/* clang */\n")
     return llvm
 

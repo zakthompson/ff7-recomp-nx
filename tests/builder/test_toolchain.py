@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from conftest import make_fake_llvm, write
+from conftest import EXE, fake_ld, make_fake_llvm, tool, unrunnable, write
 from ff7nx import toolchain
 from ff7nx.compile import CompileError, compile_guest
 from ff7nx.kit import open_kit
@@ -27,7 +27,7 @@ def test_find_toolchain_order(tmp_path, app):
     c = make_fake_llvm(app, "23.1.3")   # <app>/llvm
     tc = find_toolchain({"FF7NX_LLVM": b}, a)
     assert (tc.llvm_dir, tc.llvm_version, tc.ld_flavour) == (a, "23.1.5", "lld")
-    assert tc.clang == os.path.join(a, "bin", "clang") and tc.ld == os.path.join(a, "bin", "ld.lld")
+    assert tc.clang == tool(a, "clang") and tc.ld == tool(a, "ld.lld")
     tc = find_toolchain({"FF7NX_LLVM": b}, None)
     assert (tc.llvm_dir, tc.llvm_version) == (b, "23.1.4")
     tc = find_toolchain({}, None)
@@ -59,16 +59,15 @@ def test_ld_flavour_gnu(tmp_path):
 
 def test_unknown_linker_refused(tmp_path):
     llvm = make_fake_llvm(tmp_path)
-    write(os.path.join(llvm, "bin", "ld.lld"), b"#!/bin/sh\necho mystery linker 1.0\n")
-    os.chmod(os.path.join(llvm, "bin", "ld.lld"), 0o755)
+    fake_ld(os.path.join(llvm, "bin", "ld.lld"), version="mystery linker 1.0")
     with pytest.raises(ToolchainError, match="neither LLD nor GNU ld"):
         find_toolchain({}, llvm)
 
 
 def test_clang_not_runnable_refused(tmp_path):
     llvm = make_fake_llvm(tmp_path)
-    os.chmod(os.path.join(llvm, "bin", "clang"), 0o644)
-    with pytest.raises(ToolchainError, match="clang could not be run"):
+    unrunnable(tool(llvm, "clang"))
+    with pytest.raises(ToolchainError, match=r"clang(\.exe)? could not be run"):
         find_toolchain({}, llvm)
 
 
@@ -120,6 +119,7 @@ def test_quarantined_clang_found_at_toolchain_time(tmp_path, monkeypatch):
     llvm = make_fake_llvm(tmp_path)
     monkeypatch.setattr("ff7nx.toolchain.subprocess.run",
                         lambda cmd, **kw: subprocess.CompletedProcess(cmd, -9, stdout="", stderr=""))
+    monkeypatch.setattr(toolchain, "_exe", lambda name: name + EXE)   # this host's names: only the message is macOS's
     monkeypatch.setattr("sys.platform", "darwin")
     with pytest.raises(ToolchainError, match="xattr -dr com.apple.quarantine"):
         find_toolchain({}, llvm)

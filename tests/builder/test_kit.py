@@ -1,11 +1,12 @@
 """builder/ff7nx/kit.py: opening a kit (zip or folder, the manifest checked on every open) and its templates."""
 import os
 import re
+import sys
 import zipfile
 
 import pytest
 
-from conftest import make_fake_kit, write
+from conftest import make_fake_kit, tool, write
 from ff7nx import kitformat
 from ff7nx.kit import KitError, compile_cmd, link_cmd, open_kit, substitute
 from ff7nx.toolchain import find_toolchain
@@ -86,7 +87,7 @@ def test_compile_cmd_is_clang(kit_dir, llvm_dir, tmp_path):
     tc = find_toolchain({}, llvm_dir)
     src, obj = "/gen/recomp_0000.c", "/obj/recomp_0000.o.tmp"
     cmd = compile_cmd(kit, tc, "/gen", src, obj, False)
-    assert cmd[0] == tc.clang == os.path.join(llvm_dir, "bin", "clang") and cmd[-4:] == ["-c", src, "-o", obj]
+    assert cmd[0] == tc.clang == tool(llvm_dir, "clang") and cmd[-4:] == ["-c", src, "-o", obj]
     assert cmd[1] == "--target=aarch64-none-elf" and "-nostdlibinc" in cmd
     assert "-g" not in cmd
     assert f"-I{kit_dir}/include" in cmd and "-I/gen" in cmd and f"{kit_dir}/include/newlib" in cmd
@@ -165,6 +166,7 @@ def test_compile_cmd_drops_every_debug_form(kit_dir, llvm_dir, tmp_path, flag):
     assert flag in compile_cmd(kit, tc, "/gen", "/gen/a.c", "/obj/a.o", True)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod(0) leaves a file readable on Windows")
 def test_unreadable_kit_file_names_strerror(tmp_path):
     kit = make_fake_kit(tmp_path)
     p = os.path.join(kit, "link", "final.args")

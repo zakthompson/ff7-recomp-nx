@@ -12,6 +12,7 @@ import gzip
 import importlib.util
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import zipfile
@@ -278,6 +279,14 @@ def _fake_tree(tmp_path, version):
     for n in ("libnx-ISC.txt", "libounce-ISC.txt", "mimalloc-MIT.txt"):
         (dkp / "libounce" / "licenses").mkdir(parents=True, exist_ok=True)
         (dkp / "libounce" / "licenses" / n).write_text(f"{n} text\n")
+    for _, src in make_kit.KIT_LICENSES:   # every licence text the kit carries (a folder: one text in it)
+        p = pathlib.Path(make_kit.license_source(src, str(dkp), str(root)))
+        if p.exists():
+            continue
+        if src.startswith(make_kit.DKP_PREFIX) and "." not in p.name:
+            p = p / "LICENSE.txt"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"{src} licence text\n")
 
     build = root / "build" / "nx-kit"
     build.mkdir(parents=True)
@@ -348,7 +357,9 @@ FORMAT2_FILES = ("FORMAT", "VERSION", "NACP_VERSION", "LIFTVERSION", "COMPILEVER
                  "link/WRAPPED", "nro/ff7-recomp-nx.nacp", "nro/romfs.bin", "include/recomp_types.h",
                  "include/portable_guest.h", "include/newlib/stdio.h", "include/newlib/sys/types.h",
                  "include/newlib/machine/endian.h", "licenses/libounce/libnx-ISC.txt",
-                 "licenses/libounce/libounce-ISC.txt", "licenses/libounce/mimalloc-MIT.txt", "licenses/TODO-Task14",
+                 "licenses/libounce/libounce-ISC.txt", "licenses/libounce/mimalloc-MIT.txt",
+                 "licenses/ouncevk/LICENSE.txt", "licenses/newlib/COPYING.NEWLIB", "licenses/gcc/COPYING.RUNTIME",
+                 "licenses/ffmpeg/COPYING.LGPLv2.1", "licenses/ffnx/COPYING.TXT", "licenses/ff7-recomp-nx/LICENSE",
                  "lift/tools/run_lift.py", "lift/config/catalog.json.gz", "sd/FFNx.toml", "sd/icon.jpg", "MANIFEST.sha256")
 
 
@@ -385,17 +396,36 @@ def test_kit_has_format_2_layout(tmp_path, capsys):
     assert {t for a in compile_a for t in kitformat.FORMAT2_TOKENS if t in a} <= {kitformat.KIT, kitformat.GEN}
     assert {t for a in final_a for t in kitformat.FORMAT2_TOKENS if t in a} == \
         {kitformat.KIT, kitformat.OUT, kitformat.GUEST_RSP}
-    assert "make_kit: licenses/TODO-Task14" in log.out   # logged, not refused, without --release
+    lic = sorted(n[len("licenses/"):] for n in names if n.startswith("licenses/"))
+    assert len(lic) == len(make_kit.KIT_LICENSES) + 2   # libounce's folder holds three texts
+    assert "TODO-Task14" not in " ".join(names) and "TODO-Task14" not in log.out
+    assert f"licenses/: {len(lic)} licence texts" in log.out
 
 
 @needs_a64
-def test_release_refuses_the_licence_todo(tmp_path, capsys):
+def test_release_kit_carries_every_licence(tmp_path, capsys):
+    """--release: the gate passes with the real list (no TODO-Task14), and every KIT_LICENSES text is in the kit."""
     root, dkp, build = _fake_tree(tmp_path, "v2.0.10-170-gabcdef1")
     out = tmp_path / "kitout"
     rc = _pack(str(build), str(out), root=str(root), devkitpro=str(dkp), release=True)
     log = capsys.readouterr()
-    assert rc == 1, log.out + log.err
-    assert "REFUSED licenses/TODO-Task14: " in log.out
+    assert rc == 0, log.out + log.err
+    with zipfile.ZipFile(next(out.glob("*.zip"))) as z:
+        names = set(z.namelist())
+        assert z.read("licenses/ffnx/COPYING.TXT") == b"external/FFNx/COPYING.TXT licence text\n"
+    for rel, src in make_kit.KIT_LICENSES:
+        assert any(n == f"licenses/{rel}" or n.startswith(f"licenses/{rel}/") for n in names), rel
+
+
+@needs_a64
+def test_missing_licence_refused(tmp_path, capsys):
+    root, dkp, build = _fake_tree(tmp_path, "v2.0.10-170-gabcdef1")
+    (root / "external" / "deps" / "rcheevos" / "LICENSE").unlink()
+    out = tmp_path / "kitout"
+    rc = _pack(str(build), str(out), root=str(root), devkitpro=str(dkp), release=True)
+    log = capsys.readouterr()
+    assert rc != 0
+    assert "licence texts missing: " in log.out + log.err and "rcheevos" in log.out + log.err
     assert not list(out.glob("*.zip"))
 
 

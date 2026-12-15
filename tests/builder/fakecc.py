@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A stand-in LLVM for the builder tests (no compiler runs): fakecc.py <tool> <args...>, tool clang or ld.lld.
 
-Every call appends [tool, args...] as one JSON line to $FAKECC_LOG. `--version` prints the version line the builder
+Every call appends [tool, args...] as one JSON line to $FAKECC_LOG (under a lock on Windows, where an append is not
+atomic and the builder's compiles run at once). `--version` prints the version line the builder
 reads ($FAKECC_VERSION; ld.lld prints GNU ld's line when $FAKECC_LD_FLAVOUR is gnu).
 clang -c writes a minimal ELF64 AArch64 relocatable (fake_object: a header and no sections, so no symbols) followed
 by the source's bytes, and exits 1 when the source holds `#error` (30 lines of noise first, so the builder's 20-line
@@ -61,6 +62,25 @@ def gnu_tokenize(src: str) -> list:
     return out
 
 
+def append(log, line):
+    """line appended to log. POSIX's O_APPEND write is one atomic step; Windows' is a seek and a write, so there a
+    lock file serialises the parallel compiles' appends."""
+    if os.name != "nt":
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(line)
+        return
+    import msvcrt
+    with open(log + ".lock", "a+b") as lk:
+        lk.seek(0)
+        msvcrt.locking(lk.fileno(), msvcrt.LK_LOCK, 1)   # retries for 10 s
+        try:
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(line)
+        finally:
+            lk.seek(0)
+            msvcrt.locking(lk.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 def clang(args):
     if args == ["--version"]:
         print(f"clang version {os.environ.get('FAKECC_VERSION', '23.1.5')} (fake)\nTarget: x86_64-unknown-fake")
@@ -95,8 +115,7 @@ def ld(args, log):
     with open(rsp, encoding="utf-8") as f:
         objs = gnu_tokenize(f.read())
     if log:
-        with open(log, "a", encoding="utf-8") as f:
-            f.write(json.dumps(["ld.lld.rsp"] + objs) + "\n")
+        append(log, json.dumps(["ld.lld.rsp"] + objs) + "\n")
     for o in objs:
         if not os.path.isfile(o):
             print(f"ld.lld: error: cannot open {o}: No such file or directory", file=sys.stderr)
@@ -113,8 +132,7 @@ def main():
     tool, args = sys.argv[1], sys.argv[2:]
     log = os.environ.get("FAKECC_LOG")
     if log:
-        with open(log, "a", encoding="utf-8") as f:
-            f.write(json.dumps([tool] + args) + "\n")
+        append(log, json.dumps([tool] + args) + "\n")
     if tool == "clang":
         return clang(args)
     if tool == "ld.lld":

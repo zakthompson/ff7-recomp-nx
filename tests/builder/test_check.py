@@ -1,5 +1,6 @@
 import os
 import shutil
+import sys
 
 import pytest
 
@@ -111,6 +112,7 @@ def test_check_real_install(monkeypatch):
     assert i.sha1 == real
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod(0) leaves a file readable on Windows")
 def test_check_unreadable_exe_refused(steam_install):
     exe = steam_install / "ff7" / "resources" / "ff7_1.02" / "ff7_en"
     exe.chmod(0)

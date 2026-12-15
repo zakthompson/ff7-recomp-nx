@@ -15,8 +15,8 @@ It refuses:
   - any file holding /Volumes/ (a macOS disk: the build store's path) or the @DEVKITPRO@ token (a format-2 kit needs
     no devkitPro on the player's machine), whatever --path says;
   - anything under include/newlib/ but newlib's C headers (*.h, no c++/: libstdc++'s headers are not the kit's);
-  - with --release, licenses/TODO-Task14 (the licence list is not final until Task 14; without --release it passes,
-    and tools/nx/make_kit.py logs it).
+  - with --release, licenses/TODO-Task14: the unfinished licence list of a kit made before Task 14 (make_kit.py now
+    copies every text tools/release/THIRD-PARTY-NOTICES.md names, and refuses a kit missing one).
 A file nm or ar cannot read is refused too: what is not read is not known to be clean.
 It prints the paths it looks for (`gate: no file may hold <p>, ...`), then
 `gate: PASS (<n> archives, <m> objects, 0 recomp_ members, 0 sub_ symbols)` and exits 0, or one line
@@ -41,7 +41,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 FORBIDDEN = (("/Volumes/", "a macOS disk's path: the kit build's store or checkout leaked"),
              ("@DEVKITPRO@", "the format-1 token: a format-2 kit needs no devkitPro on the player's machine"))
 NEWLIB = "include/newlib/"
-LICENSES_TODO = "licenses/TODO-Task14"   # make_kit.py writes it until Task 14 lists every licence text
+LICENSES_TODO = "licenses/TODO-Task14"   # what make_kit.py wrote before Task 14 listed every licence text
 
 
 def machine_paths(root=ROOT, home=None):

@@ -1,0 +1,195 @@
+# The per-OS packages of a release: ff7-recomp-nx-<V>-<os>.zip for Windows, macOS and Linux, and SHA256SUMS.txt.
+#
+# Run it by hand (Actions > release > Run workflow) with an nx-v tag whose draft release already holds the engine kit,
+# kit-switch2-<V>.zip (built on a Mac with devkitPro: tools/nx/build_kit.sh --release). Each OS builds the frozen
+# builder (builder/ff7nx-builder.spec) with the pinned PyInstaller, adds the LLVM it runs
+# (tools/nx/fetch_llvm.py) and the kit, packs them (tools/release/make_package.py), unzips the package as a player
+# would and runs its --self-test, then uploads the zip to the draft. The last job uploads the checksums of the four
+# assets. The release stays a draft: publishing is a person's step.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The nx-v tag whose draft release gets the packages (for example nx-v0.1.0-rc1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write   # gh release download and upload (never publish)
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag }}
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  draft:
+    name: the tag and its draft release
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        name: the version (the tag without nx-v)
+        run: |
+          if ! [[ "$TAG" =~ ^nx-v[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*$ ]]; then
+            echo "::error::$TAG is not an nx-v tag (nx-v0.1.0, nx-v0.1.0-rc1)"
+            exit 1
+          fi
+          echo "version=${TAG#nx-v}" >> "$GITHUB_OUTPUT"
+      - name: the release is a draft holding the kit
+        env:
+          V: ${{ steps.version.outputs.version }}
+        run: |
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+          if [ "$draft" != "true" ]; then
+            echo "::error::the release $TAG is not a draft: this workflow only adds to a draft"
+            exit 1
+          fi
+          gh release view "$TAG" --json assets --jq '.assets[].name' | tee assets.txt
+          if ! grep -qx "kit-switch2-$V.zip" assets.txt; then
+            echo "::error::the draft $TAG has no kit-switch2-$V.zip: upload the release kit first"
+            exit 1
+          fi
+
+  package:
+    name: package (${{ matrix.os_name }})
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            os_name: windows-x64
+            exe: ff7nx-builder.exe
+          - runner: macos-14
+            os_name: macos-arm64
+            exe: ff7nx-builder
+          - runner: ubuntu-22.04
+            os_name: linux-x64
+            exe: ff7nx-builder
+    runs-on: ${{ matrix.runner }}
+    env:
+      V: ${{ needs.draft.outputs.version }}
+      OS_NAME: ${{ matrix.os_name }}
+      PKG: ff7-recomp-nx-${{ needs.draft.outputs.version }}-${{ matrix.os_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: the pinned PyInstaller, capstone and pefile (builder/ff7nx-builder.spec's header)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11 capstone==5.0.7 pefile==2024.8.26
+          python --version
+
+      - name: the builder's version
+        run: |
+          printf '%s\n' '"""The builder'"'"'s own version, written by .github/workflows/release.yml from the nx-v tag."""' \
+            "BUILDER_VERSION = \"$V\"" > builder/ff7nx/version.py
+          cat builder/ff7nx/version.py
+
+      - name: LLVM
+        run: python tools/nx/fetch_llvm.py --os "$OS_NAME" --dest "$RUNNER_TEMP/llvm"
+
+      - name: the engine kit from the draft
+        run: |
+          gh release download "$TAG" --pattern "kit-switch2-$V.zip" --dir "$RUNNER_TEMP/kit"
+          ls -l "$RUNNER_TEMP/kit"
+
+      - name: PyInstaller
+        run: |
+          pyinstaller --noconfirm --distpath "$RUNNER_TEMP/dist" --workpath "$RUNNER_TEMP/pyi-work" \
+            builder/ff7nx-builder.spec
+
+      - name: capstone's native library is bundled
+        run: |
+          find "$RUNNER_TEMP/dist/ff7nx-builder/_internal" -iname '*capstone*' -type f | tee capstone.txt
+          grep -Eq '(libcapstone\.(dylib|so)|capstone\.dll)$' capstone.txt
+
+      - name: the bundle's minos (the oldest macOS it runs on)
+        if: runner.os == 'macOS'
+        run: |
+          app="$RUNNER_TEMP/dist/ff7nx-builder"
+          find "$app" -type f \( -name '*.dylib' -o -name '*.so' -o -name 'Python' -o -name ff7nx-builder \) | sort |
+            while read -r f; do
+              minos=$(otool -l "$f" | awk '/LC_BUILD_VERSION/ {b=1} b && $1 == "minos" {print $2; exit}')
+              [ -n "$minos" ] || minos=$(otool -l "$f" | awk '/LC_VERSION_MIN_MACOSX/ {b=1} b && $1 == "version" {print $2; exit}')
+              printf '%-8s %s\n' "${minos:-?}" "${f#"$app"/}"
+            done | tee minos.txt
+          echo "newest minos: $(cut -c1-8 minos.txt | sort -V | tail -1)"
+
+      - name: make_package.py
+        run: |
+          python tools/release/make_package.py --os "$OS_NAME" --dist "$RUNNER_TEMP/dist/ff7nx-builder" \
+            --llvm "$RUNNER_TEMP/llvm" --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/out"
+
+      # unzipped as a player would: Info-ZIP's unzip, ditto (Archive Utility's engine), PowerShell's Expand-Archive
+      - name: unzip (Linux)
+        if: runner.os == 'Linux'
+        run: unzip -q "$RUNNER_TEMP/out/$PKG.zip" -d "$RUNNER_TEMP/unzipped"
+      - name: unzip (macOS)
+        if: runner.os == 'macOS'
+        run: ditto -x -k "$RUNNER_TEMP/out/$PKG.zip" "$RUNNER_TEMP/unzipped"
+      - name: unzip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Expand-Archive -Path "$env:RUNNER_TEMP/out/$env:PKG.zip" -DestinationPath "$env:RUNNER_TEMP/unzipped"
+
+      - name: the unzipped package's --self-test
+        env:
+          EXE: ${{ matrix.exe }}
+        run: |
+          app="$RUNNER_TEMP/unzipped/$PKG"
+          ls -la "$app" "$app/llvm/bin" "$app/kit"
+          ld="$app/llvm/bin/ld.lld"
+          if [ "$OS_NAME" = windows-x64 ]; then
+            ld="$ld.exe"
+          else
+            test -L "$ld"   # a symlink still: lld picks its flavour from its name
+          fi
+          "$ld" --version
+          "$app/$EXE" --version
+          "$app/$EXE" --self-test
+
+      - name: upload to the draft
+        run: |
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "::error::$TAG is no longer a draft"; exit 1; }
+          gh release upload "$TAG" "$RUNNER_TEMP/out/$PKG.zip" --clobber
+
+  checksums:
+    name: SHA256SUMS.txt
+    needs: [draft, package]
+    runs-on: ubuntu-22.04
+    env:
+      V: ${{ needs.draft.outputs.version }}
+    steps:
+      - name: the four assets' checksums
+        run: |
+          mkdir assets
+          gh release download "$TAG" --dir assets --pattern "kit-switch2-$V.zip" \
+            --pattern "ff7-recomp-nx-$V-windows-x64.zip" --pattern "ff7-recomp-nx-$V-macos-arm64.zip" \
+            --pattern "ff7-recomp-nx-$V-linux-x64.zip"
+          cd assets
+          [ "$(find . -type f | wc -l)" -eq 4 ] || { ls -l; echo "::error::expected the kit and three packages"; exit 1; }
+          sha256sum -- * | tee ../SHA256SUMS.txt
+      - name: upload to the draft
+        run: |
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "::error::$TAG is no longer a draft"; exit 1; }
+          gh release upload "$TAG" SHA256SUMS.txt --clobber

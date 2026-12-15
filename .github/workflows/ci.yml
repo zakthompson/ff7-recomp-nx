@@ -1,0 +1,37 @@
+# The builder's and the release tools' tests, on Linux and Windows (the macOS run is the developer's: tools/nx_check.sh).
+# They need no devkitPro, LLVM or game: the toolchain and the kit are fakes (tests/builder/conftest.py).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [nx]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: the test dependencies (the release's pins; builder/ff7nx-builder.spec's header)
+        run: python -m pip install pytest==9.2.0 pyftpdlib==2.2.0 capstone==5.0.7 pefile==2024.8.26
+      - name: pytest
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -m pytest -q tests/builder tests/release

@@ -6,8 +6,8 @@ import sys
 import pytest
 
 import ff7nx_build
-from conftest import (COMPILE_ARGS, FAKE_LIFT_SOURCES, FINAL_ARGS, KIT_LLVM, fakecc_calls, make_fake_kit, make_fake_llvm,
-                      write)
+from conftest import (COMPILE_ARGS, FAKE_LIFT_SOURCES, FINAL_ARGS, KIT_LLVM, fake_python, fakecc_calls, make_fake_kit,
+                      make_fake_llvm, tool, unrunnable, write)
 
 
 @pytest.fixture
@@ -53,7 +53,7 @@ def test_cli_build_and_rebuild(install, kit_dir, llvm_dir, tmp_path, capsys):
     compiles = [c for c in fakecc_calls(llvm_dir, "clang") if "-c" in c]
     assert len(compiles) == n and not any("-g" in c for c in compiles)
     link = fakecc_calls(llvm_dir, "ld.lld")[-1]
-    assert f"@{work}/guest.rsp" in link
+    assert "@" + os.path.join(str(work), "guest.rsp") in link
     text = next(line for line in out.splitlines() if line.startswith("[builder] link: "))
     assert ".text sha256 " in text
 
@@ -72,6 +72,7 @@ def test_cli_bad_input_exit2_writes_nothing(kit_dir, llvm_dir, tmp_path, capsys)
     assert "No ff7_en game file was found" in lines(capsys)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod(0) leaves a file readable on Windows")
 def test_cli_unreadable_exe_exit2(install, kit_dir, llvm_dir, tmp_path, capsys):
     exe = install / "ff7" / "resources" / "ff7_1.02" / "ff7_en"
     exe.chmod(0)
@@ -147,17 +148,15 @@ def test_new_kit_reuses_lift_and_objects_by_key(install, llvm_dir, tmp_path, cap
 
 
 def test_cli_toolchain_probe_failure_exit3(install, kit_dir, llvm_dir, tmp_path, capsys):
-    os.chmod(os.path.join(llvm_dir, "bin", "clang"), 0o644)   # not executable
+    unrunnable(tool(llvm_dir, "clang"))   # not executable (not a program, on Windows)
     assert run(args(kit_dir, install, tmp_path), llvm_dir) == 3
     out = lines(capsys)
-    assert "Traceback" not in out and os.path.join(llvm_dir, "bin", "clang") in out
+    assert "Traceback" not in out and tool(llvm_dir, "clang") in out
 
 
 def test_cli_lift_deps_missing_exit3(install, kit_dir, llvm_dir, tmp_path, capsys, monkeypatch):
-    bare = tmp_path / "bare-python"
-    bare.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
-    bare.chmod(0o755)
-    monkeypatch.setattr(ff7nx_build, "PYTHON_CMD", [str(bare)])
+    bare = fake_python(tmp_path / "bare-python")
+    monkeypatch.setattr(ff7nx_build, "PYTHON_CMD", [bare])
     assert run(args(kit_dir, install, tmp_path), llvm_dir) == 3
     out = lines(capsys)
     assert "-m pip install capstone pefile" in out

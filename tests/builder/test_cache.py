@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from conftest import FAKE_LIFT_SOURCES, write
+from conftest import FAKE_LIFT_SOURCES, fake_python, write
 from fakecc import fake_object, gnu_tokenize
 from ff7nx import check
 from ff7nx.compile import compile_guest
@@ -48,7 +48,7 @@ def test_lift_runs_the_kits_scripts(kit_dir, steam_install, tmp_path, monkeypatc
     assert a[2] == os.path.join(kit_dir, "lift", "config", "catalog.json.gz")
     assert a[4:6] == ["--chunk-bytes", "600000"]
     cfg = os.path.join(kit_dir, "lift", "config", "ffnx_manifests")
-    assert a[6:] == ["--manifests", f"{cfg}/ffnx_manifest_l1.json,{cfg}/ffnx_manifest_l2.json"]
+    assert a[6:] == ["--manifests", ",".join(os.path.join(cfg, f"ffnx_manifest_l{i}.json") for i in (1, 2))]
     assert os.path.basename(a[1]) == "ff7_en.exe"   # the lift names the exe as the SD card does
     assert any(line.startswith("lift: done in ") for line in logs)
     logs.clear()
@@ -71,9 +71,7 @@ def test_stale_lift_tmp_removed(kit_dir, steam_install, tmp_path):
 
 
 def test_lift_needs_capstone_and_pefile(kit_dir, steam_install, tmp_path):
-    bare = tmp_path / "bare-python"   # a python without site-packages: no capstone, no pefile
-    bare.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
-    bare.chmod(0o755)
+    bare = fake_python(tmp_path / "bare-python")   # a python without site-packages: no capstone, no pefile
     work = tmp_path / "work"
     kit = open_kit(kit_dir, str(work))
     inst = check.check_install(str(steam_install))
@@ -175,6 +173,7 @@ def test_rsp_quotes_spaces(tmp_path):
     assert gnu_tokenize(text) == objs   # ld.lld's reading with --rsp-quoting=posix (fakecc.py's)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason='a folder name cannot hold " on Windows')
 def test_rsp_with_gcc(tmp_path):
     """The host's real GCC-style driver reads it too (clang follows GCC's rule)."""
     import shutil

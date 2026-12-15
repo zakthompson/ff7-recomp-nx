@@ -1,16 +1,19 @@
 # -*- mode: python -*-
 # PyInstaller spec of the frozen builder, ff7nx-builder (onedir): the player's PC needs no Python.
 #
-# Pinned (Task 12; the release CI installs these exact versions):
-#   PyInstaller 6.22.3, pyinstaller-hooks-contrib 2026.11, on CPython 3.14.5
+# Pinned (Task 12; .github/workflows/release.yml installs these exact versions):
+#   PyInstaller 6.22.3, pyinstaller-hooks-contrib 2026.11, on CPython 3.12 (the release: actions/setup-python
+#   3.12 on each runner; the builder needs nothing newer, and Task 12's trial ran on 3.14.5)
 #   capstone==5.0.7, pefile==2024.8.26 (the lift's packages: the versions the reference lift ran with)
 #
 #   python -m pip install pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11 capstone==5.0.7 pefile==2024.8.26
 #   pyinstaller --noconfirm --distpath DIST --workpath WORK builder/ff7nx-builder.spec
 #
-# The release builds with a relocatable CPython: python.org's installer, or actions/setup-python. A Python built
-# against Homebrew (asdf, pyenv, brew) links Homebrew's dylibs (libintl, built with a recent macOS as minos): the
-# Task 12 trial package, made with asdf's 3.14.5, runs only on macOS 26 or later. Task 14 checks the bundle's minos.
+# The release builds with a relocatable CPython: actions/setup-python 3.12 (python.org's build on macOS and Windows),
+# or locally python.org's installer or uv's managed CPython. A Python built against Homebrew (asdf, pyenv, brew) links
+# Homebrew's dylibs (libintl, built with a recent macOS as minos): the Task 12 trial package, made with asdf's 3.14.5,
+# runs only on macOS 26 or later; its libpython also holds the build machine's paths, which
+# tools/release/make_package.py refuses. release.yml prints the bundle's dylibs' minos (otool -l).
 #
 # DIST/ff7nx-builder/ is the package: the ff7nx-builder executable and _internal/. The release puts llvm/ (the bundled
 # LLVM, tools/nx/fetch_llvm.py --dest DIST/ff7nx-builder/llvm) and kit/ (the engine kit zip) beside the executable;

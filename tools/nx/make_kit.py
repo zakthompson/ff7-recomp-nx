@@ -14,14 +14,16 @@ prebuilt NACP and romfs image. The layout and the tokens are builder/ff7nx/kitfo
                  <build_dir>/runtime-block (its runtime.map, which names this machine's paths, stays there)
   nro/           the NACP (nacptool) and the launcher's romfs image (build_romfs; brls builds only, M4b-R29)
   include/newlib devkitA64's newlib C headers (no c++/)
-  licenses/      libounce's licence texts (libounce, libnx, mimalloc), newlib's if devkitA64 has it, and TODO-Task14
+  licenses/      the full licence text of every component the kit carries (KIT_LICENSES; THIRD-PARTY-NOTICES.md
+                 names each: tools/release/)
   include/, lift/, sd/, FORMAT, VERSION, NACP_VERSION, nacp.json, TOOLCHAIN, LIFTVERSION, COMPILEVERSION, MANIFEST.sha256
 The link line is still harvested and checked as before (the launcher's and FFmpeg's inputs present and built, the
 portlibs the pinned files), since the block is made from it.
 VERSION comes from the build's ff7nx_version.txt (src/nx/CMakeLists.txt, FF7NX_KIT): the git describe compiled into
 the runtime. A -dirty VERSION is refused unless --allow-dirty is given (logged; ruling M4a-R8). The gate
 (tools/nx/kit_gate.py) checks the kit before the zip is written, this machine's paths (the repo root, $HOME) included.
-licenses/TODO-Task14 is logged; with --release the gate refuses it (build_kit.sh --release).
+A missing licence text is a refusal. --release (build_kit.sh --release) has the gate refuse a licenses/TODO-Task14 too
+(the unfinished list of kits made before Task 14).
 Exit codes: 0 written; 1 the gate refused, or a harvest or packing error (one line; an unreadable file or a malformed
 Ninja line too: the half-made <name>.tmp.d is removed); 2 a -dirty VERSION without --allow-dirty.
 """
@@ -76,9 +78,6 @@ CLANG_TARGET = "aarch64-none-elf"
 TOOLCHAIN_JSON = {"llvm": "23.1.5", "target": CLANG_TARGET}
 # what the kit takes from devkitPro at kit time (devkitPro-relative)
 NEWLIB_INCLUDE = "devkitA64/aarch64-none-elf/include"   # newlib's C headers (its c++/ is libstdc++'s: left out)
-NEWLIB_LICENSE = ("devkitA64/aarch64-none-elf/COPYING.NEWLIB", "devkitA64/COPYING.NEWLIB",
-                  "devkitA64/share/doc/newlib/COPYING.NEWLIB")   # the first that exists (devkitA64 ships none today)
-LIBOUNCE_LICENSES = "libounce/licenses"
 NACPTOOL, BUILD_ROMFS = "tools/bin/nacptool", "tools/bin/build_romfs"
 BUILD_ROMFS_DIR = "romfs"   # the build folder's launcher romfs (build_romfs packs it into the kit's nro/romfs.bin)
 # the harvested link line (an input to make_runtime_block, never shipped): its rt/ names and its tokens, devkitPro's
@@ -88,12 +87,67 @@ HARVEST_TOKENS = kf.FORMAT2_TOKENS + (kf.DEVKITPRO,)
 BLOCK_DIR = "runtime-block"   # in the build folder: the block as make_runtime_block writes it, runtime.map included
 BLOCK_FILES = {"runtime.o": kf.RUNTIME_O, "module_name.o": kf.MODULE_NAME_O, "switch.ld": kf.LINKER_SCRIPT,
                "final.args": kf.FINAL_ARGS, "WRAPPED": kf.WRAPPED}   # runtime.map is not shipped (R8)
-TODO_TASK14 = """The licence texts in this folder are not the full list yet: Task 14 of the release plan completes it,
-and until then a release kit (make_kit.py --release) is refused while this file is here.
-Here now: libounce's licences (libounce, libnx, mimalloc), and newlib's COPYING.NEWLIB when devkitA64 ships it.
-Still to add: newlib's licence texts, libstdc++'s and libgcc's, the portlibs' (curl, zlib, minizip, the Vulkan loader),
-and those of every library in link/runtime.o (FFmpeg, SDL3, borealis and its libraries, bgfx, FFNx and its libraries).
-"""
+# licenses/: the full licence text of every component the kit carries (tools/release/THIRD-PARTY-NOTICES.md names
+# each, with its version and source): (where under licenses/, where from). "dkp:" is devkitPro's own licence folders
+# (a folder is copied whole: libounce's, OunceVK's) and files; the rest is the repo root's: the pinned sources' own
+# texts (external/: tools/setup.sh and tools/fetch_deps.sh fetch them) and, for those neither ships,
+# tools/release/licenses/kit/ (fetched from upstream or quoted from the sources' headers; the notices give the URLs).
+# A missing text is a refusal: a kit is never packed with part of the list.
+KIT_LICENSES = (
+    ("ff7-recomp-nx/LICENSE", "LICENSE"),   # GPL-3: this fork, and the Moonlight-Switch keyboard it adapts
+    ("libounce", "dkp:libounce/licenses"),   # libounce, libnx, mimalloc
+    ("newlib/COPYING.NEWLIB", "tools/release/licenses/kit/newlib/COPYING.NEWLIB"),   # newlib, libsysbase
+    ("gcc/COPYING3", "tools/release/licenses/kit/gcc/COPYING3"),   # libstdc++, libgcc
+    ("gcc/COPYING.RUNTIME", "tools/release/licenses/kit/gcc/COPYING.RUNTIME"),
+    ("ouncevk", "dkp:portlibs/switch2/share/licenses/ouncevk"),   # libvulkan (OunceVK: Mesa's NVK)
+    ("zlib/LICENSE", "dkp:portlibs/switch/licenses/switch-zlib/LICENSE"),   # zlib and minizip (switch-zlib)
+    ("curl/COPYING", "tools/release/licenses/kit/curl/COPYING"),   # switch-curl ships none
+    ("ffmpeg/COPYING.LGPLv2.1", "external/deps/ffmpeg/COPYING.LGPLv2.1"),
+    ("ffmpeg/LICENSE.md", "external/deps/ffmpeg/LICENSE.md"),
+    ("sdl3/LICENSE.txt", "external/sdl3-brls/LICENSE.txt"),
+    ("borealis/LICENSE", "external/borealis/LICENSE"),
+    ("borealis/NOTICE", "external/borealis/NOTICE"),
+    ("material-icons/LICENSE.txt", "external/borealis/resources/material/LICENSE.txt"),
+    ("yoga/LICENSE", "external/borealis/library/lib/extern/yoga/LICENSE"),
+    ("fmt/LICENSE", "external/borealis/library/lib/extern/fmt/LICENSE"),
+    ("tinyxml2/LICENSE.txt", "tools/release/licenses/kit/tinyxml2/LICENSE.txt"),
+    ("nanovg/LICENSE", "external/borealis/library/lib/extern/nanovg/LICENSE"),
+    ("nanovg-vulkan/LICENSE.txt", "external/borealis/library/lib/extern/nanovg-vulkan/LICENSE.txt"),
+    ("libpulsar/LICENSE.md", "external/borealis/library/lib/extern/switch-libpulsar/LICENSE.md"),
+    ("libretro-common/LICENSE.txt", "tools/release/licenses/kit/libretro-common/LICENSE.txt"),
+    ("tweeny/LICENSE", "external/borealis/library/lib/extern/tweeny/LICENSE"),
+    ("stb/LICENSE", "external/bimg/3rdparty/stb/LICENSE"),
+    ("bgfx/LICENSE", "external/bgfx/LICENSE"),
+    ("bx/LICENSE", "external/bx/LICENSE"),
+    ("bimg/LICENSE", "external/bimg/LICENSE"),
+    ("astc-encoder/LICENSE.txt", "external/bimg/3rdparty/astc-encoder/LICENSE.txt"),
+    ("miniz/LICENSE", "external/bimg/3rdparty/tinyexr/deps/miniz/LICENSE"),
+    ("tinyexr/LICENSE", "external/bimg/3rdparty/tinyexr/LICENSE"),
+    ("lodepng/LICENSE", "external/bimg/3rdparty/lodepng/LICENSE"),
+    ("simplewebp/LICENSE.md", "external/bimg/3rdparty/simplewebp/LICENSE.md"),
+    ("nanosvg/LICENSE", "external/bimg/3rdparty/nanosvg/LICENSE"),
+    ("spirv-cross/LICENSE", "external/bgfx/3rdparty/spirv-cross/LICENSE"),
+    ("ffnx/COPYING.TXT", "external/FFNx/COPYING.TXT"),
+    ("imgui/LICENSE.txt", "external/deps/imgui/LICENSE.txt"),
+    ("libpng/LICENSE", "external/deps/libpng/LICENSE"),
+    ("xxhash/LICENSE", "external/deps/xxhash/LICENSE"),
+    ("pugixml/LICENSE.md", "external/deps/pugixml/LICENSE.md"),
+    ("tomlplusplus/LICENSE", "external/deps/tomlplusplus/LICENSE"),
+    ("cgltf/LICENSE", "external/deps/cgltf/LICENSE"),
+    ("cmrc/LICENSE.txt", "external/deps/cmrc/LICENSE.txt"),
+    ("soloud/LICENSE", "external/deps/soloud/LICENSE"),
+    ("vgmstream/COPYING", "external/deps/vgmstream/COPYING"),
+    ("ogg/COPYING", "external/deps/ogg/COPYING"),
+    ("vorbis/COPYING", "external/deps/vorbis/COPYING"),
+    ("openpsf/LICENSE", "external/deps/openpsf/LICENSE"),
+    ("psflib/LICENSE", "external/deps/psflib/LICENSE"),
+    ("highly_experimental/LICENSE.TXT", "external/deps/highly_experimental/LICENSE.TXT"),
+    ("rcheevos/LICENSE", "external/deps/rcheevos/LICENSE"),
+    ("lzma-sdk/LICENSE.txt", "tools/release/licenses/kit/lzma-sdk/LICENSE.txt"),
+    ("pcrecomp/LICENSE", "external/pcrecomp/LICENSE"),
+    ("7th-heaven/LICENSE.txt", "external/7th-Heaven/LICENSE.txt"),
+)
+DKP_PREFIX = "dkp:"
 LIFT_SCRIPTS = ("run_lift.py", "gen_retn_table.py", "gen_extents.py")
 STORED = (".gz", ".jpg")   # already compressed
 # the kit build's path strip (tools/env.sh FF7_PREFIX_MAP through FF7NX_PREFIX_MAP): harvest_compile_args drops these
@@ -462,24 +516,34 @@ def _copy_newlib(devkitpro, dst):
     return n
 
 
-def _copy_licenses(devkitpro, dst):
-    """libounce's licence texts into licenses/libounce/, newlib's COPYING.NEWLIB if devkitA64 has it, and TODO-Task14
-    (the list Task 14 completes). Returns the texts copied."""
-    src = os.path.join(devkitpro, LIBOUNCE_LICENSES)
-    texts = sorted(f for f in os.listdir(src) if os.path.isfile(os.path.join(src, f))) if os.path.isdir(src) else []
-    if not texts:
-        raise KitError(f"no licence texts in {src} (libounce's licenses/)")
-    for f in texts:
-        _copy(os.path.join(src, f), os.path.join(dst, "libounce", f))
-    copied = ["libounce/" + f for f in texts]
-    newlib = next((p for p in (os.path.join(devkitpro, r) for r in NEWLIB_LICENSE) if os.path.isfile(p)), None)
-    if newlib:
-        _copy(newlib, os.path.join(dst, "newlib", "COPYING.NEWLIB"))
-        copied.append("newlib/COPYING.NEWLIB")
-    else:
-        log(f"licenses: devkitA64 has no COPYING.NEWLIB ({', '.join(NEWLIB_LICENSE)}): {kit_gate.LICENSES_TODO} "
-            "lists it")
-    _write(os.path.join(dst, os.path.basename(kit_gate.LICENSES_TODO)), TODO_TASK14)
+def license_source(src, devkitpro, root):
+    """A KIT_LICENSES source as a path on this machine."""
+    if src.startswith(DKP_PREFIX):
+        return os.path.join(devkitpro, *src[len(DKP_PREFIX):].split("/"))
+    return os.path.join(root, *src.split("/"))
+
+
+def _copy_licenses(devkitpro, dst, root=ROOT):
+    """KIT_LICENSES' texts into dst (the kit's licenses/); the texts copied, relative to dst. KitError naming each
+    one missing: a kit carries the whole list or is not made."""
+    copied, missing = [], []
+    for rel, src in KIT_LICENSES:
+        path = license_source(src, devkitpro, root)
+        if os.path.isdir(path):
+            texts = sorted(f for f in os.listdir(path) if os.path.isfile(os.path.join(path, f)))
+            if not texts:
+                missing.append(f"{path} (no licence texts in it)")
+            for f in texts:
+                _copy(os.path.join(path, f), os.path.join(dst, *rel.split("/"), f))
+                copied.append(f"{rel}/{f}")
+        elif os.path.isfile(path):
+            _copy(path, os.path.join(dst, *rel.split("/")))
+            copied.append(rel)
+        else:
+            missing.append(path)
+    if missing:
+        raise KitError(f"licence texts missing: {', '.join(missing)} (each component the kit carries ships its "
+                       "licence: tools/setup.sh and tools/fetch_deps.sh fetch the sources, dkp-pacman the portlibs)")
     return copied
 
 
@@ -523,7 +587,7 @@ def _why(e):
 
 def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None, release=False, block=None):
     """Pack <out_dir>/kit-switch2-<VERSION>.zip from the kit build build_dir. Returns the exit code. release: the gate
-    refuses licenses/TODO-Task14. block: make_runtime_block.make_block (the tests give a stand-in)."""
+    refuses a licenses/TODO-Task14 too. block: make_runtime_block.make_block (the tests give a stand-in)."""
     devkitpro = devkitpro or os.environ.get("DEVKITPRO", "/opt/devkitpro")
     try:
         version, nacp = read_version(build_dir)
@@ -587,8 +651,8 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         if os.path.isdir(romfs):   # borealis' resources and src/launcher/res, as ff7nx_launcher_romfs copied them
             _run_tool([build_romfs, romfs, j(kf.NRO_ROMFS)], "build_romfs")
         n_newlib = _copy_newlib(devkitpro, j(kf.INCLUDE, "newlib"))
-        licenses = _copy_licenses(devkitpro, j(kf.LICENSES))
-        log(f"include/newlib: {n_newlib} C headers; {kf.LICENSES}/: {', '.join(licenses)}")
+        licenses = _copy_licenses(devkitpro, j(kf.LICENSES), root)
+        log(f"include/newlib: {n_newlib} C headers; {kf.LICENSES}/: {len(licenses)} licence texts")
         r32 = os.path.join(root, "external", "pcrecomp", "runtime", "recomp32")
         for f in sorted(os.listdir(r32)):
             if f.endswith(".h"):
@@ -629,9 +693,6 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         shutil.rmtree(stage, ignore_errors=True)
         return 1
 
-    if os.path.isfile(os.path.join(stage, kit_gate.LICENSES_TODO)) and not release:
-        log(f"{kit_gate.LICENSES_TODO}: the licence list is not final (Task 14); passed without --release, refused "
-            "with it")
     paths = kit_gate.machine_paths(root)
     print(kit_gate.paths_line(paths), flush=True)
     problems = kit_gate.gate(stage, nm, ar, paths, release)
@@ -667,7 +728,7 @@ def main(argv=None):
     ap.add_argument("out_dir", help="where kit-switch2-<VERSION>.zip goes (build/kit)")
     ap.add_argument("--allow-dirty", action="store_true", help="pack a tree with uncommitted changes (logged)")
     ap.add_argument("--release", action="store_true",
-                    help=f"a release kit: the gate refuses {kit_gate.LICENSES_TODO} (the licence list unfinished)")
+                    help=f"a release kit: the gate refuses a {kit_gate.LICENSES_TODO} too (an unfinished licence list)")
     ap.add_argument("--version-names", metavar="DESCRIBE",
                     help="print 'VERSION;NACP_VERSION' for a git describe output and exit (src/nx/CMakeLists.txt calls this)")
     if argv is None:

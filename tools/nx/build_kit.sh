@@ -8,7 +8,8 @@
 #      build/nx-kit/runtime-block by tools/nx/make_runtime_block.py; clang compile args; the NACP and romfs image)
 # usage: bash tools/nx/build_kit.sh [--allow-dirty] [--release]
 #   --allow-dirty  pack a tree with uncommitted changes (make_kit.py logs it; refused without it, exit 2)
-#   --release      a release kit: the gate refuses licenses/TODO-Task14 (the licence list unfinished; logged without)
+#   --release      a release kit: the gate refuses a licenses/TODO-Task14 too (an unfinished list: make_kit.py has
+#                  written the whole list, tools/release/THIRD-PARTY-NOTICES.md's, since Task 14)
 #   FF7NX_KIT_DEFAULT_ICON=1  libounce's default icon when docs/images/icon.svg cannot be made one (tools/nx/kit_icon.sh)
 # Needs $DEVKITPRO (default /opt/devkitpro) with libounce, switch-curl, switch-zlib (PL1: libcurl, libminizip, libz) and switch-tools (nacptool, build_romfs), build/ffmpeg-switch2 (tools/build_ffmpeg_switch2.sh) and
 # build/shaders (tools/compile_shaders.sh).

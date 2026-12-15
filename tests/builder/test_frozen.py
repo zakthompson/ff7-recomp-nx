@@ -8,7 +8,7 @@ import zipfile
 import pytest
 
 import ff7nx_build
-from conftest import NRO_DATA, ROOT, make_fake_kit, make_fake_llvm, write
+from conftest import NRO_DATA, ROOT, fake_ld, fake_python, make_fake_kit, make_fake_llvm, tool, write
 from ff7nx import check, frozen, lift, stage, toolchain
 from ff7nx.kit import open_kit
 from ff7nx.kitformat import KitError
@@ -188,10 +188,7 @@ def test_self_test_reports_each_check(tmp_path, monkeypatch, capsys):
     ld = next(c for c in calls if c[0] == "ld.lld" and c[1:] != ["--version"])
     assert ld[1] == "-r"
     # one check failing fails only itself, and the exit
-    write(str(app / "llvm" / "bin" / "ld.lld"),   # answers --version (the toolchain is found), fails the -r
-          b'#!/bin/sh\n[ "$1" = --version ] && { echo "LLD 23.1.5 (compatible with GNU linkers)"; exit 0; }\n'
-          b'echo "ld.lld: error: broken"; exit 1\n')
-    os.chmod(app / "llvm" / "bin" / "ld.lld", 0o755)
+    fake_ld(app / "llvm" / "bin" / "ld.lld", 1, "ld.lld: error: broken")   # answers --version, fails the -r
     assert ff7nx_build.main(["--self-test"], env={}) == 1
     out = capsys.readouterr().out
     got = checks(out)
@@ -242,9 +239,7 @@ def test_lift_through_run_script(kit_dir, steam_install, tmp_path, monkeypatch):
 
 
 def test_frozen_lift_skips_the_dependency_probe(kit_dir, steam_install, tmp_path, monkeypatch):
-    bare = tmp_path / "bare-python"   # no capstone, no pefile: the probe would refuse it
-    bare.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "$@"\n')
-    bare.chmod(0o755)
+    bare = fake_python(tmp_path / "bare-python")   # no capstone, no pefile: the probe would refuse it
     kit = open_kit(kit_dir, str(tmp_path / "work"))
     inst = check.check_install(str(steam_install))
     monkeypatch.setattr(lift, "missing_deps", lambda cmd: pytest.fail("probed while frozen"))
@@ -278,7 +273,7 @@ def test_frozen_toolchain_messages(as_frozen, tmp_path):
         find_toolchain({}, None)
     assert "unzip the whole package again" in str(e.value) and no_repo_hint(str(e.value)), e.value
     llvm = make_fake_llvm(pkg)                 # the package's llvm/ without ld.lld
-    os.remove(os.path.join(llvm, "bin", "ld.lld"))
+    os.remove(tool(llvm, "ld.lld"))
     with pytest.raises(ToolchainError) as e:
         find_toolchain({}, None)
     assert "llvm/ folder is missing or incomplete" in str(e.value) and no_repo_hint(str(e.value)), e.value
@@ -298,7 +293,7 @@ def test_source_toolchain_messages_keep_fetch_llvm(tmp_path, monkeypatch):
     with pytest.raises(ToolchainError, match="tools/nx/fetch_llvm.py"):
         find_toolchain({}, None)
     llvm = make_fake_llvm(tmp_path)
-    os.remove(os.path.join(llvm, "bin", "ld.lld"))
+    os.remove(tool(llvm, "ld.lld"))
     with pytest.raises(ToolchainError, match="tools/nx/fetch_llvm.py"):
         find_toolchain({}, llvm)
     llvm = make_fake_llvm(tmp_path, name="llvm2")
@@ -381,9 +376,7 @@ def test_self_test_survives_a_cleanup_error(tmp_path, monkeypatch, capsys):
     assert len(checks(out)) == 5 and all(": PASS" in g for g in checks(out)), out
     assert "[builder] self-test: all 5 checks passed" in out
     assert "could not be removed" in out and str(tmp_path / "temp") in out, out
-    write(str(app / "llvm" / "bin" / "ld.lld"),   # and with a failing check too (the -r): exit 1, five lines
-          b'#!/bin/sh\n[ "$1" = --version ] && { echo "LLD 23.1.5 (compatible with GNU linkers)"; exit 0; }\nexit 1\n')
-    os.chmod(app / "llvm" / "bin" / "ld.lld", 0o755)
+    fake_ld(app / "llvm" / "bin" / "ld.lld", 1)   # and with a failing check too (the -r): exit 1, five lines
     assert ff7nx_build.main(["--self-test"], env={}) == 1
     out = capsys.readouterr().out
     assert len(checks(out)) == 5 and "could not be removed" in out, out

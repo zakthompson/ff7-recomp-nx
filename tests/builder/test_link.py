@@ -4,6 +4,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 
 import pytest
 
@@ -100,8 +101,11 @@ def test_link_rsp_round_trips_spaces_and_unicode(tmp_path, kit_dir, llvm_dir):
     read Windows quoting otherwise, and lose the backslashes of a Windows path)."""
     kit = open_kit(kit_dir, str(tmp_path / "work"))
     tc = find_toolchain({}, llvm_dir)
-    objs = [obj(tmp_path / "C:\\Users\\José\\a b" / "recomp_0000.o"), obj(tmp_path / 'a "q"' / "x.o"),
-            obj(tmp_path / "it's" / "y.o")]
+    if sys.platform == "win32":   # the path's own backslashes (a name cannot hold " or \\ on Windows)
+        dirs = [tmp_path / "Users" / "José" / "a b", tmp_path / "a & (q)", tmp_path / "it's"]
+    else:
+        dirs = [tmp_path / "C:\\Users\\José\\a b", tmp_path / 'a "q"', tmp_path / "it's"]
+    objs = [obj(d / n) for d, n in zip(dirs, ("recomp_0000.o", "x.o", "y.o"))]
     link_nro(kit, tc, objs, str(tmp_path / "link"))
     (read,) = [c[1:] for c in fakecc_calls(llvm_dir, "ld.lld.rsp")]
     assert read == objs
