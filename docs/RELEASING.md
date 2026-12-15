@@ -140,7 +140,12 @@ With the maintainer's go, once a candidate has passed:
 2. Build the kit at the tag: `taskpolicy -b bash tools/nx/build_kit.sh --release` (its VERSION is `<V>`).
 3. Make the draft release `nx-v<V>` with the kit (step 3 above, without `--prerelease`), attach the source archive
    (step 4), and run `release.yml` for `nx-v<V>` (steps 5 and 6).
-4. Write the release notes on the draft:
+4. Write the release notes on the draft, with the maintainer's Ko-fi badge at the top (as in README.md):
+
+   ```
+   [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/zakthompson)
+   ```
+
    - what it is: FINAL FANTASY VII recompiled for the Switch 2, built on your PC from your own copy of FF7 (Steam);
    - which package to download for which PC, and that the README's install steps apply (the macOS quarantine step);
    - the known issues (the README's list);
