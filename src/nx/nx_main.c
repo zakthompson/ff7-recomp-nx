@@ -46,6 +46,10 @@ static int g_game_rc;
  * that failed) cannot do; failing there could only end the process with no word. A launch nx_startup would refuse is
  * refused here instead: nx_startup logs it all and shows its message (nx_fatal), and the exit gives the loader its
  * heap back (final review I1). A launch that is fine leaves this at once, and main runs nx_startup as before. */
+/* src/ffnx_port/ffnx_guest_static.cpp: what guest_mem_init printed while the guest static block made the window
+ * (nothing reads stderr before main). A weak reference: the bring-up NRO has no FFNx. */
+extern const char *ffnx_guest_static_init_note(void) __attribute__((weak));
+
 __attribute__((constructor(200))) static void refuse_early(void)
 {
     const char *refusal = nx_launch_refusal_now();
@@ -167,6 +171,9 @@ int main(int argc, char **argv)
     char why[96];
     const nx_mode mode = nx_mode_from_args(argc, argv, relaunch_on, why, sizeof why);
     nx_logf("nx: mode %s (%s)", mode == NX_MODE_GAME ? "game" : "launcher", why);
+    if (ffnx_guest_static_init_note)   /* what the reservation said before main (the game NRO's guest static block) */
+        nx_logf("nx: guest window reservation (static initialisation): %s",
+                ffnx_guest_static_init_note()[0] ? ffnx_guest_static_init_note() : "(no message)");
     char self_why[NX_NEXT_LOAD_PATH_MAX + 64];
     const char *self = nx_self_path_why(argc, argv, self_why, sizeof self_why);
     nx_logf("nx: self path for a next load: %s (%s)", self, self_why);

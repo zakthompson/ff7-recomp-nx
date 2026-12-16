@@ -3,6 +3,7 @@
 #include "nx_log.h"
 #include "nx_pure.h"
 #include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include <switch.h>
@@ -63,6 +64,45 @@ uint64_t nx_guest_window_log_blocks(const char *when)
             n > MAX_LOGGED_BLOCKS ? " (the first 40 logged)" : "", mapped / NX_MB, guest_mem_window_size() / NX_MB);
     g_mapped_blocks = nmapped;
     return mapped;
+}
+
+char *nx_alias_region_summary(char *buf, unsigned long n)
+{
+    if (!buf || !n) return buf;
+    u64 sys_total = 0, sys_used = 0, base = 0, size = 0, extra = 0;
+    const Result r1 = svcGetInfo(&sys_total, InfoType_SystemResourceSizeTotal, CUR_PROCESS_HANDLE, 0);
+    const Result r2 = svcGetInfo(&sys_used, InfoType_SystemResourceSizeUsed, CUR_PROCESS_HANDLE, 0);
+    const Result r3 = svcGetInfo(&base, InfoType_AliasRegionAddress, CUR_PROCESS_HANDLE, 0);
+    const Result r4 = svcGetInfo(&size, InfoType_AliasRegionSize, CUR_PROCESS_HANDLE, 0);
+    if (R_FAILED(svcGetInfo(&extra, InfoType_AliasRegionExtraSize, CUR_PROCESS_HANDLE, 0)) || extra > size) extra = 0;
+    const uint64_t end = base + size - extra;
+    uint64_t largest = 0, largest_at = 0, mapped = 0;
+    unsigned blocks = 0, free_blocks = 0;
+    Result walk_rc = 0;
+    if (R_SUCCEEDED(r3) && R_SUCCEEDED(r4))
+        for (uint64_t addr = base; addr < end;) {
+            MemoryInfo mi;
+            u32 pi = 0;
+            walk_rc = svcQueryMemory(&mi, &pi, addr);
+            if (R_FAILED(walk_rc)) break;
+            const uint64_t bend = mi.addr + mi.size, a = mi.addr > addr ? mi.addr : addr, b = bend < end ? bend : end;
+            blocks++;
+            if ((mi.type & 0xFF) == MemType_Unmapped) {
+                free_blocks++;
+                if (b - a > largest) largest = b - a, largest_at = a;
+            } else {
+                mapped += b - a;
+            }
+            if (bend <= addr) break;
+            addr = bend;
+        }
+    snprintf(buf, n, "SystemResourceSize %" PRIu64 " MB, %" PRIu64 " KB used (rc 0x%x, 0x%x); alias region "
+             "[0x%" PRIx64 ",0x%" PRIx64 ") %" PRIu64 " MB (rc 0x%x, 0x%x): %u block(s), %u free, the largest free "
+             "%" PRIu64 " MB at 0x%" PRIx64 ", %" PRIu64 " MB mapped%s",
+             sys_total / NX_MB, sys_used / 1024, (unsigned)r1, (unsigned)r2, base, end, (end - base) / NX_MB,
+             (unsigned)r3, (unsigned)r4, blocks, free_blocks, largest / NX_MB, largest_at, mapped / NX_MB,
+             R_FAILED(walk_rc) ? " (the walk stopped: svcQueryMemory failed)" : "");
+    return buf;
 }
 
 /* The game NRO's exit (src/nx/nx_exit.c): before anything is given back at exit, the threads are counted, and with one
