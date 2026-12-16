@@ -11,7 +11,12 @@ Empty this list after the release.
   `config/env.txt`, every Quit ended at the HOME menu and Quit to launcher did not relaunch: the watcher thread never
   ended. The teardown now stops them. Notes: only for testers who set these switches.
 - **A crashed game run's log is kept as `logs/ff7.crash.log` (2026-12-16).** ff7.log keeps one run back, so a crash's
-  log was gone after two starts. At release, update:
-  - `README.md` (the bug-report section's log list): add `ff7.crash.log` (the crashed game run's log) beside
-    `crash.txt`, and drop "which keeps a crash's log after you start the app again" from `ff7.prev.log`;
+  log was gone after two starts. A run closed from HOME (no crash report) is kept as `logs/ff7.closed.log` instead, so
+  it does not replace a crash's. At release, update:
+  - `README.md` (the bug-report section's log list): add `ff7.crash.log` (the crashed game run's log) and
+    `ff7.closed.log` (a game run closed from HOME, such as after a freeze) beside `crash.txt`, and drop "which keeps
+    a crash's log after you start the app again" from `ff7.prev.log`;
   - `.github/ISSUE_TEMPLATE/bug_report.yml` (the logs field): the same.
+- **A "could not start: cannot reserve the guest window" now says why in nx.log (2026-12-16).** The reservation's
+  reason and the alias region's state are logged (`[ffnx] guest_mem said:`, `[ffnx] at the failure:`), and every
+  start logs where the window went. Notes: nothing to update for players; mention it under fixes for testers.

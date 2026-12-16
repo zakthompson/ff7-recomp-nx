@@ -32,36 +32,47 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 ### Q-DBG-1: the watchers stop at the exit; the crashed run's ff7.log is kept
 
-Status: **open, in part done** (queued 2026-12-16; run 1 the same evening, logs `logs/q-dbg-1/`, nx.log after byte
-1335353). Step 1 **passed**: `[ff7] teardown: 1 watcher thread(s) stopped after 1 ms`, `nx: exit: all 14 thread(s) made
-have ended ... -> return to hbloader`, the launcher back in 1217 ms (`relaunched in ... (next load: launcher)`). Step 3's
-check was met by a real crash instead (Q-M4b-1, below): the next start logged `the crashed run's ff7.log kept as
-ff7.crash.log (8642 bytes)`, crash.txt's header has the line, and ff7.crash.log is the crashed run's log, `[watchdog]`
-lines to its end. Steps 2 and 4 are still to run. Not a release: it goes out with the next one
+Status: **open, run 2 queued** (queued 2026-12-16). Not a release: it goes out with the next one
 (`docs/release/unreleased.md`).
 Zak keeps `FF7_WATCHDOG=1` on his own card for crash hunting (the 2026-12-16 battle data abort, see Q-M4b-1); with
 0.1.0 every Quit then ended at the HOME menu with no relaunch (the watcher thread never ended: `nx: exit: 1 thread(s)
 still running -> svcExitProcess`).
 
-- **Build:** the kit `build/kit/kit-switch2-0.1.0-14-gc11c119.zip` (`bash tools/nx/build_kit.sh` on the clean tree at c11c119; gate PASS), built and pushed by the builder
-  (`--out build/q-m4b-4-r5`, reused for its cached lift, then `--push-only`). Home shows the kit's version.
+**Run 1 (2026-12-16 evening, kit 0.1.0-14-gc11c119; logs `logs/q-dbg-1/`, `logs/q-dbg-1b/`, `logs/q-dbg-1c/`).**
+- Step 1 **passed**: `[ff7] teardown: 1 watcher thread(s) stopped after 1 ms`, `nx: exit: all 14 thread(s) made have
+  ended ... -> return to hbloader`, the launcher back in 1217 ms.
+- Step 3's check was met by a real crash instead (Q-M4b-1, below): the next start logged `the crashed run's ff7.log
+  kept as ff7.crash.log (8642 bytes)`, with the line in crash.txt's header.
+- Step 2 **passed**: `exit: all 17 thread(s) made have ended`, `exit to hbmenu: Quit to hbmenu, no next load`.
+- Step 4 did not run as written: the launcher had already pressed Play (20:59:08), so HOME then Close ended the game
+  run. The next start (21:08) kept that run's log as ff7.crash.log, **replacing the real crash's copy** (saved in
+  `logs/q-dbg-1/`): a HOME then Close and a crash looked the same. Now told apart by the error reports
+  (`ff7.closed.log`, NX_NOTES "The crashed run's ff7.log").
+- **Found: "cannot reserve the guest window (0x80000000 bytes) for the guest static block (rc -1)"** (error 3--0000)
+  on both launches (20:59:37, 21:00:11) in the hbmenu process started after that close, from the usual host title
+  (OoT; all 104 good starts in nx.log used it). Closing hbmenu and starting it again fixed it. The cause was not
+  logged: guest_mem_horizon.c's reason went to stderr before main. Now captured (NX_NOTES "What the guest window's
+  reservation said"); M4b-R21's known issue (HOME, then the next NRO load) may be the same thing.
+
+- **Build (run 2):** a kit built on the clean tree with the reservation note and ff7.closed.log, pushed by the builder
+  (`--out build/q-m4b-4-r5`, then `--push-only`).
 - **Card (Claude, before Zak; FTP up):** env.txt keeps `FF7_WATCHDOG=1`; note nx.log's size; move any
   `logs/crash.txt` aside.
 - **Steps (Zak):**
-  1. Play, and once in the game, quick menu, Quit to launcher: the launcher comes back by itself (no HOME menu).
-  2. Play again, then quick menu, Quit to hbmenu: back to the homebrew menu.
-  3. Play again, and in the game press HOME and Close the software (an unclean end on purpose). Start the launcher
-     again from hbmenu.
-  4. In the launcher, press HOME and Close the software. Start the launcher again from hbmenu and Exit.
+  1. Start the launcher: nothing to do but check it opens. Exit.
+  2. Play, and in the game press HOME and Close the software. Start hbmenu again (hold R on the usual game) and
+     start the launcher. If it says it could not start, start it once more, then close hbmenu from HOME and start it
+     again.
+  3. In the launcher (do not press Play), press HOME and Close the software. Start hbmenu and the launcher again, and
+     Exit.
 - **Log lines Claude reads:**
-  - ff7.log / ff7.prev.log, steps 1-2: `[ff7] teardown: 1 watcher thread(s) stopped after N ms` (no "still running"),
-    and `[watchdog]` lines before it.
-  - nx.log, steps 1-2: `nx: exit: all N thread(s) made have ended ... -> return to hbloader`, never `svcExitProcess`;
-    step 1's next start `nx: relaunched in ... (next load: launcher)`.
-  - Step 3's next start: `nx: the crashed run's ff7.log kept as ff7.crash.log (N bytes)`, the same line under a header
-    in crash.txt, and `logs/ff7.crash.log` holding step 3's run (its `[watchdog]` lines, no teardown line).
-  - Step 4's next start: `nx: the crashed run wrote no ff7.log of its own ...`, and `logs/ff7.crash.log` unchanged
-    (still step 3's).
+  - Every start: `nx: guest window reservation (static initialisation): [guest_mem/nx] reserved [0x...,0x...) in the
+    alias region ... (N blocks walked)`.
+  - Step 2's next start: `the crashed run's ff7.log kept as ff7.closed.log (N bytes; no crash report of this
+    program)`, and `logs/ff7.crash.log` unchanged (still the 21:08 copy). A "could not start" leaves
+    `[ffnx] guest_mem said: ...` and `[ffnx] at the failure: ...` in nx.log.
+  - Step 3's next start: `nx: the crashed run wrote no ff7.log of its own ...`; ff7.crash.log and ff7.closed.log
+    unchanged.
 
 ### Q-REL-5: 0.1.0-rc2, the five fixes
 

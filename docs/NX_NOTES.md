@@ -18,14 +18,25 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
 - **Where the logs are on the SD card:** `sdmc:/ff7-recomp-nx/logs/` holds `nx.log` (the
   platform's lines, fsynced per line), `ff7.log` (the game's stdout and stderr; the previous
   run's is `ff7.prev.log`), `crash.txt` (the previous run's error report, when there was one),
-  `ff7.crash.log` (the last crashed game run's ff7.log, below) and the `running` marker while the program runs.
+  `ff7.crash.log` (the last crashed game run's ff7.log, below), `ff7.closed.log` (the last game run that ended
+  uncleanly without crashing) and the `running` marker while the program runs.
 - **The crashed run's ff7.log (`ff7.crash.log`, 2026-12-16):** ff7.log rotates at each game start and keeps one run
   back, so a crash's log was gone after two starts. The game's redirect (`nx_log_redirect_stdio`) adds an `ff7.log`
-  line to the `running` marker; a start that finds the marker (an unclean end) with that line copies ff7.log to
-  `ff7.crash.log` before anything rotates it, replacing the copy before, and says so in nx.log and in crash.txt's
-  header (`the crashed run's ff7.log kept as ff7.crash.log (N bytes)`). Without the line (the launcher crashed, or the
-  game before its log opened) ff7.log is an older run's: no copy, and the last game crash's stays. HOME then Close
-  ends a run uncleanly too, so it also leaves a copy. **FFNx.log is in
+  line to the `running` marker; a start that finds the marker (an unclean end) with that line copies ff7.log before
+  anything rotates it, replacing the copy before, and says so in nx.log and in crash.txt's header (`the crashed run's
+  ff7.log kept as ff7.crash.log (N bytes; a crash report of this program)`). Which file depends on the error reports
+  it reads back (`nx_erpt_fields_say_crash`): a report with `CrashReportFlag=true` and this process's ProgramId goes to
+  `ff7.crash.log`; an unclean end without one (the game closed from HOME, a hang the player closed, the power cut) to
+  `ff7.closed.log`, so it never replaces a real crash's log (Q-DBG-1: a HOME then Close replaced the 20:53 crash's copy
+  before this); erpt:r not answering, to `ff7.crash.log`. Without the marker line (the launcher crashed, or the game
+  before its log opened) ff7.log is an older run's: no copy, and both kept files stay.
+- **What the guest window's reservation said (2026-12-16).** guest_mem_horizon.c gives its reasons on stderr, which
+  nothing reads before main on the Switch, so a "cannot reserve the guest window" start (Q-DBG-1: twice in one hbmenu
+  process, after the game was closed from HOME; a new hbmenu process started fine) logged no cause. FFNx's guest
+  static block now points stderr at a memory buffer around `guest_mem_init`; a failure puts that text in nx.log
+  (`[ffnx] guest_mem said: ...`) with the alias region's state (`[ffnx] at the failure: ...`, `nx_alias_region_summary`:
+  SystemResourceSize, the region, its blocks, the largest free range), and every start logs it after the mode line
+  (`nx: guest window reservation (static initialisation): [guest_mem/nx] reserved [...]`). **FFNx.log is in
   `sdmc:/ff7-recomp-nx/game/`**, not in `logs/`: FFNx opens it in its working folder (the game
   folder), as upstream does. The M2 plan's SD layout lists it under `logs/`; the plan is wrong
   there.
