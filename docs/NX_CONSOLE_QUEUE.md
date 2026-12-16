@@ -30,6 +30,33 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 **Release 0.1.0 was published on 2026-12-16** (`nx-v0.1.0` on dc2d06e, rc2's commit), after Q-REL-2 to Q-REL-5 passed.
 
+### Q-DBG-1: the watchers stop at the exit; the crashed run's ff7.log is kept
+
+Status: **open** (queued 2026-12-16). Not a release: it goes out with the next one (`docs/release/unreleased.md`).
+Zak keeps `FF7_WATCHDOG=1` on his own card for crash hunting (the 2026-12-16 battle data abort, see Q-M4b-1); with
+0.1.0 every Quit then ended at the HOME menu with no relaunch (the watcher thread never ended: `nx: exit: 1 thread(s)
+still running -> svcExitProcess`).
+
+- **Build:** the kit `build/kit/kit-switch2-0.1.0-14-gc11c119.zip` (`bash tools/nx/build_kit.sh` on the clean tree at c11c119; gate PASS), built and pushed by the builder
+  (`--out build/q-m4b-4-r5`, reused for its cached lift, then `--push-only`). Home shows the kit's version.
+- **Card (Claude, before Zak; FTP up):** env.txt keeps `FF7_WATCHDOG=1`; note nx.log's size; move any
+  `logs/crash.txt` aside.
+- **Steps (Zak):**
+  1. Play, and once in the game, quick menu, Quit to launcher: the launcher comes back by itself (no HOME menu).
+  2. Play again, then quick menu, Quit to hbmenu: back to the homebrew menu.
+  3. Play again, and in the game press HOME and Close the software (an unclean end on purpose). Start the launcher
+     again from hbmenu.
+  4. In the launcher, press HOME and Close the software. Start the launcher again from hbmenu and Exit.
+- **Log lines Claude reads:**
+  - ff7.log / ff7.prev.log, steps 1-2: `[ff7] teardown: 1 watcher thread(s) stopped after N ms` (no "still running"),
+    and `[watchdog]` lines before it.
+  - nx.log, steps 1-2: `nx: exit: all N thread(s) made have ended ... -> return to hbloader`, never `svcExitProcess`;
+    step 1's next start `nx: relaunched in ... (next load: launcher)`.
+  - Step 3's next start: `nx: the crashed run's ff7.log kept as ff7.crash.log (N bytes)`, the same line under a header
+    in crash.txt, and `logs/ff7.crash.log` holding step 3's run (its `[watchdog]` lines, no teardown line).
+  - Step 4's next start: `nx: the crashed run wrote no ff7.log of its own ...`, and `logs/ff7.crash.log` unchanged
+    (still step 3's).
+
 ### Q-REL-5: 0.1.0-rc2, the five fixes
 
 Status: **passed** (Zak, 2026-12-16: "All looks good"). `nx-v0.1.0` was then moved to rc2's commit (dc2d06e). The `ff7-recomp-nx-0.1.0-rc2-windows-x64.zip` from the rc2 draft, on Zak's Windows PC, with the
