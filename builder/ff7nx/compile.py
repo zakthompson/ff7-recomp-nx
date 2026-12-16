@@ -18,9 +18,28 @@ from .kit import compile_cmd
 from .toolchain import blocked, package_dir
 from .util import tail
 
+WINDOWS = os.name == "nt"
+SIGKILL = 9   # -SIGKILL: a compiler the system killed (macOS's Gatekeeper, memory pressure), when not the builder
+TASKKILL_TIMEOUT = 10
+
 
 class CompileError(Exception):
     """A guest compile failed; the message holds the compiler's last lines."""
+
+
+def _kill_tree(p):
+    """Stop a running compiler and whatever it started. On Windows that is taskkill /T first (by parent process: a
+    launcher in front of clang, such as pip's t64.exe, would leave its child running when killed alone), then p
+    itself. Elsewhere p alone: it stays in the builder's process group, so a terminal's Ctrl-C (and a closed window's
+    hang-up) already reaches everything it started, and clang runs its cc1 in its own process."""
+    if WINDOWS:
+        taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
+        try:
+            subprocess.run([taskkill, "/F", "/T", "/PID", str(p.pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=TASKKILL_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):   # p.kill below still ends the compiler itself
+            pass
+    p.kill()
 
 
 @dataclass
@@ -61,29 +80,34 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     reused = len(srcs) - len(todo)
     stop = threading.Event()
     lock = threading.Lock()
-    failures = []
+    failures = []     # (src, returncode or None, output, killed by this run)
     running = set()   # the compilers running now: a Ctrl-C (or any exception here) kills them, not waits for them
+    killed = set()    # the compilers this run killed: their signal is not the system's
     step = max(1, len(todo) // 10)
 
     def one(src, obj):
         if stop.is_set():
             return False
         tmp = obj + ".tmp"
+        ours = False
         try:
             p = subprocess.Popen(compile_cmd(kit, tc, gen_dir, src, tmp, debug), stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True, errors="replace")
             with lock:
                 running.add(p)
                 if stop.is_set():   # stopped while this one started
-                    p.kill()
+                    killed.add(p)
+                    _kill_tree(p)
             try:
                 output = p.communicate()[0]
             finally:
                 with lock:
                     running.discard(p)
+                    ours = p in killed
             code = p.returncode
-            # a signal: a SIGKILL is Gatekeeper's or memory pressure (unless this run is stopping: then it may be ours)
-            if code is not None and code < 0 and not stop.is_set():
+            # a signal this run did not send: a SIGKILL is Gatekeeper's or memory pressure (said even when the run
+            # is stopping by then)
+            if code is not None and code < 0 and not ours:
                 output = (output or "") + "\n" + blocked(tc.clang, code, None, package_dir(tc), midrun=True)
         except OSError as e:
             code, output = None, blocked(tc.clang, None, e, package_dir(tc))
@@ -91,7 +115,7 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
             if os.path.lexists(tmp):
                 os.unlink(tmp)
             with lock:
-                failures.append((src, code, output))
+                failures.append((src, code, output, ours))
             stop.set()
             return False
         os.replace(tmp, obj)
@@ -112,17 +136,26 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
                 for g in futures:
                     g.cancel()
     except BaseException:   # Ctrl-C (KeyboardInterrupt) while waiting: nothing new starts, the running compilers die
-        stop.set()          # (a console's Ctrl-C reaches them too; a SIGINT sent to the builder alone does not)
-        with lock:
+        stop.set()          # with whatever they started (a console's Ctrl-C reaches them too; a SIGINT sent to the
+        with lock:          # builder alone does not)
             for p in running:
-                p.kill()
+                killed.add(p)
+                _kill_tree(p)
+            # a compiler the system had killed before the stop (Gatekeeper): its hint is not lost with the error
+            system = next((f for f in failures if f[1] == -SIGKILL and not f[3]), None)
+        if system:
+            log("compile: before the stop, " + _failed(*system[:3]))
         raise
     finally:   # the queued compiles never start; the running ones end now (each removes its x.o.tmp)
         pool.shutdown(wait=True, cancel_futures=True)
     if failures:
-        src, code, output = failures[0]
-        n, lines = tail(output)
-        how = "not run" if code is None else f"signal {-code}" if code < 0 else f"exit {code}"
-        raise CompileError(f"{os.path.basename(src)} failed ({how}); the compiler's last {n} lines:\n{lines}"
+        raise CompileError(_failed(*failures[0][:3])
                            + f"\n{compiled} objects were compiled before it stopped; they are kept for the next run")
     return CompileReport(objs=objs, compiled=compiled, reused=reused, seconds=time.time() - t0)
+
+
+def _failed(src, code, output):
+    """`x.c failed (exit N | signal N | not run); the compiler's last n lines:` and those lines."""
+    n, lines = tail(output)
+    how = "not run" if code is None else f"signal {-code}" if code < 0 else f"exit {code}"
+    return f"{os.path.basename(src)} failed ({how}); the compiler's last {n} lines:\n{lines}"

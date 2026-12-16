@@ -207,10 +207,38 @@ def test_first_failure_stops_new_work(kit_dir, llvm_dir, tmp_path):
     assert sorted(os.listdir(obj)) == ["recomp_0000.o"]
 
 
+def _ended(pid, seconds=5):
+    """Whether the process pid has ended (waiting up to seconds for it). Windows: OpenProcess and a wait on it (no
+    os.kill(pid, 0) there: that would end it); POSIX: signal 0 (the builder reaped its own children)."""
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+        k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        h = k32.OpenProcess(0x00100000 | 0x1000, False, pid)   # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return True   # no such process
+        try:
+            return k32.WaitForSingleObject(h, seconds * 1000) == 0   # WAIT_OBJECT_0: it ended
+        finally:
+            k32.CloseHandle(h)
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.1)
+
+
 def test_ctrl_c_stops_the_compile_pool(kit_dir, llvm_dir, tmp_path):
     """Ctrl-C mid-compile (the KeyboardInterrupt the main thread gets while it waits; here from its progress line):
-    it propagates at once, no queued source starts, the compile still running is stopped rather than waited for, and no
-    x.o.tmp is left. jobs=2: recomp_0001.c sleeps (fakecc's #sleep) while recomp_0000.c finishes and logs."""
+    it propagates at once, no queued source starts, the compile still running is stopped rather than waited for, with
+    whatever it started (B13: on Windows the fake clang is pip's launcher, and the sleeping Python is its child), and
+    no x.o.tmp is left. jobs=2: recomp_0001.c sleeps (fakecc's #sleep) while recomp_0000.c finishes and logs."""
     kit = open_kit(kit_dir, str(tmp_path / "work"))
     tc = find_toolchain({}, llvm_dir)
     g, obj = gen_dir(tmp_path, 10), tmp_path / "obj"
@@ -227,6 +255,77 @@ def test_ctrl_c_stops_the_compile_pool(kit_dir, llvm_dir, tmp_path):
     assert len(started) < 10, f"{len(started)} compiles started: the queued ones ran after the Ctrl-C"
     assert not [n for n in os.listdir(obj) if n.endswith(".tmp")]
     assert took < SLEEP_SECONDS / 2, f"{took:.0f}s: the running compile was waited for"
+    sleeping = os.path.join(llvm_dir, "fakecc.log.sleeping")
+    pids = [int(x) for x in open(sleeping).read().split()] if os.path.exists(sleeping) else []
+    assert all(_ended(pid) for pid in pids), f"the sleeping compiler {pids} is still running after the Ctrl-C"
+
+
+def test_kill_tree_on_windows_runs_taskkill(monkeypatch):
+    """B13: on Windows a stopped compiler is ended with its process tree (taskkill /F /T, by its pid), then killed
+    itself; a taskkill that cannot run is no error. Elsewhere it is killed alone (the terminal's Ctrl-C reaches its
+    process group)."""
+    import subprocess
+
+    from ff7nx import compile as cmod
+
+    class P:
+        pid, killed = 4242, 0
+
+        def kill(self):
+            self.killed += 1
+
+    calls = []
+    monkeypatch.setattr(cmod.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setattr(cmod, "WINDOWS", True)
+    p = P()
+    cmod._kill_tree(p)
+    assert len(calls) == 1 and calls[0][1:] == ["/F", "/T", "/PID", "4242"], calls
+    assert calls[0][0].endswith("taskkill.exe") and p.killed == 1
+
+    def missing(cmd, **kw):
+        raise FileNotFoundError(2, "No such file")
+    monkeypatch.setattr(cmod.subprocess, "run", missing)
+    cmod._kill_tree(p)
+    assert p.killed == 2
+    monkeypatch.setattr(cmod.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("t", 1)))
+    cmod._kill_tree(p)
+    assert p.killed == 3
+
+    monkeypatch.setattr(cmod, "WINDOWS", False)
+    monkeypatch.setattr(cmod.subprocess, "run", lambda *a, **k: pytest.fail("taskkill outside Windows"))
+    cmod._kill_tree(p)
+    assert p.killed == 4
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a signal kill (SIGKILL) is POSIX's")
+def test_ctrl_c_keeps_the_system_kill_hint(kit_dir, llvm_dir, tmp_path, monkeypatch):
+    """B13: a compiler the system killed (macOS's Gatekeeper: SIGKILL) before a Ctrl-C keeps its hint: the stop logs
+    that failure with the quarantine line, where the error it would have raised is lost to the Ctrl-C. The compile the
+    builder itself killed at the stop (also SIGKILL) is not said to be the system's."""
+    from concurrent.futures import as_completed
+
+    from ff7nx import compile as cmod
+    monkeypatch.setattr(sys, "platform", "darwin")   # toolchain.blocked's hint is macOS's
+    kit = open_kit(kit_dir, str(tmp_path / "work"))
+    tc = find_toolchain({}, llvm_dir)
+    g, obj = gen_dir(tmp_path, 4), tmp_path / "obj"
+    write(str(g / "recomp_0000.c"), b"#sigkill\nint f0;\n")
+    write(str(g / "recomp_0001.c"), b"#sleep\nint f1;\n")
+
+    def ctrl_c_after_the_first(fs):   # the killed compile ends first; Ctrl-C while the sleeping one runs
+        it = as_completed(fs)
+        yield next(it)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cmod, "as_completed", ctrl_c_after_the_first)
+    logs = []
+    with pytest.raises(KeyboardInterrupt):
+        compile_guest(kit, tc, str(g), str(obj), 2, False, log=logs.append)
+    (line,) = [m for m in logs if m.startswith("compile: before the stop, ")]
+    assert line.startswith("compile: before the stop, recomp_0000.c failed (signal 9)"), line
+    assert "was killed by signal 9" in line and "xattr -dr com.apple.quarantine" in line, line
+    assert "recomp_0001.c" not in "\n".join(logs)
 
 
 def test_obj_dir_keyed_by_this_clang(kit_dir, tmp_path):

@@ -6,7 +6,9 @@ atomic and the builder's compiles run at once). `--version` prints the version l
 reads ($FAKECC_VERSION; ld.lld prints GNU ld's line when $FAKECC_LD_FLAVOUR is gnu).
 clang -c writes a minimal ELF64 AArch64 relocatable (fake_object: a header and no sections, so no symbols) followed
 by the source's bytes, and exits 1 when the source holds `#error` (30 lines of noise first, so the builder's 20-line
-tail is visible). A source holding `#sleep` takes SLEEP_SECONDS first (a compile still running at a Ctrl-C).
+tail is visible). A source holding `#sleep` takes SLEEP_SECONDS first (a compile still running at a Ctrl-C), its
+process id appended to $FAKECC_LOG.sleeping first (a test checks it ended); one holding `#sigkill` (POSIX) kills itself
+with SIGKILL, as macOS's Gatekeeper kills a quarantined clang.
 ld.lld -r copies its one input object to -o. Otherwise ld.lld reads its @response file as LLVM's GNU (POSIX)
 tokenizer does (gnu_tokenize: what --rsp-quoting=posix picks on every host), logs the objects it read as
 ["ld.lld.rsp", objects...], exits 1 if one is missing, writes the -Map= file (the objects, one per line) and copies
@@ -15,6 +17,7 @@ $FAKECC_ELF (default tests/builder/data/nro/tiny.elf) to -o.
 import json
 import os
 import shutil
+import signal
 import struct
 import sys
 import time
@@ -95,7 +98,11 @@ def clang(args):
             print(f"{src}:{i + 1}: note: noise line {i}", file=sys.stderr)
         print(f"{src}:3:2: error: #error the lifted code is refused", file=sys.stderr)
         return 1
+    if b"#sigkill" in text:
+        os.kill(os.getpid(), signal.SIGKILL)
     if b"#sleep" in text:
+        if os.environ.get("FAKECC_LOG"):
+            append(os.environ["FAKECC_LOG"] + ".sleeping", f"{os.getpid()}\n")
         time.sleep(SLEEP_SECONDS)
     with open(out, "wb") as f:
         f.write(fake_object(text))
