@@ -41,11 +41,35 @@ __attribute__((weak)) uint32_t ffnx_guest_static_base(void) { return 0x6B000000u
 /* Where the guest heap arena and the VirtualAlloc region go: ff7_layout.h's rule, around the guest ranges
  * something else holds. Flat memory (Android): what /proc/self/maps shows below FF7_LAYOUT_MAX. On most devices
  * ART's Java heap ("dalvik-main space", 0x12C00000 + dalvik.vm.heapsize) ends below the usual places; a larger
- * Java heap (1-1.5 GB) covers them. Base memory: the guest window is ours alone, so the usual layout. */
+ * Java heap (1-1.5 GB) covers them. Base memory: the guest window's host holes (guest_mem_holes: host blocks inside a
+ * heap-backed window, the Switch 1), below the window's end; with none, the usual layout, as always before. */
 static int ff7_pick_layout(uint32_t *alo, uint32_t *ahi, uint32_t *vlo, uint32_t *vhi) {
     *alo = FF7_ARENA_LO; *ahi = FF7_ARENA_HI; *vlo = FF7_VM_LO; *vhi = FF7_VM_HI;
 #ifndef RECOMP_FLAT_MEMORY
-    return 0;   /* base memory: the guest window is ours alone, so the usual layout always fits */
+    gm_hole holes[GUEST_MEM_MAX_HOLES];
+    size_t nh = guest_mem_holes(holes, GUEST_MEM_MAX_HOLES);
+    if (!nh) return 0;   /* no host hole (every window but a heap-backed one): the usual layout always fits */
+    if (nh > GUEST_MEM_MAX_HOLES) nh = GUEST_MEM_MAX_HOLES;   /* never: a backend keeps at most that many */
+    ff7_range held[GUEST_MEM_MAX_HOLES];
+    for (size_t i = 0; i < nh; i++) held[i].lo = holes[i].lo, held[i].hi = holes[i].hi;
+    /* the guest space above the window is not backed: the layout stays below its end (R15) */
+    const uint64_t win = guest_mem_window_size();
+    const uint32_t top = win < FF7_LAYOUT_MAX ? (uint32_t)win : FF7_LAYOUT_MAX;
+    ff7_layout bl;
+    const int brc = ff7_layout_pick(held, nh, top, ffnx_guest_static_base(), &bl);
+    if (brc < 0) {   /* a logged boot failure (boot error 70), never a silent fallback (R16) */
+        fprintf(stderr, "[ff7] no room for the game's memory: %zu host hole(s) in the guest window leave no free gap of "
+                        "128 MB below 0x%08X\n", nh, top);
+        return -1;
+    }
+    *alo = bl.arena_lo; *ahi = bl.arena_hi; *vlo = bl.vm_lo; *vhi = bl.vm_hi;
+    if (brc == 1)
+        fprintf(stderr, "[ff7] [0x%08X,0x%08X) holds a host hole: game memory moved to [0x%08X,0x%08X)\n",
+                FF7_ARENA_LO, FF7_VM_HI, *alo, *vhi);
+    else
+        fprintf(stderr, "[ff7] %zu host hole(s) in the guest window, none in [0x%08X,0x%08X): the usual layout\n", nh,
+                FF7_ARENA_LO, FF7_VM_HI);
+    return 0;
 #endif
     FILE *f = fopen("/proc/self/maps", "r");
     if (!f) return 0;

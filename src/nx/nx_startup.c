@@ -174,7 +174,7 @@ void nx_startup_ex(int redirect_stdio)
         nx_logf("nx: FF7NX_HOST_HEAP_MB in env.txt ignored: the heap is split before env.txt is read; "
                 "rebuild with -DFF7NX_HOST_HEAP_MB=N");
     /* guest_mem_init reads these from FFNx's static initialisation, before main (M3 F.5) */
-    if (getenv("FF7_GUEST_BASE") || getenv("FF7_GUEST_GUARD"))
-        nx_logf("nx: FF7_GUEST_BASE/FF7_GUEST_GUARD in env.txt ignored: the guest window is mapped during static "
-                "initialisation, before env.txt is read");
+    if (getenv("FF7_GUEST_BASE") || getenv("FF7_GUEST_GUARD") || getenv("FF7_GUEST_BACKEND"))
+        nx_logf("nx: FF7_GUEST_BASE/FF7_GUEST_GUARD/FF7_GUEST_BACKEND in env.txt ignored: the guest window is mapped during "
+                "static initialisation, before env.txt is read");
 }

@@ -1,0 +1,744 @@
+diff --git a/runtime/recomp32/guest_mem.c b/runtime/recomp32/guest_mem.c
+index 0bd0665..93ad68b 100644
+--- a/runtime/recomp32/guest_mem.c
++++ b/runtime/recomp32/guest_mem.c
+@@ -8,7 +8,8 @@
+ #endif
+ 
+ ptrdiff_t g_mem_base = 0;
+-static uint64_t s_size = 0;
++static uint64_t s_size = 0;     /* the window granted (flat: the size passed) */
++static uint64_t s_asked = 0;    /* the size the successful guest_mem_init asked for: what idempotence compares */
+ void (*guest_mem_os_commit_observer)(void *host, uint64_t size) = 0;
+ 
+ uint64_t guest_mem_window_size(void) { return s_size; }
+@@ -68,18 +69,20 @@ int guest_mem_init(uint64_t window_size, uint64_t want_base)
+ {
+     (void)want_base;
+     if (s_size) {
+-        if (s_size == window_size) return 0;
++        if (s_asked == window_size) return 0;
+         fprintf(stderr, "[guest_mem] already initialised with window 0x%llx, not 0x%llx\n",
+-                (unsigned long long)s_size, (unsigned long long)window_size);
++                (unsigned long long)s_asked, (unsigned long long)window_size);
+         return -1;
+     }
+     const char *e = getenv("FF7_GUEST_BASE");
+     if (e) fprintf(stderr, "[guest_mem] FF7_GUEST_BASE=%s ignored: flat memory has no window\n", e);
+     g_mem_base = 0;
+-    s_size = window_size;
++    s_size = s_asked = window_size;
+     return 0;
+ }
+ 
++size_t guest_mem_holes(gm_hole *out, size_t max) { (void)out; (void)max; return 0; }
++
+ int guest_mem_commit(uint32_t lo, uint32_t hi)
+ {
+     if (hi <= lo) return 0;
+@@ -116,6 +119,15 @@ int guest_mem_committed(uint32_t lo, uint32_t hi)
+ #define TRACK_PAGES (TRACK_SPAN >> TRACK_SHIFT)
+ static uint64_t s_committed[TRACK_PAGES / 64];
+ static pthread_mutex_t s_commit_lock = PTHREAD_MUTEX_INITIALIZER;
++/* The window's host holes (guest_mem_os_holes at init; fixed after it, so read without a lock). */
++static gm_hole s_holes[GUEST_MEM_MAX_HOLES];
++static size_t s_nholes;
++
++size_t guest_mem_holes(gm_hole *out, size_t max)
++{
++    for (size_t i = 0; i < s_nholes && i < max; i++) out[i] = s_holes[i];
++    return s_nholes;
++}
+ 
+ static void mark_committed(uint64_t a, uint64_t b)
+ {
+@@ -144,9 +156,9 @@ int guest_mem_init(uint64_t window_size, uint64_t want_base)
+     /* Idempotent: a second call for the same size changes nothing (the platform start-up and the
+      * game boot may both ask); another size is a bug in the caller. */
+     if (s_size) {
+-        if (s_size == window_size) return 0;
++        if (s_asked == window_size) return 0;
+         fprintf(stderr, "[guest_mem] already initialised with window 0x%llx, not 0x%llx\n",
+-                (unsigned long long)s_size, (unsigned long long)window_size);
++                (unsigned long long)s_asked, (unsigned long long)window_size);
+         return -1;
+     }
+     const char *e = getenv("FF7_GUEST_BASE");
+@@ -186,10 +198,18 @@ int guest_mem_init(uint64_t window_size, uint64_t want_base)
+                 (unsigned long long)want_base);
+         return -1;
+     }
+-    void *w = guest_mem_os_reserve(reserve, want_base);
++    uint64_t granted = 0;
++    int guard_ok = guard;
++    void *w = guest_mem_os_reserve(window_size, want_base, &granted, &guard_ok);
++    if (w && (granted == 0 || granted > window_size || (guard_ok && granted != window_size))) {
++        fprintf(stderr, "[guest_mem] the platform layer granted 0x%llx bytes%s of the 0x%llx asked; refusing it\n",
++                (unsigned long long)granted, guard_ok ? " and a guard" : "", (unsigned long long)window_size);
++        guest_mem_os_release(w, granted + (guard_ok ? window_size : 0));
++        return -1;
++    }
+     if (w && (uint64_t)(uintptr_t)w < GUEST_WINDOW_MIN_BASE) {
+         fprintf(stderr, "[guest_mem] reserved window at %p is below 4 GB; refusing it\n", w);
+-        guest_mem_os_release(w, reserve);
++        guest_mem_os_release(w, granted + (guard_ok ? window_size : 0));
+         return -1;
+     }
+     if (!w) {
+@@ -198,14 +218,34 @@ int guest_mem_init(uint64_t window_size, uint64_t want_base)
+                 (unsigned long long)want_base);
+         return -1;
+     }
++    gm_hole holes[GUEST_MEM_MAX_HOLES];
++    const size_t nholes = guest_mem_os_holes(holes, GUEST_MEM_MAX_HOLES);
++    for (size_t i = 0; i < nholes; i++)
++        if (holes[i].hi <= holes[i].lo || holes[i].hi > granted) {
++            fprintf(stderr, "[guest_mem] the platform layer's host hole [0x%08X,0x%08X) is not inside the 0x%llx-byte window; refusing it\n",
++                    holes[i].lo, holes[i].hi, (unsigned long long)granted);
++            guest_mem_os_release(w, granted + (guard_ok ? window_size : 0));
++            return -1;
++        }
++    for (size_t i = 0; i < nholes; i++) s_holes[i] = holes[i];
++    s_nholes = nholes;
+     g_mem_base = (ptrdiff_t)(uintptr_t)w;
+-    s_size = window_size;
+-    if (guard)
++    s_size = granted;
++    s_asked = window_size;
++    if (guard_ok)
+         fprintf(stderr, "[guest_mem] window [%p,%p), guard [%p,%p) reserved, never committed (FF7_GUEST_GUARD=0 drops it)\n",
+                 w, (void *)((char *)w + window_size), (void *)((char *)w + window_size), (void *)((char *)w + reserve));
+-    else
++    else if (!guard)
+         fprintf(stderr, "[guest_mem] window [%p,%p), no guard (FF7_GUEST_GUARD=0): a truncated pointer may reach host memory\n",
+-                w, (void *)((char *)w + window_size));
++                w, (void *)((char *)w + granted));
++    else
++        fprintf(stderr, "[guest_mem] window [%p,%p) (0x%llx bytes of the 0x%llx asked), no guard: the %s backend has no "
++                        "room for one, so a truncated pointer may reach host memory\n",
++                w, (void *)((char *)w + granted), (unsigned long long)granted, (unsigned long long)window_size,
++                guest_mem_os_backend());
++    for (size_t i = 0; i < nholes; i++)
++        fprintf(stderr, "[guest_mem] host hole: guest [0x%08X,0x%08X) is host memory inside the window, never committed\n",
++                holes[i].lo, holes[i].hi);
+     return 0;
+ }
+ 
+@@ -217,6 +257,12 @@ int guest_mem_commit(uint32_t lo, uint32_t hi)
+     uint64_t pg = guest_mem_os_page_size();
+     uint64_t a = lo & ~(pg - 1), b = ((uint64_t)hi + pg - 1) & ~(pg - 1);
+     if (b > s_size) b = s_size;
++    for (size_t i = 0; i < s_nholes; i++)
++        if (a < s_holes[i].hi && b > s_holes[i].lo) {
++            fprintf(stderr, "[guest_mem] commit [0x%08X,0x%08X) overlaps the host hole [0x%08X,0x%08X)\n",
++                    lo, hi, s_holes[i].lo, s_holes[i].hi);
++            return -1;
++        }
+     /* Only the runs of host pages not yet committed reach the platform layer, one at a time
+      * (guest_mem_os_commit's contract, guest_mem.h); each run is marked once it is committed. */
+     int rc = 0;
+diff --git a/runtime/recomp32/guest_mem.h b/runtime/recomp32/guest_mem.h
+index e38c6fc..84997f8 100644
+--- a/runtime/recomp32/guest_mem.h
++++ b/runtime/recomp32/guest_mem.h
+@@ -11,13 +11,15 @@
+ 
+ #include <stddef.h>
+ #include <stdint.h>
++#include "guest_mem_pick.h"   /* gm_hole */
+ 
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+ 
+-#define GUEST_WINDOW_SIZE 0x80000000ull   /* guest 0 .. 2 GB */
++#define GUEST_WINDOW_SIZE 0x80000000ull   /* guest 0 .. 2 GB: what callers ask for (a backend may grant less) */
+ #define GUEST_WINDOW_MIN_BASE 0x100000000ull /* non-flat: the window lives above 4 GB */
++#define GUEST_MEM_MAX_HOLES 16               /* host holes a window may have (guest_mem_holes) */
+ 
+ /* Host address of guest address 0 (0 when flat). Defined once, in guest_mem.c. */
+ extern ptrdiff_t g_mem_base;
+@@ -30,8 +32,14 @@ extern ptrdiff_t g_mem_base;
+ #endif
+ 
+ int  guest_mem_in_window(const void *p);
+-/* The size passed to the successful guest_mem_init (0 before it). */
++/* The window's size: what the platform layer granted at the successful guest_mem_init (0 before it). The size asked
++ * for unless the backend has less room (Horizon's heap-backed window: 0x6C000000 of the 2 GB). Bound "inside the
++ * window" checks with it, not GUEST_WINDOW_SIZE. Flat: the size passed. */
+ uint64_t guest_mem_window_size(void);
++/* The window's host holes: guest ranges [lo,hi) (page-rounded, ascending) that host blocks take inside the window,
++ * which can never be committed (guest_mem_commit refuses them). Writes at most max of them to out and returns how
++ * many there are. 0 for a window with none (every backend but Horizon's heap-backed one), and when flat. */
++size_t guest_mem_holes(gm_hole *out, size_t max);
+ /* Debug (!NDEBUG): abort with "[guest_mem] host pointer %p is outside the guest window [%p,%p)".
+  * Release: log once per call site and return (H2G then yields 0). */
+ void guest_mem_bad_ptr(const void *p);
+@@ -64,13 +72,16 @@ static inline uint32_t H2G(const void *p)
+  * fault: for an in-window pointer at offset off it lands at window offset
+  * (low32(base) + off) mod 2^32, which is back inside the window (a wrong guest address, no
+  * fault) when that value is below window_size, and in the faulting guard otherwise.
+- * Idempotent: a second call with the same window_size returns 0 and changes nothing (want_base
+- * and the environment are not looked at again); another size returns -1 and logs.
++ * A backend with less room grants a smaller window and no guard (both logged): guest_mem_window_size() says what
++ * was granted.
++ * Idempotent: a second call with the same window_size (the size asked for, not the size granted) returns 0 and
++ * changes nothing (want_base and the environment are not looked at again); another size returns -1 and logs.
+  * Returns 0 on success. Flat: reserves nothing, returns 0. */
+ int guest_mem_init(uint64_t window_size, uint64_t want_base);
+ /* Make guest [lo,hi) readable/writable (page-rounded, idempotent). Base: under one mutex, asks
+  * the platform layer only for the runs of pages the commit bitmap shows as not yet committed,
+- * and marks each run once it is committed. Flat: map at the low address. */
++ * and marks each run once it is committed. A range past the window or over a host hole returns -1
++ * (logged) and commits nothing. Flat: map at the low address. */
+ int guest_mem_commit(uint32_t lo, uint32_t hi);
+ /* 1 if all of guest [lo,hi) has been committed through guest_mem_commit, else 0 (an empty range
+  * is 1). Base: a 4 KB-page bitmap of the window, so memory committed in pieces counts. Flat: only
+@@ -78,8 +89,17 @@ int guest_mem_commit(uint32_t lo, uint32_t hi);
+  * themselves, which this does not see). */
+ int guest_mem_committed(uint32_t lo, uint32_t hi);
+ 
+-/* Platform layer: guest_mem_posix.c; guest_mem_horizon.c on Switch (guest_mem_pick.h picks its base). */
+-void *guest_mem_os_reserve(uint64_t size, uint64_t want_base);
++/* Platform layer: guest_mem_posix.c; guest_mem_horizon.c on Switch (guest_mem_pick.h picks its base).
++ * Reserve a window of up to size bytes (at want_base exactly, or anywhere when 0) and return its base, NULL on
++ * failure (logged). *guard_ok in: 1 to reserve a guard of size bytes right after the window too. On success
++ * *granted is the window's size (a nonzero page multiple, at most size) and *guard_ok says whether the guard was
++ * reserved: the POSIX layer and Horizon's alias backend give size and the guard asked for; Horizon's heap backend
++ * gives less and no guard. */
++void *guest_mem_os_reserve(uint64_t size, uint64_t want_base, uint64_t *granted, int *guard_ok);
++/* The reserved window's host holes (see guest_mem_holes), at most max written to out; returns how many it wrote. */
++size_t guest_mem_os_holes(gm_hole *out, size_t max);
++/* What backs the window, for logs: "posix", "alias" or "heap" (Horizon), "none" before a reservation. */
++const char *guest_mem_os_backend(void);
+ /* Make host [host, host+size) readable/writable; 0 on success. guest_mem_commit's contract with
+  * every implementation: host and size are multiples of guest_mem_os_page_size(); the range lies
+  * inside the window (never the guard); no page of it has been committed before (an
+@@ -89,6 +109,8 @@ int   guest_mem_os_commit(void *host, uint64_t size);
+ /* Test hook (base memory): when set, guest_mem_commit calls it with each range just before it
+  * passes that range to guest_mem_os_commit. NULL (the default) in every real build. */
+ extern void (*guest_mem_os_commit_observer)(void *host, uint64_t size);
++/* Give back [host, host+size): what is committed there is unmapped; POSIX unmaps the range, Horizon also drops its
++ * whole reservation (window and guard) when host is the window's base. */
+ void  guest_mem_os_release(void *host, uint64_t size);
+ uint64_t guest_mem_os_page_size(void);
+ 
+diff --git a/runtime/recomp32/guest_mem_horizon.c b/runtime/recomp32/guest_mem_horizon.c
+index 7d4bad8..3f83d7b 100644
+--- a/runtime/recomp32/guest_mem_horizon.c
++++ b/runtime/recomp32/guest_mem_horizon.c
+@@ -1,6 +1,11 @@
+ /* guest_mem_horizon.c -- Horizon (Nintendo Switch) platform layer for the guest window.
+  *
+- * Ruling R20 (docs/NX_NOTES.md, "Memory spike"): Horizon has no mmap, so the window is
++ * Horizon has no mmap. Two backends; reserve picks one and logs it ("[guest_mem/nx] backend ..."):
++ * the alias backend when the process has system resource memory (SystemResourceSizeTotal > 0: the
++ * Switch 2's donor titles), the heap backend when it has none (every Switch 1 title, Q-S1-1).
++ * FF7_GUEST_BACKEND=alias|heap in the environment forces one.
++ *
++ * The alias backend, ruling R20 (docs/NX_NOTES.md, "Memory spike"):
+  *   reserve  4 GB of address space inside the ALIAS region (virtmemAddReservation), found by an
+  *            svcQueryMemory walk, at an address whose low 32 bits are 0x80000000 (guest_mem_pick.h):
+  *            guest 0..2 GB is window, the 2 GB after it the guard, and a host pointer truncated
+@@ -8,8 +13,21 @@
+  *            addresses, and the kernel refuses physical memory anywhere else;
+  *   commit   svcMapPhysicalMemory, in pieces that end on 2 MB boundaries (at most 32 MB each);
+  *   release  svcUnmapPhysicalMemory of whatever is mapped, then virtmemRemoveReservation.
+- * svcMapPhysicalMemory needs SystemResourceSizeTotal > 0 (not title takeover of a game that
+- * has none): reserve checks and says what to do.
++ * svcMapPhysicalMemory needs SystemResourceSizeTotal > 0: forced with none, reserve says what to do.
++ *
++ * The heap backend (Q-S1-1's probe B; design 6.6 of the Switch 1 design):
++ *   reserve  the guest's [0, 0x6C000000) (exe, gap, arena, VirtualAlloc, FFNx's block), no guard (no
++ *            room), in the STACK region (svcMapMemory maps nowhere else), placed by gm_pick_stack_window
++ *            around the blocks already there (the main thread's stack): a block it cannot keep out of
++ *            the window is a host hole, preferably in the guest's unused gap; virtmemAddReservation
++ *            keeps libnx's later thread stacks (virtmemFindStack) out of it;
++ *   commit   in 2 MB granules: the kernel heap grows at its top (svcSetHeapSize, at most 32 MB at a
++ *            time) and svcMapMemory maps each new piece onto a granule not yet mapped (holes left
++ *            out); each granule's heap address is kept, since svcUnmapMemory needs it. Nothing else
++ *            grows the kernel heap: the host's own heap is newlib's fixed fake heap (the NRO's
++ *            __libnx_initheap), and libnx's thread stacks come from it;
++ *   release  svcUnmapMemory of every mapped granule, the heap shrunk back to its size before the
++ *            first commit (the loader's heap is then made whole by the NRO), virtmemRemoveReservation.
+  *
+  * Nothing here is exercised off the console. The address picking is pure and tested on the Mac
+  * (guest_mem_pick.c). */
+@@ -18,6 +36,8 @@
+ #include "guest_mem_pick.h"
+ #include <inttypes.h>
+ #include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ #include <switch.h>
+ 
+ #define PIECE_ALIGN ((uint64_t)0x200000)        /* 2 MB */
+@@ -25,8 +45,30 @@
+ #define WINDOW_LOW32 ((uint64_t)0x80000000)     /* the base's low 32 bits (R20) */
+ #define MAX_BLOCKS 2048
+ 
++/* The heap backend's window: guest [0, 0x6C000000) holds the exe, the unused gap, the arena and the VirtualAlloc
++ * region (ff7's src/hle/ff7_hle.h) and FFNx's static block at 0x6B000000; 320 MB of the 2 GB stack region stay
++ * for thread stacks. Where a host hole may go, in order (gm_pick_stack_window): nowhere; in the unused gap
++ * [0x01000000, 0x33000000); at or above 0x01000000 and clear of the exe and FFNx's block (the game's arena and
++ * VirtualAlloc region then move around it: ff7_boot.c). */
++#define HEAP_WINDOW   ((uint64_t)0x6C000000)
++#define HEAP_GRANULE  PIECE_ALIGN
++#define HEAP_GRANULES (HEAP_WINDOW / HEAP_GRANULE)
++#define HEAP_PREF_LO  0x01000000u
++#define HEAP_PREF_HI  0x33000000u
++#define HEAP_MIN_HOLE 0x01000000u
++static const gm_hole k_heap_avoid[] = { { 0x00400000u, 0x00B6F000u },     /* the exe image */
++                                        { 0x6B000000u, 0x6B010000u } };   /* FFNx's static block */
++
++enum { BACKEND_NONE, BACKEND_ALIAS, BACKEND_HEAP };
++static int s_backend;
+ static VirtmemReservation *s_rv;
+ static uint64_t s_rv_base, s_rv_size;
++/* heap backend */
++static gm_hole s_holes[GUEST_MEM_MAX_HOLES];      /* ascending guest offsets */
++static size_t s_nholes;
++static uint64_t s_src[HEAP_GRANULES];             /* the heap address mapped onto granule k; 0: not mapped */
++static uint64_t s_heap_base, s_heap_size, s_heap_before;   /* the kernel heap now, and before the first commit */
++static int s_heap_known;
+ 
+ uint64_t guest_mem_os_page_size(void) { return 0x1000; }
+ 
+@@ -47,19 +89,16 @@ static int get_info(uint64_t *v, uint32_t id, const char *name)
+     return 0;
+ }
+ 
+-void *guest_mem_os_reserve(uint64_t size, uint64_t want_base)
++/* The alias backend's window: size bytes, with its guard (2 * size reserved) when asked. */
++static void *alias_reserve(uint64_t sysres, uint64_t window, uint64_t want_base, uint64_t *granted, int *guard_ok)
+ {
+-    uint64_t sysres = 0, alias_base = 0, alias_size = 0, alias_extra = 0;
+-    if (get_info(&sysres, InfoType_SystemResourceSizeTotal, "SystemResourceSizeTotal")) return NULL;
++    const uint64_t size = *guard_ok ? 2 * window : window;
++    uint64_t alias_base = 0, alias_size = 0, alias_extra = 0;
+     if (!sysres) {
+         fprintf(stderr, "[guest_mem/nx] SystemResourceSizeTotal is 0: the kernel will not map physical memory for this "
+                         "process. Launch the homebrew menu by holding R on a different game.\n");
+         return NULL;
+     }
+-    if (s_rv) {
+-        fprintf(stderr, "[guest_mem/nx] the window is already reserved (0x%" PRIx64 ")\n", s_rv_base);
+-        return NULL;
+-    }
+     if (get_info(&alias_base, InfoType_AliasRegionAddress, "AliasRegionAddress") ||
+         get_info(&alias_size, InfoType_AliasRegionSize, "AliasRegionSize"))
+         return NULL;
+@@ -121,12 +160,135 @@ void *guest_mem_os_reserve(uint64_t size, uint64_t want_base)
+         return NULL;
+     }
+     s_rv_base = base, s_rv_size = size;
++    s_backend = BACKEND_ALIAS;
++    *granted = window;
+     fprintf(stderr, "[guest_mem/nx] reserved [0x%" PRIx64 ",0x%" PRIx64 ") in the alias region [0x%" PRIx64 ",0x%" PRIx64 ") (%zu blocks walked)\n",
+             base, base + size, alias_base, alias_end, n);
+     return (void *)base;
+ }
+ 
+-int guest_mem_os_commit(void *host, uint64_t size)
++/* The heap backend's window: HEAP_WINDOW bytes (or size, if less) in the stack region, no guard. */
++static void *heap_reserve(uint64_t size, uint64_t want_base, uint64_t *granted, int *guard_ok)
++{
++    const uint64_t win = size < HEAP_WINDOW ? size : HEAP_WINDOW;
++    uint64_t sr_base = 0, sr_size = 0;
++    if (win % HEAP_GRANULE) {
++        fprintf(stderr, "[guest_mem/nx] heap backend: a 0x%" PRIx64 "-byte window is not a whole number of 2 MB granules\n", win);
++        return NULL;
++    }
++    if (get_info(&sr_base, InfoType_StackRegionAddress, "StackRegionAddress") ||
++        get_info(&sr_size, InfoType_StackRegionSize, "StackRegionSize"))
++        return NULL;
++    const uint64_t sr_end = sr_base + sr_size;
++    uint64_t lo = sr_base, hi = sr_end;
++    if (want_base) {   /* FF7_GUEST_BASE: honoured exactly or not at all */
++        if (want_base % HEAP_GRANULE || want_base < sr_base || want_base > sr_end || sr_end - want_base < win) {
++            fprintf(stderr, "[guest_mem/nx] heap backend: base 0x%" PRIx64 " is not a 2 MB-aligned place for 0x%" PRIx64
++                            " bytes in the stack region [0x%" PRIx64 ",0x%" PRIx64 ")\n", want_base, win, sr_base, sr_end);
++            return NULL;
++        }
++        lo = want_base, hi = want_base + win;
++    }
++
++    static gm_region map[MAX_BLOCKS];                 /* only one thread reserves: guest_mem_init */
++    gm_hole holes[GUEST_MEM_MAX_HOLES];
++    size_t n = 0, nh = 0;
++    uint64_t base = 0;
++    int walk_failed = 0, overflow = 0;
++    Result walk_rc = 0;
++    uint64_t walk_at = 0;
++    virtmemLock();   /* nothing is logged while it is held: logging goes through fs and the console */
++    for (uint64_t addr = sr_base; addr < sr_end; ) {   /* the whole region: the holes are whatever is in it */
++        MemoryInfo mi;
++        u32 pi;
++        Result rc = svcQueryMemory(&mi, &pi, addr);
++        if (R_FAILED(rc)) { walk_failed = 1; walk_rc = rc; walk_at = addr; break; }
++        if (n == MAX_BLOCKS) { overflow = 1; break; }
++        map[n].addr = mi.addr, map[n].size = mi.size, map[n].free = (mi.type & 0xFF) == MemType_Unmapped;
++        n++;
++        const uint64_t end = mi.addr + mi.size;
++        if (end <= addr) break;
++        addr = end;
++    }
++    if (!walk_failed && !overflow) {
++        base = gm_pick_stack_window(map, n, lo, hi, win, HEAP_PREF_LO, HEAP_PREF_HI, HEAP_MIN_HOLE, k_heap_avoid,
++                                    sizeof k_heap_avoid / sizeof k_heap_avoid[0], holes, GUEST_MEM_MAX_HOLES, &nh);
++        if (base) s_rv = virtmemAddReservation((void *)base, win);
++    }
++    virtmemUnlock();
++
++    if (walk_failed) {
++        fprintf(stderr, "[guest_mem/nx] heap backend: svcQueryMemory at 0x%" PRIx64 " failed: %s\n", walk_at, rcs(walk_rc));
++        return NULL;
++    }
++    if (overflow) {
++        fprintf(stderr, "[guest_mem/nx] heap backend: the stack region has more than %d blocks: cannot place the window\n", MAX_BLOCKS);
++        return NULL;
++    }
++    if (!base) {
++        fprintf(stderr, "[guest_mem/nx] heap backend: no place for 0x%" PRIx64 " bytes in [0x%" PRIx64 ",0x%" PRIx64
++                        ") of the stack region whose host holes (at most %d) the guest can live around (%zu blocks)\n",
++                win, lo, hi, GUEST_MEM_MAX_HOLES, n);
++        return NULL;
++    }
++    if (!s_rv) {
++        fprintf(stderr, "[guest_mem/nx] heap backend: virtmemAddReservation(0x%" PRIx64 ", 0x%" PRIx64 ") failed\n", base, win);
++        return NULL;
++    }
++    for (size_t i = 1; i < nh; i++)   /* ascending (they are already; the piece walks rely on it) */
++        for (size_t j = i; j > 0 && holes[j].lo < holes[j - 1].lo; j--) {
++            const gm_hole t = holes[j]; holes[j] = holes[j - 1]; holes[j - 1] = t;
++        }
++    for (size_t i = 0; i < nh; i++) s_holes[i] = holes[i];
++    s_nholes = nh;
++    s_rv_base = base, s_rv_size = win;
++    s_backend = BACKEND_HEAP;
++    *granted = win;
++    *guard_ok = 0;
++    fprintf(stderr, "[guest_mem/nx] heap backend: reserved [0x%" PRIx64 ",0x%" PRIx64 ") (%" PRIu64 " MB, no guard) in the stack "
++                    "region [0x%" PRIx64 ",0x%" PRIx64 ") (%zu blocks walked), %zu host hole(s)\n",
++            base, base + win, win >> 20, sr_base, sr_end, n, nh);
++    for (size_t i = 0; i < nh; i++)
++        fprintf(stderr, "[guest_mem/nx] heap backend: host hole guest [0x%08X,0x%08X) = host [0x%" PRIx64 ",0x%" PRIx64 ")\n",
++                holes[i].lo, holes[i].hi, base + holes[i].lo, base + holes[i].hi);
++    return (void *)base;
++}
++
++void *guest_mem_os_reserve(uint64_t size, uint64_t want_base, uint64_t *granted, int *guard_ok)
++{
++    uint64_t sysres = 0;
++    if (get_info(&sysres, InfoType_SystemResourceSizeTotal, "SystemResourceSizeTotal")) return NULL;
++    const char *forced = getenv("FF7_GUEST_BACKEND");
++    int heap = sysres == 0;
++    if (forced) {
++        if (strcmp(forced, "alias") && strcmp(forced, "heap")) {
++            fprintf(stderr, "[guest_mem/nx] FF7_GUEST_BACKEND=%s: must be alias or heap\n", forced);
++            return NULL;
++        }
++        heap = forced[0] == 'h';
++    }
++    fprintf(stderr, "[guest_mem/nx] backend %s (SystemResourceSizeTotal %" PRIu64 " MB%s)\n", heap ? "heap" : "alias",
++            sysres >> 20, forced ? ", forced" : "");
++    if (s_rv) {
++        fprintf(stderr, "[guest_mem/nx] the window is already reserved (0x%" PRIx64 ")\n", s_rv_base);
++        return NULL;
++    }
++    return heap ? heap_reserve(size, want_base, granted, guard_ok) : alias_reserve(sysres, size, want_base, granted, guard_ok);
++}
++
++size_t guest_mem_os_holes(gm_hole *out, size_t max)
++{
++    size_t i = 0;
++    for (; i < s_nholes && i < max; i++) out[i] = s_holes[i];
++    return i;
++}
++
++const char *guest_mem_os_backend(void)
++{
++    return s_backend == BACKEND_HEAP ? "heap" : s_backend == BACKEND_ALIAS ? "alias" : "none";
++}
++
++static int alias_commit(void *host, uint64_t size)
+ {
+     const uint64_t start = (uint64_t)(uintptr_t)host, end = start + size;
+     uint64_t at = start;
+@@ -158,7 +320,7 @@ int guest_mem_os_commit(void *host, uint64_t size)
+     return 0;
+ }
+ 
+-void guest_mem_os_release(void *host, uint64_t size)
++static void alias_release(void *host, uint64_t size)
+ {
+     const uint64_t start = (uint64_t)(uintptr_t)host, end = start + size;
+     /* what was committed is not tracked here: unmap every mapped block in the range */
+@@ -186,4 +348,220 @@ void guest_mem_os_release(void *host, uint64_t size)
+         s_rv = NULL, s_rv_base = s_rv_size = 0;
+     }
+ }
++
++/* ---- the heap backend's commit and release ---------------------------------------------------------------------- */
++
++/* The first part of guest [at, end) outside the host holes: [*a, *b). 0 when there is none. */
++static int next_part(uint64_t at, uint64_t end, uint64_t *a, uint64_t *b)
++{
++    for (size_t i = 0; i < s_nholes; i++)   /* ascending and disjoint: one pass steps over adjacent holes */
++        if (s_holes[i].lo <= at && at < s_holes[i].hi) at = s_holes[i].hi;
++    if (at >= end) return 0;
++    uint64_t e = end;
++    for (size_t i = 0; i < s_nholes; i++)
++        if (s_holes[i].lo > at && s_holes[i].lo < e) e = s_holes[i].lo;
++    *a = at, *b = e;
++    return 1;
++}
++
++/* svcUnmapMemory of the parts of guest [off, off+len) outside the holes, whose heap starts at src. Goes on past a
++ * refusal (logged); returns the first refusal's rc, 0 when all went. */
++static Result unmap_parts(uint64_t off, uint64_t src, uint64_t len)
++{
++    Result first = 0;
++    uint64_t a, b;
++    for (uint64_t at = off; next_part(at, off + len, &a, &b); at = b) {
++        const Result rc = svcUnmapMemory((void *)(s_rv_base + a), (void *)(src + (a - off)), b - a);
++        if (R_FAILED(rc)) {
++            fprintf(stderr, "[guest_mem/nx] svcUnmapMemory(0x%" PRIx64 " <- 0x%" PRIx64 ", 0x%" PRIx64 ") failed: %s\n",
++                    s_rv_base + a, src + (a - off), b - a, rcs(rc));
++            if (!first) first = rc;
++        }
++    }
++    return first;
++}
++
++/* svcMapMemory of the parts of guest [off, off+len) outside the holes from the heap at src. On a refusal (logged)
++ * the parts it mapped are unmapped again and the rc returned. */
++static Result map_parts(uint64_t off, uint64_t src, uint64_t len)
++{
++    uint64_t a, b;
++    for (uint64_t at = off; next_part(at, off + len, &a, &b); at = b) {
++        const Result rc = svcMapMemory((void *)(s_rv_base + a), (void *)(src + (a - off)), b - a);
++        if (R_FAILED(rc)) {
++            fprintf(stderr, "[guest_mem/nx] svcMapMemory(0x%" PRIx64 " <- 0x%" PRIx64 ", 0x%" PRIx64 ") failed: %s\n",
++                    s_rv_base + a, src + (a - off), b - a, rcs(rc));
++            unmap_parts(off, src, a - off);
++            return rc;
++        }
++    }
++    return 0;
++}
++
++/* The kernel heap's end, from its base: the walk of its blocks. */
++static uint64_t heap_end(uint64_t base)
++{
++    uint64_t end = base;
++    for (;;) {
++        MemoryInfo mi;
++        u32 pi;
++        if (R_FAILED(svcQueryMemory(&mi, &pi, end)) || (mi.type & 0xFF) != MemType_Heap) break;
++        end = mi.addr + mi.size;
++    }
++    return end;
++}
++
++/* Where the kernel heap is before the first commit: release shrinks it back to that. */
++static int heap_measure(void)
++{
++    uint64_t base = 0;
++    if (get_info(&base, InfoType_HeapRegionAddress, "HeapRegionAddress")) return -1;
++    const uint64_t size = heap_end(base) - base;
++    if (!size || size % HEAP_GRANULE) {
++        fprintf(stderr, "[guest_mem/nx] heap backend: the kernel heap at 0x%" PRIx64 " is 0x%" PRIx64 " bytes, not a whole "
++                        "number of 2 MB: it cannot be grown for the window\n", base, size);
++        return -1;
++    }
++    s_heap_base = base, s_heap_size = s_heap_before = size, s_heap_known = 1;
++    fprintf(stderr, "[guest_mem/nx] heap backend: the kernel heap is %" PRIu64 " MB at 0x%" PRIx64 " before the first commit; "
++                    "the window grows it, and its release shrinks it back to %" PRIu64 " MB\n", size >> 20, base, size >> 20);
++    return 0;
++}
++
++/* The refusal: what failed is logged already; here the budget it hit, as the alias backend says it. */
++static void heap_refused(Result rc, uint64_t mapped_now)
++{
++    uint64_t used = 0, total = 0;
++    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
++    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
++    fprintf(stderr, "[guest_mem] commit refused rc 0x%x at %" PRIu64 " MB mapped (this commit); process uses %" PRIu64 " of %" PRIu64 " MB\n",
++            (unsigned)rc, mapped_now >> 20, used >> 20, total >> 20);
++}
++
++/* Undoes this commit call: the granules of [g0, g1) it mapped (their heap lies at or above heap_at, the heap's size
++ * when the call began) are unmapped, and the heap shrinks back to heap_at. */
++static void heap_rollback(uint64_t g0, uint64_t g1, uint64_t heap_at)
++{
++    int kept = 0;
++    for (uint64_t k = g0; k < g1; k++) {
++        if (!s_src[k] || s_src[k] < s_heap_base + heap_at) continue;
++        if (R_SUCCEEDED(unmap_parts(k * HEAP_GRANULE, s_src[k], HEAP_GRANULE))) s_src[k] = 0;
++        else kept = 1;
++    }
++    if (s_heap_size == heap_at) return;
++    if (kept) {
++        fprintf(stderr, "[guest_mem/nx] heap backend: rollback left memory mapped: the heap stays at %" PRIu64 " MB\n", s_heap_size >> 20);
++        return;
++    }
++    void *at = NULL;
++    const Result rc = svcSetHeapSize(&at, heap_at);
++    if (R_FAILED(rc))
++        fprintf(stderr, "[guest_mem/nx] heap backend: rollback svcSetHeapSize(%" PRIu64 " MB) failed: %s\n", heap_at >> 20, rcs(rc));
++    else
++        s_heap_size = heap_at;
++}
++
++static int heap_commit(void *host, uint64_t size)
++{
++    const uint64_t off = (uint64_t)(uintptr_t)host - s_rv_base;
++    const uint64_t g0 = off / HEAP_GRANULE, g1 = (off + size + HEAP_GRANULE - 1) / HEAP_GRANULE;
++    if (!s_heap_known && heap_measure()) return -1;
++    {   /* the heap still ends where this backend left it: nothing else grows it (else a "grow" could shrink it) */
++        MemoryInfo mi;
++        u32 pi;
++        if (R_FAILED(svcQueryMemory(&mi, &pi, s_heap_base + s_heap_size)) || (mi.type & 0xFF) == MemType_Heap) {
++            fprintf(stderr, "[guest_mem/nx] heap backend: the kernel heap no longer ends at 0x%" PRIx64 " (%" PRIu64 " MB): "
++                            "something else grew it; refusing to commit\n", s_heap_base + s_heap_size, s_heap_size >> 20);
++            return -1;
++        }
++    }
++    const uint64_t heap_at = s_heap_size;
++    uint64_t mapped_now = 0;
++    for (uint64_t g = g0; g < g1; ) {
++        if (s_src[g]) { g++; continue; }
++        uint64_t e = g;   /* a run of granules not yet mapped, at most 32 MB */
++        while (e < g1 && !s_src[e] && (e - g) * HEAP_GRANULE < PIECE_MAX) e++;
++        const uint64_t len = (e - g) * HEAP_GRANULE;
++        void *at = NULL;
++        Result rc = svcSetHeapSize(&at, s_heap_size + len);
++        if (R_FAILED(rc)) {
++            fprintf(stderr, "[guest_mem/nx] svcSetHeapSize(%" PRIu64 " MB) failed: %s\n", (s_heap_size + len) >> 20, rcs(rc));
++            heap_refused(rc, mapped_now);
++            heap_rollback(g0, g1, heap_at);
++            return -1;
++        }
++        const uint64_t src = s_heap_base + s_heap_size;
++        s_heap_size += len;
++        if ((uint64_t)(uintptr_t)at != s_heap_base) {
++            fprintf(stderr, "[guest_mem/nx] heap backend: svcSetHeapSize put the heap at %p, not 0x%" PRIx64 "\n", at, s_heap_base);
++            heap_rollback(g0, g1, heap_at);
++            return -1;
++        }
++        rc = map_parts(g * HEAP_GRANULE, src, len);
++        if (R_FAILED(rc)) {
++            heap_refused(rc, mapped_now);
++            heap_rollback(g0, g1, heap_at);
++            return -1;
++        }
++        for (uint64_t k = g; k < e; k++) s_src[k] = src + (k - g) * HEAP_GRANULE;
++        mapped_now += len;
++        g = e;
++    }
++    return 0;
++}
++
++static void heap_release(void)
++{
++    unsigned ok = 0, refused = 0;
++    for (uint64_t k = 0; k < HEAP_GRANULES; k++) {
++        if (!s_src[k]) continue;
++        if (R_SUCCEEDED(unmap_parts(k * HEAP_GRANULE, s_src[k], HEAP_GRANULE))) s_src[k] = 0, ok++;
++        else refused++;
++    }
++    fprintf(stderr, "[guest_mem/nx] heap backend release: %u granule(s) of 2 MB unmapped (%u MB), %u refused\n", ok, ok * 2,
++            refused);
++    if (s_heap_known && s_heap_size != s_heap_before) {
++        if (refused) {
++            fprintf(stderr, "[guest_mem/nx] heap backend release: the heap stays at %" PRIu64 " MB (memory is still mapped from "
++                            "it), not %" PRIu64 " MB\n", s_heap_size >> 20, s_heap_before >> 20);
++        } else {
++            void *at = NULL;
++            const Result rc = svcSetHeapSize(&at, s_heap_before);
++            if (R_FAILED(rc)) {
++                fprintf(stderr, "[guest_mem/nx] heap backend release: svcSetHeapSize(%" PRIu64 " MB) failed: %s; the heap stays "
++                                "at %" PRIu64 " MB\n", s_heap_before >> 20, rcs(rc), s_heap_size >> 20);
++            } else {
++                fprintf(stderr, "[guest_mem/nx] heap backend release: the heap is back to %" PRIu64 " MB (from %" PRIu64 " MB)\n",
++                        s_heap_before >> 20, s_heap_size >> 20);
++                s_heap_size = s_heap_before;
++            }
++        }
++    }
++    if (s_rv) {
++        virtmemLock();
++        virtmemRemoveReservation(s_rv);
++        virtmemUnlock();
++        s_rv = NULL;
++    }
++}
++
++int guest_mem_os_commit(void *host, uint64_t size)
++{
++    return s_backend == BACKEND_HEAP ? heap_commit(host, size) : alias_commit(host, size);
++}
++
++void guest_mem_os_release(void *host, uint64_t size)
++{
++    if (s_backend != BACKEND_HEAP) {
++        alias_release(host, size);
++        return;
++    }
++    if ((uint64_t)(uintptr_t)host != s_rv_base || !s_rv) {
++        fprintf(stderr, "[guest_mem/nx] heap backend: release of %p is not the window (0x%" PRIx64 "%s): nothing done\n", host,
++                s_rv_base, s_rv ? "" : ", released already");
++        return;
++    }
++    (void)size;   /* the whole window goes: what is mapped is known granule by granule */
++    heap_release();
++}
+ #endif
+diff --git a/runtime/recomp32/guest_mem_posix.c b/runtime/recomp32/guest_mem_posix.c
+index d830125..b9aa667 100644
+--- a/runtime/recomp32/guest_mem_posix.c
++++ b/runtime/recomp32/guest_mem_posix.c
+@@ -20,7 +20,7 @@ uint64_t guest_mem_os_page_size(void) { return (uint64_t)sysconf(_SC_PAGESIZE);
+  * MAP_FIXED_NOREPLACE, macOS a non-overwriting fixed allocation, anything else a hint that is
+  * torn down if the kernel put the mapping elsewhere. MAP_FIXED proper is never used: it would
+  * silently replace whatever is mapped there. */
+-void *guest_mem_os_reserve(uint64_t size, uint64_t want_base)
++static void *reserve_range(uint64_t size, uint64_t want_base)
+ {
+ #ifdef __APPLE__
+     /* macOS ignores mmap hints below ~0x7000000000, so a chosen base needs a fixed allocation.
+@@ -59,6 +59,18 @@ void *guest_mem_os_reserve(uint64_t size, uint64_t want_base)
+     return p;
+ }
+ 
++/* The window as asked, with its guard (2 * size) when *guard_ok asks for one. */
++void *guest_mem_os_reserve(uint64_t size, uint64_t want_base, uint64_t *granted, int *guard_ok)
++{
++    void *p = reserve_range(*guard_ok ? 2 * size : size, want_base);
++    if (p) *granted = size;
++    return p;
++}
++
++size_t guest_mem_os_holes(gm_hole *out, size_t max) { (void)out; (void)max; return 0; }
++
++const char *guest_mem_os_backend(void) { return "posix"; }
++
+ void guest_mem_os_release(void *host, uint64_t size) { munmap(host, (size_t)size); }
+ 
+ int guest_mem_os_commit(void *host, uint64_t size)
+diff --git a/runtime/recomp32/guest_mem_selftest.c b/runtime/recomp32/guest_mem_selftest.c
+index 8114f65..6ac10ae 100644
+--- a/runtime/recomp32/guest_mem_selftest.c
++++ b/runtime/recomp32/guest_mem_selftest.c
+@@ -118,7 +118,9 @@ static int guard_child(int guard)
+     /* reserved, not merely unmapped: nothing else can be mapped there */
+     uint64_t pg = guest_mem_os_page_size();
+     fprintf(stderr, "guard_child: reserving inside the guard must fail:\n");
+-    if (guest_mem_os_reserve(pg, (uint64_t)(uintptr_t)q & ~(pg - 1))) return 17;
++    uint64_t granted = 0;
++    int no_guard = 0;
++    if (guest_mem_os_reserve(pg, (uint64_t)(uintptr_t)q & ~(pg - 1), &granted, &no_guard)) return 17;
+     return 0;
+ }
+ 

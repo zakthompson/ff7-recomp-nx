@@ -42,10 +42,10 @@ static int g_game_rc;
 
 /* Before FFNx's file-scope statics (default priority, so later in .init_array: libounce's switch.ld sorts by
  * priority; 200 also comes after libounce's own malloc set-up at 101). Those statics map the guest window
- * (src/ffnx_port/ffnx_guest_static.cpp), which a refused launch (applet mode, no SystemResourceSize, a heap split
- * that failed) cannot do; failing there could only end the process with no word. A launch nx_startup would refuse is
- * refused here instead: nx_startup logs it all and shows its message (nx_fatal), and the exit gives the loader its
- * heap back (final review I1). A launch that is fine leaves this at once, and main runs nx_startup as before. */
+ * (src/ffnx_port/ffnx_guest_static.cpp), which a refused launch (applet mode, a heap split that failed) cannot do;
+ * failing there could only end the process with no word. A launch nx_startup would refuse is refused here instead:
+ * nx_startup logs it all and shows its message (nx_fatal), and the exit gives the loader its heap back (final review
+ * I1). A launch that is fine leaves this at once, and main runs nx_startup as before. */
 /* src/ffnx_port/ffnx_guest_static.cpp: what guest_mem_init printed while the guest static block made the window
  * (nothing reads stderr before main). A weak reference: the bring-up NRO has no FFNx. */
 extern const char *ffnx_guest_static_init_note(void) __attribute__((weak));

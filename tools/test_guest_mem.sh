@@ -27,6 +27,9 @@ done
 echo "== gm_pick_base, gm_pick_stack_window (pure address pickers, host)"
 "$CC" -O1 -g -Wall -Werror -I"$R" "$ROOT/tests/nx/test_guest_mem_pick.c" "$R/guest_mem_pick.c" -o "$O/pick"
 "$O/pick"
+echo "== guest_mem over a backend that grants less, with no guard and a host hole (the heap-backed window's shape, host)"
+"$CC" -O1 -g -Wall -Werror -I"$R" "$ROOT/tests/nx/test_guest_mem_granted.c" "$R/guest_mem.c" -o "$O/granted"
+"$O/granted"
 echo "== ff7_layout_pick (pure guest layout around occupied ranges, host)"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" -I"$ROOT/src/hle" -I"$ROOT/external/pcrecomp/runtime/win32hle" -I"$R" \
   "$ROOT/tests/nx/test_ff7_layout.c" -o "$O/layout"

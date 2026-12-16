@@ -52,7 +52,7 @@ int ff7_virtual_init(uint32_t lo, uint32_t hi) {
         return -1;
     }
 #else
-    if (hi <= lo || (uint64_t)hi > GUEST_WINDOW_SIZE) {
+    if (hi <= lo || (uint64_t)hi > guest_mem_window_size()) {
         fprintf(stderr, "[virtual] [0x%08X,0x%08X) is not inside the guest window\n", lo, hi);
         return -1;
     }

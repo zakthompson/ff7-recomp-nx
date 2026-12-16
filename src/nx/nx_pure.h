@@ -34,8 +34,8 @@ typedef struct { int applet_type; uint64_t sys_resource; uint64_t heap_override;
 /* NULL when the launch is fine, else the text to show the user. */
 const char *nx_launch_problem(const nx_launch_info *);
 
-/* Why the launch is refused, as nx_startup finds it: nx_launch_problem first (applet mode or no system resource: the
- * heap split may have failed for that reason too), then heap_problem (nx_heap_problem: the split itself), else NULL.
+/* Why the launch is refused, as nx_startup finds it: nx_launch_problem first (applet mode: the heap split may have
+ * failed for that reason too), then heap_problem (nx_heap_problem: the split itself), else NULL.
  * nx_main.c asks it before static initialisation, which maps the guest window (final review I1). */
 const char *nx_launch_refusal(const nx_launch_info *li, const char *heap_problem);
 

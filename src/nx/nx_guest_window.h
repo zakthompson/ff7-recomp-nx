@@ -9,14 +9,16 @@ extern "C" {
 #endif
 
 /* One nx.log line per memory block of the window [g_mem_base, +window size) (svcQueryMemory: type, attribute,
- * permission), at most 40 blocks, then a total. Returns the bytes in blocks that are not unmapped. */
+ * permission), at most 40 blocks, then a total. Returns the bytes in blocks that are not unmapped, less the window's
+ * host holes (guest_mem_holes: host blocks inside a heap-backed window, never the window's memory). */
 uint64_t nx_guest_window_log_blocks(const char *when);
 
 /* 1 when the guest window exists (guest_mem_init has succeeded), else 0. In the game NRO it does before main: FFNx's
  * guest static block (src/ffnx_port/ffnx_guest_static.cpp) maps it during static initialisation. */
 int nx_guest_window_present(void);
 
-/* Unmaps the window's physical memory and drops its reservation (guest_mem_os_release), logging every step and a
+/* Unmaps the window's memory and drops its reservation (guest_mem_os_release: the alias backend's physical memory,
+ * or the heap backend's pieces, after which the heap shrinks back), logging the backend, every step and a
  * [check] PASS/FAIL line; with no window, one line and nothing else. Runs once: later calls return the first one's
  * result. 0 when nothing of the window is left mapped, -1 when memory is still mapped (the heap restore would then
  * be refused). The atexit handler and the game NRO's _exit (nx_exit.c) both call it. */

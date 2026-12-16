@@ -2,9 +2,11 @@
 // exists on the console. In order:
 //   nx_startup     logs, the launch check (an album/applet launch ends here with its message), the heap split
 //   cores          svcGetInfo(CoreMask); a short test thread on each core 0..3 (the game thread runs on core 1)
-//   guest window   guest_mem_init(2 GB window), 1 GB committed in 32 MB steps: fresh pages read zero, a pattern
-//                  written and verified per step and again over the whole 1 GB, then zeroed; the window's release
-//                  (registered with atexit by nx_startup) runs before the heap restore
+//   guest window   guest_mem_init(2 GB window asked; the backend grants it, or 1728 MB when heap-backed), 1 GB (or
+//                  the budget, if lower) committed in 32 MB steps from guest 0, skipping steps that hold a host
+//                  hole: fresh pages read zero, a pattern written and verified per step and again over every step,
+//                  then zeroed; the window's release (registered with atexit by nx_startup) runs before the heap
+//                  restore
 //   audio          ff7_audio_out_open(48000): a 440 Hz sine while Y is held, silence otherwise
 //   Vulkan         bgfx on OunceVK (no fallback) on ff7_platform_window, clearing to a colour that cycles each
 //                  second; A, B, X, Y set red, green, blue, white
@@ -60,9 +62,10 @@ constexpr uint32_t kReset = BGFX_RESET_VSYNC;
 constexpr uint32_t kMaxSeconds = 15 * 60;   // a forgotten bring-up ends itself (logged)
 // One clear colour per second (RGBA) while no face button is held: none of them is red, green, blue or white.
 constexpr uint32_t kCycle[] = {0x8020c0ff, 0xc0a020ff, 0x20a0a0ff, 0xc06020ff, 0x404040ff};
-constexpr uint64_t kGuestWindow = 0x80000000ull;   // guest 0..2 GB
-constexpr uint64_t kCommit = 1ull << 30;            // 1 GB committed
+constexpr uint64_t kHeapWindow = 0x6C000000ull;    // what the heap backend grants of the 2 GB (guest_mem_horizon.c)
+constexpr uint64_t kCommit = 1ull << 30;            // 1 GB committed (or the budget, if lower)
 constexpr uint64_t kStep = 32ull << 20;             // in 32 MB steps
+constexpr uint64_t kMargin = 32ull << 20;           // of the process's unused memory, kept for what the kernel takes later
 constexpr uint32_t kRate = 48000;
 constexpr double kToneHz = 440.0;
 constexpr float kToneGain = 0.25f;
@@ -233,7 +236,8 @@ void check_detach()
 
 // ---- guest window -----------------------------------------------------------------------------------------------
 bool g_guest_ok;        // guest_mem_init succeeded
-uint64_t g_committed;   // bytes committed from guest 0
+uint64_t g_committed;   // bytes committed, in whole 32 MB steps from guest 0 up (steps holding a host hole skipped)
+uint64_t g_step_mask;   // the committed steps: bit k is guest [k * 32 MB, +32 MB)
 
 inline uint64_t pattern(uint32_t off) { return ((uint64_t)off << 32) | (off ^ 0xA5A5A5A5u); }
 
@@ -269,31 +273,74 @@ void used_memory(const char *when)
             (unsigned)r1, (unsigned)r2);
 }
 
+// The commit target: 1 GB, or the budget if lower: the process's unused memory (TotalMemorySize - UsedMemorySize) less
+// a 32 MB margin, in whole steps. Logged.
+uint64_t commit_target()
+{
+    u64 used = 0, total = 0;
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    const uint64_t unused = total > used ? total - used : 0;
+    const uint64_t budget = unused > kMargin ? (unused - kMargin) / kStep * kStep : 0;
+    const uint64_t target = budget < kCommit ? budget : kCommit;
+    nx_logf("bringup: guest commit target %" PRIu64 " MB: 1024 MB, or the budget if lower (%" PRIu64 " MB unused, less a %"
+            PRIu64 " MB margin: %" PRIu64 " MB)", target / NX_MB, unused / NX_MB, kMargin / NX_MB, budget / NX_MB);
+    return target;
+}
+
+bool holds_hole(uint32_t lo, uint64_t hi, const gm_hole *h, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        if (lo < h[i].hi && hi > h[i].lo) return true;
+    return false;
+}
+
 void check_guest_window()
 {
     used_memory("before guest_mem_init");
     uint64_t t0 = armGetSystemTick();
-    const int rc = guest_mem_init(kGuestWindow, 0);
-    const uint64_t base = (uint64_t)g_mem_base;
-    nx_logf("bringup: guest_mem_init(0x80000000, 0) = %d in %" PRIu64 " us: g_mem_base 0x%" PRIx64 ", window %" PRIu64
-            " MB (its [guest_mem] lines are in ff7.log)", rc, us_since(t0), base, guest_mem_window_size() / NX_MB);
+    const int rc = guest_mem_init(GUEST_WINDOW_SIZE, 0);
+    const uint64_t base = (uint64_t)g_mem_base, win = guest_mem_window_size();
+    const char *backend = guest_mem_os_backend();
+    const bool heap = strcmp(backend, "heap") == 0;
+    nx_logf("bringup: guest_mem_init(0x80000000, 0) = %d in %" PRIu64 " us: backend %s, g_mem_base 0x%" PRIx64 ", window %"
+            PRIu64 " MB granted (its [guest_mem] lines are in ff7.log)", rc, us_since(t0), backend, base, win / NX_MB);
     nx_log_sync_game();
     if (!check(rc == 0, "guest_mem_init(2 GB window, any base) returned %d", rc)) return;
     g_guest_ok = true;
-    check((base & 0xFFFFFFFFull) == 0x80000000ull,
-          "guest window base 0x%" PRIx64 ": low 32 bits 0x%08" PRIx64 " (expected 0x80000000)", base,
-          (uint64_t)(base & 0xFFFFFFFFull));
+    gm_hole holes[GUEST_MEM_MAX_HOLES];
+    size_t nh = guest_mem_holes(holes, GUEST_MEM_MAX_HOLES);
+    if (nh > GUEST_MEM_MAX_HOLES) nh = GUEST_MEM_MAX_HOLES;
+    for (size_t i = 0; i < nh; i++)
+        nx_logf("bringup: host hole guest [0x%08x,0x%08x) (%u KB): never committed", holes[i].lo, holes[i].hi,
+                (holes[i].hi - holes[i].lo) / 1024);
+    if (heap) {
+        check(win == kHeapWindow, "heap backend: window %" PRIu64 " MB granted (expected %" PRIu64 " MB, guest [0, 0x%08" PRIx64
+              "))", win / NX_MB, kHeapWindow / NX_MB, kHeapWindow);
+        check((base & 0x1FFFFFull) == 0, "heap backend: window base 0x%" PRIx64 " is 2 MB aligned", base);
+    } else {
+        check(win == GUEST_WINDOW_SIZE, "%s backend: window %" PRIu64 " MB granted (the %" PRIu64 " MB asked)", backend,
+              win / NX_MB, (uint64_t)GUEST_WINDOW_SIZE / NX_MB);
+        check((base & 0xFFFFFFFFull) == 0x80000000ull,
+              "guest window base 0x%" PRIx64 ": low 32 bits 0x%08" PRIx64 " (expected 0x80000000)", base,
+              (uint64_t)(base & 0xFFFFFFFFull));
+    }
     check(base >= 0x100000000ull, "guest window base 0x%" PRIx64 " is above 4 GB", base);
     // nx_startup registered the release already (right after its heap restore, so it runs before it); this call does
     // nothing then, and keeps the bring-up correct on its own. Before ff7_audio_out_open: atexit runs last-in
     // first-out, so the release runs after the audio close.
     nx_guest_window_install_release();
 
-    uint64_t commit_us = 0, nonzero = 0, bad = 0;
+    const uint64_t target = commit_target();
+    uint64_t commit_us = 0, nonzero = 0, bad = 0, end = 0;
     unsigned logged = 0, steps = 0;
     const uint64_t t_all = armGetSystemTick();
-    for (uint64_t lo = 0; lo < kCommit; lo += kStep) {
+    for (uint64_t lo = 0; g_committed < target && lo + kStep <= win; lo += kStep) {
         const uint32_t l = (uint32_t)lo, h = (uint32_t)(lo + kStep);
+        if (holds_hole(l, lo + kStep, holes, nh)) {
+            nx_logf("bringup: mem step [0x%08x,0x%08x) skipped: it holds a host hole", l, h);
+            continue;
+        }
         t0 = armGetSystemTick();
         const int crc = guest_mem_commit(l, h);
         const uint64_t c_us = us_since(t0);
@@ -322,37 +369,45 @@ void check_guest_window()
         nx_logf("bringup: mem step %2u [0x%08x,0x%08x): commit %" PRIu64 " us, zero scan %" PRIu64 " us (%" PRIu64
                 " non-zero words), write %" PRIu64 " us, verify %" PRIu64 " us (%" PRIu64 " bad words)",
                 steps, l, h, c_us, z_us, nz, w_us, v_us, b);
-        g_committed = lo + kStep;
+        g_step_mask |= 1ull << (lo / kStep);
+        g_committed += kStep;
+        end = lo + kStep;
         ++steps;
     }
     const uint64_t all_ms = ms_since(t_all);
-    check(g_committed == kCommit,
-          "1 GB committed: %u of 32 steps of 32 MB, %" PRIu64 " MB; commit calls %" PRIu64
+    check(target && g_committed == target,
+          "%" PRIu64 " MB committed of the %" PRIu64 " MB target: %u steps of 32 MB; commit calls %" PRIu64
           " ms in all, steps with their scans %" PRIu64 " ms",
-          steps, g_committed / NX_MB, commit_us / 1000, all_ms);
+          g_committed / NX_MB, target / NX_MB, steps, commit_us / 1000, all_ms);
     if (!g_committed) return;
     check(nonzero == 0, "freshly committed memory reads zero (%" PRIu64 " MB scanned, %" PRIu64 " non-zero words)",
           g_committed / NX_MB, nonzero);
     check(bad == 0, "pattern verify per step (%" PRIu64 " MB, %" PRIu64 " bad words)", g_committed / NX_MB, bad);
-    // again over everything, once every step is written: two steps backed by the same memory would show here
+    // again over every step, once every step is written: two steps backed by the same memory would show here
     t0 = armGetSystemTick();
-    const uint64_t bad2 = verify(0, g_committed, "full verify", &logged);
+    uint64_t bad2 = 0;
+    int all_committed = 1;
+    for (uint64_t lo = 0; lo < end; lo += kStep)
+        if (g_step_mask & (1ull << (lo / kStep))) bad2 += verify((uint32_t)lo, kStep, "full verify", &logged);
     check(bad2 == 0,
           "pattern verify of all %" PRIu64 " MB after the last step (no aliasing between steps): %" PRIu64
           " bad words in %" PRIu64 " ms",
           g_committed / NX_MB, bad2, ms_since(t0));
     // zeroed again, as committed guest memory is (ff7_pad_finish reads two game words in it)
     t0 = armGetSystemTick();
-    memset(G2H_RAW(0), 0, g_committed);
+    for (uint64_t lo = 0; lo < end; lo += kStep)
+        if (g_step_mask & (1ull << (lo / kStep))) {
+            memset(G2H_RAW((uint32_t)lo), 0, kStep);
+            all_committed &= guest_mem_committed((uint32_t)lo, (uint32_t)(lo + kStep)) == 1;
+        }
     nx_logf("bringup: mem: %" PRIu64 " MB zeroed again in %" PRIu64 " ms", g_committed / NX_MB, ms_since(t0));
-    check(guest_mem_committed(0, (uint32_t)g_committed) == 1, "guest_mem_committed(0, 0x%08x) = 1",
-          (uint32_t)g_committed);
-    if (g_committed < kGuestWindow)
-        check(guest_mem_committed((uint32_t)g_committed, (uint32_t)g_committed + 0x1000) == 0,
+    check(all_committed, "guest_mem_committed = 1 for each of the %u committed steps", steps);
+    if (end < win)
+        check(guest_mem_committed((uint32_t)end, (uint32_t)end + 0x1000) == 0,
               "guest_mem_committed says the page after the committed part is not committed");
     const uint64_t mapped = nx_guest_window_log_blocks("after the commit");
-    check(mapped == g_committed, "svcQueryMemory sees %" PRIu64 " MB mapped in the window (committed %" PRIu64 " MB)",
-          mapped / NX_MB, g_committed / NX_MB);
+    check(mapped == g_committed, "svcQueryMemory sees %" PRIu64 " MB mapped in the window, host holes left out (committed %"
+          PRIu64 " MB)", mapped / NX_MB, g_committed / NX_MB);
     used_memory("after the commit");
     nx_heap_log_usage();
     nx_log_sync_game();

@@ -56,8 +56,11 @@ static int test_heap_limits(void)
     CHECK(p.host_bytes == 1860 * MB);
     p = nx_heap_split(1500 * MB, 2048 * MB, 2 * MB, &sw1);          /* 1500-640 < 1024: refuse */
     CHECK(p.host_bytes == 0);
-    /* nx_launch_problem takes no limits (console independent): the hold-R message for applet mode, tested once */
-    nx_launch_info applet = { 0, 0, 2900 * MB };
+    /* nx_launch_problem takes no limits (console independent): the hold-R message for applet mode, tested once; a
+     * title with no system resource memory (every Switch 1 title, Q-S1-1) is fine: the heap backs the guest window */
+    nx_launch_info nores = { 0, 0, 2900 * MB };
+    CHECK(nx_launch_problem(&nores) == NULL);
+    nx_launch_info applet = { 3, 0, 2900 * MB };
     CHECK(nx_launch_problem(&applet) && strcmp(nx_launch_problem(&applet), MSG) == 0);
     return 0;
 }
@@ -66,10 +69,12 @@ static int test_nx_launch_problem(void)
 {
     nx_launch_info ok = { 0, 48 * MB, 9001 * MB };
     CHECK(nx_launch_problem(&ok) == NULL);
-    nx_launch_info nores = { 0, 0, 9001 * MB };
-    CHECK(nx_launch_problem(&nores) && strcmp(nx_launch_problem(&nores), MSG) == 0);
+    nx_launch_info nores = { 0, 0, 9001 * MB };   /* title takeover, no system resource memory: the heap-backed window */
+    CHECK(nx_launch_problem(&nores) == NULL);
     nx_launch_info applet = { 3, 48 * MB, 9001 * MB };
     CHECK(nx_launch_problem(&applet) && strcmp(nx_launch_problem(&applet), MSG) == 0);
+    nx_launch_info applet_nores = { 3, 0, 9001 * MB };
+    CHECK(nx_launch_problem(&applet_nores) && strcmp(nx_launch_problem(&applet_nores), MSG) == 0);
     return 0;
 }
 
@@ -83,8 +88,8 @@ static int test_nx_launch_refusal(void)
     nx_launch_info applet = { 3, 48 * MB, 9001 * MB };
     CHECK(nx_launch_refusal(&ok, NULL) == NULL);
     CHECK(nx_launch_refusal(&ok, heap) == heap);
-    CHECK(nx_launch_refusal(&nores, NULL) && strcmp(nx_launch_refusal(&nores, NULL), MSG) == 0);
-    CHECK(nx_launch_refusal(&nores, heap) && strcmp(nx_launch_refusal(&nores, heap), MSG) == 0);
+    CHECK(nx_launch_refusal(&nores, NULL) == NULL);
+    CHECK(nx_launch_refusal(&nores, heap) == heap);
     CHECK(nx_launch_refusal(&applet, heap) && strcmp(nx_launch_refusal(&applet, heap), MSG) == 0);
     return 0;
 }

@@ -80,7 +80,7 @@ static int guest_mapped(uint32_t va) {
     uintptr_t lo = a & ~(uintptr_t)(pg - 1), hi = b & ~(uintptr_t)(pg - 1);
     return va <= 0xFFFFFFFCu && mincore((void *)lo, (size_t)(hi - lo + pg), v) == 0;
 #else
-    return (uint64_t)va + 4 <= GUEST_WINDOW_SIZE && guest_mem_committed(va, va + 4u);
+    return (uint64_t)va + 4 <= guest_mem_window_size() && guest_mem_committed(va, va + 4u);
 #endif
 }
 static int guest_text(uint32_t v) { return v >= 0x00401000u && v < 0x007BA000u; }

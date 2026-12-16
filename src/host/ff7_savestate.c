@@ -338,7 +338,7 @@ static void ss_paths(void) {
 
 /* ---- what a state may name (M3 Task 6 fix round 1) ------------------------------------------ */
 #ifndef RECOMP_FLAT_MEMORY
-#define SS_GUEST_LIMIT GUEST_WINDOW_SIZE
+#define SS_GUEST_LIMIT guest_mem_window_size()   /* the window granted (Switch 1's heap backend: 0x6C000000) */
 #else
 #define SS_GUEST_LIMIT 0x100000000ull       /* flat: any 32-bit VA, but no range wraps */
 #endif
@@ -696,7 +696,7 @@ static int validate(const ss_header *h, const uint8_t *p, size_t n, const char *
         if (id == R_MEM) {   /* base memory: every range inside the guest window (flat: as before, unchecked) */
             uint32_t va = 0;
             if (len >= 4) memcpy(&va, p + at + 8, 4);
-            if (len < 4 || (uint64_t)va + (len - 4) > GUEST_WINDOW_SIZE) { *why = "damaged (a range outside guest memory)"; return -1; }
+            if (len < 4 || (uint64_t)va + (len - 4) > guest_mem_window_size()) { *why = "damaged (a range outside guest memory)"; return -1; }
         }
 #endif
         if (id == R_FREE) {   /* the live byte count, then (start, size) pairs */
@@ -1875,9 +1875,9 @@ static void test_refusals(const ss_header *h, const uint8_t *raw, size_t n) {
     const char *why = NULL;
 #ifndef RECOMP_FLAT_MEMORY
     char msg[300];
-    uint32_t spare = 0;                    /* a guest page nothing has committed */
+    uint32_t spare = 0;                    /* a guest page in the window nothing has committed */
     for (uint32_t va = 0x70000000u; va >= 0x10000000u && !spare; va -= 0x01000000u)
-        if (!guest_mem_committed(va, va + 0x1000)) spare = va;
+        if ((uint64_t)va + 0x1000 <= guest_mem_window_size() && !guest_mem_committed(va, va + 0x1000)) spare = va;
     if (!spare) test_fail("savestate_refuse_commits_nothing: no uncommitted guest page to aim the damaged state at");
     if (n < 8) test_fail("savestate_refuse_commits_nothing: the state is too short");
     const size_t keep = n - 8;             /* everything but the END record */

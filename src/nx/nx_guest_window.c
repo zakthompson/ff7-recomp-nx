@@ -5,6 +5,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <switch.h>
 
@@ -17,6 +18,22 @@ static int g_release;              /* nx_guest_window_release: 0 not run, 1 noth
 static unsigned g_mapped_blocks;   /* mapped blocks the last nx_guest_window_log_blocks walk saw */
 
 static uint64_t window_base(void) { return (uint64_t)g_mem_base; }
+
+/* Bytes of host [a, b) inside none of the window's host holes (host blocks in a heap-backed window, e.g. the main
+ * thread's stack: mapped, but never the window's memory). */
+static uint64_t outside_holes(uint64_t a, uint64_t b)
+{
+    gm_hole h[GUEST_MEM_MAX_HOLES];
+    size_t n = guest_mem_holes(h, GUEST_MEM_MAX_HOLES);
+    if (n > GUEST_MEM_MAX_HOLES) n = GUEST_MEM_MAX_HOLES;
+    uint64_t in = 0;
+    for (size_t i = 0; i < n; i++) {
+        const uint64_t lo = window_base() + h[i].lo, hi = window_base() + h[i].hi;
+        const uint64_t x = a > lo ? a : lo, y = b < hi ? b : hi;
+        if (y > x) in += y - x;
+    }
+    return b - a - in;
+}
 
 static uint64_t tick_us(uint64_t since)
 {
@@ -50,18 +67,20 @@ uint64_t nx_guest_window_log_blocks(const char *when)
             break;
         }
         const uint64_t bend = mi.addr + mi.size, a = addr, b = bend < end ? bend : end;
-        const int is_mapped = (mi.type & 0xFF) != MemType_Unmapped;
-        if (is_mapped) mapped += b - a, nmapped++;
+        const uint64_t own = outside_holes(a, b);   /* a host hole's block is not the window's: never counted */
+        const int is_mapped = (mi.type & 0xFF) != MemType_Unmapped && own;
+        if (is_mapped) mapped += own, nmapped++;
         if (n < MAX_LOGGED_BLOCKS)
             nx_logf("nx: guest window blocks (%s): [0x%" PRIx64 ",0x%" PRIx64 ") %" PRIu64 " MB: type 0x%02x (state 0x%x) "
                     "attr 0x%x perm 0x%x%s", when, a, b, (b - a) / NX_MB, mi.type & 0xFF, mi.type, mi.attr, mi.perm,
-                    is_mapped ? "" : " (unmapped)");
+                    (mi.type & 0xFF) == MemType_Unmapped ? " (unmapped)" : own < b - a ? " (host hole)" : "");
         n++;
         if (bend <= addr) break;
         addr = bend;
     }
-    nx_logf("nx: guest window blocks (%s): %u block(s)%s, %" PRIu64 " MB mapped of the %" PRIu64 " MB window", when, n,
-            n > MAX_LOGGED_BLOCKS ? " (the first 40 logged)" : "", mapped / NX_MB, guest_mem_window_size() / NX_MB);
+    nx_logf("nx: guest window blocks (%s): %u block(s)%s, %" PRIu64 " MB mapped of the %" PRIu64 " MB window (backend %s, "
+            "%zu host hole(s))", when, n, n > MAX_LOGGED_BLOCKS ? " (the first 40 logged)" : "", mapped / NX_MB,
+            guest_mem_window_size() / NX_MB, guest_mem_os_backend(), guest_mem_holes(NULL, 0));
     g_mapped_blocks = nmapped;
     return mapped;
 }
@@ -132,8 +151,9 @@ static void guest_window_release(void)
         nx_logf("nx: guest window release: there is no window (guest_mem_init never succeeded): nothing to release");
         return;
     }
-    nx_logf("nx: atexit: guest window release begins (base 0x%" PRIx64 ", window %" PRIu64 " MB; the guard is never "
-            "mapped)", base, size / NX_MB);
+    const int heap = strcmp(guest_mem_os_backend(), "heap") == 0;
+    nx_logf("nx: atexit: guest window release begins (backend %s, base 0x%" PRIx64 ", window %" PRIu64 " MB; %s)",
+            guest_mem_os_backend(), base, size / NX_MB, heap ? "no guard" : "the guard is never mapped");
     log_used("before release");
     const uint64_t before = nx_guest_window_log_blocks("before release");
     const uint64_t t0 = armGetSystemTick();
@@ -144,9 +164,19 @@ static void guest_window_release(void)
     const unsigned blocks_before = g_mapped_blocks;
     uint64_t left = nx_guest_window_log_blocks("after release");
     if (!left) {
-        nx_logf("nx: guest window release: unmap shape that worked: whole range (guest_mem_os_release, one "
-                "svcUnmapPhysicalMemory per mapped block: %u block(s) for %" PRIu64 " MB, each spanning one or more "
-                "32 MB map calls)", blocks_before, before / NX_MB);
+        if (heap)
+            nx_logf("nx: guest window release: unmap shape that worked: whole range (guest_mem_os_release, svcUnmapMemory "
+                    "per mapped 2 MB granule, then the heap shrunk back, ff7.log says: %u block(s) for %" PRIu64 " MB)",
+                    blocks_before, before / NX_MB);
+        else
+            nx_logf("nx: guest window release: unmap shape that worked: whole range (guest_mem_os_release, one "
+                    "svcUnmapPhysicalMemory per mapped block: %u block(s) for %" PRIu64 " MB, each spanning one or more "
+                    "32 MB map calls)", blocks_before, before / NX_MB);
+    } else if (heap) {
+        /* svcUnmapMemory needs each granule's heap address, which only the backend keeps: it has tried them all
+         * (its refusals are in ff7.log as [guest_mem/nx]); the physical-memory pieces below are the alias backend's */
+        nx_logf("nx: guest window release: the heap backend left %" PRIu64 " MB mapped (%u block(s)); no other unmap "
+                "shape applies to it", left / NX_MB, blocks_before);
     } else {
         /* logged, not silent: what guest_mem_os_release left mapped would make the heap restore fail. First the shape
          * the memory spike proved, exactly one map call's range (32 MB at base + k * 32 MB), then 2 MB pieces for any

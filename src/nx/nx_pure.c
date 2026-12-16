@@ -37,9 +37,11 @@ nx_heap_plan nx_heap_split(uint64_t override_bytes, uint64_t want_host_bytes, ui
     return p;
 }
 
+/* Applet mode only. A title with no system resource memory (SystemResourceSize 0: every Switch 1 title, Q-S1-1) is
+ * fine in title takeover: the guest window is heap-backed there (guest_mem_horizon.c logs which backend it took). */
 const char *nx_launch_problem(const nx_launch_info *li)
 {
-    if (li->applet_type != 0 || li->sys_resource == 0)
+    if (li->applet_type != 0)
         return "Launch ff7-recomp-nx by holding R while starting a game (title takeover). "
                "Applet mode does not have enough memory.";
     return NULL;

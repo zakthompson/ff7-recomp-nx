@@ -62,7 +62,7 @@ char g_init_note[512];
 // and nx.log is not open (nx_startup opens it), so the line is also appended to nx.log itself, fsynced, first
 // (M2-R31); the next boot's "==== nx boot ====" header follows it. sdmc is mounted before static constructors run
 // (libnx: __appInit, then __libc_init_array). Then the player is told (nx_fatal_static: before main nx_fatal_before_main, the error applet; after main nx_fatal through the main thread, M2-R39) and
-// the process returns to the loader. A launch the game NRO refuses (applet mode, no SystemResourceSize) never gets
+// the process returns to the loader. A launch the game NRO refuses (applet mode, a failed heap split) never gets
 // here: nx_main.c's early constructor refuses it, with its message, before these statics run.
 [[noreturn]] void static_fatal(const char *what, int rc) {
     std::fprintf(stderr, "[ffnx] FATAL: %s (rc %d)\n", what, rc);
