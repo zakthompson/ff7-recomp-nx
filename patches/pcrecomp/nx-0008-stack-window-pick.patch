@@ -1,0 +1,114 @@
+diff --git a/runtime/recomp32/guest_mem_pick.c b/runtime/recomp32/guest_mem_pick.c
+index f7cb65b..22a1cc3 100644
+--- a/runtime/recomp32/guest_mem_pick.c
++++ b/runtime/recomp32/guest_mem_pick.c
+@@ -32,3 +32,79 @@ uint64_t gm_pick_base(const gm_region *map, size_t n, uint64_t lo, uint64_t hi,
+         if (all_free(map, n, a, a + reserve_size)) return a;
+     return 0;
+ }
++
++#define WIN_ALIGN 0x200000ull   /* a heap-backed window's base: 2 MB aligned */
++#define PAGE 0x1000ull
++
++/* The holes of the window [base, base+size) into h[0..max): 1 and *k set, or 0 when there are more than max. */
++static int window_holes(const gm_region *map, size_t n, uint64_t base, uint64_t size,
++                        gm_hole *h, size_t max, size_t *k)
++{
++    const uint64_t end = base + size;
++    uint64_t cur = base;
++    *k = 0;
++    while (cur < end) {
++        uint64_t free_end = cur, used_end = 0, next = end;
++        for (size_t i = 0; i < n; i++) {
++            uint64_t a = map[i].addr, b = map[i].addr + map[i].size;
++            if (a <= cur && cur < b) {
++                if (!map[i].free) { if (b > used_end) used_end = b; }
++                else if (b > free_end) free_end = b;
++            } else if (a > cur && a < next) next = a;
++        }
++        if (!used_end && free_end > cur) { cur = free_end; continue; }
++        uint64_t span = used_end ? used_end : next;   /* used, or not in the map (unknown: not free) */
++        if (span > end) span = end;
++        uint32_t hlo = (uint32_t)((cur - base) & ~(PAGE - 1));
++        uint32_t hhi = (uint32_t)((span - base + PAGE - 1) & ~(PAGE - 1));
++        if (*k && hlo <= h[*k - 1].hi) { if (hhi > h[*k - 1].hi) h[*k - 1].hi = hhi; }
++        else {
++            if (*k == max) return 0;
++            h[*k].lo = hlo; h[*k].hi = hhi; (*k)++;
++        }
++        cur = span;
++    }
++    return 1;
++}
++
++/* The preference (1..3) the holes h[0..k) meet, or 0. */
++static int window_pref(const gm_hole *h, size_t k, uint32_t pref_lo, uint32_t pref_hi, uint32_t min_hole,
++                       const gm_hole *avoid, size_t n_avoid)
++{
++    if (!k) return 1;
++    int in_pref = 1;
++    for (size_t i = 0; i < k; i++)
++        if (h[i].lo < pref_lo || h[i].hi > pref_hi) in_pref = 0;
++    if (in_pref) return 2;
++    for (size_t i = 0; i < k; i++) {
++        if (h[i].lo < min_hole) return 0;
++        for (size_t j = 0; j < n_avoid; j++)
++            if (h[i].lo < avoid[j].hi && avoid[j].lo < h[i].hi) return 0;
++    }
++    return 3;
++}
++
++uint64_t gm_pick_stack_window(const gm_region *map, size_t n, uint64_t lo, uint64_t hi, uint64_t size,
++                              uint32_t pref_lo, uint32_t pref_hi, uint32_t min_hole,
++                              const gm_hole *avoid, size_t n_avoid,
++                              gm_hole *holes, size_t max_holes, size_t *n_holes)
++{
++    *n_holes = 0;
++    if (!size || (size & (PAGE - 1)) || size >= STEP || hi <= lo) return 0;
++    uint64_t first = (lo + WIN_ALIGN - 1) & ~(WIN_ALIGN - 1);
++    if (first < lo || first > hi || hi - first < size) return 0;
++    uint64_t best[4] = { 0, 0, 0, 0 };   /* the lowest base meeting each preference */
++    for (uint64_t b = first; b <= hi - size; b += WIN_ALIGN) {
++        size_t k;
++        if (!window_holes(map, n, b, size, holes, max_holes, &k)) continue;
++        int p = window_pref(holes, k, pref_lo, pref_hi, min_hole, avoid, n_avoid);
++        if (p && !best[p]) best[p] = b;
++        if (p == 1) break;
++    }
++    for (int p = 1; p <= 3; p++)
++        if (best[p]) {
++            window_holes(map, n, best[p], size, holes, max_holes, n_holes);   /* fits: it did above */
++            return best[p];
++        }
++    return 0;
++}
+diff --git a/runtime/recomp32/guest_mem_pick.h b/runtime/recomp32/guest_mem_pick.h
+index d61bb42..6ea2492 100644
+--- a/runtime/recomp32/guest_mem_pick.h
++++ b/runtime/recomp32/guest_mem_pick.h
+@@ -19,6 +19,25 @@ typedef struct { uint64_t addr, size; int free; } gm_region;
+ uint64_t gm_pick_base(const gm_region *map, size_t n, uint64_t lo, uint64_t hi,
+                       uint64_t reserve_size, uint64_t low32);
+ 
++/* Guest offsets [lo, hi) that a used host block takes inside the window. */
++typedef struct { uint32_t lo, hi; } gm_hole;
++
++/* A heap-backed window (no system resource memory: the Switch 1) in the stack region [lo, hi), which is too small
++ * for a guard and holds blocks of its own (the main thread's stack). Returns a 2 MB-aligned base with
++ * [base, base+size) inside [lo, hi), or 0 when none qualifies. A used block (free == 0) inside the window, or a
++ * part of it the map does not describe, is a hole: its range as guest offsets (address - base), rounded out to
++ * 4 KB pages; adjacent holes are merged. In order of preference:
++ *   1. no hole;
++ *   2. every hole lies within [pref_lo, pref_hi) (the guest's unused gap);
++ *   3. every hole starts at or above min_hole and overlaps none of avoid[0..n_avoid) (the exe, FFNx's block).
++ * Within a preference the lowest base wins. A base whose holes do not fit in max_holes does not qualify.
++ * The holes of the returned base are written to holes[0..*n_holes) (*n_holes = 0 when 0 is returned).
++ * size must be a nonzero multiple of 4 KB below 4 GB. The map need not be sorted. */
++uint64_t gm_pick_stack_window(const gm_region *map, size_t n, uint64_t lo, uint64_t hi, uint64_t size,
++                              uint32_t pref_lo, uint32_t pref_hi, uint32_t min_hole,
++                              const gm_hole *avoid, size_t n_avoid,
++                              gm_hole *holes, size_t max_holes, size_t *n_holes);
++
+ #ifdef __cplusplus
+ }
+ #endif

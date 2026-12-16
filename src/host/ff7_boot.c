@@ -24,6 +24,7 @@
 #include "host.h"
 #include "win32hle.h"
 #include "ff7_hle.h"
+#include "ff7_layout.h"
 #include "ff7_boot.h"
 #include "ff7_savestate.h"
 #include "mods.h"
@@ -37,16 +38,10 @@ void ff7_hext_apply_mods(void);   /* ff7_hext.cpp */
  * headless runner has no FFNx */
 __attribute__((weak)) uint32_t ffnx_guest_static_base(void) { return 0x6B000000u; }
 
-/* Where the guest heap arena and the VirtualAlloc region go. Their usual places,
- * [FF7_ARENA_LO, FF7_ARENA_HI) and [FF7_VM_LO, FF7_VM_HI), when both are free: on most devices
- * ART's Java heap ("dalvik-main space", 0x12C00000 + dalvik.vm.heapsize) ends below them.
- * A phone with a larger Java heap (1-1.5 GB) covers them; then both go into the largest free
- * gap in [FF7_LAYOUT_MIN, FF7_LAYOUT_MAX): the arena, then a 32 MB VirtualAlloc region at its
- * end. The game uses a few tens of MB of heap and 4 MB of VirtualAlloc (the CRT's heap). */
-#define FF7_LAYOUT_MIN 0x01000000u   /* above the exe image (mapped after this) */
-#define FF7_LAYOUT_MAX 0x80000000u   /* guest pointers stay positive as 32-bit ints */
-#define FF7_VM_MOVED   0x02000000u   /* 32 MB */
-#define FF7_ARENA_NEED 0x06000000u   /* 96 MB at least */
+/* Where the guest heap arena and the VirtualAlloc region go: ff7_layout.h's rule, around the guest ranges
+ * something else holds. Flat memory (Android): what /proc/self/maps shows below FF7_LAYOUT_MAX. On most devices
+ * ART's Java heap ("dalvik-main space", 0x12C00000 + dalvik.vm.heapsize) ends below the usual places; a larger
+ * Java heap (1-1.5 GB) covers them. Base memory: the guest window is ours alone, so the usual layout. */
 static int ff7_pick_layout(uint32_t *alo, uint32_t *ahi, uint32_t *vlo, uint32_t *vhi) {
     *alo = FF7_ARENA_LO; *ahi = FF7_ARENA_HI; *vlo = FF7_VM_LO; *vhi = FF7_VM_HI;
 #ifndef RECOMP_FLAT_MEMORY
@@ -54,40 +49,27 @@ static int ff7_pick_layout(uint32_t *alo, uint32_t *ahi, uint32_t *vlo, uint32_t
 #endif
     FILE *f = fopen("/proc/self/maps", "r");
     if (!f) return 0;
-    /* the occupied ranges below FF7_LAYOUT_MAX, in address order (maps is sorted) */
-    static uint32_t occ[1024][2];
-    int n = 0;
+    /* the occupied ranges below FF7_LAYOUT_MAX */
+    static ff7_range occ[1024];
+    size_t n = 0;
     char line[512];
     while (fgets(line, sizeof line, f) && n < 1024) {
         unsigned long long a, b;
         if (sscanf(line, "%llx-%llx", &a, &b) != 2 || a >= FF7_LAYOUT_MAX) continue;
-        occ[n][0] = (uint32_t)a; occ[n][1] = (uint32_t)(b < FF7_LAYOUT_MAX ? b : FF7_LAYOUT_MAX); n++;
+        occ[n].lo = (uint32_t)a; occ[n].hi = (uint32_t)(b < FF7_LAYOUT_MAX ? b : FF7_LAYOUT_MAX); n++;
     }
     fclose(f);
-    int clash = 0;
-    for (int i = 0; i < n; i++)
-        if (occ[i][0] < FF7_VM_HI && occ[i][1] > FF7_ARENA_LO) clash = 1;   /* arena and VM are adjacent */
-    if (!clash) return 0;
-    uint32_t best_lo = 0, best_hi = 0, at = FF7_LAYOUT_MIN;
-    for (int i = 0; i <= n; i++) {
-        uint32_t end = i < n ? occ[i][0] : FF7_LAYOUT_MAX;
-        if (i < n && occ[i][1] <= at) continue;
-        if (end > at && end - at > best_hi - best_lo) { best_lo = at; best_hi = end; }
-        if (i < n && occ[i][1] > at) at = occ[i][1];
-    }
-    best_lo = (best_lo + 0xFFFFFu) & ~0xFFFFFu;   /* 1 MB aligned */
-    best_hi &= ~0xFFFFFu;
-    if (best_hi <= best_lo || best_hi - best_lo < FF7_ARENA_NEED + FF7_VM_MOVED) {
+    ff7_layout l;
+    const int rc = ff7_layout_pick(occ, n, FF7_LAYOUT_MAX, ffnx_guest_static_base(), &l);
+    if (rc < 0) {
         fprintf(stderr, "[ff7] no room for the game's memory: [0x%08X,0x%08X) is in use and no free gap of 128 MB is left below 0x%08X\n",
                 FF7_ARENA_LO, FF7_VM_HI, FF7_LAYOUT_MAX);
         return -1;
     }
-    uint32_t arena = best_hi - best_lo - FF7_VM_MOVED;
-    if (arena > FF7_ARENA_HI - FF7_ARENA_LO) arena = FF7_ARENA_HI - FF7_ARENA_LO;
-    *alo = best_lo; *ahi = best_lo + arena;
-    *vlo = *ahi; *vhi = *ahi + FF7_VM_MOVED;
-    fprintf(stderr, "[ff7] [0x%08X,0x%08X) is in use (a large Java heap): game memory moved to [0x%08X,0x%08X)\n",
-            FF7_ARENA_LO, FF7_VM_HI, *alo, *vhi);
+    *alo = l.arena_lo; *ahi = l.arena_hi; *vlo = l.vm_lo; *vhi = l.vm_hi;
+    if (rc == 1)
+        fprintf(stderr, "[ff7] [0x%08X,0x%08X) is in use (a large Java heap): game memory moved to [0x%08X,0x%08X)\n",
+                FF7_ARENA_LO, FF7_VM_HI, *alo, *vhi);
     return 0;
 }
 

@@ -24,9 +24,13 @@ for opt in -O1 -O2; do
     "$O/$mode$opt"
   done
 done
-echo "== gm_pick_base (pure address picker, host)"
+echo "== gm_pick_base, gm_pick_stack_window (pure address pickers, host)"
 "$CC" -O1 -g -Wall -Werror -I"$R" "$ROOT/tests/nx/test_guest_mem_pick.c" "$R/guest_mem_pick.c" -o "$O/pick"
 "$O/pick"
+echo "== ff7_layout_pick (pure guest layout around occupied ranges, host)"
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" -I"$ROOT/src/hle" -I"$ROOT/external/pcrecomp/runtime/win32hle" -I"$R" \
+  "$ROOT/tests/nx/test_ff7_layout.c" -o "$O/layout"
+"$O/layout"
 # ff7_virtual / guest_alloc / guest_mem_init behaviours (base memory, host): idempotent init, the arena bound,
 # reserve-only VirtualAlloc.
 RW="$ROOT/external/pcrecomp/runtime/win32hle"
