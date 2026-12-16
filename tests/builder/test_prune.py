@@ -95,21 +95,76 @@ def obj_name(compileversion="c" * 16, debug=False):
     return f"{'a' * 12}-{'1' * 16}-{compileversion}-clang23.1.5-{'g' if debug else 'nog'}"
 
 
+def kit_folder(path, version=None, manifest=False):
+    """A folder as kit._unpack leaves it: VERSION (its text version, when given), MANIFEST.sha256 (manifest) and a
+    file; 5 bytes besides VERSION."""
+    if version is not None:
+        write(str(path / "VERSION"), f"{version}\n".encode())
+    if manifest:
+        write(str(path / "MANIFEST.sha256"), b"")
+    write(str(path / "sd" / "f"), b"12345")
+
+
+def obj_folder(path):
+    """A folder as the compile leaves it: objects and an unfinished x.o.tmp; 5 bytes."""
+    write(str(path / "recomp_0000.o"), b"123")
+    write(str(path / "recomp_0001.o.tmp"), b"45")
+
+
 def test_prune_names_and_keeps(tmp_path):
     work = tmp_path / "work"
     keep_kit, keep_obj = work / "kit" / "v3", work / "obj" / obj_name()
-    for d in (keep_kit, work / "kit" / "v1", work / "kit" / "v2.tmp", keep_obj, work / "obj" / obj_name("d" * 16),
-              work / "obj" / obj_name(debug=True), work / "obj" / "not-an-obj-folder", work / "kit" / "a b",
-              work / "lift" / "x", work / "link"):
+    kit_folder(keep_kit, "v3")
+    kit_folder(work / "kit" / "v1", "v1")
+    kit_folder(work / "kit" / "v2.tmp", "v2")
+    kit_folder(work / "kit" / "a b", "a b")   # not a version's name
+    for d in (keep_obj, work / "obj" / obj_name("d" * 16), work / "obj" / obj_name(debug=True),
+              work / "obj" / "not-an-obj-folder"):
+        obj_folder(d)
+    for d in (work / "lift" / "x", work / "link"):
         write(str(d / "f"), b"12345")
     logs = []
-    assert prune.prune_work(str(work), str(keep_kit), str(keep_obj), log=logs.append) == 4 * 5
+    assert prune.prune_work(str(work), str(keep_kit), str(keep_obj), log=logs.append) == 4 * 5 + 2 * len("v1\n")
     assert sorted(os.listdir(work / "kit")) == ["a b", "v3"]
     assert sorted(os.listdir(work / "obj")) == sorted([obj_name(), "not-an-obj-folder"])
     assert sorted(os.listdir(work)) == ["kit", "lift", "link", "obj"]
     assert len(logs) == 4 and all(m.startswith("removed ") for m in logs), logs
     # a work folder without kit/ or obj/ (a folder kit, a first build that failed early): nothing to do
     assert prune.prune_work(str(tmp_path / "empty"), None, None, log=logs.append) == 0 and len(logs) == 4
+
+
+def test_prune_leaves_a_players_lookalike_folders(tmp_path):
+    """--work may be a player's own folder: a folder there named as the builder names its folders, but not holding
+    what the builder puts there, stays (fix round 1). A kit folder is the builder's when its VERSION says its name; an
+    unfinished <VERSION>.tmp when its VERSION says <VERSION> or it holds MANIFEST.sha256; an object folder when it
+    holds only *.o and *.o.tmp files."""
+    work = tmp_path / "work"
+    kit_folder(work / "kit" / "v9", "v9")                         # this build's
+    kit_folder(work / "kit" / "backup")                           # no VERSION
+    kit_folder(work / "kit" / "v1-notes", "v1")                   # VERSION names another kit
+    kit_folder(work / "kit" / "old.tmp")                          # an unpack's name, neither VERSION nor manifest
+    kit_folder(work / "kit" / "v2.tmp", "v1")                     # VERSION names another kit
+    write(str(work / "kit" / "v3" / "VERSION" / "x"), b"v3")      # VERSION a folder, not the kit's file
+    kit_folder(work / "kit" / "v5.tmp", manifest=True)            # unfinished: the manifest came first
+    kit_folder(work / "kit" / "v6.tmp", "v6")                     # unfinished: VERSION came first
+    kit_folder(work / "kit" / "v7", "v7")                         # an older kit
+    write(str(work / "kit" / "v8" / "VERSION"), b"\xff\xfe")      # not text
+    obj_folder(work / "obj" / obj_name())                         # this build's
+    mine = work / "obj" / obj_name("d" * 16)
+    obj_folder(mine)
+    write(str(mine / "notes.txt"), b"mine")                       # a file the compile never writes
+    sub = work / "obj" / obj_name("e" * 16)
+    obj_folder(sub)
+    write(str(sub / "deeper" / "x.o"), b"o")                      # a folder the compile never makes
+    (work / "obj" / obj_name("f" * 16)).mkdir()                   # empty (made, then the compile failed): the builder's
+    obj_folder(work / "obj" / obj_name(debug=True))               # older objects
+    logs = []
+    prune.prune_work(str(work), str(work / "kit" / "v9"), str(work / "obj" / obj_name()), log=logs.append)
+    assert sorted(os.listdir(work / "kit")) == ["backup", "old.tmp", "v1-notes", "v2.tmp", "v3", "v8", "v9"], logs
+    assert sorted(os.listdir(work / "obj")) == sorted([obj_name(), obj_name("d" * 16), obj_name("e" * 16)]), logs
+    assert (mine / "notes.txt").is_file() and (sub / "deeper" / "x.o").is_file()
+    assert sorted(os.path.basename(m.split(" (")[0]) for m in logs) == sorted(
+        ["v5.tmp", "v6.tmp", "v7", obj_name("f" * 16), obj_name(debug=True)]), logs
 
 
 def test_prune_follows_no_link(tmp_path):
@@ -134,7 +189,7 @@ def test_prune_failure_is_logged_and_skipped(tmp_path, monkeypatch):
     """A folder that cannot be removed (Windows: a file in use) is said and left; the others still go; no error."""
     work = tmp_path / "work"
     for v in ("v1", "v2", "v3"):
-        write(str(work / "kit" / v / "f"))
+        kit_folder(work / "kit" / v, v)
     real = prune.shutil.rmtree
 
     def rmtree(path, *a, **k):
