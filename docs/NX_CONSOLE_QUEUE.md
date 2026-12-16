@@ -30,6 +30,26 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 **Release 0.1.0 was published on 2026-12-16** (`nx-v0.1.0` on dc2d06e, rc2's commit), after Q-REL-2 to Q-REL-5 passed.
 
+### Q-DBG-2: FF7_TRAIL, the crash flight recorder
+
+Status: **queued** (2026-12-16). Zak, 2026-12-16: "We have had enough unexplained crashes now to motivate me to really
+drill down to the cause." Not a release: it goes out with the next one (`docs/release/unreleased.md`).
+- **Build:** a kit built on the clean tree with FF7_TRAIL (NX_NOTES "FF7_TRAIL, the crash flight recorder"), built
+  and pushed by the builder (`--out build/q-m4b-4-r5`, then `--push-only`).
+- **Card (Claude):** env.txt adds `FF7_TRAIL=1` beside `FF7_WATCHDOG=1`; note nx.log's size.
+- **Steps (Zak):**
+  1. Play as usual: a few loads from the load menu (the window both load-time aborts were in), a field walk, a
+     battle. Watch for anything slower than before (the trail writes `logs/trail.txt` five times a second).
+  2. Quit to hbmenu from the quick menu.
+  3. Keep playing on this build with both switches on until a crash, then start the launcher once and turn FTP on.
+- **Log lines Claude reads:**
+  - ff7.log: `[trail] FF7_TRAIL on: sdmc:/ff7-recomp-nx/logs/trail.txt every 200 ms`; at step 2 `[ff7] teardown: 2
+    watcher thread(s) stopped after N ms`, the exit back to hbloader, and no `logs/trail.txt` left.
+  - The frame log (`nx: frames:`) against Q-DBG-1's: no new slow frames from the trail.
+  - After a crash: `logs/trail.crash.txt`, named in nx.log and crash.txt's header (`its trail as trail.crash.txt`). It
+    says which threads were in which scopes in the last 200 ms: the render thread inside a Vulkan call, the game thread
+    in a texture or mod file, the feeder mixing, or every probed thread idle (Mesa's threads, unprobed).
+
 ### Q-DBG-1: the watchers stop at the exit; the crashed run's ff7.log is kept
 
 Status: **passed** (run 2, 2026-12-16 22:01-22:03 UTC, kit 0.1.0-19-gfd52308; logs `logs/q-dbg-1-r2/`, nx.log after

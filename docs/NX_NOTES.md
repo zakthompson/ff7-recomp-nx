@@ -30,6 +30,28 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   `ff7.closed.log`, so it never replaces a real crash's log (Q-DBG-1: a HOME then Close replaced the 20:53 crash's copy
   before this); erpt:r not answering, to `ff7.crash.log`. Without the marker line (the launcher crashed, or the game
   before its log opened) ff7.log is an older run's: no copy, and both kept files stay.
+- **FF7_TRAIL, the crash flight recorder (2026-12-16).** A Switch 2 data abort's report has no pc and the fault never
+  reaches a handler, so which thread faulted, and in what, was lost (Q-M4b-1: two load-window aborts, a battle abort;
+  the game thread's watchdog samples looked ordinary). With `FF7_TRAIL=1` in `config/env.txt` (or `FF7_TRAIL=<ms>`,
+  at least 20; 1 means 200), every thread that passes a probe gets a slot (`src/host/ff7_trail.c`, 64 slots, static):
+  the scopes it is in with their ages, its last 8 events, its last note (a file name's last 63 bytes; it stays after
+  the scope ends) and an event count. A watcher thread
+  (`ff7_crash.c`, stopped at the teardown with the others) rewrites `logs/trail.txt` with every slot each period, and
+  removes it at the teardown. A start that finds the marker and a `trail.txt` keeps it as `trail.crash.txt` or
+  `trail.closed.txt` (the same choice as ff7.log), named in nx.log and crash.txt's header. Probes: bgfx's profiler
+  scopes (`BGFX_CONFIG_PROFILER=1`, cmake/bgfx.cmake; FFNx's bgfx callback feeds them, patches/ffnx/nx-0019): on the
+  render thread `vkQueueSubmit`, `vkAcquireNextImageKHR`, `vkWaitForFences`, `TextureVK::create`/`update`,
+  `vkAllocateMemory`, present, and the API side's on the game thread; FFNx's texture-file loads
+  (`ffnx:texture file`, `ffnx:png file`, the file as the note); the mod archive reads (`mods:iro read`, the entry)
+  and `mods:materialize`; the audren feeder (`audio:feed`, `audio:fill`, `audio:wait`); FFNx's multimedia timer
+  callbacks (none run today); the game thread is named `game`, its lifted function and import in the header line.
+  Mesa's own threads have no probe: a crash with every probed thread idle points at them. A trail is at most one
+  period old; a scope still open in it was entered before the crash and not left.
+  Reading one: `[n] <name> live|ended ... ev <count> idle <ms>; in: <outer> <ms> > <inner> <ms>; last note "..."; last:
+  <newest event first>` (`>` enter, `<` leave, `.` mark). An unnamed thread is shown as `first:<its first scope>`
+  (bgfx's render thread: `first:bgfx::renderFrame`). First Mac run (Zak's save, Continue into the field, every
+  50 ms): the game thread in `ffnx:texture file`/`ffnx:png file` with the file, the render thread in
+  `bgfx::renderFrame > bgfx/API thread wait`; both watchers stopped at the teardown in 8 ms and the file was removed.
 - **What the guest window's reservation said (2026-12-16).** guest_mem_horizon.c gives its reasons on stderr, which
   nothing reads before main on the Switch, so a "cannot reserve the guest window" start (Q-DBG-1: twice in one hbmenu
   process, after the game was closed from HOME; a new hbmenu process started fine) logged no cause. FFNx's guest
