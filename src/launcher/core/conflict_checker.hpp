@@ -47,6 +47,9 @@ void interface_order(Report &r, const ModLibrary &lib);
 // The conflicts JSON turned into a Report, then option_needs and interface_order added (the three calls the launcher
 // makes in a row, LauncherActivity.java:870-872). An empty or unreadable JSON skips only the JSON part: the other two still run.   (:257-329)
 Report report(const std::string &conflicts_json, const CatalogView &cat, const ModLibrary &lib);
+// An installed mod's own notes in a report (per_mod, by its library file, case ignored), for its catalog page
+// (LauncherActivity.java:1423-1425): none when there is no report yet (r null) or it says nothing of the mod.
+std::vector<std::string> notes_of(const Report *r, const std::string &file);
 
 // The saved profile's enabled mods loaded as the game loads them: the game files two of them both replace, and their
 // Compatibility declarations (src/mods ff7_mods_conflicts_json), under the overlay mutex. "{}" when the check gave nothing.

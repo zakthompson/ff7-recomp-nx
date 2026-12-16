@@ -558,6 +558,7 @@ void unlisten(int handle) {
 
 void changed(Change c) {
     if (!g_listeners || g_exited) return;
+    if (c == Change::Library && g_core) g_core->conflicts.reset();   // made for the mods as they were (the Mods page checks again)
     const std::vector<Listener> now = *g_listeners;   // a listener may unlisten (or listen) while it runs
     for (const Listener &l : now) {
         bool still = false;

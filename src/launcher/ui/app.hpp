@@ -10,6 +10,7 @@
 #pragma once
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,7 @@
 
 namespace brls { class View; }
 namespace ff7l { class ModLibrary; }
+namespace ff7l::ConflictChecker { struct Report; }
 
 namespace ff7l::ui {
 
@@ -34,6 +36,10 @@ struct Core {
     ModDownloader downloader;
     DownloadQueue *queue = nullptr;
     std::string kit_version;
+    // The Mods page's latest conflict report (main thread; null: none yet, or the library changed since): kept after that
+    // page is freed, so a mod's catalog page lists its notes (LauncherActivity's conflictReport, :1423-1425). Only the Mods
+    // page makes one; it tells Change::Conflicts when it does.
+    std::shared_ptr<const ConflictChecker::Report> conflicts;
     Core(const Paths &p, const std::string &kit);
 };
 Core &core();
@@ -99,8 +105,9 @@ bool save_job(bool tell, std::function<void()> fn, std::function<void()> then);
 void after_mod_readers(std::function<void()> fn);
 
 // What changed, for the pages that show it (main thread): the queue (any item), the catalog (a refresh replaced its mods:
-// every CatalogMod * taken before has gone), the library (a mod was installed, removed or trimmed; the profile changed)
-enum class Change { Queue, Catalog, Library };
+// every CatalogMod * taken before has gone), the library (a mod was installed, removed or trimmed; the profile changed:
+// core().conflicts is dropped first), the conflict report (the Mods page put a new core().conflicts, or none)
+enum class Change { Queue, Catalog, Library, Conflicts };
 int listen(std::function<void(Change)> fn);   // a handle for unlisten; the listener runs on the main thread
 void unlisten(int handle);
 void changed(Change c);

@@ -527,7 +527,7 @@ private:
     // ---- conflicts (ensureConflicts :858-886, showConflicts :888-898) -----------------------------------------------
 
     void ensure_conflicts() {
-        if (!loaded_ || lib_.enabled_count() <= 1) { report_.reset(); show_conflict_box(); return; }
+        if (!loaded_ || lib_.enabled_count() <= 1) { set_report(nullptr); show_conflict_box(); return; }
         // after this one, or after the trim's run (its Change::Library reloads the page, which checks again); a trim's dry
         // run does not hold it up (busy.hpp)
         if (checking_ || !busy().reading_may_start()) { check_again_ = true; return; }
@@ -542,10 +542,19 @@ private:
                 [this, json] {
                     checking_ = false;
                     // the Report reads the catalog: here, on the main thread (ModCatalog's contract)
-                    report_ = std::make_shared<ConflictChecker::Report>(ConflictChecker::report(*json, core().catalog.view(), lib_));
+                    set_report(std::make_shared<ConflictChecker::Report>(ConflictChecker::report(*json, core().catalog.view(), lib_)));
                     show_conflict_box();
                     if (check_again_) ensure_conflicts();   // changed meanwhile
                 });
+    }
+
+    // report_ replaced (null: none), and core().conflicts with it: a mod's catalog page lists its notes from there, also
+    // once this page is freed (mod_page.cpp; LauncherActivity's one conflictReport)
+    void set_report(std::shared_ptr<ConflictChecker::Report> r) {
+        report_ = std::move(r);
+        if (core().conflicts == report_) return;
+        core().conflicts = report_;
+        changed(Change::Conflicts);
     }
 
     void show_conflict_box() {   // :674-697

@@ -127,6 +127,12 @@ std::string plain_name(const std::string &name) {
 
 void Report::note(const std::string &file, const std::string &s) { per_mod[lower_ascii(file)].push_back(s); }
 
+std::vector<std::string> notes_of(const Report *r, const std::string &file) {
+    if (!r) return {};
+    const auto it = r->per_mod.find(lower_ascii(file));
+    return it == r->per_mod.end() ? std::vector<std::string>() : it->second;
+}
+
 std::vector<Warning> before_install(const CatalogView &cat, const ModLibrary &lib,
                                     const std::vector<const CatalogMod *> &wanted) {   // :115-149
     std::vector<Who> have;

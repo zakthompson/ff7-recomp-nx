@@ -1,8 +1,9 @@
 // mod_page.cpp: a catalog mod's page (LauncherActivity.modPage, :1508-1565; design §2.3), pushed over the TabFrame: the
 // preview (fetched and decoded on the pool, LauncherActivity.loadPreview :1567-1593, then made a texture on the main
-// thread), what the catalog says of the mod, what it needs, the conflicts an install would bring, and its one action:
-// Install, "Update to <v>", Remove, or its place in the queue (Downloads). Also the install and remove steps every page
-// uses: install_mods (installMods :1597-1617, enqueue :1630-1638) and uninstall_catalog_mod (uninstall :1656-1672).
+// thread), what the catalog says of the mod, what it needs, the conflicts an install would bring (installed: its own notes
+// from the Mods page's latest conflict report, core().conflicts), and its one action: Install, "Update to <v>", Remove,
+// or its place in the queue (Downloads). Also the install and remove steps every page uses: install_mods (installMods
+// :1597-1617, enqueue :1630-1638) and uninstall_catalog_mod (uninstall :1656-1672).
 //
 // Pointers: a catalog refresh replaces every CatalogMod (app.hpp refresh_catalogs), so the page and its dialogs keep the
 // mod's id and look it up again when a button is pressed.
@@ -68,6 +69,10 @@ public:
         listen_ = listen([this](Change ch) {
             if (ch == Change::Catalog && !busy().catalog) rebuild_later();   // the refresh is applied: new pointers
             if (ch == Change::Queue) refresh_action();
+            if (ch == Change::Conflicts) {   // the Mods page's report came (or went): an installed mod's notes
+                const CatalogMod *m = core().catalog.by_id(id_);
+                if (m && core().catalog.installed_of(*m)) rebuild_later();
+            }
             if (ch == Change::Library) {   // a mod installed, removed or trimmed: a new file to read, so one warm-up more
                 if (warm_ == PageWarm::Ended) warm_ = PageWarm::NotAsked;
                 if (warm_ == PageWarm::Running) library_changed_ = true;   // the running one may have missed it
@@ -154,7 +159,7 @@ private:
             const std::string line = "Needs: " + what + (have ? " (installed)" : rm ? " (installed with it)" : " (not in your catalogs)");
             body_->addView(have ? text_line(line, true, 16) : color_line(line, warn_color(), 16));
         }
-        if (!in) {   // :1535-1540 the conflicts an install would bring (the Mods page lists an installed mod's own)
+        if (!in) {   // :1535-1540 the conflicts an install would bring (an installed mod's own: below)
             std::vector<const CatalogMod *> batch;
             add_with_requirements(c.catalog, *m, batch, 0);
             ModLibrary lib(c.paths);
@@ -179,6 +184,13 @@ private:
                     });
                 }
             }
+        } else {
+            // L14: this mod's own notes from the Mods page's latest report (upstream's modPage today, LauncherActivity.java
+            // :1423-1425); no report yet, or none for it: nothing, and no check is started here. The Java's "↕ " lead is
+            // the "• " of the Mods page's conflict list: the Switch's shared font is not known to have U+2195 (the Mods
+            // page's "Moving:" replaced that arrow, Q-M4b-4 run 2 R2-3)
+            for (const std::string &s : ConflictChecker::notes_of(c.conflicts.get(), in->file))
+                body_->addView(color_line("\xE2\x80\xA2 " + s, note_color(), 16));
         }
         const std::string browser = link_kind_message(*m);
         if (!browser.empty()) body_->addView(color_line(browser, warn_color(), 16));   // ModDownloader.java:112's text (no browser here)

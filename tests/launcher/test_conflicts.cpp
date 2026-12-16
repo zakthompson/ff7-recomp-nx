@@ -283,3 +283,18 @@ TEST(report_runs_option_needs_without_native_json) {   // LauncherActivity.java:
         CHECK_EQ(r.problems, 1);
     }
 }
+
+TEST(notes_of_an_installed_mod) {   // its catalog page's notes (LauncherActivity.java:1423-1425)
+    CHECK(notes_of(nullptr, "alpha.iro").empty());   // no report yet: nothing
+    Report r;
+    r.note("Alpha.iro", "Overrides Beta in 2 files");
+    r.note("alpha.iro", "Does not work with Gamma");
+    r.note("beta", "2 files overridden by Alpha");
+    const std::vector<std::string> a = notes_of(&r, "ALPHA.iro");   // the installed file, case ignored
+    CHECK_EQ(a.size(), (size_t)2);
+    CHECK_EQ(a[0], "Overrides Beta in 2 files");
+    CHECK_EQ(a[1], "Does not work with Gamma");
+    CHECK_EQ(notes_of(&r, "beta").size(), (size_t)1);
+    CHECK(notes_of(&r, "gamma.iro").empty());        // a mod the report says nothing of
+    CHECK(notes_of(&r, "").empty());
+}

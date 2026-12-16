@@ -232,6 +232,7 @@ public:
         show_controls();
         fill_list();
         listen_ = listen([this](Change c) {
+            if (c == Change::Conflicts) return;   // the Mods page's report: not shown here
             if (c == Change::Queue) {
                 show_controls();
                 relabel();
