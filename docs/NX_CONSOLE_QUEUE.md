@@ -30,7 +30,7 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 ### Q-REL-5: 0.1.0-rc2, the five fixes
 
-Status: **open**. The `ff7-recomp-nx-0.1.0-rc2-windows-x64.zip` from the rc2 draft, on Zak's Windows PC, with the
+Status: **passed** (Zak, 2026-12-16: "All looks good"). `nx-v0.1.0` was then moved to rc2's commit (dc2d06e). The `ff7-recomp-nx-0.1.0-rc2-windows-x64.zip` from the rc2 draft, on Zak's Windows PC, with the
 same work folder as rc1:
 1. **Builder (B11, B13):** the guided start builds. `builder.log` has `work: removed ...` lines for rc1's unpacked kit
    and object folders. Start a second build and press Ctrl-C once while it compiles: it stops, no `clang` stays in
