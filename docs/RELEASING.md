@@ -38,6 +38,12 @@ fork) and `upstream` remotes and no `gh` default sends a non-interactive `gh` to
 4. **The public-readiness scan:** `tools/release/public_scan.py tree` finds no home path, external-volume path, LAN
    address or secret in the tracked files; `history` finds no game data or secret. The report, and the allow markers
    in use, are in `docs/release/public-scan.md`.
+5. **The macOS signing secrets are set** (`gh secret list -R zakthompson/ff7-recomp-nx`): `MACOS_CERT_P12` (the
+   maintainer's Developer ID Application certificate and key, a `.p12` in base64), `MACOS_CERT_PASSWORD` (its export
+   password), and the App Store Connect API key that notarizes, `APPLE_API_KEY_P8` (the `.p8` in base64),
+   `APPLE_API_KEY_ID` and `APPLE_API_ISSUER_ID`. `release.yml` refuses to make a macOS package without them. The
+   maintainer sets them in their own terminal, never through an agent's session. A certificate expires after five
+   years; a new one means a new `.p12` in `MACOS_CERT_P12`.
 
 ## A release candidate
 
@@ -111,6 +117,9 @@ With `<V>` the version and `<N>` the candidate's number:
    - **"LLVM's DLLs are Windows' own"** (Windows): `clang.exe` and `ld.lld.exe` import only Windows' DLLs, and no
      Visual C++ runtime (`VCRUNTIME140`, `MSVCP140`), which a clean PC may lack (the step fails if one does);
    - **"capstone's native library is bundled"** passed on each OS.
+   - **"sign the bundle and LLVM (Developer ID)"**, **"notarize the package (macOS)"** and **"Gatekeeper accepts a
+     downloaded copy (macOS)"**: the files signed, Apple's `"status": "Accepted"` with `"issues": null`, and
+     `source=Notarized Developer ID` for the builder, clang and lld in a quarantined copy;
 7. **Test the candidate:**
    - on the console, the release build's check (the launcher, Play, both quits, HOME → Close, a battle and a save, a
      mod install, 120 FPS; `docs/NX_CONSOLE_QUEUE.md` holds the current card), with nx.log read for clean exits;
@@ -147,7 +156,7 @@ With the maintainer's go, once a candidate has passed:
    ```
 
    - what it is: FINAL FANTASY VII recompiled for the Switch 2, built on your PC from your own copy of FF7 (Steam);
-   - which package to download for which PC, and that the README's install steps apply (the macOS quarantine step);
+   - which package to download for which PC, and that the README's install steps apply (on macOS the package is notarized: no Terminal step);
    - the known issues (the README's list);
    - the checksums (`SHA256SUMS.txt`);
    - that the release holds no game code or data: build your own from your copy of FF7.

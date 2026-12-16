@@ -45,17 +45,17 @@ devkitPro, Python or anything else to install.
    [Releases page](https://github.com/zakthompson/ff7-recomp-nx/releases). `SHA256SUMS.txt` beside it lists each
    file's checksum.
 2. **Unzip it** anywhere you like. On Windows, right-click it, then Extract All; don't run it from inside the zip.
-3. **macOS only:** the app is not notarised, so macOS quarantines the download. Clear the quarantine on the unzipped
-   folder once, in Terminal:
+3. **macOS only:** the builder and its compiler are signed and notarized by Apple, so the unzipped folder opens like
+   any other downloaded app. The first start can take a few seconds while macOS checks it online. If macOS still
+   refuses it (it says "Python.framework" or another file "is damaged", say), press **Cancel**, not Move to Trash:
+   the download is fine. Clear the quarantine on the unzipped folder once, in Terminal, then start the builder again:
 
    ```
    xattr -dr com.apple.quarantine <folder>
    ```
 
    where `<folder>` is the unzipped `ff7-recomp-nx-<version>-macos-arm64` folder. You can type
-   `xattr -dr com.apple.quarantine ` and then drag the folder into the Terminal window. Without this step, macOS may
-   refuse to open the app at all, or the builder may stop at the compiler with a line naming this same command.
-   Either way, run the command above, then start the builder again.
+   `xattr -dr com.apple.quarantine ` and then drag the folder into the Terminal window.
 4. **Windows only:** Windows may say "Windows protected your PC" for a downloaded app. Choose More info, then Run
    anyway.
 5. **Start the builder:**
