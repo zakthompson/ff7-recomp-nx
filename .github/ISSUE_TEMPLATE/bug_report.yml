@@ -1,0 +1,82 @@
+name: Bug report
+description: Something went wrong building, installing or playing
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please check the README's [known issues](https://github.com/zakthompson/ff7-recomp-nx#known-issues) first.
+        **Never attach game files** (the game's data, the exe, the files the builder makes). Logs, saves and screenshots are fine.
+
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it go wrong?
+      options:
+        - Running the builder on the PC
+        - Copying to the SD card or pushing over FTP
+        - In the launcher (mods, settings, save states...)
+        - In the game
+        - A crash (an error screen, or the app closed)
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. If it happened in the game, say where (field, battle, world map, a movie...) and whether it happens again when you repeat it.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: ff7-recomp-nx version
+      description: On the launcher's Home, or from `ff7nx-builder --version`.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: pc
+    attributes:
+      label: The PC that ran the builder
+      placeholder: "Windows 11 / macOS 15 / Ubuntu 24.04"
+    validations:
+      required: true
+
+  - type: input
+    id: console
+    attributes:
+      label: Console
+      description: Its system version, and whether it was docked or handheld.
+      placeholder: "Switch 2, 21.0.0, docked"
+
+  - type: textarea
+    id: settings
+    attributes:
+      label: Mods and settings
+      description: The mods in use, in the launcher's order ("none" helps too), and any settings you changed (frame rate, game speed, graphics).
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Drag the files in here. They help more than anything else.
+      value: |
+        **A problem on the console** (game, launcher or crash). From the SD card:
+        - `/ff7-recomp-nx/logs/nx.log`
+        - `/ff7-recomp-nx/logs/ff7.log` and `ff7.prev.log` (the run before; it keeps a crash's log after you start the app again)
+        - `/ff7-recomp-nx/logs/crash.txt`, if there is one
+        - `/ff7-recomp-nx/logs/launcher.log`
+        - `/ff7-recomp-nx/game/FFNx.log`
+        - `/ff7-recomp-nx/config/launcher.json` and `/ff7-recomp-nx/mods/profile.xml` (your settings and mod list)
+
+        **A problem building or copying on the PC:** `builder.log` from the builder's `out/` folder, and the output of `ff7nx-builder --self-test`.
+
+        **If it happens at one place in the game:** the save from `/ff7-recomp-nx/game/save/` that gets you there helps us reproduce it.
+
+        Please look through the logs for anything personal before attaching them.
+    validations:
+      required: true
