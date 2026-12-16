@@ -3,16 +3,17 @@
 #   --console switch2  libounce ($DEVKITPRO/libounce/cmake/Switch2.cmake: __SWITCH2__, -mcpu=cortex-a78c+crypto),
 #                      output in build/nx-<mode>; tools/nx/build_switch2.sh runs this
 #   --console switch1  libnx ($DEVKITPRO/cmake/Switch.cmake: no __SWITCH2__, -march=armv8-a+crc+crypto
-#                      -mtune=cortex-a57), -DFF7_BGFX_RENDERERS=nx-gles, output in build/nx1-<mode>;
-#                      tools/nx/build_switch1.sh runs this
-# src/nx/CMakeLists.txt derives FF7NX_CONSOLE (switch1|switch2) from the toolchain's NX_ROOT. Only --core builds for
-# switch1 so far (the bring-up and the game need the nx-gles renderer, a later task).
+#                      -mtune=cortex-a57), -DFF7_BGFX_RENDERERS=nx-gles (bgfx OpenGL ES on switch-mesa), output in
+#                      build/nx1-<mode>; tools/nx/build_switch1.sh runs this
+# src/nx/CMakeLists.txt derives FF7NX_CONSOLE (switch1|switch2) from the toolchain's NX_ROOT. --core and --bringup build
+# for switch1 so far (the game NRO on switch1 is a later task).
 # usage: bash tools/nx/build_nx.sh --console switch1|switch2 --core | --bringup | --game
 #   --core      the engine core and the lifted game as static libraries (compile only, nothing linked)
 #   --bringup   the bring-up NRO (tests/nx/bringup: nx_startup, the guest window, cores, audren, bgfx Vulkan on
-#               OunceVK, pad, display and focus checks, and M4a's HTTPS check, -DFF7NX_TLS=libnx: the Switch 1
-#               portlibs' curl over the system's ssl service, the route Q-M4a-2 chose):
-#               build/nx-bringup/ff7nx-bringup.nro, and its ELF ff7nx-bringup.elf next to it
+#               OunceVK (switch2) or OpenGL ES on switch-mesa (switch1), pad, display and focus checks, and M4a's
+#               HTTPS check, -DFF7NX_TLS=libnx: the Switch 1 portlibs' curl over the system's ssl service, the route
+#               Q-M4a-2 chose): build/nx-bringup/ff7nx-bringup.nro (switch1: build/nx1-bringup), and its ELF
+#               ff7nx-bringup.elf next to it
 #   --game      the game NRO (the lift, the engine core, FFNx, bgfx Vulkan on OunceVK, src/nx's main):
 #               build/nx-game/ff7-recomp-nx.nro, its ELF ff7-recomp-nx.elf and link map ff7-recomp-nx.map next to it;
 #               prints the ELF's .text and .bss, the NRO's size and the link time. Icon: docs/images/icon.svg
@@ -62,7 +63,7 @@ else
   TC="$DEVKITPRO/cmake/Switch.cmake"
   [ -f "$TC" ] || { echo "error: $TC not found (install devkitPro with libnx: dkp-pacman -S switch-dev; set DEVKITPRO)" >&2; exit 1; }
   NAME="nx1-$MODE"
-  RENDERERS=nx-gles   # cmake/bgfx.cmake: for now the noop renderer, until the nx-gles renderer lands
+  RENDERERS=nx-gles   # cmake/bgfx.cmake: OpenGL ES 3.1 on switch-mesa
   SYSLIB=libnx
 fi
 command -v cmake >/dev/null && command -v ninja >/dev/null || { echo "error: needs cmake and ninja" >&2; exit 1; }

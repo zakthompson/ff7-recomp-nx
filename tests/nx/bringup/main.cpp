@@ -8,8 +8,10 @@
 //                  then zeroed; the window's release (registered with atexit by nx_startup) runs before the heap
 //                  restore
 //   audio          ff7_audio_out_open(48000): a 440 Hz sine while Y is held, silence otherwise
-//   Vulkan         bgfx on OunceVK (no fallback) on ff7_platform_window, clearing to a colour that cycles each
-//                  second; A, B, X, Y set red, green, blue, white
+//   renderer       bgfx (no fallback) on ff7_platform_window, the build's renderer set (cmake/bgfx.cmake): Vulkan on
+//                  OunceVK (Switch 2, nx) or OpenGL ES on switch-mesa (Switch 1, nx-gles: its GL_VENDOR, GL_RENDERER
+//                  and GL_VERSION logged, and the window's size checked against the backbuffer's at start and after
+//                  each reset); clearing to a colour that cycles each second; A, B, X, Y set red, green, blue, white
 //   pad            the game's path, ff7_platform_pad_state (nx_pad_to_xinput + ff7_pad_finish), checked against
 //                  the raw HID buttons on every face-button press
 //   display/focus  every operation-mode change, window-size change and focus step (park/resume), logged
@@ -20,7 +22,7 @@
 //                  guest window and restores the heap
 // Every step goes to sdmc:/ff7-recomp-nx/logs/nx.log. Lines a script can judge start "[check] PASS" or
 // "[check] FAIL"; lines for a person to read start "[check] INFO". Built by tools/nx/build_switch2.sh --bringup into
-// build/nx-bringup/ff7nx-bringup.nro.
+// build/nx-bringup/ff7nx-bringup.nro, and by tools/nx/build_switch1.sh --bringup into build/nx1-bringup.
 //
 // The applet pump (M2-R25): main is the only thread that calls appletMainLoop, once per loop iteration. It does not
 // call ff7_platform_frame_window: that parks inside itself until appletGetFocusState leaves Background, and the
@@ -52,9 +54,27 @@
 #include "nx_startup.h"
 #include "tls_check.h"
 
-// bgfx's Vulkan start-up trace (patches/bgfx/0004, extended to NX by 0011): in release builds the renderer's
-// BX_TRACE lines and failed BX_WARN checks go to this in-memory buffer, not to the callback below.
+// The renderer this build's bgfx has (cmake/bgfx.cmake makes BGFX_CONFIG_RENDERER_VULKAN and, on nx-gles,
+// BGFX_CONFIG_RENDERER_OPENGLES public), its names in the log, and its start-up trace: in release builds the
+// renderer's BX_TRACE lines and failed BX_WARN checks go to an in-memory buffer, not to the callback below.
+#if BGFX_CONFIG_RENDERER_VULKAN
+// patches/bgfx/0004, extended to NX by nx-0002
 extern "C" const char *ff7_bgfx_vk_trace();
+#define BRINGUP_GFX "Vulkan"
+#define BRINGUP_GFX_LIB "OunceVK"
+constexpr bgfx::RendererType::Enum kRenderer = bgfx::RendererType::Vulkan;
+static const char *gfx_trace() { return ff7_bgfx_vk_trace(); }
+#elif BGFX_CONFIG_RENDERER_OPENGLES
+// patches/bgfx/nx-0003 (EGL and the GL renderer's traces)
+#include <GLES2/gl2.h>
+extern "C" const char *ff7_bgfx_gl_trace();
+#define BRINGUP_GFX "OpenGL ES"
+#define BRINGUP_GFX_LIB "switch-mesa"
+constexpr bgfx::RendererType::Enum kRenderer = bgfx::RendererType::OpenGLES;
+static const char *gfx_trace() { return ff7_bgfx_gl_trace(); }
+#else
+#error "the bring-up needs bgfx with Vulkan (FF7_BGFX_RENDERERS=nx) or OpenGL ES (nx-gles)"
+#endif
 
 namespace {
 
@@ -456,7 +476,7 @@ bool open_audio()
 // ---- bgfx -------------------------------------------------------------------------------------------------------
 // bgfx's fatal errors to nx.log. A fatal error that is not a debug check ends the program through nx_fatal (logged,
 // shown, heap restored) in place of bgfx's abort(), which would leave no trace. traceVargs is called only by a debug
-// bgfx (BX_CONFIG_DEBUG=1); this release build's renderer traces are in ff7_bgfx_vk_trace() (log_vk_trace).
+// bgfx (BX_CONFIG_DEBUG=1); this release build's renderer traces are in gfx_trace() (log_gfx_trace).
 struct NxBgfxCallback final : bgfx::CallbackI {
     void fatal(const char *file, uint16_t line, bgfx::Fatal::Enum code, const char *str) override
     {
@@ -488,26 +508,52 @@ struct NxBgfxCallback final : bgfx::CallbackI {
 
 NxBgfxCallback g_callback;
 
-// The whole Vulkan start-up trace to nx.log, in one write.
-void log_vk_trace(const char *why)
+// The whole start-up trace to nx.log, in writes of whole lines under nx_logf's 1 KB (one write cut the rest off).
+void log_gfx_trace(const char *why)
 {
-    const char *t = ff7_bgfx_vk_trace();
+    const char *t = gfx_trace();
     if (!t || !*t) {
-        nx_logf("bringup: bgfx Vulkan trace (%s): empty", why);
+        nx_logf("bringup: bgfx " BRINGUP_GFX " trace (%s): empty", why);
         return;
     }
-    nx_logf("bringup: bgfx Vulkan trace (%s):\n%s", why, t);
+    nx_logf("bringup: bgfx " BRINGUP_GFX " trace (%s):", why);
+    constexpr size_t kChunk = 960;
+    while (*t) {
+        size_t n = strnlen(t, kChunk);
+        if (t[n]) {   // more follows: end the chunk after its last whole line (a longer line is cut where it is)
+            size_t cut = n;
+            while (cut > 0 && t[cut - 1] != '\n') --cut;
+            if (cut) n = cut;
+        }
+        nx_logf("%.*s", (int)n, t);
+        t += n;
+    }
 }
 
-// bgfx is running a renderer other than Vulkan (no fallback is asked for, but device loss can switch to Noop):
+// bgfx is running a renderer other than the build's (no fallback is asked for, but device loss can switch to Noop):
 // the trace says why; then the program ends.
-[[noreturn]] void fatal_not_vulkan(const char *when)
+[[noreturn]] void fatal_wrong_renderer(const char *when)
 {
-    nx_logf("[check] FAIL %s: bgfx's renderer is %s, not Vulkan", when, bgfx::getRendererName(bgfx::getRendererType()));
-    log_vk_trace(when);
+    nx_logf("[check] FAIL %s: bgfx's renderer is %s, not " BRINGUP_GFX, when,
+            bgfx::getRendererName(bgfx::getRendererType()));
+    log_gfx_trace(when);
     nx_heap_log_usage();
-    nx_fatal("bgfx is not running Vulkan (OunceVK); see nx.log.");
+    nx_fatal("bgfx is not running " BRINGUP_GFX " (" BRINGUP_GFX_LIB "); see nx.log.");
 }
+
+#if BGFX_CONFIG_RENDERER_OPENGLES
+// Switch 1: the window's own size (nwindowGetDimensions) is the backbuffer's, at start and after every reset: switch-mesa
+// sizes its surface from the window, and a new size reaches the window only through bgfx's reset (patches/bgfx/nx-0003).
+void check_window_size(NWindow *nw, uint32_t width, uint32_t height, const char *when)
+{
+    u32 w = 0, h = 0;
+    const Result rc = nwindowGetDimensions(nw, &w, &h);
+    if (!check(R_SUCCEEDED(rc) && w == width && h == height,
+               "%s: the window is %ux%u (rc 0x%x), the backbuffer %ux%u", when, (unsigned)w, (unsigned)h, (unsigned)rc,
+               (unsigned)width, (unsigned)height))
+        log_gfx_trace(when);
+}
+#endif
 
 // ---- pad --------------------------------------------------------------------------------------------------------
 // The Switch's face buttons and the XInput bit each must reach the game as, by layout (FF7NX_PAD_LAYOUT in env.txt,
@@ -596,7 +642,7 @@ int main(int argc, char **argv)
     (void)argc, (void)argv;
     g_t_start = armGetSystemTick();
     nx_startup();   // registers the heap restore (atexit); an applet-mode launch ends here with its message
-    nx_logf("bringup: start (M2 Task 14: cores, guest window, audio, Vulkan, pad, display, focus; Plus exits)");
+    nx_logf("bringup: start (M2 Task 14: cores, guest window, audio, " BRINGUP_GFX ", pad, display, focus; Plus exits)");
     appletHook(&g_hook, on_applet_hook, nullptr);
     nx_logf("bringup: applet type %d, operation mode %s, performance mode %d, focus %s", (int)appletGetAppletType(),
             op_mode_name((int)appletGetOperationMode()), (int)appletGetPerformanceMode(),
@@ -614,45 +660,57 @@ int main(int argc, char **argv)
     const int nw_valid = nw ? (int)nwindowIsValid(nw) : 0;
     check(nw && nw_valid, "ff7_platform_window: window %p (valid %d), %dx%d", (void *)nw, nw_valid, pw, ph);
     if (!nw) nx_fatal("ff7_platform_window returned no window.");
+#ifdef __SWITCH2__
     {
         u16 num = 0, den = 0;
         const Result rci = nwindowGetPresentInterval(nw, &num, &den);
         nx_logf("bringup: present interval rc 0x%x %u/%u s", (unsigned)rci, (unsigned)num, (unsigned)den);
     }
+#else
+    nx_logf("bringup: present interval: not read (libnx has no nwindowGetPresentInterval; Switch 1 runs at 60 Hz)");
+#endif
     uint32_t width = (uint32_t)pw, height = (uint32_t)ph;
     if (width == 0 || height == 0) {
         width = 1920, height = 1080;
         nx_logf("bringup: the window reports no size; bgfx starts at %ux%u", (unsigned)width, (unsigned)height);
     }
 
-    // ---- bgfx Vulkan
+    // ---- bgfx: Vulkan or OpenGL ES (kRenderer)
     // Single-threaded bgfx: renderFrame before init makes the calling thread the render thread.
     const bgfx::RenderFrame::Enum rf = bgfx::renderFrame();
     nx_logf("bringup: bgfx::renderFrame() before init = %d (single-threaded)", (int)rf);
     bgfx::Init init;
-    init.type = bgfx::RendererType::Vulkan;
+    init.type = kRenderer;
     init.swapChain.nwh = nw;
     init.swapChain.width = width;
     init.swapChain.height = height;
     init.reset = kReset;
     init.callback = &g_callback;
-    init.fallback = false;   // a Vulkan failure must fail init, not quietly give the Noop renderer
-    nx_logf("bringup: bgfx::init(Vulkan, no fallback, nwh %p, %ux%u, reset 0x%x)", (void *)nw, (unsigned)width,
+    init.fallback = false;   // a renderer failure must fail init, not quietly give the Noop renderer
+    nx_logf("bringup: bgfx::init(" BRINGUP_GFX ", no fallback, nwh %p, %ux%u, reset 0x%x)", (void *)nw, (unsigned)width,
             (unsigned)height, (unsigned)kReset);
     const u64 freq = armGetSystemTickFreq();
     const u64 t_init = armGetSystemTick();
     if (!bgfx::init(init)) {
-        nx_logf("[check] FAIL bgfx::init (Vulkan) failed after %" PRIu64 " ms", ms_since(t_init));
-        log_vk_trace("bgfx::init failed");
+        nx_logf("[check] FAIL bgfx::init (" BRINGUP_GFX ") failed after %" PRIu64 " ms", ms_since(t_init));
+        log_gfx_trace("bgfx::init failed");
         nx_heap_log_usage();
-        nx_fatal("bgfx::init (Vulkan on OunceVK) failed; see nx.log.");
+        nx_fatal("bgfx::init (" BRINGUP_GFX " on " BRINGUP_GFX_LIB ") failed; see nx.log.");
     }
-    if (bgfx::getRendererType() != bgfx::RendererType::Vulkan) fatal_not_vulkan("after bgfx::init");
-    log_vk_trace("bgfx::init ok");
+    if (bgfx::getRendererType() != kRenderer) fatal_wrong_renderer("after bgfx::init");
+    log_gfx_trace("bgfx::init ok");
     const bgfx::Caps *caps = bgfx::getCaps();
     check(true, "bgfx::init in %" PRIu64 " ms: renderer %s, vendor 0x%04x device 0x%04x, %u GPU(s), maxTextureSize %u",
           ms_since(t_init), bgfx::getRendererName(bgfx::getRendererType()), (unsigned)caps->vendorId,
           (unsigned)caps->deviceId, (unsigned)caps->numGPUs, (unsigned)caps->limits.maxTextureSize);
+#if BGFX_CONFIG_RENDERER_OPENGLES
+    // single-threaded bgfx: this thread renders, with bgfx's EGL context current
+    const GLubyte *gl_vendor = glGetString(GL_VENDOR), *gl_renderer = glGetString(GL_RENDERER),
+                  *gl_version = glGetString(GL_VERSION);
+    info("GL_VENDOR '%s', GL_RENDERER '%s', GL_VERSION '%s'", gl_vendor ? (const char *)gl_vendor : "(null)",
+         gl_renderer ? (const char *)gl_renderer : "(null)", gl_version ? (const char *)gl_version : "(null)");
+    check_window_size(nw, width, height, "after bgfx::init");
+#endif
     nx_heap_log_usage();
     bgfx::setViewRect(0, 0, 0, bgfx::BackbufferRatio::Equal);
 
@@ -697,6 +755,9 @@ int main(int argc, char **argv)
     uint32_t frames = 0, frames_sec = 0, second = 0, pressed_colour = 0;
     uint64_t mix_frames_prev = g_mix_frames.load(), mix_calls_prev = g_mix_calls.load(), tone_prev = g_tone_frames.load();
     bool audio_judged = false, frames_judged = false, tone_on = false;
+#if BGFX_CONFIG_RENDERER_OPENGLES
+    bool window_reset = false;
+#endif
     uint16_t last_xi = 0;
     u64 last_hid = padGetButtons(&raw) & 0xFFFF;
     uint8_t last_lt = 0, last_rt = 0;
@@ -771,6 +832,9 @@ int main(int argc, char **argv)
             sc.width = width;
             sc.height = height;
             bgfx::reset(kReset, &sc);
+#if BGFX_CONFIG_RENDERER_OPENGLES
+            window_reset = true;   // checked after the next frame, which applies the reset (single-threaded bgfx)
+#endif
         }
 
         // the pad: raw HID first, then the game's path (a press landing between the two reads then shows in the
@@ -838,6 +902,12 @@ int main(int argc, char **argv)
         bgfx::touch(0);
         bgfx::frame();
         ++frames, ++frames_sec;
+#if BGFX_CONFIG_RENDERER_OPENGLES
+        if (window_reset) {
+            window_reset = false;
+            check_window_size(nw, width, height, "after bgfx::reset");
+        }
+#endif
 
         const u64 after = armGetSystemTick();
         if (after - t_sec >= freq) {
@@ -848,7 +918,7 @@ int main(int argc, char **argv)
                     (unsigned)second, bgfx::getRendererName(bgfx::getRendererType()), (unsigned)frames_sec,
                     (unsigned)bs->width, (unsigned)bs->height, (unsigned)colour, (int64_t)bs->gpuMemoryUsed,
                     (int64_t)bs->gpuMemoryMax, mc - mix_calls_prev, mf - mix_frames_prev, tf - tone_prev);
-            if (bgfx::getRendererType() != bgfx::RendererType::Vulkan) fatal_not_vulkan("during the loop");
+            if (bgfx::getRendererType() != kRenderer) fatal_wrong_renderer("during the loop");
             if (!frames_judged && second >= 2) {
                 frames_judged = true;
                 check(frames_sec >= 30, "frames presented: %u in second %u (at least 30 expected)",

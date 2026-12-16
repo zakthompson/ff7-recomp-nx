@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Builds and runs tests/nx/test_nx_pure.c on the host: src/nx/nx_pure.c, nx_pad_map.c, nx_display.c, nx_files.c, nx_exit_handoff.c, nx_thread_reg.c and nx_frames.c, nx_rumble.c (heap split, launch check and refusal, boot-failure messages, env.txt
-# loader, pad/keyboard mapping, display/focus steps, the game files check, the exit hand-off, the thread registry, the exit decision, the HD rumble mapping, the way back to the loader, the process modes with their next load and the TLS spike's verdict (M4a); no Horizon includes), and src/host/ff7_pad_capture.h (the quick
+# Builds and runs tests/nx/test_nx_pure.c on the host: src/nx/nx_pure.c, nx_pad_map.c, nx_display.c, nx_display_target.c, nx_files.c, nx_exit_handoff.c, nx_thread_reg.c and nx_frames.c, nx_rumble.c (heap split, launch check and refusal, boot-failure messages, env.txt
+# loader, pad/keyboard mapping, display/focus steps, the window size per console, the game files check, the exit hand-off, the thread registry, the exit decision, the HD rumble mapping, the way back to the loader, the process modes with their next load and the TLS spike's verdict (M4a); no Horizon includes), and src/host/ff7_pad_capture.h (the quick
 # menu's open combo and its hold on the pad: header only). Output goes to build/test_nx_pure.
 # usage: bash tools/test_nx_pure.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 O="$ROOT/build/test_nx_pure"; mkdir -p "$O"
 CC="${CC:-clang}"
-"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_pure.c" "$ROOT/src/nx/nx_pad_map.c" "$ROOT/src/nx/nx_display.c" "$ROOT/src/nx/nx_files.c" "$ROOT/src/nx/nx_exit_handoff.c" "$ROOT/src/nx/nx_thread_reg.c" "$ROOT/src/nx/nx_frames.c" "$ROOT/src/nx/nx_rumble.c" "$ROOT/tests/nx/test_nx_pure.c" -o "$O/test_nx_pure"
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_pure.c" "$ROOT/src/nx/nx_pad_map.c" "$ROOT/src/nx/nx_display.c" "$ROOT/src/nx/nx_display_target.c" "$ROOT/src/nx/nx_files.c" "$ROOT/src/nx/nx_exit_handoff.c" "$ROOT/src/nx/nx_thread_reg.c" "$ROOT/src/nx/nx_frames.c" "$ROOT/src/nx/nx_rumble.c" "$ROOT/tests/nx/test_nx_pure.c" -o "$O/test_nx_pure"
 "$O/test_nx_pure"
 # src/host/ff7_rename.h (rename that replaces: Horizon's does not overwrite): with a failing-over-target hook and the real rename
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_rename.c" -o "$O/test_rename"

@@ -8,12 +8,13 @@ cmake_minimum_required(VERSION 3.20)
 project(FF7NX C CXX ASM)
 get_filename_component(FF7_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 # FF7NX_CONSOLE (switch1|switch2): the console this configure builds for, from the toolchain's platform root (libounce's
-# Switch2.cmake sets NX_ROOT to $DEVKITPRO/libounce, devkitPro's Switch.cmake to $DEVKITPRO/libnx). Set before
+# Switch2.cmake sets NX_ROOT to $DEVKITPRO/libounce, devkitPro's Switch.cmake to $DEVKITPRO/libnx; the match is anchored
+# to the path's last part, so a path that merely contains "libounce" elsewhere cannot flip the console). Set before
 # ff7core.cmake (and cmake/bgfx.cmake) read it; every console difference in CMake keys on it, in C on __SWITCH2__.
 if(NOT NINTENDO_SWITCH OR NOT NX_ROOT)
   message(FATAL_ERROR "src/nx needs a Switch toolchain file: $DEVKITPRO/libounce/cmake/Switch2.cmake or $DEVKITPRO/cmake/Switch.cmake")
 endif()
-if(NX_ROOT MATCHES "libounce")
+if(NX_ROOT MATCHES "/libounce/?$")
   set(FF7NX_CONSOLE switch2)
 else()
   set(FF7NX_CONSOLE switch1)
@@ -56,8 +57,9 @@ include("${FF7_ROOT}/cmake/ff7core.cmake")
 set(FF7NX_HOST_HEAP_MB 0 CACHE STRING "host heap share in MB (0: the console's default, nx_heap_limits_for)")
 
 # nx_platform: self-contained static library every NRO links: logging, launch check, erpt readback, heap helpers and
-# nx_startup(). The pure parts (nx_pure.c) include no libounce headers; tools/test_nx_pure.sh builds them on the Mac.
-add_library(nx_platform STATIC nx_pure.c nx_files.c nx_exit_handoff.c nx_thread_reg.c nx_log.c nx_launch.c nx_erpt.c nx_heap.c nx_startup.c)
+# nx_startup(). The pure parts (nx_pure.c, nx_display_target.c) include no libounce headers; tools/test_nx_pure.sh builds
+# them on the Mac.
+add_library(nx_platform STATIC nx_pure.c nx_display_target.c nx_files.c nx_exit_handoff.c nx_thread_reg.c nx_log.c nx_launch.c nx_erpt.c nx_heap.c nx_startup.c)
 target_include_directories(nx_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(nx_platform PRIVATE -O1 -g -Wall -Werror)
 
@@ -152,9 +154,11 @@ if(FF7NX_GAME OR FF7NX_BRINGUP)
   endif()
 endif()
 
-# ff7nx-bringup (tools/nx/build_switch2.sh --bringup): tests/nx/bringup/main.cpp, the console bring-up: nx_startup,
-# the guest window (1 GB committed and checked), the core mask, audren, bgfx Vulkan on OunceVK (FF7_BGFX_RENDERERS=nx,
-# cmake/bgfx.cmake) on ff7_platform_window, the game's pad path, display and focus. Its own main, so no nx_game_main.
+# ff7nx-bringup (tools/nx/build_switch2.sh or build_switch1.sh --bringup): tests/nx/bringup/main.cpp, the console
+# bring-up: nx_startup, the guest window (1 GB committed and checked), the core mask, audren, bgfx on
+# ff7_platform_window (the console's renderer set, cmake/bgfx.cmake: Vulkan on OunceVK with FF7_BGFX_RENDERERS=nx on
+# Switch 2, OpenGL ES on switch-mesa with nx-gles on Switch 1), the game's pad path, display and focus. Its own main,
+# so no nx_game_main.
 # It does not link ff7_core (the lift is ~146 MB of .text): nx_bringup_rt compiles only the runtime files the
 # platform layer needs, so nx_game_platform resolves against them with no cycle.
 #
@@ -172,8 +176,8 @@ if(FF7NX_BRINGUP)
   if(NOT TARGET bgfx)
     include("${FF7_ROOT}/cmake/bgfx.cmake")
   endif()
-  if(NOT FF7_BGFX_RENDERERS STREQUAL "nx")
-    message(FATAL_ERROR "FF7NX_BRINGUP needs FF7_BGFX_RENDERERS=nx, not '${FF7_BGFX_RENDERERS}'")
+  if(NOT FF7_BGFX_RENDERERS MATCHES "^nx(-gles)?$")
+    message(FATAL_ERROR "FF7NX_BRINGUP needs FF7_BGFX_RENDERERS=nx or nx-gles, not '${FF7_BGFX_RENDERERS}'")
   endif()
   # The runtime files nx_game_platform calls into (the same sources ff7_core compiles): guest memory (pcrecomp's
   # guest_mem + the Horizon window layer), the audren output and its mixer, and the pad's common steps.
@@ -189,6 +193,14 @@ if(FF7NX_BRINGUP)
   target_compile_options(ff7nx-bringup PRIVATE -O1 -g -Wall -Werror)
   # order matters for static archives: nx_game_platform before what it calls (nx_bringup_rt, nx_platform)
   target_link_libraries(ff7nx-bringup PRIVATE nx_game_platform nx_bringup_rt nx_platform bgfx m)
+  if(FF7_BGFX_RENDERERS STREQUAL "nx-gles")
+    # one glGetString (GL_VENDOR, GL_RENDERER, GL_VERSION) after bgfx::init: switch-mesa's GLES headers for main.cpp
+    # alone (the Switch 1 portlibs also hold zlib and mbedTLS headers), its libGLESv2 (bgfx links EGL, glapi,
+    # drm_nouveau and libnx: cmake/bgfx.cmake)
+    set_source_files_properties("${FF7_ROOT}/tests/nx/bringup/main.cpp" PROPERTIES
+                                INCLUDE_DIRECTORIES "${DEVKITPRO}/portlibs/switch/include")
+    target_link_libraries(ff7nx-bringup PRIVATE "${DEVKITPRO}/portlibs/switch/lib/libGLESv2.a")
+  endif()
   set_target_properties(ff7nx-bringup PROPERTIES SUFFIX ".elf")
   if(FF7NX_TLS STREQUAL "libnx")
     set(_tls_c "${FF7_ROOT}/tests/nx/bringup/tls_check.c")

@@ -1,10 +1,12 @@
-/* nx_platform.c - the Switch 2's ff7_platform_* (src/host/ff7_boot.h): the window, display size, focus park, pad,
- * keyboard and rumble. Pure steps are in nx_pad_map.c and nx_display.c (tested on the Mac); this file is the
- * libounce side. In nx_game_platform: the game NRO gets ff7_pad_finish from ff7_core, the bring-up NRO from its
- * nx_bringup_rt (src/nx/CMakeLists.txt). */
+/* nx_platform.c - the Switch's ff7_platform_* (src/host/ff7_boot.h): the window, display size, focus park, pad,
+ * keyboard and rumble, for Switch 2 (libounce) and Switch 1 (libnx; the differences behind __SWITCH2__). Pure steps
+ * are in nx_pad_map.c, nx_display.c and nx_display_target.c (tested on the Mac); this file is the console side. In
+ * nx_game_platform: the game NRO gets ff7_pad_finish from ff7_core, the bring-up NRO from its nx_bringup_rt
+ * (src/nx/CMakeLists.txt). */
 #include "ff7_boot.h"
 #include "ff7_pad_common.h"
 #include "nx_display.h"
+#include "nx_display_target.h"
 #include "nx_exit.h"
 
 int nx_exit_thread_count(void) __attribute__((weak));   /* the game NRO's nx_exit.c; see ff7_platform_stats */
@@ -47,6 +49,8 @@ static int g_fr_max = 60;         /* the ceiling nwindowSetFrameRates last accep
 static int g_fr_tried = 60;       /* the ceiling it was last asked for, accepted or not: a failure is not retried every frame */
 #ifndef __SWITCH2__
 static int g_120_logged_s1;       /* Switch 1 (libnx: no nwindowSetFrameRates): the skipped 120 request, logged once */
+static int g_win_mode = -1;       /* Switch 1: the operation mode the window's size was last asked for */
+static nx_dims g_win;             /* Switch 1: that size (nx_display_target), the one ff7_platform_window reports */
 #endif
 
 /* FFNx's ff7_fps_limiter once its config is read, else -1 (src/ffnx_port/ffnx_boot.cpp); absent in the bring-up NRO. */
@@ -110,6 +114,28 @@ void nx_display_withdraw_120hz(void)
     g_fr_max = 60;
 }
 
+#ifndef __SWITCH2__
+/* Switch 1: libnx's default window is 1280x720, so the operation mode's size (nx_display_target: docked 1920x1080,
+ * handheld 1280x720) is asked for at start and again when the mode changes. The change arrives as
+ * AppletMessage_OperationModeChanged, which the main thread's appletMainLoop handles by refreshing what
+ * appletGetOperationMode returns; this step, on the thread that calls ff7_platform_window, acts on it. Before the
+ * renderer's surface exists nwindowSetDimensions takes the size at once; while switch-mesa's surface holds the window's
+ * buffers it refuses, and the renderer's reset (the size reported below has changed) makes a new surface and sets the
+ * window's size between the two (patches/bgfx/nx-0003). */
+static void window_size_step(void)
+{
+    const int mode = (int)appletGetOperationMode();
+    if (mode == g_win_mode) return;
+    g_win_mode = mode;
+    const int docked = mode == AppletOperationMode_Console;
+    g_win = nx_display_target(0, docked);
+    const Result rc = nwindowSetDimensions(g_nw, g_win.w, g_win.h);
+    nx_logf("nx: window %ux%u (%s): nwindowSetDimensions rc 0x%x%s", (unsigned)g_win.w, (unsigned)g_win.h,
+            docked ? "docked" : "handheld", (unsigned)rc,
+            R_FAILED(rc) ? " (the renderer's surface holds the window: its reset sets the size)" : "");
+}
+#endif
+
 static void platform_init(void)
 {
     if (g_inited) return;
@@ -135,8 +161,8 @@ static void platform_init(void)
     rc = nwindowSetFrameRates(g_nw, 60, 60, true);
     nx_logf("nx: nwindowSetFrameRates(60,60,vrr) rc 0x%x", (unsigned)rc);
 #else
-    /* libnx has neither call: the default window's size, at 60 Hz */
-    nx_logf("nx: Switch 1: libnx's default window (no nwindowSetModeDimensions or nwindowSetFrameRates)");
+    /* libnx has neither call: the window's size per operation mode (window_size_step), at 60 Hz */
+    window_size_step();
 #endif
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeAny(&g_pad);
@@ -153,8 +179,14 @@ void *ff7_platform_window(int *width, int *height)
 {
     platform_init();
     u32 w = 0, h = 0;
+#ifdef __SWITCH2__
     const Result rc = nwindowGetDimensions(g_nw, &w, &h);
     if (R_FAILED(rc)) nx_logf("nx: nwindowGetDimensions failed, rc 0x%x", (unsigned)rc);
+#else
+    /* the size asked for the operation mode, which the window has once the renderer's reset has run */
+    window_size_step();
+    w = g_win.w, h = g_win.h;
+#endif
     if (nx_display_poll(&g_disp, w, h)) nx_logf("nx: display %ux%u", (unsigned)w, (unsigned)h);
     /* FFNx's renderer compares this size with its own after each frame and calls Renderer::reset() (bgfx::reset)
      * itself on a change (renderer.cpp, "FF7Recomp (#66)"), so returning the new size is the whole reset. */

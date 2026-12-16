@@ -3,6 +3,7 @@
 #include "nx_pure.h"
 #include "nx_pad_map.h"
 #include "nx_display.h"
+#include "nx_display_target.h"
 #include "nx_frames.h"
 #include "nx_files.h"
 #include "nx_exit_handoff.h"
@@ -298,6 +299,21 @@ static int test_nx_display_change(void)
     CHECK(nx_display_poll(&d, 1920, 1080) == 1 && d.changed == 1 && d.w == 1920 && d.h == 1080);
     CHECK(nx_display_poll(&d, 1920, 1080) == 0 && d.changed == 0);
     CHECK(nx_display_poll(&d, 3840, 2160) == 1 && d.w == 3840 && d.h == 2160);
+    return 0;
+}
+
+/* the window size each console asks for (nx_display_target.c): Switch 1 docked 1080p, handheld 720p; Switch 2 leaves it to
+ * the console (libounce's nwindowSetModeDimensions(0..) picks), so {0,0} */
+static int test_display_target(void)
+{
+    nx_dims d = nx_display_target(0, 1);
+    CHECK(d.w == 1920 && d.h == 1080);
+    d = nx_display_target(0, 0);
+    CHECK(d.w == 1280 && d.h == 720);
+    d = nx_display_target(1, 1);
+    CHECK(d.w == 0 && d.h == 0);
+    d = nx_display_target(1, 0);
+    CHECK(d.w == 0 && d.h == 0);
     return 0;
 }
 
@@ -1529,6 +1545,7 @@ int main(void)
     fails += test_nx_pad_triggers_sticks();
     fails += test_nx_keyboard_map();
     fails += test_nx_display_change();
+    fails += test_display_target();
     fails += test_nx_focus_park();
     fails += test_nx_required_files();
     fails += test_nx_exit_handoff();

@@ -30,6 +30,62 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 **Release 0.1.0 was published on 2026-12-16** (`nx-v0.1.0` on dc2d06e, rc2's commit), after Q-REL-2 to Q-REL-5 passed.
 
+### Q-S1-2: the Switch 1 bring-up (OpenGL ES on switch-mesa, the heap-backed guest window, dock changes)
+
+Status: **open** (queued 2026-12-16, S1a Task 4). It needs Q-S1-1's findings only (done), so it runs on its own.
+- **Build:** `bash tools/nx/build_switch1.sh --bringup` on the `switch1` branch at the commit that queued this entry:
+  `build/nx1-bringup/ff7nx-bringup.nro` (libnx 4.12, A57 code, bgfx OpenGL ES 3.1 on switch-mesa's EGL, linked
+  statically; the ELF's `ldadd`/`cas`/`swp`/`ldapr` scan is in the task's report).
+- **Card (Claude, before Zak; Switch 1 FTP `<console-ip>:5000` up):** upload the NRO as
+  `sdmc:/switch/ff7-recomp-nx/ff7nx-bringup.nro`; note the sizes of `/ff7-recomp-nx/logs/nx.log` and
+  `/ff7-recomp-nx/logs/ff7.log` (or move them aside), so only this run's lines are read; no `FF7_GUEST_BACKEND` in
+  `config/env.txt` (the title's SystemResourceSize 0 picks the heap backend by itself).
+- **Zak's steps (one launch):**
+  1. Hold R on the donor title (the title takeover), start "ff7-recomp-nx bring-up", and leave it 10 s. The screen
+     cycles through colours.
+  2. Undock, then dock again: the picture fills the screen each time (no black border, no stretched corner).
+  3. Press HOME, wait 5 s, and come back.
+  4. Press A, B, X and Y (red, green, blue, white), hold Y for the tone, then press Plus. The console returns to hbmenu.
+- **What Claude reads:**
+  - nx.log: every `[check]` line, the summary, and the guest window's release `[check] ... guest window released`;
+  - the guest window (Task 4b): `bringup: guest_mem_init(0x80000000, 0) ... backend heap ... window 1728 MB granted`,
+    `[check] PASS heap backend: window 1728 MB granted` and `... window base ... is 2 MB aligned`, the
+    `bringup: host hole guest [...]` lines and the `mem step ... skipped: it holds a host hole` lines, the commit
+    `[check]` lines (the commit target, `MB committed of the`, freshly committed memory reads zero, the two pattern
+    verifies, `guest_mem_committed`, `svcQueryMemory sees`) and the release `[check]`; in ff7.log the
+    `[guest_mem/nx] backend heap (SystemResourceSizeTotal 0 MB)` line, `heap backend: reserved [...]`, its
+    `heap backend: host hole guest` lines, the heap-size lines (`heap backend: the kernel heap is N MB ... before the
+    first commit`, `heap backend release: ... unmapped`, `the heap is back to N MB`) and nx.log's heap restore;
+  - the renderer: `bgfx::init(OpenGL ES, no fallback, ...)`, the `[check] PASS bgfx::init` line,
+    `[check] INFO GL_VENDOR '...', GL_RENDERER '...', GL_VERSION '...'`, and the `bgfx OpenGL ES trace` (EGL's config
+    and extensions; on a failure, the reason);
+  - the display: `nx: window 1280x720 (handheld)` or `nx: window 1920x1080 (docked)` at start and after each dock
+    change (with `nwindowSetDimensions rc`), `nx: display WxH`, `display size change #N`, `bgfx::reset ... -> WxH`
+    and `[check] PASS after bgfx::reset: the window is WxH ..., the backbuffer WxH` for each change;
+  - the audren tone check (`the audren feeder pulls about 48000 frames a second`) and the `tone on`/`tone off` lines;
+  - focus: `focus park #1` and `focus resume #1` (the HOME visit), and any loop-gap lines;
+  - the pad `[check]` lines for A, B, X, Y and the HTTPS (`tls`) `[check]` lines.
+
+### Q-S1-G1: the heap backend on Switch 2 (release gate before the switch1 branch is rebased onto nx)
+
+Status: **open** (queued 2026-12-16, S1a ruling R17). **A gate:** it must pass before the `switch1` branch is rebased
+onto `nx`. Task 4b changed what Switch 2 does with a title that has no system resource memory: it takes the heap
+backend in place of the hold-R refusal, and the heap backend has never run on Switch 2. If it fails, the fix is to
+keep the refusal under `__SWITCH2__`.
+- **Build:** `bash tools/nx/build_switch2.sh --bringup` on the `switch1` branch: `build/nx-bringup/ff7nx-bringup.nro`.
+- **Card (Claude, before Zak; FTP `$FF7NX_CONSOLE` up):** upload it as `sdmc:/switch/ff7-recomp-nx/ff7nx-bringup.nro`;
+  note the sizes of `logs/nx.log` and `logs/ff7.log`. Either take over a title whose SystemResourceSize is 0 (none
+  known on Switch 2 yet), or add `FF7_GUEST_BACKEND=heap` to `config/env.txt` for the run on the usual donor title
+  (and take it out afterwards).
+- **Zak's steps:** hold R on the donor title, start "ff7-recomp-nx bring-up", leave it 10 s, press Plus. The console
+  returns to hbmenu, and HOME works from there (close hbmenu's title from HOME: no error).
+- **What Claude reads:** ff7.log's `[guest_mem/nx] backend heap (SystemResourceSizeTotal N MB[, forced])`,
+  `heap backend: reserved [...]` and its host hole lines, `heap backend: the kernel heap is N MB ... before the first
+  commit`, and the release's `heap backend release: ... unmapped` and `the heap is back to N MB`; nx.log's
+  `[check] PASS heap backend: window 1728 MB granted`, the commit `[check]` lines (fresh pages read zero, both
+  pattern verifies, `svcQueryMemory sees`), `[check] PASS guest window released ... 0 MB still mapped`, the heap
+  restore, `bringup done`, and `exit (logs closed, marker removed)`; no new `logs/crash.txt`.
+
 ### Q-S1-1: the memory probe on Switch 1
 
 Status: **done** (Zak, 2026-12-16: six titles, two of them NRO forwarders; every one has SystemResourceSize 0; findings

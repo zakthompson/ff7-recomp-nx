@@ -1,0 +1,16 @@
+diff --git a/src/os.cpp b/src/os.cpp
+index 028eeb5..3a86003 100644
+--- a/src/os.cpp
++++ b/src/os.cpp
+@@ -29,9 +29,9 @@
+ #	endif // BX_PLATFORM_*
+ 
+ #	include <time.h> // nanosleep
+-#	if !BX_PLATFORM_PS4 && !BX_PLATFORM_PS5
++#	if !BX_PLATFORM_PS4 && !BX_PLATFORM_PS5 && !BX_PLATFORM_NX
+ #		include <dlfcn.h> // dlopen, dlclose, dlsym
+-#	endif // !BX_PLATFORM_PS4 && !BX_PLATFORM_PS5
++#	endif // !BX_PLATFORM_PS4 && !BX_PLATFORM_PS5 && !BX_PLATFORM_NX (FF7Recomp: libnx has no dlfcn.h; NX's dl* return NULL)
+ 
+ #	if BX_PLATFORM_ANDROID
+ #		include <malloc.h> // mallinfo
