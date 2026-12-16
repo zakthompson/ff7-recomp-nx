@@ -218,6 +218,11 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
   take a while to finish the block being unpacked.
 - **Online achievements:** RetroAchievements online and Steam achievements are not supported yet.
 
+## Roadmap
+
+1. Switch 1 support
+2. A setup GUI
+
 ## Reporting a problem
 
 Please [open an issue](https://github.com/zakthompson/ff7-recomp-nx/issues/new?template=bug_report.yml): the form asks
