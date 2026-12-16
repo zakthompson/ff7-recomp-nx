@@ -13,7 +13,11 @@ takeover), plus the memory and frame-time numbers for the 60 FPS checkpoint (des
   `nx-gles`). It uses the ESSL 310 shaders that `tools/compile_shaders.sh` already builds (`*.gles.*`).
 - **Memory:** the heap split becomes per-console limits. Switch 1 keeps a guest *budget* in place of a physical
   reservation for the whole 2 GB window.
-- **Order:** the memory probe and the bring-up NRO run first on the console. Then comes the game NRO (with M4a's
+- **The guest window's backing:** every Switch 1 title Zak tried has SystemResourceSize 0 (Q-S1-1), so
+  `svcMapPhysicalMemory` is refused. When a title has none, the window is backed by the heap instead: the heap grows
+  in pieces and each piece is `svcMapMemory`'d into a window in the 2 GB stack region, committed on demand (Zak,
+  2026-12-16; Tasks 4a and 4b).
+- **Order:** 1, 2, 3, 4a, 4b, 4, 5, 6, 7. The memory probe and the bring-up NRO run first on the console. Then comes the game NRO (with M4a's
   stub launcher; borealis is S1b), then the frame-time run.
 
 **Tech Stack:**
@@ -71,8 +75,9 @@ takeover), plus the memory and frame-time numbers for the 60 FPS checkpoint (des
 
 1. **Shared-code guards flipped:** a `#ifdef __SWITCH2__` written the wrong way silently changes the Switch 2. The
    Switch 2 game must still link (every task), and the Switch 2 limits are pinned by a test (Task 3).
-2. **A Switch 1 donor title with SystemResourceSize 0, or an applet-mode launch:** the existing refusal message
-   shows, with no crash and no hang. Pinned by Task 3's `nx_launch_problem` cases on the Switch 1 limits.
+2. **A donor title with SystemResourceSize 0:** the heap-backed window takes over, logged, with no refusal; an
+   applet-mode launch still gets the refusal message, with no crash and no hang. Pinned by Task 4b's
+   `nx_launch_problem` cases and the Q-S1-2 guest window check.
 3. **Docking and undocking on Switch 1:** the picture follows 1280x720 ↔ 1920x1080 through `bgfx::reset`, with no
    stretched or black frame left. Pinned by Task 4's `nx_display_target` test and the Q-S1-2 dock check.
 4. **Guest memory past the Switch 1 budget:** the commit failure is logged with the budget and the game ends with
@@ -228,6 +233,119 @@ nx_heap_plan nx_heap_split(uint64_t override_bytes, uint64_t want_host_bytes, ui
 - [ ] **Step 6: Commit** the touched files (plus the pcrecomp patch if made) with "nx: per-console heap limits;
   Switch 1 keeps a guest budget, not the whole window (provisional until Q-S1-1)".
 
+### Task 4a: The heap-backed window's placement and the guest layout around it (pure, Mac-tested)
+
+**Files:**
+- Modify (patch `patches/pcrecomp/nx-0008-stack-window-pick.patch`): `external/pcrecomp/runtime/recomp32/guest_mem_pick.h`,
+  `guest_mem_pick.c`
+- Test: `tests/nx/test_guest_mem_pick.c` (built by `tools/test_guest_mem.sh`)
+- Modify: `src/host/ff7_boot.c` (the layout picker takes the window's host-owned ranges in base memory)
+- Test: the layout picker's test (add `tests/host/test_ff7_layout.c` and wire it into `tools/test_guest_mem.sh`, or
+  the nearest existing Mac test of `ff7_boot.c`, if there is one)
+
+**Why:** in the stack region the window cannot hold its 2 GB guard, and the main thread's 1 MB stack sits at a random
+place in the region (Q-S1-1: 0x2767813000 in [0x273be00000, 0x27bbe00000)). The guest needs `[0, 0x6B010000)`:
+- the exe at `[0x00400000, 0x00B6F000)`;
+- the arena at `[0x33000000, 0x5B000000)` and VirtualAlloc at `[0x5B000000, 0x6B000000)` (`src/hle/ff7_hle.h`);
+- FFNx's static block at `0x6B000000` (64 KB, `src/ffnx_port/ffnx_guest_static.cpp`).
+
+So the window is `0x6C000000` bytes (1728 MB, 2 MB aligned), which leaves 320 MB of the region for thread stacks.
+A used block that cannot be kept out of the window becomes a *host hole*: a guest range the game must never use.
+
+**Interfaces:**
+- Produces (pcrecomp, pure):
+
+```c
+typedef struct { uint32_t lo, hi; } gm_hole;   /* guest offsets [lo,hi) a used host block takes inside the window */
+/* A 2 MB-aligned base in [lo,hi) (the stack region) for a size-byte window. map/n is the region's block walk
+ * (gm_region, as gm_pick_base). In order of preference:
+ *   1. every used block lies outside [base, base+size);
+ *   2. the used blocks inside fall within guest [pref_lo, pref_hi) (the unused gap: 0x01000000..0x33000000);
+ *   3. the used blocks inside fall at guest offsets >= min_hole and clear of every avoid range (the exe below
+ *      0x01000000; FFNx's static block [0x6B000000,0x6B010000)).
+ * Returns 0 when no base qualifies. Writes up to max_holes holes (guest offsets, page-rounded) and their count. */
+uint64_t gm_pick_stack_window(const gm_region *map, size_t n, uint64_t lo, uint64_t hi, uint64_t size,
+                              uint32_t pref_lo, uint32_t pref_hi, uint32_t min_hole,
+                              const gm_hole *avoid, size_t n_avoid,
+                              gm_hole *holes, size_t max_holes, size_t *n_holes);
+```
+
+- Produces (ours): `ff7_pick_layout` keeps the usual layout unless a hole touches `[FF7_ARENA_LO, FF7_VM_HI)`; then
+  arena and VirtualAlloc move into the largest gap that is clear of every hole, by the Android rule that already
+  exists (the occupied list is the holes, not `/proc/self/maps`). It logs the move. The usual layout is kept whenever
+  it can be, so save states keep their addresses.
+
+- [ ] **Step 1: Write the failing tests.** Use a 2048 MB region with one used 1 MB block at offset S, and window
+  `0x6C000000`.
+  - `S = 100 MB`: the block lies below the base (preference 1), and there are no holes.
+  - `S = 1900 MB`: base = region start, and there are no holes.
+  - `S = 700 MB`: the hole is inside guest `[0x01000000, 0x33000000)`.
+  - `S = 1500 MB`: the hole is at guest offset ≥ `0x33000000` and clear of `[0x6B000000, 0x6B010000)`.
+  - A region of 1500 MB returns 0.
+  - Two used blocks: both are handled, or the function returns 0.
+  - The layout picker, given a hole inside the arena: arena and VirtualAlloc lie in one gap clear of the hole,
+    and the arena is at least `FF7_ARENA_NEED`. With no hole, or a hole in the gap: the usual layout.
+- [ ] **Step 2: Run them.** `bash tools/test_guest_mem.sh` (and the layout test). Expected: FAIL (no function).
+- [ ] **Step 3: Implement both** (the pcrecomp half in `external/pcrecomp`, committed there and exported as
+  `nx-0008`). Expected: PASS. The existing `gm_pick_base` tests still pass.
+- [ ] **Step 4: Check.** `bash tools/nx_check.sh --fast`. Expected: pass.
+- [ ] **Step 5: Commit** with "nx: placement of a heap-backed guest window in the stack region, and the guest layout
+  around host holes (pure)".
+
+### Task 4b: The heap-backed guest window on Horizon
+
+**Files:**
+- Modify (patch `patches/pcrecomp/nx-0009-heap-backed-window.patch`):
+  - `external/pcrecomp/runtime/recomp32/guest_mem_horizon.c` (the second backend);
+  - `guest_mem.c` and `guest_mem.h` (the granted window size, the guard dropped when the backend has none, and the
+    holes).
+- Modify: the `GUEST_WINDOW_SIZE` bound users in `src/` (`ff7_savestate.c`, `ff7_crash.c`, `ff7_virtual.c`,
+  `ff7_boot.c`, `ffnx_guest_static.cpp`) take `guest_mem_window_size()` where they mean "inside the window".
+- Modify: `src/nx/nx_pure.c` (`nx_launch_problem`: SystemResourceSize 0 is no longer a problem in title takeover;
+  applet mode still is) and its test in `tests/nx/test_nx_pure.c` (Task 3's SystemResourceSize-0 case flips).
+- Modify: `src/nx/nx_guest_window.c` (its log line names the backend; the release check covers it).
+- Modify: `tests/nx/bringup/main.cpp` (asks `guest_mem_init(GUEST_WINDOW_SIZE, 0)`, accepts the granted size,
+  and commits 1 GB or the budget if that is lower).
+
+**Interfaces:**
+- `guest_mem_os_reserve(uint64_t size, uint64_t want_base, uint64_t *granted, int *guard_ok)`: the backend says what
+  it gave. The alias backend gives `size` with the guard, as today. The heap backend gives `0x6C000000` with no guard.
+  `guest_mem_window_size()` returns the granted size. `guest_mem_init`'s idempotence compares the *requested* size.
+- `size_t guest_mem_holes(gm_hole *out, size_t max)`. `guest_mem_commit` refuses a range that overlaps a hole and
+  logs `[guest_mem] commit [lo,hi) overlaps the host hole [lo,hi)`.
+- **The backend choice:** the alias backend (`svcMapPhysicalMemory`, unchanged) when SystemResourceSizeTotal > 0; the
+  heap backend when it is 0. `FF7_GUEST_BACKEND=alias|heap` in the environment forces one. Either way it logs
+  `[guest_mem/nx] backend heap|alias (SystemResourceSizeTotal N MB[, forced])`.
+- **The heap backend:**
+  - **Reserve:** walk the stack region (`InfoType_StackRegionAddress/Size`), call `gm_pick_stack_window` (Task 4a),
+    then `virtmemAddReservation`, so that libnx thread stacks stay out of the window. Log the base, the size, `no guard`
+    and each hole.
+  - **Commit:** in 2 MB granules. For each granule of the range not yet mapped, grow the heap (`svcSetHeapSize`, up to
+    32 MB at a time) and `svcMapMemory` the new heap piece onto the granule. Keep each granule's source address. A
+    refusal logs Task 3's `[guest_mem] commit refused rc 0x.. at N MB mapped ...` line and rolls back this call's
+    pieces.
+  - **Release:** `svcUnmapMemory` every mapped granule, then shrink the heap back to its size before the first commit
+    (so `nx_heap_restore` can make the loader's heap whole), then `virtmemRemoveReservation`. Every failure is logged.
+- **The exit path is unchanged in shape:** `nx_guest_window_release` (atexit, and nx_exit's steps) still runs before
+  `nx_heap_restore`. There are no new atexit handlers, `svcExitProcess` paths or `--wrap`s.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `nx_launch_problem`: applet type 0 with SystemResourceSize 0 gives NULL; applet type ≠ 0 gives the message.
+  - The pcrecomp Mac tests (`tools/test_guest_mem.sh`, the POSIX backend): a granted window smaller than requested
+    makes `guest_mem_window_size()` return it, and a commit over a hole returns -1. Use the POSIX backend's test hook,
+    or a fake `guest_mem_os_reserve` in the test.
+- [ ] **Step 2: Run them.** Expected: FAIL.
+- [ ] **Step 3: Implement.** Commit in `external/pcrecomp`, then export `nx-0009`. Then make the `src/` changes.
+- [ ] **Step 4: Run the Mac tests.** `bash tools/test_nx_pure.sh` and `bash tools/test_guest_mem.sh`. Expected: PASS.
+- [ ] **Step 5: Build both consoles.** `bash tools/nx/build_switch1.sh --core` (and `--bringup` if Task 4 is done),
+  then `bash tools/nx/build_switch2.sh --game`, then `bash tools/nx_check.sh --fast`. Expected: all pass. The Switch 2
+  donor has SystemResourceSize 48 MB, so it keeps the alias backend; its log line says so.
+- [ ] **Step 6: Console check.** The bring-up's guest window check on Switch 1 (Q-S1-2, which Task 4 queues). It must
+  show `backend heap`, the 1 GB (or budget) commit with fresh pages reading zero, the release with nothing left
+  mapped, and the loader's heap made whole.
+- [ ] **Step 7: Commit** with "nx: a heap-backed guest window when the title has no system resource memory
+  (svcMapMemory into the stack region, committed on demand)".
+
 ### Task 4: bgfx OpenGL ES on switch-mesa, and the Switch 1 bring-up NRO (Q-S1-2)
 
 **Files:**
@@ -283,7 +401,7 @@ nx_dims nx_display_target(int switch2, int docked);  /* switch1: docked 1920x108
     - Undock and dock again; the picture must fill the screen each time.
     - Press HOME and come back.
     - Press a few buttons, then Plus.
-  - **Claude reads:** every `[check]` line, the GL strings, `nx: window` lines across the dock changes, the audren
+  - **Claude reads:** every `[check]` line, the guest window's `backend heap` lines (Task 4b), the GL strings, `nx: window` lines across the dock changes, the audren
     tone check and the focus park lines.
 - [ ] **Step 8: Commit** with "nx: bgfx OpenGL ES on switch-mesa (nx-gles) and the Switch 1 bring-up NRO (Q-S1-2 queued)".
 

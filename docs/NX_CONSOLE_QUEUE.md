@@ -32,7 +32,8 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 ### Q-S1-1: the memory probe on Switch 1
 
-Status: **open** (queued 2026-12-16, not run yet). Build: `make -C tools/nx/memspike CONSOLE=switch1` (libnx 4.12.0, A57
+Status: **done** (Zak, 2026-12-16: six titles, two of them NRO forwarders; every one has SystemResourceSize 0; findings
+in `docs/NX_NOTES.md`, "Memory spike", "Switch 1"). The probe now writes `memspike-<program id>.txt` per title. Build: `make -C tools/nx/memspike CONSOLE=switch1` (libnx 4.12.0, A57
 code; the `ldadd`/`cas`/`swp`/`ldapr` scan of the ELF finds none). The NRO is uploaded to the Switch 1 card (FTP <console-ip>:5000
 answered) as `sdmc:/switch/ff7-recomp-nx/ff7nx-memspike.nro`; nothing else on the card was touched.
 1. Hold R on the donor title (the title takeover that hbmenu starts), and start "FF7NX memory probe".

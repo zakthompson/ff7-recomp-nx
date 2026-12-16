@@ -66,7 +66,8 @@ release, so fixes can land on `nx` in the meantime. At release time `switch1` is
 - **Guest window backing:** `svcMapPhysicalMemory` in the alias region (R20). Mesosphère refuses it for a process
   whose taken-over title has no system resource memory (SystemResourceSize 0). The NRO already checks this at
   start and refuses with a message ("hold R on a different game"). Which Switch 1 titles have it is unknown, and
-  the probe reports it for the donor title.
+  the probe reports it for the donor title. **Measured (Q-S1-1):** all six titles Zak tried have none, including
+  two NRO forwarders. So Switch 1 needs the heap-backed window (section 6.6).
 - **Toolchain:** libnx 4.12.0 and the Switch 1 portlibs are installed in `/opt/devkitpro`: switch-mesa, switch-sdl2
   2.28.5, switch-ffmpeg, switch-curl (TLS already comes from it on Switch 2), mbedtls, freetype, harfbuzz. libounce
   mirrors libnx's API, so most of `src/nx` should build as is.
@@ -213,11 +214,22 @@ PC, and the builder asks which console. Two packages per OS would double the rel
 
 - **At start:** the existing SystemResourceSize check, and the applet-mode check (6.3.6), both with messages that
   tell the player what to do.
-- **Donor titles.** The probe runs on the donor title first. If its SystemResourceSize is 0, Zak's other titles are
-  tried. The README lists the titles known to work and says how to tell (the start message). A different window
-  backing comes back to Zak only if most titles fail. The heap-grow-plus-`svcMapMemory` route (memspike probe B)
-  commits everything up front and maps into the 2 GB stack region, which already holds the main stack. On Switch 2
-  that region couldn't hold the window, and the probe checks whether that's also true on Switch 1.
+- **Donor titles.** The probe ran on six titles (Q-S1-1). Every one had SystemResourceSize 0, so the kernel refused
+  `svcMapPhysicalMemory`. The forwarders had about 96 MB more memory in all (3285 MB against 3189 MB).
+- **The heap-backed window (Zak, 2026-12-16).** When the title has no system resource memory, the heap backs the
+  window.
+  - **Commit:** the heap grows in pieces (`svcSetHeapSize`), and each piece is `svcMapMemory`'d onto the window in
+    the 2 GB stack region, on demand. Probe B measured about 6 ms per 32 MB, with no bad pages.
+  - **Size:** the window is the guest's `[0, 0x6C000000)`, which is 1728 MB. That leaves 320 MB of the region for
+    thread stacks.
+  - **No guard:** there is no room for it. The log says so.
+  - **Host holes:** the main thread's stack lies at a random place in the region. It is kept out of the window when
+    possible, or put in the guest's unused gap below `0x33000000`. Failing both, it becomes a host hole: the arena
+    and VirtualAlloc ranges move around it by the existing Android layout rule.
+  - **Titles that have system resource memory** keep the alias backend, and the Switch 2 is one of them.
+    `FF7_GUEST_BACKEND` forces either backend.
+  - **Fallback:** if this can't be made to run within the limits, the fallback is our own forwarder whose NPDM
+    declares system resource memory. That needs installing, with sigpatches. Zak revisits it then.
 - **The mod-size warning:** the launcher estimates a profile's texture weight (the mods' sizes, or their `.iro`
   texture content). On Switch 1, above a threshold, it warns before Play. The threshold comes from the memory
   budget and a measured heavy-mod run. It warns but does not block.
@@ -289,6 +301,8 @@ These are binding; the handoff and Claude's project memory have the detail.
 - **60 FPS** is the goal. If the measurement falls short, Zak decides between relaxing it and optimising (S1c).
 - **Clocks (Zak: "your option"):** the checkpoint measures at stock clocks. Raising clocks within official limits is
   an option Zak can pick at the checkpoint, alongside or instead of code optimisation.
+- **The guest window's backing on Switch 1 (after Q-S1-1):** the heap-backed route (section 6.6), "and revisit if we
+  can't get it running within restraints". Our own forwarder with system resource memory is the fallback.
 - **`switch1` stays local** until the release rebase onto `nx`, then it is pushed once. It is not pushed as a backup
   before then, so it never needs a force-push.
 
@@ -298,5 +312,5 @@ These are binding; the handoff and Claude's project memory have the detail.
 - **Render scale:** the frame-time run measures docked at scale 2 (the Switch 2's default) and at 1. Zak sets the
   Switch 1 default and the staged cap at the checkpoint.
 - **A SystemResourceSize 0 donor:** try other titles first. A different window backing is a question for Zak only if
-  most titles fail (section 6.6).
+  most titles fail (section 6.6). All six failed, and Zak chose the heap-backed route (section 10).
 - **The compile cache** needs no new key. Developer runs keep one `--out` folder per console.

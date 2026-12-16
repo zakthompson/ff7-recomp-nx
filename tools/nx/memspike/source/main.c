@@ -11,7 +11,7 @@
 //   probe C  a 4 GB-aligned 2 GB window: is H2G "truncate the host pointer to 32 bits" possible?
 //   misc     envHasNextLoad, appletGetAppletType
 //
-// Every line goes to sdmc:/ff7-recomp-nx/logs/memspike.txt (flushed and fsynced) and the screen.
+// Every line goes to sdmc:/ff7-recomp-nx/logs/memspike-<program id>.txt (flushed and fsynced) and the screen.
 // A line is written before each system call, so the last line of the file names the call that
 // hung or crashed. Each probe stops at its first failure and releases what it mapped.
 //
@@ -640,12 +640,21 @@ int main(int argc, char **argv)
     int mkdir_err1 = 0, mkdir_err2 = 0;
     if (mkdir(LOG_PATH_DIR1, 0777) && errno != EEXIST) mkdir_err1 = errno;
     if (mkdir(LOG_PATH_DIR2, 0777) && errno != EEXIST) mkdir_err2 = errno;
-    g_log = fopen(LOG_PATH, "w");
+    // One log per donor title (memspike-<program id>.txt), so several titles can be probed in one sitting
+    u64 program_id = 0;
+    Result pid_rc = svcGetInfo(&program_id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
+    char log_path[96];
+    if (R_SUCCEEDED(pid_rc))
+        snprintf(log_path, sizeof log_path, LOG_PATH_DIR2 "/memspike-%016" PRIx64 ".txt", program_id);
+    else
+        snprintf(log_path, sizeof log_path, "%s", LOG_PATH);
+    g_log = fopen(log_path, "w");
     LOG("memspike start (built " __DATE__ " " __TIME__ ")%s", g_log ? "" : " -- the log file could not be opened: screen only");
     LOG("-> consoleInit");
     consoleInit(NULL);
     g_console = 1;
-    LOG("FF7NX memory probe: log at " LOG_PATH);
+    LOG("FF7NX memory probe: log at %s", log_path);
+    if (R_FAILED(pid_rc)) LOG("svcGetInfo(ProgramId) failed (%s): one shared log name", rcs(pid_rc));
     LOG("spike: console %s", CONSOLE_NAME);
     LOG("tick frequency %" PRIu64 " Hz", g_freq);
     if (mkdir_err1) LOG("mkdir " LOG_PATH_DIR1 ": %s", strerror(mkdir_err1));

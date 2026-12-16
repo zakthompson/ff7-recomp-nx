@@ -1304,5 +1304,31 @@ untested on the Switch 2.
 
 #### Switch 1
 
-Not run yet: the run is queued as Q-S1-1 in `docs/NX_CONSOLE_QUEUE.md`. The probe builds for Switch 1 with
-`make -C tools/nx/memspike CONSOLE=switch1` (`ff7nx-memspike-switch1.nro`; the Switch 2 one is `-switch2.nro`).
+Run by Zak on 2026-12-16 (Q-S1-1) on a Switch OLED under Atmosphère, in title takeover, on six titles: four retail
+games and two NRO forwarders. The probe builds with `make -C tools/nx/memspike CONSOLE=switch1`. It writes
+`memspike-<program id>.txt` per title, so several titles can be probed in one sitting.
+
+| Item | Retail titles | Forwarders |
+|---|---|---|
+| TotalMemorySize | 3189 MB | 3285 MB |
+| The heap the loader hands over | 3183 MB | 3279 MB |
+| Largest heap the kernel accepts | 3186 MB | 3282 MB |
+| SystemResourceSizeTotal | 0 (all four) | 0 (both) |
+| Stack region | 2048 MB | 2048 MB |
+| Alias region | 64 GB | 64 GB |
+| applet type | 0 (Application), heap override yes | the same |
+
+- **Probe A** (`svcMapPhysicalMemory`, ASLR and alias windows) is refused on the first 32 MB on every title:
+  rc 0xfa01 (2001-0125), as expected with no system resource memory.
+- **Probe B** (heap grown 32 MB at a time, each piece `svcMapMemory`'d into the stack region) reached 1 GB on every
+  title with 0 bad pages:
+  - grow about 5.6 ms, map 0.08 ms and touch 0.8 ms per 32 MB;
+  - unmap 0.83 ms per 32 MB.
+- **The stack region** holds the main thread's 1 MB stack at a random place, so it cannot hold the 2 GB window plus
+  its 2 GB guard (C3). Holding the guest's `[0, 0x6C000000)` alone leaves 320 MB.
+- **Why the forwarders had about 96 MB more** is unexplained.
+
+**Decision (Zak, 2026-12-16):** Switch 1 backs the guest window with the heap (probe B's route, committed on demand),
+and Zak revisits it if it can't be made to run within the limits. The fallback is our own forwarder whose NPDM declares
+system resource memory. Design: `docs/superpowers/specs/2026-12-16-nx-switch1-design.md` §6.6. Plan: S1a Tasks 4a
+and 4b.
