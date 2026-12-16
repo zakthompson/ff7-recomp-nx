@@ -30,6 +30,12 @@
 
 #include <switch.h>
 
+#ifdef __SWITCH2__
+#define CONSOLE_NAME "switch2"
+#else
+#define CONSOLE_NAME "switch1"
+#endif
+
 #define MB ((u64)1 << 20)
 #define GB ((u64)1 << 30)
 #define STEP (32 * MB)            // one on-demand piece
@@ -197,9 +203,11 @@ static void dump_info(void)
     R.heap_size = get_info("HeapRegionSize", InfoType_HeapRegionSize, NULL);
     R.stack_base = get_info("StackRegionAddress", InfoType_StackRegionAddress, NULL);
     R.stack_size = get_info("StackRegionSize", InfoType_StackRegionSize, NULL);
+#ifdef __SWITCH2__  // libounce-only info types
     get_info("ShadowStackRegionAddress", InfoType_ShadowStackRegionAddress, NULL);
     get_info("ShadowStackRegionSize", InfoType_ShadowStackRegionSize, NULL);
     get_info("AddressSpaceSize", InfoType_AddressSpaceSize, NULL);
+#endif
     R.total = get_info("TotalMemorySize", InfoType_TotalMemorySize, NULL);
     R.used = get_info("UsedMemorySize", InfoType_UsedMemorySize, NULL);
     get_info("TotalNonSystemMemorySize", InfoType_TotalNonSystemMemorySize, NULL);
@@ -208,8 +216,17 @@ static void dump_info(void)
     R.sysres_used = get_info("SystemResourceSizeUsed", InfoType_SystemResourceSizeUsed, NULL);
     get_info("ProgramId", InfoType_ProgramId, NULL);
     get_info("IsApplication", InfoType_IsApplication, NULL);
+    // design 6.6: the guest window is 2 GB, with a 2 GB guard after it, in a 4 GB-aligned range of the stack region
+    {
+        const u64 ss = align_up(R.stack_base, 4 * GB);
+        const int holds = R.stack_size && ss + 2 * WINDOW <= R.stack_base + R.stack_size;
+        LOG("spike: stack region 0x%" PRIx64 " size %" PRIu64 " MB", R.stack_base, R.stack_size / MB);
+        LOG("spike: probe B %s hold the 2 GB window plus its 2 GB guard in the stack region", holds ? "could" : "could not");
+    }
     LOG("   free for the kernel to give (Total - Used): %" PRIu64 " MB", R.total > R.used ? (R.total - R.used) / MB : 0);
+#ifdef __SWITCH2__  // libounce's malloc heap
     LOG("   malloc heap (mimalloc): total %" PRIu64 " MB, free %" PRIu64 " MB", heapGetTotalSize() / MB, heapGetFreeSize() / MB);
+#endif
 }
 
 // The process's memory map. One line per block; each block's end is where the next query is made,
@@ -629,6 +646,7 @@ int main(int argc, char **argv)
     consoleInit(NULL);
     g_console = 1;
     LOG("FF7NX memory probe: log at " LOG_PATH);
+    LOG("spike: console %s", CONSOLE_NAME);
     LOG("tick frequency %" PRIu64 " Hz", g_freq);
     if (mkdir_err1) LOG("mkdir " LOG_PATH_DIR1 ": %s", strerror(mkdir_err1));
     if (mkdir_err2) LOG("mkdir " LOG_PATH_DIR2 ": %s", strerror(mkdir_err2));

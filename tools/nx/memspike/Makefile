@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 # FF7NX memory probe (plan task 9), from ounce-devkit's examples/vulkan-clear/Makefile: no graphics
-# libraries (it draws with the libnx console), linked with libounce's own switch.specs.
-# make -C tools/nx/memspike  ->  tools/nx/memspike/ff7nx-memspike.nro
+# libraries (it draws with the libnx console), linked with the console's own switch.specs.
+# make -C tools/nx/memspike                  ->  tools/nx/memspike/ff7nx-memspike-switch2.nro (libounce)
+# make -C tools/nx/memspike CONSOLE=switch1  ->  tools/nx/memspike/ff7nx-memspike-switch1.nro (libnx)
 #---------------------------------------------------------------------------------
 .SUFFIXES:
 #---------------------------------------------------------------------------------
@@ -11,7 +12,16 @@ $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/de
 endif
 
 TOPDIR ?= $(CURDIR)
+CONSOLE ?= switch2
+ifeq ($(CONSOLE),switch2)
 include $(DEVKITPRO)/libounce/switch2_rules
+CONSOLE_ARCH := $(SWITCH2_CPU)
+else ifeq ($(CONSOLE),switch1)
+include $(DEVKITPRO)/libnx/switch_rules
+CONSOLE_ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57
+else
+$(error "CONSOLE must be switch1 or switch2")
+endif
 
 #---------------------------------------------------------------------------------
 # TARGET is the name of the output
@@ -41,8 +51,8 @@ include $(DEVKITPRO)/libounce/switch2_rules
 #   of a homebrew executable (.nro). This is intended to be used for sysmodules.
 #   NACP building is skipped as well.
 #---------------------------------------------------------------------------------
-TARGET		:=	ff7nx-memspike
-BUILD		:=	build
+TARGET		:=	ff7nx-memspike-$(CONSOLE)
+BUILD		:=	build-$(CONSOLE)
 SOURCES		:=	source
 DATA		:=	data
 INCLUDES	:=	include
@@ -54,7 +64,7 @@ APP_VERSION	:=	0.1.0
 #---------------------------------------------------------------------------------
 # options for code generation
 #---------------------------------------------------------------------------------
-ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
+ARCH	:=	$(CONSOLE_ARCH) -mtp=soft -fPIE
 
 CFLAGS	:=	-g -Wall -Wextra -O2 -ffunction-sections \
 			$(ARCH) $(DEFINES)

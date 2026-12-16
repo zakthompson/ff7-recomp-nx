@@ -1301,3 +1301,8 @@ untested on the Switch 2.
 - Whether the ~2 ms per 32 MB commit matters at boot. The arena's first commit is 32 MB,
   about 2 ms.
 - The Switch 1 numbers, from a separate run later.
+
+#### Switch 1
+
+Not run yet: the run is queued as Q-S1-1 in `docs/NX_CONSOLE_QUEUE.md`. The probe builds for Switch 1 with
+`make -C tools/nx/memspike CONSOLE=switch1` (`ff7nx-memspike-switch1.nro`; the Switch 2 one is `-switch2.nro`).

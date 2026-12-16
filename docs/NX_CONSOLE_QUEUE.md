@@ -30,6 +30,21 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 **Release 0.1.0 was published on 2026-12-16** (`nx-v0.1.0` on dc2d06e, rc2's commit), after Q-REL-2 to Q-REL-5 passed.
 
+### Q-S1-1: the memory probe on Switch 1
+
+Status: **open** (queued 2026-12-16, not run yet). Build: `make -C tools/nx/memspike CONSOLE=switch1` (libnx 4.12.0, A57
+code; the `ldadd`/`cas`/`swp`/`ldapr` scan of the ELF finds none). The NRO is uploaded to the Switch 1 card (FTP <console-ip>:5000
+answered) as `sdmc:/switch/ff7-recomp-nx/ff7nx-memspike.nro`; nothing else on the card was touched.
+1. Hold R on the donor title (the title takeover that hbmenu starts), and start "FF7NX memory probe".
+2. Wait for "memspike done" on the screen, then press Plus.
+3. If the log says SystemResourceSizeTotal 0, repeat once with one other game as the donor title.
+
+Claude reads `/ff7-recomp-nx/logs/memspike.txt` over FTP (`ftp.py get`):
+- TotalMemorySize, the heap the loader handed, Total - Used after the shrink, and the largest heap accepted (probe B search);
+- A2's result and its microseconds per 32 MB;
+- SystemResourceSizeTotal, and the `spike: stack region` and `spike: probe B` lines (design 6.6);
+- the applet type (`appletGetAppletType`).
+
 ### Q-DBG-2: FF7_TRAIL, the crash flight recorder
 
 Status: **steps 0-2 passed, step 3 running** (2026-12-17 00:08 UTC, logs `logs/q-dbg-2-r1/`). Zak, 2026-12-16: "We
