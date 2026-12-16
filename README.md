@@ -2,6 +2,8 @@
 
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/zakthompson)
 
+A fork of [bhuiyah's excellent ff7-recomp-android](https://github.com/bhuiyah/ff7-recomp-android) targeting Switch 2.
+
 FINAL FANTASY VII (the PC release sold on Steam) recompiled to run natively on the Nintendo Switch 2, as homebrew.
 
 This is a static recompilation, not an emulator: the game's 32-bit x86 code is translated to C and compiled for the
