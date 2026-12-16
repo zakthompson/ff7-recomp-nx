@@ -216,6 +216,11 @@ def test_self_test_lift_python_through_run_script(tmp_path, monkeypatch, capsys)
     ("import sys; print('ModuleNotFoundError: capstone'); sys.exit(3)",
      ["on the script failed (exit 3)", "ModuleNotFoundError: capstone"]),
     ("print('ff7nx self-test ?? ?? ?')", ["the script printed ", "(not UTF-8?)"]),
+    # B12: stderr is not read for the lines, but shown when the check fails
+    ("import sys; print('ff7nx self-test ?? ?? ?'); print('UnicodeEncodeError: cp1252', file=sys.stderr)",
+     ["the script printed ", "(not UTF-8?); its last 1 lines on stderr:", "  | UnicodeEncodeError: cp1252"]),
+    ("import sys; print('started'); sys.exit('ModuleNotFoundError: No module named pefile')",
+     ["on the script failed (exit 1); its last 2 lines:", "  | started", "  | ModuleNotFoundError: No module named pefile"]),
 ])
 def test_self_test_lift_python_fails_alone(child, why, tmp_path, monkeypatch, capsys):
     """A lift Python that cannot import the packages, or prints the line damaged: check 6 FAILs and says why; the
@@ -228,6 +233,20 @@ def test_self_test_lift_python_fails_alone(child, why, tmp_path, monkeypatch, ca
     assert [("FAIL" in g) for g in got] == [False] * 5 + [True], got
     assert all(w in out for w in why), out
     assert "[builder] self-test: 1 of 6 checks failed" in out
+
+
+def test_self_test_lift_python_warning_on_stderr_passes(tmp_path, monkeypatch, capsys):
+    """B12: a warning the lift's Python prints while importing (a DeprecationWarning, on stderr, before the script's
+    lines) is not the script's output: check 6 reads stdout alone and PASSes."""
+    self_test_app(tmp_path, monkeypatch)
+    child = ("import sys; print('selftest_lift.py:3: DeprecationWarning: an old module', file=sys.stderr, flush=True); "
+             "print(sys.argv[2]); print('path ' + sys.argv[1]); print('capstone 5, pefile 2023')")
+    monkeypatch.setattr(frozen, "lift_python_cmd", lambda: [sys.executable, "-c", child])
+    assert ff7nx_build.main(["--self-test"], env={}) == 0
+    out = capsys.readouterr().out
+    got = checks(out)
+    assert ": PASS (" in got[5] and got[5].endswith(": capstone 5, pefile 2023)"), got[5]
+    assert "[builder] self-test: all 6 checks passed" in out
 
 
 @pytest.mark.parametrize("is_frozen", [False, True])

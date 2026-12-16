@@ -9,8 +9,8 @@ failing does not stop the others):
   5. the kit opens and every file checks against its manifest;
   6. the lift's Python (frozen.lift_python_cmd: the app's own --run-script in a package) runs a script that imports
      capstone and pefile and prints a non-ASCII line and its own path, from a folder with a non-ASCII name: exit 0
-     and that output, read back as UTF-8 (the app's UTF-8 mode; a child printing a path outside Windows' ANSI code
-     page would fail without it).
+     and that output on stdout, read back as UTF-8 (the app's UTF-8 mode; a child printing a path outside Windows'
+     ANSI code page would fail without it). Its stderr (a warning at import) is shown only when the check fails.
 
 The LLVM is found as a build finds it (--llvm, $FF7NX_LLVM, the package's llvm/), the kit is --kit or the package's.
 Everything is written to a temporary folder, removed after. Nothing here needs the FF7 folder.
@@ -126,22 +126,24 @@ def _lift_python(tmp):
     if not frozen.is_frozen():
         env["PYTHONUTF8"] = "1"
     cmd = [*frozen.lift_python_cmd(), script, LIFT_TEXT]
-    try:
-        r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=LIFT_TIMEOUT)
+    try:   # stdout alone holds the lines checked: a warning on stderr (a DeprecationWarning at import) is no FAIL
+        r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=LIFT_TIMEOUT)
     except OSError as e:
         raise _Fail(f"{cmd[0]} could not be run: {e.strerror}") from None
     except subprocess.TimeoutExpired:
         raise _Fail(f"{os.path.basename(cmd[0])} did not finish in {LIFT_TIMEOUT} s") from None
-    out = r.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
-    if r.returncode != 0:
-        n, lines = tail(out)
-        how = " ".join([os.path.basename(cmd[0]), *cmd[1:-2]])
+    out, err = (s.decode("utf-8", errors="replace").replace("\r\n", "\n").rstrip("\n") if s else ""
+                for s in (r.stdout, r.stderr))
+    how = " ".join([os.path.basename(cmd[0]), *cmd[1:-2]])   # python, or ff7nx-builder --run-script
+    if r.returncode != 0:   # its output, then its stderr (a traceback)
+        n, lines = tail("\n".join(s for s in (out, err) if s))
         raise _Fail(f"{how} on the script failed (exit {r.returncode}); its last {n} lines:\n{lines}")
     got = out.splitlines()
     want = [LIFT_TEXT, "path " + script]
     if got[:2] != want:
-        raise _Fail(f"the script printed {got[:2]!r}, not {want!r} (not UTF-8?)")
-    how = " ".join([os.path.basename(cmd[0]), *cmd[1:-2]])   # python, or ff7nx-builder --run-script
+        n, lines = tail(err)
+        raise _Fail(f"the script printed {got[:2]!r}, not {want!r} (not UTF-8?)"
+                    + (f"; its last {n} lines on stderr:\n{lines}" if err.strip() else ""))
     return f"{how}: {got[2]}" if len(got) > 2 else how
 
 
