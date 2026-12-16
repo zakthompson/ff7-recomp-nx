@@ -69,14 +69,17 @@ command -v cmake >/dev/null && command -v ninja >/dev/null || { echo "error: nee
 OUT="$ROOT/build/$NAME"
 case "$MODE" in
   core)
+    # FF7NX_HOST_HEAP_MB is given on every configure (0 = the console's default), so a stale cached value cannot survive.
     # FF7_AUDIO_OUT given each time: a build directory configured before audren existed keeps a cached null
-    cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release -DFF7_AUDIO_OUT=audren
+    cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release -DFF7_AUDIO_OUT=audren \
+      -DFF7NX_HOST_HEAP_MB="${FF7NX_HOST_HEAP_MB:-0}"
     # -k 0: report every failing file, not just the first.
     cmake --build "$OUT" -- -k 0
     echo "== $NAME built: $OUT" ;;
   bringup)
     cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
-      -DFF7NX_BRINGUP=ON -DFF7_BGFX_RENDERERS=$RENDERERS -DFF7_AUDIO_OUT=audren -DFF7NX_TLS=libnx
+      -DFF7NX_BRINGUP=ON -DFF7_BGFX_RENDERERS=$RENDERERS -DFF7_AUDIO_OUT=audren -DFF7NX_TLS=libnx \
+      -DFF7NX_HOST_HEAP_MB="${FF7NX_HOST_HEAP_MB:-0}"
     # only the NRO and what it links (not the lifted game)
     cmake --build "$OUT" --target ff7nx-bringup_nro -- -k 0
     NRO="$OUT/ff7nx-bringup.nro"
@@ -97,7 +100,8 @@ case "$MODE" in
     LAUNCHER="${FF7NX_LAUNCHER:-brls}"
     case "$LAUNCHER" in brls|stub) ;; *) echo "error: FF7NX_LAUNCHER must be brls or stub, not '$LAUNCHER'" >&2; exit 64 ;; esac
     cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
-      -DFF7NX_GAME=ON -DFF7_BGFX_RENDERERS=$RENDERERS -DFF7_AUDIO_OUT=audren -DFF7NX_ICON="$ICON" -DFF7NX_LAUNCHER="$LAUNCHER"
+      -DFF7NX_GAME=ON -DFF7_BGFX_RENDERERS=$RENDERERS -DFF7_AUDIO_OUT=audren -DFF7NX_ICON="$ICON" -DFF7NX_LAUNCHER="$LAUNCHER" \
+      -DFF7NX_HOST_HEAP_MB="${FF7NX_HOST_HEAP_MB:-0}"
     UI=()
     [ "$LAUNCHER" = brls ] && UI=(borealis SDL3-static ff7_launcher_ui)
     # the libraries the ELF links first (-k 0: every failing file), then the link alone, timed

@@ -51,13 +51,9 @@ include("${FF7_ROOT}/cmake/ff7core.cmake")
 
 # FF7NX_HOST_HEAP_MB: the host's share of the loader's heap (the rest goes back to the kernel for the guest window).
 # A build setting: the heap is split in __libnx_initheap, before env.txt can be read.
-# The default is per console (nx_heap_limits_for in nx_pure.c): Switch 2 3072, Switch 1 2048 (provisional, Q-S1-1).
-if(FF7NX_CONSOLE STREQUAL "switch2")
-  set(FF7NX_HOST_HEAP_DEFAULT_MB 3072)
-else()
-  set(FF7NX_HOST_HEAP_DEFAULT_MB 2048)
-endif()
-set(FF7NX_HOST_HEAP_MB ${FF7NX_HOST_HEAP_DEFAULT_MB} CACHE STRING "host heap share in MB (nx_heap_split)")
+# 0 = the console's default from nx_heap_limits_for (nx_pure.c, the single source); build_nx.sh passes the value on
+# every configure, so a cached value cannot outlive a change of the default.
+set(FF7NX_HOST_HEAP_MB 0 CACHE STRING "host heap share in MB (0: the console's default, nx_heap_limits_for)")
 
 # nx_platform: self-contained static library every NRO links: logging, launch check, erpt readback, heap helpers and
 # nx_startup(). The pure parts (nx_pure.c) include no libounce headers; tools/test_nx_pure.sh builds them on the Mac.

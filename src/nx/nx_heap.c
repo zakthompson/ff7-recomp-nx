@@ -86,7 +86,8 @@ void nx_heap_log_boot(void)
         nx_logf("nx: the loader handed a heap: 0x%" PRIx64 ", %" PRIu64 " MB", g_ih.override_addr, g_ih.override_size / NX_MB);
     else
         nx_logf("nx: no heap from the loader: took %" PRIu64 " MB itself at 0x%" PRIx64, g_ih.host / NX_MB, g_ih.base);
-    nx_logf("nx: heap plan: want host %" PRIu64 " MB -> host %" PRIu64 " MB, give back %" PRIu64 " MB", g_ih.want_host / NX_MB,
+    nx_logf("nx: heap plan: want host %" PRIu64 " MB%s -> host %" PRIu64 " MB, give back %" PRIu64 " MB", g_ih.want_host / NX_MB,
+            g_ih.want_host / NX_MB == lim.default_host_mb ? "" : " (FF7NX_HOST_HEAP_MB build override; console default differs)",
             g_ih.plan.host_bytes / NX_MB, g_ih.plan.give_back_bytes / NX_MB);
     if (g_ih.shrunk)
         nx_logf("nx: kernel heap at 0x%" PRIx64 " made %" PRIu64 " MB (was %" PRIu64 " MB): %" PRIu64 " MB given back",
