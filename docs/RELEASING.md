@@ -117,9 +117,10 @@ With `<V>` the version and `<N>` the candidate's number:
    - **"LLVM's DLLs are Windows' own"** (Windows): `clang.exe` and `ld.lld.exe` import only Windows' DLLs, and no
      Visual C++ runtime (`VCRUNTIME140`, `MSVCP140`), which a clean PC may lack (the step fails if one does);
    - **"capstone's native library is bundled"** passed on each OS.
-   - **"sign the bundle and LLVM (Developer ID)"**, **"notarize the package (macOS)"** and **"Gatekeeper accepts a
-     downloaded copy (macOS)"**: the files signed, Apple's `"status": "Accepted"` with `"issues": null`, and
-     `source=Notarized Developer ID` for the builder, clang and lld in a quarantined copy;
+   - the **macos-sign** job (the only job that sees the signing secrets; it runs no pip, PyInstaller or fetch_llvm):
+     **"sign the bundle and LLVM (Developer ID)"**, **"notarize the package"** and **"Gatekeeper accepts a downloaded
+     copy"**: the files signed, Apple's `"status": "Accepted"` with `"issues": null`, and `source=Notarized
+     Developer ID` for the builder, clang and lld in a quarantined copy;
 7. **Test the candidate:**
    - on the console, the release build's check (the launcher, Play, both quits, HOME → Close, a battle and a save, a
      mod install, 120 FPS; `docs/NX_CONSOLE_QUEUE.md` holds the current card), with nx.log read for clean exits;

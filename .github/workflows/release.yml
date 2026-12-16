@@ -4,10 +4,11 @@
 # kit-switch2-<V>.zip (built on a Mac with devkitPro: tools/nx/build_kit.sh --release). Each OS builds the frozen
 # builder (builder/ff7nx-builder.spec) with the pinned PyInstaller, adds the LLVM it runs
 # (tools/nx/fetch_llvm.py) and the kit, packs them (tools/release/make_package.py), unzips the package as a player
-# would and runs its --self-test, then uploads the zip to the draft. On macOS the bundle and LLVM are signed with the
-# maintainer's Developer ID and the zip is notarized (secrets MACOS_CERT_P12, MACOS_CERT_PASSWORD, APPLE_API_KEY_P8,
-# APPLE_API_KEY_ID, APPLE_API_ISSUER_ID), and the unzipped copy is quarantined before its self-test. The last job uploads the checksums of the four
-# assets. The release stays a draft: publishing is a person's step.
+# would and runs its --self-test, then uploads the zip to the draft. On macOS the package job only builds; a separate
+# job, macos-sign, which runs no third-party code before the secrets, signs the bundle and LLVM with the maintainer's
+# Developer ID, packs and notarizes the zip (secrets MACOS_CERT_P12, MACOS_CERT_PASSWORD, APPLE_API_KEY_P8,
+# APPLE_API_KEY_ID, APPLE_API_ISSUER_ID), and quarantines the unzipped copy before its self-test. The last job uploads
+# the checksums of the four assets. The release stays a draft: publishing is a person's step.
 name: release
 
 on:
@@ -196,111 +197,38 @@ jobs:
             exit 1
           fi
 
-      # Developer ID signing (macOS): every Mach-O file of the bundle and of LLVM, hardened runtime, a secure timestamp,
-      # so that the package can be notarized and a downloaded copy opens without the quarantine step. The certificate
-      # lives in a throwaway keychain that is deleted when the step ends; only this step sees it.
-      - name: sign the bundle and LLVM (Developer ID)
+      # macOS: the package is signed, packed, notarized and tested by the macos-sign job, which runs none of the
+      # third-party code this job ran (pip, PyInstaller, fetch_llvm): the signing secrets never share a job with it.
+      # tar keeps the symlinks (ld.lld, the framework's links) and modes that an artifact would lose.
+      - name: the unsigned bundle and LLVM for the signing job (macOS)
         if: runner.os == 'macOS'
-        env:
-          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-        run: |
-          for v in MACOS_CERT_P12 MACOS_CERT_PASSWORD; do
-            [ -n "${!v}" ] || { echo "::error::the secret $v is not set: a macOS package must be signed"; exit 1; }
-          done
-          kc="$RUNNER_TEMP/sign.keychain-db"
-          p12="$RUNNER_TEMP/sign.p12"
-          kp=$(openssl rand -hex 24)
-          trap 'security delete-keychain "$kc" 2>/dev/null || true; rm -f "$p12"' EXIT
-          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$p12"
-          security create-keychain -p "$kp" "$kc"
-          security set-keychain-settings -lut 21600 "$kc"
-          security unlock-keychain -p "$kp" "$kc"
-          security import "$p12" -k "$kc" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc" >/dev/null
-          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
-          id=$(security find-identity -v -p codesigning "$kc" | awk '/Developer ID Application/ {print $2; exit}')
-          [ -n "$id" ] || { echo "::error::no Developer ID Application identity in MACOS_CERT_P12"; exit 1; }
-          security find-identity -v -p codesigning "$kc" | grep "$id"
-
-          app="$RUNNER_TEMP/dist/ff7nx-builder"
-          llvm="$RUNNER_TEMP/llvm"
-          sign() { codesign --force --timestamp --options runtime --sign "$id" "$1"; }
-          # the deepest files first; symlinks (ld.lld, the framework's links) are left alone
-          find "$app" "$llvm" -type f -print0 | while IFS= read -r -d '' f; do
-              case "$(file -b "$f")" in *Mach-O*) printf '%s\t%s\n' "$(tr -cd / <<< "$f" | wc -c)" "$f" ;; esac
-            done | sort -t$'\t' -k1,1nr | cut -f2- > macho.txt
-          echo "$(wc -l < macho.txt) Mach-O files to sign"
-          [ "$(wc -l < macho.txt)" -gt 2 ] || { echo "::error::too few Mach-O files found"; exit 1; }
-          while IFS= read -r f; do sign "$f"; done < macho.txt
-          # a framework's version folder is sealed as a bundle, after the files in it
-          find "$app" -type d -path '*.framework/Versions/*' -prune ! -name Current -print | while IFS= read -r v; do
-            sign "$v"
-          done
-          while IFS= read -r f; do
-            codesign --verify --strict "$f" || { echo "::error::signature check failed: $f"; exit 1; }
-          done < macho.txt
-          codesign -dv "$app/ff7nx-builder" 2>&1 | grep -E 'Authority=Developer ID Application|flags=.*runtime|Timestamp='
+        run: tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/macos-unsigned.tar" dist/ff7nx-builder llvm
+      - name: upload the unsigned bundle (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-unsigned
+          path: ${{ runner.temp }}/macos-unsigned.tar
+          retention-days: 1
+          if-no-files-found: error
 
       - name: make_package.py
+        if: runner.os != 'macOS'
         run: |
           python tools/release/make_package.py --os "$OS_NAME" --dist "$RUNNER_TEMP/dist/ff7nx-builder" \
             --llvm "$RUNNER_TEMP/llvm" --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/out"
-
-      # Apple's notarization of the zip players download; the job fails unless Apple accepts it. A zip cannot carry a
-      # stapled ticket: Gatekeeper looks the files up online the first time they open.
-      - name: notarize the package (macOS)
-        if: runner.os == 'macOS'
-        env:
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-        run: |
-          for v in APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
-            [ -n "${!v}" ] || { echo "::error::the secret $v is not set: a macOS package must be notarized"; exit 1; }
-          done
-          key="$RUNNER_TEMP/notary.p8"
-          trap 'rm -f "$key"' EXIT
-          printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$key"
-          auth=(--key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
-          xcrun notarytool submit "$RUNNER_TEMP/out/$PKG.zip" "${auth[@]}" --wait --timeout 1h \
-            --output-format json | tee notary.json
-          sub=$(python -c 'import json,sys; print(json.load(open("notary.json")).get("id",""))')
-          status=$(python -c 'import json,sys; print(json.load(open("notary.json")).get("status",""))')
-          [ -n "$sub" ] && xcrun notarytool log "$sub" "${auth[@]}" || true
-          [ "$status" = Accepted ] || { echo "::error::notarization: ${status:-no status}"; exit 1; }
 
       # unzipped as a player would: Info-ZIP's unzip, ditto (Archive Utility's engine), PowerShell's Expand-Archive
       - name: unzip (Linux)
         if: runner.os == 'Linux'
         run: unzip -q "$RUNNER_TEMP/out/$PKG.zip" -d "$RUNNER_TEMP/unzipped"
-      - name: unzip (macOS)
-        if: runner.os == 'macOS'
-        run: ditto -x -k "$RUNNER_TEMP/out/$PKG.zip" "$RUNNER_TEMP/unzipped"
       - name: unzip (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: Expand-Archive -Path "$env:RUNNER_TEMP/out/$env:PKG.zip" -DestinationPath "$env:RUNNER_TEMP/unzipped"
 
-      # a downloaded copy, as Gatekeeper sees it: every file carries a browser's quarantine flag (as Archive Utility
-      # leaves them), and the builder must be accepted as notarized before the self-test runs it
-      - name: Gatekeeper accepts a downloaded copy (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          app="$RUNNER_TEMP/unzipped/$PKG"
-          q="0081;$(printf %x "$(date +%s)");Safari;$(uuidgen)"
-          find "$app" -type f -exec xattr -w com.apple.quarantine "$q" {} +
-          xattr -p com.apple.quarantine "$app/ff7nx-builder"
-          spctl --status
-          for f in "$app/ff7nx-builder" "$app/llvm/bin/clang" "$app/llvm/bin/lld"; do
-            [ -e "$f" ] || continue
-            # --type execute is for .app bundles ("does not seem to be an app"); a bare tool is assessed this way
-            out=$(spctl --assess --type open --context context:primary-signature -vv "$f" 2>&1) || true
-            echo "$out"
-            grep -q 'source=Notarized Developer ID' <<< "$out" || { echo "::error::Gatekeeper refuses $f"; exit 1; }
-          done
-
       - name: the unzipped package's --self-test
+        if: runner.os != 'macOS'
         env:
           EXE: ${{ matrix.exe }}
         run: |
@@ -317,6 +245,170 @@ jobs:
           "$app/$EXE" --self-test
 
       - name: upload to the draft
+        if: runner.os != 'macOS'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "::error::$TAG is no longer a draft"; exit 1; }
+          gh release upload "$TAG" "$RUNNER_TEMP/out/$PKG.zip" --clobber
+
+  macos-sign:
+    name: sign, notarize and test the macOS package
+    needs: [draft, package]
+    runs-on: macos-15
+    env:
+      V: ${{ needs.draft.outputs.version }}
+      OS_NAME: macos-arm64
+      PKG: ff7-recomp-nx-${{ needs.draft.outputs.version }}-macos-arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      # make_package.py needs only the standard library: no pip install in this job
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: the unsigned bundle and LLVM from the package job
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-unsigned
+          path: ${{ runner.temp }}
+      - name: unpack them
+        run: |
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/macos-unsigned.tar"
+          rm "$RUNNER_TEMP/macos-unsigned.tar"
+          test -x "$RUNNER_TEMP/dist/ff7nx-builder/ff7nx-builder"
+          test -L "$RUNNER_TEMP/llvm/bin/ld.lld"
+
+      - name: the engine kit from the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --pattern "kit-switch2-$V.zip" --dir "$RUNNER_TEMP/kit"
+          ls -l "$RUNNER_TEMP/kit"
+
+      # Developer ID signing: every Mach-O file of the bundle and of LLVM, hardened runtime, a secure timestamp, so that
+      # the package can be notarized and a downloaded copy opens without a Terminal step. The certificate lives in a
+      # throwaway keychain that is deleted when the step ends; the decoded .p12 only until it is imported.
+      - name: sign the bundle and LLVM (Developer ID)
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          umask 077
+          for v in MACOS_CERT_P12 MACOS_CERT_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::the secret $v is not set: a macOS package must be signed"; exit 1; }
+          done
+          kc="$RUNNER_TEMP/sign.keychain-db"
+          p12="$RUNNER_TEMP/sign.p12"
+          kp=$(openssl rand -hex 24)
+          trap 'security delete-keychain "$kc" 2>/dev/null || true; rm -f "$p12"' EXIT
+          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$p12"
+          security create-keychain -p "$kp" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kp" "$kc"
+          security import "$p12" -k "$kc" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          id=$(security find-identity -v -p codesigning "$kc" | awk '/Developer ID Application/ {print $2; exit}')
+          [ -n "$id" ] || { echo "::error::no Developer ID Application identity in MACOS_CERT_P12"; exit 1; }
+          security find-identity -v -p codesigning "$kc" | grep "$id"
+
+          app="$RUNNER_TEMP/dist/ff7nx-builder"
+          llvm="$RUNNER_TEMP/llvm"
+          sign() { codesign --force --timestamp --options runtime --sign "$id" "$1"; }
+          # every regular file whose content is Mach-O (lib-dynload's .so files included), the deepest first;
+          # symlinks (ld.lld, clang, the framework's links) are left alone
+          find "$app" "$llvm" -type f -print0 | while IFS= read -r -d '' f; do
+              kind=$(file -b "$f")
+              case "$kind" in *Mach-O*) printf '%s\t%s\n' "$(tr -cd / <<< "$f" | wc -c)" "$f" ;; esac
+            done | sort -t$'\t' -k1,1nr | cut -f2- > macho.txt
+          echo "$(wc -l < macho.txt) Mach-O files to sign"
+          for want in "^$app/ff7nx-builder\$" '/_internal/Python\.framework/Versions/[^/]*/Python$' \
+                      '/libcapstone\.dylib$' "^$llvm/bin/clang-[0-9]*\$" "^$llvm/bin/lld\$"; do
+            grep -Eq "$want" macho.txt || { echo "::error::no Mach-O file matches $want"; exit 1; }
+          done
+          while IFS= read -r f; do sign "$f"; done < macho.txt
+          # a framework's version folder is sealed as a bundle, after the files in it
+          find "$app" -type d -path '*.framework/Versions/*' -prune -print > bundles.txt
+          [ -s bundles.txt ] || { echo "::error::no framework version folder found"; exit 1; }
+          while IFS= read -r b; do sign "$b"; done < bundles.txt
+          while IFS= read -r f; do
+            codesign --verify --strict "$f" || { echo "::error::signature check failed: $f"; exit 1; }
+          done < macho.txt
+          while IFS= read -r b; do
+            codesign --verify --strict --deep "$b" || { echo "::error::bundle seal check failed: $b"; exit 1; }
+          done < bundles.txt
+          info=$(codesign -dv --verbose=2 "$app/ff7nx-builder" 2>&1)
+          for want in 'Authority=Developer ID Application' 'flags=.*runtime' 'Timestamp='; do
+            grep -Eq "$want" <<< "$info" || { echo "::error::the builder's signature lacks $want"; exit 1; }
+          done
+
+      - name: make_package.py
+        run: |
+          python tools/release/make_package.py --os "$OS_NAME" --dist "$RUNNER_TEMP/dist/ff7nx-builder" \
+            --llvm "$RUNNER_TEMP/llvm" --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/out"
+
+      # Apple's notarization of the zip players download; the job fails unless Apple accepts it. A zip cannot carry a
+      # stapled ticket: Gatekeeper looks the files up online the first time they open. No Python runs in this step.
+      - name: notarize the package
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          umask 077
+          for v in APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+            [ -n "${!v}" ] || { echo "::error::the secret $v is not set: a macOS package must be notarized"; exit 1; }
+          done
+          key="$RUNNER_TEMP/notary.p8"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$key"
+          auth=(--key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
+          xcrun notarytool submit "$RUNNER_TEMP/out/$PKG.zip" "${auth[@]}" --wait --timeout 1h \
+            --output-format json | tee notary.json || true
+          sub=$(plutil -extract id raw -o - notary.json 2>/dev/null || true)
+          status=$(plutil -extract status raw -o - notary.json 2>/dev/null || true)
+          [ -z "$sub" ] || xcrun notarytool log "$sub" "${auth[@]}" || true
+          [ "$status" = Accepted ] || { echo "::error::notarization: ${status:-no status}"; exit 1; }
+
+      # unzipped as a player would: ditto is Archive Utility's engine
+      - name: unzip
+        run: ditto -x -k "$RUNNER_TEMP/out/$PKG.zip" "$RUNNER_TEMP/unzipped"
+
+      # a downloaded copy, as Gatekeeper sees it: every file and folder carries a browser's quarantine flag (as Archive
+      # Utility leaves them). spctl must accept the builder, clang and lld as notarized; the self-test then runs the
+      # quarantined copy, which only proves something while assessments are enabled (the step requires it).
+      - name: Gatekeeper accepts a downloaded copy
+        run: |
+          app="$RUNNER_TEMP/unzipped/$PKG"
+          q="0081;$(printf %x "$(date +%s)");Safari;$(uuidgen)"
+          find "$app" \( -type f -o -type d \) -exec xattr -w com.apple.quarantine "$q" {} +
+          xattr -p com.apple.quarantine "$app/ff7nx-builder"
+          spctl --status | tee spctl.txt
+          grep -q 'assessments enabled' spctl.txt || { echo "::error::Gatekeeper assessments are disabled on this runner"; exit 1; }
+          for f in "$app/ff7nx-builder" "$app/llvm/bin/clang" "$app/llvm/bin/lld"; do
+            [ -e "$f" ] || { echo "::error::$f is not in the package"; exit 1; }
+            # --type execute is for .app bundles ("does not seem to be an app"); a bare tool is assessed this way
+            out=$(spctl --assess --type open --context context:primary-signature -vv "$f" 2>&1) || true
+            echo "$out"
+            grep -q 'source=Notarized Developer ID' <<< "$out" || { echo "::error::Gatekeeper refuses $f"; exit 1; }
+          done
+
+      - name: the unzipped package's --self-test
+        run: |
+          app="$RUNNER_TEMP/unzipped/$PKG"
+          ls -la "$app" "$app/llvm/bin" "$app/kit"
+          test -L "$app/llvm/bin/ld.lld"   # a symlink still: lld picks its flavour from its name
+          "$app/llvm/bin/ld.lld" --version
+          "$app/ff7nx-builder" --version
+          "$app/ff7nx-builder" --self-test
+
+      - name: upload to the draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -325,7 +417,7 @@ jobs:
 
   checksums:
     name: SHA256SUMS.txt
-    needs: [draft, package]
+    needs: [draft, package, macos-sign]
     runs-on: ubuntu-22.04
     env:
       V: ${{ needs.draft.outputs.version }}

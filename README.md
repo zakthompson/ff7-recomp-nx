@@ -46,8 +46,8 @@ devkitPro, Python or anything else to install.
    file's checksum.
 2. **Unzip it** anywhere you like. On Windows, right-click it, then Extract All; don't run it from inside the zip.
 3. **macOS only:** the builder and its compiler are signed and notarized by Apple, so the unzipped folder opens like
-   any other downloaded app. The first start can take a few seconds while macOS checks it online. If macOS still
-   refuses it (it says "Python.framework" or another file "is damaged", say), press **Cancel**, not Move to Trash:
+   any other downloaded app. The first start can take a few seconds while macOS checks it online (so be online
+   the first time). If macOS still refuses it (it says "Python.framework" or another file "is damaged", say), press **Cancel**, not Move to Trash:
    the download is fine. Clear the quarantine on the unzipped folder once, in Terminal, then start the builder again:
 
    ```
