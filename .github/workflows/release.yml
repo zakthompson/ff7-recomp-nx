@@ -291,9 +291,11 @@ jobs:
           q="0081;$(printf %x "$(date +%s)");Safari;$(uuidgen)"
           find "$app" -type f -exec xattr -w com.apple.quarantine "$q" {} +
           xattr -p com.apple.quarantine "$app/ff7nx-builder"
+          spctl --status
           for f in "$app/ff7nx-builder" "$app/llvm/bin/clang" "$app/llvm/bin/lld"; do
             [ -e "$f" ] || continue
-            out=$(spctl --assess --type execute -vv "$f" 2>&1) || true
+            # --type execute is for .app bundles ("does not seem to be an app"); a bare tool is assessed this way
+            out=$(spctl --assess --type open --context context:primary-signature -vv "$f" 2>&1) || true
             echo "$out"
             grep -q 'source=Notarized Developer ID' <<< "$out" || { echo "::error::Gatekeeper refuses $f"; exit 1; }
           done
