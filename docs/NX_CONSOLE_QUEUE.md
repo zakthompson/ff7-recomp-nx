@@ -36,14 +36,16 @@ Status: **queued** (2026-12-16). Zak, 2026-12-16: "We have had enough unexplaine
 drill down to the cause." Not a release: it goes out with the next one (`docs/release/unreleased.md`).
 - **Build:** a kit built on the clean tree with FF7_TRAIL (NX_NOTES "FF7_TRAIL, the crash flight recorder"), built
   and pushed by the builder (`--out build/q-m4b-4-r5`, then `--push-only`).
-- **Card (Claude):** env.txt adds `FF7_TRAIL=1` beside `FF7_WATCHDOG=1`; note nx.log's size.
+- **Card (Claude):** env.txt drops `FF7_WATCHDOG=1` (debug mode covers it); note nx.log's size.
 - **Steps (Zak):**
+  0. In the launcher, Settings > Troubleshooting > Debug mode: on.
   1. Play as usual: a few loads from the load menu (the window both load-time aborts were in), a field walk, a
      battle. Watch for anything slower than before (the trail writes `logs/trail.txt` five times a second).
   2. Quit to hbmenu from the quick menu.
-  3. Keep playing on this build with both switches on until a crash, then start the launcher once and turn FTP on.
+  3. Keep playing on this build with Debug mode on until a crash, then start the launcher once and turn FTP on.
 - **Log lines Claude reads:**
-  - ff7.log: `[trail] FF7_TRAIL on: sdmc:/ff7-recomp-nx/logs/trail.txt every 200 ms`; at step 2 `[ff7] teardown: 2
+  - env.txt: `FF7_DEBUG=1` (the launcher wrote it at Play). ff7.log: `[ff7] debug mode on (FF7_DEBUG=1): watchdog
+    on, trail on`, `[trail] FF7_TRAIL on: sdmc:/ff7-recomp-nx/logs/trail.txt every 200 ms`, `[watchdog]` lines; at step 2 `[ff7] teardown: 2
     watcher thread(s) stopped after N ms`, the exit back to hbloader, and no `logs/trail.txt` left.
   - The frame log (`nx: frames:`) against Q-DBG-1's: no new slow frames from the trail.
   - After a crash: `logs/trail.crash.txt`, named in nx.log and crash.txt's header (`its trail as trail.crash.txt`). It

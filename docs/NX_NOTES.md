@@ -30,6 +30,11 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   `ff7.closed.log`, so it never replaces a real crash's log (Q-DBG-1: a HOME then Close replaced the 20:53 crash's copy
   before this); erpt:r not answering, to `ff7.crash.log`. Without the marker line (the launcher crashed, or the game
   before its log opened) ff7.log is an older run's: no copy, and both kept files stay.
+- **Debug mode (`FF7_DEBUG=1`, 2026-12-16).** One switch for the crash diagnostics: the launcher's Settings >
+  Troubleshooting > Debug mode writes `FF7_DEBUG=1` (or `0`) to `config/env.txt` at Play, beside FF7_BATTLE30 and
+  FF7NX_PAD_LAYOUT. In the game (`ff7_debug_mode`, ff7_trail.c) it turns on the watchdog (`FF7_WATCHDOG`, 1 s) and the
+  trail (`FF7_TRAIL`, 200 ms); either switch set in env.txt on its own, `0` included, decides for itself. ff7.log says
+  `[ff7] debug mode on (FF7_DEBUG=1): watchdog on, trail on`. FF7_MEMDIFF and FF7_WATCH (research aids) stay separate.
 - **FF7_TRAIL, the crash flight recorder (2026-12-16).** A Switch 2 data abort's report has no pc and the fault never
   reaches a handler, so which thread faulted, and in what, was lost (Q-M4b-1: two load-window aborts, a battle abort;
   the game thread's watchdog samples looked ordinary). With `FF7_TRAIL=1` in `config/env.txt` (or `FF7_TRAIL=<ms>`,

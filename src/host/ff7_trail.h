@@ -24,8 +24,13 @@ extern "C" {
 
 extern int g_ff7_trail_on;   /* set once, before the game's threads start (ff7_trail_init) */
 
-/* Reads FF7_TRAIL: unset or 0, off; 1, on with a write every 200 ms; N >= 20, every N ms. Returns the period (0:
- * off). Called at the game's boot, on the game thread, before the renderer starts. cur_func and cur_import are the
+/* Debug mode: FF7_DEBUG=1 in env.txt (the launcher's Settings > Troubleshooting > Debug mode writes it). It turns the
+ * crash diagnostics on: the watchdog (FF7_WATCHDOG, 1 s) and the trail (FF7_TRAIL, 200 ms). Either switch set on its
+ * own, 0 included, decides for itself. 1 when on. */
+int ff7_debug_mode(void);
+
+/* Reads FF7_TRAIL: unset, on (200 ms) in debug mode, else off; 0, off; 1, on with a write every 200 ms; N >= 20, every
+ * N ms. Returns the period (0: off). Called at the game's boot, on the game thread, before the renderer starts. cur_func and cur_import are the
  * runtime's g_cur_func and g_cur_import (the game thread's last lifted function and import), shown in the header;
  * either may be NULL. */
 int ff7_trail_init(const volatile uint32_t *cur_func, const char *const volatile *cur_import);

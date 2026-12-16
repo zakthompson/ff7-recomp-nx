@@ -164,6 +164,24 @@ int main(void) {
     if (f) fclose(f);
     ff7_trail_finish();
 
+    /* FF7_DEBUG=1 (the launcher's Debug mode) turns the trail on at 200 ms; FF7_TRAIL, when set, decides */
+    unsetenv("FF7_TRAIL");
+    unsetenv("FF7_DEBUG");
+    CHECK(ff7_debug_mode() == 0);
+    CHECK(ff7_trail_init(&cur_func, &cur_import) == 0);
+    setenv("FF7_DEBUG", "1", 1);
+    CHECK(ff7_debug_mode() == 1);
+    CHECK(ff7_trail_init(&cur_func, &cur_import) == 200);
+    setenv("FF7_TRAIL", "0", 1);
+    CHECK(ff7_trail_init(&cur_func, &cur_import) == 0);    /* an explicit 0 wins */
+    setenv("FF7_TRAIL", "500", 1);
+    CHECK(ff7_trail_init(&cur_func, &cur_import) == 500);
+    setenv("FF7_DEBUG", "0", 1);
+    unsetenv("FF7_TRAIL");
+    CHECK(ff7_debug_mode() == 0);
+    CHECK(ff7_trail_init(&cur_func, &cur_import) == 0);
+    unsetenv("FF7_DEBUG");
+
     if (fails) { fprintf(stderr, "test_trail: %d failure(s)\n", fails); return 1; }
     printf("test_trail: all passed\n");
     return 0;

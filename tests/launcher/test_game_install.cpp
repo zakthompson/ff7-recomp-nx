@@ -322,18 +322,18 @@ TEST(env_keeps_other_lines_crlf) {
     Paths p{td.path()};
     put(p.config("env.txt"), "# c\r\nFOO=1\r\nFF7_BATTLE30=1\r\n");
     std::string e;
-    CHECK(write_launcher_env(p, 3, true, &e));
-    CHECK_EQ(slurp(p.config("env.txt")), "# c\r\nFOO=1\r\nFF7_BATTLE30=0\r\nFF7NX_PAD_LAYOUT=xbox\n");
-    CHECK(write_launcher_env(p, 5, false, &e));
-    CHECK_EQ(slurp(p.config("env.txt")), "# c\r\nFOO=1\r\nFF7_BATTLE30=1\r\nFF7NX_PAD_LAYOUT=nintendo\n");
+    CHECK(write_launcher_env(p, 3, true, false, &e));
+    CHECK_EQ(slurp(p.config("env.txt")), "# c\r\nFOO=1\r\nFF7_BATTLE30=0\r\nFF7NX_PAD_LAYOUT=xbox\nFF7_DEBUG=0\n");
+    CHECK(write_launcher_env(p, 5, false, true, &e));   // debug mode on: FF7_DEBUG=1 (src/host/ff7_crash.c)
+    CHECK_EQ(slurp(p.config("env.txt")), "# c\r\nFOO=1\r\nFF7_BATTLE30=1\r\nFF7NX_PAD_LAYOUT=nintendo\nFF7_DEBUG=1\n");
 }
 
 TEST(env_created) {
     TempDir td;
     Paths p{td.path()};
     std::string e;
-    CHECK(write_launcher_env(p, 5, false, &e));
-    CHECK_EQ(slurp(p.config("env.txt")), "FF7_BATTLE30=1\nFF7NX_PAD_LAYOUT=nintendo\n");
+    CHECK(write_launcher_env(p, 5, false, false, &e));
+    CHECK_EQ(slurp(p.config("env.txt")), "FF7_BATTLE30=1\nFF7NX_PAD_LAYOUT=nintendo\nFF7_DEBUG=0\n");
 }
 
 TEST(env_no_final_newline_and_prefix_keys) {
@@ -341,8 +341,8 @@ TEST(env_no_final_newline_and_prefix_keys) {
     Paths p{td.path()};
     put(p.config("env.txt"), "#FF7_BATTLE30=9\nFF7_BATTLE30X=2\nA=b");
     std::string e;
-    CHECK(write_launcher_env(p, 0, false, &e));
-    CHECK_EQ(slurp(p.config("env.txt")), "#FF7_BATTLE30=9\nFF7_BATTLE30X=2\nA=b\nFF7_BATTLE30=0\nFF7NX_PAD_LAYOUT=nintendo\n");
+    CHECK(write_launcher_env(p, 0, false, false, &e));
+    CHECK_EQ(slurp(p.config("env.txt")), "#FF7_BATTLE30=9\nFF7_BATTLE30X=2\nA=b\nFF7_BATTLE30=0\nFF7NX_PAD_LAYOUT=nintendo\nFF7_DEBUG=0\n");
     CHECK(!is_file(p.config("env.txt.part")));
 }
 
@@ -358,7 +358,7 @@ TEST(env_unreadable_is_kept) {
     read_file(env, &readable);
     if (!readable) {   // (as root every file reads: nothing to test then)
         std::string e;
-        CHECK(!write_launcher_env(p, 3, false, &e));
+        CHECK(!write_launcher_env(p, 3, false, false, &e));
         CHECK(e.find("cannot read") != std::string::npos);
         CHECK(e.find("env.txt") != std::string::npos);
         CHECK(!is_file(env + ".part"));
@@ -383,7 +383,7 @@ TEST(test_write_env_keeps_unreadable_file) {
         sink = &lines;
         set_log_hook_for_tests([](const char *l) { sink->push_back(l); });
         std::string e;
-        CHECK(!write_launcher_env(p, 5, true, &e));
+        CHECK(!write_launcher_env(p, 5, true, false, &e));
         set_log_hook_for_tests(nullptr);
         size_t n = 0;
         for (auto &l : lines) if (l.find("launcher: env.txt could not be read: kept as it is") != std::string::npos) n++;

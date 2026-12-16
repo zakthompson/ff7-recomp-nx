@@ -418,6 +418,7 @@ static void *trail_writer(void *arg) {
 }
 
 void ff7_start_watchdog(void) {
+    const int debug = ff7_debug_mode();   /* FF7_DEBUG=1: the launcher's Debug mode (ff7_trail.h) */
     const int trail = ff7_trail_init(&g_cur_func, &g_cur_import);
     if (trail > 0) {
         ff7_trail_name("game");
@@ -428,7 +429,10 @@ void ff7_start_watchdog(void) {
     if (getenv("FF7_MEMDIFF") && getenv("FF7_MEMDIFF")[0] == '2') watch_start(memdiff_counters, NULL);
     if (getenv("FF7_MEMDIFF") && getenv("FF7_MEMDIFF")[0] == '1') watch_start(memdiff, NULL);
     const char *e = getenv("FF7_WATCHDOG");
-    int period = e ? atoi(e) : 0;
+    int period = e ? atoi(e) : debug;   /* debug mode: every second, unless FF7_WATCHDOG says otherwise */
+    if (debug)
+        fprintf(stderr, "[ff7] debug mode on (FF7_DEBUG=1): watchdog %s, trail %s\n", period > 0 ? "on" : "off (FF7_WATCHDOG)",
+                trail > 0 ? "on" : "off (FF7_TRAIL)");
     if (period <= 0) return;
     watch_start(watchdog, (void *)(intptr_t)period);
 }

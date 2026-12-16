@@ -131,6 +131,10 @@ std::vector<SettingsRow> *build() {
     r->push_back({"Mod cache", "cache_refresh", "Clear it after updates",
                   "After an app update the mod cache and the app's cache are emptied, and a mod's unpacked files are deleted "
                   "when the mod is updated or replaced", 't', {}});   // #106 (M4b-R22: the kit's version)
+    r->push_back({"Troubleshooting", "debug_mode", "Debug mode",   // NX: FF7_DEBUG in env.txt (src/host/ff7_crash.c)
+                  "Records what the game is doing, so a crash can be traced: logs/trail.txt, kept as logs/trail.crash.txt "
+                  "after a crash, and extra lines in logs/ff7.log. The game may run a little slower. Turn it on when you "
+                  "are asked to, or to report a crash.", 't', {}});
     return r;
 }
 

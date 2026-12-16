@@ -20,6 +20,9 @@ Empty this list after the release.
 - **A "could not start: cannot reserve the guest window" now says why in nx.log (2026-12-16).** The reservation's
   reason and the alias region's state are logged (`[ffnx] guest_mem said:`, `[ffnx] at the failure:`), and every
   start logs where the window went. Notes: nothing to update for players; mention it under fixes for testers.
+- **Debug mode (2026-12-16).** Settings > Troubleshooting > Debug mode (env.txt `FF7_DEBUG=1`) turns on the crash
+  diagnostics below and the watchdog. At release, the README's bug-report section and the issue form: "if the game
+  crashes, turn on Debug mode, play until it crashes again, and attach logs/trail.crash.txt too".
 - **FF7_TRAIL, a crash flight recorder (2026-12-16).** `FF7_TRAIL=1` in `config/env.txt` records where each
   instrumented thread is (bgfx and Vulkan calls, texture and mod file loads, audio) in `logs/trail.txt`; after a crash
   it is kept as `logs/trail.crash.txt`. Notes: for testers chasing a crash; at release, add `trail.crash.txt` to the

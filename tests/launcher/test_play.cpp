@@ -63,6 +63,7 @@ TEST(play_writes_every_file) {
     const std::string env = slurp(f.p.config("env.txt"));
     CHECK(has(env, "FF7_BATTLE30=0\n"));
     CHECK(has(env, "FF7NX_PAD_LAYOUT=nintendo\n"));
+    CHECK(has(env, "FF7_DEBUG=0\n"));   // debug mode is off by default
     const std::string prof = slurp(f.p.mods() + "/profile.xml");
     CHECK(has(prof, "Language=\"en\""));
     CHECK(has(prof, "<Mod Path=\"m\" Enabled=\"true\"/>"));
@@ -109,6 +110,17 @@ TEST(play_fps5_battle30) {
     CHECK(f.play());
     CHECK(has(f.toml(), "ff7_fps_limiter = 4\n"));
     CHECK(has(slurp(f.p.config("env.txt")), "FF7_BATTLE30=0\n"));
+}
+
+// Settings > Troubleshooting > Debug mode: FF7_DEBUG in env.txt, which turns on the watchdog and FF7_TRAIL in the game
+TEST(play_debug_mode) {
+    Fx f;
+    f.s.set_bool("debug_mode", true);
+    CHECK(f.play());
+    CHECK(has(slurp(f.p.config("env.txt")), "FF7_DEBUG=1\n"));
+    f.s.set_bool("debug_mode", false);
+    CHECK(f.play());
+    CHECK(has(slurp(f.p.config("env.txt")), "FF7_DEBUG=0\n"));
 }
 
 TEST(play_aspect3_as2) {

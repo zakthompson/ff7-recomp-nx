@@ -138,7 +138,7 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     b.catch_up = s.get_bool("catch_up");   // :3690 (upstream c8202c6, #124)
     if (!install.write_boosters(b, err)) return false;
     step("env");
-    if (!write_launcher_env(p, fps, s.get_string("pad_layout") == "xbox", err)) return false;
+    if (!write_launcher_env(p, fps, s.get_string("pad_layout") == "xbox", s.get_bool("debug_mode"), err)) return false;
     step("buttons");
     if (!write_button_map(p, s.get_string("button_map"), err)) return false;
     log("launcher: Play: engine files written (fps %d, speed %s, language %s, %d mod(s) on, quickboot '%s')", fps,

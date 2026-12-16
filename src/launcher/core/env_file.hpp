@@ -1,4 +1,4 @@
-// env_file.hpp: config/env.txt (M4b-R11). The launcher rewrites only FF7_BATTLE30 and FF7NX_PAD_LAYOUT; every other
+// env_file.hpp: config/env.txt (M4b-R11). The launcher rewrites only FF7_BATTLE30, FF7NX_PAD_LAYOUT and FF7_DEBUG; every other
 // line, comments included, is kept byte for byte. A missing key is appended; a missing file is created; a file that is
 // there but cannot be read is left alone and the write fails ("cannot read <path>").
 #pragma once
@@ -16,6 +16,7 @@ public:
 private:
     std::string path_, text_;
 };
-// FF7_BATTLE30 = 1 when fps is 5, else 0 (GameActivity.java:1255); FF7NX_PAD_LAYOUT = xbox | nintendo.
-bool write_launcher_env(const Paths &p, int fps, bool xbox_layout, std::string *err);
+// FF7_BATTLE30 = 1 when fps is 5, else 0 (GameActivity.java:1255); FF7NX_PAD_LAYOUT = xbox | nintendo; FF7_DEBUG = 1
+// with Settings > Troubleshooting > Debug mode, else 0 (the game's crash diagnostics: src/host/ff7_crash.c).
+bool write_launcher_env(const Paths &p, int fps, bool xbox_layout, bool debug, std::string *err);
 }  // namespace ff7l

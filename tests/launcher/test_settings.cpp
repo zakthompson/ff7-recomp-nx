@@ -23,7 +23,7 @@ extern "C" int ff7l_test_rename(const char *a, const char *b) {
 }
 
 TEST(settings_defaults_match_android) {
-    CHECK_EQ(kSettingDefaultsCount, (size_t)31);
+    CHECK_EQ(kSettingDefaultsCount, (size_t)32);
     LauncherSettings s("/nonexistent/launcher.json");
     for (size_t i = 0; i < kSettingDefaultsCount; i++) {
         const SettingDefault &d = kSettingDefaults[i];

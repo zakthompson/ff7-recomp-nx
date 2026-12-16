@@ -174,9 +174,14 @@ void ff7_trail_enable(int on, const volatile uint32_t *cur_func, const char *con
     g_ff7_trail_on = on;
 }
 
+int ff7_debug_mode(void) {
+    const char *e = getenv("FF7_DEBUG");
+    return e && atoi(e) > 0;
+}
+
 int ff7_trail_init(const volatile uint32_t *cur_func, const char *const volatile *cur_import) {
     const char *e = getenv("FF7_TRAIL");
-    int v = e ? atoi(e) : 0;
+    int v = e ? atoi(e) : ff7_debug_mode();
     g_period = v <= 0 ? 0 : v < 20 ? 200 : v;
     ff7_trail_enable(g_period > 0, cur_func, cur_import);
     return g_period;

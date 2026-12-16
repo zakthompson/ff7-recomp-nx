@@ -35,7 +35,7 @@ void EnvFile::set(const std::string &k, const std::string &v) {
 
 bool EnvFile::save(std::string *err) { return write_atomic(path_, text_, err); }
 
-bool write_launcher_env(const Paths &p, int fps, bool xbox_layout, std::string *err) {
+bool write_launcher_env(const Paths &p, int fps, bool xbox_layout, bool debug, std::string *err) {
     EnvFile e;
     const std::string path = p.config("env.txt");
     // final review M2: a file that is there but cannot be read (a transient SD error) is not rewritten with the two keys
@@ -47,6 +47,7 @@ bool write_launcher_env(const Paths &p, int fps, bool xbox_layout, std::string *
     }
     e.set("FF7_BATTLE30", fps == 5 ? "1" : "0");
     e.set("FF7NX_PAD_LAYOUT", xbox_layout ? "xbox" : "nintendo");
+    e.set("FF7_DEBUG", debug ? "1" : "0");
     return e.save(err);
 }
 }  // namespace ff7l

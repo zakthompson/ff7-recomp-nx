@@ -44,6 +44,7 @@ const SettingDefault kSettingDefaults[] = {
     {"catch_up", 'b', 1, "", "LauncherActivity.java:1890 (upstream c8202c6, #124)"},
     {"sharpen", 'i', 0, "", "LauncherActivity.java:2038 (upstream c8202c6, #132)"},
     {"pad_layout", 's', 0, "nintendo", "NX"},
+    {"debug_mode", 'b', 0, "", "NX (FF7_DEBUG in env.txt)"},
     {"catalog_view", 's', 0, "all", "NX (UI state)"},
 };
 const size_t kSettingDefaultsCount = sizeof(kSettingDefaults) / sizeof(kSettingDefaults[0]);
