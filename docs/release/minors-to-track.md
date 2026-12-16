@@ -5,8 +5,15 @@ the 2026-12-15 decisions (B1-B4 fixed, the ten "drop" entries dropped), and seve
 review, plus four from the reviews of the B1-B4 fixes and the music fix (Q-REL-3), and one the maintainer noticed on the console. Entries keep their numbers from
 minors-for-zak.md; the new ones continue each area's numbering (B11 to B15, E4, E5, R6 to R9, T13).
 
-**None of these is filed anywhere.** The maintainer decides how each one is tracked. No GitHub issue is opened for any
-of them without the maintainer's explicit approval of that issue.
+## Outcome (the maintainer, 2026-12-15)
+
+- **Fixed for 0.1.0:** B11, B12, B13, E3 and L14 (each entry below says where).
+- **GitHub issues:** L7 is [#1](https://github.com/zakthompson/ff7-recomp-nx/issues/1) and E5 is
+  [#2](https://github.com/zakthompson/ff7-recomp-nx/issues/2).
+- **Every other entry is dropped.** It comes back only if someone else reports it. The entries stay below as the
+  record of what was known.
+
+No GitHub issue is opened for any entry without the maintainer's explicit approval of that issue.
 
 Each entry gives what it is, who would notice it and how, the suggestion and the effort. Effort: **XS** minutes, **S**
 under an hour, **M** a few hours, **L** a day or more; **+ console** when it needs a console check.
@@ -67,6 +74,8 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
 - **Suggestion:** track (after a build succeeds, remove the kit folders and object folders it did not use, and say so
   in the log).
 - **Effort:** S.
+- **Outcome:** fixed (f3d8c7a, 09f391c): after a successful build the builder removes the kit and object folders it did
+  not use, by name and content, and logs each one.
 
 ### B12. Self-test check 6 counts a warning as a failure
 
@@ -77,6 +86,7 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
 - **Who notices:** a player whose self-test shows FAIL for check 6 while the build itself would work.
 - **Suggestion:** track (read stdout alone for the line; keep stderr for the failure message).
 - **Effort:** XS.
+- **Outcome:** fixed (e678419): check 6 reads stdout alone; stderr is shown only in a FAIL.
 
 ### B13. Ctrl-C leftovers
 
@@ -89,6 +99,9 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
   builder.log that was sent to them; (3) a Mac player who stops a build that Gatekeeper had already blocked.
 - **Suggestion:** track.
 - **Effort:** S.
+- **Outcome:** fixed (80c8ae5, 7dc2354, ad1f6cc): on Windows, Ctrl-C ends each compile's process tree with
+  taskkill; the guided start logs "stopped (Ctrl-C)"; the Gatekeeper hint is kept for a kill the stop didn't send. On
+  macOS and Linux it still kills the compiler process alone.
 
 ### B14. The frozen comma-path error names `--work`
 
@@ -166,6 +179,7 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
   two are in the README's known issues.
 - **Suggestion:** track (one item).
 - **Effort:** L.
+- **Outcome:** GitHub issue [#1](https://github.com/zakthompson/ff7-recomp-nx/issues/1).
 
 ### L8. The thread pool can come back after its shutdown
 
@@ -226,6 +240,8 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
 - **Who notices:** a player with conflicting mods (the Mods page still shows conflicts).
 - **Suggestion:** track.
 - **Effort:** M.
+- **Outcome:** fixed (63f6746, 43c104b): an installed mod's page lists its own conflict notes from the Mods page's
+  latest check.
 
 ### L15. Get mods recomputes its choices on every progress tick
 
@@ -305,6 +321,8 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
 - **Who notices:** a player at 120 FPS or at speed: the pad seems to ignore input for a moment with nothing on screen.
 - **Suggestion:** track.
 - **Effort:** S.
+- **Outcome:** fixed (f418446, e08d93b, nx-0018): the popup stays up while the shortcut mode is on, at any frame
+  rate and speed.
 
 ### E4. Music fallback leftovers (nx-0017)
 
@@ -328,6 +346,7 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
 - **Who notices:** a player who keeps the speed booster on through a story scene.
 - **Suggestion:** track (first check upstream; if it is the port, hold the speed at 1x while a movie plays).
 - **Effort:** S to M + console.
+- **Outcome:** GitHub issue [#2](https://github.com/zakthompson/ff7-recomp-nx/issues/2).
 
 ## Release, kit and CI
 

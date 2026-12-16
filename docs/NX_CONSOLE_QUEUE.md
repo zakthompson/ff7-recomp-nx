@@ -28,6 +28,22 @@ known issue left for later. Q-M4b-4 passed on run 6 (2026-12-14): runs 1-6 ran o
 (their entries and results are under "Closed and superseded"). What stays open is Q-M4b-1 (deferred indefinitely, 2026-12-14) and Q-M4b-2, which wait for a repeat,
 and M4b-R21's known issue (HOME, then the next NRO load).
 
+### Q-REL-5: 0.1.0-rc2, the five fixes
+
+Status: **open**. The `ff7-recomp-nx-0.1.0-rc2-windows-x64.zip` from the rc2 draft, on Zak's Windows PC, with the
+same work folder as rc1:
+1. **Builder (B11, B13):** the guided start builds. `builder.log` has `work: removed ...` lines for rc1's unpacked kit
+   and object folders. Start a second build and press Ctrl-C once while it compiles: it stops, no `clang` stays in
+   Task Manager, and `builder.log` ends with `stopped (Ctrl-C)`. Then build again to the end and push.
+2. **Self-test (B12):** `ff7nx-builder --self-test` shows 6/6 PASS.
+3. **Shortcut popup (E3):** in the game at 120 FPS, at 3x speed, hold L3: "Waiting for shortcut input.." stays up for
+   as long as the mode is on, and goes away when it ends.
+4. **Conflict notes (L14):** with two mods that conflict, open the Mods page and let its check finish, then open one of
+   the installed mods' pages: it lists its own conflict notes. Then on the Mods page turn one of them off and leave
+   the page at once; that mod's partner's page shows no notes, or the new ones, never the old ones.
+
+Logs to `logs/q-rc2/`: `builder.log`, `nx.log`, `launcher.log`.
+
 ### Q-REL-4: 0.1.0-rc1, the Windows package
 
 Status: **passed** (Zak, 2026-12-15). The `ff7-recomp-nx-0.1.0-rc1-windows-x64.zip` from the draft, on Zak's Windows PC
