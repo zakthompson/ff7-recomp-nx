@@ -613,6 +613,9 @@ log lines are the `ftp:` ones below, appended to `<out>/builder.log` (the build'
     an `--allow-toolchain-mismatch` build made with another GCC are never reused;
   - `<work>/guest.rsp`, `ff7-recomp-nx.elf`, `.map` (kept for crash addresses), `.nacp`, `.nro`;
   - `<out>/builder.log`, `<out>/sd/`, `<out>/sd-seed/`.
+  - (2026-12-15, B11) a build that succeeds removes the `<work>/kit/<VERSION>/` and `<work>/obj/.../` folders it
+    did not use (the builder's own folder names only, never through a link; logged `work: removed ...`, and a
+    folder that cannot be removed is logged and left). A failed or stopped build removes nothing.
 - **End to end:** `tools/nx/builder_e2e.sh` (in `nx_check --full`, after `kit`) runs the builder twice on the real
   install (`FF7_INSTALL`) and the newest kit in `build/builder-e2e/`: run 1 lifts and compiles everything, the lift
   equals the in-tree `generated/recomp` (`lift_stats.json` aside: it holds the lift's time), `-g` changes none of

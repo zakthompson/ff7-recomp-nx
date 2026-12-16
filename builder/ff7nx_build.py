@@ -18,7 +18,8 @@ card's root in the PC's reader: ff7nx/sdcopy.py, with the push's rules) and, wit
 server. No devkitPro is needed. --allow-toolchain-mismatch is accepted for old scripts and ignored (logged): there is
 one toolchain. Until check, kit and toolchain have all
 passed, nothing is lifted, compiled or staged: the only writes are a zip kit's unpack under <work>/kit/ and
-builder.log (when --out exists).
+builder.log (when --out exists). A build that succeeds removes the kits unpacked under <work>/kit/ and the object
+folders under <work>/obj/ that it did not use (logged `work: removed ...`; ff7nx/prune.py).
 With no arguments and an interactive stdin (a player double-clicking the app), the guided start (ff7nx/guided.py) asks
 for the FF7 folder (Steam's are found: ff7nx/steam.py), --sd or --ftp and the languages, then runs that build; on
 Windows, the frozen app then waits for Enter before its window closes.
@@ -55,7 +56,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ff7nx import check, frozen, ftp, guided, sdcopy, selftest, stage, toolchain  # noqa: E402
 from ff7nx import compile as guest  # noqa: E402
 from ff7nx import kit as kitmod  # noqa: E402
-from ff7nx import lift, link  # noqa: E402
+from ff7nx import lift, link, prune  # noqa: E402
 from ff7nx.version import BUILDER_VERSION  # noqa: E402
 from ff7nx.kitformat import KitError  # noqa: E402
 
@@ -543,6 +544,8 @@ def _build(a, env, log):
         return log.fail(EXIT_BUILD, step, _oserror(e))
     except EOFError:   # ftplib: the server closed the connection
         return log.fail(EXIT_BUILD, step, "the FTP server closed the connection")
+    # the build succeeded: the kits and objects it did not use go (each logged; one that cannot is left, no error)
+    prune.prune_work(work, kit.root, obj_dir, log=lambda m: log("work: " + m))
     log(f"done in {time.time() - t0:.0f}s: {out}")
     return EXIT_OK
 

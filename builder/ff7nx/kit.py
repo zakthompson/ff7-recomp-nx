@@ -23,6 +23,7 @@ _TOKEN = re.compile(r"@[A-Z][A-Z0-9_]*@")
 _DEBUG = re.compile(r"-g(?:gdb|dwarf(?:-[2-5])?|split-dwarf|line-tables-only|z(?:=[a-z-]+)?|(?:no-)?column-info"
                     r"|btf|ctf)?[0-3]?")
 DAMAGED = "the kit is damaged; download it again"
+VERSION_NAME = re.compile(r"[A-Za-z0-9._+-]+")   # a kit's VERSION, the name of its folder under <work>/kit/
 ICON = "sd/icon.jpg"   # the NRO's icon
 OLD_KIT = "this kit is for the devkitPro builder (kit format 1); use the builder that came with it, or a newer kit"
 # the tokens each template may use: what compile_cmd and link_cmd map
@@ -105,7 +106,7 @@ def _unpack(zpath, work, log, force=False):
                 manifest = z.read(kf.MANIFEST)
             except KeyError as e:
                 raise KitError(f"{zpath} has no {e.args[0]}: not an engine kit, or {DAMAGED}") from None
-            if not re.fullmatch(r"[A-Za-z0-9._+-]+", version) or version in (".", ".."):
+            if not VERSION_NAME.fullmatch(version) or version in (".", ".."):
                 raise KitError(f"{zpath}: its VERSION {version!r} is not a version name: {DAMAGED}")
             dest = os.path.join(work, "kit", version)
             try:

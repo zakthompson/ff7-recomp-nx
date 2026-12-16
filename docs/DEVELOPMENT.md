@@ -189,7 +189,10 @@ then build from your FF7 with a kit:
 ```
 
 - **Reuse the same `--out`** across runs: its lift and compiled objects are cached under `<out>/.work`, keyed so that
-  a new kit with the same lifter reuses them. A new folder means a fresh lift and compile (about 20 minutes).
+  a new kit with the same lifter reuses them. A new folder means a fresh lift and compile (about 20 minutes). A build
+  that succeeds removes the unpacked kits (`.work/kit/<VERSION>/`) and object folders (`.work/obj/...`) it did not
+  use (`work: removed ...` in the log; `builder/ff7nx/prune.py`), so switching `--guest-debug`, the kit's
+  COMPILEVERSION or the LLVM in one `--out` recompiles everything the next time it is switched back.
 - `--llvm` can also come from `$FF7NX_LLVM`. Without either, a source run looks for `llvm/` beside the builder.
 - `--self-test`, `--guest-debug` (keeps `-g`; it changes no instructions) and the other options are in the
   docstring of `builder/ff7nx_build.py` and in `--help`. With no arguments from a terminal, it runs the players'

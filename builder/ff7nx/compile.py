@@ -50,10 +50,14 @@ class CompileReport:
     seconds: float
 
 
+# an object cache's folder name, as obj_dir_for makes it (<sha1[:12]>-<LIFTVERSION> is the lift key)
+OBJ_DIR_NAME = re.compile(r"[0-9a-f]{12}-.+-clang[A-Za-z0-9._+-]+-(?:g|nog)")
+
+
 def obj_dir_for(work, lift_key, kit, tc, debug):
     """The object cache: the lift, the kit's COMPILEVERSION (its headers, compile.args and the kit's LLVM) and this
     machine's clang (another LLVM than the kit's makes its own objects). A newer kit with the same LIFTVERSION and
-    COMPILEVERSION reuses every object."""
+    COMPILEVERSION reuses every object; a successful build removes the others (prune.py)."""
     clang = re.sub(r"[^A-Za-z0-9._+-]", "_", tc.llvm_version)
     return os.path.join(os.path.abspath(work), "obj",
                         f"{lift_key}-{kit.compileversion}-clang{clang}-{'g' if debug else 'nog'}")
