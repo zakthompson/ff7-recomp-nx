@@ -4,18 +4,34 @@
 #include <stdlib.h>
 #include <string.h>
 
-nx_heap_plan nx_heap_split(uint64_t override_bytes, uint64_t want_host_bytes, uint64_t granule)
+nx_heap_limits nx_heap_limits_for(int switch2)
+{
+    const nx_heap_limits sw2 = {3072, 2304, 1024}, sw1 = {2048, 640, 1024};
+    return switch2 ? sw2 : sw1;
+}
+
+nx_heap_limits nx_heap_limits_current(void)
+{
+#ifdef __SWITCH2__
+    return nx_heap_limits_for(1);
+#else
+    return nx_heap_limits_for(0);
+#endif
+}
+
+nx_heap_plan nx_heap_split(uint64_t override_bytes, uint64_t want_host_bytes, uint64_t granule,
+                           const nx_heap_limits *lim)
 {
     nx_heap_plan p = {0, 0};
     if (granule == 0) granule = 1;
     const uint64_t total = override_bytes - override_bytes % granule;
     uint64_t host = (want_host_bytes + granule - 1) / granule * granule;
     if (host > total) host = total;
-    const uint64_t keep = (uint64_t)NX_HEAP_KEEP_MB * NX_MB;
+    const uint64_t keep = (uint64_t)lim->keep_mb * NX_MB;
     if (total - host < keep) {
         host = total > keep ? (total - keep) / granule * granule : 0;
     }
-    if (host < (uint64_t)NX_HEAP_MIN_HOST_MB * NX_MB) return p;   /* refuse */
+    if (host < (uint64_t)lim->min_host_mb * NX_MB) return p;   /* refuse */
     p.host_bytes = host;
     p.give_back_bytes = override_bytes - host;
     return p;

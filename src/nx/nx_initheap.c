@@ -7,9 +7,21 @@
 
 #include <switch.h>
 
+/* FF7NX_HOST_HEAP_MB (CMake) overrides the console's default host share; 0 or unset means the default. */
 #ifndef NX_HOST_HEAP_MB
-#define NX_HOST_HEAP_MB NX_HEAP_DEFAULT_HOST_MB
+#define NX_HOST_HEAP_MB 0
 #endif
+
+/* Appends s, or v in decimal, at *p (no printf: this runs before the heap exists). */
+static char *put_s(char *p, const char *s) { while (*s) *p++ = *s++; return p; }
+static char *put_u(char *p, u64 v)
+{
+    char t[24];
+    int n = 0;
+    do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (n) *p++ = t[--n];
+    return p;
+}
 
 static u64 align_up(u64 v, u64 a) { return (v + a - 1) & ~(a - 1); }
 
@@ -35,16 +47,22 @@ void __libnx_initheap(void)
     g_nx_ih.start_tick = armGetSystemTick();
     g_nx_ih.total_rc = svcGetInfo(&g_nx_ih.total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     g_nx_ih.used_rc = svcGetInfo(&g_nx_ih.used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
-    g_nx_ih.want_host = (u64)NX_HOST_HEAP_MB * NX_MB;
+    const nx_heap_limits lim = nx_heap_limits_current();
+    g_nx_ih.want_host = (u64)(NX_HOST_HEAP_MB ? (u32)NX_HOST_HEAP_MB : lim.default_host_mb) * NX_MB;
     if (envHasHeapOverride()) {
         g_nx_ih.override = 1;
         addr = envGetHeapOverrideAddr(), size = envGetHeapOverrideSize();
         g_nx_ih.override_addr = (u64)addr, g_nx_ih.override_size = size;
-        g_nx_ih.plan = nx_heap_split(size, g_nx_ih.want_host, NX_HEAP_ALIGN);
+        g_nx_ih.plan = nx_heap_split(size, g_nx_ih.want_host, NX_HEAP_ALIGN, &lim);
         u64 base = 0;
         if (g_nx_ih.plan.host_bytes == 0) {
-            g_nx_ih.problem = "Not enough memory for ff7-recomp-nx: the heap the loader gave is too small for the 2 GB guest window. "
-                           "Start it with title takeover (hold R while starting a game).";
+            char *p = g_nx_ih.problem_buf;
+            p = put_s(p, "Not enough memory for ff7-recomp-nx: the loader's heap ("), p = put_u(p, size / NX_MB);
+            p = put_s(p, " MB) is too small (it needs at least "), p = put_u(p, lim.min_host_mb);
+            p = put_s(p, " MB for the game and "), p = put_u(p, lim.keep_mb);
+            p = put_s(p, " MB for its guest memory). Start it with title takeover (hold R while starting a game).");
+            *p = 0;
+            g_nx_ih.problem = g_nx_ih.problem_buf;
         } else if (R_SUCCEEDED(svcGetInfo(&base, InfoType_HeapRegionAddress, CUR_PROCESS_HANDLE, 0))) {
             const u64 end = heap_end_from(base);
             const u64 new_size = align_up((u64)addr + g_nx_ih.plan.host_bytes - base, NX_HEAP_ALIGN), new_end = base + new_size;

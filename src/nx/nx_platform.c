@@ -10,6 +10,7 @@
 int nx_exit_thread_count(void) __attribute__((weak));   /* the game NRO's nx_exit.c; see ff7_platform_stats */
 #include "nx_frames.h"
 #include "nx_guest_window.h"
+#include "nx_heap.h"
 #include "nx_log.h"
 #include "nx_pad_map.h"
 #include "nx_rumble.h"
@@ -198,17 +199,10 @@ void *ff7_platform_frame_window(void)
 
 void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads)
 {
-#ifdef __SWITCH2__
-    const u64 total = heapGetTotalSize(), free_b = heapGetFreeSize();   /* the lines "nx: heap total N MB, free M MB" are these */
+    uint64_t total, free_b;
+    nx_heap_stats(&total, &free_b);   /* the lines "nx: heap total N MB, free M MB" are these */
     *heap_free_mb = (int)(free_b >> 20);
     *heap_used_mb = (int)((total - free_b) >> 20);
-#else
-    /* Switch 1: libnx has no heapGetTotalSize/heapGetFreeSize: -1 (unknown, as on the Mac), logged once */
-    static int heap_said;
-    *heap_free_mb = -1;
-    *heap_used_mb = -1;
-    if (!heap_said) { heap_said = 1; nx_logf("nx: stats: heap free/used not read on Switch 1 (reported as -1)"); }
-#endif
     /* nx_exit_thread_count lives in nx_exit.c (the game NRO's nx_game_main, with the registry it reads); the bring-up NRO
      * links this file without it, so the reference is weak: -1 there, logged once. */
     if (nx_exit_thread_count) *threads = nx_exit_thread_count();

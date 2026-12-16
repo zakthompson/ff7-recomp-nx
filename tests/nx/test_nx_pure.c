@@ -22,23 +22,43 @@
 
 static int test_nx_heap_split(void)
 {
-    nx_heap_plan p = nx_heap_split(9001 * MB, 3072 * MB, 2 * MB);
+    const nx_heap_limits sw2 = nx_heap_limits_for(1);
+    nx_heap_plan p = nx_heap_split(9001 * MB, 3072 * MB, 2 * MB, &sw2);
     CHECK(p.host_bytes == 3072 * MB);
     CHECK(p.give_back_bytes == 9001 * MB - 3072 * MB);
-    p = nx_heap_split(5000 * MB, 3072 * MB, 2 * MB);
+    p = nx_heap_split(5000 * MB, 3072 * MB, 2 * MB, &sw2);
     CHECK(p.host_bytes == 2696 * MB);
     CHECK(5000 * MB - p.host_bytes == 2304 * MB);
     CHECK(p.give_back_bytes == 2304 * MB);
-    p = nx_heap_split(3000 * MB, 3072 * MB, 2 * MB);
+    p = nx_heap_split(3000 * MB, 3072 * MB, 2 * MB, &sw2);
     CHECK(p.host_bytes == 0 && p.give_back_bytes == 0);
-    p = nx_heap_split(9001 * MB, 3071 * MB + 1, 2 * MB);   /* odd request rounds up to 2 MB */
+    p = nx_heap_split(9001 * MB, 3071 * MB + 1, 2 * MB, &sw2);   /* odd request rounds up to 2 MB */
     CHECK(p.host_bytes == 3072 * MB);
-    p = nx_heap_split(9001 * MB, 1025 * MB, 2 * MB);
+    p = nx_heap_split(9001 * MB, 1025 * MB, 2 * MB, &sw2);
     CHECK(p.host_bytes == 1026 * MB);
-    p = nx_heap_split(9001 * MB, 100 * MB, 2 * MB);        /* under the 1024 MB floor: refuse */
+    p = nx_heap_split(9001 * MB, 100 * MB, 2 * MB, &sw2);        /* under the 1024 MB floor: refuse */
     CHECK(p.host_bytes == 0);
-    p = nx_heap_split(3400 * MB, 3072 * MB, 2 * MB);       /* 3400-2304 = 1096 MB, still >= 1024 */
+    p = nx_heap_split(3400 * MB, 3072 * MB, 2 * MB, &sw2);       /* 3400-2304 = 1096 MB, still >= 1024 */
     CHECK(p.host_bytes == 1096 * MB);
+    return 0;
+}
+
+static int test_heap_limits(void)
+{
+    const nx_heap_limits sw2 = nx_heap_limits_for(1), sw1 = nx_heap_limits_for(0);
+    CHECK(sw2.default_host_mb == 3072 && sw2.keep_mb == 2304 && sw2.min_host_mb == 1024);
+    CHECK(sw1.default_host_mb == 2048 && sw1.keep_mb == 640 && sw1.min_host_mb == 1024);
+    nx_heap_plan p = nx_heap_split(8991 * MB, 3072 * MB, 2 * MB, &sw2);
+    CHECK(p.host_bytes == 3072 * MB && p.give_back_bytes == 5919 * MB);
+    p = nx_heap_split(2900 * MB, 2048 * MB, 2 * MB, &sw1);          /* fits: 2900-2048 >= 640 */
+    CHECK(p.host_bytes == 2048 * MB);
+    p = nx_heap_split(2500 * MB, 2048 * MB, 2 * MB, &sw1);          /* shrinks the host to 2500-640 */
+    CHECK(p.host_bytes == 1860 * MB);
+    p = nx_heap_split(1500 * MB, 2048 * MB, 2 * MB, &sw1);          /* 1500-640 < 1024: refuse */
+    CHECK(p.host_bytes == 0);
+    /* nx_launch_problem takes no limits (console independent): the hold-R message for applet mode, tested once */
+    nx_launch_info applet = { 0, 0, 2900 * MB };
+    CHECK(nx_launch_problem(&applet) && strcmp(nx_launch_problem(&applet), MSG) == 0);
     return 0;
 }
 
@@ -1490,6 +1510,7 @@ int main(void)
 {
     int fails = 0;
     fails += test_nx_heap_split();
+    fails += test_heap_limits();
     fails += test_nx_launch_problem();
     fails += test_nx_launch_refusal();
     fails += test_nx_boot_failure_message();

@@ -9,16 +9,25 @@ extern "C" {
 #endif
 
 #define NX_MB ((uint64_t)1 << 20)
-#define NX_HEAP_DEFAULT_HOST_MB 3072u   /* the host's share of the loader's heap by default */
-#define NX_HEAP_KEEP_MB 2304u           /* what stays for the 2 GB guest window + 48 MB system resource + kernel */
-#define NX_HEAP_MIN_HOST_MB 1024u       /* below this the launch is refused */
+/* The loader's heap limits per console. Switch 2 keeps the whole 2 GB guest window's share (plus the 48 MB system
+ * resource and kernel); Switch 1 has about 3.2 GB in title takeover, so it keeps a guest budget instead (PROVISIONAL
+ * until Q-S1-1/Q-S1-3 are measured: a 512 MB guest budget plus the system resource and slack). */
+typedef struct {
+    uint32_t default_host_mb;   /* the host's share of the loader's heap by default */
+    uint32_t keep_mb;           /* what stays for the guest memory + system resource + kernel */
+    uint32_t min_host_mb;       /* below this the launch is refused */
+} nx_heap_limits;
+
+nx_heap_limits nx_heap_limits_for(int switch2);   /* pure: both consoles' values, testable on the Mac */
+nx_heap_limits nx_heap_limits_current(void);      /* nx_heap_limits_for(1) under __SWITCH2__, else (0) */
 
 typedef struct { uint64_t host_bytes, give_back_bytes; } nx_heap_plan;
 
 /* How the loader's heap (override_bytes) is split: the host keeps want_host_bytes (rounded up to granule, capped
- * at the override), the rest goes back to the kernel for the guest window. Under NX_HEAP_KEEP_MB left, the host
- * share shrinks to keep it; if the host would then be under NX_HEAP_MIN_HOST_MB, host_bytes is 0 (refuse). */
-nx_heap_plan nx_heap_split(uint64_t override_bytes, uint64_t want_host_bytes, uint64_t granule);
+ * at the override), the rest goes back to the kernel for the guest window. Under lim->keep_mb left, the host
+ * share shrinks to keep it; if the host would then be under lim->min_host_mb, host_bytes is 0 (refuse). */
+nx_heap_plan nx_heap_split(uint64_t override_bytes, uint64_t want_host_bytes, uint64_t granule,
+                           const nx_heap_limits *lim);
 
 typedef struct { int applet_type; uint64_t sys_resource; uint64_t heap_override; } nx_launch_info;
 

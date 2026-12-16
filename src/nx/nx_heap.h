@@ -27,7 +27,11 @@ const char *nx_heap_problem(void);
 /* Logs the boot-time heap facts: the plan, every svcGetInfo value, heapGetTotalSize/FreeSize, the tick rate. */
 void nx_heap_log_boot(void);
 
-/* The heap's total and free bytes, one line. */
+/* The host heap's total and free bytes: Switch 2 from heapGetTotalSize/FreeSize, Switch 1 (libnx has neither) from
+ * newlib's fake heap bounds and mallinfo(). Both nx_heap_log_usage and ff7_platform_stats read it here. */
+void nx_heap_stats(uint64_t *total, uint64_t *free_);
+
+/* The heap's total and free bytes, one line (Switch 1 says "(newlib mallinfo)"). */
 void nx_heap_log_usage(void);
 
 /* the loader's heap override size, 0 if none */

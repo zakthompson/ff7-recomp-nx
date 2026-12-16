@@ -2,6 +2,7 @@
 #include "nx_heap_priv.h"
 #include "nx_log.h"
 #include <inttypes.h>
+#include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -73,6 +74,12 @@ static void info(const char *name, u32 id)
 
 void nx_heap_log_boot(void)
 {
+    const nx_heap_limits lim = nx_heap_limits_current();
+#ifdef __SWITCH2__
+    nx_logf("nx: heap limits (switch2): host %u MB, guest keep %u MB, min host %u MB", lim.default_host_mb, lim.keep_mb, lim.min_host_mb);
+#else
+    nx_logf("nx: heap limits (switch1): host %u MB, guest keep %u MB, min host %u MB", lim.default_host_mb, lim.keep_mb, lim.min_host_mb);
+#endif
     nx_logf("nx: TotalMemorySize at start %" PRIu64 " MB (rc 0x%x), UsedMemorySize %" PRIu64 " MB (rc 0x%x)",
             g_ih.total / NX_MB, (unsigned)g_ih.total_rc, g_ih.used / NX_MB, (unsigned)g_ih.used_rc);
     if (g_ih.override)
@@ -114,11 +121,27 @@ void nx_heap_log_boot(void)
     nx_logf("nx: armGetSystemTickFreq = %" PRIu64 " Hz", (u64)armGetSystemTickFreq());
 }
 
-void nx_heap_log_usage(void)
+void nx_heap_stats(uint64_t *total, uint64_t *free_)
 {
 #ifdef __SWITCH2__
-    nx_logf("nx: heap total %" PRIu64 " MB, free %" PRIu64 " MB", (u64)heapGetTotalSize() / NX_MB, (u64)heapGetFreeSize() / NX_MB);
+    *total = heapGetTotalSize(), *free_ = heapGetFreeSize();
 #else
-    nx_logf("nx: heap total/free not read (Switch 1: libnx has no heapGetTotalSize/heapGetFreeSize)");
+    /* Switch 1: libnx has no heapGetTotalSize/heapGetFreeSize. The total is the fake heap newlib's malloc grows in
+     * (fake_heap_start/end, set by __libnx_initheap), the in-use part is newlib's mallinfo().uordblks. */
+    extern char *fake_heap_start, *fake_heap_end;
+    const uint64_t t = (uint64_t)(fake_heap_end - fake_heap_start);
+    const uint64_t used = (uint64_t)mallinfo().uordblks;
+    *total = t, *free_ = t > used ? t - used : 0;
+#endif
+}
+
+void nx_heap_log_usage(void)
+{
+    uint64_t total, free_;
+    nx_heap_stats(&total, &free_);
+#ifdef __SWITCH2__
+    nx_logf("nx: heap total %" PRIu64 " MB, free %" PRIu64 " MB", total / NX_MB, free_ / NX_MB);
+#else
+    nx_logf("nx: heap total %" PRIu64 " MB, free %" PRIu64 " MB (newlib mallinfo)", total / NX_MB, free_ / NX_MB);
 #endif
 }

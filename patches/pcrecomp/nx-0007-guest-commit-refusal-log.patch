@@ -1,0 +1,18 @@
+diff --git a/runtime/recomp32/guest_mem_horizon.c b/runtime/recomp32/guest_mem_horizon.c
+index 21283ff..7d4bad8 100644
+--- a/runtime/recomp32/guest_mem_horizon.c
++++ b/runtime/recomp32/guest_mem_horizon.c
+@@ -137,6 +137,13 @@ int guest_mem_os_commit(void *host, uint64_t size)
+         Result rc = svcMapPhysicalMemory((void *)at, to - at);
+         if (R_FAILED(rc)) {
+             fprintf(stderr, "[guest_mem/nx] svcMapPhysicalMemory(0x%" PRIx64 ", 0x%" PRIx64 ") failed: %s\n", at, to - at, rcs(rc));
++            {   /* the kernel's limit is the budget: say where this commit hit it (this call's MB, the process's MB) */
++                uint64_t used = 0, total = 0;
++                svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
++                svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
++                fprintf(stderr, "[guest_mem] commit refused rc 0x%x at %" PRIu64 " MB mapped (this commit); process uses %" PRIu64 " of %" PRIu64 " MB\n",
++                        (unsigned)rc, (at - start) >> 20, used >> 20, total >> 20);
++            }
+             /* the caller marks nothing committed: give back what this call mapped, so a retry maps it afresh */
+             if (at > start) {
+                 Result urc = svcUnmapPhysicalMemory((void *)start, at - start);
