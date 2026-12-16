@@ -34,8 +34,9 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 Status: **queued** (2026-12-16). Zak, 2026-12-16: "We have had enough unexplained crashes now to motivate me to really
 drill down to the cause." Not a release: it goes out with the next one (`docs/release/unreleased.md`).
-- **Build:** a kit built on the clean tree with FF7_TRAIL (NX_NOTES "FF7_TRAIL, the crash flight recorder"), built
-  and pushed by the builder (`--out build/q-m4b-4-r5`, then `--push-only`).
+- **Build:** kit `0.1.0-24-g503db0f` (FF7_TRAIL and Debug mode), built and pushed by the builder (`--out
+  build/q-m4b-4-r5`, then `--push-only`) at 23:40 UTC 2026-12-16; the card's NRO 156524949 bytes, as built. env.txt
+  then held `FF7_BATTLE30=0`, `FF7NX_PAD_LAYOUT=nintendo`; nx.log 1492338 bytes.
 - **Card (Claude):** env.txt drops `FF7_WATCHDOG=1` (debug mode covers it); note nx.log's size.
 - **Steps (Zak):**
   0. In the launcher, Settings > Troubleshooting > Debug mode: on.
