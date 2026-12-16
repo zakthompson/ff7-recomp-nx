@@ -54,8 +54,9 @@ still running -> svcExitProcess`).
   logged: guest_mem_horizon.c's reason went to stderr before main. Now captured (NX_NOTES "What the guest window's
   reservation said"); M4b-R21's known issue (HOME, then the next NRO load) may be the same thing.
 
-- **Build (run 2):** a kit built on the clean tree with the reservation note and ff7.closed.log, pushed by the builder
-  (`--out build/q-m4b-4-r5`, then `--push-only`).
+- **Build (run 2):** the kit `build/kit/kit-switch2-0.1.0-19-gfd52308.zip` (`bash tools/nx/build_kit.sh` on the clean
+  tree at fd52308; gate PASS), built by the builder (`--out build/q-m4b-4-r5`; the exit-path guard passes on its ELF),
+  then `--push-only`. Card prep done: crash.txt moved to `logs/crash.qdbg1.txt`, nx.log 1442629 bytes before run 2.
 - **Card (Claude, before Zak; FTP up):** env.txt keeps `FF7_WATCHDOG=1`; note nx.log's size; move any
   `logs/crash.txt` aside.
 - **Steps (Zak):**
@@ -250,7 +251,12 @@ null host pointer passed as guest 0 (argument type Pc)`, then nothing (a clean l
 now stop in that one window, between a save picked from the load menu and the field's first frame, with different mods
 (2 against 15) and frame rates (120 against 60). The last `[watchdog]` sample (the second before the abort) has the game
 thread in ordinary engine code (`0x00676578` engine_get_game_object most, no import), which points at another thread
-or at a fault within that last second. Earlier: the 2026-12-16 17:57:41 data abort 60 s into a battle (not a load; not
+or at a fault within that last second. **Not reproduced on the Mac** (2026-12-16, the scratchpad loop
+`repro_load.sh`: Zak's card save00.ff7, quickboot Continue into the field, map 124, the watchdog on, three guest bases
+in turn): 9 of 9 clean with no mods (`logs/repro-load-20261216-160655`) and 9 of 9 clean with the card's field mods
+(NinoStyle Chibi Field Models, Enhanced Stock UI with the card's options, Gameplay Tweaks;
+`logs/repro-load-20261216-163929`). The Mac build has no Vulkan driver, audio output or their threads (Noop renderer,
+null audio), so those are left: the next step is per-thread breadcrumbs on the console. Earlier: the 2026-12-16 17:57:41 data abort 60 s into a battle (not a load; not
 reproduced in a later half hour of reactor-escape battles; logs `logs/crash-20261216-1757/`). Seen again on 0.1.0-rc1 (2026-12-15 22:29:51 UTC, the Windows-built NRO): about 7 s after a game start, while
 loading a save from the title's load menu (ff7.log's last screen 20, no screen 0), 120 FPS, a fresh pipeline cache,
 mods AbyssWolf Avatars and Arranged Soundtrack; error 2168-0002, no pc; the next start (60 FPS) was fine. Logs in
