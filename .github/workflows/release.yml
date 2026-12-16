@@ -275,13 +275,22 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: macos-unsigned
-          path: ${{ runner.temp }}
+          path: ${{ runner.temp }}/artifact
+      # the tar comes from a job that ran third-party code: every member must sit under dist/ff7nx-builder/ or llvm/,
+      # with no absolute path and no "..", and it is unpacked into a folder of its own (secrets are written elsewhere,
+      # into fresh mktemp folders it cannot name)
       - name: unpack them
         run: |
-          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/macos-unsigned.tar"
-          rm "$RUNNER_TEMP/macos-unsigned.tar"
-          test -x "$RUNNER_TEMP/dist/ff7nx-builder/ff7nx-builder"
-          test -L "$RUNNER_TEMP/llvm/bin/ld.lld"
+          t="$RUNNER_TEMP/artifact/macos-unsigned.tar"
+          tar -tf "$t" > members.txt
+          bad=$(grep -Ev '^(dist/ff7nx-builder|llvm)(/|$)' members.txt | head -5 || true)
+          [ -z "$bad" ] || { echo "::error::unexpected tar members: $bad"; exit 1; }
+          ! grep -Eq '(^|/)\.\.(/|$)' members.txt || { echo "::error::a tar member holds .."; exit 1; }
+          mkdir "$RUNNER_TEMP/in"
+          tar -C "$RUNNER_TEMP/in" -xf "$t" dist/ff7nx-builder llvm
+          rm -rf "$RUNNER_TEMP/artifact"
+          test -x "$RUNNER_TEMP/in/dist/ff7nx-builder/ff7nx-builder"
+          test -L "$RUNNER_TEMP/in/llvm/bin/ld.lld"
 
       - name: the engine kit from the draft
         env:
@@ -302,10 +311,11 @@ jobs:
           for v in MACOS_CERT_P12 MACOS_CERT_PASSWORD; do
             [ -n "${!v}" ] || { echo "::error::the secret $v is not set: a macOS package must be signed"; exit 1; }
           done
-          kc="$RUNNER_TEMP/sign.keychain-db"
-          p12="$RUNNER_TEMP/sign.p12"
+          sec=$(mktemp -d "$RUNNER_TEMP/sign.XXXXXXXX")
+          kc="$sec/sign.keychain-db"
+          p12="$sec/sign.p12"
           kp=$(openssl rand -hex 24)
-          trap 'security delete-keychain "$kc" 2>/dev/null || true; rm -f "$p12"' EXIT
+          trap 'security delete-keychain "$kc" 2>/dev/null || true; rm -rf "$sec"' EXIT
           printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$p12"
           security create-keychain -p "$kp" "$kc"
           security set-keychain-settings -lut 21600 "$kc"
@@ -318,8 +328,8 @@ jobs:
           [ -n "$id" ] || { echo "::error::no Developer ID Application identity in MACOS_CERT_P12"; exit 1; }
           security find-identity -v -p codesigning "$kc" | grep "$id"
 
-          app="$RUNNER_TEMP/dist/ff7nx-builder"
-          llvm="$RUNNER_TEMP/llvm"
+          app="$RUNNER_TEMP/in/dist/ff7nx-builder"
+          llvm="$RUNNER_TEMP/in/llvm"
           sign() { codesign --force --timestamp --options runtime --sign "$id" "$1"; }
           # every regular file whose content is Mach-O (lib-dynload's .so files included), the deepest first;
           # symlinks (ld.lld, clang, the framework's links) are left alone
@@ -350,8 +360,8 @@ jobs:
 
       - name: make_package.py
         run: |
-          python tools/release/make_package.py --os "$OS_NAME" --dist "$RUNNER_TEMP/dist/ff7nx-builder" \
-            --llvm "$RUNNER_TEMP/llvm" --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/out"
+          python tools/release/make_package.py --os "$OS_NAME" --dist "$RUNNER_TEMP/in/dist/ff7nx-builder" \
+            --llvm "$RUNNER_TEMP/in/llvm" --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/out"
 
       # Apple's notarization of the zip players download; the job fails unless Apple accepts it. A zip cannot carry a
       # stapled ticket: Gatekeeper looks the files up online the first time they open. No Python runs in this step.
@@ -365,8 +375,9 @@ jobs:
           for v in APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
             [ -n "${!v}" ] || { echo "::error::the secret $v is not set: a macOS package must be notarized"; exit 1; }
           done
-          key="$RUNNER_TEMP/notary.p8"
-          trap 'rm -f "$key"' EXIT
+          sec=$(mktemp -d "$RUNNER_TEMP/notary.XXXXXXXX")
+          key="$sec/notary.p8"
+          trap 'rm -rf "$sec"' EXIT
           printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$key"
           auth=(--key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
           xcrun notarytool submit "$RUNNER_TEMP/out/$PKG.zip" "${auth[@]}" --wait --timeout 1h \
