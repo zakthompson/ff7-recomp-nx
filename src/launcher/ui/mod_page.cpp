@@ -70,8 +70,8 @@ public:
             if (ch == Change::Catalog && !busy().catalog) rebuild_later();   // the refresh is applied: new pointers
             if (ch == Change::Queue) refresh_action();
             if (ch == Change::Conflicts) {   // the Mods page's report came (or went): an installed mod's notes
-                const CatalogMod *m = core().catalog.by_id(id_);
-                if (m && core().catalog.installed_of(*m)) rebuild_later();
+                const CatalogMod *mod = core().catalog.by_id(id_);
+                if (mod && core().catalog.installed_of(*mod)) rebuild_later();
             }
             if (ch == Change::Library) {   // a mod installed, removed or trimmed: a new file to read, so one warm-up more
                 if (warm_ == PageWarm::Ended) warm_ = PageWarm::NotAsked;
