@@ -32,8 +32,15 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 ### Q-DBG-1: the watchers stop at the exit; the crashed run's ff7.log is kept
 
-Status: **open, run 2 queued** (queued 2026-12-16). Not a release: it goes out with the next one
-(`docs/release/unreleased.md`).
+Status: **passed** (run 2, 2026-12-16 22:01-22:03 UTC, kit 0.1.0-19-gfd52308; logs `logs/q-dbg-1-r2/`, nx.log after
+byte 1442629). Not a release: it goes out with the next one (`docs/release/unreleased.md`).
+- **Run 2:** every start logged `nx: guest window reservation (static initialisation): [guest_mem/nx] reserved [...]
+  in the alias region [...] (1 blocks walked)`, the region moving with each new hbmenu process. Step 2's game closed
+  from HOME was kept as ff7.closed.log (`8788 bytes; no crash report of this program`, crash.txt: `no error report`,
+  its `[watchdog]` lines to the end), ff7.crash.log left as the 21:08 copy, and the launcher then started at once (the
+  "cannot reserve" failure not seen again; its cause will be in nx.log if it is). Step 3: the launcher closed from
+  HOME takes the close as an exit request (`exit request 1`) and exits cleanly, so there was no unclean end to keep
+  (the step's expected "wrote no ff7.log" line was wrong); both kept logs unchanged.
 Zak keeps `FF7_WATCHDOG=1` on his own card for crash hunting (the 2026-12-16 battle data abort, see Q-M4b-1); with
 0.1.0 every Quit then ended at the HOME menu with no relaunch (the watcher thread never ended: `nx: exit: 1 thread(s)
 still running -> svcExitProcess`).
