@@ -45,10 +45,11 @@ devkitPro, Python or anything else to install.
    [Releases page](https://github.com/zakthompson/ff7-recomp-nx/releases). `SHA256SUMS.txt` beside it lists each
    file's checksum.
 2. **Unzip it** anywhere you like. On Windows, right-click it, then Extract All; don't run it from inside the zip.
-3. **macOS only:** the builder and its compiler are signed and notarized by Apple, so the unzipped folder opens like
-   any other downloaded app. The first start can take a few seconds while macOS checks it online (so be online
-   the first time). If macOS still refuses it (it says "Python.framework" or another file "is damaged", say), press **Cancel**, not Move to Trash:
-   the download is fine. Clear the quarantine on the unzipped folder once, in Terminal, then start the builder again:
+3. **macOS only:** the builder and its compiler are signed and notarized by Apple, so there's nothing to clear before
+   the first start (step 5 says how to start it). The first start can take a few seconds while macOS checks it online
+   (so be online the first time). If macOS still refuses it (it says "Python.framework" or another file "is damaged",
+   say), press **Cancel**, not Move to Trash: the download is fine. Clear the quarantine on the unzipped folder once,
+   in Terminal, then start the builder again:
 
    ```
    xattr -dr com.apple.quarantine <folder>
@@ -60,7 +61,10 @@ devkitPro, Python or anything else to install.
    anyway.
 5. **Start the builder:**
    - Windows: double-click `ff7nx-builder.exe` (it opens a console window), or run it from a terminal.
-   - macOS: double-click `ff7nx-builder` (it opens in Terminal), or run `./ff7nx-builder` in Terminal from the folder.
+   - macOS: in Terminal, type `cd ` (with the space), drag the unzipped folder into the window and press Return, then
+     run `./ff7nx-builder`. Double-clicking `ff7nx-builder` works too (it opens in Terminal), but the first time macOS
+     says it "could not verify" it: choose Done, then System Settings → Privacy & Security → Open Anyway. macOS only
+     asks this for a double-click; a start from Terminal is checked as notarized and needs no approval.
    - Linux: run `./ff7nx-builder` in a terminal from the folder.
 
 ### The guided start
