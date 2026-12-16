@@ -32,7 +32,13 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 ### Q-DBG-1: the watchers stop at the exit; the crashed run's ff7.log is kept
 
-Status: **open** (queued 2026-12-16). Not a release: it goes out with the next one (`docs/release/unreleased.md`).
+Status: **open, in part done** (queued 2026-12-16; run 1 the same evening, logs `logs/q-dbg-1/`, nx.log after byte
+1335353). Step 1 **passed**: `[ff7] teardown: 1 watcher thread(s) stopped after 1 ms`, `nx: exit: all 14 thread(s) made
+have ended ... -> return to hbloader`, the launcher back in 1217 ms (`relaunched in ... (next load: launcher)`). Step 3's
+check was met by a real crash instead (Q-M4b-1, below): the next start logged `the crashed run's ff7.log kept as
+ff7.crash.log (8642 bytes)`, crash.txt's header has the line, and ff7.crash.log is the crashed run's log, `[watchdog]`
+lines to its end. Steps 2 and 4 are still to run. Not a release: it goes out with the next one
+(`docs/release/unreleased.md`).
 Zak keeps `FF7_WATCHDOG=1` on his own card for crash hunting (the 2026-12-16 battle data abort, see Q-M4b-1); with
 0.1.0 every Quit then ended at the HOME menu with no relaunch (the watcher thread never ended: `nx: exit: 1 thread(s)
 still running -> svcExitProcess`).
@@ -226,7 +232,15 @@ The test NROs are deleted from the card afterwards.
 ### Q-M4b-1: the logo-movie data abort (how often, and when)
 
 Status: **reopened, tracked after 0.1.0** (Zak, 2026-12-15: a known issue for the release, README "A rare crash at
-start"). Seen again on 0.1.0-rc1 (2026-12-15 22:29:51 UTC, the Windows-built NRO): about 7 s after a game start, while
+start"). **Seen again 2026-12-16 20:53:13 UTC** (kit 0.1.0-14-gc11c119, Q-DBG-1's build, 15 mods, 60 FPS, the watchdog
+on): Continue from the title's load menu about 15 s after the start, 2168-0002, no pc. ff7.crash.log ends exactly as rc1's
+ff7.prev.log does: `[ff7] start: screen 20`, `[winmm] timeSetEvent(17 ms, cb 0x0040AB81, periodic) -> 1`, `[guest_abi]
+null host pointer passed as guest 0 (argument type Pc)`, then nothing (a clean load logs `screen 0` next). Two crashes
+now stop in that one window, between a save picked from the load menu and the field's first frame, with different mods
+(2 against 15) and frame rates (120 against 60). The last `[watchdog]` sample (the second before the abort) has the game
+thread in ordinary engine code (`0x00676578` engine_get_game_object most, no import), which points at another thread
+or at a fault within that last second. Earlier: the 2026-12-16 17:57:41 data abort 60 s into a battle (not a load; not
+reproduced in a later half hour of reactor-escape battles; logs `logs/crash-20261216-1757/`). Seen again on 0.1.0-rc1 (2026-12-15 22:29:51 UTC, the Windows-built NRO): about 7 s after a game start, while
 loading a save from the title's load menu (ff7.log's last screen 20, no screen 0), 120 FPS, a fresh pipeline cache,
 mods AbyssWolf Avatars and Arranged Soundtrack; error 2168-0002, no pc; the next start (60 FPS) was fine. Logs in
 `logs/q-rc1/`. Before: deferred indefinitely (Zak, 2026-12-14: not investigated; reopen if it shows up again). Earlier: deferred, report a repeat, no dedicated run (Zak, 2026-12-04: it looks like a fluke; a later polish round). Seen once in 7 launches on the Q-M4a-4 re-run (2026-12-04, v2.0.10-180-g6c69616): a system data
