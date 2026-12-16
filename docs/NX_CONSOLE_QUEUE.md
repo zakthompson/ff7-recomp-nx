@@ -28,6 +28,8 @@ known issue left for later. Q-M4b-4 passed on run 6 (2026-12-14): runs 1-6 ran o
 (their entries and results are under "Closed and superseded"). What stays open is Q-M4b-1 (deferred indefinitely, 2026-12-14) and Q-M4b-2, which wait for a repeat,
 and M4b-R21's known issue (HOME, then the next NRO load).
 
+**Release 0.1.0 was published on 2026-12-16** (`nx-v0.1.0` on dc2d06e, rc2's commit), after Q-REL-2 to Q-REL-5 passed.
+
 ### Q-REL-5: 0.1.0-rc2, the five fixes
 
 Status: **passed** (Zak, 2026-12-16: "All looks good"). `nx-v0.1.0` was then moved to rc2's commit (dc2d06e). The `ff7-recomp-nx-0.1.0-rc2-windows-x64.zip` from the rc2 draft, on Zak's Windows PC, with the

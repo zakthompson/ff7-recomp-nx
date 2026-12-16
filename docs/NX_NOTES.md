@@ -84,6 +84,26 @@ targets stay exact, and `--exact` compares every target. A refresh is needed onl
 A title run declares only the stepped sites FFNx patches at start-up; a site stepped first in a later mode
 would be missed (none is today: every stepped site in the device's set is in the Mac's or is explained above).
 
+## Release 0.1.0 (2026-12-16)
+
+- **Published** 2026-12-16 as `nx-v0.1.0` (annotated, on dc2d06e, rc2's commit), the repository made public the same
+  day. Candidates: rc1 (9c31866: console checks Q-REL-2/3 and Zak's Windows run Q-REL-4) and rc2 (dc2d06e: the five
+  late fixes B11-B13, E3 (nx-0018), L14, Q-REL-5). Their draft releases were deleted after the release; their tags
+  stay.
+- **Assets:** the Windows, macOS and Linux packages, `kit-switch2-0.1.0.zip`, the third-party sources archive
+  (FFNx 0adf0b32, Highly Experimental 8a045a86, borealis 6bd27895, FFmpeg n9.0.2) and `SHA256SUMS.txt`. Release run
+  49822508122: self-test 6/6 on all three, macOS minos 14.0.
+- **The macOS package is signed and notarized** (`release.yml`'s macos-sign job, the maintainer's Developer ID;
+  `docs/RELEASING.md` lists the secrets). Found on Zak's Mac: a notarized bare command-line tool is accepted when
+  started from Terminal (Gatekeeper's primary-signature check), but a Finder double-click goes through the app check,
+  which rejects any non-`.app` ("does not seem to be an app") with "Apple could not verify…", until Open Anyway in
+  Privacy & Security. Unsigned, the bundled Python.framework was refused outright ("is damaged"). README step 5 starts
+  it from Terminal. A double-click with no prompt would need a signed `.app` (or a signed installer package).
+- **Tracked after the release:** GitHub issues #1 (large-mod install limits) and #2 (movies choppy with the speed
+  booster); every other minor in `docs/release/minors-to-track.md` was dropped unless someone reports it. The README's
+  known issues stand, including the rare 2168-0002 crash at start (Q-M4b-1). Roadmap: Switch 1 support, then a setup
+  GUI.
+
 ## Music under a music mod's other option (release, nx-0017)
 
 Found on the console (2026-12-15): "[Tsunamods] Arranged Soundtrack" with its option on **Original** gave no music at all.
