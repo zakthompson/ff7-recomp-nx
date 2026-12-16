@@ -237,14 +237,27 @@ def _ended(pid, seconds=5):
 def test_ctrl_c_stops_the_compile_pool(kit_dir, llvm_dir, tmp_path):
     """Ctrl-C mid-compile (the KeyboardInterrupt the main thread gets while it waits; here from its progress line):
     it propagates at once, no queued source starts, the compile still running is stopped rather than waited for, with
-    whatever it started (B13: on Windows the fake clang is pip's launcher, and the sleeping Python is its child), and
-    no x.o.tmp is left. jobs=2: recomp_0001.c sleeps (fakecc's #sleep) while recomp_0000.c finishes and logs."""
+    whatever it started (B13: on Windows the fake clang is pip's launcher, and the sleeping Python whose pid fakecc
+    writes is its child, so this checks taskkill /T there; elsewhere that pid is the fake clang itself), and no x.o.tmp
+    is left. jobs=2: recomp_0001.c sleeps (fakecc's #sleep) while recomp_0000.c finishes and logs; the Ctrl-C comes
+    once the sleeping one has written its pid."""
     kit = open_kit(kit_dir, str(tmp_path / "work"))
     tc = find_toolchain({}, llvm_dir)
     g, obj = gen_dir(tmp_path, 10), tmp_path / "obj"
     write(str(g / "recomp_0001.c"), b"#sleep\nint f1;\n")
+    sleeping = os.path.join(llvm_dir, "fakecc.log.sleeping")
+
+    def pids():
+        try:
+            with open(sleeping) as f:
+                return [int(x) for x in f.read().split()]
+        except (OSError, ValueError):   # not written yet, or mid-write
+            return []
 
     def log(msg):
+        deadline = time.monotonic() + 10
+        while not pids() and time.monotonic() < deadline:
+            time.sleep(0.05)
         raise KeyboardInterrupt
 
     t0 = time.monotonic()
@@ -255,9 +268,9 @@ def test_ctrl_c_stops_the_compile_pool(kit_dir, llvm_dir, tmp_path):
     assert len(started) < 10, f"{len(started)} compiles started: the queued ones ran after the Ctrl-C"
     assert not [n for n in os.listdir(obj) if n.endswith(".tmp")]
     assert took < SLEEP_SECONDS / 2, f"{took:.0f}s: the running compile was waited for"
-    sleeping = os.path.join(llvm_dir, "fakecc.log.sleeping")
-    pids = [int(x) for x in open(sleeping).read().split()] if os.path.exists(sleeping) else []
-    assert all(_ended(pid) for pid in pids), f"the sleeping compiler {pids} is still running after the Ctrl-C"
+    running = pids()
+    assert running, "the sleeping compile never wrote its pid: nothing was checked"
+    assert all(_ended(pid) for pid in running), f"the sleeping compiler {running} is still running after the Ctrl-C"
 
 
 def test_kill_tree_on_windows_runs_taskkill(monkeypatch):
@@ -269,7 +282,10 @@ def test_kill_tree_on_windows_runs_taskkill(monkeypatch):
     from ff7nx import compile as cmod
 
     class P:
-        pid, killed = 4242, 0
+        pid, killed, ended = 4242, 0, False
+
+        def poll(self):
+            return 1 if self.ended else None
 
         def kill(self):
             self.killed += 1
@@ -291,11 +307,15 @@ def test_kill_tree_on_windows_runs_taskkill(monkeypatch):
     monkeypatch.setattr(cmod.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("t", 1)))
     cmod._kill_tree(p)
     assert p.killed == 3
+    p.ended = True   # already ended: no taskkill (nothing left to walk), the kill is a no-op
+    monkeypatch.setattr(cmod.subprocess, "run", lambda *a, **k: pytest.fail("taskkill for an ended compiler"))
+    cmod._kill_tree(p)
+    p.ended = False
 
     monkeypatch.setattr(cmod, "WINDOWS", False)
     monkeypatch.setattr(cmod.subprocess, "run", lambda *a, **k: pytest.fail("taskkill outside Windows"))
     cmod._kill_tree(p)
-    assert p.killed == 4
+    assert p.killed == 5
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a signal kill (SIGKILL) is POSIX's")

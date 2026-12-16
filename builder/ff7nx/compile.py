@@ -32,7 +32,7 @@ def _kill_tree(p):
     launcher in front of clang, such as pip's t64.exe, would leave its child running when killed alone), then p
     itself. Elsewhere p alone: it stays in the builder's process group, so a terminal's Ctrl-C (and a closed window's
     hang-up) already reaches everything it started, and clang runs its cc1 in-process (no child of its own)."""
-    if WINDOWS:
+    if WINDOWS and p.poll() is None:   # p's handle is open while p is referenced: its pid is not reused
         taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
         try:
             subprocess.run([taskkill, "/F", "/T", "/PID", str(p.pid)], stdin=subprocess.DEVNULL,
@@ -99,9 +99,11 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
                                  stderr=subprocess.STDOUT, text=True, errors="replace")
             with lock:
                 running.add(p)
-                if stop.is_set():   # stopped while this one started
+                late = stop.is_set()   # stopped while this one started
+                if late:
                     killed.add(p)
-                    _kill_tree(p)
+            if late:   # outside the lock: taskkill may take a while, and the other workers need the lock
+                _kill_tree(p)
             try:
                 output = p.communicate()[0]
             finally:
@@ -142,11 +144,12 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     except BaseException:   # Ctrl-C (KeyboardInterrupt) while waiting: nothing new starts, the running compilers die
         stop.set()          # with whatever they started (a console's Ctrl-C reaches them too; a SIGINT sent to the
         with lock:          # builder alone does not)
-            for p in running:
-                killed.add(p)
-                _kill_tree(p)
+            victims = list(running)
+            killed.update(victims)   # before the kill: the worker sees its compiler's signal was this run's
             # a compiler the system had killed before the stop (Gatekeeper): its hint is not lost with the error
             system = next((f for f in failures if f[1] == -SIGKILL and not f[3]), None)
+        for p in victims:   # outside the lock (taskkill takes a while on Windows; the workers take the lock to end)
+            _kill_tree(p)
         if system:
             log("compile: before the stop, " + _failed(*system[:3]))
         raise
