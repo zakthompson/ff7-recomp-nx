@@ -140,6 +140,7 @@ jobs:
           python tools/release/pe_imports.py "${pe[@]}"
 
       - name: the engine kit from the draft
+        if: runner.os != 'macOS'   # macos-sign fetches its own
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -289,6 +290,15 @@ jobs:
           mkdir "$RUNNER_TEMP/in"
           tar -C "$RUNNER_TEMP/in" -xf "$t" dist/ff7nx-builder llvm
           rm -rf "$RUNNER_TEMP/artifact"
+          # every symlink must resolve inside its own tree (ld.lld, clang, the framework's links), and no file may be a
+          # hard link: codesign writes a bundle's seal through them before make_package.py's own check runs
+          in=$(realpath "$RUNNER_TEMP/in")
+          find "$in" -type l | while IFS= read -r l; do
+            r=$(realpath "$l") || { echo "::error::a symlink points at nothing: $l"; exit 1; }
+            case "$r" in "$in"/dist/ff7nx-builder/*|"$in"/llvm/*) ;; *) echo "::error::$l points outside: $r"; exit 1 ;; esac
+          done
+          hl=$(find "$in" -type f -links +1 | head -5)
+          [ -z "$hl" ] || { echo "::error::hard links in the hand-off: $hl"; exit 1; }
           test -x "$RUNNER_TEMP/in/dist/ff7nx-builder/ff7nx-builder"
           test -L "$RUNNER_TEMP/in/llvm/bin/ld.lld"
 
