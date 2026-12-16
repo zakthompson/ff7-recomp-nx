@@ -320,8 +320,10 @@ def test_ctrl_c_keeps_the_system_kill_hint(kit_dir, llvm_dir, tmp_path, monkeypa
 
     monkeypatch.setattr(cmod, "as_completed", ctrl_c_after_the_first)
     logs = []
+    t0 = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
         compile_guest(kit, tc, str(g), str(obj), 2, False, log=logs.append)
+    assert time.monotonic() - t0 < SLEEP_SECONDS / 2, "the sleeping compile was waited for"
     (line,) = [m for m in logs if m.startswith("compile: before the stop, ")]
     assert line.startswith("compile: before the stop, recomp_0000.c failed (signal 9)"), line
     assert "was killed by signal 9" in line and "xattr -dr com.apple.quarantine" in line, line
