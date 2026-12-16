@@ -301,20 +301,33 @@ void test_mode_popup_lasts_the_mode() {
             CHECK_EQ(h.popup, 0);
         }
     }
-    // another popup takes the line in the window: it fades on its own 88 frames while the mode is still on, and the
-    // mode's message never comes back
-    Game g; g.speed = 3.0;
-    g.enter_mode();
-    g.show("State saved");
-    int frames = 0, back = 0;
-    while (g.mode) {
-        g.frame(0); g.now_us += uint64_t(1000000 / (120 * g.speed)); frames++;
-        if (g.popup_text != "State saved" || g.popup == POPUP_TTL_MAX) back++;
-        if (frames == 88) CHECK_EQ(g.popup, 0);
+    // another popup takes the line in the window: it keeps its own life (the frames it lasts with no shortcut mode at all,
+    // never put back to POPUP_TTL_MAX), so where that life is shorter than the window it is gone while the mode is still
+    // on; the mode's message never comes back
+    for (int fps : { 60, 120 }) {
+        for (double speed : { 1.0, 2.0, 3.0 }) {
+            const uint64_t frame_us = uint64_t(1000000 / (fps * speed));
+            Game c; c.speed = speed;                   // the same popup with no shortcut mode: its own life
+            c.show("State saved");
+            int own = 0;
+            while (c.popup > 0 && own < 100000) { c.frame(0); c.now_us += frame_us; own++; }
+            Game g; g.speed = speed;
+            g.enter_mode();
+            g.show("State saved");
+            int frames = 0, life = -1, back = 0;
+            bool gone_in_mode = false;
+            while ((g.mode || g.popup > 0) && frames < 100000) {
+                g.frame(0); g.now_us += uint64_t(1000000 / (fps * g.speed)); frames++;
+                if (g.popup_text != "State saved" || g.popup == POPUP_TTL_MAX) back++;
+                if (g.popup == 0 && life < 0) { life = frames; gone_in_mode = g.mode; }
+            }
+            CHECK_EQ(life, own);
+            CHECK_EQ(back, 0);
+            if (uint64_t(own) * frame_us < 1000 * 1000) CHECK(gone_in_mode);   // all but 60 x 1 (about 1.5 s)
+            CHECK(!g.mode);
+            CHECK_EQ(g.popup, 0);
+        }
     }
-    CHECK(frames > 88);
-    CHECK_EQ(back, 0);
-    CHECK_EQ(g.popup, 0);
 }
 
 // START during a movie: one skip per press; that frame runs no shortcut and no L3
