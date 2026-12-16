@@ -216,8 +216,29 @@ void ff7_install_crash_handler(void) {
  * and prints the hottest functions and the last import, to see where a hung or slow
  * game is spending its time without a debugger. */
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <time.h>
+
+/* The watcher threads (FF7_WATCHDOG, FF7_MEMDIFF, FF7_WATCH) stop at the teardown (ff7_stop_watchdog): on the Switch a
+ * thread still running at the exit means svcExitProcess, the HOME menu and no relaunch. g_watch_live counts the
+ * threads started and not yet returned (raised before pthread_create, so a stop right after the start still waits). */
+static atomic_int g_watch_stop, g_watch_live;
+
+/* Sleeps ms in steps of at most 10 ms; 1 when the teardown has asked the watchers to stop. */
+static int watch_nap(long ms) {
+    for (; ms > 0; ms -= 10) {
+        if (atomic_load(&g_watch_stop)) return 1;
+        struct timespec t = { 0, (ms < 10 ? ms : 10) * 1000000L };
+        nanosleep(&t, NULL);
+    }
+    return atomic_load(&g_watch_stop);
+}
+
+static void *watch_done(void) {
+    atomic_fetch_sub(&g_watch_live, 1);
+    return NULL;
+}
 
 /* FFNx's patch manifest (src/ffnx_port/patch_recomp.cpp), when FFNx is linked. */
 int ffnx_recomp_write_manifest(const char *path) __attribute__((weak));
@@ -229,12 +250,13 @@ static void *watchdog(void *arg) {
     uint32_t va[NS];
     const char *manifest = getenv("FF7_FFNX_MANIFEST");
     for (;;) {
-        sleep((unsigned)period);
+        if (watch_nap(period * 1000L)) return watch_done();
         if (manifest && ffnx_recomp_write_manifest) {
             ffnx_recomp_write_manifest(manifest);
             if (ffnx_recomp_report) ffnx_recomp_report();
         }
         for (int i = 0; i < NS; i++) {
+            if (atomic_load(&g_watch_stop)) return watch_done();
             va[i] = g_cur_func;
             struct timespec t = { 0, 1000000 };
             nanosleep(&t, NULL);
@@ -267,10 +289,10 @@ static void *watchdog(void *arg) {
 static void *memdiff(void *arg) {
     (void)arg;
     static uint8_t prev[MD_HI - MD_LO];
-    sleep(10);                       /* started at boot: the exe is mapped a moment later */
+    if (watch_nap(10000)) return watch_done();   /* started at boot: the exe is mapped a moment later */
     memcpy(prev, G2H(MD_LO), sizeof prev);
     for (int round = 0;; round++) {
-        sleep(2);
+        if (watch_nap(2000)) return watch_done();
         const uint8_t *cur = G2HT(const uint8_t, MD_LO);
         int shown = 0;
         for (uint32_t i = 0; i < sizeof prev; i++) {
@@ -293,12 +315,12 @@ static void *memdiff_counters(void *arg) {
     enum { N = (MD_HI - MD_LO) / 2 };
     static uint16_t prev[N], start[N];
     static uint8_t ups[N], downs[N];
-    sleep(10);
+    if (watch_nap(10000)) return watch_done();
     memcpy(prev, G2H(MD_LO), sizeof prev);
     memcpy(start, prev, sizeof start);
     for (int round = 0;; round++) {
         for (int k = 0; k < 8; k++) {
-            usleep(250000);
+            if (watch_nap(250)) return watch_done();
             const uint16_t *cur = G2HT(const uint16_t, MD_LO);
             for (uint32_t i = 0; i < N; i++) {
                 uint16_t a = prev[i], b = cur[i];
@@ -341,9 +363,9 @@ static void *watch_words(void *arg) {
     uint16_t last[8] = {0};
     struct timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    sleep(10);
+    if (watch_nap(10000)) return watch_done();
     for (;;) {
-        usleep(50000);
+        if (watch_nap(50)) return watch_done();
         int changed = 0;
         uint16_t v[8];
         for (int i = 0; i < n; i++) {
@@ -369,26 +391,41 @@ static void *watch_words(void *arg) {
     return NULL;
 }
 
+/* Starts a watcher thread, detached, counted in g_watch_live before it runs. */
+static void watch_start(void *(*fn)(void *), void *arg) {
+    pthread_t t;
+    atomic_fetch_add(&g_watch_live, 1);
+    if (pthread_create(&t, NULL, fn, arg) != 0) {
+        atomic_fetch_sub(&g_watch_live, 1);
+        return;
+    }
+    pthread_detach(t);
+}
+
 void ff7_start_watchdog(void) {
-    if (getenv("FF7_WATCH")) {
-        pthread_t w;
-        pthread_create(&w, NULL, watch_words, NULL);
-        pthread_detach(w);
-    }
-    if (getenv("FF7_MEMDIFF") && getenv("FF7_MEMDIFF")[0] == '2') {
-        pthread_t m;
-        pthread_create(&m, NULL, memdiff_counters, NULL);
-        pthread_detach(m);
-    }
-    if (getenv("FF7_MEMDIFF") && getenv("FF7_MEMDIFF")[0] == '1') {
-        pthread_t m;
-        pthread_create(&m, NULL, memdiff, NULL);
-        pthread_detach(m);
-    }
+    if (getenv("FF7_WATCH")) watch_start(watch_words, NULL);
+    if (getenv("FF7_MEMDIFF") && getenv("FF7_MEMDIFF")[0] == '2') watch_start(memdiff_counters, NULL);
+    if (getenv("FF7_MEMDIFF") && getenv("FF7_MEMDIFF")[0] == '1') watch_start(memdiff, NULL);
     const char *e = getenv("FF7_WATCHDOG");
     int period = e ? atoi(e) : 0;
     if (period <= 0) return;
-    pthread_t t;
-    pthread_create(&t, NULL, watchdog, (void *)(intptr_t)period);
-    pthread_detach(t);
+    watch_start(watchdog, (void *)(intptr_t)period);
+}
+
+/* The teardown's first step: the watcher threads are asked to stop and awaited, at most 500 ms (each notices within
+ * about 10 ms, a memdiff pass a little later). A detached thread that has returned counts as ended at the Switch's
+ * exit, which then returns to the loader (and relaunches) instead of svcExitProcess. */
+void ff7_stop_watchdog(void) {
+    const int n = atomic_load(&g_watch_live);
+    if (n <= 0) return;
+    atomic_store(&g_watch_stop, 1);
+    int ms = 0;
+    for (; atomic_load(&g_watch_live) > 0 && ms < 500; ms++) {
+        struct timespec t = { 0, 1000000L };
+        nanosleep(&t, NULL);
+    }
+    const int left = atomic_load(&g_watch_live);
+    fprintf(stderr, "[ff7] teardown: %d watcher thread(s) stopped after %d ms%s\n", n - left, ms,
+            left > 0 ? " (some still running: the exit will find them)" : "");
+    fflush(stderr);
 }

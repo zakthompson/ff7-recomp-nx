@@ -30,6 +30,7 @@
 
 void ff7_install_crash_handler(void);
 void ff7_start_watchdog(void);   /* ff7_crash.c, FF7_WATCHDOG=<s> */
+void ff7_stop_watchdog(void);    /* ff7_crash.c: the watcher threads stop at the teardown */
 int ff7_ffnx_attach(void);   /* src/ffnx_port/ffnx_boot.cpp (FF7_WITH_FFNX) */
 void ff7_hext_apply_mods(void);   /* ff7_hext.cpp */
 /* src/ffnx_port/ffnx_guest_static.cpp (moved where 0x6B000000 is taken, #36); weak: the
@@ -117,6 +118,7 @@ void ff7_teardown(const char *why) {
     fprintf(stderr, "[ff7] teardown (%s): audio output%s\n", why,
             ff7_ffnx_teardown ? ", FFNx (timers, then its cleanup: ff7sound.cfg, audio engine, renderer)" : "");
     fflush(stderr);
+    ff7_stop_watchdog();        /* FF7_WATCHDOG/FF7_MEMDIFF/FF7_WATCH: a thread left running would mean svcExitProcess */
     ff7_savestate_shutdown();   /* a save still being written finishes (bounded), and its thread is joined */
     if (ff7_audio_out_close) ff7_audio_out_close();
     if (ff7_ffnx_teardown) ff7_ffnx_teardown();

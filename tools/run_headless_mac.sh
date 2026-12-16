@@ -30,6 +30,8 @@
 #   report, and its FFNx.log (kept as logs/headless-mac-N.FFNx.log) holds an
 #   NxAudioEngine::playMusic trace line. --all-bases runs the three bases (no save-state
 #   cycle); the run directories are deleted when all pass and kept when any fails.
+#   In every --ffnx and --m3 run that reaches the teardown, the teardown must also log its watcher threads stopped
+#   ("[ff7] teardown: N watcher thread(s) stopped after M ms", none left; the watchdog runs in every run here).
 #
 # THE M3 FIXTURE (M3 Task 5):   bash tools/run_headless_mac.sh --m3 <script> [--all-bases]
 #   --ffnx run with FF7_TEST_M3=<script> and FF7_QUICKBOOT=newgame instead of FF7_TEST_TITLE
@@ -234,6 +236,17 @@ movies_ok() {
   grep -qF 'TRACE: movie end' "$f" || { echo "no 'movie end' in FFNx.log"; return 1; }
 }
 
+# watchers_stopped LOG: a run that reached the teardown with the watchdog on (FF7_WATCHDOG, every run here) logs its
+# watcher threads stopped there, none left (src/host/ff7_crash.c ff7_stop_watchdog: on the Switch a watcher still
+# running at the exit means svcExitProcess and no relaunch). Prints why not and returns 1 otherwise.
+watchers_stopped() {
+  local log="$1"
+  grep -qF '[ff7] teardown (' "$log" || return 0
+  [ "${WATCHDOG:-0}" -gt 0 ] 2>/dev/null || return 0
+  grep -qE '^\[ff7\] teardown: [1-9][0-9]* watcher thread\(s\) stopped after [0-9]+ ms$' "$log" \
+    || { echo "the teardown did not stop every watcher thread (no '[ff7] teardown: N watcher thread(s) stopped' line, or some left)"; return 1; }
+}
+
 # check_ffnx: the last FFNx run passed (see the header); prints why not and returns 1 otherwise.
 # a piece of music started (NxAudioEngine::playMusic, FFNx audio.cpp; the credits' Prelude before
 # the title), not just the engine reading its config
@@ -244,6 +257,7 @@ check_ffnx() {
   grep -qF '[nx-test] title reached after' "$LOG" || why+=("no '[nx-test] title reached'")
   grep -qE '^\[nx-test\] cursor [0-9]+ -> [0-9]+$' "$LOG" || why+=("no '[nx-test] cursor'")
   ! grep -qE 'SIGSEGV|SIGBUS' "$LOG" || why+=("crash report")
+  local w; w="$(watchers_stopped "$LOG")" || why+=("$w")
   if [ "$FFMPEG" = 1 ]; then local m; m="$(movies_ok)" || why+=("$m"); fi
   music="$(grep -E "$MUSIC_RE" "${LOG%.log}.FFNx.log" | head -n 1 || true)"
   [ -n "$music" ] || why+=("no NxAudioEngine::playMusic trace in FFNx.log")
@@ -308,6 +322,7 @@ check_m3() {
   ! grep -qF '[m3-test] FAIL' "$LOG" || why+=("a step failed")
   if [ "$FFMPEG" = 1 ]; then local m; m="$(movies_ok)" || why+=("$m"); fi
   ! grep -qE 'SIGSEGV|SIGBUS' "$LOG" || why+=("crash report")
+  local w; w="$(watchers_stopped "$LOG")" || why+=("$w")
   if [ "$M3" = field ]; then
     grep -qE '^\[m3-test\] field: mode [0-9]+, location \(map id\) [0-9]+' "$LOG" || why+=("no '[m3-test] field:' line")
     grep -qF '[m3-test] widescreen: aspect_ratio=2 widescreen_enabled=1 enable_uncrop=1' "$LOG" || why+=("no widescreen line")
