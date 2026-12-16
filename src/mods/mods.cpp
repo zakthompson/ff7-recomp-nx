@@ -3,6 +3,7 @@
 // Profile.GetRuntime, MS-PL.
 #include "mods.h"
 #include "../hle/ff7_paths.h"
+#include "../host/ff7_trail.h"
 #include <sys/stat.h>
 #include <cctype>
 #include <chrono>
@@ -478,6 +479,7 @@ void start_cache_limit(const std::string &files_dir, const std::string &cache, c
 
 // The cached host copy of an archive entry (extracted if missing or older than the archive).
 std::string materialize(const Mod &m, int mi, const std::string &entry) {
+    Ff7TrailScope trail("mods:materialize");   // FF7_TRAIL: an entry's cached copy, checked or extracted
     std::string rel = entry;
     for (char &c : rel) if (c == '\\') c = '/';
     (void)mi;

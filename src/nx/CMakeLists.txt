@@ -162,7 +162,7 @@ if(FF7NX_BRINGUP)
   add_library(nx_bringup_rt STATIC
     "${RT}/recomp32/guest_mem.c" "${RT}/recomp32/guest_mem_pick.c" "${RT}/recomp32/guest_mem_horizon.c"
     "${FF7HLE}/ff7_audio_out_audren.c" "${FF7HLE}/ff7_audio_out_mix.c"
-    "${HOST}/ff7_pad_common.c")
+    "${HOST}/ff7_pad_common.c" "${HOST}/ff7_trail.c")   # ff7_trail.c: the audren feeder's FF7_TRAIL probes
   target_include_directories(nx_bringup_rt PUBLIC "${RT}/recomp32" "${FF7HLE}" "${HOST}")
   target_compile_definitions(nx_bringup_rt PUBLIC ${FF7_GUEST_DEFS})
   target_compile_options(nx_bringup_rt PRIVATE -O1 -g -Wall -Wno-unused-function -Wno-unused-but-set-variable)

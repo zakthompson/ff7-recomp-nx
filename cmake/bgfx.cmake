@@ -103,6 +103,9 @@ else()
 endif()
 target_compile_definitions(bgfx
   PRIVATE BGFX_CONFIG_PREFER_DISCRETE_GPU=0
+          # the profiler scopes go to FFNx's bgfx callback, which feeds FF7_TRAIL (src/host/ff7_trail.h; FFNx nx-0019):
+          # with the trail off, each scope is a virtual call and a branch
+          BGFX_CONFIG_PROFILER=1
           BGFX_CONFIG_DYNAMIC_INDEX_BUFFER_SIZE=${FF7_BGFX_DYNAMIC_INDEX_BUFFER_SIZE}
           BGFX_CONFIG_DYNAMIC_VERTEX_BUFFER_SIZE=${FF7_BGFX_DYNAMIC_VERTEX_BUFFER_SIZE}
           BGFX_CONFIG_MAX_RECT_CACHE=${FF7_BGFX_MAX_RECT_CACHE}

@@ -33,6 +33,7 @@
 #include <string.h>
 #include <switch.h>
 #include "ff7_audio_out_mix.h"
+#include "ff7_trail.h"
 #include "ff7_audio_wait.h"
 
 #define AR_RATE    48000
@@ -93,10 +94,12 @@ static void stall_begins(void *ctx) {
 static void feeder(void *arg) {
     (void)arg;
     for (;;) {
+        ff7_trail_name("audio feeder");   /* each pass: the trail may come on after the feeder starts */
         /* what to say, decided under the lock, said after it (each line is fsynced) */
         Result urc = 0;
         unsigned upd = 0, refused = 0, under = 0, drops = 0;
         int refused_id = -1;
+        ff7_trail_begin("audio:feed", 0);   /* FF7_TRAIL: the feeder's update and mix, then its wait */
         mutexLock(&g_lock);
         const int quit = g_quit;
         if (!quit && !g_paused) {
@@ -106,7 +109,9 @@ static void feeder(void *arg) {
             for (int i = 0; i < AR_NBUF; i++) {
                 const AudioDriverWaveBufState st = g_wb[i].state;
                 if (st != AudioDriverWaveBufState_Free && st != AudioDriverWaveBufState_Done) continue;
+                ff7_trail_begin("audio:fill", (uint32_t)i);
                 if (!fill(i)) { refused = ++g_refusals; refused_id = i; }
+                ff7_trail_end();
                 refilled++;
             }
             if (refilled == AR_NBUF && g_refill_expected) g_refill_expected = 0;
@@ -117,6 +122,7 @@ static void feeder(void *arg) {
             if (refilled) audrvUpdate(&g_drv);
         }
         mutexUnlock(&g_lock);
+        ff7_trail_end();
         if (quit) break;
         ff7_audio_mix_limiter_report();   /* after the unlock: the limiter's line is an fsynced write */
         if (log_due(upd))
@@ -127,7 +133,9 @@ static void feeder(void *arg) {
             fprintf(stderr, "[audio] audren: underrun %u (all %d wave buffers had played; voice drops %u)\n", under, AR_NBUF, drops);
         unsigned slices = 0;
         uint32_t wrc = 0;
+        ff7_trail_begin("audio:wait", 0);
         const int w = ff7_audio_wait_frame(wait_slice, quit_seen, stall_begins, NULL, &slices, &wrc);
+        ff7_trail_end();
         if (slices) {
             /* at rest a frame arrives every 5 ms: a timed-out slice means audren stopped signalling (Q-M3-7).
              * Rate-limited by stall events, not slices (a 1 s stall is 10 slices). */

@@ -25,12 +25,13 @@ GM=("$O/guest_mem.o" "$O/guest_mem_posix.o" "$O/guest_mem_pick.o")
 # test_winmm_forward.cpp: FFNx's timeKillEvent (win32_compat.cpp, compiled for real) forwards ids it does not own to the guest
 # timers (ff7_winmm.c, also real); the rest of the port it touches is stubbed in the test. A 2 GB window.
 "$CC" -O1 -g -Wall -Werror -I"$R" -I"$RW" -I"$ROOT/src/hle" -c "$ROOT/src/hle/ff7_winmm.c" -o "$O/ff7_winmm.o"
+"$CC" -O1 -g -Wall -Werror -c "$ROOT/src/host/ff7_trail.c" -o "$O/ff7_trail.o"   # win32_compat.cpp's FF7_TRAIL probe
 FF=(-I"$ROOT/src/ffnx_port/include" -I"$ROOT/src/ffnx_port/include_stub_ffmpeg" -I"$ROOT/src/host")
 printf 'extern "C" const char *hle_host_path(const char *, char *, unsigned);\n' > "$O/winmm_pre.h"
 "$CXX" -std=c++17 -O1 -g -Wall -Werror -DFFNX_ANDROID=1 -D_GNU_SOURCE -DNOMINMAX -include "$O/winmm_pre.h" "${INC[@]}" "${FF[@]}" \
   -c "$ROOT/src/ffnx_port/win32_compat.cpp" -o "$O/win32_compat.o"
 "$CXX" -std=c++17 -O1 -g -Wall -Werror -DFFNX_ANDROID=1 -D_GNU_SOURCE -DNOMINMAX -include "$O/winmm_pre.h" "${INC[@]}" "${FF[@]}" \
-  "$ROOT/tests/ffnx_port/test_winmm_forward.cpp" "$O/win32_compat.o" "$O/ff7_winmm.o" "${GM[@]}" -o "$O/test_winmm_forward"
+  "$ROOT/tests/ffnx_port/test_winmm_forward.cpp" "$O/win32_compat.o" "$O/ff7_winmm.o" "$O/ff7_trail.o" "${GM[@]}" -o "$O/test_winmm_forward"
 # test_quickmenu.cpp: the in-game quick menu's state machine (src/ffnx_port/quickmenu.h, header only; targets stubbed)
 "$CXX" -std=c++17 -O1 -g -Wall -Werror -I"$ROOT/src/ffnx_port" "$ROOT/tests/ffnx_port/test_quickmenu.cpp" -o "$O/test_quickmenu"
 # test_shortcuts.cpp: FFNx's gamepad shortcuts, one step per press and a time-based repeat (ff7r_shortcuts.h, header only;

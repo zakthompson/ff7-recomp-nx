@@ -5,7 +5,7 @@
 #   --fast (default)  the guest-cast lint (must report 0 findings), pytest tests/lint tests/nx tests/builder tests/release
 #                     tests/launcher, tools/test_guest_mem.sh, tools/test_nx_pure.sh, tools/test_launcher.sh (the launcher core's Mac
 #                     harness, ASan/UBSan), tools/test_audio_mix.sh (the null output's two
-#                     mix sources, f32->s16), tools/test_ffnx_abi.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh,
+#                     mix sources, f32->s16), tools/test_trail.sh (FF7_TRAIL's slots and file), tools/test_ffnx_abi.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh,
 #                     tests/nx/test_setup_guard.sh (setup.sh's unexported-work guard, scratch repos),
 #                     tests/nx/test_launcher_xml.sh (the launcher's XML names against the romfs's sources),
 #                     tools/ffnx_cast_census.sh (FFNx's casts at or under config/ffnx_cast_baseline.txt),
@@ -130,6 +130,7 @@ step test_guest_mem  bash tools/test_guest_mem.sh
 step test_paths      bash tools/test_paths.sh
 step test_nx_pure    bash tools/test_nx_pure.sh
 step test_audio_mix  bash tools/test_audio_mix.sh
+step test_trail      bash tools/test_trail.sh
 step test_ffnx_abi   bash tools/test_ffnx_abi.sh
 step test_launcher   bash tools/test_launcher.sh
 step pcrecomp_selftests bash tools/run_pcrecomp_selftests.sh

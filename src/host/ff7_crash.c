@@ -5,6 +5,7 @@
  * safe, which is acceptable for a process that is about to exit.
  */
 #define _GNU_SOURCE
+#include "ff7_trail.h"
 #ifndef __SWITCH__
 #include <dlfcn.h>
 #endif
@@ -402,7 +403,27 @@ static void watch_start(void *(*fn)(void *), void *arg) {
     pthread_detach(t);
 }
 
+/* FF7_TRAIL (ff7_trail.h): the trail file rewritten every period ms until the teardown stops the watchers. */
+static void *trail_writer(void *arg) {
+    const long period = (long)(intptr_t)arg;
+    int failed = 0;
+    for (;;) {
+        if (watch_nap(period)) {
+            ff7_trail_finish();   /* the teardown: no trail.txt left, so the next start keeps none */
+            return watch_done();
+        }
+        if (ff7_trail_write() != 0 && !failed++)
+            fprintf(stderr, "[trail] cannot write %s: the trail goes on, unwritten\n", ff7_trail_path());
+    }
+}
+
 void ff7_start_watchdog(void) {
+    const int trail = ff7_trail_init(&g_cur_func, &g_cur_import);
+    if (trail > 0) {
+        ff7_trail_name("game");
+        fprintf(stderr, "[trail] FF7_TRAIL on: %s every %d ms\n", ff7_trail_path(), trail);
+        watch_start(trail_writer, (void *)(intptr_t)trail);
+    }
     if (getenv("FF7_WATCH")) watch_start(watch_words, NULL);
     if (getenv("FF7_MEMDIFF") && getenv("FF7_MEMDIFF")[0] == '2') watch_start(memdiff_counters, NULL);
     if (getenv("FF7_MEMDIFF") && getenv("FF7_MEMDIFF")[0] == '1') watch_start(memdiff, NULL);

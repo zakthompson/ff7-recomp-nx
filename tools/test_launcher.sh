@@ -79,8 +79,8 @@ fi
 # to this harness, so no -Werror and no sanitizers. Rebuilt when a source is newer.
 RT="$ROOT/external/pcrecomp/runtime/recomp32"
 MODSRCS=("$ROOT"/src/mods/{iro,modinfo,mods,runtimevar,hext}.cpp)
-MODC=("$ROOT/src/mods/lzs.c" "$ROOT/external/deps/lzma/LzmaDec.c" "$RT/guest_mem.c" "$RT/guest_mem_posix.c" "$ROOT/src/hle/ff7_paths.c")
-if [ ! -f "$O/obj/ff7mods.a" ] || [ -n "$(find "$ROOT/src/mods" "$RT" "$ROOT/src/hle/ff7_paths.c" -newer "$O/obj/ff7mods.a" \( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' \) -print -quit)" ]; then
+MODC=("$ROOT/src/mods/lzs.c" "$ROOT/external/deps/lzma/LzmaDec.c" "$RT/guest_mem.c" "$RT/guest_mem_posix.c" "$ROOT/src/hle/ff7_paths.c" "$ROOT/src/host/ff7_trail.c")
+if [ ! -f "$O/obj/ff7mods.a" ] || [ -n "$(find "$ROOT/src/mods" "$RT" "$ROOT/src/hle/ff7_paths.c" "$ROOT/src/host/ff7_trail.c" "$ROOT/src/host/ff7_trail.h" -newer "$O/obj/ff7mods.a" \( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' \) -print -quit)" ]; then
   MI=(-I"$ROOT/src/mods" -I"$RT" -I"$ROOT/external/deps/lzma" -I"$ROOT/external/deps/pugixml/src" -I"$ROOT/external/pcrecomp/runtime/win32hle")
   rm -rf "$O/modsobj"; mkdir -p "$O/modsobj"
   for f in "${MODSRCS[@]}"; do "$CXX" -std=c++20 -O1 -w "${MI[@]}" -c "$f" -o "$O/modsobj/$(basename "$f").o"; done

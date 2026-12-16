@@ -1,0 +1,60 @@
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index 57f0b75c..cf198322 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -2368,6 +2368,7 @@ uint32_t Renderer::createTexture(char* filename, uint32_t* width, uint32_t* heig
+ #include <string>
+ #include <thread>
+ #include <sys/stat.h>
++#include "ff7_trail.h"   // FF7Recomp (nx-0019): src/host, FF7_TRAIL
+ 
+ namespace {
+ bx::DefaultAllocator ffnx_android_alloc;   // the image keeps its allocator: imageFree / the release callback use it
+@@ -2524,6 +2525,8 @@ bimg::ImageContainer* Renderer::createImageContainer(cmrc::file* file, bimg::Tex
+ 
+ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb)
+ {
++    Ff7TrailScope trail("ffnx:texture file");   // FF7Recomp (nx-0019): FF7_TRAIL, the file as the note
++    ff7_trail_note(filename);
+     bgfx::TextureHandle ret = FFNX_RENDERER_INVALID_HANDLE;
+     bimg::ImageContainer* img = createImageContainer(filename);
+ #ifdef FFNX_ANDROID
+@@ -2638,6 +2641,8 @@ bgfx::TextureHandle Renderer::createTextureHandle(cmrc::file* file, char* filena
+ 
+ uint32_t Renderer::createTextureLibPng(char* filename, uint32_t* width, uint32_t* height, bool isSrgb)
+ {
++    Ff7TrailScope trail("ffnx:png file");   // FF7Recomp (nx-0019): FF7_TRAIL, the file as the note
++    ff7_trail_note(filename);
+     bgfx::TextureHandle ret = FFNX_RENDERER_INVALID_HANDLE;
+     bimg::ImageContainer* img = loadPng(&defaultAllocator, filename);
+ 
+diff --git a/src/renderer.h b/src/renderer.h
+index a36ef946..446cfb3a 100644
+--- a/src/renderer.h
++++ b/src/renderer.h
+@@ -218,15 +218,22 @@ static void RendererReleaseData(void* _ptr, void* _userData)
+     driver_free(_userData);
+ }
+ 
++extern "C" int g_ff7_trail_on;                                   // src/host/ff7_trail.h (FF7Recomp)
++extern "C" void ff7_trail_begin_(const char *what, uint32_t arg);
++extern "C" void ff7_trail_end_(void);
++
+ struct RendererCallbacks : public bgfx::CallbackI {
+     std::string cachePath = R"(shaders\cache)";
+ 
+     virtual ~RendererCallbacks() {};
+     virtual void fatal(const char* _filePath, uint16_t _line, bgfx::Fatal::Enum _code, const char* _str) override;
+     virtual void traceVargs(const char* _filePath, uint16_t _line, const char* _format, va_list _argList) override;
+-    virtual void profilerBegin(const char* _name, uint32_t _abgr, const char* _filePath, uint16_t _line) override {};
+-    virtual void profilerBeginLiteral(const char* _name, uint32_t _abgr, const char* _filePath, uint16_t _line) override {};
+-    virtual void profilerEnd() override {};
++    // FF7Recomp (nx-0019): bgfx's profiler scopes (BGFX_CONFIG_PROFILER, cmake/bgfx.cmake) feed FF7_TRAIL
++    // (src/host/ff7_trail.h): the render thread's Vulkan calls and the API side, per thread. A non-literal name may
++    // not outlive the scope, so it is recorded as one fixed name.
++    virtual void profilerBegin(const char* _name, uint32_t _abgr, const char* _filePath, uint16_t _line) override { if (g_ff7_trail_on) ff7_trail_begin_("bgfx:scope", _line); };
++    virtual void profilerBeginLiteral(const char* _name, uint32_t _abgr, const char* _filePath, uint16_t _line) override { if (g_ff7_trail_on) ff7_trail_begin_(_name, 0); };
++    virtual void profilerEnd() override { if (g_ff7_trail_on) ff7_trail_end_(); };
+     virtual uint32_t cacheReadSize(uint64_t _id) override;
+     virtual bool cacheRead(uint64_t _id, void* _data, uint32_t _size) override;
+     virtual void cacheWrite(uint64_t _id, const void* _data, uint32_t _size) override;

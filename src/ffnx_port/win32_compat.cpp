@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../host/ff7_rename.h"
+#include "../host/ff7_trail.h"
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
@@ -93,7 +94,11 @@ static void *mm_timer_thread(void *arg) {
     do {
         usleep(t->delay * 1000u);
         if (!t->alive) break;
-        t->cb(t->id, 0, t->user, 0, 0);
+        ff7_trail_name("ffnx timer");
+        {
+            Ff7TrailScope trail("ffnx:timer callback");   // FF7_TRAIL (none run today: FFNx sets no timer)
+            t->cb(t->id, 0, t->user, 0, 0);
+        }
     } while (t->alive && (t->flags & TIME_PERIODIC));
     g_timer_threads--;
     return nullptr;

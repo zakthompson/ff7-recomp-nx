@@ -113,13 +113,24 @@ static void report_previous_crash(void)
     const char *kept = crashed ? "ff7.crash.log" : "ff7.closed.log";
     const char *how = r < 0 ? "the error reports could not be read" : crashed ? "a crash report of this program"
                                                                              : "no crash report of this program";
-    char note[224] = "";
+    char note[320] = "";
     if (nx_log_prev_wrote_ff7log()) {
         char dst[96];
         snprintf(dst, sizeof dst, NX_LOG_DIR "/%s", kept);
         const long long n = copy_file(NX_LOG_DIR "/ff7.log", dst);
+        /* FF7_TRAIL's file (src/host/ff7_trail.h), when the run wrote one: kept beside it, trail.crash.txt or
+         * trail.closed.txt. A run without the trail leaves the last kept one as it was. */
+        char trail_dst[96], trail_note[96] = "";
+        snprintf(trail_dst, sizeof trail_dst, NX_LOG_DIR "/trail.%s.txt", crashed ? "crash" : "closed");
+        if (access(NX_LOG_DIR "/trail.txt", F_OK) == 0) {
+            const long long t = copy_file(NX_LOG_DIR "/trail.txt", trail_dst);
+            if (t >= 0) {
+                snprintf(trail_note, sizeof trail_note, "; its trail as trail.%s.txt (%lld bytes)", crashed ? "crash" : "closed", t);
+                unlink(NX_LOG_DIR "/trail.txt");   /* a later run without the trail must not keep this one again */
+            }
+        }
         if (n >= 0)
-            snprintf(note, sizeof note, "the crashed run's ff7.log kept as %s (%lld bytes; %s)", kept, n, how);
+            snprintf(note, sizeof note, "the crashed run's ff7.log kept as %s (%lld bytes; %s)%s", kept, n, how, trail_note);
         else
             snprintf(note, sizeof note, "the crashed run's ff7.log could not be kept as %s (not read, or not written; %s)",
                      kept, how);

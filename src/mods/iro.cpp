@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include "lzs.h"
+#include "../host/ff7_trail.h"
 extern "C" {
 #include "LzmaDec.h"
 }
@@ -147,6 +148,8 @@ bool IroArchive::read_stored(const Entry &e, uint64_t off, void *buf, size_t n) 
 }
 
 bool IroArchive::read(const std::string &name, std::vector<uint8_t> &out) const {
+    Ff7TrailScope trail("mods:iro read");   // FF7_TRAIL: the entry as the note
+    ff7_trail_note(name.c_str());
     const Entry *e = find(name);
     out.clear();
     if (!e) return false;
