@@ -18,9 +18,6 @@ Heaven catalogs, changes settings and manages save states before you play.
 > **Not affiliated with or endorsed by Square Enix or Nintendo.** FINAL FANTASY is a registered trademark of Square
 > Enix. Nintendo Switch is a trademark of Nintendo.
 
-ff7-recomp-nx is a fork of [ff7-recomp-android](https://github.com/bhuiyah/ff7-recomp-android), which brought the same
-recompilation to Android. ff7-recomp-nx 0.1.0 is this port's first public release.
-
 ## What you need
 
 - **FINAL FANTASY VII from Steam**, installed (or its folder copied) on your PC. The builder accepts the current Steam
