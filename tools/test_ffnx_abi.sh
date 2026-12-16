@@ -34,7 +34,8 @@ printf 'extern "C" const char *hle_host_path(const char *, char *, unsigned);\n'
 # test_quickmenu.cpp: the in-game quick menu's state machine (src/ffnx_port/quickmenu.h, header only; targets stubbed)
 "$CXX" -std=c++17 -O1 -g -Wall -Werror -I"$ROOT/src/ffnx_port" "$ROOT/tests/ffnx_port/test_quickmenu.cpp" -o "$O/test_quickmenu"
 # test_shortcuts.cpp: FFNx's gamepad shortcuts, one step per press and a time-based repeat (ff7r_shortcuts.h, header only;
-# gamehacks.cpp's XInput branch through patches/ffnx/nx-0015; nx-0016: leaving the mode clears only the shortcut's own popup)
+# gamehacks.cpp's XInput branch through patches/ffnx/nx-0015; nx-0016: leaving the mode clears only the shortcut's own popup;
+# nx-0018: the mode's popup stays up while the mode is on)
 "$CXX" -std=c++17 -O1 -g -Wall -Werror -I"$ROOT/src/ffnx_port/include" "$ROOT/tests/ffnx_port/test_shortcuts.cpp" -o "$O/test_shortcuts"
 # test_music.cpp: FFNx's music lookup, a track missing from external_music_path plays the game's data/music_ogg copy
 # (ff7r_music.h, header only; audio.cpp's getFilenameFullPath through patches/ffnx/nx-0017)

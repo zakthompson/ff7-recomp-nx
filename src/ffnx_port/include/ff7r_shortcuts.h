@@ -14,6 +14,11 @@
 // The mode's end (MODE_IDLE_MS, or an L3 click) clears the popup only while it still shows the shortcut's own message
 // (PopupClaim; patches/ffnx/nx-0016, Task 10 E1): FFNx has one popup line, and a save state's, the boosters' or an
 // error's popup shown during the window is not the mode's to hide.
+// While the mode is on, its popup stays up: each frame the caller puts the popup's life back to POPUP_TTL_MAX while
+// keep_popup() (the mode is on and the popup line is still the shortcut's own), so at 120 FPS x 3 speed (88 frames:
+// about 250 ms) the cue no longer fades while the pad is held from the game, and it goes when the mode's end clears it
+// (patches/ffnx/nx-0018, E3). A popup that took the line during the window keeps its own life, and the mode's message
+// does not come back over it.
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -98,7 +103,8 @@ private:
 // in_mode: FFNx's isGamepadShortcutMode before this frame. The caller ends its mode on end_mode (first, on every frame),
 // then flips it on toggle_mode, and runs the shortcut its chain picks only when fire is not NONE (pick() follows the
 // same order). Leaving the mode (end_mode, or toggle_mode off) clears the popup only if popup.ours(); every shortcut
-// popup it shows (the mode's "Waiting for shortcut input..", the chain's) is popup.claim()ed.
+// popup it shows (the mode's "Waiting for shortcut input..", the chain's) is popup.claim()ed. After end_mode, on every
+// frame, it puts the popup's life back to POPUP_TTL_MAX while keep_popup().
 struct Shortcuts {
     Repeat mode, combo, movie;
     PopupClaim popup;
@@ -118,6 +124,10 @@ struct Shortcuts {
         if (on && (s.toggle_mode || combo.live() || (buttons & L3))) mode_until_ms = now_ms + MODE_IDLE_MS;
         return s;
     }
+    // E3: the popup's life is counted in drawn frames, the mode's in wall time, so the caller keeps the popup up while the
+    // mode is on (in_mode: after end_mode) and the line is still the shortcut's own (shown: popup_msg; live:
+    // get_popup_time() > 0). Another popup on the line is never extended or overwritten.
+    bool keep_popup(bool in_mode, const char *shown, bool live) const { return in_mode && popup.ours(shown, live); }
 };
 // gamehacks.cpp keeps one in a function-local static: zero-initialised at compile time, nothing to run at exit
 static_assert(std::is_trivially_destructible<Shortcuts>::value, "Shortcuts: a function-local static in gamehacks.cpp");

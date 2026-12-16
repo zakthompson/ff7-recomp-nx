@@ -1,0 +1,14 @@
+diff --git a/src/gamehacks.cpp b/src/gamehacks.cpp
+index 1be7778d..34a23a14 100644
+--- a/src/gamehacks.cpp
++++ b/src/gamehacks.cpp
+@@ -302,6 +302,9 @@ void GameHacks::processGamepadInput()
+ 				if (ff7r_keys.popup.ours(popup_msg, get_popup_time() > 0)) clear_popup_msg();
+ 				ff7r_keys.popup.release();
+ 			}
++			// FF7Recomp nx (nx-0018, E3): the shortcut's popup stays up while the mode is on (its life counts drawn frames, the
++			// mode's wall time); another popup on the line keeps its own life
++			if (ff7r_keys.keep_popup(isGamepadShortcutMode, popup_msg, get_popup_time() > 0)) popup_ttl = POPUP_TTL_MAX;
+ 			if (ff7r_movie_start)
+ 			{
+ 				if (ff7r_step.skip_movie) skipMovies();

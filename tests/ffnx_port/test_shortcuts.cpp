@@ -1,7 +1,8 @@
 // test_shortcuts.cpp - FFNx's gamepad shortcuts (src/ffnx_port/include/ff7r_shortcuts.h, used by gamehacks.cpp's XInput branch
 // through patches/ffnx/nx-0015 and nx-0016): a press steps once whatever the frame rate, a held L1/R1 repeats on wall-clock
 // time (first after 400 ms, then every 150 ms), toggles never repeat, and a held L3 toggles the shortcut mode once (Q-M4b-4
-// F3, M4b-R42); leaving the mode clears only the shortcut's own popup (Task 10 E1).
+// F3, M4b-R42); leaving the mode clears only the shortcut's own popup (Task 10 E1), and while the mode is on its popup stays
+// up at any flip rate unless another popup took the line (E3, patches/ffnx/nx-0018).
 // Built and run by tools/test_ffnx_abi.sh.
 #include "ff7r_shortcuts.h"
 #include <cstdio>
@@ -46,6 +47,7 @@ struct Game {
         popup = popup_decay(popup);                    // common_flip draws the popup, then reads the pad
         const Shortcuts::Step s = keys.frame(buttons, trigger, movie_start, mode, now_us / 1000);
         if (s.end_mode) { mode = false; leave(); ends++; }
+        if (keys.keep_popup(mode, popup_text.c_str(), popup > 0)) popup = POPUP_TTL_MAX;   // E3: the mode's popup stays up
         if (s.skip_movie) movies++;
         if (!movie_start) {
             if (s.toggle_mode) {
@@ -256,6 +258,65 @@ void test_end_mode_keeps_other_popups() {
     CHECK_EQ(h.popup, 0);
 }
 
+// E3: at 120 FPS x 3 speed the popup's 88 frames last about 250 ms, but while the mode is on its message stays up (full
+// life), through an idle window, a held R1 and a held L3; the mode's end still clears it. Another popup shown in the window
+// keeps its own 88 frames (never extended) and the mode's message does not come back over it.
+void test_mode_popup_lasts_the_mode() {
+    for (int fps : { 60, 120 }) {
+        for (double speed : { 1.0, 2.0, 3.0 }) {
+            // idle after the L3 click: up for the whole window, gone with it
+            Game g; g.speed = speed;
+            g.hold(L3, 30, fps);
+            int frames = 0, dark = 0;
+            while (g.mode) {
+                g.frame(0); g.now_us += uint64_t(1000000 / (fps * g.speed)); frames++;
+                if (g.mode && (g.popup != POPUP_TTL_MAX || g.popup_text != "Waiting for shortcut input..")) dark++;
+            }
+            CHECK(frames > 88);                        // the window outlived FFNx's popup
+            CHECK_EQ(dark, 0);
+            CHECK_EQ(g.ends, 1);
+            CHECK_EQ(g.popup, 0);
+
+            // a held L3 (the mode never ends under it), then R1 held to 8x and let go: up throughout, gone at the end
+            Game h; h.speed = speed;
+            dark = 0;
+            const uint64_t t0 = h.now_us;
+            while (h.now_us < t0 + 2000 * 1000) {
+                h.frame(L3); h.now_us += uint64_t(1000000 / (fps * h.speed));
+                if (!h.mode || h.popup == 0) dark++;
+            }
+            const uint64_t t1 = h.now_us;
+            while (h.now_us < t1 + 3000 * 1000) {
+                h.frame(R1); h.now_us += uint64_t(1000000 / (fps * h.speed));
+                if (!h.mode || h.popup == 0) dark++;
+            }
+            CHECK_EQ(dark, 0);
+            CHECK(h.speed == 8.0);
+            CHECK(h.popup_text == "Current Speedhack");
+            while (h.mode) {
+                h.frame(0); h.now_us += uint64_t(1000000 / (fps * h.speed));
+                if (h.mode && h.popup == 0) dark++;
+            }
+            CHECK_EQ(dark, 0);
+            CHECK_EQ(h.popup, 0);
+        }
+    }
+    // another popup takes the line in the window: it fades on its own 88 frames while the mode is still on, and the
+    // mode's message never comes back
+    Game g; g.speed = 3.0;
+    g.enter_mode();
+    g.show("State saved");
+    int frames = 0, back = 0;
+    while (g.mode) {
+        g.frame(0); g.now_us += uint64_t(1000000 / (120 * g.speed)); frames++;
+        if (g.popup_text != "State saved" || g.popup == POPUP_TTL_MAX) back++;
+        if (frames == 88) CHECK_EQ(g.popup, 0);
+    }
+    CHECK(frames > 88);
+    CHECK_EQ(back, 0);
+    CHECK_EQ(g.popup, 0);
+}
+
 // START during a movie: one skip per press; that frame runs no shortcut and no L3
 void test_movie_start() {
     Game g;
@@ -294,6 +355,7 @@ int main() {
     test_hold_climbs_to_max();
     test_mode_window_is_wall_time();
     test_end_mode_keeps_other_popups();
+    test_mode_popup_lasts_the_mode();
     if (g_fail) { std::fprintf(stderr, "test_shortcuts: %d failure(s)\n", g_fail); return 1; }
     std::printf("test_shortcuts: ok\n");
     return 0;
