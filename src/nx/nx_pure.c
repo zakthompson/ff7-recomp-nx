@@ -1,4 +1,5 @@
 #include "nx_pure.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,6 +108,38 @@ int64_t nx_marker_time(const char *text)
     long long t = 0;
     if (!text || sscanf(text, "running %lld", &t) != 1 || t < 0) return 0;
     return (int64_t)t;
+}
+
+/* The value of `key` in "key=value; key=value" (a whole key), its length in *len; NULL when absent. */
+static const char *field_value(const char *fields, const char *key, size_t *len)
+{
+    const size_t kl = strlen(key);
+    for (const char *p = fields; p && *p;) {
+        const char *end = strstr(p, "; ");
+        const size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n > kl && !strncmp(p, key, kl) && p[kl] == '=') {
+            *len = n - kl - 1;
+            return p + kl + 1;
+        }
+        p = end ? end + 2 : NULL;
+    }
+    return NULL;
+}
+
+int nx_erpt_fields_say_crash(const char *fields, uint64_t self)
+{
+    if (!fields) return 0;
+    size_t n = 0;
+    const char *flag = field_value(fields, "CrashReportFlag", &n);
+    if (!flag || n != 4 || strncmp(flag, "true", 4)) return 0;
+    if (!self) return 1;
+    const char *pid = field_value(fields, "ProgramId", &n);
+    if (!pid || n != 16) return 0;
+    char want[17];
+    snprintf(want, sizeof want, "%016llx", (unsigned long long)self);
+    for (size_t k = 0; k < 16; k++)
+        if (tolower((unsigned char)pid[k]) != want[k]) return 0;
+    return 1;
 }
 
 int nx_marker_wrote_ff7log(const char *text)

@@ -66,6 +66,11 @@ int64_t nx_marker_time(const char *text);
  * ff7.log, so after an unclean end that file is the crashed run's own), else 0. */
 int nx_marker_wrote_ff7log(const char *text);
 
+/* Whether a report's fields (nx_erpt_report.fields, "key=value; ...") are a crash of this program: CrashReportFlag=true
+ * and ProgramId equal to self (16 hex digits; self 0, unknown: the flag alone). A close from HOME writes none: the
+ * crashed run's ff7.log is then kept as ff7.closed.log, never over a real crash's ff7.crash.log. */
+int nx_erpt_fields_say_crash(const char *fields, uint64_t self);
+
 /* The error-report list (erpt:r, newest first): count at +0, entry k at +8+k*0x70, its time (s64) at +0x40 in the
  * entry. Fills idx with the entries (up to max, and the newest 12) written no earlier than `from` - 5 s (from 0: no
  * bound), stopping at the first older one. Returns how many. */

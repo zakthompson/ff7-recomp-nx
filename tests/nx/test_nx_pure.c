@@ -162,6 +162,34 @@ static int test_nx_marker_wrote_ff7log(void)
     return 0;
 }
 
+static int test_nx_erpt_fields_say_crash(void)
+{
+    const uint64_t self = 0x0400486024dec000ull;
+    /* tonight's real crash (2168-0002) */
+    CHECK(nx_erpt_fields_say_crash("CrashReportFlag=true; ErrorCode=2168-0002; ProgramId=0400486024dec000; "
+                                   "AbortFlag=true; ApplicationAbortFlag=true", self) == 1);
+    /* the error applet's report (static_fatal's "could not start"): no crash flag */
+    CHECK(nx_erpt_fields_say_crash("ErrorCode=3--0000; ErrorDescription=ff7-recomp-nx could not start: x; "
+                                   "ProgramId=0400486024dec000; AbortFlag=false", self) == 0);
+    /* a system service's report written while the game was closed (pdm), no ProgramId of ours */
+    CHECK(nx_erpt_fields_say_crash("ErrorCode=2155-8007; ThreadName=nn.pdmSrv.SyncPlayLog; AbortFlag=false", self) == 0);
+    /* another program's crash */
+    CHECK(nx_erpt_fields_say_crash("CrashReportFlag=true; ErrorCode=2168-0002; ProgramId=0100000000001000", self) == 0);
+    /* a crash with no ProgramId field: not known to be ours */
+    CHECK(nx_erpt_fields_say_crash("CrashReportFlag=true; ErrorCode=2168-0002", self) == 0);
+    /* our ProgramId unknown (0): the crash flag alone */
+    CHECK(nx_erpt_fields_say_crash("CrashReportFlag=true; ProgramId=0100000000001000", 0) == 1);
+    CHECK(nx_erpt_fields_say_crash("CrashReportFlag=false; ProgramId=0400486024dec000", self) == 0);
+    /* whole keys and values only */
+    CHECK(nx_erpt_fields_say_crash("NotCrashReportFlag=true; ProgramId=0400486024dec000", self) == 0);
+    CHECK(nx_erpt_fields_say_crash("CrashReportFlag=trueish; ProgramId=0400486024dec000", self) == 0);
+    CHECK(nx_erpt_fields_say_crash("CrashReportFlag=true; ProgramId=0400486024dec0001", self) == 0);
+    CHECK(nx_erpt_fields_say_crash("ProgramId=0400486024dec000; CrashReportFlag=true", self) == 1);   /* any order */
+    CHECK(nx_erpt_fields_say_crash("", self) == 0);
+    CHECK(nx_erpt_fields_say_crash(NULL, self) == 0);
+    return 0;
+}
+
 /* HID bits (libnx HidNpadButton_*), written out so the pure code needs no Horizon header */
 #define H_A (1ull << 0)
 #define H_B (1ull << 1)
@@ -1469,6 +1497,7 @@ int main(void)
     fails += test_nx_erpt_window();
     fails += test_nx_marker_time();
     fails += test_nx_marker_wrote_ff7log();
+    fails += test_nx_erpt_fields_say_crash();
     fails += test_nx_pad_map_nintendo();
     fails += test_nx_pad_map_xbox();
     fails += test_nx_pad_triggers_sticks();
