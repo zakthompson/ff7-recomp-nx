@@ -239,12 +239,15 @@ def test_ctrl_c_stops_the_compile_pool(kit_dir, llvm_dir, tmp_path):
     it propagates at once, no queued source starts, the compile still running is stopped rather than waited for, with
     whatever it started (B13: on Windows the fake clang is pip's launcher, and the sleeping Python whose pid fakecc
     writes is its child, so this checks taskkill /T there; elsewhere that pid is the fake clang itself), and no x.o.tmp
-    is left. jobs=2: recomp_0001.c sleeps (fakecc's #sleep) while recomp_0000.c finishes and logs; the Ctrl-C comes
+    is left. jobs=2: the sources after recomp_0000.c sleep (fakecc's #sleep) while it finishes and logs; the Ctrl-C comes
     once the sleeping one has written its pid."""
     kit = open_kit(kit_dir, str(tmp_path / "work"))
     tc = find_toolchain({}, llvm_dir)
     g, obj = gen_dir(tmp_path, 10), tmp_path / "obj"
-    write(str(g / "recomp_0001.c"), b"#sleep\nint f1;\n")
+    # every source after recomp_0000.c sleeps: both workers are held while the Ctrl-C waits for a pid (Windows starts
+    # the launcher's Python slowly), so queued sources are still queued when it comes
+    for i in range(1, 10):
+        write(str(g / f"recomp_{i:04d}.c"), b"#sleep\nint f%d;\n" % i)
     sleeping = os.path.join(llvm_dir, "fakecc.log.sleeping")
 
     def pids():
