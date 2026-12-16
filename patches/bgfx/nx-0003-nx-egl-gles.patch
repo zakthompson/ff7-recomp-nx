@@ -1,5 +1,5 @@
 diff --git a/src/glcontext_egl.cpp b/src/glcontext_egl.cpp
-index 953f7004d..96f20af6e 100644
+index 953f7004d..8aea9ddc8 100644
 --- a/src/glcontext_egl.cpp
 +++ b/src/glcontext_egl.cpp
 @@ -15,6 +15,52 @@
@@ -55,7 +55,7 @@ index 953f7004d..96f20af6e 100644
  #define _EGL_CHECK(_check, _call)                                   \
  	BX_MACRO_BLOCK_BEGIN                                            \
  		EGLBoolean success = _call;                                 \
-@@ -1019,6 +1065,44 @@ WL_EGL_IMPORT
+@@ -1019,6 +1065,51 @@ WL_EGL_IMPORT
  				, format
  				);
  		}
@@ -84,6 +84,13 @@ index 953f7004d..96f20af6e 100644
 +				BX_TRACE("NX: window %ux%u -> %ux%u: nwindowSetDimensions rc 0x%x"
 +					, width
 +					, height
++					, _swapChain.width
++					, _swapChain.height
++					, rc
++					);
++				// no new surface at the old size under a backbuffer bgfx thinks is the new one: a failure ends here
++				BGFX_FATAL(R_SUCCEEDED(rc), Fatal::UnableToInitialize
++					, "nwindowSetDimensions(%ux%u) failed: 0x%x"
 +					, _swapChain.width
 +					, _swapChain.height
 +					, rc
