@@ -142,6 +142,23 @@ static int test_nx_marker_time(void)
     CHECK(nx_marker_time("running\n") == 0);
     CHECK(nx_marker_time("") == 0);
     CHECK(nx_marker_time(NULL) == 0);
+    /* the game's line after the time: the time still reads */
+    CHECK(nx_marker_time("running 1764700000\nff7.log\n") == 1764700000);
+    return 0;
+}
+
+/* The marker's "ff7.log" line: the run sent its output to ff7.log (the game mode), so after a crash ff7.log is that
+ * run's own and is worth keeping. */
+static int test_nx_marker_wrote_ff7log(void)
+{
+    CHECK(nx_marker_wrote_ff7log("running 1764700000\nff7.log\n") == 1);
+    CHECK(nx_marker_wrote_ff7log("running 1764700000\nff7.log") == 1);       /* no final newline */
+    CHECK(nx_marker_wrote_ff7log("running 1764700000\r\nff7.log\r\n") == 1);
+    CHECK(nx_marker_wrote_ff7log("running 1764700000\n") == 0);              /* the launcher, or before the redirect */
+    CHECK(nx_marker_wrote_ff7log("running 1764700000\nff7.logs\n") == 0);    /* a whole line only */
+    CHECK(nx_marker_wrote_ff7log("ff7.log 1764700000\n") == 0);              /* not the first line */
+    CHECK(nx_marker_wrote_ff7log("") == 0);
+    CHECK(nx_marker_wrote_ff7log(NULL) == 0);
     return 0;
 }
 
@@ -1451,6 +1468,7 @@ int main(void)
     fails += test_nx_env_load();
     fails += test_nx_erpt_window();
     fails += test_nx_marker_time();
+    fails += test_nx_marker_wrote_ff7log();
     fails += test_nx_pad_map_nintendo();
     fails += test_nx_pad_map_xbox();
     fails += test_nx_pad_triggers_sticks();

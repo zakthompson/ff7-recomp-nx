@@ -109,6 +109,17 @@ int64_t nx_marker_time(const char *text)
     return (int64_t)t;
 }
 
+int nx_marker_wrote_ff7log(const char *text)
+{
+    if (!text) return 0;
+    for (const char *p = strchr(text, '\n'); p; p = strchr(p, '\n')) {
+        p++;   /* the start of a line after the first */
+        const size_t n = strcspn(p, "\r\n");
+        if (n == 7 && memcmp(p, "ff7.log", 7) == 0) return 1;
+    }
+    return 0;
+}
+
 uint32_t nx_erpt_candidates(const uint8_t *list, int64_t from, uint32_t max, uint32_t *idx)
 {
     uint32_t count = 0, n = 0;

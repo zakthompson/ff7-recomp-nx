@@ -28,7 +28,7 @@ stage --test-mods also writes the M3 mod test (never committed, made from the pl
   (relative paths: HextTest then DataTest), mods/DataTest (a byte-identical copy of the game's KERNEL.BIN, so the
   game boots unchanged and the log shows the redirect) and mods/HextTest (save_anywhere.hext: 6CA3F9 = F9, and
   save_anywhere_late.hext: the same write after Delay=3000). An existing mods/profile.xml is left alone.
-The NRO writes its own logs to ff7-recomp-nx/logs/ on the card (nx.log, ff7.log, ff7.prev.log, crash.txt), except
+The NRO writes its own logs to ff7-recomp-nx/logs/ on the card (nx.log, ff7.log, ff7.prev.log, crash.txt, ff7.crash.log), except
 FFNx.log, which FFNx writes to its working folder: ff7-recomp-nx/game/FFNx.log.
 The install is the Steam release of FINAL FANTASY VII (app 3837340) and is only read. Staging is incremental: a file
 whose size and mtime match its staged copy is not copied again.

@@ -1,4 +1,5 @@
-/* nx logging: sdmc:/ff7-recomp-nx/logs/. stdout/stderr go to ff7.log (the previous run's is kept as ff7.prev.log);
+/* nx logging: sdmc:/ff7-recomp-nx/logs/. stdout/stderr go to ff7.log (the previous run's is kept as ff7.prev.log, a
+ * crashed game run's as ff7.crash.log: nx_startup.c);
  * platform lines go to nx.log, flushed and fsynced per line; the marker file `running` exists while the program runs. */
 #ifndef NX_LOG_H
 #define NX_LOG_H
@@ -25,6 +26,10 @@ int nx_log_stdio_redirected(void);
 
 /* The previous (unclean) run's boot time from the marker, user system clock seconds; 0 if unknown. */
 int64_t nx_log_prev_boot_time(void);
+
+/* 1 when the previous (unclean) run had sent its output to ff7.log (the marker's "ff7.log" line, written by
+ * nx_log_redirect_stdio): ff7.log is then that run's own. 0 for the launcher, or a run that ended before the redirect. */
+int nx_log_prev_wrote_ff7log(void);
 
 /* fflush+fsync and close the logs, remove the marker. Idempotent; runs at exit, and before svcExitProcess. */
 void nx_log_close(void);

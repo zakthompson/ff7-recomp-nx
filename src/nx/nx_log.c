@@ -22,6 +22,7 @@ static Mutex g_lock;
 static atomic_int g_marker;
 static int g_redirected;
 static int64_t g_prev_boot;
+static int g_prev_ff7log;
 
 static void sync_file(FILE *f)
 {
@@ -95,6 +96,8 @@ void nx_log_close(void)
 
 int64_t nx_log_prev_boot_time(void) { return g_prev_boot; }
 
+int nx_log_prev_wrote_ff7log(void) { return g_prev_ff7log; }
+
 static uint64_t user_clock(void)
 {
     u64 t = 0;
@@ -115,6 +118,7 @@ int nx_log_init(void)
         if (fread(text, 1, sizeof text - 1, old) == 0) text[0] = 0;
         fclose(old);
         g_prev_boot = nx_marker_time(text);
+        g_prev_ff7log = nx_marker_wrote_ff7log(text);
         stale = 1;
     }
     g_nx_log = fopen(NX_LOG_DIR "/nx.log", "a");
@@ -143,6 +147,15 @@ void nx_log_redirect_stdio(void)
         return;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
+    /* the marker says so: after an unclean end, the next start knows ff7.log is the crashed run's own and keeps it
+     * (nx_startup.c, ff7.crash.log) before the game's next start rotates it away */
+    if (atomic_load(&g_marker)) {
+        if (FILE *m = fopen(NX_LOG_DIR "/running", "a")) {
+            fputs("ff7.log\n", m);
+            sync_file(m);
+            fclose(m);
+        }
+    }
     /* one open file for both streams (as ff7_android_main.cpp): a second handle would clash on the offset */
     const int rc = dup2(fileno(stdout), STDERR_FILENO);
     const int err = errno;

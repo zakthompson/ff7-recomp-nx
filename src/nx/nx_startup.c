@@ -17,8 +17,8 @@ extern void nx_guest_window_install_release(void) __attribute__((weak));
 /* The error reports written since `from` (user system clock; 0: any age), logged and appended to crash.txt with why
  * they were looked for (appended, never overwritten: a second crash keeps the first's reports; the header says when
  * they were read back). trail_last, when known, is the last boot stage reached before this start (boot_stage.txt):
- * where the failed load stopped. */
-static void report_crash_since(const char *why, int64_t from, const char *trail_last)
+ * where the failed load stopped. note, when given, is one more header line (where the crashed run's log was kept). */
+static void report_crash_since(const char *why, int64_t from, const char *trail_last, const char *note)
 {
     static nx_erpt_report reps[4];
     nx_logf("nx: %s; looking for error reports from %" PRId64 "%s", why, from, from ? "" : " (time unknown: any age)");
@@ -32,6 +32,7 @@ static void report_crash_since(const char *why, int64_t from, const char *trail_
     if (f) {
         fprintf(f, "==== crash report read back at clock %lld: %s ====\n", (long long)time(NULL), why);
         if (trail_last && trail_last[0]) fprintf(f, "last boot stage before this start: %s\n", trail_last);
+        if (note && note[0]) fprintf(f, "%s\n", note);
         if (r == 0) fprintf(f, "no error report since %" PRId64 "\n", from);
     }
     for (int k = 0; k < r; k++) {
@@ -56,14 +57,55 @@ static void report_crash_since(const char *why, int64_t from, const char *trail_
     }
 }
 
+/* src -> dst, replacing it (Horizon's rename does not overwrite, so a copy over a removed target), synced. Returns the
+ * bytes copied, -1 if src could not be read or dst written. */
+static long long copy_file(const char *src, const char *dst)
+{
+    static char buf[64 * 1024];
+    FILE *in = fopen(src, "rb");
+    if (!in) return -1;
+    unlink(dst);
+    FILE *out = fopen(dst, "wb");
+    if (!out) {
+        fclose(in);
+        return -1;
+    }
+    long long total = 0;
+    int bad = 0;
+    for (size_t n; (n = fread(buf, 1, sizeof buf, in)) > 0; total += (long long)n)
+        if (fwrite(buf, 1, n, out) != n) { bad = 1; break; }
+    bad |= ferror(in);
+    fflush(out);
+    fsync(fileno(out));
+    bad |= fclose(out) != 0;
+    fclose(in);
+    return bad ? -1 : total;
+}
+
+/* The crashed run's ff7.log (the game's output, the watchdog's lines among it) is kept as ff7.crash.log, replacing the
+ * one kept before: the game's next start would move it to ff7.prev.log, and the start after that delete it. Only when
+ * the marker says the run wrote ff7.log (the game mode): after a launcher crash ff7.log is an older run's, and the
+ * last game crash's copy stays. */
 static void report_previous_crash(void)
 {
-    report_crash_since("the previous run did not exit cleanly", nx_log_prev_boot_time(), NULL);
+    char note[160] = "";
+    if (nx_log_prev_wrote_ff7log()) {
+        const long long n = copy_file(NX_LOG_DIR "/ff7.log", NX_LOG_DIR "/ff7.crash.log");
+        if (n >= 0)
+            snprintf(note, sizeof note, "the crashed run's ff7.log kept as ff7.crash.log (%lld bytes)", n);
+        else
+            snprintf(note, sizeof note, "the crashed run's ff7.log could not be kept as ff7.crash.log (not read, or not written)");
+    } else {
+        snprintf(note, sizeof note, "the crashed run wrote no ff7.log of its own (the launcher, or before the game's log "
+                                    "opened): ff7.crash.log, if any, is unchanged");
+    }
+    nx_logf("nx: %s", note);
+    report_crash_since("the previous run did not exit cleanly", nx_log_prev_boot_time(), NULL, note);
 }
 
 void nx_startup_report_failed_relaunch(int64_t from, const char *what, const char *trail_last)
 {
-    report_crash_since(what, from, trail_last);
+    report_crash_since(what, from, trail_last, NULL);
 }
 
 void nx_startup(void) { nx_startup_ex(1); }

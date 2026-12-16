@@ -62,6 +62,10 @@ int nx_env_load(const char *path);
 /* The `running` marker's text is "running <unix time>\n" (the user system clock at boot); returns the time, 0 if absent. */
 int64_t nx_marker_time(const char *text);
 
+/* 1 when a line after the marker's first is exactly "ff7.log" (nx_log_redirect_stdio adds it: the run's output went to
+ * ff7.log, so after an unclean end that file is the crashed run's own), else 0. */
+int nx_marker_wrote_ff7log(const char *text);
+
 /* The error-report list (erpt:r, newest first): count at +0, entry k at +8+k*0x70, its time (s64) at +0x40 in the
  * entry. Fills idx with the entries (up to max, and the newest 12) written no earlier than `from` - 5 s (from 0: no
  * bound), stopping at the first older one. Returns how many. */
