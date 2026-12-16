@@ -370,9 +370,9 @@ def main(argv=None, env=None, guided_run=False):
             return EXIT_BUILD if selftest.run(env, llvm=a.llvm, kit=a.kit, log=log) else EXIT_OK
         return _push_only(a, log) if a.push_only else _build(a, env, log)
     except KeyboardInterrupt:   # Ctrl-C on the command line: said as the guided start says it, no traceback
+        log.file_only(f"[builder] {log.step + ': ' if log.step else ''}stopped (Ctrl-C)")   # the log's last line
         if guided_run:
-            raise   # the guided start says it (and on Windows waits for Enter)
-        log.file_only(f"[builder] {log.step + ': ' if log.step else ''}stopped (Ctrl-C)")
+            raise   # the guided start says it on the screen (and on Windows waits for Enter)
         print("\nStopped.", flush=True)
         return EXIT_STOPPED
     finally:

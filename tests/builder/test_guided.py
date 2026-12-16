@@ -306,6 +306,26 @@ def test_main_guided_ctrl_c_during_the_build(interactive, monkeypatch, capsys):
     assert prompts == ["Press Enter to close."]
 
 
+@pytest.mark.parametrize("where", ["lift", "compile"])
+def test_main_guided_ctrl_c_ends_builder_log(where, interactive, install, kit_dir, llvm_dir, tmp_path, monkeypatch,
+                                             capsys):
+    """B13: a Ctrl-C in the guided start's build leaves builder.log ending with the step it stopped, as the command
+    line's does (a log sent to someone says it was stopped, not just ends)."""
+    out = tmp_path / "out"
+    argv = ["--kit", kit_dir, "--ff7", str(install), "--out", str(out), "--llvm", llvm_dir]
+    monkeypatch.setattr(guided, "run_guided", lambda *a: argv)
+
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ff7nx_build.lift if where == "lift" else ff7nx_build.guest,
+                        "ensure_lift" if where == "lift" else "compile_guest", interrupted)
+    assert ff7nx_build.main([], env={}) == ff7nx_build.EXIT_STOPPED
+    assert capsys.readouterr().out.splitlines()[-1] == "Stopped."
+    log = (out / "builder.log").read_text().splitlines()
+    assert log[-1] == f"[builder] {where}: stopped (Ctrl-C)", log[-3:]
+
+
 def test_drive_root():
     assert guided.drive_root("E:") == "E:\\" and guided.drive_root("e:") == "e:\\"
     assert guided.drive_root("E:\\") == "E:\\" and guided.drive_root("E:\\SD") == "E:\\SD"
