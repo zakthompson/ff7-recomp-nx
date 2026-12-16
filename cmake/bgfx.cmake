@@ -1,4 +1,4 @@
-# bx, bimg and bgfx as static libraries for the Switch 2 and the Mac (or any clang/GCC target),
+# bx, bimg and bgfx as static libraries for the Switch 2, the Switch 1 and the Mac (or any clang/GCC target),
 # from FFNx's own forks at the commits FFNx pins (.vcpkg/ports/bgfx/portfile.cmake):
 #   julianxhokaxhiu/bx   c99974204c15405b69647d5097af1102e6210c91
 #   julianxhokaxhiu/bimg 671fe06dd7012a1ab85aa931019ed16112909756
@@ -16,18 +16,35 @@
 #   nx       (Switch 2, devkitA64 + libounce) Vulkan only, on OunceVK linked statically
 #            (-lvulkan): bx/bgfx as BX_PLATFORM_NX (-D__NX__), patches/bgfx/0010 takes the global
 #            Vulkan entry points from nx_vk (src/nx/nx_vk_imports.c), no dl or pthread
-if(NINTENDO_SWITCH)
+#   nx-gles  (Switch 1, devkitA64 + libnx) bx/bgfx as BX_PLATFORM_NX (-D__NX__); for now every
+#            BGFX_CONFIG_RENDERER_* 0, as noop (a placeholder: the GLES renderer comes in a later
+#            task), no dl or pthread
+# src/nx/CMakeLists.txt sets FF7NX_CONSOLE (switch1|switch2) before this file: on a Switch toolchain the default is
+# nx-gles for switch1 and nx otherwise, and nx on switch1 or nx-gles on switch2 is refused. Without FF7NX_CONSOLE
+# (the Mac builds, tests/bgfx_smoke, tests/ffnx_probe) the defaults are noop, or nx on a Switch toolchain.
+if(NINTENDO_SWITCH AND FF7NX_CONSOLE STREQUAL "switch1")
+  set(_ff7_bgfx_default nx-gles)
+elseif(NINTENDO_SWITCH)
   set(_ff7_bgfx_default nx)
 else()
   set(_ff7_bgfx_default noop)
 endif()
-set(FF7_BGFX_RENDERERS "${_ff7_bgfx_default}" CACHE STRING "bgfx renderers: android, noop or nx")
-set_property(CACHE FF7_BGFX_RENDERERS PROPERTY STRINGS android noop nx)
-if(NOT FF7_BGFX_RENDERERS MATCHES "^(android|noop|nx)$")
-  message(FATAL_ERROR "FF7_BGFX_RENDERERS must be android, noop or nx, not '${FF7_BGFX_RENDERERS}'")
+set(FF7_BGFX_RENDERERS "${_ff7_bgfx_default}" CACHE STRING "bgfx renderers: android, noop, nx or nx-gles")
+set_property(CACHE FF7_BGFX_RENDERERS PROPERTY STRINGS android noop nx nx-gles)
+if(NOT FF7_BGFX_RENDERERS MATCHES "^(android|noop|nx|nx-gles)$")
+  message(FATAL_ERROR "FF7_BGFX_RENDERERS must be android, noop, nx or nx-gles, not '${FF7_BGFX_RENDERERS}'")
 endif()
 if(FF7_BGFX_RENDERERS STREQUAL "nx" AND NOT NINTENDO_SWITCH)
   message(FATAL_ERROR "FF7_BGFX_RENDERERS=nx needs the Switch 2 toolchain ($DEVKITPRO/libounce/cmake/Switch2.cmake)")
+endif()
+if(FF7_BGFX_RENDERERS STREQUAL "nx-gles" AND NOT NINTENDO_SWITCH)
+  message(FATAL_ERROR "FF7_BGFX_RENDERERS=nx-gles needs the Switch 1 toolchain ($DEVKITPRO/cmake/Switch.cmake)")
+endif()
+if(FF7_BGFX_RENDERERS STREQUAL "nx" AND FF7NX_CONSOLE STREQUAL "switch1")
+  message(FATAL_ERROR "FF7_BGFX_RENDERERS=nx is Switch 2's (Vulkan on OunceVK): FF7NX_CONSOLE is switch1 (libnx), use nx-gles")
+endif()
+if(FF7_BGFX_RENDERERS STREQUAL "nx-gles" AND FF7NX_CONSOLE STREQUAL "switch2")
+  message(FATAL_ERROR "FF7_BGFX_RENDERERS=nx-gles is Switch 1's: FF7NX_CONSOLE is switch2 (libounce), use nx")
 endif()
 message(STATUS "bgfx: renderers ${FF7_BGFX_RENDERERS}")
 
@@ -51,7 +68,7 @@ if(APPLE)
   # bx's macOS threads/semaphores and debug output (CFRunLoop, NSLog), bgfx's autorelease pool
   target_link_libraries(bx PUBLIC "-framework CoreFoundation" "-framework Foundation" objc)
 endif()
-if(FF7_BGFX_RENDERERS STREQUAL "nx")
+if(FF7_BGFX_RENDERERS MATCHES "^nx(-gles)?$")
   # devkitA64 predefines no OS macro; bx picks BX_PLATFORM_NX from __NX__ (bx, bimg, bgfx and their users)
   target_compile_definitions(bx PUBLIC __NX__)
 endif()
@@ -93,7 +110,7 @@ elseif(FF7_BGFX_RENDERERS STREQUAL "nx")
     PUBLIC  BGFX_CONFIG_RENDERER_VULKAN=1
     PRIVATE BGFX_CONFIG_RENDERER_NVN=0 BGFX_CONFIG_RENDERER_OPENGLES=0 BGFX_CONFIG_RENDERER_OPENGL=0
             BGFX_CONFIG_RENDERER_WEBGPU=0)
-else()
+else()   # noop, and nx-gles until its GLES renderer lands
   target_compile_definitions(bgfx
     PUBLIC  BGFX_CONFIG_RENDERER_VULKAN=0
     PRIVATE BGFX_CONFIG_RENDERER_OPENGLES=0 BGFX_CONFIG_RENDERER_OPENGL=0
@@ -121,6 +138,6 @@ if(FF7_BGFX_RENDERERS STREQUAL "nx")
   target_compile_options(nx_vk PRIVATE -Wall -Werror)
   target_link_libraries(nx_vk PUBLIC vulkan)
   target_link_libraries(bgfx PUBLIC nx_vk)
-else()
+elseif(NOT FF7_BGFX_RENDERERS STREQUAL "nx-gles")   # as nx: devkitA64 + libnx has no libdl
   target_link_libraries(bgfx PUBLIC dl pthread)
 endif()

@@ -1,10 +1,26 @@
-# ff7-recomp-nx: the Nintendo Switch 2 homebrew (devkitA64 + libounce; tools/nx/build_switch2.sh).
-# Configure with $DEVKITPRO/libounce/cmake/Switch2.cmake. This builds the engine core and
-# the lifted game (cmake/ff7core.cmake, as tests/headless does for the Mac) and nx_platform, the runtime
-# core every NRO needs; with -DFF7NX_BRINGUP=ON also the bring-up NRO, with -DFF7NX_GAME=ON the game NRO (below).
+# ff7-recomp-nx: the Nintendo Switch homebrew, for Switch 2 (devkitA64 + libounce; tools/nx/build_switch2.sh) and
+# Switch 1 (devkitA64 + libnx; tools/nx/build_switch1.sh), both through tools/nx/build_nx.sh --console.
+# Configure with $DEVKITPRO/libounce/cmake/Switch2.cmake (Switch 2) or $DEVKITPRO/cmake/Switch.cmake (Switch 1). This
+# builds the engine core and the lifted game (cmake/ff7core.cmake, as tests/headless does for the Mac) and nx_platform,
+# the runtime core every NRO needs; with -DFF7NX_BRINGUP=ON also the bring-up NRO, with -DFF7NX_GAME=ON the game NRO
+# (below).
 cmake_minimum_required(VERSION 3.20)
 project(FF7NX C CXX ASM)
 get_filename_component(FF7_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+# FF7NX_CONSOLE (switch1|switch2): the console this configure builds for, from the toolchain's platform root (libounce's
+# Switch2.cmake sets NX_ROOT to $DEVKITPRO/libounce, devkitPro's Switch.cmake to $DEVKITPRO/libnx). Set before
+# ff7core.cmake (and cmake/bgfx.cmake) read it; every console difference in CMake keys on it, in C on __SWITCH2__.
+if(NOT NINTENDO_SWITCH OR NOT NX_ROOT)
+  message(FATAL_ERROR "src/nx needs a Switch toolchain file: $DEVKITPRO/libounce/cmake/Switch2.cmake or $DEVKITPRO/cmake/Switch.cmake")
+endif()
+if(NX_ROOT MATCHES "libounce")
+  set(FF7NX_CONSOLE switch2)
+else()
+  set(FF7NX_CONSOLE switch1)
+endif()
+message(STATUS "ff7-recomp-nx: console ${FF7NX_CONSOLE} (FF7NX_CONSOLE, from NX_ROOT ${NX_ROOT})")
+# compile_commands.json: tests/nx/test_console_flags.sh checks each console's CPU flags on every compile line
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # FF7NX_KIT: the engine kit's build (tools/nx/build_kit.sh, build/nx-kit): the game NRO's configuration without the lift
 # (FF7_NO_GUEST: ff7_core holds src/host/ff7_no_guest.c in its place). The ELF is not built (the player's builder links
 # it from the kit); tools/nx/make_kit.py reads its link line from Ninja and the version from ff7nx_version.txt.

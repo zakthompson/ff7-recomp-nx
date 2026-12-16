@@ -20,7 +20,9 @@
 #                     tools/run_headless_mac.sh --all-bases, tools/interp_difftest.sh 6000 4,
 #                     tools/nx/build_switch2.sh --core,
 #                     tools/nx/build_switch2.sh --bringup (the bring-up NRO: bgfx Vulkan on OunceVK),
-#                     tools/nx/build_switch2.sh --game (the game NRO), the engine kit (tools/nx/build_kit.sh
+#                     tools/nx/build_switch2.sh --game (the game NRO), tools/nx/build_switch1.sh --core (the Switch 1
+#                     core on libnx) and tests/nx/test_console_flags.sh (its compile lines carry the A57's flags and no
+#                     Switch 2 one), the engine kit (tools/nx/build_kit.sh
 #                     --allow-dirty: nx_check may run on a tree with uncommitted work, so the kit may be -dirty; logged),
 #                     the builder end to end (tools/nx/builder_e2e.sh: the kit's newest zip, the real FF7 install at
 #                     $FF7_INSTALL, a full guest compile, twice), tools/build_headless_mac.sh --ffnx and
@@ -33,8 +35,8 @@
 # repo venv's python ($FF7_NX_STORE/venv/bin/python3, as $PY from tools/env.sh; not a system
 # fallback) with pytest, a running Docker (flat-memory runs in
 # gcc:14), cmake + ninja, game/ff7_en.exe. --full also: devkitPro at $DEVKITPRO (default /opt/devkitpro) with
-# devkitA64 and libounce (the Switch builds and the kit), the FF7 Steam install at $FF7_INSTALL (no default: the
-# environment or tools/env.local.sh; builder_e2e builds from it) and generated/recomp (the in-tree lift
+# devkitA64, libounce (the Switch 2 builds and the kit) and libnx (the Switch 1 core), the FF7 Steam install at
+# $FF7_INSTALL (no default: the environment or tools/env.local.sh; builder_e2e builds from it) and generated/recomp (the in-tree lift
 # builder_e2e compares with: bash tools/lift_local.sh "$FF7_INSTALL").
 # FF7_NX_STORE (the store, whose venv is $PY) has no default either: tools/env.local.sh (copy
 # tools/env.local.sh.example) or the environment.
@@ -74,6 +76,8 @@ if [ "$TIER" = full ]; then
   _dkp="${DEVKITPRO:-/opt/devkitpro}"
   [ -x "$_dkp/devkitA64/bin/aarch64-none-elf-gcc" ] && [ -f "$_dkp/libounce/cmake/Switch2.cmake" ] \
     || missing+=("devkitPro: no devkitA64 + libounce at $_dkp (set DEVKITPRO; the Switch builds and the kit need it)")
+  [ -f "$_dkp/cmake/Switch.cmake" ] && [ -f "$_dkp/libnx/lib/libnx.a" ] \
+    || missing+=("devkitPro: no libnx at $_dkp (dkp-pacman -S switch-dev; the Switch 1 core needs it)")
   _ff7="${FF7_INSTALL:-}"
   if [ -z "$_ff7" ]; then missing+=("FF7_INSTALL: not set (the FF7 Steam install: tools/env.local.sh or the environment; builder_e2e builds from it)")
   elif [ ! -d "$_ff7" ]; then missing+=("FF7_INSTALL: no FF7 Steam install at $_ff7 (builder_e2e builds from it)"); fi
@@ -162,6 +166,10 @@ if [ "$TIER" = full ]; then
   step switch2_core    bash tools/nx/build_switch2.sh --core
   step switch2_bringup bash tools/nx/build_switch2.sh --bringup
   step switch2_game    bash tools/nx/build_switch2.sh --game
+  # S1a Task 1: the Switch 1 core (libnx, the A57), then its compile lines' CPU flags
+  step switch1_core    bash tools/nx/build_switch1.sh --core
+  if passed switch1_core; then step switch1_flags bash tests/nx/test_console_flags.sh
+  else skip switch1_flags "switch1_core failed"; fi
   # M4a Task 10: the engine kit, then the builder on it (each a heavy job: they run one after the other)
   echo "[nx_check] kit: build_kit.sh --allow-dirty (this tree may hold uncommitted work: the kit's VERSION says -dirty)"
   step kit             bash tools/nx/build_kit.sh --allow-dirty

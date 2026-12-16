@@ -44,6 +44,9 @@ static int g_allow_120 = 1;       /* FF7NX_120HZ=0 in env.txt turns the 120 Hz r
 static int g_120_logged_off;
 static int g_fr_max = 60;         /* the ceiling nwindowSetFrameRates last accepted */
 static int g_fr_tried = 60;       /* the ceiling it was last asked for, accepted or not: a failure is not retried every frame */
+#ifndef __SWITCH2__
+static int g_120_logged_s1;       /* Switch 1 (libnx: no nwindowSetFrameRates): the skipped 120 request, logged once */
+#endif
 
 /* FFNx's ff7_fps_limiter once its config is read, else -1 (src/ffnx_port/ffnx_boot.cpp); absent in the bring-up NRO. */
 extern long ff7_ffnx_fps_limiter(void) __attribute__((weak));
@@ -80,9 +83,17 @@ static void frame_rate_step(void)
     const int want = nx_frame_rate_max(lim, g_allow_120);
     if (!nx_frame_rate_should_apply(want, g_fr_tried)) return;
     g_fr_tried = want;
+#ifdef __SWITCH2__
     const Result rc = nwindowSetFrameRates(g_nw, (u32)want, 60, true);
     nx_logf("nx: nwindowSetFrameRates(%d,60,vrr) rc 0x%x (fps limiter %ld)", want, (unsigned)rc, lim);
     if (R_SUCCEEDED(rc)) g_fr_max = want;
+#else
+    /* Switch 1: the display runs at 60 Hz and libnx has no nwindowSetFrameRates; g_fr_max stays 60 */
+    if (want > 60 && !g_120_logged_s1) {
+        g_120_logged_s1 = 1;
+        nx_logf("nx: 120 Hz request skipped (Switch 1: 60 Hz only)");
+    }
+#endif
 }
 
 /* Before exit() on the main thread (nx_main.c): the 120 request is withdrawn with the window still open, since display
@@ -90,9 +101,11 @@ static void frame_rate_step(void)
 void nx_display_withdraw_120hz(void)
 {
     /* g_fr_max is read without a lock: the game thread, the only writer, has finished or is parked in nx_exit.c's park */
-    if (g_fr_max == 60 || !g_nw) return;
+    if (g_fr_max == 60 || !g_nw) return;   /* always on Switch 1, where g_fr_max stays 60 */
+#ifdef __SWITCH2__
     const Result rc = nwindowSetFrameRates(g_nw, 60, 60, true);
     nx_logf("nx: 120 Hz request withdrawn at exit rc 0x%x", (unsigned)rc);
+#endif
     g_fr_max = 60;
 }
 
@@ -114,11 +127,16 @@ static void platform_init(void)
     nx_logf("nx: appletSetFocusHandlingMode(%s) rc 0x%x", plain ? "SuspendHomeSleep" : "SuspendHomeSleepNotify",
             (unsigned)rc);
     g_nw = nwindowGetDefault();
+#ifdef __SWITCH2__
     /* 0x0: the console's default resolution for handheld and docked (1920x1080, up to the TV setting) */
     rc = nwindowSetModeDimensions(g_nw, 0, 0, 0, 0);
     nx_logf("nx: nwindowSetModeDimensions(0,0,0,0) rc 0x%x", (unsigned)rc);
     rc = nwindowSetFrameRates(g_nw, 60, 60, true);
     nx_logf("nx: nwindowSetFrameRates(60,60,vrr) rc 0x%x", (unsigned)rc);
+#else
+    /* libnx has neither call: the default window's size, at 60 Hz */
+    nx_logf("nx: Switch 1: libnx's default window (no nwindowSetModeDimensions or nwindowSetFrameRates)");
+#endif
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeAny(&g_pad);
     hidInitializeKeyboard();
@@ -180,9 +198,17 @@ void *ff7_platform_frame_window(void)
 
 void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads)
 {
+#ifdef __SWITCH2__
     const u64 total = heapGetTotalSize(), free_b = heapGetFreeSize();   /* the lines "nx: heap total N MB, free M MB" are these */
     *heap_free_mb = (int)(free_b >> 20);
     *heap_used_mb = (int)((total - free_b) >> 20);
+#else
+    /* Switch 1: libnx has no heapGetTotalSize/heapGetFreeSize: -1 (unknown, as on the Mac), logged once */
+    static int heap_said;
+    *heap_free_mb = -1;
+    *heap_used_mb = -1;
+    if (!heap_said) { heap_said = 1; nx_logf("nx: stats: heap free/used not read on Switch 1 (reported as -1)"); }
+#endif
     /* nx_exit_thread_count lives in nx_exit.c (the game NRO's nx_game_main, with the registry it reads); the bring-up NRO
      * links this file without it, so the reference is weak: -1 there, logged once. */
     if (nx_exit_thread_count) *threads = nx_exit_thread_count();

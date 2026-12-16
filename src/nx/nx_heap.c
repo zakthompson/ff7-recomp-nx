@@ -97,9 +97,11 @@ void nx_heap_log_boot(void)
     info("HeapRegionSize", InfoType_HeapRegionSize);
     info("StackRegionAddress", InfoType_StackRegionAddress);
     info("StackRegionSize", InfoType_StackRegionSize);
+#ifdef __SWITCH2__   /* libounce's info types (23.0.0+); libnx does not name them */
     info("ShadowStackRegionAddress", InfoType_ShadowStackRegionAddress);
     info("ShadowStackRegionSize", InfoType_ShadowStackRegionSize);
     info("AddressSpaceSize", InfoType_AddressSpaceSize);
+#endif
     info("TotalMemorySize", InfoType_TotalMemorySize);
     info("UsedMemorySize", InfoType_UsedMemorySize);
     info("TotalNonSystemMemorySize", InfoType_TotalNonSystemMemorySize);
@@ -114,5 +116,9 @@ void nx_heap_log_boot(void)
 
 void nx_heap_log_usage(void)
 {
+#ifdef __SWITCH2__
     nx_logf("nx: heap total %" PRIu64 " MB, free %" PRIu64 " MB", (u64)heapGetTotalSize() / NX_MB, (u64)heapGetFreeSize() / NX_MB);
+#else
+    nx_logf("nx: heap total/free not read (Switch 1: libnx has no heapGetTotalSize/heapGetFreeSize)");
+#endif
 }

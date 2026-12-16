@@ -130,7 +130,8 @@ void nx_frames_queue_pop(nx_frames_queue *q)
 #include "nx_log.h"
 #include <stdarg.h>
 #include <switch.h>
-#if defined(__has_include)
+/* Switch 2 only (libounce): libnx has no OunceVK, no vi2 and no nwindowGetPresentInterval */
+#if defined(__SWITCH2__) && defined(__has_include)
 #if __has_include(<ouncevk/profile.h>)
 #include <ouncevk/profile.h>
 #define NX_HAVE_OUNCEVK_PROFILE 1
@@ -167,9 +168,13 @@ static void put(char *t, const char *fmt, ...)
 /* The display read-backs, once, after the first window (so the swapchain owns the layer before the query opens it). */
 static void put_start(char *t)
 {
+#ifdef __SWITCH2__
     u16 num = 0, den = 0;
     const Result rc = nwindowGetPresentInterval(nwindowGetDefault(), &num, &den);
     put(t, "nx: nwindowGetPresentInterval rc 0x%x -> %u/%u", (unsigned)rc, (unsigned)num, (unsigned)den);
+#else
+    put(t, "nx: Switch 1: no present interval, refresh rate or ouncevk read-backs (libnx has none)");
+#endif
 #ifdef NX_HAVE_VI2_REFRESH
     Vi2Display *d = NULL;
     u32 hz = 0;
@@ -178,7 +183,7 @@ static void put_start(char *t)
     if (R_SUCCEEDED(r2)) r2 = vi2QueryDisplayRefreshRate(d, &hz, &vrr);
     put(t, "nx: vi2QueryDisplayRefreshRate rc 0x%x -> %u Hz vrr %d", (unsigned)r2, (unsigned)hz, (int)vrr);
 #endif
-#ifndef NX_HAVE_OUNCEVK_PROFILE
+#if defined(__SWITCH2__) && !defined(NX_HAVE_OUNCEVK_PROFILE)
     put(t, "nx: ouncevk/profile.h not found: no ouncevk present stats");
 #endif
 }
