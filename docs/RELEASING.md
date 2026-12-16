@@ -159,6 +159,8 @@ With the maintainer's go, once a candidate has passed:
    - what it is: FINAL FANTASY VII recompiled for the Switch 2, built on your PC from your own copy of FF7 (Steam);
    - which package to download for which PC, and that the README's install steps apply (on macOS the package is notarized: no Terminal step);
    - the known issues (the README's list);
+   - what changed since the last release (`docs/release/unreleased.md`; make its README and issue-form updates in the
+     docs commit that records the published release, then empty the list);
    - the checksums (`SHA256SUMS.txt`);
    - that the release holds no game code or data: build your own from your copy of FF7.
 5. **Publishing is the maintainer's step**, and so is changing the repository's visibility. The workflow never

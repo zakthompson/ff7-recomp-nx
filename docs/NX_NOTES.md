@@ -17,8 +17,15 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   `/ff7-recomp-nx/game/`.
 - **Where the logs are on the SD card:** `sdmc:/ff7-recomp-nx/logs/` holds `nx.log` (the
   platform's lines, fsynced per line), `ff7.log` (the game's stdout and stderr; the previous
-  run's is `ff7.prev.log`), `crash.txt` (the previous run's error report, when there was one)
-  and the `running` marker while the program runs. **FFNx.log is in
+  run's is `ff7.prev.log`), `crash.txt` (the previous run's error report, when there was one),
+  `ff7.crash.log` (the last crashed game run's ff7.log, below) and the `running` marker while the program runs.
+- **The crashed run's ff7.log (`ff7.crash.log`, 2026-12-16):** ff7.log rotates at each game start and keeps one run
+  back, so a crash's log was gone after two starts. The game's redirect (`nx_log_redirect_stdio`) adds an `ff7.log`
+  line to the `running` marker; a start that finds the marker (an unclean end) with that line copies ff7.log to
+  `ff7.crash.log` before anything rotates it, replacing the copy before, and says so in nx.log and in crash.txt's
+  header (`the crashed run's ff7.log kept as ff7.crash.log (N bytes)`). Without the line (the launcher crashed, or the
+  game before its log opened) ff7.log is an older run's: no copy, and the last game crash's stays. HOME then Close
+  ends a run uncleanly too, so it also leaves a copy. **FFNx.log is in
   `sdmc:/ff7-recomp-nx/game/`**, not in `logs/`: FFNx opens it in its working folder (the game
   folder), as upstream does. The M2 plan's SD layout lists it under `logs/`; the plan is wrong
   there.
@@ -774,7 +781,10 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
   - Threads the NRO makes: the game thread (`nx_main`), the audren feeder, bgfx's render thread
     (`bx::Thread`), std::thread (mods, hext, FFNx's BC decode pool, DirectXTex), save-state jobs,
     Mesa's (`mesa_c11_thrd_create`), and the crash watchers (only with FF7_WATCH, FF7_MEMDIFF
-    or FF7_WATCHDOG). win32_compat's multimedia timers are not linked: FFNx never sets one, and
+    or FF7_WATCHDOG). The watchers are detached and loop forever, so they stop at the teardown's first step
+    (`ff7_stop_watchdog`, ff7_crash.c: a stop flag, awaited at most 500 ms, logged as `[ff7] teardown: N watcher
+    thread(s) stopped after M ms`); before 2026-12-16 one left running sent every exit to svcExitProcess (the HOME
+    menu, no relaunch). The Mac runs check that line (`run_headless_mac.sh`, the watchdog is on in every run). win32_compat's multimedia timers are not linked: FFNx never sets one, and
     the game's `timeSetEvent` (ff7_winmm.c) is polled, with no thread. FFNx's `timeKillEvent` of an id
     its own table does not own (sfx.cpp kills the game's sfx timer) is forwarded to ff7_winmm.c and
     logs `[winmm] timeKillEvent(N): not an FFNx timer, forwarded ...`.
