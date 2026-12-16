@@ -31,7 +31,7 @@ def _kill_tree(p):
     """Stop a running compiler and whatever it started. On Windows that is taskkill /T first (by parent process: a
     launcher in front of clang, such as pip's t64.exe, would leave its child running when killed alone), then p
     itself. Elsewhere p alone: it stays in the builder's process group, so a terminal's Ctrl-C (and a closed window's
-    hang-up) already reaches everything it started, and clang runs its cc1 in its own process."""
+    hang-up) already reaches everything it started, and clang runs its cc1 in-process (no child of its own)."""
     if WINDOWS:
         taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
         try:
