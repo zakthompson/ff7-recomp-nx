@@ -32,8 +32,8 @@ release, so fixes can land on `nx` in the meantime. At release time `switch1` is
 - **The launcher's FF7-menu styling.** Deferred, as on Switch 2 (Zak, 2026-12-14). The stock borealis look stays.
 - **Applet-mode play.** About 3.2 GB is only there in title takeover. An applet-mode launch gets a clear refusal
   (section 6.6), not a reduced game.
-- **Heavy texture mods that don't fit.** They may not fit in Switch 1 memory. The launcher warns (section 6.6), but
-  making them fit is not a goal.
+- **Heavy texture mods that don't fit.** They may not fit in Switch 1 memory. S1b measures popular heavy mods, and
+  the run-time rail catches an out-of-memory (section 6.6). Making them fit is not a goal.
 - **The setup GUI** (roadmap item 2) and other roadmap work.
 
 ## 4. Anti-goals (what would make this a failure even if it works)
@@ -177,7 +177,6 @@ decision.
 5. **Switch 1-only launcher behaviour.**
    - The 120 FPS row is hidden.
    - The renderer row stays hidden, as on Switch 2.
-   - The mod-size warning (section 6.6).
 6. **Deferred items now due** (NX_NOTES "Open items for M5 and M6"):
    - the applet-mode refusal and the album-launch message (M2-R29). The check exists already (`nx_launch.c`: the
      applet type and SystemResourceSize at start); it only needs its console test, on Switch 1, where hbmenu can be
@@ -230,9 +229,17 @@ PC, and the builder asks which console. Two packages per OS would double the rel
     `FF7_GUEST_BACKEND` forces either backend.
   - **Fallback:** if this can't be made to run within the limits, the fallback is our own forwarder whose NPDM
     declares system resource memory. That needs installing, with sigpatches. Zak revisits it then.
-- **The mod-size warning:** the launcher estimates a profile's texture weight (the mods' sizes, or their `.iro`
-  texture content). On Switch 1, above a threshold, it warns before Play. The threshold comes from the memory
-  budget and a measured heavy-mod run. It warns but does not block.
+- **Heavy mods: measured, not warned (Zak, 2026-12-17).**
+  - **Why heavy mods matter here:** the Switch 1 game has about 2 GB in all, shared with the GPU. So a heavy texture
+    pack could run out of memory on Switch 1 where it is fine on Switch 2.
+  - **Why there is no launcher warning:** the size on disk is the wrong measure. Popular mods such as Echo-S are well
+    over 1 GB on disk. What counts is the texture data resident at once, so a disk-size threshold would warn on mods
+    that may run fine.
+  - **What S1b does instead:** the Switch 1 parity console pass runs Echo-S and a second heavy, popular texture pack.
+    It records the memory headroom: the heap and guest-window peaks, and the GPU and texture use where the logs show
+    them.
+  - **If they fit,** the run-time rail below is the only guard.
+  - **If they don't,** a later change adds a warning based on the measured numbers. That is outside S1b.
 - **At run time:** an out-of-memory in the guest window or the GPU budget logs the budget it hit and ends the game
   with the existing error dialog, back to the launcher. No partial textures.
 
@@ -291,11 +298,9 @@ These are binding; the handoff and Claude's project memory have the detail.
   Matching the Switch 2's FFmpeg version is the tie-breaker.
 - How the CMake console option is spelled, and how `src/nx` splits libnx/libounce differences.
 - The numbers in the Switch 1 memory split, from the probe.
-- How the mod-size warning estimates texture weight, and its threshold.
 - Splitting S1a and S1b into plans (expected: one plan each, S1c separately if chosen).
-- Release versioning for the first Switch 1 release.
 
-## 10. Decided with Zak (2026-12-16)
+## 10. Decided with Zak (2026-12-16, and 2026-12-17 where dated)
 
 - **Approach 1** (section 6.1): foundations first, with parity work alongside the 60 FPS checkpoint.
 - **60 FPS** is the goal. If the measurement falls short, Zak decides between relaxing it and optimising (S1c).
@@ -305,6 +310,13 @@ These are binding; the handoff and Claude's project memory have the detail.
   can't get it running within restraints". Our own forwarder with system resource memory is the fallback.
 - **`switch1` stays local** until the release rebase onto `nx`, then it is pushed once. It is not pushed as a backup
   before then, so it never needs a force-push.
+- **No mod-size warning (2026-12-17).** It is dropped from S1b in favour of a measurement (section 6.6). The parity
+  pass runs Echo-S and a second heavy texture pack on Switch 1, and records the heap, guest-window, GPU and texture
+  headroom. A warning built on the measured numbers is a follow-up, needed only if they don't fit.
+- **Versioning (2026-12-17).** 0.2.0 is the first release with Switch 1. Any release before it is a bugfix and bumps
+  only the patch version.
+- **The exit test runs at release time (2026-12-17).** The full exit test (section 7) runs at release, from
+  `docs/RELEASING.md`. S1b's own console proof is its two parity passes, Q-S1-5 and Q-S1-6.
 
 ## 11. Calls made after the builder check (Claude's; Zak can overrule)
 
