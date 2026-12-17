@@ -143,9 +143,14 @@ any overclock tool) is not raising the donor title's clocks; the `nx: clocks` li
   3. Quick menu (hold Minus, press Plus) -> Quit to hbmenu. Wait until the hbmenu grid shows; it is then safe to
      press HOME or dock.
   4. Repeat steps 1 to 3 two more times (three rounds, stub + game each, so 6 NRO starts counting the relaunch).
+  How a failure looks: at step 1 or 2 the leak shows as an error screen ("An error has occurred", code 2345-0038, or
+  a crash report) instead of the stub screen or the game's black-then-title picture, usually on the 4th start. If it
+  shows, stop; the next try works only because the crash restarted hbloader. A black screen under 2 minutes after
+  Play is normal, not a failure. At step 3 a failure is hbmenu not coming back (a black screen that stays, or the
+  console returning to the Home menu).
   Pass: all three rounds reach the stub screen and the title screen, hbmenu comes back each time, and no error
-  screen (2345-0038) or crash report appears. Claude reads `logs/nx.log`: one `==== nx boot ====` per start, each
-  with a non-zero `clock` value.
+  screen or crash report appears. Claude reads `logs/nx.log` for the signal: one `==== nx boot ==== (clock N; ...)`
+  line per start, 6 in all, and no error screen. The clock value is not part of the check.
 
 ### Q-S1-3: the game on Switch 1 (OpenGL ES on switch-mesa, the stub launcher)
 

@@ -103,10 +103,11 @@ static uint64_t user_clock(void)
     u64 t = 0;
     /* timeInitialize is refcounted: libnx's __appInit already holds one reference and its __appExit drops exactly that
      * one. A reference of ours never closed leaves the time sessions open in hbloader after the NRO returns, and the
-     * 4th start since hbloader last restarted dies in __appInit (2345-0038). So: open, read, close, here. */
+     * 4th start since hbloader last restarted dies in __appInit (2345-0038). So: open, read, close, here. timeExit
+     * always follows: libnx's init guard may count the reference before the service opens, so a failed
+     * timeInitialize is still balanced by one timeExit. A failed open or read leaves t = 0. */
     const Result opened = timeInitialize();
-    if (R_FAILED(opened)) return 0;   /* nothing opened, nothing to close; t stays 0 as for a failed read */
-    if (R_FAILED(timeGetCurrentTime(TimeType_UserSystemClock, &t))) t = 0;
+    if (R_SUCCEEDED(opened) && R_FAILED(timeGetCurrentTime(TimeType_UserSystemClock, &t))) t = 0;
     timeExit();
     return t;
 }
