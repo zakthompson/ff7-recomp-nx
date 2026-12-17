@@ -100,10 +100,10 @@ int main(void) {
     CHECK(strstr(l, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") == NULL);
 
     /* a long path keeps its end */
-    ff7_trail_note("/Volumes/Overflow/ff7-recomp-nx/build/repro-load/game/mods/Textures/field/md1stin/md1stin_00_00.png");
+    ff7_trail_note("sdmc:/ff7-recomp-nx/cache/modfiles/a long mod name.iro/Textures/field/md1stin/md1stin_00_00.png");
     l = line_of("main");
     CHECK(strstr(l, "md1stin_00_00.png\"") != NULL);
-    CHECK(strstr(l, "/Volumes/") == NULL);
+    CHECK(strstr(l, "sdmc:/") == NULL);
 
     /* a thread that ended: its slot says so */
     pthread_t t;
