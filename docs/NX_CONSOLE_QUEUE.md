@@ -250,10 +250,11 @@ must list none). The steps are the same as run 3's.
 - **Card (Claude, before Zak; Switch 1 FTP `<console-ip>:5000` up):** upload `build/nx1-bringup-t2/ff7nx-bringup.nro`
   as `sdmc:/switch/ff7nx-bringup/ff7nx-bringup.nro` (the same path as before); note the sizes of
   `/ff7-recomp-nx/logs/nx.log` and `/ff7-recomp-nx/logs/ff7.log` (or move them aside), so only this run's lines are
-  read; no `FF7_GUEST_BACKEND` in `config/env.txt` (the title's SystemResourceSize 0 picks the heap backend by itself).
+  read; list the existing `atmosphere/crash_reports` entries, so "no new entry" can be judged; no `FF7_GUEST_BACKEND` in `config/env.txt` (the title's SystemResourceSize 0 picks the heap backend by itself).
 - **Zak's steps (one launch):**
   1. Hold R on the donor title (the title takeover) and start "ff7-recomp-nx bring-up". It first checks memory and
-     the network: the screen is **pink and still** for up to 2.5 minutes (usually under a minute). Press nothing,
+     the network: the memory checks run for the first 2-3 s and the screen is **not pink yet** (press nothing); then the pink appears
+     and the screen is **pink and still** for up to 2.5 minutes (usually under a minute). Press nothing,
      don't dock or undock, and don't press HOME while it is pink: those wait until it ends. When the screen starts
      cycling through colours (purple, yellow, teal, orange, grey, one a second), leave it 10 s.
   2. With the colours cycling (not while it is pink), undock, then dock again: the picture fills the screen each time
@@ -262,16 +263,21 @@ must list none). The steps are the same as run 3's.
   4. With the colours cycling, press A, B, X and Y (the screen turns red, green, blue, white while each is held), hold
      Y for the tone, then press Plus. The screen goes black for a second or two (the exit checks), then hbmenu's list
      appears. Don't press HOME, dock or undock until hbmenu's list shows. Then scroll hbmenu's list for 10 s: it must
-     stay up (no crash screen); after that HOME and docking are safe again.
+     stay up (no crash screen); after that HOME and docking are safe again. If a crash screen appears instead, take a
+     photo of it, then dismiss it.
+  - After a fatal or error screen in the bring-up, hbmenu may still crash: that is the known fatal-path limit, not
+    this bug.
 - **What Claude reads:**
   - nx.log: every `[check]` line, the summary, and the guest window's release `[check] ... guest window released`;
   - the guest window (Task 4b): `bringup: guest_mem_init(0x80000000, 0) ... backend heap ... window 1728 MB granted`,
     `[check] PASS heap backend: window 1728 MB granted` and `... window base ... is 2 MB aligned`, the
-    `bringup: host hole guest [...]` lines and the `mem step ... skipped: it holds a host hole` lines, the commit
+    `bringup: host hole guest [...]` lines (expect 0 host holes at guest_mem_init; a 132 KB host hole means a
+    thread-stack mirror leaked: run 3 had one, the leaked std::thread) and the `mem step ... skipped: it holds a host hole` lines, the commit
     `[check]` lines (the commit target, `MB committed of the`, freshly committed memory reads zero, the two pattern
     verifies, `guest_mem_committed`, `svcQueryMemory sees`) and the release `[check]`; in ff7.log the
     `[guest_mem/nx] backend heap (SystemResourceSizeTotal 0 MB)` line, `heap backend: reserved [...]`, its
-    `heap backend: host hole guest` lines, the heap-size lines (`heap backend: the kernel heap is N MB ... before the
+    `heap backend: host hole guest` lines (expect 0 at guest_mem_init; a 132 KB hole means a thread-stack mirror
+    leaked), the heap-size lines (`heap backend: the kernel heap is N MB ... before the
     first commit`, `heap backend release: ... unmapped`, `the heap is back to N MB`) and nx.log's heap restore;
   - the renderer: `bgfx::init(OpenGL ES, no fallback, ...)`, the `[check] PASS bgfx::init` line,
     `[check] INFO GL_VENDOR '...', GL_RENDERER '...', GL_VERSION '...'`, `[check] PASS bgfx's embedded OpenGL ES
@@ -289,8 +295,9 @@ must list none). The steps are the same as run 3's.
     mirror unmapped`), `[check] PASS detach: std::thread detach returned, pthread_detach rc 0, both ran 1/1` and
     `[check] PASS detach: both detached threads ended and their stacks were released`;
   - the exit (runs 2 and 3's hbmenu crash): after `bringup: bgfx::shutdown done`, the `nx: gpu teardown (bringup):`
-    lines (`nv service closed`, the `heap walk before` blocks: run 3's std::thread block at heap offset 0x727000 must
-    be gone; the audio's three blocks are still there at that point), `bringup: audio output closed before the exit
+    lines (`nv service closed`, the `heap walk before` blocks: no 0x21000 borrowed block other than the audio feeder's
+    in the 'heap walk before' lines (offsets shift: the t2 image is 0x703000); the `[check] ... still locked at exit`
+    line is the verdict; the audio's three blocks are still there at that point), `bringup: audio output closed before the exit
     check`, then **`[check] PASS still locked at exit: 0 block(s), 0 KB, not plain heap in this NRO's heap [...]`**
     (outside it: 1 below, hbloader's mapping of the NRO image, about 7 MB, and the guest window's sources above, which
     its atexit release unmaps), and `core test threads still open: 0`. A FAIL there lists each locked block on a
@@ -318,6 +325,9 @@ keep the refusal under `__SWITCH2__`.
   `[check] PASS heap backend: window 1728 MB granted`, the commit `[check]` lines (fresh pages read zero, both
   pattern verifies, `svcQueryMemory sees`), `[check] PASS guest window released ... 0 MB still mapped`, the heap
   restore, `bringup done`, and `exit (logs closed, marker removed)`; no new `logs/crash.txt`.
+- **Added:** the Switch 2 bring-up now also carries the thread reap and the still-locked check. Read the
+  `[check] ... still locked at exit` line. A FAIL there names its blocks, and it blocks the gate only if hbmenu then
+  crashes.
 
 ### Q-S1-1: the memory probe on Switch 1
 
