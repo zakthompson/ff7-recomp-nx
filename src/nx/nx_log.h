@@ -43,7 +43,8 @@ void nx_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void nx_log_sync_game(void);
 
 /* The exception handler's flush of ff7.log: each of stderr and stdout is written only if no other thread is inside it
- * (ftrylockfile), so a dying thread never waits on another; then fsync. */
+ * (ftrylockfile), so a dying thread never waits on another; then fsync of the fd kept at the redirect (no FILE
+ * lock). */
 void nx_log_flush_stdio_nowait(void);
 
 #ifdef __cplusplus

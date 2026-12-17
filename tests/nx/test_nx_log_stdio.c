@@ -6,6 +6,7 @@
  * Its own output goes to the terminal's stdout, saved before the redirect. */
 #include "nx_log.h"
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,15 +64,26 @@ static void set_step(int s)
     pthread_mutex_unlock(&g_m);
 }
 
-/* another thread inside stderr (a print, or the main thread's flush) */
-static void *hold_stderr(void *arg)
+/* another thread inside both streams (a print, or the main thread's flush) */
+static void *hold_both(void *arg)
 {
     (void)arg;
     flockfile(stderr);
+    flockfile(stdout);
     set_step(1);
     wait_step(2);
+    funlockfile(stdout);
     funlockfile(stderr);
     return NULL;
+}
+
+/* the no-wait flush blocked on a stream's lock (fileno locks on newlib, and on some hosts) */
+static void blocked(int sig)
+{
+    (void)sig;
+    static const char msg[] = "FAIL: nx_log_flush_stdio_nowait waited for a stream another thread holds\n";
+    if (write(g_out, msg, sizeof msg - 1) < 0) _exit(3);
+    _exit(1);
 }
 
 int main(int argc, char **argv)
@@ -107,13 +119,17 @@ int main(int argc, char **argv)
     nx_log_flush_stdio_nowait();
     CHECK(strstr(disk(), "before the fault") != NULL);
 
-    /* ... and does not wait for a stream another thread is inside */
+    /* ... and does not wait for a stream another thread is inside: neither stream's lock, nor for the fsync */
     fprintf(stderr, "held line\n");
+    printf("held stdout line\n");
     pthread_t th;
-    CHECK(pthread_create(&th, NULL, hold_stderr, NULL) == 0);
+    CHECK(pthread_create(&th, NULL, hold_both, NULL) == 0);
     wait_step(1);
-    nx_log_flush_stdio_nowait();   /* returns: stderr skipped */
-    CHECK(strstr(disk(), "held line") == NULL);
+    signal(SIGALRM, blocked);
+    alarm(5);
+    nx_log_flush_stdio_nowait();   /* returns: both skipped */
+    alarm(0);
+    CHECK(strstr(disk(), "held line") == NULL && strstr(disk(), "held stdout line") == NULL);
     set_step(2);
     CHECK(pthread_join(th, NULL) == 0);
 
@@ -122,7 +138,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "stderr last\n");
     nx_log_close();
     d = disk();
-    CHECK(strstr(d, "held line") && strstr(d, "stdout last") && strstr(d, "stderr last"));
+    CHECK(strstr(d, "held line") && strstr(d, "held stdout line") && strstr(d, "stdout last") && strstr(d, "stderr last"));
 
     say("test_nx_log_stdio: ok\n");
     return 0;

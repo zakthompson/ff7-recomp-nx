@@ -21,6 +21,7 @@ static _Atomic(FILE *) g_nx_log;
 static Mutex g_lock;
 static atomic_int g_marker;
 static int g_redirected;
+static int g_ff7_fd = -1;   /* ff7.log's fd once stdout is on it (the exception handler's fsync: no FILE lock) */
 static int64_t g_prev_boot;
 static int g_prev_ff7log;
 
@@ -79,7 +80,7 @@ void nx_log_flush_stdio_nowait(void)
         fflush(streams[i]);   /* the lock is recursive: fflush takes it again */
         funlockfile(streams[i]);
     }
-    fsync(fileno(stdout));
+    if (g_ff7_fd >= 0) fsync(g_ff7_fd);   /* not fileno(stdout): newlib's fileno takes the FILE's lock */
 }
 
 /* The game NRO's exit decision (src/nx/nx_exit.c, M2-R32): how the process ends, logged while the log is still open.
@@ -180,6 +181,7 @@ void nx_log_redirect_stdio(void)
         nx_logf("nx: could not open ff7.log (errno %d): stdout/stderr stay where they were", errno);
         return;
     }
+    g_ff7_fd = fileno(stdout);
     setvbuf(stdout, g_stdout_buf, _IOFBF, sizeof g_stdout_buf);
     /* the marker says so: after an unclean end, the next start knows ff7.log is the crashed run's own and keeps it
      * (nx_startup.c, ff7.crash.log) before the game's next start rotates it away */

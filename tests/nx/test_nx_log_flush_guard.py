@@ -5,6 +5,9 @@ thread's 1 s sync write the buffers first (the Switch 1 10 s hitch fix, docs/NX_
   those writes the SD card from the printing thread (tests/nx/test_nx_log_stdio.c checks the behaviour on the host).
 - nx_fatal (src/nx/nx_launch.c) calls nx_log_sync_game before show_fatal: the pump does not run under the dialog.
 - __libnx_exception_handler (src/nx/nx_initheap.c) calls nx_log_flush_stdio_nowait after its nx.log line.
+- nx_log_flush_stdio_nowait takes no stdio lock it could wait on: its only stdio calls are ftrylockfile, the fflush it
+  guards and funlockfile; no fileno (newlib's fileno locks the FILE), fprintf, fputs, fwrite or the like. The fsync
+  goes to the fd kept at the redirect (g_ff7_fd).
 
 A text guard: comments are stripped, the function bodies found by brace depth. Run by pytest (tools/nx_check.sh).
 """
@@ -50,3 +53,16 @@ def test_exception_handler_flushes_without_waiting():
     assert fl >= 0, "the exception handler must call nx_log_flush_stdio_nowait()"
     assert lg < fl, "the nx.log line comes first: the flush may fault again"
     assert "nx_log_sync_game(" not in b, "nx_log_sync_game waits on stdio locks: not from the exception handler"
+
+
+LOCKING_STDIO = re.compile(r"\b(fileno|fflush|fprintf|printf|vfprintf|fputs|puts|fputc|putc|putchar|fwrite|fseek|ftell|"
+                           r"setvbuf|fclose|flockfile|fgetc|fgets|fread|rewind)\s*\(")
+
+
+def test_nowait_flush_takes_no_lock_it_could_wait_on():
+    b = body("src/nx/nx_log.c", "nx_log_flush_stdio_nowait")
+    calls = LOCKING_STDIO.findall(b)
+    assert calls == ["fflush"], f"locking stdio calls in the no-wait flush: {calls} (only the trylock-guarded fflush)"
+    guarded = re.search(r"if\s*\(\s*ftrylockfile\s*\(([^)]*)\)\s*!=\s*0\s*\)\s*continue\s*;\s*fflush\s*\(\1\)", b)
+    assert guarded, "the fflush must come right after a failed-ftrylockfile continue, on the same stream"
+    assert re.search(r"fsync\s*\(\s*g_ff7_fd\s*\)", b), "fsync the fd kept at the redirect, not fileno(stdout)"
