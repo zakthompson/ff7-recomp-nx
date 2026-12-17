@@ -2,6 +2,12 @@
 runs on GitHub."""
 import os
 import re
+import shutil
+import subprocess
+import textwrap
+import zipfile
+
+import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 YML = open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8").read()
@@ -83,3 +89,59 @@ def test_releasing_gates_publishing_on_both_consoles():
     releasing = open(os.path.join(ROOT, "docs", "RELEASING.md"), encoding="utf-8").read()
     assert releasing.index("## Both consoles before publishing") < releasing.index("## The release")
     assert releasing.count("Both consoles before publishing") >= 4   # the section, the candidate step, the release and its publish step
+
+
+def _kit_check_loop():
+    """The draft job's per-kit VERSION and CONSOLE check: its second `for kit` loop, as the step's shell runs it."""
+    draft = job("draft")
+    start = draft.index('          for kit in "kit-switch1-$V.zip" "kit-switch2-$V.zip"; do\n            kv=')
+    end = draft.index("\n          done\n", start) + len("\n          done\n")
+    return textwrap.dedent(draft[start:end])
+
+
+def _make_kit(path, console=None, version="0.2.0"):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("VERSION", version + "\n")
+        if console:
+            z.writestr("CONSOLE", console + "\n")
+
+
+def _run_check(tmp_path, *kits):
+    """Run the loop under `bash -eo pipefail` (GitHub's shell: bash) with the given kits in ./kit/; the loop is cut to
+    the kits named."""
+    (tmp_path / "kit").mkdir(exist_ok=True)
+    script = _kit_check_loop()
+    names = " ".join(f'"{k}"' for k in kits)
+    script = script.replace('"kit-switch1-$V.zip" "kit-switch2-$V.zip"', names, 1)
+    return subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=tmp_path, env={**os.environ, "V": "0.2.0"},
+                          capture_output=True, text=True)
+
+
+needs_unzip = pytest.mark.skipif(shutil.which("unzip") is None or shutil.which("bash") is None,
+                                 reason="the draft job's shell check needs bash and unzip")
+
+
+@needs_unzip
+def test_draft_console_check_runs(tmp_path):
+    (tmp_path / "kit").mkdir()
+    _make_kit(tmp_path / "kit" / "kit-switch1-0.2.0.zip", "switch1")
+    _make_kit(tmp_path / "kit" / "kit-switch2-0.2.0.zip")   # no CONSOLE file: a switch2 kit
+    r = _run_check(tmp_path, "kit-switch1-0.2.0.zip", "kit-switch2-0.2.0.zip")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+
+
+@needs_unzip
+def test_draft_console_check_refuses_a_kit_without_console_named_switch1(tmp_path):
+    (tmp_path / "kit").mkdir()
+    _make_kit(tmp_path / "kit" / "kit-switch1-0.2.0.zip")
+    r = _run_check(tmp_path, "kit-switch1-0.2.0.zip")
+    assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
+    assert r.stdout.strip().splitlines() == [
+        "::error::kit-switch1-0.2.0.zip's CONSOLE is switch2, not switch1: the kit is named for the other console"]
+
+
+@needs_unzip
+def test_draft_console_check_refuses_an_unreadable_kit(tmp_path):
+    (tmp_path / "kit").mkdir()
+    (tmp_path / "kit" / "kit-switch2-0.2.0.zip").write_bytes(b"not a zip")
+    assert _run_check(tmp_path, "kit-switch2-0.2.0.zip").returncode != 0

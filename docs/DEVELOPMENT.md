@@ -164,7 +164,8 @@ movies need FFmpeg built for the Switch 2 first: `bash tools/build_ffmpeg_switch
 bash tools/nx/build_kit.sh [--allow-dirty] [--release]
 ```
 
-builds one kit per console (`build/kit/kit-switch2-<VERSION>.zip`; `--console switch1` builds `kit-switch1-<VERSION>.zip`) from a clean tree (`--allow-dirty` packs uncommitted work, logged).
+builds one kit per console (`build/kit/kit-switch2-<VERSION>.zip`; `--console switch1` builds
+`kit-switch1-<VERSION>.zip`) from a clean tree (`--allow-dirty` packs uncommitted work, logged).
 `VERSION` comes from `git describe` against the `nx-v` tags (`<V>-<n>-g<hash>` after a tag; `0.0.0-g<hash>` before the
 first `nx-v` tag). It configures `build/nx-kit` like the `--game` build without the lift, partially links the runtime
 block (`tools/nx/make_runtime_block.py`), and packs the kit (`tools/nx/make_kit.py`). The gate, `tools/nx/kit_gate.py`,

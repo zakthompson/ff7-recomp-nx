@@ -14,7 +14,8 @@ usage: make_package.py --os {windows-x64,macos-arm64,linux-x64} --dist DIR --llv
 
 The zip holds one folder, ff7-recomp-nx-<V>-<os>/: ff7nx-builder[.exe], _internal/, llvm/, kit/kit-switch1-<V>.zip,
 kit/kit-switch2-<V>.zip, README.md and LICENSE (the repo's), THIRD-PARTY-NOTICES.md and licenses/ (this folder's
-notices, and the licence texts of the builder app's parts: tools/release/licenses/package/). It is refused, and no zip written, when:
+notices, and the licence texts of the builder app's parts: tools/release/licenses/package/). It is refused, and no
+zip written, when:
   - a part is missing: those above, or capstone's native library in _internal/ (the lift cannot run without it);
   - --kit is not given exactly twice, once per console (the line names the kit that is missing, given more than once, or
     not one of the two), or a kit's VERSION is not V, or its CONSOLE file (none: switch2) is not its name's;

@@ -10,8 +10,8 @@ FINAL FANTASY VII (the PC release sold on Steam) recompiled to run natively on t
 
 This is a static recompilation, not an emulator: the game's 32-bit x86 code is translated to C and compiled for the
 console's ARM64 CPU, on your own PC, from your own copy of the game. The graphics go through
-[FFNx](https://github.com/julianxhokaxhiu/FFNx) on Vulkan (Switch 2) or OpenGL ES (Switch 1). A launcher in the same app installs mods from the 7th
-Heaven catalogs, changes settings and manages save states before you play.
+[FFNx](https://github.com/julianxhokaxhiu/FFNx) on Vulkan (Switch 2) or OpenGL ES (Switch 1). A launcher in the same app installs mods from the
+7th Heaven catalogs, changes settings and manages save states before you play.
 
 > **This repository and its releases contain no game code or data.** You need your own, legally obtained copy of
 > FINAL FANTASY VII from Steam. The builder turns **your** copy into the files for your console, on your PC. Nothing

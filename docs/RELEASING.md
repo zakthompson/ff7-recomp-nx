@@ -154,7 +154,7 @@ A release that carries Switch 1 (0.2.0 first) is published only when both consol
    start on Switch 1 over FTP. All eight steps:
    1. the guided builder on Switch 1 pushes over FTP;
    2. the launcher installs a catalog mod, changes settings and plays;
-   3. unmodded frame times meet the frame-time target recorded in the design's §10 (the S1a checkpoint);
+   3. unmodded frame times meet the frame-time target recorded in the design's §10 (the Switch 1 checkpoint);
    4. a save state is made, loaded, and loaded again after a relaunch;
    5. the quick menu works and pauses the game;
    6. Quit to launcher and Quit to hbmenu are both clean;
