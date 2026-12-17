@@ -1,0 +1,14 @@
+nx: starting
+nx: frames: frame log on: a line per game mode every 5 s, written by the main thread's pump (FF7_FRAME_LOG=0 turns it off)
+nx: frames: mode 1 n 300 p50 16.7ms p99 17.0ms max 18.0ms >25ms 0 (0/300/0/0/0/0 buckets)
+nx: frames: mode 1 n 300 p50 16.7ms p99 20.1ms max 30.0ms >25ms 3 (0/290/7/3/0/0 buckets)
+nx: frames: mode 1 n 300 p50 16.7ms p99 16.9ms max 17.5ms >25ms 0 (0/300/0/0/0/0 buckets)
+nx: frames: mode 2 n 300 p50 16.7ms p99 17.2ms max 20.0ms >25ms 0 (0/300/0/0/0/0 buckets)
+nx: frames: mode 2 n 300 p50 16.7ms p99 17.0ms max 19.0ms >25ms 0 (0/300/0/0/0/0 buckets)
+nx: dock changed: docked
+nx: frames: mode 0 n 100 p50 16.7ms p99 17.0ms max 17.9ms >25ms 0 (0/100/0/0/0/0 buckets)
+nx: frames: mode 0 n 75 p50 66.7ms p99 70.0ms max 72.0ms >25ms 75 (0/0/0/0/0/75 buckets)
+nx: frames: mode 0 n 75 p50 66.7ms p99 68.0ms max 69.0ms >25ms 75 (0/0/0/0/0/75 buckets) (sampled 64)
+nx: frames: mode 0 n 100 p50 16.7ms p99 17.1ms max 18.0ms >25ms 1 (0/99/0/1/0/0 buckets)
+nx: frames: window took 0.30ms on the game thread
+nx: frames: mode 2 n 300 p50 16.7ms p99 17.0ms max 18.0ms >25ms 0 (0/300/0/0/0/0 buckets)

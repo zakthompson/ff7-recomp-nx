@@ -30,6 +30,47 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 **Release 0.1.0 was published on 2026-12-16** (`nx-v0.1.0` on dc2d06e, rc2's commit), after Q-REL-2 to Q-REL-5 passed.
 
+### Q-S1-4: frame times on Switch 1 (M3-R2's bar: under 1% of frames over 25 ms, movie windows left out)
+
+Status: **open** (queued 2026-12-16, S1a Task 6). It runs after Q-S1-3 passes (the game must start, show the title
+screen and survive a dock change first). Unmodded Switch 1 at stock clocks: before the run Zak checks that sys-clk (or
+any overclock tool) is not raising the donor title's clocks; the `nx: clocks` line in nx.log then shows what the run saw.
+- **Build:** `FF7NX_LAUNCHER=stub bash tools/nx/build_switch1.sh --game` at the commit that queued this entry (it adds
+  the `nx: clocks cpu N MHz gpu N MHz emc N MHz (clkrst rc 0x..)` line after the first frame window).
+- **Card (Claude, before Zak; Switch 1 FTP `<console-ip>:5000` up):** stage with `"$PY" tools/nx/stage_sd.py stage
+  --console switch1 "$FF7_INSTALL" build/nx1-stage` and push it with `"$PY" tools/nx/stage_sd.py push build/nx1-stage`;
+  `internal_resolution_scale = 2` in `FFNx.toml` for launch A. Note the size of `logs/nx.log` so only this run's lines are read.
+- **Launch A (scale 2), Zak's steps.** Do each step only once the previous one shows on screen. After Play the screen
+  can stay black for up to 2 minutes while the game and FFNx start (the pipeline cache is warm after Q-S1-3, so it
+  is usually shorter); loads can pause the picture; press nothing then. Start docked, and do not dock, undock or press
+  HOME except where a step says so.
+  1. Hold R on the donor title and start "FF7 Recomp NX"; the stub screen's A (Play) starts the game; wait for the
+     title screen.
+  2. Load a save (Continue) to a free-roam field (Sector 1 after the reactor, or any field where you can walk).
+  3. Walk around that field for 2 minutes without opening menus.
+  4. If a save that reached the world map is on the card: load it and run on the world map for 2 minutes. If there is
+     none, say so; Claude notes the world map as not covered.
+  5. Fight two battles (any random battle; let each end on the victory screen).
+  6. Undock (the picture goes to 1280x720 and may pause for a moment; wait until it moves again). Walk a field for 1 minute,
+     then fight one battle.
+  7. Quick menu (hold Minus, press Plus) -> Quit to hbmenu. (The next launch needs the FFNx.toml change below, so
+     tell Claude the run is done and leave the console on hbmenu.)
+- **FTP up (Claude):** pull `logs/nx.log` and copy it aside, set `internal_resolution_scale = 1` in `FFNx.toml` on the
+  card, and say when it is done.
+- **Launch B (scale 1), Zak's steps.** Docked from the start (dock it before launching, and leave it).
+  1. Start "FF7 Recomp NX" as before; wait for the title screen; Continue to the same field as launch A.
+  2. Walk that field for 2 minutes.
+  3. Fight one battle.
+  4. Quick menu -> Quit to hbmenu.
+- **What Claude reads:**
+  - nx.log: the `nx: clocks` line (stock values, or the rc if the read failed); `nx: window ... (docked)` and
+    `(handheld)` lines and the `nx: frames: mode N` lines. Claude cuts each segment at the dock line and the mode
+    changes: `python3 tools/nx/frame_report.py <nx.log> --from '<line re>' --to '<line re>'`, once per segment (field
+    docked, world map, battles, field undocked, battle undocked, then launch B's field and battle);
+  - per segment and mode: windows, frames, p50, p99, max, the % over 25 ms raw and with the 15 fps movie windows left
+    out, PASS or FAIL against under 1%. A scale-2 FAIL with a scale-1 PASS is the answer to "does Switch 1 hold 60 fps
+    only at 1x"; both failing sends the work to the GPU/CPU split (Task 7 onward).
+
 ### Q-S1-3: the game on Switch 1 (OpenGL ES on switch-mesa, the stub launcher)
 
 Status: **open** (queued 2026-12-16, S1a Task 5). It runs after Q-S1-2 (the bring-up proves EGL, the heap-backed guest

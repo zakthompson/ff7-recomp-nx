@@ -165,9 +165,49 @@ static void put(char *t, const char *fmt, ...)
     t[len] = 0;
 }
 
+/* The CPU, GPU and EMC clocks, once (Q-S1-4 reads them to tell a stock-clock run from an overclocked one). The service
+ * session is opened, read and closed inside this one function: nothing is held across __appExit. clkrst is
+ * 8.0.0+; before that pcv. A failure logs its rc and leaves that clock 0; there is no other source. */
+static void put_clocks(char *t)
+{
+    static const PcvModuleId ids[3] = { PcvModuleId_CpuBus, PcvModuleId_GPU, PcvModuleId_EMC };
+    static const PcvModule old_ids[3] = { PcvModule_CpuBus, PcvModule_GPU, PcvModule_EMC };   /* pcv's own numbering */
+    u32 hz[3] = { 0, 0, 0 };
+    Result rc = 0;
+    const char *via = "clkrst";
+    if (hosversionAtLeast(8, 0, 0)) {
+        rc = clkrstInitialize();
+        if (R_SUCCEEDED(rc)) {
+            for (int i = 0; i < 3; i++) {
+                ClkrstSession s;
+                Result r = clkrstOpenSession(&s, ids[i], 3);
+                if (R_SUCCEEDED(r)) {
+                    r = clkrstGetClockRate(&s, &hz[i]);
+                    clkrstCloseSession(&s);
+                }
+                if (R_FAILED(r) && R_SUCCEEDED(rc)) rc = r;   /* the first failure; the others still read */
+            }
+            clkrstExit();
+        }
+    } else {
+        via = "pcv";
+        rc = pcvInitialize();
+        if (R_SUCCEEDED(rc)) {
+            for (int i = 0; i < 3; i++) {
+                const Result r = pcvGetClockRate(old_ids[i], &hz[i]);
+                if (R_FAILED(r) && R_SUCCEEDED(rc)) rc = r;
+            }
+            pcvExit();
+        }
+    }
+    put(t, "nx: clocks cpu %u MHz gpu %u MHz emc %u MHz (%s rc 0x%x)", (unsigned)(hz[0] / 1000000), (unsigned)(hz[1] / 1000000),
+        (unsigned)(hz[2] / 1000000), via, (unsigned)rc);
+}
+
 /* The display read-backs, once, after the first window (so the swapchain owns the layer before the query opens it). */
 static void put_start(char *t)
 {
+    put_clocks(t);
 #ifdef __SWITCH2__
     u16 num = 0, den = 0;
     const Result rc = nwindowGetPresentInterval(nwindowGetDefault(), &num, &den);
