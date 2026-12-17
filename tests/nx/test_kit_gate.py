@@ -41,7 +41,8 @@ def ar(archive, *objs):
 
 def clean_kit(tmp_path):
     """An engine archive that calls a lifted function (undefined: the player's build supplies it), a loose object,
-    and the lift/sd/include files of a kit."""
+    and the lift/sd/include files of a kit; a Switch 2 kit's console parts (CONSOLE, compile.args' CPU, the Vulkan
+    shaders: S1b Task 6)."""
     kit = tmp_path / "kit"
     w = tmp_path / "work"
     ar(kit / "rt" / "libff7_core.a",
@@ -51,7 +52,15 @@ def clean_kit(tmp_path):
     for rel in ("lift/tools/run_lift.py", "lift/config/hooks.txt", "sd/FFNx.toml", "include/recomp_types.h"):
         (kit / rel).parent.mkdir(parents=True, exist_ok=True)
         (kit / rel).write_text("x\n")
+    for rel, text in SWITCH2_PARTS.items():
+        (kit / rel).parent.mkdir(parents=True, exist_ok=True)
+        (kit / rel).write_text(text)
     return kit
+
+
+# a Switch 2 kit's console parts: the real compile.args' CPU line (libounce's switch2_cpu.mk) among its arguments
+SWITCH2_PARTS = {"CONSOLE": "switch2\n", "compile.args": "--target=aarch64-none-elf\n-mcpu=cortex-a78c+crypto\n-O1\n",
+                 "sd/shaders/FFNx.flat.vk.frag": "spv"}
 
 
 def test_gate_passes_clean_kit(tmp_path):
@@ -352,3 +361,184 @@ def test_the_launcher_romfs_allow_list_keeps_none_of_them():
                 for dp, _, fs in os.walk(res) for f in fs]
         kept = [p for p in kept if any(re.search(r, p) for r in regexes)]
         assert kept and not [p for p in kept if kit_gate.not_ours(p)], kept
+
+
+# ---- S1b Task 6: each kit's console (CONSOLE, compile.args' CPU, the shader set, the A57 scan, deko3d's shaders) ----
+
+DKSH = ("shaders/fill_vsh.dksh", "shaders/fill_fsh.dksh", "shaders/fill_aa_fsh.dksh")
+SWITCH1_ARGS = "--target=aarch64-none-elf\n-march=armv8-a+crc+crypto\n-mtune=cortex-a57\n-O1\n"
+needs_romfs = pytest.mark.skipif(not os.path.isfile(BUILD_ROMFS),
+                                 reason="devkitPro's build_romfs (switch-tools) is not installed")
+
+
+def switch1_kit(tmp_path, romfs=DKSH + ("xml/launcher/main.xml",)):
+    """A clean Switch 1 kit: CONSOLE switch1, the A57's compile.args, the OpenGL ES shaders, a runtime block (a tiny
+    devkitA64 object: no ARMv8.1+ code) and the launcher's romfs image with deko3d's shaders."""
+    kit = block_kit(tmp_path)
+    (kit / "CONSOLE").write_text("switch1\n")
+    (kit / "compile.args").write_text(SWITCH1_ARGS)
+    (kit / "sd" / "shaders" / "FFNx.flat.vk.frag").unlink()
+    (kit / "sd" / "shaders" / "FFNx.flat.gles.frag").write_text("gles")
+    if romfs is not None:
+        (kit / "nro").mkdir()
+        (kit / "nro" / "romfs.bin").write_bytes(romfs_image(tmp_path, romfs))
+    return kit
+
+
+def fake_objdump(tmp_path, listing):
+    """A stand-in objdump: prints listing (objdump -d's tab-separated lines) whatever it is asked."""
+    tool = tmp_path / "objdump"
+    (tmp_path / "listing.txt").write_text(listing)
+    tool.write_text(f"#!/bin/sh\ncat '{tmp_path / 'listing.txt'}'\n")
+    tool.chmod(0o755)
+    return str(tool)
+
+
+CLEAN_LISTING = ("\n0000000000000000 <wprintf_user>:\n"
+                 "   0:\td503201f \tnop\n"
+                 "   4:\t94000000 \tbl\t0 <swprintf>\n"   # a symbol name holding "swp": not an instruction (P2)
+                 "   8:\td65f03c0 \tret\n")
+LSE_LISTING = CLEAN_LISTING + "   c:\tf8e00041 \tldaddal\tx0, x1, [x2]\n"
+
+
+@needs_romfs
+def test_gate_passes_clean_switch1_kit(tmp_path):
+    kit = switch1_kit(tmp_path)
+    assert kit_gate.gate(str(kit), NM, AR, ["/nowhere"]) == []   # devkitA64's own objdump scans runtime.o
+    assert kit_gate.gate(str(kit), NM, AR, ["/nowhere"], objdump=fake_objdump(tmp_path, CLEAN_LISTING)) == []
+
+
+@needs_romfs
+@pytest.mark.parametrize("change, why", [
+    (("-mtune=cortex-a57", "-mcpu=cortex-a78c+crypto"), "-mcpu=cortex-a78c+crypto"),
+    (("-march=armv8-a+crc+crypto", "-march=armv8.2-a+crc+crypto"), "-march=armv8.2-a+crc+crypto"),
+    (("-march=armv8-a+crc+crypto", "-march=armv8-a+crc+crypto+lse"), "+lse"),
+    (("-march=armv8-a+crc+crypto", "-march=armv8-a+crc+crypto+rcpc"), "+rcpc"),
+    (("-march=armv8-a+crc+crypto", "-march=armv9-a"), "-march=armv9-a"),
+])
+def test_gate_refuses_a78c_in_switch1(tmp_path, change, why):
+    """A Switch 1 kit's guest compile is the A57's (ARMv8.0): a Switch 2 or ARMv8.1+ flag is refused, and so is a
+    missing A57 flag."""
+    kit = switch1_kit(tmp_path)
+    (kit / "compile.args").write_text(SWITCH1_ARGS.replace(*change))
+    problems = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert any(p.startswith("REFUSED compile.args: ") and why in p for p in problems), problems
+    assert all(p.startswith("REFUSED compile.args: ") for p in problems), problems
+    (kit / "compile.args").write_text(SWITCH1_ARGS.replace("-mtune=cortex-a57\n", ""))
+    (problem,) = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert problem.startswith("REFUSED compile.args: no -mtune=cortex-a57 "), problem
+
+
+def test_gate_switch2_cpu_is_a_prefix(tmp_path):
+    """P14: Switch 2's flag is -mcpu=cortex-a78c+crypto; the gate matches the -mcpu=cortex-a78c prefix. A kit without
+    it, or without compile.args, is refused."""
+    kit = clean_kit(tmp_path)
+    assert kit_gate.gate(str(kit), NM, AR, ["/nowhere"]) == []
+    (kit / "compile.args").write_text("-mcpu=cortex-a78c\n")
+    assert kit_gate.gate(str(kit), NM, AR, ["/nowhere"]) == []
+    (kit / "compile.args").write_text(SWITCH1_ARGS)
+    (problem,) = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert problem.startswith("REFUSED compile.args: no -mcpu=cortex-a78c "), problem
+    (kit / "compile.args").unlink()
+    (problem,) = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert problem.startswith("REFUSED compile.args: missing"), problem
+
+
+@needs_romfs
+def test_gate_refuses_wrong_shader_set(tmp_path):
+    """sd/shaders/ holds the console's set only, and at least one shader."""
+    kit = switch1_kit(tmp_path)
+    (kit / "sd" / "shaders" / "FFNx.flat.vk.frag").write_text("spv")
+    (problem,) = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert problem.startswith("REFUSED sd/shaders/FFNx.flat.vk.frag: not Switch 1's shader set "), problem
+    assert "OpenGL ES shaders (*.gles.*)" in problem
+    k2 = clean_kit(tmp_path / "s2")
+    (k2 / "sd" / "shaders" / "FFNx.flat.gles.frag").write_text("gles")
+    (problem,) = kit_gate.gate(str(k2), NM, AR, ["/nowhere"])
+    assert problem.startswith("REFUSED sd/shaders/FFNx.flat.gles.frag: not Switch 2's shader set "), problem
+    for f in (k2 / "sd" / "shaders").iterdir():
+        f.unlink()
+    (problem,) = kit_gate.gate(str(k2), NM, AR, ["/nowhere"])
+    assert problem.startswith("REFUSED sd/shaders/: no Vulkan shaders (*.vk.*)"), problem
+
+
+@pytest.mark.parametrize("value", [None, "", "switch3\n", "Switch2\n"])
+def test_gate_refuses_missing_console(tmp_path, value):
+    kit = clean_kit(tmp_path)
+    if value is None:
+        (kit / "CONSOLE").unlink()
+    else:
+        (kit / "CONSOLE").write_text(value)
+    (problem,) = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    want = "REFUSED CONSOLE: missing" if value is None else "REFUSED CONSOLE: "
+    assert problem.startswith(want) and "switch1 or switch2" in problem, problem
+
+
+@needs_romfs
+def test_gate_refuses_lse_in_switch1_runtime(tmp_path):
+    """P2: the shared scanner (tools/nx/a57_scan.py) on link/runtime.o: one ldaddal is refused; a bl <swprintf> is
+    not an instruction of the set."""
+    kit = switch1_kit(tmp_path)
+    (problem,) = kit_gate.gate(str(kit), NM, AR, ["/nowhere"], objdump=fake_objdump(tmp_path, LSE_LISTING))
+    assert problem.startswith("REFUSED link/runtime.o: 1 ARMv8.1+ instruction(s)"), problem
+    assert "ldaddal" in problem and "swprintf" not in problem, problem
+    (kit / "link" / "runtime.o").unlink()
+    problems = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert problems == ["REFUSED link/runtime.o: missing (a Switch 1 kit's runtime block is scanned for ARMv8.1+ "
+                        "instructions, which the A57 lacks)"], problems
+    # a Switch 2 kit's runtime block is not the A57's: no scan
+    k2 = block_kit(tmp_path / "s2")
+    assert kit_gate.gate(str(k2), NM, AR, ["/nowhere"], objdump=fake_objdump(tmp_path, LSE_LISTING)) == []
+
+
+@needs_romfs
+def test_gate_requires_deko3d_shaders_in_switch1_romfs(tmp_path):
+    """P13: a Switch 1 kit's romfs holds deko3d's three shaders (dk_renderer loads them, or every launcher fails); a
+    Switch 2 kit's holds none."""
+    kit = switch1_kit(tmp_path, romfs=DKSH[:2] + ("xml/launcher/main.xml",))
+    (problem,) = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert problem.startswith("REFUSED nro/romfs.bin: no shaders/fill_aa_fsh.dksh "), problem
+    kit = switch1_kit(tmp_path / "none", romfs=None)
+    (problem,) = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert problem.startswith("REFUSED nro/romfs.bin: missing"), problem
+    k2 = clean_kit(tmp_path / "s2")
+    (k2 / "nro").mkdir()
+    (k2 / "nro" / "romfs.bin").write_bytes(romfs_image(tmp_path / "s2", DKSH[:1] + ("xml/launcher/main.xml",)))
+    (problem,) = kit_gate.gate(str(k2), NM, AR, ["/nowhere"])
+    assert problem.startswith("REFUSED nro/romfs.bin (shaders/fill_vsh.dksh): a deko3d shader in a Switch 2 kit"), \
+        problem
+
+
+@needs_romfs
+def test_gate_cli_objdump_option(tmp_path):
+    kit = switch1_kit(tmp_path)
+    r = subprocess.run([sys.executable, "-I", TOOL, str(kit), "--nm", NM, "--ar", AR, "--path", "/nowhere",
+                        "--objdump", fake_objdump(tmp_path, LSE_LISTING)], capture_output=True, text=True)
+    assert r.returncode == 1 and "REFUSED link/runtime.o: 1 ARMv8.1+ instruction(s)" in r.stdout, r.stdout + r.stderr
+
+
+LD = os.path.join(BIN, "aarch64-none-elf-ld")
+
+
+@needs_romfs
+def test_gate_scans_the_block_merged(tmp_path):
+    """The real runtime block is `ld -r --unique=*` (one section per function); the gate scans a merged copy of it
+    with devkitA64's ld and objdump, and still finds an LSE instruction in one function among many sections."""
+    w = tmp_path / "w"
+    objs = []
+    for i in range(40):   # many small sections, as the block has
+        objs.append(cc(w / f"f{i}.o", f"int f{i}(int x) {{ return x * {i + 3}; }}\n"))
+    src = w / "lse.c"
+    src.write_text("long counter;\nlong bump(void) { return __atomic_fetch_add(&counter, 1, __ATOMIC_SEQ_CST); }\n")
+    lse = w / "lse.o"
+    subprocess.run([GCC, "-O2", "-march=armv8.1-a", "-mno-outline-atomics", "-ffunction-sections", "-c", str(src),
+                    "-o", str(lse)], check=True)
+    kit = switch1_kit(tmp_path)
+    runtime = kit / "link" / "runtime.o"
+    subprocess.run([LD, "-r", "--unique=*", "-o", str(runtime)] + [str(o) for o in objs], check=True)
+    assert kit_gate.gate(str(kit), NM, AR, ["/nowhere"]) == []
+    assert kit_gate.a57_scan_block(str(runtime)) == (0, [])
+    subprocess.run([LD, "-r", "--unique=*", "-o", str(runtime)] + [str(o) for o in objs] + [str(lse)], check=True)
+    (problem,) = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
+    assert problem.startswith("REFUSED link/runtime.o: 1 ARMv8.1+ instruction(s)"), problem
+    assert "ldaddal" in problem and "<bump>" in problem, problem

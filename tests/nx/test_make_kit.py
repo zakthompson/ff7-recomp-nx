@@ -248,9 +248,26 @@ def _ar(archive, *objs):
     subprocess.run([_a64("ar"), "rcs", str(archive)] + [str(o) for o in objs], check=True)
 
 
-def _fake_tree(tmp_path, version):
+# the console's part of a fake kit build: its system library's pinned files, its compile flags (the real ones:
+# libounce's switch2_cpu.mk, devkitPro's NX_ARCH_SETTINGS) and the -l libraries its link resolves through -L
+FAKE_CONSOLE = {
+    "switch2": {"dkp": ("libounce/lib/libounce.a", "libounce/switch.specs", "portlibs/switch2/lib/libvulkan.a"),
+                "cpu": "-mcpu=cortex-a78c+crypto -D__SWITCH2__", "inc": "libounce/include",
+                "lpath": ("portlibs/switch2/lib", "libounce/lib", "portlibs/switch/lib"), "specs": "libounce/switch.specs",
+                "libs": "-lvulkan"},
+    "switch1": {"dkp": ("libnx/lib/libnx.a", "libnx/switch.specs", "libnx/lib/libdeko3d.a",
+                        *(f"portlibs/switch/lib/lib{n}.a" for n in ("EGL", "GLESv2", "glapi", "drm_nouveau"))),
+                "cpu": "-march=armv8-a+crc+crypto -mtune=cortex-a57", "inc": "libnx/include",
+                "lpath": ("libnx/lib", "portlibs/switch/lib"), "specs": "libnx/switch.specs",
+                "libs": "-lEGL -lGLESv2 -lglapi -ldrm_nouveau -ldeko3d"},
+}
+
+
+def _fake_tree(tmp_path, version, console="switch2"):
     """A fake repo root (lift scripts, headers, FFNx misc, shaders), a fake devkitPro (the pinned files, devkitA64
-    linked in) and a fake kit build dir: tiny objects and archives on a recorded-shape link line, run by ninja."""
+    linked in) and a fake kit build dir of the console: tiny objects and archives on a recorded-shape link line, run
+    by ninja."""
+    fc = FAKE_CONSOLE[console]
     root, dkp = tmp_path / "root", tmp_path / "dkp"
     texts = {
         "external/pcrecomp/runtime/recomp32/recomp_types.h": "#pragma once\n",
@@ -269,8 +286,8 @@ def _fake_tree(tmp_path, version):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
     (root / "config" / "catalog.json.gz").write_bytes(gzip.compress(b"{}"))
-    for rel in ("libounce/lib/libounce.a", "libounce/switch.specs", "portlibs/switch2/lib/libvulkan.a",
-                "portlibs/switch/lib/libz.a", "portlibs/switch/lib/libcurl.a", "portlibs/switch/lib/libminizip.a"):
+    for rel in fc["dkp"] + ("portlibs/switch/lib/libz.a", "portlibs/switch/lib/libcurl.a",
+                            "portlibs/switch/lib/libminizip.a"):
         p = dkp / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(rel)
@@ -279,7 +296,7 @@ def _fake_tree(tmp_path, version):
     for n in ("libnx-ISC.txt", "libounce-ISC.txt", "mimalloc-MIT.txt"):
         (dkp / "libounce" / "licenses").mkdir(parents=True, exist_ok=True)
         (dkp / "libounce" / "licenses" / n).write_text(f"{n} text\n")
-    for _, src in make_kit.KIT_LICENSES:   # every licence text the kit carries (a folder: one text in it)
+    for _, src in make_kit.KIT_CONSOLES[console].licences:   # every licence text the kit carries (a folder: one text)
         p = pathlib.Path(make_kit.license_source(src, str(dkp), str(root)))
         if p.exists():
             continue
@@ -303,21 +320,21 @@ def _fake_tree(tmp_path, version):
     _ar(build / "libff7_core.a", build / "o" / "engine.o")
     _cc("void launcher_core(void) {}\n", build / "o" / "core.o")
     _ar(build / "launcher" / "libff7_launcher_core.a", build / "o" / "core.o")
-    av = root / "build" / "ffmpeg-switch2" / "lib"
+    av = root / "build" / f"ffmpeg-{console}" / "lib"
     for n in ("avformat", "avcodec", "swscale", "swresample", "avutil"):
         _cc(f"void av_{n}(void) {{}}\n", build / "o" / f"{n}.o")
         _ar(av / f"lib{n}.a", build / "o" / f"{n}.o")
     avs = " ".join(str(av / f"lib{n}.a") for n in ("avformat", "avcodec", "swscale", "swresample", "avutil"))
     compile_line = (f"{dkp}/devkitA64/bin/aarch64-none-elf-gcc -DRECOMP_STRICT_ICALL "
                     f"-I{root}/external/pcrecomp/runtime/recomp32 -I{root}/generated/recomp "
-                    f"-isystem {dkp}/libounce/include -D__SWITCH__ -D__SWITCH2__ -g -O1 "
+                    f"-isystem {dkp}/{fc['inc']} {fc['cpu']} -D__SWITCH__ -g -O1 "
                     f"-include {root}/src/host/portable_guest.h -MD -MT g/ff7_no_guest.o -MF g/ff7_no_guest.o.d "
                     f"-o g/ff7_no_guest.o -c {root}/src/host/ff7_no_guest.c")
-    link_line = (f": && {dkp}/devkitA64/bin/aarch64-none-elf-g++ -g -L{dkp}/portlibs/switch2/lib "
-                 f"-L{dkp}/libounce/lib -L{dkp}/portlibs/switch/lib -fPIE -specs={dkp}/libounce/switch.specs "
+    lpath = " ".join(f"-L{dkp}/{d}" for d in fc["lpath"])
+    link_line = (f": && {dkp}/devkitA64/bin/aarch64-none-elf-g++ -g {lpath} -fPIE -specs={dkp}/{fc['specs']} "
                  f"-Wl,-Map={build}/ff7-recomp-nx.map " + " ".join(f"CMakeFiles/{r}" for r in objs)
                  + f" -o ff7-recomp-nx.elf -Wl,--start-group libff7_core.a {avs} -Wl,--end-group launcher/libff7_launcher_core.a "
-                 f"{dkp}/portlibs/switch/lib/libcurl.a {dkp}/portlibs/switch/lib/libminizip.a -lvulkan -lz -lnx -lm && :")
+                 f"{dkp}/portlibs/switch/lib/libcurl.a {dkp}/portlibs/switch/lib/libminizip.a {fc['libs']} -lz -lnx -lm && :")
     (build / "build.ninja").write_text(
         f"rule cc\n  command = {compile_line}\n"
         f"rule link\n  command = {link_line}\n"
@@ -331,9 +348,10 @@ def _fake_block(dkp):
     compared it): runtime.o is `ld -r --whole-archive` of the link's own inputs (so a path in one reaches it, as in
     the real block), final.args and WRAPPED have the real shape, and runtime.map names the build folder (R8: it stays
     there, never in the kit)."""
-    def block(build_dir, out_dir, **_kw):
+    def block(build_dir, out_dir, console="switch2", **_kw):
         line = next(c for c in make_kit._ninja_commands(build_dir) if f" -o {make_kit.ELF} " in c)
-        _args, rt = make_kit.harvest_link_args(line, build_dir, str(dkp))
+        ffmpeg = os.path.join(os.path.dirname(build_dir), f"ffmpeg-{console}")
+        _args, rt = make_kit.harvest_link_args(line, build_dir, str(dkp), ffmpeg)
         os.makedirs(out_dir, exist_ok=True)
         j = lambda n: os.path.join(out_dir, n)   # noqa: E731
         subprocess.run([_a64("ld"), "-r", "--strip-debug", "-o", j("runtime.o"), "--whole-archive"]
@@ -352,7 +370,7 @@ def _pack(build, out, allow_dirty=False, *, root, devkitpro, **kw):
     return make_kit.make_kit(build, out, allow_dirty, root=root, devkitpro=devkitpro, block=_fake_block(devkitpro), **kw)
 
 
-FORMAT2_FILES = ("FORMAT", "VERSION", "NACP_VERSION", "LIFTVERSION", "COMPILEVERSION", "TOOLCHAIN", "nacp.json",
+FORMAT2_FILES = ("FORMAT", "CONSOLE", "VERSION", "NACP_VERSION", "LIFTVERSION", "COMPILEVERSION", "TOOLCHAIN", "nacp.json",
                  "compile.args", "link/final.args", "link/runtime.o", "link/module_name.o", "link/switch.ld",
                  "link/WRAPPED", "nro/ff7-recomp-nx.nacp", "nro/romfs.bin", "include/recomp_types.h",
                  "include/portable_guest.h", "include/newlib/stdio.h", "include/newlib/sys/types.h",
@@ -376,6 +394,7 @@ def test_kit_has_format_2_layout(tmp_path, capsys):
         names = set(z.namelist())
         read = lambda n: z.read(n).decode()   # noqa: E731
         assert read("FORMAT").strip() == kitformat.KIT_FORMAT == "2"
+        assert read(kitformat.CONSOLE) == "switch2\n"
         assert json.loads(read("TOOLCHAIN")) == {"llvm": "23.1.5", "target": "aarch64-none-elf"}
         assert json.loads(read("nacp.json")) == {"name": "FF7 Recomp NX", "author": "ff7-recomp-nx",
                                                  "version": read("NACP_VERSION").strip()}
@@ -396,6 +415,7 @@ def test_kit_has_format_2_layout(tmp_path, capsys):
     assert {t for a in compile_a for t in kitformat.FORMAT2_TOKENS if t in a} <= {kitformat.KIT, kitformat.GEN}
     assert {t for a in final_a for t in kitformat.FORMAT2_TOKENS if t in a} == \
         {kitformat.KIT, kitformat.OUT, kitformat.GUEST_RSP}
+    assert next(out.glob("*.zip")).name == kitformat.zip_name("switch2", "v2.0.10-170-gabcdef1-dirty")
     lic = sorted(n[len("licenses/"):] for n in names if n.startswith("licenses/"))
     assert len(lic) == len(make_kit.KIT_LICENSES) + 2   # libounce's folder holds three texts
     assert "TODO-Task14" not in " ".join(names) and "TODO-Task14" not in log.out
@@ -603,8 +623,8 @@ def test_link_without_curl_or_minizip_refused(lib, tmp_path, capsys):
     assert lib in capsys.readouterr().err
 
 
-def _romfs_tree(tmp_path, launcher):
-    root, dkp, build = _fake_tree(tmp_path, "v2.0.10-170-gabcdef1-dirty")
+def _romfs_tree(tmp_path, launcher, console="switch2"):
+    root, dkp, build = _fake_tree(tmp_path, "v2.0.10-170-gabcdef1-dirty", console)
     if launcher == "brls":
         ninja = build / "build.ninja"
         ninja.write_text(ninja.read_text().replace("CMakeFiles/nx_game_main.dir/nx_stub_launcher.o",
@@ -613,11 +633,13 @@ def _romfs_tree(tmp_path, launcher):
                                                    "CMakeFiles/nx_game_main.dir/nx_services.o"))
         for n in ("nx_launcher_brls", "nx_services"):
             _cc(f"void {n}_x(void) {{}}\n", build / "CMakeFiles" / "nx_game_main.dir" / f"{n}.o")
-        for n in BREL_ARCHIVES:
+        archives = [n for n in BREL_ARCHIVES if console == "switch2" or n != "libSDL3.a"]   # switch1: deko3d, no SDL3
+        for n in archives:
             _cc(f"void {n[3:-2]}_x(void) {{}}\n", build / "o" / f"{n}.o")
             _ar(build / "brls" / n, build / "o" / f"{n}.o")
-        ninja.write_text(ninja.read_text().replace(" -lvulkan", " " + " ".join(f"brls/{n}" for n in BREL_ARCHIVES)
-                                                   + " -lvulkan", 1))
+        first = FAKE_CONSOLE[console]["libs"].split()[0]
+        ninja.write_text(ninja.read_text().replace(f" {first}", " " + " ".join(f"brls/{n}" for n in archives)
+                                                   + f" {first}", 1))
     return root, dkp, build
 
 
@@ -660,8 +682,14 @@ def test_cli_release_flag(monkeypatch):
     """--release (build_kit.sh --release) reaches make_kit; --allow-dirty keeps its own meaning."""
     seen = {}
     monkeypatch.setattr(make_kit, "make_kit", lambda b, o, allow_dirty=False, **kw: seen.update(allow=allow_dirty, **kw) or 0)
-    assert make_kit.main(["b", "o", "--release"]) == 0 and seen == {"allow": False, "release": True}
-    assert make_kit.main(["b", "o", "--allow-dirty"]) == 0 and seen == {"allow": True, "release": False}
+    assert make_kit.main(["b", "o", "--release"]) == 0
+    assert seen == {"allow": False, "release": True, "console": "switch2"}
+    assert make_kit.main(["b", "o", "--allow-dirty"]) == 0
+    assert seen == {"allow": True, "release": False, "console": "switch2"}
+    # --console (build_kit.sh --console): the kit's console; switch2 when not given (0.1.0's only one)
+    assert make_kit.main(["b", "o", "--console", "switch1"]) == 0 and seen["console"] == "switch1"
+    with pytest.raises(SystemExit):
+        make_kit.main(["b", "o", "--console", "switch3"])
 
 
 @pytest.mark.parametrize("describe, names", [
@@ -692,3 +720,161 @@ def test_version_names_cli():
     assert r.returncode == 0 and r.stdout.strip() == "0.1.0-3-gabc1234;gabc1234"
     r = subprocess.run([sys.executable, TOOL, "--version-names", ""], capture_output=True, text=True)
     assert r.returncode != 0
+
+
+# ---- S1b Task 6: the Switch 1 kit (kit-switch1-<V>.zip: libnx, the A57's flags, OpenGL ES shaders, deko3d) ----
+
+DEKO3D_SHADERS = ("fill_vsh.dksh", "fill_fsh.dksh", "fill_aa_fsh.dksh")   # dk_renderer.cpp's romfs:/shaders/
+SWITCH1_ONLY = ("libnx/LICENSE.md", "mesa/license.html", "libdrm/COPYING", "deko3d/LICENSE", "nanovg-deko3d/LICENSE")
+SWITCH2_ONLY = ("libounce", "ouncevk", "sdl3/LICENSE.txt", "nanovg-vulkan/LICENSE.txt")
+
+
+def test_zip_name_names_the_console():
+    assert kitformat.CONSOLE == "CONSOLE"
+    assert kitformat.zip_name("switch1", "0.2.0") == "kit-switch1-0.2.0.zip"
+    assert kitformat.zip_name("switch2", "0.2.0") == "kit-switch2-0.2.0.zip"
+    with pytest.raises(kitformat.KitError, match="switch3"):
+        kitformat.zip_name("switch3", "0.2.0")
+
+
+def test_kit_consoles_table():
+    """One row per console; switch2's is today's kit (LINKED_PINS, REQUIRED_RT_BRLS, KIT_LICENSES)."""
+    from ff7nx import consoles
+    assert set(make_kit.KIT_CONSOLES) == set(consoles.KEYS)
+    s1, s2 = make_kit.KIT_CONSOLES["switch1"], make_kit.KIT_CONSOLES["switch2"]
+    assert (s2.syslib, s2.pins, s2.required_brls, s2.licences) == \
+        ("libounce", make_kit.LINKED_PINS, make_kit.REQUIRED_RT_BRLS, make_kit.KIT_LICENSES)
+    assert s1.syslib == "libnx"
+    assert s1.pins == {"z": "portlibs/switch/lib/libz.a", "minizip": "portlibs/switch/lib/libminizip.a",
+                       "curl": "portlibs/switch/lib/libcurl.a", "deko3d": "libnx/lib/libdeko3d.a",
+                       "EGL": "portlibs/switch/lib/libEGL.a", "GLESv2": "portlibs/switch/lib/libGLESv2.a",
+                       "glapi": "portlibs/switch/lib/libglapi.a", "drm_nouveau": "portlibs/switch/lib/libdrm_nouveau.a"}
+    assert s1.required_brls == tuple(n for n in make_kit.REQUIRED_RT_BRLS if n != "libSDL3.a")
+    rels1, rels2 = {r for r, _ in s1.licences}, {r for r, _ in s2.licences}
+    assert set(SWITCH1_ONLY) <= rels1 and not rels1 & set(SWITCH2_ONLY)
+    assert set(SWITCH2_ONLY) <= rels2 and not rels2 & set(SWITCH1_ONLY)
+    assert rels1 - set(SWITCH1_ONLY) == rels2 - set(SWITCH2_ONLY)   # the rest is common
+    # P12: the deko3d sample framework borealis builds into libborealis.a on Switch 1, from the repo (no fetch)
+    assert dict(s1.licences)["nanovg-deko3d/LICENSE"] == \
+        "external/borealis/library/lib/extern/nanovg/deko3d/framework/LICENSE"
+
+
+def _pin_dkp(tmp_path):
+    dkp = tmp_path / "dkp"
+    for rel in ("libnx/lib/libnx.a", "libnx/lib/libdeko3d.a",
+                *(f"portlibs/switch/lib/lib{n}.a" for n in ("EGL", "GLESv2", "glapi", "drm_nouveau", "z", "curl",
+                                                            "minizip"))):
+        (dkp / rel).parent.mkdir(parents=True, exist_ok=True)
+        (dkp / rel).write_text(rel)
+    return dkp
+
+
+SWITCH1_LINK = ["-L@DEVKITPRO@/libnx/lib", "-L@DEVKITPRO@/portlibs/switch/lib", "-fPIE",
+                "-specs=@DEVKITPRO@/libnx/switch.specs", "@DEVKITPRO@/portlibs/switch/lib/libcurl.a",
+                "@DEVKITPRO@/portlibs/switch/lib/libminizip.a", "-lEGL", "-lGLESv2", "-lglapi", "-ldrm_nouveau",
+                "-ldeko3d", "-lz", "-lnx", "-lm"]
+
+
+def test_switch1_pins(tmp_path):
+    """The Switch 1 link's libraries resolve to the pinned files (Mesa's, libdrm_nouveau's, deko3d's from libnx) with
+    libnx's specs; -lEGL resolving elsewhere, a pin the link does not name, or libounce's specs is refused."""
+    dkp = str(_pin_dkp(tmp_path))
+    make_kit._check_pins(SWITCH1_LINK, dkp, "switch1")
+    other = tmp_path / "dkp" / "portlibs" / "switch2" / "lib" / "libEGL.a"
+    other.parent.mkdir(parents=True)
+    other.write_text("another EGL")
+    with pytest.raises(kitformat.KitError, match=r"-lEGL resolves to portlibs/switch2/lib/libEGL\.a, not the pinned "
+                                                 r"portlibs/switch/lib/libEGL\.a"):
+        make_kit._check_pins(["-L@DEVKITPRO@/portlibs/switch2/lib"] + SWITCH1_LINK, dkp, "switch1")
+    with pytest.raises(kitformat.KitError, match=r"libdeko3d\.a"):
+        make_kit._check_pins([a for a in SWITCH1_LINK if a != "-ldeko3d"], dkp, "switch1")
+    with pytest.raises(kitformat.KitError, match="libnx's switch.specs"):
+        make_kit._check_pins([a.replace("libnx/switch.specs", "libounce/switch.specs") for a in SWITCH1_LINK], dkp,
+                             "switch1")
+    with pytest.raises(kitformat.KitError, match=r"libvulkan\.a"):   # the Switch 2 table wants its own pins
+        make_kit._check_pins(SWITCH1_LINK, dkp)
+
+
+def test_switch1_without_sdl3():
+    """The Switch 1 launcher draws through deko3d: its link has no libSDL3.a; Switch 2's still needs it."""
+    rt = _rt_names("brls", drop=("libSDL3.a",))
+    make_kit.check_required_rt(rt, "switch1")
+    with pytest.raises(kitformat.KitError, match=r"libSDL3\.a"):
+        make_kit.check_required_rt(rt)
+    with pytest.raises(kitformat.KitError, match=r"libborealis\.a"):
+        make_kit.check_required_rt(_rt_names("brls", drop=("libSDL3.a", "libborealis.a")), "switch1")
+    with pytest.raises(kitformat.KitError, match=r"build_ffmpeg_nx\.sh --switch1"):   # the console's FFmpeg
+        make_kit.check_required_rt(_rt_names("brls", drop=("libSDL3.a", "libavcodec.a")), "switch1")
+
+
+def _launcher_romfs(build, deko3d):
+    (build / "romfs" / "xml").mkdir(parents=True)
+    (build / "romfs" / "xml" / "a.xml").write_text("<x/>\n")
+    if deko3d:   # cmake/borealis.cmake's ff7nx_deko3d_shaders (uam) on a Switch 1 configure
+        (build / "romfs" / "shaders").mkdir()
+        for n in DEKO3D_SHADERS:
+            (build / "romfs" / "shaders" / n).write_bytes(b"dksh")
+
+
+@needs_a64
+def test_switch1_kit_layout(tmp_path, capsys):
+    root, dkp, build = _romfs_tree(tmp_path, "brls", "switch1")
+    _launcher_romfs(build, deko3d=True)
+    out = tmp_path / "kitout"
+    rc = _pack(str(build), str(out), True, root=str(root), devkitpro=str(dkp), console="switch1")
+    log = capsys.readouterr()
+    assert rc == 0, log.out + log.err
+    version = "v2.0.10-170-gabcdef1-dirty"
+    zpath = out / f"kit-switch1-{version}.zip"
+    assert [p.name for p in out.iterdir()] == [zpath.name]
+    with zipfile.ZipFile(zpath) as z:
+        names = set(z.namelist())
+        assert z.read(kitformat.CONSOLE) == b"switch1\n"
+        compile_a = z.read(kitformat.COMPILE_ARGS).decode().splitlines()
+        romfs = z.read(kitformat.NRO_ROMFS).replace(b"\0", b"")
+    shaders = sorted(n for n in names if n.startswith("sd/shaders/"))
+    assert shaders == ["sd/shaders/FFNx.flat.gles.frag"], shaders   # *.gles.* only
+    for want in FORMAT2_FILES:   # format 2's layout, but Switch 2's own licence texts
+        if not want.startswith(("licenses/libounce/", "licenses/ouncevk/")):
+            assert want in names, want
+    for rel in SWITCH1_ONLY:
+        assert f"licenses/{rel}" in names, rel
+    assert not [n for n in names if n.startswith(tuple(f"licenses/{r}" for r in SWITCH2_ONLY))]
+    assert "-march=armv8-a+crc+crypto" in compile_a and "-mtune=cortex-a57" in compile_a
+    assert not [a for a in compile_a if "a78c" in a or "SWITCH2" in a], compile_a
+    assert all(n.encode() in romfs for n in DEKO3D_SHADERS)
+    assert "make_kit: console switch1 (Switch 1): libnx, OpenGL ES shaders (*.gles.*)" in log.out
+    assert f"kit: {zpath} (" in log.out
+
+
+@needs_a64
+def test_switch1_kit_refused_without_deko3d_shaders(tmp_path, capsys):
+    """P13: a Switch 1 kit whose romfs lacks deko3d's shaders is refused by the gate (every launcher would fail)."""
+    root, dkp, build = _romfs_tree(tmp_path, "brls", "switch1")
+    _launcher_romfs(build, deko3d=False)
+    out = tmp_path / "kitout"
+    rc = _pack(str(build), str(out), True, root=str(root), devkitpro=str(dkp), console="switch1")
+    log = capsys.readouterr()
+    assert rc == 1, log.out + log.err
+    assert "REFUSED nro/romfs.bin: " in log.out and "fill_aa_fsh.dksh" in log.out, log.out
+    assert not list(out.glob("*.zip"))
+
+
+@needs_a64
+def test_switch2_kit_from_the_default(tmp_path, capsys):
+    """console defaults to switch2: today's kit, named and marked so, with the Vulkan shaders only."""
+    root, dkp, build = _fake_tree(tmp_path, "v2.0.10-170-gabcdef1-dirty")
+    out = tmp_path / "kitout"
+    rc = _pack(str(build), str(out), True, root=str(root), devkitpro=str(dkp))
+    log = capsys.readouterr().out
+    assert rc == 0, log
+    with zipfile.ZipFile(out / "kit-switch2-v2.0.10-170-gabcdef1-dirty.zip") as z:
+        assert z.read(kitformat.CONSOLE) == b"switch2\n"
+        assert sorted(n for n in z.namelist() if n.startswith("sd/shaders/")) == ["sd/shaders/FFNx.flat.vk.frag"]
+    assert "make_kit: console switch2 (Switch 2): libounce, Vulkan shaders (*.vk.*)" in log
+
+
+def test_unknown_console_refused(tmp_path, capsys):
+    build = _version_only_build(tmp_path, "v2.0.10-170-gabcdef1")
+    assert make_kit.make_kit(str(build), str(tmp_path / "out"), console="switch3") == 1
+    assert "make_kit: unknown console 'switch3'" in capsys.readouterr().err

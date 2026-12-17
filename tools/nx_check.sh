@@ -26,6 +26,8 @@
 #                     missing) and its flags (test_console_flags.sh --ffmpeg switch1), tools/nx/build_switch1.sh --game
 #                     (the Switch 1 game NRO, the borealis launcher on deko3d), the engine kit (tools/nx/build_kit.sh
 #                     --allow-dirty: nx_check may run on a tree with uncommitted work, so the kit may be -dirty; logged),
+#                     the Switch 1 kit (build_kit.sh --console switch1 --allow-dirty: libnx, the A57's compile.args,
+#                     the OpenGL ES shaders, deko3d; its gate scans runtime.o for ARMv8.1+ instructions),
 #                     the builder end to end (tools/nx/builder_e2e.sh: the kit's newest zip, the real FF7 install at
 #                     $FF7_INSTALL, a full guest compile, twice), tools/build_headless_mac.sh --ffnx and
 #                     tools/run_headless_mac.sh --ffnx --all-bases (boot to the title through FFNx), and the save-state
@@ -181,6 +183,9 @@ if [ "$TIER" = full ]; then
   # M4a Task 10: the engine kit, then the builder on it (each a heavy job: they run one after the other)
   echo "[nx_check] kit: build_kit.sh --allow-dirty (this tree may hold uncommitted work: the kit's VERSION says -dirty)"
   step kit             bash tools/nx/build_kit.sh --allow-dirty
+  # S1b Task 6: the Switch 1 kit (build/nx1-kit, build/kit/kit-switch1-*.zip), from the FFmpeg step above
+  if passed ffmpeg_switch1; then step kit_switch1 bash tools/nx/build_kit.sh --console switch1 --allow-dirty
+  else skip kit_switch1 "ffmpeg_switch1 failed"; fi
   if passed kit; then step builder_e2e bash tools/nx/builder_e2e.sh
   else skip builder_e2e "kit failed"; fi
   step build_headless_mac_ffnx bash tools/build_headless_mac.sh --ffnx

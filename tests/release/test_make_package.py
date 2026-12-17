@@ -356,10 +356,15 @@ DKP_FOLDERS = {"libounce/licenses": ("libnx-ISC.txt", "libounce-ISC.txt", "mimal
                "portlibs/switch2/share/licenses/ouncevk": ("README.md", "mesa-license.rst", "zlib-license.txt")}
 
 
+def kit_license_lists():
+    """{console: its kit's licence list} (make_kit.KIT_CONSOLES: S1b Task 6)."""
+    return {c: kc.licences for c, kc in sorted(make_kit.KIT_CONSOLES.items())}
+
+
 def fake_license_sources(tmp_path):
-    """A fake devkitPro and repo root holding every KIT_LICENSES source."""
+    """A fake devkitPro and repo root holding every licence source of both consoles' kits."""
     dkp, root = tmp_path / "dkp", tmp_path / "root"
-    for _, src in make_kit.KIT_LICENSES:
+    for _, src in sorted({e for lst in kit_license_lists().values() for e in lst}):
         if src.startswith(make_kit.DKP_PREFIX):
             rel = src[len(make_kit.DKP_PREFIX):]
             for f in DKP_FOLDERS.get(rel, ("",)):
@@ -370,20 +375,41 @@ def fake_license_sources(tmp_path):
 
 
 def test_notices_list_every_kit_license(tmp_path):
-    """Every file in a fake kit's licenses/ (make_kit's own copy) is named in the notices; every kit licence the
-    notices name is one the kit carries (none stale)."""
+    """Every file in each console's fake kit licenses/ (make_kit's own copy) is named in the notices; every kit licence
+    the notices name is one a kit carries (none stale)."""
     dkp, root = fake_license_sources(tmp_path)
-    kit_licenses = tmp_path / "kit" / "licenses"
-    copied = make_kit._copy_licenses(dkp, str(kit_licenses), root)
-    on_disk = sorted(os.path.relpath(os.path.join(dp, f), str(kit_licenses)).replace(os.sep, "/")
-                     for dp, _, fs in os.walk(str(kit_licenses)) for f in fs)
-    assert sorted(copied) == on_disk and len(on_disk) == len(set(on_disk))
     text = notices()
-    for rel in on_disk:
-        assert f"`licenses/{rel}`" in text, rel
+    every = set()
+    for console, licences in kit_license_lists().items():
+        kit_licenses = tmp_path / console / "licenses"
+        copied = make_kit._copy_licenses(dkp, str(kit_licenses), root, licences)
+        on_disk = sorted(os.path.relpath(os.path.join(dp, f), str(kit_licenses)).replace(os.sep, "/")
+                         for dp, _, fs in os.walk(str(kit_licenses)) for f in fs)
+        assert sorted(copied) == on_disk and len(on_disk) == len(set(on_disk)), console
+        for rel in on_disk:
+            assert f"`licenses/{rel}`" in text, (console, rel)
+        every |= set(on_disk)
+    assert {"libnx/LICENSE.md", "mesa/license.html", "libdrm/COPYING", "deko3d/LICENSE",
+            "nanovg-deko3d/LICENSE"} <= every   # Switch 1's own (P12: the deko3d sample framework's too)
     package = package_licenses()
     named = set(re.findall(r"`licenses/([^`]+)`", text))
-    assert named == set(on_disk) | set(package), sorted(named ^ (set(on_disk) | set(package)))
+    assert named == every | set(package), sorted(named ^ (every | set(package)))
+
+
+def test_notices_split_the_kit_per_console():
+    """The engine kit's section: what both kits carry, then each console's own; FFmpeg's relinking steps per console
+    (ledger M6)."""
+    text = notices()
+    common, s2, s1 = (text.index(h) for h in ("## The engine kit", "## The Switch 2 kit only", "## The Switch 1 kit only"))
+    assert common < s2 < s1
+    for name in ("### libounce", "### libvulkan (OunceVK", "### SDL3", "nanovg_vulkan"):
+        assert s2 < text.index(name) < s1, name
+    for name in ("### libnx", "### Mesa", "### libdrm_nouveau", "### deko3d"):
+        assert s1 < text.index(name), name
+    for step in ("bash tools/build_ffmpeg_nx.sh --switch1", "bash tools/build_ffmpeg_nx.sh --switch2",
+                 "bash tools/nx/build_kit.sh --console switch1", "bash tools/nx/build_kit.sh --console switch2"):
+        assert step in text, step
+    assert "kit-switch1-<version>.zip" in text and "kit-switch2-<version>.zip" in text
 
 
 def package_licenses():

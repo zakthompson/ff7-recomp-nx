@@ -195,6 +195,30 @@ def test_linker_script_refuses_a_changed_source(tmp_path):
         mrb.derive_linker_script(str(src), str(tmp_path / "out.ld"))
 
 
+def test_script_path_per_console(tmp_path):
+    """S1b Task 6: the link's script is the console's system library's (libnx's on Switch 1, libounce's on Switch 2),
+    and SCRIPT_CHANGES apply to both (the two switch.ld files are identical today)."""
+    assert mrb.expected_script(DKP, "switch1") == DKP + "/libnx/switch.ld"
+    assert mrb.expected_script(DKP, "switch2") == DKP + "/libounce/switch.ld"
+    mrb.check_script(DKP + "/libnx/switch.ld", DKP, "switch1")
+    mrb.check_script(DKP + "/libounce/switch.ld", DKP, "switch2")
+    mrb.check_script(DKP + "/libounce/switch.ld", DKP)   # switch2 when not given (today's kit)
+    with pytest.raises(mrb.KitError, match=r"not libnx's switch\.ld"):
+        mrb.check_script(DKP + "/libounce/switch.ld", DKP, "switch1")
+    with pytest.raises(mrb.KitError, match=r"not libounce's switch\.ld"):
+        mrb.check_script(DKP + "/libnx/switch.ld", DKP, "switch2")
+    real = os.path.join(os.environ.get("DEVKITPRO", DKP), "libnx", "switch.ld")
+    if os.path.isfile(real):   # devkitPro's own libnx script takes the same changes
+        dst = tmp_path / "switch.ld"
+        mrb.derive_linker_script(real, str(dst), "libnx")
+        text = dst.read_text()
+        assert text.startswith("/* Derived from libnx's switch.ld ") and "\ttls    PT_TLS;\n" in text
+    src = tmp_path / "changed.ld"
+    src.write_text("SECTIONS { }\n")
+    with pytest.raises(mrb.KitError, match="libnx's switch.ld changed"):
+        mrb.derive_linker_script(str(src), str(tmp_path / "out.ld"), "libnx")
+
+
 # ---- the module name ----
 
 def _ref_section():

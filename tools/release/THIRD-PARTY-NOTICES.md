@@ -5,10 +5,10 @@ release is the repository at its tag:
 
     https://github.com/zakthompson/ff7-recomp-nx/tree/nx-v<version>
 
-where `<version>` is the one in this package's name (`ff7-recomp-nx-<version>-<os>.zip`) and in its kit's
-(`kit/kit-switch2-<version>.zip`). There, `tools/setup.sh` and `tools/fetch_deps.sh` pin the exact versions of
-everything below, `tools/nx/build_kit.sh` builds the engine kit, and `builder/ff7nx-builder.spec` builds the builder
-app.
+where `<version>` is the one in this package's name (`ff7-recomp-nx-<version>-<os>.zip`) and in its kits'
+(`kit/kit-switch1-<version>.zip` and `kit/kit-switch2-<version>.zip`). There, `tools/setup.sh` and
+`tools/fetch_deps.sh` pin the exact versions of everything below, `tools/nx/build_kit.sh --console switch1|switch2`
+builds each console's engine kit, and `builder/ff7nx-builder.spec` builds the builder app.
 
 The sources of the third-party code built into the engine kit (FFNx, Highly Experimental, borealis and FFmpeg, at the
 commits this release pins, one `.tar.gz` each) are on the release's page, beside the packages:
@@ -21,11 +21,13 @@ named here ships with it:
 
 - **The builder app** (`ff7nx-builder`, `_internal/` and `llvm/`), which runs on your PC. The texts are in the
   package's `licenses/` folder, and LLVM's in `llvm/LICENSE.TXT`.
-- **The engine kit** (`kit/kit-switch2-<version>.zip`), which becomes the game's NRO on your console. The builder
-  links it with the game code it compiles from your own copy of FF7. The kit's `licenses/` folder holds the texts:
-  open the kit zip to read them. Its `link/runtime.o` is the engine's code, linked from the components marked
-  *(runtime)* below. Its `nro/romfs.bin` holds the launcher's resources, and its `lift/` and `include/` folders hold
-  pcrecomp's lifter and headers.
+- **The engine kits**, one per console: `kit/kit-switch1-<version>.zip` (Switch 1) and
+  `kit/kit-switch2-<version>.zip` (Switch 2). The kit for your console becomes the game's NRO on it: the builder
+  links it with the game code it compiles from your own copy of FF7. Each kit's `licenses/` folder holds the texts
+  of what that kit carries: open the kit zip to read them. Its `link/runtime.o` is the engine's code, linked from the
+  components marked *(runtime)* below. Its `nro/romfs.bin` holds the launcher's resources, and its `lift/` and
+  `include/` folders hold pcrecomp's lifter and headers. Both kits carry the components under "The engine kit"; each
+  carries its own console's section too ("The Switch 2 kit only", "The Switch 1 kit only").
 
 The package holds no part of the game. Each entry gives the licence, the version, where the source is, and where the
 licence text is.
@@ -82,6 +84,8 @@ licence text is.
 
 ## The engine kit
 
+Both kits carry everything in this section.
+
 ### ff7-recomp-nx
 
 - Licence: GPL-3.0
@@ -117,22 +121,6 @@ licence text is.
 - Text: kit `licenses/gcc/COPYING3` and `licenses/gcc/COPYING.RUNTIME`
   (<https://github.com/gcc-mirror/gcc/tree/releases/gcc-16.1.0>)
 
-### libounce (with libnx and mimalloc)
-
-- Licence: ISC (libounce, libnx) and MIT (mimalloc)
-- Version: libounce 20261127 *(runtime)*
-- Source: devkitPro's libounce package (`dkp-pacman -S libounce`), from libnx (<https://github.com/switchbrew/libnx>)
-  and mimalloc (<https://github.com/microsoft/mimalloc>)
-- Text: kit `licenses/libounce/libounce-ISC.txt`, `licenses/libounce/libnx-ISC.txt` and
-  `licenses/libounce/mimalloc-MIT.txt`
-
-### libvulkan (OunceVK, the portlib)
-
-- Licence: MIT (Mesa's NVK and the code OunceVK adds), with the licences Mesa's `mesa-license.rst` lists, and zlib
-- Version: ouncevk 20261123.1 *(runtime)*
-- Source: devkitPro's ouncevk package (`dkp-pacman -S ouncevk`), from Mesa (<https://gitlab.freedesktop.org/mesa/mesa>)
-- Text: kit `licenses/ouncevk/README.md`, `licenses/ouncevk/mesa-license.rst` and `licenses/ouncevk/zlib-license.txt`
-
 ### zlib and minizip
 
 - Licence: zlib
@@ -151,27 +139,25 @@ licence text is.
 ### FFmpeg
 
 - Licence: LGPL-2.1-or-later (built without `--enable-gpl` or any nonfree part)
-- Version: n9.0.2: libavcodec, libavformat, libavutil, libswscale and libswresample *(runtime)*, built by
-  `tools/build_ffmpeg_nx.sh --switch2` (`tools/build_ffmpeg_switch2.sh` runs it; its configure line names every option)
+- Version: n9.0.2: libavcodec, libavformat, libavutil, libswscale and libswresample *(runtime)*, built once per
+  console by `tools/build_ffmpeg_nx.sh` (its configure line names every option): `--switch1` for the Switch 1 kit
+  (libnx, the Cortex-A57's flags) and `--switch2` for the Switch 2 kit (libounce, the Cortex-A78C's)
 - Source: <https://github.com/FFmpeg/FFmpeg/tree/n9.0.2>
 - Text: kit `licenses/ffmpeg/COPYING.LGPLv2.1` and `licenses/ffmpeg/LICENSE.md`
 - **Relinking with your own FFmpeg.** The game's NRO is linked on your PC: the builder runs ld.lld on the kit's
   `link/runtime.o` (FFmpeg's object code is in it) and the game objects it compiled. To use a modified FFmpeg:
   1. check out this repository at the release's tag (above) and run `tools/setup.sh`; put your modified FFmpeg
-     source at `external/deps/ffmpeg`, and build it for the Switch 2 with `bash tools/build_ffmpeg_switch2.sh` (its
-     configure line) into `build/ffmpeg-switch2`. The kit build needs devkitPro (devkitA64, libounce and the
-     portlibs above) and the shaders (`tools/compile_shaders.sh`);
-  2. make a kit with `bash tools/nx/build_kit.sh`: its `link/runtime.o` then holds your FFmpeg;
+     source at `external/deps/ffmpeg`, and build it for your console (its configure line):
+     - Switch 1: `bash tools/build_ffmpeg_nx.sh --switch1`, into `build/ffmpeg-switch1`;
+     - Switch 2: `bash tools/build_ffmpeg_nx.sh --switch2`, into `build/ffmpeg-switch2`.
+
+     The kit build needs devkitPro (devkitA64, and the console's system library and portlibs: the sections below)
+     and the shaders (`tools/compile_shaders.sh`);
+  2. make that console's kit: `bash tools/nx/build_kit.sh --console switch1` or
+     `bash tools/nx/build_kit.sh --console switch2`. Its `link/runtime.o` then holds your FFmpeg;
   3. run the builder with `--kit` and that kit: it links the NRO with your FFmpeg.
 
   All of ff7-recomp-nx's own source is public (GPL-3.0), so the whole work can be rebuilt from source too.
-
-### SDL3
-
-- Licence: zlib
-- Version: SDL 3.4, the XITRIX fork borealis uses (cca2894a6791954a1bbe5a5b502c6b6322535c58) *(runtime)*
-- Source: <https://github.com/XITRIX/SDL>, from <https://github.com/libsdl-org/SDL>
-- Text: kit `licenses/sdl3/LICENSE.txt`
 
 ### borealis
 
@@ -190,13 +176,14 @@ The libraries borealis vendors (`library/lib/extern`, at the same commit) *(runt
 - tinyxml2 (zlib, <https://github.com/leethomason/tinyxml2>): kit `licenses/tinyxml2/LICENSE.txt` (its source
   header)
 - nanovg and fontstash (zlib, <https://github.com/memononen/nanovg>): kit `licenses/nanovg/LICENSE`
-- nanovg_vulkan (zlib, <https://github.com/SubiyaCryolite/nanovg_vulkan>, 0f7110feafa1f293580eb134e5ff7a9368021ac2):
-  kit `licenses/nanovg-vulkan/LICENSE.txt`
 - switch-libpulsar (MIT, <https://github.com/p-sam/switch-libpulsar>): kit `licenses/libpulsar/LICENSE.md`
 - libretro-common (MIT-style, <https://github.com/libretro/libretro-common>): kit `licenses/libretro-common/LICENSE.txt`
   (its source header)
 - tweeny (MIT, <https://github.com/mobius3/tweeny>): kit `licenses/tweeny/LICENSE`
 - stb_image and stb_truetype (MIT or public domain, <https://github.com/nothings/stb>): kit `licenses/stb/LICENSE`
+
+borealis draws through its nanovg renderer for the console: Vulkan on Switch 2 and deko3d on Switch 1 (each kit's
+own section).
 
 ### bgfx, bx, bimg and astcenc
 
@@ -275,3 +262,88 @@ The libraries FFNx builds with, at the commits `tools/fetch_deps.sh` pins *(runt
 - Version: 4.6.1: `7thHeaven.var` only (the kit's `sd/`, staged with the mods)
 - Source: <https://github.com/tsunamods-codes/7th-Heaven>
 - Text: kit `licenses/7th-heaven/LICENSE.txt`
+
+## The Switch 2 kit only
+
+`kit/kit-switch2-<version>.zip` carries these as well as the common ones above.
+
+### libounce (with libnx and mimalloc)
+
+- Licence: ISC (libounce, libnx) and MIT (mimalloc)
+- Version: libounce 20261127 *(runtime)*
+- Source: devkitPro's libounce package (`dkp-pacman -S libounce`), from libnx (<https://github.com/switchbrew/libnx>)
+  and mimalloc (<https://github.com/microsoft/mimalloc>)
+- Text: kit `licenses/libounce/libounce-ISC.txt`, `licenses/libounce/libnx-ISC.txt` and
+  `licenses/libounce/mimalloc-MIT.txt`
+
+### libvulkan (OunceVK, the portlib)
+
+- Licence: MIT (Mesa's NVK and the code OunceVK adds), with the licences Mesa's `mesa-license.rst` lists, and zlib
+- Version: ouncevk 20261123.1 *(runtime)*
+- Source: devkitPro's ouncevk package (`dkp-pacman -S ouncevk`), from Mesa (<https://gitlab.freedesktop.org/mesa/mesa>)
+- Text: kit `licenses/ouncevk/README.md`, `licenses/ouncevk/mesa-license.rst` and `licenses/ouncevk/zlib-license.txt`
+
+### SDL3
+
+- Licence: zlib
+- Version: SDL 3.4, the XITRIX fork borealis uses (cca2894a6791954a1bbe5a5b502c6b6322535c58) *(runtime)*
+- Source: <https://github.com/XITRIX/SDL>, from <https://github.com/libsdl-org/SDL>
+- Text: kit `licenses/sdl3/LICENSE.txt`
+
+### nanovg_vulkan
+
+- Licence: zlib
+- Version: 0f7110feafa1f293580eb134e5ff7a9368021ac2, as borealis vendors it (`library/lib/extern/nanovg-vulkan`, at
+  borealis' commit in "The engine kit"): borealis' Vulkan renderer for nanovg *(runtime)*
+- Source: <https://github.com/SubiyaCryolite/nanovg_vulkan>
+- Text: kit `licenses/nanovg-vulkan/LICENSE.txt`
+
+## The Switch 1 kit only
+
+`kit/kit-switch1-<version>.zip` carries these as well as the common ones above. devkitPro's packages of the first four
+ship no licence text, so the kit carries each project's own, from its repository at the packaged version.
+
+### libnx
+
+- Licence: ISC
+- Version: libnx 4.12.0 (devkitPro's libnx package) *(runtime)*: the Switch 1 kit's system library, whose
+  `switch.ld` the kit's `link/switch.ld` is derived from
+- Source: <https://github.com/switchbrew/libnx/tree/v4.12.0>
+- Text: kit `licenses/libnx/LICENSE.md` (<https://github.com/switchbrew/libnx/blob/v4.12.0/LICENSE.md>)
+
+### Mesa (libEGL, libGLESv2, libglapi)
+
+- Licence: MIT (core Mesa, Gallium and its nouveau driver), with the licences Mesa's `license.html` lists for its other
+  components
+- Version: switch-mesa 20.1.0 (devkitPro's package: Mesa 20.1.0-rc3 with devkitPro's Switch patch) *(runtime)*: bgfx's
+  OpenGL ES on the Switch 1
+- Source: <https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-20.1.0-rc3>, as devkitPro's switch-mesa package builds
+  it (<https://github.com/devkitPro/pacman-packages/tree/master/switch/mesa> holds its patch)
+- Text: kit `licenses/mesa/license.html` (Mesa's `docs/license.html`,
+  <https://gitlab.freedesktop.org/mesa/mesa/-/blob/mesa-20.1.0-rc3/docs/license.html>)
+
+### libdrm_nouveau
+
+- Licence: MIT
+- Version: switch-libdrm_nouveau 1.0.1 *(runtime)*: Mesa's interface to the Switch's GPU driver
+- Source: <https://github.com/devkitPro/libdrm_nouveau/tree/v1.0.1>
+- Text: kit `licenses/libdrm/COPYING` (the project ships no licence file: the MIT notices of its source headers,
+  `source/nouveau.c`, `source/libdrm_lists.h` and `include/nouveau_drm.h`, quoted verbatim)
+
+### deko3d
+
+- Licence: zlib
+- Version: deko3d 0.5.0 (devkitPro's deko3d package) *(runtime)*: the graphics API the Switch 1 launcher draws through
+- Source: <https://github.com/devkitPro/deko3d/tree/v0.5.0>
+- Text: kit `licenses/deko3d/LICENSE` (<https://github.com/devkitPro/deko3d/blob/v0.5.0/LICENSE>)
+
+### borealis' deko3d renderer and the deko3d sample framework
+
+- Licence: zlib
+- Version: as borealis vendors them (`library/lib/extern/nanovg/deko3d`, at borealis' commit in "The engine kit"):
+  borealis' deko3d renderer for nanovg and the deko3d sample framework it carries (`CMemPool`, `CShader`,
+  `CIntrusiveTree`) *(runtime)*. The renderer's shaders, compiled by devkitPro's `uam` when the kit is built, are in
+  `nro/romfs.bin` (`shaders/*.dksh`).
+- Source: <https://github.com/Adubbz/nanovg-deko3d> (the renderer) and
+  <https://github.com/switchbrew/switch-examples/tree/master/graphics/deko3d> (the sample framework)
+- Text: kit `licenses/nanovg-deko3d/LICENSE` (the framework's, as borealis vendors it)

@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""Pack the Switch 2 engine kit from a kit build (tools/nx/build_kit.sh runs this after building build/nx-kit).
+"""Pack a console's engine kit from a kit build (tools/nx/build_kit.sh runs this after building build/nx-kit, or
+build/nx1-kit for Switch 1).
 
-usage: make_kit.py <build_dir> <out_dir> [--allow-dirty] [--release]
+usage: make_kit.py <build_dir> <out_dir> [--console switch1|switch2] [--allow-dirty] [--release]
 
 The kit holds no game code (ruling M4a-R7), and (format 2) nothing that needs devkitPro on the player's PC. There the
 builder lifts the player's own ff7_en.exe with the kit's lifter, compiles the C with the bundled clang and the kit's
 compile.args, links it with ld.lld, the kit's runtime block and final.args, and packs the NRO in Python with the kit's
 prebuilt NACP and romfs image. The layout and the tokens are builder/ff7nx/kitformat.py's; this writes
-<out_dir>/kit-switch2-<VERSION>.zip:
+<out_dir>/kit-<console>-<VERSION>.zip (--console, default switch2: S1b Task 6). What differs per console is KIT_CONSOLES'
+row (the system library whose specs and link script the link uses, the pinned portlibs, the launcher's archives, the
+licence texts), the CONSOLE file, sd/shaders' set (consoles.get(console).shader_tag) and FFmpeg's build/ffmpeg-<console>:
+  CONSOLE        the console's key (switch1 | switch2)
   compile.args   harvested from the build's ff7_no_guest.c compile (the guest's flags; -g kept: the builder decides;
                  the kit build's -f*-prefix-map path strip dropped, logged), then made clang's (clang_compile_args)
   link/          the runtime block, made by tools/nx/make_runtime_block.py from the same link into
                  <build_dir>/runtime-block (its runtime.map, which names this machine's paths, stays there)
   nro/           the NACP (nacptool) and the launcher's romfs image (build_romfs; brls builds only, M4b-R29)
   include/newlib devkitA64's newlib C headers (no c++/)
-  licenses/      the full licence text of every component the kit carries (KIT_LICENSES; THIRD-PARTY-NOTICES.md
-                 names each: tools/release/)
+  licenses/      the full licence text of every component the kit carries (KIT_CONSOLES[console].licences;
+                 THIRD-PARTY-NOTICES.md names each: tools/release/)
   include/, lift/, sd/, FORMAT, VERSION, NACP_VERSION, nacp.json, TOOLCHAIN, LIFTVERSION, COMPILEVERSION, MANIFEST.sha256
 The link line is still harvested and checked as before (the launcher's and FFmpeg's inputs present and built, the
 portlibs the pinned files), since the block is made from it.
@@ -42,9 +46,11 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "builder"))
+from dataclasses import dataclass  # noqa: E402
+
+from ff7nx import consoles  # noqa: E402
 from ff7nx import kitformat as kf  # noqa: E402
 from ff7nx.kitformat import KitError  # noqa: E402
-
 
 
 def _import(name):
@@ -92,19 +98,17 @@ BLOCK_FILES = {"runtime.o": kf.RUNTIME_O, "module_name.o": kf.MODULE_NAME_O, "sw
 # (a folder is copied whole: libounce's, OunceVK's) and files; the rest is the repo root's: the pinned sources' own
 # texts (external/: tools/setup.sh and tools/fetch_deps.sh fetch them) and, for those neither ships,
 # tools/release/licenses/kit/ (fetched from upstream or quoted from the sources' headers; the notices give the URLs).
-# A missing text is a refusal: a kit is never packed with part of the list.
-KIT_LICENSES = (
+# A missing text is a refusal: a kit is never packed with part of the list. Both consoles' kits carry the common list;
+# each adds its own (THIRD-PARTY-NOTICES.md: "The Switch 2 kit only", "The Switch 1 kit only").
+KIT_LICENSES_COMMON = (
     ("ff7-recomp-nx/LICENSE", "LICENSE"),   # GPL-3: this fork, and the Moonlight-Switch keyboard it adapts
-    ("libounce", "dkp:libounce/licenses"),   # libounce, libnx, mimalloc
     ("newlib/COPYING.NEWLIB", "tools/release/licenses/kit/newlib/COPYING.NEWLIB"),   # newlib, libsysbase
     ("gcc/COPYING3", "tools/release/licenses/kit/gcc/COPYING3"),   # libstdc++, libgcc
     ("gcc/COPYING.RUNTIME", "tools/release/licenses/kit/gcc/COPYING.RUNTIME"),
-    ("ouncevk", "dkp:portlibs/switch2/share/licenses/ouncevk"),   # libvulkan (OunceVK: Mesa's NVK)
     ("zlib/LICENSE", "dkp:portlibs/switch/licenses/switch-zlib/LICENSE"),   # zlib and minizip (switch-zlib)
     ("curl/COPYING", "tools/release/licenses/kit/curl/COPYING"),   # switch-curl ships none
     ("ffmpeg/COPYING.LGPLv2.1", "external/deps/ffmpeg/COPYING.LGPLv2.1"),
     ("ffmpeg/LICENSE.md", "external/deps/ffmpeg/LICENSE.md"),
-    ("sdl3/LICENSE.txt", "external/sdl3-brls/LICENSE.txt"),
     ("borealis/LICENSE", "external/borealis/LICENSE"),
     ("borealis/NOTICE", "external/borealis/NOTICE"),
     ("material-icons/LICENSE.txt", "external/borealis/resources/material/LICENSE.txt"),
@@ -112,7 +116,6 @@ KIT_LICENSES = (
     ("fmt/LICENSE", "external/borealis/library/lib/extern/fmt/LICENSE"),
     ("tinyxml2/LICENSE.txt", "tools/release/licenses/kit/tinyxml2/LICENSE.txt"),
     ("nanovg/LICENSE", "external/borealis/library/lib/extern/nanovg/LICENSE"),
-    ("nanovg-vulkan/LICENSE.txt", "external/borealis/library/lib/extern/nanovg-vulkan/LICENSE.txt"),
     ("libpulsar/LICENSE.md", "external/borealis/library/lib/extern/switch-libpulsar/LICENSE.md"),
     ("libretro-common/LICENSE.txt", "tools/release/licenses/kit/libretro-common/LICENSE.txt"),
     ("tweeny/LICENSE", "external/borealis/library/lib/extern/tweeny/LICENSE"),
@@ -147,6 +150,46 @@ KIT_LICENSES = (
     ("pcrecomp/LICENSE", "external/pcrecomp/LICENSE"),
     ("7th-heaven/LICENSE.txt", "external/7th-Heaven/LICENSE.txt"),
 )
+KIT_LICENSES_SWITCH2 = (
+    ("libounce", "dkp:libounce/licenses"),   # libounce, libnx, mimalloc
+    ("ouncevk", "dkp:portlibs/switch2/share/licenses/ouncevk"),   # libvulkan (OunceVK: Mesa's NVK)
+    ("sdl3/LICENSE.txt", "external/sdl3-brls/LICENSE.txt"),   # the launcher's window and input on Switch 2
+    ("nanovg-vulkan/LICENSE.txt", "external/borealis/library/lib/extern/nanovg-vulkan/LICENSE.txt"),
+)
+# Switch 1: libnx, Mesa (switch-mesa: libEGL, libGLESv2, libglapi), libdrm_nouveau and deko3d ship no licence text in
+# their packages; tools/release/licenses/kit/ holds upstream's at the packaged version (the notices give the URLs).
+# borealis' deko3d renderer carries the deko3d sample framework, which has its own (S1b P12).
+KIT_LICENSES_SWITCH1 = (
+    ("libnx/LICENSE.md", "tools/release/licenses/kit/libnx/LICENSE.md"),
+    ("mesa/license.html", "tools/release/licenses/kit/mesa/license.html"),
+    ("libdrm/COPYING", "tools/release/licenses/kit/libdrm/COPYING"),   # libdrm_nouveau's source headers
+    ("deko3d/LICENSE", "tools/release/licenses/kit/deko3d/LICENSE"),
+    ("nanovg-deko3d/LICENSE", "external/borealis/library/lib/extern/nanovg/deko3d/framework/LICENSE"),
+)
+KIT_LICENSES = KIT_LICENSES_COMMON + KIT_LICENSES_SWITCH2   # the Switch 2 kit's (0.1.0's only kit)
+
+
+@dataclass(frozen=True)
+class KitConsole:
+    """What a console's kit takes from its build: the system library (devkitPro's folder holding the switch.specs and
+    switch.ld the link uses: the pinned ones), the libraries the link resolves to pinned portlib files, the brls
+    launcher's link inputs, and the licence texts."""
+    syslib: str
+    pins: dict
+    required_brls: tuple
+    licences: tuple
+
+
+_SWITCH1_PINS = {"z": LINKED_PINS["z"], "minizip": LINKED_PINS["minizip"], "curl": LINKED_PINS["curl"],
+                 "deko3d": "libnx/lib/libdeko3d.a",   # borealis' renderer (deko3d's package installs it in libnx)
+                 **{n: f"portlibs/switch/lib/lib{n}.a" for n in ("EGL", "GLESv2", "glapi", "drm_nouveau")}}   # bgfx GLES
+KIT_CONSOLES = {
+    "switch2": KitConsole("libounce", LINKED_PINS, REQUIRED_RT_BRLS, KIT_LICENSES),
+    # the Switch 1 launcher draws through deko3d, without SDL3 (S1b D1)
+    "switch1": KitConsole("libnx", _SWITCH1_PINS, tuple(n for n in REQUIRED_RT_BRLS if n != "libSDL3.a"),
+                          KIT_LICENSES_COMMON + KIT_LICENSES_SWITCH1),
+}
+assert set(KIT_CONSOLES) == set(consoles.KEYS)
 DKP_PREFIX = "dkp:"
 LIFT_SCRIPTS = ("run_lift.py", "gen_retn_table.py", "gen_extents.py")
 STORED = (".gz", ".jpg")   # already compressed
@@ -276,12 +319,12 @@ def only_tokens(name, args, allowed):
     return args
 
 
-def check_required_rt(rt):
-    """KitError unless the link's rt/ names (a dict or any container) can make the game NRO: REQUIRED_RT, and the
-    launcher's own entry (brls: REQUIRED_RT_BRLS; stub: nx_stub_launcher.o)."""
+def check_required_rt(rt, console=consoles.DEFAULT):
+    """KitError unless the link's rt/ names (a dict or any container) can make the console's game NRO: REQUIRED_RT, and
+    the launcher's own entry (brls: KIT_CONSOLES[console].required_brls; stub: nx_stub_launcher.o)."""
     need = list(REQUIRED_RT)
     if BRLS_ENTRY in rt:
-        need += REQUIRED_RT_BRLS
+        need += KIT_CONSOLES[console].required_brls
     elif STUB_ENTRY in rt:
         need.append(STUB_ENTRY)
     else:
@@ -289,7 +332,8 @@ def check_required_rt(rt):
     missing = [n for n in need if n not in rt]
     if missing:
         raise KitError(f"the link names no {', '.join(missing)}: the kit could not link the game NRO (FFmpeg's "
-                       "libraries: bash tools/build_ffmpeg_switch2.sh, then build_kit.sh again)")
+                       f"libraries: bash tools/build_ffmpeg_nx.sh --{console}, then build_kit.sh --console {console} "
+                       "again)")
 
 
 def _under(p, d):
@@ -453,13 +497,14 @@ def _ninja_commands(build_dir):
     return r.stdout.splitlines()
 
 
-def _check_pins(link_args, devkitpro):
-    """Each library of LINKED_PINS the link names resolves to its pinned file: by -l<name> through the link's -L order,
-    or as the file itself (CMake links PL1's curl, minizip and z by path); the link names each; -specs is the pinned
-    one."""
+def _check_pins(link_args, devkitpro, console=consoles.DEFAULT):
+    """Each library of the console's pins (KIT_CONSOLES[console].pins) the link names resolves to its pinned file: by
+    -l<name> through the link's -L order, or as the file itself (CMake links PL1's curl, minizip and z by path); the
+    link names each; -specs is the console's system library's (libnx's or libounce's switch.specs)."""
+    kc = KIT_CONSOLES[console]
     lpath = [os.path.join(devkitpro, a[len("-L" + kf.DEVKITPRO + "/"):]) for a in link_args
              if a.startswith("-L" + kf.DEVKITPRO + "/")]
-    for lib, pin in LINKED_PINS.items():
+    for lib, pin in kc.pins.items():
         by_path = [a for a in link_args if os.path.basename(a) == f"lib{lib}.a"]
         wrong = [a for a in by_path if a != f"{kf.DEVKITPRO}/{pin}"]
         if wrong:
@@ -471,8 +516,8 @@ def _check_pins(link_args, devkitpro):
                 raise KitError(f"the link's -l{lib} resolves to {got or 'nothing'}, not the pinned {pin}")
         elif not by_path:
             raise KitError(f"the link names no lib{lib}.a (-l{lib}): TOOLCHAIN's pin {pin} would mean nothing")
-    if "-specs=" + kf.DEVKITPRO + "/libounce/switch.specs" not in link_args:
-        raise KitError("the link does not use libounce's switch.specs, the pinned one")
+    if "-specs=" + kf.DEVKITPRO + f"/{kc.syslib}/switch.specs" not in link_args:
+        raise KitError(f"the link does not use {kc.syslib}'s switch.specs, the pinned one for {console}")
 
 
 def _copy(src, dst):
@@ -524,11 +569,11 @@ def license_source(src, devkitpro, root):
     return os.path.join(root, *src.split("/"))
 
 
-def _copy_licenses(devkitpro, dst, root=ROOT):
-    """KIT_LICENSES' texts into dst (the kit's licenses/); the texts copied, relative to dst. KitError naming each
-    one missing: a kit carries the whole list or is not made."""
+def _copy_licenses(devkitpro, dst, root=ROOT, licences=KIT_LICENSES):
+    """The licence list's texts (default KIT_LICENSES, the Switch 2 kit's) into dst (the kit's licenses/); the texts
+    copied, relative to dst. KitError naming each one missing: a kit carries the whole list or is not made."""
     copied, missing = [], []
-    for rel, src in KIT_LICENSES:
+    for rel, src in licences:
         path = license_source(src, devkitpro, root)
         if os.path.isdir(path):
             texts = sorted(f for f in os.listdir(path) if os.path.isfile(os.path.join(path, f)))
@@ -586,10 +631,16 @@ def _why(e):
     return f"{type(e).__name__}: {e} (an unexpected harvest or packing error)"
 
 
-def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None, release=False, block=None):
-    """Pack <out_dir>/kit-switch2-<VERSION>.zip from the kit build build_dir. Returns the exit code. release: the gate
-    refuses a licenses/TODO-Task14 too. block: make_runtime_block.make_block (the tests give a stand-in)."""
+def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None, release=False, block=None,
+             console=consoles.DEFAULT):
+    """Pack <out_dir>/kit-<console>-<VERSION>.zip from the console's kit build build_dir. Returns the exit code.
+    release: the gate refuses a licenses/TODO-Task14 too. block: make_runtime_block.make_block (the tests give a
+    stand-in)."""
     devkitpro = devkitpro or os.environ.get("DEVKITPRO", "/opt/devkitpro")
+    if console not in KIT_CONSOLES:
+        print(f"make_kit: unknown console {console!r} (known: {', '.join(consoles.KEYS)})", file=sys.stderr)
+        return 1
+    kc, con = KIT_CONSOLES[console], consoles.get(console)
     try:
         version, nacp = read_version(build_dir)
     except PACK_ERRORS as e:
@@ -601,12 +652,16 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
                   "names the commit its runtime was built from), or pass --allow-dirty", file=sys.stderr)
             return 2
         log(f"packing a dirty tree (--allow-dirty): VERSION {version}")
-    stage = os.path.join(out_dir, kf.ZIP_NAME.format(version=version) + ".tmp.d")
+    # every choice that follows from the console, in one line (no silent per-console choice)
+    log(f"console {console} ({con.title}): {kc.syslib}, {con.shader_set}, build/ffmpeg-{console}, "
+        f"{len(kc.licences)} licence entries")
+    zname = kf.zip_name(console, version)
+    stage = os.path.join(out_dir, zname + ".tmp.d")
     try:
         a64 = os.path.join(devkitpro, "devkitA64", "bin", "aarch64-none-elf-")
-        nm, ar = a64 + "nm", a64 + "ar"
+        nm, ar, objdump = a64 + "nm", a64 + "ar", a64 + "objdump"
         nacptool, build_romfs = os.path.join(devkitpro, NACPTOOL), os.path.join(devkitpro, BUILD_ROMFS)
-        for t in (nm, ar, nacptool, build_romfs):
+        for t in (nm, ar, objdump, nacptool, build_romfs):
             if not os.path.isfile(t):
                 raise KitError(f"{t} not found (install devkitA64 and switch-tools; set DEVKITPRO)")
         cmds = _ninja_commands(build_dir)
@@ -618,8 +673,8 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
             raise KitError(f"no link of {ELF} in {build_dir}")
         compile_a = clang_compile_args(harvest_compile_args(compile_line, root, devkitpro))
         link_a, rt = harvest_link_args(link_line, build_dir, devkitpro,
-                                       os.path.join(root, "build", "ffmpeg-switch2"), root)
-        check_required_rt(rt)
+                                       os.path.join(root, "build", f"ffmpeg-{console}"), root)
+        check_required_rt(rt, console)
         brls = BRLS_ENTRY in rt
         romfs = os.path.join(build_dir, BUILD_ROMFS_DIR)
         if brls and not os.path.isdir(romfs):
@@ -627,11 +682,11 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         unbuilt = [src for src in rt.values() if not os.path.isfile(src)]
         if unbuilt:
             raise KitError(f"not built: {', '.join(unbuilt)} (tools/nx/build_kit.sh builds the link's inputs)")
-        _check_pins(link_a, devkitpro)
+        _check_pins(link_a, devkitpro, console)
         log(f"VERSION {version} (NACP {nacp}), format {kf.KIT_FORMAT}, clang {TOOLCHAIN_JSON['llvm']}; compile.args "
             f"{len(compile_a)} arguments; the block from {len(rt)} link inputs")
         block_dir = os.path.join(build_dir, BLOCK_DIR)
-        (block or _default_block())(build_dir, block_dir, devkitpro=devkitpro)
+        (block or _default_block())(build_dir, block_dir, devkitpro=devkitpro, console=console)
         with open(os.path.join(block_dir, "final.args"), encoding="utf-8") as f:
             only_tokens(kf.FINAL_ARGS, f.read().splitlines(), (kf.KIT, kf.OUT, kf.GUEST_RSP))
 
@@ -640,6 +695,7 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         os.makedirs(stage)   # (and out_dir)
         j = lambda *p: os.path.join(stage, *p)   # noqa: E731
         _write(j(kf.FORMAT), kf.KIT_FORMAT + "\n")
+        _write(j(kf.CONSOLE), console + "\n")
         _write(j(kf.VERSION), version + "\n")
         _write(j(kf.NACP_VERSION), nacp + "\n")
         _write(j(kf.TOOLCHAIN), json.dumps(TOOLCHAIN_JSON, indent=2, sort_keys=True) + "\n")
@@ -652,7 +708,7 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         if os.path.isdir(romfs):   # borealis' resources and src/launcher/res, as ff7nx_launcher_romfs copied them
             _run_tool([build_romfs, romfs, j(kf.NRO_ROMFS)], "build_romfs")
         n_newlib = _copy_newlib(devkitpro, j(kf.INCLUDE, "newlib"))
-        licenses = _copy_licenses(devkitpro, j(kf.LICENSES), root)
+        licenses = _copy_licenses(devkitpro, j(kf.LICENSES), root, kc.licences)
         log(f"include/newlib: {n_newlib} C headers; {kf.LICENSES}/: {len(licenses)} licence texts")
         r32 = os.path.join(root, "external", "pcrecomp", "runtime", "recomp32")
         for f in sorted(os.listdir(r32)):
@@ -673,12 +729,13 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
         for f in sorted(os.listdir(os.path.join(cfg, "ffnx_manifests"))):
             if f.endswith(".json"):
                 _copy(os.path.join(cfg, "ffnx_manifests", f), j(kf.LIFT, "config", "ffnx_manifests", f))
-        # sd/: what the builder stages beside the NRO (the Vulkan shaders only: the console has no GLES)
+        # sd/: what the builder stages beside the NRO: the console's shader set only (Switch 1's OpenGL ES, Switch 2's
+        # Vulkan: consoles.py)
         shaders = os.path.join(root, "build", "shaders")
-        vk = sorted(f for f in os.listdir(shaders) if ".vk." in f) if os.path.isdir(shaders) else []
-        if not vk:
-            raise KitError(f"no Vulkan shaders (*.vk.*) in {shaders}: bash tools/compile_shaders.sh")
-        for f in vk:
+        mine = sorted(f for f in os.listdir(shaders) if con.shader_tag in f) if os.path.isdir(shaders) else []
+        if not mine:
+            raise KitError(f"no {con.shader_set} in {shaders}: bash tools/compile_shaders.sh")
+        for f in mine:
             _copy(os.path.join(shaders, f), j(kf.SD, "shaders", f))
         misc = os.path.join(root, "external", "FFNx", "misc")
         _copy(os.path.join(misc, "FFNx.toml"), j(kf.SD, "FFNx.toml"))
@@ -696,14 +753,14 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
 
     paths = kit_gate.machine_paths(root)
     print(kit_gate.paths_line(paths), flush=True)
-    problems = kit_gate.gate(stage, nm, ar, paths, release)
+    problems = kit_gate.gate(stage, nm, ar, paths, release, objdump=objdump)
     if problems:
         print("\n".join(problems))
         print(f"make_kit: the gate refused the kit: no zip written (the refused tree is kept in {stage})",
               file=sys.stderr)
         return 1
     print(kit_gate.pass_line(stage), flush=True)
-    zpath = os.path.join(out_dir, kf.ZIP_NAME.format(version=version))
+    zpath = os.path.join(out_dir, zname)
     try:
         _zip(stage, zpath + ".tmp")
         os.replace(zpath + ".tmp", zpath)
@@ -718,15 +775,18 @@ def make_kit(build_dir, out_dir, allow_dirty=False, *, root=ROOT, devkitpro=None
     shutil.rmtree(stage)
     packed = os.path.getsize(zpath)
     log(f"unpacked {unpacked / 1048576:.1f} MB ({unpacked} bytes), packed {packed} bytes")
-    print(f"kit: {zpath} ({packed / 1048576:.1f} MB), version {version}, format {kf.KIT_FORMAT}, runtime.o "
-          f"{runtime_o / 1048576:.1f} MB", flush=True)
+    print(f"kit: {zpath} ({packed / 1048576:.1f} MB), console {console}, version {version}, format {kf.KIT_FORMAT}, "
+          f"runtime.o {runtime_o / 1048576:.1f} MB", flush=True)
     return 0
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("build_dir", help="the kit build (build/nx-kit: src/nx configured with -DFF7NX_KIT=ON, built)")
-    ap.add_argument("out_dir", help="where kit-switch2-<VERSION>.zip goes (build/kit)")
+    ap.add_argument("build_dir", help="the kit build (build/nx-kit or build/nx1-kit: src/nx configured with "
+                                      "-DFF7NX_KIT=ON for the console, built)")
+    ap.add_argument("out_dir", help="where kit-<console>-<VERSION>.zip goes (build/kit)")
+    ap.add_argument("--console", choices=consoles.KEYS, default=consoles.DEFAULT,
+                    help=f"the console build_dir was built for (default {consoles.DEFAULT})")
     ap.add_argument("--allow-dirty", action="store_true", help="pack a tree with uncommitted changes (logged)")
     ap.add_argument("--release", action="store_true",
                     help=f"a release kit: the gate refuses a {kit_gate.LICENSES_TODO} too (an unfinished licence list)")
@@ -743,7 +803,8 @@ def main(argv=None):
             return 1
         return 0
     a = ap.parse_args(argv)
-    return make_kit(os.path.abspath(a.build_dir), os.path.abspath(a.out_dir), a.allow_dirty, release=a.release)
+    return make_kit(os.path.abspath(a.build_dir), os.path.abspath(a.out_dir), a.allow_dirty, release=a.release,
+                    console=a.console)
 
 
 if __name__ == "__main__":

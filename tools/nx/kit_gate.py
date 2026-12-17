@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The engine kit's no-game-bytes gate (ruling M4a-R7): a kit holds no part of the game.
 
-usage: kit_gate.py <kit.zip | kit folder> [--nm NM] [--ar AR] [--path P ...] [--release]
+usage: kit_gate.py <kit.zip | kit folder> [--nm NM] [--ar AR] [--objdump OBJDUMP] [--path P ...] [--release]
 
 It refuses:
   - any archive member named recomp_* (a lifted file: `ar t`), and any loose recomp_*.c/.o/.obj file;
@@ -20,15 +20,27 @@ It refuses:
     and anything under img/pokemon/ (cmake/borealis.cmake copies an allow-list of borealis' resources);
   - with --release, licenses/TODO-Task14: the unfinished licence list of a kit made before Task 14 (make_kit.py now
     copies every text tools/release/THIRD-PARTY-NOTICES.md names, and refuses a kit missing one).
+It also checks that the kit is whole for its console (S1b Task 6), and refuses:
+  - a CONSOLE file that is missing or not switch1/switch2 (then the checks below are not made);
+  - compile.args missing; on switch1, compile.args without -mtune=cortex-a57 and -march=armv8-a+crc+crypto, or with any
+    of a78c, armv8.[1-9], armv9, +lse, +rcpc (the A57 is ARMv8.0); on switch2, compile.args without an argument
+    beginning -mcpu=cortex-a78c (the flag is -mcpu=cortex-a78c+crypto: a prefix, P14);
+  - sd/shaders/ holding no shader, or any but the console's set (consoles.py's shader_tag: *.gles.* or *.vk.*);
+  - on switch1, any ARMv8.1+ instruction in link/runtime.o, by tools/nx/a57_scan.py (P2: objdump's mnemonic column;
+    --objdump, default devkitA64's; read from a copy with its code merged into one section, a57_scan_block), or no
+    link/runtime.o to scan;
+  - on switch1, a launcher romfs image (nro/romfs.bin) without deko3d's shaders/{fill_vsh,fill_fsh,fill_aa_fsh}.dksh,
+    which borealis' deko3d renderer loads (or no image); on switch2, any *.dksh in it (P13).
 A file nm or ar cannot read is refused too: what is not read is not known to be clean.
 It prints the paths it looks for (`gate: no file may hold <p>, ...`), then
 `gate: PASS (<n> archives, <m> objects, 0 recomp_ members, 0 sub_ symbols)` and exits 0, or one line
 `REFUSED <file>: <why>` per problem and exits 1. A zip is unpacked to a temporary folder first.
-nm and ar default to devkitA64's ($DEVKITPRO, else /opt/devkitpro). tools/nx/make_kit.py runs gate() before it
-writes a kit.
+nm, ar and objdump default to devkitA64's ($DEVKITPRO, else /opt/devkitpro). tools/nx/make_kit.py runs gate() before
+it writes a kit.
 """
 import argparse
 import gzip
+import importlib.util
 import os
 import re
 import subprocess
@@ -39,7 +51,21 @@ import zlib
 
 SUB = re.compile(r"^sub_[0-9A-Fa-f]{8}$")
 LIFTED_SUFFIXES = (".c", ".o", ".obj")
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "builder"))
+from ff7nx import consoles  # noqa: E402
+from ff7nx import kitformat as kf  # noqa: E402
+
+
+def _import(name):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+a57_scan = _import("a57_scan")   # the one A57 scanner (S1b P2): build_nx.sh and builder_e2e.sh use it too
 # what no kit file may hold on any machine, and why
 FORBIDDEN = (("/Volumes/", "a macOS disk's path: the kit build's store or checkout leaked"),
              ("@DEVKITPRO@", "the format-1 token: a format-2 kit needs no devkitPro on the player's machine"))
@@ -51,6 +77,20 @@ NOT_OURS = (("font/switch_font.ttf",
              "Nintendo's and Morisawa's font: borealis' desktop font, not the project's to ship"),
             ("font/switch_icons.ttf", "Nintendo's icon font: borealis' desktop font, not the project's to ship"),
             ("img/pokemon/", "borealis' demo images (Pokémon): not the project's to ship"))
+# each console's guest CPU in compile.args (spec section 5): the A57's flags (devkitPro's NX_ARCH_SETTINGS) and what no
+# Switch 1 argument may name; the Cortex-A78C's flag (libounce's switch2_cpu.mk: -mcpu=cortex-a78c+crypto), by prefix
+SWITCH1_CPU = ("-mtune=cortex-a57", "-march=armv8-a+crc+crypto")
+NOT_A57 = re.compile(r"a78c|armv8\.[1-9]|armv9|\+lse|\+rcpc")
+SWITCH2_CPU = "-mcpu=cortex-a78c"
+SHADERS = "sd/shaders/"
+# borealis' deko3d renderer's shaders (dk_renderer.cpp: romfs:/shaders/...), made by cmake/borealis.cmake's uam step
+DEKO3D_SHADERS = ("shaders/fill_vsh.dksh", "shaders/fill_fsh.dksh", "shaders/fill_aa_fsh.dksh")
+UNREAD = "unread"   # the romfs image could not be listed (refused on its own line)
+# The runtime block is `ld -r --unique=*` (make_runtime_block.py): every function its own section, ~88,000 in a Switch 1
+# block, and objdump -d over them runs for hours (~600 lines a second). The A57 scan reads a copy with the code merged
+# into one .text instead (the same instructions, with alignment padding between them; COMDAT groups folded in by
+# --force-group-allocation): ld -r makes it in seconds, and objdump reads it in seconds.
+MERGE_SCRIPT = "SECTIONS { .text : { *(.text .text.*) } }\n"
 
 
 def romfs_paths(data):
@@ -159,12 +199,106 @@ def _summary(items, limit=3):
     return ", ".join(items[:limit]) + more
 
 
-def gate(kit_dir, nm, ar, paths=None, release=False):
+def _read_console(kit_dir):
+    """(the kit's console key, or None, and the problem when it has none)."""
+    path = os.path.join(kit_dir, kf.CONSOLE)
+    if not os.path.isfile(path):
+        return None, (f"REFUSED {kf.CONSOLE}: missing: a kit names its console, switch1 or switch2 (make_kit.py "
+                      "--console writes it)")
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    key = text.strip()
+    if text != key + "\n" or key not in consoles.KEYS:
+        return None, f"REFUSED {kf.CONSOLE}: {text!r} is not switch1 or switch2 (one line)"
+    return key, None
+
+
+def a57_scan_block(path, objdump=None):
+    """tools/nx/a57_scan.py's (count, hits) for the runtime block at path, read from a copy whose code is merged into one
+    section (MERGE_SCRIPT) by the ld beside objdump (default devkitA64's). Without an ld there (a stand-in objdump),
+    path itself is scanned: the same instructions, only slower. RuntimeError when the merge or the scan fails."""
+    od = objdump or a57_scan.objdump_default()
+    ld = od[:-len("objdump")] + "ld" if od.endswith("objdump") else ""
+    if not os.path.isfile(ld):
+        return a57_scan.scan_file(path, od)
+    with tempfile.TemporaryDirectory(prefix="kit_gate-a57-") as tmp:
+        script, merged = os.path.join(tmp, "merge.ld"), os.path.join(tmp, "runtime-merged.o")
+        with open(script, "w", encoding="ascii") as f:
+            f.write(MERGE_SCRIPT)
+        r = subprocess.run([ld, "-r", "--force-group-allocation", "-T", script, "-o", merged, path],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"{ld} -r (the block's code merged for the scan) failed (exit {r.returncode}): "
+                               f"{(r.stderr.strip() or r.stdout.strip())[-300:]}")
+        return a57_scan.scan_file(merged, od)
+
+
+def _console_problems(kit_dir, console, romfs, objdump):
+    """The checks of a kit whose CONSOLE is console: compile.args' CPU, sd/shaders' set, the Switch 1 runtime block's
+    A57 scan, deko3d's shaders in the romfs image (romfs: its listed paths; None when the kit has no image, UNREAD
+    when gate() could not list it and has refused it already)."""
+    con = consoles.get(console)
+    problems = []
+    args_path = os.path.join(kit_dir, kf.COMPILE_ARGS)
+    if not os.path.isfile(args_path):
+        problems.append(f"REFUSED {kf.COMPILE_ARGS}: missing (the guest's compile, which names the console's CPU)")
+    else:
+        with open(args_path, encoding="utf-8", errors="replace") as f:
+            args = f.read().splitlines()
+        if console == "switch1":
+            problems += [f"REFUSED {kf.COMPILE_ARGS}: no {flag} (a Switch 1 kit compiles the guest for the "
+                         "Cortex-A57)" for flag in SWITCH1_CPU if flag not in args]
+            problems += [f"REFUSED {kf.COMPILE_ARGS}: {a} is not for the Switch 1's A57 (ARMv8.0: no a78c, ARMv8.1+, "
+                         "armv9, +lse or +rcpc)" for a in args if NOT_A57.search(a)]
+        elif not any(a.startswith(SWITCH2_CPU) for a in args):
+            problems.append(f"REFUSED {kf.COMPILE_ARGS}: no {SWITCH2_CPU} (an argument beginning with it: a Switch 2 kit "
+                            "compiles the guest for the Cortex-A78C, -mcpu=cortex-a78c+crypto)")
+    shaders_dir = os.path.join(kit_dir, *SHADERS.split("/"))
+    shaders = sorted(rel for rel, _ in _files(shaders_dir)) if os.path.isdir(shaders_dir) else []
+    if not shaders:
+        problems.append(f"REFUSED {SHADERS}: no {con.shader_set} (the builder stages the kit's shaders: "
+                        "bash tools/compile_shaders.sh, then make the kit again)")
+    problems += [f"REFUSED {SHADERS}{f}: not {con.title}'s shader set ({con.shader_set})"
+                 for f in shaders if con.shader_tag not in f]
+    if console == "switch1":
+        runtime = os.path.join(kit_dir, *kf.RUNTIME_O.split("/"))
+        if not os.path.isfile(runtime):
+            problems.append(f"REFUSED {kf.RUNTIME_O}: missing (a Switch 1 kit's runtime block is scanned for ARMv8.1+ "
+                            "instructions, which the A57 lacks)")
+        else:
+            try:
+                n, hits = a57_scan_block(runtime, objdump)
+            except RuntimeError as e:
+                problems.append(f"REFUSED {kf.RUNTIME_O}: the A57 scan could not run: {e}")
+            else:
+                if n:   # each hit by its function (its address is the merged copy's, not runtime.o's)
+                    problems.append(f"REFUSED {kf.RUNTIME_O}: {n} ARMv8.1+ instruction(s), which the Switch 1's A57 "
+                                    "lacks: " + _summary([f"{m} in <{fn}>" for _, fn, m, _ in hits]))
+        if romfs is UNREAD:
+            pass
+        elif romfs is None:
+            problems.append(f"REFUSED {ROMFS_IMAGE}: missing (a Switch 1 kit's launcher romfs holds deko3d's "
+                            f"{', '.join(DEKO3D_SHADERS)})")
+        else:
+            lacking = [p for p in DEKO3D_SHADERS if p not in romfs]
+            if lacking:
+                problems.append(f"REFUSED {ROMFS_IMAGE}: no {', '.join(lacking)} (the Switch 1 launcher draws through "
+                                "deko3d: dk_renderer loads them, and fails without; cmake/borealis.cmake makes them)")
+    else:
+        problems += [f"REFUSED {ROMFS_IMAGE} ({p}): a deko3d shader in a Switch 2 kit (its launcher draws through SDL3 "
+                     "and Vulkan: a Switch 1 build's romfs)" for p in (romfs if isinstance(romfs, list) else [])
+                     if p.endswith(".dksh")]
+    return problems
+
+
+def gate(kit_dir, nm, ar, paths=None, release=False, objdump=None):
     """The problems of the kit folder kit_dir, one line `REFUSED <file>: <why>` each; [] when it is clean. paths: the
-    machine paths no file may hold (default machine_paths()). release: refuse the unfinished licence list too."""
+    machine paths no file may hold (default machine_paths()). release: refuse the unfinished licence list too.
+    objdump: the A57 scan's (a Switch 1 kit's link/runtime.o; default devkitA64's)."""
     paths = machine_paths() if paths is None else paths
     forbidden = dict(FORBIDDEN)
     problems = []
+    romfs = None   # the romfs image's paths, when the kit has one that lists
     for rel, full in _files(kit_dir):
         try:
             hits = _hits(full, list(paths) + list(forbidden))
@@ -195,7 +329,9 @@ def gate(kit_dir, nm, ar, paths=None, release=False):
                     inside = romfs_paths(f.read())
             except (OSError, ValueError, UnicodeDecodeError, IndexError) as e:
                 problems.append(f"REFUSED {rel}: cannot list its files: {getattr(e, 'strerror', None) or e}")
+                romfs = UNREAD
                 continue
+            romfs = inside
             for p in inside:
                 if not_ours(p):
                     problems.append(f"REFUSED {rel} ({p}): {not_ours(p)} (R30: cmake/borealis.cmake's allow-list)")
@@ -224,6 +360,11 @@ def gate(kit_dir, nm, ar, paths=None, release=False):
             elif subs:
                 problems.append(f"REFUSED {rel}: defines {len(subs)} lifted function(s) (sub_XXXXXXXX): "
                                 f"{_summary(subs)}")
+    console, problem = _read_console(kit_dir)
+    if problem:
+        problems.append(problem)
+    else:
+        problems += _console_problems(kit_dir, console, romfs, objdump)
     return problems
 
 
@@ -247,9 +388,11 @@ def pass_line(kit_dir):
 def main(argv=None):
     dkp_bin = os.path.join(os.environ.get("DEVKITPRO", "/opt/devkitpro"), "devkitA64", "bin")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("kit", help="a kit zip (kit-switch2-<VERSION>.zip) or an unpacked kit folder")
+    ap.add_argument("kit", help="a kit zip (kit-<console>-<VERSION>.zip) or an unpacked kit folder")
     ap.add_argument("--nm", default=os.path.join(dkp_bin, "aarch64-none-elf-nm"))
     ap.add_argument("--ar", default=os.path.join(dkp_bin, "aarch64-none-elf-ar"))
+    ap.add_argument("--objdump", default=os.path.join(dkp_bin, "aarch64-none-elf-objdump"),
+                    help="the A57 scan's objdump (a Switch 1 kit's link/runtime.o)")
     ap.add_argument("--path", action="append", dest="paths", metavar="P",
                     help="a machine path no file may hold (repeatable; default: this repo's root and $HOME)")
     ap.add_argument("--release", action="store_true", help=f"refuse {LICENSES_TODO} (a release kit)")
@@ -261,12 +404,12 @@ def main(argv=None):
             print(f"kit_gate: {tool} not found (install devkitA64, set DEVKITPRO, or give --nm/--ar)", file=sys.stderr)
             return 1
     if os.path.isdir(a.kit):
-        problems, line = gate(a.kit, a.nm, a.ar, paths, a.release), pass_line(a.kit)
+        problems, line = gate(a.kit, a.nm, a.ar, paths, a.release, a.objdump), pass_line(a.kit)
     else:
         with tempfile.TemporaryDirectory(prefix="kit_gate-") as tmp:
             with zipfile.ZipFile(a.kit) as z:
                 z.extractall(tmp)
-            problems, line = gate(tmp, a.nm, a.ar, paths, a.release), pass_line(tmp)
+            problems, line = gate(tmp, a.nm, a.ar, paths, a.release, a.objdump), pass_line(tmp)
     if problems:
         print("\n".join(problems))
         return 1

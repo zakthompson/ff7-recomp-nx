@@ -2,13 +2,14 @@
 """Build the kit's runtime block: everything the game NRO links except the game, as one relocatable object, with the
 arguments, linker script and module name object the player's ld.lld link needs (spec section 6.2).
 
-usage: make_runtime_block.py <build_dir> <out_dir> [--undefs PATH]
+usage: make_runtime_block.py <build_dir> <out_dir> [--undefs PATH] [--console switch1|switch2]
 
-build_dir is the kit build (build/nx-kit, FF7_NO_GUEST). Its game NRO link (`ninja -t commands ff7-recomp-nx.elf`,
-read as tools/nx/make_kit.py reads it) is run through devkitA64's g++ with -### to get the real ld argv, with
-libounce's switch.specs applied. From it this writes <out_dir>/:
+build_dir is the console's kit build (build/nx-kit or build/nx1-kit, FF7_NO_GUEST). Its game NRO link (`ninja -t
+commands ff7-recomp-nx.elf`, read as tools/nx/make_kit.py reads it) is run through devkitA64's g++ with -### to get the
+real ld argv, with the system library's switch.specs applied (libounce's on Switch 2, libnx's on Switch 1:
+make_kit.KIT_CONSOLES' syslib). From it this writes <out_dir>/:
   runtime.o       `aarch64-none-elf-ld -r` of the crt objects, the engine, launcher and FFNx objects and archives,
-                  libounce, the portlibs, libstdc++, libgcc and newlib, in today's link order. The six wraps, the
+                  libounce or libnx, the portlibs, libstdc++, libgcc and newlib, in today's link order. The six wraps, the
                   --require-defined=s and --allow-multiple-definition apply here, once. The game objects' external
                   undefined symbols (--undefs, default tools/nx/guest_undefs.txt) and the linker script's ENTRY are
                   each a -u, so the archives give exactly the members today's link takes (the game objects sit before
@@ -20,8 +21,9 @@ libounce's switch.specs applied. From it this writes <out_dir>/:
                   make_kit.py leaves it in the build folder and never ships it
   module_name.o   the .nx-module-name section devkitPro ld's --nx-module-name writes (neither lld nor Arm's ld has
                   that option)
-  switch.ld       libounce's switch.ld, changed only where ld.lld refuses it or lays it out unlike GNU ld
-                  (SCRIPT_CHANGES; each change commented)
+  switch.ld       the system library's switch.ld (the link's -T, refused unless it is $DEVKITPRO/<syslib>/switch.ld),
+                  changed only where ld.lld refuses it or lays it out unlike GNU ld (SCRIPT_CHANGES; each change
+                  commented). libnx's and libounce's scripts are identical today, so the changes apply to both.
   final.args      the final link without the linker, one argument per line, tokens @KIT@ @OUT@ @GUEST_RSP@ only:
                   the final-only flags of today's link (-pie, --gc-sections, -z ..., --build-id, ...), no --wrap
                   (lld would wrap __wrap_exit's own call to the real exit), --spare-dynamic-tags=0 dropped (no lld
@@ -225,7 +227,9 @@ def module_name_object(name, out, as_tool):
 
 # ---- the linker script ----
 
-# (the text in libounce's switch.ld, what replaces it, why): only what ld.lld refuses or lays out unlike GNU ld
+# (the text in the system library's switch.ld, what replaces it, why): only what ld.lld refuses or lays out unlike GNU
+# ld. libnx's switch.ld (Switch 1) and libounce's (Switch 2) are byte-identical today; a change in either one is a
+# refusal (derive_linker_script), so a divergence is looked at, not carried over.
 SCRIPT_CHANGES = (
     (".relr.dyn : { *(.relr.*) }", ".relr.dyn : { *(.relr.dyn) }",
      ".relr.dyn takes .relr.dyn only, not .relr.*: ld.lld makes its own .relr.auth.dyn (SHT_AARCH64_AUTH_RELR, empty "
@@ -248,9 +252,10 @@ SCRIPT_CHANGES = (
 )
 
 
-def derive_linker_script(src, dst):
-    """dst: src (libounce's switch.ld) with SCRIPT_CHANGES applied, under a comment naming each. A change whose text
-    is not in src exactly once is refused: libounce's script changed, and the derivation must be looked at again."""
+def derive_linker_script(src, dst, syslib="libounce"):
+    """dst: src (syslib's switch.ld: libounce's or libnx's) with SCRIPT_CHANGES applied, under a comment naming each. A
+    change whose text is not in src exactly once is refused: the script changed, and the derivation must be looked at
+    again."""
     with open(src, encoding="utf-8") as f:
         text = f.read()
     notes = []
@@ -258,13 +263,28 @@ def derive_linker_script(src, dst):
         if "*/" in why:
             raise KitError("a SCRIPT_CHANGES reason would end the derived script's comment")
         if text.count(old) != 1:
-            raise KitError(f"{src}: expected {old!r} once (libounce's switch.ld changed: check SCRIPT_CHANGES)")
+            raise KitError(f"{src}: expected {old!r} once ({syslib}'s switch.ld changed: check SCRIPT_CHANGES)")
         text = text.replace(old, new)
         notes.append(f" * - {why}")
-    head = ["/* Derived from libounce's switch.ld by tools/nx/make_runtime_block.py for the player's ld.lld link.",
-            " * Changes:" if notes else " * Unchanged: ld.lld takes libounce's script as it is."] + notes + [" */", ""]
+    head = [f"/* Derived from {syslib}'s switch.ld by tools/nx/make_runtime_block.py for the player's ld.lld link.",
+            " * Changes:" if notes else f" * Unchanged: ld.lld takes {syslib}'s script as it is."] + notes + [" */", ""]
     with open(dst, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(head) + text)
+
+
+def expected_script(devkitpro, console=None):
+    """The link script the console's link must use: $DEVKITPRO/<syslib>/switch.ld (libnx's on switch1, libounce's on
+    switch2; make_kit.KIT_CONSOLES)."""
+    return os.path.join(devkitpro, make_kit.KIT_CONSOLES[console or make_kit.consoles.DEFAULT].syslib, "switch.ld")
+
+
+def check_script(script, devkitpro, console=None):
+    """KitError unless script is the console's (expected_script)."""
+    want = expected_script(devkitpro, console)
+    if os.path.normpath(script) != os.path.normpath(want):
+        syslib = os.path.basename(os.path.dirname(want))
+        raise KitError(f"the link's script is {script}, not {syslib}'s switch.ld ({want}): a "
+                       f"{console or make_kit.consoles.DEFAULT} kit links with its own system library's script")
 
 
 def script_entry(path):
@@ -324,10 +344,13 @@ def _tool(devkitpro, name):
     return p
 
 
-def make_block(build_dir, out_dir, undefs_path=UNDEFS_TXT, *, devkitpro=None):
-    """Write out_dir/{runtime.o, runtime.map, module_name.o, switch.ld, final.args, WRAPPED} from the kit build
-    build_dir (staged in <out_dir>.tmp.d, renamed over out_dir when complete). KitError on any refusal."""
+def make_block(build_dir, out_dir, undefs_path=UNDEFS_TXT, *, devkitpro=None, console=None):
+    """Write out_dir/{runtime.o, runtime.map, module_name.o, switch.ld, final.args, WRAPPED} from the console's kit build
+    build_dir (staged in <out_dir>.tmp.d, renamed over out_dir when complete). console: switch1 or switch2 (default).
+    KitError on any refusal."""
     devkitpro = devkitpro or os.environ.get("DEVKITPRO", "/opt/devkitpro")
+    console = console or make_kit.consoles.DEFAULT
+    syslib = make_kit.KIT_CONSOLES[console].syslib
     build_dir = os.path.abspath(build_dir)
     out_dir = os.path.abspath(out_dir)
     as_tool, nm = _tool(devkitpro, "as"), _tool(devkitpro, "nm")
@@ -343,8 +366,7 @@ def make_block(build_dir, out_dir, undefs_path=UNDEFS_TXT, *, devkitpro=None):
         raise KitError(f"the link wraps {wrapped}, not the six {list(WRAPPED)} (console exit-path safety: a new "
                        "--wrap is reviewed by hand)")
     script = script_path(ld_argv)
-    if os.path.normpath(script) != os.path.normpath(os.path.join(devkitpro, "libounce", "switch.ld")):
-        raise KitError(f"the link's script is {script}, not libounce's switch.ld")
+    check_script(script, devkitpro, console)
     undefs = [script_entry(script)] + read_undefs(undefs_path)
     fa = final_args(ld_argv)
 
@@ -366,7 +388,7 @@ def make_block(build_dir, out_dir, undefs_path=UNDEFS_TXT, *, devkitpro=None):
             log("ld -r: " + w)
         check_block_symbols(nm, j("runtime.o"))
         module_name_object(MODULE_NAME, j("module_name.o"), as_tool)
-        derive_linker_script(script, j("switch.ld"))
+        derive_linker_script(script, j("switch.ld"), syslib)
         make_kit._write(j("final.args"), "\n".join(fa) + "\n")
         make_kit._write(j("WRAPPED"), "\n".join(wrapped) + "\n")
         if os.path.isdir(out_dir):
@@ -377,19 +399,23 @@ def make_block(build_dir, out_dir, undefs_path=UNDEFS_TXT, *, devkitpro=None):
         raise
     rep = BlockReport(out_dir, {n: os.path.getsize(os.path.join(out_dir, n)) for n in OUT_FILES}, undefs, wrapped,
                       fa, seconds)
-    log(f"runtime.o {rep.sizes['runtime.o']} bytes ({seconds:.0f} s), final.args {len(fa)} arguments: {out_dir}")
+    log(f"{console} ({syslib}'s switch.specs and switch.ld): runtime.o {rep.sizes['runtime.o']} bytes ({seconds:.0f} s), "
+        f"final.args {len(fa)} arguments: {out_dir}")
     return rep
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("build_dir", help="the kit build (build/nx-kit: configured with -DFF7NX_KIT=ON, built)")
+    ap.add_argument("build_dir", help="the kit build (build/nx-kit or build/nx1-kit: configured with -DFF7NX_KIT=ON, "
+                                      "built)")
     ap.add_argument("out_dir", help="where the block's files go (replaced)")
     ap.add_argument("--undefs", default=UNDEFS_TXT, help="the game objects' external undefined symbols "
                                                          "(default: tools/nx/guest_undefs.txt)")
+    ap.add_argument("--console", choices=make_kit.consoles.KEYS, default=make_kit.consoles.DEFAULT,
+                    help="the console build_dir was built for (its system library's specs and script)")
     a = ap.parse_args(argv)
     try:
-        make_block(a.build_dir, a.out_dir, a.undefs)
+        make_block(a.build_dir, a.out_dir, a.undefs, console=a.console)
     except make_kit.PACK_ERRORS as e:
         print(f"make_runtime_block: {make_kit._why(e)}", file=sys.stderr)
         return 1
