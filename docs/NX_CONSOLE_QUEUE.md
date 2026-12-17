@@ -32,8 +32,17 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 ### Q-DBG-2: FF7_TRAIL, the crash flight recorder
 
-Status: **queued** (2026-12-16). Zak, 2026-12-16: "We have had enough unexplained crashes now to motivate me to really
-drill down to the cause." Not a release: it goes out with the next one (`docs/release/unreleased.md`).
+Status: **steps 0-2 passed, step 3 running** (2026-12-17 00:08 UTC, logs `logs/q-dbg-2-r1/`). Zak, 2026-12-16: "We
+have had enough unexplained crashes now to motivate me to really drill down to the cause."
+- **Run 1 (steps 0-2):** the launcher wrote `FF7_DEBUG=1`; both game runs logged `debug mode on (FF7_DEBUG=1): watchdog
+  on, trail on`; quit to hbmenu was `exit(0)`, `2 watcher thread(s) stopped after 7 ms`, all 35 threads ended, no
+  trail.txt left on the card. Zak: "a slight hitch at the beginning of battles that I think is new, but otherwise no
+  slowdowns". nx.log's battle frame windows: the first battle after the update opened with a 1092.6 ms frame and 17 + 7
+  frames over 25 ms in the next two windows; the run's second battle, run 2's battle (the same as 0.1.0-rc2: 291 ms
+  opening, then max 30 ms) and run 3's (one 233 ms frame) did not. The first Play logged `launcher: kit updated: caches
+  cleared (77 MB)` (Clear it after updates): run 1's battles unpacked their mod files again. The shader cache was kept
+  (same key, 53 entries, 7814 -> 8029 KiB). So the hitch is the one-time cache refill, not the trail; if it shows in
+  later sessions, the next check is a run with `FF7_TRAIL=0` beside `FF7_DEBUG=1`. Not a release: it goes out with the next one (`docs/release/unreleased.md`).
 - **Build:** kit `0.1.0-24-g503db0f` (FF7_TRAIL and Debug mode), built and pushed by the builder (`--out
   build/q-m4b-4-r5`, then `--push-only`) at 23:40 UTC 2026-12-16; the card's NRO 156524949 bytes, as built. env.txt
   then held `FF7_BATTLE30=0`, `FF7NX_PAD_LAYOUT=nintendo`; nx.log 1492338 bytes.
