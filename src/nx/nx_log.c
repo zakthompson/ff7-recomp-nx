@@ -56,11 +56,30 @@ void nx_logf(const char *fmt, ...)
  * reference, so the NROs without FFNx link it as NULL. */
 extern FILE *app_log __attribute__((weak));
 
+/* ff7.log's two streams (one file: stderr is dup2'd onto stdout's fd), written and fsynced. stderr first: nearly all of
+ * ff7.log comes through it, so a second's stdout lines follow that second's stderr lines. */
+static void sync_stdio(void)
+{
+    fflush(stderr);
+    fflush(stdout);
+    fsync(fileno(stdout));
+}
+
 void nx_log_sync_game(void)
 {
-    sync_file(stdout);
-    sync_file(stderr);
+    sync_stdio();
     if (&app_log && app_log) sync_file(app_log);
+}
+
+void nx_log_flush_stdio_nowait(void)
+{
+    FILE *const streams[2] = { stderr, stdout };
+    for (int i = 0; i < 2; i++) {
+        if (ftrylockfile(streams[i]) != 0) continue;   /* another thread is inside it: not waited for */
+        fflush(streams[i]);   /* the lock is recursive: fflush takes it again */
+        funlockfile(streams[i]);
+    }
+    fsync(fileno(stdout));
 }
 
 /* The game NRO's exit decision (src/nx/nx_exit.c, M2-R32): how the process ends, logged while the log is still open.
@@ -89,8 +108,7 @@ void nx_log_close(void)
         }
     }
     if (locked) mutexUnlock(&g_lock);
-    fflush(stdout);
-    fflush(stderr);
+    sync_stdio();   /* ff7.log's buffered lines; newlib's exit flushes stdio again after the atexit handlers */
     if (atomic_exchange(&g_marker, 0)) unlink(NX_LOG_DIR "/running");
 }
 
@@ -119,7 +137,8 @@ int nx_log_init(void)
     mkdir(NX_DIR "/mods", 0777);   /* hext_status.txt goes here (ff7_hext.cpp); the stage step makes it too */
     mkdir(NX_LOG_DIR, 0777);
     int stale = 0;
-    if (FILE *old = fopen(NX_LOG_DIR "/running", "r")) {   /* the marker holds the previous boot's time */
+    FILE *old = fopen(NX_LOG_DIR "/running", "r");
+    if (old) {   /* the marker holds the previous boot's time */
         char text[64] = {0};
         if (fread(text, 1, sizeof text - 1, old) == 0) text[0] = 0;
         fclose(old);
@@ -143,6 +162,15 @@ int nx_log_init(void)
     return stale;
 }
 
+/* ff7.log's stdio buffers. Fully buffered, so a print on the game thread is a memory copy: unbuffered, each of
+ * boosters.cpp's 10 s report lines was a write to the SD card from the game thread, and on Switch 1 one frame took
+ * 70-90 ms every 10 s (docs/NX_NOTES.md "The 10 s hitch"). The main thread's pump writes them once a second
+ * (nx_log_sync_game), the exit at nx_log_close; a hard crash can lose up to the last second. 64 KB each: far more
+ * than a second's usual output, so the printing thread writes only if a burst fills one. Two buffers on one fd:
+ * within a second, stderr's lines come before stdout's (sync_stdio). */
+static char g_stdout_buf[64 * 1024];
+static char g_stderr_buf[64 * 1024];
+
 void nx_log_redirect_stdio(void)
 {
     /* the previous ff7.log is kept as ff7.prev.log */
@@ -152,11 +180,12 @@ void nx_log_redirect_stdio(void)
         nx_logf("nx: could not open ff7.log (errno %d): stdout/stderr stay where they were", errno);
         return;
     }
-    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stdout, g_stdout_buf, _IOFBF, sizeof g_stdout_buf);
     /* the marker says so: after an unclean end, the next start knows ff7.log is the crashed run's own and keeps it
      * (nx_startup.c, ff7.crash.log) before the game's next start rotates it away */
     if (atomic_load(&g_marker)) {
-        if (FILE *m = fopen(NX_LOG_DIR "/running", "a")) {
+        FILE *m = fopen(NX_LOG_DIR "/running", "a");
+        if (m) {
             fputs("ff7.log\n", m);
             sync_file(m);
             fclose(m);
@@ -165,10 +194,11 @@ void nx_log_redirect_stdio(void)
     /* one open file for both streams (as ff7_android_main.cpp): a second handle would clash on the offset */
     const int rc = dup2(fileno(stdout), STDERR_FILENO);
     const int err = errno;
-    setvbuf(stderr, NULL, _IONBF, 0);
+    setvbuf(stderr, g_stderr_buf, _IOFBF, sizeof g_stderr_buf);
     g_redirected = rc >= 0;
     if (rc >= 0)
-        nx_logf("nx: stdout -> ff7.log; stderr dup2 ok (fd %d)", rc);
+        nx_logf("nx: stdout -> ff7.log; stderr dup2 ok (fd %d); both buffered (%u KB each), written by the main "
+                "thread's 1 s sync", rc, (unsigned)(sizeof g_stderr_buf >> 10));
     else
         nx_logf("nx: stdout -> ff7.log; stderr dup2 FAILED (rc %d, errno %d): stderr is lost", rc, err);
 }

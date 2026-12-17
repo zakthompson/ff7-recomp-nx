@@ -97,9 +97,14 @@ void __libnx_initheap(void)
 }
 
 
-/* Faults never reach this on Switch 2; it exists to log if one ever does (pc, lr, far, esr), and does nothing else. */
+/* Faults never reach this on Switch 2; on Switch 1 they do (Q-S1-2). It logs the fault (pc, lr, far, esr), then writes
+ * ff7.log's buffered lines (nx_log.c buffers stdio; the main thread's sync runs once a second). That flush skips a
+ * stream another thread is inside (no wait on a thread that may never let go). If the fault came from inside stdio on
+ * this thread (its lock is recursive, so the try succeeds), the flush may fault again; the nx.log line is written by
+ * then, and the process was ending anyway. */
 void __libnx_exception_handler(ThreadExceptionDump *ctx)
 {
     nx_logf("nx: EXCEPTION desc 0x%x pc 0x%" PRIx64 " lr 0x%" PRIx64 " far 0x%" PRIx64 " esr 0x%x", ctx->error_desc,
             (uint64_t)ctx->pc.x, (uint64_t)ctx->lr.x, (uint64_t)ctx->far.x, ctx->esr);
+    nx_log_flush_stdio_nowait();
 }

@@ -92,6 +92,7 @@ static void show_fatal(const char *msg)
 _Noreturn void nx_fatal(const char *msg)
 {
     nx_logf("nx: FATAL: %s", msg);
+    nx_log_sync_game();   /* ff7.log's buffered lines: the pump's 1 s sync does not run while the dialog is up */
     /* a parked thread's exit-hung watchdog (nx_exit.c) must not end the process under the dialog */
     if (nx_exit_hold_watchdog && nx_on_main_thread()) nx_exit_hold_watchdog(1);
     show_fatal(msg);

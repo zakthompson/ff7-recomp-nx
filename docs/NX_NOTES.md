@@ -228,12 +228,12 @@ The p50 and p99 columns are medians of the 5 s windows' values. Two more columns
   2. **Loads and transitions:** field and battle loads of 0.6–1.2 s, the swirl, menus opening.
   3. **Movie edges:** windows that hold the end of a 15 fps movie. The frame report counts them as field.
 
-**The 10 s hitch.** Verdict: **likely**, not confirmed.
+**The 10 s hitch.** Verdict: **confirmed** (2026-12-17, the `catchup=off` run below); fixed, the console check queued.
 - **It has a 10 s period** and lands in every other 5 s window, the same way in all three runs. Its phase holds
   across loads, battles and music changes, so it follows a clock that runs from the game's start.
-- **The suspect is the game thread's stderr writes.** `src/ffnx_port/boosters.cpp`'s two 10 s report lines (`frame
+- **The cause is the game thread's stderr writes.** `src/ffnx_port/boosters.cpp`'s two 10 s report lines (`frame
   work (no waits)` and `keeping speed: N of 600 frames not drawn`) are printed on the game thread with
-  `fprintf(stderr)`. stderr is unbuffered (`src/nx/nx_log.c`, `setvbuf(stderr, NULL, _IONBF, 0)`) and dup2'd onto
+  `fprintf(stderr)`. stderr was unbuffered (`src/nx/nx_log.c`, `setvbuf(stderr, NULL, _IONBF, 0)`) and dup2'd onto
   `ff7.log` on the SD card, so each line is a write to the SD card from the game thread. No other code runs on a 10 s
   clock from the game's start.
 - **It keeps itself going.** The lines print only when frames were skipped, and the stall itself makes the catch-up
@@ -252,15 +252,40 @@ The p50 and p99 columns are medians of the 5 s windows' values. Two more columns
   - autosave (FF7 has none);
   - texture or mod streaming (none: unmodded);
   - GL present (no periodic work known).
-- **Why "likely" and not "confirmed".** Nothing timestamps the stalled frame against the write. Also, FFNx's own
-  game-thread log writes to `FFNx.log` (about 20 per window while walking) don't stall, so why these two writes would
-  cost 60–80 ms is unexplained. The stall also grows from 40 to 80–90 ms over the first minutes, which is also
-  unexplained.
-- **A test that needs no build:** `catchup=off` in `sdmc:/ff7-recomp-nx/boosters.txt`. Then no frames are skipped
-  at 1x, so the lines never print. If the hitch goes away, the cause is confirmed.
-- **Proposed fix (not applied):** make stdout and stderr fully buffered in `nx_log_redirect_stdio`. The main thread's
-  pump already flushes and fsyncs them every second (`nx_log_sync_game`), so a game-thread print becomes a memory copy.
-  The cost: a hard crash can lose up to 1 s of `ff7.log`.
+- **Confirmed by `catchup=off`** (`sdmc:/ff7-recomp-nx/boosters.txt`; logs `logs/hitch-off/` against launch B's
+  `logs/q-s1-4b/`, both docked). With catch-up off, no frame is skipped, so neither line prints.
+  - **Catch-up off:** 18 steady windows (mode 0/1, n ≥ 295), worst frame 17.1–29.1 ms; none reached 30 ms.
+  - **Catch-up on (launch B):** 20 steady windows, 11 with a 43.8–80.4 ms frame (8 of them 71–80 ms).
+  - **The print, not the skip.** Catch-up off also stops the skips and the limiter's banking, so the run alone does
+    not separate them. The code does: a skipped frame (`Renderer::show`, `tools/ffnx_edit_android.py`) only discards
+    bgfx's state and returns, with no `bgfx::frame`, present or GL sync, and banking only shortens waits. The skips
+    come right after the stall, and nothing else follows them 10 s later. The only work on the 10 s boundary is
+    `catch_up_skip`'s and `frame_work_sample`'s `fprintf(stderr)`.
+  - **Still unexplained:** why one unbuffered line costs 40–90 ms when FFNx's per-line `fflush(app_log)` to
+    `FFNx.log` on the same thread does not stall, and why the stall grows over the first minutes.
+- **The fix (applied, 2026-12-17).** `nx_log_redirect_stdio` makes stdout and stderr fully buffered (`_IOFBF`, a
+  64 KB static buffer each). A print on the game thread is now a memory copy; the SD card is written only by the main
+  thread.
+  - **Who writes:** the pump's 1 s `nx_log_sync_game` (stderr's buffer, then stdout's, then one fsync);
+    `nx_log_close` (the last atexit handler, and every svcExitProcess path); `nx_fatal` before its dialog; the
+    teardown, the exit hand-off and `abort` (they already called `nx_log_sync_game`).
+  - **The exception handler** (`src/nx/nx_initheap.c`, reached on Switch 1) writes them with
+    `nx_log_flush_stdio_nowait` after its nx.log line. It skips a stream another thread is inside, so it never waits.
+  - **Line order:** the two streams share one fd but not one buffer. Within one second, stderr's lines come before
+    stdout's. Nearly all of `ff7.log` is stderr, so in practice the order holds.
+  - **What can be lost:** up to the last second of `ff7.log` on a hard crash that the exception handler doesn't
+    reach, or on a direct `_exit` on the main thread (no atexit, and nothing runs after it by rule).
+  - **The residual wait:** the main thread holds a stream's lock while it writes the buffer. A game-thread print in
+    that moment waits for the write. That write happens only in the second after a print, so with boosters' lines
+    10 s apart, it is rare. `FFNx.log` has had the same exposure all along.
+  - **Not changed:** the launcher's `launcher.log` (`src/launcher/nx_launcher_brls.cpp`, no game thread), and the
+    explicit `fflush(stderr)` calls (save states, quick menu quit, teardown). Those still write from their thread.
+  - **Tests:** `tests/nx/test_nx_log_stdio.c` (nx_log.c built on the host, `tools/test_nx_pure.sh`) and
+    `tests/nx/test_nx_log_flush_guard.py`.
+- **The next card checks** (catch-up on, the default): no frame of 60 ms or more in steady windows, and the
+  `keeping speed` lines still present in `ff7.log`. If the fix works, the stall no longer makes the skips that print
+  them, so they may become rare. Then ff7.log's other stderr lines (`[boosters] defaults`, `[quickmenu]`, the
+  teardown) show that buffered output still arrives, in order, up to the exit.
 - **Expected effect:** the 10 s frame and its catch-up skips go away, so the lines stop too. Field over 25 ms falls to
   about 0.1–0.45%, and battle to about 0.25–0.6%. With movie edges left out, that passes the bar in every field and
   battle segment measured. The exception is launch A's 462 handheld field frames: both of their windows held a load.

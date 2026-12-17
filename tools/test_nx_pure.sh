@@ -18,3 +18,8 @@ CC="${CC:-clang}"
 # nx_files.c's Switch 1 variant: the game requires the OpenGL ES shader set (shaders/FFNx.flat.gles.vert), not Vulkan's
 "$CC" -O1 -g -Wall -Werror -DNX_FILES_GLES=1 -I"$ROOT/src/nx" "$ROOT/src/nx/nx_files.c" "$ROOT/tests/nx/test_nx_files_gles.c" -o "$O/test_nx_files_gles"
 "$O/test_nx_files_gles"
+# nx_log.c (tests/nx/nx_log_host/switch.h for libnx): ff7.log's stdio is buffered (no SD write from the printing thread),
+# written by nx_log_sync_game (stderr, then stdout), nx_log_close, and the exception handler's no-wait flush
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/tests/nx/nx_log_host" -I"$ROOT/src/nx" "$ROOT/src/nx/nx_log.c" "$ROOT/src/nx/nx_pure.c" "$ROOT/tests/nx/test_nx_log_stdio.c" -o "$O/test_nx_log_stdio"
+rm -rf "$O/nx_log_stdio_run"; mkdir -p "$O/nx_log_stdio_run"
+"$O/test_nx_log_stdio" "$O/nx_log_stdio_run"

@@ -19,8 +19,9 @@ extern "C" {
  * Registers nx_log_close as an atexit handler. */
 int nx_log_init(void);
 
-/* Rotates ff7.log to ff7.prev.log and sends stdout and stderr (one file, dup2) to ff7.log. Called after the launch
- * check, so a refusal in applet mode can still print to the console. Logs whether it worked. */
+/* Rotates ff7.log to ff7.prev.log and sends stdout and stderr (one file, dup2) to ff7.log, both fully buffered (64 KB
+ * each): nothing printed reaches the file until nx_log_sync_game, nx_log_close or a full buffer. Called after the
+ * launch check, so a refusal in applet mode can still print to the console. Logs whether it worked. */
 void nx_log_redirect_stdio(void);
 int nx_log_stdio_redirected(void);
 
@@ -37,8 +38,13 @@ void nx_log_close(void);
 /* One line to nx.log (a newline is added if missing), flushed and fsynced; before init or after shutdown a no-op. */
 void nx_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
-/* fflush + fsync of ff7.log (the game's own output) and FFNx.log (when FFNx is linked); nx_main's pump calls it every second. */
+/* fflush + fsync of ff7.log (the game's own output: stderr's buffer, then stdout's) and FFNx.log (when FFNx is linked);
+ * nx_main's pump calls it every second; the teardown, the exit hand-off, abort and nx_fatal call it too. */
 void nx_log_sync_game(void);
+
+/* The exception handler's flush of ff7.log: each of stderr and stdout is written only if no other thread is inside it
+ * (ftrylockfile), so a dying thread never waits on another; then fsync. */
+void nx_log_flush_stdio_nowait(void);
 
 #ifdef __cplusplus
 }
