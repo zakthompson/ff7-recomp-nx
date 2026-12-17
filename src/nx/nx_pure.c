@@ -4,12 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Switch 1 (S1a Task 7, from the Q-S1-3/Q-S1-4 game runs; docs/NX_NOTES.md "Switch 1 (S1a)"): the highest host heap
- * in use was 449 MB (newlib mallinfo, docked at scale 2), so host = 449 + 50% = 674 MB; the guest window peaked at
- * 48 MB committed, so keep = max(4 x 48, 256) = 256 MB; min host = the measured peak, 450 MB (2 MB granules). */
+/* Switch 1 (S1a Task 7 ruling; docs/NX_NOTES.md "Switch 1 (S1a)"): host 2048 MB, the size every Switch 1 game run
+ * used, kept for heavy mods (Mesa's GPU memory comes from this heap); keep = max(4 x the 48 MB guest peak, 256 MB);
+ * min host 674 MB = the measured 449 MB host peak + 50%. On the 2977 MB handed heap the guest gets 929 MB. */
 nx_heap_limits nx_heap_limits_for(int switch2)
 {
-    const nx_heap_limits sw2 = {3072, 2304, 1024}, sw1 = {674, 256, 450};
+    const nx_heap_limits sw2 = {3072, 2304, 1024}, sw1 = {2048, 256, 674};
     return switch2 ? sw2 : sw1;
 }
 

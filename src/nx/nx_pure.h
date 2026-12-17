@@ -10,8 +10,8 @@ extern "C" {
 
 #define NX_MB ((uint64_t)1 << 20)
 /* The loader's heap limits per console. Switch 2 keeps the whole 2 GB guest window's share (plus the 48 MB system
- * resource and kernel); Switch 1 has about 3.2 GB in title takeover, so it keeps a guest budget instead (PROVISIONAL
- * until Q-S1-1/Q-S1-3 are measured: a 512 MB guest budget plus the system resource and slack). */
+ * resource and kernel); Switch 1 has about 3.2 GB in title takeover, so it keeps a guest budget instead (final, S1a
+ * Task 7, measured in Q-S1-3/Q-S1-4: host 2048 MB, keep 256 MB for a 48 MB guest peak, min host 674 MB). */
 typedef struct {
     uint32_t default_host_mb;   /* the host's share of the loader's heap by default */
     uint32_t keep_mb;           /* what stays for the guest memory + system resource + kernel */

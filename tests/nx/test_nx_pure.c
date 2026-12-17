@@ -48,15 +48,16 @@ static int test_heap_limits(void)
 {
     const nx_heap_limits sw2 = nx_heap_limits_for(1), sw1 = nx_heap_limits_for(0);
     CHECK(sw2.default_host_mb == 3072 && sw2.keep_mb == 2304 && sw2.min_host_mb == 1024);
-    /* Switch 1's final limits (S1a Task 7): host 449 MB measured + 50%, keep max(4 x 48 MB guest, 256), min = 450 */
-    CHECK(sw1.default_host_mb == 674 && sw1.keep_mb == 256 && sw1.min_host_mb == 450);
+    /* Switch 1's final limits (S1a Task 7, controller ruling): host 2048 MB (every Switch 1 game run; heavy mods),
+     * keep max(4 x 48 MB guest, 256), min host 674 (the measured 449 MB peak + 50%) */
+    CHECK(sw1.default_host_mb == 2048 && sw1.keep_mb == 256 && sw1.min_host_mb == 674);
     nx_heap_plan p = nx_heap_split(8991 * MB, 3072 * MB, 2 * MB, &sw2);
     CHECK(p.host_bytes == 3072 * MB && p.give_back_bytes == 5919 * MB);
-    p = nx_heap_split(2977 * MB, 674 * MB, 2 * MB, &sw1);           /* Q-S1-4's handed heap: 2977-674 >= 256 */
-    CHECK(p.host_bytes == 674 * MB && p.give_back_bytes == 2303 * MB);
-    p = nx_heap_split(900 * MB, 674 * MB, 2 * MB, &sw1);            /* shrinks the host to 900-256 */
-    CHECK(p.host_bytes == 644 * MB);
-    p = nx_heap_split(700 * MB, 674 * MB, 2 * MB, &sw1);            /* 700-256 < 450: refuse */
+    p = nx_heap_split(2977 * MB, 2048 * MB, 2 * MB, &sw1);          /* Q-S1-4's handed heap: 2976-2048 >= 256 */
+    CHECK(p.host_bytes == 2048 * MB && p.give_back_bytes == 929 * MB);
+    p = nx_heap_split(2200 * MB, 2048 * MB, 2 * MB, &sw1);          /* shrinks the host to 2200-256 */
+    CHECK(p.host_bytes == 1944 * MB && p.give_back_bytes == 256 * MB);
+    p = nx_heap_split(900 * MB, 2048 * MB, 2 * MB, &sw1);           /* 900-256 = 644 < 674: refuse */
     CHECK(p.host_bytes == 0);
     /* nx_launch_problem takes no limits (console independent): the hold-R message for applet mode, tested once; a
      * title with no system resource memory (every Switch 1 title, Q-S1-1) is fine: the heap backs the guest window */

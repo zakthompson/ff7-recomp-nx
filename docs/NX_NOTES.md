@@ -165,13 +165,15 @@ over 2977 MB, and the kernel heap was 2256 MB after the shrink.
   Commits are never given back before exit, so this is also the peak.
 - **The process.** 3189 MB in all. At exit it held 2305 MB: the NRO image below the heap (about 206 MB), the 2048 MB
   host heap and the 48 MB guest. About 880 MB was never used.
-- **The final Switch 1 limits** (`nx_heap_limits_for(0)`, `src/nx/nx_pure.c`; Task 7's rule):
-  - host = 449 MB + 50% = **674 MB**;
-  - guest keep = max(4 × 48 MB, 256 MB) = **256 MB**;
-  - min host = the measured peak, **450 MB** (2 MB granules).
+- **The final Switch 1 limits** (`nx_heap_limits_for(0)`, `src/nx/nx_pure.c`; the S1a checkpoint's ruling):
+  - **host 2048 MB:** the size every Switch 1 game run used. Heavy mods are part of parity: Echo-S and texture packs
+    are over 1 GB, and Mesa's GPU memory comes from this heap.
+  - **guest keep 256 MB** = max(4 × the 48 MB guest peak, 256 MB);
+  - **min host 674 MB** = the measured 449 MB peak + 50%. Below it a launch is refused.
 
-  On the 2977 MB donor the split is host 674 MB and 2303 MB given back. Heavy texture mods are not measured yet:
-  that is Q-S1-6.
+  On the 2977 MB handed heap, the split is host 2048 MB and 929 MB given back. That gives the guest about 19 times its
+  48 MB peak. Heavy mods are not measured yet: that is Q-S1-6. If they need more than 2048 MB, the host can grow
+  toward the handed heap minus the keep (about 2720 MB).
 
 ### The GL stack
 
