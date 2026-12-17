@@ -251,13 +251,37 @@ static std::string lower(std::string s) {
     return s;
 }
 
+// #118 (S1b Task 4): Play at once only for a cold start from hbmenu with B not held, and only with the setting on
+TEST(quick_launch_rules) {
+    LauncherSettings on("/nonexistent/launcher.json");
+    on.set_bool("quick_launch", true);
+    CHECK(Play::quick_launch_now(on, true, false));
+    CHECK(!Play::quick_launch_now(on, true, true));
+    CHECK(!Play::quick_launch_now(on, false, false));
+    CHECK(!Play::quick_launch_now(on, false, true));
+    LauncherSettings off("/nonexistent/launcher.json");
+    CHECK(!Play::quick_launch_now(off, true, false));
+}
+
+TEST(quick_launch_row) {
+    const SettingsRow *r = settings_row("quick_launch");
+    CHECK(r != nullptr);
+    CHECK_EQ(r->kind, 't');
+    CHECK_EQ(std::string(r->section), "Start");
+    CHECK_EQ(std::string(r->title), "Quick Launch");
+    CHECK_EQ(std::string(r->detail),
+             "Opening ff7-recomp-nx from the homebrew menu starts the game straight away. Quit to launcher brings you "
+             "back here without starting it again. Hold B while it opens to stay in the launcher.");
+    CHECK_EQ(r - &settings_rows()[0], settings_row("quickboot") - &settings_rows()[0] + 1);
+}
+
 TEST(settings_rows_cover_design) {
     std::vector<std::string> want = {
         "menu_sounds", "game_language", "fps", "speed10", "speed_steps", "no_encounters", "battle_plus", "save_anywhere",
         "gil", "exp", "ap", "frameskip", "autofire", "always_run", "rumble", "aspect", "show_fps", "resolution",
         "crt_filter", "crt_style", "crt_curvature", "crt_vignette", "pad_layout", "button_map", "analog_controls",
         "quickboot", "modcache_limit_mb", "cache_refresh", "modcache_clear_on_close", "subscriptions", "modcache_size",
-        "modcache_clear", "catch_up", "sharpen"};
+        "modcache_clear", "catch_up", "sharpen", "quick_launch"};
     for (const auto *t : {&FfnxOptions::sound(), &FfnxOptions::game()})
         for (const FfnxOptions::Row &o : *t) want.push_back(std::string(FfnxOptions::PREFIX) + o.key);
     std::vector<std::string> keys;

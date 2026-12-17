@@ -138,6 +138,9 @@ void on_exit();
 // Play (Home's Play and Continue): the missing-file refusal, the host's gate, the download confirm, the engine files
 // (Play::write_engine_files) on the pool, then the host's commit. quickboot_override "" = the Start setting.
 void play(const std::string &quickboot_override);
+// #118 Quick Launch, from the host once the first frame has been up (about 1 s): Play::quick_launch_now decides, one log
+// line says what happened, and Play goes through play("") (the missing-file check, the gate and the fail-safe apply).
+void quick_launch(bool cold_start, bool b_held);
 // Home's Play row shows its one mark, busy().play_row(host::play_gate_waiting()) (U5 and review Minor 3: "One moment…"
 // while a Play waits for the menu sounds' load or the host's focus-settle gate); nothing when Home is not shown
 // (home_tab.cpp; Home shows it when it is made). The host calls it too, when its gate starts or stops waiting.

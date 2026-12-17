@@ -98,6 +98,10 @@ int aspect(const LauncherSettings &s) {   // M4b-R10; play(): aspect == 3 ? 2 : 
 // CacheRefresh::clear_on_start_if_set), with no flag; install.writeCompanion("off") (companion.txt): Android's second
 // screen, which the Switch has none of (design §3). The Steam, cloud-save, FrameGen, slang-preset and renderer steps are
 // left out by design §3 and M6 (no row for them; FFNx.toml keeps Steam achievements off, M4b-R9).
+bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool b_held) {
+    return s.get_bool("quick_launch") && cold_start && !b_held;
+}
+
 bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
                         const std::string &kit_version, std::string *err, Console c) {
     step("load");

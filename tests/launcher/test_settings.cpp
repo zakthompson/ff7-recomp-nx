@@ -23,7 +23,7 @@ extern "C" int ff7l_test_rename(const char *a, const char *b) {
 }
 
 TEST(settings_defaults_match_android) {
-    CHECK_EQ(kSettingDefaultsCount, (size_t)32);
+    CHECK_EQ(kSettingDefaultsCount, (size_t)33);
     LauncherSettings s("/nonexistent/launcher.json");
     for (size_t i = 0; i < kSettingDefaultsCount; i++) {
         const SettingDefault &d = kSettingDefaults[i];
@@ -42,6 +42,7 @@ TEST(settings_defaults_match_android) {
     CHECK(s.get_bool("frameskip"));
     CHECK(s.get_bool("catch_up"));        // upstream 2.0.26 (#124): LauncherActivity.java:1890 (c8202c6)
     CHECK_EQ(s.get_int("sharpen"), 0);    // upstream 2.0.37 (#132): LauncherActivity.java:2038 (c8202c6)
+    CHECK(!s.get_bool("quick_launch"));   // upstream 6218a39 (#118)
     CHECK_EQ(s.get_string("pad_layout"), std::string("nintendo"));
     CHECK_EQ(s.get_string("catalog_view"), std::string("all"));
     CHECK(!s.has("crt_curvature") && !s.has("crt_vignette"));

@@ -936,6 +936,15 @@ nx_next run_borealis(const LauncherAB& ab)
             if (first) {   // the idle heap, 3 s after the first frame (borealis' and the UI's cost)
                 first = false;
                 brls::delay(3000, []() { nx_heap_log_usage(); });
+                // #118 Quick Launch: about 1 s after the first frame, B read from this launcher's own pad (plain memory,
+                // no IPC session); the UI decides, logs and plays. Runs from the main loop: nothing near the exit path.
+                brls::delay(1000, []() {
+                    PadState pad;
+                    padInitializeDefault(&pad);
+                    padUpdate(&pad);
+                    const bool b_held = (padGetButtons(&pad) & HidNpadButton_B) != 0;
+                    ff7l::ui::quick_launch(nx_launcher_cold_start() != 0, b_held);
+                });
             }
         }
     } catch (const std::exception& e) {

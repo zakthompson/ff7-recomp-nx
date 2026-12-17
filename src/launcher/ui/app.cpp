@@ -372,6 +372,19 @@ void on_exit() {
     log("launcher: exit: shutdown requested, the download queue stopped (M4b-R5)");
 }
 
+void quick_launch(bool cold_start, bool b_held) {
+    const LauncherSettings &s = core().settings;
+    if (!s.get_bool("quick_launch")) return;
+    if (Play::quick_launch_now(s, cold_start, b_held)) {
+        log("nx: launcher: Quick Launch: Play (a start from the homebrew menu)");
+        play("");
+    } else if (!cold_start) {
+        log("nx: launcher: Quick Launch: not this start (back from the game)");
+    } else {
+        log("nx: launcher: Quick Launch: skipped: B held");
+    }
+}
+
 void play(const std::string &quickboot_override) {
     if (busy().play_writing || busy().play_waits || g_exited) return;
     // the engine files' cache refresh deletes in the folders a mod cache clear is emptying (and a trim rewrites a mod

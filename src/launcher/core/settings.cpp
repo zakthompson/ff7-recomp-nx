@@ -35,6 +35,7 @@ const SettingDefault kSettingDefaults[] = {
     {"autofire", 'b', 0, "", "LauncherActivity.java:2236"},
     {"rumble", 'i', 0, "", "LauncherActivity.java:2274"},
     {"quickboot", 's', 0, "", "LauncherActivity.java:2296"},
+    {"quick_launch", 'b', 0, "", "LauncherActivity.java (upstream 6218a39, #118)"},
     {"modcache_limit_mb", 'i', 0, "", "LauncherActivity.java:2369"},
     {"cache_refresh", 'b', 1, "", "LauncherActivity.java:2394"},
     {"cache_app_version", 's', 0, "", "LauncherActivity.java:2411 (NX: a string, M4b-R22)"},

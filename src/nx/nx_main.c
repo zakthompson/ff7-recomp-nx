@@ -100,6 +100,10 @@ static void log_argv(int argc, char **argv)
  * A file whose target is not what this start was asked to be (M4b fix round 4) is a relaunch that died before its main
  * (Q-M4b-3: launcher -> Play, before the --play load's first log line): the error reports since the next load was set
  * are read back (crash.txt), with the last boot stage the failed load reached (nx_boot_stage.c). */
+/* #118: set once in main, before nx_launcher_run; constant-initialised */
+static int g_cold_start = 0;
+int nx_launcher_cold_start(void) { return g_cold_start; }
+
 static void consume_nextload(int argc, char **argv)
 {
     FILE *f = fopen(NX_NEXTLOAD_PATH, "r");
@@ -181,6 +185,7 @@ int main(int argc, char **argv)
     consume_nextload(argc, argv);
 
     if (mode == NX_MODE_LAUNCHER) {
+        g_cold_start = nx_start_target(argc, argv) == NX_NEXT_NONE;   /* #118: hbmenu passes no argument */
         /* Play: the exit sets the next load (this NRO, --play); Exit: none, back to hbmenu (nx_exit.c) */
         nx_exit_request_next(nx_launcher_run());
         exit(0);
