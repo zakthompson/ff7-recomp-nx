@@ -111,7 +111,7 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     CacheRefresh::refresh(p, s, lib, kit_version);   // #106
     step("profile");
     if (!lib.save(err)) return false;
-    clamp_to_console(s, c);   // before fps is read: FFNx.toml and env.txt get the same value as launcher.json
+    clamp_to_console(s, c);   // before fps is read: FFNx.toml and env.txt get the clamped value (ui::start is what saves it to launcher.json)
     const int fps = s.get_int("fps");
     install.renderer_backend = console_traits(c).renderer_backend;
     install.crt_filter = s.get_bool("crt_filter");

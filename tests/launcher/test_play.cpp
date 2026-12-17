@@ -463,12 +463,20 @@ TEST(engine_files_switch1) {
     CHECK(has(f.toml(), "ff7_fps_limiter = 3\n"));
     CHECK(has(f.toml(), "internal_resolution_scale = 2\n"));
     CHECK_EQ(f.s.get_int("fps"), 3);   // the clamp is stored: the same value in launcher.json, FFNx.toml and env.txt
-    // a mod that asks for another renderer does not win
-    put(f.p.mods() + "/m/ffnx.xml", "x");
+    // a mod that asks for renderer_backend = 5 (and a frame rate) is installed before the write: Switch 1's "1" still wins.
+    // env.txt has no fps key (FF7_BATTLE30 only), so the clamp is asserted through FFNx.toml's ff7_fps_limiter (the mod's
+    // own ff7_fps_limiter is ignored) and launcher.json's stored value.
     Fx g;
+    put(g.p.mods() + "/m/mod.xml",
+        "<ModInfo><FFNxConfig><renderer_backend>5</renderer_backend><ff7_fps_limiter>4</ff7_fps_limiter></FFNxConfig></ModInfo>");
     g.s.set_int("fps", 4);
     CHECK(Play::write_engine_files(g.p, g.s, g.lib, "", "v-test", &err, Console::Switch1));
-    CHECK(has(slurp(g.p.config("env.txt")), "FF7_BATTLE30=0\n"));
+    CHECK_EQ(g.lib.mods.size(), (size_t)1);
+    CHECK_EQ(g.lib.mods[0].ffnx.size(), (size_t)2);   // the mod's two keys were read: the override below is live
+    CHECK(has(g.toml(), "renderer_backend = 1\n"));
+    CHECK(!has(g.toml(), "= 5"));
+    CHECK(has(g.toml(), "ff7_fps_limiter = 3\n"));
+    CHECK_EQ(g.s.get_int("fps"), 3);
     // Switch 2 keeps 120 and Vulkan
     Fx h;
     h.s.set_int("fps", 4);

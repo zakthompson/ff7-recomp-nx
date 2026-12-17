@@ -1,5 +1,4 @@
 """The launcher core's console traits (src/launcher/core/console.hpp) agree with the builder's staging."""
-import importlib.util
 import os
 import re
 import sys
