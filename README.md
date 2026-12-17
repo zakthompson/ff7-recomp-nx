@@ -10,7 +10,7 @@ FINAL FANTASY VII (the PC release sold on Steam) recompiled to run natively on t
 
 This is a static recompilation, not an emulator: the game's 32-bit x86 code is translated to C and compiled for the
 console's ARM64 CPU, on your own PC, from your own copy of the game. The graphics go through
-[FFNx](https://github.com/julianxhokaxhiu/FFNx) on Vulkan. A launcher in the same app installs mods from the 7th
+[FFNx](https://github.com/julianxhokaxhiu/FFNx) on Vulkan (Switch 2) or OpenGL ES (Switch 1). A launcher in the same app installs mods from the 7th
 Heaven catalogs, changes settings and manages save states before you play.
 
 > **This repository and its releases contain no game code or data.** You need your own, legally obtained copy of
@@ -75,23 +75,24 @@ devkitPro, Python or anything else to install.
 
 Started with no options (a double-click, or no arguments in a terminal), the builder asks four questions:
 
-0. **The console:** Switch 1 or Switch 2. The builder remembers the last answer.
-1. **The game.** It looks for FINAL FANTASY VII in Steam's libraries and shows what it found. Press Enter to use it
+1. **The console:** Switch 1 or Switch 2. The builder remembers the last answer.
+2. **The game.** It looks for FINAL FANTASY VII in Steam's libraries and shows what it found. Press Enter to use it
    (or type its number when there are several), or paste another folder. If it finds nothing, it says how to find the
    folder in Steam (right-click the game, then Manage > Browse local files). A pasted folder may have quotes around
    it.
-2. **Where the files go:**
+3. **Where the files go:**
    - `1`: a folder, such as your SD card's root, with the card in your PC's reader. On Windows, type its drive (such
      as `E:\`); on macOS, drag the card from Finder's sidebar into the window.
    - `2`: straight to the console over Wi-Fi. Start the FTP server app on the console first, then type the address
      it shows, such as `<console-ip>:5000`.
-3. **The game languages:** press Enter for English, or type the ones you want, with commas (such as `en,fr`). The
+4. **The game languages:** press Enter for English, or type the ones you want, with commas (such as `en,fr`). The
    choices are `en` (English), `fr` (French), `de` (German) and `es` (Spanish).
 
 It then shows the command it runs (`Starting: ...`), builds, and ends with what to do next:
 
 - "All done. If that folder is your SD card, eject it safely, put it in your console and start ff7-recomp-nx from the
-  homebrew menu." (over FTP: "All done. On your console, start ff7-recomp-nx from the homebrew menu."; the builder says Switch 1 or Switch 2);
+  homebrew menu." (over FTP: "All done. On your console, start ff7-recomp-nx from the
+  homebrew menu."; the builder says Switch 1 or Switch 2);
 - or "The build stopped: the lines above say why. Fix that, then start the builder again: your answers are kept.",
   with where the whole log is.
 

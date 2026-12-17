@@ -9,13 +9,13 @@ and Windows; CI tests them there. The scripts are bash: run them as `bash tools/
 
 How the pieces fit:
 
-- **The engine kit** (`kit-switch2-<version>.zip`, built on the Mac with devkitPro) holds everything but the game: the
+- **The engine kits** (one per console: `kit-switch1-<version>.zip` and `kit-switch2-<version>.zip`, built on the Mac with devkitPro by `build_kit.sh --console switch1` and `build_kit.sh`) hold everything but the game: the
   engine, FFNx, the launcher and their libraries, linked into one relocatable object (`link/runtime.o`), the lifter,
   the headers, the compile flags and the files staged beside the game. It holds no game code or data.
 - **The builder** (`builder/ff7nx_build.py`; frozen as `ff7nx-builder` for players) lifts the player's `ff7_en.exe` to
   C with the kit's lifter, compiles it with LLVM clang, links it with ld.lld against the kit's `runtime.o`, writes
   the NRO in Python, and stages, copies or pushes the SD card's files. It needs no devkitPro.
-- **The packages** (one zip per PC OS) hold the frozen builder, the LLVM it runs and the kit.
+- **The packages** (one zip per PC OS) hold the frozen builder, the LLVM it runs and both kits.
 
 The design is `docs/superpowers/specs/2026-12-14-nx-release-mvp-design.md`; `docs/NX_NOTES.md` is the record of what
 the console has shown, and why things are as they are.
@@ -164,7 +164,7 @@ movies need FFmpeg built for the Switch 2 first: `bash tools/build_ffmpeg_switch
 bash tools/nx/build_kit.sh [--allow-dirty] [--release]
 ```
 
-builds `build/kit/kit-switch2-<VERSION>.zip` from a clean tree (`--allow-dirty` packs uncommitted work, logged).
+builds one kit per console (`build/kit/kit-switch2-<VERSION>.zip`; `--console switch1` builds `kit-switch1-<VERSION>.zip`) from a clean tree (`--allow-dirty` packs uncommitted work, logged).
 `VERSION` comes from `git describe` against the `nx-v` tags (`<V>-<n>-g<hash>` after a tag; `0.0.0-g<hash>` before the
 first `nx-v` tag). It configures `build/nx-kit` like the `--game` build without the lift, partially links the runtime
 block (`tools/nx/make_runtime_block.py`), and packs the kit (`tools/nx/make_kit.py`). The gate, `tools/nx/kit_gate.py`,
@@ -216,9 +216,11 @@ The release packages are built by `.github/workflows/release.yml` (see `docs/REL
 3. `pyinstaller --noconfirm --distpath <dist> --workpath <pyi-work> builder/ff7nx-builder.spec`
 4. `python tools/nx/fetch_llvm.py --os macos-arm64 --dest <llvm>`
 5. `python tools/release/make_package.py --os macos-arm64 --dist <dist>/ff7nx-builder --llvm <llvm>
-   --kit build/kit/kit-switch2-<V>.zip --version <V> --out <out>`
+   --kit build/kit/kit-switch1-<V>.zip --kit build/kit/kit-switch2-<V>.zip --version <V> --out <out>`
+   (both kits, one per console: `build_kit.sh --console switch1` and `build_kit.sh` make them)
 6. Unzip it as a player would (`ditto -x -k <zip> <dir>`: it keeps `llvm/bin/ld.lld` a symlink, which lld needs), and
-   run `<dir>/ff7-recomp-nx-<V>-macos-arm64/ff7nx-builder --self-test`.
+   run `<dir>/ff7-recomp-nx-<V>-macos-arm64/ff7nx-builder --self-test --console switch1`, then the same with
+   `--console switch2`.
 
 A package made from a dirty tree or a local Python is for testing: delete it afterwards, and never publish it.
 

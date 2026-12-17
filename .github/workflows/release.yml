@@ -84,6 +84,12 @@ jobs:
               echo "::error::$kit's VERSION is $kv, not $V: build the kits from the tag (tools/nx/build_kit.sh --release, with --console switch1)"
               exit 1
             fi
+            kc=$(unzip -p "kit/$kit" CONSOLE 2>/dev/null | tr -d '\r\n')   # no CONSOLE file: a switch2 kit
+            want=${kit#kit-}; want=${want%%-*}
+            if [ "${kc:-switch2}" != "$want" ]; then
+              echo "::error::$kit's CONSOLE is ${kc:-switch2}, not $want: the kit is named for the other console"
+              exit 1
+            fi
           done
 
   package:

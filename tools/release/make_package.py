@@ -13,11 +13,11 @@ usage: make_package.py --os {windows-x64,macos-arm64,linux-x64} --dist DIR --llv
   --out      where ff7-recomp-nx-<V>-<os>.zip is written
 
 The zip holds one folder, ff7-recomp-nx-<V>-<os>/: ff7nx-builder[.exe], _internal/, llvm/, kit/kit-switch1-<V>.zip,
-kit/kit-switch2-<V>.zip, README.md and LICENSE (the repo's), THIRD-PARTY-NOTICES.md and licenses/ (this folder's notices, and the licence
-texts of the builder app's parts: tools/release/licenses/package/). It is refused, and no zip written, when:
+kit/kit-switch2-<V>.zip, README.md and LICENSE (the repo's), THIRD-PARTY-NOTICES.md and licenses/ (this folder's
+notices, and the licence texts of the builder app's parts: tools/release/licenses/package/). It is refused, and no zip written, when:
   - a part is missing: those above, or capstone's native library in _internal/ (the lift cannot run without it);
-  - --kit is not given exactly twice, once per console (the line names the kit that is missing, given twice, or
-    not one of the two), or a kit's VERSION is not V;
+  - --kit is not given exactly twice, once per console (the line names the kit that is missing, given more than once, or
+    not one of the two), or a kit's VERSION is not V, or its CONSOLE file (none: switch2) is not its name's;
   - any file under the folder holds /Volumes/ (a macOS disk's path) or this machine's home folder ($HOME, and on
     Windows %USERPROFILE%), as UTF-8 or UTF-16LE text, a Windows home in either separator and any case. Every file
     is read: the kit's members unpacked, and the PyInstaller executable's zlib streams (its compressed modules)
@@ -251,6 +251,18 @@ def _kit_version(kit):
         raise PackageError(f"{kit}: its VERSION cannot be read ({e}): not an engine kit") from None
 
 
+def _kit_console(kit):
+    """The console a kit says it is for: its CONSOLE file; none means switch2 (kits from before Switch 1 had none)."""
+    try:
+        with zipfile.ZipFile(kit) as z:
+            try:
+                return z.read("CONSOLE").decode("utf-8").strip()
+            except KeyError:
+                return "switch2"
+    except (OSError, zipfile.BadZipFile, UnicodeDecodeError) as e:
+        raise PackageError(f"{kit}: its CONSOLE cannot be read ({e}): not an engine kit") from None
+
+
 def parts(os_name, dist, llvm, kits, version, root=ROOT):
     """The package's entries: (arcname, path, kind[, target]), kind file, dir or link, sorted by arcname. PackageError
     naming every part that is missing."""
@@ -283,11 +295,14 @@ def parts(os_name, dist, llvm, kits, version, root=ROOT):
         if not given.get(c):
             missing.append(f"--kit: {w} is missing: the package carries one kit per console")
         elif len(given[c]) > 1:
-            missing.append(f"--kit: {w} is given twice: the package carries one kit per console")
+            missing.append(f"--kit: {w} is given more than once: the package carries one kit per console")
         elif os.path.isfile(given[c][0]):
             got = _kit_version(given[c][0])
             if got != version:
                 missing.append(f"{given[c][0]}: its VERSION is {got}, not {version}")
+            said = _kit_console(given[c][0])
+            if said != c:
+                missing.append(f"{given[c][0]}: its CONSOLE is {said}, not {c}: the kit is named for the other console")
     if missing:
         raise PackageError("\n".join(missing))
     others = sorted(set(os.listdir(dist)) - {exe, INTERNAL} - set(SKIP_NAMES))

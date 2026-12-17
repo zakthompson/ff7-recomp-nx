@@ -58,3 +58,28 @@ def test_header_names_both_kits():
     head = YML.split("\nname: release")[0]
     assert "kit-switch1-<V>.zip" in head and "kit-switch2-<V>.zip" in head
     assert "build_kit.sh --console switch1" in head
+
+
+def test_draft_job_reads_each_kits_console():
+    draft = job("draft")
+    assert 'unzip -p "kit/$kit" CONSOLE' in draft
+    assert "tr -d '\\r\\n'" in draft
+    assert "${kc:-switch2}" in draft   # a kit with no CONSOLE file counts as switch2
+
+
+DEVELOPMENT = open(os.path.join(ROOT, "docs", "DEVELOPMENT.md"), encoding="utf-8").read()
+
+
+def test_development_package_command_takes_two_kits():
+    flat = DEVELOPMENT.replace("\n   ", " ")
+    calls = re.findall(r"make_package\.py --os.*", flat)
+    assert calls, "DEVELOPMENT.md has no make_package.py command"
+    for c in calls:
+        assert c.count("--kit ") == 2 and "kit-switch1-<V>.zip" in c and "kit-switch2-<V>.zip" in c, c
+    assert "--self-test --console switch1" in DEVELOPMENT and "--console switch2" in DEVELOPMENT
+
+
+def test_releasing_gates_publishing_on_both_consoles():
+    releasing = open(os.path.join(ROOT, "docs", "RELEASING.md"), encoding="utf-8").read()
+    assert releasing.index("## Both consoles before publishing") < releasing.index("## The release")
+    assert releasing.count("Both consoles before publishing") >= 4   # the section, the candidate step, the release and its publish step

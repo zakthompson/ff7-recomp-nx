@@ -7,12 +7,13 @@ that issue.
 
 Names (spec `docs/superpowers/specs/2026-12-14-nx-release-mvp-design.md` §6.7):
 
-- the version `<V>` is semver, `0.1.0` first; the first release with Switch 1 is `0.2.0` (S1b D6; any release before it
-  is a bugfix and bumps only the patch version); a candidate is `<V>-rc<N>`;
+- the version `<V>` is semver, `0.1.0` first; the first release with Switch 1 is `0.2.0` (any release before it is a
+  bugfix and bumps only the patch version); a candidate is `<V>-rc<N>`;
 - the tag is `nx-v<V>` (`nx-v0.1.0-rc1`, `nx-v0.1.0`), so that `git describe` skips upstream's `v2.0.x` tags. The kit's
   VERSION, the NACP and the builder's version all come from it;
-- the kits are `kit-switch1-<V>.zip` and `kit-switch2-<V>.zip` (one per console); the packages are `ff7-recomp-nx-<V>-<os>.zip`, with `<os>` one of `windows-x64`,
-  `macos-arm64` and `linux-x64`; the checksums are `SHA256SUMS.txt`.
+- the kits are `kit-switch1-<V>.zip` and `kit-switch2-<V>.zip` (one per console); the packages are
+  `ff7-recomp-nx-<V>-<os>.zip`, with `<os>` one of `windows-x64`, `macos-arm64` and `linux-x64`;
+  the checksums are `SHA256SUMS.txt`.
 
 The kits are built locally on a Mac with devkitPro (each needs the whole engine build). The three packages, each
 carrying both kits, are built by `.github/workflows/release.yml` on GitHub's runners, from the kits on the draft
@@ -110,8 +111,8 @@ With `<V>` the version and `<N>` the candidate's number:
 
    Each OS builds the frozen builder, adds LLVM and both kits, packs the zip, unzips it as a player would, runs its
    `--self-test` once per console (`--console switch1`, `--console switch2`), and uploads it to the draft; the last
-   job adds `SHA256SUMS.txt`. Expect five assets (the two kits and three packages) and `SHA256SUMS.txt` on the draft,
-   and every self-test PASS. The workflow only ever adds to a draft.
+   job adds `SHA256SUMS.txt`. Expect the five checksummed assets (the two kits and three packages) and
+   `SHA256SUMS.txt` on the draft, and every self-test PASS. The workflow only ever adds to a draft.
 6. **Check the run's logs:**
    - **"the bundle's native libraries"** (each OS): every library listed (`.so`, `.dylib`, `.dll`, `.pyd`) is
      covered by `tools/release/THIRD-PARTY-NOTICES.md`'s "The builder app" entries. A library that isn't (a new
@@ -132,14 +133,38 @@ With `<V>` the version and `<N>` the candidate's number:
      mod install, 120 FPS; `docs/NX_CONSOLE_QUEUE.md` holds the current card), with nx.log read for clean exits;
    - the Windows package on a Windows PC with a real FF7: the guided start, the FTP push, then a short play;
    - the macOS package on a Mac, unzipped from the draft (and the Gatekeeper step as the README gives it);
-   - Linux: the workflow's self-test stands for it (the README labels Linux untested).
+   - Linux: the workflow's self-test stands for it (the README labels Linux untested);
+   - a release that carries Switch 1 (0.2.0 first) must also pass "Both consoles before publishing" (below) before it
+     is published.
 
-   A problem is fixed on `nx`, and the next candidate (`rc<N+1>`) starts again at step 1 with a new tag, kit and
+   A problem is fixed on `nx`, and the next candidate (`rc<N+1>`) starts again at step 1 with a new tag, kits and
    draft. Delete the old candidate's draft when it is no longer needed.
+
+## Both consoles before publishing
+
+A release that carries Switch 1 (0.2.0 first) is published only when both consoles have passed:
+
+1. **Q-S1-G1 passed:** the heap-backend gate on Switch 2, before the `switch1` branch is rebased onto `nx`.
+2. **After the rebase, a Switch 2 regression card from the same kit build,** with the maintainer's short pass (the
+   Switch 1 design, `docs/superpowers/specs/2026-12-16-nx-switch1-design.md` §6.7): boot, a battle, a save state, the
+   launcher, and the 120 FPS catch-up checks (the catch-up keeps the game's speed when a frame runs long):
+   - handheld: a field walk, the on-screen frame counter near 120, no stuck skipping;
+   - docked, in 120 FPS mode with catch-up on: no stuck skipping.
+3. **The Switch 1 exit test (the same design, §7),** from a clean SD with the release-style package, the guided
+   start on Switch 1 over FTP. All eight steps:
+   1. the guided builder on Switch 1 pushes over FTP;
+   2. the launcher installs a catalog mod, changes settings and plays;
+   3. unmodded frame times meet the frame-time target recorded in the design's §10 (the S1a checkpoint);
+   4. a save state is made, loaded, and loaded again after a relaunch;
+   5. the quick menu works and pauses the game;
+   6. Quit to launcher and Quit to hbmenu are both clean;
+   7. a 30-minute soak shows a flat heap;
+   8. an applet-mode launch is refused with the message.
 
 ## The release
 
-With the maintainer's go, once a candidate has passed:
+With the maintainer's go, once a candidate has passed (and, for a release that carries Switch 1, once the section above,
+"Both consoles before publishing", has passed):
 
 1. Tag `nx-v<V>` on the candidate's commit (or the fixed one), annotated, and push the tag:
 
@@ -170,30 +195,10 @@ With the maintainer's go, once a candidate has passed:
      docs commit that records the published release, then empty the list);
    - the checksums (`SHA256SUMS.txt`);
    - that the release holds no game code or data: build your own from your copy of FF7.
-5. **Publishing is the maintainer's step**, and so is changing the repository's visibility. The workflow never
-   publishes.
+5. **Publishing is the maintainer's step**, and so is changing the repository's visibility. For a release that carries
+   Switch 1, publish only after "Both consoles before publishing" has passed. The workflow never publishes.
 
 Afterwards: record the release in `docs/NX_CONSOLE_QUEUE.md` (the console check's result) and `docs/NX_NOTES.md`.
-
-## Both consoles before publishing
-
-A release that carries Switch 1 (0.2.0 first) is published only when both consoles have passed:
-
-1. **Q-S1-G1 passed:** the heap-backend gate on Switch 2, before the `switch1` branch is rebased onto `nx`.
-2. **After the rebase, a Switch 2 regression card from the same kit build,** with the maintainer's short pass (spec
-   §6.7): boot, a battle, a save state, the launcher, and Task 5's 120 FPS catch-up checks:
-   - handheld: a field walk, the counter near 120, no stuck skipping;
-   - docked, in 120 FPS mode with catch-up on: no stuck skipping.
-3. **The Switch 1 exit test (spec §7),** from a clean SD with the release-style package, the guided start on Switch 1
-   over FTP. All eight steps:
-   1. the guided builder on Switch 1 pushes over FTP;
-   2. the launcher installs a catalog mod, changes settings and plays;
-   3. unmodded frame times meet the frame-time target recorded in the design's §10 (the S1a checkpoint);
-   4. a save state is made, loaded, and loaded again after a relaunch;
-   5. the quick menu works and pauses the game;
-   6. Quit to launcher and Quit to hbmenu are both clean;
-   7. a 30-minute soak shows a flat heap;
-   8. an applet-mode launch is refused with the message.
 
 ## Building a package locally
 

@@ -194,11 +194,11 @@ def test_package_refuses_two_of_one_console(tmp_path):
     with pytest.raises(mp.PackageError) as e:
         p.make(kits=[p.kits[1], dup])
     lines = str(e.value).splitlines()
-    assert any(re.match(rf"--kit: kit-switch2-{re.escape(V)}\.zip is given twice", l) for l in lines), lines
+    assert any(re.match(rf"--kit: kit-switch2-{re.escape(V)}\.zip is given more than once", l) for l in lines), lines
     assert any("kit-switch1-" in l and "missing" in l for l in lines), lines
     # a third kit is refused too, with the extra one named
     third = write(tmp_path / "k3" / f"kit-switch1-{V}.zip", open(p.kits[0], "rb").read())
-    with pytest.raises(mp.PackageError, match=r"--kit: kit-switch1-0\.1\.0-rc1\.zip is given twice"):
+    with pytest.raises(mp.PackageError, match=r"--kit: kit-switch1-0\.1\.0-rc1\.zip is given more than once"):
         p.make(kits=p.kits + [third])
     other = write(tmp_path / "k4" / "extra.zip", b"x")
     with pytest.raises(mp.PackageError, match=r"--kit extra\.zip is not kit-switch1-"):
@@ -224,6 +224,20 @@ def test_package_refuses_another_versions_kit(which, tmp_path):
         p.make(version="../x")
 
 
+def test_package_refuses_a_kit_of_the_other_console(tmp_path):
+    """A switch2 kit renamed kit-switch1-V.zip is refused; a kit with no CONSOLE file is a switch2 kit (P11)."""
+    p = Parts(tmp_path)
+    renamed = write(tmp_path / "k2" / f"kit-switch1-{V}.zip", open(p.kits[1], "rb").read())
+    with pytest.raises(mp.PackageError, match=rf"{re.escape(renamed)}: its CONSOLE is switch2, not switch1"):
+        p.make(kits=[renamed, p.kits[1]])
+    old = write(tmp_path / "k3" / f"kit-switch2-{V}.zip", zip_bytes({"VERSION": f"{V}\n"}))
+    bare1 = write(tmp_path / "k4" / f"kit-switch1-{V}.zip", zip_bytes({"VERSION": f"{V}\n"}))
+    with pytest.raises(mp.PackageError, match="its CONSOLE is switch2, not switch1"):
+        p.make(kits=[bare1, p.kits[1]])
+    assert not os.path.exists(p.out) or not os.listdir(p.out)
+    assert os.path.isfile(p.make(kits=[p.kits[0], old]))   # no CONSOLE file: a switch2 kit, as named
+
+
 def test_package_refuses_home_path(tmp_path):
     p = Parts(tmp_path)
     pyc = write(os.path.join(p.dist, "_internal", "ff7nx", "build.pyc"), b"\0\0/home/packer/repo/builder/x.py\0")
@@ -236,8 +250,10 @@ def test_package_refuses_home_path(tmp_path):
     # /Volumes/ whoever packs; UTF-16LE (Windows binaries' strings); inside the kit's members
     write(os.path.join(p.llvm, "lib", "clang", "23", "include", "x.h"), b"/* /Volumes/Store/build */")
     write(os.path.join(p.dist, mp.exe_name(p.os_name)), "\0/home/packer/AppData\0".encode("utf-16-le"), 0o755)
-    write(p.kits[0], zip_bytes({"VERSION": f"{V}\n", "link/runtime.o": b"..../home/packer/repo/src/a.c...."}))
-    write(p.kits[1], zip_bytes({"VERSION": f"{V}\n", "link/runtime.o": b"..../home/packer/repo/src/b.c...."}))
+    write(p.kits[0], zip_bytes({"VERSION": f"{V}\n", "CONSOLE": "switch1\n",
+                                 "link/runtime.o": b"..../home/packer/repo/src/a.c...."}))
+    write(p.kits[1], zip_bytes({"VERSION": f"{V}\n", "CONSOLE": "switch2\n",
+                                 "link/runtime.o": b"..../home/packer/repo/src/b.c...."}))
     with pytest.raises(mp.PackageError) as e:
         p.make()
     lines = sorted(str(e.value).splitlines())
@@ -311,7 +327,7 @@ def test_package_accepts_third_party_build_paths(tmp_path):
     """R20: devkitPro's maintainer paths in the kit's runtime.o (newlib's __FILE__), and LLVM's and Python's own
     build-machine paths, are third-party: only this machine's home and /Volumes/ are refused."""
     p = Parts(tmp_path)
-    write(p.kits[0], zip_bytes({"VERSION": f"{V}\n",
+    write(p.kits[0], zip_bytes({"VERSION": f"{V}\n", "CONSOLE": "switch1\n",
                             "link/runtime.o": b"/home/maintainer/pacman-packages/newlib/src/libc/stdio/vfprintf.c"}))
     write(os.path.join(p.llvm, "bin", "clang"), b"/Users/runner/work/llvm-project/llvm-project/clang/lib", 0o755)
     write(os.path.join(p.dist, "_internal", "libpython3.12.dylib"), b"/Users/builder/python/Modules/main.c")
@@ -396,7 +412,7 @@ def test_cli(tmp_path, capsys):
             "--version", V, "--out", p.out]
     assert mp.main(argv) == 1
     assert "make_package: missing --kit's zip: " in capsys.readouterr().err
-    write(p.kits[0], zip_bytes({"VERSION": f"{V}\n"}))
+    write(p.kits[0], zip_bytes({"VERSION": f"{V}\n", "CONSOLE": "switch1\n"}))
     assert mp.main(argv) == 0   # both --kit given: made
     assert mp.main(argv[:argv.index("--kit")] + argv[argv.index("--kit") + 2:]) == 1   # one --kit: refused
     assert "make_package: --kit: kit-switch1-" in capsys.readouterr().err
