@@ -218,8 +218,8 @@ The p50 and p99 columns are medians of the 5 s windows' values. Two more columns
 - **The frame log costs nothing measurable.** The game thread's share is `window took 0.13–0.24 ms` per 5 s window.
 - **GL and present waits can't be seen on Switch 1.** libnx has no present-interval or OunceVK stats, and the log
   says so.
-- **Docked, the GPU is not the limit.** Scale 1 and scale 2 give the same picture: docked field p99 17.35 against
-  19.0 ms, battle 18.2 against 17.2 ms.
+- **Docked, scale 2 showed no visible cost against scale 1.** Docked field p99 17.35 (scale 1) against 19.0 ms
+  (scale 2), battle 18.2 against 17.2 ms.
 - **The thinnest margin is handheld battle at scale 2** (GPU 307 MHz, 1708x960 rendered for a 1280x720 screen):
   p99 23.45 ms, and 12.9% of battle frames take 16.8–25 ms (3.6–3.9% docked). It still passes.
 - **The over-25 ms frames have three sources:**
@@ -241,8 +241,9 @@ The p50 and p99 columns are medians of the 5 s windows' values. Two more columns
   steady play.
 - **Two of the 10 s clocks were ruled out.**
   - **The main thread's heap line** (`mallinfo`, every 10 s): the stalled window is always written before the next
-    heap line, and the main loop drains the frame queue before it reads the heap. So that read comes after the stall,
-    and the window after it is clean.
+    heap line, and the main loop drains the frame queue every 100 ms (`nx_frames_drain`, every 10th pump pass), so
+    a window is written at most 100 ms after the game thread queues it. So that read comes after the stall, and the
+    window after it is clean.
   - **The frame log's own window:** 5 s, not 10 s, and it takes 0.2 ms.
 - **Other suspects were ruled out:**
   - the 1 s log sync on the main thread;
@@ -287,12 +288,11 @@ The p50 and p99 columns are medians of the 5 s windows' values. Two more columns
 
 ### Checkpoint decisions
 
-Pending Zak:
-- the target (keep or relax);
-- S1c, and whether raising clocks is one of its levers;
-- the Switch 1 default render scale.
-
-They go into the design's §10 once he answers.
+Zak answered on 2026-12-17 ("All your recommendations sound good to me"); the design's §10 has them:
+- **The target is kept:** 60 FPS, with under 1% of frames over 25 ms.
+- **No S1c now.** Fix the 10 s hitch, measure the world map, then revisit. If S1c comes, raising clocks within the
+  official limits is one of its levers, used only where a measurement shows a shortfall.
+- **The Switch 1 default render scale stays 2.** No code change: `FF7L_SWITCH1_SCALE_CAP` stays 2.
 
 ## Switch 1 (S1b)
 

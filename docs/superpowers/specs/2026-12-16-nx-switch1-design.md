@@ -317,6 +317,11 @@ These are binding; the handoff and Claude's project memory have the detail.
   only the patch version.
 - **The exit test runs at release time (2026-12-17).** The full exit test (section 7) runs at release, from
   `docs/RELEASING.md`. S1b's own console proof is its two parity passes, Q-S1-5 and Q-S1-6.
+- **The 60 FPS target is kept (2026-12-17, the S1a checkpoint).** 60 FPS, with under 1% of frames over 25 ms.
+- **No S1c now (2026-12-17).** The 10 s hitch is fixed first and the world map measured; then S1c is revisited. If
+  S1c comes, raising clocks within the official limits is one of its levers, used only where a measurement shows a
+  shortfall.
+- **The Switch 1 default render scale stays 2 (2026-12-17).** No code change: `FF7L_SWITCH1_SCALE_CAP` stays 2.
 
 ## 11. Calls made after the builder check (Claude's; Zak can overrule)
 
