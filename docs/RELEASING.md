@@ -7,14 +7,16 @@ that issue.
 
 Names (spec `docs/superpowers/specs/2026-12-14-nx-release-mvp-design.md` §6.7):
 
-- the version `<V>` is semver, `0.1.0` first; a candidate is `<V>-rc<N>`;
+- the version `<V>` is semver, `0.1.0` first; the first release with Switch 1 is `0.2.0` (S1b D6; any release before it
+  is a bugfix and bumps only the patch version); a candidate is `<V>-rc<N>`;
 - the tag is `nx-v<V>` (`nx-v0.1.0-rc1`, `nx-v0.1.0`), so that `git describe` skips upstream's `v2.0.x` tags. The kit's
   VERSION, the NACP and the builder's version all come from it;
-- the kit is `kit-switch2-<V>.zip`; the packages are `ff7-recomp-nx-<V>-<os>.zip`, with `<os>` one of `windows-x64`,
+- the kits are `kit-switch1-<V>.zip` and `kit-switch2-<V>.zip` (one per console); the packages are `ff7-recomp-nx-<V>-<os>.zip`, with `<os>` one of `windows-x64`,
   `macos-arm64` and `linux-x64`; the checksums are `SHA256SUMS.txt`.
 
-The kit is built locally on a Mac with devkitPro (it needs the whole engine build). The three packages are built by
-`.github/workflows/release.yml` on GitHub's runners, from the kit on the draft release.
+The kits are built locally on a Mac with devkitPro (each needs the whole engine build). The three packages, each
+carrying both kits, are built by `.github/workflows/release.yml` on GitHub's runners, from the kits on the draft
+release.
 
 Every `gh` command below names the repository (`-R zakthompson/ff7-recomp-nx`): a checkout with both `origin` (this
 fork) and `upstream` remotes and no `gh` default sends a non-interactive `gh` to the upstream project.
@@ -57,22 +59,25 @@ With `<V>` the version and `<N>` the candidate's number:
    git push origin nx-v<V>-rc<N>
    ```
 
-2. **Build the kit at the tag**, from a clean tree, as a release kit:
+2. **Build both kits at the tag**, from a clean tree, as release kits:
 
    ```
    git checkout nx-v<V>-rc<N>
    bash tools/setup.sh     # only if patches/ changed since the last setup
    taskpolicy -b bash tools/nx/build_kit.sh --release
+   taskpolicy -b bash tools/nx/build_kit.sh --console switch1 --release
    ```
 
-   Expect `build/kit/kit-switch2-<V>-rc<N>.zip` and the gate's `gate: PASS` line. `--release` refuses an unfinished
-   licence list; the kit's `VERSION` must be `<V>-rc<N>` (`release.yml` refuses any other), so build from the tag,
+   Expect `build/kit/kit-switch2-<V>-rc<N>.zip`, `build/kit/kit-switch1-<V>-rc<N>.zip` and each build's `gate: PASS`
+   line. `--release` refuses an unfinished licence list; each kit's `VERSION` must be `<V>-rc<N>` (`release.yml`
+   refuses any other), so build from the tag,
    with no uncommitted change and no `--allow-dirty`.
-3. **Make the draft release with the kit on it first:**
+3. **Make the draft release with both kits on it first:**
 
    ```
    gh release create -R zakthompson/ff7-recomp-nx nx-v<V>-rc<N> --draft --prerelease --verify-tag \
-     --title "ff7-recomp-nx <V>-rc<N>" --notes "Release candidate." build/kit/kit-switch2-<V>-rc<N>.zip
+     --title "ff7-recomp-nx <V>-rc<N>" --notes "Release candidate." \
+     build/kit/kit-switch1-<V>-rc<N>.zip build/kit/kit-switch2-<V>-rc<N>.zip
    ```
 
 4. **Attach the third-party source archive** to the draft: FFNx, Highly Experimental, borealis and FFmpeg at the
@@ -103,9 +108,10 @@ With `<V>` the version and `<N>` the candidate's number:
    gh workflow run -R zakthompson/ff7-recomp-nx release.yml --ref nx -f tag=nx-v<V>-rc<N>
    ```
 
-   Each OS builds the frozen builder, adds LLVM and the kit, packs the zip, unzips it as a player would, runs its
-   `--self-test`, and uploads it to the draft; the last job adds `SHA256SUMS.txt`. Expect three packages and
-   `SHA256SUMS.txt` on the draft, and every self-test PASS. The workflow only ever adds to a draft.
+   Each OS builds the frozen builder, adds LLVM and both kits, packs the zip, unzips it as a player would, runs its
+   `--self-test` once per console (`--console switch1`, `--console switch2`), and uploads it to the draft; the last
+   job adds `SHA256SUMS.txt`. Expect five assets (the two kits and three packages) and `SHA256SUMS.txt` on the draft,
+   and every self-test PASS. The workflow only ever adds to a draft.
 6. **Check the run's logs:**
    - **"the bundle's native libraries"** (each OS): every library listed (`.so`, `.dylib`, `.dll`, `.pyd`) is
      covered by `tools/release/THIRD-PARTY-NOTICES.md`'s "The builder app" entries. A library that isn't (a new
@@ -122,7 +128,7 @@ With `<V>` the version and `<N>` the candidate's number:
      copy"**: the files signed, Apple's `"status": "Accepted"` with `"issues": null`, and `source=Notarized
      Developer ID` for the builder, clang and lld in a quarantined copy;
 7. **Test the candidate:**
-   - on the console, the release build's check (the launcher, Play, both quits, HOME → Close, a battle and a save, a
+   - on the Switch 2, the release build's check (the launcher, Play, both quits, HOME → Close, a battle and a save, a
      mod install, 120 FPS; `docs/NX_CONSOLE_QUEUE.md` holds the current card), with nx.log read for clean exits;
    - the Windows package on a Windows PC with a real FF7: the guided start, the FTP push, then a short play;
    - the macOS package on a Mac, unzipped from the draft (and the Gatekeeper step as the README gives it);
@@ -147,8 +153,9 @@ With the maintainer's go, once a candidate has passed:
    version (`cmake/ff7nx_version.cmake`) takes a release tag on the commit itself before any candidate's whatever
    the dates, and `release.yml` refuses a kit whose `VERSION` is not `<V>`; the annotated tag keeps `git describe`
    saying the same everywhere else.
-2. Build the kit at the tag: `taskpolicy -b bash tools/nx/build_kit.sh --release` (its VERSION is `<V>`).
-3. Make the draft release `nx-v<V>` with the kit (step 3 above, without `--prerelease`), attach the source archive
+2. Build both kits at the tag: `taskpolicy -b bash tools/nx/build_kit.sh --release` and
+   `taskpolicy -b bash tools/nx/build_kit.sh --console switch1 --release` (their VERSION is `<V>`).
+3. Make the draft release `nx-v<V>` with both kits (step 3 above, without `--prerelease`), attach the source archive
    (step 4), and run `release.yml` for `nx-v<V>` (steps 5 and 6).
 4. Write the release notes on the draft, with the maintainer's Ko-fi badge at the top (as in README.md):
 
@@ -156,7 +163,7 @@ With the maintainer's go, once a candidate has passed:
    [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/zakthompson)
    ```
 
-   - what it is: FINAL FANTASY VII recompiled for the Switch 2, built on your PC from your own copy of FF7 (Steam);
+   - what it is: FINAL FANTASY VII recompiled for the Switch 1 and Switch 2, built on your PC from your own copy of FF7 (Steam);
    - which package to download for which PC, and that the README's install steps apply (on macOS the package is notarized: no Terminal step);
    - the known issues (the README's list);
    - what changed since the last release (`docs/release/unreleased.md`; make its README and issue-form updates in the
@@ -167,6 +174,26 @@ With the maintainer's go, once a candidate has passed:
    publishes.
 
 Afterwards: record the release in `docs/NX_CONSOLE_QUEUE.md` (the console check's result) and `docs/NX_NOTES.md`.
+
+## Both consoles before publishing
+
+A release that carries Switch 1 (0.2.0 first) is published only when both consoles have passed:
+
+1. **Q-S1-G1 passed:** the heap-backend gate on Switch 2, before the `switch1` branch is rebased onto `nx`.
+2. **After the rebase, a Switch 2 regression card from the same kit build,** with the maintainer's short pass (spec
+   §6.7): boot, a battle, a save state, the launcher, and Task 5's 120 FPS catch-up checks:
+   - handheld: a field walk, the counter near 120, no stuck skipping;
+   - docked, in 120 FPS mode with catch-up on: no stuck skipping.
+3. **The Switch 1 exit test (spec §7),** from a clean SD with the release-style package, the guided start on Switch 1
+   over FTP. All eight steps:
+   1. the guided builder on Switch 1 pushes over FTP;
+   2. the launcher installs a catalog mod, changes settings and plays;
+   3. unmodded frame times meet the frame-time target recorded in the design's §10 (the S1a checkpoint);
+   4. a save state is made, loaded, and loaded again after a relaunch;
+   5. the quick menu works and pauses the game;
+   6. Quit to launcher and Quit to hbmenu are both clean;
+   7. a 30-minute soak shows a flat heap;
+   8. an applet-mode launch is refused with the message.
 
 ## Building a package locally
 

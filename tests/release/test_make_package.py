@@ -33,6 +33,7 @@ WINDOWS_HOST = sys.platform == "win32"
 needs_symlinks = pytest.mark.skipif(WINDOWS_HOST, reason="os.symlink needs a privilege on Windows, and the symlink "
                                                          "is what is under test")
 V = "0.1.0-rc1"
+CONSOLES = ("switch1", "switch2")
 ENV = {"HOME": "/home/packer"}   # the packer's home: not this machine's, so the tests' own paths never match
 
 
@@ -78,9 +79,11 @@ class Parts:
             write(os.path.join(bin_, "ld.lld" + exe), b"lld binary", 0o755)
         write(os.path.join(self.llvm, "lib", "clang", "23", "include", "stddef.h"), b"/* clang */\n")
         write(os.path.join(self.llvm, "LICENSE.TXT"), b"Apache-2.0 WITH LLVM-exception\n")
-        self.kit = write(t / "kit" / f"kit-switch2-{version}.zip",
-                         zip_bytes({"VERSION": f"{version}\n", "link/runtime.o": b"runtime block",
-                                    "licenses/ffnx/COPYING.TXT": b"GPL-3\n"}))
+        self.kits = [write(t / "kit" / f"kit-{c}-{version}.zip",
+                           zip_bytes({"VERSION": f"{version}\n", "CONSOLE": f"{c}\n", "link/runtime.o": b"runtime block",
+                                      "licenses/ffnx/COPYING.TXT": b"GPL-3\n"}))
+                     for c in CONSOLES]
+        self.kit = self.kits[1]   # the Switch 2 kit: the tests that change one kit change this one
         self.root = str(t / "root")
         for rel, data in (("README.md", b"# ff7-recomp-nx\n"), ("LICENSE", b"GPL-3\n"),
                           ("tools/release/THIRD-PARTY-NOTICES.md", b"# Third-party notices\n"),
@@ -88,9 +91,9 @@ class Parts:
             write(os.path.join(self.root, *rel.split("/")), data)
 
     def make(self, env=ENV, **kw):
-        a = dict(dist=self.dist, llvm=self.llvm, kit=self.kit, version=self.version, out=self.out)
+        a = dict(dist=self.dist, llvm=self.llvm, kits=self.kits, version=self.version, out=self.out)
         a.update(kw)
-        return mp.make_package(self.os_name, a["dist"], a["llvm"], a["kit"], a["version"], a["out"], root=self.root,
+        return mp.make_package(self.os_name, a["dist"], a["llvm"], a["kits"], a["version"], a["out"], root=self.root,
                                env=env)
 
     def top(self):
@@ -113,12 +116,13 @@ def test_package_layout(os_name, tmp_path, capsys):
     win = ".exe" if os_name == "windows-x64" else ""
     with zipfile.ZipFile(zpath) as z:
         names = z.namelist()
-        assert z.read(f"{top}/kit/kit-switch2-{V}.zip") == open(p.kit, "rb").read()
+        for c, kit in zip(CONSOLES, p.kits):
+            assert z.read(f"{top}/kit/kit-{c}-{V}.zip") == open(kit, "rb").read()
         assert z.read(f"{top}/README.md") == b"# ff7-recomp-nx\n"
     assert all(n.startswith(top + "/") for n in names), names
     for want in (exe, "_internal/base_library.zip", f"_internal/capstone/lib/{mp.CAPSTONE_LIB[os_name]}",
                  f"llvm/bin/clang{win}", f"llvm/bin/ld.lld{win}", "llvm/lib/clang/23/include/stddef.h",
-                 "llvm/LICENSE.TXT", f"kit/kit-switch2-{V}.zip", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md",
+                 "llvm/LICENSE.TXT", f"kit/kit-switch1-{V}.zip", f"kit/kit-switch2-{V}.zip", "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md",
                  "licenses/python/LICENSE"):
         assert f"{top}/{want}" in names, want
     assert f"{top}/kit/kit-switch2-old.zip" not in names
@@ -129,6 +133,7 @@ def test_package_layout(os_name, tmp_path, capsys):
     # the same parts give the same zip
     with zipfile.ZipFile(zpath) as z:   # deflated, but the zips (compressed already) stored
         kinds = {i.filename: i.compress_type for i in z.infolist() if not i.is_dir()}
+    assert kinds.pop(f"{top}/kit/kit-switch1-{V}.zip") == zipfile.ZIP_STORED
     assert kinds.pop(f"{top}/kit/kit-switch2-{V}.zip") == zipfile.ZIP_STORED
     assert kinds.pop(f"{top}/_internal/base_library.zip") == zipfile.ZIP_STORED
     assert set(kinds.values()) == {zipfile.ZIP_DEFLATED}, kinds
@@ -148,7 +153,7 @@ def test_package_refuses_missing_part(part, tmp_path):
         "clang": (os.path.join(p.llvm, "bin", "clang"), "clang"),
         "ld.lld": (os.path.join(p.llvm, "bin", "ld.lld"), "ld.lld"),
         "LICENSE.TXT": (os.path.join(p.llvm, "LICENSE.TXT"), "LICENSE.TXT"),
-        "kit": (p.kit, "--kit's zip"),
+        "kit": (p.kits[0], "--kit's zip"),
         "README.md": (os.path.join(p.root, "README.md"), "README.md"),
         "LICENSE": (os.path.join(p.root, "LICENSE"), "LICENSE"),
         "notices": (os.path.join(p.root, "tools", "release", "THIRD-PARTY-NOTICES.md"), "THIRD-PARTY-NOTICES.md"),
@@ -161,14 +166,60 @@ def test_package_refuses_missing_part(part, tmp_path):
     assert not os.path.exists(p.out) or not os.listdir(p.out)
 
 
-def test_package_refuses_another_versions_kit(tmp_path):
+def test_package_carries_both_kits(tmp_path):
     p = Parts(tmp_path)
-    other = write(tmp_path / "k2" / f"kit-switch2-{V}.zip", zip_bytes({"VERSION": "0.0.0-gabc1234\n"}))
+    with zipfile.ZipFile(p.make()) as z:
+        kits = sorted(n for n in z.namelist() if n.startswith(f"{p.top()}/kit/") and n.endswith(".zip"))
+    assert kits == [f"{p.top()}/kit/kit-switch1-{V}.zip", f"{p.top()}/kit/kit-switch2-{V}.zip"]
+    # the order the kits are given in does not matter
+    assert open(p.make(kits=p.kits[::-1]), "rb").read() == open(p.make(), "rb").read()
+
+
+def test_package_refuses_one_kit(tmp_path):
+    p = Parts(tmp_path)
+    with pytest.raises(mp.PackageError, match=r"--kit: kit-switch1-0\.1\.0-rc1\.zip is missing"):
+        p.make(kits=[p.kits[1]])
+    with pytest.raises(mp.PackageError, match=r"--kit: kit-switch2-0\.1\.0-rc1\.zip is missing"):
+        p.make(kits=[p.kits[0]])
+    with pytest.raises(mp.PackageError) as e:
+        p.make(kits=[])
+    assert [l.split(":")[1].strip() for l in str(e.value).splitlines()] == [
+        f"kit-switch1-{V}.zip is missing", f"kit-switch2-{V}.zip is missing"]
+    assert not os.path.exists(p.out) or not os.listdir(p.out)
+
+
+def test_package_refuses_two_of_one_console(tmp_path):
+    p = Parts(tmp_path)
+    dup = write(tmp_path / "k2" / f"kit-switch2-{V}.zip", open(p.kits[1], "rb").read())
+    with pytest.raises(mp.PackageError) as e:
+        p.make(kits=[p.kits[1], dup])
+    lines = str(e.value).splitlines()
+    assert any(re.match(rf"--kit: kit-switch2-{re.escape(V)}\.zip is given twice", l) for l in lines), lines
+    assert any("kit-switch1-" in l and "missing" in l for l in lines), lines
+    # a third kit is refused too, with the extra one named
+    third = write(tmp_path / "k3" / f"kit-switch1-{V}.zip", open(p.kits[0], "rb").read())
+    with pytest.raises(mp.PackageError, match=r"--kit: kit-switch1-0\.1\.0-rc1\.zip is given twice"):
+        p.make(kits=p.kits + [third])
+    other = write(tmp_path / "k4" / "extra.zip", b"x")
+    with pytest.raises(mp.PackageError, match=r"--kit extra\.zip is not kit-switch1-"):
+        p.make(kits=p.kits + [other])
+    assert not os.path.exists(p.out) or not os.listdir(p.out)
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_package_refuses_another_versions_kit(which, tmp_path):
+    p = Parts(tmp_path)
+    c = CONSOLES[which]
+    keep = p.kits[1 - which]
+    other = write(tmp_path / "k2" / f"kit-{c}-{V}.zip", zip_bytes({"VERSION": "0.0.0-gabc1234\n"}))
+    kits = [other, keep] if which == 0 else [keep, other]
     with pytest.raises(mp.PackageError, match=r"its VERSION is 0\.0\.0-gabc1234, not 0\.1\.0-rc1"):
-        p.make(kit=other)
-    renamed = write(tmp_path / "k3" / "kit-switch2-0.0.9.zip", open(p.kit, "rb").read())
-    with pytest.raises(mp.PackageError, match=r"--kit is kit-switch2-0\.0\.9\.zip, not kit-switch2-0\.1\.0-rc1\.zip"):
-        p.make(kit=renamed)
+        p.make(kits=kits)
+    renamed = write(tmp_path / "k3" / f"kit-{c}-0.0.9.zip", open(p.kits[which], "rb").read())
+    kits = [renamed, keep] if which == 0 else [keep, renamed]
+    with pytest.raises(mp.PackageError, match=rf"--kit kit-{c}-0\.0\.9\.zip is not kit-switch1-0\.1\.0-rc1\.zip or "
+                                              rf"kit-switch2-0\.1\.0-rc1\.zip"):
+        p.make(kits=kits)
     with pytest.raises(mp.PackageError, match="not a version"):
         p.make(version="../x")
 
@@ -185,13 +236,15 @@ def test_package_refuses_home_path(tmp_path):
     # /Volumes/ whoever packs; UTF-16LE (Windows binaries' strings); inside the kit's members
     write(os.path.join(p.llvm, "lib", "clang", "23", "include", "x.h"), b"/* /Volumes/Store/build */")
     write(os.path.join(p.dist, mp.exe_name(p.os_name)), "\0/home/packer/AppData\0".encode("utf-16-le"), 0o755)
-    write(p.kit, zip_bytes({"VERSION": f"{V}\n", "link/runtime.o": b"..../home/packer/repo/src/a.c...."}))
+    write(p.kits[0], zip_bytes({"VERSION": f"{V}\n", "link/runtime.o": b"..../home/packer/repo/src/a.c...."}))
+    write(p.kits[1], zip_bytes({"VERSION": f"{V}\n", "link/runtime.o": b"..../home/packer/repo/src/b.c...."}))
     with pytest.raises(mp.PackageError) as e:
         p.make()
     lines = sorted(str(e.value).splitlines())
     assert lines == sorted([
         f"REFUSED {p.top()}/ff7nx-builder: holds /home/packer (this machine's home folder)",
         f"REFUSED {p.top()}/llvm/lib/clang/23/include/x.h: holds /Volumes/ (a macOS disk's path)",
+        f"REFUSED {p.top()}/kit/kit-switch1-{V}.zip (link/runtime.o): holds /home/packer (this machine's home folder)",
         f"REFUSED {p.top()}/kit/kit-switch2-{V}.zip (link/runtime.o): holds /home/packer (this machine's home folder)",
     ]), lines
 
@@ -258,7 +311,7 @@ def test_package_accepts_third_party_build_paths(tmp_path):
     """R20: devkitPro's maintainer paths in the kit's runtime.o (newlib's __FILE__), and LLVM's and Python's own
     build-machine paths, are third-party: only this machine's home and /Volumes/ are refused."""
     p = Parts(tmp_path)
-    write(p.kit, zip_bytes({"VERSION": f"{V}\n",
+    write(p.kits[0], zip_bytes({"VERSION": f"{V}\n",
                             "link/runtime.o": b"/home/maintainer/pacman-packages/newlib/src/libc/stdio/vfprintf.c"}))
     write(os.path.join(p.llvm, "bin", "clang"), b"/Users/runner/work/llvm-project/llvm-project/clang/lib", 0o755)
     write(os.path.join(p.dist, "_internal", "libpython3.12.dylib"), b"/Users/builder/python/Modules/main.c")
@@ -338,10 +391,15 @@ def test_package_refuses_a_stray_symlink(target, tmp_path):
 def test_cli(tmp_path, capsys):
     assert mp.main([]) == 64
     p = Parts(tmp_path)
-    os.remove(p.kit)
-    argv = ["--os", p.os_name, "--dist", p.dist, "--llvm", p.llvm, "--kit", p.kit, "--version", V, "--out", p.out]
+    os.remove(p.kits[0])
+    argv = ["--os", p.os_name, "--dist", p.dist, "--llvm", p.llvm, "--kit", p.kits[0], "--kit", p.kits[1],
+            "--version", V, "--out", p.out]
     assert mp.main(argv) == 1
     assert "make_package: missing --kit's zip: " in capsys.readouterr().err
+    write(p.kits[0], zip_bytes({"VERSION": f"{V}\n"}))
+    assert mp.main(argv) == 0   # both --kit given: made
+    assert mp.main(argv[:argv.index("--kit")] + argv[argv.index("--kit") + 2:]) == 1   # one --kit: refused
+    assert "make_package: --kit: kit-switch1-" in capsys.readouterr().err
 
 
 # ---- the notices ----

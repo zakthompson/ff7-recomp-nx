@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
 """Make a player's package: one zip per OS holding the frozen builder, the LLVM it runs and the engine kit.
 
-usage: make_package.py --os {windows-x64,macos-arm64,linux-x64} --dist DIR --llvm DIR --kit ZIP --version V --out DIR
+usage: make_package.py --os {windows-x64,macos-arm64,linux-x64} --dist DIR --llvm DIR --kit ZIP --kit ZIP --version V --out DIR
 
   --dist     PyInstaller's output folder for builder/ff7nx-builder.spec (DIST/ff7nx-builder): the ff7nx-builder
              executable (ff7nx-builder.exe on Windows) and _internal/. Nothing else in it is packed (a trial run may
              have put llvm/ and kit/ there: logged and left out)
   --llvm     the LLVM folder tools/nx/fetch_llvm.py made for that OS (bin/clang, bin/ld.lld, lib/clang/, LICENSE.TXT)
-  --kit      the engine kit, kit-switch2-<V>.zip, whose VERSION is V
+  --kit      an engine kit, given twice: kit-switch1-<V>.zip and kit-switch2-<V>.zip (kitformat.zip_name), each with
+             VERSION V, one per console
   --version  V: the package's version (the nx-v tag's, without nx-v)
   --out      where ff7-recomp-nx-<V>-<os>.zip is written
 
-The zip holds one folder, ff7-recomp-nx-<V>-<os>/: ff7nx-builder[.exe], _internal/, llvm/, kit/kit-switch2-<V>.zip,
-README.md and LICENSE (the repo's), THIRD-PARTY-NOTICES.md and licenses/ (this folder's notices, and the licence
+The zip holds one folder, ff7-recomp-nx-<V>-<os>/: ff7nx-builder[.exe], _internal/, llvm/, kit/kit-switch1-<V>.zip,
+kit/kit-switch2-<V>.zip, README.md and LICENSE (the repo's), THIRD-PARTY-NOTICES.md and licenses/ (this folder's notices, and the licence
 texts of the builder app's parts: tools/release/licenses/package/). It is refused, and no zip written, when:
   - a part is missing: those above, or capstone's native library in _internal/ (the lift cannot run without it);
-  - the kit is not kit-switch2-<V>.zip, or its VERSION is not V;
+  - --kit is not given exactly twice, once per console (the line names the kit that is missing, given twice, or
+    not one of the two), or a kit's VERSION is not V;
   - any file under the folder holds /Volumes/ (a macOS disk's path) or this machine's home folder ($HOME, and on
     Windows %USERPROFILE%), as UTF-8 or UTF-16LE text, a Windows home in either separator and any case. Every file
     is read: the kit's members unpacked, and the PyInstaller executable's zlib streams (its compressed modules)
@@ -46,12 +48,13 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "builder"))   # the kit's name is builder/ff7nx/kitformat.py's (S1b ruling R20)
+from ff7nx import consoles, kitformat  # noqa: E402
 OSES = ("windows-x64", "macos-arm64", "linux-x64")
 APP = "ff7nx-builder"
 INTERNAL = "_internal"
 # capstone's native library, as its wheel names it on each OS (the self-test's first check loads it)
 CAPSTONE_LIB = {"windows-x64": "capstone.dll", "macos-arm64": "libcapstone.dylib", "linux-x64": "libcapstone.so"}
-KIT_NAME = "kit-switch2-{version}.zip"
 PACKAGE_NAME = "ff7-recomp-nx-{version}-{os}"
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*")
 NOTICES = os.path.join("tools", "release", "THIRD-PARTY-NOTICES.md")
@@ -248,7 +251,7 @@ def _kit_version(kit):
         raise PackageError(f"{kit}: its VERSION cannot be read ({e}): not an engine kit") from None
 
 
-def parts(os_name, dist, llvm, kit, version, root=ROOT):
+def parts(os_name, dist, llvm, kits, version, root=ROOT):
     """The package's entries: (arcname, path, kind[, target]), kind file, dir or link, sorted by arcname. PackageError
     naming every part that is missing."""
     top = PACKAGE_NAME.format(version=version, os=os_name)
@@ -258,8 +261,8 @@ def parts(os_name, dist, llvm, kit, version, root=ROOT):
               (os.path.join(dist, INTERNAL), os.path.isdir, f"--dist's {INTERNAL}/ (PyInstaller's onedir folder)"),
               (tool("clang"), os.path.isfile, "--llvm's clang"), (tool("ld.lld"), os.path.isfile, "--llvm's ld.lld"),
               (os.path.join(llvm, "LICENSE.TXT"), os.path.isfile, "--llvm's LICENSE.TXT"),
-              (kit, os.path.isfile, "--kit's zip"),
               (os.path.join(root, PACKAGE_LICENSES), os.path.isdir, "the package's licence texts")]
+    checks += [(k, os.path.isfile, "--kit's zip") for k in kits]
     checks += [(os.path.join(root, src), os.path.isfile, src) for _, src in TOP_FILES]
     for path, ok, what in checks:
         if not ok(path):
@@ -267,14 +270,24 @@ def parts(os_name, dist, llvm, kit, version, root=ROOT):
     if os.path.isdir(os.path.join(dist, INTERNAL)) and not _find(os.path.join(dist, INTERNAL), CAPSTONE_LIB[os_name]):
         missing.append(f"missing capstone's native library ({CAPSTONE_LIB[os_name]}) in {os.path.join(dist, INTERNAL)}:"
                        " PyInstaller did not bundle it (the spec's collect_all(\"capstone\"))")
-    want = KIT_NAME.format(version=version)
-    if os.path.isfile(kit):
-        if os.path.basename(kit) != want:
-            missing.append(f"--kit is {os.path.basename(kit)}, not {want}: the package carries its version's kit")
-        else:
-            got = _kit_version(kit)
+    wants = {c: kitformat.zip_name(c, version) for c in consoles.KEYS}   # console -> its kit's file name
+    given = {}
+    for kit in kits:
+        c = next((c for c, w in wants.items() if w == os.path.basename(kit)), None)
+        if c is None:
+            missing.append(f"--kit {os.path.basename(kit)} is not {' or '.join(wants.values())}: the package carries "
+                           "its version's kit of each console")
+            continue
+        given.setdefault(c, []).append(kit)
+    for c, w in wants.items():
+        if not given.get(c):
+            missing.append(f"--kit: {w} is missing: the package carries one kit per console")
+        elif len(given[c]) > 1:
+            missing.append(f"--kit: {w} is given twice: the package carries one kit per console")
+        elif os.path.isfile(given[c][0]):
+            got = _kit_version(given[c][0])
             if got != version:
-                missing.append(f"{kit}: its VERSION is {got}, not {version}")
+                missing.append(f"{given[c][0]}: its VERSION is {got}, not {version}")
     if missing:
         raise PackageError("\n".join(missing))
     others = sorted(set(os.listdir(dist)) - {exe, INTERNAL} - set(SKIP_NAMES))
@@ -286,8 +299,9 @@ def parts(os_name, dist, llvm, kit, version, root=ROOT):
     _walk(os.path.join(dist, INTERNAL), f"{top}/{INTERNAL}", os_name, entries)
     entries.append((f"{top}/llvm/", llvm, "dir"))
     _walk(llvm, f"{top}/llvm", os_name, entries, run_dir="bin")
-    entries.append((f"{top}/kit/", os.path.dirname(os.path.abspath(kit)), "dir"))
-    entries.append((f"{top}/kit/{want}", kit, "file"))
+    entries.append((f"{top}/kit/", os.path.dirname(os.path.abspath(kits[0])), "dir"))
+    for c, w in wants.items():
+        entries.append((f"{top}/kit/{w}", given[c][0], "file"))
     for arc, src in TOP_FILES:
         entries.append((f"{top}/{arc}", os.path.join(root, src), "file"))
     entries.append((f"{top}/licenses/", os.path.join(root, PACKAGE_LICENSES), "dir"))
@@ -342,7 +356,7 @@ def write_zip(entries, zpath):
                     shutil.copyfileobj(f, w, CHUNK)
 
 
-def make_package(os_name, dist, llvm, kit, version, out, *, root=ROOT, env=None):
+def make_package(os_name, dist, llvm, kits, version, out, *, root=ROOT, env=None):
     """Write <out>/ff7-recomp-nx-<version>-<os>.zip; returns its path. PackageError (one line per problem) when it
     is refused: nothing is written then."""
     env = os.environ if env is None else env
@@ -350,7 +364,7 @@ def make_package(os_name, dist, llvm, kit, version, out, *, root=ROOT, env=None)
         raise PackageError(f"--os {os_name}: one of {', '.join(OSES)}")
     if not VERSION_RE.fullmatch(version):
         raise PackageError(f"--version {version}: not a version (0.1.0, 0.1.0-rc1, 0.0.0-gabc1234)")
-    entries = parts(os_name, os.path.abspath(dist), os.path.abspath(llvm), os.path.abspath(kit), version, root)
+    entries = parts(os_name, os.path.abspath(dist), os.path.abspath(llvm), [os.path.abspath(k) for k in kits], version, root)
     needs, note = needles(env)
     if note:
         log(note)
@@ -378,7 +392,8 @@ def main(argv=None):
     p.add_argument("--os", required=True, choices=OSES, dest="os_name")
     p.add_argument("--dist", required=True, help="PyInstaller's DIST/ff7nx-builder")
     p.add_argument("--llvm", required=True, help="fetch_llvm.py's folder for that OS")
-    p.add_argument("--kit", required=True, help="kit-switch2-<V>.zip")
+    p.add_argument("--kit", required=True, action="append", dest="kits",
+                   help="kit-switch1-<V>.zip and kit-switch2-<V>.zip: given twice, once per console")
     p.add_argument("--version", required=True, help="the package's version (the tag's, without nx-v)")
     p.add_argument("--out", required=True, help="where the zip is written")
     try:
@@ -386,7 +401,7 @@ def main(argv=None):
     except SystemExit as e:
         return 64 if e.code else 0
     try:
-        make_package(a.os_name, a.dist, a.llvm, a.kit, a.version, a.out)
+        make_package(a.os_name, a.dist, a.llvm, a.kits, a.version, a.out)
     except PackageError as e:
         print("\n".join(f"make_package: {line}" for line in str(e).splitlines()), file=sys.stderr)
         return 1

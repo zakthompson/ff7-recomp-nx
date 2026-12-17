@@ -1,14 +1,15 @@
 # The per-OS packages of a release: ff7-recomp-nx-<V>-<os>.zip for Windows, macOS and Linux, and SHA256SUMS.txt.
 #
-# Run it by hand (Actions > release > Run workflow) with an nx-v tag whose draft release already holds the engine kit,
-# kit-switch2-<V>.zip (built on a Mac with devkitPro: tools/nx/build_kit.sh --release). Each OS builds the frozen
-# builder (builder/ff7nx-builder.spec) with the pinned PyInstaller, adds the LLVM it runs
-# (tools/nx/fetch_llvm.py) and the kit, packs them (tools/release/make_package.py), unzips the package as a player
-# would and runs its --self-test, then uploads the zip to the draft. On macOS the package job only builds; a separate
+# Run it by hand (Actions > release > Run workflow) with an nx-v tag whose draft release already holds both engine kits,
+# kit-switch1-<V>.zip and kit-switch2-<V>.zip (built on a Mac with devkitPro: tools/nx/build_kit.sh --console switch1
+# --release and tools/nx/build_kit.sh --release). Each OS builds the frozen builder (builder/ff7nx-builder.spec) with
+# the pinned PyInstaller, adds the LLVM it runs (tools/nx/fetch_llvm.py) and the two kits, packs them
+# (tools/release/make_package.py), unzips the package as a player would and runs its --self-test once per console
+# (--console switch1, --console switch2), then uploads the zip to the draft. On macOS the package job only builds; a separate
 # job, macos-sign, which runs no third-party code before the secrets, signs the bundle and LLVM with the maintainer's
 # Developer ID, packs and notarizes the zip (secrets MACOS_CERT_P12, MACOS_CERT_PASSWORD, APPLE_API_KEY_P8,
 # APPLE_API_KEY_ID, APPLE_API_ISSUER_ID), and quarantines the unzipped copy before its self-test. The last job uploads
-# the checksums of the four assets. The release stays a draft: publishing is a person's step.
+# the checksums of the five assets (the two kits and three packages). The release stays a draft: publishing is a person's step.
 name: release
 
 on:
@@ -59,7 +60,7 @@ jobs:
             echo "::error::there is no tag $TAG in $GH_REPO: push the tag (git push origin $TAG) before running this"
             exit 1
           fi
-      - name: the release is a draft holding the kit
+      - name: the release is a draft holding both kits
         env:
           V: ${{ steps.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
@@ -70,16 +71,20 @@ jobs:
             exit 1
           fi
           gh release view "$TAG" --json assets --jq '.assets[].name' | tee assets.txt
-          if ! grep -qx "kit-switch2-$V.zip" assets.txt; then
-            echo "::error::the draft $TAG has no kit-switch2-$V.zip: upload the release kit first"
-            exit 1
-          fi
-          gh release download "$TAG" --pattern "kit-switch2-$V.zip" --dir kit
-          kv=$(unzip -p "kit/kit-switch2-$V.zip" VERSION | tr -d '\r\n')
-          if [ "$kv" != "$V" ]; then
-            echo "::error::kit-switch2-$V.zip's VERSION is $kv, not $V: build the kit from the tag (tools/nx/build_kit.sh --release)"
-            exit 1
-          fi
+          for kit in "kit-switch1-$V.zip" "kit-switch2-$V.zip"; do
+            if ! grep -qx "$kit" assets.txt; then
+              echo "::error::the draft $TAG has no $kit: upload both release kits first (tools/nx/build_kit.sh --console switch1 --release, tools/nx/build_kit.sh --release)"
+              exit 1
+            fi
+          done
+          gh release download "$TAG" --pattern "kit-switch1-$V.zip" --pattern "kit-switch2-$V.zip" --dir kit
+          for kit in "kit-switch1-$V.zip" "kit-switch2-$V.zip"; do
+            kv=$(unzip -p "kit/$kit" VERSION | tr -d '\r\n')
+            if [ "$kv" != "$V" ]; then
+              echo "::error::$kit's VERSION is $kv, not $V: build the kits from the tag (tools/nx/build_kit.sh --release, with --console switch1)"
+              exit 1
+            fi
+          done
 
   package:
     name: package (${{ matrix.os_name }})
@@ -139,12 +144,12 @@ jobs:
           fi
           python tools/release/pe_imports.py "${pe[@]}"
 
-      - name: the engine kit from the draft
+      - name: the engine kits from the draft
         if: runner.os != 'macOS'   # macos-sign fetches its own
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$TAG" --pattern "kit-switch2-$V.zip" --dir "$RUNNER_TEMP/kit"
+          gh release download "$TAG" --pattern "kit-switch1-$V.zip" --pattern "kit-switch2-$V.zip" --dir "$RUNNER_TEMP/kit"
           ls -l "$RUNNER_TEMP/kit"
 
       - name: PyInstaller
@@ -217,7 +222,8 @@ jobs:
         if: runner.os != 'macOS'
         run: |
           python tools/release/make_package.py --os "$OS_NAME" --dist "$RUNNER_TEMP/dist/ff7nx-builder" \
-            --llvm "$RUNNER_TEMP/llvm" --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/out"
+            --llvm "$RUNNER_TEMP/llvm" --kit "$RUNNER_TEMP/kit/kit-switch1-$V.zip" \
+            --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/out"
 
       # unzipped as a player would: Info-ZIP's unzip, ditto (Archive Utility's engine), PowerShell's Expand-Archive
       - name: unzip (Linux)
@@ -243,7 +249,8 @@ jobs:
           fi
           "$ld" --version
           "$app/$EXE" --version
-          "$app/$EXE" --self-test
+          "$app/$EXE" --self-test --console switch1
+          "$app/$EXE" --self-test --console switch2
 
       - name: upload to the draft
         if: runner.os != 'macOS'
@@ -302,11 +309,11 @@ jobs:
           test -x "$RUNNER_TEMP/in/dist/ff7nx-builder/ff7nx-builder"
           test -L "$RUNNER_TEMP/in/llvm/bin/ld.lld"
 
-      - name: the engine kit from the draft
+      - name: the engine kits from the draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$TAG" --pattern "kit-switch2-$V.zip" --dir "$RUNNER_TEMP/kit"
+          gh release download "$TAG" --pattern "kit-switch1-$V.zip" --pattern "kit-switch2-$V.zip" --dir "$RUNNER_TEMP/kit"
           ls -l "$RUNNER_TEMP/kit"
 
       # Developer ID signing: every Mach-O file of the bundle and of LLVM, hardened runtime, a secure timestamp, so that
@@ -371,7 +378,8 @@ jobs:
       - name: make_package.py
         run: |
           python tools/release/make_package.py --os "$OS_NAME" --dist "$RUNNER_TEMP/in/dist/ff7nx-builder" \
-            --llvm "$RUNNER_TEMP/in/llvm" --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/out"
+            --llvm "$RUNNER_TEMP/in/llvm" --kit "$RUNNER_TEMP/kit/kit-switch1-$V.zip" \
+            --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/out"
 
       # Apple's notarization of the zip players download; the job fails unless Apple accepts it. A zip cannot carry a
       # stapled ticket: Gatekeeper looks the files up online the first time they open. No Python runs in this step.
@@ -427,7 +435,8 @@ jobs:
           test -L "$app/llvm/bin/ld.lld"   # a symlink still: lld picks its flavour from its name
           "$app/llvm/bin/ld.lld" --version
           "$app/ff7nx-builder" --version
-          "$app/ff7nx-builder" --self-test
+          "$app/ff7nx-builder" --self-test --console switch1
+          "$app/ff7nx-builder" --self-test --console switch2
 
       - name: upload to the draft
         env:
@@ -443,16 +452,16 @@ jobs:
     env:
       V: ${{ needs.draft.outputs.version }}
     steps:
-      - name: the four assets' checksums
+      - name: the five assets' checksums
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir assets
-          gh release download "$TAG" --dir assets --pattern "kit-switch2-$V.zip" \
-            --pattern "ff7-recomp-nx-$V-windows-x64.zip" --pattern "ff7-recomp-nx-$V-macos-arm64.zip" \
+          gh release download "$TAG" --dir assets --pattern "kit-switch1-$V.zip" \
+            --pattern "kit-switch2-$V.zip" --pattern "ff7-recomp-nx-$V-windows-x64.zip" --pattern "ff7-recomp-nx-$V-macos-arm64.zip" \
             --pattern "ff7-recomp-nx-$V-linux-x64.zip"
           cd assets
-          [ "$(find . -type f | wc -l)" -eq 4 ] || { ls -l; echo "::error::expected the kit and three packages"; exit 1; }
+          [ "$(find . -type f | wc -l)" -eq 5 ] || { ls -l; echo "::error::expected the two kits and three packages"; exit 1; }
           sha256sum -- * | tee ../SHA256SUMS.txt
       - name: upload to the draft
         env:

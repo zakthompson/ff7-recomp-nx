@@ -4,12 +4,12 @@
 
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/zakthompson)
 
-A fork of [bhuiyah's excellent ff7-recomp-android](https://github.com/bhuiyah/ff7-recomp-android) targeting Switch 2.
+A fork of [bhuiyah's excellent ff7-recomp-android](https://github.com/bhuiyah/ff7-recomp-android) targeting Switch 1 and Switch 2.
 
-FINAL FANTASY VII (the PC release sold on Steam) recompiled to run natively on the Nintendo Switch 2, as homebrew.
+FINAL FANTASY VII (the PC release sold on Steam) recompiled to run natively on the Nintendo Switch (original, Lite or OLED) and the Nintendo Switch 2, as homebrew.
 
 This is a static recompilation, not an emulator: the game's 32-bit x86 code is translated to C and compiled for the
-Switch 2's ARM64 CPU, on your own PC, from your own copy of the game. The graphics go through
+console's ARM64 CPU, on your own PC, from your own copy of the game. The graphics go through
 [FFNx](https://github.com/julianxhokaxhiu/FFNx) on Vulkan. A launcher in the same app installs mods from the 7th
 Heaven catalogs, changes settings and manages save states before you play.
 
@@ -24,7 +24,9 @@ Heaven catalogs, changes settings and manages save states before you play.
 
 - **FINAL FANTASY VII from Steam**, installed (or its folder copied) on your PC. The builder accepts the current Steam
   release's 1.02 `ff7_en` exe only. The older "2013 Edition" is refused, with a message saying so.
-- **A Nintendo Switch 2 that runs homebrew**, with the homebrew menu (hbmenu). Switch 1 is not supported yet.
+- **A Nintendo Switch or a Nintendo Switch 2 that runs homebrew**, with the homebrew menu (hbmenu). On a Switch 1 (any
+  model that runs homebrew with hbmenu), hbmenu must be started in title takeover (see "Play"). Each package carries
+  the files for both consoles, and the builder asks which one you are building for.
 - **A PC** to run the builder:
 
   | PC | Package | Status |
@@ -71,8 +73,9 @@ devkitPro, Python or anything else to install.
 
 ### The guided start
 
-Started with no options (a double-click, or no arguments in a terminal), the builder asks three questions:
+Started with no options (a double-click, or no arguments in a terminal), the builder asks four questions:
 
+0. **The console:** Switch 1 or Switch 2. The builder remembers the last answer.
 1. **The game.** It looks for FINAL FANTASY VII in Steam's libraries and shows what it found. Press Enter to use it
    (or type its number when there are several), or paste another folder. If it finds nothing, it says how to find the
    folder in Steam (right-click the game, then Manage > Browse local files). A pasted folder may have quotes around
@@ -80,15 +83,15 @@ Started with no options (a double-click, or no arguments in a terminal), the bui
 2. **Where the files go:**
    - `1`: a folder, such as your SD card's root, with the card in your PC's reader. On Windows, type its drive (such
      as `E:\`); on macOS, drag the card from Finder's sidebar into the window.
-   - `2`: straight to the Switch 2 over Wi-Fi. Start the FTP server app on the console first, then type the address
+   - `2`: straight to the console over Wi-Fi. Start the FTP server app on the console first, then type the address
      it shows, such as `<console-ip>:5000`.
 3. **The game languages:** press Enter for English, or type the ones you want, with commas (such as `en,fr`). The
    choices are `en` (English), `fr` (French), `de` (German) and `es` (Spanish).
 
 It then shows the command it runs (`Starting: ...`), builds, and ends with what to do next:
 
-- "All done. If that folder is your SD card, eject it safely, put it in your Switch 2 and start ff7-recomp-nx from the
-  homebrew menu." (over FTP: "All done. On your Switch 2, start ff7-recomp-nx from the homebrew menu.");
+- "All done. If that folder is your SD card, eject it safely, put it in your console and start ff7-recomp-nx from the
+  homebrew menu." (over FTP: "All done. On your console, start ff7-recomp-nx from the homebrew menu."; the builder says Switch 1 or Switch 2);
 - or "The build stopped: the lines above say why. Fix that, then start the builder again: your answers are kept.",
   with where the whole log is.
 
@@ -127,7 +130,7 @@ that changed since last time.
 
 ### Play
 
-On the Switch 2, open the homebrew menu **in title takeover** (hold R while you start a game) and choose ff7-recomp-nx.
+On either console, open the homebrew menu **in title takeover** (hold R while you start a game) and choose ff7-recomp-nx.
 The launcher opens: press Play. Started from the album (applet mode), it stops with a message instead, because that
 mode leaves too little memory for the game.
 
@@ -213,9 +216,11 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
   libraries (borealis and SDL3); it is also why the launcher has its own keyboard instead of the system's.
 - **A rare crash at start:** a crash (error 2168-0002) in the first seconds of a game start, during the logo movie
   or while loading a save, has been seen a few times. Start the app again if it happens.
-- **120 FPS mode:** fields run at 120 FPS; battles stay at 60, as upstream.
+- **120 FPS mode (Switch 2 only):** fields run at 120 FPS; battles stay at 60, as upstream.
 - **Game speed:** movies stutter at 2x and 3x speed.
-- **Switch 1:** not supported yet.
+- **Switch 1: no 120 FPS.** The frame-rate setting offers the original and 60 FPS only.
+- **Switch 1: less memory.** The original Switch has less memory than the Switch 2. A mod that runs out of it ends the
+  game with an error message, back to the launcher.
 - **Save states:** load only states you made with this build. A state from another version of the app is refused, and
   so is one made with the game in another language (set the language back to load it).
 - **The quick menu:** docking or undocking while it is open blacks out the picture behind it until it closes. A state
@@ -226,7 +231,7 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
 
 ## Roadmap
 
-1. Switch 1 support
+1. ~~Switch 1 support~~ (done)
 2. A setup GUI
 
 ## Reporting a problem
@@ -252,7 +257,7 @@ tests, the engine kit and the packages. [CONTRIBUTING.md](CONTRIBUTING.md) says 
 
 The maintainer is a software engineer by trade, but ff7-recomp-nx was created with extensive use of agentic AI: AI
 coding agents wrote much of its code, tests and documentation, working under the maintainer's direction. Each release
-candidate is checked on a Switch 2 before it is released.
+candidate is checked on both consoles before it is released.
 
 ## Credits and licences
 
