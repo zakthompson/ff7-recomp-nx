@@ -95,8 +95,19 @@ staged, not pushed (S1b pre-flight P3).
 
 ### Q-S1-4: frame times on Switch 1 (M3-R2's bar: under 1% of frames over 25 ms, movie windows left out)
 
-Status: **open** (queued 2026-12-16, S1a Task 6). It runs after Q-S1-3 passes (the game must start, show the title
-screen and survive a dock change first). Unmodded Switch 1 at stock clocks: before the run Zak checks that sys-clk (or
+Status: **data in, the world map still open** (2026-12-17; queued 2026-12-16, S1a Task 6).
+- **Launch A** (scale 2) is in `logs/q-s1-4a/`. Zak started a new game and played fields and battles docked, then
+  undocked; the end ran at 3x speed.
+- **Launch B** (scale 1, docked) is in `logs/q-s1-4b/`.
+- **Both launches' first try** crashed at the Play relaunch with 2345-0038: the time-service leak below.
+- **The results** are in NX_NOTES "Switch 1 (S1a)":
+  - docked field and battle pass at scale 1;
+  - at scale 2 docked, field fails at 1.49%, about half of it movie edges (0.78% without them), and battle passes;
+  - one stall of about 75 ms every 10 s, likely the game thread's stderr writes (proposed fix pending).
+- **The world map is not covered** (no save there). That step stays open for a later card. The rest of the entry is
+  kept as it ran.
+
+It runs after Q-S1-3 passes (the game must start, show the title screen and survive a dock change first). Unmodded Switch 1 at stock clocks: before the run Zak checks that sys-clk (or
 any overclock tool) is not raising the donor title's clocks; the `nx: clocks` line in nx.log then shows what the run saw.
 - **Build:** `FF7NX_LAUNCHER=stub bash tools/nx/build_switch1.sh --game` at the commit that queued this entry (it adds
   the `nx: clocks cpu N MHz gpu N MHz emc N MHz (clkrst rc 0x..)` line after the first frame window).
@@ -153,13 +164,24 @@ any overclock tool) is not raising the donor title's clocks; the `nx: clocks` li
   Play is normal, not a failure. At step 3 a failure is hbmenu not coming back (a black screen that stays, or the
   console returning to the Home menu).
   Pass: all three rounds reach the stub screen and the title screen, hbmenu comes back each time, and no error
-  screen or crash report appears. Claude reads `logs/nx.log` for the signal: one `==== nx boot ==== (clock N; ...)`
+  screen or crash report appears.
+  **Result: passed** (card 3, 2026-12-17, `logs/card3/`): 3 rounds plus the bring-up, 7 boots in one hbloader
+  session. Every boot logged "previous run exited cleanly", and `atmosphere/crash_reports` had no new entry (its
+  listing matched the one taken before the card). Claude reads `logs/nx.log` for the signal: one `==== nx boot ==== (clock N; ...)`
   line per start, 6 in all, and no error screen. The clock value is not part of the check.
 
 ### Q-S1-3: the game on Switch 1 (OpenGL ES on switch-mesa, the stub launcher)
 
-Status: **open**, attempt 3 to come (queued 2026-12-16, S1a Task 5). It runs after Q-S1-2 (the bring-up proves EGL,
-the heap-backed guest window and the dock changes first; if Q-S1-2 fails, fix that before this run).
+Status: **passed on attempt 3** (Zak, 2026-12-17, build g5c1ea61, logs in `logs/q-s1-run3/`). Handheld, stock clocks
+(cpu 1020, gpu 307, emc 1331 MHz).
+- **The run:** credits, title, new game, the first battle, a save state saved and loaded, then Quit to hbmenu, with
+  no crash.
+- **The log:** bgfx's render thread `stack 8192 KB`; `ffnx: bgfx renderer OpenGL ES 3.1 (no fallback), 1280x720`;
+  12 threads made and all closed; `nv service closed` at the gpu teardown; the heap restored to 3184 MB.
+- **hbmenu** was fine afterwards.
+
+It ran after Q-S1-2 (the bring-up proves EGL, the heap-backed guest window and the dock changes first; if Q-S1-2
+fails, fix that before this run).
 
 Attempt 1 (2026-12-16): the stub launcher refused Play, "Missing game file: ...FFNx.flat.vk.vert" (the Switch 1 game
 asked for Vulkan's shader set); fixed by 96d0cd1. Attempt 2 (2026-12-16, logs in `logs/q-s1-23/`): Play started the
@@ -206,8 +228,15 @@ with the graphics error screen through `nx_fatal`, not a hang).
 
 ### Q-S1-2: the Switch 1 bring-up (OpenGL ES on switch-mesa, the heap-backed guest window, dock changes)
 
-Status: **open**, run 4 to come (queued 2026-12-16, S1a Task 4; run 4 queued 2026-12-17). It needs Q-S1-1's findings
-only (done), so it runs on its own.
+Status: **passed on run 4** (Zak, 2026-12-17, card 3, bring-up g18f9780, logs in `logs/card3/`, the last boot).
+- **`[check] summary: 66 PASS, 0 FAIL`**, then `[check] PASS guest window released`.
+- **`[check] PASS still locked at exit: 0 block(s)`**: the thread fix is proven.
+- **hbmenu** stayed up, with no new crash report.
+- **One constant 1 MB host hole** is in the stack region, at the same address in every boot of the session from its
+  first boot. It is pre-existing in hbloader's process, not ours: its size and type match the main-thread stack. It
+  does not grow. Run 3's 132 KB thread-mirror hole is gone.
+
+It needs Q-S1-1's findings only (done), so it runs on its own.
 
 Run 1 (2026-12-16, logs in `logs/q-s1-2/`): **crashed** on the first frame of the colour loop (t+67 s, a data abort,
 far 0x0, in bgfx's `RendererContextGL::submit`). What passed before it: the heap backend (1728 MB reserved, 2 host holes

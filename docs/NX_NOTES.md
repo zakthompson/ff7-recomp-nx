@@ -129,6 +129,169 @@ targets stay exact, and `--exact` compares every target. A refresh is needed onl
 A title run declares only the stepped sites FFNx patches at start-up; a site stepped first in a later mode
 would be missed (none is today: every stepped site in the device's set is in the Mac's or is explained above).
 
+## Switch 1 (S1a)
+
+S1a (plan `docs/superpowers/plans/2026-12-16-nx-s1a-switch1-foundations.md`) built a developer game NRO for
+Switch 1: libnx, A57 code, FFNx on bgfx OpenGL ES 3.1 through switch-mesa, the heap-backed guest window and the stub
+launcher. Zak ran it on a Switch OLED under Atmosphère, unmodded, at stock clocks, in FFNx's 60 FPS mode. The logs
+are untracked: `logs/q-s1-run3/` (Q-S1-3 attempt 3), `logs/q-s1-4a/` and `logs/q-s1-4b/` (Q-S1-4), `logs/card3/` (Q-S1-2
+run 4 and the time-leak re-check). This section is the 60 FPS checkpoint's data (design §6.2).
+
+### Memory
+
+**The probe (Q-S1-1, six donor titles).** The details are in "Memory spike", "Switch 1", below.
+
+| Item | Retail titles | Forwarders |
+|---|---|---|
+| TotalMemorySize | 3189 MB | 3285 MB |
+| The heap the loader hands over | 3183 MB | 3279 MB |
+| SystemResourceSizeTotal | 0 | 0 |
+| Probe A (`svcMapPhysicalMemory`) | refused (2001-0125) | refused |
+| Probe B (heap grown, `svcMapMemory` into the stack region) | 1 GB, 0 bad pages, ~6 ms per 32 MB | the same |
+
+**The game runs.** All three ran with the provisional limits (host 2048 MB, guest keep 640 MB). The donor handed
+over 2977 MB, and the kernel heap was 2256 MB after the shrink.
+
+| Run | Host heap in use, highest (`nx: heap total 2049 MB, free N MB (newlib mallinfo)`, every 10 s) | Guest window committed at exit | Process memory used at exit |
+|---|---|---|---|
+| Q-S1-3, handheld, scale 2 | 444 MB (free 1605) | 48 MB | 2305 of 3189 MB |
+| Q-S1-4 A, docked then handheld, scale 2 | **449 MB** (free 1600) | **48 MB** | 2305 of 3189 MB |
+| Q-S1-4 B, docked, scale 1 | 408 MB (free 1641) | 48 MB | 2305 of 3189 MB |
+
+- **The host heap in use** is newlib's `mallinfo().uordblks`. It includes the GPU's memory (switch-mesa allocates it
+  from the heap) and the thread stacks: 64 MB for the game thread and 8 MB for bgfx's render thread. Scale 2 costs
+  about 40 MB more than scale 1.
+- **The guest window** committed 48 MB in every run (`heap backend release: 24 granule(s) of 2 MB unmapped (48 MB)`).
+  Commits are never given back before exit, so this is also the peak.
+- **The process.** 3189 MB in all. At exit it held 2305 MB: the NRO image below the heap (about 206 MB), the 2048 MB
+  host heap and the 48 MB guest. About 880 MB was never used.
+- **The final Switch 1 limits** (`nx_heap_limits_for(0)`, `src/nx/nx_pure.c`; Task 7's rule):
+  - host = 449 MB + 50% = **674 MB**;
+  - guest keep = max(4 × 48 MB, 256 MB) = **256 MB**;
+  - min host = the measured peak, **450 MB** (2 MB granules).
+
+  On the 2977 MB donor the split is host 674 MB and 2303 MB given back. Heavy texture mods are not measured yet:
+  that is Q-S1-6.
+
+### The GL stack
+
+- **Strings:** `GL_VENDOR 'nouveau', GL_RENDERER 'NV120', GL_VERSION 'OpenGL ES 3.2 Mesa 20.1.0-rc3'`.
+- **EGL:** `Mesa Project`, EGL 1.4.
+- **bgfx:** OpenGL ES 3.1, no fallback, maxTextureSize 16384, `bgfx::init` in 551–569 ms.
+- **FFNx:** `textures: sRGB BGRA8 is not supported by this GPU, using RGBA8`.
+
+### Frame times
+
+`tools/nx/frame_report.py` was run per run and display segment. The bar is under 1% of frames over 25 ms, with whole
+15 fps movie windows left out. The modes are FFNx's driver modes: 0 field, 1 battle, 3 menu (which includes the
+battle's spoils screen), 12 the battle swirl, 15/16/20 the credits, intro and main menu. The menu rows leave out the
+boot's first window: its driver mode reads 3 before the game runs.
+
+The p50 and p99 columns are medians of the 5 s windows' values. Two more columns are estimates:
+- "Without movie edges": the partial movie windows left out too. The tool leaves out only whole movie windows.
+- "And without the hitch": also without the periodic hitch's frames (below).
+
+| Run (clocks cpu/gpu/emc MHz) | Mode | Frames | p50 | p99 | Max | Over 25 ms | Bar | Without movie edges | And without the hitch |
+|---|---|---|---|---|---|---|---|---|---|
+| Q-S1-3, handheld 1280x720, scale 2 (1020/307/1331) | field | 5312 | 16.7 | 17.50 | 1127 | 1.56% | FAIL | 0.68% | 0.43% |
+| | battle | 1686 | 16.7 | 23.45 | 733 | 0.71% | PASS | 0.71% | 0.53% |
+| | menu | 345 | 16.7 | 27.60 | 152 | 1.16% | FAIL | | |
+| Q-S1-4 A, docked 1920x1080, scale 2 (1020/768/1600) | field | 9617 | 16.7 | 19.00 | 1144 | 1.49% | FAIL | 0.78% | 0.44% |
+| | battle | 2777 | 16.7 | 17.20 | 727 | 0.43% | PASS | 0.43% | 0.25% |
+| | menu | 579 | 16.7 | 129.8 | 155 | 1.38% | FAIL | | |
+| Q-S1-4 A, handheld after undocking, scale 2, 1x | field | 462 | 16.7 | 55.45 | 330 | 1.73% | FAIL (2 windows, both with a load) | | |
+| | battle | 873 | 16.7 | 20.40 | 732 | 0.80% | PASS | 0.80% | 0.57% |
+| Q-S1-4 B, docked 1920x1080, scale 1 (1020/768/1600) | field | 5498 | 16.7 | 17.35 | 1157 | 0.75% | PASS | 0.45% | 0.09% |
+| | battle | 1214 | 16.7 | 18.20 | 733 | 0.49% | PASS | 0.49% | 0.25% |
+| | menu | 128 | 16.7 | 27.90 | 144 | 1.56% | FAIL (one window) | | |
+
+- **Launch A's 3x section** is not a bar measurement: field 9.28% and battle 20.74% over 25 ms, at 3x speed after the
+  undock. The clocks after undocking were not logged again (`nx: clocks` is read once, at the first window).
+- **The world map is not covered:** there was no save there. It stays queued (Q-S1-4).
+- **Menu and other FAILs** come from 1–2 frame transitions (a menu opening, a load) in small samples.
+
+### What limits the frame time
+
+- **Steady play holds 60.** p50 is 16.7 ms in every gameplay mode and configuration.
+- **The frame log costs nothing measurable.** The game thread's share is `window took 0.13–0.24 ms` per 5 s window.
+- **GL and present waits can't be seen on Switch 1.** libnx has no present-interval or OunceVK stats, and the log
+  says so.
+- **Docked, the GPU is not the limit.** Scale 1 and scale 2 give the same picture: docked field p99 17.35 against
+  19.0 ms, battle 18.2 against 17.2 ms.
+- **The thinnest margin is handheld battle at scale 2** (GPU 307 MHz, 1708x960 rendered for a 1280x720 screen):
+  p99 23.45 ms, and 12.9% of battle frames take 16.8–25 ms (3.6–3.9% docked). It still passes.
+- **The over-25 ms frames have three sources:**
+  1. **A periodic hitch:** one frame of 70–90 ms every 10 s (40–46 ms in the first minute), in field and battle, at
+     both scales.
+  2. **Loads and transitions:** field and battle loads of 0.6–1.2 s, the swirl, menus opening.
+  3. **Movie edges:** windows that hold the end of a 15 fps movie. The frame report counts them as field.
+
+**The 10 s hitch.** Verdict: **likely**, not confirmed.
+- **It has a 10 s period** and lands in every other 5 s window, the same way in all three runs. Its phase holds
+  across loads, battles and music changes, so it follows a clock that runs from the game's start.
+- **The suspect is the game thread's stderr writes.** `src/ffnx_port/boosters.cpp`'s two 10 s report lines (`frame
+  work (no waits)` and `keeping speed: N of 600 frames not drawn`) are printed on the game thread with
+  `fprintf(stderr)`. stderr is unbuffered (`src/nx/nx_log.c`, `setvbuf(stderr, NULL, _IONBF, 0)`) and dup2'd onto
+  `ff7.log` on the SD card, so each line is a write to the SD card from the game thread. No other code runs on a 10 s
+  clock from the game's start.
+- **It keeps itself going.** The lines print only when frames were skipped, and the stall itself makes the catch-up
+  skip 2–3 frames, so the next lines print, and so on. The `keeping speed: 3 of 600 frames` lines run through all
+  steady play.
+- **Two of the 10 s clocks were ruled out.**
+  - **The main thread's heap line** (`mallinfo`, every 10 s): the stalled window is always written before the next
+    heap line, and the main loop drains the frame queue before it reads the heap. So that read comes after the stall,
+    and the window after it is clean.
+  - **The frame log's own window:** 5 s, not 10 s, and it takes 0.2 ms.
+- **Other suspects were ruled out:**
+  - the 1 s log sync on the main thread;
+  - FFNx's own log lines (aperiodic: footstep ambience checks);
+  - audio feeder underruns (none at 1x);
+  - autosave (FF7 has none);
+  - texture or mod streaming (none: unmodded);
+  - GL present (no periodic work known).
+- **Why "likely" and not "confirmed".** Nothing timestamps the stalled frame against the write. Also, FFNx's own
+  game-thread log writes to `FFNx.log` (about 20 per window while walking) don't stall, so why these two writes would
+  cost 60–80 ms is unexplained. The stall also grows from 40 to 80–90 ms over the first minutes, which is also
+  unexplained.
+- **A test that needs no build:** `catchup=off` in `sdmc:/ff7-recomp-nx/boosters.txt`. Then no frames are skipped
+  at 1x, so the lines never print. If the hitch goes away, the cause is confirmed.
+- **Proposed fix (not applied):** make stdout and stderr fully buffered in `nx_log_redirect_stdio`. The main thread's
+  pump already flushes and fsyncs them every second (`nx_log_sync_game`), so a game-thread print becomes a memory copy.
+  The cost: a hard crash can lose up to 1 s of `ff7.log`.
+- **Expected effect:** the 10 s frame and its catch-up skips go away, so the lines stop too. Field over 25 ms falls to
+  about 0.1–0.45%, and battle to about 0.25–0.6%. With movie edges left out, that passes the bar in every field and
+  battle segment measured. The exception is launch A's 462 handheld field frames: both of their windows held a load.
+
+### Findings from the bring-up and the console runs
+
+- **The time-service leak.** `user_clock()` (`src/nx/nx_log.c`) called `timeInitialize()` without `timeExit()`.
+  - So every NRO start left time sessions open in hbloader's process. The 4th start in one hbloader session failed in
+    libnx's `__appInit` with 2345-0038 (`LibnxError_InitFail_Time`), during Q-S1-4.
+  - Fixed: the clock read closes what it opens.
+  - Re-check (card 3): 7 boots in one session, all "previous run exited cleanly", no new crash report.
+  - The nx line has the same leak. The fix ships in 0.2.0 (Zak).
+- **The bring-up's threads.** A detached `std::thread`'s stack stayed borrowed, and hbmenu faulted on it after the
+  bring-up returned (Q-S1-2 runs 2 and 3).
+  - Why: libnx leaves a thread's stack locked until `threadClose`, and the bring-up's `pthread_detach` did nothing.
+  - Fixed: every bring-up thread is closed, and a `still locked at exit` check walks the heap.
+  - Run 4: 66 PASS, 0 FAIL, 0 blocks still locked, hbmenu fine.
+- **bgfx's GLES render thread stack** went from 128 KB (libnx's default) to 8 MB (`patches/bgfx/nx-0004`). Mesa
+  compiles GLSL on that thread, and FFNx's shaders overflowed 128 KB (Q-S1-3 attempt 2).
+- **A constant 1 MB host hole in the stack region.** It is present from the first boot of an hbloader session, at
+  the same address in every boot, type 0xb (stack).
+  - It is pre-existing in hbloader's process and not ours. Its size and type match the process's main-thread stack,
+    which design §6.6 expects. It does not grow.
+  - The window layout skips it.
+
+### Checkpoint decisions
+
+Pending Zak:
+- the target (keep or relax);
+- S1c, and whether raising clocks is one of its levers;
+- the Switch 1 default render scale.
+
+They go into the design's §10 once he answers.
+
 ## Switch 1 (S1b)
 
 S1b (plan `docs/superpowers/plans/2026-12-17-nx-s1b-switch1-parity.md`) makes S1a's developer build release-ready.
