@@ -14,7 +14,7 @@ class Console:
 
 _TABLE = (
     Console("switch1", "Switch 1", ".gles.", "OpenGL ES shaders (*.gles.*)", "build/nx1-game/ff7-recomp-nx.nro",
-            "FF7NX_LAUNCHER=stub bash tools/nx/build_switch1.sh --game"),
+            "bash tools/nx/build_switch1.sh --game"),
     Console("switch2", "Switch 2", ".vk.", "Vulkan shaders (*.vk.*)", "build/nx-game/ff7-recomp-nx.nro",
             "bash tools/nx/build_switch2.sh --game"),
 )

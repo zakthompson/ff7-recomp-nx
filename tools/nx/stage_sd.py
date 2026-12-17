@@ -10,7 +10,7 @@ The code is builder/ff7nx/stage.py and ftp.py (shared with the builder); this is
 stages English only (M4a-R10) with the trace overrides, and checks the install with the builder's check_install.
 
 stage writes, for --console switch2 (the default: FFNx on Vulkan) or switch1 (FFNx on OpenGL ES, switch-mesa; the
-stub launcher until S1b), <out>/sd/ (builder-owned) and <out>/sd-seed/ (seed-only: FFNx.toml, boosters.txt,
+launcher on deko3d), <out>/sd/ (builder-owned) and <out>/sd-seed/ (seed-only: FFNx.toml, boosters.txt,
 lighting/config.toml and, with --test-mods, mods/profile.xml; ftp writes them only when absent on the card). Both are
 laid out as the SD card's root (docs/NX_NOTES.md, the M2 plan's SD layout):
   switch/ff7-recomp-nx/ff7-recomp-nx.nro   the game NRO (default build/nx-game/ff7-recomp-nx.nro; switch1:

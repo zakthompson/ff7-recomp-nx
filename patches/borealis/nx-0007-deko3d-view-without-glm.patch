@@ -1,0 +1,45 @@
+diff --git a/library/lib/extern/nanovg/deko3d/dk_renderer.cpp b/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
+index 0367e982..3da5697f 100644
+--- a/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
++++ b/library/lib/extern/nanovg/deko3d/dk_renderer.cpp
+@@ -7,14 +7,18 @@
+ #include <math.h>
+ #include <switch.h>
+ 
+-#define GLM_FORCE_DEFAULT_ALIGNED_GENTYPES /* Enforces GLSL std140/std430 alignment rules for glm types. */
+-#define GLM_FORCE_INTRINSICS               /* Enables usage of SIMD CPU instructions (requiring the above as well). */
+-#include <glm/vec2.hpp>
+-
+ namespace nvg {
+ 
+     namespace {
+ 
++        /* nx-0007 (ff7-recomp-nx): the view size without glm (devkitPro's switch-glm, a header-only package this was
++         * the only user of). The bytes are glm::vec2's under GLM_FORCE_DEFAULT_ALIGNED_GENTYPES: x then y, 8 bytes,
++         * 8-aligned, as fill_vsh.glsl's std140 `uniform View { vec2 size; }` reads them. */
++        struct alignas(8) Vec2 {
++            float x, y;
++        };
++        static_assert(sizeof(Vec2) == 8 && alignof(Vec2) == 8, "std140 vec2: 8 bytes, 8-aligned");
++
+         constexpr std::array VertexBufferState = { DkVtxBufferState{sizeof(NVGvertex), 0}, };
+ 
+         constexpr std::array VertexAttribState = {
+@@ -23,7 +27,7 @@ namespace nvg {
+         };
+ 
+         struct View {
+-            glm::vec2 size;
++            Vec2 size;
+         };
+ 
+         void UpdateImage(dk::Image &image, CMemPool &scratchPool, dk::Device device, dk::Queue transferQueue, int type, int x, int y, int w, int h, const u8 *data) {
+@@ -574,7 +578,7 @@ namespace nvg {
+             m_dyn_cmd_buf.bindVtxBuffer(0, m_vertex_buffer->getGpuAddr(), m_vertex_buffer->getSize());
+ 
+             /* Push the view size to the uniform buffer and bind it. */
+-            const auto view = View{glm::vec2{m_view_width, m_view_height}};
++            const auto view = View{Vec2{static_cast<float>(m_view_width), static_cast<float>(m_view_height)}};
+             m_dyn_cmd_buf.pushConstants(m_view_uniform_buffer.getGpuAddr(), m_view_uniform_buffer.getSize(), 0, sizeof(view), &view);
+             m_dyn_cmd_buf.bindUniformBuffer(DkStage_Vertex, 0, m_view_uniform_buffer.getGpuAddr(), m_view_uniform_buffer.getSize());
+ 

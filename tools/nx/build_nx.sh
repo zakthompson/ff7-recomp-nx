@@ -5,9 +5,8 @@
 #   --console switch1  libnx ($DEVKITPRO/cmake/Switch.cmake: no __SWITCH2__, -march=armv8-a+crc+crypto
 #                      -mtune=cortex-a57), -DFF7_BGFX_RENDERERS=nx-gles (bgfx OpenGL ES on switch-mesa), output in
 #                      build/nx1-<mode>; tools/nx/build_switch1.sh runs this
-# src/nx/CMakeLists.txt derives FF7NX_CONSOLE (switch1|switch2) from the toolchain's NX_ROOT. Every mode builds for both;
-# --game on switch1 takes the stub launcher only until S1b (FF7NX_LAUNCHER=stub, required: borealis on libnx is S1b's).
-# usage: bash tools/nx/build_nx.sh --console switch1|switch2 --core | --bringup | --game
+# src/nx/CMakeLists.txt derives FF7NX_CONSOLE (switch1|switch2) from the toolchain's NX_ROOT. Every mode builds for both.
+# usage: bash tools/nx/build_nx.sh --console switch1|switch2 --core | --bringup | --game [--out DIR]
 #   --core      the engine core and the lifted game as static libraries (compile only, nothing linked)
 #   --bringup   the bring-up NRO (tests/nx/bringup: nx_startup, the guest window, cores, audren, bgfx Vulkan on
 #               OunceVK (switch2) or OpenGL ES on switch-mesa (switch1), pad, display and focus checks, and M4a's
@@ -20,28 +19,38 @@
 #               ff7-recomp-nx.map next to it;
 #               prints the ELF's .text and .bss, the NRO's size and the link time. Icon: docs/images/icon.svg
 #               (tools/make_icon.py's picture) as a 256x256 JPEG made by macOS sips; elsewhere libounce's default.
-#               The launcher (M4b-R2): FF7NX_LAUNCHER=brls (default: borealis, its romfs in build/nx-game/romfs,
-#               printed, its XML names checked by tests/nx/test_launcher_xml.sh) or FF7NX_LAUNCHER=stub (M4a's
-#               console screen, no romfs), given on every configure. The game ELF's static initialisers are checked
-#               to start no thread (tests/nx/test_static_init_threads.py), and its __wrap_ symbols to be nx_exit.c's
+#               The launcher (M4b-R2): FF7NX_LAUNCHER=brls (default on both consoles: borealis, its romfs in
+#               build/nx-game/romfs, printed, its XML names checked by tests/nx/test_launcher_xml.sh; on switch1 it
+#               draws through deko3d with no SDL3, S1b D1, and the romfs holds deko3d's shaders/*.dksh;
+#               tests/nx/test_launcher_video.sh checks the ELF and romfs for the console) or FF7NX_LAUNCHER=stub (M4a's
+#               console screen, no romfs, a control on both consoles), given on every configure. The game ELF's static
+#               initialisers are checked to start no thread (tests/nx/test_static_init_threads.py), and its __wrap_ symbols to be nx_exit.c's
 #               six only (tests/nx/test_exit_path_guard.py: nothing after the atexit handlers, M4b fix round 5), and
 #               libffnx.a to define and reference no SDL_* symbol (tests/nx/test_sdl_names.sh --nx, M4b-R3); with brls,
 #               no launcher object shows a library applet but FF7NX_L_KBD=system's branch
 #               (tests/nx/test_launcher_no_libapplet.py, M4b Task 2 round 7).
-# Output goes to build/nx-<mode> (switch2) or build/nx1-<mode> (switch1).
+# Every Switch 1 ELF (the bring-up, the game with either launcher) is scanned for ARMv8.1+ instructions, which the A57
+# lacks: tools/nx/a57_scan.py (S1b P2) must print 0.
+# Output goes to build/nx-<mode> (switch2) or build/nx1-<mode> (switch1), or to --out DIR (a console check's own
+# folder, beside a card another check still uses; keep one DIR per purpose: a new one rebuilds everything).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/tools/caps.sh"   # FF7NX_JOBS -> CMAKE_BUILD_PARALLEL_LEVEL, background QoS
 usage() {
-  echo "usage: $0 --console switch1|switch2 --core | --bringup | --game" >&2
-  echo "       (tools/nx/build_switch1.sh and build_switch2.sh take --core | --bringup | --game)" >&2
+  echo "usage: $0 --console switch1|switch2 --core | --bringup | --game [--out DIR]" >&2
+  echo "       (tools/nx/build_switch1.sh and build_switch2.sh take --core | --bringup | --game [--out DIR])" >&2
   exit 64
 }
 # CONSOLE, not FF7NX_CONSOLE: in the shell that name is the console's FTP address (tools/env.sh)
 MODE=""
 CONSOLE=""
+OUT_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --out)
+      [ $# -ge 2 ] && [ -n "$2" ] || usage
+      OUT_ARG="$2"
+      shift ;;
     --console)
       [ $# -ge 2 ] || usage
       case "$2" in switch1|switch2) CONSOLE="$2" ;; *) echo "error: --console takes switch1 or switch2, not '$2'" >&2; exit 64 ;; esac
@@ -70,6 +79,17 @@ else
 fi
 command -v cmake >/dev/null && command -v ninja >/dev/null || { echo "error: needs cmake and ninja" >&2; exit 1; }
 OUT="$ROOT/build/$NAME"
+if [ -n "$OUT_ARG" ]; then
+  case "$OUT_ARG" in /*) OUT="$OUT_ARG" ;; *) OUT="$ROOT/$OUT_ARG" ;; esac
+  NAME="$(basename "$OUT")"
+fi
+# S1b P2: every Switch 1 ELF is scanned for ARMv8.1+ instructions (the A57 has none of them); prints the count
+a57_scan() {
+  local n
+  n="$(python3 -I "$ROOT/tools/nx/a57_scan.py" "$1")" \
+    || { echo "== $NAME: FAILED: the A57 scan of $1: ${n:-no count} ARMv8.1+ instruction(s), or it could not run (above)" >&2; exit 1; }
+  echo "== $NAME: A57 scan of $(basename "$1"): $n ARMv8.1+ instructions"
+}
 case "$MODE" in
   core)
     # FF7NX_HOST_HEAP_MB is given on every configure (0 = the console's default), so a stale cached value cannot survive.
@@ -87,6 +107,7 @@ case "$MODE" in
     cmake --build "$OUT" --target ff7nx-bringup_nro -- -k 0
     NRO="$OUT/ff7nx-bringup.nro"
     [ -f "$NRO" ] || { echo "error: $NRO was not made" >&2; exit 1; }
+    [ "$CONSOLE" = switch1 ] && a57_scan "$OUT/ff7nx-bringup.elf"
     echo "== $NAME built: $NRO ($(wc -c <"$NRO" | tr -d ' ') bytes)" ;;
   game)
     mkdir -p "$OUT"
@@ -102,16 +123,15 @@ case "$MODE" in
     fi
     LAUNCHER="${FF7NX_LAUNCHER:-brls}"
     case "$LAUNCHER" in brls|stub) ;; *) echo "error: FF7NX_LAUNCHER must be brls or stub, not '$LAUNCHER'" >&2; exit 64 ;; esac
-    if [ "$CONSOLE" = switch1 ] && [ "${FF7NX_LAUNCHER:-}" != stub ]; then
-      echo "error: the Switch 1 game NRO takes the stub launcher until S1b (borealis on libnx):" >&2
-      echo "       FF7NX_LAUNCHER=stub bash tools/nx/build_switch1.sh --game" >&2
-      exit 64
-    fi
     cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
       -DFF7NX_GAME=ON -DFF7_BGFX_RENDERERS=$RENDERERS -DFF7_AUDIO_OUT=audren -DFF7NX_ICON="$ICON" -DFF7NX_LAUNCHER="$LAUNCHER" \
       -DFF7NX_HOST_HEAP_MB="${FF7NX_HOST_HEAP_MB:-0}"
+    # the launcher's targets per console: borealis on deko3d (switch1) or on Vulkan with SDL3 (switch2). The kit's list
+    # is in tools/nx/build_kit.sh: a change to one list changes the other (S1b P21: two lists, older than S1b)
     UI=()
-    [ "$LAUNCHER" = brls ] && UI=(borealis SDL3-static ff7_launcher_ui)
+    if [ "$LAUNCHER" = brls ]; then
+      if [ "$CONSOLE" = switch1 ]; then UI=(borealis ff7_launcher_ui); else UI=(borealis SDL3-static ff7_launcher_ui); fi
+    fi
     # the libraries the ELF links first (-k 0: every failing file), then the link alone, timed
     cmake --build "$OUT" --target ff7_core ffnx nx_game_platform nx_platform nx_entry nx_game_main bgfx ${UI[@]+"${UI[@]}"} -- -k 0 \
       || { echo "error: the game build failed" >&2; exit 1; }
@@ -140,6 +160,7 @@ case "$MODE" in
     # none, so game mode never reaches borealis' SDL3, which only launcher mode starts
     bash "$ROOT/tests/nx/test_sdl_names.sh" --nx "$OUT/libffnx.a" | sed "s/^/== $NAME: /" \
       || { echo "== $NAME: FAILED: libffnx.a defines or references an SDL_* symbol" >&2; exit 1; }
+    [ "$CONSOLE" = switch1 ] && a57_scan "$ELF"
     if [ "$LAUNCHER" = brls ]; then
       echo "== $NAME: launcher brls, romfs $OUT/romfs ($(find "$OUT/romfs" -type f | wc -l | tr -d ' ') files)"
       # every XML the launcher loads, at the path borealis reads (romfs:/xml/<name>; Q-M4b-3 try 1)
@@ -149,6 +170,9 @@ case "$MODE" in
       # exit() in nx_launcher_brls.o only, unreached from the exit path (M4b Task 2 round 7, Q-M4b-3)
       python3 -I "$ROOT/tests/nx/test_launcher_no_libapplet.py" "$ELF" "$OUT/ff7-recomp-nx.map" | sed "s/^/== $NAME: /" \
         || { echo "== $NAME: FAILED: the launcher calls a library applet outside FF7NX_L_KBD=system" >&2; exit 1; }
+      # the console's video stack (S1b Task 3): deko3d and its romfs shaders, no SDL3 (switch1); SDL3, no deko3d (switch2)
+      bash "$ROOT/tests/nx/test_launcher_video.sh" "$ELF" "$OUT/romfs" "$CONSOLE" | sed "s/^/== $NAME: /" \
+        || { echo "== $NAME: FAILED: the launcher's video stack is not the console's" >&2; exit 1; }
     else
       echo "== $NAME: launcher stub (no romfs)"
     fi

@@ -228,14 +228,12 @@ endif()
 # ff7-recomp-nx (tools/nx/build_switch2.sh or build_switch1.sh --game): the game NRO. nx_main.c's main (nx_startup, the
 # game files check, the game thread, the only applet pump: M2-R25), the lift and the engine core (ff7_core, its guest
 # objects at -O1, cmake/ff7core.cmake), FFNx (cmake/ffnx.cmake) and bgfx: on OunceVK (FF7_BGFX_RENDERERS=nx) on Switch 2,
-# OpenGL ES 3.1 on switch-mesa (nx-gles; cmake/bgfx.cmake refuses the other console's set) on Switch 1, where the
-# launcher is the stub until S1b (borealis on libnx is S1b's).
+# OpenGL ES 3.1 on switch-mesa (nx-gles; cmake/bgfx.cmake refuses the other console's set) on Switch 1. The launcher
+# (FF7NX_LAUNCHER, above) is borealis on both consoles by default: Vulkan with SDL3 on Switch 2, deko3d on Switch 1
+# (S1b D1, cmake/borealis.cmake); the stub stays a control on both.
 if(FF7NX_GAME)
   if(NOT FF7_BGFX_RENDERERS MATCHES "^nx(-gles)?$")
     message(FATAL_ERROR "FF7NX_GAME needs FF7_BGFX_RENDERERS=nx (switch2) or nx-gles (switch1), not '${FF7_BGFX_RENDERERS}'")
-  endif()
-  if(FF7NX_CONSOLE STREQUAL "switch1" AND NOT FF7NX_LAUNCHER STREQUAL "stub")
-    message(FATAL_ERROR "FF7NX_GAME on switch1 needs FF7NX_LAUNCHER=stub until S1b (borealis on libnx), not '${FF7NX_LAUNCHER}'")
   endif()
   if(NOT FF7_AUDIO_OUT STREQUAL "audren")
     message(FATAL_ERROR "FF7NX_GAME needs FF7_AUDIO_OUT=audren, not '${FF7_AUDIO_OUT}' (the console would play no sound)")
@@ -263,7 +261,7 @@ if(FF7NX_GAME)
   # the core, after the group (nothing in it calls the core), in both launcher modes and in the kit's link line
   # (M4b-R2, R30): its curl, minizip and zlib are PL1 libraries the kit pins (make_kit.py PINS)
   target_link_libraries(ff7-recomp-nx PRIVATE ff7_launcher_core)
-  if(FF7NX_LAUNCHER STREQUAL "brls")   # the launcher's objects (in nx_game_main) call borealis and SDL3
+  if(FF7NX_LAUNCHER STREQUAL "brls")   # the launcher's objects (in nx_game_main) call borealis (and SDL3 on Switch 2)
     # the launcher's pages (M4b Task 14), before the core they call: nx_launcher_brls.o calls ui::start, they call ff7l::host
     target_link_libraries(ff7-recomp-nx PRIVATE ff7_launcher_ui)
     # host::text_input (every launcher text entry, M4b-R32) has no caller until Get mods: kept through --gc-sections by its

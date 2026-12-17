@@ -30,6 +30,65 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 **Release 0.1.0 was published on 2026-12-16** (`nx-v0.1.0` on dc2d06e, rc2's commit), after Q-REL-2 to Q-REL-5 passed.
 
+### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
+
+Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title
+screen on Switch 1), and S1a's pending card is done: Q-S1-2 run 3, Q-S1-3 attempt 3 and Q-S1-4 use the stub
+launcher's NRO from `build/nx1-game`, and this card replaces that NRO on the SD card. Until then the card stays
+staged, not pushed (S1b pre-flight P3).
+- **Build:** `bash tools/nx/build_switch1.sh --game --out build/nx1-game-q5` at the commit that queued this entry (its
+  version is the NRO's `Version` line on Home): `build/nx1-game-q5/ff7-recomp-nx.nro`, the borealis launcher on deko3d
+  (no SDL3), its romfs with `shaders/{fill_vsh,fill_fsh,fill_aa_fsh}.dksh`, A57 scan 0, the launcher-video check PASS.
+  Its own folder, so S1a's `build/nx1-game` and `build/nx1-stage` stay as their entries describe them.
+- **Card (Claude):** staged at queue time with `"$PY" tools/nx/stage_sd.py stage --console switch1 --nro
+  build/nx1-game-q5/ff7-recomp-nx.nro "$FF7_INSTALL" build/nx1-stage-q5` (FFNx.toml seeded with `renderer_backend = 1`,
+  the `*.gles.*` shader set). When the preconditions hold and Switch 1 FTP answers (`"$PY" -I tools/nx/ftp.py ls /`,
+  `$FF7NX_CONSOLE` from `tools/env.local.sh`, port 5000), push it: `"$PY" tools/nx/stage_sd.py push build/nx1-stage-q5`.
+  The NRO goes to `sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro`, in place of the stub launcher's (one NRO per hbmenu
+  folder); Q-S1-2's `/switch/ff7nx-bringup/` stays. Before Zak runs it, move `logs/nx.log`, `logs/ff7.log`,
+  `logs/launcher.log` and `logs/launcher.prev.log` aside on the card (to `logs/pre-q-s1-5/`), and check that
+  `config/env.txt` sets no `FF7NX_LAUNCHER_UI` or `FF7NX_L_*` switch.
+- **Zak's steps (one sitting).** Do each step only once the previous one shows on screen. **Start in handheld** (the
+  console out of the dock). Don't dock, undock or press HOME before step 3.
+  1. Hold R on the donor title and start "FF7 Recomp NX". The screen is black for up to 15 s, then the launcher's
+     Home tab appears. Press nothing while it is black.
+  2. Compare it with the Switch 2 launcher: the same tabs, layout, fonts, colours and sounds. Visit each tab: Home,
+     Mods, Get mods, Saves, Settings and Game files. Game files must say nothing is missing. In Settings > Frame rate
+     there is no "120 FPS (experimental)". In Get mods, type a search with the on-screen keyboard.
+  3. With a page showing (not while it is black), **dock** the console and wait 5 s: the launcher must fill the TV,
+     with no black border or stretched corner (the picture may go black for a moment while it switches). Then
+     **undock** and wait 5 s: the launcher must fill the handheld screen the same way.
+  4. Press HOME, wait 5 s on the HOME menu, and come back. The launcher must carry on where it was.
+  5. Go to Home and press Play at once. The screen goes black while the game starts: up to 2 minutes on the first
+     start, when the shaders compile. Press nothing, and don't dock or press HOME until the title screen shows. Then
+     continue the game or start a new one.
+  6. Quick menu (hold Minus, press Plus) → Quit to launcher. The screen is black for up to 15 s, then the launcher
+     returns. Press nothing while it is black.
+  7. On Home, choose **Quit to hbmenu**. The console returns to hbmenu.
+  8. Leave hbmenu up for 10 s, then start another homebrew from it (ftpd will do). Say whether an nx-hbmenu crash
+     report appeared at any point (it must not).
+- **What Claude reads (over FTP after step 8):**
+  - `launcher.log` (step 6's launcher start) and `launcher.prev.log` (step 1's start, kept by the launcher since S1b
+    P4): borealis' `switch: ...` lines (they appear only on a failure: the resolution, the display event), its
+    `resetFramebuffer` line after each dock change in step 3, and any deko3d or shader-load error;
+  - `nx.log`, split at its `==== nx boot ====` markers (step 1's launcher, step 5's `--play` game, step 6's launcher):
+    - `nx: launcher: borealis up (1280x720)` and `nx: launcher: window 1280x720 (handheld) at the start` at step 1;
+      then at step 3 `nx: launcher: window 1920x1080 (docked)` and `nx: launcher: window 1280x720 (handheld)`, one line
+      each;
+    - the focus timeline across step 4's HOME visit (`nx: launcher: focus: Background ...`, then `InFocus`);
+    - `nx: launcher: Play gate (settle 0 ms): go`, `nx: next load: envSetNextLoad("...", "... --play") rc 0x0`, then
+      the `--play` start;
+    - at each launcher exit (steps 5 and 7): `nx: launcher exit: focus handling mode SuspendHomeSleep (rc 0x0),
+      wireless priority Default (rc 0x0), swap interval 1 (rc 0x0)`, then `nx: gpu teardown (launcher): after the
+      renderer's shutdown: nv service closed` (deko3d's device gone with borealis' exit; a `STILL OPEN` there, then
+      `nvExit xN`, means borealis left it and the teardown closed it: note it), and the heap walk lines;
+    - `nx: heap total N MB, free N MB (newlib mallinfo)`: the launcher's idle heap, 3 s after the first frame;
+    - no new `logs/crash.txt`;
+  - the card's `game/FFNx.toml` after Play: `renderer_backend = 1` and `ff7_fps_limiter = 3`.
+- **Pass:** the launcher looks and works as on Switch 2, follows both dock changes at full screen, survives HOME, Play
+  reaches the game, Quit to launcher brings it back, Quit to hbmenu returns cleanly, and hbmenu stays up and starts
+  another homebrew with no crash report.
+
 ### Q-S1-4: frame times on Switch 1 (M3-R2's bar: under 1% of frames over 25 ms, movie windows left out)
 
 Status: **open** (queued 2026-12-16, S1a Task 6). It runs after Q-S1-3 passes (the game must start, show the title

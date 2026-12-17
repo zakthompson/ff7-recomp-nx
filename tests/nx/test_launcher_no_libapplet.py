@@ -109,6 +109,15 @@ def test_system_keyboard_only_behind_the_switch():
     assert "constexpr unsigned SETTLE_MS_DEFAULT = 0;" in code, "round 8: the settle wait is off by default"
     assert 'std::getenv("FF7NX_L_FOCUSMODE")' in rd and 'ab.focus_sdl = true;' in rd and 'bool focus_sdl = false;' in code, \
         "round 8: FF7NX_L_FOCUSMODE=sdl is the only way to leave SDL's mode"
+    # S1b Task 3 (D1, P18): Switch 1's launcher has no SDL3, so its FF7NX_L_FOCUSMODE=sdl arm logs that and keeps the
+    # default; ab.focus_sdl is set only on Switch 2
+    from test_exit_path_guard import switch2_arm   # pytest's path (this file also runs as a script, under -I)
+    sets = [m.start() for m in re.finditer(r"ab\.focus_sdl = true;", code)]
+    assert sets and all(switch2_arm(code, p) == "switch2" for p in sets), "ab.focus_sdl is set on Switch 2 only"
+    s1 = [m.start() for m in re.finditer(r'"nx: launcher: FF7NX_L_FOCUSMODE=sdl has no SDL on Switch 1: default"', code)]
+    assert len(s1) == 1 and switch2_arm(code, s1[0]) == "switch1", "Switch 1's sdl arm logs that it has no SDL"
+    assert code.index("void read_round7(LauncherAB& ab)") < s1[0] < code.index("bool sysbtn_clear_on()"), \
+        "the Switch 1 line is read_round7's"
     assert 'env_is("FF7NX_L_SYSBTN_CLEAR", "1")' in code, "log_ab shows the (off by default) borealis clear switch"
     assert "read_round7(ab);" in squash(body_of(code, code.index("LauncherAB read_ab()"))), \
         "round 7's switches must be read with FF7NX_L_ROTATE too"

@@ -14,8 +14,10 @@ removes something. This test fails when any of it comes back:
   - a userAppExit other than nx_services.c's, or one that does more than release the launcher's exit lock;
   - a static constructor in nx_boot_stage.c (its stages are written from main on).
 
-It also checks the launcher's fix: before it returns to nx_main's exit, finish() converges (SDL_Quit, the focus
-handling mode, the wireless priority, the 120 Hz request), closes the services, then waits for heap still lent; and
+It also checks the launcher's fix: before it returns to nx_main's exit, finish() converges (SDL_Quit and the 120 Hz
+request on Switch 2 only, behind #ifdef __SWITCH2__: Switch 1's launcher has no SDL3; the focus handling mode, the
+wireless priority), closes the services, logs and closes what the GPU driver left open (nx_gpu_teardown("launcher"):
+deko3d's nv service on Switch 1, S1b P1), then waits for heap still lent; and
 round 6's Play fail-safe: at Play the menu sounds and the sockets close and the watched leases are waited for before
 borealis goes, and after the teardown a lease still held keeps the next load unset and the process in the applet loop
 until the system's exit request, all before exit() and with no exit call of its own.
@@ -143,6 +145,30 @@ def test_launcher_exit_event_before_the_download_worker():
         "on_exit tolerates a start() cut short before the install list was made"
 
 
+def switch2_arm(text, at):
+    """Which arm of an enclosing `#ifdef __SWITCH2__` the offset `at` is in: "switch2", "switch1" (its #else, or an
+    #ifndef __SWITCH2__), or None when no __SWITCH2__ conditional encloses it."""
+    stack = []
+    for m in re.finditer(r"(?m)^[ \t]*#[ \t]*(ifdef|ifndef|if|else|elif|endif)\b(.*)$", text[:at]):
+        d, rest = m.group(1), m.group(2)
+        if d in ("ifdef", "ifndef", "if"):
+            s2 = re.search(r"\b__SWITCH2__\b", rest) is not None and "!" not in rest
+            stack.append(("switch2" if d != "ifndef" else "switch1") if s2 else None)
+        elif d == "else" and stack and stack[-1]:
+            stack[-1] = "switch1" if stack[-1] == "switch2" else "switch2"
+        elif d == "endif" and stack:
+            stack.pop()
+    arms = [a for a in stack if a]
+    return arms[-1] if arms else None
+
+
+def test_switch2_arm_reads_the_conditionals():
+    src = ("A1\n#ifdef __SWITCH2__\nB2\n#if X\nC2\n#endif\n#else\nD1\n#endif\nE0\n#ifndef __SWITCH2__\nF1\n#endif\n"
+           "#if defined(__SWITCH__) && !defined(__SWITCH2__)\nG0\n#endif\n")
+    got = [switch2_arm(src, src.index(x)) for x in ("A1", "B2", "C2", "D1", "E0", "F1", "G0")]
+    assert got == [None, "switch2", "switch2", "switch1", None, "switch1", None]
+
+
 def test_launcher_converges_before_exit():
     text = strip_comments((ROOT / "src/launcher/nx_launcher_brls.cpp").read_text())
     conv = " ".join(body_of(text, text.index("void converge_before_exit()")).split())
@@ -151,10 +177,28 @@ def test_launcher_converges_before_exit():
                  "appletSetWirelessPriorityMode(AppletWirelessPriorityMode_Default)",
                  "nwindowSetSwapInterval(nwindowGetDefault(), 1)"):
         assert call in conv, f"converge_before_exit lacks {call}"
+    # S1b Task 3 (D1, P18): no SDL3 on Switch 1. SDL_Quit and the SDL3 header only in an #ifdef __SWITCH2__ arm, and
+    # the Switch 1 arm logs its own line (no SDL, no 120 Hz request)
+    quits = [m.start() for m in re.finditer(r"\bSDL_Quit\(\);", text)]
+    assert quits and all(switch2_arm(text, q) == "switch2" for q in quits), "SDL_Quit() only behind #ifdef __SWITCH2__"
+    inc = text.index("#include <SDL3/SDL.h>")
+    assert switch2_arm(text, inc) == "switch2", "the SDL3 header only behind #ifdef __SWITCH2__"
+    assert len(re.findall(r"\bSDL_\w+\s*\(", text)) == len(quits), "SDL_Quit is the launcher host's only SDL call"
+    joined = re.sub(r'"\s*"', "", conv)   # adjacent string literals, as the compiler joins them
+    assert ('"nx: launcher exit: focus handling mode SuspendHomeSleep (rc 0x%x), wireless priority Default (rc 0x%x), '
+            'swap interval 1 (rc 0x%x)"') in joined, "converge_before_exit's Switch 1 line is missing"
+    s1_lines = [m.start() for m in re.finditer(r"nx: launcher exit: focus handling mode", text)]
+    assert s1_lines and all(switch2_arm(text, p) == "switch1" for p in s1_lines), "the Switch 1 line is Switch 1's"
+    w120 = [m.start() for m in re.finditer(r"the 120 Hz request withdrawn", text)]
+    assert w120 and all(switch2_arm(text, p) == "switch2" for p in w120), "only Switch 2 withdraws a 120 Hz request"
     fin = " ".join(body_of(text, text.index("nx_next finish(const LauncherAB& ab, nx_next next)")).split())
+    # P1: what the GPU driver left open (deko3d's nv on Switch 1) is logged and closed before the lease wait, so an open
+    # nv's transfer memory never counts as a stuck lease and hbmenu never inherits it
     order = [fin.find(s) for s in ("converge_before_exit()", "nx_launcher_services_exit()",
-                                   "nx_launcher_heap_leases(", "return next;")]
+                                   'nx_gpu_teardown("launcher");', "nx_launcher_heap_leases(", "return next;")]
     assert -1 not in order and order == sorted(order), f"finish() order wrong: {fin}"
+    assert fin.count("nx_gpu_teardown(") == 1 and text.count("nx_gpu_teardown(") == 1, \
+        "the launcher's GPU teardown runs once, in finish()"
     assert re.search(r"bool converge = true;", text), "the convergence must be the default"
     run = body_of(text, text.index("nx_next run_borealis(const LauncherAB& ab)\n{"))
     returns = re.findall(r"\breturn\b[^;]*;", run)

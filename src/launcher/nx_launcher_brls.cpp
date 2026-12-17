@@ -12,6 +12,7 @@
 #include "nx_launcher.h"
 #include "nx_files.h"
 #include "nx_exit.h"
+#include "nx_gpu_teardown.h"
 #include "nx_heap.h"
 #include "nx_log.h"
 #include "nx_services.h"
@@ -30,7 +31,9 @@
 #include <borealis/core/thread_pool.hpp>
 #include <borealis/platforms/switch/switch_platform.hpp>
 
-#include <SDL3/SDL.h>
+#ifdef __SWITCH2__
+#include <SDL3/SDL.h>   // Switch 2: borealis' window and input are SDL3's; Switch 1's borealis is deko3d and libnx alone
+#endif
 #include <switch.h>
 
 #include <atomic>
@@ -74,7 +77,8 @@ struct LauncherAB {
     // M4b Task 2 round 8 (Q-M4b-3 try 7, q-m4b-3-sdl-borealis-investigation.md Fix 1a): SDL3's SWITCH_VideoInit sets the
     // application focus handling mode SuspendHomeSleepNotify, and a focus loss in that mode can kill the NEXT NRO loaded
     // into the process before its main. FF7NX_L_FOCUSMODE=default (the default): the launcher sets SuspendHomeSleep (the
-    // stub launcher's clean mode) right after borealis' createWindow; sdl: it leaves the mode as SDL set it (the control)
+    // stub launcher's clean mode) right after borealis' createWindow; sdl: it leaves the mode as SDL set it (the control;
+    // Switch 2 only: Switch 1's launcher has no SDL3, and its sdl is logged and read as default)
     bool focus_sdl = false;
 };
 
@@ -146,7 +150,12 @@ void read_round7(LauncherAB& ab)
     }
     ab.drain = !env_is("FF7NX_L_DRAIN", "0");
     if (const char* f = std::getenv("FF7NX_L_FOCUSMODE")) {
+#ifdef __SWITCH2__
         if (!std::strcmp(f, "sdl")) ab.focus_sdl = true;
+#else
+        // S1b (D1): no SDL3 in Switch 1's launcher, so there is no SDL mode to leave in place
+        if (!std::strcmp(f, "sdl")) nx_logf("nx: launcher: FF7NX_L_FOCUSMODE=sdl has no SDL on Switch 1: default");
+#endif
         else if (std::strcmp(f, "default"))
             nx_logf("nx: launcher A/B: FF7NX_L_FOCUSMODE='%s' not known (default or sdl): default", f);
     }
@@ -182,9 +191,12 @@ void log_ab(const LauncherAB& ab)
 }
 
 // borealis', SDL's and Mesa's own output (stdout/stderr) in launcher mode: logs/launcher.log, made new at each launcher
-// start (the game mode sends them to ff7.log).
+// start (the game mode sends them to ff7.log). The previous one is kept as launcher.prev.log (S1b P4: a return from the
+// game starts a new launcher.log, and the first start's lines are still wanted), as nx_log.c keeps ff7.prev.log.
 void redirect_stdio()
 {
+    unlink(NX_LOG_DIR "/launcher.prev.log");
+    std::rename(NX_LOG_DIR "/launcher.log", NX_LOG_DIR "/launcher.prev.log");
     if (!std::freopen(NX_LOG_DIR "/launcher.log", "w", stdout)) {
         nx_logf("nx: launcher: launcher.log could not be opened (errno %d): stdout/stderr stay where they were", errno);
         return;
@@ -196,26 +208,34 @@ void redirect_stdio()
 }
 
 // M4b fix round 5: the hbloader process outlives this NRO, and the next load (the --play load) inherits what the
-// launcher changed in it. Once borealis has gone (its platform deleted: Vulkan, the window, input), and before
+// launcher changed in it. Once borealis has gone (its platform deleted: the renderer, the window, input), and before
 // nx_main's exit, the launcher undoes what borealis and SDL set, so it leaves the process as the stub launcher and
 // hbmenu leave it:
-//   SDL_Quit: SDL video was started by SDL_CreateWindow (borealis' video context) and never quit: its applet hook,
-//     psm, hid touch/keyboard/mouse and the inline keyboard if it was opened; it sets the focus handling mode back
-//     to SuspendHomeSleep (SDL_switchvideo.c, SWITCH_VideoQuit)
-//   the focus handling mode SuspendHomeSleep (libnx's default; borealis' SwitchPlatform set NoSuspend, then SDL
-//     SuspendHomeSleepNotify) and the wireless priority Default (SwitchPlatform set OptimizedForWlan)
-//   the default window's swap interval 1 (60 Hz): withdraws borealis' 120 Hz request (nwindowSetFrameRates(120, 60))
-//     while the launcher still runs, instead of in libnx's __nx_win_exit after the atexit handlers
+//   SDL_Quit (Switch 2 only: Switch 1's launcher has no SDL3, S1b D1): SDL video was started by SDL_CreateWindow
+//     (borealis' video context) and never quit: its applet hook, psm, hid touch/keyboard/mouse and the inline keyboard
+//     if it was opened; it sets the focus handling mode back to SuspendHomeSleep (SDL_switchvideo.c, SWITCH_VideoQuit)
+//   the focus handling mode SuspendHomeSleep (libnx's default; borealis' SwitchPlatform set NoSuspend, then on Switch 2
+//     SDL SuspendHomeSleepNotify) and the wireless priority Default (SwitchPlatform set OptimizedForWlan)
+//   the default window's swap interval 1 (60 Hz): on Switch 2 it withdraws borealis' 120 Hz request
+//     (nwindowSetFrameRates(120, 60)) while the launcher still runs, instead of in libnx's __nx_win_exit after the atexit
+//     handlers; on Switch 1 (deko3d's swapchain, 60 Hz) it sets the value libnx's own default has
 // Every call is a public libnx/SDL call borealis or SDL made itself; none runs after exit().
 void converge_before_exit()
 {
+#ifdef __SWITCH2__
     SDL_Quit();
+#endif
     const Result f = appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleep);
     const Result w = appletSetWirelessPriorityMode(AppletWirelessPriorityMode_Default);
     const Result r = nwindowSetSwapInterval(nwindowGetDefault(), 1);
+#ifdef __SWITCH2__
     nx_logf("nx: launcher exit: SDL_Quit done; focus handling mode SuspendHomeSleep (rc 0x%x), wireless priority "
             "Default (rc 0x%x), swap interval 1, the 120 Hz request withdrawn (rc 0x%x)", (unsigned)f, (unsigned)w,
             (unsigned)r);
+#else
+    nx_logf("nx: launcher exit: focus handling mode SuspendHomeSleep (rc 0x%x), wireless priority Default (rc 0x%x), "
+            "swap interval 1 (rc 0x%x)", (unsigned)f, (unsigned)w, (unsigned)r);
+#endif
 }
 
 // How long the launcher waits for heap still lent to a service before it returns (nx_launcher_heap_leases). Round 5's
@@ -685,9 +705,9 @@ void settle_before_exit(const LauncherAB& ab)
                               ab.focus_sdl ? "sdl" : "default");   // memory only: the arm named in a FAILED RELAUNCH line
 }
 
-// The end of every borealis path, before nx_main's exit: the convergence, the services closed, then the wait for
-// heap still lent to a service (the socket service's transfer memory is handed back to malloc by socketExit before
-// bsd has let go of it), then the fail-safe's decision (round 6). Returns where the exit goes.
+// The end of every borealis path, before nx_main's exit: the convergence, the services closed, what the GPU driver left
+// open, then the wait for heap still lent to a service (the socket service's transfer memory is handed back to malloc by
+// socketExit before bsd has let go of it), then the fail-safe's decision (round 6). Returns where the exit goes.
 nx_next finish(const LauncherAB& ab, nx_next next)
 {
     close_menu_sounds();   // first: the audio service lets go of the mempool before anything else is wound down
@@ -695,6 +715,12 @@ nx_next finish(const LauncherAB& ab, nx_next next)
     if (g_http_inited) ff7l::http::global_cleanup();   // M4b-R5: after the queue's shutdown and borealis' exit
     g_http_inited = false;
     nx_launcher_services_exit();
+    // S1b P1: on Switch 1 borealis draws through deko3d, whose device holds libnx's nv service (and its 8 MB transfer
+    // memory, heap pages lent away) until borealis' exit deletes it. hbloader loads the next NRO (hbmenu, or this one
+    // with --play) into this heap, so a device a failed exit left alive would crash it, as switch-mesa's did (Q-S1-2
+    // run 2). Logged on every way out (nv open or closed, the heap walk), and closed here if still open: before the
+    // lease wait, so an open nv never counts as a stuck lease. Switch 2: one line (OunceVK's teardown is its own).
+    nx_gpu_teardown("launcher");
     int checked = 0;
     const unsigned still = nx_launcher_heap_leases((ab.converge || ab.failsafe) ? LEASE_WAIT_MS : 0, &checked);
     std::fflush(stdout);
@@ -721,6 +747,22 @@ nx_next finish(const LauncherAB& ab, nx_next next)
         nx_logf("nx: launcher exit: %u block(s) still lent; exit to %s goes ahead (%s)", still, nx_next_name(next),
                 ab.failsafe ? "the fail-safe holds back only a Play or Launcher load" : "FF7NX_L_FAILSAFE=0");
     return next;
+}
+
+// S1b P4: the launcher's window size in nx.log, at the start and at each change (a dock or an undock: on Switch 1
+// deko3d's resetFramebuffer, which borealis logs only to launcher.log). From the main loop: borealis' two statics and
+// libnx's cached operation mode, no IPC.
+unsigned g_window_w = 0, g_window_h = 0;
+
+void log_window_size()
+{
+    const unsigned w = brls::Application::windowWidth, h = brls::Application::windowHeight;
+    if (w == g_window_w && h == g_window_h) return;
+    const bool start = g_window_w == 0 && g_window_h == 0;
+    g_window_w = w;
+    g_window_h = h;
+    nx_logf("nx: launcher: window %ux%u (%s)%s", w, h,
+            appletGetOperationMode() == AppletOperationMode_Console ? "docked" : "handheld", start ? " at the start" : "");
 }
 
 nx_next run_borealis(const LauncherAB& ab);
@@ -871,7 +913,8 @@ nx_next run_borealis(const LauncherAB& ab)
         brls::Application::createWindow("FF7 Recomp NX");
         g_stage = Stage::Window;
         // Round 8 (Q-M4b-3 try 7): createWindow has run SDL's SWITCH_VideoInit (SuspendHomeSleepNotify) after borealis'
-        // SwitchPlatform (NoSuspend). FF7NX_L_FOCUSMODE=sdl keeps that; the default is libnx's own SuspendHomeSleep.
+        // SwitchPlatform (NoSuspend). FF7NX_L_FOCUSMODE=sdl keeps that (Switch 2 only); the default is libnx's own
+        // SuspendHomeSleep. On Switch 1 (deko3d, no SDL) the mode to replace is SwitchPlatform's NoSuspend.
         // One public libnx call on the main thread, before any focus can be lost; nothing in the exit path.
         if (ab.focus_sdl) {
             nx_logf("nx: launcher: focus mode left as SDL set it (SuspendHomeSleepNotify)");
@@ -880,6 +923,7 @@ nx_next run_borealis(const LauncherAB& ab)
             nx_logf("nx: launcher: focus mode SuspendHomeSleep after createWindow rc 0x%x", (unsigned)rc);
         }
         nx_logf("nx: launcher: borealis up (%ux%u)", brls::Application::windowWidth, brls::Application::windowHeight);
+        log_window_size();
         nx_heap_log_usage();
         install_menu_sounds();
 
@@ -887,6 +931,7 @@ nx_next run_borealis(const LauncherAB& ab)
         bool first = true;
         while (brls::Application::mainLoop()) {
             flush_focus_log();   // round 7: each focus change as it came (the hook only records)
+            log_window_size();   // S1b P4: a dock change
             poll_play_gate();
             if (first) {   // the idle heap, 3 s after the first frame (borealis' and the UI's cost)
                 first = false;
@@ -928,8 +973,8 @@ nx_next run_borealis(const LauncherAB& ab)
         }
         return finish(ab, NX_NEXT_NONE);
     }
-    // mainLoop returned false: borealis has run Application::exit (its activities, worker threads and platform:
-    // Vulkan and the window) before returning
+    // mainLoop returned false: borealis has run Application::exit (its activities, worker threads and platform: the
+    // renderer, Vulkan on Switch 2 or deko3d on Switch 1, and the window) before returning
     g_borealis_exited = true;
     if (!g_chosen) nx_logf("nx: launcher: the system asked the program to exit");
     else if (g_choice == NX_NEXT_NONE) nx_logf("nx: launcher: Exit");

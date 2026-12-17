@@ -129,6 +129,64 @@ targets stay exact, and `--exact` compares every target. A refresh is needed onl
 A title run declares only the stepped sites FFNx patches at start-up; a site stepped first in a later mode
 would be missed (none is today: every stepped site in the device's set is in the Mac's or is explained above).
 
+## Switch 1 (S1b)
+
+S1b (plan `docs/superpowers/plans/2026-12-17-nx-s1b-switch1-parity.md`) makes S1a's developer build release-ready.
+Branch `switch1`, local until the release rebase onto `nx`.
+
+### D1: the launcher draws through deko3d (Task 3)
+
+The Switch 1 game NRO runs the same borealis launcher as Switch 2 (the same pages and look), drawn through deko3d
+(`BOREALIS_USE_DEKO3D`), not GL through EGL. `bash tools/nx/build_switch1.sh --game` builds it by default;
+`FF7NX_LAUNCHER=stub` stays a control on both consoles. Why deko3d:
+- **Least new code.** It is borealis' own Switch 1 configuration: `PLATFORM_SWITCH` without `PLATFORM_SWITCH2` builds
+  `switch_video.cpp` and nanovg's deko3d renderer, and borealis links `deko3d nx m` itself. The GL routes would need a
+  new borealis CMake branch (borealis knows SDL2 and GLFW on Switch, not SDL3), and `sdl_video.cpp`'s Switch resize
+  code is marked "TODO: Not work", so docking would break. deko3d follows a dock change itself
+  (`appletGetDefaultDisplayResolutionChangeEvent`, and the OperationMode hook as a fallback).
+- **The nx patches keep working unchanged.** `nx-0001`, `-0002`, `-0004` and `-0006` patch borealis' core and
+  `switch_platform.cpp`; `nx-0003` and `nx-0005` patch `switch_input.cpp`, which both consoles compile.
+- **One borealis patch for Switch 1:** `nx-0007-deko3d-view-without-glm.patch`. nanovg's `dk_renderer.cpp` included
+  glm for one `glm::vec2` (the view size it pushes to the vertex shader's std140 `uniform View { vec2 size; }`), and
+  devkitPro's header-only `switch-glm` is not installed with `switch-dev`. The patch puts a two-float struct of the
+  same bytes in its place (8 bytes, 8-aligned, x then y; a `static_assert` pins it), so the Switch 1 build needs no
+  extra package. Only the deko3d build compiles that file; Switch 2 is unchanged.
+- **No SDL3 on Switch 1.** The launcher host's SDL3 work is behind `#ifdef __SWITCH2__`: the `SDL3/SDL.h` include,
+  `converge_before_exit`'s `SDL_Quit` and its "120 Hz request withdrawn" wording, and the `FF7NX_L_FOCUSMODE=sdl` arm
+  (SDL's SuspendHomeSleepNotify mode, the focus-loss source Q-M4b-3 traced into SDL3). On Switch 1 the exit line is
+  `nx: launcher exit: focus handling mode SuspendHomeSleep (rc ..), wireless priority Default (rc ..), swap interval 1
+  (rc ..)`, and `FF7NX_L_FOCUSMODE=sdl` logs `nx: launcher: FF7NX_L_FOCUSMODE=sdl has no SDL on Switch 1: default`.
+- **No Mesa in the launcher.** The game's Mesa starts in a fresh process launch (Play relaunches the NRO with
+  `--play`), as on Switch 2, so Mesa's teardown is never on the launcher → Play path.
+- **Memory doesn't decide it.** The launcher has its own process launch (spec §6.3.1). deko3d costs about 30 MB: three
+  1080p RGBA8 framebuffers, a 4 MB image pool, a 1 MB data pool and a 128 KB code pool.
+- **The cost.** nanovg's three shaders are compiled at configure time with devkitPro's `uam`
+  (`$DEVKITPRO/tools/bin/uam`, as borealis' `gen_dksh` runs it) into `romfs:/shaders/{fill_vsh,fill_fsh,fill_aa_fsh}.dksh`
+  (`cmake/borealis.cmake`, `ff7nx_deko3d_shaders`); the Switch 1 kit links `libdeko3d.a` (Task 6).
+  `tests/nx/test_launcher_video.sh` checks each build: deko3d and the three `.dksh` files, no `SDL_Init` (Switch 1);
+  `SDL_Init`, no deko3d and no `shaders/` (Switch 2).
+
+What else Task 3 added:
+- **The launcher's GPU teardown (pre-flight P1).** deko3d's device holds libnx's nv service, with its 8 MB transfer
+  memory, until borealis' exit deletes it. `finish()` calls `nx_gpu_teardown("launcher")` after the services close and
+  before the lease wait, on every way out: it logs `nx: gpu teardown (launcher): ... nv service closed` on a normal exit,
+  and closes nv if a failed borealis exit left the device alive (the crash hbmenu had after switch-mesa, Q-S1-2 run 2).
+  Switch 2 logs one line.
+- **Known and left:** borealis' `SwitchVideoContext` never closes its `appletGetDefaultDisplayResolutionChangeEvent`
+  handle (`switch_video.cpp`), so each launcher start leaks one event handle in hbloader's process. It is a kernel
+  handle, not an IPC session; a fix would be a borealis patch.
+- **The window size in nx.log (P4).** `nx: launcher: window WxH (handheld|docked) at the start`, then one line per
+  change (a dock or an undock), from the main loop. borealis itself logs a dock change only as `resetFramebuffer` in
+  `launcher.log`. The previous `launcher.log` is kept as `launcher.prev.log`, as `ff7.log` is.
+- **One A57 scanner (P2).** `tools/nx/a57_scan.py <elf|.o>` reads objdump's mnemonic column only and knows the whole
+  ARMv8.1+ set (LSE with its `st*` aliases, RCpc's `ldapr`/`ldapur`, RDMA, dot product, pointer authentication outside
+  the hint space, SVE, ...). The plan's grep counted `<swprintf>` in operands (18 hits on a clean ELF) and missed most of
+  LSE. `build_nx.sh` scans every Switch 1 ELF (the bring-up, and the game with either launcher); the kit gate and
+  `builder_e2e.sh` take it in Tasks 6 and 7.
+- **`build_nx.sh --out DIR`** builds into a console check's own folder, beside a card another check still uses (Q-S1-5's
+  `build/nx1-game-q5`, beside S1a's `build/nx1-game`).
+- `nx_check.sh --full` gains `ffmpeg_switch1`, `switch1_ffmpeg_flags` and `switch1_game` after `switch1_core`.
+
 ## Release 0.1.0 (2026-12-16)
 
 - **Published** 2026-12-16 as `nx-v0.1.0` (annotated, on dc2d06e, rc2's commit), the repository made public the same

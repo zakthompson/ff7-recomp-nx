@@ -22,7 +22,9 @@
 #                     tools/nx/build_switch2.sh --bringup (the bring-up NRO: bgfx Vulkan on OunceVK),
 #                     tools/nx/build_switch2.sh --game (the game NRO), tools/nx/build_switch1.sh --core (the Switch 1
 #                     core on libnx) and tests/nx/test_console_flags.sh (its compile lines carry the A57's flags and no
-#                     Switch 2 one), the engine kit (tools/nx/build_kit.sh
+#                     Switch 2 one), FFmpeg for libnx (tools/build_ffmpeg_nx.sh --switch1 when build/ffmpeg-switch1 is
+#                     missing) and its flags (test_console_flags.sh --ffmpeg switch1), tools/nx/build_switch1.sh --game
+#                     (the Switch 1 game NRO, the borealis launcher on deko3d), the engine kit (tools/nx/build_kit.sh
 #                     --allow-dirty: nx_check may run on a tree with uncommitted work, so the kit may be -dirty; logged),
 #                     the builder end to end (tools/nx/builder_e2e.sh: the kit's newest zip, the real FF7 install at
 #                     $FF7_INSTALL, a full guest compile, twice), tools/build_headless_mac.sh --ffnx and
@@ -170,6 +172,12 @@ if [ "$TIER" = full ]; then
   step switch1_core    bash tools/nx/build_switch1.sh --core
   if passed switch1_core; then step switch1_flags bash tests/nx/test_console_flags.sh
   else skip switch1_flags "switch1_core failed"; fi
+  # S1b Task 3: FFmpeg for libnx (built once when missing), its configure's CPU flags, then the Switch 1 game NRO
+  # (borealis on deko3d by default; build_nx.sh checks it, the launcher-video check and the A57 scan included)
+  step ffmpeg_switch1  bash -c '[ -f build/ffmpeg-switch1/lib/libavcodec.a ] || bash tools/build_ffmpeg_nx.sh --switch1'
+  if passed ffmpeg_switch1; then step switch1_ffmpeg_flags bash tests/nx/test_console_flags.sh --ffmpeg switch1
+  else skip switch1_ffmpeg_flags "ffmpeg_switch1 failed"; fi
+  step switch1_game    bash tools/nx/build_switch1.sh --game
   # M4a Task 10: the engine kit, then the builder on it (each a heavy job: they run one after the other)
   echo "[nx_check] kit: build_kit.sh --allow-dirty (this tree may hold uncommitted work: the kit's VERSION says -dirty)"
   step kit             bash tools/nx/build_kit.sh --allow-dirty

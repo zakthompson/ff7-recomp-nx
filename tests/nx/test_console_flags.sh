@@ -15,7 +15,8 @@
 #   --ffmpeg   build/ffmpeg-<console> (tools/build_ffmpeg_nx.sh --<console>): the configure command, the first line of
 #              build/ffmpeg-<console>/build/ffbuild/config.log, follows the console's rule above; for switch1, FFmpeg's
 #              config.h also enables none of its ARMv8.2+ kernels (dotprod, i8mm, eor3, SVE, SME)
-# exit 0 = PASS and the line count; 1 = a line breaks the rule (the first offending file is named) or no build
+# exit 0 = PASS and the line count; 1 = a FAIL line: a line breaks the rule (the first offending file is named), or no
+# build (no compile_commands.json, config.log or, for --ffmpeg switch1, config.h)
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 usage() { echo "usage: $0 [--switch2] [--bringup] | --ffmpeg switch1|switch2" >&2; exit 64; }
@@ -79,6 +80,9 @@ extra = ""
 if mode == "ffmpeg" and console == "switch1":
     # FFmpeg's ARMv8.2+ kernels, which it would pick at run time: none may be built for the A57
     config_h = os.path.join(os.path.dirname(os.path.dirname(db)), "config.h")
+    if not os.path.isfile(config_h):   # a configure that stopped early: a FAIL line, not a traceback (S1a ledger M4)
+        print(f"FAIL ({console}): {config_h} not found (FFmpeg's configure did not finish: bash tools/build_ffmpeg_nx.sh "
+              f"--{console})"); sys.exit(1)
     text = open(config_h, encoding="utf-8").read()
     on = [m.group(1) for m in re.finditer(r"(?m)^#define HAVE_(DOTPROD|I8MM|EOR3|SVE|SVE2|SME|SME_I16I64|SME2) 1$", text)]
     if on:

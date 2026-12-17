@@ -42,6 +42,8 @@ echo "build_kit: path strip $FF7_PREFIX_MAP"
 cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
   -DFF7NX_KIT=ON -DFF7_BGFX_RENDERERS=nx -DFF7_AUDIO_OUT=audren -DFF7NX_PREFIX_MAP="$FF7_PREFIX_MAP" \
   -DFF7NX_LAUNCHER=brls   # given on every configure: a build dir configured with =stub keeps that in its cache
+# the launcher's targets are also listed, per console, in tools/nx/build_nx.sh's --game (UI=...): a change to one list
+# changes the other (S1b P21: the two lists predate S1b and stay two)
 cmake --build "$OUT" --target ff7_core ffnx nx_game_platform nx_platform nx_entry nx_game_main nx_thread_detach bgfx \
   ff7_launcher_core ff7_launcher_ui borealis SDL3-static \
   -- -k 0 || { echo "error: the kit build failed" >&2; exit 1; }

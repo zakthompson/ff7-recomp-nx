@@ -65,7 +65,7 @@ int nx_gpu_teardown(const char *who)
     const int nv_open = serviceIsActive(nvGetServiceSession());
     nx_logf("nx: gpu teardown (%s): after the renderer's shutdown: nv service %s; libnx's default window: vi "
             "application display %s, binder relay %s (libnx's exit closes those)",
-            who, nv_open ? "STILL OPEN (left by switch-mesa)" : "closed",
+            who, nv_open ? "STILL OPEN (left by the GPU driver: switch-mesa, or deko3d)" : "closed",
             serviceIsActive(viGetSession_IApplicationDisplayService()) ? "open" : "closed",
             serviceIsActive(viGetSession_IHOSBinderDriverRelay()) ? "open" : "closed");
     walk_heap(who, "before");

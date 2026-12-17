@@ -196,6 +196,13 @@ def test_consoles_table():
         consoles.get("switch3")
 
 
+def test_dev_build_takes_the_default_launcher():
+    """S1b Task 3: both consoles' game NRO builds borealis by default; FF7NX_LAUNCHER=stub is a control, not the build
+    stage_sd's hint names."""
+    for key in consoles.KEYS:
+        assert consoles.get(key).dev_build == f"bash tools/nx/build_{key}.sh --game"
+
+
 def test_switch1_overrides_are_known_keys():
     """A Switch 1 override whose key is not in FFNX_OVERRIDES would be silently dropped."""
     assert set(stage.FFNX_OVERRIDES_SWITCH1) <= {k for k, _ in stage.FFNX_OVERRIDES}
