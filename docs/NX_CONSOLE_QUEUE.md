@@ -38,16 +38,20 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title
 screen on Switch 1), and S1a's pending card is done: Q-S1-2 run 3, Q-S1-3 attempt 3 and Q-S1-4 use the stub
-launcher's NRO from `build/nx1-game`, and this card replaces that NRO on the SD card. Until then the card stays
-staged, not pushed (S1b pre-flight P3).
-- **Build:** `bash tools/nx/build_switch1.sh --game --out build/nx1-game-q5` at the commit that queued this entry (its
-  version is the NRO's `Version` line on Home): `build/nx1-game-q5/ff7-recomp-nx.nro`, the borealis launcher on deko3d
-  (no SDL3), its romfs with `shaders/{fill_vsh,fill_fsh,fill_aa_fsh}.dksh`, A57 scan 0, the launcher-video check PASS.
-  Its own folder, so S1a's `build/nx1-game` and `build/nx1-stage` stay as their entries describe them.
-- **Card (Claude):** staged at queue time with `"$PY" tools/nx/stage_sd.py stage --console switch1 --nro
-  build/nx1-game-q5/ff7-recomp-nx.nro "$FF7_INSTALL" build/nx1-stage-q5` (FFNx.toml seeded with `renderer_backend = 1`,
-  the `*.gles.*` shader set). When the preconditions hold and Switch 1 FTP answers (`"$PY" -I tools/nx/ftp.py ls /`,
-  `$FF7NX_CONSOLE` from `tools/env.local.sh`, port 5000), push it: `"$PY" tools/nx/stage_sd.py push build/nx1-stage-q5`.
+launcher's NRO from `build/nx1-game`, and the combined card (Q-S1-6's Build line) replaces that NRO on the SD card.
+Until then the card stays built, not pushed (S1b pre-flight P3).
+- **Build (changed 2026-12-17, one card with Q-S1-6):** Q-S1-5 and Q-S1-6 run from **one card**, built by the builder
+  with `--console switch1` from a fresh Switch 1 kit made at the commit that carries the pending 10 s-hitch fix. The
+  command is in Q-S1-6's Build line. Q-S1-5 runs first; Q-S1-6 follows on the same card only if Q-S1-5 passes.
+  `build/nx1-game-q5` (built at the commit that queued this entry) is **superseded: do not push it.** It predates the
+  S1a time-session leak fix, so it would crash on the 4th NRO start in one hbloader session, and a second card build
+  costs about 30 minutes. Cost if this is wrong: Q-S1-5 also tests the builder's path, which is more coverage.
+  The NRO is the borealis launcher on deko3d (no SDL3), its romfs has `shaders/{fill_vsh,fill_fsh,fill_aa_fsh}.dksh`.
+  S1a's `build/nx1-game` and `build/nx1-stage` stay as their entries describe them.
+- **Card (Claude):** the combined card from Q-S1-6's Build line (`build/q-switch1`; FFNx.toml seeded with
+  `renderer_backend = 1`, the `*.gles.*` shader set). When the preconditions hold and Switch 1 FTP answers
+  (`"$PY" -I tools/nx/ftp.py ls /`, `$FF7NX_CONSOLE` from `tools/env.local.sh`, port 5000), push it with Q-S1-6's
+  `--push-only` command.
   The NRO goes to `sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro`, in place of the stub launcher's (one NRO per hbmenu
   folder); Q-S1-2's `/switch/ff7nx-bringup/` stays. Before Zak runs it, move `logs/nx.log`, `logs/ff7.log`,
   `logs/launcher.log` and `logs/launcher.prev.log` aside on the card (to `logs/pre-q-s1-5/`), and check that
@@ -93,6 +97,110 @@ staged, not pushed (S1b pre-flight P3).
   reaches the game, Quit to launcher brings it back, Quit to hbmenu returns cleanly, and hbmenu stays up and starts
   another homebrew with no crash report.
 
+### Q-S1-6: the Switch 1 parity pass (launcher, mods, save states, Quick Launch, focus park, applet mode) and the heavy-mod memory measurement
+
+Status: **open** (queued 2026-12-17, S1b Task 9). **Precondition:** Q-S1-5 has passed. It runs from the same card as
+Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, and the card is rebuilt.
+- **Build (Claude, at queue time; heavy, run it alone):**
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`,
+  where `<V>` is the fresh kit built for this card (at the commit that carries the pending 10 s-hitch fix). Expected:
+  exit 0 and `stage: ... for switch1`. The fixed `--out` keeps the lift and compile cache.
+- **Push (Claude, when Switch 1 FTP is up):**
+  `"$PY" builder/ff7nx_build.py --push-only --out build/q-switch1 --ftp "$FF7NX_CONSOLE"`. Before each run, move
+  `logs/nx.log`, `logs/ff7.log` and `logs/launcher.log` aside on the card (a new folder under `logs/`), and again
+  between the parts marked "new logs", so each run's peak is its own.
+- **Before the run (Zak, on the PC):** copy Echo-S and a second heavy texture pack (Zak's choice) from your library into
+  the card's `/ff7-recomp-nx/mods/` folder, each as the mod's archive or folder. The launcher's Mods tab lists what is
+  there.
+- **Zak's steps.** Do each step only once the previous one shows on screen. Start in handheld.
+  - **Part A, the launcher.**
+    1. Hold R on the donor title and start "FF7 Recomp NX". The screen is black for up to 15 s, then the launcher
+       shows. Press nothing while it is black.
+    2. **Get mods:** install a small data mod from the catalog. While it downloads, the page shows its progress;
+       docking and HOME are safe then. In Mods, enable only that mod for now.
+    3. **Settings:** turn on "Show the frame-rate counter"; set Rumble to Strong; set Start -> Quick Launch on;
+       confirm again that there is no 120 FPS row.
+    4. Press Play. The screen is black for up to 2 minutes (the shaders compile on the first start): press nothing,
+       and don't dock or press HOME until the title shows.
+  - **Part B, the game.** Docking and HOME are safe once you are walking in the field.
+    1. Load a save or start a new game. Walk a field for 2 minutes.
+    2. Fight a battle and feel the rumble.
+    3. Watch a movie: the reactor bombing, or any FMV.
+    4. **Focus park:** with music playing in the field, press HOME, wait 10 s, and come back. The music resumes.
+    5. **Save state:** Quick menu -> Save state, then Load state. While the quick menu is open the game stays still
+       (music paused). Then Quit to launcher: the screen is black for up to 15 s, then the launcher shows. Press
+       nothing while it is black.
+    6. From the launcher: Play, then Continue (black screen as in Part A step 4, shorter now; press nothing, no dock
+       or HOME until the game shows). Load the save state again. Then, if Zak has a world-map save by now, load it,
+       walk the world map for 2 minutes (this is Q-S1-4's open world-map step). Quick menu -> Quit to hbmenu: the
+       screen is black for a few seconds, then hbmenu shows; docking and HOME are safe once hbmenu shows.
+  - **Part C, Quick Launch.**
+    1. Start "FF7 Recomp NX" from hbmenu (hold R on the donor title). The launcher may flash for a moment, then the
+       game starts by itself: the screen is black until the title shows (up to 15 s for the launcher, then the
+       game's usual black). Press nothing, and don't dock or press HOME until the title or a field shows.
+    2. Quit to launcher: the screen is black for up to 15 s, then the launcher stays (it does not start the game
+       again). Press nothing while it is black; docking and HOME are safe once the launcher shows.
+    3. Exit, then start it again holding B until the launcher shows: the launcher stays. The screen is black for up
+       to 15 s first; press nothing and don't dock or press HOME until the launcher shows. Turn Quick Launch off,
+       and Exit.
+  - **Part D, applet mode** (M2-R29).
+    1. From the HOME menu, open the Album. hbmenu opens; start "FF7 Recomp NX". The screen stays on hbmenu for a
+       moment, then a plain text screen replaces it (no game and no launcher load). Press nothing until the text
+       shows; HOME is safe once it shows, but A is what you want.
+    2. The text screen says `Launch ff7-recomp-nx by holding R while starting a game (title takeover). Applet mode
+       does not have enough memory.` Press A: back to hbmenu. Press HOME to close the Album.
+  - **Part E, heavy mod 1: Echo-S** (new logs).
+    1. Start "FF7 Recomp NX" (hold R on the donor title). In Mods, enable Echo-S alone and turn the catalog mod off.
+    2. Press Play. The first start with a new mod set takes longer, up to 3 minutes of black screen while the mod's
+       files are read: press nothing, and don't dock or press HOME until the title shows.
+    3. Load a save that is in a field with voiced scenes, or start a new game and play to the first voiced scene.
+       Play for 10 minutes: a field walk, two scene changes, a battle and a movie. Stay in handheld for the first 5
+       minutes, then dock for the last 5. Docking is safe once you are walking in the field, not during a black
+       screen.
+    4. If the game stops with an error message, note the message and press A. The launcher comes back; that is a
+       result, not a failure of the pass. Otherwise, Quick menu -> Quit to launcher.
+  - **Part F, heavy mod 2: the second heavy texture pack (Zak's choice)** (new logs).
+    1. In Mods, turn Echo-S off and enable the second pack alone. Press Play. The black screen can last up to 3
+       minutes: press nothing, and don't dock or press HOME until the title shows.
+    2. Play the same 10 minutes as in Part E (handheld first, then docked), choosing fields and a battle the pack
+       retextures.
+    3. Then enable both heavy mods together, Play, and walk one field for 2 minutes. Same black-screen rule.
+    4. As in Part E, an error message is a result: note it and press A. Otherwise, Quick menu -> Quit to hbmenu.
+- **What Claude reads (exact strings, checked against `src/` on 2026-12-17):**
+  - `launcher.log`, and `nx.log`'s `nx: launcher: ...` lines (split at the `==== nx boot ====` markers);
+  - the Quick Launch lines: `nx: launcher: Quick Launch: Play (a start from the homebrew menu)`,
+    `nx: launcher: Quick Launch: skipped: B held` and `nx: launcher: Quick Launch: not this start (back from the game)`;
+  - the focus park (Part B step 4): `nx: in the background (HOME menu or sleep): game paused`, then
+    `nx: back in focus: game resumed` (a quick menu open at the time logs `nx: back in focus: the quick menu still
+    holds the game; ...` instead). Both are a pass if the music resumes. If the OS suspended the process outright,
+    there are no such lines: the log shows the gap in its timestamps and `nx: frames: ...` windows instead, and
+    Zak's note on the music decides;
+  - the movie: FFNx's `prepare_movie: <name>; <codec>/<audio codec> WxH ...` line (FFmpeg opened it), and no
+    `[ffnx] movie <name> skipped: built without FFmpeg`;
+  - the rumble lines: `nx: rumble: HD rumble on ...`, `nx: rumble: N vibration device(s) for pad id ...`, any
+    `nx: rumble: vibration call ... failed`, and the game's `[rumble] strong` and `[rumble] party|enemy ...` lines;
+  - `[quickmenu] save state: slot N (asked for; ...)` and both `[quickmenu] load state: slot N (asked for; ...)` lines,
+    and `[quickmenu] paused (mode N ...)` while the menu is open (Part B step 5);
+  - the clean exits: `nx: exit target requested: ...`, then `nx: exit: all N thread(s) made have ended ... -> return
+    to hbloader`, and the next boot's `==== nx boot ==== (clock N; previous run exited cleanly ...)`;
+  - the applet-mode refusal: `nx: launch check: applet type N, SystemResourceSizeTotal ...` (N is not 0) and
+    `nx: FATAL: Launch ff7-recomp-nx by holding R while starting a game (title takeover). Applet mode does not have
+    enough memory.`, then `nx: console message dismissed`;
+  - for each run (Parts B, E, F and F's combined run), the memory headroom:
+    - the lowest `free` in the ten-second `nx: heap total N MB, free N MB (newlib mallinfo)` lines, the heap peak;
+    - `nx: guest window blocks (before release): N block(s), N MB mapped of the N MB window ...` and
+      `nx: guest window before release: process memory used N MB of N MB ...`, the guest window's peak (it only grows);
+    - any GPU or texture memory line FFNx or bgfx logs. None is known on Switch 1 today; if there is none, say so;
+    - any out-of-memory line, with the budget it names: `nx: FATAL: ...` lines, the error screen's text, and
+      `guest heap exhausted` or `guest static block full` messages (none carry a budget today; the pass records the
+      wording as it is);
+  - the frame-rate counter's readings (Zak reads them off the screen, docked and handheld) and the
+    `nx: frames: mode N n N p50 ... max ... >25ms N` lines, with `python3 tools/nx/frame_report.py` as in Q-S1-4;
+  - no new `logs/crash.txt`.
+- **Pass:** the launcher, mods, save states, Quick Launch and focus park work as on Switch 2, applet mode is refused with
+  the message, and the two heavy mods either run (with their memory numbers recorded) or end in the error dialog with
+  the budget logged. Task 10 reads these logs for the heavy-mod table.
+
 ### Q-S1-4: frame times on Switch 1 (M3-R2's bar: under 1% of frames over 25 ms, movie windows left out)
 
 Status: **data in, the world map still open** (2026-12-17; queued 2026-12-16, S1a Task 6).
@@ -104,8 +212,9 @@ Status: **data in, the world map still open** (2026-12-17; queued 2026-12-16, S1
   - docked field and battle pass at scale 1;
   - at scale 2 docked, field fails at 1.49%, about half of it movie edges (0.78% without them), and battle passes;
   - one stall of about 75 ms every 10 s, likely the game thread's stderr writes (proposed fix pending).
-- **The world map is not covered** (no save there). That step stays open for a later card. The rest of the entry is
-  kept as it ran.
+- **The world map is not covered** (no save there). That step stays open and rides on Q-S1-6's card: after Q-S1-6
+  Part B, if Zak has a world-map save by then, load it, walk the world map for 2 minutes, then Quick menu -> Quit to
+  hbmenu. Claude cuts that segment as in "What Claude reads" below. The rest of the entry is kept as it ran.
 
 It runs after Q-S1-3 passes (the game must start, show the title screen and survive a dock change first). Unmodded Switch 1 at stock clocks: before the run Zak checks that sys-clk (or
 any overclock tool) is not raising the donor title's clocks; the `nx: clocks` line in nx.log then shows what the run saw.
