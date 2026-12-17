@@ -309,6 +309,15 @@ typedef struct { int curl_code; long http; size_t bytes; char head[16]; } nx_tls
  * refusal (the request never reached the handshake) and fails too. */
 int nx_tls_verdict(const nx_tls_result *r, const char *expect_first, int expect_refused, char *why, size_t n);
 
+/* ---- S1a (Q-S1-2 run 2): the GPU teardown's heap walk (nx_gpu_teardown.c) ----
+ * One svcQueryMemory block (type: the MemoryState's low 8 bits, attr: MemoryAttribute, perm: Permission): 1 when it
+ * earns a log line, being mapped and not plain heap (type 5 Heap, attr 0, perm 3 RW), else 0 (unmapped or plain). */
+int nx_mem_block_odd(uint32_t type, uint32_t attr, uint32_t perm);
+/* The attribute bits as text into buf (n bytes, always ended; cut if short): "none", or the set ones of "borrowed",
+ * "ipc", "device", "uncached", "permlocked" (bits 0-4) joined by commas, then any other bits as one "0x.." value.
+ * Returns buf. */
+const char *nx_mem_attr_text(uint32_t attr, char *buf, size_t n);
+
 #ifdef __cplusplus
 }
 #endif

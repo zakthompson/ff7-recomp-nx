@@ -898,3 +898,30 @@ int nx_tls_verdict(const nx_tls_result *r, const char *expect_first, int expect_
     snprintf(why, n, "the body starts \"%s\"", head);
     return 1;
 }
+
+int nx_mem_block_odd(uint32_t type, uint32_t attr, uint32_t perm)
+{
+    if (type == 0) return 0;                          /* unmapped */
+    return !(type == 5 && attr == 0 && perm == 3);    /* plain heap: Heap, no attribute, RW */
+}
+
+const char *nx_mem_attr_text(uint32_t attr, char *buf, size_t n)
+{
+    static const char *const names[] = {"borrowed", "ipc", "device", "uncached", "permlocked"};
+    if (!buf || n == 0) return buf;
+    buf[0] = 0;
+    if (attr == 0) {
+        snprintf(buf, n, "none");
+        return buf;
+    }
+    size_t used = 0;
+    for (unsigned i = 0; i < sizeof names / sizeof names[0] && used < n; i++)
+        if (attr & (1u << i)) {
+            const int w = snprintf(buf + used, n - used, "%s%s", used ? "," : "", names[i]);
+            if (w < 0) break;
+            used += (size_t)w;
+        }
+    const uint32_t rest = attr & ~0x1fu;
+    if (rest && used < n) snprintf(buf + used, n - used, "%s0x%x", used ? "," : "", (unsigned)rest);
+    return buf;
+}

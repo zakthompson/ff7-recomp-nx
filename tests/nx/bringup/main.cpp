@@ -47,6 +47,7 @@
 #include "ff7_boot.h"
 #include "guest_mem.h"
 #include "nx_display.h"
+#include "nx_gpu_teardown.h"
 #include "nx_guest_window.h"
 #include "nx_heap.h"
 #include "nx_launch.h"
@@ -984,6 +985,9 @@ int main(int argc, char **argv)
 
     bgfx::shutdown();
     nx_logf("bringup: bgfx::shutdown done");
+    // what the GPU driver left open (switch-mesa: the nv service and its transfer memory, Q-S1-2 run 2's hbmenu crash),
+    // logged and closed here, before return from main (not in an atexit handler)
+    nx_gpu_teardown("bringup");
     nx_heap_log_usage();
     nx_logf("[check] summary: %u PASS, %u FAIL (before exit; the guest window release logs its own [check] after "
             "this)",

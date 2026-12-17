@@ -111,14 +111,16 @@ Fixed by the commit "nx: bgfx's render thread gets an 8 MB stack on Switch 1 (Me
   - nx.log: `ffnx: bgfx renderer OpenGL ES (no fallback), WxH` (or the `ffnx: FATAL` line with bgfx's OpenGL ES
     trace), bgfx's render thread `nx: thread N made: ... stack 8192 KB, priority 0x3b` (attempt 2's crash), `nx: window 1280x720 (handheld)` / `1920x1080 (docked)` at start and with each dock change, the
     `nx: frames:` lines per game mode, the heap lines and the heap restore at exit, and `exit (logs closed, marker
-    removed)`, with no new `logs/crash.txt`;
+    removed)`, with no new `logs/crash.txt`; at Quit to hbmenu, after `[ffnx] teardown: cleanup done`, the
+    `nx: gpu teardown (game):` lines (nv open or closed, the heap walks, `nvExit xN`), and from Zak that **hbmenu came
+    back** (no new nx-hbmenu crash report, Q-S1-2 run 2);
   - `game/FFNx.log`: the renderer lines (`OpenGL ES`) and any GL or shader error (a shader switch-mesa refuses names
     itself: `Failed to compile shader`); a fix goes in a new `patches/ffnx/nx-NNNN-*.patch` or
     `src/ffnx_port/shader_gles*.cpp`, never `external/` alone.
 
 ### Q-S1-2: the Switch 1 bring-up (OpenGL ES on switch-mesa, the heap-backed guest window, dock changes)
 
-Status: **open**, run 2 to come (queued 2026-12-16, S1a Task 4). It needs Q-S1-1's findings only (done), so it runs on
+Status: **open**, run 3 to come (queued 2026-12-16, S1a Task 4). It needs Q-S1-1's findings only (done), so it runs on
 its own.
 
 Run 1 (2026-12-16, logs in `logs/q-s1-2/`): **crashed** on the first frame of the colour loop (t+67 s, a data abort,
@@ -131,6 +133,16 @@ bring-up checks them and shows its network phase" (`BGFX_PLATFORM_SUPPORTS_ESSL=
 FAILs, then stops, if the clear quad has no programs). The dock and HOME presses fell inside the 63 s network checks,
 which block the loop with nothing on screen (R20): the screen is now pink for that phase, and the steps below wait for
 the colours. Two of the five HTTPS checks (`untrusted`, `wronghost`) timed out (curl 28) in place of being refused.
+
+Run 2 (2026-12-16, logs in `logs/q-s1-23/`): **64 PASS, 0 FAIL**, the dock changes, HOME, pad and tone included, and a
+clean exit at Plus (guest window released, heap restored to 3184 MB, `nx: exit (logs closed, marker removed)`); then
+**hbmenu crashed** (a data abort in nx-hbmenu at 0x7769727000, page aligned, inside the heap this NRO had: 0x7769000000).
+Hypothesis: switch-mesa leaves libnx's nv service open after `eglTerminate`, and nvInitialize's 8 MB transfer memory
+(heap pages with no permission, borrowed, while it lives) outlives the NRO in hbloader's process. Run 3 checks and
+fixes it on the way out: after `bgfx::shutdown`, `src/nx/nx_gpu_teardown.c` logs whether nv is still open, walks the
+heap region for blocks that are not plain heap, closes nv (`nvExit` until its refcount is 0) and walks again
+(commit "nx: close the nv service switch-mesa leaves open, after the renderer's shutdown (hbmenu crashed after the
+bring-up)"). The steps are the same; only the exit changed.
 - **Build:** `bash tools/nx/build_switch1.sh --bringup` on the `switch1` branch at the commit that queued this entry:
   `build/nx1-bringup/ff7nx-bringup.nro` (libnx 4.12, A57 code, bgfx OpenGL ES 3.1 on switch-mesa's EGL, linked
   statically; the ELF's `ldadd`/`cas`/`swp`/`ldapr` scan is in the task's report).
@@ -166,7 +178,12 @@ the colours. Two of the five HTTPS checks (`untrusted`, `wronghost`) timed out (
   - the audren tone check (`the audren feeder pulls about 48000 frames a second`) and the `tone on`/`tone off` lines;
   - focus: `focus park #1` and `focus resume #1` (the HOME visit), and any loop-gap lines;
   - the pad `[check]` lines for A, B, X, Y, the `network checks: the screen stays pink` line and the HTTPS (`tls`)
-    `[check]` lines.
+    `[check]` lines;
+  - the exit (run 2's hbmenu crash): after `bringup: bgfx::shutdown done`, the `nx: gpu teardown (bringup):` lines
+    (`nv service STILL OPEN` or `closed`, the `heap walk before` blocks with their attr/perm and its summary, `nvExit
+    xN: the nv service is closed`, the `heap walk after` summary with the borrowed/device blocks gone), then `nx: exit
+    (logs closed, marker removed)`; and from Zak, that **hbmenu came back** and stays usable (no new
+    `atmosphere/crash_reports` entry for nx-hbmenu).
 
 ### Q-S1-G1: the heap backend on Switch 2 (release gate before the switch1 branch is rebased onto nx)
 

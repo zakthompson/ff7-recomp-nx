@@ -1,6 +1,7 @@
 /* exit, _exit and abort on the game NRO (M2-R30), the game's threads and the way back to hbmenu (M2-R34): see
  * nx_exit.h. */
 #include "nx_exit.h"
+#include "nx_gpu_teardown.h"
 #include "nx_exit_handoff.h"
 #include "nx_guest_window.h"
 #include "nx_heap.h"
@@ -259,6 +260,9 @@ void nx_exit_teardown(const char *why)
     nx_logf("nx: teardown on the game thread (%s): the engine's threads stop here (src/host/ff7_boot.c ff7_teardown)", why);
     nx_log_sync_game();
     ff7_teardown(why);
+    /* the renderer is down (bgfx::shutdown joined its render thread, EGL terminated): what switch-mesa left open, the nv
+     * service with its transfer memory, is logged and closed here, before any exit step (S1a, Q-S1-2 run 2) */
+    nx_gpu_teardown("game");
     /* then every other thread still running, each awaited at most JOIN_MS (the main thread is not registered) */
     static nx_thread_rec snap[NX_THREAD_REG_MAX];
     int overflow;

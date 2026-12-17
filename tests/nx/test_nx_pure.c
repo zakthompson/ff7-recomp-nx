@@ -1527,6 +1527,26 @@ static int test_pad_remap(void)
     return 0;
 }
 
+/* S1a (Q-S1-2 run 2): the GPU teardown's heap walk (nx_gpu_teardown.c) logs the blocks that are not plain heap. */
+static int test_nx_mem_block_odd(void)
+{
+    char b[96];
+    CHECK(nx_mem_block_odd(5, 0, 3) == 0);    /* heap, no attribute, RW: plain */
+    CHECK(nx_mem_block_odd(0, 0, 0) == 0);    /* unmapped: nothing to say */
+    CHECK(nx_mem_block_odd(5, 1, 0) == 1);    /* heap lent out (transfer memory's source): borrowed, no permission */
+    CHECK(nx_mem_block_odd(5, 4, 3) == 1);    /* device mapped (nvmap) */
+    CHECK(nx_mem_block_odd(5, 0, 1) == 1);    /* read only */
+    CHECK(nx_mem_block_odd(0x0E, 0, 3) == 1); /* another type */
+    CHECK(strcmp(nx_mem_attr_text(0, b, sizeof b), "none") == 0);
+    CHECK(strcmp(nx_mem_attr_text(1, b, sizeof b), "borrowed") == 0);
+    CHECK(strcmp(nx_mem_attr_text(5, b, sizeof b), "borrowed,device") == 0);
+    CHECK(strcmp(nx_mem_attr_text(0x1f, b, sizeof b), "borrowed,ipc,device,uncached,permlocked") == 0);
+    CHECK(strcmp(nx_mem_attr_text(0x22, b, sizeof b), "ipc,0x20") == 0);
+    char small[6];
+    CHECK(strlen(nx_mem_attr_text(0x1f, small, sizeof small)) < sizeof small);   /* cut, always ended */
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -1546,6 +1566,7 @@ int main(void)
     fails += test_nx_keyboard_map();
     fails += test_nx_display_change();
     fails += test_display_target();
+    fails += test_nx_mem_block_odd();
     fails += test_nx_focus_park();
     fails += test_nx_required_files();
     fails += test_nx_exit_handoff();

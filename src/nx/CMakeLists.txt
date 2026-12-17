@@ -71,12 +71,13 @@ target_compile_definitions(nx_entry PRIVATE NX_HOST_HEAP_MB=${FF7NX_HOST_HEAP_MB
 target_compile_options(nx_entry PRIVATE -O1 -g -Wall -Werror)
 
 # nx_game_platform: the ff7_platform_* functions (nx_platform.c), the pure pad/display steps and the guest window's
-# logged release at exit (nx_guest_window.c). It takes ff7_boot.h, ff7_pad_common.h and guest_mem.h by include path
+# logged release at exit (nx_guest_window.c), and the GPU teardown's check (nx_gpu_teardown.c). It takes ff7_boot.h, ff7_pad_common.h and guest_mem.h by include path
 # and calls symbols it does not define: ff7_pad_finish/ff7_pad_set_* (src/host/ff7_pad_common.c), guest_mem's
 # g_mem_base/guest_mem_window_size/guest_mem_os_release (pcrecomp), and the weak ff7_dsound_suspend /
 # ff7r_ffnx_audio_suspend. The game NRO gets them from ff7_core (which calls back into this library: a link group);
 # the bring-up NRO from nx_bringup_rt below.
-add_library(nx_game_platform STATIC nx_platform.c nx_frames.c nx_rumble.c nx_pad_map.c nx_display.c nx_guest_window.c)
+add_library(nx_game_platform STATIC nx_platform.c nx_frames.c nx_rumble.c nx_pad_map.c nx_display.c nx_guest_window.c
+            nx_gpu_teardown.c)
 target_include_directories(nx_game_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
                            PRIVATE "${FF7_ROOT}/src/host" "${RT}/recomp32")
 target_compile_definitions(nx_game_platform PRIVATE ${FF7_GUEST_DEFS})
