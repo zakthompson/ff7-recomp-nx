@@ -115,9 +115,14 @@ elseif(FF7_BGFX_RENDERERS STREQUAL "nx")
     PRIVATE BGFX_CONFIG_RENDERER_NVN=0 BGFX_CONFIG_RENDERER_OPENGLES=0 BGFX_CONFIG_RENDERER_OPENGL=0
             BGFX_CONFIG_RENDERER_WEBGPU=0)
 elseif(FF7_BGFX_RENDERERS STREQUAL "nx-gles")
-  # OPENGLES public, as nx's VULKAN: the bring-up keys its renderer on it
+  # OPENGLES public, as nx's VULKAN: the bring-up keys its renderer on it.
+  # BGFX_PLATFORM_SUPPORTS_ESSL: bgfx's embedded_shader.h lists no BX_PLATFORM_NX for ESSL (only SPIR-V and NVN), so
+  # without it bgfx.cpp's s_embeddedShaders hold no OpenGL ES shaders: the clear quad's programs (vs_clear, fs_clear0-7)
+  # and the debug text's are never made, and the first touched view's submit reads program 0 from an arena never
+  # allocated (Q-S1-2 run 1: a data abort in RendererContextGL::submit). Every .bin.h bgfx.cpp embeds has its _essl
+  # array. Public, so any user of embedded_shader.h on this renderer set sees the same table.
   target_compile_definitions(bgfx
-    PUBLIC  BGFX_CONFIG_RENDERER_VULKAN=0 BGFX_CONFIG_RENDERER_OPENGLES=31
+    PUBLIC  BGFX_CONFIG_RENDERER_VULKAN=0 BGFX_CONFIG_RENDERER_OPENGLES=31 BGFX_PLATFORM_SUPPORTS_ESSL=1
     PRIVATE BGFX_CONFIG_RENDERER_OPENGL=0
             BGFX_CONFIG_RENDERER_AGC=0 BGFX_CONFIG_RENDERER_DIRECT3D11=0 BGFX_CONFIG_RENDERER_DIRECT3D12=0
             BGFX_CONFIG_RENDERER_GNM=0 BGFX_CONFIG_RENDERER_METAL=0 BGFX_CONFIG_RENDERER_NVN=0

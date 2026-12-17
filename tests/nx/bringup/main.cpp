@@ -17,7 +17,8 @@
 //   display/focus  every operation-mode change, window-size change and focus step (park/resume), logged
 //   tls            with FF7NX_TLS=libnx (M4a's HTTPS check, tls_check.c), before the loop starts: five HTTPS
 //                  GETs with certificate checks on, one [check] line each (normally seconds; at most 5 x 30 s plus
-//                  the system resolver's name lookups; skipped at once when nifm says there is no network)
+//                  the system resolver's name lookups; skipped at once when nifm says there is no network); the
+//                  screen holds a steady pink meanwhile (no frames are drawn and HOME or a dock change waits)
 //   exit           Plus (or the system's exit request): "bringup done", then atexit closes the audio, releases the
 //                  guest window and restores the heap
 // Every step goes to sdmc:/ff7-recomp-nx/logs/nx.log. Lines a script can judge start "[check] PASS" or
@@ -82,6 +83,7 @@ constexpr uint32_t kReset = BGFX_RESET_VSYNC;
 constexpr uint32_t kMaxSeconds = 15 * 60;   // a forgotten bring-up ends itself (logged)
 // One clear colour per second (RGBA) while no face button is held: none of them is red, green, blue or white.
 constexpr uint32_t kCycle[] = {0x8020c0ff, 0xc0a020ff, 0x20a0a0ff, 0xc06020ff, 0x404040ff};
+constexpr uint32_t kNetColour = 0xff80c0ff;   // pink, held while the network checks (tls) block the loop
 constexpr uint64_t kHeapWindow = 0x6C000000ull;    // what the heap backend grants of the 2 GB (guest_mem_horizon.c)
 constexpr uint64_t kCommit = 1ull << 30;            // 1 GB committed (or the budget, if lower)
 constexpr uint64_t kStep = 32ull << 20;             // in 32 MB steps
@@ -710,6 +712,23 @@ int main(int argc, char **argv)
     info("GL_VENDOR '%s', GL_RENDERER '%s', GL_VERSION '%s'", gl_vendor ? (const char *)gl_vendor : "(null)",
          gl_renderer ? (const char *)gl_renderer : "(null)", gl_version ? (const char *)gl_version : "(null)");
     check_window_size(nw, width, height, "after bgfx::init");
+    // bgfx's clear quad (its programs vs_clear + fs_clear0..N-1, one per frame-buffer attachment count) is made by init
+    // from bgfx's embedded OpenGL ES shaders. Without them (BGFX_PLATFORM_SUPPORTS_ESSL, cmake/bgfx.cmake) none of its
+    // programs exists and the first touched view's submit reads a program that was never made (Q-S1-2 run 1: a data
+    // abort). bgfx's own program count is the direct evidence: every program init makes (the clear quad's, the debug
+    // text's, any compute fallback's) comes from that embedded table, so without it the count is 0. Judged here, before
+    // the first touch, so a missing table is a FAIL and a fatal, not a crash.
+    {
+        const bgfx::Stats *st = bgfx::getStats();
+        const unsigned need = (unsigned)caps->limits.maxFBAttachments;
+        if (!check(st->numPrograms >= need,
+                   "bgfx's embedded OpenGL ES shaders: %u program(s) and %u shader(s) after init (the clear quad's %u "
+                   "programs need them)", (unsigned)st->numPrograms, (unsigned)st->numShaders, need)) {
+            log_gfx_trace("no clear quad programs");
+            nx_heap_log_usage();
+            nx_fatal("bgfx has no embedded OpenGL ES shaders (its clear quad); see nx.log.");
+        }
+    }
 #endif
     nx_heap_log_usage();
     bgfx::setViewRect(0, 0, 0, bgfx::BackbufferRatio::Equal);
@@ -741,7 +760,17 @@ int main(int argc, char **argv)
     unsigned gaps = 0;
 
 #ifdef FF7NX_TLS_CHECK
-    // M4a's TLS spike (FF7NX_TLS): after the display checks, before the loop (the loop's per-second counts start after)
+    // M4a's TLS spike (FF7NX_TLS): after the display checks, before the loop (the loop's per-second counts start after).
+    // Its HTTPS calls block this thread for seconds to minutes: no frame is drawn and the applet messages (HOME, a dock
+    // change) wait until the loop. The screen shows it (Q-S1-2 run 1, R20): a steady pink, in neither the cycle nor the
+    // button colours, presented before the checks and held until the cycle starts.
+    info("network checks: the screen stays pink while they run (up to 2.5 minutes); the steps start once the colours "
+         "cycle");
+    for (int i = 0; i < 3; i++) {   // every buffer of the swap chain holds it
+        bgfx::setViewClear(0, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, kNetColour, 1.0f, 0);
+        bgfx::touch(0);
+        bgfx::frame();
+    }
     bringup_tls_check();
     nx_heap_log_usage();
 #else
