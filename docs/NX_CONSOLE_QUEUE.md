@@ -41,7 +41,7 @@ screen on Switch 1), and S1a's pending card is done: Q-S1-2 run 3, Q-S1-3 attemp
 launcher's NRO from `build/nx1-game`, and the combined card (Q-S1-6's Build line) replaces that NRO on the SD card.
 Until then the card stays built, not pushed (S1b pre-flight P3).
 - **Build (changed 2026-12-17, one card with Q-S1-6):** Q-S1-5 and Q-S1-6 run from **one card**, built by the builder
-  with `--console switch1` from a fresh Switch 1 kit made at the commit that carries the pending 10 s-hitch fix. The
+  with `--console switch1` from a fresh Switch 1 kit made at or after 39da59b (the 10 s-hitch fix and the exception-stack fix). The
   command is in Q-S1-6's Build line. Q-S1-5 runs first; Q-S1-6 follows on the same card only if Q-S1-5 passes.
   `build/nx1-game-q5` (built at the commit that queued this entry) is **superseded: do not push it.** It predates the
   S1a time-session leak fix, so it would crash on the 4th NRO start in one hbloader session, and a second card build
@@ -105,7 +105,7 @@ Status: **open** (queued 2026-12-17, S1b Task 9). **Precondition:** Q-S1-5 has p
 Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, and the card is rebuilt.
 - **Build (Claude, at queue time; heavy, run it alone):**
   `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`,
-  where `<V>` is the fresh kit built for this card (at the commit that carries the pending 10 s-hitch fix). Expected:
+  where `<V>` is the fresh kit built for this card (at or after 39da59b (the 10 s-hitch fix and the exception-stack fix)). Expected:
   exit 0 and `stage: ... for switch1`. The fixed `--out` keeps the lift and compile cache.
 - **Claude, at push time, after the builder stages the card:** seed `trace_movies = true` into the card's
   `game/FFNx.toml` (FFNx logs `prepare_movie:` only with it). Set it back to `false` after the run.
