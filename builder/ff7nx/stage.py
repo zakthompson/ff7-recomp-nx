@@ -26,7 +26,7 @@ import re
 import shutil
 from dataclasses import dataclass
 
-from . import frozen
+from . import consoles, frozen
 from .check import Install
 
 NRO_NAME = "ff7-recomp-nx.nro"
@@ -60,10 +60,6 @@ FFNX_OVERRIDES_SWITCH1 = {
     "renderer_backend": "1",               # OpenGL, which FFNx maps to OpenGL ES (FFNX_ANDROID): switch-mesa
     "internal_resolution_scale": "2",      # as Switch 2's until the frame-time run (S1a Task 7)
 }
-CONSOLES = ("switch1", "switch2")
-# the console's shader set: the name tag FFNx loads (<shader>.<varying>.<tag>.<stage>) and the set's name in messages
-SHADER_SETS = {"switch1": (".gles.", "OpenGL ES shaders (*.gles.*)"),
-               "switch2": (".vk.", "Vulkan shaders (*.vk.*)")}
 # the developer stager's own: every music and SFX call traced in FFNx.log for the console checks (M4a-R10)
 FFNX_DEV_OVERRIDES = [
     ("trace_music", "true"),
@@ -88,8 +84,10 @@ def toml_set(toml, key, value):
 
 
 def _console(console):
-    if console not in CONSOLES:
-        raise StageError(f"unknown console {console!r} (known: {', '.join(CONSOLES)})")
+    try:
+        consoles.get(console)
+    except ValueError as e:
+        raise StageError(str(e)) from None
     return console
 
 
@@ -250,7 +248,8 @@ def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False,
              kit_version=None):
     """Write out/sd/ (builder-owned) and out/sd-seed/ (seed-only) for `console` (switch2 or switch1); see the module's
     doc."""
-    tag, set_name = SHADER_SETS[_console(console)]
+    _console(console)
+    tag, set_name = consoles.get(console).shader_tag, consoles.get(console).shader_set
     marker = os.path.join(out, MARKER)
     if os.path.lexists(marker):   # an interrupted stage must leave none
         os.unlink(marker)
@@ -259,8 +258,7 @@ def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False,
     exe = _need(inst.exe, "the 1.02 US exe (ff7_en)", steam)
     data = _need(inst.data, "the game's data folder (data)", steam)
     cfg = _need(os.path.join(os.path.dirname(inst.data), "ff7input.cfg"), "the pad configuration (ff7input.cfg)", steam)
-    build = ("FF7NX_LAUNCHER=stub bash tools/nx/build_switch1.sh --game" if console == "switch1"
-             else "bash tools/nx/build_switch2.sh --game")
+    build = consoles.get(console).dev_build
     _need(src.nro, "the game NRO", _hint(f"build it first: {build}", "the link wrote none: run the build again"))
     shaders, misc = src.shaders, src.misc
     shader_files = sorted(n for n in os.listdir(shaders) if tag in n) if os.path.isdir(shaders) else []
@@ -288,6 +286,15 @@ def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False,
     c.file(exe, os.path.join(game, "ff7_en.exe"))
     c.file(cfg, os.path.join(game, "ff7input.cfg"))
     c.tree(data, os.path.join(game, "data"), skip_top=skip_langs)
+    staged_shaders = os.path.join(game, "shaders")   # an earlier staging for the other console left its set here
+    if os.path.isdir(staged_shaders):
+        old = [n for n in os.listdir(staged_shaders) if tag not in n]
+        for n in old:
+            os.unlink(os.path.join(staged_shaders, n))
+        if old:
+            other = next(k for k in consoles.KEYS if k != console)
+            log(f"stage: removed {len(old)} {consoles.get(other).shader_set} "
+                f"from {staged_shaders} (not {consoles.get(console).title}'s)")
     for n in shader_files:
         c.file(os.path.join(shaders, n), os.path.join(game, "shaders", n))
     for n in sorted(os.listdir(misc)):

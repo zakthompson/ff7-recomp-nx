@@ -223,6 +223,17 @@ def test_stage_switch2_unchanged(fake):
     assert stage_sd.FFNX_OVERRIDES_FOR("switch2") == stage_sd.FFNX_OVERRIDES
 
 
+def test_restage_other_console_drops_shaders(fake, capsys):
+    """Staging the other console into the same out drops the old shader set (one logged line, with the count)."""
+    stage(fake, console="switch2")
+    capsys.readouterr()
+    stage(fake, console="switch1")
+    log = capsys.readouterr().out
+    shaders = fake["out"] / "sd" / "ff7-recomp-nx" / "game" / "shaders"
+    assert files_under(shaders) == ["FFNx.flat.gles.vert"]
+    assert log.count("stage: removed 3 Vulkan shaders (*.vk.*) from ") == 1, log
+
+
 def test_stage_console_names(fake):
     """An unknown console is refused; the developer stager's default NRO is the console's game build."""
     with pytest.raises(stage_sd.StageError, match="switch3"):

@@ -53,8 +53,9 @@ from ff7nx import ftp as nxftp  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nx_console  # noqa: E402   the console: --host/--port, else FF7NX_CONSOLE (no default host)
+from ff7nx import consoles  # noqa: E402
 from ff7nx.check import Install, InputError, check_install  # noqa: E402
-from ff7nx.stage import (BOOSTERS_DEFAULT, CONSOLES, FFNX_DEV_OVERRIDES, FFNX_OVERRIDES,  # noqa: E402,F401
+from ff7nx.stage import (BOOSTERS_DEFAULT, FFNX_DEV_OVERRIDES, FFNX_OVERRIDES,  # noqa: E402,F401
                          FFNX_OVERRIDES_FOR, GAME_DIR, NRO_DIR, NRO_NAME, Copier, StageError, StageReport,
                          StageSources, ffnx_toml, stage_sd, stage_test_mods, toml_set)
 from ff7nx.ftp import push  # noqa: E402,F401
@@ -65,7 +66,7 @@ VAR7H = os.path.join(ROOT, "external", "7th-Heaven", "AppUI", "Resources", "7thH
 def default_nro(console):
     """The console's game NRO as tools/nx/build_nx.sh --game writes it: build/nx-game (switch2), build/nx1-game
     (switch1)."""
-    return os.path.join(ROOT, "build", "nx1-game" if console == "switch1" else "nx-game", NRO_NAME)
+    return os.path.join(ROOT, *consoles.get(console).dev_nro.split("/"))
 
 
 def stage(install, out, nro=None, shaders=None, misc=None, test_mods=False, languages=("en",), copy=False,
@@ -88,7 +89,7 @@ def build_parser():
     p = sub.add_parser("stage", help="write <out>/sd/ and <out>/sd-seed/ from the install, the NRO and the shaders")
     p.add_argument("install")
     p.add_argument("out")
-    p.add_argument("--console", choices=CONSOLES, default="switch2",
+    p.add_argument("--console", choices=consoles.KEYS, default=consoles.DEFAULT,
                    help="the console: switch2 (default; Vulkan, *.vk.* shaders) or switch1 (OpenGL ES, *.gles.*)")
     p.add_argument("--nro", help="the game NRO (default build/nx-game/ff7-recomp-nx.nro; switch1: build/nx1-game/...)")
     p.add_argument("--shaders", help="the compiled shaders (default build/shaders)")

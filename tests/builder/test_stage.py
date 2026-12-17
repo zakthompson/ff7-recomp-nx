@@ -4,7 +4,7 @@ import os
 import pytest
 
 from conftest import FAKE_EXE, write
-from ff7nx import check, stage
+from ff7nx import check, consoles, stage
 
 TEMPLATE = b"renderer_backend = 0\ntrace_music = false\ntrace_sfx = false\ngame_language = 0\n"
 SEED = ["boosters.txt", "game/FFNx.toml", "game/lighting/config.toml"]
@@ -186,3 +186,16 @@ def test_stage_link_falls_back_on_any_oserror(src, tmp_path, monkeypatch, capsys
     out = capsys.readouterr().out
     assert out.count("stage: copying (the files can't be linked there)") == 1
     assert "another volume" not in out   # the reason is not always another volume (EACCES, EINVAL, FAT/exFAT)
+
+
+def test_consoles_table():
+    assert consoles.get("switch1").shader_tag == ".gles."
+    assert consoles.get("switch2").title == "Switch 2"
+    assert consoles.KEYS == ("switch1", "switch2") and consoles.DEFAULT == "switch2"
+    with pytest.raises(ValueError, match=r"unknown console 'switch3' \(known: switch1, switch2\)"):
+        consoles.get("switch3")
+
+
+def test_switch1_overrides_are_known_keys():
+    """A Switch 1 override whose key is not in FFNX_OVERRIDES would be silently dropped."""
+    assert set(stage.FFNX_OVERRIDES_SWITCH1) <= {k for k, _ in stage.FFNX_OVERRIDES}
