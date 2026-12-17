@@ -130,6 +130,23 @@ any overclock tool) is not raising the donor title's clocks; the `nx: clocks` li
     out, PASS or FAIL against under 1%. A scale-2 FAIL with a scale-1 PASS is the answer to "does Switch 1 hold 60 fps
     only at 1x"; both failing sends the work to the GPU/CPU split (Task 7 onward).
 
+- **Time-service leak re-check (added 2026-12-17; rides on this card or the next one).** On 2026-12-17 the 4th NRO
+  start in one hbloader session (stub, game, Quit to hbmenu, stub) crashed in libnx's `__appInit`: Result 0x4D59
+  (2345-0038, `LibnxError_InitFail_Time`). Cause: `user_clock()` in `src/nx/nx_log.c` called `timeInitialize()`
+  without `timeExit()`, so each start left time sessions open in hbloader. Fixed: the clock read now closes what it
+  opens. The check is 5 NRO starts in a row from one hbloader session, no crash. Zak's steps, each only once the
+  previous one shows on screen:
+  1. Start from hbmenu without relaunching hbmenu in between (do not reboot or restart hbloader first). Open
+     "FF7 Recomp NX"; the stub screen shows its Play prompt.
+  2. Press A (Play). The screen can stay black up to 2 minutes while the game starts; press nothing, do not dock and
+     do not press HOME. Wait for the title screen.
+  3. Quick menu (hold Minus, press Plus) -> Quit to hbmenu. Wait until the hbmenu grid shows; it is then safe to
+     press HOME or dock.
+  4. Repeat steps 1 to 3 two more times (three rounds, stub + game each, so 6 NRO starts counting the relaunch).
+  Pass: all three rounds reach the stub screen and the title screen, hbmenu comes back each time, and no error
+  screen (2345-0038) or crash report appears. Claude reads `logs/nx.log`: one `==== nx boot ====` per start, each
+  with a non-zero `clock` value.
+
 ### Q-S1-3: the game on Switch 1 (OpenGL ES on switch-mesa, the stub launcher)
 
 Status: **open**, attempt 3 to come (queued 2026-12-16, S1a Task 5). It runs after Q-S1-2 (the bring-up proves EGL,

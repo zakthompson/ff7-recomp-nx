@@ -101,8 +101,13 @@ int nx_log_prev_wrote_ff7log(void) { return g_prev_ff7log; }
 static uint64_t user_clock(void)
 {
     u64 t = 0;
-    timeInitialize();   /* counted: harmless if libnx already did it */
+    /* timeInitialize is refcounted: libnx's __appInit already holds one reference and its __appExit drops exactly that
+     * one. A reference of ours never closed leaves the time sessions open in hbloader after the NRO returns, and the
+     * 4th start since hbloader last restarted dies in __appInit (2345-0038). So: open, read, close, here. */
+    const Result opened = timeInitialize();
+    if (R_FAILED(opened)) return 0;   /* nothing opened, nothing to close; t stays 0 as for a failed read */
     if (R_FAILED(timeGetCurrentTime(TimeType_UserSystemClock, &t))) t = 0;
+    timeExit();
     return t;
 }
 
