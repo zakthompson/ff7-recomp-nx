@@ -73,8 +73,16 @@ any overclock tool) is not raising the donor title's clocks; the `nx: clocks` li
 
 ### Q-S1-3: the game on Switch 1 (OpenGL ES on switch-mesa, the stub launcher)
 
-Status: **open** (queued 2026-12-16, S1a Task 5). It runs after Q-S1-2 (the bring-up proves EGL, the heap-backed guest
-window and the dock changes first; if Q-S1-2 fails, fix that before this run).
+Status: **open**, attempt 3 to come (queued 2026-12-16, S1a Task 5). It runs after Q-S1-2 (the bring-up proves EGL,
+the heap-backed guest window and the dock changes first; if Q-S1-2 fails, fix that before this run).
+
+Attempt 1 (2026-12-16): the stub launcher refused Play, "Missing game file: ...FFNx.flat.vk.vert" (the Switch 1 game
+asked for Vulkan's shader set); fixed by 96d0cd1. Attempt 2 (2026-12-16, logs in `logs/q-s1-23/`): Play started the
+game, `ffnx: bgfx renderer OpenGL ES 3.1 (no fallback)`, then a data abort (esr 0x92000047, a write) in Mesa's
+`_mesa_glsl_parse` < `_mesa_glsl_compile_shader` on bgfx's render thread (nx.log's thread 3, `stack 128 KB`): libnx's
+pthread_create gives a thread without a stack size 128 KB, and Mesa's GLSL compiler on FFNx's shaders overran it.
+Fixed by the commit "nx: bgfx's render thread gets an 8 MB stack on Switch 1 (Mesa compiles GLSL on it)"
+(`patches/bgfx/nx-0004-nx-gles-render-thread-stack.patch`; a thread that cannot be made is a bgfx fatal).
 - **Build:** `bash tools/build_ffmpeg_nx.sh --switch1` (once), then `FF7NX_LAUNCHER=stub bash tools/nx/build_switch1.sh
   --game` on the `switch1` branch at the commit that queued this entry: `build/nx1-game/ff7-recomp-nx.nro` (libnx 4.12,
   A57 code, FFNx on bgfx OpenGL ES 3.1 with switch-mesa's EGL linked statically, FFmpeg from `build/ffmpeg-switch1`,
@@ -101,7 +109,7 @@ window and the dock changes first; if Q-S1-2 fails, fix that before this run).
     `[guest_mem/nx] backend heap ...` at start and at exit `heap backend release: ... unmapped` and `the heap is back to
     N MB`;
   - nx.log: `ffnx: bgfx renderer OpenGL ES (no fallback), WxH` (or the `ffnx: FATAL` line with bgfx's OpenGL ES
-    trace), `nx: window 1280x720 (handheld)` / `1920x1080 (docked)` at start and with each dock change, the
+    trace), bgfx's render thread `nx: thread N made: ... stack 8192 KB, priority 0x3b` (attempt 2's crash), `nx: window 1280x720 (handheld)` / `1920x1080 (docked)` at start and with each dock change, the
     `nx: frames:` lines per game mode, the heap lines and the heap restore at exit, and `exit (logs closed, marker
     removed)`, with no new `logs/crash.txt`;
   - `game/FFNx.log`: the renderer lines (`OpenGL ES`) and any GL or shader error (a shader switch-mesa refuses names

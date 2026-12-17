@@ -1,0 +1,25 @@
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index 8fabaec44..66058f732 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -2452,7 +2452,20 @@ namespace bgfx
+ 		else
+ 		{
+ 			BX_TRACE("Creating rendering thread.");
++#if BX_PLATFORM_NX && BGFX_CONFIG_RENDERER_OPENGLES
++			// ff7-recomp-nx (Switch 1, switch-mesa): Mesa compiles GLSL on this thread (glCompileShader and
++			// glLinkProgram run here), and its compiler is written for a desktop thread's 8 MB stack. libnx's
++			// pthread_create gives a thread with no stack size 128 KB, which FFNx's shaders overflow in
++			// _mesa_glsl_parse (Q-S1-3 attempt 2). 8 MB, as glibc's default; a thread that cannot be made is fatal.
++			const uint32_t renderThreadStackSize = 8u << 20;
++			BGFX_FATAL(m_thread.init(renderThread, this, renderThreadStackSize, "bgfx - renderer backend thread")
++				, Fatal::UnableToInitialize
++				, "the render thread (stack %u KB) could not be created"
++				, renderThreadStackSize >> 10
++				);
++#else
+ 			m_thread.init(renderThread, this, 0, "bgfx - renderer backend thread");
++#endif // BX_PLATFORM_NX && BGFX_CONFIG_RENDERER_OPENGLES
+ 			m_singleThreaded = false;
+ 		}
+ #else
