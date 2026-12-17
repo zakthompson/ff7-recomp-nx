@@ -105,19 +105,25 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
   `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`,
   where `<V>` is the fresh kit built for this card (at the commit that carries the pending 10 s-hitch fix). Expected:
   exit 0 and `stage: ... for switch1`. The fixed `--out` keeps the lift and compile cache.
+- **Claude, at push time, after the builder stages the card:** seed `trace_movies = true` into the card's
+  `game/FFNx.toml` (FFNx logs `prepare_movie:` only with it). Set it back to `false` after the run.
 - **Push (Claude, when Switch 1 FTP is up):**
   `"$PY" builder/ff7nx_build.py --push-only --out build/q-switch1 --ftp "$FF7NX_CONSOLE"`. Before each run, move
-  `logs/nx.log`, `logs/ff7.log` and `logs/launcher.log` aside on the card (a new folder under `logs/`), and again
-  between the parts marked "new logs", so each run's peak is its own.
-- **Before the run (Zak, on the PC):** copy Echo-S and a second heavy texture pack (Zak's choice) from your library into
-  the card's `/ff7-recomp-nx/mods/` folder, each as the mod's archive or folder. The launcher's Mods tab lists what is
-  there.
+  `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside on the card (a new folder under
+  `logs/`), and again between the parts marked "new logs", so each run's peak is its own. `FFNx.log` keeps only the
+  latest start (pre-flight P5), so read it before the next start.
 - **Zak's steps.** Do each step only once the previous one shows on screen. Start in handheld.
   - **Part A, the launcher.**
     1. Hold R on the donor title and start "FF7 Recomp NX". The screen is black for up to 15 s, then the launcher
        shows. Press nothing while it is black.
     2. **Get mods:** install a small data mod from the catalog. While it downloads, the page shows its progress;
        docking and HOME are safe then. In Mods, enable only that mod for now.
+       **Heavy mods:** in Get mods, find Echo-S and download it, then download a second heavy texture pack (Zak's
+       choice, from the catalog). The page shows progress while each one downloads. These are large downloads,
+       possibly several GB and many minutes over Wi-Fi. Docking and HOME are safe during the download; keep the
+       console on the charger or docked so it doesn't sleep. Leave both disabled for now: Parts E and F enable them.
+       If a heavy pack isn't in the catalog, copy it into the card's `/ff7-recomp-nx/mods/` folder by hand instead
+       (the Mods tab lists it). A failed or stalled download is itself a result: note what the page showed.
     3. **Settings:** turn on "Show the frame-rate counter"; set Rumble to Strong; set Start -> Quick Launch on;
        confirm again that there is no 120 FPS row.
     4. Press Play. The screen is black for up to 2 minutes (the shaders compile on the first start): press nothing,
@@ -131,9 +137,11 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
        (music paused). Then Quit to launcher: the screen is black for up to 15 s, then the launcher shows. Press
        nothing while it is black.
     6. From the launcher: Play, then Continue (black screen as in Part A step 4, shorter now; press nothing, no dock
-       or HOME until the game shows). Load the save state again. Then, if Zak has a world-map save by now, load it,
-       walk the world map for 2 minutes (this is Q-S1-4's open world-map step). Quick menu -> Quit to hbmenu: the
-       screen is black for a few seconds, then hbmenu shows; docking and HOME are safe once hbmenu shows.
+       or HOME until the game shows). Load the save state again.
+    7. **World map (Q-S1-4's open step):** if Zak has a world-map save by now, load it and walk the world map for
+       2 minutes. If there is none, say so.
+    8. Quick menu -> Quit to hbmenu: the screen is black for a few seconds, then hbmenu shows; docking and HOME are
+       safe once hbmenu shows.
   - **Part C, Quick Launch.**
     1. Start "FF7 Recomp NX" from hbmenu (hold R on the donor title). The launcher may flash for a moment, then the
        game starts by itself: the screen is black until the title shows (up to 15 s for the launcher, then the
@@ -145,10 +153,10 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
        and Exit.
   - **Part D, applet mode** (M2-R29).
     1. From the HOME menu, open the Album. hbmenu opens; start "FF7 Recomp NX". The screen stays on hbmenu for a
-       moment, then a plain text screen replaces it (no game and no launcher load). Press nothing until the text
-       shows; HOME is safe once it shows, but A is what you want.
+       moment, then a plain text screen replaces it (no game and no launcher load). Its header is `ff7-recomp-nx` and
+       its footer is `Press A, B or + to exit.` Press nothing until the text shows; HOME is safe once it shows.
     2. The text screen says `Launch ff7-recomp-nx by holding R while starting a game (title takeover). Applet mode
-       does not have enough memory.` Press A: back to hbmenu. Press HOME to close the Album.
+       does not have enough memory.` A, B or + dismisses the screen: press A, back to hbmenu. Press HOME to close the Album.
   - **Part E, heavy mod 1: Echo-S** (new logs).
     1. Start "FF7 Recomp NX" (hold R on the donor title). In Mods, enable Echo-S alone and turn the catalog mod off.
     2. Press Play. The first start with a new mod set takes longer, up to 3 minutes of black screen while the mod's
@@ -163,11 +171,20 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
     1. In Mods, turn Echo-S off and enable the second pack alone. Press Play. The black screen can last up to 3
        minutes: press nothing, and don't dock or press HOME until the title shows.
     2. Play the same 10 minutes as in Part E (handheld first, then docked), choosing fields and a battle the pack
-       retextures.
-    3. Then enable both heavy mods together, Play, and walk one field for 2 minutes. Same black-screen rule.
+       retextures. End with Quick menu -> Quit to launcher: black for up to 15 s, press nothing, then the launcher
+       shows.
+    3. (new logs) Then enable both heavy mods together, Play, and walk one field for 2 minutes. Same black-screen
+       rule. Claude cannot move the logs aside between these two runs (the game is running), so it splits this run's
+       lines out of `nx.log` at its `==== nx boot ====` marker.
     4. As in Part E, an error message is a result: note it and press A. Otherwise, Quick menu -> Quit to hbmenu.
 - **What Claude reads (exact strings, checked against `src/` on 2026-12-17):**
   - `launcher.log`, and `nx.log`'s `nx: launcher: ...` lines (split at the `==== nx boot ====` markers);
+  - the heavy-mod downloads, in `launcher.log`: `launcher: queue: <id> <phase>` lines (`Starting`, then the progress
+    phases, `Installing`, `Installed`; or `Paused`, `Waiting`, `Failed`, `Cancelled`), `launcher: queue: <mod name>:
+    <error>` for a failure, `launcher: fetch <tag>: HTTP <code> from <bytes>`, `launcher: install <name>: <error>`,
+    `launcher: un7z: N block(s), unpacks to N MB, largest dictionary N MB` (and `un7z: ended at block N of N`), and
+    `launcher: queue: restored <id> (resume from N)` after a restart. A failed or stalled multi-GB download on
+    Switch 1 is a result to record (Task 10), not a pass failure;
   - the Quick Launch lines: `nx: launcher: Quick Launch: Play (a start from the homebrew menu)`,
     `nx: launcher: Quick Launch: skipped: B held` and `nx: launcher: Quick Launch: not this start (back from the game)`;
   - the focus park (Part B step 4): `nx: in the background (HOME menu or sleep): game paused`, then
@@ -175,8 +192,9 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
     holds the game; ...` instead). Both are a pass if the music resumes. If the OS suspended the process outright,
     there are no such lines: the log shows the gap in its timestamps and `nx: frames: ...` windows instead, and
     Zak's note on the music decides;
-  - the movie: FFNx's `prepare_movie: <name>; <codec>/<audio codec> WxH ...` line (FFmpeg opened it), and no
-    `[ffnx] movie <name> skipped: built without FFmpeg`;
+  - the movie passes with either: a `prepare_movie: <name>; <codec>/<audio codec> WxH ...` line for the FMV (needs
+    `trace_movies = true`, seeded at push time); or no `[ffnx] movie <name> skipped: built without FFmpeg` line
+    together with Zak's note that the movie played;
   - the rumble lines: `nx: rumble: HD rumble on ...`, `nx: rumble: N vibration device(s) for pad id ...`, any
     `nx: rumble: vibration call ... failed`, and the game's `[rumble] strong` and `[rumble] party|enemy ...` lines;
   - `[quickmenu] save state: slot N (asked for; ...)` and both `[quickmenu] load state: slot N (asked for; ...)` lines,
@@ -187,6 +205,7 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
     `nx: FATAL: Launch ff7-recomp-nx by holding R while starting a game (title takeover). Applet mode does not have
     enough memory.`, then `nx: console message dismissed`;
   - for each run (Parts B, E, F and F's combined run), the memory headroom:
+    - for F's combined run, only the lines after its `==== nx boot ====` marker count;
     - the lowest `free` in the ten-second `nx: heap total N MB, free N MB (newlib mallinfo)` lines, the heap peak;
     - `nx: guest window blocks (before release): N block(s), N MB mapped of the N MB window ...` and
       `nx: guest window before release: process memory used N MB of N MB ...`, the guest window's peak (it only grows);
