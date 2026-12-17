@@ -125,7 +125,6 @@ struct Steer {
     int fin_st = 0, fin_slot = 0, fin_tries = 0;
     int target_last = -1, target_prev = -1, target_loop = 0, same = 0, turns = 0, toggles = 0;
     unsigned short dir = 0;
-    bool move_only = false;    // the D-pad's moves (ff7_bm_filter_pad): no OK at the goal
 } g;
 
 void press(unsigned short b, bool fin) {
@@ -304,7 +303,6 @@ extern "C" void ff7_bm_tick() {
         if (row > want_row) { press(PAD_UP, false); return; }
         if ((int)c.col < want_col) { press(PAD_RIGHT, false); return; }
         if ((int)c.col > want_col) { press(PAD_LEFT, false); return; }
-        if (s.move_only) { s.goal = G_NONE; return; }
         press(PAD_OK, true);
         return;
     }
@@ -330,7 +328,7 @@ extern "C" void ff7_bm_tick() {
             return;
         }
         const int cur = rd<uint8_t>(k_tgt_actor);
-        if (cur == s.a) { if (s.move_only) { s.goal = G_NONE; return; } press(PAD_OK, true); return; }
+        if (cur == s.a) { press(PAD_OK, true); return; }
         if (s.dir == 0) {
             const bool want_party = s.a < 4, on_party = cur < 4;
             s.dir = want_party != on_party ? PAD_RIGHT : s.a > cur ? PAD_DOWN : PAD_UP;

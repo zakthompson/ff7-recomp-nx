@@ -73,11 +73,25 @@ static void read_button_map(void)
     nx_logf("nx: button map %s (config/buttons.txt)", csv);
 }
 
+/* ff7r_display_hz (defined below) feeds boosters.cpp's catch-up. Written and read on the game thread only; the exit-time
+ * write in nx_display_withdraw_120hz runs after that thread has ended, as g_fr_max's does. Logged once per change. */
+extern float ff7r_display_hz;
+static void set_display_hz(int fr_max)
+{
+    const float hz = nx_display_hz(fr_max);
+    if (ff7r_display_hz == hz) return;
+    ff7r_display_hz = hz;
+    nx_logf("nx: display rate %d Hz for catch-up", (int)hz);
+}
+
 /* The frame rate request (M4b-R13; passed on the console, Q-M4b-4 run 1: rc 0x0 at limiter 4, the counter near 120,
  * then the withdrawal): 120 when FFNx's limiter is in 120 mode, 60 otherwise, asked again only when the value changes.
  * Needs FFNx's config read, so it runs from the frame step. */
 static void frame_rate_step(void)
 {
+#ifndef __SWITCH2__
+    set_display_hz(60);   /* Switch 1 is always 60 Hz; logged once, on the first frame step */
+#endif
     if (!ff7_ffnx_fps_limiter) return;
     const long lim = ff7_ffnx_fps_limiter();
     if (lim < 0) return;
@@ -91,7 +105,7 @@ static void frame_rate_step(void)
 #ifdef __SWITCH2__
     const Result rc = nwindowSetFrameRates(g_nw, (u32)want, 60, true);
     nx_logf("nx: nwindowSetFrameRates(%d,60,vrr) rc 0x%x (fps limiter %ld)", want, (unsigned)rc, lim);
-    if (R_SUCCEEDED(rc)) g_fr_max = want;
+    if (R_SUCCEEDED(rc)) { g_fr_max = want; set_display_hz(nx_display_hz(g_fr_max)); }
 #else
     /* Switch 1: the display runs at 60 Hz and libnx has no nwindowSetFrameRates; g_fr_max stays 60 */
     if (want > 60 && !g_120_logged_s1) {
@@ -112,6 +126,7 @@ void nx_display_withdraw_120hz(void)
     nx_logf("nx: 120 Hz request withdrawn at exit rc 0x%x", (unsigned)rc);
 #endif
     g_fr_max = 60;
+    set_display_hz(60);
 }
 
 #ifndef __SWITCH2__
@@ -331,7 +346,8 @@ int ff7_platform_pad_buttons(void)
 void ff7_platform_pad_inject(unsigned short buttons) { ff7_pad_set_inject(buttons); }
 void ff7_platform_pad_autofire(int on) { ff7_pad_set_autofire(on); }
 /* The screen's refresh rate for boosters.cpp's catch-up (upstream 2.0.22, #123; src/android sets it from
- * Display.getRefreshRate). 0 = unknown: boosters.cpp then takes 60 Hz, as the Mac headless main does. */
+ * Display.getRefreshRate). Set by set_display_hz: 60 from the first frame step, 120 while Switch 2's 120 request holds.
+ * 0 = unknown (before the first frame step): boosters.cpp then takes 60 Hz, as the Mac headless main does. */
 float ff7r_display_hz = 0.0f;
 
 /* ---- HD rumble (M3 Task 10). PROVISIONAL: this is Horizon-only HID code, not run on the console until Q-M3-8.

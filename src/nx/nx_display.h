@@ -24,6 +24,10 @@ nx_focus_action nx_focus_step(int *parked, int focus_state);
  * allow is set (FF7NX_120HZ is not 0), else 60. */
 int nx_frame_rate_max(long fps_limiter, int allow);
 
+/* The display rate boosters.cpp's catch-up banks owed time at (M4b-R35): 120.0f when the window's accepted ceiling is 120,
+ * else 60.0f (60, and 0 = unknown, both). */
+float nx_display_hz(int fr_max);
+
 /* 1 when the frame-rate request should be made: want differs from the value last attempted (whether it succeeded or
  * failed), so a failing call is logged once per change, not every frame. */
 int nx_frame_rate_should_apply(int want, int last_attempted);

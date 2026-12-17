@@ -117,7 +117,7 @@ its only pick ("docs only").
 | Upstream commit | Class | What | Status |
 |---|---|---|---|
 | `6218a39` 2.0.22 | engine | `boosters.cpp` catch-up at normal speed (#123); `ff7_text_utf8.h` icon glyphs (#121); `mods.cpp`/`mods.h` `ff7_mods_redirect_nth` and the `tools/ffnx_edit_android.py` field model list fallback (#122); the edit script's channel-6 fixes (#116); `battle_menu.cpp` (all but its last hunk); `ff7_headless_main.c` `ff7r_display_hz` (merged beside the fork's `pad_inject`); NOTES | picked: `9f3f5da`; Switch glue `9fb02f9` (`ff7r_display_hz = 0` in `src/nx/nx_platform.c`, as `2cdef73` did for `movie_frames`). Note (M4b-R36): `9fb02f9`'s message cites "upstream 2.0.22 (#123, `7548ff9`)". `7548ff9` is on no branch (a dangling object in a local clone with 2.0.22's subject, not upstream's history): the upstream commit is `6218a39`, and its pick is `9f3f5da`. The message is not reworded (that would rewrite 16 commits whose shas this table cites) |
-| `6218a39` | engine | `battle_menu.cpp`'s last hunk, `ff7_bm_filter_pad` (the D-pad follows the bottom screen's battle menu): it writes `0xDC3C94/98/9C` through raw guest casts (3 `lint_guest_casts` findings; the fork reads and writes guest memory through `gva_ptr`) | needs adaptation (only Android's `ff7_android_main.cpp` calls it) |
+| `6218a39` | engine | `battle_menu.cpp`'s last hunk, `ff7_bm_filter_pad` (the D-pad follows the bottom screen's battle menu): it writes `0xDC3C94/98/9C` through raw guest casts (3 `lint_guest_casts` findings; the fork reads and writes guest memory through `gva_ptr`) | needs adaptation (only Android's `ff7_android_main.cpp` calls it). S1b Task 5: the remnant, `Steer::move_only` and its two readers in `battle_menu.cpp`, is deleted (spec §6.3.6; nothing set it) |
 | `6218a39` | engine | `mods.cpp` #115 (`drop_outdated_field_scripts`), called with `join(base, "../game")`: the fork builds no `..` path (`sibling()`, `ff7_paths_parent_from`); superseded by 2.0.36 | superseded: not taken; #115 is adapted from `b8df688` (`d76fc7e`, see there) |
 | `6218a39` | launcher | #118 Quick Launch (start the game when the app is opened, not when the game is left back to the launcher) | ported (S1b Task 4): `nx_launcher_cold_start` (a start with no argument is from hbmenu) and `Play::quick_launch_now`; the host reads B about 1 s after the first frame |
 | `6218a39` | android-only | #117 launcher rotation, #119 home-screen profile shortcuts, #120 storage write test (`Storage.probe`, `Reports`), `ff7_android_main.cpp`, `CompanionView`, `GameActivity`, gradle, images | skipped (design §3: storage, Report a problem, touch/second screen) |
@@ -165,7 +165,7 @@ RetroAchievements online (M6).
 
 Rulings on them (M4b-R33, applied in the final-review fix wave): #133 adapted (`44705fb`) and #115 adapted (`d76fc7e`),
 each a fork commit of its own; `ff7_bm_filter_pad` skipped (only Android's bottom screen calls it; the dead code its
-dropped hunk leaves in `battle_menu.cpp` stays, so the kept hunks remain byte-identical to upstream, M4b-R34);
+dropped hunk left in `battle_menu.cpp` was deleted in S1b Task 5 under spec §6.3.6, so those kept hunks no longer match upstream byte for byte; a later upstream sync of `battle_menu.cpp` drops those lines again, M4b-R34);
 #116's timer half skipped (the fork has the root fix, and the rewrite touches exit-path code). `ff7_battle_hp_at_impact`
 was not ruled on; its row stands (no user in this fork).
 

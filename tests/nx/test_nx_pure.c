@@ -1547,6 +1547,14 @@ static int test_nx_mem_block_odd(void)
     return 0;
 }
 
+static int test_display_hz(void)
+{
+    CHECK(nx_display_hz(120) == 120.0f);
+    CHECK(nx_display_hz(60) == 60.0f);
+    CHECK(nx_display_hz(0) == 60.0f);   /* unknown: 60, never 0 */
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -1566,6 +1574,7 @@ int main(void)
     fails += test_nx_keyboard_map();
     fails += test_nx_display_change();
     fails += test_display_target();
+    fails += test_display_hz();
     fails += test_nx_mem_block_odd();
     fails += test_nx_focus_park();
     fails += test_nx_required_files();
