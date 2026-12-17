@@ -32,9 +32,12 @@ for the console (Switch 1 or Switch 2), the FF7 folder (Steam's are found: ff7nx
 languages, then runs that build; on Windows, the frozen app then waits for Enter before its window closes.
 --push-only runs just the push (and with --sd, the copy), of an --out folder a build finished staging (retry a failed push, or push a card
 built earlier): no check, kit, toolchain, lift, compile, link or stage. --kit and --ff7 are not needed, and the
-build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy --allow-toolchain-mismatch --llvm
---console) are ignored with it (one log line names them), so a failed build command can be re-run with --push-only added. An --out that was never fully staged (no
-.staged marker: a stage that was interrupted, or never ran) is refused with exit 1, and nothing is sent.
+build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy --allow-toolchain-mismatch --llvm)
+are ignored with it (one log line names them), so a failed build command can be re-run with --push-only added. An --out that was never fully staged (no
+.staged marker: a stage that was interrupted, or never ran) is refused with exit 1, and nothing is sent. The card's
+console is the marker's (none: 0.1.0's, a Switch 2 card): a --console that differs, or a marker naming a console this
+builder does not know, is refused with exit 3, and nothing is sent (a build for the other console that failed before its
+stage leaves the last card in --out).
 Every step logs `[builder] <step>: ...` here and in <out>/builder.log.
 --self-test checks this machine can build (the lift's packages, clang and ld.lld on a sample, the NRO writer, the kit,
 and the lift's Python, --run-script when frozen, on a script in a non-ASCII folder) and prints PASS or FAIL for each
@@ -160,8 +163,7 @@ def parse_args(argv, env):
             p.error("--push-only pushes a staged --out folder: it needs --ftp HOST:PORT or --sd DIR")
         given = [f for f, v in (("--kit", a.kit), ("--ff7", a.ff7), ("--work", a.work), ("--jobs", a.jobs),
                                 ("--guest-debug", a.guest_debug), ("--languages", a.languages), ("--copy", a.copy),
-                                ("--allow-toolchain-mismatch", a.allow_toolchain_mismatch), ("--llvm", a.llvm),
-                                ("--console", a.console))
+                                ("--allow-toolchain-mismatch", a.allow_toolchain_mismatch), ("--llvm", a.llvm))
                  if v]
         a.ignored = given
         a.languages, a.jobs_from = stage.DEFAULT_LANGS, None
@@ -436,10 +438,17 @@ def _push_only(a, log):
                         f"Run the build for it first ({prog()} {'' if frozen.is_frozen() else '--kit KIT '}--ff7 DIR "
                         "--out that folder), "
                         "then push with --push-only.")
-    staged_for = consoles.get(marker["console"]).title if marker.get("console") in consoles.KEYS else (
-        f"console {marker['console']!r}" if "console" in marker else "Switch 2")   # no console: 0.1.0's, a Switch 2 card
-    log(f"{'ftp' if a.ftp else 'sd'}: --push-only: {out} was staged from kit {marker.get('kit', 'unknown')} for the "
-        f"{staged_for} at {marker.get('staged', 'unknown')}")
+    first = "ftp" if a.ftp else "sd"
+    card = marker.get("console", "switch2")   # no console: 0.1.0's marker, a Switch 2 card
+    if card not in consoles.KEYS:
+        return log.fail(EXIT_REFUSED, first, f"{out} was staged for the console {card!r}, which this builder does not "
+                        f"know ({', '.join(consoles.KEYS)}): nothing was sent (build it again)")
+    if a.console and a.console != card:
+        return log.fail(EXIT_REFUSED, first, f"{out} was staged for the {consoles.get(card).title}, but --console is "
+                        f"{a.console}: nothing was sent (build it for the {consoles.get(a.console).title} first, or "
+                        f"give --console {card})")
+    log(f"{first}: --push-only: {out} was staged from kit {marker.get('kit', 'unknown')} for the "
+        f"{consoles.get(card).title} at {marker.get('staged', 'unknown')}")
     step = "sd"
     try:
         if a.sd:
@@ -497,8 +506,12 @@ def _build(a, env, log):
     refused = kitmod.console_mismatch(kit, a.want) if a.want else None
     if refused:   # rule D2: before anything is lifted
         return log.fail(EXIT_REFUSED, "kit", refused)
-    log(f"kit: version {kit.version} for the {consoles.get(kit.console).title} ({kit.root}; lift {kit.liftversion}, "
-        f"compile {kit.compileversion})")
+    source = ("console from --console" if a.console
+              else "console default switch2: no --console" if a.want
+              else "console from the kit: no CONSOLE file" if kit.console_note
+              else "console from the kit's CONSOLE")
+    log(f"kit: version {kit.version} for the {consoles.get(kit.console).title} ({source}; {kit.root}; "
+        f"lift {kit.liftversion}, compile {kit.compileversion})")
 
     # toolchain
     try:

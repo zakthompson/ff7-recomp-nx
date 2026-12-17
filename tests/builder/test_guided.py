@@ -8,9 +8,8 @@ import sys
 import pytest
 
 import ff7nx_build
-from conftest import make_fake_kit, make_fake_llvm, write
+from conftest import make_fake_kit, make_fake_llvm, write, zip_kit
 from ff7nx import check, frozen, ftp, guided, steam
-from test_frozen import kitzip
 
 
 @pytest.fixture
@@ -341,7 +340,7 @@ def test_guided_build_words_are_for_players(install, tmp_path, monkeypatch, caps
     others: its steps are named in words), and the copy to the card shows no line per file (builder.log has them).
     Runs the sh-script fake LLVM (Windows: Task 14's shims)."""
     app = tmp_path / "app"
-    zk = kitzip(make_fake_kit(tmp_path), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
+    zk = zip_kit(make_fake_kit(tmp_path), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
     make_fake_llvm(app)
     monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -482,6 +481,7 @@ def test_guided_last_json_unknown_console_asks_again(games, tmp_path):
     p = Player("2", GAME, "2", "192.0.2.5:5000", "")
     run(p, tmp_path)
     assert p.prompts[0] == "Type 1 or 2: "
+    assert p.said[0] == "Last time's settings name a console this builder doesn't know: the questions again."
 
 
 def test_closing_names_console(tmp_path):

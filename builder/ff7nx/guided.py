@@ -201,16 +201,18 @@ def _ask_languages(ask, say):
         say(f"{', '.join(bad) or a} is not one of: {', '.join(stage.ALL_LANGS)}.")
 
 
-def _load(path):
+UNKNOWN_CONSOLE = "Last time's settings name a console this builder doesn't know: the questions again."
+
+
+def _load(path, say):
+    """last.json's answers, or None when there are none to offer (no file, unreadable, or not this builder's: a console
+    it does not know is said, since the file is otherwise whole)."""
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
     except (OSError, ValueError):
         return None
     if not isinstance(d, dict) or not isinstance(d.get("ff7"), str) or d.get("target") not in ("sd", "ftp"):
-        return None
-    d.setdefault("console", "switch2")   # 0.1.0's last.json: Switch 2, the only console then
-    if d["console"] not in consoles.KEYS:
         return None
     if not isinstance(d.get(d["target"]), str) or not isinstance(d.get("languages"), str):
         return None
@@ -221,6 +223,10 @@ def _load(path):
             ftp.parse_target(d["ftp"])
         except ValueError:
             return None
+    d.setdefault("console", "switch2")   # 0.1.0's last.json: Switch 2, the only console then
+    if d["console"] not in consoles.KEYS:
+        say(UNKNOWN_CONSOLE)
+        return None
     return d
 
 
@@ -257,7 +263,7 @@ def run_guided(ask, say, platform, env, home) -> list:
     are saved to <data_dir>/last.json; with one there, the first question is whether to use them again."""
     dd = data_dir(platform, env, home)
     pm = _pm(platform)
-    last = _load(os.path.join(dd, LAST))
+    last = _load(os.path.join(dd, LAST), say)
     if last:
         say("Last time:")
         for line in _describe(last):

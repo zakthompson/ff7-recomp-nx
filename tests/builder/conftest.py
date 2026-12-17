@@ -250,6 +250,19 @@ def no_toolchain_env(monkeypatch):
     monkeypatch.delenv("FF7NX_LLVM", raising=False)
 
 
+def zip_kit(kit, zpath):
+    """A kit folder zipped as make_kit.py's zips are (paths relative to the folder, / separators), its parent folders
+    made; returns zpath."""
+    os.makedirs(os.path.dirname(str(zpath)), exist_ok=True)
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        for dp, dn, fn in os.walk(kit):
+            dn.sort()
+            for n in sorted(fn):
+                full = os.path.join(dp, n)
+                z.write(full, os.path.relpath(full, kit).replace(os.sep, "/"))
+    return zpath
+
+
 @pytest.fixture
 def kit_dir(tmp_path):
     return make_fake_kit(tmp_path)

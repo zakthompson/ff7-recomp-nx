@@ -3,12 +3,11 @@
 import json
 import os
 import sys
-import zipfile
 
 import pytest
 
 import ff7nx_build
-from conftest import NRO_DATA, ROOT, fake_ld, fake_python, make_fake_kit, make_fake_llvm, tool, write
+from conftest import NRO_DATA, ROOT, fake_ld, fake_python, make_fake_kit, make_fake_llvm, tool, write, zip_kit
 from ff7nx import check, frozen, lift, stage, toolchain
 from ff7nx.kit import open_kit
 from ff7nx.kitformat import KitError
@@ -97,16 +96,6 @@ def test_run_script_needs_a_script(capsys):
     assert "--run-script SCRIPT" in capsys.readouterr().err
 
 
-def kitzip(kit_dir, dest):
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    with zipfile.ZipFile(dest, "w") as z:
-        for dp, dn, fn in os.walk(kit_dir):
-            for n in fn:
-                p = os.path.join(dp, n)
-                z.write(p, os.path.relpath(p, kit_dir).replace(os.sep, "/"))
-    return dest
-
-
 def test_default_kit_one(tmp_path):
     k = str(tmp_path / "kit" / "kit-switch2-v1.0.0.zip")
     write(k)
@@ -155,7 +144,7 @@ def install(steam_install):
 
 def test_build_uses_the_packages_kit(install, tmp_path, monkeypatch, capsys):
     app = tmp_path / "app"
-    zk = kitzip(make_fake_kit(tmp_path), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
+    zk = zip_kit(make_fake_kit(tmp_path), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
     llvm = make_fake_llvm(app)
     monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
     assert ff7nx_build.main(["--ff7", str(install), "--out", str(tmp_path / "out")], env={}) == 0
@@ -176,7 +165,7 @@ def test_build_with_two_package_kits_refused(install, tmp_path, monkeypatch, cap
 
 def self_test_app(tmp_path, monkeypatch):
     app = tmp_path / "app"
-    kitzip(make_fake_kit(tmp_path), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
+    zip_kit(make_fake_kit(tmp_path), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
     make_fake_llvm(app)
     monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
     return app
@@ -299,8 +288,8 @@ def test_self_test_lift_python_utf8_mode(is_frozen, tmp_path, monkeypatch):
 def test_build_uses_the_consoles_package_kit(install, tmp_path, monkeypatch, capsys):
     """A package holding both kits: --console switch1 builds with kit-switch1-*.zip, no --console with Switch 2's."""
     app = tmp_path / "app"
-    z1 = kitzip(make_fake_kit(tmp_path, name="k1", console="switch1"), str(app / "kit" / "kit-switch1-v0.0.0-test.zip"))
-    z2 = kitzip(make_fake_kit(tmp_path, name="k2", console="switch2"), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
+    z1 = zip_kit(make_fake_kit(tmp_path, name="k1", console="switch1"), str(app / "kit" / "kit-switch1-v0.0.0-test.zip"))
+    z2 = zip_kit(make_fake_kit(tmp_path, name="k2", console="switch2"), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
     make_fake_llvm(app)
     monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
     argv = ["--ff7", str(install), "--out", str(tmp_path / "out")]
@@ -319,8 +308,8 @@ def test_self_test_picks_the_console_kit(tmp_path, monkeypatch, capsys):
     package's kit/, each finds its console's kit, and check 5 names the console. A --kit of the other console FAILs
     check 5 with the build's refusal."""
     app = tmp_path / "app"
-    z1 = kitzip(make_fake_kit(tmp_path, name="k1", console="switch1"), str(app / "kit" / "kit-switch1-v0.0.0-test.zip"))
-    z2 = kitzip(make_fake_kit(tmp_path, name="k2", console="switch2"), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
+    z1 = zip_kit(make_fake_kit(tmp_path, name="k1", console="switch1"), str(app / "kit" / "kit-switch1-v0.0.0-test.zip"))
+    z2 = zip_kit(make_fake_kit(tmp_path, name="k2", console="switch2"), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
     make_fake_llvm(app)
     monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
     for argv, title, zk in ((["--console", "switch1"], "Switch 1", z1), (["--console", "switch2"], "Switch 2", z2),

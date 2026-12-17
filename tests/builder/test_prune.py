@@ -6,9 +6,8 @@ import sys
 import pytest
 
 import ff7nx_build
-from conftest import make_fake_kit, write
+from conftest import make_fake_kit, write, zip_kit
 from ff7nx import prune
-from test_frozen import kitzip
 
 
 @pytest.fixture
@@ -20,8 +19,8 @@ def install(steam_install):
 def kits(tmp_path):
     """Two zip kits as a kit update gives them: v1, then v2 with another COMPILEVERSION (a changed header), the same
     lifter."""
-    v1 = kitzip(make_fake_kit(tmp_path / "k1", version="v1"), str(tmp_path / "kit-switch2-v1.zip"))
-    v2 = kitzip(make_fake_kit(tmp_path / "k2", version="v2", extra={"include/newlib/added.h": b"/* new */\n"}),
+    v1 = zip_kit(make_fake_kit(tmp_path / "k1", version="v1"), str(tmp_path / "kit-switch2-v1.zip"))
+    v2 = zip_kit(make_fake_kit(tmp_path / "k2", version="v2", extra={"include/newlib/added.h": b"/* new */\n"}),
                 str(tmp_path / "kit-switch2-v2.zip"))
     return v1, v2
 

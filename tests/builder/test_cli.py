@@ -8,6 +8,7 @@ import pytest
 import ff7nx_build
 from ff7nx import stage
 from conftest import (COMPILE_ARGS, FAKE_LIFT_SOURCES, FINAL_ARGS, KIT_LLVM, fake_python, fakecc_calls, make_fake_kit,
+                      zip_kit,
                       make_fake_llvm, tool, unrunnable, write)
 
 
@@ -373,13 +374,13 @@ def test_kit_and_ff7_still_required_without_push_only(capsys):
 def test_push_only_ignores_build_options(staged_out, fake_push, capsys):
     write(str(staged_out / ".staged"), b"kit: v1\nstaged: t\n")
     argv = ["--kit", "k.zip", "--ff7", "x", "--jobs", "2", "--copy", "--languages", "en", "--work", "w",
-            "--guest-debug", "--allow-toolchain-mismatch", "--llvm", "l", "--console", "switch1", "--push-only", "--out",
+            "--guest-debug", "--allow-toolchain-mismatch", "--llvm", "l", "--console", "switch2", "--push-only", "--out",
             str(staged_out), "--ftp", "h:1"]
     assert ff7nx_build.main(argv, env={}) == 0
     assert fake_push == [(str(staged_out), "h", 1, False)]
     out = lines(capsys)
-    assert ("push-only: ignoring build options: --kit, --ff7, --work, --jobs, --guest-debug, --languages, --copy, "
-            "--allow-toolchain-mismatch, --llvm, --console") in out
+    assert ("[builder] push-only: ignoring build options: --kit, --ff7, --work, --jobs, --guest-debug, --languages, "
+            "--copy, --allow-toolchain-mismatch, --llvm") in out.splitlines()   # not --console: checked against the card
     assert "was staged from kit v1 for the Switch 2 at t" in out   # a marker without console: 0.1.0's, a Switch 2 card
 
 
@@ -447,7 +448,8 @@ def test_console_from_kit(install, llvm_dir, tmp_path, capsys):
     kit = make_fake_kit(tmp_path, console="switch1")
     assert run(args(kit, install, tmp_path), llvm_dir) == 0
     out = lines(capsys)
-    assert re.search(r"^\[builder\] kit: version v0\.0\.0-test for the Switch 1 \(", out, re.M), out
+    assert re.search(r"^\[builder\] kit: version v0\.0\.0-test for the Switch 1 \(console from the kit's CONSOLE; ",
+                     out, re.M), out
     assert "no CONSOLE file" not in out
     shaders, toml, marker = staged(tmp_path / "out")
     assert shaders == ["FFNx.flat.gles.frag"]
@@ -455,7 +457,7 @@ def test_console_from_kit(install, llvm_dir, tmp_path, capsys):
     assert marker["console"] == "switch1" and marker["kit"] == "v0.0.0-test"
     # --console switch1 said outright: the same build
     assert run(args(kit, install, tmp_path, "--console", "switch1"), llvm_dir) == 0
-    assert "for the Switch 1 (" in lines(capsys)
+    assert "for the Switch 1 (console from --console; " in lines(capsys)
 
 
 SWITCH1_REFUSAL = ("[builder] kit: refused: this kit is for the Switch 2 (kit-switch2-v0.0.0-test.zip), but the build is "
@@ -466,8 +468,7 @@ def test_console_mismatch_refused(install, llvm_dir, tmp_path, capsys):
     """--console switch1 with a Switch 2 kit: exit 3, one line (P8: log.fail's `kit: refused:` prefix once), before
     anything is lifted. P9: with --work outside --out, --out holds builder.log alone; with the default --work
     (<out>/.work), the zip's unpack under <work>/kit/ is the only other write (no lift, obj, sd/, sd-seed/ or .staged)."""
-    from test_frozen import kitzip
-    zk = kitzip(make_fake_kit(tmp_path, console="switch2"), str(tmp_path / "kit-switch2-v0.0.0-test.zip"))
+    zk = zip_kit(make_fake_kit(tmp_path, console="switch2"), str(tmp_path / "kit-switch2-v0.0.0-test.zip"))
     out = tmp_path / "out"
     out.mkdir()   # a rerun's --out: builder.log is written from the start
     assert run(args(zk, install, tmp_path, "--console", "switch1", work="work"), llvm_dir) == 3
@@ -498,7 +499,7 @@ def test_old_kit_is_switch2(install, kit_dir, llvm_dir, tmp_path, capsys):
     assert run(args(kit_dir, install, tmp_path), llvm_dir) == 0
     out = lines(capsys)
     assert "[builder] kit: no CONSOLE file: a Switch 2 kit, 0.1.0's format" in out.splitlines()
-    assert "for the Switch 2 (" in out
+    assert "for the Switch 2 (console from the kit: no CONSOLE file; " in out
     shaders, toml, marker = staged(tmp_path / "out")
     assert shaders == ["FFNx.flat.vk.frag"] and "renderer_backend = 5" in toml and marker["console"] == "switch2"
     assert run(args(kit_dir, install, tmp_path, "--console", "switch1", out="o1"), llvm_dir) == 3
@@ -518,3 +519,58 @@ def test_unknown_console_in_kit_refused(install, llvm_dir, tmp_path, capsys):
 def test_console_option_is_a_known_console(install, kit_dir, tmp_path, capsys):
     assert ff7nx_build.main(args(kit_dir, install, tmp_path, "--console", "switch3"), env={}) == 64
     assert "switch1" in lines(capsys)
+
+
+# ---- Task 7 review: --push-only checks --console against the card's .staged console ----
+def push_only(staged_out, marker, *extra):
+    write(str(staged_out / ".staged"), marker)
+    return ff7nx_build.main(["--push-only", "--out", str(staged_out), "--ftp", "h:1", *extra], env={})
+
+
+@pytest.mark.parametrize("staged, asked, title, other", [
+    ("switch2", "switch1", "Switch 2", "Switch 1"), ("switch1", "switch2", "Switch 1", "Switch 2")])
+def test_push_only_refuses_another_consoles_card(staged, asked, title, other, staged_out, fake_push, capsys):
+    """A build for one console that failed before its stage leaves the other console's card in --out: the documented
+    retry (the same command with --push-only) must not send it. Exit 3, one line, nothing sent."""
+    assert push_only(staged_out, f"kit: v1\nconsole: {staged}\nstaged: t\n".encode(), "--console", asked) == 3
+    assert fake_push == []
+    refused = [x for x in lines(capsys).splitlines() if ": refused: " in x]
+    assert refused == [f"[builder] ftp: refused: {staged_out} was staged for the {title}, but --console is {asked}: "
+                       f"nothing was sent (build it for the {other} first, or give --console {staged})"], refused
+
+
+def test_push_only_console_matches_the_card(staged_out, fake_push, capsys):
+    assert push_only(staged_out, b"kit: v1\nconsole: switch1\nstaged: t\n", "--console", "switch1") == 0
+    assert fake_push == [(str(staged_out), "h", 1, False)]
+    assert "was staged from kit v1 for the Switch 1 at t" in lines(capsys)
+
+
+def test_push_only_old_marker_is_a_switch2_card(staged_out, fake_push, capsys):
+    """0.1.0's marker has no console: a Switch 2 card. --console switch1 refuses it; no --console pushes it, as before."""
+    assert push_only(staged_out, b"kit: v1\nstaged: t\n", "--console", "switch1") == 3
+    assert fake_push == []
+    assert (f"[builder] ftp: refused: {staged_out} was staged for the Switch 2, but --console is switch1: nothing was "
+            "sent (build it for the Switch 1 first, or give --console switch2)") in lines(capsys).splitlines()
+    assert push_only(staged_out, b"kit: v1\nstaged: t\n") == 0
+    assert fake_push == [(str(staged_out), "h", 1, False)]
+    assert "was staged from kit v1 for the Switch 2 at t" in lines(capsys)
+
+
+@pytest.mark.parametrize("extra", [(), ("--console", "switch2")])
+def test_push_only_refuses_an_unknown_card_console(extra, staged_out, fake_push, capsys):
+    assert push_only(staged_out, b"kit: v1\nconsole: switch3\nstaged: t\n", *extra) == 3
+    assert fake_push == []
+    refused = [x for x in lines(capsys).splitlines() if ": refused: " in x]
+    assert refused == [f"[builder] ftp: refused: {staged_out} was staged for the console 'switch3', which this builder "
+                       "does not know (switch1, switch2): nothing was sent (build it again)"], refused
+
+
+def test_kit_line_console_by_default(install, tmp_path, monkeypatch, capsys):
+    """No --kit and no --console: the package's Switch 2 kit, and the kit line says the console is the default."""
+    from ff7nx import frozen
+    app = tmp_path / "app"
+    zip_kit(make_fake_kit(tmp_path, console="switch2"), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
+    llvm = make_fake_llvm(app)
+    monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
+    assert ff7nx_build.main(["--ff7", str(install), "--out", str(tmp_path / "out"), "--llvm", llvm], env={}) == 0
+    assert "for the Switch 2 (console default switch2: no --console; " in lines(capsys)

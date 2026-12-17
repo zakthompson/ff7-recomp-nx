@@ -2,26 +2,16 @@
 import os
 import re
 import sys
-import zipfile
 
 import pytest
 
-from conftest import make_fake_kit, tool, write
+from conftest import make_fake_kit, tool, write, zip_kit
 from ff7nx import kitformat
 from ff7nx.kit import KitError, compile_cmd, link_cmd, open_kit, substitute
 from ff7nx.toolchain import find_toolchain
 
 TOKEN = re.compile(r"@(KIT|GEN|DEVKITPRO|GUEST_RSP|OUT)@")
 OLD_KIT = ("this kit is for the devkitPro builder (kit format 1); use the builder that came with it, or a newer kit")
-
-
-def zip_kit(kit, zpath):
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
-        for dp, _, fn in os.walk(kit):
-            for n in sorted(fn):
-                full = os.path.join(dp, n)
-                z.write(full, os.path.relpath(full, kit).replace(os.sep, "/"))
-    return zpath
 
 
 def flip(path, at=0):
