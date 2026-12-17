@@ -92,7 +92,9 @@ Until then the card stays built, not pushed (S1b pre-flight P3).
       `nvExit xN`, means borealis left it and the teardown closed it: note it), and the heap walk lines;
     - `nx: heap total N MB, free N MB (newlib mallinfo)`: the launcher's idle heap, 3 s after the first frame;
     - no new `logs/crash.txt`;
-  - the card's `game/FFNx.toml` after Play: `renderer_backend = 1` and `ff7_fps_limiter = 3`.
+  - the card's `game/FFNx.toml` after Play: `renderer_backend = 1` and `ff7_fps_limiter = 3`;
+  - the 10 s hitch (fixed in f19965a): with catch-up on (the default), no frame of 60 ms or more in steady mode 0/1
+    windows (n ≥ 295) of step 5's game, read with `python3 tools/nx/frame_report.py` or the `nx: frames:` lines.
 - **Pass:** the launcher looks and works as on Switch 2, follows both dock changes at full screen, survives HOME, Play
   reaches the game, Quit to launcher brings it back, Quit to hbmenu returns cleanly, and hbmenu stays up and starts
   another homebrew with no crash report.
@@ -122,8 +124,9 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
        choice, from the catalog). The page shows progress while each one downloads. These are large downloads,
        possibly several GB and many minutes over Wi-Fi. Docking and HOME are safe during the download; keep the
        console on the charger or docked so it doesn't sleep. Docking and HOME stay safe until you press Play in step 4.
-       When the downloads have finished, open Mods: the list shows all three mods switched ON. Turn Echo-S and the
-       second pack OFF, keeping only the small catalog mod on, and check the list shows exactly that before step 4.
+       When the downloads have finished, open Mods: the list shows all three mods switched ON. To turn a mod on or
+       off, press A on its row in Mods; the row's right side then reads On or Off. Turn Echo-S and the second pack
+       OFF, keeping only the small catalog mod on, and check the list shows exactly that before step 4.
        Parts E and F turn the heavy mods on one at a time.
        If a heavy pack isn't in the catalog, copy it into the card's `/ff7-recomp-nx/mods/` folder by hand instead
        (the Mods tab lists it). A failed or stalled download is itself a result: note what the page showed.
@@ -176,7 +179,8 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
     2. Play the same 10 minutes as in Part E (handheld first, then docked), choosing fields and a battle the pack
        retextures. End with Quick menu -> Quit to launcher: black for up to 15 s, press nothing, then the launcher
        shows.
-    3. (new logs) Then enable both heavy mods together, Play, and walk one field for 2 minutes. Same black-screen
+    3. (new logs) Then, in Mods, turn Echo-S back on, so Echo-S and the second pack are both on and the small catalog
+       mod is off. Play, and walk one field for 2 minutes. Same black-screen
        rule. Claude cannot move the logs aside between these two runs (the game is running), so it splits this run's
        lines out of `nx.log` at its `==== nx boot ====` marker.
     4. As in Part E, an error message is a result: note it and press A. Otherwise, Quick menu -> Quit to hbmenu.
@@ -218,6 +222,8 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
       wording as it is);
   - the frame-rate counter's readings (Zak reads them off the screen, docked and handheld) and the
     `nx: frames: mode N n N p50 ... max ... >25ms N` lines, with `python3 tools/nx/frame_report.py` as in Q-S1-4;
+  - the 10 s hitch (fixed in f19965a): with catch-up on (the default), no frame of 60 ms or more in steady mode 0/1
+    windows (n ≥ 295), read with `python3 tools/nx/frame_report.py` or the `nx: frames:` lines;
   - no new `logs/crash.txt`.
 - **Pass:** the launcher, mods, save states, Quick Launch and focus park work as on Switch 2, applet mode is refused with
   the message, and the two heavy mods either run (with their memory numbers recorded) or end in the error dialog with
@@ -233,13 +239,16 @@ Status: **data in, the world map still open** (2026-12-17; queued 2026-12-16, S1
 - **The results** are in NX_NOTES "Switch 1 (S1a)":
   - docked field and battle pass at scale 1;
   - at scale 2 docked, field fails at 1.49%, about half of it movie edges (0.78% without them), and battle passes;
-  - one stall of about 75 ms every 10 s, likely the game thread's stderr writes (proposed fix pending).
+  - one stall of about 75 ms every 10 s: the game thread's stderr writes, confirmed in the catch-up path by the
+    `catchup=off` run (2026-12-17, `logs/hitch-off/`) and fixed in f19965a (ff7.log's stdio is buffered). The console
+    check rides on Q-S1-5 and Q-S1-6 (their "What Claude reads").
 - **The world map is not covered** (no save there). That step stays open and rides on Q-S1-6's card: after Q-S1-6
   Part B, if Zak has a world-map save by then, load it, walk the world map for 2 minutes, then Quick menu -> Quit to
   hbmenu. Claude cuts that segment as in "What Claude reads" below. The rest of the entry is kept as it ran.
 
-It runs after Q-S1-3 passes (the game must start, show the title screen and survive a dock change first). Unmodded Switch 1 at stock clocks: before the run Zak checks that sys-clk (or
-any overclock tool) is not raising the donor title's clocks; the `nx: clocks` line in nx.log then shows what the run saw.
+Original status: it runs after Q-S1-3 passes (the game must start, show the title screen and survive a dock change
+first). Unmodded Switch 1 at stock clocks: before the run Zak checks that sys-clk (or any overclock tool) is not
+raising the donor title's clocks; the `nx: clocks` line in nx.log then shows what the run saw.
 - **Build:** `FF7NX_LAUNCHER=stub bash tools/nx/build_switch1.sh --game` at the commit that queued this entry (it adds
   the `nx: clocks cpu N MHz gpu N MHz emc N MHz (clkrst rc 0x..)` line after the first frame window).
 - **Card (Claude, before Zak; Switch 1 FTP `<console-ip>:5000` up):** stage with `"$PY" tools/nx/stage_sd.py stage
@@ -298,8 +307,9 @@ any overclock tool) is not raising the donor title's clocks; the `nx: clocks` li
   screen or crash report appears.
   **Result: passed** (card 3, 2026-12-17, `logs/card3/`): 3 rounds plus the bring-up, 7 boots in one hbloader
   session. Every boot logged "previous run exited cleanly", and `atmosphere/crash_reports` had no new entry (its
-  listing matched the one taken before the card). Claude reads `logs/nx.log` for the signal: one `==== nx boot ==== (clock N; ...)`
-  line per start, 6 in all, and no error screen. The clock value is not part of the check.
+  listing matched the one taken before the card). Claude read `logs/nx.log` for the signal: one
+  `==== nx boot ==== (clock N; ...)` line per start. The plan expected 6; the card had 7 (the three rounds' 6 plus
+  the bring-up's), and no error screen. The clock value was not part of the check.
 
 ### Q-S1-3: the game on Switch 1 (OpenGL ES on switch-mesa, the stub launcher)
 

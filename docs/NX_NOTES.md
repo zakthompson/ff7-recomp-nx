@@ -218,7 +218,7 @@ The p50 and p99 columns are medians of the 5 s windows' values. Two more columns
 - **The frame log costs nothing measurable.** The game thread's share is `window took 0.13–0.24 ms` per 5 s window.
 - **GL and present waits can't be seen on Switch 1.** libnx has no present-interval or OunceVK stats, and the log
   says so.
-- **Docked, scale 2 showed no visible cost against scale 1.** Docked field p99 17.35 (scale 1) against 19.0 ms
+- **Docked, scale 2 showed no consistent cost against scale 1.** Docked field p99 17.35 (scale 1) against 19.0 ms
   (scale 2), battle 18.2 against 17.2 ms.
 - **The thinnest margin is handheld battle at scale 2** (GPU 307 MHz, 1708x960 rendered for a 1280x720 screen):
   p99 23.45 ms, and 12.9% of battle frames take 16.8–25 ms (3.6–3.9% docked). It still passes.
@@ -228,7 +228,8 @@ The p50 and p99 columns are medians of the 5 s windows' values. Two more columns
   2. **Loads and transitions:** field and battle loads of 0.6–1.2 s, the swirl, menus opening.
   3. **Movie edges:** windows that hold the end of a 15 fps movie. The frame report counts them as field.
 
-**The 10 s hitch.** Verdict: **confirmed** (2026-12-17, the `catchup=off` run below); fixed, the console check queued.
+**The 10 s hitch.** Verdict: **confirmed in the catch-up path** (the `catchup=off` run, 2026-12-17); the print, not the
+skip, by code reading; fixed, the console check pending.
 - **It has a 10 s period** and lands in every other 5 s window, the same way in all three runs. Its phase holds
   across loads, battles and music changes, so it follows a clock that runs from the game's start.
 - **The cause is the game thread's stderr writes.** `src/ffnx_port/boosters.cpp`'s two 10 s report lines (`frame
@@ -267,7 +268,8 @@ The p50 and p99 columns are medians of the 5 s windows' values. Two more columns
   64 KB static buffer each). A print on the game thread is now a memory copy; the SD card is written only by the main
   thread.
   - **Who writes:** the pump's 1 s `nx_log_sync_game` (stderr's buffer, then stdout's, then one fsync);
-    `nx_log_close` (the last atexit handler, and every svcExitProcess path); `nx_fatal` before its dialog; the
+    `nx_log_close` (the last atexit handler, and every svcExitProcess path except `__wrap__exit`'s,
+    `src/nx/nx_exit.c:556`); `nx_fatal` before its dialog; the
     teardown, the exit hand-off and `abort` (they already called `nx_log_sync_game`).
   - **The exception handler** (`src/nx/nx_initheap.c`, reached on Switch 1) writes them with
     `nx_log_flush_stdio_nowait` after its nx.log line. It skips a stream another thread is inside, so it never waits.
@@ -282,10 +284,10 @@ The p50 and p99 columns are medians of the 5 s windows' values. Two more columns
     explicit `fflush(stderr)` calls (save states, quick menu quit, teardown). Those still write from their thread.
   - **Tests:** `tests/nx/test_nx_log_stdio.c` (nx_log.c built on the host, `tools/test_nx_pure.sh`) and
     `tests/nx/test_nx_log_flush_guard.py`.
-- **The next card checks** (catch-up on, the default): no frame of 60 ms or more in steady windows, and the
-  `keeping speed` lines still present in `ff7.log`. If the fix works, the stall no longer makes the skips that print
-  them, so they may become rare. Then ff7.log's other stderr lines (`[boosters] defaults`, `[quickmenu]`, the
-  teardown) show that buffered output still arrives, in order, up to the exit.
+- **The next card checks** (catch-up on, the default): no frame of 60 ms or more in steady mode 0/1 windows
+  (n ≥ 295), and ff7.log's other stderr lines (`[boosters] defaults`, `[quickmenu]`, the teardown) still arrive, in
+  order, up to the exit. The `keeping speed` lines are optional: without the stall, the skips that print them may
+  stop.
 - **Expected effect:** the 10 s frame and its catch-up skips go away, so the lines stop too. Field over 25 ms falls to
   about 0.1–0.45%, and battle to about 0.25–0.6%. With movie edges left out, that passes the bar in every field and
   battle segment measured. The exception is launch A's 462 handheld field frames: both of their windows held a load.

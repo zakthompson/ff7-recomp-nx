@@ -326,8 +326,8 @@ These are binding; the handoff and Claude's project memory have the detail.
 ## 11. Calls made after the builder check (Claude's; Zak can overrule)
 
 - **The 60 FPS bar** is M3-R2's (under 1% of frames over 25 ms, movie frames left out), at FFNx's 60 FPS mode.
-- **Render scale:** the frame-time run measures docked at scale 2 (the Switch 2's default) and at 1. Zak sets the
-  Switch 1 default and the staged cap at the checkpoint.
+- **Render scale:** the frame-time run measures docked at scale 2 (the Switch 2's default) and at 1. The Switch 1
+  default and the staged cap were decided at the checkpoint (section 10: scale 2).
 - **A SystemResourceSize 0 donor:** try other titles first. A different window backing is a question for Zak only if
   most titles fail (section 6.6). All six failed, and Zak chose the heap-backed route (section 10).
 - **The compile cache** needs no new key. Developer runs keep one `--out` folder per console.
