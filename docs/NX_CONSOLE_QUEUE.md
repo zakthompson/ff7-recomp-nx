@@ -116,12 +116,15 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
   - **Part A, the launcher.**
     1. Hold R on the donor title and start "FF7 Recomp NX". The screen is black for up to 15 s, then the launcher
        shows. Press nothing while it is black.
-    2. **Get mods:** install a small data mod from the catalog. While it downloads, the page shows its progress;
-       docking and HOME are safe then. In Mods, enable only that mod for now.
-       **Heavy mods:** in Get mods, find Echo-S and download it, then download a second heavy texture pack (Zak's
+    2. **Get mods:** press Install on a small data mod from the catalog. While it downloads, the page shows its
+       progress; docking and HOME are safe then. Every newly installed mod arrives switched ON.
+       **Heavy mods:** in Get mods, find Echo-S and press Install, then Install a second heavy texture pack (Zak's
        choice, from the catalog). The page shows progress while each one downloads. These are large downloads,
        possibly several GB and many minutes over Wi-Fi. Docking and HOME are safe during the download; keep the
-       console on the charger or docked so it doesn't sleep. Leave both disabled for now: Parts E and F enable them.
+       console on the charger or docked so it doesn't sleep. Docking and HOME stay safe until you press Play in step 4.
+       When the downloads have finished, open Mods: the list shows all three mods switched ON. Turn Echo-S and the
+       second pack OFF, keeping only the small catalog mod on, and check the list shows exactly that before step 4.
+       Parts E and F turn the heavy mods on one at a time.
        If a heavy pack isn't in the catalog, copy it into the card's `/ff7-recomp-nx/mods/` folder by hand instead
        (the Mods tab lists it). A failed or stalled download is itself a result: note what the page showed.
     3. **Settings:** turn on "Show the frame-rate counter"; set Rumble to Strong; set Start -> Quick Launch on;
@@ -158,7 +161,7 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
     2. The text screen says `Launch ff7-recomp-nx by holding R while starting a game (title takeover). Applet mode
        does not have enough memory.` A, B or + dismisses the screen: press A, back to hbmenu. Press HOME to close the Album.
   - **Part E, heavy mod 1: Echo-S** (new logs).
-    1. Start "FF7 Recomp NX" (hold R on the donor title). In Mods, enable Echo-S alone and turn the catalog mod off.
+    1. Start "FF7 Recomp NX" (hold R on the donor title). In Mods, turn Echo-S on and make sure the catalog mod and the second pack are off.
     2. Press Play. The first start with a new mod set takes longer, up to 3 minutes of black screen while the mod's
        files are read: press nothing, and don't dock or press HOME until the title shows.
     3. Load a save that is in a field with voiced scenes, or start a new game and play to the first voiced scene.
@@ -168,7 +171,7 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
     4. If the game stops with an error message, note the message and press A. The launcher comes back; that is a
        result, not a failure of the pass. Otherwise, Quick menu -> Quit to launcher.
   - **Part F, heavy mod 2: the second heavy texture pack (Zak's choice)** (new logs).
-    1. In Mods, turn Echo-S off and enable the second pack alone. Press Play. The black screen can last up to 3
+    1. In Mods, turn the second pack on and make sure Echo-S and the catalog mod are off. Press Play. The black screen can last up to 3
        minutes: press nothing, and don't dock or press HOME until the title shows.
     2. Play the same 10 minutes as in Part E (handheld first, then docked), choosing fields and a battle the pack
        retextures. End with Quick menu -> Quit to launcher: black for up to 15 s, press nothing, then the launcher
