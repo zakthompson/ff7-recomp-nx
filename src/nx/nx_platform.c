@@ -74,11 +74,13 @@ static void read_button_map(void)
 }
 
 /* ff7r_display_hz (defined below) feeds boosters.cpp's catch-up. Written and read on the game thread only; the exit-time
- * write in nx_display_withdraw_120hz runs after that thread has ended, as g_fr_max's does. Logged once per change. */
+ * write in nx_display_withdraw_120hz runs after that thread has ended, as g_fr_max's does. Logged once per change.
+ * Re-checked every frame step: appletGetOperationMode is a cached read (updated by appletMainLoop when the mode-change
+ * message arrives, as window_size_step relies on), and a dock or undock at 120 FPS changes what the screen shows. */
 extern float ff7r_display_hz;
-static void set_display_hz(int fr_max)
+static void set_display_hz(int handheld)
 {
-    const float hz = nx_display_hz(fr_max);
+    const float hz = nx_catch_up_hz(g_fr_max, handheld);
     if (ff7r_display_hz == hz) return;
     ff7r_display_hz = hz;
     nx_logf("nx: display rate %d Hz for catch-up", (int)hz);
@@ -89,9 +91,7 @@ static void set_display_hz(int fr_max)
  * Needs FFNx's config read, so it runs from the frame step. */
 static void frame_rate_step(void)
 {
-#ifndef __SWITCH2__
-    set_display_hz(60);   /* Switch 1 is always 60 Hz; logged once, on the first frame step */
-#endif
+    set_display_hz(appletGetOperationMode() == AppletOperationMode_Handheld);   /* Switch 1: g_fr_max stays 60 */
     if (!ff7_ffnx_fps_limiter) return;
     const long lim = ff7_ffnx_fps_limiter();
     if (lim < 0) return;
@@ -105,7 +105,7 @@ static void frame_rate_step(void)
 #ifdef __SWITCH2__
     const Result rc = nwindowSetFrameRates(g_nw, (u32)want, 60, true);
     nx_logf("nx: nwindowSetFrameRates(%d,60,vrr) rc 0x%x (fps limiter %ld)", want, (unsigned)rc, lim);
-    if (R_SUCCEEDED(rc)) { g_fr_max = want; set_display_hz(nx_display_hz(g_fr_max)); }
+    if (R_SUCCEEDED(rc)) g_fr_max = want;
 #else
     /* Switch 1: the display runs at 60 Hz and libnx has no nwindowSetFrameRates; g_fr_max stays 60 */
     if (want > 60 && !g_120_logged_s1) {
@@ -126,7 +126,7 @@ void nx_display_withdraw_120hz(void)
     nx_logf("nx: 120 Hz request withdrawn at exit rc 0x%x", (unsigned)rc);
 #endif
     g_fr_max = 60;
-    set_display_hz(60);
+    set_display_hz(0);
 }
 
 #ifndef __SWITCH2__
@@ -346,7 +346,7 @@ int ff7_platform_pad_buttons(void)
 void ff7_platform_pad_inject(unsigned short buttons) { ff7_pad_set_inject(buttons); }
 void ff7_platform_pad_autofire(int on) { ff7_pad_set_autofire(on); }
 /* The screen's refresh rate for boosters.cpp's catch-up (upstream 2.0.22, #123; src/android sets it from
- * Display.getRefreshRate). Set by set_display_hz: 60 from the first frame step, 120 while Switch 2's 120 request holds.
+ * Display.getRefreshRate). Set by set_display_hz every frame step: 120 while Switch 2's 120 request holds and the console is handheld, else 60.
  * 0 = unknown (before the first frame step): boosters.cpp then takes 60 Hz, as the Mac headless main does. */
 float ff7r_display_hz = 0.0f;
 

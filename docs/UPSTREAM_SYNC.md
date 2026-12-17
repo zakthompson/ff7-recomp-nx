@@ -170,8 +170,9 @@ dropped hunk left in `battle_menu.cpp` was deleted in S1b Task 5 under spec §6.
 was not ruled on; its row stands (no user in this fork).
 
 Follow-ups of this sync:
-- `9fb02f9`: `ff7r_display_hz` (upstream's catch-up reads the screen's refresh) is 0, "unknown", on the Switch: catch-up
-  paces against 60 Hz, so at 120 FPS it never skips. Setting it from the window's 60/120 request is a later choice.
+- `9fb02f9`: `ff7r_display_hz` (upstream's catch-up reads the screen's refresh) was 0, "unknown", on the Switch: catch-up
+  paced against 60 Hz, so at 120 FPS it never skipped. Done in S1b Task 5: `nx_catch_up_hz` sets it every frame step, 120 only
+  while the 120 request holds and the console is handheld (docked, the TV stays at 60), else 60.
 - The FFNx edits changed (#122, #116, #124, #132): FFNx headless rebuilt and `refresh_manifests_mac.sh --check` run
   (see the Task 17 report).
 

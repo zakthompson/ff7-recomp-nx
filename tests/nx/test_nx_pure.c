@@ -1549,9 +1549,12 @@ static int test_nx_mem_block_odd(void)
 
 static int test_display_hz(void)
 {
-    CHECK(nx_display_hz(120) == 120.0f);
-    CHECK(nx_display_hz(60) == 60.0f);
-    CHECK(nx_display_hz(0) == 60.0f);   /* unknown: 60, never 0 */
+    CHECK(nx_catch_up_hz(120, 1) == 120.0f);   /* handheld: the 120 request is shown */
+    CHECK(nx_catch_up_hz(120, 0) == 60.0f);    /* docked: the TV stays at 60 whatever was asked */
+    CHECK(nx_catch_up_hz(60, 1) == 60.0f);
+    CHECK(nx_catch_up_hz(60, 0) == 60.0f);
+    CHECK(nx_catch_up_hz(0, 1) == 60.0f);      /* unknown: 60, never 0 */
+    CHECK(nx_catch_up_hz(0, 0) == 60.0f);
     return 0;
 }
 

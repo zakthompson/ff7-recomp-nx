@@ -480,7 +480,7 @@ bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool b_held);
   (this compiles `battle_menu.cpp` in FFNx) and `bash tools/nx_check.sh --fast`. Expected: all pass.
 - [ ] **Step 6: Note the Switch 2 behaviour change.** At 120 FPS, catch-up now banks owed time at 120 Hz in place of
   60. Task 8's Switch 2 regression list must name it: "120 FPS with catch-up on: a field walk, the counter near 120,
-  no stuck skipping".
+  no stuck skipping", and "docked in 120 FPS mode with catch-up on: no stuck skipping".
 - [ ] **Step 7: Commit** the files above with "nx: catch-up knows the display rate (60, or 120 when Switch 2's request
   holds); the dead battle-menu move_only code goes".
 
@@ -670,7 +670,8 @@ bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool b_held);
   - **"Both consoles before publishing":**
     - Q-S1-G1 passed (the gate before the rebase);
     - after the rebase, a Switch 2 regression card from the same kit build, with Zak's short pass (spec §6.7): boot,
-      a battle, a save state, the launcher, and Task 5's 120 FPS catch-up check;
+      a battle, a save state, the launcher, and Task 5's 120 FPS catch-up checks (handheld: a field walk, the counter near 120, no stuck
+      skipping; docked in 120 FPS mode with catch-up on: no stuck skipping);
     - the Switch 1 exit test (spec §7), from a clean SD with the release-style package, guided start on Switch 1
       over FTP: all eight steps, with step 3 at the target Zak set at the checkpoint, and step 7's 30-minute soak.
 - Modify: `README.md`:

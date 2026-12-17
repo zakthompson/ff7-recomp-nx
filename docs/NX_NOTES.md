@@ -593,8 +593,8 @@ their `ffnx.` prefix. Unknown keys survive a save; a missing file gives the defa
 ### Open items for M5 and M6
 
 - **M5 (Switch 1, polish), the four S1b items:** "120 FPS (experimental)" hidden on Switch 1 (S1b); Quick Launch (#118), done
-  (S1b Task 4); `ff7r_display_hz` fed the 60/120 request (M4b-R35, S1b Task 5: `nx_display_hz`, logged as `nx: display rate N Hz for
-  catch-up`; on Switch 2 at 120 FPS catch-up now banks at 120 Hz in place of 60); the dead `battle_menu.cpp` `move_only` code, deleted
+  (S1b Task 4); `ff7r_display_hz` fed the 60/120 request (M4b-R35, S1b Task 5: `nx_catch_up_hz`, logged as `nx: display rate N Hz for
+  catch-up`; on Switch 2 at 120 FPS in handheld, catch-up now banks at 120 Hz in place of 60; docked it stays 60); the dead `battle_menu.cpp` `move_only` code, deleted
   (S1b Task 5). (#133 and #115, M4b-R33, are adapted: `44705fb`, `d76fc7e`; their
   console check is in Q-M4b-4 run 2.)
 - **Goal (Zak, 2026-12-14):** a public MVP release soon.
