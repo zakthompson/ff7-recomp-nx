@@ -1,8 +1,22 @@
 diff --git a/src/bgfx.cpp b/src/bgfx.cpp
-index 8fabaec44..66058f732 100644
+index 8fabaec44..aed8130ed 100644
 --- a/src/bgfx.cpp
 +++ b/src/bgfx.cpp
-@@ -2452,7 +2452,20 @@ namespace bgfx
+@@ -7,6 +7,13 @@
+ 
+ #include "bgfx_p.h"
+ #include <bgfx/embedded_shader.h>
++
++#if BX_PLATFORM_NX && BGFX_CONFIG_RENDERER_OPENGLES
++// ff7-recomp-nx (src/nx/nx_log.h, nx_launch.h): the render thread's failure below ends the program through these.
++extern "C" void nx_logf(const char* _format, ...) __attribute__( (format(printf, 1, 2) ) );
++extern "C" [[noreturn]] void nx_fatal(const char* _msg);
++#endif // BX_PLATFORM_NX && BGFX_CONFIG_RENDERER_OPENGLES
++
+ #include <bx/file.h>
+ #include <bx/mutex.h>
+ #include <bx/superluminal.h>
+@@ -2452,7 +2459,32 @@ namespace bgfx
  		else
  		{
  			BX_TRACE("Creating rendering thread.");
@@ -11,12 +25,24 @@ index 8fabaec44..66058f732 100644
 +			// glLinkProgram run here), and its compiler is written for a desktop thread's 8 MB stack. libnx's
 +			// pthread_create gives a thread with no stack size 128 KB, which FFNx's shaders overflow in
 +			// _mesa_glsl_parse (Q-S1-3 attempt 2). 8 MB, as glibc's default; a thread that cannot be made is fatal.
++			// bgfx's fatal() returns once the callback has (FFNx's only logs), and init would then wait forever in
++			// frame() for a render thread that does not exist: so after it, the program ends here, through the
++			// port's nx_fatal (src/nx/nx_launch.c: logged to nx.log, the error shown, then its usual exit).
 +			const uint32_t renderThreadStackSize = 8u << 20;
-+			BGFX_FATAL(m_thread.init(renderThread, this, renderThreadStackSize, "bgfx - renderer backend thread")
-+				, Fatal::UnableToInitialize
-+				, "the render thread (stack %u KB) could not be created"
-+				, renderThreadStackSize >> 10
-+				);
++			if (!m_thread.init(renderThread, this, renderThreadStackSize, "bgfx - renderer backend thread") )
++			{
++				BGFX_FATAL(false
++					, Fatal::UnableToInitialize
++					, "the render thread (stack %u KB) could not be created"
++					, renderThreadStackSize >> 10
++					);
++				nx_logf("bgfx: the render thread (stack %u KB) could not be created (bx::Thread::init failed)"
++					, renderThreadStackSize >> 10
++					);
++				nx_fatal("The graphics (OpenGL ES) could not start: bgfx's render thread could not be created. "
++					"See sdmc:/ff7-recomp-nx/logs/nx.log."
++					);
++			}
 +#else
  			m_thread.init(renderThread, this, 0, "bgfx - renderer backend thread");
 +#endif // BX_PLATFORM_NX && BGFX_CONFIG_RENDERER_OPENGLES
