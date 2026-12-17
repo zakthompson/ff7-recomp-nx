@@ -30,6 +30,41 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 **Release 0.1.0 was published on 2026-12-16** (`nx-v0.1.0` on dc2d06e, rc2's commit), after Q-REL-2 to Q-REL-5 passed.
 
+### Q-S1-3: the game on Switch 1 (OpenGL ES on switch-mesa, the stub launcher)
+
+Status: **open** (queued 2026-12-16, S1a Task 5). It runs after Q-S1-2 (the bring-up proves EGL, the heap-backed guest
+window and the dock changes first; if Q-S1-2 fails, fix that before this run).
+- **Build:** `bash tools/build_ffmpeg_nx.sh --switch1` (once), then `FF7NX_LAUNCHER=stub bash tools/nx/build_switch1.sh
+  --game` on the `switch1` branch at the commit that queued this entry: `build/nx1-game/ff7-recomp-nx.nro` (libnx 4.12,
+  A57 code, FFNx on bgfx OpenGL ES 3.1 with switch-mesa's EGL linked statically, FFmpeg from `build/ffmpeg-switch1`,
+  the stub launcher; the ELF's `ldadd`/`cas`/`swp`/`ldapr` scan is in the task's report).
+- **Card (Claude, before Zak; Switch 1 FTP `<console-ip>:5000` up):** stage with
+  `"$PY" tools/nx/stage_sd.py stage --console switch1 "$FF7_INSTALL" build/nx1-stage` (FFNx.toml seeded with
+  `renderer_backend = 1`, the `*.gles.*` shader set) and push it with `"$PY" tools/nx/stage_sd.py push build/nx1-stage`
+  (FF7NX_CONSOLE from `tools/env.local.sh`): the NRO goes to `sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro`, beside
+  Q-S1-2's `ff7nx-bringup.nro`, which stays. Note the sizes of `logs/nx.log` and `logs/ff7.log` (or move them aside),
+  so only this run's lines are read; no `FF7_GUEST_BACKEND` in `config/env.txt`.
+- **Zak's steps (one launch):**
+  1. Hold R on the donor title and start "FF7 Recomp NX"; the stub screen's A (Play) starts the game.
+  2. The credits and the title screen, with music.
+  3. New game.
+  4. Walk the reactor to the first battle and fight it.
+  5. Quick menu (hold Minus, press Plus) → Save state, then Load state.
+  6. Undock, then dock again once.
+  7. Quick menu → Quit to hbmenu.
+- **What Claude reads:**
+  - ff7.log: `[ff7] start: first frame, screen ... after N ms` and the title screen's, `[ffnx-android] pipeline cache:
+    ... (N kept; build nx-mesa-gles-<VERSION>)`, `[quickmenu] save state` and the load, the guest window's
+    `[guest_mem/nx] backend heap ...` at start and at exit `heap backend release: ... unmapped` and `the heap is back to
+    N MB`;
+  - nx.log: `ffnx: bgfx renderer OpenGL ES (no fallback), WxH` (or the `ffnx: FATAL` line with bgfx's OpenGL ES
+    trace), `nx: window 1280x720 (handheld)` / `1920x1080 (docked)` at start and with each dock change, the
+    `nx: frames:` lines per game mode, the heap lines and the heap restore at exit, and `exit (logs closed, marker
+    removed)`, with no new `logs/crash.txt`;
+  - `game/FFNx.log`: the renderer lines (`OpenGL ES`) and any GL or shader error (a shader switch-mesa refuses names
+    itself: `Failed to compile shader`); a fix goes in a new `patches/ffnx/nx-NNNN-*.patch` or
+    `src/ffnx_port/shader_gles*.cpp`, never `external/` alone.
+
 ### Q-S1-2: the Switch 1 bring-up (OpenGL ES on switch-mesa, the heap-backed guest window, dock changes)
 
 Status: **open** (queued 2026-12-16, S1a Task 4). It needs Q-S1-1's findings only (done), so it runs on its own.

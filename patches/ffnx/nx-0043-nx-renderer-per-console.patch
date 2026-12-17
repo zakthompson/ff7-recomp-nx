@@ -1,0 +1,68 @@
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index 57f0b75c..ab8dee48 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -1023,20 +1023,32 @@ static bool ff7r_bgfx_up;
+ extern "C" const char* ff7_bgfx_vk_trace();   // FF7Recomp: patches/bgfx/0004
+ #endif
+ #ifdef __SWITCH__
+-// FF7Recomp nx: the renderer must be Vulkan (OunceVK). A failed start, or a device lost later (bgfx then swaps in
+-// its Noop renderer), is said in nx.log (with bgfx's Vulkan trace) and on screen (src/nx/nx_launch.c's nx_fatal: the
++// FF7Recomp nx: the renderer must be the console's: Vulkan (OunceVK) on Switch 2, OpenGL ES 3.1 (switch-mesa's EGL,
++// renderer_backend = 1) on Switch 1, the only one each build compiles in (cmake/bgfx.cmake nx, nx-gles). A failed
++// start, or a device lost later (bgfx then swaps in its Noop renderer), is said in nx.log (with bgfx's start-up trace
++// for that renderer: patches/bgfx/nx-0002 Vulkan, nx-0003 OpenGL ES) and on screen (src/nx/nx_launch.c's nx_fatal: the
+ // error applet), then the program ends (on the main thread: src/nx/nx_exit.c, M2-R30).
+ extern "C" void nx_logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+ extern "C" [[noreturn]] void nx_fatal(const char* msg);
++#ifdef __SWITCH2__
++static constexpr bgfx::RendererType::Enum ff7r_nx_renderer = bgfx::RendererType::Vulkan;
++#define FF7R_NX_GRAPHICS "Vulkan"
++static const char* ff7r_nx_trace() { return ff7_bgfx_vk_trace(); }
++#else
++extern "C" const char* ff7_bgfx_gl_trace();   // FF7Recomp: patches/bgfx/nx-0003
++static constexpr bgfx::RendererType::Enum ff7r_nx_renderer = bgfx::RendererType::OpenGLES;
++#define FF7R_NX_GRAPHICS "OpenGL ES"
++static const char* ff7r_nx_trace() { return ff7_bgfx_gl_trace(); }
++#endif
+ // running: the renderer bgfx started, or nullptr when bgfx::init failed (bgfx has no context then to ask).
+ [[noreturn]] static void ff7r_nx_renderer_fatal(const char* why, bgfx::RendererType::Enum asked, const char* running,
+-                                                const char* shown = "The graphics (Vulkan) could not start. See sdmc:/ff7-recomp-nx/logs/nx.log.")
++                                                const char* shown = "The graphics (" FF7R_NX_GRAPHICS ") could not start. See sdmc:/ff7-recomp-nx/logs/nx.log.")
+ {
+-    const char* trace = ff7_bgfx_vk_trace();
+-    nx_logf("ffnx: FATAL: %s: bgfx asked for %s (renderer_backend = %ld, no fallback), running %s. bgfx Vulkan trace:\n%s",
++    const char* trace = ff7r_nx_trace();
++    nx_logf("ffnx: FATAL: %s: bgfx asked for %s (renderer_backend = %ld, no fallback), running %s. bgfx " FF7R_NX_GRAPHICS " trace:\n%s",
+             why, asked < bgfx::RendererType::Count ? bgfx::getRendererName(asked) : "any (renderer_backend auto)",
+             renderer_backend, running ? running : "none", trace && *trace ? trace : "(empty)");
+-    fprintf(stderr, "[ffnx-nx] FATAL: %s (renderer_backend = %ld); see nx.log for bgfx's Vulkan trace\n", why, renderer_backend);
++    fprintf(stderr, "[ffnx-nx] FATAL: %s (renderer_backend = %ld); see nx.log for bgfx's " FF7R_NX_GRAPHICS " trace\n", why, renderer_backend);
+     fflush(stderr);
+     nx_fatal(shown);
+ }
+@@ -1073,8 +1085,8 @@ void Renderer::init()
+     bgfxInit.fallback = false;
+     if (!bgfx::init(bgfxInit)) ff7r_nx_renderer_fatal("bgfx::init failed", bgfxInit.type, nullptr);
+     ff7r_bgfx_up = true;
+-    if (bgfx::getRendererType() != bgfx::RendererType::Vulkan)
+-        ff7r_nx_renderer_fatal("bgfx is not running Vulkan", bgfxInit.type, bgfx::getRendererName(bgfx::getRendererType()));
++    if (bgfx::getRendererType() != ff7r_nx_renderer)
++        ff7r_nx_renderer_fatal("bgfx is not running " FF7R_NX_GRAPHICS, bgfxInit.type, bgfx::getRendererName(bgfx::getRendererType()));
+     nx_logf("ffnx: bgfx renderer %s (no fallback), %ux%u", bgfx::getRendererName(bgfx::getRendererType()),
+             (unsigned)bgfxInit.swapChain.width, (unsigned)bgfxInit.swapChain.height);
+ #else
+@@ -1892,10 +1904,10 @@ void Renderer::ff7rFrame(uint8_t frameFlags)
+ #ifdef __SWITCH__
+     // FF7Recomp nx (M2-R31): bgfx's flip() swaps in its Noop renderer when the device is lost (bgfx.cpp,
+     // isDeviceRemoved): a black screen over a running game, with nothing said. Checked every frame.
+-    if (bgfx::getRendererType() != bgfx::RendererType::Vulkan)
+-        ff7r_nx_renderer_fatal("the Vulkan device was lost (bgfx switched renderers)", bgfx::RendererType::Vulkan,
++    if (bgfx::getRendererType() != ff7r_nx_renderer)
++        ff7r_nx_renderer_fatal("the " FF7R_NX_GRAPHICS " device was lost (bgfx switched renderers)", ff7r_nx_renderer,
+                                bgfx::getRendererName(bgfx::getRendererType()),
+-                               "The graphics device (Vulkan) was lost. See sdmc:/ff7-recomp-nx/logs/nx.log.");
++                               "The graphics device (" FF7R_NX_GRAPHICS ") was lost. See sdmc:/ff7-recomp-nx/logs/nx.log.");
+ #endif
+ #ifdef FFNX_ANDROID
+     {   // FF7Recomp (#66): the surface changed size

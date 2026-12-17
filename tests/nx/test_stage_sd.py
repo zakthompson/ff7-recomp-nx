@@ -196,6 +196,44 @@ def test_ffnx_toml_real_template(fake):
         assert toml[k] == v, k
 
 
+def test_stage_switch1_gles(fake):
+    """Switch 1 (S1a Task 5): FFNx's OpenGL renderer (renderer_backend 1, which FFNx maps to OpenGL ES) and the
+    *.gles.* shader set only; no OpenGL ES shaders is said by name."""
+    stage(fake, console="switch1")
+    toml = tomllib.loads((seed(fake) / "game" / "FFNx.toml").read_text())
+    assert toml["renderer_backend"] == 1
+    assert toml["internal_resolution_scale"] == 2
+    for k, v in WANT.items():   # every other override as on Switch 2
+        if k != "renderer_backend":
+            assert toml[k] == v, k
+    assert files_under(fake["out"] / "sd" / "ff7-recomp-nx" / "game" / "shaders") == ["FFNx.flat.gles.vert"]
+    (fake["shaders"] / "FFNx.flat.gles.vert").unlink()
+    with pytest.raises(stage_sd.StageError, match="OpenGL ES shaders"):
+        stage(fake, console="switch1")
+
+
+def test_stage_switch2_unchanged(fake):
+    """Switch 2 keeps today's staging: Vulkan (renderer_backend 5) and the *.vk.* set, given or by default."""
+    for kw in ({"console": "switch2"}, {}):
+        stage(fake, **kw)
+        toml = tomllib.loads((seed(fake) / "game" / "FFNx.toml").read_text())
+        assert toml["renderer_backend"] == 5
+        assert files_under(fake["out"] / "sd" / "ff7-recomp-nx" / "game" / "shaders") == [
+            "FFNx.flat.vk.frag", "FFNx.flat.vk.vert", "FFNx.smooth.vk.frag"]
+    assert stage_sd.FFNX_OVERRIDES_FOR("switch2") == stage_sd.FFNX_OVERRIDES
+
+
+def test_stage_console_names(fake):
+    """An unknown console is refused; the developer stager's default NRO is the console's game build."""
+    with pytest.raises(stage_sd.StageError, match="switch3"):
+        stage(fake, console="switch3")
+    assert stage_sd.default_nro("switch1").endswith(os.path.join("build", "nx1-game", "ff7-recomp-nx.nro"))
+    assert stage_sd.default_nro("switch2").endswith(os.path.join("build", "nx-game", "ff7-recomp-nx.nro"))
+    a = stage_sd.build_parser().parse_args(["stage", "inst", "out", "--console", "switch1"])
+    assert a.console == "switch1"
+    assert stage_sd.build_parser().parse_args(["stage", "inst", "out"]).console == "switch2"
+
+
 def test_dev_stage_keeps_english_only_and_traces(fake):
     """The developer stager (M4a-R10): English only, with its trace overrides."""
     assert stage_sd.main(["stage", str(fake["install"]), str(fake["out"])]) == 1   # check_install refuses the fake

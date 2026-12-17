@@ -152,7 +152,7 @@ licence text is.
 
 - Licence: LGPL-2.1-or-later (built without `--enable-gpl` or any nonfree part)
 - Version: n9.0.2: libavcodec, libavformat, libavutil, libswscale and libswresample *(runtime)*, built by
-  `tools/build_ffmpeg_switch2.sh` (its configure line names every option)
+  `tools/build_ffmpeg_nx.sh --switch2` (`tools/build_ffmpeg_switch2.sh` runs it; its configure line names every option)
 - Source: <https://github.com/FFmpeg/FFmpeg/tree/n9.0.2>
 - Text: kit `licenses/ffmpeg/COPYING.LGPLv2.1` and `licenses/ffmpeg/LICENSE.md`
 - **Relinking with your own FFmpeg.** The game's NRO is linked on your PC: the builder runs ld.lld on the kit's

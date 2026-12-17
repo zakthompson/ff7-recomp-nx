@@ -20,7 +20,7 @@ if(FF7_COMPANION)
   message(FATAL_ERROR "the companion files are removed in this fork (spec §6.1)")
 endif()
 option(FF7_FRAMEGEN "lsfg frame generation (Android Vulkan)" OFF)
-option(FF7_MAC_FFMPEG "Mac: use the FFmpeg kit of tools/build_ffmpeg_switch2.sh --mac (movie player proof)" OFF)
+option(FF7_MAC_FFMPEG "Mac: use the FFmpeg kit of tools/build_ffmpeg_nx.sh --mac (movie player proof)" OFF)
 message(STATUS "ffnx: companion ${FF7_COMPANION}, framegen ${FF7_FRAMEGEN}")
 
 set(FFNX_DIR  "${FF7_ROOT}/external/FFNx")
@@ -65,23 +65,32 @@ if(NOT DEFINED FFNX_SOURCES)
   list(FILTER FFNX_SOURCES EXCLUDE REGEX "^(ff8/|ff8_|fake_dd\\.cpp$|patch\\.cpp$|crashdump\\.cpp$|joystick\\.cpp$|video/)")
 endif()
 
-# FFmpeg (tools/build_ffmpeg_switch2.sh): FFNx's movie player and NTSC-J gamut code.
-# Switch 2 when its kit is built; the Mac only with -DFF7_MAC_FFMPEG=ON and tools/build_ffmpeg_switch2.sh --mac
-# (to prove the player without a console). Otherwise the stub headers and movies_no_ffmpeg.cpp.
+# FFmpeg (tools/build_ffmpeg_nx.sh): FFNx's movie player and NTSC-J gamut code.
+# A Switch build when its console's kit is built: build/ffmpeg-${FF7NX_CONSOLE} (switch1 or switch2, which
+# src/nx/CMakeLists.txt sets; build/ffmpeg-switch2 without it); the Mac only with -DFF7_MAC_FFMPEG=ON and
+# tools/build_ffmpeg_nx.sh --mac (to prove the player without a console). Otherwise the stub headers and
+# movies_no_ffmpeg.cpp.
 set(FF7_FFMPEG_DIR "")
-if(NINTENDO_SWITCH)
+if(NINTENDO_SWITCH AND FF7NX_CONSOLE)
+  set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-${FF7NX_CONSOLE}")
+elseif(NINTENDO_SWITCH)
   set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-switch2")
 elseif(APPLE AND FF7_MAC_FFMPEG)
   set(FF7_FFMPEG_DIR "${FF7_ROOT}/build/ffmpeg-mac")
 endif()
 if(FF7_FFMPEG_DIR AND EXISTS "${FF7_FFMPEG_DIR}/lib/libavcodec.a")
   set(FF7_HAVE_FFMPEG ON)
+  message(STATUS "ffnx: FFmpeg ${FF7_FFMPEG_DIR}")
   list(APPEND FFNX_SOURCES "video/movies.cpp" "video/ntscj.cpp")
   set(FF7_FFMPEG_INC "${FF7_FFMPEG_DIR}/include")
 else()
   set(FF7_HAVE_FFMPEG OFF)
   set(FF7_FFMPEG_INC "${FF7_ROOT}/src/ffnx_port/include_stub_ffmpeg")
-  message(STATUS "ffnx: FFmpeg stub (movies are named stops)")
+  if(FF7_FFMPEG_DIR)
+    message(STATUS "ffnx: FFmpeg stub (movies are named stops): no ${FF7_FFMPEG_DIR}/lib/libavcodec.a")
+  else()
+    message(STATUS "ffnx: FFmpeg stub (movies are named stops)")
+  endif()
 endif()
 list(TRANSFORM FFNX_SOURCES PREPEND "${FFNX_SRC}/")
 

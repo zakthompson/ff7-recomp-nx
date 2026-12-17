@@ -5,8 +5,8 @@
 #   --console switch1  libnx ($DEVKITPRO/cmake/Switch.cmake: no __SWITCH2__, -march=armv8-a+crc+crypto
 #                      -mtune=cortex-a57), -DFF7_BGFX_RENDERERS=nx-gles (bgfx OpenGL ES on switch-mesa), output in
 #                      build/nx1-<mode>; tools/nx/build_switch1.sh runs this
-# src/nx/CMakeLists.txt derives FF7NX_CONSOLE (switch1|switch2) from the toolchain's NX_ROOT. --core and --bringup build
-# for switch1 so far (the game NRO on switch1 is a later task).
+# src/nx/CMakeLists.txt derives FF7NX_CONSOLE (switch1|switch2) from the toolchain's NX_ROOT. Every mode builds for both;
+# --game on switch1 takes the stub launcher only until S1b (FF7NX_LAUNCHER=stub, required: borealis on libnx is S1b's).
 # usage: bash tools/nx/build_nx.sh --console switch1|switch2 --core | --bringup | --game
 #   --core      the engine core and the lifted game as static libraries (compile only, nothing linked)
 #   --bringup   the bring-up NRO (tests/nx/bringup: nx_startup, the guest window, cores, audren, bgfx Vulkan on
@@ -14,8 +14,10 @@
 #               HTTPS check, -DFF7NX_TLS=libnx: the Switch 1 portlibs' curl over the system's ssl service, the route
 #               Q-M4a-2 chose): build/nx-bringup/ff7nx-bringup.nro (switch1: build/nx1-bringup), and its ELF
 #               ff7nx-bringup.elf next to it
-#   --game      the game NRO (the lift, the engine core, FFNx, bgfx Vulkan on OunceVK, src/nx's main):
-#               build/nx-game/ff7-recomp-nx.nro, its ELF ff7-recomp-nx.elf and link map ff7-recomp-nx.map next to it;
+#   --game      the game NRO (the lift, the engine core, FFNx, bgfx Vulkan on OunceVK (switch2) or OpenGL ES on
+#               switch-mesa (switch1), FFmpeg from build/ffmpeg-<console> when tools/build_ffmpeg_nx.sh made it, src/nx's
+#               main): build/nx-game/ff7-recomp-nx.nro (switch1: build/nx1-game), its ELF ff7-recomp-nx.elf and link map
+#               ff7-recomp-nx.map next to it;
 #               prints the ELF's .text and .bss, the NRO's size and the link time. Icon: docs/images/icon.svg
 #               (tools/make_icon.py's picture) as a 256x256 JPEG made by macOS sips; elsewhere libounce's default.
 #               The launcher (M4b-R2): FF7NX_LAUNCHER=brls (default: borealis, its romfs in build/nx-game/romfs,
@@ -100,6 +102,11 @@ case "$MODE" in
     fi
     LAUNCHER="${FF7NX_LAUNCHER:-brls}"
     case "$LAUNCHER" in brls|stub) ;; *) echo "error: FF7NX_LAUNCHER must be brls or stub, not '$LAUNCHER'" >&2; exit 64 ;; esac
+    if [ "$CONSOLE" = switch1 ] && [ "${FF7NX_LAUNCHER:-}" != stub ]; then
+      echo "error: the Switch 1 game NRO takes the stub launcher until S1b (borealis on libnx):" >&2
+      echo "       FF7NX_LAUNCHER=stub bash tools/nx/build_switch1.sh --game" >&2
+      exit 64
+    fi
     cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
       -DFF7NX_GAME=ON -DFF7_BGFX_RENDERERS=$RENDERERS -DFF7_AUDIO_OUT=audren -DFF7NX_ICON="$ICON" -DFF7NX_LAUNCHER="$LAUNCHER" \
       -DFF7NX_HOST_HEAP_MB="${FF7NX_HOST_HEAP_MB:-0}"

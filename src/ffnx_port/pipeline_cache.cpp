@@ -8,7 +8,8 @@
  * driver's cache instead of compiled, so that code runs once per pipeline, not on every load.
  *
  * Files: <files>/pipelinecache/<key>/<id>.bin, <files> being the game folder's parent; <key>
- * changes with the system build (a driver update) so an old driver's blobs are never offered.
+ * changes with the system build (a driver update) so an old driver's blobs are never offered; on the Switch, with the
+ * build and the console's driver (nx-ouncevk-<VERSION> on Switch 2, nx-mesa-gles-<VERSION> on Switch 1's switch-mesa).
  * The driver checks each blob's header (vendor, device, cache UUID) as well.
  * OpenGL ES (1.1.58): bgfx hands each linked program's binary to the same callbacks (<id>.glb);
  * a binary the driver turns down is linked from its shaders again (patches/bgfx/0008).
@@ -83,8 +84,10 @@ void setup(const char *basedir) {
     if (__system_property_get("ro.build.fingerprint", v) > 0) build = v;
     char inc[PROP_VALUE_MAX] = {0};
     if (__system_property_get("ro.vendor.build.fingerprint", inc) > 0) build += std::string("|") + inc;
-#elif defined(__SWITCH__)
+#elif defined(__SWITCH2__)
     build = "nx-ouncevk-" FF7NX_VERSION;   // OunceVK's cache UUID is checked in the blob header as well
+#elif defined(__SWITCH__)
+    build = "nx-mesa-gles-" FF7NX_VERSION;   // Switch 1: switch-mesa's OpenGL ES program binaries (<id>.glb)
 #endif
     char key[32];
     snprintf(key, sizeof key, "%016llx", (unsigned long long)fnv1a(build.c_str()));
@@ -103,7 +106,7 @@ void setup(const char *basedir) {
         return;
     }
     g_dir = dir;
-    fprintf(stderr, "[ffnx-android] pipeline cache: %s (%d kept)\n", dir.c_str(), count_files(dir));
+    fprintf(stderr, "[ffnx-android] pipeline cache: %s (%d kept; build %s)\n", dir.c_str(), count_files(dir), build.c_str());
 }
 
 /* .bin: a Vulkan pipeline cache blob; .glb: an OpenGL ES program binary (1.1.58). */

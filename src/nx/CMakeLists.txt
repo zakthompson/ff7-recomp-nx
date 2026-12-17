@@ -195,8 +195,8 @@ if(FF7NX_BRINGUP)
   target_link_libraries(ff7nx-bringup PRIVATE nx_game_platform nx_bringup_rt nx_platform bgfx m)
   if(FF7_BGFX_RENDERERS STREQUAL "nx-gles")
     # one glGetString (GL_VENDOR, GL_RENDERER, GL_VERSION) after bgfx::init: switch-mesa's GLES headers for main.cpp
-    # alone (the Switch 1 portlibs also hold zlib and mbedTLS headers), its libGLESv2 (bgfx links EGL, glapi,
-    # drm_nouveau and libnx: cmake/bgfx.cmake)
+    # alone (the Switch 1 portlibs also hold zlib and mbedTLS headers), its libGLESv2 (bgfx links it too, with EGL,
+    # glapi, drm_nouveau and libnx: cmake/bgfx.cmake)
     set_source_files_properties("${FF7_ROOT}/tests/nx/bringup/main.cpp" PROPERTIES
                                 INCLUDE_DIRECTORIES "${DEVKITPRO}/portlibs/switch/include")
     target_link_libraries(ff7nx-bringup PRIVATE "${DEVKITPRO}/portlibs/switch/lib/libGLESv2.a")
@@ -224,12 +224,17 @@ if(FF7NX_BRINGUP)
                 OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ff7nx-bringup.nro")
 endif()
 
-# ff7-recomp-nx (tools/nx/build_switch2.sh --game): the game NRO. nx_main.c's main (nx_startup, the game files check,
-# the game thread, the only applet pump: M2-R25), the lift and the engine core (ff7_core, its guest objects at -O1,
-# cmake/ff7core.cmake), FFNx (cmake/ffnx.cmake) and bgfx on OunceVK (FF7_BGFX_RENDERERS=nx).
+# ff7-recomp-nx (tools/nx/build_switch2.sh or build_switch1.sh --game): the game NRO. nx_main.c's main (nx_startup, the
+# game files check, the game thread, the only applet pump: M2-R25), the lift and the engine core (ff7_core, its guest
+# objects at -O1, cmake/ff7core.cmake), FFNx (cmake/ffnx.cmake) and bgfx: on OunceVK (FF7_BGFX_RENDERERS=nx) on Switch 2,
+# OpenGL ES 3.1 on switch-mesa (nx-gles; cmake/bgfx.cmake refuses the other console's set) on Switch 1, where the
+# launcher is the stub until S1b (borealis on libnx is S1b's).
 if(FF7NX_GAME)
-  if(NOT FF7_BGFX_RENDERERS STREQUAL "nx")
-    message(FATAL_ERROR "FF7NX_GAME needs FF7_BGFX_RENDERERS=nx, not '${FF7_BGFX_RENDERERS}'")
+  if(NOT FF7_BGFX_RENDERERS MATCHES "^nx(-gles)?$")
+    message(FATAL_ERROR "FF7NX_GAME needs FF7_BGFX_RENDERERS=nx (switch2) or nx-gles (switch1), not '${FF7_BGFX_RENDERERS}'")
+  endif()
+  if(FF7NX_CONSOLE STREQUAL "switch1" AND NOT FF7NX_LAUNCHER STREQUAL "stub")
+    message(FATAL_ERROR "FF7NX_GAME on switch1 needs FF7NX_LAUNCHER=stub until S1b (borealis on libnx), not '${FF7NX_LAUNCHER}'")
   endif()
   if(NOT FF7_AUDIO_OUT STREQUAL "audren")
     message(FATAL_ERROR "FF7NX_GAME needs FF7_AUDIO_OUT=audren, not '${FF7_AUDIO_OUT}' (the console would play no sound)")
@@ -244,7 +249,7 @@ if(FF7NX_GAME)
   add_executable(ff7-recomp-nx $<TARGET_OBJECTS:nx_game_main> $<TARGET_OBJECTS:nx_entry> $<TARGET_OBJECTS:nx_thread_detach>)
   # ff7_core, ffnx and nx_game_platform call each other (ff7_core -> ff7_platform_* -> ff7_pad_finish, guest_mem and
   # the audio hooks; ff7_core <-> ffnx): one link group, scanned until nothing new resolves.
-  # FFmpeg's libraries (when tools/build_ffmpeg_switch2.sh has made the kit: FF7_HAVE_FFMPEG) go inside the group too, so
+  # FFmpeg's libraries (when tools/build_ffmpeg_nx.sh has made the console's kit: FF7_HAVE_FFMPEG) go inside the group too, so
   # nothing they and FFNx's movie player resolve between each other is order-dependent.
   set(_ff7nx_av)
   if(FF7_HAVE_FFMPEG)

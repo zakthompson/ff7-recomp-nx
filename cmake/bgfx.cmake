@@ -17,9 +17,10 @@
 #            (-lvulkan): bx/bgfx as BX_PLATFORM_NX (-D__NX__), patches/bgfx/0010 takes the global
 #            Vulkan entry points from nx_vk (src/nx/nx_vk_imports.c), no dl or pthread
 #   nx-gles  (Switch 1, devkitA64 + libnx) OpenGL ES 3.1 only, on switch-mesa's EGL linked statically
-#            (EGL glapi drm_nouveau, then libnx; no dlopen: bgfx's EGL context takes eglGetDisplay
-#            (EGL_DEFAULT_DISPLAY) and the NWindow* nwh, and its GL entry points through
-#            eglGetProcAddress): bx/bgfx as BX_PLATFORM_NX (-D__NX__), patches/bgfx/nx-0003 (a new EGL
+#            (GLESv2 EGL glapi drm_nouveau, then libnx; no dlopen: bgfx's EGL context takes eglGetDisplay
+#            (EGL_DEFAULT_DISPLAY) and the NWindow* nwh; renderer_gl calls the GL ES 2.0/3.0 core by name,
+#            libGLESv2's dispatch into glapi, and the rest through eglGetProcAddress): bx/bgfx as
+#            BX_PLATFORM_NX (-D__NX__), patches/bgfx/nx-0003 (a new EGL
 #            surface at a new window size, the start-up trace in release builds), no dl or pthread;
 #            posix_memalign for astc-encoder from src/nx/nx_posix_memalign.c (libnx has none)
 # src/nx/CMakeLists.txt sets FF7NX_CONSOLE (switch1|switch2) before this file: on a Switch toolchain the default is
@@ -152,13 +153,15 @@ if(FF7_BGFX_RENDERERS STREQUAL "nx")
   target_link_libraries(nx_vk PUBLIC vulkan)
   target_link_libraries(bgfx PUBLIC nx_vk)
 elseif(FF7_BGFX_RENDERERS STREQUAL "nx-gles")
-  # switch-mesa (dkp-pacman -S switch-mesa): EGL needs glapi and drm_nouveau, and calls libnx (nwindow*); no libdl
-  foreach(_lib EGL glapi drm_nouveau)
+  # switch-mesa (dkp-pacman -S switch-mesa): bgfx's renderer_gl calls the GL ES core by name (GLESv2: the dispatch
+  # into glapi; the game NRO has no other link of it), EGL needs glapi and drm_nouveau, and calls libnx (nwindow*);
+  # no libdl
+  foreach(_lib GLESv2 EGL glapi drm_nouveau)
     if(NOT EXISTS "${DEVKITPRO}/portlibs/switch/lib/lib${_lib}.a")
       message(FATAL_ERROR "FF7_BGFX_RENDERERS=nx-gles: ${DEVKITPRO}/portlibs/switch/lib/lib${_lib}.a is missing (dkp-pacman -S switch-mesa)")
     endif()
   endforeach()
-  target_link_libraries(bgfx PUBLIC EGL glapi drm_nouveau nx)
+  target_link_libraries(bgfx PUBLIC GLESv2 EGL glapi drm_nouveau nx)
   # libnx's C library has no posix_memalign (libounce has), which bimg's astc-encoder calls (src/nx/nx_posix_memalign.c)
   add_library(nx_posix_memalign STATIC "${FF7_ROOT}/src/nx/nx_posix_memalign.c")
   target_compile_options(nx_posix_memalign PRIVATE -Wall -Werror)

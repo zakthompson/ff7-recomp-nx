@@ -1,16 +1,18 @@
-"""Staging the Switch 2's SD card files, shared by the builder and the dev tool tools/nx/stage_sd.py.
+"""Staging the console's SD card files, shared by the builder and the dev tool tools/nx/stage_sd.py.
 
-stage_sd() writes two folders under `out`, each laid out as the SD card's root:
+stage_sd(console=...) stages for Switch 2 (the default: FFNx on Vulkan, the *.vk.* shaders) or Switch 1 (OpenGL ES on
+switch-mesa, the *.gles.* shaders; FFNX_OVERRIDES_FOR). It writes two folders under `out`, each laid out as the SD
+card's root:
   out/sd/       builder-owned, always overwritten (a restage is incremental: a file whose size and mtime match, or that
                 is the same hard link, is not copied again):
     switch/ff7-recomp-nx/ff7-recomp-nx.nro
-    ff7-recomp-nx/game/{ff7_en.exe, ff7input.cfg, data/ (the chosen lang-* only), shaders/*.vk.*, FFNx.*.toml,
-                        FFNx.template.toml (FFNx's pristine template), save/}
+    ff7-recomp-nx/game/{ff7_en.exe, ff7input.cfg, data/ (the chosen lang-* only), shaders/*.vk.* (Switch 1:
+                        *.gles.*), FFNx.*.toml, FFNx.template.toml (FFNx's pristine template), save/}
     ff7-recomp-nx/mods/7thHeaven.var, and with test_mods the DataTest and HextTest mods
     ff7-recomp-nx/{mods,savestates,achievements}/ (empty folders)
   out/sd-seed/  seed-only (M4a-R6): the player or the launcher edits these on the card, so ftp writes them only when
                 absent there (ftp.push; --reseed overwrites):
-    ff7-recomp-nx/game/FFNx.toml   the template plus the launcher's defaults plus the NX overrides
+    ff7-recomp-nx/game/FFNx.toml   the template plus the launcher's defaults plus the console's NX overrides
     ff7-recomp-nx/boosters.txt, ff7-recomp-nx/game/lighting/config.toml
     ff7-recomp-nx/mods/profile.xml (only with test_mods)
 out/.staged   the completion marker (kit version, stage time), written at the very end of stage_sd and removed at its
@@ -53,6 +55,15 @@ FFNX_OVERRIDES = [
     # M2 (Switch 2): audren's rate (the music and SFX traces are the developer stager's: FFNX_DEV_OVERRIDES)
     ("external_audio_sample_rate", "48000"),
 ]
+# Switch 1 (S1a Task 5): what differs from FFNX_OVERRIDES, in place (the keys keep their order)
+FFNX_OVERRIDES_SWITCH1 = {
+    "renderer_backend": "1",               # OpenGL, which FFNx maps to OpenGL ES (FFNX_ANDROID): switch-mesa
+    "internal_resolution_scale": "2",      # as Switch 2's until the frame-time run (S1a Task 7)
+}
+CONSOLES = ("switch1", "switch2")
+# the console's shader set: the name tag FFNx loads (<shader>.<varying>.<tag>.<stage>) and the set's name in messages
+SHADER_SETS = {"switch1": (".gles.", "OpenGL ES shaders (*.gles.*)"),
+               "switch2": (".vk.", "Vulkan shaders (*.vk.*)")}
 # the developer stager's own: every music and SFX call traced in FFNx.log for the console checks (M4a-R10)
 FFNX_DEV_OVERRIDES = [
     ("trace_music", "true"),
@@ -76,9 +87,22 @@ def toml_set(toml, key, value):
     return toml + f"\n{key} = {value}\n"
 
 
-def ffnx_toml(template_text, dev=False):
+def _console(console):
+    if console not in CONSOLES:
+        raise StageError(f"unknown console {console!r} (known: {', '.join(CONSOLES)})")
+    return console
+
+
+def FFNX_OVERRIDES_FOR(console):  # noqa: N802 (named as the table it gives)
+    """The console's FFNx.toml overrides: Switch 2's FFNX_OVERRIDES, or Switch 1's with FFNX_OVERRIDES_SWITCH1 in."""
+    if _console(console) == "switch2":
+        return list(FFNX_OVERRIDES)
+    return [(k, FFNX_OVERRIDES_SWITCH1.get(k, v)) for k, v in FFNX_OVERRIDES]
+
+
+def ffnx_toml(template_text, dev=False, console="switch2"):
     toml = template_text
-    for k, v in FFNX_OVERRIDES + (FFNX_DEV_OVERRIDES if dev else []):
+    for k, v in FFNX_OVERRIDES_FOR(console) + (FFNX_DEV_OVERRIDES if dev else []):
         toml = toml_set(toml, k, v)
     return toml
 
@@ -222,8 +246,11 @@ SEED_PATHS = ("ff7-recomp-nx/game/FFNx.toml", "ff7-recomp-nx/boosters.txt", "ff7
               "ff7-recomp-nx/mods/profile.xml")
 
 
-def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, copy=False, log=print, kit_version=None):
-    """Write out/sd/ (builder-owned) and out/sd-seed/ (seed-only); see the module's doc."""
+def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False, test_mods=False, copy=False, log=print,
+             kit_version=None):
+    """Write out/sd/ (builder-owned) and out/sd-seed/ (seed-only) for `console` (switch2 or switch1); see the module's
+    doc."""
+    tag, set_name = SHADER_SETS[_console(console)]
     marker = os.path.join(out, MARKER)
     if os.path.lexists(marker):   # an interrupted stage must leave none
         os.unlink(marker)
@@ -232,12 +259,13 @@ def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, c
     exe = _need(inst.exe, "the 1.02 US exe (ff7_en)", steam)
     data = _need(inst.data, "the game's data folder (data)", steam)
     cfg = _need(os.path.join(os.path.dirname(inst.data), "ff7input.cfg"), "the pad configuration (ff7input.cfg)", steam)
-    _need(src.nro, "the game NRO", _hint("build it first: bash tools/nx/build_switch2.sh --game",
-                                         "the link wrote none: run the build again"))
+    build = ("FF7NX_LAUNCHER=stub bash tools/nx/build_switch1.sh --game" if console == "switch1"
+             else "bash tools/nx/build_switch2.sh --game")
+    _need(src.nro, "the game NRO", _hint(f"build it first: {build}", "the link wrote none: run the build again"))
     shaders, misc = src.shaders, src.misc
-    vk = sorted(n for n in os.listdir(shaders) if ".vk." in n) if os.path.isdir(shaders) else []
-    if not vk:
-        raise StageError(f"no Vulkan shaders (*.vk.*) in {shaders}\n  " + _hint(
+    shader_files = sorted(n for n in os.listdir(shaders) if tag in n) if os.path.isdir(shaders) else []
+    if not shader_files:
+        raise StageError(f"no {set_name} in {shaders}\n  " + _hint(
             "build them first: bash tools/compile_shaders.sh (bash tools/build_shaderc.sh once before)", KIT_DAMAGED))
     template = _need(os.path.join(misc, "FFNx.toml"), "FFNx's FFNx.toml template",
                      _hint("set up external/: bash tools/setup.sh", KIT_DAMAGED))
@@ -260,7 +288,7 @@ def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, c
     c.file(exe, os.path.join(game, "ff7_en.exe"))
     c.file(cfg, os.path.join(game, "ff7input.cfg"))
     c.tree(data, os.path.join(game, "data"), skip_top=skip_langs)
-    for n in vk:
+    for n in shader_files:
         c.file(os.path.join(shaders, n), os.path.join(game, "shaders", n))
     for n in sorted(os.listdir(misc)):
         if n.startswith("FFNx.") and n.endswith(".toml") and n != "FFNx.toml":
@@ -281,7 +309,7 @@ def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, c
 
     # seed-only files (M4a-R6)
     with open(template, encoding="utf-8") as f:
-        c.write(ffnx_toml(f.read(), dev=dev).encode("utf-8"), os.path.join(sgame, "FFNx.toml"))
+        c.write(ffnx_toml(f.read(), dev=dev, console=console).encode("utf-8"), os.path.join(sgame, "FFNx.toml"))
     lighting = os.path.join(misc, "FFNx.lighting.toml")
     if os.path.isfile(lighting):   # FFNx reads its lighting table from lighting/config.toml (GameInstall.writeLightingConfig)
         with open(lighting, "rb") as f:
@@ -289,8 +317,9 @@ def stage_sd(src, out, *, languages=DEFAULT_LANGS, dev=False, test_mods=False, c
     boosters = os.path.join(sroot, "boosters.txt")
     if not os.path.exists(boosters):   # holds the player's own choices once edited
         c.write(BOOSTERS_DEFAULT, boosters)
-    log(f"staged {sd} and {seed}: {c.copied} copied, {c.unchanged} unchanged, {c.bytes / 1048576:.1f} MB in all "
-        f"(game folder {GAME_DIR}, NRO {NRO_DIR}/{NRO_NAME}; languages {', '.join(languages)})")
+    log(f"staged {sd} and {seed} for {console}: {c.copied} copied, {c.unchanged} unchanged, "
+        f"{c.bytes / 1048576:.1f} MB in all (game folder {GAME_DIR}, NRO {NRO_DIR}/{NRO_NAME}; {len(shader_files)} "
+        f"{set_name}; languages {', '.join(languages)})")
     os.makedirs(out, exist_ok=True)
     with open(marker, "w", encoding="utf-8") as f:
         f.write(f"kit: {kit_version or 'unknown'}\nstaged: {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n")
