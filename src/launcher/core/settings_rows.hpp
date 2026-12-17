@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "console.hpp"
 #include "settings.hpp"
 
 namespace ff7l {
@@ -17,7 +18,8 @@ struct SettingsRow {
                  // button_map)
     std::vector<std::pair<std::string, std::string>> choices;   // value, label ('c' only)
 };
-const std::vector<SettingsRow> &settings_rows();
+const std::vector<SettingsRow> &settings_rows();   // the table for kThisConsole, built once
+std::vector<SettingsRow> settings_rows_for(Console c);   // a console's table, by value (Switch 1 has no 120 FPS row value)
 const SettingsRow *settings_row(const std::string &key);   // null when no row has that key
 
 // What a row shows, as a string: a toggle "true"/"false" (crt_curvature and crt_vignette derived while unset: play.hpp),

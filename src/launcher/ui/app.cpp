@@ -332,6 +332,10 @@ void start(const Paths &p, const std::string &kit_version) {
     g_warm_then = new std::vector<std::function<void()>>();
     std::string why;
     const bool settings_ok = g_core->settings.load(&why);
+    if (settings_ok && Play::clamp_to_console(g_core->settings, kThisConsole)) {   // 120 FPS stored, not offered here
+        std::string serr;
+        if (!g_core->settings.save(&serr)) log("launcher: could not save the frame rate clamp: %s", serr.c_str());
+    }
     CacheRefresh::clear_on_start_if_set(p, g_core->settings);   // M4b-R21
     g_core->catalog.load_subs();
     g_core->catalog.load_installed();

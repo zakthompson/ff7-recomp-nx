@@ -424,3 +424,16 @@ TEST(languages) {
     CHECK_EQ(std::string(kLanguages[1].name), "Fran\xC3\xA7" "ais");
     CHECK_EQ(std::string(kLanguages[3].dir), "es");
 }
+
+TEST(renderer_backend_member) {
+    // Switch 1 stages OpenGL ES: "1" is written first and again after the mods' and options' keys, so no mod picks another
+    Fx f;
+    f.gi.renderer_backend = "1";
+    CHECK(f.write(0, false, 0, false, {mk("m", {{"renderer_backend", "5", ""}})}, 0));
+    const std::string t = f.toml();
+    CHECK(t.find("renderer_backend = 1\n") == 0);
+    CHECK(t.find("renderer_backend = 5") == std::string::npos);
+    Fx g;   // the default stays Vulkan
+    CHECK(g.write(0, false, 0, false, {mk("m", {{"renderer_backend", "1", ""}})}, 0));
+    CHECK(g.toml().find("renderer_backend = 5\n") == 0);
+}

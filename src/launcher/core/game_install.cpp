@@ -101,7 +101,7 @@ bool GameInstall::write_ffnx_toml(int fps_limiter, bool turbo, int aspect_ratio,
         return false;
     }
     auto set = [&](const char *k, const std::string &v) { toml = toml_set(toml, k, v); };
-    set("renderer_backend", "5");   // Vulkan: NX has no OpenGL ES (the Java: openGl ? 1 : 5)
+    set("renderer_backend", renderer_backend);   // the console's renderer (the Java: openGl ? 1 : 5)
     set("fullscreen", "true");
     // 2x speed: FFNx's speedhack at 2x from the start; 120 FPS at 2x is a 60 FPS game shown at 120
     if (turbo && fps_limiter > 3) fps_limiter = 3;
@@ -138,7 +138,7 @@ bool GameInstall::write_ffnx_toml(int fps_limiter, bool turbo, int aspect_ratio,
         toml = toml_set(toml, o.first, o.second);
     }
     // NX (M4b-R9): the platform keys again, so no mod can pick another renderer (the stager's FFNX_OVERRIDES)
-    set("renderer_backend", "5");
+    set("renderer_backend", renderer_backend);
     set("fullscreen", "true");
     set("external_audio_sample_rate", "48000");
     if (resolution_scale > 0) {

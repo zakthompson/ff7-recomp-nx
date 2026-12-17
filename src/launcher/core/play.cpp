@@ -19,9 +19,17 @@ void step(const char *name) {
 
 void set_trace_for_tests(void (*trace)(const char *)) { g_trace = trace; }
 
-const std::vector<int> &fps_modes() {
-    static const std::vector<int> *modes = new std::vector<int>{0, 1, 2, 5, 3, 4};   // :1794 (5: 60 FPS, battles at 30)
-    return *modes;
+std::vector<int> fps_modes(Console c) {
+    std::vector<int> modes{0, 1, 2, 5, 3};   // :1794 (5: 60 FPS, battles at 30)
+    if (console_traits(c).offers_120) modes.push_back(4);
+    return modes;
+}
+
+bool clamp_to_console(LauncherSettings &s, Console c) {
+    if (console_traits(c).offers_120 || s.get_int("fps") != 4) return false;
+    s.set_int("fps", 3);
+    log("launcher: frame rate 120 FPS is not offered on %s: set to 60 FPS", console_name(c));
+    return true;
 }
 
 std::string fps_name(int mode) {   // :2470-2479
@@ -91,7 +99,7 @@ int aspect(const LauncherSettings &s) {   // M4b-R10; play(): aspect == 3 ? 2 : 
 // screen, which the Switch has none of (design §3). The Steam, cloud-save, FrameGen, slang-preset and renderer steps are
 // left out by design §3 and M6 (no row for them; FFNx.toml keeps Steam achievements off, M4b-R9).
 bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
-                        const std::string &kit_version, std::string *err) {
+                        const std::string &kit_version, std::string *err, Console c) {
     step("load");
     lib.load();
     GameInstall install(p);
@@ -103,7 +111,9 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     CacheRefresh::refresh(p, s, lib, kit_version);   // #106
     step("profile");
     if (!lib.save(err)) return false;
+    clamp_to_console(s, c);   // before fps is read: FFNx.toml and env.txt get the same value as launcher.json
     const int fps = s.get_int("fps");
+    install.renderer_backend = console_traits(c).renderer_backend;
     install.crt_filter = s.get_bool("crt_filter");
     install.crt_style = s.get_int("crt_style");
     install.sharpen = s.get_int("sharpen");   // :3668 (upstream c8202c6, #132)
@@ -114,7 +124,7 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     install.ffnx_options = s.ffnx_chosen();
     install.ffnx_extra = s.ffnx_extra();
     step("ffnx_toml");
-    if (!install.write_ffnx_toml(fps == 5 ? 3 : fps, turbo(s), aspect(s), s.get_bool("show_fps"), lib.mods, SCALE_CAP, err))
+    if (!install.write_ffnx_toml(fps == 5 ? 3 : fps, turbo(s), aspect(s), s.get_bool("show_fps"), lib.mods, console_traits(c).scale_cap, err))
         return false;
     step("modcache");
     if (!install.write_mod_cache_limit(s.get_int("modcache_limit_mb"), err)) return false;   // #75

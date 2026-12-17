@@ -6,7 +6,9 @@
 #include <cctype>
 #include <cstring>
 
+#include "console.hpp"
 #include "ffnx_options.hpp"
+#include "log.hpp"
 #include "fsutil.hpp"
 #include "mod_library.hpp"
 #include "paths.hpp"
@@ -225,7 +227,7 @@ TEST(play_write_failure_reported) {
 }
 
 TEST(fps_names_exact) {
-    CHECK(Play::fps_modes() == (std::vector<int>{0, 1, 2, 5, 3, 4}));
+    CHECK(Play::fps_modes(Console::Switch2) == (std::vector<int>{0, 1, 2, 5, 3, 4}));
     CHECK_EQ(Play::fps_name(0), "Original");
     CHECK_EQ(Play::fps_name(1), "Original, fixed");
     CHECK_EQ(Play::fps_name(2), "30 FPS battles");
@@ -392,4 +394,85 @@ TEST(test_settings_shows_stored_aspect_and_legacy_speed) {
     CHECK_EQ(settings_choice_index(s, speed), 3);
     s.set_int("speed10", 15);   // one of the four: as stored
     CHECK_EQ(settings_value(s, speed), "15");
+}
+
+// ---- Task S1b-2: the console's traits ----
+TEST(fps_modes_per_console) {
+    CHECK(Play::fps_modes(Console::Switch1) == (std::vector<int>{0, 1, 2, 5, 3}));
+    CHECK(Play::fps_modes(Console::Switch2) == (std::vector<int>{0, 1, 2, 5, 3, 4}));
+    CHECK_EQ(std::string(console_name(Console::Switch1)), "Switch 1");
+    CHECK_EQ(std::string(console_name(Console::Switch2)), "Switch 2");
+    CHECK_EQ(std::string(console_traits(Console::Switch1).renderer_backend), "1");
+    CHECK_EQ(std::string(console_traits(Console::Switch2).renderer_backend), "5");
+    CHECK(!console_traits(Console::Switch1).offers_120);
+    CHECK(console_traits(Console::Switch2).offers_120);
+    CHECK_EQ(console_traits(Console::Switch2).scale_cap, 2);
+}
+
+TEST(settings_rows_switch1_no_120) {
+    auto find = [](const std::vector<SettingsRow> &rows, const char *key) -> const SettingsRow * {
+        for (const SettingsRow &r : rows)
+            if (!std::strcmp(r.key, key)) return &r;
+        return nullptr;
+    };
+    const std::vector<SettingsRow> s1 = settings_rows_for(Console::Switch1);
+    const std::vector<SettingsRow> s2 = settings_rows_for(Console::Switch2);
+    CHECK(find(s1, "fps") != nullptr);
+    CHECK_EQ(values(*find(s1, "fps")), (std::vector<std::string>{"0", "1", "2", "5", "3"}));
+    CHECK_EQ(values(*find(s2, "fps")), (std::vector<std::string>{"0", "1", "2", "5", "3", "4"}));
+    CHECK_EQ(s1.size(), s2.size());
+    for (const std::vector<SettingsRow> *rows : {&s1, &s2})
+        for (const SettingsRow &r : *rows) {
+            CHECK(lower(r.key).find("renderer") == std::string::npos);
+            CHECK(lower(r.title).find("renderer") == std::string::npos);
+        }
+}
+
+TEST(fps_120_clamped_on_switch1) {
+    static std::vector<std::string> lines;
+    lines.clear();
+    set_log_hook_for_tests([](const char *l) { lines.push_back(l); });
+    Fx f;
+    f.s.set_int("fps", 4);
+    CHECK(Play::clamp_to_console(f.s, Console::Switch1));
+    CHECK_EQ(f.s.get_int("fps"), 3);
+    CHECK(!Play::clamp_to_console(f.s, Console::Switch1));
+    set_log_hook_for_tests(nullptr);
+    bool logged = false;
+    for (const std::string &l : lines)
+        if (has(l, "launcher: frame rate 120 FPS is not offered on Switch 1: set to 60 FPS")) logged = true;
+    CHECK(logged);
+    CHECK_EQ(lines.size(), (size_t)1);
+    Fx g;
+    g.s.set_int("fps", 4);
+    CHECK(!Play::clamp_to_console(g.s, Console::Switch2));
+    CHECK_EQ(g.s.get_int("fps"), 4);
+    g.s.set_int("fps", 5);
+    CHECK(!Play::clamp_to_console(g.s, Console::Switch1));   // 60/30 is offered on both
+    CHECK_EQ(g.s.get_int("fps"), 5);
+}
+
+TEST(engine_files_switch1) {
+    Fx f;
+    f.s.set_int("fps", 4);
+    f.s.set_int("resolution", 0);
+    std::string err;
+    CHECK(Play::write_engine_files(f.p, f.s, f.lib, "", "v-test", &err, Console::Switch1));
+    CHECK(has(f.toml(), "renderer_backend = 1\n"));
+    CHECK(!has(f.toml(), "renderer_backend = 5"));
+    CHECK(has(f.toml(), "ff7_fps_limiter = 3\n"));
+    CHECK(has(f.toml(), "internal_resolution_scale = 2\n"));
+    CHECK_EQ(f.s.get_int("fps"), 3);   // the clamp is stored: the same value in launcher.json, FFNx.toml and env.txt
+    // a mod that asks for another renderer does not win
+    put(f.p.mods() + "/m/ffnx.xml", "x");
+    Fx g;
+    g.s.set_int("fps", 4);
+    CHECK(Play::write_engine_files(g.p, g.s, g.lib, "", "v-test", &err, Console::Switch1));
+    CHECK(has(slurp(g.p.config("env.txt")), "FF7_BATTLE30=0\n"));
+    // Switch 2 keeps 120 and Vulkan
+    Fx h;
+    h.s.set_int("fps", 4);
+    CHECK(Play::write_engine_files(h.p, h.s, h.lib, "", "v-test", &err, Console::Switch2));
+    CHECK(has(h.toml(), "renderer_backend = 5\n"));
+    CHECK(has(h.toml(), "ff7_fps_limiter = 4\n"));
 }

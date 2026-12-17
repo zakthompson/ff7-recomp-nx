@@ -14,6 +14,7 @@
 #include "settings_rows.hpp"
 
 #include <cstring>
+#include <memory>
 
 #include "ffnx_options.hpp"
 #include "fsutil.hpp"
@@ -39,7 +40,7 @@ Choices multipliers() {   // multiplierRow (:4614): 1, 2, 5, 10
     return c;
 }
 
-std::vector<SettingsRow> *build() {
+std::vector<SettingsRow> *build(Console c) {
     auto *r = new std::vector<SettingsRow>();
     r->push_back({"", "menu_sounds", "Menu sounds (FF7's own, from your game files)", "", 't', {}});   // :1732
     Choices langs;   // GameInstall.LANGUAGES (:1741): the page offers only those with data/lang-xx
@@ -48,7 +49,7 @@ std::vector<SettingsRow> *build() {
                   "The game's text and menus. Mods that replace text (field scripts, battle commands) keep their own language.",
                   'c', langs});
     Choices fps;   // :1794-1795, fpsName
-    for (int m : Play::fps_modes()) fps.emplace_back(std::to_string(m), Play::fps_name(m));
+    for (int m : Play::fps_modes(c)) fps.emplace_back(std::to_string(m), Play::fps_name(m));
     r->push_back({"Frame rate", "fps", "Frame rate", "", 'c', fps});
     r->push_back({"Frame rate", "catch_up", "Skip frames to keep normal speed",   // upstream c8202c6 :1885-1892 (#124)
                   "When the device can't draw every frame, some are left undrawn so the game keeps its speed. Off: every "
@@ -159,8 +160,13 @@ const FfnxOptions::Row *ffnx_row(const char *key) {
 }  // namespace
 
 const std::vector<SettingsRow> &settings_rows() {
-    static const std::vector<SettingsRow> *rows = build();   // leaked on purpose: no destructor at the process exit
+    static const std::vector<SettingsRow> *rows = build(kThisConsole);   // leaked on purpose: no destructor at the process exit
     return *rows;
+}
+
+std::vector<SettingsRow> settings_rows_for(Console c) {
+    std::unique_ptr<std::vector<SettingsRow>> t(build(c));   // the rows' strings stay leaked (keep()), so the copy is safe
+    return *t;
 }
 
 const SettingsRow *settings_row(const std::string &key) {

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "console.hpp"
 #include "mod_library.hpp"
 #include "paths.hpp"
 #include "settings.hpp"
@@ -17,7 +18,11 @@ class DownloadQueue;
 
 namespace ff7l::Play {
 
-const std::vector<int> &fps_modes();     // {0,1,2,5,3,4}: the order Settings shows them (LauncherActivity.java:1794-1795)
+// Settings > Frame rate's modes in the order it shows them (LauncherActivity.java:1794-1795): {0,1,2,5,3,4} on Switch 2,
+// without 120 FPS (4) on Switch 1. By value: no static.
+std::vector<int> fps_modes(Console c);
+// A stored frame rate the console does not offer (120 FPS on Switch 1) becomes 60 FPS (3), logged. true if it changed.
+bool clamp_to_console(LauncherSettings &s, Console c);
 std::string fps_name(int mode);          // :2470-2479
 std::string fps_detail(int mode);        // :2481-2490
 int speed10(const LauncherSettings &s);  // boosterSpeed10 (:3600): 10, 15, 20 or 30
@@ -26,14 +31,13 @@ bool turbo(const LauncherSettings &s);   // boosterSpeed() > 1: speed10 / 10 > 1
 bool crt_curvature(const LauncherSettings &s);   // :3505-3509: unset -> style 1 or 3
 bool crt_vignette(const LauncherSettings &s);    // :3512-3515: unset -> style 0
 int aspect(const LauncherSettings &s);           // M4b-R10: a stored 3 reads as 2
-constexpr int SCALE_CAP = 2;                     // M4b-R9 (1): renderScaleCap on a 1080-line screen
 
 // Every engine file, from the settings: mods/profile.xml (the library, with the game language), game/FFNx.toml (and
 // game/lighting/config.toml), modcache.txt, quickboot.txt, boosters.txt, config/env.txt and config/buttons.txt. The cache
 // refresh (CacheRefresh::refresh, keyed on kit_version) runs first. quickboot_override "" = the "quickboot" setting
 // (Continue passes "continue", a save-state slot "resume N"). false with *err at the first write that fails.
 bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
-                        const std::string &kit_version, std::string *err);
+                        const std::string &kit_version, std::string *err, Console c = kThisConsole);
 
 // L7: the host's fail-safe refused a Play (host::Commit::Refused*) after play_commit's request_shutdown, which aborts
 // every curl transfer, and after the UI stopped the queue (DownloadQueue::shutdown). The request is withdrawn and

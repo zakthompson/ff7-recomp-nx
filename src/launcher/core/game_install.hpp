@@ -33,6 +33,7 @@ public:
     int sharpen = 0;   // GameInstall.java:456 (upstream c8202c6, #132): 0 off .. 10 (FFNx sharpen, an FF7Recomp edit)
     bool crt_curvature = false, crt_vignette = false, analog_controls = false;
     int resolution_scale = 0;   // 1-4 times the original, 0 automatic
+    std::string renderer_backend = "5";   // FFNx renderer_backend: "5" Vulkan (Switch 2), "1" OpenGL ES (Switch 1): ConsoleTraits
     std::map<std::string, std::string> ffnx_options;   // FfnxOptions.chosen: key -> value
     std::map<std::string, std::string> ffnx_extra;     // M4b-R9 (4): FFNx keys set last (console tests)
 
