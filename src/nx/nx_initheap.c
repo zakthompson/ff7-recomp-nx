@@ -97,6 +97,14 @@ void __libnx_initheap(void)
 }
 
 
+/* The handler's stack (libnx: the exception entry switches to __nx_exception_stack + __nx_exception_stack_size). libnx's
+ * weak default is 1 KB, less than nx_logf's own frame (0x520 bytes) before vsnprintf and the flush below it: the
+ * handler wrote below its stack, into __nx_exceptiondump, argv and service state. These strong definitions replace it
+ * (tests/nx/test_exception_stack_guard.py checks the size and, in the built ELFs, that these win). */
+#define NX_EXCEPTION_STACK_SIZE (16 * 1024)
+u8 __nx_exception_stack[NX_EXCEPTION_STACK_SIZE] __attribute__((aligned(16)));
+u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
+
 /* Faults never reach this on Switch 2; on Switch 1 they do (Q-S1-2). It logs the fault (pc, lr, far, esr), then writes
  * ff7.log's buffered lines (nx_log.c buffers stdio; the main thread's sync runs once a second). That flush skips a
  * stream another thread is inside (no wait on a thread that may never let go). If the fault came from inside stdio on
