@@ -42,7 +42,7 @@ window and the dock changes first; if Q-S1-2 fails, fix that before this run).
   `"$PY" tools/nx/stage_sd.py stage --console switch1 "$FF7_INSTALL" build/nx1-stage` (FFNx.toml seeded with
   `renderer_backend = 1`, the `*.gles.*` shader set) and push it with `"$PY" tools/nx/stage_sd.py push build/nx1-stage`
   (FF7NX_CONSOLE from `tools/env.local.sh`): the NRO goes to `sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro`, beside
-  Q-S1-2's `ff7nx-bringup.nro`, which stays. Note the sizes of `logs/nx.log` and `logs/ff7.log` (or move them aside),
+  Q-S1-2's `/switch/ff7nx-bringup/` folder, which stays. Note the sizes of `logs/nx.log` and `logs/ff7.log` (or move them aside),
   so only this run's lines are read; no `FF7_GUEST_BACKEND` in `config/env.txt`.
 - **Zak's steps (one launch).** Do each step only once the previous one shows on screen. After Play the screen can
   stay black while the game and FFNx start (the first run compiles its shaders: allow up to 2 minutes before calling
@@ -86,7 +86,7 @@ the colours. Two of the five HTTPS checks (`untrusted`, `wronghost`) timed out (
   `build/nx1-bringup/ff7nx-bringup.nro` (libnx 4.12, A57 code, bgfx OpenGL ES 3.1 on switch-mesa's EGL, linked
   statically; the ELF's `ldadd`/`cas`/`swp`/`ldapr` scan is in the task's report).
 - **Card (Claude, before Zak; Switch 1 FTP `<console-ip>:5000` up):** upload the NRO as
-  `sdmc:/switch/ff7-recomp-nx/ff7nx-bringup.nro`; note the sizes of `/ff7-recomp-nx/logs/nx.log` and
+  `sdmc:/switch/ff7nx-bringup/ff7nx-bringup.nro`; note the sizes of `/ff7-recomp-nx/logs/nx.log` and
   `/ff7-recomp-nx/logs/ff7.log` (or move them aside), so only this run's lines are read; no `FF7_GUEST_BACKEND` in
   `config/env.txt` (the title's SystemResourceSize 0 picks the heap backend by itself).
 - **Zak's steps (one launch):**
@@ -126,7 +126,7 @@ onto `nx`. Task 4b changed what Switch 2 does with a title that has no system re
 backend in place of the hold-R refusal, and the heap backend has never run on Switch 2. If it fails, the fix is to
 keep the refusal under `__SWITCH2__`.
 - **Build:** `bash tools/nx/build_switch2.sh --bringup` on the `switch1` branch: `build/nx-bringup/ff7nx-bringup.nro`.
-- **Card (Claude, before Zak; FTP `$FF7NX_CONSOLE` up):** upload it as `sdmc:/switch/ff7-recomp-nx/ff7nx-bringup.nro`;
+- **Card (Claude, before Zak; FTP `$FF7NX_CONSOLE` up):** upload it as `sdmc:/switch/ff7nx-bringup/ff7nx-bringup.nro`;
   note the sizes of `logs/nx.log` and `logs/ff7.log`. Either take over a title whose SystemResourceSize is 0 (none
   known on Switch 2 yet), or add `FF7_GUEST_BACKEND=heap` to `config/env.txt` for the run on the usual donor title
   (and take it out afterwards).

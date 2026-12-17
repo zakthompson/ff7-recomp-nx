@@ -5,12 +5,26 @@
 #include <strings.h>
 #include <sys/stat.h>
 
+/* The shader set the card holds: Vulkan's (.vk.) on Switch 2 and the host builds, OpenGL ES's (.gles.) on Switch 1, whose
+ * card is staged with the *.gles.* set only. NX_FILES_GLES=1 forces the Switch 1 name (tests/nx/test_nx_files_gles.c). */
+#ifndef NX_FILES_GLES
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+#define NX_FILES_GLES 1
+#else
+#define NX_FILES_GLES 0
+#endif
+#endif
+
 static const char *const k_required[] = {
     "ff7_en.exe",
     "data/lang-en/kernel/KERNEL.BIN",
     "data/menu",
     "data/sound/audio.dat",
+#if NX_FILES_GLES
+    "shaders/FFNx.flat.gles.vert",
+#else
     "shaders/FFNx.flat.vk.vert",
+#endif
     "FFNx.toml",
 };
 
