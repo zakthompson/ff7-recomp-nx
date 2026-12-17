@@ -1,7 +1,9 @@
 // ff7nx-bringup: the console bring-up NRO (M2 Tasks 11 and 14). One launch checks the platform layer before the game
 // exists on the console. In order:
 //   nx_startup     logs, the launch check (an album/applet launch ends here with its message), the heap split
-//   cores          svcGetInfo(CoreMask); a short test thread on each core 0..3 (the game thread runs on core 1)
+//   cores          svcGetInfo(CoreMask); a short test thread on each core 0..3 (the game thread runs on core 1),
+//                  each closed; then a detached std::thread and pthread, waited for and reaped, their stacks checked
+//                  released
 //   guest window   guest_mem_init(2 GB window asked; the backend grants it, or 1728 MB when heap-backed), 1 GB (or
 //                  the budget, if lower) committed in 32 MB steps from guest 0, skipping steps that hold a host
 //                  hole: fresh pages read zero, a pattern written and verified per step and again over every step,
@@ -19,8 +21,10 @@
 //                  GETs with certificate checks on, one [check] line each (normally seconds; at most 5 x 30 s plus
 //                  the system resolver's name lookups; skipped at once when nifm says there is no network); the
 //                  screen holds a steady pink meanwhile (no frames are drawn and HOME or a dock change waits)
-//   exit           Plus (or the system's exit request): "bringup done", then atexit closes the audio, releases the
-//                  guest window and restores the heap
+//   exit           Plus (or the system's exit request): the renderer shut down, the GPU teardown, the audio closed,
+//                  then "still locked at exit" (Q-S1-2 run 3): every block of this NRO's own heap that is not plain
+//                  heap is logged and must be none (an unclosed thread's stack there crashed hbmenu); "bringup done",
+//                  then atexit releases the guest window and restores the heap
 // Every step goes to sdmc:/ff7-recomp-nx/logs/nx.log. Lines a script can judge start "[check] PASS" or
 // "[check] FAIL"; lines for a person to read start "[check] INFO". Built by tools/nx/build_switch2.sh --bringup into
 // build/nx-bringup/ff7nx-bringup.nro, and by tools/nx/build_switch1.sh --bringup into build/nx1-bringup.
@@ -53,6 +57,7 @@
 #include "nx_launch.h"
 #include "nx_log.h"
 #include "nx_pad_map.h"
+#include "nx_pure.h"
 #include "nx_startup.h"
 #include "tls_check.h"
 
@@ -77,6 +82,9 @@ static const char *gfx_trace() { return ff7_bgfx_gl_trace(); }
 #else
 #error "the bring-up needs bgfx with Vulkan (FF7_BGFX_RENDERERS=nx) or OpenGL ES (nx-gles)"
 #endif
+
+// newlib's heap bounds (nx_initheap.c sets them): this NRO's own heap, for the exit's "still locked" check
+extern "C" char *fake_heap_start, *fake_heap_end;
 
 namespace {
 
@@ -173,9 +181,11 @@ void on_applet_hook(AppletHookType hook, void *)
 void core_probe(void *arg) { static_cast<std::atomic<int> *>(arg)->store((int)svcGetCurrentProcessorNumber()); }
 
 // Static, not on run_on_core's stack: a thread that does not finish in time is left running (and its Thread linked
-// into libounce's thread list), so neither may go away under it.
+// into libounce's thread list), so neither may go away under it. g_core_left marks it: the exit closes it if it has
+// ended by then (close_threads_left), since an unclosed thread's stack stays locked in hbloader's heap (Q-S1-2 run 3).
 Thread g_core_thread[4];
 std::atomic<int> g_core_cpu[4];
+bool g_core_left[4];
 
 // Runs core_probe on `core` (0..3); returns the processor it ran on, -1 if the thread could not be made or started or
 // did not finish within 1 s (a starved core must not hang the bring-up at its first step).
@@ -199,7 +209,8 @@ int run_on_core(int core)
     const Result wrc = svcWaitSynchronizationSingle(t.handle, 1000000000ull);
     if (R_FAILED(wrc)) {
         check(false, "core %d test thread did not finish within 1 s (wait rc 0x%x, processor seen %d): left running, "
-                     "not closed", core, (unsigned)wrc, cpu.load());
+                     "not closed (the exit tries again)", core, (unsigned)wrc, cpu.load());
+        g_core_left[core] = true;
         return -1;
     }
     threadClose(&t);
@@ -224,37 +235,118 @@ void check_cores()
     check(on1 == 1, "core 1 test thread ran (on processor %d)", on1);
 }
 
-// ---- detached threads (M3 task 1; Q-M3-1) ----------------------------------------------------------------------
+// ---- detached threads (M3 task 1; Q-M3-1; Q-S1-2 run 3) --------------------------------------------------------
 // libsysbase's pthread_detach returned ENOSYS and std::thread::detach() threw (and aborted) until nx_thread_detach.c
-// defined __syscall_thread_detach. The bring-up has no thread registry or pump reaper, so the reap is done by hand here
-// with the join the game's pump does (it returns at once for an ended thread, closes the handle and frees the Thread).
+// defined __syscall_thread_detach. That hook only marks the game's thread registry, which the bring-up does not link:
+// here it only returns 0, and nothing closes a detached thread when it ends. libnx's threadCreate memaligns the stack
+// from the heap and svcMapMemory mirrors it, which leaves those heap pages borrowed (perm 0) until threadClose unmaps
+// them; and nothing is closed when an NRO returns to hbloader. Until Q-S1-2 run 3 the std::thread below was detached
+// and never closed: its 132 KB stack stayed borrowed at heap 0x798b127000, and hbmenu, loaded into the same heap,
+// faulted on that very address. The game reaps a detached thread from its pump once the kernel says it has ended
+// (nx_exit.c, nx_exit_reap_detached: pthread_join, which returns at once, threadCloses and frees the Thread). Here:
+// detach both, wait for each end on the thread's handle (at most 1 s), see what the end alone released, reap the way
+// the game does (only an ended thread whose stack is still held), then check that the stack's heap pages are plain
+// heap again and its mirror is unmapped.
 void *detach_probe(void *arg)
 {
     static_cast<std::atomic<int> *>(arg)->store(1);
     return nullptr;
 }
 
+struct DetachedProbe {
+    const char *name;
+    bool made;
+    pthread_t th;             // a libnx Thread * underneath (libnx's and libounce's __syscall_thread_create)
+    Handle handle;
+    uint64_t stack, mirror;   // its stack_mem (heap) and stack_mirror (stack region), copied before the detach
+    uint64_t stack_sz;
+    bool ended;               // its handle signalled within 1 s
+    bool held_after_end;      // the stack was still locked once it ended: only a reap releases it
+    bool reaped;              // joined (the game's reap)
+    bool released;            // the stack's heap block is plain heap again and its mirror unmapped
+};
+
+// What svcQueryMemory says of the block holding a: plain heap (Heap, no attribute, RW), or unmapped.
+bool block_plain_heap(uint64_t a)
+{
+    MemoryInfo mi;
+    u32 pi = 0;
+    return R_SUCCEEDED(svcQueryMemory(&mi, &pi, a)) && (mi.type & 0xff) == 5 &&
+           !nx_mem_block_odd(mi.type & 0xff, mi.attr, mi.perm);
+}
+bool block_unmapped(uint64_t a)
+{
+    MemoryInfo mi;
+    u32 pi = 0;
+    return R_SUCCEEDED(svcQueryMemory(&mi, &pi, a)) && (mi.type & 0xff) == 0;
+}
+
+void probe_take(DetachedProbe &p, pthread_t th)
+{
+    const Thread *t = reinterpret_cast<const Thread *>(th);
+    p.made = true, p.th = th, p.handle = t->handle;
+    p.stack = (uint64_t)(uintptr_t)t->stack_mem, p.mirror = (uint64_t)(uintptr_t)t->stack_mirror;
+    p.stack_sz = (uint64_t)t->stack_sz;
+}
+
+void probe_reap(DetachedProbe &p)
+{
+    if (!p.made) return;
+    const Result wrc = svcWaitSynchronizationSingle(p.handle, 1000000000ull);
+    p.ended = R_SUCCEEDED(wrc);
+    p.held_after_end = !block_plain_heap(p.stack);
+    if (p.ended && p.held_after_end) {
+        pthread_join(p.th, nullptr);   // the game's reap (nx_exit.c join_one); its rc is always 0, so not judged
+        p.reaped = true;
+    }
+    // a stack with no mirror of its own (mirror == stack) has no mirror to unmap
+    const bool heap_plain = block_plain_heap(p.stack), mirror_gone = p.mirror == p.stack || block_unmapped(p.mirror);
+    p.released = heap_plain && mirror_gone;
+    nx_logf("bringup: detach %s: stack 0x%" PRIx64 " (stack_sz 0x%" PRIx64 ") mirror 0x%" PRIx64 "; %s (wait rc 0x%x); "
+            "the end alone left the stack %s; %s; now the stack's heap is %s and the mirror %s",
+            p.name, p.stack, p.stack_sz, p.mirror, p.ended ? "ended" : "NOT ENDED within 1 s", (unsigned)wrc,
+            !p.ended ? "locked (it has not ended)"
+                     : p.held_after_end ? "locked (nothing but a reap releases it)" : "released",
+            p.reaped ? "reaped by pthread_join" : p.ended ? "no reap needed" : "not reaped (it may still run there)",
+            heap_plain ? "plain" : "STILL LOCKED", mirror_gone ? "unmapped" : "STILL MAPPED");
+}
+
+const char *probe_outcome(const DetachedProbe &p)
+{
+    if (!p.made) return "not made";
+    if (!p.ended) return "did not end";
+    if (!p.released) return "STILL LOCKED";
+    return p.reaped ? "released by the reap" : "released by its end";
+}
+
 void check_detach()
 {
     static std::atomic<int> ran_std, ran_pt;
-    // A detached std::thread has nothing to join and no registry here: it only has to detach without throwing and run.
+    DetachedProbe ps{}, pp{};
+    ps.name = "std::thread", pp.name = "pthread";
     bool threw = false;
     try {
-        std::thread([] { ran_std.store(1); }).detach();
+        std::thread th([] { ran_std.store(1); });
+        probe_take(ps, th.native_handle());
+        th.detach();
     } catch (const std::system_error &e) {
         threw = true;
-        nx_logf("bringup: std::thread::detach threw: %s (code %d)", e.what(), e.code().value());
+        nx_logf("bringup: std::thread (or its detach) threw: %s (code %d)", e.what(), e.code().value());
     }
     pthread_t t;
     const int crc = pthread_create(&t, nullptr, detach_probe, &ran_pt);
+    if (crc == 0) probe_take(pp, t);
     const int drc = crc == 0 ? pthread_detach(t) : -1;
     nx_logf("bringup: pthread_create rc %d, pthread_detach rc %d", crc, drc);
-    svcSleepThread(300ull * 1000 * 1000);
-    const int jrc = crc == 0 ? pthread_join(t, nullptr) : -1;   // the reap: the thread ended long ago, so it returns at once
-    nx_logf("bringup: pthread_join (reap) of the detached thread rc %d", jrc);
-    check(!threw && drc == 0 && jrc == 0 && ran_std.load() == 1 && ran_pt.load() == 1,
-          "detach: std::thread detach %s, pthread_detach rc %d, both ran %d/%d, reaped by join rc %d", threw ? "threw" : "returned",
-          drc, ran_std.load(), ran_pt.load(), jrc);
+    probe_reap(ps);
+    probe_reap(pp);
+    check(!threw && drc == 0 && ran_std.load() == 1 && ran_pt.load() == 1,
+          "detach: std::thread detach %s, pthread_detach rc %d, both ran %d/%d", threw ? "threw" : "returned", drc,
+          ran_std.load(), ran_pt.load());
+    check(ps.made && pp.made && ps.ended && pp.ended && ps.released && pp.released,
+          "detach: both detached threads ended and their stacks were released (heap plain again, mirror unmapped): "
+          "std::thread %s, pthread %s",
+          probe_outcome(ps), probe_outcome(pp));
 }
 
 // ---- guest window -----------------------------------------------------------------------------------------------
@@ -461,7 +553,11 @@ void mix_sine(float *out, int frames)
     g_tone_frames.fetch_add(audible, std::memory_order_relaxed);
 }
 
-void atexit_audio_note() { nx_logf("bringup: atexit: the audio output closes next (its line goes to ff7.log)"); }
+void atexit_audio_note()
+{
+    nx_logf("bringup: atexit: the audio output's atexit close is next (main closed it before the exit check: nothing "
+            "left to do, unless main never got there)");
+}
 
 bool open_audio()
 {
@@ -618,6 +714,91 @@ void hid_names(u64 b, char *out, size_t n)
             const size_t len = strlen(out);
             snprintf(out + len, n - len, "%s%s", len ? " " : "", names[i]);
         }
+}
+
+// ---- the exit: nothing this NRO made may stay locked in hbloader's heap (Q-S1-2 run 3) --------------------------
+// The next NRO (hbmenu) is loaded into this process and reuses this heap; a page still borrowed there faults it (run
+// 3: Data Abort at 0x798b127000, the start of an unclosed thread's stack). Runs before main returns, never in atexit.
+
+// Core threads a timeout left running (g_core_left): closed now if they have ended since (up to 1 s each). Returns how
+// many are still open.
+unsigned close_threads_left()
+{
+    unsigned open = 0;
+    for (int core = 0; core < 4; core++) {
+        if (!g_core_left[core]) continue;
+        Thread &t = g_core_thread[core];
+        const Result wrc = svcWaitSynchronizationSingle(t.handle, 1000000000ull);
+        const Result crc = R_SUCCEEDED(wrc) ? threadClose(&t) : wrc;
+        if (R_SUCCEEDED(crc)) {
+            g_core_left[core] = false;
+            nx_logf("bringup: exit: core %d's test thread had ended: closed now", core);
+        } else {
+            ++open;
+            nx_logf("bringup: exit: core %d's test thread is still open (wait rc 0x%x, close rc 0x%x): its stack stays "
+                    "locked", core, (unsigned)wrc, (unsigned)crc);
+        }
+    }
+    return open;
+}
+
+// Walks the heap region and places every block that is not plain heap against this NRO's own heap (nx_heap_place).
+// Logs each one inside it ("bringup: still locked at exit: [..."), capped, and returns how many; *ok is false when the
+// walk could not be done (the caller then fails the check: an unknown answer is not "nothing").
+constexpr unsigned kLockedLines = 16;
+unsigned heap_locked_at_exit(bool *ok, char *summary, size_t n)
+{
+    *ok = false;
+    summary[0] = 0;
+    uint64_t base = 0, size = 0;
+    const Result r1 = svcGetInfo(&base, InfoType_HeapRegionAddress, CUR_PROCESS_HANDLE, 0);
+    const Result r2 = svcGetInfo(&size, InfoType_HeapRegionSize, CUR_PROCESS_HANDLE, 0);
+    const uint64_t lo = (uint64_t)(uintptr_t)fake_heap_start, hi = (uint64_t)(uintptr_t)fake_heap_end;
+    if (R_FAILED(r1) || R_FAILED(r2) || size == 0 || hi <= lo) {
+        snprintf(summary, n, "not walked: svcGetInfo(heap region) rc 0x%x/0x%x size 0x%" PRIx64 ", own heap [0x%" PRIx64
+                 ", 0x%" PRIx64 ")", (unsigned)r1, (unsigned)r2, size, lo, hi);
+        return 0;
+    }
+    const uint64_t end = base + size;
+    unsigned count[3] = {0, 0, 0};
+    uint64_t bytes[3] = {0, 0, 0};
+    uint64_t a = base;
+    bool walked = true;
+    while (a < end) {
+        MemoryInfo mi;
+        u32 pi = 0;
+        const Result rc = svcQueryMemory(&mi, &pi, a);
+        if (R_FAILED(rc) || mi.size == 0) {
+            nx_logf("bringup: still locked at exit: svcQueryMemory(0x%" PRIx64 ") rc 0x%x: the walk stopped", a,
+                    (unsigned)rc);
+            walked = false;
+            break;
+        }
+        const uint64_t bend = mi.addr + mi.size;
+        if (nx_mem_block_odd(mi.type & 0xff, mi.attr, mi.perm)) {
+            const int at = nx_heap_place(mi.addr, mi.size, lo, hi);
+            ++count[at];
+            bytes[at] += mi.size;
+            if (at == NX_HEAP_PLACE_OWN && count[at] <= kLockedLines) {
+                char attr[96];
+                nx_logf("bringup: still locked at exit: [0x%" PRIx64 ", +0x%" PRIx64 ") type 0x%x attr %s perm %u "
+                        "ipc %u device %u, in this NRO's heap (hbmenu would fault here)%s",
+                        (uint64_t)mi.addr, (uint64_t)mi.size, (unsigned)(mi.type & 0xff),
+                        nx_mem_attr_text(mi.attr, attr, sizeof attr), (unsigned)mi.perm, (unsigned)mi.ipc_refcount,
+                        (unsigned)mi.device_refcount, count[at] == kLockedLines ? " (the last one logged)" : "");
+            }
+        }
+        if (bend <= a) break;
+        a = bend;
+    }
+    *ok = walked;
+    snprintf(summary, n,
+             "%u block(s), %" PRIu64 " KB, not plain heap in this NRO's heap [0x%" PRIx64 ", 0x%" PRIx64 "); outside "
+             "it: %u below (%" PRIu64 " KB: hbloader's mapping of this NRO's image, hbloader's to release), %u above (%"
+             PRIu64 " KB: the guest window's heap sources, its atexit release unmaps them)",
+             count[NX_HEAP_PLACE_OWN], bytes[NX_HEAP_PLACE_OWN] >> 10, lo, hi, count[NX_HEAP_PLACE_BELOW],
+             bytes[NX_HEAP_PLACE_BELOW] >> 10, count[NX_HEAP_PLACE_ABOVE], bytes[NX_HEAP_PLACE_ABOVE] >> 10);
+    return count[NX_HEAP_PLACE_OWN];
 }
 
 }  // namespace
@@ -988,13 +1169,29 @@ int main(int argc, char **argv)
     // what the GPU driver left open (switch-mesa: the nv service and its transfer memory, Q-S1-2 run 2's hbmenu crash),
     // logged and closed here, before return from main (not in an atexit handler)
     nx_gpu_teardown("bringup");
+    // The audio output is closed here, not left to its atexit close: its feeder's stack, audren's work buffer (transfer
+    // memory) and its mempool lock heap pages too, and the check below must see them gone. Its atexit close then finds
+    // nothing to do.
+    if (audio) {
+        ff7_audio_out_close();
+        nx_log_sync_game();
+        nx_logf("bringup: audio output closed before the exit check (its [audio] line is in ff7.log)");
+    }
+    // Q-S1-2 run 3: whatever is still locked in this NRO's heap now outlives it, and hbmenu faults on it
+    const unsigned threads_open = close_threads_left();
+    bool walked = false;
+    char where[400];
+    const unsigned locked = heap_locked_at_exit(&walked, where, sizeof where);
+    check(walked && locked == 0 && threads_open == 0, "still locked at exit: %s; core test threads still open: %u",
+          where, threads_open);
     nx_heap_log_usage();
     nx_logf("[check] summary: %u PASS, %u FAIL (before exit; the guest window release logs its own [check] after "
             "this)",
             g_pass, g_fail);
     for (unsigned i = 0; i < g_fail && i < sizeof g_failed / sizeof g_failed[0]; i++)
         nx_logf("[check] summary: FAIL %s", g_failed[i]);
-    nx_logf("bringup done (%s); at exit: audio close, guest window release, heap restore, logs closed", why);
+    nx_logf("bringup done (%s); at exit: guest window release, heap restore, logs closed (the audio was closed above)",
+            why);
     nx_log_sync_game();
     return 0;
 }

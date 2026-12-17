@@ -197,8 +197,8 @@ with the graphics error screen through `nx_fatal`, not a hang).
 
 ### Q-S1-2: the Switch 1 bring-up (OpenGL ES on switch-mesa, the heap-backed guest window, dock changes)
 
-Status: **open**, run 3 to come (queued 2026-12-16, S1a Task 4). It needs Q-S1-1's findings only (done), so it runs on
-its own.
+Status: **open**, run 4 to come (queued 2026-12-16, S1a Task 4; run 4 queued 2026-12-17). It needs Q-S1-1's findings
+only (done), so it runs on its own.
 
 Run 1 (2026-12-16, logs in `logs/q-s1-2/`): **crashed** on the first frame of the colour loop (t+67 s, a data abort,
 far 0x0, in bgfx's `RendererContextGL::submit`). What passed before it: the heap backend (1728 MB reserved, 2 host holes
@@ -220,21 +220,44 @@ fixes it on the way out: after `bgfx::shutdown`, `src/nx/nx_gpu_teardown.c` logs
 heap region for blocks that are not plain heap, closes nv (`nvExit` until its refcount is 0) and walks again
 (commit "nx: close the nv service switch-mesa leaves open, after the renderer's shutdown (hbmenu crashed after the
 bring-up)"). The steps are the same; only the exit changed.
-- **Build:** `bash tools/nx/build_switch1.sh --bringup` on the `switch1` branch at the commit that queued this entry:
-  `build/nx1-bringup/ff7nx-bringup.nro` (libnx 4.12, A57 code, bgfx OpenGL ES 3.1 on switch-mesa's EGL, linked
-  statically; the ELF's `ldadd`/`cas`/`swp`/`ldapr` scan is in the task's report).
-- **Card (Claude, before Zak; Switch 1 FTP `<console-ip>:5000` up):** upload the NRO as
-  `sdmc:/switch/ff7nx-bringup/ff7nx-bringup.nro`; note the sizes of `/ff7-recomp-nx/logs/nx.log` and
-  `/ff7-recomp-nx/logs/ff7.log` (or move them aside), so only this run's lines are read; no `FF7_GUEST_BACKEND` in
-  `config/env.txt` (the title's SystemResourceSize 0 picks the heap backend by itself).
+
+Run 3 (2026-12-17, Switch 1 OLED, logs in `logs/q-s1-run3/`): **56 PASS, 0 FAIL**, a clean exit (guest window
+released, heap restored to 3184 MB); then **hbmenu crashed again**: a data abort at 0x798b127000 (`crash-1250.log`, pc
+in nx-hbmenu). **Run 2's hypothesis is disproven:** the GPU teardown logged the nv service already closed. Its heap
+walk named the culprit: [0x798b127000, +0x21000), borrowed, perm 0, starts exactly at the crash address (run 2's fault
+was at the same heap offset). 0x21000 is a default 128 KB libnx thread stack: the bring-up's detach check detached a
+`std::thread` and nothing ever closed it (the bring-up's `pthread_detach` hook only returns 0; libnx's `threadCreate`
+leaves the stack's heap pages borrowed until `threadClose`, and nothing is closed when an NRO returns), so hbmenu,
+loaded into the same heap, faulted on its stack. The other blocks were accounted for: the 7 MB block at the heap's
+start is hbloader's mapping of the bring-up's own NRO image (0x651000 + 0xafb18 rounded, below the heap hbloader
+handed over); the 8 KB device block, the 0x25000 block and the second 0x21000 block are the audio output's mempool,
+audren's work buffer and the feeder's stack (closed by the audio close). Fixed by the commit "nx: the bring-up closes
+every thread it makes (an unclosed detached std::thread's stack crashed hbmenu, Q-S1-2 run 3); a still-locked check
+before main returns": the detach check waits for both detached threads to end, reaps them the way the game's pump
+does (`pthread_join`) and checks each stack's heap is plain again and its mirror unmapped; core threads a timeout left
+running are closed at the exit; the audio is closed before the exit check; and a new `[check] ... still locked at
+exit` walks the heap before main returns and lists every block of the bring-up's own heap that is not plain heap (it
+must list none). The steps are the same as run 3's.
+- **Build:** `bash tools/nx/build_switch1.sh --bringup --out build/nx1-bringup-t2` on the `switch1` branch at the
+  commit that queued run 4: `build/nx1-bringup-t2/ff7nx-bringup.nro` (libnx 4.12, A57 code, bgfx OpenGL ES 3.1 on
+  switch-mesa's EGL, linked statically; the ELF's `ldadd`/`cas`/`swp`/`ldapr` scan is in the task's report).
+  `build/nx1-bringup` keeps run 3's build.
+- **Card (Claude, before Zak; Switch 1 FTP `<console-ip>:5000` up):** upload `build/nx1-bringup-t2/ff7nx-bringup.nro`
+  as `sdmc:/switch/ff7nx-bringup/ff7nx-bringup.nro` (the same path as before); note the sizes of
+  `/ff7-recomp-nx/logs/nx.log` and `/ff7-recomp-nx/logs/ff7.log` (or move them aside), so only this run's lines are
+  read; no `FF7_GUEST_BACKEND` in `config/env.txt` (the title's SystemResourceSize 0 picks the heap backend by itself).
 - **Zak's steps (one launch):**
   1. Hold R on the donor title (the title takeover) and start "ff7-recomp-nx bring-up". It first checks memory and
      the network: the screen is **pink and still** for up to 2.5 minutes (usually under a minute). Press nothing,
      don't dock or undock, and don't press HOME while it is pink: those wait until it ends. When the screen starts
      cycling through colours (purple, yellow, teal, orange, grey, one a second), leave it 10 s.
-  2. Undock, then dock again: the picture fills the screen each time (no black border, no stretched corner).
-  3. Press HOME, wait 5 s, and come back.
-  4. Press A, B, X and Y (red, green, blue, white), hold Y for the tone, then press Plus. The console returns to hbmenu.
+  2. With the colours cycling (not while it is pink), undock, then dock again: the picture fills the screen each time
+     (no black border, no stretched corner) and goes on cycling colours. Docking and undocking are safe from here on.
+  3. With the colours cycling, press HOME: the HOME menu shows. Wait 5 s, and come back: the colours cycle again.
+  4. With the colours cycling, press A, B, X and Y (the screen turns red, green, blue, white while each is held), hold
+     Y for the tone, then press Plus. The screen goes black for a second or two (the exit checks), then hbmenu's list
+     appears. Don't press HOME, dock or undock until hbmenu's list shows. Then scroll hbmenu's list for 10 s: it must
+     stay up (no crash screen); after that HOME and docking are safe again.
 - **What Claude reads:**
   - nx.log: every `[check]` line, the summary, and the guest window's release `[check] ... guest window released`;
   - the guest window (Task 4b): `bringup: guest_mem_init(0x80000000, 0) ... backend heap ... window 1728 MB granted`,
@@ -256,11 +279,19 @@ bring-up)"). The steps are the same; only the exit changed.
   - focus: `focus park #1` and `focus resume #1` (the HOME visit), and any loop-gap lines;
   - the pad `[check]` lines for A, B, X, Y, the `network checks: the screen stays pink` line and the HTTPS (`tls`)
     `[check]` lines;
-  - the exit (run 2's hbmenu crash): after `bringup: bgfx::shutdown done`, the `nx: gpu teardown (bringup):` lines
-    (`nv service STILL OPEN` or `closed`, the `heap walk before` blocks with their attr/perm and its summary, `nvExit
-    xN: the nv service is closed`, the `heap walk after` summary with the borrowed/device blocks gone), then `nx: exit
-    (logs closed, marker removed)`; and from Zak, that **hbmenu came back** and stays usable (no new
-    `atmosphere/crash_reports` entry for nx-hbmenu).
+  - the detached threads (run 3's leak): `bringup: detach std::thread: ...` and `bringup: detach pthread: ...` (each
+    `ended`, `the end alone left the stack locked`, `reaped by pthread_join`, `now the stack's heap is plain and the
+    mirror unmapped`), `[check] PASS detach: std::thread detach returned, pthread_detach rc 0, both ran 1/1` and
+    `[check] PASS detach: both detached threads ended and their stacks were released`;
+  - the exit (runs 2 and 3's hbmenu crash): after `bringup: bgfx::shutdown done`, the `nx: gpu teardown (bringup):`
+    lines (`nv service closed`, the `heap walk before` blocks: run 3's std::thread block at heap offset 0x727000 must
+    be gone; the audio's three blocks are still there at that point), `bringup: audio output closed before the exit
+    check`, then **`[check] PASS still locked at exit: 0 block(s), 0 KB, not plain heap in this NRO's heap [...]`**
+    (outside it: 1 below, hbloader's mapping of the NRO image, about 7 MB, and the guest window's sources above, which
+    its atexit release unmaps), and `core test threads still open: 0`. A FAIL there lists each locked block on a
+    `bringup: still locked at exit: [0x..., +0x...) type ... attr ... perm ...` line: that is what hbmenu would fault
+    on. Then `nx: exit (logs closed, marker removed)`; and from Zak, that **hbmenu came back** and stayed up (no new
+    `atmosphere/crash_reports` entry for nx-hbmenu or hbloader).
 
 ### Q-S1-G1: the heap backend on Switch 2 (release gate before the switch1 branch is rebased onto nx)
 

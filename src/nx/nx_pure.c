@@ -905,6 +905,16 @@ int nx_mem_block_odd(uint32_t type, uint32_t attr, uint32_t perm)
     return !(type == 5 && attr == 0 && perm == 3);    /* plain heap: Heap, no attribute, RW */
 }
 
+int nx_heap_place(uint64_t addr, uint64_t size, uint64_t lo, uint64_t hi)
+{
+    if (size == 0) return NX_HEAP_PLACE_BELOW;
+    if (hi <= lo) return NX_HEAP_PLACE_OWN;
+    const uint64_t end = size > UINT64_MAX - addr ? UINT64_MAX : addr + size;
+    if (end <= lo) return NX_HEAP_PLACE_BELOW;
+    if (addr >= hi) return NX_HEAP_PLACE_ABOVE;
+    return NX_HEAP_PLACE_OWN;
+}
+
 const char *nx_mem_attr_text(uint32_t attr, char *buf, size_t n)
 {
     static const char *const names[] = {"borrowed", "ipc", "device", "uncached", "permlocked"};

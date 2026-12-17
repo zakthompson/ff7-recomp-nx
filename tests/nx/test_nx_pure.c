@@ -1547,6 +1547,28 @@ static int test_nx_mem_block_odd(void)
     return 0;
 }
 
+/* S1a (Q-S1-2 run 3): the bring-up's "still locked at exit" check places each odd heap block against the NRO's own
+ * heap [lo, hi). Run 3's numbers: the NRO image hbloader mapped [0x798aa00000, +0x701000), the own heap from
+ * 0x798b101000 to 0x7a0b200000, the leaked std::thread stack at 0x798b127000, the guest window's sources above. */
+static int test_nx_heap_place(void)
+{
+    const uint64_t lo = 0x798b101000ull, hi = 0x7a0b200000ull;
+    CHECK(nx_heap_place(0x798aa00000ull, 0x701000, lo, hi) == NX_HEAP_PLACE_BELOW);   /* ends exactly at lo */
+    CHECK(nx_heap_place(0x798b127000ull, 0x21000, lo, hi) == NX_HEAP_PLACE_OWN);      /* run 3's crash address */
+    CHECK(nx_heap_place(0x7a0b200000ull, 0x2000000, lo, hi) == NX_HEAP_PLACE_ABOVE);  /* starts exactly at hi */
+    CHECK(nx_heap_place(lo, 0x1000, lo, hi) == NX_HEAP_PLACE_OWN);                    /* the first own page */
+    CHECK(nx_heap_place(hi - 0x1000, 0x1000, lo, hi) == NX_HEAP_PLACE_OWN);           /* the last own page */
+    CHECK(nx_heap_place(lo - 0x1000, 0x2000, lo, hi) == NX_HEAP_PLACE_OWN);           /* straddles lo: overlaps */
+    CHECK(nx_heap_place(hi - 0x1000, 0x2000, lo, hi) == NX_HEAP_PLACE_OWN);           /* straddles hi: overlaps */
+    CHECK(nx_heap_place(lo - 0x1000, (hi - lo) + 0x2000, lo, hi) == NX_HEAP_PLACE_OWN); /* covers it all */
+    CHECK(nx_heap_place(lo, 0, lo, hi) == NX_HEAP_PLACE_BELOW);                       /* empty: nothing to place */
+    CHECK(nx_heap_place(UINT64_MAX - 0xfff, 0x2000, lo, hi) == NX_HEAP_PLACE_ABOVE);  /* wraps: clamped, no overlap */
+    /* an unknown own heap (hi <= lo) hides nothing: every non-empty block counts as own */
+    CHECK(nx_heap_place(0x798aa00000ull, 0x701000, 0, 0) == NX_HEAP_PLACE_OWN);
+    CHECK(nx_heap_place(0x7a0b200000ull, 0x2000000, hi, lo) == NX_HEAP_PLACE_OWN);
+    return 0;
+}
+
 static int test_display_hz(void)
 {
     CHECK(nx_catch_up_hz(120, 1) == 120.0f);   /* handheld: the 120 request is shown */
@@ -1579,6 +1601,7 @@ int main(void)
     fails += test_display_target();
     fails += test_display_hz();
     fails += test_nx_mem_block_odd();
+    fails += test_nx_heap_place();
     fails += test_nx_focus_park();
     fails += test_nx_required_files();
     fails += test_nx_exit_handoff();
