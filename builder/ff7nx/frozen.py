@@ -1,7 +1,8 @@
 """The builder as a frozen app (PyInstaller, builder/ff7nx-builder.spec; onedir): what differs from a source run.
 
 A player's package is one folder: the ff7nx-builder executable (and PyInstaller's _internal/), llvm/ (the bundled
-LLVM) and kit/ (the engine kit zip). app_dir() is that folder when frozen, the repo when run from source. The frozen
+LLVM) and kit/ (the engine kits: kit-switch1-<VERSION>.zip and kit-switch2-<VERSION>.zip; the build's console picks one,
+default_kit). app_dir() is that folder when frozen, the repo when run from source. The frozen
 app has no Python to run the kit's lift scripts with, so it runs them itself: `ff7nx-builder --run-script SCRIPT
 ARGS...` (run_script; hidden from --help) is the lift's "python". capstone and pefile are bundled, with the whole
 standard library (a newer kit's lifter may import a module this builder does not).
@@ -12,9 +13,8 @@ import runpy
 import sys
 import traceback
 
-from .kitformat import KitError
+from .kitformat import KitError, zip_name
 
-KIT_GLOB = "kit-switch2-*.zip"
 # the self-test's write_nro check: tests/builder/data/nro's fixtures (synthetic: no game bytes), shipped as package
 # data under ff7nx/selftest/ (the spec's datas)
 SELFTEST_FILES = ("tiny.elf", "tiny.icon.jpg", "tiny.nacp", "tiny.nro")
@@ -42,20 +42,25 @@ def selftest_data() -> str:
     return os.path.join(_REPO, "tests", "builder", "data", "nro")
 
 
-def default_kit(app_dir: str):
-    """The one kit/kit-switch2-*.zip in app_dir (the package's kit), None when there is none; KitError naming them
-    when there are several."""
-    kits = sorted(glob.glob(os.path.join(glob.escape(os.path.join(app_dir, "kit")), KIT_GLOB)))
+def kit_glob(console: str) -> str:
+    """The package's kit for console: kit-<console>-*.zip (KitError for an unknown console)."""
+    return zip_name(console, "*")
+
+
+def default_kit(app_dir: str, console: str):
+    """The one kit/kit-<console>-*.zip in app_dir (the package's kit for that console), None when there is none;
+    KitError naming them when there are several."""
+    kits = sorted(glob.glob(os.path.join(glob.escape(os.path.join(app_dir, "kit")), kit_glob(console))))
     if len(kits) > 1:
         raise KitError(f"the package's kit/ folder holds {len(kits)} kits "
                        f"({', '.join(os.path.basename(k) for k in kits)}): keep one there, or name one with --kit")
     return kits[0] if kits else None
 
 
-def no_kit_message(app_dir: str) -> str:
-    """What the frozen app says when its package holds no kit."""
-    return (f"the package's kit/ folder ({os.path.join(app_dir, 'kit')}) holds no {KIT_GLOB}: unzip the whole "
-            "package again, or give --kit")
+def no_kit_message(app_dir: str, console: str) -> str:
+    """What the frozen app says when its package holds no kit for console."""
+    return (f"the package's kit/ folder ({os.path.join(app_dir, 'kit')}) holds no {kit_glob(console)}: unzip the "
+            "whole package again, or give --kit")
 
 
 def run_script(argv: list) -> int:

@@ -1,4 +1,5 @@
-"""FTP to the Switch 2 (the ftpd homebrew on the console), shared by the builder and the dev tool tools/nx/ftp.py.
+"""FTP to the console (the ftpd homebrew on the Switch 1 or Switch 2), shared by the builder and the dev tool
+tools/nx/ftp.py.
 
 connect(), Conn.put/get/mv, sync() (new or changed files; with seed_only, files already on the card are kept) and
 push() (out/sd/, then out/sd-seed/ seed-only: push_out, whose rules sdcopy.install_to shares). The command line is

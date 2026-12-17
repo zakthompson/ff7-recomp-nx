@@ -29,7 +29,8 @@
 #                     the Switch 1 kit (build_kit.sh --console switch1 --allow-dirty: libnx, the A57's compile.args,
 #                     the OpenGL ES shaders, deko3d; its gate scans runtime.o for ARMv8.1+ instructions),
 #                     the builder end to end (tools/nx/builder_e2e.sh: the kit's newest zip, the real FF7 install at
-#                     $FF7_INSTALL, a full guest compile, twice), tools/build_headless_mac.sh --ffnx and
+#                     $FF7_INSTALL, a full guest compile, twice), then on the Switch 1 kit (builder_e2e.sh --console
+#                     switch1: build/builder-e2e-switch1, the A57 scan of the ELF), tools/build_headless_mac.sh --ffnx and
 #                     tools/run_headless_mac.sh --ffnx --all-bases (boot to the title through FFNx), and the save-state
 #                     scripts: tools/run_headless_mac.sh --m3 savestate and --m3 savestate_resume (M3 Task 6) and
 #                     --m3 savestate_lang (M4b-R45: states from the other language refused, both ways), then
@@ -188,6 +189,9 @@ if [ "$TIER" = full ]; then
   else skip kit_switch1 "ffmpeg_switch1 failed"; fi
   if passed kit; then step builder_e2e bash tools/nx/builder_e2e.sh
   else skip builder_e2e "kit failed"; fi
+  # S1b Task 7: the builder end to end on the Switch 1 kit (--console switch1: build/builder-e2e-switch1, the A57 scan)
+  if passed kit_switch1; then step builder_e2e_switch1 bash tools/nx/builder_e2e.sh --console switch1
+  else skip builder_e2e_switch1 "kit_switch1 failed"; fi
   step build_headless_mac_ffnx bash tools/build_headless_mac.sh --ffnx
   if passed build_headless_mac_ffnx; then step run_headless_mac_ffnx bash tools/run_headless_mac.sh --ffnx --all-bases
   else skip run_headless_mac_ffnx "build_headless_mac_ffnx failed"; fi

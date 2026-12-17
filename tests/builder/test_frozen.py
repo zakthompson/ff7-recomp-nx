@@ -112,20 +112,37 @@ def test_default_kit_one(tmp_path):
     write(k)
     write(str(tmp_path / "kit" / "README.txt"))
     write(str(tmp_path / "kit-switch2-v0.9.zip"))   # beside kit/, not in it
-    assert frozen.default_kit(str(tmp_path)) == k
+    assert frozen.default_kit(str(tmp_path), "switch2") == k
 
 
 def test_default_kit_none(tmp_path):
-    assert frozen.default_kit(str(tmp_path)) is None
+    assert frozen.default_kit(str(tmp_path), "switch2") is None
     write(str(tmp_path / "kit" / "other.zip"))
-    assert frozen.default_kit(str(tmp_path)) is None
+    assert frozen.default_kit(str(tmp_path), "switch2") is None
+
+
+def test_default_kit_per_console(tmp_path):
+    """S1b Task 7: the package's kit/ holds both consoles' kits; each console finds its own. With only the other
+    console's there, there is none, and the message names the console's kit-switch1-*.zip."""
+    k1, k2 = (str(tmp_path / "kit" / f"kit-{c}-v0.2.0.zip") for c in ("switch1", "switch2"))
+    write(k1)
+    write(k2)
+    assert frozen.default_kit(str(tmp_path), "switch1") == k1
+    assert frozen.default_kit(str(tmp_path), "switch2") == k2
+    os.unlink(k1)
+    assert frozen.default_kit(str(tmp_path), "switch1") is None
+    assert frozen.default_kit(str(tmp_path), "switch2") == k2
+    msg = frozen.no_kit_message(str(tmp_path), "switch1")
+    assert "kit-switch1-*.zip" in msg and "switch2" not in msg, msg
+    with pytest.raises(KitError, match="unknown console"):
+        frozen.default_kit(str(tmp_path), "switch3")
 
 
 def test_default_kit_several_refused(tmp_path):
     for v in ("v1.0.0", "v1.0.1"):
         write(str(tmp_path / "kit" / f"kit-switch2-{v}.zip"))
     with pytest.raises(KitError) as e:
-        frozen.default_kit(str(tmp_path))
+        frozen.default_kit(str(tmp_path), "switch2")
     msg = str(e.value)
     assert "kit-switch2-v1.0.0.zip" in msg and "kit-switch2-v1.0.1.zip" in msg and "--kit" in msg, msg
 
@@ -278,6 +295,47 @@ def test_self_test_lift_python_utf8_mode(is_frozen, tmp_path, monkeypatch):
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
     assert "PYTHONIOENCODING" not in env
     assert env.get("PYTHONUTF8") == (None if is_frozen else "1")
+
+def test_build_uses_the_consoles_package_kit(install, tmp_path, monkeypatch, capsys):
+    """A package holding both kits: --console switch1 builds with kit-switch1-*.zip, no --console with Switch 2's."""
+    app = tmp_path / "app"
+    z1 = kitzip(make_fake_kit(tmp_path, name="k1", console="switch1"), str(app / "kit" / "kit-switch1-v0.0.0-test.zip"))
+    z2 = kitzip(make_fake_kit(tmp_path, name="k2", console="switch2"), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
+    make_fake_llvm(app)
+    monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
+    argv = ["--ff7", str(install), "--out", str(tmp_path / "out")]
+    assert ff7nx_build.main(argv + ["--console", "switch1"], env={}) == 0
+    out = capsys.readouterr().out
+    assert f"[builder] kit: --kit not given: the package's {z1}" in out and "for the Switch 1 (" in out
+    assert ff7nx_build.main(argv, env={}) == 0
+    out = capsys.readouterr().out
+    assert f"[builder] kit: --kit not given: the package's {z2}" in out and "for the Switch 2 (" in out
+    # the kits share a VERSION and one --work: the switch re-unpacks, and says so
+    assert "holds another kit of version v0.0.0-test" in out
+
+
+def test_self_test_picks_the_console_kit(tmp_path, monkeypatch, capsys):
+    """P10 (Task 8's release.yml runs --self-test --console switch1 and --console switch2): with both kits in the
+    package's kit/, each finds its console's kit, and check 5 names the console. A --kit of the other console FAILs
+    check 5 with the build's refusal."""
+    app = tmp_path / "app"
+    z1 = kitzip(make_fake_kit(tmp_path, name="k1", console="switch1"), str(app / "kit" / "kit-switch1-v0.0.0-test.zip"))
+    z2 = kitzip(make_fake_kit(tmp_path, name="k2", console="switch2"), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
+    make_fake_llvm(app)
+    monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
+    for argv, title, zk in ((["--console", "switch1"], "Switch 1", z1), (["--console", "switch2"], "Switch 2", z2),
+                            ([], "Switch 2", z2)):
+        assert ff7nx_build.main(["--self-test"] + argv, env={}) == 0, argv
+        out = capsys.readouterr().out
+        kit_line = checks(out)[4]
+        assert kit_line == (f"[builder] self-test: 5/6 the kit opens and its manifest checks: PASS (version v0.0.0-test, "
+                            f"the {title} kit, {zk})"), kit_line
+    assert ff7nx_build.main(["--self-test", "--kit", z2, "--console", "switch1"], env={}) == 1
+    kit_line = checks(capsys.readouterr().out)[4]
+    assert kit_line == ("[builder] self-test: 5/6 the kit opens and its manifest checks: FAIL: this kit is for the "
+                        "Switch 2 (kit-switch2-v0.0.0-test.zip), but the build is for the Switch 1: use "
+                        "kit-switch1-<VERSION>.zip, or --console switch2"), kit_line
+
 
 def test_self_test_without_kit_or_llvm(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(frozen, "app_dir", lambda: str(tmp_path / "empty"))

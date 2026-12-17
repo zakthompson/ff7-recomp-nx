@@ -99,9 +99,11 @@ FFNX_TEMPLATE = b"renderer_backend = 0\ngame_language = 0\n"
 
 
 def make_fake_kit(base, llvm=KIT_LLVM, lift_error=False, name="kit", compile_args=COMPILE_ARGS, final_args=FINAL_ARGS,
-                  romfs=True, version="v0.0.0-test", runtime=b"runtime block\n", format1=False, extra=None):
+                  romfs=True, version="v0.0.0-test", runtime=b"runtime block\n", format1=False, extra=None, console=None):
     """A sealed kit folder (tools/nx/make_kit.py's seal) with the fake lift scripts; returns its path. format1: the
-    devkitPro builder's layout instead (no FORMAT; TOOLCHAIN's gcc, link.args, rt/)."""
+    devkitPro builder's layout instead (no FORMAT; TOOLCHAIN's gcc, link.args, rt/). console: its CONSOLE file's key
+    (None: no CONSOLE, 0.1.0's Switch 2 kit); a switch1 kit holds the OpenGL ES shader set (*.gles.*), the others the
+    Vulkan one."""
     kit = os.path.join(str(base), name)
     files = {
         "VERSION": f"{version}\n".encode(), "NACP_VERSION": b"test\n",
@@ -115,8 +117,8 @@ def make_fake_kit(base, llvm=KIT_LLVM, lift_error=False, name="kit", compile_arg
         "lift/config/catalog.json.gz": gzip.compress(b'{"functions": []}', mtime=0),
         "lift/config/ffnx_manifests/ffnx_manifest_l1.json": b"{}\n",
         "lift/config/ffnx_manifests/ffnx_manifest_l2.json": b"{}\n",
-        "sd/shaders/FFNx.flat.vk.frag": b"FSH", "sd/FFNx.toml": FFNX_TEMPLATE, "sd/FFNx.music.toml": b"# music\n",
-        "sd/7thHeaven.var": b"var\n", "sd/icon.jpg": b"\xff\xd8jpeg",
+        f"sd/shaders/FFNx.flat.{'gles' if console == 'switch1' else 'vk'}.frag": b"FSH", "sd/FFNx.toml": FFNX_TEMPLATE,
+        "sd/FFNx.music.toml": b"# music\n", "sd/7thHeaven.var": b"var\n", "sd/icon.jpg": b"\xff\xd8jpeg",
     }
     if format1:
         files.update({"TOOLCHAIN": json.dumps({"gcc": "16.1.0", "sha256": {}, "packages": ["devkitA64"]}).encode(),
@@ -130,6 +132,8 @@ def make_fake_kit(base, llvm=KIT_LLVM, lift_error=False, name="kit", compile_arg
                       "nro/ff7-recomp-nx.nacp": b"NACP".ljust(0x4000, b"\0")})
         if romfs:
             files["nro/romfs.bin"] = b"romfs image\n"
+    if console is not None:
+        files["CONSOLE"] = f"{console}\n".encode()
     files.update(extra or {})
     for rel, data in files.items():
         write(os.path.join(kit, *rel.split("/")), data)

@@ -12,16 +12,18 @@ failing does not stop the others):
      and that output on stdout, read back as UTF-8 (the app's UTF-8 mode; a child printing a path outside Windows'
      ANSI code page would fail without it). Its stderr (a warning at import) is shown only when the check fails.
 
-The LLVM is found as a build finds it (--llvm, $FF7NX_LLVM, the package's llvm/), the kit is --kit or the package's.
-Everything is written to a temporary folder, removed after. Nothing here needs the FF7 folder.
+The LLVM is found as a build finds it (--llvm, $FF7NX_LLVM, the package's llvm/), and the kit by the build's rule (D2):
+--kit, else the package's kit for --console (switch2 by default: kit/kit-<console>-*.zip). Check 5 names the kit's
+console, and a --console the kit is not for fails it with the build's refusal. Everything is written to a temporary
+folder, removed after. Nothing here needs the FF7 folder.
 """
 import os
 import subprocess
 import tempfile
 
-from . import frozen, toolchain
+from . import consoles, frozen, toolchain
 from .elf import ElfError, read_elf
-from .kit import compile_cmd, open_kit
+from .kit import compile_cmd, console_mismatch, open_kit
 from .kitformat import KitError
 from .nro import NroError, write_nro
 from .util import tail
@@ -157,7 +159,7 @@ def _attempt(fn):
         return "FAIL", f"{type(e).__name__}: {e}"
 
 
-def run(env, llvm=None, kit=None, log=print) -> int:
+def run(env, llvm=None, kit=None, log=print, console=None) -> int:
     """The checks, each logged as soon as it is done (`self-test: N/6 <what>: PASS (...)` or `...: FAIL: <why>`);
     returns how many failed. The kit is opened first (checks 2 and 3 use it) and reported fifth. The temporary
     folder's removal never fails the self-test (Windows: an antivirus may hold a file there): a leftover is named."""
@@ -174,11 +176,17 @@ def run(env, llvm=None, kit=None, log=print) -> int:
         state = {}
 
         def open_the_kit():
-            path = kit or frozen.default_kit(frozen.app_dir())
+            want = console or (None if kit else consoles.DEFAULT)   # a --kit alone: its own console
+            path = kit or frozen.default_kit(frozen.app_dir(), want)
             if not path:
-                raise _Fail(f"no kit: --kit was not given, and {frozen.no_kit_message(frozen.app_dir())}")
-            state["kit"] = open_kit(path, os.path.join(tmp, "work"))
-            return f"version {state['kit'].version}, {path}"
+                raise _Fail(f"no kit: --kit was not given, and {frozen.no_kit_message(frozen.app_dir(), want)}")
+            k = open_kit(path, os.path.join(tmp, "work"), console=want)
+            refused = console_mismatch(k, want) if want else None
+            if refused:
+                raise _Fail(refused)
+            state["kit"] = k
+            note = f" ({k.console_note})" if k.console_note else ""
+            return f"version {k.version}, the {consoles.get(k.console).title} kit{note}, {path}"
 
         def compile_sample():
             if "kit" not in state:

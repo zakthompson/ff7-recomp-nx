@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The builder end to end (M4a Task 10; LLVM since the release MVP's Task 5): builder/ff7nx_build.py on the real FF7
-# install, the newest engine kit and the release's LLVM (tools/nx/fetch_llvm.py into $FF7_NX_STORE/llvm/<version>,
-# given as --llvm), twice, in build/builder-e2e/ (gitignored; started afresh each time). It stops at the first unmet
-# expectation:
-#   1. run 1: exit 0, the toolchain line (LLVM, clang and ld.lld from that folder; no $DEVKITPRO in the builder's
-#      environment), `lift: done`, `compile: N compiled, 0 reused` (N = the lift's recomp_*.c files), the NRO, and
+# install, the console's newest engine kit and the release's LLVM (tools/nx/fetch_llvm.py into
+# $FF7_NX_STORE/llvm/<version>, given as --llvm), twice, with --console, in build/builder-e2e-<console>/ (gitignored;
+# started afresh each time). It stops at the first unmet expectation:
+#   1. run 1: exit 0, the kit line names the console (`kit: version <V> for the Switch 1 (`), the toolchain line
+#      (LLVM, clang and ld.lld from that folder; no $DEVKITPRO in the builder's environment), `lift: done`, `compile: N compiled, 0 reused` (N = the lift's recomp_*.c files), the NRO, and
 #      the guest objects in the link (the map names the lift's recomp_dispatch.o and recomp_0100.o);
 #   2. the lift is deterministic: it equals the in-tree generated/recomp (same exe, same manifests), file by file,
 #      lift_stats.json aside (it holds the lift's time);
@@ -18,22 +18,37 @@
 #      the NRO holds the launcher's romfs (nro_has_romfs: the NRO header's asset section, ASET, with a non-zero romfs
 #      size) and its link map names the kit's link/runtime.o (the launcher is inside it); tests/nx/test_exit_path_guard.py's
 #      ELF check (as build_switch2.sh makes it) runs on the ELF the builder linked, so a player's build is covered too;
-#   5. the staged tree: sd-seed/ff7-recomp-nx/game/FFNx.toml exists, sd/ff7-recomp-nx/game/FFNx.toml doesn't.
-# usage: bash tools/nx/builder_e2e.sh
+#      on switch1, tools/nx/a57_scan.py on that ELF prints 0 (no ARMv8.1+ instruction: S1b P2, as build_nx.sh scans
+#      its own);
+#   5. the staged tree: sd-seed/ff7-recomp-nx/game/FFNx.toml exists, sd/ff7-recomp-nx/game/FFNx.toml doesn't; the
+#      shaders staged are the console's set only (*.gles.* or *.vk.*), and out/.staged says `console: <console>`.
+# usage: bash tools/nx/builder_e2e.sh [--console switch1|switch2]   (default switch2)
 #   FF7_INSTALL  the FF7 Steam folder (no default: the environment or tools/env.local.sh)
-#   the kit: the newest build/kit/kit-switch2-*.zip (bash tools/nx/build_kit.sh)
+#   the kit: the newest build/kit/kit-<console>-*.zip (bash tools/nx/build_kit.sh [--console switch1])
 #   LLVM_ARCHIVE  optional: an already downloaded LLVM release archive for fetch_llvm.py --archive (else it downloads;
 #                 nothing is fetched when $FF7_NX_STORE/llvm/<version> holds it already)
 # A heavy job (a full guest compile, ~800 files at $FF7NX_JOBS): run it alone. No FTP.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CONSOLE=switch2   # the shell's name for it (FF7NX_CONSOLE is the console's FTP address: tools/env.sh)
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --console) CONSOLE="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+    *) echo "usage: bash tools/nx/builder_e2e.sh [--console switch1|switch2]" >&2; exit 64 ;;
+  esac
+done
+case "$CONSOLE" in
+  switch1) TITLE="Switch 1"; TAG=".gles." ;;
+  switch2) TITLE="Switch 2"; TAG=".vk." ;;
+  *) echo "usage: bash tools/nx/builder_e2e.sh [--console switch1|switch2] (not '$CONSOLE')" >&2; exit 64 ;;
+esac
 . "$ROOT/tools/env.sh"   # caps (FF7NX_JOBS, background QoS) and $PY
 fail() { echo "[e2e] FAIL: $*" >&2; exit 1; }
 [ -n "${FF7_INSTALL:-}" ] || fail "FF7_INSTALL is not set (the FF7 Steam install: tools/env.local.sh or the environment)"
 [ -n "${FF7_NX_STORE:-}" ] || fail "FF7_NX_STORE is not set (tools/env.local.sh or the environment; the LLVM goes there)"
 [ -d "$FF7_INSTALL" ] || fail "no FF7 install at $FF7_INSTALL (set FF7_INSTALL)"
-KIT="$(ls -t "$ROOT"/build/kit/kit-switch2-*.zip 2>/dev/null | head -n 1 || true)"
-[ -n "$KIT" ] || fail "no kit in build/kit (bash tools/nx/build_kit.sh)"
+KIT="$(ls -t "$ROOT"/build/kit/kit-"$CONSOLE"-*.zip 2>/dev/null | head -n 1 || true)"
+[ -n "$KIT" ] || fail "no kit-$CONSOLE-*.zip in build/kit (bash tools/nx/build_kit.sh --console $CONSOLE)"
 [ -d "$ROOT/generated/recomp" ] || fail "no generated/recomp to compare the lift with (bash tools/lift_local.sh \"$FF7_INSTALL\")"
 # the exit-path guard's ELF check reads devkitA64's nm through $DEVKITPRO; the builder runs without it (env -u), as a
 # player's shell would: it needs no devkitPro
@@ -42,19 +57,19 @@ LLVM_VERSION="$("$PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1])
 LLVM="$FF7_NX_STORE/llvm/$LLVM_VERSION"
 "$PY" -I "$ROOT/tools/nx/fetch_llvm.py" --dest "$LLVM" ${LLVM_ARCHIVE:+--archive "$LLVM_ARCHIVE"} \
   || fail "LLVM $LLVM_VERSION could not be fetched into $LLVM"
-E2E="$ROOT/build/builder-e2e"
+E2E="$ROOT/build/builder-e2e-$CONSOLE"
 OUT="$E2E/out"
 WORK="$OUT/.work"
 rm -rf "$E2E"
 mkdir -p "$E2E"
-echo "[e2e] kit $KIT; install $FF7_INSTALL; LLVM $LLVM; in $E2E; FF7NX_JOBS=$FF7NX_JOBS"
+echo "[e2e] console $CONSOLE; kit $KIT; install $FF7_INSTALL; LLVM $LLVM; in $E2E; FF7NX_JOBS=$FF7NX_JOBS"
 
 build() {   # build <log>: the builder, its output to the terminal and <log>; sets RC and SECS
   local t0
   t0=$(date +%s)
   set +e
-  env -u DEVKITPRO -u FF7NX_LLVM "$PY" "$ROOT/builder/ff7nx_build.py" --kit "$KIT" --ff7 "$FF7_INSTALL" --out "$OUT" \
-    --llvm "$LLVM" 2>&1 | tee "$1"
+  env -u DEVKITPRO -u FF7NX_LLVM "$PY" "$ROOT/builder/ff7nx_build.py" --console "$CONSOLE" --kit "$KIT" \
+    --ff7 "$FF7_INSTALL" --out "$OUT" --llvm "$LLVM" 2>&1 | tee "$1"
   RC=${PIPESTATUS[0]}
   set -e
   SECS=$(( $(date +%s) - t0 ))
@@ -67,6 +82,7 @@ text_sha() { sed -n 's/^\[builder\] link: .*, \.text sha256 \([0-9a-f]*\)$/\1/p'
 build "$E2E/run1.log"
 RUN1=$SECS
 [ "$RC" = 0 ] || fail "run 1 exited $RC (see $E2E/run1.log)"
+has "^\[builder\] kit: version .* for the $TITLE (" "$E2E/run1.log" || fail "run 1: the kit line does not name the $TITLE"
 hasf "[builder] toolchain: LLVM $LLVM_VERSION (clang, ld.lld) from $LLVM" "$E2E/run1.log" \
   || fail "run 1: no 'toolchain: LLVM $LLVM_VERSION (clang, ld.lld) from $LLVM' line"
 RECOMP="$(sed -n 's/^\[builder\] lift: done in [0-9]*s (\(.*\))$/\1/p' "$E2E/run1.log")"
@@ -97,6 +113,12 @@ PYEOF
 # build once broke KaiHEN until a reboot (nothing may be added after atexit). The builder keeps the ELF in its work dir.
 "$PY" -I "$ROOT/tests/nx/test_exit_path_guard.py" "$WORK/ff7-recomp-nx.elf" \
   || fail "run 1: the exit-path guard refused the player's ELF $WORK/ff7-recomp-nx.elf"
+if [ "$CONSOLE" = switch1 ]; then   # S1b P2: the A57 has no ARMv8.1+ instruction; the shared scanner, as build_nx.sh
+  A57="$("$PY" -I "$ROOT/tools/nx/a57_scan.py" "$WORK/ff7-recomp-nx.elf")" \
+    || fail "run 1: the A57 scan of $WORK/ff7-recomp-nx.elf: ${A57:-no count} ARMv8.1+ instruction(s), or it could not run"
+  [ "$A57" = 0 ] || fail "run 1: the A57 scan of the player's ELF printed $A57, not 0"
+  echo "[e2e] A57 scan of the player's ELF: 0 ARMv8.1+ instructions"
+fi
 SHA1=$(text_sha "$E2E/run1.log")
 echo "[e2e] run 1: exit 0 in ${RUN1}s; lift done; $N compiled, 0 reused; NRO $(wc -c < "$NRO" | tr -d ' ') bytes; .text sha256 $SHA1"
 
@@ -202,5 +224,8 @@ echo "[e2e] run 2: exit 0 in ${RUN2}s; lift cached; 0 compiled, $N reused; the s
 # ---- 5. the staged tree ----
 [ -f "$OUT/sd-seed/ff7-recomp-nx/game/FFNx.toml" ] || fail "no sd-seed/ff7-recomp-nx/game/FFNx.toml"
 [ ! -e "$OUT/sd/ff7-recomp-nx/game/FFNx.toml" ] || fail "sd/ff7-recomp-nx/game/FFNx.toml exists (it is seed-only)"
-echo "[e2e] staged: FFNx.toml under sd-seed/ only"
-echo "[e2e] PASS (run 1 ${RUN1}s, run 2 ${RUN2}s)"
+OTHER="$(ls "$OUT/sd/ff7-recomp-nx/game/shaders" | grep -vF -- "$TAG" || true)"
+[ -z "$OTHER" ] || fail "sd/ff7-recomp-nx/game/shaders holds shaders not the $TITLE's ($TAG): $(echo "$OTHER" | head -n 3)"
+grep -qx "console: $CONSOLE" "$OUT/.staged" || fail "$OUT/.staged does not say console: $CONSOLE"
+echo "[e2e] staged: FFNx.toml under sd-seed/ only; the $TITLE's shaders ($TAG) only; .staged console: $CONSOLE"
+echo "[e2e] PASS ($CONSOLE: run 1 ${RUN1}s, run 2 ${RUN2}s)"

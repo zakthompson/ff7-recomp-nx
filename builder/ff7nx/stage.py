@@ -15,9 +15,10 @@ card's root:
     ff7-recomp-nx/game/FFNx.toml   the template plus the launcher's defaults plus the console's NX overrides
     ff7-recomp-nx/boosters.txt, ff7-recomp-nx/game/lighting/config.toml
     ff7-recomp-nx/mods/profile.xml (only with test_mods)
-out/.staged   the completion marker (kit version, stage time), written at the very end of stage_sd and removed at its
-              start: an out/ without it was never fully staged (ff7nx_build.py --push-only refuses it). It is in
-              out/ itself, never under sd/ or sd-seed/, so it never reaches the card.
+out/.staged   the completion marker (`kit: <version>`, `console: <key>`, `staged: <time>`; one without console is
+              0.1.0's, a Switch 2 card), written at the very end of stage_sd and removed at its start: an out/ without
+              it was never fully staged (ff7nx_build.py --push-only refuses it). It is in out/ itself, never under sd/
+              or sd-seed/, so it never reaches the card.
 Files are hard-linked when the source is on the same volume, else copied (said once in the log; M4a-R17).
 """
 import os
@@ -231,7 +232,8 @@ MARKER = ".staged"   # out/.staged: written when stage_sd has finished (see the 
 
 
 def read_marker(out):
-    """The marker's fields ({"kit": ..., "staged": ...}), or None when out/ has none (never fully staged)."""
+    """The marker's fields ({"kit": ..., "console": ..., "staged": ...}), or None when out/ has none (never fully
+    staged)."""
     try:
         with open(os.path.join(out, MARKER), encoding="utf-8") as f:
             return dict(l.rstrip("\n").split(": ", 1) for l in f if ": " in l)
@@ -329,7 +331,8 @@ def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False,
         f"{set_name}; languages {', '.join(languages)})")
     os.makedirs(out, exist_ok=True)
     with open(marker, "w", encoding="utf-8") as f:
-        f.write(f"kit: {kit_version or 'unknown'}\nstaged: {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n")
+        f.write(f"kit: {kit_version or 'unknown'}\nconsole: {console}\n"
+                f"staged: {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n")
     return StageReport(sd, seed, c.copied, c.unchanged, c.bytes, c.linked)
 
 

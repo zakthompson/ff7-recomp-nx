@@ -105,7 +105,8 @@ def test_gate_cli_zip(tmp_path):
                 zf.write(full, os.path.relpath(full, kit))
     r = subprocess.run([sys.executable, "-I", TOOL, str(z), "--nm", NM, "--ar", AR], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert r.stdout.strip().splitlines()[-1] == "gate: PASS (1 archives, 1 objects, 0 recomp_ members, 0 sub_ symbols)"
+    assert r.stdout.strip().splitlines()[-1] == ("gate: PASS (console switch2; 1 archives, 1 objects, 0 recomp_ members, "
+                                                 "0 sub_ symbols)")
     cc(kit / "rt" / "lifted.o", "void sub_00401000(void) {}\n")
     r = subprocess.run([sys.executable, "-I", TOOL, str(kit), "--nm", NM, "--ar", AR], capture_output=True, text=True)
     assert r.returncode == 1 and r.stdout.splitlines()[1].startswith("REFUSED rt/lifted.o: "), r.stdout + r.stderr
@@ -292,7 +293,8 @@ def test_gate_licence_todo_refused_only_in_a_release(tmp_path):
 
 def test_gate_pass_line_counts_objects(tmp_path):
     kit = block_kit(tmp_path)
-    assert kit_gate.pass_line(str(kit)) == "gate: PASS (1 archives, 2 objects, 0 recomp_ members, 0 sub_ symbols)"
+    assert kit_gate.pass_line(str(kit)) == ("gate: PASS (console switch2; 1 archives, 2 objects, 0 recomp_ members, "
+                                            "0 sub_ symbols)")
 
 
 # ---- Task 14 fix round 1: borealis' assets that are not the project's (R30) ----
@@ -542,3 +544,27 @@ def test_gate_scans_the_block_merged(tmp_path):
     (problem,) = kit_gate.gate(str(kit), NM, AR, ["/nowhere"])
     assert problem.startswith("REFUSED link/runtime.o: 1 ARMv8.1+ instruction(s)"), problem
     assert "ldaddal" in problem and "<bump>" in problem, problem
+
+
+# ---- S1b Task 7 (Task 6's review): the PASS line names the console; an unmerged scan says so ----
+@needs_romfs
+def test_gate_pass_line_names_console_and_a57_scan(tmp_path):
+    kit = switch1_kit(tmp_path)
+    assert kit_gate.pass_line(str(kit)).startswith("gate: PASS (console switch1; ")
+    assert kit_gate.pass_line(str(kit)).endswith(", 0 sub_ symbols, A57 scan 0)")
+    r = subprocess.run([sys.executable, "-I", TOOL, str(kit), "--nm", NM, "--ar", AR, "--path", "/nowhere",
+                        "--objdump", fake_objdump(tmp_path, CLEAN_LISTING)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    last = r.stdout.strip().splitlines()[-1]
+    assert last.startswith("gate: PASS (console switch1; ") and last.endswith(", A57 scan 0)"), last
+
+
+def test_a57_scan_block_says_when_it_scans_unmerged(tmp_path, capsys):
+    """No ld beside the objdump (a stand-in): runtime.o is scanned as it is, which can take hours on a real block; one
+    line says so."""
+    od = fake_objdump(tmp_path, CLEAN_LISTING)
+    runtime = tmp_path / "runtime.o"
+    runtime.write_bytes(b"block")
+    assert kit_gate.a57_scan_block(str(runtime), od) == (0, [])
+    out = capsys.readouterr().out.splitlines()
+    assert out == [f"gate: no ld beside {od}: scanning {runtime} unmerged (slow)"], out

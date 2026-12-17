@@ -1,11 +1,15 @@
 """The guided start: the builder run with no arguments from a terminal (a player double-clicking the app) asks its
 questions in plain words and returns the command line they make, for ff7nx_build.main.
 
-It asks for the FINAL FANTASY VII folder (the ones steam.py found, numbered, or a pasted folder), where the files
-go (1: a folder such as the SD card's root: --sd; 2: the console's FTP server: --ftp) and the game languages
-(default en). --out and --work are under data_dir() (the app's own folder in the player's data), and the answers are
-kept in <data_dir>/last.json: the next run first offers "Use the same settings as last time?".
-Everything said here is for players: no repo paths, scripts or developer tools.
+It asks for the console first (1: Switch 1, 2: Switch 2: --console), then the FINAL FANTASY VII folder (the ones
+steam.py found, numbered, or a pasted folder), where the files go (1: a folder such as the SD card's root: --sd; 2: the
+console's FTP server: --ftp) and the game languages (default en). --out and --work are under data_dir() (the app's own
+folder in the player's data), one pair per console (rule D2): out/ and work/ for Switch 2 (0.1.0's, so its players
+keep their cache), out-switch1/ and work-switch1/ for Switch 1. The answers are kept in <data_dir>/last.json, the
+console among them (a last.json without one is 0.1.0's: Switch 2): the next run first offers "Use the same settings as
+last time?", and when the player says no, Enter at the console question keeps last time's console.
+Everything said here is for players: no repo paths, scripts or developer tools. Every message names the console asked
+for (consoles.get(c).title).
 """
 import json
 import ntpath
@@ -13,13 +17,14 @@ import os
 import posixpath
 import re
 
-from . import check, ftp, sdcopy, stage, steam
+from . import check, consoles, ftp, sdcopy, stage, steam
 
 APP = "ff7-recomp-nx"
 LAST = "last.json"
 FTP_EXAMPLE = "<console-ip>:5000"
 DEFAULT_LANGUAGES = "en"
 LANGUAGE_NAMES = {"en": "English", "fr": "French", "de": "German", "es": "Spanish", "ja": "Japanese"}
+CONSOLE_ANSWERS = {"1": "switch1", "2": "switch2"}
 
 
 def _pm(platform):
@@ -125,8 +130,34 @@ def _ask_folder(ask, say, platform, home, out):
             return path
 
 
-def _ask_ftp(ask, say):
-    say("On your Switch 2, start the FTP server app (such as ftpd): its screen shows the address to type here.")
+def _title(console):
+    return consoles.get(console).title
+
+
+def _ask_console(ask, say, last=None):
+    """The console the files are for (its key); with last (last time's, when its settings were declined), Enter keeps
+    it and the prompt says so."""
+    say("Which console are these files for?")
+    say("  1: Nintendo Switch (the original, Lite or OLED)")
+    say("  2: Nintendo Switch 2")
+    prompt = "Type 1 or 2: " if last is None else f"Type 1 or 2 (Enter: {_title(last)}, as last time): "
+    while True:
+        a = ask(prompt).strip()
+        if a in CONSOLE_ANSWERS:
+            return CONSOLE_ANSWERS[a]
+        if not a and last is not None:
+            return last
+
+
+def _folders(dd, pm, console):
+    """The console's --out and --work under dd (D2): out, work for Switch 2; out-switch1, work-switch1 for Switch 1."""
+    suffix = "" if console == "switch2" else f"-{console}"
+    return pm.join(dd, "out" + suffix), pm.join(dd, "work" + suffix)
+
+
+def _ask_ftp(ask, say, console):
+    say(f"On your {_title(console)}, start the FTP server app (such as ftpd): its screen shows the address to type "
+        "here.")
     while True:
         a = ask(f"The console's FTP address, such as {FTP_EXAMPLE}: ").strip()
         a = re.sub(r"^ftp://", "", a, flags=re.I).rstrip("/")
@@ -139,16 +170,16 @@ def _ask_ftp(ask, say):
             say(f"{a} is not an address with its port. Type it as the FTP app shows it, such as {FTP_EXAMPLE}.")
 
 
-def _ask_target(ask, say, platform, home, out):
+def _ask_target(ask, say, platform, home, out, console):
     say("Where should the game files go?")
     say("  1: a folder, such as your SD card's root (put the card in this computer first)")
-    say("  2: straight to your Switch 2 over Wi-Fi (an FTP server app on the console)")
+    say(f"  2: straight to your {_title(console)} over Wi-Fi (an FTP server app on the console)")
     while True:
         a = ask("Type 1 or 2: ").strip()
         if a == "1":
             return "sd", _ask_folder(ask, say, platform, home, out)
         if a == "2":
-            return "ftp", _ask_ftp(ask, say)
+            return "ftp", _ask_ftp(ask, say, console)
 
 
 def _languages(s):
@@ -178,6 +209,9 @@ def _load(path):
         return None
     if not isinstance(d, dict) or not isinstance(d.get("ff7"), str) or d.get("target") not in ("sd", "ftp"):
         return None
+    d.setdefault("console", "switch2")   # 0.1.0's last.json: Switch 2, the only console then
+    if d["console"] not in consoles.KEYS:
+        return None
     if not isinstance(d.get(d["target"]), str) or not isinstance(d.get("languages"), str):
         return None
     if not _languages(d["languages"])[0]:
@@ -200,14 +234,17 @@ def _save(dd, answers):
 
 
 def _argv(answers, dd, pm):
-    argv = ["--ff7", answers["ff7"], "--out", pm.join(dd, "out"), "--work", pm.join(dd, "work"),
+    out, work = _folders(dd, pm, answers["console"])
+    argv = ["--console", answers["console"], "--ff7", answers["ff7"], "--out", out, "--work", work,
             "--languages", answers["languages"]]
     return argv + (["--sd", answers["sd"]] if answers["target"] == "sd" else ["--ftp", answers["ftp"]])
 
 
 def _describe(answers):
-    to = answers["sd"] if answers["target"] == "sd" else f"the Switch 2 at {answers['ftp']} (FTP)"
-    return [f"FINAL FANTASY VII: {answers['ff7']}", f"Files go to: {to}", f"Languages: {answers['languages']}"]
+    title = _title(answers["console"])
+    to = answers["sd"] if answers["target"] == "sd" else f"the {title} at {answers['ftp']} (FTP)"
+    return [f"Console: {title}", f"FINAL FANTASY VII: {answers['ff7']}", f"Files go to: {to}",
+            f"Languages: {answers['languages']}"]
 
 
 def _first_build_note(say, dd):
@@ -220,7 +257,6 @@ def run_guided(ask, say, platform, env, home) -> list:
     are saved to <data_dir>/last.json; with one there, the first question is whether to use them again."""
     dd = data_dir(platform, env, home)
     pm = _pm(platform)
-    out = pm.join(dd, "out")
     last = _load(os.path.join(dd, LAST))
     if last:
         say("Last time:")
@@ -237,17 +273,19 @@ def run_guided(ask, say, platform, env, home) -> list:
                 changed = True
             if last["target"] == "sd" and not os.path.isdir(last["sd"]):
                 say(f"{last['sd']} is not there now (is the SD card in?). Put the card in, or choose another folder.")
-                last["sd"] = _ask_folder(ask, say, platform, home, out)
+                last["sd"] = _ask_folder(ask, say, platform, home, _folders(dd, pm, last["console"])[0])
                 changed = True
             if changed:
                 _save(dd, last)
             return _argv(last, dd, pm)
         say("")
-    say("This makes the ff7-recomp-nx files for your Switch 2 from your own FINAL FANTASY VII (Steam).")
+    console = _ask_console(ask, say, last["console"] if last else None)
     say("")
-    answers = {"ff7": _ask_ff7(ask, say, platform, env, home)}
+    say(f"This makes the ff7-recomp-nx files for your {_title(console)} from your own FINAL FANTASY VII (Steam).")
     say("")
-    target, where = _ask_target(ask, say, platform, home, out)
+    answers = {"console": console, "ff7": _ask_ff7(ask, say, platform, env, home)}
+    say("")
+    target, where = _ask_target(ask, say, platform, home, _folders(dd, pm, console)[0], console)
     answers.update(target=target, **{target: where})
     say("")
     answers["languages"] = _ask_languages(ask, say)
@@ -258,12 +296,14 @@ def run_guided(ask, say, platform, env, home) -> list:
 
 
 def closing(argv, code) -> str:
-    """The guided start's last words, after main ran argv and returned code."""
+    """The guided start's last words, after main ran argv and returned code (argv's --console names the console; none:
+    Switch 2, the builder's default)."""
+    title = _title(argv[argv.index("--console") + 1] if "--console" in argv else consoles.DEFAULT)
     if code == 0:
         if "--sd" in argv:
-            return ("All done. If that folder is your SD card, eject it safely, put it in your Switch 2 and start "
+            return (f"All done. If that folder is your SD card, eject it safely, put it in your {title} and start "
                     "ff7-recomp-nx from the homebrew menu.")
-        return "All done. On your Switch 2, start ff7-recomp-nx from the homebrew menu."
+        return f"All done. On your {title}, start ff7-recomp-nx from the homebrew menu."
     log = os.path.join(argv[argv.index("--out") + 1], "builder.log") if "--out" in argv else None
     if log and not os.path.isfile(log):   # refused before the build made its folder (the kit, the toolchain)
         log = None

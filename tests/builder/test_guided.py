@@ -27,9 +27,11 @@ class Player:
     def __init__(self, *answers):
         self.answers = list(answers)
         self.prompts, self.said = [], []
+        self.said_before = []   # for each prompt, how many lines had been said
 
     def ask(self, prompt):
         self.prompts.append(prompt)
+        self.said_before.append(len(self.said))
         if not self.answers:
             raise AssertionError(f"no answer left for {prompt!r}; said so far: {self.said}")
         return self.answers.pop(0)
@@ -85,18 +87,18 @@ def test_data_dir_each_platform():
 
 
 def test_prompt_strips_quotes_from_pasted_path(games, tmp_path):
-    p = Player(f'"{GAME}" ', "2", "192.0.2.5:5000", "")
+    p = Player("2", f'"{GAME}" ', "2", "192.0.2.5:5000", "")
     argv = run(p, tmp_path)
     assert argv[argv.index("--ff7") + 1] == GAME
-    assert len(p.prompts) == 4 and not p.answers   # accepted at once: the FF7 folder asked once
-    # single quotes (PowerShell's drag and drop: & 'path') too
-    p = Player(f"& '{GAME}'", "2", "192.0.2.5:5000", "")
-    argv = run(p, tmp_path)
+    assert len(p.prompts) == 5 and not p.answers   # accepted at once: the FF7 folder asked once
+    # single quotes (PowerShell's drag and drop: & 'path') too (a fresh data folder: no last.json)
+    p = Player("2", f"& '{GAME}'", "2", "192.0.2.5:5000", "")
+    argv = run(p, tmp_path / "second")
     assert argv[argv.index("--ff7") + 1] == GAME
 
 
 def test_prompt_reasks_a_folder_that_is_not_ff7(games, tmp_path):
-    p = Player(r"C:\Games\Something Else", GAME, "2", "192.0.2.5:5000", "")
+    p = Player("2", r"C:\Games\Something Else", GAME, "2", "192.0.2.5:5000", "")
     argv = run(p, tmp_path)
     assert argv[argv.index("--ff7") + 1] == GAME
     assert any("No ff7_en game file" in s for s in p.said)
@@ -104,7 +106,7 @@ def test_prompt_reasks_a_folder_that_is_not_ff7(games, tmp_path):
 
 def test_prompt_reasks_bad_ftp_address(games, tmp_path):
     games["found"] = [GAME]
-    p = Player("1", "2", "192.0.2.5", "192.0.2.5:5000", "")
+    p = Player("2", "1", "2", "192.0.2.5", "192.0.2.5:5000", "")
     argv = run(p, tmp_path)
     assert argv[argv.index("--ftp") + 1] == "192.0.2.5:5000"
     ftp_prompts = [q for q in p.prompts if "<console-ip>:5000" in q]
@@ -117,39 +119,39 @@ def test_guided_found_games_numbered(games, tmp_path):
     other = r"D:\SteamLibrary\steamapps\common\FINAL FANTASY VII"
     games["found"] = [GAME, other]
     games["ok"].add(other)
-    p = Player("2", "2", "192.0.2.5:5000", "")
+    p = Player("2", "2", "2", "192.0.2.5:5000", "")
     argv = run(p, tmp_path)
     assert argv[argv.index("--ff7") + 1] == other
     assert f"  1: {GAME}" in p.said and f"  2: {other}" in p.said
     # the Steam folders asked are the platform's
     assert games["roots"][-1].endswith("Steam")
-    # one game found: Enter picks it (n: not last time's settings)
+    # one game found: Enter picks it (n: not last time's settings; Enter: last time's console)
     games["found"] = [GAME]
-    argv = run(Player("n", "", "2", "192.0.2.5:5000", ""), tmp_path)
+    argv = run(Player("n", "", "", "2", "192.0.2.5:5000", ""), tmp_path)
     assert argv[argv.index("--ff7") + 1] == GAME
 
 
 def test_guided_sd_target_and_languages(games, tmp_path):
     card = tmp_path / "card"
     card.mkdir()
-    p = Player(GAME, "1", str(tmp_path / "unplugged"), f'"{card}" ', "en,xx", " en, fr ")
+    p = Player("2", GAME, "1", str(tmp_path / "unplugged"), f'"{card}" ', "en,xx", " en, fr ")
     argv = run(p, tmp_path)
     dd = ddir(tmp_path)
-    assert argv == ["--ff7", GAME, "--out", ntpath.join(dd, "out"), "--work", ntpath.join(dd, "work"),
+    assert argv == ["--console", "switch2", "--ff7", GAME, "--out", ntpath.join(dd, "out"), "--work", ntpath.join(dd, "work"),
                     "--languages", "en,fr", "--sd", str(card)]
     text = p.text()
     assert "about 20 minutes" in text and dd in text and "GB" in text
     assert any("unplugged" in s and "is the SD card in" in s for s in p.said)
     assert any("xx" in s for s in p.said)
     # the default language is English (n: not last time's settings)
-    argv = run(Player("n", GAME, "1", str(card), ""), tmp_path)
+    argv = run(Player("n", "", GAME, "1", str(card), ""), tmp_path)
     assert argv[argv.index("--languages") + 1] == "en"
 
 
 def test_guided_offers_last_settings(games, tmp_path):
     card = tmp_path / "card"
     card.mkdir()
-    first = run(Player(GAME, "1", str(card), "en,de"), tmp_path)
+    first = run(Player("2", GAME, "1", str(card), "en,de"), tmp_path)
     saved = last_json(tmp_path)
     assert saved["ff7"] == GAME and saved["sd"] == str(card)
 
@@ -162,7 +164,7 @@ def test_guided_offers_last_settings(games, tmp_path):
     assert run(p, tmp_path) == first
 
     # no: the questions again
-    p = Player("n", GAME, "2", "192.0.2.5:5000", "")
+    p = Player("n", "", GAME, "2", "192.0.2.5:5000", "")
     argv = run(p, tmp_path)
     assert "--ftp" in argv and "--sd" not in argv
     assert last_json(tmp_path)["ftp"] == "192.0.2.5:5000"
@@ -171,7 +173,7 @@ def test_guided_offers_last_settings(games, tmp_path):
 def test_guided_last_settings_sd_folder_gone(games, tmp_path):
     card = tmp_path / "card"
     card.mkdir()
-    run(Player(GAME, "1", str(card), ""), tmp_path)
+    run(Player("2", GAME, "1", str(card), ""), tmp_path)
     card.rmdir()
     other = tmp_path / "card2"
     other.mkdir()
@@ -185,7 +187,7 @@ def test_guided_corrupt_last_json_asks_again(games, tmp_path):
     os.makedirs(ddir(tmp_path))
     with open(os.path.join(ddir(tmp_path), "last.json"), "w") as f:
         f.write("{not json")
-    p = Player(GAME, "2", "192.0.2.5:5000", "")
+    p = Player("2", GAME, "2", "192.0.2.5:5000", "")
     run(p, tmp_path)
     assert not p.prompts[0].startswith("Use the same settings")
 
@@ -193,7 +195,7 @@ def test_guided_corrupt_last_json_asks_again(games, tmp_path):
 def test_guided_words_are_for_players(games, tmp_path):
     card = tmp_path / "card"
     card.mkdir()
-    p = Player(GAME, "1", str(card), "")
+    p = Player("2", GAME, "1", str(card), "")
     run(p, tmp_path)
     text = p.text()
     for dev in ("tools/", "pip", "--kit", "repo", "Traceback"):
@@ -263,7 +265,7 @@ def test_main_guided_stopped_still_waits_on_windows(interactive, monkeypatch, ca
 def test_guided_last_settings_ff7_folder_moved(games, tmp_path):
     """Steam's "Move install folder": last time's FF7 folder fails the check, so it is asked again (and saved)."""
     moved = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY VII"
-    run(Player(GAME, "2", "192.0.2.5:5000", ""), tmp_path)
+    run(Player("2", GAME, "2", "192.0.2.5:5000", ""), tmp_path)
     games["ok"] = {moved}
     p = Player("", moved)
     argv = run(p, tmp_path)
@@ -274,7 +276,7 @@ def test_guided_last_settings_ff7_folder_moved(games, tmp_path):
 
 
 def test_guided_same_settings_skips_the_first_build_note(games, tmp_path):
-    run(Player(GAME, "2", "192.0.2.5:5000", ""), tmp_path)
+    run(Player("2", GAME, "2", "192.0.2.5:5000", ""), tmp_path)
     p = Player("")
     run(p, tmp_path)
     assert "about 20 minutes" not in p.text()
@@ -348,7 +350,7 @@ def test_guided_build_words_are_for_players(install, tmp_path, monkeypatch, caps
     monkeypatch.setattr(steam, "find_ff7", lambda roots: [])
     card = tmp_path / "card"
     card.mkdir()
-    answers = iter([str(install), "1", str(card), ""] + ([""] if sys.platform == "win32" else []))   # Windows: "Press Enter to close."
+    answers = iter(["2", str(install), "1", str(card), ""] + ([""] if sys.platform == "win32" else []))   # Windows: "Press Enter to close."
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     assert ff7nx_build.main([], env={"XDG_DATA_HOME": str(tmp_path / "xdg"), "LOCALAPPDATA": str(tmp_path / "xdg")}) == 0
     out = capsys.readouterr()
@@ -407,3 +409,84 @@ def test_parse_target_spaces():
     for bad in ("192.0 .2.5:5000", "192.0.2.5", ":5000", "192.0.2.5:", "192.0.2.5:0", "192.0.2.5:5 000"):
         with pytest.raises(ValueError):
             ftp.parse_target(bad)
+
+
+# ---- S1b Task 7: the console question ----
+CONSOLE_QUESTION = ["Which console are these files for?", "  1: Nintendo Switch (the original, Lite or OLED)",
+                    "  2: Nintendo Switch 2"]
+
+
+def test_guided_asks_console_first(games, tmp_path):
+    """The console is the first question (before the FF7 folder); Switch 1 gets --console switch1 and its own folders,
+    out-switch1 and work-switch1 (D2). P7: every line said after the answer that names a console says Switch 1."""
+    games["found"] = [GAME]
+    p = Player("1", "", "2", "192.0.2.5:5000", "")
+    argv = run(p, tmp_path)
+    dd = ddir(tmp_path)
+    assert argv == ["--console", "switch1", "--ff7", GAME, "--out", ntpath.join(dd, "out-switch1"),
+                    "--work", ntpath.join(dd, "work-switch1"), "--languages", "en", "--ftp", "192.0.2.5:5000"]
+    assert p.said[:3] == CONSOLE_QUESTION and p.prompts[0] == "Type 1 or 2: " and p.said_before[0] == 3
+    after = p.said[p.said_before[0]:] + p.prompts[1:]
+    named = [x for x in after if "Switch" in x]
+    assert named and all("Switch 1" in x and "Switch 2" not in x for x in named), named
+    assert any(x.startswith("This makes the ff7-recomp-nx files for your Switch 1") for x in after), after
+    assert last_json(tmp_path)["console"] == "switch1"
+    # the next start offers it, the console first
+    p = Player("")
+    assert run(p, tmp_path) == argv
+    assert p.said[:2] == ["Last time:", "  Console: Switch 1"]
+
+
+def test_guided_console_needs_an_answer(games, tmp_path):
+    """No last.json: Enter is no answer (the question is asked again); 2 is Switch 2, with today's out and work."""
+    p = Player("", "3", "2", GAME, "2", "192.0.2.5:5000", "")
+    argv = run(p, tmp_path)
+    dd = ddir(tmp_path)
+    assert p.prompts[:3] == ["Type 1 or 2: "] * 3
+    assert argv[:2] == ["--console", "switch2"]
+    assert argv[argv.index("--out") + 1] == ntpath.join(dd, "out")
+    assert argv[argv.index("--work") + 1] == ntpath.join(dd, "work")
+
+
+def test_guided_declined_last_json_enter_keeps_its_console(games, tmp_path):
+    """Last time's settings declined: Enter at the console question picks last time's console, and the prompt says so."""
+    run(Player("1", GAME, "2", "192.0.2.5:5000", ""), tmp_path)
+    p = Player("n", "", GAME, "2", "192.0.2.5:5000", "")
+    argv = run(p, tmp_path)
+    assert p.prompts[1] == "Type 1 or 2 (Enter: Switch 1, as last time): "
+    assert argv[:2] == ["--console", "switch1"]
+    # 2 still changes it
+    argv = run(Player("n", "2", GAME, "2", "192.0.2.5:5000", ""), tmp_path)
+    assert argv[:2] == ["--console", "switch2"] and last_json(tmp_path)["console"] == "switch2"
+
+
+def test_guided_old_last_json_is_switch2(games, tmp_path):
+    """0.1.0's last.json has no console: it is offered as Switch 2 (its first line says so), and accepting it builds
+    for Switch 2 in today's out and work."""
+    os.makedirs(ddir(tmp_path))
+    with open(os.path.join(ddir(tmp_path), "last.json"), "w", encoding="utf-8") as f:
+        json.dump({"ff7": GAME, "target": "ftp", "ftp": "192.0.2.5:5000", "languages": "en"}, f)
+    p = Player("")
+    argv = run(p, tmp_path)
+    assert p.said[:2] == ["Last time:", "  Console: Switch 2"]
+    assert "  Files go to: the Switch 2 at 192.0.2.5:5000 (FTP)" in p.said
+    dd = ddir(tmp_path)
+    assert argv == ["--console", "switch2", "--ff7", GAME, "--out", ntpath.join(dd, "out"),
+                    "--work", ntpath.join(dd, "work"), "--languages", "en", "--ftp", "192.0.2.5:5000"]
+
+
+def test_guided_last_json_unknown_console_asks_again(games, tmp_path):
+    os.makedirs(ddir(tmp_path))
+    with open(os.path.join(ddir(tmp_path), "last.json"), "w", encoding="utf-8") as f:
+        json.dump({"console": "switch3", "ff7": GAME, "target": "ftp", "ftp": "192.0.2.5:5000", "languages": "en"}, f)
+    p = Player("2", GAME, "2", "192.0.2.5:5000", "")
+    run(p, tmp_path)
+    assert p.prompts[0] == "Type 1 or 2: "
+
+
+def test_closing_names_console(tmp_path):
+    for argv, title, other in ((["--console", "switch1"], "Switch 1", "Switch 2"),
+                               (["--console", "switch2"], "Switch 2", "Switch 1"), ([], "Switch 2", "Switch 1")):
+        for target in (["--sd", "c"], ["--ftp", "h:1"]):
+            words = guided.closing(argv + ["--ff7", "f", "--out", str(tmp_path)] + target, 0)
+            assert f"your {title}" in words and other not in words, words

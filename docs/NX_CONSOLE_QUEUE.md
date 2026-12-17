@@ -10,7 +10,11 @@ check, Claude also sets `sdmc:/ff7-recomp-nx/config/env.txt`.
 **The builder command for console runs (Zak, 2026-12-14):** reuse one `--out` folder across runs (one `build/q-...` folder:
 its lift and objects are cached, and their keys are unchanged when only the runtime changes, so a run costs the link and
 the stage). Build the card at queue time, without `--ftp`:
-`"$PY" builder/ff7nx_build.py --kit build/kit/kit-switch2-<VERSION>.zip --ff7 "$FF7_INSTALL" --out build/<out>`.
+`"$PY" builder/ff7nx_build.py --console switch2 --kit build/kit/kit-switch2-<VERSION>.zip --ff7 "$FF7_INSTALL" --out build/<out>`.
+For Switch 1 (S1b), the console and its kit change, and the `--out` is always `build/q-switch1` (one folder: its lift and
+objects stay cached across Switch 1 runs):
+`"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<VERSION>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`.
+A kit of the other console is refused (exit 3) before anything is built.
 When FTP is up, only the push remains, with `--push-only` (no `--kit` or `--ff7` needed, and build options are ignored with a log line; it refuses an `--out` that was never
 fully staged, and sends nothing then):
 `"$PY" builder/ff7nx_build.py --push-only --out build/<out> --ftp "$FF7NX_CONSOLE"`. The `--kit ... --ftp` command lines in

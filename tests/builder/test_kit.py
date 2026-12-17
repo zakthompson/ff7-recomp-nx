@@ -204,3 +204,50 @@ def test_link_or_nro_file_not_in_manifest_refused(tmp_path, rel):
     write(os.path.join(kit_dir, *rel.split("/")), b"added")
     with pytest.raises(KitError, match=rf"kit file {re.escape(rel)} is not in the manifest: the kit is damaged"):
         open_kit(kit_dir, str(tmp_path / "work"))
+
+
+# ---- S1b Task 7: the kit's console ----
+def test_kit_console_from_its_console_file(tmp_path):
+    for c in ("switch1", "switch2"):
+        logs = []
+        kit = open_kit(make_fake_kit(tmp_path, name=c, console=c), str(tmp_path / "work"), log=logs.append)
+        assert kit.console == c and kit.console_note is None and logs == []
+
+
+def test_kit_without_console_file_is_switch2(kit_dir, tmp_path):
+    """P11: 0.1.0's kit has no CONSOLE: a Switch 2 kit, and the kit says why (the builder logs it)."""
+    kit = open_kit(kit_dir, str(tmp_path / "work"))
+    assert kit.console == "switch2"
+    assert kit.console_note == "no CONSOLE file: a Switch 2 kit, 0.1.0's format"
+
+
+@pytest.mark.parametrize("value", [b"switch3\n", b"\n", b"Switch1\n", b"switch1\nswitch2\n"])
+def test_kit_unknown_console_refused(value, tmp_path):
+    """P11: a CONSOLE that is not one console's key is refused (exit 3 in the builder), never read as Switch 2."""
+    kit = make_fake_kit(tmp_path, extra={"CONSOLE": value})
+    with pytest.raises(KitError, match=r"^kit file CONSOLE names the console .*, which this builder does not know "
+                                       r"\(switch1, switch2\): use the builder that came with this kit$"):
+        open_kit(kit, str(tmp_path / "work"))
+
+
+def test_kits_of_both_consoles_one_version_one_work(tmp_path):
+    """Both consoles' kits carry one VERSION and unpack to <work>/kit/<VERSION>/: going from one to the other in the
+    same --work unpacks again (logged, their MANIFESTs differ), and the kit opened is the one asked for."""
+    work = str(tmp_path / "work")
+    z1 = zip_kit(make_fake_kit(tmp_path, name="k1", console="switch1"), str(tmp_path / "kit-switch1-v0.0.0-test.zip"))
+    z2 = zip_kit(make_fake_kit(tmp_path, name="k2", console="switch2"), str(tmp_path / "kit-switch2-v0.0.0-test.zip"))
+    assert open_kit(z1, work).console == "switch1"
+    logs = []
+    k = open_kit(z2, work, log=logs.append)
+    assert k.console == "switch2" and os.listdir(os.path.join(k.root, "sd", "shaders")) == ["FFNx.flat.vk.frag"]
+    assert any("holds another kit of version v0.0.0-test" in m for m in logs), logs
+    logs = []
+    assert open_kit(z1, work, log=logs.append).console == "switch1"
+    assert any("holds another kit of version v0.0.0-test" in m for m in logs), logs
+
+
+def test_no_kit_names_the_consoles_zip(tmp_path):
+    with pytest.raises(KitError, match=r"kit-switch1-<VERSION>\.zip"):
+        open_kit(str(tmp_path / "nowhere.zip"), str(tmp_path / "work"), console="switch1")
+    with pytest.raises(KitError, match=r"kit-switch2-<VERSION>\.zip"):
+        open_kit(str(tmp_path / "nowhere.zip"), str(tmp_path / "work"))

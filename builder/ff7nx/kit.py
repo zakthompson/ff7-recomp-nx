@@ -2,8 +2,11 @@
 commands for this machine.
 
 A kit zip is unpacked once, to <work>/kit/<VERSION>/ (again only when the folder there holds another kit's
-MANIFEST.sha256: a kit rebuilt under the same version); a kit folder is used in place. Every open checks every file
-MANIFEST.sha256 lists, so a damaged download or a changed file is refused before anything is built with it.
+MANIFEST.sha256: a kit rebuilt under the same version, or the other console's kit, which carries the same VERSION); a
+kit folder is used in place. Every open checks every file MANIFEST.sha256 lists, so a damaged download or a changed file
+is refused before anything is built with it.
+The kit's console (Kit.console) is its CONSOLE file's key, switch1 or switch2. A kit without the file is 0.1.0's
+format, a Switch 2 kit (Kit.console_note says so, for the builder's log); a CONSOLE naming any other value is refused.
 """
 import json
 import os
@@ -13,6 +16,7 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 
+from . import consoles
 from . import kitformat as kf
 from .kitformat import FORMAT2_TOKENS, GEN, GUEST_RSP, KIT, KitError, OUT  # noqa: F401  (re-exported)
 from .util import sha256_file
@@ -46,6 +50,8 @@ class Kit:
     compile_args: list = field(default_factory=list)   # compile.args, the tokens left in
     final_args: list = field(default_factory=list)     # link/final.args, the tokens left in
     wrapped: frozenset = frozenset()                   # link/WRAPPED: no game object may reference one
+    console: str = consoles.DEFAULT                    # CONSOLE's key (consoles.KEYS)
+    console_note: "str | None" = None                  # why console is not CONSOLE's (a kit without one), for the log
 
 
 def _safe_rel(rel):
@@ -151,9 +157,25 @@ def _json(root, name):
         raise KitError(f"kit file {name} is not JSON ({e}): {DAMAGED}") from None
 
 
-def open_kit(path: str, work: str, log=lambda m: None) -> Kit:
+NO_CONSOLE = f"no {kf.CONSOLE} file: a Switch 2 kit, 0.1.0's format"
+
+
+def _console(root):
+    """(the kit's console key, the note when it has no CONSOLE file); KitError for a CONSOLE that names no console."""
+    if not os.path.isfile(os.path.join(root, kf.CONSOLE)):
+        return consoles.DEFAULT, NO_CONSOLE
+    key = _read(root, kf.CONSOLE).strip()
+    if key not in consoles.KEYS:
+        raise KitError(f"kit file {kf.CONSOLE} names the console {key!r}, which this builder does not know "
+                       f"({', '.join(consoles.KEYS)}): use the builder that came with this kit")
+    return key, None
+
+
+def open_kit(path: str, work: str, log=lambda m: None, console=None) -> Kit:
     """The kit at path (a zip, unpacked once under <work>/kit/, or a folder), its manifest checked. A kit without
-    FORMAT is the devkitPro builder's (format 1): refused with OLD_KIT."""
+    FORMAT is the devkitPro builder's (format 1): refused with OLD_KIT. console: the console the build is for, named
+    by the message when there is no kit at path (default consoles.DEFAULT); open_kit does not compare it with the
+    kit's (the builder does, rule D2)."""
     path = os.path.abspath(path)
     if os.path.isdir(path):
         root = path
@@ -167,13 +189,15 @@ def open_kit(path: str, work: str, log=lambda m: None) -> Kit:
             root = _unpack(path, os.path.abspath(work), log, force=True)
             verify(root)
     else:
-        raise KitError(f"no kit at {path}: give --kit the kit-switch2-<VERSION>.zip (or its unpacked folder)")
+        raise KitError(f"no kit at {path}: give --kit the {kf.zip_name(console or consoles.DEFAULT, '<VERSION>')} "
+                       "(or its unpacked folder)")
     if not os.path.isfile(os.path.join(root, kf.FORMAT)):
         raise KitError(OLD_KIT)
     fmt = _read(root, kf.FORMAT).strip()
     if fmt != kf.KIT_FORMAT:
         raise KitError(f"this kit is kit format {fmt}, which this builder does not read (it reads format "
                        f"{kf.KIT_FORMAT}): use the builder that came with the kit")
+    kit_console, console_note = _console(root)
     tc = _json(root, kf.TOOLCHAIN)
     nacp = _json(root, kf.NACP_JSON)
     if not isinstance(tc, dict) or not isinstance(tc.get("llvm"), str):
@@ -192,7 +216,18 @@ def open_kit(path: str, work: str, log=lambda m: None) -> Kit:
             raise KitError(f"kit file {rel} is missing: {DAMAGED}")
     return Kit(root=root, version=_read(root, kf.VERSION).strip(), nacp_version=_read(root, kf.NACP_VERSION).strip(),
                liftversion=_read(root, kf.LIFTVERSION).strip(), compileversion=_read(root, kf.COMPILEVERSION).strip(),
-               toolchain=tc, nacp=nacp, compile_args=compile_args, final_args=final_args, wrapped=wrapped)
+               toolchain=tc, nacp=nacp, compile_args=compile_args, final_args=final_args, wrapped=wrapped,
+               console=kit_console, console_note=console_note)
+
+
+def console_mismatch(kit, console):
+    """Rule D2's refusal when the build is for console and the kit is another console's (one line, for log.fail's
+    `kit: refused: `); None when they agree. <VERSION> stays literal: the other console's kit may have another."""
+    if kit.console == console:
+        return None
+    return (f"this kit is for the {consoles.get(kit.console).title} ({kf.zip_name(kit.console, kit.version)}), but the "
+            f"build is for the {consoles.get(console).title}: use {kf.zip_name(console, '<VERSION>')}, or --console "
+            f"{kit.console}")
 
 
 def _check_tokens(name, args, allowed):

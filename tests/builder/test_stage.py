@@ -167,6 +167,17 @@ def test_marker_written_last_outside_the_card(src, tmp_path):
     assert not any(n.endswith(".staged") for n in files_under(out / "sd") + files_under(out / "sd-seed"))
 
 
+def test_staged_marker_names_console(src, tmp_path):
+    """S1b Task 7: .staged gains `console: <key>` (the console the card was staged for); the default is switch2."""
+    out = go(src, tmp_path, kit_version="v1")
+    assert stage.read_marker(str(out))["console"] == "switch2"
+    write(os.path.join(src.shaders, "FFNx.flat.gles.frag"), b"GLES")
+    stage.stage_sd(src, str(out), console="switch1", kit_version="v1")
+    m = stage.read_marker(str(out))
+    assert m["console"] == "switch1" and m["kit"] == "v1"
+    assert (out / ".staged").read_text().splitlines()[:2] == ["kit: v1", "console: switch1"]
+
+
 def test_interrupted_stage_leaves_no_marker(src, tmp_path):
     out = go(src, tmp_path)
     assert stage.read_marker(str(out))

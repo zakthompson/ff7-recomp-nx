@@ -458,7 +458,7 @@ def test_allow_dirty_logged(tmp_path, capsys):
     log = capsys.readouterr().out
     assert rc == 0, log
     assert f"make_kit: packing a dirty tree (--allow-dirty): VERSION {version}" in log
-    assert "gate: PASS (0 archives, 2 objects, 0 recomp_ members, 0 sub_ symbols)" in log
+    assert "gate: PASS (console switch2; 0 archives, 2 objects, 0 recomp_ members, 0 sub_ symbols)" in log
     zpath = out / f"kit-switch2-{version}.zip"
     assert f"kit: {zpath} (" in log and f"version {version}, format 2, runtime.o " in log
     with zipfile.ZipFile(zpath) as z:

@@ -27,13 +27,15 @@ It also checks that the kit is whole for its console (S1b Task 6), and refuses:
     beginning -mcpu=cortex-a78c (the flag is -mcpu=cortex-a78c+crypto: a prefix, P14);
   - sd/shaders/ holding no shader, or any but the console's set (consoles.py's shader_tag: *.gles.* or *.vk.*);
   - on switch1, any ARMv8.1+ instruction in link/runtime.o, by tools/nx/a57_scan.py (P2: objdump's mnemonic column;
-    --objdump, default devkitA64's; read from a copy with its code merged into one section, a57_scan_block), or no
-    link/runtime.o to scan;
+    --objdump, default devkitA64's; read from a copy with its code merged into one section by the ld beside objdump,
+    a57_scan_block; with no ld there, runtime.o itself is scanned, which on a real block takes hours, and a
+    `gate: no ld beside <objdump>: scanning <runtime.o> unmerged (slow)` line says so), or no link/runtime.o to scan;
   - on switch1, a launcher romfs image (nro/romfs.bin) without deko3d's shaders/{fill_vsh,fill_fsh,fill_aa_fsh}.dksh,
     which borealis' deko3d renderer loads (or no image); on switch2, any *.dksh in it (P13).
 A file nm or ar cannot read is refused too: what is not read is not known to be clean.
 It prints the paths it looks for (`gate: no file may hold <p>, ...`), then
-`gate: PASS (<n> archives, <m> objects, 0 recomp_ members, 0 sub_ symbols)` and exits 0, or one line
+`gate: PASS (console <key>; <n> archives, <m> objects, 0 recomp_ members, 0 sub_ symbols)` (on switch1 ending
+`, A57 scan 0)`: the runtime block was scanned) and exits 0, or one line
 `REFUSED <file>: <why>` per problem and exits 1. A zip is unpacked to a temporary folder first.
 nm, ar and objdump default to devkitA64's ($DEVKITPRO, else /opt/devkitpro). tools/nx/make_kit.py runs gate() before
 it writes a kit.
@@ -216,10 +218,12 @@ def _read_console(kit_dir):
 def a57_scan_block(path, objdump=None):
     """tools/nx/a57_scan.py's (count, hits) for the runtime block at path, read from a copy whose code is merged into one
     section (MERGE_SCRIPT) by the ld beside objdump (default devkitA64's). Without an ld there (a stand-in objdump),
-    path itself is scanned: the same instructions, only slower. RuntimeError when the merge or the scan fails."""
+    path itself is scanned: the same instructions, only slower (hours on a real block), and one line says so.
+    RuntimeError when the merge or the scan fails."""
     od = objdump or a57_scan.objdump_default()
     ld = od[:-len("objdump")] + "ld" if od.endswith("objdump") else ""
     if not os.path.isfile(ld):
+        print(f"gate: no ld beside {od}: scanning {path} unmerged (slow)", flush=True)
         return a57_scan.scan_file(path, od)
     with tempfile.TemporaryDirectory(prefix="kit_gate-a57-") as tmp:
         script, merged = os.path.join(tmp, "merge.ld"), os.path.join(tmp, "runtime-merged.o")
@@ -381,8 +385,12 @@ def paths_line(paths):
 
 
 def pass_line(kit_dir):
-    return (f"gate: PASS ({count_archives(kit_dir)} archives, {count_objects(kit_dir)} objects, 0 recomp_ members, "
-            "0 sub_ symbols)")
+    """The PASS line for a kit gate() passed: its console, the counts and, on switch1, the A57 scan's 0 (gate() refuses
+    a Switch 1 kit whose runtime block scans otherwise)."""
+    console, _ = _read_console(kit_dir)
+    a57 = ", A57 scan 0" if console == "switch1" else ""
+    return (f"gate: PASS (console {console or 'unknown'}; {count_archives(kit_dir)} archives, {count_objects(kit_dir)} "
+            f"objects, 0 recomp_ members, 0 sub_ symbols{a57})")
 
 
 def main(argv=None):

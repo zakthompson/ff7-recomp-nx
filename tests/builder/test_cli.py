@@ -6,6 +6,7 @@ import sys
 import pytest
 
 import ff7nx_build
+from ff7nx import stage
 from conftest import (COMPILE_ARGS, FAKE_LIFT_SOURCES, FINAL_ARGS, KIT_LLVM, fake_python, fakecc_calls, make_fake_kit,
                       make_fake_llvm, tool, unrunnable, write)
 
@@ -372,12 +373,14 @@ def test_kit_and_ff7_still_required_without_push_only(capsys):
 def test_push_only_ignores_build_options(staged_out, fake_push, capsys):
     write(str(staged_out / ".staged"), b"kit: v1\nstaged: t\n")
     argv = ["--kit", "k.zip", "--ff7", "x", "--jobs", "2", "--copy", "--languages", "en", "--work", "w",
-            "--guest-debug", "--allow-toolchain-mismatch", "--llvm", "l", "--push-only", "--out", str(staged_out),
-            "--ftp", "h:1"]
+            "--guest-debug", "--allow-toolchain-mismatch", "--llvm", "l", "--console", "switch1", "--push-only", "--out",
+            str(staged_out), "--ftp", "h:1"]
     assert ff7nx_build.main(argv, env={}) == 0
     assert fake_push == [(str(staged_out), "h", 1, False)]
+    out = lines(capsys)
     assert ("push-only: ignoring build options: --kit, --ff7, --work, --jobs, --guest-debug, --languages, --copy, "
-            "--allow-toolchain-mismatch, --llvm") in lines(capsys)
+            "--allow-toolchain-mismatch, --llvm, --console") in out
+    assert "was staged from kit v1 for the Switch 2 at t" in out   # a marker without console: 0.1.0's, a Switch 2 card
 
 
 def test_cli_version(capsys):
@@ -428,3 +431,90 @@ def test_cli_ctrl_c_says_stopped(where, install, kit_dir, llvm_dir, tmp_path, ca
     out = capsys.readouterr()
     assert out.out.splitlines()[-1] == "Stopped." and "Traceback" not in out.out + out.err
     assert f"[builder] {where}: stopped (Ctrl-C)" in (tmp_path / "out" / "builder.log").read_text()
+
+
+# ---- S1b Task 7: the builder picks the console (rule D2) ----
+def staged(out):
+    game = out / "sd" / "ff7-recomp-nx" / "game"
+    return (sorted(os.listdir(game / "shaders")),
+            (out / "sd-seed" / "ff7-recomp-nx" / "game" / "FFNx.toml").read_text(),
+            stage.read_marker(str(out)))
+
+
+def test_console_from_kit(install, llvm_dir, tmp_path, capsys):
+    """No --console: a --kit's CONSOLE picks the console. A Switch 1 kit stages its OpenGL ES set and renderer 1, and
+    the kit: line and the staging marker name the console."""
+    kit = make_fake_kit(tmp_path, console="switch1")
+    assert run(args(kit, install, tmp_path), llvm_dir) == 0
+    out = lines(capsys)
+    assert re.search(r"^\[builder\] kit: version v0\.0\.0-test for the Switch 1 \(", out, re.M), out
+    assert "no CONSOLE file" not in out
+    shaders, toml, marker = staged(tmp_path / "out")
+    assert shaders == ["FFNx.flat.gles.frag"]
+    assert "renderer_backend = 1" in toml
+    assert marker["console"] == "switch1" and marker["kit"] == "v0.0.0-test"
+    # --console switch1 said outright: the same build
+    assert run(args(kit, install, tmp_path, "--console", "switch1"), llvm_dir) == 0
+    assert "for the Switch 1 (" in lines(capsys)
+
+
+SWITCH1_REFUSAL = ("[builder] kit: refused: this kit is for the Switch 2 (kit-switch2-v0.0.0-test.zip), but the build is "
+                   "for the Switch 1: use kit-switch1-<VERSION>.zip, or --console switch2")
+
+
+def test_console_mismatch_refused(install, llvm_dir, tmp_path, capsys):
+    """--console switch1 with a Switch 2 kit: exit 3, one line (P8: log.fail's `kit: refused:` prefix once), before
+    anything is lifted. P9: with --work outside --out, --out holds builder.log alone; with the default --work
+    (<out>/.work), the zip's unpack under <work>/kit/ is the only other write (no lift, obj, sd/, sd-seed/ or .staged)."""
+    from test_frozen import kitzip
+    zk = kitzip(make_fake_kit(tmp_path, console="switch2"), str(tmp_path / "kit-switch2-v0.0.0-test.zip"))
+    out = tmp_path / "out"
+    out.mkdir()   # a rerun's --out: builder.log is written from the start
+    assert run(args(zk, install, tmp_path, "--console", "switch1", work="work"), llvm_dir) == 3
+    said = lines(capsys).splitlines()
+    assert SWITCH1_REFUSAL in said, said
+    assert [x for x in said if ": refused: " in x] == [SWITCH1_REFUSAL]   # one line
+    assert sorted(os.listdir(out)) == ["builder.log"]
+    assert SWITCH1_REFUSAL in (out / "builder.log").read_text().splitlines()
+    assert not (tmp_path / "work" / "lift").exists() and not (tmp_path / "work" / "obj").exists()
+    # the default --work: the kit's unpack, nothing else
+    other = tmp_path / "out2"
+    assert run(args(zk, install, tmp_path, "--console", "switch1", out="out2"), llvm_dir) == 3
+    assert SWITCH1_REFUSAL in lines(capsys).splitlines()
+    for rel in (".work/lift", ".work/obj", "sd", "sd-seed", ".staged"):
+        assert not (other / rel).exists(), rel
+    assert sorted(os.listdir(other / ".work")) == ["kit"]
+    # the other way round: a Switch 1 kit, --console switch2
+    k1 = make_fake_kit(tmp_path, console="switch1", name="kit1")
+    assert run(args(k1, install, tmp_path, "--console", "switch2", out="out3"), llvm_dir) == 3
+    assert ("[builder] kit: refused: this kit is for the Switch 1 (kit-switch1-v0.0.0-test.zip), but the build is for "
+            "the Switch 2: use kit-switch2-<VERSION>.zip, or --console switch1") in lines(capsys).splitlines()
+
+
+def test_old_kit_is_switch2(install, kit_dir, llvm_dir, tmp_path, capsys):
+    """A kit without CONSOLE (0.1.0's format) builds as Switch 2, and the log says why (P11); --console switch1 with it
+    is refused."""
+    assert not os.path.exists(os.path.join(kit_dir, "CONSOLE"))
+    assert run(args(kit_dir, install, tmp_path), llvm_dir) == 0
+    out = lines(capsys)
+    assert "[builder] kit: no CONSOLE file: a Switch 2 kit, 0.1.0's format" in out.splitlines()
+    assert "for the Switch 2 (" in out
+    shaders, toml, marker = staged(tmp_path / "out")
+    assert shaders == ["FFNx.flat.vk.frag"] and "renderer_backend = 5" in toml and marker["console"] == "switch2"
+    assert run(args(kit_dir, install, tmp_path, "--console", "switch1", out="o1"), llvm_dir) == 3
+    assert "but the build is for the Switch 1" in lines(capsys)
+
+
+def test_unknown_console_in_kit_refused(install, llvm_dir, tmp_path, capsys):
+    """P11: a CONSOLE this builder does not know is refused with exit 3, not read as Switch 2."""
+    kit = make_fake_kit(tmp_path, console="switch3")
+    assert run(args(kit, install, tmp_path), llvm_dir) == 3
+    out = lines(capsys)
+    assert ("[builder] kit: refused: kit file CONSOLE names the console 'switch3', which this builder does not know "
+            "(switch1, switch2): use the builder that came with this kit") in out.splitlines(), out
+    assert not (tmp_path / "out" / ".work" / "lift").exists()
+
+
+def test_console_option_is_a_known_console(install, kit_dir, tmp_path, capsys):
+    assert ff7nx_build.main(args(kit_dir, install, tmp_path, "--console", "switch3"), env={}) == 64
+    assert "switch1" in lines(capsys)

@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""ff7nx_build: build ff7-recomp-nx for the Switch 2 from your own FINAL FANTASY VII (Steam) and the engine kit.
+"""ff7nx_build: build ff7-recomp-nx (Switch 1 or Switch 2) from your own FINAL FANTASY VII (Steam) and the engine kit.
 
-usage: ff7nx_build.py --kit KIT --ff7 DIR [--out DIR] [--work DIR] [--llvm DIR] [--sd DIR] [--ftp HOST:PORT]
-                      [--jobs N] [--guest-debug] [--languages en,fr,de,es] [--reseed] [--copy]
+usage: ff7nx_build.py --kit KIT --ff7 DIR [--console switch1|switch2] [--out DIR] [--work DIR] [--llvm DIR] [--sd DIR]
+                      [--ftp HOST:PORT] [--jobs N] [--guest-debug] [--languages en,fr,de,es] [--reseed] [--copy]
                       [--allow-toolchain-mismatch] [--version]
        ff7nx_build.py --push-only --out DIR [--sd DIR] [--ftp HOST:PORT] [--reseed]
-       ff7nx_build.py --self-test [--kit KIT] [--llvm DIR]
+       ff7nx_build.py --self-test [--kit KIT] [--console switch1|switch2] [--llvm DIR]
        ff7nx_build.py   (no arguments, from a terminal: the guided start)
-(the frozen app, ff7nx-builder, takes the same; its --kit defaults to the package's kit/kit-switch2-*.zip)
+(the frozen app, ff7nx-builder, takes the same; its --kit defaults to the package's kit for the console,
+kit/kit-switch1-*.zip or kit/kit-switch2-*.zip)
+
+The console (rule D2): --console if given, else the CONSOLE of the --kit given, else switch2 (0.1.0's command lines
+keep working). Each console has its own kit (kit-switch1-<VERSION>.zip, kit-switch2-<VERSION>.zip): a --console the
+kit is not for is refused with exit 3 at the kit step, before anything is lifted. A kit without CONSOLE is 0.1.0's, a
+Switch 2 kit (logged); one whose CONSOLE names another value is refused (exit 3). The stage is the console's (its
+shader set, FFNx's renderer), and out/.staged names it.
 
 The steps, in order: check (the FF7 folder: the Steam 1.02 exe and its data), kit (opened, every file checked
 against its manifest), toolchain (the bundled LLVM: --llvm DIR, else $FF7NX_LLVM, else the llvm/ folder beside the
@@ -21,12 +28,12 @@ passed, nothing is lifted, compiled or staged: the only writes are a zip kit's u
 builder.log (when --out exists). A build that succeeds removes the kits unpacked under <work>/kit/ and the object
 folders under <work>/obj/ that it did not use (logged `work: removed ...`; ff7nx/prune.py).
 With no arguments and an interactive stdin (a player double-clicking the app), the guided start (ff7nx/guided.py) asks
-for the FF7 folder (Steam's are found: ff7nx/steam.py), --sd or --ftp and the languages, then runs that build; on
-Windows, the frozen app then waits for Enter before its window closes.
+for the console (Switch 1 or Switch 2), the FF7 folder (Steam's are found: ff7nx/steam.py), --sd or --ftp and the
+languages, then runs that build; on Windows, the frozen app then waits for Enter before its window closes.
 --push-only runs just the push (and with --sd, the copy), of an --out folder a build finished staging (retry a failed push, or push a card
 built earlier): no check, kit, toolchain, lift, compile, link or stage. --kit and --ff7 are not needed, and the
-build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy --allow-toolchain-mismatch --llvm) are
-ignored with it (one log line names them), so a failed build command can be re-run with --push-only added. An --out that was never fully staged (no
+build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy --allow-toolchain-mismatch --llvm
+--console) are ignored with it (one log line names them), so a failed build command can be re-run with --push-only added. An --out that was never fully staged (no
 .staged marker: a stage that was interrupted, or never ran) is refused with exit 1, and nothing is sent.
 Every step logs `[builder] <step>: ...` here and in <out>/builder.log.
 --self-test checks this machine can build (the lift's packages, clang and ld.lld on a sample, the NRO writer, the kit,
@@ -53,7 +60,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ff7nx import check, frozen, ftp, guided, sdcopy, selftest, stage, toolchain  # noqa: E402
+from ff7nx import check, consoles, frozen, ftp, guided, sdcopy, selftest, stage, toolchain  # noqa: E402
 from ff7nx import compile as guest  # noqa: E402
 from ff7nx import kit as kitmod  # noqa: E402
 from ff7nx import lift, link, prune  # noqa: E402
@@ -113,8 +120,11 @@ def parse_args(argv, env):
                         "needed; build options are ignored)")
     p.add_argument("--self-test", action="store_true",
                    help="check this machine can build (no --ff7 needed): PASS or FAIL for each check")
-    p.add_argument("--kit",  help="the engine kit: kit-switch2-<VERSION>.zip (or its unpacked folder; default the "
-                                  "package's kit/kit-switch2-*.zip)")
+    p.add_argument("--kit",  help="the engine kit: kit-<console>-<VERSION>.zip (or its unpacked folder; default the "
+                                  "package's kit/kit-<console>-*.zip)")
+    p.add_argument("--console", choices=consoles.KEYS,
+                   help="the console the build is for (default: the --kit's own, else switch2); a kit for the other "
+                        "console is refused")
     p.add_argument("--ff7",  help="your FINAL FANTASY VII folder (Steam)")
     p.add_argument("--out", default="ff7nx-out", help="where the SD card's files go (default ./ff7nx-out)")
     p.add_argument("--work", help="the caches: unpacked kit, lift, objects, link (default <out>/.work)")
@@ -150,18 +160,21 @@ def parse_args(argv, env):
             p.error("--push-only pushes a staged --out folder: it needs --ftp HOST:PORT or --sd DIR")
         given = [f for f, v in (("--kit", a.kit), ("--ff7", a.ff7), ("--work", a.work), ("--jobs", a.jobs),
                                 ("--guest-debug", a.guest_debug), ("--languages", a.languages), ("--copy", a.copy),
-                                ("--allow-toolchain-mismatch", a.allow_toolchain_mismatch), ("--llvm", a.llvm))
+                                ("--allow-toolchain-mismatch", a.allow_toolchain_mismatch), ("--llvm", a.llvm),
+                                ("--console", a.console))
                  if v]
         a.ignored = given
         a.languages, a.jobs_from = stage.DEFAULT_LANGS, None
         return a
-    if not a.kit:   # the package's kit: kit/kit-switch2-*.zip beside the app (several, or none: refused at the kit
-        try:        # step when frozen; from source, none is a usage error)
-            a.kit = a.kit_default = frozen.default_kit(frozen.app_dir())
+    # rule D2: --console, else a --kit's own CONSOLE (a.want stays None: read at the kit step), else switch2
+    a.want = a.console or (None if a.kit else consoles.DEFAULT)
+    if not a.kit:   # the package's kit for the console: kit/kit-<console>-*.zip beside the app (several, or none:
+        try:        # refused at the kit step when frozen; from source, none is a usage error)
+            a.kit = a.kit_default = frozen.default_kit(frozen.app_dir(), a.want)
         except KitError as e:
             a.kit_error = e
         if not a.kit and not a.kit_error and frozen.is_frozen():
-            a.kit_error = KitError(frozen.no_kit_message(frozen.app_dir()))
+            a.kit_error = KitError(frozen.no_kit_message(frozen.app_dir(), a.want))
     if (not a.kit and not a.kit_error) or not a.ff7:
         p.error("the following arguments are required: " + ", ".join(
             f for f, v in (("--kit", a.kit or a.kit_error), ("--ff7", a.ff7)) if not v))
@@ -368,7 +381,7 @@ def main(argv=None, env=None, guided_run=False):
     log(f"builder: ff7nx-builder {BUILDER_VERSION}")   # the log's first line; the kit's version follows at "kit:"
     try:
         if a.self_test:
-            return EXIT_BUILD if selftest.run(env, llvm=a.llvm, kit=a.kit, log=log) else EXIT_OK
+            return EXIT_BUILD if selftest.run(env, llvm=a.llvm, kit=a.kit, log=log, console=a.console) else EXIT_OK
         return _push_only(a, log) if a.push_only else _build(a, env, log)
     except KeyboardInterrupt:   # Ctrl-C on the command line: said as the guided start says it, no traceback
         log.file_only(f"[builder] {log.step + ': ' if log.step else ''}stopped (Ctrl-C)")   # the log's last line
@@ -423,8 +436,10 @@ def _push_only(a, log):
                         f"Run the build for it first ({prog()} {'' if frozen.is_frozen() else '--kit KIT '}--ff7 DIR "
                         "--out that folder), "
                         "then push with --push-only.")
-    log(f"{'ftp' if a.ftp else 'sd'}: --push-only: {out} was staged from kit {marker.get('kit', 'unknown')} at "
-        f"{marker.get('staged', 'unknown')}")
+    staged_for = consoles.get(marker["console"]).title if marker.get("console") in consoles.KEYS else (
+        f"console {marker['console']!r}" if "console" in marker else "Switch 2")   # no console: 0.1.0's, a Switch 2 card
+    log(f"{'ftp' if a.ftp else 'sd'}: --push-only: {out} was staged from kit {marker.get('kit', 'unknown')} for the "
+        f"{staged_for} at {marker.get('staged', 'unknown')}")
     step = "sd"
     try:
         if a.sd:
@@ -472,12 +487,18 @@ def _build(a, env, log):
         log(f"kit: the bundled kit {a.kit}" if frozen.is_frozen()
             else f"kit: --kit not given: the package's {a.kit}")
     try:
-        kit = kitmod.open_kit(a.kit, work, log=log)
+        kit = kitmod.open_kit(a.kit, work, log=log, console=a.want)
     except KitError as e:
         return log.fail(EXIT_REFUSED, "kit", e)
     except OSError as e:
         return log.fail(EXIT_REFUSED, "kit", f"{_oserror(e)}: the kit could not be read")
-    log(f"kit: version {kit.version} ({kit.root}; lift {kit.liftversion}, compile {kit.compileversion})")
+    if kit.console_note:
+        log(f"kit: {kit.console_note}")
+    refused = kitmod.console_mismatch(kit, a.want) if a.want else None
+    if refused:   # rule D2: before anything is lifted
+        return log.fail(EXIT_REFUSED, "kit", refused)
+    log(f"kit: version {kit.version} for the {consoles.get(kit.console).title} ({kit.root}; lift {kit.liftversion}, "
+        f"compile {kit.compileversion})")
 
     # toolchain
     try:
@@ -523,7 +544,7 @@ def _build(a, env, log):
         sd = os.path.join(kit.root, "sd")
         src = stage.StageSources(install=inst, nro=lr.nro, shaders=os.path.join(sd, "shaders"), misc=sd,
                                  var7h=os.path.join(sd, "7thHeaven.var"))
-        stage.stage_sd(src, out, languages=a.languages, copy=a.copy, kit_version=kit.version,
+        stage.stage_sd(src, out, console=kit.console, languages=a.languages, copy=a.copy, kit_version=kit.version,
                        log=lambda m: log(m if m.startswith("stage:") else "stage: " + m))
 
         if a.sd:
