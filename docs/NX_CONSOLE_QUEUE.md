@@ -194,8 +194,9 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
     `launcher: un7z: N block(s), unpacks to N MB, largest dictionary N MB` (and `un7z: ended at block N of N`), and
     `launcher: queue: restored <id> (resume from N)` after a restart. A failed or stalled multi-GB download on
     Switch 1 is a result to record (Task 10), not a pass failure;
-  - the Quick Launch lines: `nx: launcher: Quick Launch: Play (a start from the homebrew menu)`,
-    `nx: launcher: Quick Launch: skipped: B held` and `nx: launcher: Quick Launch: not this start (back from the game)`;
+  - the Quick Launch lines (each ends with the B sample counts, `B held in N of M samples` or `B not seen in M samples`):
+    `nx: launcher: Quick Launch: Play (a start from the homebrew menu; ...)`, `nx: launcher: Quick Launch: skipped: B held (...)`
+    and `nx: launcher: Quick Launch: not this start (back from the game; ...)`;
   - the focus park (Part B step 4): `nx: in the background (HOME menu or sleep): game paused`, then
     `nx: back in focus: game resumed` (a quick menu open at the time logs `nx: back in focus: the quick menu still
     holds the game; ...` instead). Both are a pass if the music resumes. If the OS suspended the process outright,

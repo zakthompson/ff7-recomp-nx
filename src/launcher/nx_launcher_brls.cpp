@@ -887,9 +887,10 @@ extern "C" nx_next nx_launcher_run(void)
 
 namespace {
 
-// #118 Quick Launch: B is read from this process' own pad (plain shared memory, no IPC session) from the first moment
-// run_borealis runs, then on every main-loop pass, up to the decision; B down in any sample is "held". One PadState for
-// the whole window. All constant-initialised (zero) file-scope data: nothing is made or run at exit.
+// #118 Quick Launch: B is read from this process' own pad (shared memory; libnx's existing hid session, no new IPC
+// session) from the top of main (nx_launcher_sample_b, on a start with no argument), then in run_borealis and on every
+// main-loop pass, up to the decision; B down in any sample is "held". One PadState for the whole window. All
+// constant-initialised (zero) file-scope data: nothing is made or run at exit.
 PadState g_qpad;
 bool g_qpad_ready = false;
 bool g_q_decided = false;
@@ -899,12 +900,21 @@ void sample_b()
 {
     if (g_q_decided) return;
     if (!g_qpad_ready) {
+        // register the styles and ids first: borealis' own padConfigureInput only runs inside createWindow, so without
+        // this the samples before it may read nothing (the same call as nx_launch.c's; idempotent with borealis')
+        padConfigureInput(1, HidNpadStyleSet_NpadStandard);
         padInitializeDefault(&g_qpad);   // player 1 and handheld, one pad for every sample
         g_qpad_ready = true;
     }
     padUpdate(&g_qpad);
     g_q_samples.add((padGetButtons(&g_qpad) & HidNpadButton_B) != 0);
 }
+
+}  // namespace
+
+extern "C" void nx_launcher_sample_b(void) { sample_b(); }
+
+namespace {
 
 nx_next run_borealis(const LauncherAB& ab)
 {
@@ -954,7 +964,7 @@ nx_next run_borealis(const LauncherAB& ab)
         bool first = true;
         sample_b();
         while (brls::Application::mainLoop()) {
-            sample_b();   // #118: every pass until the Quick Launch decision
+            sample_b();   // #118: every pass until the decision (the first runs just after the first frame was drawn)
             flush_focus_log();   // round 7: each focus change as it came (the hook only records)
             log_window_size();   // S1b P4: a dock change
             poll_play_gate();

@@ -160,8 +160,10 @@ int main(int argc, char **argv)
      * guest window's release; the game's DirectSoundCreate then opens audren, which registers its close.
      * Exit: audio close -> the threads counted (nx_exit_before_release) -> guest window release -> heap restore ->
      * logs closed. */
+    if (argc < 2) nx_launcher_sample_b();   /* #118: a start from hbmenu (no argument): B from the first moment */
     nx_boot_stage_main(argc, argv);   /* logs/boot_stage.txt: this load reached main (nx_boot_stage.h) */
     nx_startup_ex(0);   /* stdout stays the console: only the game mode sends it to ff7.log (below) */
+    if (argc < 2) nx_launcher_sample_b();   /* #118: after the startup (heap, logs) */
     nx_launch_set_main_started();   /* a static_fatal from here on is a runtime one (M2-R39) */
     nx_boot_trail_log();   /* the stages since the last start: the previous exit's, a failed load's, this load's */
 
@@ -185,6 +187,7 @@ int main(int argc, char **argv)
     consume_nextload(argc, argv);
 
     if (mode == NX_MODE_LAUNCHER) {
+        if (argc < 2) nx_launcher_sample_b();   /* #118 */
         g_cold_start = nx_start_target(argc, argv) == NX_NEXT_NONE;   /* #118: hbmenu passes no argument */
         /* Play: the exit sets the next load (this NRO, --play); Exit: none, back to hbmenu (nx_exit.c) */
         nx_exit_request_next(nx_launcher_run());

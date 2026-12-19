@@ -17,6 +17,11 @@ nx_next nx_launcher_run(void);
  * --launcher (back from the game). nx_main.c sets it before nx_launcher_run. */
 int nx_launcher_cold_start(void);
 
+/* #118: one B reading for Quick Launch (the borealis launcher keeps the count; the stub build does nothing). nx_main.c calls
+ * it on a start with no argument, from the top of main, so the player's hold is seen through the black screen before the
+ * launcher UI exists. No new IPC session; nothing in the exit path. */
+void nx_launcher_sample_b(void);
+
 /* M4a's console screen (nx_stub_launcher.c), with nx_launcher_run's contract: the stub build's launcher, and the
  * borealis build's FF7NX_LAUNCHER_UI=stub control. */
 nx_next nx_stub_launcher_run(void);
