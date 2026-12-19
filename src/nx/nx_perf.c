@@ -224,3 +224,92 @@ int nx_perf_sys_line(const nx_perf_sys *s, char *buf, size_t n)
     outf(&o, " ms per 10 ms block, underruns %u", (unsigned)s->underruns);
     return o.bad ? 0 : (int)o.len;
 }
+
+/* ---- the battle GPU clock experiment ---- */
+
+/* switchbrew, "PTM services", apm's PerformanceConfiguration table (read 2026-12-19): the configuration id and its
+ * CPU/GPU/EMC clocks in MHz. alt_ok: a handheld (ApmPerformanceMode_Normal) configuration of the retail table. Not
+ * allowed: the 0x0001xxxx ids (0x00010001 and 0x00020000 are docked-only, 0x00010002 and 0x00020002 SDEV-only, and
+ * 0x00010000 is the docked default), and the 7.0.0+ CPU-boost ids 0x92220009-0x9222000C (GPU 76.8 MHz, the system's
+ * loading boost). */
+static const nx_perf_apm_conf k_apm[] = {
+    { 0x00010000u, "1020/384/1600", 0 },
+    { 0x00010001u, "1020/768/1600", 0 },
+    { 0x00010002u, "1224/691.2/1600", 0 },
+    { 0x00020000u, "1020/230.4/1600", 0 },
+    { 0x00020001u, "1020/307.2/1600", 1 },
+    { 0x00020002u, "1224/230.4/1600", 0 },
+    { 0x00020003u, "1020/307.2/1331.2", 1 },   /* the handheld default */
+    { 0x00020004u, "1020/384/1331.2", 1 },
+    { 0x00020005u, "1020/307.2/1065.6", 1 },
+    { 0x00020006u, "1020/384/1065.6", 1 },
+    { 0x92220007u, "1020/460.8/1600", 1 },
+    { 0x92220008u, "1020/460.8/1331.2", 1 },
+    { 0x92220009u, "1785/76.8/1600", 0 },
+    { 0x9222000Au, "1785/76.8/1331.2", 0 },
+    { 0x9222000Bu, "1020/76.8/1600", 0 },
+    { 0x9222000Cu, "1020/76.8/1331.2", 0 },
+};
+
+const nx_perf_apm_conf *nx_perf_apm_find(uint32_t id)
+{
+    for (size_t i = 0; i < sizeof k_apm / sizeof k_apm[0]; i++)
+        if (k_apm[i].id == id) return &k_apm[i];
+    return NULL;
+}
+
+int nx_perf_apm_allow_text(char *buf, size_t n)
+{
+    if (!n) return 0;
+    out_t o = { buf, n, 0, 0 };
+    buf[0] = 0;
+    for (size_t i = 0; i < sizeof k_apm / sizeof k_apm[0]; i++)
+        if (k_apm[i].alt_ok) outf(&o, "%s0x%08" PRIX32, o.len ? " " : "", k_apm[i].id);
+    if (o.bad) { buf[0] = 0; return 0; }
+    return (int)o.len;
+}
+
+int nx_perf_apm_parse(const char *text, uint32_t *out)
+{
+    if (!text) return 0;
+    const char *p = text;
+    while (*p == ' ' || *p == '\t') p++;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
+    uint32_t v = 0;
+    int digits = 0;
+    for (;; p++) {
+        int d;
+        if (*p >= '0' && *p <= '9') d = *p - '0';
+        else if (*p >= 'a' && *p <= 'f') d = *p - 'a' + 10;
+        else if (*p >= 'A' && *p <= 'F') d = *p - 'A' + 10;
+        else break;
+        if (++digits > 8) return 0;
+        v = v << 4 | (uint32_t)d;
+    }
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (!digits || *p || !v) return 0;
+    *out = v;
+    return 1;
+}
+
+uint32_t nx_perf_apm_battle_config(unsigned k, int handheld, uint32_t alt, uint32_t stock)
+{
+    if (!handheld) return 0;
+    return k && k % 2 == 0 ? alt : stock;
+}
+
+int nx_perf_battle_step(nx_perf_battle *b, int mode, unsigned *k)
+{
+    const int battle = mode == 1;
+    int r = 0;
+    if (battle) {
+        b->out = 0;
+        if (!b->in) { b->in = 1; b->count++; r = 1; }
+    } else if (b->in && ++b->out >= NX_PERF_BATTLE_OUT) {
+        b->in = 0;
+        b->out = 0;
+        r = -1;
+    }
+    *k = b->count;
+    return r;
+}

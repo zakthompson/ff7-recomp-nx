@@ -220,6 +220,8 @@ int main(int argc, char **argv)
         }
     }
 
+    nx_perf_apm_setup();   /* FF7_PERF_APM_ALT (S1c): the battle GPU clock experiment, read before the game runs */
+
     Thread th;
     Result rc = threadCreate(&th, game_thread, NULL, NULL, GAME_STACK, GAME_PRIO, GAME_CORE);
     if (R_FAILED(rc)) {
@@ -247,6 +249,7 @@ int main(int argc, char **argv)
              * Everything durable is flushed, the marker removed, and the process ends (M2-R22). */
             nx_logf("nx: the system asked the program to exit while the game runs: ending the process");
             nx_rumble_neutral("system exit request");
+            nx_perf_apm_restore("system exit request");
             nx_log_sync_game();
             nx_log_close();
             svcExitProcess();
@@ -254,6 +257,7 @@ int main(int argc, char **argv)
         if (nx_exit_teardown_overdue(TEARDOWN_LIMIT_S)) {
             /* the game thread's teardown (bgfx::shutdown, a join) is stuck: nothing else will end the process */
             nx_logf("nx: the teardown on the game thread has not finished after %d s: ending the process", TEARDOWN_LIMIT_S);
+            nx_perf_apm_restore("teardown overdue");
             nx_log_sync_game();
             nx_log_close();
             svcExitProcess();
@@ -269,6 +273,7 @@ int main(int argc, char **argv)
              * runs on this thread in its usual order (M2-R30) */
             nx_logf("nx: exit(%d) handed over by another thread: exiting on the main thread", code);
             nx_frames_drain();   /* the frame log's last queued lines (the quick menu's Quit comes this way), as the normal end does */
+            nx_perf_apm_restore("exit");   /* the stock clocks back before exit() (nothing when none was changed) */
             nx_log_sync_game();
             const char *fatal = nx_fatal_handoff_message();   /* a static_fatal on the game thread: say so first */
             if (fatal) nx_fatal(fatal);
@@ -306,6 +311,7 @@ int main(int argc, char **argv)
         nx_fatal(msg);
     }
     nx_logf("nx: game exited with %d", g_game_rc);
+    nx_perf_apm_restore("the game returned");
     nx_display_withdraw_120hz();   /* before main returns into exit() */
     return g_game_rc;
 }

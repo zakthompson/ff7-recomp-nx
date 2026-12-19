@@ -151,6 +151,7 @@ extern void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf) __attribu
 extern int ff7r_perf_window_text(char *buf, size_t n) __attribute__((weak));
 extern void nx_perf_sys_start(void) __attribute__((weak));
 extern void nx_perf_sys_put(char *t, size_t cap) __attribute__((weak));
+extern uint32_t nx_perf_sys_mode(int mode) __attribute__((weak));   /* FF7_PERF_APM_ALT's battle count and tag */
 static int g_perf;   /* FF7_PERF is on (read at the first tick) */
 
 static nx_frames g_f;
@@ -269,6 +270,8 @@ static void put_ouncevk(char *t)
 
 void nx_frames_tick(int mode)
 {
+    /* FF7_PERF_APM_ALT (S1c): battles counted on every drawn frame, frame log on or off; 0 when the experiment is off */
+    const uint32_t apm = nx_perf_sys_mode ? nx_perf_sys_mode(mode) : 0;
     if (g_off) return;
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
     if (!g_started) {
@@ -289,12 +292,12 @@ void nx_frames_tick(int mode)
             ff7r_perf_init()) {
             g_perf = 1;
             nx_perf_sys_start();
-            ff7r_perf_frame(mode, now, 0);
+            ff7r_perf_frame(mode, now, apm);
         }
         nx_frames_clock_rebase(&g_clk, now);
         return;
     }
-    if (g_perf) ff7r_perf_frame(mode, now, 0);
+    if (g_perf) ff7r_perf_frame(mode, now, apm);
     nx_frames_add(&g_f, nx_frames_clock_step(&g_clk, now, freq), mode);
     if (!nx_frames_window_due(&g_clk, now, freq, NX_FRAMES_WINDOW_S)) return;
     /* the window's text goes to a queue slot; nx_main's pump writes it (an fsync per line, off this thread). A full

@@ -96,6 +96,33 @@ typedef struct nx_perf_sys {
     uint32_t underruns;              /* in the window */
 } nx_perf_sys;
 int nx_perf_sys_line(const nx_perf_sys *s, char *buf, size_t n);
+
+/* ---- the battle GPU clock experiment (FF7_PERF_APM_ALT, handheld only) ----
+ * Nintendo's own performance configurations (switchbrew PTM_services "PerformanceConfiguration"; see the table in
+ * nx_perf.c). alt_ok marks the handheld (Normal mode) configurations the experiment may switch to: not docked-only,
+ * not SDEV-only, not the CPU-boost ones (GPU 76.8 MHz). */
+typedef struct nx_perf_apm_conf {
+    uint32_t id;
+    const char *clocks;              /* "cpu/gpu/emc" in MHz, as switchbrew lists them */
+    int alt_ok;
+} nx_perf_apm_conf;
+const nx_perf_apm_conf *nx_perf_apm_find(uint32_t id);
+/* FF7_PERF_APM_ALT's text: hex, with or without 0x; 1 and *out when it parses (and is non-zero), 0 otherwise. */
+int nx_perf_apm_parse(const char *text, uint32_t *out);
+/* Battle k (1-based, counted by entries into battle mode in this game run): the configuration to set on entering it.
+ * Every second battle (k even) runs at alt, the others at stock; docked: 0 (nothing is set). */
+uint32_t nx_perf_apm_battle_config(unsigned k, int handheld, uint32_t alt, uint32_t stock);
+
+/* The allow-list as text ("0x00020001 0x00020003 ..."), for the refusal's log line. Returns the length (0: too small). */
+int nx_perf_apm_allow_text(char *buf, size_t n);
+
+/* Battle entries, seen from the per-frame mode: one step per drawn frame. Returns 1 on an entry into battle mode
+ * (MODE_BATTLE, 1), -1 on leaving it, 0 otherwise; *k is the battle's number (entries so far). Leaving counts only
+ * after NX_PERF_BATTLE_OUT drawn frames in a row outside battle mode (a mode that flickers inside one battle does not
+ * start a new one); a return within them carries on the same battle. */
+#define NX_PERF_BATTLE_OUT 30
+typedef struct nx_perf_battle { int in; unsigned count, out; } nx_perf_battle;
+int nx_perf_battle_step(nx_perf_battle *b, int mode, unsigned *k);
 /* A share of time in percent from two samples (v0 at t0, v1 at t1) of a counter that runs on the same clock as t:
  * (v1 - v0) / (t1 - t0) * 100, rounded and clamped to 0..100; -1 when there is no earlier sample (t0 0) or no time
  * passed (t1 <= t0). */

@@ -182,6 +182,74 @@ static int test_pct_count(void)
     return 0;
 }
 
+static int test_apm_table(void)
+{
+    const nx_perf_apm_conf *c = nx_perf_apm_find(0x92220008);
+    CHECK(c && c->alt_ok && !strcmp(c->clocks, "1020/460.8/1331.2"));
+    c = nx_perf_apm_find(0x00020004);
+    CHECK(c && c->alt_ok && !strcmp(c->clocks, "1020/384/1331.2"));
+    CHECK(nx_perf_apm_find(0x00020003) && nx_perf_apm_find(0x00020003)->alt_ok);   /* stock: allowed (a no-op run) */
+    /* docked-only, SDEV-only, the docked default and the CPU boost: known, not allowed */
+    static const uint32_t refused[] = { 0x00010000, 0x00010001, 0x00010002, 0x00020000, 0x00020002, 0x92220009,
+                                        0x9222000A, 0x9222000B, 0x9222000C };
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        c = nx_perf_apm_find(refused[i]);
+        CHECK(c && !c->alt_ok);
+    }
+    CHECK(!nx_perf_apm_find(0x00020007) && !nx_perf_apm_find(0) && !nx_perf_apm_find(0x9222000D));
+    char t[256];
+    CHECK(nx_perf_apm_allow_text(t, sizeof t) > 0);
+    CHECK(!strcmp(t, "0x00020001 0x00020003 0x00020004 0x00020005 0x00020006 0x92220007 0x92220008"));
+    CHECK(nx_perf_apm_allow_text(t, 12) == 0 && t[0] == 0);
+    return 0;
+}
+
+static int test_apm_parse(void)
+{
+    uint32_t v = 0;
+    CHECK(nx_perf_apm_parse("0x92220008", &v) && v == 0x92220008);
+    CHECK(nx_perf_apm_parse("92220008", &v) && v == 0x92220008);
+    CHECK(nx_perf_apm_parse("0X00020004", &v) && v == 0x00020004);
+    CHECK(nx_perf_apm_parse(" 20004\r\n", &v) && v == 0x00020004);
+    CHECK(nx_perf_apm_parse("0x9222000a", &v) && v == 0x9222000A);
+    v = 7;
+    CHECK(!nx_perf_apm_parse("", &v) && !nx_perf_apm_parse("0x", &v) && !nx_perf_apm_parse("0", &v));
+    CHECK(!nx_perf_apm_parse("0x922200081", &v));   /* nine digits */
+    CHECK(!nx_perf_apm_parse("0x9222 0008", &v) && !nx_perf_apm_parse("384MHz", &v) && !nx_perf_apm_parse("-1", &v));
+    CHECK(!nx_perf_apm_parse(NULL, &v));
+    CHECK(v == 7);   /* untouched on a refusal */
+    return 0;
+}
+
+static int test_apm_battles(void)
+{
+    const uint32_t alt = 0x92220008, stock = 0x00020003;
+    /* every second battle at alt, counted from 1; docked: nothing */
+    CHECK(nx_perf_apm_battle_config(1, 1, alt, stock) == stock);
+    CHECK(nx_perf_apm_battle_config(2, 1, alt, stock) == alt);
+    CHECK(nx_perf_apm_battle_config(3, 1, alt, stock) == stock);
+    CHECK(nx_perf_apm_battle_config(4, 1, alt, stock) == alt);
+    CHECK(nx_perf_apm_battle_config(0, 1, alt, stock) == stock);
+    CHECK(nx_perf_apm_battle_config(2, 0, alt, stock) == 0);
+    CHECK(nx_perf_apm_battle_config(3, 0, alt, stock) == 0);
+    /* the entries, from the mode per drawn frame */
+    nx_perf_battle b = { 0, 0, 0 };
+    unsigned k = 99;
+    CHECK(nx_perf_battle_step(&b, 0, &k) == 0 && k == 0);
+    CHECK(nx_perf_battle_step(&b, 1, &k) == 1 && k == 1);   /* battle 1 */
+    CHECK(nx_perf_battle_step(&b, 1, &k) == 0 && k == 1);
+    for (int i = 0; i < NX_PERF_BATTLE_OUT - 1; i++) CHECK(nx_perf_battle_step(&b, 5, &k) == 0);   /* a flicker */
+    CHECK(nx_perf_battle_step(&b, 1, &k) == 0 && k == 1);   /* the same battle carries on */
+    for (int i = 0; i < NX_PERF_BATTLE_OUT - 1; i++) CHECK(nx_perf_battle_step(&b, 0, &k) == 0);
+    CHECK(nx_perf_battle_step(&b, 0, &k) == -1 && k == 1);  /* left: after NX_PERF_BATTLE_OUT frames outside */
+    CHECK(nx_perf_battle_step(&b, 0, &k) == 0 && k == 1);
+    CHECK(nx_perf_battle_step(&b, 1, &k) == 1 && k == 2);   /* battle 2 */
+    for (int i = 0; i < NX_PERF_BATTLE_OUT; i++) nx_perf_battle_step(&b, 2, &k);
+    CHECK(!b.in && k == 2);
+    CHECK(nx_perf_battle_step(&b, 1, &k) == 1 && k == 3);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -193,6 +261,9 @@ int main(void)
     fails += test_window_fit();
     fails += test_sys_line();
     fails += test_pct_count();
+    fails += test_apm_table();
+    fails += test_apm_parse();
+    fails += test_apm_battles();
     if (fails) { fprintf(stderr, "test_nx_perf: %d failed\n", fails); return 1; }
     printf("test_nx_perf: all passed\n");
     return 0;

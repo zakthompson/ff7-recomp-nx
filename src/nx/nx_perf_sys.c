@@ -7,7 +7,10 @@
  *   - cores' idle time: svcGetInfo IdleTickCount reads the calling thread's own core only, so each core has one
  *     sampler: the game thread core 1, the feeder core 2, the pump core 0 (each only when it runs on that core);
  *   - clocks, the apm performance configuration and the operation mode: read on the pump every 5 s, each service
- *     opened and closed inside nx_perf_sys_pump's reading function; none once an exit has begun.
+ *     opened and closed inside nx_perf_sys_pump's reading function; none once an exit has begun;
+ *   - FF7_PERF_APM_ALT (the battle GPU clock experiment): the game thread counts battles from the mode, the pump sets
+ *     the configuration at a battle's entry and restores the stock one when it ends (or the game's teardown begins,
+ *     or nx_main exits), each apm call opening and closing its session.
  * The samples are published through a sequence count per slot (one writer each), read on the game thread when the
  * window's sys line is formatted (nx_perf_sys_put, called by nx_frames_tick). Nothing here logs from another thread
  * than the pump, holds a service, makes a thread or runs at exit. */
@@ -18,6 +21,7 @@
 #include "ff7_perf.h"
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <switch.h>
 
@@ -110,9 +114,146 @@ static void read_sys(void)
     atomic_store(&g_docked, appletGetOperationMode() == AppletOperationMode_Console ? 1 : 0);
 }
 
+/* ---- FF7_PERF_APM_ALT: the battle GPU clock experiment ---- */
+
+static uint32_t g_alt;                  /* main thread: the alt configuration; 0: the experiment is off */
+static uint32_t g_stock;                /* main thread: the Normal (handheld) configuration at the start */
+static uint32_t g_set;                  /* main thread: the configuration last set (g_stock until a battle sets one) */
+static unsigned g_acted;                /* main thread: the battle whose entry was handled */
+static int g_said_docked;
+static atomic_int g_armed;              /* the experiment runs (the game thread counts battles) */
+static atomic_uint g_battle_k;          /* game thread: the current or last battle's number */
+static atomic_int g_battle_in;          /* game thread: in a battle */
+static _Atomic uint32_t g_effect;       /* main thread: the configuration in effect for the windows' tag (0 docked) */
+static nx_perf_battle g_battle;         /* game thread */
+
+static const char *clocks_of(uint32_t conf)
+{
+    const nx_perf_apm_conf *c = nx_perf_apm_find(conf);
+    return c ? c->clocks : "?";
+}
+
+/* Normal mode's configuration (the handheld one), set to conf when conf is not 0; *now: what apm reports after. The
+ * session is opened and closed here. */
+static Result apm_normal(uint32_t conf, uint32_t *now)
+{
+    Result rc = apmInitialize();
+    if (R_FAILED(rc)) return rc;
+    if (conf) rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, conf);
+    if (R_SUCCEEDED(rc)) rc = apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, now);
+    apmExit();
+    return rc;
+}
+
+static void apm_off(const char *what, Result rc)
+{
+    g_alt = 0;
+    atomic_store(&g_armed, 0);
+    atomic_store(&g_effect, 0);
+    nx_logf("nx: perf: apm: %s failed (rc 0x%x): the battle clock experiment is off for this run", what, (unsigned)rc);
+}
+
+void nx_perf_apm_setup(void)
+{
+    const char *e = getenv("FF7_PERF_APM_ALT");
+    if (!e || !*e) return;
+    uint32_t v = 0;
+    const nx_perf_apm_conf *c = nx_perf_apm_parse(e, &v) ? nx_perf_apm_find(v) : NULL;
+    if (!c || !c->alt_ok) {
+        char allow[160];
+        nx_perf_apm_allow_text(allow, sizeof allow);
+        nx_logf("nx: perf: apm: FF7_PERF_APM_ALT=%s refused: not a handheld configuration on the allow-list (%s); the "
+                "battle clock experiment is off", e, allow);
+        return;
+    }
+    uint32_t stock = 0;
+    const Result rc = apm_normal(0, &stock);
+    if (R_FAILED(rc)) {
+        nx_logf("nx: perf: apm: reading the handheld configuration failed (rc 0x%x): the battle clock experiment is off",
+                (unsigned)rc);
+        return;
+    }
+    g_alt = v;
+    g_stock = g_set = stock;
+    atomic_store(&g_armed, 1);
+    nx_logf("nx: perf: apm: FF7_PERF_APM_ALT=0x%08X (%s MHz): handheld, battles 2, 4, 6, ... run at it, the others at "
+            "the stock 0x%08X (%s MHz); docked, nothing is set", (unsigned)v, c->clocks, (unsigned)stock, clocks_of(stock));
+}
+
+uint32_t nx_perf_sys_mode(int mode)
+{
+    if (!atomic_load_explicit(&g_armed, memory_order_relaxed)) return 0;
+    unsigned k;
+    const int step = nx_perf_battle_step(&g_battle, mode, &k);
+    if (step) {
+        atomic_store(&g_battle_k, k);      /* the number first: the pump reads "in" and then the number */
+        atomic_store(&g_battle_in, step > 0);
+    }
+    return atomic_load_explicit(&g_effect, memory_order_relaxed);
+}
+
+/* sets conf for battle k and logs it, with the clocks read back */
+static void apm_switch(unsigned k, uint32_t conf, const char *what)
+{
+    uint32_t now = 0;
+    const Result rc = apm_normal(conf, &now);
+    if (R_FAILED(rc)) {
+        nx_logf("nx: perf: apm battle %u%s: config 0x%08X (%s MHz) rc 0x%x", k, what, (unsigned)conf, clocks_of(conf),
+                (unsigned)rc);
+        apm_off("apmSetPerformanceConfiguration", rc);
+        return;
+    }
+    g_set = conf;
+    unsigned mhz[3];
+    const char *via;
+    nx_frames_read_clocks(mhz, &via);
+    nx_logf("nx: perf: apm battle %u%s: config 0x%08X (%s MHz) rc 0x%x; apm reads back 0x%08X, %s clocks now %u/%u/%u MHz",
+            k, what, (unsigned)conf, clocks_of(conf), (unsigned)rc, (unsigned)now, via, mhz[0], mhz[1], mhz[2]);
+}
+
+void nx_perf_apm_restore(const char *why)
+{
+    if (!g_alt || g_set == g_stock) return;
+    char what[64];
+    snprintf(what, sizeof what, " over (%s)", why);
+    apm_switch(atomic_load(&g_battle_k), g_stock, what);
+}
+
+/* the pump, every 10 ms: a battle's entry sets its configuration, its end restores the stock one */
+static void apm_pump(int exiting)
+{
+    if (!g_alt) return;
+    if (exiting) {
+        nx_perf_apm_restore("the game's teardown");
+        return;
+    }
+    const int handheld = appletGetOperationMode() == AppletOperationMode_Handheld;
+    atomic_store_explicit(&g_effect, handheld ? g_set : 0, memory_order_relaxed);
+    const int in = atomic_load(&g_battle_in);
+    const unsigned k = atomic_load(&g_battle_k);
+    if (in && k != g_acted) {
+        g_acted = k;
+        const uint32_t conf = nx_perf_apm_battle_config(k, handheld, g_alt, g_stock);
+        if (!conf) {
+            if (!g_said_docked) {
+                g_said_docked = 1;
+                nx_logf("nx: perf: apm battle %u: docked: the battle clock experiment only runs handheld (nothing set "
+                        "while docked; this is said once)", k);
+            }
+            return;
+        }
+        apm_switch(k, conf, "");
+        atomic_store_explicit(&g_effect, g_alt ? g_set : 0, memory_order_relaxed);
+    } else if (!in && g_set != g_stock) {
+        nx_perf_apm_restore("left");
+        atomic_store_explicit(&g_effect, g_alt && handheld ? g_set : 0, memory_order_relaxed);
+    }
+}
+
 void nx_perf_sys_pump(int exiting)
 {
     static uint64_t last_sample, last_read;
+    apm_pump(exiting);
     if (!g_ff7_perf_on) return;
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
     if (now - last_sample >= freq) {

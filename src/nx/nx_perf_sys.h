@@ -16,6 +16,18 @@ void nx_perf_sys_put(char *t, size_t cap);
  * configuration and the operation mode every 5 s; exiting (a teardown or an exit has begun): no reads. */
 void nx_perf_sys_pump(int exiting);
 
+/* FF7_PERF_APM_ALT=<hex apm configuration> (S1c, the battle GPU clock experiment; independent of FF7_PERF): handheld,
+ * every second battle of the run (2nd, 4th, ...) runs at that configuration, the others at the stock one; docked,
+ * nothing is set. nx_main, before the game thread starts: reads the variable, refuses a value off the allow-list
+ * (nx_perf.h), reads the stock configuration. Logs what it decided. */
+void nx_perf_apm_setup(void);
+/* The game thread, every drawn frame (nx_frames_tick): the battle count from the mode. Returns the apm configuration
+ * in effect for the perf windows' tag (0: the experiment is off, or docked). */
+uint32_t nx_perf_sys_mode(int mode);
+/* The main thread, before exit() or svcExitProcess and before main returns: the stock configuration back if a battle
+ * still runs at the alt one (why: for the log). Nothing when the experiment is off or stock is in effect. */
+void nx_perf_apm_restore(const char *why);
+
 #ifdef __cplusplus
 }
 #endif
