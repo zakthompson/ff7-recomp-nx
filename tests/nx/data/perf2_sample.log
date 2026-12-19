@@ -1,0 +1,36 @@
+[    9.500] nx: perf: glfinish: FF7_GL_NOFINISH=alt: battles 2, 4, 6, ... skip bgfx's glFinish after the swap; battles 1, 3, 5, ... and everything outside battles keep it
+[   12.001] nx: perf: on (FF7_PERF=1): per 5 s window and game mode, three lines (frame split, resources and files, interpreter) and a sys line; times avg/max in ms
+[   12.001] nx: perf: gpu timer: available (the renderer's timer queries are on): gpu is the GPU's time per frame
+[   17.010] nx: perf: gpu timer rate: 3070000000 / 5000000000 = 0.6140 (glGetInteger64v GL_TIMESTAMP against the CPU counter, two flips 5.0 s apart; about 0.614: the gpu column reads 1.63x short; about 1: it is real ns; 0: the driver gave no timestamp)
+[   17.010] nx: perf: gpu timer rate: 3071000000 / 5000000000 = 0.6142 (glQueryCounter GL_TIMESTAMP results, the gpu column's clock, issued at the same two flips: each carries the GPU queue's delay then)
+[   15.200] nx: perf: hitch mode 0 field 116 battle - frame 612.0 ms | work 598.0 limit 0.0 bgfx.frame 14.0 | timed 210.0 unattributed 388.0
+[   15.200] nx: perf: hitch files: fopen 410/180.0 (fail 290) stat 260/60.0 (fail 257) access 2/0.4 (fail 0) find 0/0.0 (fail 0) scan 31/6.0 (fail 31) | map 740/12.0 (rel 90/9.0, missing 31) | mod stat 0/0.0 extract 0/0.0/0.0 | reads 673/0.6/43.0 | lzss 1/38.0 | tex game 54/71.0 mod 0/0.0/0.0 (png 0/0.0) | interp 0.0
+[   15.200] nx: perf: hitch rt: submit 9.0 cmds 41.0 flip 17.0 | next 10 max submit 9.0 cmds 41.0 flip 17.0 | cmds by type (+0): tex+ 12/30.0 upd 3/1.0 prog 0/0.0 buf 5/0.3 tex- 40/2.0 fb 2/1.0 read 0/0.0 other 1/0.0
+[   15.200] nx: perf: hitch file 41.0 fopen fail direct/battle/rtaa.p
+[   15.200] nx: perf: hitch file 22.0 stat fail mods/Textures/battle/rtaa_00.dds
+[   15.200] nx: perf: hitch file 18.0 fopen fail direct/battle/rtab.p
+[   15.200] nx: perf: hitch file 6.0 scan fail ./DIRECT
+[   15.200] nx: perf: hitch file 3.0 fopen ok data/battle/battle.lgp
+[   15.300] nx: perf: hitch mode 0 field 117 battle - frame 120.0 ms | work 110.0 limit 0.0 bgfx.frame 10.0 | timed 40.0 unattributed 70.0
+[   15.300] nx: perf: hitch files: fopen 20/12.0 (fail 15) stat 6/2.0 (fail 6) access 0/0.0 (fail 0) find 0/0.0 (fail 0) scan 0/0.0 (fail 0) | map 30/1.0 (rel 2/0.5, missing 0) | mod stat 0/0.0 extract 0/0.0/0.0 | reads 40/0.1/5.0 | lzss 1/20.0 | tex game 3/3.0 mod 0/0.0/0.0 (png 0/0.0) | interp 0.0
+[   15.300] nx: perf: hitch rt: - (its render frame was not found)
+[   15.300] nx: perf: hitch file 4.0 stat fail mods/Textures/field/md1_1.png
+[   17.010] nx: frames: mode 0 n 300 p50 16.7ms p99 17.0ms max 18.0ms >25ms 0 (0.00%) bar ok
+[   17.010] nx: perf: mode 0 n 300 undrawn 0 | work 5.0/9.0 limit 3.0 bgfx.frame 8.0/10.0 | rt submit 3.0/4.0 flip 9.0/12.0 swap 1.0/2.0 finish 7.9/10.0 cmds 0.5/1.0 waitSubmit 1.0 | gpu 5.0/7.0 | draws 400 | present 290/10/0/0/0 | finish keep
+[   17.010] nx: perf: mode 0 res: tex+ 2 4.0MB 30ms (rt 10ms) upd 1 0.5MB 2ms prog+ 1 shader+ 2 3ms | io open 5 1.5ms (failed 2) stat 2 0.4ms extract 1 1.0MB 40ms reads 10 2.0MB 12ms max 5ms decode 1 20ms
+[   17.010] nx: perf: mode 0 interp: 2 fn 120 calls 1.0M steps 6.0ms max 0.5ms; top 0x006CC446 5.0ms 0x006C2025 1.0ms
+[   17.010] nx: perf: sys 1020/307/1331 MHz apm conf 0x00020003 handheld | cpu% game 60 render 90 (core 1, by core 2/86/2) main 2 feeder 8 | idle% c0 20 c1 30 c2 90 | audio mix 1.0/2.0 ms per 10 ms block, underruns 0
+[   19.000] nx: perf: glfinish battle 1: keep (stock: glFinish after every swap)
+[   22.010] nx: perf: mode 1 n 250 undrawn 10 | work 9.0/20.0 limit 0.0 bgfx.frame 6.0/12.0 | rt submit 3.3/4.0 flip 15.0/20.0 swap 1.0/1.5 finish 13.9/18.0 cmds 0.3/0.5 waitSubmit 0.2 | gpu 8.5/11.0 | draws 600 | present 150/80/20/0/0 | finish keep
+[   22.010] nx: perf: mode 1 res: tex+ 0 0.0MB 0ms (rt 0ms) upd 0 0.0MB 0ms prog+ 0 shader+ 0 0ms | io open 0 0.0ms (failed 0) stat 0 0.0ms extract 0 0.0MB 0ms reads 0 0.0MB 0ms max 0ms decode 0 0ms
+[   22.010] nx: perf: mode 1 interp: 0 fn 0 calls 0 steps 0.0ms max 0.0ms
+[   22.010] nx: perf: sys 1020/307/1331 MHz apm conf 0x00020003 handheld | cpu% game 55 render 96 (core 1, by core 0/96/0) main 2 feeder 8 | idle% c0 30 c1 10 c2 90 | audio mix 1.0/2.0 ms per 10 ms block, underruns 0
+[   24.000] nx: perf: glfinish battle 2: skip (no glFinish after the swap until this battle ends)
+[   25.500] nx: perf: hitch mode 1 field 117 battle 324 frame 21.9 ms | work 20.0 limit 0.0 bgfx.frame 1.9 | timed 0.0 unattributed 20.0
+[   25.500] nx: perf: hitch files: fopen 0/0.0 (fail 0) stat 0/0.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 (fail 0) scan 0/0.0 (fail 0) | map 0/0.0 (rel 0/0.0, missing 0) | mod stat 0/0.0 extract 0/0.0/0.0 | reads 0/0.0/0.0 | lzss 0/0.0 | tex game 0/0.0 mod 0/0.0/0.0 (png 0/0.0) | interp 0.0
+[   25.500] nx: perf: hitch rt: submit 6.3 cmds 398.0 flip 22.0 | next 10 max submit 6.3 cmds 398.0 flip 22.0 | cmds by type (+0): tex+ 0/0.0 upd 0/0.0 prog 0/0.0 buf 10/1.0 tex- 120/390.0 fb 2/6.0 read 0/0.0 other 1/0.0
+[   25.600] nx: perf: 1 hitch(es) not logged (no room)
+[   27.010] nx: perf: mode 1 n 280 undrawn 0 | work 9.0/14.0 limit 3.0 bgfx.frame 0.5/2.0 | rt submit 3.3/4.0 flip 1.2/2.0 swap 1.1/1.8 finish 0.0/0.0 cmds 0.3/0.5 waitSubmit 2.0 | gpu 8.4/11.0 | draws 600 | present 270/10/0/0/0 | finish skip
+[   27.010] nx: perf: sys 1020/307/1331 MHz apm conf 0x00020003 handheld | cpu% game 50 render 60 (core 2, by core 0/10/50) main 2 feeder 8 | idle% c0 30 c1 40 c2 50 | audio mix 1.0/2.0 ms per 10 ms block, underruns 0
+[   32.010] nx: perf: mode 1 n 300 undrawn 0 | work 8.0/12.0 limit 4.0 bgfx.frame 0.4/1.0 | rt submit 3.0/3.5 flip 1.0/1.5 swap 1.0/1.4 finish 0.0/0.0 cmds 0.3/0.4 waitSubmit 3.0 | gpu 7.0/9.0 | draws 550 | present 290/10/0/0/0 | finish skip
+[   37.010] nx: perf: mode 1 n 270 undrawn 4 | work 8.5/16.0 limit 1.0 bgfx.frame 4.0/10.0 | rt submit 3.2/4.0 flip 8.0/18.0 swap 1.0/1.5 finish 7.0/16.0 cmds 0.3/0.5 waitSubmit 1.0 | gpu 8.0/10.0 | draws 580 | present 200/60/10/0/0 | finish mixed

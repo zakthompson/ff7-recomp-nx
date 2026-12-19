@@ -9,6 +9,17 @@ Hand-worked numbers for tests/nx/data/perf_sample.log:
   mode 1: two tags, one window each: 0x00020003 (work 9.0/20.0, gpu 15.0/18.0) and 0x92220008 (work 6.0/12.0,
     gpu 11.0/13.0): the battle clock split.
   sys: 3 windows; cpu% game avg (60+80+50)/3 = 63, render (70+60)/2 = 65; underruns 2; audio mix avg 1.7, max 6.0.
+  That log is the first measurement build's format (no swap/finish, present, finish tag or render core): it still parses.
+
+Hand-worked numbers for tests/nx/data/perf2_sample.log (FF7_GL_NOFINISH=alt, the second build's format):
+  mode 1 per finish tag: keep 1 window 250 frames, skip 2 windows 580 frames (280+300), mixed 1 window 270 frames.
+    skip: work (9.0*280 + 8.0*300)/580 = 8.48 -> 8.5, maxima [14, 12] -> p95 14.0; bgfx.frame (0.5*280+0.4*300)/580 =
+    0.45 -> 0.4, p95 2.0; submit (3.3*280+3.0*300)/580 = 3.14 -> 3.1/4.0; flip (1.2*280+1.0*300)/580 = 1.10 -> 1.1/2.0;
+    swap (1.1*280+1.0*300)/580 = 1.05 -> 1.0/1.8; finish 0.0/0.0; gpu (8.4*280+7.0*300)/580 = 7.68 -> 7.7/11.0;
+    waitSubmit (2.0*280+3.0*300)/580 = 2.52 -> 2.5; present 560/20/0/0/0 -> 0.00% over 25 ms.
+    keep: present 150/80/20/0/0 -> 20/250 = 8.00% over 25 ms. mixed: 200/60/10/0/0 -> 10/270 = 3.70%.
+  no apm tag anywhere: no battle clock split.
+  sys: render core c1 in 2 windows, c2 in 1; by core avg (2+0+0)/3 = 1, (86+96+10)/3 = 64, (2+0+50)/3 = 17.
 """
 import importlib.util
 import os
@@ -18,6 +29,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TOOL = os.path.join(ROOT, "tools", "nx", "perf_report.py")
 SAMPLE = os.path.join(ROOT, "tests", "nx", "data", "perf_sample.log")
+SAMPLE2 = os.path.join(ROOT, "tests", "nx", "data", "perf2_sample.log")
 
 
 def load():
@@ -27,8 +39,8 @@ def load():
     return mod
 
 
-def analysed(**kw):
-    with open(SAMPLE) as f:
+def analysed(path=SAMPLE, **kw):
+    with open(path) as f:
         return load().analyse(f.read().splitlines(), **kw)
 
 
@@ -80,6 +92,8 @@ def test_report_text():
     assert "battle clock split (mode 1)" in out
     assert "0x00020003    1    200 | 9.0/20.0 | 9.0/11.0 | 15.0/18.0" in out
     assert "0x92220008    1    300 | 6.0/12.0 | 7.0/9.0 | 11.0/13.0" in out
+    # the first build's format: no split of its own, no present or render-core lines
+    assert "battle finish split" not in out and "present (" not in out and "render thread:" not in out
 
 
 def test_from_to():
@@ -96,3 +110,84 @@ def test_cli_exit_codes(tmp_path):
     empty.write_text("nx: frames: mode 0 n 1 p50 16.7ms p99 16.7ms max 16.7ms >25ms 0 (\n")
     bad = subprocess.run([sys.executable, TOOL, str(empty)], capture_output=True, text=True)
     assert bad.returncode == 2
+
+
+def test_finish_tags_and_split():
+    mod = load()
+    r = analysed(SAMPLE2)
+    assert sorted(r["modes"][1]) == ["finish keep", "finish mixed", "finish skip"]
+    assert sorted(r["modes"][0]) == ["finish keep"]
+    assert sorted(r["by_finish"][1]) == ["keep", "mixed", "skip"] and sorted(r["by_apm"][1]) == ["-"]
+    g = r["by_finish"][1]["skip"]
+    assert (g["windows"], g["frames"]) == (2, 580)
+    assert abs(mod.avg_of(g, "flip") - (1.2 * 280 + 1.0 * 300) / 580) < 1e-9
+    assert g["finish"]["maxes"] == [0.0, 0.0] and g["swap"]["maxes"] == [1.8, 1.4]
+    assert g["present"] == [560, 20, 0, 0, 0] and mod.present_over25(g) == 0.0
+    assert abs(mod.present_over25(r["by_finish"][1]["keep"]) - 8.0) < 1e-9
+    out = "\n".join(mod.report(r))
+    assert "battle clock split" not in out
+    assert "battle finish split (mode 1)" in out
+    assert "  keep          1    250 | 9.0/20.0 | 6.0/12.0 | 3.3/4.0 | 15.0/20.0 | 1.0/1.5 | 13.9/18.0 | 8.5/11.0 | 0.2 | 8.00" in out
+    assert "  skip          2    580 | 8.5/14.0 | 0.4/2.0 | 3.1/4.0 | 1.1/2.0 | 1.0/1.8 | 0.0/0.0 | 7.7/11.0 | 2.5 | 0.00" in out
+    assert ("  mixed (a switch inside the window)    1    270 | 8.5/16.0 | 4.0/10.0 | 3.2/4.0 | 8.0/18.0 | 1.0/1.5 | "
+            "7.0/16.0 | 8.0/10.0 | 1.0 | 3.70") in out
+    assert "mode 1 finish skip: 2 windows, 580 frames, undrawn 0, draws 575" in out
+    assert "flip 1.1/2.0 swap 1.0/1.8 finish 0.0/0.0 cmds 0.3/0.5 waitSubmit 2.5 gpu 7.7/11.0" in out
+    assert "present (swap to swap, ms <=17.5/<=25/<=34/<=50/>50): 150/80/20/0/0, 8.00% over 25 ms" in out
+    assert "glFinish (FF7_GL_NOFINISH):" in out and "  nx: perf: glfinish battle 2: skip" in out
+
+
+def test_rate_and_render_core_lines():
+    mod = load()
+    out = "\n".join(mod.report(analysed(SAMPLE2)))
+    lines = out.splitlines()
+    assert lines[0].startswith("nx: perf: gpu timer: available")
+    assert lines[1].startswith("nx: perf: gpu timer rate: 3070000000 / 5000000000 = 0.6140 (glGetInteger64v")
+    assert lines[2].startswith("nx: perf: gpu timer rate: 3071000000 / 5000000000 = 0.6142 (glQueryCounter")
+    assert "render thread: last seen on (windows) c1 2, c2 1; its cpu% by core c0/c1/c2 avg 1/64/17" in out
+    assert "cpu% avg: game 55 render 82 main 2 feeder 8" in out
+
+
+def test_both_tags_group_apart():
+    """a window with both tags (FF7_GL_NOFINISH=1 next to the apm experiment) is grouped by both"""
+    mod = load()
+    line = ("nx: perf: mode 1 n 100 undrawn 0 | work 5.0/9.0 limit 3.0 bgfx.frame 1.0/2.0 | rt submit 3.0/4.0 flip 1.0/2.0 "
+            "swap 1.0/2.0 finish 0.0/0.0 cmds 0.3/0.5 waitSubmit 2.0 | gpu 6.0/7.0 | draws 500 | present - | apm 0x92220008 "
+            "| finish skip")
+    r = mod.analyse([line])
+    assert sorted(r["modes"][1]) == ["0x92220008 finish skip"]
+    assert sorted(r["by_apm"][1]) == ["0x92220008"] and sorted(r["by_finish"][1]) == ["skip"]
+    assert r["modes"][1]["0x92220008 finish skip"]["present"] == [0, 0, 0, 0, 0]
+    assert "mode 1 apm 0x92220008 finish skip: 1 windows" in "\n".join(mod.report(r))
+
+
+def test_hitches_and_failed_opens():
+    r = analysed(SAMPLE2)
+    hs = r["hitches"]
+    assert len(hs) == 3 and r["hitches_lost"] == 1
+    h = hs[0]
+    assert (h["mode"], h["field"], h["battle"], h["frame"], h["unattr"]) == (0, "116", "-", 612.0, 388.0)
+    assert h["files"]["fopen"] == (410, 180.0, 290) and h["files"]["scan"] == (31, 6.0, 31)
+    assert h["map"] == (740, 12.0, 31) and h["lzss"] == (1, 38.0) and h["tex_game"] == (54, 71.0)
+    assert h["rt"]["max_cmds"] == 41.0 and h["rt"]["types"]["tex+"] == (12, 30.0)
+    assert h["ops"][0] == (41.0, "fopen", True, "direct/battle/rtaa.p") and len(h["ops"]) == 5
+    assert hs[1]["rt"] is None and hs[2]["rt"]["types"]["tex-"] == (120, 390.0)
+    g = r["by_apm"][0]["-"]
+    assert g["open_failed"] == 2 and g.get("open_failed_seen")
+    out = "\n".join(load().report(r))
+    assert "hitches (a game frame or its render frame over 50 ms): 3 logged, 1 not logged (no room)" in out
+    assert "  mode 0: 2 (2 game frames over 50 ms, 0 render-only); frame avg/max 366/612 ms" in out
+    assert "  mode 1: 1 (0 game frames over 50 ms, 1 render-only)" in out
+    assert "    direct/battle fopen 2 59.0\n    mods/Textures stat 2 26.0" in out
+    assert "their most-command frames by type (n/ms): tex- 120/390.0 fb 2/6.0" in out
+    assert "  io: open 5 1.5ms (failed 2) stat" in out
+    slowest = out.split("  slowest (ms):")[1].splitlines()
+    assert slowest[1].strip().startswith("612.0") and slowest[3].strip().startswith("21.9")
+
+
+def test_old_logs_have_no_hitches():
+    r = analysed()
+    assert r["hitches"] == [] and r["hitches_lost"] == 0
+    out = "\n".join(load().report(r))
+    assert "hitches" not in out and "(failed" not in out
+

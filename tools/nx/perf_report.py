@@ -3,12 +3,19 @@
 
   perf_report.py <nx.log> [--from LINE_RE] [--to LINE_RE]
 
-Per game mode, and inside a mode per apm configuration tag (FF7_PERF_APM_ALT tags each battle's windows with the
-configuration in effect; untagged windows are "-"): windows, drawn and undrawn frames; for work, limit, bgfx.frame,
-rt submit, flip, cmds, waitSubmit and gpu the frame-weighted average and the p95 of the windows' maxima; resource and
-io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then the sys lines
-(clocks and apm configurations seen, cpu% and idle% averages, the audio mix, underruns), the apm experiment's own
-lines, and the battle clock split: mode 1's windows per configuration side by side.
+Per game mode, and inside a mode per tag (FF7_PERF_APM_ALT tags each battle's windows with the apm configuration in
+effect, FF7_GL_NOFINISH every window with "finish keep|skip|mixed"; untagged windows are "-"): windows, drawn and
+undrawn frames; for work, limit, bgfx.frame, rt submit, flip, swap, finish, cmds, waitSubmit and gpu the
+frame-weighted average and the p95 of the windows' maxima; the render thread's swap-to-swap intervals per bucket;
+resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
+the sys lines (clocks and apm configurations seen, cpu% and idle% averages, the render thread's cores, the audio mix,
+underruns), the GPU timer's rate check, the experiments' own lines, and the two splits: mode 1's windows per apm
+configuration (battle clock split) and per glFinish state (battle finish split), side by side. Last the hitches (a
+game frame, or the render frame made of it, over 50 ms; "nx: perf: hitch ..." lines): a count per mode with the file
+calls' average time and failures, the slowest ten, the failed file calls of the named slowest by path prefix (the
+first two folders), and the bgfx command types of the render frames over 50 ms.
+Logs from before the swap/finish split and the present buckets (the first measurement build), and from before the
+failed-open count and the hitch lines, still parse.
 --from starts at the first line matching the regex (inclusive), --to stops at the first line after that which
 matches (exclusive). Exit 0, or 2 when there are no perf lines.
 """
@@ -17,30 +24,47 @@ import math
 import re
 import sys
 
-STAT = r"(-/-|[\d.]+/[\d.]+)"
-AVG = r"(-|[\d.]+)"
+STAT = r"(?:-/-|[\d.]+/[\d.]+)"
+AVG = r"(?:-|[\d.]+)"
 MODE_RE = re.compile(
-    r"nx: perf: mode (-?\d+) n (\d+) undrawn (\d+) \| work " + STAT + r" limit " + AVG + r" bgfx\.frame " + STAT +
-    r" \| rt submit " + STAT + r" flip " + STAT + r" cmds " + STAT + r" waitSubmit " + AVG + r" \| gpu " + STAT +
-    r" \| draws (-|\d+)(?: \| apm (0x[0-9A-F]{8}|mixed))?\s*$")
+    r"nx: perf: mode (?P<mode>-?\d+) n (?P<n>\d+) undrawn (?P<undrawn>\d+) \| work (?P<work>" + STAT + r") limit (?P<limit>" +
+    AVG + r") bgfx\.frame (?P<frame>" + STAT + r") \| rt submit (?P<submit>" + STAT + r") flip (?P<flip>" + STAT +
+    r")(?: swap (?P<swap>" + STAT + r") finish (?P<finish>" + STAT + r"))? cmds (?P<cmds>" + STAT +
+    r") waitSubmit (?P<wait_submit>" + AVG + r") \| gpu (?P<gpu>" + STAT + r") \| draws (?P<draws>-|\d+)"
+    r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
+    r"(?: \| finish (?P<fin>skip|keep|mixed))?\s*$")
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
-    r"prog\+ (\d+) shader\+ (\d+) (\d+)ms \| io open (\d+) ([\d.]+)ms stat (\d+) ([\d.]+)ms extract (\d+) ([\d.]+)MB "
+    r"prog\+ (\d+) shader\+ (\d+) (\d+)ms \| io open (\d+) ([\d.]+)ms(?: \(failed (\d+)\))? stat (\d+) ([\d.]+)ms extract (\d+) ([\d.]+)MB "
     r"(\d+)ms reads (\d+) ([\d.]+)MB (\d+)ms max (\d+)ms decode (\d+) (\d+)ms")
 INTERP_RE = re.compile(
     r"nx: perf: mode (-?\d+) interp: (\d+) fn ([\d.]+[KM]?) calls ([\d.]+[KM]?) steps ([\d.]+)ms max ([\d.]+)ms"
     r"(?: \((\d+) calls of further functions not named\))?(?:; top((?: 0x[0-9A-F]{8} [\d.]+ms)+))?")
 SYS_RE = re.compile(
-    r"nx: perf: sys (\S+)/(\S+)/(\S+) MHz apm conf (\S+) (handheld|docked|-) \| cpu% game (\S+) render (\S+) main (\S+) "
+    r"nx: perf: sys (\S+)/(\S+)/(\S+) MHz apm conf (\S+) (handheld|docked|-) \| cpu% game (\S+) render (\S+)"
+    r"(?: \(core (\S+), by core (\S+)/(\S+)/(\S+)\))? main (\S+) "
     r"feeder (\S+) \| idle% c0 (\S+) c1 (\S+) c2 (\S+) \| audio mix (\S+) ms per 10 ms block, underruns (\d+)")
+SYS_KEYS = ("cpu", "gpu", "emc", "conf", "dock", "game", "render", "core", "rc0", "rc1", "rc2", "main", "feeder", "i0",
+            "i1", "i2", "mix", "underruns")
 APM_RE = re.compile(r"nx: perf: apm .*")
+FIN_RE = re.compile(r"nx: perf: glfinish.*")
 GPU_RE = re.compile(r"nx: perf: gpu timer.*")
+HITCH_RE = re.compile(
+    r"nx: perf: hitch mode (?P<mode>-?\d+) field (?P<field>-|\d+) battle (?P<battle>-|\d+) frame (?P<frame>[\d.]+) ms \| "
+    r"work (?P<work>[\d.]+) limit (?P<limit>[\d.]+) bgfx\.frame (?P<bfr>[\d.]+) \| timed (?P<timed>[\d.]+) "
+    r"unattributed (?P<unattr>[\d.]+)")
+HFILES_RE = re.compile(r"nx: perf: hitch files: (.*)")
+HRT_RE = re.compile(r"nx: perf: hitch rt: (.*)")
+HFILE_RE = re.compile(r"nx: perf: hitch file ([\d.]+) (\S+) (ok|fail) (.*?)\s*$")
+HLOST_RE = re.compile(r"nx: perf: (\d+) hitch\(es\) not logged")
+FILE_KINDS = ("fopen", "stat", "access", "find", "scan")
 
-TIMED = ("work", "limit", "frame", "submit", "flip", "cmds", "wait_submit", "gpu")
-LABEL = {"work": "work", "limit": "limit", "frame": "bgfx.frame", "submit": "submit", "flip": "flip", "cmds": "cmds",
-         "wait_submit": "waitSubmit", "gpu": "gpu"}
+TIMED = ("work", "limit", "frame", "submit", "flip", "swap", "finish", "cmds", "wait_submit", "gpu")
+LABEL = {"work": "work", "limit": "limit", "frame": "bgfx.frame", "submit": "submit", "flip": "flip", "swap": "swap",
+         "finish": "finish", "cmds": "cmds", "wait_submit": "waitSubmit", "gpu": "gpu"}
+PRESENT = ("<=17.5", "<=25", "<=34", "<=50", ">50")   # nx_perf.c's present buckets, ms
 RES_KEYS = ("tex_n", "tex_mb", "tex_ms", "tex_rt_ms", "upd_n", "upd_mb", "upd_ms", "prog_n", "shader_n", "progshader_ms",
-            "open_n", "open_ms", "stat_n", "stat_ms", "extract_n", "extract_mb", "extract_ms", "read_n", "read_mb",
+            "open_n", "open_ms", "open_failed", "stat_n", "stat_ms", "extract_n", "extract_mb", "extract_ms", "read_n", "read_mb",
             "read_ms", "read_max_ms", "decode_n", "decode_ms")
 
 
@@ -71,7 +95,7 @@ def p95(values):
 
 def new_group():
     g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
-         "interp_ms": 0.0, "interp_max": 0.0, "fn_lost": 0}
+         "interp_ms": 0.0, "interp_max": 0.0, "fn_lost": 0, "present": [0] * len(PRESENT)}
     for k in TIMED:
         g[k] = {"wsum": 0.0, "w": 0, "maxes": []}
     for k in RES_KEYS:
@@ -79,12 +103,75 @@ def new_group():
     return g
 
 
+def tag_key(apm, fin):
+    """a window's group within its mode: its apm tag (as before FF7_GL_NOFINISH), "finish X", "APM finish X" or "-" """
+    if not fin:
+        return apm
+    return f"finish {fin}" if apm == "-" else f"{apm} finish {fin}"
+
+
+def tag_head(tag):
+    if tag == "-":
+        return ""
+    return f" {tag}" if tag.startswith("finish") else f" apm {tag}"
+
+
+def add_mode_line(g, m, frames):
+    g["windows"] += 1
+    g["frames"] += frames
+    g["undrawn"] += int(m.group("undrawn"))
+    for key in TIMED:
+        s = stat(m.group(key) or "-")
+        if s is None:
+            continue
+        g[key]["wsum"] += s[0] * frames
+        g[key]["w"] += frames
+        if s[1] is not None:
+            g[key]["maxes"].append(s[1])
+    if m.group("draws") != "-":
+        g["draws"].append(int(m.group("draws")))
+    if m.group("present") and m.group("present") != "-":
+        for i, v in enumerate(m.group("present").split("/")):
+            g["present"][i] += int(v)
+
+
+def hitch_files(h, body):
+    """a hitch's "files:" line into h: per kind (count, ms, failed), and the other parts' (count, ms)"""
+    for kind, n, ms, fail in re.findall(r"\b(" + "|".join(FILE_KINDS) + r") (\d+)/([\d.]+) \(fail (\d+)\)", body):
+        h["files"][kind] = (int(n), float(ms), int(fail))
+    m = re.search(r"map (\d+)/([\d.]+) \(rel (\d+)/([\d.]+), missing (\d+)\)", body)
+    if m:
+        h["map"] = (int(m.group(1)), float(m.group(2)), int(m.group(5)))
+    for key, pat in (("modstat", r"mod stat (\d+)/([\d.]+)"), ("extract", r"extract (\d+)/[\d.]+/([\d.]+)"),
+                     ("reads", r"reads (\d+)/[\d.]+/([\d.]+)"), ("lzss", r"lzss (\d+)/([\d.]+)"),
+                     ("tex_game", r"tex game (\d+)/([\d.]+)"), ("tex_mod", r" mod (\d+)/[\d.]+/([\d.]+)")):
+        m = re.search(pat, body)
+        if m:
+            h[key] = (int(m.group(1)), float(m.group(2)))
+    m = re.search(r"interp ([\d.]+)", body)
+    if m:
+        h["interp"] = float(m.group(1))
+
+
+def hitch_rt(h, body):
+    m = re.match(r"submit ([\d.]+) cmds ([\d.]+) flip ([\d.]+) \| next (\d+) max submit ([\d.]+) cmds ([\d.]+) "
+                 r"flip ([\d.]+) \| cmds by type \(\+(\d+)\):(.*)", body)
+    if not m:
+        return
+    h["rt"] = {"submit": float(m.group(1)), "cmds": float(m.group(2)), "flip": float(m.group(3)),
+               "next": int(m.group(4)), "max_submit": float(m.group(5)), "max_cmds": float(m.group(6)),
+               "max_flip": float(m.group(7)), "most_at": int(m.group(8)),
+               "types": {t: (int(n), float(ms)) for t, n, ms in re.findall(r" (\S+) (\d+)/([\d.]+)", m.group(9))}}
+
+
 def analyse(lines, start=None, end=None):
-    """{"modes": {mode: {tag: group}}, "sys": [...], "apm": [lines], "gpu": [lines]}"""
+    """{"modes": {mode: {tag: group}}, "by_apm": {mode: {apm tag: group}}, "by_finish": {mode: {finish tag: group}},
+    "sys": [dict], "apm": [lines], "finish": [lines], "gpu": [lines], "hitches": [dict], "hitches_lost": n}"""
     started = start is None
-    modes = {}
-    sys_lines, apm_lines, gpu_lines = [], [], []
-    current = {}   # mode -> the group its latest mode line went to (its res and interp lines follow it)
+    modes, by_apm, by_fin = {}, {}, {}
+    sys_lines, apm_lines, fin_lines, gpu_lines = [], [], [], []
+    hitches, hitches_lost = [], 0
+    current = {}   # mode -> the groups its latest mode line went to (its res and interp lines follow it)
     for line in lines:
         if not started:
             if not re.search(start, line):
@@ -94,29 +181,46 @@ def analyse(lines, start=None, end=None):
             break
         m = MODE_RE.search(line)
         if m:
-            mode, frames = int(m.group(1)), int(m.group(2))
-            tag = m.group(13) or "-"
-            g = modes.setdefault(mode, {}).setdefault(tag, new_group())
-            current[mode] = g
-            g["windows"] += 1
-            g["frames"] += frames
-            g["undrawn"] += int(m.group(3))
-            for key, grp in zip(TIMED, (4, 5, 6, 7, 8, 9, 10, 11)):
-                s = stat(m.group(grp))
-                if s is None:
-                    continue
-                g[key]["wsum"] += s[0] * frames
-                g[key]["w"] += frames
-                if s[1] is not None:
-                    g[key]["maxes"].append(s[1])
-            if m.group(12) != "-":
-                g["draws"].append(int(m.group(12)))
+            mode, frames = int(m.group("mode")), int(m.group("n"))
+            apm, fin = m.group("apm") or "-", m.group("fin")
+            groups = [modes.setdefault(mode, {}).setdefault(tag_key(apm, fin), new_group()),
+                      by_apm.setdefault(mode, {}).setdefault(apm, new_group()),
+                      by_fin.setdefault(mode, {}).setdefault(fin or "-", new_group())]
+            current[mode] = groups
+            for g in groups:
+                add_mode_line(g, m, frames)
+            continue
+        m = HITCH_RE.search(line)
+        if m:
+            h = {k: m.group(k) for k in ("field", "battle")}
+            h.update({k: float(m.group(k)) for k in ("frame", "work", "limit", "bfr", "timed", "unattr")})
+            h.update({"mode": int(m.group("mode")), "files": {}, "ops": [], "rt": None})
+            hitches.append(h)
+            continue
+        m = HFILES_RE.search(line)
+        if m and hitches:
+            hitch_files(hitches[-1], m.group(1))
+            continue
+        m = HRT_RE.search(line)
+        if m and hitches:
+            hitch_rt(hitches[-1], m.group(1))
+            continue
+        m = HFILE_RE.search(line)
+        if m and hitches:
+            hitches[-1]["ops"].append((float(m.group(1)), m.group(2), m.group(3) == "fail", m.group(4)))
+            continue
+        m = HLOST_RE.search(line)
+        if m:
+            hitches_lost += int(m.group(1))
             continue
         m = RES_RE.search(line)
         if m:
-            g = current.get(int(m.group(1)))
-            if g is not None:
+            for g in current.get(int(m.group(1)), []):
+                if m.group(14) is not None:
+                    g["open_failed_seen"] = True
                 for key, val in zip(RES_KEYS, m.groups()[1:]):
+                    if val is None:
+                        continue
                     if key == "read_max_ms":
                         g[key] = max(g[key], float(val))
                     else:
@@ -124,8 +228,7 @@ def analyse(lines, start=None, end=None):
             continue
         m = INTERP_RE.search(line)
         if m:
-            g = current.get(int(m.group(1)))
-            if g is not None:
+            for g in current.get(int(m.group(1)), []):
                 g["interp_calls"] += count(m.group(3))
                 g["interp_steps"] += count(m.group(4))
                 g["interp_ms"] += float(m.group(5))
@@ -136,16 +239,21 @@ def analyse(lines, start=None, end=None):
             continue
         m = SYS_RE.search(line)
         if m:
-            sys_lines.append(m.groups())
+            sys_lines.append(dict(zip(SYS_KEYS, (v if v is not None else "-" for v in m.groups()))))
             continue
         m = APM_RE.search(line)
         if m:
             apm_lines.append(m.group(0))
             continue
+        m = FIN_RE.search(line)
+        if m:
+            fin_lines.append(m.group(0))
+            continue
         m = GPU_RE.search(line)
         if m:
             gpu_lines.append(m.group(0))
-    return {"modes": modes, "sys": sys_lines, "apm": apm_lines, "gpu": gpu_lines}
+    return {"modes": modes, "by_apm": by_apm, "by_finish": by_fin, "sys": sys_lines, "apm": apm_lines,
+            "finish": fin_lines, "gpu": gpu_lines, "hitches": hitches, "hitches_lost": hitches_lost}
 
 
 def avg_of(g, key):
@@ -165,17 +273,33 @@ def timed_text(g):
     return " ".join(out)
 
 
+def present_over25(g):
+    """the share of swap-to-swap intervals over 25 ms, in percent (None: no presents counted)"""
+    total = sum(g["present"])
+    return 100.0 * sum(g["present"][2:]) / total if total else None
+
+
+def present_text(g):
+    if not sum(g["present"]):
+        return None
+    cells = "/".join(str(v) for v in g["present"])
+    return f"  present (swap to swap, ms {'/'.join(PRESENT)}): {cells}, {present_over25(g):.2f}% over 25 ms"
+
+
 def group_lines(mode, tag, g):
     draws = f"{sum(g['draws']) / len(g['draws']):.0f}" if g["draws"] else "-"
-    head = f"mode {mode}" + ("" if tag == "-" else f" apm {tag}")
+    head = f"mode {mode}" + tag_head(tag)
     top = sorted(g["fns"].items(), key=lambda kv: -kv[1])[:5]
+    present = present_text(g)
     return [
         f"{head}: {g['windows']} windows, {g['frames']} frames, undrawn {g['undrawn']}, draws {draws}",
         f"  avg/p95 of window max (ms): {timed_text(g)}",
+    ] + ([present] if present else []) + [
         f"  res: tex+ {g['tex_n']:.0f} {g['tex_mb']:.1f}MB {g['tex_ms']:.0f}ms (rt {g['tex_rt_ms']:.0f}ms) "
         f"upd {g['upd_n']:.0f} {g['upd_mb']:.1f}MB {g['upd_ms']:.0f}ms prog+ {g['prog_n']:.0f} shader+ "
         f"{g['shader_n']:.0f} {g['progshader_ms']:.0f}ms",
-        f"  io: open {g['open_n']:.0f} {g['open_ms']:.1f}ms stat {g['stat_n']:.0f} {g['stat_ms']:.1f}ms extract "
+        f"  io: open {g['open_n']:.0f} {g['open_ms']:.1f}ms" +
+        (f" (failed {g['open_failed']:.0f})" if g.get("open_failed_seen") else "") + f" stat {g['stat_n']:.0f} {g['stat_ms']:.1f}ms extract "
         f"{g['extract_n']:.0f} {g['extract_mb']:.1f}MB {g['extract_ms']:.0f}ms reads {g['read_n']:.0f} "
         f"{g['read_mb']:.1f}MB {g['read_ms']:.0f}ms (max {g['read_max_ms']:.0f}ms) decode {g['decode_n']:.0f} "
         f"{g['decode_ms']:.0f}ms",
@@ -193,22 +317,30 @@ def num_avg(values):
 def sys_lines_text(rows):
     if not rows:
         return ["sys: no sys lines"]
-    clocks = sorted({f"{r[0]}/{r[1]}/{r[2]} MHz {r[4]}" for r in rows})
-    confs = sorted({r[3] for r in rows})
-    cpu = " ".join(f"{name} {fmt(num_avg(r[i] for r in rows), 0)}"
-                   for name, i in (("game", 5), ("render", 6), ("main", 7), ("feeder", 8)))
-    idle = " ".join(f"c{c} {fmt(num_avg(r[9 + c] for r in rows), 0)}" for c in range(3))
-    mixes = [stat(r[12]) for r in rows]
+    clocks = sorted({f"{r['cpu']}/{r['gpu']}/{r['emc']} MHz {r['dock']}" for r in rows})
+    confs = sorted({r["conf"] for r in rows})
+    cpu = " ".join(f"{name} {fmt(num_avg(r[name] for r in rows), 0)}" for name in ("game", "render", "main", "feeder"))
+    idle = " ".join(f"c{c} {fmt(num_avg(r[f'i{c}'] for r in rows), 0)}" for c in range(3))
+    mixes = [stat(r["mix"]) for r in rows]
     mixes = [m for m in mixes if m]
     mix = (f"{sum(m[0] for m in mixes) / len(mixes):.1f} avg, {max(m[1] for m in mixes):.1f} max ms per block"
            if mixes else "-")
-    return [f"sys: {len(rows)} windows; clocks {', '.join(clocks)}; apm conf {', '.join(confs)}",
-            f"  cpu% avg: {cpu} | idle% avg: {idle} | audio mix {mix}, underruns {sum(int(r[13]) for r in rows)}"]
+    out = [f"sys: {len(rows)} windows; clocks {', '.join(clocks)}; apm conf {', '.join(confs)}",
+           f"  cpu% avg: {cpu} | idle% avg: {idle} | audio mix {mix}, underruns {sum(int(r['underruns']) for r in rows)}"]
+    cores = {}
+    for r in rows:
+        if r["core"] != "-":
+            cores[r["core"]] = cores.get(r["core"], 0) + 1
+    if cores:
+        seen = ", ".join(f"c{c} {n}" for c, n in sorted(cores.items()))
+        by_core = "/".join(fmt(num_avg(r[f"rc{c}"] for r in rows), 0) for c in range(3))
+        out.append(f"  render thread: last seen on (windows) {seen}; its cpu% by core c0/c1/c2 avg {by_core}")
+    return out
 
 
-def battle_split(modes):
+def battle_split(by_apm):
     """mode 1's windows per apm tag: the clock experiment's paired comparison"""
-    tags = modes.get(1, {})
+    tags = by_apm.get(1, {})
     if len(tags) < 2:
         return []
     out = ["battle clock split (mode 1): tag windows frames | work avg/p95max | bgfx.frame avg/p95max | gpu avg/p95max"]
@@ -220,10 +352,90 @@ def battle_split(modes):
     return out
 
 
+def finish_split(by_finish):
+    """mode 1's windows per glFinish tag: FF7_GL_NOFINISH=alt's paired comparison"""
+    tags = by_finish.get(1, {})
+    if len(tags) < 2:
+        return []
+    keys = ("work", "frame", "submit", "flip", "swap", "finish", "gpu")
+    out = ["battle finish split (mode 1): tag windows frames | " +
+           " | ".join(f"{LABEL[k]} avg/p95max" for k in keys) + " | waitSubmit avg | present >25ms %"]
+    for tag in sorted(tags):
+        g = tags[tag]
+        cells = " | ".join(f"{fmt(avg_of(g, k))}/{fmt(p95(g[k]['maxes']))}" for k in keys)
+        label = {"-": "- (untagged)", "mixed": "mixed (a switch inside the window)"}.get(tag, tag)
+        out.append(f"  {label:10s} {g['windows']:4d} {g['frames']:6d} | {cells} | {fmt(avg_of(g, 'wait_submit'))} | "
+                   f"{fmt(present_over25(g), 2)}")
+    return out
+
+
+def path_prefix(path, parts=2):
+    """the first `parts` folders of a path ("direct/battle/rtaa.p" -> "direct/battle")"""
+    bits = [b for b in path.split("/") if b]
+    return "/".join(bits[:parts]) if len(bits) > parts else "/".join(bits[:-1]) or path
+
+
+def hitches_text(hitches, lost):
+    """the hitch lines: a count per mode, the slowest, the failed file calls by path prefix, the render side"""
+    if not hitches and not lost:
+        return []
+    out = [f"hitches (a game frame or its render frame over 50 ms): {len(hitches)} logged" +
+           (f", {lost} not logged (no room)" if lost else "")]
+    by_mode = {}
+    for h in hitches:
+        by_mode.setdefault(h["mode"], []).append(h)
+    for mode in sorted(by_mode):
+        hs = by_mode[mode]
+        n = len(hs)
+        game = sum(1 for h in hs if h["frame"] > 50.0)
+        files = {k: sum(h["files"].get(k, (0, 0.0, 0))[1] for h in hs) / n for k in FILE_KINDS}
+        fails = {k: sum(h["files"].get(k, (0, 0.0, 0))[2] for h in hs) / n for k in FILE_KINDS}
+        part = " ".join(f"{k} {files[k]:.1f}ms (fail {fails[k]:.0f})" for k in FILE_KINDS)
+        out.append(f"  mode {mode}: {n} ({game} game frames over 50 ms, {n - game} render-only); frame avg/max "
+                   f"{sum(h['frame'] for h in hs) / n:.0f}/{max(h['frame'] for h in hs):.0f} ms, unattributed avg "
+                   f"{sum(h['unattr'] for h in hs) / n:.0f} ms; per hitch avg: {part}")
+    out.append("  slowest (ms): frame mode scene | work timed unattributed | fopen/stat fail | reads lzss tex game/mod | "
+               "rt max submit/cmds/flip")
+    for h in sorted(hitches, key=lambda h: -h["frame"])[:10]:
+        f = h["files"]
+        fail = "/".join(str(f.get(k, (0, 0.0, 0))[2]) for k in ("fopen", "stat"))
+        def pair(key):
+            v = h.get(key)
+            return f"{v[1]:.0f}" if v else "-"
+        rt = h["rt"]
+        rts = f"{rt['max_submit']:.0f}/{rt['max_cmds']:.0f}/{rt['max_flip']:.0f}" if rt else "-"
+        out.append(f"    {h['frame']:7.1f} {h['mode']:3d} field {h['field']} battle {h['battle']} | {h['work']:.0f} "
+                   f"{h['timed']:.0f} {h['unattr']:.0f} | {fail} | {pair('reads')} {pair('lzss')} "
+                   f"{pair('tex_game')}/{pair('tex_mod')} | {rts}")
+    prefixes = {}
+    for h in hitches:
+        for ms, kind, failed, path in h["ops"]:
+            if failed:
+                key = (path_prefix(path), kind)
+                n, t = prefixes.get(key, (0, 0.0))
+                prefixes[key] = (n + 1, t + ms)
+    if prefixes:
+        out.append("  failed file calls by path prefix (of the slowest named per hitch): prefix kind calls ms")
+        for (prefix, kind), (n, t) in sorted(prefixes.items(), key=lambda kv: (-kv[1][1], kv[0]))[:10]:
+            out.append(f"    {prefix} {kind} {n} {t:.1f}")
+    slow_rt = [h for h in hitches if h["rt"] and max(h["rt"]["max_cmds"], h["rt"]["max_submit"], h["rt"]["max_flip"]) > 50]
+    if slow_rt:
+        types = {}
+        for h in slow_rt:
+            for t, (n, ms) in h["rt"]["types"].items():
+                tn, tms = types.get(t, (0, 0.0))
+                types[t] = (tn + n, tms + ms)
+        cells = " ".join(f"{t} {n}/{ms:.1f}" for t, (n, ms) in sorted(types.items(), key=lambda kv: -kv[1][1]))
+        out.append(f"  render frames over 50 ms after {len(slow_rt)} hitch(es); their most-command frames by type "
+                   f"(n/ms): {cells}")
+    return out
+
+
 def report(r):
     out = []
-    for line in r["gpu"][:1]:
-        out.append(line)
+    timer = [g for g in r["gpu"] if not g.startswith("nx: perf: gpu timer rate")]
+    out.extend(timer[:1])
+    out.extend(g for g in r["gpu"] if g.startswith("nx: perf: gpu timer rate"))
     for mode in sorted(r["modes"]):
         for tag in sorted(r["modes"][mode]):
             out.extend(group_lines(mode, tag, r["modes"][mode][tag]))
@@ -231,7 +443,12 @@ def report(r):
     if r["apm"]:
         out.append("apm experiment:")
         out.extend("  " + a for a in r["apm"])
-    out.extend(battle_split(r["modes"]))
+    if r["finish"]:
+        out.append("glFinish (FF7_GL_NOFINISH):")
+        out.extend("  " + a for a in r["finish"])
+    out.extend(battle_split(r["by_apm"]))
+    out.extend(finish_split(r["by_finish"]))
+    out.extend(hitches_text(r.get("hitches", []), r.get("hitches_lost", 0)))
     return out
 
 
