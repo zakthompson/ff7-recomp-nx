@@ -26,6 +26,7 @@
 #include "guest_alloc.h"
 #include "win32hle.h"
 #include "ff7_hle.h"
+#include "../host/ff7_perf.h"
 
 #define INVALID_HANDLE 0xFFFFFFFFu
 #define W16(p)  (*G2HT(uint16_t, p))
@@ -360,20 +361,23 @@ static void k_FindFirstFileA(void) {
     char patbuf[256];
     snprintf(patbuf, sizeof patbuf, "%s", pat);
     if (slash) *slash = 0; else snprintf(gdir, sizeof gdir, ".");
+    FF7R_PERF_T0(t0);   /* FF7_PERF: the listing's start (the mapping, the open, the first match) */
     const char *hdir = hle_host_path(gdir, hp, sizeof hp);
+    uint32_t h = INVALID_HANDLE;
     for (int i = 0; i < MAX_FINDS; i++) {
         if (g_find[i].d) continue;
         DIR *d = opendir(hdir);
-        if (!d) RET(INVALID_HANDLE, 2);
+        if (!d) break;
         g_find[i].d = d;
         snprintf(g_find[i].dir, sizeof g_find[i].dir, "%s", hdir);
         snprintf(g_find[i].pat, sizeof g_find[i].pat, "%s", !strcmp(patbuf, "*.*") ? "*" : patbuf);
-        if (find_next(i, data)) RET(FIND_BASE + (uint32_t)i, 2);
+        if (find_next(i, data)) { h = FIND_BASE + (uint32_t)i; break; }
         closedir(d);
         g_find[i].d = NULL;
-        RET(INVALID_HANDLE, 2);
+        break;
     }
-    RET(INVALID_HANDLE, 2);
+    FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_FIND, t0, h != INVALID_HANDLE, hdir));
+    RET(h, 2);
 }
 static void k_FindNextFileA(void) {
     uint32_t i = A32(0) - FIND_BASE;

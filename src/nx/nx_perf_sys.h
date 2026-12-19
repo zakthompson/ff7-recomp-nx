@@ -21,9 +21,15 @@ void nx_perf_sys_pump(int exiting);
  * nothing is set. nx_main, before the game thread starts: reads the variable, refuses a value off the allow-list
  * (nx_perf.h), reads the stock configuration. Logs what it decided. */
 void nx_perf_apm_setup(void);
-/* The game thread, every drawn frame (nx_frames_tick): the battle count from the mode. Returns the apm configuration
- * in effect for the perf windows' tag (0: the experiment is off, or docked). */
-uint32_t nx_perf_sys_mode(int mode);
+/* FF7_GL_NOFINISH=0|1|alt (S1c, Switch 1; independent of FF7_PERF): bgfx's flip() skips its glFinish after the swap:
+ * never (0), always (1), or in battles 2, 4, 6, ... (alt, counted as FF7_PERF_APM_ALT counts them; when that experiment
+ * is armed, alt does not run: one experiment per run). nx_main, after nx_perf_apm_setup, before the game thread
+ * starts. Logs what it decided; Switch 2 (Vulkan) logs that it is ignored. */
+void nx_perf_nofinish_setup(void);
+/* The game thread, every drawn frame (nx_frames_tick): the battle count from the mode (FF7_GL_NOFINISH=alt switches at
+ * a battle's entry and end here). Returns the apm configuration in effect for the perf windows' tag (0: the experiment
+ * is off, or docked); *finish: FF7_GL_NOFINISH's state for the "finish" tag (nx_perf.h NX_PERF_FINISH_*; 0: not set). */
+uint32_t nx_perf_sys_mode(int mode, int *finish);
 /* The main thread, before exit() or svcExitProcess and before main returns: the stock configuration back if a battle
  * still runs at the alt one (why: for the log). Nothing when the experiment is off or stock is in effect. */
 void nx_perf_apm_restore(const char *why);

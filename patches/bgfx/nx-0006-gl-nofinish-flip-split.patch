@@ -1,0 +1,214 @@
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index 750143f26..df5e3015c 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -22,6 +22,15 @@ extern "C" [[noreturn]] void nx_fatal(const char* _msg);
+ extern "C" { void (*bgfx_nx_perf)(int _ev, uint32_t _a, uint32_t _b) = NULL; }
+ // ... and whether the OpenGL renderer has GPU timer queries (renderer_gl.cpp: 1 yes, 0 no; -1 not reported).
+ extern "C" { int bgfx_nx_perf_gpu_timer = -1; }
++// ff7-recomp-nx nx-0006 (FF7_GL_NOFINISH, Switch 1's OpenGL ES): non-zero, the OpenGL renderer's flip() skips the
++// glFinish it makes after the swap while GPU timer queries are pending. The host sets it (relaxed atomic stores: at the
++// start, and at battle boundaries for the A/B); flip() reads it once per frame. No other renderer reads it.
++extern "C" { int bgfx_nx_gl_nofinish = 0; }
++// ff7-recomp-nx nx-0006: the frame number the last Context::frame returned (the API thread writes it; the host reads it
++// on that thread right after bgfx::frame). The render thread's submit event (4) carries the same number for the frame
++// it renders, and each resource command is timed by type (20/21, a: its CommandBuffer::Enum), so the host can pair a
++// slow game frame with the render frame made of it.
++extern "C" { uint32_t bgfx_nx_frame_num = 0; }
+ #define BGFX_NX_PERF(_ev, _a, _b)                                                      \
+ 	do {                                                                               \
+ 		void (*nxPerf_)(int, uint32_t, uint32_t) = __atomic_load_n(&bgfx_nx_perf, __ATOMIC_ACQUIRE); \
+@@ -2997,6 +3006,8 @@ namespace bgfx
+ 
+ 		m_encoder[0].begin(m_submit, 0);
+ 
++		bgfx_nx_frame_num = frameNum;   // ff7-recomp-nx nx-0006
++
+ 		return frameNum;
+ 	}
+ 
+@@ -3424,7 +3435,7 @@ namespace bgfx
+ 
+ 				{
+ 					BGFX_PROFILER_SCOPE("bgfx/Render submit", kColorSubmit);
+-					BGFX_NX_PERF(4, 0, 0);   // ff7-recomp-nx nx-0005
++					BGFX_NX_PERF(4, m_render->m_frameNum, 0);   // ff7-recomp-nx nx-0005 (a: the frame, nx-0006)
+ 					m_renderCtx->submit(m_render, m_clearQuad, m_mipGen, m_textVideoMemBlitter);
+ 					BGFX_NX_PERF(5, 0, 0);
+ 					m_flipped = false;
+@@ -3909,11 +3920,16 @@ namespace bgfx
+ 			}
+ 		}
+ 
++		// ff7-recomp-nx nx-0006: each command timed by type (20/21, a: its CommandBuffer::Enum)
++		void (*nxCmd)(int, uint32_t, uint32_t) = __atomic_load_n(&bgfx_nx_perf, __ATOMIC_ACQUIRE);
++
+ 		do
+ 		{
+ 			uint8_t command;
+ 			_cmdbuf.read(command);
+ 
++			if (NULL != nxCmd) { nxCmd(20, command, 0); }   // ff7-recomp-nx nx-0006
++
+ 			switch (command)
+ 			{
+ 			case CommandBuffer::RendererShutdownBegin:
+@@ -4500,6 +4516,8 @@ namespace bgfx
+ 				BX_ASSERT(false, "Invalid command: %d", command);
+ 				break;
+ 			}
++
++			if (NULL != nxCmd) { nxCmd(21, command, 0); }   // ff7-recomp-nx nx-0006
+ 		} while (!end);
+ 
+ 		flushTextureUpdateBatch(_cmdbuf);
+diff --git a/src/renderer_gl.cpp b/src/renderer_gl.cpp
+index 192cbbf7d..c55ae9ad3 100644
+--- a/src/renderer_gl.cpp
++++ b/src/renderer_gl.cpp
+@@ -15,8 +15,87 @@
+ // ff7-recomp-nx nx-0005 (FF7_PERF): defined in bgfx.cpp; set below once the timer query extensions are known
+ extern "C" int bgfx_nx_perf_gpu_timer;
+ 
++#if BX_PLATFORM_NX
++// ff7-recomp-nx nx-0006 (Switch 1): FF7_GL_NOFINISH's switch (bgfx.cpp) and nx-0005's host hook (bgfx.cpp: NULL unless
++// FF7_PERF=1), read in flip() below.
++extern "C" int bgfx_nx_gl_nofinish;
++extern "C" void (*bgfx_nx_perf)(int _ev, uint32_t _a, uint32_t _b);
++#endif // BX_PLATFORM_NX
++
+ namespace bgfx { namespace gl
+ {
++#if BX_PLATFORM_NX
++	// ff7-recomp-nx nx-0006 (FF7_PERF): the GPU timer's rate check, once per run on the render thread. About 3 s after
++	// the first flip the hook sees, and again at least 5 s later, it reads GL_TIMESTAMP (glGetInteger64v: event 18, the
++	// value as a: low 32 bits, b: high 32 bits; the host stamps its CPU counter when the event arrives) and issues a
++	// glQueryCounter(GL_TIMESTAMP) right after it, flushed. Once both queries' results are available (polled without
++	// waiting on later flips, given up after 10 s) each is sent as event 19, in order. The host logs the ratio of the
++	// GPU's nanoseconds to the CPU counter's: the gpu column's scale.
++	static int64_t s_nxRateAt;      // the HP counter at the last step (0: no flip with the hook seen yet)
++	static int     s_nxRateStep;    // 0 waiting, 1 point A taken, 2 point B taken, 3 done
++	static GLuint  s_nxRateQuery[2];
++
++	static void nxRatePoint(void (*_hook)(int, uint32_t, uint32_t), int _ii)
++	{
++		GLint64 value = 0;
++		::glGetInteger64v(GL_TIMESTAMP, &value);   // GLES 3.0 core (switch-mesa's libGLESv2), not one of bgfx's imports
++		_hook(18, uint32_t(uint64_t(value) ), uint32_t(uint64_t(value) >> 32) );
++		glGenQueries(1, &s_nxRateQuery[_ii]);
++		glQueryCounter(s_nxRateQuery[_ii], GL_TIMESTAMP);
++		glFlush();
++		glGetError();   // a GL_TIMESTAMP the driver refused leaves an error behind: not bgfx's to see
++	}
++
++	static void nxRateStep(void (*_hook)(int, uint32_t, uint32_t) )
++	{
++		const int64_t now  = bx::getHPCounter();
++		const int64_t freq = bx::getHPFrequency();
++
++		if (0 == s_nxRateAt)
++		{
++			s_nxRateAt = now;
++			return;
++		}
++
++		if (0 == s_nxRateStep && now - s_nxRateAt >= 3*freq)
++		{
++			nxRatePoint(_hook, 0);
++			s_nxRateAt   = now;
++			s_nxRateStep = 1;
++		}
++		else if (1 == s_nxRateStep && now - s_nxRateAt >= 5*freq)
++		{
++			nxRatePoint(_hook, 1);
++			s_nxRateAt   = now;
++			s_nxRateStep = 2;
++		}
++		else if (2 == s_nxRateStep)
++		{
++			GLuint available[2] = { 0, 0 };
++			glGetQueryObjectuiv(s_nxRateQuery[0], GL_QUERY_RESULT_AVAILABLE, &available[0]);
++			glGetQueryObjectuiv(s_nxRateQuery[1], GL_QUERY_RESULT_AVAILABLE, &available[1]);
++
++			if (available[0] && available[1])
++			{
++				for (int ii = 0; ii < 2; ++ii)
++				{
++					GLuint64 result = 0;
++					glGetQueryObjectui64v(s_nxRateQuery[ii], GL_QUERY_RESULT, &result);
++					_hook(19, uint32_t(result), uint32_t(result >> 32) );
++				}
++			}
++			else if (now - s_nxRateAt < 10*freq)
++			{
++				return;
++			}
++
++			glDeleteQueries(2, s_nxRateQuery);
++			glGetError();
++			s_nxRateStep = 3;
++		}
++	}
++#endif // BX_PLATFORM_NX
++
+ 	struct PrimInfo
+ 	{
+ 		GLenum m_type;
+@@ -3236,6 +3315,11 @@ namespace bgfx { namespace gl
+ 
+ 		void flip() override
+ 		{
++#if BX_PLATFORM_NX
++			// ff7-recomp-nx nx-0006 (FF7_PERF): nx-0005's hook, read once per flip
++			void (*nxPerf)(int, uint32_t, uint32_t) = __atomic_load_n(&bgfx_nx_perf, __ATOMIC_ACQUIRE);
++#endif // BX_PLATFORM_NX
++
+ 			if (m_flip)
+ 			{
+ 				for (uint32_t ii = 1, num = m_numWindows; ii < num; ++ii)
+@@ -3261,7 +3345,14 @@ namespace bgfx { namespace gl
+ 					// Ensure the back buffer is bound as the source of the flip
+ 					GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, m_backBufferFbo) );
+ 
++#if BX_PLATFORM_NX
++					// ff7-recomp-nx nx-0006 (FF7_PERF): the swap timed on its own (events 14/15)
++					if (NULL != nxPerf) { nxPerf(14, 0, 0); }
+ 					m_glctx.swap();
++					if (NULL != nxPerf) { nxPerf(15, 0, 0); }
++#else
++					m_glctx.swap();
++#endif // BX_PLATFORM_NX
+ 					m_needPresent = false;
+ 				}
+ 			}
+@@ -3271,11 +3362,30 @@ namespace bgfx { namespace gl
+ 				return;
+ 			}
+ 
++#if BX_PLATFORM_NX
++			// ff7-recomp-nx nx-0006: FF7_GL_NOFINISH (bgfx_nx_gl_nofinish non-zero) skips this glFinish. It is not needed
++			// for the GPU timer: its results are read without waiting (TimerQueryGL::end polls GL_QUERY_RESULT_AVAILABLE
++			// every frame, and begin() waits only when every query is in flight), so they arrive a frame or two later.
++			// With FF7_PERF the wait is timed (events 16/17: about 0 when skipped), and the rate check runs.
++			if (NULL != nxPerf) { nxPerf(16, 0, 0); }
++			if (m_timerQuerySupport
++			&&  m_gpuTimer.hasPending()
++			&&  0 == __atomic_load_n(&bgfx_nx_gl_nofinish, __ATOMIC_RELAXED) )
++			{
++				GL_CHECK(glFinish() );
++			}
++			if (NULL != nxPerf)
++			{
++				nxPerf(17, 0, 0);
++				if (m_timerQuerySupport && 3 != s_nxRateStep) { nxRateStep(nxPerf); }
++			}
++#else
+ 			if (m_timerQuerySupport
+ 			&&  m_gpuTimer.hasPending() )
+ 			{
+ 				GL_CHECK(glFinish() );
+ 			}
++#endif // BX_PLATFORM_NX
+ 		}
+ 
+ 		void createIndexBuffer(IndexBufferHandle _handle, const Memory* _mem, uint16_t _flags) override

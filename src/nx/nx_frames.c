@@ -112,6 +112,13 @@ void nx_frames_queue_commit(nx_frames_queue *q)
     atomic_store_explicit(&q->head, head + 1, memory_order_release);   /* the text above is visible before the count */
 }
 
+uint32_t nx_frames_queue_free(nx_frames_queue *q)
+{
+    const uint32_t head = atomic_load_explicit(&q->head, memory_order_relaxed);
+    const uint32_t tail = atomic_load_explicit(&q->tail, memory_order_acquire);
+    return head - tail >= NX_FRAMES_QSLOTS ? 0 : NX_FRAMES_QSLOTS - (head - tail);
+}
+
 const char *nx_frames_queue_front(nx_frames_queue *q)
 {
     const uint32_t tail = atomic_load_explicit(&q->tail, memory_order_relaxed);   /* only the pump writes it */
@@ -147,12 +154,15 @@ void nx_frames_queue_pop(nx_frames_queue *q)
  * (nx_perf_sys.c, the game NRO's nx_game_main). Weak: the bring-up NRO links this file without them (all NULL there).
  * The game NRO's link requires them (src/nx/CMakeLists.txt). */
 extern int ff7r_perf_init(void) __attribute__((weak));
-extern void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf) __attribute__((weak));
+extern void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf, int finish) __attribute__((weak));
 extern int ff7r_perf_window_text(char *buf, size_t n) __attribute__((weak));
+extern size_t ff7r_perf_hitch_pending(void) __attribute__((weak));
+extern int ff7r_perf_hitch_take(char *buf, size_t n) __attribute__((weak));
 extern void nx_perf_sys_start(void) __attribute__((weak));
 extern void nx_perf_sys_put(char *t, size_t cap) __attribute__((weak));
-extern uint32_t nx_perf_sys_mode(int mode) __attribute__((weak));   /* FF7_PERF_APM_ALT's battle count and tag */
-static int g_apm_on;   /* FF7_PERF_APM_ALT armed (set by nx_main's setup before the game thread starts) */
+/* FF7_PERF_APM_ALT's and FF7_GL_NOFINISH's battle count and tags */
+extern uint32_t nx_perf_sys_mode(int mode, int *finish) __attribute__((weak));
+static int g_apm_on;   /* FF7_PERF_APM_ALT armed, or FF7_GL_NOFINISH set (nx_main's setups, before the game thread starts) */
 
 void nx_frames_apm_armed(void) { g_apm_on = 1; }
 static int g_perf;   /* FF7_PERF is on (read at the first tick) */
@@ -292,8 +302,9 @@ static void put_ouncevk(char *t)
 
 void nx_frames_tick(int mode)
 {
-    /* FF7_PERF_APM_ALT (S1c): battles counted on every drawn frame, frame log on or off; 0 when the experiment is off */
-    const uint32_t apm = g_apm_on && nx_perf_sys_mode ? nx_perf_sys_mode(mode) : 0;
+    /* FF7_PERF_APM_ALT, FF7_GL_NOFINISH (S1c): battles counted on every drawn frame, frame log on or off; 0 when off */
+    int finish = 0;
+    const uint32_t apm = g_apm_on && nx_perf_sys_mode ? nx_perf_sys_mode(mode, &finish) : 0;
     if (g_crash_s) test_crash_tick(armGetSystemTick(), armGetSystemTickFreq());
     if (g_off) return;
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
@@ -319,12 +330,27 @@ void nx_frames_tick(int mode)
             ff7r_perf_init()) {
             g_perf = 1;
             nx_perf_sys_start();
-            ff7r_perf_frame(mode, now, apm);
+            ff7r_perf_frame(mode, now, apm, finish);
         }
         nx_frames_clock_rebase(&g_clk, now);
         return;
     }
-    if (g_perf) ff7r_perf_frame(mode, now, apm);
+    if (g_perf) {
+        ff7r_perf_frame(mode, now, apm, finish);
+        /* FF7_PERF's hitch lines, as soon as one is decided, in a slot of their own while two are free (the window's
+         * keeps one); they wait otherwise (ff7_perf.c drops the oldest when its buffer is full, and says so) */
+        if (ff7r_perf_hitch_pending && ff7r_perf_hitch_take && ff7r_perf_hitch_pending() &&
+            nx_frames_queue_free(&g_q) >= 2) {
+            char *t = nx_frames_queue_begin(&g_q);
+            if (t) {
+                const size_t len = strlen(t);
+                const int r = len + 2 < NX_FRAMES_QTEXT ? ff7r_perf_hitch_take(t + len, NX_FRAMES_QTEXT - len - 1) : 0;
+                if (r > 0) { t[len + (size_t)r] = '\n'; t[len + (size_t)r + 1] = 0; }
+                else t[len] = 0;
+                nx_frames_queue_commit(&g_q);
+            }
+        }
+    }
     nx_frames_add(&g_f, nx_frames_clock_step(&g_clk, now, freq), mode);
     if (!nx_frames_window_due(&g_clk, now, freq, NX_FRAMES_WINDOW_S)) return;
     /* the window's text goes to a queue slot; nx_main's pump writes it (an fsync per line, off this thread). A full

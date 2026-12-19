@@ -9,3 +9,11 @@ extern "C" int ff7_current_mode(void)
     struct game_mode *m = getmode_cached();
     return m ? (int)m->driver_mode : -1;
 }
+
+// The field and the battle formation the game has loaded, for FF7_PERF's hitch lines (src/host/ff7_perf.c): -1 when not
+// known yet. Two loads of the game's own variables (FFNx's addresses for them).
+extern "C" void ff7_current_scene(int *field, int *battle)
+{
+    *field = common_externals.current_field_id ? (int)*common_externals.current_field_id : -1;
+    *battle = ff7_externals.battle_formation_id ? (int)*ff7_externals.battle_formation_id : -1;
+}

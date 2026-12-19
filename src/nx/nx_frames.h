@@ -66,6 +66,8 @@ typedef struct nx_frames_queue {
  * which starts with the line "nx: frames: N window(s) not logged: the pump was behind". */
 char *nx_frames_queue_begin(nx_frames_queue *q);
 void nx_frames_queue_commit(nx_frames_queue *q);
+/* Game thread: the slots free now (the pump may free more meanwhile). */
+uint32_t nx_frames_queue_free(nx_frames_queue *q);
 /* Pump: the oldest committed slot's text, or NULL when there is none; nx_frames_queue_pop frees it. */
 const char *nx_frames_queue_front(nx_frames_queue *q);
 void nx_frames_queue_pop(nx_frames_queue *q);
@@ -82,8 +84,8 @@ void nx_frames_drain(void);
  * the system's crash report; the run marker stays, as after a real crash). */
 void nx_frames_test_crash_arm(unsigned s);
 
-/* FF7_PERF_APM_ALT is armed (nx_perf_sys.c's setup, before the game thread starts): nx_frames_tick counts battles from
- * then on (nx_perf_sys_mode); without it the tick makes no call for the experiment. */
+/* FF7_PERF_APM_ALT is armed, or FF7_GL_NOFINISH is set (nx_perf_sys.c's setups, before the game thread starts):
+ * nx_frames_tick counts battles from then on (nx_perf_sys_mode); without either the tick makes no call for them. */
 void nx_frames_apm_armed(void);
 
 /* nx_main's pump (every 100 ms while the game runs): the work the game thread asks of the main thread. The clocks line

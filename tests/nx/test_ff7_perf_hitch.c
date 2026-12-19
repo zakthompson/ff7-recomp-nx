@@ -1,0 +1,138 @@
+/* FF7_PERF's hitch lines end to end on the host (src/host/ff7_perf.c with src/nx/nx_perf.c): the game thread's nested
+ * spans and their union, the file calls, the pairing of a game frame with the render frame bgfx made of it (the frame
+ * number bgfx::frame returned, then the submit event's), the next render frames' maxima and the command split, a
+ * render-only hitch, and a frame that is not one. A clock of its own (FF7_PERF_TEST_CLOCK); the render thread's events
+ * are sent from this thread. Built by tools/test_nx_pure.sh. */
+#include "ff7_perf.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; } } while (0)
+#define HAS(s, sub) (strstr((s), (sub)) != NULL)
+
+/* what ff7_perf.c reaches: pcrecomp's probes, FFNx's mode and scene hooks, bgfx's frame number */
+void (*hle_read_probe)(int phase, uint32_t bytes);
+uint64_t (*hle_open_probe)(uint64_t t0, const char *host, int ok);
+int ff7_current_mode(void) { return 1; }
+void ff7_current_scene(int *field, int *battle) { *field = 116; *battle = 324; }
+uint32_t bgfx_nx_frame_num;
+
+static uint64_t g_now;   /* ns */
+uint64_t ff7r_perf_ticks(void) { return g_now; }
+static void at_ms(double ms) { g_now = (uint64_t)(ms * 1e6); }
+
+static void bgfx_frame(double from_ms, double to_ms, uint32_t frame)
+{
+    at_ms(from_ms);
+    const uint64_t t0 = g_now;
+    at_ms(to_ms);
+    bgfx_nx_frame_num = frame;
+    ff7r_perf_bgfx s;
+    memset(&s, 0, sizeof s);
+    ff7r_perf_bgfx_frame(t0, &s);
+}
+
+/* render frame `frame`: its commands (one DestroyTexture of cmd_ms), submit, then the flip that ends it */
+static void render_frame(uint32_t frame, double base_ms, double cmd_ms, double submit_ms, double flip_ms)
+{
+    double t = base_ms;
+    at_ms(t); ff7r_perf_bgfx_event(FF7R_PERF_RT_CMDS_BEGIN, 0, 0);
+    ff7r_perf_bgfx_event(FF7R_PERF_RT_CMD_BEGIN, 30, 0);   /* bgfx CommandBuffer::DestroyTexture */
+    t += cmd_ms; at_ms(t);
+    ff7r_perf_bgfx_event(FF7R_PERF_RT_CMD_END, 30, 0);
+    ff7r_perf_bgfx_event(FF7R_PERF_RT_CMDS_END, 0, 0);
+    ff7r_perf_bgfx_event(FF7R_PERF_RT_SUBMIT_BEGIN, frame, 0);
+    t += submit_ms; at_ms(t);
+    ff7r_perf_bgfx_event(FF7R_PERF_RT_SUBMIT_END, 0, 0);
+    ff7r_perf_bgfx_event(FF7R_PERF_RT_FLIP_BEGIN, 0, 0);
+    t += flip_ms; at_ms(t);
+    ff7r_perf_bgfx_event(FF7R_PERF_RT_FLIP_END, 0, 0);
+}
+
+static char text[4096];
+static const char *take(void)
+{
+    text[0] = 0;
+    if (ff7r_perf_hitch_pending()) ff7r_perf_hitch_take(text, sizeof text);
+    return text;
+}
+
+int main(void)
+{
+    char root[512];
+    if (!getcwd(root, sizeof root)) return 1;
+    setenv("FF7_PERF", "1", 1);
+    at_ms(1000);
+    if (!ff7r_perf_init()) { fprintf(stderr, "FAIL: FF7_PERF=1 not on\n"); return 1; }
+    ff7r_perf_frame(1, g_now, 0, 0);   /* the first boundary */
+    bgfx_frame(1000, 1001, 6);         /* bgfx.frame 1 ms in the interval */
+    render_frame(6, 1001, 1, 2, 3);
+
+    /* a 200 ms interval: an fopen (10 ms) holding its mapping (5 ms) holding a directory scan (3 ms); a read; a game
+     * texture load (50 ms) holding a mod texture file (20 ms); the field file's decompression */
+    char host[700];
+    snprintf(host, sizeof host, "%s/direct/battle/rtaa.p", root);
+    at_ms(1010); const uint64_t fopen0 = g_now;
+    at_ms(1011); const uint64_t map0 = g_now;
+    at_ms(1012); const uint64_t scan0 = g_now;
+    at_ms(1015); ff7r_perf_scan(scan0, 0, ".", "DIRECT");
+    at_ms(1016); ff7r_perf_open(map0, host, FF7R_PERF_OPEN_REL | FF7R_PERF_OPEN_MISSING);
+    at_ms(1020); ff7r_perf_file(FF7R_PERF_FILE_FOPEN, fopen0, 0, host);
+    at_ms(1030); const uint64_t read0 = g_now;
+    at_ms(1040); ff7r_perf_read(read0, 65536);
+    at_ms(1050); const uint64_t texg0 = g_now;
+    at_ms(1060); const uint64_t texm0 = g_now;
+    at_ms(1080); ff7r_perf_tex(texm0, 1u << 20, 1);
+    at_ms(1100); ff7r_perf_tex_game(texg0);
+    const uint64_t lz0 = g_now;
+    at_ms(1110); ff7r_perf_lzss(lz0);
+    at_ms(1200); ff7r_perf_frame(1, g_now, 0, 0);   /* ends the 200 ms interval */
+    CHECK(!ff7r_perf_hitch_pending());
+    bgfx_frame(1200, 1201, 7);                      /* it became render frame 7 */
+    render_frame(7, 1201, 4, 9, 17);
+    /* the next ten render frames, one per 16 ms boundary; frame 9 has a 398 ms command */
+    double t = 1216;
+    for (uint32_t f = 8; f <= 17; f++, t += 16) {
+        at_ms(t); ff7r_perf_frame(1, g_now, 0, 0);
+        CHECK(!ff7r_perf_hitch_pending());   /* logged once the ten are in */
+        bgfx_frame(t, t + 1, f);
+        render_frame(f, t + 1, f == 9 ? 398 : 1, 2, f == 12 ? 25 : 3);
+    }
+    at_ms(t); ff7r_perf_frame(1, g_now, 0, 0);
+    const char *h = take();
+    CHECK(HAS(h, "nx: perf: hitch mode 1 field 116 battle 324 frame 200.0 ms | work 199.0 limit 0.0 bgfx.frame 1.0 | "
+                 "timed 80.0 unattributed 119.0\n"));
+    CHECK(HAS(h, "\nnx: perf: hitch files: fopen 1/10.0 (fail 1) stat 0/0.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 "
+                 "(fail 0) scan 1/3.0 (fail 1) | map 1/5.0 (rel 1/5.0, missing 1) | mod stat 0/0.0 extract 0/0.0/0.0 | "
+                 "reads 1/0.1/10.0 | lzss 1/10.0 | tex game 1/30.0 mod 1/1.0/20.0 (png 1/20.0) | interp 0.0\n"));
+    CHECK(HAS(h, "\nnx: perf: hitch rt: submit 9.0 cmds 4.0 flip 17.0 | next 10 max submit 9.0 cmds 398.0 flip 25.0 | "
+                 "cmds by type (+2): tex+ 0/0.0 upd 0/0.0 prog 0/0.0 buf 0/0.0 tex- 1/398.0 fb 0/0.0 read 0/0.0 "
+                 "other 0/0.0\n"));
+    CHECK(HAS(h, "\nnx: perf: hitch file 10.0 fopen fail direct/battle/rtaa.p\nnx: perf: hitch file 3.0 scan fail ./DIRECT"));
+    CHECK(!HAS(h, "frame 16.0 ms"));   /* render frame 9's game frame: logged later, once its own next ten are in */
+    /* render-only hitches: the 16 ms game frame of render frame 9 (a 398 ms command), and game frame 18 (its render
+     * frame's submit 80 ms) */
+    for (uint32_t f = 18; f <= 30; f++, t += 16) {
+        bgfx_frame(t, t + 1, f);
+        render_frame(f, t + 1, 1, f == 18 ? 80 : 2, 3);
+        at_ms(t + 16); ff7r_perf_frame(1, g_now, 0, 0);
+    }
+    h = take();
+    CHECK(HAS(h, "nx: perf: hitch mode 1 field 116 battle 324 frame 16.0 ms | work 15.0 limit 0.0 bgfx.frame 1.0 | "
+                 "timed 0.0 unattributed 15.0\n"));
+    CHECK(HAS(h, "\nnx: perf: hitch rt: submit 2.0 cmds 398.0 flip 3.0 | next 10 max submit 80.0 cmds 398.0 flip 25.0 | "
+                 "cmds by type (+0): tex+ 0/0.0 upd 0/0.0 prog 0/0.0 buf 0/0.0 tex- 1/398.0 "));
+    CHECK(HAS(h, "\nnx: perf: hitch rt: submit 80.0 cmds 1.0 flip 3.0 | next 10 max submit 80.0 cmds 1.0 flip 3.0 | "));
+    CHECK(!HAS(h, "frame 200.0"));
+    /* nothing over 50 ms: no line */
+    for (uint32_t f = 31; f <= 45; f++, t += 16) {
+        bgfx_frame(t, t + 1, f);
+        render_frame(f, t + 1, 1, 2, 3);
+        at_ms(t + 16); ff7r_perf_frame(1, g_now, 0, 0);
+    }
+    CHECK(!ff7r_perf_hitch_pending());
+    printf("test_ff7_perf_hitch: all passed\n");
+    return 0;
+}

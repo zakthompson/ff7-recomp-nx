@@ -1,5 +1,6 @@
 /* FF7_PERF's pure aggregator (src/nx/nx_perf.c): mode slots, the frame split, the interpreter's top functions, the
- * lines' format and their fit, the sys line, the percentage helper. Built by tools/test_nx_pure.sh. */
+ * lines' format and their fit, the sys line, the percentage helper; the apm experiment; FF7_GL_NOFINISH's setting, its
+ * battle alternation and tags, the swap/finish split and the present buckets. Built by tools/test_nx_pure.sh. */
 #include "nx_perf.h"
 #include <stdio.h>
 #include <stdint.h>
@@ -48,8 +49,9 @@ static int test_split(void)
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     /* avg/max in ms: work (5200+30000+0)/3 = 11733 us -> 11.7, max 30.0; limit 7100/3 = 2366 -> 2.4 */
     CHECK(HAS(buf, "nx: perf: mode 1 n 3 undrawn 2 | work 11.7/30.0 limit 2.4 bgfx.frame 9.2/10.0 | "));
-    CHECK(HAS(buf, "| rt submit -/- flip -/- cmds -/- waitSubmit - | gpu 19.6/22.8 | draws 412"));
-    CHECK(!HAS(buf, "apm"));
+    CHECK(HAS(buf, "| rt submit -/- flip -/- swap -/- finish -/- cmds -/- waitSubmit - | gpu 19.6/22.8 | draws 412 | "
+                   "present -\n"));
+    CHECK(!HAS(buf, "apm") && !HAS(buf, "| finish"));
     return 0;
 }
 
@@ -62,6 +64,7 @@ static int test_res_io_lines(void)
     nx_perf_io_add(&m->tex_rt, 12000, 9u << 20);
     nx_perf_io_add(&m->decode, 26000, 0);
     nx_perf_io_add(&m->open, 3000, 0);
+    m->open_failed = 1;
     nx_perf_io_add(&m->stat, 4100, 0);
     nx_perf_io_add(&m->extract, 120000, 1887437);   /* 1.8 MB */
     nx_perf_io_add(&m->read, 6000, 1u << 20);
@@ -71,7 +74,7 @@ static int test_res_io_lines(void)
     char buf[2048];
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     CHECK(HAS(buf, "\nnx: perf: mode 0 res: tex+ 2 9.0MB 31ms (rt 12ms) upd 0 0.0MB 0ms prog+ 1 shader+ 1 3ms | io open 1 3.0ms "
-                   "stat 1 4.1ms extract 1 1.8MB 120ms reads 2 2.2MB 14ms max 8ms decode 1 26ms\n"));
+                   "(failed 1) stat 1 4.1ms extract 1 1.8MB 120ms reads 2 2.2MB 14ms max 8ms decode 1 26ms\n"));
     return 0;
 }
 
@@ -106,7 +109,7 @@ static int test_apm_tag(void)
     nx_perf_tag_apm(m, 0x92220008);
     char buf[2048];
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
-    CHECK(HAS(buf, "| draws - | apm 0x92220008\n"));
+    CHECK(HAS(buf, "| draws - | present - | apm 0x92220008\n"));
     nx_perf_tag_apm(m, 0x00020003);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     CHECK(HAS(buf, "| apm mixed\n"));
@@ -160,13 +163,18 @@ static int test_sys_line(void)
     nx_perf_stat_add(&s.audio, 800);   /* avg 1333 us */
     char buf[512];
     CHECK(nx_perf_sys_line(&s, buf, sizeof buf) > 0);
-    CHECK(!strcmp(buf, "nx: perf: sys 1020/307/1331 MHz apm conf 0x00020003 handheld | cpu% game 61 render 74 main 2 feeder 9 | "
-                       "idle% c0 18 c1 35 c2 88 | audio mix 1.3/2.4 ms per 10 ms block, underruns 0"));
+    s.render_core = 1;
+    s.render_core_pct[0] = 3; s.render_core_pct[1] = 70; s.render_core_pct[2] = 1;
+    CHECK(nx_perf_sys_line(&s, buf, sizeof buf) > 0);
+    CHECK(!strcmp(buf, "nx: perf: sys 1020/307/1331 MHz apm conf 0x00020003 handheld | cpu% game 61 render 74 "
+                       "(core 1, by core 3/70/1) main 2 feeder 9 | idle% c0 18 c1 35 c2 88 | audio mix 1.3/2.4 ms per 10 ms "
+                       "block, underruns 0"));
     s.clk_mhz[1] = -1; s.apm_conf = 0; s.docked = -1; s.cpu_pct[1] = -1; s.idle_pct[0] = -1; s.underruns = 3;
+    s.render_core = -1; s.render_core_pct[0] = s.render_core_pct[1] = s.render_core_pct[2] = -1;
     memset(&s.audio, 0, sizeof s.audio);
     CHECK(nx_perf_sys_line(&s, buf, sizeof buf) > 0);
-    CHECK(!strcmp(buf, "nx: perf: sys 1020/-/1331 MHz apm conf - - | cpu% game 61 render - main 2 feeder 9 | "
-                       "idle% c0 - c1 35 c2 88 | audio mix -/- ms per 10 ms block, underruns 3"));
+    CHECK(!strcmp(buf, "nx: perf: sys 1020/-/1331 MHz apm conf - - | cpu% game 61 render - (core -, by core -/-/-) main 2 "
+                       "feeder 9 | idle% c0 - c1 35 c2 88 | audio mix -/- ms per 10 ms block, underruns 3"));
     s.docked = 1;
     CHECK(nx_perf_sys_line(&s, buf, sizeof buf) > 0 && HAS(buf, " - docked |"));
     CHECK(nx_perf_sys_line(&s, buf, 20) == 0);   /* too small: nothing */
@@ -351,6 +359,177 @@ static int test_apm_machine(void)
     return 0;
 }
 
+static int test_flip_split_present(void)
+{
+    /* the bucket edges: <=17.5, <=25, <=34, <=50, >50 ms */
+    CHECK(nx_perf_present_bucket(0) == 0 && nx_perf_present_bucket(16667) == 0 && nx_perf_present_bucket(17500) == 0);
+    CHECK(nx_perf_present_bucket(17501) == 1 && nx_perf_present_bucket(25000) == 1);
+    CHECK(nx_perf_present_bucket(25001) == 2 && nx_perf_present_bucket(33333) == 2 && nx_perf_present_bucket(34000) == 2);
+    CHECK(nx_perf_present_bucket(34001) == 3 && nx_perf_present_bucket(50000) == 3);
+    CHECK(nx_perf_present_bucket(50001) == 4 && nx_perf_present_bucket(5000000) == 4);
+    nx_perf_reset(&p);
+    nx_perf_mode *m = &p.m[nx_perf_slot(&p, 1)];
+    nx_perf_interval(m, 16700, 0, 0, 0);
+    /* flip = swap + finish (+ a little): a 1.0 ms swap and a 14.0 ms wait, then a skipped wait (0) */
+    nx_perf_stat_add(&m->flip, 15100);
+    nx_perf_stat_add(&m->flip, 1100);
+    nx_perf_stat_add(&m->swap, 1000);
+    nx_perf_stat_add(&m->swap, 1000);
+    nx_perf_stat_add(&m->finish, 14000);
+    nx_perf_stat_add(&m->finish, 0);
+    m->present[0] = 250; m->present[1] = 40; m->present[2] = 9; m->present[4] = 1;
+    char buf[2048];
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, " flip 8.1/15.1 swap 1.0/1.0 finish 7.0/14.0 cmds -/- "));
+    CHECK(HAS(buf, "| draws - | present 250/40/9/0/1\n"));
+    return 0;
+}
+
+static int test_nofinish(void)
+{
+    /* the setting */
+    CHECK(nx_perf_nofinish_parse("0") == NX_PERF_NOFINISH_OFF);
+    CHECK(nx_perf_nofinish_parse("1") == NX_PERF_NOFINISH_ALL);
+    CHECK(nx_perf_nofinish_parse("alt") == NX_PERF_NOFINISH_ALT);
+    CHECK(nx_perf_nofinish_parse(" ALT\r\n") == NX_PERF_NOFINISH_ALT && nx_perf_nofinish_parse("1 ") == NX_PERF_NOFINISH_ALL);
+    CHECK(nx_perf_nofinish_parse("") == -1 && nx_perf_nofinish_parse("2") == -1 && nx_perf_nofinish_parse("yes") == -1);
+    CHECK(nx_perf_nofinish_parse("alternate") == -1 && nx_perf_nofinish_parse("10") == -1 && nx_perf_nofinish_parse(NULL) == -1);
+    /* 0: never skipped; 1: always; alt: battles 2, 4, ... only, never outside a battle */
+    CHECK(!nx_perf_nofinish_skip(NX_PERF_NOFINISH_OFF, 1, 2));
+    CHECK(nx_perf_nofinish_skip(NX_PERF_NOFINISH_ALL, 0, 0) && nx_perf_nofinish_skip(NX_PERF_NOFINISH_ALL, 1, 1));
+    CHECK(!nx_perf_nofinish_skip(NX_PERF_NOFINISH_ALT, 1, 1) && nx_perf_nofinish_skip(NX_PERF_NOFINISH_ALT, 1, 2));
+    CHECK(!nx_perf_nofinish_skip(NX_PERF_NOFINISH_ALT, 1, 3) && nx_perf_nofinish_skip(NX_PERF_NOFINISH_ALT, 1, 4));
+    CHECK(!nx_perf_nofinish_skip(NX_PERF_NOFINISH_ALT, 0, 2) && !nx_perf_nofinish_skip(NX_PERF_NOFINISH_ALT, 1, 0));
+    /* the battle count drives it as nx_perf_sys_mode does: on each step's frame */
+    nx_perf_battle b = { 0, 0, 0 };
+    unsigned k = 0;
+    int skip = 0, seen_skip = 0;
+    static const int modes[] = { 0, 1, 1, 0, 1, 1, 0, 1 };   /* battles 1, 2, 3 with fields between */
+    for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        const int reps = modes[i] ? 5 : NX_PERF_BATTLE_OUT;
+        for (int r = 0; r < reps; r++) {
+            const int st = nx_perf_battle_step(&b, modes[i], &k);
+            if (st) skip = nx_perf_nofinish_skip(NX_PERF_NOFINISH_ALT, st > 0, k);
+            if (modes[i] == 1 && k == 2) { CHECK(skip); seen_skip = 1; }
+            if (modes[i] == 1 && k != 2) CHECK(!skip);
+        }
+        if (!modes[i] && k) CHECK(!skip);   /* a field after a battle: kept */
+    }
+    CHECK(seen_skip && k == 3);
+    /* the windows' tag */
+    nx_perf_reset(&p);
+    nx_perf_mode *m = &p.m[nx_perf_slot(&p, 1)];
+    nx_perf_interval(m, 16700, 0, 0, 0);
+    nx_perf_tag_finish(m, 0);
+    char buf[2048];
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && !HAS(buf, "| finish"));
+    nx_perf_tag_finish(m, NX_PERF_FINISH_SKIP);
+    nx_perf_tag_finish(m, NX_PERF_FINISH_SKIP);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| present - | finish skip\n"));
+    nx_perf_tag_apm(m, 0x00020003);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| present - | apm 0x00020003 | finish skip\n"));
+    nx_perf_tag_finish(m, NX_PERF_FINISH_KEEP);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| finish mixed\n"));
+    nx_perf_reset(&p);
+    m = &p.m[nx_perf_slot(&p, 1)];
+    nx_perf_tag_finish(m, NX_PERF_FINISH_KEEP);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| finish keep\n"));
+    return 0;
+}
+
+static int test_hitch(void)
+{
+    static nx_perf_hitch h;
+    memset(&h, 0x5a, sizeof h);   /* reset clears what was there */
+    nx_perf_hitch_reset(&h);
+    CHECK(h.mode == -1 && h.field == -1 && h.nops == 0 && h.rt_n == 0 && h.f[NX_PERF_F_FOPEN].n == 0 && h.timed_us == 0);
+    CHECK(!nx_perf_hitch_is(&h));
+    /* paths: the game folder's part, the folders beside it, or as given */
+    CHECK(!strcmp(nx_perf_hitch_path("sdmc:/switch/ff7/game/data/field/md1_1"), "data/field/md1_1"));
+    CHECK(!strcmp(nx_perf_hitch_path("sdmc:/switch/ff7/modcache/echo-s/battle/x.dds"), "modcache/echo-s/battle/x.dds"));
+    CHECK(!strcmp(nx_perf_hitch_path("sdmc:/switch/ff7/mods/Textures/a.png"), "mods/Textures/a.png"));
+    CHECK(!strcmp(nx_perf_hitch_path("data/battle/battle.lgp"), "data/battle/battle.lgp"));
+    CHECK(!strcmp(nx_perf_hitch_path("xmods/a"), "xmods/a"));   /* "mods/" only at a folder's start */
+    CHECK(!strcmp(nx_perf_hitch_path(NULL), ""));
+    /* the frame: 120 ms, 6 file calls (5 kept, slowest first), a mapping not named */
+    h.mode = 1; h.field = 116; h.battle = 324;
+    h.interval_us = 120000; h.limit_us = 0; h.frame_us = 10000; h.work_us = 110000; h.timed_us = 70000;
+    nx_perf_hitch_file(&h, NX_PERF_F_FOPEN, 41000, 1, "direct/battle/rtaa.p");
+    nx_perf_hitch_file(&h, NX_PERF_F_STAT, 2000, 1, "mods/Textures/battle/rtaa_00.dds");
+    nx_perf_hitch_file(&h, NX_PERF_F_STAT, 22000, 1, "mods/Textures/battle/rtaa_00.png");
+    nx_perf_hitch_file(&h, NX_PERF_F_FOPEN, 3000, 0, "data/battle/battle.lgp");
+    nx_perf_hitch_file(&h, NX_PERF_F_SCAN, 5000, 1, "data/battle/RTAA");
+    nx_perf_hitch_file(&h, NX_PERF_F_ACCESS, 1000, 0, "a");   /* the fastest: not kept */
+    nx_perf_hitch_file(&h, NX_PERF_F_MAP, 90000, 1, "not named");
+    CHECK(h.nops == NX_PERF_HITCH_OPS);
+    CHECK(h.f[NX_PERF_F_STAT].n == 2 && h.f[NX_PERF_F_STAT].fail == 2 && h.f[NX_PERF_F_STAT].us == 24000);
+    CHECK(h.f[NX_PERF_F_ACCESS].n == 1 && h.f[NX_PERF_F_MAP].fail == 1);
+    h.map_rel_n = 1; h.map_rel_us = 90000;
+    nx_perf_hitch_file(&h, NX_PERF_F_EXTRACT, 500, 0, "modcache/x");   /* slower than none kept: dropped */
+    h.extract_bytes = 1u << 20;
+    nx_perf_io_add(&h.read, 4000, 600 * 1024);
+    nx_perf_io_add(&h.lzss, 38000, 0);
+    nx_perf_io_add(&h.tex_game, 7100, 0);
+    h.interp_us = 0;
+    CHECK(nx_perf_hitch_is(&h));
+    /* render frames: its own, then 2 of the next (one with more command time) */
+    nx_perf_rtf r = { 0 };
+    r.submit_us = 9000; r.cmds_us = 41000; r.flip_us = 17000;
+    r.cmd_n[NX_PERF_CMD_TEX] = 12; r.cmd_us[NX_PERF_CMD_TEX] = 30000;
+    nx_perf_hitch_rt(&h, &r);
+    nx_perf_rtf r2 = { 0 };
+    r2.submit_us = 12000; r2.cmds_us = 398000; r2.flip_us = 3000;
+    r2.cmd_n[NX_PERF_CMD_TEXDEL] = 40; r2.cmd_us[NX_PERF_CMD_TEXDEL] = 390000;
+    nx_perf_hitch_rt(&h, &r2);
+    nx_perf_rtf r3 = { 0 };
+    r3.submit_us = 1000; r3.cmds_us = 1000; r3.flip_us = 20000;
+    nx_perf_hitch_rt(&h, &r3);
+    CHECK(h.rt_n == 3 && h.most_at == 1 && h.own.cmds_us == 41000 && h.max_flip_us == 20000 && h.max_submit_us == 12000);
+    char buf[2048];
+    const int n = nx_perf_hitch_text(&h, buf, sizeof buf);
+    CHECK(n > 0 && (size_t)n == strlen(buf));
+    CHECK(HAS(buf, "nx: perf: hitch mode 1 field 116 battle 324 frame 120.0 ms | work 110.0 limit 0.0 bgfx.frame 10.0 | "
+                   "timed 70.0 unattributed 40.0\n"));
+    CHECK(HAS(buf, "\nnx: perf: hitch files: fopen 2/44.0 (fail 1) stat 2/24.0 (fail 2) access 1/1.0 (fail 0) find 0/0.0 "
+                   "(fail 0) scan 1/5.0 (fail 1) | map 1/90.0 (rel 1/90.0, missing 1) | mod stat 0/0.0 extract 1/1.0/0.5 | "
+                   "reads 1/0.6/4.0 | lzss 1/38.0 | tex game 1/7.1 mod 0/0.0/0.0 (png 0/0.0) | interp 0.0\n"));
+    CHECK(HAS(buf, "\nnx: perf: hitch rt: submit 9.0 cmds 41.0 flip 17.0 | next 2 max submit 12.0 cmds 398.0 flip 20.0 | "
+                   "cmds by type (+1): tex+ 0/0.0 upd 0/0.0 prog 0/0.0 buf 0/0.0 tex- 40/390.0 fb 0/0.0 read 0/0.0 "
+                   "other 0/0.0\n"));
+    /* the calls, slowest first; the mapping and the 1 ms access are not named */
+    const char *f1 = strstr(buf, "\nnx: perf: hitch file 41.0 fopen fail direct/battle/rtaa.p\n");
+    const char *f2 = strstr(buf, "\nnx: perf: hitch file 22.0 stat fail mods/Textures/battle/rtaa_00.png\n");
+    const char *f3 = strstr(buf, "\nnx: perf: hitch file 5.0 scan fail data/battle/RTAA\n");
+    const char *f4 = strstr(buf, "\nnx: perf: hitch file 3.0 fopen ok data/battle/battle.lgp\n");
+    const char *f5 = strstr(buf, "\nnx: perf: hitch file 2.0 stat fail mods/Textures/battle/rtaa_00.dds");
+    CHECK(f1 && f2 && f3 && f4 && f5 && f1 < f2 && f2 < f3 && f3 < f4 && f4 < f5);
+    CHECK(buf[n - 1] != '\n' && !HAS(buf, "not named") && !HAS(buf, " access ok a"));
+    /* too small: 0 */
+    CHECK(nx_perf_hitch_text(&h, buf, 200) == 0);
+    /* a render-only hitch: a 30 ms frame whose render frame took 60 ms */
+    nx_perf_hitch_reset(&h);
+    h.interval_us = 30000;
+    CHECK(!nx_perf_hitch_is(&h));
+    nx_perf_rtf slow = { 0 };
+    slow.submit_us = 55000; slow.cmds_us = 3000; slow.flip_us = 2000;
+    nx_perf_hitch_rt(&h, &slow);
+    CHECK(nx_perf_hitch_is(&h));
+    /* no render frame, unknown scene */
+    nx_perf_hitch_reset(&h);
+    h.interval_us = 60000; h.work_us = 60000; h.timed_us = 70000;   /* timed over work: unattributed 0 */
+    CHECK(nx_perf_hitch_text(&h, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "nx: perf: hitch mode -1 field - battle - frame 60.0 ms") && HAS(buf, "unattributed 0.0\n"));
+    CHECK(HAS(buf, "\nnx: perf: hitch rt: - (its render frame was not found)") && !HAS(buf, "hitch file "));
+    /* bgfx's command groups */
+    CHECK(nx_perf_cmd_group(11) == NX_PERF_CMD_TEX && nx_perf_cmd_group(12) == NX_PERF_CMD_UPD);
+    CHECK(nx_perf_cmd_group(9) == NX_PERF_CMD_PROG && nx_perf_cmd_group(29) == NX_PERF_CMD_PROG);
+    CHECK(nx_perf_cmd_group(30) == NX_PERF_CMD_TEXDEL && nx_perf_cmd_group(31) == NX_PERF_CMD_FB);
+    CHECK(nx_perf_cmd_group(15) == NX_PERF_CMD_FB && nx_perf_cmd_group(33) == NX_PERF_CMD_READ);
+    CHECK(nx_perf_cmd_group(4) == NX_PERF_CMD_BUF && nx_perf_cmd_group(32) == NX_PERF_CMD_BUF);
+    CHECK(nx_perf_cmd_group(21) == NX_PERF_CMD_OTHER && nx_perf_cmd_group(200) == NX_PERF_CMD_OTHER);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -366,6 +545,9 @@ int main(void)
     fails += test_apm_parse();
     fails += test_apm_battles();
     fails += test_apm_machine();
+    fails += test_flip_split_present();
+    fails += test_nofinish();
+    fails += test_hitch();
     if (fails) { fprintf(stderr, "test_nx_perf: %d failed\n", fails); return 1; }
     printf("test_nx_perf: all passed\n");
     return 0;

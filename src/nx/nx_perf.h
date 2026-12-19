@@ -16,7 +16,11 @@ extern "C" {
 #define NX_PERF_MODES 8    /* as nx_frames: distinct game modes per window; further ones are dropped (counted) */
 #define NX_PERF_FNS   16   /* interpreted functions tracked per mode per window; more are counted in fn_lost */
 #define NX_PERF_TOP   3
-#define NX_PERF_NOROOM 64  /* bytes kept for "nx: perf: N mode(s) not logged (no room)" */    /* of those, the most expensive are named on the line */
+#define NX_PERF_NOROOM 64  /* bytes kept for "nx: perf: N mode(s) not logged (no room)" */
+#define NX_PERF_PRESENT 5  /* the render thread's swap-to-swap intervals: <=17.5, <=25, <=34, <=50, >50 ms */
+
+/* FF7_GL_NOFINISH's state at a frame, the windows' "| finish" tag (0: the setting is not in use) */
+enum { NX_PERF_FINISH_KEEP = 1, NX_PERF_FINISH_SKIP = 2 };
 
 typedef struct { uint32_t n, max_us; uint64_t sum_us; } nx_perf_stat;
 typedef struct { uint32_t n, max_us; uint64_t sum_us, bytes; } nx_perf_io;
@@ -29,7 +33,9 @@ typedef struct nx_perf_mode {
     nx_perf_stat work;               /* interval - limiter wait - bgfx::frame: the game thread's own work */
     nx_perf_stat limit;              /* FFNx's frame limiter: wait per interval (0 when it did not wait) */
     nx_perf_stat frame;              /* bgfx::frame on the game thread (waits for the render thread, then kicks it) */
-    nx_perf_stat submit, flip, cmds; /* render thread, per render frame: renderer submit, flip (swap), resource commands */
+    nx_perf_stat submit, flip, cmds; /* render thread, per render frame: renderer submit, flip, resource commands */
+    nx_perf_stat swap, finish;       /* render thread (OpenGL ES): inside flip, eglSwapBuffers and the glFinish after it */
+    uint32_t present[NX_PERF_PRESENT]; /* render thread (OpenGL ES): swap-to-swap intervals per bucket */
     nx_perf_stat wait_submit;        /* bgfx stats: the render thread waiting for the game thread's next frame */
     nx_perf_stat gpu;                /* bgfx stats: GPU frame time, per new timer result */
     nx_perf_stat draws;              /* bgfx stats: draw calls per drawn frame (sum_us/max_us hold counts) */
@@ -38,6 +44,7 @@ typedef struct nx_perf_mode {
     nx_perf_io upd_rt;               /* render thread: texture updates (n is updates, one batch per sample) */
     nx_perf_io prog_rt, shader_rt;   /* render thread: CreateProgram and CreateShader commands */
     nx_perf_io open;                 /* game thread: guest path mappings (hle_host_path, mod overlay included) */
+    uint32_t open_failed;            /* of those, the paths that were missing (no game file, no mod's) */
     nx_perf_io stat;                 /* game thread: the mod cache's stat() per redirected open (mods.cpp materialize) */
     nx_perf_io extract;              /* game thread: first-use extraction from an .iro (read, write .part, rename) */
     nx_perf_io read;                 /* game thread: file reads (k_ReadFile, FFNx's lgp and file reads, .iro reads) */
@@ -49,6 +56,8 @@ typedef struct nx_perf_mode {
     nx_perf_fn fn[NX_PERF_FNS];
     uint32_t apm;                    /* the apm configuration in effect (FF7_PERF_APM_ALT), 0 = none tagged */
     int apm_mixed;                   /* the configuration changed inside the window */
+    int finish_tag;                  /* FF7_GL_NOFINISH: NX_PERF_FINISH_KEEP / _SKIP in effect, 0 = none tagged */
+    int finish_mixed;                /* it changed inside the window */
 } nx_perf_mode;
 
 typedef struct nx_perf {
@@ -70,12 +79,19 @@ void nx_perf_interval(nx_perf_mode *m, uint64_t interval_us, uint64_t limit_us, 
 void nx_perf_interp(nx_perf_mode *m, uint32_t va, uint64_t us, uint64_t steps);
 /* The apm configuration in effect at a frame of this mode (0: no experiment). */
 void nx_perf_tag_apm(nx_perf_mode *m, uint32_t conf);
+/* FF7_GL_NOFINISH's state at a frame of this mode (NX_PERF_FINISH_KEEP / _SKIP; 0: not in use). */
+void nx_perf_tag_finish(nx_perf_mode *m, int finish);
+/* The present bucket (0..NX_PERF_PRESENT-1) of a swap-to-swap interval in us. */
+int nx_perf_present_bucket(uint64_t us);
 
 /* The three lines of the i-th mode seen, newline-separated, no newline at the end:
- *   nx: perf: mode M n N undrawn U | work A/X limit A bgfx.frame A/X | rt submit A/X flip A/X cmds A/X waitSubmit A |
- *             gpu A/X | draws D [| apm 0xC | apm mixed]
- *   nx: perf: mode M res: tex+ N B.BMB Tms (rt Tms) upd N B.BMB Tms prog+ N shader+ N Tms | io open N Tms stat N Tms
- *             extract N B.BMB Tms reads N B.BMB Tms max Tms decode N Tms
+ *   nx: perf: mode M n N undrawn U | work A/X limit A bgfx.frame A/X | rt submit A/X flip A/X swap A/X finish A/X
+ *             cmds A/X waitSubmit A | gpu A/X | draws D | present P1/P2/P3/P4/P5 [| apm 0xC | apm mixed]
+ *             [| finish keep|skip|mixed]
+ *   (flip is the whole flip: the swap, the glFinish and the little around them; swap and finish are "-/-" and present
+ *   "-" where the renderer has no such step (Vulkan, Noop); present counts swap-to-swap intervals per bucket.)
+ *   nx: perf: mode M res: tex+ N B.BMB Tms (rt Tms) upd N B.BMB Tms prog+ N shader+ N Tms | io open N Tms (failed F)
+ *             stat N Tms extract N B.BMB Tms reads N B.BMB Tms max Tms decode N Tms
  *   nx: perf: mode M interp: F fn C calls S steps Tms max Tms; top 0xVA Tms ...
  * (A/X: average/maximum in ms; "-" where nothing was sampled). Returns the length, 0 if i is out of range or it does
  * not fit. */
@@ -85,14 +101,17 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n);
 int nx_perf_window_text(const nx_perf *p, char *buf, size_t n);
 
 /* The once-per-window system line (nx_perf_sys.c fills it on the console):
- *   nx: perf: sys C/G/E MHz apm conf 0xC handheld|docked | cpu% game G render R main M feeder F |
- *             idle% c0 I c1 I c2 I | audio mix A/X ms per 10 ms block, underruns U
- * A negative percentage or clock prints "-". */
+ *   nx: perf: sys C/G/E MHz apm conf 0xC handheld|docked | cpu% game G render R (core K, by core R0/R1/R2) main M
+ *             feeder F | idle% c0 I c1 I c2 I | audio mix A/X ms per 10 ms block, underruns U
+ * (core K: the core the render thread was on at its last sample; R0..R2: its time on cores 0..2 in percent of the
+ * window, so they add up to R.) A negative percentage, clock or core prints "-". */
 typedef struct nx_perf_sys {
     int clk_mhz[3];                  /* cpu, gpu, emc; -1 unknown */
     uint32_t apm_conf;               /* apmGetPerformanceConfiguration(apmGetPerformanceMode()); 0 unknown */
     int docked;                      /* 1 docked (console), 0 handheld, -1 unknown */
     int cpu_pct[4];                  /* game, render, main, feeder; -1 unknown */
+    int render_core;                 /* the render thread's core at its last sample; -1 unknown */
+    int render_core_pct[3];          /* the render thread's time on cores 0..2, percent of the window; -1 unknown */
     int idle_pct[3];                 /* cores 0..2; -1 unknown */
     nx_perf_stat audio;              /* the mix per 480-frame (10 ms) block */
     uint32_t underruns;              /* in the window */
@@ -155,6 +174,87 @@ nx_perf_apm_action nx_perf_apm_exit(nx_perf_apm *s, unsigned k, const char *why)
 void nx_perf_apm_done(nx_perf_apm *s, const nx_perf_apm_action *a, int ok);
 /* The windows' tag: the configuration in place when handheld and armed, else 0. */
 uint32_t nx_perf_apm_effect(const nx_perf_apm *s, int handheld);
+/* ---- hitches (FF7_PERF): a drawn game frame over NX_PERF_HITCH_US, or one whose render frame took that long ----
+ * Game thread: the drawn interval's split (work, the limiter's wait, bgfx.frame), the scene, and every timed part of
+ * the work counted for that interval alone (reset at each drawn frame): the file calls (each with its count, time and
+ * failures), the mod overlay's stats and extractions, reads, the field file's decompression, texture loads (the game's
+ * own conversion apart from mod texture files), the interpreter, and the work no probe covered ("unattributed": the
+ * work less the union of the timed spans, which nest: an fopen holds its path mapping, which holds a directory scan).
+ * Render thread: the render frame bgfx made of that game frame (bgfx::frame's number, right after the interval), from
+ * the end of the previous flip to the end of its own (the resource commands before and after the submit, the whole
+ * submit with any first-use compile inside a draw, and the flip that presents it), then the next NX_PERF_HITCH_NEXT
+ * render frames' maxima, and the command split by bgfx command type of the one with the most command time. */
+#define NX_PERF_HITCH_US 50000
+#define NX_PERF_HITCH_NEXT 10
+#define NX_PERF_HITCH_OPS 5          /* the frame's slowest file calls named */
+#define NX_PERF_HITCH_PATHLEN 112    /* each path cut to this (bytes, with its 0) */
+/* file call kinds: an fopen (the game's CreateFileA or FFNx's fopen, path mapping included), FFNx's stat and access,
+ * a folder listing (FindFirstFileA), a directory scan (a path component not spelt as on the card, or missing), a
+ * guest path mapping (hle_host_path, outermost), the mod overlay's stat of its cache and an .iro extraction */
+enum { NX_PERF_F_FOPEN, NX_PERF_F_STAT, NX_PERF_F_ACCESS, NX_PERF_F_FIND, NX_PERF_F_SCAN, NX_PERF_F_MAP,
+       NX_PERF_F_MODSTAT, NX_PERF_F_EXTRACT, NX_PERF_F_N };
+extern const char *const nx_perf_file_kind[NX_PERF_F_N];
+typedef struct nx_perf_fop { uint32_t n, fail; uint64_t us; } nx_perf_fop;
+/* bgfx command groups (bgfx_p.h CommandBuffer::Enum): texture creates, texture updates, shader and program creates and
+ * destroys, buffers (vertex, index, dynamic, layouts, uniforms), texture destroys, frame buffers, read-backs, the rest */
+enum { NX_PERF_CMD_TEX, NX_PERF_CMD_UPD, NX_PERF_CMD_PROG, NX_PERF_CMD_BUF, NX_PERF_CMD_TEXDEL, NX_PERF_CMD_FB,
+       NX_PERF_CMD_READ, NX_PERF_CMD_OTHER, NX_PERF_CMD_N };
+extern const char *const nx_perf_cmd_name[NX_PERF_CMD_N];
+int nx_perf_cmd_group(unsigned bgfx_command);
+/* one render frame */
+typedef struct nx_perf_rtf {
+    uint32_t submit_us, cmds_us, flip_us;
+    uint32_t cmd_n[NX_PERF_CMD_N], cmd_us[NX_PERF_CMD_N];
+    uint64_t tex_bytes, upd_bytes;
+} nx_perf_rtf;
+typedef struct nx_perf_hitch_op { uint32_t us; uint8_t kind, fail; char path[NX_PERF_HITCH_PATHLEN]; } nx_perf_hitch_op;
+typedef struct nx_perf_hitch {
+    int mode, field, battle;         /* field, battle: the game's field id and battle formation (-1: not known) */
+    uint32_t interval_us, work_us, limit_us, frame_us;
+    uint64_t timed_us;               /* the union of the timed spans */
+    nx_perf_fop f[NX_PERF_F_N];
+    uint32_t map_rel_n;              /* of the mappings: guest-relative paths (the rest: host-absolute) */
+    uint64_t map_rel_us, extract_bytes;
+    nx_perf_io read, lzss, tex_game, tex_mod, decode;   /* tex_game: its own time, without what it holds */
+    uint64_t interp_us;
+    int nops;
+    nx_perf_hitch_op op[NX_PERF_HITCH_OPS];
+    int rt_n;                        /* render frames seen: 0 (not found), 1 (its own), up to 1 + NX_PERF_HITCH_NEXT */
+    nx_perf_rtf own;                 /* its own render frame */
+    uint32_t max_submit_us, max_cmds_us, max_flip_us;   /* over its own and the next ones */
+    int most_at;                     /* the render frame with the most command time (0: its own) */
+    nx_perf_rtf most;
+} nx_perf_hitch;
+void nx_perf_hitch_reset(nx_perf_hitch *h);
+/* The path part shown: after "/game/" when the path has it, else from "modcache/" or "mods/" on (the folders beside
+ * the game folder), else the path (the caller strips the game folder itself first). */
+const char *nx_perf_hitch_path(const char *path);
+/* A file call of the interval: counted under its kind, and kept when among the NX_PERF_HITCH_OPS slowest (no heap). */
+void nx_perf_hitch_file(nx_perf_hitch *h, int kind, uint64_t us, int fail, const char *path);
+/* The next render frame (its own first). */
+void nx_perf_hitch_rt(nx_perf_hitch *h, const nx_perf_rtf *r);
+/* Whether it is a hitch: the interval, or its own render frame's commands + submit + flip, over NX_PERF_HITCH_US. */
+int nx_perf_hitch_is(const nx_perf_hitch *h);
+/* The hitch's lines, newline-separated, no newline at the end (ms; n/ms counts and times; MB):
+ *   nx: perf: hitch mode M field F battle B frame I ms | work W limit L bgfx.frame B | timed T unattributed U
+ *   nx: perf: hitch files: fopen n/ms (fail n) stat n/ms (fail n) access n/ms (fail n) find n/ms (fail n)
+ *             scan n/ms (fail n) | map n/ms (rel n/ms, missing n) | mod stat n/ms extract n/MB/ms | reads n/MB/ms |
+ *             lzss n/ms | tex game n/ms mod n/MB/ms (png n/ms) | interp ms
+ *   nx: perf: hitch rt: submit S cmds C flip F | next K max submit S cmds C flip F | cmds by type (+k): tex+ n/ms
+ *             upd n/ms prog n/ms buf n/ms tex- n/ms fb n/ms read n/ms other n/ms
+ *   nx: perf: hitch file <ms> <kind> <ok|fail> <path>      (up to NX_PERF_HITCH_OPS, slowest first)
+ * ("rt: -" when its render frame was not found; "field -" for -1). Returns the length, 0 when it does not fit. */
+int nx_perf_hitch_text(const nx_perf_hitch *h, char *buf, size_t n);
+
+/* ---- FF7_GL_NOFINISH (Switch 1's OpenGL ES: bgfx's flip() skips its glFinish after the swap) ----
+ * "0" (or unset): stock; "1": skipped on every frame; "alt": battles 2, 4, 6, ... skip it, battles 1, 3, 5, ... and
+ * everything outside battles keep it (the battles counted as FF7_PERF_APM_ALT counts them: nx_perf_battle_step). */
+enum { NX_PERF_NOFINISH_OFF = 0, NX_PERF_NOFINISH_ALL = 1, NX_PERF_NOFINISH_ALT = 2 };
+/* The setting's text (surrounding blanks ignored, "alt" in any case): NX_PERF_NOFINISH_*, or -1 when not understood. */
+int nx_perf_nofinish_parse(const char *text);
+/* Whether the glFinish is skipped now: setting, inside a battle or not, the battle's number (1-based). */
+int nx_perf_nofinish_skip(int setting, int in_battle, unsigned k);
+
 /* A share of time in percent from two samples (v0 at t0, v1 at t1) of a counter that runs on the same clock as t:
  * (v1 - v0) / (t1 - t0) * 100, rounded and clamped to 0..100; -1 when there is no earlier sample (t0 0) or no time
  * passed (t1 <= t0). */

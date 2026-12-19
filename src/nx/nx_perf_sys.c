@@ -10,7 +10,11 @@
  *     opened and closed inside nx_perf_sys_pump's reading function; none once an exit has begun;
  *   - FF7_PERF_APM_ALT (the battle GPU clock experiment): the game thread counts battles from the mode, the pump sets
  *     the configuration at a battle's entry and restores the stock one when it ends (or the game's teardown begins,
- *     or nx_main exits), each apm call opening and closing its session.
+ *     or nx_main exits), each apm call opening and closing its session;
+ *   - FF7_GL_NOFINISH (Switch 1; independent of FF7_PERF): bgfx's flip() skips its glFinish while bgfx_nx_gl_nofinish
+ *     (patches/bgfx/nx-0006) is set: set once here for "1"; for "alt" the game thread sets it at each battle's entry
+ *     and end (the same battle count), and the pump logs each battle's choice;
+ *   - the render thread's placement: its core and its time on each core, sampled with its CPU time.
  * The samples are published through a sequence count per slot (one writer each), read on the game thread when the
  * window's sys line is formatted (nx_perf_sys_put, called by nx_frames_tick). Nothing here logs from another thread
  * than the pump, holds a service, makes a thread or runs at exit. */
@@ -52,12 +56,15 @@ static int sample_get(sample_t *s, uint64_t *v, uint64_t *at)
 }
 
 static sample_t g_thr[FF7R_PERF_THR_N];   /* each thread's own CPU ticks */
+static sample_t g_rt_core_ticks[3];        /* the render thread's CPU ticks on cores 0..2 */
+static atomic_int g_rt_core = -1;          /* the core the render thread was on at its last sample */
 static sample_t g_idle[3];                 /* cores 0..2: their idle threads' ticks */
 static _Atomic uint32_t g_thr_rc;          /* the first failed ThreadTickCount read (0 none) */
 static _Atomic uint32_t g_idle_rc;
 /* the game thread's previous window's samples */
 static uint64_t g_prev_thr_v[FF7R_PERF_THR_N], g_prev_thr_at[FF7R_PERF_THR_N];
 static uint64_t g_prev_idle_v[3], g_prev_idle_at[3];
+static uint64_t g_prev_rtc_v[3], g_prev_rtc_at[3];
 static int g_said_rc;
 /* the pump's last read: clocks in MHz (-1 unknown), the apm configuration, docked (-1 unknown) */
 static _Atomic int g_clk[3] = { -1, -1, -1 };
@@ -75,6 +82,13 @@ static void sample_self(int which)
     const uint64_t now = armGetSystemTick();
     if (R_SUCCEEDED(rc)) sample_put(&g_thr[which], v, now);
     else { uint32_t z = 0; atomic_compare_exchange_strong(&g_thr_rc, &z, (uint32_t)rc); }
+    if (which == FF7R_PERF_THR_RENDER) {   /* where it runs: its core now, its time per core (the subtype is the core) */
+        atomic_store_explicit(&g_rt_core, (int)svcGetCurrentProcessorNumber(), memory_order_relaxed);
+        for (int c = 0; c < 3; c++) {
+            u64 t = 0;
+            if (R_SUCCEEDED(svcGetInfo(&t, (u32)info, CUR_THREAD_HANDLE, (u64)c))) sample_put(&g_rt_core_ticks[c], t, now);
+        }
+    }
     static const int core_of[FF7R_PERF_THR_N] = { 1, -1, 0, 2 };   /* game, render (none), main, feeder */
     const int want = core_of[which];
     if (want < 0) return;
@@ -190,16 +204,75 @@ void nx_perf_apm_setup(void)
             "the stock 0x%08X (%s MHz); docked, nothing is set", (unsigned)v, c->clocks, (unsigned)stock, clocks_of(stock));
 }
 
-uint32_t nx_perf_sys_mode(int mode)
+/* ---- FF7_GL_NOFINISH: bgfx's glFinish after the swap (Switch 1) ---- */
+
+/* patches/bgfx/nx-0006 (bgfx.cpp): non-zero, the OpenGL renderer's flip() skips its glFinish; read there once a frame */
+extern int bgfx_nx_gl_nofinish;
+static int g_nofinish = -1;             /* NX_PERF_NOFINISH_* in use (-1: not set); written before the game thread */
+static unsigned g_nofinish_said;        /* main thread: the last battle whose choice was logged */
+
+static void nofinish_set(int skip) { __atomic_store_n(&bgfx_nx_gl_nofinish, skip ? 1 : 0, __ATOMIC_RELAXED); }
+
+void nx_perf_nofinish_setup(void)
 {
-    if (!atomic_load_explicit(&g_armed, memory_order_relaxed)) return 0;
+    const char *e = getenv("FF7_GL_NOFINISH");
+    if (!e || !*e) return;
+#ifdef __SWITCH2__
+    nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=%s: ignored: Switch 2 renders with Vulkan (no glFinish to skip)", e);
+#else
+    const int v = nx_perf_nofinish_parse(e);
+    if (v < 0) {
+        nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=%s: not understood (0, 1 or alt): stock, glFinish after every swap", e);
+        return;
+    }
+    if (v == NX_PERF_NOFINISH_ALT && atomic_load(&g_armed)) {
+        nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=alt: not run: FF7_PERF_APM_ALT's battle clock experiment runs "
+                "(one experiment per run); glFinish stays stock");
+        return;
+    }
+    g_nofinish = v;
+    nofinish_set(v == NX_PERF_NOFINISH_ALL);
+    nx_frames_apm_armed();   /* nx_frames_tick calls nx_perf_sys_mode: the battle count, the windows' "finish" tag */
+    if (v == NX_PERF_NOFINISH_OFF)
+        nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=0: stock: bgfx's flip calls glFinish after every swap (while GPU "
+                "timer queries are pending)");
+    else if (v == NX_PERF_NOFINISH_ALL)
+        nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=1: bgfx's flip skips its glFinish after the swap on every frame");
+    else
+        nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=alt: battles 2, 4, 6, ... skip bgfx's glFinish after the swap; "
+                "battles 1, 3, 5, ... and everything outside battles keep it");
+#endif
+}
+
+/* the pump: each alternated battle's choice, logged once at its entry */
+static void nofinish_pump(void)
+{
+    if (g_nofinish != NX_PERF_NOFINISH_ALT || !atomic_load(&g_battle_in)) return;
+    const unsigned k = atomic_load(&g_battle_k);
+    if (k == g_nofinish_said) return;
+    g_nofinish_said = k;
+    if (nx_perf_nofinish_skip(NX_PERF_NOFINISH_ALT, 1, k))
+        nx_logf("nx: perf: glfinish battle %u: skip (no glFinish after the swap until this battle ends)", k);
+    else
+        nx_logf("nx: perf: glfinish battle %u: keep (stock: glFinish after every swap)", k);
+}
+
+uint32_t nx_perf_sys_mode(int mode, int *finish)
+{
+    *finish = 0;
+    const int apm = atomic_load_explicit(&g_armed, memory_order_relaxed);
+    if (!apm && g_nofinish < 0) return 0;
     unsigned k;
     const int step = nx_perf_battle_step(&g_battle, mode, &k);
     if (step) {
         atomic_store(&g_battle_k, k);      /* the number first: the pump reads "in" and then the number */
         atomic_store(&g_battle_in, step > 0);
+        /* FF7_GL_NOFINISH=alt: set here, on the frame the battle starts or ends (no IPC: a flag bgfx reads) */
+        if (g_nofinish == NX_PERF_NOFINISH_ALT) nofinish_set(nx_perf_nofinish_skip(g_nofinish, step > 0, k));
     }
-    return atomic_load_explicit(&g_effect, memory_order_relaxed);
+    if (g_nofinish >= 0)
+        *finish = __atomic_load_n(&bgfx_nx_gl_nofinish, __ATOMIC_RELAXED) ? NX_PERF_FINISH_SKIP : NX_PERF_FINISH_KEEP;
+    return apm ? atomic_load_explicit(&g_effect, memory_order_relaxed) : 0;
 }
 
 /* Carries out a's action. A set goes through this file's held reference (taken first if not held); the reference is
@@ -266,6 +339,7 @@ void nx_perf_sys_pump(int exiting)
 {
     static uint64_t last_sample, last_read;
     apm_pump(exiting);
+    if (!exiting) nofinish_pump();
     if (!__atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE)) return;
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
     if (now - last_sample >= freq) {
@@ -295,6 +369,15 @@ void nx_perf_sys_put(char *t, size_t cap)
         s.cpu_pct[i] = nx_perf_pct(g_prev_thr_v[i], v, g_prev_thr_at[i], at);
         g_prev_thr_v[i] = v;
         g_prev_thr_at[i] = at;
+    }
+    s.render_core = atomic_load_explicit(&g_rt_core, memory_order_relaxed);
+    for (int c = 0; c < 3; c++) {
+        uint64_t v = 0, at = 0;
+        s.render_core_pct[c] = -1;
+        if (!sample_get(&g_rt_core_ticks[c], &v, &at)) continue;
+        s.render_core_pct[c] = nx_perf_pct(g_prev_rtc_v[c], v, g_prev_rtc_at[c], at);
+        g_prev_rtc_v[c] = v;
+        g_prev_rtc_at[c] = at;
     }
     for (int c = 0; c < 3; c++) {
         uint64_t v = 0, at = 0;

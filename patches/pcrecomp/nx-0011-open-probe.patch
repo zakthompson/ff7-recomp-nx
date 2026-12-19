@@ -1,0 +1,41 @@
+diff --git a/runtime/win32hle/kernel32_ext.c b/runtime/win32hle/kernel32_ext.c
+index 86c8c44..d4c0326 100644
+--- a/runtime/win32hle/kernel32_ext.c
++++ b/runtime/win32hle/kernel32_ext.c
+@@ -84,13 +84,22 @@ static void k_CreateFileA(void) {
+         case 4:         mode = wr ? "rb+" : "rb"; break; /* open-always (fallback below) */
+         default:        mode = wr ? "rb+" : "rb"; break; /* open-existing */
+     }
++    /* nx: the host's open probe around the mapping and the open (hle_open_probe below) */
++    uint64_t (*probe)(uint64_t, const char *, int) = __atomic_load_n(&hle_open_probe, __ATOMIC_ACQUIRE);
++    const uint64_t t0 = probe ? probe(0, NULL, 0) : 0;
+     char hp[1024];
+     const char *host = name ? hle_host_path(name, hp, sizeof hp) : NULL;
+     FILE *f = host ? fopen(host, mode) : NULL;
+     if (!f && disp == 4 && host) f = fopen(host, "wb+");  /* open-always: make it */
++    if (probe) probe(t0, host, f != NULL);
+     RET(f ? file_open_as(f, host, mode) : INVALID_HANDLE, 7);
+ }
+ 
++/* nx: the host's open probe (ff7-recomp-nx FF7_PERF): called with t0 0 before CreateFileA maps its path (returns the
++ * probe's start stamp), then with that stamp, the host path and whether the open succeeded. NULL, the default: one
++ * load and a branch. */
++uint64_t (*hle_open_probe)(uint64_t t0, const char *host, int ok);
++
+ /* nx: the host's read probe (ff7-recomp-nx FF7_PERF): before each ReadFile (phase 0) and after it (phase 1, the
+  * bytes read). NULL, the default: one load and a branch. */
+ void (*hle_read_probe)(int phase, uint32_t bytes);
+diff --git a/runtime/win32hle/win32hle.h b/runtime/win32hle/win32hle.h
+index 9376cd0..9ad5097 100644
+--- a/runtime/win32hle/win32hle.h
++++ b/runtime/win32hle/win32hle.h
+@@ -93,6 +93,9 @@ const char *hle_host_path(const char *guest, char *buf, unsigned n);
+ /* nx: a host's ReadFile probe (kernel32_ext.c): called before (phase 0) and after (phase 1, the bytes read) each
+  * ReadFile when set; NULL by default. */
+ extern void (*hle_read_probe)(int phase, uint32_t bytes);
++/* nx: a host's CreateFileA probe (kernel32_ext.c): called with t0 0 before the path is mapped (it returns its start
++ * stamp), then with that stamp, the host path and whether the open succeeded; NULL by default. */
++extern uint64_t (*hle_open_probe)(uint64_t t0, const char *host, int ok);
+ 
+ /* Save states: the file handles (kernel32_ext.c). */
+ int hle_file_slots(void);

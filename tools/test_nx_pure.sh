@@ -12,6 +12,10 @@ CC="${CC:-clang}"
 # src/nx/nx_perf.c (FF7_PERF=1's aggregator, S1c): mode slots, the frame split, the interpreter's top functions, the lines
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/nx" "$ROOT/src/nx/nx_perf.c" "$ROOT/tests/nx/test_nx_perf.c" -o "$O/test_nx_perf"
 "$O/test_nx_perf"
+# src/host/ff7_perf.c's hitch lines end to end (its own clock): nested spans, file calls, the game frame to render frame
+# pairing, the next render frames' maxima and command split
+"$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/host/ff7_perf.c" "$ROOT/src/nx/nx_perf.c" "$ROOT/tests/nx/test_ff7_perf_hitch.c" -o "$O/test_ff7_perf_hitch"
+"$O/test_ff7_perf_hitch"
 # src/host/ff7_rename.h (rename that replaces: Horizon's does not overwrite): with a failing-over-target hook and the real rename
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_rename.c" -o "$O/test_rename"
 "$O/test_rename"

@@ -491,7 +491,7 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
         std::unique_lock<std::mutex> lk(cl.lock);
         FF7R_PERF_T0(stat_t0);   // FF7_PERF: the stat on the SD card every redirected open pays
         const bool cached = stat(out.c_str(), &st) == 0 && (int64_t)st.st_mtime >= m.mtime;
-        FF7R_PERF(ff7r_perf_stat(stat_t0));
+        FF7R_PERF(ff7r_perf_stat(stat_t0, out.c_str()));
         if (cached) {
             if (cl.limit) note_cache_use_locked(out, (uint64_t)st.st_size);
             return out;
@@ -515,7 +515,7 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
         std::remove(out.c_str());
         if (std::rename(tmp.c_str(), out.c_str()) != 0) { std::remove(tmp.c_str()); return std::string(); }
     }
-    FF7R_PERF(ff7r_perf_extract(extract_t0, data.size()));
+    FF7R_PERF(ff7r_perf_extract(extract_t0, data.size(), out.c_str()));
     {
         std::unique_lock<std::mutex> lk(cl.lock);
         if (cl.limit) { note_cache_use_locked(out, data.size()); check_cache_limit_locked(lk); }

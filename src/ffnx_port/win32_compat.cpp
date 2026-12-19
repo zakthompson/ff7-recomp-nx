@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../host/ff7_rename.h"
+#include "../host/ff7_perf.h"
 #include "../host/ff7_trail.h"
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -320,10 +321,29 @@ LSTATUS RegCloseKey(HKEY) { return ERROR_SUCCESS; }
 // ---- files: FFNx's paths through the game's mapping (ffnx_prelude.h redirects the calls;
 // parenthesised names below reach libc itself).
 
+// FF7_PERF: each call timed with its mapping, and whether it found the file (ff7r_perf_file; the game thread's only).
 static const char *host_path(const char *p, char *buf, unsigned n) { return p ? hle_host_path(p, buf, n) : p; }
-FILE *ffnx_fopen(const char *path, const char *mode) { char b[1024]; return (fopen)(host_path(path, b, sizeof b), mode); }
-int ffnx_stat(const char *path, struct stat *st) { char b[1024]; return (stat)(host_path(path, b, sizeof b), st); }
-int ffnx_access(const char *path, int mode) { char b[1024]; return (access)(host_path(path, b, sizeof b), mode); }
+FILE *ffnx_fopen(const char *path, const char *mode) {
+    FF7R_PERF_T0(t0);
+    char b[1024]; const char *h = host_path(path, b, sizeof b);
+    FILE *f = (fopen)(h, mode);
+    FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_FOPEN, t0, f != nullptr, h));
+    return f;
+}
+int ffnx_stat(const char *path, struct stat *st) {
+    FF7R_PERF_T0(t0);
+    char b[1024]; const char *h = host_path(path, b, sizeof b);
+    const int r = (stat)(h, st);
+    FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_STAT, t0, r == 0, h));
+    return r;
+}
+int ffnx_access(const char *path, int mode) {
+    FF7R_PERF_T0(t0);
+    char b[1024]; const char *h = host_path(path, b, sizeof b);
+    const int r = (access)(h, mode);
+    FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_ACCESS, t0, r == 0, h));
+    return r;
+}
 
 HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTES, DWORD disp, DWORD, HANDLE) {
     const char *mode = (disp == CREATE_ALWAYS || disp == CREATE_NEW) ? "wb+" : (access & GENERIC_WRITE) ? "rb+" : "rb";
@@ -370,7 +390,14 @@ static BOOL find_next(find_state *fs, LPWIN32_FIND_DATAA data) {
     }
     return FALSE;
 }
+static HANDLE ff7r_find_first(LPCSTR spec, LPWIN32_FIND_DATAA data);
 HANDLE FindFirstFileA(LPCSTR spec, LPWIN32_FIND_DATAA data) {
+    FF7R_PERF_T0(t0);   // FF7_PERF: the listing's start (the mapping, the open, the first match)
+    HANDLE r = ff7r_find_first(spec, data);
+    FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_FIND, t0, r != INVALID_HANDLE_VALUE, spec));
+    return r;
+}
+static HANDLE ff7r_find_first(LPCSTR spec, LPWIN32_FIND_DATAA data) {
     find_state *fs = new find_state();
     char mapped[1024];
     snprintf(fs->dir, sizeof fs->dir, "%s", host_path(spec, mapped, sizeof mapped));

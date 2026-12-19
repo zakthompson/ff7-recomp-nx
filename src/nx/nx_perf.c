@@ -3,6 +3,7 @@
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stddef.h>
 #include <string.h>
 
 void nx_perf_reset(nx_perf *p) { memset(p, 0, sizeof *p); }
@@ -68,6 +69,21 @@ void nx_perf_tag_apm(nx_perf_mode *m, uint32_t conf)
     if (m->apm != conf) m->apm_mixed = 1;
 }
 
+void nx_perf_tag_finish(nx_perf_mode *m, int finish)
+{
+    if (!finish) return;
+    if (!m->finish_tag && !m->finish_mixed) { m->finish_tag = finish; return; }
+    if (m->finish_tag != finish) m->finish_mixed = 1;
+}
+
+int nx_perf_present_bucket(uint64_t us)
+{
+    static const uint64_t edge[NX_PERF_PRESENT - 1] = { 17500, 25000, 34000, 50000 };
+    int b = 0;
+    while (b < NX_PERF_PRESENT - 1 && us > edge[b]) b++;
+    return b;
+}
+
 /* ---- formatting ---- */
 
 typedef struct { char *buf; size_t n, len; int bad; } out_t;
@@ -125,6 +141,10 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
     avgmax(&o, &m->submit);
     outf(&o, " flip ");
     avgmax(&o, &m->flip);
+    outf(&o, " swap ");
+    avgmax(&o, &m->swap);
+    outf(&o, " finish ");
+    avgmax(&o, &m->finish);
     outf(&o, " cmds ");
     avgmax(&o, &m->cmds);
     outf(&o, " waitSubmit ");
@@ -133,15 +153,25 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
     avgmax(&o, &m->gpu);
     if (m->draws.n) outf(&o, " | draws %u", (unsigned)(m->draws.sum_us / m->draws.n));
     else outf(&o, " | draws -");
+    uint64_t presents = 0;
+    for (int b = 0; b < NX_PERF_PRESENT; b++) presents += m->present[b];
+    if (presents) {
+        outf(&o, " | present ");
+        for (int b = 0; b < NX_PERF_PRESENT; b++) outf(&o, "%s%u", b ? "/" : "", (unsigned)m->present[b]);
+    } else {
+        outf(&o, " | present -");
+    }
     if (m->apm_mixed) outf(&o, " | apm mixed");
     else if (m->apm) outf(&o, " | apm 0x%08" PRIX32, m->apm);
+    if (m->finish_mixed) outf(&o, " | finish mixed");
+    else if (m->finish_tag) outf(&o, " | finish %s", m->finish_tag == NX_PERF_FINISH_SKIP ? "skip" : "keep");
     /* resources and files */
     outf(&o, "\nnx: perf: mode %d res: tex+ %u %.1fMB %.0fms (rt %.0fms) upd %u %.1fMB %.0fms prog+ %u shader+ %u %.0fms",
          m->mode, (unsigned)m->tex.n, mb(m->tex.bytes), ms(m->tex.sum_us), ms(m->tex_rt.sum_us), (unsigned)m->upd_rt.n,
          mb(m->upd_rt.bytes), ms(m->upd_rt.sum_us), (unsigned)m->prog_rt.n, (unsigned)m->shader_rt.n,
          ms(m->prog_rt.sum_us + m->shader_rt.sum_us));
-    outf(&o, " | io open %u %.1fms stat %u %.1fms extract %u %.1fMB %.0fms reads %u %.1fMB %.0fms max %.0fms decode %u %.0fms",
-         (unsigned)m->open.n, ms(m->open.sum_us), (unsigned)m->stat.n, ms(m->stat.sum_us), (unsigned)m->extract.n,
+    outf(&o, " | io open %u %.1fms (failed %u) stat %u %.1fms extract %u %.1fMB %.0fms reads %u %.1fMB %.0fms max %.0fms "
+         "decode %u %.0fms", (unsigned)m->open.n, ms(m->open.sum_us), (unsigned)m->open_failed, (unsigned)m->stat.n, ms(m->stat.sum_us), (unsigned)m->extract.n,
          mb(m->extract.bytes), ms(m->extract.sum_us), (unsigned)m->read.n, mb(m->read.bytes), ms(m->read.sum_us),
          ms(m->read.max_us), (unsigned)m->decode.n, ms(m->decode.sum_us));
     /* the interpreter: the most expensive functions first */
@@ -222,7 +252,18 @@ int nx_perf_sys_line(const nx_perf_sys *s, char *buf, size_t n)
     outf(&o, " %s |", s->docked < 0 ? "-" : s->docked ? "docked" : "handheld");
     outf(&o, " cpu%%");
     static const char *const thr[4] = { "game", "render", "main", "feeder" };
-    for (int i = 0; i < 4; i++) pct_or_dash(&o, thr[i], s->cpu_pct[i]);
+    for (int i = 0; i < 4; i++) {
+        pct_or_dash(&o, thr[i], s->cpu_pct[i]);
+        if (i != 1) continue;
+        /* the render thread's core and its time per core */
+        if (s->render_core < 0) outf(&o, " (core -, by core");
+        else outf(&o, " (core %d, by core", s->render_core);
+        for (int c = 0; c < 3; c++) {
+            if (s->render_core_pct[c] < 0) outf(&o, "%s-", c ? "/" : " ");
+            else outf(&o, "%s%d", c ? "/" : " ", s->render_core_pct[c]);
+        }
+        outf(&o, ")");
+    }
     outf(&o, " | idle%%");
     static const char *const core[3] = { "c0", "c1", "c2" };
     for (int i = 0; i < 3; i++) pct_or_dash(&o, core[i], s->idle_pct[i]);
@@ -303,6 +344,173 @@ uint32_t nx_perf_apm_battle_config(unsigned k, int handheld, uint32_t alt, uint3
 {
     if (!handheld) return 0;
     return k && k % 2 == 0 ? alt : stock;
+}
+
+/* ---- hitches ---- */
+
+const char *const nx_perf_file_kind[NX_PERF_F_N] = { "fopen", "stat", "access", "find", "scan", "map", "modstat",
+                                                    "extract" };
+const char *const nx_perf_cmd_name[NX_PERF_CMD_N] = { "tex+", "upd", "prog", "buf", "tex-", "fb", "read", "other" };
+
+int nx_perf_cmd_group(unsigned c)
+{
+    /* bgfx_p.h CommandBuffer::Enum, in its order */
+    static const unsigned char g[35] = {
+        NX_PERF_CMD_OTHER, NX_PERF_CMD_OTHER,                                       /* RendererInit, ShutdownBegin */
+        NX_PERF_CMD_BUF, NX_PERF_CMD_BUF, NX_PERF_CMD_BUF, NX_PERF_CMD_BUF,         /* VertexLayout, IB, VB, DynIB */
+        NX_PERF_CMD_BUF, NX_PERF_CMD_BUF, NX_PERF_CMD_BUF,                          /* UpdateDynIB, DynVB, UpdateDynVB */
+        NX_PERF_CMD_PROG, NX_PERF_CMD_PROG,                                         /* CreateShader, CreateProgram */
+        NX_PERF_CMD_TEX, NX_PERF_CMD_UPD, NX_PERF_CMD_OTHER, NX_PERF_CMD_OTHER,     /* Create/Update/Clear/ResizeTexture */
+        NX_PERF_CMD_FB, NX_PERF_CMD_FB,                                             /* Create/ResizeFrameBuffer */
+        NX_PERF_CMD_BUF,                                                            /* CreateUniform */
+        NX_PERF_CMD_OTHER, NX_PERF_CMD_OTHER, NX_PERF_CMD_OTHER,                    /* UpdateViewName, InvalidateOcclusion, SetName */
+        NX_PERF_CMD_OTHER, NX_PERF_CMD_OTHER,                                       /* End, RendererShutdownEnd */
+        NX_PERF_CMD_BUF, NX_PERF_CMD_BUF, NX_PERF_CMD_BUF, NX_PERF_CMD_BUF,         /* Destroy VertexLayout, IB, VB, DynIB */
+        NX_PERF_CMD_BUF,                                                            /* DestroyDynamicVertexBuffer */
+        NX_PERF_CMD_PROG, NX_PERF_CMD_PROG,                                         /* DestroyShader, DestroyProgram */
+        NX_PERF_CMD_TEXDEL, NX_PERF_CMD_FB, NX_PERF_CMD_BUF,                        /* DestroyTexture, FrameBuffer, Uniform */
+        NX_PERF_CMD_READ, NX_PERF_CMD_READ,                                         /* ReadTexture, ReadBuffer */
+    };
+    return c < sizeof g ? g[c] : NX_PERF_CMD_OTHER;
+}
+
+void nx_perf_hitch_reset(nx_perf_hitch *h)
+{
+    /* everything but the kept paths' texts (nops says which are in use): about 1 KB less to clear per frame */
+    memset(h, 0, offsetof(nx_perf_hitch, op));
+    h->mode = h->field = h->battle = -1;
+    h->nops = 0;
+    memset(&h->rt_n, 0, sizeof *h - offsetof(nx_perf_hitch, rt_n));
+}
+
+const char *nx_perf_hitch_path(const char *path)
+{
+    if (!path) return "";
+    const char *g = strstr(path, "/game/");
+    if (g) return g + 6;
+    static const char *const keep[] = { "modcache/", "mods/" };   /* beside the game folder (ff7_boot.c) */
+    for (size_t i = 0; i < sizeof keep / sizeof keep[0]; i++) {
+        const char *k = strstr(path, keep[i]);
+        if (k && (k == path || k[-1] == '/')) return k;
+    }
+    return path;
+}
+
+void nx_perf_hitch_file(nx_perf_hitch *h, int kind, uint64_t us, int fail, const char *path)
+{
+    if (kind < 0 || kind >= NX_PERF_F_N) return;
+    nx_perf_fop *f = &h->f[kind];
+    f->n++;
+    f->fail += fail ? 1u : 0u;
+    f->us += us;
+    if (kind == NX_PERF_F_MAP) return;   /* inside the call that mapped it (its fopen, stat...), which is named */
+    const uint32_t u = us > 0xffffffffu ? 0xffffffffu : (uint32_t)us;
+    int at = h->nops;
+    if (at == NX_PERF_HITCH_OPS) {   /* full: replace the fastest, if this one is slower */
+        at = 0;
+        for (int i = 1; i < NX_PERF_HITCH_OPS; i++) if (h->op[i].us < h->op[at].us) at = i;
+        if (h->op[at].us >= u) return;
+    } else {
+        h->nops++;
+    }
+    nx_perf_hitch_op *o = &h->op[at];
+    o->us = u;
+    o->kind = (uint8_t)kind;
+    o->fail = fail ? 1 : 0;
+    snprintf(o->path, sizeof o->path, "%s", nx_perf_hitch_path(path));
+}
+
+void nx_perf_hitch_rt(nx_perf_hitch *h, const nx_perf_rtf *r)
+{
+    if (h->rt_n == 0) h->own = *r;
+    if (r->submit_us > h->max_submit_us) h->max_submit_us = r->submit_us;
+    if (r->flip_us > h->max_flip_us) h->max_flip_us = r->flip_us;
+    if (h->rt_n == 0 || r->cmds_us > h->max_cmds_us) {
+        h->max_cmds_us = r->cmds_us;
+        h->most_at = h->rt_n;
+        h->most = *r;
+    }
+    h->rt_n++;
+}
+
+int nx_perf_hitch_is(const nx_perf_hitch *h)
+{
+    if (h->interval_us > NX_PERF_HITCH_US) return 1;
+    return h->rt_n > 0 && (uint64_t)h->own.submit_us + h->own.cmds_us + h->own.flip_us > NX_PERF_HITCH_US;
+}
+
+static void fop_out(out_t *o, const nx_perf_hitch *h, int k, int fail)
+{
+    const nx_perf_fop *f = &h->f[k];
+    outf(o, " %s %u/%.1f", nx_perf_file_kind[k], (unsigned)f->n, ms(f->us));
+    if (fail) outf(o, " (fail %u)", (unsigned)f->fail);
+}
+
+int nx_perf_hitch_text(const nx_perf_hitch *h, char *buf, size_t n)
+{
+    if (!n) return 0;
+    out_t o = { buf, n, 0, 0 };
+    buf[0] = 0;
+    const uint64_t unattr = h->work_us > h->timed_us ? h->work_us - h->timed_us : 0;
+    outf(&o, "nx: perf: hitch mode %d field ", h->mode);
+    if (h->field >= 0) outf(&o, "%d", h->field); else outf(&o, "-");
+    outf(&o, " battle ");
+    if (h->battle >= 0) outf(&o, "%d", h->battle); else outf(&o, "-");
+    outf(&o, " frame %.1f ms | work %.1f limit %.1f bgfx.frame %.1f | timed %.1f unattributed %.1f", ms(h->interval_us),
+         ms(h->work_us), ms(h->limit_us), ms(h->frame_us), ms(h->timed_us), ms(unattr));
+    outf(&o, "\nnx: perf: hitch files:");
+    for (int k = NX_PERF_F_FOPEN; k <= NX_PERF_F_SCAN; k++) fop_out(&o, h, k, 1);
+    const nx_perf_fop *map = &h->f[NX_PERF_F_MAP];
+    outf(&o, " | map %u/%.1f (rel %u/%.1f, missing %u) | mod stat %u/%.1f extract %u/%.1f/%.1f", (unsigned)map->n,
+         ms(map->us), (unsigned)h->map_rel_n, ms(h->map_rel_us), (unsigned)map->fail,
+         (unsigned)h->f[NX_PERF_F_MODSTAT].n, ms(h->f[NX_PERF_F_MODSTAT].us), (unsigned)h->f[NX_PERF_F_EXTRACT].n,
+         mb(h->extract_bytes), ms(h->f[NX_PERF_F_EXTRACT].us));
+    outf(&o, " | reads %u/%.1f/%.1f | lzss %u/%.1f | tex game %u/%.1f mod %u/%.1f/%.1f (png %u/%.1f) | interp %.1f",
+         (unsigned)h->read.n, mb(h->read.bytes), ms(h->read.sum_us), (unsigned)h->lzss.n, ms(h->lzss.sum_us),
+         (unsigned)h->tex_game.n, ms(h->tex_game.sum_us), (unsigned)h->tex_mod.n, mb(h->tex_mod.bytes),
+         ms(h->tex_mod.sum_us), (unsigned)h->decode.n, ms(h->decode.sum_us), ms(h->interp_us));
+    if (!h->rt_n) {
+        outf(&o, "\nnx: perf: hitch rt: - (its render frame was not found)");
+    } else {
+        outf(&o, "\nnx: perf: hitch rt: submit %.1f cmds %.1f flip %.1f | next %d max submit %.1f cmds %.1f flip %.1f | "
+                 "cmds by type (+%d):", ms(h->own.submit_us), ms(h->own.cmds_us), ms(h->own.flip_us), h->rt_n - 1,
+             ms(h->max_submit_us), ms(h->max_cmds_us), ms(h->max_flip_us), h->most_at);
+        for (int c = 0; c < NX_PERF_CMD_N; c++)
+            outf(&o, " %s %u/%.1f", nx_perf_cmd_name[c], (unsigned)h->most.cmd_n[c], ms(h->most.cmd_us[c]));
+    }
+    /* the calls, slowest first */
+    int used[NX_PERF_HITCH_OPS] = { 0 };
+    for (int t = 0; t < h->nops; t++) {
+        int best = -1;
+        for (int k = 0; k < h->nops; k++)
+            if (!used[k] && (best < 0 || h->op[k].us > h->op[best].us)) best = k;
+        used[best] = 1;
+        const nx_perf_hitch_op *p = &h->op[best];
+        outf(&o, "\nnx: perf: hitch file %.1f %s %s %s", ms(p->us), nx_perf_file_kind[p->kind], p->fail ? "fail" : "ok",
+             p->path[0] ? p->path : "-");
+    }
+    return o.bad ? 0 : (int)o.len;
+}
+
+int nx_perf_nofinish_parse(const char *text)
+{
+    if (!text) return -1;
+    const char *p = text;
+    while (*p == ' ' || *p == '\t') p++;
+    const char *e = p + strlen(p);
+    while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) e--;
+    const size_t n = (size_t)(e - p);
+    if (n == 1 && p[0] == '0') return NX_PERF_NOFINISH_OFF;
+    if (n == 1 && p[0] == '1') return NX_PERF_NOFINISH_ALL;
+    if (n == 3 && (p[0] | 0x20) == 'a' && (p[1] | 0x20) == 'l' && (p[2] | 0x20) == 't') return NX_PERF_NOFINISH_ALT;
+    return -1;
+}
+
+int nx_perf_nofinish_skip(int setting, int in_battle, unsigned k)
+{
+    if (setting == NX_PERF_NOFINISH_ALL) return 1;
+    if (setting == NX_PERF_NOFINISH_ALT) return in_battle && k && k % 2 == 0;
+    return 0;
 }
 
 int nx_perf_battle_step(nx_perf_battle *b, int mode, unsigned *k)

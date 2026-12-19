@@ -1,0 +1,46 @@
+diff --git a/src/common.cpp b/src/common.cpp
+index b040d0f5..cb9c0df9 100644
+--- a/src/common.cpp
++++ b/src/common.cpp
+@@ -26,6 +26,7 @@
+ #include <stdio.h>
+ #include <sys/timeb.h>
+ #include <hwinfo/hwinfo.h>
++#include "ff7_perf.h"   // FF7Recomp nx-0022
+ #include <regex>
+ #include <shlwapi.h>
+ #include <shlobj.h>
+@@ -1857,7 +1858,19 @@ void convert_image_data(const unsigned char *image_data, uint32_t *converted_ima
+ 
+ // called by the game to load a texture
+ // can be called under a wide variety of circumstances, we must figure out what the game wants
++// FF7Recomp nx-0022 (FF7_PERF): the game's texture loads timed on the game thread, around the whole of FFNx's load
++// (the conversion of the game's own image, and the mod texture files tried first: the host takes those, timed on their
++// own, out of this one's time)
++static struct texture_set *ff7r_common_load_texture(struct texture_set *_texture_set, struct tex_header *_tex_header, struct texture_format *texture_format);
+ struct texture_set *common_load_texture(struct texture_set *_texture_set, struct tex_header *_tex_header, struct texture_format *texture_format)
++{
++	FF7R_PERF_T0(ff7r_perf_t0);
++	struct texture_set *ret = ff7r_common_load_texture(_texture_set, _tex_header, texture_format);
++	FF7R_PERF(ff7r_perf_tex_game(ff7r_perf_t0));
++	return ret;
++}
++
++static struct texture_set *ff7r_common_load_texture(struct texture_set *_texture_set, struct tex_header *_tex_header, struct texture_format *texture_format)
+ {
+ 	VOBJ(game_obj, game_object, common_externals.get_game_object());
+ 	VOBJ(texture_set, texture_set, _texture_set);
+diff --git a/src/ff7/file.cpp b/src/ff7/file.cpp
+index 9f1d4503..85a32fea 100644
+--- a/src/ff7/file.cpp
++++ b/src/ff7/file.cpp
+@@ -704,7 +704,9 @@ int ff7_read_field_file(char* path)
+ 	}
+ 
+   lgp_read_file(lgp_file, 1, dest, size);
++  FF7R_PERF_T0(ff7r_perf_t0);   // FF7Recomp nx-0022 (FF7_PERF): the field file's decompression
+   ff7_externals.lzss_decode(dest, original_field_data);
++  FF7R_PERF(ff7r_perf_lzss(ff7r_perf_t0));
+ 	if ( dest )
+   {
+     driver_free(dest);

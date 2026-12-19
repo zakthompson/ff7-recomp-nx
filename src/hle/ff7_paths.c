@@ -44,8 +44,12 @@ static int match_component(const char *dir, const char *name, char *out, size_t 
         snprintf(out, n, "%s", name);
         return 1;
     }
+    FF7R_PERF_T0(scan_t0);   /* FF7_PERF: the directory scan a miss pays */
     DIR *d = opendir(dir[0] ? dir : ".");
-    if (!d) return 0;
+    if (!d) {
+        FF7R_PERF(ff7r_perf_scan(scan_t0, 0, dir, name));
+        return 0;
+    }
     struct dirent *e;
     int found = 0;
     while ((e = readdir(d)) != NULL) {
@@ -56,6 +60,7 @@ static int match_component(const char *dir, const char *name, char *out, size_t 
         }
     }
     closedir(d);
+    FF7R_PERF(ff7r_perf_scan(scan_t0, found, dir, name));
     return found;
 }
 
@@ -112,6 +117,13 @@ static int has_device_prefix(const char *s) { return ff7_paths_device_prefix(s);
 
 static __thread int g_no_mods;   /* ff7_host_path_no_mods: this thread's mapping skips the mod overlay */
 
+#ifdef FF7_PERF_PROBES
+static __thread int t_map_flags;   /* FF7_PERF: this thread's mapping in progress (ff7_perf.h FF7R_PERF_OPEN_*) */
+#define MAP_FLAG(f) (t_map_flags |= (f))
+#else
+#define MAP_FLAG(f) ((void)0)
+#endif
+
 static const char *host_path(const char *guest, char *buf, unsigned n) {
     if (path_trace < 0) path_trace = getenv("FF7_PATH_TRACE") != NULL;
     if (!guest || !n) return guest;
@@ -143,6 +155,7 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
             char rel[1024], mod[1024];
             snprintf(rel, sizeof rel, "%s", buf + gl + 1);
             if (!g_no_mods && ff7_mods_redirect(rel, mod, sizeof mod)) {
+                MAP_FLAG(FF7R_PERF_OPEN_MOD);
                 if (path_trace) fprintf(stderr, "[path] %s -> %s (mod)\n", guest, mod);
                 snprintf(buf, n, "%s", mod);
                 return buf;
@@ -152,6 +165,7 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
         return buf;
     }
 
+    MAP_FLAG(FF7R_PERF_OPEN_REL);
     char tmp[1024];
     snprintf(tmp, sizeof tmp, "%s", guest);
     for (char *p = tmp; *p; p++) if (*p == '\\') *p = '/';
@@ -223,9 +237,11 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
     }
     /* 7th Heaven mods (src/mods/mods.h): a replaced game file opens its replacement. */
     if (len && !g_no_mods && ff7_mods_redirect(out, buf, n)) {
+        MAP_FLAG(FF7R_PERF_OPEN_MOD);
         if (path_trace) fprintf(stderr, "[path] %s -> %s (mod)\n", guest, buf);
         return buf;
     }
+    if (missing) MAP_FLAG(FF7R_PERF_OPEN_MISSING);
     snprintf(buf, n, "%s", len ? out : ".");
     if (path_trace) fprintf(stderr, "[path] %s -> %s%s\n", guest, buf, missing ? " (new)" : "");
     return buf;
@@ -235,8 +251,11 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
  * and the mod overlay's work (its stat and a first use's extraction, counted on their own too) inside it. */
 const char *hle_host_path(const char *guest, char *buf, unsigned n) {
     FF7R_PERF_T0(t0);
+#ifdef FF7_PERF_PROBES
+    t_map_flags = 0;
+#endif
     const char *r = host_path(guest, buf, n);
-    FF7R_PERF(ff7r_perf_open(t0));
+    FF7R_PERF(ff7r_perf_open(t0, r, t_map_flags));
     return r;
 }
 

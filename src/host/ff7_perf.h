@@ -66,12 +66,19 @@ static inline uint64_t ff7r_perf_freq(void) { return 1000000000ull; }   /* CLOCK
 /* Reads FF7_PERF once (the first call; later calls return at once) on the game thread, which it marks as the thread
  * whose work is counted. Returns g_ff7_perf_on. */
 int ff7r_perf_init(void);
-/* A drawn frame's boundary on the game thread (now: ff7r_perf_ticks), with the game's driver mode and the apm
- * configuration in effect (0: none). */
-void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf);
+/* A drawn frame's boundary on the game thread (now: ff7r_perf_ticks), with the game's driver mode, the apm
+ * configuration in effect (0: none) and FF7_GL_NOFINISH's state (nx_perf.h NX_PERF_FINISH_KEEP / _SKIP; 0: none). */
+void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf, int finish);
 /* At the window's end: the window's lines (nx_perf.h's format) into buf, newline-separated, no newline at the end; the
  * window's aggregate is then reset. The first call also says whether the GPU timer works. Returns the length. */
 int ff7r_perf_window_text(char *buf, size_t n);
+/* Hitches (src/nx/nx_perf.h nx_perf_hitch): the lines of the frames found to be hitches so far (each is decided a
+ * frame or two after it ends, once its render frame is in, and logged NX_PERF_HITCH_NEXT render frames later).
+ * ff7r_perf_hitch_pending: their bytes waiting (0: none); ff7r_perf_hitch_take moves them into buf (n >= 4096 holds
+ * them all, with a last "N hitch(es) not logged (no room)" line when some were dropped) and returns the length. Game
+ * thread only. */
+size_t ff7r_perf_hitch_pending(void);
+int ff7r_perf_hitch_take(char *buf, size_t n);
 /* The audio feeder's mix times and underruns since the last call (for nx_perf_sys). */
 void ff7r_perf_take_audio(uint32_t *n, uint64_t *sum_us, uint32_t *max_us, uint32_t *underruns);
 /* The Mac headless runner's driver (src/host/ff7_headless_main.c, once per drawn frame): FF7_PERF=1 windows of 5 s
@@ -100,14 +107,29 @@ typedef struct ff7r_perf_bgfx {
     int gpu_timer;                                        /* bgfx_nx_perf_gpu_timer (patches/bgfx/nx-0005) */
 } ff7r_perf_bgfx;
 void ff7r_perf_bgfx_frame(uint64_t t0, const ff7r_perf_bgfx *s);
-/* A texture loaded from a file on the game thread (FFNx createTextureHandle, createTextureLibPng): t0 before it, the
- * decoded size; png: a PNG decode (createTextureLibPng). */
+/* A texture loaded from a file on the game thread (FFNx createTextureHandle, createTextureLibPng: mod textures): t0
+ * before it, the decoded size; png: a PNG decode (createTextureLibPng). */
 void ff7r_perf_tex(uint64_t t0, uint64_t bytes, int png);
-/* Files on the game thread: a guest path mapped (hle_host_path, outermost), the mod cache's stat, an .iro entry
- * extracted to the cache, a read (bytes read). */
-void ff7r_perf_open(uint64_t t0);
-void ff7r_perf_stat(uint64_t t0);
-void ff7r_perf_extract(uint64_t t0, uint64_t bytes);
+/* A texture load the game asked FFNx for (common_load_texture, patches/ffnx/nx-0022): the game's own image's
+ * conversion, with any mod texture file tried inside it (timed on its own). */
+void ff7r_perf_tex_game(uint64_t t0);
+/* The field file's decompression (FFNx read_field_file's lzss_decode, nx-0022). */
+void ff7r_perf_lzss(uint64_t t0);
+/* Files on the game thread.
+ * A guest path mapped (hle_host_path, outermost): host is the path it mapped to; flags: FF7R_PERF_OPEN_REL a
+ * guest-relative path (the rest are host-absolute ones FFNx built), FF7R_PERF_OPEN_MISSING a component of it was not
+ * on the card (no game file there), FF7R_PERF_OPEN_MOD a mod's file took its place. */
+enum { FF7R_PERF_OPEN_MISSING = 1, FF7R_PERF_OPEN_MOD = 2, FF7R_PERF_OPEN_REL = 4 };
+void ff7r_perf_open(uint64_t t0, const char *host, int flags);
+/* A file call, the mapping of its path included: the game's CreateFileA (pcrecomp's open probe) and FFNx's fopen,
+ * stat, access (src/ffnx_port/win32_compat.cpp), a folder listing (FindFirstFileA); ok: it succeeded. */
+enum { FF7R_PERF_FILE_FOPEN, FF7R_PERF_FILE_STAT, FF7R_PERF_FILE_ACCESS, FF7R_PERF_FILE_FIND };
+void ff7r_perf_file(int kind, uint64_t t0, int ok, const char *host);
+/* A directory scanned for a path component not spelt as on the card (ff7_paths.c match_component). */
+void ff7r_perf_scan(uint64_t t0, int found, const char *dir, const char *name);
+/* The mod cache's stat (path: the cached copy), an .iro entry extracted to it, a read (bytes read). */
+void ff7r_perf_stat(uint64_t t0, const char *path);
+void ff7r_perf_extract(uint64_t t0, uint64_t bytes, const char *path);
 void ff7r_perf_read(uint64_t t0, uint64_t bytes);
 /* An outermost interpreter activation of va (x86_interp.c): t0 before it, the instructions it ran. */
 void ff7r_perf_interp(uint32_t va, uint64_t t0, uint64_t steps);
@@ -115,15 +137,23 @@ void ff7r_perf_interp(uint32_t va, uint64_t t0, uint64_t steps);
 void ff7r_perf_audio_mix(uint64_t t0);
 void ff7r_perf_audio_underrun(void);
 /* bgfx's render thread (installed as patches/bgfx/nx-0005's bgfx_nx_perf hook by FFNx's ff7rFrame; the numbers are
- * that patch's). */
+ * that patch's and nx-0006's). Begin/end pairs, then two single events. The swap and the glFinish (nx-0006) are
+ * OpenGL ES only (Switch 1), inside the flip pair. */
 enum {
     FF7R_PERF_RT_FLIP_BEGIN, FF7R_PERF_RT_FLIP_END,
     FF7R_PERF_RT_CMDS_BEGIN, FF7R_PERF_RT_CMDS_END,       /* a: 1 at the frame's last batch */
-    FF7R_PERF_RT_SUBMIT_BEGIN, FF7R_PERF_RT_SUBMIT_END,
+    FF7R_PERF_RT_SUBMIT_BEGIN, FF7R_PERF_RT_SUBMIT_END,   /* a (begin): the render frame's number (nx-0006) */
     FF7R_PERF_RT_TEX_BEGIN, FF7R_PERF_RT_TEX_END,         /* a: bytes */
     FF7R_PERF_RT_UPD_BEGIN, FF7R_PERF_RT_UPD_END,         /* a: updates, b: bytes */
     FF7R_PERF_RT_SHADER_BEGIN, FF7R_PERF_RT_SHADER_END,   /* a: bytes */
     FF7R_PERF_RT_PROG_BEGIN, FF7R_PERF_RT_PROG_END,
+    FF7R_PERF_RT_SWAP_BEGIN, FF7R_PERF_RT_SWAP_END,       /* eglSwapBuffers; the end is also a present (its interval) */
+    FF7R_PERF_RT_FINISH_BEGIN, FF7R_PERF_RT_FINISH_END,   /* the glFinish after the swap (about 0 when skipped) */
+    FF7R_PERF_RT_PAIRS,
+    FF7R_PERF_RT_GPU_RATE_POINT = FF7R_PERF_RT_PAIRS,     /* GL_TIMESTAMP now (a: low, b: high 32 bits), the CPU's stamp
+                                                             taken when the event arrives; then a query counter issued */
+    FF7R_PERF_RT_GPU_RATE_QUERY,                          /* that query's result (a: low, b: high), in point order */
+    FF7R_PERF_RT_CMD_BEGIN, FF7R_PERF_RT_CMD_END,         /* one resource command (a: bgfx's CommandBuffer::Enum) */
     FF7R_PERF_RT_N
 };
 void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b);
