@@ -327,6 +327,8 @@ std::string trim_iro(const std::string &path, const Plan &p, bool run, unsigned 
     }
     const std::string tmp = path + ".trimming";
     struct Rewriting { Rewriting() { g_rewriting = true; } ~Rewriting() { g_rewriting = false; } } rewriting;   // recover_trim leaves .trimming alone
+    // NX: a trimmed copy past FAT32's 4 GB is a big file on the Switch (it is renamed over the mod, and stays one)
+    if (ff7l::needs_big_file(16 + dir_bytes + bytes_kept)) ff7l::create_big_file(tmp);
     std::FILE *out = std::fopen(tmp.c_str(), "wb");
     if (!out) { std::fclose(in); return "cannot write next to the mod"; }
     g_done = 0;

@@ -132,6 +132,7 @@ bool unzip_to(const std::string &zip, const std::string &outdir, Transfer *t, st
         }
         if (e.dir) { make_dirs(out); return true; }
         make_dirs(out.substr(0, out.find_last_of('/')));
+        if (needs_big_file(e.size)) create_big_file(out);   // an entry past FAT32's 4 GB: a big file on the Switch
         FILE *f = std::fopen(out.c_str(), "wb");
         if (!f) { why = "cannot write " + out + ": " + strerror(errno); return false; }
         bool good = true;

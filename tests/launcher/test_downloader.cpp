@@ -459,3 +459,78 @@ TEST(part_and_marker_paths) {
     CHECK(!is_file(dl.part_path("x")));
     CHECK(!is_file(dl.marker_path("x")));
 }
+
+namespace {
+// create_big_file's seam: the paths it was asked to make big files, in order (the Mac's own create does nothing)
+struct BigFiles {
+    std::mutex m;
+    std::vector<std::string> made;
+    BigFiles() {
+        set_big_file_hook_for_tests([this](const std::string &p) {
+            std::lock_guard<std::mutex> l(m);
+            made.push_back(p);
+            return true;
+        });
+    }
+    ~BigFiles() { set_big_file_hook_for_tests(nullptr); }
+    std::vector<std::string> take() {
+        std::lock_guard<std::mutex> l(m);
+        std::vector<std::string> v;
+        v.swap(made);
+        return v;
+    }
+};
+}  // namespace
+
+TEST(big_file_limit_is_fat32s) {   // FAT32's largest file is 4 GB - 1
+    CHECK(!needs_big_file(0));
+    CHECK(!needs_big_file(0xFFFFFFFFull));
+    CHECK(needs_big_file(0x100000000ull));
+    CHECK(needs_big_file(4294966692ull + (1ull << 30)));   // Echo-S's .part stopped at 4294966692 bytes
+    set_big_file_limit_for_tests(1000);
+    CHECK(!needs_big_file(1000));
+    CHECK(needs_big_file(1001));
+    set_big_file_limit_for_tests(0);
+    CHECK(!needs_big_file(0xFFFFFFFFull));
+    // the Mac: no create, nothing made, and the caller's own open goes on as before
+    ff7l_test::TempDir d;
+    CHECK(!create_big_file(d.at("x.part")));
+    CHECK(!is_file(d.at("x.part")) && !is_dir(d.at("x.part")));
+}
+
+TEST(big_file_for_a_part_written_from_its_start) {   // FAT32 fix: a fresh .part is a big file before its first write
+    ff7l_test::TempDir d;
+    ModDownloader dl(paths_in(d));
+    BigFiles big;
+    Transfer t;
+    const std::string part = dl.part_path("fresh");
+    dl.fetch(url("/f/300000"), part, t);
+    CHECK(read_file(part) == payload(300000));
+    CHECK_EQ(big.take(), std::vector<std::string>{part});
+    // a 200 to a Range request over an old .part: written from its start again, so made again (twice: curl stops that
+    // 200 after its headers, which emptied the .part, and the next attempt starts it from 0)
+    const std::string restart = dl.part_path("restart");
+    write_file(restart, std::string(7000, 'x'));
+    Transfer t2;
+    dl.fetch(url("/range-ignored/20000"), restart, t2);
+    CHECK(read_file(restart) == payload(20000));
+    CHECK_EQ(big.take(), (std::vector<std::string>{restart, restart}));
+}
+
+TEST(big_file_never_for_a_resumed_part) {   // an existing .part (an ordinary one, from before the fix) is appended to
+    ff7l_test::TempDir d;
+    ModDownloader dl(paths_in(d));
+    BigFiles big;
+    Transfer t;
+    const std::string part = dl.part_path("resume");
+    write_file(part, payload(310000).substr(0, 100000));
+    dl.fetch(url("/f/310000"), part, t);
+    CHECK(read_file(part) == payload(310000));
+    CHECK(big.take().empty());
+    // cut off mid-way: the first attempt starts the .part (made), the Range retry appends (not made again)
+    Transfer t2;
+    const std::string cut = dl.part_path("cut");
+    dl.fetch(url("/cut/300000"), cut, t2);
+    CHECK(read_file(cut) == payload(300000));
+    CHECK_EQ(big.take(), std::vector<std::string>{cut});
+}

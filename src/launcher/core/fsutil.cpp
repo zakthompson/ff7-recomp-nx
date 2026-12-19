@@ -1,6 +1,7 @@
 #include "fsutil.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +16,7 @@
 extern "C" int FF7_RENAME_IMPL(const char *, const char *);
 #endif
 #include "ff7_rename.h"
+#include "log.hpp"
 
 #ifdef __SWITCH__
 #include <switch.h>
@@ -23,6 +25,8 @@ extern "C" int FF7_RENAME_IMPL(const char *, const char *);
 namespace ff7l {
 
 static std::function<uint64_t(const std::string &)> g_free_space_hook;
+static std::function<bool(const std::string &)> g_big_file_hook;   // set_big_file_hook_for_tests
+static std::atomic<uint64_t> g_big_file_limit{0xFFFFFFFFull};     // FAT32's largest file: 4 GB - 1
 
 bool write_atomic(const std::string &path, std::string_view data, std::string *err) {
     auto fail = [&](const std::string &why) {
@@ -172,6 +176,43 @@ uint64_t free_space(const std::string &path) {
 }
 
 void set_free_space_for_tests(std::function<uint64_t(const std::string &)> f) { g_free_space_hook = std::move(f); }
+
+#ifdef __SWITCH__
+static std::atomic<bool> g_big_file_fail_logged{false};   // one line per process (constant-initialised)
+
+// The SD card's filesystem session fsdev already holds (fsdevGetDeviceFileSystem opens and closes nothing), its paths
+// without "sdmc:"
+static bool nx_create_big_file(const std::string &path) {
+    if (path.compare(0, 6, "sdmc:/") != 0) return false;   // not on the SD card: a plain file, as before
+    auto failed = [&](Result rc) {
+        if (!g_big_file_fail_logged.exchange(true))
+            log("launcher: cannot make %s a big file (rc 0x%x): written as a plain file (4 GB at most on FAT32)",
+                path.c_str(), (unsigned)rc);
+        return false;
+    };
+    FsFileSystem *fs = fsdevGetDeviceFileSystem("sdmc");
+    if (!fs) return failed(MAKERESULT(Module_Libnx, LibnxError_NotFound));
+    if (is_file(path)) ::unlink(path.c_str());   // emptied by the caller's open anyway; a folder there is left alone
+    const Result rc = fsFsCreateFile(fs, path.c_str() + 5, 0, FsCreateOption_BigFile);
+    if (R_FAILED(rc)) return failed(rc);
+    log("launcher: %s made a big file", path.c_str());
+    return true;
+}
+#endif
+
+bool create_big_file(const std::string &path) {
+    if (g_big_file_hook) return g_big_file_hook(path);
+#ifdef __SWITCH__
+    return nx_create_big_file(path);
+#else
+    return false;
+#endif
+}
+
+bool needs_big_file(uint64_t size) { return size > g_big_file_limit.load(); }
+
+void set_big_file_hook_for_tests(std::function<bool(const std::string &)> f) { g_big_file_hook = std::move(f); }
+void set_big_file_limit_for_tests(uint64_t bytes) { g_big_file_limit = bytes ? bytes : 0xFFFFFFFFull; }
 
 std::string lower_ascii(std::string s) {
     for (char &c : s)

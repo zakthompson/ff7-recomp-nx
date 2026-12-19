@@ -716,3 +716,29 @@ TEST(cache_bytes_and_clear) {
     CHECK(is_dir(f.p.mods() + "/a"));   // the mods stay
     CHECK(is_file(f.p.cache("sfx") + "/s.ogg"));
 }
+
+TEST(trim_iro_big_file_past_the_limit) {   // FAT32 fix: a trimmed copy that cannot be a plain file is made a big file
+    std::vector<std::string> made;
+    set_big_file_hook_for_tests([&](const std::string &p) { made.push_back(p); return true; });
+    TempDir td;
+    const std::string mods = td.at("mods"), path = mods + "/pack.iro";
+    make_iro(path, iro_files(), std::string(70000, 'q'));
+    json j = run(path, STYLE0, mods, true);   // FAT32's limit: the kept 70 KB is far under it
+    CHECK(!j.contains("error"));
+    CHECK(made.empty());
+    TempDir t2;
+    const std::string mods2 = t2.at("mods"), path2 = mods2 + "/pack.iro";
+    make_iro(path2, iro_files(), std::string(70000, 'q'));
+    set_big_file_limit_for_tests(1000);
+    json k = run(path2, STYLE0, mods2, true);
+    set_big_file_limit_for_tests(0);
+    set_big_file_hook_for_tests(nullptr);
+    CHECK(!k.contains("error"));
+    CHECK_EQ(made, std::vector<std::string>{path2 + ".trimming"});
+    ff7mods::IroArchive a;
+    CHECK(a.open(path2));
+    CHECK(a.find("alt\\y.bin") == nullptr);
+    std::vector<uint8_t> big;
+    CHECK(a.read("base\\big.bin", big));
+    CHECK_EQ(big.size(), (size_t)70000);
+}

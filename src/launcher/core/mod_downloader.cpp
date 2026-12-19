@@ -32,6 +32,10 @@
 static std::atomic<unsigned> g_un7z_block{0}, g_un7z_blocks{0};   // g_un7z_block 0: no block decoded yet
 static std::atomic<unsigned long long> g_un7z_dict{0};
 extern "C" unsigned long long ff7_un7z_free_space(const char *dir) { return ff7l::free_space(dir); }
+// a file un7z is about to write from its start, `size` bytes: a big file when it cannot be a plain one on FAT32
+extern "C" void ff7_un7z_before_write(const char *path, unsigned long long size) {
+    if (ff7l::needs_big_file(size)) ff7l::create_big_file(path);
+}
 extern "C" void ff7_un7z_on_open(unsigned blocks, unsigned long long dict_bytes, unsigned long long unpacked) {
     ff7l::log("launcher: un7z: %u block(s), unpacks to %llu MB, largest dictionary %llu MB", blocks, unpacked >> 20,
               dict_bytes >> 20);
@@ -499,6 +503,9 @@ std::string ModDownloader::fetch(const std::string &url0, const std::string &par
                     return false;
                 }
             }
+            // a .part written from its start is a big file on the Switch (a mod can pass FAT32's 4 GB); a resumed one
+            // is appended to as it is (an ordinary .part from before stays ordinary)
+            if (!append) create_big_file(part);
             f = std::fopen(part.c_str(), append ? "ab" : "wb");
             if (!f) {
                 refused = "cannot write the download " + part + ": " + strerror(errno);

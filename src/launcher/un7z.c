@@ -20,7 +20,9 @@
 // streaming decode and a split.
 //
 // Free space comes from the weak hook ff7_un7z_free_space and the archive's sizes go to
-// ff7_un7z_on_open and ff7_un7z_on_block; the launcher core defines them (un7z.h).
+// ff7_un7z_on_open and ff7_un7z_on_block; ff7_un7z_before_write runs before a block file or a
+// split-out file is created (a big file on the Switch past FAT32's 4 GB); the launcher core
+// defines them (un7z.h).
 
 #include "un7z.h"
 
@@ -53,6 +55,7 @@ static const ISzAlloc g_alloc_temp = { SzAllocTemp, SzFreeTemp };
 
 /* The weak defaults (un7z.h): free space unknown (the check is skipped), nothing logged */
 __attribute__((weak)) unsigned long long ff7_un7z_free_space(const char *dir) { (void)dir; return 0; }
+__attribute__((weak)) void ff7_un7z_before_write(const char *path, unsigned long long size) { (void)path; (void)size; }
 __attribute__((weak)) void ff7_un7z_on_open(unsigned blocks, unsigned long long dict_bytes, unsigned long long unpacked) { (void)blocks; (void)dict_bytes; (void)unpacked; }
 __attribute__((weak)) void ff7_un7z_on_block(unsigned index, unsigned blocks, unsigned long long dict_bytes, unsigned long long unpacked) { (void)index; (void)blocks; (void)dict_bytes; (void)unpacked; }
 
@@ -300,6 +303,7 @@ static SRes stream_folder(const CSzArEx *db, UInt32 f, ILookInStreamPtr look, in
 static SRes copy_out(int fd, UInt64 off, UInt64 len, const char *path, Byte *buf, UInt32 *crc) {
     if (lseek(fd, (off_t)off, SEEK_SET) < 0) return SZ_ERROR_READ;
     if (mkparent(path) != 0) return SZ_ERROR_WRITE;
+    ff7_un7z_before_write(path, len);
     int ofd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0664);
     if (ofd < 0) return SZ_ERROR_WRITE;
     UInt32 sum = CRC_INIT_VAL;
@@ -406,6 +410,7 @@ int ff7_un7z(const char *archive, const char *outdir, char *err, size_t errlen) 
         ff7_un7z_on_block((unsigned)f + 1, (unsigned)db.db.NumFolders, folder_dict(&db, f), size64);   /* L8 */
         char tmp[4096];
         snprintf(tmp, sizeof tmp, "%s/.7zblock%u", outdir, (unsigned)f);
+        ff7_un7z_before_write(tmp, size64);   /* a one-file block is renamed to that file: a big .iro stays big */
         int fd = open(tmp, O_RDWR | O_CREAT | O_TRUNC, 0664);
         if (fd < 0) { fail(err, errlen, "cannot write", strerror(errno)); goto done; }
         UInt32 folder_crc = 0;
