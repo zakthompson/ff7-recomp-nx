@@ -17,6 +17,7 @@
 #include "nx_log.h"
 #include "nx_services.h"
 #include "core/b_samples.hpp"
+#include "core/b_trace.hpp"
 #include "core/cancel.hpp"
 #include "core/http.hpp"
 #include "core/log.hpp"
@@ -896,18 +897,67 @@ bool g_qpad_ready = false;
 bool g_q_decided = false;
 ff7l::Play::BSamples g_q_samples;
 
+// #118 diagnostics (evidence only, the decision never reads it): every sample's raw readings, in a fixed array
+// (constant-initialised zero, nothing at exit), written to nx.log at the decision.
+ff7l::Play::BTrace g_qtrace;
+u64 g_qtrace_t0 = 0;
+
+// the latest npad state of one id from HID shared memory (libnx's existing mapping), by the style the id reports
+ff7l::Play::BSrcReading read_npad(HidNpadIdType id)
+{
+    ff7l::Play::BSrcReading r;
+    if (hidGetSharedmemAddr() == nullptr) return r;
+    r.style = hidGetNpadStyleSet(id);
+    HidNpadCommonState st = {};
+    size_t got = 0;
+    if (r.style & HidNpadStyleTag_NpadHandheld) got = hidGetNpadStatesHandheld(id, &st, 1);
+    else if (r.style & HidNpadStyleTag_NpadFullKey) got = hidGetNpadStatesFullKey(id, &st, 1);
+    else if (r.style & HidNpadStyleTag_NpadJoyDual) got = hidGetNpadStatesJoyDual(id, &st, 1);
+    if (got > 0) {
+        r.have = true;
+        r.sampling = st.sampling_number;
+        r.buttons = st.buttons;
+        r.attributes = st.attributes;
+    }
+    return r;
+}
+
 void sample_b()
 {
     if (g_q_decided) return;
+    bool first = false;
     if (!g_qpad_ready) {
         // register the styles and ids first: borealis' own padConfigureInput only runs inside createWindow, so without
         // this the samples before it may read nothing (the same call as nx_launch.c's; idempotent with borealis')
         padConfigureInput(1, HidNpadStyleSet_NpadStandard);
         padInitializeDefault(&g_qpad);   // player 1 and handheld, one pad for every sample
         g_qpad_ready = true;
+        first = true;
     }
     padUpdate(&g_qpad);
-    g_q_samples.add((padGetButtons(&g_qpad) & HidNpadButton_B) != 0);
+    const u64 buttons = padGetButtons(&g_qpad);
+    g_q_samples.add((buttons & HidNpadButton_B) != 0);
+
+    ff7l::Play::BTraceSample x;
+    const u64 now = armGetSystemTick();
+    if (first) g_qtrace_t0 = now;
+    x.ms = (unsigned)(armTicksToNs(now - g_qtrace_t0) / 1000000ull);
+    x.pad_buttons = buttons;
+    x.pad_connected = padIsConnected(&g_qpad);
+    x.pad_style = padGetStyleSet(&g_qpad);
+    x.pad_attributes = padGetAttributes(&g_qpad);
+    x.hh = read_npad(HidNpadIdType_Handheld);
+    x.p1 = read_npad(HidNpadIdType_No1);
+    g_qtrace.add(x);
+    if (first)
+        nx_logf("nx: launcher: quick-b: first sample: hid shared memory %s; applet operation mode %d (0 handheld, 1 console); "
+                "focus state %d (libnx 4.12 has no hidGetHandheldMode: the handheld npad's own style set is in each line)",
+                hidGetSharedmemAddr() ? "mapped" : "NULL", (int)appletGetOperationMode(), (int)appletGetFocusState());
+}
+
+void log_b_trace()
+{
+    ff7l::Play::summarize_b_trace(g_qtrace, [](const char *line) { nx_logf("%s", line); });
 }
 
 }  // namespace
@@ -977,6 +1027,7 @@ nx_next run_borealis(const LauncherAB& ab)
                 brls::delay(1000, []() {
                     sample_b();
                     g_q_decided = true;
+                    log_b_trace();
                     ff7l::ui::quick_launch(nx_launcher_cold_start() != 0, g_q_samples);
                 });
             }

@@ -12,6 +12,7 @@
 #include "fsutil.hpp"
 #include "mod_library.hpp"
 #include "paths.hpp"
+#include "b_trace.hpp"
 #include "play.hpp"
 #include "settings.hpp"
 #include "settings_rows.hpp"
@@ -275,6 +276,57 @@ TEST(quick_launch_b_samples) {
     Play::BSamples one;   // a single sample is enough
     one.add(false); one.add(true); one.add(false);
     CHECK(one.b_held() && one.held == 1);
+}
+
+static std::vector<std::string> trace_lines(const Play::BTrace &t) {
+    std::vector<std::string> v;
+    Play::summarize_b_trace(t, [&](const char *l) { v.push_back(l); });
+    return v;
+}
+
+TEST(b_trace_summary) {
+    static Play::BTrace empty;
+    auto e = trace_lines(empty);
+    CHECK(e.size() == 1 && has(e[0], "quick-b: no samples"));
+
+    // B never seen anywhere, sampling_number moving: first, last, the OR line
+    static Play::BTrace quiet;
+    for (unsigned i = 0; i < 50; i++) {
+        Play::BTraceSample x; x.ms = i * 16; x.pad_connected = true; x.pad_style = 2; x.pad_attributes = 3;
+        x.hh.have = true; x.hh.style = 2; x.hh.sampling = 100 + i; x.hh.attributes = 3;
+        quiet.add(x);
+    }
+    auto q = trace_lines(quiet);
+    CHECK(q.size() == 3);
+    CHECK(has(q[0], "quick-b: first #0 t=0ms") && has(q[1], "quick-b: last #49 t=784ms"));
+    CHECK(has(q[2], "50 samples, 0 changes; B seen: pad=0 hh=0 p1=0") && has(q[2], "advanced: hh=1 p1=0"));
+
+    // B down in the handheld source only, from sample 10 to 19: one change line each way, the ORs say where
+    static Play::BTrace held;
+    for (unsigned i = 0; i < 30; i++) {
+        Play::BTraceSample x; x.ms = i; x.hh.have = true; x.hh.sampling = 7;   // not advancing
+        if (i >= 10 && i < 20) x.hh.buttons = 0x2;
+        held.add(x);
+    }
+    auto h = trace_lines(held);
+    CHECK(h.size() == 5);   // first, change #10, change #20, last, OR
+    CHECK(has(h[1], "change #10") && has(h[1], "hh style=0x0 have=1 n=7 b=0x2"));
+    CHECK(has(h[2], "change #20") && has(h[3], "last #29"));
+    CHECK(has(h[4], "2 changes; B seen: pad=0 hh=1 p1=0") && has(h[4], "hh=0x2") && has(h[4], "advanced: hh=0 p1=0"));
+
+    // more than 24 changes: the list is capped and says how many were left out; past kCap samples the totals go on
+    static Play::BTrace busy;
+    for (unsigned i = 0; i < 400; i++) {
+        Play::BTraceSample x; x.ms = i; x.p1.have = true; x.p1.sampling = i; x.p1.buttons = (i & 1) ? 0x2 : 0;
+        busy.add(x);
+    }
+    CHECK(busy.n == Play::BTrace::kCap && busy.total == 400 && busy.changes == 399);
+    auto b = trace_lines(busy);
+    unsigned change_lines = 0;
+    for (auto &l : b) if (has(l, "quick-b: change #")) ++change_lines;
+    CHECK(change_lines == 24);
+    CHECK(has(b[b.size() - 3], "375 more change(s) not listed") && has(b[b.size() - 2], "last #399"));
+    CHECK(has(b.back(), "400 samples, 399 changes; B seen: pad=0 hh=0 p1=1") && has(b.back(), "advanced: hh=0 p1=1"));
 }
 
 TEST(quick_launch_row) {
