@@ -485,7 +485,7 @@ orphans, `_discard=false`). The tasks below join the plan; their order is **0, 1
 At FFNx/mod start-up, check once whether `direct_mode_path`, `mod_path` (and its per-kind subfolders FFNx probes),
 `override_path` and the hext folders exist under the game folder; for each that does not, skip that probe family
 entirely (no fopen/stat into it) for the run, with one log line per family (`[paths] probe skipped: <family> (<dir> not
-present)`). A folder that exists keeps today's behaviour. Re-check after anything in the run that can create one
+present)`). A folder that exists keeps today's behaviour. **"Exists" includes the mod overlay:** mods apply at path mapping (`ff7_mods_redirect`, src/hle/ff7_paths.c `host_path`), so an active mod can supply `direct/<lgp>/...` or `mods/Textures/...` files with no folder on the card. A family is skipped only when neither the card nor any active mod has a file under its prefix: add `int ff7_mods_has_prefix(const char *rel_prefix)` to src/mods/mods.h (case-insensitive, against the loaded mods' file lists), decided after `ff7_mods_load`. Decide per probe prefix at the granularity the probes vary (for example per `direct/<lgp name>`), not one switch for all of `direct/`. The pure test covers: no folder and no mod (skipped), folder only, mod only (both kept). Re-check after anything in the run that can create one
 (none known on the console; the guard in Task 3 covers writers later). Where the probes live: FFNx `ff7/file.cpp`
 (`lgp_open_file` and friends, `direct_mode_path`), FFNx's texture/mod-path lookups (`mods/Textures`), the hext lookup
 (`hext/ff7`, src/host/ff7_hext.cpp / FFNx). Changes to FFNx go through a new `patches/ffnx/nx-0023-...` patch. Tests:
