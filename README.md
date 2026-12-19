@@ -1,5 +1,7 @@
 # ff7-recomp-nx
 
+![FINAL FANTASY VII running in battle on a Nintendo Switch 2](docs/images/switch2-battle.jpg)
+
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/zakthompson)
 
 A fork of [bhuiyah's excellent ff7-recomp-android](https://github.com/bhuiyah/ff7-recomp-android) targeting Switch 2.
