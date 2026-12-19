@@ -62,6 +62,15 @@ public:
     static std::string guess_name(const std::string &url);                                    // :296-301
     static std::string safe(const std::string &s);                                            // :459
     static std::string human(long long bytes);                                                // :471
+    // FAT32 fix: a .part written from its start (not append) is made a big file (create_big_file) when its length is
+    // unknown (total <= 0) or past FAT32's limit (needs_big_file); a resumed one never is
+    static bool part_wants_big_file(bool append, long long total);
+    // A .part whose write failed within FAT32_STUCK_MARGIN under FAT32's limit (and not past it: a plain exFAT file can
+    // be), for a download past that limit (total < 0: unknown, the size alone decides): a plain file that can never grow.
+    // fetch restarts a resumed one from 0 as a big file. (The FS service shows a big file as a plain one: its size is
+    // the only cheap tell.)
+    static constexpr long long FAT32_STUCK_MARGIN = 16LL << 20;
+    static bool part_stuck_at_fat32(long long size, long long total);
     std::string part_path(const std::string &id) const;     // downloads/<safe(id)>.part
     std::string marker_path(const std::string &id) const;   // downloads/<safe(id)>.installing (:150)
     // At start-up, before any download: *.unpack folders and the .part of ids not queued are deleted (:155). Returns the

@@ -420,6 +420,16 @@ std::string ModDownloader::downgrade_error(const std::string &page_url, const st
     return std::string();
 }
 
+bool ModDownloader::part_wants_big_file(bool append, long long total) {
+    return !append && (total <= 0 || needs_big_file((uint64_t)total));
+}
+
+bool ModDownloader::part_stuck_at_fat32(long long size, long long total) {
+    const long long limit = (long long)big_file_limit();
+    if (size < 0 || size > limit || size + FAT32_STUCK_MARGIN < limit) return false;   // not at the limit (exFAT: past it)
+    return total < 0 || total > limit;   // total < 0: unknown, the size alone says it
+}
+
 std::string ModDownloader::part_path(const std::string &id) const { return downloads_ + "/" + safe(id) + ".part"; }
 std::string ModDownloader::marker_path(const std::string &id) const { return downloads_ + "/" + safe(id) + ".installing"; }
 
@@ -478,7 +488,7 @@ std::string ModDownloader::fetch(const std::string &url0, const std::string &par
         const long long have = sz > 0 ? sz : 0;
         FILE *f = nullptr;
         std::string html, refused;
-        bool is_html = false;
+        bool is_html = false, appended = false, big_failed = false;
         long long total = -1;
         const http::OnHeaders on_headers = [&](const http::Response &r, http::Sink &to, std::string *err) {
             const std::string type = lower_ascii(r.content_type);
@@ -503,9 +513,10 @@ std::string ModDownloader::fetch(const std::string &url0, const std::string &par
                     return false;
                 }
             }
-            // a .part written from its start is a big file on the Switch (a mod can pass FAT32's 4 GB); a resumed one
-            // is appended to as it is (an ordinary .part from before stays ordinary)
-            if (!append) create_big_file(part);
+            // a .part written from its start that can pass FAT32's 4 GB is a big file on the Switch; a resumed one is
+            // appended to as it is (part_stuck_at_fat32 below restarts a plain one that stops at the limit)
+            appended = append;
+            if (part_wants_big_file(append, total)) big_failed = !create_big_file(part);
             f = std::fopen(part.c_str(), append ? "ab" : "wb");
             if (!f) {
                 refused = "cannot write the download " + part + ": " + strerror(errno);
@@ -550,10 +561,24 @@ std::string ModDownloader::fetch(const std::string &url0, const std::string &par
             std::remove(part.c_str());
             continue;
         }
+        const int64_t got = file_size(part);
+        if (!ok && r.write_failed) {
+            // a resumed .part that is a plain file stopped at FAT32's limit (one from before big files, or the Retry of
+            // one): it can never grow, so it goes and the download starts again from 0, as a big file
+            if (appended && part_stuck_at_fat32(got, total)) {
+                log("launcher: fetch %s: the .part stopped at FAT32's 4 GB limit (%lld bytes of %lld): starting again "
+                    "as a big file", tag.c_str(), (long long)got, total);
+                std::remove(part.c_str());
+                continue;
+            }
+            // the big-file create failed and the plain .part met FAT32's limit: said as such, not as a bare I/O error
+            if (big_failed && (total > 0 ? needs_big_file((uint64_t)total) : part_stuck_at_fat32(got, -1)))
+                throw DlError("cannot write the download past 4 GB: the SD card's FAT32 format holds no file over 4 GB, "
+                              "and a larger one could not be made (" + err + ")");
+        }
         // only a cut-off transfer is resumed; a write failure (a full card, FAT32's 4 GB limit) or any other error is
         // reported as itself, not as "download kept stopping"
         if (!ok && !r.cut) throw DlError(r.write_failed ? err : "download failed: " + err);
-        const int64_t got = file_size(part);
         const long long done = got > 0 ? got : 0;
         // cut off: resume. Also a 200 to a Range request: curl stops it after the headers (it will not resume onto a
         // whole body), the .part was emptied by then, so the next attempt starts from 0, as the Java's restart does

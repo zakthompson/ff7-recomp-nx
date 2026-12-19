@@ -28,14 +28,15 @@ void set_free_space_for_tests(std::function<uint64_t(const std::string &)> f);  
 // FAT32's largest file is 4 GB - 1 byte; a mod can be bigger (Echo-S). On the Switch, a file that can pass that limit is
 // made a concatenation file ("big file": a folder with the archive bit whose numbered parts the FS service presents as
 // one file, as games over 4 GB lie on FAT32 cards) before it is first opened for writing.
-// For a file about to be written from its start: on the Switch, a file at path (on sdmc:) is deleted (the caller's open
-// would have emptied it) and path made an empty big file (fsFsCreateFile with FsCreateOption_BigFile on the SD card's
-// filesystem, exFAT as well), which the caller then opens ("wb", O_TRUNC) and writes as usual. A failed create logs one
+// For a file about to be written from its start: on the Switch, a file at path is deleted (the caller's open would have
+// emptied it) and path made an empty big file (fsdevCreateFile with FsCreateOption_BigFile: fsdev's own path translation
+// and session; exFAT as well), which the caller then opens ("wb", O_TRUNC) and writes as usual. A failed create logs one
 // line, the first time in the process, with its rc, and returns false: the caller's open then makes a plain file, as
 // before. Elsewhere (the Mac) nothing is done (false). Never called for a resumed .part: an ordinary one stays ordinary.
 bool create_big_file(const std::string &path);
 // a file of `size` bytes cannot be a plain file on FAT32 (size > 4 GB - 1; tests: set_big_file_limit_for_tests)
 bool needs_big_file(uint64_t size);
+uint64_t big_file_limit();   // 4 GB - 1 (tests: set_big_file_limit_for_tests)
 // tests: called in place of the platform's create (null restores it); sizes over `bytes` need a big file (0 restores
 // FAT32's 4 GB - 1)
 void set_big_file_hook_for_tests(std::function<bool(const std::string &)> f);

@@ -7,8 +7,10 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include <curl/curl.h>   // CURLPROTO_*: the redirect rule
 
@@ -461,18 +463,25 @@ TEST(part_and_marker_paths) {
 }
 
 namespace {
-// create_big_file's seam: the paths it was asked to make big files, in order (the Mac's own create does nothing)
+// create_big_file's seam: the paths it was asked to make big files, in order (the Mac's own create does nothing). `then`
+// runs inside the create (before the caller's open), and its result is the create's.
 struct BigFiles {
     std::mutex m;
     std::vector<std::string> made;
-    BigFiles() {
+    std::function<bool(const std::string &)> then;
+    explicit BigFiles(uint64_t limit = 0) {
+        set_big_file_limit_for_tests(limit);
         set_big_file_hook_for_tests([this](const std::string &p) {
             std::lock_guard<std::mutex> l(m);
             made.push_back(p);
-            return true;
+            return then ? then(p) : true;
         });
     }
-    ~BigFiles() { set_big_file_hook_for_tests(nullptr); }
+    ~BigFiles() {
+        set_big_file_hook_for_tests(nullptr);
+        set_big_file_limit_for_tests(0);
+        http::set_write_limit_for_tests(-1);
+    }
     std::vector<std::string> take() {
         std::lock_guard<std::mutex> l(m);
         std::vector<std::string> v;
@@ -486,7 +495,7 @@ TEST(big_file_limit_is_fat32s) {   // FAT32's largest file is 4 GB - 1
     CHECK(!needs_big_file(0));
     CHECK(!needs_big_file(0xFFFFFFFFull));
     CHECK(needs_big_file(0x100000000ull));
-    CHECK(needs_big_file(4294966692ull + (1ull << 30)));   // Echo-S's .part stopped at 4294966692 bytes
+    CHECK_EQ(big_file_limit(), (uint64_t)0xFFFFFFFFull);
     set_big_file_limit_for_tests(1000);
     CHECK(!needs_big_file(1000));
     CHECK(needs_big_file(1001));
@@ -498,19 +507,66 @@ TEST(big_file_limit_is_fat32s) {   // FAT32's largest file is 4 GB - 1
     CHECK(!is_file(d.at("x.part")) && !is_dir(d.at("x.part")));
 }
 
-TEST(big_file_for_a_part_written_from_its_start) {   // FAT32 fix: a fresh .part is a big file before its first write
+TEST(big_file_rules_for_a_part) {   // fix round 1: only a .part that can pass 4 GB; a stuck plain one is restarted
+    const long long G4 = 0xFFFFFFFFLL, echo_s = 4294966692LL, M16 = 16LL << 20;
+    CHECK(!ModDownloader::part_wants_big_file(false, 300000));      // known, small: plain
+    CHECK(!ModDownloader::part_wants_big_file(false, G4));          // exactly FAT32's largest: plain
+    CHECK(ModDownloader::part_wants_big_file(false, G4 + 1));       // known, past it: big
+    CHECK(ModDownloader::part_wants_big_file(false, 6000000000LL));
+    CHECK(ModDownloader::part_wants_big_file(false, -1));           // unknown (no Content-Length): big
+    CHECK(ModDownloader::part_wants_big_file(false, 0));
+    CHECK(!ModDownloader::part_wants_big_file(true, -1));           // a resume never creates
+    CHECK(!ModDownloader::part_wants_big_file(true, 6000000000LL));
+    CHECK(ModDownloader::part_stuck_at_fat32(echo_s, 6000000000LL));   // the console's Echo-S .part
+    CHECK(ModDownloader::part_stuck_at_fat32(G4, 6000000000LL));
+    CHECK(ModDownloader::part_stuck_at_fat32(G4 - M16, 6000000000LL));
+    CHECK(!ModDownloader::part_stuck_at_fat32(G4 - M16 - 1, 6000000000LL));   // a write failure well under the limit
+    CHECK(!ModDownloader::part_stuck_at_fat32(2000000000LL, 6000000000LL));
+    CHECK(!ModDownloader::part_stuck_at_fat32(G4 + 1, 6000000000LL));   // past the limit: exFAT, not stuck
+    CHECK(!ModDownloader::part_stuck_at_fat32(echo_s, G4));             // the download fits: something else failed
+    CHECK(ModDownloader::part_stuck_at_fat32(echo_s, -1));              // unknown total: the size says it
+    CHECK(!ModDownloader::part_stuck_at_fat32(-1, 6000000000LL));
+}
+
+TEST(big_file_for_a_part_that_can_pass_the_limit) {   // FAT32 fix: made before its first write, only when it may pass 4 GB
     ff7l_test::TempDir d;
     ModDownloader dl(paths_in(d));
-    BigFiles big;
+    {   // a known length under the limit: a plain .part, as before
+        BigFiles big;
+        Transfer t;
+        const std::string part = dl.part_path("small");
+        dl.fetch(url("/f/300000"), part, t);
+        CHECK(read_file(part) == payload(300000));
+        CHECK(big.take().empty());
+    }
+    {   // an unknown length: big
+        BigFiles big;
+        Transfer t;
+        const std::string part = dl.part_path("nolen");
+        CHECK_EQ(dl.fetch(url("/nolen/300000"), part, t), std::string("300000"));
+        CHECK(read_file(part) == payload(300000));
+        CHECK_EQ(big.take(), std::vector<std::string>{part});
+    }
+    BigFiles big(1000);   // a known length past the (test) limit: big, asked before the open makes the file
+    big.then = [](const std::string &p) {
+        CHECK(!is_file(p));
+        return true;
+    };
     Transfer t;
     const std::string part = dl.part_path("fresh");
     dl.fetch(url("/f/300000"), part, t);
     CHECK(read_file(part) == payload(300000));
     CHECK_EQ(big.take(), std::vector<std::string>{part});
     // a 200 to a Range request over an old .part: written from its start again, so made again (twice: curl stops that
-    // 200 after its headers, which emptied the .part, and the next attempt starts it from 0)
+    // 200 after its headers, which emptied the .part, and the next attempt starts it from 0). The first ask comes while
+    // the old 7000 bytes are still there: before "wb" empties them.
     const std::string restart = dl.part_path("restart");
     write_file(restart, std::string(7000, 'x'));
+    int asked = 0;
+    big.then = [&](const std::string &p) {
+        if (asked++ == 0) CHECK_EQ(file_size(p), (int64_t)7000);
+        return true;
+    };
     Transfer t2;
     dl.fetch(url("/range-ignored/20000"), restart, t2);
     CHECK(read_file(restart) == payload(20000));
@@ -520,7 +576,7 @@ TEST(big_file_for_a_part_written_from_its_start) {   // FAT32 fix: a fresh .part
 TEST(big_file_never_for_a_resumed_part) {   // an existing .part (an ordinary one, from before the fix) is appended to
     ff7l_test::TempDir d;
     ModDownloader dl(paths_in(d));
-    BigFiles big;
+    BigFiles big(1000);
     Transfer t;
     const std::string part = dl.part_path("resume");
     write_file(part, payload(310000).substr(0, 100000));
@@ -533,4 +589,57 @@ TEST(big_file_never_for_a_resumed_part) {   // an existing .part (an ordinary on
     dl.fetch(url("/cut/300000"), cut, t2);
     CHECK(read_file(cut) == payload(300000));
     CHECK_EQ(big.take(), std::vector<std::string>{cut});
+}
+
+TEST(stuck_plain_part_restarts_as_a_big_file) {   // fix round 1: the console's stuck Retry (a plain .part at 4 GB)
+    ff7l_test::TempDir d;
+    ModDownloader dl(paths_in(d));
+    LogCapture lc;
+    BigFiles big(200000);   // "FAT32's limit" at 200000 bytes; the .part stopped 500 bytes under it
+    const std::string part = dl.part_path("stuck");
+    write_file(part, payload(300004).substr(0, 199500));
+    http::set_write_limit_for_tests(0);   // the plain .part takes no more bytes
+    big.then = [](const std::string &) {  // the restart's big file takes them all
+        http::set_write_limit_for_tests(-1);
+        return true;
+    };
+    Transfer t;
+    dl.fetch(url("/f/300004"), part, t);
+    CHECK(read_file(part) == payload(300004));
+    CHECK_EQ(big.take(), std::vector<std::string>{part});
+    CHECK_EQ(seen("/f/300004"), (std::vector<std::string>{"/f/300004 bytes=199500-", "/f/300004 -"}));
+    CHECK_EQ(logs_with("launcher: fetch stuck: the .part stopped at FAT32's 4 GB limit (199500 bytes of 300004): "
+                       "starting again as a big file").size(), (size_t)1);
+}
+
+TEST(stuck_check_leaves_other_write_failures) {   // a resume's write failure that is not FAT32's limit: reported, kept
+    ff7l_test::TempDir d;
+    ModDownloader dl(paths_in(d));
+    BigFiles big(1000000);   // the download (310001 bytes) fits under the limit
+    const std::string part = dl.part_path("full");
+    write_file(part, payload(310001).substr(0, 100000));
+    http::set_write_limit_for_tests(0);
+    const std::string e = fetch_err(dl, url("/f/310001"), part);
+    CHECK_EQ(e, std::string("cannot write the download: ") + strerror(EFBIG));
+    CHECK_EQ(seen("/f/310001").size(), (size_t)1);
+    CHECK_EQ(file_size(part), (int64_t)100000);
+    CHECK(big.take().empty());
+}
+
+TEST(fat32_message_when_the_big_file_cannot_be_made) {   // fix round 1: not a bare I/O error
+    ff7l_test::TempDir d;
+    ModDownloader dl(paths_in(d));
+    BigFiles big(200000);
+    big.then = [](const std::string &) { return false; };   // the create failed: the .part is a plain file
+    http::set_write_limit_for_tests(200000);                // which FAT32 stops at its limit
+    const std::string part = dl.part_path("nobig");
+    const std::string e = fetch_err(dl, url("/f/300002"), part);
+    CHECK_EQ(e, std::string("cannot write the download past 4 GB: the SD card's FAT32 format holds no file over 4 GB, "
+                            "and a larger one could not be made (cannot write the download: ") + strerror(EFBIG) + ")");
+    CHECK_EQ(big.take(), std::vector<std::string>{part});
+    CHECK_EQ(seen("/f/300002").size(), (size_t)1);   // not restarted: it would only fail again
+    // a known-small download whose write fails says what it said before
+    BigFiles small;
+    http::set_write_limit_for_tests(1000);
+    CHECK_EQ(fetch_err(dl, url("/f/300003"), dl.part_path("small")), std::string("cannot write the download: ") + strerror(EFBIG));
 }

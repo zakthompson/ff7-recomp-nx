@@ -180,21 +180,17 @@ void set_free_space_for_tests(std::function<uint64_t(const std::string &)> f) { 
 #ifdef __SWITCH__
 static std::atomic<bool> g_big_file_fail_logged{false};   // one line per process (constant-initialised)
 
-// The SD card's filesystem session fsdev already holds (fsdevGetDeviceFileSystem opens and closes nothing), its paths
-// without "sdmc:"
+// fsdevCreateFile translates the stdio path through fsdev's own FS_MAX_PATH buffer (device, cwd, length checks) and
+// creates on that device's already open session: no FS session is opened or closed
 static bool nx_create_big_file(const std::string &path) {
-    if (path.compare(0, 6, "sdmc:/") != 0) return false;   // not on the SD card: a plain file, as before
-    auto failed = [&](Result rc) {
+    if (is_file(path)) ::unlink(path.c_str());   // emptied by the caller's open anyway; a folder there is left alone
+    const Result rc = fsdevCreateFile(path.c_str(), 0, FsCreateOption_BigFile);
+    if (R_FAILED(rc)) {
         if (!g_big_file_fail_logged.exchange(true))
             log("launcher: cannot make %s a big file (rc 0x%x): written as a plain file (4 GB at most on FAT32)",
                 path.c_str(), (unsigned)rc);
         return false;
-    };
-    FsFileSystem *fs = fsdevGetDeviceFileSystem("sdmc");
-    if (!fs) return failed(MAKERESULT(Module_Libnx, LibnxError_NotFound));
-    if (is_file(path)) ::unlink(path.c_str());   // emptied by the caller's open anyway; a folder there is left alone
-    const Result rc = fsFsCreateFile(fs, path.c_str() + 5, 0, FsCreateOption_BigFile);
-    if (R_FAILED(rc)) return failed(rc);
+    }
     log("launcher: %s made a big file", path.c_str());
     return true;
 }
@@ -210,6 +206,7 @@ bool create_big_file(const std::string &path) {
 }
 
 bool needs_big_file(uint64_t size) { return size > g_big_file_limit.load(); }
+uint64_t big_file_limit() { return g_big_file_limit.load(); }
 
 void set_big_file_hook_for_tests(std::function<bool(const std::string &)> f) { g_big_file_hook = std::move(f); }
 void set_big_file_limit_for_tests(uint64_t bytes) { g_big_file_limit = bytes ? bytes : 0xFFFFFFFFull; }
