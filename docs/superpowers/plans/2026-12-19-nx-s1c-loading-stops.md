@@ -1,0 +1,470 @@
+# ff7-recomp-nx S1c: Loading Stops (Path Index, Up-front Mod Extraction, Buffered Reads) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Remove the game-thread file work behind the big stops at loading boundaries on Switch 1.
+- Field transitions take 320–600 ms.
+- Battle entry takes 766–835 ms:
+  - 363–883 path lookups for 142–209 ms;
+  - 478–1453 reads of about 1 KB for 81–188 ms.
+- A first spell takes about 330 ms (500–930 reads of about 350 B).
+- With mods, a first-use `.iro` extraction takes up to 640 ms in one frame.
+
+There are three owner-approved levers. All are generic: they work for any mod set with no per-mod work.
+
+**Architecture:**
+- **Lever 3, buffered reads (Task 1).** One host helper, `ff7_files_read_buffer(FILE*)`, gives every read-only stream a `setvbuf` buffer. The size comes from `FF7_READ_BUF_KB`; 0 keeps today's stdio.
+  - The game's opens call it through a new pcrecomp hook in `CreateFileA` and `hle_file_reopen`.
+  - FFNx's opens (the LGPs, field chunks, textures, its disk files) call it inside `ffnx_fopen` (our `win32_compat.cpp`), so no FFNx patch is needed.
+  - `.iro` archives get a 64 KB buffer: a whole-entry read becomes about 24 card reads instead of about 1500.
+- **Lever 1, the path index (Tasks 2–4).** A pure C module, `src/hle/ff7_path_index.c`.
+  - It holds a case-folded, lazily listed tree of the game folder and the mod cache.
+  - It answers "missing" and "real spelling" from memory. It never answers "exists" for content or attributes: an open or stat of a file that exists still goes to the card.
+  - It is consulted by:
+    - `match_component` (stat per component and directory scan);
+    - FFNx's `fopen`/`stat`/`access` wrappers (`direct/`, `mods/Textures` and chunk probes);
+    - the game's `CreateFileA` read-only opens (pcrecomp hook).
+  - Every write path updates it.
+- **Lever 2, up-front extraction (Tasks 5–7).**
+  - Each mod's cache folder gets a stamp (`.ff7r-stamp`: the archive's size and mtime). A trusted folder answers `materialize` from the index, with no stat.
+  - A new `ff7_mods_prepare` extracts what first use would extract:
+    - every entry the active profile can redirect to;
+    - compressed entries first, then smallest first;
+    - within a budget, with progress and cancel.
+  - The launcher runs it as a Play step. Default on (2 GB) on Switch 1, off on Switch 2.
+
+**Order:** 1 (Q-S1c-3), 2, 3, 4 (Q-S1c-4), 5, 6, 7 (Q-S1c-5), 8. Each task is committed and tested on its own. Each lever's console check is queued at its last task. The tester can run them through the day.
+
+**Prerequisite:** the perf2 measurement build is committed. That is the `FF7_PERF` hitch line, `nx: perf: hitch ...` (src/nx/nx_perf.h:238-247). It sits uncommitted in the tree today: pcrecomp's `hle_open_probe`, FFNx nx-0022, bgfx nx-0006. Its Q-S1c-2 hitch lines are the "before" numbers. If Q-S1c-2 has not run, Task 1's card records the baseline with `FF7_READ_BUF_KB=0` and `FF7_PATH_INDEX=0`.
+
+**Tech Stack:** C11/C++20 on devkitA64 (libnx for Switch 1, libounce for Switch 2), newlib stdio, the Mac host harnesses (`tools/test_paths.sh`, `tools/test_mods.sh`, `tools/test_launcher.sh`, `tools/run_headless_mac.sh`), pytest.
+
+**Spec:** `.superpowers/sdd/s1c/analysis-q-s1c-1.md` §8 (Loading stops: §8.4 the opens, §8.6 the levers, §8.7 the hitch line), `.superpowers/sdd/s1c/survey.md` §4, the S1c ledger `.superpowers/sdd/s1c/progress.md` (APPROVAL 2026-12-19: levers 1–3), `docs/superpowers/specs/2026-12-16-nx-switch1-design.md` §6.4.
+
+## Builder's calls made in this plan (Zak can overrule)
+
+- **D1. The index remembers only absence and spelling.**
+  - A path it holds as present is still opened or stat'ed for real, so a stale positive costs nothing beyond today's behaviour.
+  - Only "this file is missing" and "this folder entry is spelt X" are answered from memory.
+  - So the failure mode to guard is a stale negative (Review Focus 1).
+- **D2. Writes update the index precisely where the writer knows what it did.** That covers created file, created folder and removed. Any other write drops the parent folder's listing, which is re-listed lazily.
+- **D3. Matching is case-insensitive ASCII. A name with a byte ≥ 0x80, a `.`/`..` component or `//` gets "unknown".** Unknown falls through to the card, so the index never claims a non-ASCII name is missing. The filesystem's case behaviour is detected once at init.
+  - On a case-insensitive filesystem (Horizon FAT/exFAT, APFS), a name with any case-insensitive match is returned as written, as today's exact-spelling stat does.
+  - On a case-sensitive one, the as-written name is returned only on an exact match; otherwise the real spelling is returned (today's scan).
+  - Either way the mapped paths stay byte-identical to today's. Task 3's A/B diff pins this.
+- **D4. Buffers come from stdio's `setvbuf`, not a custom cache.**
+  - FFNx calls `fstat(_fileno(fd))` (FFNx file.cpp:368, :614; win32_compat.cpp:361), so a cookie FILE is out.
+  - Only pure read modes (`r`, `rb`) get a buffer. `rb+` saves keep stdio's default.
+  - The size is picked by the console A/B, because a seek plus a small read costs one full-buffer refill.
+- **D5. Preparation runs at Play, in the launcher, not at install.** Only Play knows the active folders and options. A matching `.ff7r-prepared` plan hash makes later Plays instant.
+- **D6. What gets prepared, and in what order:**
+  - **The set:** for each key, overrides in priority order up to and including the first unconditional one, since conditions are run-time. Keys under `flevel.lgp/` take every override, because `ff7_mods_redirect_nth` (#122) falls back to lower mods.
+  - **The order:** compressed entries (LZS/LZMA) first, then stored length ascending.
+  - **The budget:** min(setting, free space − 1 GB, 0.8 × the cache limit when set).
+  - Compressed entries over 64 MB are left to first use, to bound memory.
+- **D7. Cache folders without a stamp keep today's per-file stat in game.** Prepare empties and refills them once: a one-time re-extraction for existing users, with progress shown.
+- **D8. Considered and rejected:**
+  - A virtual FILE over the `.iro`: FFmpeg, vgmstream and toml's ifstream need real paths, and FFNx needs `fileno`.
+  - A packed cache file format: the same path-based consumers.
+  - Extracting every entry by default: Echo-S alone is 4.3 GB.
+  - Install-time extraction: the active set is unknown at install.
+  - A background in-game extractor: it would need extraction moved out from under `g.lock`, which `ff7_mods_redirect` holds (mods.cpp:1531). This is a possible follow-up if Q-S1c-5 still shows first-use extractions for entries beyond the budget.
+- **D9. Per console:**
+  - The index and the buffers are shared: they only remove card access, at about 1–3 MB of memory.
+  - Prepare's default is Switch 1 on, Switch 2 off: it costs up-front time and card space. The setting is visible on both.
+
+## Global Constraints
+
+- **Worktree:** the `switch1` worktree, branch `switch1`. Commits are local, have plain messages with no attribution trailers, and use explicit `git add <paths>`. Never touch `nx` or the main checkout.
+- **External code only through patches:**
+  - pcrecomp changes only through new `patches/pcrecomp/nx-NNNN-<slug>.patch` files, exported as in the S1b plan: setup.sh's identity, `git -C external/pcrecomp diff --binary HEAD~1 > ...`, checked with `cmp`.
+  - Next free numbers: check `command ls patches/pcrecomp patches/ffnx` after perf2 lands. Expected pcrecomp `nx-0012`, `nx-0013`; FFNx needs no patch in this plan.
+- **No lift or compile cache-key change.** No task touches:
+  - `external/pcrecomp/runtime/recomp32/*.h` or `src/host/portable_guest.h` (these feed COMPILEVERSION: tools/nx/make_kit.py:713-717);
+  - `compile.args`;
+  - `tools/run_lift.py`, `config/*.txt`, or pcrecomp's `tools/` (these feed LIFTVERSION).
+
+  Each task's check step runs `git diff --name-only HEAD~1 -- external/pcrecomp/runtime/recomp32 src/host/portable_guest.h config tools/run_lift.py external/pcrecomp/tools` (expected: empty) and greps its pcrecomp patch for `runtime/recomp32` (expected: none). `win32hle.h` is not in the kit's `include/`.
+- **The console exit path:**
+  - no code after the atexit handlers;
+  - no new `--wrap` (`tests/nx/test_exit_path_guard.py`);
+  - no IPC session held across `__appExit`;
+  - function-local statics constant-initialised and trivially destructible.
+  - The index's mutex is `PTHREAD_MUTEX_INITIALIZER`. Its nodes are malloc'd and never freed. The knobs are globals initialised to -1.
+  - No new thread in the game except a boot-time cache pre-list that joins before returning, as `read_dirs_ahead` does (mods.cpp:120-157).
+  - The launcher's prepare job polls `shutdown_requested()` (`src/launcher/core/cancel.hpp`), as `ModLibrary::warm` does.
+- **Switch 1 CPU: A57 only.** The objdump scan of the Switch 1 ELF prints 0 (S1b Global Constraints).
+- **The Switch 2 build does not regress:** after each task touching shared code, `bash tools/nx/build_switch2.sh --game` links, and `bash tools/nx_check.sh --fast` passes.
+- **Resources:** builds through `tools/caps.sh`; one heavy job at a time (`pgrep -fl 'ninja|cmake|clang'` first); never search `/` or mounted volumes.
+- **Console checks are queued, never blocking.** Cards go in `docs/NX_CONSOLE_QUEUE.md` with screen-during-load and dock/HOME notes. `FF7_PERF=1` in `config/env.txt` gives the hitch lines. Switch 1 FTP is `$FF7NX_CONSOLE`.
+- **No silent fallbacks:** each knob, refusal, cap or budget stop logs one line.
+
+## Review Focus
+
+1. **A file created during the run, by a writer that does not notify the index, is later reported missing.** This is the stale negative.
+   - Expected: every write-capable call site under the indexed roots notifies, or is allow-listed with a reason by `tests/nx/test_path_index_writers.py` (Task 3).
+   - `FF7_PATH_INDEX=0` is the off switch.
+   - Pinned by `test_index_notify_*` and the guard test.
+2. **The mapped paths change spelling** (case, the as-written name) with the index on, which breaks save-state paths. Expected: the `[path]` lines of index-on and index-off runs are identical (Task 3's `tools/nx/path_trace_diff.py`).
+3. **Seek plus small reads through a buffer return wrong bytes or a wrong `ftell`.** Expected: `test_files_random_access` compares 10,000 random seek/read/tell operations against memory, for buffers 0, 1, 16 and 64 KB.
+4. **A mod archive replaced under the same name between runs.** Expected: the stamp mismatches, the folder is untrusted in game (today's mtime rule) and wiped by Prepare. No stale entry is ever served. Pinned by `test_mods_stamp_mismatch_untrusted` and `test_prepare_wipes_stale_folder`.
+5. **The size-limit eviction deletes a prepared file during play.** Expected: the index forgets it, the next open re-extracts it, and `.ff7r-prepared` is removed so the next Play refills. Pinned by `test_mods_evict_notifies_index`.
+6. **Prepare is cancelled (B, HOME, exit) or the card fills up.** Expected: no `.part` is left, no marker is written for a cancelled run, the game starts, and the next Play resumes. Pinned by `test_prepare_cancel` and `test_prepare_space_stop`.
+7. **Switch 2:** the index and buffers are on, Prepare is off. Expected: boot to the title, and no `reads` or `map` time worse than before on one Switch 2 boot (Q-S1c-4 part C).
+
+---
+
+### Task 1: Read buffers for the game's read-only files (lever 3) [shared]
+
+**Files:**
+- Create: `src/hle/ff7_files.c`, `src/hle/ff7_files.h`: the knob, the buffer helper, the boot line, and the hook install.
+- Modify: `external/pcrecomp/runtime/win32hle/kernel32_ext.c`:
+  - `k_CreateFileA` at :76-96: after a successful `fopen`, call `hle_file_opened(f, mode)` when set;
+  - `hle_file_reopen` at :51-62: the same after its `fopen` at :57.
+- Modify: `external/pcrecomp/runtime/win32hle/win32hle.h`: declare the hook. Export both as `patches/pcrecomp/nx-0012-file-opened-hook.patch`.
+- Modify: `src/ffnx_port/win32_compat.cpp:319`: `ffnx_fopen` calls `ff7_files_read_buffer(f)` when `f` and the mode is read-only. This covers FFNx's `open_lgp_file` (external/FFNx/src/ff7/file.cpp:42-56), `open_file` (:496-500), the chunk probes (:726), `ff7r_disk_file_reopen` (:406) and texture opens.
+- Modify: `src/hle/ff7_hle.c` `ff7_hle_register`: `ff7_files_install()`.
+- Modify: `src/mods/iro.cpp` `IroArchive::open` (:72): `std::setvbuf(f_, nullptr, _IOFBF, 64 * 1024)` right after `fopen`.
+- Modify: `cmake/ff7core.cmake` (add `ff7_files.c` beside `ff7_paths.c` at :107), `tools/test_paths.sh`.
+- Test: `tests/hle/test_files.c` (new).
+
+**Interfaces:**
+
+```c
+/* src/hle/ff7_files.h */
+/* FF7_READ_BUF_KB (env, read once at the first call): the stdio buffer, in bytes, a read-only game file gets. Unset: the
+ * default (16 KB until Q-S1c-3 decides); "0": none (stdio's own, as before); 1..1024 KB; anything else: the default,
+ * with one "[ff7] files: FF7_READ_BUF_KB=<v> ignored" line. */
+size_t ff7_files_read_buf_bytes(void);
+/* 1 for a pure read mode ("r", "rb", "rt"): no '+', 'w' or 'a'. */
+int ff7_files_read_only_mode(const char *mode);
+/* setvbuf(f, NULL, _IOFBF, size) on a read-only stream right after its fopen (before any I/O); a no-op for size 0 or a
+ * write mode. stdio owns the buffer (freed at fclose). */
+void ff7_files_read_buffer(FILE *f, const char *mode);
+/* ff7_hle_register: sets pcrecomp's hle_file_opened (release store) and logs once:
+ * "[ff7] files: read buffer <N> KB (FF7_READ_BUF_KB); stdio's own <B> B, st_blksize <S>" (B, S: from a probe FILE on
+ * ff7_en.exe; B from fp->_bf._size on newlib and BSD, "?" elsewhere). */
+void ff7_files_install(void);
+```
+
+```c
+/* pcrecomp win32hle.h (nx-0012): a host's hook on every file the HLE opens (CreateFileA, hle_file_reopen), right after
+ * its fopen succeeded, before any I/O; NULL by default (one load and a branch). */
+extern void (*hle_file_opened)(FILE *f, const char *mode);
+```
+
+- [ ] **Step 1: Write the failing tests** (`tests/hle/test_files.c`, built by `tools/test_paths.sh` against the real libc):
+  - `test_files_knob`: unset → 16384; `"0"` → 0; `"64"` → 65536; `"4096"` and `"x"` → default, with one stderr line each (captured as `check_failure_logs` does in tests/hle/test_paths.c:46-65).
+  - `test_files_read_only_mode`: `r`, `rb`, `rt` → 1; `rb+`, `r+b`, `wb`, `w+b`, `a`, `ab+` → 0.
+  - `test_files_random_access`: a 1 MB temp file of pseudo-random bytes. For buffer sizes 0, 1, 16 and 64 KB, 10,000 operations with a fixed seed:
+    - `fseek` (SET/CUR/END) then `fread` of 1 B–96 KB;
+    - interleaved `ftell`;
+    - reads across the buffer edge and past EOF.
+
+    Every byte and every `ftell` equals the in-memory model. Also a `fseek(f, 0, SEEK_END)`/`ftell`/`fseek(back)` GetFileSize sequence (kernel32_ext.c:130-136).
+- [ ] **Step 2: Run them.** `bash tools/test_paths.sh`. Expected: compile FAIL (no `ff7_files.h`).
+- [ ] **Step 3: Implement** the interfaces.
+  - The pcrecomp hunk mirrors `hle_open_probe`'s pattern: an acquire load, then the call.
+  - In `k_CreateFileA`, call only on the first `fopen`'s success, with its `mode`. The `wb+` fallback at :93 is a write mode.
+  - Export `nx-0012` and check it with `cmp`.
+- [ ] **Step 4: Run the tests.** `bash tools/test_paths.sh` (expected: `test_files: N passed, 0 failed` and the existing path lines `ok`), `bash tools/run_pcrecomp_selftests.sh` (expected: PASS; the kernel32_ext selftest round-trips a file), `bash tools/test_mods.sh` (expected: PASS).
+- [ ] **Step 5: Mac runs.**
+  - `bash tools/build_headless_mac.sh --ffnx`, then `bash tools/run_headless_mac.sh --ffnx --m3 field`, `--m3 savestate` and `--m3 savestate_resume`. Expected: PASS, and the log has one `[ff7] files: read buffer 16 KB` line.
+  - `FF7_PERF=1 FF7_READ_BUF_KB=0` and then `=16` on `--m3 field`: the boot window's `reads` count is the same in both. Mac times are not evidence.
+- [ ] **Step 6: Check.** `bash tools/nx_check.sh --fast`; `bash tools/nx/build_switch1.sh --game` with the A57 scan printing 0; `bash tools/nx/build_switch2.sh --game`; the cache-key `git diff --name-only` is empty.
+- [ ] **Step 7: Commit** `src/hle/ff7_files.[ch] src/ffnx_port/win32_compat.cpp src/hle/ff7_hle.c src/mods/iro.cpp cmake/ff7core.cmake tools/test_paths.sh tests/hle/test_files.c patches/pcrecomp/nx-0012-file-opened-hook.patch` with "nx: read-only game files and .iro archives read through a stdio buffer (FF7_READ_BUF_KB, 0 = as before)".
+- [ ] **Step 8: Queue Q-S1c-3 (Switch 1, handheld, no mods, about 15 min, three short boots).**
+  - Env: `FF7_PERF=1` plus `FF7_READ_BUF_KB=0`, then `16`, then `64`, one per boot.
+  - Each boot: load the same save before a fixed fight, go through 2 field transitions, enter the battle, cast one spell not cast before in that boot, and leave.
+  - Screen during loads: black fades as usual. Docking and HOME are safe outside loads.
+  - Read:
+    - the boot window's mode-3 `reads n/MB/ms`: 155,859 reads, 371 ms before;
+    - each hitch line's `reads n/MB/ms`.
+  - Expected: n the same; ms at 16 KB about ≤ 40 at battle entry (81–188 before) and ≤ 20 for the first spell (44–78); boot reads ≤ 60 ms. If 64 KB beats 16, Task 8 sets the default.
+  - Also record the `[ff7] files:` line: stdio's own size and `st_blksize`. The inference is 1024 and 0, which explains why a seek drops the buffer.
+
+### Task 2: The path index module (pure, tested, not yet used) [shared]
+
+**Files:**
+- Create: `src/hle/ff7_path_index.c`, `src/hle/ff7_path_index.h`.
+- Create: `tests/hle/test_path_index.c`. It uses a fake filesystem through the ops table, with call counters, and also runs on real temp folders.
+- Modify: `tools/test_paths.sh` (build and run it), `cmake/ff7core.cmake`, `tools/test_mods.sh`, `tools/test_launcher.sh:82` (MODC), `tools/build_launcher_mac.sh:93`, `tools/hext_manifest.sh`. Each links `ff7_paths.c` or `mods.cpp`, which call the index from Task 3 on.
+
+**Interfaces:**
+
+```c
+/* src/hle/ff7_path_index.h - an in-memory index of the game folder and the mod cache (S1c lever 1). Off until
+ * ff7_pathindex_init; then thread-safe (one mutex, innermost: it never calls out while held, and lists folders with it
+ * released). Answers only "missing" and "the real spelling"; a present file is still opened and stat'ed for real. */
+enum { FF7PI_UNKNOWN = 0, FF7PI_ABSENT = 1, FF7PI_FILE = 2, FF7PI_DIR = 3 };
+typedef struct ff7pi_fs {                 /* tests swap these; NULL = libc */
+    void *(*opendir)(const char *);        /* DIR* */
+    int (*readdir)(void *d, char *name, size_t n, int *type);   /* 1 entry, 0 end; type FF7PI_FILE/DIR/UNKNOWN */
+    void (*closedir)(void *d);
+    int (*stat_is_dir)(const char *path);  /* 1 dir, 0 other, -1 missing (case probe and DT_UNKNOWN) */
+} ff7pi_fs;
+/* on: 0 leaves it off (FF7_PATH_INDEX=0); root: the game folder, absolute (getcwd after ff7_boot's chdir). Probes the
+ * filesystem's case behaviour once ("<root>/" + the root's last component upper-cased). Logs one line:
+ * "[paths] index on: <root> (case-insensitive|case-sensitive), cap <N> KB" or "[paths] index off (FF7_PATH_INDEX=0)". */
+void ff7_pathindex_init(int on, const char *root, const ff7pi_fs *fs);
+void ff7_pathindex_add_root(const char *dir);        /* the mod cache (absolute or relative to the game folder) */
+int ff7_pathindex_on(void);
+/* A whole path (absolute, or relative to the game folder; '/' or '\\'): FF7PI_ABSENT when a component is missing (no
+ * case-insensitive match in a listed folder, or a file used as a folder); FILE/DIR when present; UNKNOWN outside the
+ * roots, for a name with a byte >= 0x80 or a "." / ".." / empty component, over the memory cap, or off. */
+int ff7_pathindex_lookup(const char *path);
+/* One component in a folder (the mapper's match_component): out gets the spelling the mapper must use (D3); returns
+ * FILE/DIR/ABSENT/UNKNOWN. dir "" or "." = the game folder. */
+int ff7_pathindex_component(const char *dir, const char *name, char *out, size_t n);
+/* Writes: what the writer knows it did (D2). Paths as above; outside the roots: ignored. */
+enum { FF7PI_CREATED_FILE, FF7PI_CREATED_DIR, FF7PI_REMOVED, FF7PI_CHANGED };
+void ff7_pathindex_note(const char *path, int what);
+/* Lists dir now, if not listed (the mod cache pre-list); 1 listed, 0 not (missing, over the cap, off). */
+int ff7_pathindex_list(const char *dir);
+/* FF7_PERF and tests: listings made and their total time (ticks), absences answered, entries held, bytes held. */
+typedef struct ff7pi_stats { uint64_t lists, list_ticks, absent, entries, bytes; } ff7pi_stats;
+void ff7_pathindex_stats(ff7pi_stats *s);
+```
+
+- **Data:**
+  - a folder node per absolute lower-cased path, in an open-addressed hash table;
+  - each node: `listed`, `gen` (bumped by every note), and entries in readdir order with a lower-cased hash for lookup. A duplicate that differs only in case keeps the first seen.
+  - Children are created lazily. `DT_LNK`/`DT_UNKNOWN` entries are typed by descending into them: `opendir` succeeds → DIR, fails → FILE. The Mac headless run's `data` is a symlink (tools/run_headless_mac.sh:162).
+- **Listing:** with the lock released (read into a scratch array), then re-locked. The listing is installed only if `gen` is unchanged; otherwise one retry, then the folder is left unlisted (UNKNOWN).
+- **Cap:** `FF7_PATH_INDEX_MAX_KB`, default 8192. Over it, new folders stay unlisted (UNKNOWN), with one `[paths] index cap reached` line.
+
+- [ ] **Step 1: Write the failing tests** (`test_path_index.c`, fake filesystem with counters):
+  - `test_index_absent_from_memory`: `direct/` missing at the root → `lookup("<root>/direct/char/x.hrc")` is ABSENT. One root listing in total over 1000 such lookups (counter), and no stat.
+  - `test_index_component_spelling`:
+    - case-insensitive filesystem: `component(".", "DATA")` gives `DATA`, as written;
+    - case-sensitive filesystem: gives `data`, the real spelling;
+    - exact match: as written on both.
+  - `test_index_unknown`: outside the roots, a non-ASCII name, `..`, off, and over the cap all give UNKNOWN.
+  - `test_index_notify_created`: a listed `save/` without `save00.ff7` is ABSENT; after `note(CREATED_FILE)` it is FILE with no new listing. `CREATED_DIR` then a lookup under it lists the new folder.
+  - `test_index_notify_removed_and_changed`: `REMOVED` gives ABSENT; `CHANGED` re-lists the parent once on the next lookup.
+  - `test_index_race`: a note that lands while a listing is unlocked (the fake readdir calls `note` mid-listing) is not lost. The listing is discarded or retried, and the lookup sees the note.
+  - `test_index_symlink_dir`: on a real temp folder, a symlinked folder is DIR and its files are found.
+  - `test_index_threads`: 8 threads × 10,000 mixed lookups and notes on a real temp tree. Results stay consistent, with no crash under `-fsanitize=thread` when the host clang has it (else ASan).
+  - `test_index_cap`: a tiny cap leaves new folders UNKNOWN, with one log line.
+- [ ] **Step 2: Run.** `bash tools/test_paths.sh`. Expected: compile FAIL.
+- [ ] **Step 3: Implement.** Only constant-initialised statics.
+- [ ] **Step 4: Run** `bash tools/test_paths.sh`. Expected: `test_path_index: N passed, 0 failed`. Also `bash tools/test_mods.sh` and `bash tools/test_launcher.sh`: they still link, PASS.
+- [ ] **Step 5: Check** with `bash tools/nx_check.sh --fast` and `bash tools/nx/build_switch1.sh --core`. Expected: pass.
+- [ ] **Step 6: Commit** the files above with "nx: an in-memory index of the game folder and the mod cache (missing files and real spellings), not used yet".
+
+### Task 3: The mapper and FFNx's file calls use the index; writes notify; the writer guard [shared]
+
+**Files:**
+- Modify `src/host/ff7_boot.c:138-153`: after `chdir`, `ff7_pathindex_init(getenv FF7_PATH_INDEX != "0", getcwd, NULL)` before `ff7_mods_load`.
+- Modify `src/hle/ff7_paths.c`:
+  - `match_component` (:39-60): when `ff7_pathindex_component` answers FILE/DIR/ABSENT, use it, with no stat and no scan. On UNKNOWN, today's code runs.
+  - `ff7_set_guest_cwd` (:78): an ABSENT answer skips the stat.
+- Modify `src/ffnx_port/win32_compat.cpp`:
+  - `ffnx_fopen`/`ffnx_stat`/`ffnx_access` (:319-321): after `host_path`, a read-only fopen, a stat or an access of an ABSENT path returns NULL/-1 with `errno = ENOENT`, with no call to the card. A write-mode `fopen` that succeeds notes `CREATED_FILE`.
+  - `MoveFileExA` (:292-296): REMOVED from, CREATED_FILE to.
+  - `DeleteFileA`, `CreateDirectoryA` (:349-351).
+- Modify `src/hle/ff7_kernel32.c:291-304`: `k_CreateDirectoryA` (CREATED_DIR), `k_DeleteFileA` (REMOVED), `k_MoveFileA` (REMOVED + CREATED_FILE).
+- Modify the perf counts (after perf2): `src/host/ff7_perf.h/.c` gain `FF7R_PERF_FILE_ABSENT` (count) and `FF7R_PERF_FILE_LIST` (count/ms, from `ff7pi_stats` deltas per frame). `src/nx/nx_perf.h/.c` gain `NX_PERF_F_ABSENT`/`NX_PERF_F_LIST` and `absent n list n/ms` in the hitch `files:` line. Also `tools/nx/perf_report.py`.
+- Create `tests/nx/test_path_index_writers.py` (guard) and `tools/nx/path_trace_diff.py`.
+- Test: `tests/nx/test_nx_perf.c`, `tests/nx/test_perf_report.py`, `tests/hle/test_paths.c`.
+
+**Interfaces:**
+- `tools/nx/path_trace_diff.py LOG_A LOG_B`:
+  - takes each log's `[path] ` lines;
+  - replaces the run's game folder, taken from the `[ff7] guest arena ..., game dir <X>` line (ff7_boot.c:184), with `<game>`;
+  - compares them as multisets.
+
+  Exit 0 when they are equal; otherwise exit 1 and print the first 20 differences.
+- The guard test scans `src/` and `external/FFNx/src` (FF7 files; `ff8` is skipped) for write-capable calls:
+  - `std::ofstream`, `std::filesystem::(create_directory|create_directories|remove|remove_all|rename|copy|copy_file)`;
+  - unmacro'd `_mkdir(`, `rename(`, `remove(`, `unlink(`, `mkdir(`;
+  - `fopen(` with a literal `w`/`a`/`+` mode outside FFNx's macro'd units.
+
+  It asserts that the set of `file:function` hits equals an allow-list, each entry with its reason:
+  - "notifies": win32_compat, ff7_kernel32, mods.cpp `materialize`/`mkdirs`/`evict_cache`/`prune_cache` (Task 5);
+  - "outside the roots": ff7_savestate.c (savestates/), nx_log.c (logs/), modanims.bin, modfix/;
+  - "off on NX": FFNx saveload.cpp:57 `_mkdir` (texture dumps, `save_textures`); lighting.cpp:741 (dev tools); common.cpp:728 (steam_appid.txt; Steam builds); redirect.cpp:89 (Steam userdata cache).
+
+  A new hit fails the test with its location.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `test_paths.c`: with an index over the stub filesystem, `hle_host_path("data\\battle\\RTAA.P")` gives today's string and calls stat 0 times (counter).
+  - `test_nx_perf.c`: the hitch text holds `absent 3 list 1/2.0`.
+  - `test_perf_report.py` parses it.
+  - `test_path_index_writers.py` passes on the allow-list. It fails if a fixture line with `std::ofstream` is added to a temp copy.
+- [ ] **Step 2: Run** `bash tools/test_paths.sh` and `"$PY" -m pytest tests/nx/test_path_index_writers.py tests/nx/test_perf_report.py -v`. Expected: FAIL.
+- [ ] **Step 3: Implement** the changes above.
+- [ ] **Step 4: Run the tests.** Same commands, plus `bash tools/test_nx_pure.sh`. Expected: PASS.
+- [ ] **Step 5: The A/B on the Mac.**
+  1. `FF7_PATH_TRACE=1 FF7_PATH_INDEX=0 bash tools/run_headless_mac.sh --ffnx --m3 field` → log A.
+  2. `FF7_PATH_TRACE=1 bash tools/run_headless_mac.sh --ffnx --m3 field` → log B.
+  3. `"$PY" -I tools/nx/path_trace_diff.py logs/headless-mac-A.log logs/headless-mac-B.log`. Expected: exit 0.
+  4. The same for `--m3 mods`. Then `--m3 savestate`, `--m3 savestate_resume`, `--m3 quickmenu` and `--ffnx --time-cycle`. Expected: PASS.
+  5. `FF7_PERF=1` on `--m3 field`. Expected: the first field load's hitch or window shows `absent` > 0, and fopen/stat `fail` near 0.
+- [ ] **Step 6: Check.** `bash tools/nx_check.sh --fast`, `bash tools/nx/build_switch1.sh --game` with the A57 scan at 0, `bash tools/nx/build_switch2.sh --game`, and the cache-key diff empty.
+- [ ] **Step 7: Commit** with "nx: path mapping and FFNx's fopen/stat/access answer missing files from the path index (FF7_PATH_INDEX=0: off); every write notifies it; a guard pins the writers".
+
+### Task 4: The game's CreateFileA asks the index (pcrecomp hook) [shared]
+
+**Files:**
+- Modify `external/pcrecomp/runtime/win32hle/kernel32_ext.c`:
+  - `k_CreateFileA` (:76-96): with `disp` 3 (open-existing) and a read-only mode, if `hle_path_absent(host)` → INVALID_HANDLE with no `fopen`. After a successful open in a write mode, or with `disp` 1, 2, 4 or 5, call `hle_path_changed(host, 0)`.
+  - `k_WritePrivateProfileStringA` (:200-206): after its `fopen(file, "a")`, `hle_path_changed(file, 0)`.
+- Modify `external/pcrecomp/runtime/win32hle/win32hle.h`. Export as `patches/pcrecomp/nx-0013-path-index-hooks.patch`.
+- Modify `src/hle/ff7_files.c` `ff7_files_install`: set both hooks. `absent` = `ff7_pathindex_lookup(p) == FF7PI_ABSENT`; `changed` = `ff7_pathindex_note(p, FF7PI_CREATED_FILE)`.
+- Modify `tests/nx/test_path_index_writers.py`'s allow-list (kernel32_ext.c: "notifies").
+
+**Interfaces:**
+
+```c
+/* pcrecomp win32hle.h (nx-0013): the host's path index. NULL by default. */
+extern int (*hle_path_absent)(const char *host);          /* 1: the host knows host does not exist */
+extern void (*hle_path_changed)(const char *host, int how); /* after the HLE created or wrote host (how: 0 a file) */
+```
+
+- [ ] **Step 1: Write the failing test.** Extend pcrecomp's `kernel32_ext_selftest.c` through the patch: with `hle_path_absent` returning 1 for one name, `CreateFileA(name, GENERIC_READ, ..., 3)` returns INVALID_HANDLE and `fopen` is not called (a counting hook). With disposition 2 it creates the file, and `hle_path_changed` is called once.
+- [ ] **Step 2: Run** `bash tools/run_pcrecomp_selftests.sh`. Expected: FAIL.
+- [ ] **Step 3: Implement**, export `nx-0013`, and check it with `cmp`.
+- [ ] **Step 4: Run** the selftests (PASS), Task 3's A/B diff on `--m3 field` and `--m3 savestate_resume` (exit 0), and `bash tools/nx_check.sh --fast`.
+- [ ] **Step 5: Check** the Switch 1 and Switch 2 game builds, the A57 scan, and the cache-key diff.
+- [ ] **Step 6: Commit** with "nx: the game's CreateFileA skips opening files the path index knows are missing; its writes notify the index".
+- [ ] **Step 7: Queue Q-S1c-4 (Switch 1, handheld, about 20 min).**
+  - Part A: no mods, `FF7_PERF=1`, two boots on the save of Q-S1c-3: `FF7_PATH_INDEX=0`, then unset. Each boot: 4 field transitions, 1 battle entry, 1 first spell, 1 menu save (game/save writes). Then load that save from the title (the index must see the new save).
+  - Part B: Echo-S + Day Night, same route, index on.
+  - Part C: Switch 2, one boot, index on, no mods: boot to the title and one transition.
+  - Read the hitch lines. Expected at battle entry:
+    - `map` ms from 142–209 down to ≤ 20;
+    - `scan` 0;
+    - `fopen (fail n)` and `stat (fail n)` from hundreds to ≤ 5, with `absent` in the hundreds;
+    - `list` ≤ 15 listings, ≤ 30 ms in the first battle and 0 in later ones;
+    - the frame about 150–200 ms shorter (766–835 → about 600).
+  - Field transitions: fail counts about 0. If the unmeasured failed fopens cost, the unattributed time falls.
+  - Part A's menu save must load. Any "could not open" in FFNx.log that is absent with the index off is a stale negative: stop and report.
+
+### Task 5: The mod cache through the index (stamps, no per-open stat) [shared]
+
+**Files:**
+- Modify `src/mods/mods.cpp`:
+  - `struct Mod` (:207-216): add `bool cache_trusted`.
+  - `ff7_mods_load` (:1333-1381): for each archive mod, read `<cache>/<cache_dir>/.ff7r-stamp`:
+    - it matches the archive (`ff7r-modcache 1`, size, mtime) → trusted;
+    - the folder is missing → `mkdirs`, write the stamp, note it, trusted;
+    - otherwise → untrusted, with one line naming the mod.
+
+    Then `ff7_pathindex_add_root(g.cache)`, and pre-list the trusted folders in parallel (the `read_dirs_ahead` pattern, :120-157, feeding `ff7_pathindex_list`). Log `[mods] cache index: <F> folders, <N> files listed in <T> ms`.
+  - `materialize` (:481-522): when trusted and `ff7_pathindex_lookup(out) == FF7PI_FILE`, return without a stat (cache use is recorded with `cl.files`' size when a limit is set). After the rename, `note(out, CREATED_FILE)`.
+  - `mkdirs` (:68-79): note `CREATED_DIR` per folder made.
+  - `evict_cache` (:391-422): `note(REMOVED)` after `std::remove`, and remove that mod folder's `.ff7r-prepared` once.
+  - `prune_cache` (:343-357): note `REMOVED` per folder.
+- Marker names are never archive entries: entries whose key is `.ff7r-stamp` or `.ff7r-prepared` are skipped with a line.
+- Test: `tests/mods/test_mods.cpp`, `tests/mods/make_test_mods.py` (fixture: an archive with stored, LZS and LZMA entries).
+
+- [ ] **Step 1: Write the failing tests** (`test_mods.cpp`; the index on over the test's temp cache):
+  - `test_mods_fresh_cache_trusted`: the first load writes the stamp. A second open of an extracted entry makes no stat (a counting `stat_is_dir`/fs hook plus the `FF7_PERF`-less counter in `ff7pi_stats`).
+  - `test_mods_stamp_mismatch_untrusted`: touch the archive (mtime + 1). The next load logs the untrusted line, and `materialize` re-extracts an entry older than the archive (today's rule).
+  - `test_mods_evict_notifies_index`: with `FF7_MODCACHE_LIMIT_BYTES` small and `FF7_MODS_PRUNE_SYNC=1`, an evicted file looks up ABSENT, is re-extracted on the next redirect, and `.ff7r-prepared` is gone.
+  - `test_mods_marker_names_skipped`.
+- [ ] **Step 2: Run** `bash tools/test_mods.sh`. Expected: FAIL.
+- [ ] **Step 3: Implement.** Lock order: `g.lock` → `cl.lock` → the index lock (innermost; it never calls back).
+- [ ] **Step 4: Run** `bash tools/test_mods.sh` (PASS), `bash tools/test_launcher.sh` (PASS; the launcher's `ff7_mods_load` runs with the index off), and `bash tools/run_headless_mac.sh --ffnx --m3 mods` (PASS, plus Task 3's A/B diff exit 0).
+- [ ] **Step 5: Check** nx_check fast, both game builds, the A57 scan, the cache-key diff, and the guard test's allow-list updated.
+- [ ] **Step 6: Commit** with "nx: mod cache folders carry a stamp; a trusted folder's files are found in the path index without a stat; extraction, eviction and pruning notify it".
+
+### Task 6: Up-front extraction core (`ff7_mods_prepare`) [shared code]
+
+**Files:**
+- Modify `src/mods/mods.h`, `src/mods/mods.cpp`:
+  - the planner (D6);
+  - `extract_entry(m, entry, out, cancel)`, shared with `materialize`: stored entries are streamed in 1 MB chunks; compressed ones go through `IroArchive::read`;
+  - the markers;
+  - `ff7_mods_prepare`.
+- Modify `src/mods/iro.hpp/.cpp`: `bool IroArchive::copy_stored(const Entry&, std::FILE *out, const std::function<bool()> &cancelled)`.
+- Test: `tests/mods/test_mods.cpp`, `tests/mods/make_test_mods.py`.
+
+**Interfaces:**
+
+```c
+/* mods.h: after ff7_mods_load. Extracts into the cache what first use would extract (D6), within the budget, so the
+ * game never extracts in a frame. Single-threaded; the caller's thread. */
+typedef struct ff7_mods_prepare_progress { unsigned files_done, files_total; unsigned long long bytes_done, bytes_total;
+                                           const char *mod; } ff7_mods_prepare_progress;
+typedef struct ff7_mods_prepare_opts {
+    unsigned long long budget_bytes;      /* the setting's bytes (Task 7); 0: plan and report only */
+    unsigned long long reserve_bytes;     /* free space kept (default 1 GiB; statvfs on the cache) */
+    int (*cancelled)(void *ctx);          /* polled between entries and every 1 MB */
+    void (*progress)(const ff7_mods_prepare_progress *p, void *ctx);   /* at most every 250 ms, and at the end */
+    void *ctx;
+} ff7_mods_prepare_opts;
+typedef struct ff7_mods_prepare_result {
+    unsigned mods, planned, present, extracted, over_budget, too_big, failed;
+    unsigned long long bytes_extracted; int cancelled, space_stop, wiped; long long ms;
+} ff7_mods_prepare_result;
+int ff7_mods_prepare(const ff7_mods_prepare_opts *o, ff7_mods_prepare_result *r);   /* 0, or -1 (no mods loaded) */
+```
+
+- **Per archive mod:**
+  1. The stamp. A mismatched or missing stamp with the folder present → `remove_tree` the folder (counted in `wiped`; one line), then write a new stamp.
+  2. The plan. A hash of the chosen entry names, budget share and format version. If it matches `.ff7r-prepared`, skip the mod (fast path: one small read).
+  3. Otherwise, list the folder, extract the missing planned entries in order (each as `.part`, then rename, as `materialize` at :504-515), and write `.ff7r-prepared`. Not written when cancelled.
+- **Budget:** shared across mods in the profile's order. Compressed entries over 64 MB count as `too_big`.
+- **Log:** one line per run: `[mods] prepare: <mods> mod(s), <planned> files planned, <present> present, <extracted> extracted (<MB>), <over_budget> over the budget, <too_big> left to first use, <ms> ms[, cancelled][, stopped: card nearly full]`.
+
+- [ ] **Step 1: Write the failing tests** (`test_mods.cpp`):
+  - `test_prepare_plan_order`: compressed entries first, then by size. Shadowed unconditional entries are excluded. Conditional ones are included until the first unconditional one. `flevel.lgp/*` takes all.
+  - `test_prepare_covers_redirect`: for every variable state the fixture's `7thHeaven.var` allows, every path `ff7_mods_redirect` and `_nth(…, 1)` return is among the prepared files.
+  - `test_prepare_budget`: a budget of 3 small entries extracts exactly those, `over_budget` counts the rest, and a second run is the fast path (0 extracted, 0 listings).
+  - `test_prepare_wipes_stale_folder`.
+  - `test_prepare_cancel`: cancel after 2 entries → no `.part`, no `.ff7r-prepared`; the next run extracts the rest.
+  - `test_prepare_space_stop`: `reserve_bytes` above free space → `space_stop` 1, 0 extracted, one line.
+  - `test_prepare_stored_streaming`: a 40 MB stored entry is extracted byte-identical.
+- [ ] **Step 2: Run** `bash tools/test_mods.sh`. Expected: FAIL.
+- [ ] **Step 3: Implement.** `materialize` keeps its behaviour, now through `extract_entry`.
+- [ ] **Step 4: Run** `bash tools/test_mods.sh`, `bash tools/test_launcher.sh` and `bash tools/run_headless_mac.sh --ffnx --m3 mods`. Expected: PASS.
+- [ ] **Step 5: Check** nx_check fast, both game builds, and the cache-key diff.
+- [ ] **Step 6: Commit** with "nx: ff7_mods_prepare extracts what first use would, within a budget (compressed first, then smallest)".
+
+### Task 7: Play prepares the mods, with progress (launcher) [default on: Switch 1 only]
+
+**Files:**
+- Modify `src/launcher/core/console.hpp`: `ConsoleTraits` gains `int prepare_mb_default` (Switch 1: 2048; Switch 2: 0).
+- Modify `src/launcher/core/settings.cpp` (`modcache_prepare_mb`, `'i'`, default -1 = the console's) and `settings_rows.cpp` (a "Mod cache" row, "Prepare mods before playing": Off / 512 MB / 2 GB / 8 GB / Everything; its note: "Unpacks mod files before the game starts so it doesn't stop to unpack them while you play. The first time can take a few minutes, and it uses space on the SD card.").
+- Modify `src/launcher/core/play.hpp/.cpp`: `write_engine_files` gains a step `"prepare"` after `"modcache"` (:184). It is skipped, with a log line, when the setting resolves to 0, when no mod is on, or when `modcache_clear_on_close` is on. It calls `ff7_mods_load(profile, p.modcache())` under `overlay_mutex()` (mod_info.cpp), then `ff7_mods_prepare`.
+- Add a `prepare_progress` callback parameter (`std::function<void(const ff7_mods_prepare_progress&)>`) and a cancel flag.
+- Modify `src/launcher/ui/app.cpp` `write_and_commit` (:210-267): the "Preparing" toast becomes a dialog, updated with `brls::sync` at most 4 times a second: "Preparing mods: 312 of 1,840 files (0.4 of 2.0 GB)". B means "Skip": it sets the cancel flag. Inputs stay blocked otherwise. On cancel or finish, Play goes on.
+- Test: `tests/launcher/test_play.cpp`, `tests/launcher/test_settings.cpp`, `tests/launcher/test_console_traits.py`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `TEST(engine_files_prepare_step)`: the trace order is `load, refresh, profile, ffnx_toml, modcache, prepare, quickboot, ...`. With one test `.iro` on and the default on Switch 1 (`FF7L_SWITCH1=1` build of the test), the mod's cache folder holds `.ff7r-prepared`.
+  - `TEST(engine_files_prepare_off_switch2)`: the default on Switch 2 → no files extracted, and the log says `launcher: Play: mods not prepared (setting off)`.
+  - `TEST(engine_files_prepare_clear_on_close)`: skipped, with its line.
+  - `TEST(engine_files_prepare_cancel)`: the cancel flag set at the first progress → Play's files are still written, and it returns true.
+  - `test_console_traits.py`: `prepare_mb_default` is 2048 and 0.
+- [ ] **Step 2: Run** `bash tools/test_launcher.sh` and `"$PY" -m pytest tests/launcher/test_console_traits.py -v`. Expected: FAIL.
+- [ ] **Step 3: Implement.** The dialog uses `ui_util.hpp`'s dialog helpers. The job polls `shutdown_requested()` with the cancel flag (exit path).
+- [ ] **Step 4: Run the tests** (PASS). Then `bash tools/build_launcher_mac.sh` and a desktop Play with a test `.iro`: the dialog counts up, B skips.
+- [ ] **Step 5: Check** nx_check fast, both game builds (the launcher is in the NRO), and the A57 scan.
+- [ ] **Step 6: Commit** with "nx: Play prepares the enabled mods' files with progress (Settings > Mod cache; on by default on Switch 1)".
+- [ ] **Step 7: Queue Q-S1c-5 (Switch 1, handheld, Echo-S + Day Night, `FF7_PERF=1`, about 25 min).**
+  1. Press Play. The new dialog counts up, possibly for several minutes; HOME is safe and docking is safe. Note the total time and the `[mods] prepare:` line in the launcher log.
+  2. Play the route of Q-S1c-4 part B, plus a voiced scene and the opening-music field.
+  3. Quit to the launcher and press Play again. Expected: the dialog is gone within about 1 s (the fast path).
+  - Read the hitch lines. Expected:
+    - `mod stat` 0/0 (before: 63 for 110 ms in one window);
+    - `extract` 0 in play windows, except entries over the budget or too big. Those appear in the `[mods] prepare:` counts.
+    - No single frame like RE:418 (646 ms). The 135–174 ms "interpreter" spikes at RE:106/200 are gone.
+  - Also record the card's free space before and after (Album or the launcher's cache Size).
+
+### Task 8: Results in; defaults decided
+
+**Files:** `src/hle/ff7_files.c` (the default buffer size), `docs/NX_CONSOLE_QUEUE.md`, `.superpowers/sdd/s1c/progress.md`, `docs/NX_NOTES.md` (a "Loading stops" section: the knobs `FF7_READ_BUF_KB`, `FF7_PATH_INDEX`, `FF7_PATH_INDEX_MAX_KB`, the markers, the Prepare policy).
+
+- [ ] **Step 1:** From Q-S1c-3, set the default `FF7_READ_BUF_KB` to the size with the lowest battle-entry plus first-spell `reads` ms with no boot regression. Update `test_files_knob`'s expected default.
+- [ ] **Step 2:** From Q-S1c-4/5, record the before/after table per stop kind (field transition, battle entry, first spell, Echo-S first use) in the ledger. If field transitions are still over about 300 ms, the next lever is §8.6 #5 (CPU boost on black frames) or the unattributed CPU. That is Zak's call.
+- [ ] **Step 3:** `bash tools/nx_check.sh --fast`, then commit with "nx: S1c loading-stop results; read buffer default <N> KB".
+
+### Critical Files for Implementation
+- src/hle/ff7_paths.c
+- src/ffnx_port/win32_compat.cpp
+- external/pcrecomp/runtime/win32hle/kernel32_ext.c (through `patches/pcrecomp/nx-0012`, `nx-0013`)
+- src/mods/mods.cpp (with `src/mods/iro.cpp`)
+- src/launcher/core/play.cpp (with `src/launcher/ui/app.cpp`)
