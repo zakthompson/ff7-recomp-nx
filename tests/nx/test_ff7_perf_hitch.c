@@ -1,7 +1,9 @@
 /* FF7_PERF's hitch lines end to end on the host (src/host/ff7_perf.c with src/nx/nx_perf.c): the game thread's nested
  * spans and their union, the file calls, the pairing of a game frame with the render frame bgfx made of it (the frame
  * number bgfx::frame returned, then the submit event's), the next render frames' maxima and the command split, a
- * render-only hitch, and a frame that is not one. A clock of its own (FF7_PERF_TEST_CLOCK); the render thread's events
+ * render-only hitch, and a frame that is not one. And the pairing of a long bgfx.frame with the render stall it waited
+ * on (fix round 1): the bgfx::frame that submits render frame N+1 waits for render frame N, and it lies in the
+ * interval named N+2, whose hitch shows render frames N and N+1 as "prev". A clock of its own (FF7_PERF_TEST_CLOCK); the render thread's events
  * are sent from this thread. Built by tools/test_nx_pure.sh. */
 #include "ff7_perf.h"
 #include <stdio.h>
@@ -34,14 +36,20 @@ static void bgfx_frame(double from_ms, double to_ms, uint32_t frame)
     ff7r_perf_bgfx_frame(t0, &s);
 }
 
-/* render frame `frame`: its commands (one DestroyTexture of cmd_ms), submit, then the flip that ends it */
-static void render_frame(uint32_t frame, double base_ms, double cmd_ms, double submit_ms, double flip_ms)
+/* render frame `frame`: its commands (one DestroyTexture of cmd_ms, then the texture update batch bgfx flushes after
+ * the last command, upd_ms; none when 0), submit, then the flip that ends it */
+static void render_frame_upd(uint32_t frame, double base_ms, double cmd_ms, double upd_ms, double submit_ms, double flip_ms)
 {
     double t = base_ms;
     at_ms(t); ff7r_perf_bgfx_event(FF7R_PERF_RT_CMDS_BEGIN, 0, 0);
     ff7r_perf_bgfx_event(FF7R_PERF_RT_CMD_BEGIN, 30, 0);   /* bgfx CommandBuffer::DestroyTexture */
     t += cmd_ms; at_ms(t);
     ff7r_perf_bgfx_event(FF7R_PERF_RT_CMD_END, 30, 0);
+    if (upd_ms > 0) {
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_UPD_BEGIN, 0, 0);
+        t += upd_ms; at_ms(t);
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_UPD_END, 3, 4096);
+    }
     ff7r_perf_bgfx_event(FF7R_PERF_RT_CMDS_END, 0, 0);
     ff7r_perf_bgfx_event(FF7R_PERF_RT_SUBMIT_BEGIN, frame, 0);
     t += submit_ms; at_ms(t);
@@ -50,8 +58,12 @@ static void render_frame(uint32_t frame, double base_ms, double cmd_ms, double s
     t += flip_ms; at_ms(t);
     ff7r_perf_bgfx_event(FF7R_PERF_RT_FLIP_END, 0, 0);
 }
+static void render_frame(uint32_t frame, double base_ms, double cmd_ms, double submit_ms, double flip_ms)
+{
+    render_frame_upd(frame, base_ms, cmd_ms, 0, submit_ms, flip_ms);
+}
 
-static char text[4096];
+static char text[16384];
 static const char *take(void)
 {
     text[0] = 0;
@@ -92,13 +104,17 @@ int main(void)
     CHECK(!ff7r_perf_hitch_pending());
     bgfx_frame(1200, 1201, 7);                      /* it became render frame 7 */
     render_frame(7, 1201, 4, 9, 17);
-    /* the next ten render frames, one per 16 ms boundary; frame 9 has a 398 ms command */
+    /* the next ten render frames, one per 16 ms boundary; frame 9 has a 398 ms command, and the bgfx::frame that
+     * submits frame 10 waits 390 ms for it (bgfx's renderSemWait): that wait lies in the interval named 11 (406 ms).
+     * Frame 9 also flushes a 2 ms texture update batch after its last command: cmds 400, upd's time 2 */
     double t = 1216;
-    for (uint32_t f = 8; f <= 17; f++, t += 16) {
+    for (uint32_t f = 8; f <= 17; f++) {
         at_ms(t); ff7r_perf_frame(1, g_now, 0, 0);
         CHECK(!ff7r_perf_hitch_pending());   /* logged once the ten are in */
-        bgfx_frame(t, t + 1, f);
-        render_frame(f, t + 1, f == 9 ? 398 : 1, 2, f == 12 ? 25 : 3);
+        const double wait = f == 10 ? 390 : 1;
+        bgfx_frame(t, t + wait, f);
+        render_frame_upd(f, t + wait, f == 9 ? 398 : 1, f == 9 ? 2 : 0, 2, f == 12 ? 25 : 3);
+        t += f == 10 ? 406 : 16;
     }
     at_ms(t); ff7r_perf_frame(1, g_now, 0, 0);
     const char *h = take();
@@ -107,13 +123,15 @@ int main(void)
     CHECK(HAS(h, "\nnx: perf: hitch files: fopen 1/10.0 (fail 1) stat 0/0.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 "
                  "(fail 0) scan 1/3.0 (fail 1) | map 1/5.0 (rel 1/5.0, missing 1) | mod stat 0/0.0 extract 0/0.0/0.0 | "
                  "reads 1/0.1/10.0 | lzss 1/10.0 | tex game 1/30.0 mod 1/1.0/20.0 (png 1/20.0) | interp 0.0\n"));
-    CHECK(HAS(h, "\nnx: perf: hitch rt: submit 9.0 cmds 4.0 flip 17.0 | next 10 max submit 9.0 cmds 398.0 flip 25.0 | "
-                 "cmds by type (+2): tex+ 0/0.0 upd 0/0.0 prog 0/0.0 buf 0/0.0 tex- 1/398.0 fb 0/0.0 read 0/0.0 "
-                 "other 0/0.0\n"));
+    /* prev: render frame 6 (5 never came) */
+    CHECK(HAS(h, "\nnx: perf: hitch rt: submit 9.0 cmds 4.0 flip 17.0 | prev 1 max submit 2.0 cmds 1.0 flip 3.0 | next 10 "
+                 "max submit 9.0 cmds 400.0 flip 25.0 | cmds by type (+2): tex+ 0/0.0 upd 0/2.0 prog 0/0.0 buf 0/0.0 "
+                 "tex- 1/398.0 fb 0/0.0 read 0/0.0 other 0/0.0\n"));
     CHECK(HAS(h, "\nnx: perf: hitch file 10.0 fopen fail direct/battle/rtaa.p\nnx: perf: hitch file 3.0 scan fail ./DIRECT"));
     CHECK(!HAS(h, "frame 16.0 ms"));   /* render frame 9's game frame: logged later, once its own next ten are in */
+    CHECK(!HAS(h, "frame 406.0 ms"));
     /* render-only hitches: the 16 ms game frame of render frame 9 (a 398 ms command), and game frame 18 (its render
-     * frame's submit 80 ms) */
+     * frame's submit 80 ms); and the 406 ms interval named 11, whose bgfx.frame waited on render frame 9 */
     for (uint32_t f = 18; f <= 30; f++, t += 16) {
         bgfx_frame(t, t + 1, f);
         render_frame(f, t + 1, 1, f == 18 ? 80 : 2, 3);
@@ -122,9 +140,20 @@ int main(void)
     h = take();
     CHECK(HAS(h, "nx: perf: hitch mode 1 field 116 battle 324 frame 16.0 ms | work 15.0 limit 0.0 bgfx.frame 1.0 | "
                  "timed 0.0 unattributed 15.0\n"));
-    CHECK(HAS(h, "\nnx: perf: hitch rt: submit 2.0 cmds 398.0 flip 3.0 | next 10 max submit 80.0 cmds 398.0 flip 25.0 | "
-                 "cmds by type (+0): tex+ 0/0.0 upd 0/0.0 prog 0/0.0 buf 0/0.0 tex- 1/398.0 "));
-    CHECK(HAS(h, "\nnx: perf: hitch rt: submit 80.0 cmds 1.0 flip 3.0 | next 10 max submit 80.0 cmds 1.0 flip 3.0 | "));
+    CHECK(HAS(h, "\nnx: perf: hitch rt: submit 2.0 cmds 400.0 flip 3.0 | prev 2 max submit 9.0 cmds 4.0 flip 17.0 | next 10 "
+                 "max submit 80.0 cmds 400.0 flip 25.0 | cmds by type (+0): tex+ 0/0.0 upd 0/2.0 prog 0/0.0 buf 0/0.0 "
+                 "tex- 1/398.0 "));
+    /* the pairing: the 390 ms wait sits next to render frame 9's 398 ms command, two before its own (-2) */
+    const char *w = strstr(h, "nx: perf: hitch mode 1 field 116 battle 324 frame 406.0 ms | work 16.0 limit 0.0 "
+                              "bgfx.frame 390.0 | timed 0.0 unattributed 16.0\n");
+    CHECK(w);
+    static const char want_rt[] = "\nnx: perf: hitch rt: submit 2.0 cmds 1.0 flip 3.0 | prev 2 max submit 2.0 cmds 400.0 "
+                                  "flip 3.0 | next 10 max submit 80.0 cmds 1.0 flip 25.0 | cmds by type (-2): tex+ 0/0.0 "
+                                  "upd 0/2.0 prog 0/0.0 buf 0/0.0 tex- 1/398.0 ";
+    const char *wrt = strstr(w, "\nnx: perf: hitch rt: ");   /* the 406 ms hitch's own rt line, the first after it */
+    CHECK(wrt && !strncmp(wrt, want_rt, sizeof want_rt - 1));
+    CHECK(HAS(h, "\nnx: perf: hitch rt: submit 80.0 cmds 1.0 flip 3.0 | prev 2 max submit 2.0 cmds 1.0 flip 3.0 | next 10 "
+                 "max submit 80.0 cmds 1.0 flip 3.0 | "));
     CHECK(!HAS(h, "frame 200.0"));
     /* nothing over 50 ms: no line */
     for (uint32_t f = 31; f <= 45; f++, t += 16) {

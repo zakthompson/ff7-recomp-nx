@@ -74,9 +74,9 @@ void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf, int finish);
 int ff7r_perf_window_text(char *buf, size_t n);
 /* Hitches (src/nx/nx_perf.h nx_perf_hitch): the lines of the frames found to be hitches so far (each is decided a
  * frame or two after it ends, once its render frame is in, and logged NX_PERF_HITCH_NEXT render frames later).
- * ff7r_perf_hitch_pending: their bytes waiting (0: none); ff7r_perf_hitch_take moves them into buf (n >= 4096 holds
- * them all, with a last "N hitch(es) not logged (no room)" line when some were dropped) and returns the length. Game
- * thread only. */
+ * ff7r_perf_hitch_pending: an upper bound on take's length (0: none waiting); ff7r_perf_hitch_take moves them into buf
+ * (n >= NX_PERF_HITCH_TEXT + 64 holds them all, with a last "N hitch(es) not logged (no room)" line when some were
+ * dropped: all the waiting ones when buf is short) and returns the length. Game thread only. */
 size_t ff7r_perf_hitch_pending(void);
 int ff7r_perf_hitch_take(char *buf, size_t n);
 /* The audio feeder's mix times and underruns since the last call (for nx_perf_sys). */

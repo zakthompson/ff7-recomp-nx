@@ -472,7 +472,11 @@ static int test_hitch(void)
     nx_perf_io_add(&h.tex_game, 7100, 0);
     h.interp_us = 0;
     CHECK(nx_perf_hitch_is(&h));
-    /* render frames: its own, then 2 of the next (one with more command time) */
+    /* render frames: the one before its own (its own maxima: a 30 ms flip that is not in next's), its own, then 2 of the
+     * next (one with more command time) */
+    nx_perf_rtf p1 = { 0 };
+    p1.submit_us = 4000; p1.cmds_us = 5000; p1.flip_us = 30000;
+    nx_perf_hitch_rt_prev(&h, &p1, -1);
     nx_perf_rtf r = { 0 };
     r.submit_us = 9000; r.cmds_us = 41000; r.flip_us = 17000;
     r.cmd_n[NX_PERF_CMD_TEX] = 12; r.cmd_us[NX_PERF_CMD_TEX] = 30000;
@@ -484,7 +488,8 @@ static int test_hitch(void)
     nx_perf_rtf r3 = { 0 };
     r3.submit_us = 1000; r3.cmds_us = 1000; r3.flip_us = 20000;
     nx_perf_hitch_rt(&h, &r3);
-    CHECK(h.rt_n == 3 && h.most_at == 1 && h.own.cmds_us == 41000 && h.max_flip_us == 20000 && h.max_submit_us == 12000);
+    CHECK(h.rt_n == 3 && h.prev_n == 1 && h.most_at == 1 && h.own.cmds_us == 41000 && h.max_flip_us == 20000 &&
+          h.max_submit_us == 12000 && h.prev_flip_us == 30000);
     char buf[2048];
     const int n = nx_perf_hitch_text(&h, buf, sizeof buf);
     CHECK(n > 0 && (size_t)n == strlen(buf));
@@ -493,8 +498,8 @@ static int test_hitch(void)
     CHECK(HAS(buf, "\nnx: perf: hitch files: fopen 2/44.0 (fail 1) stat 2/24.0 (fail 2) access 1/1.0 (fail 0) find 0/0.0 "
                    "(fail 0) scan 1/5.0 (fail 1) | map 1/90.0 (rel 1/90.0, missing 1) | mod stat 0/0.0 extract 1/1.0/0.5 | "
                    "reads 1/0.6/4.0 | lzss 1/38.0 | tex game 1/7.1 mod 0/0.0/0.0 (png 0/0.0) | interp 0.0\n"));
-    CHECK(HAS(buf, "\nnx: perf: hitch rt: submit 9.0 cmds 41.0 flip 17.0 | next 2 max submit 12.0 cmds 398.0 flip 20.0 | "
-                   "cmds by type (+1): tex+ 0/0.0 upd 0/0.0 prog 0/0.0 buf 0/0.0 tex- 40/390.0 fb 0/0.0 read 0/0.0 "
+    CHECK(HAS(buf, "\nnx: perf: hitch rt: submit 9.0 cmds 41.0 flip 17.0 | prev 1 max submit 4.0 cmds 5.0 flip 30.0 | "
+                   "next 2 max submit 12.0 cmds 398.0 flip 20.0 | cmds by type (+1): tex+ 0/0.0 upd 0/0.0 prog 0/0.0 buf 0/0.0 tex- 40/390.0 fb 0/0.0 read 0/0.0 "
                    "other 0/0.0\n"));
     /* the calls, slowest first; the mapping and the 1 ms access are not named */
     const char *f1 = strstr(buf, "\nnx: perf: hitch file 41.0 fopen fail direct/battle/rtaa.p\n");
@@ -514,6 +519,21 @@ static int test_hitch(void)
     slow.submit_us = 55000; slow.cmds_us = 3000; slow.flip_us = 2000;
     nx_perf_hitch_rt(&h, &slow);
     CHECK(nx_perf_hitch_is(&h));
+    /* the render stall two before its own (a long bgfx.frame's cause): the most command time, at -2 */
+    nx_perf_hitch_reset(&h);
+    h.interval_us = 406000;
+    nx_perf_rtf stall = { 0 }, quick = { 0 };
+    stall.cmds_us = 398000; stall.cmd_n[NX_PERF_CMD_TEXDEL] = 1; stall.cmd_us[NX_PERF_CMD_TEXDEL] = 398000;
+    quick.cmds_us = 1000; quick.submit_us = 2000; quick.flip_us = 3000;
+    nx_perf_hitch_rt_prev(&h, &stall, -2);
+    nx_perf_hitch_rt_prev(&h, &quick, -1);
+    nx_perf_hitch_rt(&h, &quick);
+    nx_perf_hitch_rt(&h, &quick);
+    CHECK(h.most_at == -2 && h.prev_n == 2 && h.prev_cmds_us == 398000 && h.max_cmds_us == 1000);
+    CHECK(nx_perf_hitch_text(&h, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "\nnx: perf: hitch rt: submit 2.0 cmds 1.0 flip 3.0 | prev 2 max submit 2.0 cmds 398.0 flip 3.0 | "
+                   "next 1 max submit 2.0 cmds 1.0 flip 3.0 | cmds by type (-2): tex+ 0/0.0 upd 0/0.0 prog 0/0.0 "
+                   "buf 0/0.0 tex- 1/398.0 "));
     /* no render frame, unknown scene */
     nx_perf_hitch_reset(&h);
     h.interval_us = 60000; h.work_us = 60000; h.timed_us = 70000;   /* timed over work: unattributed 0 */

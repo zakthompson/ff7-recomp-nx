@@ -293,7 +293,7 @@ int main(int argc, char **argv)
             /* another thread called exit, _exit or abort (nx_exit.c logged it and parked it): exit here, so atexit
              * runs on this thread in its usual order (M2-R30) */
             nx_logf("nx: exit(%d) handed over by another thread: exiting on the main thread", code);
-            nx_frames_drain();   /* the frame log's last queued lines (the quick menu's Quit comes this way), as the normal end does */
+            nx_frames_drain_all();   /* the frame log's last queued lines (the quick menu's Quit comes this way), as the normal end does */
             nx_perf_apm_restore("exit");   /* the stock clocks back before exit() (nothing when none was changed) */
             nx_log_sync_game();
             const char *fatal = nx_fatal_handoff_message();   /* a static_fatal on the game thread: say so first */
@@ -320,7 +320,7 @@ int main(int argc, char **argv)
     }
     if (reaped) nx_logf("nx: reaped %u detached thread(s)", reaped);   /* the count the rate limit still held */
     threadWaitForExit(&th);
-    nx_frames_drain();   /* the last window the game thread queued */
+    nx_frames_drain_all();   /* the last window the game thread queued, and the hitch lines waiting */
     threadClose(&th);
     if (!atomic_load(&g_game_started)) {
         /* ff7_boot_and_run failed before the game's entry ran (a wrong ff7_en.exe passes nx_first_missing, which only

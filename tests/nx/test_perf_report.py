@@ -12,12 +12,16 @@ Hand-worked numbers for tests/nx/data/perf_sample.log:
   That log is the first measurement build's format (no swap/finish, present, finish tag or render core): it still parses.
 
 Hand-worked numbers for tests/nx/data/perf2_sample.log (FF7_GL_NOFINISH=alt, the second build's format):
-  mode 1 per finish tag: keep 1 window 250 frames, skip 2 windows 580 frames (280+300), mixed 1 window 270 frames.
+  mode 1 per finish tag: keep 1 window 250 frames, skip 2 windows 580 frames (280+300). The mixed window (270 frames) is
+  mode 0's, the field window after a battle: a battle's own windows are all keep or all skip (the switch comes on its
+  first frame, before that frame is tagged).
     skip: work (9.0*280 + 8.0*300)/580 = 8.48 -> 8.5, maxima [14, 12] -> p95 14.0; bgfx.frame (0.5*280+0.4*300)/580 =
     0.45 -> 0.4, p95 2.0; submit (3.3*280+3.0*300)/580 = 3.14 -> 3.1/4.0; flip (1.2*280+1.0*300)/580 = 1.10 -> 1.1/2.0;
     swap (1.1*280+1.0*300)/580 = 1.05 -> 1.0/1.8; finish 0.0/0.0; gpu (8.4*280+7.0*300)/580 = 7.68 -> 7.7/11.0;
     waitSubmit (2.0*280+3.0*300)/580 = 2.52 -> 2.5; present 560/20/0/0/0 -> 0.00% over 25 ms.
-    keep: present 150/80/20/0/0 -> 20/250 = 8.00% over 25 ms. mixed: 200/60/10/0/0 -> 10/270 = 3.70%.
+    keep: present 150/80/20/0/0 -> 20/250 = 8.00% over 25 ms. mode 0 mixed: 200/60/10/0/0 -> 10/270 = 3.70%.
+  hitches: 612 (mode 0, frame), the render-only 21.9 ms frame whose own render frame took 6.3+398+22 = 426.3, the
+    406 ms frame whose bgfx.frame (390) waited on that render frame (prev, at -2), then 120: in that order by cost.
   no apm tag anywhere: no battle clock split.
   sys: render core c1 in 2 windows, c2 in 1; by core avg (2+0+0)/3 = 1, (86+96+10)/3 = 64, (2+0+50)/3 = 17.
 """
@@ -115,9 +119,10 @@ def test_cli_exit_codes(tmp_path):
 def test_finish_tags_and_split():
     mod = load()
     r = analysed(SAMPLE2)
-    assert sorted(r["modes"][1]) == ["finish keep", "finish mixed", "finish skip"]
-    assert sorted(r["modes"][0]) == ["finish keep"]
-    assert sorted(r["by_finish"][1]) == ["keep", "mixed", "skip"] and sorted(r["by_apm"][1]) == ["-"]
+    assert sorted(r["modes"][1]) == ["finish keep", "finish skip"]
+    assert sorted(r["modes"][0]) == ["finish keep", "finish mixed"]
+    assert sorted(r["by_finish"][1]) == ["keep", "skip"] and sorted(r["by_apm"][1]) == ["-"]
+    assert r["by_finish"][0]["mixed"]["frames"] == 270
     g = r["by_finish"][1]["skip"]
     assert (g["windows"], g["frames"]) == (2, 580)
     assert abs(mod.avg_of(g, "flip") - (1.2 * 280 + 1.0 * 300) / 580) < 1e-9
@@ -129,8 +134,9 @@ def test_finish_tags_and_split():
     assert "battle finish split (mode 1)" in out
     assert "  keep          1    250 | 9.0/20.0 | 6.0/12.0 | 3.3/4.0 | 15.0/20.0 | 1.0/1.5 | 13.9/18.0 | 8.5/11.0 | 0.2 | 8.00" in out
     assert "  skip          2    580 | 8.5/14.0 | 0.4/2.0 | 3.1/4.0 | 1.1/2.0 | 1.0/1.8 | 0.0/0.0 | 7.7/11.0 | 2.5 | 0.00" in out
-    assert ("  mixed (a switch inside the window)    1    270 | 8.5/16.0 | 4.0/10.0 | 3.2/4.0 | 8.0/18.0 | 1.0/1.5 | "
-            "7.0/16.0 | 8.0/10.0 | 1.0 | 3.70") in out
+    split = out.split("battle finish split (mode 1)")[1]
+    assert "mixed" not in split.split("\n\n")[0]   # no battle window is mixed
+    assert "mode 0 finish mixed: 1 windows, 270 frames, undrawn 4" in out
     assert "mode 1 finish skip: 2 windows, 580 frames, undrawn 0, draws 575" in out
     assert "flip 1.1/2.0 swap 1.0/1.8 finish 0.0/0.0 cmds 0.3/0.5 waitSubmit 2.5 gpu 7.7/11.0" in out
     assert "present (swap to swap, ms <=17.5/<=25/<=34/<=50/>50): 150/80/20/0/0, 8.00% over 25 ms" in out
@@ -164,25 +170,35 @@ def test_both_tags_group_apart():
 def test_hitches_and_failed_opens():
     r = analysed(SAMPLE2)
     hs = r["hitches"]
-    assert len(hs) == 3 and r["hitches_lost"] == 1
+    assert len(hs) == 4 and r["hitches_lost"] == 1
     h = hs[0]
     assert (h["mode"], h["field"], h["battle"], h["frame"], h["unattr"]) == (0, "116", "-", 612.0, 388.0)
     assert h["files"]["fopen"] == (410, 180.0, 290) and h["files"]["scan"] == (31, 6.0, 31)
     assert h["map"] == (740, 12.0, 31) and h["lzss"] == (1, 38.0) and h["tex_game"] == (54, 71.0)
     assert h["rt"]["max_cmds"] == 41.0 and h["rt"]["types"]["tex+"] == (12, 30.0)
     assert h["ops"][0] == (41.0, "fopen", True, "direct/battle/rtaa.p") and len(h["ops"]) == 5
+    assert h["rt"]["prev"] == 0 and h["rt"]["most_at"] == 0   # the first build's rt line (no prev): still parses
     assert hs[1]["rt"] is None and hs[2]["rt"]["types"]["tex-"] == (120, 390.0)
+    # the pairing: the 406 ms frame's bgfx.frame wait, next to the render stall two before its own
+    w = hs[3]
+    assert (w["frame"], w["bfr"]) == (406.0, 390.0)
+    assert (w["rt"]["prev"], w["rt"]["prev_cmds"], w["rt"]["max_cmds"], w["rt"]["most_at"]) == (2, 398.0, 0.5, -2)
+    assert w["rt"]["types"]["tex-"] == (120, 390.0)
     g = r["by_apm"][0]["-"]
     assert g["open_failed"] == 2 and g.get("open_failed_seen")
     out = "\n".join(load().report(r))
-    assert "hitches (a game frame or its render frame over 50 ms): 3 logged, 1 not logged (no room)" in out
+    assert "hitches (a game frame or its render frame over 50 ms): 4 logged, 1 not logged (no room)" in out
     assert "  mode 0: 2 (2 game frames over 50 ms, 0 render-only); frame avg/max 366/612 ms" in out
-    assert "  mode 1: 1 (0 game frames over 50 ms, 1 render-only)" in out
+    assert "  mode 1: 2 (1 game frames over 50 ms, 1 render-only)" in out
     assert "    direct/battle fopen 2 59.0\n    mods/Textures stat 2 26.0" in out
     assert "their most-command frames by type (n/ms): tex- 120/390.0 fb 2/6.0" in out
     assert "  io: open 5 1.5ms (failed 2) stat" in out
-    slowest = out.split("  slowest (ms):")[1].splitlines()
-    assert slowest[1].strip().startswith("612.0") and slowest[3].strip().startswith("21.9")
+    slowest = out.split("  slowest (ms;")[1].splitlines()
+    assert slowest[1].split()[:2] == ["612.0", "67.0"]
+    assert slowest[2].split()[:2] == ["21.9", "426.3"]   # render-only: ranked by its render frame
+    assert slowest[3].split()[:2] == ["406.0", "4.6"] and "| 16 390 0 16 |" in slowest[3]
+    assert slowest[3].endswith("| prev 6/398/22 own+next 3/0/1")
+    assert slowest[4].split()[:2] == ["120.0", "-"]
 
 
 def test_old_logs_have_no_hitches():

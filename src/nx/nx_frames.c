@@ -133,8 +133,48 @@ void nx_frames_queue_pop(nx_frames_queue *q)
     atomic_store_explicit(&q->tail, tail + 1, memory_order_release);   /* the slot is free once the count moves */
 }
 
+/* ---- the hitch lines' ring (one producer, one consumer; see nx_frames.h) ---- */
+
+uint32_t nx_frames_hring_free(nx_frames_hring *r)
+{
+    const uint32_t head = atomic_load_explicit(&r->head, memory_order_relaxed);   /* only this thread writes it */
+    const uint32_t tail = atomic_load_explicit(&r->tail, memory_order_acquire);   /* the pump is done with those bytes */
+    return NX_FRAMES_HRING - (head - tail);
+}
+
+int nx_frames_hring_put(nx_frames_hring *r, const char *text, size_t n)
+{
+    if (n > nx_frames_hring_free(r)) return 0;
+    const uint32_t head = atomic_load_explicit(&r->head, memory_order_relaxed);
+    const uint32_t at = head % NX_FRAMES_HRING, first = NX_FRAMES_HRING - at < n ? NX_FRAMES_HRING - at : (uint32_t)n;
+    memcpy(r->text + at, text, first);
+    memcpy(r->text, text + first, n - first);
+    atomic_store_explicit(&r->head, head + (uint32_t)n, memory_order_release);   /* the bytes before the count */
+    return 1;
+}
+
+uint32_t nx_frames_hring_peek(nx_frames_hring *r, const char **a, uint32_t *na, const char **b, uint32_t *nb)
+{
+    const uint32_t tail = atomic_load_explicit(&r->tail, memory_order_relaxed);   /* only the pump writes it */
+    const uint32_t head = atomic_load_explicit(&r->head, memory_order_acquire);
+    const uint32_t n = head - tail, at = tail % NX_FRAMES_HRING;
+    *na = NX_FRAMES_HRING - at < n ? NX_FRAMES_HRING - at : n;
+    *nb = n - *na;
+    *a = r->text + at;
+    *b = r->text;
+    return n;
+}
+
+void nx_frames_hring_pop(nx_frames_hring *r, uint32_t n)
+{
+    const uint32_t tail = atomic_load_explicit(&r->tail, memory_order_relaxed);
+    const uint32_t used = atomic_load_explicit(&r->head, memory_order_acquire) - tail;
+    atomic_store_explicit(&r->tail, tail + (n < used ? n : used), memory_order_release);   /* the bytes are free */
+}
+
 #ifdef __SWITCH__
 #include "nx_log.h"
+#include "nx_perf.h"
 #include <stdarg.h>
 #include <switch.h>
 /* Switch 2 only (libounce): libnx has no OunceVK, no vi2 and no nwindowGetPresentInterval */
@@ -189,6 +229,8 @@ static void test_crash_tick(uint64_t now, uint64_t freq)
 static nx_frames g_f;
 static nx_frames_clock g_clk;
 static nx_frames_queue g_q;   /* to nx_main's pump (nx_frames_drain) */
+static nx_frames_hring g_hr;   /* FF7_PERF's hitch lines, to the pump */
+static char g_hstage[NX_PERF_HITCH_TEXT + 128];   /* the game thread's copy of them on the way into g_hr */
 static int g_started, g_off, g_logged_start;
 
 /* Appends one line (and its newline) to a queue slot; a line past the slot's end is cut, and still ends in a newline. */
@@ -337,23 +379,21 @@ void nx_frames_tick(int mode)
     }
     if (g_perf) {
         ff7r_perf_frame(mode, now, apm, finish);
-        /* FF7_PERF's hitch lines, as soon as one is decided, in a slot of their own while two are free (the window's
-         * keeps one); they wait otherwise (ff7_perf.c drops the oldest when its buffer is full, and says so) */
-        if (ff7r_perf_hitch_pending && ff7r_perf_hitch_take && ff7r_perf_hitch_pending() &&
-            nx_frames_queue_free(&g_q) >= 2) {
-            char *t = nx_frames_queue_begin(&g_q);
-            if (t) {
-                const size_t len = strlen(t);
-                const int r = len + 2 < NX_FRAMES_QTEXT ? ff7r_perf_hitch_take(t + len, NX_FRAMES_QTEXT - len - 1) : 0;
-                if (r > 0) { t[len + (size_t)r] = '\n'; t[len + (size_t)r + 1] = 0; }
-                else t[len] = 0;
-                nx_frames_queue_commit(&g_q);
+        /* FF7_PERF's hitch lines into their ring as soon as they are decided, when the ring has room for all of them;
+         * they wait in ff7_perf.c otherwise (which counts what it has to drop when its own buffer fills, and says so).
+         * No SD write here or at the pump until a window's lines go out (see nx_frames.h). */
+        const size_t pend = ff7r_perf_hitch_pending && ff7r_perf_hitch_take ? ff7r_perf_hitch_pending() : 0;
+        if (pend && pend + 1 <= nx_frames_hring_free(&g_hr)) {
+            const int r = ff7r_perf_hitch_take(g_hstage, sizeof g_hstage - 1);
+            if (r > 0) {
+                g_hstage[r] = '\n';
+                nx_frames_hring_put(&g_hr, g_hstage, (size_t)r + 1);   /* fits: r <= pend */
             }
         }
     }
     nx_frames_add(&g_f, nx_frames_clock_step(&g_clk, now, freq), mode);
     if (!nx_frames_window_due(&g_clk, now, freq, NX_FRAMES_WINDOW_S)) return;
-    /* the window's text goes to a queue slot; nx_main's pump writes it (an fsync per line, off this thread). A full
+    /* the window's text goes to a queue slot; nx_main's pump writes it (one fsync per slot, off this thread). A full
      * queue drops the window (counted, said in the next slot); its OunceVK counters carry over to the next one. */
     char *t = nx_frames_queue_begin(&g_q);
     if (t) {
@@ -388,17 +428,34 @@ void nx_frames_tick(int mode)
     nx_frames_clock_rebase(&g_clk, now);
 }
 
+/* the hitch lines in their ring, out in one write (sync: then one fsync) */
+static void hitch_out(int sync)
+{
+    const char *a, *b;
+    uint32_t na, nb;
+    const uint32_t n = nx_frames_hring_peek(&g_hr, &a, &na, &b, &nb);
+    if (!n) return;
+    nx_log_lines(a, na, b, nb, sync);
+    nx_frames_hring_pop(&g_hr, n);
+}
+
 void nx_frames_drain(void)
 {
     const char *t;
     while ((t = nx_frames_queue_front(&g_q))) {
-        for (const char *p = t; *p;) {
-            const char *e = strchr(p, '\n');
-            const int n = e ? (int)(e - p) : (int)strlen(p);
-            if (n) nx_logf("%.*s", n, p);
-            p += n + (e ? 1 : 0);
-        }
+        hitch_out(0);   /* the hitches decided so far, first: the slot's fsync below covers them */
+        nx_log_lines(t, strlen(t), NULL, 0, 1);   /* the slot's lines: one lock, one fsync (it was one per line) */
         nx_frames_queue_pop(&g_q);
     }
+    /* a long cluster of hitches: room made before the ring fills, written but not synced (the next window syncs) */
+    const char *a, *b;
+    uint32_t na, nb;
+    if (nx_frames_hring_peek(&g_hr, &a, &na, &b, &nb) >= NX_FRAMES_HRING / 2) hitch_out(0);
+}
+
+void nx_frames_drain_all(void)
+{
+    nx_frames_drain();
+    hitch_out(1);
 }
 #endif

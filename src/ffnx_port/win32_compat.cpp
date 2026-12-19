@@ -390,20 +390,23 @@ static BOOL find_next(find_state *fs, LPWIN32_FIND_DATAA data) {
     }
     return FALSE;
 }
-static HANDLE ff7r_find_first(LPCSTR spec, LPWIN32_FIND_DATAA data);
+static HANDLE ff7r_find_first(LPCSTR spec, LPWIN32_FIND_DATAA data, char *where, size_t wn);
 HANDLE FindFirstFileA(LPCSTR spec, LPWIN32_FIND_DATAA data) {
     FF7R_PERF_T0(t0);   // FF7_PERF: the listing's start (the mapping, the open, the first match)
-    HANDLE r = ff7r_find_first(spec, data);
-    FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_FIND, t0, r != INVALID_HANDLE_VALUE, spec));
+    char where[1024];   // FF7_PERF: the mapped folder, named as the game's own listings are (cut to the game folder)
+    where[0] = 0;
+    HANDLE r = ff7r_find_first(spec, data, t0 ? where : nullptr, sizeof where);
+    FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_FIND, t0, r != INVALID_HANDLE_VALUE, where[0] ? where : spec));
     return r;
 }
-static HANDLE ff7r_find_first(LPCSTR spec, LPWIN32_FIND_DATAA data) {
+static HANDLE ff7r_find_first(LPCSTR spec, LPWIN32_FIND_DATAA data, char *where, size_t wn) {
     find_state *fs = new find_state();
     char mapped[1024];
     snprintf(fs->dir, sizeof fs->dir, "%s", host_path(spec, mapped, sizeof mapped));
     char *slash = strrchr(fs->dir, '/'); char *bs = strrchr(fs->dir, '\\'); if (bs > slash) slash = bs;
     if (slash) { snprintf(fs->pat, sizeof fs->pat, "%s", slash + 1); *slash = 0; }
     else { snprintf(fs->pat, sizeof fs->pat, "%s", fs->dir); snprintf(fs->dir, sizeof fs->dir, "."); }
+    if (where) snprintf(where, wn, "%s", fs->dir);   // the folder listed, as the game's FindFirstFileA names it
     if (!strcmp(fs->pat, "*.*")) snprintf(fs->pat, sizeof fs->pat, "*");
     fs->d = opendir(fs->dir);
     if (!fs->d || !find_next(fs, data)) { if (fs->d) closedir(fs->d); delete fs; return INVALID_HANDLE_VALUE; }

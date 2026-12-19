@@ -54,6 +54,23 @@ void nx_logf(const char *fmt, ...)
     mutexUnlock(&g_lock);
 }
 
+void nx_log_lines(const char *a, size_t na, const char *b, size_t nb, int sync)
+{
+    if (!atomic_load(&g_nx_log)) return;
+    if (!b) nb = 0;
+    if (!na && !nb) return;
+    const char last = nb ? b[nb - 1] : a[na - 1];
+    mutexLock(&g_lock);
+    FILE *f = atomic_load(&g_nx_log);   /* again under the lock, as nx_logf */
+    if (f) {
+        if (na) fwrite(a, 1, na, f);
+        if (nb) fwrite(b, 1, nb, f);
+        if (last != '\n') fputc('\n', f);
+        if (sync) sync_file(f);
+    }
+    mutexUnlock(&g_lock);
+}
+
 /* FFNx's log (external/FFNx/src/log.cpp: FFNx.log in the game folder, opened by FFNx's init and never closed): a weak
  * reference, so the NROs without FFNx link it as NULL. */
 extern FILE *app_log __attribute__((weak));

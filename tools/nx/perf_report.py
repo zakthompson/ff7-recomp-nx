@@ -12,10 +12,11 @@ the sys lines (clocks and apm configurations seen, cpu% and idle% averages, the 
 underruns), the GPU timer's rate check, the experiments' own lines, and the two splits: mode 1's windows per apm
 configuration (battle clock split) and per glFinish state (battle finish split), side by side. Last the hitches (a
 game frame, or the render frame made of it, over 50 ms; "nx: perf: hitch ..." lines): a count per mode with the file
-calls' average time and failures, the slowest ten, the failed file calls of the named slowest by path prefix (the
-first two folders), and the bgfx command types of the render frames over 50 ms.
-Logs from before the swap/finish split and the present buckets (the first measurement build), and from before the
-failed-open count and the hitch lines, still parse.
+calls' average time and failures, the slowest ten (by the game frame, or its own render frame when longer; with the
+render maxima of the two frames before its own, which a long bgfx.frame waited on), the failed file calls of the named
+slowest by path prefix (the first two folders), and the bgfx command types of the render frames over 50 ms.
+Logs from before the swap/finish split and the present buckets (the first measurement build), from before the
+failed-open count and the hitch lines, and hitch rt lines without the "prev" group, still parse.
 --from starts at the first line matching the regex (inclusive), --to stops at the first line after that which
 matches (exclusive). Exit 0, or 2 when there are no perf lines.
 """
@@ -153,15 +154,38 @@ def hitch_files(h, body):
         h["interp"] = float(m.group(1))
 
 
+HRT_BODY_RE = re.compile(
+    r"submit (?P<submit>[\d.]+) cmds (?P<cmds>[\d.]+) flip (?P<flip>[\d.]+) "
+    r"(?:\| prev (?P<prev>\d+) max submit (?P<p_submit>[\d.]+) cmds (?P<p_cmds>[\d.]+) flip (?P<p_flip>[\d.]+) )?"
+    r"\| next (?P<next>\d+) max submit (?P<m_submit>[\d.]+) cmds (?P<m_cmds>[\d.]+) flip (?P<m_flip>[\d.]+) \| "
+    r"cmds by type \((?P<most>[+-]\d+)\):(?P<types>.*)")
+
+
 def hitch_rt(h, body):
-    m = re.match(r"submit ([\d.]+) cmds ([\d.]+) flip ([\d.]+) \| next (\d+) max submit ([\d.]+) cmds ([\d.]+) "
-                 r"flip ([\d.]+) \| cmds by type \(\+(\d+)\):(.*)", body)
+    """the rt line: its own render frame, the two before it (prev, fix round 1; absent in older logs), the maxima over
+    its own and the next ones, and the command split of the frame with the most command time (at -2..+10)"""
+    m = HRT_BODY_RE.match(body)
     if not m:
         return
-    h["rt"] = {"submit": float(m.group(1)), "cmds": float(m.group(2)), "flip": float(m.group(3)),
-               "next": int(m.group(4)), "max_submit": float(m.group(5)), "max_cmds": float(m.group(6)),
-               "max_flip": float(m.group(7)), "most_at": int(m.group(8)),
-               "types": {t: (int(n), float(ms)) for t, n, ms in re.findall(r" (\S+) (\d+)/([\d.]+)", m.group(9))}}
+    f = lambda k: float(m.group(k))
+    prev = int(m.group("prev")) if m.group("prev") else 0
+    h["rt"] = {"submit": f("submit"), "cmds": f("cmds"), "flip": f("flip"),
+               "prev": prev, "prev_submit": f("p_submit") if prev else 0.0, "prev_cmds": f("p_cmds") if prev else 0.0,
+               "prev_flip": f("p_flip") if prev else 0.0,
+               "next": int(m.group("next")), "max_submit": f("m_submit"), "max_cmds": f("m_cmds"),
+               "max_flip": f("m_flip"), "most_at": int(m.group("most")),
+               "types": {t: (int(n), float(ms)) for t, n, ms in re.findall(r" (\S+) (\d+)/([\d.]+)", m.group("types"))}}
+
+
+def hitch_render(h):
+    """its own render frame's time (submit + cmds + flip), 0 when it was not found"""
+    rt = h["rt"]
+    return rt["submit"] + rt["cmds"] + rt["flip"] if rt else 0.0
+
+
+def hitch_cost(h):
+    """what makes it a hitch: the game frame, or its own render frame when that is longer (a render-only stall)"""
+    return max(h["frame"], hitch_render(h))
 
 
 def analyse(lines, start=None, end=None):
@@ -394,19 +418,25 @@ def hitches_text(hitches, lost):
         out.append(f"  mode {mode}: {n} ({game} game frames over 50 ms, {n - game} render-only); frame avg/max "
                    f"{sum(h['frame'] for h in hs) / n:.0f}/{max(h['frame'] for h in hs):.0f} ms, unattributed avg "
                    f"{sum(h['unattr'] for h in hs) / n:.0f} ms; per hitch avg: {part}")
-    out.append("  slowest (ms): frame mode scene | work timed unattributed | fopen/stat fail | reads lzss tex game/mod | "
-               "rt max submit/cmds/flip")
-    for h in sorted(hitches, key=lambda h: -h["frame"])[:10]:
+    out.append("  slowest (ms; by the game frame, or its own render frame when longer): frame render mode scene | work "
+               "bgfx.frame timed unattributed | fopen/stat fail | reads lzss tex game/mod | rt max submit/cmds/flip of "
+               "the 2 before its own (a long bgfx.frame waited on them), then of its own and the next")
+    for h in sorted(hitches, key=lambda h: -hitch_cost(h))[:10]:
         f = h["files"]
         fail = "/".join(str(f.get(k, (0, 0.0, 0))[2]) for k in ("fopen", "stat"))
         def pair(key):
             v = h.get(key)
             return f"{v[1]:.0f}" if v else "-"
         rt = h["rt"]
-        rts = f"{rt['max_submit']:.0f}/{rt['max_cmds']:.0f}/{rt['max_flip']:.0f}" if rt else "-"
-        out.append(f"    {h['frame']:7.1f} {h['mode']:3d} field {h['field']} battle {h['battle']} | {h['work']:.0f} "
-                   f"{h['timed']:.0f} {h['unattr']:.0f} | {fail} | {pair('reads')} {pair('lzss')} "
-                   f"{pair('tex_game')}/{pair('tex_mod')} | {rts}")
+        if rt:
+            prev = f"{rt['prev_submit']:.0f}/{rt['prev_cmds']:.0f}/{rt['prev_flip']:.0f}" if rt["prev"] else "-"
+            rts = f"prev {prev} own+next {rt['max_submit']:.0f}/{rt['max_cmds']:.0f}/{rt['max_flip']:.0f}"
+            render = f"{hitch_render(h):7.1f}"
+        else:
+            rts, render = "-", "      -"
+        out.append(f"    {h['frame']:7.1f} {render} {h['mode']:3d} field {h['field']} battle {h['battle']} | "
+                   f"{h['work']:.0f} {h['bfr']:.0f} {h['timed']:.0f} {h['unattr']:.0f} | {fail} | {pair('reads')} "
+                   f"{pair('lzss')} {pair('tex_game')}/{pair('tex_mod')} | {rts}")
     prefixes = {}
     for h in hitches:
         for ms, kind, failed, path in h["ops"]:

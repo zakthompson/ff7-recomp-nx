@@ -141,8 +141,8 @@ after every swap (§3). This session logs one detailed line set for every frame 
 calls with their failures and the slowest paths, the mod overlay, reads, the field file's decompression, game and mod
 textures, the untimed rest, and the render thread over that frame and the next 10), and alternates battles with and
 without that glFinish. The world map walk is Q-S1c-3 (a small entry for the evening, same card).
-- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Q-S1c-2 commits
-  (the kit carries bgfx `nx-0005` and `nx-0006`, FFNx `nx-0021` and `nx-0022`, and pcrecomp `nx-0010` and `nx-0011`),
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Q-S1c-2 commits,
+  including perf2's fix round 1 (the hitch ring and the `prev` render frames; the kit carries bgfx `nx-0005` and `nx-0006`, FFNx `nx-0021` and `nx-0022`, and pcrecomp `nx-0010` and `nx-0011`),
   then `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`.
   Expected: exit 0 and `stage: ... for switch1`. No lift or compile cache key changes (bgfx, FFNx and the runtime are
   relinked only).
@@ -164,7 +164,9 @@ without that glFinish. The world map walk is Q-S1c-3 (a small entry for the even
      1. Go through **6 or more field transitions** (doors or screen edges). Note roughly where.
      2. Fight **3 battles** (random encounters are fine). Let each one end normally, on the victory screen; don't flee.
         Across them, use **2 or 3 different spells and a limit break, each for the first time since the game started**
-        (the first cast of each is the one measured). Note roughly which spell or attack, in which battle.
+        (the first cast of each is the one measured). Spread them over the battles: at least one first cast in battle 2
+        and at least one in battle 1 or 3 (battle 2 runs without the glFinish, battles 1 and 3 with it). Note roughly
+        which spell or attack, in which battle.
      3. Don't pause during a battle; if you do, say roughly when. (Q-S1c-1's battle 2 "heavy scene" was the game paused
         mid-battle.) Battle 2 runs without bgfx's glFinish; nothing is meant to look different. If a battle looks or
         feels different (stutter, tearing, a picture behind the input), say which one.
@@ -183,19 +185,29 @@ without that glFinish. The world map walk is Q-S1c-3 (a small entry for the even
   4. **Finish.** In the launcher choose Exit (hbmenu shows), then start ftpd. Tell Claude the session is done.
 - **What Claude reads (exact strings, checked against `src/`, `patches/bgfx/nx-0006`, `patches/ffnx/nx-0022` and
   `patches/pcrecomp/nx-0011` on 2026-12-19):**
-  - per frame over 50 ms (a game frame, or the render frame bgfx made of it), logged about 12 frames after it:
+  - per frame over 50 ms (a game frame, or the render frame bgfx made of it), decided about 12 frames after it and
+    written in a batch just before the next window's lines (up to 5 s later; no SD write of their own while a load is
+    measured; a 64 KB ring, about 40 hitches, so a loading cluster loses none):
     `nx: perf: hitch mode M field F battle B frame I ms | work W limit L bgfx.frame B | timed T unattributed U`, then
     `nx: perf: hitch files: fopen n/ms (fail n) stat n/ms (fail n) access n/ms (fail n) find n/ms (fail n) scan n/ms
     (fail n) | map n/ms (rel n/ms, missing n) | mod stat n/ms extract n/MB/ms | reads n/MB/ms | lzss n/ms | tex game
-    n/ms mod n/MB/ms (png n/ms) | interp ms`, then `nx: perf: hitch rt: submit S cmds C flip F | next K max submit S
-    cmds C flip F | cmds by type (+k): tex+ n/ms upd n/ms prog n/ms buf n/ms tex- n/ms fb n/ms read n/ms other n/ms`
-    (or `nx: perf: hitch rt: - (its render frame was not found)`), then up to 5 lines
+    n/ms mod n/MB/ms (png n/ms) | interp ms`, then `nx: perf: hitch rt: submit S cmds C flip F | prev K max submit S
+    cmds C flip F | next K max submit S cmds C flip F | cmds by type (+k): tex+ n/ms upd n/ms prog n/ms buf n/ms tex-
+    n/ms fb n/ms read n/ms other n/ms` (or `nx: perf: hitch rt: - (its render frame was not found)`), then up to 5 lines
     `nx: perf: hitch file <ms> <kind> <ok|fail> <path>`, slowest first (kind fopen, stat, access, find, scan, modstat
     or extract; paths relative to the game folder, or from `mods/` or `modcache/`). `field` is the game's field id,
     `battle` its battle formation (both as the game holds them; the formation stays after a battle ends).
     `unattributed` is the work no probe timed (the union of the timed spans taken off). Each field transition, battle
     entry and first cast should show at least one; `nx: perf: N hitch(es) not logged (no room)` means some were
-    dropped;
+    dropped (not expected). Reading the rt line: the first group is the hitch's own render frame; `prev` the maxima of
+    the 2 render frames before it, `next` those of its own and the K after it; `(k)` says which frame's commands are
+    split by type, -2..+10 (0: its own). A hitch whose time is in `bgfx.frame` waited on the render frame 2 before its
+    own (bgfx::frame waits for the render frame before the one it submits): its `prev` group and `(-2)` show that
+    stall, and that render frame's own hitch (render-only: a short game frame with a long `cmds` or `submit`) is
+    logged just before it. `upd` holds the UpdateTexture commands and the texture update batch bgfx runs after the
+    last command, so the groups add up to about `cmds`. A pause shows as a hitch too: HOME, the quick menu (hold Minus,
+    press Plus) and each step's final Quit log one long hitch that is almost all `unattributed`, with no file calls;
+    it is not a loading stop;
   - every 5 s and game mode, on the res line: `| io open N Tms (failed F) stat ...` (F: guest paths with a part not on
     the card);
   - once per start, before the game runs: `nx: perf: glfinish: FF7_GL_NOFINISH=alt: battles 2, 4, 6, ... skip bgfx's
@@ -208,9 +220,13 @@ without that glFinish. The world map walk is Q-S1c-3 (a small entry for the even
   - every 5 s and game mode: `nx: perf: mode M n N undrawn U | work A/X limit A bgfx.frame A/X | rt submit A/X flip A/X
     swap A/X finish A/X cmds A/X waitSubmit A | gpu A/X | draws D | present P1/P2/P3/P4/P5 | finish keep|skip|mixed`.
     `flip` is the whole flip; `swap` is eglSwapBuffers, `finish` the glFinish (about 0 in skip windows); `present`
-    counts the render thread's swap-to-swap intervals in <=17.5 / <=25 / <=34 / <=50 / >50 ms. A battle's first window
-    and the field window after it are `finish mixed` (the switch lands inside them). In skip battles, expect flip to
-    drop to about the swap, `waitSubmit` above 0 and `cpu% render` down;
+    counts the render thread's swap-to-swap intervals in <=17.5 / <=25 / <=34 / <=50 / >50 ms. A battle's windows are
+    all `finish keep` or all `finish skip` (the switch comes on the battle's first frame, before that frame is
+    counted); the field window after a battle can be `finish mixed` (it holds frames from both sides of the switch
+    back). In skip battles, expect flip to drop to about the swap, `waitSubmit` above 0 and `cpu% render` down. Judge
+    the glFinish on the windows' averages and present buckets, not on their maxima: battle entries and first casts put
+    their hitches in whichever battle they fall in (the steps spread the first casts over keep and skip battles, and
+    the warm-repeat battle 4 is a skip battle with none);
   - once per window: `nx: perf: sys C/G/E MHz apm conf 0x00020003 handheld | cpu% game G render R (core K, by core
     R0/R1/R2) main M feeder F | idle% ...`: the core the render thread was last on and its time on cores 0, 1 and 2
     (they add up to R);
@@ -220,8 +236,8 @@ without that glFinish. The world map walk is Q-S1c-3 (a small entry for the even
     1.63x short; about 1.0 means it is real ns; 0 in the first line means the driver gave no timestamp there;
   - the clocks line: `nx: clocks cpu 1020 MHz gpu 307 MHz emc 1331 MHz (clkrst rc 0x0)` (stock handheld);
   - the summary: `"$PY" tools/nx/perf_report.py <nx.log> [--from RE --to RE]`, once per start (cut at the
-    `==== nx boot ====` markers): its "hitches" section (a count per mode, the slowest ten, the failed file calls by
-    path prefix, the bgfx command types of slow render frames) and its "battle finish split (mode 1)" table (keep and
+    `==== nx boot ====` markers): its "hitches" section (a count per mode, the slowest ten by the game frame or its
+    own render frame when that is longer, with the `prev` maxima beside each, the failed file calls by path prefix, the bgfx command types of slow render frames) and its "battle finish split (mode 1)" table (keep and
     skip battles side by side); the sys block adds `render thread: last seen on (windows) ...`. Also
     `tools/nx/frame_report.py` as in Q-S1-4 (the game thread's >25 ms share per battle);
   - no new `atmosphere/crash_reports/` entry and no `logs/crash.txt`.
@@ -241,14 +257,16 @@ the same build and card as Q-S1c-2 (run it after Q-S1c-2; no rebuild, no push). 
 - **Card (Claude):** as Q-S1c-2 left it: `config/env.txt` with `FF7_PERF=1` and `FF7_GL_NOFINISH=alt`, Echo-S and Day
   Night off. Move the `logs/` files aside again (a new folder), unless Q-S1c-2's were already pulled and moved.
 - **Zak's steps.** Handheld for the whole session.
-  1. Start "FF7 Recomp NX" (press Play if the launcher shows; black until the title shows, press nothing).
+  1. Start "FF7 Recomp NX" (press Play if the launcher shows). The screen is black until the title shows: press
+     nothing, and don't press HOME or dock until the title shows.
   2. Load a save on the world map (or the nearest save before it and walk out). Walk the world map for 2 minutes, then
      enter a town. Random encounters on the way are fine; let them end normally and don't pause in battle. If there is
      no world map save, say so.
   3. Quick menu (hold Minus, press Plus) -> Quit to launcher, choose Exit (hbmenu shows), start ftpd. Tell Claude the
      session is done.
-- **What Claude reads:** the world map mode's `nx: perf: mode M ...` lines (frame split, present buckets), the hitch
-  lines at the world map's entry and the town's (Q-S1c-2's strings), the sys lines; `perf_report.py` per start.
+- **What Claude reads:** the world map's `nx: perf: mode 2 ...` lines (driver mode 2, FFNx's `MODE_WORLDMAP`: frame
+  split, present buckets), the hitch lines at the world map's entry and the town's (Q-S1c-2's strings and notes: the
+  Quit's pause logs one long, mostly unattributed hitch), the sys lines; `perf_report.py` per start.
 - **Pull (Claude):** the four logs; then set `config/env.txt` back (remove `FF7_PERF` and `FF7_GL_NOFINISH`).
 - **Pass:** world map windows logged and parsed; no crash. Data, not a bar.
 

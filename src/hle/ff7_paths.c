@@ -119,7 +119,7 @@ static __thread int g_no_mods;   /* ff7_host_path_no_mods: this thread's mapping
 
 #ifdef FF7_PERF_PROBES
 static __thread int t_map_flags;   /* FF7_PERF: this thread's mapping in progress (ff7_perf.h FF7R_PERF_OPEN_*) */
-#define MAP_FLAG(f) (t_map_flags |= (f))
+#define MAP_FLAG(f) (FF7R_PERF_ON() ? (void)(t_map_flags |= (f)) : (void)0)   /* FF7_PERF off: one load, no write */
 #else
 #define MAP_FLAG(f) ((void)0)
 #endif
@@ -252,7 +252,7 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
 const char *hle_host_path(const char *guest, char *buf, unsigned n) {
     FF7R_PERF_T0(t0);
 #ifdef FF7_PERF_PROBES
-    t_map_flags = 0;
+    if (FF7R_PERF_ON()) t_map_flags = 0;
 #endif
     const char *r = host_path(guest, buf, n);
     FF7R_PERF(ff7r_perf_open(t0, r, t_map_flags));

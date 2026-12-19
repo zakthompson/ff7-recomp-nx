@@ -32,18 +32,19 @@ static void say(const char *fmt, ...)
 
 #define CHECK(c) do { if (!(c)) { say("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; } } while (0)
 
-/* ff7.log as the SD card has it now (what reached the file, not what a FILE still buffers) */
+/* ff7.log (or nx.log) as the SD card has it now (what reached the file, not what a FILE still buffers) */
 static char g_disk[256 * 1024];
-static const char *disk(void)
+static const char *disk_of(const char *path)
 {
     g_disk[0] = 0;
-    FILE *f = fopen(NX_LOG_DIR "/ff7.log", "rb");
+    FILE *f = fopen(path, "rb");
     if (!f) return g_disk;
     const size_t n = fread(g_disk, 1, sizeof g_disk - 1, f);
     g_disk[n] = 0;
     fclose(f);
     return g_disk;
 }
+static const char *disk(void) { return disk_of(NX_LOG_DIR "/ff7.log"); }
 
 static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_c = PTHREAD_COND_INITIALIZER;
@@ -132,6 +133,17 @@ int main(int argc, char **argv)
     CHECK(strstr(disk(), "held line") == NULL && strstr(disk(), "held stdout line") == NULL);
     set_step(2);
     CHECK(pthread_join(th, NULL) == 0);
+
+    /* nx_log_lines (S1c perf2 fix round 1): a block of lines in two pieces (a ring's wrap, cut mid-line), written as
+     * one; unsynced it may wait in the FILE, and the next synced line writes it ahead of that line; a block missing
+     * its last newline gets one */
+    nx_log_lines("nx: perf: hitch one\nnx: perf: hit", 33, "ch two\n", 7, 0);
+    nx_logf("nx: synced after");
+    d = disk_of(NX_LOG_DIR "/nx.log");
+    const char *h1 = strstr(d, "nx: perf: hitch one\nnx: perf: hitch two\n"), *sa = strstr(d, "nx: synced after\n");
+    CHECK(h1 && sa && h1 < sa);
+    nx_log_lines("window line\nlast without newline", 32, NULL, 0, 1);
+    CHECK(strstr(disk_of(NX_LOG_DIR "/nx.log"), "window line\nlast without newline\n") != NULL);
 
     /* a clean exit: nx_log_close (the last atexit handler) writes what is left of both */
     printf("stdout last\n");

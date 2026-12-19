@@ -738,6 +738,65 @@ static int test_frames_queue(void)
     return 0;
 }
 
+/* FF7_PERF's hitch ring (S1c perf2 fix round 1): whole records in or nothing, out in order as up to two pieces (the
+ * wrap), room again after the pump's pop; a cluster of 40 hitch-sized records fits with none lost. */
+static int hring_take(nx_frames_hring *r, char *out, size_t cap)
+{
+    const char *a, *b;
+    uint32_t na, nb;
+    const uint32_t n = nx_frames_hring_peek(r, &a, &na, &b, &nb);
+    if (n != na + nb || n + 1 > cap) return -1;
+    memcpy(out, a, na);
+    memcpy(out + na, b, nb);
+    out[n] = 0;
+    nx_frames_hring_pop(r, n);
+    return (int)n;
+}
+
+static int test_frames_hring(void)
+{
+    static nx_frames_hring r;
+    static char out[NX_FRAMES_HRING + 1], rec[1600];
+    memset(&r, 0, sizeof r);
+    CHECK(nx_frames_hring_free(&r) == NX_FRAMES_HRING && hring_take(&r, out, sizeof out) == 0);   /* hring_empty */
+    /* hring_order: two records, one write */
+    CHECK(nx_frames_hring_put(&r, "h1\n", 3) && nx_frames_hring_put(&r, "h2\n", 3));
+    CHECK(hring_take(&r, out, sizeof out) == 6 && !strcmp(out, "h1\nh2\n"));
+    /* hring_cluster: 40 records of 1.5 KB (a loading cluster) all fit; the 44th does not, and is not cut */
+    memset(rec, 'x', sizeof rec);
+    rec[sizeof rec - 1] = '\n';
+    int put = 0;
+    while (nx_frames_hring_put(&r, rec, sizeof rec)) put++;
+    CHECK(put == NX_FRAMES_HRING / (int)sizeof rec && put >= 40);
+    CHECK(nx_frames_hring_free(&r) < sizeof rec);
+    CHECK(!nx_frames_hring_put(&r, rec, sizeof rec));   /* all or nothing */
+    CHECK(hring_take(&r, out, sizeof out) == put * (int)sizeof rec && out[sizeof rec - 1] == '\n');
+    CHECK(nx_frames_hring_free(&r) == NX_FRAMES_HRING);
+    /* hring_wraps: a record across the end comes out whole, as two pieces */
+    const char *a, *b;
+    uint32_t na, nb;
+    CHECK(nx_frames_hring_put(&r, "0123456789\n", 11));
+    CHECK(nx_frames_hring_peek(&r, &a, &na, &b, &nb) == 11 && na == 11 && nb == 0);   /* r.head lands mid-ring */
+    nx_frames_hring_pop(&r, 11);
+    for (int i = 0; i < 1000; i++) {
+        char t[32];
+        const int n = snprintf(t, sizeof t, "hitch %d\n", i);
+        CHECK(nx_frames_hring_put(&r, t, (size_t)n));
+        CHECK(hring_take(&r, out, sizeof out) == n && !strcmp(out, t));
+    }
+    int split = 0;
+    for (int i = 0; i < 200 && !split; i++) {   /* until a record straddles the end */
+        CHECK(nx_frames_hring_put(&r, rec, sizeof rec));
+        nx_frames_hring_peek(&r, &a, &na, &b, &nb);
+        split = nb != 0;
+        CHECK(hring_take(&r, out, sizeof out) == (int)sizeof rec && out[sizeof rec - 1] == '\n' && out[0] == 'x');
+    }
+    CHECK(split);
+    nx_frames_hring_pop(&r, 5);   /* popping an empty ring does nothing */
+    CHECK(nx_frames_hring_free(&r) == NX_FRAMES_HRING);
+    return 0;
+}
+
 /* HD rumble mapping (M3 Task 10): amplitude 0..255 to the low and high band amplitudes at 160 and 320 Hz. */
 static int test_rumble(void)
 {
@@ -1640,6 +1699,7 @@ int main(void)
     fails += test_boot_texts_two_sentences();
     fails += test_frames();
     fails += test_frames_queue();
+    fails += test_frames_hring();
     fails += test_rumble();
     fails += test_quickmenu_combo();
     fails += test_quickmenu_masks_pad();

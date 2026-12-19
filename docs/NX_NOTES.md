@@ -1374,14 +1374,18 @@ check Q-M3-15.
   game thread`; after the first window, the display read-backs (`nwindowGetPresentInterval`,
   `vi2QueryDisplayRefreshRate`) once. The M3-R2 evidence.
 - The game thread only formats these lines, into one of 4 static slots (`nx_frames_queue`, `src/nx/nx_frames.c`); the
-  main thread's pump writes the queued slots every 100 ms (`nx_frames_drain`; `nx_logf` fsyncs each line). Before I1
+  main thread's pump writes the queued slots every 100 ms (`nx_frames_drain`; one `nx_log_lines` write and one fsync
+  per slot since S1c perf2's fix round 1, an fsync per line before). FF7_PERF's hitch lines go through a 64 KB ring of
+  their own (`nx_frames_hring`) and are written just before a window's lines, under that window's fsync, when the ring
+  is half full, or at the end (`nx_frames_drain_all`): no SD write of their own during a load. Before I1
   the game thread wrote and fsynced them itself, a stall every 5 s that the histogram left out (M3-R15) but the player
   saw. The window's formatting is now counted in the next frame like any other work. If the pump falls 4 windows
   behind, a window is dropped and the next slot says `nx: frames: N window(s) not logged: the pump was behind`.
 - `FF7_FRAME_LOG=0` (env.txt): no frame log at all (no frame, display or OunceVK lines). Default on. Logged once at
   the first frame: `nx: frames: FF7_FRAME_LOG=0: the frame log is off ...`, or `nx: frames: frame log on: ...`.
 - Tests: `tests/nx/test_nx_pure.c` (`test_frames`: lines, window boundary; `test_frames_queue`: order, full queue,
-  wrap-around).
+  wrap-around; `test_frames_hring`: whole records, a 40-hitch cluster, the wrap); `tests/nx/test_nx_log_stdio.c`
+  (`nx_log_lines`).
 
 ## In-game quick menu (M3 Task 11)
 

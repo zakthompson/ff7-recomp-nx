@@ -49,7 +49,7 @@ int nx_frames_window_text(const nx_frames *f, char *buf, size_t n);
 
 /* The frame log's hand-off from the game thread to nx_main's pump (final review I1): the game thread formats a window's
  * lines into a free slot and commits it; the pump, every 100 ms, writes the oldest committed slot's lines to nx.log
- * (one nx_logf, so one fsync, per line) and frees it. One producer (the game thread) and one consumer (the pump), so two
+ * (all of them under one lock, then one fsync: nx_log_lines) and frees it. One producer (the game thread) and one consumer (the pump), so two
  * counters and no lock; the slots are static, nothing is allocated. A full queue (the pump stalled for 4 windows, 20 s)
  * loses the new window, counted and said in the next slot that is queued. */
 #define NX_FRAMES_QSLOTS 4
@@ -72,13 +72,37 @@ uint32_t nx_frames_queue_free(nx_frames_queue *q);
 const char *nx_frames_queue_front(nx_frames_queue *q);
 void nx_frames_queue_pop(nx_frames_queue *q);
 
+/* FF7_PERF's hitch lines (S1c perf2, fix round 1): a byte ring of their own, not the window queue, so a loading cluster
+ * (many hitches in a row) loses none and adds no SD write of its own. The game thread puts each tick's decided hitches
+ * in whole (all or nothing: what does not fit waits in ff7_perf.c, which counts what it has to drop and says so); the
+ * pump writes them only just before a window's lines (whose one fsync covers them), when the ring is half full
+ * (written, not synced: the next window syncs), and at the end (nx_frames_drain_all). One producer (the game thread),
+ * one consumer (the pump), as the queue; nothing is allocated. */
+#define NX_FRAMES_HRING (64 * 1024)   /* a power of two; about 40 hitches */
+typedef struct nx_frames_hring {
+    _Atomic uint32_t head;       /* bytes put (the game thread writes it) */
+    _Atomic uint32_t tail;       /* bytes written out (the pump writes it) */
+    char text[NX_FRAMES_HRING];
+} nx_frames_hring;
+/* Game thread: the bytes free now (the pump may free more meanwhile); put: n bytes in whole, 1, or nothing, 0. */
+uint32_t nx_frames_hring_free(nx_frames_hring *r);
+int nx_frames_hring_put(nx_frames_hring *r, const char *text, size_t n);
+/* Pump: the bytes waiting, as up to two pieces (a then b: the ring wraps; b's length 0 when it does not); returns the
+ * total, which nx_frames_hring_pop then frees. */
+uint32_t nx_frames_hring_peek(nx_frames_hring *r, const char **a, uint32_t *na, const char **b, uint32_t *nb);
+void nx_frames_hring_pop(nx_frames_hring *r, uint32_t n);
+
 /* Once per frame on the game thread (ff7_platform_frame_window). At the first call: reads FF7_FRAME_LOG (env.txt; "0"
  * turns all of this off) and queues the choice. After the first window: queues the display read-backs, then every 5 s
  * one line per mode and the OunceVK present/acquire/submit stats, and resets. mode: the game's driver mode, -1 when
  * unknown. Nothing is written here: nx_frames_drain does that. */
 void nx_frames_tick(int mode);
-/* nx_main's pump (every 100 ms, and once after the game thread ends): writes the queued lines to nx.log. */
+/* nx_main's pump (every 100 ms): writes the queued windows' lines to nx.log, each slot after the hitch lines waiting
+ * (FF7_PERF), with one fsync per slot; the hitch lines alone only once their ring is half full, unsynced. */
 void nx_frames_drain(void);
+/* At the end (after the game thread ends, and before an exit handed over by another thread): all of it, the hitch lines
+ * too, synced. */
+void nx_frames_drain_all(void);
 /* The one-shot test crash (S1c, Q-S1c-1; nx_main, before the game thread starts): s seconds after the first drawn
  * frame, the game thread logs "nx: test crash: now" and faults on purpose (a data abort: the exception handler, then
  * the system's crash report; the run marker stays, as after a real crash). */

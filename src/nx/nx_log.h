@@ -7,6 +7,7 @@
 extern "C" {
 #endif
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define NX_DIR       "sdmc:/ff7-recomp-nx"
@@ -42,6 +43,12 @@ void nx_log_close(void);
 
 /* One line to nx.log (a newline is added if missing), flushed and fsynced; before init or after shutdown a no-op. */
 void nx_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+/* Lines already formatted (newline-separated), in up to two pieces (a, then b: a ring's wrap; b may be NULL), written
+ * under one lock so no other thread's line lands among them; a newline is added at the end if missing. sync: then one
+ * fflush and fsync; 0: left to the FILE (the next synced line, or nx_log_close, writes and syncs them). Before init or
+ * after shutdown a no-op. */
+void nx_log_lines(const char *a, size_t na, const char *b, size_t nb, int sync);
 
 /* fflush + fsync of ff7.log (the game's own output: stderr's buffer, then stdout's) and FFNx.log (when FFNx is linked);
  * nx_main's pump calls it every second; the teardown, the exit hand-off, abort and nx_fatal call it too. */

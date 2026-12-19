@@ -168,9 +168,10 @@ enum { HP_FREE, HP_OWN, HP_NEXT };
 static hp_t g_hp[HP_N];
 static int g_hp_last = -1;           /* the frame pushed at the last boundary, until bgfx::frame names its render frame */
 static int g_hp_named[HP_N];         /* its render frame is known */
-#define HTEXT 3800                   /* the hitch lines waiting for the queue (taken into a 4096-byte slot) */
+#define HTEXT NX_PERF_HITCH_TEXT      /* the hitch lines waiting for the frame log's hitch ring (nx_frames.c) */
 static char g_htext[HTEXT];
 static size_t g_hlen;
+static uint32_t g_hn;                /* hitches in g_htext */
 static uint32_t g_hlost;             /* hitches dropped: no room */
 
 static void hitch_log(hp_t *e)
@@ -182,6 +183,7 @@ static void hitch_log(hp_t *e)
     if (r <= 0) { g_htext[g_hlen] = 0; g_hlost++; return; }
     if (sep) g_htext[g_hlen] = '\n';
     g_hlen += sep + (size_t)r;
+    g_hn++;
 }
 
 /* its own render frame is in (or will not come): a hitch waits for the next ones, anything else is dropped */
@@ -202,7 +204,14 @@ static void hitch_step(void)
         nx_perf_rtf f;
         if (e->state == HP_OWN) {
             const int r = g_hp_named[i] ? hr_get(e->frame, &f) : 0;
-            if (r > 0) nx_perf_hitch_rt(&e->h, &f);
+            if (r > 0) {
+                /* the two before its own first: this interval's bgfx.frame waited for own-2 (nx_perf.h) */
+                for (uint32_t d = NX_PERF_HITCH_PREV; d >= 1; d--) {
+                    nx_perf_rtf p;
+                    if (hr_get(e->frame - d, &p) > 0) nx_perf_hitch_rt_prev(&e->h, &p, -(int)d);
+                }
+                nx_perf_hitch_rt(&e->h, &f);
+            }
             if (r != 0 || e->age >= HP_WAIT_OWN) hitch_decide(e);
             if (e->state != HP_NEXT) continue;
         }
@@ -251,7 +260,8 @@ static void hitch_interval_reset(void)
     g_sp_cov_now = 0;
 }
 
-size_t ff7r_perf_hitch_pending(void) { return g_hlen + (g_hlost ? 1 : 0); }
+#define HLOST_LINE 64                /* room for the "not logged" line and its newline */
+size_t ff7r_perf_hitch_pending(void) { return g_hlen + (g_hlost ? HLOST_LINE : 0); }
 
 int ff7r_perf_hitch_take(char *buf, size_t n)
 {
@@ -262,15 +272,16 @@ int ff7r_perf_hitch_take(char *buf, size_t n)
         memcpy(buf, g_htext, g_hlen + 1);
         at = g_hlen;
     } else if (g_hlen) {
-        g_hlost++;   /* this caller's room is short: the waiting hitches are dropped */
+        g_hlost += g_hn;   /* this caller's room is short: the waiting hitches are dropped */
     }
     if (g_hlost) {
-        char line[96];
+        char line[HLOST_LINE];
         snprintf(line, sizeof line, "nx: perf: %u hitch(es) not logged (no room)", (unsigned)g_hlost);
         at = (size_t)append(buf, n, at, line);
     }
     g_hlen = 0;
     g_htext[0] = 0;
+    g_hn = 0;
     g_hlost = 0;
     return (int)at;
 }
@@ -477,7 +488,7 @@ void ff7r_perf_headless_frame(void)
     if (!ff7r_perf_init()) return;
     const uint64_t now = ff7r_perf_ticks();
     ff7r_perf_frame(ff7_current_mode ? ff7_current_mode() : -1, now, 0, 0);
-    static char htext[4096];
+    static char htext[NX_PERF_HITCH_TEXT + 128];
     if (ff7r_perf_hitch_pending() && ff7r_perf_hitch_take(htext, sizeof htext) > 0) fprintf(stderr, "%s\n", htext);
     if (!started) { started = 1; win_start = now; return; }
     if (now - win_start < 5 * ff7r_perf_freq()) return;
@@ -625,9 +636,12 @@ static void k_read_probe(int phase, uint32_t bytes)
 
 static uint64_t k_open_probe(uint64_t t0, const char *host, int ok)
 {
-    if (!t0) return FF7R_PERF_ON() && t_game ? ff7r_perf_ticks() : 0;
-    ff7r_perf_file(FF7R_PERF_FILE_FOPEN, t0, ok, host);
-    return 0;
+    if (t0) {   /* the end of a timed call */
+        ff7r_perf_file(FF7R_PERF_FILE_FOPEN, t0, ok, host);
+        return 0;
+    }
+    if (host) return 0;   /* the end of an untimed one: no clock read */
+    return FF7R_PERF_ON() && t_game ? ff7r_perf_ticks() : 0;   /* a call's start (host NULL) */
 }
 
 void ff7r_perf_interp(uint32_t va, uint64_t t0, uint64_t steps)
@@ -700,7 +714,12 @@ void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b)
     case RT_SUBMIT: g_hr_cur[HR_SUBMIT] += us; break;
     case RT_CMDS: g_hr_cur[HR_CMDS] += us; break;
     case RT_TEX: g_hr_cur[HR_TEXB] += a; break;
-    case RT_UPD: g_hr_cur[HR_UPDB] += b; break;
+    case RT_UPD:
+        g_hr_cur[HR_UPDB] += b;
+        /* bgfx batches UpdateTexture and runs the batch after the last command (flushTextureUpdateBatch): its time is
+         * upd's. A batch flushed inside a command (a full batch, a clear) is already that command's time. */
+        if (!g_hr_cmd_t0) g_hr_cur[HR_CMD_US + NX_PERF_CMD_UPD] += us;
+        break;
     case RT_FLIP:   /* the flip ends the render frame whose submit came before it */
         g_hr_cur[HR_FLIP] += us;
         if (g_hr_has) hr_publish();

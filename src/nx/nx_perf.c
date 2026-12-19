@@ -420,16 +420,31 @@ void nx_perf_hitch_file(nx_perf_hitch *h, int kind, uint64_t us, int fail, const
     snprintf(o->path, sizeof o->path, "%s", nx_perf_hitch_path(path));
 }
 
-void nx_perf_hitch_rt(nx_perf_hitch *h, const nx_perf_rtf *r)
+/* the render frame with the most command time, of all seen (the first seen, then a strictly longer one) */
+static void hitch_most(nx_perf_hitch *h, const nx_perf_rtf *r, int at)
 {
-    if (h->rt_n == 0) h->own = *r;
-    if (r->submit_us > h->max_submit_us) h->max_submit_us = r->submit_us;
-    if (r->flip_us > h->max_flip_us) h->max_flip_us = r->flip_us;
-    if (h->rt_n == 0 || r->cmds_us > h->max_cmds_us) {
-        h->max_cmds_us = r->cmds_us;
-        h->most_at = h->rt_n;
+    if ((h->rt_n == 0 && h->prev_n == 0) || r->cmds_us > h->most.cmds_us) {
+        h->most_at = at;
         h->most = *r;
     }
+}
+
+void nx_perf_hitch_rt_prev(nx_perf_hitch *h, const nx_perf_rtf *r, int at)
+{
+    hitch_most(h, r, at);
+    if (r->submit_us > h->prev_submit_us) h->prev_submit_us = r->submit_us;
+    if (r->cmds_us > h->prev_cmds_us) h->prev_cmds_us = r->cmds_us;
+    if (r->flip_us > h->prev_flip_us) h->prev_flip_us = r->flip_us;
+    h->prev_n++;
+}
+
+void nx_perf_hitch_rt(nx_perf_hitch *h, const nx_perf_rtf *r)
+{
+    hitch_most(h, r, h->rt_n);
+    if (h->rt_n == 0) h->own = *r;
+    if (r->submit_us > h->max_submit_us) h->max_submit_us = r->submit_us;
+    if (r->cmds_us > h->max_cmds_us) h->max_cmds_us = r->cmds_us;
+    if (r->flip_us > h->max_flip_us) h->max_flip_us = r->flip_us;
     h->rt_n++;
 }
 
@@ -472,9 +487,10 @@ int nx_perf_hitch_text(const nx_perf_hitch *h, char *buf, size_t n)
     if (!h->rt_n) {
         outf(&o, "\nnx: perf: hitch rt: - (its render frame was not found)");
     } else {
-        outf(&o, "\nnx: perf: hitch rt: submit %.1f cmds %.1f flip %.1f | next %d max submit %.1f cmds %.1f flip %.1f | "
-                 "cmds by type (+%d):", ms(h->own.submit_us), ms(h->own.cmds_us), ms(h->own.flip_us), h->rt_n - 1,
-             ms(h->max_submit_us), ms(h->max_cmds_us), ms(h->max_flip_us), h->most_at);
+        outf(&o, "\nnx: perf: hitch rt: submit %.1f cmds %.1f flip %.1f | prev %d max submit %.1f cmds %.1f flip %.1f | "
+                 "next %d max submit %.1f cmds %.1f flip %.1f | cmds by type (%+d):", ms(h->own.submit_us),
+             ms(h->own.cmds_us), ms(h->own.flip_us), h->prev_n, ms(h->prev_submit_us), ms(h->prev_cmds_us),
+             ms(h->prev_flip_us), h->rt_n - 1, ms(h->max_submit_us), ms(h->max_cmds_us), ms(h->max_flip_us), h->most_at);
         for (int c = 0; c < NX_PERF_CMD_N; c++)
             outf(&o, " %s %u/%.1f", nx_perf_cmd_name[c], (unsigned)h->most.cmd_n[c], ms(h->most.cmd_us[c]));
     }

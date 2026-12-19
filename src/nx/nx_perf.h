@@ -183,9 +183,14 @@ uint32_t nx_perf_apm_effect(const nx_perf_apm *s, int handheld);
  * Render thread: the render frame bgfx made of that game frame (bgfx::frame's number, right after the interval), from
  * the end of the previous flip to the end of its own (the resource commands before and after the submit, the whole
  * submit with any first-use compile inside a draw, and the flip that presents it), then the next NX_PERF_HITCH_NEXT
- * render frames' maxima, and the command split by bgfx command type of the one with the most command time. */
+ * render frames' maxima, and the command split by bgfx command type of the one with the most command time. Also the
+ * two render frames before its own (NX_PERF_HITCH_PREV): the interval's bgfx.frame is the bgfx::frame call made after
+ * the previous interval, which waits for the render frame two before its own, so a long bgfx.frame shows next to the
+ * render stall it waited on. */
 #define NX_PERF_HITCH_US 50000
 #define NX_PERF_HITCH_NEXT 10
+#define NX_PERF_HITCH_PREV 2         /* the render frames before its own, folded in (render frame own-2 and own-1) */
+#define NX_PERF_HITCH_TEXT (32 * 1024)   /* the hitch lines waiting on the game thread (ff7_perf.c), about 20 hitches */
 #define NX_PERF_HITCH_OPS 5          /* the frame's slowest file calls named */
 #define NX_PERF_HITCH_PATHLEN 112    /* each path cut to this (bytes, with its 0) */
 /* file call kinds: an fopen (the game's CreateFileA or FFNx's fopen, path mapping included), FFNx's stat and access,
@@ -220,9 +225,11 @@ typedef struct nx_perf_hitch {
     int nops;
     nx_perf_hitch_op op[NX_PERF_HITCH_OPS];
     int rt_n;                        /* render frames seen: 0 (not found), 1 (its own), up to 1 + NX_PERF_HITCH_NEXT */
+    int prev_n;                      /* of the NX_PERF_HITCH_PREV render frames before its own, found */
+    uint32_t prev_submit_us, prev_cmds_us, prev_flip_us;   /* their maxima */
     nx_perf_rtf own;                 /* its own render frame */
     uint32_t max_submit_us, max_cmds_us, max_flip_us;   /* over its own and the next ones */
-    int most_at;                     /* the render frame with the most command time (0: its own) */
+    int most_at;                     /* the render frame with the most command time, -2..+10 (0: its own) */
     nx_perf_rtf most;
 } nx_perf_hitch;
 void nx_perf_hitch_reset(nx_perf_hitch *h);
@@ -231,6 +238,8 @@ void nx_perf_hitch_reset(nx_perf_hitch *h);
 const char *nx_perf_hitch_path(const char *path);
 /* A file call of the interval: counted under its kind, and kept when among the NX_PERF_HITCH_OPS slowest (no heap). */
 void nx_perf_hitch_file(nx_perf_hitch *h, int kind, uint64_t us, int fail, const char *path);
+/* A render frame before its own (at: -2, then -1), given before its own. */
+void nx_perf_hitch_rt_prev(nx_perf_hitch *h, const nx_perf_rtf *r, int at);
 /* The next render frame (its own first). */
 void nx_perf_hitch_rt(nx_perf_hitch *h, const nx_perf_rtf *r);
 /* Whether it is a hitch: the interval, or its own render frame's commands + submit + flip, over NX_PERF_HITCH_US. */
@@ -240,8 +249,10 @@ int nx_perf_hitch_is(const nx_perf_hitch *h);
  *   nx: perf: hitch files: fopen n/ms (fail n) stat n/ms (fail n) access n/ms (fail n) find n/ms (fail n)
  *             scan n/ms (fail n) | map n/ms (rel n/ms, missing n) | mod stat n/ms extract n/MB/ms | reads n/MB/ms |
  *             lzss n/ms | tex game n/ms mod n/MB/ms (png n/ms) | interp ms
- *   nx: perf: hitch rt: submit S cmds C flip F | next K max submit S cmds C flip F | cmds by type (+k): tex+ n/ms
- *             upd n/ms prog n/ms buf n/ms tex- n/ms fb n/ms read n/ms other n/ms
+ *   nx: perf: hitch rt: submit S cmds C flip F | prev K max submit S cmds C flip F | next K max submit S cmds C
+ *             flip F | cmds by type (+k): tex+ n/ms upd n/ms prog n/ms buf n/ms tex- n/ms fb n/ms read n/ms other n/ms
+ *             (prev: the render frames before its own, K of NX_PERF_HITCH_PREV found; next: maxima over its own and
+ *             the K after it; k: the frame with the most command time, -2..+10, 0 its own)
  *   nx: perf: hitch file <ms> <kind> <ok|fail> <path>      (up to NX_PERF_HITCH_OPS, slowest first)
  * ("rt: -" when its render frame was not found; "field -" for -1). Returns the length, 0 when it does not fit. */
 int nx_perf_hitch_text(const nx_perf_hitch *h, char *buf, size_t n);
