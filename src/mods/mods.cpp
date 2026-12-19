@@ -26,6 +26,7 @@
 #include "modinfo.hpp"
 #include "runtimevar.hpp"
 #include "pugixml.hpp"
+#include "../host/ff7_perf.h"   // FF7_PERF probes in materialize(): every platform (empty without FF7_PERF_PROBES)
 #if defined(_WIN32)
 #include <direct.h>
 #include <io.h>
@@ -33,7 +34,6 @@
 #include <dirent.h>
 #include <unistd.h>
 #include "../host/ff7_rename.h"
-#include "../host/ff7_perf.h"
 #endif
 
 namespace ff7mods {
