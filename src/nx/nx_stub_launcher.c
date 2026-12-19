@@ -56,5 +56,4 @@ nx_next nx_stub_launcher_run(void)
  * FF7NX_LAUNCHER_UI=stub control runs nx_stub_launcher_run instead of borealis (M4b fix round 4). */
 #ifndef FF7NX_LAUNCHER_BRLS
 nx_next nx_launcher_run(void) { return nx_stub_launcher_run(); }
-void nx_launcher_sample_b(void) {}
 #endif

@@ -28,6 +28,10 @@ int nx_log_stdio_redirected(void);
 /* The previous (unclean) run's boot time from the marker, user system clock seconds; 0 if unknown. */
 int64_t nx_log_prev_boot_time(void);
 
+/* 1 when the `running` marker was already there at this start (nx_log_init's return value, kept): the previous run did
+ * not exit cleanly. Quick Launch skips such a start. */
+int nx_log_prev_unclean(void);
+
 /* 1 when the previous (unclean) run had sent its output to ff7.log (the marker's "ff7.log" line, written by
  * nx_log_redirect_stdio): ff7.log is then that run's own. 0 for the launcher, or a run that ended before the redirect. */
 int nx_log_prev_wrote_ff7log(void);

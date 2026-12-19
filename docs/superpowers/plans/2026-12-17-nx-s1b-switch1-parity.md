@@ -79,8 +79,10 @@ and Task 5 minors are folded in below.
     stays the only one.
   - **If they don't fit:** a warning built on the measured numbers is a follow-up, outside S1b.
 - **D4. Quick Launch (#118) fires only on a start from hbmenu**, which has no argument. A `--launcher` return from
-  the game never fires it. Holding **B** while the launcher opens skips it, so a game that fails at every start
-  can't trap the player.
+  the game never fires it. A start after a game run that ended uncleanly (the run marker `logs/running` still there,
+  as nx.log's boot line reports) skips it once, with a toast, so a game that fails at every start can't trap the
+  player. (2026-12-19: this replaces holding B at start, which cannot work: Horizon does not report a button already
+  held when the program sets up its controllers.)
 - **D5. A stored 120 FPS setting on Switch 1** (`fps` 4, from a copied `launcher.json`) becomes 60 FPS (`fps` 3).
   The launcher saves the change at its start and logs it, and Play clamps the setting again.
 - **D6. The first Switch 1 release is 0.2.0** (`nx-v0.2.0`; Zak, 2026-12-17). Any release before it is a bugfix and
@@ -159,8 +161,8 @@ and Task 5 minors are folded in below.
 3. **A 0.1.0 `last.json` (no `console`)** in the guided start. Expected: it reads as Switch 2, the "Last time" lines
    say "Console: Switch 2", and the folders stay `out/` and `work/`. Pinned by Task 7's
    `test_guided_old_last_json_is_switch2`.
-4. **Quick Launch with a game that fails at every start.** Expected: holding B while the launcher opens keeps the
-   launcher up, and a `--launcher` return never fires Quick Launch. Pinned by Task 4's `test_quick_launch_rules`.
+4. **Quick Launch with a game that fails at every start.** Expected: the start after a crashed run keeps the
+   launcher up (2026-12-19: was holding B, which cannot work), and a `--launcher` return never fires Quick Launch. Pinned by Task 4's `test_quick_launch_rules`.
 5. **Docking, undocking and HOME in the deko3d launcher, then Play right after** (the Q-M4b-3 class). Expected: the
    picture follows 1280x720 ↔ 1920x1080, and Play still reaches the game. Pinned by Q-S1-5's steps 3–5 (Task 3) and
    Q-S1-6.
@@ -426,17 +428,19 @@ bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool b_held);
 - The settings table entry: `{"quick_launch", 'b', 0, "", "LauncherActivity.java (upstream 6218a39, #118)"}`.
 - The row goes in the "Start" section, after `quickboot`. Title `Quick Launch`. Detail (exact): `Opening ff7-recomp-nx
   from the homebrew menu starts the game straight away. Quit to launcher brings you back here without starting it
-  again. Hold B while it opens to stay in the launcher.`
+  again. If the game didn't close properly last time, the launcher stays open instead.` (2026-12-19: was "Hold B while it
+  opens to stay in the launcher.")
 - **The host.** About 1 s after the first frame (`brls::delay(1000, ...)`), it:
-  1. reads B with its own `PadState` (`padInitializeDefault`, `padUpdate`, `padGetButtons(&pad) &
-     HidNpadButton_B`): plain memory, no IPC session;
-  2. logs `nx: launcher: Quick Launch: Play (a start from the homebrew menu)`, `... skipped: B held` or `... not
-     this start (back from the game)` (the last only when the setting is on);
+  1. (2026-12-19: the B read is dropped, Horizon does not report a button already held at start; it reads "the last
+     game run ended uncleanly" from nx_log_init's marker check instead);
+  2. logs `nx: launcher: Quick Launch: Play (a start from the homebrew menu)`, `... skipped: the last game run did not
+     end cleanly (...)` (with a toast) or `... not this start (back from the game)` (only when the setting is on);
   3. on Play, calls the same Play path as the Play button, so the missing-file check still applies.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `TEST(quick_launch_rules)`: with the setting on, Play happens only when the start is cold and B is not held.
-    Every other pair gives no Play, and so does a setting that is off. The pairs are (cold, B):
+  - `TEST(quick_launch_rules)`: with the setting on, Play happens only when the start is cold and the last run
+    was clean (2026-12-19: was "B is not held"). Every other pair gives no Play, and so does a setting that is off.
+    The pairs are (cold, last run unclean):
     `(true, false)` → true; `(true, true)` → false; `(false, false)` → false; setting off with `(true, false)` → false.
   - `TEST(quick_launch_row)` (`test_play.cpp`): `settings_row("quick_launch")` is a toggle in "Start", right after
     `quickboot`, with the exact detail.
@@ -755,8 +759,8 @@ bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool b_held);
     1. Start "FF7 Recomp NX" from hbmenu (hold R on the donor title). The launcher may flash for a moment, then the
        game starts by itself.
     2. Quit to launcher: the launcher stays.
-    3. Exit, then start it again holding B until the launcher shows: the launcher stays. Turn Quick Launch off, and
-       Exit.
+    3. (2026-12-19: holding B dropped, it cannot work.) After a crashed game run, the next start from hbmenu keeps the
+       launcher up. Turn Quick Launch off, and Exit.
   - **Part D, applet mode** (M2-R29):
     1. From the HOME menu, open the Album. hbmenu opens; start "FF7 Recomp NX".
     2. A text screen says `Launch ff7-recomp-nx by holding R while starting a game (title takeover). Applet mode does

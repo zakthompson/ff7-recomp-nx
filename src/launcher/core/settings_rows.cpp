@@ -117,7 +117,7 @@ std::vector<SettingsRow> *build(Console c) {
                    {"resume", "Resume the current save-state slot"}}});
     r->push_back({"Start", "quick_launch", "Quick Launch",   // upstream 6218a39 (#118)
                   "Opening ff7-recomp-nx from the homebrew menu starts the game straight away. Quit to launcher brings you "
-                  "back here without starting it again. Hold B while it opens to stay in the launcher.", 't', {}});
+                  "back here without starting it again. If the game didn't close properly last time, the launcher stays open instead.", 't', {}});
     r->push_back({"Mod catalogs", "subscriptions", "Mod catalogs",   // catalogSettings (:1675-1710)
                   "Catalogs list mods to install and update, as in 7th Heaven. Checked once a day when the launcher opens.",
                   'a', {}});

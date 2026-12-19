@@ -16,8 +16,6 @@
 #include "nx_heap.h"
 #include "nx_log.h"
 #include "nx_services.h"
-#include "core/b_samples.hpp"
-#include "core/b_trace.hpp"
 #include "core/cancel.hpp"
 #include "core/http.hpp"
 #include "core/log.hpp"
@@ -888,93 +886,8 @@ extern "C" nx_next nx_launcher_run(void)
 
 namespace {
 
-// #118 Quick Launch: B is read from this process' own pad (shared memory; libnx's existing hid session, no new IPC
-// session) from the top of main (nx_launcher_sample_b, on a start with no argument), then in run_borealis and on every
-// main-loop pass, up to the decision; B down in any sample is "held". One PadState for the whole window. All
-// constant-initialised (zero) file-scope data: nothing is made or run at exit.
-PadState g_qpad;
-bool g_qpad_ready = false;
-bool g_q_decided = false;
-ff7l::Play::BSamples g_q_samples;
-
-// #118 diagnostics (evidence only, the decision never reads it): every sample's raw readings, in a fixed array
-// (constant-initialised zero, nothing at exit), written to nx.log at the decision.
-constinit ff7l::Play::BTrace g_qtrace;   // constinit: no startup initialiser, and BTrace has no destructor to run at exit
-u64 g_qtrace_t0 = 0;
-
-// the latest npad state of one id from HID shared memory (libnx's existing mapping), by the style the id reports
-ff7l::Play::BSrcReading read_npad(HidNpadIdType id)
-{
-    ff7l::Play::BSrcReading r;
-    if (hidGetSharedmemAddr() == nullptr) return r;
-    r.style = hidGetNpadStyleSet(id);
-    HidNpadCommonState st = {};
-    size_t got = 0;
-    // the first style bit set picks the lifo (a style with several bits reads only that one; r.via says which)
-    if (r.style & HidNpadStyleTag_NpadHandheld) { r.via = 'H'; got = hidGetNpadStatesHandheld(id, &st, 1); }
-    else if (r.style & HidNpadStyleTag_NpadFullKey) { r.via = 'F'; got = hidGetNpadStatesFullKey(id, &st, 1); }
-    else if (r.style & HidNpadStyleTag_NpadJoyDual) { r.via = 'D'; got = hidGetNpadStatesJoyDual(id, &st, 1); }
-    else if (r.style & HidNpadStyleTag_NpadJoyLeft) { r.via = 'L'; got = hidGetNpadStatesJoyLeft(id, &st, 1); }
-    else if (r.style & HidNpadStyleTag_NpadJoyRight) { r.via = 'R'; got = hidGetNpadStatesJoyRight(id, &st, 1); }
-    if (got > 0) {
-        r.have = true;
-        r.sampling = st.sampling_number;
-        r.buttons = st.buttons;
-        r.attributes = st.attributes;
-    }
-    return r;
-}
-
-void sample_b()
-{
-    if (g_q_decided) return;
-    bool first = false;
-    if (!g_qpad_ready) {
-        // register the styles and ids first: borealis' own padConfigureInput only runs inside createWindow, so without
-        // this the samples before it may read nothing (the same call as nx_launch.c's; idempotent with borealis')
-        padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-        padInitializeDefault(&g_qpad);   // player 1 and handheld, one pad for every sample
-        g_qpad_ready = true;
-        first = true;
-    }
-    padUpdate(&g_qpad);
-    const u64 buttons = padGetButtons(&g_qpad);
-    g_q_samples.add((buttons & HidNpadButton_B) != 0);
-
-    ff7l::Play::BTraceSample x;
-    const u64 now = armGetSystemTick();
-    if (first) g_qtrace_t0 = now;
-    x.ms = (unsigned)(armTicksToNs(now - g_qtrace_t0) / 1000000ull);
-    x.pad_buttons = buttons;
-    x.pad_connected = padIsConnected(&g_qpad);
-    x.pad_style = padGetStyleSet(&g_qpad);
-    x.pad_attributes = padGetAttributes(&g_qpad);
-    x.hh = read_npad(HidNpadIdType_Handheld);
-    x.p1 = read_npad(HidNpadIdType_No1);
-    g_qtrace.add(x);
-    // the ids the pad does not read (No2..No8, Other): totals only
-    static const HidNpadIdType kOther[ff7l::Play::BTrace::kOtherIds] = {
-        HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4, HidNpadIdType_No5,
-        HidNpadIdType_No6, HidNpadIdType_No7, HidNpadIdType_No8, HidNpadIdType_Other};
-    for (unsigned i = 0; i < ff7l::Play::BTrace::kOtherIds; i++) g_qtrace.add_other(i, read_npad(kOther[i]));
-    // the first sample is taken at the top of main, before the log opens: keep the environment, log it with the summary
-    if (first) g_qtrace.set_env(hidGetSharedmemAddr() != nullptr, (int)appletGetOperationMode(), (int)appletGetFocusState());
-}
-
-void log_b_trace()
-{
-    ff7l::Play::summarize_b_trace(g_qtrace, [](const char *line) { nx_logf("%s", line); });
-}
-
-}  // namespace
-
-extern "C" void nx_launcher_sample_b(void) { sample_b(); }
-
-namespace {
-
 nx_next run_borealis(const LauncherAB& ab)
 {
-    sample_b();
     nx_launcher_services_init();
     // M4b-R5: curl's global state on the main thread, right after the services (no thread runs yet); finish() undoes it
     g_http_inited = ff7l::http::global_init();
@@ -997,10 +910,8 @@ nx_next run_borealis(const LauncherAB& ab)
         }
         g_stage = Stage::Inited;
         brls::Application::getExitEvent()->subscribe([]() { g_stage = Stage::Exiting; });
-        sample_b();
         brls::Application::createWindow("FF7 Recomp NX");
         g_stage = Stage::Window;
-        sample_b();
         // Round 8 (Q-M4b-3 try 7): createWindow has run SDL's SWITCH_VideoInit (SuspendHomeSleepNotify) after borealis'
         // SwitchPlatform (NoSuspend). FF7NX_L_FOCUSMODE=sdl keeps that (Switch 2 only); the default is libnx's own
         // SuspendHomeSleep. On Switch 1 (deko3d, no SDL) the mode to replace is SwitchPlatform's NoSuspend.
@@ -1018,23 +929,23 @@ nx_next run_borealis(const LauncherAB& ab)
 
         ff7l::ui::start(ff7l::Paths::sd(), FF7NX_VERSION);   // the start-up steps, the core objects, the TabFrame
         bool first = true;
-        sample_b();
         while (brls::Application::mainLoop()) {
-            sample_b();   // #118: every pass until the decision (the first runs just after the first frame was drawn)
             flush_focus_log();   // round 7: each focus change as it came (the hook only records)
             log_window_size();   // S1b P4: a dock change
             poll_play_gate();
             if (first) {   // the idle heap, 3 s after the first frame (borealis' and the UI's cost)
                 first = false;
                 brls::delay(3000, []() { nx_heap_log_usage(); });
-                // #118 Quick Launch: about 1 s after the first frame the decision is made from every B sample taken since
-                // the process started (the player holds B through the black screen and may let go as the launcher shows);
-                // the UI decides, logs and plays. Runs from the main loop: nothing near the exit path.
+                // #118 Quick Launch: about 1 s after the first frame the UI decides, logs and plays. A last run that did not
+                // end cleanly (nx.log's "previous run did not exit cleanly": the `running` marker was still there at this
+                // start, read by nx_log_init) skips it, so a game that fails at every start cannot trap the player. Runs
+                // from the main loop: nothing near the exit path.
                 brls::delay(1000, []() {
-                    sample_b();
-                    g_q_decided = true;
-                    log_b_trace();
-                    ff7l::ui::quick_launch(nx_launcher_cold_start() != 0, g_q_samples);
+                    char what[96];
+                    const long long boot = (long long)nx_log_prev_boot_time();
+                    if (boot) snprintf(what, sizeof what, "the run marker was still there, boot time %lld", boot);
+                    else snprintf(what, sizeof what, "the run marker was still there");
+                    ff7l::ui::quick_launch(nx_launcher_cold_start() != 0, nx_log_prev_unclean() != 0, what);
                 });
             }
         }

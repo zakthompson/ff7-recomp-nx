@@ -154,11 +154,12 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
        game's usual black). Press nothing, and don't dock or press HOME until the title or a field shows.
     2. Quit to launcher: the screen is black for up to 15 s, then the launcher stays (it does not start the game
        again). Press nothing while it is black; docking and HOME are safe once the launcher shows.
-    3. Exit, then start it again holding B until the launcher shows: the launcher stays. The screen is black for up
-       to 15 s first; press nothing and don't dock or press HOME until the launcher shows. Turn Quick Launch off,
-       and Exit. (The launcher reads B from its first moment until the decision, about 1 s after the first frame, and the
-       log line says `B held in N of M samples`; holding B through the black screen is enough, you may let go as the
-       launcher appears.)
+    3. (Dropped 2026-12-19: holding B at start. Horizon does not report a button that is already held when the program
+       sets up its controllers, so it could not work, and it was not discoverable.) The failsafe is the crash check,
+       tested by a future console run: after a game run that ended in a crash (the run marker `logs/running` is left
+       behind), the next start from hbmenu skips Quick Launch, shows the toast `Quick Launch was skipped because the
+       game didn't close properly last time.`, and logs `Quick Launch: skipped: the last game run did not end cleanly`.
+       A clean Quit, Quit to launcher or Quit to hbmenu leaves Quick Launch on. Turn Quick Launch off, and Exit.
   - **Part D, applet mode** (M2-R29).
     1. From the HOME menu, open the Album. hbmenu opens; start "FF7 Recomp NX". The screen stays on hbmenu for a
        moment, then a plain text screen replaces it (no game and no launcher load). Its header is `ff7-recomp-nx` and
@@ -194,9 +195,10 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
     `launcher: un7z: N block(s), unpacks to N MB, largest dictionary N MB` (and `un7z: ended at block N of N`), and
     `launcher: queue: restored <id> (resume from N)` after a restart. A failed or stalled multi-GB download on
     Switch 1 is a result to record (Task 10), not a pass failure;
-  - the Quick Launch lines (each ends with the B sample counts, `B held in N of M samples` or `B not seen in M samples`):
-    `nx: launcher: Quick Launch: Play (a start from the homebrew menu; ...)`, `nx: launcher: Quick Launch: skipped: B held (...)`
-    and `nx: launcher: Quick Launch: not this start (back from the game; ...)`;
+  - the Quick Launch lines: `nx: launcher: Quick Launch: Play (a start from the homebrew menu)`,
+    `nx: launcher: Quick Launch: not this start (back from the game)` and, after a crashed run,
+    `nx: launcher: Quick Launch: skipped: the last game run did not end cleanly (<what showed it>)` (the run marker
+    was still there; nx.log's boot line says `previous run did NOT exit cleanly`);
   - the focus park (Part B step 4): `nx: in the background (HOME menu or sleep): game paused`, then
     `nx: back in focus: game resumed` (a quick menu open at the time logs `nx: back in focus: the quick menu still
     holds the game; ...` instead). Both are a pass if the music resumes. If the OS suspended the process outright,

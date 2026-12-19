@@ -3,7 +3,6 @@
 // per-device parts are gone (Steam, cloud saves, frame generation, the renderer, the slang presets, the touch and
 // second-screen extras): design §3.
 #pragma once
-#include "b_samples.hpp"
 #include <functional>
 #include <string>
 #include <vector>
@@ -40,8 +39,9 @@ int aspect(const LauncherSettings &s);           // M4b-R10: a stored 3 reads as
 bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
                         const std::string &kit_version, std::string *err, Console c = kThisConsole);
 
-// #118: Play at once when Quick Launch is on, this start came from hbmenu (not a return from the game), and B is not held.
-bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool b_held);
+// #118: Play at once when Quick Launch is on, this start came from hbmenu (not a return from the game), and the last game
+// run ended cleanly (an unclean one, a crash, keeps the launcher up once).
+bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool last_run_unclean);
 
 // L7: the host's fail-safe refused a Play (host::Commit::Refused*) after play_commit's request_shutdown, which aborts
 // every curl transfer, and after the UI stopped the queue (DownloadQueue::shutdown). The request is withdrawn and

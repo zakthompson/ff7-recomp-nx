@@ -12,7 +12,6 @@
 #include "fsutil.hpp"
 #include "mod_library.hpp"
 #include "paths.hpp"
-#include "b_trace.hpp"
 #include "play.hpp"
 #include "settings.hpp"
 #include "settings_rows.hpp"
@@ -252,96 +251,17 @@ static std::string lower(std::string s) {
     return s;
 }
 
-// #118 (S1b Task 4): Play at once only for a cold start from hbmenu with B not held, and only with the setting on
+// #118 (S1b Task 4): Play at once only for a cold start from hbmenu after a clean last run, and only with the setting on
 TEST(quick_launch_rules) {
     LauncherSettings on("/nonexistent/launcher.json");
     on.set_bool("quick_launch", true);
-    CHECK(Play::quick_launch_now(on, true, false));
-    CHECK(!Play::quick_launch_now(on, true, true));
-    CHECK(!Play::quick_launch_now(on, false, false));
+    CHECK(Play::quick_launch_now(on, true, false));    // cold, on, last run clean: Play
+    CHECK(!Play::quick_launch_now(on, true, true));    // cold, on, last run unclean (a crash): stay
+    CHECK(!Play::quick_launch_now(on, false, false));  // a --launcher return: stay
     CHECK(!Play::quick_launch_now(on, false, true));
     LauncherSettings off("/nonexistent/launcher.json");
-    CHECK(!Play::quick_launch_now(off, true, false));
-}
-
-TEST(quick_launch_b_samples) {
-    Play::BSamples none;
-    CHECK(!none.b_held() && none.samples == 0 && none.held == 0);
-    for (int i = 0; i < 120; i++) none.add(false);
-    CHECK(!none.b_held() && none.samples == 120 && none.held == 0);
-    Play::BSamples early;   // held through the black screen, let go before the decision: still held
-    for (int i = 0; i < 37; i++) early.add(true);
-    for (int i = 0; i < 83; i++) early.add(false);
-    CHECK(early.b_held() && early.samples == 120 && early.held == 37);
-    Play::BSamples one;   // a single sample is enough
-    one.add(false); one.add(true); one.add(false);
-    CHECK(one.b_held() && one.held == 1);
-}
-
-static std::vector<std::string> trace_lines(const Play::BTrace &t) {
-    std::vector<std::string> v;
-    Play::summarize_b_trace(t, [&](const char *l) { v.push_back(l); });
-    return v;
-}
-
-TEST(b_trace_summary) {
-    static Play::BTrace empty;
-    auto e = trace_lines(empty);
-    CHECK(e.size() == 1 && has(e[0], "quick-b: no samples"));
-
-    // B never seen anywhere, sampling_number moving: first, last, the OR line
-    static Play::BTrace quiet;
-    for (unsigned i = 0; i < 50; i++) {
-        Play::BTraceSample x; x.ms = i * 16; x.pad_connected = true; x.pad_style = 2; x.pad_attributes = 3;
-        x.hh.have = true; x.hh.style = 2; x.hh.sampling = 100 + i; x.hh.attributes = 3;
-        quiet.add(x);
-    }
-    auto q = trace_lines(quiet);
-    CHECK(q.size() == 4);   // first, last, other ids, OR
-    CHECK(has(q[0], "quick-b: first #0 t=0ms") && has(q[1], "quick-b: last #49 t=784ms"));
-    CHECK(has(q[2], "other ids") && has(q[2], "none reported"));
-    CHECK(has(q[3], "50 samples, 0 changes; B seen: pad=0 hh=0 p1=0") && has(q[3], "advanced: hh=1 p1=0"));
-
-    // B down in the handheld source only, from sample 10 to 19: one change line each way, the ORs say where
-    static Play::BTrace held;
-    for (unsigned i = 0; i < 30; i++) {
-        Play::BTraceSample x; x.ms = i; x.hh.have = true; x.hh.sampling = 7;   // not advancing
-        if (i >= 10 && i < 20) x.hh.buttons = 0x2;
-        held.add(x);
-    }
-    auto h = trace_lines(held);
-    CHECK(h.size() == 6);   // first, change #10, change #20, last, other ids, OR
-    CHECK(has(h[1], "change #10") && has(h[1], "hh style=0x0 via=- have=1 n=7 b=0x2"));
-    CHECK(has(h[2], "change #20") && has(h[3], "last #29"));
-    CHECK(has(h[5], "2 changes; B seen: pad=0 hh=1 p1=0") && has(h[5], "hh=0x2") && has(h[5], "advanced: hh=0 p1=0"));
-
-    // more than 24 changes: the list is capped and says how many were left out; past kCap samples the totals go on
-    static Play::BTrace busy;
-    for (unsigned i = 0; i < 400; i++) {
-        Play::BTraceSample x; x.ms = i; x.p1.have = true; x.p1.sampling = i; x.p1.buttons = (i & 1) ? 0x2 : 0;
-        busy.add(x);
-    }
-    CHECK(busy.n == Play::BTrace::kCap && busy.total == 400 && busy.changes == 399);
-    auto b = trace_lines(busy);
-    unsigned change_lines = 0;
-    for (auto &l : b) if (has(l, "quick-b: change #")) ++change_lines;
-    CHECK(change_lines == 24);
-    CHECK(has(b[b.size() - 4], "375 more change(s) not listed") && has(b[b.size() - 3], "last #399"));
-    CHECK(has(b.back(), "400 samples, 399 changes; B seen: pad=0 hh=0 p1=1") && has(b.back(), "advanced: hh=0 p1=1"));
-
-    // the environment line and the other ids: B on No3 (a single Joy-Con, read via the right lifo) shows in the ids line
-    static Play::BTrace env;
-    env.set_env(true, 0, 1);
-    Play::BTraceSample x; x.p1.have = true; x.p1.via = 'D';
-    env.add(x); env.add(x);
-    Play::BSrcReading r; r.style = 0x10; r.via = 'R'; r.have = true; r.buttons = 0x2;
-    env.add_other(1, r); env.add_other(1, r);
-    env.add_other(99, r);   // out of range: ignored
-    auto v = trace_lines(env);
-    CHECK(v.size() == 5);   // first, environment, last, other ids, OR
-    CHECK(has(v[0], "p1 style=0x0 via=D have=1"));
-    CHECK(has(v[1], "environment at the first sample: hid shared memory mapped; applet operation mode 0") && has(v[1], "focus state 1"));
-    CHECK(has(v[3], "No3(style=0x10 via=R states=2 buttons OR=0x2 B=1)") && !has(v[3], "No2("));
+    CHECK(!Play::quick_launch_now(off, true, false));  // off: stay
+    CHECK(!Play::quick_launch_now(off, true, true));
 }
 
 TEST(quick_launch_row) {
@@ -352,7 +272,7 @@ TEST(quick_launch_row) {
     CHECK_EQ(std::string(r->title), "Quick Launch");
     CHECK_EQ(std::string(r->detail),
              "Opening ff7-recomp-nx from the homebrew menu starts the game straight away. Quit to launcher brings you "
-             "back here without starting it again. Hold B while it opens to stay in the launcher.");
+             "back here without starting it again. If the game didn't close properly last time, the launcher stays open instead.");
     CHECK_EQ(r - &settings_rows()[0], settings_row("quickboot") - &settings_rows()[0] + 1);
 }
 

@@ -23,7 +23,8 @@ static atomic_int g_marker;
 static int g_redirected;
 static int g_ff7_fd = -1;   /* ff7.log's fd once stdout is on it (the exception handler's fsync: no FILE lock) */
 static int64_t g_prev_boot;
-static int g_prev_ff7log;
+static int g_prev_unclean;   /* the marker was there at this start: the previous run did not exit cleanly */
+static int g_prev_ff7log;    /* and the marker said that run wrote ff7.log */
 
 static void sync_file(FILE *f)
 {
@@ -114,6 +115,7 @@ void nx_log_close(void)
 }
 
 int64_t nx_log_prev_boot_time(void) { return g_prev_boot; }
+int nx_log_prev_unclean(void) { return g_prev_unclean; }
 
 int nx_log_prev_wrote_ff7log(void) { return g_prev_ff7log; }
 
@@ -146,6 +148,7 @@ int nx_log_init(void)
         g_prev_boot = nx_marker_time(text);
         g_prev_ff7log = nx_marker_wrote_ff7log(text);
         stale = 1;
+        g_prev_unclean = 1;
     }
     g_nx_log = fopen(NX_LOG_DIR "/nx.log", "a");
     FILE *m = fopen(NX_LOG_DIR "/running", "w");

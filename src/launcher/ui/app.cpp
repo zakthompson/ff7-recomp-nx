@@ -373,21 +373,17 @@ void on_exit() {
     log("launcher: exit: shutdown requested, the download queue stopped (M4b-R5)");
 }
 
-void quick_launch(bool cold_start, const Play::BSamples &b_samples) {
+void quick_launch(bool cold_start, bool last_run_unclean, const char *what_showed) {
     const LauncherSettings &s = core().settings;
     if (!s.get_bool("quick_launch")) return;
-    char seen[96];
-    if (b_samples.b_held())
-        snprintf(seen, sizeof seen, "B held in %u of %u samples", b_samples.held, b_samples.samples);
-    else
-        snprintf(seen, sizeof seen, "B not seen in %u samples", b_samples.samples);
-    if (Play::quick_launch_now(s, cold_start, b_samples.b_held())) {
-        log("nx: launcher: Quick Launch: Play (a start from the homebrew menu; %s)", seen);
+    if (Play::quick_launch_now(s, cold_start, last_run_unclean)) {
+        log("nx: launcher: Quick Launch: Play (a start from the homebrew menu)");
         play("");
     } else if (!cold_start) {
-        log("nx: launcher: Quick Launch: not this start (back from the game; %s)", seen);
+        log("nx: launcher: Quick Launch: not this start (back from the game)");
     } else {
-        log("nx: launcher: Quick Launch: skipped: B held (%s)", seen);
+        log("nx: launcher: Quick Launch: skipped: the last game run did not end cleanly (%s)", what_showed ? what_showed : "no detail");
+        toast("Quick Launch was skipped because the game didn't close properly last time.");
     }
 }
 

@@ -19,7 +19,6 @@
 #include "mod_catalog.hpp"
 #include "mod_downloader.hpp"
 #include "paths.hpp"
-#include "b_samples.hpp"
 #include "settings.hpp"
 
 namespace brls { class View; }
@@ -139,10 +138,11 @@ void on_exit();
 // Play (Home's Play and Continue): the missing-file refusal, the host's gate, the download confirm, the engine files
 // (Play::write_engine_files) on the pool, then the host's commit. quickboot_override "" = the Start setting.
 void play(const std::string &quickboot_override);
-// #118 Quick Launch, from the host once the first frame has been up (about 1 s): b_samples is every B reading since the
-// process started (any held = held); Play::quick_launch_now decides, one log line says what happened (with the sample
-// counts), and Play goes through play("") (the missing-file check, the gate and the fail-safe apply).
-void quick_launch(bool cold_start, const Play::BSamples &b_samples);
+// #118 Quick Launch, from the host once the first frame has been up (about 1 s): Play::quick_launch_now decides, one log
+// line says what happened, and Play goes through play("") (the missing-file check, the gate and the fail-safe apply).
+// last_run_unclean: the last game run did not end cleanly (the run marker was left behind); what_showed says how, for the
+// log. That start is skipped, with one toast, so a game that crashes at every start cannot trap the player.
+void quick_launch(bool cold_start, bool last_run_unclean, const char *what_showed);
 // Home's Play row shows its one mark, busy().play_row(host::play_gate_waiting()) (U5 and review Minor 3: "One moment…"
 // while a Play waits for the menu sounds' load or the host's focus-settle gate); nothing when Home is not shown
 // (home_tab.cpp; Home shows it when it is made). The host calls it too, when its gate starts or stops waiting.
