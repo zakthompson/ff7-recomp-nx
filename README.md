@@ -220,7 +220,7 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
 - **120 FPS mode (Switch 2 only):** fields run at 120 FPS; battles stay at 60, as upstream.
 - **Game speed:** movies stutter at 2x and 3x speed.
 - **Switch 1: no 120 FPS.** The frame-rate setting offers the original and 60 FPS only.
-- **Switch 1: frame rate.** The target is 60 FPS. Docked, unmodded fields hold it. Battles and heavy mods (large texture
+- **Switch 1: frame rate.** The target is 60 FPS. Docked, unmodded fields mostly hold it. Battles and heavy mods (large texture
   packs, Echo-S) dip below it today, mostly as short stalls at loads, battle starts and the first use of an effect. A
   performance pass before release 0.2.0 targets that.
 - **Switch 1: less memory.** The original Switch has less memory than the Switch 2. A mod that runs out of it ends the

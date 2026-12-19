@@ -403,26 +403,26 @@ What else Task 3 added:
   created as Horizon concatenation files, and an Echo-S download past 4 GB installed;
 - **Echo-S with Day Night on** crashed at the first frame in `Time::update()` (FFNx cast the time-cycle config's guest
   addresses straight to host pointers). Fixed by `nx-0020-time-config-guest-addresses.patch`; the rerun (sitting 4) passed;
-- not run: the world-map walk (no world-map save yet), Gameplay Tweaks as a second run and Zak's full 15-mod set (Part G).
+- not run: the world-map walk (no world-map save yet), Gameplay Tweaks as a second run and a full 15-mod play set (Part G).
 
-**The heavy-mod table.** All runs are on Switch 1 at scale 2, 60 FPS target. "Heap low
-free" is the lowest `nx: heap total 2048 MB, free N MB` line of the game's run; "guest" is the guest window mapped at exit
-(of 1728 MB); "process" is `process memory used` just before the guest window's release (of 3189 MB). Frame figures are the
-share of frames over 25 ms from `nx: frames:` lines (`tools/nx/frame_report.py`), field and battle.
+**The heavy-mod table.** All runs are on Switch 1 at scale 2, 60 FPS target. "Heap low free" is the lowest
+`nx: heap total 2048 MB, free N MB` line of the game's run; "guest" is the guest window mapped at exit (of 1728 MB);
+"process" is `process memory used` just before the guest window's release (of 3189 MB). Frame figures are the share of
+frames over 25 ms from `nx: frames:` lines (`tools/nx/frame_report.py`), field and battle.
 
 | Run | Mods | Heap low free | Guest | Process | GPU / textures | Out of memory | Over 25 ms: field / battle | Clocks |
 |---|---|---|---|---|---|---|---|---|
 | Unmodded (baseline) | Gameplay Tweaks only, 0 paths | 1634 MB (about 414 MB used) | 48 MB | 2285 MB | not logged | no | 0.86% / 5.84% | docked, cpu 1020 gpu 768 emc 1600 |
-| Echo-S | Echo-S alone, Day Night on | 1629 MB (about 419 MB used) | 48 MB | 2285 MB | not logged | no | 6.81% / 11.01% | handheld, cpu 1020 gpu 307 emc 1331 |
+| Echo-S (handheld) | Echo-S alone, Day Night on | 1629 MB (about 419 MB used) | 48 MB | 2285 MB | not logged | no | 6.81% / 11.01% | handheld, cpu 1020 gpu 307 emc 1331 |
 | The second pack (textures) | Cosmos Limit Break, SYW Unified Battle Textures, SYW Unified Spell Textures, Avalanche Arisen Battle Scenes (22938 paths, about 9.4 min) | 1551 MB (about 497 MB used) | 48 MB | 2285 MB | not logged | no | 1.62% / 5.59% | docked, cpu 1020 gpu 768 emc 1600 |
 | Both | Echo-S with the texture pack | not run yet (queued) | | | | | | |
 
-Zak's full 15-mod set (Part G) is also not run yet (queued).
+A full 15-mod play set (Part G) is also not run yet (queued).
 
 What the table says:
 - **Every heavy run that ran fit.** None ran out of memory, and the lowest free heap was 1551 MB, so the run-time rail is
   the only guard (spec 6.6). Whether Echo-S together with the texture pack fits is not known until "both" runs. No
-  launcher warning is built on these numbers (D3).
+  launcher warning is built on these numbers.
 - The texture pack cost about 83 MB of host heap over the baseline; Echo-S shows about 5 MB more than the baseline by the
   low-free figure (a different session, so within noise). The guest window did not grow in any run.
 - The Echo-S run was handheld and the baseline and texture runs docked, so the frame shares compare only roughly. The
