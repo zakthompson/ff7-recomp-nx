@@ -3,6 +3,7 @@
  */
 #include <sched.h>
 #include "ff7_hle.h"
+#include "ff7_files.h"
 
 void hle_yield_machine(void) {
     mach_leave();
@@ -27,4 +28,5 @@ void ff7_hle_register(void) {
     win32hle_register(ff7_msacm);
     win32hle_register(ff7_dinput);
     hle_set_pump_hook(ff7_timers_poll);   /* an empty message queue also runs due timers */
+    ff7_files_install();                  /* read buffers for the game's read-only files (FF7_READ_BUF_KB) */
 }

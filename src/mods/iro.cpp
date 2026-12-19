@@ -72,6 +72,7 @@ bool IroArchive::open(const std::string &path) {
     path_ = path;
     f_ = std::fopen(path.c_str(), "rb");
     if (!f_) { err_ = "cannot open"; return false; }
+    std::setvbuf(f_, nullptr, _IOFBF, 64 * 1024);   // an entry read is ~24 card reads, not ~1500 (S1c lever 3)
     uint32_t hdr[4];
     if (!read_at(0, hdr, sizeof hdr) || hdr[0] != kSig) { err_ = "not an IRO archive"; return false; }
     const uint32_t version = hdr[1];

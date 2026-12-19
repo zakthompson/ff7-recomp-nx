@@ -1,0 +1,58 @@
+diff --git a/runtime/win32hle/kernel32_ext.c b/runtime/win32hle/kernel32_ext.c
+index d4c0326..d253cf1 100644
+--- a/runtime/win32hle/kernel32_ext.c
++++ b/runtime/win32hle/kernel32_ext.c
+@@ -56,6 +56,8 @@ int hle_file_reopen(int i, const char *path, const char *mode, long pos) {
+     const char *m = (mode[0] == 'w') ? "rb+" : mode;
+     g_files[i] = fopen(path, m);
+     if (!g_files[i]) return 0;
++    void (*opened)(FILE *, const char *) = __atomic_load_n(&hle_file_opened, __ATOMIC_ACQUIRE);   /* nx: see below */
++    if (opened) opened(g_files[i], m);
+     snprintf(g_fpath[i], sizeof g_fpath[i], "%s", path);
+     snprintf(g_fmode[i], sizeof g_fmode[i], "%s", mode);
+     return fseek(g_files[i], pos, SEEK_SET) == 0;
+@@ -90,6 +92,10 @@ static void k_CreateFileA(void) {
+     char hp[1024];
+     const char *host = name ? hle_host_path(name, hp, sizeof hp) : NULL;
+     FILE *f = host ? fopen(host, mode) : NULL;
++    if (f) {   /* nx: the host's hook on the open, before any I/O (hle_file_opened below); not the wb+ fallback */
++        void (*opened)(FILE *, const char *) = __atomic_load_n(&hle_file_opened, __ATOMIC_ACQUIRE);
++        if (opened) opened(f, mode);
++    }
+     if (!f && disp == 4 && host) f = fopen(host, "wb+");  /* open-always: make it */
+     if (probe) probe(t0, host, f != NULL);
+     RET(f ? file_open_as(f, host, mode) : INVALID_HANDLE, 7);
+@@ -100,6 +106,11 @@ static void k_CreateFileA(void) {
+  * load and a branch. */
+ uint64_t (*hle_open_probe)(uint64_t t0, const char *host, int ok);
+ 
++/* nx: the host's hook on every file this HLE opens (ff7-recomp-nx read buffers): CreateFileA's open (not its wb+
++ * open-always fallback) and hle_file_reopen's, right after the fopen succeeded, before any I/O, with its mode. NULL,
++ * the default: one load and a branch. */
++void (*hle_file_opened)(FILE *f, const char *mode);
++
+ /* nx: the host's read probe (ff7-recomp-nx FF7_PERF): before each ReadFile (phase 0) and after it (phase 1, the
+  * bytes read). NULL, the default: one load and a branch. */
+ void (*hle_read_probe)(int phase, uint32_t bytes);
+diff --git a/runtime/win32hle/win32hle.h b/runtime/win32hle/win32hle.h
+index 9ad5097..42c0cd9 100644
+--- a/runtime/win32hle/win32hle.h
++++ b/runtime/win32hle/win32hle.h
+@@ -28,6 +28,7 @@
+ #define WIN32HLE_H
+ 
+ #include <stdint.h>
++#include <stdio.h>     /* nx: FILE (hle_file_opened) */
+ #include "recomp_types.h"   /* g_eax, g_esp, MEM*, recomp_func_t, the dispatch contract */
+ 
+ /* ---- the Win32 ABI, portably ----
+@@ -96,6 +97,9 @@ extern void (*hle_read_probe)(int phase, uint32_t bytes);
+ /* nx: a host's CreateFileA probe (kernel32_ext.c): called with t0 0 before the path is mapped (it returns its start
+  * stamp), then with that stamp, the host path and whether the open succeeded; NULL by default. */
+ extern uint64_t (*hle_open_probe)(uint64_t t0, const char *host, int ok);
++/* nx: a host's hook on every file the HLE opens (kernel32_ext.c: CreateFileA, hle_file_reopen), right after its fopen
++ * succeeded, before any I/O; NULL by default (one load and a branch). */
++extern void (*hle_file_opened)(FILE *f, const char *mode);
+ 
+ /* Save states: the file handles (kernel32_ext.c). */
+ int hle_file_slots(void);

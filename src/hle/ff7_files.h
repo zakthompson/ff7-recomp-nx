@@ -1,0 +1,32 @@
+/* ff7_files.h - read buffers for the game's read-only files (ff7_files.c; S1c lever 3). Standalone: no win32hle.h.
+ * Every read-only stream the game (pcrecomp's CreateFileA, hle_file_reopen) or FFNx (ffnx_fopen) opens gets a stdio
+ * buffer of FF7_READ_BUF_KB, so the thousands of small reads at a loading boundary become a few card reads. */
+#ifndef FF7_FILES_H
+#define FF7_FILES_H
+#include <stddef.h>
+#include <stdio.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* FF7_READ_BUF_KB (env, read once at the first call): the stdio buffer, in bytes, a read-only game file gets. Unset: the
+ * default (16 KB until Q-S1c-4 decides); "0": none (stdio's own, as before); 1..1024 KB; anything else: the default,
+ * with one "[ff7] files: FF7_READ_BUF_KB=<v> ignored" line. */
+size_t ff7_files_read_buf_bytes(void);
+/* 1 for a pure read mode ("r", "rb", "rt"): no '+', 'w' or 'a'. */
+int ff7_files_read_only_mode(const char *mode);
+/* setvbuf(f, NULL, _IOFBF, size) on a read-only stream right after its fopen (before any I/O); a no-op for size 0 or a
+ * write mode. stdio owns the buffer (freed at fclose). */
+void ff7_files_read_buffer(FILE *f, const char *mode);
+/* ff7_hle_register: sets pcrecomp's hle_file_opened (release store) and logs once:
+ * "[ff7] files: read buffer <N> KB (FF7_READ_BUF_KB); stdio's own <B> B, st_blksize <S>" (B, S: from a probe FILE on
+ * ff7_en.exe; B from fp->_bf._size on newlib and BSD, "?" elsewhere). */
+void ff7_files_install(void);
+/* Tests only (tests/hle/test_files.c): forget the knob, so the next call reads FF7_READ_BUF_KB again. */
+void ff7_files_reset(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

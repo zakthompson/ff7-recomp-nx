@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include "../host/ff7_rename.h"
 #include "../host/ff7_perf.h"
+#include "../hle/ff7_files.h"   // ff7_files_read_buffer: read-only opens get FF7_READ_BUF_KB
 #include "../host/ff7_trail.h"
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -327,6 +328,7 @@ FILE *ffnx_fopen(const char *path, const char *mode) {
     FF7R_PERF_T0(t0);
     char b[1024]; const char *h = host_path(path, b, sizeof b);
     FILE *f = (fopen)(h, mode);
+    if (f) ff7_files_read_buffer(f, mode);   // the LGPs, field chunks, textures, its disk files: before any I/O
     FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_FOPEN, t0, f != nullptr, h));
     return f;
 }
