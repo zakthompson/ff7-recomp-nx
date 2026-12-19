@@ -263,6 +263,20 @@ TEST(quick_launch_rules) {
     CHECK(!Play::quick_launch_now(off, true, false));
 }
 
+TEST(quick_launch_b_samples) {
+    Play::BSamples none;
+    CHECK(!none.b_held() && none.samples == 0 && none.held == 0);
+    for (int i = 0; i < 120; i++) none.add(false);
+    CHECK(!none.b_held() && none.samples == 120 && none.held == 0);
+    Play::BSamples early;   // held through the black screen, let go before the decision: still held
+    for (int i = 0; i < 37; i++) early.add(true);
+    for (int i = 0; i < 83; i++) early.add(false);
+    CHECK(early.b_held() && early.samples == 120 && early.held == 37);
+    Play::BSamples one;   // a single sample is enough
+    one.add(false); one.add(true); one.add(false);
+    CHECK(one.b_held() && one.held == 1);
+}
+
 TEST(quick_launch_row) {
     const SettingsRow *r = settings_row("quick_launch");
     CHECK(r != nullptr);

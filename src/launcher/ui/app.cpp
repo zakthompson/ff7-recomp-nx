@@ -5,6 +5,7 @@
 #include <borealis.hpp>
 
 #include <chrono>
+#include <cstdio>
 #include <mutex>
 
 #include "cache_refresh.hpp"
@@ -372,16 +373,21 @@ void on_exit() {
     log("launcher: exit: shutdown requested, the download queue stopped (M4b-R5)");
 }
 
-void quick_launch(bool cold_start, bool b_held) {
+void quick_launch(bool cold_start, const Play::BSamples &b_samples) {
     const LauncherSettings &s = core().settings;
     if (!s.get_bool("quick_launch")) return;
-    if (Play::quick_launch_now(s, cold_start, b_held)) {
-        log("nx: launcher: Quick Launch: Play (a start from the homebrew menu)");
+    char seen[96];
+    if (b_samples.b_held())
+        snprintf(seen, sizeof seen, "B held in %u of %u samples", b_samples.held, b_samples.samples);
+    else
+        snprintf(seen, sizeof seen, "B not seen in %u samples", b_samples.samples);
+    if (Play::quick_launch_now(s, cold_start, b_samples.b_held())) {
+        log("nx: launcher: Quick Launch: Play (a start from the homebrew menu; %s)", seen);
         play("");
     } else if (!cold_start) {
-        log("nx: launcher: Quick Launch: not this start (back from the game)");
+        log("nx: launcher: Quick Launch: not this start (back from the game; %s)", seen);
     } else {
-        log("nx: launcher: Quick Launch: skipped: B held");
+        log("nx: launcher: Quick Launch: skipped: B held (%s)", seen);
     }
 }
 

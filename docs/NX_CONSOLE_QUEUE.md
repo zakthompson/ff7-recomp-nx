@@ -156,7 +156,9 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
        again). Press nothing while it is black; docking and HOME are safe once the launcher shows.
     3. Exit, then start it again holding B until the launcher shows: the launcher stays. The screen is black for up
        to 15 s first; press nothing and don't dock or press HOME until the launcher shows. Turn Quick Launch off,
-       and Exit.
+       and Exit. (The launcher reads B from its first moment until the decision, about 1 s after the first frame, and the
+       log line says `B held in N of M samples`; holding B through the black screen is enough, you may let go as the
+       launcher appears.)
   - **Part D, applet mode** (M2-R29).
     1. From the HOME menu, open the Album. hbmenu opens; start "FF7 Recomp NX". The screen stays on hbmenu for a
        moment, then a plain text screen replaces it (no game and no launcher load). Its header is `ff7-recomp-nx` and

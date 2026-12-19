@@ -3,6 +3,7 @@
 // per-device parts are gone (Steam, cloud saves, frame generation, the renderer, the slang presets, the touch and
 // second-screen extras): design §3.
 #pragma once
+#include "b_samples.hpp"
 #include <functional>
 #include <string>
 #include <vector>

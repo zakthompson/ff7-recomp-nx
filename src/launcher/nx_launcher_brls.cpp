@@ -16,6 +16,7 @@
 #include "nx_heap.h"
 #include "nx_log.h"
 #include "nx_services.h"
+#include "core/b_samples.hpp"
 #include "core/cancel.hpp"
 #include "core/http.hpp"
 #include "core/log.hpp"
@@ -886,8 +887,28 @@ extern "C" nx_next nx_launcher_run(void)
 
 namespace {
 
+// #118 Quick Launch: B is read from this process' own pad (plain shared memory, no IPC session) from the first moment
+// run_borealis runs, then on every main-loop pass, up to the decision; B down in any sample is "held". One PadState for
+// the whole window. All constant-initialised (zero) file-scope data: nothing is made or run at exit.
+PadState g_qpad;
+bool g_qpad_ready = false;
+bool g_q_decided = false;
+ff7l::Play::BSamples g_q_samples;
+
+void sample_b()
+{
+    if (g_q_decided) return;
+    if (!g_qpad_ready) {
+        padInitializeDefault(&g_qpad);   // player 1 and handheld, one pad for every sample
+        g_qpad_ready = true;
+    }
+    padUpdate(&g_qpad);
+    g_q_samples.add((padGetButtons(&g_qpad) & HidNpadButton_B) != 0);
+}
+
 nx_next run_borealis(const LauncherAB& ab)
 {
+    sample_b();
     nx_launcher_services_init();
     // M4b-R5: curl's global state on the main thread, right after the services (no thread runs yet); finish() undoes it
     g_http_inited = ff7l::http::global_init();
@@ -910,8 +931,10 @@ nx_next run_borealis(const LauncherAB& ab)
         }
         g_stage = Stage::Inited;
         brls::Application::getExitEvent()->subscribe([]() { g_stage = Stage::Exiting; });
+        sample_b();
         brls::Application::createWindow("FF7 Recomp NX");
         g_stage = Stage::Window;
+        sample_b();
         // Round 8 (Q-M4b-3 try 7): createWindow has run SDL's SWITCH_VideoInit (SuspendHomeSleepNotify) after borealis'
         // SwitchPlatform (NoSuspend). FF7NX_L_FOCUSMODE=sdl keeps that (Switch 2 only); the default is libnx's own
         // SuspendHomeSleep. On Switch 1 (deko3d, no SDL) the mode to replace is SwitchPlatform's NoSuspend.
@@ -929,21 +952,22 @@ nx_next run_borealis(const LauncherAB& ab)
 
         ff7l::ui::start(ff7l::Paths::sd(), FF7NX_VERSION);   // the start-up steps, the core objects, the TabFrame
         bool first = true;
+        sample_b();
         while (brls::Application::mainLoop()) {
+            sample_b();   // #118: every pass until the Quick Launch decision
             flush_focus_log();   // round 7: each focus change as it came (the hook only records)
             log_window_size();   // S1b P4: a dock change
             poll_play_gate();
             if (first) {   // the idle heap, 3 s after the first frame (borealis' and the UI's cost)
                 first = false;
                 brls::delay(3000, []() { nx_heap_log_usage(); });
-                // #118 Quick Launch: about 1 s after the first frame, B read from this launcher's own pad (plain memory,
-                // no IPC session); the UI decides, logs and plays. Runs from the main loop: nothing near the exit path.
+                // #118 Quick Launch: about 1 s after the first frame the decision is made from every B sample taken since
+                // the process started (the player holds B through the black screen and may let go as the launcher shows);
+                // the UI decides, logs and plays. Runs from the main loop: nothing near the exit path.
                 brls::delay(1000, []() {
-                    PadState pad;
-                    padInitializeDefault(&pad);
-                    padUpdate(&pad);
-                    const bool b_held = (padGetButtons(&pad) & HidNpadButton_B) != 0;
-                    ff7l::ui::quick_launch(nx_launcher_cold_start() != 0, b_held);
+                    sample_b();
+                    g_q_decided = true;
+                    ff7l::ui::quick_launch(nx_launcher_cold_start() != 0, g_q_samples);
                 });
             }
         }
