@@ -20,6 +20,7 @@
 #include "patch.h"
 #include "log.h"
 #include "cfg.h"
+#include "ff7_perf.h"
 
 namespace {
 
@@ -292,6 +293,9 @@ void step_code() {
         std::memcpy(p, b, s.size);
         if (s.mirror) std::memcpy(gva_ptr<void>(s.mirror), b, s.size);
     }
+    // FF7_PERF: the limiter's wait starts here (ff7_limit_fps calls this first; the work above is the game's), and ends
+    // at ffnx_catch_up_owed (boosters.cpp). The "Original" rate's call has no wait: no end, nothing counted.
+    FF7R_PERF(ff7r_perf_limit_begin());
 }
 
 // A stepped immediate that the game stores into a variable only once (the world map's

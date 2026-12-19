@@ -12,6 +12,7 @@
 #include "nx_launch.h"
 #include "nx_launcher.h"
 #include "nx_log.h"
+#include "nx_perf_sys.h"
 #include "nx_rumble.h"
 #include "nx_startup.h"
 #include "ff7_boot.h"
@@ -59,11 +60,13 @@ __attribute__((constructor(200))) static void refuse_early(void)
 }
 
 static atomic_int g_game_started;
+static atomic_int g_teardown_begun;   /* S1c: the pump's service reads stop once the game's teardown has begun */
 
 /* ff7_teardown's begin hook: the pad goes neutral first (a held rumble would otherwise outlive the process), then the
  * teardown clock starts. */
 static void teardown_begin(void)
 {
+    atomic_store(&g_teardown_begun, 1);
     nx_rumble_neutral("teardown");
     nx_exit_teardown_begin();
 }
@@ -257,6 +260,8 @@ int main(int argc, char **argv)
         }
         if (pump_n % 10 == 0) nx_rumble_tick();   /* every 100 ms: stops a rumble whose deadline passed while the game thread is parked */
         if (pump_n % 10 == 0) nx_frames_drain();   /* every 100 ms: the frame log's lines, queued by the game thread */
+        if (pump_n % 10 == 0) nx_frames_pump(atomic_load(&g_teardown_begun));   /* the clocks line the first window asks for */
+        nx_perf_sys_pump(atomic_load(&g_teardown_begun));   /* FF7_PERF only: the main thread's sample, the 5 s sys read */
         if (++pump_n % 10 == 0) reaped += (unsigned)nx_exit_reap_detached();   /* every 100 ms, before the exit checks */
         int code;
         if (nx_exit_pending(&code)) {

@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include "lzs.h"
+#include "../host/ff7_perf.h"
 #include "../host/ff7_trail.h"
 extern "C" {
 #include "LzmaDec.h"
@@ -56,12 +57,15 @@ std::string IroArchive::key(const std::string &name) {
 bool IroArchive::read_at(uint64_t off, void *buf, size_t n) const { return read_upto(off, buf, n) == n; }
 
 size_t IroArchive::read_upto(uint64_t off, void *buf, size_t n) const {
+    FF7R_PERF_T0(t0);   // FF7_PERF: every .iro read (the directory, extraction, stored entries) on the game thread
 #if defined(_WIN32)
     if (_fseeki64(f_, (long long)off, SEEK_SET) != 0) return 0;
 #else
     if (fseeko(f_, (off_t)off, SEEK_SET) != 0) return 0;
 #endif
-    return std::fread(buf, 1, n, f_);
+    const size_t got = std::fread(buf, 1, n, f_);
+    FF7R_PERF(ff7r_perf_read(t0, got));
+    return got;
 }
 
 bool IroArchive::open(const std::string &path) {

@@ -254,6 +254,8 @@ set_target_properties(ffnx PROPERTIES POSITION_INDEPENDENT_CODE ON)
 include("${FF7_ROOT}/cmake/ffnx_deps.cmake")
 include("${FF7_ROOT}/cmake/ffnx_audio.cmake")
 target_include_directories(ffnx PRIVATE "${FFNX_DEPS}/cgltf" "${FF7_ROOT}/src/interp" "${FF7_ROOT}/src/host")
+# FF7_PERF=1 probes (src/host/ff7_perf.h): compiled in, off unless env.txt sets FF7_PERF (one load and a branch each)
+target_compile_definitions(ffnx PRIVATE FF7_PERF_PROBES=1)
 # Mods' Vulkan shaders on OpenGL ES (GitHub #89): bgfx's copy of SPIRV-Cross, without FFNx's prelude
 set(FFNX_SPIRV "${BGFX_DIR}/3rdparty/spirv-cross")
 add_library(ffnx_spirv STATIC "${FF7_ROOT}/src/ffnx_port/shader_gles.cpp" "${FFNX_SPIRV}/spirv_cross.cpp"

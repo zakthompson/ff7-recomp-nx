@@ -1,0 +1,36 @@
+diff --git a/runtime/win32hle/kernel32_ext.c b/runtime/win32hle/kernel32_ext.c
+index e932b5c..6a7280e 100644
+--- a/runtime/win32hle/kernel32_ext.c
++++ b/runtime/win32hle/kernel32_ext.c
+@@ -91,9 +91,16 @@ static void k_CreateFileA(void) {
+     RET(f ? file_open_as(f, host, mode) : INVALID_HANDLE, 7);
+ }
+ 
++/* nx: the host's read probe (ff7-recomp-nx FF7_PERF): before each ReadFile (phase 0) and after it (phase 1, the
++ * bytes read). NULL, the default: one load and a branch. */
++void (*hle_read_probe)(int phase, uint32_t bytes);
++
+ static void k_ReadFile(void) {                           /* (h,buf,n,&read,ovl) */
+     FILE *f = file_of(A32(0)); void *buf = APTR(1); uint32_t n = A32(2); uint32_t *pr = (uint32_t *)APTR(3);
++    void (*probe)(int, uint32_t) = hle_read_probe;
++    if (probe) probe(0, 0);
+     size_t got = f ? fread(buf, 1, n, f) : 0;
++    if (probe) probe(1, (uint32_t)got);
+     if (pr) *pr = (uint32_t)got;
+     RET(f ? 1u : 0u, 5);
+ }
+diff --git a/runtime/win32hle/win32hle.h b/runtime/win32hle/win32hle.h
+index 4c7a269..9376cd0 100644
+--- a/runtime/win32hle/win32hle.h
++++ b/runtime/win32hle/win32hle.h
+@@ -90,6 +90,10 @@ const char *hle_name(uint32_t va);
+  * letters, backslashes and case. `buf` (n bytes) is scratch the result may use. */
+ const char *hle_host_path(const char *guest, char *buf, unsigned n);
+ 
++/* nx: a host's ReadFile probe (kernel32_ext.c): called before (phase 0) and after (phase 1, the bytes read) each
++ * ReadFile when set; NULL by default. */
++extern void (*hle_read_probe)(int phase, uint32_t bytes);
++
+ /* Save states: the file handles (kernel32_ext.c). */
+ int hle_file_slots(void);
+ int hle_file_info(int i, char *path, unsigned n, char mode[8], long *pos);

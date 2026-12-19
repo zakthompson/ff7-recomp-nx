@@ -1,0 +1,19 @@
+[   12.001] nx: perf: on (FF7_PERF=1): per 5 s window and game mode, three lines (frame split, resources and files, interpreter), then the sys line
+[   12.001] nx: perf: gpu timer: available (the renderer's timer queries are on): gpu is the GPU's frame time
+[   17.010] nx: frames: mode 0 n 300 p50 16.7ms p99 17.0ms max 18.0ms >25ms 0 (0.00%) bar ok
+[   17.010] nx: perf: mode 0 n 300 undrawn 0 | work 5.0/9.0 limit 3.0 bgfx.frame 8.0/10.0 | rt submit 6.0/8.0 flip 2.0/4.0 cmds 0.5/1.0 waitSubmit 1.0 | gpu 12.0/14.0 | draws 400
+[   17.010] nx: perf: mode 0 res: tex+ 2 4.0MB 30ms (rt 10ms) upd 1 0.5MB 2ms prog+ 1 shader+ 2 3ms | io open 5 1.5ms stat 2 0.4ms extract 1 1.0MB 40ms reads 10 2.0MB 12ms max 5ms decode 1 20ms
+[   17.010] nx: perf: mode 0 interp: 2 fn 120 calls 1.0M steps 6.0ms max 0.5ms; top 0x006CC446 5.0ms 0x006C2025 1.0ms
+[   17.010] nx: perf: sys 1020/307/1331 MHz apm conf 0x00020003 handheld | cpu% game 60 render 70 main 2 feeder 8 | idle% c0 20 c1 30 c2 90 | audio mix 1.0/2.0 ms per 10 ms block, underruns 0
+[   22.010] nx: perf: mode 0 n 100 undrawn 2 | work 11.0/30.0 limit 1.0 bgfx.frame 10.0/12.0 | rt submit 7.0/9.0 flip 3.0/5.0 cmds 1.5/6.0 waitSubmit - | gpu -/- | draws -
+[   22.010] nx: perf: mode 0 res: tex+ 0 0.0MB 0ms (rt 0ms) upd 0 0.0MB 0ms prog+ 0 shader+ 0 0ms | io open 1 0.5ms stat 0 0.0ms extract 0 0.0MB 0ms reads 2 0.5MB 3ms max 2ms decode 0 0ms
+[   22.010] nx: perf: mode 0 interp: 1 fn 9 calls 5000 steps 2.0ms max 0.3ms (4 calls of further functions not named); top 0x006C2025 2.0ms
+[   22.010] nx: perf: mode 1 n 200 undrawn 0 | work 9.0/20.0 limit 0.5 bgfx.frame 9.0/11.0 | rt submit 8.0/10.0 flip 2.5/3.0 cmds 0.2/0.4 waitSubmit 0.5 | gpu 15.0/18.0 | draws 600 | apm 0x00020003
+[   22.010] nx: perf: mode 1 res: tex+ 1 1.0MB 5ms (rt 2ms) upd 0 0.0MB 0ms prog+ 0 shader+ 0 0ms | io open 0 0.0ms stat 0 0.0ms extract 0 0.0MB 0ms reads 0 0.0MB 0ms max 0ms decode 0 0ms
+[   22.010] nx: perf: mode 1 interp: 0 fn 0 calls 0 steps 0.0ms max 0.0ms
+[   22.010] nx: perf: sys 1020/307/1331 MHz apm conf 0x00020003 handheld | cpu% game 80 render - main 3 feeder 10 | idle% c0 - c1 10 c2 80 | audio mix 3.0/6.0 ms per 10 ms block, underruns 2
+[   25.000] nx: perf: apm battle 2: config 0x92220008 (1020/460.8/1331.2 MHz) rc 0x0
+[   27.010] nx: perf: mode 1 n 300 undrawn 0 | work 6.0/12.0 limit 2.0 bgfx.frame 7.0/9.0 | rt submit 6.0/8.0 flip 2.0/3.0 cmds 0.2/0.4 waitSubmit 1.0 | gpu 11.0/13.0 | draws 600 | apm 0x92220008
+[   27.010] nx: perf: mode 1 res: tex+ 0 0.0MB 0ms (rt 0ms) upd 0 0.0MB 0ms prog+ 0 shader+ 0 0ms | io open 0 0.0ms stat 0 0.0ms extract 0 0.0MB 0ms reads 0 0.0MB 0ms max 0ms decode 0 0ms
+[   27.010] nx: perf: mode 1 interp: 0 fn 0 calls 0 steps 0.0ms max 0.0ms
+[   27.010] nx: perf: sys 1020/460/1331 MHz apm conf 0x92220008 handheld | cpu% game 50 render 60 main 2 feeder 8 | idle% c0 30 c1 40 c2 90 | audio mix 1.0/1.5 ms per 10 ms block, underruns 0

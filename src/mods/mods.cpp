@@ -33,6 +33,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #include "../host/ff7_rename.h"
+#include "../host/ff7_perf.h"
 #endif
 
 namespace ff7mods {
@@ -488,11 +489,15 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
     {
         // under cl.lock, so the size limit's eviction cannot delete it between this check and its use
         std::unique_lock<std::mutex> lk(cl.lock);
-        if (stat(out.c_str(), &st) == 0 && (int64_t)st.st_mtime >= m.mtime) {
+        FF7R_PERF_T0(stat_t0);   // FF7_PERF: the stat on the SD card every redirected open pays
+        const bool cached = stat(out.c_str(), &st) == 0 && (int64_t)st.st_mtime >= m.mtime;
+        FF7R_PERF(ff7r_perf_stat(stat_t0));
+        if (cached) {
             if (cl.limit) note_cache_use_locked(out, (uint64_t)st.st_size);
             return out;
         }
     }
+    FF7R_PERF_T0(extract_t0);   // FF7_PERF: the first use's extraction: the .iro read, the .part write and the rename
     std::vector<uint8_t> data;
     if (!m.iro->read(entry, data)) {
         std::fprintf(stderr, "[mods] %s: cannot read %s\n", m.name.c_str(), entry.c_str());
@@ -510,6 +515,7 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
         std::remove(out.c_str());
         if (std::rename(tmp.c_str(), out.c_str()) != 0) { std::remove(tmp.c_str()); return std::string(); }
     }
+    FF7R_PERF(ff7r_perf_extract(extract_t0, data.size()));
     {
         std::unique_lock<std::mutex> lk(cl.lock);
         if (cl.limit) { note_cache_use_locked(out, data.size()); check_cache_limit_locked(lk); }

@@ -28,6 +28,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../host/ff7_perf.h"
 #include "win32hle.h"
 #include "mods.h"
 #include "ff7_paths.h"
@@ -111,7 +112,7 @@ static int has_device_prefix(const char *s) { return ff7_paths_device_prefix(s);
 
 static __thread int g_no_mods;   /* ff7_host_path_no_mods: this thread's mapping skips the mod overlay */
 
-const char *hle_host_path(const char *guest, char *buf, unsigned n) {
+static const char *host_path(const char *guest, char *buf, unsigned n) {
     if (path_trace < 0) path_trace = getenv("FF7_PATH_TRACE") != NULL;
     if (!guest || !n) return guest;
     /* A host absolute path (FFNx builds some from its base directory): already real. The
@@ -172,7 +173,7 @@ const char *hle_host_path(const char *guest, char *buf, unsigned n) {
         snprintf(joined, sizeof joined, "%s/%s", g_cwd, s);
         /* a working directory that is a host absolute path (one set from FFNx's base directory):
          * the joined path is one too, mapped as such (M3-R25: not split into a "sdmc:" part) */
-        if (g_cwd[0] == '/' || has_device_prefix(g_cwd)) return hle_host_path(joined, buf, n);
+        if (g_cwd[0] == '/' || has_device_prefix(g_cwd)) return host_path(joined, buf, n);
         s = joined;
     }
 
@@ -228,6 +229,15 @@ const char *hle_host_path(const char *guest, char *buf, unsigned n) {
     snprintf(buf, n, "%s", len ? out : ".");
     if (path_trace) fprintf(stderr, "[path] %s -> %s%s\n", guest, buf, missing ? " (new)" : "");
     return buf;
+}
+
+/* The mapping (host_path above), timed for FF7_PERF: every guest open on the game thread, with the directory scans
+ * and the mod overlay's work (its stat and a first use's extraction, counted on their own too) inside it. */
+const char *hle_host_path(const char *guest, char *buf, unsigned n) {
+    FF7R_PERF_T0(t0);
+    const char *r = host_path(guest, buf, n);
+    FF7R_PERF(ff7r_perf_open(t0));
+    return r;
 }
 
 /* The mapping above without the mod overlay (save states, M3-R25): a path it puts under the game

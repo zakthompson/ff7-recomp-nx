@@ -1,0 +1,226 @@
+/* nx_perf.c - see nx_perf.h. Pure: no platform headers. */
+#include "nx_perf.h"
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+void nx_perf_reset(nx_perf *p) { memset(p, 0, sizeof *p); }
+
+int nx_perf_slot(nx_perf *p, int mode)
+{
+    int i = 0;
+    while (i < p->nmodes && p->m[i].mode != mode) i++;
+    if (i < p->nmodes) return i;
+    if (i == NX_PERF_MODES) { p->dropped++; return -1; }
+    memset(&p->m[i], 0, sizeof p->m[i]);
+    p->m[i].mode = mode;
+    p->nmodes++;
+    return i;
+}
+
+void nx_perf_stat_add(nx_perf_stat *s, uint64_t us)
+{
+    s->n++;
+    s->sum_us += us;
+    const uint32_t u = us > 0xffffffffu ? 0xffffffffu : (uint32_t)us;
+    if (u > s->max_us) s->max_us = u;
+}
+
+void nx_perf_io_add(nx_perf_io *s, uint64_t us, uint64_t bytes)
+{
+    s->n++;
+    s->sum_us += us;
+    s->bytes += bytes;
+    const uint32_t u = us > 0xffffffffu ? 0xffffffffu : (uint32_t)us;
+    if (u > s->max_us) s->max_us = u;
+}
+
+void nx_perf_interval(nx_perf_mode *m, uint64_t interval_us, uint64_t limit_us, uint64_t frame_us, uint32_t undrawn)
+{
+    const uint64_t spent = limit_us + frame_us;
+    m->frames++;
+    m->undrawn += undrawn;
+    nx_perf_stat_add(&m->work, interval_us > spent ? interval_us - spent : 0);
+    nx_perf_stat_add(&m->limit, limit_us);
+}
+
+void nx_perf_interp(nx_perf_mode *m, uint32_t va, uint64_t us, uint64_t steps)
+{
+    nx_perf_stat_add(&m->interp, us);
+    m->interp_steps += steps;
+    int i = 0;
+    while (i < m->nfns && m->fn[i].va != va) i++;
+    if (i == m->nfns) {
+        if (i == NX_PERF_FNS) { m->fn_lost++; return; }
+        m->fn[i].va = va;
+        m->fn[i].calls = 0;
+        m->fn[i].us = 0;
+        m->nfns++;
+    }
+    m->fn[i].calls++;
+    m->fn[i].us += us;
+}
+
+void nx_perf_tag_apm(nx_perf_mode *m, uint32_t conf)
+{
+    if (!m->apm && !m->apm_mixed) { m->apm = conf; return; }
+    if (m->apm != conf) m->apm_mixed = 1;
+}
+
+/* ---- formatting ---- */
+
+typedef struct { char *buf; size_t n, len; int bad; } out_t;
+
+static void outf(out_t *o, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void outf(out_t *o, const char *fmt, ...)
+{
+    if (o->bad) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const int r = vsnprintf(o->buf + o->len, o->n - o->len, fmt, ap);
+    va_end(ap);
+    if (r < 0 || (size_t)r >= o->n - o->len) { o->bad = 1; return; }
+    o->len += (size_t)r;
+}
+
+static double ms(uint64_t us) { return us / 1000.0; }
+
+/* "avg/max" in ms, or "-/-" with no samples */
+static void avgmax(out_t *o, const nx_perf_stat *s)
+{
+    if (!s->n) { outf(o, "-/-"); return; }
+    outf(o, "%.1f/%.1f", ms(s->sum_us / s->n), ms(s->max_us));
+}
+
+static void avg(out_t *o, const nx_perf_stat *s)
+{
+    if (!s->n) { outf(o, "-"); return; }
+    outf(o, "%.1f", ms(s->sum_us / s->n));
+}
+
+static double mb(uint64_t bytes) { return bytes / (1024.0 * 1024.0); }
+
+void nx_perf_count_text(uint64_t v, char *buf, size_t n)
+{
+    if (v >= 1000000) snprintf(buf, n, "%.1fM", v / 1000000.0);
+    else if (v >= 10000) snprintf(buf, n, "%.1fK", v / 1000.0);
+    else snprintf(buf, n, "%" PRIu64, v);
+}
+
+int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
+{
+    if (i < 0 || i >= p->nmodes || !n) return 0;
+    const nx_perf_mode *m = &p->m[i];
+    out_t o = { buf, n, 0, 0 };
+    buf[0] = 0;
+    /* where the frame's time goes */
+    outf(&o, "nx: perf: mode %d n %u undrawn %u | work ", m->mode, (unsigned)m->frames, (unsigned)m->undrawn);
+    avgmax(&o, &m->work);
+    outf(&o, " limit ");
+    avg(&o, &m->limit);
+    outf(&o, " bgfx.frame ");
+    avgmax(&o, &m->frame);
+    outf(&o, " | rt submit ");
+    avgmax(&o, &m->submit);
+    outf(&o, " flip ");
+    avgmax(&o, &m->flip);
+    outf(&o, " cmds ");
+    avgmax(&o, &m->cmds);
+    outf(&o, " waitSubmit ");
+    avg(&o, &m->wait_submit);
+    outf(&o, " | gpu ");
+    avgmax(&o, &m->gpu);
+    if (m->draws.n) outf(&o, " | draws %u", (unsigned)(m->draws.sum_us / m->draws.n));
+    else outf(&o, " | draws -");
+    if (m->apm_mixed) outf(&o, " | apm mixed");
+    else if (m->apm) outf(&o, " | apm 0x%08" PRIX32, m->apm);
+    /* resources and files */
+    outf(&o, "\nnx: perf: mode %d res: tex+ %u %.1fMB %.0fms (rt %.0fms) upd %u %.1fMB %.0fms prog+ %u shader+ %u %.0fms",
+         m->mode, (unsigned)m->tex.n, mb(m->tex.bytes), ms(m->tex.sum_us), ms(m->tex_rt.sum_us), (unsigned)m->upd_rt.n,
+         mb(m->upd_rt.bytes), ms(m->upd_rt.sum_us), (unsigned)m->prog_rt.n, (unsigned)m->shader_rt.n,
+         ms(m->prog_rt.sum_us + m->shader_rt.sum_us));
+    outf(&o, " | io open %u %.1fms stat %u %.1fms extract %u %.1fMB %.0fms reads %u %.1fMB %.0fms max %.0fms decode %u %.0fms",
+         (unsigned)m->open.n, ms(m->open.sum_us), (unsigned)m->stat.n, ms(m->stat.sum_us), (unsigned)m->extract.n,
+         mb(m->extract.bytes), ms(m->extract.sum_us), (unsigned)m->read.n, mb(m->read.bytes), ms(m->read.sum_us),
+         ms(m->read.max_us), (unsigned)m->decode.n, ms(m->decode.sum_us));
+    /* the interpreter: the most expensive functions first */
+    char calls[16], steps[16];
+    nx_perf_count_text(m->interp.n, calls, sizeof calls);
+    nx_perf_count_text(m->interp_steps, steps, sizeof steps);
+    outf(&o, "\nnx: perf: mode %d interp: %d fn %s calls %s steps %.1fms max %.1fms", m->mode, m->nfns, calls, steps,
+         ms(m->interp.sum_us), ms(m->interp.max_us));
+    if (m->fn_lost) outf(&o, " (%u calls of further functions not named)", (unsigned)m->fn_lost);
+    if (m->nfns) {
+        int used[NX_PERF_FNS] = { 0 };
+        outf(&o, ";");
+        outf(&o, " top");
+        for (int t = 0; t < NX_PERF_TOP && t < m->nfns; t++) {
+            int best = -1;
+            for (int k = 0; k < m->nfns; k++)
+                if (!used[k] && (best < 0 || m->fn[k].us > m->fn[best].us)) best = k;
+            used[best] = 1;
+            outf(&o, " 0x%08" PRIX32 " %.1fms", m->fn[best].va, ms(m->fn[best].us));
+        }
+    }
+    return o.bad ? 0 : (int)o.len;
+}
+
+int nx_perf_window_text(const nx_perf *p, char *buf, size_t n)
+{
+    if (!n) return 0;
+    out_t o = { buf, n, 0, 0 };
+    buf[0] = 0;
+    if (p->dropped) outf(&o, "nx: perf: %u sample(s) in more than %d modes not counted", (unsigned)p->dropped, NX_PERF_MODES);
+    if (o.bad) { buf[0] = 0; return 0; }
+    /* whole modes only: a mode whose lines do not fit is left out with the ones after it */
+    for (int i = 0; i < p->nmodes; i++) {
+        const size_t at = o.len, sep = at ? 1 : 0;
+        if (at + sep + 1 >= n) break;
+        const int r = nx_perf_mode_lines(p, i, buf + at + sep, n - at - sep);
+        if (!r) { buf[at] = 0; break; }
+        if (sep) buf[at] = '\n';
+        o.len = at + sep + (size_t)r;
+    }
+    return (int)o.len;
+}
+
+int nx_perf_pct(uint64_t v0, uint64_t v1, uint64_t t0, uint64_t t1)
+{
+    if (!t0 || t1 <= t0) return -1;
+    const uint64_t dv = v1 > v0 ? v1 - v0 : 0, dt = t1 - t0;
+    const uint64_t pct = (dv * 100 + dt / 2) / dt;
+    return pct > 100 ? 100 : (int)pct;
+}
+
+static void pct_or_dash(out_t *o, const char *name, int v)
+{
+    if (v < 0) outf(o, " %s -", name);
+    else outf(o, " %s %d", name, v);
+}
+
+int nx_perf_sys_line(const nx_perf_sys *s, char *buf, size_t n)
+{
+    if (!n) return 0;
+    out_t o = { buf, n, 0, 0 };
+    buf[0] = 0;
+    outf(&o, "nx: perf: sys");
+    for (int i = 0; i < 3; i++) {
+        if (s->clk_mhz[i] < 0) outf(&o, "%s-", i ? "/" : " ");
+        else outf(&o, "%s%d", i ? "/" : " ", s->clk_mhz[i]);
+    }
+    outf(&o, " MHz apm conf ");
+    if (s->apm_conf) outf(&o, "0x%08" PRIX32, s->apm_conf);
+    else outf(&o, "-");
+    outf(&o, " %s |", s->docked < 0 ? "-" : s->docked ? "docked" : "handheld");
+    outf(&o, " cpu%%");
+    static const char *const thr[4] = { "game", "render", "main", "feeder" };
+    for (int i = 0; i < 4; i++) pct_or_dash(&o, thr[i], s->cpu_pct[i]);
+    outf(&o, " | idle%%");
+    static const char *const core[3] = { "c0", "c1", "c2" };
+    for (int i = 0; i < 3; i++) pct_or_dash(&o, core[i], s->idle_pct[i]);
+    outf(&o, " | audio mix ");
+    avgmax(&o, &s->audio);
+    outf(&o, " ms per 10 ms block, underruns %u", (unsigned)s->underruns);
+    return o.bad ? 0 : (int)o.len;
+}

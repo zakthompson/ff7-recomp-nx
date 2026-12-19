@@ -25,6 +25,7 @@
 #include "ff7.h"
 #include "ff7_savestate.h"
 #include "patch.h"
+#include "ff7_perf.h"
 
 extern "C" {
 int ff7_booster_battle = 0;     // battle enhancement on
@@ -374,7 +375,11 @@ static bool frame_skip_next(bool movie) {
 // movies). Capped, so a long slow stretch never turns into a burst of fast frames.
 extern "C" int ffnx_catch_up_bank() { return g_catch_up_active && g_catch_up_bank_ok ? 3 : 0; }
 // ... and, right after, how many periods it still owes (0 when not banking).
-extern "C" void ffnx_catch_up_owed(double periods) { g_owed = periods; g_wait_end = std::chrono::steady_clock::now(); }
+extern "C" void ffnx_catch_up_owed(double periods) {
+    FF7R_PERF(ff7r_perf_limit_end());   // FF7_PERF: the limiter's wait ends (it began in ffnx_recomp::step_code)
+    g_owed = periods;
+    g_wait_end = std::chrono::steady_clock::now();
+}
 
 // Slow motion in percent of normal speed (50, 25), 0 when off.
 extern "C" int ff7_booster_slow() { const double s = gamehacks.getCurrentSpeedhack(); return s < 0.99 ? (int)(s * 100 + 0.5) : 0; }

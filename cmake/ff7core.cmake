@@ -101,6 +101,7 @@ add_library(ff7_core STATIC
   "${HOST}/ff7_crash.c"
   "${HOST}/ff7_trail.c"
   "${HOST}/ff7_trace.c"
+  "${HOST}/ff7_perf.c"
   "${HOST}/ff7_overrides.c"
   "${FF7HLE}/ff7_hle.c"
   "${FF7HLE}/ff7_kernel32.c"
@@ -146,6 +147,13 @@ target_include_directories(ff7_core PUBLIC "${RT}/recomp32" "${RT}/win32hle" "${
 target_compile_definitions(ff7_core PUBLIC ${FF7_GUEST_DEFS})
 target_compile_options(ff7_core PRIVATE -O1 -g -Wall -Wno-unused-function -Wno-unused-but-set-variable)
 target_include_directories(ff7_core PRIVATE "${FF7_ROOT}/src/interp")
+# FF7_PERF=1 (src/host/ff7_perf.h): the probes in the runtime's sources (files, the interpreter, the audio feeder) are
+# compiled in, off unless env.txt sets FF7_PERF. Private: the lift (ff7_guest) and the kit's compile.args do not see it.
+target_compile_definitions(ff7_core PRIVATE FF7_PERF_PROBES=1)
+# the pure aggregator the probes add to (src/nx/nx_perf.c): on the Switch nx_platform holds it (src/nx/CMakeLists.txt)
+if(NOT NINTENDO_SWITCH)
+  target_sources(ff7_core PRIVATE "${FF7_ROOT}/src/nx/nx_perf.c")
+endif()
 # The interpreter runs on the lifted code's machine state: same aliasing and x87 rounding
 # rules as the generated code (ff7_guest above).
 set_source_files_properties("${FF7_ROOT}/src/interp/x86_interp.c" PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing;-ffp-contract=off;-O2")
@@ -186,10 +194,10 @@ if(FF7_WITH_FFNX)
 endif()
 # Mach-O (macOS): an undefined weak reference must still be named at link time, where ELF makes
 # it 0. Without FFNx these are absent: ld leaves them to dyld, which binds a missing weak import
-# to NULL, so the `&sym ?` / `if (fn)` tests in ff7_af3dn.c, ff7_dsound.c, ff7_crash.c, ff7_boot.c hold.
+# to NULL, so the `&sym ?` / `if (fn)` tests in ff7_af3dn.c, ff7_dsound.c, ff7_crash.c, ff7_boot.c, ff7_perf.c hold.
 if(APPLE AND NOT FF7_WITH_FFNX)
   foreach(s external_sfx_volume external_music_volume ff7r_sfx_boost ffnx_recomp_write_manifest ffnx_recomp_report
-            ff7_ffnx_teardown)
+            ff7_ffnx_teardown ff7_current_mode)
     target_link_options(ff7_core INTERFACE "LINKER:-U,_${s}")
   endforeach()
 endif()

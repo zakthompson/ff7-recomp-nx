@@ -53,7 +53,8 @@ int nx_frames_window_text(const nx_frames *f, char *buf, size_t n);
  * counters and no lock; the slots are static, nothing is allocated. A full queue (the pump stalled for 4 windows, 20 s)
  * loses the new window, counted and said in the next slot that is queued. */
 #define NX_FRAMES_QSLOTS 4
-#define NX_FRAMES_QTEXT  2048    /* 8 modes' lines (~150 bytes each), the OunceVK line, the start lines */
+#define NX_FRAMES_QTEXT  4096    /* 8 modes' lines (~150 bytes each), the OunceVK line, the start lines; FF7_PERF's
+                                  * three lines per mode and its sys line (S1c) */
 typedef struct nx_frames_queue {
     _Atomic uint32_t head;       /* slots committed (the game thread writes it) */
     _Atomic uint32_t tail;       /* slots written out (the pump writes it) */
@@ -76,6 +77,14 @@ void nx_frames_queue_pop(nx_frames_queue *q);
 void nx_frames_tick(int mode);
 /* nx_main's pump (every 100 ms, and once after the game thread ends): writes the queued lines to nx.log. */
 void nx_frames_drain(void);
+/* nx_main's pump (every 100 ms while the game runs): the work the game thread asks of the main thread. The clocks line
+ * ("nx: clocks cpu C MHz gpu G MHz emc E MHz (clkrst rc 0x..)"), asked for at the first window, is read and logged here
+ * (S1c: it used to be read on the game thread, an IPC burst inside a frame). exiting: a teardown or an exit has begun:
+ * nothing is read. */
+void nx_frames_pump(int exiting);
+/* The CPU, GPU and EMC clocks in MHz (0 where a read failed), and through which service; every session opened and closed
+ * inside. Returns the first failure's rc (0 ok). The pump's thread only (nx_frames_pump, nx_perf_sys.c). */
+uint32_t nx_frames_read_clocks(unsigned mhz[3], const char **via);
 
 #ifdef __cplusplus
 }

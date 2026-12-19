@@ -35,6 +35,7 @@
 #include "ff7_audio_out_mix.h"
 #include "ff7_trail.h"
 #include "ff7_audio_wait.h"
+#include "../host/ff7_perf.h"
 
 #define AR_RATE    48000
 #define AR_FRAMES  480                    /* per wave buffer: 10 ms */
@@ -66,7 +67,9 @@ static int log_due(unsigned n) { return n != 0 && (n <= 5 || n % 500 == 0); }
 /* every source into wave buffer i, queued; 0 when the driver refused it (under g_lock, no logging) */
 static int fill(int i) {
     s16 *pcm = g_pool + (size_t)i * AR_FRAMES * 2;
+    FF7R_PERF_T0(t0);   /* FF7_PERF: the mix of one 10 ms block (voices and music decode run inside it) */
     ff7_audio_mix_all(g_mixbuf, g_scratch, AR_FRAMES);
+    FF7R_PERF(ff7r_perf_audio_mix(t0));
     ff7_audio_f32_to_s16(g_mixbuf, pcm, (size_t)AR_FRAMES * 2);
     armDCacheFlush(pcm, (size_t)AR_FRAMES * 2 * sizeof(s16));
     return audrvVoiceAddWaveBuf(&g_drv, 0, &g_wb[i]) ? 1 : 0;
@@ -117,6 +120,7 @@ static void feeder(void *arg) {
             if (refilled == AR_NBUF && g_refill_expected) g_refill_expected = 0;
             else if (refilled == AR_NBUF) {   /* every buffer had played: the voice ran dry */
                 under = ++g_underruns;
+                FF7R_PERF(ff7r_perf_audio_underrun());
                 drops = (unsigned)audrvVoiceGetVoiceDropsCount(&g_drv, 0);
             }
             if (refilled) audrvUpdate(&g_drv);

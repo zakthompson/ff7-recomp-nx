@@ -1,0 +1,194 @@
+diff --git a/src/ff7/file.cpp b/src/ff7/file.cpp
+index 9b3ff189..9f1d4503 100644
+--- a/src/ff7/file.cpp
++++ b/src/ff7/file.cpp
+@@ -29,6 +29,16 @@
+ extern "C" const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char *buf, unsigned n);   // FF7Recomp (#122): src/mods/mods.cpp
+ #endif
+ #include "../redirect.h"
++#include "ff7_perf.h"   // FF7Recomp nx-0021
++
++// FF7Recomp nx-0021 (FF7_PERF): the game's file reads FFNx serves (lgp and plain files), timed on the game thread
++static size_t ff7r_fread(void *dest, size_t size, size_t n, FILE *f)
++{
++	FF7R_PERF_T0(t0);
++	const size_t got = fread(dest, size, n, f);
++	FF7R_PERF(ff7r_perf_read(t0, got * size));
++	return got;
++}
+ 
+ FILE *open_lgp_file(char *filename, uint32_t mode)
+ {
+@@ -321,9 +331,9 @@ uint32_t lgp_read(uint32_t lgp_num, char *dest, uint32_t size)
+ {
+ 	if(!ff7_externals.lgp_fds[lgp_num]) return 0;
+ 
+-	if(last->is_lgp_offset) return fread(dest, 1, size, ff7_externals.lgp_fds[lgp_num]);
++	if(last->is_lgp_offset) return ff7r_fread(dest, 1, size, ff7_externals.lgp_fds[lgp_num]);
+ 
+-	return fread(dest, 1, size, last->fd);
++	return ff7r_fread(dest, 1, size, last->fd);
+ }
+ 
+ // read from LGP file by LGP file descriptor
+@@ -334,10 +344,10 @@ uint32_t lgp_read_file(struct lgp_file *file, uint32_t lgp_num, char *dest, uint
+ 	if(file->is_lgp_offset)
+ 	{
+ 		lgp_seek_file(file->offset + 24, lgp_num);
+-		return fread(dest, 1, size, ff7_externals.lgp_fds[lgp_num]);
++		return ff7r_fread(dest, 1, size, ff7_externals.lgp_fds[lgp_num]);
+ 	}
+ 
+-	return fread(dest, 1, size, file->fd);
++	return ff7r_fread(dest, 1, size, file->fd);
+ }
+ 
+ // retrieve the size of a file within the LGP archive
+@@ -518,7 +528,7 @@ uint32_t __read_file(uint32_t count, void *buffer, struct ff7_file *file)
+ 
+ 	if(file->context.use_lgp) return lgp_read(file->context.lgp_num, (char*)buffer, count);
+ 
+-	ret = fread(buffer, 1, count, file->fd->fd);
++	ret = ff7r_fread(buffer, 1, count, file->fd->fd);
+ 
+ 	if(ferror(file->fd->fd))
+ 	{
+@@ -540,7 +550,7 @@ uint32_t read_file(uint32_t count, void *buffer, struct ff7_file *file)
+ 
+ 	if(file->context.use_lgp) return lgp_read(file->context.lgp_num, (char*)buffer, count);
+ 
+-	ret = fread(buffer, 1, count, file->fd->fd);
++	ret = ff7r_fread(buffer, 1, count, file->fd->fd);
+ 
+ 	if(ret != count)
+ 	{
+@@ -554,7 +564,7 @@ uint32_t read_file(uint32_t count, void *buffer, struct ff7_file *file)
+ // read directly from a file descriptor returned by the open_file function
+ uint32_t __read(FILE *file, char *buffer, uint32_t count)
+ {
+-	return fread(buffer, 1, count, file);
++	return ff7r_fread(buffer, 1, count, file);
+ }
+ 
+ // write to file handle, returns true if the write succeeds
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index ab8dee48..431b8423 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -54,6 +54,11 @@ bool ffnx_companion_extra_view(uint16_t *view);
+ #include "video/ntscj.h"
+ #ifdef FFNX_ANDROID
+ #include "ff7_boot.h"   // FF7Recomp: ff7_platform_window()
++#include "ff7_perf.h"   // FF7Recomp nx-0021: FF7_PERF probes (frame split, bgfx stats, texture loads)
++// FF7Recomp nx-0021: patches/bgfx/nx-0005's render-thread hook (installed below when FF7_PERF is on) and whether
++// bgfx's OpenGL renderer has GPU timer queries (-1: not reported, as on Vulkan)
++extern "C" void (*bgfx_nx_perf)(int ev, uint32_t a, uint32_t b);
++extern "C" int bgfx_nx_perf_gpu_timer;
+ #endif
+ 
+ CMRC_DECLARE(FFNx);
+@@ -1900,7 +1905,27 @@ void Renderer::ff7rFrame(uint8_t frameFlags)
+         bgfx::reset(bgfxInit.reset, &bgfxInit.swapChain);
+     }
+ #endif
++    // FF7Recomp nx-0021 (FF7_PERF): bgfx::frame timed and bgfx's stats read after it, for the frame split; the render
++    // thread's hook installed once FF7_PERF is on (ff7_platform_frame_window above reads it at the first frame)
++    if (g_ff7_perf_on && !__atomic_load_n(&bgfx_nx_perf, __ATOMIC_RELAXED))
++        __atomic_store_n(&bgfx_nx_perf, &ff7r_perf_bgfx_event, __ATOMIC_RELAXED);
++    FF7R_PERF_T0(ff7r_perf_t0);
+     bgfx::frame(frameFlags);
++    if (g_ff7_perf_on)
++    {
++        const bgfx::Stats* st = bgfx::getStats();
++        ff7r_perf_bgfx s = {};
++        s.wait_submit = st->waitSubmit;
++        s.wait_render = st->waitRender;
++        s.cpu_freq = st->cpuTimerFreq;
++        s.gpu_begin = st->gpuTimeBegin;
++        s.gpu_end = st->gpuTimeEnd;
++        s.gpu_freq = st->gpuTimerFreq;
++        s.gpu_frame = st->gpuFrameNum;
++        s.draws = st->numDraw;
++        s.gpu_timer = bgfx_nx_perf_gpu_timer;
++        ff7r_perf_bgfx_frame(ff7r_perf_t0, &s);
++    }
+ #ifdef __SWITCH__
+     // FF7Recomp nx (M2-R31): bgfx's flip() swaps in its Noop renderer when the device is lost (bgfx.cpp,
+     // isDeviceRemoved): a black screen over a running game, with nothing said. Checked every frame.
+@@ -1970,6 +1995,7 @@ void Renderer::show()
+     resetState();
+ #ifdef FFNX_ANDROID
+     if (ffnx_skip_frame) {             // FF7Recomp: nothing drawn, nothing presented
++        FF7R_PERF(ff7r_perf_undrawn());   // FF7Recomp nx-0021 (FF7_PERF)
+         ff7r_frame_shown = false;        // FF7Recomp nx (nx-0013)
+         bgfx::discard(BGFX_DISCARD_ALL);
+         internalState.bHasDrawBeenDone = false;
+@@ -2536,6 +2562,8 @@ bimg::ImageContainer* Renderer::createImageContainer(cmrc::file* file, bimg::Tex
+ 
+ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb)
+ {
++    FF7R_PERF_T0(ff7r_perf_t0);   // FF7Recomp nx-0021 (FF7_PERF): a texture file's decode and create on the game thread
++    uint64_t ff7r_perf_bytes = 0;
+     bgfx::TextureHandle ret = FFNX_RENDERER_INVALID_HANDLE;
+     bimg::ImageContainer* img = createImageContainer(filename);
+ #ifdef FFNX_ANDROID
+@@ -2544,6 +2572,7 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
+ 
+     if (img != nullptr)
+     {
++        ff7r_perf_bytes = img->m_size;   // FF7Recomp nx-0021
+         if (gl_check_texture_dimensions(img->m_width, img->m_height, filename) && doesItFitInMemory(img->m_size))
+         {
+             uint64_t flags = BGFX_SAMPLER_NONE;
+@@ -2588,11 +2617,14 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
+         }
+     }
+ 
++    FF7R_PERF(ff7r_perf_tex(ff7r_perf_t0, ff7r_perf_bytes, 0));   // FF7Recomp nx-0021
+     return ret;
+ }
+ 
+ bgfx::TextureHandle Renderer::createTextureHandle(cmrc::file* file, char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb)
+ {
++    FF7R_PERF_T0(ff7r_perf_t0);   // FF7Recomp nx-0021 (FF7_PERF): a texture's decode and create on the game thread
++    uint64_t ff7r_perf_bytes = 0;
+     bgfx::TextureHandle ret = FFNX_RENDERER_INVALID_HANDLE;
+     bimg::ImageContainer* img = createImageContainer(file);
+ #ifdef FFNX_ANDROID
+@@ -2601,6 +2633,7 @@ bgfx::TextureHandle Renderer::createTextureHandle(cmrc::file* file, char* filena
+ 
+     if (img != nullptr)
+     {
++        ff7r_perf_bytes = img->m_size;   // FF7Recomp nx-0021
+         if (gl_check_texture_dimensions(img->m_width, img->m_height, filename) && doesItFitInMemory(img->m_size))
+         {
+             uint64_t flags = BGFX_SAMPLER_NONE;
+@@ -2645,17 +2678,20 @@ bgfx::TextureHandle Renderer::createTextureHandle(cmrc::file* file, char* filena
+         }
+     }
+ 
++    FF7R_PERF(ff7r_perf_tex(ff7r_perf_t0, ff7r_perf_bytes, 0));   // FF7Recomp nx-0021
+     return ret;
+ }
+ 
+ uint32_t Renderer::createTextureLibPng(char* filename, uint32_t* width, uint32_t* height, bool isSrgb)
+ {
++    FF7R_PERF_T0(ff7r_perf_t0);   // FF7Recomp nx-0021 (FF7_PERF): a PNG's decode and create on the game thread
+     bgfx::TextureHandle ret = FFNX_RENDERER_INVALID_HANDLE;
+     bimg::ImageContainer* img = loadPng(&defaultAllocator, filename);
+ 
+     if (img == nullptr) {
+         return ret.idx;
+     }
++    const uint64_t ff7r_perf_bytes = img->m_size;   // FF7Recomp nx-0021 (img is bgfx's once it is referenced)
+ 
+     const bgfx::Memory* mem = bgfx::makeRef(img->m_data, img->m_size, RendererReleaseImageContainer, img);
+ 
+@@ -2682,6 +2718,7 @@ uint32_t Renderer::createTextureLibPng(char* filename, uint32_t* width, uint32_t
+ 
+     if (trace_all || trace_renderer) ffnx_trace("Renderer::%s: %u => %ux%u from filename %s\n", __func__, ret.idx, *width, *height, filename);
+ 
++    FF7R_PERF(ff7r_perf_tex(ff7r_perf_t0, ff7r_perf_bytes, 1));   // FF7Recomp nx-0021
+     return ret.idx;
+ }
+ 

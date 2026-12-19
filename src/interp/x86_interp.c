@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "x86_interp.h"
+#include "../host/ff7_perf.h"
 
 /* ---- the runtime this runs in (src/host/ff7_overrides.c, the lift) ---------------------- */
 extern uint32_t ff7_callsite_bits[];
@@ -1064,7 +1065,14 @@ static int step(cpu_t *c) {
     return 0;
 }
 
+/* FF7_PERF: the outermost activation on this thread is timed, with the instructions it ran (lifted code it calls, and
+ * activations nested through it, are inside its time) */
+static __thread int t_interp_depth;
+
 void ff7_interp_run(uint32_t va) {
+    FF7R_PERF_T0(t0);
+    const uint64_t steps0 = ff7_interp_steps;
+    t_interp_depth++;
     cpu_t c;
     c.func = va;
     c.eip = va;
@@ -1078,6 +1086,8 @@ void ff7_interp_run(uint32_t va) {
         c.eip = c.next;
     }
     g_cur_func = caller;
+    if (--t_interp_depth == 0) FF7R_PERF(ff7r_perf_interp(va, t0, ff7_interp_steps - steps0));
+    (void)steps0;
 }
 
 #ifdef X86_INTERP_TEST

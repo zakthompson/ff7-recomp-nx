@@ -59,7 +59,10 @@ set(FF7NX_HOST_HEAP_MB 0 CACHE STRING "host heap share in MB (0: the console's d
 # nx_platform: self-contained static library every NRO links: logging, launch check, erpt readback, heap helpers and
 # nx_startup(). The pure parts (nx_pure.c, nx_display_target.c) include no libounce headers; tools/test_nx_pure.sh builds
 # them on the Mac.
-add_library(nx_platform STATIC nx_pure.c nx_display_target.c nx_files.c nx_exit_handoff.c nx_thread_reg.c nx_log.c nx_launch.c nx_erpt.c nx_heap.c nx_startup.c)
+# nx_perf.c: FF7_PERF's pure aggregator (S1c), which ff7_core's probes (src/host/ff7_perf.c) add to; the Mac's
+# ff7_core compiles it itself (cmake/ff7core.cmake).
+add_library(nx_platform STATIC nx_pure.c nx_display_target.c nx_files.c nx_exit_handoff.c nx_thread_reg.c nx_log.c nx_launch.c nx_erpt.c nx_heap.c nx_startup.c
+            nx_perf.c)
 target_include_directories(nx_platform PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(nx_platform PRIVATE -O1 -g -Wall -Werror)
 
@@ -107,7 +110,8 @@ endif()
 # configuration so --core keeps it honest.
 # nx_boot_stage.c: logs/boot_stage.txt, "load: main" at main's first line (M4b fix rounds 4-5; nothing in libnx's
 # start-up or exit).
-add_library(nx_game_main OBJECT nx_main.c nx_exit.c nx_boot_stage.c ${_ff7nx_launcher_src})
+# nx_perf_sys.c: FF7_PERF's sys line and the pump's 5 s reads (S1c); it calls into ff7_core, so the game NRO only.
+add_library(nx_game_main OBJECT nx_main.c nx_exit.c nx_boot_stage.c nx_perf_sys.c ${_ff7nx_launcher_src})
 target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host" "${FF7_ROOT}/src/launcher"
                            "${FF7_ROOT}/src/launcher/core")   # the launcher core's headers include each other by name
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
@@ -276,6 +280,9 @@ if(FF7NX_GAME)
     "LINKER:--require-defined=ff7r_ffnx_audio_suspend"
     # ff7_current_mode (src/ffnx_port/mode_hook.cpp) feeds nx_frames_tick's per-mode histogram from nx_platform.c
     "LINKER:--require-defined=ff7_current_mode"
+    # FF7_PERF (S1c): nx_frames.c reaches ff7_perf.c and nx_perf_sys.c through weak references (the bring-up has neither)
+    "LINKER:--require-defined=ff7r_perf_window_text"
+    "LINKER:--require-defined=nx_perf_sys_put"
     "LINKER:-Map=${CMAKE_CURRENT_BINARY_DIR}/ff7-recomp-nx.map")
   # Every process exit runs on the main thread (M2-R30): exit, _exit and abort, from any object or archive member,
   # reach nx_exit.c's __wrap_* first; off the main thread they are handed to nx_main's pump. Every thread is

@@ -143,6 +143,16 @@ void nx_frames_queue_pop(nx_frames_queue *q)
 
 #define NX_FRAMES_WINDOW_S 5
 
+/* FF7_PERF=1 (S1c, src/host/ff7_perf.h): ff7_core's probes and window (ff7_perf.c) and the sys line's samplers
+ * (nx_perf_sys.c, the game NRO's nx_game_main). Weak: the bring-up NRO links this file without them (all NULL there).
+ * The game NRO's link requires them (src/nx/CMakeLists.txt). */
+extern int ff7r_perf_init(void) __attribute__((weak));
+extern void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf) __attribute__((weak));
+extern int ff7r_perf_window_text(char *buf, size_t n) __attribute__((weak));
+extern void nx_perf_sys_start(void) __attribute__((weak));
+extern void nx_perf_sys_put(char *t, size_t cap) __attribute__((weak));
+static int g_perf;   /* FF7_PERF is on (read at the first tick) */
+
 static nx_frames g_f;
 static nx_frames_clock g_clk;
 static nx_frames_queue g_q;   /* to nx_main's pump (nx_frames_drain) */
@@ -165,16 +175,16 @@ static void put(char *t, const char *fmt, ...)
     t[len] = 0;
 }
 
-/* The CPU, GPU and EMC clocks, once (Q-S1-4 reads them to tell a stock-clock run from an overclocked one). The service
- * session is opened, read and closed inside this one function: nothing is held across __appExit. clkrst is
- * 8.0.0+; before that pcv. A failure logs its rc and leaves that clock 0; there is no other source. */
-static void put_clocks(char *t)
+/* The CPU, GPU and EMC clocks (Q-S1-4 reads them to tell a stock-clock run from an overclocked one). Each service session
+ * is opened, read and closed inside this one function: nothing is held across __appExit. clkrst is 8.0.0+; before that
+ * pcv. A failure leaves that clock 0 and returns its rc; there is no other source. The pump's thread (S1c). */
+uint32_t nx_frames_read_clocks(unsigned mhz[3], const char **via)
 {
     static const PcvModuleId ids[3] = { PcvModuleId_CpuBus, PcvModuleId_GPU, PcvModuleId_EMC };
     static const PcvModule old_ids[3] = { PcvModule_CpuBus, PcvModule_GPU, PcvModule_EMC };   /* pcv's own numbering */
     u32 hz[3] = { 0, 0, 0 };
     Result rc = 0;
-    const char *via = "clkrst";
+    *via = "clkrst";
     if (hosversionAtLeast(8, 0, 0)) {
         rc = clkrstInitialize();
         if (R_SUCCEEDED(rc)) {
@@ -190,7 +200,7 @@ static void put_clocks(char *t)
             clkrstExit();
         }
     } else {
-        via = "pcv";
+        *via = "pcv";
         rc = pcvInitialize();
         if (R_SUCCEEDED(rc)) {
             for (int i = 0; i < 3; i++) {
@@ -200,14 +210,26 @@ static void put_clocks(char *t)
             pcvExit();
         }
     }
-    put(t, "nx: clocks cpu %u MHz gpu %u MHz emc %u MHz (%s rc 0x%x)", (unsigned)(hz[0] / 1000000), (unsigned)(hz[1] / 1000000),
-        (unsigned)(hz[2] / 1000000), via, (unsigned)rc);
+    for (int i = 0; i < 3; i++) mhz[i] = (unsigned)(hz[i] / 1000000);
+    return (uint32_t)rc;
+}
+
+static atomic_int g_clocks_wanted;   /* the game thread asks the pump for the clocks line (the first window) */
+
+void nx_frames_pump(int exiting)
+{
+    if (exiting || !atomic_exchange(&g_clocks_wanted, 0)) return;
+    unsigned mhz[3];
+    const char *via;
+    const uint32_t rc = nx_frames_read_clocks(mhz, &via);
+    nx_logf("nx: clocks cpu %u MHz gpu %u MHz emc %u MHz (%s rc 0x%x)", mhz[0], mhz[1], mhz[2], via,
+            (unsigned)rc);
 }
 
 /* The display read-backs, once, after the first window (so the swapchain owns the layer before the query opens it). */
 static void put_start(char *t)
 {
-    put_clocks(t);
+    atomic_store(&g_clocks_wanted, 1);   /* the pump reads and logs them (nx_frames_pump): no IPC on this thread */
 #ifdef __SWITCH2__
     u16 num = 0, den = 0;
     const Result rc = nwindowGetPresentInterval(nwindowGetDefault(), &num, &den);
@@ -262,9 +284,17 @@ void nx_frames_tick(int mode)
                        "(FF7_FRAME_LOG=0 turns it off)", NX_FRAMES_WINDOW_S);
             nx_frames_queue_commit(&g_q);
         }
+        /* FF7_PERF (S1c): read here, on the game thread, at the first frame; the frame log carries its lines */
+        if (!g_off && ff7r_perf_init && ff7r_perf_frame && ff7r_perf_window_text && nx_perf_sys_start && nx_perf_sys_put &&
+            ff7r_perf_init()) {
+            g_perf = 1;
+            nx_perf_sys_start();
+            ff7r_perf_frame(mode, now, 0);
+        }
         nx_frames_clock_rebase(&g_clk, now);
         return;
     }
+    if (g_perf) ff7r_perf_frame(mode, now, 0);
     nx_frames_add(&g_f, nx_frames_clock_step(&g_clk, now, freq), mode);
     if (!nx_frames_window_due(&g_clk, now, freq, NX_FRAMES_WINDOW_S)) return;
     /* the window's text goes to a queue slot; nx_main's pump writes it (an fsync per line, off this thread). A full
@@ -282,6 +312,15 @@ void nx_frames_tick(int mode)
 #ifdef NX_HAVE_OUNCEVK_PROFILE
         put_ouncevk(t);
 #endif
+        if (g_perf) {   /* FF7_PERF: the window's perf lines, then the sys line */
+            const size_t at = strlen(t);
+            if (at + 2 < NX_FRAMES_QTEXT) {
+                const int pr = ff7r_perf_window_text(t + at, NX_FRAMES_QTEXT - at - 1);
+                if (pr > 0) { t[at + (size_t)pr] = '\n'; t[at + (size_t)pr + 1] = 0; }
+                else t[at] = 0;
+            }
+            nx_perf_sys_put(t, NX_FRAMES_QTEXT);
+        }
         /* this thread's share of the frame log, on the window's own text (it used to be the fsync stall, reported a
          * window late) */
         put(t, "nx: frames: window took %.2fms on the game thread", (armGetSystemTick() - now) * 1000000ull / freq / 1000.0);

@@ -1,0 +1,151 @@
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index aed8130ed..6f4ddc1ad 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -14,6 +14,20 @@ extern "C" void nx_logf(const char* _format, ...) __attribute__( (format(printf,
+ extern "C" [[noreturn]] void nx_fatal(const char* _msg);
+ #endif // BX_PLATFORM_NX && BGFX_CONFIG_RENDERER_OPENGLES
+ 
++// ff7-recomp-nx nx-0005 (FF7_PERF, src/host/ff7_perf.h): the render thread's frame split and resource commands, stamped
++// by the host through this hook (NULL, the default: one load and a branch per site). Events come in begin/end pairs:
++// 0/1 flip, 2/3 resource commands (a: 1 for the frame's last batch), 4/5 renderer submit, 6/7 CreateTexture (a: bytes),
++// 8/9 texture updates (a: updates, b: bytes), 10/11 CreateShader (a: bytes), 12/13 CreateProgram. Not
++// BGFX_CONFIG_PROFILER (on OpenGL that also pushes a debug group per view, a driver call even when nobody listens).
++extern "C" { void (*bgfx_nx_perf)(int _ev, uint32_t _a, uint32_t _b) = NULL; }
++// ... and whether the OpenGL renderer has GPU timer queries (renderer_gl.cpp: 1 yes, 0 no; -1 not reported).
++extern "C" { int bgfx_nx_perf_gpu_timer = -1; }
++#define BGFX_NX_PERF(_ev, _a, _b)                                                      \
++	do {                                                                               \
++		void (*nxPerf_)(int, uint32_t, uint32_t) = __atomic_load_n(&bgfx_nx_perf, __ATOMIC_RELAXED); \
++		if (NULL != nxPerf_) { nxPerf_(_ev, _a, _b); }                                 \
++	} while (0)
++
+ #include <bx/file.h>
+ #include <bx/mutex.h>
+ #include <bx/superluminal.h>
+@@ -3384,7 +3398,9 @@ namespace bgfx
+ 			if (!m_flushPrevFrame)
+ 			{
+ 				BGFX_PROFILER_SCOPE("bgfx/flip", kColorSubmit);
++				BGFX_NX_PERF(0, 0, 0);   // ff7-recomp-nx nx-0005
+ 				flip();
++				BGFX_NX_PERF(1, 0, 0);
+ 			}
+ 		}
+ 
+@@ -3392,7 +3408,9 @@ namespace bgfx
+ 		{
+ 			{
+ 				BGFX_PROFILER_SCOPE("bgfx/Exec commands pre", kColorResource);
++				BGFX_NX_PERF(2, 0, 0);   // ff7-recomp-nx nx-0005
+ 				rendererExecCommands(m_render->m_cmdPre);
++				BGFX_NX_PERF(3, 0, 0);
+ 			}
+ 
+ 			if (m_rendererInitialized)
+@@ -3406,7 +3424,9 @@ namespace bgfx
+ 
+ 				{
+ 					BGFX_PROFILER_SCOPE("bgfx/Render submit", kColorSubmit);
++					BGFX_NX_PERF(4, 0, 0);   // ff7-recomp-nx nx-0005
+ 					m_renderCtx->submit(m_render, m_clearQuad, m_mipGen, m_textVideoMemBlitter);
++					BGFX_NX_PERF(5, 0, 0);
+ 					m_flipped = false;
+ 				}
+ 
+@@ -3428,7 +3448,9 @@ namespace bgfx
+ 
+ 			{
+ 				BGFX_PROFILER_SCOPE("bgfx/Exec commands post", kColorResource);
++				BGFX_NX_PERF(2, 0, 0);   // ff7-recomp-nx nx-0005
+ 				rendererExecCommands(m_render->m_cmdPost);
++				BGFX_NX_PERF(3, 1, 0);
+ 			}
+ 
+ 			renderSemPost();
+@@ -3438,7 +3460,9 @@ namespace bgfx
+ 				if (!m_render->m_flush)
+ 				{
+ 					BGFX_PROFILER_SCOPE("bgfx/flip", kColorSubmit);
++					BGFX_NX_PERF(0, 0, 0);   // ff7-recomp-nx nx-0005
+ 					flip();
++					BGFX_NX_PERF(1, 0, 0);
+ 				}
+ 			}
+ 
+@@ -3510,6 +3534,8 @@ namespace bgfx
+ 		BGFX_PROFILER_SCOPE("flushTextureUpdateBatch", kColorResource);
+ 		if (m_textureUpdateBatch.sort() )
+ 		{
++			BGFX_NX_PERF(8, 0, 0);   // ff7-recomp-nx nx-0005
++			uint32_t nxPerfBytes = 0;
+ 			const uint32_t pos = _cmdbuf.m_pos;
+ 
+ 			for (uint32_t ii = 0, num = m_textureUpdateBatch.m_num; ii < num; ++ii)
+@@ -3541,10 +3567,12 @@ namespace bgfx
+ 				_cmdbuf.read(mem);
+ 
+ 				m_renderCtx->updateTexture(handle, side, mip, rect, zz, depth, pitch, mem);
++				nxPerfBytes += mem->size;   // ff7-recomp-nx nx-0005
+ 
+ 				release(mem);
+ 			}
+ 
++			BGFX_NX_PERF(9, m_textureUpdateBatch.m_num, nxPerfBytes);   // ff7-recomp-nx nx-0005
+ 			m_textureUpdateBatch.reset();
+ 
+ 			_cmdbuf.m_pos = pos;
+@@ -4106,7 +4134,9 @@ namespace bgfx
+ 					const Memory* mem;
+ 					_cmdbuf.read(mem);
+ 
++					BGFX_NX_PERF(10, 0, 0);   // ff7-recomp-nx nx-0005
+ 					m_renderCtx->createShader(handle, mem);
++					BGFX_NX_PERF(11, mem->size, 0);
+ 
+ 					release(mem);
+ 				}
+@@ -4136,7 +4166,9 @@ namespace bgfx
+ 					ShaderHandle fsh;
+ 					_cmdbuf.read(fsh);
+ 
++					BGFX_NX_PERF(12, 0, 0);   // ff7-recomp-nx nx-0005
+ 					m_renderCtx->createProgram(handle, vsh, fsh);
++					BGFX_NX_PERF(13, 0, 0);
+ 				}
+ 				break;
+ 
+@@ -4170,7 +4202,9 @@ namespace bgfx
+ 					uint64_t external;
+ 					_cmdbuf.read(external);
+ 
++					BGFX_NX_PERF(6, 0, 0);   // ff7-recomp-nx nx-0005
+ 					void* ptr = m_renderCtx->createTexture(handle, mem, flags, skip, external);
++					BGFX_NX_PERF(7, mem->size, 0);
+ 
+ 					if (NULL != ptr)
+ 					{
+diff --git a/src/renderer_gl.cpp b/src/renderer_gl.cpp
+index 3367c647b..192cbbf7d 100644
+--- a/src/renderer_gl.cpp
++++ b/src/renderer_gl.cpp
+@@ -12,6 +12,9 @@
+ #	include <bx/scanner.h>
+ #	include "emscripten.h"
+ 
++// ff7-recomp-nx nx-0005 (FF7_PERF): defined in bgfx.cpp; set below once the timer query extensions are known
++extern "C" int bgfx_nx_perf_gpu_timer;
++
+ namespace bgfx { namespace gl
+ {
+ 	struct PrimInfo
+@@ -2983,6 +2986,9 @@ namespace bgfx { namespace gl
+ 					&& NULL != glGetQueryObjectui64v
+ 					;
+ 
++				// ff7-recomp-nx nx-0005 (FF7_PERF): whether the gpu column (Stats gpuTime*) can be trusted
++				::bgfx_nx_perf_gpu_timer = m_timerQuerySupport ? 1 : 0;
++
+ 				m_occlusionQuerySupport = true
+ 					&& NULL != glGenQueries
+ 					&& NULL != glDeleteQueries

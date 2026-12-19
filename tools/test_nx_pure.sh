@@ -9,6 +9,9 @@ O="$ROOT/build/test_nx_pure"; mkdir -p "$O"
 CC="${CC:-clang}"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_pure.c" "$ROOT/src/nx/nx_pad_map.c" "$ROOT/src/nx/nx_display.c" "$ROOT/src/nx/nx_display_target.c" "$ROOT/src/nx/nx_files.c" "$ROOT/src/nx/nx_exit_handoff.c" "$ROOT/src/nx/nx_thread_reg.c" "$ROOT/src/nx/nx_frames.c" "$ROOT/src/nx/nx_rumble.c" "$ROOT/tests/nx/test_nx_pure.c" -o "$O/test_nx_pure"
 "$O/test_nx_pure"
+# src/nx/nx_perf.c (FF7_PERF=1's aggregator, S1c): mode slots, the frame split, the interpreter's top functions, the lines
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/nx" "$ROOT/src/nx/nx_perf.c" "$ROOT/tests/nx/test_nx_perf.c" -o "$O/test_nx_perf"
+"$O/test_nx_perf"
 # src/host/ff7_rename.h (rename that replaces: Horizon's does not overwrite): with a failing-over-target hook and the real rename
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_rename.c" -o "$O/test_rename"
 "$O/test_rename"
