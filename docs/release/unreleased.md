@@ -7,6 +7,9 @@ Empty this list after the release.
 
 ## Since 0.1.0
 
+- **Echo-S's Day Night (and any mod that turns on FFNx's day/night clock) no longer crashes at Play (2026-12-19).**
+  FFNx read the clock's addresses from the mod's config as console addresses; they are game addresses. Notes: a fix
+  for players; nothing in README to update.
 - **Debug watchers stop at the exit (2026-12-16).** With `FF7_WATCHDOG` (or `FF7_MEMDIFF`, `FF7_WATCH`) in
   `config/env.txt`, every Quit ended at the HOME menu and Quit to launcher did not relaunch: the watcher thread never
   ended. The teardown now stops them. Notes: only for testers who set these switches.
