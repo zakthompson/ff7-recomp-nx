@@ -220,8 +220,13 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
 - **120 FPS mode (Switch 2 only):** fields run at 120 FPS; battles stay at 60, as upstream.
 - **Game speed:** movies stutter at 2x and 3x speed.
 - **Switch 1: no 120 FPS.** The frame-rate setting offers the original and 60 FPS only.
+- **Switch 1: frame rate.** The target is 60 FPS. Docked, unmodded fields hold it. Battles and heavy mods (large texture
+  packs, Echo-S) dip below it today, mostly as short stalls at loads, battle starts and the first use of an effect. A
+  performance pass before release 0.2.0 targets that.
 - **Switch 1: less memory.** The original Switch has less memory than the Switch 2. A mod that runs out of it ends the
-  game with an error message, back to the launcher.
+  game with an error message, back to the launcher. In our tests Echo-S alone and a set of four texture packs each fit
+  with room to spare; Echo-S together with the texture packs is not tested yet.
+- **Switch 1: SD cards.** A mod over 4 GB installs on a FAT32 card too: the launcher works around its 4 GB file limit.
 - **Save states:** load only states you made with this build. A state from another version of the app is refused, and
   so is one made with the game in another language (set the language back to load it).
 - **The quick menu:** docking or undocking while it is open blacks out the picture behind it until it closes. A state

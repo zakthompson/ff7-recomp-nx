@@ -379,6 +379,62 @@ What else Task 3 added:
   `build/nx1-game-q5`, beside S1a's `build/nx1-game`).
 - `nx_check.sh --full` gains `ffmpeg_switch1`, `switch1_ffmpeg_flags` and `switch1_game` after `switch1_core`.
 
+### Console results: Q-S1-5, Q-S1-6 and the heavy-mod table (Task 10)
+
+**Q-S1-5 (the borealis launcher on deko3d) passed**, handheld on 2026-12-18 and the dock step on 2026-12-18 evening:
+- borealis came up at 1280x720 handheld; the window followed dock and undock (1920x1080, 1280x720, 1920x1080), with the
+  operation-mode hook firing each time;
+- Play went through the gate (`go`) to `envSetNextLoad --play` (rc 0x0), the game started, Quit to launcher and Quit to hbmenu
+  ended cleanly (all threads ended, the guest window released), and every later boot read "previous run exited cleanly";
+- no `crash.txt`, no new crash report;
+- **HOME:** the launcher carries on after HOME and back. No focus line is logged: the launcher runs focus mode
+  `SuspendHomeSleep` (no Notify), so the OS suspends the process outright and no message arrives (as on Switch 2; see
+  "HOME (focus)");
+- the 10 s hitch is gone on the console: steady windows (n >= 295) of modes 0 and 1 all have a worst frame under 60 ms.
+
+**Q-S1-6 (parity pass) results:**
+- rumble, save states (also loaded after a relaunch), the quick menu, both exits, the opening movies with sound and
+  applet mode (the heap-too-small message, shown and dismissed) all passed;
+- **Quick Launch:** a start from hbmenu plays at once, and a return from the game stays in the launcher. The hold-B
+  gesture could not be made to work (Horizon does not report a button already held when the program sets up its
+  controllers), so it was dropped (2026-12-19). In its place: if the last game run ended uncleanly, Quick Launch
+  skips once and a toast says why; quitting to the launcher turns Quick Launch off;
+- **Mods over 4 GB:** the SD card was FAT32, which stops a file at 4 GiB. The mod download and the installed `.iro` are now
+  created as Horizon concatenation files, and an Echo-S download past 4 GB installed;
+- **Echo-S with Day Night on** crashed at the first frame in `Time::update()` (FFNx cast the time-cycle config's guest
+  addresses straight to host pointers). Fixed by `nx-0020-time-config-guest-addresses.patch`; the rerun (sitting 4) passed;
+- not run: the world-map walk (no world-map save yet), Gameplay Tweaks as a second run and Zak's full 15-mod set (Part G).
+
+**The heavy-mod table.** All runs are on Switch 1 at scale 2, 60 FPS target. "Heap low
+free" is the lowest `nx: heap total 2048 MB, free N MB` line of the game's run; "guest" is the guest window mapped at exit
+(of 1728 MB); "process" is `process memory used` just before the guest window's release (of 3189 MB). Frame figures are the
+share of frames over 25 ms from `nx: frames:` lines (`tools/nx/frame_report.py`), field and battle.
+
+| Run | Mods | Heap low free | Guest | Process | GPU / textures | Out of memory | Over 25 ms: field / battle | Clocks |
+|---|---|---|---|---|---|---|---|---|
+| Unmodded (baseline) | Gameplay Tweaks only, 0 paths | 1634 MB (about 414 MB used) | 48 MB | 2285 MB | not logged | no | 0.86% / 5.84% | docked, cpu 1020 gpu 768 emc 1600 |
+| Echo-S | Echo-S alone, Day Night on | 1629 MB (about 419 MB used) | 48 MB | 2285 MB | not logged | no | 6.81% / 11.01% | handheld, cpu 1020 gpu 307 emc 1331 |
+| The second pack (textures) | Cosmos Limit Break, SYW Unified Battle Textures, SYW Unified Spell Textures, Avalanche Arisen Battle Scenes (22938 paths, about 9.4 min) | 1551 MB (about 497 MB used) | 48 MB | 2285 MB | not logged | no | 1.62% / 5.59% | docked, cpu 1020 gpu 768 emc 1600 |
+| Both | Echo-S with the texture pack | not run yet (queued) | | | | | | |
+
+Zak's full 15-mod set (Part G) is also not run yet (queued).
+
+What the table says:
+- **Every heavy run that ran fit.** None ran out of memory, and the lowest free heap was 1551 MB, so the run-time rail is
+  the only guard (spec 6.6). Whether Echo-S together with the texture pack fits is not known until "both" runs. No
+  launcher warning is built on these numbers (D3).
+- The texture pack cost about 83 MB of host heap over the baseline; Echo-S shows about 5 MB more than the baseline by the
+  low-free figure (a different session, so within noise). The guest window did not grow in any run.
+- The Echo-S run was handheld and the baseline and texture runs docked, so the frame shares compare only roughly. The
+  Echo-S field and battle shares are the worst of the three. Echo-S's `hext` rewrites in the battle and calendar code run
+  interpreted, a lead for S1c.
+- Spikes of 100 to 330 ms sit at field loads, battle starts and the first use of an effect (likely shader compiles, with
+  no shader cache, and texture uploads). The performance pass (S1c, before release 0.2.0) takes this up.
+- "Not logged": none of the runs' logs has a GPU or texture memory figure.
+
+**The checkpoint's ruling (S1a Task 7, section 10) stands:** Switch 1 keeps the 60 FPS target and the default render scale 2,
+so `FFNX_OVERRIDES_SWITCH1` is unchanged and `FF7L_SWITCH1_SCALE_CAP` keeps its value.
+
 ## Release 0.1.0 (2026-12-16)
 
 - **Published** 2026-12-16 as `nx-v0.1.0` (annotated, on dc2d06e, rc2's commit), the repository made public the same
