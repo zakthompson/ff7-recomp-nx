@@ -163,7 +163,9 @@ Until then the card stays built, not pushed (S1b pre-flight P3).
   3. With a page showing (not while it is black), **dock** the console and wait 5 s: the launcher must fill the TV,
      with no black border or stretched corner (the picture may go black for a moment while it switches). Then
      **undock** and wait 5 s: the launcher must fill the handheld screen the same way.
-  4. Press HOME, wait 5 s on the HOME menu, and come back. The launcher must carry on where it was.
+  4. Press HOME, wait 5 s on the HOME menu, and come back. The launcher must carry on where it was. No focus line is
+     logged for this: the launcher runs focus mode `SuspendHomeSleep` (no Notify), so the OS suspends it outright and no
+     message arrives (as on Switch 2; NX_NOTES "HOME (focus)").
   5. Go to Home and press Play at once. The screen goes black while the game starts: up to 2 minutes on the first
      start, when the shaders compile. Press nothing, and don't dock or press HOME until the title screen shows. Then
      continue the game or start a new one.
@@ -180,7 +182,7 @@ Until then the card stays built, not pushed (S1b pre-flight P3).
     - `nx: launcher: borealis up (1280x720)` and `nx: launcher: window 1280x720 (handheld) at the start` at step 1;
       then at step 3 `nx: launcher: window 1920x1080 (docked)` and `nx: launcher: window 1280x720 (handheld)`, one line
       each;
-    - the focus timeline across step 4's HOME visit (`nx: launcher: focus: Background ...`, then `InFocus`);
+    - after step 4's HOME visit the launcher carries on; there is no `focus: Background` or `InFocus` line (see step 4);
     - `nx: launcher: Play gate (settle 0 ms): go`, `nx: next load: envSetNextLoad("...", "... --play") rc 0x0`, then
       the `--play` start;
     - at each launcher exit (steps 5 and 7): `nx: launcher exit: focus handling mode SuspendHomeSleep (rc 0x0),
@@ -201,11 +203,13 @@ Until then the card stays built, not pushed (S1b pre-flight P3).
 Status: **open** (queued 2026-12-17, S1b Task 9). **Precondition:** Q-S1-5 has passed. It runs from the same card as
 Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, and the card is rebuilt.
 - **Build (Claude, at queue time; heavy, run it alone):**
-  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`,
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --llvm "$FF7_NX_STORE/llvm/23.1.5" --out build/q-switch1`,
   where `<V>` is the fresh kit built for this card (at or after 39da59b (the 10 s-hitch fix and the exception-stack fix)). Expected:
   exit 0 and `stage: ... for switch1`. The fixed `--out` keeps the lift and compile cache.
 - **Claude, at push time, after the builder stages the card:** seed `trace_movies = true` into the card's
-  `game/FFNx.toml` (FFNx logs `prepare_movie:` only with it). Set it back to `false` after the run.
+  `game/FFNx.template.toml` (FFNx logs `prepare_movie:` only with it). Not into `game/FFNx.toml`: the launcher's Play
+  writes `FFNx.toml` again from the template (`write_ffnx_toml`), so a seed there is lost. Set it back to `false` after
+  the run.
 - **Push (Claude, when Switch 1 FTP is up):**
   `"$PY" builder/ff7nx_build.py --push-only --out build/q-switch1 --ftp "$FF7NX_CONSOLE"`. Before each run, move
   `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside on the card (a new folder under

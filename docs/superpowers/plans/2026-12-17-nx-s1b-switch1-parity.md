@@ -420,8 +420,9 @@ int nx_launcher_cold_start(void);
 
 ```cpp
 namespace ff7l::Play {
-// #118: Play at once when Quick Launch is on, this start came from hbmenu, and B is not held.
-bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool b_held);
+// #118: Play at once when Quick Launch is on, this start came from hbmenu, and the last game run ended cleanly
+// (2026-12-19: was "and B is not held"; the hold-B gesture was dropped, commit c648ead).
+bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool last_run_unclean);
 }
 ```
 
@@ -452,8 +453,9 @@ bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool b_held);
 - [ ] **Step 5: Build both consoles.** `bash tools/nx/build_switch1.sh --game`, `bash tools/nx/build_switch2.sh --game`
   and `bash tools/nx_check.sh --fast`. Expected: all pass, including `test_exit_path_guard.py` and
   `test_launcher_no_libapplet.py` in each build.
-- [ ] **Step 6: Commit** the files above with "nx: Quick Launch (#118): a start from hbmenu plays at once; B held, or
-  a return from the game, keeps the launcher".
+- [ ] **Step 6: Commit** the files above with "nx: Quick Launch (#118): a start from hbmenu plays at once; a return from
+  the game keeps the launcher" (2026-12-19: the message said "B held, or"; hold-B was dropped, c648ead; the failsafe is
+  "the last run ended uncleanly", with a toast).
 
 ### Task 5: The display rate for catch-up (M4b-R35), and the dead battle-menu code
 
@@ -784,7 +786,8 @@ bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool b_held);
     4. As in Part E, an error message is a result: note it and press A. Otherwise, Quick menu → Quit to hbmenu.
   - **What Claude reads:**
     - `launcher.log` and `nx.log`'s launcher lines;
-    - the Quick Launch lines: Play, `skipped: B held` and `not this start`;
+    - the Quick Launch lines: Play, `skipped: the last game run did not end cleanly` (2026-12-19: was `skipped: B held`)
+      and `not this start`;
     - `focus park #1` and `focus resume #1`, or the loop-gap line if the OS suspended the process outright (both
       are a pass if the music resumes; the log records which);
     - the movie's `[ffnx]` FFmpeg lines;

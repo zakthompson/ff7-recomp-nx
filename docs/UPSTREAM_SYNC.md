@@ -160,8 +160,8 @@ engine picks** (`6218a39`, `f2f63f6`, `718acda`, `a79caa0`, `ca96dfa`, `e0440f7`
 `38fdc36`, `b8df688`, `c8202c6`; six of them had their NOTES hunk picked).
 
 Needs adaptation, for a ruling: `ff7_bm_filter_pad` (raw guest casts), #115 (`..` paths), `ff7_battle_hp_at_impact`
-(raw guest cast), #133 (`H2G` in `ff7_com_vtable`), #116's `ff7_timer_running` half. Deferred: Quick Launch (M5),
-RetroAchievements online (M6).
+(raw guest cast), #133 (`H2G` in `ff7_com_vtable`), #116's `ff7_timer_running` half. Deferred: RetroAchievements online (M6). Quick Launch is ported on `switch1`
+(S1b Task 4, without upstream's hold-B gesture).
 
 Rulings on them (M4b-R33, applied in the final-review fix wave): #133 adapted (`44705fb`) and #115 adapted (`d76fc7e`),
 each a fork commit of its own; `ff7_bm_filter_pad` skipped (only Android's bottom screen calls it; the dead code its
