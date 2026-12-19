@@ -297,9 +297,10 @@ TEST(b_trace_summary) {
         quiet.add(x);
     }
     auto q = trace_lines(quiet);
-    CHECK(q.size() == 3);
+    CHECK(q.size() == 4);   // first, last, other ids, OR
     CHECK(has(q[0], "quick-b: first #0 t=0ms") && has(q[1], "quick-b: last #49 t=784ms"));
-    CHECK(has(q[2], "50 samples, 0 changes; B seen: pad=0 hh=0 p1=0") && has(q[2], "advanced: hh=1 p1=0"));
+    CHECK(has(q[2], "other ids") && has(q[2], "none reported"));
+    CHECK(has(q[3], "50 samples, 0 changes; B seen: pad=0 hh=0 p1=0") && has(q[3], "advanced: hh=1 p1=0"));
 
     // B down in the handheld source only, from sample 10 to 19: one change line each way, the ORs say where
     static Play::BTrace held;
@@ -309,10 +310,10 @@ TEST(b_trace_summary) {
         held.add(x);
     }
     auto h = trace_lines(held);
-    CHECK(h.size() == 5);   // first, change #10, change #20, last, OR
-    CHECK(has(h[1], "change #10") && has(h[1], "hh style=0x0 have=1 n=7 b=0x2"));
+    CHECK(h.size() == 6);   // first, change #10, change #20, last, other ids, OR
+    CHECK(has(h[1], "change #10") && has(h[1], "hh style=0x0 via=- have=1 n=7 b=0x2"));
     CHECK(has(h[2], "change #20") && has(h[3], "last #29"));
-    CHECK(has(h[4], "2 changes; B seen: pad=0 hh=1 p1=0") && has(h[4], "hh=0x2") && has(h[4], "advanced: hh=0 p1=0"));
+    CHECK(has(h[5], "2 changes; B seen: pad=0 hh=1 p1=0") && has(h[5], "hh=0x2") && has(h[5], "advanced: hh=0 p1=0"));
 
     // more than 24 changes: the list is capped and says how many were left out; past kCap samples the totals go on
     static Play::BTrace busy;
@@ -325,8 +326,22 @@ TEST(b_trace_summary) {
     unsigned change_lines = 0;
     for (auto &l : b) if (has(l, "quick-b: change #")) ++change_lines;
     CHECK(change_lines == 24);
-    CHECK(has(b[b.size() - 3], "375 more change(s) not listed") && has(b[b.size() - 2], "last #399"));
+    CHECK(has(b[b.size() - 4], "375 more change(s) not listed") && has(b[b.size() - 3], "last #399"));
     CHECK(has(b.back(), "400 samples, 399 changes; B seen: pad=0 hh=0 p1=1") && has(b.back(), "advanced: hh=0 p1=1"));
+
+    // the environment line and the other ids: B on No3 (a single Joy-Con, read via the right lifo) shows in the ids line
+    static Play::BTrace env;
+    env.set_env(true, 0, 1);
+    Play::BTraceSample x; x.p1.have = true; x.p1.via = 'D';
+    env.add(x); env.add(x);
+    Play::BSrcReading r; r.style = 0x10; r.via = 'R'; r.have = true; r.buttons = 0x2;
+    env.add_other(1, r); env.add_other(1, r);
+    env.add_other(99, r);   // out of range: ignored
+    auto v = trace_lines(env);
+    CHECK(v.size() == 5);   // first, environment, last, other ids, OR
+    CHECK(has(v[0], "p1 style=0x0 via=D have=1"));
+    CHECK(has(v[1], "environment at the first sample: hid shared memory mapped; applet operation mode 0") && has(v[1], "focus state 1"));
+    CHECK(has(v[3], "No3(style=0x10 via=R states=2 buttons OR=0x2 B=1)") && !has(v[3], "No2("));
 }
 
 TEST(quick_launch_row) {

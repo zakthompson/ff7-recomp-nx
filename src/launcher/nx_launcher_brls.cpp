@@ -899,7 +899,7 @@ ff7l::Play::BSamples g_q_samples;
 
 // #118 diagnostics (evidence only, the decision never reads it): every sample's raw readings, in a fixed array
 // (constant-initialised zero, nothing at exit), written to nx.log at the decision.
-ff7l::Play::BTrace g_qtrace;
+constinit ff7l::Play::BTrace g_qtrace;   // constinit: no startup initialiser, and BTrace has no destructor to run at exit
 u64 g_qtrace_t0 = 0;
 
 // the latest npad state of one id from HID shared memory (libnx's existing mapping), by the style the id reports
@@ -910,9 +910,12 @@ ff7l::Play::BSrcReading read_npad(HidNpadIdType id)
     r.style = hidGetNpadStyleSet(id);
     HidNpadCommonState st = {};
     size_t got = 0;
-    if (r.style & HidNpadStyleTag_NpadHandheld) got = hidGetNpadStatesHandheld(id, &st, 1);
-    else if (r.style & HidNpadStyleTag_NpadFullKey) got = hidGetNpadStatesFullKey(id, &st, 1);
-    else if (r.style & HidNpadStyleTag_NpadJoyDual) got = hidGetNpadStatesJoyDual(id, &st, 1);
+    // the first style bit set picks the lifo (a style with several bits reads only that one; r.via says which)
+    if (r.style & HidNpadStyleTag_NpadHandheld) { r.via = 'H'; got = hidGetNpadStatesHandheld(id, &st, 1); }
+    else if (r.style & HidNpadStyleTag_NpadFullKey) { r.via = 'F'; got = hidGetNpadStatesFullKey(id, &st, 1); }
+    else if (r.style & HidNpadStyleTag_NpadJoyDual) { r.via = 'D'; got = hidGetNpadStatesJoyDual(id, &st, 1); }
+    else if (r.style & HidNpadStyleTag_NpadJoyLeft) { r.via = 'L'; got = hidGetNpadStatesJoyLeft(id, &st, 1); }
+    else if (r.style & HidNpadStyleTag_NpadJoyRight) { r.via = 'R'; got = hidGetNpadStatesJoyRight(id, &st, 1); }
     if (got > 0) {
         r.have = true;
         r.sampling = st.sampling_number;
@@ -949,10 +952,13 @@ void sample_b()
     x.hh = read_npad(HidNpadIdType_Handheld);
     x.p1 = read_npad(HidNpadIdType_No1);
     g_qtrace.add(x);
-    if (first)
-        nx_logf("nx: launcher: quick-b: first sample: hid shared memory %s; applet operation mode %d (0 handheld, 1 console); "
-                "focus state %d (libnx 4.12 has no hidGetHandheldMode: the handheld npad's own style set is in each line)",
-                hidGetSharedmemAddr() ? "mapped" : "NULL", (int)appletGetOperationMode(), (int)appletGetFocusState());
+    // the ids the pad does not read (No2..No8, Other): totals only
+    static const HidNpadIdType kOther[ff7l::Play::BTrace::kOtherIds] = {
+        HidNpadIdType_No2, HidNpadIdType_No3, HidNpadIdType_No4, HidNpadIdType_No5,
+        HidNpadIdType_No6, HidNpadIdType_No7, HidNpadIdType_No8, HidNpadIdType_Other};
+    for (unsigned i = 0; i < ff7l::Play::BTrace::kOtherIds; i++) g_qtrace.add_other(i, read_npad(kOther[i]));
+    // the first sample is taken at the top of main, before the log opens: keep the environment, log it with the summary
+    if (first) g_qtrace.set_env(hidGetSharedmemAddr() != nullptr, (int)appletGetOperationMode(), (int)appletGetFocusState());
 }
 
 void log_b_trace()
