@@ -468,3 +468,49 @@ int ff7_mods_prepare(const ff7_mods_prepare_opts *o, ff7_mods_prepare_result *r)
 - external/pcrecomp/runtime/win32hle/kernel32_ext.c (through `patches/pcrecomp/nx-0012`, `nx-0013`)
 - src/mods/mods.cpp (with `src/mods/iro.cpp`)
 - src/launcher/core/play.cpp (with `src/launcher/ui/app.cpp`)
+
+---
+
+## Addendum (2026-12-19, after Q-S1c-2; `.superpowers/sdd/s1c/analysis-q-s1c-2.md`)
+
+Q-S1c-2 measured the stops directly. Failed file opens dominate every loading stop: 98% of fopen calls inside
+gameplay hitches failed (about 13.5k per run, 0.52-0.56 ms each), mostly FFNx probing `direct/<lgp>`, `mods/Textures`
+and `hext/ff7` folders that do not exist on the card. Battle entry is 1.19-1.40 s over three frames; the "first spell
+~330 ms" of the earlier plan is the battle entry's third frame (real first casts are 50-81 ms without mods). Skipping
+glFinish gives no frame gain on its own: FFNx's per-frame vertex/index buffer update then stalls instead (bgfx GL never
+orphans, `_discard=false`). The tasks below join the plan; their order is **0, 1, 2-4, 9, 10, 11, 5-7, 8**.
+
+### Task 0: Skip probes into folders that do not exist [shared]
+
+At FFNx/mod start-up, check once whether `direct_mode_path`, `mod_path` (and its per-kind subfolders FFNx probes),
+`override_path` and the hext folders exist under the game folder; for each that does not, skip that probe family
+entirely (no fopen/stat into it) for the run, with one log line per family (`[paths] probe skipped: <family> (<dir> not
+present)`). A folder that exists keeps today's behaviour. Re-check after anything in the run that can create one
+(none known on the console; the guard in Task 3 covers writers later). Where the probes live: FFNx `ff7/file.cpp`
+(`lgp_open_file` and friends, `direct_mode_path`), FFNx's texture/mod-path lookups (`mods/Textures`), the hext lookup
+(`hext/ff7`, src/host/ff7_hext.cpp / FFNx). Changes to FFNx go through a new `patches/ffnx/nx-0023-...` patch. Tests:
+a pure test of the existence decision; the headless Mac run with and without `direct/` present gives identical mapped
+paths (`[path]` lines) and the probe-skipped lines; FF7_PERF hitch lines show failed opens near 0. Queue: fold into the
+next console card (Q-S1c-4) as part of the read-buffer boots. Expected: field transitions about -170 to -870 ms, battle
+entry about -500 ms.
+
+### Task 9: FFNx's dynamic vertex/index buffers without a GPU wait; glFinish off on Switch 1 [Switch 1]
+
+Orphan (or ring-buffer x3) the dynamic vertex and index buffers FFNx updates every frame in bgfx's GL backend, so an
+update never waits for the GPU (new bgfx patch); then ship `FF7_GL_NOFINISH=1` as Switch 1's default. Console A/B on
+the Guard Scorpion save (analysis §4.4, "Q-S1c-6"): steady boss windows from about 18.7 ms toward 15 ms, buffer update
+time back under 1 ms, render-thread CPU down. Switch 2 (Vulkan) untouched.
+
+### Task 10: The battle swirl's textures kept between battles [shared]
+
+The swirl at every battle start creates 4 textures (about 80 ms of a 141-209 ms stop). Keep them alive across battles
+(created once). Expected: swirl stop about -80 ms from the second battle on.
+
+### Task 11: Textures reloaded at every mode change kept (any mod) [shared]
+
+With Echo-S, DDS textures are reloaded at every battle end and field return (80-117 ms). Keep already-decoded
+replacement textures across mode changes in a bounded cache (generic: whatever mod supplies them), evicting by size.
+
+Also noted, not yet tasks: the unexplained ~390 ms per battle entry (to be re-measured after Tasks 0-4), movie opens
+(mk8 1.3 s once), and a one-off render `buf` stall (1.0-1.7 s at f136, no mods; analysis §4.4 "Q-S1c-7" re-runs the route
+to catch it again).
