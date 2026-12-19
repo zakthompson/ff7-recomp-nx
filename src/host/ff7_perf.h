@@ -11,6 +11,11 @@
  * logs, opens a file, makes a thread or registers an exit handler; the lines are formatted on the game thread at the
  * window's end and written by the caller (nx_frames.c's queue to nx_main's pump on the console, stderr on the Mac).
  *
+ * Publication: g_ff7_perf_on goes 0 -> 1 once, with a release store, after everything the probes use is in place; a
+ * probe on another thread (render, feeder, pump) loads it with acquire before it touches shared state. The tick rate
+ * needs no init (ff7r_perf_freq reads the counter's rate, or is a constant), so no probe can see "on" with an unset
+ * rate. A probe whose t0 is 0 (perf came on after its T0) records nothing.
+ *
  * Usage at a probe site:
  *     FF7R_PERF_T0(t0);                          (declares t0: the tick when on, 0 when off)
  *     ... the measured work ...
@@ -35,14 +40,23 @@ static inline uint64_t ff7r_perf_ticks(void)
     __asm__ __volatile__("mrs %0, cntpct_el0" : "=r"(t));
     return t;
 }
+static inline uint64_t ff7r_perf_freq(void)
+{
+    uint64_t f;
+    __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(f));
+    return f ? f : 1;
+}
 #else
 uint64_t ff7r_perf_ticks(void);
+static inline uint64_t ff7r_perf_freq(void) { return 1000000000ull; }   /* CLOCK_MONOTONIC in ns */
 #endif
-uint64_t ff7r_perf_freq(void);
+
+/* g_ff7_perf_on at a probe site (relaxed: one plain load; the other-thread probes acquire it again themselves) */
+#define FF7R_PERF_ON() __atomic_load_n(&g_ff7_perf_on, __ATOMIC_RELAXED)
 
 #ifdef FF7_PERF_PROBES
-#define FF7R_PERF_T0(v) const uint64_t v = g_ff7_perf_on ? ff7r_perf_ticks() : (uint64_t)0
-#define FF7R_PERF(call) do { if (g_ff7_perf_on) { call; } } while (0)
+#define FF7R_PERF_T0(v) const uint64_t v = FF7R_PERF_ON() ? ff7r_perf_ticks() : (uint64_t)0
+#define FF7R_PERF(call) do { if (FF7R_PERF_ON()) { call; } } while (0)
 #else
 #define FF7R_PERF_T0(v) const uint64_t v __attribute__((unused)) = 0
 #define FF7R_PERF(call) ((void)0)
@@ -65,7 +79,8 @@ void ff7r_perf_take_audio(uint32_t *n, uint64_t *sum_us, uint32_t *max_us, uint3
 void ff7r_perf_headless_frame(void);
 
 /* The platform's thread sampler (the console: svcGetInfo on the calling thread; src/nx/nx_perf_sys.c): called by the
- * render thread about once a second, by the feeder every 100 blocks. NULL: none. */
+ * render thread about once a second, by the feeder every 100 blocks. NULL: none. Set with a release store before
+ * FF7_PERF's first window (nx_perf_sys_start), read with acquire. */
 enum { FF7R_PERF_THR_GAME, FF7R_PERF_THR_RENDER, FF7R_PERF_THR_MAIN, FF7R_PERF_THR_FEEDER, FF7R_PERF_THR_N };
 extern void (*ff7r_perf_thread_sampler)(int which);
 

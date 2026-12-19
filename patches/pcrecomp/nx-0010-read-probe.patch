@@ -1,5 +1,5 @@
 diff --git a/runtime/win32hle/kernel32_ext.c b/runtime/win32hle/kernel32_ext.c
-index e932b5c..6a7280e 100644
+index e932b5c..86c8c44 100644
 --- a/runtime/win32hle/kernel32_ext.c
 +++ b/runtime/win32hle/kernel32_ext.c
 @@ -91,9 +91,16 @@ static void k_CreateFileA(void) {
@@ -12,7 +12,7 @@ index e932b5c..6a7280e 100644
 +
  static void k_ReadFile(void) {                           /* (h,buf,n,&read,ovl) */
      FILE *f = file_of(A32(0)); void *buf = APTR(1); uint32_t n = A32(2); uint32_t *pr = (uint32_t *)APTR(3);
-+    void (*probe)(int, uint32_t) = hle_read_probe;
++    void (*probe)(int, uint32_t) = __atomic_load_n(&hle_read_probe, __ATOMIC_ACQUIRE);
 +    if (probe) probe(0, 0);
      size_t got = f ? fread(buf, 1, n, f) : 0;
 +    if (probe) probe(1, (uint32_t)got);

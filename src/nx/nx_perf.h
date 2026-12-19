@@ -15,7 +15,8 @@ extern "C" {
 
 #define NX_PERF_MODES 8    /* as nx_frames: distinct game modes per window; further ones are dropped (counted) */
 #define NX_PERF_FNS   16   /* interpreted functions tracked per mode per window; more are counted in fn_lost */
-#define NX_PERF_TOP   3    /* of those, the most expensive are named on the line */
+#define NX_PERF_TOP   3
+#define NX_PERF_NOROOM 64  /* bytes kept for "nx: perf: N mode(s) not logged (no room)" */    /* of those, the most expensive are named on the line */
 
 typedef struct { uint32_t n, max_us; uint64_t sum_us; } nx_perf_stat;
 typedef struct { uint32_t n, max_us; uint64_t sum_us, bytes; } nx_perf_io;
@@ -79,7 +80,8 @@ void nx_perf_tag_apm(nx_perf_mode *m, uint32_t conf);
  * (A/X: average/maximum in ms; "-" where nothing was sampled). Returns the length, 0 if i is out of range or it does
  * not fit. */
 int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n);
-/* Every mode's lines (and a dropped-modes line first, if any), newline-separated, no newline at the end. */
+/* Every mode's lines (and a dropped-modes line first, if any), newline-separated, no newline at the end. Whole modes
+ * only: the modes that do not fit are counted on a last line, "nx: perf: N mode(s) not logged (no room)". */
 int nx_perf_window_text(const nx_perf *p, char *buf, size_t n);
 
 /* The once-per-window system line (nx_perf_sys.c fills it on the console):
@@ -123,6 +125,36 @@ int nx_perf_apm_allow_text(char *buf, size_t n);
 #define NX_PERF_BATTLE_OUT 30
 typedef struct nx_perf_battle { int in; unsigned count, out; } nx_perf_battle;
 int nx_perf_battle_step(nx_perf_battle *b, int mode, unsigned *k);
+
+/* The experiment's state machine (the main thread's pump runs it; nx_perf_sys.c carries out its actions). Pure.
+ * set: the Normal configuration set now; while it differs from stock, the apm session stays held (nx_perf_sys.c) until
+ * stock is back. A failed switch turns the experiment off (no further battles switch); restores still run: a failed
+ * one is retried at the game's teardown and on every exit path, whatever else failed. */
+typedef struct nx_perf_apm {
+    uint32_t alt, stock;             /* alt 0: the experiment is not armed */
+    uint32_t set;                    /* the configuration in place (stock until a battle sets one) */
+    unsigned acted;                  /* the battle whose entry was handled */
+    int off;                         /* a switch failed: battles no longer switch */
+    int said_docked;
+    int restore_tries;               /* failed restores since the last good one */
+} nx_perf_apm;
+enum { NX_PERF_APM_NONE, NX_PERF_APM_SET, NX_PERF_APM_SAY_DOCKED };
+typedef struct nx_perf_apm_action {
+    int act;                         /* NX_PERF_APM_* */
+    uint32_t conf;                   /* SET: the configuration to set */
+    unsigned k;                      /* the battle it belongs to */
+    const char *why;                 /* SET to stock after a battle: "left", "the game's teardown", "docked", ... ; "" */
+} nx_perf_apm_action;
+void nx_perf_apm_init(nx_perf_apm *s, uint32_t alt, uint32_t stock);
+/* One pump step: in_battle and k from the game thread's count, handheld from the operation mode, exiting once the
+ * game's teardown has begun. */
+nx_perf_apm_action nx_perf_apm_step(nx_perf_apm *s, int in_battle, unsigned k, int handheld, int exiting);
+/* An exit path (before exit(), return, svcExitProcess): stock back if anything else is set (why: for the log). */
+nx_perf_apm_action nx_perf_apm_exit(nx_perf_apm *s, unsigned k, const char *why);
+/* The action's outcome (ok: apm accepted it). */
+void nx_perf_apm_done(nx_perf_apm *s, const nx_perf_apm_action *a, int ok);
+/* The windows' tag: the configuration in place when handheld and armed, else 0. */
+uint32_t nx_perf_apm_effect(const nx_perf_apm *s, int handheld);
 /* A share of time in percent from two samples (v0 at t0, v1 at t1) of a counter that runs on the same clock as t:
  * (v1 - v0) / (t1 - t0) * 100, rounded and clamped to 0..100; -1 when there is no earlier sample (t0 0) or no time
  * passed (t1 <= t0). */

@@ -110,14 +110,19 @@ checks the Quick Launch failsafe after a crash (it covers Q-S1-6 Part C step 3).
     a failed thread or idle read shows once as `nx: perf: svcGetInfo failed: ...`;
   - the clocks line (now read on the main thread): `nx: clocks cpu N MHz gpu N MHz emc N MHz (clkrst rc 0x..)`;
   - the experiment: `nx: perf: apm: FF7_PERF_APM_ALT=0x92220008 (1020/460.8/1331.2 MHz): handheld, battles 2, 4, 6, ... run at it, ...`;
-    per battle `nx: perf: apm battle K: config 0x........ (C/G/E MHz) rc 0x0; apm reads back 0x........, clkrst clocks now C/G/E MHz`
-    and, after an alt battle, `nx: perf: apm battle K over (left): config 0x00020003 ...`; docked, once:
+    per battle `nx: perf: apm battle K: config 0x........ (C/G/E MHz) rc 0x0; apm reads back 0x........, clkrst clocks now C/G/E MHz; apm session ...`
+    (an alt battle says `held until stock is back`: the apm session stays open from the raise until stock is set on
+    it again), and, after an alt battle, `nx: perf: apm battle K over (left): config 0x00020003 ...; apm session released`.
+    The clkrst clocks in the alt battle's line are what shows whether the GPU clock really moved. Docked, once:
     `nx: perf: apm battle K: docked: the battle clock experiment only runs handheld (...)`. A refusal shows as
-    `nx: perf: apm: ... failed (rc 0x...): the battle clock experiment is off for this run`;
+    `nx: perf: apm: apmSetPerformanceConfiguration failed (rc 0x...): the battle clock experiment is off for this run`;
   - the summary: `"$PY" tools/nx/perf_report.py <nx.log> [--from RE --to RE]`, once per start (cut at the
     `==== nx boot ====` markers): per mode the work / bgfx.frame / submit / flip / gpu averages and p95 of the window
     maxima, the resource and io totals, the interpreter's top functions, the sys averages, and "battle clock split
-    (mode 1)": stock against raised battles side by side. Also `tools/nx/frame_report.py` as in Q-S1-4;
+    (mode 1)": stock against raised battles side by side. Expect a `mixed` row too: each raised battle's first battle
+    window (the raise lands up to about 100 ms after the battle starts) and the field window after it (stock comes
+    back 30 frames after the battle ends) are tagged `apm mixed`; the row `-` is battles fought docked. Also
+    `tools/nx/frame_report.py` as in Q-S1-4;
   - no other new `atmosphere/crash_reports/` entry and no `logs/crash.txt` beyond step 1's.
 - **Pull (Claude):** `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` (FFNx.log keeps only the latest start),
   `logs/launcher.log`, the new `atmosphere/crash_reports/` entry; then set `config/env.txt` back (remove `FF7_PERF` and

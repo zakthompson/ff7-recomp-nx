@@ -124,17 +124,24 @@ static int test_window_fit(void)
     CHECK(all > 0 && (size_t)all == strlen(big));
     CHECK(HAS(big, "nx: perf: 2 sample(s) in more than 8 modes not counted\nnx: perf: mode 0 n 1"));
     CHECK(big[all - 1] != '\n');
-    /* a buffer that holds the first two modes' lines only: whole modes, no partial line */
+    CHECK(!HAS(big, "not logged"));
+    /* a buffer that holds the first two modes' lines only: whole modes, no partial line, the rest counted */
     char one[4096];
     const int l1 = nx_perf_mode_lines(&p, 0, one, sizeof one);
     const int l2 = nx_perf_mode_lines(&p, 1, one, sizeof one);
     const size_t head = strlen("nx: perf: 2 sample(s) in more than 8 modes not counted");
+    const char *note = "nx: perf: 6 mode(s) not logged (no room)";
     char cut[4096];
-    const size_t room = head + 1 + (size_t)l1 + 1 + (size_t)l2 + 1 + 20;   /* + 20: less than the third mode's lines */
+    /* + 20: less than the third mode's lines */
+    const size_t room = head + 1 + (size_t)l1 + 1 + (size_t)l2 + NX_PERF_NOROOM + 20;
     const int r = nx_perf_window_text(&p, cut, room);
-    CHECK((size_t)r == head + 1 + (size_t)l1 + 1 + (size_t)l2);
+    CHECK((size_t)r == head + 1 + (size_t)l1 + 1 + (size_t)l2 + 1 + strlen(note));
     CHECK((size_t)r == strlen(cut));
-    CHECK(HAS(cut, "nx: perf: mode 1 interp:") && !HAS(cut, "mode 2"));
+    CHECK(HAS(cut, "nx: perf: mode 1 interp:") && !HAS(cut, "mode 2 "));
+    CHECK(!strcmp(cut + r - strlen(note), note) && cut[r - strlen(note) - 1] == '\n');
+    /* only the head fits, then the count */
+    const int r2 = nx_perf_window_text(&p, cut, head + 1 + NX_PERF_NOROOM);
+    CHECK(r2 > 0 && HAS(cut, "nx: perf: 8 mode(s) not logged (no room)") && !HAS(cut, "mode 0 "));
     CHECK(nx_perf_window_text(&p, cut, 10) == 0 && cut[0] == 0);   /* not even the first line */
     return 0;
 }
@@ -250,6 +257,100 @@ static int test_apm_battles(void)
     return 0;
 }
 
+#define ALT 0x92220008u
+#define STOCK 0x00020003u
+/* one pump step; *ok decides the SET's outcome */
+static nx_perf_apm_action step(nx_perf_apm *s, int in, unsigned k, int handheld, int exiting, int ok)
+{
+    const nx_perf_apm_action a = nx_perf_apm_step(s, in, k, handheld, exiting);
+    nx_perf_apm_done(s, &a, ok);
+    return a;
+}
+
+static int test_apm_machine(void)
+{
+    nx_perf_apm s;
+    nx_perf_apm_action a;
+    /* not armed: nothing, ever */
+    nx_perf_apm_init(&s, 0, STOCK);
+    CHECK(step(&s, 1, 2, 1, 0, 1).act == NX_PERF_APM_NONE && nx_perf_apm_effect(&s, 1) == 0);
+    CHECK(nx_perf_apm_exit(&s, 2, "exit").act == NX_PERF_APM_NONE);
+
+    /* handheld: battle 1 stock, 2 alt, leave restores, 3 stock, 4 alt */
+    nx_perf_apm_init(&s, ALT, STOCK);
+    CHECK(step(&s, 0, 0, 1, 0, 1).act == NX_PERF_APM_NONE);
+    CHECK(nx_perf_apm_effect(&s, 1) == STOCK && nx_perf_apm_effect(&s, 0) == 0);
+    a = step(&s, 1, 1, 1, 0, 1);
+    CHECK(a.act == NX_PERF_APM_SET && a.conf == STOCK && a.k == 1 && !a.why[0]);
+    CHECK(step(&s, 1, 1, 1, 0, 1).act == NX_PERF_APM_NONE);          /* once per battle */
+    CHECK(step(&s, 0, 1, 1, 0, 1).act == NX_PERF_APM_NONE);          /* stock in place: nothing to restore */
+    a = step(&s, 1, 2, 1, 0, 1);
+    CHECK(a.act == NX_PERF_APM_SET && a.conf == ALT && s.set == ALT && nx_perf_apm_effect(&s, 1) == ALT);
+    CHECK(step(&s, 1, 2, 1, 0, 1).act == NX_PERF_APM_NONE);
+    a = step(&s, 0, 2, 1, 0, 1);
+    CHECK(a.act == NX_PERF_APM_SET && a.conf == STOCK && !strcmp(a.why, "left") && s.set == STOCK);
+    CHECK(step(&s, 0, 2, 1, 0, 1).act == NX_PERF_APM_NONE);
+    CHECK(step(&s, 1, 3, 1, 0, 1).conf == STOCK);
+    step(&s, 0, 3, 1, 0, 1);
+    CHECK(step(&s, 1, 4, 1, 0, 1).conf == ALT);
+    /* an exit path inside battle 4: stock back */
+    a = nx_perf_apm_exit(&s, 4, "exit");
+    CHECK(a.act == NX_PERF_APM_SET && a.conf == STOCK && !strcmp(a.why, "exit"));
+    nx_perf_apm_done(&s, &a, 1);
+    CHECK(s.set == STOCK && nx_perf_apm_exit(&s, 4, "exit").act == NX_PERF_APM_NONE);
+
+    /* docked: said once, nothing set; the tag is 0 */
+    nx_perf_apm_init(&s, ALT, STOCK);
+    CHECK(step(&s, 1, 1, 0, 0, 1).act == NX_PERF_APM_SAY_DOCKED);
+    step(&s, 0, 1, 0, 0, 1);
+    CHECK(step(&s, 1, 2, 0, 0, 1).act == NX_PERF_APM_NONE && s.set == STOCK && nx_perf_apm_effect(&s, 0) == 0);
+    /* undocked for battle 4: alt; docked during it: alt stays (Normal mode's) until the battle ends */
+    step(&s, 0, 2, 1, 0, 1);
+    step(&s, 1, 3, 1, 0, 1);
+    step(&s, 0, 3, 1, 0, 1);
+    CHECK(step(&s, 1, 4, 1, 0, 1).conf == ALT);
+    CHECK(step(&s, 1, 4, 0, 0, 1).act == NX_PERF_APM_NONE && nx_perf_apm_effect(&s, 0) == 0);
+    a = step(&s, 0, 4, 0, 0, 1);
+    CHECK(a.act == NX_PERF_APM_SET && a.conf == STOCK && s.set == STOCK);
+
+    /* a missed leave: battle 3 begins while battle 2's alt is in place: battle 3's own (stock) replaces it */
+    nx_perf_apm_init(&s, ALT, STOCK);
+    step(&s, 1, 1, 1, 0, 1);
+    step(&s, 0, 1, 1, 0, 1);
+    step(&s, 1, 2, 1, 0, 1);
+    a = step(&s, 1, 3, 1, 0, 1);
+    CHECK(a.act == NX_PERF_APM_SET && a.conf == STOCK && a.k == 3 && s.set == STOCK);
+    /* ... and docked at battle 4's entry with alt still in place (a missed leave of an alt battle): stock back */
+    nx_perf_apm_init(&s, ALT, STOCK);
+    step(&s, 1, 2, 1, 0, 1);
+    a = step(&s, 1, 4, 0, 0, 1);
+    CHECK(a.act == NX_PERF_APM_SET && a.conf == STOCK && !strcmp(a.why, "docked"));
+
+    /* a failed alt set: the experiment is off, stock still in place, nothing more is switched */
+    nx_perf_apm_init(&s, ALT, STOCK);
+    step(&s, 1, 1, 1, 0, 1);
+    step(&s, 0, 1, 1, 0, 1);
+    CHECK(step(&s, 1, 2, 1, 0, 0).conf == ALT && s.off && s.set == STOCK);
+    step(&s, 0, 2, 1, 0, 1);
+    CHECK(step(&s, 1, 4, 1, 0, 1).act == NX_PERF_APM_NONE);
+    CHECK(nx_perf_apm_exit(&s, 4, "exit").act == NX_PERF_APM_NONE);
+
+    /* a failed restore: no retry on the pump while the game runs, two at the teardown, every exit path tries */
+    nx_perf_apm_init(&s, ALT, STOCK);
+    step(&s, 1, 2, 1, 0, 1);
+    CHECK(step(&s, 0, 2, 1, 0, 0).conf == STOCK && s.off && s.set == ALT && s.restore_tries == 1);
+    CHECK(step(&s, 0, 2, 1, 0, 1).act == NX_PERF_APM_NONE);
+    CHECK(step(&s, 1, 3, 1, 0, 1).act == NX_PERF_APM_NONE);          /* off: no more battles */
+    CHECK(nx_perf_apm_effect(&s, 1) == ALT);                         /* the tag tells the truth */
+    CHECK(step(&s, 0, 3, 1, 1, 0).conf == STOCK && s.restore_tries == 2);
+    CHECK(step(&s, 0, 3, 1, 1, 0).act == NX_PERF_APM_NONE);
+    a = nx_perf_apm_exit(&s, 3, "exit");
+    CHECK(a.act == NX_PERF_APM_SET && a.conf == STOCK);
+    nx_perf_apm_done(&s, &a, 1);
+    CHECK(s.set == STOCK && s.restore_tries == 0);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -264,6 +365,7 @@ int main(void)
     fails += test_apm_table();
     fails += test_apm_parse();
     fails += test_apm_battles();
+    fails += test_apm_machine();
     if (fails) { fprintf(stderr, "test_nx_perf: %d failed\n", fails); return 1; }
     printf("test_nx_perf: all passed\n");
     return 0;

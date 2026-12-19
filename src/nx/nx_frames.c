@@ -152,6 +152,9 @@ extern int ff7r_perf_window_text(char *buf, size_t n) __attribute__((weak));
 extern void nx_perf_sys_start(void) __attribute__((weak));
 extern void nx_perf_sys_put(char *t, size_t cap) __attribute__((weak));
 extern uint32_t nx_perf_sys_mode(int mode) __attribute__((weak));   /* FF7_PERF_APM_ALT's battle count and tag */
+static int g_apm_on;   /* FF7_PERF_APM_ALT armed (set by nx_main's setup before the game thread starts) */
+
+void nx_frames_apm_armed(void) { g_apm_on = 1; }
 static int g_perf;   /* FF7_PERF is on (read at the first tick) */
 
 static unsigned g_crash_s;     /* the test crash's delay in seconds; 0: not armed (set before the game thread starts) */
@@ -290,7 +293,7 @@ static void put_ouncevk(char *t)
 void nx_frames_tick(int mode)
 {
     /* FF7_PERF_APM_ALT (S1c): battles counted on every drawn frame, frame log on or off; 0 when the experiment is off */
-    const uint32_t apm = nx_perf_sys_mode ? nx_perf_sys_mode(mode) : 0;
+    const uint32_t apm = g_apm_on && nx_perf_sys_mode ? nx_perf_sys_mode(mode) : 0;
     if (g_crash_s) test_crash_tick(armGetSystemTick(), armGetSystemTickFreq());
     if (g_off) return;
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
@@ -300,8 +303,12 @@ void nx_frames_tick(int mode)
         g_off = e && !strcmp(e, "0");
         char *t = nx_frames_queue_begin(&g_q);
         if (t) {
-            if (g_off)
+            if (g_off) {
                 put(t, "nx: frames: FF7_FRAME_LOG=0: the frame log is off (no frame-time, display or OunceVK lines)");
+                const char *pe = getenv("FF7_PERF");
+                if (pe && pe[0] == '1')
+                    put(t, "nx: frames: FF7_PERF=1 is ignored: its lines ride on the frame log (FF7_FRAME_LOG=0)");
+            }
             else
                 put(t, "nx: frames: frame log on: a line per game mode every %d s, written by the main thread's pump "
                        "(FF7_FRAME_LOG=0 turns it off)", NX_FRAMES_WINDOW_S);

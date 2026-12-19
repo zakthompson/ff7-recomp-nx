@@ -1,5 +1,5 @@
 diff --git a/src/bgfx.cpp b/src/bgfx.cpp
-index aed8130ed..6f4ddc1ad 100644
+index aed8130ed..750143f26 100644
 --- a/src/bgfx.cpp
 +++ b/src/bgfx.cpp
 @@ -14,6 +14,20 @@ extern "C" void nx_logf(const char* _format, ...) __attribute__( (format(printf,
@@ -16,7 +16,7 @@ index aed8130ed..6f4ddc1ad 100644
 +extern "C" { int bgfx_nx_perf_gpu_timer = -1; }
 +#define BGFX_NX_PERF(_ev, _a, _b)                                                      \
 +	do {                                                                               \
-+		void (*nxPerf_)(int, uint32_t, uint32_t) = __atomic_load_n(&bgfx_nx_perf, __ATOMIC_RELAXED); \
++		void (*nxPerf_)(int, uint32_t, uint32_t) = __atomic_load_n(&bgfx_nx_perf, __ATOMIC_ACQUIRE); \
 +		if (NULL != nxPerf_) { nxPerf_(_ev, _a, _b); }                                 \
 +	} while (0)
 +
@@ -73,29 +73,31 @@ index aed8130ed..6f4ddc1ad 100644
  				}
  			}
  
-@@ -3510,6 +3534,8 @@ namespace bgfx
+@@ -3510,6 +3534,10 @@ namespace bgfx
  		BGFX_PROFILER_SCOPE("flushTextureUpdateBatch", kColorResource);
  		if (m_textureUpdateBatch.sort() )
  		{
-+			BGFX_NX_PERF(8, 0, 0);   // ff7-recomp-nx nx-0005
++			// ff7-recomp-nx nx-0005: the hook read once per batch; the bytes are summed only when it is set
++			void (*nxPerf)(int, uint32_t, uint32_t) = __atomic_load_n(&bgfx_nx_perf, __ATOMIC_ACQUIRE);
++			if (NULL != nxPerf) { nxPerf(8, 0, 0); }
 +			uint32_t nxPerfBytes = 0;
  			const uint32_t pos = _cmdbuf.m_pos;
  
  			for (uint32_t ii = 0, num = m_textureUpdateBatch.m_num; ii < num; ++ii)
-@@ -3541,10 +3567,12 @@ namespace bgfx
+@@ -3541,10 +3569,12 @@ namespace bgfx
  				_cmdbuf.read(mem);
  
  				m_renderCtx->updateTexture(handle, side, mip, rect, zz, depth, pitch, mem);
-+				nxPerfBytes += mem->size;   // ff7-recomp-nx nx-0005
++				if (NULL != nxPerf) { nxPerfBytes += mem->size; }   // ff7-recomp-nx nx-0005
  
  				release(mem);
  			}
  
-+			BGFX_NX_PERF(9, m_textureUpdateBatch.m_num, nxPerfBytes);   // ff7-recomp-nx nx-0005
++			if (NULL != nxPerf) { nxPerf(9, m_textureUpdateBatch.m_num, nxPerfBytes); }   // ff7-recomp-nx nx-0005
  			m_textureUpdateBatch.reset();
  
  			_cmdbuf.m_pos = pos;
-@@ -4106,7 +4134,9 @@ namespace bgfx
+@@ -4106,7 +4136,9 @@ namespace bgfx
  					const Memory* mem;
  					_cmdbuf.read(mem);
  
@@ -105,7 +107,7 @@ index aed8130ed..6f4ddc1ad 100644
  
  					release(mem);
  				}
-@@ -4136,7 +4166,9 @@ namespace bgfx
+@@ -4136,7 +4168,9 @@ namespace bgfx
  					ShaderHandle fsh;
  					_cmdbuf.read(fsh);
  
@@ -115,7 +117,7 @@ index aed8130ed..6f4ddc1ad 100644
  				}
  				break;
  
-@@ -4170,7 +4202,9 @@ namespace bgfx
+@@ -4170,7 +4204,9 @@ namespace bgfx
  					uint64_t external;
  					_cmdbuf.read(external);
  

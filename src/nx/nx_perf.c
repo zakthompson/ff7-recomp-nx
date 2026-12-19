@@ -173,14 +173,21 @@ int nx_perf_window_text(const nx_perf *p, char *buf, size_t n)
     buf[0] = 0;
     if (p->dropped) outf(&o, "nx: perf: %u sample(s) in more than %d modes not counted", (unsigned)p->dropped, NX_PERF_MODES);
     if (o.bad) { buf[0] = 0; return 0; }
-    /* whole modes only: a mode whose lines do not fit is left out with the ones after it */
-    for (int i = 0; i < p->nmodes; i++) {
-        const size_t at = o.len, sep = at ? 1 : 0;
-        if (at + sep + 1 >= n) break;
-        const int r = nx_perf_mode_lines(p, i, buf + at + sep, n - at - sep);
+    /* Whole modes only. Every mode but the last keeps NX_PERF_NOROOM bytes free for the line that says how many modes
+     * did not fit: a mode that does not fit is left out with the ones after it, and counted on that line. */
+    int i = 0;
+    for (; i < p->nmodes; i++) {
+        const size_t at = o.len, sep = at ? 1 : 0, keep = i + 1 < p->nmodes ? NX_PERF_NOROOM : 0;
+        if (at + sep + keep + 1 >= n) break;
+        const int r = nx_perf_mode_lines(p, i, buf + at + sep, n - at - sep - keep);
         if (!r) { buf[at] = 0; break; }
         if (sep) buf[at] = '\n';
         o.len = at + sep + (size_t)r;
+    }
+    if (i < p->nmodes) {
+        const size_t at = o.len;
+        outf(&o, "%snx: perf: %d mode(s) not logged (no room)", at ? "\n" : "", p->nmodes - i);
+        if (o.bad) { buf[at] = 0; o.len = at; }
     }
     return (int)o.len;
 }
@@ -312,4 +319,65 @@ int nx_perf_battle_step(nx_perf_battle *b, int mode, unsigned *k)
     }
     *k = b->count;
     return r;
+}
+
+void nx_perf_apm_init(nx_perf_apm *s, uint32_t alt, uint32_t stock)
+{
+    memset(s, 0, sizeof *s);
+    s->alt = alt;
+    s->stock = s->set = stock;
+}
+
+static nx_perf_apm_action apm_act(int act, uint32_t conf, unsigned k, const char *why)
+{
+    nx_perf_apm_action a = { act, conf, k, why };
+    return a;
+}
+
+nx_perf_apm_action nx_perf_apm_step(nx_perf_apm *s, int in_battle, unsigned k, int handheld, int exiting)
+{
+    if (!s->alt) return apm_act(NX_PERF_APM_NONE, 0, k, "");
+    if (s->set != s->stock) {
+        /* stock back: at the teardown (twice at most; the exit paths try again), or when the battle is over (once;
+         * a failed restore waits for the exit) */
+        if (exiting) return s->restore_tries < 2 ? apm_act(NX_PERF_APM_SET, s->stock, k, "the game's teardown")
+                                                 : apm_act(NX_PERF_APM_NONE, 0, k, "");
+        if (!in_battle) return s->restore_tries == 0 ? apm_act(NX_PERF_APM_SET, s->stock, k, "left")
+                                                     : apm_act(NX_PERF_APM_NONE, 0, k, "");
+    }
+    if (exiting || s->off || !in_battle || k == s->acted) return apm_act(NX_PERF_APM_NONE, 0, k, "");
+    /* a battle's entry (a missed leave included: the next battle's own configuration replaces the last one's) */
+    s->acted = k;
+    const uint32_t conf = nx_perf_apm_battle_config(k, handheld, s->alt, s->stock);
+    if (!conf) {
+        if (s->set != s->stock) return apm_act(NX_PERF_APM_SET, s->stock, k, "docked");
+        if (s->said_docked) return apm_act(NX_PERF_APM_NONE, 0, k, "");
+        s->said_docked = 1;
+        return apm_act(NX_PERF_APM_SAY_DOCKED, 0, k, "");
+    }
+    return apm_act(NX_PERF_APM_SET, conf, k, "");
+}
+
+nx_perf_apm_action nx_perf_apm_exit(nx_perf_apm *s, unsigned k, const char *why)
+{
+    if (s->set == s->stock) return apm_act(NX_PERF_APM_NONE, 0, k, "");
+    return apm_act(NX_PERF_APM_SET, s->stock, k, why);
+}
+
+void nx_perf_apm_done(nx_perf_apm *s, const nx_perf_apm_action *a, int ok)
+{
+    if (a->act != NX_PERF_APM_SET) return;
+    const int restore = a->conf == s->stock && s->set != s->stock;
+    if (ok) {
+        s->set = a->conf;
+        if (restore) s->restore_tries = 0;
+        return;
+    }
+    s->off = 1;
+    if (restore) s->restore_tries++;
+}
+
+uint32_t nx_perf_apm_effect(const nx_perf_apm *s, int handheld)
+{
+    return s->alt && handheld ? s->set : 0;
 }

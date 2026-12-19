@@ -82,6 +82,10 @@ void nx_frames_drain(void);
  * the system's crash report; the run marker stays, as after a real crash). */
 void nx_frames_test_crash_arm(unsigned s);
 
+/* FF7_PERF_APM_ALT is armed (nx_perf_sys.c's setup, before the game thread starts): nx_frames_tick counts battles from
+ * then on (nx_perf_sys_mode); without it the tick makes no call for the experiment. */
+void nx_frames_apm_armed(void);
+
 /* nx_main's pump (every 100 ms while the game runs): the work the game thread asks of the main thread. The clocks line
  * ("nx: clocks cpu C MHz gpu G MHz emc E MHz (clkrst rc 0x..)"), asked for at the first window, is read and logged here
  * (S1c: it used to be read on the game thread, an IPC burst inside a frame). exiting: a teardown or an exit has begun:

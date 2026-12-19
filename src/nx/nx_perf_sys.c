@@ -88,7 +88,7 @@ static void sample_self(int which)
 
 void nx_perf_sys_start(void)
 {
-    ff7r_perf_thread_sampler = sample_self;
+    __atomic_store_n(&ff7r_perf_thread_sampler, sample_self, __ATOMIC_RELEASE);
     sample_self(FF7R_PERF_THR_GAME);
 }
 
@@ -116,11 +116,16 @@ static void read_sys(void)
 
 /* ---- FF7_PERF_APM_ALT: the battle GPU clock experiment ---- */
 
-static uint32_t g_alt;                  /* main thread: the alt configuration; 0: the experiment is off */
-static uint32_t g_stock;                /* main thread: the Normal (handheld) configuration at the start */
-static uint32_t g_set;                  /* main thread: the configuration last set (g_stock until a battle sets one) */
-static unsigned g_acted;                /* main thread: the battle whose entry was handled */
-static int g_said_docked;
+/* The state machine is nx_perf.h's (pure, host-tested); this carries out its actions on the main thread. While a
+ * configuration other than stock is set, this file holds a reference on the apm session (apm_hold, from the set until
+ * stock is back on it, then apm_release), so Horizon cannot see the session close while the raised clock is meant to
+ * hold. libnx's apmInitialize/apmExit are refcounted (a mutex-guarded count; under title takeover the applet holds
+ * one for the whole run), so the reference is the same ISession the 5 s reads use. Every exit path releases it:
+ * nx_perf_apm_restore runs before exit(), main's return and both svcExitProcess calls, so nothing is held across
+ * __appExit. */
+static nx_perf_apm g_apm;               /* main thread */
+static int g_held;                      /* main thread: this file's apm reference is held */
+static int g_said_off;
 static atomic_int g_armed;              /* the experiment runs (the game thread counts battles) */
 static atomic_uint g_battle_k;          /* game thread: the current or last battle's number */
 static atomic_int g_battle_in;          /* game thread: in a battle */
@@ -133,24 +138,29 @@ static const char *clocks_of(uint32_t conf)
     return c ? c->clocks : "?";
 }
 
-/* Normal mode's configuration (the handheld one), set to conf when conf is not 0; *now: what apm reports after. The
- * session is opened and closed here. */
-static Result apm_normal(uint32_t conf, uint32_t *now)
+/* this file's reference on the apm session; apm_release drops it (tests/nx/test_service_balance_guard.py's PAIRS) */
+static Result apm_hold(void)
 {
-    Result rc = apmInitialize();
-    if (R_FAILED(rc)) return rc;
-    if (conf) rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, conf);
-    if (R_SUCCEEDED(rc)) rc = apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, now);
-    apmExit();
+    const Result rc = apmInitialize();
+    if (R_SUCCEEDED(rc)) g_held = 1;
     return rc;
 }
 
-static void apm_off(const char *what, Result rc)
+static void apm_release(void)
 {
-    g_alt = 0;
-    atomic_store(&g_armed, 0);
-    atomic_store(&g_effect, 0);
-    nx_logf("nx: perf: apm: %s failed (rc 0x%x): the battle clock experiment is off for this run", what, (unsigned)rc);
+    if (!g_held) return;
+    g_held = 0;
+    apmExit();
+}
+
+/* the stock (Normal mode) configuration, read once before the game starts: its own open and close */
+static Result apm_read_normal(uint32_t *conf)
+{
+    Result rc = apmInitialize();
+    if (R_FAILED(rc)) return rc;
+    rc = apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, conf);
+    apmExit();
+    return rc;
 }
 
 void nx_perf_apm_setup(void)
@@ -167,15 +177,15 @@ void nx_perf_apm_setup(void)
         return;
     }
     uint32_t stock = 0;
-    const Result rc = apm_normal(0, &stock);
+    const Result rc = apm_read_normal(&stock);
     if (R_FAILED(rc)) {
         nx_logf("nx: perf: apm: reading the handheld configuration failed (rc 0x%x): the battle clock experiment is off",
                 (unsigned)rc);
         return;
     }
-    g_alt = v;
-    g_stock = g_set = stock;
+    nx_perf_apm_init(&g_apm, v, stock);
     atomic_store(&g_armed, 1);
+    nx_frames_apm_armed();
     nx_logf("nx: perf: apm: FF7_PERF_APM_ALT=0x%08X (%s MHz): handheld, battles 2, 4, 6, ... run at it, the others at "
             "the stock 0x%08X (%s MHz); docked, nothing is set", (unsigned)v, c->clocks, (unsigned)stock, clocks_of(stock));
 }
@@ -192,69 +202,71 @@ uint32_t nx_perf_sys_mode(int mode)
     return atomic_load_explicit(&g_effect, memory_order_relaxed);
 }
 
-/* sets conf for battle k and logs it, with the clocks read back */
-static void apm_switch(unsigned k, uint32_t conf, const char *what)
+/* Carries out a's action. A set goes through this file's held reference (taken first if not held); the reference is
+ * kept while the configuration in place differs from stock and dropped once stock is back, or always when final (an
+ * exit path). Each set is logged with what apm reads back and the clocks clkrst reads after it. */
+static void apm_apply(const nx_perf_apm_action *a, int final)
 {
-    uint32_t now = 0;
-    const Result rc = apm_normal(conf, &now);
-    if (R_FAILED(rc)) {
-        nx_logf("nx: perf: apm battle %u%s: config 0x%08X (%s MHz) rc 0x%x", k, what, (unsigned)conf, clocks_of(conf),
-                (unsigned)rc);
-        apm_off("apmSetPerformanceConfiguration", rc);
+    if (a->act == NX_PERF_APM_SAY_DOCKED) {
+        nx_logf("nx: perf: apm battle %u: docked: the battle clock experiment only runs handheld (nothing set while "
+                "docked; this is said once)", a->k);
         return;
     }
-    g_set = conf;
+    if (a->act != NX_PERF_APM_SET) {
+        if (final) apm_release();
+        return;
+    }
+    uint32_t now = 0;
+    Result rc = g_held ? 0 : apm_hold();
+    if (R_SUCCEEDED(rc)) rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, a->conf);
+    if (R_SUCCEEDED(rc)) rc = apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, &now);
+    const int was_off = g_apm.off;
+    nx_perf_apm_done(&g_apm, a, R_SUCCEEDED(rc));
+    if (final || g_apm.set == g_apm.stock) apm_release();
+    char what[64] = "";
+    if (a->why[0]) snprintf(what, sizeof what, " over (%s)", a->why);
+    if (R_FAILED(rc)) {
+        nx_logf("nx: perf: apm battle %u%s: config 0x%08X (%s MHz) rc 0x%x; apm session %s", a->k, what,
+                (unsigned)a->conf, clocks_of(a->conf), (unsigned)rc, g_held ? "still held (stock not back yet)" : "released");
+        if (!was_off && g_apm.off && !g_said_off) {
+            g_said_off = 1;
+            nx_logf("nx: perf: apm: apmSetPerformanceConfiguration failed (rc 0x%x): the battle clock experiment is off "
+                    "for this run%s", (unsigned)rc, g_apm.set != g_apm.stock ? "; stock is tried again at the exit" : "");
+        }
+        return;
+    }
     unsigned mhz[3];
     const char *via;
     nx_frames_read_clocks(mhz, &via);
-    nx_logf("nx: perf: apm battle %u%s: config 0x%08X (%s MHz) rc 0x%x; apm reads back 0x%08X, %s clocks now %u/%u/%u MHz",
-            k, what, (unsigned)conf, clocks_of(conf), (unsigned)rc, (unsigned)now, via, mhz[0], mhz[1], mhz[2]);
+    nx_logf("nx: perf: apm battle %u%s: config 0x%08X (%s MHz) rc 0x%x; apm reads back 0x%08X, %s clocks now %u/%u/%u MHz; "
+            "apm session %s", a->k, what, (unsigned)a->conf, clocks_of(a->conf), (unsigned)rc, (unsigned)now, via, mhz[0],
+            mhz[1], mhz[2], g_held ? "held until stock is back" : "released");
 }
 
 void nx_perf_apm_restore(const char *why)
 {
-    if (!g_alt || g_set == g_stock) return;
-    char what[64];
-    snprintf(what, sizeof what, " over (%s)", why);
-    apm_switch(atomic_load(&g_battle_k), g_stock, what);
+    if (!g_apm.alt && !g_held) return;
+    const nx_perf_apm_action a = nx_perf_apm_exit(&g_apm, atomic_load(&g_battle_k), why);
+    apm_apply(&a, 1);
+    atomic_store_explicit(&g_effect, 0, memory_order_relaxed);
 }
 
 /* the pump, every 10 ms: a battle's entry sets its configuration, its end restores the stock one */
 static void apm_pump(int exiting)
 {
-    if (!g_alt) return;
-    if (exiting) {
-        nx_perf_apm_restore("the game's teardown");
-        return;
-    }
+    if (!g_apm.alt) return;
     const int handheld = appletGetOperationMode() == AppletOperationMode_Handheld;
-    atomic_store_explicit(&g_effect, handheld ? g_set : 0, memory_order_relaxed);
-    const int in = atomic_load(&g_battle_in);
-    const unsigned k = atomic_load(&g_battle_k);
-    if (in && k != g_acted) {
-        g_acted = k;
-        const uint32_t conf = nx_perf_apm_battle_config(k, handheld, g_alt, g_stock);
-        if (!conf) {
-            if (!g_said_docked) {
-                g_said_docked = 1;
-                nx_logf("nx: perf: apm battle %u: docked: the battle clock experiment only runs handheld (nothing set "
-                        "while docked; this is said once)", k);
-            }
-            return;
-        }
-        apm_switch(k, conf, "");
-        atomic_store_explicit(&g_effect, g_alt ? g_set : 0, memory_order_relaxed);
-    } else if (!in && g_set != g_stock) {
-        nx_perf_apm_restore("left");
-        atomic_store_explicit(&g_effect, g_alt && handheld ? g_set : 0, memory_order_relaxed);
-    }
+    const nx_perf_apm_action a = nx_perf_apm_step(&g_apm, atomic_load(&g_battle_in), atomic_load(&g_battle_k),
+                                                  handheld, exiting);
+    if (a.act != NX_PERF_APM_NONE) apm_apply(&a, 0);
+    atomic_store_explicit(&g_effect, nx_perf_apm_effect(&g_apm, handheld), memory_order_relaxed);
 }
 
 void nx_perf_sys_pump(int exiting)
 {
     static uint64_t last_sample, last_read;
     apm_pump(exiting);
-    if (!g_ff7_perf_on) return;
+    if (!__atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE)) return;
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
     if (now - last_sample >= freq) {
         last_sample = now;

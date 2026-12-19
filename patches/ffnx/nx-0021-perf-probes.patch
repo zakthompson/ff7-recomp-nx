@@ -72,7 +72,7 @@ index 9b3ff189..9f1d4503 100644
  
  // write to file handle, returns true if the write succeeds
 diff --git a/src/renderer.cpp b/src/renderer.cpp
-index ab8dee48..431b8423 100644
+index cf198322..354a683a 100644
 --- a/src/renderer.cpp
 +++ b/src/renderer.cpp
 @@ -54,6 +54,11 @@ bool ffnx_companion_extra_view(uint16_t *view);
@@ -87,17 +87,17 @@ index ab8dee48..431b8423 100644
  #endif
  
  CMRC_DECLARE(FFNx);
-@@ -1900,7 +1905,27 @@ void Renderer::ff7rFrame(uint8_t frameFlags)
+@@ -1888,7 +1893,27 @@ void Renderer::ff7rFrame(uint8_t frameFlags)
          bgfx::reset(bgfxInit.reset, &bgfxInit.swapChain);
      }
  #endif
 +    // FF7Recomp nx-0021 (FF7_PERF): bgfx::frame timed and bgfx's stats read after it, for the frame split; the render
 +    // thread's hook installed once FF7_PERF is on (ff7_platform_frame_window above reads it at the first frame)
-+    if (g_ff7_perf_on && !__atomic_load_n(&bgfx_nx_perf, __ATOMIC_RELAXED))
-+        __atomic_store_n(&bgfx_nx_perf, &ff7r_perf_bgfx_event, __ATOMIC_RELAXED);
++    if (FF7R_PERF_ON() && !__atomic_load_n(&bgfx_nx_perf, __ATOMIC_RELAXED))
++        __atomic_store_n(&bgfx_nx_perf, &ff7r_perf_bgfx_event, __ATOMIC_RELEASE);
 +    FF7R_PERF_T0(ff7r_perf_t0);
      bgfx::frame(frameFlags);
-+    if (g_ff7_perf_on)
++    if (ff7r_perf_t0)
 +    {
 +        const bgfx::Stats* st = bgfx::getStats();
 +        ff7r_perf_bgfx s = {};
@@ -115,7 +115,7 @@ index ab8dee48..431b8423 100644
  #ifdef __SWITCH__
      // FF7Recomp nx (M2-R31): bgfx's flip() swaps in its Noop renderer when the device is lost (bgfx.cpp,
      // isDeviceRemoved): a black screen over a running game, with nothing said. Checked every frame.
-@@ -1970,6 +1995,7 @@ void Renderer::show()
+@@ -1958,6 +1983,7 @@ void Renderer::show()
      resetState();
  #ifdef FFNX_ANDROID
      if (ffnx_skip_frame) {             // FF7Recomp: nothing drawn, nothing presented
@@ -123,16 +123,16 @@ index ab8dee48..431b8423 100644
          ff7r_frame_shown = false;        // FF7Recomp nx (nx-0013)
          bgfx::discard(BGFX_DISCARD_ALL);
          internalState.bHasDrawBeenDone = false;
-@@ -2536,6 +2562,8 @@ bimg::ImageContainer* Renderer::createImageContainer(cmrc::file* file, bimg::Tex
- 
- bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb)
+@@ -2527,6 +2553,8 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
  {
+     Ff7TrailScope trail("ffnx:texture file");   // FF7Recomp (nx-0019): FF7_TRAIL, the file as the note
+     ff7_trail_note(filename);
 +    FF7R_PERF_T0(ff7r_perf_t0);   // FF7Recomp nx-0021 (FF7_PERF): a texture file's decode and create on the game thread
 +    uint64_t ff7r_perf_bytes = 0;
      bgfx::TextureHandle ret = FFNX_RENDERER_INVALID_HANDLE;
      bimg::ImageContainer* img = createImageContainer(filename);
  #ifdef FFNX_ANDROID
-@@ -2544,6 +2572,7 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
+@@ -2535,6 +2563,7 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
  
      if (img != nullptr)
      {
@@ -140,7 +140,7 @@ index ab8dee48..431b8423 100644
          if (gl_check_texture_dimensions(img->m_width, img->m_height, filename) && doesItFitInMemory(img->m_size))
          {
              uint64_t flags = BGFX_SAMPLER_NONE;
-@@ -2588,11 +2617,14 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
+@@ -2579,11 +2608,14 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
          }
      }
  
@@ -155,7 +155,7 @@ index ab8dee48..431b8423 100644
      bgfx::TextureHandle ret = FFNX_RENDERER_INVALID_HANDLE;
      bimg::ImageContainer* img = createImageContainer(file);
  #ifdef FFNX_ANDROID
-@@ -2601,6 +2633,7 @@ bgfx::TextureHandle Renderer::createTextureHandle(cmrc::file* file, char* filena
+@@ -2592,6 +2624,7 @@ bgfx::TextureHandle Renderer::createTextureHandle(cmrc::file* file, char* filena
  
      if (img != nullptr)
      {
@@ -163,7 +163,7 @@ index ab8dee48..431b8423 100644
          if (gl_check_texture_dimensions(img->m_width, img->m_height, filename) && doesItFitInMemory(img->m_size))
          {
              uint64_t flags = BGFX_SAMPLER_NONE;
-@@ -2645,17 +2678,20 @@ bgfx::TextureHandle Renderer::createTextureHandle(cmrc::file* file, char* filena
+@@ -2636,6 +2669,7 @@ bgfx::TextureHandle Renderer::createTextureHandle(cmrc::file* file, char* filena
          }
      }
  
@@ -171,8 +171,10 @@ index ab8dee48..431b8423 100644
      return ret;
  }
  
- uint32_t Renderer::createTextureLibPng(char* filename, uint32_t* width, uint32_t* height, bool isSrgb)
+@@ -2643,12 +2677,14 @@ uint32_t Renderer::createTextureLibPng(char* filename, uint32_t* width, uint32_t
  {
+     Ff7TrailScope trail("ffnx:png file");   // FF7Recomp (nx-0019): FF7_TRAIL, the file as the note
+     ff7_trail_note(filename);
 +    FF7R_PERF_T0(ff7r_perf_t0);   // FF7Recomp nx-0021 (FF7_PERF): a PNG's decode and create on the game thread
      bgfx::TextureHandle ret = FFNX_RENDERER_INVALID_HANDLE;
      bimg::ImageContainer* img = loadPng(&defaultAllocator, filename);
@@ -184,7 +186,7 @@ index ab8dee48..431b8423 100644
  
      const bgfx::Memory* mem = bgfx::makeRef(img->m_data, img->m_size, RendererReleaseImageContainer, img);
  
-@@ -2682,6 +2718,7 @@ uint32_t Renderer::createTextureLibPng(char* filename, uint32_t* width, uint32_t
+@@ -2675,6 +2711,7 @@ uint32_t Renderer::createTextureLibPng(char* filename, uint32_t* width, uint32_t
  
      if (trace_all || trace_renderer) ffnx_trace("Renderer::%s: %u => %ux%u from filename %s\n", __func__, ret.idx, *width, *height, filename);
  

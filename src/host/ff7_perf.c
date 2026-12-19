@@ -23,18 +23,12 @@ uint64_t ff7r_perf_ticks(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
-uint64_t ff7r_perf_freq(void) { return 1000000000ull; }
-#else
-uint64_t ff7r_perf_freq(void)
-{
-    uint64_t f;
-    __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(f));
-    return f;
-}
 #endif
 
-static uint64_t g_freq = 1;   /* ff7r_perf_freq(), read at init */
-static uint64_t us_of(uint64_t ticks) { return ticks * 1000000ull / g_freq; }
+/* "on", seen from another thread: acquire (pairs with ff7r_perf_init's release store) */
+static int on_acquire(void) { return __atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE); }
+/* the tick rate needs no init: no thread can see "on" before it */
+static uint64_t us_of(uint64_t ticks) { return ticks * 1000000ull / ff7r_perf_freq(); }
 static uint64_t us_since(uint64_t t0) { return us_of(ff7r_perf_ticks() - t0); }
 
 /* ---- the game thread's window ---- */
@@ -104,17 +98,15 @@ int ff7r_perf_init(void)
     t_game = 1;
     const char *e = getenv("FF7_PERF");
     if (!(e && e[0] == '1')) return 0;
-    g_freq = ff7r_perf_freq();
-    if (!g_freq) g_freq = 1;
     nx_perf_reset(&g_p);
-    hle_read_probe = k_read_probe;
-    g_ff7_perf_on = 1;   /* last: every probe may run from here on */
+    __atomic_store_n(&hle_read_probe, k_read_probe, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ff7_perf_on, 1, __ATOMIC_RELEASE);   /* last: every probe may run from here on */
     return 1;
 }
 
 void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf)
 {
-    if (!g_ff7_perf_on || !t_game) return;
+    if (!FF7R_PERF_ON() || !t_game) return;
     if (mode != g_mode || g_slot < 0) {
         g_mode = mode;
         g_slot = nx_perf_slot(&g_p, mode);
@@ -141,7 +133,7 @@ int ff7r_perf_window_text(char *buf, size_t n)
 {
     if (!n) return 0;
     buf[0] = 0;
-    if (!g_ff7_perf_on || !t_game) return 0;
+    if (!FF7R_PERF_ON() || !t_game) return 0;
     size_t at = 0;
     if (!g_said_start) {
         g_said_start = 1;
@@ -158,7 +150,10 @@ int ff7r_perf_window_text(char *buf, size_t n)
                                         "stats carry", g_gpu_timer == -1 ? "no OpenGL probe" : "no bgfx stats seen");
         at = (size_t)append(buf, n, at, line);
     }
-    /* the render thread's numbers since the last window, into the modes they were added under */
+    /* The render thread stops adding (slot -1: its samples for these few microseconds are dropped, none is put under
+     * another mode), its numbers since the last window go into the modes they were added under (take() zeroes them),
+     * the window is copied out and reset, and the render thread adds to the current mode's new slot (0) again. */
+    atomic_store_explicit(&g_rt_slot, -1, memory_order_relaxed);
     for (int s = 0; s < g_p.nmodes; s++) {
         nx_perf_mode *m = &g_p.m[s];
         collect_stat(&m->submit, g_rt[s][RT_SUBMIT]);
@@ -169,9 +164,14 @@ int ff7r_perf_window_text(char *buf, size_t n)
         collect_io(&m->shader_rt, g_rt[s][RT_SHADER]);
         collect_io(&m->prog_rt, g_rt[s][RT_PROG]);
     }
+    static nx_perf done;   /* game thread only */
+    done = g_p;
+    nx_perf_reset(&g_p);
+    g_slot = nx_perf_slot(&g_p, g_mode);
+    atomic_store_explicit(&g_rt_slot, g_slot, memory_order_relaxed);
     if (at + 2 < n) {
         const size_t sep = at ? 1 : 0;
-        const int r = nx_perf_window_text(&g_p, buf + at + sep, n - at - sep);
+        const int r = nx_perf_window_text(&done, buf + at + sep, n - at - sep);
         if (r > 0) {
             if (sep) buf[at] = '\n';
             at += sep + (size_t)r;
@@ -179,13 +179,6 @@ int ff7r_perf_window_text(char *buf, size_t n)
             buf[at] = 0;
         }
     }
-    /* the next window starts with the current mode in slot 0 (the render thread keeps adding to it) */
-    for (int s = 0; s < NX_PERF_MODES; s++)
-        for (int k = 0; k < RT_KINDS; k++)
-            for (int f = 0; f < RS_FIELDS; f++) take(&g_rt[s][k][f]);
-    nx_perf_reset(&g_p);
-    g_slot = nx_perf_slot(&g_p, g_mode);
-    atomic_store_explicit(&g_rt_slot, g_slot, memory_order_relaxed);
     return (int)at;
 }
 
@@ -206,7 +199,7 @@ void ff7r_perf_headless_frame(void)
     const uint64_t now = ff7r_perf_ticks();
     ff7r_perf_frame(ff7_current_mode ? ff7_current_mode() : -1, now, 0);
     if (!started) { started = 1; win_start = now; return; }
-    if (now - win_start < 5 * g_freq) return;
+    if (now - win_start < 5 * ff7r_perf_freq()) return;
     win_start = now;
     static char text[4096];
     if (ff7r_perf_window_text(text, sizeof text) > 0) fprintf(stderr, "%s\n", text);
@@ -233,7 +226,7 @@ void ff7r_perf_undrawn(void)
 
 void ff7r_perf_bgfx_frame(uint64_t t0, const ff7r_perf_bgfx *s)
 {
-    if (!t_game) return;
+    if (!t0 || !t_game) return;
     const uint64_t us = us_since(t0);
     g_pend_frame += us;
     g_gpu_timer = s->gpu_timer;
@@ -251,6 +244,7 @@ void ff7r_perf_bgfx_frame(uint64_t t0, const ff7r_perf_bgfx *s)
 
 void ff7r_perf_tex(uint64_t t0, uint64_t bytes, int png)
 {
+    if (!t0) return;   /* perf came on after this probe's T0 */
     nx_perf_mode *m = t_game ? cur() : NULL;
     if (!m) return;
     const uint64_t us = us_since(t0);
@@ -260,24 +254,28 @@ void ff7r_perf_tex(uint64_t t0, uint64_t bytes, int png)
 
 void ff7r_perf_open(uint64_t t0)
 {
+    if (!t0) return;   /* perf came on after this probe's T0 */
     nx_perf_mode *m = t_game ? cur() : NULL;
     if (m) nx_perf_io_add(&m->open, us_since(t0), 0);
 }
 
 void ff7r_perf_stat(uint64_t t0)
 {
+    if (!t0) return;   /* perf came on after this probe's T0 */
     nx_perf_mode *m = t_game ? cur() : NULL;
     if (m) nx_perf_io_add(&m->stat, us_since(t0), 0);
 }
 
 void ff7r_perf_extract(uint64_t t0, uint64_t bytes)
 {
+    if (!t0) return;   /* perf came on after this probe's T0 */
     nx_perf_mode *m = t_game ? cur() : NULL;
     if (m) nx_perf_io_add(&m->extract, us_since(t0), bytes);
 }
 
 void ff7r_perf_read(uint64_t t0, uint64_t bytes)
 {
+    if (!t0) return;   /* perf came on after this probe's T0 */
     nx_perf_mode *m = t_game ? cur() : NULL;
     if (m) nx_perf_io_add(&m->read, us_since(t0), bytes);
 }
@@ -285,7 +283,7 @@ void ff7r_perf_read(uint64_t t0, uint64_t bytes)
 static __thread uint64_t t_read_t0;
 static void k_read_probe(int phase, uint32_t bytes)
 {
-    if (!g_ff7_perf_on || !t_game) return;
+    if (!FF7R_PERF_ON() || !t_game) return;
     if (phase == 0) { t_read_t0 = ff7r_perf_ticks(); return; }
     if (t_read_t0) ff7r_perf_read(t_read_t0, bytes);
     t_read_t0 = 0;
@@ -293,27 +291,31 @@ static void k_read_probe(int phase, uint32_t bytes)
 
 void ff7r_perf_interp(uint32_t va, uint64_t t0, uint64_t steps)
 {
+    if (!t0) return;   /* perf came on after this probe's T0 */
     nx_perf_mode *m = t_game ? cur() : NULL;
     if (m) nx_perf_interp(m, va, us_since(t0), steps);
 }
 
 void ff7r_perf_audio_mix(uint64_t t0)
 {
+    if (!t0 || !on_acquire()) return;
     const uint64_t us = us_since(t0);
     atomic_fetch_add_explicit(&g_au_n, 1, memory_order_relaxed);
     atomic_fetch_add_explicit(&g_au_sum, us, memory_order_relaxed);
     if (us > atomic_load_explicit(&g_au_max, memory_order_relaxed)) atomic_store_explicit(&g_au_max, us, memory_order_relaxed);
-    if (++g_au_blocks % 100 == 0 && ff7r_perf_thread_sampler) ff7r_perf_thread_sampler(FF7R_PERF_THR_FEEDER);
+    void (*sampler)(int) = __atomic_load_n(&ff7r_perf_thread_sampler, __ATOMIC_ACQUIRE);
+    if (++g_au_blocks % 100 == 0 && sampler) sampler(FF7R_PERF_THR_FEEDER);
 }
 
 void ff7r_perf_audio_underrun(void)
 {
+    if (!on_acquire()) return;
     atomic_fetch_add_explicit(&g_au_under, 1, memory_order_relaxed);
 }
 
 void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b)
 {
-    if (!g_ff7_perf_on || ev < 0 || ev >= FF7R_PERF_RT_N) return;
+    if (!on_acquire() || ev < 0 || ev >= FF7R_PERF_RT_N) return;
     static const int kind_of[FF7R_PERF_RT_N / 2] = { RT_FLIP, RT_CMDS, RT_SUBMIT, RT_TEX, RT_UPD, RT_SHADER, RT_PROG };
     const int kind = kind_of[ev / 2];
     const uint64_t now = ff7r_perf_ticks();
@@ -330,8 +332,9 @@ void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b)
         break;
     default: rt_add(kind, us, 1, 0); break;
     }
-    if (kind == RT_FLIP && ff7r_perf_thread_sampler && now - g_rt_sampled >= g_freq) {
+    if (kind == RT_FLIP && now - g_rt_sampled >= ff7r_perf_freq()) {
+        void (*sampler)(int) = __atomic_load_n(&ff7r_perf_thread_sampler, __ATOMIC_ACQUIRE);
         g_rt_sampled = now;
-        ff7r_perf_thread_sampler(FF7R_PERF_THR_RENDER);
+        if (sampler) sampler(FF7R_PERF_THR_RENDER);
     }
 }

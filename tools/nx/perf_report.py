@@ -215,7 +215,8 @@ def battle_split(modes):
     for tag in sorted(tags):
         g = tags[tag]
         cells = " | ".join(f"{fmt(avg_of(g, k))}/{fmt(p95(g[k]['maxes']))}" for k in ("work", "frame", "gpu"))
-        out.append(f"  {tag:10s} {g['windows']:4d} {g['frames']:6d} | {cells}")
+        label = {"-": "- (docked or untagged)", "mixed": "mixed (a switch inside the window)"}.get(tag, tag)
+        out.append(f"  {label:10s} {g['windows']:4d} {g['frames']:6d} | {cells}")
     return out
 
 

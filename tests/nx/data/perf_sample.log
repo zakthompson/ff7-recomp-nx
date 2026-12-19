@@ -1,5 +1,5 @@
-[   12.001] nx: perf: on (FF7_PERF=1): per 5 s window and game mode, three lines (frame split, resources and files, interpreter), then the sys line
-[   12.001] nx: perf: gpu timer: available (the renderer's timer queries are on): gpu is the GPU's frame time
+[   12.001] nx: perf: on (FF7_PERF=1): per 5 s window and game mode, three lines (frame split, resources and files, interpreter) and a sys line; times avg/max in ms
+[   12.001] nx: perf: gpu timer: available (the renderer's timer queries are on): gpu is the GPU's time per frame
 [   17.010] nx: frames: mode 0 n 300 p50 16.7ms p99 17.0ms max 18.0ms >25ms 0 (0.00%) bar ok
 [   17.010] nx: perf: mode 0 n 300 undrawn 0 | work 5.0/9.0 limit 3.0 bgfx.frame 8.0/10.0 | rt submit 6.0/8.0 flip 2.0/4.0 cmds 0.5/1.0 waitSubmit 1.0 | gpu 12.0/14.0 | draws 400
 [   17.010] nx: perf: mode 0 res: tex+ 2 4.0MB 30ms (rt 10ms) upd 1 0.5MB 2ms prog+ 1 shader+ 2 3ms | io open 5 1.5ms stat 2 0.4ms extract 1 1.0MB 40ms reads 10 2.0MB 12ms max 5ms decode 1 20ms
