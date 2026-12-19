@@ -36,7 +36,7 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 ### Q-S1c-1: the S1c measurement session on Switch 1 (FF7_PERF=1, the battle GPU clock experiment, the Quick Launch failsafe)
 
-Status: **open** (queued 2026-12-19, S1c). One batched session, handheld. It measures where a frame's time goes
+Status: **done** (run 2026-12-19; result: `.superpowers/sdd/s1c/analysis-q-s1c-1.md`, logs `logs/q-s1c-1/`). One batched session, handheld. It measures where a frame's time goes
 (survey §3's perf lines), runs the battle GPU clock experiment (every second battle at a raised handheld GPU clock), and
 checks the Quick Launch failsafe after a crash (it covers Q-S1-6 Part C step 3).
 - **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the S1c commits (the
@@ -130,6 +130,127 @@ checks the Quick Launch failsafe after a crash (it covers Q-S1-6 Part C step 3).
 - **Pass:** the failsafe skips Quick Launch once after the crash with the toast, and Quick Launch fires again in step 4;
   the perf lines are there for every window of steps 2 and 3 and parse with `perf_report.py`; at least 2 stock and 2
   raised battles are tagged. The numbers themselves are data for the S1c optimisation choice, not a pass bar.
+
+### Q-S1c-2: loading stops and the glFinish A/B on Switch 1 (hitch lines, FF7_GL_NOFINISH=alt, the flip split, the GPU timer's rate)
+
+Status: **open** (queued 2026-12-19, S1c measurement build 2). One daytime session, handheld, stock clocks: first with
+no mods, then with Echo-S. Q-S1c-1 (`.superpowers/sdd/s1c/analysis-q-s1c-1.md`) found two things. The big one-off stops
+are at loading boundaries (field transitions, battle entry, the first use of a spell), and they are game-thread file
+work, most of it untimed (§8). Battles are limited by bgfx's render thread: its OpenGL `flip()` calls `glFinish()`
+after every swap (§3). This session logs one detailed line set for every frame over 50 ms (the hitch lines: the file
+calls with their failures and the slowest paths, the mod overlay, reads, the field file's decompression, game and mod
+textures, the untimed rest, and the render thread over that frame and the next 10), and alternates battles with and
+without that glFinish. The world map walk is Q-S1c-3 (a small entry for the evening, same card).
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Q-S1c-2 commits
+  (the kit carries bgfx `nx-0005` and `nx-0006`, FFNx `nx-0021` and `nx-0022`, and pcrecomp `nx-0010` and `nx-0011`),
+  then `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`.
+  Expected: exit 0 and `stage: ... for switch1`. No lift or compile cache key changes (bgfx, FFNx and the runtime are
+  relinked only).
+- **Card (Claude, at push time):** push as Q-S1c-1 did (`--push-only --out build/q-switch1`). Then, on the card:
+  - `config/env.txt`: `FF7_PERF=1` and `FF7_GL_NOFINISH=alt`; remove `FF7_PERF_APM_ALT` (with it set, the glFinish A/B
+    does not run). Nothing else in it changes.
+  - No `config/test_crash_once.txt` (Q-S1c-1's fired and was removed; check).
+  - Mods: Echo-S and Day Night (installed for Q-S1c-1) both switched OFF; step 3 turns Echo-S on.
+  - Quick Launch may stay as it is (on or off); the steps below work either way.
+  - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside (a new folder under `logs/`), and
+    list `atmosphere/crash_reports/` so a new report can be told apart.
+  - Check that sys-clk (or any overclock tool) is not raising the donor title's clocks: the A/B is at stock clocks.
+- **Zak's steps.** Stay in handheld (out of the dock) for the whole session. Do each step only once the previous one
+  shows on screen. Steps 2 and 3 are the same walk, once without mods and once with Echo-S; a short note of what you
+  did is enough (for example "Sector 7 slums: 7 doors; battles: Fire, Bolt, Cure, Braver").
+  1. **Start the game.** Start "FF7 Recomp NX" from the donor title. If the launcher shows, press Play. The screen is
+     black until the title shows: press nothing, and don't press HOME until the title shows.
+  2. **No mods (about 10 minutes).** Load a save in a town or dungeon with random encounters nearby.
+     1. Go through **6 or more field transitions** (doors or screen edges). Note roughly where.
+     2. Fight **3 battles** (random encounters are fine). Let each one end normally, on the victory screen; don't flee.
+        Across them, use **2 or 3 different spells and a limit break, each for the first time since the game started**
+        (the first cast of each is the one measured). Note roughly which spell or attack, in which battle.
+     3. Don't pause during a battle; if you do, say roughly when. (Q-S1c-1's battle 2 "heavy scene" was the game paused
+        mid-battle.) Battle 2 runs without bgfx's glFinish; nothing is meant to look different. If a battle looks or
+        feels different (stutter, tearing, a picture behind the input), say which one.
+     4. **Warm repeat:** go through one of the transitions from 2.1 again, and in one more battle cast one of the spells
+        from 2.2 again.
+     5. Quick menu (hold Minus, press Plus) -> Quit to launcher: black for up to 15 s, press nothing, then the launcher
+        shows. HOME is safe once the launcher shows.
+  3. **Echo-S (about 10 minutes).**
+     1. In Mods, turn Echo-S on (press A on its row; the right side reads On); Day Night stays off. Press Play. The first
+        start with a new mod set can take up to 3 minutes of black screen: press nothing, and don't press HOME until the
+        title shows.
+     2. Do step 2 again from the same save: 6 or more field transitions, 3 battles that end normally with the first
+        casts of 2 or 3 spells and a limit break (the same ones as in step 2 are fine: this start has not cast them
+        yet), no pause in battle, then the warm repeat of one transition and one spell. Note roughly where and which.
+     3. Quick menu -> Quit to launcher. In Mods, turn Echo-S off again (Q-S1c-3 runs with no mods).
+  4. **Finish.** In the launcher choose Exit (hbmenu shows), then start ftpd. Tell Claude the session is done.
+- **What Claude reads (exact strings, checked against `src/`, `patches/bgfx/nx-0006`, `patches/ffnx/nx-0022` and
+  `patches/pcrecomp/nx-0011` on 2026-12-19):**
+  - per frame over 50 ms (a game frame, or the render frame bgfx made of it), logged about 12 frames after it:
+    `nx: perf: hitch mode M field F battle B frame I ms | work W limit L bgfx.frame B | timed T unattributed U`, then
+    `nx: perf: hitch files: fopen n/ms (fail n) stat n/ms (fail n) access n/ms (fail n) find n/ms (fail n) scan n/ms
+    (fail n) | map n/ms (rel n/ms, missing n) | mod stat n/ms extract n/MB/ms | reads n/MB/ms | lzss n/ms | tex game
+    n/ms mod n/MB/ms (png n/ms) | interp ms`, then `nx: perf: hitch rt: submit S cmds C flip F | next K max submit S
+    cmds C flip F | cmds by type (+k): tex+ n/ms upd n/ms prog n/ms buf n/ms tex- n/ms fb n/ms read n/ms other n/ms`
+    (or `nx: perf: hitch rt: - (its render frame was not found)`), then up to 5 lines
+    `nx: perf: hitch file <ms> <kind> <ok|fail> <path>`, slowest first (kind fopen, stat, access, find, scan, modstat
+    or extract; paths relative to the game folder, or from `mods/` or `modcache/`). `field` is the game's field id,
+    `battle` its battle formation (both as the game holds them; the formation stays after a battle ends).
+    `unattributed` is the work no probe timed (the union of the timed spans taken off). Each field transition, battle
+    entry and first cast should show at least one; `nx: perf: N hitch(es) not logged (no room)` means some were
+    dropped;
+  - every 5 s and game mode, on the res line: `| io open N Tms (failed F) stat ...` (F: guest paths with a part not on
+    the card);
+  - once per start, before the game runs: `nx: perf: glfinish: FF7_GL_NOFINISH=alt: battles 2, 4, 6, ... skip bgfx's
+    glFinish after the swap; battles 1, 3, 5, ... and everything outside battles keep it`. Not expected:
+    `nx: perf: glfinish: FF7_GL_NOFINISH=alt: not run: FF7_PERF_APM_ALT's battle clock experiment runs ...` (the
+    card still sets FF7_PERF_APM_ALT) or `... not understood (0, 1 or alt) ...`;
+  - per battle, at its entry: `nx: perf: glfinish battle K: keep (stock: glFinish after every swap)` (K odd) or
+    `nx: perf: glfinish battle K: skip (no glFinish after the swap until this battle ends)` (K even); the count starts
+    again at each start (step 2's and step 3's battle 2 and its warm-repeat battle 4 are skip battles);
+  - every 5 s and game mode: `nx: perf: mode M n N undrawn U | work A/X limit A bgfx.frame A/X | rt submit A/X flip A/X
+    swap A/X finish A/X cmds A/X waitSubmit A | gpu A/X | draws D | present P1/P2/P3/P4/P5 | finish keep|skip|mixed`.
+    `flip` is the whole flip; `swap` is eglSwapBuffers, `finish` the glFinish (about 0 in skip windows); `present`
+    counts the render thread's swap-to-swap intervals in <=17.5 / <=25 / <=34 / <=50 / >50 ms. A battle's first window
+    and the field window after it are `finish mixed` (the switch lands inside them). In skip battles, expect flip to
+    drop to about the swap, `waitSubmit` above 0 and `cpu% render` down;
+  - once per window: `nx: perf: sys C/G/E MHz apm conf 0x00020003 handheld | cpu% game G render R (core K, by core
+    R0/R1/R2) main M feeder F | idle% ...`: the core the render thread was last on and its time on cores 0, 1 and 2
+    (they add up to R);
+  - once per start, within about 15 s of the first frame: `nx: perf: gpu timer rate: G / C = R (glGetInteger64v
+    GL_TIMESTAMP against the CPU counter, two flips 5.0 s apart; ...)` and `nx: perf: gpu timer rate: G / C = R
+    (glQueryCounter GL_TIMESTAMP results, the gpu column's clock, ...)`. R about 0.614 confirms that the gpu column reads
+    1.63x short; about 1.0 means it is real ns; 0 in the first line means the driver gave no timestamp there;
+  - the clocks line: `nx: clocks cpu 1020 MHz gpu 307 MHz emc 1331 MHz (clkrst rc 0x0)` (stock handheld);
+  - the summary: `"$PY" tools/nx/perf_report.py <nx.log> [--from RE --to RE]`, once per start (cut at the
+    `==== nx boot ====` markers): its "hitches" section (a count per mode, the slowest ten, the failed file calls by
+    path prefix, the bgfx command types of slow render frames) and its "battle finish split (mode 1)" table (keep and
+    skip battles side by side); the sys block adds `render thread: last seen on (windows) ...`. Also
+    `tools/nx/frame_report.py` as in Q-S1-4 (the game thread's >25 ms share per battle);
+  - no new `atmosphere/crash_reports/` entry and no `logs/crash.txt`.
+- **Pull (Claude):** `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` (FFNx.log keeps only the latest start),
+  `logs/launcher.log`. Leave `config/env.txt` as it is when Q-S1c-3 runs next; otherwise set it back (remove
+  `FF7_PERF` and `FF7_GL_NOFINISH`).
+- **Pass:** the perf lines are there for every window and parse with `perf_report.py`; hitch lines are logged for the
+  field transitions, battle entries and first casts (with file lines and render figures); at least 2 keep and 2 skip
+  battles are tagged; the swap/finish split, the present buckets, the render core and both gpu timer rate lines are
+  logged; no crash. The numbers are data for the S1c choices (which loading-stop lever comes first; whether to ship
+  FF7_GL_NOFINISH), not a pass bar.
+
+### Q-S1c-3: the world map walk on Switch 1 (FF7_PERF=1, evening, small)
+
+Status: **open** (queued 2026-12-19, S1c measurement build 2). Q-S1c-1 had no world map save; this fills that gap with
+the same build and card as Q-S1c-2 (run it after Q-S1c-2; no rebuild, no push). Handheld, stock clocks, no mods.
+- **Card (Claude):** as Q-S1c-2 left it: `config/env.txt` with `FF7_PERF=1` and `FF7_GL_NOFINISH=alt`, Echo-S and Day
+  Night off. Move the `logs/` files aside again (a new folder), unless Q-S1c-2's were already pulled and moved.
+- **Zak's steps.** Handheld for the whole session.
+  1. Start "FF7 Recomp NX" (press Play if the launcher shows; black until the title shows, press nothing).
+  2. Load a save on the world map (or the nearest save before it and walk out). Walk the world map for 2 minutes, then
+     enter a town. Random encounters on the way are fine; let them end normally and don't pause in battle. If there is
+     no world map save, say so.
+  3. Quick menu (hold Minus, press Plus) -> Quit to launcher, choose Exit (hbmenu shows), start ftpd. Tell Claude the
+     session is done.
+- **What Claude reads:** the world map mode's `nx: perf: mode M ...` lines (frame split, present buckets), the hitch
+  lines at the world map's entry and the town's (Q-S1c-2's strings), the sys lines; `perf_report.py` per start.
+- **Pull (Claude):** the four logs; then set `config/env.txt` back (remove `FF7_PERF` and `FF7_GL_NOFINISH`).
+- **Pass:** world map windows logged and parsed; no crash. Data, not a bar.
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
@@ -1754,6 +1875,9 @@ Status: **closed as worked around (2026-12-10; M4b-R32)**, was open, try 3 run (
 
 ## Done
 
+- Q-S1c-1 (2026-12-19, Switch 1 handheld, no mods and Echo-S): done; battles are limited by bgfx's render thread (its
+  glFinish after every swap serialises CPU submit and GPU work). Analysis: `.superpowers/sdd/s1c/analysis-q-s1c-1.md`;
+  follow-up Q-S1c-2.
 - Q-M4b-4 run 6 (2026-12-14, kit v2.0.10-306-ga09cea9): passed; R5-1 and R5-2 confirmed fixed, R5-3 (the crash after more testing) not reproduced in about 20 options dialogs and a trim for good. Q-M4b-4 is done. Record under "Closed and superseded".
 - Q-M4b-4 run 5 (2026-12-14, kit v2.0.10-300-g763bfc6): step 1 text left-aligned but narrow (R5-1), the right stick
   scrolls, the D-pad reaches the trim confirm's buttons (pass) but not the options dialog's (R5-2); step 2 "Trim for
