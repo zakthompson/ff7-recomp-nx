@@ -66,10 +66,12 @@
 #   movie open after it.
 #
 # THE TIME CYCLE RUN (the Echo-S Play crash):   bash tools/run_headless_mac.sh --ffnx --time-cycle [--all-bases]
-#   the --ffnx title run with enable_time_cycle = true and a time/config.toml of our own (eight addresses in
-#   ff7_en.exe's .bss, past its raw data; nothing is written while the options byte's bit 0 is clear). FFNx's
-#   day/night clock must take them as guest addresses (Time::update reads the options byte on every frame): a raw
-#   guest VA used as a host pointer faults there. The run also needs FFNx.log's "time cycle: clock addresses" line.
+#   --m3 time_cycle (the field run, src/ffnx_port/test_m3.cpp) with enable_time_cycle = true, frames_per_minute = 1 and a
+#   time/config.toml of our own: eight addresses in ff7_en.exe's .bss. FFNx's day/night clock must take them as guest
+#   addresses (a raw guest VA used as a host pointer faults in Time::update). The fixture sets the clock to 23:59 on day
+#   31 of month 11 with the options byte's bits 0 and 1 on, so the first minute rolls everything over and the clock
+#   reads and writes all eight addresses; the run fails unless it did ("[m3-test] time cycle: the clock ran ...") and
+#   FFNx.log has the "time cycle: clock addresses" line.
 #
 # usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--time-cycle] [--m3 SCRIPT] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
@@ -103,7 +105,7 @@ while [ $# -gt 0 ]; do
     --ffnx) FFNX=1; shift ;;
     --ffmpeg) FFNX=1; FFMPEG=1; shift ;;   # the FFNx run on build/headless-mac-ffnx-ffmpeg (tools/build_headless_mac.sh --ffmpeg)
     --all-bases) ALL=1; shift ;;
-    --time-cycle) TIMECYCLE=1; FFNX=1; shift ;;
+    --time-cycle) TIMECYCLE=1; FFNX=1; M3=time_cycle; shift ;;
     --m3) [ $# -ge 2 ] || { echo "error: --m3 needs a script name (field)" >&2; exit 64; }; M3="$2"; FFNX=1; shift 2 ;;
     *) break ;;
   esac
@@ -195,6 +197,10 @@ months_address = "0xE00004"
 month_char_0_address = "0xE00005"
 month_char_1_address = "0xE00006"
 month_char_2_address = "0xE00007"
+frames_per_minute = 1
+month_0_char_0 = 65
+month_0_char_1 = 66
+month_0_char_2 = 67
 TOML
   fi
   for k in 'renderer_backend = 2' 'external_audio_sample_rate = 48000' 'trace_music = true' 'trace_sfx = true'; do
@@ -282,10 +288,6 @@ check_ffnx() {
   ! grep -qE 'SIGSEGV|SIGBUS' "$LOG" || why+=("crash report")
   local w; w="$(watchers_stopped "$LOG")" || why+=("$w")
   if [ "$FFMPEG" = 1 ]; then local m; m="$(movies_ok)" || why+=("$m"); fi
-  if [ "$TIMECYCLE" = 1 ]; then   # the clock was set up from the fixture, at the guest addresses it names
-    grep -qE 'INFO: time cycle: clock addresses options 0xe00000 minutes 0xe00001 hours 0xe00002 days 0xe00003 months 0xe00004 month chars 0xe00005 0xe00006 0xe00007' \
-      "${LOG%.log}.FFNx.log" || why+=("no 'time cycle: clock addresses' line in FFNx.log")
-  fi
   music="$(grep -E "$MUSIC_RE" "${LOG%.log}.FFNx.log" | head -n 1 || true)"
   [ -n "$music" ] || why+=("no NxAudioEngine::playMusic trace in FFNx.log")
   grep -E '^\[nx-test\] (title reached|cursor)' "$LOG" | sed 's/^/[run_headless_mac]   /'
@@ -299,6 +301,11 @@ check_m3() {
   local why=()
   [ "$RC" = 0 ] || why+=("exit $RC, not 0")
   grep -qF "[m3-test] FF7_TEST_M3=$M3:" "$LOG" || why+=("no '[m3-test] FF7_TEST_M3=$M3' line")
+  if [ "$TIMECYCLE" = 1 ]; then   # the clock was set up from the fixture, at the guest addresses it names, and ran
+    grep -qF "[m3-test] time cycle: the clock ran and wrote all eight addresses" "$LOG" || why+=("the clock never advanced (no '[m3-test] time cycle: the clock ran' line)")
+    grep -qE 'INFO: time cycle: clock addresses options 0xe00000 minutes 0xe00001 hours 0xe00002 days 0xe00003 months 0xe00004 month chars 0xe00005 0xe00006 0xe00007' \
+      "${LOG%.log}.FFNx.log" || why+=("no 'time cycle: clock addresses' line in FFNx.log")
+  fi
   if [ "$M3" = quickmenu ]; then
     # M3 Task 11: the run ends by the quick menu's Quit (exit 0 through the teardown), not an exit step; these lines
     # appear in this order

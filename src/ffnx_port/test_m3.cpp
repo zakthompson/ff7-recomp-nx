@@ -559,6 +559,31 @@ const Step FIELD[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// The day/night clock's write path (tools/run_headless_mac.sh --time-cycle: enable_time_cycle, frames_per_minute 1, and a
+// time/config.toml of the harness's own with the eight clock addresses at TC_BASE..+7, month 0's characters 'A' 'B' 'C').
+// test_m3_frame sets the clock to 23:59 on day 31 of month 11 with options bits 0 and 1 (clock on, running) before the
+// first frame's script step, so the first minute that passes rolls minutes, hours, days and months over, and the clock
+// writes all eight addresses: afterwards days 1, month 0, characters 'A' 'B' 'C'.
+constexpr uint32_t TC_BASE = 0xE00000;
+void time_cycle_prime() {
+    const uint8_t init[8] = {3, 59, 23, 31, 11, 0, 0, 0};
+    for (uint32_t i = 0; i < 8; i++) *G2HT(uint8_t, TC_BASE + i) = init[i];
+}
+int time_clock_ran() {
+    const uint8_t d = *G2HT(uint8_t, TC_BASE + 3), mo = *G2HT(uint8_t, TC_BASE + 4);
+    const uint8_t c0 = *G2HT(uint8_t, TC_BASE + 5), c1 = *G2HT(uint8_t, TC_BASE + 6), c2 = *G2HT(uint8_t, TC_BASE + 7);
+    if (d != 1 || mo != 0 || c0 != 'A' || c1 != 'B' || c2 != 'C') return 0;
+    std::fprintf(stderr, "[m3-test] time cycle: the clock ran and wrote all eight addresses (day %u, month %u, hours %u, minutes %u, characters %c%c%c)\n",
+                 d, mo, *G2HT(uint8_t, TC_BASE + 2), *G2HT(uint8_t, TC_BASE + 1), c0, c1, c2);
+    return 1;
+}
+const Step TIME_CYCLE[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, field_ready, nullptr},
+    {Op::call, 0, CALL_MS, time_clock_ran, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 // M3 Task 7: boot with the test profile (tools/run_headless_mac.sh --m3 mods stages HextTest and DataTest from the
 // game's own files, beside the run's game folder). No abort: the run reaches the field and exits 0.
 const Step MODS[] = {
@@ -999,6 +1024,7 @@ const Step SOAK[] = {
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
+    SCRIPT("time_cycle", TIME_CYCLE),
     SCRIPT("savestate", SAVESTATE),
     SCRIPT("savestate_save", SAVESTATE_SAVE),
     SCRIPT("savestate_resume", SAVESTATE_RESUME),
@@ -1086,6 +1112,7 @@ void test_m3_frame() {
             finish(2);
         }
         std::fprintf(stderr, "[m3-test] FF7_TEST_M3=%s: %zu steps\n", e, g_script->n);
+        if (!std::strcmp(e, "time_cycle")) time_cycle_prime();   // before the clock's first frame in the field
         if (!std::strncmp(e, "savestate", 9)) ff7_savestate_register(&g_ss_hook);   // before any state is saved or loaded
     }
     if (!g_script) return;

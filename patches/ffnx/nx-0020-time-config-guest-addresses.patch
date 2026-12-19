@@ -1,5 +1,5 @@
 diff --git a/src/ff7/time.cpp b/src/ff7/time.cpp
-index 6483d45a..21b25a1d 100644
+index 6483d45a..78d2e6e5 100644
 --- a/src/ff7/time.cpp
 +++ b/src/ff7/time.cpp
 @@ -17,6 +17,7 @@
@@ -10,21 +10,23 @@ index 6483d45a..21b25a1d 100644
  
  #include "time.h"
  #include "field/background.h"
-@@ -28,6 +29,13 @@ namespace ff7
+@@ -28,6 +29,15 @@ namespace ff7
  {
      Time time;
  
-+    // FF7Recomp: a guest VA, parsed unsigned as a uint32_t. 0 (or an unparsable string) stays nullptr: "not configured".
++    // FF7Recomp: a guest VA, parsed unsigned. 0, an unparsable string, a negative one ("-1") and one that does not fit
++    // a uint32_t all stay nullptr: "not configured" (never a truncated address).
 +    static byte* guestByteFromConfig(const std::string& str, uint32_t& va)
 +    {
-+        va = static_cast<uint32_t>(std::strtoul(str.data(), nullptr, 16));
++        const unsigned long long parsed = std::strtoull(str.data(), nullptr, 16);
++        va = parsed <= 0xFFFFFFFFull ? static_cast<uint32_t>(parsed) : 0;
 +        return va != 0 ? gva_ptr<byte>(va) : nullptr;
 +    }
 +
      void Time::init()
      {
          loadConfig();
-@@ -88,62 +96,68 @@ namespace ff7
+@@ -88,62 +98,68 @@ namespace ff7
  
          framesPerMinute = config["frames_per_minute"].value_or(15);
  
