@@ -270,6 +270,51 @@ the same build and card as Q-S1c-2 (run it after Q-S1c-2; no rebuild, no push). 
 - **Pull (Claude):** the four logs; then set `config/env.txt` back (remove `FF7_PERF` and `FF7_GL_NOFINISH`).
 - **Pass:** world map windows logged and parsed; no crash. Data, not a bar.
 
+### Q-S1c-4: read buffers on Switch 1 (FF7_READ_BUF_KB 0 / 16 / 64, three short boots, about 15 minutes)
+
+Status: **open** (queued 2026-12-19, S1c loading stops Task 1, lever 3). Any time of day: no world map. Handheld, stock
+clocks, no mods. Every read-only game file (the game's own opens, FFNx's LGPs, field chunks, textures and disk files)
+now gets a stdio buffer of `FF7_READ_BUF_KB` (default 16 KB; `0` = stdio's own, as before), and `.iro` archives get
+64 KB. This session compares 0, 16 and 64 on the same short walk, one value per boot.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 1 commit (the
+  kit carries pcrecomp `nx-0012`), then
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`.
+  Expected: exit 0 and `stage: ... for switch1`. No lift or compile cache key changes (the runtime is relinked only).
+- **Card (Claude, at push time):** push with `--push-only --out build/q-switch1`. Then, on the card:
+  - `config/env.txt`: `FF7_PERF=1` and `FF7_READ_BUF_KB=0` for the first boot; remove `FF7_GL_NOFINISH` and
+    `FF7_PERF_APM_ALT` if Q-S1c-2/3 left them. Nothing else in it changes.
+  - Mods: all switched off (Echo-S and Day Night off).
+  - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside (a new folder under `logs/`), and
+    list `atmosphere/crash_reports/`.
+- **Zak's steps.** Three boots, the same walk each time. Handheld for the walks. Screen during loads: black fades as
+  usual. Docking and HOME are safe outside loads (not during a fade or a battle swirl).
+  1. **Pick the walk once:** a save that is 2 field transitions (doors or screen edges) before a fixed fight (a boss or
+     a scripted battle, so every boot gets the same battle), and one spell you will cast in it. Note the save, the two
+     transitions, the fight and the spell.
+  2. **Boot 1 (`FF7_READ_BUF_KB=0`).** Start "FF7 Recomp NX" (press Play if the launcher shows). Black until the title:
+     press nothing. Load the save, go through the 2 transitions, enter the fight, cast the spell once (its first cast
+     in this boot), then leave: win, or Quick menu (hold Minus, press Plus) -> Quit to launcher. Choose Exit (hbmenu
+     shows), start ftpd and tell Claude. Claude sets `FF7_READ_BUF_KB=16` (one line) and says go.
+  3. **Boot 2 (`=16`):** the same as boot 1, from the same save. Exit, ftpd, tell Claude; Claude sets `=64`.
+  4. **Boot 3 (`=64`):** the same again. Exit to hbmenu, start ftpd, tell Claude the session is done.
+- **What Claude reads** (per boot, cut at the `==== nx boot ====` markers; strings checked against `src/` on
+  2026-12-19):
+  - once per boot, at the start: `[ff7] files: read buffer N KB (FF7_READ_BUF_KB); stdio's own B B, st_blksize S`
+    (N = 0, 16, 64 in order). Record B and S: the inference is B = 1024 and S = 0, which explains why a seek drops the
+    buffer (newlib's seek optimisation is off when the buffer is not st_blksize). Not expected:
+    `[ff7] files: FF7_READ_BUF_KB=<v> ignored ...` or `[ff7] files: setvbuf(...) refused ...`;
+  - the boot window's mode-3 reads, on its res line: `| io open ... reads N X.XMB Yms max Zms ...` (before: 155,859
+    reads, 371 ms);
+  - each hitch line's `reads n/MB/ms` (`nx: perf: hitch files: ... | reads n/MB/ms | ...`, Q-S1c-2's strings) at the
+    two transitions, the battle entry and the first cast;
+  - `perf_report.py` per boot; no new `atmosphere/crash_reports/` entry and no `logs/crash.txt`.
+- **Expected:** the read count n the same in all three boots (the buffer changes card reads, not the game's reads); at
+  16 KB, `reads` ms about <= 40 at battle entry (81-188 before) and <= 20 for the first spell (44-78); the boot
+  window's reads <= 60 ms. If 64 KB beats 16, Task 8 makes 64 the default.
+- **Pull (Claude):** the four logs; then set `config/env.txt` back (remove `FF7_PERF` and `FF7_READ_BUF_KB`).
+- **Pass:** the three `[ff7] files:` lines with N = 0, 16, 64; the walk finished in each boot; no crash; the numbers
+  decide the default (Task 8).
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title
