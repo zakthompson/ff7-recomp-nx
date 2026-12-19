@@ -1582,9 +1582,30 @@ static int test_display_hz(void)
     return 0;
 }
 
+static int test_test_crash_seconds(void)
+{
+#define TCS(lit) nx_test_crash_seconds((lit), sizeof(lit) - 1)
+    CHECK(TCS("") == NX_TEST_CRASH_DEFAULT_S);
+    CHECK(TCS("\n") == NX_TEST_CRASH_DEFAULT_S);
+    CHECK(TCS("30") == 30);
+    CHECK(TCS(" 45 \r\n") == 45);
+    CHECK(TCS("1") == 1);
+    CHECK(TCS("3600") == 3600);
+    CHECK(TCS("0") == NX_TEST_CRASH_DEFAULT_S);
+    CHECK(TCS("3601") == NX_TEST_CRASH_DEFAULT_S);
+    CHECK(TCS("12s") == NX_TEST_CRASH_DEFAULT_S);
+    CHECK(TCS("-5") == NX_TEST_CRASH_DEFAULT_S);
+    CHECK(TCS("1 2") == NX_TEST_CRASH_DEFAULT_S);
+    CHECK(TCS("99999999999") == NX_TEST_CRASH_DEFAULT_S);
+    CHECK(nx_test_crash_seconds("25garbage", 2) == 25);   /* only n bytes count */
+#undef TCS
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
+    fails += test_test_crash_seconds();
     fails += test_nx_heap_split();
     fails += test_heap_limits();
     fails += test_nx_launch_problem();

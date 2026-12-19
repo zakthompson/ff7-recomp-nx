@@ -329,6 +329,12 @@ const char *nx_mem_attr_text(uint32_t attr, char *buf, size_t n);
 enum { NX_HEAP_PLACE_BELOW, NX_HEAP_PLACE_OWN, NX_HEAP_PLACE_ABOVE };
 int nx_heap_place(uint64_t addr, uint64_t size, uint64_t lo, uint64_t hi);
 
+/* The one-shot test crash (S1c, Q-S1c-1): config/test_crash_once.txt's text (n bytes, need not end in 0) gives the
+ * seconds after the first drawn frame: a whole number, leading and trailing white space allowed. Empty, anything
+ * else, or a value outside 1..3600 gives the default, NX_TEST_CRASH_DEFAULT_S. */
+#define NX_TEST_CRASH_DEFAULT_S 20
+unsigned nx_test_crash_seconds(const char *text, size_t n);
+
 #ifdef __cplusplus
 }
 #endif

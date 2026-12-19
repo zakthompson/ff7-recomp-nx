@@ -938,3 +938,15 @@ const char *nx_mem_attr_text(uint32_t attr, char *buf, size_t n)
     if (rest && used < n) snprintf(buf + used, n - used, "%s0x%x", used ? "," : "", (unsigned)rest);
     return buf;
 }
+
+unsigned nx_test_crash_seconds(const char *text, size_t n)
+{
+    size_t i = 0;
+    while (i < n && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) i++;
+    unsigned long v = 0;
+    size_t digits = 0;
+    while (i < n && text[i] >= '0' && text[i] <= '9' && digits < 6) v = v * 10 + (unsigned long)(text[i++] - '0'), digits++;
+    while (i < n && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) i++;
+    if (!digits || i != n || v < 1 || v > 3600) return NX_TEST_CRASH_DEFAULT_S;
+    return (unsigned)v;
+}

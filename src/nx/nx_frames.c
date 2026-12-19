@@ -154,6 +154,25 @@ extern void nx_perf_sys_put(char *t, size_t cap) __attribute__((weak));
 extern uint32_t nx_perf_sys_mode(int mode) __attribute__((weak));   /* FF7_PERF_APM_ALT's battle count and tag */
 static int g_perf;   /* FF7_PERF is on (read at the first tick) */
 
+static unsigned g_crash_s;     /* the test crash's delay in seconds; 0: not armed (set before the game thread starts) */
+static uint64_t g_crash_at;    /* its tick, from the first drawn frame */
+
+void nx_frames_test_crash_arm(unsigned s) { g_crash_s = s; }
+
+/* The test crash: not abort() (nx_exit.c hands that to the main thread, which exits cleanly and removes the run
+ * marker) but a fault on this thread, as a real crash would be. */
+static void test_crash_tick(uint64_t now, uint64_t freq)
+{
+    if (!g_crash_at) {
+        g_crash_at = now + (uint64_t)g_crash_s * freq;
+        return;
+    }
+    if (now < g_crash_at) return;
+    g_crash_s = 0;
+    nx_logf("nx: test crash: now (config/test_crash_once.txt, a data abort on the game thread)");
+    __asm__ volatile("str %w0, [%1]" : : "r"(0xdeadu), "r"((uintptr_t)8) : "memory");   /* unmapped: a data abort */
+}
+
 static nx_frames g_f;
 static nx_frames_clock g_clk;
 static nx_frames_queue g_q;   /* to nx_main's pump (nx_frames_drain) */
@@ -272,6 +291,7 @@ void nx_frames_tick(int mode)
 {
     /* FF7_PERF_APM_ALT (S1c): battles counted on every drawn frame, frame log on or off; 0 when the experiment is off */
     const uint32_t apm = nx_perf_sys_mode ? nx_perf_sys_mode(mode) : 0;
+    if (g_crash_s) test_crash_tick(armGetSystemTick(), armGetSystemTickFreq());
     if (g_off) return;
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
     if (!g_started) {

@@ -34,6 +34,98 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 **Release 0.1.0 was published on 2026-12-16** (`nx-v0.1.0` on dc2d06e, rc2's commit), after Q-REL-2 to Q-REL-5 passed.
 
+### Q-S1c-1: the S1c measurement session on Switch 1 (FF7_PERF=1, the battle GPU clock experiment, the Quick Launch failsafe)
+
+Status: **open** (queued 2026-12-19, S1c). One batched session, handheld. It measures where a frame's time goes
+(survey §3's perf lines), runs the battle GPU clock experiment (every second battle at a raised handheld GPU clock), and
+checks the Quick Launch failsafe after a crash (it covers Q-S1-6 Part C step 3).
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the S1c commits (the
+  kit carries the FFNx `nx-0021`, bgfx `nx-0005` and pcrecomp `nx-0010` patches), then
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`.
+  Expected: exit 0 and `stage: ... for switch1`.
+- **Card (Claude, at push time):** push as Q-S1-6 does (`--push-only --out build/q-switch1`). Then, on the card:
+  - `config/env.txt` gains `FF7_PERF=1` and `FF7_PERF_APM_ALT=0x92220008` (1020/460.8/1331.2 MHz, switchbrew's apm
+    table; `0x00020004`, 1020/384/1331.2, is the milder choice). Nothing else in it changes.
+  - `config/test_crash_once.txt` holds `20` (seconds after the first drawn frame). The game removes it when it starts,
+    so it fires once.
+  - Quick Launch is on (Settings -> Start -> Quick Launch); Q-S1-6 Part C turns it off at its end, so check.
+  - Echo-S and Day Night are installed (Mods lists both), both switched OFF for step 2.
+  - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside (a new folder under `logs/`), and
+    list `atmosphere/crash_reports/` so the new report can be told apart.
+  - Before the run, check that sys-clk (or any overclock tool) is not raising the donor title's clocks.
+- **Zak's steps.** Do each step only once the previous one shows on screen. Stay in handheld (out of the dock) for
+  the whole session unless a step says otherwise.
+  1. **Quick Launch failsafe.**
+     1. Hold R on the donor title and start "FF7 Recomp NX". The launcher may flash for a moment, then the game starts
+        by itself: the screen is black until the title shows (up to 15 s for the launcher, then the game's usual
+        black). Press nothing.
+     2. About 20 s after the game's first picture, the game crashes on purpose. The screen goes black, and then either
+        an error message ("The software was closed because an error occurred.") shows, or the HOME menu comes back. On
+        the error message, press OK. Pressing HOME is safe once the HOME menu shows.
+     3. Hold R on the donor title and start "FF7 Recomp NX" again. This time the launcher stays (it does not start the
+        game) and shows the toast `Quick Launch was skipped because the game didn't close properly last time.` Docking
+        and HOME are safe once the launcher shows; stay in handheld anyway.
+     4. Press Play. The screen is black until the title shows: press nothing, and don't dock or press HOME until the
+        title shows.
+  2. **No mods, handheld (about 8 minutes).** Load a save or start a new game.
+     1. Walk a field for 2 minutes without opening menus.
+     2. Go through 3 or 4 field transitions (doors or screen edges).
+     3. Fight **at least 4 battles** (random encounters are fine; let each end on the victory screen). In at least one
+        of them, cast spells or use a limit break. Battles 2 and 4 run at the raised GPU clock; there is nothing to
+        see on screen, it only shows in the log.
+     4. Optional control: dock the console (the picture goes to the TV and may pause for a moment; wait until it moves
+        again; docking is safe in the field, not during a black screen), fight one battle docked, then undock and wait
+        until the picture moves again.
+     5. If a save on the world map is on the card, load it and walk the world map for 2 minutes. If there is none, say
+        so.
+     6. Quick menu (hold Minus, press Plus) -> Quit to launcher: black for up to 15 s, press nothing, then the
+        launcher shows. Docking and HOME are safe once the launcher shows.
+  3. **Echo-S + Day Night, handheld (about 8 minutes).**
+     1. In Mods, turn Echo-S and Day Night on (press A on each row; the right side reads On). Press Play. The first
+        start with a new mod set takes longer, up to 3 minutes of black screen: press nothing, and don't dock or press
+        HOME until the title shows.
+     2. Load a save in a field with a voiced scene (or play to one) and let the scene play.
+     3. Open the menu (X) and leave it open for 30 s, then close it.
+     4. Fight 2 or more battles.
+     5. Repeat one field transition from step 2 at the end.
+     6. Quick menu -> Quit to launcher: black for up to 15 s, press nothing, then the launcher shows.
+  4. **Quick Launch again.**
+     1. In the launcher, choose Exit: hbmenu shows.
+     2. Start "FF7 Recomp NX" from hbmenu. Quick Launch fires again: the game starts by itself, as in step 1.1 (the
+        failsafe was for one start only). Press nothing, and don't dock or press HOME until the title shows.
+     3. Quick menu -> Quit to hbmenu, then start ftpd. Tell Claude the session is done.
+- **What Claude reads (exact strings, checked against `src/` on 2026-12-19):**
+  - step 1, nx.log: `nx: test crash: armed, 20 s after the first drawn frame (test_crash_once.txt removed)`, then
+    `nx: test crash: now (config/test_crash_once.txt, a data abort on the game thread)` and
+    `nx: EXCEPTION desc 0x... pc 0x... lr 0x... far 0x8 esr 0x...`; the next boot's
+    `==== nx boot ==== (clock N; previous run did NOT exit cleanly ...)`; a new `atmosphere/crash_reports/` entry;
+  - step 1, launcher.log (or nx.log's launcher lines): `nx: launcher: Quick Launch: skipped: the last game run did not
+    end cleanly (<what showed it>)`; step 4: `nx: launcher: Quick Launch: Play (a start from the homebrew menu)`, and
+    no `nx: test crash:` line in that start (the file is gone);
+  - the perf lines (steps 2 and 3), once per start: `nx: perf: on (FF7_PERF=1): ...` and
+    `nx: perf: gpu timer: available (...)` or `nx: perf: gpu timer: NOT available (...)`; every 5 s and game mode:
+    `nx: perf: mode M n N undrawn U | work A/X limit A bgfx.frame A/X | rt submit A/X flip A/X cmds A/X waitSubmit A | gpu A/X | draws D`
+    (ending `| apm 0x........` with the experiment on), `nx: perf: mode M res: tex+ ... | io open ...`,
+    `nx: perf: mode M interp: ...`, and once per window `nx: perf: sys C/G/E MHz apm conf 0x........ handheld | cpu% game ... | idle% c0 ... | audio mix A/X ms per 10 ms block, underruns U`;
+    a failed thread or idle read shows once as `nx: perf: svcGetInfo failed: ...`;
+  - the clocks line (now read on the main thread): `nx: clocks cpu N MHz gpu N MHz emc N MHz (clkrst rc 0x..)`;
+  - the experiment: `nx: perf: apm: FF7_PERF_APM_ALT=0x92220008 (1020/460.8/1331.2 MHz): handheld, battles 2, 4, 6, ... run at it, ...`;
+    per battle `nx: perf: apm battle K: config 0x........ (C/G/E MHz) rc 0x0; apm reads back 0x........, clkrst clocks now C/G/E MHz`
+    and, after an alt battle, `nx: perf: apm battle K over (left): config 0x00020003 ...`; docked, once:
+    `nx: perf: apm battle K: docked: the battle clock experiment only runs handheld (...)`. A refusal shows as
+    `nx: perf: apm: ... failed (rc 0x...): the battle clock experiment is off for this run`;
+  - the summary: `"$PY" tools/nx/perf_report.py <nx.log> [--from RE --to RE]`, once per start (cut at the
+    `==== nx boot ====` markers): per mode the work / bgfx.frame / submit / flip / gpu averages and p95 of the window
+    maxima, the resource and io totals, the interpreter's top functions, the sys averages, and "battle clock split
+    (mode 1)": stock against raised battles side by side. Also `tools/nx/frame_report.py` as in Q-S1-4;
+  - no other new `atmosphere/crash_reports/` entry and no `logs/crash.txt` beyond step 1's.
+- **Pull (Claude):** `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` (FFNx.log keeps only the latest start),
+  `logs/launcher.log`, the new `atmosphere/crash_reports/` entry; then set `config/env.txt` back (remove `FF7_PERF` and
+  `FF7_PERF_APM_ALT`).
+- **Pass:** the failsafe skips Quick Launch once after the crash with the toast, and Quick Launch fires again in step 4;
+  the perf lines are there for every window of steps 2 and 3 and parse with `perf_report.py`; at least 2 stock and 2
+  raised battles are tagged. The numbers themselves are data for the S1c optimisation choice, not a pass bar.
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title
@@ -155,7 +247,8 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
     2. Quit to launcher: the screen is black for up to 15 s, then the launcher stays (it does not start the game
        again). Press nothing while it is black; docking and HOME are safe once the launcher shows.
     3. (Dropped 2026-12-19: holding B at start. Horizon does not report a button that is already held when the program
-       sets up its controllers, so it could not work, and it was not discoverable.) The failsafe is the crash check,
+       sets up its controllers, so it could not work, and it was not discoverable.) **Covered by Q-S1c-1 step 1**
+       (2026-12-19: a one-shot test crash, `config/test_crash_once.txt`, makes the crashed run). The failsafe is the crash check,
        tested by a future console run: after a game run that ended in a crash (the run marker `logs/running` is left
        behind), the next start from hbmenu skips Quick Launch, shows the toast `Quick Launch was skipped because the
        game didn't close properly last time.`, and logs `Quick Launch: skipped: the last game run did not end cleanly`.

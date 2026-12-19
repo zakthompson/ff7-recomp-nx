@@ -13,6 +13,7 @@ extern "C" {
 #define NX_LOG_DIR   NX_DIR "/logs"
 #define NX_GAME_DIR  NX_DIR "/game"
 #define NX_ENV_PATH  NX_DIR "/config/env.txt"
+#define NX_TEST_CRASH_PATH NX_DIR "/config/test_crash_once.txt"   /* S1c: the one-shot test crash (nx_main.c) */
 
 /* Creates the directories, opens nx.log and writes the marker "running <boot time>". Does NOT touch stdout/stderr
  * (see nx_log_redirect_stdio). Returns 1 when the marker was already there (the previous run did not exit cleanly).

@@ -77,6 +77,11 @@ void nx_frames_queue_pop(nx_frames_queue *q);
 void nx_frames_tick(int mode);
 /* nx_main's pump (every 100 ms, and once after the game thread ends): writes the queued lines to nx.log. */
 void nx_frames_drain(void);
+/* The one-shot test crash (S1c, Q-S1c-1; nx_main, before the game thread starts): s seconds after the first drawn
+ * frame, the game thread logs "nx: test crash: now" and faults on purpose (a data abort: the exception handler, then
+ * the system's crash report; the run marker stays, as after a real crash). */
+void nx_frames_test_crash_arm(unsigned s);
+
 /* nx_main's pump (every 100 ms while the game runs): the work the game thread asks of the main thread. The clocks line
  * ("nx: clocks cpu C MHz gpu G MHz emc E MHz (clkrst rc 0x..)"), asked for at the first window, is read and logged here
  * (S1c: it used to be read on the game thread, an IPC burst inside a frame). exiting: a teardown or an exit has begun:

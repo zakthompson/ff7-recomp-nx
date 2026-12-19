@@ -60,6 +60,25 @@ __attribute__((constructor(200))) static void refuse_early(void)
 }
 
 static atomic_int g_game_started;
+
+/* config/test_crash_once.txt (S1c, Q-S1c-1: the Quick Launch failsafe's check): the game mode reads it, removes it, and
+ * only then arms the crash (nx_frames.h), so it fires once. A file that cannot be removed arms nothing (it would fire
+ * on every start). Its text is the delay in seconds after the first drawn frame (nx_test_crash_seconds). */
+static void test_crash_check(void)
+{
+    FILE *f = fopen(NX_TEST_CRASH_PATH, "rb");
+    if (!f) return;
+    char text[32];
+    const size_t n = fread(text, 1, sizeof text, f);
+    fclose(f);
+    if (remove(NX_TEST_CRASH_PATH) != 0) {
+        nx_logf("nx: test crash: %s could not be removed (errno %d): not armed", NX_TEST_CRASH_PATH, errno);
+        return;
+    }
+    const unsigned s = nx_test_crash_seconds(text, n);
+    nx_frames_test_crash_arm(s);
+    nx_logf("nx: test crash: armed, %u s after the first drawn frame (test_crash_once.txt removed)", s);
+}
 static atomic_int g_teardown_begun;   /* S1c: the pump's service reads stop once the game's teardown has begun */
 
 /* ff7_teardown's begin hook: the pad goes neutral first (a held rumble would otherwise outlive the process), then the
@@ -221,6 +240,7 @@ int main(int argc, char **argv)
     }
 
     nx_perf_apm_setup();   /* FF7_PERF_APM_ALT (S1c): the battle GPU clock experiment, read before the game runs */
+    test_crash_check();
 
     Thread th;
     Result rc = threadCreate(&th, game_thread, NULL, NULL, GAME_STACK, GAME_PRIO, GAME_CORE);
