@@ -12,6 +12,7 @@
 #                     sdl_names: tests/nx/test_sdl_names.sh (M4b-R3: the FFNx headless build's libffnx.a defines and
 #                     references no SDL_* symbol),
 #                     m3_field: tools/run_headless_mac.sh --ffnx --m3 field (needs the FFNx headless build, game/, build/shaders),
+#                     time_cycle: tools/run_headless_mac.sh --ffnx --time-cycle (FFNx's day/night clock reads its addresses as guest VAs),
 #                     movie_skip: tests/movie_skip/movie_skip_test.py on game/data/field/flevel.lgp (upstream 2.0.13, #107)
 #   --full            fast, then the shaders (tools/compile_shaders.sh into build/shaders, after
 #                     tools/build_shaderc.sh when shaderc is not built yet, then tests/nx/test_shaders.sh: the
@@ -144,6 +145,8 @@ step ffnx_census     bash tools/ffnx_cast_census.sh
 step sdl_names       bash tests/nx/test_sdl_names.sh
 # M3 Task 5: new game to the first field through FFNx (one base); needs game/, build/shaders and the FFNx headless build
 step m3_field        bash tools/run_headless_mac.sh --ffnx --m3 field
+# the day/night clock (FFNx time.cpp, patches/ffnx/nx-0020): a time cycle config's addresses are guest VAs (Echo-S crashed at Play)
+step time_cycle      bash tools/run_headless_mac.sh --ffnx --time-cycle
 # upstream 2.0.13 (#107): a skipped field movie must not soft-lock a script waiting for a movie frame (needs game/)
 step movie_skip      "$PY" -I tests/movie_skip/movie_skip_test.py game/data/field/flevel.lgp
 if [ "$TIER" = full ]; then

@@ -65,7 +65,13 @@
 #   "movie_quit" runs the teardown while the opening plays and must log "[ffnx] teardown: a movie was still open" and no
 #   movie open after it.
 #
-# usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--m3 SCRIPT] [--all-bases] [extra args to ff7_headless]
+# THE TIME CYCLE RUN (the Echo-S Play crash):   bash tools/run_headless_mac.sh --ffnx --time-cycle [--all-bases]
+#   the --ffnx title run with enable_time_cycle = true and a time/config.toml of our own (eight addresses in
+#   ff7_en.exe's .bss, past its raw data; nothing is written while the options byte's bit 0 is clear). FFNx's
+#   day/night clock must take them as guest addresses (Time::update reads the options byte on every frame): a raw
+#   guest VA used as a host pointer faults there. The run also needs FFNx.log's "time cycle: clock addresses" line.
+#
+# usage: bash tools/run_headless_mac.sh [--trace] [--ffnx] [--time-cycle] [--m3 SCRIPT] [--all-bases] [extra args to ff7_headless]
 #   --trace          run build/headless-mac-trace (the entry-ring build) instead
 #   --ffmpeg         --ffnx on build/headless-mac-ffnx-ffmpeg (FFmpeg n9.0.2 Mac kit: the real movie player)
 #   --ffnx           the FFNx run above (build/headless-mac-ffnx; with --trace -ffnx-trace)
@@ -90,13 +96,14 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-ALL=0; TRACE=0; FFNX=0; FFMPEG=0; M3=""
+ALL=0; TRACE=0; FFNX=0; FFMPEG=0; M3=""; TIMECYCLE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --trace) TRACE=1; shift ;;
     --ffnx) FFNX=1; shift ;;
     --ffmpeg) FFNX=1; FFMPEG=1; shift ;;   # the FFNx run on build/headless-mac-ffnx-ffmpeg (tools/build_headless_mac.sh --ffmpeg)
     --all-bases) ALL=1; shift ;;
+    --time-cycle) TIMECYCLE=1; FFNX=1; shift ;;
     --m3) [ $# -ge 2 ] || { echo "error: --m3 needs a script name (field)" >&2; exit 64; }; M3="$2"; FFNX=1; shift 2 ;;
     *) break ;;
   esac
@@ -173,6 +180,22 @@ make_run_dir() {
     for k in 'aspect_ratio = 2' 'enable_uncrop = true'; do
       grep -qx "$k" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set '$k' (FFNx's defaults changed?)" >&2; exit 1; }
     done
+  fi
+  if [ "$TIMECYCLE" = 1 ]; then
+    # our own fixture text: guest addresses inside ff7_en.exe's .bss, one byte apart
+    sed -i.bak -e 's/^enable_time_cycle = .*/enable_time_cycle = true/' "$GAME_DIR/FFNx.toml"; rm -f "$GAME_DIR/FFNx.toml.bak"
+    grep -qx 'enable_time_cycle = true' "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set enable_time_cycle" >&2; exit 1; }
+    mkdir -p "$GAME_DIR/time"
+    cat > "$GAME_DIR/time/config.toml" <<'TOML'
+options_address = "0xE00000"
+minutes_address = "0xE00001"
+hours_address = "0xE00002"
+days_address = "0xE00003"
+months_address = "0xE00004"
+month_char_0_address = "0xE00005"
+month_char_1_address = "0xE00006"
+month_char_2_address = "0xE00007"
+TOML
   fi
   for k in 'renderer_backend = 2' 'external_audio_sample_rate = 48000' 'trace_music = true' 'trace_sfx = true'; do
     grep -qx "$k" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set '$k' (FFNx's defaults changed?)" >&2; exit 1; }
@@ -259,6 +282,10 @@ check_ffnx() {
   ! grep -qE 'SIGSEGV|SIGBUS' "$LOG" || why+=("crash report")
   local w; w="$(watchers_stopped "$LOG")" || why+=("$w")
   if [ "$FFMPEG" = 1 ]; then local m; m="$(movies_ok)" || why+=("$m"); fi
+  if [ "$TIMECYCLE" = 1 ]; then   # the clock was set up from the fixture, at the guest addresses it names
+    grep -qE 'INFO: time cycle: clock addresses options 0xe00000 minutes 0xe00001 hours 0xe00002 days 0xe00003 months 0xe00004 month chars 0xe00005 0xe00006 0xe00007' \
+      "${LOG%.log}.FFNx.log" || why+=("no 'time cycle: clock addresses' line in FFNx.log")
+  fi
   music="$(grep -E "$MUSIC_RE" "${LOG%.log}.FFNx.log" | head -n 1 || true)"
   [ -n "$music" ] || why+=("no NxAudioEngine::playMusic trace in FFNx.log")
   grep -E '^\[nx-test\] (title reached|cursor)' "$LOG" | sed 's/^/[run_headless_mac]   /'
