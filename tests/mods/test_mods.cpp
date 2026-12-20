@@ -219,7 +219,61 @@ static void test_mods_evict_notifies_index(const std::string &dir) {
     log = f.load("evict2.log", &rc);
     CHECK(rc == 0 && has(log, "trusted (0 new)"));
     CHECK(ff7_mods_cache_bytes() == 2612);
+    // a file the limit has not counted yet (on the console the cache scan runs on its own thread): its stat gives the
+    // size, not the archive (no entry decoded under the locks); counted after, it is answered by the index
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "1000000");
+    log = f.load("evict3.log", &rc);
+    CHECK(rc == 0 && ff7_mods_cache_bytes() == 2612);
+    { std::ofstream o(abc, std::ios::binary); o << "ABCABCABC"; }           // there now, after the scan
+    ff7_pathindex_note(abc.c_str(), FF7PI_CREATED_FILE);
+    CHECK(ff7_pathindex_lookup(abc.c_str()) == FF7PI_FILE);
+    cache_lookups(s0, i0);
+    CHECK(redirect("data/field/abc.bin") == "ABCABCABC");
+    cache_lookups(s1, i1);
+    CHECK(s1 == s0 + 1 && i1 == i0 && ff7_mods_cache_bytes() == 2621);
+    CHECK(redirect("data/field/abc.bin") == "ABCABCABC");
+    cache_lookups(s0, i0);
+    CHECK(s0 == s1 && i0 == i1 + 1);
     setenv_("FF7_MODCACHE_LIMIT_BYTES", "");
+    setenv_("FF7_MODCACHE_GUARD_S", "");
+}
+
+// Fix round 1: a folder that is there but whose probe fails (a read error on the card) is never stamped: its files
+// may come from any archive. Not trusted, with its line.
+static int probe_fails(const char *) { return -1; }
+static void test_mods_stamp_probe_missed_folder(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const StampFixture f(dir);
+    fs::remove_all(f.cache);
+    mkdir_p(f.folder + "/field");
+    { std::ofstream o(f.folder + "/field/raw.bin", std::ios::binary); o << "made before stamps"; }
+    ff7_mods_test_folder_probe(probe_fails);
+    int rc = -1;
+    const std::string log = f.load("probe.log", &rc);
+    ff7_mods_test_folder_probe(nullptr);
+    CHECK(rc == 0);
+    CHECK(!exists(f.stamp));
+    CHECK(has(log, "[mods] cached.iro: mod cache folder " + f.folder + " not trusted (its stamp cannot be read and the "
+                   "folder was not made now (it may be there already)): each of its files is checked on the card\n"));
+    CHECK(has(log, "[mods] mod cache stamps: 0 of 1 archive folder(s) trusted (0 new)"));
+}
+
+// Fix round 1: the launcher's own load (its cache/modfiles, the index off) reads, makes and logs no stamp.
+static void test_mods_launcher_cache_no_stamp(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const StampFixture f(dir);
+    const std::string mf = f.sd + "/cache/modfiles", logp = f.sd + "/launcher.log";
+    fs::remove_all(f.sd + "/cache");
+    ff7_pathindex_init(0, nullptr, nullptr);
+    std::fflush(stderr);
+    CHECK(std::freopen(logp.c_str(), "w", stderr) != nullptr);
+    CHECK(ff7_mods_load(f.prof.c_str(), mf.c_str()) == 0);
+    std::fflush(stderr);
+    const std::string log = slurp(logp);
+    CHECK(!exists(mf + "/cached.iro") && !exists(mf));
+    CHECK(!has(log, "mod cache stamps") && !has(log, "not trusted") && !has(log, "cache index"));
+    CHECK(redirect("data/field/raw.bin") == "raw contents");                 // served as before (extracted on use)
+    CHECK(!exists(mf + "/cached.iro/.ff7r-stamp"));
 }
 
 // An archive's own .ff7r-stamp / .ff7r-prepared at its root (any case) would land on the cache folder's markers:
@@ -762,6 +816,8 @@ int main(int argc, char **argv) {
     test_mods_stamp_mismatch_untrusted(dir);
     test_mods_evict_notifies_index(dir);
     test_mods_marker_names_skipped(dir);
+    test_mods_stamp_probe_missed_folder(dir);
+    test_mods_launcher_cache_no_stamp(dir);
     ff7_pathindex_init(0, nullptr, nullptr);
 #endif
 

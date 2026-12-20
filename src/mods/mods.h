@@ -20,9 +20,10 @@
  * archive is unchanged), so every consumer -- the game's CreateFile, FFNx's fopen, FFmpeg --
  * opens an ordinary file.
  *
- * Each archive's cache folder (<cache>/<lower-case archive file name>) carries a stamp, .ff7r-stamp, holding one line
+ * Each archive's folder in the game's mod cache (<cache>/<lower-case archive file name>, the cache folder named
+ * "modcache") carries a stamp, .ff7r-stamp, holding one line
  * "ff7r-modcache 1 <archive size> <archive mtime>\n" (decimal; the archive's stat at load): written when the load
- * makes the folder. A folder whose stamp matches the archive is trusted: every file in it was extracted from this
+ * has just made the folder. A folder whose stamp matches the archive is trusted: every file in it was extracted from this
  * archive, so with the path index on (src/hle/ff7_path_index.h) its files are found in memory, not with a stat per
  * open. A folder without a stamp, with another archive's, or whose stamp cannot be written is checked on the card as
  * before (a file older than the archive is extracted again). .ff7r-prepared (every file extracted: the launcher's
@@ -53,6 +54,8 @@ unsigned long long ff7_mods_cache_bytes(void);
 /* The mod cache since the last ff7_mods_load: archive files looked for with a stat on the card (*stats), and answered
  * by the path index without one (*indexed: a trusted folder). Tests. */
 void ff7_mods_cache_lookups(unsigned long long *stats, unsigned long long *indexed);
+/* Tests: replaces the probe the load makes for a cache folder whose stamp cannot be read (1: a folder; NULL: stat). */
+void ff7_mods_test_folder_probe(int (*probe)(const char *path));
 
 /* Load the profile and report, as JSON (malloc'd; free it), the game files two enabled mods
  * both replace (the one earlier in the profile wins) and the mods' <Compatibility> Forbid /
