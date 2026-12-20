@@ -664,12 +664,18 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
   - Build: the kit must be made at or after the Task 11 commit (FFNx `nx-0024`, with `nx-0021` to `nx-0023`). Leave
     `FF7_TEXKEEP_MB` out of `config/env.txt`.
   - **Zak:** Part E above. Say if any menu, battle menu or text looked wrong, and after which battle.
-  - **What Claude reads** (strings checked against `patches/ffnx/nx-0024` and `src/nx/nx_perf.c` on 2026-12-20):
+  - **What Claude reads** (strings checked against `patches/ffnx/nx-0024` (fix round 1) and `src/nx/nx_perf.c` on
+    2026-12-20):
     - once per game start: FFNx.log `FF7_TEXKEEP_MB=64 (unset: the default): mod textures the game frees stay on the
       GPU, up to 64 MB of them (the least recently freed go first), and are used again when the same file of the same
       mod is loaded`, and the same line in nx.log after `ffnx: `. Not expected: `... (not understood, 0 to 2048: the
       default)`, `FF7_TEXKEEP_MB: ... cannot be named exactly ... (said once)`, `FF7_TEXKEEP_MB: all 1024 kept textures
-      are in use or freed this frame: ... (said once)`. Allowed, said once: `FF7_TEXKEEP_MB: the 64 MB budget is
+      are in use or freed this frame: ... (said once)`, `FF7_TEXKEEP_MB: <file> was not opened from <source> (...): not
+      kept, loaded and destroyed as stock (said once)` (a mod's file that could not be served, e.g. the card full: the
+      game's own file opened in its place; record it with the `[mods] cannot ...` line before it in ff7.log) and
+      `FF7_TEXKEEP_MB: a kept texture's handle came back from bgfx for <file>: ... (said once)` (a kept texture destroyed
+      outside the renderer's deleteTexture: **record it and look for a wrong texture**; the switch is
+      `FF7_TEXKEEP_MB=0`). Allowed, said once: `FF7_TEXKEEP_MB: the 64 MB budget is
       reached: ...` and `FF7_TEXKEEP_MB: <file> (N bytes) is bigger than the 64 MB budget: not kept`;
     - at each battle end, the post-battle menu and each field return: the hitch files line's `tex game n/ms mod
       n/MB/ms (png n/ms) kept n/MB`. Expected: `kept` about 16/6.0 where `mod` was 16/6.0/115.7, and `mod` down to
