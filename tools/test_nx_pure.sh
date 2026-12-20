@@ -22,6 +22,11 @@ CC="${CC:-clang}"
 # src/host/ff7_font_width.h (the built-in m/w/M/W width fix: the step-aside decision and the table states)
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_font_width.c" -o "$O/test_font_width"
 "$O/test_font_width"
+# src/host/ff7_fb_keep.h (FF7_SWIRL_KEEP, patches/ffnx/nx-0023: framebuffer capture textures kept between captures):
+# battles against a fake renderer (made once, taken again, black where the blit does not write), resizes, HDR, more
+# captures than slots, double frees, shutdown; the uncovered areas tile the texture with the copy for every placement
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_fb_keep.c" -o "$O/test_fb_keep"
+"$O/test_fb_keep"
 # nx_files.c's Switch 1 variant: the game requires the OpenGL ES shader set (shaders/FFNx.flat.gles.vert), not Vulkan's
 "$CC" -O1 -g -Wall -Werror -DNX_FILES_GLES=1 -I"$ROOT/src/nx" "$ROOT/src/nx/nx_files.c" "$ROOT/tests/nx/test_nx_files_gles.c" -o "$O/test_nx_files_gles"
 "$O/test_nx_files_gles"
