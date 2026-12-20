@@ -6,6 +6,7 @@
 #include <cstring>
 #include "lzs.h"
 #include "../host/ff7_perf.h"
+#include "../hle/ff7_files.h"   // ff7_files_seek_set: a read at the current position keeps the 64 KB buffer
 #include "../host/ff7_trail.h"
 extern "C" {
 #include "LzmaDec.h"
@@ -61,7 +62,7 @@ size_t IroArchive::read_upto(uint64_t off, void *buf, size_t n) const {
 #if defined(_WIN32)
     if (_fseeki64(f_, (long long)off, SEEK_SET) != 0) return 0;
 #else
-    if (fseeko(f_, (off_t)off, SEEK_SET) != 0) return 0;
+    if (ff7_files_seek_set(f_, (off_t)off) != 0) return 0;   // f_ is read-only ("rb")
 #endif
     const size_t got = std::fread(buf, 1, n, f_);
     FF7R_PERF(ff7r_perf_read(t0, got));
@@ -72,7 +73,13 @@ bool IroArchive::open(const std::string &path) {
     path_ = path;
     f_ = std::fopen(path.c_str(), "rb");
     if (!f_) { err_ = "cannot open"; return false; }
-    std::setvbuf(f_, nullptr, _IOFBF, 64 * 1024);   // an entry read is ~24 card reads, not ~1500 (S1c lever 3)
+    // an entry read is ~24 card reads, not ~1500 (S1c lever 3)
+    if (std::setvbuf(f_, nullptr, _IOFBF, 64 * 1024) != 0) {
+        static int said;   // constant-initialised, trivially destructible (the console exit path)
+        if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
+            std::fprintf(stderr, "[mods] setvbuf(65536) refused for %s (no memory?): .iro archives keep stdio's own buffer\n",
+                         path.c_str());
+    }
     uint32_t hdr[4];
     if (!read_at(0, hdr, sizeof hdr) || hdr[0] != kSig) { err_ = "not an IRO archive"; return false; }
     const uint32_t version = hdr[1];

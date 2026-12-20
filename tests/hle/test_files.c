@@ -111,6 +111,14 @@ static long stream_buf_size(FILE *f) {
     (void)f; return 0;
 #endif
 }
+/* Bytes left in the stream's buffer (newlib, BSD); -1 where the FILE is opaque. */
+static long stream_buffered(FILE *f) {
+#if defined(__NEWLIB__) || defined(__APPLE__) || defined(__FreeBSD__)
+    return (long)f->_r;
+#else
+    (void)f; return -1;
+#endif
+}
 
 /* One stream at FF7_READ_BUF_KB=kb, ops seeded seeks/reads/tells against the in-memory model. 1 if all matched. */
 static int random_access(const char *kb, int ops, uint64_t seed, char *detail, size_t dn) {
@@ -123,10 +131,34 @@ static int random_access(const char *kb, int ops, uint64_t seed, char *detail, s
     static unsigned char buf[96 * 1024 + 16];
     rng_state = seed;
     long pos = 0;
-    int reads = 0, past_eof = 0, edge = 0, tells = 0, sizes = 0, ok = 1;
+    int reads = 0, past_eof = 0, edge = 0, tells = 0, sizes = 0, same = 0, kept = 0, ok = 1;
     for (int i = 0; i < ops && ok; i++) {
-        const uint32_t op = rng() % 16;
-        if (op < 6) {   /* fseek: SET / CUR / END, sometimes past EOF */
+        const uint32_t op = rng() % 20;
+        /* what a skipped seek must keep: the buffer, when the stream is not at EOF */
+        const long before = feof(f) ? -1 : stream_buffered(f);
+        if (op >= 15 && op < 18) {   /* ff7_files_seek_set (the .iro reader's seek): often to where it already is */
+            long target = rng() % 2 ? pos : (rng() % 8 == 0 ? FILE_SIZE + (long)(rng() % 70000) : (long)(rng() % FILE_SIZE));
+            if (ff7_files_seek_set(f, (off_t)target) != 0) {
+                snprintf(detail, dn, "op %d: ff7_files_seek_set(%ld) failed", i, target); ok = 0; break;
+            }
+            if (target == pos) {
+                same++;
+                if (before > 0) { kept++; if (stream_buffered(f) != before) {
+                    snprintf(detail, dn, "op %d: a seek to where it was dropped the buffer (%ld -> %ld)", i, before,
+                             stream_buffered(f)); ok = 0; break; } }
+            }
+            pos = target;
+        } else if (op >= 18) {   /* GetFileSize without a seek (kernel32_ext.c, read-only): fstat's size */
+            struct stat st;
+            const int r = fstat(fileno(f), &st);
+            sizes++;
+            if (r != 0 || st.st_size != (off_t)FILE_SIZE || ftell(f) != pos) {
+                snprintf(detail, dn, "op %d: fstat size %lld at %ld (want %u at %ld)", i, r ? -1LL : (long long)st.st_size,
+                         ftell(f), FILE_SIZE, pos); ok = 0; break;
+            }
+            if (before > 0) { kept++; if (stream_buffered(f) != before) {
+                snprintf(detail, dn, "op %d: fstat dropped the buffer", i); ok = 0; break; } }
+        } else if (op < 5) {   /* fseek: SET / CUR / END, sometimes past EOF */
             const int w = (int)(rng() % 3);
             long target;
             if (rng() % 8 == 0) target = FILE_SIZE + (long)(rng() % 70000);        /* past EOF */
@@ -139,7 +171,7 @@ static int random_access(const char *kb, int ops, uint64_t seed, char *detail, s
                 snprintf(detail, dn, "op %d: fseek(%ld, %d) failed", i, off, w); ok = 0; break;
             }
             pos = target;
-        } else if (op < 13) {   /* fread of 1 B .. 96 KB, from wherever the last op left the stream */
+        } else if (op < 12) {   /* fread of 1 B .. 96 KB, from wherever the last op left the stream */
             uint32_t n;
             switch (rng() % 4) {
                 case 0: n = 1 + rng() % 16; break;
@@ -160,7 +192,7 @@ static int random_access(const char *kb, int ops, uint64_t seed, char *detail, s
             if (reads == 1 && want_buf > 0 && stream_buf_size(f) && stream_buf_size(f) != want_buf) {
                 snprintf(detail, dn, "the stream's buffer is %ld B, want %ld", stream_buf_size(f), want_buf); ok = 0; break;
             }
-        } else if (op < 15) {   /* ftell */
+        } else if (op < 14) {   /* ftell */
             const long t = ftell(f);
             tells++;
             if (t != pos) { snprintf(detail, dn, "op %d: ftell %ld, want %ld", i, t, pos); ok = 0; break; }
@@ -176,8 +208,11 @@ static int random_access(const char *kb, int ops, uint64_t seed, char *detail, s
             }
         }
     }
-    if (ok) snprintf(detail, dn, "%d reads (%d past EOF, %d across a buffer edge), %d tells, %d sizes", reads, past_eof,
-                     edge, tells, sizes);
+    if (ok) snprintf(detail, dn, "%d reads (%d past EOF, %d across a buffer edge), %d tells, %d sizes, %d same-place "
+                     "seeks, %d buffer-kept checks", reads, past_eof, edge, tells, sizes, same, kept);
+#if defined(__NEWLIB__) || defined(__APPLE__) || defined(__FreeBSD__)
+    if (ok && want_buf > 0 && kept < 100) { snprintf(detail, dn, "only %d buffer-kept checks ran", kept); ok = 0; }
+#endif
     fclose(f);
     return ok;
 }

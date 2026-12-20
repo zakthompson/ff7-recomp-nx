@@ -5,6 +5,9 @@
 #define FF7_FILES_H
 #include <stddef.h>
 #include <stdio.h>
+#if !defined(_WIN32)
+#include <sys/types.h>   /* off_t */
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +28,17 @@ void ff7_files_read_buffer(FILE *f, const char *mode);
 void ff7_files_install(void);
 /* Tests only (tests/hle/test_files.c): forget the knob, so the next call reads FF7_READ_BUF_KB again. */
 void ff7_files_reset(void);
+
+#if !defined(_WIN32)
+/* fseeko(f, off, SEEK_SET) for a READ-ONLY stream, skipped when the stream is already at off with neither its EOF nor
+ * its error flag set: that fseek would change nothing but drop the buffer (newlib and BSD drop it at every seek when
+ * the buffer is not st_blksize, as FF7_READ_BUF_KB's are). 0, or fseeko's -1. Not for a write stream: a write then a
+ * read needs the seek. Header-inline: the .iro reader (src/mods/iro.cpp) uses it without the HLE. */
+static inline int ff7_files_seek_set(FILE *f, off_t off) {
+    if (!feof(f) && !ferror(f) && ftello(f) == off) return 0;
+    return fseeko(f, off, SEEK_SET);
+}
+#endif
 
 #ifdef __cplusplus
 }

@@ -1,28 +1,70 @@
 diff --git a/runtime/win32hle/kernel32_ext.c b/runtime/win32hle/kernel32_ext.c
-index d4c0326..d253cf1 100644
+index d4c0326..d1ec846 100644
 --- a/runtime/win32hle/kernel32_ext.c
 +++ b/runtime/win32hle/kernel32_ext.c
-@@ -56,6 +56,8 @@ int hle_file_reopen(int i, const char *path, const char *mode, long pos) {
+@@ -13,6 +13,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/stat.h>
+ #include "guest_alloc.h"
+ #include "win32hle.h"
+ 
+@@ -26,6 +27,10 @@ __attribute__((weak)) const char *hle_host_path(const char *guest, char *buf, un
+ #define MAXF 64
+ static FILE *g_files[MAXF];
+ static char g_fpath[MAXF][512], g_fmode[MAXF][8];   /* for save states: what each handle is */
++/* nx: the stream's real fopen mode is a pure read ("r", "rb": no '+', 'w' or 'a'). g_fmode can differ: CreateFileA's
++ * open-always fallback opens wb+ under "rb", and hle_file_reopen opens a write state rb+. */
++static unsigned char g_fro[MAXF];
++static int mode_ro(const char *m) { return m && m[0] == 'r' && !strpbrk(m, "+wa"); }
+ #define FH_BASE 0x00F11E00u
+ static uint32_t file_open_as(FILE *f, const char *path, const char *mode) {
+     for (int i = 0; i < MAXF; i++) if (!g_files[i]) {
+@@ -56,6 +61,9 @@ int hle_file_reopen(int i, const char *path, const char *mode, long pos) {
      const char *m = (mode[0] == 'w') ? "rb+" : mode;
      g_files[i] = fopen(path, m);
      if (!g_files[i]) return 0;
++    g_fro[i] = (unsigned char)mode_ro(m);
 +    void (*opened)(FILE *, const char *) = __atomic_load_n(&hle_file_opened, __ATOMIC_ACQUIRE);   /* nx: see below */
 +    if (opened) opened(g_files[i], m);
      snprintf(g_fpath[i], sizeof g_fpath[i], "%s", path);
      snprintf(g_fmode[i], sizeof g_fmode[i], "%s", mode);
      return fseek(g_files[i], pos, SEEK_SET) == 0;
-@@ -90,6 +92,10 @@ static void k_CreateFileA(void) {
+@@ -64,6 +72,13 @@ static FILE *file_of(uint32_t h) {
+     uint32_t i = h - FH_BASE;
+     return (h >= FH_BASE && i < MAXF) ? g_files[i] : NULL;
+ }
++/* nx: a read-only stream with neither flag set: an fseek to where it already is, or one there and back, changes
++ * nothing on it but its buffer, which newlib and BSD drop at every fseek when the buffer is not st_blksize (the host's
++ * read buffers, hle_file_opened). Such a stream may skip it. A write stream needs its seeks (a write then a read). */
++static int file_ro_clean(uint32_t h, FILE *f) {
++    uint32_t i = h - FH_BASE;
++    return f && h >= FH_BASE && i < MAXF && g_fro[i] && !feof(f) && !ferror(f);
++}
+ static int file_close(uint32_t h) {
+     uint32_t i = h - FH_BASE;
+     if (h >= FH_BASE && i < MAXF && g_files[i]) { fclose(g_files[i]); g_files[i] = NULL; return 1; }
+@@ -90,9 +105,16 @@ static void k_CreateFileA(void) {
      char hp[1024];
      const char *host = name ? hle_host_path(name, hp, sizeof hp) : NULL;
      FILE *f = host ? fopen(host, mode) : NULL;
+-    if (!f && disp == 4 && host) f = fopen(host, "wb+");  /* open-always: make it */
 +    if (f) {   /* nx: the host's hook on the open, before any I/O (hle_file_opened below); not the wb+ fallback */
 +        void (*opened)(FILE *, const char *) = __atomic_load_n(&hle_file_opened, __ATOMIC_ACQUIRE);
 +        if (opened) opened(f, mode);
 +    }
-     if (!f && disp == 4 && host) f = fopen(host, "wb+");  /* open-always: make it */
++    const char *opened_mode = mode;
++    if (!f && disp == 4 && host) { f = fopen(host, "wb+"); opened_mode = "wb+"; }  /* open-always: make it */
      if (probe) probe(t0, host, f != NULL);
-     RET(f ? file_open_as(f, host, mode) : INVALID_HANDLE, 7);
-@@ -100,6 +106,11 @@ static void k_CreateFileA(void) {
+-    RET(f ? file_open_as(f, host, mode) : INVALID_HANDLE, 7);
++    const uint32_t h = f ? file_open_as(f, host, mode) : INVALID_HANDLE;
++    if (h != INVALID_HANDLE) g_fro[h - FH_BASE] = (unsigned char)mode_ro(opened_mode);
++    RET(h, 7);
+ }
+ 
+ /* nx: the host's open probe (ff7-recomp-nx FF7_PERF): called with t0 0 before CreateFileA maps its path (returns the
+@@ -100,6 +122,11 @@ static void k_CreateFileA(void) {
   * load and a branch. */
  uint64_t (*hle_open_probe)(uint64_t t0, const char *host, int ok);
  
@@ -34,6 +76,206 @@ index d4c0326..d253cf1 100644
  /* nx: the host's read probe (ff7-recomp-nx FF7_PERF): before each ReadFile (phase 0) and after it (phase 1, the
   * bytes read). NULL, the default: one load and a branch. */
  void (*hle_read_probe)(int phase, uint32_t bytes);
+@@ -122,6 +149,10 @@ static void k_WriteFile(void) {                          /* (h,buf,n,&written,ov
+ static void k_SetFilePointer(void) {                     /* (h,dist,&distHigh,method) -> new pos */
+     FILE *f = file_of(A32(0)); int32_t dist = (int32_t)A32(1); uint32_t method = A32(3);
+     int whence = method == 1 ? SEEK_CUR : method == 2 ? SEEK_END : SEEK_SET;
++    if (whence != SEEK_END && file_ro_clean(A32(0), f)) {   /* nx: already there: no fseek (file_ro_clean) */
++        const long cur = ftell(f);
++        if (cur >= 0 && (whence == SEEK_SET ? (long)dist : cur + dist) == cur) RET((uint32_t)cur, 4);
++    }
+     if (f && fseek(f, dist, whence) == 0) RET((uint32_t)ftell(f), 4);
+     RET(INVALID_HANDLE, 4);
+ }
+@@ -130,7 +161,10 @@ static void k_FlushFileBuffers(void){ FILE *f = file_of(A32(0)); if (f) fflush(f
+ static void k_GetFileSize(void) {                        /* (h,&high) -> low */
+     FILE *f = file_of(A32(0)); uint32_t *hi = (uint32_t *)APTR(1);
+     long cur, end = 0;
+-    if (f) { cur = ftell(f); fseek(f, 0, SEEK_END); end = ftell(f); fseek(f, cur, SEEK_SET); }
++    struct stat st;
++    /* nx: a read-only stream's end is its file's size, with no seek there and back (file_ro_clean) */
++    if (file_ro_clean(A32(0), f) && fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode)) end = (long)st.st_size;
++    else if (f) { cur = ftell(f); fseek(f, 0, SEEK_END); end = ftell(f); fseek(f, cur, SEEK_SET); }
+     if (hi) *hi = 0;
+     RET((uint32_t)end, 2);
+ }
+diff --git a/runtime/win32hle/kernel32_ext_selftest.c b/runtime/win32hle/kernel32_ext_selftest.c
+index 39c839f..5d4e677 100644
+--- a/runtime/win32hle/kernel32_ext_selftest.c
++++ b/runtime/win32hle/kernel32_ext_selftest.c
+@@ -2,6 +2,9 @@
+  * kernel32_ext_selftest.c - drives the file-I/O, Global*, and .ini shims from a
+  * synthetic lifted guest: write a file and read it back, round-trip a Global
+  * block, and write then read an .ini key. Headless, no game. Build -m32.
++ * nx: a read-only handle with a 16 KB stdio buffer (hle_file_opened) under random SetFilePointer / ReadFile /
++ * GetFileSize against a model: an fseek it skips must not change a byte, a position or a size; and a read-write
++ * handle still seeks between a write and a read.
+  */
+ #define RECOMP_GENERATED_CODE
+ #define _GNU_SOURCE
+@@ -23,7 +26,7 @@ static void ok(const char *w, int c) { if (!c) { printf("FAIL %s\n", w); fails++
+     uint32_t _cf = 0; uint32_t _flag_k = FK_NONE; uint32_t _flag_a = 0, _flag_b = 0; RECOMP_ENTER(va)
+ 
+ static uint32_t V_Create, V_Read, V_Write, V_Close, V_GAlloc, V_GLock, V_GFree,
+-                V_WriteIni, V_GetIni;
++                V_WriteIni, V_GetIni, V_Seek, V_Size;
+ 
+ /* scratch guest memory (main) */
+ static char     *g_path, *g_ini, *g_sec, *g_key, *g_val;
+@@ -37,6 +40,38 @@ static int mem_eq;
+ static uint32_t g_global_ptr;
+ static int ini_ok;
+ 
++/* nx: the buffered read-only handle (hle_file_opened) */
++#define SEEK_FILE_SIZE (200u * 1024u)
++#define SEEK_OPS 4000
++#define BIG_READ 20000u
++static char     *g_seek_path;
++static uint8_t  *g_seek_data;     /* host copy of the file */
++static uint8_t  *g_big;           /* guest buffer, BIG_READ bytes */
++static FILE     *g_opened;        /* the last stream the hook saw */
++static const char *g_opened_mode;
++static int seek_bad, seek_reads, seek_same, size_calls, kept_checks, kept_bad, rw_ok;
++static char seek_why[160];
++static uint64_t seek_rng = 0x5EEDF11E5ull;
++static uint32_t srng(void) {
++    seek_rng ^= seek_rng >> 12; seek_rng ^= seek_rng << 25; seek_rng ^= seek_rng >> 27;
++    return (uint32_t)((seek_rng * 0x2545F4914F6CDD1Dull) >> 32);
++}
++static void hook_buffer(FILE *f, const char *mode) {
++    g_opened = f; g_opened_mode = mode;
++    if (mode[0] == 'r' && !strpbrk(mode, "+wa")) setvbuf(f, NULL, _IOFBF, 16 * 1024);
++}
++/* Bytes left in the stream's buffer (newlib, BSD); -1 where the FILE is opaque. */
++static long buffered(FILE *f) {
++#if defined(__NEWLIB__) || defined(__APPLE__) || defined(__FreeBSD__)
++    return (long)f->_r;
++#else
++    (void)f; return -1;
++#endif
++}
++static void seek_fail(int i, const char *what, long got, long want) {
++    if (!seek_bad++) snprintf(seek_why, sizeof seek_why, "op %d: %s %ld, want %ld", i, what, got, want);
++}
++
+ static void guest(void) {
+     GUEST_PROLOGUE(ENTRY_VA);
+ 
+@@ -81,6 +116,70 @@ static void guest(void) {
+     RECOMP_ICALL(V_GetIni);
+     ini_ok = strcmp(g_inibuf, "1024") == 0;
+ 
++    /* nx: h = CreateFileA(seek_path, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0): rb, buffered by the hook */
++    PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, OPEN_EXISTING); PUSH32(esp, 0);
++    PUSH32(esp, 0); PUSH32(esp, GENERIC_READ); PUSH32(esp, H2G(g_seek_path));
++    RECOMP_ICALL(V_Create);
++    h = eax;
++    FILE *sf = g_opened;
++    long pos = 0;
++    for (int i = 0; i < SEEK_OPS && h != 0xFFFFFFFFu; i++) {
++        const uint32_t op = srng() % 8;
++        const long before = sf && !feof(sf) ? buffered(sf) : -1;   /* at EOF the shims seek for real */
++        if (op < 3) {   /* SetFilePointer(h, dist, 0, method): often to where it already is */
++            uint32_t method = srng() % 3;
++            long target = (srng() % 3 == 0) ? pos : (long)(srng() % (SEEK_FILE_SIZE + 5000));
++            if (method == 2 && target > (long)SEEK_FILE_SIZE) target = SEEK_FILE_SIZE;
++            const int32_t dist = method == 0 ? (int32_t)target : method == 1 ? (int32_t)(target - pos)
++                                                                              : (int32_t)(target - (long)SEEK_FILE_SIZE);
++            const int same = target == pos && method != 2;
++            PUSH32(esp, method); PUSH32(esp, 0); PUSH32(esp, (uint32_t)dist); PUSH32(esp, h);
++            RECOMP_ICALL(V_Seek);
++            if ((long)eax != target) seek_fail(i, "SetFilePointer", (long)(int32_t)eax, target);
++            pos = target;
++            if (same) {
++                seek_same++;
++                if (before > 0) { kept_checks++; if (buffered(sf) != before) kept_bad++; }
++            }
++        } else if (op < 6) {   /* ReadFile(h, big, n, &io, 0) */
++            const uint32_t n = 1 + (srng() % 2 ? srng() % 64 : srng() % BIG_READ);
++            PUSH32(esp, 0); PUSH32(esp, H2G(g_io)); PUSH32(esp, n); PUSH32(esp, H2G(g_big)); PUSH32(esp, h);
++            RECOMP_ICALL(V_Read);
++            const long want = pos >= (long)SEEK_FILE_SIZE ? 0 : ((long)SEEK_FILE_SIZE - pos < (long)n ? (long)SEEK_FILE_SIZE - pos : (long)n);
++            seek_reads++;
++            if ((long)*g_io != want) seek_fail(i, "ReadFile count", (long)*g_io, want);
++            else if (want && memcmp(g_big, g_seek_data + pos, (size_t)want)) seek_fail(i, "ReadFile bytes differ at", pos, pos);
++            pos += (long)*g_io;
++        } else {   /* GetFileSize(h, 0), then where the handle is (SetFilePointer(h, 0, 0, FILE_CURRENT)) */
++            PUSH32(esp, 0); PUSH32(esp, h);
++            RECOMP_ICALL(V_Size);
++            size_calls++;
++            if (eax != SEEK_FILE_SIZE) seek_fail(i, "GetFileSize", (long)eax, SEEK_FILE_SIZE);
++            if (before > 0) { kept_checks++; if (buffered(sf) != before) kept_bad++; }
++            PUSH32(esp, 1); PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, h);
++            RECOMP_ICALL(V_Seek);
++            if ((long)eax != pos) seek_fail(i, "position after GetFileSize", (long)eax, pos);
++        }
++    }
++    PUSH32(esp, h); RECOMP_ICALL(V_Close);
++
++    /* nx: a read-write handle (rb+) still seeks between a write and a read: write 4 bytes at 0, SetFilePointer(h, 0,
++     * 0, FILE_CURRENT), read 4: bytes 4..7 of the file. */
++    PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, OPEN_EXISTING); PUSH32(esp, 0);
++    PUSH32(esp, 0); PUSH32(esp, GENERIC_READ | GENERIC_WRITE); PUSH32(esp, H2G(g_seek_path));
++    RECOMP_ICALL(V_Create);
++    h = eax;
++    const int rw_mode = g_opened_mode && !strcmp(g_opened_mode, "rb+");
++    PUSH32(esp, 0); PUSH32(esp, H2G(g_io)); PUSH32(esp, 4); PUSH32(esp, H2G(g_payload)); PUSH32(esp, h);
++    RECOMP_ICALL(V_Write);
++    PUSH32(esp, 1); PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, h);
++    RECOMP_ICALL(V_Seek);
++    const uint32_t at = eax;
++    PUSH32(esp, 0); PUSH32(esp, H2G(g_io)); PUSH32(esp, 4); PUSH32(esp, H2G(g_big)); PUSH32(esp, h);
++    RECOMP_ICALL(V_Read);
++    rw_ok = rw_mode && at == 4 && *g_io == 4 && !memcmp(g_big, g_seek_data + 4, 4);
++    PUSH32(esp, h); RECOMP_ICALL(V_Close);
++
+     eax = 0;
+ }
+ 
+@@ -99,6 +198,14 @@ int main(void) {
+     g_inibuf  = (char *)st_guest_copy(NULL, 64);
+     g_io      = (uint32_t *)st_guest_copy(NULL, 4);
+     remove(g_ini);   /* the append-writer starts clean */
++    g_seek_path = st_guest_str("/tmp/win32hle_k32ext_seek.dat");
++    g_big = (uint8_t *)st_guest_copy(NULL, BIG_READ);
++    g_seek_data = malloc(SEEK_FILE_SIZE);
++    for (uint32_t i = 0; i < SEEK_FILE_SIZE; i++) g_seek_data[i] = (uint8_t)srng();
++    FILE *sfw = fopen(g_seek_path, "wb");
++    ok("seek file written", sfw && fwrite(g_seek_data, 1, SEEK_FILE_SIZE, sfw) == SEEK_FILE_SIZE);
++    if (sfw) fclose(sfw);
++    hle_file_opened = hook_buffer;
+     win32hle_register(win32hle_kernel32);
+     win32hle_register(win32hle_kernel32_ext);
+     V_Create   = hle_resolve("CreateFileA");
+@@ -110,8 +217,10 @@ int main(void) {
+     V_GFree    = hle_resolve("GlobalFree");
+     V_WriteIni = hle_resolve("WritePrivateProfileStringA");
+     V_GetIni   = hle_resolve("GetPrivateProfileStringA");
++    V_Seek     = hle_resolve("SetFilePointer");
++    V_Size     = hle_resolve("GetFileSize");
+     ok("all kernel32_ext shims resolve",
+-       V_Create && V_Read && V_Write && V_Close && V_GAlloc && V_GLock && V_GFree && V_WriteIni && V_GetIni);
++       V_Create && V_Read && V_Write && V_Close && V_GAlloc && V_GLock && V_GFree && V_WriteIni && V_GetIni && V_Seek && V_Size);
+ 
+     mach_enter();
+     guest();
+@@ -120,6 +229,16 @@ int main(void) {
+     ok("file write then read round-trips", mem_eq);
+     ok("GlobalAlloc/Lock write-through",    g_global_ptr);
+     ok(".ini write then read round-trips",  ini_ok);
++    printf("kernel32_ext_selftest: buffered read-only handle: %d reads, %d same-place seeks, %d sizes, %d buffer-kept "
++           "checks (%d lost)%s%s\n", seek_reads, seek_same, size_calls, kept_checks, kept_bad, seek_bad ? ": " : "",
++           seek_bad ? seek_why : "");
++    ok("buffered read-only handle: bytes, positions and sizes match the model", seek_bad == 0 && seek_reads > 1000);
++    ok("buffered read-only handle: a same-place seek and GetFileSize keep the buffer", kept_bad == 0);
++#if defined(__NEWLIB__) || defined(__APPLE__) || defined(__FreeBSD__)
++    ok("buffered read-only handle: the buffer-kept checks ran", kept_checks > 100);
++#endif
++    ok("read-write handle: a write, SetFilePointer(FILE_CURRENT), then a read", rw_ok);
++    remove(g_seek_path);
+ 
+     if (fails == 0) printf("kernel32_ext_selftest: all checks passed\n");
+     return fails != 0;
 diff --git a/runtime/win32hle/win32hle.h b/runtime/win32hle/win32hle.h
 index 9ad5097..42c0cd9 100644
 --- a/runtime/win32hle/win32hle.h
