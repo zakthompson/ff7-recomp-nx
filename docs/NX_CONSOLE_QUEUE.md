@@ -442,6 +442,151 @@ skip state). Boot 3 (optional) is stock (both 0). Q-S1c-4's boots, on the same f
   The defaults stay or go on this result (Task 9's switch: `FF7_GL_BUFRING=0` and `FF7_GL_NOFINISH=0` give the old
   behaviour without a new build).
 
+### Q-S1c-7: the path index on Switch 1 (FF7_PATH_INDEX 0 / on, the Q-S1c-4 walk plus a save to a new file; same card as Q-S1c-6; about 25 minutes)
+
+Status: **open** (queued 2026-12-20, S1c loading stops Task 4; Tasks 2-4 are the path index). Run it right after
+Q-S1c-6, on the same card: no rebuild and no push between them. Any time of day: no world map. Handheld, stock clocks,
+no mods (Part A).
+
+Why: path mapping used to stat each part of a path on the card, and FFNx's fopen/stat/access and the game's own
+CreateFileA went to the card even for files that are not there. The path index lists each game folder once, then
+answers "is it there?" and "how is it really spelled?" from memory. Present files are still opened for real. Every
+write the game, FFNx or the mod cache makes tells the index. Task 4 adds the game's own saves (pcrecomp `nx-0013`), so a
+save file made during the run is never answered "missing". `FF7_PATH_INDEX=0` turns the index off (everything as
+before).
+
+The baseline is Q-S1c-4's boot 4 (`.superpowers/sdd/s1c/analysis-q-s1c-4.md`): probe skip on, 64 KB read buffer.
+- Gameplay hitch total 4.9 s.
+- Field stops: median 110 ms, max 198 ms.
+- Battle entry: worst about 610 ms. The Guard Scorpion's entry frame was 606 ms, with `fopen 40/184.6 (fail 0)`,
+  `stat 42/119.9 (fail 2)` and `map 102/132.6`: about 150 file calls and 600 ms, and some stats still inside the stop.
+
+Part A's boot 1 (index off) is this session's own control, and boot 2 turns the index on. Both boots keep the probe
+skip and the read buffer at their defaults. The buffer's default is 16 KB unless Task 8 has made it 64 by build time.
+The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the closer baseline.
+- **Build (Claude, at queue time; heavy, run it alone):** the one card for Q-S1c-6 and Q-S1c-7.
+  - Make a fresh Switch 1 kit at or after the Task 4 commit. It carries pcrecomp `nx-0012` and `nx-0013`, bgfx
+    `nx-0006`/`nx-0007`, and FFNx `nx-0021`/`nx-0022`.
+  - Then run `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL"
+    --out build/q-switch1`. Expected: exit 0 and `stage: ... for switch1`. No lift or compile cache key changes: only
+    the runtime is relinked.
+  - If Q-S1c-6's card was built before Task 4, build it again this way before the push.
+- **Card (Claude):** Q-S1c-6's push covers this entry. Claude does the rest over FTP at Q-S1c-6's "session done", while
+  ftpd is still up:
+  - Pull Q-S1c-6's logs first. Then move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside
+    (a new folder under `logs/`), and list `atmosphere/crash_reports/`.
+  - `config/env.txt`: `FF7_PERF=1` and `FF7_PATH_INDEX=0`. Take out Q-S1c-6's `FF7_GL_BUFRING` and
+    `FF7_GL_NOFINISH`, so the ring and glFinish are at their defaults. There must be no `FF7_READ_BUF_KB`,
+    `FF7_PROBE_SKIP` or `FF7_PATH_INDEX_MAX_KB` (all at their defaults).
+  - Mods: all switched off (Echo-S and Day Night off).
+  - List `game/save/` (names and sizes only). From the list, Claude tells Zak two save file numbers that are not used
+    yet: **file X** for boot 1 and **file Y** for boot 2. FF7 shows ten files, and file N is `saveNN.ff7` counting
+    from 00. If every file is used, Claude says so, and the save steps are skipped.
+  - Claude changes only `config/env.txt` and moves `logs/` files. It never writes, renames or deletes anything else on
+    the card: saves, keys, `atmosphere/` and the game files stay as they are. The two new save files stay too; Zak can
+    overwrite them later.
+- **Zak's steps.** Two boots (Part A), then Part B and Part C if there is time.
+  - Stay handheld for the walks. Screen during loads: black fades, the battle swirl and the save screen, as usual.
+  - Docking and HOME are safe only while the launcher, hbmenu or the title shows. Never use them during a fade, the
+    swirl, a fight or the save screen: it would land in the numbers.
+  1. **The walk** (the same in both boots; Q-S1c-4's route):
+     1. Load the save at the opening reactor (before the Guard Scorpion).
+     2. **At the reactor's save point** (the first one the walk passes), open the menu and choose Save. Save to the
+        **new file** Claude named for this boot (file X in boot 1, file Y in boot 2), slot 1. Close the menu.
+     3. Open the menu and choose Save again. The new file must now show the save you just made (its place and time).
+        Don't save again: press B until the menu closes.
+        - If the new file shows as empty, **stop and say so**: that is the bug this checks.
+        - If the walk passes no save point before the fight, do steps 2 and 3 at the first one after it. If none comes
+          up, say so.
+     4. Go through the field transitions to the Guard Scorpion and fight it, casting Bolt at least once.
+     5. After the fight, go on into the escape until **one random encounter** has started and ended (win or flee). Go
+        through a few field transitions on the way.
+     6. Note anything that differed from the other boot: a different encounter, a fight not reached.
+  2. **Boot 1 (`FF7_PATH_INDEX=0`: the index off).**
+     1. Start "FF7 Recomp NX" from the donor title. If the launcher shows, press Play. The screen is black until the
+        title shows: press nothing.
+     2. Do the walk (step 1).
+     3. Quick menu (hold Minus, press Plus) -> Quit to launcher. The screen is black for up to 15 s: press nothing.
+        Then the launcher shows.
+     4. **Load the new file.** Press Play. At the title choose Continue and pick **file X**: its slot 1 shows the save
+        from step 1.2. Load it. When the field shows, open the menu once, then close it.
+     5. Quick menu -> Quit to launcher (black for up to 15 s; press nothing), then choose Exit: hbmenu shows.
+     6. **Between boots (FTP must be up now, and stay up until Claude says go).** In hbmenu start ftpd; its screen
+        shows the address. Tell Claude "boot 1 done" and leave ftpd's screen up. Claude does two things (about 2
+        minutes) and says go:
+        - pulls `logs/ff7.log`, `logs/nx.log`, `logs/FFNx.log` and `logs/launcher.log` into its boot-1 folder. ff7.log
+          keeps only the previous start (as ff7.prev.log), and steps 2.3-2.4 started the game twice, so Claude pulls
+          `logs/ff7.prev.log` too;
+        - removes the `FF7_PATH_INDEX=0` line from `config/env.txt` (the index on, its default).
+     7. When Claude says go, close ftpd (press Plus): hbmenu shows.
+  3. **Boot 2 (the index on):** steps 2.1 to 2.5 again, from the same reactor save, saving to **file Y** and loading
+     file Y at 2.4. Then in hbmenu start ftpd and tell Claude "boot 2 done". Leave ftpd up until Claude has pulled the
+     logs (about 2 minutes). Stop here if there is no time for Parts B and C: say "session done".
+  4. **Part B (optional; the index on, Echo-S and Day Night on).**
+     1. Close ftpd and start the game. If the title shows (Quick Launch), use Quick menu -> Quit to launcher.
+     2. In the launcher's Mods, turn Echo-S and Day Night on, then press Play. The first start with mods on can take
+        longer on a black screen: press nothing.
+     3. Do the walk once (step 1, without the save steps 1.2-1.3).
+     4. Quick menu -> Quit to launcher. In Mods, turn both mods off again. Choose Exit, start ftpd and say "part B
+        done". Claude pulls the logs.
+  5. **Part C (optional; Switch 2; needs the Switch 2 card built from this branch).** Claude builds it at push time
+     and pushes it to the Switch 2 when its ftpd is up. `FF7_PERF=1` and no other knob: the index on, no mods.
+     1. Start the game; at the title, load any save.
+     2. Go through **one** field transition.
+     3. Quit to launcher -> Exit, start ftpd, and say "part C done".
+- **What Claude reads** (per boot, from that boot's pulled logs; the `[ff7]` and `[paths]` lines are in ff7.log /
+  ff7.prev.log, the perf lines in nx.log, cut at the `==== nx boot ====` markers; strings checked against `src/` on
+  2026-12-20):
+  - Once per game start, the index line:
+    - boot 1: `[paths] index off (FF7_PATH_INDEX=0)`;
+    - boot 2: `[paths] index on: <game folder> (case-insensitive), cap 8192 KB`. The card's FAT is expected to be
+      case-insensitive; record it if the line says case-sensitive.
+    - Not expected: `[paths] FF7_PATH_INDEX=<v> not understood ...`, `[paths] index off: the game folder "..." is not
+      an absolute path`, `[paths] index off: no memory`, `[paths] index cap reached ...`, `[paths] index: a write it
+      cannot place (...)`, `[paths] index: a listing given up ...` or `[paths] index: no memory (...)`.
+  - Once per game start, the other knobs at their defaults: `[ff7] files: read buffer N KB (FF7_READ_BUF_KB); ...`
+    (N = 16, or 64 after Task 8) and `[paths] probe skip on (FF7_PROBE_SKIP=1): ...`.
+  - Each hitch line's files line at the field transitions, the battle entries (all three frames of each), the first
+    Bolt and the save screen: `nx: perf: hitch files: fopen n/ms (fail f) stat n/ms (fail f) ... scan n/ms (fail f)
+    absent n list n/ms (untyped n) | map n/ms (rel n/ms, missing n) | ...`.
+    - Claude reads `absent`, `list n/ms` and `(untyped n)` (boot 1: all 0).
+    - `(untyped n)` answers whether newlib fills `d_type` on sdmc. 0 means it does. n equal to the entries listed
+      means every entry costs a stat, and that cost is inside `list`'s ms.
+  - The boot window's mode-3 hitch (the boot to the title): `map` and `stat` there (Q-S1c-4 boot 4: `map 99/177.1`,
+    `stat 45/144.9`).
+  - `"$PY" tools/nx/perf_report.py <nx.log>` per boot (its per-mode `absent N list n/ms (untyped n)` averages).
+  - FFNx.log: every `could not open` line in boot 2 must also be in boot 1. One that appears only with the index on is
+    a **stale negative: stop and report it**. Expected in both: the `ff7input.cfg` line the Mac runs show too.
+  - ff7.log and FFNx.log: no error line about the save files; no new `atmosphere/crash_reports/` entry and no
+    `logs/crash.txt`.
+- **Expected** (boot 2 against boot 1, and against Q-S1c-4 boot 4):
+  - At the Guard Scorpion's entry frame:
+    - `map` ms from about 130 to 20 or less; `scan` 0;
+    - `fopen (fail n)` and `stat (fail n)` 0-2, with the misses now counted under `absent`;
+    - `list` 15 listings or fewer and 30 ms or less in the first battle, and 0 in later ones;
+    - the frame shorter by about the `map` time it no longer spends: 606 ms down to about 470-520.
+  - Present files are still opened and stat'ed for real, so `fopen n` and `stat n` (the successful ones) and `reads`
+    stay as in boot 1.
+  - Field transitions: fail counts about 0. The median stays near 110 ms, or a little lower where `stat` had fails.
+  - The boot to the title: `map` from about 177 ms to 30 or less, and the 974 ms frame about 150 ms shorter.
+  - Gameplay hitch total below boot 1's, by roughly the `map` and failed-`stat` time.
+  - Both new save files load (steps 2.4 and 3), and the save screen showed each one right after it was made (step
+    1.3).
+- **Pull (Claude):** after each boot, at the between-boot step: the four logs and `ff7.prev.log` (ff7.log keeps one
+  previous start). After the last part, set `config/env.txt` back (remove `FF7_PERF` and any `FF7_PATH_INDEX` line),
+  and check from launcher.log that the Part B mods ended switched off.
+- **Pass:**
+  - The index lines are off (boot 1) and on (boot 2).
+  - The walk finished in both boots.
+  - Each new save showed on the save screen right after it was made, and loaded from the title.
+  - Nothing that loaded in boot 1 was missing in boot 2: the same fields, battle scenes, spell effects, menus and
+    sounds, and no `could not open` line that only boot 2 has.
+  - No crash.
+  - The numbers decide whether the index stays on by default. `FF7_PATH_INDEX=0` is the switch back, without a new
+    build.
+  - Part C passes when the title and one transition work with the index on, and the boot window's `reads` and `map`
+    times are no worse than on that console's last `FF7_PERF` boot.
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title
