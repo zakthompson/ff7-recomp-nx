@@ -623,3 +623,184 @@ uint32_t nx_perf_apm_effect(const nx_perf_apm *s, int handheld)
 {
     return s->alt && handheld ? s->set : 0;
 }
+
+/* ---- Switch 1's battle clock policy ---- */
+
+int nx_bclk_parse(const char *text)
+{
+    if (!text) return -1;
+    const char *p = text;
+    while (*p == ' ' || *p == '\t') p++;
+    const char *e = p + strlen(p);
+    while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) e--;
+    if (e - p == 1 && p[0] >= '0' && p[0] <= '2') return p[0] - '0';
+    return -1;
+}
+
+int nx_bclk_choose(const char *knob, const char *experiment, int *from)
+{
+    if (experiment && *experiment) { *from = NX_BCLK_FROM_EXPERIMENT; return NX_BCLK_OFF; }
+    if (!knob || !*knob) { *from = NX_BCLK_FROM_UNSET; return NX_BCLK_DEFAULT; }
+    const int v = nx_bclk_parse(knob);
+    if (v < 0) { *from = NX_BCLK_FROM_INVALID; return NX_BCLK_DEFAULT; }
+    *from = NX_BCLK_FROM_KNOB;
+    return v;
+}
+
+uint32_t nx_bclk_conf(int want, uint32_t stock)
+{
+    return want == NX_BCLK_W_BOOST ? NX_BCLK_BOOST_CONF : want == NX_BCLK_W_BATTLE ? NX_BCLK_BATTLE_CONF : stock;
+}
+
+int nx_bclk_late(int measured, uint64_t interval_us, uint64_t wait_us, uint64_t frame_us)
+{
+    if (!measured) return -1;
+    const uint64_t spent = wait_us + frame_us;
+    const uint64_t work_us = interval_us > spent ? interval_us - spent : 0;   /* nx_perf_interval's work */
+    return interval_us > NX_BCLK_LATE_PRESENT_US && work_us < NX_BCLK_LATE_WORK_US && wait_us < NX_BCLK_LATE_WAIT_US;
+}
+
+void nx_bclk_init(nx_bclk *s, int setting)
+{
+    memset(s, 0, sizeof *s);
+    s->setting = setting;
+    s->want = NX_BCLK_W_STOCK;
+}
+
+int nx_bclk_frame(nx_bclk *s, int step, unsigned k, int handheld, uint64_t now_us, int late)
+{
+    s->k = k;
+    if (s->setting == NX_BCLK_OFF || s->off) {
+        s->in = s->docked = 0;
+        return s->want = NX_BCLK_W_STOCK;
+    }
+    if (step > 0) {   /* a battle's entry (a missed leave included: the new battle starts over) */
+        s->in = handheld;
+        s->docked = !handheld;
+        s->want = handheld ? NX_BCLK_W_BATTLE : NX_BCLK_W_STOCK;
+        s->changed_us = s->late_us = now_us;
+        memset(s->ring, 0, sizeof s->ring);
+        s->pos = s->nlate = 0;
+        return s->want;
+    }
+    if (step < 0) {   /* left: stock at once, whatever the gap */
+        s->in = s->docked = 0;
+        return s->want = NX_BCLK_W_STOCK;
+    }
+    if (!s->in || s->setting != NX_BCLK_BOOST || !handheld) return s->want;
+    const unsigned l = late > 0;
+    s->nlate = s->nlate - s->ring[s->pos] + l;
+    s->ring[s->pos] = (unsigned char)l;
+    s->pos = (s->pos + 1) % NX_BCLK_WINDOW;
+    if (l) s->late_us = now_us;
+    if (now_us - s->changed_us < NX_BCLK_GAP_US) return s->want;
+    if (s->want == NX_BCLK_W_BATTLE && s->nlate >= NX_BCLK_BOOST_LATE) {
+        s->want = NX_BCLK_W_BOOST;
+        s->changed_us = now_us;
+    } else if (s->want == NX_BCLK_W_BOOST && now_us - s->late_us >= NX_BCLK_QUIET_US) {
+        s->want = NX_BCLK_W_BATTLE;
+        s->changed_us = now_us;
+    }
+    return s->want;
+}
+
+void nx_bclk_stop(nx_bclk *s)
+{
+    s->off = 1;
+    s->in = s->docked = 0;
+    s->want = NX_BCLK_W_STOCK;
+}
+
+void nx_bclk_apm_init(nx_bclk_apm *s, uint32_t stock)
+{
+    memset(s, 0, sizeof *s);
+    s->stock = s->set = stock;
+}
+
+static nx_bclk_action bclk_act(int act, uint32_t conf, unsigned k, const char *why)
+{
+    nx_bclk_action a = { act, conf, k, why };
+    return a;
+}
+
+/* battle cur's numbers to its line (the boost in place counted up to now) */
+static void bclk_close(nx_bclk_apm *s, uint64_t now_us)
+{
+    if (!s->cur.k) return;
+    if (s->set == NX_BCLK_BOOST_CONF && s->set != s->stock) s->cur.boost_us += now_us - s->boost_t0;
+    s->done = s->cur;
+    memset(&s->cur, 0, sizeof s->cur);
+}
+
+nx_bclk_action nx_bclk_apm_step(nx_bclk_apm *s, int want, unsigned k, int docked, int exiting, uint64_t now_us)
+{
+    if (exiting || s->off) want = NX_BCLK_W_STOCK;
+    if (docked && !exiting && !s->off && !s->said_docked && want == NX_BCLK_W_STOCK) {
+        s->said_docked = 1;
+        return bclk_act(NX_BCLK_ACT_SAY_DOCKED, 0, k, "");
+    }
+    const uint32_t conf = nx_bclk_conf(want, s->stock);
+    if (want != NX_BCLK_W_STOCK && s->cur.k && k != s->cur.k) {
+        /* a missed leave (the pump was behind): the last battle's line, and this one's numbers start here */
+        const uint32_t was = s->set;
+        bclk_close(s, now_us);
+        s->cur.k = k;
+        if (was == NX_BCLK_BOOST_CONF) s->boost_t0 = now_us;
+    }
+    if (conf == s->set) return bclk_act(NX_BCLK_ACT_NONE, 0, k, "");
+    if (conf == s->stock) {
+        /* a restore: once while the game runs after a failure (then the teardown's and the exit paths'), twice at the
+         * teardown */
+        if (exiting ? s->restore_tries >= 2 : s->restore_tries >= 1) return bclk_act(NX_BCLK_ACT_NONE, 0, k, "");
+        return bclk_act(NX_BCLK_ACT_SET, conf, s->cur.k ? s->cur.k : k,
+                        exiting ? "the game's teardown" : s->off ? "off" : "left");
+    }
+    return bclk_act(NX_BCLK_ACT_SET, conf, k, "");
+}
+
+nx_bclk_action nx_bclk_apm_exit(nx_bclk_apm *s, const char *why)
+{
+    if (s->set == s->stock) return bclk_act(NX_BCLK_ACT_NONE, 0, s->cur.k, "");
+    return bclk_act(NX_BCLK_ACT_SET, s->stock, s->cur.k, why);
+}
+
+void nx_bclk_apm_done(nx_bclk_apm *s, const nx_bclk_action *a, int ok, uint64_t now_us)
+{
+    if (a->act != NX_BCLK_ACT_SET) return;
+    const int restore = a->conf == s->stock && s->set != s->stock;
+    if (!ok) {
+        s->off = 1;
+        if (restore) s->restore_tries++;
+        return;
+    }
+    if (restore) {
+        s->restore_tries = 0;
+        bclk_close(s, now_us);
+        s->set = a->conf;
+        return;
+    }
+    if (s->set == NX_BCLK_BOOST_CONF && s->set != s->stock) s->cur.boost_us += now_us - s->boost_t0;
+    if (!s->cur.k) {   /* from stock: a battle's clocks begin */
+        s->cur.k = a->k;
+        s->cur.boosts = 0;
+        s->cur.boost_us = 0;
+    }
+    if (a->conf == NX_BCLK_BOOST_CONF && s->set != NX_BCLK_BOOST_CONF) {
+        s->cur.boosts++;
+        s->boost_t0 = now_us;
+    }
+    s->set = a->conf;
+}
+
+int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n)
+{
+    if (!n) return 0;
+    buf[0] = 0;
+    if (!s->done.k) return 0;
+    const nx_bclk_line l = s->done;
+    memset(&s->done, 0, sizeof s->done);
+    const int r = snprintf(buf, n, "nx: battle clock: battle %u: 384 MHz, boosted %u time(s), %.1f s at 460.8 MHz", l.k,
+                           l.boosts, (double)l.boost_us / 1e6);
+    if (r < 0 || (size_t)r >= n) { buf[0] = 0; return 0; }
+    return r;
+}

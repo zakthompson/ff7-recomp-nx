@@ -178,6 +178,98 @@ nx_perf_apm_action nx_perf_apm_exit(nx_perf_apm *s, unsigned k, const char *why)
 void nx_perf_apm_done(nx_perf_apm *s, const nx_perf_apm_action *a, int ok);
 /* The windows' tag: the configuration in place when handheld and armed, else 0. */
 uint32_t nx_perf_apm_effect(const nx_perf_apm *s, int handheld);
+
+/* ---- Switch 1's battle clock policy (FF7_BATTLE_CLOCK, S1c Task 14; independent of FF7_PERF) ----
+ * Handheld battles run at NX_BCLK_BATTLE_CONF (GPU 384 MHz); while frames run late they boost to NX_BCLK_BOOST_CONF
+ * (GPU 460.8 MHz); everywhere else, and on every exit path, the stock configuration read at start-up. Docked, nothing is
+ * set (apm's Normal-mode configuration only applies handheld). Two pure machines: nx_bclk decides, once per drawn frame
+ * on the game thread, the configuration wanted; nx_bclk_apm, on the main thread's pump, carries it out with apm (one
+ * call at a time, a failed call turning the policy off for the run) and keeps each battle's numbers for its line.
+ * Every threshold is here. */
+#define NX_BCLK_BATTLE_CONF     0x00020004u   /* 1020/384/1331.2 MHz: Nintendo's handheld configuration, battles */
+#define NX_BCLK_BOOST_CONF      0x92220008u   /* 1020/460.8/1331.2 MHz: the boost while frames run late */
+#define NX_BCLK_LATE_PRESENT_US 17500u        /* a late frame: its drawn-frame interval over this, */
+#define NX_BCLK_LATE_WORK_US    16000u        /* ... its game-thread work under this (a CPU load is not late), */
+#define NX_BCLK_LATE_WAIT_US    500u          /* ... and the frame limiter's wait under this (it had no time left to
+                                               * wait: at 30 or 15 FPS, or in slow motion, a frame the limiter paced
+                                               * is not late) */
+#define NX_BCLK_WINDOW          30            /* the last drawn (presented) frames looked at */
+#define NX_BCLK_BOOST_LATE      3             /* late frames among them that boost */
+#define NX_BCLK_QUIET_US        5000000u      /* boosted, no late frame for this long: back to the battle clock */
+#define NX_BCLK_GAP_US          500000u       /* at least this between two changes inside a battle (its entry
+                                               * counts as one); leaving the battle is never held back */
+/* FF7_BATTLE_CLOCK: 0 stock everywhere; 1 battles at NX_BCLK_BATTLE_CONF, no boost; 2 (Switch 1's default) with it */
+enum { NX_BCLK_OFF = 0, NX_BCLK_BATTLE = 1, NX_BCLK_BOOST = 2 };
+#define NX_BCLK_DEFAULT NX_BCLK_BOOST
+/* The setting's text (surrounding blanks ignored): 0, 1 or 2, or -1 when not understood. */
+int nx_bclk_parse(const char *text);
+/* The setting in effect from FF7_BATTLE_CLOCK's text (knob) and FF7_PERF_APM_ALT's (experiment; either may be NULL),
+ * and *from, why: the knob's own value, unset or empty (the default), not understood (the default), or the experiment's
+ * variable is set (off: the experiment wins, one per run). */
+enum { NX_BCLK_FROM_KNOB, NX_BCLK_FROM_UNSET, NX_BCLK_FROM_INVALID, NX_BCLK_FROM_EXPERIMENT };
+int nx_bclk_choose(const char *knob, const char *experiment, int *from);
+/* What a battle wants: stock, the battle clock, the boost. */
+enum { NX_BCLK_W_STOCK = 0, NX_BCLK_W_BATTLE = 1, NX_BCLK_W_BOOST = 2 };
+uint32_t nx_bclk_conf(int want, uint32_t stock);
+/* Whether a drawn frame was late: 1 late, 0 not, -1 not judged (measured 0: the frame limiter's wait or bgfx::frame's
+ * end not seen since the previous drawn frame, as with the "Original" rate, a movie, the quick menu's held frames).
+ * interval: drawn frame to drawn frame (the game thread's, as the frame log's); wait: the limiter's wait inside it;
+ * frame: bgfx::frame inside it (the previous drawn frame's hand-off: where the game thread waits for the render thread,
+ * so for the GPU). The game thread's work is what is left, as FF7_PERF counts it: interval - wait - frame (0 if
+ * negative). */
+int nx_bclk_late(int measured, uint64_t interval_us, uint64_t wait_us, uint64_t frame_us);
+/* The game thread's machine: one step per drawn frame. */
+typedef struct nx_bclk {
+    int setting;                     /* NX_BCLK_OFF / _BATTLE / _BOOST */
+    int off;                         /* an apm call failed (nx_bclk_stop): stock for the rest of the run */
+    int in;                          /* a battle runs on the policy's clocks (it began handheld) */
+    int docked;                      /* the current battle began docked: nothing is set for it */
+    unsigned k;                      /* the current or last battle (nx_perf_battle_step's count) */
+    int want;                        /* NX_BCLK_W_* */
+    uint64_t changed_us;             /* the last change inside the battle (its entry included) */
+    uint64_t late_us;                /* the last late frame (the battle's entry until one comes) */
+    unsigned char ring[NX_BCLK_WINDOW];   /* the last drawn frames: 1 late */
+    unsigned pos, nlate;
+} nx_bclk;
+void nx_bclk_init(nx_bclk *s, int setting);
+/* step: nx_perf_battle_step's result for this frame (1 entry, -1 left, 0), k its battle number; handheld: now;
+ * late: nx_bclk_late's. Returns the configuration wanted now (NX_BCLK_W_*). Boosted when NX_BCLK_BOOST_LATE of the last
+ * NX_BCLK_WINDOW drawn frames were late, back to the battle clock after NX_BCLK_QUIET_US without one, neither within
+ * NX_BCLK_GAP_US of the battle's last change; frames while docked change nothing (no action on a dock or undock). */
+int nx_bclk_frame(nx_bclk *s, int step, unsigned k, int handheld, uint64_t now_us, int late);
+/* The pump said an apm call failed: stock from now on. */
+void nx_bclk_stop(nx_bclk *s);
+
+/* The main thread's machine: what the game thread wants, carried out. */
+typedef struct nx_bclk_line { unsigned k, boosts; uint64_t boost_us; } nx_bclk_line;
+typedef struct nx_bclk_apm {
+    uint32_t stock;
+    uint32_t set;                    /* the configuration in place (stock until a battle sets one) */
+    int off;                         /* a call failed: only stock is set from then on (once on the pump; the exit
+                                      * paths try again) */
+    int restore_tries;               /* failed restores since the last good one */
+    int said_docked;
+    nx_bclk_line cur;                /* the battle whose clocks are in place (k 0: none) */
+    uint64_t boost_t0;               /* when the boost in place was set */
+    nx_bclk_line done;               /* a battle over, its line due (k 0: none) */
+} nx_bclk_apm;
+enum { NX_BCLK_ACT_NONE, NX_BCLK_ACT_SET, NX_BCLK_ACT_SAY_DOCKED };
+typedef struct nx_bclk_action {
+    int act;                         /* NX_BCLK_ACT_* */
+    uint32_t conf;                   /* SET: the configuration to set */
+    unsigned k;                      /* the battle it belongs to */
+    const char *why;                 /* a SET to stock: "left", "the game's teardown", "off", an exit path's; else "" */
+} nx_bclk_action;
+void nx_bclk_apm_init(nx_bclk_apm *s, uint32_t stock);
+/* One pump step: want, k and docked as the game thread published them; exiting once the game's teardown has begun. */
+nx_bclk_action nx_bclk_apm_step(nx_bclk_apm *s, int want, unsigned k, int docked, int exiting, uint64_t now_us);
+/* An exit path: stock back if anything else is set. */
+nx_bclk_action nx_bclk_apm_exit(nx_bclk_apm *s, const char *why);
+/* The action's outcome (ok: apm accepted it), at now_us. */
+void nx_bclk_apm_done(nx_bclk_apm *s, const nx_bclk_action *a, int ok, uint64_t now_us);
+/* A finished battle's line, once (then cleared): "nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at
+ * 460.8 MHz". Returns the length, 0 when none is due (or it does not fit). */
+int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n);
 /* ---- hitches (FF7_PERF): a drawn game frame over NX_PERF_HITCH_US, or one whose render frame took that long ----
  * Game thread: the drawn interval's split (work, the limiter's wait, bgfx.frame), the scene, and every timed part of
  * the work counted for that interval alone (reset at each drawn frame): the file calls (each with its count, time and

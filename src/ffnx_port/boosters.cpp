@@ -369,6 +369,14 @@ static bool frame_skip_next(bool movie) {
     return true;
 }
 
+#ifdef __SWITCH__
+// ff7-recomp-nx (S1c Task 14): the frame limiter's wait, stamped every frame on the game thread (the system tick:
+// cntpct, as armGetSystemTick reads it; 0 until the first): it begins in ffnx_recomp::step_code and ends in
+// ffnx_catch_up_owed below. Switch 1's battle clock policy (src/nx/nx_perf_sys.c) reads them at each drawn frame: a
+// frame the limiter had time to wait in was not late, and the game's work is what follows the wait's end.
+extern "C" { uint64_t ff7r_limit_wait_begin, ff7r_limit_wait_end; }
+#endif
+
 // FFNx ff7_limit_fps (ffnx_edit_android.py), after its wait: how many frame periods of lost time
 // the limiter may keep owing, so the next frames run without waiting until the game is back on
 // time (deadline pacing). 0 = pace from now, as FFNx does (catch-up off, sped up, slow motion,
@@ -377,6 +385,9 @@ extern "C" int ffnx_catch_up_bank() { return g_catch_up_active && g_catch_up_ban
 // ... and, right after, how many periods it still owes (0 when not banking).
 extern "C" void ffnx_catch_up_owed(double periods) {
     FF7R_PERF(ff7r_perf_limit_end());   // FF7_PERF: the limiter's wait ends (it began in ffnx_recomp::step_code)
+#ifdef __SWITCH__
+    ff7r_limit_wait_end = ff7r_perf_ticks();   // ff7-recomp-nx (S1c Task 14): the battle clock's late-frame rule
+#endif
     g_owed = periods;
     g_wait_end = std::chrono::steady_clock::now();
 }

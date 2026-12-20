@@ -16,10 +16,16 @@
  *     thread sets it at each battle's entry and end (the same battle count), and the pump logs each battle's choice;
  *   - FF7_GL_BUFRING (Switch 1; independent of FF7_PERF; default 1): bgfx writes each dynamic buffer update through a
  *     ring of 3 GL buffers while bgfx_nx_gl_bufring (patches/bgfx/nx-0007) is set: set once here;
+ *   - FF7_BATTLE_CLOCK (S1c Task 14, Switch 1; independent of FF7_PERF; default 2): the battle clock policy. The game
+ *     thread decides each drawn frame which configuration the battle wants (nx_perf.h nx_bclk: the battle count above,
+ *     and whether the frame was late, from its interval and the frame limiter's stamps) and publishes it in one atomic;
+ *     the pump carries it out through the same held apm reference as the experiment, logs each battle's line at its
+ *     end, and nx_perf_apm_restore puts stock back on every exit path;
  *   - the render thread's placement: its core and its time on each core, sampled with its CPU time.
  * The samples are published through a sequence count per slot (one writer each), read on the game thread when the
  * window's sys line is formatted (nx_perf_sys_put, called by nx_frames_tick). Nothing here logs from another thread
- * than the pump, holds a service, makes a thread or runs at exit. */
+ * than the pump (and nx_main's exit paths, on the same main thread), holds a service past an exit path, makes a thread
+ * or runs at exit. */
 #include "nx_frames.h"
 #include "nx_log.h"
 #include "nx_perf.h"
@@ -206,6 +212,190 @@ void nx_perf_apm_setup(void)
             "the stock 0x%08X (%s MHz); docked, nothing is set", (unsigned)v, c->clocks, (unsigned)stock, clocks_of(stock));
 }
 
+/* ---- FF7_BATTLE_CLOCK: the battle clock policy (Switch 1) ---- */
+
+/* The game thread's machine (nx_bclk) decides; it publishes the battle's number, its want, whether it began docked and
+ * the late frames in the window in one word, g_bclk_pub (k << 32 | late count << 8 | docked << 2 | want). The pump's
+ * machine (nx_bclk_apm) carries it out on the main thread and says a failed apm call back through g_bclk_stop, after
+ * which the game thread wants stock for the rest of the run. */
+static int g_bclk_on;                   /* the policy runs: written by nx_perf_bclk_setup before the game thread starts */
+static nx_bclk_apm g_bc;                /* main thread */
+static _Atomic uint64_t g_bclk_pub;     /* game thread -> pump */
+static atomic_int g_bclk_stop;          /* pump -> game thread: an apm call failed */
+
+static uint64_t us_of(uint64_t ticks) { return armTicksToNs(ticks) / 1000; }
+
+#ifndef __SWITCH2__
+/* src/ffnx_port (FFNx's frame limiter, ff7_limit_fps, on the game thread): the system tick at its wait's start
+ * (ffnx_recomp::step_code) and end (ffnx_catch_up_owed), each frame. */
+extern uint64_t ff7r_limit_wait_begin, ff7r_limit_wait_end;
+static nx_bclk g_bclk;                  /* game thread (set up by nx_perf_bclk_setup before it starts) */
+static uint64_t g_bclk_prev;            /* game thread: the previous drawn frame's tick */
+static uint64_t g_bclk_said;            /* game thread: the word last published */
+#endif
+
+void nx_perf_bclk_setup(void)
+{
+    const char *e = getenv("FF7_BATTLE_CLOCK");
+#ifdef __SWITCH2__
+    if (e && *e)
+        nx_logf("nx: battle clock: FF7_BATTLE_CLOCK=%s: ignored: the battle clock policy is Switch 1's (Switch 2 runs "
+                "stock clocks)", e);
+#else
+    int from = NX_BCLK_FROM_UNSET;
+    const int v = nx_bclk_choose(e, getenv("FF7_PERF_APM_ALT"), &from);
+    if (from == NX_BCLK_FROM_EXPERIMENT) {
+        nx_logf("nx: battle clock: off: FF7_PERF_APM_ALT is set (its battle clock experiment runs instead; one per run)");
+        return;
+    }
+    const char *how = "";
+    if (from == NX_BCLK_FROM_INVALID) {
+        nx_logf("nx: battle clock: FF7_BATTLE_CLOCK=%s: not understood (0, 1 or 2): Switch 1's default %d", e,
+                NX_BCLK_DEFAULT);
+        how = " (Switch 1's default)";
+    } else if (from == NX_BCLK_FROM_UNSET) {
+        how = " (unset: Switch 1's default)";
+    }
+    if (v == NX_BCLK_OFF) {
+        nx_logf("nx: battle clock: FF7_BATTLE_CLOCK=0: off: stock clocks everywhere");
+        return;
+    }
+    uint32_t stock = 0;
+    const Result rc = apm_read_normal(&stock);
+    if (R_FAILED(rc)) {
+        nx_logf("nx: battle clock: reading the handheld configuration failed (rc 0x%x): off, stock clocks everywhere",
+                (unsigned)rc);
+        return;
+    }
+    nx_bclk_init(&g_bclk, v);
+    nx_bclk_apm_init(&g_bc, stock);
+    g_bclk_on = 1;
+    nx_frames_apm_armed();   /* nx_frames_tick calls nx_perf_sys_mode: the battle count, the clock's decisions */
+    if (v == NX_BCLK_BOOST)
+        nx_logf("nx: battle clock: FF7_BATTLE_CLOCK=2%s: handheld battles run at 0x%08X (%s MHz), boosted to 0x%08X "
+                "(%s MHz) while frames run late (%d of the last %d drawn frames over %.1f ms with game work under %.1f ms "
+                "and no frame-limiter wait; back after %u s without one; at most one change per %u ms); elsewhere the "
+                "stock 0x%08X (%s MHz); docked, nothing is set", how, NX_BCLK_BATTLE_CONF, clocks_of(NX_BCLK_BATTLE_CONF),
+                NX_BCLK_BOOST_CONF, clocks_of(NX_BCLK_BOOST_CONF), NX_BCLK_BOOST_LATE, NX_BCLK_WINDOW,
+                NX_BCLK_LATE_PRESENT_US / 1000.0, NX_BCLK_LATE_WORK_US / 1000.0, NX_BCLK_QUIET_US / 1000000u,
+                NX_BCLK_GAP_US / 1000u, (unsigned)stock, clocks_of(stock));
+    else
+        nx_logf("nx: battle clock: FF7_BATTLE_CLOCK=1: handheld battles run at 0x%08X (%s MHz), no boost; elsewhere the "
+                "stock 0x%08X (%s MHz); docked, nothing is set", NX_BCLK_BATTLE_CONF, clocks_of(NX_BCLK_BATTLE_CONF),
+                (unsigned)stock, clocks_of(stock));
+#endif
+}
+
+/* The game thread, each drawn frame (now: its tick, taken just before bgfx::frame): was the frame late, and what the
+ * battle wants. The signals, all in system ticks on this thread (nx_perf.h nx_bclk_late):
+ *   interval = now - the previous drawn frame's tick (nx_frames_tick's, as the frame log's frame time);
+ *   frame    = bgfx_end - that tick: the previous frame's bgfx::frame, where the game thread waits for the render thread
+ *              (nx_frames_bgfx_done, from ff7_platform_window right after it);
+ *   wait     = ff7r_limit_wait_end - ff7r_limit_wait_begin: FFNx's frame-limiter wait (src/ffnx_port's stamps);
+ *   work     = interval - wait - frame (as FF7_PERF's work column).
+ * A frame whose bgfx::frame end or limiter wait does not fall inside its interval is not judged. No IPC:
+ * appletGetOperationMode is libnx's cached read. */
+static void bclk_frame(int step, unsigned k, uint64_t now, uint64_t bgfx_end)
+{
+#ifdef __SWITCH2__
+    (void)step; (void)k; (void)now; (void)bgfx_end;
+#else
+    if (atomic_load_explicit(&g_bclk_stop, memory_order_relaxed) && !g_bclk.off) nx_bclk_stop(&g_bclk);
+    int late = -1;
+    if (g_bclk_prev && now > g_bclk_prev) {
+        const uint64_t b = ff7r_limit_wait_begin, e = ff7r_limit_wait_end;
+        const int measured = b > g_bclk_prev && e >= b && e <= now && bgfx_end > g_bclk_prev && bgfx_end <= now;
+        late = nx_bclk_late(measured, us_of(now - g_bclk_prev), measured ? us_of(e - b) : 0,
+                            measured ? us_of(bgfx_end - g_bclk_prev) : 0);
+    }
+    g_bclk_prev = now;
+    const int handheld = appletGetOperationMode() == AppletOperationMode_Handheld;
+    const int want = nx_bclk_frame(&g_bclk, step, k, handheld, us_of(now), late);
+    const unsigned nlate = g_bclk.nlate > 255 ? 255 : g_bclk.nlate;
+    const uint64_t pub = (uint64_t)g_bclk.k << 32 | (uint64_t)nlate << 8 | (uint64_t)(g_bclk.docked ? 1 : 0) << 2 |
+                         (uint64_t)want;
+    if (pub != g_bclk_said) {
+        g_bclk_said = pub;
+        atomic_store_explicit(&g_bclk_pub, pub, memory_order_release);
+    }
+#endif
+}
+
+/* a finished battle's line, when one is due */
+static void bclk_line(void)
+{
+    char line[128];
+    if (nx_bclk_apm_take_line(&g_bc, line, sizeof line) > 0) nx_logf("%s", line);
+}
+
+/* Carries out a's action (the main thread): a set through this file's held apm reference (taken first if not held), kept
+ * while a configuration other than stock is in place and dropped once stock is back, or always when final (an exit
+ * path). A failed call: one line with its rc, and the policy is off for the rest of the run (the game thread is told;
+ * stock is set back once, then on the exit paths). With FF7_PERF on, each change is logged with what apm reads back and
+ * the clocks clkrst reads after it. nlate: the late frames in the window when the game thread published (for that
+ * line). */
+static void bclk_apply(const nx_bclk_action *a, int final, unsigned nlate)
+{
+    if (a->act == NX_BCLK_ACT_SAY_DOCKED) {
+        nx_logf("nx: battle clock: battle %u: docked: nothing set (the battle clock runs handheld only; this is said once)",
+                a->k);
+        return;
+    }
+    if (a->act != NX_BCLK_ACT_SET) {
+        if (final) apm_release();
+        bclk_line();
+        return;
+    }
+    uint32_t back = 0;
+    Result rc = g_held ? 0 : apm_hold();
+    if (R_SUCCEEDED(rc)) rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, a->conf);
+    if (R_SUCCEEDED(rc)) rc = apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, &back);
+    const int restore = a->conf == g_bc.stock;
+    nx_bclk_apm_done(&g_bc, a, R_SUCCEEDED(rc), us_of(armGetSystemTick()));
+    if (final || g_bc.set == g_bc.stock) apm_release();
+    char what[64] = "";
+    if (a->why[0]) snprintf(what, sizeof what, " (%s)", a->why);
+    if (R_FAILED(rc)) {
+        atomic_store_explicit(&g_bclk_stop, 1, memory_order_relaxed);
+        nx_logf("nx: battle clock: battle %u%s: apm configuration 0x%08X (%s MHz) failed (rc 0x%x): the battle clock is "
+                "off for the rest of this run (stock clocks)%s; apm session %s", a->k, what, (unsigned)a->conf,
+                clocks_of(a->conf), (unsigned)rc,
+                g_bc.set == g_bc.stock ? "" : restore ? "; stock is tried again at the exit" : "; stock is set back next",
+                g_held ? "still held (stock not back yet)" : "released");
+        return;
+    }
+    if (__atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE)) {
+        unsigned mhz[3];
+        const char *via;
+        nx_frames_read_clocks(mhz, &via);
+        nx_logf("nx: battle clock: battle %u%s: 0x%08X (%s MHz) rc 0x0 (late frames %u of the last %d); apm reads back "
+                "0x%08X, %s clocks now %u/%u/%u MHz; apm session %s", a->k, what, (unsigned)a->conf, clocks_of(a->conf),
+                nlate, NX_BCLK_WINDOW, (unsigned)back, via, mhz[0], mhz[1], mhz[2],
+                g_held ? "held until stock is back" : "released");
+    }
+    bclk_line();
+}
+
+/* the pump, every 10 ms: the game thread's want carried out; exiting (the game's teardown): stock */
+static void bclk_pump(int exiting)
+{
+    if (!g_bclk_on) return;
+    const uint64_t pub = atomic_load_explicit(&g_bclk_pub, memory_order_acquire);
+    const nx_bclk_action a = nx_bclk_apm_step(&g_bc, (int)(pub & 3), (unsigned)(pub >> 32), (int)(pub >> 2 & 1), exiting,
+                                              us_of(armGetSystemTick()));
+    bclk_apply(&a, 0, (unsigned)(pub >> 8 & 0xff));
+    const int handheld = appletGetOperationMode() == AppletOperationMode_Handheld;
+    atomic_store_explicit(&g_effect, handheld ? g_bc.set : 0, memory_order_relaxed);
+}
+
+/* an exit path (nx_perf_apm_restore): stock back if anything else is in place, the reference released */
+static void bclk_restore(const char *why)
+{
+    if (!g_bclk_on) return;
+    const nx_bclk_action a = nx_bclk_apm_exit(&g_bc, why);
+    bclk_apply(&a, 1, 0);
+}
+
 /* ---- FF7_GL_NOFINISH: bgfx's glFinish after the swap (Switch 1) ---- */
 
 /* patches/bgfx/nx-0006 (bgfx.cpp): non-zero, the OpenGL renderer's flip() skips its glFinish; read there once a frame */
@@ -304,11 +494,11 @@ static void nofinish_pump(void)
         nx_logf("nx: perf: glfinish battle %u: keep (stock: glFinish after every swap)", k);
 }
 
-uint32_t nx_perf_sys_mode(int mode, int *finish)
+uint32_t nx_perf_sys_mode(int mode, uint64_t now, uint64_t bgfx_end, int *finish)
 {
     *finish = 0;
     const int apm = atomic_load_explicit(&g_armed, memory_order_relaxed);
-    if (!apm && g_nofinish < 0) return 0;
+    if (!apm && g_nofinish < 0 && !g_bclk_on) return 0;
     unsigned k;
     const int step = nx_perf_battle_step(&g_battle, mode, &k);
     if (step) {
@@ -317,9 +507,10 @@ uint32_t nx_perf_sys_mode(int mode, int *finish)
         /* FF7_GL_NOFINISH=alt: set here, on the frame the battle starts or ends (no IPC: a flag bgfx reads) */
         if (g_nofinish == NX_PERF_NOFINISH_ALT) nofinish_set(nx_perf_nofinish_skip(g_nofinish, step > 0, k));
     }
+    if (g_bclk_on) bclk_frame(step, k, now, bgfx_end);
     if (g_nofinish >= 0)
         *finish = __atomic_load_n(&bgfx_nx_gl_nofinish, __ATOMIC_RELAXED) ? NX_PERF_FINISH_SKIP : NX_PERF_FINISH_KEEP;
-    return apm ? atomic_load_explicit(&g_effect, memory_order_relaxed) : 0;
+    return apm || g_bclk_on ? atomic_load_explicit(&g_effect, memory_order_relaxed) : 0;
 }
 
 /* Carries out a's action. A set goes through this file's held reference (taken first if not held); the reference is
@@ -365,6 +556,7 @@ static void apm_apply(const nx_perf_apm_action *a, int final)
 
 void nx_perf_apm_restore(const char *why)
 {
+    bclk_restore(why);   /* the battle clock's stock back first (it and the experiment never both run) */
     if (!g_apm.alt && !g_held) return;
     const nx_perf_apm_action a = nx_perf_apm_exit(&g_apm, atomic_load(&g_battle_k), why);
     apm_apply(&a, 1);
@@ -386,6 +578,7 @@ void nx_perf_sys_pump(int exiting)
 {
     static uint64_t last_sample, last_read;
     apm_pump(exiting);
+    bclk_pump(exiting);
     if (!exiting) nofinish_pump();
     if (!__atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE)) return;
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();

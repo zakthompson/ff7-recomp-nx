@@ -270,6 +270,10 @@ void verify_code_writes() {
     if (g_verified < g_code_writes.size()) verify_code_writes_locked();
 }
 
+#ifdef __SWITCH__
+extern "C" uint64_t ff7r_limit_wait_begin;   // boosters.cpp (S1c Task 14): the frame limiter's wait, its start
+#endif
+
 // Game frames so far: step_code runs once per game frame (ff7_limit_fps, or the "Original" rate's per-frame hook), never
 // while the quick menu holds the game (the M3 fixture's pause check reads it; game thread).
 uint64_t game_frames() { return g_step_frame; }
@@ -296,6 +300,11 @@ void step_code() {
     // FF7_PERF: the limiter's wait starts here (ff7_limit_fps calls this first; the work above is the game's), and ends
     // at ffnx_catch_up_owed (boosters.cpp). The "Original" rate's call has no wait: no end, nothing counted.
     FF7R_PERF(ff7r_perf_limit_begin());
+#ifdef __SWITCH__
+    // ff7-recomp-nx (S1c Task 14): the same start for Switch 1's battle clock (boosters.cpp ff7r_limit_wait_begin; with
+    // no end after it, as at the "Original" rate, its frame is not judged)
+    ff7r_limit_wait_begin = ff7r_perf_ticks();
+#endif
 }
 
 // A stepped immediate that the game stores into a variable only once (the world map's

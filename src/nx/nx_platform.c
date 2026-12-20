@@ -192,6 +192,7 @@ static void platform_init(void)
 
 void *ff7_platform_window(int *width, int *height)
 {
+    nx_frames_bgfx_done();   /* S1c Task 14: right after bgfx::frame (FFNx ff7rFrame's surface check), for the battle clock */
     platform_init();
     u32 w = 0, h = 0;
 #ifdef __SWITCH2__

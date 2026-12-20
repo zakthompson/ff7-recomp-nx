@@ -35,7 +35,8 @@ SERVICES = ("time", "clkrst", "pcv", "nifm", "set", "setsys", "psm", "apm", "pl"
 # open and close in different named methods of one object, by design: (file, opening function) -> closing function
 PAIRS = {("src/launcher/ui/nx_audio_player.cpp", "open_driver"): "audren_exit",
          # S1c fix round 1: FF7_PERF_APM_ALT holds an apm reference from a raised configuration's set until stock is
-         # back on it; every exit path (nx_perf_apm_restore, before exit(), return and svcExitProcess) releases it
+         # back on it, and so does FF7_BATTLE_CLOCK (S1c Task 14, through the same apm_hold); every exit path
+         # (nx_perf_apm_restore, before exit(), return and svcExitProcess) releases it
          ("src/nx/nx_perf_sys.c", "apm_hold"): "apm_release"}
 CONTROL = {"if", "for", "while", "switch", "catch"}
 INIT = re.compile(r"\b(" + "|".join(SERVICES) + r")Initialize\b")
