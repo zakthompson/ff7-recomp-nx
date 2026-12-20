@@ -485,7 +485,7 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
   - Claude changes only `config/env.txt` and moves `logs/` files. It never writes, renames or deletes anything else on
     the card: saves, keys, `atmosphere/` and the game files stay as they are. The two new save files stay too; Zak can
     overwrite them later.
-- **Zak's steps.** Two boots (Part A), then Parts B, C and D if there is time.
+- **Zak's steps.** Two boots (Part A), then Parts B, C, D and E if there is time.
   - Stay handheld for the walks. Screen during loads: black fades, the battle swirl and the save screen, as usual.
   - Docking and HOME are safe only while the launcher, hbmenu or the title shows. Never use them during a fade, the
     swirl, a fight or the save screen: it would land in the numbers.
@@ -550,6 +550,20 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
      6. Walk until one more battle has started and ended, handheld. A fourth, handheld again, if one comes quickly.
      7. Quick menu -> Quit to launcher -> Exit, start ftpd, and say "part D done". Say if any swirl looked wrong, and
         which battle (1-4).
+  7. **Part E (optional; Switch 1; Echo-S on; the kept mod textures add-on below; about 10 minutes).** Same card;
+     `config/env.txt` as in boot 2 (`FF7_PERF=1` only). Handheld for the whole part; HOME only at the launcher or the
+     title.
+     1. Start the game. If the title shows (Quick Launch), use Quick menu -> Quit to launcher.
+     2. In the launcher's Mods, turn Echo-S on (press A on its row; the right side reads On). Day Night may be on too,
+        as in Part B. Press Play. The first start with mods on can take longer on a black screen: press nothing.
+     3. At the title, load the save at the opening reactor.
+     4. Walk until **three battles** have started and ended (the Guard Scorpion and random encounters; win or flee).
+        After each battle, when the field shows again, open the menu once, look at it for a second, and close it.
+        Screen during loads: black fades, the swirl and the spoils screen, as usual.
+     5. Watch the menus, the battle menus and the text: say if a letter, a window or an icon looks wrong (a wrong
+        picture, garbled, missing, or the plain game look where Echo-S's look was before), and after which battle.
+     6. Quick menu -> Quit to launcher. In Mods, turn Echo-S (and Day Night) off again. Choose Exit, start ftpd and say
+        "part E done". Claude pulls the logs.
 - **What Claude reads** (per boot, from that boot's pulled logs; the `[ff7]` and `[paths]` lines are in ff7.log /
   ff7.prev.log, the perf lines in nx.log, cut at the `==== nx boot ====` markers; strings checked against `src/` on
   2026-12-20):
@@ -590,7 +604,7 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
     1.3).
 - **Pull (Claude):** after each boot, at the between-boot step: the four logs and `ff7.prev.log` (ff7.log keeps one
   previous start). After the last part, set `config/env.txt` back (remove `FF7_PERF` and any `FF7_PATH_INDEX` line),
-  and check from launcher.log that the Part B mods ended switched off.
+  and check from launcher.log that the Part B and Part E mods ended switched off.
 - **Pass:**
   - The index lines are off (boot 1) and on (boot 2).
   - The walk finished in both boots.
@@ -639,6 +653,35 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
     Part C: no glitch in either battle on Switch 2. Part D: `tex+ 4` again after each dock change, then reused, and no
     glitch on the TV or after undocking. A glitch only in a battle that reused the textures (battle 2 or later with no
     `tex+ 4` before it) points at a reused texture: record it, and the switch is `FF7_SWIRL_KEEP=0`.
+- **Q-S1c-7 add-on 2: mod textures kept between mode changes (S1c Task 11, FFNx `nx-0024`; same Switch 1 card; Part E
+  carries it).**
+  - Why: the game frees its textures at every mode change and loads them again right after. With Echo-S each load
+    opened the mod's DDS file again: in Q-S1c-2 the battle ends spent 80-117 ms on it (`tex game 10/... mod
+    16/6.0/115.7` at L4003, 117 ms at L4342; the post-battle menu 86 ms) and the field returns 69-87 ms. Now a mod
+    texture the game frees stays on the GPU, and the next load of the very same file of the same mod takes it again.
+    At most 64 MB of freed textures are kept (`FF7_TEXKEEP_MB`, default 64; `FF7_TEXKEEP_MB=0` is the old way, no new
+    build). Any mod's textures, not only Echo-S's.
+  - Build: the kit must be made at or after the Task 11 commit (FFNx `nx-0024`, with `nx-0021` to `nx-0023`). Leave
+    `FF7_TEXKEEP_MB` out of `config/env.txt`.
+  - **Zak:** Part E above. Say if any menu, battle menu or text looked wrong, and after which battle.
+  - **What Claude reads** (strings checked against `patches/ffnx/nx-0024` and `src/nx/nx_perf.c` on 2026-12-20):
+    - once per game start: FFNx.log `FF7_TEXKEEP_MB=64 (unset: the default): mod textures the game frees stay on the
+      GPU, up to 64 MB of them (the least recently freed go first), and are used again when the same file of the same
+      mod is loaded`, and the same line in nx.log after `ffnx: `. Not expected: `... (not understood, 0 to 2048: the
+      default)`, `FF7_TEXKEEP_MB: ... cannot be named exactly ... (said once)`, `FF7_TEXKEEP_MB: all 1024 kept textures
+      are in use or freed this frame: ... (said once)`. Allowed, said once: `FF7_TEXKEEP_MB: the 64 MB budget is
+      reached: ...` and `FF7_TEXKEEP_MB: <file> (N bytes) is bigger than the 64 MB budget: not kept`;
+    - at each battle end, the post-battle menu and each field return: the hitch files line's `tex game n/ms mod
+      n/MB/ms (png n/ms) kept n/MB`. Expected: `kept` about 16/6.0 where `mod` was 16/6.0/115.7, and `mod` down to
+      the probes for files no mod has (a few ms); the battle-end stop about 80-110 ms shorter than Q-S1c-2's 215-280
+      ms, or no hitch line at all;
+    - the windows' `nx: perf: mode M res: ... | kept N B.BMB, aside B.BMB`: what was taken from the kept textures, and
+      the freed ones held (the memory cost beyond stock; at most 64 MB);
+    - the rt line's `tex+` and `tex-` at those stops: fewer than before (the kept ones are neither destroyed nor made);
+    - `"$PY" tools/nx/perf_report.py <nx.log>` (it reads `kept`).
+  - **Pass:** the battle-end and field-return stops shorter by about the `mod` time they no longer spend, `kept` at each
+    one, and no texture Zak saw wrong or missing. A wrong texture only after a battle points at a kept one: record it
+    (which picture, after which battle), and the switch is `FF7_TEXKEEP_MB=0`.
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
