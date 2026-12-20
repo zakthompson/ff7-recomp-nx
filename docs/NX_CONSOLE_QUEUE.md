@@ -291,14 +291,27 @@ now gets a stdio buffer of `FF7_READ_BUF_KB` (default 16 KB; `0` = stdio's own, 
   1. **Pick the walk once:** a save that is 2 field transitions (doors or screen edges) before a fixed fight (a boss or
      a scripted battle, so every boot gets the same battle), and one spell you will cast in it. Note the save, the two
      transitions, the fight and the spell.
-  2. **Boot 1 (`FF7_READ_BUF_KB=0`).** Start "FF7 Recomp NX" (press Play if the launcher shows). Black until the title:
-     press nothing. Load the save, go through the 2 transitions, enter the fight, cast the spell once (its first cast
-     in this boot), then leave: win, or Quick menu (hold Minus, press Plus) -> Quit to launcher. Choose Exit (hbmenu
-     shows), start ftpd and tell Claude. Claude sets `FF7_READ_BUF_KB=16` (one line) and says go.
-  3. **Boot 2 (`=16`):** the same as boot 1, from the same save. Exit, ftpd, tell Claude; Claude sets `=64`.
-  4. **Boot 3 (`=64`):** the same again. Exit to hbmenu, start ftpd, tell Claude the session is done.
-- **What Claude reads** (per boot, cut at the `==== nx boot ====` markers; strings checked against `src/` on
-  2026-12-19):
+  2. **Boot 1 (`FF7_READ_BUF_KB=0`).**
+     1. Start "FF7 Recomp NX" from the donor title. If the launcher shows, press Play. The screen is black until the
+        title shows: press nothing.
+     2. Load the save, go through the 2 transitions, enter the fight, and cast the spell once (its first cast in this
+        boot). Win the fight or not, as you like.
+     3. Quick menu (hold Minus, press Plus) -> Quit to launcher. The screen is black for up to 15 s: press nothing.
+        Then the launcher shows. Choose Exit: hbmenu shows.
+     4. **Between boots (FTP must be up now, and stay up until Claude says go).** In hbmenu start ftpd; its screen
+        shows the address. Tell Claude "boot 1 done" and leave ftpd's screen up. Claude does two things (about 2
+        minutes) and says go:
+        - pulls `logs/ff7.log`, `logs/nx.log`, `logs/FFNx.log` and `logs/launcher.log` into its boot-1 folder. ff7.log
+          keeps only the previous start (as ff7.prev.log), so boot 1's `[ff7] files:` line is gone by the end of
+          boot 3 unless it is pulled now;
+        - sets `FF7_READ_BUF_KB=16` in `config/env.txt` (one line).
+     5. When Claude says go, close ftpd (press Plus): hbmenu shows.
+  3. **Boot 2 (`=16`):** steps 2.1 to 2.5 again, from the same save. At 2.4 say "boot 2 done": Claude pulls the four
+     logs into its boot-2 folder and sets `=64`.
+  4. **Boot 3 (`=64`):** steps 2.1 to 2.3 again. Then in hbmenu start ftpd and tell Claude "session done"; leave ftpd
+     up until Claude has pulled the logs (about 2 minutes).
+- **What Claude reads** (per boot, from that boot's pulled logs: `[ff7] files:` is in ff7.log, the perf lines are in
+  nx.log, cut at the `==== nx boot ====` markers; strings checked against `src/` on 2026-12-19):
   - once per boot, at the start: `[ff7] files: read buffer N KB (FF7_READ_BUF_KB); stdio's own B B, st_blksize S`
     (N = 0, 16, 64 in order). Record B and S: the inference is B = 1024 and S = 0, which explains why a seek drops the
     buffer (newlib's seek optimisation is off when the buffer is not st_blksize). Not expected:
@@ -311,7 +324,8 @@ now gets a stdio buffer of `FF7_READ_BUF_KB` (default 16 KB; `0` = stdio's own, 
 - **Expected:** the read count n the same in all three boots (the buffer changes card reads, not the game's reads); at
   16 KB, `reads` ms about <= 40 at battle entry (81-188 before) and <= 20 for the first spell (44-78); the boot
   window's reads <= 60 ms. If 64 KB beats 16, Task 8 makes 64 the default.
-- **Pull (Claude):** the four logs; then set `config/env.txt` back (remove `FF7_PERF` and `FF7_READ_BUF_KB`).
+- **Pull (Claude):** the four logs after **each** boot, at the between-boot step (ff7.log rotates at every game start
+  and keeps one previous start). After boot 3, set `config/env.txt` back (remove `FF7_PERF` and `FF7_READ_BUF_KB`).
 - **Pass:** the three `[ff7] files:` lines with N = 0, 16, 64; the walk finished in each boot; no crash; the numbers
   decide the default (Task 8).
 
