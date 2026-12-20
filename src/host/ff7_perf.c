@@ -15,7 +15,8 @@ void (*ff7r_perf_thread_sampler)(int which) = 0;
 
 /* pcrecomp's ReadFile probe (patches/pcrecomp/nx-0010): before (phase 0) and after (phase 1, the bytes read) */
 extern void (*hle_read_probe)(int phase, uint32_t bytes);
-/* pcrecomp's CreateFileA probe (nx-0011): t0 0 before (returns the start), then the start, the host path, the result */
+/* pcrecomp's CreateFileA probe (nx-0011): t0 0 before (returns the start), then the start, the host path, the result
+ * (1 opened, 0 failed, -1 not tried: the path index said missing, nx-0013) */
 extern uint64_t (*hle_open_probe)(uint64_t t0, const char *host, int ok);
 /* src/ffnx_port/mode_hook.cpp, in FFNx builds only (the Mac's link names them with -U without FFNx: cmake/ff7core.cmake) */
 extern int ff7_current_mode(void) __attribute__((weak));
@@ -654,8 +655,8 @@ static void k_read_probe(int phase, uint32_t bytes)
 
 static uint64_t k_open_probe(uint64_t t0, const char *host, int ok)
 {
-    if (t0) {   /* the end of a timed call */
-        ff7r_perf_file(FF7R_PERF_FILE_FOPEN, t0, ok, host);
+    if (t0) {   /* the end of a timed call; ok -1: not opened, the path index said missing (pcrecomp nx-0013) */
+        ff7r_perf_file(ok < 0 ? FF7R_PERF_FILE_ABSENT : FF7R_PERF_FILE_FOPEN, t0, ok > 0, host);
         return 0;
     }
     if (host) return 0;   /* the end of an untimed one: no clock read */

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds and runs tests/hle/test_paths.c on the host: src/hle/ff7_paths.c against the test's own
 # getcwd/stat/opendir stubs (renamed in via -D) and a stub mod redirect, with the path index off and on. Then tests/hle/test_files.c:
-# src/hle/ff7_files.c (read buffers) against the real libc, and tests/hle/test_probe_skip.c: src/hle/ff7_probe_skip.c
+# src/hle/ff7_files.c (read buffers, and the path index hooks it gives pcrecomp) against the real libc, and tests/hle/test_probe_skip.c: src/hle/ff7_probe_skip.c
 # (FFNx's probes into folders that are not there) with a fake card and mod overlay, and tests/hle/test_path_index.c:
 # src/hle/ff7_path_index.c (the in-memory index of the game folder and the mod cache) on a fake filesystem and on real
 # temp folders, under -fsanitize=thread when the host compiler has it (else address). Output goes to build/test_paths.
@@ -22,7 +22,7 @@ CC="${CC:-clang}"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/external/pcrecomp/runtime/win32hle" -I"$ROOT/external/pcrecomp/runtime/recomp32" \
   -c "$ROOT/src/hle/ff7_files.c" -o "$O/ff7_files.o"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -c "$ROOT/tests/hle/test_files.c" -o "$O/test_files.o"
-"$CC" "$O/ff7_files.o" "$O/test_files.o" -o "$O/test_files"
+"$CC" "$O/ff7_files.o" "$O/test_files.o" "$O/ff7_path_index_plain.o" -lpthread -o "$O/test_files"
 "$O/test_files"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -I"$ROOT/src/mods" -c "$ROOT/src/hle/ff7_probe_skip.c" -o "$O/ff7_probe_skip.o"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -c "$ROOT/tests/hle/test_probe_skip.c" -o "$O/test_probe_skip.o"

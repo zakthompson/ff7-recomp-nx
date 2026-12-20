@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = "src/launcher/"
 
 NOTIFIES = "notifies (ff7_pathindex_note after the write)"
+NOTIFIES_HLE = "notifies (pcrecomp nx-0013: hle_path_changed after the write; ff7_files.c notes it)"
 OUTSIDE = "outside the roots"
 OFF_NX = "off on NX"
 ALLOWED = {
@@ -55,11 +56,11 @@ ALLOWED = {
     "src/mods/mods.cpp:evict_cache": (1, NOTIFIES + ": REMOVED per file the size limit deletes (the mod cache)"),
     "src/mods/mods.cpp:remove_tree": (4, "prune_cache's helper (two platform variants): prune_cache notes CHANGED per "
                                          "folder once it is removed"),
-    # ---- the game's own CreateFileA (pcrecomp): Task 4
-    "external/pcrecomp/runtime/win32hle/kernel32_ext.c:k_CreateFileA": (2, "Task 4 (pcrecomp nx-0013): does not "
-        "notify yet; the game's saves (save/saveNN.ff7) are made here"),
-    "external/pcrecomp/runtime/win32hle/kernel32_ext.c:k_WritePrivateProfileStringA": (1, "Task 4 (pcrecomp nx-0013): "
-        "does not notify yet; FF7 writes no profile file"),
+    # ---- the game's own CreateFileA (pcrecomp nx-0013)
+    "external/pcrecomp/runtime/win32hle/kernel32_ext.c:k_CreateFileA": (2, NOTIFIES_HLE + ": every write-mode stream "
+        "it opens (the game's saves, save/saveNN.ff7, are made here), and OPEN_ALWAYS's wb+ create"),
+    "external/pcrecomp/runtime/win32hle/kernel32_ext.c:k_WritePrivateProfileStringA": (1, NOTIFIES_HLE + ": after its "
+        "append and fclose (FF7 writes no profile file)"),
     "external/pcrecomp/runtime/win32hle/kernel32_ext.c:hle_file_reopen": (1, "a save state's reopen of a file that "
                                                                             "was open when saved: rb+ or rb, no create"),
     # ---- outside the roots (the game folder, the mod cache): <files> is the game folder's parent
@@ -403,6 +404,36 @@ def test_writers_match_the_allow_list():
 def test_every_entry_has_a_reason():
     for key, (n, why) in ALLOWED.items():
         assert n > 0 and why.strip(), key
+
+
+NOTE_CALL = re.compile(r"\bff7_pathindex_note(?:_moved)?\s*\(|\bhle_path_changed\s*\(|"
+                       r"\bhle_path_changed\b[\s\S]*\bchanged\s*\(")   # the last: pcrecomp's hook loaded, then called
+
+
+def notes_in(text, func):
+    """True when the function func (any definition of it, in either #if view) calls a note: ff7_pathindex_note(_moved),
+    or pcrecomp's hle_path_changed (called directly, or loaded into a local `changed` and called)"""
+    code, _ = strip(text)
+    view_a, view_b, _, _ = branch_views(code)
+    bodies = [view[s:e] for view in (view_a, view_b) for s, e, name in function_spans(view) if name == func]
+    return any(NOTE_CALL.search(b) for b in bodies)
+
+
+def test_notifying_entries_call_a_note():
+    """an entry whose reason is "notifies" does call a note in that function"""
+    missing = []
+    for key, (_, why) in sorted(ALLOWED.items()):
+        if not why.startswith("notifies"):
+            continue
+        rel, func = key.rsplit(":", 1) if "::" not in key.split(":", 1)[1] else key.split(":", 1)
+        text = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        if not notes_in(text, func):
+            missing.append(key)
+    assert not missing, "listed as notifying, but no note call in: " + ", ".join(missing)
+    # the check itself: a writer with no note is caught
+    assert not notes_in("static void k_w(void) {\n    FILE *f = fopen(p, \"wb\");\n}\n", "k_w")
+    assert notes_in("static void k_w(void) {\n    FILE *f = fopen(p, \"wb\");\n    if (f) hle_path_changed(p, 0);\n}\n",
+                    "k_w")
 
 
 def test_a_new_writer_fails(tmp_path):

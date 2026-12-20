@@ -22,7 +22,12 @@ int ff7_files_read_only_mode(const char *mode);
 /* setvbuf(f, NULL, _IOFBF, size) on a read-only stream right after its fopen (before any I/O); a no-op for size 0 or a
  * write mode. stdio owns the buffer (freed at fclose). */
 void ff7_files_read_buffer(FILE *f, const char *mode);
-/* ff7_hle_register: sets pcrecomp's hle_file_opened (release store) and logs once:
+/* pcrecomp's path index hooks (nx-0013), set by ff7_files_install. path_absent: 1 when the path index says host is
+ * missing (ff7_pathindex_lookup == FF7PI_ABSENT; 0 when off, unknown or present). path_changed: after the HLE created or
+ * wrote host: how 0 notes FF7PI_CREATED_FILE, any other how FF7PI_CHANGED (its folder listed again). */
+int ff7_files_path_absent(const char *host);
+void ff7_files_path_changed(const char *host, int how);
+/* ff7_hle_register: sets pcrecomp's hle_file_opened, hle_path_absent and hle_path_changed (release stores) and logs once:
  * "[ff7] files: read buffer <N> KB (FF7_READ_BUF_KB); stdio's own <B> B, st_blksize <S>" (B, S: from a probe FILE on
  * ff7_en.exe; B from fp->_bf._size on newlib and BSD, "?" elsewhere). */
 void ff7_files_install(void);

@@ -1,5 +1,6 @@
 /* Host test for src/hle/ff7_files.c (tools/test_paths.sh), against the real libc: the FF7_READ_BUF_KB knob, the
- * read-only mode test, and a buffered stream's bytes and ftell under random seeks and reads (S1c lever 3). */
+ * read-only mode test, and a buffered stream's bytes and ftell under random seeks and reads (S1c lever 3); and the path
+ * index hooks it gives pcrecomp (nx-0013) over a real temp folder. */
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -8,9 +9,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "ff7_files.h"
+#include "ff7_path_index.h"
 
-/* pcrecomp's hook (kernel32_ext.c in the game); ff7_files_install sets it. */
+/* pcrecomp's hooks (kernel32_ext.c in the game); ff7_files_install sets them. */
 void (*hle_file_opened)(FILE *f, const char *mode);
+int (*hle_path_absent)(const char *host);
+void (*hle_path_changed)(const char *host, int how);
 
 static int passed, fails;
 static void check(int ok, const char *what) {
@@ -285,12 +289,13 @@ static void test_files_install(void) {
     if (f) { for (int i = 0; i < 70000; i++) fputc(i & 0xFF, f); fclose(f); }
     ff7_files_reset();
     unsetenv("FF7_READ_BUF_KB");
-    hle_file_opened = NULL;
+    hle_file_opened = NULL; hle_path_absent = NULL; hle_path_changed = NULL;
     if (chdir(dir) != 0) { check(0, "install: chdir"); return; }
     capture_stderr(do_install, NULL, text, sizeof text);
     if (chdir(old) != 0) { check(0, "install: chdir back"); return; }
     remove(exe); rmdir(dir);
-    const int ok = hle_file_opened == ff7_files_read_buffer && count_lines(text) == 1 &&
+    const int ok = hle_file_opened == ff7_files_read_buffer && hle_path_absent == ff7_files_path_absent &&
+                   hle_path_changed == ff7_files_path_changed && count_lines(text) == 1 &&
                    strstr(text, "[ff7] files: read buffer 16 KB (FF7_READ_BUF_KB); stdio's own ") &&
                    strstr(text, " B, st_blksize ");
 #if defined(__APPLE__)
@@ -298,8 +303,48 @@ static void test_files_install(void) {
 #else
     const int probed = 1;
 #endif
-    check(ok && probed, "install: hle_file_opened set, one boot line");
+    check(ok && probed, "install: hle_file_opened, hle_path_absent and hle_path_changed set, one boot line");
     printf("      %s", text);
+}
+
+/* ---- the path index hooks (pcrecomp nx-0013): the game's CreateFileA asks, its writes note ---- */
+static void touch(const char *p) { FILE *f = fopen(p, "wb"); if (f) fclose(f); }
+static void quiet_init(void *root) { ff7_pathindex_init(1, (const char *)root, NULL); }
+static void quiet_off(void *arg) { (void)arg; ff7_pathindex_init(0, NULL, NULL); }
+static void test_files_index_hooks(void) {
+    char dir[] = "/tmp/test_files_ixXXXXXX", save[300], s0[320], s1[320], s2[320], text[512];
+    if (!mkdtemp(dir)) { check(0, "index hooks: temp dir"); return; }
+    snprintf(save, sizeof save, "%s/save", dir);
+    snprintf(s0, sizeof s0, "%s/save00.ff7", save);
+    snprintf(s1, sizeof s1, "%s/SAVE01.FF7", save);
+    snprintf(s2, sizeof s2, "%s/save02.ff7", save);
+    mkdir(save, 0755);
+    touch(s0);
+    capture_stderr(quiet_init, dir, text, sizeof text);
+    /* save/ is listed at the first lookup: save00 there, save01 not */
+    check(!ff7_files_path_absent(s0) && ff7_files_path_absent(s1) && ff7_pathindex_lookup(s1) == FF7PI_ABSENT,
+          "index hooks: a file there is not absent; one not there is");
+    /* the game makes save01 (CreateFileA CREATE_ALWAYS), then notes it: present from then on */
+    touch(s1);
+    ff7_files_path_changed(s1, 0);
+    check(!ff7_files_path_absent(s1) && ff7_pathindex_lookup(s1) == FF7PI_FILE,
+          "index hooks: a file made then noted (how 0) is present at once");
+    /* the control: one made without a note stays absent (the stale negative the note prevents) */
+    touch(s2);
+    check(ff7_files_path_absent(s2), "index hooks: a file made without a note is still answered absent (control)");
+    /* how other than 0: the folder is listed again, so the unnoted save02 is found too */
+    ff7_files_path_changed(s1, 1);
+    check(!ff7_files_path_absent(s2) && ff7_pathindex_lookup(s2) == FF7PI_FILE,
+          "index hooks: how != 0 lists the folder again");
+    check(!ff7_files_path_absent(NULL) && !ff7_files_path_absent(""), "index hooks: NULL and \"\" are not absent");
+    /* off: never absent, and a note does nothing */
+    capture_stderr(quiet_off, NULL, text, sizeof text);
+    char s3[320];
+    snprintf(s3, sizeof s3, "%s/save03.ff7", save);
+    ff7_files_path_changed(s3, 0);
+    check(!ff7_files_path_absent(s3) && ff7_pathindex_lookup(s3) == FF7PI_UNKNOWN,
+          "index hooks: with the index off, nothing is absent");
+    remove(s0); remove(s1); remove(s2); rmdir(save); rmdir(dir);
 }
 
 int main(void) {
@@ -308,6 +353,7 @@ int main(void) {
     test_files_random_access();
     test_files_write_mode_untouched();
     test_files_install();
+    test_files_index_hooks();
     printf("test_files: %d passed, %d failed\n", passed, fails);
     return fails ? 1 : 0;
 }

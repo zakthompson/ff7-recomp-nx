@@ -5,13 +5,17 @@
  * buffer each one is a card read. A larger buffer turns a run of them into one. Only pure read modes get it: saves are
  * opened rb+ and keep stdio's default. The buffer is stdio's (setvbuf with NULL), so fileno/fstat keep working and
  * fclose frees it.
+ *
+ * It also gives pcrecomp's file shims the path index (nx-0013): the game's own CreateFileA skips the fopen of a file the
+ * index knows is missing, and its writes (and WritePrivateProfileStringA's) are noted, after they complete.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include "ff7_files.h"
-#include "win32hle.h"   /* hle_file_opened (pcrecomp nx-0012) */
+#include "ff7_path_index.h"
+#include "win32hle.h"   /* hle_file_opened (pcrecomp nx-0012), hle_path_absent/hle_path_changed (nx-0013) */
 
 #define READ_BUF_DEFAULT_KB 16
 #define READ_BUF_MAX_KB     1024
@@ -74,8 +78,15 @@ static long stdio_buf_size(FILE *f) {
 #endif
 }
 
+int ff7_files_path_absent(const char *host) { return host && host[0] && ff7_pathindex_lookup(host) == FF7PI_ABSENT; }
+void ff7_files_path_changed(const char *host, int how) {
+    ff7_pathindex_note(host, how == 0 ? FF7PI_CREATED_FILE : FF7PI_CHANGED);   /* how 0: a file; else: listed again */
+}
+
 void ff7_files_install(void) {
     __atomic_store_n(&hle_file_opened, ff7_files_read_buffer, __ATOMIC_RELEASE);
+    __atomic_store_n(&hle_path_absent, ff7_files_path_absent, __ATOMIC_RELEASE);
+    __atomic_store_n(&hle_path_changed, ff7_files_path_changed, __ATOMIC_RELEASE);
     const size_t n = ff7_files_read_buf_bytes();
     char own[24] = "?", blk[24] = "?";
     FILE *f = fopen("ff7_en.exe", "rb");   /* the working directory is the game folder; no hook: stdio's own */

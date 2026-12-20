@@ -105,6 +105,9 @@ int main(void)
     snprintf(p, sizeof p, "%s/l", pi_root); if (symlink("a", p) != 0) return 1;
     ff7_pathindex_init(1, pi_root, NULL);
     ff7r_perf_file(FF7R_PERF_FILE_ABSENT, g_now, 0, host);   /* from memory: no time of its own here */
+    /* S1c Task 4: the game's CreateFileA of a file the index says is missing: pcrecomp's open probe told -1 (no fopen
+     * tried) is an absent answer, not a failed fopen */
+    hle_open_probe(hle_open_probe(0, NULL, 0), host, -1);
     CHECK(ff7_pathindex_lookup("a/x") == FF7PI_ABSENT);
     at_ms(1030); const uint64_t read0 = g_now;
     at_ms(1040); ff7r_perf_read(read0, 65536);
@@ -135,7 +138,7 @@ int main(void)
     CHECK(HAS(h, "nx: perf: hitch mode 1 field 116 battle 324 frame 200.0 ms | work 199.0 limit 0.0 bgfx.frame 1.0 | "
                  "timed 80.0 unattributed 119.0\n"));
     CHECK(HAS(h, "\nnx: perf: hitch files: fopen 1/10.0 (fail 1) stat 0/0.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 "
-                 "(fail 0) scan 1/3.0 (fail 1) absent 1 list 2/"));
+                 "(fail 0) scan 1/3.0 (fail 1) absent 2 list 2/"));
     CHECK(HAS(h, " (untyped 1) | map 1/5.0 (rel 1/5.0, missing 1) | mod stat 0/0.0 extract 0/0.0/0.0 | "
                  "reads 1/0.1/10.0 | lzss 1/10.0 | tex game 1/30.0 mod 1/1.0/20.0 (png 1/20.0) | interp 0.0\n"));
     CHECK(!HAS(h, " absent ok ") && !HAS(h, " list ok "));   /* counted, never named */
