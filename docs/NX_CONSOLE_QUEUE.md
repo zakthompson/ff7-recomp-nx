@@ -356,6 +356,92 @@ Boot 1 is the control (both off). Boot 2 adds only the probe skip. Boots 3 and 4
   walk finished in each boot; nothing that loaded in boot 1 missing in boots 2-4 (the same fields, battle scenes,
   spell effects, menus and sounds); no crash. The numbers decide the defaults (Task 8).
 
+### Q-S1c-6: the dynamic buffer ring A/B on Switch 1 (Guard Scorpion; FF7_GL_BUFRING 1 / 0 with glFinish skipped, then optional stock; about 20 minutes)
+
+Status: **open** (queued 2026-12-20, S1c loading stops Task 9). Any time of day: no world map. Handheld, stock clocks,
+no mods. Why: in Q-S1c-2, skipping bgfx's glFinish (`FF7_GL_NOFINISH=1`) gained no frames. The wait moved into FFNx's
+two per-frame buffer updates (`buf` commands, 14-30 ms): switch-mesa makes a write wait until the GPU has finished
+drawing from that buffer. Q-S1c-4 then showed 63-66% of battle presents missing vblank in every boot. Task 9
+(`patches/bgfx/nx-0007`) writes each dynamic vertex/index buffer update through a ring of 3 GL buffers, so the write
+never lands in one the GPU may still read. It also makes Switch 1 default to `FF7_GL_BUFRING=1` and `FF7_GL_NOFINISH=1`.
+Boot 1 runs the new defaults. Boot 2 turns only the ring off (`FF7_GL_BUFRING=0`; glFinish still skipped: Q-S1c-2's
+skip state). Boot 3 (optional) is stock (both 0). Q-S1c-4's boots, on the same fight, are a stock baseline too.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 9 commit. The
+  kit carries bgfx `nx-0006` and `nx-0007`, FFNx `nx-0021` and `nx-0022`, and pcrecomp `nx-0012`. Then run
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`.
+  Expected: exit 0 and `stage: ... for switch1`. No lift or compile cache key changes (bgfx and the runtime are
+  relinked only).
+- **Card (Claude, at push time):** push with `--push-only --out build/q-switch1`. Then, on the card:
+  - `config/env.txt`: `FF7_PERF=1` only, for boot 1. Remove `FF7_GL_BUFRING`, `FF7_GL_NOFINISH`, `FF7_PERF_APM_ALT`,
+    `FF7_READ_BUF_KB` and `FF7_PROBE_SKIP` if earlier entries left them (boot 1 must run the defaults; the loading
+    knobs stay at their defaults in every boot).
+  - Mods: all switched off (Echo-S and Day Night off).
+  - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside (a new folder under `logs/`), and
+    list `atmosphere/crash_reports/`.
+  - Check that sys-clk (or any overclock tool) is not raising the donor title's clocks: the A/B is at stock clocks.
+- **Zak's steps.** Two boots, a third if there is time; the same fight each time. Stay handheld (out of the dock) for
+  the whole session. Screen during loads: black fades and the battle swirl, as usual. Don't dock at any point. HOME is
+  safe only while the launcher or hbmenu shows (never during a fade, the swirl or the fight: it would land in the
+  numbers).
+  1. **The fight** (the same in every boot): load the save at the opening reactor (before the Guard Scorpion). Walk to
+     the Guard Scorpion and fight it. Cloud casts **Bolt 3 times**; otherwise both attack. Use a limit break whenever
+     one is ready. Attack or wait while its tail is up, as you like, but do the same in every boot. Don't pause. Let
+     the fight end on the victory screen.
+     While fighting, watch the picture for anything wrong: models that flicker or vanish for a frame, triangles
+     stretched across the screen, garbled menus, numbers or text. Note what and roughly when. Also say if the fight
+     felt smoother or rougher than the other boots.
+  2. **Boot 1 (the defaults: the ring on, glFinish skipped).**
+     1. Start "FF7 Recomp NX" from the donor title. If the launcher shows, press Play. The screen is black until the
+        title shows: press nothing.
+     2. Do the fight (step 1).
+     3. Quick menu (hold Minus, press Plus) -> Quit to launcher. The screen is black for up to 15 s: press nothing.
+        Then the launcher shows. Choose Exit: hbmenu shows.
+     4. **Between boots (FTP must be up now, and stay up until Claude says go).** In hbmenu start ftpd; its screen
+        shows the address. Tell Claude "boot 1 done" and leave ftpd's screen up. Claude does two things (about 2
+        minutes) and says go:
+        - pulls `logs/ff7.log`, `logs/nx.log`, `logs/FFNx.log` and `logs/launcher.log` into its boot-1 folder;
+        - adds `FF7_GL_BUFRING=0` to `config/env.txt` (one line).
+     5. When Claude says go, close ftpd (press Plus): hbmenu shows.
+  3. **Boot 2 (the ring off, glFinish skipped):** steps 2.1 to 2.5 again, from the same save. At 2.4 say "boot 2
+     done": Claude pulls the four logs into its boot-2 folder and adds `FF7_GL_NOFINISH=0`. If there is no time for
+     boot 3, say "session done" instead and stop here.
+  4. **Boot 3 (optional, stock: both off):** steps 2.1 to 2.3 again. Then in hbmenu start ftpd and tell Claude
+     "session done"; leave ftpd up until Claude has pulled the logs (about 2 minutes).
+- **What Claude reads** (per boot, from that boot's pulled logs; nx.log cut at the `==== nx boot ====` markers; strings
+  checked against `src/nx/nx_perf_sys.c` and `patches/bgfx/nx-0006`/`nx-0007` on 2026-12-20):
+  - once per boot, before the game runs:
+    - boot 1: `nx: perf: bufring: FF7_GL_BUFRING=1 (unset: Switch 1's default): bgfx writes each dynamic vertex/index
+      buffer update through a ring of 3 GL buffers (no wait for the GPU)`;
+    - boots 2 and 3: `nx: perf: bufring: FF7_GL_BUFRING=0: stock: bgfx writes each dynamic buffer update into its one
+      GL buffer (it waits while the GPU draws from it)`;
+    - boots 1 and 2: `nx: perf: glfinish: FF7_GL_NOFINISH=1 (unset: Switch 1's default): bgfx's flip skips its
+      glFinish after the swap on every frame`;
+    - boot 3: `nx: perf: glfinish: FF7_GL_NOFINISH=0: stock: bgfx's flip calls glFinish after every swap ...`.
+    Not expected: `... not understood (0 or 1)` or `... not understood (0, 1 or alt)`;
+  - the Guard Scorpion's mode 1 windows (every 5 s): `nx: perf: mode 1 n N undrawn U | work ... | rt submit A/X flip
+    A/X swap A/X finish A/X cmds A/X waitSubmit A | gpu A/X | draws D | present P1/P2/P3/P4/P5 | finish skip|keep`,
+    and the `nx: frames: mode 1 ... p50 ... >25ms ...` lines. `cmds` holds the two buffer updates; `present` counts
+    swap-to-swap intervals in <=17.5 / <=25 / <=34 / <=50 / >50 ms;
+  - the sys line's `cpu% render R`;
+  - for any frame over 50 ms, the hitch rt line's `cmds by type (+k): ... buf n/ms ...` (the buffer updates alone);
+  - `"$PY" tools/nx/perf_report.py <nx.log>` per boot (its battle finish split table) and `tools/nx/frame_report.py`;
+  - ff7.log and FFNx.log: no renderer or GL error line; no new `atmosphere/crash_reports/` entry and no `logs/crash.txt`.
+- **Expected** (analysis-q-s1c-2 §2.3-§2.4, a model fitted on Q-S1c-2's windows):
+  - boot 2 as Q-S1c-2's skip battles: `cmds` about 9-11 ms average (`buf` 14-30 ms in hitch lines), `finish` 0,
+    boss windows' mean period about 18.7 ms, 25 of 26 windows over 16.7 ms;
+  - boot 1: `cmds` under 1 ms average in the boss windows (the buffer updates back to keep mode's 0.2-0.7 ms), the mean
+    period from about 18.7 ms toward 15 ms (about 4 of 26 windows over 16.7 ms), `swap` under 1 ms, `cpu% render`
+    about 20% (keep mode: 88-96%);
+  - boot 3 as Q-S1c-4: `finish` about 12-15 ms, `cmds` 0.2-0.3, `cpu% render` 88-96%, 63-66% of presents in 17.5-25.
+- **Pull (Claude):** the four logs after **each** boot, at the between-boot step (ff7.log keeps one previous start).
+  After the last boot, set `config/env.txt` back: remove `FF7_PERF`, `FF7_GL_BUFRING` and `FF7_GL_NOFINISH`.
+- **Pass:** boot 1 against boot 2, on the boss windows: the >25 ms share halves or better; `cmds` under 1 ms average;
+  `swap` under 1 ms; presents <=17.5 ms at 80% or more; `cpu% render` below keep mode's. No picture fault Zak saw in
+  boot 1, and no crash. If boot 1's `cmds` stay near boot 2's, the ring did not remove the wait: the driver waits on
+  something other than the buffer's own GPU use. Record that; the next lever would be unsynchronized writes with fences.
+  The defaults stay or go on this result (Task 9's switch: `FF7_GL_BUFRING=0` and `FF7_GL_NOFINISH=0` give the old
+  behaviour without a new build).
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title
