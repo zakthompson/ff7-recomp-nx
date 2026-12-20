@@ -586,6 +586,30 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
     build.
   - Part C passes when the title and one transition work with the index on, and the boot window's `reads` and `map`
     times are no worse than on that console's last `FF7_PERF` boot.
+- **Q-S1c-7 add-on: the battle swirl's textures kept (S1c Task 10, FFNx `nx-0023`; same card, no extra steps).**
+  - Why: every swirl made 4 screen-sized textures (a capture of the field) and freed them at its end. In Q-S1c-2 that
+    was `tex+ 4` for 65-86 ms on the render thread, then 80-122 ms in `bgfx.frame` on the first swirl frame (mode 12),
+    in every battle. Now the first swirl of a game start makes them and later swirls reuse them (`FF7_SWIRL_KEEP`,
+    default on; `FF7_SWIRL_KEEP=0` is the old way, no new build). They are made again only if the size changes (dock).
+  - Build: the kit must be made at or after the Task 10 commit (FFNx `nx-0023` with `nx-0021`/`nx-0022`). No other
+    change; leave `FF7_SWIRL_KEEP` out of `config/env.txt` in every boot.
+  - **Zak:** nothing extra. Every battle in the walk starts with a swirl. Say if any swirl looks wrong: a black or
+    garbled strip or block, a picture from an earlier place or battle, or flicker. Note which battle (first, second,
+    ...) and the boot.
+  - **What Claude reads** (strings checked against `patches/ffnx/nx-0023` on 2026-12-20):
+    - once per game start: FFNx.log `FF7_SWIRL_KEEP=1 (unset: the default): framebuffer capture textures (the battle
+      swirl's 4) kept between captures, up to 4 (made again when the size or format changes)`, and the same line in
+      nx.log after `ffnx: `. Not expected: `... (not understood, 0 or 1: the default, 1)`, `Cannot allocate ... to clear
+      a kept framebuffer texture's ...`;
+    - at each swirl, the hitch pair: the field frame (`hitch mode 0 ...`, its rt line's `cmds by type (+k): tex+ n/ms
+      ... upd n/ms`) and the first swirl frame (`hitch mode 12 ... bgfx.frame B`);
+    - the first battle of each game start: `tex+ 4` as before (made). From the second battle on: no `tex+ 4` in the
+      swirl's frames, `upd` small (0 when the capture covers the whole texture), and the mode 12 frame's `bgfx.frame`
+      down from 80-122 ms to a normal frame's 10-20 ms; the swirl stop about 80 ms shorter than Q-S1c-2's 141-209 ms
+      (or no hitch line at all);
+    - at the swirl's end (battle entry): `tex-` 4 fewer than before (the kept ones are not destroyed).
+  - **Pass:** from the second battle on, no swirl `tex+ 4` and the stop about 80 ms shorter; no swirl glitch Zak saw.
+    A glitch only from the second battle on points at a reused texture: record it, and the switch is `FF7_SWIRL_KEEP=0`.
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
