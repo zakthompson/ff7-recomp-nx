@@ -514,3 +514,57 @@ replacement textures across mode changes in a bounded cache (generic: whatever m
 Also noted, not yet tasks: the unexplained ~390 ms per battle entry (to be re-measured after Tasks 0-4), movie opens
 (mk8 1.3 s once), and a one-off render `buf` stall (1.0-1.7 s at f136, no mods; analysis §4.4 "Q-S1c-7" re-runs the route
 to catch it again).
+
+---
+
+## Addendum 2 (2026-12-20, after Q-S1c-5; `.superpowers/sdd/s1c/progress.md` "Q-S1c-5 RESULT part 1/2")
+
+Q-S1c-5 on the heavy 6-mod set (about 11 GB of `.iro` archives): with the 2 GB default, Prepare filled the budget in
+the profile's order (Avalanche, SYW Battle, part of Cosmos). Echo-S and SYW Spells got nothing, so the stops stayed
+(Echo-S voice lines took 0.3-1.2 s each to extract at first use). With "Everything", all 43,013 files were prepared
+(21 GB) and the stops fell sharply: field stop time 20.1 s → 5.8 s, none over 1 s, worst 2.4 s → 0.65 s; battle stop
+time 10.3 s → 4.2 s. That run took 54 minutes (about 6.5 MB/s), one file at a time, with a `.part` file and a rename
+per file.
+
+**Decision (Zak, 2026-12-20): on Switch 1 the default is "Everything that fits".** "Everything" already stops with
+`reserve_bytes` (1 GiB) left free; this addendum makes it the default and makes it fast and fair. The order is
+**8, 12, 13**.
+
+### Task 12: Prepare: fair order across mods, parallel workers, timed steps [shared code]
+
+**Files:** `src/mods/mods.cpp`, `src/mods/mods.h`, `src/mods/iro.hpp/.cpp` (a reader each worker can use without
+sharing a `FILE*`), `tests/mods/test_mods.cpp`, `tests/mods/make_test_mods.py`.
+
+- **Order (replaces D6's cross-mod order; within a mod D6 stays: compressed first, then smallest stored first).** Merge the mods' lists into one queue. Each step takes the next entry from the mod with the fewest stored bytes queued so far (ties: profile order). The budget and the space stop apply along this merged queue. An entry that does not fit the budget is `over_budget`, and the walk goes on, so smaller entries that still fit are taken. Bump `kPrepareVersion` to 2, so every plan hash changes once.
+- **Workers:** `FF7_PREPARE_THREADS` (default 3; 1 = one at a time as today; clamped to 1..4; one line when set).
+  - The workers take entries from the merged queue. Each reads through its own archive handle: the shared `FILE*` of `IroArchive` is never used by two threads.
+  - Unpacked bytes in flight are capped at 192 MB. A worker waits for room, but an entry always runs when nothing else is in flight.
+  - All workers are joined before `ff7_mods_prepare` returns: no detached thread.
+  - Only the launcher calls `ff7_mods_prepare`. Verify the game never does. If it does, it runs with 1 thread there (Global Constraints: no new game thread).
+  - These keep their Task 6 meaning: cancel (no `.part` left), space stop, and progress (from one thread at a time, at most every 250 ms, with the final count always sent). A mod's `.ff7r-prepared` marker is written when all its picks are done, with none failed or cancelled.
+  - Path-index notes and the cache-limit accounting (`cl.lock`) stay correct under concurrency.
+- **Timers:** the summary line gains `, <n> thread(s), read <ms>, unpack <ms>, write <ms>, file ops <ms> (create + close + rename), <MB/s> MB/s written`. These are the steps' times summed across workers. One line per mod with work: `[mods] prepare: <archive>: <n> extracted, <MB> MB, <ms> ms`. With `FF7_PERF` off, the timers are steady-clock reads per entry, not per chunk.
+- **Tests:**
+  - `test_prepare_fair_share`: two fixture mods of very different sizes and a budget well below their sum. Both mods get entries, and the smaller mod's share is not starved.
+  - `test_prepare_threads_identical`: `FF7_PREPARE_THREADS=1` and `=3` produce byte-identical cache trees, the same counts and the same markers.
+  - `test_prepare_budget`, `_cancel`, `_space_stop`, `_wipes_stale_folder` and `_stored_streaming` pass with 3 threads.
+  - Run `test_mods` once under `-fsanitize=thread` if the test script can (say so if not).
+- **Check:** `bash tools/test_mods.sh`, `bash tools/test_launcher.sh`, nx_check fast, both game builds, the cache-key diff, the A57 scan.
+- **Commit:** "nx: Prepare shares the budget fairly across mods, unpacks on worker threads, and times its steps".
+
+### Task 13: Play defaults to Everything that fits on Switch 1, with time left [launcher]
+
+**Files:** `src/launcher/core/console.hpp` (Switch 1 `prepare_mb_default` = `Play::kPrepareEverythingMb`; Switch 2
+stays 0), `src/launcher/core/settings_rows.cpp`, `src/launcher/core/play.hpp/.cpp` (`prepare_text`),
+`src/launcher/ui/app.cpp`, `tests/launcher/*`, `tests/launcher/test_console_traits.py`, `docs/NX_CONSOLE_QUEUE.md`.
+
+- **The row:** the option "Everything" becomes "Everything that fits". The note becomes: "Unpacks mod files before the game starts so it doesn't stop to unpack them while you play. The first time, and after you change mods, this can take a while for large mods. It always leaves 1 GB of the SD card free."
+- **The dialog:** after at least 10 s and 1% of bytes done, `prepare_text` appends ", about <N> min left" (or "less than a minute left"). The rate is stored bytes done over the elapsed time. The hint becomes: "This happens once, and again only when you change mods. Press B to skip: the game then unpacks the rest when it first needs them." The time estimate is pure (elapsed time is passed in) and unit-tested.
+- **Tests:** `test_console_traits.py` expects Switch 1 Everything and Switch 2 0. Also test the `prepare_text` time-left cases and the row's label.
+- **Queue Q-S1c-8 (Switch 1, handheld, heavy 6-mod set, `FF7_PERF=1`, about 20 min):**
+  - Before each boot, Claude moves two mods' cache folders aside over FTP: one with many small files (Echo-S) and one of compressed DDS (Cosmos). Prepare then redoes them.
+  - Boot 1: `FF7_PREPARE_THREADS=1`. Boot 2: the default.
+  - Each boot is Play, wait for the dialog, then the title screen (no gameplay needed).
+  - Read the MB/s and the step timers. Expected: boot 2 at least 2x faster if unpacking or file ops dominate. If the card's write speed dominates, the timers say so.
+  - Afterwards, Claude restores env.txt and deletes the aside folders.
+- **Commit:** "nx: Switch 1's Play prepares everything that fits by default, with the time left".
