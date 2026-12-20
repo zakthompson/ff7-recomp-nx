@@ -24,4 +24,17 @@ std::vector<std::string> mod_files(const std::string &profile, const std::string
 // The mod overlay is one global set (src/mods/mods.cpp): the conflict report and mod_files each load it, one at a time.
 std::mutex &overlay_mutex();
 
+// ff7_mods_cache_sync(1) for a scope: the overlay's cache prune (and the game cache's size-limit scan and eviction) run
+// on this thread, so none is left running after it; the previous setting comes back at the scope's end, an exception
+// included. Taken after overlay_mutex(), so one launcher caller sets and restores it at a time.
+class ModsCacheSyncScope {
+  public:
+    ModsCacheSyncScope();
+    ~ModsCacheSyncScope();
+    ModsCacheSyncScope(const ModsCacheSyncScope &) = delete;
+    ModsCacheSyncScope &operator=(const ModsCacheSyncScope &) = delete;
+  private:
+    int was_;
+};
+
 }  // namespace ff7l

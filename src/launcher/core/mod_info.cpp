@@ -71,6 +71,9 @@ std::mutex &overlay_mutex() {
     return m;
 }
 
+ModsCacheSyncScope::ModsCacheSyncScope() : was_(ff7_mods_cache_sync(1)) {}
+ModsCacheSyncScope::~ModsCacheSyncScope() { ff7_mods_cache_sync(was_); }
+
 std::string mod_json(const std::string &path) {
     using namespace ff7mods;
     std::string xml, err, kind;
@@ -160,6 +163,9 @@ std::vector<std::string> mod_files(const std::string &profile, const std::string
                                    const std::vector<std::string> &rels) {
     std::vector<std::string> out(rels.size());
     std::lock_guard<std::mutex> lk(overlay_mutex());
+    // the load's prune of cache_dir (a mod's folder no mod in the profile uses) before this returns: on the pool (the
+    // menu sounds' load), and nothing of it left running when Play starts the game
+    ModsCacheSyncScope sync;
     ff7_mods_load(profile.c_str(), cache_dir.c_str());
     for (size_t i = 0; i < rels.size(); i++) {
         char buf[4096];

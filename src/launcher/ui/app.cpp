@@ -233,7 +233,8 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
     d->bytes_total = p.bytes_total;
     const auto now = std::chrono::steady_clock::now();
     const bool first = !d->began.exchange(true);
-    if (!first && now - d->last_post < std::chrono::milliseconds(250)) return;   // at most 4 a second
+    const bool last = p.files_total > 0 && p.files_done == p.files_total;   // the final count is always shown
+    if (!first && !last && now - d->last_post < std::chrono::milliseconds(250)) return;   // at most 4 a second
     if (d->queued.exchange(true)) return;   // the queued one shows these numbers when it runs
     d->last_post = now;
     brls::sync([d, box, line, hint, first]() {
@@ -256,7 +257,7 @@ void poll_skip(std::shared_ptr<PlayDialog> d, std::weak_ptr<bool> box, brls::Lab
         auto b = box.lock();
         if (g_exited || d->done || !b || !*b) return;
         const bool down = brls::Application::getControllerState().buttons[brls::BUTTON_B];
-        if (down && !d->b_down && !d->cancel) {
+        if (down && !d->b_down && !d->cancel && d->began) {   // only once preparing has begun: else nothing to skip
             d->cancel = true;
             log("nx: launcher: Play: Skip (B): the mods' preparing stops at its next file");
             hint->setText("Skipping\xE2\x80\xA6");

@@ -148,7 +148,7 @@ void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &l
         // (ff7_mods_prepare would refuse another cache with -1).
         std::lock_guard<std::mutex> lk(overlay_mutex());
         // the load's prune and the size limit's scan and eviction on this thread: none outlives Play into the game
-        const int was = ff7_mods_cache_sync(1);
+        ModsCacheSyncScope sync;
         loaded = ff7_mods_load(profile.c_str(), cache.c_str());
         if (loaded == 0) {
             ff7_mods_keep_post_shaders(keep_post ? 1 : 0);   // as FFNx's renderer will set it in the game
@@ -156,7 +156,6 @@ void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &l
             ff7_mods_keep_post_shaders(0);   // the default, until the game's renderer says
         }
         ff7_mods_load(nullptr, nullptr);   // unloaded: the archives closed and the memory given back before the game
-        ff7_mods_cache_sync(was);
     }
     if (loaded != 0) {
         log("launcher: Play: mods not prepared (%s could not be read: see launcher.log's [mods] lines)", profile.c_str());

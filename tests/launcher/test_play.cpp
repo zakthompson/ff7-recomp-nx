@@ -8,6 +8,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -15,6 +16,7 @@
 #include "ffnx_options.hpp"
 #include "cancel.hpp"
 #include "log.hpp"
+#include "mod_info.hpp"
 #include "fsutil.hpp"
 #include "mods.h"
 #include "mod_library.hpp"
@@ -725,6 +727,52 @@ TEST(engine_files_prepare_no_detached_threads) {
     CHECK(!is_dir(f.p.modcache() + "/gone.iro"));   // removed before Play returned
     CHECK(f.prepared());
     CHECK_EQ(ff7_mods_cache_sync(-1), -1);   // the launcher's setting is put back: the game's own load decides
+}
+
+// stderr (the overlay's "[mods]" lines) while fn runs
+static std::string stderr_of(const std::string &cap, const std::function<void()> &fn) {
+    std::fflush(stderr);
+    const int saved = dup(2);
+    const int fd = open(cap.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(saved >= 0 && fd >= 0);
+    dup2(fd, 2);
+    fn();
+    std::fflush(stderr);
+    dup2(saved, 2);
+    close(fd);
+    close(saved);
+    return slurp(cap);
+}
+
+// The menu sounds' load (mod_files, on the pool) prunes its cache before it returns, as Play's prepare does
+TEST(mod_files_prunes_before_return) {
+    IroFx f;
+    const std::string cache = f.td.at("modfiles");
+    put(cache + "/gone.iro/old.bin", "a mod's file no longer in the profile");
+    ff7_mods_cache_sync(0);   // a setting before the call (the game's: detached): put back afterwards
+    const std::string err = stderr_of(f.td.at("stderr.txt"), [&] {
+        ff7l::mod_files(f.p.mods() + "/profile.xml", cache, {"sfx/config.toml"});
+    });
+    CHECK(has(err, "[mods] removing 1 unused cache folder(s)"));
+    CHECK(!has(err, "(detached)"));
+    CHECK(!is_dir(cache + "/gone.iro"));   // removed before mod_files returned
+    CHECK_EQ(ff7_mods_cache_sync(-1), 0);
+}
+
+// The scope puts the previous setting back however it ends, an exception included (Play's prepare holds one)
+TEST(mods_cache_sync_scope_restores) {
+    ff7_mods_cache_sync(0);
+    try {
+        ff7l::ModsCacheSyncScope sync;
+        CHECK_EQ(ff7_mods_cache_sync(1), 1);   // on inside the scope
+        throw std::runtime_error("a failure inside the prepare step");
+    } catch (const std::runtime_error &) {
+    }
+    CHECK_EQ(ff7_mods_cache_sync(-1), 0);
+    {
+        ff7l::ModsCacheSyncScope sync;
+    }
+    CHECK_EQ(ff7_mods_cache_sync(-1), -1);
 }
 
 TEST(prepare_row) {
