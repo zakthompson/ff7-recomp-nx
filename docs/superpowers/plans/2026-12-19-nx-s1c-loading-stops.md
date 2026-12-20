@@ -568,3 +568,63 @@ stays 0), `src/launcher/core/settings_rows.cpp`, `src/launcher/core/play.hpp/.cp
   - Read the MB/s and the step timers. Expected: boot 2 at least 2x faster if unpacking or file ops dominate. If the card's write speed dominates, the timers say so.
   - Afterwards, Claude restores env.txt and deletes the aside folders.
 - **Commit:** "nx: Switch 1's Play prepares everything that fits by default, with the time left".
+
+---
+
+## Addendum 3 (2026-12-20, after Q-S1c-9): the battle clock [Switch 1, handheld]
+
+Q-S1c-9 (heavy mods, all prepared, 7 battles, handheld) alternated battles between stock 307.2 MHz and 384 MHz
+(`0x00020004`, 1020/384/1331.2). Frames over 25 ms: stock about 3.4% (1.95-4.92%), 384 MHz about 1.2% (1.10-1.43%).
+The slow frames are not at battle start: there, one loading frame of 0.45-0.7 s is CPU and file work that no GPU clock
+helps. They come in mid-battle bursts during big effects (up to 30-35 slow frames in 5 s; GPU about 23-29 ms real) and
+on the victory screen. 384 MHz removes most of the bursts.
+
+**Decision (Zak, 2026-12-20):**
+- battles run at 384 MHz by default;
+- they step up to 460.8 MHz (`0x92220008`, 1020/460.8/1331.2; the memory clock stays at the handheld default) only while frames run late, and drop back after a quiet spell;
+- fields, menus and the world map stay at stock;
+- docked play and Switch 2 are untouched.
+
+### Task 14: Battle clock policy with a boost on late frames [Switch 1]
+
+**Files:** `src/nx/nx_perf.h/.c` (pure, host-tested state: today's experiment lives here), `src/nx/nx_perf_sys.c`
+(apm calls on the main thread; the existing hold/release and restore paths), `src/nx/nx_frames.*` (the per-frame
+signals), `src/nx/nx_main.c` (setup), tests under `tests/nx/` (the existing pure perf tests), `docs/NX_NOTES.md`,
+`docs/NX_CONSOLE_QUEUE.md`.
+
+- **The policy works without `FF7_PERF`.** The battle detection (`nx_perf_battle_step`) and the apm machinery (`apm_apply`, `apm_hold`/`apm_release`, `nx_perf_apm_restore` on every exit path) exist today for the `FF7_PERF_APM_ALT` experiment. Factor what is needed so the policy runs in a normal game. `FF7_PERF` still adds its window lines.
+- **The knob:** `FF7_BATTLE_CLOCK`. `0` = stock everywhere. `1` = 384 MHz in battles, with no boost. `2` (the default on Switch 1) = 384 MHz plus the boost. Anything else falls back to the default with one line. If `FF7_PERF_APM_ALT` is set, the experiment wins and the policy is off (one line). On Switch 2 and Mac the policy does nothing.
+- **When battles enter and leave:**
+  - On entering a battle: set 384 MHz.
+  - On leaving it, and on every exit path: restore the configuration read at start-up (stock).
+  - Handheld only. Docked sets nothing, as today's experiment does. A dock or undock mid-battle needs no action: apm applies the Normal-mode configuration only in handheld.
+  - Battle 1 is detected the same way the experiment detects it today.
+- **The boost (pure state machine, decided per frame on the game or frames thread; the apm call happens on the main thread, as today):**
+  - A frame counts as **late** when its present interval (swap to swap) is over 17.5 ms **and** its game-thread work was under 16 ms. That rule leaves out CPU loads, such as the battle-entry load frame, which a clock cannot help.
+  - Boost to 460.8 MHz when at least 3 late frames fall within the last 30 presented frames.
+  - Drop back to 384 MHz after 5 s with no late frame.
+  - At most one apm change per 500 ms (the hysteresis).
+  - Leaving the battle always returns to stock.
+  - Put the thresholds in one place as named constants.
+- **Logs:**
+  - one line at start-up with the policy and its configurations;
+  - per battle, at its end: `nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz`;
+  - every failed apm call: one line with its rc, after which the policy goes to stock for the rest of the run (no retry storm).
+  - Each change, when `FF7_PERF` is on.
+- **Tests (pure):**
+  - The entry load frame (work about 500 ms) does not boost.
+  - 3 late GPU frames within 30 do boost.
+  - 2 late frames do not.
+  - 5 s quiet returns to 384 MHz.
+  - Changes are rate-limited.
+  - Leaving the battle restores stock.
+  - Docked sets nothing.
+  - Knob values 0, 1 and 2 and invalid ones behave as stated.
+  - The experiment knob overrides the policy.
+- **Check:** the exit-path guard test (`tests/nx/test_exit_path_guard.py` on the Switch 1 ELF): no IPC held across `__appExit`, no new `--wrap`, no code after atexit. Also nx_check fast, the Switch 1 game build plus the A57 scan, and the Switch 2 game link.
+- **Queue Q-S1c-10** (Switch 1, handheld, heavy mods, `FF7_PERF=1`, about 20 min): 6 or more battles, including the heaviest-effect fight available (a boss; limits and summons if possible).
+  - Expected: battle frames over 25 ms at or under about 1.2% (Q-S1c-9's 384 MHz) or better.
+  - The battle-clock lines show boosts during big effects.
+  - Fields read stock clocks in the sys lines.
+  - Clean exits, and no change in crash_reports.
+- **Commit:** "nx: Switch 1 battles run at 384 MHz, boosting to 460.8 MHz while frames run late (FF7_BATTLE_CLOCK)".
