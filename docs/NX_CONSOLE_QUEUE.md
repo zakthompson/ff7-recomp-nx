@@ -368,7 +368,7 @@ one window (RE:513). Play now unpacks, before the game starts, what the game wou
 cache > "Prepare mods before playing", default 2 GB on Switch 1, Off on Switch 2), with a dialog that counts up. B
 skips it: the game then unpacks the rest at first use, as before. Folders the mod cache made before stamps are emptied
 and filled again once (the first Play takes longer); a later Play with the same mods finds every file there and takes
-about a second.
+about a second (a few seconds when a size limit is set).
 - **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 7 commit
   (the launcher is in the NRO), then
   `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`.
@@ -377,13 +377,14 @@ about a second.
 - **Card (Claude, at push time):** push with `--push-only --out build/q-switch1`. Then, on the card:
   - `config/env.txt`: `FF7_PERF=1`. Take out any `FF7_PATH_INDEX`, `FF7_GL_BUFRING`, `FF7_GL_NOFINISH`,
     `FF7_READ_BUF_KB` or `FF7_PROBE_SKIP` line an earlier entry left (all at their defaults).
-  - `config/launcher.json`: no `modcache_prepare_mb` key (the console's default, 2 GB), and `modcache_clear_on_close`
-    absent or false (with it on, Play does not prepare). Note `modcache_limit_mb`: a size limit caps the budget at 0.8
-    of it (the `[mods] prepare: budget ...` line then says so). Change nothing else in it.
+  - `config/launcher.json`: Claude reads it and does not edit it. It should have no `modcache_prepare_mb` key (the
+    console's default, 2 GB) and `modcache_clear_on_close` absent or false (with it on, Play does not prepare). If
+    either is not so, Claude tells Zak, who changes it in the launcher's Settings > Mod cache in step 1. Claude notes
+    `modcache_limit_mb`: a size limit caps the budget at 0.8 of it (the `[mods] prepare: budget ...` line then says
+    so), and makes a second Play take a few seconds rather than about one.
   - Mods: Echo-S and Day Night installed; Zak switches them on in step 1 (they may already be on).
-  - **Free space, before:** record the SD card's free space from the card side over FTP if ftpd reports it (its
-    status line, or a `STAT` / `AVBL` reply); if it does not, list `modcache/` recursively and sum its sizes. Do the
-    same after the session.
+  - **Space, before:** list `modcache/` recursively and sum its sizes; also record the SD card's free space if ftpd
+    reports it (its status line, or a `STAT` / `AVBL` reply). Claude does the same at each pull.
   - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside (a new folder under `logs/`), and
     list `atmosphere/crash_reports/`.
   - Do not touch `prod.keys`, `title.keys` or other key files on the card. Claude changes only `config/env.txt` and
@@ -393,11 +394,15 @@ about a second.
     battle swirl and the spoils screen as usual.
   - While the dialog shows, HOME is safe and docking is safe (the unpacking goes on). In the game, dock or press HOME
     only at the title, never during a fade, the swirl, a fight or a menu: it would land in the numbers.
+  - **Why the stops for FTP.** Each launcher start makes a new `launcher.log` and keeps one previous copy, and each
+    game start does the same to `ff7.log`. The `[mods] prepare:` lines of a Play are in that launcher's `launcher.log`,
+    so after two more launcher starts they are gone. Claude pulls the logs between the Plays.
   1. **Mods on.** Start "FF7 Recomp NX" from the donor title. If the title shows (Quick Launch), use Quick menu (hold
      Minus, press Plus) -> Quit to launcher. In the launcher's Mods, turn Echo-S on (press A on its row; the right side
      reads On), and Day Night on the same way. In Settings, under Mod cache, "Prepare mods before playing" should read
-     2 GB: say if it does not (don't change it). Note the free space the launcher shows (Settings > Mod cache > Size)
-     or the Album's (System Settings > Data Management), if you can.
+     2 GB, and "Clear it when the game closes" should be off: say if either is not so (Claude may ask you
+     to change it). Note the mod cache's Size there (it is the cache's own size, not the free space), and if you can,
+     the SD card's free space (HOME -> System Settings -> Data Management).
   2. **First Play.** Press Play and start a stopwatch. A dialog shows "Preparing mods: n of N files (x of y GB)" and
      counts up, possibly for several minutes. Press nothing (B would skip it). When the title shows, stop the
      stopwatch and note the time.
@@ -406,30 +411,52 @@ about a second.
      until one random encounter has started and ended (win or flee). On the way, include **a scene with voiced lines**
      (Echo-S speaks) and **the field where the opening music plays**; say which. Note anything that looked, sounded or
      felt different from earlier runs with these mods (a voice or a sound missing, a long stop).
-  4. **Second Play.** Quick menu -> Quit to launcher (black for up to 15 s; press nothing). Press Play again. The
-     dialog should go within about 1 s (nothing left to unpack): say roughly how long it showed. At the title, Quick
-     menu -> Quit to launcher.
+     1. Quick menu -> Quit to launcher. The screen is black for up to 15 s: press nothing. Then the launcher shows.
+        Choose Exit: hbmenu shows.
+     2. **Pull 1 (FTP must be up now, and stay up until Claude says go).** In hbmenu start ftpd; its screen shows the
+        address. Tell Claude "step 3 done" and leave ftpd's screen up. Claude pulls the logs (about 2 minutes) and says
+        go. Then close ftpd (press Plus): hbmenu shows.
+  4. **Second Play.** Start "FF7 Recomp NX" from the donor title (if the title shows, Quick menu -> Quit to launcher).
+     Press Play. The dialog should go within about 1 s, or a few seconds if Claude said a size limit is set (nothing
+     left to unpack): say roughly how long it showed. At the title, Quick menu -> Quit to launcher (black for up to
+     15 s; press nothing). Then:
+     - **doing step 5:** choose Exit, start ftpd and tell Claude "step 4 done" (**pull 2**); leave ftpd's screen up.
+       Claude pulls the logs (about 2 minutes) and says go. Close ftpd, start "FF7 Recomp NX" again (if the title
+       shows, Quick menu -> Quit to launcher) and go on with step 5;
+     - **not doing step 5:** go straight on to step 6 in this launcher.
   5. **Optional: Skip (B).** In Settings > Mod cache, set "Prepare mods before playing" to Everything. Press Play;
      after the dialog has counted for about 10 s, press B. It should say "Skipping…" and the title should show within
      a few seconds. Then Quick menu -> Quit to launcher and set it back to **2 GB**.
   6. **Finish.** In Mods, turn Echo-S and Day Night off again (press A on each row; the right side reads Off). Note the
-     free space again (as in step 1). Choose Exit (hbmenu shows), start ftpd and tell Claude the session is done.
-- **What Claude reads** (strings checked against `src/` on 2026-12-20; the launcher's own lines are in nx.log, its
-  `[mods]` lines in launcher.log (launcher.prev.log holds the start before), the game's in ff7.log, the perf lines in
-  nx.log, cut at the `==== nx boot ====` markers):
+     mod cache's Size and the free space again (as in step 1). Choose Exit (hbmenu shows), start ftpd and tell Claude
+     "session done" (**the last pull**); leave ftpd's screen up until Claude has pulled the logs (about 2 minutes).
+- **What Claude reads** (strings checked against `src/` on 2026-12-20). Where each line is: the launcher's
+  `launcher: Play:` lines in nx.log (opened for append: every Play of the session is there); the launcher's `[mods]`
+  lines in launcher.log, which each launcher start makes new (the one before kept as launcher.prev.log); the game's in
+  ff7.log, which each game start makes new (one kept as ff7.prev.log); the perf lines in nx.log, cut at the
+  `==== nx boot ====` markers. By pull:
+  - **Pull 1 (step 3 done):** step 2's Play in `launcher.prev.log` (the launcher that ran it; launcher.log is the
+    launcher shown after the walk); the walk in `ff7.log` and `FFNx.log`; `nx.log` for step 2's `launcher: Play:`
+    lines and the walk's perf lines.
+  - **Pull 2 (step 4 done):** step 4's Play in `launcher.prev.log`; `nx.log` for its `launcher: Play:` lines.
+  - **The last pull (session done):** step 5's Play in `launcher.prev.log` (or step 4's, when step 5 was not done and
+    there was no pull 2); `nx.log` again (it holds every Play's `launcher: Play:` line: the cross-check for each pull).
   - At each Play, nx.log: `launcher: Play: preparing the mods' files (2 mod(s) on, budget 2048 MB, FFNx's post shaders
     kept|from the mods)`, then one of `launcher: Play: mods prepared: X of Y files there (E extracted now, M MB), O over
     the budget, T left to first use, MS ms`, `launcher: Play: mods prepare cancelled (Skip|exit requested): ...` or
-    `launcher: Play: mods prepare stopped: the SD card is nearly full ...`. Not expected: `launcher: Play: mods not
-    prepared (...)` (setting off, no mod is on, cleared when the game closes, the profile unreadable, or refused).
-  - At each Play, launcher.log: `[mods] prepare: 2 mod(s), N files planned, P present, E extracted (M MB), O over the
-    budget, T left to first use, MS ms` (the total time; `, cancelled` in step 5), the `[mods] mod cache stamps: ...`
-    line, `[mods] prepare: <mod>: mod cache folder <f> emptied (...)` once per folder made before stamps (first Play
-    only), `[mods] prepare: budget ...` only with a size limit, and no `(detached)` line from that load (the launcher
-    runs the cache's prune and scan before Play returns). Not expected: `[mods] prepare: the free space on ... cannot
+    `launcher: Play: mods prepare stopped: the SD card is nearly full ...`; in step 5, before it, `nx: launcher: Play:
+    Skip (B): the mods' preparing stops at its next file`. Not expected: `launcher: Play: mods not prepared (...)`
+    (setting off, no mod is on, cleared when the game closes, the profile unreadable, or refused).
+  - At each Play, that Play's launcher.prev.log: `[mods] prepare: 2 mod(s), N files planned, P present, E extracted
+    (M MB), O over the budget, T left to first use, MS ms` (the total time; `, cancelled` in step 5), the
+    `[mods] mod cache stamps: ...` line, `[mods] prepare: <mod>: mod cache folder <f> emptied (...)` once per folder
+    made before stamps (first Play only), `[mods] prepare: budget ...` only with a size limit, and no `(detached)` line
+    from that load (the launcher runs the cache's prune and scan before Play returns). Its numbers match the nx.log
+    `launcher: Play: mods prepared:` line of the same Play. Not expected: `[mods] prepare: the free space on ... cannot
     be read`, `[mods] cannot write ...`.
   - Step 2's time: the stopwatch against the `[mods] prepare:` line's ms.
-  - The game's load, ff7.log: `[mods] mod cache stamps: 2 of 2 archive folder(s) trusted (0 new)` at the walk's start.
+  - The game's load, pull 1's ff7.log: `[mods] mod cache stamps: 2 of 2 archive folder(s) trusted (0 new)` at the
+    walk's start.
   - Each hitch line's `mod stat n/ms extract n/MB/ms` (`nx: perf: hitch files: ...`, Q-S1c-2's strings) and the
     `nx: perf: hitch file <ms> extract|modstat ...` lines; `perf_report.py` per start.
   - No new `atmosphere/crash_reports/` entry and no `logs/crash.txt`.
@@ -440,15 +467,19 @@ about a second.
     against a 2 GB budget, some are over the budget: Claude names which `extract` lines are theirs.
   - No single frame like Q-S1c-1's RE:418 (646 ms, one extraction mid-battle). The 135-174 ms "interpreter" spikes at
     RE:106 and RE:200 are gone.
-  - Step 4: the dialog gone within about 1 s; its `[mods] prepare:` line with 0 extracted and a small ms.
-  - Free space: down by about the `M MB` of the first Play (plus what an emptied folder held, which it frees first).
-- **Pull (Claude):** `logs/nx.log`, `logs/ff7.log`, `logs/ff7.prev.log`, `logs/FFNx.log`, `logs/launcher.log`,
-  `logs/launcher.prev.log`. Then set `config/env.txt` back (remove `FF7_PERF`), check from launcher.log that both mods
-  ended switched off and from `config/launcher.json` that `modcache_prepare_mb` is back to 2048 or absent, and record
-  the free space after.
+  - Step 4: the dialog gone within about 1 s (a few seconds with a size limit: the limit's scan of the cache runs
+    first); its `[mods] prepare:` line with 0 extracted and a small ms.
+  - The mod cache: up by about the `M MB` of the first Play (less what an emptied folder held, which it frees first);
+    the free space down by the same.
+- **Pull (Claude):** at each of the three pulls, `logs/nx.log`, `logs/ff7.log`, `logs/ff7.prev.log`, `logs/FFNx.log`,
+  `logs/launcher.log` and `logs/launcher.prev.log` into that pull's folder, and the mod cache's size (and the free
+  space, if ftpd reports it). After the last pull, set `config/env.txt` back (remove `FF7_PERF`), and check (without
+  editing) that `mods/profile.xml` has both mods switched off and `config/launcher.json` has `modcache_prepare_mb`
+  back at 2048 or absent.
 - **Pass:** both Plays started the game; the walk finished with the voices and music as before; `mod stat` 0 and no
-  extraction stop in play beyond the over-budget entries; the second Play's dialog about 1 s; no crash. The numbers
-  (step 2's time, the space used, what is left over the budget) decide whether 2 GB stays Switch 1's default.
+  extraction stop in play beyond the over-budget entries; the second Play's dialog about 1 s (a few seconds with a size
+  limit); no crash. The numbers (step 2's time, the space used, what is left over the budget) decide whether 2 GB
+  stays Switch 1's default.
 
 ### Q-S1c-6: the dynamic buffer ring A/B on Switch 1 (Guard Scorpion; FF7_GL_BUFRING 1 / 0 with glFinish skipped, then optional stock; about 20 minutes)
 
