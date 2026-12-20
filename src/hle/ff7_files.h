@@ -14,7 +14,7 @@ extern "C" {
 #endif
 
 /* FF7_READ_BUF_KB (env, read once at the first call): the stdio buffer, in bytes, a read-only game file gets. Unset: the
- * default (16 KB until Q-S1c-4 decides); "0": none (stdio's own, as before); 1..1024 KB; anything else: the default,
+ * default (64 KB: Q-S1c-4 measured shorter loading hitches than 16 KB or none); "0": none (stdio's own, as before); 1..1024 KB; anything else: the default,
  * with one "[ff7] files: FF7_READ_BUF_KB=<v> ignored" line. */
 size_t ff7_files_read_buf_bytes(void);
 /* 1 for a pure read mode ("r", "rb", "rt"): no '+', 'w' or 'a'. */

@@ -58,16 +58,16 @@ static void knob_case(const char *value, size_t want, int want_lines, const char
     if (lines != want_lines) printf("%s", text);
 }
 static void test_files_knob(void) {
-    knob_case(NULL, 16384, 0, NULL);
+    knob_case(NULL, 65536, 0, NULL);
     knob_case("0", 0, 0, NULL);
     knob_case("64", 65536, 0, NULL);
     knob_case("1", 1024, 0, NULL);
     knob_case("1024", 1048576, 0, NULL);
-    knob_case("4096", 16384, 1, "[ff7] files: FF7_READ_BUF_KB=4096 ignored");
-    knob_case("x", 16384, 1, "[ff7] files: FF7_READ_BUF_KB=x ignored");
-    knob_case("", 16384, 1, "[ff7] files: FF7_READ_BUF_KB= ignored");
-    knob_case("-1", 16384, 1, "FF7_READ_BUF_KB=-1 ignored");
-    knob_case("16k", 16384, 1, "FF7_READ_BUF_KB=16k ignored");
+    knob_case("4096", 65536, 1, "[ff7] files: FF7_READ_BUF_KB=4096 ignored");
+    knob_case("x", 65536, 1, "[ff7] files: FF7_READ_BUF_KB=x ignored");
+    knob_case("", 65536, 1, "[ff7] files: FF7_READ_BUF_KB= ignored");
+    knob_case("-1", 65536, 1, "FF7_READ_BUF_KB=-1 ignored");
+    knob_case("16k", 65536, 1, "FF7_READ_BUF_KB=16k ignored");
 }
 
 /* ---- test_files_read_only_mode ---- */
@@ -296,7 +296,7 @@ static void test_files_install(void) {
     remove(exe); rmdir(dir);
     const int ok = hle_file_opened == ff7_files_read_buffer && hle_path_absent == ff7_files_path_absent &&
                    hle_path_changed == ff7_files_path_changed && count_lines(text) == 1 &&
-                   strstr(text, "[ff7] files: read buffer 16 KB (FF7_READ_BUF_KB); stdio's own ") &&
+                   strstr(text, "[ff7] files: read buffer 64 KB (FF7_READ_BUF_KB); stdio's own ") &&
                    strstr(text, " B, st_blksize ");
 #if defined(__APPLE__)
     const int probed = strstr(text, "stdio's own ? B") == NULL && strstr(text, "st_blksize ?") == NULL;

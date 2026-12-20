@@ -17,7 +17,7 @@
 #include "ff7_path_index.h"
 #include "win32hle.h"   /* hle_file_opened (pcrecomp nx-0012), hle_path_absent/hle_path_changed (nx-0013) */
 
-#define READ_BUF_DEFAULT_KB 16
+#define READ_BUF_DEFAULT_KB 64
 #define READ_BUF_MAX_KB     1024
 
 static long g_buf_bytes = -1;   /* -1: not read yet; constant-initialised (the console exit path) */

@@ -435,6 +435,49 @@ What the table says:
 **The checkpoint's ruling (S1a Task 7, section 10) stands:** Switch 1 keeps the 60 FPS target and the default render scale 2,
 so `FFNX_OVERRIDES_SWITCH1` is unchanged and `FF7L_SWITCH1_SCALE_CAP` keeps its value.
 
+## Loading stops (S1c)
+
+The Switch 1 performance pass for the stops at loading boundaries (field changes, battle entry, first use of a mod's
+files). Each knob is an environment variable read from the card's `env.txt`; the defaults below are what runs with
+none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
+
+| Knob | Default | What it does |
+|---|---|---|
+| `FF7_READ_BUF_KB` | 64 | stdio buffer, in KB, for each read-only game file, so thousands of small reads become a few card reads. `0` is stdio's own buffer; 1..1024; anything else is the default with one `[ff7] files: ... ignored` line. 64 beat 16 on hitch read time (304 vs 418 ms; Q-S1c-4). Source: `src/hle/ff7_files.c`. |
+| `FF7_PROBE_SKIP` | 1 | FFNx probes for loose replacement files in folders the card does not have (`direct/<lgp>`, `mods/Textures`, `hext`, sound folders); each failed open cost about 0.5 ms. With 1, a folder neither the card nor an active mod has is answered "missing" without the card; a write under the folder turns skipping off for the run. `0`: every probe goes to the card. `src/hle/ff7_probe_skip.c`. |
+| `FF7_PATH_INDEX` | 1 | An in-memory listing of the game folder and mod cache, so a missing path is answered without a card access. `0` turns it off. `src/hle/ff7_path_index.c`, `src/host/ff7_boot.c`. |
+| `FF7_PATH_INDEX_MAX_KB` | 8192 | Memory the index may hold (1 to 4194304); over it, folders not listed yet stay unlisted and are looked up on the card, with one `[paths] index cap reached` line. |
+| `FF7_GL_BUFRING` | 1 (Switch 1) | bgfx writes each dynamic buffer update through a ring of 3 GL buffers (`patches/bgfx/nx-0007`), so an update never waits for the GPU. `0`: stock. Ignored on Switch 2 (Vulkan). |
+| `FF7_GL_NOFINISH` | 1 (Switch 1) | bgfx's `flip()` skips its `glFinish` after the swap. `0` stock, `alt` every second battle (an experiment). Only useful with the ring on; skipping alone just moves the stall to the buffer update. Ignored on Switch 2. |
+| `FF7_TEXKEEP_MB` | 64 | Mod replacement textures kept on the GPU after the game frees them, so a return to a field does not decode them again (`patches/ffnx/nx-0024`). 0 off, up to 2048. |
+| `FF7_SWIRL_KEEP` | 1 | The battle swirl's framebuffer capture textures are kept between captures (`patches/ffnx/nx-0023`). `0`: stock. |
+
+Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
+over 25 ms from 5.1% to 1.9%.
+
+### Mod cache markers and Prepare
+
+Each archive's folder in the mod cache holds two marker files, never served to the game:
+
+- `.ff7r-stamp`: one line `ff7r-modcache 1 <archive size> <archive mtime>`, written when the folder is made. A
+  folder whose stamp matches the archive is trusted: with the path index on its files are found in memory, not with a
+  stat per open. A folder with no stamp, or another archive's, is checked on the card, and Prepare empties it.
+- `.ff7r-prepared`: one line `ff7r-prepared 1 <plan hash> <bytes> <files> <too big> <over budget> <unreadable>`,
+  written when every file of the folder's plan is there; Prepare skips such a mod with one small read. It is removed
+  when the mod cache size limit deletes one of the folder's files.
+
+Prepare ("Prepare mods before playing" under Settings > Mod cache) unpacks the files the game would otherwise unpack at
+first use, before the game starts, so no frame pays for an extraction. The budget is the setting, capped at 0.8 x the
+cache's size limit when one is set; the run stops when the card has less than 1 GB free. Entries are taken per mod in
+the profile's order. Defaults: on Switch 1, Play prepares before the game, and the default is becoming "Everything that
+fits", which leaves 1 GB free (S1c Task 13 sets this; until then the setting's own default applies). On Switch 2 it is
+off by default. It is skipped when no mod is on, or when the mod cache is cleared when the game closes.
+
+Heavy-mod result (Q-S1c-5, six mods, 21 GB, 54 minutes the first time): extracts in the game 0, field hitches 58 to 22,
+battle hitches 72 to 32 compared with a 2 GB budget. Field transitions are still about 0.5-0.65 s with heavy mods; the
+next levers are Tasks 12 and 13 (Prepare speed and fair order across mods) and the failed opens into `direct/menu` and
+`direct/char`, which `FF7_PROBE_SKIP` keeps because a mod may supply files there.
+
 ## Release 0.1.0 (2026-12-16)
 
 - **Published** 2026-12-16 as `nx-v0.1.0` (annotated, on dc2d06e, rc2's commit), the repository made public the same
