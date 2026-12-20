@@ -237,3 +237,19 @@ def test_hitch_absent_and_listings():
     old = analysed(SAMPLE2)["hitches"][0]
     assert "absent" not in old and "list" not in old
     assert "absent" not in "\n".join(mod.report(analysed(SAMPLE2)))
+
+
+def test_hitch_kept_textures():
+    """S1c Task 11: the files line's "kept n/MB" after the mod texture loads (FFNx nx-0024) is read; a line without it
+    (no kept texture taken, or the logs before) has none, and the other parts read as before"""
+    base = ("nx: perf: hitch files: fopen 2/1.0 (fail 0) stat 0/0.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 (fail 0) "
+            "scan 0/0.0 (fail 0) absent 1 list 0/0.0 (untyped 0) | map 10/1.0 (rel 1/0.1, missing 0) | mod stat 0/0.0 "
+            "extract 0/0.0/0.0 | reads 0/0.0/0.0 | lzss 0/0.0 | tex game 17/10.4 mod 2/0.0/1.1 (png 0/0.0)")
+    head = ("nx: perf: hitch mode 1 field 125 battle 324 frame 120.0 ms | work 110.0 limit 0.0 bgfx.frame 10.0 | timed "
+            "30.0 unattributed 80.0")
+    mod = load()
+    r = mod.analyse([head, base + " kept 16/6.0 | interp 0.0", head, base + " | interp 0.0"])
+    a, b = r["hitches"]
+    assert a["tex_kept"] == (16, 6.0) and a["tex_mod"] == (2, 1.1) and a["tex_game"] == (17, 10.4) and a["interp"] == 0.0
+    assert "tex_kept" not in b and b["tex_mod"] == (2, 1.1)
+    mod.report(r)

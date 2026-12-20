@@ -579,6 +579,21 @@ void ff7r_perf_tex_game(uint64_t t0)
     nx_perf_io_add(&g_hf.tex_game, own, 0);
 }
 
+void ff7r_perf_tex_kept(uint64_t bytes)
+{
+    if (!t_game) return;
+    nx_perf_io_add(&g_hf.tex_kept, 0, bytes);
+    nx_perf_mode *m = cur();
+    if (m) nx_perf_io_add(&m->tex_kept, 0, bytes);
+}
+
+void ff7r_perf_tex_aside(uint64_t bytes)
+{
+    if (!t_game) return;
+    nx_perf_mode *m = cur();
+    if (m) m->tex_aside = bytes;
+}
+
 void ff7r_perf_lzss(uint64_t t0)
 {
     if (!t0 || !t_game) return;

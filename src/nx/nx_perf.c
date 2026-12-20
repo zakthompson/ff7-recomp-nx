@@ -174,6 +174,8 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
          "decode %u %.0fms", (unsigned)m->open.n, ms(m->open.sum_us), (unsigned)m->open_failed, (unsigned)m->stat.n, ms(m->stat.sum_us), (unsigned)m->extract.n,
          mb(m->extract.bytes), ms(m->extract.sum_us), (unsigned)m->read.n, mb(m->read.bytes), ms(m->read.sum_us),
          ms(m->read.max_us), (unsigned)m->decode.n, ms(m->decode.sum_us));
+    if (m->tex_kept.n || m->tex_aside)
+        outf(&o, " | kept %u %.1fMB, aside %.1fMB", (unsigned)m->tex_kept.n, mb(m->tex_kept.bytes), mb(m->tex_aside));
     /* the interpreter: the most expensive functions first */
     char calls[16], steps[16];
     nx_perf_count_text(m->interp.n, calls, sizeof calls);
@@ -483,10 +485,12 @@ int nx_perf_hitch_text(const nx_perf_hitch *h, char *buf, size_t n)
          ms(map->us), (unsigned)h->map_rel_n, ms(h->map_rel_us), (unsigned)map->fail,
          (unsigned)h->f[NX_PERF_F_MODSTAT].n, ms(h->f[NX_PERF_F_MODSTAT].us), (unsigned)h->f[NX_PERF_F_EXTRACT].n,
          mb(h->extract_bytes), ms(h->f[NX_PERF_F_EXTRACT].us));
-    outf(&o, " | reads %u/%.1f/%.1f | lzss %u/%.1f | tex game %u/%.1f mod %u/%.1f/%.1f (png %u/%.1f) | interp %.1f",
+    outf(&o, " | reads %u/%.1f/%.1f | lzss %u/%.1f | tex game %u/%.1f mod %u/%.1f/%.1f (png %u/%.1f)",
          (unsigned)h->read.n, mb(h->read.bytes), ms(h->read.sum_us), (unsigned)h->lzss.n, ms(h->lzss.sum_us),
          (unsigned)h->tex_game.n, ms(h->tex_game.sum_us), (unsigned)h->tex_mod.n, mb(h->tex_mod.bytes),
-         ms(h->tex_mod.sum_us), (unsigned)h->decode.n, ms(h->decode.sum_us), ms(h->interp_us));
+         ms(h->tex_mod.sum_us), (unsigned)h->decode.n, ms(h->decode.sum_us));
+    if (h->tex_kept.n) outf(&o, " kept %u/%.1f", (unsigned)h->tex_kept.n, mb(h->tex_kept.bytes));
+    outf(&o, " | interp %.1f", ms(h->interp_us));
     if (!h->rt_n) {
         outf(&o, "\nnx: perf: hitch rt: - (its render frame was not found)");
     } else {

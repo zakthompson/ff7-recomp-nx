@@ -113,6 +113,10 @@ void ff7r_perf_tex(uint64_t t0, uint64_t bytes, int png);
 /* A texture load the game asked FFNx for (common_load_texture, patches/ffnx/nx-0022): the game's own image's
  * conversion, with any mod texture file tried inside it (timed on its own). */
 void ff7r_perf_tex_game(uint64_t t0);
+/* A mod texture taken from the kept ones instead of its file (FFNx nx-0024, FF7_TEXKEEP_MB): its size. */
+void ff7r_perf_tex_kept(uint64_t bytes);
+/* The bytes of the free mod textures kept now, at each frame (nx-0024): the window's res line says the mode's last. */
+void ff7r_perf_tex_aside(uint64_t bytes);
 /* The field file's decompression (FFNx read_field_file's lzss_decode, nx-0022). */
 void ff7r_perf_lzss(uint64_t t0);
 /* Files on the game thread.

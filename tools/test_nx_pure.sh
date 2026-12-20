@@ -27,6 +27,11 @@ CC="${CC:-clang}"
 # captures than slots, double frees, shutdown; the uncovered areas tile the texture with the copy for every placement
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_fb_keep.c" -o "$O/test_fb_keep"
 "$O/test_fb_keep"
+# src/host/ff7_tex_keep.h (FF7_TEXKEEP_MB, patches/ffnx/nx-0024: mod textures kept on the GPU after the game frees
+# them): battle ends and field returns against a fake bgfx and mod overlay (made once, taken again), the exact key, the
+# budget's order, a texture freed twice in one unload, one still held, the shutdown, off, a full table, a stale handle
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_tex_keep.c" -o "$O/test_tex_keep"
+"$O/test_tex_keep"
 # nx_files.c's Switch 1 variant: the game requires the OpenGL ES shader set (shaders/FFNx.flat.gles.vert), not Vulkan's
 "$CC" -O1 -g -Wall -Werror -DNX_FILES_GLES=1 -I"$ROOT/src/nx" "$ROOT/src/nx/nx_files.c" "$ROOT/tests/nx/test_nx_files_gles.c" -o "$O/test_nx_files_gles"
 "$O/test_nx_files_gles"

@@ -75,6 +75,16 @@ static int test_res_io_lines(void)
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     CHECK(HAS(buf, "\nnx: perf: mode 0 res: tex+ 2 9.0MB 31ms (rt 12ms) upd 0 0.0MB 0ms prog+ 1 shader+ 1 3ms | io open 1 3.0ms "
                    "(failed 1) stat 1 4.1ms extract 1 1.8MB 120ms reads 2 2.2MB 14ms max 8ms decode 1 26ms\n"));
+    CHECK(!HAS(buf, "kept"));                        /* no kept mod textures: the line as before */
+    /* FFNx nx-0024: mod textures taken from the kept ones, and the free ones kept at the mode's last frame */
+    nx_perf_io_add(&m->tex_kept, 0, 3u << 20);
+    nx_perf_io_add(&m->tex_kept, 0, 1u << 19);
+    m->tex_aside = 25u << 20;
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "reads 2 2.2MB 14ms max 8ms decode 1 26ms | kept 2 3.5MB, aside 25.0MB\n"));
+    m->tex_kept = (nx_perf_io){ 0 };                 /* only kept ones aside: said too (the memory they hold) */
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "decode 1 26ms | kept 0 0.0MB, aside 25.0MB\n"));
     return 0;
 }
 
@@ -516,6 +526,14 @@ static int test_hitch(void)
                    "(fail 0) scan 1/5.0 (fail 1) absent 3 list 1/2.0 (untyped 0) | map 1/90.0 (rel 1/90.0, missing 1) | mod stat "
                    "0/0.0 extract 1/1.0/0.5 | "
                    "reads 1/0.6/4.0 | lzss 1/38.0 | tex game 1/7.1 mod 0/0.0/0.0 (png 0/0.0) | interp 0.0\n"));
+    {   /* FFNx nx-0024: mod textures taken from the kept ones, right after the mod texture loads */
+        nx_perf_hitch k = h;
+        nx_perf_io_add(&k.tex_kept, 0, 6u << 20);
+        nx_perf_io_add(&k.tex_kept, 0, 0);
+        char kb[2048];
+        CHECK(nx_perf_hitch_text(&k, kb, sizeof kb) > 0);
+        CHECK(HAS(kb, "tex game 1/7.1 mod 0/0.0/0.0 (png 0/0.0) kept 2/6.0 | interp 0.0\n"));
+    }
     CHECK(HAS(buf, "\nnx: perf: hitch rt: submit 9.0 cmds 41.0 flip 17.0 | prev 1 max submit 4.0 cmds 5.0 flip 30.0 | "
                    "next 2 max submit 12.0 cmds 398.0 flip 20.0 | cmds by type (+1): tex+ 0/0.0 upd 0/0.0 prog 0/0.0 buf 0/0.0 tex- 40/390.0 fb 0/0.0 read 0/0.0 "
                    "other 0/0.0\n"));

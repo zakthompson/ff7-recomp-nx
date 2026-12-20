@@ -117,6 +117,9 @@ int main(void)
     at_ms(1100); ff7r_perf_tex_game(texg0);
     const uint64_t lz0 = g_now;
     at_ms(1110); ff7r_perf_lzss(lz0);
+    ff7r_perf_tex_kept(2u << 20);                   /* FFNx nx-0024: two mod textures taken from the kept ones */
+    ff7r_perf_tex_kept(1u << 20);
+    ff7r_perf_tex_aside(5u << 20);
     at_ms(1200); ff7r_perf_frame(1, g_now, 0, 0);   /* ends the 200 ms interval */
     CHECK(!ff7r_perf_hitch_pending());
     bgfx_frame(1200, 1201, 7);                      /* it became render frame 7 */
@@ -140,7 +143,7 @@ int main(void)
     CHECK(HAS(h, "\nnx: perf: hitch files: fopen 1/10.0 (fail 1) stat 0/0.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 "
                  "(fail 0) scan 1/3.0 (fail 1) absent 2 list 2/"));
     CHECK(HAS(h, " (untyped 1) | map 1/5.0 (rel 1/5.0, missing 1) | mod stat 0/0.0 extract 0/0.0/0.0 | "
-                 "reads 1/0.1/10.0 | lzss 1/10.0 | tex game 1/30.0 mod 1/1.0/20.0 (png 1/20.0) | interp 0.0\n"));
+                 "reads 1/0.1/10.0 | lzss 1/10.0 | tex game 1/30.0 mod 1/1.0/20.0 (png 1/20.0) kept 2/3.0 | interp 0.0\n"));
     CHECK(!HAS(h, " absent ok ") && !HAS(h, " list ok "));   /* counted, never named */
     /* prev: render frame 6 (5 never came) */
     CHECK(HAS(h, "\nnx: perf: hitch rt: submit 9.0 cmds 4.0 flip 17.0 | prev 1 max submit 2.0 cmds 1.0 flip 3.0 | next 10 "

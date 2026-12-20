@@ -49,6 +49,8 @@ typedef struct nx_perf_mode {
     nx_perf_io extract;              /* game thread: first-use extraction from an .iro (read, write .part, rename) */
     nx_perf_io read;                 /* game thread: file reads (k_ReadFile, FFNx's lgp and file reads, .iro reads) */
     nx_perf_io decode;               /* game thread: PNG decodes (FFNx createTextureLibPng, also in tex) */
+    nx_perf_io tex_kept;             /* game thread: mod textures taken from the kept ones, not their files (nx-0024) */
+    uint64_t tex_aside;              /* the bytes of the free mod textures kept, at this mode's last frame (nx-0024) */
     nx_perf_stat interp;             /* outermost interpreter activations: n calls, time */
     uint64_t interp_steps;           /* instructions they executed */
     int nfns;
@@ -92,6 +94,8 @@ int nx_perf_present_bucket(uint64_t us);
  *   "-" where the renderer has no such step (Vulkan, Noop); present counts swap-to-swap intervals per bucket.)
  *   nx: perf: mode M res: tex+ N B.BMB Tms (rt Tms) upd N B.BMB Tms prog+ N shader+ N Tms | io open N Tms (failed F)
  *             stat N Tms extract N B.BMB Tms reads N B.BMB Tms max Tms decode N Tms
+ *             [| kept N B.BMB, aside B.BMB]   (FFNx nx-0024: mod textures taken from the kept ones instead of their
+ *             files, and the free ones kept at the mode's last frame; only when either is not 0)
  *   nx: perf: mode M interp: F fn C calls S steps Tms max Tms; top 0xVA Tms ...
  * (A/X: average/maximum in ms; "-" where nothing was sampled). Returns the length, 0 if i is out of range or it does
  * not fit. */
@@ -224,6 +228,7 @@ typedef struct nx_perf_hitch {
     uint64_t map_rel_us, extract_bytes;
     uint32_t list_untyped;           /* the path index's entries typed with a stat (readdir gave no d_type) */
     nx_perf_io read, lzss, tex_game, tex_mod, decode;   /* tex_game: its own time, without what it holds */
+    nx_perf_io tex_kept;             /* mod textures taken from the kept ones (FFNx nx-0024): n and bytes */
     uint64_t interp_us;
     int nops;
     nx_perf_hitch_op op[NX_PERF_HITCH_OPS];
@@ -251,7 +256,8 @@ int nx_perf_hitch_is(const nx_perf_hitch *h);
  *   nx: perf: hitch mode M field F battle B frame I ms | work W limit L bgfx.frame B | timed T unattributed U
  *   nx: perf: hitch files: fopen n/ms (fail n) stat n/ms (fail n) access n/ms (fail n) find n/ms (fail n)
  *             scan n/ms (fail n) absent n list n/ms (untyped n) | map n/ms (rel n/ms, missing n) | mod stat n/ms extract n/MB/ms | reads n/MB/ms |
- *             lzss n/ms | tex game n/ms mod n/MB/ms (png n/ms) | interp ms
+ *             lzss n/ms | tex game n/ms mod n/MB/ms (png n/ms) [kept n/MB] | interp ms
+ *             (kept: mod textures taken from the kept ones, FFNx nx-0024; only when some were)
  *   nx: perf: hitch rt: submit S cmds C flip F | prev K max submit S cmds C flip F | next K max submit S cmds C
  *             flip F | cmds by type (+k): tex+ n/ms upd n/ms prog n/ms buf n/ms tex- n/ms fb n/ms read n/ms other n/ms
  *             (prev: the render frames before its own, K of NX_PERF_HITCH_PREV found; next: maxima over its own and

@@ -155,6 +155,10 @@ def hitch_files(h, body):
         m = re.search(pat, body)
         if m:
             h[key] = (int(m.group(1)), float(m.group(2)))
+    # FFNx nx-0024: mod textures taken from the kept ones (count, MB); only on the lines where some were
+    m = re.search(r"\(png \d+/[\d.]+\) kept (\d+)/([\d.]+)", body)
+    if m:
+        h["tex_kept"] = (int(m.group(1)), float(m.group(2)))
     m = re.search(r"interp ([\d.]+)", body)
     if m:
         h["interp"] = float(m.group(1))

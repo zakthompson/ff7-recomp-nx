@@ -1571,11 +1571,9 @@ extern "C" void ff7_mods_keep_post_shaders(int on) {
     g_keep_post_shaders = on != 0;
 }
 
-extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned n) {
-    if (!rel_in || !n) return nullptr;
-    std::lock_guard<std::mutex> lk(g.lock);
-    if (g.map.empty()) return nullptr;
-    const std::string rel = norm_key(rel_in);
+// Under g.lock: the override that serves rel (normalised) now, after `skip` active ones; null when no active mod
+// replaces it. ff7_mods_redirect and ff7_mods_source both choose through here, so they always agree.
+static const Override *pick_locked(const std::string &rel, unsigned skip) {
     // GitHub #96: FFNx's field shadow shaders stay ours. Mods ship them built from FFNx for PC,
     // where the fade that keeps a model's shadow off the floors below it (stacked fields such as
     // Fort Condor's shop) exists only for Direct3D 11: their Vulkan copy has none.
@@ -1585,23 +1583,43 @@ extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned
     if (g_keep_post_shaders && rel.compare(0, 18, "shaders/ffnx.post.") == 0) return nullptr;
     for (const std::string &p : watched_prefixes()) {
         if (rel.compare(0, p.size(), p) != 0) continue;
-        auto it = g.map.find(rel.substr(p.size()));
+        const std::string key = rel.substr(p.size());
+        auto it = g.map.find(key);
         if (it == g.map.end()) continue;
         // VFile.MapFile: the first override whose folder is active for this file wins.
         // (ff7_mods_redirect_nth: the nth active one, for a caller that needs the one below.)
-        const std::string key = rel.substr(p.size());
-        const Override *pick = nullptr;
-        unsigned skip = g_redirect_skip;
-        for (const Override &c : it->second) if (cond_active(c.cond, key)) { if (skip) { skip--; continue; } pick = &c; break; }
-        if (!pick) continue;
-        const Override &o = *pick;
-        const Mod &m = *g.mods[o.mod];
-        std::string host = m.iro && !o.host ? materialize(m, o.mod, o.file) : o.file;
-        if (host.empty()) return nullptr;
-        std::snprintf(buf, n, "%s", host.c_str());
-        return buf;
+        unsigned left = skip;
+        for (const Override &c : it->second) if (cond_active(c.cond, key)) { if (left) { left--; continue; } return &c; }
     }
     return nullptr;
+}
+
+extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned n) {
+    if (!rel_in || !n) return nullptr;
+    std::lock_guard<std::mutex> lk(g.lock);
+    if (g.map.empty()) return nullptr;
+    const Override *pick = pick_locked(norm_key(rel_in), g_redirect_skip);
+    if (!pick) return nullptr;
+    const Override &o = *pick;
+    const Mod &m = *g.mods[o.mod];
+    std::string host = m.iro && !o.host ? materialize(m, o.mod, o.file) : o.file;
+    if (host.empty()) return nullptr;
+    std::snprintf(buf, n, "%s", host.c_str());
+    return buf;
+}
+
+// Which mod file ff7_mods_redirect would serve rel with right now, named without touching the card (no stat, no
+// extraction): "<mod index><a: archive entry | h: host file>:<file>". For a cache keyed on what a path opens (FFNx
+// nx-0024's kept textures): a Conditional folder can change the answer during the run, the mods themselves cannot.
+extern "C" int ff7_mods_source(const char *rel_in, char *buf, unsigned n) {
+    if (!rel_in || !n) return -1;
+    std::lock_guard<std::mutex> lk(g.lock);
+    if (g.map.empty()) return 0;
+    const Override *o = pick_locked(norm_key(rel_in), 0);
+    if (!o) return 0;
+    const bool entry = g.mods[o->mod]->iro && !o->host;
+    const int w = std::snprintf(buf, n, "%d%c:%s", o->mod, entry ? 'a' : 'h', o->file.c_str());
+    return w > 0 && (unsigned)w < n ? 1 : -1;
 }
 
 // The nth mod's copy of a game file (0 = the one ff7_mods_redirect gives), for FFNx's field chunk

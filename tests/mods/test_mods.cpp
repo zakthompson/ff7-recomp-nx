@@ -192,6 +192,28 @@ int main(int argc, char **argv) {
     CHECK(redirect("data/field/raw.bin") == "night contents");               // Time in 1..2: night wins (conditionals first)
     g_mem[0xDC08EB] = 3;
     CHECK(redirect("data/field/raw.bin") == "raw contents");
+    // S1c Task 11: ff7_mods_source names the file the redirect serves now (FFNx nx-0024 keys its kept textures on it),
+    // without the card: it follows the run-time condition, agrees with the redirect, and says when no mod has the path
+    {
+        auto source = [](const char *rel) {
+            char buf[512];
+            const int r = ff7_mods_source(rel, buf, sizeof buf);
+            return r == 1 ? std::string(buf) : r == 0 ? std::string("<none>") : std::string("<too long>");
+        };
+        const std::string day = source("data/field/raw.bin");
+        g_mem[0xDC08EB] = 2;
+        const std::string night = source("data/field/raw.bin");
+        CHECK(redirect("data/field/raw.bin") == "night contents");
+        g_mem[0xDC08EB] = 3;
+        CHECK(day.find("a:") != std::string::npos && night.find("a:") != std::string::npos && day != night);
+        CHECK(source("data/field/raw.bin") == day);
+        CHECK(source("DATA/FIELD/RAW.BIN") == day);                          // any case, as the redirect
+        CHECK(source("direct/field/raw.bin") == day);                        // the same file through another watched folder
+        CHECK(source("data/x.bin") == "<none>" && redirect("data/x.bin") == "<none>");
+        CHECK(source("data/textures/shared.png").find("h:") != std::string::npos);   // a folder mod's host file
+        char small[4];
+        CHECK(ff7_mods_source("data/field/raw.bin", small, sizeof small) == -1);
+    }
     poke16(0xCC15D0, 116);                                                   // FieldID, per-file ApplyTo
     CHECK(redirect("data/field/perfile.bin") == "perfile contents");
     poke16(0xCC15D0, 1);

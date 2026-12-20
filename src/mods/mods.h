@@ -48,6 +48,12 @@ unsigned long long ff7_mods_cache_bytes(void);
  * areas:[{area,files}],examples}], "forbids":[{mod,other,why}], "requires":[{mod,id,why}]}. */
 char *ff7_mods_conflicts_json(const char *profile_path);
 
+/* Which mod file ff7_mods_redirect would serve rel with right now, named without touching the card (no stat, no
+ * extraction), for a cache keyed on what a path opens (FFNx nx-0024's kept textures): a Conditional folder can change
+ * it during the run. 1: buf holds "<mod index><a|h>:<file>" (a: an archive entry, h: a host file); 0: no active mod
+ * replaces rel (it opens the game's own file); -1: buf is too small (cannot tell). */
+int ff7_mods_source(const char *rel, char *buf, unsigned n);
+
 /* Like ff7_mods_redirect, but the nth active mod's copy (0 = the winner, 1 = the one below, ...). */
 const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char *buf, unsigned n);
 
