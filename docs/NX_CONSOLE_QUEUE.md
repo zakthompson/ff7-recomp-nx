@@ -133,7 +133,7 @@ checks the Quick Launch failsafe after a crash (it covers Q-S1-6 Part C step 3).
 
 ### Q-S1c-2: loading stops and the glFinish A/B on Switch 1 (hitch lines, FF7_GL_NOFINISH=alt, the flip split, the GPU timer's rate)
 
-Status: **open** (queued 2026-12-19, S1c measurement build 2). One daytime session, handheld, stock clocks: first with
+Status: **done** (2026-12-19 afternoon; result in `.superpowers/sdd/s1c/analysis-q-s1c-2.md`). Queued 2026-12-19, S1c measurement build 2. One daytime session, handheld, stock clocks: first with
 no mods, then with Echo-S. Q-S1c-1 (`.superpowers/sdd/s1c/analysis-q-s1c-1.md`) found two things. The big one-off stops
 are at loading boundaries (field transitions, battle entry, the first use of a spell), and they are game-thread file
 work, most of it untimed (§8). Battles are limited by bgfx's render thread: its OpenGL `flip()` calls `glFinish()`
@@ -272,7 +272,7 @@ the same build and card as Q-S1c-2 (run it after Q-S1c-2; no rebuild, no push). 
 
 ### Q-S1c-4: read buffers and the probe skip on Switch 1 (four short boots: FF7_READ_BUF_KB 0 / 0 / 16 / 64, FF7_PROBE_SKIP 0 / 1 / 1 / 1, about 20 minutes)
 
-Status: **open** (queued 2026-12-19, S1c loading stops Task 1, lever 3; extended for Task 0, the probe skip). Any time
+Status: **done** (2026-12-20; result in `.superpowers/sdd/s1c/analysis-q-s1c-4.md`: probe skip cuts gameplay hitch time 9.5 s to 6.3 s and halves field stops; a 64 KB read buffer brings it to 4.9 s; no crash, nothing missing). Queued 2026-12-19, S1c loading stops Task 1, lever 3; extended for Task 0, the probe skip. Any time
 of day: no world map. Handheld, stock clocks, no mods. Two changes are measured, one boot each, on the same short walk:
 - **Read buffers (Task 1).** Every read-only game file (the game's own opens, FFNx's LGPs, field chunks, textures and
   disk files) gets a stdio buffer of `FF7_READ_BUF_KB` (default 16 KB; `0` = stdio's own, as before), and `.iro`
