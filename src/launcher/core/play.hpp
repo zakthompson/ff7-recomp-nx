@@ -3,12 +3,14 @@
 // per-device parts are gone (Steam, cloud saves, frame generation, the renderer, the slang presets, the touch and
 // second-screen extras): design §3.
 #pragma once
+#include <atomic>
 #include <functional>
 #include <string>
 #include <vector>
 
 #include "console.hpp"
 #include "mod_library.hpp"
+#include "mods.h"
 #include "paths.hpp"
 #include "settings.hpp"
 
@@ -32,12 +34,33 @@ bool crt_curvature(const LauncherSettings &s);   // :3505-3509: unset -> style 1
 bool crt_vignette(const LauncherSettings &s);    // :3512-3515: unset -> style 0
 int aspect(const LauncherSettings &s);           // M4b-R10: a stored 3 reads as 2
 
+// S1c Task 7: Settings > Mod cache > Prepare mods before playing ("modcache_prepare_mb"): Everything's stored value
+constexpr int kPrepareEverythingMb = 2147483647;
+// The setting's MB as Play uses it: unset or -1 is the console's default (ConsoleTraits::prepare_mb_default); 0 is off
+int prepare_mb(const LauncherSettings &s, Console c);
+// ff7_mods_prepare's budget for it: 0 for off, every byte (ULLONG_MAX) for Everything, else mb MB. The mod cache's size
+// limit still caps it (0.8 x the limit: mods.h)
+unsigned long long prepare_budget_bytes(int mb);
+// The Play dialog's line for a progress report: "Preparing mods: 312 of 1,840 files (0.4 of 2.0 GB)"; before the
+// first report with totals (the load runs), "Preparing mods…"
+std::string prepare_text(const ff7_mods_prepare_progress &p);
+
 // Every engine file, from the settings: mods/profile.xml (the library, with the game language), game/FFNx.toml (and
 // game/lighting/config.toml), modcache.txt, quickboot.txt, boosters.txt, config/env.txt and config/buttons.txt. The cache
 // refresh (CacheRefresh::refresh, keyed on kit_version) runs first. quickboot_override "" = the "quickboot" setting
 // (Continue passes "continue", a save-state slot "resume N"). false with *err at the first write that fails.
+// S1c Task 7, step "prepare" (after modcache.txt, which it reads): the enabled mods' files the game would unpack at first
+// use are unpacked into the game's mod cache now (ff7_mods_prepare), up to prepare_mb(s, c). Skipped, with one line,
+// when the setting is off, no mod is on, or the mod cache is cleared when the game closes. prepare_progress (may be
+// null) is called on this thread with the mods' lock held: once when the run begins (all zero), then at most every
+// 250 ms and at the end. It must not call ff7_mods_* nor wait on the UI thread. The run stops at the next entry or MB
+// once *cancel (may be null) is set or shutdown_requested(); Play goes on either way (a cancelled run, a stop for space
+// or a failure costs only the up-front unpacking: the game unpacks the rest at first use). Callers: the pool (the UI)
+// or a test, never the UI thread (it holds overlay_mutex for the whole run, possibly minutes).
 bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
-                        const std::string &kit_version, std::string *err, Console c = kThisConsole);
+                        const std::string &kit_version, std::string *err, Console c = kThisConsole,
+                        const std::function<void(const ff7_mods_prepare_progress &)> &prepare_progress = nullptr,
+                        const std::atomic<bool> *cancel = nullptr);
 
 // #118: Play at once when Quick Launch is on, this start came from hbmenu (not a return from the game), and the last game
 // run ended cleanly (an unclean one, a crash, keeps the launcher up once).
@@ -52,7 +75,7 @@ bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool last_run_
 DownloadQueue &resume_after_refusal(const std::function<DownloadQueue &()> &make, bool online);
 
 // tests: each step's name as write_engine_files reaches it ("load", "refresh", "profile", "ffnx_toml", "modcache",
-// "quickboot", "boosters", "env", "buttons"); null removes the hook
+// "prepare", "quickboot", "boosters", "env", "buttons"); null removes the hook
 void set_trace_for_tests(void (*trace)(const char *step));
 
 }  // namespace ff7l::Play

@@ -40,6 +40,7 @@ const SettingDefault kSettingDefaults[] = {
     {"cache_refresh", 'b', 1, "", "LauncherActivity.java:2394"},
     {"cache_app_version", 's', 0, "", "LauncherActivity.java:2411 (NX: a string, M4b-R22)"},
     {"modcache_clear_on_close", 'b', 0, "", "LauncherActivity.java:2457"},
+    {"modcache_prepare_mb", 'i', -1, "", "NX (S1c Task 7): -1 = the console's (console.hpp prepare_mb_default)"},
     {"button_map", 's', 0, "", "ButtonMap.java:17"},
     {"frameskip", 'b', 1, "", "NX (M4b-R8)"},
     {"catch_up", 'b', 1, "", "LauncherActivity.java:1890 (upstream c8202c6, #124)"},

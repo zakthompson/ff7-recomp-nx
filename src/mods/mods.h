@@ -91,6 +91,12 @@ unsigned long long ff7_mods_test_prepare_listings(void);
  * replaces it, write the host path of the replacement into buf and return buf; else NULL. */
 const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n);
 
+/* Where the mod cache's background work runs: the prune of unused cache folders (at ff7_mods_load), and the size limit's
+ * scan (at ff7_mods_load) and eviction (in a redirect or Prepare). 1: on the caller's thread, before the call returns
+ * (the launcher's Play: it hands over to the game straight after, so no thread may outlive it); 0: on detached threads
+ * (the game); -1 (the default): FF7_MODS_PRUNE_SYNC=1 means 1, else 0. Returns the previous value (to put it back). */
+int ff7_mods_cache_sync(int on);
+
 /* 1: FFNx's post shaders (shaders/FFNx.post.*) stay ours whatever the mods replace: they draw
  * Sharpen and the CRT filter, which a mod's copy does not have (#132). 0 (default): as any file. */
 void ff7_mods_keep_post_shaders(int on);

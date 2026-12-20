@@ -4,6 +4,7 @@
 
 #include <borealis.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <mutex>
@@ -206,6 +207,77 @@ void play_after_sounds(const std::string &override_, unsigned seq) {
     });
 }
 
+// S1c Task 7: Play's dialog while the engine files are written (the Java's progress("Preparing") toast before). Play's
+// "prepare" step (play.hpp) reports on the pool, with the mods' lock held: the numbers go into atomics and at most one
+// brls::sync is queued at a time, at most every 250 ms, so the job never waits on this thread (borealis' sync queue
+// takes its mutex only to append; the main thread copies the queue out before running it). Every input stays blocked
+// (blockInputs, as before); B is read from the controller's state by a poll on this thread and sets the job's cancel
+// flag (Skip). The job also stops for shutdown_requested (the exit path: borealis' exit joins the pool).
+struct PlayDialog {
+    std::atomic<bool> cancel{false};
+    std::atomic<unsigned> files_done{0}, files_total{0};
+    std::atomic<unsigned long long> bytes_done{0}, bytes_total{0};
+    std::atomic<bool> queued{false};   // a sync with the latest numbers waits in borealis' queue
+    std::atomic<bool> began{false};    // the prepare run has begun (its first report)
+    std::chrono::steady_clock::time_point last_post{};   // the job's thread only
+    bool done = false;     // main thread: the write has ended (the B poll stops)
+    bool b_down = true;    // main thread: B at the last poll (true at first: only a press made after the dialog counts)
+};
+
+// On the pool (Play::write_engine_files' prepare_progress): never blocks, never calls ff7_mods_*
+void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box, brls::Label *line, brls::Label *hint,
+                   const ff7_mods_prepare_progress &p) {
+    d->files_done = p.files_done;
+    d->files_total = p.files_total;
+    d->bytes_done = p.bytes_done;
+    d->bytes_total = p.bytes_total;
+    const auto now = std::chrono::steady_clock::now();
+    const bool first = !d->began.exchange(true);
+    if (!first && now - d->last_post < std::chrono::milliseconds(250)) return;   // at most 4 a second
+    if (d->queued.exchange(true)) return;   // the queued one shows these numbers when it runs
+    d->last_post = now;
+    brls::sync([d, box, line, hint, first]() {
+        d->queued = false;
+        auto b = box.lock();
+        if (g_exited || d->done || !b || !*b) return;
+        ff7_mods_prepare_progress q{};
+        q.files_done = d->files_done;
+        q.files_total = d->files_total;
+        q.bytes_done = d->bytes_done;
+        q.bytes_total = d->bytes_total;
+        line->setText(Play::prepare_text(q));
+        if (first && !d->cancel) hint->setText("Press B to skip. The game then unpacks the rest when it first needs them.");
+    });
+}
+
+// B while the dialog is up: Skip (polled each frame or so; blockInputs keeps B from borealis' actions)
+void poll_skip(std::shared_ptr<PlayDialog> d, std::weak_ptr<bool> box, brls::Label *hint) {
+    brls::delay(16, [d, box, hint]() {
+        auto b = box.lock();
+        if (g_exited || d->done || !b || !*b) return;
+        const bool down = brls::Application::getControllerState().buttons[brls::BUTTON_B];
+        if (down && !d->b_down && !d->cancel) {
+            d->cancel = true;
+            log("nx: launcher: Play: Skip (B): the mods' preparing stops at its next file");
+            hint->setText("Skipping\xE2\x80\xA6");
+        }
+        d->b_down = down;
+        poll_skip(d, box, hint);
+    });
+}
+
+// The dialog closed once it is the top activity (a close pops the top one): at once, unless something opened over it
+void close_play_dialog(brls::Dialog *dialog, std::weak_ptr<bool> box) {
+    auto b = box.lock();
+    if (g_exited || !b || !*b) return;
+    const std::vector<brls::Activity *> stack = brls::Application::getActivitiesStack();
+    if (!stack.empty() && stack.back() == dialog->getParentActivity()) {
+        dialog->close();
+        return;
+    }
+    brls::delay(100, [dialog, box]() { close_play_dialog(dialog, box); });
+}
+
 // The engine files on the pool (the Java's background()), then the host's commit on the main thread
 void write_and_commit(const std::string &override_) {
     Core &c = core();
@@ -227,17 +299,37 @@ void write_and_commit(const std::string &override_) {
     // thread, as on_exit does. Left to its sync at the next frame, its ModLibrary::enable_new (a profile.xml save) would
     // race the pool's write below on the same file (final review I1). The worker is joined, so the list is final.
     record_installed();
-    brls::Application::blockInputs(true);   // muted: a press while the files are written is not an error
-    toast("Preparing");                     // the Java's progress("Preparing")
+    brls::Application::blockInputs(true);   // muted: a press while the files are written is not an error (B: poll_skip)
+    // the Java's progress("Preparing"), as a dialog: the mods' preparing (S1c Task 7) can take minutes
+    auto *content = new LifeBox(brls::Axis::COLUMN);
+    content->setPadding(30, 30, 20, 30);
+    content->setFocusable(true);   // the focus stays in the dialog, not on the page under it
+    content->setHideHighlight(true);
+    brls::Label *line = text_line("Preparing", false, 18);
+    brls::Label *hint = text_line("", true, 15);
+    content->addView(line);
+    content->addView(hint);
+    auto *dialog = new brls::Dialog(content);
+    dialog->setCancelable(false);
+    dialog->open();
+    const std::weak_ptr<bool> box = content->life().token();
+    auto dlg = std::make_shared<PlayDialog>();
+    poll_skip(dlg, box, hint);
     auto err = std::make_shared<std::string>();
     auto ok = std::make_shared<bool>(false);
-    brls::async([override_, err, ok]() {
+    brls::async([override_, err, ok, dlg, box, line, hint, dialog]() {
         ModLibrary lib(core().paths);
-        *ok = Play::write_engine_files(core().paths, core().settings, lib, override_, core().kit_version, err.get());
-        brls::sync([err, ok]() {
+        *ok = Play::write_engine_files(core().paths, core().settings, lib, override_, core().kit_version, err.get(), kThisConsole,
+                                       [dlg, box, line, hint](const ff7_mods_prepare_progress &p) {
+                                           play_progress(dlg, box, line, hint, p);
+                                       },
+                                       &dlg->cancel);
+        brls::sync([err, ok, dlg, box, dialog]() {
+            dlg->done = true;
             brls::Application::unblockInputs();
             busy().play_writing = false;
             if (g_exited) return;
+            close_play_dialog(dialog, box);
             if (!*ok) {
                 log("nx: launcher: Play: the engine files were not written: %s; no relaunch", err->c_str());
                 toast(*err);

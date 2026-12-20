@@ -26,3 +26,26 @@ def _traits(console_enum):
 def test_renderer_matches_staging():
     for enum, console in (("Switch1", "switch1"), ("Switch2", "switch2")):
         assert _traits(enum) == dict(stage.FFNX_OVERRIDES_FOR(console))["renderer_backend"]
+
+
+def _field(console_enum, name):
+    """One ConsoleTraits field of a console, by the struct's member order."""
+    body = re.search(r"struct ConsoleTraits \{(.*?)\};", HPP, re.S)
+    assert body, "console.hpp has no struct ConsoleTraits"
+    members = re.findall(r"^\s*(?:const char \*|bool |int )(\w+);", body.group(1), re.M)
+    m = re.search(r"case Console::" + console_enum + r":\s*return \{([^}]*)\}", HPP)
+    assert m, f"console.hpp has no traits for {console_enum}"
+    values = [v.strip() for v in m.group(1).split(",")]
+    assert len(values) == len(members), (members, values)
+    return values[members.index(name)]
+
+
+def test_prepare_mb_default():
+    """S1c Task 7: Play prepares the mods by default on Switch 1 (2048 MB), not on Switch 2 (0)."""
+    assert _field("Switch1", "prepare_mb_default") == "2048"
+    assert _field("Switch2", "prepare_mb_default") == "0"
+    # the function's fallback return has every field too
+    tail = re.search(r"\n    \}\n    return \{([^}]*)\};", HPP)
+    assert tail and len(tail.group(1).split(",")) == len(re.findall(r"^\s*(?:const char \*|bool |int )\w+;",
+                                                                     re.search(r"struct ConsoleTraits \{(.*?)\};", HPP,
+                                                                               re.S).group(1), re.M))

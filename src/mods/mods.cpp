@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <ctime>
 #include <functional>
@@ -363,10 +364,21 @@ void remove_tree(const std::string &p) {
 }
 #endif
 
+// The cache's background work (the prune below, the size limit's scan and eviction) on the caller's thread (1) or on
+// detached threads (0); -1: FF7_MODS_PRUNE_SYNC=1 decides (ff7_mods_cache_sync). A knob: constant-initialised, no
+// destructor.
+std::atomic<int> g_cache_sync{-1};
+bool cache_sync() {
+    const int k = g_cache_sync.load();
+    if (k >= 0) return k != 0;
+    const char *e = std::getenv("FF7_MODS_PRUNE_SYNC");
+    return e && *e == '1';
+}
+
 // Removes the cache folders no mod in the profile (switched on or off) uses: mods deleted from
 // the device, and the old "<place>_<name>" folders. On a background thread: they can be
 // gigabytes, and no mod of this run reads them.
-// FF7_MODS_PRUNE_SYNC=1 removes them before returning (the PC tests).
+// FF7_MODS_PRUNE_SYNC=1 (the PC tests) or ff7_mods_cache_sync(1) (the launcher's Play) removes them before returning.
 void prune_cache(const std::string &cache, const std::set<std::string> &keep) {
     if (cache.empty() || !is_dir(cache)) return;
     std::vector<std::string> names, gone;
@@ -377,7 +389,7 @@ void prune_cache(const std::string &cache, const std::set<std::string> &keep) {
     std::fprintf(stderr, "[mods] removing %zu unused cache folder(s) from %s\n", gone.size(), cache.c_str());
     // each folder, once removed (all of it or part: the path index lists the cache and the folder again)
     auto remove_one = [](const std::string &p) { remove_tree(p); ff7_pathindex_note(p.c_str(), FF7PI_CHANGED); };
-    if (const char *e = std::getenv("FF7_MODS_PRUNE_SYNC"); e && *e == '1') {
+    if (cache_sync()) {
         for (const std::string &p : gone) remove_one(p);
         return;
     }
@@ -406,7 +418,6 @@ bool is_game_cache(const std::string &cache) {
     return cache.size() >= 9 && cache.compare(cache.size() - 9, 9, "/modcache") == 0;
 }
 
-bool cache_sync() { const char *e = std::getenv("FF7_MODS_PRUNE_SYNC"); return e && *e == '1'; }
 int64_t cache_guard_s() { const char *e = std::getenv("FF7_MODCACHE_GUARD_S"); return e && *e ? std::atoll(e) : 60; }
 
 // top: dir is a mod's cache folder, whose stamp and Prepare marker are not cached files (never deleted for the limit)
@@ -2250,6 +2261,10 @@ extern "C" int ff7_mods_has_prefix(const char *rel_prefix) {
         for (const std::string &k : keys)
             if (e.first.compare(0, k.size(), k) == 0) return 1;
     return 0;
+}
+
+extern "C" int ff7_mods_cache_sync(int on) {
+    return g_cache_sync.exchange(on < 0 ? -1 : on ? 1 : 0);
 }
 
 extern "C" void ff7_mods_keep_post_shaders(int on) {

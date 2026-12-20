@@ -3,13 +3,20 @@
 #include "check.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <climits>
+#include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "console.hpp"
 #include "ffnx_options.hpp"
+#include "cancel.hpp"
 #include "log.hpp"
 #include "fsutil.hpp"
+#include "mods.h"
 #include "mod_library.hpp"
 #include "paths.hpp"
 #include "play.hpp"
@@ -212,8 +219,8 @@ TEST(play_refresh_caches_first) {
     Play::set_trace_for_tests(record);
     CHECK(f.play());
     Play::set_trace_for_tests(nullptr);
-    CHECK_EQ(g_steps, (std::vector<std::string>{"load", "refresh", "profile", "ffnx_toml", "modcache", "quickboot",
-                                                "boosters", "env", "buttons"}));
+    CHECK_EQ(g_steps, (std::vector<std::string>{"load", "refresh", "profile", "ffnx_toml", "modcache", "prepare",
+                                                "quickboot", "boosters", "env", "buttons"}));
     // the refresh ran: the kit version is stored and modcache.stamps lists the mod
     CHECK_EQ(f.s.get_string("cache_app_version"), "v-test");
     CHECK(has(slurp(f.p.at("modcache.stamps")), "m\t"));
@@ -282,7 +289,7 @@ TEST(settings_rows_cover_design) {
         "gil", "exp", "ap", "frameskip", "autofire", "always_run", "rumble", "aspect", "show_fps", "resolution",
         "crt_filter", "crt_style", "crt_curvature", "crt_vignette", "pad_layout", "button_map", "analog_controls",
         "quickboot", "modcache_limit_mb", "cache_refresh", "modcache_clear_on_close", "subscriptions", "modcache_size",
-        "modcache_clear", "catch_up", "sharpen", "quick_launch"};
+        "modcache_clear", "catch_up", "sharpen", "quick_launch", "modcache_prepare_mb"};
     for (const auto *t : {&FfnxOptions::sound(), &FfnxOptions::game()})
         for (const FfnxOptions::Row &o : *t) want.push_back(std::string(FfnxOptions::PREFIX) + o.key);
     std::vector<std::string> keys;
@@ -508,4 +515,240 @@ TEST(engine_files_switch1) {
     CHECK(Play::write_engine_files(h.p, h.s, h.lib, "", "v-test", &err, Console::Switch2));
     CHECK(has(h.toml(), "renderer_backend = 5\n"));
     CHECK(has(h.toml(), "ff7_fps_limiter = 4\n"));
+}
+
+// ---- S1c Task 7: Play prepares the enabled mods' files (ff7_mods_prepare), on by default on Switch 1 only ----
+static std::string test_data() { const char *d = std::getenv("FF7L_TEST_DATA"); return d ? d : "build/launcher-test/data"; }
+
+// A root whose one mod is an .iro from tests/mods/make_test_mods.py (prep_sizes.iro: six stored entries of 10..60 bytes
+// under s/), installed as mods/sizes.iro and switched on
+struct IroFx : Fx {
+    std::string folder;   // its folder in the game's mod cache
+    explicit IroFx(const char *iro = "prep_sizes.iro", bool enabled = true) {
+        remove_tree(p.mods() + "/m");
+        put(p.mods() + "/sizes.iro", slurp(test_data() + "/" + iro));
+        put(p.mods() + "/profile.xml", std::string("<Profile Language=\"en\">\n  <Mod Path=\"sizes.iro\" Enabled=\"") +
+                                           (enabled ? "true" : "false") + "\"/>\n</Profile>\n");
+        folder = p.modcache() + "/sizes.iro";
+    }
+    bool play_on(Console c, const std::function<void(const ff7_mods_prepare_progress &)> &progress = nullptr,
+                 const std::atomic<bool> *cancel = nullptr) {
+        err.clear();
+        const bool ok = Play::write_engine_files(p, s, lib, "", "v-test", &err, c, progress, cancel);
+        if (!ok) std::fprintf(stderr, "write_engine_files: %s\n", err.c_str());
+        return ok;
+    }
+    int extracted() {   // prep_sizes' files in the cache
+        int n = 0;
+        for (int k = 10; k <= 60; k += 10) n += is_file(folder + "/s/e" + std::to_string(k) + ".bin");
+        return n;
+    }
+    bool prepared() { return is_file(folder + "/.ff7r-prepared"); }
+};
+
+static std::vector<std::string> g_lines;
+static void keep_line(const char *l) { g_lines.push_back(l); }
+static bool logged(const std::string &part) {
+    for (const std::string &l : g_lines)
+        if (has(l, part)) return true;
+    return false;
+}
+
+TEST(engine_files_prepare_step) {
+    IroFx f;
+    g_steps.clear();
+    Play::set_trace_for_tests(record);
+    CHECK(f.play_on(Console::Switch1));   // the console's default: Switch 1 prepares
+    Play::set_trace_for_tests(nullptr);
+    CHECK_EQ(g_steps, (std::vector<std::string>{"load", "refresh", "profile", "ffnx_toml", "modcache", "prepare",
+                                                "quickboot", "boosters", "env", "buttons"}));
+    CHECK(f.prepared());
+    CHECK_EQ(f.extracted(), 6);
+    CHECK_EQ(slurp(f.folder + "/s/e30.bin"), std::string(30, '\x1e'));
+    // the next Play: the plan's marker matches (the fast path), and nothing is extracted again
+    g_lines.clear();
+    set_log_hook_for_tests(keep_line);
+    CHECK(f.play_on(Console::Switch1));
+    set_log_hook_for_tests(nullptr);
+    CHECK(logged("launcher: Play: mods prepared: 6 of 6 files there (0 extracted now, 0.0 MB), 0 over the budget, 0 "
+                 "left to first use"));
+}
+
+TEST(engine_files_prepare_off_switch2) {
+    IroFx f;
+    g_lines.clear();
+    set_log_hook_for_tests(keep_line);
+    CHECK(f.play_on(Console::Switch2));   // the console's default: Switch 2 does not
+    set_log_hook_for_tests(nullptr);
+    CHECK(logged("launcher: Play: mods not prepared (setting off)"));
+    CHECK_EQ(f.extracted(), 0);
+    CHECK(!f.prepared());
+    // Off chosen on Switch 1: the same
+    IroFx g;
+    g.s.set_int("modcache_prepare_mb", 0);
+    g_lines.clear();
+    set_log_hook_for_tests(keep_line);
+    CHECK(g.play_on(Console::Switch1));
+    set_log_hook_for_tests(nullptr);
+    CHECK(logged("launcher: Play: mods not prepared (setting off)"));
+    CHECK_EQ(g.extracted(), 0);
+    // a size chosen on Switch 2: prepared there too
+    IroFx h;
+    h.s.set_int("modcache_prepare_mb", 512);
+    CHECK(h.play_on(Console::Switch2));
+    CHECK(h.prepared());
+    CHECK_EQ(h.extracted(), 6);
+}
+
+TEST(engine_files_prepare_clear_on_close) {
+    IroFx f;
+    f.s.set_bool("modcache_clear_on_close", true);
+    g_lines.clear();
+    set_log_hook_for_tests(keep_line);
+    CHECK(f.play_on(Console::Switch1));
+    set_log_hook_for_tests(nullptr);
+    CHECK(logged("launcher: Play: mods not prepared (the mod cache is cleared when the game closes)"));
+    CHECK_EQ(f.extracted(), 0);
+    CHECK(!f.prepared());
+}
+
+TEST(engine_files_prepare_no_mod_on) {
+    IroFx f("prep_sizes.iro", false);
+    g_lines.clear();
+    set_log_hook_for_tests(keep_line);
+    CHECK(f.play_on(Console::Switch1));
+    set_log_hook_for_tests(nullptr);
+    CHECK(logged("launcher: Play: mods not prepared (no mod is on)"));
+    CHECK_EQ(f.extracted(), 0);
+}
+
+TEST(engine_files_prepare_cancel) {
+    IroFx f;
+    std::atomic<bool> cancel{false};
+    int reports = 0;
+    g_lines.clear();
+    set_log_hook_for_tests(keep_line);
+    CHECK(f.play_on(Console::Switch1, [&](const ff7_mods_prepare_progress &) {
+        if (reports++ == 0) cancel = true;   // B at the first progress
+    }, &cancel));
+    set_log_hook_for_tests(nullptr);
+    CHECK(reports >= 1);
+    CHECK(logged("launcher: Play: mods prepare cancelled (Skip): the game unpacks the rest when it first needs them"));
+    CHECK(!f.prepared());
+    CHECK_EQ(f.extracted(), 0);
+    // the rest of Play's files are written after it
+    CHECK(is_file(f.p.at("boosters.txt")));
+    CHECK(is_file(f.p.config("env.txt")));
+    // the exit's request (shutdown_requested) stops it the same way
+    IroFx g;
+    request_shutdown();
+    g_lines.clear();
+    set_log_hook_for_tests(keep_line);
+    const bool ok = g.play_on(Console::Switch1);
+    set_log_hook_for_tests(nullptr);
+    reset_shutdown_for_tests();
+    CHECK(ok);
+    CHECK(logged("launcher: Play: mods prepare cancelled (exit requested)"));
+    CHECK(!g.prepared());
+    // and the next Play prepares them all
+    CHECK(f.play_on(Console::Switch1));
+    CHECK(f.prepared());
+    CHECK_EQ(f.extracted(), 6);
+}
+
+TEST(engine_files_prepare_progress) {
+    IroFx f;
+    std::vector<ff7_mods_prepare_progress> seen;
+    CHECK(f.play_on(Console::Switch1, [&](const ff7_mods_prepare_progress &p) { seen.push_back(p); }));
+    CHECK(seen.size() >= 2);
+    if (seen.size() < 2) return;
+    CHECK_EQ(seen.front().files_total, 0u);   // the run has begun (the load, before the plan): totals not known yet
+    CHECK_EQ(seen.back().files_done, 6u);     // the end
+    CHECK_EQ(seen.back().files_total, 6u);
+    CHECK_EQ(seen.back().bytes_done, 210ull);
+    CHECK_EQ(seen.back().bytes_total, 210ull);
+}
+
+TEST(prepare_text_format) {
+    ff7_mods_prepare_progress p{};
+    CHECK_EQ(Play::prepare_text(p), "Preparing mods\xE2\x80\xA6");
+    p.files_done = 312;
+    p.files_total = 1840;
+    p.bytes_done = 429496730ull;    // 0.4 GB
+    p.bytes_total = 2147483648ull;  // 2 GB
+    CHECK_EQ(Play::prepare_text(p), "Preparing mods: 312 of 1,840 files (0.4 of 2.0 GB)");
+    p.files_done = 1234567;
+    p.files_total = 1234567;
+    p.bytes_done = p.bytes_total = 0;
+    CHECK_EQ(Play::prepare_text(p), "Preparing mods: 1,234,567 of 1,234,567 files (0.0 of 0.0 GB)");
+}
+
+// GitHub #132: the game keeps FFNx's post shaders while the CRT filter or Sharpen is on (FFNx's renderer tells the mods),
+// so Prepare plans as the game will serve: with either on, a mod's post shader is not prepared
+TEST(engine_files_prepare_keeps_post_shaders) {
+    for (int pass = 0; pass < 3; pass++) {
+        IroFx f("prep_shaders.iro");
+        if (pass == 1) f.s.set_bool("crt_filter", true);
+        if (pass == 2) f.s.set_int("sharpen", 3);
+        CHECK(f.play_on(Console::Switch1));
+        CHECK(f.prepared());
+        CHECK(is_file(f.folder + "/shaders/FFNx.lighting.frag"));
+        CHECK(!is_file(f.folder + "/shaders/FFNx.field.shadow.frag"));   // never served (#96)
+        CHECK_EQ(is_file(f.folder + "/shaders/FFNx.post.smooth.frag"), pass == 0);
+    }
+}
+
+// Requirement: no thread of the mods' cache work (the prune of unused folders, the size limit's scan and eviction) is
+// left running when Play returns: the launcher hands over to the game straight after
+TEST(engine_files_prepare_no_detached_threads) {
+    IroFx f;
+    f.s.set_int("modcache_limit_mb", 1);
+    f.s.set_string("cache_app_version", "v-test");   // not a kit update: the refresh leaves the cache as it is
+    put(f.p.modcache() + "/gone.iro/old.bin", "a mod's file no longer in the profile");
+    const std::string cap = f.td.at("stderr.txt");
+    std::fflush(stderr);
+    const int saved = dup(2);
+    const int fd = open(cap.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(saved >= 0 && fd >= 0);
+    dup2(fd, 2);
+    const bool ok = f.play_on(Console::Switch1);
+    std::fflush(stderr);
+    dup2(saved, 2);
+    close(fd);
+    close(saved);
+    CHECK(ok);
+    const std::string err = slurp(cap);
+    CHECK(has(err, "[mods] removing 1 unused cache folder(s)"));
+    CHECK(has(err, "[mods] mod cache limit 1 MB"));
+    CHECK(has(err, "[mods] mod cache: "));   // the scan's count, made before the load returned
+    CHECK(!has(err, "(detached)"));
+    CHECK(!is_dir(f.p.modcache() + "/gone.iro"));   // removed before Play returned
+    CHECK(f.prepared());
+    CHECK_EQ(ff7_mods_cache_sync(-1), -1);   // the launcher's setting is put back: the game's own load decides
+}
+
+TEST(prepare_row) {
+    const SettingsRow *r = settings_row("modcache_prepare_mb");
+    CHECK(r != nullptr);
+    if (!r) return;
+    CHECK_EQ(r->kind, 'c');
+    CHECK_EQ(std::string(r->section), "Mod cache");
+    CHECK_EQ(std::string(r->title), "Prepare mods before playing");
+    CHECK_EQ(std::string(r->detail), "Unpacks mod files before the game starts so it doesn't stop to unpack them while you "
+                                     "play. The first time can take a few minutes, and it uses space on the SD card.");
+    CHECK_EQ(values(*r), (std::vector<std::string>{"0", "512", "2048", "8192", std::to_string(Play::kPrepareEverythingMb)}));
+    CHECK_EQ(labels(*r), (std::vector<std::string>{"Off", "512 MB", "2 GB", "8 GB", "Everything"}));
+    CHECK_EQ(console_traits(Console::Switch1).prepare_mb_default, 2048);
+    CHECK_EQ(console_traits(Console::Switch2).prepare_mb_default, 0);
+    LauncherSettings s("/nonexistent/launcher.json");
+    CHECK_EQ(s.get_int("modcache_prepare_mb"), -1);   // the console's
+    CHECK_EQ(Play::prepare_mb(s, Console::Switch1), 2048);
+    CHECK_EQ(Play::prepare_mb(s, Console::Switch2), 0);
+    CHECK_EQ(settings_value(s, *r), "0");   // the Mac's tests are Switch 2: the row shows what Play uses (Off)
+    settings_set(s, *r, "8192");
+    CHECK_EQ(Play::prepare_mb(s, Console::Switch2), 8192);
+    CHECK_EQ(settings_value(s, *r), "8192");
+    CHECK_EQ(Play::prepare_budget_bytes(0), 0ull);
+    CHECK_EQ(Play::prepare_budget_bytes(512), 512ull << 20);
+    CHECK_EQ(Play::prepare_budget_bytes(Play::kPrepareEverythingMb), ULLONG_MAX);
 }

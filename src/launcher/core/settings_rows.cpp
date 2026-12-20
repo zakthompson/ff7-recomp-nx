@@ -4,7 +4,8 @@
 // performance setting, the second screen or touch): the CRT filter's "(on the second screen too)" is cut; the resolution's
 // "Automatic" says what it does on NX (the Java's "As Performance sets it": NX has no Performance setting, its cap is
 // 2, M4b-R9); the boosters' in-game hint (bottom-screen buttons) is cut to its first sentence. NX-only rows (no Java):
-// frameskip (the Java's Performance "Balanced" sentence on it, M4b-R8) and pad_layout (env.txt's FF7NX_PAD_LAYOUT).
+// frameskip (the Java's Performance "Balanced" sentence on it, M4b-R8), pad_layout (env.txt's FF7NX_PAD_LAYOUT) and
+// modcache_prepare_mb (S1c Task 7: Play unpacks the mods' files before the game starts, play.hpp).
 // Sharpen (upstream 2.0.37, #132, c8202c6 :2040): the Java's "Works with Vulkan and OpenGL ES; the TV, ..." loses its
 // renderer clause (design §3), so its second sentence starts "The TV, ...". catch_up and sharpen cite c8202c6's lines.
 // catch_up's place (final review M6): the Java puts it in Performance, after the perf choices (c8202c6 :1860-1892).
@@ -129,6 +130,10 @@ std::vector<SettingsRow> *build(Console c) {
     r->push_back({"Mod cache", "modcache_limit_mb", "Size limit",
                   "While you play, the files used longest ago are deleted to stay under it.", 'c',   // :2369
                   ints({{0, "No limit"}, {500, "500 MB"}, {1024, "1 GB"}, {2048, "2 GB"}, {4096, "4 GB"}})});
+    r->push_back({"Mod cache", "modcache_prepare_mb", "Prepare mods before playing",   // NX (S1c Task 7): Play's "prepare"
+                  "Unpacks mod files before the game starts so it doesn't stop to unpack them while you play. The first "
+                  "time can take a few minutes, and it uses space on the SD card.", 'c',
+                  ints({{0, "Off"}, {512, "512 MB"}, {2048, "2 GB"}, {8192, "8 GB"}, {Play::kPrepareEverythingMb, "Everything"}})});
     r->push_back({"Mod cache", "modcache_clear_on_close", "Clear it when the game closes",
                   "Each time you leave the game, the mod cache is emptied. Places load a little slower the first time in "
                   "each session", 't', {}});   // M4b-R21: done at the launcher's next start
@@ -185,6 +190,8 @@ std::string settings_value(const LauncherSettings &s, const SettingsRow &row) {
     // the four falls back to the older "speed" or "turbo" (boosterSpeed10), so the page shows that, not the first choice
     if (!std::strcmp(row.key, "aspect")) return std::to_string(Play::aspect(s));
     if (!std::strcmp(row.key, "speed10")) return std::to_string(Play::speed10(s));
+    // S1c Task 7: unset (-1) is the console's default, shown as the choice Play uses
+    if (!std::strcmp(row.key, "modcache_prepare_mb")) return std::to_string(Play::prepare_mb(s, kThisConsole));
     if (const FfnxOptions::Row *o = ffnx_row(row.key)) {   // ffnxRow (:4173-4194): unset is the row's default
         const std::string v = s.has(row.key) ? s.get_string(row.key) : "";
         return v.empty() ? o->def : v;

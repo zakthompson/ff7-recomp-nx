@@ -22,6 +22,9 @@ struct ConsoleTraits {
     const char *renderer_backend;   // FFNx.toml: "1" (OpenGL ES on switch-mesa) | "5" (Vulkan on OunceVK)
     bool offers_120;                // Settings > Frame rate offers mode 4, "120 FPS (experimental)"
     int scale_cap;                  // Automatic resolution's cap
+    int prepare_mb_default;         // S1c Task 7: Settings > Mod cache > Prepare mods before playing, while unset (-1):
+                                    // MB of mod files Play unpacks before the game starts (0: off). Switch 1 on, Switch 2 off
+                                    // (D9: it costs time at Play and card space)
 };
 
 constexpr Console kThisConsole = FF7L_SWITCH1 ? Console::Switch1 : Console::Switch2;
@@ -29,11 +32,11 @@ constexpr Console kThisConsole = FF7L_SWITCH1 ? Console::Switch1 : Console::Swit
 constexpr ConsoleTraits console_traits(Console c) {
     switch (c) {
     case Console::Switch1:
-        return {"1", false, FF7L_SWITCH1_SCALE_CAP};
+        return {"1", false, FF7L_SWITCH1_SCALE_CAP, 2048};
     case Console::Switch2:
-        return {"5", true, 2};
+        return {"5", true, 2, 0};
     }
-    return {"5", true, 2};
+    return {"5", true, 2, 0};
 }
 
 constexpr const char *console_name(Console c) { return c == Console::Switch1 ? "Switch 1" : "Switch 2"; }

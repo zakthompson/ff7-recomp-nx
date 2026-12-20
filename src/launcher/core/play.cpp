@@ -1,12 +1,17 @@
 // play.cpp: see play.hpp. The Java's line numbers are LauncherActivity.java's (upstream 5e7234a) unless named.
 #include "play.hpp"
 
+#include <climits>
+#include <mutex>
+
 #include "cache_refresh.hpp"
 #include "cancel.hpp"
 #include "download_queue.hpp"
 #include "env_file.hpp"
+#include "fsutil.hpp"
 #include "game_install.hpp"
 #include "log.hpp"
+#include "mod_info.hpp"
 
 namespace ff7l::Play {
 
@@ -18,6 +23,166 @@ void step(const char *name) {
 }  // namespace
 
 void set_trace_for_tests(void (*trace)(const char *)) { g_trace = trace; }
+
+int prepare_mb(const LauncherSettings &s, Console c) {
+    const int v = s.get_int("modcache_prepare_mb");
+    return v < 0 ? console_traits(c).prepare_mb_default : v;
+}
+
+unsigned long long prepare_budget_bytes(int mb) {
+    if (mb <= 0) return 0;
+    if (mb == kPrepareEverythingMb) return ULLONG_MAX;   // more than any set of archives: the cache limit's cap still applies
+    return (unsigned long long)mb << 20;
+}
+
+namespace {
+std::string thousands(unsigned long long n) {   // 1840 -> "1,840"
+    const std::string d = std::to_string(n);
+    std::string o;
+    for (size_t i = 0; i < d.size(); i++) {
+        if (i && (d.size() - i) % 3 == 0) o += ',';
+        o += d[i];
+    }
+    return o;
+}
+}  // namespace
+
+std::string prepare_text(const ff7_mods_prepare_progress &p) {
+    if (p.files_total == 0) return "Preparing mods\xE2\x80\xA6";
+    char gb[64];
+    std::snprintf(gb, sizeof gb, " (%.1f of %.1f GB)", (double)p.bytes_done / 1073741824.0, (double)p.bytes_total / 1073741824.0);
+    return "Preparing mods: " + thousands(p.files_done) + " of " + thousands(p.files_total) + " files" + gb;
+}
+
+namespace {
+// FFNx's crt_filter and sharpen as its cfg.cpp reads them from game/FFNx.toml (value_or(false), value_or(0), a sharpen
+// outside 0..10 read as 0): its renderer keeps the post shaders ours while either is on (renderer.cpp, #132), so Prepare
+// plans as the game will serve (ff7_mods_keep_post_shaders). Top-level keys only (FFNx.toml is flat; a table ends it).
+bool ffnx_keeps_post_shaders(const std::string &toml) {
+    bool crt = false;
+    long sharpen = 0;
+    size_t at = 0;
+    while (at < toml.size()) {
+        size_t end = toml.find_first_of("\r\n", at);
+        if (end == std::string::npos) end = toml.size();
+        std::string line = toml.substr(at, end - at);
+        at = end + 1;
+        const size_t b = line.find_first_not_of(" \t");
+        if (b == std::string::npos || line[b] == '#') continue;
+        if (line[b] == '[') break;
+        const size_t eq = line.find('=', b);
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(b, eq - b);
+        key.erase(key.find_last_not_of(" \t") + 1);
+        std::string val = line.substr(eq + 1);
+        if (const size_t hash = val.find('#'); hash != std::string::npos) val.erase(hash);
+        const size_t vb = val.find_first_not_of(" \t");
+        val = vb == std::string::npos ? std::string() : val.substr(vb);
+        val.erase(val.find_last_not_of(" \t") + 1);
+        if (key == "crt_filter") {
+            crt = val == "true";
+        } else if (key == "sharpen") {
+            int v = 0;
+            sharpen = jparse_int(val, &v) ? v : 0;
+        }
+    }
+    if (sharpen < 0 || sharpen > 10) sharpen = 0;
+    return crt || sharpen > 0;
+}
+
+// ff7_mods_prepare's hooks (its ctx): called on the job's thread with the mods' lock held
+struct PrepareCtx {
+    const std::function<void(const ff7_mods_prepare_progress &)> *progress;
+    const std::atomic<bool> *cancel;
+    bool exit = false;   // stopped for the exit's request (shutdown_requested), not for Skip
+};
+int prepare_cancelled(void *c) {
+    auto *x = static_cast<PrepareCtx *>(c);
+    if (x->cancel && x->cancel->load()) return 1;
+    if (shutdown_requested()) {   // the exit path: the pool is joined at borealis' exit, so the run must end soon
+        x->exit = true;
+        return 1;
+    }
+    return 0;
+}
+void prepare_progress_cb(const ff7_mods_prepare_progress *p, void *c) {
+    auto *x = static_cast<PrepareCtx *>(c);
+    if (*x->progress) (*x->progress)(*p);
+}
+
+// Play's step "prepare" (write_engine_files, play.hpp). Never fails Play: each way it ends is one line.
+void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &lib, Console c,
+                  const std::function<void(const ff7_mods_prepare_progress &)> &progress, const std::atomic<bool> *cancel) {
+    const int mb = prepare_mb(s, c);
+    if (mb <= 0) {
+        log("launcher: Play: mods not prepared (setting off)");
+        return;
+    }
+    if (lib.enabled_count() == 0) {
+        log("launcher: Play: mods not prepared (no mod is on)");
+        return;
+    }
+    if (s.get_bool("modcache_clear_on_close")) {   // what it unpacked would be deleted at the launcher's next start
+        log("launcher: Play: mods not prepared (the mod cache is cleared when the game closes)");
+        return;
+    }
+    if (progress) progress(ff7_mods_prepare_progress{});   // begun: the load (and its cache work) comes first
+    bool have_toml = false;
+    const std::string toml = read_file(p.game() + "/FFNx.toml", &have_toml);   // written by the ffnx_toml step
+    const bool keep_post = have_toml && ffnx_keeps_post_shaders(toml);
+    const std::string profile = p.mods() + "/profile.xml", cache = p.modcache();
+    log("launcher: Play: preparing the mods' files (%d mod(s) on, budget %s%s, FFNx's post shaders %s)", lib.enabled_count(),
+        mb == kPrepareEverythingMb ? "everything" : std::to_string(mb).c_str(), mb == kPrepareEverythingMb ? "" : " MB",
+        keep_post ? "kept" : "from the mods");
+    PrepareCtx ctx{&progress, cancel};
+    ff7_mods_prepare_opts o{};
+    o.budget_bytes = prepare_budget_bytes(mb);
+    o.cancelled = prepare_cancelled;
+    o.progress = prepare_progress_cb;
+    o.ctx = &ctx;
+    ff7_mods_prepare_result r{};
+    int loaded, rc = -1;
+    {
+        // The overlay is one global set: the conflict check and the menu sounds' mod_files load it too, under this mutex
+        // (on the pool, never on the UI thread). Held from the load to the unload, so no other load comes between
+        // (ff7_mods_prepare would refuse another cache with -1).
+        std::lock_guard<std::mutex> lk(overlay_mutex());
+        // the load's prune and the size limit's scan and eviction on this thread: none outlives Play into the game
+        const int was = ff7_mods_cache_sync(1);
+        loaded = ff7_mods_load(profile.c_str(), cache.c_str());
+        if (loaded == 0) {
+            ff7_mods_keep_post_shaders(keep_post ? 1 : 0);   // as FFNx's renderer will set it in the game
+            rc = ff7_mods_prepare(&o, &r);
+            ff7_mods_keep_post_shaders(0);   // the default, until the game's renderer says
+        }
+        ff7_mods_load(nullptr, nullptr);   // unloaded: the archives closed and the memory given back before the game
+        ff7_mods_cache_sync(was);
+    }
+    if (loaded != 0) {
+        log("launcher: Play: mods not prepared (%s could not be read: see launcher.log's [mods] lines)", profile.c_str());
+        return;
+    }
+    if (rc != 0) {
+        log("launcher: Play: mods not prepared (ff7_mods_prepare refused: see launcher.log's [mods] prepare line)");
+        return;
+    }
+    const unsigned there = r.present + r.extracted;
+    const double mbx = (double)r.bytes_extracted / 1048576.0;
+    if (r.cancelled) {
+        log("launcher: Play: mods prepare cancelled (%s): the game unpacks the rest when it first needs them (%u of %u files "
+            "there, %u extracted now, %.1f MB, %lld ms)", ctx.exit ? "exit requested" : "Skip", there, r.planned, r.extracted,
+            mbx, r.ms);
+    } else if (r.space_stop) {
+        log("launcher: Play: mods prepare stopped: the SD card is nearly full (1 GB is kept free); the game unpacks the rest "
+            "when it first needs them (%u of %u files there, %u extracted now, %.1f MB, %lld ms)", there, r.planned,
+            r.extracted, mbx, r.ms);
+    } else {
+        log("launcher: Play: mods prepared: %u of %u files there (%u extracted now, %.1f MB), %u over the budget, %u left to "
+            "first use, %lld ms%s", there, r.planned, r.extracted, mbx, r.over_budget, r.too_big, r.ms,
+            r.failed ? " (some could not be written: see launcher.log's [mods] lines; the game unpacks them at first use)" : "");
+    }
+}
+}  // namespace
 
 std::vector<int> fps_modes(Console c) {
     std::vector<int> modes{0, 1, 2, 5, 3};   // :1794 (5: 60 FPS, battles at 30)
@@ -103,7 +268,9 @@ bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool last_run_
 }
 
 bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
-                        const std::string &kit_version, std::string *err, Console c) {
+                        const std::string &kit_version, std::string *err, Console c,
+                        const std::function<void(const ff7_mods_prepare_progress &)> &prepare_progress,
+                        const std::atomic<bool> *cancel) {
     step("load");
     lib.load();
     GameInstall install(p);
@@ -132,6 +299,8 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
         return false;
     step("modcache");
     if (!install.write_mod_cache_limit(s.get_int("modcache_limit_mb"), err)) return false;   // #75
+    step("prepare");   // S1c Task 7: after modcache.txt (the load reads the size limit) and FFNx.toml (the post shaders)
+    prepare_mods(p, s, lib, c, prepare_progress, cancel);
     step("quickboot");
     if (!install.write_quickboot(!quickboot_override.empty() ? quickboot_override : s.get_string("quickboot"), err))
         return false;
