@@ -219,6 +219,7 @@ struct PlayDialog {
     std::atomic<unsigned long long> bytes_done{0}, bytes_total{0};
     std::atomic<bool> queued{false};   // a sync with the latest numbers waits in borealis' queue
     std::atomic<bool> began{false};    // the prepare run has begun (its first report)
+    std::chrono::steady_clock::time_point began_at{};   // set once, by the first report (before began is published)
     std::chrono::steady_clock::time_point last_post{};   // Prepare's progress: one thread at a time (mods.h)
     bool done = false;     // main thread: the write has ended (the B poll stops)
     bool b_down = true;    // main thread: B at the last poll (true at first: only a press made after the dialog counts)
@@ -233,6 +234,7 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
     d->bytes_done = p.bytes_done;
     d->bytes_total = p.bytes_total;
     const auto now = std::chrono::steady_clock::now();
+    if (!d->began.load()) d->began_at = now;   // reports are one at a time (mods.h), so only the first one gets here
     const bool first = !d->began.exchange(true);
     const bool last = p.files_total > 0 && p.files_done == p.files_total;   // the final count is always shown
     if (!first && !last && now - d->last_post < std::chrono::milliseconds(250)) return;   // at most 4 a second
@@ -247,8 +249,11 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
         q.files_total = d->files_total;
         q.bytes_done = d->bytes_done;
         q.bytes_total = d->bytes_total;
-        line->setText(Play::prepare_text(q));
-        if (first && !d->cancel) hint->setText("Press B to skip. The game then unpacks the rest when it first needs them.");
+        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - d->began_at).count();
+        line->setText(Play::prepare_text(q, elapsed));
+        if (first && !d->cancel)
+            hint->setText("This happens once, and again only when you change mods. Press B to skip: the game then unpacks "
+                          "the rest when it first needs them.");
     });
 }
 

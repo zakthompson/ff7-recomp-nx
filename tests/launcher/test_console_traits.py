@@ -41,8 +41,8 @@ def _field(console_enum, name):
 
 
 def test_prepare_mb_default():
-    """S1c Task 7: Play prepares the mods by default on Switch 1 (2048 MB), not on Switch 2 (0)."""
-    assert _field("Switch1", "prepare_mb_default") == "2048"
+    """S1c Task 7: Play prepares the mods by default on Switch 1 (Everything that fits), not on Switch 2 (0)."""
+    assert _field("Switch1", "prepare_mb_default") == "kPrepareEverythingMb"
     assert _field("Switch2", "prepare_mb_default") == "0"
     # the function's fallback return has every field too
     tail = re.search(r"\n    \}\n    return \{([^}]*)\};", HPP)

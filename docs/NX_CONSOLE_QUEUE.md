@@ -365,7 +365,7 @@ Why: with mods on, the game used to unpack each `.iro` entry the first time it w
 (`.superpowers/sdd/s1c/analysis-q-s1c-1.md`) that was a single 646 ms frame mid-battle (RE:418, 2 entries, 1.5 MB),
 the 135-174 ms "interpreter" spikes on the field (RE:106, RE:200: music extractions), and `mod stat` 63 for 110 ms in
 one window (RE:513). Play now unpacks, before the game starts, what the game would unpack at first use (Settings > Mod
-cache > "Prepare mods before playing", default 2 GB on Switch 1, Off on Switch 2), with a dialog that counts up. B
+cache > "Prepare mods before playing", default 2 GB on Switch 1 when it was queued (now Everything that fits: see Q-S1c-8), Off on Switch 2), with a dialog that counts up. B
 skips it: the game then unpacks the rest at first use, as before. Folders the mod cache made before stamps are emptied
 and filled again once (the first Play takes longer); a later Play with the same mods finds every file there and takes
 about a second (a few seconds when a size limit is set).
@@ -813,6 +813,92 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
   - **Pass:** the battle-end and field-return stops shorter by about the `mod` time they no longer spend, `kept` at each
     one, and no texture Zak saw wrong or missing. A wrong texture only after a battle points at a kept one: record it
     (which picture, after which battle), and the switch is `FF7_TEXKEEP_MB=0`.
+
+### Q-S1c-8: Prepare's speed on Switch 1 (the heavy six-mod set, FF7_PREPARE_THREADS 1 then the default, FF7_PERF=1; about 20 minutes)
+
+Status: **open** (queued 2026-12-20, S1c loading stops Tasks 12 and 13). Handheld, stock clocks, the same heavy six-mod
+set as Q-S1c-5's heavy-mod run (21 GB). No gameplay: each boot stops at the title.
+
+Why: Q-S1c-5's heavy run took 54 minutes the first time. Task 12 made Prepare faster: the mods share the budget
+fairly, the entries are unpacked on three worker threads on their own cores, the LZMA heads are read in archive order,
+and a run with nothing changed takes the fast path. Task 13 makes "Everything that fits" the Switch 1 default, so this
+is the time every player with big mods waits once. This entry measures the speed-up and where the time goes: two boots
+that redo the same two mods, one thread against the default three.
+
+Two mods are redone each boot, because they are different loads: **Echo-S** (many small files: file operations
+dominate) and **Cosmos Limit Break** (compressed DDS: unpacking dominates). Prepare redoes a mod whose cache folder is
+gone. Claude moves the folders aside rather than deleting them, so a mistake costs nothing.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 13 commit (the
+  launcher is in the NRO), then
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`.
+  Expected: exit 0 and `stage: ... for switch1`. Push with `--push-only --out build/q-switch1` when FTP is up.
+- **Card (Claude):**
+  - `config/launcher.json`: Claude reads it and does not edit it. It should have no `modcache_prepare_mb` key (the
+    console's default, Everything that fits) and `modcache_clear_on_close` absent or false. If either is not so, Claude
+    tells Zak, who changes it in Settings > Mod cache. The six mods must be on and the cache already full from an
+    earlier Play (Q-S1c-5's run); otherwise the first boot below is a full first-time run and not comparable.
+  - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside (a new folder under `logs/`), and
+    list `atmosphere/crash_reports/`. Take out any `FF7_PREPARE_THREADS` line, then set `config/env.txt` to
+    `FF7_PERF=1` (and, for boot 1, `FF7_PREPARE_THREADS=1`: below).
+  - **Before each boot, Claude** finds the cache folders of Echo-S and Cosmos Limit Break under `modcache/` (the
+    folder name is the archive's file name; the mods' own `.iro` names are in `mods/`) and renames each to
+    `<name>.aside` outside `modcache/` (a new folder `modcache-aside/` next to it; a rename on the same card is
+    instant). Their `.ff7r-prepared` and `.ff7r-stamp` markers go with them, so Prepare has to redo both mods whole.
+    Claude records the two folders' sizes and file counts first.
+  - Do not touch `prod.keys`, `title.keys` or other key files. Claude changes only `config/env.txt`, `logs/` and the
+    two cache folders; saves, `atmosphere/`, the rest of the mod cache and the game files stay as they are.
+- **Zak's steps.** Handheld. Two boots, then a short third Play. Each boot is the same, and Claude tells Zak "go" once
+  the card is ready.
+  - Screen during the wait: the "Preparing mods" dialog with a line like "Preparing mods: n of N files (x of y GB), about
+    N min left" (the time left appears after 10 s), then black until the title. HOME is safe while the dialog shows
+    (the unpacking goes on). Docking is safe too. Neither is safe from the black screen on to the title, nor at the
+    title: wait for the title and only then quit.
+  1. **Boot 1 (`FF7_PREPARE_THREADS=1`).** Start "FF7 Recomp NX" from the donor title (if the title shows, Quick menu
+     (hold Minus, press Plus) -> Quit to launcher). Press Play and start a stopwatch. Press nothing (B would skip the
+     preparing). When the title shows, stop the stopwatch, note the time and the dialog's first "min left" figure, then
+     Quick menu -> Quit to launcher (black for up to 15 s; press nothing), then choose Exit: hbmenu shows.
+  2. **Between boots (FTP must be up now, and stay up until Claude says go).** In hbmenu start ftpd, tell Claude "boot
+     1 done" and leave its screen up. Claude pulls `logs/launcher.prev.log` (or `launcher.log`: whichever holds this
+     Play) and `logs/nx.log`, moves the two folders boot 1 made into `modcache-aside/` too (as `<name>.boot1`), so Prepare has
+     both mods to redo again, removes `FF7_PREPARE_THREADS` from `config/env.txt` (the default, 3) and says go (about 3 minutes). Close ftpd (press
+     Plus).
+  3. **Boot 2 (the default, 3 threads).** The same as boot 1: Play, stopwatch, title, note the time, Quit to launcher,
+     Exit. Start ftpd and tell Claude "boot 2 done"; Claude pulls the logs and says go.
+  4. **A third Play, nothing changed.** Close ftpd, start "FF7 Recomp NX" and press Play. The dialog should go within
+     about 1 s. Say roughly how long it showed. At the title, Quick menu -> Quit to launcher -> Exit, start ftpd and
+     tell Claude "session done". Claude pulls the logs, restores `config/env.txt` (the line `FF7_PERF=1` as it was
+     before this entry), deletes the aside folders and says so.
+- **What Claude reads** (strings checked against `src/mods/mods.cpp` and `src/launcher/core/play.cpp` on 2026-12-20).
+  In each Play's `launcher.log` (the `[mods]` lines; each launcher start makes a new one and keeps one previous copy,
+  hence the pulls between the Plays) and in nx.log (`launcher: Play:` lines):
+  - **The cores line:** `[mods] prepare: cores: the caller's <c>, the workers' <c>, <c> (process core mask 0x...)`. Boot
+    2 expects the three threads on **3 distinct cores** (the caller's and two workers'); a `refused (rc ...): default`
+    in it means a worker ran on whatever core the scheduler chose. Boot 1 has no workers, and its line says
+    `FF7_PREPARE_THREADS=1: 1 thread(s)`.
+  - **The per-mod lines:** `[mods] prepare: <mod>: N extracted, M MB, T ms`, one for each mod that was redone: the two
+    asides, and none for the others (their markers are intact). Echo-S's MB/ms against Cosmos's shows which kind of
+    work each is.
+  - **The summary:** `[mods] prepare: ... MS ms, T thread(s), extraction E ms, read R ms, unpack U ms, write W ms, file
+    ops F ms (create + close + rename), X MB/s written`. The timers are the threads' summed time, so with 3 threads
+    they add up to more than the extraction's wall time.
+    - **How to read them:** `unpack` large against `extraction` is LZMA and LZS work (the CPU); `file ops` large is
+      the card's create/close/rename cost, the thousands of small files (Echo-S); `write` large is the card's write
+      speed (MB/s close to the card's own, about 20-60 MB/s on a UHS-I card); `read` large is the archive being read
+      from the card. The largest of the four names what Prepare is waiting on.
+  - **The third Play:** one `[mods] prepare: ... unchanged since the last run (inputs ...): no size read, no folder
+    listed` line and a `launcher: Play: mods prepared: ... 0 extracted now` line; the dialog gone within about 1 s.
+  - Not expected: `[mods] prepare: worker thread ... not started`, `, cancelled`, `, stopped: card nearly full`, `, N
+    failed`, `launcher: Play: mods not prepared (...)`, a new `atmosphere/crash_reports/` entry.
+- **Expected:**
+  - Boot 2's `extraction` ms at most half of boot 1's, if unpacking (CPU) or file operations dominate: both overlap
+    across threads. If `write` dominates in boot 1 (the card's write speed), the speed-up is smaller, and the timers
+    say so: that is a result, not a failure.
+  - The cores line names 3 distinct cores in boot 2.
+  - The third Play takes the fast path.
+  - No difference in what gets extracted: both boots' per-mod lines show the same file counts and MB.
+- **Pass:** boot 2 at least 2x faster than boot 1 in `extraction` ms, or the timers show which step bounds it; the cores
+  line has 3 distinct cores; the third Play is the fast path; no crash and nothing not-expected above. Then Claude
+  records the numbers in `docs/NX_NOTES.md` ("Mod cache markers and Prepare").
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 

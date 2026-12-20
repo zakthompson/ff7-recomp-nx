@@ -462,16 +462,29 @@ Each archive's folder in the mod cache holds two marker files, never served to t
 - `.ff7r-stamp`: one line `ff7r-modcache 1 <archive size> <archive mtime>`, written when the folder is made. A
   folder whose stamp matches the archive is trusted: with the path index on its files are found in memory, not with a
   stat per open. A folder with no stamp, or another archive's, is checked on the card, and Prepare empties it.
-- `.ff7r-prepared`: one line `ff7r-prepared 1 <plan hash> <bytes> <files> <too big> <over budget> <unreadable>`,
+- `.ff7r-prepared`: one line `ff7r-prepared 2 <plan hash> <bytes> <files> <too big> <over budget> <unreadable> <run hash>`,
   written when every file of the folder's plan is there; Prepare skips such a mod with one small read. It is removed
-  when the mod cache size limit deletes one of the folder's files.
+  when the mod cache size limit deletes one of the folder's files. The run hash (the 8th field) covers the run's inputs:
+  the format, the budget, the reserve, FFNx's post shaders, and each archive mod in the profile's order with its
+  archive's stamp line and its plan's rows. When every archive mod with a plan has a marker carrying this run's hash,
+  nothing changed since: the fast path reads no LZMA head and lists no folder, and logs one line ending "unchanged
+  since the last run".
 
 Prepare ("Prepare mods before playing" under Settings > Mod cache) unpacks the files the game would otherwise unpack at
 first use, before the game starts, so no frame pays for an extraction. The budget is the setting, capped at 0.8 x the
-cache's size limit when one is set; the run stops when the card has less than 1 GB free. Entries are taken per mod in
-the profile's order. Defaults: on Switch 1, Play prepares before the game, and the default is becoming "Everything that
-fits", which leaves 1 GB free (S1c Task 13 sets this; until then the setting's own default applies). On Switch 2 it is
-off by default. It is skipped when no mod is on, or when the mod cache is cleared when the game closes.
+cache's size limit when one is set; the run stops when the card has less than 1 GB free. The mods share the budget
+fairly: the merged queue walks the mods' lists as one, each step taking the next entry of the mod with the fewest stored
+bytes taken so far (ties: the profile's order), each list keeping its own order, so one huge mod cannot use up the
+budget before the others get theirs. The entries are unpacked on worker threads: `FF7_PREPARE_THREADS` (default 3,
+range 1..4, the caller's thread included; 1 is one entry at a time) in `config/env.txt` sets how many, and the log says
+which cores they run on (`[mods] prepare: cores: ...`). The summary line ends with the timers: extraction ms, read,
+unpack and write ms, file ops ms (create + close + rename) and MB/s written (extracted MB over the extraction's time);
+the per-mod lines before it give each mod's files, MB and ms.
+
+Defaults: Switch 1 defaults to "Everything that fits" (the stored value 2147483647; the run always leaves 1 GB of the
+SD card free), and Switch 2 is Off. The run is skipped when no mod is on, or when the mod cache is cleared when the
+game closes. While it runs, the Play dialog shows the files and GB done and, after 10 s and 1% of the bytes, the time
+left; B skips it and the game unpacks the rest at first use.
 
 Heavy-mod result (Q-S1c-5, six mods, 21 GB, 54 minutes the first time): extracts in the game 0, field hitches 58 to 22,
 battle hitches 72 to 32 compared with a 2 GB budget. Field transitions are still about 0.5-0.65 s with heavy mods; the

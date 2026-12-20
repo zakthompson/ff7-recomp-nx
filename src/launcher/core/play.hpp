@@ -35,7 +35,7 @@ bool crt_vignette(const LauncherSettings &s);    // :3512-3515: unset -> style 0
 int aspect(const LauncherSettings &s);           // M4b-R10: a stored 3 reads as 2
 
 // S1c Task 7: Settings > Mod cache > Prepare mods before playing ("modcache_prepare_mb"): Everything's stored value
-constexpr int kPrepareEverythingMb = 2147483647;
+constexpr int kPrepareEverythingMb = ff7l::kPrepareEverythingMb;
 // The setting's MB as Play uses it: unset or -1 is the console's default (ConsoleTraits::prepare_mb_default); 0 is off
 int prepare_mb(const LauncherSettings &s, Console c);
 // ff7_mods_prepare's budget for it: 0 for off, every byte (ULLONG_MAX) for Everything, else mb MB. The mod cache's size
@@ -44,6 +44,11 @@ unsigned long long prepare_budget_bytes(int mb);
 // The Play dialog's line for a progress report: "Preparing mods: 312 of 1,840 files (0.4 of 2.0 GB)"; before the
 // first report with totals (the load runs), "Preparing mods…"
 std::string prepare_text(const ff7_mods_prepare_progress &p);
+// The same line with the time left (pure: elapsed_s is the seconds since the first progress report, when preparing began).
+// At least 10 s elapsed and 1% of bytes_total done, else no estimate (the line above). Stored bytes done over elapsed_s
+// gives the rate; the rest is ", less than a minute left" (under 60 s) or ", about N min left" (N rounded to the nearest
+// minute, at least 1).
+std::string prepare_text(const ff7_mods_prepare_progress &p, double elapsed_s);
 
 // Every engine file, from the settings: mods/profile.xml (the library, with the game language), game/FFNx.toml (and
 // game/lighting/config.toml), modcache.txt, quickboot.txt, boosters.txt, config/env.txt and config/buttons.txt. The cache

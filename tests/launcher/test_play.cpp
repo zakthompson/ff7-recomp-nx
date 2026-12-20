@@ -685,6 +685,32 @@ TEST(prepare_text_format) {
     CHECK_EQ(Play::prepare_text(p), "Preparing mods: 1,234,567 of 1,234,567 files (0.0 of 0.0 GB)");
 }
 
+TEST(prepare_text_time_left) {
+    ff7_mods_prepare_progress p{};
+    p.files_done = 10;
+    p.files_total = 100;
+    p.bytes_total = 10000000000ull;
+    p.bytes_done = 1000000000ull;   // 10%
+    const std::string base = Play::prepare_text(p);
+    CHECK_EQ(Play::prepare_text(p, 0.0), base);
+    CHECK_EQ(Play::prepare_text(p, 9.9), base);                 // under 10 s: no estimate
+    CHECK_EQ(Play::prepare_text(p, 10.0), base + ", about 2 min left");   // 90 s left: 1.5 rounds up
+    CHECK_EQ(Play::prepare_text(p, 60.0), base + ", about 9 min left");   // 540 s left
+    p.bytes_done = 99999999ull;     // just under 1%
+    CHECK_EQ(Play::prepare_text(p, 600.0), Play::prepare_text(p));
+    p.bytes_done = 100000000ull;    // 1%: 99 x elapsed left
+    CHECK_EQ(Play::prepare_text(p, 10.0), Play::prepare_text(p) + ", about 17 min left");   // 990 s
+    p.bytes_done = 9500000000ull;   // 95%
+    CHECK_EQ(Play::prepare_text(p, 100.0), Play::prepare_text(p) + ", less than a minute left");   // ~5 s left
+    p.bytes_done = 5000000000ull;   // 50%: 59 s left, then 60 s left
+    CHECK_EQ(Play::prepare_text(p, 59.0), Play::prepare_text(p) + ", less than a minute left");
+    CHECK_EQ(Play::prepare_text(p, 60.0), Play::prepare_text(p) + ", about 1 min left");
+    p.bytes_total = 0;              // no total: no estimate
+    CHECK_EQ(Play::prepare_text(p, 100.0), Play::prepare_text(p));
+    ff7_mods_prepare_progress z{};  // the run has begun, nothing known yet
+    CHECK_EQ(Play::prepare_text(z, 100.0), "Preparing mods\xE2\x80\xA6");
+}
+
 // GitHub #132: the game keeps FFNx's post shaders while the CRT filter or Sharpen is on (FFNx's renderer tells the mods),
 // so Prepare plans as the game will serve: with either on, a mod's post shader is not prepared
 TEST(engine_files_prepare_keeps_post_shaders) {
@@ -783,14 +809,15 @@ TEST(prepare_row) {
     CHECK_EQ(std::string(r->section), "Mod cache");
     CHECK_EQ(std::string(r->title), "Prepare mods before playing");
     CHECK_EQ(std::string(r->detail), "Unpacks mod files before the game starts so it doesn't stop to unpack them while you "
-                                     "play. The first time can take a few minutes, and it uses space on the SD card.");
+                                     "play. The first time, and after you change mods, this can take a while for large mods. It always "
+                                     "leaves 1 GB of the SD card free.");
     CHECK_EQ(values(*r), (std::vector<std::string>{"0", "512", "2048", "8192", std::to_string(Play::kPrepareEverythingMb)}));
-    CHECK_EQ(labels(*r), (std::vector<std::string>{"Off", "512 MB", "2 GB", "8 GB", "Everything"}));
-    CHECK_EQ(console_traits(Console::Switch1).prepare_mb_default, 2048);
+    CHECK_EQ(labels(*r), (std::vector<std::string>{"Off", "512 MB", "2 GB", "8 GB", "Everything that fits"}));
+    CHECK_EQ(console_traits(Console::Switch1).prepare_mb_default, Play::kPrepareEverythingMb);
     CHECK_EQ(console_traits(Console::Switch2).prepare_mb_default, 0);
     LauncherSettings s("/nonexistent/launcher.json");
     CHECK_EQ(s.get_int("modcache_prepare_mb"), -1);   // the console's
-    CHECK_EQ(Play::prepare_mb(s, Console::Switch1), 2048);
+    CHECK_EQ(Play::prepare_mb(s, Console::Switch1), Play::kPrepareEverythingMb);
     CHECK_EQ(Play::prepare_mb(s, Console::Switch2), 0);
     CHECK_EQ(settings_value(s, *r), "0");   // the Mac's tests are Switch 2: the row shows what Play uses (Off)
     settings_set(s, *r, "8192");

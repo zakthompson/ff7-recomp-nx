@@ -1,6 +1,7 @@
 // play.cpp: see play.hpp. The Java's line numbers are LauncherActivity.java's (upstream 5e7234a) unless named.
 #include "play.hpp"
 
+#include <algorithm>
 #include <climits>
 #include <mutex>
 
@@ -52,6 +53,15 @@ std::string prepare_text(const ff7_mods_prepare_progress &p) {
     char gb[64];
     std::snprintf(gb, sizeof gb, " (%.1f of %.1f GB)", (double)p.bytes_done / 1073741824.0, (double)p.bytes_total / 1073741824.0);
     return "Preparing mods: " + thousands(p.files_done) + " of " + thousands(p.files_total) + " files" + gb;
+}
+
+std::string prepare_text(const ff7_mods_prepare_progress &p, double elapsed_s) {
+    std::string t = prepare_text(p);
+    if (p.files_total == 0 || p.bytes_total == 0 || p.bytes_done == 0 || elapsed_s < 10.0) return t;
+    if ((double)p.bytes_done * 100.0 < (double)p.bytes_total) return t;   // under 1%
+    const double left_s = (double)(p.bytes_total - std::min(p.bytes_done, p.bytes_total)) * elapsed_s / (double)p.bytes_done;
+    if (left_s < 60.0) return t + ", less than a minute left";
+    return t + ", about " + std::to_string((long long)(left_s / 60.0 + 0.5)) + " min left";
 }
 
 namespace {

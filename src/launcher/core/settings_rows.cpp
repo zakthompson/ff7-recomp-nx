@@ -132,8 +132,9 @@ std::vector<SettingsRow> *build(Console c) {
                   ints({{0, "No limit"}, {500, "500 MB"}, {1024, "1 GB"}, {2048, "2 GB"}, {4096, "4 GB"}})});
     r->push_back({"Mod cache", "modcache_prepare_mb", "Prepare mods before playing",   // NX (S1c Task 7): Play's "prepare"
                   "Unpacks mod files before the game starts so it doesn't stop to unpack them while you play. The first "
-                  "time can take a few minutes, and it uses space on the SD card.", 'c',
-                  ints({{0, "Off"}, {512, "512 MB"}, {2048, "2 GB"}, {8192, "8 GB"}, {Play::kPrepareEverythingMb, "Everything"}})});
+                  "time, and after you change mods, this can take a while for large mods. It always leaves 1 GB of the SD "
+                  "card free.", 'c',
+                  ints({{0, "Off"}, {512, "512 MB"}, {2048, "2 GB"}, {8192, "8 GB"}, {Play::kPrepareEverythingMb, "Everything that fits"}})});
     r->push_back({"Mod cache", "modcache_clear_on_close", "Clear it when the game closes",
                   "Each time you leave the game, the mod cache is emptied. Places load a little slower the first time in "
                   "each session", 't', {}});   // M4b-R21: done at the launcher's next start

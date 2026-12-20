@@ -61,6 +61,7 @@ static void test_files_knob(void) {
     knob_case(NULL, 65536, 0, NULL);
     knob_case("0", 0, 0, NULL);
     knob_case("64", 65536, 0, NULL);
+    knob_case("16", 16384, 0, NULL);   // an explicit value overrides the 64 KB default
     knob_case("1", 1024, 0, NULL);
     knob_case("1024", 1048576, 0, NULL);
     knob_case("4096", 65536, 1, "[ff7] files: FF7_READ_BUF_KB=4096 ignored");
