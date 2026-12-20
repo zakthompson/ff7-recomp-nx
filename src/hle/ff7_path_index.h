@@ -46,13 +46,19 @@ int ff7_pathindex_lookup(const char *path);
 /* One component in a folder (the mapper's match_component): out gets the spelling the mapper must use (D3); returns
  * FILE/DIR/ABSENT/UNKNOWN. dir "" or "." = the game folder. */
 int ff7_pathindex_component(const char *dir, const char *name, char *out, size_t n);
-/* Writes: what the writer knows it did (D2). Paths as above; outside the roots: ignored. */
+/* Writes: what the writer knows it did (D2). Paths as above; outside the roots: ignored. A writer notes AFTER the write
+ * has completed (the file or folder is there, or gone): a CREATED note made before the file exists can be overtaken by
+ * a listing on another thread that reads the folder without it, and that "missing" would then last. */
 enum { FF7PI_CREATED_FILE, FF7PI_CREATED_DIR, FF7PI_REMOVED, FF7PI_CHANGED };
 void ff7_pathindex_note(const char *path, int what);
+/* A rename that succeeded: from REMOVED; to CREATED_FILE or CREATED_DIR by what from was (from_type: what
+ * ff7_pathindex_lookup(from) answered before the rename), or CHANGED (its folder listed again) when that was not known. */
+void ff7_pathindex_note_moved(const char *from, const char *to, int from_type);
 /* Lists dir now, if not listed (the mod cache pre-list); 1 listed, 0 not (missing, over the cap, off). */
 int ff7_pathindex_list(const char *dir);
-/* FF7_PERF and tests: listings made and their total time (ticks), absences answered, entries held, bytes held. */
-typedef struct ff7pi_stats { uint64_t lists, list_ticks, absent, entries, bytes; } ff7pi_stats;
+/* FF7_PERF and tests: listings made and their total time (ticks), absences answered, entries held, bytes held, and the
+ * entries a listing had to stat to type (readdir gave no d_type: DT_UNKNOWN, or a symlink), inside list_ticks. */
+typedef struct ff7pi_stats { uint64_t lists, list_ticks, absent, entries, bytes, type_stats; } ff7pi_stats;
 void ff7_pathindex_stats(ff7pi_stats *s);
 
 #ifdef __cplusplus

@@ -349,7 +349,7 @@ uint32_t nx_perf_apm_battle_config(unsigned k, int handheld, uint32_t alt, uint3
 /* ---- hitches ---- */
 
 const char *const nx_perf_file_kind[NX_PERF_F_N] = { "fopen", "stat", "access", "find", "scan", "map", "modstat",
-                                                    "extract" };
+                                                    "extract", "absent", "list" };
 const char *const nx_perf_cmd_name[NX_PERF_CMD_N] = { "tex+", "upd", "prog", "buf", "tex-", "fb", "read", "other" };
 
 int nx_perf_cmd_group(unsigned c)
@@ -404,6 +404,7 @@ void nx_perf_hitch_file(nx_perf_hitch *h, int kind, uint64_t us, int fail, const
     f->fail += fail ? 1u : 0u;
     f->us += us;
     if (kind == NX_PERF_F_MAP) return;   /* inside the call that mapped it (its fopen, stat...), which is named */
+    if (kind == NX_PERF_F_ABSENT || kind == NX_PERF_F_LIST) return;   /* from memory, or inside a call: counted only */
     const uint32_t u = us > 0xffffffffu ? 0xffffffffu : (uint32_t)us;
     int at = h->nops;
     if (at == NX_PERF_HITCH_OPS) {   /* full: replace the fastest, if this one is slower */
@@ -475,6 +476,8 @@ int nx_perf_hitch_text(const nx_perf_hitch *h, char *buf, size_t n)
          ms(h->work_us), ms(h->limit_us), ms(h->frame_us), ms(h->timed_us), ms(unattr));
     outf(&o, "\nnx: perf: hitch files:");
     for (int k = NX_PERF_F_FOPEN; k <= NX_PERF_F_SCAN; k++) fop_out(&o, h, k, 1);
+    outf(&o, " absent %u list %u/%.1f (untyped %u)", (unsigned)h->f[NX_PERF_F_ABSENT].n, (unsigned)h->f[NX_PERF_F_LIST].n,
+         ms(h->f[NX_PERF_F_LIST].us), (unsigned)h->list_untyped);
     const nx_perf_fop *map = &h->f[NX_PERF_F_MAP];
     outf(&o, " | map %u/%.1f (rel %u/%.1f, missing %u) | mod stat %u/%.1f extract %u/%.1f/%.1f", (unsigned)map->n,
          ms(map->us), (unsigned)h->map_rel_n, ms(h->map_rel_us), (unsigned)map->fail,

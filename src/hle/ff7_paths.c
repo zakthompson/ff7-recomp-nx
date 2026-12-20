@@ -17,6 +17,10 @@
  *      does not exist is kept as written (the game may be creating it).
  *
  * FF7_PATH_TRACE=1 logs every mapping.
+ *
+ * With the path index on (ff7_path_index.h, FF7_PATH_INDEX), a component is matched from the index's memory of the
+ * folder (no stat, no scan) whenever it can answer; else as above. The strings are the same: a name the folder holds
+ * keeps its spelling on a case-insensitive filesystem (as the exact stat), else gets the real one (as the scan).
  */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -32,11 +36,17 @@
 #include "win32hle.h"
 #include "mods.h"
 #include "ff7_paths.h"
+#include "ff7_path_index.h"
 
 static int path_trace = -1;
 
 /* Find `name` in directory `dir` ignoring case; copy the real spelling into out. */
 static int match_component(const char *dir, const char *name, char *out, size_t n) {
+    switch (ff7_pathindex_component(dir, name, out, n)) {   /* the index: from memory, when it knows the folder */
+    case FF7PI_FILE: case FF7PI_DIR: return 1;
+    case FF7PI_ABSENT: return 0;
+    default: break;                                         /* UNKNOWN (off, not placed, a duplicate name): look */
+    }
     char probe[1024];
     snprintf(probe, sizeof probe, "%s/%s", dir, name);
     struct stat st;
@@ -81,13 +91,17 @@ int ff7_set_guest_cwd(const char *guest_path) {
     snprintf(saved, sizeof saved, "%s", g_cwd);
     hle_host_path(guest_path, host, sizeof host);   /* relative to the current cwd, as Windows */
     struct stat st;
-    if (stat(host, &st) != 0 || !S_ISDIR(st.st_mode)) {
+    if (ff7_host_path_absent(host) || stat(host, &st) != 0 || !S_ISDIR(st.st_mode)) {   /* not there: no stat */
         snprintf(g_cwd, sizeof g_cwd, "%s", saved);
         return -1;
     }
     snprintf(g_cwd, sizeof g_cwd, "%s", strcmp(host, ".") ? host : "");
     if (path_trace > 0) fprintf(stderr, "[path] cwd %s -> %s\n", guest_path, g_cwd[0] ? g_cwd : ".");
     return 0;
+}
+
+int ff7_host_path_absent(const char *host) {
+    return host && host[0] && ff7_pathindex_lookup(host) == FF7PI_ABSENT;
 }
 
 /* <parent of the process's working directory (the game folder)>/<name>. */

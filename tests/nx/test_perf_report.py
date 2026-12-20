@@ -207,3 +207,33 @@ def test_old_logs_have_no_hitches():
     out = "\n".join(load().report(r))
     assert "hitches" not in out and "(failed" not in out
 
+
+
+def test_hitch_absent_and_listings():
+    """S1c Task 3: the files line's "absent n list n/ms (untyped n)" (the path index's answers and its listings) is read,
+    shown per mode, and a line without it (the logs before) still parses"""
+    lines = [
+        "nx: perf: hitch mode 2 field - battle 324 frame 600.0 ms | work 590.0 limit 0.0 bgfx.frame 10.0 | timed 300.0 "
+        "unattributed 290.0",
+        "nx: perf: hitch files: fopen 12/4.0 (fail 1) stat 3/1.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 (fail 0) "
+        "scan 0/0.0 (fail 0) absent 3 list 1/2.0 (untyped 7) | map 400/20.0 (rel 300/15.0, missing 380) | mod stat "
+        "0/0.0 extract 0/0.0/0.0 | reads 10/0.1/2.0 | lzss 0/0.0 | tex game 0/0.0 mod 0/0.0/0.0 (png 0/0.0) | "
+        "interp 0.0",
+        "nx: perf: hitch mode 2 field - battle 324 frame 100.0 ms | work 90.0 limit 0.0 bgfx.frame 10.0 | timed 30.0 "
+        "unattributed 60.0",
+        "nx: perf: hitch files: fopen 2/1.0 (fail 0) stat 0/0.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 (fail 0) "
+        "scan 0/0.0 (fail 0) absent 101 list 0/0.0 (untyped 0) | map 10/1.0 (rel 1/0.1, missing 0) | mod stat 0/0.0 "
+        "extract 0/0.0/0.0 | reads 0/0.0/0.0 | lzss 0/0.0 | tex game 0/0.0 mod 0/0.0/0.0 (png 0/0.0) | interp 0.0",
+    ]
+    mod = load()
+    r = mod.analyse(lines)
+    a, b = r["hitches"]
+    assert a["absent"] == 3 and a["list"] == (1, 2.0, 7) and a["files"]["fopen"] == (12, 4.0, 1)
+    assert a["files"]["stat"] == (3, 1.0, 0) and a["map"] == (400, 20.0, 380)
+    assert b["absent"] == 101 and b["list"] == (0, 0.0, 0)
+    out = "\n".join(mod.report(r))
+    assert "per hitch avg: fopen 2.5ms (fail 0) stat 0.5ms (fail 0) access 0.0ms (fail 0) find 0.0ms (fail 0) scan " \
+           "0.0ms (fail 0) absent 52 list 0.5/1.0ms (untyped 3.5)" in out
+    old = analysed(SAMPLE2)["hitches"][0]
+    assert "absent" not in old and "list" not in old
+    assert "absent" not in "\n".join(mod.report(analysed(SAMPLE2)))

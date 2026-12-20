@@ -122,8 +122,11 @@ void ff7r_perf_lzss(uint64_t t0);
 enum { FF7R_PERF_OPEN_MISSING = 1, FF7R_PERF_OPEN_MOD = 2, FF7R_PERF_OPEN_REL = 4 };
 void ff7r_perf_open(uint64_t t0, const char *host, int flags);
 /* A file call, the mapping of its path included: the game's CreateFileA (pcrecomp's open probe) and FFNx's fopen,
- * stat, access (src/ffnx_port/win32_compat.cpp), a folder listing (FindFirstFileA); ok: it succeeded. */
-enum { FF7R_PERF_FILE_FOPEN, FF7R_PERF_FILE_STAT, FF7R_PERF_FILE_ACCESS, FF7R_PERF_FILE_FIND };
+ * stat, access (src/ffnx_port/win32_compat.cpp), a folder listing (FindFirstFileA); ok: it succeeded. ABSENT: an FFNx
+ * read the path index (src/hle/ff7_path_index.h) answered "missing" after the mapping, without the card (counted).
+ * LIST: the path index's listings, taken from its stats at each frame (not a call made here). */
+enum { FF7R_PERF_FILE_FOPEN, FF7R_PERF_FILE_STAT, FF7R_PERF_FILE_ACCESS, FF7R_PERF_FILE_FIND, FF7R_PERF_FILE_ABSENT = 8,
+       FF7R_PERF_FILE_LIST = 9 };
 void ff7r_perf_file(int kind, uint64_t t0, int ok, const char *host);
 /* A directory scanned for a path component not spelt as on the card (ff7_paths.c match_component). */
 void ff7r_perf_scan(uint64_t t0, int found, const char *dir, const char *name);

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds and runs tests/hle/test_paths.c on the host: src/hle/ff7_paths.c against the test's own
-# getcwd/stat/opendir stubs (renamed in via -D) and a stub mod redirect. Then tests/hle/test_files.c:
+# getcwd/stat/opendir stubs (renamed in via -D) and a stub mod redirect, with the path index off and on. Then tests/hle/test_files.c:
 # src/hle/ff7_files.c (read buffers) against the real libc, and tests/hle/test_probe_skip.c: src/hle/ff7_probe_skip.c
 # (FFNx's probes into folders that are not there) with a fake card and mod overlay, and tests/hle/test_path_index.c:
 # src/hle/ff7_path_index.c (the in-memory index of the game folder and the mod cache) on a fake filesystem and on real
@@ -15,7 +15,9 @@ CC="${CC:-clang}"
   -I"$ROOT/src/mods" -Dgetcwd=test_getcwd -Dstat=test_stat -Dopendir=test_opendir \
   -c "$ROOT/src/hle/ff7_paths.c" -o "$O/ff7_paths.o"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -c "$ROOT/tests/hle/test_paths.c" -o "$O/test_paths.o"
-"$CC" "$O/ff7_paths.o" "$O/test_paths.o" -o "$O/test_paths"
+# the mapper with the path index on: the index itself, plain (its filesystem is the test's fake card)
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -c "$ROOT/src/hle/ff7_path_index.c" -o "$O/ff7_path_index_plain.o"
+"$CC" "$O/ff7_paths.o" "$O/test_paths.o" "$O/ff7_path_index_plain.o" -lpthread -o "$O/test_paths"
 "$O/test_paths"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/external/pcrecomp/runtime/win32hle" -I"$ROOT/external/pcrecomp/runtime/recomp32" \
   -c "$ROOT/src/hle/ff7_files.c" -o "$O/ff7_files.o"

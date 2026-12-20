@@ -474,6 +474,10 @@ static int test_hitch(void)
     nx_perf_hitch_file(&h, NX_PERF_F_SCAN, 5000, 1, "data/battle/RTAA");
     nx_perf_hitch_file(&h, NX_PERF_F_ACCESS, 1000, 0, "a");   /* the fastest: not kept */
     nx_perf_hitch_file(&h, NX_PERF_F_MAP, 90000, 1, "not named");
+    /* S1c Task 3: three calls the path index answered "missing" (counted, never named), and its listings (from its
+     * stats: one, 2 ms, no entry typed with a stat) */
+    for (int k = 0; k < 3; k++) nx_perf_hitch_file(&h, NX_PERF_F_ABSENT, 60000, 0, "absent, not named");
+    h.f[NX_PERF_F_LIST].n = 1; h.f[NX_PERF_F_LIST].us = 2000; h.list_untyped = 0;
     CHECK(h.nops == NX_PERF_HITCH_OPS);
     CHECK(h.f[NX_PERF_F_STAT].n == 2 && h.f[NX_PERF_F_STAT].fail == 2 && h.f[NX_PERF_F_STAT].us == 24000);
     CHECK(h.f[NX_PERF_F_ACCESS].n == 1 && h.f[NX_PERF_F_MAP].fail == 1);
@@ -509,7 +513,8 @@ static int test_hitch(void)
     CHECK(HAS(buf, "nx: perf: hitch mode 1 field 116 battle 324 frame 120.0 ms | work 110.0 limit 0.0 bgfx.frame 10.0 | "
                    "timed 70.0 unattributed 40.0\n"));
     CHECK(HAS(buf, "\nnx: perf: hitch files: fopen 2/44.0 (fail 1) stat 2/24.0 (fail 2) access 1/1.0 (fail 0) find 0/0.0 "
-                   "(fail 0) scan 1/5.0 (fail 1) | map 1/90.0 (rel 1/90.0, missing 1) | mod stat 0/0.0 extract 1/1.0/0.5 | "
+                   "(fail 0) scan 1/5.0 (fail 1) absent 3 list 1/2.0 (untyped 0) | map 1/90.0 (rel 1/90.0, missing 1) | mod stat "
+                   "0/0.0 extract 1/1.0/0.5 | "
                    "reads 1/0.6/4.0 | lzss 1/38.0 | tex game 1/7.1 mod 0/0.0/0.0 (png 0/0.0) | interp 0.0\n"));
     CHECK(HAS(buf, "\nnx: perf: hitch rt: submit 9.0 cmds 41.0 flip 17.0 | prev 1 max submit 4.0 cmds 5.0 flip 30.0 | "
                    "next 2 max submit 12.0 cmds 398.0 flip 20.0 | cmds by type (+1): tex+ 0/0.0 upd 0/0.0 prog 0/0.0 buf 0/0.0 tex- 40/390.0 fb 0/0.0 read 0/0.0 "
@@ -522,6 +527,7 @@ static int test_hitch(void)
     const char *f5 = strstr(buf, "\nnx: perf: hitch file 2.0 stat fail mods/Textures/battle/rtaa_00.dds");
     CHECK(f1 && f2 && f3 && f4 && f5 && f1 < f2 && f2 < f3 && f3 < f4 && f4 < f5);
     CHECK(buf[n - 1] != '\n' && !HAS(buf, "not named") && !HAS(buf, " access ok a"));
+    CHECK(h.f[NX_PERF_F_ABSENT].n == 3 && h.f[NX_PERF_F_ABSENT].fail == 0);
     /* too small: 0 */
     CHECK(nx_perf_hitch_text(&h, buf, 200) == 0);
     /* a render-only hitch: a 30 ms frame whose render frame took 60 ms */

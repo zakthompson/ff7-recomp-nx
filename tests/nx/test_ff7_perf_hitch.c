@@ -6,7 +6,9 @@
  * interval named N+2, whose hitch shows render frames N and N+1 as "prev". A clock of its own (FF7_PERF_TEST_CLOCK); the render thread's events
  * are sent from this thread. Built by tools/test_nx_pure.sh. */
 #include "ff7_perf.h"
+#include "ff7_path_index.h"
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -92,6 +94,18 @@ int main(void)
     at_ms(1015); ff7r_perf_scan(scan0, 0, ".", "DIRECT");
     at_ms(1016); ff7r_perf_open(map0, host, FF7R_PERF_OPEN_REL | FF7R_PERF_OPEN_MISSING);
     at_ms(1020); ff7r_perf_file(FF7R_PERF_FILE_FOPEN, fopen0, 0, host);
+    /* S1c Task 3: an fopen the path index answered "missing" (counted as absent, not as an fopen), and the
+     * index's listings in the interval (from its stats: a folder with a file, a folder and a symlink, which readdir
+     * does not type, so one stat; then its sub-folder) */
+    char pi_root[] = "/tmp/ff7_perf_hitch_XXXXXX";
+    if (!mkdtemp(pi_root)) return 1;
+    char p[600];
+    snprintf(p, sizeof p, "%s/a", pi_root); mkdir(p, 0755);
+    snprintf(p, sizeof p, "%s/f", pi_root); fclose(fopen(p, "w"));
+    snprintf(p, sizeof p, "%s/l", pi_root); if (symlink("a", p) != 0) return 1;
+    ff7_pathindex_init(1, pi_root, NULL);
+    ff7r_perf_file(FF7R_PERF_FILE_ABSENT, g_now, 0, host);   /* from memory: no time of its own here */
+    CHECK(ff7_pathindex_lookup("a/x") == FF7PI_ABSENT);
     at_ms(1030); const uint64_t read0 = g_now;
     at_ms(1040); ff7r_perf_read(read0, 65536);
     at_ms(1050); const uint64_t texg0 = g_now;
@@ -121,8 +135,10 @@ int main(void)
     CHECK(HAS(h, "nx: perf: hitch mode 1 field 116 battle 324 frame 200.0 ms | work 199.0 limit 0.0 bgfx.frame 1.0 | "
                  "timed 80.0 unattributed 119.0\n"));
     CHECK(HAS(h, "\nnx: perf: hitch files: fopen 1/10.0 (fail 1) stat 0/0.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 "
-                 "(fail 0) scan 1/3.0 (fail 1) | map 1/5.0 (rel 1/5.0, missing 1) | mod stat 0/0.0 extract 0/0.0/0.0 | "
+                 "(fail 0) scan 1/3.0 (fail 1) absent 1 list 2/"));
+    CHECK(HAS(h, " (untyped 1) | map 1/5.0 (rel 1/5.0, missing 1) | mod stat 0/0.0 extract 0/0.0/0.0 | "
                  "reads 1/0.1/10.0 | lzss 1/10.0 | tex game 1/30.0 mod 1/1.0/20.0 (png 1/20.0) | interp 0.0\n"));
+    CHECK(!HAS(h, " absent ok ") && !HAS(h, " list ok "));   /* counted, never named */
     /* prev: render frame 6 (5 never came) */
     CHECK(HAS(h, "\nnx: perf: hitch rt: submit 9.0 cmds 4.0 flip 17.0 | prev 1 max submit 2.0 cmds 1.0 flip 3.0 | next 10 "
                  "max submit 9.0 cmds 400.0 flip 25.0 | cmds by type (+2): tex+ 0/0.0 upd 0/2.0 prog 0/0.0 buf 0/0.0 "
@@ -162,6 +178,10 @@ int main(void)
         at_ms(t + 16); ff7r_perf_frame(1, g_now, 0, 0);
     }
     CHECK(!ff7r_perf_hitch_pending());
+    ff7_pathindex_init(0, pi_root, NULL);
+    const char *const made[] = { "l", "f", "a" };
+    for (int k = 0; k < 3; k++) { snprintf(p, sizeof p, "%s/%s", pi_root, made[k]); remove(p); }
+    rmdir(pi_root);
     printf("test_ff7_perf_hitch: all passed\n");
     return 0;
 }

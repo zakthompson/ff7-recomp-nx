@@ -19,6 +19,12 @@ int ff7_paths_parent(char *out, size_t n, const char *name);
  * state's file names map to before a mod may replace the file (M3-R25). "" if refused. */
 const char *ff7_host_path_no_mods(const char *guest, char *buf, unsigned n);
 
+/* 1 if the path index (ff7_path_index.h) knows a host path hle_host_path gave is not there: its folder was listed
+ * without it, and no write since says otherwise. Read-only opens answer "missing" from it without the card. The mod
+ * overlay has run by then (a mod's file is extracted, and noted, inside the mapping), so this is asked of the final
+ * path. 0 if it is there, or the index cannot tell (off, outside its roots, not listed), or host is "". */
+int ff7_host_path_absent(const char *host);
+
 /* "sdmc:/..." (Horizon's SD card), "usb:/...": a device prefix of two or more characters then ":/".
  * One character is a Windows drive letter ("C:/"). Header-inline so mods.cpp and the mapper share it. */
 static inline int ff7_paths_device_prefix(const char *s) {

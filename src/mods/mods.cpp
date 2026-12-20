@@ -3,6 +3,7 @@
 // Profile.GetRuntime, MS-PL.
 #include "mods.h"
 #include "../hle/ff7_paths.h"
+#include "../hle/ff7_path_index.h"   // the cache's writes notify it (once the cache is one of its roots)
 #include "../host/ff7_trail.h"
 #include <sys/stat.h>
 #include <cctype>
@@ -71,10 +72,11 @@ void mkdirs(const std::string &path) {
         if (i == path.size() || path[i] == '/') {
             std::string d = path.substr(0, i);
 #if defined(_WIN32)
-            _mkdir(d.c_str());
+            const int r = _mkdir(d.c_str());
 #else
-            mkdir(d.c_str(), 0775);
+            const int r = mkdir(d.c_str(), 0775);
 #endif
+            if (r == 0) ff7_pathindex_note(d.c_str(), FF7PI_CREATED_DIR);   // made: the path index is told
         }
     }
 }
@@ -349,12 +351,14 @@ void prune_cache(const std::string &cache, const std::set<std::string> &keep) {
         if (!keep.count(lower(n))) gone.push_back(join(cache, n));
     if (gone.empty()) return;
     std::fprintf(stderr, "[mods] removing %zu unused cache folder(s) from %s\n", gone.size(), cache.c_str());
+    // each folder, once removed (all of it or part: the path index lists the cache and the folder again)
+    auto remove_one = [](const std::string &p) { remove_tree(p); ff7_pathindex_note(p.c_str(), FF7PI_CHANGED); };
     if (const char *e = std::getenv("FF7_MODS_PRUNE_SYNC"); e && *e == '1') {
-        for (const std::string &p : gone) remove_tree(p);
+        for (const std::string &p : gone) remove_one(p);
         return;
     }
     std::fprintf(stderr, "[mods] cache prune thread started (detached)\n");
-    std::thread([gone] { for (const std::string &p : gone) remove_tree(p); }).detach();
+    std::thread([gone, remove_one] { for (const std::string &p : gone) remove_one(p); }).detach();
 }
 
 // The mod cache's size limit (issue #75): <files>/modcache.txt "limit_mb=N", written by the
@@ -408,7 +412,7 @@ void evict_cache() {
         if (cl.limit == 0 || cl.total <= cl.limit / 10 * 9) break;
         auto it = cl.files.find(c.first);
         if (it == cl.files.end() || it->second.use_s > guard || it->second.seq == cl.seq) continue;   // never the newest
-        std::remove(c.first.c_str());
+        if (std::remove(c.first.c_str()) == 0) ff7_pathindex_note(c.first.c_str(), FF7PI_REMOVED);
         cl.total -= std::min(cl.total, it->second.size);
         freed += it->second.size;
         cl.files.erase(it);
@@ -513,8 +517,15 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
     if (!ok) { std::remove(tmp.c_str()); return std::string(); }
     if (std::rename(tmp.c_str(), out.c_str()) != 0) {      // Windows will not rename over a file
         std::remove(out.c_str());
-        if (std::rename(tmp.c_str(), out.c_str()) != 0) { std::remove(tmp.c_str()); return std::string(); }
+        if (std::rename(tmp.c_str(), out.c_str()) != 0) {
+            std::remove(tmp.c_str());
+            ff7_pathindex_note(out.c_str(), FF7PI_CHANGED);   // out may be gone now
+            return std::string();
+        }
     }
+    // there now, before the redirect hands the path out: the path index (FFNx's fopen asks it after the mapping) must
+    // not answer "missing" for a file this first use has just extracted into a folder it listed without it
+    ff7_pathindex_note_moved(tmp.c_str(), out.c_str(), FF7PI_FILE);
     FF7R_PERF(ff7r_perf_extract(extract_t0, data.size(), out.c_str()));
     {
         std::unique_lock<std::mutex> lk(cl.lock);

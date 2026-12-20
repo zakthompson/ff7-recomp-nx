@@ -12,6 +12,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef RECOMP_FLAT_MEMORY
@@ -28,6 +29,7 @@
 #include "ff7_boot.h"
 #include "ff7_savestate.h"
 #include "mods.h"
+#include "ff7_path_index.h"
 
 void ff7_install_crash_handler(void);
 void ff7_start_watchdog(void);   /* ff7_crash.c, FF7_WATCHDOG=<s> */
@@ -134,6 +136,7 @@ void ff7_teardown(const char *why) {
 }
 
 static atomic_int g_game_started;
+static int g_path_index = -1;   /* FF7_PATH_INDEX (default on; 0 off), read once at boot */
 
 int ff7_boot_game_started(void) { return atomic_load(&g_game_started); }
 
@@ -145,6 +148,17 @@ int ff7_boot_and_run(const char *game_dir) {
     }
     ff7_install_crash_handler();
     ff7_start_watchdog();
+    /* The path index (src/hle/ff7_path_index.h): the game folder's listings kept in memory, so a lookup of a file that
+     * is not there costs no card round trip. Before the mods load: their cache joins it as a root (Task 5). It logs
+     * its own "on"/"off" line. */
+    {
+        const char *e = getenv("FF7_PATH_INDEX");
+        g_path_index = !(e && !strcmp(e, "0"));
+        if (e && *e && strcmp(e, "0") && strcmp(e, "1"))
+            fprintf(stderr, "[paths] FF7_PATH_INDEX=%s not understood (0 off, 1 on): on\n", e);
+        char root[1024];
+        ff7_pathindex_init(g_path_index, getcwd(root, sizeof root) ? root : "", NULL);
+    }
     /* 7th Heaven mods: <game>/../mods/profile.xml (the launcher writes it), archive entries
      * extracted to <game>/../modcache on first use. No profile = no mods. */
     {

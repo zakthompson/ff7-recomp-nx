@@ -1,27 +1,103 @@
 /* Host test for src/hle/ff7_paths.c (tools/test_paths.sh): hle_host_path against the test's own
- * getcwd/stat stubs and a no-op mod redirect. Covers device-prefixed host paths (Horizon's
- * "sdmc:/...") and the C:\ drive-letter mapping, which must keep its meaning. */
+ * getcwd/stat stubs and a stub mod redirect. Covers device-prefixed host paths (Horizon's
+ * "sdmc:/...") and the C:\ drive-letter mapping, which must keep its meaning. And (S1c Task 3) the mapping with the
+ * path index on over the same fake card: the same strings with no stat, a folder that is not there answered from
+ * memory, and the mod overlay still asked for a path the card does not have. */
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <dirent.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include "ff7_paths.h"
+#include "ff7_path_index.h"
 
 const char *hle_host_path(const char *guest, char *buf, unsigned n);
 void ff7_restore_guest_cwd(const char *cwd);
+int ff7_set_guest_cwd(const char *guest_path);
 
-/* ---- stubs ---- */
-const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n) { (void)rel; (void)buf; (void)n; return 0; }
+/* ---- the fake card: absolute paths, matched in any case (Horizon's FAT/exFAT); the game folder is /test/game ---- */
+static struct { char path[128]; int dir; } g_card[32] = {
+    { "/test", 1 }, { "/test/game", 1 }, { "/test/game/data", 1 }, { "/test/game/data/x.lgp", 0 },
+    { "/test/game/data/battle", 1 }, { "/test/game/data/battle/rtaa.p", 0 },
+    { "/test/modcache", 1 }, { "/test/modcache/m", 1 }, { "/test/modcache/m/data", 1 },
+    { "/test/modcache/m/data/battle", 1 },
+};
+static int g_ncard = 10;
+static void card_add(const char *p, int dir) { snprintf(g_card[g_ncard].path, sizeof g_card[0].path, "%s", p); g_card[g_ncard++].dir = dir; }
+static int card_find(const char *abs) {
+    for (int i = 0; i < g_ncard; i++) if (!strcasecmp(g_card[i].path, abs)) return i;
+    return -1;
+}
+/* a path as the mapper gives it (relative to the game folder, "./x", or absolute) made absolute */
+static void card_abs(const char *p, char *out, size_t n) {
+    if (p[0] == '/') { snprintf(out, n, "%s", p); return; }
+    while (p[0] == '.' && p[1] == '/') p += 2;
+    snprintf(out, n, "/test/game%s%s", strcmp(p, ".") ? "/" : "", strcmp(p, ".") ? p : "");
+}
+
+/* ---- the mapper's stubs (ff7_paths.c is compiled with -Dstat=test_stat ...) ---- */
+static int g_stats;   /* the mapper's stat calls */
 char *test_getcwd(char *buf, size_t n) { snprintf(buf, n, "/test/game"); return buf; }
-/* Every probed path "exists" except as listed: data and data/x.lgp exist exactly as spelled. */
 int test_stat(const char *path, struct stat *st) {
-    if (!strcmp(path, "./data") || !strcmp(path, "data/x.lgp")) { memset(st, 0, sizeof *st); st->st_mode = S_IFREG; return 0; }
-    errno = ENOENT; return -1;
+    g_stats++;
+    char a[256];
+    card_abs(path, a, sizeof a);
+    int i = card_find(a);
+    if (i < 0) { errno = ENOENT; return -1; }
+    memset(st, 0, sizeof *st);
+    st->st_mode = g_card[i].dir ? S_IFDIR : S_IFREG;
+    return 0;
 }
 DIR *test_opendir(const char *p) { (void)p; errno = ENOENT; return NULL; }
+
+/* The mod overlay: off, or (S1c Task 3) a mod that supplies data/battle/modonly.p (not on the card) from its cache, as
+ * mods.cpp's materialize does: extracted on this first use, then noted to the index, before the redirect returns.
+ * g_mod_quiet extracts data/battle/quiet.p without the note: what a writer that does not notify leaves. */
+static int g_mods_on, g_redirects;
+const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n) {
+    if (!g_mods_on) return 0;
+    g_redirects++;
+    static const char *const supplied[] = { "data/battle/modonly.p", "data/battle/quiet.p" };
+    for (int k = 0; k < 2; k++) {
+        if (strcasecmp(rel, supplied[k])) continue;
+        snprintf(buf, n, "/test/modcache/m/%s", supplied[k]);
+        if (card_find(buf) < 0) {
+            card_add(buf, 0);                                       /* extracted: the file is there ... */
+            if (k == 0) ff7_pathindex_note(buf, FF7PI_CREATED_FILE);   /* ... then noted */
+        }
+        return buf;
+    }
+    return 0;
+}
+
+/* ---- the index's filesystem: the same card ---- */
+struct fdir { int n, pos; char names[32][64]; int dirs[32]; };
+static void *fake_opendir(const char *p) {
+    int d = card_find(p);
+    if (d < 0 || !g_card[d].dir) return NULL;
+    struct fdir *h = calloc(1, sizeof *h);
+    size_t pl = strlen(g_card[d].path);
+    for (int i = 0; i < g_ncard; i++) {
+        const char *q = g_card[i].path;
+        if (strncasecmp(q, g_card[d].path, pl) || q[pl] != '/' || strchr(q + pl + 1, '/')) continue;
+        snprintf(h->names[h->n], sizeof h->names[0], "%s", q + pl + 1);
+        h->dirs[h->n++] = g_card[i].dir;
+    }
+    return h;
+}
+static int fake_readdir(void *d, char *name, size_t n, int *type) {
+    struct fdir *h = d;
+    if (h->pos >= h->n) return 0;
+    snprintf(name, n, "%s", h->names[h->pos]);
+    *type = h->dirs[h->pos++] ? FF7PI_DIR : FF7PI_FILE;
+    return 1;
+}
+static void fake_closedir(void *d) { free(d); }
+static int fake_stat_is_dir(const char *p) { int i = card_find(p); return i < 0 ? -1 : g_card[i].dir; }
+static const ff7pi_fs FAKE = { fake_opendir, fake_readdir, fake_closedir, fake_stat_is_dir };
 
 static int fails;
 static void expect(const char *guest, const char *want) {
@@ -62,6 +138,63 @@ static void check_failure_logs(void) {
     if (!ok) { fails++; printf("%s", text); }
 }
 
+
+static void ok_if(int ok, const char *what) {
+    printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) fails++;
+}
+
+/* S1c Task 3: the mapping with the path index on, against the same card */
+static void check_index(void) {
+    static const char *const guests[] = { "data\\battle\\RTAA.P", "data\\battle\\NOPE.P", "C:\\FF7\\DATA\\x.lgp",
+                                          "C:\\Other\\data\\battle\\rtaa.p", "direct\\battle\\rtaa.p", "data/x.lgp/y" };
+    enum { N = sizeof guests / sizeof guests[0] };
+    char off[N][256], on[N][256];
+    int stats_off[N];
+    for (int i = 0; i < N; i++) {   /* today's strings (the index off) */
+        g_stats = 0;
+        hle_host_path(guests[i], off[i], sizeof off[i]);
+        stats_off[i] = g_stats;
+    }
+    ff7_pathindex_init(1, "/test/game", &FAKE);
+    ff7_pathindex_add_root("/test/modcache");
+    for (int i = 0; i < N; i++) {
+        g_stats = 0;
+        hle_host_path(guests[i], on[i], sizeof on[i]);
+        char what[256];
+        snprintf(what, sizeof what, "index on: %s -> %s (as off: %s), %d stats (off: %d)", guests[i], on[i], off[i],
+                 g_stats, stats_off[i]);
+        ok_if(!strcmp(on[i], off[i]) && g_stats == 0 && stats_off[i] > 0, what);
+    }
+    ok_if(!strcmp(on[0], "data/battle/RTAA.P"), "index on: data\\battle\\RTAA.P keeps its spelling (exact stat's rule)");
+    /* the absent answer, on the mapped path */
+    ok_if(ff7_host_path_absent(on[1]) == 1 && ff7_host_path_absent(on[4]) == 1, "absent: a missing file and folder");
+    ok_if(ff7_host_path_absent(on[0]) == 0 && ff7_host_path_absent(on[2]) == 0, "absent: files that are there: no");
+    ok_if(ff7_host_path_absent(on[5]) == 1, "absent: a file used as a folder");
+    ok_if(ff7_host_path_absent("") == 0 && ff7_host_path_absent("/elsewhere/x") == 0, "absent: refused, outside: no");
+    /* the guest working directory: a folder that is not there is refused with no stat */
+    g_stats = 0;
+    ok_if(ff7_set_guest_cwd("data\\nothere") == -1 && g_stats == 0, "cwd: a folder not there: refused, no stat");
+    ok_if(ff7_set_guest_cwd("data\\battle") == 0 && g_stats == 1, "cwd: a folder there: one stat (present: the card)");
+    ff7_restore_guest_cwd("");
+    /* the mod overlay: the mod cache's folder is listed (the extraction's file not in it yet) ... */
+    ok_if(ff7_pathindex_list("/test/modcache/m/data/battle") == 1 &&
+          ff7_pathindex_lookup("/test/modcache/m/data/battle/modonly.p") == FF7PI_ABSENT, "mods: the cache folder listed");
+    g_mods_on = 1;
+    char b[256];
+    g_redirects = 0;
+    const char *h = hle_host_path("data\\battle\\MODONLY.P", b, sizeof b);
+    /* ... the card has no data/battle/modonly.p (ABSENT), and the overlay is still asked; its file, extracted on this
+     * first use and noted before the redirect returned, is not "absent" */
+    ok_if(g_redirects == 1 && !strcmp(h, "/test/modcache/m/data/battle/modonly.p"), "mods: a file only a mod supplies: redirected");
+    ok_if(ff7_host_path_absent(h) == 0, "mods: not yet extracted before the mapping, not absent after it");
+    /* the control: an extraction that does not notify is answered "absent" (the stale negative the notes prevent) */
+    h = hle_host_path("data\\battle\\quiet.p", b, sizeof b);
+    ok_if(ff7_host_path_absent(h) == 1, "mods: control: an extraction without the note is absent (stale)");
+    g_mods_on = 0;
+    ff7_pathindex_init(0, "/test/game", &FAKE);
+}
+
 int main(void) {
     check_failure_logs();
     expect_parent("/a/b/game", "boosters.txt", 64, 0, "/a/b/boosters.txt");                                  /* paths_parent_basic */
@@ -94,6 +227,7 @@ int main(void) {
     ff7_restore_guest_cwd("sdmc:/ff7-recomp-nx/game/data");   /* a host absolute one stays a host path */
     expect("rel.bin", "sdmc:/ff7-recomp-nx/game/data/rel.bin");
     ff7_restore_guest_cwd("");
+    check_index();
     if (fails) { printf("test_paths: %d FAILED\n", fails); return 1; }
     printf("test_paths: all passed\n");
     return 0;

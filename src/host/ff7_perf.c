@@ -2,6 +2,7 @@
  * aggregate and its lines). Portable: the console and the Mac headless runner build the same file. */
 #include "ff7_perf.h"
 #include "../nx/nx_perf.h"
+#include "../hle/ff7_path_index.h"   /* its listings, per interval (hitch "list") */
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +24,8 @@ extern void ff7_current_scene(int *field, int *battle) __attribute__((weak));
 extern uint32_t bgfx_nx_frame_num __attribute__((weak));
 
 _Static_assert((int)FF7R_PERF_FILE_FOPEN == (int)NX_PERF_F_FOPEN && (int)FF7R_PERF_FILE_STAT == (int)NX_PERF_F_STAT &&
-               (int)FF7R_PERF_FILE_ACCESS == (int)NX_PERF_F_ACCESS && (int)FF7R_PERF_FILE_FIND == (int)NX_PERF_F_FIND,
+               (int)FF7R_PERF_FILE_ACCESS == (int)NX_PERF_F_ACCESS && (int)FF7R_PERF_FILE_FIND == (int)NX_PERF_F_FIND &&
+               (int)FF7R_PERF_FILE_ABSENT == (int)NX_PERF_F_ABSENT && (int)FF7R_PERF_FILE_LIST == (int)NX_PERF_F_LIST,
                "ff7_perf.h's file kinds are nx_perf.h's");
 
 #if !(defined(__SWITCH__) && defined(__aarch64__)) && !defined(FF7_PERF_TEST_CLOCK)   /* the test supplies its own */
@@ -225,6 +227,20 @@ static void hitch_step(void)
     }
 }
 
+/* The path index's listings in the interval (any thread's: the game thread's lookups, FFNx's loader threads), from
+ * its stats: the change since the last interval. */
+static ff7pi_stats g_pi_last;
+static void hitch_listings(nx_perf_hitch *h)
+{
+    ff7pi_stats s;
+    ff7_pathindex_stats(&s);
+    if (s.lists < g_pi_last.lists) g_pi_last = (ff7pi_stats){0};   /* the index was started again (tests) */
+    h->f[NX_PERF_F_LIST].n = (uint32_t)(s.lists - g_pi_last.lists);
+    h->f[NX_PERF_F_LIST].us = us_of(s.list_ticks - g_pi_last.list_ticks);
+    h->list_untyped = (uint32_t)(s.type_stats - g_pi_last.type_stats);
+    g_pi_last = s;
+}
+
 /* the interval that just ended joins the waiting frames */
 static void hitch_push(int mode, uint64_t interval_us)
 {
@@ -246,6 +262,7 @@ static void hitch_push(int mode, uint64_t interval_us)
     const uint64_t spent = g_pend_limit + g_pend_frame;
     h->work_us = interval_us > spent ? cap32(interval_us - spent) : 0;
     h->timed_us = us_of(g_sp_cov_now);
+    hitch_listings(h);
     e->h = *h;
     e->state = HP_OWN;
     e->age = 0;
@@ -350,6 +367,7 @@ int ff7r_perf_init(void)
     if (!(e && e[0] == '1')) return 0;
     nx_perf_reset(&g_p);
     hitch_interval_reset();
+    ff7_pathindex_stats(&g_pi_last);   /* the listings before FF7_PERF began are not an interval's */
     if (getcwd(g_root, sizeof g_root)) g_root_len = strlen(g_root);
     while (g_root_len > 1 && g_root[g_root_len - 1] == '/') g_root[--g_root_len] = 0;
     __atomic_store_n(&hle_read_probe, k_read_probe, __ATOMIC_RELEASE);

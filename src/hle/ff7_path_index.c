@@ -16,6 +16,7 @@
 /* The Windows host tools (tools/hext_manifest.sh, tools/test_mods.sh on Windows) link src/mods, which notes its writes
  * here, but play nothing and have no pthread.h or dirent.h: the index stays off there. */
 #include <stdio.h>
+#include <string.h>
 #include "ff7_path_index.h"
 int ff7_pathindex_max_kb_value = -1;
 void ff7_pathindex_init(int on, const char *root, const ff7pi_fs *fs) {
@@ -31,7 +32,8 @@ int ff7_pathindex_component(const char *dir, const char *name, char *out, size_t
 }
 void ff7_pathindex_note(const char *path, int what) { (void)path; (void)what; }
 int ff7_pathindex_list(const char *dir) { (void)dir; return 0; }
-void ff7_pathindex_stats(ff7pi_stats *s) { if (s) { s->lists = s->list_ticks = s->absent = s->entries = s->bytes = 0; } }
+void ff7_pathindex_note_moved(const char *from, const char *to, int from_type) { (void)from; (void)to; (void)from_type; }
+void ff7_pathindex_stats(ff7pi_stats *s) { if (s) memset(s, 0, sizeof *s); }
 #else
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -92,7 +94,7 @@ static int g_ci;                       /* the filesystem matches names case-inse
 static ff7pi_fs g_fs;
 static struct pi_root g_roots[PI_ROOTS];
 static int g_nroots;
-static uint64_t g_lists, g_list_ticks, g_absent, g_entries, g_bytes, g_cap_bytes;
+static uint64_t g_lists, g_list_ticks, g_absent, g_entries, g_bytes, g_cap_bytes, g_type_stats;
 /* The stops it says once (each: 0 not hit, 1 hit and not said yet, 2 said), with the path of the first hit. Set under
  * the lock; written to stderr after it is released (unlock_and_say). */
 enum { SAY_CAP, SAY_NOTE, SAY_GIVEUP, SAY_OOM, SAY_N };
@@ -253,7 +255,10 @@ static int rename_entry(struct pi_node *n, struct pi_entry *e, const char *name)
 }
 
 /* ---- listing ---- */
-struct pi_listing { struct pi_entry *tab; uint32_t cap, used; char *pool; size_t pool_bytes; int nonascii; };
+struct pi_listing {
+    struct pi_entry *tab; uint32_t cap, used; char *pool; size_t pool_bytes; int nonascii;
+    uint32_t typed;   /* entries typed with a stat (readdir gave no type) */
+};
 static void listing_free(struct pi_listing *L) { free(L->tab); free(L->pool); memset(L, 0, sizeof *L); }
 static uint64_t listing_bytes(const struct pi_listing *L) { return table_bytes(L->cap) + L->pool_bytes; }
 
@@ -274,6 +279,7 @@ static int read_listing(const char *path, struct pi_listing *L) {
         if (type != FF7PI_FILE && type != FF7PI_DIR) {   /* a symlink, or a filesystem without d_type */
             char p[PI_PATH];
             type = join(p, sizeof p, path, name) && g_fs.stat_is_dir(p) == 1 ? FF7PI_DIR : FF7PI_FILE;
+            L->typed++;   /* FF7_PERF: on a card whose readdir gives no d_type, every entry costs this stat */
         }
         for (size_t i = 0; i < l; i++) if ((unsigned char)name[i] >= 0x80) L->nonascii = 1;
         if (plen + l + 1 > pcap) {
@@ -353,7 +359,7 @@ static int ensure_listed(struct pi_node *n) {
         int ok = read_listing(n->path, &L);   /* n->path never changes; -1: no memory */
         uint64_t dt = pi_ticks() - t0;
         pthread_mutex_lock(&g_lock);
-        g_lists++; g_list_ticks += dt;
+        g_lists++; g_list_ticks += dt; g_type_stats += L.typed;
         if (ok < 0) say_once(SAY_OOM, n->path);
         if (ok <= 0) return 0;
         if (n->listed) { listing_free(&L); return 1; }   /* another thread's, made meanwhile */
@@ -465,7 +471,7 @@ void ff7_pathindex_init(int on, const char *root, const ff7pi_fs *fs) {
     pthread_mutex_lock(&g_lock);
     __atomic_store_n(&g_on, 0, __ATOMIC_RELEASE);
     g_nroots = 0;   /* a second init (tests only) leaves the old nodes behind: never freed */
-    g_lists = g_list_ticks = g_absent = g_entries = g_bytes = 0;
+    g_lists = g_list_ticks = g_absent = g_entries = g_bytes = g_type_stats = 0;
     for (int k = 0; k < SAY_N; k++) g_say[k] = 0;
     pthread_mutex_unlock(&g_lock);
 
@@ -686,6 +692,12 @@ void ff7_pathindex_note(const char *path, int what) {
     unlock_and_say();
 }
 
+void ff7_pathindex_note_moved(const char *from, const char *to, int from_type) {
+    ff7_pathindex_note(from, FF7PI_REMOVED);
+    ff7_pathindex_note(to, from_type == FF7PI_FILE ? FF7PI_CREATED_FILE : from_type == FF7PI_DIR ? FF7PI_CREATED_DIR
+                                                                                                 : FF7PI_CHANGED);
+}
+
 int ff7_pathindex_list(const char *dir) {
     if (!ff7_pathindex_on()) return 0;
     char buf[PI_PATH], *comps[PI_COMPS];
@@ -702,6 +714,7 @@ void ff7_pathindex_stats(ff7pi_stats *s) {
     if (!s) return;
     pthread_mutex_lock(&g_lock);
     s->lists = g_lists; s->list_ticks = g_list_ticks; s->absent = g_absent; s->entries = g_entries; s->bytes = g_bytes;
+    s->type_stats = g_type_stats;
     pthread_mutex_unlock(&g_lock);
 }
 #endif /* !_WIN32 */

@@ -195,9 +195,11 @@ uint32_t nx_perf_apm_effect(const nx_perf_apm *s, int handheld);
 #define NX_PERF_HITCH_PATHLEN 112    /* each path cut to this (bytes, with its 0) */
 /* file call kinds: an fopen (the game's CreateFileA or FFNx's fopen, path mapping included), FFNx's stat and access,
  * a folder listing (FindFirstFileA), a directory scan (a path component not spelt as on the card, or missing), a
- * guest path mapping (hle_host_path, outermost), the mod overlay's stat of its cache and an .iro extraction */
+ * guest path mapping (hle_host_path, outermost), the mod overlay's stat of its cache and an .iro extraction, an FFNx
+ * read the path index answered "missing" without the card (counted, not named), and the path index's own folder
+ * listings (from its stats, per interval: counted and timed, not named) */
 enum { NX_PERF_F_FOPEN, NX_PERF_F_STAT, NX_PERF_F_ACCESS, NX_PERF_F_FIND, NX_PERF_F_SCAN, NX_PERF_F_MAP,
-       NX_PERF_F_MODSTAT, NX_PERF_F_EXTRACT, NX_PERF_F_N };
+       NX_PERF_F_MODSTAT, NX_PERF_F_EXTRACT, NX_PERF_F_ABSENT, NX_PERF_F_LIST, NX_PERF_F_N };
 extern const char *const nx_perf_file_kind[NX_PERF_F_N];
 typedef struct nx_perf_fop { uint32_t n, fail; uint64_t us; } nx_perf_fop;
 /* bgfx command groups (bgfx_p.h CommandBuffer::Enum): texture creates, texture updates, shader and program creates and
@@ -220,6 +222,7 @@ typedef struct nx_perf_hitch {
     nx_perf_fop f[NX_PERF_F_N];
     uint32_t map_rel_n;              /* of the mappings: guest-relative paths (the rest: host-absolute) */
     uint64_t map_rel_us, extract_bytes;
+    uint32_t list_untyped;           /* the path index's entries typed with a stat (readdir gave no d_type) */
     nx_perf_io read, lzss, tex_game, tex_mod, decode;   /* tex_game: its own time, without what it holds */
     uint64_t interp_us;
     int nops;
@@ -247,7 +250,7 @@ int nx_perf_hitch_is(const nx_perf_hitch *h);
 /* The hitch's lines, newline-separated, no newline at the end (ms; n/ms counts and times; MB):
  *   nx: perf: hitch mode M field F battle B frame I ms | work W limit L bgfx.frame B | timed T unattributed U
  *   nx: perf: hitch files: fopen n/ms (fail n) stat n/ms (fail n) access n/ms (fail n) find n/ms (fail n)
- *             scan n/ms (fail n) | map n/ms (rel n/ms, missing n) | mod stat n/ms extract n/MB/ms | reads n/MB/ms |
+ *             scan n/ms (fail n) absent n list n/ms (untyped n) | map n/ms (rel n/ms, missing n) | mod stat n/ms extract n/MB/ms | reads n/MB/ms |
  *             lzss n/ms | tex game n/ms mod n/MB/ms (png n/ms) | interp ms
  *   nx: perf: hitch rt: submit S cmds C flip F | prev K max submit S cmds C flip F | next K max submit S cmds C
  *             flip F | cmds by type (+k): tex+ n/ms upd n/ms prog n/ms buf n/ms tex- n/ms fb n/ms read n/ms other n/ms

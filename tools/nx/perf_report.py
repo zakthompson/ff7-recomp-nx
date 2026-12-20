@@ -140,6 +140,12 @@ def hitch_files(h, body):
     """a hitch's "files:" line into h: per kind (count, ms, failed), and the other parts' (count, ms)"""
     for kind, n, ms, fail in re.findall(r"\b(" + "|".join(FILE_KINDS) + r") (\d+)/([\d.]+) \(fail (\d+)\)", body):
         h["files"][kind] = (int(n), float(ms), int(fail))
+    # the path index (S1c): FFNx reads answered "missing" from memory, and its folder listings (count, ms, entries typed
+    # with a stat); not in the logs from before it
+    m = re.search(r"\babsent (\d+) list (\d+)/([\d.]+) \(untyped (\d+)\)", body)
+    if m:
+        h["absent"] = int(m.group(1))
+        h["list"] = (int(m.group(2)), float(m.group(3)), int(m.group(4)))
     m = re.search(r"map (\d+)/([\d.]+) \(rel (\d+)/([\d.]+), missing (\d+)\)", body)
     if m:
         h["map"] = (int(m.group(1)), float(m.group(2)), int(m.group(5)))
@@ -415,6 +421,10 @@ def hitches_text(hitches, lost):
         files = {k: sum(h["files"].get(k, (0, 0.0, 0))[1] for h in hs) / n for k in FILE_KINDS}
         fails = {k: sum(h["files"].get(k, (0, 0.0, 0))[2] for h in hs) / n for k in FILE_KINDS}
         part = " ".join(f"{k} {files[k]:.1f}ms (fail {fails[k]:.0f})" for k in FILE_KINDS)
+        if any("absent" in h for h in hs):
+            lists = [h.get("list", (0, 0.0, 0)) for h in hs]
+            part += (f" absent {sum(h.get('absent', 0) for h in hs) / n:.0f} list {sum(v[0] for v in lists) / n:.1f}/"
+                     f"{sum(v[1] for v in lists) / n:.1f}ms (untyped {sum(v[2] for v in lists) / n:.1f})")
         out.append(f"  mode {mode}: {n} ({game} game frames over 50 ms, {n - game} render-only); frame avg/max "
                    f"{sum(h['frame'] for h in hs) / n:.0f}/{max(h['frame'] for h in hs):.0f} ms, unattributed avg "
                    f"{sum(h['unattr'] for h in hs) / n:.0f} ms; per hitch avg: {part}")

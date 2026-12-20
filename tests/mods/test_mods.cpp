@@ -15,6 +15,7 @@
 #include "runtimevar.hpp"
 #include "hext.hpp"
 #include "../hle/ff7_paths.h"
+#include "../hle/ff7_path_index.h"
 #include "guest_mem.h"
 #include <map>
 
@@ -124,6 +125,36 @@ int main(int argc, char **argv) {
     CHECK(redirect("direct/field/raw.bin") == "raw contents");
     CHECK(redirect("Music/FIELD/raw.bin") == "raw contents");
     CHECK(redirect("nothere/field/raw.bin") == "<none>");
+#if !defined(_WIN32)   // the index is off in Windows host builds (src/hle/ff7_path_index.c)
+    // S1c Task 3: a mod's file not in the cache yet, with the path index on over the game folder and the mod cache.
+    // The redirect extracts it on this first use and notes it before returning, so the path it hands out is never
+    // answered "missing" by the index (FFNx's fopen asks the index on that path, after the mapping).
+    {
+        char buf[1024];
+        const char *r = ff7_mods_redirect("data/field/raw.bin", buf, sizeof buf);
+        const std::string host = r ? r : "";
+        CHECK(!host.empty() && host.compare(0, cache.size(), cache) == 0);
+        const std::string game = dir + "/game";
+        mkdir_p(game);
+        ff7_pathindex_init(1, game.c_str(), nullptr);
+        ff7_pathindex_add_root(cache.c_str());
+        // the entry and its folder gone (a new install, or a cache wiped): the cache's mod folder listed without them
+        const std::string folder = host.substr(0, host.rfind('/'));
+        std::filesystem::remove_all(folder);
+        const std::string mod_dir = folder.substr(0, folder.rfind('/'));
+        CHECK(ff7_pathindex_list(mod_dir.c_str()) == 1);
+        CHECK(ff7_pathindex_lookup(host.c_str()) == FF7PI_ABSENT);
+        ff7pi_stats s0, s1;
+        ff7_pathindex_stats(&s0);
+        CHECK(redirect("data/field/raw.bin") == "raw contents");              // extracted again, opened
+        CHECK(ff7_pathindex_lookup(host.c_str()) == FF7PI_FILE);              // noted: not "missing"
+        CHECK(ff7_pathindex_lookup(folder.c_str()) == FF7PI_DIR);             // its folder too (mkdirs)
+        ff7_pathindex_stats(&s1);
+        CHECK(s1.lists == s0.lists + 1);   // the new folder listed once; mod_dir kept its listing (the notes placed it)
+        // the size limit's eviction and a profile's prune notify too (tested with their own fixtures in Task 5)
+        ff7_pathindex_init(0, game.c_str(), nullptr);
+    }
+#endif
     // ff7_mods_has_prefix (S1c Task 0): the same folders as the redirect, any case, every override counted
     CHECK(ff7_mods_has_prefix("direct/field/") == 1);             // the mod's field/ is direct/field/ too
     CHECK(ff7_mods_has_prefix("DIRECT/FIELD/") == 1);

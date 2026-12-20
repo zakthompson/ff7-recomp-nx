@@ -61,6 +61,7 @@ enum { F_FILE = 1, F_DIR = 2 };
 struct fnode { char path[256]; int type, live; };
 static struct fnode g_fs[1024];
 static int g_nfs, g_ci;
+static int g_untyped;   /* readdir gives no type (DT_UNKNOWN: a filesystem without d_type) */
 static int c_opendir, c_stat;
 static char c_last_listed[256];
 static int c_lists_of_save;
@@ -68,7 +69,7 @@ static int c_lists_of_save;
 static void (*g_mid_list)(const char *dir);
 
 static int pcmp(const char *a, const char *b) { return g_ci ? strcasecmp(a, b) : strcmp(a, b); }
-static void fs_reset(int ci) { g_nfs = 0; g_ci = ci; g_mid_list = NULL; c_opendir = c_stat = 0; c_lists_of_save = 0; }
+static void fs_reset(int ci) { g_nfs = 0; g_ci = ci; g_untyped = 0; g_mid_list = NULL; c_opendir = c_stat = 0; c_lists_of_save = 0; }
 static struct fnode *fs_find(const char *p) {
     for (int i = 0; i < g_nfs; i++) if (g_fs[i].live && !pcmp(g_fs[i].path, p)) return &g_fs[i];
     return NULL;
@@ -96,7 +97,7 @@ static void *fake_opendir(const char *p) {
         const char *q = g_fs[i].path;
         if (strncmp(q, h->path, pl) || q[pl] != '/' || strchr(q + pl + 1, '/')) continue;
         snprintf(h->names[h->n], sizeof h->names[0], "%s", q + pl + 1);
-        h->types[h->n++] = g_fs[i].type == F_DIR ? FF7PI_DIR : FF7PI_FILE;
+        h->types[h->n++] = g_untyped ? FF7PI_UNKNOWN : g_fs[i].type == F_DIR ? FF7PI_DIR : FF7PI_FILE;
     }
     return h;
 }
@@ -680,6 +681,50 @@ static void test_index_recreated_other_spelling(void) {
           "respell: the new folder is listed by its new spelling");
 }
 
+
+/* S1c Task 3: entries readdir does not type (DT_UNKNOWN) cost a stat each, counted in the stats (FF7_PERF's hitch line
+ * shows them beside the listings) */
+static void test_index_type_stats(void) {
+    init_fake(1);
+    ff7pi_stats s;
+    check(ff7_pathindex_lookup("data/field/flevel.lgp") == FF7PI_FILE, "typed: a typed listing");
+    ff7_pathindex_stats(&s);
+    check(s.type_stats == 0 && c_stat == 0, "typed: readdir's types: no stat");
+    init_fake(1);
+    g_untyped = 1;
+    check(ff7_pathindex_lookup("data/field/flevel.lgp") == FF7PI_FILE, "typed: found with DT_UNKNOWN entries");
+    check(ff7_pathindex_lookup("data/field/x") == FF7PI_ABSENT, "typed: a miss with DT_UNKNOWN entries");
+    ff7_pathindex_stats(&s);
+    check(s.lists == 3 && s.type_stats == 5 && c_stat == 5, "typed: one stat per entry (3 at the root, 1, 1), counted");
+}
+
+/* S1c Task 3: a rename's notes (MoveFileA, MoveFileExA) */
+static void test_index_note_moved(void) {
+    init_fake(1);
+    check(ff7_pathindex_lookup("save/save01.ff7") == FF7PI_FILE, "moved: save/ listed");
+    int t = ff7_pathindex_lookup("save/save01.ff7");
+    fs_del("/g/game/save/save01.ff7");
+    fs_add("/g/game/save/save02.ff7", F_FILE);
+    int lists = c_opendir;
+    ff7_pathindex_note_moved("save/save01.ff7", "save/save02.ff7", t);
+    check(ff7_pathindex_lookup("save/save01.ff7") == FF7PI_ABSENT, "moved: a file: from is ABSENT");
+    check(ff7_pathindex_lookup("save/save02.ff7") == FF7PI_FILE && c_opendir == lists, "moved: to is FILE, no listing");
+    check(ff7_pathindex_lookup("data/field/flevel.lgp") == FF7PI_FILE, "moved: data/field listed");
+    t = ff7_pathindex_lookup("data/field");
+    fs_del("/g/game/data/field/Flevel.lgp");
+    fs_del("/g/game/data/field");
+    fs_add("/g/game/data/field2", F_DIR);
+    fs_add("/g/game/data/field2/Flevel.lgp", F_FILE);
+    ff7_pathindex_note_moved("data/field", "data/field2", t);
+    check(t == FF7PI_DIR && ff7_pathindex_lookup("data/field2/flevel.lgp") == FF7PI_FILE, "moved: a folder: its file found");
+    check(ff7_pathindex_lookup("data/field/flevel.lgp") == FF7PI_ABSENT, "moved: a folder: the old one's file ABSENT");
+    /* from outside the roots (not known): the target's folder is listed again */
+    fs_add("/g/game/save/save03.ff7", F_FILE);
+    lists = c_opendir;
+    ff7_pathindex_note_moved("/elsewhere/x", "save/save03.ff7", FF7PI_UNKNOWN);
+    check(ff7_pathindex_lookup("save/save03.ff7") == FF7PI_FILE && c_opendir == lists + 1, "moved: not known: listed again");
+}
+
 int main(void) {
     test_index_absent_from_memory();
     test_index_component_spelling();
@@ -696,6 +741,8 @@ int main(void) {
     test_index_note_dotdot_second_root();
     test_index_no_memory();
     test_index_recreated_other_spelling();
+    test_index_type_stats();
+    test_index_note_moved();
     printf("test_path_index: %d passed, %d failed\n", passed, fails);
     return fails ? 1 : 0;
 }
