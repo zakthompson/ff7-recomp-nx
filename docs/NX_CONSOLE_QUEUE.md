@@ -485,7 +485,7 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
   - Claude changes only `config/env.txt` and moves `logs/` files. It never writes, renames or deletes anything else on
     the card: saves, keys, `atmosphere/` and the game files stay as they are. The two new save files stay too; Zak can
     overwrite them later.
-- **Zak's steps.** Two boots (Part A), then Part B and Part C if there is time.
+- **Zak's steps.** Two boots (Part A), then Parts B, C and D if there is time.
   - Stay handheld for the walks. Screen during loads: black fades, the battle swirl and the save screen, as usual.
   - Docking and HOME are safe only while the launcher, hbmenu or the title shows. Never use them during a fade, the
     swirl, a fight or the save screen: it would land in the numbers.
@@ -530,10 +530,26 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
      4. Quick menu -> Quit to launcher. In Mods, turn both mods off again. Choose Exit, start ftpd and say "part B
         done". Claude pulls the logs.
   5. **Part C (optional; Switch 2; needs the Switch 2 card built from this branch).** Claude builds it at push time
-     and pushes it to the Switch 2 when its ftpd is up. `FF7_PERF=1` and no other knob: the index on, no mods.
-     1. Start the game; at the title, load any save.
+     and pushes it to the Switch 2 when its ftpd is up. `FF7_PERF=1` and no other knob: the index on, the swirl's
+     textures kept (the default), no mods. Handheld or docked as you like, but don't change it during the part; HOME
+     only at the launcher or the title.
+     1. Start the game; at the title, load the save at the opening reactor (the same save as on Switch 1 works).
      2. Go through **one** field transition.
-     3. Quit to launcher -> Exit, start ftpd, and say "part C done".
+     3. Walk on until **two battles** have started and ended (random encounters, or the Guard Scorpion and one more;
+        win or flee). Watch each swirl (add-on below): say if one looks wrong, and which battle.
+     4. Quit to launcher -> Exit, start ftpd, and say "part C done".
+  6. **Part D (optional; Switch 1; a dock change between battles; the swirl add-on below).** Same Switch 1 card;
+     `config/env.txt` as in boot 2 (`FF7_PERF=1` only), no mods. This part docks **on the field**: only while you stand
+     still on a field with no text box, never during a fade, the swirl, a fight or a menu. HOME only at the launcher or
+     the title.
+     1. Start the game handheld; at the title, load the opening reactor save.
+     2. Walk until one battle has started and ended (a random encounter; win or flee).
+     3. Stand still on the field and put the Switch in the dock. Wait until the TV shows the field (a few seconds).
+     4. Walk until one more battle has started and ended, on the TV.
+     5. Stand still on the field and take the Switch out of the dock. Wait until the screen shows the field.
+     6. Walk until one more battle has started and ended, handheld. A fourth, handheld again, if one comes quickly.
+     7. Quick menu -> Quit to launcher -> Exit, start ftpd, and say "part D done". Say if any swirl looked wrong, and
+        which battle (1-4).
 - **What Claude reads** (per boot, from that boot's pulled logs; the `[ff7]` and `[paths]` lines are in ff7.log /
   ff7.prev.log, the perf lines in nx.log, cut at the `==== nx boot ====` markers; strings checked against `src/` on
   2026-12-20):
@@ -586,14 +602,16 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
     build.
   - Part C passes when the title and one transition work with the index on, and the boot window's `reads` and `map`
     times are no worse than on that console's last `FF7_PERF` boot.
-- **Q-S1c-7 add-on: the battle swirl's textures kept (S1c Task 10, FFNx `nx-0023`; same card, no extra steps).**
+- **Q-S1c-7 add-on: the battle swirl's textures kept (S1c Task 10, FFNx `nx-0023`; same cards; Parts C and D carry its
+  two extra checks).**
   - Why: every swirl made 4 screen-sized textures (a capture of the field) and freed them at its end. In Q-S1c-2 that
     was `tex+ 4` for 65-86 ms on the render thread, then 80-122 ms in `bgfx.frame` on the first swirl frame (mode 12),
     in every battle. Now the first swirl of a game start makes them and later swirls reuse them (`FF7_SWIRL_KEEP`,
     default on; `FF7_SWIRL_KEEP=0` is the old way, no new build). They are made again only if the size changes (dock).
   - Build: the kit must be made at or after the Task 10 commit (FFNx `nx-0023` with `nx-0021`/`nx-0022`). No other
     change; leave `FF7_SWIRL_KEEP` out of `config/env.txt` in every boot.
-  - **Zak:** nothing extra. Every battle in the walk starts with a swirl. Say if any swirl looks wrong: a black or
+  - **Zak:** nothing extra in Parts A and B; Parts C and D (above) add a Switch 2 run and a Switch 1 dock change. Every
+    battle starts with a swirl. Say if any swirl looks wrong: a black or
     garbled strip or block, a picture from an earlier place or battle, or flicker. Note which battle (first, second,
     ...) and the boot.
   - **What Claude reads** (strings checked against `patches/ffnx/nx-0023` on 2026-12-20):
@@ -608,8 +626,19 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
       down from 80-122 ms to a normal frame's 10-20 ms; the swirl stop about 80 ms shorter than Q-S1c-2's 141-209 ms
       (or no hitch line at all);
     - at the swirl's end (battle entry): `tex-` 4 fewer than before (the kept ones are not destroyed).
+    - once per size made: `FF7_SWIRL_KEEP: capture textures kept at WxH RGBA16, N bytes each (up to 4; R of another
+      size replaced so far)` (FFNx.log, and nx.log after `ffnx: `): the resident cost is 4 x N bytes (Switch 1
+      handheld: 854x960, 6558720 bytes). Not expected in these runs: `FF7_SWIRL_KEEP: all 4 kept capture textures are
+      held: ... (said once)`;
+    - Part C (Switch 2, Vulkan): the knob line and one `capture textures kept at ...` line; `tex+ 4` in battle 1's swirl
+      only, none in battle 2's;
+    - Part D (Switch 1, a dock change): at each dock and undock, FFNx.log `FF7Recomp: surface WxH (was WxH): picture
+      recalculated` (the resize frees the kept textures that are not in use); then a new `capture textures kept at ...`
+      line and `tex+ 4` at the **first swirl after each change** (battles 1, 2 and 3), and no `tex+ 4` in battle 4.
   - **Pass:** from the second battle on, no swirl `tex+ 4` and the stop about 80 ms shorter; no swirl glitch Zak saw.
-    A glitch only from the second battle on points at a reused texture: record it, and the switch is `FF7_SWIRL_KEEP=0`.
+    Part C: no glitch in either battle on Switch 2. Part D: `tex+ 4` again after each dock change, then reused, and no
+    glitch on the TV or after undocking. A glitch only in a battle that reused the textures (battle 2 or later with no
+    `tex+ 4` before it) points at a reused texture: record it, and the switch is `FF7_SWIRL_KEEP=0`.
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 

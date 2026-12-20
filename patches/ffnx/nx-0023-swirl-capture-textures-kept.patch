@@ -1,5 +1,5 @@
 diff --git a/src/renderer.cpp b/src/renderer.cpp
-index 6fe2456b..c9735593 100644
+index 6fe2456b..3ee18b5a 100644
 --- a/src/renderer.cpp
 +++ b/src/renderer.cpp
 @@ -55,6 +55,7 @@ bool ffnx_companion_extra_view(uint16_t *view);
@@ -10,7 +10,7 @@ index 6fe2456b..c9735593 100644
  // FF7Recomp nx-0021: patches/bgfx/nx-0005's render-thread hook (installed below when FF7_PERF is on) and whether
  // bgfx's OpenGL renderer has GPU timer queries (-1: not reported, as on Vulkan)
  extern "C" void (*bgfx_nx_perf)(int ev, uint32_t a, uint32_t b);
-@@ -66,6 +67,93 @@ CMRC_DECLARE(FFNx);
+@@ -66,6 +67,109 @@ CMRC_DECLARE(FFNx);
  Renderer newRenderer;
  RendererCallbacks bgfxCallbacks;
  
@@ -27,6 +27,19 @@ index 6fe2456b..c9735593 100644
 +#endif
 +int ff7r_fb_keep_on = -1;
 +static ff7_fb_keep_pool ff7r_fb_keep;
++// What has been said (no silent caps): the last size made to be kept (one line per new size, with its bytes), the
++// free kept textures of another size replaced so far, and whether a capture fell through to stock (every slot held)
++static uint16_t ff7r_fb_keep_said_w, ff7r_fb_keep_said_h, ff7r_fb_keep_said_fmt;
++static unsigned ff7r_fb_keep_evicted;
++static bool ff7r_fb_keep_said_full;
++
++static void ff7r_fb_keep_say(const char* line)
++{
++    ffnx_info("%s\n", line);
++#ifdef __SWITCH__
++    nx_logf("ffnx: %s", line);
++#endif
++}
 +
 +static void ff7r_fb_keep_setup()
 +{
@@ -48,26 +61,27 @@ index 6fe2456b..c9735593 100644
 +    else
 +        snprintf(line, sizeof(line), "FF7_SWIRL_KEEP=0: stock: framebuffer capture textures made with each capture and "
 +                 "destroyed with its unload");
-+    ffnx_info("%s\n", line);
-+#ifdef __SWITCH__
-+    nx_logf("ffnx: %s", line);
-+#endif
++    ff7r_fb_keep_say(line);
++}
++
++// A kept texture destroyed (replaced, a resize, the shutdown): unbound first, so destroyAll does not destroy it a
++// second time through the bound textures
++static void ff7r_fb_keep_destroy(uint16_t handle, std::vector<bgfx::TextureHandle>& bound)
++{
++    for (auto& b : bound)
++        if (b.idx == handle) b = BGFX_INVALID_HANDLE;
++    bgfx::TextureHandle h = { handle };
++    if (bgfx::isValid(h)) bgfx::destroy(h);
 +}
 +
 +// The free kept textures destroyed (a resize), or all of them let go (the shutdown: the free ones destroyed, the ones
-+// the game still holds left to its own unload). A destroyed one is unbound first, so destroyAll does not destroy it
-+// a second time through the bound textures.
++// the game still holds left to its own unload).
 +static void ff7r_fb_keep_drop(bool shutdown, std::vector<bgfx::TextureHandle>& bound)
 +{
 +    uint16_t gone[FF7_FB_KEEP_N];
 +    const int n = ff7_fb_keep_drop(&ff7r_fb_keep, shutdown ? 1 : 0, gone);
-+    for (int i = 0; i < n; i++)
-+    {
-+        for (auto& b : bound)
-+            if (b.idx == gone[i]) b = BGFX_INVALID_HANDLE;
-+        bgfx::TextureHandle h = { gone[i] };
-+        if (bgfx::isValid(h)) bgfx::destroy(h);
-+    }
++    for (int i = 0; i < n; i++) ff7r_fb_keep_destroy(gone[i], bound);
++    if (!shutdown) ff7r_fb_keep_said_w = ff7r_fb_keep_said_h = 0;   // a resize: the next size made is said again
 +}
 +
 +// A capture's blit into a kept texture: black first wherever the blit will not write (the stock texture is
@@ -76,6 +90,8 @@ index 6fe2456b..c9735593 100644
 +static void ff7r_fb_keep_pad(uint16_t dest, uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t dstY, uint16_t fbW,
 +                             uint16_t fbH)
 +{
++    // Assumes a capture texture is never freed and taken again within one bgfx frame (the swirl frees its captures at
++    // its end and captures again at the next battle's start), so no draw of the old capture is still pending.
 +    uint16_t tw, th, fmt;
 +    if (!ff7_fb_keep_pad_due(&ff7r_fb_keep, dest, &tw, &th, &fmt)) return;
 +    const bool copies = x < fbW && y < fbH && dstY < h;
@@ -104,7 +120,7 @@ index 6fe2456b..c9735593 100644
  // BGFX CALLBACKS
  void RendererCallbacks::fatal(const char* _filePath, uint16_t _line, bgfx::Fatal::Enum _code, const char* _str)
  {
-@@ -495,6 +583,10 @@ void Renderer::destroyAll()
+@@ -495,6 +599,10 @@ void Renderer::destroyAll()
  {
      destroyUniforms();
  
@@ -115,7 +131,7 @@ index 6fe2456b..c9735593 100644
      if (bgfx::isValid(fallbackTexture))
      {
          bgfx::destroy(fallbackTexture);
-@@ -1098,6 +1190,9 @@ void Renderer::init()
+@@ -1098,6 +1206,9 @@ void Renderer::init()
      if (!bgfx::init(bgfxInit)) exit(1);
      ff7r_bgfx_up = true;
  #endif
@@ -125,7 +141,7 @@ index 6fe2456b..c9735593 100644
  #ifdef FFNX_ANDROID
      // FF7Recomp nx: the Noop renderer is what the headless tests ask for (renderer_backend = 2):
      // getting it is not a failed start.
-@@ -1428,6 +1523,11 @@ void Renderer::init()
+@@ -1428,6 +1539,11 @@ void Renderer::init()
  
  void Renderer::reset()
  {
@@ -137,7 +153,7 @@ index 6fe2456b..c9735593 100644
      recalcInternals();
  
      calcBackendProjMatrix();
-@@ -2750,6 +2850,9 @@ void Renderer::deleteTexture(uint16_t rt)
+@@ -2750,6 +2866,9 @@ void Renderer::deleteTexture(uint16_t rt)
  {
      if (rt > 0)
      {
@@ -147,7 +163,7 @@ index 6fe2456b..c9735593 100644
          bgfx::TextureHandle handle = { rt };
  
          if (bgfx::isValid(handle)) {
-@@ -2784,6 +2887,41 @@ uint32_t Renderer::createBlitTexture(uint32_t x, uint32_t y, uint32_t width, uin
+@@ -2784,6 +2903,60 @@ uint32_t Renderer::createBlitTexture(uint32_t x, uint32_t y, uint32_t width, uin
      uint16_t newHeight = getInternalCoordY(height);
  
      const auto format = ff7r_color_format(internalState.bIsHDR);
@@ -167,8 +183,8 @@ index 6fe2456b..c9735593 100644
 +        const int slot = ff7_fb_keep_room(&ff7r_fb_keep, &evict, &old);
 +        if (evict)
 +        {
-+            bgfx::TextureHandle oldHandle = { old };
-+            if (bgfx::isValid(oldHandle)) bgfx::destroy(oldHandle);
++            ff7r_fb_keep_destroy(old, internalState.texHandlers);
++            ff7r_fb_keep_evicted++;
 +        }
 +        if (slot >= 0)
 +        {
@@ -181,15 +197,34 @@ index 6fe2456b..c9735593 100644
 +            }
 +            bgfx::TextureHandle kept = bgfx::createTexture2D(newWidth, newHeight, false, 1, format, BGFX_TEXTURE_BLIT_DST);
 +            if (bgfx::isValid(kept)) ff7_fb_keep_put(&ff7r_fb_keep, slot, kept.idx, newWidth, newHeight, uint16_t(format));
++            if (bgfx::isValid(kept) && (newWidth != ff7r_fb_keep_said_w || newHeight != ff7r_fb_keep_said_h ||
++                                        uint16_t(format) != ff7r_fb_keep_said_fmt))
++            {
++                ff7r_fb_keep_said_w = newWidth;
++                ff7r_fb_keep_said_h = newHeight;
++                ff7r_fb_keep_said_fmt = uint16_t(format);
++                char line[200];
++                snprintf(line, sizeof(line), "FF7_SWIRL_KEEP: capture textures kept at %ux%u %s, %u bytes each (up to %d; "
++                         "%u of another size replaced so far)", unsigned(newWidth), unsigned(newHeight),
++                         bimg::getName(bimg::TextureFormat::Enum(format)), unsigned(keptInfo.storageSize), FF7_FB_KEEP_N,
++                         ff7r_fb_keep_evicted);
++                ff7r_fb_keep_say(line);
++            }
 +            if (trace_all || trace_renderer) ffnx_trace("Renderer::%s: %u made to be kept => XY(%u,%u) WH(%u,%u)\n", __func__, kept.idx, newX, newY, newWidth, newHeight);
 +            return kept.idx;
++        }
++        if (!ff7r_fb_keep_said_full)
++        {
++            ff7r_fb_keep_said_full = true;
++            ff7r_fb_keep_say("FF7_SWIRL_KEEP: all 4 kept capture textures are held: this capture's texture is made and "
++                             "destroyed as stock (said once)");
 +        }
 +    }
 +#endif
      bgfx::TextureInfo info;
      bgfx::calcTextureSize(info, newWidth, newHeight, 1, false, false, 1, format);
      if (!doesItFitInMemory(info.storageSize))
-@@ -2839,6 +2977,9 @@ void Renderer::blitTexture(uint16_t dest, uint32_t x, uint32_t y, uint32_t width
+@@ -2839,6 +3012,9 @@ void Renderer::blitTexture(uint16_t dest, uint32_t x, uint32_t y, uint32_t width
      backendViewId++;
  
      bgfx::TextureHandle texHandle = { dest };
