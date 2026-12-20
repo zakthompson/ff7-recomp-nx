@@ -91,6 +91,9 @@
 #                    the settings above (a "[run_headless_mac] FFNx.toml: key = value" line each; a key
 #                    missing from FFNx's defaults is an error). Not passed to the runner.
 #                    tools/refresh_manifests_mac.sh sets ff7_fps_limiter, aspect_ratio and enable_uncrop.
+#   FF7_RUN_PREP     --ffnx/--m3: a command run with the fresh run directory as its last argument, after the settings
+#                    above and before the runner (a fixture: a folder made there, a mod added beside it with --m3 mods;
+#                    S1c Task 0's probe-skip runs). Exit non-zero = error. Not passed to the runner.
 # The runner gets a fixed, minimal environment (env -i: HOME, PATH and the FF7_* variables,
 # sorted, the base zero-padded to 16 digits): the host stack's depth, which a save state must
 # match to load, includes argv and the environment.
@@ -207,6 +210,10 @@ TOML
     grep -qx "$k" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set '$k' (FFNx's defaults changed?)" >&2; exit 1; }
   done
   toml_set
+  if [ -n "${FF7_RUN_PREP:-}" ]; then
+    echo "[run_headless_mac] FF7_RUN_PREP: $FF7_RUN_PREP $GAME_DIR"
+    $FF7_RUN_PREP "$GAME_DIR" || { echo "error: FF7_RUN_PREP failed" >&2; exit 1; }
+  fi
 }
 
 # toml_set: FF7_FFNX_TOML_SET="k=v;k=v" (tools/refresh_manifests_mac.sh) set last in the run directory's FFNx.toml,
@@ -238,7 +245,7 @@ run_one() {
   local envs=(HOME="$HOME" PATH=/usr/bin:/bin)
   # the caller's other FF7_* settings (sorted, so every run sees them in the same order)
   while IFS= read -r v; do
-    case "$v" in FF7_GUEST_BASE=*|FF7_SAVESTATE_DIR=*|FF7_SAVESTATE_TEST=*|FF7_WATCHDOG=*|FF7_RUN_TIMEOUT=*|FF7_FFNX_TOML_SET=*) ;; *) envs+=("$v") ;; esac
+    case "$v" in FF7_GUEST_BASE=*|FF7_SAVESTATE_DIR=*|FF7_SAVESTATE_TEST=*|FF7_WATCHDOG=*|FF7_RUN_TIMEOUT=*|FF7_FFNX_TOML_SET=*|FF7_RUN_PREP=*) ;; *) envs+=("$v") ;; esac
   done < <(env | grep '^FF7_' | LC_ALL=C sort || true)
   envs+=(FF7_GUEST_BASE="$base" FF7_SAVESTATE_DIR="$ssdir" FF7_SAVESTATE_TEST="$test" FF7_WATCHDOG="$WATCHDOG")
   {

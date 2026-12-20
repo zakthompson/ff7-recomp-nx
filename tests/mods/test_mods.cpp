@@ -124,6 +124,18 @@ int main(int argc, char **argv) {
     CHECK(redirect("direct/field/raw.bin") == "raw contents");
     CHECK(redirect("Music/FIELD/raw.bin") == "raw contents");
     CHECK(redirect("nothere/field/raw.bin") == "<none>");
+    // ff7_mods_has_prefix (S1c Task 0): the same folders as the redirect, any case, every override counted
+    CHECK(ff7_mods_has_prefix("direct/field/") == 1);             // the mod's field/ is direct/field/ too
+    CHECK(ff7_mods_has_prefix("DIRECT/FIELD/") == 1);
+    CHECK(ff7_mods_has_prefix("data/field/") == 1);
+    CHECK(ff7_mods_has_prefix("mods/Textures/field/") == 1);
+    CHECK(ff7_mods_has_prefix("direct/") == 1);                   // a watched folder itself: any mod file lands there
+    CHECK(ff7_mods_has_prefix("mods/") == 1);                     // holds mods/textures/
+    CHECK(ff7_mods_has_prefix("direct/battle/") == 0);            // nothing under battle/ in the test mods
+    CHECK(ff7_mods_has_prefix("direct/field.lgp/") == 0);
+    CHECK(ff7_mods_has_prefix("hext/ff7/en/") == 0);              // not a watched folder: only a root key would do
+    CHECK(ff7_mods_has_prefix("nothere/field/") == 0);
+    CHECK(ff7_mods_has_prefix(nullptr) == 0);
     // conflicts: the folder mod (first) and the iro both replace textures/shared.png
     {
         char *j = ff7_mods_conflicts_json((dir + "/profile_default.xml").c_str());
@@ -478,6 +490,7 @@ int main(int argc, char **argv) {
     // ---- no profile: nothing redirected
     CHECK(ff7_mods_load((dir + "/missing.xml").c_str(), cache.c_str()) == 0);
     CHECK(ff7_mods_count() == 0 && redirect("data/field/raw.bin") == "<none>");
+    CHECK(ff7_mods_has_prefix("direct/") == 0 && ff7_mods_has_prefix("") == 0);   // no mods: nothing can be supplied
 
     // ---- a profile in the working directory ("." has no parent to name): logged, not "..";
     // the profile still loads, and what needs the parent (FFNx.toml, animations, cache limit) is skipped

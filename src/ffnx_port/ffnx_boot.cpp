@@ -12,8 +12,10 @@
 //                         bridge's stub driver in src/ffnx_bridge/ffnx_driver.cpp is unused)
 //   ff7_ffnx_attach       calls DllMain(DLL_PROCESS_ATTACH)
 #include <cstdio>
+#include <string>
 #include "guest_abi.h"
 #include "ffnx_android.h"
+#include "../hle/ff7_probe_skip.h"
 
 void framegen_init();                                                       // framegen.cpp
 
@@ -26,6 +28,10 @@ extern "C" void ffnx_bridge_register(void) {
 }
 
 extern long ff7_fps_limiter;                                                // FFNx cfg.cpp
+// The folders FFNx looks in for loose files before the game's own (FFNx cfg.cpp, after its defaults and suffixes:
+// hext_patching_path is "hext/ff7/en" by then).
+extern std::string direct_mode_path, mod_path, override_mod_path, override_path, hext_patching_path,
+    external_sfx_path, external_voice_path, external_ambient_path;
 static bool g_ffnx_config_read;
 
 // ff7_fps_limiter once DllMain has read FFNx.toml, else -1. nx_platform.c reaches it through a weak reference
@@ -37,6 +43,17 @@ extern "C" int ff7_ffnx_attach(void) {
     std::fprintf(stderr, "[ffnx] DllMain(DLL_PROCESS_ATTACH)\n");
     BOOL ok = DllMain(FFNX_MODULE, DLL_PROCESS_ATTACH, nullptr);
     g_ffnx_config_read = ok;
+    if (ok) {
+        // S1c Task 0: probes into those folders that neither the card nor a mod has are answered without the card
+        // (src/hle/ff7_probe_skip.h; the mods were loaded before the image). DllMain's own probes ran as before.
+        const ff7_probe_root roots[] = {
+            {"direct_mode_path", direct_mode_path.c_str()}, {"mod_path", mod_path.c_str()},
+            {"override_mod_path", override_mod_path.c_str()}, {"override_path", override_path.c_str()},
+            {"hext_patching_path", hext_patching_path.c_str()}, {"external_sfx_path", external_sfx_path.c_str()},
+            {"external_voice_path", external_voice_path.c_str()}, {"external_ambient_path", external_ambient_path.c_str()},
+        };
+        ff7_probe_skip_init(roots, (int)(sizeof roots / sizeof roots[0]));
+    }
     ffnx_recomp_report();
     std::fprintf(stderr, "[ffnx] DllMain returned %d\n", (int)ok);
     return ok ? 0 : 1;

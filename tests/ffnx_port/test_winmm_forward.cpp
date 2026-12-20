@@ -28,6 +28,8 @@ uint32_t ff7_thread_id(void) { return 1; }
 void *ff7_platform_window(int *, int *) { return nullptr; }
 const char *hle_host_path(const char *p, char *, unsigned) { return p; }
 void ff7_files_read_buffer(FILE *, const char *) {}   // src/hle/ff7_files.c (ffnx_fopen's read buffer)
+int ff7_probe_skip(const char *) { return 0; }        // src/hle/ff7_probe_skip.c (ffnx_fopen/stat/access)
+void ff7_probe_skip_written(const char *) {}
 }
 struct game_obj;
 // A fake movie player: ff7r_movie_open (patches/ffnx nx-0014) names the open movie until ff7_release_movie_objects;

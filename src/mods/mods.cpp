@@ -1521,6 +1521,38 @@ extern "C" unsigned ff7_mods_count(void) {
 }
 
 static thread_local unsigned g_redirect_skip = 0;   // ff7_mods_redirect_nth
+
+// The folders 7th Heaven watches, most specific first (GameLauncher MonitorPaths: the
+// data folder and FFNx's texture folder, then Settings.ExtraFolders -- FFNx's direct/
+// (LGP entries: a mod's char/x.hrc is read as direct/char/x.hrc), music/, sfx/, ... --
+// then the game root). A game path under one of them is looked up with that prefix taken off. Under g.lock.
+static std::vector<std::string> watched_prefixes() {
+    static const char *const kExtra[] = { "ambient/", "direct/", "lighting/", "mesh/", "music/", "override/",
+                                          "save/", "sfx/", "shaders/", "time/", "voice/", "widescreen/" };
+    std::vector<std::string> prefixes = { "data/lang-" + g.language + "/", "data/", "mods/textures/" };
+    for (const char *e : kExtra) prefixes.push_back(e);
+    prefixes.push_back("");
+    return prefixes;
+}
+
+// Could an active mod supply a file under rel_prefix? The same prefixes as ff7_mods_redirect, every override counted
+// (a Conditional folder's files too: their conditions are decided at run time). One pass over the keys.
+extern "C" int ff7_mods_has_prefix(const char *rel_prefix) {
+    if (!rel_prefix) return 0;
+    std::lock_guard<std::mutex> lk(g.lock);
+    if (g.map.empty()) return 0;
+    const std::string rp = norm_key(rel_prefix);
+    std::vector<std::string> keys;   // what a key must start with to be served under rel_prefix
+    for (const std::string &p : watched_prefixes()) {
+        if (rp.compare(0, p.size(), p) == 0) keys.push_back(rp.substr(p.size()));
+        else if (p.compare(0, rp.size(), rp) == 0) return 1;   // a watched folder inside it ("mods/" holds mods/textures/)
+    }
+    for (const std::string &k : keys) if (k.empty()) return 1;   // the watched folder itself: any key is served there
+    for (const auto &e : g.map)
+        for (const std::string &k : keys)
+            if (e.first.compare(0, k.size(), k) == 0) return 1;
+    return 0;
+}
 static bool g_keep_post_shaders = false;            // GitHub #132, under g.lock
 
 extern "C" void ff7_mods_keep_post_shaders(int on) {
@@ -1540,16 +1572,7 @@ extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned
     // GitHub #132: a shader mod (PSX Battle Shadows) ships all of FFNx's shaders, the post ones
     // too, without our Sharpen and CRT filter: both did nothing with it.
     if (g_keep_post_shaders && rel.compare(0, 18, "shaders/ffnx.post.") == 0) return nullptr;
-    // The folders 7th Heaven watches, most specific first (GameLauncher MonitorPaths: the
-    // data folder and FFNx's texture folder, then Settings.ExtraFolders -- FFNx's direct/
-    // (LGP entries: a mod's char/x.hrc is read as direct/char/x.hrc), music/, sfx/, ... --
-    // then the game root).
-    static const char *const kExtra[] = { "ambient/", "direct/", "lighting/", "mesh/", "music/", "override/",
-                                          "save/", "sfx/", "shaders/", "time/", "voice/", "widescreen/" };
-    std::vector<std::string> prefixes = { "data/lang-" + g.language + "/", "data/", "mods/textures/" };
-    for (const char *e : kExtra) prefixes.push_back(e);
-    prefixes.push_back("");
-    for (const std::string &p : prefixes) {
+    for (const std::string &p : watched_prefixes()) {
         if (rel.compare(0, p.size(), p) != 0) continue;
         auto it = g.map.find(rel.substr(p.size()));
         if (it == g.map.end()) continue;

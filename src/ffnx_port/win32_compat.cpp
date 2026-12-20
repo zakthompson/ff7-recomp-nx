@@ -18,6 +18,8 @@
 #include "../host/ff7_rename.h"
 #include "../host/ff7_perf.h"
 #include "../hle/ff7_files.h"   // ff7_files_read_buffer: read-only opens get FF7_READ_BUF_KB
+#include "../hle/ff7_probe_skip.h"   // FFNx's probes into folders that are not there: answered without the card
+#include <errno.h>
 #include "../host/ff7_trail.h"
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -297,6 +299,7 @@ LSTATUS RegSetValueExA(HKEY, LPCSTR, DWORD, DWORD, const BYTE *, DWORD) { return
 LSTATUS RegFlushKey(HKEY) { return ERROR_SUCCESS; }
 // MOVEFILE_REPLACE_EXISTING replaces the target (Horizon's rename would not); without it the move fails when the target exists, as on Windows.
 BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) {
+    if (to) ff7_probe_skip_written(to);   // the target's folder is probed again from now on
     if (flags & 0x1) return ff7_rename_replace(from, to) == 0;
     if (access(to, F_OK) == 0) return FALSE;
     return rename(from, to) == 0;
@@ -323,8 +326,13 @@ LSTATUS RegCloseKey(HKEY) { return ERROR_SUCCESS; }
 // parenthesised names below reach libc itself).
 
 // FF7_PERF: each call timed with its mapping, and whether it found the file (ff7r_perf_file; the game thread's only).
+// A read in a probe family that is not there (src/hle/ff7_probe_skip.h) fails with ENOENT before the mapping, without
+// the card and without a perf record: it is not an open. A write turns its family's skipping off first.
 static const char *host_path(const char *p, char *buf, unsigned n) { return p ? hle_host_path(p, buf, n) : p; }
+static bool writes(const char *mode) { return mode && (strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+')); }
 FILE *ffnx_fopen(const char *path, const char *mode) {
+    if (writes(mode)) ff7_probe_skip_written(path);
+    else if (ff7_probe_skip(path)) { errno = ENOENT; return nullptr; }
     FF7R_PERF_T0(t0);
     char b[1024]; const char *h = host_path(path, b, sizeof b);
     FILE *f = (fopen)(h, mode);
@@ -333,6 +341,7 @@ FILE *ffnx_fopen(const char *path, const char *mode) {
     return f;
 }
 int ffnx_stat(const char *path, struct stat *st) {
+    if (ff7_probe_skip(path)) { errno = ENOENT; return -1; }
     FF7R_PERF_T0(t0);
     char b[1024]; const char *h = host_path(path, b, sizeof b);
     const int r = (stat)(h, st);
@@ -340,6 +349,7 @@ int ffnx_stat(const char *path, struct stat *st) {
     return r;
 }
 int ffnx_access(const char *path, int mode) {
+    if (ff7_probe_skip(path)) { errno = ENOENT; return -1; }
     FF7R_PERF_T0(t0);
     char b[1024]; const char *h = host_path(path, b, sizeof b);
     const int r = (access)(h, mode);
@@ -375,7 +385,9 @@ BOOL CloseHandle(HANDLE h) {
 }
 BOOL DeleteFileA(LPCSTR name) { char b[1024]; return unlink(host_path(name, b, sizeof b)) == 0; }
 DWORD GetFileAttributesA(LPCSTR path) { struct stat st; if (stat(path, &st)) return INVALID_FILE_ATTRIBUTES; return S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL; }
-BOOL CreateDirectoryA(LPCSTR path, LPSECURITY_ATTRIBUTES) { char b[1024]; return mkdir(host_path(path, b, sizeof b), 0775) == 0; }
+BOOL CreateDirectoryA(LPCSTR path, LPSECURITY_ATTRIBUTES) { ff7_probe_skip_written(path); char b[1024]; return mkdir(host_path(path, b, sizeof b), 0775) == 0; }
+// _mkdir (windows.h; FFNx's make_path before a texture dump): as before, and its probe family is probed again.
+int ffnx_mkdir(const char *path) { ff7_probe_skip_written(path); return mkdir(path, 0775); }
 UINT GetDriveTypeA(LPCSTR) { return DRIVE_FIXED; }   // no CD drives: the game data is on storage
 // Directory searches: their own handle range and table.
 static constexpr uint32_t FIND_BASE = 0x00FE0000u;

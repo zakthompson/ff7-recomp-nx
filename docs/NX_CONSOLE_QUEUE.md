@@ -270,64 +270,91 @@ the same build and card as Q-S1c-2 (run it after Q-S1c-2; no rebuild, no push). 
 - **Pull (Claude):** the four logs; then set `config/env.txt` back (remove `FF7_PERF` and `FF7_GL_NOFINISH`).
 - **Pass:** world map windows logged and parsed; no crash. Data, not a bar.
 
-### Q-S1c-4: read buffers on Switch 1 (FF7_READ_BUF_KB 0 / 16 / 64, three short boots, about 15 minutes)
+### Q-S1c-4: read buffers and the probe skip on Switch 1 (four short boots: FF7_READ_BUF_KB 0 / 0 / 16 / 64, FF7_PROBE_SKIP 0 / 1 / 1 / 1, about 20 minutes)
 
-Status: **open** (queued 2026-12-19, S1c loading stops Task 1, lever 3). Any time of day: no world map. Handheld, stock
-clocks, no mods. Every read-only game file (the game's own opens, FFNx's LGPs, field chunks, textures and disk files)
-now gets a stdio buffer of `FF7_READ_BUF_KB` (default 16 KB; `0` = stdio's own, as before), and `.iro` archives get
-64 KB. This session compares 0, 16 and 64 on the same short walk, one value per boot.
-- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 1 commit (the
-  kit carries pcrecomp `nx-0012`), then
+Status: **open** (queued 2026-12-19, S1c loading stops Task 1, lever 3; extended for Task 0, the probe skip). Any time
+of day: no world map. Handheld, stock clocks, no mods. Two changes are measured, one boot each, on the same short walk:
+- **Read buffers (Task 1).** Every read-only game file (the game's own opens, FFNx's LGPs, field chunks, textures and
+  disk files) gets a stdio buffer of `FF7_READ_BUF_KB` (default 16 KB; `0` = stdio's own, as before), and `.iro`
+  archives get 64 KB.
+- **The probe skip (Task 0).** FFNx looks for loose files in `direct/`, `mods/Textures/`, `override/`, `hext/ff7/en`,
+  `sfx/`, `voice/` and `ambient/` before it reads the game's own. Q-S1c-2 found that these failed opens are 98% of the
+  fopens in a loading stop. A folder that is neither on the card nor supplied by a mod is now skipped
+  (`FF7_PROBE_SKIP`, default 1; `0` = every probe goes to the card, as before).
+
+Boot 1 is the control (both off). Boot 2 adds only the probe skip. Boots 3 and 4 add the buffer sizes on top.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 0 commit. The
+  kit carries pcrecomp `nx-0012`; Task 0 changes only the runtime and the FFNx port, not FFNx's patches. Then run
   `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`.
   Expected: exit 0 and `stage: ... for switch1`. No lift or compile cache key changes (the runtime is relinked only).
 - **Card (Claude, at push time):** push with `--push-only --out build/q-switch1`. Then, on the card:
-  - `config/env.txt`: `FF7_PERF=1` and `FF7_READ_BUF_KB=0` for the first boot; remove `FF7_GL_NOFINISH` and
-    `FF7_PERF_APM_ALT` if Q-S1c-2/3 left them. Nothing else in it changes.
-  - Mods: all switched off (Echo-S and Day Night off).
+  - `config/env.txt`: `FF7_PERF=1`, `FF7_READ_BUF_KB=0` and `FF7_PROBE_SKIP=0` for the first boot. Remove
+    `FF7_GL_NOFINISH` and `FF7_PERF_APM_ALT` if Q-S1c-2/3 left them. Nothing else in it changes.
+  - Mods: all switched off (Echo-S and Day Night off). With a mod on, the probe skip keeps every folder the mod could
+    supply, so the comparison would measure less.
+  - No `direct/`, `mods/Textures/`, `override/`, `hext/` folder under `game/` (list `game/`). One left over from
+    staging would keep its family probed.
   - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside (a new folder under `logs/`), and
     list `atmosphere/crash_reports/`.
-- **Zak's steps.** Three boots, the same walk each time. Handheld for the walks. Screen during loads: black fades as
-  usual. Docking and HOME are safe outside loads (not during a fade or a battle swirl).
-  1. **Pick the walk once:** a save that is 2 field transitions (doors or screen edges) before a fixed fight (a boss or
-     a scripted battle, so every boot gets the same battle), and one spell you will cast in it. Note the save, the two
-     transitions, the fight and the spell.
-  2. **Boot 1 (`FF7_READ_BUF_KB=0`).**
+- **Zak's steps.** Four boots, the same walk each time (Q-S1c-2's route). Handheld for the walks. Screen during loads:
+  black fades as usual. Docking and HOME are safe outside loads (not during a fade or a battle swirl).
+  1. **The walk** (the same in every boot): load the save at the opening reactor (before the Guard Scorpion). Go
+     through the field transitions to the Guard Scorpion and fight it, casting Bolt at least once. After it, go on into
+     the escape sequence until **one random encounter** has started and ended (win or flee), going through a few field
+     transitions on the way. In every boot: a few field transitions and at least one battle entry. Note anything that
+     differed between boots (a different encounter, a fight not reached).
+  2. **Boot 1 (`FF7_READ_BUF_KB=0`, `FF7_PROBE_SKIP=0`: the control).**
      1. Start "FF7 Recomp NX" from the donor title. If the launcher shows, press Play. The screen is black until the
         title shows: press nothing.
-     2. Load the save, go through the 2 transitions, enter the fight, and cast the spell once (its first cast in this
-        boot). Win the fight or not, as you like.
+     2. Do the walk (step 1).
      3. Quick menu (hold Minus, press Plus) -> Quit to launcher. The screen is black for up to 15 s: press nothing.
         Then the launcher shows. Choose Exit: hbmenu shows.
      4. **Between boots (FTP must be up now, and stay up until Claude says go).** In hbmenu start ftpd; its screen
         shows the address. Tell Claude "boot 1 done" and leave ftpd's screen up. Claude does two things (about 2
         minutes) and says go:
         - pulls `logs/ff7.log`, `logs/nx.log`, `logs/FFNx.log` and `logs/launcher.log` into its boot-1 folder. ff7.log
-          keeps only the previous start (as ff7.prev.log), so boot 1's `[ff7] files:` line is gone by the end of
-          boot 3 unless it is pulled now;
-        - sets `FF7_READ_BUF_KB=16` in `config/env.txt` (one line).
+          keeps only the previous start (as ff7.prev.log), so boot 1's `[ff7] files:` and `[paths]` lines are gone by
+          the end of boot 4 unless they are pulled now;
+        - sets `FF7_PROBE_SKIP=1` in `config/env.txt` (one line; `FF7_READ_BUF_KB` stays 0).
      5. When Claude says go, close ftpd (press Plus): hbmenu shows.
-  3. **Boot 2 (`=16`):** steps 2.1 to 2.5 again, from the same save. At 2.4 say "boot 2 done": Claude pulls the four
-     logs into its boot-2 folder and sets `=64`.
-  4. **Boot 3 (`=64`):** steps 2.1 to 2.3 again. Then in hbmenu start ftpd and tell Claude "session done"; leave ftpd
-     up until Claude has pulled the logs (about 2 minutes).
-- **What Claude reads** (per boot, from that boot's pulled logs: `[ff7] files:` is in ff7.log, the perf lines are in
-  nx.log, cut at the `==== nx boot ====` markers; strings checked against `src/` on 2026-12-19):
+  3. **Boot 2 (`=0`, probe skip `1`):** steps 2.1 to 2.5 again, from the same save. At 2.4 say "boot 2 done": Claude
+     pulls the four logs into its boot-2 folder and sets `FF7_READ_BUF_KB=16`.
+  4. **Boot 3 (`=16`, probe skip `1`):** steps 2.1 to 2.5 again. At 2.4 say "boot 3 done": Claude pulls the four logs
+     into its boot-3 folder and sets `FF7_READ_BUF_KB=64`.
+  5. **Boot 4 (`=64`, probe skip `1`):** steps 2.1 to 2.3 again. Then in hbmenu start ftpd and tell Claude "session
+     done"; leave ftpd up until Claude has pulled the logs (about 2 minutes).
+- **What Claude reads** (per boot, from that boot's pulled logs: the `[ff7] files:` and `[paths]` lines are in ff7.log,
+  the perf lines are in nx.log, cut at the `==== nx boot ====` markers; strings checked against `src/` on 2026-12-19):
   - once per boot, at the start: `[ff7] files: read buffer N KB (FF7_READ_BUF_KB); stdio's own B B, st_blksize S`
-    (N = 0, 16, 64 in order). Record B and S: the inference is B = 1024 and S = 0, which explains why a seek drops the
-    buffer (newlib's seek optimisation is off when the buffer is not st_blksize). Not expected:
+    (N = 0, 0, 16, 64 in order). Record B and S: the inference is B = 1024 and S = 0, which explains why a seek drops
+    the buffer (newlib's seek optimisation is off when the buffer is not st_blksize). Not expected:
     `[ff7] files: FF7_READ_BUF_KB=<v> ignored ...` or `[ff7] files: setvbuf(...) refused ...`;
+  - once per boot: boot 1 `[paths] probe skip off (FF7_PROBE_SKIP=0): every probe goes to the card, as before`; boots
+    2-4 `[paths] probe skip on (FF7_PROBE_SKIP=1): ...`, then one `[paths] probe skipped: <family> (<dir> not present)`
+    per family (expected at least `direct_mode_path (direct ...)`, `mod_path (mods/Textures ...)` and
+    `hext_patching_path (hext/ff7/en ...)`) and `[paths] probe skip: N of M families skipped; ...`. Not expected:
+    `[paths] probe skip off for <family>: ... is being written` (a writer in a skipped folder) or
+    `[paths] probe family ... probed as before`;
   - the boot window's mode-3 reads, on its res line: `| io open ... reads N X.XMB Yms max Zms ...` (before: 155,859
     reads, 371 ms);
-  - each hitch line's `reads n/MB/ms` (`nx: perf: hitch files: ... | reads n/MB/ms | ...`, Q-S1c-2's strings) at the
-    two transitions, the battle entry and the first cast;
+  - each hitch line's `fopen n/ms (fail f)`, `stat n/ms (fail f)`, `scan n/ms (fail f)` and `reads n/MB/ms`
+    (`nx: perf: hitch files: fopen ... | reads n/MB/ms | ...`, Q-S1c-2's strings) at the field transitions and the
+    battle entries (all three frames of each) and the first Bolt;
+  - the `nx: perf: hitch file <ms> <op> fail <path>` lines: in boots 2-4 none should name `direct/`, `mods/Textures/`,
+    `hext/` (stat or the `./hext` scan) or `override/`;
   - `perf_report.py` per boot; no new `atmosphere/crash_reports/` entry and no `logs/crash.txt`.
-- **Expected:** the read count n the same in all three boots (the buffer changes card reads, not the game's reads); at
-  16 KB, `reads` ms about <= 40 at battle entry (81-188 before) and <= 20 for the first spell (44-78); the boot
-  window's reads <= 60 ms. If 64 KB beats 16, Task 8 makes 64 the default.
+- **Expected:**
+  - boot 2 against boot 1: fopen fails per stop fall to 50 or fewer (from about 320-940 per field load and 570-740
+    per battle entry); field transitions about 170-870 ms shorter, battle entry about 500 ms shorter;
+  - the read count n the same in all four boots (the buffer changes card reads, not the game's reads);
+  - at 16 KB, `reads` ms about <= 40 at battle entry (81-188 before) and <= 20 for the first Bolt (44-78); the boot
+    window's reads <= 60 ms. If 64 KB beats 16, Task 8 makes 64 the default.
 - **Pull (Claude):** the four logs after **each** boot, at the between-boot step (ff7.log rotates at every game start
-  and keeps one previous start). After boot 3, set `config/env.txt` back (remove `FF7_PERF` and `FF7_READ_BUF_KB`).
-- **Pass:** the three `[ff7] files:` lines with N = 0, 16, 64; the walk finished in each boot; no crash; the numbers
-  decide the default (Task 8).
+  and keeps one previous start). After boot 4, set `config/env.txt` back (remove `FF7_PERF`, `FF7_READ_BUF_KB` and
+  `FF7_PROBE_SKIP`).
+- **Pass:** the four `[ff7] files:` lines with N = 0, 0, 16, 64; the `[paths] probe skip` lines off, on, on, on; the
+  walk finished in each boot; nothing that loaded in boot 1 missing in boots 2-4 (the same fields, battle scenes,
+  spell effects, menus and sounds); no crash. The numbers decide the defaults (Task 8).
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 

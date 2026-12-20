@@ -54,6 +54,12 @@ const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char *buf, unsi
 /* Number of game paths the loaded mods replace (0 = no mods). */
 unsigned ff7_mods_count(void);
 
+/* 1 if an active mod could supply a file under rel_prefix (relative to the game root, any case, normally ending in
+ * '/': "direct/battle/", "mods/Textures/field/"), through any folder ff7_mods_redirect maps (a mod's battle/x is also
+ * direct/battle/x); 0 if none can, or no mods are loaded. Conditional folders count (their conditions are run-time).
+ * Ask after ff7_mods_load: src/hle/ff7_probe_skip.c skips FFNx's probes into folders no mod and no card supplies. */
+int ff7_mods_has_prefix(const char *rel_prefix);
+
 /* The enabled mods' hext patch files in the order 7th Heaven applies them (lowest-priority
  * mod first, so the highest-priority mod's bytes win): cb(mod, file, text, len, ctx). */
 typedef void (*ff7_mods_hext_cb)(const char *mod, const char *file, const char *text, unsigned len, void *ctx);

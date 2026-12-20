@@ -536,7 +536,8 @@ extern "C" BOOL ClientToScreen(HWND w, LPPOINT p);
 #define _strdup strdup
 #define _access access
 #define _unlink unlink
-#define _mkdir(p) mkdir((p), 0775)
+extern "C" int ffnx_mkdir(const char *path);   // win32_compat.cpp: mkdir(path, 0775), and src/hle/ff7_probe_skip.h hears of it
+#define _mkdir(p) ffnx_mkdir(p)
 #include <strings.h>
 #include <unistd.h>
 #include <sys/stat.h>
