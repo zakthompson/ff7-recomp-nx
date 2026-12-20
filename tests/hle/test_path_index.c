@@ -653,6 +653,33 @@ static void test_index_no_memory(void) {
     check(ff7_pathindex_lookup("data/field/flevel.lgp") == FF7PI_FILE, "oom: memory back: listed");
 }
 
+/* case-sensitive: a name removed, then made again in another spelling: the new spelling is served, the old is not */
+static void test_index_recreated_other_spelling(void) {
+    init_fake(0);
+    fs_add("/g/game/save/sub", F_DIR);
+    char out[64];
+    check(ff7_pathindex_lookup("save/save01.ff7") == FF7PI_FILE && ff7_pathindex_lookup("save/sub") == FF7PI_DIR,
+          "respell: save01.ff7 and sub/ listed");
+    check(ff7_pathindex_lookup("save/sub/x") == FF7PI_ABSENT, "respell: sub/ listed too");
+    fs_del("/g/game/save/save01.ff7"); fs_del("/g/game/save/sub");
+    ff7_pathindex_note("save/save01.ff7", FF7PI_REMOVED);
+    ff7_pathindex_note("save/sub", FF7PI_REMOVED);
+    int lists = c_opendir;
+    fs_add("/g/game/save/SAVE01.FF7", F_FILE);
+    fs_add("/g/game/save/SUB", F_DIR);
+    fs_add("/g/game/save/SUB/y", F_FILE);
+    ff7_pathindex_note("save/SAVE01.FF7", FF7PI_CREATED_FILE);
+    ff7_pathindex_note("save/SUB", FF7PI_CREATED_DIR);
+    check(ff7_pathindex_lookup("save/SAVE01.FF7") == FF7PI_FILE && c_opendir == lists, "respell: the new file's spelling: FILE");
+    check(ff7_pathindex_lookup("save/SUB") == FF7PI_DIR && c_opendir == lists, "respell: the new folder's spelling: DIR");
+    int r = ff7_pathindex_component("save", "save01.ff7", out, sizeof out);
+    check(r == FF7PI_FILE && !strcmp(out, "SAVE01.FF7"), "respell: the old spelling maps to the new real one");
+    r = ff7_pathindex_component("save", "SUB", out, sizeof out);
+    check(r == FF7PI_DIR && !strcmp(out, "SUB"), "respell: the folder's spelling is the new one");
+    check(ff7_pathindex_lookup("save/SUB/y") == FF7PI_FILE && !strcmp(c_last_listed, "/g/game/save/SUB"),
+          "respell: the new folder is listed by its new spelling");
+}
+
 int main(void) {
     test_index_absent_from_memory();
     test_index_component_spelling();
@@ -668,6 +695,7 @@ int main(void) {
     test_index_device_root();
     test_index_note_dotdot_second_root();
     test_index_no_memory();
+    test_index_recreated_other_spelling();
     printf("test_path_index: %d passed, %d failed\n", passed, fails);
     return fails ? 1 : 0;
 }

@@ -620,11 +620,12 @@ static void note_locked(int ri, char **comps, int nc, int what) {
             if (!add_entry(n, name, type)) { n->listed = 0; say_once(SAY_OOM, n->path); }   /* listed again */
             return;
         }
-        if (e->type == FF7PI_ABSENT && other_spelling && !rename_entry(n, e, name)) {
-            n->listed = 0; say_once(SAY_OOM, n->path);
+        if (e->type == FF7PI_ABSENT && other_spelling) {   /* removed, made again in another spelling */
+            if (!rename_entry(n, e, name)) { n->listed = 0; say_once(SAY_OOM, n->path); return; }
+        } else if (other_spelling) {                       /* another file beside it */
+            e->dup = 1;
             return;
         }
-        else if (other_spelling) { e->dup = 1; return; }
         if (type == FF7PI_FILE && e->child) { kill_tree(e->child); e->child = NULL; }
         if (type == FF7PI_DIR && e->child) unlist_tree(e->child);   /* what is in it now: listed at the next lookup */
         e->type = (uint8_t)type;
