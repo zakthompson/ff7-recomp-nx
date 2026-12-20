@@ -37,6 +37,8 @@ extern const uint32_t ff7_fn_extent_count = 0;
 int ff7_interp_mark(uint32_t) { return -1; }
 uint32_t ff7_interp_function_of(uint32_t) { return 0; }
 const char *ff7_mods_redirect(const char *, char *, unsigned) { return nullptr; }   // ff7_paths.c (linked for ff7_paths_parent)
+int ff7_mods_source(const char *, char *, unsigned) { return 0; }                  // ff7_paths.c (ff7_paths_source)
+unsigned long long ff7_mods_served_hash(void) { return 0; }                        // ff7_paths.c (the open watch)
 void mach_enter(void) {}
 void mach_leave(void) {}
 void ff7_hext_apply_mods(void);

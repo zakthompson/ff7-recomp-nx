@@ -4,7 +4,8 @@
  * A fake bgfx hands out texture handles as bgfx does (the most recently freed number first), remembers what each
  * texture shows (the file and source it was made from) and fails on a destroy of a texture that is not alive. A fake
  * mod overlay answers what a path opens now (a Conditional folder can change it). The loads and frees run in the order
- * patches/ffnx/nx-0024 makes them (ff7r_tex_keep_load, Renderer::deleteTexture, the frame, destroyAll). Every texture a
+ * patches/ffnx/nx-0024 makes them (ff7r_tex_keep_load, Renderer::deleteTexture, the frame, destroyAll), with its check
+ * that the open served the source the key names. Every texture a
  * load returns must show exactly what that load asked for, and every handle made must be destroyed exactly once by the
  * end. */
 #include <stdio.h>
@@ -47,6 +48,7 @@ static void fake_destroy(uint16_t h)
 
 /* ---- a fake mod overlay: what a path opens now ---- */
 static int night;   /* a Conditional folder's condition (the game's time of day) */
+static int extract_fails;   /* a mod's file cannot be served (SD full, a read error): the game folder's file opens */
 static const char *source_of(const char *path)
 {
     if (strstr(path, "/field/"))
@@ -57,7 +59,7 @@ static const char *source_of(const char *path)
 
 /* ---- FFNx, as patches/ffnx/nx-0024 makes the calls ---- */
 static ff7_tex_keep pool;
-static int said_evict, said_big, said_full, loads_from_file;
+static int said_evict, said_big, said_full, said_opened, said_stale, loads_from_file;
 
 static void trim(void)
 {
@@ -87,7 +89,15 @@ static uint16_t load(const char *path, int png, int srgb, uint64_t bytes)
         return pool.e[k].handle;
     }
     loads_from_file++;
+    /* the open (the path mapping): a mod's file whose extraction fails opens the game folder's file of that name;
+     * ff7_paths_source_opened then says the source named was not what opened */
+    const char *opened = extract_fails ? "game" : src;
+    snprintf(shows, sizeof shows, "%c%c %s from %s", png ? 'p' : 'b', srgb ? 's' : 'l', path, opened);
     const uint16_t hd = fake_create(shows, bytes);
+    if (strcmp(opened, src)) {   /* not kept under src's name: stock */
+        said_opened = 1;
+        return hd;
+    }
     int evict;
     uint16_t old;
     const int slot = ff7_tex_keep_room(&pool, bytes, &evict, &old);
@@ -95,7 +105,11 @@ static uint16_t load(const char *path, int png, int srgb, uint64_t bytes)
         fake_destroy(old);
         said_evict = 1;
     }
-    if (slot >= 0) ff7_tex_keep_put(&pool, slot, hd, key, bytes, (uint32_t)(bytes >> 10), 1);
+    if (slot >= 0) {
+        const uint32_t stale = pool.stale;
+        ff7_tex_keep_put(&pool, slot, hd, key, bytes, (uint32_t)(bytes >> 10), 1);
+        if (pool.stale != stale) said_stale = 1;
+    }
     else if (slot == FF7_TEX_KEEP_TOO_BIG) said_big = 1;
     else if (slot == FF7_TEX_KEEP_FULL) said_full = 1;
     trim();
@@ -141,8 +155,8 @@ static void reset(uint64_t budget_mb)
     memset(tex, 0, sizeof tex);
     nfree = nnext = creates = destroys = alive_bytes_peak = 0;
     alive_bytes = 0;
-    said_evict = said_big = said_full = loads_from_file = 0;
-    night = 0;
+    said_evict = said_big = said_full = said_opened = said_stale = loads_from_file = 0;
+    night = extract_fails = 0;
 }
 
 static void end_clean(void)   /* everything made is destroyed exactly once by the end */
@@ -380,7 +394,7 @@ int main(void)
         freelist[nfree++] = a;
         destroys++;
         uint16_t b = load(menu[1], 0, 1, MB);                                /* gets a's number */
-        CHECK(b == a && pool.stale == 1 && shows(b, 0, 1, menu[1]));
+        CHECK(b == a && pool.stale == 1 && said_stale && shows(b, 0, 1, menu[1]));
         game_free(b);
         frame();
         uint16_t c = load(menu[0], 0, 1, MB);                                /* never b's texture */
@@ -399,6 +413,27 @@ int main(void)
         for (int i = 0; i < 4; i++) CHECK(load(menu[i], 0, 1, MB) == h[i]);  /* ss_after_load, same frame */
         CHECK(creates == 4);
         for (int i = 0; i < 4; i++) game_free(h[i]);
+        shutdown_renderer();
+        end_clean();
+    }
+
+    /* 13. a mod's file that cannot be served: the game folder's file opens under the mod's name. Not kept (said), so a
+     * later load, served again, never gets the game folder's picture; and nothing kept is taken while it fails */
+    reset(64);
+    {
+        extract_fails = 1;
+        uint16_t a = load(menu[0], 0, 1, MB);
+        CHECK(said_opened && strstr(tex[a].shows, "from game") && pool.puts == 0);
+        game_free(a);                                                         /* stock: destroyed */
+        CHECK(!tex[a].alive);
+        frame();
+        extract_fails = 0;
+        uint16_t b = load(menu[0], 0, 1, MB);
+        CHECK(shows(b, 0, 1, menu[0]) && loads_from_file == 2);
+        game_free(b);
+        frame();
+        CHECK(load(menu[0], 0, 1, MB) == b && loads_from_file == 2);          /* served once: kept and taken */
+        game_free(b);
         shutdown_renderer();
         end_clean();
     }

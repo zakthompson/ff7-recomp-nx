@@ -138,6 +138,27 @@ static __thread int t_map_flags;   /* FF7_PERF: this thread's mapping in progres
 #define MAP_FLAG(f) ((void)0)
 #endif
 
+/* The game folder as the mapping knows it: the working directory at the first host absolute path mapped (FFNx's
+ * basedir comes from the same getcwd). Tried again while getcwd fails. ff7_paths_source splits against it too. */
+static const char *game_root_get(void) {
+    static char game_root[1024];
+    if (!game_root[0] && !getcwd(game_root, sizeof game_root)) game_root[0] = 0;
+    return game_root;
+}
+
+/* ff7_paths_source's watch on this thread: the path under the game folder (ff7_paths_hash, folded; 0: none), what it
+ * said opens it (the mod file name's ff7_paths_hash, 0: the game folder's own), and since then (0 not mapped, 1 that
+ * source opened, -1 another). */
+static __thread uint64_t t_src_rel, t_src_said;
+static __thread int t_src_seen;
+
+/* A mapping of rel (under the game folder) done: by_mod, a mod's file was served (mods.cpp names it). */
+static void source_note(const char *rel, int by_mod) {
+    if (!t_src_rel || ff7_paths_hash(rel, 1) != t_src_rel) return;
+    const uint64_t got = by_mod ? ff7_mods_served_hash() : 0;
+    t_src_seen = got == t_src_said ? 1 : -1;
+}
+
 static const char *host_path(const char *guest, char *buf, unsigned n) {
     if (path_trace < 0) path_trace = getenv("FF7_PATH_TRACE") != NULL;
     if (!guest || !n) return guest;
@@ -148,8 +169,7 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
         snprintf(buf, n, "%s", guest);
         for (char *p = buf; *p; p++) if (*p == '\\') *p = '/';
         /* Under the game folder (FFNx's <basedir>/data/lang-en/... paths): mods apply too. */
-        static char game_root[1024];
-        if (!game_root[0] && !getcwd(game_root, sizeof game_root)) game_root[0] = 0;
+        const char *game_root = game_root_get();
         size_t gl = strlen(game_root);
         /* Any case: FFNx lower-cases some paths it built from basedir (open_file after its
          * override/ redirection: ".../android/data/com.ff7recomp/..."). */
@@ -171,9 +191,11 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
             if (!g_no_mods && ff7_mods_redirect(rel, mod, sizeof mod)) {
                 MAP_FLAG(FF7R_PERF_OPEN_MOD);
                 if (path_trace) fprintf(stderr, "[path] %s -> %s (mod)\n", guest, mod);
+                source_note(rel, 1);
                 snprintf(buf, n, "%s", mod);
                 return buf;
             }
+            source_note(rel, 0);
         }
         if (path_trace) fprintf(stderr, "[path] %s -> %s (host)\n", guest, buf);
         return buf;
@@ -259,6 +281,35 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
     snprintf(buf, n, "%s", len ? out : ".");
     if (path_trace) fprintf(stderr, "[path] %s -> %s%s\n", guest, buf, missing ? " (new)" : "");
     return buf;
+}
+
+/* see ff7_paths.h. The split is host_path's for a host absolute path (above): slashes, then the game root at any case. */
+int ff7_paths_source(const char *host, char *out, unsigned n) {
+    t_src_rel = 0;
+    t_src_seen = 0;
+    if (!host || !out || !n) return 0;
+    char p[1024];
+    if (snprintf(p, sizeof p, "%s", host) >= (int)sizeof p) return 0;
+    for (char *c = p; *c; c++) if (*c == '\\') *c = '/';
+    const char *game_root = game_root_get();
+    const size_t gl = strlen(game_root);
+    if (!gl || strncasecmp(p, game_root, gl) || p[gl] != '/') return 0;
+    const char *rel = p + gl + 1;
+    char name[600];
+    const int r = ff7_mods_source(rel, name, sizeof name);
+    if (r < 0) return 0;
+    const int w = r ? snprintf(out, n, "mod %s", name) : snprintf(out, n, "game");
+    if (w <= 0 || (unsigned)w >= n) return 0;
+    t_src_rel = ff7_paths_hash(rel, 1);
+    t_src_said = r ? ff7_paths_hash(name, 0) : 0;
+    return 1;
+}
+
+int ff7_paths_source_opened(void) {
+    const int seen = t_src_seen;
+    t_src_rel = 0;
+    t_src_seen = 0;
+    return seen;
 }
 
 /* The mapping (host_path above), timed for FF7_PERF: every guest open on the game thread, with the directory scans

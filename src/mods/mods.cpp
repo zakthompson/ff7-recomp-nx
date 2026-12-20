@@ -1594,7 +1594,18 @@ static const Override *pick_locked(const std::string &rel, unsigned skip) {
     return nullptr;
 }
 
+// Under g.lock: an override's name as ff7_mods_source gives it, "<mod index><a: archive entry | h: host file>:<file>".
+// 1, or -1 if buf is too small.
+static int source_name_locked(const Override &o, char *buf, unsigned n) {
+    const bool entry = g.mods[o.mod]->iro && !o.host;
+    const int w = std::snprintf(buf, n, "%d%c:%s", o.mod, entry ? 'a' : 'h', o.file.c_str());
+    return w > 0 && (unsigned)w < n ? 1 : -1;
+}
+
+static thread_local unsigned long long g_served_hash = 0;   // ff7_mods_served_hash: this thread's last redirect
+
 extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned n) {
+    g_served_hash = 0;
     if (!rel_in || !n) return nullptr;
     std::lock_guard<std::mutex> lk(g.lock);
     if (g.map.empty()) return nullptr;
@@ -1604,22 +1615,25 @@ extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned
     const Mod &m = *g.mods[o.mod];
     std::string host = m.iro && !o.host ? materialize(m, o.mod, o.file) : o.file;
     if (host.empty()) return nullptr;
+    char name[600];
+    if (source_name_locked(o, name, sizeof name) > 0) g_served_hash = ff7_paths_hash(name, 0);
     std::snprintf(buf, n, "%s", host.c_str());
     return buf;
 }
 
+extern "C" unsigned long long ff7_mods_served_hash(void) { return g_served_hash; }
+
 // Which mod file ff7_mods_redirect would serve rel with right now, named without touching the card (no stat, no
-// extraction): "<mod index><a: archive entry | h: host file>:<file>". For a cache keyed on what a path opens (FFNx
-// nx-0024's kept textures): a Conditional folder can change the answer during the run, the mods themselves cannot.
+// extraction). For a cache keyed on what a path opens (FFNx nx-0024's kept textures): a Conditional folder can change
+// the answer during the run, the mods themselves cannot. Whether the open then really served it (the extraction can
+// fail) is ff7_mods_served_hash's.
 extern "C" int ff7_mods_source(const char *rel_in, char *buf, unsigned n) {
     if (!rel_in || !n) return -1;
     std::lock_guard<std::mutex> lk(g.lock);
     if (g.map.empty()) return 0;
     const Override *o = pick_locked(norm_key(rel_in), 0);
     if (!o) return 0;
-    const bool entry = g.mods[o->mod]->iro && !o->host;
-    const int w = std::snprintf(buf, n, "%d%c:%s", o->mod, entry ? 'a' : 'h', o->file.c_str());
-    return w > 0 && (unsigned)w < n ? 1 : -1;
+    return source_name_locked(*o, buf, n);
 }
 
 // The nth mod's copy of a game file (0 = the one ff7_mods_redirect gives), for FFNx's field chunk

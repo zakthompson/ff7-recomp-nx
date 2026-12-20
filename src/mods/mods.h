@@ -54,6 +54,11 @@ char *ff7_mods_conflicts_json(const char *profile_path);
  * replaces rel (it opens the game's own file); -1: buf is too small (cannot tell). */
 int ff7_mods_source(const char *rel, char *buf, unsigned n);
 
+/* This thread's last ff7_mods_redirect (or _nth): the ff7_paths_hash (src/hle/ff7_paths.h, not folded) of the name
+ * ff7_mods_source gives for the file it served, or 0 if it served none (no mod replaces the path, or the mod's file
+ * could not be served: its extraction failed). The path mapping compares it with what ff7_paths_source expected. */
+unsigned long long ff7_mods_served_hash(void);
+
 /* Like ff7_mods_redirect, but the nth active mod's copy (0 = the winner, 1 = the one below, ...). */
 const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char *buf, unsigned n);
 

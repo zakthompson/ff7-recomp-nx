@@ -2,7 +2,8 @@
  * getcwd/stat stubs and a stub mod redirect. Covers device-prefixed host paths (Horizon's
  * "sdmc:/...") and the C:\ drive-letter mapping, which must keep its meaning. And (S1c Task 3) the mapping with the
  * path index on over the same fake card: the same strings with no stat, a folder that is not there answered from
- * memory, and the mod overlay still asked for a path the card does not have. */
+ * memory, and the mod overlay still asked for a path the card does not have. And (S1c Task 11) ff7_paths_source: what a
+ * host path opens, named on the mapping's own split, and whether the open then served that. */
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -57,9 +58,26 @@ DIR *test_opendir(const char *p) { (void)p; errno = ENOENT; return NULL; }
  * mods.cpp's materialize does: extracted on this first use, then noted to the index, before the redirect returns.
  * g_mod_quiet extracts data/battle/quiet.p without the note: what a writer that does not notify leaves. */
 static int g_mods_on, g_redirects;
+/* S1c Task 11: a mod texture (mods.cpp's name "0a:textures/menu/usfont_a_h_00.dds"); g_extract_fail makes its
+ * extraction fail (SD full, a read error): the redirect then serves nothing and the game folder's file opens. */
+static const char g_tex_rel[] = "mods/textures/menu/usfont_a_h_00.dds", g_tex_name[] = "0a:textures/menu/usfont_a_h_00.dds";
+static int g_extract_fail;
+static unsigned long long g_served;   /* ff7_mods_served_hash: the last redirect's */
+unsigned long long ff7_mods_served_hash(void) { return g_served; }
+int ff7_mods_source(const char *rel, char *buf, unsigned n) {
+    if (!g_mods_on || strcasecmp(rel, g_tex_rel)) return 0;
+    return snprintf(buf, n, "%s", g_tex_name) < (int)n ? 1 : -1;
+}
 const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n) {
+    g_served = 0;
     if (!g_mods_on) return 0;
     g_redirects++;
+    if (!strcasecmp(rel, g_tex_rel)) {
+        if (g_extract_fail) return 0;
+        snprintf(buf, n, "/test/modcache/m/%s", g_tex_rel);
+        g_served = ff7_paths_hash(g_tex_name, 0);
+        return buf;
+    }
     static const char *const supplied[] = { "data/battle/modonly.p", "data/battle/quiet.p" };
     for (int k = 0; k < 2; k++) {
         if (strcasecmp(rel, supplied[k])) continue;
@@ -195,6 +213,58 @@ static void check_index(void) {
     ff7_pathindex_init(0, "/test/game", &FAKE);
 }
 
+/* S1c Task 11: ff7_paths_source (FFNx nx-0024's kept mod textures) names what a host path opens, split exactly as the
+ * mapping splits it (its own getcwd snapshot: /test/game here), and says afterwards whether the open served that. */
+static void check_source(void) {
+    static const char tex[] = "/TEST/GAME/mods\\Textures\\menu\\usfont_a_h_00.DDS";
+    char out[256], b[256];
+    g_mods_on = 1;
+    ok_if(ff7_paths_source(tex, out, sizeof out) == 1 && !strcmp(out, "mod 0a:textures/menu/usfont_a_h_00.dds"),
+          "source: a mod's texture, any case, backslashes: named by its mod file");
+    const char *h = hle_host_path(tex, b, sizeof b);
+    ok_if(!strcmp(h, "/test/modcache/m/mods/textures/menu/usfont_a_h_00.dds") && ff7_paths_source_opened() == 1,
+          "source: its open served the mod's file: opened 1");
+    ok_if(ff7_paths_source_opened() == 0, "source: the watch ended after it was read");
+    /* the extraction fails: the mapping opens the game folder's file of that name; never kept under the mod's name */
+    g_extract_fail = 1;
+    ok_if(ff7_paths_source(tex, out, sizeof out) == 1 && !strncmp(out, "mod ", 4), "source: still names the mod (no stat)");
+    h = hle_host_path(tex, b, sizeof b);
+    ok_if(!strcmp(h, "/test/game/mods/Textures/menu/usfont_a_h_00.DDS") && ff7_paths_source_opened() == -1,
+          "source: a failed extraction opened the game folder's file: opened -1 (not kept)");
+    g_extract_fail = 0;
+    /* the save states' mapping without mods opens the game folder's file too */
+    ff7_paths_source(tex, out, sizeof out);
+    ff7_host_path_no_mods(tex, b, sizeof b);
+    ok_if(ff7_paths_source_opened() == -1, "source: mapped without the mod overlay: opened -1");
+    /* a path no mod has: the game folder's own file, and its open served exactly that */
+    ok_if(ff7_paths_source("/test/game/data/x.lgp", out, sizeof out) == 1 && !strcmp(out, "game"), "source: no mod: game");
+    hle_host_path("/test/game/data/x.lgp", b, sizeof b);
+    ok_if(ff7_paths_source_opened() == 1, "source: game, opened from the game folder: 1");
+    /* not mapped since, or only another path mapped: 0 */
+    ff7_paths_source(tex, out, sizeof out);
+    ok_if(ff7_paths_source_opened() == 0, "source: not mapped since: 0");
+    ff7_paths_source(tex, out, sizeof out);
+    hle_host_path("/test/game/data/x.lgp", b, sizeof b);
+    ok_if(ff7_paths_source_opened() == 0, "source: another path mapped: 0");
+    /* the last mapping of the path counts (an existence check first, then the open) */
+    g_extract_fail = 1;
+    ff7_paths_source(tex, out, sizeof out);
+    hle_host_path(tex, b, sizeof b);
+    g_extract_fail = 0;
+    hle_host_path(tex, b, sizeof b);
+    ok_if(ff7_paths_source_opened() == 1, "source: the last mapping of the path decides");
+    /* outside the mapping's game folder (its root, not anyone else's): not named */
+    ok_if(ff7_paths_source("/other/game/mods/textures/menu/usfont_a_h_00.dds", out, sizeof out) == 0 &&
+          ff7_paths_source("/test/gamex/mods/textures/menu/usfont_a_h_00.dds", out, sizeof out) == 0 &&
+          ff7_paths_source("mods/textures/menu/usfont_a_h_00.dds", out, sizeof out) == 0,
+          "source: outside the game folder, a sibling folder, a relative path: not named");
+    ok_if(ff7_paths_source(tex, out, 8) == 0 && ff7_paths_source_opened() == 0, "source: out too small: not named");
+    g_mods_on = 0;
+    ok_if(ff7_paths_source(tex, out, sizeof out) == 1 && !strcmp(out, "game"), "source: mods off: game");
+    hle_host_path(tex, b, sizeof b);
+    ok_if(ff7_paths_source_opened() == 1, "source: mods off, opened from the game folder: 1");
+}
+
 int main(void) {
     check_failure_logs();
     expect_parent("/a/b/game", "boosters.txt", 64, 0, "/a/b/boosters.txt");                                  /* paths_parent_basic */
@@ -228,6 +298,7 @@ int main(void) {
     expect("rel.bin", "sdmc:/ff7-recomp-nx/game/data/rel.bin");
     ff7_restore_guest_cwd("");
     check_index();
+    check_source();
     if (fails) { printf("test_paths: %d FAILED\n", fails); return 1; }
     printf("test_paths: all passed\n");
     return 0;

@@ -213,6 +213,23 @@ int main(int argc, char **argv) {
         CHECK(source("data/textures/shared.png").find("h:") != std::string::npos);   // a folder mod's host file
         char small[4];
         CHECK(ff7_mods_source("data/field/raw.bin", small, sizeof small) == -1);
+        // ff7_mods_served_hash: what this thread's last redirect served, as the name ff7_mods_source gives (the path
+        // mapping checks an open against it, ff7_paths_source_opened); 0 when it served none, also when the mod's file
+        // could not be extracted (the game folder's file then opens: never kept under the mod's name)
+        char hb[1024];
+        CHECK(ff7_mods_redirect("data/field/raw.bin", hb, sizeof hb) && ff7_mods_served_hash() == ff7_paths_hash(day.c_str(), 0));
+        g_mem[0xDC08EB] = 2;
+        CHECK(ff7_mods_redirect("data/field/raw.bin", hb, sizeof hb) && ff7_mods_served_hash() == ff7_paths_hash(night.c_str(), 0));
+        g_mem[0xDC08EB] = 3;
+        CHECK(!ff7_mods_redirect("data/x.bin", hb, sizeof hb) && ff7_mods_served_hash() == 0);
+        const std::string got = ff7_mods_redirect("data/field/raw.bin", hb, sizeof hb) ? std::string(hb) : std::string();
+        CHECK(!got.empty());
+        std::filesystem::remove(got);                                       // not cached any more ...
+        std::filesystem::create_directories(got + ".part");                 // ... and its extraction cannot write
+        CHECK(!ff7_mods_redirect("data/field/raw.bin", hb, sizeof hb) && ff7_mods_served_hash() == 0);
+        CHECK(source("data/field/raw.bin") == day);                          // the name alone still says the mod
+        std::filesystem::remove_all(got + ".part");
+        CHECK(ff7_mods_redirect("data/field/raw.bin", hb, sizeof hb) && ff7_mods_served_hash() == ff7_paths_hash(day.c_str(), 0));
     }
     poke16(0xCC15D0, 116);                                                   // FieldID, per-file ApplyTo
     CHECK(redirect("data/field/perfile.bin") == "perfile contents");

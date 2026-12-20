@@ -1,5 +1,5 @@
 diff --git a/src/renderer.cpp b/src/renderer.cpp
-index 3ee18b5a..7101ef3f 100644
+index 3ee18b5a..fb376fed 100644
 --- a/src/renderer.cpp
 +++ b/src/renderer.cpp
 @@ -56,6 +56,8 @@ bool ffnx_companion_extra_view(uint16_t *view);
@@ -11,7 +11,7 @@ index 3ee18b5a..7101ef3f 100644
  // FF7Recomp nx-0021: patches/bgfx/nx-0005's render-thread hook (installed below when FF7_PERF is on) and whether
  // bgfx's OpenGL renderer has GPU timer queries (-1: not reported, as on Vulkan)
  extern "C" void (*bgfx_nx_perf)(int ev, uint32_t a, uint32_t b);
-@@ -170,6 +172,179 @@ static void ff7r_fb_keep_pad(uint16_t dest, uint16_t x, uint16_t y, uint16_t w,
+@@ -170,6 +172,199 @@ static void ff7r_fb_keep_pad(uint16_t dest, uint16_t x, uint16_t y, uint16_t w,
  }
  #endif
  
@@ -20,11 +20,14 @@ index 3ee18b5a..7101ef3f 100644
 +// GPU (free), and the next load of the very same file takes it again instead of opening, reading, parsing and
 +// uploading the file once more (Echo-S's menu and font pages at every battle end and field return: 80-117 ms on
 +// Switch 1). The key is the whole request: the decoder (libpng or bimg), sRGB, the path asked for, and what that path
-+// opens now (src/mods ff7_mods_source: which mod's file, or the game folder's own; a Conditional folder can change it).
++// opens now (src/hle/ff7_paths.c ff7_paths_source: which mod's file, or the game folder's own; a Conditional folder
++// can change it). A texture is kept only when its file's open was served from that very source (a mod's file whose
++// extraction failed opens the game folder's file of that name instead: not kept under the mod's name).
 +// A texture still held is never given out again. Free ones are kept up to the budget, the least recently freed
 +// destroyed first, never in the frame they were freed in (one unload can free a texture twice). All on the game thread
 +// (FFNx's texture loads and frees, ff7rFrame). -1 until Renderer::init reads it; then the budget in MB (0: stock).
-+extern "C" int ff7_mods_source(const char* rel, char* buf, unsigned n);   // src/mods/mods.h
++extern "C" int ff7_paths_source(const char* host, char* out, unsigned n);   // src/hle/ff7_paths.h
++extern "C" int ff7_paths_source_opened(void);
 +int ff7r_tex_keep_mb = -1;
 +static ff7_tex_keep ff7r_tex_keep;
 +static uint16_t ff7r_tex_keep_gone[FF7_TEX_KEEP_N];                // destroyAll's list
@@ -32,6 +35,7 @@ index 3ee18b5a..7101ef3f 100644
 +static uint64_t ff7r_tex_keep_made;   // the bytes of the texture the last file load made (createTextureHandle,
 +                                      // createTextureLibPng; 0: none made)
 +static bool ff7r_tex_keep_said_evict, ff7r_tex_keep_said_big, ff7r_tex_keep_said_full, ff7r_tex_keep_said_key;
++static bool ff7r_tex_keep_said_opened, ff7r_tex_keep_said_stale;
 +
 +static void ff7r_tex_keep_setup(std::vector<bgfx::TextureHandle>* bound)
 +{
@@ -92,35 +96,19 @@ index 3ee18b5a..7101ef3f 100644
 +    }
 +}
 +
-+// What a path opens now, for the key: "game" (the game folder's own file) or "mod " + ff7_mods_source's name. The
-+// same split as the path mapping (src/hle/ff7_paths.c: under the working directory, any case, either slash). False
-+// when it cannot be told (a path outside the game folder, a name too long): the texture is then not kept.
-+static bool ff7r_tex_keep_source(const char* path, char* out, size_t n)
-+{
-+    char p[1024], base[BASEDIR_LENGTH];
-+    if (snprintf(p, sizeof(p), "%s", path) >= int(sizeof(p))) return false;
-+    snprintf(base, sizeof(base), "%s", basedir);
-+    for (char* c = p; *c; c++) if (*c == '\\') *c = '/';
-+    for (char* c = base; *c; c++) if (*c == '\\') *c = '/';
-+    const size_t bl = strlen(base);
-+    if (!bl || _strnicmp(p, base, bl) != 0 || p[bl] != '/') return false;
-+    char src[512];
-+    const int r = ff7_mods_source(p + bl + 1, src, sizeof(src));
-+    if (r < 0) return false;
-+    const int w = r ? snprintf(out, n, "mod %s", src) : snprintf(out, n, "game");
-+    return w > 0 && size_t(w) < n;
-+}
-+
 +// saveload.cpp's mod texture loads (load_normal_texture, load_animated_texture) come here in place of
 +// load_texture_helper: a free kept texture of exactly this key, else the file loaded as stock and kept for later.
 +uint32_t ff7r_tex_keep_load(char* name, uint32_t* width, uint32_t* height, bool useLibPng, bool isSrgb)
 +{
 +    if (!ff7r_tex_keep.budget) return load_texture_helper(name, width, height, useLibPng, isSrgb);
 +    normalize_path(name);   // load_texture_helper's first step: the key is the path it opens
-+    char source[600], key[FF7_TEX_KEEP_KEY];
-+    if (!ff7r_tex_keep_source(name, source, sizeof(source)) ||
++    // What the path opens now ("game" or "mod <its file>"), split as the path mapping splits it (ff7_paths_source);
++    // it also watches the path, so ff7_paths_source_opened says below what its open really served
++    char source[700], key[FF7_TEX_KEEP_KEY];
++    if (!ff7_paths_source(name, source, sizeof(source)) ||
 +        !ff7_tex_keep_make_key(key, sizeof(key), useLibPng ? 1 : 0, isSrgb ? 1 : 0, name, source))
 +    {
++        ff7_paths_source_opened();   // the watch ended
 +        if (!ff7r_tex_keep_said_key)
 +        {
 +            ff7r_tex_keep_said_key = true;
@@ -135,6 +123,7 @@ index 3ee18b5a..7101ef3f 100644
 +    const int k = ff7_tex_keep_take(&ff7r_tex_keep, key, &w, &h);
 +    if (k >= 0)
 +    {
++        ff7_paths_source_opened();   // nothing opened: the watch ended
 +        *width = w;
 +        *height = h;
 +        FF7R_PERF(ff7r_perf_tex_kept(ff7r_tex_keep.e[k].bytes));
@@ -145,7 +134,24 @@ index 3ee18b5a..7101ef3f 100644
 +    const uint32_t ret = load_texture_helper(name, width, height, useLibPng, isSrgb);
 +    const uint64_t bytes = ff7r_tex_keep_made;
 +    ff7r_tex_keep_made = 0;
++    const int opened = ff7_paths_source_opened();
 +    if (ret == 0 || ret >= bgfx::kInvalidHandle || bytes == 0) return ret;   // nothing made from the file
++    if (opened != 1)
++    {
++        // Its open did not serve the source the key names (-1: a mod's file that could not be served, so the game
++        // folder's file opened in its place, or a Conditional folder changed in between; 0: the open did not go
++        // through the path mapping): kept under that name, a later load would get the wrong picture. Stock.
++        if (!ff7r_tex_keep_said_opened)
++        {
++            ff7r_tex_keep_said_opened = true;
++            char line[1500];
++            snprintf(line, sizeof(line), "FF7_TEXKEEP_MB: %.1000s was not opened from %.300s (%s): not kept, loaded and "
++                     "destroyed as stock (said once)", name, source,
++                     opened < 0 ? "a mod's file that could not be served, or another source" : "not mapped");
++            ff7r_fb_keep_say(line);
++        }
++        return ret;
++    }
 +    int evict = 0;
 +    uint16_t old = 0;
 +    const int slot = ff7_tex_keep_room(&ff7r_tex_keep, bytes, &evict, &old);
@@ -157,7 +163,21 @@ index 3ee18b5a..7101ef3f 100644
 +        ff7r_tex_keep_say_evict(why);
 +    }
 +    if (slot >= 0)
++    {
++        const uint32_t stale = ff7r_tex_keep.stale;
 +        ff7_tex_keep_put(&ff7r_tex_keep, slot, uint16_t(ret), key, bytes, *width, *height);
++        if (ff7r_tex_keep.stale != stale && !ff7r_tex_keep_said_stale)
++        {
++            // A kept entry still named this handle: its texture was destroyed outside deleteTexture and bgfx gave the
++            // number out again. The entry is forgotten; if its holder frees it later, that free is this new texture's.
++            ff7r_tex_keep_said_stale = true;
++            char line[1300];
++            snprintf(line, sizeof(line), "FF7_TEXKEEP_MB: a kept texture's handle came back from bgfx for %.1000s: that "
++                     "kept texture was destroyed outside the renderer's deleteTexture, its entry is forgotten (said "
++                     "once)", name);
++            ff7r_fb_keep_say(line);
++        }
++    }
 +    else if (slot == FF7_TEX_KEEP_TOO_BIG && !ff7r_tex_keep_said_big)
 +    {
 +        ff7r_tex_keep_said_big = true;
@@ -191,7 +211,7 @@ index 3ee18b5a..7101ef3f 100644
  // BGFX CALLBACKS
  void RendererCallbacks::fatal(const char* _filePath, uint16_t _line, bgfx::Fatal::Enum _code, const char* _str)
  {
-@@ -601,6 +776,7 @@ void Renderer::destroyAll()
+@@ -601,6 +796,7 @@ void Renderer::destroyAll()
  
  #ifdef FFNX_ANDROID
      ff7r_fb_keep_drop(true, internalState.texHandlers);   // FF7Recomp nx-0023: before the bound textures are destroyed
@@ -199,7 +219,7 @@ index 3ee18b5a..7101ef3f 100644
  #endif
  
      if (bgfx::isValid(fallbackTexture))
-@@ -1208,6 +1384,7 @@ void Renderer::init()
+@@ -1208,6 +1404,7 @@ void Renderer::init()
  #endif
  #ifdef FFNX_ANDROID
      ff7r_fb_keep_setup();   // FF7Recomp nx-0023: FF7_SWIRL_KEEP, said once
@@ -207,7 +227,7 @@ index 3ee18b5a..7101ef3f 100644
  #endif
  #ifdef FFNX_ANDROID
      // FF7Recomp nx: the Noop renderer is what the headless tests ask for (renderer_backend = 2):
-@@ -2065,6 +2242,12 @@ void Renderer::ff7rFrame(uint8_t frameFlags)
+@@ -2065,6 +2262,12 @@ void Renderer::ff7rFrame(uint8_t frameFlags)
          }
      }
  #endif
@@ -220,7 +240,7 @@ index 3ee18b5a..7101ef3f 100644
  }
  
  // FF7Recomp nx (nx-0013): the last show() drew and presented its frame (false: the speed booster skipped it, so
-@@ -2733,6 +2916,9 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
+@@ -2733,6 +2936,9 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
          }
      }
  
@@ -230,7 +250,7 @@ index 3ee18b5a..7101ef3f 100644
      FF7R_PERF(ff7r_perf_tex(ff7r_perf_t0, ff7r_perf_bytes, 0));   // FF7Recomp nx-0021
      return ret;
  }
-@@ -2834,6 +3020,9 @@ uint32_t Renderer::createTextureLibPng(char* filename, uint32_t* width, uint32_t
+@@ -2834,6 +3040,9 @@ uint32_t Renderer::createTextureLibPng(char* filename, uint32_t* width, uint32_t
  
      if (trace_all || trace_renderer) ffnx_trace("Renderer::%s: %u => %ux%u from filename %s\n", __func__, ret.idx, *width, *height, filename);
  
@@ -240,7 +260,7 @@ index 3ee18b5a..7101ef3f 100644
      FF7R_PERF(ff7r_perf_tex(ff7r_perf_t0, ff7r_perf_bytes, 1));   // FF7Recomp nx-0021
      return ret.idx;
  }
-@@ -2868,6 +3057,11 @@ void Renderer::deleteTexture(uint16_t rt)
+@@ -2868,6 +3077,11 @@ void Renderer::deleteTexture(uint16_t rt)
      {
  #ifdef FFNX_ANDROID
          if (ff7_fb_keep_release(&ff7r_fb_keep, rt)) return;   // FF7Recomp nx-0023: a kept capture texture: kept, free
