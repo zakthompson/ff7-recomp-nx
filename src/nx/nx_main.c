@@ -241,6 +241,7 @@ int main(int argc, char **argv)
 
     nx_perf_apm_setup();   /* FF7_PERF_APM_ALT (S1c): the battle GPU clock experiment, read before the game runs */
     nx_perf_nofinish_setup();   /* FF7_GL_NOFINISH (S1c, Switch 1): bgfx's glFinish after the swap, after the apm one */
+    nx_perf_bufring_setup();    /* FF7_GL_BUFRING (S1c Task 9, Switch 1): bgfx's dynamic buffers through a ring of 3 */
     test_crash_check();
 
     Thread th;

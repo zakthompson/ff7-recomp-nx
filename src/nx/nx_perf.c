@@ -522,6 +522,17 @@ int nx_perf_nofinish_parse(const char *text)
     return -1;
 }
 
+int nx_perf_bufring_parse(const char *text)
+{
+    if (!text) return -1;
+    const char *p = text;
+    while (*p == ' ' || *p == '\t') p++;
+    const char *e = p + strlen(p);
+    while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) e--;
+    if (e - p == 1 && (p[0] == '0' || p[0] == '1')) return p[0] - '0';
+    return -1;
+}
+
 int nx_perf_nofinish_skip(int setting, int in_battle, unsigned k)
 {
     if (setting == NX_PERF_NOFINISH_ALL) return 1;

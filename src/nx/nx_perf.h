@@ -265,6 +265,16 @@ enum { NX_PERF_NOFINISH_OFF = 0, NX_PERF_NOFINISH_ALL = 1, NX_PERF_NOFINISH_ALT 
 int nx_perf_nofinish_parse(const char *text);
 /* Whether the glFinish is skipped now: setting, inside a battle or not, the battle's number (1-based). */
 int nx_perf_nofinish_skip(int setting, int in_battle, unsigned k);
+/* Switch 1's FF7_GL_NOFINISH when the variable is unset or empty, or not understood (S1c Task 9): skipped on every frame,
+ * once the dynamic buffers no longer wait for the GPU (FF7_GL_BUFRING). An explicit 0, 1 or alt wins. */
+#define NX_PERF_NOFINISH_DEFAULT NX_PERF_NOFINISH_ALL
+
+/* ---- FF7_GL_BUFRING (Switch 1's OpenGL ES: bgfx writes each dynamic buffer's updates through a ring of 3 GL buffers,
+ * patches/bgfx/nx-0007, so an update never waits for the GPU) ----
+ * "1" (Switch 1's default: unset, empty or not understood): the ring; "0": stock, every update into the one GL buffer. */
+#define NX_PERF_BUFRING_DEFAULT 1
+/* The setting's text (surrounding blanks ignored): 0 or 1, or -1 when not understood. */
+int nx_perf_bufring_parse(const char *text);
 
 /* A share of time in percent from two samples (v0 at t0, v1 at t1) of a counter that runs on the same clock as t:
  * (v1 - v0) / (t1 - t0) * 100, rounded and clamped to 0..100; -1 when there is no earlier sample (t0 0) or no time

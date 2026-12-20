@@ -23,9 +23,15 @@ void nx_perf_sys_pump(int exiting);
 void nx_perf_apm_setup(void);
 /* FF7_GL_NOFINISH=0|1|alt (S1c, Switch 1; independent of FF7_PERF): bgfx's flip() skips its glFinish after the swap:
  * never (0), always (1), or in battles 2, 4, 6, ... (alt, counted as FF7_PERF_APM_ALT counts them; when that experiment
- * is armed, alt does not run: one experiment per run). nx_main, after nx_perf_apm_setup, before the game thread
- * starts. Logs what it decided; Switch 2 (Vulkan) logs that it is ignored. */
+ * is armed, alt does not run: one experiment per run). Unset, empty, not understood or a refused alt: Switch 1's
+ * default 1 (nx_perf.h NX_PERF_NOFINISH_DEFAULT, S1c Task 9). nx_main, after nx_perf_apm_setup, before the game
+ * thread starts. Logs what it decided; Switch 2 (Vulkan) logs that it is ignored when set. */
 void nx_perf_nofinish_setup(void);
+/* FF7_GL_BUFRING=0|1 (S1c Task 9, Switch 1; independent of FF7_PERF): bgfx's OpenGL renderer writes each dynamic
+ * vertex/index buffer update through a ring of 3 GL buffers (1, Switch 1's default) or into the one GL buffer, as stock
+ * (0). FF7_GL_NOFINISH defaults to 1 on Switch 1 with it. nx_main, before the game thread starts (a buffer reads it at
+ * its first update). Logs what it decided; Switch 2 (Vulkan) logs that it is ignored. */
+void nx_perf_bufring_setup(void);
 /* The game thread, every drawn frame (nx_frames_tick): the battle count from the mode (FF7_GL_NOFINISH=alt switches at
  * a battle's entry and end here). Returns the apm configuration in effect for the perf windows' tag (0: the experiment
  * is off, or docked); *finish: FF7_GL_NOFINISH's state for the "finish" tag (nx_perf.h NX_PERF_FINISH_*; 0: not set). */

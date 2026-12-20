@@ -12,8 +12,10 @@
  *     the configuration at a battle's entry and restores the stock one when it ends (or the game's teardown begins,
  *     or nx_main exits), each apm call opening and closing its session;
  *   - FF7_GL_NOFINISH (Switch 1; independent of FF7_PERF): bgfx's flip() skips its glFinish while bgfx_nx_gl_nofinish
- *     (patches/bgfx/nx-0006) is set: set once here for "1"; for "alt" the game thread sets it at each battle's entry
- *     and end (the same battle count), and the pump logs each battle's choice;
+ *     (patches/bgfx/nx-0006) is set: set once here for "1" (Switch 1's default since S1c Task 9); for "alt" the game
+ *     thread sets it at each battle's entry and end (the same battle count), and the pump logs each battle's choice;
+ *   - FF7_GL_BUFRING (Switch 1; independent of FF7_PERF; default 1): bgfx writes each dynamic buffer update through a
+ *     ring of 3 GL buffers while bgfx_nx_gl_bufring (patches/bgfx/nx-0007) is set: set once here;
  *   - the render thread's placement: its core and its time on each core, sampled with its CPU time.
  * The samples are published through a sequence count per slot (one writer each), read on the game thread when the
  * window's sys line is formatted (nx_perf_sys_put, called by nx_frames_tick). Nothing here logs from another thread
@@ -216,19 +218,27 @@ static void nofinish_set(int skip) { __atomic_store_n(&bgfx_nx_gl_nofinish, skip
 void nx_perf_nofinish_setup(void)
 {
     const char *e = getenv("FF7_GL_NOFINISH");
-    if (!e || !*e) return;
 #ifdef __SWITCH2__
+    if (!e || !*e) return;
     nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=%s: ignored: Switch 2 renders with Vulkan (no glFinish to skip)", e);
 #else
-    const int v = nx_perf_nofinish_parse(e);
-    if (v < 0) {
-        nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=%s: not understood (0, 1 or alt): stock, glFinish after every swap", e);
-        return;
-    }
-    if (v == NX_PERF_NOFINISH_ALT && atomic_load(&g_armed)) {
-        nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=alt: not run: FF7_PERF_APM_ALT's battle clock experiment runs "
-                "(one experiment per run); glFinish stays stock");
-        return;
+    /* unset, empty or not understood: Switch 1's default (S1c Task 9: skipped, with FF7_GL_BUFRING's ring) */
+    int v = NX_PERF_NOFINISH_DEFAULT;
+    const char *how = " (Switch 1's default)";
+    if (!e || !*e) {
+        how = " (unset: Switch 1's default)";
+    } else {
+        v = nx_perf_nofinish_parse(e);
+        if (v < 0) {
+            nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=%s: not understood (0, 1 or alt)", e);
+            v = NX_PERF_NOFINISH_DEFAULT;
+        } else if (v == NX_PERF_NOFINISH_ALT && atomic_load(&g_armed)) {
+            nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=alt: not run: FF7_PERF_APM_ALT's battle clock experiment runs "
+                    "(one experiment per run)");
+            v = NX_PERF_NOFINISH_DEFAULT;
+        } else {
+            how = "";
+        }
     }
     g_nofinish = v;
     nofinish_set(v == NX_PERF_NOFINISH_ALL);
@@ -237,10 +247,47 @@ void nx_perf_nofinish_setup(void)
         nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=0: stock: bgfx's flip calls glFinish after every swap (while GPU "
                 "timer queries are pending)");
     else if (v == NX_PERF_NOFINISH_ALL)
-        nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=1: bgfx's flip skips its glFinish after the swap on every frame");
+        nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=1%s: bgfx's flip skips its glFinish after the swap on every frame",
+                how);
     else
         nx_logf("nx: perf: glfinish: FF7_GL_NOFINISH=alt: battles 2, 4, 6, ... skip bgfx's glFinish after the swap; "
                 "battles 1, 3, 5, ... and everything outside battles keep it");
+#endif
+}
+
+/* ---- FF7_GL_BUFRING: bgfx's dynamic buffer updates through a ring of 3 GL buffers (Switch 1) ---- */
+
+/* patches/bgfx/nx-0007 (bgfx.cpp): non-zero, the OpenGL renderer writes each dynamic buffer's updates through a ring;
+ * a buffer reads it at its first update, so it is set once, here, before the game thread starts */
+extern int bgfx_nx_gl_bufring;
+
+void nx_perf_bufring_setup(void)
+{
+    const char *e = getenv("FF7_GL_BUFRING");
+#ifdef __SWITCH2__
+    if (e && *e)
+        nx_logf("nx: perf: bufring: FF7_GL_BUFRING=%s: ignored: Switch 2 renders with Vulkan (no OpenGL buffers)", e);
+#else
+    int v = NX_PERF_BUFRING_DEFAULT;
+    const char *how = " (Switch 1's default)";
+    if (!e || !*e) {
+        how = " (unset: Switch 1's default)";
+    } else {
+        v = nx_perf_bufring_parse(e);
+        if (v < 0) {
+            nx_logf("nx: perf: bufring: FF7_GL_BUFRING=%s: not understood (0 or 1)", e);
+            v = NX_PERF_BUFRING_DEFAULT;
+        } else {
+            how = "";
+        }
+    }
+    __atomic_store_n(&bgfx_nx_gl_bufring, v, __ATOMIC_RELAXED);
+    if (v)
+        nx_logf("nx: perf: bufring: FF7_GL_BUFRING=1%s: bgfx writes each dynamic vertex/index buffer update through a "
+                "ring of 3 GL buffers (no wait for the GPU)", how);
+    else
+        nx_logf("nx: perf: bufring: FF7_GL_BUFRING=0: stock: bgfx writes each dynamic buffer update into its one GL "
+                "buffer (it waits while the GPU draws from it)");
 #endif
 }
 

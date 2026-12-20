@@ -385,6 +385,19 @@ static int test_flip_split_present(void)
     return 0;
 }
 
+static int test_bufring(void)
+{
+    /* FF7_GL_BUFRING: 0 or 1 (blanks around ignored); anything else is not understood (the caller uses the default) */
+    CHECK(nx_perf_bufring_parse("0") == 0 && nx_perf_bufring_parse("1") == 1);
+    CHECK(nx_perf_bufring_parse(" 1\r\n") == 1 && nx_perf_bufring_parse("\t0 ") == 0);
+    CHECK(nx_perf_bufring_parse("") == -1 && nx_perf_bufring_parse("2") == -1 && nx_perf_bufring_parse("on") == -1);
+    CHECK(nx_perf_bufring_parse("10") == -1 && nx_perf_bufring_parse("01") == -1 && nx_perf_bufring_parse(NULL) == -1);
+    /* Switch 1's defaults (S1c Task 9): the ring on, glFinish skipped on every frame */
+    CHECK(NX_PERF_BUFRING_DEFAULT == 1 && NX_PERF_NOFINISH_DEFAULT == NX_PERF_NOFINISH_ALL);
+    CHECK(nx_perf_nofinish_skip(NX_PERF_NOFINISH_DEFAULT, 0, 0) && nx_perf_nofinish_skip(NX_PERF_NOFINISH_DEFAULT, 1, 1));
+    return 0;
+}
+
 static int test_nofinish(void)
 {
     /* the setting */
@@ -567,6 +580,7 @@ int main(void)
     fails += test_apm_machine();
     fails += test_flip_split_present();
     fails += test_nofinish();
+    fails += test_bufring();
     fails += test_hitch();
     if (fails) { fprintf(stderr, "test_nx_perf: %d failed\n", fails); return 1; }
     printf("test_nx_perf: all passed\n");
