@@ -214,8 +214,8 @@ void nx_perf_apm_setup(void)
 
 /* ---- FF7_BATTLE_CLOCK: the battle clock policy (Switch 1) ---- */
 
-/* The game thread's machine (nx_bclk) decides; it publishes the battle's number, its want, whether it began docked and
- * the late frames in the window in one word, g_bclk_pub (k << 32 | late count << 8 | docked << 2 | want). The pump's
+/* The game thread's machine (nx_bclk) decides; it publishes the battle's number, its want, whether it began docked, the
+ * late frames in the window and the battle's frame counts in one word, g_bclk_pub (nx_perf.h nx_bclk_pack). The pump's
  * machine (nx_bclk_apm) carries it out on the main thread and says a failed apm call back through g_bclk_stop, after
  * which the game thread wants stock for the rest of the run. */
 static int g_bclk_on;                   /* the policy runs: written by nx_perf_bclk_setup before the game thread starts */
@@ -274,11 +274,12 @@ void nx_perf_bclk_setup(void)
     if (v == NX_BCLK_BOOST)
         nx_logf("nx: battle clock: FF7_BATTLE_CLOCK=2%s: handheld battles run at 0x%08X (%s MHz), boosted to 0x%08X "
                 "(%s MHz) while frames run late (%d of the last %d drawn frames over %.1f ms with game work under %.1f ms "
-                "and no frame-limiter wait; back after %u s without one; at most one change per %u ms); elsewhere the "
-                "stock 0x%08X (%s MHz); docked, nothing is set", how, NX_BCLK_BATTLE_CONF, clocks_of(NX_BCLK_BATTLE_CONF),
-                NX_BCLK_BOOST_CONF, clocks_of(NX_BCLK_BOOST_CONF), NX_BCLK_BOOST_LATE, NX_BCLK_WINDOW,
-                NX_BCLK_LATE_PRESENT_US / 1000.0, NX_BCLK_LATE_WORK_US / 1000.0, NX_BCLK_QUIET_US / 1000000u,
-                NX_BCLK_GAP_US / 1000u, (unsigned)stock, clocks_of(stock));
+                "and no frame-limiter wait, a battle's first %d judged frames not counted; back after %u s without one; "
+                "at most one change per %u ms); elsewhere the stock 0x%08X (%s MHz); docked, nothing is set", how,
+                NX_BCLK_BATTLE_CONF, clocks_of(NX_BCLK_BATTLE_CONF), NX_BCLK_BOOST_CONF, clocks_of(NX_BCLK_BOOST_CONF),
+                NX_BCLK_BOOST_LATE, NX_BCLK_WINDOW, NX_BCLK_LATE_PRESENT_US / 1000.0, NX_BCLK_LATE_WORK_US / 1000.0,
+                NX_BCLK_ENTRY_GRACE, NX_BCLK_QUIET_US / 1000000u, NX_BCLK_GAP_US / 1000u, (unsigned)stock,
+                clocks_of(stock));
     else
         nx_logf("nx: battle clock: FF7_BATTLE_CLOCK=1: handheld battles run at 0x%08X (%s MHz), no boost; elsewhere the "
                 "stock 0x%08X (%s MHz); docked, nothing is set", NX_BCLK_BATTLE_CONF, clocks_of(NX_BCLK_BATTLE_CONF),
@@ -310,10 +311,8 @@ static void bclk_frame(int step, unsigned k, uint64_t now, uint64_t bgfx_end)
     }
     g_bclk_prev = now;
     const int handheld = appletGetOperationMode() == AppletOperationMode_Handheld;
-    const int want = nx_bclk_frame(&g_bclk, step, k, handheld, us_of(now), late);
-    const unsigned nlate = g_bclk.nlate > 255 ? 255 : g_bclk.nlate;
-    const uint64_t pub = (uint64_t)g_bclk.k << 32 | (uint64_t)nlate << 8 | (uint64_t)(g_bclk.docked ? 1 : 0) << 2 |
-                         (uint64_t)want;
+    nx_bclk_frame(&g_bclk, step, k, handheld, us_of(now), late);
+    const uint64_t pub = nx_bclk_pack(&g_bclk);
     if (pub != g_bclk_said) {
         g_bclk_said = pub;
         atomic_store_explicit(&g_bclk_pub, pub, memory_order_release);
@@ -321,11 +320,13 @@ static void bclk_frame(int step, unsigned k, uint64_t now, uint64_t bgfx_end)
 #endif
 }
 
-/* a finished battle's line, when one is due */
+/* a finished battle's line, when one is due (and the line saying it judged no frame, when it did not) */
 static void bclk_line(void)
 {
-    char line[128];
-    if (nx_bclk_apm_take_line(&g_bc, line, sizeof line) > 0) nx_logf("%s", line);
+    char line[160], warn[256];
+    if (nx_bclk_apm_take_line(&g_bc, line, sizeof line, warn, sizeof warn) <= 0) return;
+    nx_logf("%s", line);
+    if (warn[0]) nx_logf("%s", warn);
 }
 
 /* Carries out a's action (the main thread): a set through this file's held apm reference (taken first if not held), kept
@@ -380,10 +381,10 @@ static void bclk_apply(const nx_bclk_action *a, int final, unsigned nlate)
 static void bclk_pump(int exiting)
 {
     if (!g_bclk_on) return;
-    const uint64_t pub = atomic_load_explicit(&g_bclk_pub, memory_order_acquire);
-    const nx_bclk_action a = nx_bclk_apm_step(&g_bc, (int)(pub & 3), (unsigned)(pub >> 32), (int)(pub >> 2 & 1), exiting,
-                                              us_of(armGetSystemTick()));
-    bclk_apply(&a, 0, (unsigned)(pub >> 8 & 0xff));
+    const nx_bclk_pub p = nx_bclk_unpack(atomic_load_explicit(&g_bclk_pub, memory_order_acquire));
+    nx_bclk_apm_counts(&g_bc, p.k, p.frames, p.judged);
+    const nx_bclk_action a = nx_bclk_apm_step(&g_bc, p.want, p.k, p.docked, exiting, us_of(armGetSystemTick()));
+    bclk_apply(&a, 0, p.nlate);
     const int handheld = appletGetOperationMode() == AppletOperationMode_Handheld;
     atomic_store_explicit(&g_effect, handheld ? g_bc.set : 0, memory_order_relaxed);
 }

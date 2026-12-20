@@ -681,14 +681,18 @@ int nx_bclk_frame(nx_bclk *s, int step, unsigned k, int handheld, uint64_t now_u
         s->changed_us = s->late_us = now_us;
         memset(s->ring, 0, sizeof s->ring);
         s->pos = s->nlate = 0;
+        s->frames = s->judged = 0;
         return s->want;
     }
     if (step < 0) {   /* left: stock at once, whatever the gap */
         s->in = s->docked = 0;
         return s->want = NX_BCLK_W_STOCK;
     }
-    if (!s->in || s->setting != NX_BCLK_BOOST || !handheld) return s->want;
-    const unsigned l = late > 0;
+    if (!s->in || !handheld) return s->want;
+    if (s->frames < 0xFFFFFu) s->frames++;
+    if (late >= 0 && s->judged < 0xFFFFFu) s->judged++;
+    if (s->setting != NX_BCLK_BOOST) return s->want;
+    const unsigned l = late > 0 && s->judged > NX_BCLK_ENTRY_GRACE;   /* the entry's grace: not late */
     s->nlate = s->nlate - s->ring[s->pos] + l;
     s->ring[s->pos] = (unsigned char)l;
     s->pos = (s->pos + 1) % NX_BCLK_WINDOW;
@@ -709,6 +713,27 @@ void nx_bclk_stop(nx_bclk *s)
     s->off = 1;
     s->in = s->docked = 0;
     s->want = NX_BCLK_W_STOCK;
+}
+
+uint64_t nx_bclk_pack(const nx_bclk *s)
+{
+    const uint64_t nlate = s->nlate > 31 ? 31 : s->nlate;
+    const uint64_t frames = s->frames > 0xFFFFFu ? 0xFFFFFu : s->frames;
+    const uint64_t judged = s->judged > 0xFFFFFu ? 0xFFFFFu : s->judged;
+    return (uint64_t)(s->want & 3) | (uint64_t)(s->docked ? 1 : 0) << 2 | nlate << 3 | frames << 8 | judged << 28 |
+           (uint64_t)(s->k & 0xFFFFu) << 48;
+}
+
+nx_bclk_pub nx_bclk_unpack(uint64_t w)
+{
+    nx_bclk_pub p;
+    p.want = (int)(w & 3);
+    p.docked = (int)(w >> 2 & 1);
+    p.nlate = (unsigned)(w >> 3 & 31);
+    p.frames = (unsigned)(w >> 8 & 0xFFFFFu);
+    p.judged = (unsigned)(w >> 28 & 0xFFFFFu);
+    p.k = (unsigned)(w >> 48 & 0xFFFFu);
+    return p;
 }
 
 void nx_bclk_apm_init(nx_bclk_apm *s, uint32_t stock)
@@ -758,6 +783,13 @@ nx_bclk_action nx_bclk_apm_step(nx_bclk_apm *s, int want, unsigned k, int docked
     return bclk_act(NX_BCLK_ACT_SET, conf, k, "");
 }
 
+void nx_bclk_apm_counts(nx_bclk_apm *s, unsigned k, unsigned frames, unsigned judged)
+{
+    if (!s->cur.k || k != s->cur.k) return;
+    s->cur.frames = frames;
+    s->cur.judged = judged;
+}
+
 nx_bclk_action nx_bclk_apm_exit(nx_bclk_apm *s, const char *why)
 {
     if (s->set == s->stock) return bclk_act(NX_BCLK_ACT_NONE, 0, s->cur.k, "");
@@ -781,9 +813,8 @@ void nx_bclk_apm_done(nx_bclk_apm *s, const nx_bclk_action *a, int ok, uint64_t 
     }
     if (s->set == NX_BCLK_BOOST_CONF && s->set != s->stock) s->cur.boost_us += now_us - s->boost_t0;
     if (!s->cur.k) {   /* from stock: a battle's clocks begin */
+        memset(&s->cur, 0, sizeof s->cur);
         s->cur.k = a->k;
-        s->cur.boosts = 0;
-        s->cur.boost_us = 0;
     }
     if (a->conf == NX_BCLK_BOOST_CONF && s->set != NX_BCLK_BOOST_CONF) {
         s->cur.boosts++;
@@ -792,15 +823,22 @@ void nx_bclk_apm_done(nx_bclk_apm *s, const nx_bclk_action *a, int ok, uint64_t 
     s->set = a->conf;
 }
 
-int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n)
+int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n, char *warn, size_t wn)
 {
+    if (wn) warn[0] = 0;
     if (!n) return 0;
     buf[0] = 0;
     if (!s->done.k) return 0;
     const nx_bclk_line l = s->done;
     memset(&s->done, 0, sizeof s->done);
-    const int r = snprintf(buf, n, "nx: battle clock: battle %u: 384 MHz, boosted %u time(s), %.1f s at 460.8 MHz", l.k,
-                           l.boosts, (double)l.boost_us / 1e6);
+    const int r = snprintf(buf, n, "nx: battle clock: battle %u: 384 MHz, boosted %u time(s), %.1f s at 460.8 MHz, "
+                           "%u frame(s) judged", l.k, l.boosts, (double)l.boost_us / 1e6, l.judged);
     if (r < 0 || (size_t)r >= n) { buf[0] = 0; return 0; }
+    if (wn && l.frames >= NX_BCLK_BLIND_FRAMES && !l.judged) {
+        const int w = snprintf(warn, wn, "nx: battle clock: battle %u: no frame judged in %u frames: the battle clock saw "
+                               "no frame ends or no frame-limiter wait (is ff7_platform_window still called after "
+                               "bgfx::frame?); late frames cannot boost", l.k, l.frames);
+        if (w < 0 || (size_t)w >= wn) warn[0] = 0;
+    }
     return r;
 }

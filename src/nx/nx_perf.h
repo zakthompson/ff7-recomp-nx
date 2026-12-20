@@ -198,6 +198,9 @@ uint32_t nx_perf_apm_effect(const nx_perf_apm *s, int handheld);
 #define NX_BCLK_QUIET_US        5000000u      /* boosted, no late frame for this long: back to the battle clock */
 #define NX_BCLK_GAP_US          500000u       /* at least this between two changes inside a battle (its entry
                                                * counts as one); leaving the battle is never held back */
+#define NX_BCLK_ENTRY_GRACE     60            /* a battle's first judged frames, never counted late: its entry's
+                                               * uploads (render-thread work the GPU clock cannot help) */
+#define NX_BCLK_BLIND_FRAMES    300           /* a battle this long with no frame judged: said (the signals are gone) */
 /* FF7_BATTLE_CLOCK: 0 stock everywhere; 1 battles at NX_BCLK_BATTLE_CONF, no boost; 2 (Switch 1's default) with it */
 enum { NX_BCLK_OFF = 0, NX_BCLK_BATTLE = 1, NX_BCLK_BOOST = 2 };
 #define NX_BCLK_DEFAULT NX_BCLK_BOOST
@@ -230,18 +233,26 @@ typedef struct nx_bclk {
     uint64_t late_us;                /* the last late frame (the battle's entry until one comes) */
     unsigned char ring[NX_BCLK_WINDOW];   /* the last drawn frames: 1 late */
     unsigned pos, nlate;
+    unsigned frames, judged;         /* this battle's handheld drawn frames, and those judged (late or not) */
 } nx_bclk;
 void nx_bclk_init(nx_bclk *s, int setting);
 /* step: nx_perf_battle_step's result for this frame (1 entry, -1 left, 0), k its battle number; handheld: now;
  * late: nx_bclk_late's. Returns the configuration wanted now (NX_BCLK_W_*). Boosted when NX_BCLK_BOOST_LATE of the last
  * NX_BCLK_WINDOW drawn frames were late, back to the battle clock after NX_BCLK_QUIET_US without one, neither within
- * NX_BCLK_GAP_US of the battle's last change; frames while docked change nothing (no action on a dock or undock). */
+ * NX_BCLK_GAP_US of the battle's last change; the battle's first NX_BCLK_ENTRY_GRACE judged frames are never late;
+ * frames while docked change nothing (no action on a dock or undock). */
 int nx_bclk_frame(nx_bclk *s, int step, unsigned k, int handheld, uint64_t now_us, int late);
 /* The pump said an apm call failed: stock from now on. */
 void nx_bclk_stop(nx_bclk *s);
+/* The word the game thread publishes to the pump each frame (one atomic): want (2 bits), docked (1), the late frames
+ * in the window (5), this battle's frames and judged frames (20 bits each, held at their maximum), the battle's number
+ * (16 bits: it wraps after 65535 battles). */
+typedef struct nx_bclk_pub { int want, docked; unsigned nlate, frames, judged, k; } nx_bclk_pub;
+uint64_t nx_bclk_pack(const nx_bclk *s);
+nx_bclk_pub nx_bclk_unpack(uint64_t w);
 
 /* The main thread's machine: what the game thread wants, carried out. */
-typedef struct nx_bclk_line { unsigned k, boosts; uint64_t boost_us; } nx_bclk_line;
+typedef struct nx_bclk_line { unsigned k, boosts, frames, judged; uint64_t boost_us; } nx_bclk_line;
 typedef struct nx_bclk_apm {
     uint32_t stock;
     uint32_t set;                    /* the configuration in place (stock until a battle sets one) */
@@ -263,13 +274,18 @@ typedef struct nx_bclk_action {
 void nx_bclk_apm_init(nx_bclk_apm *s, uint32_t stock);
 /* One pump step: want, k and docked as the game thread published them; exiting once the game's teardown has begun. */
 nx_bclk_action nx_bclk_apm_step(nx_bclk_apm *s, int want, unsigned k, int docked, int exiting, uint64_t now_us);
+/* Before each step: the game thread's frame counts for battle k (kept when it is the battle whose clocks are in place,
+ * for its line). */
+void nx_bclk_apm_counts(nx_bclk_apm *s, unsigned k, unsigned frames, unsigned judged);
 /* An exit path: stock back if anything else is set. */
 nx_bclk_action nx_bclk_apm_exit(nx_bclk_apm *s, const char *why);
 /* The action's outcome (ok: apm accepted it), at now_us. */
 void nx_bclk_apm_done(nx_bclk_apm *s, const nx_bclk_action *a, int ok, uint64_t now_us);
 /* A finished battle's line, once (then cleared): "nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at
- * 460.8 MHz". Returns the length, 0 when none is due (or it does not fit). */
-int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n);
+ * 460.8 MHz, <j> frame(s) judged". Returns the length, 0 when none is due (or it does not fit). warn (wn bytes) gets a
+ * second line when the battle ran NX_BCLK_BLIND_FRAMES frames or more and judged none (the policy could not see late
+ * frames), else "". */
+int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n, char *warn, size_t wn);
 /* ---- hitches (FF7_PERF): a drawn game frame over NX_PERF_HITCH_US, or one whose render frame took that long ----
  * Game thread: the drawn interval's split (work, the limiter's wait, bgfx.frame), the scene, and every timed part of
  * the work counted for that interval alone (reset at each drawn frame): the file calls (each with its count, time and

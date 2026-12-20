@@ -669,7 +669,8 @@ static int test_bclk_frames(void)
     /* the entry's load frame (about 500 ms of work, not late) and some on time: still 384 */
     t += 500 * MS;
     CHECK(nx_bclk_frame(&s, 0, 1, 1, t, nx_bclk_late(1, 505000, 0, 2000)) == NX_BCLK_W_BATTLE && s.nlate == 0);
-    CHECK(bclk_frames(&s, 1, 1, &t, 40, 17, 0) == NX_BCLK_W_BATTLE);
+    CHECK(bclk_frames(&s, 1, 1, &t, NX_BCLK_ENTRY_GRACE, 17, 0) == NX_BCLK_W_BATTLE);   /* past the entry's grace */
+    CHECK(s.frames == 1 + NX_BCLK_ENTRY_GRACE && s.judged == 1 + NX_BCLK_ENTRY_GRACE);
     /* 2 late frames in 30: no boost */
     CHECK(bclk_frames(&s, 1, 1, &t, 2, 20, 1) == NX_BCLK_W_BATTLE && s.nlate == 2);
     CHECK(bclk_frames(&s, 1, 1, &t, 28, 17, 0) == NX_BCLK_W_BATTLE && s.nlate == 2);   /* 30 frames: both in */
@@ -702,11 +703,15 @@ static int test_bclk_frames(void)
     /* leaving the battle (boosted, inside the gap): stock at once */
     CHECK(nx_bclk_frame(&s, -1, 1, 1, t + MS, 1) == NX_BCLK_W_STOCK && !s.in);
     CHECK(bclk_frames(&s, 1, 1, &t, 60, 20, 1) == NX_BCLK_W_STOCK);
-    /* the gap after a battle's entry: late frames at once boost only 500 ms after it */
-    const uint64_t entered = t;
-    CHECK(nx_bclk_frame(&s, 1, 2, 1, t, -1) == NX_BCLK_W_BATTLE && s.k == 2 && s.nlate == 0);
-    while (t + 20 * MS < entered + NX_BCLK_GAP_US) CHECK(bclk_frames(&s, 2, 1, &t, 1, 20, 1) == NX_BCLK_W_BATTLE);
-    CHECK(bclk_frames(&s, 2, 1, &t, 1, 20, 1) == NX_BCLK_W_BOOST);
+    /* the entry's grace: battle 2 opens with a stall of late frames (its uploads): its first NX_BCLK_ENTRY_GRACE judged
+     * frames are never late; frames not judged use none of it */
+    CHECK(nx_bclk_frame(&s, 1, 2, 1, t, -1) == NX_BCLK_W_BATTLE && s.k == 2 && s.nlate == 0 && !s.frames && !s.judged);
+    CHECK(bclk_frames(&s, 2, 1, &t, 2, 20, -1) == NX_BCLK_W_BATTLE && s.frames == 2 && s.judged == 0);
+    CHECK(bclk_frames(&s, 2, 1, &t, NX_BCLK_ENTRY_GRACE, 25, 1) == NX_BCLK_W_BATTLE && s.nlate == 0);
+    CHECK(s.judged == NX_BCLK_ENTRY_GRACE);
+    /* ... the same stall from the 61st judged frame on counts: 3 late frames boost */
+    CHECK(bclk_frames(&s, 2, 1, &t, 2, 25, 1) == NX_BCLK_W_BATTLE && s.nlate == 2);
+    CHECK(bclk_frames(&s, 2, 1, &t, 1, 25, 1) == NX_BCLK_W_BOOST && s.judged == NX_BCLK_ENTRY_GRACE + 3);
     /* docked mid-battle: no action (the boost stays; docked frames decide nothing), undocked again it carries on */
     CHECK(bclk_frames(&s, 2, 0, &t, 400, 17, 0) == NX_BCLK_W_BOOST);
     CHECK(bclk_frames(&s, 2, 1, &t, 1, 17, 0) == NX_BCLK_W_BATTLE);
@@ -725,6 +730,26 @@ static int test_bclk_frames(void)
     CHECK(bclk_frames(&s, 4, 1, &t, 60, 20, 1) == NX_BCLK_W_STOCK);
     nx_bclk_frame(&s, -1, 4, 1, t, 0);
     CHECK(nx_bclk_frame(&s, 1, 5, 1, t, -1) == NX_BCLK_W_STOCK);
+
+    /* the gap after a battle's entry: frames past the grace inside 500 ms of it boost only at 500 ms */
+    {
+        nx_bclk g;
+        uint64_t u = 1000000;
+        nx_bclk_init(&g, NX_BCLK_BOOST);
+        const uint64_t entered = u;
+        CHECK(nx_bclk_frame(&g, 1, 1, 1, u, -1) == NX_BCLK_W_BATTLE);
+        CHECK(bclk_frames(&g, 1, 1, &u, NX_BCLK_ENTRY_GRACE, 1, 0) == NX_BCLK_W_BATTLE);
+        while (u + MS < entered + NX_BCLK_GAP_US) CHECK(bclk_frames(&g, 1, 1, &u, 1, 1, 1) == NX_BCLK_W_BATTLE);
+        CHECK(g.nlate >= NX_BCLK_BOOST_LATE && bclk_frames(&g, 1, 1, &u, 1, 1, 1) == NX_BCLK_W_BOOST);
+        /* the word published to the pump */
+        const nx_bclk_pub w = nx_bclk_unpack(nx_bclk_pack(&g));
+        CHECK(w.want == NX_BCLK_W_BOOST && !w.docked && w.nlate == g.nlate && w.frames == g.frames);
+        CHECK(w.judged == g.judged && w.k == 1);
+        g.k = 70001; g.frames = 0x200000; g.judged = 5; g.nlate = 30; g.docked = 1; g.want = NX_BCLK_W_STOCK;
+        const nx_bclk_pub x = nx_bclk_unpack(nx_bclk_pack(&g));
+        CHECK(x.k == (70001u & 0xFFFFu) && x.frames == 0xFFFFFu && x.judged == 5 && x.nlate == 30 && x.docked);
+        CHECK(x.want == NX_BCLK_W_STOCK);
+    }
 
     /* FF7_BATTLE_CLOCK=1: 384 MHz in battles, never the boost */
     nx_bclk_init(&s, NX_BCLK_BATTLE);
@@ -750,7 +775,7 @@ static int test_bclk_pump(void)
 {
     nx_bclk_apm s;
     nx_bclk_action a;
-    char line[128];
+    char line[160], warn[256];
     uint64_t t = 10000000;
     nx_bclk_apm_init(&s, STOCK);
     /* outside battles: nothing set */
@@ -759,39 +784,58 @@ static int test_bclk_pump(void)
     a = bstep(&s, NX_BCLK_W_BATTLE, 1, 0, 0, t, 1);
     CHECK(a.act == NX_BCLK_ACT_SET && a.conf == NX_BCLK_BATTLE_CONF && a.k == 1 && !a.why[0] && s.set == a.conf);
     CHECK(bstep(&s, NX_BCLK_W_BATTLE, 1, 0, 0, t + 10 * MS, 1).act == NX_BCLK_ACT_NONE);
-    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line) == 0);   /* no line before its end */
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) == 0);   /* no line before its end */
     a = bstep(&s, NX_BCLK_W_BOOST, 1, 0, 0, t + 2000 * MS, 1);
     CHECK(a.act == NX_BCLK_ACT_SET && a.conf == NX_BCLK_BOOST_CONF && s.set == NX_BCLK_BOOST_CONF);
     CHECK(bstep(&s, NX_BCLK_W_BATTLE, 1, 0, 0, t + 7500 * MS, 1).conf == NX_BCLK_BATTLE_CONF);
     CHECK(bstep(&s, NX_BCLK_W_BOOST, 1, 0, 0, t + 9000 * MS, 1).conf == NX_BCLK_BOOST_CONF);
+    nx_bclk_apm_counts(&s, 7, 9, 9);       /* another battle's counts: not this one's */
+    nx_bclk_apm_counts(&s, 1, 600, 590);   /* the game thread's last counts for battle 1, before the leave's step */
     a = bstep(&s, NX_BCLK_W_STOCK, 1, 0, 0, t + 10000 * MS, 1);
     CHECK(a.act == NX_BCLK_ACT_SET && a.conf == STOCK && !strcmp(a.why, "left") && a.k == 1 && s.set == STOCK);
-    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line) > 0);
-    CHECK(!strcmp(line, "nx: battle clock: battle 1: 384 MHz, boosted 2 time(s), 6.5 s at 460.8 MHz"));
-    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line) == 0);   /* once */
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && !warn[0]);
+    CHECK(!strcmp(line, "nx: battle clock: battle 1: 384 MHz, boosted 2 time(s), 6.5 s at 460.8 MHz, 590 frame(s) "
+                        "judged"));
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) == 0);   /* once */
     CHECK(bstep(&s, NX_BCLK_W_STOCK, 1, 0, 0, t + 10100 * MS, 1).act == NX_BCLK_ACT_NONE);
     /* battle 2, no boost */
     t += 20000 * MS;
     bstep(&s, NX_BCLK_W_BATTLE, 2, 0, 0, t, 1);
     bstep(&s, NX_BCLK_W_STOCK, 2, 0, 0, t + 3000 * MS, 1);
-    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line) > 0);
-    CHECK(!strcmp(line, "nx: battle clock: battle 2: 384 MHz, boosted 0 time(s), 0.0 s at 460.8 MHz"));
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0);
+    CHECK(!strcmp(line, "nx: battle clock: battle 2: 384 MHz, boosted 0 time(s), 0.0 s at 460.8 MHz, 0 frame(s) judged"));
+    CHECK(!warn[0]);   /* no frames counted: too short to say anything */
+    /* a battle of NX_BCLK_BLIND_FRAMES frames or more that judged none: said (the signals are gone) */
+    bstep(&s, NX_BCLK_W_BATTLE, 4, 0, 0, t, 1);
+    nx_bclk_apm_counts(&s, 4, NX_BCLK_BLIND_FRAMES, 0);
+    bstep(&s, NX_BCLK_W_STOCK, 4, 0, 0, t + 6000 * MS, 1);
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && HAS(line, "battle 4:"));
+    CHECK(HAS(warn, "nx: battle clock: battle 4: no frame judged in 300 frames: ") && HAS(warn, "ff7_platform_window"));
+    /* ... one frame judged, or a shorter battle: not said */
+    bstep(&s, NX_BCLK_W_BATTLE, 6, 0, 0, t, 1);
+    nx_bclk_apm_counts(&s, 6, 5000, 1);
+    bstep(&s, NX_BCLK_W_STOCK, 6, 0, 0, t, 1);
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && !warn[0]);
+    bstep(&s, NX_BCLK_W_BATTLE, 7, 0, 0, t, 1);
+    nx_bclk_apm_counts(&s, 7, NX_BCLK_BLIND_FRAMES - 1, 0);
+    bstep(&s, NX_BCLK_W_STOCK, 7, 0, 0, t, 1);
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && !warn[0]);
     /* a docked battle: said once, nothing set, no line */
     a = bstep(&s, NX_BCLK_W_STOCK, 3, 1, 0, t, 1);
     CHECK(a.act == NX_BCLK_ACT_SAY_DOCKED && a.k == 3 && s.set == STOCK);
     CHECK(bstep(&s, NX_BCLK_W_STOCK, 3, 1, 0, t, 1).act == NX_BCLK_ACT_NONE);
     CHECK(bstep(&s, NX_BCLK_W_STOCK, 5, 1, 0, t, 1).act == NX_BCLK_ACT_NONE);   /* said once only */
-    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line) == 0 && s.set == STOCK);
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) == 0 && s.set == STOCK);
     /* a missed leave (the pump behind): battle 6 begins while battle 5's clocks are in place: battle 5's line */
     nx_bclk_apm_init(&s, STOCK);
     bstep(&s, NX_BCLK_W_BATTLE, 5, 0, 0, t, 1);
     bstep(&s, NX_BCLK_W_BOOST, 5, 0, 0, t + 1000 * MS, 1);
     a = bstep(&s, NX_BCLK_W_BATTLE, 6, 0, 0, t + 3000 * MS, 1);
     CHECK(a.act == NX_BCLK_ACT_SET && a.conf == NX_BCLK_BATTLE_CONF && a.k == 6);
-    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line) > 0);
-    CHECK(!strcmp(line, "nx: battle clock: battle 5: 384 MHz, boosted 1 time(s), 2.0 s at 460.8 MHz"));
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0);
+    CHECK(!strcmp(line, "nx: battle clock: battle 5: 384 MHz, boosted 1 time(s), 2.0 s at 460.8 MHz, 0 frame(s) judged"));
     bstep(&s, NX_BCLK_W_STOCK, 6, 0, 0, t + 4000 * MS, 1);
-    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line) > 0 && HAS(line, "battle 6: 384 MHz, boosted 0 time(s)"));
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && HAS(line, "battle 6: 384 MHz, boosted 0 time(s)"));
 
     /* the teardown inside a boosted battle: stock, its line */
     nx_bclk_apm_init(&s, STOCK);
@@ -799,7 +843,7 @@ static int test_bclk_pump(void)
     bstep(&s, NX_BCLK_W_BOOST, 1, 0, 0, t + 1000 * MS, 1);
     a = bstep(&s, NX_BCLK_W_BOOST, 1, 0, 1, t + 1500 * MS, 1);
     CHECK(a.act == NX_BCLK_ACT_SET && a.conf == STOCK && !strcmp(a.why, "the game's teardown") && s.set == STOCK);
-    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line) > 0 && HAS(line, "boosted 1 time(s), 0.5 s at 460.8 MHz"));
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && HAS(line, "boosted 1 time(s), 0.5 s at 460.8 MHz"));
     CHECK(bstep(&s, NX_BCLK_W_BOOST, 1, 0, 1, t + 1600 * MS, 1).act == NX_BCLK_ACT_NONE);   /* nothing raised again */
     /* an exit path inside a battle: stock back; none when stock is in place */
     nx_bclk_apm_init(&s, STOCK);
@@ -840,7 +884,7 @@ static int test_bclk_pump(void)
     CHECK(a.act == NX_BCLK_ACT_SET && a.conf == STOCK);
     nx_bclk_apm_done(&s, &a, 1, t);
     CHECK(s.set == STOCK && s.restore_tries == 0 && nx_bclk_apm_exit(&s, "exit").act == NX_BCLK_ACT_NONE);
-    CHECK(nx_bclk_apm_take_line(&s, line, 8) == 0);   /* a line that does not fit: none */
+    CHECK(nx_bclk_apm_take_line(&s, line, 8, warn, sizeof warn) == 0);   /* a line that does not fit: none */
     return 0;
 }
 

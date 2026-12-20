@@ -253,3 +253,33 @@ def test_hitch_kept_textures():
     assert a["tex_kept"] == (16, 6.0) and a["tex_mod"] == (2, 1.1) and a["tex_game"] == (17, 10.4) and a["interp"] == 0.0
     assert "tex_kept" not in b and b["tex_mod"] == (2, 1.1)
     mod.report(r)
+
+
+BCLK_LOG = """\
+[    1.000] nx: battle clock: FF7_BATTLE_CLOCK=2 (unset: Switch 1's default): handheld battles run at 0x00020004
+[    5.000] nx: perf: mode 1 n 300 undrawn 0 | work 6.0/12.0 limit 1.0 bgfx.frame 7.0/9.0 | gpu 11.0/13.0 | draws 300 | apm mixed
+[    9.000] nx: battle clock: battle 1 (left): 0x00020003 (1020/307.2/1331.2 MHz) rc 0x0 (late frames 0 of the last 30)
+[    9.001] nx: battle clock: battle 1: 384 MHz, boosted 2 time(s), 6.5 s at 460.8 MHz, 590 frame(s) judged
+[   20.000] nx: battle clock: battle 2: 384 MHz, boosted 0 time(s), 0.0 s at 460.8 MHz, 0 frame(s) judged
+[   20.001] nx: battle clock: battle 2: no frame judged in 400 frames: the battle clock saw no frame ends
+[   30.000] nx: battle clock: battle 3: 384 MHz, boosted 1 time(s), 0.5 s at 460.8 MHz
+"""
+
+
+def test_battle_clock_lines_and_summary():
+    """Switch 1's battle clock (S1c Task 14): its lines listed; per battle boosts, s at 460.8 MHz, frames judged
+    (battle 3: a line without the judged count, "-"); totals 3 battles, 2 boosted, 3 boosts, 7.0 s."""
+    mod = load()
+    r = mod.analyse(BCLK_LOG.splitlines())
+    assert len(r["bclk"]) == 6
+    assert [b["k"] for b in r["bclk_battles"]] == [1, 2, 3]
+    assert r["bclk_battles"][0] == {"k": 1, "boosts": 2, "boost_s": 6.5, "judged": 590}
+    assert r["bclk_battles"][2]["judged"] is None
+    out = "\n".join(mod.report(r))
+    assert "battle clock (FF7_BATTLE_CLOCK):" in out
+    assert "  nx: battle clock: battle 2: no frame judged in 400 frames" in out
+    assert "3 battle(s), 2 boosted, 3 boost(s), 7.0 s at 460.8 MHz" in out
+    rows = [l.split() for l in out.splitlines() if l.startswith("   ") and l.split()[0].isdigit()]
+    assert rows == [["1", "2", "6.5", "590"], ["2", "0", "0.0", "0"], ["3", "1", "0.5", "-"]]
+    # a log without the battle clock: no section
+    assert "battle clock (FF7" not in "\n".join(mod.report(analysed()))

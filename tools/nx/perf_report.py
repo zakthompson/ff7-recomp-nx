@@ -9,7 +9,9 @@ undrawn frames; for work, limit, bgfx.frame, rt submit, flip, swap, finish, cmds
 frame-weighted average and the p95 of the windows' maxima; the render thread's swap-to-swap intervals per bucket;
 resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
 the sys lines (clocks and apm configurations seen, cpu% and idle% averages, the render thread's cores, the audio mix,
-underruns), the GPU timer's rate check, the experiments' own lines, and the two splits: mode 1's windows per apm
+underruns), the GPU timer's rate check, the experiments' own lines, Switch 1's battle clock (FF7_BATTLE_CLOCK, S1c Task
+14: its "nx: battle clock: ..." lines and a summary per battle: boosts, seconds at 460.8 MHz, frames judged), and the
+two splits: mode 1's windows per apm
 configuration (battle clock split) and per glFinish state (battle finish split), side by side. Last the hitches (a
 game frame, or the render frame made of it, over 50 ms; "nx: perf: hitch ..." lines): a count per mode with the file
 calls' average time and failures, the slowest ten (by the game frame, or its own render frame when longer; with the
@@ -49,6 +51,9 @@ SYS_KEYS = ("cpu", "gpu", "emc", "conf", "dock", "game", "render", "core", "rc0"
             "i1", "i2", "mix", "underruns")
 APM_RE = re.compile(r"nx: perf: apm .*")
 FIN_RE = re.compile(r"nx: perf: glfinish.*")
+BCLK_RE = re.compile(r"nx: battle clock: .*")
+BCLK_BATTLE_RE = re.compile(r"nx: battle clock: battle (\d+): 384 MHz, boosted (\d+) time\(s\), ([\d.]+) s at 460\.8 MHz"
+                            r"(?:, (\d+) frame\(s\) judged)?$")
 GPU_RE = re.compile(r"nx: perf: gpu timer.*")
 HITCH_RE = re.compile(
     r"nx: perf: hitch mode (?P<mode>-?\d+) field (?P<field>-|\d+) battle (?P<battle>-|\d+) frame (?P<frame>[\d.]+) ms \| "
@@ -204,6 +209,7 @@ def analyse(lines, start=None, end=None):
     started = start is None
     modes, by_apm, by_fin = {}, {}, {}
     sys_lines, apm_lines, fin_lines, gpu_lines = [], [], [], []
+    bclk_lines, bclk_battles = [], []
     hitches, hitches_lost = [], 0
     current = {}   # mode -> the groups its latest mode line went to (its res and interp lines follow it)
     for line in lines:
@@ -275,6 +281,14 @@ def analyse(lines, start=None, end=None):
         if m:
             sys_lines.append(dict(zip(SYS_KEYS, (v if v is not None else "-" for v in m.groups()))))
             continue
+        m = BCLK_RE.search(line)
+        if m:
+            bclk_lines.append(m.group(0))
+            b = BCLK_BATTLE_RE.search(line)
+            if b:
+                bclk_battles.append({"k": int(b.group(1)), "boosts": int(b.group(2)), "boost_s": float(b.group(3)),
+                                     "judged": int(b.group(4)) if b.group(4) is not None else None})
+            continue
         m = APM_RE.search(line)
         if m:
             apm_lines.append(m.group(0))
@@ -287,7 +301,8 @@ def analyse(lines, start=None, end=None):
         if m:
             gpu_lines.append(m.group(0))
     return {"modes": modes, "by_apm": by_apm, "by_finish": by_fin, "sys": sys_lines, "apm": apm_lines,
-            "finish": fin_lines, "gpu": gpu_lines, "hitches": hitches, "hitches_lost": hitches_lost}
+            "finish": fin_lines, "gpu": gpu_lines, "hitches": hitches, "hitches_lost": hitches_lost,
+            "bclk": bclk_lines, "bclk_battles": bclk_battles}
 
 
 def avg_of(g, key):
@@ -475,6 +490,23 @@ def hitches_text(hitches, lost):
     return out
 
 
+def battle_clock_text(lines, battles):
+    """the battle clock's own lines, then per battle its boosts, seconds at 460.8 MHz and frames judged, and the totals"""
+    if not lines:
+        return []
+    out = ["battle clock (FF7_BATTLE_CLOCK):"]
+    out.extend("  " + a for a in lines)
+    if battles:
+        out.append("battle clock per battle:   battle  boosts  s@460.8  judged")
+        for b in battles:
+            judged = "-" if b["judged"] is None else str(b["judged"])
+            out.append(f"  {b['k']:>29}  {b['boosts']:>6}  {b['boost_s']:>7.1f}  {judged:>6}")
+        boosted = sum(1 for b in battles if b["boosts"])
+        out.append(f"  {len(battles)} battle(s), {boosted} boosted, {sum(b['boosts'] for b in battles)} boost(s), "
+                   f"{sum(b['boost_s'] for b in battles):.1f} s at 460.8 MHz")
+    return out
+
+
 def report(r):
     out = []
     timer = [g for g in r["gpu"] if not g.startswith("nx: perf: gpu timer rate")]
@@ -490,6 +522,7 @@ def report(r):
     if r["finish"]:
         out.append("glFinish (FF7_GL_NOFINISH):")
         out.extend("  " + a for a in r["finish"])
+    out.extend(battle_clock_text(r.get("bclk", []), r.get("bclk_battles", [])))
     out.extend(battle_split(r["by_apm"]))
     out.extend(finish_split(r["by_finish"]))
     out.extend(hitches_text(r.get("hitches", []), r.get("hitches_lost", 0)))

@@ -900,6 +900,75 @@ gone. Claude moves the folders aside rather than deleting them, so a mistake cos
   line has 3 distinct cores; the third Play is the fast path; no crash and nothing not-expected above. Then Claude
   records the numbers in `docs/NX_NOTES.md` ("Mod cache markers and Prepare").
 
+### Q-S1c-10: the battle clock on Switch 1 (FF7_BATTLE_CLOCK's default, the heavy six-mod set, FF7_PERF=1; 6 or more battles with the heaviest fight available; about 20 minutes)
+
+Status: **open** (queued 2026-12-20, S1c loading stops Task 14). Handheld throughout, the heavy six-mod set all
+prepared (as Q-S1c-8 leaves the cache), no clock knob set: the default is what is measured.
+
+Why: Q-S1c-9 measured battles at 384 MHz with about 1.2% of frames over 25 ms (3.4% at stock), the slow frames in
+bursts during big effects. Task 14 makes that the default: Switch 1's handheld battles run the GPU at 384 MHz (apm
+`0x00020004`) and boost to 460.8 MHz (`0x92220008`) only while frames run late; fields, menus and the world map stay at
+stock. This entry checks three things: battles hold the 384 MHz result or better, the boost fires during big effects
+(not in the battle's first frames, which the entry grace leaves out), and nothing stays raised outside battles or after
+an exit.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 14 commit,
+  then `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out
+  build/q-switch1` (the same `--out` as Q-S1c-8, so the lift is reused: Task 14 changes FFNx's library and the
+  runtime, not the lift). Expected: exit 0 and `stage: ... for switch1`. Push with `--push-only --out build/q-switch1`
+  when FTP is up.
+- **Card (Claude, over FTP):**
+  - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside (a new folder under `logs/`), and
+    list `atmosphere/crash_reports/`.
+  - `config/env.txt`: `FF7_PERF=1`. Take out any `FF7_BATTLE_CLOCK` (the default, 2, is measured), `FF7_PERF_APM_ALT`
+    (it turns the policy off), `FF7_PREPARE_THREADS`, and any `FF7_GL_NOFINISH`, `FF7_GL_BUFRING` or `FF7_PATH_INDEX`
+    (all at their defaults). Claude records the file before and after.
+  - `config/launcher.json`: read, not edited. The six mods are on and their cache is prepared; otherwise Claude tells
+    Zak, as in Q-S1c-8.
+  - Do not touch `prod.keys`, `title.keys` or other key files, saves, or `atmosphere/`. Claude changes only
+    `config/env.txt` and `logs/`.
+- **Zak's steps.** Handheld throughout; Claude says "go" once the card is ready. Nothing on screen shows the clock: the
+  boosts are in the log only, so play normally.
+  - When HOME and docking are safe: while walking a field, and on hbmenu. Not safe: during a field fade, the battle
+    swirl, a battle (from the swirl to the field coming back), the save screen, or the black screen after Quit to
+    launcher. Do not dock at all during this entry: a docked battle sets nothing and does not count.
+  1. Close ftpd (press Plus) and start "FF7 Recomp NX" from the donor title. Press Play. If the "Preparing mods" dialog
+     shows for more than a few seconds, say so (the cache was not all prepared). At the title, load a save near the
+     heaviest fight available: a boss, and limit breaks and a summon if possible.
+  2. Walk a field for about 30 s. The screen shows the field as usual. (This is the stock baseline in the sys lines.)
+  3. Fight 6 or more battles, the heaviest fight among them. Screen: the swirl, then the battle; at the end the victory
+     screen, then the field again. Use limit breaks and a summon when you can. Let one battle run 30 s or more after its
+     effects die down (choose no command for a while: that is the quiet spell the boost should drop back in).
+  4. Walk a field for about 30 s after the last battle.
+  5. Quick menu (hold Minus, press Plus) -> Quit to launcher (black for up to 15 s; press nothing), then Exit: hbmenu
+     shows. Start ftpd and tell Claude "battles done"; Claude pulls the logs.
+  6. Optional, if there is time: Claude says go, start the game again, enter a battle and, once the battle screen
+     shows, press HOME and close the software (the system exit path, restoring stock from inside a battle). Then start
+     it once more and, at the title, Quick menu -> Quit to launcher -> Exit. Start ftpd and tell Claude "session done".
+     Claude pulls the logs and restores `config/env.txt` as it was before this entry.
+- **What Claude reads** (strings checked against `src/nx/nx_perf_sys.c` and `src/nx/nx_perf.c` on 2026-12-20), in
+  nx.log, then `tools/nx/perf_report.py logs/nx.log` (its "battle clock" section sums the battles):
+  - The start-up line: `nx: battle clock: FF7_BATTLE_CLOCK=2 (unset: Switch 1's default): handheld battles run at
+    0x00020004 ...`.
+  - One line per battle: `nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s)
+    judged`. The judged count should be most of the battle's frames.
+  - With FF7_PERF, one line per change: `nx: battle clock: battle <k>: 0x92220008 (... MHz) rc 0x0 (late frames <n> of
+    the last 30); apm reads back 0x92220008, ... clocks now <cpu>/<gpu>/<mem> MHz ...`; the GPU reads 384 in battles
+    and 460 while boosted, and the `(left)` change sets `0x00020003`.
+  - The field sys lines read the stock configuration (`apm conf 0x00020003`, GPU 307).
+  - Not expected: `failed (rc`, `no frame judged in`, `docked: nothing set`, a new `atmosphere/crash_reports/` entry.
+    After the optional HOME close, the next start's first sys line reads stock.
+- **Expected:**
+  - Battle windows (mode 1) with frames over 25 ms at about 1.2% (Q-S1c-9's 384 MHz) or better.
+  - Boosts during the big effects (limits, summons, the boss's attacks), each back to 384 within about 5 s of them; a
+    few seconds at 460.8 MHz per heavy battle, none or little in light ones.
+  - Fields at stock; clean exits.
+- **Watch for:** boosts that come only in a battle's first seconds after the 60-frame grace (the entry's uploads still
+  counted as GPU-late), or none at all in the heaviest fight with frames over 25 ms in its windows (the rule too strict).
+  Either is a reason to revisit the rule's numbers, not a failure.
+- **Pass:** battle frames over 25 ms at or under about 1.2%; every battle has its line with frames judged; fields at
+  stock; no `failed (rc` or `no frame judged` line; no crash. Then Claude records the numbers in `docs/NX_NOTES.md`
+  ("Loading stops (S1c)", the battle clock paragraph).
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title

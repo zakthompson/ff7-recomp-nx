@@ -449,11 +449,32 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_PATH_INDEX_MAX_KB` | 8192 | Memory the index may hold (1 to 4194304); over it, folders not listed yet stay unlisted and are looked up on the card, with one `[paths] index cap reached` line. |
 | `FF7_GL_BUFRING` | 1 (Switch 1) | bgfx writes each dynamic buffer update through a ring of 3 GL buffers (`patches/bgfx/nx-0007`), so an update never waits for the GPU. `0`: stock. Ignored on Switch 2 (Vulkan). |
 | `FF7_GL_NOFINISH` | 1 (Switch 1) | bgfx's `flip()` skips its `glFinish` after the swap. `0` stock, `alt` every second battle (an experiment). Only useful with the ring on; skipping alone just moves the stall to the buffer update. Ignored on Switch 2. |
+| `FF7_BATTLE_CLOCK` | 2 (Switch 1) | Handheld battles run the GPU at 384 MHz (apm `0x00020004`, 1020/384/1331.2) and boost to 460.8 MHz (`0x92220008`, 1020/460.8/1331.2) while frames run late: 3 of the last 30 drawn frames late (below); back to 384 after 5 s without a late frame; at most one change per 500 ms; leaving the battle sets stock at once. `1`: 384 MHz, no boost. `0`: stock everywhere. Anything else: the default, with one line. Fields, menus and the world map stay at the stock configuration read at start-up, which every exit path sets back. Docked, nothing is set. Off when `FF7_PERF_APM_ALT` is set (the experiment wins, one line). Each battle logs `nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s) judged`; with `FF7_PERF=1` each change is logged too, and `tools/nx/perf_report.py` sums the battles. Ignored on Switch 2. `src/nx/nx_perf.c` (the rules), `src/nx/nx_perf_sys.c` (the apm calls). |
 | `FF7_TEXKEEP_MB` | 64 | Mod replacement textures kept on the GPU after the game frees them, so a return to a field does not decode them again (`patches/ffnx/nx-0024`). 0 off, up to 2048. |
 | `FF7_SWIRL_KEEP` | 1 | The battle swirl's framebuffer capture textures are kept between captures (`patches/ffnx/nx-0023`). `0`: stock. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
 over 25 ms from 5.1% to 1.9%.
+
+The battle clock (`FF7_BATTLE_CLOCK`, S1c Task 14). Q-S1c-9 (heavy mods, 7 battles, handheld) had battles alternate
+between stock 307.2 MHz and 384 MHz: frames over 25 ms were about 3.4% at stock and about 1.2% at 384 MHz. The slow
+frames come in mid-battle bursts during big effects and on the victory screen; the battle's first frame (0.45-0.7 s)
+is CPU and file work that no GPU clock helps. So battles get 384 MHz, and 460.8 MHz only while frames are late for the
+GPU's sake, not for whole battles.
+
+A drawn frame is late when the game thread's interval from the previous drawn frame is over 17.5 ms, its own work is
+under 16 ms, and FFNx's frame limiter waited under 0.5 ms (it had no time left). The work is the interval less the
+limiter's wait and `bgfx::frame`, as FF7_PERF's work column counts it. This leaves out:
+- CPU loads, such as the battle's first frame (about 500 ms of work), which a clock cannot help;
+- frames paced at 30 or 15 FPS by the limiter, or slowed by the slow-motion booster (the limiter still waits);
+- a battle's first 60 judged frames (`NX_BCLK_ENTRY_GRACE`): the entry's uploads are render-thread work, not effects;
+- frames with no limiter wait or `bgfx::frame` end seen since the previous one (the "Original" rate, movies, the quick
+  menu's held frames): not judged.
+
+The battle line's "frame(s) judged" shows the rule saw the frames. A battle of 300 frames or more with none judged
+logs a second line saying so (the stamps in `ff7_platform_window` or the limiter are no longer reached), so the policy
+cannot silently do nothing. The game thread decides once per drawn frame and publishes one atomic word; the main
+thread's pump makes the apm calls. A failed call turns the policy off for the run (stock, one line).
 
 ### Mod cache markers and Prepare
 
@@ -487,9 +508,14 @@ game closes. While it runs, the Play dialog shows the files and GB done and, aft
 left; B skips it and the game unpacks the rest at first use.
 
 Heavy-mod result (Q-S1c-5, six mods, 21 GB, 54 minutes the first time): extracts in the game 0, field hitches 58 to 22,
-battle hitches 72 to 32 compared with a 2 GB budget. Field transitions are still about 0.5-0.65 s with heavy mods; the
-next levers are Tasks 12 and 13 (Prepare speed and fair order across mods) and the failed opens into `direct/menu` and
-`direct/char`, which `FF7_PROBE_SKIP` keeps because a mod may supply files there.
+battle hitches 72 to 32 compared with a 2 GB budget. Field transitions are still about 0.5-0.65 s with heavy mods.
+Tasks 12 and 13 have landed since (Prepare's speed and fair order across mods, and "Everything that fits" as Switch 1's
+default; Q-S1c-8 measures them), and Task 14 added the battle clock above for slow frames inside battles. The levers
+still open for the stops themselves:
+- the failed opens into `direct/menu` and `direct/char` on field entry (about 80-160 ms), which `FF7_PROBE_SKIP` keeps
+  because a mod may supply files there;
+- mod texture loads on field entry (about 270-365 ms);
+- battle entry's time that no timer accounts for yet.
 
 ## Release 0.1.0 (2026-12-16)
 
