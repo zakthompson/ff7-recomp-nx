@@ -90,7 +90,8 @@ target_compile_options(m_oggvorbis PRIVATE -O2 -w)
 set(RT "${R}/external/pcrecomp/runtime/recomp32")
 add_library(m_mods STATIC
   ${R}/src/mods/iro.cpp ${R}/src/mods/modinfo.cpp ${R}/src/mods/mods.cpp ${R}/src/mods/runtimevar.cpp ${R}/src/mods/hext.cpp
-  ${R}/src/mods/lzs.c ${R}/src/host/ff7_trail.c ${RT}/guest_mem.c ${RT}/guest_mem_posix.c ${R}/src/hle/ff7_paths.c)
+  ${R}/src/mods/lzs.c ${R}/src/host/ff7_trail.c ${RT}/guest_mem.c ${RT}/guest_mem_posix.c ${R}/src/hle/ff7_paths.c
+  ${R}/src/hle/ff7_path_index.c)
 target_include_directories(m_mods PRIVATE "${R}/src/mods" "${RT}" "${LZMA}" "${R}/external/deps/pugixml/src"
                            "${R}/external/pcrecomp/runtime/win32hle")
 target_compile_options(m_mods PRIVATE -w)

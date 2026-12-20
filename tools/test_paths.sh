@@ -2,7 +2,9 @@
 # Builds and runs tests/hle/test_paths.c on the host: src/hle/ff7_paths.c against the test's own
 # getcwd/stat/opendir stubs (renamed in via -D) and a stub mod redirect. Then tests/hle/test_files.c:
 # src/hle/ff7_files.c (read buffers) against the real libc, and tests/hle/test_probe_skip.c: src/hle/ff7_probe_skip.c
-# (FFNx's probes into folders that are not there) with a fake card and mod overlay. Output goes to build/test_paths.
+# (FFNx's probes into folders that are not there) with a fake card and mod overlay, and tests/hle/test_path_index.c:
+# src/hle/ff7_path_index.c (the in-memory index of the game folder and the mod cache) on a fake filesystem and on real
+# temp folders, under -fsanitize=thread when the host compiler has it (else address). Output goes to build/test_paths.
 # usage: bash tools/test_paths.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,3 +26,12 @@ CC="${CC:-clang}"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -c "$ROOT/tests/hle/test_probe_skip.c" -o "$O/test_probe_skip.o"
 "$CC" "$O/ff7_probe_skip.o" "$O/test_probe_skip.o" -lpthread -o "$O/test_probe_skip"
 "$O/test_probe_skip"
+# The index's test runs 8 threads: ThreadSanitizer when this compiler can build and run with it, else AddressSanitizer.
+SAN=-fsanitize=address
+printf 'int main(void){return 0;}\n' > "$O/san_probe.c"
+if "$CC" -fsanitize=thread "$O/san_probe.c" -o "$O/san_probe" 2>/dev/null && "$O/san_probe" 2>/dev/null; then SAN=-fsanitize=thread; fi
+echo "[test_paths] test_path_index under $SAN"
+"$CC" -O1 -g -Wall -Werror $SAN -I"$ROOT/src/hle" -c "$ROOT/src/hle/ff7_path_index.c" -o "$O/ff7_path_index.o"
+"$CC" -O1 -g -Wall -Werror $SAN -I"$ROOT/src/hle" -c "$ROOT/tests/hle/test_path_index.c" -o "$O/test_path_index.o"
+"$CC" $SAN "$O/ff7_path_index.o" "$O/test_path_index.o" -lpthread -o "$O/test_path_index"
+"$O/test_path_index"

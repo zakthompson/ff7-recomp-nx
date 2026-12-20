@@ -108,6 +108,7 @@ add_library(ff7_core STATIC
   "${FF7HLE}/ff7_paths.c"
   "${FF7HLE}/ff7_files.c"
   "${FF7HLE}/ff7_probe_skip.c"
+  "${FF7HLE}/ff7_path_index.c"
   "${FF7HLE}/ff7_virtual.c"
   "${FF7HLE}/ff7_af3dn.c"
   "${FF7HLE}/ff7_user32.c"

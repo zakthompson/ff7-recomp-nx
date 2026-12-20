@@ -19,7 +19,8 @@ echo "[test_mods] guest memory: $([ "$FLAT" = ON ] && echo flat || echo base)"
 rm -rf "$OUT"; mkdir -p "$OUT"
 "${PY:-py}" -I "$ROOT/tests/mods/make_test_mods.py" "$OUT/data"
 cd "$OUT"
-"$CC" -c -O1 ${MEMDEFS[@]+"${MEMDEFS[@]}"} -I"$ROOT/src/mods" -I"$RT" -I"$ROOT/external/deps/lzma" "$ROOT/src/mods/lzs.c" "$ROOT/src/host/ff7_trail.c" "$ROOT/external/deps/lzma/LzmaDec.c" ${MEMSRC[@]+"${MEMSRC[@]}"}
+"$CC" -c -O1 ${MEMDEFS[@]+"${MEMDEFS[@]}"} -I"$ROOT/src/mods" -I"$RT" -I"$ROOT/external/deps/lzma" "$ROOT/src/mods/lzs.c" "$ROOT/src/host/ff7_trail.c" "$ROOT/external/deps/lzma/LzmaDec.c" \
+  "$ROOT/src/hle/ff7_path_index.c" ${MEMSRC[@]+"${MEMSRC[@]}"}
 "$CXX" -std=c++20 -O1 -D_CRT_SECURE_NO_WARNINGS ${MEMDEFS[@]+"${MEMDEFS[@]}"} -I"$ROOT/src/mods" -I"$RT" -I"$ROOT/external/deps/lzma" -I"$ROOT/external/deps/pugixml/src" \
   "$ROOT/tests/mods/test_mods.cpp" "$ROOT/src/mods/iro.cpp" "$ROOT/src/mods/modinfo.cpp" "$ROOT/src/mods/mods.cpp" "$ROOT/src/mods/runtimevar.cpp" "$ROOT/src/mods/hext.cpp" \
   "$ROOT/external/deps/pugixml/src/pugixml.cpp" *.o -o test_mods.exe
@@ -31,7 +32,7 @@ if [ "$FLAT" != ON ]; then
   # hext writes against the guest window: memory not committed is an error row, not a fault
   "$CXX" -std=c++20 -O1 -DFF7_HEXT_FRAME_HOOK=1 -I"$ROOT/src/mods" -I"$ROOT/src/interp" -I"$RT" -I"$ROOT/external/pcrecomp/runtime/win32hle" \
     -I"$ROOT/src/hle" "$ROOT/tests/mods/test_hext_guest.cpp" "$ROOT/src/host/ff7_hext.cpp" "$ROOT/src/mods/hext.cpp" \
-    ff7_paths.o guest_mem.o guest_mem_posix.o -o test_hext_guest.exe
+    ff7_paths.o ff7_path_index.o guest_mem.o guest_mem_posix.o -o test_hext_guest.exe
   rm -rf hext && mkdir hext
   ./test_hext_guest.exe "$OUT/hext" 2>/dev/null
 fi
