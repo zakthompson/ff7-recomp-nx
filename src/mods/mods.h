@@ -27,7 +27,7 @@
  * archive, so with the path index on (src/hle/ff7_path_index.h) its files are found in memory, not with a stat per
  * open. A folder without a stamp, with another archive's, or whose stamp cannot be written is checked on the card as
  * before (a file older than the archive is extracted again). .ff7r-prepared (ff7_mods_prepare below: every file of the
- * folder's plan is there) holds one line "ff7r-prepared 1 <plan hash, 16 hex digits> <bytes> <files> <too big> <over
+ * folder's plan is there) holds one line "ff7r-prepared 2 <plan hash, 16 hex digits> <bytes> <files> <too big> <over
  * the budget> <unreadable>\n" (decimal); it is removed when the size limit deletes a file of that folder. Neither name is ever
  * served from an archive.
  */
@@ -42,32 +42,43 @@ extern "C" {
 int ff7_mods_load(const char *profile_path, const char *cache_dir);
 
 /* Prepare: after ff7_mods_load (of the game's mod cache, <files>/modcache), extracts into the cache what first use would
- * extract, within the budget, so the game never extracts in a frame. Single-threaded: the caller's thread (the
- * launcher's Play, or the game before its first frame). It holds the mods' lock throughout, as a redirect's extraction
- * does; `cancelled` and `progress` are called with it held and must not call ff7_mods_*.
+ * extract, within the budget, so the game never extracts in a frame. Called by the launcher's Play only (the game never
+ * calls it). It holds the mods' lock throughout, as a redirect's extraction does. Workers (S1c Task 12):
+ * FF7_PREPARE_THREADS (1..4, default 3; set: one line; anything else: the default, one line) threads extract, the
+ * caller's one of them (1: no thread started), each through its own handle on each archive; all are joined before it
+ * returns. `cancelled` and `progress` are called from one thread at a time (the caller's or a worker's), with the mods'
+ * lock held, and must not call ff7_mods_*.
  *
  * What (D6): for each game path, its overrides in priority order up to and including the first one no run-time
  * condition applies to; every override of a path under flevel.lgp/ (ff7_mods_redirect_nth's fallback). Each archive
  * mod's entries in this order: compressed first, then stored length, smallest first.
- * The budget: min(budget_bytes, 0.8 x the mod cache's size limit when one is set), shared by the mods in the profile's
- * order, each entry counted at its unpacked size (an LZS entry at its stored length: its size is known only by
- * unpacking it); an entry that does not fit is over the budget and the next ones are still tried. A compressed entry
- * that may unpack to over 64 MB is left to first use (too_big): an LZMA entry by the size at its head, an LZS entry
- * stored in over 64 MB / 144 * 17 bytes (its worst ratio). So is an entry that cannot be read (said at each run). A
- * path ff7_mods_redirect never serves from a mod (FFNx's field shadow shaders; its post shaders while kept) is never
- * planned. The card's free space less reserve_bytes is the other limit: reached, the run stops (space_stop).
+ * The order across mods (Task 12): the mods' lists merged into one queue, each step taking the next entry of the mod
+ * with the fewest stored bytes taken so far (ties: the profile's order). The budget: min(budget_bytes, 0.8 x the mod
+ * cache's size limit when one is set), spent along that queue, each entry counted at its unpacked size (an LZS entry at
+ * its stored length: its size is known only by unpacking it); an entry that does not fit is over the budget and the next
+ * ones are still tried. A compressed entry that may unpack to over 64 MB is left to first use (too_big): an LZMA entry by
+ * the size at its head, an LZS entry stored in over 64 MB / 144 * 17 bytes (its worst ratio). So is an entry that cannot
+ * be read (said at each run). A path ff7_mods_redirect never serves from a mod (FFNx's field shadow shaders; its post
+ * shaders while kept) is never planned. The card's free space less reserve_bytes is the other limit: reached, the run
+ * stops (space_stop: no entry starts after it; those being extracted finish). The workers hold at most 192 MB of
+ * unpacked entries at once (an entry always runs when no other is being extracted).
  * Per archive mod: its folder's stamp (a folder with another stamp or none is emptied and stamped anew: `wiped`); the
- * plan's hash (entries, budget share, format version) against .ff7r-prepared: equal, the mod is done (one small read);
- * else its folders are listed, the planned entries not there are extracted in order (each as .part, then renamed), and
- * .ff7r-prepared is written, unless the run was cancelled or stopped, a write failed, or the size limit deleted one of
- * the plan's files meanwhile. Files of the plan found there count as used now for the size limit.
- * Logs one line per run: "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present, <extracted>
- * extracted (<MB>), <over_budget> over the budget, <too_big> left to first use, <ms> ms[, cancelled][, stopped: card
- * nearly full][, <failed> failed]"; and one line per folder emptied, and for a budget below the setting. */
+ * hash of its picks (the entries within the budget, the archive's stamp, the format version) against .ff7r-prepared:
+ * equal, the mod is done (one small read); else its folders are listed, and the picks not there are queued, extracted in
+ * the queue's order (each as .part, then renamed). .ff7r-prepared is written once all of a mod's picks are there (or
+ * unreadable), none failed: not for a mod a cancel or a stop left unfinished. Files of the plan found there count as used
+ * now for the size limit.
+ * Logs, per run: "[mods] prepare: plan <ms> ms (<n> compressed size(s) read, <n> folder(s) listed)" (with a budget);
+ * "[mods] prepare: <archive>: <n> extracted, <MB> MB, <ms> ms" per mod with entries to extract (ms: its entries' time,
+ * summed across the workers); and "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present,
+ * <extracted> extracted (<MB>), <over_budget> over the budget, <too_big> left to first use, <ms> ms[, cancelled][,
+ * stopped: card nearly full][, <failed> failed], <n> thread(s), read <ms>, unpack <ms>, write <ms>, file ops <ms> (create
+ * + close + rename), <MB/s> MB/s written" (the steps' times summed across the workers; MB/s over the run's ms); and one
+ * line per folder emptied, and for a budget below the setting. */
 typedef struct ff7_mods_prepare_progress { unsigned files_done, files_total; unsigned long long bytes_done, bytes_total;
                                            const char *mod; } ff7_mods_prepare_progress;
 /* files: the planned files dealt with (whatever became of them), of all of them. bytes: the same in the entries' stored
- * bytes (a stored entry's in 1 MB pieces as it is written). mod: the archive's file name. */
+ * bytes (a stored entry's in 1 MB pieces as it is written). mod: the archive's file name (one being worked on). */
 typedef struct ff7_mods_prepare_opts {
     unsigned long long budget_bytes;      /* the setting's bytes (Task 7); 0: plan and report only */
     unsigned long long reserve_bytes;     /* free space kept (default 1 GiB; statvfs on the cache) -- 0: the default */
@@ -81,7 +92,8 @@ typedef struct ff7_mods_prepare_result {
 } ff7_mods_prepare_result;
 /* 0, or -1 (no mods loaded, or the cache is not the game's mod cache: one line). o NULL: plan and report only. */
 int ff7_mods_prepare(const ff7_mods_prepare_opts *o, ff7_mods_prepare_result *r);
-/* Tests: Prepare's plan, each archive mod's entries in order (mod: the archive's file name; compressed: LZS or LZMA). */
+/* Tests: Prepare's plan, the archive mods' entries in the merged queue's order, without a budget (mod: the archive's file
+ * name; compressed: LZS or LZMA). */
 typedef void (*ff7_mods_plan_cb)(const char *mod, const char *entry, unsigned long long stored, int compressed, void *ctx);
 void ff7_mods_test_prepare_plan(ff7_mods_plan_cb cb, void *ctx);
 /* Tests: the folders ff7_mods_prepare has listed on the card, all runs together. */

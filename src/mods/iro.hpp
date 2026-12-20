@@ -48,14 +48,42 @@ public:
     bool copy_stored(const Entry &e, std::FILE *out, const std::function<bool()> &cancelled) const;
 
     static std::string key(const std::string &name);   // lower case, backslashes
+    // A compressed entry's stored bytes (as read) unpacked into out: LZS or LZMA (false for another kind, or a damaged
+    // one). A stored entry's bytes are moved into out. What read() does after its read.
+    static bool unpack(const Entry &e, std::vector<uint8_t> &stored, std::vector<uint8_t> &out);
 
 private:
+    friend class IroReader;
     bool read_at(uint64_t off, void *buf, size_t n) const;
     size_t read_upto(uint64_t off, void *buf, size_t n) const;   // less at the end of the file
     std::FILE *f_ = nullptr;
     std::string path_, err_;
     std::vector<Entry> entries_;
     std::unordered_map<std::string, size_t> lookup_;
+};
+
+// The time a stored entry's copy spent reading the archive and writing its copy, in steady-clock nanoseconds (one
+// clock read between each 1 MB piece's read and write, as they alternate).
+struct IroCopyTimes { uint64_t read_ns = 0, write_ns = 0; };
+
+// A handle of its own on an open archive's file (opened again, read-only, with its own 64 KB buffer), for a thread other
+// than the one using the archive: ff7_mods_prepare's workers. The archive's FILE* is never shared between threads. The
+// entries are the archive's (never changed after open); the archive must outlive the reader. No FF7_PERF probe: the
+// game thread's reads are the archive's own.
+class IroReader {
+public:
+    explicit IroReader(const IroArchive &a);
+    ~IroReader();
+    IroReader(const IroReader &) = delete;
+    IroReader &operator=(const IroReader &) = delete;
+    bool ok() const { return f_ != nullptr; }
+    // An entry's stored bytes, as in the archive (false: a read past the archive's end, or a read error).
+    bool read_stored_bytes(const IroArchive::Entry &e, std::vector<uint8_t> &out) const;
+    // IroArchive::copy_stored through this handle; *t (may be null) gets the reads' and the writes' time.
+    bool copy_stored(const IroArchive::Entry &e, std::FILE *out, const std::function<bool()> &cancelled, IroCopyTimes *t) const;
+
+private:
+    std::FILE *f_ = nullptr;
 };
 
 }  // namespace ff7mods

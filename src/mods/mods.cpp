@@ -570,31 +570,73 @@ std::string cache_path(const Mod &m, const std::string &entry) {
     return join(join(g.cache, m.cache_dir), rel);
 }
 
+// Steady-clock nanoseconds: Prepare's timers
+uint64_t steady_ns() {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+// Where an extraction's time went (ff7_mods_prepare's timers): the archive's reads, the unpacking (LZS, LZMA), the
+// copy's writes, and its file operations (the .part's create and close, the rename, a removal after a failure).
+struct ExtractTimes { uint64_t read_ns = 0, unpack_ns = 0, write_ns = 0, fileops_ns = 0; };
+
 // Entry e of m's archive written to out, whose folder is there: as out.part, then renamed (a file there is always a
 // whole extraction), and noted to the path index before it returns (a redirect hands the path out next). A stored entry
 // is copied in 1 MB pieces, `cancel` (may be empty) asked before each; a compressed one is unpacked whole
 // (IroArchive::read). *bytes: the bytes written. A failure logs one line; a cancelled one leaves no .part. Shared by
-// materialize (first use) and ff7_mods_prepare.
+// materialize (first use: rd and t null, the archive's own reads) and ff7_mods_prepare (rd: the worker's own handle on
+// the archive; t: its timers, a clock read per step of the entry, and per 1 MB piece of a stored copy).
 enum class Extracted { ok, cannot_read, cannot_write, cancelled };
 Extracted extract_entry(const Mod &m, const IroArchive::Entry &e, const std::string &out, const std::function<bool()> &cancel,
-                        uint64_t *bytes) {
+                        uint64_t *bytes, const IroReader *rd, ExtractTimes *t) {
     *bytes = 0;
     const bool stored = (e.flags & 0xFu) == 0;
     std::vector<uint8_t> data;
-    if (!stored && !m.iro->read(e.name, data)) {
-        std::fprintf(stderr, "[mods] %s: cannot read %s\n", m.name.c_str(), e.name.c_str());
-        return Extracted::cannot_read;
+    uint64_t t0 = t ? steady_ns() : 0;
+    auto lap = [&](uint64_t ExtractTimes::*into) { if (t) { const uint64_t now = steady_ns(); t->*into += now - t0; t0 = now; } };
+    if (!stored) {
+        bool got;
+        if (rd) {
+            std::vector<uint8_t> raw;
+            got = rd->read_stored_bytes(e, raw);
+            lap(&ExtractTimes::read_ns);
+            got = got && IroArchive::unpack(e, raw, data);
+            lap(&ExtractTimes::unpack_ns);
+        } else {
+            got = m.iro->read(e.name, data);
+        }
+        if (!got) {
+            std::fprintf(stderr, "[mods] %s: cannot read %s\n", m.name.c_str(), e.name.c_str());
+            return Extracted::cannot_read;
+        }
     }
     const std::string tmp = out + ".part";
     std::FILE *f = std::fopen(tmp.c_str(), "wb");
+    lap(&ExtractTimes::fileops_ns);
     if (!f) { std::fprintf(stderr, "[mods] cannot write %s\n", tmp.c_str()); return Extracted::cannot_write; }
     bool said_stop = false;
-    bool ok = stored ? m.iro->copy_stored(e, f, [&] { return said_stop = cancel && cancel(); })
-                     : data.empty() || std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    bool ok;
+    if (stored) {
+        const std::function<bool()> asked = [&] { return said_stop = cancel && cancel(); };
+        if (rd) {
+            IroCopyTimes ct;
+            ok = rd->copy_stored(e, f, asked, t ? &ct : nullptr);
+            if (t) { t->read_ns += ct.read_ns; t->write_ns += ct.write_ns; t0 = steady_ns(); }
+        } else {
+            ok = m.iro->copy_stored(e, f, asked);
+        }
+    } else {
+        ok = data.empty() || std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    }
+    // timed: what stdio still holds is written now, so the write's time is the writes' and the close's only the close's
+    if (t) {
+        if (ok && std::fflush(f) != 0) ok = false;
+        lap(&ExtractTimes::write_ns);
+    }
     const bool write_error = std::ferror(f) != 0;
     const bool closed = std::fclose(f) == 0;
+    lap(&ExtractTimes::fileops_ns);
     if (!ok || !closed) {
         std::remove(tmp.c_str());
+        lap(&ExtractTimes::fileops_ns);
         if (said_stop) return Extracted::cancelled;
         if (ok || write_error) { std::fprintf(stderr, "[mods] cannot write %s\n", tmp.c_str()); return Extracted::cannot_write; }
         std::fprintf(stderr, "[mods] %s: cannot read %s\n", m.name.c_str(), e.name.c_str());
@@ -604,11 +646,13 @@ Extracted extract_entry(const Mod &m, const IroArchive::Entry &e, const std::str
         std::remove(out.c_str());
         if (std::rename(tmp.c_str(), out.c_str()) != 0) {
             std::remove(tmp.c_str());
+            lap(&ExtractTimes::fileops_ns);
             ff7_pathindex_note(out.c_str(), FF7PI_CHANGED);   // out may be gone now
             std::fprintf(stderr, "[mods] cannot write %s (the rename from .part failed)\n", out.c_str());
             return Extracted::cannot_write;
         }
     }
+    lap(&ExtractTimes::fileops_ns);
     // there now, before the redirect hands the path out: the path index (FFNx's fopen asks it after the mapping) must
     // not answer "missing" for a file this first use has just extracted into a folder it listed without it
     ff7_pathindex_note_moved(tmp.c_str(), out.c_str(), FF7PI_FILE);
@@ -659,7 +703,7 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
     size_t slash = out.rfind('/');
     if (slash != std::string::npos) mkdirs(out.substr(0, slash));
     uint64_t bytes = 0;
-    if (extract_entry(m, *e, out, nullptr, &bytes) != Extracted::ok) return std::string();
+    if (extract_entry(m, *e, out, nullptr, &bytes, nullptr, nullptr) != Extracted::ok) return std::string();
     FF7R_PERF(ff7r_perf_extract(extract_t0, bytes, out.c_str()));
     {
         std::unique_lock<std::mutex> lk(cl.lock);
@@ -863,8 +907,47 @@ constexpr uint64_t kTooBig = 64ull << 20;   // a compressed entry is unpacked wh
 // stored bytes unpack to 144 at most. An LZS entry of up to this many stored bytes unpacks to 64 MB at most (its
 // unpacked size is known only by unpacking it).
 constexpr uint64_t kLzsTooBig = (kTooBig / 144 - 1) * 17;
-constexpr int kPrepareVersion = 1;          // in each plan's hash and marker: a change of what is planned, or how, bumps it
+// in each plan's hash and marker: a change of what is planned, or how, bumps it. 2 (Task 12): the budget shared along the
+// merged queue, the hash over the mod's own picks.
+constexpr int kPrepareVersion = 2;
 uint64_t g_prepare_listings;                // folders Prepare has listed (ff7_mods_test_prepare_listings), under g.lock
+constexpr uint64_t kInflightCap = 192ull << 20;   // unpacked bytes the workers hold in memory at once (Task 12)
+constexpr size_t kReadersPerWorker = 8;     // archives a worker keeps open (IroReader), the one used longest ago closed first
+constexpr int kPrepareThreadsDefault = 3;
+
+// FF7_PREPARE_THREADS: Prepare's worker threads, the caller's included (1: one entry at a time, on the caller's thread;
+// default 3). Read at each run; set, it is one line; not a number in 1..4, the default, one line.
+int prepare_threads() {
+    const char *e = std::getenv("FF7_PREPARE_THREADS");
+    if (!e || !*e) return kPrepareThreadsDefault;
+    char *end = nullptr;
+    errno = 0;
+    const long n = std::strtol(e, &end, 10);
+    if (end == e || *end || errno != 0 || n < 1 || n > 4) {
+        std::fprintf(stderr, "[mods] prepare: FF7_PREPARE_THREADS=%s is not 1..4: %d thread(s), the default\n", e,
+                     kPrepareThreadsDefault);
+        return kPrepareThreadsDefault;
+    }
+    std::fprintf(stderr, "[mods] prepare: FF7_PREPARE_THREADS=%ld: %ld thread(s)\n", n, n);
+    return (int)n;
+}
+
+// The merged queue (Task 12): the mods' lists walked as one, each step taking the next entry of the mod with the fewest
+// stored bytes taken so far (ties: the earlier list, the profile's order). take(list, i) says whether entry i of that list
+// was taken (false: over the budget: it does not count, and the walk goes on). Each list's own order is kept.
+template <class Take>
+void fair_walk(const std::vector<std::vector<const IroArchive::Entry *>> &lists, Take take) {
+    std::vector<size_t> next(lists.size(), 0);
+    std::vector<uint64_t> taken(lists.size(), 0);
+    for (;;) {
+        size_t best = lists.size();
+        for (size_t i = 0; i < lists.size(); i++)
+            if (next[i] < lists[i].size() && (best == lists.size() || taken[i] < taken[best])) best = i;
+        if (best == lists.size()) return;
+        const size_t at = next[best]++;
+        if (take(best, at)) taken[best] += lists[best][at]->length;
+    }
+}
 
 bool entry_compressed(const IroArchive::Entry &e) { return (e.flags & 0xFu) != 0; }
 // Left to first use by its stored length alone: an LZMA entry may still be, by the unpacked size at its head.
@@ -1813,6 +1896,7 @@ extern "C" unsigned long long ff7_mods_cache_bytes(void) {
 }
 
 // mods.h. Under g.lock throughout (as materialize, under the redirect's): nothing else serves or loads mods meanwhile.
+// The workers (Task 12) never take g.lock; they read the mods (never changed during the run) and the cache's root.
 extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prepare_result *r_out) {
     const auto t0 = std::chrono::steady_clock::now();
     const ff7_mods_prepare_opts o = o_in ? *o_in : ff7_mods_prepare_opts{};
@@ -1820,6 +1904,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     ff7_mods_prepare_result &r = r_out ? *r_out : r_none;
     r = ff7_mods_prepare_result{};
     auto mb = [](uint64_t b) { return (double)b / (1024.0 * 1024.0); };
+    auto ms_of = [](uint64_t ns) { return (long long)(ns / 1000000u); };
     std::lock_guard<std::mutex> lk(g.lock);
     if (g.mods.empty()) { std::fprintf(stderr, "[mods] prepare: no mods loaded: nothing prepared\n"); return -1; }
     if (!is_game_cache(g.cache)) {
@@ -1845,46 +1930,80 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     if (o.budget_bytes && !room_known)
         std::fprintf(stderr, "[mods] prepare: the free space on %s cannot be read: the %.1f MB to keep free is not "
                              "checked\n", g.cache.c_str(), mb(reserve));
+    const int threads = o.budget_bytes ? prepare_threads() : 1;
 
     const std::vector<std::vector<const IroArchive::Entry *>> plan = prepare_plan_locked();
     // progress in one measure: the planned entries' stored bytes, each counted once it is dealt with (whatever became
-    // of it), so bytes_done reaches bytes_total at the end of a whole run
-    ff7_mods_prepare_progress p{};
-    auto stored_bytes = [](const std::vector<const IroArchive::Entry *> &v) {
-        uint64_t n = 0;
-        for (const IroArchive::Entry *e : v) n += e->length;
-        return n;
-    };
+    // of it), so bytes_done reaches bytes_total at the end of a whole run. Atomics: the workers add to them.
+    std::atomic<unsigned> files_done{0};
+    std::atomic<uint64_t> bytes_done{0};
+    std::atomic<const char *> cur_mod{nullptr};
+    unsigned files_total = 0;
+    uint64_t bytes_total = 0;
     for (size_t i = 0; i < g.mods.size(); i++)
         if (g.mods[i]->iro) {
-            p.files_total += (unsigned)plan[i].size();
-            p.bytes_total += stored_bytes(plan[i]);
+            files_total += (unsigned)plan[i].size();
+            for (const IroArchive::Entry *e : plan[i]) bytes_total += e->length;
         }
-    auto last = t0;
+    // The caller's callbacks, one thread at a time (cb): whichever thread asks, the caller's or a worker's.
+    std::mutex cb;
+    std::atomic<bool> cancel_seen{false};
+    auto last = t0;   // under cb
     auto report = [&](bool end) {
         if (!o.progress) return;
+        std::lock_guard<std::mutex> l(cb);
         const auto now = std::chrono::steady_clock::now();
         if (!end && now - last < std::chrono::milliseconds(250)) return;
         last = now;
-        ff7_mods_prepare_progress q = p;
-        q.bytes_done = std::min(q.bytes_done, q.bytes_total);
+        ff7_mods_prepare_progress q{};
+        q.files_done = files_done.load();
+        q.files_total = files_total;
+        q.bytes_done = std::min(bytes_done.load(), bytes_total);
+        q.bytes_total = bytes_total;
+        q.mod = cur_mod.load();
         o.progress(&q, o.ctx);
     };
     auto stop_asked = [&] {
-        if (!r.cancelled && o.cancelled && o.cancelled(o.ctx)) r.cancelled = 1;
-        return r.cancelled != 0;
+        if (cancel_seen.load()) return true;
+        if (!o.cancelled) return false;
+        std::lock_guard<std::mutex> l(cb);
+        if (!cancel_seen.load() && o.cancelled(o.ctx)) cancel_seen.store(true);
+        return cancel_seen.load();
     };
-    auto dealt = [&](const IroArchive::Entry &e) { p.files_done++; p.bytes_done += e.length; };
+    auto dealt = [&](const IroArchive::Entry &e) { files_done += 1; bytes_done += e.length; };
 
-    uint64_t share = budget, written = 0;
+    // An archive mod's part of the run.
+    struct Pick { const IroArchive::Entry *e; uint64_t size; };
+    struct Work {
+        size_t mi = 0;
+        std::string folder;
+        std::vector<Pick> cands;            // its entries Prepare may unpack, in D6's order, each with its size
+        std::vector<Pick> picks;            // those within the budget, in the merged queue's order
+        std::vector<char> todo;             // per pick: to be extracted (not there)
+        unsigned big = 0, over = 0, unreadable = 0, failed = 0, present = 0, extracted = 0, queued = 0;
+        size_t left = 0;                    // picks not yet there, unreadable or failed (cancelled, stopped, not started)
+        uint64_t used = 0, bytes = 0, ns = 0;
+        bool marker_ok = false, reader_said = false;
+        std::string hex;                    // its plan's hash
+        std::vector<std::string> kept;      // the picks on the card at the end: present or extracted
+        std::set<std::string> dirs;         // its folders on the card (relative), under dir_mu while workers run
+    };
+    std::vector<Work> works;
+    const auto plan_t0 = std::chrono::steady_clock::now();
+    unsigned sizes_read = 0;
+    const uint64_t listings0 = g_prepare_listings;
+
+    // 1. Per archive mod, in the profile's order: its folder's stamp, and its entries' sizes (an LZMA entry's unpacked
+    // size heads it), the 64 MB rule. An entry that cannot be read is left to first use (said, and counted in the marker:
+    // a damaged archive does not make every Play list this mod again).
     for (size_t mi = 0; mi < g.mods.size(); mi++) {
         Mod &m = *g.mods[mi];
         if (!m.iro) continue;
         const std::vector<const IroArchive::Entry *> &todo = plan[mi];
         r.mods++;
         r.planned += (unsigned)todo.size();
-        if (todo.empty() || r.cancelled || r.space_stop) continue;
-        p.mod = m.name.c_str();
+        if (todo.empty() || cancel_seen.load()) continue;
+        cur_mod = m.name.c_str();
         if (!o.budget_bytes) {   // plan and report only: nothing read or written
             for (const IroArchive::Entry *e : todo) { (too_big_stored(*e) ? r.too_big : r.over_budget)++; dealt(*e); }
             continue;
@@ -1896,7 +2015,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             r.failed += (unsigned)todo.size();
             for (const IroArchive::Entry *e : todo) dealt(*e);
         };
-        // 1. The stamp. A folder with another archive's stamp, or none (made before stamps), may hold files of another
+        // The stamp. A folder with another archive's stamp, or none (made before stamps), may hold files of another
         // copy of the archive: emptied and stamped anew, once, so its files are trusted from now on (D7).
         if (!m.cache_trusted) {
             if (m.size < 0 || m.mtime < 0) { give_up("the archive's size and time cannot be read"); continue; }
@@ -1918,155 +2037,336 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             }
             m.cache_trusted = true;   // every file in it from now on comes from this archive
         }
-        // 2. The plan's hash: the entries, the budget this mod is given, the format. The marker's equal: done.
+        Work w;
+        w.mi = mi;
+        w.folder = folder;
+        for (const IroArchive::Entry *e : todo) {
+            uint64_t size = e->length;
+            if (too_big_stored(*e)) { w.big++; dealt(*e); continue; }
+            if ((e->flags & 0xFu) == 2u) {
+                sizes_read++;
+                const int64_t unpacked = m.iro->size(e->name);
+                if (unpacked < 0) {
+                    std::fprintf(stderr, "[mods] %s: cannot read %s: left to first use\n", m.name.c_str(), e->name.c_str());
+                    w.unreadable++;
+                    dealt(*e);
+                    continue;
+                }
+                size = (uint64_t)unpacked;
+                if (size > kTooBig) { w.big++; dealt(*e); continue; }
+            }
+            w.cands.push_back({ e, size });
+        }
+        works.push_back(std::move(w));
+    }
+
+    // 2. The merged queue (Task 12): each step takes the next entry of the mod with the fewest stored bytes taken so far
+    // (ties: the profile's order), so no mod is starved when the budget or the card runs out. Each entry counts at its
+    // unpacked size against the budget (an LZS entry at its stored length); one that does not fit is over the budget,
+    // and the walk goes on: smaller ones that still fit are taken.
+    std::vector<std::pair<size_t, size_t>> order;   // (work, its pick) in the merged queue's order
+    {
+        std::vector<std::vector<const IroArchive::Entry *>> lists(works.size());
+        for (size_t wi = 0; wi < works.size(); wi++)
+            for (const Pick &c : works[wi].cands) lists[wi].push_back(c.e);
+        uint64_t used = 0;
+        fair_walk(lists, [&](size_t wi, size_t i) {
+            Work &w = works[wi];
+            const Pick &c = w.cands[i];
+            if (c.size > budget - used) { w.over++; dealt(*c.e); return false; }
+            used += c.size;
+            w.used += c.size;
+            order.push_back({ wi, w.picks.size() });
+            w.picks.push_back(c);
+            return true;
+        });
+    }
+
+    // 3. Per mod: the plan's hash (its picks, the format) against its marker: equal, the mod is done (one small read).
+    // Else what is there: the folders the picks are in, each listed once, a folder after its parent (a std::set orders
+    // "a" before "a/b"), none below one not there. Picks there count as used now (the size limit deletes files used
+    // longer ago first: not the plan's just because they were extracted at an earlier Play); the others are queued.
+    for (Work &w : works) {
+        const Mod &m = *g.mods[w.mi];
+        w.todo.assign(w.picks.size(), 0);
+        w.left = w.picks.size();
         Fnv h;
         h.add((uint64_t)kPrepareVersion);
         h.add(stamp_line(m));
-        h.add(share);
-        for (const IroArchive::Entry *e : todo) { h.add(e->name); h.add((uint64_t)e->length); h.add((uint64_t)e->flags); }
+        for (const Pick &pk : w.picks) { h.add(pk.e->name); h.add((uint64_t)pk.e->length); h.add((uint64_t)pk.e->flags); }
         char hex[17];
         std::snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h.h);
-        const std::string marker = join(folder, kPreparedName);
+        w.hex = hex;
+        if (stop_asked()) continue;   // its picks left as they are: no marker
+        cur_mod = m.name.c_str();
+        const size_t todo_n = plan[w.mi].size();
         {
-            const std::string line = read_small(marker);
+            const std::string line = read_small(join(w.folder, kPreparedName));
             int ver = 0;
             char mh[17] = {};
             unsigned long long used = 0;
             unsigned files = 0, big = 0, over = 0, unreadable = 0;
             if (std::sscanf(line.c_str(), "ff7r-prepared %d %16s %llu %u %u %u %u", &ver, mh, &used, &files, &big, &over,
                             &unreadable) == 7 &&
-                ver == kPrepareVersion && !std::strcmp(mh, hex) && (uint64_t)files + big + over + unreadable == todo.size()) {
-                r.present += files;
-                r.too_big += big + unreadable;
-                r.over_budget += over;
+                ver == kPrepareVersion && !std::strcmp(mh, hex) && (uint64_t)files + big + over + unreadable == todo_n) {
+                w.marker_ok = true;
+                w.left = 0;
+                w.present = files;
+                w.big = big;
+                w.over = over;
+                w.unreadable = unreadable;
                 if (unreadable)   // said at each run, not only the one that found them
                     std::fprintf(stderr, "[mods] prepare: %s: %u file(s) could not be read from the archive when it was "
                                          "prepared: left to first use\n", m.name.c_str(), unreadable);
-                for (const IroArchive::Entry *e : todo) dealt(*e);
-                share -= std::min<uint64_t>(share, used);
+                for (const Pick &pk : w.picks) dealt(*pk.e);
                 // its files counted by the size limit count as used now: deleted after files used longer ago (only
                 // those counted already: which of the plan is on the card is not read here)
                 std::unique_lock<std::mutex> cl_lk(cl.lock);
                 if (cl.limit)
-                    for (const IroArchive::Entry *e : todo) touch_cache_use_locked(cache_path(m, e->name), 0, false);
+                    for (const Pick &pk : w.picks) touch_cache_use_locked(cache_path(m, pk.e->name), 0, false);
                 cl_lk.unlock();
                 report(false);
                 continue;
             }
         }
-        // 3. Each entry's size (an LZMA entry's unpacked size heads it), the 64 MB rule and the budget, in plan order.
-        // An entry that cannot be read is left to first use (said, and counted in the marker: a damaged archive does
-        // not make every Play list this mod again); only a failed write blocks the marker.
-        struct Pick { const IroArchive::Entry *e; uint64_t size; };
-        std::vector<Pick> picks;
-        unsigned big = 0, over = 0, unreadable = 0, failed = 0;
-        uint64_t used = 0;
-        for (const IroArchive::Entry *e : todo) {
-            uint64_t size = e->length;
-            if (too_big_stored(*e)) { big++; dealt(*e); continue; }
-            if ((e->flags & 0xFu) == 2u) {
-                const int64_t unpacked = m.iro->size(e->name);
-                if (unpacked < 0) {
-                    std::fprintf(stderr, "[mods] %s: cannot read %s: left to first use\n", m.name.c_str(), e->name.c_str());
-                    unreadable++;
-                    dealt(*e);
-                    continue;
-                }
-                size = (uint64_t)unpacked;
-                if (size > kTooBig) { big++; dealt(*e); continue; }
-            }
-            if (size > share - used) { over++; dealt(*e); continue; }
-            used += size;
-            picks.push_back({ e, size });
-        }
-        // 4. What is there: the folders the picks are in, each listed once, a folder after its parent (a std::set
-        // orders "a" before "a/b"), none below one not there.
-        std::set<std::string> files, dirs{ "" }, want;
-        for (const Pick &pk : picks) {
+        std::set<std::string> files, want;
+        w.dirs.insert("");
+        for (const Pick &pk : w.picks) {
             std::string rel = pk.e->name;
             for (char &c : rel) if (c == '\\') c = '/';
             for (size_t at = rel.find('/'); at != std::string::npos; at = rel.find('/', at + 1)) want.insert(rel.substr(0, at));
         }
         auto list = [&](const std::string &rel) {
             g_prepare_listings++;
-            for (const DirEnt &d : read_dir(rel.empty() ? folder : folder + "/" + rel))
-                (d.dir ? dirs : files).insert(rel.empty() ? d.name : rel + "/" + d.name);
+            for (const DirEnt &d : read_dir(rel.empty() ? w.folder : w.folder + "/" + rel))
+                (d.dir ? w.dirs : files).insert(rel.empty() ? d.name : rel + "/" + d.name);
         };
-        if (!picks.empty()) list("");
-        for (const std::string &d : want) if (dirs.count(d)) list(d);
-        // 5. The picks not there, extracted in order. Those there count as used now (the size limit deletes files used
-        // longer ago first: not the plan's just because they were extracted at an earlier Play).
-        std::vector<std::string> kept;   // the picks on the card at the end: present or extracted
-        bool stopped = false;
-        for (const Pick &pk : picks) {
-            if (stop_asked()) { stopped = true; break; }
+        if (!w.picks.empty()) list("");
+        for (const std::string &d : want) if (w.dirs.count(d)) list(d);
+        for (size_t i = 0; i < w.picks.size(); i++) {
+            const Pick &pk = w.picks[i];
+            std::string rel = pk.e->name;
+            for (char &c : rel) if (c == '\\') c = '/';
+            if (!files.count(rel)) { w.todo[i] = 1; w.queued++; continue; }
+            const std::string out = cache_path(m, pk.e->name);
+            w.present++;
+            w.left--;
+            dealt(*pk.e);
+            w.kept.push_back(out);
+            std::unique_lock<std::mutex> cl_lk(cl.lock);
+            if (cl.limit) { touch_cache_use_locked(out, pk.size, true); check_cache_limit_locked(cl_lk); }
+        }
+        report(false);
+    }
+    const long long plan_ms =
+        (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - plan_t0).count();
+    // what the plan took (the LZMA heads read, the folders listed), before any entry is extracted
+    if (o.budget_bytes && !works.empty())
+        std::fprintf(stderr, "[mods] prepare: plan %lld ms (%u compressed size(s) read, %llu folder(s) listed)\n", plan_ms,
+                     sizes_read, (unsigned long long)(g_prepare_listings - listings0));
+
+    // 4. The queued picks extracted in the merged queue's order by `threads` workers (the caller's thread one of them; all
+    // joined before this returns), each with its own handle on each archive (IroReader: the archive's FILE* is never
+    // shared). A worker takes the next entry in order when the unpacked bytes in flight leave room for it (kInflightCap;
+    // an entry always runs when nothing else is in flight), and when the card's room (its free space at the start less
+    // the reserve) holds what was written, what is in flight and it: else the run stops (no new entry starts; those in
+    // flight finish). Cancel: polled before each entry and every 1 MB of a stored copy (a copy cut short leaves no .part).
+    struct Job { size_t w, pick; uint64_t charge; };
+    std::vector<Job> jobs;
+    for (const auto &op : order) {
+        Work &w = works[op.first];
+        if (!w.todo[op.second]) continue;
+        const Pick &pk = w.picks[op.second];
+        const uint32_t kind = pk.e->flags & 0xFu;
+        // what it holds unpacked in memory: an LZMA entry its head's size, an LZS entry its worst ratio (lzs.c), a stored
+        // copy its 1 MB piece
+        const uint64_t charge = kind == 0u ? std::min<uint64_t>(pk.e->length, 1u << 20)
+                              : kind == 1u ? std::min<uint64_t>(kTooBig, ((uint64_t)pk.e->length + 16) / 17 * 144)
+                                           : pk.size;
+        jobs.push_back({ op.first, op.second, charge });
+    }
+    std::mutex qmu;                     // the queue, the room, the works' results, r's extraction counts
+    std::condition_variable qcv;
+    size_t next = 0;
+    uint64_t inflight = 0, committed = 0;   // committed: bytes written, and the sizes of the entries in flight
+    bool stop = false;
+    std::mutex dir_mu;                  // the works' folder sets, and mkdirs
+    ExtractTimes times;                 // all workers', summed at each one's end (under qmu)
+    auto worker = [&] {
+        ExtractTimes tm;
+        std::vector<std::unique_ptr<IroReader>> readers(g.mods.size());
+        std::vector<size_t> open;       // the mods whose reader is open, the one used last at the back
+        auto reader_for = [&](size_t mi) -> const IroReader * {
+            auto at = std::find(open.begin(), open.end(), mi);
+            if (at != open.end()) { open.erase(at); open.push_back(mi); return readers[mi].get(); }
+            if (open.size() >= kReadersPerWorker) { readers[open.front()].reset(); open.erase(open.begin()); }
+            const uint64_t r0 = steady_ns();
+            readers[mi] = std::make_unique<IroReader>(*g.mods[mi]->iro);
+            tm.read_ns += steady_ns() - r0;
+            if (!readers[mi]->ok()) { readers[mi].reset(); return nullptr; }
+            open.push_back(mi);
+            return readers[mi].get();
+        };
+        for (;;) {
+            {   // the cancel callback is asked only before an entry that is there to take
+                std::lock_guard<std::mutex> l(qmu);
+                if (stop || next >= jobs.size()) break;
+            }
+            if (stop_asked()) {
+                std::lock_guard<std::mutex> l(qmu);
+                stop = true;
+                qcv.notify_all();
+                break;
+            }
+            std::unique_lock<std::mutex> l(qmu);
+            qcv.wait(l, [&] {
+                return stop || next >= jobs.size() || inflight == 0 || inflight + jobs[next].charge <= kInflightCap;
+            });
+            if (stop || next >= jobs.size()) break;
+            const Job j = jobs[next];
+            Work &w = works[j.w];
+            const Pick pk = w.picks[j.pick];
+            if (room_known && (committed >= room || pk.size > room - committed)) {
+                r.space_stop = 1;
+                stop = true;
+                qcv.notify_all();
+                break;
+            }
+            next++;
+            inflight += j.charge;
+            committed += pk.size;
+            l.unlock();
+
+            const Mod &m = *g.mods[w.mi];
+            cur_mod = m.name.c_str();
+            const uint64_t e0 = steady_ns();
             std::string rel = pk.e->name;
             for (char &c : rel) if (c == '\\') c = '/';
             const std::string out = cache_path(m, pk.e->name);
-            if (files.count(rel)) {
-                r.present++;
-                dealt(*pk.e);
-                kept.push_back(out);
-                std::unique_lock<std::mutex> cl_lk(cl.lock);
-                if (cl.limit) { touch_cache_use_locked(out, pk.size, true); check_cache_limit_locked(cl_lk); }
-                cl_lk.unlock();
-                report(false);
-                continue;
-            }
-            if (room_known && (written >= room || pk.size > room - written)) { r.space_stop = 1; stopped = true; break; }
             const size_t slash = rel.rfind('/');
-            if (slash != std::string::npos && !dirs.count(rel.substr(0, slash))) {
-                mkdirs(folder + "/" + rel.substr(0, slash));
-                for (size_t at = rel.find('/'); at != std::string::npos && at <= slash; at = rel.find('/', at + 1)) dirs.insert(rel.substr(0, at));
+            if (slash != std::string::npos) {
+                std::lock_guard<std::mutex> dl(dir_mu);
+                if (!w.dirs.count(rel.substr(0, slash))) {
+                    const uint64_t d0 = steady_ns();
+                    mkdirs(w.folder + "/" + rel.substr(0, slash));
+                    tm.fileops_ns += steady_ns() - d0;
+                    for (size_t at = rel.find('/'); at != std::string::npos && at <= slash; at = rel.find('/', at + 1))
+                        w.dirs.insert(rel.substr(0, at));
+                }
             }
-            const uint64_t before = p.bytes_done;
-            uint64_t piece = 0, bytes = 0;
-            const Extracted x = extract_entry(m, *pk.e, out, [&] {
-                if (stop_asked()) return true;
-                p.bytes_done = before + std::min<uint64_t>(piece++ << 20, pk.e->length);
-                report(false);
-                return false;
-            }, &bytes);
-            p.bytes_done = before;
+            const IroReader *rd = reader_for(w.mi);
+            const int rd_errno = rd ? 0 : errno;
+            uint64_t partial = 0, piece = 0, bytes = 0;
+            Extracted x = Extracted::cannot_write;
+            if (rd)
+                x = extract_entry(m, *pk.e, out, [&] {
+                    if (stop_asked()) return true;
+                    const uint64_t now = std::min<uint64_t>(piece++ << 20, pk.e->length);
+                    bytes_done += now - partial;
+                    partial = now;
+                    report(false);
+                    return false;
+                }, &bytes, rd, &tm);
+            bytes_done -= partial;
+            // the card filled up under it: stopped, as for the free space it keeps (asked outside the queue's lock)
+            const int64_t now_free = rd && x == Extracted::cannot_write ? free_bytes(g.cache) : -1;
+            bool done = false;
+            {
+                std::lock_guard<std::mutex> l2(qmu);
+                inflight -= j.charge;
+                committed -= pk.size;
+                w.ns += steady_ns() - e0;
+                if (!rd) {
+                    w.failed++;   // no marker: the next Play tries again
+                    w.left--;
+                    done = true;
+                    if (!w.reader_said) {
+                        w.reader_said = true;
+                        std::fprintf(stderr, "[mods] prepare: %s: the archive cannot be opened again for a worker (%s): "
+                                             "its files are not prepared\n", m.name.c_str(), std::strerror(rd_errno));
+                    }
+                } else if (x == Extracted::ok) {
+                    committed += bytes;
+                    w.extracted++;
+                    w.bytes += bytes;
+                    w.kept.push_back(out);
+                    w.left--;
+                    r.extracted++;
+                    r.bytes_extracted += bytes;
+                    done = true;
+                } else if (x == Extracted::cancelled) {
+                    // left as it is: no marker
+                } else if (x == Extracted::cannot_read) {
+                    w.unreadable++;   // its line said so: left to first use
+                    w.left--;
+                    done = true;
+                } else if (now_free >= 0 && (uint64_t)now_free < reserve + pk.size) {
+                    r.space_stop = 1;
+                    stop = true;
+                } else {
+                    w.failed++;       // a write failed (its line said why): no marker, so the next Play tries again
+                    w.left--;
+                    done = true;
+                }
+                qcv.notify_all();
+            }
+            if (done) dealt(*pk.e);
             if (x == Extracted::ok) {
-                r.extracted++;
-                r.bytes_extracted += bytes;
-                written += bytes;
-                files.insert(rel);
-                kept.push_back(out);
-                dealt(*pk.e);
                 std::unique_lock<std::mutex> cl_lk(cl.lock);
                 if (cl.limit) { note_cache_use_locked(out, bytes); check_cache_limit_locked(cl_lk); }
-            } else if (x == Extracted::cancelled) {
-                stopped = true;
-                break;
-            } else if (x == Extracted::cannot_read) {
-                unreadable++;       // its line said so: left to first use
-                dealt(*pk.e);
-            } else if (const int64_t now_free = free_bytes(g.cache); now_free >= 0 && (uint64_t)now_free < reserve + pk.size) {
-                r.space_stop = 1;   // the card filled up under it: stopped, as for the free space it keeps
-                stopped = true;
-                break;
-            } else {
-                failed++;           // a write failed (its line said why): no marker, so the next Play tries again
-                dealt(*pk.e);
             }
             report(false);
         }
-        r.too_big += big + unreadable;
-        r.over_budget += over;
-        r.failed += failed;
-        share -= std::min(share, used);
-        if (stopped || failed) continue;   // no marker: the next Play lists this mod's folders again
+        std::lock_guard<std::mutex> l(qmu);
+        times.read_ns += tm.read_ns;
+        times.unpack_ns += tm.unpack_ns;
+        times.write_ns += tm.write_ns;
+        times.fileops_ns += tm.fileops_ns;
+    };
+    int ran = 1;   // the threads that extracted: the caller's, and the workers started
+    if (!jobs.empty() && !cancel_seen.load()) {
+        std::vector<std::thread> pool;
+        const size_t want = std::min<size_t>((size_t)threads, jobs.size());
+        for (size_t i = 1; i < want; i++) {
+#if defined(__cpp_exceptions)
+            try {
+                pool.emplace_back(worker);
+            } catch (const std::exception &ex) {
+                std::fprintf(stderr, "[mods] prepare: worker thread %zu of %zu not started (%s): %zu thread(s)\n", i + 1, want,
+                             ex.what(), i);
+                break;
+            }
+#else
+            pool.emplace_back(worker);
+#endif
+        }
+        ran = 1 + (int)pool.size();
+        worker();
+        for (std::thread &t : pool) t.join();
+    }
+    if (cancel_seen.load()) r.cancelled = 1;
+
+    // 5. Per mod: its counts, its line, and its marker when every pick is there or unreadable, none failed
+    for (Work &w : works) {
+        const Mod &m = *g.mods[w.mi];
+        r.present += w.present;
+        r.too_big += w.big + w.unreadable;
+        r.over_budget += w.over;
+        r.failed += w.failed;
+        if (w.queued)
+            std::fprintf(stderr, "[mods] prepare: %s: %u extracted, %.1f MB, %lld ms\n", m.name.c_str(), w.extracted, mb(w.bytes),
+                         ms_of(w.ns));
+        if (w.marker_ok || w.left || w.failed) continue;   // no marker: the next Play lists this mod's folders again
         char line[160];
-        std::snprintf(line, sizeof line, "ff7r-prepared %d %s %llu %u %u %u %u\n", kPrepareVersion, hex, (unsigned long long)used,
-                      (unsigned)kept.size(), big, over, unreadable);
+        std::snprintf(line, sizeof line, "ff7r-prepared %d %s %llu %u %u %u %u\n", kPrepareVersion, w.hex.c_str(),
+                      (unsigned long long)w.used, (unsigned)w.kept.size(), w.big, w.over, w.unreadable);
         // Written under cl.lock, after checking that the size limit's eviction (it deletes, and removes this marker,
         // under cl.lock) took none of the plan's files during the run: a marker never claims a file that is gone.
+        const std::string marker = join(w.folder, kPreparedName);
         std::unique_lock<std::mutex> cl_lk(cl.lock);
         bool all_there = true;
         if (cl.limit)
-            for (const std::string &k : kept) if (!cl.files.count(k)) { all_there = false; break; }
+            for (const std::string &k : w.kept) if (!cl.files.count(k)) { all_there = false; break; }
         if (!all_there)
             std::fprintf(stderr, "[mods] prepare: %s: a file of it was deleted for the size limit while it was prepared: "
                                  "no marker, the next Play prepares it again\n", m.name.c_str());
@@ -2078,18 +2378,29 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     report(true);
     char failed_s[40] = "";
     if (r.failed) std::snprintf(failed_s, sizeof failed_s, ", %u failed", r.failed);
+    const double secs = r.ms > 0 ? (double)r.ms / 1000.0 : 0.001;
     std::fprintf(stderr, "[mods] prepare: %u mod(s), %u files planned, %u present, %u extracted (%.1f MB), %u over the budget, "
-                         "%u left to first use, %lld ms%s%s%s\n", r.mods, r.planned, r.present, r.extracted, mb(r.bytes_extracted),
-                 r.over_budget, r.too_big, r.ms, r.cancelled ? ", cancelled" : "", r.space_stop ? ", stopped: card nearly full" : "",
-                 failed_s);
+                         "%u left to first use, %lld ms%s%s%s, %d thread(s), read %lld ms, unpack %lld ms, write %lld ms, file "
+                         "ops %lld ms (create + close + rename), %.1f MB/s written\n",
+                 r.mods, r.planned, r.present, r.extracted, mb(r.bytes_extracted), r.over_budget, r.too_big, r.ms,
+                 r.cancelled ? ", cancelled" : "", r.space_stop ? ", stopped: card nearly full" : "", failed_s, ran,
+                 ms_of(times.read_ns), ms_of(times.unpack_ns), ms_of(times.write_ns), ms_of(times.fileops_ns),
+                 mb(r.bytes_extracted) / secs);
     return 0;
 }
 
 extern "C" void ff7_mods_test_prepare_plan(ff7_mods_plan_cb cb, void *ctx) {
     std::lock_guard<std::mutex> lk(g.lock);
     const std::vector<std::vector<const IroArchive::Entry *>> plan = prepare_plan_locked();
+    std::vector<size_t> idx;   // the archive mods' indices in g.mods (fair_walk's lists: theirs)
+    std::vector<std::vector<const IroArchive::Entry *>> lists;
     for (size_t i = 0; i < plan.size(); i++)
-        for (const IroArchive::Entry *e : plan[i]) cb(g.mods[i]->name.c_str(), e->name.c_str(), e->length, entry_compressed(*e), ctx);
+        if (g.mods[i]->iro) { idx.push_back(i); lists.push_back(plan[i]); }
+    fair_walk(lists, [&](size_t li, size_t at) {
+        const IroArchive::Entry *e = lists[li][at];
+        cb(g.mods[idx[li]]->name.c_str(), e->name.c_str(), e->length, entry_compressed(*e), ctx);
+        return true;
+    });
 }
 
 extern "C" unsigned long long ff7_mods_test_prepare_listings(void) {

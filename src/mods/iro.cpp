@@ -1,6 +1,7 @@
 // iro.cpp - see iro.hpp.
 #include "iro.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -45,6 +46,54 @@ void put_vec(void *ctx, const uint8_t *d, size_t n) {
     auto *v = static_cast<std::vector<uint8_t> *>(ctx);
     v->insert(v->end(), d, d + n);
 }
+
+// n bytes at off of an archive's file (fewer at its end): the archive's reads and its readers'
+size_t read_upto_file(std::FILE *f, uint64_t off, void *buf, size_t n) {
+#if defined(_WIN32)
+    if (_fseeki64(f, (long long)off, SEEK_SET) != 0) return 0;
+#else
+    if (ff7_files_seek_set(f, (off_t)off) != 0) return 0;   // f is read-only ("rb")
+#endif
+    return std::fread(buf, 1, n, f);
+}
+
+// an entry read is ~24 card reads, not ~1500 (S1c lever 3)
+void set_read_buffer(std::FILE *f, const std::string &path) {
+    if (std::setvbuf(f, nullptr, _IOFBF, 64 * 1024) != 0) {
+        static int said;   // constant-initialised, trivially destructible (the console exit path)
+        if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
+            std::fprintf(stderr, "[mods] setvbuf(65536) refused for %s (no memory?): .iro archives keep stdio's own buffer\n",
+                         path.c_str());
+    }
+}
+
+uint64_t now_ns() {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// copy_stored's loop over a read function (the archive's, or a reader's): see iro.hpp. t (may be null): the time of the
+// reads and of the writes.
+template <class Read>
+bool copy_stored_with(const Read &read_at, const IroArchive::Entry &e, std::FILE *out, const std::function<bool()> &cancelled,
+                      IroCopyTimes *t) {
+    if ((e.flags & 0xFu) != 0) return false;
+    constexpr uint64_t kPiece = 1u << 20;
+    std::vector<uint8_t> buf((size_t)std::min<uint64_t>(e.length, kPiece));
+    for (uint64_t off = 0; off < e.length;) {
+        if (cancelled && cancelled()) return false;
+        const size_t n = (size_t)std::min<uint64_t>(kPiece, e.length - off);
+        const uint64_t t0 = t ? now_ns() : 0;   // after the poll: Prepare's callbacks are not the copy's time
+        const bool got = read_at(e.offset + off, buf.data(), n);
+        uint64_t t1 = 0;
+        if (t) { t1 = now_ns(); t->read_ns += t1 - t0; }
+        if (!got) return false;
+        const bool put = std::fwrite(buf.data(), 1, n, out) == n;
+        if (t) t->write_ns += now_ns() - t1;
+        if (!put) return false;
+        off += n;
+    }
+    return true;
+}
 }  // namespace
 
 IroArchive::~IroArchive() { if (f_) std::fclose(f_); }
@@ -59,12 +108,7 @@ bool IroArchive::read_at(uint64_t off, void *buf, size_t n) const { return read_
 
 size_t IroArchive::read_upto(uint64_t off, void *buf, size_t n) const {
     FF7R_PERF_T0(t0);   // FF7_PERF: every .iro read (the directory, extraction, stored entries) on the game thread
-#if defined(_WIN32)
-    if (_fseeki64(f_, (long long)off, SEEK_SET) != 0) return 0;
-#else
-    if (ff7_files_seek_set(f_, (off_t)off) != 0) return 0;   // f_ is read-only ("rb")
-#endif
-    const size_t got = std::fread(buf, 1, n, f_);
+    const size_t got = read_upto_file(f_, off, buf, n);
     FF7R_PERF(ff7r_perf_read(t0, got));
     return got;
 }
@@ -73,13 +117,7 @@ bool IroArchive::open(const std::string &path) {
     path_ = path;
     f_ = std::fopen(path.c_str(), "rb");
     if (!f_) { err_ = "cannot open"; return false; }
-    // an entry read is ~24 card reads, not ~1500 (S1c lever 3)
-    if (std::setvbuf(f_, nullptr, _IOFBF, 64 * 1024) != 0) {
-        static int said;   // constant-initialised, trivially destructible (the console exit path)
-        if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
-            std::fprintf(stderr, "[mods] setvbuf(65536) refused for %s (no memory?): .iro archives keep stdio's own buffer\n",
-                         path.c_str());
-    }
+    set_read_buffer(f_, path);
     uint32_t hdr[4];
     if (!read_at(0, hdr, sizeof hdr) || hdr[0] != kSig) { err_ = "not an IRO archive"; return false; }
     const uint32_t version = hdr[1];
@@ -162,16 +200,7 @@ bool IroArchive::read_stored(const Entry &e, uint64_t off, void *buf, size_t n) 
 bool IroArchive::copy_stored(const Entry &e, std::FILE *out, const std::function<bool()> &cancelled) const {
     Ff7TrailScope trail("mods:iro read");   // FF7_TRAIL: as read's, for a stored entry's first use
     ff7_trail_note(e.name.c_str());
-    if ((e.flags & kCompressMask) != 0) return false;
-    constexpr uint64_t kPiece = 1u << 20;
-    std::vector<uint8_t> buf((size_t)std::min<uint64_t>(e.length, kPiece));
-    for (uint64_t off = 0; off < e.length;) {
-        if (cancelled && cancelled()) return false;
-        const size_t n = (size_t)std::min<uint64_t>(kPiece, e.length - off);
-        if (!read_at(e.offset + off, buf.data(), n) || std::fwrite(buf.data(), 1, n, out) != n) return false;
-        off += n;
-    }
-    return true;
+    return copy_stored_with([this](uint64_t off, void *buf, size_t n) { return read_at(off, buf, n); }, e, out, cancelled, nullptr);
 }
 
 bool IroArchive::read(const std::string &name, std::vector<uint8_t> &out) const {
@@ -182,7 +211,12 @@ bool IroArchive::read(const std::string &name, std::vector<uint8_t> &out) const 
     if (!e) return false;
     std::vector<uint8_t> stored(e->length);
     if (e->length && !read_at(e->offset, stored.data(), e->length)) return false;
-    switch (e->flags & kCompressMask) {
+    return unpack(*e, stored, out);
+}
+
+bool IroArchive::unpack(const Entry &e, std::vector<uint8_t> &stored, std::vector<uint8_t> &out) {
+    out.clear();
+    switch (e.flags & kCompressMask) {
     case 0:
         out.swap(stored);
         return true;
@@ -206,6 +240,25 @@ bool IroArchive::read(const std::string &name, std::vector<uint8_t> &out) const 
     default:
         return false;
     }
+}
+
+IroReader::IroReader(const IroArchive &a) {
+    f_ = std::fopen(a.path().c_str(), "rb");
+    if (f_) set_read_buffer(f_, a.path());
+}
+
+IroReader::~IroReader() { if (f_) std::fclose(f_); }
+
+bool IroReader::read_stored_bytes(const IroArchive::Entry &e, std::vector<uint8_t> &out) const {
+    out.resize(e.length);
+    return !e.length || (f_ && read_upto_file(f_, e.offset, out.data(), e.length) == e.length);
+}
+
+bool IroReader::copy_stored(const IroArchive::Entry &e, std::FILE *out, const std::function<bool()> &cancelled,
+                            IroCopyTimes *t) const {
+    if (!f_) return false;
+    return copy_stored_with([this](uint64_t off, void *buf, size_t n) { return read_upto_file(f_, off, buf, n) == n; }, e, out,
+                            cancelled, t);
 }
 
 }  // namespace ff7mods

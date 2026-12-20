@@ -90,7 +90,8 @@ bool ffnx_keeps_post_shaders(const std::string &toml) {
     return crt || sharpen > 0;
 }
 
-// ff7_mods_prepare's hooks (its ctx): called on the job's thread with the mods' lock held
+// ff7_mods_prepare's hooks (its ctx): called with the mods' lock held, one thread at a time (the job's thread or one of
+// Prepare's workers, mods.h)
 struct PrepareCtx {
     const std::function<void(const ff7_mods_prepare_progress &)> *progress;
     const std::atomic<bool> *cancel;

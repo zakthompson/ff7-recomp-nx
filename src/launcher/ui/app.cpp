@@ -219,12 +219,13 @@ struct PlayDialog {
     std::atomic<unsigned long long> bytes_done{0}, bytes_total{0};
     std::atomic<bool> queued{false};   // a sync with the latest numbers waits in borealis' queue
     std::atomic<bool> began{false};    // the prepare run has begun (its first report)
-    std::chrono::steady_clock::time_point last_post{};   // the job's thread only
+    std::chrono::steady_clock::time_point last_post{};   // Prepare's progress: one thread at a time (mods.h)
     bool done = false;     // main thread: the write has ended (the B poll stops)
     bool b_down = true;    // main thread: B at the last poll (true at first: only a press made after the dialog counts)
 };
 
-// On the pool (Play::write_engine_files' prepare_progress): never blocks, never calls ff7_mods_*
+// From Play::write_engine_files' prepare_progress (the pool's job, or one of Prepare's workers; one at a time): never
+// blocks, never calls ff7_mods_*
 void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box, brls::Label *line, brls::Label *hint,
                    const ff7_mods_prepare_progress &p) {
     d->files_done = p.files_done;

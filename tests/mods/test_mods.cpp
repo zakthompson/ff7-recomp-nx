@@ -19,6 +19,7 @@
 #include "guest_mem.h"
 #include <functional>
 #include <map>
+#include <regex>
 #include <set>
 
 static int g_fail, g_pass;
@@ -336,6 +337,17 @@ static int count_of(const std::string &log, const std::string &what) {
     for (size_t at = log.find(what); at != std::string::npos; at = log.find(what, at + 1)) n++;
     return n;
 }
+static bool has_re(const std::string &log, const char *re) { return std::regex_search(log, std::regex(re)); }
+// The files a mod folder's .ff7r-prepared claims (its 5th field), or -1 without one
+static long prepare_marker_files(const std::string &folder) {
+    int ver = 0;
+    char hash[17] = {};
+    unsigned long long used = 0;
+    unsigned files = 0, big = 0, over = 0, unreadable = 0;
+    if (std::sscanf(slurp(folder + "/.ff7r-prepared").c_str(), "ff7r-prepared %d %16s %llu %u %u %u %u", &ver, hash, &used, &files,
+                    &big, &over, &unreadable) != 7) return -1;
+    return (long)files;
+}
 static ff7_mods_prepare_opts prep_opts(unsigned long long budget) {
     ff7_mods_prepare_opts o{};
     o.budget_bytes = budget;
@@ -362,6 +374,8 @@ static std::vector<PlanRow> prepare_plan() {
 
 // D6's set and order: each mod's compressed entries first, then by stored length; an entry below an unconditional one
 // is out, a Conditional's entry and the unconditional one below it are both in, a field file (flevel.lgp/) takes all.
+// Task 12: the mods' lists merged into one queue, each step from the mod with the fewest stored bytes taken so far (ties:
+// the profile's order).
 static void test_prepare_plan_order(const std::string &dir) {
     const std::string cache = dir + "/prepare/modcache";
     std::filesystem::remove_all(cache);
@@ -370,6 +384,26 @@ static void test_prepare_plan_order(const std::string &dir) {
     std::map<std::string, std::vector<PlanRow>> by_mod;
     for (const PlanRow &r : rows) by_mod[r.mod].push_back(r);
     CHECK(by_mod.size() == 3);
+    {   // the merged order: each row's mod has the fewest stored bytes taken among the mods with rows left
+        const std::vector<std::string> profile = { "prep_hi.iro", "test.iro", "prep_lo.iro" };
+        std::map<std::string, unsigned long long> taken;
+        std::map<std::string, size_t> left;
+        for (const PlanRow &r : rows) left[r.mod]++;
+        bool fair = true;
+        for (const PlanRow &r : rows) {
+            for (const std::string &m : profile) {
+                if (!left[m]) continue;
+                // the first mod (profile order) with the fewest bytes taken is the one this row must come from
+                bool fewer = true;
+                for (const std::string &n : profile) if (left[n] && taken[n] < taken[m]) fewer = false;
+                if (fewer) { if (m != r.mod) fair = false; break; }
+            }
+            taken[r.mod] += r.stored;
+            left[r.mod]--;
+        }
+        CHECK(fair);
+        CHECK(rows.size() == 17 && rows[0].mod == "prep_hi.iro" && rows[1].mod == "test.iro" && rows[2].mod == "prep_lo.iro");
+    }
     for (const auto &kv : by_mod) {                                          // the order, in every mod
         const std::vector<PlanRow> &v = kv.second;
         for (size_t i = 1; i < v.size(); i++) {
@@ -402,6 +436,7 @@ static void test_prepare_plan_order(const std::string &dir) {
     CHECK(cache_files(cache).empty() && count_named(cache, ".ff7r-prepared") == 0);
     CHECK(has(log, "[mods] prepare: 3 mod(s), 17 files planned, 0 present, 0 extracted (0.0 MB), 17 over the budget, 0 left "
                    "to first use, "));
+    CHECK(!has(log, "[mods] prepare: plan ") && !has(log, "FF7_PREPARE_THREADS"));   // plan only: no plan line, no knob
 }
 
 // The correctness anchor: for every state the run-time variables can take (7thHeaven.var's Time and FieldID, test.iro's
@@ -472,15 +507,21 @@ static void test_prepare_budget(const std::string &dir) {
     CHECK(cache_files(cache) == (std::set<std::string>{ folder + "/s/e10.bin", folder + "/s/e20.bin", folder + "/s/e30.bin" }));
     CHECK(slurp(folder + "/s/e20.bin") == std::string(20, (char)20));
     CHECK(exists(folder + "/.ff7r-prepared"));
-    CHECK(count_of(log, "[mods] prepare: ") == 1);
+    CHECK(count_of(log, " files planned, ") == 1);
     CHECK(has(log, "[mods] prepare: 1 mod(s), 6 files planned, 0 present, 3 extracted (0.0 MB), 3 over the budget, 0 left to "
-                   "first use, ") && has(log, " ms\n") && !has(log, "cancelled") && !has(log, "stopped"));
+                   "first use, ") && !has(log, "cancelled") && !has(log, "stopped"));
+    // Task 12's timers: the steps' times summed across the workers, the run's MB/s; one line per mod with work
+    CHECK(has_re(log, R"(\[mods\] prepare: 1 mod\(s\), .* \d+ ms, \d thread\(s\), read \d+ ms, unpack \d+ ms, write \d+ ms, file ops )"
+                      R"(\d+ ms \(create \+ close \+ rename\), \d+\.\d MB/s written\n)"));
+    CHECK(has_re(log, R"(\[mods\] prepare: prep_sizes\.iro: 3 extracted, 0\.0 MB, \d+ ms\n)"));
+    CHECK(has_re(log, R"(\[mods\] prepare: plan \d+ ms \(0 compressed size\(s\) read, \d+ folder\(s\) listed\)\n)"));
     // the fast path: one small read of the marker
     const unsigned long long l0 = ff7_mods_test_prepare_listings();
     log = prepare_logged(dir + "/prepare_budget2.log", prep_opts(60), r, &rc);
     CHECK(rc == 0 && r.extracted == 0 && r.present == 3 && r.over_budget == 3 && r.planned == 6);
     CHECK(ff7_mods_test_prepare_listings() == l0);                           // 0 listings
     CHECK(has(log, "6 files planned, 3 present, 0 extracted (0.0 MB), 3 over the budget"));
+    CHECK(!has(log, "prep_sizes.iro: ") && has(log, ", 1 thread(s), "));     // no work: no mod's line
     // a new run of the game (a new load) is the fast path too
     CHECK(load_logged(dir + "/prepare_budget3.log", prof, cache) == 0);
     prepare_logged(dir + "/prepare_budget4.log", prep_opts(60), r, &rc);
@@ -534,7 +575,7 @@ static void test_prepare_wipes_stale_folder(const std::string &dir) {
         CHECK(!exists(gone) && ff7_pathindex_lookup(gone.c_str()) == FF7PI_ABSENT);   // the index forgot it
         CHECK(slurp(raw) == "raw contents" && ff7_pathindex_lookup(raw.c_str()) == FF7PI_FILE);
         CHECK(ff7_pathindex_lookup(f.stamp.c_str()) == FF7PI_FILE);
-        CHECK(slurp(f.folder + "/.ff7r-prepared").compare(0, 16, "ff7r-prepared 1 ") == 0);
+        CHECK(slurp(f.folder + "/.ff7r-prepared").compare(0, 16, "ff7r-prepared 2 ") == 0);
         // the next run trusts the folder, and Prepare is its fast path
         log = f.load("wipe_after.log", &rc);
         CHECK(has(log, "trusted (0 new)") && !has(log, "not trusted"));
@@ -544,7 +585,8 @@ static void test_prepare_wipes_stale_folder(const std::string &dir) {
     ff7_pathindex_init(0, nullptr, nullptr);
 }
 
-// Cancelled after two entries: no .part, no marker; the next run extracts the rest.
+// Cancelled once two entries are there: no .part; a marker only for a mod whose picks are all there (with 3 workers, the
+// entries in flight when it is asked finish); the next run extracts the rest.
 static void test_prepare_cancel(const std::string &dir) {
     const std::string cache = dir + "/prepare/modcache";
     std::filesystem::remove_all(cache);
@@ -561,11 +603,14 @@ static void test_prepare_cancel(const std::string &dir) {
     int rc = -1;
     std::string log = prepare_logged(dir + "/prepare_cancel2.log", o, r, &rc);
     std::vector<std::string> parts;
-    CHECK(rc == 0 && r.cancelled == 1 && r.extracted == 2 && cache_files(cache, &parts).size() == 2);
-    CHECK(parts.empty() && count_named(cache, ".ff7r-prepared") == 0);
-    CHECK(has(log, ", cancelled\n") && count_of(log, "[mods] prepare: ") == 1);
+    const unsigned first = r.extracted;
+    CHECK(rc == 0 && r.cancelled == 1 && first >= 2 && first < 17 && cache_files(cache, &parts).size() == first);
+    CHECK(parts.empty() && first <= 2 + 3);                                  // the two, and those in flight
+    for (const char *mod : { "prep_hi.iro", "test.iro", "prep_lo.iro" })     // a marker claims only what is there
+        if (exists(cache + "/" + mod + "/.ff7r-prepared")) CHECK(prepare_marker_files(cache + "/" + mod) == cache_files(cache + "/" + mod).size());
+    CHECK(has(log, ", cancelled, ") && count_of(log, " files planned, ") == 1);
     log = prepare_logged(dir + "/prepare_cancel3.log", prep_opts(1ull << 40), r, &rc);
-    CHECK(rc == 0 && !r.cancelled && r.present == 2 && r.extracted == 15 && r.planned == 17);
+    CHECK(rc == 0 && !r.cancelled && r.present + r.extracted == 17 && r.extracted == 17 - first && r.planned == 17);
     CHECK(count_named(cache, ".ff7r-prepared") == 3 && cache_files(cache).size() == 17);
 }
 
@@ -581,7 +626,83 @@ static void test_prepare_space_stop(const std::string &dir) {
     const std::string log = prepare_logged(dir + "/prepare_space2.log", o, r, &rc);
     CHECK(rc == 0 && r.space_stop == 1 && r.extracted == 0 && !r.cancelled);
     CHECK(cache_files(cache).empty() && count_named(cache, ".ff7r-prepared") == 0);
-    CHECK(count_of(log, "stopped: card nearly full") == 1 && has(log, " ms, stopped: card nearly full\n"));
+    CHECK(count_of(log, "stopped: card nearly full") == 1 && has(log, " ms, stopped: card nearly full, "));
+}
+
+// ---- S1c Task 12: the budget shared fairly across mods, worker threads
+// prep_fair_big.iro (30 stored entries of 1000 bytes) above prep_fair_small.iro (10 of 100 bytes), a budget of 6000: in
+// the profile's order (Task 6) the big mod took it all; along the merged queue the small one gets all of its 1000 bytes
+// and the big one the other 5000.
+static void test_prepare_fair_share(const std::string &dir) {
+    const std::string cache = dir + "/prepare/modcache";
+    std::filesystem::remove_all(cache);
+    CHECK(load_logged(dir + "/fair1.log", dir + "/profile_prepare_fair.xml", cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    const std::string log = prepare_logged(dir + "/fair2.log", prep_opts(6000), r, &rc);
+    CHECK(rc == 0 && r.mods == 2 && r.planned == 40 && r.extracted == 15 && r.over_budget == 25 && r.bytes_extracted == 6000);
+    CHECK(cache_files(cache + "/prep_fair_small.iro").size() == 10);         // not starved: all of it
+    CHECK(cache_files(cache + "/prep_fair_big.iro").size() == 5);
+    CHECK(prepare_marker_files(cache + "/prep_fair_small.iro") == 10 && prepare_marker_files(cache + "/prep_fair_big.iro") == 5);
+    CHECK(has(log, "[mods] prepare: prep_fair_big.iro: 5 extracted, ") && has(log, "[mods] prepare: prep_fair_small.iro: 10 extracted, "));
+    // 2500: the big mod's first 1000 (the tie goes to the profile's order), then the small one's ten (fewer bytes taken
+    // until its last), then none of the big one's fits the 500 left
+    std::filesystem::remove_all(cache);
+    CHECK(load_logged(dir + "/fair3.log", dir + "/profile_prepare_fair.xml", cache) == 0);
+    prepare_logged(dir + "/fair4.log", prep_opts(2500), r, &rc);
+    CHECK(rc == 0 && cache_files(cache + "/prep_fair_small.iro").size() == 10 && cache_files(cache + "/prep_fair_big.iro").size() == 1);
+}
+
+// Every file under a folder, relative, with its bytes (markers and stamps included)
+static std::map<std::string, std::string> tree_of(const std::string &dir) {
+    namespace fs = std::filesystem;
+    std::map<std::string, std::string> out;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(dir, ec); it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (it->is_regular_file()) out[fs::relative(it->path(), dir).generic_string()] = slurp(it->path().string());
+    return out;
+}
+
+// FF7_PREPARE_THREADS=1 and =3 (and 4, and 2) give the same cache tree byte for byte, the same counts and the same
+// markers: the profile with LZS, LZMA and stored entries, Conditionals and a field file in two mods, and the fair pair
+// under a budget. Out of range or not a number: the default, one line.
+static void test_prepare_threads_identical(const std::string &dir) {
+    struct Case { const char *profile; unsigned long long budget; };
+    for (const Case &c : { Case{ "profile_prepare.xml", 1ull << 40 }, Case{ "profile_prepare_fair.xml", 6000 } }) {
+        std::map<std::string, std::string> first;
+        ff7_mods_prepare_result r1{};
+        for (const char *n : { "1", "3", "4", "2" }) {
+            const std::string cache = dir + "/prepare/modcache";
+            std::filesystem::remove_all(cache);
+            setenv_("FF7_PREPARE_THREADS", n);
+            CHECK(load_logged(dir + "/threads1.log", dir + "/" + c.profile, cache) == 0);
+            ff7_mods_prepare_result r{};
+            int rc = -1;
+            const std::string log = prepare_logged(dir + "/threads2.log", prep_opts(c.budget), r, &rc);
+            CHECK(rc == 0 && r.failed == 0 && !r.cancelled && !r.space_stop && r.extracted > 0);
+            CHECK(has(log, std::string("[mods] prepare: FF7_PREPARE_THREADS=") + n + ": " + n + " thread(s)\n"));
+            CHECK(has(log, std::string(", ") + n + " thread(s), "));          // all of them ran (more entries than threads)
+            const std::map<std::string, std::string> tree = tree_of(cache);
+            if (first.empty()) { first = tree; r1 = r; continue; }
+            CHECK(tree == first);
+            CHECK(r.mods == r1.mods && r.planned == r1.planned && r.present == r1.present && r.extracted == r1.extracted &&
+                  r.over_budget == r1.over_budget && r.too_big == r1.too_big && r.bytes_extracted == r1.bytes_extracted);
+        }
+        CHECK(first.size() > 3);
+    }
+    for (const char *bad : { "0", "5", "three", "2x", "-1" }) {
+        const std::string cache = dir + "/prepare/modcache";
+        std::filesystem::remove_all(cache);
+        setenv_("FF7_PREPARE_THREADS", bad);
+        CHECK(load_logged(dir + "/threads3.log", dir + "/profile_prepare_sizes.xml", cache) == 0);
+        ff7_mods_prepare_result r{};
+        int rc = -1;
+        const std::string log = prepare_logged(dir + "/threads4.log", prep_opts(1000), r, &rc);
+        CHECK(rc == 0 && r.extracted == 6);
+        CHECK(count_of(log, std::string("[mods] prepare: FF7_PREPARE_THREADS=") + bad + " is not 1..4: 3 thread(s), the default\n") == 1);
+        CHECK(has(log, ", 3 thread(s), "));
+    }
+    setenv_("FF7_PREPARE_THREADS", "");
 }
 
 // An IRO 0x10002 archive (make_test_mods.py write_iro): entries (name, flags, bytes); an entry whose `at` is set claims
@@ -1355,6 +1476,8 @@ int main(int argc, char **argv) {
     test_prepare_wipes_stale_folder(dir);
     test_prepare_cancel(dir);
     test_prepare_space_stop(dir);
+    test_prepare_fair_share(dir);
+    test_prepare_threads_identical(dir);
     test_prepare_stored_streaming(dir);
     test_prepare_lzs_bound(dir);
     test_prepare_present_used(dir);

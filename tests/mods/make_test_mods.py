@@ -10,6 +10,8 @@
                 mod shadows, Conditionals above unconditional files, a field file (flevel.lgp/) in both
   prep_sizes.iro, profile_prepare_sizes.xml        Prepare's budget: six stored entries of 10..60 bytes
   prep_shaders.iro, profile_prepare_shaders.xml    FFNx shaders the redirect refuses (field shadow; post while kept)
+  prep_fair_big.iro / prep_fair_small.iro, profile_prepare_fair.xml   Prepare's fair share (Task 12): 30 stored entries of
+                1000 bytes above 10 of 100 bytes
 
 LZMA comes from Python's own encoder, so the reader is checked against an independent
 implementation. usage: py -I tests/mods/make_test_mods.py <outdir>
@@ -236,6 +238,13 @@ def make_prepare_mods(out):
               [("s\\e%d.bin" % n, 0, bytes([n]) * n) for n in (60, 30, 10, 50, 20, 40)])
     open(os.path.join(out, "profile_prepare_sizes.xml"), "w").write(
         '<Profile Language="en">\n  <Mod Path="prep_sizes.iro"/>\n</Profile>\n')
+    # Task 12's fair share: a big mod above a small one (distinct paths: neither shadows the other), each entry's bytes its own
+    write_iro(os.path.join(out, "prep_fair_big.iro"),
+              [("big\\b%02d.bin" % i, 0, bytes([i]) * 1000) for i in range(30)])
+    write_iro(os.path.join(out, "prep_fair_small.iro"),
+              [("small\\s%02d.bin" % i, 0, bytes([100 + i]) * 100) for i in range(10)])
+    open(os.path.join(out, "profile_prepare_fair.xml"), "w").write(
+        '<Profile Language="en">\n  <Mod Path="prep_fair_big.iro"/>\n  <Mod Path="prep_fair_small.iro"/>\n</Profile>\n')
     # a shader mod: its field shadow shaders are never served (#96), its post ones not while kept (#132)
     write_iro(os.path.join(out, "prep_shaders.iro"), [
         ("shaders\\FFNx.field.shadow.frag", 0, b"a mod's shadow"),
