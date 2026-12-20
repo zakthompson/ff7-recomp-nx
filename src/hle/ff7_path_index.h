@@ -56,6 +56,8 @@ void ff7_pathindex_note(const char *path, int what);
 void ff7_pathindex_note_moved(const char *from, const char *to, int from_type);
 /* Lists dir now, if not listed (the mod cache pre-list); 1 listed, 0 not (missing, over the cap, off). */
 int ff7_pathindex_list(const char *dir);
+/* As ff7_pathindex_list; *files (if not NULL) gets the number of files the folder holds when it is listed, else 0. */
+int ff7_pathindex_list_n(const char *dir, unsigned *files);
 /* FF7_PERF and tests: listings made and their total time (ticks), absences answered, entries held, bytes held, and the
  * entries a listing had to stat to type (readdir gave no d_type: DT_UNKNOWN, or a symlink), inside list_ticks. */
 typedef struct ff7pi_stats { uint64_t lists, list_ticks, absent, entries, bytes, type_stats; } ff7pi_stats;

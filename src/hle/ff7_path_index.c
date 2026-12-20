@@ -32,6 +32,7 @@ int ff7_pathindex_component(const char *dir, const char *name, char *out, size_t
 }
 void ff7_pathindex_note(const char *path, int what) { (void)path; (void)what; }
 int ff7_pathindex_list(const char *dir) { (void)dir; return 0; }
+int ff7_pathindex_list_n(const char *dir, unsigned *files) { (void)dir; if (files) *files = 0; return 0; }
 void ff7_pathindex_note_moved(const char *from, const char *to, int from_type) { (void)from; (void)to; (void)from_type; }
 void ff7_pathindex_stats(ff7pi_stats *s) { if (s) memset(s, 0, sizeof *s); }
 #else
@@ -698,7 +699,8 @@ void ff7_pathindex_note_moved(const char *from, const char *to, int from_type) {
                                                                                                  : FF7PI_CHANGED);
 }
 
-int ff7_pathindex_list(const char *dir) {
+int ff7_pathindex_list_n(const char *dir, unsigned *files) {
+    if (files) *files = 0;
     if (!ff7_pathindex_on()) return 0;
     char buf[PI_PATH], *comps[PI_COMPS];
     int ri = 0, nc = 0, r = 0;
@@ -706,9 +708,12 @@ int ff7_pathindex_list(const char *dir) {
     pthread_mutex_lock(&g_lock);
     int ok = !dir || !*dir || !strcmp(dir, ".") ? g_nroots > 0 : resolve(dir, buf, sizeof buf, &ri, comps, &nc);
     if (ok && walk(ri, comps, nc, &d) == FF7PI_DIR) r = ensure_listed(d);
+    if (r && files)
+        for (uint32_t i = 0; i < d->cap; i++) if (d->tab[i].name && d->tab[i].type == FF7PI_FILE) (*files)++;
     unlock_and_say();
     return r;
 }
+int ff7_pathindex_list(const char *dir) { return ff7_pathindex_list_n(dir, NULL); }
 
 void ff7_pathindex_stats(ff7pi_stats *s) {
     if (!s) return;

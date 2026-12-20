@@ -55,6 +55,190 @@ static std::string redirect(const char *rel) {
     return r ? slurp(r) : std::string("<none>");
 }
 
+#if !defined(_WIN32)   // the path index is off in Windows host builds (src/hle/ff7_path_index.c)
+// ---- S1c Task 5: the mod cache's stamps, and a trusted folder's files found in the path index without a stat
+#include <atomic>
+#include <chrono>
+#include <dirent.h>
+// libc, counted: what the path index asks the card (listings, and the stats that type an entry or probe the case)
+static std::atomic<int> g_fs_opendirs{0}, g_fs_stats{0};
+static void *cnt_opendir(const char *p) { g_fs_opendirs++; return opendir(p); }
+static int cnt_readdir(void *d, char *name, size_t n, int *type) {
+    for (;;) {
+        dirent *e = readdir(static_cast<DIR *>(d));
+        if (!e) return 0;
+        const size_t l = std::strlen(e->d_name);
+        if (l >= n) continue;
+        std::memcpy(name, e->d_name, l + 1);
+        *type = e->d_type == DT_DIR ? FF7PI_DIR : e->d_type == DT_REG ? FF7PI_FILE : FF7PI_UNKNOWN;
+        return 1;
+    }
+}
+static void cnt_closedir(void *d) { closedir(static_cast<DIR *>(d)); }
+static int cnt_stat_is_dir(const char *p) {
+    g_fs_stats++;
+    struct stat st;
+    return stat(p, &st) != 0 ? -1 : S_ISDIR(st.st_mode) ? 1 : 0;
+}
+static const ff7pi_fs kCountingFs = { cnt_opendir, cnt_readdir, cnt_closedir, cnt_stat_is_dir };
+
+// The fixture (make_test_mods.py make_stamp_mods): stamp/mods/cached.iro, cached into stamp/modcache/cached.iro.
+struct StampFixture {
+    std::string sd, prof, cache, game, arch, folder, stamp;
+    explicit StampFixture(const std::string &dir)
+        : sd(dir + "/stamp"), prof(sd + "/mods/profile.xml"), cache(sd + "/modcache"), game(sd + "/game"),
+          arch(sd + "/mods/cached.iro"), folder(cache + "/cached.iro"), stamp(folder + "/.ff7r-stamp") {}
+    std::string want_stamp() const {   // mods.h: "ff7r-modcache 1 <archive size> <archive mtime>\n"
+        struct stat st;
+        if (stat(arch.c_str(), &st) != 0) return "<no archive>";
+        return "ff7r-modcache 1 " + std::to_string((long long)st.st_size) + " " + std::to_string((long long)st.st_mtime) + "\n";
+    }
+    // a load with its log (stderr) caught, the path index made anew over the game folder first (a new run)
+    std::string load(const char *log_name, int *rc) const {
+        ff7_pathindex_init(1, game.c_str(), &kCountingFs);
+        const std::string logp = sd + "/" + log_name;
+        std::fflush(stderr);
+        if (!std::freopen(logp.c_str(), "w", stderr)) return "<no log>";
+        *rc = ff7_mods_load(prof.c_str(), cache.c_str());
+        std::fflush(stderr);
+        return slurp(logp);
+    }
+};
+static bool has(const std::string &log, const std::string &line) { return log.find(line) != std::string::npos; }
+static void cache_lookups(unsigned long long &stats, unsigned long long &indexed) { ff7_mods_cache_lookups(&stats, &indexed); }
+
+// The first load makes the folder and writes its stamp; an extracted entry's next open is answered by the path index:
+// no stat, no listing. A new run (the stamp matches) lists the folders at load, and its opens make no card access.
+static void test_mods_fresh_cache_trusted(const std::string &dir) {
+    const StampFixture f(dir);
+    std::filesystem::remove_all(f.cache);
+    int rc = -1;
+    std::string log = f.load("fresh1.log", &rc);
+    CHECK(rc == 0);
+    CHECK(slurp(f.stamp) == f.want_stamp());
+    CHECK(has(log, "[mods] mod cache stamps: 1 of 1 archive folder(s) trusted (1 new)"));
+    CHECK(has(log, "[mods] cache index: 1 folders, 1 files listed in "));   // the new folder: its stamp
+    CHECK(!has(log, "not trusted"));
+    unsigned long long s0, i0, s1, i1;
+    cache_lookups(s0, i0);
+    CHECK(s0 == 0 && i0 == 0);
+    CHECK(redirect("data/field/raw.bin") == "raw contents");                 // stored
+    CHECK(redirect("data/field/abc.bin") == "ABCABCABC");                    // LZS
+    CHECK(redirect("data/kernel/big.bin") == slurp(dir + "/lzma_expected.bin"));   // LZMA
+    cache_lookups(s1, i1);
+    CHECK(s1 == 0 && i1 == 3);                     // first uses: the index says not there, extracted without a stat
+    const std::string raw = f.folder + "/field/raw.bin";
+    CHECK(ff7_pathindex_lookup(raw.c_str()) == FF7PI_FILE);
+    ff7pi_stats p0, p1;
+    ff7_pathindex_stats(&p0);
+    const int od = g_fs_opendirs, st = g_fs_stats;
+    CHECK(redirect("data/field/raw.bin") == "raw contents");                 // the second open
+    cache_lookups(s1, i1);
+    ff7_pathindex_stats(&p1);
+    CHECK(s1 == 0 && i1 == 4);                                               // no stat on the card
+    CHECK(p1.lists == p0.lists && g_fs_opendirs == od && g_fs_stats == st);  // and no listing
+    // a new run: the stamp matches; the folders the archive's entries are in are listed at load, then nothing more
+    log = f.load("fresh2.log", &rc);
+    CHECK(rc == 0);
+    CHECK(has(log, "[mods] mod cache stamps: 1 of 1 archive folder(s) trusted (0 new)"));
+    CHECK(has(log, "[mods] cache index: 3 folders, 4 files listed in "));    // cached.iro, field, kernel (sub/ not there)
+    CHECK(slurp(f.stamp) == f.want_stamp());
+    ff7_pathindex_stats(&p0);
+    const int od2 = g_fs_opendirs, st2 = g_fs_stats;
+    CHECK(redirect("data/field/raw.bin") == "raw contents");
+    CHECK(redirect("data/field/abc.bin") == "ABCABCABC");
+    CHECK(redirect("data/kernel/big.bin") == slurp(dir + "/lzma_expected.bin"));
+    cache_lookups(s1, i1);
+    ff7_pathindex_stats(&p1);
+    CHECK(s1 == 0 && i1 == 3);
+    CHECK(p1.lists == p0.lists && g_fs_opendirs == od2 && g_fs_stats == st2);
+}
+
+// The archive replaced under the same name (here its mtime + 1): the stamp no longer matches, the folder is not
+// trusted (one line naming the mod), and each file is checked on the card as before: one older than the archive is
+// extracted again, a newer one is used after its stat.
+static void test_mods_stamp_mismatch_untrusted(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const StampFixture f(dir);
+    const std::string old_stamp = slurp(f.stamp), raw = f.folder + "/field/raw.bin", abc = f.folder + "/field/abc.bin";
+    CHECK(old_stamp == f.want_stamp());
+    const fs::file_time_type t = fs::last_write_time(f.arch);
+    fs::last_write_time(f.arch, t + std::chrono::seconds(1));
+    { std::ofstream o(raw, std::ios::binary); o << "old bytes"; }            // extracted from the old archive
+    fs::last_write_time(raw, t - std::chrono::seconds(10));
+    fs::last_write_time(abc, t + std::chrono::seconds(100));
+    int rc = -1;
+    const std::string log = f.load("mismatch.log", &rc);
+    CHECK(rc == 0);
+    CHECK(has(log, "[mods] cached.iro: mod cache folder " + f.folder + " not trusted (its stamp is another copy of the "
+                   "archive's): each of its files is checked on the card\n"));
+    CHECK(has(log, "[mods] mod cache stamps: 0 of 1 archive folder(s) trusted (0 new)"));
+    CHECK(!has(log, "[mods] cache index:"));                                   // nothing trusted: nothing listed
+    unsigned long long s0, i0, s1, i1;
+    cache_lookups(s0, i0);
+    CHECK(redirect("data/field/raw.bin") == "raw contents");                 // older than the archive: extracted again
+    CHECK(redirect("data/field/abc.bin") == "ABCABCABC");
+    cache_lookups(s1, i1);
+    CHECK(s1 == s0 + 2 && i1 == i0);                                         // both stat'ed, as before stamps
+    CHECK(slurp(f.stamp) == old_stamp);              // left as it was: not trusted until the folder is made anew
+    fs::last_write_time(f.arch, t);
+}
+
+// The size limit deletes files of a trusted folder: the index forgets each (ABSENT), the next open extracts it again,
+// the folder's Prepare marker goes, and the stamp is never one of the files deleted or counted.
+static void test_mods_evict_notifies_index(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const StampFixture f(dir);
+    fs::remove_all(f.cache);
+    setenv_("FF7_MODCACHE_GUARD_S", "0");
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "2620");   // FF7_MODS_PRUNE_SYNC=1 (main): the eviction runs in the redirect
+    int rc = -1;
+    std::string log = f.load("evict1.log", &rc);
+    CHECK(rc == 0 && has(log, "trusted (1 new)"));
+    const std::string prepared = f.folder + "/.ff7r-prepared", raw = f.folder + "/field/raw.bin",
+                      abc = f.folder + "/field/abc.bin", big = f.folder + "/kernel/big.bin";
+    { std::ofstream o(prepared); o << "prepared"; }                          // the launcher's Prepare marker (Task 6)
+    ff7_pathindex_note(prepared.c_str(), FF7PI_CREATED_FILE);
+    CHECK(ff7_pathindex_lookup(prepared.c_str()) == FF7PI_FILE);
+    CHECK(redirect("data/field/raw.bin") == "raw contents");                 // 12 bytes
+    CHECK(redirect("data/field/abc.bin") == "ABCABCABC");                    // 9
+    CHECK(redirect("data/kernel/big.bin").size() == 2600);                  // 2621 > 2620: raw and abc go
+    CHECK(!exists(raw) && ff7_pathindex_lookup(raw.c_str()) == FF7PI_ABSENT);
+    CHECK(!exists(abc) && ff7_pathindex_lookup(abc.c_str()) == FF7PI_ABSENT);
+    CHECK(exists(big) && ff7_pathindex_lookup(big.c_str()) == FF7PI_FILE);
+    CHECK(!exists(prepared) && ff7_pathindex_lookup(prepared.c_str()) == FF7PI_ABSENT);
+    CHECK(exists(f.stamp) && ff7_pathindex_lookup(f.stamp.c_str()) == FF7PI_FILE);
+    CHECK(ff7_mods_cache_bytes() == 2600);
+    unsigned long long s0, i0, s1, i1;
+    cache_lookups(s0, i0);
+    CHECK(redirect("data/field/raw.bin") == "raw contents");                 // extracted again
+    cache_lookups(s1, i1);
+    CHECK(s1 == s0 && i1 == i0 + 1);                                         // the index's "not there": no stat
+    CHECK(exists(raw) && ff7_pathindex_lookup(raw.c_str()) == FF7PI_FILE);
+    // a new run counts the files there, not the stamp: 2600 + 12
+    log = f.load("evict2.log", &rc);
+    CHECK(rc == 0 && has(log, "trusted (0 new)"));
+    CHECK(ff7_mods_cache_bytes() == 2612);
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "");
+}
+
+// An archive's own .ff7r-stamp / .ff7r-prepared at its root (any case) would land on the cache folder's markers:
+// skipped with a line each, never served; the same name in a folder of the archive is an ordinary file.
+static void test_mods_marker_names_skipped(const std::string &dir) {
+    const StampFixture f(dir);
+    std::filesystem::remove_all(f.cache);
+    int rc = -1;
+    const std::string log = f.load("markers.log", &rc);
+    CHECK(rc == 0);
+    CHECK(has(log, "[mods] cached.iro: archive entry .ff7r-stamp skipped (a name the mod cache keeps for itself)\n"));
+    CHECK(has(log, "[mods] cached.iro: archive entry .FF7R-Prepared skipped (a name the mod cache keeps for itself)\n"));
+    CHECK(redirect(".ff7r-stamp") == "<none>" && redirect(".ff7r-prepared") == "<none>");
+    CHECK(redirect("direct/.ff7r-stamp") == "<none>" && redirect("data/.FF7R-STAMP") == "<none>");
+    CHECK(redirect("sub/.ff7r-stamp") == "an ordinary file in a folder");
+    CHECK(slurp(f.stamp) == f.want_stamp());                                 // the cache's own, untouched
+}
+#endif
+
 // Fake game memory for the run-time conditions.
 static std::map<uint32_t, uint8_t> g_mem;
 static bool fake_read(uint32_t va, void *out, size_t n) {
@@ -572,6 +756,14 @@ int main(int argc, char **argv) {
         CHECK(ff7_mods_count() > 0 && redirect("data/textures/shared.png") == "from folder mod");
         CHECK(chdir(here) == 0);
     }
+
+#if !defined(_WIN32)
+    test_mods_fresh_cache_trusted(dir);
+    test_mods_stamp_mismatch_untrusted(dir);
+    test_mods_evict_notifies_index(dir);
+    test_mods_marker_names_skipped(dir);
+    ff7_pathindex_init(0, nullptr, nullptr);
+#endif
 
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

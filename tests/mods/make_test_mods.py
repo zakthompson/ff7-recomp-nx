@@ -4,6 +4,8 @@
                 using a ConfigOption, a ModFolder with ActiveWhen and a Conditional folder
   folder_mod/   a folder mod overriding one of the same files (priority tests)
   profile_default.xml / profile_alt.xml   profiles choosing the option's two values
+  stamp/        the mod cache's stamps and the path index (S1c Task 5): cached.iro (stored, LZS and LZMA entries, the
+                cache's own marker names at its root and one in a folder), its profile, and a game folder
 
 LZMA comes from Python's own encoder, so the reader is checked against an independent
 implementation. usage: py -I tests/mods/make_test_mods.py <outdir>
@@ -176,8 +178,26 @@ def make_library_mods(root):
     open(os.path.join(root, "broken.iro"), "wb").write(b"this is not an archive, just text of some length")
 
 
+def make_stamp_mods(root):
+    """stamp/: mods/cached.iro, no mod.xml (the whole archive applies), mods/profile.xml, game/ (the path index's
+    game folder). Its root's .ff7r-stamp and .ff7r-prepared are the cache folder's own names: never served."""
+    os.makedirs(os.path.join(root, "mods"), exist_ok=True)
+    os.makedirs(os.path.join(root, "game"), exist_ok=True)
+    write_iro(os.path.join(root, "mods", "cached.iro"), [
+        ("field\\raw.bin", 0, b"raw contents"),
+        ("field\\abc.bin", 1, lzs_abcabc()),
+        ("kernel\\big.bin", 2, lzma_entry(LZMA_TEXT)),
+        (".ff7r-stamp", 0, b"ff7r-modcache 1 0 0\n"),
+        (".FF7R-Prepared", 0, b"not the launcher's"),
+        ("sub\\.ff7r-stamp", 0, b"an ordinary file in a folder"),
+    ])
+    open(os.path.join(root, "mods", "profile.xml"), "w").write(
+        '<Profile Language="en">\n  <Mod Path="cached.iro"/>\n</Profile>\n')
+
+
 def main():
     out = sys.argv[1]
+    make_stamp_mods(os.path.join(out, "stamp"))
     make_library_mods(os.path.join(out, "library"))
     make_animation_mods(os.path.join(out, "anim"))
     os.makedirs(out, exist_ok=True)

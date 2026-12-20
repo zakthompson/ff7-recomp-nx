@@ -52,7 +52,6 @@ std::string norm_key(std::string s) {
 }
 bool is_dir(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0 && (st.st_mode & S_IFDIR); }
 bool is_file(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0 && (st.st_mode & S_IFREG); }
-int64_t mtime_of(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0 ? (int64_t)st.st_mtime : -1; }
 std::string join(const std::string &a, const std::string &b) {
     if (a.empty()) return b;
     if (b.empty()) return a;
@@ -207,11 +206,19 @@ std::string resolve_ci(const std::string &base, const std::string &rel) {
     return cur;
 }
 
+// A cache folder's own files (mods.h): its stamp and the launcher's Prepare marker, beside the extracted entries. Never
+// an archive entry's (add_folder), never counted or deleted by the size limit as one (scan_cache_tree).
+const char kStampName[] = ".ff7r-stamp", kPreparedName[] = ".ff7r-prepared";
+bool is_cache_marker(const std::string &key) { return key == kStampName || key == kPreparedName; }
+
 struct Mod {
     std::string path, name;                 // .iro file or folder
     std::unique_ptr<IroArchive> iro;
-    int64_t mtime = 0;
+    int64_t mtime = 0, size = -1;           // the file's stat at load (-1: none)
     std::string cache_dir;                  // its folder in the cache: lower-case file name
+    // its cache folder's stamp matches the archive (trust_cache_folder): its files are found in the path index without
+    // a stat. Else each file is checked on the card as before.
+    bool cache_trusted = false;
     ModInfo info;
     // Where its hext/ files are looked for, in 7th Heaven's order (RuntimeMod.GetOverrides):
     // active Conditionals, active ModFolders, then the mod root (always, unlike files).
@@ -259,6 +266,11 @@ void add_folder(int mi, const std::string &folder, const ConditionalFolder *cond
     if (m.iro) {
         for (const IroArchive::Entry &e : m.iro->entries()) {
             std::string k = norm_key(e.name);
+            if (fkey.empty() && is_cache_marker(k)) {   // it would land on the cache folder's own marker
+                std::fprintf(stderr, "[mods] %s: archive entry %s skipped (a name the mod cache keeps for itself)\n",
+                             m.name.c_str(), e.name.c_str());
+                continue;
+            }
             if (fkey.empty()) add_override(k, mi, e.name, cond);
             else if (k.size() > fkey.size() && k.compare(0, fkey.size(), fkey) == 0 && k[fkey.size()] == '/')
                 add_override(k.substr(fkey.size() + 1), mi, e.name, cond);
@@ -373,20 +385,23 @@ struct CacheLimit {
     uint64_t limit = 0, total = 0, seq = 0;
     unsigned gen = 0;
     bool evicting = false;
+    std::string cache;                      // the cache folder (each mod's folder is a name in it)
     std::unordered_map<std::string, CacheEntry> files;
 } cl;
 
 bool cache_sync() { const char *e = std::getenv("FF7_MODS_PRUNE_SYNC"); return e && *e == '1'; }
 int64_t cache_guard_s() { const char *e = std::getenv("FF7_MODCACHE_GUARD_S"); return e && *e ? std::atoll(e) : 60; }
 
-void scan_cache_tree(const std::string &dir, std::vector<std::pair<std::string, CacheEntry>> &out) {
+// top: dir is a mod's cache folder, whose stamp and Prepare marker are not cached files (never deleted for the limit)
+void scan_cache_tree(const std::string &dir, std::vector<std::pair<std::string, CacheEntry>> &out, bool top = true) {
     std::vector<std::string> names;
     list_names(dir, names);
     for (const std::string &n : names) {
+        if (top && is_cache_marker(lower(n))) continue;
         std::string p = join(dir, n);
         struct stat st;
         if (stat(p.c_str(), &st) != 0) continue;
-        if (st.st_mode & S_IFDIR) scan_cache_tree(p, out);
+        if (st.st_mode & S_IFDIR) scan_cache_tree(p, out, false);
         else if ((st.st_mode & S_IFREG) && !(n.size() > 5 && n.compare(n.size() - 5, 5, ".part") == 0))
             out.push_back({ p, { (uint64_t)st.st_size, (int64_t)st.st_mtime, 0 } });
     }
@@ -405,6 +420,7 @@ void evict_cache() {
     });
     size_t removed = 0;
     uint64_t freed = 0;
+    std::set<std::string> unprepared;   // mod folders whose Prepare marker this pass removed (or found gone)
     for (const auto &c : v) {
         // one file at a time under the lock: materialize checks a file and records its use under
         // it too, so a file it has just handed out is never deleted under it
@@ -413,6 +429,20 @@ void evict_cache() {
         auto it = cl.files.find(c.first);
         if (it == cl.files.end() || it->second.use_s > guard || it->second.seq == cl.seq) continue;   // never the newest
         if (std::remove(c.first.c_str()) == 0) ff7_pathindex_note(c.first.c_str(), FF7PI_REMOVED);
+        // its mod folder is no longer fully extracted: the launcher's Prepare fills it again at the next Play
+        if (!cl.cache.empty() && c.first.size() > cl.cache.size() + 1 && c.first.compare(0, cl.cache.size(), cl.cache) == 0 &&
+            c.first[cl.cache.size()] == '/') {
+            const size_t end = c.first.find('/', cl.cache.size() + 1);
+            const std::string folder = end == std::string::npos ? std::string() : c.first.substr(0, end);
+            if (!folder.empty() && unprepared.insert(folder).second) {
+                const std::string marker = join(folder, kPreparedName);
+                if (std::remove(marker.c_str()) == 0) {
+                    ff7_pathindex_note(marker.c_str(), FF7PI_REMOVED);
+                    std::fprintf(stderr, "[mods] mod cache: %s is no longer fully prepared (a file of it deleted for the size "
+                                         "limit): the next Play prepares it again\n", folder.c_str());
+                }
+            }
+        }
         cl.total -= std::min(cl.total, it->second.size);
         freed += it->second.size;
         cl.files.erase(it);
@@ -461,6 +491,7 @@ void start_cache_limit(const std::string &files_dir, const std::string &cache, c
         cl.files.clear();
         cl.total = 0;
         cl.limit = limit;
+        cl.cache = cache;
         gen = ++cl.gen;
     }
     if (!limit || cache.empty()) return;
@@ -482,6 +513,9 @@ void start_cache_limit(const std::string &files_dir, const std::string &cache, c
     }
 }
 
+// The mod cache's lookups since the load (ff7_mods_cache_lookups), under g.lock (materialize runs under it).
+uint64_t g_cache_stats, g_cache_indexed;
+
 // The cached host copy of an archive entry (extracted if missing or older than the archive).
 std::string materialize(const Mod &m, int mi, const std::string &entry) {
     Ff7TrailScope trail("mods:materialize");   // FF7_TRAIL: an entry's cached copy, checked or extracted
@@ -491,14 +525,31 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
     std::string out = join(join(g.cache, m.cache_dir), rel);
     struct stat st;
     {
-        // under cl.lock, so the size limit's eviction cannot delete it between this check and its use
+        // under cl.lock, so the size limit's eviction cannot delete it between this check and its use (it removes a
+        // file and notes it to the path index under cl.lock too)
         std::unique_lock<std::mutex> lk(cl.lock);
-        FF7R_PERF_T0(stat_t0);   // FF7_PERF: the stat on the SD card every redirected open pays
-        const bool cached = stat(out.c_str(), &st) == 0 && (int64_t)st.st_mtime >= m.mtime;
-        FF7R_PERF(ff7r_perf_stat(stat_t0, out.c_str()));
-        if (cached) {
-            if (cl.limit) note_cache_use_locked(out, (uint64_t)st.st_size);
+        // A trusted folder (its stamp matches the archive): every file in it was extracted from this archive, so the
+        // path index's answer is enough. There: used as is, no stat. Not there: extracted, no stat. Anything else
+        // (off, over its cap, a folder of that name): the card, as for any folder.
+        const int known = m.cache_trusted ? ff7_pathindex_lookup(out.c_str()) : FF7PI_UNKNOWN;
+        if (known == FF7PI_FILE) {
+            g_cache_indexed++;
+            if (cl.limit) {   // its size as counted (the cache scan's or this run's), else the archive's for the entry
+                auto it = cl.files.find(out);
+                note_cache_use_locked(out, it != cl.files.end() ? it->second.size : (uint64_t)std::max<int64_t>(0, m.iro->size(entry)));
+            }
             return out;
+        }
+        if (known == FF7PI_ABSENT) g_cache_indexed++;   // not there: extracted below, no stat
+        else {
+            g_cache_stats++;
+            FF7R_PERF_T0(stat_t0);   // FF7_PERF: the stat on the SD card every redirected open pays
+            const bool cached = stat(out.c_str(), &st) == 0 && (int64_t)st.st_mtime >= m.mtime;
+            FF7R_PERF(ff7r_perf_stat(stat_t0, out.c_str()));
+            if (cached) {
+                if (cl.limit) note_cache_use_locked(out, (uint64_t)st.st_size);
+                return out;
+            }
         }
     }
     FF7R_PERF_T0(extract_t0);   // FF7_PERF: the first use's extraction: the .iro read, the .part write and the rename
@@ -532,6 +583,121 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
         if (cl.limit) { note_cache_use_locked(out, data.size()); check_cache_limit_locked(lk); }
     }
     return out;
+}
+
+// ---- The cache folders' stamps, and the trusted ones in the path index (S1c) ----
+// The stamp's line for this archive (mods.h): its size and mtime as stat'ed at load.
+std::string stamp_line(const Mod &m) {
+    char b[96];
+    std::snprintf(b, sizeof b, "ff7r-modcache 1 %lld %lld\n", (long long)m.size, (long long)m.mtime);
+    return b;
+}
+
+// Written whole or not at all (a cut-off one never matches, and is removed); noted to the path index once there.
+bool write_stamp(const std::string &path, const std::string &line) {
+    std::FILE *f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(line.data(), 1, line.size(), f) == line.size();
+    ok = std::fclose(f) == 0 && ok;
+    if (!ok) {
+        std::remove(path.c_str());
+        ff7_pathindex_note(path.c_str(), FF7PI_CHANGED);   // gone, or not: its folder is listed again
+        return false;
+    }
+    ff7_pathindex_note(path.c_str(), FF7PI_CREATED_FILE);
+    return true;
+}
+
+// Whether m's cache folder can be trusted: 2 made now (with its stamp), 1 its stamp matches the archive, 0 not (one
+// line naming the mod: each file of it is checked on the card, as before stamps).
+int trust_cache_folder(Mod &m) {
+    m.cache_trusted = false;
+    const std::string folder = join(g.cache, m.cache_dir), stamp = join(folder, kStampName), want = stamp_line(m);
+    const char *why;
+    std::FILE *f = m.size >= 0 && m.mtime >= 0 ? std::fopen(stamp.c_str(), "rb") : nullptr;
+    if (m.size < 0 || m.mtime < 0) why = "the archive's size and time cannot be read";
+    else if (f) {
+        char b[128];
+        const size_t n = std::fread(b, 1, sizeof b, f);
+        std::fclose(f);
+        if (std::string(b, n) == want) { m.cache_trusted = true; return 1; }
+        why = "its stamp is another copy of the archive's";
+    } else if (is_dir(folder)) why = "it has no stamp: made before stamps";
+    else {
+        mkdirs(folder);
+        if (write_stamp(stamp, want)) { m.cache_trusted = true; return 2; }
+        why = "its stamp cannot be written";
+    }
+    std::fprintf(stderr, "[mods] %s: mod cache folder %s not trusted (%s): each of its files is checked on the card\n",
+                 m.name.c_str(), folder.c_str(), why);
+    return 0;
+}
+
+// The trusted folders' listings into the path index before the game's first open, several folders at a time (as
+// read_dirs_ahead, at most 8 at once). Only the folders an active override's entry is in, each listed after its parent
+// has been (so none is listed twice), and none below a folder not there. All joined before it returns: a redirect
+// finds them listed. Under g.lock.
+void prelist_cache() {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unordered_map<std::string, std::vector<std::string>> kids;   // folder -> its subfolders to list
+    std::vector<std::string> queue;                                   // the trusted mods' folders first
+    std::set<std::string> seen;
+    for (const auto &mp : g.mods)
+        if (mp->cache_trusted && seen.insert(join(g.cache, mp->cache_dir)).second) queue.push_back(join(g.cache, mp->cache_dir));
+    std::set<std::pair<int, std::string>> dirs;                       // (mod, an entry's folder in the archive)
+    for (const auto &kv : g.map)
+        for (const Override &o : kv.second) {
+            const Mod &m = *g.mods[o.mod];
+            const size_t slash = o.file.find_last_of("/\\");
+            if (m.cache_trusted && m.iro && !o.host && slash != std::string::npos) dirs.insert({ o.mod, o.file.substr(0, slash) });
+        }
+    for (const auto &d : dirs) {
+        std::string parent = join(g.cache, g.mods[d.first]->cache_dir), rel = d.second;
+        for (char &c : rel) if (c == '\\') c = '/';
+        for (size_t i = 0; i < rel.size();) {
+            size_t j = rel.find('/', i);
+            if (j == std::string::npos) j = rel.size();
+            if (j == i) break;                                         // an empty component: the index cannot answer it
+            std::string child = parent + "/" + rel.substr(i, j - i);
+            if (seen.insert(child).second) kids[parent].push_back(child);
+            parent = std::move(child);
+            i = j + 1;
+        }
+    }
+    ff7_pathindex_list(g.cache.c_str());   // the cache itself first, once: every folder's walk starts there
+    std::mutex mu;
+    std::condition_variable cv;
+    size_t busy = 0;
+    unsigned folders = 0;
+    unsigned long long files = 0;
+    auto work = [&] {
+        std::unique_lock<std::mutex> lk(mu);
+        for (;;) {
+            cv.wait(lk, [&] { return !queue.empty() || busy == 0; });
+            if (queue.empty()) return;                     // and nobody is listing: done
+            const std::string dir = std::move(queue.back());
+            queue.pop_back();
+            busy++;
+            lk.unlock();
+            unsigned n = 0;
+            const int listed = ff7_pathindex_list_n(dir.c_str(), &n);   // a folder not there: answered from its parent's
+            lk.lock();
+            busy--;
+            if (listed) {
+                folders++;
+                files += n;
+                auto it = kids.find(dir);
+                if (it != kids.end()) for (const std::string &k : it->second) queue.push_back(k);
+            }
+            cv.notify_all();
+        }
+    };
+    std::vector<std::thread> pool;
+    for (size_t i = 0; i < 7 && i + 1 < seen.size(); i++) pool.emplace_back(work);
+    work();
+    for (std::thread &t : pool) t.join();
+    std::fprintf(stderr, "[mods] cache index: %u folders, %llu files listed in %lld ms\n", folders, files,
+                 (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
 }
 
 // A mod's hext files, found once: where each is, and its key (lower case, '/' separators).
@@ -1096,6 +1262,7 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     g.setting_changes.clear();
     g.vars = RuntimeVars();
     g.cache = cache_dir ? cache_dir : "";
+    g_cache_stats = g_cache_indexed = 0;
     if (!profile_path || !is_file(profile_path)) return 0;
     pugi::xml_document doc;
     if (!doc.load_file(profile_path)) { std::fprintf(stderr, "[mods] cannot parse %s\n", profile_path); return -1; }
@@ -1158,7 +1325,8 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
         auto m = std::make_unique<Mod>();
         m->path = p;
         m->name = p.substr(p.rfind('/') + 1);
-        m->mtime = mtime_of(p);
+        if (struct stat pst; stat(p.c_str(), &pst) == 0) { m->mtime = (int64_t)pst.st_mtime; m->size = (int64_t)pst.st_size; }
+        else m->mtime = -1;
         const auto t_open = std::chrono::steady_clock::now();
         if (lower(p).size() > 4 && lower(p).compare(p.size() - 4, 4, ".iro") == 0) {
             m->iro = std::make_unique<IroArchive>();
@@ -1389,9 +1557,32 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     auto ms = [](auto d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); };
     std::fprintf(stderr, "[mods] %zu mod(s), %zu game paths replaced (file lists %lld ms, animations %lld ms)\n",
                  g.mods.size(), g.map.size(), ms(t_listed - t_begin), ms(t_end - t_listed));
+    if (!g.cache.empty()) {   // the archives' cache folders: stamped, and the trusted ones listed into the path index
+        int archives = 0, trusted = 0, made = 0;
+        for (const auto &mp : g.mods)
+            if (mp->iro) {
+                const int t = trust_cache_folder(*mp);
+                archives++;
+                trusted += t > 0;
+                made += t == 2;
+            }
+        if (archives)
+            std::fprintf(stderr, "[mods] mod cache stamps: %d of %d archive folder(s) trusted (%d new)\n", trusted, archives, made);
+        // no trusted folder (no archive mod at all, too): nothing added, nothing listed, no time at boot
+        if (trusted && ff7_pathindex_on()) {
+            ff7_pathindex_add_root(g.cache.c_str());
+            prelist_cache();
+        }
+    }
     prune_cache(g.cache, keep);
     if (const std::string root = sibling(base, ""); !root.empty()) start_cache_limit(root, g.cache, keep);
     return 0;
+}
+
+extern "C" void ff7_mods_cache_lookups(unsigned long long *stats, unsigned long long *indexed) {
+    std::lock_guard<std::mutex> lk(g.lock);
+    if (stats) *stats = g_cache_stats;
+    if (indexed) *indexed = g_cache_indexed;
 }
 
 extern "C" unsigned long long ff7_mods_cache_bytes(void) {

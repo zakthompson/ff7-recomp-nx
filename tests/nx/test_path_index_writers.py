@@ -53,7 +53,10 @@ ALLOWED = {
     "src/mods/mods.cpp:materialize": (6, NOTIFIES + ": the .part renamed into place (the mod cache, a root from Task "
                                           "5), before the redirect hands the path out; a failed rename: CHANGED"),
     "src/mods/mods.cpp:mkdirs": (2, NOTIFIES + ": CREATED_DIR per folder made (the mod cache)"),
-    "src/mods/mods.cpp:evict_cache": (1, NOTIFIES + ": REMOVED per file the size limit deletes (the mod cache)"),
+    "src/mods/mods.cpp:evict_cache": (2, NOTIFIES + ": REMOVED per file the size limit deletes (the mod cache), and "
+                                         "for its mod folder's .ff7r-prepared once"),
+    "src/mods/mods.cpp:write_stamp": (2, NOTIFIES + ": CREATED_FILE for a cache folder's .ff7r-stamp once written; a "
+                                         "failed write removed: CHANGED"),
     "src/mods/mods.cpp:remove_tree": (4, "prune_cache's helper (two platform variants): prune_cache notes CHANGED per "
                                          "folder once it is removed"),
     # ---- the game's own CreateFileA (pcrecomp nx-0013)
