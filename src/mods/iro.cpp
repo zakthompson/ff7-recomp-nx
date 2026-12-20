@@ -192,6 +192,30 @@ int64_t IroArchive::size(const std::string &name) const {
     return e->length;
 }
 
+unsigned IroArchive::lzma_sizes(const std::vector<const Entry *> &es, std::vector<int64_t> &out) const {
+    constexpr size_t kBlock = 64 * 1024;
+    out.assign(es.size(), -1);
+    std::vector<uint8_t> block;
+    uint64_t at = 0;
+    size_t have = 0;
+    unsigned reads = 0;
+    for (size_t i = 0; i < es.size(); i++) {
+        const uint64_t off = es[i]->offset;
+        if (block.empty() || off < at || off + 4 > at + have) {
+            block.resize(kBlock);
+            at = off;
+            have = read_upto(off, block.data(), kBlock);
+            reads++;
+        }
+        if (off + 4 <= at + have) {
+            int32_t dec;
+            std::memcpy(&dec, block.data() + (off - at), 4);
+            out[i] = dec;
+        }
+    }
+    return reads;
+}
+
 bool IroArchive::read_stored(const Entry &e, uint64_t off, void *buf, size_t n) const {
     if ((e.flags & kCompressMask) != 0 || off + n > e.length) return false;
     return read_at(e.offset + off, buf, n);

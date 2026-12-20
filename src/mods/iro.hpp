@@ -37,6 +37,10 @@ public:
     const Entry *find(const std::string &name) const;
     // Unpacked size, or -1 if missing / unreadable.
     int64_t size(const std::string &name) const;
+    // The unpacked sizes at the heads of LZMA entries (es sorted by offset), into out (-1: cannot be read; as size()).
+    // Read in 64 KB blocks, a head inside the last block read taken from it: heads close together share one card read.
+    // Returns the blocks read.
+    unsigned lzma_sizes(const std::vector<const Entry *> &es, std::vector<int64_t> &out) const;
     bool read(const std::string &name, std::vector<uint8_t> &out) const;
     const std::vector<Entry> &entries() const { return entries_; }
     // n bytes at `off` of an entry stored without compression, read in place (false for a

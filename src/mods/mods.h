@@ -28,7 +28,7 @@
  * open. A folder without a stamp, with another archive's, or whose stamp cannot be written is checked on the card as
  * before (a file older than the archive is extracted again). .ff7r-prepared (ff7_mods_prepare below: every file of the
  * folder's plan is there) holds one line "ff7r-prepared 2 <plan hash, 16 hex digits> <bytes> <files> <too big> <over
- * the budget> <unreadable>\n" (decimal); it is removed when the size limit deletes a file of that folder. Neither name is ever
+ * the budget> <unreadable> <run's inputs hash, 16 hex digits>\n" (decimal); it is removed when the size limit deletes a file of that folder. Neither name is ever
  * served from an archive.
  */
 #ifndef FF7_MODS_H
@@ -60,21 +60,33 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
  * the size at its head, an LZS entry stored in over 64 MB / 144 * 17 bytes (its worst ratio). So is an entry that cannot
  * be read (said at each run). A path ff7_mods_redirect never serves from a mod (FFNx's field shadow shaders; its post
  * shaders while kept) is never planned. The card's free space less reserve_bytes is the other limit: reached, the run
- * stops (space_stop: no entry starts after it; those being extracted finish). The workers hold at most 192 MB of
- * unpacked entries at once (an entry always runs when no other is being extracted).
- * Per archive mod: its folder's stamp (a folder with another stamp or none is emptied and stamped anew: `wiped`); the
- * hash of its picks (the entries within the budget, the archive's stamp, the format version) against .ff7r-prepared:
- * equal, the mod is done (one small read); else its folders are listed, and the picks not there are queued, extracted in
+ * stops (space_stop: no entry starts after it; those being extracted finish). An entry always runs when no other is
+ * being extracted, whatever its size.
+ * The fast path: a hash of the run's inputs (the format, the budget after the cap, reserve_bytes, FFNx's post shaders
+ * kept or not, and each archive mod in the profile's order with its archive's stamp line and its plan's rows: names,
+ * stored lengths, flags; nothing read from the archives) is in every marker a run writes. When every archive mod with a
+ * plan has a marker with this run's hash (and a trusted folder), nothing changed since: no LZMA head is read, no folder
+ * listed; the counts come from the markers and one line says so. The size limit's eviction removes a mod's marker.
+ * Else, per archive mod: its folder's stamp (a folder with another stamp or none is emptied and stamped anew: `wiped`);
+ * its LZMA heads, read in the archive's order 64 KB at a time; the hash of its picks (the entries within the budget, the archive's stamp, the format version) against .ff7r-prepared:
+ * equal, the mod is done (one small read; its marker takes this run's inputs hash when it had another); else its folders are listed, and the picks not there are queued, extracted in
  * the queue's order (each as .part, then renamed). .ff7r-prepared is written once all of a mod's picks are there (or
  * unreadable), none failed: not for a mod a cancel or a stop left unfinished. Files of the plan found there count as used
  * now for the size limit.
- * Logs, per run: "[mods] prepare: plan <ms> ms (<n> compressed size(s) read, <n> folder(s) listed)" (with a budget);
+ * Logs, per run: the fast path "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present, 0 extracted
+ * (0.0 MB), <over_budget> over the budget, <too_big> left to first use, <ms> ms, unchanged since the last run (inputs
+ * <hash>): no size read, no folder listed"; else "[mods] prepare: plan <ms> ms (<n> compressed size(s) read in <n>
+ * read(s), <n> folder(s) listed)" (with a budget);
  * "[mods] prepare: <archive>: <n> extracted, <MB> MB, <ms> ms" per mod with entries to extract (ms: its entries' time,
  * summed across the workers); and "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present,
  * <extracted> extracted (<MB>), <over_budget> over the budget, <too_big> left to first use, <ms> ms[, cancelled][,
- * stopped: card nearly full][, <failed> failed], <n> thread(s), read <ms>, unpack <ms>, write <ms>, file ops <ms> (create
- * + close + rename), <MB/s> MB/s written" (the steps' times summed across the workers; MB/s over the run's ms); and one
- * line per folder emptied, and for a budget below the setting. */
+ * stopped: card nearly full][, <failed> failed], <n> thread(s), extraction <ms> ms, read <ms>, unpack <ms>, write <ms>,
+ * file ops <ms> (create + close + rename), <MB/s> MB/s written" (extraction: the workers' phase, wall time; the steps'
+ * times summed across the workers; MB/s over the extraction's wall time); on the console, with workers started, "[mods]
+ * prepare: cores: ..." (each started worker is moved to a core of its own in the process's core mask); and one line per
+ * folder emptied, and for a budget below the setting. The workers hold at most 192 MB at once (stored and unpacked bytes
+ * of compressed entries, LZS's growing buffer counted 3 times); an entry that runs out of memory fails (one line; that
+ * mod gets no marker). */
 typedef struct ff7_mods_prepare_progress { unsigned files_done, files_total; unsigned long long bytes_done, bytes_total;
                                            const char *mod; } ff7_mods_prepare_progress;
 /* files: the planned files dealt with (whatever became of them), of all of them. bytes: the same in the entries' stored
@@ -98,6 +110,8 @@ typedef void (*ff7_mods_plan_cb)(const char *mod, const char *entry, unsigned lo
 void ff7_mods_test_prepare_plan(ff7_mods_plan_cb cb, void *ctx);
 /* Tests: the folders ff7_mods_prepare has listed on the card, all runs together. */
 unsigned long long ff7_mods_test_prepare_listings(void);
+/* Tests: the LZMA heads ff7_mods_prepare has read, all runs together. */
+unsigned long long ff7_mods_test_prepare_heads(void);
 
 /* `rel` is a path relative to the game root ('/' separators, any case). If an active mod
  * replaces it, write the host path of the replacement into buf and return buf; else NULL. */

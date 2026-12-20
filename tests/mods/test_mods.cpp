@@ -511,17 +511,18 @@ static void test_prepare_budget(const std::string &dir) {
     CHECK(has(log, "[mods] prepare: 1 mod(s), 6 files planned, 0 present, 3 extracted (0.0 MB), 3 over the budget, 0 left to "
                    "first use, ") && !has(log, "cancelled") && !has(log, "stopped"));
     // Task 12's timers: the steps' times summed across the workers, the run's MB/s; one line per mod with work
-    CHECK(has_re(log, R"(\[mods\] prepare: 1 mod\(s\), .* \d+ ms, \d thread\(s\), read \d+ ms, unpack \d+ ms, write \d+ ms, file ops )"
+    CHECK(has_re(log, R"(\[mods\] prepare: 1 mod\(s\), .* \d+ ms, \d thread\(s\), extraction \d+ ms, read \d+ ms, unpack \d+ ms, write \d+ ms, file ops )"
                       R"(\d+ ms \(create \+ close \+ rename\), \d+\.\d MB/s written\n)"));
     CHECK(has_re(log, R"(\[mods\] prepare: prep_sizes\.iro: 3 extracted, 0\.0 MB, \d+ ms\n)"));
-    CHECK(has_re(log, R"(\[mods\] prepare: plan \d+ ms \(0 compressed size\(s\) read, \d+ folder\(s\) listed\)\n)"));
+    CHECK(has_re(log, R"(\[mods\] prepare: plan \d+ ms \(0 compressed size\(s\) read in 0 read\(s\), \d+ folder\(s\) listed\)\n)"));
     // the fast path: one small read of the marker
     const unsigned long long l0 = ff7_mods_test_prepare_listings();
     log = prepare_logged(dir + "/prepare_budget2.log", prep_opts(60), r, &rc);
     CHECK(rc == 0 && r.extracted == 0 && r.present == 3 && r.over_budget == 3 && r.planned == 6);
     CHECK(ff7_mods_test_prepare_listings() == l0);                           // 0 listings
     CHECK(has(log, "6 files planned, 3 present, 0 extracted (0.0 MB), 3 over the budget"));
-    CHECK(!has(log, "prep_sizes.iro: ") && has(log, ", 1 thread(s), "));     // no work: no mod's line
+    CHECK(!has(log, "prep_sizes.iro: ") && has(log, ", unchanged since the last run (inputs "));   // fix round 1's fast path
+    CHECK(count_of(log, "[mods] prepare: ") == 1);
     // a new run of the game (a new load) is the fast path too
     CHECK(load_logged(dir + "/prepare_budget3.log", prof, cache) == 0);
     prepare_logged(dir + "/prepare_budget4.log", prep_opts(60), r, &rc);
@@ -651,6 +652,61 @@ static void test_prepare_fair_share(const std::string &dir) {
     CHECK(load_logged(dir + "/fair3.log", dir + "/profile_prepare_fair.xml", cache) == 0);
     prepare_logged(dir + "/fair4.log", prep_opts(2500), r, &rc);
     CHECK(rc == 0 && cache_files(cache + "/prep_fair_small.iro").size() == 10 && cache_files(cache + "/prep_fair_big.iro").size() == 1);
+}
+
+// Fix round 1: the run's inputs in every marker. Nothing changed: no LZMA head read, no folder listed, one line. A mod's
+// marker gone (the size limit's eviction removes it), a file of it gone with it, another budget, a mod switched off:
+// the slow path, which fills what is missing and writes the markers again; the run after it is the fast path again.
+static void test_prepare_fast_path(const std::string &dir) {
+    const std::string cache = dir + "/prepare/modcache", prof = dir + "/profile_prepare.xml";
+    std::filesystem::remove_all(cache);
+    CHECK(load_logged(dir + "/fast1.log", prof, cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    unsigned long long h0 = ff7_mods_test_prepare_heads(), l0 = ff7_mods_test_prepare_listings();
+    std::string log = prepare_logged(dir + "/fast2.log", prep_opts(1ull << 40), r, &rc);
+    CHECK(rc == 0 && r.extracted == 17 && ff7_mods_test_prepare_heads() - h0 == 2 && ff7_mods_test_prepare_listings() > l0);
+    CHECK(has(log, "[mods] prepare: plan ") && has(log, "2 compressed size(s) read in 2 read(s)"));
+    CHECK(count_named(cache, ".ff7r-prepared") == 3);
+    auto fast = [&](const char *name, unsigned present, unsigned planned = 17, unsigned mods = 3) {   // 0 heads, 0 listings, 1 line
+        const unsigned long long h = ff7_mods_test_prepare_heads(), l = ff7_mods_test_prepare_listings();
+        const std::string lg = prepare_logged(dir + "/" + name, prep_opts(1ull << 40), r, &rc);
+        CHECK(rc == 0 && r.extracted == 0 && r.present == present && r.planned == planned && r.mods == mods);
+        CHECK(ff7_mods_test_prepare_heads() == h && ff7_mods_test_prepare_listings() == l);
+        CHECK(count_of(lg, "[mods] prepare: ") == 1 && has(lg, ", unchanged since the last run (inputs "));
+        return lg;
+    };
+    fast("fast3.log", 17);
+    CHECK(load_logged(dir + "/fast4.log", prof, cache) == 0);                // a new load (a new Play): the same
+    fast("fast5.log", 17);
+    // one mod's marker gone (as the eviction leaves it), with one of its files: the slow path refills it
+    std::filesystem::remove(cache + "/prep_lo.iro/.ff7r-prepared");
+    std::filesystem::remove(cache + "/prep_lo.iro/field/lo_only.bin");
+    h0 = ff7_mods_test_prepare_heads();
+    l0 = ff7_mods_test_prepare_listings();
+    log = prepare_logged(dir + "/fast6.log", prep_opts(1ull << 40), r, &rc);
+    CHECK(rc == 0 && r.extracted == 1 && r.present == 16 && ff7_mods_test_prepare_heads() > h0 && ff7_mods_test_prepare_listings() > l0);
+    CHECK(!has(log, "unchanged since") && count_named(cache, ".ff7r-prepared") == 3);
+    fast("fast7.log", 17);
+    // another budget: the slow path (every mod's picks the same: no folder listed, the markers take the new inputs)
+    h0 = ff7_mods_test_prepare_heads();
+    l0 = ff7_mods_test_prepare_listings();
+    log = prepare_logged(dir + "/fast8.log", prep_opts(1ull << 39), r, &rc);
+    CHECK(rc == 0 && r.extracted == 0 && r.present == 17 && ff7_mods_test_prepare_heads() > h0 && ff7_mods_test_prepare_listings() == l0);
+    CHECK(!has(log, "unchanged since"));
+    const unsigned long long h1 = ff7_mods_test_prepare_heads();
+    prepare_logged(dir + "/fast9.log", prep_opts(1ull << 39), r, &rc);
+    CHECK(r.present == 17 && ff7_mods_test_prepare_heads() == h1);          // and the next run with it is fast
+    // a mod switched off: the slow path; then fast again
+    const std::string off = dir + "/profile_prepare_lo_off.xml";
+    std::ofstream(off) << "<Profile Language=\"en\">\n  <Mod Path=\"prep_hi.iro\"/>\n  <Mod Path=\"test.iro\"/>\n"
+                          "  <Mod Path=\"prep_lo.iro\" Enabled=\"false\"/>\n</Profile>\n";
+    CHECK(load_logged(dir + "/fast10.log", off, cache) == 0);
+    h0 = ff7_mods_test_prepare_heads();
+    log = prepare_logged(dir + "/fast11.log", prep_opts(1ull << 40), r, &rc);
+    CHECK(rc == 0 && r.failed == 0 && r.mods == 2 && r.planned == 15 && ff7_mods_test_prepare_heads() > h0 &&
+          !has(log, "unchanged since"));                                     // (a mod switched off is not loaded)
+    fast("fast12.log", r.present + r.extracted, 15, 2);
 }
 
 // Every file under a folder, relative, with its bytes (markers and stamps included)
@@ -1477,6 +1533,7 @@ int main(int argc, char **argv) {
     test_prepare_cancel(dir);
     test_prepare_space_stop(dir);
     test_prepare_fair_share(dir);
+    test_prepare_fast_path(dir);
     test_prepare_threads_identical(dir);
     test_prepare_stored_streaming(dir);
     test_prepare_lzs_bound(dir);
