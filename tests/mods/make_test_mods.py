@@ -9,6 +9,7 @@
   prep_hi.iro / prep_lo.iro, profile_prepare.xml   Prepare's plan (S1c Task 6): with test.iro between them, files one
                 mod shadows, Conditionals above unconditional files, a field file (flevel.lgp/) in both
   prep_sizes.iro, profile_prepare_sizes.xml        Prepare's budget: six stored entries of 10..60 bytes
+  prep_shaders.iro, profile_prepare_shaders.xml    FFNx shaders the redirect refuses (field shadow; post while kept)
 
 LZMA comes from Python's own encoder, so the reader is checked against an independent
 implementation. usage: py -I tests/mods/make_test_mods.py <outdir>
@@ -235,6 +236,15 @@ def make_prepare_mods(out):
               [("s\\e%d.bin" % n, 0, bytes([n]) * n) for n in (60, 30, 10, 50, 20, 40)])
     open(os.path.join(out, "profile_prepare_sizes.xml"), "w").write(
         '<Profile Language="en">\n  <Mod Path="prep_sizes.iro"/>\n</Profile>\n')
+    # a shader mod: its field shadow shaders are never served (#96), its post ones not while kept (#132)
+    write_iro(os.path.join(out, "prep_shaders.iro"), [
+        ("shaders\\FFNx.field.shadow.frag", 0, b"a mod's shadow"),
+        ("shaders\\FFNx.post.smooth.frag", 0, b"a mod's post"),
+        ("shaders\\FFNx.lighting.frag", 0, b"a mod's lighting"),
+        ("FFNx.field.shadow.vert", 0, b"at the root: shaders/ under the watched folder"),
+    ])
+    open(os.path.join(out, "profile_prepare_shaders.xml"), "w").write(
+        '<Profile Language="en">\n  <Mod Path="prep_shaders.iro"/>\n</Profile>\n')
 
 
 def main():

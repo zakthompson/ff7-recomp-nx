@@ -7,6 +7,7 @@
 #include "../host/ff7_trail.h"
 #include <sys/stat.h>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -436,7 +437,7 @@ void evict_cache() {
     });
     size_t removed = 0;
     uint64_t freed = 0;
-    std::set<std::string> unprepared;   // mod folders whose Prepare marker this pass removed (or found gone)
+    std::set<std::string> unprepared;   // mod folders whose Prepare marker this pass removed (said once each)
     for (const auto &c : v) {
         // one file at a time under the lock: materialize checks a file and records its use under
         // it too, so a file it has just handed out is never deleted under it
@@ -444,19 +445,30 @@ void evict_cache() {
         if (cl.limit == 0 || cl.total <= cl.limit / 10 * 9) break;
         auto it = cl.files.find(c.first);
         if (it == cl.files.end() || it->second.use_s > guard || it->second.seq == cl.seq) continue;   // never the newest
-        if (std::remove(c.first.c_str()) == 0) ff7_pathindex_note(c.first.c_str(), FF7PI_REMOVED);
-        // its mod folder is no longer fully extracted: the launcher's Prepare fills it again at the next Play
+        errno = 0;
+        if (std::remove(c.first.c_str()) != 0) {
+            // Not there: an entry counted after its file went (the cache scan, on its own thread, can merge after
+            // Prepare emptied a folder): dropped from the count; nothing freed, no folder's marker touched. There but
+            // not deletable: left as counted.
+            if (errno == ENOENT) {
+                cl.total -= std::min(cl.total, it->second.size);
+                cl.files.erase(it);
+            }
+            continue;
+        }
+        ff7_pathindex_note(c.first.c_str(), FF7PI_REMOVED);
+        // its mod folder is no longer fully extracted: the launcher's Prepare fills it again at the next Play. Tried for
+        // every file deleted (not once per folder): a marker written since an earlier deletion of this pass goes too.
         if (!cl.cache.empty() && c.first.size() > cl.cache.size() + 1 && c.first.compare(0, cl.cache.size(), cl.cache) == 0 &&
             c.first[cl.cache.size()] == '/') {
             const size_t end = c.first.find('/', cl.cache.size() + 1);
             const std::string folder = end == std::string::npos ? std::string() : c.first.substr(0, end);
-            if (!folder.empty() && unprepared.insert(folder).second) {
-                const std::string marker = join(folder, kPreparedName);
-                if (std::remove(marker.c_str()) == 0) {
-                    ff7_pathindex_note(marker.c_str(), FF7PI_REMOVED);
+            const std::string marker = folder.empty() ? std::string() : join(folder, kPreparedName);
+            if (!folder.empty() && std::remove(marker.c_str()) == 0) {
+                ff7_pathindex_note(marker.c_str(), FF7PI_REMOVED);
+                if (unprepared.insert(folder).second)
                     std::fprintf(stderr, "[mods] mod cache: %s is no longer fully prepared (a file of it deleted for the size "
                                          "limit): the next Play prepares it again\n", folder.c_str());
-                }
             }
         }
         cl.total -= std::min(cl.total, it->second.size);
@@ -487,6 +499,14 @@ void note_cache_use_locked(const std::string &path, uint64_t size) {
     if (it != cl.files.end()) cl.total -= std::min(cl.total, it->second.size);
     cl.files[path] = { size, (int64_t)std::time(nullptr), ++cl.seq };
     cl.total += size;
+}
+
+// With cl.lock held: a use of a cache file now, so the size limit deletes files used longer ago first. One counted
+// already keeps its size; one not counted is counted at `size` when `add` (else left: the cache scan counts it).
+void touch_cache_use_locked(const std::string &path, uint64_t size, bool add) {
+    auto it = cl.files.find(path);
+    if (it != cl.files.end()) { it->second.use_s = (int64_t)std::time(nullptr); it->second.seq = ++cl.seq; }
+    else if (add) note_cache_use_locked(path, size);
 }
 
 // At ff7_mods_load: reads the limit and counts the cache folders of the profile's mods.
@@ -812,12 +832,35 @@ bool read_hext(const Mod &m, const HextFile &h, std::string &text) {
 }
 
 
+bool g_keep_post_shaders = false;            // GitHub #132 (ff7_mods_keep_post_shaders), under g.lock
+
+// The game paths (normalised) ff7_mods_redirect never serves from a mod: the game's own file is opened. One predicate
+// for pick_locked and Prepare's planner, so what is prepared never drifts from what is served. Under g.lock.
+bool refused_locked(const std::string &rel) {
+    // GitHub #96: FFNx's field shadow shaders stay ours. Mods ship them built from FFNx for PC,
+    // where the fade that keeps a model's shadow off the floors below it (stacked fields such as
+    // Fort Condor's shop) exists only for Direct3D 11: their Vulkan copy has none.
+    if (rel.compare(0, 8, "shaders/") == 0 && rel.find("ffnx.field.shadow.") != std::string::npos) return true;
+    // GitHub #132: a shader mod (PSX Battle Shadows) ships all of FFNx's shaders, the post ones
+    // too, without our Sharpen and CRT filter: both did nothing with it.
+    return g_keep_post_shaders && rel.compare(0, 18, "shaders/ffnx.post.") == 0;
+}
+
 // ---- Prepare (S1c Task 6): what first use would extract, extracted before the game runs (mods.h ff7_mods_prepare) ----
 constexpr uint64_t kTooBig = 64ull << 20;   // a compressed entry is unpacked whole in memory: bigger ones left to first use
+// LZS (lzs.c, Okumura LZSS, F = 18): a 2-byte reference unpacks to 18 bytes at most, 8 of them to a flag byte, so 17
+// stored bytes unpack to 144 at most. An LZS entry of up to this many stored bytes unpacks to 64 MB at most (its
+// unpacked size is known only by unpacking it).
+constexpr uint64_t kLzsTooBig = (kTooBig / 144 - 1) * 17;
 constexpr int kPrepareVersion = 1;          // in each plan's hash and marker: a change of what is planned, or how, bumps it
 uint64_t g_prepare_listings;                // folders Prepare has listed (ff7_mods_test_prepare_listings), under g.lock
 
 bool entry_compressed(const IroArchive::Entry &e) { return (e.flags & 0xFu) != 0; }
+// Left to first use by its stored length alone: an LZMA entry may still be, by the unpacked size at its head.
+bool too_big_stored(const IroArchive::Entry &e) {
+    const uint32_t c = e.flags & 0xFu;
+    return c == 1u ? e.length > kLzsTooBig : c != 0u && e.length > kTooBig;
+}
 
 // cond_active without the game's memory: true when no run-time condition of the folder applies to key, so the override
 // is active whatever the game's state (and nothing below it can be served for that key)
@@ -828,7 +871,7 @@ bool always_active(const ConditionalFolder *cf, const std::string &key) {
 // D6, the set: for each game path, its overrides in priority order up to and including the first one active whatever
 // the game's state (a Conditional's run-time condition can make any of those above it the one served, nothing below
 // it ever is); a path under flevel.lgp/ takes every override, since ff7_mods_redirect_nth falls back to lower mods'
-// field files (#122). Each archive mod's entries once, in D6's order: compressed (LZS, LZMA) first, then by stored
+// field files (#122); a path the redirect refuses (refused_locked) takes none. Each archive mod's entries once, in D6's order: compressed (LZS, LZMA) first, then by stored
 // length, smallest first (ties: the archive's own order). Folder mods and patched copies (o.host) are files already.
 // Indexed like g.mods. Under g.lock; reads nothing from the card.
 std::vector<std::vector<const IroArchive::Entry *>> prepare_plan_locked() {
@@ -836,6 +879,9 @@ std::vector<std::vector<const IroArchive::Entry *>> prepare_plan_locked() {
     std::vector<std::set<const IroArchive::Entry *>> seen(g.mods.size());
     for (const auto &kv : g.map) {
         const std::string &key = kv.first;
+        // a shader FFNx asks for as shaders/<name>: the key itself (a mod's root shaders/ folder), or <name> under the
+        // watched shaders/ folder. Refused there: never served, never prepared.
+        if (key.find("ffnx.") != std::string::npos && (refused_locked(key) || refused_locked("shaders/" + key))) continue;
         const bool every = key.compare(0, 11, "flevel.lgp/") == 0 || key.compare(0, 18, "direct/flevel.lgp/") == 0;
         for (const Override &o : kv.second) {
             const Mod &m = *g.mods[o.mod];
@@ -1790,14 +1836,19 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                              "checked\n", g.cache.c_str(), mb(reserve));
 
     const std::vector<std::vector<const IroArchive::Entry *>> plan = prepare_plan_locked();
+    // progress in one measure: the planned entries' stored bytes, each counted once it is dealt with (whatever became
+    // of it), so bytes_done reaches bytes_total at the end of a whole run
     ff7_mods_prepare_progress p{};
-    uint64_t plan_bytes = 0;
+    auto stored_bytes = [](const std::vector<const IroArchive::Entry *> &v) {
+        uint64_t n = 0;
+        for (const IroArchive::Entry *e : v) n += e->length;
+        return n;
+    };
     for (size_t i = 0; i < g.mods.size(); i++)
         if (g.mods[i]->iro) {
             p.files_total += (unsigned)plan[i].size();
-            for (const IroArchive::Entry *e : plan[i]) plan_bytes += e->length;
+            p.bytes_total += stored_bytes(plan[i]);
         }
-    p.bytes_total = std::min(plan_bytes, budget);
     auto last = t0;
     auto report = [&](bool end) {
         if (!o.progress) return;
@@ -1812,6 +1863,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         if (!r.cancelled && o.cancelled && o.cancelled(o.ctx)) r.cancelled = 1;
         return r.cancelled != 0;
     };
+    auto dealt = [&](const IroArchive::Entry &e) { p.files_done++; p.bytes_done += e.length; };
 
     uint64_t share = budget, written = 0;
     for (size_t mi = 0; mi < g.mods.size(); mi++) {
@@ -1823,8 +1875,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         if (todo.empty() || r.cancelled || r.space_stop) continue;
         p.mod = m.name.c_str();
         if (!o.budget_bytes) {   // plan and report only: nothing read or written
-            for (const IroArchive::Entry *e : todo) (entry_compressed(*e) && e->length > kTooBig ? r.too_big : r.over_budget)++;
-            p.files_done += (unsigned)todo.size();
+            for (const IroArchive::Entry *e : todo) { (too_big_stored(*e) ? r.too_big : r.over_budget)++; dealt(*e); }
             continue;
         }
         if (stop_asked()) continue;
@@ -1832,7 +1883,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         auto give_up = [&](const std::string &why) {
             std::fprintf(stderr, "[mods] prepare: %s: %s: not prepared\n", m.name.c_str(), why.c_str());
             r.failed += (unsigned)todo.size();
-            p.files_done += (unsigned)todo.size();
+            for (const IroArchive::Entry *e : todo) dealt(*e);
         };
         // 1. The stamp. A folder with another archive's stamp, or none (made before stamps), may hold files of another
         // copy of the archive: emptied and stamped anew, once, so its files are trusted from now on (D7).
@@ -1870,39 +1921,53 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             int ver = 0;
             char mh[17] = {};
             unsigned long long used = 0;
-            unsigned files = 0, big = 0, over = 0;
-            if (std::sscanf(line.c_str(), "ff7r-prepared %d %16s %llu %u %u %u", &ver, mh, &used, &files, &big, &over) == 6 &&
-                ver == kPrepareVersion && !std::strcmp(mh, hex) && (uint64_t)files + big + over == todo.size()) {
+            unsigned files = 0, big = 0, over = 0, unreadable = 0;
+            if (std::sscanf(line.c_str(), "ff7r-prepared %d %16s %llu %u %u %u %u", &ver, mh, &used, &files, &big, &over,
+                            &unreadable) == 7 &&
+                ver == kPrepareVersion && !std::strcmp(mh, hex) && (uint64_t)files + big + over + unreadable == todo.size()) {
                 r.present += files;
-                r.too_big += big;
+                r.too_big += big + unreadable;
                 r.over_budget += over;
-                p.files_done += (unsigned)todo.size();
-                p.bytes_done += used;
+                if (unreadable)   // said at each run, not only the one that found them
+                    std::fprintf(stderr, "[mods] prepare: %s: %u file(s) could not be read from the archive when it was "
+                                         "prepared: left to first use\n", m.name.c_str(), unreadable);
+                for (const IroArchive::Entry *e : todo) dealt(*e);
                 share -= std::min<uint64_t>(share, used);
+                // its files counted by the size limit count as used now: deleted after files used longer ago (only
+                // those counted already: which of the plan is on the card is not read here)
+                std::unique_lock<std::mutex> cl_lk(cl.lock);
+                if (cl.limit)
+                    for (const IroArchive::Entry *e : todo) touch_cache_use_locked(cache_path(m, e->name), 0, false);
+                cl_lk.unlock();
                 report(false);
                 continue;
             }
         }
         // 3. Each entry's size (an LZMA entry's unpacked size heads it), the 64 MB rule and the budget, in plan order.
+        // An entry that cannot be read is left to first use (said, and counted in the marker: a damaged archive does
+        // not make every Play list this mod again); only a failed write blocks the marker.
         struct Pick { const IroArchive::Entry *e; uint64_t size; };
         std::vector<Pick> picks;
-        unsigned big = 0, over = 0, failed = 0;
+        unsigned big = 0, over = 0, unreadable = 0, failed = 0;
         uint64_t used = 0;
         for (const IroArchive::Entry *e : todo) {
             uint64_t size = e->length;
+            if (too_big_stored(*e)) { big++; dealt(*e); continue; }
             if ((e->flags & 0xFu) == 2u) {
                 const int64_t unpacked = m.iro->size(e->name);
-                if (unpacked < 0) { std::fprintf(stderr, "[mods] %s: cannot read %s\n", m.name.c_str(), e->name.c_str()); failed++; continue; }
+                if (unpacked < 0) {
+                    std::fprintf(stderr, "[mods] %s: cannot read %s: left to first use\n", m.name.c_str(), e->name.c_str());
+                    unreadable++;
+                    dealt(*e);
+                    continue;
+                }
                 size = (uint64_t)unpacked;
+                if (size > kTooBig) { big++; dealt(*e); continue; }
             }
-            if (entry_compressed(*e) && (e->length > kTooBig || size > kTooBig)) { big++; continue; }
-            if (size > share - used) { over++; continue; }
+            if (size > share - used) { over++; dealt(*e); continue; }
             used += size;
             picks.push_back({ e, size });
         }
-        r.too_big += big;
-        r.over_budget += over;
-        p.files_done += big + over + failed;
         // 4. What is there: the folders the picks are in, each listed once, a folder after its parent (a std::set
         // orders "a" before "a/b"), none below one not there.
         std::set<std::string> files, dirs{ "" }, want;
@@ -1918,16 +1983,22 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         };
         if (!picks.empty()) list("");
         for (const std::string &d : want) if (dirs.count(d)) list(d);
-        // 5. The picks not there, extracted in order.
+        // 5. The picks not there, extracted in order. Those there count as used now (the size limit deletes files used
+        // longer ago first: not the plan's just because they were extracted at an earlier Play).
+        std::vector<std::string> kept;   // the picks on the card at the end: present or extracted
         bool stopped = false;
         for (const Pick &pk : picks) {
             if (stop_asked()) { stopped = true; break; }
             std::string rel = pk.e->name;
             for (char &c : rel) if (c == '\\') c = '/';
+            const std::string out = cache_path(m, pk.e->name);
             if (files.count(rel)) {
                 r.present++;
-                p.files_done++;
-                p.bytes_done += pk.size;
+                dealt(*pk.e);
+                kept.push_back(out);
+                std::unique_lock<std::mutex> cl_lk(cl.lock);
+                if (cl.limit) { touch_cache_use_locked(out, pk.size, true); check_cache_limit_locked(cl_lk); }
+                cl_lk.unlock();
                 report(false);
                 continue;
             }
@@ -1937,12 +2008,11 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 mkdirs(folder + "/" + rel.substr(0, slash));
                 for (size_t at = rel.find('/'); at != std::string::npos && at <= slash; at = rel.find('/', at + 1)) dirs.insert(rel.substr(0, at));
             }
-            const std::string out = cache_path(m, pk.e->name);
             const uint64_t before = p.bytes_done;
             uint64_t piece = 0, bytes = 0;
             const Extracted x = extract_entry(m, *pk.e, out, [&] {
                 if (stop_asked()) return true;
-                p.bytes_done = before + std::min<uint64_t>(piece++ << 20, pk.size);
+                p.bytes_done = before + std::min<uint64_t>(piece++ << 20, pk.e->length);
                 report(false);
                 return false;
             }, &bytes);
@@ -1952,31 +2022,44 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 r.bytes_extracted += bytes;
                 written += bytes;
                 files.insert(rel);
-                p.files_done++;
-                p.bytes_done = before + pk.size;
+                kept.push_back(out);
+                dealt(*pk.e);
                 std::unique_lock<std::mutex> cl_lk(cl.lock);
                 if (cl.limit) { note_cache_use_locked(out, bytes); check_cache_limit_locked(cl_lk); }
             } else if (x == Extracted::cancelled) {
                 stopped = true;
                 break;
-            } else if (const int64_t now_free = x == Extracted::cannot_write ? free_bytes(g.cache) : -1;
-                       now_free >= 0 && (uint64_t)now_free < reserve + pk.size) {
+            } else if (x == Extracted::cannot_read) {
+                unreadable++;       // its line said so: left to first use
+                dealt(*pk.e);
+            } else if (const int64_t now_free = free_bytes(g.cache); now_free >= 0 && (uint64_t)now_free < reserve + pk.size) {
                 r.space_stop = 1;   // the card filled up under it: stopped, as for the free space it keeps
                 stopped = true;
                 break;
             } else {
-                failed++;           // its line said why; the marker is not written, so the next Play tries again
-                p.files_done++;
+                failed++;           // a write failed (its line said why): no marker, so the next Play tries again
+                dealt(*pk.e);
             }
             report(false);
         }
+        r.too_big += big + unreadable;
+        r.over_budget += over;
         r.failed += failed;
         share -= std::min(share, used);
         if (stopped || failed) continue;   // no marker: the next Play lists this mod's folders again
         char line[160];
-        std::snprintf(line, sizeof line, "ff7r-prepared %d %s %llu %u %u %u\n", kPrepareVersion, hex, (unsigned long long)used,
-                      (unsigned)picks.size(), big, over);
-        if (!write_stamp(marker, line))
+        std::snprintf(line, sizeof line, "ff7r-prepared %d %s %llu %u %u %u %u\n", kPrepareVersion, hex, (unsigned long long)used,
+                      (unsigned)kept.size(), big, over, unreadable);
+        // Written under cl.lock, after checking that the size limit's eviction (it deletes, and removes this marker,
+        // under cl.lock) took none of the plan's files during the run: a marker never claims a file that is gone.
+        std::unique_lock<std::mutex> cl_lk(cl.lock);
+        bool all_there = true;
+        if (cl.limit)
+            for (const std::string &k : kept) if (!cl.files.count(k)) { all_there = false; break; }
+        if (!all_there)
+            std::fprintf(stderr, "[mods] prepare: %s: a file of it was deleted for the size limit while it was prepared: "
+                                 "no marker, the next Play prepares it again\n", m.name.c_str());
+        else if (!write_stamp(marker, line))
             std::fprintf(stderr, "[mods] prepare: %s: cannot write %s: the next Play lists its folders again\n", m.name.c_str(),
                          marker.c_str());
     }
@@ -2168,7 +2251,6 @@ extern "C" int ff7_mods_has_prefix(const char *rel_prefix) {
             if (e.first.compare(0, k.size(), k) == 0) return 1;
     return 0;
 }
-static bool g_keep_post_shaders = false;            // GitHub #132, under g.lock
 
 extern "C" void ff7_mods_keep_post_shaders(int on) {
     std::lock_guard<std::mutex> lk(g.lock);
@@ -2178,13 +2260,7 @@ extern "C" void ff7_mods_keep_post_shaders(int on) {
 // Under g.lock: the override that serves rel (normalised) now, after `skip` active ones; null when no active mod
 // replaces it. ff7_mods_redirect and ff7_mods_source both choose through here, so they always agree.
 static const Override *pick_locked(const std::string &rel, unsigned skip) {
-    // GitHub #96: FFNx's field shadow shaders stay ours. Mods ship them built from FFNx for PC,
-    // where the fade that keeps a model's shadow off the floors below it (stacked fields such as
-    // Fort Condor's shop) exists only for Direct3D 11: their Vulkan copy has none.
-    if (rel.compare(0, 8, "shaders/") == 0 && rel.find("ffnx.field.shadow.") != std::string::npos) return nullptr;
-    // GitHub #132: a shader mod (PSX Battle Shadows) ships all of FFNx's shaders, the post ones
-    // too, without our Sharpen and CRT filter: both did nothing with it.
-    if (g_keep_post_shaders && rel.compare(0, 18, "shaders/ffnx.post.") == 0) return nullptr;
+    if (refused_locked(rel)) return nullptr;   // the game's own file, whatever the mods (Prepare's plan refuses alike)
     for (const std::string &p : watched_prefixes()) {
         if (rel.compare(0, p.size(), p) != 0) continue;
         const std::string key = rel.substr(p.size());

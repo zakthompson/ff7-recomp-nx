@@ -417,9 +417,20 @@ static void test_prepare_covers_redirect(const std::string &dir) {
     CHECK(rc == 0 && r.planned == 17 && r.extracted == 17 && r.failed == 0 && !r.cancelled && !r.space_stop);
     const std::set<std::string> prepared = cache_files(cache);
     CHECK(prepared.size() == 17);
-    const char *keys[] = { "field/raw.bin", "field/abc.bin", "kernel/big.bin", "kernel/hi_lzma.bin", "field/hi_lzs.bin",
-                           "field/hi_big.bin", "field/lo_only.bin", "field/cond.bin", "field/perfile.bin", "field/custom.bin",
-                           "textures/shared.png", "flevel.lgp/md1_1.chunk.1", "field/nothing.bin" };
+    // the game paths to ask: every entry of the profile's archives, as a whole and with each leading folder taken off
+    // (a superset of the keys whatever folders are active), lower case, '/' separators
+    std::set<std::string> key_set;
+    for (const char *arch : { "prep_hi.iro", "test.iro", "prep_lo.iro" }) {
+        ff7mods::IroArchive ia;
+        CHECK(ia.open(dir + "/" + arch));
+        for (const ff7mods::IroArchive::Entry &e : ia.entries()) {
+            std::string k = ff7mods::IroArchive::key(e.name);
+            for (char &c : k) if (c == '\\') c = '/';
+            for (size_t at = 0; at != std::string::npos; at = k.find('/', at + 1)) key_set.insert(k.substr(at ? at + 1 : 0));
+        }
+    }
+    CHECK(key_set.count("field/raw.bin") && key_set.count("flevel.lgp/md1_1.chunk.1") && key_set.count("hext/n.txt"));
+    std::vector<std::string> keys(key_set.begin(), key_set.end());
     int served = 0, outside = 0;
     for (int time : { 0, 1, 2, 3 })
         for (int field : { 1, 116, 117 })
@@ -427,22 +438,18 @@ static void test_prepare_covers_redirect(const std::string &dir) {
                 g_mem[0xDC08EB] = (uint8_t)time;
                 poke16(0xCC15D0, (uint16_t)field);
                 g_mem[0xDC1000] = (uint8_t)custom;
-                for (const char *k : keys)
+                for (const std::string &k : keys)
                     for (const char *pre : { "data/", "direct/", "" }) {
                         const std::string rel = std::string(pre) + k;
                         char buf[1024];
                         for (unsigned nth : { 0u, 1u }) {
-                            if (nth && std::strncmp(k, "flevel.lgp/", 11) != 0) continue;
+                            if (nth && k.compare(0, 11, "flevel.lgp/") != 0) continue;
                             const char *got = ff7_mods_redirect_nth(rel.c_str(), nth, buf, sizeof buf);
                             if (!got) continue;
                             served++;
                             if (!prepared.count(got)) { outside++; std::printf("  not prepared: %s -> %s\n", rel.c_str(), got); }
                         }
                     }
-                for (const char *h : { "hext/shared.txt", "hext/n.txt" }) {
-                    char buf[1024];
-                    if (const char *got = ff7_mods_redirect(h, buf, sizeof buf)) { served++; outside += !prepared.count(got); }
-                }
             }
     CHECK(served > 0 && outside == 0);
     CHECK(cache_files(cache) == prepared);                                    // and nothing extracted by the redirects
@@ -577,6 +584,41 @@ static void test_prepare_space_stop(const std::string &dir) {
     CHECK(count_of(log, "stopped: card nearly full") == 1 && has(log, " ms, stopped: card nearly full\n"));
 }
 
+// An IRO 0x10002 archive (make_test_mods.py write_iro): entries (name, flags, bytes); an entry whose `at` is set claims
+// that offset (past the end: unreadable).
+struct IroEntry { std::string name; int32_t flags; std::string blob; uint64_t at = ~0ull; };
+static void write_iro(const std::string &path, const std::vector<IroEntry> &entries) {
+    std::string d(16, '\0');
+    std::vector<uint64_t> offs;
+    for (const IroEntry &e : entries) { offs.push_back(e.at != ~0ull ? e.at : d.size()); d += e.blob; }
+    const uint32_t dir_at = (uint32_t)d.size();
+    auto put = [&](const void *p, size_t k) { d.append(static_cast<const char *>(p), k); };
+    const int32_t count = (int32_t)entries.size();
+    put(&count, 4);
+    for (size_t i = 0; i < entries.size(); i++) {
+        std::string u16;
+        for (char c : entries[i].name) { u16 += c; u16 += '\0'; }
+        const uint16_t sz[2] = { (uint16_t)(u16.size() + 4 + 16), (uint16_t)u16.size() };
+        const int32_t len = (int32_t)entries[i].blob.size();
+        put(sz, 4); d += u16; put(&entries[i].flags, 4); put(&offs[i], 8); put(&len, 4);
+    }
+    const uint32_t hdr[4] = { 0x534F5249u, 0x10002u, 0, dir_at };
+    std::memcpy(&d[0], hdr, 16);
+    std::ofstream(path, std::ios::binary).write(d.data(), (std::streamsize)d.size());
+}
+static void write_profile(const std::string &path, const char *mod) {
+    std::ofstream(path) << "<Profile Language=\"en\"><Mod Path=\"" << mod << "\"/></Profile>";
+}
+// LZS's worst ratio (lzs.c): a flag byte of 8 references, each 18 bytes from 2: 17 stored bytes give 144
+static std::string lzs_worst(size_t groups) {
+    std::string g(1, '\0');
+    for (int i = 0; i < 8; i++) { g += '\0'; g += '\xFF'; }
+    std::string out;
+    out.reserve(groups * 17);
+    for (size_t i = 0; i < groups; i++) out += g;
+    return out;
+}
+
 // A 40 MB stored entry is copied in 1 MB pieces, byte for byte; cancelled in the middle, it leaves no .part. Made here,
 // in the test's own folder (never in the repo).
 static void test_prepare_stored_streaming(const std::string &dir) {
@@ -588,23 +630,8 @@ static void test_prepare_stored_streaming(const std::string &dir) {
     std::string blob(n, '\0');
     uint32_t x = 2463534242u;
     for (size_t i = 0; i < n; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; blob[i] = (char)(x >> 24); }
-    {   // an IRO 0x10002 archive with one stored entry (make_test_mods.py write_iro)
-        const std::string name = "field\\big40.bin";
-        std::string u16;
-        for (char c : name) { u16 += c; u16 += '\0'; }
-        std::string d(16, '\0');
-        const uint64_t off = d.size();
-        d += blob;
-        const uint32_t dir_at = (uint32_t)d.size();
-        auto put = [&](const void *p, size_t k) { d.append(static_cast<const char *>(p), k); };
-        const int32_t count = 1, flags = 0, len = (int32_t)n;
-        const uint16_t sz[2] = { (uint16_t)(u16.size() + 4 + 16), (uint16_t)u16.size() };
-        put(&count, 4); put(sz, 4); d += u16; put(&flags, 4); put(&off, 8); put(&len, 4);
-        const uint32_t hdr[4] = { 0x534F5249u, 0x10002u, 0, dir_at };
-        std::memcpy(&d[0], hdr, 16);
-        std::ofstream(sd + "/mods/stream.iro", std::ios::binary).write(d.data(), (std::streamsize)d.size());
-        std::ofstream(sd + "/mods/profile.xml") << "<Profile Language=\"en\"><Mod Path=\"stream.iro\"/></Profile>";
-    }
+    write_iro(sd + "/mods/stream.iro", { { "field\\big40.bin", 0, blob } });
+    write_profile(sd + "/mods/profile.xml", "stream.iro");
     CHECK(load_logged(sd + "/load.log", sd + "/mods/profile.xml", cache) == 0);
     struct Ctx { int polls = 0, stop_at = 0; ff7_mods_prepare_progress last{}; int reports = 0; } ctx;
     ff7_mods_prepare_opts o = prep_opts(1ull << 30);
@@ -626,6 +653,168 @@ static void test_prepare_stored_streaming(const std::string &dir) {
     CHECK(ctx.polls >= 41);                                                   // asked between entries and per 1 MB piece
     CHECK(ctx.reports >= 1 && ctx.last.files_done == 1 && ctx.last.files_total == 1 && ctx.last.bytes_done == n &&
           ctx.last.bytes_total == n && std::string(ctx.last.mod) == "stream.iro");   // the end's report
+    fs::remove_all(sd);
+}
+
+// ---- Task 6 fix round 1
+// The 64 MB rule for LZS by its worst ratio: the largest LZS entry Prepare unpacks gives at most 64 MB (here, the worst
+// stream of that length: 64 MB less 256 bytes); one group longer is left to first use, unread. An LZMA entry whose head
+// says over 64 MB is left to first use, unpacked by nobody.
+static void test_prepare_lzs_bound(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/lzsbound", cache = sd + "/modcache";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods");
+    const size_t groups = (64u << 20) / 144 - 1;                             // stored: groups * 17 bytes
+    std::string lzma_big(16, '\0');
+    const int32_t dec = (int32_t)((64u << 20) + 1), props = 5;
+    std::memcpy(&lzma_big[0], &dec, 4);
+    std::memcpy(&lzma_big[4], &props, 4);
+    write_iro(sd + "/mods/lzs.iro", { { "f\\worst.bin", 1, lzs_worst(groups) }, { "f\\over.bin", 1, lzs_worst(groups + 1) },
+                                      { "f\\lzma_big.bin", 2, lzma_big } });
+    write_profile(sd + "/mods/profile.xml", "lzs.iro");
+    CHECK(load_logged(sd + "/load.log", sd + "/mods/profile.xml", cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    const std::string log = prepare_logged(sd + "/prep.log", prep_opts(1ull << 40), r, &rc);
+    CHECK(rc == 0 && r.planned == 3 && r.extracted == 1 && r.too_big == 2 && r.failed == 0);
+    std::error_code ec;
+    const uint64_t worst = (uint64_t)fs::file_size(cache + "/lzs.iro/f/worst.bin", ec);
+    CHECK(!ec && worst == groups * 144 && worst <= (64u << 20));
+    CHECK(!exists(cache + "/lzs.iro/f/over.bin") && !exists(cache + "/lzs.iro/f/lzma_big.bin"));
+    CHECK(has(log, ", 2 left to first use, "));
+    fs::remove_all(sd);
+}
+
+// Files of the plan already there count as used now: a new file over the size limit deletes the file used longest ago
+// that is not the plan's, not the plan's own (their mtimes, the scan's use times, are older).
+static void test_prepare_present_used(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string cache = dir + "/prepare/modcache", folder = cache + "/prep_sizes.iro", prof = dir + "/profile_prepare_sizes.xml";
+    fs::remove_all(cache);
+    CHECK(load_logged(dir + "/present1.log", prof, cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    prepare_logged(dir + "/present2.log", prep_opts(60), r, &rc);
+    CHECK(r.extracted == 3);
+    { std::ofstream o(folder + "/s/zz_old.bin", std::ios::binary); o << std::string(50, 'z'); }   // not the plan's
+    const auto now = fs::file_time_type::clock::now();
+    for (const char *n : { "e10", "e20", "e30" }) fs::last_write_time(folder + "/s/" + n + ".bin", now - std::chrono::hours(2));
+    fs::last_write_time(folder + "/s/zz_old.bin", now - std::chrono::hours(1));
+    setenv_("FF7_MODCACHE_GUARD_S", "0");
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "125");                              // budget 100: e10..e40; 150 > 125
+    CHECK(load_logged(dir + "/present3.log", prof, cache) == 0);
+    CHECK(ff7_mods_cache_bytes() == 110);
+    const std::string log = prepare_logged(dir + "/present4.log", prep_opts(1000), r, &rc);
+    CHECK(rc == 0 && r.present == 3 && r.extracted == 1 && r.over_budget == 2);
+    CHECK(!exists(folder + "/s/zz_old.bin"));                                // the one not the plan's went
+    for (const char *n : { "e10", "e20", "e30", "e40" }) CHECK(exists(folder + "/s/" + n + ".bin"));
+    CHECK(exists(folder + "/.ff7r-prepared") && ff7_mods_cache_bytes() == 100);
+    CHECK(has(log, "file(s) used longest ago deleted") && !has(log, "deleted for the size limit while it was prepared"));
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "");
+    setenv_("FF7_MODCACHE_GUARD_S", "");
+}
+
+// The size limit deletes a file of the plan while Prepare runs (LZS entries counted at their stored length unpack to
+// 8 times more): no marker claims it, one line says so.
+static void test_prepare_marker_rechecked(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/recheck", cache = sd + "/modcache";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods");
+    std::vector<IroEntry> es;
+    for (int i = 0; i < 5; i++) es.push_back({ "f\\l" + std::to_string(i) + ".bin", 1, lzs_worst(1) });   // 17 -> 144 bytes
+    write_iro(sd + "/mods/lzs5.iro", es);
+    write_profile(sd + "/mods/profile.xml", "lzs5.iro");
+    setenv_("FF7_MODCACHE_GUARD_S", "0");
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "110");                              // budget 88: all five (85 stored bytes)
+    CHECK(load_logged(sd + "/load.log", sd + "/mods/profile.xml", cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    const std::string log = prepare_logged(sd + "/prep.log", prep_opts(1000), r, &rc);
+    CHECK(rc == 0 && r.extracted == 5 && r.failed == 0);
+    CHECK(cache_files(cache).size() < 5);                                    // the limit deleted some
+    CHECK(!exists(cache + "/lzs5.iro/.ff7r-prepared"));
+    CHECK(count_of(log, "[mods] prepare: lzs5.iro: a file of it was deleted for the size limit while it was prepared: no "
+                        "marker, the next Play prepares it again\n") == 1);
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "");
+    setenv_("FF7_MODCACHE_GUARD_S", "");
+    fs::remove_all(sd);
+}
+
+// An entry counted by the cache scan whose file is gone (the scan merged after Prepare emptied its folder): eviction
+// drops it, frees nothing, and leaves the folder's marker alone.
+static void test_evict_missing_file(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string cache = dir + "/prepare/modcache", folder = cache + "/prep_sizes.iro", prof = dir + "/profile_prepare_sizes.xml";
+    fs::remove_all(cache);
+    CHECK(load_logged(dir + "/phantom1.log", prof, cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    prepare_logged(dir + "/phantom2.log", prep_opts(60), r, &rc);
+    CHECK(r.extracted == 3 && exists(folder + "/.ff7r-prepared"));
+    const std::string phantom = folder + "/s/phantom.bin";
+    { std::ofstream o(phantom, std::ios::binary); o << std::string(50, 'p'); }
+    fs::last_write_time(phantom, fs::file_time_type::clock::now() - std::chrono::hours(3));   // the oldest
+    setenv_("FF7_MODCACHE_GUARD_S", "0");
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "120");
+    CHECK(load_logged(dir + "/phantom3.log", prof, cache) == 0);
+    CHECK(ff7_mods_cache_bytes() == 110);
+    fs::remove(phantom);                                                     // gone behind the count's back
+    const std::string log = caught(dir + "/phantom4.log", [&] { CHECK(redirect("data/s/e40.bin") == std::string(40, (char)40)); });
+    CHECK(exists(folder + "/.ff7r-prepared"));                               // the marker stays
+    CHECK(!has(log, "no longer fully prepared"));
+    CHECK(ff7_mods_cache_bytes() == 100);                                    // 60 + 40: the phantom's 50 dropped
+    for (const char *n : { "e10", "e20", "e30", "e40" }) CHECK(exists(folder + "/s/" + n + ".bin"));
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "");
+    setenv_("FF7_MODCACHE_GUARD_S", "");
+}
+
+// The planner refuses what the redirect refuses (one predicate): FFNx's field shadow shaders always, its post shaders
+// while kept. Every planned entry is served, every refused one is not.
+static void test_prepare_plan_refusals(const std::string &dir) {
+    const std::string cache = dir + "/prepare/modcache";
+    std::filesystem::remove_all(cache);
+    CHECK(load_logged(dir + "/shaders.log", dir + "/profile_prepare_shaders.xml", cache) == 0);
+    for (int keep : { 0, 1 }) {
+        ff7_mods_keep_post_shaders(keep);
+        std::set<std::string> planned;
+        for (const PlanRow &r : prepare_plan()) planned.insert(r.entry);
+        std::set<std::string> want = { "shaders\\FFNx.lighting.frag" };
+        if (!keep) want.insert("shaders\\FFNx.post.smooth.frag");
+        CHECK(planned == want);
+        char buf[1024];
+        for (const char *n : { "FFNx.field.shadow.frag", "FFNx.post.smooth.frag", "FFNx.lighting.frag", "FFNx.field.shadow.vert" }) {
+            const bool served = ff7_mods_redirect((std::string("shaders/") + n).c_str(), buf, sizeof buf) != nullptr;
+            const bool in_plan = planned.count(std::string("shaders\\") + n) > 0;
+            CHECK(served == in_plan);
+        }
+    }
+    ff7_mods_keep_post_shaders(0);
+}
+
+// An entry that cannot be read (past the archive's end: an LZMA head, a stored entry) is left to first use and counted
+// in the marker: the next run is the fast path, and says so again.
+static void test_prepare_unreadable(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/unreadable", cache = sd + "/modcache";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods");
+    write_iro(sd + "/mods/bad.iro", { { "f\\ok.bin", 0, "fine" }, { "f\\lzma_bad.bin", 2, std::string(20, 'x'), 1u << 30 },
+                                      { "f\\stored_bad.bin", 0, std::string(10, 'y'), 1u << 30 } });
+    write_profile(sd + "/mods/profile.xml", "bad.iro");
+    CHECK(load_logged(sd + "/load.log", sd + "/mods/profile.xml", cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    std::string log = prepare_logged(sd + "/prep1.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.extracted == 1 && r.too_big == 2 && r.failed == 0);
+    CHECK(has(log, "[mods] bad.iro: cannot read f\\lzma_bad.bin: left to first use\n") && has(log, "cannot read f\\stored_bad.bin"));
+    CHECK(exists(cache + "/bad.iro/.ff7r-prepared") && !exists(cache + "/bad.iro/f/stored_bad.bin.part"));
+    const unsigned long long l0 = ff7_mods_test_prepare_listings();
+    log = prepare_logged(sd + "/prep2.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.present == 1 && r.too_big == 2 && r.extracted == 0 && ff7_mods_test_prepare_listings() == l0);
+    CHECK(has(log, "[mods] prepare: bad.iro: 2 file(s) could not be read from the archive when it was prepared: left to first "
+                   "use\n") && has(log, ", 2 left to first use, "));
     fs::remove_all(sd);
 }
 #endif
@@ -1167,6 +1356,12 @@ int main(int argc, char **argv) {
     test_prepare_cancel(dir);
     test_prepare_space_stop(dir);
     test_prepare_stored_streaming(dir);
+    test_prepare_lzs_bound(dir);
+    test_prepare_present_used(dir);
+    test_prepare_marker_rechecked(dir);
+    test_evict_missing_file(dir);
+    test_prepare_plan_refusals(dir);
+    test_prepare_unreadable(dir);
 #endif
 
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
