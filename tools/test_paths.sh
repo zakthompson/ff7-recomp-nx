@@ -31,7 +31,9 @@ SAN=-fsanitize=address
 printf 'int main(void){return 0;}\n' > "$O/san_probe.c"
 if "$CC" -fsanitize=thread "$O/san_probe.c" -o "$O/san_probe" 2>/dev/null && "$O/san_probe" 2>/dev/null; then SAN=-fsanitize=thread; fi
 echo "[test_paths] test_path_index under $SAN"
-"$CC" -O1 -g -Wall -Werror $SAN -I"$ROOT/src/hle" -c "$ROOT/src/hle/ff7_path_index.c" -o "$O/ff7_path_index.o"
+# The index's allocations go through the test's hooks (it fails them to see the "no memory" stop).
+"$CC" -O1 -g -Wall -Werror $SAN -I"$ROOT/src/hle" -Dmalloc=pi_test_malloc -Dcalloc=pi_test_calloc -Drealloc=pi_test_realloc \
+  -Dstrdup=pi_test_strdup -c "$ROOT/src/hle/ff7_path_index.c" -o "$O/ff7_path_index.o"
 "$CC" -O1 -g -Wall -Werror $SAN -I"$ROOT/src/hle" -c "$ROOT/tests/hle/test_path_index.c" -o "$O/test_path_index.o"
 "$CC" $SAN "$O/ff7_path_index.o" "$O/test_path_index.o" -lpthread -o "$O/test_path_index"
 "$O/test_path_index"

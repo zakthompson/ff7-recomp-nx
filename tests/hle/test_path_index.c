@@ -15,6 +15,14 @@
 #include <unistd.h>
 #include "ff7_path_index.h"
 
+/* The index's allocations (tools/test_paths.sh compiles ff7_path_index.c with -Dcalloc=pi_test_calloc ...): fail
+ * while g_oom is set, to see the "no memory" stop said. */
+static int g_oom;
+void *pi_test_malloc(size_t n) { return g_oom ? NULL : malloc(n); }
+void *pi_test_calloc(size_t a, size_t b) { return g_oom ? NULL : calloc(a, b); }
+void *pi_test_realloc(void *p, size_t n) { return g_oom ? NULL : realloc(p, n); }
+char *pi_test_strdup(const char *s) { return g_oom ? NULL : strdup(s); }
+
 static int passed, fails;
 static void check(int ok, const char *what) {
     printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
@@ -291,7 +299,8 @@ static void test_index_notify_created(void) {
     ff7_pathindex_note("save/../save/save04.ff7", FF7PI_CREATED_FILE);
     cap_end();
     fs_add("/g/game/save/save04.ff7", F_FILE);
-    check(count_in_log("[paths] index: a write it cannot place") == 1, "created: a \"..\" write: said once");
+    check(count_in_log("[paths] index: a write it cannot place (save/../save/save04.ff7): every root is listed again") == 1,
+          "created: a \"..\" write: said once");
     check(ff7_pathindex_lookup("save/save04.ff7") == FF7PI_FILE && c_opendir > lists, "created: a \"..\" write: listed again");
     /* outside the roots: ignored */
     lists = c_opendir;
@@ -362,8 +371,13 @@ static void test_index_race(void) {
     /* notes during every listing: one retry, then the folder stays unlisted (UNKNOWN) */
     ff7_pathindex_note("save", FF7PI_CHANGED);
     g_mid_list = race_writer; g_race_every = 1; c_lists_of_save = 0;
-    check(ff7_pathindex_lookup("save/zzz") == FF7PI_UNKNOWN, "race: notes in every listing: UNKNOWN");
-    check(c_lists_of_save == 2, "race: two listings, no more");
+    cap_begin();
+    int r1 = ff7_pathindex_lookup("save/zzz"), r2 = ff7_pathindex_lookup("save/zzz");
+    cap_end();
+    check(r1 == FF7PI_UNKNOWN && r2 == FF7PI_UNKNOWN, "race: notes in every listing: UNKNOWN");
+    check(c_lists_of_save == 4, "race: two listings per lookup, no more");
+    check(count_in_log("[paths] index: a listing given up after writes landed on it twice (/g/game/save)") == 1,
+          "race: the give-up is said, once");
     g_mid_list = NULL; g_race_every = 0;
     check(ff7_pathindex_lookup("save/zzz") == FF7PI_ABSENT, "race: quiet again: listed, ABSENT");
     check(ff7_pathindex_lookup("save/save10.ff7") == FF7PI_FILE, "race: a file noted in a discarded listing is there");
@@ -555,6 +569,90 @@ static void test_index_mod_root(void) {
     check(ff7_pathindex_lookup("/g/other") == FF7PI_UNKNOWN, "mod root: beside it: still outside");
 }
 
+
+/* the console's paths: a device root ("sdmc:/..."), notes and lookups with absolute paths */
+static void test_index_device_root(void) {
+    fs_reset(1);
+    fs_add("sdmc:/g", F_DIR);
+    fs_add("sdmc:/g/game", F_DIR);
+    fs_add("sdmc:/g/game/save", F_DIR);
+    fs_add("sdmc:/g/game/save/save01.ff7", F_FILE);
+    fs_add("sdmc:/g/modcache", F_DIR);
+    fs_add("sdmc:/g/modcache/Echo", F_DIR);
+    unsetenv("FF7_PATH_INDEX_MAX_KB");
+    cap_begin();
+    ff7_pathindex_init(1, "sdmc:/g/game", &FAKE);
+    ff7_pathindex_add_root("sdmc:/g/modcache");
+    cap_end();
+    check(count_in_log("[paths] index on: sdmc:/g/game (case-insensitive)") == 1, "device: the on line");
+    check(ff7_pathindex_lookup("save/save00.ff7") == FF7PI_ABSENT, "device: save/ listed, save00.ff7 not there");
+    int lists = c_opendir;
+    fs_add("sdmc:/g/game/save/save00.ff7", F_FILE);
+    cap_begin();
+    ff7_pathindex_note("sdmc:/g/game/save/save00.ff7", FF7PI_CREATED_FILE);
+    cap_end();
+    check(ff7_pathindex_lookup("save/save00.ff7") == FF7PI_FILE, "device: an absolute CREATED_FILE note: FILE (relative lookup)");
+    check(ff7_pathindex_lookup("sdmc:/g/game/save/save00.ff7") == FF7PI_FILE, "device: ... and absolute lookup");
+    check(c_opendir == lists && !g_log[0], "device: placed exactly (no re-list, no line)");
+    fs_del("sdmc:/g/game/save/save01.ff7");
+    ff7_pathindex_note("sdmc:/g/game/save\\save01.ff7", FF7PI_REMOVED);
+    check(ff7_pathindex_lookup("sdmc:/g/game/save/save01.ff7") == FF7PI_ABSENT && c_opendir == lists, "device: an absolute REMOVED note: ABSENT");
+    check(ff7_pathindex_lookup("sdmc:/g/modcache/echo/a.ogg") == FF7PI_ABSENT, "device: the mod cache root: listed");
+    lists = c_opendir;
+    fs_add("sdmc:/g/modcache/Echo/a.ogg", F_FILE);
+    ff7_pathindex_note("sdmc:/g/modcache/Echo/a.ogg", FF7PI_CREATED_FILE);
+    check(ff7_pathindex_lookup("sdmc:/g/modcache/Echo/a.ogg") == FF7PI_FILE && c_opendir == lists, "device: a note in the mod cache root");
+    check(ff7_pathindex_lookup("sdmc:/other/x") == FF7PI_UNKNOWN, "device: outside the roots");
+}
+
+/* a write's path with ".." that lands in the second root: that root's listing must not stay stale */
+static void test_index_note_dotdot_second_root(void) {
+    fake_game(1);
+    fs_add("/g/modcache", F_DIR);
+    fs_add("/g/modcache/Echo", F_DIR);
+    unsetenv("FF7_PATH_INDEX_MAX_KB");
+    cap_begin();
+    ff7_pathindex_init(1, "/g/game", &FAKE);
+    ff7_pathindex_add_root("../modcache");
+    cap_end();
+    check(ff7_pathindex_lookup("/g/modcache/Echo/b.ogg") == FF7PI_ABSENT, "dotdot: Echo/ listed, b.ogg not there");
+    fs_add("/g/modcache/Echo/b.ogg", F_FILE);
+    cap_begin();
+    ff7_pathindex_note("../modcache/Echo/b.ogg", FF7PI_CREATED_FILE);
+    cap_end();
+    check(ff7_pathindex_lookup("/g/modcache/Echo/b.ogg") == FF7PI_FILE, "dotdot: a relative \"..\" note into the mod cache: not lost");
+    check(count_in_log("every root is listed again") == 1, "dotdot: said");
+    check(ff7_pathindex_lookup("/g/modcache/Echo/c.ogg") == FF7PI_ABSENT, "dotdot: c.ogg not there");
+    fs_add("/g/modcache/Echo/c.ogg", F_FILE);
+    ff7_pathindex_note("/g/game/../modcache/Echo/c.ogg", FF7PI_CREATED_FILE);
+    check(ff7_pathindex_lookup("/g/modcache/Echo/c.ogg") == FF7PI_FILE, "dotdot: an absolute \"..\" note into the mod cache: not lost");
+    /* a write's path too long to place: not cut short and placed, but every root listed again */
+    char longp[1200];
+    memset(longp, 'a', sizeof longp - 1); longp[sizeof longp - 1] = 0;
+    memcpy(longp, "save/", 5);
+    check(ff7_pathindex_lookup("save/save01.ff7") == FF7PI_FILE, "long: save01.ff7 is FILE");
+    int lists = c_opendir;
+    ff7_pathindex_note(longp, FF7PI_REMOVED);
+    check(ff7_pathindex_lookup("save/save01.ff7") == FF7PI_FILE && c_opendir > lists, "long: a too-long REMOVED note: listed again, nothing marked");
+}
+
+/* out of memory: UNKNOWN, said once, and nothing lost */
+static void test_index_no_memory(void) {
+    init_fake(1);
+    check(ff7_pathindex_lookup("save/save01.ff7") == FF7PI_FILE, "oom: save/ listed");
+    cap_begin();
+    g_oom = 1;
+    int a = ff7_pathindex_lookup("data/field/x"), b = ff7_pathindex_lookup("data/x");
+    fs_add("/g/game/save/save07.ff7", F_FILE);
+    ff7_pathindex_note("save/save07.ff7", FF7PI_CREATED_FILE);
+    g_oom = 0;
+    cap_end();
+    check(a == FF7PI_UNKNOWN && b == FF7PI_UNKNOWN, "oom: a listing without memory: UNKNOWN");
+    check(count_in_log("[paths] index: no memory") == 1, "oom: said once");
+    check(ff7_pathindex_lookup("save/save07.ff7") == FF7PI_FILE, "oom: a note without memory is not lost (re-listed)");
+    check(ff7_pathindex_lookup("data/field/flevel.lgp") == FF7PI_FILE, "oom: memory back: listed");
+}
+
 int main(void) {
     test_index_absent_from_memory();
     test_index_component_spelling();
@@ -567,6 +665,9 @@ int main(void) {
     test_index_threads();
     test_index_cap();
     test_index_mod_root();
+    test_index_device_root();
+    test_index_note_dotdot_second_root();
+    test_index_no_memory();
     printf("test_path_index: %d passed, %d failed\n", passed, fails);
     return fails ? 1 : 0;
 }

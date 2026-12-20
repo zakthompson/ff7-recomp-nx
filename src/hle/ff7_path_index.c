@@ -93,9 +93,18 @@ static ff7pi_fs g_fs;
 static struct pi_root g_roots[PI_ROOTS];
 static int g_nroots;
 static uint64_t g_lists, g_list_ticks, g_absent, g_entries, g_bytes, g_cap_bytes;
-static int g_cap_state;                /* 0 not reached, 1 reached and not said yet, 2 said */
-static int g_note_state;               /* the same for a note the index cannot place */
+/* The stops it says once (each: 0 not hit, 1 hit and not said yet, 2 said), with the path of the first hit. Set under
+ * the lock; written to stderr after it is released (unlock_and_say). */
+enum { SAY_CAP, SAY_NOTE, SAY_GIVEUP, SAY_OOM, SAY_N };
+static int g_say[SAY_N];
+static char g_say_arg[SAY_N][PI_PATH];
 int ff7_pathindex_max_kb_value = -1;   /* FF7_PATH_INDEX_MAX_KB, read at init */
+
+static void say_once(int k, const char *arg) {   /* the lock held */
+    if (g_say[k]) return;
+    g_say[k] = 1;
+    snprintf(g_say_arg[k], sizeof g_say_arg[k], "%s", arg ? arg : "");
+}
 
 /* ---- libc ---- */
 static void *libc_opendir(const char *p) { return opendir(p); }
@@ -210,7 +219,7 @@ static void kill_tree(struct pi_node *n) {
 static struct pi_node *child_of(struct pi_node *n, struct pi_entry *e) {
     if (!e->child) {
         char p[PI_PATH];
-        if (join(p, sizeof p, n->path, e->name)) e->child = node_new(p);   /* too long: UNKNOWN below it */
+        if (join(p, sizeof p, n->path, e->name) && !(e->child = node_new(p))) say_once(SAY_OOM, p);   /* too long: UNKNOWN */
     }
     return e->child;
 }
@@ -233,13 +242,14 @@ static struct pi_entry *add_entry(struct pi_node *n, const char *name, int type)
     n->own_bytes += strlen(s) + 1; g_bytes += strlen(s) + 1;
     return e;
 }
-static void rename_entry(struct pi_node *n, struct pi_entry *e, const char *name) {
+static int rename_entry(struct pi_node *n, struct pi_entry *e, const char *name) {
     char *s = strdup(name);
-    if (!s) return;
+    if (!s) return 0;
     if (e->own) { n->own_bytes -= strlen(e->name) + 1; g_bytes -= strlen(e->name) + 1; free(e->name); }
     e->name = s; e->own = 1;
     n->own_bytes += strlen(s) + 1; g_bytes += strlen(s) + 1;
     if (e->child) { kill_tree(e->child); e->child = NULL; }   /* its node has the old spelling's path */
+    return 1;
 }
 
 /* ---- listing ---- */
@@ -247,7 +257,7 @@ struct pi_listing { struct pi_entry *tab; uint32_t cap, used; char *pool; size_t
 static void listing_free(struct pi_listing *L) { free(L->tab); free(L->pool); memset(L, 0, sizeof *L); }
 static uint64_t listing_bytes(const struct pi_listing *L) { return table_bytes(L->cap) + L->pool_bytes; }
 
-/* The folder at path read into L (no lock held: it calls the filesystem). 1 read, 0 not (opendir failed, no memory). */
+/* The folder at path read into L (no lock held: it calls the filesystem). 1 read, 0 not (opendir failed), -1 no memory. */
 static int read_listing(const char *path, struct pi_listing *L) {
     memset(L, 0, sizeof *L);
     void *d = g_fs.opendir(path);
@@ -290,7 +300,7 @@ static int read_listing(const char *path, struct pi_listing *L) {
     uint32_t cap = 8;
     while (ok && cap * 3 < n * 4 + 4) cap *= 2;
     struct pi_entry *tab = ok ? calloc(cap, sizeof *tab) : NULL;
-    if (!tab) { free(pool); free(offs); free(types); return 0; }
+    if (!tab) { free(pool); free(offs); free(types); return -1; }
     uint32_t used = 0;
     for (size_t i = 0; i < n; i++) {
         char *s = pool + offs[i];
@@ -335,27 +345,29 @@ static int ensure_listed(struct pi_node *n) {
     for (int attempt = 0; attempt < 2; attempt++) {
         if (n->dead) return 0;
         if (n->listed) return 1;
-        if (g_bytes >= g_cap_bytes) { if (!g_cap_state) g_cap_state = 1; return 0; }
+        if (g_bytes >= g_cap_bytes) { say_once(SAY_CAP, NULL); return 0; }
         uint32_t gen0 = n->gen;
         struct pi_listing L;
         pthread_mutex_unlock(&g_lock);
         uint64_t t0 = pi_ticks();
-        int ok = read_listing(n->path, &L);   /* n->path never changes */
+        int ok = read_listing(n->path, &L);   /* n->path never changes; -1: no memory */
         uint64_t dt = pi_ticks() - t0;
         pthread_mutex_lock(&g_lock);
         g_lists++; g_list_ticks += dt;
-        if (!ok) return 0;
+        if (ok < 0) say_once(SAY_OOM, n->path);
+        if (ok <= 0) return 0;
         if (n->listed) { listing_free(&L); return 1; }   /* another thread's, made meanwhile */
         if (n->gen != gen0 || n->dead) { listing_free(&L); continue; }   /* a note landed: made again once */
         uint64_t old = n->tab ? table_bytes(n->cap) + n->pool_bytes + n->own_bytes : 0;
         if (g_bytes - old + listing_bytes(&L) > g_cap_bytes) {
             listing_free(&L);
-            if (!g_cap_state) g_cap_state = 1;
+            say_once(SAY_CAP, NULL);
             return 0;
         }
         install(n, &L);
         return 1;
     }
+    say_once(SAY_GIVEUP, n->path);   /* both listings had a note land on them */
     return 0;
 }
 
@@ -419,19 +431,31 @@ static int walk(int ri, char **comps, int nc, struct pi_node **dir_out) {
     }
     return FF7PI_UNKNOWN;
 }
-/* releases the lock, then says what is pending (the cap, a note not placed) */
-static void unlock_and_say(const char *note_path) {
-    int cap = g_cap_state == 1, note = g_note_state == 1;
-    if (cap) g_cap_state = 2;
-    if (note) g_note_state = 2;
+/* the slow path: copies what is due (its buffers stay off the common path's stack), releases the lock, writes it */
+__attribute__((noinline)) static void unlock_and_say_due(void) {
+    int due[SAY_N] = {0};
+    char arg[SAY_N][PI_PATH];
+    for (int k = 0; k < SAY_N; k++)
+        if (g_say[k] == 1) { g_say[k] = 2; due[k] = 1; memcpy(arg[k], g_say_arg[k], sizeof arg[k]); }
     uint64_t kb = g_cap_bytes / 1024;
     pthread_mutex_unlock(&g_lock);
-    if (cap)
+    if (due[SAY_CAP])
         fprintf(stderr, "[paths] index cap reached (FF7_PATH_INDEX_MAX_KB=%llu): folders not listed yet are looked up on "
                         "the card\n", (unsigned long long)kb);
-    if (note)
-        fprintf(stderr, "[paths] index: a write it cannot place (%s): its root is listed again (said once)\n",
-                note_path ? note_path : "?");
+    if (due[SAY_NOTE])
+        fprintf(stderr, "[paths] index: a write it cannot place (%s): every root is listed again (said once)\n", arg[SAY_NOTE]);
+    if (due[SAY_GIVEUP])
+        fprintf(stderr, "[paths] index: a listing given up after writes landed on it twice (%s): looked up on the card "
+                        "until a later listing holds (said once)\n", arg[SAY_GIVEUP]);
+    if (due[SAY_OOM])
+        fprintf(stderr, "[paths] index: no memory (%s): that folder is looked up on the card until it can be listed "
+                        "(said once)\n", arg[SAY_OOM]);
+}
+/* releases the lock, then says what is pending (the cap, a write not placed, a listing given up, no memory) */
+static void unlock_and_say(void) {
+    for (int k = 0; k < SAY_N; k++)
+        if (g_say[k] == 1) { unlock_and_say_due(); return; }
+    pthread_mutex_unlock(&g_lock);
 }
 
 /* ---- the interface ---- */
@@ -442,7 +466,7 @@ void ff7_pathindex_init(int on, const char *root, const ff7pi_fs *fs) {
     __atomic_store_n(&g_on, 0, __ATOMIC_RELEASE);
     g_nroots = 0;   /* a second init (tests only) leaves the old nodes behind: never freed */
     g_lists = g_list_ticks = g_absent = g_entries = g_bytes = 0;
-    g_cap_state = g_note_state = 0;
+    for (int k = 0; k < SAY_N; k++) g_say[k] = 0;
     pthread_mutex_unlock(&g_lock);
 
     const char *e = getenv("FF7_PATH_INDEX_MAX_KB");
@@ -536,7 +560,7 @@ int ff7_pathindex_lookup(const char *path) {
     pthread_mutex_lock(&g_lock);
     if (resolve(path, buf, sizeof buf, &ri, comps, &nc)) r = walk(ri, comps, nc, NULL);
     if (r == FF7PI_ABSENT) g_absent++;
-    unlock_and_say(NULL);
+    unlock_and_say();
     return r;
 }
 
@@ -560,7 +584,7 @@ int ff7_pathindex_component(const char *dir, const char *name, char *out, size_t
         }
     }
     if (r == FF7PI_ABSENT) { memcpy(out, name, strlen(name) + 1); g_absent++; }
-    unlock_and_say(NULL);
+    unlock_and_say();
     return r;
 }
 
@@ -592,8 +616,14 @@ static void note_locked(int ri, char **comps, int nc, int what) {
     case FF7PI_CREATED_FILE:
     case FF7PI_CREATED_DIR: {
         int type = what == FF7PI_CREATED_FILE ? FF7PI_FILE : FF7PI_DIR;
-        if (!e) { if (!add_entry(n, name, type)) n->listed = 0; return; }
-        if (e->type == FF7PI_ABSENT && other_spelling) rename_entry(n, e, name);
+        if (!e) {
+            if (!add_entry(n, name, type)) { n->listed = 0; say_once(SAY_OOM, n->path); }   /* listed again */
+            return;
+        }
+        if (e->type == FF7PI_ABSENT && other_spelling && !rename_entry(n, e, name)) {
+            n->listed = 0; say_once(SAY_OOM, n->path);
+            return;
+        }
         else if (other_spelling) { e->dup = 1; return; }
         if (type == FF7PI_FILE && e->child) { kill_tree(e->child); e->child = NULL; }
         if (type == FF7PI_DIR && e->child) unlist_tree(e->child);   /* what is in it now: listed at the next lookup */
@@ -613,49 +643,46 @@ static void note_locked(int ri, char **comps, int nc, int what) {
     }
 }
 
-/* A write's path with its empty and "." components taken off (the same file: "save/sub/", "./save//x"); one with ".."
- * is left as it is (a symlink makes ".." more than text), so the note does not resolve. */
-static void tidy(const char *in, char *out, size_t n) {
+/* A write's path with its empty and "." components taken off (the same file: "save/sub/", "./save//x"), into out.
+ * 0 when it cannot be placed: a ".." (a symlink makes ".." more than text), or too long. */
+static int tidy(const char *in, char *out, size_t n) {
     char tmp[PI_PATH];
-    snprintf(out, n, "%s", in);
-    if (strlen(in) >= sizeof tmp) return;
+    if (strlen(in) >= sizeof tmp) return 0;
     snprintf(tmp, sizeof tmp, "%s", in);
     for (char *p = tmp; *p; p++) if (*p == '\\') *p = '/';
-    size_t lead = device_len(tmp);
-    if (!lead && tmp[0] == '/') lead = 1;
+    size_t lead = device_len(tmp);           /* "sdmc:" */
+    if (lead) lead++;                        /* and its '/' */
+    else if (tmp[0] == '/') lead = 1;
     size_t len = (size_t)snprintf(out, n, "%.*s", (int)lead, tmp);
     char *save = NULL;
-    for (char *c = strtok_r(tmp + lead, "/", &save); c && len < n; c = strtok_r(NULL, "/", &save)) {
+    for (char *c = strtok_r(tmp + lead, "/", &save); c; c = strtok_r(NULL, "/", &save)) {
         if (!strcmp(c, ".")) continue;
-        if (!strcmp(c, "..")) { snprintf(out, n, "%s", in); return; }
+        if (!strcmp(c, "..")) return 0;
+        if (len >= n) return 0;
         len += (size_t)snprintf(out + len, n - len, "%s%s", len > lead ? "/" : "", c);
     }
-    if (len >= n) snprintf(out, n, "%s", in);
+    return len < n;
 }
 
 void ff7_pathindex_note(const char *path, int what) {
     if (!ff7_pathindex_on() || !path || !*path) return;
     char buf[PI_PATH], *comps[PI_COMPS], tidied[PI_PATH];
     int ri, nc;
-    tidy(path, tidied, sizeof tidied);
+    int tidy_ok = tidy(path, tidied, sizeof tidied);
     pthread_mutex_lock(&g_lock);
-    if (resolve(tidied, buf, sizeof buf, &ri, comps, &nc)) note_locked(ri, comps, nc, what);
+    if (tidy_ok && resolve(tidied, buf, sizeof buf, &ri, comps, &nc)) note_locked(ri, comps, nc, what);
     else {
-        /* under a root but not understood ("..", ".", a non-ASCII name): that root is listed again, all of it */
-        char tmp[PI_PATH];
-        snprintf(tmp, sizeof tmp, "%s", path);
-        for (char *p = tmp; *p; p++) if (*p == '\\') *p = '/';
-        int hit = -1;
-        if (!is_absolute(tmp)) hit = g_nroots ? 0 : -1;
-        else
-            for (int i = 0; i < g_nroots; i++)
-                if (under_root(tmp, strlen(tmp), g_roots[i].path, g_roots[i].len)) hit = i;
-        if (hit >= 0) {
-            unlist_tree(g_roots[hit].node);
-            if (!g_note_state) g_note_state = 1;
+        /* Outside every root (absolute, no ".."): ignored. Anything else it cannot place (a "..", which may lead into
+         * any root, a non-ASCII name, too long): every root is listed again, all of it. Rare, and always sound. */
+        int outside = tidy_ok && is_absolute(tidied);
+        for (int i = 0; outside && i < g_nroots; i++)
+            if (under_root(tidied, strlen(tidied), g_roots[i].path, g_roots[i].len)) outside = 0;
+        if (!outside && g_nroots) {
+            for (int i = 0; i < g_nroots; i++) unlist_tree(g_roots[i].node);
+            say_once(SAY_NOTE, path);
         }
     }
-    unlock_and_say(path);
+    unlock_and_say();
 }
 
 int ff7_pathindex_list(const char *dir) {
@@ -666,7 +693,7 @@ int ff7_pathindex_list(const char *dir) {
     pthread_mutex_lock(&g_lock);
     int ok = !dir || !*dir || !strcmp(dir, ".") ? g_nroots > 0 : resolve(dir, buf, sizeof buf, &ri, comps, &nc);
     if (ok && walk(ri, comps, nc, &d) == FF7PI_DIR) r = ensure_listed(d);
-    unlock_and_say(NULL);
+    unlock_and_say();
     return r;
 }
 
