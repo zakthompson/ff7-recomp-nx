@@ -159,6 +159,21 @@ bool IroArchive::read_stored(const Entry &e, uint64_t off, void *buf, size_t n) 
     return read_at(e.offset + off, buf, n);
 }
 
+bool IroArchive::copy_stored(const Entry &e, std::FILE *out, const std::function<bool()> &cancelled) const {
+    Ff7TrailScope trail("mods:iro read");   // FF7_TRAIL: as read's, for a stored entry's first use
+    ff7_trail_note(e.name.c_str());
+    if ((e.flags & kCompressMask) != 0) return false;
+    constexpr uint64_t kPiece = 1u << 20;
+    std::vector<uint8_t> buf((size_t)std::min<uint64_t>(e.length, kPiece));
+    for (uint64_t off = 0; off < e.length;) {
+        if (cancelled && cancelled()) return false;
+        const size_t n = (size_t)std::min<uint64_t>(kPiece, e.length - off);
+        if (!read_at(e.offset + off, buf.data(), n) || std::fwrite(buf.data(), 1, n, out) != n) return false;
+        off += n;
+    }
+    return true;
+}
+
 bool IroArchive::read(const std::string &name, std::vector<uint8_t> &out) const {
     Ff7TrailScope trail("mods:iro read");   // FF7_TRAIL: the entry as the note
     ff7_trail_note(name.c_str());

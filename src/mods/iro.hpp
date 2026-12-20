@@ -11,6 +11,7 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -41,6 +42,10 @@ public:
     // n bytes at `off` of an entry stored without compression, read in place (false for a
     // compressed entry or a range past its end): the frame counts of a mod's animations.
     bool read_stored(const Entry &e, uint64_t off, void *buf, size_t n) const;
+    // An entry stored without compression written to `out` in 1 MB pieces (never held whole: texture packs have
+    // entries of hundreds of MB). `cancelled` (may be empty) is asked before each piece; false for a compressed entry, a
+    // read or write error, or when it said stop (the caller tells which by asking it again, and ferror(out)).
+    bool copy_stored(const Entry &e, std::FILE *out, const std::function<bool()> &cancelled) const;
 
     static std::string key(const std::string &name);   // lower case, backslashes
 

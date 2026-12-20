@@ -17,7 +17,9 @@
 #include "../hle/ff7_paths.h"
 #include "../hle/ff7_path_index.h"
 #include "guest_mem.h"
+#include <functional>
 #include <map>
+#include <set>
 
 static int g_fail, g_pass;
 #define CHECK(cond) do { if (cond) g_pass++; else { g_fail++; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -291,15 +293,354 @@ static void test_mods_marker_names_skipped(const std::string &dir) {
     CHECK(redirect("sub/.ff7r-stamp") == "an ordinary file in a folder");
     CHECK(slurp(f.stamp) == f.want_stamp());                                 // the cache's own, untouched
 }
+
+// ---- S1c Task 6: ff7_mods_prepare extracts what first use would, within a budget
+// Fake game memory for the run-time conditions (main's reader): defined below main's helpers
+static std::map<uint32_t, uint8_t> g_mem;
+static void poke16(uint32_t va, uint16_t v) { g_mem[va] = v & 0xFF; g_mem[va + 1] = v >> 8; }
+
+static bool is_marker(const std::string &n) { return n == ".ff7r-stamp" || n == ".ff7r-prepared"; }
+// Every file under a folder (absolute paths), its markers and .part files apart; parts gets the .part files.
+static std::set<std::string> cache_files(const std::string &dir, std::vector<std::string> *parts = nullptr) {
+    namespace fs = std::filesystem;
+    std::set<std::string> out;
+    std::error_code ec;
+    if (!fs::exists(dir, ec)) return out;
+    for (auto it = fs::recursive_directory_iterator(dir, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file()) continue;
+        const std::string n = it->path().filename().string(), p = it->path().string();
+        if (n.size() > 5 && n.compare(n.size() - 5, 5, ".part") == 0) { if (parts) parts->push_back(p); continue; }
+        if (!is_marker(n)) out.insert(p);
+    }
+    return out;
+}
+static int count_named(const std::string &dir, const char *name) {
+    namespace fs = std::filesystem;
+    int n = 0;
+    std::error_code ec;
+    if (!fs::exists(dir, ec)) return 0;
+    for (auto it = fs::recursive_directory_iterator(dir, ec); it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (it->path().filename() == name) n++;
+    return n;
+}
+// a load or a prepare with its log (stderr) caught
+static std::string caught(const std::string &logp, const std::function<void()> &run) {
+    std::fflush(stderr);
+    if (!std::freopen(logp.c_str(), "w", stderr)) return "<no log>";
+    run();
+    std::fflush(stderr);
+    return slurp(logp);
+}
+static int count_of(const std::string &log, const std::string &what) {
+    int n = 0;
+    for (size_t at = log.find(what); at != std::string::npos; at = log.find(what, at + 1)) n++;
+    return n;
+}
+static ff7_mods_prepare_opts prep_opts(unsigned long long budget) {
+    ff7_mods_prepare_opts o{};
+    o.budget_bytes = budget;
+    o.reserve_bytes = 1;   // the test machine's free space is whatever it is: only test_prepare_space_stop keeps more
+    return o;
+}
+static std::string prepare_logged(const std::string &logp, const ff7_mods_prepare_opts &o, ff7_mods_prepare_result &r, int *rc) {
+    return caught(logp, [&] { *rc = ff7_mods_prepare(&o, &r); });
+}
+static int load_logged(const std::string &logp, const std::string &prof, const std::string &cache) {
+    int rc = -1;
+    caught(logp, [&] { rc = ff7_mods_load(prof.c_str(), cache.c_str()); });
+    return rc;
+}
+
+struct PlanRow { std::string mod, entry; unsigned long long stored; int compressed; };
+static std::vector<PlanRow> prepare_plan() {
+    std::vector<PlanRow> rows;
+    ff7_mods_test_prepare_plan([](const char *mod, const char *entry, unsigned long long stored, int compressed, void *ctx) {
+        static_cast<std::vector<PlanRow> *>(ctx)->push_back({ mod, entry, stored, compressed });
+    }, &rows);
+    return rows;
+}
+
+// D6's set and order: each mod's compressed entries first, then by stored length; an entry below an unconditional one
+// is out, a Conditional's entry and the unconditional one below it are both in, a field file (flevel.lgp/) takes all.
+static void test_prepare_plan_order(const std::string &dir) {
+    const std::string cache = dir + "/prepare/modcache";
+    std::filesystem::remove_all(cache);
+    CHECK(load_logged(dir + "/prepare_plan.log", dir + "/profile_prepare.xml", cache) == 0);
+    const std::vector<PlanRow> rows = prepare_plan();
+    std::map<std::string, std::vector<PlanRow>> by_mod;
+    for (const PlanRow &r : rows) by_mod[r.mod].push_back(r);
+    CHECK(by_mod.size() == 3);
+    for (const auto &kv : by_mod) {                                          // the order, in every mod
+        const std::vector<PlanRow> &v = kv.second;
+        for (size_t i = 1; i < v.size(); i++) {
+            CHECK(v[i - 1].compressed >= v[i].compressed);                   // compressed first
+            if (v[i - 1].compressed == v[i].compressed) CHECK(v[i - 1].stored <= v[i].stored);   // then smallest first
+        }
+    }
+    std::vector<std::string> hi;
+    for (const PlanRow &r : by_mod["prep_hi.iro"]) hi.push_back(r.entry);
+    CHECK(hi == (std::vector<std::string>{ "main\\field\\hi_lzs.bin", "main\\kernel\\hi_lzma.bin", "main\\field\\abc.bin",
+                                           "eve\\kernel\\big.bin", "main\\flevel.lgp\\md1_1.chunk.1", "main\\field\\hi_big.bin" }));
+    auto in = [&](const char *mod, const char *entry) {
+        for (const PlanRow &r : by_mod[mod]) if (r.entry == entry) return true;
+        return false;
+    };
+    CHECK(!in("test.iro", "base\\field\\abc.bin"));                          // below prep_hi's unconditional abc.bin
+    CHECK(!in("prep_lo.iro", "field\\raw.bin"));                             // below test.iro's unconditional raw.bin
+    CHECK(in("test.iro", "night\\field\\raw.bin") && in("test.iro", "base\\field\\raw.bin"));   // Conditional, then the one below
+    CHECK(in("test.iro", "base\\kernel\\big.bin"));                          // below prep_hi's eve/ (Time = 3)
+    CHECK(in("prep_hi.iro", "main\\flevel.lgp\\md1_1.chunk.1") && in("prep_lo.iro", "flevel.lgp\\md1_1.chunk.1"));
+    CHECK(in("test.iro", "perfile\\field\\perfile.bin") && in("test.iro", "custom\\field\\custom.bin"));
+    CHECK(!in("test.iro", "alt\\field\\raw.bin") && !in("test.iro", "ignored\\x.bin"));   // folders not active
+    CHECK(by_mod["test.iro"].size() == 9 && by_mod["test.iro"][0].entry == "base\\kernel\\big.bin");
+    CHECK(by_mod["prep_lo.iro"].size() == 2);
+    // budget 0: planned and reported only, nothing written
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    const std::string log = prepare_logged(dir + "/prepare_plan2.log", prep_opts(0), r, &rc);
+    CHECK(rc == 0 && r.mods == 3 && r.planned == 17 && r.over_budget == 17 && r.extracted == 0 && r.present == 0);
+    CHECK(cache_files(cache).empty() && count_named(cache, ".ff7r-prepared") == 0);
+    CHECK(has(log, "[mods] prepare: 3 mod(s), 17 files planned, 0 present, 0 extracted (0.0 MB), 17 over the budget, 0 left "
+                   "to first use, "));
+}
+
+// The correctness anchor: for every state the run-time variables can take (7thHeaven.var's Time and FieldID, test.iro's
+// own Custom), every file ff7_mods_redirect serves, and _nth(..., 1) for the field files (FFNx's fallback, #122), is
+// one Prepare extracted: nothing is extracted after it.
+static void test_prepare_covers_redirect(const std::string &dir) {
+    const std::string cache = dir + "/prepare/modcache";
+    std::filesystem::remove_all(cache);
+    CHECK(load_logged(dir + "/prepare_cover.log", dir + "/profile_prepare.xml", cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    prepare_logged(dir + "/prepare_cover2.log", prep_opts(1ull << 40), r, &rc);
+    CHECK(rc == 0 && r.planned == 17 && r.extracted == 17 && r.failed == 0 && !r.cancelled && !r.space_stop);
+    const std::set<std::string> prepared = cache_files(cache);
+    CHECK(prepared.size() == 17);
+    const char *keys[] = { "field/raw.bin", "field/abc.bin", "kernel/big.bin", "kernel/hi_lzma.bin", "field/hi_lzs.bin",
+                           "field/hi_big.bin", "field/lo_only.bin", "field/cond.bin", "field/perfile.bin", "field/custom.bin",
+                           "textures/shared.png", "flevel.lgp/md1_1.chunk.1", "field/nothing.bin" };
+    int served = 0, outside = 0;
+    for (int time : { 0, 1, 2, 3 })
+        for (int field : { 1, 116, 117 })
+            for (int custom : { 4, 5 }) {
+                g_mem[0xDC08EB] = (uint8_t)time;
+                poke16(0xCC15D0, (uint16_t)field);
+                g_mem[0xDC1000] = (uint8_t)custom;
+                for (const char *k : keys)
+                    for (const char *pre : { "data/", "direct/", "" }) {
+                        const std::string rel = std::string(pre) + k;
+                        char buf[1024];
+                        for (unsigned nth : { 0u, 1u }) {
+                            if (nth && std::strncmp(k, "flevel.lgp/", 11) != 0) continue;
+                            const char *got = ff7_mods_redirect_nth(rel.c_str(), nth, buf, sizeof buf);
+                            if (!got) continue;
+                            served++;
+                            if (!prepared.count(got)) { outside++; std::printf("  not prepared: %s -> %s\n", rel.c_str(), got); }
+                        }
+                    }
+                for (const char *h : { "hext/shared.txt", "hext/n.txt" }) {
+                    char buf[1024];
+                    if (const char *got = ff7_mods_redirect(h, buf, sizeof buf)) { served++; outside += !prepared.count(got); }
+                }
+            }
+    CHECK(served > 0 && outside == 0);
+    CHECK(cache_files(cache) == prepared);                                    // and nothing extracted by the redirects
+    g_mem[0xDC08EB] = 3;
+    g_mem[0xDC1000] = 4;
+    poke16(0xCC15D0, 1);
+}
+
+// A budget of the three smallest entries extracts exactly those; the rest are over it. The next run is the fast path:
+// the marker's plan matches, nothing listed, nothing extracted. A larger budget is another plan; 0.8 x the cache's
+// size limit caps the budget, and nothing prepared is deleted for the limit.
+static void test_prepare_budget(const std::string &dir) {
+    const std::string cache = dir + "/prepare/modcache", folder = cache + "/prep_sizes.iro", prof = dir + "/profile_prepare_sizes.xml";
+    std::filesystem::remove_all(cache);
+    CHECK(load_logged(dir + "/prepare_budget.log", prof, cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    std::string log = prepare_logged(dir + "/prepare_budget1.log", prep_opts(60), r, &rc);
+    CHECK(rc == 0 && r.mods == 1 && r.planned == 6 && r.extracted == 3 && r.over_budget == 3 && r.present == 0 && r.bytes_extracted == 60);
+    CHECK(cache_files(cache) == (std::set<std::string>{ folder + "/s/e10.bin", folder + "/s/e20.bin", folder + "/s/e30.bin" }));
+    CHECK(slurp(folder + "/s/e20.bin") == std::string(20, (char)20));
+    CHECK(exists(folder + "/.ff7r-prepared"));
+    CHECK(count_of(log, "[mods] prepare: ") == 1);
+    CHECK(has(log, "[mods] prepare: 1 mod(s), 6 files planned, 0 present, 3 extracted (0.0 MB), 3 over the budget, 0 left to "
+                   "first use, ") && has(log, " ms\n") && !has(log, "cancelled") && !has(log, "stopped"));
+    // the fast path: one small read of the marker
+    const unsigned long long l0 = ff7_mods_test_prepare_listings();
+    log = prepare_logged(dir + "/prepare_budget2.log", prep_opts(60), r, &rc);
+    CHECK(rc == 0 && r.extracted == 0 && r.present == 3 && r.over_budget == 3 && r.planned == 6);
+    CHECK(ff7_mods_test_prepare_listings() == l0);                           // 0 listings
+    CHECK(has(log, "6 files planned, 3 present, 0 extracted (0.0 MB), 3 over the budget"));
+    // a new run of the game (a new load) is the fast path too
+    CHECK(load_logged(dir + "/prepare_budget3.log", prof, cache) == 0);
+    prepare_logged(dir + "/prepare_budget4.log", prep_opts(60), r, &rc);
+    CHECK(r.extracted == 0 && r.present == 3 && ff7_mods_test_prepare_listings() == l0);
+    // a larger budget: another plan, its folders listed, the rest extracted
+    prepare_logged(dir + "/prepare_budget5.log", prep_opts(1000), r, &rc);
+    CHECK(r.extracted == 3 && r.present == 3 && r.over_budget == 0 && ff7_mods_test_prepare_listings() > l0);
+    CHECK(cache_files(cache).size() == 6);
+    // the cache's size limit: 100 bytes caps the budget at 80 (one line), so the limit's eviction never starts
+    std::filesystem::remove_all(cache);
+    setenv_("FF7_MODCACHE_GUARD_S", "0");
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "100");
+    CHECK(load_logged(dir + "/prepare_budget6.log", prof, cache) == 0);
+    log = prepare_logged(dir + "/prepare_budget7.log", prep_opts(1000), r, &rc);
+    CHECK(rc == 0 && r.extracted == 3 && r.bytes_extracted == 60 && r.over_budget == 3);   // 10 + 20 + 30; 40 is over 80
+    CHECK(has(log, "[mods] prepare: budget 0.0 MB, not the setting's 0.0 MB: 0.8 x the mod cache's 0.0 MB size limit\n"));
+    CHECK(ff7_mods_cache_bytes() == 60 && cache_files(cache).size() == 3 && exists(folder + "/.ff7r-prepared"));
+    CHECK(!has(log, "over its"));                                             // no eviction
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "");
+    setenv_("FF7_MODCACHE_GUARD_S", "");
+}
+
+// A folder whose stamp is another copy's (or that has none) is emptied, once, and stamped anew: one line, wiped 1; its
+// old files are gone from the card and the path index, the plan's files are extracted into it, and the next run trusts it.
+static void test_prepare_wipes_stale_folder(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const StampFixture f(dir);
+    for (int no_stamp = 0; no_stamp < 2; no_stamp++) {
+        fs::remove_all(f.cache);
+        mkdir_p(f.folder + "/field");
+        { std::ofstream o(f.folder + "/field/raw.bin", std::ios::binary); o << "old bytes"; }
+        { std::ofstream o(f.folder + "/field/gone.bin", std::ios::binary); o << "a file of another copy"; }
+        if (!no_stamp) { std::ofstream o(f.stamp, std::ios::binary); o << "ff7r-modcache 1 1 1\n"; }
+        { std::ofstream o(f.folder + "/.ff7r-prepared", std::ios::binary); o << "ff7r-prepared 1 0 0 0 0 0\n"; }
+        int rc = -1;
+        std::string log = f.load(no_stamp ? "wipe_nostamp.log" : "wipe.log", &rc);
+        CHECK(rc == 0 && has(log, "trusted (0 new)") && has(log, "not trusted"));
+        // the cache in the index (as a run with another trusted folder has it), the stale folder listed
+        ff7_pathindex_add_root(f.cache.c_str());
+        CHECK(ff7_pathindex_list(f.folder.c_str()) == 1 && ff7_pathindex_list((f.folder + "/field").c_str()) == 1);
+        const std::string gone = f.folder + "/field/gone.bin", raw = f.folder + "/field/raw.bin";
+        CHECK(ff7_pathindex_lookup(gone.c_str()) == FF7PI_FILE);
+        ff7_mods_prepare_result r{};
+        log = prepare_logged(f.sd + "/wipe_prep.log", prep_opts(1ull << 30), r, &rc);
+        CHECK(rc == 0 && r.wiped == 1 && r.failed == 0 && r.extracted == r.planned && r.planned == 4);
+        const std::string why = no_stamp ? "it has no stamp: made before stamps" : "its stamp is another copy of the archive's";
+        CHECK(has(log, "[mods] prepare: cached.iro: mod cache folder " + f.folder + " emptied (" + why + "): its files are "
+                       "extracted again\n"));
+        CHECK(count_of(log, " emptied (") == 1);
+        CHECK(slurp(f.stamp) == f.want_stamp());
+        CHECK(!exists(gone) && ff7_pathindex_lookup(gone.c_str()) == FF7PI_ABSENT);   // the index forgot it
+        CHECK(slurp(raw) == "raw contents" && ff7_pathindex_lookup(raw.c_str()) == FF7PI_FILE);
+        CHECK(ff7_pathindex_lookup(f.stamp.c_str()) == FF7PI_FILE);
+        CHECK(slurp(f.folder + "/.ff7r-prepared").compare(0, 16, "ff7r-prepared 1 ") == 0);
+        // the next run trusts the folder, and Prepare is its fast path
+        log = f.load("wipe_after.log", &rc);
+        CHECK(has(log, "trusted (0 new)") && !has(log, "not trusted"));
+        log = prepare_logged(f.sd + "/wipe_prep2.log", prep_opts(1ull << 30), r, &rc);
+        CHECK(r.wiped == 0 && r.extracted == 0 && r.present == 4 && !has(log, "emptied"));
+    }
+    ff7_pathindex_init(0, nullptr, nullptr);
+}
+
+// Cancelled after two entries: no .part, no marker; the next run extracts the rest.
+static void test_prepare_cancel(const std::string &dir) {
+    const std::string cache = dir + "/prepare/modcache";
+    std::filesystem::remove_all(cache);
+    CHECK(load_logged(dir + "/prepare_cancel.log", dir + "/profile_prepare.xml", cache) == 0);
+    ff7_mods_prepare_opts o = prep_opts(1ull << 40);
+    struct Ctx { std::string cache; int polls = 0; } ctx{ cache };
+    o.cancelled = [](void *c) {
+        Ctx &x = *static_cast<Ctx *>(c);
+        x.polls++;
+        return cache_files(x.cache).size() >= 2 ? 1 : 0;
+    };
+    o.ctx = &ctx;
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    std::string log = prepare_logged(dir + "/prepare_cancel2.log", o, r, &rc);
+    std::vector<std::string> parts;
+    CHECK(rc == 0 && r.cancelled == 1 && r.extracted == 2 && cache_files(cache, &parts).size() == 2);
+    CHECK(parts.empty() && count_named(cache, ".ff7r-prepared") == 0);
+    CHECK(has(log, ", cancelled\n") && count_of(log, "[mods] prepare: ") == 1);
+    log = prepare_logged(dir + "/prepare_cancel3.log", prep_opts(1ull << 40), r, &rc);
+    CHECK(rc == 0 && !r.cancelled && r.present == 2 && r.extracted == 15 && r.planned == 17);
+    CHECK(count_named(cache, ".ff7r-prepared") == 3 && cache_files(cache).size() == 17);
+}
+
+// Free space less the reserve below what is to be written: stopped before writing anything, one line.
+static void test_prepare_space_stop(const std::string &dir) {
+    const std::string cache = dir + "/prepare/modcache";
+    std::filesystem::remove_all(cache);
+    CHECK(load_logged(dir + "/prepare_space.log", dir + "/profile_prepare.xml", cache) == 0);
+    ff7_mods_prepare_opts o = prep_opts(1ull << 40);
+    o.reserve_bytes = 1ull << 62;                                             // more than any card has
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    const std::string log = prepare_logged(dir + "/prepare_space2.log", o, r, &rc);
+    CHECK(rc == 0 && r.space_stop == 1 && r.extracted == 0 && !r.cancelled);
+    CHECK(cache_files(cache).empty() && count_named(cache, ".ff7r-prepared") == 0);
+    CHECK(count_of(log, "stopped: card nearly full") == 1 && has(log, " ms, stopped: card nearly full\n"));
+}
+
+// A 40 MB stored entry is copied in 1 MB pieces, byte for byte; cancelled in the middle, it leaves no .part. Made here,
+// in the test's own folder (never in the repo).
+static void test_prepare_stored_streaming(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/stream", cache = sd + "/modcache", out = cache + "/stream.iro/field/big40.bin";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods");
+    const size_t n = 40u << 20;
+    std::string blob(n, '\0');
+    uint32_t x = 2463534242u;
+    for (size_t i = 0; i < n; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; blob[i] = (char)(x >> 24); }
+    {   // an IRO 0x10002 archive with one stored entry (make_test_mods.py write_iro)
+        const std::string name = "field\\big40.bin";
+        std::string u16;
+        for (char c : name) { u16 += c; u16 += '\0'; }
+        std::string d(16, '\0');
+        const uint64_t off = d.size();
+        d += blob;
+        const uint32_t dir_at = (uint32_t)d.size();
+        auto put = [&](const void *p, size_t k) { d.append(static_cast<const char *>(p), k); };
+        const int32_t count = 1, flags = 0, len = (int32_t)n;
+        const uint16_t sz[2] = { (uint16_t)(u16.size() + 4 + 16), (uint16_t)u16.size() };
+        put(&count, 4); put(sz, 4); d += u16; put(&flags, 4); put(&off, 8); put(&len, 4);
+        const uint32_t hdr[4] = { 0x534F5249u, 0x10002u, 0, dir_at };
+        std::memcpy(&d[0], hdr, 16);
+        std::ofstream(sd + "/mods/stream.iro", std::ios::binary).write(d.data(), (std::streamsize)d.size());
+        std::ofstream(sd + "/mods/profile.xml") << "<Profile Language=\"en\"><Mod Path=\"stream.iro\"/></Profile>";
+    }
+    CHECK(load_logged(sd + "/load.log", sd + "/mods/profile.xml", cache) == 0);
+    struct Ctx { int polls = 0, stop_at = 0; ff7_mods_prepare_progress last{}; int reports = 0; } ctx;
+    ff7_mods_prepare_opts o = prep_opts(1ull << 30);
+    o.cancelled = [](void *c) { Ctx &k = *static_cast<Ctx *>(c); return ++k.polls == k.stop_at ? 1 : 0; };
+    o.progress = [](const ff7_mods_prepare_progress *p, void *c) { Ctx &k = *static_cast<Ctx *>(c); k.last = *p; k.reports++; };
+    o.ctx = &ctx;
+    ctx.stop_at = 5;                                                          // inside the copy (its 4th piece)
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    prepare_logged(sd + "/prep1.log", o, r, &rc);
+    std::vector<std::string> parts;
+    CHECK(rc == 0 && r.cancelled == 1 && r.extracted == 0 && cache_files(cache, &parts).empty() && parts.empty());
+    CHECK(!exists(out) && !exists(out + ".part") && count_named(cache, ".ff7r-prepared") == 0);
+    ctx = Ctx{};
+    o.ctx = &ctx;
+    prepare_logged(sd + "/prep2.log", o, r, &rc);
+    CHECK(rc == 0 && r.extracted == 1 && r.bytes_extracted == n && !r.cancelled);
+    CHECK(slurp(out) == blob);                                                // byte-identical
+    CHECK(ctx.polls >= 41);                                                   // asked between entries and per 1 MB piece
+    CHECK(ctx.reports >= 1 && ctx.last.files_done == 1 && ctx.last.files_total == 1 && ctx.last.bytes_done == n &&
+          ctx.last.bytes_total == n && std::string(ctx.last.mod) == "stream.iro");   // the end's report
+    fs::remove_all(sd);
+}
 #endif
 
-// Fake game memory for the run-time conditions.
+// Fake game memory for the run-time conditions (g_mem and poke16 are above, with the Prepare tests, off Windows).
+#if defined(_WIN32)
 static std::map<uint32_t, uint8_t> g_mem;
+#endif
 static bool fake_read(uint32_t va, void *out, size_t n) {
     for (size_t i = 0; i < n; i++) { auto it = g_mem.find(va + (uint32_t)i); static_cast<uint8_t *>(out)[i] = it == g_mem.end() ? 0 : it->second; }
     return true;
 }
+#if defined(_WIN32)
 static void poke16(uint32_t va, uint16_t v) { g_mem[va] = v & 0xFF; g_mem[va + 1] = v >> 8; }
+#endif
 
 int main(int argc, char **argv) {
     ff7mods::set_memory_reader(fake_read);
@@ -819,6 +1160,13 @@ int main(int argc, char **argv) {
     test_mods_stamp_probe_missed_folder(dir);
     test_mods_launcher_cache_no_stamp(dir);
     ff7_pathindex_init(0, nullptr, nullptr);
+    test_prepare_plan_order(dir);
+    test_prepare_covers_redirect(dir);
+    test_prepare_budget(dir);
+    test_prepare_wipes_stale_folder(dir);
+    test_prepare_cancel(dir);
+    test_prepare_space_stop(dir);
+    test_prepare_stored_streaming(dir);
 #endif
 
     std::printf("%d passed, %d failed\n", g_pass, g_fail);

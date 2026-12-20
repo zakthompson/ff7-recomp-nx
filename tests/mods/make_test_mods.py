@@ -6,6 +6,9 @@
   profile_default.xml / profile_alt.xml   profiles choosing the option's two values
   stamp/        the mod cache's stamps and the path index (S1c Task 5): cached.iro (stored, LZS and LZMA entries, the
                 cache's own marker names at its root and one in a folder), its profile, and a game folder
+  prep_hi.iro / prep_lo.iro, profile_prepare.xml   Prepare's plan (S1c Task 6): with test.iro between them, files one
+                mod shadows, Conditionals above unconditional files, a field file (flevel.lgp/) in both
+  prep_sizes.iro, profile_prepare_sizes.xml        Prepare's budget: six stored entries of 10..60 bytes
 
 LZMA comes from Python's own encoder, so the reader is checked against an independent
 implementation. usage: py -I tests/mods/make_test_mods.py <outdir>
@@ -195,6 +198,45 @@ def make_stamp_mods(root):
         '<Profile Language="en">\n  <Mod Path="cached.iro"/>\n</Profile>\n')
 
 
+PREP_HI_XML = """<?xml version="1.0" encoding="utf-8"?>
+<ModInfo>
+  <ID>00000000-0000-0000-0000-000000000011</ID>
+  <Name>Prepare High</Name>
+  <Conditional Folder="eve"><RuntimeVar Var="Time" Values="3"/></Conditional>
+  <ModFolder Folder="main"/>
+</ModInfo>
+"""
+
+
+def make_prepare_mods(out):
+    """Prepare (S1c Task 6), beside test.iro (the 7thHeaven.var there gives Time and FieldID): prep_hi.iro above test.iro
+    above prep_lo.iro. prep_hi's main/field/abc.bin shadows test.iro's (left out of the plan); its eve/ (Time = 3) sits
+    above test.iro's unconditional kernel/big.bin (both planned); prep_lo's field/raw.bin is below test.iro's
+    unconditional one (left out); flevel.lgp/md1_1.chunk.1 is in prep_hi and prep_lo (both planned: the field loader
+    falls back to the mod below)."""
+    write_iro(os.path.join(out, "prep_hi.iro"), [
+        ("mod.xml", 0, PREP_HI_XML.encode("utf-8")),
+        ("main\\field\\hi_big.bin", 0, b"h" * 300),
+        ("main\\field\\abc.bin", 0, b"hi abc"),
+        ("eve\\kernel\\big.bin", 0, b"eve big"),
+        ("main\\flevel.lgp\\md1_1.chunk.1", 0, b"hi md1 field"),
+        ("main\\kernel\\hi_lzma.bin", 2, lzma_entry(b"hi lzma " * 50)),
+        ("main\\field\\hi_lzs.bin", 1, lzs_abcabc()),
+    ])
+    write_iro(os.path.join(out, "prep_lo.iro"), [
+        ("field\\raw.bin", 0, b"lo raw"),
+        ("flevel.lgp\\md1_1.chunk.1", 0, b"lo md1 field"),
+        ("field\\lo_only.bin", 0, b"lo only"),
+    ])
+    open(os.path.join(out, "profile_prepare.xml"), "w").write(
+        '<Profile Language="en">\n  <Mod Path="prep_hi.iro"/>\n  <Mod Path="test.iro"/>\n  <Mod Path="prep_lo.iro"/>\n'
+        '</Profile>\n')
+    write_iro(os.path.join(out, "prep_sizes.iro"),
+              [("s\\e%d.bin" % n, 0, bytes([n]) * n) for n in (60, 30, 10, 50, 20, 40)])
+    open(os.path.join(out, "profile_prepare_sizes.xml"), "w").write(
+        '<Profile Language="en">\n  <Mod Path="prep_sizes.iro"/>\n</Profile>\n')
+
+
 def main():
     out = sys.argv[1]
     make_stamp_mods(os.path.join(out, "stamp"))
@@ -220,6 +262,7 @@ def main():
         ("alt\\hext\\alt.txt", 0, b"alt only\n1002=BB\n"),
     ])
     open(os.path.join(out, "7thHeaven.var"), "w").write("Time=Byte:0xDC08EB\nFieldID=Short:0xCC15D0\n")
+    make_prepare_mods(out)
     fm = os.path.join(out, "folder_mod", "Textures")
     os.makedirs(fm, exist_ok=True)
     open(os.path.join(fm, "Shared.png"), "wb").write(b"from folder mod")

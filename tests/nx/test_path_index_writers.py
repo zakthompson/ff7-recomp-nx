@@ -50,15 +50,17 @@ ALLOWED = {
     "src/hle/ff7_kernel32.c:k_CreateDirectoryA": (1, NOTIFIES + ": CREATED_DIR"),
     "src/hle/ff7_kernel32.c:k_DeleteFileA": (1, NOTIFIES + ": REMOVED"),
     "src/hle/ff7_kernel32.c:k_MoveFileA": (1, NOTIFIES + ": REMOVED from, the target as what moved"),
-    "src/mods/mods.cpp:materialize": (6, NOTIFIES + ": the .part renamed into place (the mod cache, a root from Task "
-                                          "5), before the redirect hands the path out; a failed rename: CHANGED"),
+    "src/mods/mods.cpp:extract_entry": (6, NOTIFIES + ": the .part renamed into place (the mod cache, a root from Task "
+                                            "5), before the redirect hands the path out; a failed rename: CHANGED. "
+                                            "materialize's first use and ff7_mods_prepare (Task 6) both write through it"),
     "src/mods/mods.cpp:mkdirs": (2, NOTIFIES + ": CREATED_DIR per folder made (the mod cache)"),
     "src/mods/mods.cpp:evict_cache": (2, NOTIFIES + ": REMOVED per file the size limit deletes (the mod cache), and "
                                          "for its mod folder's .ff7r-prepared once"),
-    "src/mods/mods.cpp:write_stamp": (2, NOTIFIES + ": CREATED_FILE for a cache folder's .ff7r-stamp once written; a "
-                                         "failed write removed: CHANGED"),
-    "src/mods/mods.cpp:remove_tree": (4, "prune_cache's helper (two platform variants): prune_cache notes CHANGED per "
-                                         "folder once it is removed"),
+    "src/mods/mods.cpp:write_stamp": (2, NOTIFIES + ": CREATED_FILE for a cache folder's .ff7r-stamp, and for "
+                                         "ff7_mods_prepare's .ff7r-prepared, once written; a failed write removed: "
+                                         "CHANGED"),
+    "src/mods/mods.cpp:remove_tree": (4, NOTIFIES + ": REMOVED per file and folder removed (two platform variants): "
+                                         "prune_cache's folders, and ff7_mods_prepare's emptied stale folder"),
     # ---- the game's own CreateFileA (pcrecomp nx-0013)
     "external/pcrecomp/runtime/win32hle/kernel32_ext.c:k_CreateFileA": (2, NOTIFIES_HLE + ": every write-mode stream "
         "it opens (the game's saves, save/saveNN.ff7, are made here), and OPEN_ALWAYS's wb+ create"),
