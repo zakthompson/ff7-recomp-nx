@@ -5,14 +5,15 @@
  * At every battle's 3D-data init (and once at boot) the game builds its 16 polygon-type .p files (TF2D.P ... SGT3D.P):
  * 0x670DA4 opens each one in CREATE mode ("w+b"), writes it, closes it, then reads it straight back with load_p_file.
  * On Switch 1 that was 32 opens, 32 stats and 16 write+close cycles on the card per battle, about 190-270 ms of a
- * ~480 ms battle-entry frame (.superpowers/sdd/s1c/analysis-entry-stops.md H2). The files hold nothing the next run
- * needs: the game makes them again before it reads them.
+ * ~480 ms battle-entry frame (docs/NX_NOTES.md, "Loading stops (S1c)", the battle's generated .P files). The files
+ * hold nothing the next run needs: the game makes them again before it reads them.
  *
  * Here a create of such a file gets a FILE over a growable memory buffer (newlib's and the BSDs' funopen: devkitA64's
  * newlib and macOS both have it, and it needs no fixed size as fmemopen would); its close keeps the bytes in a table
  * keyed by the file's normalised name, replacing the copy before. A later read of the name gets a FILE over a copy of
- * them. Nothing reaches the card. Which files: FFNx's own cache-file rule (redirect.cpp: a name with ".p" in it), in
- * CREATE mode, with no mod replacing the name; the caller decides that (nx-0025).
+ * them. Nothing reaches the card. Which files: FFNx's own cache-file rule (redirect.cpp: a name with ".p" in it),
+ * judged on the name under the game folder (ff7_pmem_cache_file: never on the folder's own path), in CREATE mode, with
+ * no mod replacing the name; the caller decides that (nx-0025).
  *
  * Exit-path rules: the table's nodes are malloc'd and never freed (a process-lifetime table, nothing to destroy at
  * exit), its lock is a constant-initialised mutex, and nothing here registers an exit handler or makes a thread. A
@@ -94,6 +95,21 @@ static inline int ff7_pmem_key(const char *name, char *out, size_t n)
     if (!len || (len == 1 && out[0] == '/')) return 0;
     out[len] = 0;
     return 1;
+}
+
+/* FFNx's cache-file rule (redirect.cpp: ".p" in the name, any case) on the part of key under root, both keys
+ * (ff7_pmem_key): 1 when that part has ".p" in it, 0 when it has not, -1 when key is not under root (or either is
+ * missing). The game folder's own path is never judged: a folder such as ".../ff7.pc" must not make every file under
+ * it a cache file. */
+static inline int ff7_pmem_cache_file(const char *key, const char *root)
+{
+    if (!key || !root || !*root) return -1;
+    const size_t rl = strlen(root);
+    const int slash = root[rl - 1] == '/';   /* "/" as the root */
+    if (strncmp(key, root, rl) || (!slash && key[rl] != '/')) return -1;
+    const char *rel = key + rl + (slash ? 0 : 1);
+    if (!*rel) return -1;
+    return strstr(rel, ".p") != NULL;
 }
 
 /* the node of key (the lock held), made when make is set; NULL when there is none (or no memory to make it) */

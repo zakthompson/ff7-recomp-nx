@@ -1,8 +1,8 @@
 diff --git a/src/ff7/file.cpp b/src/ff7/file.cpp
-index 85a32fea..fa83dd99 100644
+index 85a32fea..f3d5b30d 100644
 --- a/src/ff7/file.cpp
 +++ b/src/ff7/file.cpp
-@@ -40,6 +40,204 @@ static size_t ff7r_fread(void *dest, size_t size, size_t n, FILE *f)
+@@ -40,6 +40,230 @@ static size_t ff7r_fread(void *dest, size_t size, size_t n, FILE *f)
  	return got;
  }
  
@@ -10,7 +10,8 @@ index 85a32fea..fa83dd99 100644
 +// FF7Recomp nx-0025 (FF7_PFILES_RAM; src/host/ff7_pfile_mem.h): the files the game makes for itself and reads straight
 +// back (the 16 polygon-type .p files 0x670DA4 builds at every battle's 3D-data init and once at boot: a create, ten
 +// writes, a close, then load_p_file's read) are kept in memory instead of on the card. Which files: FFNx's own
-+// cache-file rule (redirect.cpp ff7r_is_cache_file: a name with ".p" in it), opened outside an LGP, with no mod
++// cache-file rule (redirect.cpp ff7r_is_cache_file: a name with ".p" in it) on the name under the game folder (never on
++// the folder's own path: an install in ".../ff7.pc" must not keep its saves in memory), opened outside an LGP, with no mod
 +// replacing the name now (the path mapping's own split: ff7_paths_source / ff7_mods_source, which touch no card). A
 +// create in CREATE mode makes the copy, its close keeps it (replacing the one before); a read (READ or READ_TEXT) takes
 +// a copy of it, or the card's file when none was made this run. A mod's file, or another writing mode, goes to the card
@@ -70,9 +71,14 @@ index 85a32fea..fa83dd99 100644
 +	(void)create;
 +	// the name as an open maps it before the mod overlay (the guest working directory and the card's spelling), made
 +	// absolute: the key, and what ff7_paths_source asks the overlay about
-+	char host[1024], abs[1024], key[FF7_PMEM_KEY], src[600], line[1400];
++	char host[1024], abs[1024], key[FF7_PMEM_KEY], root[FF7_PMEM_KEY], cwd[768], src[600], line[1400];
 +	const char *h = ff7_host_path_no_mods(name, host, sizeof(host));
-+	const bool keyed = h && *h && ff7r_pfiles_abs(h, abs, sizeof(abs)) && ff7_pmem_key(abs, key, sizeof(key));
++	const bool keyed = h && *h && ff7r_pfiles_abs(h, abs, sizeof(abs)) && ff7_pmem_key(abs, key, sizeof(key)) &&
++		getcwd(cwd, sizeof(cwd)) && ff7_pmem_key(cwd, root, sizeof(root));
++	// the rule again, on the part under the game folder (the working directory, as the path mapping's): name above may
++	// be the redirected path, which holds the folder's own path. Not a cache file there: stock, nothing to say. Not
++	// under the game folder (-1): said below, as ff7_paths_source does not name it either.
++	if (keyed && ff7_pmem_cache_file(key, root) == 0) return 0;
 +	int named = 0;
 +	if (keyed)
 +	{
@@ -149,7 +155,23 @@ index 85a32fea..fa83dd99 100644
 +
 +// The battle's .p regeneration (0x670DA4, FFNx's create_dx_sfx_something) through a timing shim at its call in
 +// graphics_render_sub_68A638 + 0xD3: one FF7_PERF "pgen" span per battle (the call, its file work and its CPU), and,
-+// after the first battle's, FF7_PFILES_RAM's one line with the files kept in memory and their bytes.
++// after the first battle's, FF7_PFILES_RAM's one line with the files kept in memory and their bytes. Installed only
++// with FF7_PERF=1 (ff7r_pfiles_init): a player's battles never go through it.
++// Its signature, from the game's code (ff7_en.exe 1.02 as lifted, generated/recomp: the call site in sub_0068A638, the
++// callee sub_00670DA4, and the boot's call at 0x677F92):
++// - the caller pushes five dwords right to left: [ebp+0xC]->+0x4, ->+0x8, ->+0xC, ->+0x10 (0x68A707..0x68A70A,
++//   pushed last, so the first argument) and eax from sub_676578 (0x68A6EE, the fifth); then `call 0x670da4`
++//   (0x68A70B, E8) and `add esp, 0x14` (0x68A710): the caller pops five dwords (cdecl). It then stores eax at
++//   [[ebp-4]+0x14] (0x68A716): a dword result in eax. The boot's call also pushes five (0x677F83..0x677F90) and pops
++//   0x14 (0x677F97).
++// - the callee: `push ebp; mov ebp, esp; sub esp, 0x28`, two locals and four constant pushes, then its first call
++//   (0x670DC6): no incoming register but esp is read before it (no `this` in ecx, nothing in edx). It reads its
++//   arguments at [ebp+8], [ebp+0xC], [ebp+0x10], [ebp+0x14] and [ebp+0x18] (none beyond), never touches ebx, esi or
++//   edi, and every path ends at 0x670F48: eax = [ebp-0xC]; `mov esp, ebp; pop ebp; ret` (0x670F4E: a plain `ret`,
++//   no `ret N`).
++// So: cdecl, five dword arguments, no `this` in ecx, a dword in eax. The shim takes five uint32_t and returns one
++// (FFNx's call-site thunk reads them at [esp+4...] and leaves esp alone, as the caller's `add esp, 0x14` expects);
++// guest::gfn calls the original the same way and restores every guest register but eax/edx after it.
 +static uint32_t ff7r_pgen_shim(uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e)
 +{
 +	FF7R_PERF_T0(ff7r_perf_t0);
@@ -191,23 +213,27 @@ index 85a32fea..fa83dd99 100644
 +			"read back from it");
 +	ff7r_pfiles_say(line);
 +	const uint32_t at = ff7_externals.graphics_render_sub_68A638;
-+	if (at && ff7_externals.create_dx_sfx_something && *gva_ptr<const uint8_t>(at + 0xD3) == 0xE8 &&
++	if (!ff7r_perf_requested())
++		snprintf(line, sizeof(line), "FF7_PERF: the battle's .p regeneration (0x%X + 0xD3) is called directly, not "
++			"timed (FF7_PERF is not 1): no pgen, and no FF7_PFILES_RAM memory line", at);
++	else if (at && ff7_externals.create_dx_sfx_something && *gva_ptr<const uint8_t>(at + 0xD3) == 0xE8 &&
 +		get_relative_call(at, 0xD3) == ff7_externals.create_dx_sfx_something)
-+		replace_call_function(at + 0xD3, ff7r_pgen_shim);
-+	else
 +	{
-+		snprintf(line, sizeof(line), "FF7_PFILES_RAM: the battle's .p regeneration is not timed (no call to 0x%X at "
-+			"0x%X + 0xD3): FF7_PERF shows no pgen, and the memory line is not said", ff7_externals.create_dx_sfx_something,
-+			at);
-+		ff7r_pfiles_say(line);
++		replace_call_function(at + 0xD3, ff7r_pgen_shim);
++		snprintf(line, sizeof(line), "FF7_PERF: the battle's .p regeneration (0x%X, called at 0x%X + 0xD3) is timed "
++			"through a shim: pgen on the hitch files line", ff7_externals.create_dx_sfx_something, at);
 +	}
++	else
++		snprintf(line, sizeof(line), "FF7_PERF: the battle's .p regeneration is not timed (no call to 0x%X at 0x%X + "
++			"0xD3): no pgen, and no FF7_PFILES_RAM memory line", ff7_externals.create_dx_sfx_something, at);
++	ff7r_pfiles_say(line);
 +}
 +#endif
 +
  FILE *open_lgp_file(char *filename, uint32_t mode)
  {
  	char _filename[260]{ 0 };
-@@ -321,6 +519,7 @@ uint32_t lgp_seek_file(uint32_t offset, uint32_t lgp_num)
+@@ -321,6 +545,7 @@ uint32_t lgp_seek_file(uint32_t offset, uint32_t lgp_num)
  {
  	if(!ff7_externals.lgp_fds[lgp_num]) return false;
  
@@ -215,7 +241,7 @@ index 85a32fea..fa83dd99 100644
  	fseek(ff7_externals.lgp_fds[lgp_num], offset, SEEK_SET);
  
  	return true;
-@@ -417,7 +616,12 @@ void close_file(struct ff7_file *file)
+@@ -417,7 +642,12 @@ void close_file(struct ff7_file *file)
  	if(file->fd)
  	{
  		ff7r_disk_files.erase(ffnx_guest_va((struct lgp_file *)file->fd));   // FF7Recomp (#91)
@@ -229,7 +255,7 @@ index 85a32fea..fa83dd99 100644
  		external_free(file->fd);
  	}
  
-@@ -493,6 +697,16 @@ struct ff7_file *open_file(struct file_context *file_context, char *filename)
+@@ -493,6 +723,16 @@ struct ff7_file *open_file(struct file_context *file_context, char *filename)
  	{
  		ret->fd = (lgp_file*)external_calloc(sizeof(*ret->fd), 1);
  
@@ -246,7 +272,7 @@ index 85a32fea..fa83dd99 100644
  		if(ret->context.mode == FF7_FMODE_READ) ret->fd->fd = fopen(_filename, "rb");
  		else if(ret->context.mode == FF7_FMODE_READ_TEXT) ret->fd->fd = fopen(_filename, "r");
  		else if(ret->context.mode == FF7_FMODE_WRITE) ret->fd->fd = fopen(_filename, "wb");
-@@ -587,7 +801,9 @@ uint32_t write_file(uint32_t count, void *buffer, struct ff7_file *file)
+@@ -587,7 +827,9 @@ uint32_t write_file(uint32_t count, void *buffer, struct ff7_file *file)
  		buffer = tmp;
  	}
  
@@ -256,7 +282,7 @@ index 85a32fea..fa83dd99 100644
  
  	if(tmp) driver_free(tmp);
  
-@@ -611,6 +827,17 @@ uint32_t get_filesize(struct ff7_file *file)
+@@ -611,6 +853,17 @@ uint32_t get_filesize(struct ff7_file *file)
  	else
  	{
  		struct stat s;
@@ -274,7 +300,7 @@ index 85a32fea..fa83dd99 100644
  		fstat(_fileno(file->fd->fd), &s);
  
  		return s.st_size;
-@@ -639,6 +866,7 @@ void seek_file(struct ff7_file *file, uint32_t offset)
+@@ -639,6 +892,7 @@ void seek_file(struct ff7_file *file, uint32_t offset)
  	// it's not possible to seek within LGP archives
  	if(file->context.use_lgp) return;
  

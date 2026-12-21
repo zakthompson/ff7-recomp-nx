@@ -1143,6 +1143,8 @@ the default, in one session.
   - The state line, once per start: half A `ffnx: FF7_PFILES_RAM=0: stock: the game's generated .p files are made on
     the card and read back from it`; half B `ffnx: FF7_PFILES_RAM=1 (unset: the default): the game's generated .p files
     (made, then read back: the battle's 16 polygon files) are kept in memory, not on the card`.
+  - Once per start, both halves: `ffnx: FF7_PERF: the battle's .p regeneration (0x670DA4, called at 0x68A638 + 0xD3) is
+    timed through a shim: pgen on the hitch files line` (installed only with FF7_PERF=1).
   - Half B only, once: `ffnx: FF7_PFILES_RAM: after the first battle's regeneration: 16 file(s) in memory, <N> bytes
     (<names>)`. Expected: the 16 `.P` names and tens of KB. Any other name in the list is a finding (FFNx's cache-file
     rule caught a file the game made in CREATE mode).
@@ -1162,7 +1164,7 @@ the default, in one session.
     battle): `fopen ... (fail N)` near 0 in both halves (Q-S1c-9 had 53 at each field return, all `direct/char//*.P`),
     and `absent` higher by about as many. No `hitch file ... fail direct/...//...` line.
   - Not expected: `FF7_PFILES_RAM: ... cannot be kept in memory`, `a mod replaces it`, `read from the card: it was not
-    made in memory this run`, `no memory to`, `opened to write in mode`, `the battle's .p regeneration is not timed`,
+    made in memory this run`, `no memory to`, `opened to write in mode`, `the battle's .p regeneration is not timed`, `is called directly, not timed`,
     `invalid version in polygon file`, `could not open file ...P`, a new `atmosphere/crash_reports/` entry. Battles look
     as in half A (models, effects).
 - **Pass:** half B's battle entries have `pmem 16/16` and no `.P` file call on the card, its frame 1 is well below half

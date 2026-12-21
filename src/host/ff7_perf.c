@@ -360,13 +360,18 @@ static void collect_io(nx_perf_io *dst, _Atomic uint64_t *f)
 static void k_read_probe(int phase, uint32_t bytes);
 static uint64_t k_open_probe(uint64_t t0, const char *host, int ok);
 
+int ff7r_perf_requested(void)
+{
+    const char *e = getenv("FF7_PERF");
+    return e && e[0] == '1';
+}
+
 int ff7r_perf_init(void)
 {
     if (g_inited) return g_ff7_perf_on;
     g_inited = 1;
     t_game = 1;
-    const char *e = getenv("FF7_PERF");
-    if (!(e && e[0] == '1')) return 0;
+    if (!ff7r_perf_requested()) return 0;
     nx_perf_reset(&g_p);
     hitch_interval_reset();
     ff7_pathindex_stats(&g_pi_last);   /* the listings before FF7_PERF began are not an interval's */

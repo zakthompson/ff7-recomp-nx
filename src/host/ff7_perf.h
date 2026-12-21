@@ -66,6 +66,9 @@ static inline uint64_t ff7r_perf_freq(void) { return 1000000000ull; }   /* CLOCK
 /* Reads FF7_PERF once (the first call; later calls return at once) on the game thread, which it marks as the thread
  * whose work is counted. Returns g_ff7_perf_on. */
 int ff7r_perf_init(void);
+/* FF7_PERF asked for (FF7_PERF=1): ff7r_perf_init's own test, for a probe installed before it runs (FFNx's hooks: the
+ * battle's .p regeneration span, nx-0025, is installed only then). Reads the environment; no state. */
+int ff7r_perf_requested(void);
 /* A drawn frame's boundary on the game thread (now: ff7r_perf_ticks), with the game's driver mode, the apm
  * configuration in effect (0: none) and FF7_GL_NOFINISH's state (nx_perf.h NX_PERF_FINISH_KEEP / _SKIP; 0: none). */
 void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf, int finish);

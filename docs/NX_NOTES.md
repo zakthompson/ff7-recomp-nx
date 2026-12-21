@@ -484,7 +484,8 @@ ms of it came from the game itself: at every battle (and once at boot) 0x670DA4 
 (`TF2D.P` ... `SGT3D.P`), writes each to the card in `w+b`, closes it and reads it straight back (`load_p_file`). FFNx
 stat'ed each name first (the 2026 rerelease's Steam path check in `redirect.cpp`). That is 32 opens, 32 stats and 16
 writes and closes on the card per battle. With `FF7_PFILES_RAM` on (the default):
-- A non-LGP create (CREATE mode) of a name FFNx calls a cache file (a name with `.p` in it, its own rule) gets a
+- A non-LGP create (CREATE mode) of a name FFNx calls a cache file (a name with `.p` in it, its own rule, judged on
+  the path under the game folder, never on the folder's own path such as `.../ff7.pc`) gets a
   `FILE` over a growable memory buffer (`funopen`: devkitA64's newlib and macOS both have it). Its close keeps the
   bytes under the name's normalised path, replacing the copy before; a read takes a copy. Nothing reaches the card.
 - A name a mod replaces (`ff7_paths_source`), a read with no copy made this run, another writing mode, or no memory:
@@ -492,8 +493,8 @@ writes and closes on the card per battle. With `FF7_PFILES_RAM` on (the default)
   drops the copy, so a read never sees a stale one.
 - The stat in `attempt_redirection` is skipped for such names when its answer cannot change what is opened (no
   `data` and no backslash in the name, not a save, not the Steam edition); the comment there walks through why.
-- After the first battle's regeneration one line gives the files kept and their bytes (expected: 16 files, tens of
-  KB). The table's nodes are never freed and its lock is a constant-initialised mutex (the exit-path rules).
+- With FF7_PERF=1, after the first battle's regeneration one line gives the files kept and their bytes (expected: 16
+  files, tens of KB). The table's nodes are never freed and its lock is a constant-initialised mutex (the exit-path rules).
 
 Two more fixes from the same analysis:
 - The path index collapses empty components, as its `normalise` does. FFNx's fourth direct-mode form spells
@@ -503,7 +504,10 @@ Two more fixes from the same analysis:
 - FF7_PERF's hitch files line gains `write n/ms close n/ms seek n` (FFNx `write_file`, a `close_file` that fcloses a
   file, `seek_file` and `lgp_seek_file`; seeks counted only) and `pgen n/ms pmem c/r`: one span around the call at
   `graphics_render_sub_68A638 + 0xD3` (the battle's regeneration, its CPU included, so that CPU is now timed rather
-  than unattributed), and the files created in and read from memory. The HLE's WriteFile and CloseHandle are not
+  than unattributed), and the files created in and read from memory. The span is a call-site shim installed only
+  with FF7_PERF=1 (one `FF7_PERF: the battle's .p regeneration ...` line says whether): a player's battles call
+  0x670DA4 directly. Its signature (cdecl, five dwords, a dword in eax, no `this`) is from the game's code; the
+  evidence is in the shim's comment (`patches/ffnx/nx-0025`). The HLE's WriteFile and CloseHandle are not
   counted: pcrecomp has probes for CreateFileA and ReadFile only, and the game's file functions that write (open,
   write, close) are FFNx's replacements.
 Console check: Q-S1c-12.

@@ -82,6 +82,25 @@ static void test_parse_and_keys(void)
     CHECK(!ff7_pmem_key(longname, k, sizeof k));
 }
 
+/* the cache-file rule judges the name under the game folder, never the folder's own path (a Mac install in ".../ff7.pc") */
+static void test_cache_rule(void)
+{
+    char root[FF7_PMEM_KEY], k[FF7_PMEM_KEY];
+    CHECK(ff7_pmem_key("/opt/games/FF7.pc", root, sizeof root));
+    CHECK(ff7_pmem_key("/opt/games/FF7.pc/save/x.ff7", k, sizeof k) && ff7_pmem_cache_file(k, root) == 0);
+    CHECK(ff7_pmem_key("/opt/games/FF7.pc/ff7input.cfg", k, sizeof k) && ff7_pmem_cache_file(k, root) == 0);
+    CHECK(ff7_pmem_key("/opt/games/FF7.pc/TF2D.P", k, sizeof k) && ff7_pmem_cache_file(k, root) == 1);
+    CHECK(ff7_pmem_key("/opt/games/FF7.pc//direct/char/AACD.P", k, sizeof k) && ff7_pmem_cache_file(k, root) == 1);
+    CHECK(ff7_pmem_key("/opt/games/FF7.pcx/TF2D.P", k, sizeof k) && ff7_pmem_cache_file(k, root) == -1);   /* not under it */
+    CHECK(ff7_pmem_key("/other/TF2D.P", k, sizeof k) && ff7_pmem_cache_file(k, root) == -1);
+    CHECK(ff7_pmem_cache_file(root, root) == -1);                              /* the folder itself */
+    CHECK(ff7_pmem_key("sdmc:/ff7-recomp-nx/game", root, sizeof root));
+    CHECK(ff7_pmem_key("sdmc:/ff7-recomp-nx/game/SG3D.P", k, sizeof k) && ff7_pmem_cache_file(k, root) == 1);
+    CHECK(ff7_pmem_key("sdmc:/ff7-recomp-nx/game/save/save00.ff7", k, sizeof k) && ff7_pmem_cache_file(k, root) == 0);
+    CHECK(ff7_pmem_key("/TF2D.P", k, sizeof k) && ff7_pmem_cache_file(k, "/") == 1);   /* the root folder "/" */
+    CHECK(ff7_pmem_cache_file(k, "") == -1 && ff7_pmem_cache_file(NULL, "/") == -1 && ff7_pmem_cache_file(k, NULL) == -1);
+}
+
 static void test_battles(void)
 {
     static unsigned char bytes[16][1 << 14];
@@ -217,6 +236,7 @@ int main(void)
 {
     CHECK(FF7_PMEM_HAVE == 1);
     test_parse_and_keys();
+    test_cache_rule();
     test_battles();
     test_create_semantics();
     test_reader_outlives_replacement();
