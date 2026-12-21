@@ -41,14 +41,30 @@ int prepare_mb(const LauncherSettings &s, Console c);
 // ff7_mods_prepare's budget for it: 0 for off, every byte (ULLONG_MAX) for Everything, else mb MB. The mod cache's size
 // limit still caps it (0.8 x the limit: mods.h)
 unsigned long long prepare_budget_bytes(int mb);
-// The Play dialog's line for a progress report: "Preparing mods: 312 of 1,840 files (0.4 of 2.0 GB)"; before the
-// first report with totals (the load runs), "Preparing mods…"
-std::string prepare_text(const ff7_mods_prepare_progress &p);
-// The same line with the time left (pure: elapsed_s is the seconds since the first progress report, when preparing began).
-// At least 10 s elapsed and 1% of bytes_total done, else no estimate (the line above). Stored bytes done over elapsed_s
-// gives the rate; the rest is ", less than a minute left" (under 60 s) or ", about N min left" (N rounded to the nearest
-// minute, at least 1).
-std::string prepare_text(const ff7_mods_prepare_progress &p, double elapsed_s);
+// The Play dialog's line for a progress report (S1c Task 15). Checking (the plan): "Checking mods: 2 of 6" (mods_done of
+// mods_total); before the plan's first report (the load runs), "Preparing mods…". Unpacking: "Unpacking mods: 0.4 of 2.0
+// GB (1,840 files)": extract_done of extract_total stored bytes, extract_files files, only what is being unpacked (files
+// already there do not count). left_s (PrepareTimeLeft::seconds; negative: none) adds the time left while unpacking:
+// ", less than a minute left" (under 60 s) or ", about N min left" (N rounded to the nearest minute).
+std::string prepare_text(const ff7_mods_prepare_progress &p, double left_s = -1);
+
+// The time left while Prepare unpacks (S1c Task 15): the bytes still to unpack (extract_total - extract_done) over the
+// rate of the last kTimeLeftWindowS seconds of unpacking. Shown from kTimeLeftAfterS seconds of unpacking and 1% of its
+// bytes done; nothing before, nothing while the window saw no bytes. Only Unpacking reports count: the load and the
+// plan (Checking) before it, however long, and files already there do not enter the rate. Pure: the caller gives each
+// report with its time (seconds on any steady clock, never going back).
+constexpr double kTimeLeftWindowS = 30;
+constexpr double kTimeLeftAfterS = 10;
+class PrepareTimeLeft {
+public:
+    void add(double now_s, const ff7_mods_prepare_progress &p);
+    double seconds() const;   // at the last report added; negative: not shown
+private:
+    struct Sample { double t; unsigned long long done; };
+    std::vector<Sample> window_;   // the reports since the window's start, and the last one before it (oldest first)
+    double start_ = -1;            // the first Unpacking report's time
+    unsigned long long total_ = 0;
+};
 
 // Every engine file, from the settings: mods/profile.xml (the library, with the game language), game/FFNx.toml (and
 // game/lighting/config.toml), modcache.txt, quickboot.txt, boosters.txt, config/env.txt and config/buttons.txt. The cache
@@ -61,11 +77,14 @@ std::string prepare_text(const ff7_mods_prepare_progress &p, double elapsed_s);
 // 250 ms and at the end. It must not call ff7_mods_* nor wait on the UI thread. The run stops at the next entry or MB
 // once *cancel (may be null) is set or shutdown_requested(); Play goes on either way (a cancelled run, a stop for space
 // or a failure costs only the up-front unpacking: the game unpacks the rest at first use). Callers: the pool (the UI)
-// or a test, never the UI thread (it holds overlay_mutex for the whole run, possibly minutes).
+// or a test, never the UI thread (it holds overlay_mutex for the whole run, possibly minutes). status (may be null): a line
+// for the dialog from a slow step before Prepare's own reports (the cache refresh's, CacheRefresh::refresh), on this
+// thread; the same rules as prepare_progress.
 bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
                         const std::string &kit_version, std::string *err, Console c = kThisConsole,
                         const std::function<void(const ff7_mods_prepare_progress &)> &prepare_progress = nullptr,
-                        const std::atomic<bool> *cancel = nullptr);
+                        const std::atomic<bool> *cancel = nullptr,
+                        const std::function<void(const std::string &)> &status = nullptr);
 
 // #118: Play at once when Quick Launch is on, this start came from hbmenu (not a return from the game), and the last game
 // run ended cleanly (an unclean one, a crash, keeps the launcher up once).

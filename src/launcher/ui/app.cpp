@@ -213,16 +213,21 @@ void play_after_sounds(const std::string &override_, unsigned seq) {
 // takes its mutex only to append; the main thread copies the queue out before running it). Every input stays blocked
 // (blockInputs, as before); B is read from the controller's state by a poll on this thread and sets the job's cancel
 // flag (Skip). The job also stops for shutdown_requested (the exit path: borealis' exit joins the pool).
+// S1c Task 15: the line shows the run's phase (Play::prepare_text); the time left is the main thread's PrepareTimeLeft,
+// fed at each shown report with the main thread's clock. The cache refresh's slow steps (write_engine_files' status)
+// show their own line first. The UI thread does none of this work: it only copies numbers and sets text.
 struct PlayDialog {
     std::atomic<bool> cancel{false};
-    std::atomic<unsigned> files_done{0}, files_total{0};
-    std::atomic<unsigned long long> bytes_done{0}, bytes_total{0};
+    std::atomic<unsigned> files_done{0}, files_total{0}, mods_done{0}, mods_total{0}, extract_files{0};
+    std::atomic<unsigned long long> bytes_done{0}, bytes_total{0}, extract_done{0}, extract_total{0};
+    std::atomic<int> phase{FF7_MODS_PREPARE_CHECKING};
     std::atomic<bool> queued{false};   // a sync with the latest numbers waits in borealis' queue
     std::atomic<bool> began{false};    // the prepare run has begun (its first report)
-    std::chrono::steady_clock::time_point began_at{};   // set once, by the first report (before began is published)
     std::chrono::steady_clock::time_point last_post{};   // Prepare's progress: one thread at a time (mods.h)
     bool done = false;     // main thread: the write has ended (the B poll stops)
     bool b_down = true;    // main thread: B at the last poll (true at first: only a press made after the dialog counts)
+    Play::PrepareTimeLeft left;   // main thread
+    std::chrono::steady_clock::time_point opened = std::chrono::steady_clock::now();   // PrepareTimeLeft's clock's zero
 };
 
 // From Play::write_engine_files' prepare_progress (the pool's job, or one of Prepare's workers; one at a time): never
@@ -233,11 +238,18 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
     d->files_total = p.files_total;
     d->bytes_done = p.bytes_done;
     d->bytes_total = p.bytes_total;
+    d->mods_done = p.mods_done;
+    d->mods_total = p.mods_total;
+    d->extract_done = p.extract_done;
+    d->extract_total = p.extract_total;
+    d->extract_files = p.extract_files;
+    const int was = d->phase.exchange(p.phase);
     const auto now = std::chrono::steady_clock::now();
-    if (!d->began.load()) d->began_at = now;   // reports are one at a time (mods.h), so only the first one gets here
     const bool first = !d->began.exchange(true);
     const bool last = p.files_total > 0 && p.files_done == p.files_total;   // the final count is always shown
-    if (!first && !last && now - d->last_post < std::chrono::milliseconds(250)) return;   // at most 4 a second
+    // a new phase, or a plan's first count, is shown at once; else at most 4 a second
+    const bool turn = was != p.phase || (p.mods_total > 0 && p.mods_done == 0 && p.phase == FF7_MODS_PREPARE_CHECKING);
+    if (!first && !last && !turn && now - d->last_post < std::chrono::milliseconds(250)) return;
     if (d->queued.exchange(true)) return;   // the queued one shows these numbers when it runs
     d->last_post = now;
     brls::sync([d, box, line, hint, first]() {
@@ -249,11 +261,26 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
         q.files_total = d->files_total;
         q.bytes_done = d->bytes_done;
         q.bytes_total = d->bytes_total;
-        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - d->began_at).count();
-        line->setText(Play::prepare_text(q, elapsed));
+        q.phase = d->phase;
+        q.mods_done = d->mods_done;
+        q.mods_total = d->mods_total;
+        q.extract_done = d->extract_done;
+        q.extract_total = d->extract_total;
+        q.extract_files = d->extract_files;
+        d->left.add(std::chrono::duration<double>(std::chrono::steady_clock::now() - d->opened).count(), q);
+        line->setText(Play::prepare_text(q, d->left.seconds()));
         if (first && !d->cancel)
             hint->setText("This happens once, and again only when you change mods. Press B to skip: the game then unpacks "
                           "the rest when it first needs them.");
+    });
+}
+
+// From write_engine_files' status (the pool's job): a slow step's line before Prepare's reports (never blocks)
+void play_status(std::weak_ptr<bool> box, std::shared_ptr<PlayDialog> d, brls::Label *line, const std::string &text) {
+    brls::sync([box, d, line, text]() {
+        auto b = box.lock();
+        if (g_exited || d->done || !b || !*b) return;
+        line->setText(text);
     });
 }
 
@@ -309,6 +336,9 @@ void write_and_commit(const std::string &override_) {
     brls::Application::blockInputs(true);   // muted: a press while the files are written is not an error (B: poll_skip)
     // the Java's progress("Preparing"), as a dialog: the mods' preparing (S1c Task 7) can take minutes
     auto *content = new LifeBox(brls::Axis::COLUMN);
+    // S1c Task 15: the dialog's width, so its lines wrap inside it (with no width the box took its longest line's, and
+    // the dialog cut that line at its right edge: Q-S1c-8)
+    content->setWidth(DIALOG_WIDTH);
     content->setPadding(30, 30, 20, 30);
     content->setFocusable(true);   // the focus stays in the dialog, not on the page under it
     content->setHideHighlight(true);
@@ -330,7 +360,8 @@ void write_and_commit(const std::string &override_) {
                                        [dlg, box, line, hint](const ff7_mods_prepare_progress &p) {
                                            play_progress(dlg, box, line, hint, p);
                                        },
-                                       &dlg->cancel);
+                                       &dlg->cancel,
+                                       [dlg, box, line](const std::string &text) { play_status(box, dlg, line, text); });
         brls::sync([err, ok, dlg, box, dialog]() {
             dlg->done = true;
             brls::Application::unblockInputs();

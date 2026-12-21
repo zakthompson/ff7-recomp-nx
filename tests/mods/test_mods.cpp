@@ -511,8 +511,9 @@ static void test_prepare_budget(const std::string &dir) {
     CHECK(has(log, "[mods] prepare: 1 mod(s), 6 files planned, 0 present, 3 extracted (0.0 MB), 3 over the budget, 0 left to "
                    "first use, ") && !has(log, "cancelled") && !has(log, "stopped"));
     // Task 12's timers: the steps' times summed across the workers, the run's MB/s; one line per mod with work
-    CHECK(has_re(log, R"(\[mods\] prepare: 1 mod\(s\), .* \d+ ms, \d thread\(s\), extraction \d+ ms, read \d+ ms, unpack \d+ ms, write \d+ ms, file ops )"
-                      R"(\d+ ms \(create \+ close \+ rename\), \d+\.\d MB/s written\n)"));
+    CHECK(has_re(log, R"(\[mods\] prepare: 1 mod\(s\), .* \d+ ms, \d thread\(s\), extraction \d+ ms, read \d+ ms, unpack \d+ ms, write \d+ ms, )"
+                      R"(create \d+ ms, close \d+ ms, rename \d+ ms, mkdir \d+ ms, \d+\.\d MB/s written\n)"));
+    CHECK(!has(log, "FF7_PREPARE_RENAME"));                                   // unset: no line
     CHECK(has_re(log, R"(\[mods\] prepare: prep_sizes\.iro: 3 extracted, 0\.0 MB, \d+ ms\n)"));
     CHECK(has_re(log, R"(\[mods\] prepare: plan \d+ ms \(0 compressed size\(s\) read in 0 read\(s\), \d+ folder\(s\) listed\)\n)"));
     // the fast path: one small read of the marker
@@ -831,6 +832,109 @@ static void test_prepare_stored_streaming(const std::string &dir) {
     CHECK(ctx.reports >= 1 && ctx.last.files_done == 1 && ctx.last.files_total == 1 && ctx.last.bytes_done == n &&
           ctx.last.bytes_total == n && std::string(ctx.last.mod) == "stream.iro");   // the end's report
     fs::remove_all(sd);
+}
+
+// ---- S1c Task 15: the progress's phases and Unpacking's own measure; FF7_PREPARE_RENAME
+// A run reports Checking first (0 of the mods with a plan, at once), then Unpacking with only the queued entries' stored
+// bytes and count (files already there do not count), never Checking again after it, and ends at extract_done =
+// extract_total. A run with everything there never reaches Unpacking (extract_total 0: the dialog shows no time left).
+static void test_prepare_progress_measures(const std::string &dir) {
+    const std::string cache = dir + "/prepare/modcache", prof = dir + "/profile_prepare_sizes.xml";
+    std::filesystem::remove_all(cache);
+    CHECK(load_logged(dir + "/measures.log", prof, cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    prepare_logged(dir + "/measures1.log", prep_opts(60), r, &rc);           // e10, e20, e30 there now
+    CHECK(rc == 0 && r.extracted == 3);
+    std::vector<ff7_mods_prepare_progress> seen;
+    ff7_mods_prepare_opts o = prep_opts(1000);
+    o.progress = [](const ff7_mods_prepare_progress *p, void *c) { static_cast<std::vector<ff7_mods_prepare_progress> *>(c)->push_back(*p); };
+    o.ctx = &seen;
+    prepare_logged(dir + "/measures2.log", o, r, &rc);
+    CHECK(rc == 0 && r.extracted == 3 && r.present == 3);
+    CHECK(seen.size() >= 3);
+    if (seen.size() < 3) return;
+    CHECK(seen.front().phase == FF7_MODS_PREPARE_CHECKING && seen.front().mods_done == 0 && seen.front().mods_total == 1);
+    CHECK(seen.front().extract_total == 0 && seen.front().extract_files == 0);
+    bool unpacking = false, back = false, first_unpack_zero = false;
+    for (const ff7_mods_prepare_progress &p : seen) {
+        if (p.phase == FF7_MODS_PREPARE_UNPACKING) {
+            if (!unpacking) first_unpack_zero = p.extract_done == 0 && p.mods_done == 1;
+            unpacking = true;
+            CHECK(p.extract_total == 150 && p.extract_files == 3);            // e40 + e50 + e60: not the 60 bytes there
+            CHECK(p.extract_done <= p.extract_total);
+        } else if (unpacking) {
+            back = true;
+        }
+    }
+    CHECK(unpacking && !back && first_unpack_zero);
+    const ff7_mods_prepare_progress &end = seen.back();
+    CHECK(end.phase == FF7_MODS_PREPARE_UNPACKING && end.extract_done == 150 && end.bytes_done == 210 && end.bytes_total == 210);
+    // everything there: the fast path, Checking only, all mods checked
+    seen.clear();
+    prepare_logged(dir + "/measures3.log", o, r, &rc);
+    CHECK(rc == 0 && r.extracted == 0 && r.present == 6);
+    CHECK(!seen.empty());
+    for (const ff7_mods_prepare_progress &p : seen) CHECK(p.phase == FF7_MODS_PREPARE_CHECKING && p.extract_total == 0);
+    if (!seen.empty()) CHECK(seen.back().mods_done == 1 && seen.back().mods_total == 1);
+}
+
+// FF7_PREPARE_RENAME=0 writes each file straight to its name: the same tree byte for byte as the default's, no .part,
+// one line, the summary's rename at 0 ms; a cancel in the middle of a copy still leaves no file. Not 0 or 1: the default,
+// one line.
+static void test_prepare_rename_knob(const std::string &dir) {
+    namespace fs = std::filesystem;
+    std::map<std::string, std::string> trees[2];
+    for (int direct = 0; direct < 2; direct++) {
+        const std::string cache = dir + "/prepare/modcache";
+        fs::remove_all(cache);
+        setenv_("FF7_PREPARE_RENAME", direct ? "0" : "1");
+        CHECK(load_logged(dir + "/rename1.log", dir + "/profile_prepare.xml", cache) == 0);
+        ff7_mods_prepare_result r{};
+        int rc = -1;
+        const std::string log = prepare_logged(dir + "/rename2.log", prep_opts(1ull << 40), r, &rc);
+        CHECK(rc == 0 && r.failed == 0 && !r.cancelled && r.extracted > 0);
+        CHECK(count_of(log, direct ? "[mods] prepare: FF7_PREPARE_RENAME=0: each file written straight to its name, no "
+                                     "rename (a measurement: a power loss mid-write can leave a truncated file)\n"
+                                   : "[mods] prepare: FF7_PREPARE_RENAME=1: each file written as .part, then renamed (the "
+                                     "default)\n") == 1);
+        if (direct) CHECK(has(log, ", rename 0 ms, "));
+        std::vector<std::string> parts;
+        cache_files(cache, &parts);
+        CHECK(parts.empty());
+        trees[direct] = tree_of(cache);
+    }
+    CHECK(trees[0].size() > 3 && trees[0] == trees[1]);
+    // a cancel inside a stored copy (test_prepare_stored_streaming's archive, 40 MB): the file being written is removed
+    const std::string sd = dir + "/stream0", cache = sd + "/modcache", out = cache + "/stream.iro/field/big40.bin";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods");
+    write_iro(sd + "/mods/stream.iro", { { "field\\big40.bin", 0, std::string(40u << 20, 'z') } });
+    write_profile(sd + "/mods/profile.xml", "stream.iro");
+    CHECK(load_logged(sd + "/load.log", sd + "/mods/profile.xml", cache) == 0);
+    struct Ctx { int polls = 0; } ctx;
+    ff7_mods_prepare_opts o = prep_opts(1ull << 30);
+    o.cancelled = [](void *c) { return ++static_cast<Ctx *>(c)->polls == 5 ? 1 : 0; };   // inside the copy
+    o.ctx = &ctx;
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    prepare_logged(sd + "/prep1.log", o, r, &rc);
+    std::vector<std::string> parts;
+    CHECK(rc == 0 && r.cancelled == 1 && r.extracted == 0 && cache_files(cache, &parts).empty() && parts.empty());
+    CHECK(!exists(out) && !exists(out + ".part"));
+    fs::remove_all(sd);
+    // not 0 or 1: the default, said once
+    for (const char *bad : { "2", "no", "00" }) {
+        const std::string c2 = dir + "/prepare/modcache";
+        fs::remove_all(c2);
+        setenv_("FF7_PREPARE_RENAME", bad);
+        CHECK(load_logged(dir + "/rename3.log", dir + "/profile_prepare_sizes.xml", c2) == 0);
+        const std::string log = prepare_logged(dir + "/rename4.log", prep_opts(1000), r, &rc);
+        CHECK(rc == 0 && r.extracted == 6);
+        CHECK(count_of(log, std::string("[mods] prepare: FF7_PREPARE_RENAME=") + bad + " is not 0 or 1: .part, then renamed, "
+                                        "the default\n") == 1);
+    }
+    setenv_("FF7_PREPARE_RENAME", "");
 }
 
 // ---- Task 6 fix round 1
@@ -1536,6 +1640,8 @@ int main(int argc, char **argv) {
     test_prepare_fast_path(dir);
     test_prepare_threads_identical(dir);
     test_prepare_stored_streaming(dir);
+    test_prepare_progress_measures(dir);
+    test_prepare_rename_knob(dir);
     test_prepare_lzs_bound(dir);
     test_prepare_present_used(dir);
     test_prepare_marker_rechecked(dir);

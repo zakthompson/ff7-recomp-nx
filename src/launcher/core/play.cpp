@@ -48,20 +48,37 @@ std::string thousands(unsigned long long n) {   // 1840 -> "1,840"
 }
 }  // namespace
 
-std::string prepare_text(const ff7_mods_prepare_progress &p) {
-    if (p.files_total == 0) return "Preparing mods\xE2\x80\xA6";
+std::string prepare_text(const ff7_mods_prepare_progress &p, double left_s) {
+    if (p.phase != FF7_MODS_PREPARE_UNPACKING) {
+        if (p.mods_total == 0) return "Preparing mods\xE2\x80\xA6";
+        return "Checking mods: " + std::to_string(p.mods_done) + " of " + std::to_string(p.mods_total);
+    }
     char gb[64];
-    std::snprintf(gb, sizeof gb, " (%.1f of %.1f GB)", (double)p.bytes_done / 1073741824.0, (double)p.bytes_total / 1073741824.0);
-    return "Preparing mods: " + thousands(p.files_done) + " of " + thousands(p.files_total) + " files" + gb;
-}
-
-std::string prepare_text(const ff7_mods_prepare_progress &p, double elapsed_s) {
-    std::string t = prepare_text(p);
-    if (p.files_total == 0 || p.bytes_total == 0 || p.bytes_done == 0 || elapsed_s < 10.0) return t;
-    if ((double)p.bytes_done * 100.0 < (double)p.bytes_total) return t;   // under 1%
-    const double left_s = (double)(p.bytes_total - std::min(p.bytes_done, p.bytes_total)) * elapsed_s / (double)p.bytes_done;
+    std::snprintf(gb, sizeof gb, "%.1f of %.1f GB", (double)p.extract_done / 1073741824.0, (double)p.extract_total / 1073741824.0);
+    std::string t = std::string("Unpacking mods: ") + gb + " (" + thousands(p.extract_files) + (p.extract_files == 1 ? " file)" : " files)");
+    if (left_s < 0) return t;
     if (left_s < 60.0) return t + ", less than a minute left";
     return t + ", about " + std::to_string((long long)(left_s / 60.0 + 0.5)) + " min left";
+}
+
+void PrepareTimeLeft::add(double now_s, const ff7_mods_prepare_progress &p) {
+    if (p.phase != FF7_MODS_PREPARE_UNPACKING) return;   // the load and the plan: not unpacking
+    if (start_ < 0) start_ = now_s;
+    total_ = p.extract_total;
+    window_.push_back({now_s, p.extract_done});
+    // the window's start: the last report at or before now - 30 s (the reports before it go)
+    while (window_.size() >= 2 && window_[1].t <= now_s - kTimeLeftWindowS) window_.erase(window_.begin());
+}
+
+double PrepareTimeLeft::seconds() const {
+    if (start_ < 0 || window_.empty() || total_ == 0) return -1;
+    const Sample &first = window_.front(), &last = window_.back();
+    if (last.t - start_ < kTimeLeftAfterS) return -1;               // under 10 s of unpacking
+    if ((double)last.done * 100.0 < (double)total_) return -1;      // under 1% of its bytes
+    if (last.done >= total_) return 0;
+    if (last.done <= first.done || last.t <= first.t) return -1;    // no bytes in the window: no rate
+    const double rate = (double)(last.done - first.done) / (last.t - first.t);
+    return (double)(total_ - last.done) / rate;
 }
 
 namespace {
@@ -280,7 +297,7 @@ bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool last_run_
 bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
                         const std::string &kit_version, std::string *err, Console c,
                         const std::function<void(const ff7_mods_prepare_progress &)> &prepare_progress,
-                        const std::atomic<bool> *cancel) {
+                        const std::atomic<bool> *cancel, const std::function<void(const std::string &)> &status) {
     step("load");
     lib.load();
     GameInstall install(p);
@@ -289,7 +306,7 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     for (const Language &l : kLanguages)
         if (l.code == install.game_language && install.has_language(l.code)) lib.language = l.dir;
     step("refresh");
-    CacheRefresh::refresh(p, s, lib, kit_version);   // #106
+    CacheRefresh::refresh(p, s, lib, kit_version, status);   // #106 (S1c Task 15: its slow steps in the dialog)
     step("profile");
     if (!lib.save(err)) return false;
     clamp_to_console(s, c);   // before fps is read: FFNx.toml and env.txt get the clamped value (ui::start is what saves it to launcher.json)

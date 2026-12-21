@@ -499,13 +499,45 @@ bytes taken so far (ties: the profile's order), each list keeping its own order,
 budget before the others get theirs. The entries are unpacked on worker threads: `FF7_PREPARE_THREADS` (default 3,
 range 1..4, the caller's thread included; 1 is one entry at a time) in `config/env.txt` sets how many, and the log says
 which cores they run on (`[mods] prepare: cores: ...`). The summary line ends with the timers: extraction ms, read,
-unpack and write ms, file ops ms (create + close + rename) and MB/s written (extracted MB over the extraction's time);
-the per-mod lines before it give each mod's files, MB and ms.
+unpack and write ms, then the file operations one by one (Task 15): `create` (the copy's fopen), `close` (its fclose,
+and a removal after a failure), `rename` (the `.part`'s rename) and `mkdir` (the folders made), and MB/s written
+(extracted MB over the extraction's time); the per-mod lines before it give each mod's files, MB and ms.
+
+`FF7_PREPARE_RENAME` (Task 15) is a measurement knob, for an A/B of the rename's cost on the card: 1 (the default)
+writes each copy as `.part` and renames it once whole; 0 writes it straight to its final name, with no rename (a
+cancel or a failed write still removes the file being written). 1 stays the default because a power loss (or a crash
+of the console) in the middle of a write with 0 leaves a truncated file under the final name, in a folder the stamp
+says is trusted: the game would then serve that truncated file, and nothing checks it again. With 1 such a write
+leaves only a `.part`, which is never served. Each knob set in `config/env.txt` logs one line.
 
 Defaults: Switch 1 defaults to "Everything that fits" (the stored value 2147483647; the run always leaves 1 GB of the
 SD card free), and Switch 2 is Off. The run is skipped when no mod is on, or when the mod cache is cleared when the
-game closes. While it runs, the Play dialog shows the files and GB done and, after 10 s and 1% of the bytes, the time
-left; B skips it and the game unpacks the rest at first use.
+game closes. B skips it and the game unpacks the rest at first use.
+
+The Play dialog (Task 15) shows every slow step: "Removing old files of <mod>…" while a changed mod's folder is
+deleted, "Preparing mods…" while the mods are read, "Checking mods: n of m" during Prepare's plan (each archive mod's
+stamp, LZMA heads, marker and listings), then "Unpacking mods: x of y GB (n files)", where y and n count only what
+is being unpacked (files already there are not in them). The time left follows: the bytes still to unpack over the
+rate of the last 30 s of unpacking, shown from 10 s of unpacking and 1% of its bytes (`Play::PrepareTimeLeft`). Its
+text wraps inside the dialog. Q-S1c-8's first figure (over 800 minutes, then falling fast) came from the old estimate:
+the time since the dialog opened (the 22 GB delete and the plan included) over all the planned bytes (the files
+already there included).
+
+App updates keep the mod cache (Task 15). A new kit clears only the menu caches (`cache/modfiles/`, `cache/sfx/`), with
+the line `launcher: kit updated: menu caches cleared (<size>); the mod cache is kept (each mod's folder is stamped)`.
+A mod that changed still loses its own folder (`modcache.stamps`, and its `.ff7r-stamp`). The mod cache's format is
+`CacheRefresh::kModCacheFormat` (1), stored as `modcache_format` in `launcher.json`; a build that unpacks differently
+bumps it, and its first Play clears the whole mod cache once, with its own line (an install from before the key has its
+cache taken as format 1 and kept). Q-S1c-8 boot 1 showed why: the kit update's 22.4 GB clear ran before Prepare's first
+report, the dialog said only "Preparing" for many minutes, and the launcher's clock and the console's network services
+(sys-ftpd) stood still until it ended. The UI thread waits on nothing the refresh holds (it runs on the pool and takes no
+lock the frame loop takes; the UI thread's only file calls then were a few nx.log lines at the dialog's opening, each
+written and synced on the thread that logs it), and another process stalled with it, so
+the likeliest cause is the console's file system service itself, kept busy by about 42,000 files' worth of stat, unlink
+and stat requests back to back with no gap (not measured: no timestamps in that log). That delete is gone from updates.
+The deletes left (a changed mod's folder, a format change, Settings' "Clear the mod cache") go one stat and one unlink
+per file, with a 5 ms pause after each 20 ms of deleting (`kDeleteBurstMs`, `kDeletePauseMs` in `cache_refresh.hpp`);
+whether that keeps the clock ticking during a big one is for the console to confirm.
 
 Heavy-mod result (Q-S1c-5, six mods, 21 GB, 54 minutes the first time): extracts in the game 0, field hitches 58 to 22,
 battle hitches 72 to 32 compared with a 2 GB budget. Field transitions are still about 0.5-0.65 s with heavy mods.

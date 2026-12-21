@@ -669,46 +669,171 @@ TEST(engine_files_prepare_progress) {
     CHECK_EQ(seen.back().files_total, 6u);
     CHECK_EQ(seen.back().bytes_done, 210ull);
     CHECK_EQ(seen.back().bytes_total, 210ull);
+    // S1c Task 15: Checking (the plan), then Unpacking with what is unpacked: all six, nothing there before
+    CHECK(seen[1].phase == FF7_MODS_PREPARE_CHECKING && seen[1].mods_total == 1u && seen[1].mods_done == 0u);
+    CHECK(seen.back().phase == FF7_MODS_PREPARE_UNPACKING);
+    CHECK_EQ(seen.back().extract_done, 210ull);
+    CHECK_EQ(seen.back().extract_total, 210ull);
+    CHECK_EQ(seen.back().extract_files, 6u);
+}
+
+// S1c Task 15: the cache refresh's slow steps say so in the dialog (write_engine_files' status), before Prepare's own
+// reports: a changed mod's folder removed
+TEST(engine_files_status_lines) {
+    IroFx f;
+    CHECK(f.play_on(Console::Switch1));   // prepared, and modcache.stamps written
+    put(f.p.at("modcache.stamps"), "sizes.iro\tother/1\n");   // as if the archive had changed since
+    std::vector<std::string> lines;
+    std::string err;
+    CHECK(Play::write_engine_files(f.p, f.s, f.lib, "", "v-test", &err, Console::Switch1, nullptr, nullptr,
+                                   [&](const std::string &t) { lines.push_back(t); }));
+    CHECK_EQ(lines, (std::vector<std::string>{"Removing old files of sizes.iro\xE2\x80\xA6"}));
+    CHECK(f.prepared());                  // removed, then prepared again
+    CHECK_EQ(f.extracted(), 6);
 }
 
 TEST(prepare_text_format) {
     ff7_mods_prepare_progress p{};
-    CHECK_EQ(Play::prepare_text(p), "Preparing mods\xE2\x80\xA6");
-    p.files_done = 312;
+    CHECK_EQ(Play::prepare_text(p), "Preparing mods\xE2\x80\xA6");          // begun: the load, before the plan's first report
     p.files_total = 1840;
-    p.bytes_done = 429496730ull;    // 0.4 GB
-    p.bytes_total = 2147483648ull;  // 2 GB
-    CHECK_EQ(Play::prepare_text(p), "Preparing mods: 312 of 1,840 files (0.4 of 2.0 GB)");
-    p.files_done = 1234567;
-    p.files_total = 1234567;
-    p.bytes_done = p.bytes_total = 0;
-    CHECK_EQ(Play::prepare_text(p), "Preparing mods: 1,234,567 of 1,234,567 files (0.0 of 0.0 GB)");
+    p.bytes_total = 2147483648ull;
+    p.mods_total = 6;
+    CHECK_EQ(Play::prepare_text(p), "Checking mods: 0 of 6");
+    p.mods_done = 2;
+    CHECK_EQ(Play::prepare_text(p), "Checking mods: 2 of 6");
+    CHECK_EQ(Play::prepare_text(p, 120.0), "Checking mods: 2 of 6");    // no time left while checking
+    p.phase = FF7_MODS_PREPARE_UNPACKING;
+    p.extract_files = 1840;
+    p.extract_done = 429496730ull;    // 0.4 GB
+    p.extract_total = 2147483648ull;  // 2 GB
+    p.bytes_done = 9000000000ull;     // what is there already does not show
+    p.bytes_total = 10000000000ull;
+    CHECK_EQ(Play::prepare_text(p), "Unpacking mods: 0.4 of 2.0 GB (1,840 files)");
+    CHECK_EQ(Play::prepare_text(p, -1), "Unpacking mods: 0.4 of 2.0 GB (1,840 files)");
+    CHECK_EQ(Play::prepare_text(p, 0.0), "Unpacking mods: 0.4 of 2.0 GB (1,840 files), less than a minute left");
+    CHECK_EQ(Play::prepare_text(p, 59.9), "Unpacking mods: 0.4 of 2.0 GB (1,840 files), less than a minute left");
+    CHECK_EQ(Play::prepare_text(p, 60.0), "Unpacking mods: 0.4 of 2.0 GB (1,840 files), about 1 min left");
+    CHECK_EQ(Play::prepare_text(p, 90.0), "Unpacking mods: 0.4 of 2.0 GB (1,840 files), about 2 min left");   // 1.5 rounds up
+    CHECK_EQ(Play::prepare_text(p, 6650.0), "Unpacking mods: 0.4 of 2.0 GB (1,840 files), about 111 min left");
+    p.extract_files = 1234567;
+    CHECK_EQ(Play::prepare_text(p), "Unpacking mods: 0.4 of 2.0 GB (1,234,567 files)");
+    p.extract_files = 1;
+    p.extract_done = p.extract_total = 0;
+    CHECK_EQ(Play::prepare_text(p), "Unpacking mods: 0.0 of 0.0 GB (1 file)");
 }
 
-TEST(prepare_text_time_left) {
+// S1c Task 15: the time left, from Unpacking's reports only, over the last 30 s. Reports every 0.25 s, as the dialog's.
+namespace {
+constexpr unsigned long long kMB = 1ull << 20;
+ff7_mods_prepare_progress unpacking(unsigned long long done, unsigned long long total) {
     ff7_mods_prepare_progress p{};
-    p.files_done = 10;
-    p.files_total = 100;
-    p.bytes_total = 10000000000ull;
-    p.bytes_done = 1000000000ull;   // 10%
-    const std::string base = Play::prepare_text(p);
-    CHECK_EQ(Play::prepare_text(p, 0.0), base);
-    CHECK_EQ(Play::prepare_text(p, 9.9), base);                 // under 10 s: no estimate
-    CHECK_EQ(Play::prepare_text(p, 10.0), base + ", about 2 min left");   // 90 s left: 1.5 rounds up
-    CHECK_EQ(Play::prepare_text(p, 60.0), base + ", about 9 min left");   // 540 s left
-    p.bytes_done = 99999999ull;     // just under 1%
-    CHECK_EQ(Play::prepare_text(p, 600.0), Play::prepare_text(p));
-    p.bytes_done = 100000000ull;    // 1%: 99 x elapsed left
-    CHECK_EQ(Play::prepare_text(p, 10.0), Play::prepare_text(p) + ", about 17 min left");   // 990 s
-    p.bytes_done = 9500000000ull;   // 95%
-    CHECK_EQ(Play::prepare_text(p, 100.0), Play::prepare_text(p) + ", less than a minute left");   // ~5 s left
-    p.bytes_done = 5000000000ull;   // 50%: 59 s left, then 60 s left
-    CHECK_EQ(Play::prepare_text(p, 59.0), Play::prepare_text(p) + ", less than a minute left");
-    CHECK_EQ(Play::prepare_text(p, 60.0), Play::prepare_text(p) + ", about 1 min left");
-    p.bytes_total = 0;              // no total: no estimate
-    CHECK_EQ(Play::prepare_text(p, 100.0), Play::prepare_text(p));
-    ff7_mods_prepare_progress z{};  // the run has begun, nothing known yet
-    CHECK_EQ(Play::prepare_text(z, 100.0), "Preparing mods\xE2\x80\xA6");
+    p.phase = FF7_MODS_PREPARE_UNPACKING;
+    p.extract_done = done;
+    p.extract_total = total;
+    p.extract_files = 100;
+    return p;
+}
+bool near(double a, double b, double tol = 0.5) { return a > b - tol && a < b + tol; }
+}  // namespace
+
+TEST(time_left_long_checking_phase_does_not_count) {
+    Play::PrepareTimeLeft tl;
+    CHECK(tl.seconds() < 0);
+    for (int i = 0; i <= 2400; i++) {   // 10 minutes of the load and the plan (Checking), and a big part already there
+        ff7_mods_prepare_progress c{};
+        c.mods_total = 6;
+        c.mods_done = (unsigned)(i / 400);
+        c.files_total = 43013;
+        c.files_done = 25908;
+        c.bytes_total = 10000 * kMB;
+        c.bytes_done = 9000 * kMB;
+        tl.add(i * 0.25, c);
+        CHECK(tl.seconds() < 0);
+    }
+    // then 1000 MB to unpack at 10 MB/s from t = 600
+    double at10 = -1, before10 = 0;
+    for (int i = 0; i <= 40; i++) {
+        const double t = 600 + i * 0.25;
+        tl.add(t, unpacking((unsigned long long)(i * 0.25 * 10) * kMB, 1000 * kMB));
+        if (i == 39) before10 = tl.seconds();
+        if (i == 40) at10 = tl.seconds();
+    }
+    CHECK(before10 < 0);              // under 10 s of unpacking: not shown
+    CHECK(near(at10, 90));            // 900 MB left at 10 MB/s; the 600 s of checking are not in it (elapsed would say 5490)
+}
+
+TEST(time_left_files_already_there_do_not_count) {
+    Play::PrepareTimeLeft tl;
+    double left = -1;
+    for (int i = 0; i <= 40; i++) {
+        ff7_mods_prepare_progress p = unpacking((unsigned long long)(i * 0.25 * 10) * kMB, 1000 * kMB);
+        p.bytes_total = 10000 * kMB;                       // the whole plan, 9000 MB of it there before the run
+        p.bytes_done = 9000 * kMB + p.extract_done;
+        p.files_total = 43013;
+        p.files_done = 25908;
+        tl.add(i * 0.25, p);
+        left = tl.seconds();
+    }
+    CHECK(near(left, 90));            // the 1000 MB to unpack, not the 10000 MB planned (which would say about 1 s)
+}
+
+TEST(time_left_steady_rate_steady_estimate) {
+    Play::PrepareTimeLeft tl;
+    double prev = -1;
+    int shown = 0;
+    for (int i = 0; i <= 2360; i++) {   // 3000 MB at 5 MB/s: 600 s
+        const double t = i * 0.25;
+        tl.add(t, unpacking((unsigned long long)(t * 5 * kMB), 3000 * kMB));
+        const double left = tl.seconds();
+        if (t < 10) { CHECK(left < 0); continue; }
+        shown++;
+        CHECK(near(left, 600 - t));
+        if (prev >= 0) CHECK(near(prev - left, 0.25, 0.1));   // falls as the clock does
+        prev = left;
+    }
+    CHECK(shown > 2000);
+}
+
+TEST(time_left_one_percent) {
+    Play::PrepareTimeLeft tl;
+    for (int i = 0; i <= 400; i++) {   // 100 GB at 10 MB/s: 1% after 102.4 s
+        const double t = i * 0.25;
+        tl.add(t, unpacking((unsigned long long)(t * 10 * kMB), 100 * 1024 * kMB));
+        if (t < 102.4) CHECK(tl.seconds() < 0);
+        else CHECK(tl.seconds() > 0);
+    }
+}
+
+TEST(time_left_window_is_30_seconds) {
+    Play::PrepareTimeLeft tl;
+    unsigned long long done = 0;
+    double at75 = -1, at90 = -1, at120 = -1;
+    for (int i = 0; i <= 480; i++) {   // 10 MB/s for 60 s, then 2 MB/s
+        const double t = i * 0.25;
+        if (i > 0) done += (unsigned long long)((t <= 60 ? 10 : 2) * 0.25 * kMB);
+        tl.add(t, unpacking(done, 2000 * kMB));
+        if (i == 300) at75 = tl.seconds();
+        if (i == 360) at90 = tl.seconds();
+        if (i == 480) at120 = tl.seconds();
+    }
+    // at 75 s the window holds 15 s at 10 and 15 s at 2: 6 MB/s; from 90 s on, 2 MB/s only
+    CHECK(near(at75, (2000.0 - 630) / 6, 1.0));
+    CHECK(near(at90, (2000.0 - 660) / 2, 1.0));
+    CHECK(near(at120, (2000.0 - 720) / 2, 1.0));
+}
+
+TEST(time_left_stalled_and_done) {
+    Play::PrepareTimeLeft tl;
+    for (int i = 0; i <= 80; i++) tl.add(i * 0.25, unpacking((unsigned long long)(i * 0.25 * 10) * kMB, 1000 * kMB));
+    CHECK(tl.seconds() > 0);
+    for (int i = 81; i <= 205; i++) tl.add(i * 0.25, unpacking(200 * kMB, 1000 * kMB));   // nothing for 31 s
+    CHECK(tl.seconds() < 0);
+    Play::PrepareTimeLeft all;
+    for (int i = 0; i <= 80; i++) all.add(i * 0.25, unpacking(std::min<unsigned long long>(1000, (unsigned long long)(i * 0.25 * 100)) * kMB, 1000 * kMB));
+    CHECK(all.seconds() == 0);        // all of it done: "less than a minute"
+    Play::PrepareTimeLeft none;       // nothing to unpack
+    for (int i = 0; i <= 80; i++) none.add(i * 0.25, unpacking(0, 0));
+    CHECK(none.seconds() < 0);
 }
 
 // GitHub #132: the game keeps FFNx's post shaders while the CRT filter or Sharpen is on (FFNx's renderer tells the mods),

@@ -81,16 +81,29 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
  * summed across the workers); and "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present,
  * <extracted> extracted (<MB>), <over_budget> over the budget, <too_big> left to first use, <ms> ms[, cancelled][,
  * stopped: card nearly full][, <failed> failed], <n> thread(s), extraction <ms> ms, read <ms>, unpack <ms>, write <ms>,
- * file ops <ms> (create + close + rename), <MB/s> MB/s written" (extraction: the workers' phase, wall time; the steps'
- * times summed across the workers; MB/s over the extraction's wall time); on the console, with workers started, "[mods]
- * prepare: cores: ..." (each started worker is moved to a core of its own in the process's core mask); and one line per
- * folder emptied, and for a budget below the setting. The workers hold at most 192 MB at once (stored and unpacked bytes
- * of compressed entries, LZS's growing buffer counted 3 times); an entry that runs out of memory fails (one line; that
- * mod gets no marker). */
+ * create <ms>, close <ms>, rename <ms>, mkdir <ms>, <MB/s> MB/s written" (extraction: the workers' phase, wall time; the
+ * steps' times summed across the workers: create is the copy's fopen, close its fclose (and a removal after a failure),
+ * rename the .part's rename (and its removals when that fails), mkdir the folders made; MB/s over the extraction's wall
+ * time); on the console, with workers started, "[mods] prepare: cores: ..." (each started worker is moved to a core of
+ * its own in the process's core mask); and one line per folder emptied, and for a budget below the setting. The workers
+ * hold at most 192 MB at once (stored and unpacked bytes of compressed entries, LZS's growing buffer counted 3 times); an
+ * entry that runs out of memory fails (one line; that mod gets no marker).
+ * FF7_PREPARE_RENAME (S1c Task 15, a measurement knob): 1 (the default) writes each copy as .part, then renames it; 0
+ * writes it straight to its final name (no rename; a cancel or a failure still removes the file being written, but a
+ * power loss mid-write leaves a truncated file the trusted folder serves: never the default). Set, one line; anything
+ * but 0 or 1, the default, one line. */
+/* phase: what the run is doing now. Checking: the plan (each archive mod's stamp, its LZMA heads, its marker, its folders
+ * listed): mods_done of mods_total archive mods with a plan have had their heads read. Unpacking: the queued entries are
+ * being extracted: extract_done of extract_total stored bytes (the queued entries only: files already there, over the
+ * budget or left to first use are not in it), extract_files entries queued. The first report of a run is Checking. */
+enum { FF7_MODS_PREPARE_CHECKING = 0, FF7_MODS_PREPARE_UNPACKING = 1 };
 typedef struct ff7_mods_prepare_progress { unsigned files_done, files_total; unsigned long long bytes_done, bytes_total;
-                                           const char *mod; } ff7_mods_prepare_progress;
+                                           const char *mod; int phase; unsigned mods_done, mods_total;
+                                           unsigned long long extract_done, extract_total; unsigned extract_files;
+                                           } ff7_mods_prepare_progress;
 /* files: the planned files dealt with (whatever became of them), of all of them. bytes: the same in the entries' stored
- * bytes (a stored entry's in 1 MB pieces as it is written). mod: the archive's file name (one being worked on). */
+ * bytes (a stored entry's in 1 MB pieces as it is written). mod: the archive's file name (one being worked on).
+ * extract_done counts as bytes_done does (an entry dealt with, whatever became of it; a stored copy in 1 MB pieces). */
 typedef struct ff7_mods_prepare_opts {
     unsigned long long budget_bytes;      /* the setting's bytes (Task 7); 0: plan and report only */
     unsigned long long reserve_bytes;     /* free space kept (default 1 GiB; statvfs on the cache) -- 0: the default */

@@ -139,8 +139,8 @@ std::vector<SettingsRow> *build(Console c) {
                   "Each time you leave the game, the mod cache is emptied. Places load a little slower the first time in "
                   "each session", 't', {}});   // M4b-R21: done at the launcher's next start
     r->push_back({"Mod cache", "cache_refresh", "Clear it after updates",
-                  "After an app update the mod cache and the app's cache are emptied, and a mod's unpacked files are deleted "
-                  "when the mod is updated or replaced", 't', {}});   // #106 (M4b-R22: the kit's version)
+                  "After an app update the app's own caches are emptied (the mod cache is kept), and a mod's unpacked files "
+                  "are deleted when the mod is updated or replaced", 't', {}});   // #106 (M4b-R22: the kit's version; S1c Task 15)
     r->push_back({"Troubleshooting", "debug_mode", "Debug mode",   // NX: FF7_DEBUG in env.txt (src/host/ff7_crash.c)
                   "Records what the game is doing, so a crash can be traced: logs/trail.txt, kept as logs/trail.crash.txt "
                   "after a crash, and extra lines in logs/ff7.log. The game may run a little slower. Turn it on when you "

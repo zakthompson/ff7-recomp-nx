@@ -12,6 +12,7 @@
 #include "fsutil.hpp"
 #include "iro.hpp"
 #include "json.hpp"
+#include "log.hpp"
 #include "mod_catalog.hpp"
 #include "mod_library.hpp"
 #include "mod_trim.hpp"
@@ -612,11 +613,32 @@ struct CacheFix {
         put(p.cache("sfx") + "/s.ogg", "sfx");
     }
 };
+
+// the log lines and the dialog's status lines one refresh gives
+std::vector<std::string> *g_refresh_log = nullptr;
+struct RefreshRun {
+    std::vector<std::string> log, status;
+    RefreshRun(CacheFix &f, const std::string &kit) {
+        g_refresh_log = &log;
+        set_log_hook_for_tests([](const char *l) { g_refresh_log->push_back(l); });
+        CacheRefresh::refresh(f.p, f.s, f.lib, kit, [this](const std::string &t) { status.push_back(t); });
+        set_log_hook_for_tests(nullptr);
+        g_refresh_log = nullptr;
+    }
+    bool logged(const std::string &line) const { return std::find(log.begin(), log.end(), line) != log.end(); }
+    bool logged_part(const std::string &part) const {
+        for (const std::string &l : log) if (l.find(part) != std::string::npos) return true;
+        return false;
+    }
+};
 }  // namespace
 
 TEST(refresh_off_noop) {
     CacheFix f;
     f.s.set_bool("cache_refresh", false);
+    f.s.set_int("modcache_format", CacheRefresh::kModCacheFormat);   // (the format is checked whatever the setting says)
+    std::string e;
+    CHECK(f.s.save(&e));
     f.fill();
     const auto before = snap(f.td.path());
     CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
@@ -624,16 +646,25 @@ TEST(refresh_off_noop) {
     CHECK_EQ(f.s.get_string("cache_app_version"), "");
 }
 
+// S1c Task 15: a kit update clears the menu caches only (cache/modfiles/, cache/sfx/); the mod cache is kept (each mod's
+// folder is stamped: a changed mod still loses its own folder, below)
 TEST(refresh_version_change_clears) {
     CacheFix f;
     f.s.set_string("cache_app_version", "kit0");
     f.fill();
     put(f.p.mods() + "/keep.bin", "not a cache");
     put(f.p.at("downloads/x.part"), "not a cache");
-    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
-    CHECK(!is_dir(f.p.modcache() + "/a"));
+    put(f.p.cache("sfx") + "/big.ogg", std::string(3u << 20, 's'));
+    put(f.p.modcache() + "/a/big.dds", std::string(5u << 20, 'm'));
+    const RefreshRun run(f, "kit1");
+    CHECK(is_file(f.p.modcache() + "/a/f") && is_file(f.p.modcache() + "/a/big.dds"));
+    CHECK(is_file(f.p.modcache() + "/beta/f"));
     CHECK(!is_dir(f.p.cache("modfiles")));
     CHECK(!is_dir(f.p.cache("sfx")));
+    // the size counts only what was cleared (sfx's 3 MB and a few bytes; not the mod cache's 5 MB)
+    CHECK(run.logged("launcher: kit updated: menu caches cleared (3 MB); the mod cache is kept (each mod's folder is stamped)"));
+    CHECK(!run.logged_part("kit updated: caches cleared"));                   // the old line (it named the mod cache too)
+    CHECK(run.status.empty());                                                  // nothing slow: no line for the dialog
     CHECK(is_file(f.p.mods() + "/keep.bin"));
     CHECK(is_file(f.p.at("downloads/x.part")));
     CHECK_EQ(f.s.get_string("cache_app_version"), "kit1");
@@ -653,8 +684,11 @@ TEST(refresh_stamp_change_clears_one) {
     CacheFix f;
     f.s.set_string("cache_app_version", "kit1");
     f.fill();
+    put(f.p.modcache() + "/beta/deep/er/g", "more");
     put(f.p.at("modcache.stamps"), f.line("a", "a") + "beta\tf1/1\n");
-    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
+    const RefreshRun run(f, "kit1");
+    CHECK_EQ(run.status, (std::vector<std::string>{"Removing old files of Beta\xE2\x80\xA6"}));   // the dialog's line
+    CHECK(run.logged("launcher: mod changed: Beta, its cached files cleared"));
     CHECK(is_file(f.p.modcache() + "/a/f"));
     CHECK(is_file(f.p.cache("modfiles") + "/a/f"));
     CHECK(!is_dir(f.p.modcache() + "/beta"));
@@ -679,6 +713,65 @@ TEST(refresh_new_mod) {
     CHECK(!is_dir(f.p.modcache() + "/beta"));
     CHECK(!is_dir(f.p.cache("modfiles") + "/beta"));
     CHECK(is_file(f.p.cache("modfiles") + "/a/f"));
+}
+
+// S1c Task 15: the mod cache's format (kModCacheFormat) in the settings. Absent (an install from before it): taken as
+// this build's and stored, nothing cleared. Another one: the whole mod cache cleared once (modcache/ and cache/modfiles/,
+// as "Clear the mod cache"), with its own line, whatever "Clear it after updates" says; then stored, so the next refresh
+// keeps it.
+TEST(refresh_modcache_format) {
+    CacheFix f;
+    f.s.set_string("cache_app_version", "kit1");
+    f.fill();
+    CHECK(!f.s.has("modcache_format"));
+    {
+        const RefreshRun run(f, "kit1");
+        CHECK(is_file(f.p.modcache() + "/a/f") && is_file(f.p.cache("modfiles") + "/a/f"));
+        CHECK_EQ(f.s.get_int("modcache_format"), CacheRefresh::kModCacheFormat);
+        CHECK(run.status.empty());
+        LauncherSettings again(f.p.config("launcher.json"));   // stored
+        std::string why;
+        CHECK(again.load(&why));
+        CHECK_EQ(again.get_int("modcache_format"), CacheRefresh::kModCacheFormat);
+    }
+    CHECK_EQ(CacheRefresh::kModCacheFormat, 1);
+    f.s.set_int("modcache_format", 0);   // as a later build that unpacks differently would find this one's cache
+    f.s.set_bool("cache_refresh", false);
+    put(f.p.at("downloads/x.part"), "not a cache");
+    {
+        const RefreshRun run(f, "kit1");
+        CHECK(!is_dir(f.p.modcache() + "/a") && !is_dir(f.p.modcache() + "/beta"));
+        CHECK(!is_dir(f.p.cache("modfiles") + "/a"));
+        CHECK(is_file(f.p.cache("sfx") + "/s.ogg"));                 // the menu sounds' cache is not the mod cache
+        CHECK(is_dir(f.p.mods() + "/a") && is_file(f.p.at("downloads/x.part")));
+        CHECK(run.logged("launcher: mod cache format 0, this build's is 1: the mod cache cleared (0 KB)"));
+        CHECK_EQ(run.status, (std::vector<std::string>{"Clearing the mod cache\xE2\x80\xA6"}));
+        CHECK_EQ(f.s.get_int("modcache_format"), 1);
+        LauncherSettings again(f.p.config("launcher.json"));
+        std::string why;
+        CHECK(again.load(&why));
+        CHECK_EQ(again.get_int("modcache_format"), 1);
+    }
+    f.fill();   // once: the next refresh keeps it
+    {
+        const RefreshRun run(f, "kit1");
+        CHECK(is_file(f.p.modcache() + "/a/f"));
+        CHECK(!run.logged_part("mod cache format"));
+    }
+}
+
+// The refresh's deletes go file by file and leave nothing (a folder tree, a file, a missing path), and never follow a
+// link out of the cache
+TEST(refresh_delete_tree) {
+    CacheFix f;
+    f.s.set_string("cache_app_version", "kit1");
+    for (int i = 0; i < 40; i++) put(f.p.modcache() + "/beta/d" + std::to_string(i % 4) + "/f" + std::to_string(i), "x");
+    put(f.td.at("elsewhere/keep.bin"), "outside");
+    CHECK_EQ(symlink(f.td.at("elsewhere").c_str(), (f.p.modcache() + "/beta/link").c_str()), 0);
+    put(f.p.at("modcache.stamps"), f.line("a", "a") + "beta\tf1/1\n");
+    const RefreshRun run(f, "kit1");
+    CHECK(!is_dir(f.p.modcache() + "/beta"));
+    CHECK(is_file(f.td.at("elsewhere/keep.bin")));
 }
 
 TEST(clear_on_start_does_not_follow_a_link) {

@@ -576,18 +576,21 @@ uint64_t steady_ns() {
     return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 // Where an extraction's time went (ff7_mods_prepare's timers): the archive's reads, the unpacking (LZS, LZMA), the
-// copy's writes, and its file operations (the .part's create and close, the rename, a removal after a failure).
-struct ExtractTimes { uint64_t read_ns = 0, unpack_ns = 0, write_ns = 0, fileops_ns = 0; };
+// copy's writes, and its file operations, each on its own (S1c Task 15): the copy's create (fopen) and close (fclose, and
+// a removal after a failure), the .part's rename (and the removals when it fails), and the folders made (Prepare's).
+struct ExtractTimes { uint64_t read_ns = 0, unpack_ns = 0, write_ns = 0, create_ns = 0, close_ns = 0, rename_ns = 0, mkdir_ns = 0; };
 
 // Entry e of m's archive written to out, whose folder is there: as out.part, then renamed (a file there is always a
 // whole extraction), and noted to the path index before it returns (a redirect hands the path out next). A stored entry
 // is copied in 1 MB pieces, `cancel` (may be empty) asked before each; a compressed one is unpacked whole
 // (IroArchive::read). *bytes: the bytes written. A failure logs one line; a cancelled one leaves no .part. Shared by
 // materialize (first use: rd and t null, the archive's own reads) and ff7_mods_prepare (rd: the worker's own handle on
-// the archive; t: its timers, a clock read per step of the entry, and per 1 MB piece of a stored copy).
+// the archive; t: its timers, a clock read per step of the entry, and per 1 MB piece of a stored copy). direct
+// (Prepare's FF7_PREPARE_RENAME=0, a measurement knob): written straight to out, no .part and no rename; a failure or a
+// cancel removes out (a power loss mid-write leaves it truncated: never the default).
 enum class Extracted { ok, cannot_read, cannot_write, cancelled };
 Extracted extract_entry(const Mod &m, const IroArchive::Entry &e, const std::string &out, const std::function<bool()> &cancel,
-                        uint64_t *bytes, const IroReader *rd, ExtractTimes *t) {
+                        uint64_t *bytes, const IroReader *rd, ExtractTimes *t, bool direct) {
     *bytes = 0;
     const bool stored = (e.flags & 0xFu) == 0;
     std::vector<uint8_t> data;
@@ -609,9 +612,9 @@ Extracted extract_entry(const Mod &m, const IroArchive::Entry &e, const std::str
             return Extracted::cannot_read;
         }
     }
-    const std::string tmp = out + ".part";
+    const std::string tmp = direct ? out : out + ".part";
     std::FILE *f = std::fopen(tmp.c_str(), "wb");
-    lap(&ExtractTimes::fileops_ns);
+    lap(&ExtractTimes::create_ns);
     if (!f) { std::fprintf(stderr, "[mods] cannot write %s\n", tmp.c_str()); return Extracted::cannot_write; }
     bool said_stop = false;
     bool ok;
@@ -634,26 +637,32 @@ Extracted extract_entry(const Mod &m, const IroArchive::Entry &e, const std::str
     }
     const bool write_error = std::ferror(f) != 0;
     const bool closed = std::fclose(f) == 0;
-    lap(&ExtractTimes::fileops_ns);
+    lap(&ExtractTimes::close_ns);
     if (!ok || !closed) {
         std::remove(tmp.c_str());
-        lap(&ExtractTimes::fileops_ns);
+        if (direct) ff7_pathindex_note(out.c_str(), FF7PI_REMOVED);   // made by the fopen above, gone again
+        lap(&ExtractTimes::close_ns);
         if (said_stop) return Extracted::cancelled;
         if (ok || write_error) { std::fprintf(stderr, "[mods] cannot write %s\n", tmp.c_str()); return Extracted::cannot_write; }
         std::fprintf(stderr, "[mods] %s: cannot read %s\n", m.name.c_str(), e.name.c_str());
         return Extracted::cannot_read;
     }
+    if (direct) {
+        ff7_pathindex_note(out.c_str(), FF7PI_CREATED_FILE);   // written and closed: noted after the write (D2)
+        *bytes = stored ? e.length : data.size();
+        return Extracted::ok;
+    }
     if (std::rename(tmp.c_str(), out.c_str()) != 0) {      // Windows will not rename over a file
         std::remove(out.c_str());
         if (std::rename(tmp.c_str(), out.c_str()) != 0) {
             std::remove(tmp.c_str());
-            lap(&ExtractTimes::fileops_ns);
+            lap(&ExtractTimes::rename_ns);
             ff7_pathindex_note(out.c_str(), FF7PI_CHANGED);   // out may be gone now
             std::fprintf(stderr, "[mods] cannot write %s (the rename from .part failed)\n", out.c_str());
             return Extracted::cannot_write;
         }
     }
-    lap(&ExtractTimes::fileops_ns);
+    lap(&ExtractTimes::rename_ns);
     // there now, before the redirect hands the path out: the path index (FFNx's fopen asks it after the mapping) must
     // not answer "missing" for a file this first use has just extracted into a folder it listed without it
     ff7_pathindex_note_moved(tmp.c_str(), out.c_str(), FF7PI_FILE);
@@ -704,7 +713,7 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
     size_t slash = out.rfind('/');
     if (slash != std::string::npos) mkdirs(out.substr(0, slash));
     uint64_t bytes = 0;
-    if (extract_entry(m, *e, out, nullptr, &bytes, nullptr, nullptr) != Extracted::ok) return std::string();
+    if (extract_entry(m, *e, out, nullptr, &bytes, nullptr, nullptr, false) != Extracted::ok) return std::string();
     FF7R_PERF(ff7r_perf_extract(extract_t0, bytes, out.c_str()));
     {
         std::unique_lock<std::mutex> lk(cl.lock);
@@ -932,6 +941,24 @@ int prepare_threads() {
     }
     std::fprintf(stderr, "[mods] prepare: FF7_PREPARE_THREADS=%ld: %ld thread(s)\n", n, n);
     return (int)n;
+}
+
+// FF7_PREPARE_RENAME (S1c Task 15, a measurement knob, mods.h): 1 (the default) each copy as .part, then renamed; 0
+// straight to its final name. Read at each run; set, it is one line; not 0 or 1, the default, one line.
+bool prepare_rename() {
+    const char *e = std::getenv("FF7_PREPARE_RENAME");
+    if (!e || !*e) return true;
+    if (!std::strcmp(e, "1")) {
+        std::fprintf(stderr, "[mods] prepare: FF7_PREPARE_RENAME=1: each file written as .part, then renamed (the default)\n");
+        return true;
+    }
+    if (!std::strcmp(e, "0")) {
+        std::fprintf(stderr, "[mods] prepare: FF7_PREPARE_RENAME=0: each file written straight to its name, no rename (a "
+                             "measurement: a power loss mid-write can leave a truncated file)\n");
+        return false;
+    }
+    std::fprintf(stderr, "[mods] prepare: FF7_PREPARE_RENAME=%s is not 0 or 1: .part, then renamed, the default\n", e);
+    return true;
 }
 
 // The merged queue (Task 12): the mods' lists walked as one, each step taking the next entry of the mod with the fewest
@@ -1940,11 +1967,20 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     std::atomic<const char *> cur_mod{nullptr};
     unsigned files_total = 0;
     uint64_t bytes_total = 0;
+    unsigned mods_total = 0;   // the archive mods with a plan: Checking's count (mods.h)
     for (size_t i = 0; i < g.mods.size(); i++)
         if (g.mods[i]->iro) {
             files_total += (unsigned)plan[i].size();
             for (const IroArchive::Entry *e : plan[i]) bytes_total += e->length;
+            if (!plan[i].empty()) mods_total++;
         }
+    // S1c Task 15: the phase, Checking's mods, and Unpacking's own measure: the queued entries' stored bytes (extract_total,
+    // set with extract_files and extract_base before the phase turns to Unpacking, never after), done = bytes_done less
+    // what it was when the unpacking began (every entry outside the queue is dealt with by then)
+    std::atomic<int> phase{FF7_MODS_PREPARE_CHECKING};
+    std::atomic<unsigned> mods_done{0};
+    uint64_t extract_total = 0, extract_base = 0;
+    unsigned extract_files = 0;
     // The caller's callbacks, one thread at a time (cb): whichever thread asks, the caller's or a worker's.
     std::mutex cb;
     std::atomic<bool> cancel_seen{false};
@@ -1961,6 +1997,15 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         q.bytes_done = std::min(bytes_done.load(), bytes_total);
         q.bytes_total = bytes_total;
         q.mod = cur_mod.load();
+        q.phase = phase.load();
+        q.mods_done = mods_done.load();
+        q.mods_total = mods_total;
+        if (q.phase == FF7_MODS_PREPARE_UNPACKING) {
+            const uint64_t d = bytes_done.load();
+            q.extract_done = std::min(d > extract_base ? d - extract_base : 0, extract_total);
+            q.extract_total = extract_total;
+            q.extract_files = extract_files;
+        }
         o.progress(&q, o.ctx);
     };
     auto stop_asked = [&] {
@@ -2040,6 +2085,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                     for (const IroArchive::Entry *e : plan[mi]) touch_cache_use_locked(cache_path(m, e->name), 0, false);
             }
             r.ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            mods_done = mods_total;
             report(true);
             std::fprintf(stderr, "[mods] prepare: %u mod(s), %u files planned, %u present, 0 extracted (0.0 MB), %u over the "
                                  "budget, %u left to first use, %lld ms, unchanged since the last run (inputs %s): no size "
@@ -2048,6 +2094,8 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         }
     }
     const int threads = o.budget_bytes ? prepare_threads() : 1;
+    const bool part_rename = o.budget_bytes ? prepare_rename() : true;
+    report(true);   // Checking, 0 of mods_total: shown at once (the plan's first mod can take seconds)
 
     // An archive mod's part of the run.
     struct Pick { const IroArchive::Entry *e; uint64_t size; };
@@ -2073,6 +2121,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     // 1. Per archive mod, in the profile's order: its folder's stamp, and its entries' sizes (an LZMA entry's unpacked
     // size heads it), the 64 MB rule. An entry that cannot be read is left to first use (said, and counted in the marker:
     // a damaged archive does not make every Play list this mod again).
+    unsigned checking = 0;   // the mods with a plan reached so far: the ones before this one have been checked
     for (size_t mi = 0; mi < g.mods.size(); mi++) {
         Mod &m = *g.mods[mi];
         if (!m.iro) continue;
@@ -2080,6 +2129,8 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         r.mods++;
         r.planned += (unsigned)todo.size();
         if (todo.empty() || cancel_seen.load()) continue;
+        mods_done = checking++;
+        report(false);
         cur_mod = m.name.c_str();
         if (!o.budget_bytes) {   // plan and report only: nothing read or written
             for (const IroArchive::Entry *e : todo) { (too_big_stored(*e) ? r.too_big : r.over_budget)++; dealt(*e); }
@@ -2147,6 +2198,8 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         }
         works.push_back(std::move(w));
     }
+    mods_done = checking;
+    report(false);
 
     // 2. The merged queue (Task 12): each step takes the next entry of the mod with the fewest stored bytes taken so far
     // (ties: the profile's order), so no mod is starved when the budget or the card runs out. Each entry counts at its
@@ -2375,7 +2428,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                         if (!w.dirs.count(rel.substr(0, slash))) {
                             const uint64_t d0 = steady_ns();
                             mkdirs(w.folder + "/" + rel.substr(0, slash));
-                            tm.fileops_ns += steady_ns() - d0;
+                            tm.mkdir_ns += steady_ns() - d0;
                             for (size_t at = rel.find('/'); at != std::string::npos && at <= slash; at = rel.find('/', at + 1))
                                 w.dirs.insert(rel.substr(0, at));
                         }
@@ -2390,13 +2443,13 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                             partial = now;
                             report(false);
                             return false;
-                        }, &bytes, rd, &tm);
+                        }, &bytes, rd, &tm, !part_rename);
                 } catch (const std::bad_alloc &) {
                     oom = true;   // its .part (if it was made) removed below: none is left
                 }
                 bytes_done -= partial;
-                if (oom && !out.empty()) {
-                    try { remove_tree(out + ".part"); } catch (const std::bad_alloc &) {}
+                if (oom && !out.empty()) {   // (direct: the file itself, which was not there before: it was queued)
+                    try { remove_tree(part_rename ? out + ".part" : out); } catch (const std::bad_alloc &) {}
                 }
                 // the card filled up under it: stopped, as for the free space it keeps (asked outside the queue's lock)
                 const int64_t now_free = !oom && rd && x == Extracted::cannot_write ? free_bytes(g.cache) : -1;
@@ -2465,11 +2518,20 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         times.read_ns += tm.read_ns;
         times.unpack_ns += tm.unpack_ns;
         times.write_ns += tm.write_ns;
-        times.fileops_ns += tm.fileops_ns;
+        times.create_ns += tm.create_ns;
+        times.close_ns += tm.close_ns;
+        times.rename_ns += tm.rename_ns;
+        times.mkdir_ns += tm.mkdir_ns;
     };
     int ran = 1;   // the threads that extracted: the caller's, and the workers started
     const auto x_t0 = std::chrono::steady_clock::now();
     if (want) {
+        // Unpacking (S1c Task 15): its measure set before the phase turns, and before any worker starts
+        for (const Job &j : jobs) extract_total += works[j.w].picks[j.pick].e->length;
+        extract_files = (unsigned)jobs.size();
+        extract_base = bytes_done.load();
+        phase = FF7_MODS_PREPARE_UNPACKING;
+        report(true);   // at once: "Unpacking" replaces "Checking" when the first entry starts
         std::vector<std::thread> pool;
         for (size_t i = 1; i < want; i++) {
             try {
@@ -2544,11 +2606,11 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     const double secs = extract_ms > 0 ? (double)extract_ms / 1000.0 : 0.001;
     std::fprintf(stderr, "[mods] prepare: %u mod(s), %u files planned, %u present, %u extracted (%.1f MB), %u over the budget, "
                          "%u left to first use, %lld ms%s%s%s, %d thread(s), extraction %lld ms, read %lld ms, unpack %lld ms, "
-                         "write %lld ms, file ops %lld ms (create + close + rename), %.1f MB/s written\n",
+                         "write %lld ms, create %lld ms, close %lld ms, rename %lld ms, mkdir %lld ms, %.1f MB/s written\n",
                  r.mods, r.planned, r.present, r.extracted, mb(r.bytes_extracted), r.over_budget, r.too_big, r.ms,
                  r.cancelled ? ", cancelled" : "", r.space_stop ? ", stopped: card nearly full" : "", failed_s, ran, extract_ms,
-                 ms_of(times.read_ns), ms_of(times.unpack_ns), ms_of(times.write_ns), ms_of(times.fileops_ns),
-                 mb(r.bytes_extracted) / secs);
+                 ms_of(times.read_ns), ms_of(times.unpack_ns), ms_of(times.write_ns), ms_of(times.create_ns),
+                 ms_of(times.close_ns), ms_of(times.rename_ns), ms_of(times.mkdir_ns), mb(r.bytes_extracted) / secs);
     return 0;
 }
 
