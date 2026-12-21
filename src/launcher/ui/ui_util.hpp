@@ -216,6 +216,34 @@ inline void confirm(const std::string &text, const std::string &yes_label, std::
 // A text line for a page (dim when `dim`), wrapping
 brls::Label *text_line(const std::string &text, bool dim = false, float size = 0);
 
+// A progress dialog's line whose text changes while the dialog is open (Play's, a trim's: S1c Task 16): text_line, set
+// left, that wraps at its box's width and never turns into a one-line marquee. Why (borealis, external/borealis/library):
+// the box does give the label the dialog's width (yoga lays it out at 660 px in the 720-px dialog, with its 30-px sides;
+// label.cpp:146-158 then measures it wrapping), but a Label's autoAnimate is on by default (label.hpp:173), and a
+// focusable box that takes the focus tells its labels (box.cpp:261-267, onParentFocusGained) to animate
+// (label.cpp:313-319 -> setAnimated(true)). setAnimated refuses only a label already wrapping (label.cpp:274): Play's
+// labels were "Preparing" and "" when the dialog opened and took the focus, so they were marked animated. Once a long
+// text is set, every layout's onLayout (label.cpp:579-625 -> resetScrollingAnimation, 564-577) starts the scroll timer
+// (1.5 s, lib/core/style.cpp:34), and from then on draw() takes its animating branch before the wrapping one (label.cpp:465-480):
+// one line, cut at the label's right edge by the scissor. A line set once (the hint, "Removing old files of <mod>…") or
+// a screen with no relayout for 1.5 s (a stalled run) showed it cut off. text_dialog's labels never got there: they
+// already wrapped when their frame took the focus. Neither a fixed width per label nor an invalidate after setText
+// would change it (both were there already: Task 15's content width, Label::setText's invalidate, label.cpp:362-368).
+inline brls::Label *dialog_line(const std::string &text, bool dim, float size) {
+    brls::Label *l = text_line(text, dim, size);
+    l->setAutoAnimate(false);   // before the dialog opens, so the focus never marks it animated
+    l->setAnimated(false);
+    l->setHorizontalAlign(brls::HorizontalAlign::LEFT);
+    return l;
+}
+// A progress dialog's content box: the dialog's width, its lines set in by the launcher's dialog sides
+// (DIALOG_LONG_TEXT_SIDES, as text_dialog's), top 30, bottom 20
+inline brls::Box *dialog_lines_box(brls::Box *box) {
+    box->setWidth(DIALOG_WIDTH);
+    box->setPadding(30, DIALOG_LONG_TEXT_SIDES, 20, DIALOG_LONG_TEXT_SIDES);
+    return box;
+}
+
 // A row with a note under it (Q-M4b-4 F4, F6): a row's description, or a slot's state, as its own line under the row's
 // title, set in to the title's text (ROW_TEXT_INDENT) and kept with the row: the row's separator line moves from the row's
 // bottom edge (where a note under it sat against the line) to below the note. Returns the note's box, for more lines.

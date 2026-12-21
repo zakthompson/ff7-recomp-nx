@@ -348,14 +348,13 @@ void write_and_commit(const std::string &override_) {
     brls::Application::blockInputs(true);   // muted: a press while the files are written is not an error (B: poll_skip)
     // the Java's progress("Preparing"), as a dialog: the mods' preparing (S1c Task 7) can take minutes
     auto *content = new LifeBox(brls::Axis::COLUMN);
-    // S1c Task 15: the dialog's width, so its lines wrap inside it (with no width the box took its longest line's, and
-    // the dialog cut that line at its right edge: Q-S1c-8)
-    content->setWidth(DIALOG_WIDTH);
-    content->setPadding(30, 30, 20, 30);
+    dialog_lines_box(content);
     content->setFocusable(true);   // the focus stays in the dialog, not on the page under it
     content->setHideHighlight(true);
-    brls::Label *line = text_line("Preparing", false, 18);
-    brls::Label *hint = text_line("", true, 15);
+    // S1c Task 16: lines that wrap inside the dialog. The box's width (Task 15) was not what cut them off (Q-S1c-8 boot
+    // 0 still did): the focus this box takes made its labels one-line marquees (ui_util.hpp dialog_line)
+    brls::Label *line = dialog_line("Preparing", false, 18);
+    brls::Label *hint = dialog_line("", true, 15);
     content->addView(line);
     content->addView(hint);
     auto *dialog = new brls::Dialog(content);

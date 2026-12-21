@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "iro.hpp"
+#include "pace_gate.hpp"
 #include "modinfo.hpp"
 #include "mods.h"
 #include "runtimevar.hpp"
@@ -17,10 +18,14 @@
 #include "../hle/ff7_paths.h"
 #include "../hle/ff7_path_index.h"
 #include "guest_mem.h"
+#include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <regex>
 #include <set>
+#include <thread>
 
 static int g_fail, g_pass;
 #define CHECK(cond) do { if (cond) g_pass++; else { g_fail++; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -512,10 +517,10 @@ static void test_prepare_budget(const std::string &dir) {
                    "first use, ") && !has(log, "cancelled") && !has(log, "stopped"));
     // Task 12's timers: the steps' times summed across the workers, the run's MB/s; one line per mod with work
     CHECK(has_re(log, R"(\[mods\] prepare: 1 mod\(s\), .* \d+ ms, \d thread\(s\), extraction \d+ ms, read \d+ ms, unpack \d+ ms, write \d+ ms, )"
-                      R"(create \d+ ms, close \d+ ms, rename \d+ ms, mkdir \d+ ms, \d+\.\d MB/s written\n)"));
+                      R"(create \d+ ms, close \d+ ms, rename \d+ ms, mkdir \d+ ms, paused \d+ ms, \d+\.\d MB/s written\n)"));
     CHECK(!has(log, "FF7_PREPARE_RENAME"));                                   // unset: no line
     CHECK(has_re(log, R"(\[mods\] prepare: prep_sizes\.iro: 3 extracted, 0\.0 MB, \d+ ms\n)"));
-    CHECK(has_re(log, R"(\[mods\] prepare: plan \d+ ms \(0 compressed size\(s\) read in 0 read\(s\), \d+ folder\(s\) listed\)\n)"));
+    CHECK(has_re(log, R"(\[mods\] prepare: plan \d+ ms \(0 compressed size\(s\) read in 0 read\(s\), \d+ folder\(s\) listed\), paused \d+ ms\n)"));
     // the fast path: one small read of the marker
     const unsigned long long l0 = ff7_mods_test_prepare_listings();
     log = prepare_logged(dir + "/prepare_budget2.log", prep_opts(60), r, &rc);
@@ -779,8 +784,8 @@ static void test_prepare_threads_identical(const std::string &dir) {
         int rc = -1;
         const std::string log = prepare_logged(dir + "/threads4.log", prep_opts(1000), r, &rc);
         CHECK(rc == 0 && r.extracted == 6);
-        CHECK(count_of(log, std::string("[mods] prepare: FF7_PREPARE_THREADS=") + bad + " is not 1..4: 3 thread(s), the default\n") == 1);
-        CHECK(has(log, ", 3 thread(s), "));
+        CHECK(count_of(log, std::string("[mods] prepare: FF7_PREPARE_THREADS=") + bad + " is not 1..4: 1 thread(s), the default\n") == 1);
+        CHECK(has(log, ", 1 thread(s), "));
     }
     setenv_("FF7_PREPARE_THREADS", "");
 }
@@ -982,6 +987,298 @@ static void test_prepare_rename_knob(const std::string &dir) {
                                         "the default\n") == 1);
     }
     setenv_("FF7_PREPARE_RENAME", "");
+}
+
+// ---- S1c Task 16: Prepare yields to the console (pace_gate.hpp, FF7_PREPARE_PACE, one thread by default)
+// PaceRule on a clock of the test's own: virtual workers, each doing file operations of op[w] ns with cpu[w] ns of
+// unpacking between them, driven event by event as PaceGate drives the rule (a waiter asks again when its wait is over,
+// at once when the last operation in flight ends during a pause, and at stop). Checked against the rule as the brief
+// states it, measured from the operations' own times: no operation starts once 20 ms of busy time (any operation in
+// flight) has gone by since the last break (5 ms with none in flight), busy stretches between breaks stay under 20 ms
+// plus the longest operation, and no worker waits longer than the longest operation plus the pause.
+namespace pace_sim {
+struct Out {
+    int64_t end = 0, busy = 0, max_stretch = 0, max_wait = 0, paused = 0;
+    unsigned long long pauses = 0;
+    bool started_past_burst = false, all_done = true;
+};
+constexpr int64_t kMs = 1000000;
+static Out run(int64_t burst, int64_t pause, const std::vector<int64_t> &op, const std::vector<int64_t> &cpu, int ops_each,
+               int64_t stop_at = -1) {
+    ff7mods::PaceRule rule(burst, pause);
+    const size_t n = op.size();
+    std::vector<int64_t> ask(n, 0), asked_since(n, 0), op_end(n, -1);
+    std::vector<int> done(n, 0);
+    Out o;
+    int flight = 0;                       // the test's own count, from the operations' times
+    int64_t flight_since = 0, quiet_since = 0, since_break = 0;
+    bool quiet_seen = false, stopped = false;
+    for (int guard = 0; guard < 10000000; guard++) {
+        // the next event: an operation's end, then a stop, then an ask (ties: in that order, then by worker)
+        int64_t t = INT64_MAX;
+        int kind = -1;
+        size_t who = 0;
+        for (size_t w = 0; w < n; w++)
+            if (op_end[w] >= 0 && op_end[w] < t) { t = op_end[w]; kind = 0; who = w; }
+        if (!stopped && stop_at >= 0 && stop_at < t) { t = stop_at; kind = 1; }
+        for (size_t w = 0; w < n; w++)
+            if (op_end[w] < 0 && done[w] < ops_each && ask[w] < t) { t = ask[w]; kind = 2; who = w; }
+        if (kind < 0) break;
+        if (kind == 0) {
+            rule.leave(t);
+            op_end[who] = -1;
+            done[who]++;
+            if (--flight == 0) {
+                o.busy += t - flight_since;
+                since_break += t - flight_since;
+                o.max_stretch = std::max(o.max_stretch, since_break);
+                quiet_since = t;
+                quiet_seen = true;
+                if (rule.pausing())   // PaceGate::leave wakes the waiters
+                    for (size_t w = 0; w < n; w++) if (op_end[w] < 0 && done[w] < ops_each && ask[w] > t) ask[w] = t;
+            }
+            if (done[who] < ops_each) ask[who] = asked_since[who] = t + cpu[who];
+            o.end = std::max(o.end, t);
+            continue;
+        }
+        if (kind == 1) {
+            rule.stop(t);
+            stopped = true;
+            for (size_t w = 0; w < n; w++) if (op_end[w] < 0 && done[w] < ops_each && ask[w] > t) ask[w] = t;   // PaceGate::stop
+            continue;
+        }
+        const int64_t wait = rule.enter(t);
+        if (wait > 0) { ask[who] = t + wait; continue; }
+        if (flight == 0) {
+            if (quiet_seen && t - quiet_since >= pause) since_break = 0;   // a break: 5 ms with none in flight
+            flight_since = t;
+        }
+        const int64_t busy_now = since_break + (flight ? t - flight_since : 0);
+        if (!stopped && busy_now >= burst) o.started_past_burst = true;
+        flight++;
+        o.max_wait = std::max(o.max_wait, t - asked_since[who]);
+        op_end[who] = t + op[who];
+    }
+    for (size_t w = 0; w < n; w++) if (done[w] != ops_each) o.all_done = false;
+    o.paused = rule.paused_ns();
+    o.pauses = rule.pauses();
+    return o;
+}
+}  // namespace pace_sim
+
+static void test_pace_rule() {
+    using namespace pace_sim;
+    const int64_t burst = (int64_t)ff7mods::kPaceBurstMs * kMs, pause = (int64_t)ff7mods::kPacePauseMs * kMs;
+    CHECK(ff7mods::kPaceBurstMs == 20 && ff7mods::kPacePauseMs == 5);        // RemovePace's numbers, one definition
+    // one worker, back-to-back 1 ms operations: 20 ms on, 5 off, so 80% of the wall time busy, the rest paused
+    {
+        const Out o = run(burst, pause, { 1 * kMs }, { 0 }, 1000);
+        const double share = (double)o.busy / (double)o.end;
+        CHECK(o.all_done && !o.started_past_burst && o.max_stretch <= burst + 1 * kMs);
+        CHECK(share > 0.78 && share < 0.81);
+        CHECK(o.pauses >= 45 && o.max_wait <= pause);
+        CHECK(std::llabs((long long)(o.paused - (o.end - o.busy))) <= 5 * kMs);   // every idle moment was a pause
+    }
+    // three workers with operations of 3, 4 and 7 ms and some unpacking between: the cycle holds across them together
+    {
+        const Out o = run(burst, pause, { 3 * kMs, 4 * kMs, 7 * kMs }, { kMs / 2, 1 * kMs, 0 }, 300);
+        const double share = (double)o.busy / (double)o.end;
+        CHECK(o.all_done && !o.started_past_burst);
+        CHECK(o.max_stretch <= burst + 7 * kMs);                             // what was in flight at 20 ms ends first
+        CHECK(share <= (double)(burst + 7 * kMs) / (double)(burst + 7 * kMs + pause) + 0.001 && share > 0.6);
+        CHECK(o.max_wait <= 7 * kMs + pause);                                // no worker starves: one drain, one pause
+        CHECK(o.pauses > 50 && o.paused > 0);
+    }
+    // unpacking of 6 ms between 1 ms operations: a break comes by itself each time, nothing is held back
+    {
+        const Out o = run(burst, pause, { 1 * kMs }, { 6 * kMs }, 200);
+        CHECK(o.all_done && o.pauses == 0 && o.paused == 0 && o.max_wait == 0);
+    }
+    // a stop in the middle of a long pause (1 s): every waiter goes at once, none is held back again, all finish
+    {
+        const Out o = run(burst, 1000 * kMs, { 2 * kMs, 2 * kMs, 2 * kMs }, { 0, 0, 0 }, 40, 30 * kMs);
+        CHECK(o.all_done && o.pauses == 1);                                  // the one under way at the stop
+        CHECK(o.end < 30 * kMs + 40 * 2 * kMs + 1);                          // no second pause
+        CHECK(o.max_wait < 30 * kMs);
+    }
+    // the rule alone: in flight past the burst, a newcomer waits for the drain, then the pause from the last end
+    {
+        ff7mods::PaceRule r(burst, pause);
+        CHECK(r.enter(0) == 0 && r.enter(1 * kMs) == 0 && r.in_flight() == 2);
+        CHECK(r.enter(21 * kMs) == pause && r.pausing() && r.in_flight() == 2);   // drain first
+        r.leave(22 * kMs);
+        r.leave(23 * kMs);
+        CHECK(r.enter(24 * kMs) == 4 * kMs);                                 // 5 ms from the last end (23)
+        CHECK(r.enter(28 * kMs) == 0 && !r.pausing() && r.pauses() == 1);
+        CHECK(r.paused_ns() == 5 * kMs);                                     // held back with none in flight: 23..28
+        r.leave(29 * kMs);
+        r.stop(30 * kMs);
+        CHECK(r.enter(1000 * kMs) == 0 && r.stopped());                     // stopped: never again
+    }
+}
+
+// PaceGate with real threads (the steady clock): three workers with 1 ms operations stay near the duty cycle and none
+// starves; a stop during a pause of 10 s lets every waiter go at once (the join is quick); off, it does nothing.
+static void test_pace_gate_threads() {
+    using clk = std::chrono::steady_clock;
+    {
+        ff7mods::PaceGate gate(true);
+        std::mutex mu;
+        std::vector<std::pair<clk::time_point, clk::time_point>> ops;
+        std::atomic<bool> quit{false};
+        int count[3] = { 0, 0, 0 };
+        auto body = [&](int k) {
+            while (!quit.load()) {
+                {
+                    ff7mods::PaceGate::Op op(&gate);
+                    const clk::time_point a = clk::now();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    const clk::time_point b = clk::now();
+                    std::lock_guard<std::mutex> l(mu);
+                    ops.push_back({ a, b });
+                }
+                count[k]++;
+                std::this_thread::sleep_for(std::chrono::microseconds(200));   // its unpacking
+            }
+        };
+        const clk::time_point t0 = clk::now();
+        std::thread a(body, 0), b(body, 1), c(body, 2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        quit = true;
+        a.join(); b.join(); c.join();
+        const clk::time_point t1 = clk::now();
+        std::sort(ops.begin(), ops.end());
+        clk::duration busy{};
+        clk::time_point from{}, to{};
+        bool open = false;
+        for (const auto &iv : ops) {
+            if (!open || iv.first > to) { if (open) busy += to - from; from = iv.first; to = iv.second; open = true; }
+            else to = std::max(to, iv.second);
+        }
+        if (open) busy += to - from;
+        const double share = std::chrono::duration<double>(busy).count() / std::chrono::duration<double>(t1 - t0).count();
+        const int lo = std::min({ count[0], count[1], count[2] }), hi = std::max({ count[0], count[1], count[2] });
+        CHECK(share < 0.9);                                                   // 80% planned; the host's sleeps overrun
+        CHECK(gate.pauses() >= 3 && gate.paused_ms() > 0);
+        CHECK(lo > 0 && lo * 3 >= hi);                                       // none starves
+    }
+    {
+        ff7mods::PaceGate gate(true, ff7mods::PaceGate::steady_now, 20, 10000);
+        std::atomic<bool> quit{false};
+        std::atomic<int> held{0};
+        auto body = [&] {
+            while (!quit.load()) {
+                ff7mods::PaceGate::Op op(&gate);
+                if (op.waited > 0) held++;
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        };
+        std::thread a(body), b(body), c(body);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));         // by now all three wait in the 10 s pause
+        const clk::time_point s = clk::now();
+        quit = true;
+        gate.stop();
+        a.join(); b.join(); c.join();
+        CHECK(clk::now() - s < std::chrono::seconds(2));                      // the stop let them go (not 10 s later)
+        CHECK(held.load() >= 1 && gate.pauses() == 1);
+    }
+    {
+        ff7mods::PaceGate gate(false);
+        bool none_waited = true;
+        for (int i = 0; i < 100; i++) { ff7mods::PaceGate::Op op(&gate); none_waited = none_waited && op.waited == 0; }
+        CHECK(none_waited && gate.paused_ms() == 0 && gate.pauses() == 0 && !gate.on());
+    }
+}
+
+// FF7_PREPARE_PACE through Prepare (a 40 MB stored entry, one thread by default): unset, the default's line once and the
+// summary's "paused <ms> ms" (more than 0 once the file work passed 40 ms); 0, its line and paused 0 ms; the copy is the
+// same byte for byte either way; anything else, the default, one line. No FF7_PREPARE_THREADS: 1 thread, no line.
+static void test_prepare_pace_knob(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/pace", cache = sd + "/modcache", out = cache + "/pace.iro/field/big40.bin";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods");
+    const size_t n = 40u << 20;
+    std::string blob(n, '\0');
+    uint32_t x = 88172645u;
+    for (size_t i = 0; i < n; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; blob[i] = (char)(x >> 24); }
+    write_iro(sd + "/mods/pace.iro", { { "field\\big40.bin", 0, blob }, { "field\\small.bin", 0, std::string(1000, 's') } });
+    write_profile(sd + "/mods/profile.xml", "pace.iro");
+    struct Case { const char *env, *line; bool paced; };
+    const Case cases[] = {
+        { "", "[mods] prepare: FF7_PREPARE_PACE=1: file work paced, 20 ms on, 5 ms off, all threads together (the default)\n", true },
+        { "1", "[mods] prepare: FF7_PREPARE_PACE=1: file work paced, 20 ms on, 5 ms off, all threads together\n", true },
+        { "0", "[mods] prepare: FF7_PREPARE_PACE=0: file work not paced (a measurement: the console's other file users can stall)\n", false },
+        { "yes", "[mods] prepare: FF7_PREPARE_PACE=yes is not 0 or 1: file work paced, 20 ms on, 5 ms off, the default\n", true },
+    };
+    for (const Case &c : cases) {
+        fs::remove_all(cache);
+        setenv_("FF7_PREPARE_PACE", c.env);
+        CHECK(load_logged(sd + "/load.log", sd + "/mods/profile.xml", cache) == 0);
+        ff7_mods_prepare_result r{};
+        int rc = -1;
+        const std::string log = prepare_logged(sd + "/prep.log", prep_opts(1ull << 30), r, &rc);
+        CHECK(rc == 0 && r.extracted == 2 && r.failed == 0 && slurp(out) == blob);
+        CHECK(count_of(log, "FF7_PREPARE_PACE") == 1 && count_of(log, c.line) == 1);
+        CHECK(!has(log, "FF7_PREPARE_THREADS") && has(log, ", 1 thread(s), "));   // the default: one thread
+        std::smatch m;
+        const std::regex re(R"(read (\d+) ms, unpack \d+ ms, write (\d+) ms, create (\d+) ms, close (\d+) ms, rename (\d+) ms, )"
+                            R"(mkdir (\d+) ms, paused (\d+) ms, )");
+        CHECK(std::regex_search(log, m, re));
+        if (m.size() == 8) {
+            long long file_ms = 0;
+            for (int i = 1; i <= 6; i++) file_ms += std::stoll(m[i].str());
+            const long long paused = std::stoll(m[7].str());
+            if (!c.paced) CHECK(paused == 0);
+            else if (file_ms >= 40) CHECK(paused > 0);                       // 20 ms on, then a pause
+        }
+    }
+    setenv_("FF7_PREPARE_PACE", "");
+    // the plan alone (no budget): no knob read, no line
+    fs::remove_all(cache);
+    CHECK(load_logged(sd + "/load.log", sd + "/mods/profile.xml", cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    const std::string log = prepare_logged(sd + "/prep0.log", prep_opts(0), r, &rc);
+    CHECK(!has(log, "FF7_PREPARE_PACE"));
+    fs::remove_all(sd);
+}
+
+// The plan's file work goes through the same gate (S1c Task 16, from Q-S1c-8 boot 0b: a 32 s plan hitched the clock):
+// on a fresh cache every LZMA head block read and each step of every listing (the open, each entry, the close) is one
+// paced operation, and the plan line says its own pause; the fast path's marker reads go through it too, without the
+// knob's line; FF7_PREPARE_PACE=0 turns it all off.
+static void test_prepare_plan_paced(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string cache = dir + "/prepare/modcache", prof = dir + "/profile_prepare.xml";
+    for (const char *env : { "", "0" }) {
+        const bool paced = !*env;
+        setenv_("FF7_PREPARE_PACE", env);
+        fs::remove_all(cache);
+        CHECK(load_logged(dir + "/plan_paced1.log", prof, cache) == 0);
+        ff7_mods_prepare_result r{};
+        int rc = -1;
+        std::string log = prepare_logged(dir + "/plan_paced2.log", prep_opts(1ull << 40), r, &rc);
+        CHECK(rc == 0 && r.extracted > 0 && r.failed == 0);
+        std::smatch m;
+        const std::regex re(R"(\[mods\] prepare: plan \d+ ms \((\d+) compressed size\(s\) read in (\d+) read\(s\), (\d+) )"
+                            R"(folder\(s\) listed\), paused (\d+) ms\n)");
+        CHECK(std::regex_search(log, m, re));
+        if (m.size() == 5) {
+            const unsigned long long heads = std::stoull(m[1].str()), reads = std::stoull(m[2].str()),
+                                     listed = std::stoull(m[3].str()), ops = ff7_mods_test_prepare_plan_paced();
+            CHECK(heads > 0 && reads > 0 && listed > 0);                     // the profile has LZMA entries and folders
+            if (paced) CHECK(ops >= reads + 3 * listed);                      // each block; each listing's open, entries, close
+            else CHECK(ops == 0 && m[4].str() == "0");
+        }
+        // the fast path: its marker reads through the gate, and no knob line (its one line only)
+        log = prepare_logged(dir + "/plan_paced3.log", prep_opts(1ull << 40), r, &rc);
+        CHECK(rc == 0 && r.extracted == 0 && has(log, ", unchanged since the last run (inputs "));
+        CHECK(count_of(log, "[mods] prepare: ") == 1 && !has(log, "FF7_PREPARE_PACE"));
+        if (paced) CHECK(ff7_mods_test_prepare_plan_paced() >= 1);
+        else CHECK(ff7_mods_test_prepare_plan_paced() == 0);
+    }
+    setenv_("FF7_PREPARE_PACE", "");
 }
 
 // ---- Task 6 fix round 1
@@ -1682,6 +1979,9 @@ int main(int argc, char **argv) {
     test_prepare_budget(dir);
     test_prepare_wipes_stale_folder(dir);
     test_prepare_cancel(dir);
+    setenv_("FF7_PREPARE_THREADS", "3");                                     // and the pool's cancel, paced (Task 16)
+    test_prepare_cancel(dir);
+    setenv_("FF7_PREPARE_THREADS", "");
     test_prepare_space_stop(dir);
     test_prepare_fair_share(dir);
     test_prepare_fast_path(dir);
@@ -1689,6 +1989,10 @@ int main(int argc, char **argv) {
     test_prepare_stored_streaming(dir);
     test_prepare_progress_measures(dir);
     test_prepare_rename_knob(dir);
+    test_pace_rule();
+    test_pace_gate_threads();
+    test_prepare_pace_knob(dir);
+    test_prepare_plan_paced(dir);
     test_prune_paced(dir);
     test_prepare_lzs_bound(dir);
     test_prepare_present_used(dir);

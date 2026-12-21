@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include <vector>
 #include "iro.hpp"
+#include "pace_gate.hpp"
 #include "modinfo.hpp"
 #include "runtimevar.hpp"
 #include "pugixml.hpp"
@@ -97,9 +98,12 @@ bool mkdirs(const std::string &path) {
 // was thousands of them, 48 s of a start with Enhanced Stock UI and Finishing Touch (issue #76).
 struct DirEnt { std::string name; bool dir; };
 std::unordered_map<std::string, std::vector<DirEnt>> g_dirs;
-std::vector<DirEnt> read_dir(const std::string &dir) {
+// gate (may be null): each step of the listing (the open, each entry read, the close) one paced file operation
+// (Prepare's plan, S1c Task 16: a cache folder can hold thousands of entries)
+std::vector<DirEnt> read_dir(const std::string &dir, PaceGate *gate) {
     std::vector<DirEnt> out;
 #if defined(_WIN32)
+    (void)gate;
     _finddata_t fd;
     intptr_t h = _findfirst((dir + "/*").c_str(), &fd);
     if (h != -1) {
@@ -110,18 +114,28 @@ std::vector<DirEnt> read_dir(const std::string &dir) {
         _findclose(h);
     }
 #else
-    if (DIR *d = opendir(dir.c_str())) {
-        while (dirent *e = readdir(d)) {
+    DIR *d;
+    {
+        PaceGate::Op op(gate);
+        d = opendir(dir.c_str());
+    }
+    if (d) {
+        for (;;) {
+            PaceGate::Op op(gate);
+            dirent *e = readdir(d);
+            if (!e) break;
             if (!std::strcmp(e->d_name, ".") || !std::strcmp(e->d_name, "..")) continue;
             // the directory says which names are folders: no stat per file (slow on an SD card)
             const bool sub = e->d_type == DT_DIR || (e->d_type != DT_REG && is_dir(dir + "/" + e->d_name));
             out.push_back({ e->d_name, sub });
         }
+        PaceGate::Op op(gate);
         closedir(d);
     }
 #endif
     return out;
 }
+std::vector<DirEnt> read_dir(const std::string &dir) { return read_dir(dir, nullptr); }
 const std::vector<DirEnt> &dir_entries(const std::string &dir) {
     auto it = g_dirs.find(dir);
     if (it != g_dirs.end()) return it->second;
@@ -325,13 +339,12 @@ std::string cache_name(const std::string &file) {
     return n.empty() || n == "." || n == ".." ? std::string("_") : n;
 }
 
-// A big removal's pace (S1c Task 15): kRemoveBurstMs of removing, then kRemovePauseMs of none, so the console's file
-// system service (shared by every process: the launcher's screen and the network stood still for the length of a 22 GB
-// delete with no gap) gets a break. The same rule as the launcher's cache_refresh.cpp. Lines on stderr, each with the
-// steady clock ("at <ms>"), so a stall can be measured from the log: the start, every kRemoveLogEvery entries, and the
-// end with the totals and the slowest single entry.
-constexpr int kRemoveBurstMs = 20;
-constexpr int kRemovePauseMs = 5;
+// A big removal's pace (S1c Task 15): kPaceBurstMs of removing, then kPacePauseMs of none (pace_gate.hpp: the one
+// definition, Prepare's extraction has the same duty cycle), so the console's file system service (shared by every
+// process: the launcher's screen and the network stood still for the length of a 22 GB delete with no gap) gets a break.
+// The same rule as the launcher's cache_refresh.cpp. Lines on stderr, each with the steady clock ("at <ms>"), so a stall
+// can be measured from the log: the start, every kRemoveLogEvery entries, and the end with the totals and the slowest
+// single entry.
 constexpr unsigned long long kRemoveLogEvery = 5000;
 struct RemovePace {
     using clock = std::chrono::steady_clock;
@@ -342,8 +355,8 @@ struct RemovePace {
     static long long ms(clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); }
     static long long at() { return ms(clock::now().time_since_epoch()); }
     explicit RemovePace(std::string w) : what(std::move(w)) {
-        std::fprintf(stderr, "[mods] removing %s: paced (%d ms on, %d ms off); at %lld ms\n", what.c_str(), kRemoveBurstMs,
-                     kRemovePauseMs, at());
+        std::fprintf(stderr, "[mods] removing %s: paced (%d ms on, %d ms off); at %lld ms\n", what.c_str(), kPaceBurstMs,
+                     kPacePauseMs, at());
     }
     void step() {   // after each entry removed (or not)
         const clock::time_point now = clock::now();
@@ -352,8 +365,8 @@ struct RemovePace {
         if (++entries % kRemoveLogEvery == 0)
             std::fprintf(stderr, "[mods] removing %s: %llu entries, %lld ms, slowest entry %lld ms; at %lld ms\n", what.c_str(),
                          entries, ms(now - start), slowest_ns / 1000000, at());
-        if (now - burst < std::chrono::milliseconds(kRemoveBurstMs)) return;
-        std::this_thread::sleep_for(std::chrono::milliseconds(kRemovePauseMs));
+        if (now - burst < std::chrono::milliseconds(kPaceBurstMs)) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(kPacePauseMs));
         last = burst = clock::now();
         paused_ns += (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(burst - now).count();
     }
@@ -636,23 +649,31 @@ struct ExtractTimes { uint64_t read_ns = 0, unpack_ns = 0, write_ns = 0, create_
 // whole extraction), and noted to the path index before it returns (a redirect hands the path out next). A stored entry
 // is copied in 1 MB pieces, `cancel` (may be empty) asked before each; a compressed one is unpacked whole
 // (IroArchive::read). *bytes: the bytes written. A failure logs one line; a cancelled one leaves no .part. Shared by
-// materialize (first use: rd and t null, the archive's own reads) and ff7_mods_prepare (rd: the worker's own handle on
-// the archive; t: its timers, a clock read per step of the entry, and per 1 MB piece of a stored copy). direct
-// (Prepare's FF7_PREPARE_RENAME=0, a measurement knob): written straight to out, no .part and no rename; a failure or a
-// cancel removes out (a power loss mid-write leaves it truncated: never the default).
+// materialize (first use: rd, t and gate null, the archive's own reads) and ff7_mods_prepare (rd: the worker's own handle
+// on the archive; t: its timers, a clock read per step of the entry, and per 1 MB piece of a stored copy; gate: the
+// workers' pace, S1c Task 16: each file operation (the read, the create, each write, the flush and close, the removals,
+// the rename) waits its turn, the unpacking does not; the time held back is in none of t's timers). direct (Prepare's
+// FF7_PREPARE_RENAME=0, a measurement knob): written straight to out, no .part and no rename; a failure or a cancel
+// removes out (a power loss mid-write leaves it truncated: never the default).
 enum class Extracted { ok, cannot_read, cannot_write, cancelled };
 Extracted extract_entry(const Mod &m, const IroArchive::Entry &e, const std::string &out, const std::function<bool()> &cancel,
-                        uint64_t *bytes, const IroReader *rd, ExtractTimes *t, bool direct) {
+                        uint64_t *bytes, const IroReader *rd, ExtractTimes *t, bool direct, PaceGate *gate) {
     *bytes = 0;
     const bool stored = (e.flags & 0xFu) == 0;
     std::vector<uint8_t> data;
     uint64_t t0 = t ? steady_ns() : 0;
     auto lap = [&](uint64_t ExtractTimes::*into) { if (t) { const uint64_t now = steady_ns(); t->*into += now - t0; t0 = now; } };
+    // a file operation's turn (gate): the time it was held back is kept out of the lap it is in
+    auto held = [&](const PaceGate::Op &op) { if (t) t0 += (uint64_t)op.waited; };
     if (!stored) {
         bool got;
         if (rd) {
             std::vector<uint8_t> raw;
-            got = rd->read_stored_bytes(e, raw);
+            {
+                PaceGate::Op op(gate);
+                held(op);
+                got = rd->read_stored_bytes(e, raw);
+            }
             lap(&ExtractTimes::read_ns);
             got = got && IroArchive::unpack(e, raw, data);
             lap(&ExtractTimes::unpack_ns);
@@ -665,7 +686,12 @@ Extracted extract_entry(const Mod &m, const IroArchive::Entry &e, const std::str
         }
     }
     const std::string tmp = direct ? out : out + ".part";
-    std::FILE *f = std::fopen(tmp.c_str(), "wb");
+    std::FILE *f;
+    {
+        PaceGate::Op op(gate);
+        held(op);
+        f = std::fopen(tmp.c_str(), "wb");
+    }
     lap(&ExtractTimes::create_ns);
     if (!f) { std::fprintf(stderr, "[mods] cannot write %s\n", tmp.c_str()); return Extracted::cannot_write; }
     bool said_stop = false;
@@ -674,24 +700,39 @@ Extracted extract_entry(const Mod &m, const IroArchive::Entry &e, const std::str
         const std::function<bool()> asked = [&] { return said_stop = cancel && cancel(); };
         if (rd) {
             IroCopyTimes ct;
-            ok = rd->copy_stored(e, f, asked, t ? &ct : nullptr);
+            ok = rd->copy_stored(e, f, asked, t ? &ct : nullptr, gate);
             if (t) { t->read_ns += ct.read_ns; t->write_ns += ct.write_ns; t0 = steady_ns(); }
         } else {
             ok = m.iro->copy_stored(e, f, asked);
         }
     } else {
+        PaceGate::Op op(gate);
+        held(op);
         ok = data.empty() || std::fwrite(data.data(), 1, data.size(), f) == data.size();
     }
     // timed: what stdio still holds is written now, so the write's time is the writes' and the close's only the close's
     if (t) {
-        if (ok && std::fflush(f) != 0) ok = false;
+        {
+            PaceGate::Op op(gate);
+            held(op);
+            if (ok && std::fflush(f) != 0) ok = false;
+        }
         lap(&ExtractTimes::write_ns);
     }
     const bool write_error = std::ferror(f) != 0;
-    const bool closed = std::fclose(f) == 0;
+    bool closed;
+    {
+        PaceGate::Op op(gate);
+        held(op);
+        closed = std::fclose(f) == 0;
+    }
     lap(&ExtractTimes::close_ns);
     if (!ok || !closed) {
-        std::remove(tmp.c_str());
+        {
+            PaceGate::Op op(gate);
+            held(op);
+            std::remove(tmp.c_str());
+        }
         if (direct) ff7_pathindex_note(out.c_str(), FF7PI_REMOVED);   // made by the fopen above, gone again
         lap(&ExtractTimes::close_ns);
         if (said_stop) return Extracted::cancelled;
@@ -704,17 +745,24 @@ Extracted extract_entry(const Mod &m, const IroArchive::Entry &e, const std::str
         *bytes = stored ? e.length : data.size();
         return Extracted::ok;
     }
-    if (std::rename(tmp.c_str(), out.c_str()) != 0) {      // Windows will not rename over a file
-        std::remove(out.c_str());
-        if (std::rename(tmp.c_str(), out.c_str()) != 0) {
-            std::remove(tmp.c_str());
-            lap(&ExtractTimes::rename_ns);
-            ff7_pathindex_note(out.c_str(), FF7PI_CHANGED);   // out may be gone now
-            std::fprintf(stderr, "[mods] cannot write %s (the rename from .part failed)\n", out.c_str());
-            return Extracted::cannot_write;
+    bool renamed = false;
+    {
+        PaceGate::Op op(gate);
+        held(op);
+        if (std::rename(tmp.c_str(), out.c_str()) == 0) {
+            renamed = true;
+        } else {                                           // Windows will not rename over a file
+            std::remove(out.c_str());
+            renamed = std::rename(tmp.c_str(), out.c_str()) == 0;
+            if (!renamed) std::remove(tmp.c_str());
         }
     }
     lap(&ExtractTimes::rename_ns);
+    if (!renamed) {
+        ff7_pathindex_note(out.c_str(), FF7PI_CHANGED);   // out may be gone now
+        std::fprintf(stderr, "[mods] cannot write %s (the rename from .part failed)\n", out.c_str());
+        return Extracted::cannot_write;
+    }
     // there now, before the redirect hands the path out: the path index (FFNx's fopen asks it after the mapping) must
     // not answer "missing" for a file this first use has just extracted into a folder it listed without it
     ff7_pathindex_note_moved(tmp.c_str(), out.c_str(), FF7PI_FILE);
@@ -765,7 +813,7 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
     size_t slash = out.rfind('/');
     if (slash != std::string::npos) mkdirs(out.substr(0, slash));
     uint64_t bytes = 0;
-    if (extract_entry(m, *e, out, nullptr, &bytes, nullptr, nullptr, false) != Extracted::ok) return std::string();
+    if (extract_entry(m, *e, out, nullptr, &bytes, nullptr, nullptr, false, nullptr) != Extracted::ok) return std::string();
     FF7R_PERF(ff7r_perf_extract(extract_t0, bytes, out.c_str()));
     {
         std::unique_lock<std::mutex> lk(cl.lock);
@@ -974,12 +1022,21 @@ constexpr uint64_t kLzsTooBig = (kTooBig / 144 - 1) * 17;
 constexpr int kPrepareVersion = 2;
 uint64_t g_prepare_listings;                // folders Prepare has listed (ff7_mods_test_prepare_listings), under g.lock
 uint64_t g_prepare_heads;                   // LZMA heads Prepare has read (ff7_mods_test_prepare_heads), under g.lock
+uint64_t g_prepare_plan_paced;              // the last run's file operations through its gate before the extraction
+                                            // (the fast path's, the plan's: ff7_mods_test_prepare_plan_paced), under g.lock
 constexpr uint64_t kInflightCap = 192ull << 20;   // unpacked bytes the workers hold in memory at once (Task 12)
 constexpr size_t kReadersPerWorker = 8;     // archives a worker keeps open (IroReader), the one used longest ago closed first
-constexpr int kPrepareThreadsDefault = 3;
+// One thread on every console (S1c Task 16). Q-S1c-8 boot 0, the first run of 3 threads on a console (Switch 1): the
+// launcher's clock, HOME, ping and FTP stopped as the unpacking began and never came back in 15 minutes, while the card's
+// file times show the workers kept writing all along (Echo-S's battle voices, then its movies): three streams of file
+// requests with no gap starved the whole console's file system service. One thread's extraction is 84% file work and
+// 16% unpacking (Q-S1c-8 boot 1: read 7%, write 45%, file operations 31%, unpack 16% of 3468 s), so more threads can
+// save at most the 16% when the card does one request at a time. FF7_PREPARE_THREADS (1..4) stays, for the console's A/B
+// with the file priority and the pace (NX_NOTES).
+constexpr int kPrepareThreadsDefault = 1;
 
 // FF7_PREPARE_THREADS: Prepare's worker threads, the caller's included (1: one entry at a time, on the caller's thread;
-// default 3). Read at each run; set, it is one line; not a number in 1..4, the default, one line.
+// the default). Read at each run; set, it is one line; not a number in 1..4, the default, one line.
 int prepare_threads() {
     const char *e = std::getenv("FF7_PREPARE_THREADS");
     if (!e || !*e) return kPrepareThreadsDefault;
@@ -1012,6 +1069,57 @@ bool prepare_rename() {
     std::fprintf(stderr, "[mods] prepare: FF7_PREPARE_RENAME=%s is not 0 or 1: .part, then renamed, the default\n", e);
     return true;
 }
+
+// FF7_PREPARE_PACE (S1c Task 16, a measurement knob, mods.h): 1 (the default) Prepare's file work paced (PaceGate:
+// kPaceBurstMs on, kPacePauseMs off; the plan's and the workers' together); 0 not paced. Read at each run with a budget;
+// said (one line either way) when the run is not the fast path.
+bool prepare_pace(bool say) {
+    const char *e = std::getenv("FF7_PREPARE_PACE");
+    if (!e || !*e || !std::strcmp(e, "1")) {
+        if (say)
+            std::fprintf(stderr, "[mods] prepare: FF7_PREPARE_PACE=%s: file work paced, %d ms on, %d ms off, all threads "
+                                 "together%s\n", e && *e ? e : "1", kPaceBurstMs, kPacePauseMs, e && *e ? "" : " (the default)");
+        return true;
+    }
+    if (!std::strcmp(e, "0")) {
+        if (say)
+            std::fprintf(stderr, "[mods] prepare: FF7_PREPARE_PACE=0: file work not paced (a measurement: the console's "
+                                 "other file users can stall)\n");
+        return false;
+    }
+    if (say)
+        std::fprintf(stderr, "[mods] prepare: FF7_PREPARE_PACE=%s is not 0 or 1: file work paced, %d ms on, %d ms off, the "
+                             "default\n", e, kPaceBurstMs, kPacePauseMs);
+    return true;
+}
+
+#if defined(__SWITCH__)
+// The file priority of this thread's file system requests (S1c Task 16): background while it lives, so the console's own
+// file work (the system's, the launcher's screen, sys-ftpd) goes first. fsSetPriority is per thread: libnx keeps it in a
+// thread-local (fs.o's g_fsPriority, a TLS variable that every fsp-srv command of the thread sends as its priority:
+// fs.h "all filesystem commands issued within the current thread"), so it changes nothing for the process's other
+// threads. Before 5.0.0 it does nothing (fs.h: [5.0.0+]). libnx has no getter: the priority this restores is
+// FsPriority_Normal, libnx's own initial value, which nothing else in this program changes (no other fsSetPriority call).
+// On the caller's thread (the launcher's pool job) it lives for the rest of ff7_mods_prepare, and is restored on every
+// way out (a return, an exception, a cancel); on a worker thread for the worker's life.
+struct BackgroundFsPriority {
+    const bool on;
+    explicit BackgroundFsPriority(bool set) : on(set) { if (on) fsSetPriority(FsPriority_Background); }
+    ~BackgroundFsPriority() { if (on) fsSetPriority(FsPriority_Normal); }
+    BackgroundFsPriority(const BackgroundFsPriority &) = delete;
+    BackgroundFsPriority &operator=(const BackgroundFsPriority &) = delete;
+    static void say() {   // the run's one line (the caller's)
+        if (hosversionAtLeast(5, 0, 0)) {
+            std::fprintf(stderr, "[mods] prepare: file priority: background\n");
+        } else {
+            const u32 v = hosversionGet();
+            std::fprintf(stderr, "[mods] prepare: file priority: not set (fsSetPriority needs system 5.0.0 or later, this is "
+                                 "%u.%u.%u): normal\n", (unsigned)HOSVER_MAJOR(v), (unsigned)HOSVER_MINOR(v),
+                         (unsigned)HOSVER_MICRO(v));
+        }
+    }
+};
+#endif
 
 // The merged queue (Task 12): the mods' lists walked as one, each step taking the next entry of the mod with the fewest
 // stored bytes taken so far (ties: the earlier list, the profile's order). take(list, i) says whether entry i of that list
@@ -2104,6 +2212,10 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         mk.run = rh;
         return mk;
     };
+    // S1c Task 16: Prepare's file work paced, one gate for the whole run: the fast path's marker reads, the plan's
+    // (stamps, LZMA heads, markers, listings) and the workers'. Its line after the fast path (which says only its own).
+    PaceGate gate(o.budget_bytes ? prepare_pace(false) : false);
+    g_prepare_plan_paced = 0;
     if (o.budget_bytes) {
         std::vector<Marker> marks(g.mods.size());
         bool same = true;
@@ -2111,7 +2223,10 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             const Mod &m = *g.mods[mi];
             if (!m.iro || plan[mi].empty()) continue;
             Marker &mk = marks[mi];
-            if (m.cache_trusted) mk = read_marker(join(g.cache, m.cache_dir));
+            if (m.cache_trusted) {
+                PaceGate::Op op(&gate);
+                mk = read_marker(join(g.cache, m.cache_dir));
+            }
             same = m.cache_trusted && mk.ok && mk.run == run_hex &&
                    (uint64_t)mk.files + mk.big + mk.over + mk.unreadable == plan[mi].size();
         }
@@ -2137,6 +2252,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                     for (const IroArchive::Entry *e : plan[mi]) touch_cache_use_locked(cache_path(m, e->name), 0, false);
             }
             r.ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            g_prepare_plan_paced = gate.ops();
             mods_done = mods_total;
             report(true);
             std::fprintf(stderr, "[mods] prepare: %u mod(s), %u files planned, %u present, 0 extracted (0.0 MB), %u over the "
@@ -2147,6 +2263,13 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     }
     const int threads = o.budget_bytes ? prepare_threads() : 1;
     const bool part_rename = o.budget_bytes ? prepare_rename() : true;
+    // S1c Task 16: the pace's line (the gate: above); this thread's file requests at the background priority from here
+    // (the plan's reads, a stale folder's removal, its share of the extraction) to the return, restored on every way out
+    if (o.budget_bytes) prepare_pace(true);
+#if defined(__SWITCH__)
+    BackgroundFsPriority fs_priority(o.budget_bytes != 0);
+    if (o.budget_bytes) BackgroundFsPriority::say();
+#endif
     report(true);   // Checking, 0 of mods_total: shown at once (the plan's first mod can take seconds)
 
     // An archive mod's part of the run.
@@ -2199,9 +2322,19 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         // copy of the archive: emptied and stamped anew, once, so its files are trusted from now on (D7).
         if (!m.cache_trusted) {
             if (m.size < 0 || m.mtime < 0) { give_up("the archive's size and time cannot be read"); continue; }
-            const std::string stamp = join(folder, kStampName), want = stamp_line(m), have = read_small(stamp);
+            const std::string stamp = join(folder, kStampName), want = stamp_line(m);
+            std::string have;
+            bool there;
+            {
+                PaceGate::Op op(&gate);
+                have = read_small(stamp);
+            }
             if (have != want) {
-                if (is_dir(folder)) {
+                {
+                    PaceGate::Op op(&gate);
+                    there = is_dir(folder);
+                }
+                if (there) {
                     // shown: "Removing old files of <mod>…" (a pre-stamp folder can be gigabytes), then Checking again
                     phase = FF7_MODS_PREPARE_REMOVING;
                     report(true);
@@ -2215,7 +2348,12 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                                          "again\n", m.name.c_str(), folder.c_str(),
                                  have.empty() ? "it has no stamp: made before stamps" : "its stamp is another copy of the archive's");
                 }
-                if (!mkdirs(folder) || !write_stamp(stamp, want)) {
+                bool stamped;
+                {
+                    PaceGate::Op op(&gate);
+                    stamped = mkdirs(folder) && write_stamp(stamp, want);
+                }
+                if (!stamped) {
                     give_up("its mod cache folder " + folder + " cannot be made and stamped");
                     continue;
                 }
@@ -2231,7 +2369,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         std::sort(heads.begin(), heads.end(), [](const IroArchive::Entry *a, const IroArchive::Entry *b) { return a->offset < b->offset; });
         std::vector<int64_t> head_size;
         if (!heads.empty()) {
-            head_reads += m.iro->lzma_sizes(heads, head_size);
+            head_reads += m.iro->lzma_sizes(heads, head_size, &gate);
             sizes_read += (unsigned)heads.size();
             g_prepare_heads += heads.size();
         }
@@ -2299,7 +2437,11 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         cur_mod = m.name.c_str();
         const size_t todo_n = plan[w.mi].size();
         {
-            const Marker mk = read_marker(w.folder);
+            Marker mk;
+            {
+                PaceGate::Op op(&gate);
+                mk = read_marker(w.folder);
+            }
             if (mk.ok && mk.picks == hex && (uint64_t)mk.files + mk.big + mk.over + mk.unreadable == todo_n) {
                 w.marker_ok = true;
                 w.left = 0;
@@ -2320,6 +2462,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 // so the next run can be the fast path. Under cl.lock, and only while it is there: the eviction removes it
                 // under cl.lock when it deletes one of the mod's files, and it is never written back for a file gone.
                 const std::string marker = join(w.folder, kPreparedName);
+                PaceGate::Op op(&gate);
                 if (mk.run != run_hex && is_file(marker)) {
                     char line[192];
                     std::snprintf(line, sizeof line, "ff7r-prepared %d %s %llu %u %u %u %u %s\n", kPrepareVersion, hex, mk.used,
@@ -2342,7 +2485,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         }
         auto list = [&](const std::string &rel) {
             g_prepare_listings++;
-            for (const DirEnt &d : read_dir(rel.empty() ? w.folder : w.folder + "/" + rel))
+            for (const DirEnt &d : read_dir(rel.empty() ? w.folder : w.folder + "/" + rel, &gate))
                 (d.dir ? w.dirs : files).insert(rel.empty() ? d.name : rel + "/" + d.name);
         };
         if (!w.picks.empty()) list("");
@@ -2365,9 +2508,13 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     const long long plan_ms =
         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - plan_t0).count();
     // what the plan took (the LZMA heads read, the folders listed), before any entry is extracted
+    // (S1c Task 16) the plan's own pauses on its line; the summary's "paused" is the extraction's
+    const long long plan_paused_ms = gate.paused_ms();
+    g_prepare_plan_paced = gate.ops();
     if (o.budget_bytes && !works.empty())
-        std::fprintf(stderr, "[mods] prepare: plan %lld ms (%u compressed size(s) read in %u read(s), %llu folder(s) listed)\n",
-                     plan_ms, sizes_read, head_reads, (unsigned long long)(g_prepare_listings - listings0));
+        std::fprintf(stderr, "[mods] prepare: plan %lld ms (%u compressed size(s) read in %u read(s), %llu folder(s) listed), "
+                             "paused %lld ms\n", plan_ms, sizes_read, head_reads,
+                     (unsigned long long)(g_prepare_listings - listings0), plan_paused_ms);
 
     // 4. The queued picks extracted in the merged queue's order by `threads` workers (the caller's thread one of them; all
     // joined before this returns), each with its own handle on each archive (IroReader: the archive's FILE* is never
@@ -2414,10 +2561,19 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         for (size_t k = 1; k < want && !order_cores.empty(); k++) core_of[k] = order_cores[(k - 1) % order_cores.size()];
     }
 #endif
+    // the run stops (qmu held): no entry starts after it, and the gate holds no one back again (a worker waiting for its
+    // turn goes at once, finishes the entry it has, and sees the stop)
+    auto halt_locked = [&] {
+        stop = true;
+        gate.stop();
+        qcv.notify_all();
+    };
     auto worker = [&](size_t k) {
         (void)k;
 #if defined(__SWITCH__)
         if (k > 0 && core_of[k] >= 0) core_rc[k] = svcSetThreadCoreMask(CUR_THREAD_HANDLE, core_of[k], (u32)core_mask);
+        // before its first file operation (the caller's thread, k 0, has had it since the plan: fs_priority)
+        BackgroundFsPriority worker_priority(k > 0);
 #endif
         ExtractTimes tm;
         try {
@@ -2426,7 +2582,12 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             auto reader_for = [&](size_t mi) -> const IroReader * {
                 auto at = std::find(open.begin(), open.end(), mi);
                 if (at != open.end()) { open.erase(at); open.push_back(mi); return readers[mi].get(); }
-                if (open.size() >= kReadersPerWorker) { readers[open.front()].reset(); open.erase(open.begin()); }
+                if (open.size() >= kReadersPerWorker) {
+                    PaceGate::Op op(&gate);   // its close
+                    readers[open.front()].reset();
+                    open.erase(open.begin());
+                }
+                PaceGate::Op op(&gate);       // its open
                 const uint64_t r0 = steady_ns();
                 readers[mi] = std::make_unique<IroReader>(*g.mods[mi]->iro);
                 tm.read_ns += steady_ns() - r0;
@@ -2441,8 +2602,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 }
                 if (stop_asked()) {
                     std::lock_guard<std::mutex> l(qmu);
-                    stop = true;
-                    qcv.notify_all();
+                    halt_locked();
                     break;
                 }
                 std::unique_lock<std::mutex> l(qmu);
@@ -2450,15 +2610,14 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                     return stop || cancel_seen.load() || next >= jobs.size() || inflight == 0 ||
                            inflight + jobs[next].charge <= kInflightCap;
                 });
-                if (cancel_seen.load()) { stop = true; qcv.notify_all(); }   // asked while this one waited: none starts
+                if (cancel_seen.load()) halt_locked();   // asked while this one waited: none starts
                 if (stop || next >= jobs.size()) break;
                 const Job j = jobs[next];
                 Work &w = works[j.w];
                 const Pick pk = w.picks[j.pick];
                 if (room_known && (committed >= room || pk.size > room - committed)) {
                     r.space_stop = 1;
-                    stop = true;
-                    qcv.notify_all();
+                    halt_locked();
                     break;
                 }
                 next++;
@@ -2483,6 +2642,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                     if (slash != std::string::npos) {
                         std::lock_guard<std::mutex> dl(dir_mu);
                         if (!w.dirs.count(rel.substr(0, slash))) {
+                            PaceGate::Op op(&gate);
                             const uint64_t d0 = steady_ns();
                             mkdirs(w.folder + "/" + rel.substr(0, slash));
                             tm.mkdir_ns += steady_ns() - d0;
@@ -2500,16 +2660,23 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                             partial = now;
                             report(false);
                             return false;
-                        }, &bytes, rd, &tm, !part_rename);
+                        }, &bytes, rd, &tm, !part_rename, &gate);
                 } catch (const std::bad_alloc &) {
                     oom = true;   // its .part (if it was made) removed below: none is left
                 }
                 bytes_done -= partial;
                 if (oom && !out.empty()) {   // (direct: the file itself, which was not there before: it was queued)
-                    try { remove_tree(part_rename ? out + ".part" : out); } catch (const std::bad_alloc &) {}
+                    try {
+                        PaceGate::Op op(&gate);
+                        remove_tree(part_rename ? out + ".part" : out);
+                    } catch (const std::bad_alloc &) {}
                 }
                 // the card filled up under it: stopped, as for the free space it keeps (asked outside the queue's lock)
-                const int64_t now_free = !oom && rd && x == Extracted::cannot_write ? free_bytes(g.cache) : -1;
+                int64_t now_free = -1;
+                if (!oom && rd && x == Extracted::cannot_write) {
+                    PaceGate::Op op(&gate);
+                    now_free = free_bytes(g.cache);
+                }
                 bool done = false;
                 {
                     std::lock_guard<std::mutex> l2(qmu);
@@ -2541,14 +2708,14 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                         r.bytes_extracted += bytes;
                         done = true;
                     } else if (x == Extracted::cancelled) {
-                        stop = true;      // left as it is: no marker
+                        halt_locked();    // left as it is: no marker
                     } else if (x == Extracted::cannot_read) {
                         w.unreadable++;   // its line said so: left to first use
                         w.left--;
                         done = true;
                     } else if (now_free >= 0 && (uint64_t)now_free < reserve + pk.size) {
                         r.space_stop = 1;
-                        stop = true;
+                        halt_locked();
                     } else {
                         w.failed++;       // a write failed (its line said why): no marker, so the next Play tries again
                         w.left--;
@@ -2563,13 +2730,14 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 }
                 report(false);
             }
+            PaceGate::Op op(&gate);   // the archives' handles closed
+            readers.clear();
         } catch (const std::exception &ex) {
             // anything else a worker cannot go on from: the run stops (no entry starts after it; the mods it leaves
             // unfinished get no marker); never out of the worker, so every thread is joined
             std::fprintf(stderr, "[mods] prepare: a worker stopped (%s): the run stops\n", ex.what());
             std::lock_guard<std::mutex> l(qmu);
-            stop = true;
-            qcv.notify_all();
+            halt_locked();
         }
         std::lock_guard<std::mutex> l(qmu);
         times.read_ns += tm.read_ns;
@@ -2663,11 +2831,13 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     const double secs = extract_ms > 0 ? (double)extract_ms / 1000.0 : 0.001;
     std::fprintf(stderr, "[mods] prepare: %u mod(s), %u files planned, %u present, %u extracted (%.1f MB), %u over the budget, "
                          "%u left to first use, %lld ms%s%s%s, %d thread(s), extraction %lld ms, read %lld ms, unpack %lld ms, "
-                         "write %lld ms, create %lld ms, close %lld ms, rename %lld ms, mkdir %lld ms, %.1f MB/s written\n",
+                         "write %lld ms, create %lld ms, close %lld ms, rename %lld ms, mkdir %lld ms, paused %lld ms, "
+                         "%.1f MB/s written\n",
                  r.mods, r.planned, r.present, r.extracted, mb(r.bytes_extracted), r.over_budget, r.too_big, r.ms,
                  r.cancelled ? ", cancelled" : "", r.space_stop ? ", stopped: card nearly full" : "", failed_s, ran, extract_ms,
                  ms_of(times.read_ns), ms_of(times.unpack_ns), ms_of(times.write_ns), ms_of(times.create_ns),
-                 ms_of(times.close_ns), ms_of(times.rename_ns), ms_of(times.mkdir_ns), mb(r.bytes_extracted) / secs);
+                 ms_of(times.close_ns), ms_of(times.rename_ns), ms_of(times.mkdir_ns), gate.paused_ms() - plan_paused_ms,
+                 mb(r.bytes_extracted) / secs);
     return 0;
 }
 
@@ -2683,6 +2853,11 @@ extern "C" void ff7_mods_test_prepare_plan(ff7_mods_plan_cb cb, void *ctx) {
         cb(g.mods[idx[li]]->name.c_str(), e->name.c_str(), e->length, entry_compressed(*e), ctx);
         return true;
     });
+}
+
+extern "C" unsigned long long ff7_mods_test_prepare_plan_paced(void) {
+    std::lock_guard<std::mutex> lk(g.lock);
+    return g_prepare_plan_paced;
 }
 
 extern "C" unsigned long long ff7_mods_test_prepare_listings(void) {

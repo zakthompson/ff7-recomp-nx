@@ -496,12 +496,13 @@ first use, before the game starts, so no frame pays for an extraction. The budge
 cache's size limit when one is set; the run stops when the card has less than 1 GB free. The mods share the budget
 fairly: the merged queue walks the mods' lists as one, each step taking the next entry of the mod with the fewest stored
 bytes taken so far (ties: the profile's order), each list keeping its own order, so one huge mod cannot use up the
-budget before the others get theirs. The entries are unpacked on worker threads: `FF7_PREPARE_THREADS` (default 3,
-range 1..4, the caller's thread included; 1 is one entry at a time) in `config/env.txt` sets how many, and the log says
-which cores they run on (`[mods] prepare: cores: ...`). The summary line ends with the timers: extraction ms, read,
+budget before the others get theirs. The entries can be unpacked on worker threads: `FF7_PREPARE_THREADS` (default 1
+since Task 16, range 1..4, the caller's thread included; 1 is one entry at a time) in `config/env.txt` sets how many, and
+the log says which cores the extra ones run on (`[mods] prepare: cores: ...`). The summary line ends with the timers: extraction ms, read,
 unpack and write ms, then the file operations one by one (Task 15): `create` (the copy's fopen), `close` (its fclose,
-and a removal after a failure), `rename` (the `.part`'s rename) and `mkdir` (the folders made), and MB/s written
-(extracted MB over the extraction's time); the per-mod lines before it give each mod's files, MB and ms.
+and a removal after a failure), `rename` (the `.part`'s rename) and `mkdir` (the folders made), `paused` (Task 16: the
+time the pace held file work back) and MB/s written (extracted MB over the extraction's time); the per-mod lines before
+it give each mod's files, MB and ms.
 
 `FF7_PREPARE_RENAME` (Task 15) is a measurement knob, for an A/B of the rename's cost on the card: 1 (the default)
 writes each copy as `.part` and renames it once whole; 0 writes it straight to its final name, with no rename (a
@@ -519,7 +520,7 @@ deleted, "Preparing mods…" while the mods are read, "Checking mods: n of m" du
 stamp, LZMA heads, marker and listings), then "Unpacking mods: x of y GB (n files)", where y and n count only what
 is being unpacked (files already there are not in them). The time left follows: the bytes still to unpack over the
 rate of the last 30 s of unpacking, shown from 10 s of unpacking and 1% of its bytes (`Play::PrepareTimeLeft`). Its
-text wraps inside the dialog. Q-S1c-8's first figure (over 800 minutes, then falling fast) came from the old estimate:
+text wraps inside the dialog (Task 16; see "Prepare yields to the console" for why Task 15's width did not do it). Q-S1c-8's first figure (over 800 minutes, then falling fast) came from the old estimate:
 the time since the dialog opened (the 22 GB delete and the plan included) over all the planned bytes (the files
 already there included).
 
@@ -546,6 +547,54 @@ the time paused and the slowest single entry: `launcher: removing|removed <folde
 removed <folder>: ...` in launcher.log (or ff7.log in the game). So the next stall is measured, not inferred. Whether the
 pacing keeps the clock ticking is Q-S1c-8's to show: its boot 0 deletes Echo-S's folder (about 22,500 files) and boot 1
 Avalanche Arisen's, each through a changed line in `modcache.stamps`, with the tester watching the clock.
+
+#### Prepare yields to the console (Task 16)
+
+Q-S1c-8 boot 0 ran Prepare's 3 worker threads on a console for the first time (Switch 1, card v7). As "Unpacking mods:
+0 of 4.2 GB" came up the launcher's clock stopped, and HOME, ping and FTP stopped with it; after 15 minutes the tester
+powered off. It had not hung: the card's file times show the workers kept writing all along (Echo-S's battle voices,
+then its movies, until a minute before the power-off), so three streams of file requests with no gap between them
+starved the whole console's file system service, as the unpaced 22 GB delete of boot 1 had. What a thread could gain was
+small anyway: one thread's extraction in boot 1 was 84% file work (read 7%, write 45%, file operations 31%) and 16%
+unpacking (of 3468 s), and the card answers one request at a time, so more threads save at most the 16%. So:
+
+- **One thread by default** on both consoles (`kPrepareThreadsDefault`, mods.cpp; the Switch 2 never ran the pool on
+  hardware either). `FF7_PREPARE_THREADS` (1..4) stays for the console's A/B.
+- **Background file priority.** On the console every thread that extracts sends its file requests at
+  `FsPriority_Background` (libnx `fsSetPriority`): the caller's thread from the plan to Prepare's return, each worker for
+  its life. libnx keeps the priority per thread (a thread-local, `g_fsPriority` in fs.o, sent with every fsp-srv command
+  of that thread), so the launcher's other threads (its screen, its logging) keep the normal priority. libnx has no
+  getter; Prepare restores `FsPriority_Normal`, libnx's initial value, on every way out (nothing else sets it). One
+  line per run: `[mods] prepare: file priority: background` (or, before system 5.0.0, why it is not set).
+- **Paced file work.** One gate for the whole run (`PaceGate`, `src/mods/pace_gate.hpp`, the same 20 ms on / 5 ms off as
+  the paced deletes; the constants have one definition there): once file operations have been in flight (any thread's)
+  for 20 ms of wall time, none starts until 5 ms have passed with none in flight. A gap of 5 ms that comes by itself
+  (an entry's unpacking) counts as the pause, and unpacking itself is never held back; the gate's lock is never held
+  across a file operation, and a stop or a cancel releases every waiter. It covers the fast path's marker reads, the
+  plan (the stamps, each 64 KB block of LZMA heads, the markers, each step of each folder's listing: Q-S1c-8 boot 0b's
+  plan took 32 s, 16,474 heads in 10,314 reads and 1,752 folders listed, and the clock hitched several times during
+  "Checking mods"), and the extraction (each archive handle's open and close, each read, create, write, flush, close,
+  removal, rename, folder made, free-space check). The plan line ends `, paused <ms> ms` (the plan's pauses), the
+  summary's `paused <ms> ms` is the extraction's. `FF7_PREPARE_PACE` is a measurement knob: 1 (the default) paced, 0 not
+  (both the plan and the extraction); one line per run that is not the fast path.
+- Not paced: a stale folder's removal keeps its own pace (`RemovePace`, the same numbers); the size limit's evictions
+  during a run (only with a limit set).
+
+Whether more threads come back as a default is the console's to say (Q-S1c-8): only if 3 threads with the priority and
+the pace keep the clock and ping alive and beat 1 thread by over 10%.
+
+The Play dialog's text (Task 15's `setWidth(DIALOG_WIDTH)` did not make it wrap on the console). The box did give the
+labels the dialog's width (yoga lays them out at 660 px, and borealis' Label measure then wraps them); what cut them off
+was borealis' marquee. A Label's `autoAnimate` is on by default, and when a focusable box takes the focus its labels are
+told to animate (`Box::onFocusGained` -> `Label::onParentFocusGained` -> `setAnimated(true)`), which a label refuses
+only when it already wraps. Play's dialog box takes the focus (so the page under it keeps none) while its lines are
+still "Preparing" and "", so both were marked animated; once a long text was set, each layout restarted the label's
+1.5 s scroll timer, and when it ran out `draw()` took its animating branch before the wrapping one: one line, cut at the
+label's edge. A line set once ("Removing old files of <mod>…", the hint) or a screen with no new layout for 1.5 s showed
+it. `text_dialog`'s labels never got there: they already wrapped when their frame took the focus. Now the progress
+dialogs (Play's, the trim's) build their lines with `ui::dialog_line` (autoAnimate off before the dialog opens, set left)
+in `ui::dialog_lines_box` (the dialog's width, the launcher's 30-px dialog sides). Neither a fixed width per label nor an
+`invalidate()` after `setText` was needed: both were there already. File and line references are in ui_util.hpp.
 
 Installs from before stamps (every nx-v0.1.x release): their mod cache has no `.ff7r-stamp` in any folder. Before Task
 15 the first Play after the update cleared it whole; now the update keeps it, the load trusts none of its folders, and

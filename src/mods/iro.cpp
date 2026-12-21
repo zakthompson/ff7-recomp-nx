@@ -1,5 +1,6 @@
 // iro.cpp - see iro.hpp.
 #include "iro.hpp"
+#include "pace_gate.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -72,23 +73,31 @@ uint64_t now_ns() {
 }
 
 // copy_stored's loop over a read function (the archive's, or a reader's): see iro.hpp. t (may be null): the time of the
-// reads and of the writes.
+// reads and of the writes. gate (may be null): each piece's read and its write are each one paced file operation (S1c
+// Task 16); the time a piece was held back is in neither timer.
 template <class Read>
 bool copy_stored_with(const Read &read_at, const IroArchive::Entry &e, std::FILE *out, const std::function<bool()> &cancelled,
-                      IroCopyTimes *t) {
+                      IroCopyTimes *t, PaceGate *gate) {
     if ((e.flags & 0xFu) != 0) return false;
     constexpr uint64_t kPiece = 1u << 20;
     std::vector<uint8_t> buf((size_t)std::min<uint64_t>(e.length, kPiece));
     for (uint64_t off = 0; off < e.length;) {
         if (cancelled && cancelled()) return false;
         const size_t n = (size_t)std::min<uint64_t>(kPiece, e.length - off);
-        const uint64_t t0 = t ? now_ns() : 0;   // after the poll: Prepare's callbacks are not the copy's time
-        const bool got = read_at(e.offset + off, buf.data(), n);
-        uint64_t t1 = 0;
-        if (t) { t1 = now_ns(); t->read_ns += t1 - t0; }
+        bool got, put;
+        {
+            PaceGate::Op op(gate);
+            const uint64_t t0 = t ? now_ns() : 0;   // after the poll and the gate: neither is the copy's time
+            got = read_at(e.offset + off, buf.data(), n);
+            if (t) t->read_ns += now_ns() - t0;
+        }
         if (!got) return false;
-        const bool put = std::fwrite(buf.data(), 1, n, out) == n;
-        if (t) t->write_ns += now_ns() - t1;
+        {
+            PaceGate::Op op(gate);
+            const uint64_t t1 = t ? now_ns() : 0;
+            put = std::fwrite(buf.data(), 1, n, out) == n;
+            if (t) t->write_ns += now_ns() - t1;
+        }
         if (!put) return false;
         off += n;
     }
@@ -192,7 +201,7 @@ int64_t IroArchive::size(const std::string &name) const {
     return e->length;
 }
 
-unsigned IroArchive::lzma_sizes(const std::vector<const Entry *> &es, std::vector<int64_t> &out) const {
+unsigned IroArchive::lzma_sizes(const std::vector<const Entry *> &es, std::vector<int64_t> &out, PaceGate *gate) const {
     constexpr size_t kBlock = 64 * 1024;
     out.assign(es.size(), -1);
     std::vector<uint8_t> block;
@@ -204,6 +213,7 @@ unsigned IroArchive::lzma_sizes(const std::vector<const Entry *> &es, std::vecto
         if (block.empty() || off < at || off + 4 > at + have) {
             block.resize(kBlock);
             at = off;
+            PaceGate::Op op(gate);   // each block read one paced file operation (Prepare's plan, S1c Task 16)
             have = read_upto(off, block.data(), kBlock);
             reads++;
         }
@@ -224,7 +234,7 @@ bool IroArchive::read_stored(const Entry &e, uint64_t off, void *buf, size_t n) 
 bool IroArchive::copy_stored(const Entry &e, std::FILE *out, const std::function<bool()> &cancelled) const {
     Ff7TrailScope trail("mods:iro read");   // FF7_TRAIL: as read's, for a stored entry's first use
     ff7_trail_note(e.name.c_str());
-    return copy_stored_with([this](uint64_t off, void *buf, size_t n) { return read_at(off, buf, n); }, e, out, cancelled, nullptr);
+    return copy_stored_with([this](uint64_t off, void *buf, size_t n) { return read_at(off, buf, n); }, e, out, cancelled, nullptr, nullptr);
 }
 
 bool IroArchive::read(const std::string &name, std::vector<uint8_t> &out) const {
@@ -279,10 +289,10 @@ bool IroReader::read_stored_bytes(const IroArchive::Entry &e, std::vector<uint8_
 }
 
 bool IroReader::copy_stored(const IroArchive::Entry &e, std::FILE *out, const std::function<bool()> &cancelled,
-                            IroCopyTimes *t) const {
+                            IroCopyTimes *t, PaceGate *gate) const {
     if (!f_) return false;
     return copy_stored_with([this](uint64_t off, void *buf, size_t n) { return read_upto_file(f_, off, buf, n) == n; }, e, out,
-                            cancelled, t);
+                            cancelled, t, gate);
 }
 
 }  // namespace ff7mods

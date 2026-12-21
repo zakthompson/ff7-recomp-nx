@@ -814,156 +814,123 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
     one, and no texture Zak saw wrong or missing. A wrong texture only after a battle points at a kept one: record it
     (which picture, after which battle), and the switch is `FF7_TEXKEEP_MB=0`.
 
-### Q-S1c-8: Prepare's file operations on Switch 1 (threads 1 and 3, rename on and off, two paced deletes; the heavy six-mod set with its cache full, FF7_PERF=1; about 60 minutes)
+### Q-S1c-8: Prepare yields to the console on Switch 1 (threads 1 and 3, pace on and off, rename on and off, with the background file priority; the console's clock and ping watched; the heavy six-mod set, FF7_PERF=1; about 45 minutes)
 
-Status: **open** (rewritten 2026-12-20 for S1c loading stops Task 15; the first try's boot 1 ran on Task 13's build and
-is in `logs/q-s1c-8/boot-1/`). Handheld, stock clocks, the heavy six-mod set. Its mod cache is nearly full: the first
-try's boot 1 unpacked 42,361 of 43,013 files (21.7 GB) and was skipped with about 10 minutes left, so a first Play
-(boot 0) finishes it, and is also where this build's update behaviour is checked. No gameplay: each boot stops at the
-title. Q-S1c-10 (battles) follows on the same card and build.
+Status: **open** (rewritten 2026-12-21 for S1c loading stops Task 16). Handheld, stock clocks, the heavy six-mod set.
+No gameplay: each boot stops at the title. Q-S1c-10 (battles) follows on the same card and build.
 
-Why: the first try's boot 1 showed three problems that Task 15 fixes, and one cost that this entry measures.
-- The app update cleared the whole mod cache (22.4 GB) at Play, before the dialog said anything, and the launcher's
-  clock and the console's network stood still until it ended. Updates now keep the mod cache (a new build clears only
-  the menu caches), and each slow step says what it is doing. The deletes that remain (a changed mod's folder, a stale
-  folder inside Prepare, an unused one) are paced: short pauses so the console's file system is never busy without a
-  break, and lines in the log with the time, so a stall can be measured. Two boots here make such a delete on purpose:
-  boot 0 a big one (Echo-S, about 22,500 files), boot 1 a small one (Avalanche Arisen, 578 files).
-- The time left started above 800 minutes: it counted the delete, the plan and the files already there. It is now the
-  bytes still to unpack over the last 30 s of unpacking.
-- The dialog's lines ran past its right edge. They now wrap.
-- The cost: in boot 1, `file ops` (create + close + rename) was 1,081 s of the 3,468 s extraction, a third of it, on
-  42,361 files. The summary now splits it into create, close, rename and mkdir, and `FF7_PREPARE_RENAME=0` (a
-  measurement knob only: never left on) writes each file straight to its name, so the rename's share can be seen.
+What has run (card v7, Task 15's build):
+- **Boot 0** (the defaults then: 3 threads; Echo-S's stamp changed). The paced delete of Echo-S's folder (23,209
+  entries in 288.6 s, 42.8 s of it paused, slowest entry 437 ms) kept the clock ticking. Then, as "Unpacking mods: 0 of
+  4.2 GB" came up, the clock stopped, and HOME, ping and FTP with it; the tester powered off after 15 minutes. The
+  card's file times show the 3 workers kept writing until about a minute before the power-off: not a hang, but the
+  console's file system service starved by three streams of requests with no gap. The dialog's lines were still cut off.
+- **Boot 0b** (`FF7_PREPARE_THREADS=1`; Echo-S's folder finished). One thread ran to the title: plan 31,975 ms (16,474
+  compressed sizes in 10,314 reads, 1,752 folders listed), the clock hitched several times during "Checking mods".
 
-After boot 0 finishes the cache, four short boots redo the same small set each time, threads and rename crossed: 1/1,
-3/1, 3/0, 1/0. The set: the Avalanche Arisen and SYW Battle folders whole (302 MB in 578 files, and 7 files), and one
-Echo-S voice folder (many small files: the file operations' case). Claude moves them aside rather than deleting them,
-so a mistake costs nothing; the two deletes go through the app itself (a changed line in `modcache.stamps`, below).
-- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 15 commit (the
+Task 16 since: one thread is the default on both consoles; each thread that extracts sends its file requests at the
+background priority (`fsSetPriority`, per thread); the run's file work (the fast path's, the plan's and the extraction's)
+is paced, 20 ms of file work then 5 ms with none in flight, all threads together (`FF7_PREPARE_PACE`, 1 the default, 0
+for a measurement); the dialog's lines wrap (they were one-line marquees). Multi-thread becomes a default again only if
+3 threads with the priority and the pace keep the console responsive and beat 1 thread by over 10%.
+
+The boots: the same small set each time, unpacked again by moving its files aside (Claude moves them rather than
+deleting them, so a mistake costs nothing): the Avalanche Arisen and SYW Battle folders whole (302 MB in 578 files, and
+7 files), and one Echo-S voice folder (many small files: the file operations' case) with Echo-S's `.ff7r-prepared`.
+Boot 1 (the defaults) is the baseline of three pairs: boot 2 (3 threads) for the threads, boot 3 (pace 0) for the pace,
+boot 4 (rename 0) for the rename; boot 5 repeats boot 1, so a drift between boots shows.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 16 commit (the
   launcher is in the NRO), then
   `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`.
-  Expected: exit 0 and `stage: ... for switch1`. Push with `--push-only --out build/q-switch1` when FTP is up.
+  Expected: exit 0 and `stage: ... for switch1`. Push with `--push-only --out build/q-switch1` when FTP is up (after
+  boot 0b's logs are pulled).
 - **Card (Claude, over FTP):**
-  - `config/launcher.json`: Claude reads it and does not edit it. It should have no `modcache_prepare_mb` key (the
-    console's default, Everything that fits), `modcache_clear_on_close` absent or false, `cache_refresh` absent or
-    true (the stamps edits below need it), and no `modcache_format` key yet (this build stores it at the first Play and
-    keeps the cache). If the first three are not so, Claude asks the tester to change them in Settings > Mod cache. The six mods must be on.
-  - Claude lists `modcache/` (each folder's file count and size; the folder name is the archive's file name, the mods'
-    own `.iro` names are in `mods/`) and records it: the cache should be full from the first try's boot 1.
+  - `config/launcher.json`: Claude reads it and does not edit it. Everything that fits (no `modcache_prepare_mb` key,
+    or 2147483647), `modcache_clear_on_close` absent or false, the six mods on. If not so, Claude asks the tester to
+    change them in Settings > Mod cache.
+  - Claude lists `modcache/` (each folder's file count and size) and records it: every mod should have its
+    `.ff7r-prepared` after boot 0b. A mod without one is unpacked by boot 1 too: Claude says so before going on.
   - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside (a new folder under `logs/`), and
-    list `atmosphere/crash_reports/`. Set `config/env.txt` to `FF7_PERF=1` (plus, from boot 1 on, the boot's two
-    knobs: below); take out any other `FF7_PREPARE_*` line. Claude records the file before and after.
-  - **Before boot 0, Claude** changes Echo-S's line in `modcache.stamps` (in the app's folder, next to `modcache/`;
-    one `<cache folder name><TAB><stamp>` line per mod): it adds `-q8` to the end of the stamp, nothing else. At Play
-    the app then takes Echo-S for a changed mod: it deletes Echo-S's cache folder (paced, with its log lines) and
-    Prepare unpacks Echo-S again whole. Claude records Echo-S's cache folder's file count and size first. Nothing is
-    moved aside for boot 0. (The app writes `modcache.stamps` anew at each Play, so the edit lasts one Play.)
-  - **Before each of boots 1 to 4, Claude:**
-    - Avalanche Arisen: before boot 1 only, Claude changes its line in `modcache.stamps` the same way (adds `-q8`)
-      instead of moving its folder: the app deletes the folder at Play (a small paced delete) and Prepare redoes the
-      mod whole, as a move would. Before boots 2 to 4 Claude moves the folder aside as below;
-    - moves the SYW Battle folder (and from boot 2 on, the Avalanche Arisen one) from `modcache/` into a new folder
-      `modcache-aside/` next to it, as `<name>.boot<N>` (a rename on the same card is instant). Their `.ff7r-stamp` and
-      `.ff7r-prepared` go with them, so Prepare redoes both mods whole;
-    - picks one voice folder inside Echo-S's cache folder (a folder of many small `.ogg` files; the same one every
-      boot) and moves it to `modcache-aside/echo-s-vo.boot<N>`, and moves Echo-S's `.ff7r-prepared` to
-      `modcache-aside/echo-s.ff7r-prepared.boot<N>`. Without the marker Prepare lists Echo-S's folders and unpacks
-      what is missing; its `.ff7r-stamp` stays, so the rest of Echo-S is kept;
-    - records each moved folder's file count and size, and sets the boot's knobs in `config/env.txt`.
-  - Do not touch `prod.keys`, `title.keys` or other key files. Claude changes only `config/env.txt`, `logs/`, the two
-    `modcache.stamps` lines above and the folders above; saves, `atmosphere/`, the rest of the mod cache and the game files stay as they are.
-- **The tester's steps.** Handheld. A finishing boot 0, four short boots, then a short last Play. Claude says "go"
-  once the card is ready for each.
-  - Screen during each boot's wait, in order: in boots 0 and 1 first "Removing old files of <mod>…" (Echo-S in boot
-    0, for up to a few minutes; Avalanche Arisen in boot 1, a few seconds), then "Preparing mods…" for a few seconds,
-    then "Checking mods: n of m" (m is the mods with files to unpack; a few seconds to about a minute), then "Unpacking
-    mods: x of y GB (n files)", where y is only what this boot unpacks, with ", about N min left" (or "less than a
-    minute left") after 10 s. Every line stays inside the dialog (wrapped onto a second line if long). The clock at the
-    bottom right keeps ticking the whole time. Then black until the title.
-  - **Watch the clock during "Removing old files of …"** (boots 0 and 1): note whether its minutes moved on as they
-    should, or stood still, and about how long the line showed.
-  - HOME is safe while the dialog shows (the unpacking goes on in the background); come back with the game's icon.
-    **Do not close the software from HOME during boots 3 and 4** (rename off): a forced close mid-write can leave a
-    truncated file. Docking is not part of this entry: stay handheld. Neither HOME nor docking is safe from the black
-    screen on to the title, nor at the title: wait for the title and only then quit.
-  - **Boot 0 (no knob: the defaults; Echo-S's stamp changed; about 30 minutes).** Start "FF7 Recomp NX" from the
-    donor title (if the title shows, Quick menu (hold Minus, press Plus) -> Quit to launcher). Press Play and start a
-    stopwatch. This is the update's first Play. The dialog should say "Removing old files of Echo-S…" (or the mod's
-    name as the Mods page shows it) within a few seconds: watch the clock through it. If it says "Clearing the mod
-    cache…" instead, or a line stays more than about 5 minutes, say so. y is Echo-S whole plus what the first try did
-    not reach. Press nothing (B would skip the unpacking). When the title shows, stop the stopwatch and note the time,
-    the first "min left" figure and whether the clock ever stopped. Then Quick menu -> Quit to launcher (black for up to
-    15 s; press nothing), then choose Exit: hbmenu shows. Start ftpd and tell Claude "boot 0 done"; leave ftpd's screen
-    up.
+    list `atmosphere/crash_reports/`. `config/env.txt`: `FF7_PERF=1` plus the boot's knobs (below); no other
+    `FF7_PREPARE_*` line (boot 0b's `FF7_PREPARE_THREADS=1` comes out). Claude records the file before and after.
+  - **Before each boot, Claude:** moves the Avalanche Arisen and SYW Battle folders from `modcache/` into a new folder
+    `modcache-aside/` next to it, as `<name>.boot<N>` (a rename on the same card is instant), with their `.ff7r-stamp`
+    and `.ff7r-prepared`, so Prepare redoes both mods whole; moves one voice folder inside Echo-S's cache folder (the
+    same one every boot) to `modcache-aside/echo-s-vo.boot<N>` and Echo-S's `.ff7r-prepared` to
+    `modcache-aside/echo-s.ff7r-prepared.boot<N>` (its `.ff7r-stamp` stays, so the rest of Echo-S is kept); records each
+    moved folder's file count and size; sets the boot's knobs in `config/env.txt`.
+  - Do not touch `prod.keys`, `title.keys` or other key files. Claude changes only `config/env.txt`, `logs/` and the
+    folders above.
+- **The ping (Claude's step, every boot):** from the moment Claude says go until the title shows, Claude pings the
+  console from the PC once a second and keeps the log with the boot's logs, each line with the PC's time:
+  `ping -i 1 <the console's address: the host part of its FTP address> | while read l; do echo "$(date +%T) $l"; done
+  > logs/q-s1c-8c/boot-<N>/ping.txt` (stopped with Ctrl-C at "boot N done"). A gap of more than 5 s without a reply is
+  a stall; Claude notes when it began and ended against the tester's notes.
+- **The tester's steps.** Handheld. Five boots and a short last Play. Claude says "go" once the card is ready for each.
+  - Screen during each boot's wait, in order: "Preparing mods…" for a few seconds, then "Checking mods: n of m" (up to
+    about a minute), then "Unpacking mods: x of y GB (n files)" with ", about N min left" (or "less than a minute
+    left") after 10 s, and the hint about B under it. Every line stays inside the dialog: a long one goes on a second
+    line, none is cut at the dialog's edge or scrolls sideways. Then black until the title.
+  - **Watch the clock** at the bottom right through the whole wait: note any hitch (it stops, then catches up) and
+    about how long. **If it stays frozen for 2 minutes, power the console off** (hold the power button), note the time
+    and tell Claude: that is a result, not a mistake.
+  - HOME is safe while the dialog shows; come back with the game's icon. **Do not close the software from HOME during
+    boot 4** (rename off: a forced close mid-write can leave a truncated file). Neither HOME nor docking is safe from
+    the black screen on to the title. Stay handheld.
+  - **Each boot:** start "FF7 Recomp NX" from the donor title (if the title shows, Quick menu (hold Minus, press Plus)
+    -> Quit to launcher). Press Play and start a stopwatch. Press nothing (B would skip the unpacking). When the title
+    shows, stop the stopwatch and note the time, the first "min left" figure and the clock's hitches. Then Quick menu
+    -> Quit to launcher (black for up to 15 s; press nothing), then Exit: hbmenu shows. Start ftpd and tell Claude
+    "boot N done"; leave ftpd's screen up.
+    - **Boot 1:** the defaults (no knob).
+    - **Boot 2:** `FF7_PREPARE_THREADS=3`.
+    - **Boot 3:** `FF7_PREPARE_PACE=0`.
+    - **Boot 4:** `FF7_PREPARE_RENAME=0`. Do not close the software during it.
+    - **Boot 5:** the defaults again.
   - **Between boots (FTP up until Claude says go, about 3 minutes).** Claude pulls `logs/launcher.prev.log` (or
-    `launcher.log`: whichever holds this Play) and `logs/nx.log`. After boot 0 Claude lists `modcache/` again (now
-    full: every mod has its `.ff7r-prepared`); after boots 1 to 3 Claude moves the folders the boot made aside again.
-    Then Claude does the "before each boot" steps for the next boot (Card), sets its knobs and says go. Close ftpd
-    (press Plus).
-  - **Boot 1 (`FF7_PREPARE_THREADS=1`, `FF7_PREPARE_RENAME=1`; Avalanche Arisen's stamp changed; y about 0.3 to 0.5
-    GB).** The same as boot 0: Play, stopwatch, press nothing; "Removing old files of Avalanche Arisen…" (or its name
-    as the Mods page shows it) shows for a few seconds first: watch the clock. Title, note the time, the first "min
-    left" and whether the clock stopped, Quit to launcher, Exit, ftpd, "boot 1 done".
-  - **Boot 2 (`FF7_PREPARE_THREADS=3`, `FF7_PREPARE_RENAME=1`).** The same as boot 1, with no "Removing" line: Play,
-    stopwatch, title, note the time and the first "min left", Quit to launcher, Exit, ftpd, "boot 2 done".
-  - **Boot 3 (`FF7_PREPARE_THREADS=3`, `FF7_PREPARE_RENAME=0`).** The same as boot 2. Do not close the software during
-    it. "boot 3 done".
-  - **Boot 4 (`FF7_PREPARE_THREADS=1`, `FF7_PREPARE_RENAME=0`).** The same as boot 2. Do not close the software during
-    it. After "boot 4 done" Claude pulls the logs, takes both knobs out of `config/env.txt` and says go.
-  - **The last Play, nothing changed.** Close ftpd, start "FF7 Recomp NX" and press Play. The dialog should go within
-    about 1 s. Say roughly how long it showed. At the title, Quick menu -> Quit to launcher -> Exit, start ftpd and
-    tell Claude "session done". Claude pulls the logs and keeps `config/env.txt` at `FF7_PERF=1` for Q-S1c-10. Claude
-    compares each folder boot 4 made with its aside copies (the same file names and sizes), then deletes
-    `modcache-aside/` and says so.
-- **What Claude reads** (strings checked against `src/mods/mods.cpp`, `src/launcher/core/play.cpp` and
-  `src/launcher/core/cache_refresh.cpp` on 2026-12-20). In each Play's `launcher.log` (the `[mods]` lines) and in
-  nx.log (`launcher:` lines):
-  - **Boot 0, the update:** nx.log `launcher: kit updated: menu caches cleared (<size>); the mod cache is kept (each
-    mod's folder is stamped)`, with a size of megabytes, not gigabytes, and `launcher.json` now has `"modcache_format":
-    1`. One `launcher: mod changed: <Echo-S's archive>, its cached files cleared`, for Echo-S only. Its per-mod lines:
-    Echo-S whole (the count Claude recorded) plus the first try's leftovers (about 652 files). Not expected: `launcher:
-    mod cache format`, `launcher: kit updated: caches cleared` (the old line), another mod's `launcher: mod changed:`,
-    `[mods] prepare: ... emptied (`. Boots 1 to 4 have no `kit updated` line.
-  - **The paced deletes (boot 0: Echo-S; boot 1: Avalanche Arisen):** in nx.log, `launcher: removing <its cache
-    folder>: paced (20 ms on, 5 ms off); at <A> ms`, then for Echo-S one `launcher: removing <folder>: <n> entries, <T>
-    ms, slowest entry <S> ms; at <ms> ms` line per 5,000 entries, then `launcher: removed <folder>: <N> entries in <T>
-    ms (<P> ms of it paused), slowest entry <S> ms; at <B> ms` (N: its files and folders, close to the count recorded).
-    "at" is the console's steady clock, the same in every line. How to read them: N / T is the delete's rate (entries
-    a second); steady lines every 5,000 entries mean the delete kept moving. The slowest entry over about a second is a
-    stall inside the file system. If the clock stopped while these lines kept a steady pace, the UI was starved by
-    something other than the delete's requests (look next at the threads' cores, or a file or time call on the UI
-    thread); if the lines show a long gap too, the file system stalled for everyone.
-  - **The knobs (boots 1 to 4):** `[mods] prepare: FF7_PREPARE_THREADS=<n>: <n> thread(s)` and `[mods] prepare:
-    FF7_PREPARE_RENAME=1: each file written as .part, then renamed (the default)` or `... FF7_PREPARE_RENAME=0: each
-    file written straight to its name, no rename (...)`, one each per boot. With 3 threads, the cores line: `[mods]
-    prepare: cores: the caller's <c>, the workers' <c>, <c> (process core mask 0x...)`, 3 distinct cores.
-  - **The plan:** `[mods] prepare: plan <ms> ms (<n> compressed size(s) read in <n> read(s), <n> folder(s) listed)`.
+    `launcher.log`: whichever holds this Play) and `logs/nx.log` into `logs/q-s1c-8c/boot-<N>/`, moves the folders the
+    boot made aside again, does the "before each boot" steps for the next boot and says go. Close ftpd (press Plus).
+  - **The last Play, nothing changed.** After boot 5 Claude takes the knobs out of `config/env.txt` (`FF7_PERF=1`
+    only) and says go. Start "FF7 Recomp NX" and press Play: the dialog should go within about 1 s. At the title, Quick
+    menu -> Quit to launcher -> Exit, start ftpd and tell Claude "session done". Claude pulls the logs, compares each
+    folder boot 5 made with its aside copies (the same file names and sizes), then deletes `modcache-aside/` and says so.
+- **What Claude reads** (strings checked against `src/mods/mods.cpp` on 2026-12-21). In each Play's `launcher.log`:
+  - **The run's knobs and priority:** `[mods] prepare: file priority: background` once per boot (anything else names
+    why the priority is not set); `[mods] prepare: FF7_PREPARE_PACE=1: file work paced, 20 ms on, 5 ms off, all
+    threads together (the default)` (boot 3: `[mods] prepare: FF7_PREPARE_PACE=0: file work not paced (...)`); boot 2
+    `[mods] prepare: FF7_PREPARE_THREADS=3: 3 thread(s)` and the cores line `[mods] prepare: cores: the caller's <c>,
+    the workers' <c>, <c> (process core mask 0x...)`; boot 4 `[mods] prepare: FF7_PREPARE_RENAME=0: each file written
+    straight to its name, no rename (...)`.
+  - **The plan:** `[mods] prepare: plan <ms> ms (<n> compressed size(s) read in <n> read(s), <n> folder(s) listed),
+    paused <P> ms`. Boot 3's plan has paused 0 ms; the others' P is the plan's pace (boot 0b's plan, unpaced, took
+    31,975 ms).
   - **The per-mod lines:** `[mods] prepare: <mod>: N extracted, M MB, T ms` for Avalanche Arisen, SYW Battle and
-    Echo-S only, with the same N and M in all four boots (Echo-S's N is the voice folder's file count).
+    Echo-S only, with the same N and M in all five boots.
   - **The summary:** `[mods] prepare: ... T thread(s), extraction E ms, read R ms, unpack U ms, write W ms, create C
-    ms, close L ms, rename N ms, mkdir K ms, X MB/s written`. The timers are the threads' summed time, so with 3
-    threads they add up to more than the extraction's wall time. Boots 3 and 4 have rename 0 ms.
-    - **How to read them:** the rename's cost is boot 2 against boot 3 (and boot 1 against boot 4) in `extraction` ms
-      and in create + close + rename; `create` and `close` large with many small files are the card's per-file cost,
-      which no rename setting changes; `write` large is the card's write speed; `unpack` large is the CPU.
-  - **The last Play:** one `[mods] prepare: ... unchanged since the last run (inputs ...): no size read, no folder
-    listed` line and a `launcher: Play: mods prepared: ... 0 extracted now` line; the dialog gone within about 1 s.
+    ms, close L ms, rename N ms, mkdir K ms, paused P ms, X MB/s written`. P is the time the pace held file work back
+    (0 in boot 3). The step timers are the threads' summed time (with 3 threads more than the wall time); the pace's
+    waits are in none of them.
+  - **The ping logs:** every boot's `ping.txt` with a reply each second from go to the title (a gap of up to a few
+    seconds at most).
   - Not expected: `[mods] prepare: worker thread ... not started`, `, cancelled`, `, stopped: card nearly full`, `, N
     failed`, `launcher: Play: mods not prepared (...)`, a new `atmosphere/crash_reports/` entry.
-- **Expected:**
-  - Boot 0 keeps the mod cache (only Echo-S's folder goes, by its changed stamp); in every boot the dialog names each
-    step, the clock never stops (also through "Removing old files of …") and no line is cut at the dialog's edge.
-  - The time left starts close to the real time (the tester's stopwatch less the black screen) and falls about a minute per
-    minute.
-  - Boot 2's `extraction` ms below boot 1's; boot 3's against boot 2's gives the rename's share (a few percent to a
-    third: boot 1 of the first try had create + close + rename at a third of the extraction).
-  - The same files in all four boots; the last Play takes the fast path.
-- **Pass:** boot 0 kept the mod cache and the dialog showed every step with the clock ticking; the clock ticked
-  through both "Removing old files of …" lines, and their `launcher: removed` lines are there; the four boots' per-mod
-  lines agree; the summary's create, close, rename and mkdir are there; the last Play is the fast path; no crash and
-  nothing not-expected above. Then Claude records the numbers in `docs/NX_NOTES.md` ("Mod cache markers and Prepare"),
-  and whether rename off is worth a follow-up (it stays a knob: the default keeps `.part` and the rename).
+- **How to read the pairs** (each against boot 1, with boot 5 for the drift):
+  - **Threads:** boot 2's `extraction` ms against boot 1's. 3 threads earn a default only if the clock and ping stayed
+    alive through boot 2 and its extraction is over 10% shorter than boot 1's (and boot 5's).
+  - **The pace's cost:** boot 1's extraction against boot 3's (the same priority, no pace), and boot 1's `paused`
+    (each 20 ms of file work buys 5 ms off, so up to a quarter more wall time where the run is all file work; less
+    where unpacking already leaves gaps). Boot 3 also shows whether the priority alone keeps the clock and ping alive.
+  - **The priority's cost:** it has no knob of its own; boot 3 (priority on, no pace, 1 thread) is set against the
+    first try's boot 1 (`logs/q-s1c-8/boot-1`, Task 13's build: 1 thread, no priority, no pace) by rate: MB/s written,
+    and create + close + rename per file extracted. Only an estimate (another set of files); if it looks large, a knob
+    for an exact A/B is the follow-up.
+  - **The rename's cost:** boot 1 against boot 4, in `extraction` ms and in create + close + rename.
+- **Pass:** in every boot the clock never froze for 2 minutes and never hitched for more than a few seconds, and the
+  ping log has no gap over 5 s; every line stayed inside the dialog (wrapped); the five boots' per-mod lines agree;
+  the knob, priority, plan and summary lines are as above; the last Play is the fast path; no crash and nothing
+  not-expected above. Then Claude records in `docs/NX_NOTES.md` ("Prepare yields to the console") the extraction cost
+  of the pace and of the priority, the threads' result (and whether 3 threads become a default: only on the rule
+  above) and the rename's cost.
 
 ### Q-S1c-10: the battle clock on Switch 1 (FF7_BATTLE_CLOCK's default, the heavy six-mod set, FF7_PERF=1; 6 or more battles with the heaviest fight available; about 20 minutes)
 

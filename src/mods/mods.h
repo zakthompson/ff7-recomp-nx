@@ -44,7 +44,7 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
 /* Prepare: after ff7_mods_load (of the game's mod cache, <files>/modcache), extracts into the cache what first use would
  * extract, within the budget, so the game never extracts in a frame. Called by the launcher's Play only (the game never
  * calls it). It holds the mods' lock throughout, as a redirect's extraction does. Workers (S1c Task 12):
- * FF7_PREPARE_THREADS (1..4, default 3; set: one line; anything else: the default, one line) threads extract, the
+ * FF7_PREPARE_THREADS (1..4, default 1 (S1c Task 16); set: one line; anything else: the default, one line) threads extract, the
  * caller's one of them (1: no thread started), each through its own handle on each archive; all are joined before it
  * returns. `cancelled` and `progress` are called from one thread at a time (the caller's or a worker's), with the mods'
  * lock held, and must not call ff7_mods_*.
@@ -76,12 +76,13 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
  * Logs, per run: the fast path "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present, 0 extracted
  * (0.0 MB), <over_budget> over the budget, <too_big> left to first use, <ms> ms, unchanged since the last run (inputs
  * <hash>): no size read, no folder listed"; else "[mods] prepare: plan <ms> ms (<n> compressed size(s) read in <n>
- * read(s), <n> folder(s) listed)" (with a budget);
+ * read(s), <n> folder(s) listed), paused <ms> ms" (with a budget; paused: the plan's, S1c Task 16);
  * "[mods] prepare: <archive>: <n> extracted, <MB> MB, <ms> ms" per mod with entries to extract (ms: its entries' time,
  * summed across the workers); and "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present,
  * <extracted> extracted (<MB>), <over_budget> over the budget, <too_big> left to first use, <ms> ms[, cancelled][,
  * stopped: card nearly full][, <failed> failed], <n> thread(s), extraction <ms> ms, read <ms>, unpack <ms>, write <ms>,
- * create <ms>, close <ms>, rename <ms>, mkdir <ms>, <MB/s> MB/s written" (extraction: the workers' phase, wall time; the
+ * create <ms>, close <ms>, rename <ms>, mkdir <ms>, paused <ms>, <MB/s> MB/s written" (extraction: the workers'
+ * phase, wall time; the
  * steps' times summed across the workers: create is the copy's fopen, close its fclose (and a removal after a failure),
  * rename the .part's rename (and its removals when that fails), mkdir the folders made; MB/s over the extraction's wall
  * time); on the console, with workers started, "[mods] prepare: cores: ..." (each started worker is moved to a core of
@@ -92,7 +93,20 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
  * FF7_PREPARE_RENAME (S1c Task 15, a measurement knob): 1 (the default) writes each copy as .part, then renames it; 0
  * writes it straight to its final name (no rename; a cancel or a failure still removes the file being written, but a
  * power loss mid-write leaves a truncated file the trusted folder serves: never the default). Set, one line; anything
- * but 0 or 1, the default, one line. */
+ * but 0 or 1, the default, one line.
+ * The console's other file users (S1c Task 16): the run's file work is paced through one gate (pace_gate.hpp): the
+ * fast path's marker reads; the plan's stamp reads and writes, LZMA head blocks, marker reads and writes and each step
+ * of a folder's listing (a stale folder's removal keeps its own pace, as above); the workers' (each archive handle's
+ * open and close, each read, create, write, flush, close, removal, rename, folder made, free-space check). Once file
+ * operations have been in flight (any thread's) for 20 ms of wall time, none starts until 5 ms have passed with none
+ * in flight; unpacking is never held back. "paused" is the wall time it held file work back with none in flight: the
+ * plan's on the plan line, the extraction's in the summary. FF7_PREPARE_PACE (a measurement knob): 1 (the default)
+ * paced, 0 not; one line per run with a budget that is not the fast path, either way ("[mods] prepare:
+ * FF7_PREPARE_PACE=1: file work paced, 20 ms on, 5 ms off, all threads together (the default)"); anything but 0 or 1,
+ * the default, one line. On the console each thread that extracts sends its file requests at the background priority
+ * (fsSetPriority, per thread): the caller's from the plan to the return (restored to normal on every way out), each
+ * worker's for its life; one line per run as for the pace, "[mods] prepare: file priority: background" (or why not:
+ * before system 5.0.0 it has no effect). */
 /* phase: what the run is doing now. Checking: the plan (each archive mod's stamp, its LZMA heads, its marker, its folders
  * listed): mods_done of mods_total archive mods with a plan have had their heads read. Unpacking: the queued entries are
  * being extracted: extract_done of extract_total stored bytes (the queued entries only: files already there, over the
@@ -127,6 +141,10 @@ typedef void (*ff7_mods_plan_cb)(const char *mod, const char *entry, unsigned lo
 void ff7_mods_test_prepare_plan(ff7_mods_plan_cb cb, void *ctx);
 /* Tests: the folders ff7_mods_prepare has listed on the card, all runs together. */
 unsigned long long ff7_mods_test_prepare_listings(void);
+/* Tests (S1c Task 16): the last ff7_mods_prepare run's file operations that went through its pace before the
+ * extraction (the fast path's marker reads; the plan's stamps, LZMA head blocks, markers and listing steps); 0 when not
+ * paced (FF7_PREPARE_PACE=0, or no budget). */
+unsigned long long ff7_mods_test_prepare_plan_paced(void);
 /* Tests: the LZMA heads ff7_mods_prepare has read, all runs together. */
 unsigned long long ff7_mods_test_prepare_heads(void);
 

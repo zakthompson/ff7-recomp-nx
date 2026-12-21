@@ -792,9 +792,9 @@ private:
         trim_begin();             // mod_trim.hpp: on enqueue, before anything can cancel it (a Cancel while it waits counts)
         log("launcher: trim %s queued", file.c_str());
         auto *content = new LifeBox(brls::Axis::COLUMN);
-        content->setPadding(30, 30, 20, 30);
-        brls::Label *label = text_line("Trimming " + title + "\xE2\x80\xA6", false, 18);
-        brls::Label *pct = text_line(busy().trim_write_may_start() ? "" : "Waiting for the mod check to finish\xE2\x80\xA6", true, 16);
+        dialog_lines_box(content);   // S1c Task 16: as Play's dialog (ui_util.hpp dialog_line)
+        brls::Label *label = dialog_line("Trimming " + title + "\xE2\x80\xA6", false, 18);
+        brls::Label *pct = dialog_line(busy().trim_write_may_start() ? "" : "Waiting for the mod check to finish\xE2\x80\xA6", true, 16);
         content->addView(label);
         content->addView(pct);
         auto *prog = new brls::Dialog(content);
