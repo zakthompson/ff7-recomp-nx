@@ -977,6 +977,23 @@ It is unproven here, so it ships off, with an A/B mode for the console.
    shorter (median) and the 5 frames after them are no worse; then the default becomes 1. Carries the usual screen, HOME
    and dock notes and: "Do not touch prod.keys, title.keys or other key files on the card."
 
+**Correction to item 1 (2026-12-21, after the first implementation; it replaces item 1's on and off rules and the matching
+tests of item 6):** both rules measured the whole frame, and a boosted frame is slow because of the boost. A battle frame
+needs about 13 ms of the GPU at 307 MHz (Q-S1c-9: 7-9 ms reported, about 1.6 times that in real time), so about 50 ms at
+76.8 MHz: no frame is under 25 ms until the 3 s cap, and every battle would start with up to 3 s at about 20 FPS. The on
+rule would also take a GPU-late frame in a big effect for a load.
+
+- Both rules look at the game thread's own work in a frame: its time outside `bgfx.frame` and outside the limiter's wait
+  (the hitch line's `work`). The signal must exist without `FF7_PERF`.
+- **On:** the frame in progress has `NX_BOOST_ON_MS` (40 ms) or more of own work so far, and the game thread is not inside
+  `bgfx.frame` or the limiter now.
+- **Off:** at the first drawn frame whose own work is under `NX_BOOST_GOOD_MS` (25 ms), so `NX_BOOST_OFF_FRAMES` is 1; or at
+  the cap (3 s), which re-arms on such a frame, as before. A steady 30 FPS then ends a stall like 60 does.
+- **Tests:** a GPU-late frame (own work 8 ms, 60 ms in `bgfx.frame`) never starts a boost; frames of 8 ms own work and 50 ms
+  in all end one at the first; the 478/75/123 shape stays one stretch; a steady 30 FPS (limiter) ends it and re-arms.
+- **Q-S1c-14** also reads: the boosted time beyond the last stalled frame (one frame at most), and the intervals of the 5
+  frames after.
+
 **Check:** nx pure tests, perf_report tests, nx_check fast, the Switch 1 game build with its A57 scan and exit guard,
 the Switch 2 link, the cache-key diff.
 **Commit:** "nx: CPU boost while a frame is stalled on loading (FF7_LOAD_BOOST, off by default)".
