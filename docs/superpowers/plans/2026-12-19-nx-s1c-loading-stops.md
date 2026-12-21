@@ -795,3 +795,77 @@ start rotated it out.
 **Check:** test_mods, plus its TSan copy; test_launcher; nx_check fast; the Switch 1 build, A57 scan and exit guard; the
 Switch 2 link; the cache-key diff.
 **Commit:** "nx: Prepare remembers each archive's unpacked sizes (a shorter Checking mods); the launcher keeps four logs".
+
+## Addendum 7 (2026-12-21, after the entry-stop analysis): the battle start's generated files stay in memory
+
+A read-only analysis of Q-S1c-9's logs (`.superpowers/sdd/s1c/analysis-entry-stops.md`, local) split the warm battle
+entry, about 676 ms over three frames (~478 + ~75 + ~123 ms), with all mods prepared.
+
+At every battle's 3D-data init, game code at 0x670DA4 (FFNx's `create_dx_sfx_something`, `ff7_data.h:185`; also once
+at boot) rebuilds the 16 polygon-type files `TF2D.P` ... `SGT3D.P`:
+- each is opened with FF7 mode CREATE (FFNx `open_file` → `fopen(.., "w+b")`, `ff7/file.cpp:499`), written about 10
+  times, and closed;
+- each is then opened again by `load_p_file` (`loaders.cpp:221`) and read back;
+- each open is stat'ed first, because `attempt_redirection` (`redirect.cpp:42`) calls `fileExists` when
+  `wantsSteamPath` is set (this port is detected as the 2026 rerelease).
+
+That makes 32 opens, 32 stats and 16 write-and-close cycles on the SD card per battle: ~160 ms measured in fopen and
+stat, plus an estimated 30-100 ms of untimed writes and closes, or 40-55% of frame 1.
+
+Separately, FFNx's fourth direct-mode path form (`file.cpp:273`, `lgp_current_dir` empty) builds `direct/char//X`. The
+path index rejects the empty component (`name_ok`, `src/hle/ff7_path_index.c:138` via `resolve` :411) and answers
+UNKNOWN, so each such probe is a real failed open on the card: 54 of 55 failed opens in Q-S1c-9. That costs 30-40 ms
+per field return, 30-115 ms per field entry, 5-8 ms per battle exit, and 3-6 ms per battle entry.
+
+### Task 18: The game's generated .P files served from memory; `//` probes answered by the path index; write/close timed [FFNx patch + hle + perf]
+
+**Files:**
+- `patches/ffnx/nx-0025-generated-p-files-in-memory.patch`, made with the same export procedure as nx-0022..0024 and
+  checked with `cmp`;
+- `src/hle/ff7_path_index.c`, `src/nx/nx_perf.c`, `src/nx/nx_perf.h`;
+- their tests (`tests/` next to the existing path-index and perf tests);
+- `docs/NX_NOTES.md`, `docs/NX_CONSOLE_QUEUE.md`.
+
+1. **Generated `.P` files in memory (FFNx, all consoles).**
+   - In `open_file`/`close_file` (`ff7/file.cpp`), a non-LGP open in CREATE mode of a name that `attempt_redirection`
+     treats as a cache file (`isCacheFile`: the `.p` rule), with no mod redirect for that name, gets a memory-backed
+     `FILE*` (newlib `fmemopen`/`funopen`, or a small growable buffer behind `funopen`; pick whichever newlib on
+     devkitA64 and the host test toolchain both have, and say which). Nothing reaches the card.
+   - On close, the bytes are kept in a process-lifetime table keyed by the normalised name, replacing any earlier
+     copy. Nodes are allocated with malloc and never freed, and the table's lock is a constant-initialised mutex (exit-path rules).
+   - A later READ-mode open of the same name with no mod redirect reads from that copy. If there is no copy (never
+     created this run), it falls through to the card as today.
+   - With a mod redirect for that name, the card or the mod path is used exactly as today. That is the generic rule:
+     no file names hard-coded beyond FFNx's own `.p` cache-file test.
+   - Skip the `fileExists` stat in `attempt_redirection` (`redirect.cpp:42`) for cache files whose result cannot
+     change the outcome (lever 1a). Check the code that follows to confirm the outcome is the same, and say so in a
+     comment.
+   - Knob `FF7_PFILES_RAM` (default 1; 0 = today's card path, for the console A/B), with one line per run naming the
+     state.
+   - Counters in the perf `hitch files` line: `pmem <creates>/<reads>`.
+   - Memory: log the table's total bytes once, after the first battle's regeneration (expected: tens of KB).
+2. **`//` paths answered by the path index.** `resolve` (and `ff7_pathindex_lookup`'s `name_ok` check, :575) collapse
+   empty components the way `normalise` (:159) already does for notes, so `direct/char//AACD.P` is looked up as
+   `direct/char/AACD.P`. Keep `..` and other invalid names refused, and keep the mod overlay and mapping order as is.
+   - Test: an absent `a//b` answers ABSENT once the index knows `a/`, and a present `a//b` answers PRESENT (resolving to
+     the single-slash host path).
+3. **Write, close and seek timed (perf).** Add the file-call kinds `write n/ms` and `close n/ms` (FFNx `write_file`
+   and `close_file`, plus the HLE WriteFile and CloseHandle if they pass through the same counters), and `seek n`
+   (count only), to the `hitch files` line and its documentation (`nx_perf.h` ~367).
+   - Also add one span around the call at `graphics_render_sub_68A638 + 0xD3` → 0x670DA4 (FFNx `replace_call_function`
+     to a timing shim; the shim lives in the patch), reported as `pgen n/ms`.
+   - Update every test and parser that reads the `hitch files` line (grep `tools/nx/perf_report*` and the tests).
+4. **Queue Q-S1c-12** (on the next card, in the same session as Q-S1c-10 if the card is ready before it starts, else
+   the next session): one boot, 4 or more battles handheld, the heavy six-mod set:
+   - first half `FF7_PFILES_RAM=0`, a relaunch, then the second half at the default;
+   - read battle-entry frames 1-3 (frame ms, fopen and stat counts, `pmem`, `pgen`, `write`, `close`, unattributed);
+   - FTP-list the game root before and after the default half: the 16 `.P` modification times must not change during
+     the default half;
+   - field entries and returns: `fopen (fail N)` near 0 where Q-S1c-9 had 53.
+   - Each step says what the screen shows and when HOME is safe, and carries: "Do not touch prod.keys, title.keys or
+     other key files on the card."
+
+**Check:** test_mods and its TSan copy, the path-index tests, the perf tests, nx_check fast, the Switch 1 build with
+its A57 scan and exit guard, the Switch 2 link, the cache-key diff (the FFNx patch must not touch any cache-key input).
+**Commit:** "nx: the battle's generated .P files stay in memory; // probes answered by the path index; write/close
+timed".
