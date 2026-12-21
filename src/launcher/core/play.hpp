@@ -45,7 +45,8 @@ unsigned long long prepare_budget_bytes(int mb);
 // mods_total); before the plan's first report (the load runs), "Preparing mods…". Unpacking: "Unpacking mods: 0.4 of 2.0
 // GB (1,840 files)": extract_done of extract_total stored bytes, extract_files files, only what is being unpacked (files
 // already there do not count). left_s (PrepareTimeLeft::seconds; negative: none) adds the time left while unpacking:
-// ", less than a minute left" (under 60 s) or ", about N min left" (N rounded to the nearest minute).
+// ", less than a minute left" (under 60 s) or ", about N min left" (N rounded to the nearest minute). Removing (a stale
+// cache folder emptied inside the plan): "Removing old files of <mod>…" (mod: the archive's file name).
 std::string prepare_text(const ff7_mods_prepare_progress &p, double left_s = -1);
 
 // The time left while Prepare unpacks (S1c Task 15): the bytes still to unpack (extract_total - extract_done) over the

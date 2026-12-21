@@ -325,10 +325,50 @@ std::string cache_name(const std::string &file) {
     return n.empty() || n == "." || n == ".." ? std::string("_") : n;
 }
 
+// A big removal's pace (S1c Task 15): kRemoveBurstMs of removing, then kRemovePauseMs of none, so the console's file
+// system service (shared by every process: the launcher's screen and the network stood still for the length of a 22 GB
+// delete with no gap) gets a break. The same rule as the launcher's cache_refresh.cpp. Lines on stderr, each with the
+// steady clock ("at <ms>"), so a stall can be measured from the log: the start, every kRemoveLogEvery entries, and the
+// end with the totals and the slowest single entry.
+constexpr int kRemoveBurstMs = 20;
+constexpr int kRemovePauseMs = 5;
+constexpr unsigned long long kRemoveLogEvery = 5000;
+struct RemovePace {
+    using clock = std::chrono::steady_clock;
+    std::string what;
+    clock::time_point start = clock::now(), burst = start, last = start;
+    unsigned long long entries = 0;
+    long long slowest_ns = 0, paused_ns = 0;
+    static long long ms(clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); }
+    static long long at() { return ms(clock::now().time_since_epoch()); }
+    explicit RemovePace(std::string w) : what(std::move(w)) {
+        std::fprintf(stderr, "[mods] removing %s: paced (%d ms on, %d ms off); at %lld ms\n", what.c_str(), kRemoveBurstMs,
+                     kRemovePauseMs, at());
+    }
+    void step() {   // after each entry removed (or not)
+        const clock::time_point now = clock::now();
+        slowest_ns = std::max<long long>(slowest_ns, (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count());
+        last = now;
+        if (++entries % kRemoveLogEvery == 0)
+            std::fprintf(stderr, "[mods] removing %s: %llu entries, %lld ms, slowest entry %lld ms; at %lld ms\n", what.c_str(),
+                         entries, ms(now - start), slowest_ns / 1000000, at());
+        if (now - burst < std::chrono::milliseconds(kRemoveBurstMs)) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(kRemovePauseMs));
+        last = burst = clock::now();
+        paused_ns += (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(burst - now).count();
+    }
+    ~RemovePace() {
+        std::fprintf(stderr, "[mods] removed %s: %llu entries in %lld ms (%lld ms of it paused), slowest entry %lld ms; at "
+                             "%lld ms\n", what.c_str(), entries, ms(clock::now() - start), paused_ns / 1000000,
+                     slowest_ns / 1000000, at());
+    }
+};
+
 // Each file and folder removed is noted REMOVED to the path index (the mod cache is one of its roots): a wiped folder's
-// old files are never answered as there. What could not be removed is left as the index knew it.
+// old files are never answered as there. What could not be removed is left as the index knew it. pace (may be null):
+// paced and logged (RemovePace), for the removals that can be gigabytes.
 #if defined(_WIN32)
-void remove_tree(const std::string &p) {
+void remove_tree(const std::string &p, RemovePace *pace) {
     struct stat st;
     if (stat(p.c_str(), &st) != 0) return;
     if (st.st_mode & S_IFDIR) {
@@ -340,14 +380,15 @@ void remove_tree(const std::string &p) {
             while (_findnext(h, &fd) == 0);
             _findclose(h);
         }
-        for (const std::string &k : kids) remove_tree(p + "/" + k);
+        for (const std::string &k : kids) remove_tree(p + "/" + k, pace);
         if (_rmdir(p.c_str()) == 0) ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
     } else if (std::remove(p.c_str()) == 0) {
         ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
     }
+    if (pace) pace->step();
 }
 #else
-void remove_tree(const std::string &p) {
+void remove_tree(const std::string &p, RemovePace *pace) {
     struct stat st;
     if (lstat(p.c_str(), &st) != 0) return;
     if (S_ISDIR(st.st_mode)) {
@@ -356,14 +397,25 @@ void remove_tree(const std::string &p) {
             while (dirent *e = readdir(d))
                 if (std::strcmp(e->d_name, ".") && std::strcmp(e->d_name, "..")) kids.push_back(e->d_name);
             closedir(d);
-            for (const std::string &k : kids) remove_tree(p + "/" + k);
+            for (const std::string &k : kids) remove_tree(p + "/" + k, pace);
         }
         if (rmdir(p.c_str()) == 0) ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
     } else if (unlink(p.c_str()) == 0) {
         ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
     }
+    if (pace) pace->step();
 }
 #endif
+
+// Unpaced (a file, a small folder). No default argument above: tests/nx/test_path_index_writers.py reads a header with
+// '=' in it as no function.
+void remove_tree(const std::string &p) { remove_tree(p, nullptr); }
+
+// A folder that can be gigabytes (a stale cache folder, an unused one): paced, with its lines
+void remove_tree_paced(const std::string &p) {
+    RemovePace pace(p);
+    remove_tree(p, &pace);
+}
 
 // The cache's background work (the prune below, the size limit's scan and eviction) on the caller's thread (1) or on
 // detached threads (0); -1: FF7_MODS_PRUNE_SYNC=1 decides (ff7_mods_cache_sync). A knob: constant-initialised, no
@@ -389,7 +441,7 @@ void prune_cache(const std::string &cache, const std::set<std::string> &keep) {
     if (gone.empty()) return;
     std::fprintf(stderr, "[mods] removing %zu unused cache folder(s) from %s\n", gone.size(), cache.c_str());
     // each folder, once removed (all of it or part: the path index lists the cache and the folder again)
-    auto remove_one = [](const std::string &p) { remove_tree(p); ff7_pathindex_note(p.c_str(), FF7PI_CHANGED); };
+    auto remove_one = [](const std::string &p) { remove_tree_paced(p); ff7_pathindex_note(p.c_str(), FF7PI_CHANGED); };
     if (cache_sync()) {
         for (const std::string &p : gone) remove_one(p);
         return;
@@ -2150,7 +2202,12 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             const std::string stamp = join(folder, kStampName), want = stamp_line(m), have = read_small(stamp);
             if (have != want) {
                 if (is_dir(folder)) {
-                    remove_tree(folder);   // notes each file and folder it removes to the path index
+                    // shown: "Removing old files of <mod>…" (a pre-stamp folder can be gigabytes), then Checking again
+                    phase = FF7_MODS_PREPARE_REMOVING;
+                    report(true);
+                    remove_tree_paced(folder);   // notes each file and folder it removes to the path index
+                    phase = FF7_MODS_PREPARE_CHECKING;
+                    report(true);
                     forget_cache_folder(folder);
                     if (is_dir(folder)) { give_up("its mod cache folder " + folder + " cannot be emptied"); continue; }
                     r.wiped++;

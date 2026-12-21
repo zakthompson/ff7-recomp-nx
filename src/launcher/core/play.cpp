@@ -49,6 +49,8 @@ std::string thousands(unsigned long long n) {   // 1840 -> "1,840"
 }  // namespace
 
 std::string prepare_text(const ff7_mods_prepare_progress &p, double left_s) {
+    if (p.phase == FF7_MODS_PREPARE_REMOVING)   // a stale cache folder emptied inside Prepare (as the refresh's line)
+        return p.mod && *p.mod ? "Removing old files of " + std::string(p.mod) + "\xE2\x80\xA6" : "Removing old files\xE2\x80\xA6";
     if (p.phase != FF7_MODS_PREPARE_UNPACKING) {
         if (p.mods_total == 0) return "Preparing mods\xE2\x80\xA6";
         return "Checking mods: " + std::to_string(p.mods_done) + " of " + std::to_string(p.mods_total);

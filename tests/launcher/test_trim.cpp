@@ -772,6 +772,28 @@ TEST(refresh_delete_tree) {
     const RefreshRun run(f, "kit1");
     CHECK(!is_dir(f.p.modcache() + "/beta"));
     CHECK(is_file(f.td.at("elsewhere/keep.bin")));
+    // its lines (Task 15 fix 1): the start and the end, each with the steady clock; 46 entries: 40 files, 4 folders, the
+    // link and beta. No folder under the modfiles key: no lines for it.
+    const std::string beta = f.p.modcache() + "/beta";
+    CHECK(run.logged_part("launcher: removing " + beta + ": paced (20 ms on, 5 ms off); at "));
+    CHECK(run.logged_part("launcher: removed " + beta + ": 46 entries in "));
+    CHECK(run.logged_part(", slowest entry "));
+    CHECK(!run.logged_part("launcher: removing " + f.p.cache("modfiles")));
+    CHECK(!run.logged_part(": 5000 entries, "));
+}
+
+// A removal of over kDeleteLogEvery entries logs its pace on the way (5000 entries: one line)
+TEST(refresh_delete_logs_its_pace) {
+    CacheFix f;
+    f.s.set_string("cache_app_version", "kit1");
+    for (int i = 0; i < 5100; i++) put(f.p.modcache() + "/beta/d" + std::to_string(i % 8) + "/f" + std::to_string(i), "x");
+    put(f.p.at("modcache.stamps"), f.line("a", "a") + "beta\tf1/1\n");
+    const RefreshRun run(f, "kit1");
+    CHECK(!is_dir(f.p.modcache() + "/beta"));
+    const std::string beta = f.p.modcache() + "/beta";
+    CHECK(run.logged_part("launcher: removing " + beta + ": 5000 entries, "));
+    CHECK(run.logged_part("launcher: removed " + beta + ": 5109 entries in "));
+    CHECK(!run.logged_part(": 10000 entries, "));
 }
 
 TEST(clear_on_start_does_not_follow_a_link) {

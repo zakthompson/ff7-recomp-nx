@@ -32,6 +32,7 @@ void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const s
              const std::function<void(const std::string &)> &status = nullptr);
 constexpr int kDeleteBurstMs = 20;
 constexpr int kDeletePauseMs = 5;
+constexpr unsigned long long kDeleteLogEvery = 5000;   // a "launcher: removing <path>: N entries, ..." line every so many
 long long cache_bytes(const Paths &p);   // modcache/ and cache/modfiles/
 void clear(const Paths &p);              // "Clear the mod cache": modcache/ and cache/modfiles/
 // M4b-R21: "Clear it when the game closes" is done at the launcher's next start: modcache/ emptied when

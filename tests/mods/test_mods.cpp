@@ -567,8 +567,31 @@ static void test_prepare_wipes_stale_folder(const std::string &dir) {
         const std::string gone = f.folder + "/field/gone.bin", raw = f.folder + "/field/raw.bin";
         CHECK(ff7_pathindex_lookup(gone.c_str()) == FF7PI_FILE);
         ff7_mods_prepare_result r{};
-        log = prepare_logged(f.sd + "/wipe_prep.log", prep_opts(1ull << 30), r, &rc);
+        // S1c Task 15 fix 1: the wipe is shown (Removing, with the mod) and paced, with its lines
+        struct Seen { int phase; std::string mod; };
+        std::vector<Seen> seen;
+        ff7_mods_prepare_opts po = prep_opts(1ull << 30);
+        po.progress = [](const ff7_mods_prepare_progress *p, void *c) {
+            static_cast<std::vector<Seen> *>(c)->push_back({ p->phase, p->mod ? p->mod : "" });
+        };
+        po.ctx = &seen;
+        log = prepare_logged(f.sd + "/wipe_prep.log", po, r, &rc);
         CHECK(rc == 0 && r.wiped == 1 && r.failed == 0 && r.extracted == r.planned && r.planned == 4);
+        size_t removing = seen.size();
+        for (size_t i = 0; i < seen.size(); i++) if (seen[i].phase == FF7_MODS_PREPARE_REMOVING && removing == seen.size()) removing = i;
+        CHECK(removing < seen.size() && removing > 0);
+        if (removing < seen.size()) {
+            CHECK(seen[removing].mod == "cached.iro");
+            CHECK(removing + 1 < seen.size() && seen[removing + 1].phase == FF7_MODS_PREPARE_CHECKING);   // then Checking again
+            CHECK(seen[removing - 1].phase == FF7_MODS_PREPARE_CHECKING);
+        }
+        int removings = 0;
+        for (const Seen &x : seen) removings += x.phase == FF7_MODS_PREPARE_REMOVING;
+        CHECK(removings == 1);
+        // raw.bin, gone.bin, field, the marker, the folder (and the other copy's stamp)
+        CHECK(has(log, "[mods] removing " + f.folder + ": paced (20 ms on, 5 ms off); at "));
+        CHECK(has(log, "[mods] removed " + f.folder + ": " + (no_stamp ? "5" : "6") + " entries in "));
+        CHECK(log.find("[mods] removed " + f.folder) < log.find(" emptied ("));
         const std::string why = no_stamp ? "it has no stamp: made before stamps" : "its stamp is another copy of the archive's";
         CHECK(has(log, "[mods] prepare: cached.iro: mod cache folder " + f.folder + " emptied (" + why + "): its files are "
                        "extracted again\n"));
@@ -877,6 +900,30 @@ static void test_prepare_progress_measures(const std::string &dir) {
     CHECK(!seen.empty());
     for (const ff7_mods_prepare_progress &p : seen) CHECK(p.phase == FF7_MODS_PREPARE_CHECKING && p.extract_total == 0);
     if (!seen.empty()) CHECK(seen.back().mods_done == 1 && seen.back().mods_total == 1);
+}
+
+// The prune of an unused cache folder (here at the load, FF7_MODS_PRUNE_SYNC=1) is paced and logs its pace: the start,
+// every 5000 entries, the end with the totals (S1c Task 15 fix 1)
+static void test_prune_paced(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string cache = dir + "/prune_paced/modcache", unused = cache + "/an unused mod.iro";
+    fs::remove_all(dir + "/prune_paced");
+    for (int d = 0; d < 6; d++) mkdir_p(unused + "/d" + std::to_string(d));
+    for (int i = 0; i < 5200; i++) {
+        std::ofstream o(unused + "/d" + std::to_string(i % 6) + "/f" + std::to_string(i), std::ios::binary);
+        o << "x";
+    }
+    std::string log;
+    int rc = -1;
+    log = caught(dir + "/prune_paced.log", [&] { rc = ff7_mods_load((dir + "/profile_prepare.xml").c_str(), cache.c_str()); });
+    CHECK(rc == 0);
+    CHECK(!exists(unused));
+    CHECK(has(log, "[mods] removing 1 unused cache folder(s) from " + cache + "\n"));
+    CHECK(has(log, "[mods] removing " + unused + ": paced (20 ms on, 5 ms off); at "));
+    CHECK(has(log, "[mods] removing " + unused + ": 5000 entries, "));
+    CHECK(has(log, "[mods] removed " + unused + ": 5207 entries in "));   // 5200 files, 6 folders and the mod's
+    CHECK(has(log, " ms of it paused), slowest entry ") && !has(log, ": 10000 entries, "));
+    fs::remove_all(dir + "/prune_paced");
 }
 
 // FF7_PREPARE_RENAME=0 writes each file straight to its name: the same tree byte for byte as the default's, no .part,
@@ -1642,6 +1689,7 @@ int main(int argc, char **argv) {
     test_prepare_stored_streaming(dir);
     test_prepare_progress_measures(dir);
     test_prepare_rename_knob(dir);
+    test_prune_paced(dir);
     test_prepare_lzs_bound(dir);
     test_prepare_present_used(dir);
     test_prepare_marker_rechecked(dir);

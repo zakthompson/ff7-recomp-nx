@@ -702,6 +702,12 @@ TEST(prepare_text_format) {
     p.mods_done = 2;
     CHECK_EQ(Play::prepare_text(p), "Checking mods: 2 of 6");
     CHECK_EQ(Play::prepare_text(p, 120.0), "Checking mods: 2 of 6");    // no time left while checking
+    p.phase = FF7_MODS_PREPARE_REMOVING;                                  // a stale folder emptied inside the plan
+    p.mod = "[Group] Big mod.iro";
+    CHECK_EQ(Play::prepare_text(p, 120.0), "Removing old files of [Group] Big mod.iro\xE2\x80\xA6");
+    p.mod = nullptr;
+    CHECK_EQ(Play::prepare_text(p), "Removing old files\xE2\x80\xA6");
+    p.phase = FF7_MODS_PREPARE_CHECKING;
     p.phase = FF7_MODS_PREPARE_UNPACKING;
     p.extract_files = 1840;
     p.extract_done = 429496730ull;    // 0.4 GB

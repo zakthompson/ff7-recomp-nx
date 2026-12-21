@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <map>
 #include <thread>
@@ -25,13 +26,35 @@ namespace {
 // console's file system service, given one request after another with no gap (remove_tree's stat, unlink and a stat
 // again per file; on FAT the last one, for a name just deleted, reads the whole folder). So here: one stat and one unlink
 // per file (no stat after), and a pause of kDeletePauseMs after each kDeleteBurstMs of deleting. lstat-based: a link is
-// unlinked, its target left alone.
+// unlinked, its target left alone. Logged with the steady clock ("at <ms>"), so a stall can be measured from nx.log: the
+// start, every kDeleteLogEvery entries, and the end with the totals and the slowest single entry (src/mods' paced
+// removal logs the same way to launcher.log).
 struct Pacer {
-    std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+    using clock = std::chrono::steady_clock;
+    std::string what;
+    clock::time_point start = clock::now(), burst = start, last = start;
+    unsigned long long entries = 0;
+    long long slowest_ns = 0, paused_ns = 0;
+    static long long ms(clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); }
+    static long long at() { return ms(clock::now().time_since_epoch()); }
+    explicit Pacer(std::string w) : what(std::move(w)) {
+        log("launcher: removing %s: paced (%d ms on, %d ms off); at %lld ms", what.c_str(), kDeleteBurstMs, kDeletePauseMs, at());
+    }
     void step() {
-        if (std::chrono::steady_clock::now() - since < std::chrono::milliseconds(kDeleteBurstMs)) return;
+        const clock::time_point now = clock::now();
+        slowest_ns = std::max<long long>(slowest_ns, (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count());
+        last = now;
+        if (++entries % kDeleteLogEvery == 0)
+            log("launcher: removing %s: %llu entries, %lld ms, slowest entry %lld ms; at %lld ms", what.c_str(), entries,
+                ms(now - start), slowest_ns / 1000000, at());
+        if (now - burst < std::chrono::milliseconds(kDeleteBurstMs)) return;
         std::this_thread::sleep_for(std::chrono::milliseconds(kDeletePauseMs));
-        since = std::chrono::steady_clock::now();
+        last = burst = clock::now();
+        paused_ns += (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(burst - now).count();
+    }
+    ~Pacer() {
+        log("launcher: removed %s: %llu entries in %lld ms (%lld ms of it paused), slowest entry %lld ms; at %lld ms",
+            what.c_str(), entries, ms(clock::now() - start), paused_ns / 1000000, slowest_ns / 1000000, at());
     }
 };
 void remove_paced(const std::string &path, Pacer &pace) {
@@ -46,7 +69,9 @@ void remove_paced(const std::string &path, Pacer &pace) {
     pace.step();
 }
 void remove_tree_paced(const std::string &path) {
-    Pacer pace;
+    struct stat st;
+    if (::lstat(path.c_str(), &st) != 0) return;   // nothing there: no lines
+    Pacer pace(path);
     remove_paced(path, pace);
 }
 

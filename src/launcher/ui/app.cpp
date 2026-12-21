@@ -221,6 +221,8 @@ struct PlayDialog {
     std::atomic<unsigned> files_done{0}, files_total{0}, mods_done{0}, mods_total{0}, extract_files{0};
     std::atomic<unsigned long long> bytes_done{0}, bytes_total{0}, extract_done{0}, extract_total{0};
     std::atomic<int> phase{FF7_MODS_PREPARE_CHECKING};
+    std::mutex mod_lock;   // mod: the report's mod (its pointer is valid in the callback only), for Removing's line
+    std::string mod;
     std::atomic<bool> queued{false};   // a sync with the latest numbers waits in borealis' queue
     std::atomic<bool> began{false};    // the prepare run has begun (its first report)
     std::chrono::steady_clock::time_point last_post{};   // Prepare's progress: one thread at a time (mods.h)
@@ -243,6 +245,10 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
     d->extract_done = p.extract_done;
     d->extract_total = p.extract_total;
     d->extract_files = p.extract_files;
+    {
+        std::lock_guard<std::mutex> l(d->mod_lock);
+        d->mod = p.mod ? p.mod : "";
+    }
     const int was = d->phase.exchange(p.phase);
     const auto now = std::chrono::steady_clock::now();
     const bool first = !d->began.exchange(true);
@@ -267,6 +273,12 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
         q.extract_done = d->extract_done;
         q.extract_total = d->extract_total;
         q.extract_files = d->extract_files;
+        std::string mod;
+        {
+            std::lock_guard<std::mutex> l(d->mod_lock);
+            mod = d->mod;
+        }
+        q.mod = mod.c_str();
         d->left.add(std::chrono::duration<double>(std::chrono::steady_clock::now() - d->opened).count(), q);
         line->setText(Play::prepare_text(q, d->left.seconds()));
         if (first && !d->cancel)

@@ -535,9 +535,25 @@ lock the frame loop takes; the UI thread's only file calls then were a few nx.lo
 written and synced on the thread that logs it), and another process stalled with it, so
 the likeliest cause is the console's file system service itself, kept busy by about 42,000 files' worth of stat, unlink
 and stat requests back to back with no gap (not measured: no timestamps in that log). That delete is gone from updates.
-The deletes left (a changed mod's folder, a format change, Settings' "Clear the mod cache") go one stat and one unlink
-per file, with a 5 ms pause after each 20 ms of deleting (`kDeleteBurstMs`, `kDeletePauseMs` in `cache_refresh.hpp`);
-whether that keeps the clock ticking during a big one is for the console to confirm.
+Every delete left that can be gigabytes is paced: a 5 ms pause after each 20 ms of deleting. In the launcher
+(`cache_refresh.cpp`, `kDeleteBurstMs`/`kDeletePauseMs`: a changed mod's folder, a format change, Settings' "Clear the
+mod cache", the clear at start) each file costs one stat and one unlink, no stat after. In src/mods (`RemovePace` in
+mods.cpp, the same numbers) the two deletes the launcher does not make: Prepare's emptying of a stale cache folder (no
+stamp, or another copy's), shown in the dialog as "Removing old files of <mod>…" (the progress phase
+`FF7_MODS_PREPARE_REMOVING`), and the prune of unused cache folders (a deleted mod's), at Play and in the game. Each
+paced delete logs its start, a line every 5,000 entries and its end, with the steady clock ("at <ms> ms"), the entries,
+the time paused and the slowest single entry: `launcher: removing|removed <folder>: ...` in nx.log, `[mods] removing|
+removed <folder>: ...` in launcher.log (or ff7.log in the game). So the next stall is measured, not inferred. Whether the
+pacing keeps the clock ticking is Q-S1c-8's to show: its boot 0 deletes Echo-S's folder (about 22,500 files) and boot 1
+Avalanche Arisen's, each through a changed line in `modcache.stamps`, with the tester watching the clock.
+
+Installs from before stamps (every nx-v0.1.x release): their mod cache has no `.ff7r-stamp` in any folder. Before Task
+15 the first Play after the update cleared it whole; now the update keeps it, the load trusts none of its folders, and
+Prepare (Switch 1's default, Everything that fits) empties each folder, paced and shown, and unpacks it again: the same
+work as before, once, in Prepare's dialog. Adopting such a folder instead (stamping it when its files match the archive
+by size) was considered and not done: a mod updated under the same file name can change a texture without changing its
+size (a DDS of the same size and format), so a size match does not prove the files are this copy's, and the trusted
+folder would then serve the old texture for good. Reading every file to compare would cost about what unpacking does.
 
 Heavy-mod result (Q-S1c-5, six mods, 21 GB, 54 minutes the first time): extracts in the game 0, field hitches 58 to 22,
 battle hitches 72 to 32 compared with a 2 GB budget. Field transitions are still about 0.5-0.65 s with heavy mods.
