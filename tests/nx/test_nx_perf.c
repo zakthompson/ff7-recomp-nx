@@ -525,9 +525,27 @@ static int test_hitch(void)
     CHECK(HAS(buf, "nx: perf: hitch mode 1 field 116 battle 324 frame 120.0 ms | work 110.0 limit 0.0 bgfx.frame 10.0 | "
                    "timed 70.0 unattributed 40.0\n"));
     CHECK(HAS(buf, "\nnx: perf: hitch files: fopen 2/44.0 (fail 1) stat 2/24.0 (fail 2) access 1/1.0 (fail 0) find 0/0.0 "
-                   "(fail 0) scan 1/5.0 (fail 1) absent 3 list 1/2.0 (untyped 0) | map 1/90.0 (rel 1/90.0, missing 1) | mod stat "
-                   "0/0.0 extract 1/1.0/0.5 | "
+                   "(fail 0) scan 1/5.0 (fail 1) write 0/0.0 close 0/0.0 seek 0 absent 3 list 1/2.0 (untyped 0) | map 1/90.0 "
+                   "(rel 1/90.0, missing 1) | mod stat 0/0.0 extract 1/1.0/0.5 | pgen 0/0.0 pmem 0/0 | "
                    "reads 1/0.6/4.0 | lzss 1/38.0 | tex game 1/7.1 mod 0/0.0/0.0 (png 0/0.0) | interp 0.0\n"));
+    {   /* S1c Task 18: writes and closes (counted, timed, named among the slowest), seeks (counted only, never named), the
+         * battle's .p regeneration (pgen: the call at graphics_render_sub_68A638 + 0xD3) and the .p files served from
+         * memory (pmem: creates/reads) */
+        nx_perf_hitch w = h;
+        nx_perf_hitch_file(&w, NX_PERF_F_WRITE, 500, 0, "TF2D.P");
+        nx_perf_hitch_file(&w, NX_PERF_F_WRITE, 1500, 1, "TF3D.P");
+        nx_perf_hitch_file(&w, NX_PERF_F_CLOSE, 30000, 0, "TF2D.P");   /* slower than the 2 ms stat: named */
+        for (int k = 0; k < 7; k++) nx_perf_hitch_file(&w, NX_PERF_F_SEEK, 0, 0, "never named");
+        nx_perf_io_add(&w.pgen, 180000, 0);
+        w.pmem_create = 16; w.pmem_read = 15;
+        CHECK(w.f[NX_PERF_F_SEEK].n == 7 && w.f[NX_PERF_F_SEEK].us == 0 && w.f[NX_PERF_F_WRITE].fail == 1);
+        char wb[2048];
+        CHECK(nx_perf_hitch_text(&w, wb, sizeof wb) > 0);
+        CHECK(HAS(wb, " scan 1/5.0 (fail 1) write 2/2.0 close 1/30.0 seek 7 absent 3 list 1/2.0 (untyped 0) | "));
+        CHECK(HAS(wb, " extract 1/1.0/0.5 | pgen 1/180.0 pmem 16/15 | reads 1/0.6/4.0 | "));
+        CHECK(HAS(wb, "\nnx: perf: hitch file 30.0 close ok TF2D.P\n"));
+        CHECK(!HAS(wb, "never named") && !HAS(wb, " seek ok ") && !HAS(wb, "write ok TF2D.P"));
+    }
     {   /* FFNx nx-0024: mod textures taken from the kept ones, right after the mod texture loads */
         nx_perf_hitch k = h;
         nx_perf_io_add(&k.tex_kept, 0, 6u << 20);

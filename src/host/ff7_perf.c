@@ -26,7 +26,8 @@ extern uint32_t bgfx_nx_frame_num __attribute__((weak));
 
 _Static_assert((int)FF7R_PERF_FILE_FOPEN == (int)NX_PERF_F_FOPEN && (int)FF7R_PERF_FILE_STAT == (int)NX_PERF_F_STAT &&
                (int)FF7R_PERF_FILE_ACCESS == (int)NX_PERF_F_ACCESS && (int)FF7R_PERF_FILE_FIND == (int)NX_PERF_F_FIND &&
-               (int)FF7R_PERF_FILE_ABSENT == (int)NX_PERF_F_ABSENT && (int)FF7R_PERF_FILE_LIST == (int)NX_PERF_F_LIST,
+               (int)FF7R_PERF_FILE_ABSENT == (int)NX_PERF_F_ABSENT && (int)FF7R_PERF_FILE_LIST == (int)NX_PERF_F_LIST &&
+               (int)FF7R_PERF_FILE_WRITE == (int)NX_PERF_F_WRITE && (int)FF7R_PERF_FILE_CLOSE == (int)NX_PERF_F_CLOSE,
                "ff7_perf.h's file kinds are nx_perf.h's");
 
 #if !(defined(__SWITCH__) && defined(__aarch64__)) && !defined(FF7_PERF_TEST_CLOCK)   /* the test supplies its own */
@@ -621,6 +622,25 @@ void ff7r_perf_file(int kind, uint64_t t0, int ok, const char *host)
 {
     if (!t0 || !t_game) return;
     nx_perf_hitch_file(&g_hf, kind, game_span(t0, NULL), !ok, game_rel(host));
+}
+
+void ff7r_perf_seek(void)
+{
+    if (!FF7R_PERF_ON() || !t_game) return;
+    nx_perf_hitch_file(&g_hf, NX_PERF_F_SEEK, 0, 0, NULL);
+}
+
+void ff7r_perf_pgen(uint64_t t0)
+{
+    if (!t0 || !t_game) return;
+    nx_perf_io_add(&g_hf.pgen, game_span(t0, NULL), 0);
+}
+
+void ff7r_perf_pmem(int read)
+{
+    if (!FF7R_PERF_ON() || !t_game) return;
+    if (read) g_hf.pmem_read++;
+    else g_hf.pmem_create++;
 }
 
 void ff7r_perf_scan(uint64_t t0, int found, const char *dir, const char *name)

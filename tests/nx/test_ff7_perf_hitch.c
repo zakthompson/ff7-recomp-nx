@@ -141,8 +141,8 @@ int main(void)
     CHECK(HAS(h, "nx: perf: hitch mode 1 field 116 battle 324 frame 200.0 ms | work 199.0 limit 0.0 bgfx.frame 1.0 | "
                  "timed 80.0 unattributed 119.0\n"));
     CHECK(HAS(h, "\nnx: perf: hitch files: fopen 1/10.0 (fail 1) stat 0/0.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 "
-                 "(fail 0) scan 1/3.0 (fail 1) absent 2 list 2/"));
-    CHECK(HAS(h, " (untyped 1) | map 1/5.0 (rel 1/5.0, missing 1) | mod stat 0/0.0 extract 0/0.0/0.0 | "
+                 "(fail 0) scan 1/3.0 (fail 1) write 0/0.0 close 0/0.0 seek 0 absent 2 list 2/"));
+    CHECK(HAS(h, " (untyped 1) | map 1/5.0 (rel 1/5.0, missing 1) | mod stat 0/0.0 extract 0/0.0/0.0 | pgen 0/0.0 pmem 0/0 | "
                  "reads 1/0.1/10.0 | lzss 1/10.0 | tex game 1/30.0 mod 1/1.0/20.0 (png 1/20.0) kept 2/3.0 | interp 0.0\n"));
     CHECK(!HAS(h, " absent ok ") && !HAS(h, " list ok "));   /* counted, never named */
     /* prev: render frame 6 (5 never came) */
@@ -184,6 +184,42 @@ int main(void)
         at_ms(t + 16); ff7r_perf_frame(1, g_now, 0, 0);
     }
     CHECK(!ff7r_perf_hitch_pending());
+    /* S1c Task 18: a battle's .p regeneration (pgen, 250 ms) holding a generated file served from memory (pmem create,
+     * then read), its writes and its close (timed, named among the slowest), and seeks (counted only); the span
+     * holds them, so the timed union is pgen's 250 ms */
+    {
+        const uint32_t f = 46;
+        at_ms(t + 10); const uint64_t gen0 = g_now;
+        ff7r_perf_pmem(0);
+        at_ms(t + 20); const uint64_t w0 = g_now;
+        at_ms(t + 21); ff7r_perf_file(FF7R_PERF_FILE_WRITE, w0, 1, "TF2D.P");
+        const uint64_t w1 = g_now;
+        at_ms(t + 23); ff7r_perf_file(FF7R_PERF_FILE_WRITE, w1, 1, "TF2D.P");
+        for (int k = 0; k < 3; k++) ff7r_perf_seek();
+        at_ms(t + 30); const uint64_t c0 = g_now;
+        at_ms(t + 70); ff7r_perf_file(FF7R_PERF_FILE_CLOSE, c0, 1, "TF2D.P");
+        ff7r_perf_pmem(1);
+        at_ms(t + 260); ff7r_perf_pgen(gen0);
+        t += 300;
+        at_ms(t); ff7r_perf_frame(1, g_now, 0, 0);
+        bgfx_frame(t, t + 1, f);
+        render_frame(f, t + 1, 1, 2, 3);
+        for (uint32_t g = f + 1; g <= f + 11; g++) {
+            t += 16;
+            at_ms(t); ff7r_perf_frame(1, g_now, 0, 0);
+            bgfx_frame(t, t + 1, g);
+            render_frame(g, t + 1, 1, 2, 3);
+        }
+        t += 16;
+        at_ms(t); ff7r_perf_frame(1, g_now, 0, 0);
+        h = take();
+        CHECK(HAS(h, "frame 300.0 ms | work 300.0 limit 0.0 bgfx.frame 0.0 | timed 250.0 unattributed 50.0\n") ||
+              HAS(h, "frame 300.0 ms | work 299.0 limit 0.0 bgfx.frame 1.0 | timed 250.0 unattributed 49.0\n"));
+        CHECK(HAS(h, " scan 0/0.0 (fail 0) write 2/3.0 close 1/40.0 seek 3 absent 0 list 0/0.0 (untyped 0) | "));
+        CHECK(HAS(h, " | pgen 1/250.0 pmem 1/1 | reads 0/0.0/0.0 | "));
+        CHECK(HAS(h, "\nnx: perf: hitch file 40.0 close ok TF2D.P"));
+        CHECK(HAS(h, "\nnx: perf: hitch file 2.0 write ok TF2D.P") && !HAS(h, " seek ok "));
+    }
     ff7_pathindex_init(0, pi_root, NULL);
     const char *const made[] = { "l", "f", "a" };
     for (int k = 0; k < 3; k++) { snprintf(p, sizeof p, "%s/%s", pi_root, made[k]); remove(p); }

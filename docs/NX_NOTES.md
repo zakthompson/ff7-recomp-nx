@@ -454,6 +454,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_BATTLE_CLOCK` | 2 (Switch 1) | Handheld battles run the GPU at 384 MHz (apm `0x00020004`, 1020/384/1331.2) and boost to 460.8 MHz (`0x92220008`, 1020/460.8/1331.2) while frames run late: 3 of the last 30 drawn frames late (below); back to 384 after 5 s without a late frame; at most one change per 500 ms; leaving the battle sets stock at once. `1`: 384 MHz, no boost. `0`: stock everywhere. Anything else: the default, with one line. Fields, menus and the world map stay at the stock configuration read at start-up, which every exit path sets back. Docked, nothing is set. Off when `FF7_PERF_APM_ALT` is set (the experiment wins, one line). Each battle logs `nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s) judged`; with `FF7_PERF=1` each change is logged too, and `tools/nx/perf_report.py` sums the battles. Ignored on Switch 2. `src/nx/nx_perf.c` (the rules), `src/nx/nx_perf_sys.c` (the apm calls). |
 | `FF7_TEXKEEP_MB` | 64 | Mod replacement textures kept on the GPU after the game frees them, so a return to a field does not decode them again (`patches/ffnx/nx-0024`). 0 off, up to 2048. |
 | `FF7_SWIRL_KEEP` | 1 | The battle swirl's framebuffer capture textures are kept between captures (`patches/ffnx/nx-0023`). `0`: stock. |
+| `FF7_PFILES_RAM` | 1 | The files the game makes and reads straight back (the 16 polygon-type `.P` files of every battle's 3D-data init and of the boot) are kept in memory, not on the card (`patches/ffnx/nx-0025`, `src/host/ff7_pfile_mem.h`). `0`: stock (made on the card, and stat'ed first). One line at start-up names the state. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
 over 25 ms from 5.1% to 1.9%.
@@ -477,6 +478,35 @@ The battle line's "frame(s) judged" shows the rule saw the frames. A battle of 3
 logs a second line saying so (the stamps in `ff7_platform_window` or the limiter are no longer reached), so the policy
 cannot silently do nothing. The game thread decides once per drawn frame and publishes one atomic word; the main
 thread's pump makes the apm calls. A failed call turns the policy off for the run (stock, one line).
+
+The battle's generated `.P` files (S1c Task 18). Q-S1c-9's battle-entry frame 1 was about 480 ms warm. About 190-270
+ms of it came from the game itself: at every battle (and once at boot) 0x670DA4 builds the 16 polygon-type files
+(`TF2D.P` ... `SGT3D.P`), writes each to the card in `w+b`, closes it and reads it straight back (`load_p_file`). FFNx
+stat'ed each name first (the 2026 rerelease's Steam path check in `redirect.cpp`). That is 32 opens, 32 stats and 16
+writes and closes on the card per battle. With `FF7_PFILES_RAM` on (the default):
+- A non-LGP create (CREATE mode) of a name FFNx calls a cache file (a name with `.p` in it, its own rule) gets a
+  `FILE` over a growable memory buffer (`funopen`: devkitA64's newlib and macOS both have it). Its close keeps the
+  bytes under the name's normalised path, replacing the copy before; a read takes a copy. Nothing reaches the card.
+- A name a mod replaces (`ff7_paths_source`), a read with no copy made this run, another writing mode, or no memory:
+  the card (or the mod) exactly as stock, each said once (`FF7_PFILES_RAM: ...`). A write that does not come here
+  drops the copy, so a read never sees a stale one.
+- The stat in `attempt_redirection` is skipped for such names when its answer cannot change what is opened (no
+  `data` and no backslash in the name, not a save, not the Steam edition); the comment there walks through why.
+- After the first battle's regeneration one line gives the files kept and their bytes (expected: 16 files, tens of
+  KB). The table's nodes are never freed and its lock is a constant-initialised mutex (the exit-path rules).
+
+Two more fixes from the same analysis:
+- The path index collapses empty components, as its `normalise` does. FFNx's fourth direct-mode form spells
+  `<game>/direct/char//AACD.P` when `lgp_current_dir` is empty. The index used to refuse it (UNKNOWN), so each such
+  probe was a real failing open: 53 per field return in Q-S1c-9, 53-191 per field entry with upscaled textures. They
+  are now answered from memory (`absent`). `.` and `..` stay refused.
+- FF7_PERF's hitch files line gains `write n/ms close n/ms seek n` (FFNx `write_file`, a `close_file` that fcloses a
+  file, `seek_file` and `lgp_seek_file`; seeks counted only) and `pgen n/ms pmem c/r`: one span around the call at
+  `graphics_render_sub_68A638 + 0xD3` (the battle's regeneration, its CPU included, so that CPU is now timed rather
+  than unattributed), and the files created in and read from memory. The HLE's WriteFile and CloseHandle are not
+  counted: pcrecomp has probes for CreateFileA and ReadFile only, and the game's file functions that write (open,
+  write, close) are FFNx's replacements.
+Console check: Q-S1c-12.
 
 ### Mod cache markers and Prepare
 

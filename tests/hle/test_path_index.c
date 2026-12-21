@@ -209,8 +209,6 @@ static void test_index_unknown(void) {
     check(ff7_pathindex_lookup("data/caf\xc3\xa9.lgp") == FF7PI_UNKNOWN, "unknown: a byte >= 0x80");
     check(ff7_pathindex_lookup("data/../x") == FF7PI_UNKNOWN, "unknown: ..");
     check(ff7_pathindex_lookup("./data") == FF7PI_UNKNOWN, "unknown: .");
-    check(ff7_pathindex_lookup("data//x") == FF7PI_UNKNOWN, "unknown: an empty component");
-    check(ff7_pathindex_lookup("data/") == FF7PI_UNKNOWN, "unknown: a trailing slash");
     check(ff7_pathindex_lookup("") == FF7PI_UNKNOWN && ff7_pathindex_lookup(NULL) == FF7PI_UNKNOWN, "unknown: empty or NULL");
     check(ff7_pathindex_component(".", "a/b", out, sizeof out) == FF7PI_UNKNOWN, "unknown: component with a slash");
     check(ff7_pathindex_component(".", "..", out, sizeof out) == FF7PI_UNKNOWN, "unknown: component ..");
@@ -220,6 +218,12 @@ static void test_index_unknown(void) {
     fs_add("/g/game/movies/\xe2\x84\xaa.avi", F_FILE);
     check(ff7_pathindex_lookup("movies/k.avi") == FF7PI_UNKNOWN, "unknown: a miss in a folder with a non-ASCII name");
     check(ff7_pathindex_lookup("movies") == FF7PI_DIR, "unknown: that folder itself is still DIR");
+    /* an empty component (S1c Task 18): collapsed as normalise does, so "data//x" is "data/x" (after the cases above,
+     * which need the root not yet listed; test_index_double_slash has the rest) */
+    check(ff7_pathindex_lookup("data//x") == FF7PI_ABSENT, "unknown: an empty component is collapsed (data//x = data/x)");
+    check(ff7_pathindex_lookup("data/") == FF7PI_DIR, "unknown: a trailing slash is collapsed (data/ = data)");
+    check(ff7_pathindex_lookup("data//../x") == FF7PI_UNKNOWN, "unknown: .. after an empty component");
+    check(ff7_pathindex_lookup(".//data") == FF7PI_UNKNOWN, "unknown: . before an empty component");
 
     /* off */
     fake_game(1);
@@ -725,10 +729,42 @@ static void test_index_note_moved(void) {
     check(ff7_pathindex_lookup("save/save03.ff7") == FF7PI_FILE && c_opendir == lists + 1, "moved: not known: listed again");
 }
 
+/* S1c Task 18: FFNx's fourth direct-mode form, "%s/%s/%s/%s/%s%s" with lgp_current_dir empty, spells
+ * "<game>/direct/char//AACD.P". The empty component is collapsed (as normalise does), so the probe is answered from
+ * memory like "direct/char/AACD.P"; ".." and the other invalid names are still refused. */
+static void test_index_double_slash(void) {
+    init_fake(1);
+    /* absent: direct/ is not at the root */
+    check(ff7_pathindex_lookup("/g/game/direct/char//AACD.P") == FF7PI_ABSENT, "//: an absent a//b is ABSENT (absolute)");
+    check(ff7_pathindex_lookup("direct/char//AACD.P") == FF7PI_ABSENT, "//: an absent a//b is ABSENT (relative)");
+    check(ff7_pathindex_lookup("/g/game//direct///char//AACD.P") == FF7PI_ABSENT, "//: several empty components");
+    check(c_opendir == 1 && c_stat == 0, "//: one root listing, no stat");
+    /* the folder known, the name not in it */
+    check(ff7_pathindex_lookup("/g/game/data/field//nope.lgp") == FF7PI_ABSENT, "//: absent in a listed folder");
+    /* present: the same answer as the single-slash path */
+    check(ff7_pathindex_lookup("/g/game/data/field//flevel.lgp") == FF7PI_FILE &&
+          ff7_pathindex_lookup("/g/game/data/field/flevel.lgp") == FF7PI_FILE, "//: a present a//b is FILE, as a/b");
+    check(ff7_pathindex_lookup("data//field") == FF7PI_DIR, "//: a present folder");
+    char out[64];
+    check(ff7_pathindex_component("/g/game/data//field", "FLEVEL.LGP", out, sizeof out) == FF7PI_FILE &&
+          !strcmp(out, "FLEVEL.LGP"), "//: component under a dir with an empty component");
+    check(ff7_pathindex_component("data//", "field", out, sizeof out) == FF7PI_DIR, "//: component under \"data//\"");
+    /* still refused */
+    check(ff7_pathindex_lookup("/g/game/data//../x") == FF7PI_UNKNOWN, "//: .. still refused");
+    check(ff7_pathindex_lookup("/g/game/data/.//x") == FF7PI_UNKNOWN, "//: . still refused");
+    check(ff7_pathindex_lookup("/g/game/data//caf\xc3\xa9") == FF7PI_UNKNOWN, "//: a byte >= 0x80 still refused");
+    check(ff7_pathindex_component(".", "", out, sizeof out) == FF7PI_UNKNOWN, "//: an empty component name refused");
+    check(ff7_pathindex_lookup("//") == FF7PI_UNKNOWN, "//: outside the roots (no root at /)");
+    ff7pi_stats s;
+    ff7_pathindex_stats(&s);
+    check(s.absent == 4, "//: the absent answers counted (4)");
+}
+
 int main(void) {
     test_index_absent_from_memory();
     test_index_component_spelling();
     test_index_unknown();
+    test_index_double_slash();
     test_index_notify_created();
     test_index_notify_removed_and_changed();
     test_index_race();

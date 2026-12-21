@@ -32,6 +32,11 @@ CC="${CC:-clang}"
 # budget's order, a texture freed twice in one unload, one still held, the shutdown, off, a full table, a stale handle
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_tex_keep.c" -o "$O/test_tex_keep"
 "$O/test_tex_keep"
+# src/host/ff7_pfile_mem.h (FF7_PFILES_RAM, patches/ffnx/nx-0025: the game's generated .p files kept in memory): the
+# battle's 16 files made, closed and read back three times, the knob's text and the keys, "w+b" semantics, a reader
+# that outlives a replacement, a dropped copy, and threads on one shared name (the table's lock)
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_pfile_mem.c" -lpthread -o "$O/test_pfile_mem"
+"$O/test_pfile_mem"
 # nx_files.c's Switch 1 variant: the game requires the OpenGL ES shader set (shaders/FFNx.flat.gles.vert), not Vulkan's
 "$CC" -O1 -g -Wall -Werror -DNX_FILES_GLES=1 -I"$ROOT/src/nx" "$ROOT/src/nx/nx_files.c" "$ROOT/tests/nx/test_nx_files_gles.c" -o "$O/test_nx_files_gles"
 "$O/test_nx_files_gles"

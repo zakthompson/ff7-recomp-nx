@@ -255,6 +255,35 @@ def test_hitch_kept_textures():
     mod.report(r)
 
 
+def test_hitch_write_close_pgen_pmem():
+    """S1c Task 18: the files line's "write n/ms close n/ms seek n" (FFNx write_file, close_file, seek_file and
+    lgp_seek_file) and "pgen n/ms pmem c/r" (the battle's .p regeneration, the .p files served from memory, FFNx
+    nx-0025) are read and shown per mode; a line without them (the logs before) has none, and the rest reads as before"""
+    head = ("nx: perf: hitch mode 1 field - battle 320 frame 280.0 ms | work 270.0 limit 0.0 bgfx.frame 10.0 | timed "
+            "200.0 unattributed 70.0")
+    new_line = ("nx: perf: hitch files: fopen 12/20.0 (fail 4) stat 9/14.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 "
+                "(fail 0) scan 0/0.0 (fail 0) write 160/4.2 close 16/9.6 seek 210 absent 170 list 0/0.0 (untyped 0) | "
+                "map 275/3.8 (rel 100/1.0, missing 4) | mod stat 0/0.0 extract 0/0.0/0.0 | pgen 1/61.5 pmem 16/16 | "
+                "reads 478/1.0/39.1 | lzss 0/0.0 | tex game 15/8.4 mod 4/0.0/0.1 (png 0/0.0) kept 11/8.5 | interp 0.0")
+    old_line = ("nx: perf: hitch files: fopen 44/120.6 (fail 4) stat 41/64.5 (fail 0) access 0/0.0 (fail 0) find 0/0.0 "
+                "(fail 0) scan 0/0.0 (fail 0) absent 170 list 0/0.0 (untyped 0) | map 275/3.8 (rel 100/1.0, missing 4) | "
+                "mod stat 0/0.0 extract 0/0.0/0.0 | reads 478/1.0/39.1 | lzss 0/0.0 | tex game 15/8.4 mod 4/0.0/0.1 "
+                "(png 0/0.0) kept 11/8.5 | interp 0.0")
+    mod = load()
+    r = mod.analyse([head, new_line, head, old_line])
+    a, b = r["hitches"]
+    assert a["write"] == (160, 4.2) and a["close"] == (16, 9.6) and a["seek"] == 210
+    assert a["pgen"] == (1, 61.5) and a["pmem"] == (16, 16)
+    assert a["files"]["fopen"] == (12, 20.0, 4) and a["absent"] == 170 and a["tex_kept"] == (11, 8.5)
+    assert a["tex_mod"] == (4, 0.1) and a["reads"] == (478, 39.1)
+    for k in ("write", "close", "seek", "pgen", "pmem"):
+        assert k not in b
+    assert b["files"]["fopen"] == (44, 120.6, 4) and b["tex_mod"] == (4, 0.1)
+    out = "\n".join(mod.report(r))
+    assert " write 80.0/2.1ms close 8.0/4.8ms seek 105 pgen 0.5/30.8ms pmem 8.0/8.0" in out
+    assert "pgen" not in "\n".join(mod.report(mod.analyse([head, old_line])))
+
+
 BCLK_LOG = """\
 [    1.000] nx: battle clock: FF7_BATTLE_CLOCK=2 (unset: Switch 1's default): handheld battles run at 0x00020004
 [    5.000] nx: perf: mode 1 n 300 undrawn 0 | work 6.0/12.0 limit 1.0 bgfx.frame 7.0/9.0 | gpu 11.0/13.0 | draws 300 | apm mixed

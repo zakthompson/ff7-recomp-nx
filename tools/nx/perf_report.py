@@ -14,11 +14,13 @@ underruns), the GPU timer's rate check, the experiments' own lines, Switch 1's b
 two splits: mode 1's windows per apm
 configuration (battle clock split) and per glFinish state (battle finish split), side by side. Last the hitches (a
 game frame, or the render frame made of it, over 50 ms; "nx: perf: hitch ..." lines): a count per mode with the file
-calls' average time and failures, the slowest ten (by the game frame, or its own render frame when longer; with the
+calls' average time and failures (and, from S1c Task 18, the writes, closes and seeks, the battle's .p
+regeneration "pgen" and the .p files served from memory "pmem"), the slowest ten (by the game frame, or its own render frame when longer; with the
 render maxima of the two frames before its own, which a long bgfx.frame waited on), the failed file calls of the named
 slowest by path prefix (the first two folders), and the bgfx command types of the render frames over 50 ms.
 Logs from before the swap/finish split and the present buckets (the first measurement build), from before the
-failed-open count and the hitch lines, and hitch rt lines without the "prev" group, still parse.
+failed-open count and the hitch lines, hitch rt lines without the "prev" group, and hitch files lines without the
+write/close/seek and pgen/pmem parts, still parse.
 --from starts at the first line matching the regex (inclusive), --to stops at the first line after that which
 matches (exclusive). Exit 0, or 2 when there are no perf lines.
 """
@@ -164,6 +166,17 @@ def hitch_files(h, body):
     m = re.search(r"\(png \d+/[\d.]+\) kept (\d+)/([\d.]+)", body)
     if m:
         h["tex_kept"] = (int(m.group(1)), float(m.group(2)))
+    # S1c Task 18 (FFNx nx-0025): writes and closes (count, ms), seeks (count), the battle's .p regeneration (count, ms)
+    # and the .p files served from memory (created, read); not in the logs from before it
+    m = re.search(r"\bwrite (\d+)/([\d.]+) close (\d+)/([\d.]+) seek (\d+)", body)
+    if m:
+        h["write"] = (int(m.group(1)), float(m.group(2)))
+        h["close"] = (int(m.group(3)), float(m.group(4)))
+        h["seek"] = int(m.group(5))
+    m = re.search(r"\bpgen (\d+)/([\d.]+) pmem (\d+)/(\d+)", body)
+    if m:
+        h["pgen"] = (int(m.group(1)), float(m.group(2)))
+        h["pmem"] = (int(m.group(3)), int(m.group(4)))
     m = re.search(r"interp ([\d.]+)", body)
     if m:
         h["interp"] = float(m.group(1))
@@ -444,6 +457,12 @@ def hitches_text(hitches, lost):
             lists = [h.get("list", (0, 0.0, 0)) for h in hs]
             part += (f" absent {sum(h.get('absent', 0) for h in hs) / n:.0f} list {sum(v[0] for v in lists) / n:.1f}/"
                      f"{sum(v[1] for v in lists) / n:.1f}ms (untyped {sum(v[2] for v in lists) / n:.1f})")
+        if any("write" in h for h in hs):   # S1c Task 18
+            def avg2(key, i):
+                return sum(h.get(key, (0, 0))[i] for h in hs) / n
+            part += (f" write {avg2('write', 0):.1f}/{avg2('write', 1):.1f}ms close {avg2('close', 0):.1f}/"
+                     f"{avg2('close', 1):.1f}ms seek {sum(h.get('seek', 0) for h in hs) / n:.0f} pgen "
+                     f"{avg2('pgen', 0):.1f}/{avg2('pgen', 1):.1f}ms pmem {avg2('pmem', 0):.1f}/{avg2('pmem', 1):.1f}")
         out.append(f"  mode {mode}: {n} ({game} game frames over 50 ms, {n - game} render-only); frame avg/max "
                    f"{sum(h['frame'] for h in hs) / n:.0f}/{max(h['frame'] for h in hs):.0f} ms, unattributed avg "
                    f"{sum(h['unattr'] for h in hs) / n:.0f} ms; per hitch avg: {part}")

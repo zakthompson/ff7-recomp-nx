@@ -41,7 +41,8 @@ void ff7_pathindex_add_root(const char *dir);        /* the mod cache (absolute 
 int ff7_pathindex_on(void);
 /* A whole path (absolute, or relative to the game folder; '/' or '\\'): FF7PI_ABSENT when a component is missing (no
  * case-insensitive match in a listed folder, or a file used as a folder); FILE/DIR when present; UNKNOWN outside the
- * roots, for a name with a byte >= 0x80 or a "." / ".." / empty component, over the memory cap, or off. */
+ * roots, for a name with a byte >= 0x80 or a "." / ".." component, over the memory cap, or off. Empty components are
+ * collapsed ("a//b" is "a/b", "a/" is "a": FFNx's direct-mode form with an empty lgp_current_dir, S1c Task 18). */
 int ff7_pathindex_lookup(const char *path);
 /* One component in a folder (the mapper's match_component): out gets the spelling the mapper must use (D3); returns
  * FILE/DIR/ABSENT/UNKNOWN. dir "" or "." = the game folder. */

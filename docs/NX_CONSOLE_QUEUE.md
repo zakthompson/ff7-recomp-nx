@@ -937,6 +937,7 @@ boot 4 (rename 0) for the rename; boot 5 repeats boot 1, so a drift between boot
 Status: **open** (queued 2026-12-21, S1c loading stops Task 17). Handheld, stock clocks, the heavy six-mod set, all
 prepared (as Q-S1c-8c left the cache). Runs first in the session, right before Q-S1c-10's battles, on the same card:
 the build below has Task 14 in it, so Q-S1c-10 needs no build of its own. No gameplay: each Play stops at the title.
+A card built at or after Task 18 carries it too; Q-S1c-12 then follows Q-S1c-10 in the same session.
 
 Why: Q-S1c-8c's plans ("Checking mods") took 39-40 s, most of it 16,474 LZMA heads read in 10,314 reads, though only 3
 of the 6 mods had changed. Task 17 keeps each archive's unpacked sizes in its cache folder's `.ff7r-sizes`, valid for
@@ -1085,6 +1086,89 @@ an exit.
 - **Pass:** battle frames over 25 ms at or under about 1.2%; every battle has its line with frames judged; fields at
   stock; no `failed (rc` or `no frame judged` line; no crash. Then Claude records the numbers in `docs/NX_NOTES.md`
   ("Loading stops (S1c)", the battle clock paragraph).
+
+### Q-S1c-12: the battle's .P files in memory on Switch 1 (FF7_PFILES_RAM 0, then the default; the `//` probes; write and close timed; the heavy six-mod set, FF7_PERF=1; 4 or more battles; about 25 minutes)
+
+Status: **open** (queued 2026-12-21, S1c loading stops Task 18). Handheld, the heavy six-mod set all prepared, the
+battle clock at its default. When: on the next card built at or after the Task 18 commit. If that card is ready before
+Q-S1c-11 and Q-S1c-10's session starts, that session runs Q-S1c-11, then Q-S1c-10, then this entry, all on it (it
+carries Tasks 14 and 17; Q-S1c-10 then measures with the `.P` files in memory, which changes battle entry only, and its
+entry grace leaves that out). Otherwise this entry runs in the next session.
+
+Why: at every battle (and once at boot) the game builds its 16 polygon-type `.P` files, writes each to the card and
+reads it straight back: 32 opens, 32 stats and 16 writes and closes per battle, about 190-270 ms of Q-S1c-9's ~480 ms
+battle-entry frame 1. Task 18 keeps them in memory (`FF7_PFILES_RAM`, default 1), answers FFNx's `direct/<lgp>//name`
+probes from the path index (53 failing opens per field return in Q-S1c-9), and times FFNx's writes and closes and the
+regeneration itself (`write`, `close`, `seek`, `pgen`, `pmem` on the hitch files line). Half A is stock (`=0`), half B
+the default, in one session.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 18 commit,
+  then `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --llvm
+  "$FF7_NX_STORE/llvm/23.1.5" --out build/q-switch1` (the same `--out`: the lift is reused; Task 18 changes FFNx and the
+  runtime, not the lift). Expected: exit 0 and `stage: ... for switch1`. Push with `--push-only --out build/q-switch1`
+  when FTP is up (once, for the whole session when Q-S1c-11 and Q-S1c-10 run first).
+- **Card (Claude, over FTP):**
+  - Do not touch prod.keys, title.keys or other key files on the card. Claude changes only `config/env.txt` and
+    `logs/`, and reads the game folder's listing.
+  - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and every `logs/launcher*.log` aside (a new folder under
+    `logs/`), and list `atmosphere/crash_reports/`.
+  - `config/env.txt`: `FF7_PERF=1` and, for half A, `FF7_PFILES_RAM=0`; no `FF7_BATTLE_CLOCK`, `FF7_PERF_APM_ALT`,
+    `FF7_PATH_INDEX`, `FF7_PROBE_SKIP` or `FF7_GL_*` line (all at their defaults). Claude records the file before and
+    after.
+  - `config/launcher.json`: read, not edited. The six mods are on and prepared; otherwise Claude tells the tester, as
+    in Q-S1c-8.
+  - Claude lists the game folder (`ff7-recomp-nx/game/`) and records the 16 `.P` files' sizes and modification times
+    (`TF2D.P` ... `SGT3D.P`; Q-S1c-9's sessions made them). Listing 1.
+- **The tester's steps.** Handheld throughout; Claude says "go" before each half.
+  - When HOME and docking are safe: while walking a field, and on hbmenu. Not safe: a field fade, the battle swirl, a
+    battle (from the swirl until the field shows again), the save screen, the black screen after Play until the title,
+    and the black screen after Quit to launcher until the launcher shows. Do not dock during this entry.
+  - **Half A (stock, `FF7_PFILES_RAM=0`):**
+    1. Close ftpd (press Plus) and start "FF7 Recomp NX" from the donor title. Press Play (the "Preparing mods" dialog
+       should go within about a second; say so if it shows longer). Black, then the title. Load the save Q-S1c-9 used
+       (a field with random battles).
+    2. Walk until a battle starts: the swirl, then the battle. Win it (the victory screen, then the field again). Do 2
+       battles or more this way. Between battles, walk through one field change and back (a fade, the next field, then
+       back again).
+    3. Quick menu (hold Minus, press Plus) -> Quit to launcher (black for up to 15 s; press nothing), then Exit: hbmenu
+       shows. Start ftpd and tell Claude "half A done"; leave ftpd's screen up.
+  - **Between the halves (Claude, over FTP):** pull the logs (copy, not move); list the game folder again (listing 2:
+    the 16 `.P` times should be newer than listing 1's: half A wrote them at boot and at each battle); take the
+    `FF7_PFILES_RAM=0` line out of `config/env.txt` (the default, 1, is measured); list the game folder once more right
+    before saying go (listing 3).
+  - **Half B (the default):** the same three steps as half A, 2 battles or more and one field change and back, then
+    Quit to launcher -> Exit, start ftpd and tell Claude "half B done".
+- **What Claude reads** (strings checked against `patches/ffnx/nx-0025-generated-p-files-in-memory.patch` and
+  `src/nx/nx_perf.c` on 2026-12-21), in nx.log (the `ffnx:` lines also in FFNx.log), then `tools/nx/perf_report.py
+  logs/nx.log` for each half:
+  - The state line, once per start: half A `ffnx: FF7_PFILES_RAM=0: stock: the game's generated .p files are made on
+    the card and read back from it`; half B `ffnx: FF7_PFILES_RAM=1 (unset: the default): the game's generated .p files
+    (made, then read back: the battle's 16 polygon files) are kept in memory, not on the card`.
+  - Half B only, once: `ffnx: FF7_PFILES_RAM: after the first battle's regeneration: 16 file(s) in memory, <N> bytes
+    (<names>)`. Expected: the 16 `.P` names and tens of KB. Any other name in the list is a finding (FFNx's cache-file
+    rule caught a file the game made in CREATE mode).
+  - **The game folder:** listing 3 to the listing after half B: the 16 `.P` modification times and sizes unchanged
+    (nothing of them reached the card in half B, boot included).
+  - **Battle entry, frames 1-3** (the first three `hitch mode 1 ... battle <formation>` lines after each swirl; compare
+    the warm battles, 2 onwards, of each half): frame ms; `fopen n (fail n)` and `stat n`; `write`, `close`, `seek`;
+    `pgen n/ms` (1 per battle, in frame 1); `pmem c/r`; `timed` and `unattributed`.
+    - Half A (stock): about Q-S1c-9's frame 1 (~480 ms warm at a 16 KB read buffer; Task 8's 64 KB default is a little
+      faster): fopen about 44, stat about 41, `write` about 160 and `close` 32 or more with ms of their own, `pmem 0/0`,
+      and `pgen 1/...` holding most of the frame. The hitch file lines name `.P` opens and closes.
+    - Half B: `pmem 16/16`, fopen about 12, stat about 9, no `.P` among the named hitch files, `write` and `close`
+      under a few ms in all, `pgen` far below half A's, and frame 1 about 280 ms or less. Half A's `write` and `close`
+      ms are what the card's writes and closes of the `.P` files cost (untimed before Task 18; `unattributed` no longer
+      shows them, as `pgen` now times the whole regeneration, its CPU included).
+  - **Field entries and returns** (the hitch lines with `battle -` after a field change, and the field after each
+    battle): `fopen ... (fail N)` near 0 in both halves (Q-S1c-9 had 53 at each field return, all `direct/char//*.P`),
+    and `absent` higher by about as many. No `hitch file ... fail direct/...//...` line.
+  - Not expected: `FF7_PFILES_RAM: ... cannot be kept in memory`, `a mod replaces it`, `read from the card: it was not
+    made in memory this run`, `no memory to`, `opened to write in mode`, `the battle's .p regeneration is not timed`,
+    `invalid version in polygon file`, `could not open file ...P`, a new `atmosphere/crash_reports/` entry. Battles look
+    as in half A (models, effects).
+- **Pass:** half B's battle entries have `pmem 16/16` and no `.P` file call on the card, its frame 1 is well below half
+  A's (about 200 ms less), the `.P` times do not change during half B, field returns show no failing `//` opens, and
+  no crash. Then Claude records the two halves' frame 1-3 numbers in `docs/NX_NOTES.md` ("Loading stops (S1c)", the
+  generated `.P` files paragraph).
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 

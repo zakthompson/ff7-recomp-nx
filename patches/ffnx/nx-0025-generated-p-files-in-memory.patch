@@ -1,0 +1,370 @@
+diff --git a/src/ff7/file.cpp b/src/ff7/file.cpp
+index 85a32fea..fa83dd99 100644
+--- a/src/ff7/file.cpp
++++ b/src/ff7/file.cpp
+@@ -40,6 +40,204 @@ static size_t ff7r_fread(void *dest, size_t size, size_t n, FILE *f)
+ 	return got;
+ }
+ 
++#ifdef FFNX_ANDROID
++// FF7Recomp nx-0025 (FF7_PFILES_RAM; src/host/ff7_pfile_mem.h): the files the game makes for itself and reads straight
++// back (the 16 polygon-type .p files 0x670DA4 builds at every battle's 3D-data init and once at boot: a create, ten
++// writes, a close, then load_p_file's read) are kept in memory instead of on the card. Which files: FFNx's own
++// cache-file rule (redirect.cpp ff7r_is_cache_file: a name with ".p" in it), opened outside an LGP, with no mod
++// replacing the name now (the path mapping's own split: ff7_paths_source / ff7_mods_source, which touch no card). A
++// create in CREATE mode makes the copy, its close keeps it (replacing the one before); a read (READ or READ_TEXT) takes
++// a copy of it, or the card's file when none was made this run. A mod's file, or another writing mode, goes to the card
++// (or the mod) exactly as before; a write that does not come here drops the copy, so a read never sees a stale one.
++// Every way of not using memory says why, once. Off with FF7_PFILES_RAM=0: the card, exactly as stock (the stat that
++// redirect.cpp skips for these names included).
++#include "ff7_pfile_mem.h"
++#include "../patch.h"
++#include <unistd.h>
++#ifdef __SWITCH__
++extern "C" void nx_logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
++#endif
++extern "C" const char *ff7_host_path_no_mods(const char *guest, char *buf, unsigned n);   // src/hle/ff7_paths.h
++extern "C" int ff7_paths_source(const char *host, char *out, unsigned n);
++extern "C" int ff7_paths_source_opened(void);
++
++static void ff7r_pfiles_say(const char *line)
++{
++	ffnx_info("%s\n", line);
++#ifdef __SWITCH__
++	nx_logf("ffnx: %s", line);
++#endif
++}
++
++// what has been said (once each, from any thread)
++enum { FF7R_PF_SAID_MOD, FF7R_PF_SAID_NOCOPY, FF7R_PF_SAID_NAME, FF7R_PF_SAID_NOMEM, FF7R_PF_SAID_DROP, FF7R_PF_SAID_SIZE,
++	FF7R_PF_SAID_N };
++static int ff7r_pfiles_said[FF7R_PF_SAID_N];
++static bool ff7r_pfiles_first(int what) { return !__atomic_exchange_n(&ff7r_pfiles_said[what], 1, __ATOMIC_RELAXED); }
++
++// FF7_PFILES_RAM, read at the first use (getenv: the same answer on any thread): 1 on, 0 off
++static int ff7r_pfiles_state = -1;
++bool ff7r_pfiles_enabled()
++{
++	int v = __atomic_load_n(&ff7r_pfiles_state, __ATOMIC_RELAXED);
++	if (v >= 0) return v;
++	v = ff7_pmem_parse(getenv("FF7_PFILES_RAM"));
++	if (v < 0) v = FF7_PMEM_DEFAULT;
++	if (!FF7_PMEM_HAVE) v = 0;
++	__atomic_store_n(&ff7r_pfiles_state, v, __ATOMIC_RELAXED);
++	return v;
++}
++
++// a mapped host path made absolute: under the game folder (the working directory, as the mapping's) when relative
++static bool ff7r_pfiles_abs(const char *host, char *abs, size_t n)
++{
++	if (host[0] == '/' || strchr(host, ':')) return snprintf(abs, n, "%s", host) < (int)n;
++	char cwd[768];
++	return getcwd(cwd, sizeof(cwd)) && snprintf(abs, n, "%s/%s", cwd, host) < (int)n;
++}
++
++// Serves an open_file of a non-LGP file from memory when it may (see above): 1 with *fd set, or 0 (open it as before).
++static int ff7r_pfiles_open(uint32_t mode, const char *name, FILE **fd)
++{
++	if (!ff7r_pfiles_enabled() || !ff7r_is_cache_file(name)) return 0;
++	const bool create = mode == FF7_FMODE_CREATE, read = mode == FF7_FMODE_READ || mode == FF7_FMODE_READ_TEXT;
++	(void)create;
++	// the name as an open maps it before the mod overlay (the guest working directory and the card's spelling), made
++	// absolute: the key, and what ff7_paths_source asks the overlay about
++	char host[1024], abs[1024], key[FF7_PMEM_KEY], src[600], line[1400];
++	const char *h = ff7_host_path_no_mods(name, host, sizeof(host));
++	const bool keyed = h && *h && ff7r_pfiles_abs(h, abs, sizeof(abs)) && ff7_pmem_key(abs, key, sizeof(key));
++	int named = 0;
++	if (keyed)
++	{
++		named = ff7_paths_source(abs, src, sizeof(src));
++		ff7_paths_source_opened();   // ends its watch: nothing here opens it
++	}
++	if (!keyed || !named)
++	{
++		if (ff7r_pfiles_first(FF7R_PF_SAID_NAME))
++		{
++			snprintf(line, sizeof(line), "FF7_PFILES_RAM: %.400s cannot be kept in memory (%s): opened on the card as "
++				"stock (said once)", name, !keyed ? "its path cannot be named" : "its path is not under the game folder");
++			ff7r_pfiles_say(line);
++		}
++		return 0;
++	}
++	if (strcmp(src, "game"))   // a mod replaces it: the mod's file, as stock; a write there leaves no copy to read
++	{
++		if (!read) ff7_pmem_drop(key);
++		if (ff7r_pfiles_first(FF7R_PF_SAID_MOD))
++		{
++			snprintf(line, sizeof(line), "FF7_PFILES_RAM: %.400s: a mod replaces it (%.500s): read and written there as "
++				"stock (said once)", name, src);
++			ff7r_pfiles_say(line);
++		}
++		return 0;
++	}
++#if FF7_PMEM_HAVE
++	if (create)
++	{
++		*fd = ff7_pmem_create(key);
++		if (*fd)
++		{
++			FF7R_PERF(ff7r_perf_pmem(0));
++			return 1;
++		}
++		ff7_pmem_drop(key);   // the card's file is written now
++		if (ff7r_pfiles_first(FF7R_PF_SAID_NOMEM))
++		{
++			snprintf(line, sizeof(line), "FF7_PFILES_RAM: no memory to make %.400s in memory: made on the card as stock "
++				"(said once)", name);
++			ff7r_pfiles_say(line);
++		}
++		return 0;
++	}
++	if (read)
++	{
++		int have = 0;
++		*fd = ff7_pmem_open_read(key, &have);
++		if (*fd)
++		{
++			FF7R_PERF(ff7r_perf_pmem(1));
++			return 1;
++		}
++		if (ff7r_pfiles_first(have ? FF7R_PF_SAID_NOMEM : FF7R_PF_SAID_NOCOPY))
++		{
++			snprintf(line, sizeof(line), have ? "FF7_PFILES_RAM: no memory to read %.400s from memory: read from the card "
++				"(said once)" : "FF7_PFILES_RAM: %.400s read from the card: it was not made in memory this run (said once)",
++				name);
++			ff7r_pfiles_say(line);
++		}
++		return 0;
++	}
++#endif
++	// another writing mode (WRITE "wb", or "r+b"): the card's file, as stock; the copy in memory is stale from now on
++	if (ff7_pmem_drop(key) && ff7r_pfiles_first(FF7R_PF_SAID_DROP))
++	{
++		snprintf(line, sizeof(line), "FF7_PFILES_RAM: %.400s opened to write in mode %u: written on the card as stock, its "
++			"copy in memory dropped (later reads read the card; said once)", name, (unsigned)mode);
++		ff7r_pfiles_say(line);
++	}
++	return 0;
++}
++
++// The battle's .p regeneration (0x670DA4, FFNx's create_dx_sfx_something) through a timing shim at its call in
++// graphics_render_sub_68A638 + 0xD3: one FF7_PERF "pgen" span per battle (the call, its file work and its CPU), and,
++// after the first battle's, FF7_PFILES_RAM's one line with the files kept in memory and their bytes.
++static uint32_t ff7r_pgen_shim(uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e)
++{
++	FF7R_PERF_T0(ff7r_perf_t0);
++	const uint32_t r = guest::gfn<uint32_t(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t)>::from_va(
++		ff7_externals.create_dx_sfx_something)(a, b, c, d, e);
++	FF7R_PERF(ff7r_perf_pgen(ff7r_perf_t0));
++	if (ff7r_pfiles_enabled() && ff7r_pfiles_first(FF7R_PF_SAID_SIZE))
++	{
++		unsigned files = 0;
++		size_t bytes = 0;
++		char names[700], cwd[768], strip[FF7_PMEM_KEY];
++		strip[0] = 0;
++		if (getcwd(cwd, sizeof(cwd)) && ff7_pmem_key(cwd, strip, sizeof(strip) - 1)) strcat(strip, "/");
++		ff7_pmem_totals(&files, &bytes, names, sizeof(names), strip);
++		char line[1000];
++		snprintf(line, sizeof(line), "FF7_PFILES_RAM: after the first battle's regeneration: %u file(s) in memory, %llu "
++			"bytes (%s)", files, (unsigned long long)bytes, names);
++		ff7r_pfiles_say(line);
++	}
++	return r;
++}
++
++// From ff7_init_hooks: FF7_PFILES_RAM's state, said once, and the timing shim
++void ff7r_pfiles_init()
++{
++	const char *e = getenv("FF7_PFILES_RAM");
++	const int parsed = ff7_pmem_parse(e);
++	const bool on = ff7r_pfiles_enabled();
++	char line[600];
++	if (!FF7_PMEM_HAVE)
++		snprintf(line, sizeof(line), "FF7_PFILES_RAM: no memory streams (funopen) on this platform: the game's generated "
++			".p files are made on the card as stock");
++	else if (on)
++		snprintf(line, sizeof(line), "FF7_PFILES_RAM=%.20s%s: the game's generated .p files (made, then read back: the "
++			"battle's 16 polygon files) are kept in memory, not on the card", e && *e ? e : "1",
++			parsed < 0 ? " (not understood, 0 or 1: the default)" : !(e && *e) ? " (unset: the default)" : "");
++	else
++		snprintf(line, sizeof(line), "FF7_PFILES_RAM=0: stock: the game's generated .p files are made on the card and "
++			"read back from it");
++	ff7r_pfiles_say(line);
++	const uint32_t at = ff7_externals.graphics_render_sub_68A638;
++	if (at && ff7_externals.create_dx_sfx_something && *gva_ptr<const uint8_t>(at + 0xD3) == 0xE8 &&
++		get_relative_call(at, 0xD3) == ff7_externals.create_dx_sfx_something)
++		replace_call_function(at + 0xD3, ff7r_pgen_shim);
++	else
++	{
++		snprintf(line, sizeof(line), "FF7_PFILES_RAM: the battle's .p regeneration is not timed (no call to 0x%X at "
++			"0x%X + 0xD3): FF7_PERF shows no pgen, and the memory line is not said", ff7_externals.create_dx_sfx_something,
++			at);
++		ff7r_pfiles_say(line);
++	}
++}
++#endif
++
+ FILE *open_lgp_file(char *filename, uint32_t mode)
+ {
+ 	char _filename[260]{ 0 };
+@@ -321,6 +519,7 @@ uint32_t lgp_seek_file(uint32_t offset, uint32_t lgp_num)
+ {
+ 	if(!ff7_externals.lgp_fds[lgp_num]) return false;
+ 
++	FF7R_PERF(ff7r_perf_seek());   // FF7Recomp nx-0025 (FF7_PERF): seeks counted
+ 	fseek(ff7_externals.lgp_fds[lgp_num], offset, SEEK_SET);
+ 
+ 	return true;
+@@ -417,7 +616,12 @@ void close_file(struct ff7_file *file)
+ 	if(file->fd)
+ 	{
+ 		ff7r_disk_files.erase(ffnx_guest_va((struct lgp_file *)file->fd));   // FF7Recomp (#91)
+-		if(!file->fd->is_lgp_offset && file->fd->fd) fclose(file->fd->fd);
++		if(!file->fd->is_lgp_offset && file->fd->fd)
++		{
++			FF7R_PERF_T0(ff7r_perf_t0);   // FF7Recomp nx-0025 (FF7_PERF): a close that fcloses a file, timed
++			const int ff7r_rc = fclose(file->fd->fd);
++			FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_CLOSE, ff7r_perf_t0, ff7r_rc == 0, file->name.get()));
++		}
+ 		external_free(file->fd);
+ 	}
+ 
+@@ -493,6 +697,16 @@ struct ff7_file *open_file(struct file_context *file_context, char *filename)
+ 	{
+ 		ret->fd = (lgp_file*)external_calloc(sizeof(*ret->fd), 1);
+ 
++#ifdef FFNX_ANDROID
++		// FF7Recomp nx-0025 (FF7_PFILES_RAM): a generated .p file from memory (not a disk file: no save state reopens it;
++		// it is opened and closed inside one game call)
++		FILE *ff7r_mem = nullptr;
++		if (ff7r_pfiles_open(ret->context.mode, _filename, &ff7r_mem))
++		{
++			ret->fd->fd = ff7r_mem;
++			return ret;
++		}
++#endif
+ 		if(ret->context.mode == FF7_FMODE_READ) ret->fd->fd = fopen(_filename, "rb");
+ 		else if(ret->context.mode == FF7_FMODE_READ_TEXT) ret->fd->fd = fopen(_filename, "r");
+ 		else if(ret->context.mode == FF7_FMODE_WRITE) ret->fd->fd = fopen(_filename, "wb");
+@@ -587,7 +801,9 @@ uint32_t write_file(uint32_t count, void *buffer, struct ff7_file *file)
+ 		buffer = tmp;
+ 	}
+ 
++	FF7R_PERF_T0(ff7r_perf_t0);   // FF7Recomp nx-0025 (FF7_PERF): the write timed
+ 	ret = fwrite(buffer, 1, count, file->fd->fd);
++	FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_WRITE, ff7r_perf_t0, ret == count, file->name.get()));
+ 
+ 	if(tmp) driver_free(tmp);
+ 
+@@ -611,6 +827,17 @@ uint32_t get_filesize(struct ff7_file *file)
+ 	else
+ 	{
+ 		struct stat s;
++#ifdef FFNX_ANDROID
++		// FF7Recomp nx-0025: a file kept in memory (FF7_PFILES_RAM) has no descriptor: its size from its end
++		if (_fileno(file->fd->fd) < 0)
++		{
++			const long at = ftell(file->fd->fd);
++			fseek(file->fd->fd, 0, SEEK_END);
++			const long end = ftell(file->fd->fd);
++			fseek(file->fd->fd, at, SEEK_SET);
++			return end < 0 ? 0 : (uint32_t)end;
++		}
++#endif
+ 		fstat(_fileno(file->fd->fd), &s);
+ 
+ 		return s.st_size;
+@@ -639,6 +866,7 @@ void seek_file(struct ff7_file *file, uint32_t offset)
+ 	// it's not possible to seek within LGP archives
+ 	if(file->context.use_lgp) return;
+ 
++	FF7R_PERF(ff7r_perf_seek());   // FF7Recomp nx-0025 (FF7_PERF): seeks counted
+ 	if(fseek(file->fd->fd, offset, SEEK_SET)) ffnx_error("could not seek file %s\n", file->name.get());
+ }
+ 
+diff --git a/src/ff7_opengl.cpp b/src/ff7_opengl.cpp
+index da63642a..bea8e139 100644
+--- a/src/ff7_opengl.cpp
++++ b/src/ff7_opengl.cpp
+@@ -134,6 +134,7 @@ uint32_t ff7_credits_loop_gfx_begin_scene(uint32_t unknown, struct game_obj *gam
+ }
+ 
+ #ifdef FFNX_ANDROID
++void ff7r_pfiles_init();   // FF7Recomp nx-0025 (ff7/file.cpp)
+ // FF7Recomp: _beginthread(0x6893CA, stack, obj) run in place (see tools/ffnx_edit_android.py).
+ static uint32_t ff7r_effect_thread_sync(uint32_t start, uint32_t stack_size, uint32_t obj)
+ {
+@@ -269,6 +270,9 @@ void ff7_init_hooks(struct game_obj *_game_object)
+ 	patch_code_uint((uint32_t)ff7_externals.kernel_load_kernel2 + 0x1D, 20 * 65536);
+ 	replace_call_function(ff7_externals.kernel_init + 0x1FD, ff7_load_kernel2_wrapper);
+ 	replace_call_function(ff7_externals.battle_scene_bin_sub_5D1050 + 0x85, ff7::battle::load_scene_bin_chunk);
++#ifdef FFNX_ANDROID
++	ff7r_pfiles_init();   // FF7Recomp nx-0025: FF7_PFILES_RAM said, and the battle's .p regeneration timed (ff7/file.cpp)
++#endif
+ 
+ 	replace_function(ff7_externals.read_field_file, ff7_read_field_file);
+ 
+diff --git a/src/redirect.cpp b/src/redirect.cpp
+index ea0939da..516703e9 100644
+--- a/src/redirect.cpp
++++ b/src/redirect.cpp
+@@ -27,6 +27,16 @@
+ 
+ #include "redirect.h"
+ 
++#ifdef FFNX_ANDROID
++bool ff7r_is_cache_file(const char* in)
++{
++	if (ff8 || !in) return false;
++	std::string s(in);
++	std::transform(s.begin(), s.end(), s.begin(), ::tolower);
++	return strstr(s.data(), ".p") != NULL;
++}
++#endif
++
+ int attempt_redirection(const char* in, char* out, size_t size, bool wantsSteamPath)
+ {
+ 	std::string newIn(in);
+@@ -37,9 +47,26 @@ int attempt_redirection(const char* in, char* out, size_t size, bool wantsSteamP
+ 	}
+ 
+ 	bool isSavegame = !ff8 && strstr(newIn.data(), ".ff7") != NULL;
++#ifdef FFNX_ANDROID
++	bool isCacheFile = ff7r_is_cache_file(in);   // FF7Recomp nx-0025: the same rule, shared with ff7/file.cpp
++	// FF7Recomp nx-0025 (lever 1a, FF7_PFILES_RAM on): no fileExists(in) stat for a cache file whose answer cannot
++	// change what is opened. With it there (the branch below skipped), the else branch returns -1 for a cache file and
++	// redirect_path_with_override opens `in` as given. Without it, for such a name (no "data" in it, so pos is not set
++	// from there; no '\\' in it, so pos stays NULL; not a save; not the Steam edition, whose cache files go to its
++	// userdata/cache folder), the branch below takes the else arm: none of the five .bin names has ".p" in it; with pos
++	// NULL the `!fileExists(out) || pos == NULL` test holds whatever the stat says; out becomes "" + the lower-cased name
++	// (the cache-file arm), returned as 0; redirect_path_with_override's second call returns -1 for a cache file and
++	// keeps that out. So both open the same file: `in`, or `in` lower-cased, which the path mapping (ff7_paths.c
++	// match_component) and the card's FAT/exFAT match in any case. Only a file made new by this open can differ, in the
++	// case of its name on the card. The game's 16 polygon files (TF2D.P ...) are such names: 32 stats per battle less.
++	const bool ff7rSkipStat = wantsSteamPath && isCacheFile && !isSavegame && !steam_edition &&
++		strstr(newIn.data(), "data") == NULL && strchr(in, 92) == NULL && ff7r_pfiles_enabled();
++	if (wantsSteamPath && !ff7rSkipStat && !fileExists(in))
++#else
+ 	bool isCacheFile = !ff8 && strstr(newIn.data(), ".p") != NULL;
+ 
+ 	if (wantsSteamPath && !fileExists(in))
++#endif
+ 	{
+ 		if (
+ 			strcmp(newIn.data(), "scene.bin") == 0 ||
+diff --git a/src/redirect.h b/src/redirect.h
+index cf91d81e..a85be0ff 100644
+--- a/src/redirect.h
++++ b/src/redirect.h
+@@ -35,3 +35,11 @@ int attempt_redirection(const char* in, char* out, size_t size, bool wantsSteamP
+  *  1  if the file was not found but required
+  */
+ int redirect_path_with_override(const char* in, char* out, size_t out_size);
++
++#ifdef FFNX_ANDROID
++// FF7Recomp nx-0025: FFNx's cache-file rule (a name with ".p" in it, any case; never in FF8), shared by
++// attempt_redirection and open_file's generated files kept in memory (ff7/file.cpp, FF7_PFILES_RAM)
++bool ff7r_is_cache_file(const char* in);
++// FF7_PFILES_RAM (ff7/file.cpp): the game's generated .p files kept in memory (1, the default) or on the card (0)
++bool ff7r_pfiles_enabled();
++#endif

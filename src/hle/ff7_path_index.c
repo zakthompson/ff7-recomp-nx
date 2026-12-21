@@ -384,7 +384,9 @@ static int under_root(const char *a, size_t al, const char *r, size_t rl) {
     if (al < rl || (g_ci ? strncasecmp(a, r, rl) : strncmp(a, r, rl)) != 0) return 0;
     return al == rl || a[rl] == '/' || r[rl - 1] == '/';
 }
-/* path -> its root and components (in buf). 1 resolved; 0 UNKNOWN (outside the roots, a component not answered). */
+/* path -> its root and components (in buf). 1 resolved; 0 UNKNOWN (outside the roots, a component not answered).
+ * Empty components are collapsed, as normalise does ("a//b" and "a/b/" are "a/b" and "a"): FFNx's fourth direct-mode
+ * form spells "<game>/direct/char//AACD.P" when lgp_current_dir is empty (S1c Task 18). "." and ".." stay refused. */
 static int resolve(const char *path, char *buf, size_t bn, int *ri, char **comps, int *nc) {
     if (!path || !*path || strlen(path) >= bn || !g_nroots) return 0;
     snprintf(buf, bn, "%s", path);
@@ -408,6 +410,11 @@ static int resolve(const char *path, char *buf, size_t bn, int *ri, char **comps
     for (char *c = rel;;) {
         char *s = strchr(c, '/');
         size_t l = s ? (size_t)(s - c) : strlen(c);
+        if (!l) {                    /* an empty component: collapsed */
+            if (!s) break;
+            c = s + 1;
+            continue;
+        }
         if (!name_ok(c, l) || *nc == PI_COMPS) return 0;
         comps[(*nc)++] = c;
         if (!s) break;

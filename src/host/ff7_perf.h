@@ -128,10 +128,20 @@ void ff7r_perf_open(uint64_t t0, const char *host, int flags);
 /* A file call, the mapping of its path included: the game's CreateFileA (pcrecomp's open probe) and FFNx's fopen,
  * stat, access (src/ffnx_port/win32_compat.cpp), a folder listing (FindFirstFileA); ok: it succeeded. ABSENT: an FFNx
  * read the path index (src/hle/ff7_path_index.h) answered "missing" after the mapping, without the card (counted).
- * LIST: the path index's listings, taken from its stats at each frame (not a call made here). */
+ * LIST: the path index's listings, taken from its stats at each frame (not a call made here). WRITE, CLOSE (S1c Task
+ * 18): FFNx's write_file (its fwrite) and a close_file that fcloses a file (patches/ffnx/nx-0025; host: the file's
+ * name as the game gave it). */
 enum { FF7R_PERF_FILE_FOPEN, FF7R_PERF_FILE_STAT, FF7R_PERF_FILE_ACCESS, FF7R_PERF_FILE_FIND, FF7R_PERF_FILE_ABSENT = 8,
-       FF7R_PERF_FILE_LIST = 9 };
+       FF7R_PERF_FILE_LIST = 9, FF7R_PERF_FILE_WRITE = 10, FF7R_PERF_FILE_CLOSE = 11 };
 void ff7r_perf_file(int kind, uint64_t t0, int ok, const char *host);
+/* FFNx's seek_file and lgp_seek_file (nx-0025): counted only (no clock read, no span). */
+void ff7r_perf_seek(void);
+/* The battle's regeneration of the polygon-type .p files (nx-0025: FFNx's call at graphics_render_sub_68A638 + 0xD3,
+ * 0x670DA4, through a timing shim): t0 before the call. Its whole span, nested spans and its CPU included. */
+void ff7r_perf_pgen(uint64_t t0);
+/* A generated .p file served from memory (nx-0025, FF7_PFILES_RAM): read 0, made in memory (a create); 1, read from
+ * the copy kept in memory. Counted. */
+void ff7r_perf_pmem(int read);
 /* A directory scanned for a path component not spelt as on the card (ff7_paths.c match_component). */
 void ff7r_perf_scan(uint64_t t0, int found, const char *dir, const char *name);
 /* The mod cache's stat (path: the cached copy), an .iro entry extracted to it, a read (bytes read). */
