@@ -689,3 +689,57 @@ unpacked builds in its own check.
 **Check:** test_mods, test_launcher, nx_check fast, the Switch 1 game build plus the A57 scan and the exit-path guard,
 the Switch 2 link, and the cache-key diff.
 **Commit:** "nx: app updates keep the mod cache; Play shows every slow step, progress by bytes with a windowed time left".
+
+---
+
+## Addendum 5 (2026-12-21, after Q-S1c-8 boot 0 on card v7): Prepare must never starve the console
+
+Q-S1c-8 boot 0 ran Task 15's build with Prepare's default of 3 threads. The paced Echo-S delete was fine: 23,209
+entries in 288.6 s, with the clock ticking the whole time. The moment unpacking began, the whole console stalled:
+- the launcher's clock froze;
+- HOME did nothing;
+- ping and sys-ftpd went dead for over 15 minutes, until a forced power-off.
+
+The files on the card show extraction kept going through the stall: small files at minute 2, then movie files at
+minutes 6-10. So it was not a deadlock. Three workers kept the console's file-system service, which the system's own
+services share, busy without a break; libnx opens 3 fsp-srv sessions. One thread never did this in a 58-minute run.
+See `.superpowers` hang investigation H1 (local).
+
+One thread already keeps the card about 84% busy, so extra threads can only speed up decompression, about 16% of the
+time.
+
+### Task 16: Prepare yields to the console (one thread by default, background file priority, paced); the Play dialog's text wraps [mods + launcher]
+
+**Files:** `src/mods/mods.cpp`, `src/mods/mods.h` (keep its CRLF line endings: restore them if Task 15 converted the
+file), `tests/mods/test_mods.cpp`, `src/launcher/ui/app.cpp`, `src/launcher/ui/mods_tab.cpp` (the trim dialog),
+`src/launcher/ui/ui_util.hpp`, `docs/NX_NOTES.md`, `docs/NX_CONSOLE_QUEUE.md`.
+
+1. **One thread by default.**
+   - `kPrepareThreadsDefault` becomes 1 on every console.
+   - `FF7_PREPARE_THREADS` stays a 1..4 knob.
+   - NX_NOTES records why, with the boot-0 evidence: the stall, the card's file times showing it kept writing, and the 84% / 16% split.
+2. **Background file priority.**
+   - On `__SWITCH__`, every thread that extracts (worker 0, the caller, included) calls `fsSetPriority(FsPriority_Background)` before its first file operation.
+   - The caller restores the priority it had before returning. Check in libnx's source/headers whether the call is per-thread (TLS) or per-session, and say which in a comment.
+   - One log line per run: `[mods] prepare: file priority: background`, or the failure if the API has no effect.
+3. **Pool-wide pacing of extraction.**
+   - A gate shared by all workers bounds the share of wall time with any file operation in flight: open, read, write, close, rename, mkdir, stat.
+   - The default is the same duty cycle as RemovePace: after 20 ms of combined file work, every worker waits until 5 ms have passed with none in flight. Reuse RemovePace's constants: one definition, not two.
+   - `FF7_PREPARE_PACE`: 1 (default) or 0, measurement only. Logged once per run with the time paused in the summary: `, paused <ms>`.
+   - Unit-test with an injectable clock: the gate's duty cycle holds, and no worker starves or deadlocks under cancel or stop.
+4. **The Play dialog's lines wrap inside the dialog** (Task 15's `content->setWidth(DIALOG_WIDTH)` at app.cpp:353 did not: still cut off on the console).
+   - Find in borealis' source (the launcher's borealis tree or patch) why: Label measuring, the dialog's container, or text set after layout.
+   - Fix it the way `text_dialog`/`dialog_content` (ui_util.hpp:142-200) already wrap on the console. Those labels are given a width by their box; set left, with the launcher's side padding.
+   - Apply the same fix to the trim progress dialog (Task 15 minor M9).
+   - If borealis needs a fixed label width (`setWidth` on each label) or a re-layout after `setText` (`invalidate`), say which.
+5. **Queue Q-S1c-8 rewritten for what remains.** Boot 0b, one thread, re-unpacks Echo-S; the tester is running it now on card v7. After it, the remaining boots are:
+   1. threads 1 against threads 3, both with priority and pacing on;
+   2. pacing 0 against pacing 1, at 1 thread;
+   3. rename 1 against rename 0, at 1 thread.
+
+   During every unpacking boot, Claude pings the console from the PC once a second and logs it (a Claude step). The tester watches the clock and powers off if it stays frozen for 2 minutes. The pass criteria require the clock and ping to stay alive throughout, and record the extraction cost of the pacing and the priority. Multi-thread becomes a default again only if 3 threads with priority and pacing keep the console responsive and beat 1 thread by over 10%.
+
+**Check:** test_mods, plus its TSan copy; test_launcher; nx_check fast; the Switch 1 build, A57 scan and exit guard; the
+Switch 2 link; the cache-key diff.
+**Commit:** "nx: Prepare yields to the console: one thread by default, background file priority, paced; the Play dialog
+wraps".
