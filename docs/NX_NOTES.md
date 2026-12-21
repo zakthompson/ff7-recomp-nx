@@ -583,6 +583,28 @@ unpacking (of 3468 s), and the card answers one request at a time, so more threa
 Whether more threads come back as a default is the console's to say (Q-S1c-8): only if 3 threads with the priority and
 the pace keep the clock and ping alive and beat 1 thread by over 10%.
 
+Q-S1c-8c (card v8, 0.1.0-132-g2baa93a, Switch 1 handheld; each boot set aside Avalanche, SYW Battle and Echo-S's
+battle voices, so each unpacked the same 1,806 files, 365.7 MB, of 43,013 planned). The clock kept ticking and the
+console kept answering ping in every boot (longest silence 6 s, boot 5; 3-4 s otherwise), the text wrapped, and a last
+Play took the fast path (287 ms, "unchanged since the last run"):
+
+| Boot | Knob | Plan | Prepare | Extraction | write / create / close / rename | paused |
+|---|---|---|---|---|---|---|
+| 1 | defaults | 39.7 s | 163.5 s | 123.2 s | 70.5 / 8.7 / 8.1 / 12.3 s | 14.2 s |
+| 2 | THREADS=3 | 39.2 s | 190.8 s | 151.1 s | 147.2 / 82.9 / 9.6 / 64.0 s (thread sums) | 10.8 s |
+| 3 | PACE=0 | 31.1 s | 161.2 s | 129.6 s | 83.7 / 9.8 / 11.1 / 14.9 s | 0 |
+| 4 | RENAME=0 | 39.2 s | 168.2 s | 128.5 s | 78.5 / 12.2 / 14.2 / 0 s | 14.0 s |
+| 5 | defaults | - | 236.4 s | - | (detail lost: the last Play rotated the log out) | - |
+
+So the defaults stay. Three threads are 17% slower than one (the card serves one request at a time, and the threads'
+creates and renames wait on each other), and no longer freeze the console. The pace costs about 9 s of the plan and
+nothing measurable in the extraction (boot 3's was slower, within run-to-run spread). Writing straight to the name
+saves nothing (create and close absorb the rename's time) and gives up the safety. Echo-S's 1,221 small voice files take
+48 s for 60 MB against Avalanche's 302 MB in 74 s: the cost per file, not per byte. Boot 5 ran 45% slower than boot 1
+with the same knobs (its estimate climbed from 5 to 10 minutes before falling); the card had taken five 366 MB copies
+by then and minutes of steady writes, and without the detail lines the cause is open. The estimate falls faster than
+real time while the small files are behind it (their rate fills the 30 s window); the tester found that acceptable.
+
 The Play dialog's text (Task 15's `setWidth(DIALOG_WIDTH)` did not make it wrap on the console). The box did give the
 labels the dialog's width (yoga lays them out at 660 px, and borealis' Label measure then wraps them); what cut them off
 was borealis' marquee. A Label's `autoAnimate` is on by default, and when a focusable box takes the focus its labels are

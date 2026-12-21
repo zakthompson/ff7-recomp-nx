@@ -816,7 +816,7 @@ The `[ff7] files:` line says which; at 16 KB, Q-S1c-4's boot 3 (5.8 s) is the cl
 
 ### Q-S1c-8: Prepare yields to the console on Switch 1 (threads 1 and 3, pace on and off, rename on and off, with the background file priority; the console's clock and ping watched; the heavy six-mod set, FF7_PERF=1; about 45 minutes)
 
-Status: **open** (rewritten 2026-12-21 for S1c loading stops Task 16). Handheld, stock clocks, the heavy six-mod set.
+Status: **passed** (2026-12-21, card v8, 0.1.0-132-g2baa93a, logs `logs/q-s1c-8c/`; numbers in NX_NOTES "Prepare yields to the console": the console stayed responsive in all five boots, the defaults stay, the last Play took the fast path). Rewritten 2026-12-21 for S1c loading stops Task 16. Handheld, stock clocks, the heavy six-mod set.
 No gameplay: each boot stops at the title. Q-S1c-10 (battles) follows on the same card and build.
 
 What has run (card v7, Task 15's build):
