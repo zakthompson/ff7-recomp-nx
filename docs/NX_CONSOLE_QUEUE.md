@@ -846,19 +846,19 @@ so a mistake costs nothing; the two deletes go through the app itself (a changed
   Expected: exit 0 and `stage: ... for switch1`. Push with `--push-only --out build/q-switch1` when FTP is up.
 - **Card (Claude, over FTP):**
   - `config/launcher.json`: Claude reads it and does not edit it. It should have no `modcache_prepare_mb` key (the
-    console's default, Everything that fits), `modcache_clear_on_close` absent or false, and no `modcache_format` key
-    yet (this build stores it at the first Play and keeps the cache). If the first two are not so, Claude asks the tester
-    to change them in Settings > Mod cache. The six mods must be on.
+    console's default, Everything that fits), `modcache_clear_on_close` absent or false, `cache_refresh` absent or
+    true (the stamps edits below need it), and no `modcache_format` key yet (this build stores it at the first Play and
+    keeps the cache). If the first three are not so, Claude asks the tester to change them in Settings > Mod cache. The six mods must be on.
   - Claude lists `modcache/` (each folder's file count and size; the folder name is the archive's file name, the mods'
     own `.iro` names are in `mods/`) and records it: the cache should be full from the first try's boot 1.
   - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and `logs/launcher.log` aside (a new folder under `logs/`), and
-    list `atmosphere/crash_reports/`. Set `config/env.txt` to `FF7_PERF=1` plus the boot's two knobs (below); take out
-    any other `FF7_PREPARE_*` line. Claude records the file before and after.
+    list `atmosphere/crash_reports/`. Set `config/env.txt` to `FF7_PERF=1` (plus, from boot 1 on, the boot's two
+    knobs: below); take out any other `FF7_PREPARE_*` line. Claude records the file before and after.
   - **Before boot 0, Claude** changes Echo-S's line in `modcache.stamps` (in the app's folder, next to `modcache/`;
     one `<cache folder name><TAB><stamp>` line per mod): it adds `-q8` to the end of the stamp, nothing else. At Play
     the app then takes Echo-S for a changed mod: it deletes Echo-S's cache folder (paced, with its log lines) and
     Prepare unpacks Echo-S again whole. Claude records Echo-S's cache folder's file count and size first. Nothing is
-    moved aside for boot 0.
+    moved aside for boot 0. (The app writes `modcache.stamps` anew at each Play, so the edit lasts one Play.)
   - **Before each of boots 1 to 4, Claude:**
     - Avalanche Arisen: before boot 1 only, Claude changes its line in `modcache.stamps` the same way (adds `-q8`)
       instead of moving its folder: the app deletes the folder at Play (a small paced delete) and Prepare redoes the
@@ -871,8 +871,8 @@ so a mistake costs nothing; the two deletes go through the app itself (a changed
       `modcache-aside/echo-s.ff7r-prepared.boot<N>`. Without the marker Prepare lists Echo-S's folders and unpacks
       what is missing; its `.ff7r-stamp` stays, so the rest of Echo-S is kept;
     - records each moved folder's file count and size, and sets the boot's knobs in `config/env.txt`.
-  - Do not touch `prod.keys`, `title.keys` or other key files. Claude changes only `config/env.txt`, `logs/` and the
-    folders above; saves, `atmosphere/`, the rest of the mod cache and the game files stay as they are.
+  - Do not touch `prod.keys`, `title.keys` or other key files. Claude changes only `config/env.txt`, `logs/`, the two
+    `modcache.stamps` lines above and the folders above; saves, `atmosphere/`, the rest of the mod cache and the game files stay as they are.
 - **The tester's steps.** Handheld. A finishing boot 0, four short boots, then a short last Play. Claude says "go"
   once the card is ready for each.
   - Screen during each boot's wait, in order: in boots 0 and 1 first "Removing old files of <mod>…" (Echo-S in boot
