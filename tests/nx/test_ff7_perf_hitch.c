@@ -120,7 +120,8 @@ int main(void)
     ff7r_perf_tex_kept(2u << 20);                   /* FFNx nx-0024: two mod textures taken from the kept ones */
     ff7r_perf_tex_kept(1u << 20);
     ff7r_perf_tex_aside(5u << 20);
-    at_ms(1200); ff7r_perf_frame(1, g_now, 0, 0);   /* ends the 200 ms interval */
+    at_ms(1200); ff7r_perf_boost(160000);           /* S1c Task 21: 160 ms of it ran with the CPU boost on */
+    ff7r_perf_frame(1, g_now, 0, 0);                /* ends the 200 ms interval */
     CHECK(!ff7r_perf_hitch_pending());
     bgfx_frame(1200, 1201, 7);                      /* it became render frame 7 */
     render_frame(7, 1201, 4, 9, 17);
@@ -139,7 +140,7 @@ int main(void)
     at_ms(t); ff7r_perf_frame(1, g_now, 0, 0);
     const char *h = take();
     CHECK(HAS(h, "nx: perf: hitch mode 1 field 116 battle 324 frame 200.0 ms | work 199.0 limit 0.0 bgfx.frame 1.0 | "
-                 "timed 80.0 unattributed 119.0\n"));
+                 "timed 80.0 unattributed 119.0 | boost on 160.0 | after 5 max 406.0\n"));
     CHECK(HAS(h, "\nnx: perf: hitch files: fopen 1/10.0 (fail 1) stat 0/0.0 (fail 0) access 0/0.0 (fail 0) find 0/0.0 "
                  "(fail 0) scan 1/3.0 (fail 1) write 0/0.0 close 0/0.0 seek 0 absent 2 list 2/"));
     CHECK(HAS(h, " (untyped 1) | map 1/5.0 (rel 1/5.0, missing 1) | mod stat 0/0.0 extract 0/0.0/0.0 | pgen 0/0.0 pmem 0/0 | "
@@ -161,13 +162,13 @@ int main(void)
     }
     h = take();
     CHECK(HAS(h, "nx: perf: hitch mode 1 field 116 battle 324 frame 16.0 ms | work 15.0 limit 0.0 bgfx.frame 1.0 | "
-                 "timed 0.0 unattributed 15.0\n"));
+                 "timed 0.0 unattributed 15.0 | boost off 0.0 | after 5 max 406.0\n"));
     CHECK(HAS(h, "\nnx: perf: hitch rt: submit 2.0 cmds 400.0 flip 3.0 | prev 2 max submit 9.0 cmds 4.0 flip 17.0 | next 10 "
                  "max submit 80.0 cmds 400.0 flip 25.0 | cmds by type (+0): tex+ 0/0.0 upd 0/2.0 prog 0/0.0 buf 0/0.0 "
                  "tex- 1/398.0 "));
     /* the pairing: the 390 ms wait sits next to render frame 9's 398 ms command, two before its own (-2) */
     const char *w = strstr(h, "nx: perf: hitch mode 1 field 116 battle 324 frame 406.0 ms | work 16.0 limit 0.0 "
-                              "bgfx.frame 390.0 | timed 0.0 unattributed 16.0\n");
+                              "bgfx.frame 390.0 | timed 0.0 unattributed 16.0 | boost off 0.0 | after 5 max 16.0\n");
     CHECK(w);
     static const char want_rt[] = "\nnx: perf: hitch rt: submit 2.0 cmds 1.0 flip 3.0 | prev 2 max submit 2.0 cmds 400.0 "
                                   "flip 3.0 | next 10 max submit 80.0 cmds 1.0 flip 25.0 | cmds by type (-2): tex+ 0/0.0 "
@@ -213,8 +214,8 @@ int main(void)
         t += 16;
         at_ms(t); ff7r_perf_frame(1, g_now, 0, 0);
         h = take();
-        CHECK(HAS(h, "frame 300.0 ms | work 300.0 limit 0.0 bgfx.frame 0.0 | timed 250.0 unattributed 50.0\n") ||
-              HAS(h, "frame 300.0 ms | work 299.0 limit 0.0 bgfx.frame 1.0 | timed 250.0 unattributed 49.0\n"));
+        CHECK(HAS(h, "frame 300.0 ms | work 300.0 limit 0.0 bgfx.frame 0.0 | timed 250.0 unattributed 50.0 | boost off 0.0 | after 5 max 16.0\n") ||
+              HAS(h, "frame 300.0 ms | work 299.0 limit 0.0 bgfx.frame 1.0 | timed 250.0 unattributed 49.0 | boost off 0.0 | after 5 max 16.0\n"));
         CHECK(HAS(h, " scan 0/0.0 (fail 0) write 2/3.0 close 1/40.0 seek 3 absent 0 list 0/0.0 (untyped 0) | "));
         CHECK(HAS(h, " | pgen 1/250.0 pmem 1/1 | reads 0/0.0/0.0 | "));
         CHECK(HAS(h, "\nnx: perf: hitch file 40.0 close ok TF2D.P"));

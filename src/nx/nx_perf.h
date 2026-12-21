@@ -268,6 +268,7 @@ typedef struct nx_bclk_apm {
     int said_docked;
     nx_bclk_line cur;                /* the battle whose clocks are in place (k 0: none) */
     uint64_t boost_t0;               /* when the boost in place was set */
+    int again;                       /* set the wanted configuration at the next step, changed or not */
     nx_bclk_line done;               /* a battle over, its line due (k 0: none) */
 } nx_bclk_apm;
 enum { NX_BCLK_ACT_NONE, NX_BCLK_ACT_SET, NX_BCLK_ACT_SAY_DOCKED };
@@ -275,7 +276,8 @@ typedef struct nx_bclk_action {
     int act;                         /* NX_BCLK_ACT_* */
     uint32_t conf;                   /* SET: the configuration to set */
     unsigned k;                      /* the battle it belongs to */
-    const char *why;                 /* a SET to stock: "left", "the game's teardown", "off", an exit path's; else "" */
+    const char *why;                 /* a SET to stock: "left", "the game's teardown", "off", an exit path's;
+                                      * NX_BCLK_WHY_AGAIN; else "" */
 } nx_bclk_action;
 void nx_bclk_apm_init(nx_bclk_apm *s, uint32_t stock);
 /* One pump step: want, k and docked as the game thread published them; exiting once the game's teardown has begun. */
@@ -283,6 +285,11 @@ nx_bclk_action nx_bclk_apm_step(nx_bclk_apm *s, int want, unsigned k, int docked
 /* Before each step: the game thread's frame counts for battle k (kept when it is the battle whose clocks are in place,
  * for its line). */
 void nx_bclk_apm_counts(nx_bclk_apm *s, unsigned k, unsigned frames, unsigned judged);
+/* The CPU boost (nx_boost below) just ended: what its end leaves in place is not known, so the next step sets the wanted
+ * configuration again even when it is the one in place (why NX_BCLK_WHY_AGAIN; no change for the battle's line). Not
+ * once a call has failed, nor at the teardown. */
+#define NX_BCLK_WHY_AGAIN "set again after the CPU boost"
+void nx_bclk_apm_again(nx_bclk_apm *s);
 /* An exit path: stock back if anything else is set. */
 nx_bclk_action nx_bclk_apm_exit(nx_bclk_apm *s, const char *why);
 /* The action's outcome (ok: apm accepted it), at now_us. */
@@ -292,6 +299,56 @@ void nx_bclk_apm_done(nx_bclk_apm *s, const nx_bclk_action *a, int ok, uint64_t 
  * second line when the battle ran NX_BCLK_BLIND_FRAMES frames or more and judged none (the policy could not see late
  * frames), else "". */
 int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n, char *warn, size_t wn);
+
+/* ---- Switch 1's CPU boost while a frame is stalled (FF7_LOAD_BOOST, S1c Task 21; independent of FF7_PERF) ----
+ * The applet's FastLoad mode (CPU 1785 MHz, GPU 76.8 MHz) while the game thread is busy inside one frame: any stalled
+ * frame, not a list of screens. The game thread publishes one word per drawn frame (nx_boost_frame); the main thread's
+ * pump runs the machine (nx_boost), makes the applet's calls, and publishes one word back (nx_boost_word), from which the
+ * game thread takes how much of each frame was boosted. Every threshold is here. */
+#define NX_BOOST_ON_MS      40u      /* the frame in progress has lasted this long: a stall */
+#define NX_BOOST_GOOD_MS    25u      /* a drawn frame's interval under this is a good one */
+#define NX_BOOST_OFF_FRAMES 2u       /* good frames in a row that end a stall */
+#define NX_BOOST_MAX_MS     3000u    /* a stall's length at most; then none until a good frame was drawn */
+#define NX_BOOST_LOG_STALLS 6u       /* FF7_PERF: the run's stalls whose calls are logged with the clocks (IPC) */
+/* FF7_LOAD_BOOST: 0 off, 1 every stall, alt the 2nd, 4th, ... stall (the others run at stock, counted alike) */
+enum { NX_BOOST_OFF = 0, NX_BOOST_ALL = 1, NX_BOOST_ALT = 2 };
+#define NX_BOOST_DEFAULT NX_BOOST_OFF
+/* The setting's text (surrounding blanks ignored, "alt" in any case): NX_BOOST_*, or -1 when not understood. */
+int nx_boost_parse(const char *text);
+/* The game thread, at each drawn frame's tick (now_us, not 0): the word for the pump. held: a movie plays or the quick
+ * menu holds the game, so the frame that begins now is no load. */
+typedef struct nx_boost_frames { uint64_t at_us; unsigned good; } nx_boost_frames;   /* the last tick; good frames in a row */
+uint64_t nx_boost_frame(nx_boost_frames *f, uint64_t now_us, int held);
+/* The pump's machine. */
+typedef struct nx_boost {
+    int setting;                     /* NX_BOOST_* */
+    int off;                         /* a call failed: no boost for the rest of the run */
+    int ended;                       /* a teardown or an exit has begun: likewise */
+    int on;                          /* FastLoad is in place (after a failed off too: taken to be) */
+    int off_tries;                   /* failed offs */
+    int stall;                       /* inside a stall, boosted or not */
+    int capped;                      /* the last stall ended at NX_BOOST_MAX_MS */
+    uint64_t frame_us;               /* the frame the stall began in; capped: the one the cap came in */
+    uint64_t held_us;                /* the last frame seen held: no stall for what is left of it */
+    uint64_t stall_t0, on_t0;        /* when the stall was seen; when the boost in place was set */
+    unsigned stalls, boosted;        /* this run's */
+    uint64_t boosted_us;             /* the boosts over, in all */
+} nx_boost;
+enum { NX_BOOST_ACT_NONE, NX_BOOST_ACT_ON, NX_BOOST_ACT_OFF };
+void nx_boost_init(nx_boost *s, int setting);
+/* One pump step: word, the game thread's (0: no frame drawn yet); held: the pump's own reason (out of focus); exiting
+ * once a teardown has begun. Returns the call to make (NX_BOOST_ACT_*). */
+int nx_boost_step(nx_boost *s, uint64_t word, int held, int exiting, uint64_t now_us);
+/* An exit path: ACT_OFF when the boost is in place; none is made after it. */
+int nx_boost_exit(nx_boost *s);
+/* The call's outcome (ok: the applet accepted it), at now_us. */
+void nx_boost_done(nx_boost *s, int act, int ok, uint64_t now_us);
+/* The boost is in place by the machine's choice: the battle clock's changes wait (0 once a call has failed). */
+int nx_boost_holds(const nx_boost *s);
+/* The word for the game thread, and the run's boosted time at now_us from it. */
+uint64_t nx_boost_word(const nx_boost *s);
+uint64_t nx_boost_total(uint64_t word, uint64_t now_us);
+
 /* ---- hitches (FF7_PERF): a drawn game frame over NX_PERF_HITCH_US, or one whose render frame took that long ----
  * Game thread: the drawn interval's split (work, the limiter's wait, bgfx.frame), the scene, and every timed part of
  * the work counted for that interval alone (reset at each drawn frame): the file calls (each with its count, time and
@@ -308,6 +365,7 @@ int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n, char *warn, size_
 #define NX_PERF_HITCH_US 50000
 #define NX_PERF_HITCH_NEXT 10
 #define NX_PERF_HITCH_PREV 2         /* the render frames before its own, folded in (render frame own-2 and own-1) */
+#define NX_PERF_HITCH_AFTER 5        /* the drawn frames after it whose longest interval is kept */
 #define NX_PERF_HITCH_TEXT (32 * 1024)   /* the hitch lines waiting on the game thread (ff7_perf.c), about 20 hitches */
 #define NX_PERF_HITCH_OPS 5          /* the frame's slowest file calls named */
 #define NX_PERF_HITCH_PATHLEN 112    /* each path cut to this (bytes, with its 0) */
@@ -350,6 +408,9 @@ typedef struct nx_perf_hitch {
                                         + 0xD3, 0x670DA4), its whole span */
     uint32_t pmem_create, pmem_read; /* generated .p files created in, and read from, memory (FFNx nx-0025) */
     uint64_t interp_us;
+    uint32_t boost_us;               /* how much of the interval ran with the CPU boost on (FF7_LOAD_BOOST) */
+    int after_n;                     /* of the NX_PERF_HITCH_AFTER drawn frames after it, seen */
+    uint32_t after_us;               /* the longest of their intervals */
     int nops;
     nx_perf_hitch_op op[NX_PERF_HITCH_OPS];
     int rt_n;                        /* render frames seen: 0 (not found), 1 (its own), up to 1 + NX_PERF_HITCH_NEXT */
@@ -366,6 +427,8 @@ void nx_perf_hitch_reset(nx_perf_hitch *h);
 const char *nx_perf_hitch_path(const char *path);
 /* A file call of the interval: counted under its kind, and kept when among the NX_PERF_HITCH_OPS slowest (no heap). */
 void nx_perf_hitch_file(nx_perf_hitch *h, int kind, uint64_t us, int fail, const char *path);
+/* A drawn frame's interval after it (the first NX_PERF_HITCH_AFTER count). */
+void nx_perf_hitch_after(nx_perf_hitch *h, uint64_t interval_us);
 /* A render frame before its own (at: -2, then -1), given before its own. */
 void nx_perf_hitch_rt_prev(nx_perf_hitch *h, const nx_perf_rtf *r, int at);
 /* The next render frame (its own first). */
@@ -373,7 +436,10 @@ void nx_perf_hitch_rt(nx_perf_hitch *h, const nx_perf_rtf *r);
 /* Whether it is a hitch: the interval, or its own render frame's commands + submit + flip, over NX_PERF_HITCH_US. */
 int nx_perf_hitch_is(const nx_perf_hitch *h);
 /* The hitch's lines, newline-separated, no newline at the end (ms; n/ms counts and times; MB):
- *   nx: perf: hitch mode M field F battle B frame I ms | work W limit L bgfx.frame B | timed T unattributed U
+ *   nx: perf: hitch mode M field F battle B frame I ms | work W limit L bgfx.frame B | timed T unattributed U |
+ *             boost on|off ms | after K max ms
+ *             (boost: how much of the frame ran with FF7_LOAD_BOOST's CPU boost; after: the longest interval of the K
+ *             drawn frames after it, up to NX_PERF_HITCH_AFTER. S1c Task 21)
  *   nx: perf: hitch files: fopen n/ms (fail n) stat n/ms (fail n) access n/ms (fail n) find n/ms (fail n)
  *             scan n/ms (fail n) write n/ms close n/ms seek n absent n list n/ms (untyped n) | map n/ms (rel n/ms,
  *             missing n) | mod stat n/ms extract n/MB/ms | pgen n/ms pmem c/r | reads n/MB/ms |

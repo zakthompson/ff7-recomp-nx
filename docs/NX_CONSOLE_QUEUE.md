@@ -1253,6 +1253,73 @@ holes, are this entry's to answer.
   back and the place is a bug to fix. Then Claude records the numbers in `docs/NX_NOTES.md` ("Loading stops (S1c)", the
   external world mesh paragraph).
 
+### Q-S1c-14: the CPU boost on stalled frames (FF7_LOAD_BOOST=alt, FF7_PERF=1, the heavy six-mod set; one boot, 6 or more battles and 4 or more field changes; about 20 minutes)
+
+Status: **open** (queued 2026-12-21, S1c loading stops Task 21). Handheld, the heavy six-mod set all prepared, the
+battle clock at its default. Same card and session as Q-S1c-12, after it, when the card is built at or after the Task 21
+commit; otherwise on the next card that is.
+
+Why: a battle entry is about 676 ms of stalled frames, mostly CPU work (Task 18's `.P` files in memory take part of it
+away). `FF7_LOAD_BOOST` runs a stalled frame with the CPU at 1785 MHz and the GPU at 76.8 MHz. With `alt` every second
+stall of the run is boosted, so one boot has both. What nobody knows yet: how much shorter the stops get, what the slow
+GPU costs the frames right after, and what the boost and the battle clock do to each other's configuration.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 21 commit, then
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --llvm
+  "$FF7_NX_STORE/llvm/23.1.5" --out build/q-switch1` (the same `--out`: the lift is reused; Task 21 changes the runtime,
+  not the lift). Expected: exit 0 and `stage: ... for switch1`. Push with `--push-only --out build/q-switch1` when FTP is
+  up.
+- **Card (Claude, over FTP):**
+  - Do not touch prod.keys, title.keys or other key files on the card. Claude changes only `config/env.txt` and `logs/`.
+  - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and every `logs/launcher*.log` aside (a new folder under
+    `logs/`), and list `atmosphere/crash_reports/`.
+  - `config/env.txt`: `FF7_PERF=1` and `FF7_LOAD_BOOST=alt`; no `FF7_BATTLE_CLOCK`, `FF7_PERF_APM_ALT` (it turns the boost
+    off), `FF7_PFILES_RAM` or `FF7_GL_*` line (all at their defaults). Claude records the file before and after.
+  - `config/launcher.json`: read, not edited. The six mods are on and prepared; otherwise Claude tells the tester, as in
+    Q-S1c-8.
+- **The tester's steps.** Handheld throughout; Claude says "go" once the card is ready. Nothing on screen shows the boost.
+  - When HOME and docking are safe: while walking a field, and on hbmenu. Not safe: a field fade, the battle swirl, a
+    battle (from the swirl until the field shows again), the save screen, the black screen after Play until the title,
+    and the black screen after Quit to launcher until the launcher shows. Do not dock during this entry.
+  1. Close ftpd (press Plus) and start "FF7 Recomp NX" from the donor title. Press Play (the "Preparing mods" dialog
+     should go within about a second; say so if it shows longer). Black, then the title. Load the save Q-S1c-9 used (a
+     field with random battles).
+  2. Walk until a battle starts: the swirl, then the battle. Win it (the victory screen, then the field again). Do 6
+     battles or more, 8 if there is time.
+  3. After the 1st, 2nd, 4th and 5th battle, go through one field change (a fade, then the next field), and back when it
+     suits: 4 field changes or more in all, not one after every battle, so that the battles do not all fall on the same
+     side of the alternation.
+  4. Say if a battle's first second, or the field right after a fade, stutters or looks slower than usual, and in which
+     battle.
+  5. Once, while walking a field: press HOME, wait 5 seconds, and go back into the game. The field shows and moves as
+     before.
+  6. Quick menu (hold Minus, press Plus) -> Quit to launcher (black for up to 15 s; press nothing), then Exit: hbmenu
+     shows. Start ftpd and tell Claude "boost done"; Claude pulls the logs and restores `config/env.txt` as it was before
+     this entry.
+- **What Claude reads** (strings checked against `src/nx/nx_perf_sys.c` and `src/nx/nx_perf.c` on 2026-12-21), in nx.log,
+  then `tools/nx/perf_report.py logs/nx.log` ("CPU boost" and "CPU boost split"):
+  - The start-up line: `nx: load boost: FF7_LOAD_BOOST=alt: every second stall (the 2nd, 4th, ...) runs with the CPU boost
+    ...`.
+  - For stalls 2, 4 and 6: `nx: load boost: stall <n>: on, <ms> ms into its frame; apm reads back 0x... (rc 0x0), clkrst
+    clocks <cpu>/<gpu>/<mem> MHz` and `nx: load boost: stall <n>: off, <ms> ms after the on; ...`. The on should read 1785
+    and 76 MHz, 41 to 60 ms into its frame. The off is read before the battle clock sets its configuration again: it says
+    what the boost's end restores.
+  - After such an off: `nx: battle clock: battle <k> (set again after the CPU boost): 0x... rc 0x0 ...; ... clocks now
+    ...`: 384 in a battle, 307 outside.
+  - The hitch lines: `| boost on <ms> | after 5 max <ms>`. **Battle entries:** for each battle, the sum of its `hitch mode
+    1` frames from the first after the swirl up to the first frame that is no hitch (up to three); a battle is boosted
+    when its first frame says `boost on`. Compare the medians of the two groups, without the run's first battle (its files
+    are cold).
+  - The end: `nx: load boost: this run: <n> stall(s), <n> boosted, <s> s boosted`.
+  - The sys lines: outside stalls the CPU at 1020, the GPU at 307 in fields and 384 or 460 in battles. The battle lines
+    still have most of their frames judged.
+  - Not expected: `failed (rc`, a GPU at 76 MHz in more than an odd sys line, a boosted stretch of 3,000 ms that is not a
+    load of that length, a new `atmosphere/crash_reports/` entry.
+- **Watch for:** fewer than 2 battles in one of the groups (the alternation counts every stall, the swirl's and the
+  fields' too): then the entry is not answered, and a second boot with another number of field changes is needed.
+- **Pass:** boosted battle entries at least 80 ms shorter (median), the 5 frames after them no worse than after the
+  others, no `failed (rc`, no crash. Then `NX_BOOST_DEFAULT` becomes `NX_BOOST_ALL` and Claude records the numbers in
+  `docs/NX_NOTES.md` ("Loading stops (S1c)", the CPU boost paragraph). Otherwise the default stays 0, with the numbers.
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title

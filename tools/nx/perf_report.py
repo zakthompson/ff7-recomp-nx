@@ -13,7 +13,9 @@ the sys lines (clocks and apm configurations seen, cpu% and idle% averages, the 
 underruns), the GPU timer's rate check, the experiments' own lines, Switch 1's battle clock (FF7_BATTLE_CLOCK, S1c Task
 14: its "nx: battle clock: ..." lines and a summary per battle: boosts, seconds at 460.8 MHz, frames judged), and the
 two splits: mode 1's windows per apm
-configuration (battle clock split) and per glFinish state (battle finish split), side by side. Last the hitches (a
+configuration (battle clock split) and per glFinish state (battle finish split), side by side; before them Switch 1's
+CPU boost (FF7_LOAD_BOOST, S1c Task 21): its "nx: load boost: ..." lines and, when a frame was boosted, the hitch frames
+per mode, boosted against not. Last the hitches (a
 game frame, or the render frame made of it, over 50 ms; "nx: perf: hitch ..." lines): a count per mode with the file
 calls' average time and failures (and, from S1c Task 18, the writes, closes and seeks, the battle's .p
 regeneration "pgen" and the .p files served from memory "pmem"), the slowest ten (by the game frame, or its own render frame when longer; with the
@@ -21,13 +23,14 @@ render maxima of the two frames before its own, which a long bgfx.frame waited o
 slowest by path prefix (the first two folders), and the bgfx command types of the render frames over 50 ms.
 Logs from before the swap/finish split and the present buckets (the first measurement build), from before the
 failed-open count and the hitch lines, hitch rt lines without the "prev" group, and hitch files lines without the
-write/close/seek and pgen/pmem parts, still parse.
+write/close/seek and pgen/pmem parts, or hitch lines without the boost and after parts, still parse.
 --from starts at the first line matching the regex (inclusive), --to stops at the first line after that which
 matches (exclusive). Exit 0, or 2 when there are no perf lines.
 """
 import argparse
 import math
 import re
+import statistics
 import sys
 
 STAT = r"(?:-/-|[\d.]+/[\d.]+)"
@@ -57,11 +60,12 @@ FIN_RE = re.compile(r"nx: perf: glfinish.*")
 BCLK_RE = re.compile(r"nx: battle clock: .*")
 BCLK_BATTLE_RE = re.compile(r"nx: battle clock: battle (\d+): 384 MHz, boosted (\d+) time\(s\), ([\d.]+) s at 460\.8 MHz"
                             r"(?:, (\d+) frame\(s\) judged)?$")
+BOOST_RE = re.compile(r"nx: load boost: .*")
 GPU_RE = re.compile(r"nx: perf: gpu timer.*")
 HITCH_RE = re.compile(
     r"nx: perf: hitch mode (?P<mode>-?\d+) field (?P<field>-|\d+) battle (?P<battle>-|\d+) frame (?P<frame>[\d.]+) ms \| "
     r"work (?P<work>[\d.]+) limit (?P<limit>[\d.]+) bgfx\.frame (?P<bfr>[\d.]+) \| timed (?P<timed>[\d.]+) "
-    r"unattributed (?P<unattr>[\d.]+)")
+    r"unattributed (?P<unattr>[\d.]+)(?: \| boost (?:on|off) (?P<boost>[\d.]+) \| after (?P<after_n>\d+) max (?P<after>[\d.]+))?")
 HFILES_RE = re.compile(r"nx: perf: hitch files: (.*)")
 HRT_RE = re.compile(r"nx: perf: hitch rt: (.*)")
 HFILE_RE = re.compile(r"nx: perf: hitch file ([\d.]+) (\S+) (ok|fail) (.*?)\s*$")
@@ -225,7 +229,7 @@ def analyse(lines, start=None, end=None):
     started = start is None
     modes, by_apm, by_fin = {}, {}, {}
     sys_lines, apm_lines, fin_lines, gpu_lines = [], [], [], []
-    bclk_lines, bclk_battles = [], []
+    bclk_lines, bclk_battles, boost_lines = [], [], []
     hitches, hitches_lost = [], 0
     current = {}   # mode -> the groups its latest mode line went to (its res and interp lines follow it)
     for line in lines:
@@ -251,6 +255,9 @@ def analyse(lines, start=None, end=None):
             h = {k: m.group(k) for k in ("field", "battle")}
             h.update({k: float(m.group(k)) for k in ("frame", "work", "limit", "bfr", "timed", "unattr")})
             h.update({"mode": int(m.group("mode")), "files": {}, "ops": [], "rt": None})
+            if m.group("boost"):   # S1c Task 21; not in the logs from before it
+                h["boost"] = float(m.group("boost"))
+                h["after"] = (int(m.group("after_n")), float(m.group("after")))
             hitches.append(h)
             continue
         m = HFILES_RE.search(line)
@@ -305,6 +312,10 @@ def analyse(lines, start=None, end=None):
                 bclk_battles.append({"k": int(b.group(1)), "boosts": int(b.group(2)), "boost_s": float(b.group(3)),
                                      "judged": int(b.group(4)) if b.group(4) is not None else None})
             continue
+        m = BOOST_RE.search(line)
+        if m:
+            boost_lines.append(m.group(0))
+            continue
         m = APM_RE.search(line)
         if m:
             apm_lines.append(m.group(0))
@@ -318,7 +329,7 @@ def analyse(lines, start=None, end=None):
             gpu_lines.append(m.group(0))
     return {"modes": modes, "by_apm": by_apm, "by_finish": by_fin, "sys": sys_lines, "apm": apm_lines,
             "finish": fin_lines, "gpu": gpu_lines, "hitches": hitches, "hitches_lost": hitches_lost,
-            "bclk": bclk_lines, "bclk_battles": bclk_battles}
+            "bclk": bclk_lines, "bclk_battles": bclk_battles, "boost": boost_lines}
 
 
 def avg_of(g, key):
@@ -531,6 +542,28 @@ def battle_clock_text(lines, battles):
     return out
 
 
+def boost_split(hitches):
+    """the hitch frames per mode, boosted against not (FF7_LOAD_BOOST=alt's comparison). Game frames over 50 ms only: a
+    render-only hitch is no stalled game frame. after: the longest interval of the 5 drawn frames after it, the price of
+    the boost's slow GPU."""
+    hs = [h for h in hitches if "boost" in h and h["frame"] > 50.0]
+    if not any(h["boost"] > 0 for h in hs):
+        return []
+    out = ["CPU boost split (game frames over 50 ms): mode boost frames | median ms | median unattributed ms | longest of "
+           "the next 5 frames, median/max ms | median ms boosted"]
+    for mode in sorted({h["mode"] for h in hs}):
+        for on in (False, True):
+            g = [h for h in hs if h["mode"] == mode and (h["boost"] > 0) == on]
+            if not g:
+                continue
+            after = [h["after"][1] for h in g if h["after"][0]]
+            cells = [fmt(statistics.median(h[k] for h in g), 0) for k in ("frame", "unattr")]
+            cells.append(f"{fmt(statistics.median(after), 0)}/{fmt(max(after), 0)}" if after else "-/-")
+            cells.append(fmt(statistics.median(h["boost"] for h in g), 0) if on else "-")
+            out.append(f"  mode {mode:2d} {'on' if on else 'off':3s} {len(g):4d} | " + " | ".join(cells))
+    return out
+
+
 def report(r):
     out = []
     timer = [g for g in r["gpu"] if not g.startswith("nx: perf: gpu timer rate")]
@@ -547,6 +580,10 @@ def report(r):
         out.append("glFinish (FF7_GL_NOFINISH):")
         out.extend("  " + a for a in r["finish"])
     out.extend(battle_clock_text(r.get("bclk", []), r.get("bclk_battles", [])))
+    if r.get("boost") and any("FF7_LOAD_BOOST=0" not in a for a in r["boost"]):
+        out.append("CPU boost (FF7_LOAD_BOOST):")
+        out.extend("  " + a for a in r["boost"])
+    out.extend(boost_split(r.get("hitches", [])))
     out.extend(battle_split(r["by_apm"]))
     out.extend(finish_split(r["by_finish"]))
     out.extend(hitches_text(r.get("hitches", []), r.get("hitches_lost", 0)))

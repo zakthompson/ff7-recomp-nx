@@ -108,9 +108,9 @@ void nx_frames_drain_all(void);
  * the system's crash report; the run marker stays, as after a real crash). */
 void nx_frames_test_crash_arm(unsigned s);
 
-/* FF7_PERF_APM_ALT is armed, FF7_GL_NOFINISH is set or FF7_BATTLE_CLOCK is on (nx_perf_sys.c's setups, before the
- * game thread starts): nx_frames_tick counts battles and lets the battle clock decide from then on (nx_perf_sys_mode,
- * with the drawn frame's tick); without any of them the tick makes no call for them. */
+/* FF7_PERF_APM_ALT is armed, FF7_GL_NOFINISH is set, or FF7_BATTLE_CLOCK or FF7_LOAD_BOOST is on (nx_perf_sys.c's setups,
+ * before the game thread starts): nx_frames_tick counts battles, lets the battle clock decide and publishes the tick for the
+ * CPU boost from then on (nx_perf_sys_mode, with the drawn frame's tick); without any of them the tick makes no call for them. */
 void nx_frames_apm_armed(void);
 
 /* The game thread, right after bgfx::frame (nx_platform.c's ff7_platform_window: FFNx's Renderer::ff7rFrame calls it

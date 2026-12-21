@@ -444,6 +444,14 @@ static void hitch_most(nx_perf_hitch *h, const nx_perf_rtf *r, int at)
     }
 }
 
+void nx_perf_hitch_after(nx_perf_hitch *h, uint64_t interval_us)
+{
+    if (h->after_n >= NX_PERF_HITCH_AFTER) return;
+    h->after_n++;
+    const uint32_t us = interval_us > 0xffffffffu ? 0xffffffffu : (uint32_t)interval_us;
+    if (us > h->after_us) h->after_us = us;
+}
+
 void nx_perf_hitch_rt_prev(nx_perf_hitch *h, const nx_perf_rtf *r, int at)
 {
     hitch_most(h, r, at);
@@ -488,6 +496,8 @@ int nx_perf_hitch_text(const nx_perf_hitch *h, char *buf, size_t n)
     if (h->battle >= 0) outf(&o, "%d", h->battle); else outf(&o, "-");
     outf(&o, " frame %.1f ms | work %.1f limit %.1f bgfx.frame %.1f | timed %.1f unattributed %.1f", ms(h->interval_us),
          ms(h->work_us), ms(h->limit_us), ms(h->frame_us), ms(h->timed_us), ms(unattr));
+    outf(&o, " | boost %s %.1f | after %d max %.1f", h->boost_us ? "on" : "off", ms(h->boost_us), h->after_n,
+         ms(h->after_us));
     outf(&o, "\nnx: perf: hitch files:");
     for (int k = NX_PERF_F_FOPEN; k <= NX_PERF_F_SCAN; k++) fop_out(&o, h, k, 1);
     fop_out(&o, h, NX_PERF_F_WRITE, 0);
@@ -532,7 +542,8 @@ int nx_perf_hitch_text(const nx_perf_hitch *h, char *buf, size_t n)
     return o.bad ? 0 : (int)o.len;
 }
 
-int nx_perf_nofinish_parse(const char *text)
+/* "0", "1" or "alt" (surrounding blanks ignored, any case): 0, 1, 2, or -1 */
+static int parse_01alt(const char *text)
 {
     if (!text) return -1;
     const char *p = text;
@@ -540,11 +551,15 @@ int nx_perf_nofinish_parse(const char *text)
     const char *e = p + strlen(p);
     while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) e--;
     const size_t n = (size_t)(e - p);
-    if (n == 1 && p[0] == '0') return NX_PERF_NOFINISH_OFF;
-    if (n == 1 && p[0] == '1') return NX_PERF_NOFINISH_ALL;
-    if (n == 3 && (p[0] | 0x20) == 'a' && (p[1] | 0x20) == 'l' && (p[2] | 0x20) == 't') return NX_PERF_NOFINISH_ALT;
+    if (n == 1 && p[0] == '0') return 0;
+    if (n == 1 && p[0] == '1') return 1;
+    if (n == 3 && (p[0] | 0x20) == 'a' && (p[1] | 0x20) == 'l' && (p[2] | 0x20) == 't') return 2;
     return -1;
 }
+
+_Static_assert(NX_PERF_NOFINISH_OFF == 0 && NX_PERF_NOFINISH_ALL == 1 && NX_PERF_NOFINISH_ALT == 2 && NX_BOOST_OFF == 0 &&
+               NX_BOOST_ALL == 1 && NX_BOOST_ALT == 2, "parse_01alt's values are both settings'");
+int nx_perf_nofinish_parse(const char *text) { return parse_01alt(text); }
 
 int nx_perf_bufring_parse(const char *text)
 {
@@ -789,7 +804,10 @@ nx_bclk_action nx_bclk_apm_step(nx_bclk_apm *s, int want, unsigned k, int docked
         s->cur.k = k;
         if (was == NX_BCLK_BOOST_CONF) s->boost_t0 = now_us;
     }
-    if (conf == s->set) return bclk_act(NX_BCLK_ACT_NONE, 0, k, "");
+    if (conf == s->set) {
+        if (!s->again || exiting || s->off) return bclk_act(NX_BCLK_ACT_NONE, 0, k, "");
+        return bclk_act(NX_BCLK_ACT_SET, conf, s->cur.k ? s->cur.k : k, NX_BCLK_WHY_AGAIN);
+    }
     if (conf == s->stock) {
         /* a restore: once while the game runs after a failure (then the teardown's and the exit paths'), twice at the
          * teardown */
@@ -807,6 +825,8 @@ void nx_bclk_apm_counts(nx_bclk_apm *s, unsigned k, unsigned frames, unsigned ju
     s->cur.judged = judged;
 }
 
+void nx_bclk_apm_again(nx_bclk_apm *s) { s->again = 1; }
+
 nx_bclk_action nx_bclk_apm_exit(nx_bclk_apm *s, const char *why)
 {
     if (s->set == s->stock) return bclk_act(NX_BCLK_ACT_NONE, 0, s->cur.k, "");
@@ -816,6 +836,8 @@ nx_bclk_action nx_bclk_apm_exit(nx_bclk_apm *s, const char *why)
 void nx_bclk_apm_done(nx_bclk_apm *s, const nx_bclk_action *a, int ok, uint64_t now_us)
 {
     if (a->act != NX_BCLK_ACT_SET) return;
+    s->again = 0;
+    if (ok && a->conf == s->set) return;   /* set again after the CPU boost: no change */
     const int restore = a->conf == s->stock && s->set != s->stock;
     if (!ok) {
         s->off = 1;
@@ -858,4 +880,96 @@ int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n, char *warn, size_
         if (w < 0 || (size_t)w >= wn) warn[0] = 0;
     }
     return r;
+}
+
+/* ---- Switch 1's CPU boost while a frame is stalled ---- */
+
+int nx_boost_parse(const char *text) { return parse_01alt(text); }
+
+/* The game thread's word: held (bit 0), good frames in a row (3 bits, held at 7), the frame's tick in us above them. */
+uint64_t nx_boost_frame(nx_boost_frames *f, uint64_t now_us, int held)
+{
+    const int good = f->at_us && now_us - f->at_us < NX_BOOST_GOOD_MS * 1000u;
+    f->good = !good ? 0 : f->good < 7 ? f->good + 1 : 7;
+    f->at_us = now_us;
+    return now_us << 4 | (uint64_t)f->good << 1 | (uint64_t)(held ? 1 : 0);
+}
+
+void nx_boost_init(nx_boost *s, int setting)
+{
+    memset(s, 0, sizeof *s);
+    s->setting = setting;
+}
+
+int nx_boost_step(nx_boost *s, uint64_t word, int held, int exiting, uint64_t now_us)
+{
+    const uint64_t at = word >> 4;
+    const unsigned good = (unsigned)(word >> 1 & 7);
+    if (s->setting == NX_BOOST_OFF) return NX_BOOST_ACT_NONE;
+    if (exiting) s->ended = 1;
+    if (s->off || s->ended) {   /* Normal back when it is not: a failed off is tried once more here, then at the exit */
+        s->stall = 0;
+        return s->on && s->off_tries < 2 ? NX_BOOST_ACT_OFF : NX_BOOST_ACT_NONE;
+    }
+    if (word & 1) held = 1;
+    if (held) s->held_us = at;
+    if (s->stall) {
+        /* the stalled frame's own interval is not a good one, so good counts frames drawn since */
+        int over = held || (at != s->frame_us && good >= NX_BOOST_OFF_FRAMES);
+        if (!over && now_us - s->stall_t0 >= NX_BOOST_MAX_MS * 1000u) {
+            over = s->capped = 1;
+            s->frame_us = at;
+        }
+        if (!over) return NX_BOOST_ACT_NONE;
+        s->stall = 0;
+        return s->on ? NX_BOOST_ACT_OFF : NX_BOOST_ACT_NONE;
+    }
+    if (!at || at == s->held_us) return NX_BOOST_ACT_NONE;
+    if (s->capped) {
+        if (at == s->frame_us || !good) return NX_BOOST_ACT_NONE;
+        s->capped = 0;
+    }
+    if (now_us < at || now_us - at < NX_BOOST_ON_MS * 1000u) return NX_BOOST_ACT_NONE;
+    s->stall = 1;
+    s->stall_t0 = now_us;
+    s->frame_us = at;
+    s->stalls++;
+    return s->setting == NX_BOOST_ALT && (s->stalls & 1) ? NX_BOOST_ACT_NONE : NX_BOOST_ACT_ON;
+}
+
+int nx_boost_exit(nx_boost *s)
+{
+    s->ended = 1;
+    s->stall = 0;
+    return s->on ? NX_BOOST_ACT_OFF : NX_BOOST_ACT_NONE;
+}
+
+void nx_boost_done(nx_boost *s, int act, int ok, uint64_t now_us)
+{
+    if (act == NX_BOOST_ACT_ON) {
+        if (!ok) { s->off = 1; return; }
+        s->on = 1;
+        s->on_t0 = now_us;
+        s->boosted++;
+    } else if (act == NX_BOOST_ACT_OFF) {
+        if (nx_boost_holds(s)) s->boosted_us += now_us - s->on_t0;   /* a retry: counted at the first try */
+        if (ok) { s->on = 0; return; }
+        s->off = 1;
+        s->off_tries++;
+    }
+}
+
+int nx_boost_holds(const nx_boost *s) { return s->on && !s->off; }
+
+/* Bit 0: boosted now. Then the time the total is counted from (boosted: total = now - it), else the total itself. */
+uint64_t nx_boost_word(const nx_boost *s)
+{
+    return nx_boost_holds(s) ? (s->on_t0 - s->boosted_us) << 1 | 1 : s->boosted_us << 1;
+}
+
+uint64_t nx_boost_total(uint64_t word, uint64_t now_us)
+{
+    const uint64_t v = word >> 1;
+    if (!(word & 1)) return v;
+    return now_us > v ? now_us - v : 0;
 }

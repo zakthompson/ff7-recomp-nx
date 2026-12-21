@@ -243,6 +243,7 @@ int main(int argc, char **argv)
     nx_perf_bclk_setup();  /* FF7_BATTLE_CLOCK (S1c Task 14, Switch 1): the battle clock policy, after the experiment */
     nx_perf_nofinish_setup();   /* FF7_GL_NOFINISH (S1c, Switch 1): bgfx's glFinish after the swap, after the apm one */
     nx_perf_bufring_setup();    /* FF7_GL_BUFRING (S1c Task 9, Switch 1): bgfx's dynamic buffers through a ring of 3 */
+    nx_perf_boost_setup();      /* FF7_LOAD_BOOST (S1c Task 21, Switch 1): the CPU boost while a frame is stalled */
     test_crash_check();
 
     Thread th;
@@ -288,7 +289,6 @@ int main(int argc, char **argv)
         if (pump_n % 10 == 0) nx_rumble_tick();   /* every 100 ms: stops a rumble whose deadline passed while the game thread is parked */
         if (pump_n % 10 == 0) nx_frames_drain();   /* every 100 ms: the frame log's lines, queued by the game thread */
         if (pump_n % 10 == 0) nx_frames_pump(atomic_load(&g_teardown_begun));   /* the clocks line the first window asks for */
-        nx_perf_sys_pump(atomic_load(&g_teardown_begun));   /* FF7_PERF only: the main thread's sample, the 5 s sys read */
         if (++pump_n % 10 == 0) reaped += (unsigned)nx_exit_reap_detached();   /* every 100 ms, before the exit checks */
         int code;
         if (nx_exit_pending(&code)) {
@@ -303,6 +303,9 @@ int main(int argc, char **argv)
             nx_display_withdraw_120hz();   /* before exit(): the window still open, no code after the atexit handlers */
             exit(code);
         }
+        /* every 10 ms, after the exit check (no CPU boost once an exit was handed over): the CPU boost and the battle
+         * clock; with FF7_PERF the main thread's sample and the 5 s sys read */
+        nx_perf_sys_pump(atomic_load(&g_teardown_begun));
         const u64 now = armGetSystemTick();
         if (reaped && (!logged_reap || now - last_reap_log >= freq)) {   /* the first at once, then once a second */
             nx_logf("nx: reaped %u detached thread(s)", reaped);

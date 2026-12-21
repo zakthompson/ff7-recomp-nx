@@ -21,6 +21,8 @@
  *     and whether the frame was late, from its interval and the frame limiter's stamps) and publishes it in one atomic;
  *     the pump carries it out through the same held apm reference as the experiment, logs each battle's line at its
  *     end, and nx_perf_apm_restore puts stock back on every exit path;
+ *   - FF7_LOAD_BOOST (S1c Task 21, Switch 1; independent of FF7_PERF; default 0): the applet's CPU boost while a frame is
+ *     stalled. The game thread publishes each drawn frame's tick, the pump decides and calls (nx_perf.h nx_boost);
  *   - the render thread's placement: its core and its time on each core, sampled with its CPU time.
  * The samples are published through a sequence count per slot (one writer each), read on the game thread when the
  * window's sys line is formatted (nx_perf_sys_put, called by nx_frames_tick). Nothing here logs from another thread
@@ -116,8 +118,20 @@ void nx_perf_sys_start(void)
 
 /* ---- the pump ---- */
 
-/* clocks (clkrst, pcv before 8.0.0: nx_frames_read_clocks), the apm configuration of the current performance mode,
- * the operation mode; every service opened and closed here */
+/* the apm configuration of the current performance mode: its own open and close */
+static Result apm_read_current(uint32_t *conf)
+{
+    Result rc = apmInitialize();
+    if (R_FAILED(rc)) return rc;
+    ApmPerformanceMode pm = ApmPerformanceMode_Invalid;
+    rc = apmGetPerformanceMode(&pm);
+    if (R_SUCCEEDED(rc)) rc = apmGetPerformanceConfiguration(pm, conf);
+    apmExit();
+    return rc;
+}
+
+/* clocks (clkrst, pcv before 8.0.0: nx_frames_read_clocks), the apm configuration in effect, the operation mode; every
+ * service opened and closed inside */
 static void read_sys(void)
 {
     unsigned mhz[3];
@@ -125,13 +139,7 @@ static void read_sys(void)
     nx_frames_read_clocks(mhz, &via);
     for (int i = 0; i < 3; i++) atomic_store(&g_clk[i], mhz[i] ? (int)mhz[i] : -1);
     uint32_t conf = 0;
-    Result rc = apmInitialize();
-    if (R_SUCCEEDED(rc)) {
-        ApmPerformanceMode pm = ApmPerformanceMode_Invalid;
-        rc = apmGetPerformanceMode(&pm);
-        if (R_SUCCEEDED(rc)) rc = apmGetPerformanceConfiguration(pm, &conf);
-        apmExit();
-    }
+    const Result rc = apm_read_current(&conf);
     atomic_store(&g_apm_conf, R_SUCCEEDED(rc) ? conf : 0);
     atomic_store(&g_docked, appletGetOperationMode() == AppletOperationMode_Console ? 1 : 0);
 }
@@ -225,10 +233,17 @@ static atomic_int g_bclk_stop;          /* pump -> game thread: an apm call fail
 
 static uint64_t us_of(uint64_t ticks) { return armTicksToNs(ticks) / 1000; }
 
+/* FF7_LOAD_BOOST (its section is below): what the battle clock looks at */
+static int g_boost_on;                  /* it runs: written by nx_perf_boost_setup before the game thread starts */
+static nx_boost g_boost;                /* main thread */
+
 #ifndef __SWITCH2__
 /* src/ffnx_port (FFNx's frame limiter, ff7_limit_fps, on the game thread): the system tick at its wait's start
  * (ffnx_recomp::step_code) and end (ffnx_catch_up_owed), each frame. */
 extern uint64_t ff7r_limit_wait_begin, ff7r_limit_wait_end;
+/* a movie plays (src/ffnx_port/mode_hook.cpp); the quick menu holds the game (quickmenu.cpp): asked on the game thread */
+extern int ff7r_movie_playing(void);
+extern int ff7_quickmenu_paused(void);
 static nx_bclk g_bclk;                  /* game thread (set up by nx_perf_bclk_setup before it starts) */
 static uint64_t g_bclk_prev;            /* game thread: the previous drawn frame's tick */
 static uint64_t g_bclk_said;            /* game thread: the word last published */
@@ -294,18 +309,19 @@ void nx_perf_bclk_setup(void)
  *              (nx_frames_bgfx_done, from ff7_platform_window right after it);
  *   wait     = ff7r_limit_wait_end - ff7r_limit_wait_begin: FFNx's frame-limiter wait (src/ffnx_port's stamps);
  *   work     = interval - wait - frame (as FF7_PERF's work column).
- * A frame whose bgfx::frame end or limiter wait does not fall inside its interval is not judged. No IPC:
- * appletGetOperationMode is libnx's cached read. */
-static void bclk_frame(int step, unsigned k, uint64_t now, uint64_t bgfx_end)
+ * A frame whose bgfx::frame end or limiter wait does not fall inside its interval is not judged, nor is one of which any
+ * part ran with the CPU boost on (boosted: FF7_LOAD_BOOST puts the GPU at its minimum). No IPC: appletGetOperationMode is
+ * libnx's cached read. */
+static void bclk_frame(int step, unsigned k, uint64_t now, uint64_t bgfx_end, int boosted)
 {
 #ifdef __SWITCH2__
-    (void)step; (void)k; (void)now; (void)bgfx_end;
+    (void)step; (void)k; (void)now; (void)bgfx_end; (void)boosted;
 #else
     if (atomic_load_explicit(&g_bclk_stop, memory_order_relaxed) && !g_bclk.off) nx_bclk_stop(&g_bclk);
     int late = -1;
     if (g_bclk_prev && now > g_bclk_prev) {
         const uint64_t b = ff7r_limit_wait_begin, e = ff7r_limit_wait_end;
-        const int measured = b > g_bclk_prev && e >= b && e <= now && bgfx_end > g_bclk_prev && bgfx_end <= now;
+        const int measured = !boosted && b > g_bclk_prev && e >= b && e <= now && bgfx_end > g_bclk_prev && bgfx_end <= now;
         late = nx_bclk_late(measured, us_of(now - g_bclk_prev), measured ? us_of(e - b) : 0,
                             measured ? us_of(bgfx_end - g_bclk_prev) : 0);
     }
@@ -351,7 +367,7 @@ static void bclk_apply(const nx_bclk_action *a, int final, unsigned nlate)
     Result rc = g_held ? 0 : apm_hold();
     if (R_SUCCEEDED(rc)) rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, a->conf);
     if (R_SUCCEEDED(rc)) rc = apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, &back);
-    const int restore = a->conf == g_bc.stock;
+    const int restore = a->conf == g_bc.stock, again = a->conf == g_bc.set;   /* again: after the CPU boost */
     nx_bclk_apm_done(&g_bc, a, R_SUCCEEDED(rc), us_of(armGetSystemTick()));
     if (final || g_bc.set == g_bc.stock) apm_release();
     char what[64] = "";
@@ -365,7 +381,7 @@ static void bclk_apply(const nx_bclk_action *a, int final, unsigned nlate)
                 g_held ? "still held (stock not back yet)" : "released");
         return;
     }
-    if (__atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE) && !(again && g_boost.stalls > NX_BOOST_LOG_STALLS)) {
         unsigned mhz[3];
         const char *via;
         nx_frames_read_clocks(mhz, &via);
@@ -377,12 +393,14 @@ static void bclk_apply(const nx_bclk_action *a, int final, unsigned nlate)
     bclk_line();
 }
 
-/* the pump, every 10 ms: the game thread's want carried out; exiting (the game's teardown): stock */
-static void bclk_pump(int exiting)
+/* the pump, every 10 ms: the game thread's want carried out; exiting (the game's teardown): stock; wait: the CPU boost is
+ * on, so nothing is set until it ends */
+static void bclk_pump(int exiting, int wait)
 {
     if (!g_bclk_on) return;
     const nx_bclk_pub p = nx_bclk_unpack(atomic_load_explicit(&g_bclk_pub, memory_order_acquire));
     nx_bclk_apm_counts(&g_bc, p.k, p.frames, p.judged);
+    if (wait) return;
     const nx_bclk_action a = nx_bclk_apm_step(&g_bc, p.want, p.k, p.docked, exiting, us_of(armGetSystemTick()));
     bclk_apply(&a, 0, p.nlate);
     const int handheld = appletGetOperationMode() == AppletOperationMode_Handheld;
@@ -395,6 +413,169 @@ static void bclk_restore(const char *why)
     if (!g_bclk_on) return;
     const nx_bclk_action a = nx_bclk_apm_exit(&g_bc, why);
     bclk_apply(&a, 1, 0);
+}
+
+/* ---- FF7_LOAD_BOOST: the CPU boost while a frame is stalled (Switch 1) ---- */
+
+/* The game thread publishes each drawn frame's word in g_boost_frame (nx_perf.h nx_boost_frame); the pump's machine
+ * (g_boost, up with the battle clock's) decides, boost_apply makes the applet's call on the main thread and publishes the
+ * boosted time in g_boost_word. appletSetCpuBoostMode goes through the applet session libnx holds for the whole run
+ * (ICommonStateGetter; 7.0.0 and later): nothing is opened or held here.
+ * The battle clock's calls and these never mix: boost_pump runs first in each pump step, the battle clock's changes wait
+ * while the boost is on, and once it is off the battle clock's wanted configuration is set again (what the boost's end
+ * restores is not known). */
+static _Atomic uint64_t g_boost_frame;  /* game thread -> pump */
+static _Atomic uint64_t g_boost_word;   /* pump -> game thread */
+
+void nx_perf_boost_setup(void)
+{
+    const char *e = getenv("FF7_LOAD_BOOST");
+#ifdef __SWITCH2__
+    if (e && *e)
+        nx_logf("nx: load boost: FF7_LOAD_BOOST=%s: ignored: the CPU boost on stalled frames is Switch 1's", e);
+#else
+    int v = NX_BOOST_DEFAULT;
+    const char *how = " (Switch 1's default)";
+    if (!e || !*e) {
+        how = " (unset: Switch 1's default)";
+    } else {
+        v = nx_boost_parse(e);
+        if (v < 0) {
+            nx_logf("nx: load boost: FF7_LOAD_BOOST=%s: not understood (0, 1 or alt)", e);
+            v = NX_BOOST_DEFAULT;
+        } else {
+            how = "";
+        }
+    }
+    if (v == NX_BOOST_OFF) {
+        nx_logf("nx: load boost: FF7_LOAD_BOOST=0%s: off: stalled frames run at the clocks in place", how);
+        return;
+    }
+    if (atomic_load(&g_armed)) {
+        nx_logf("nx: load boost: off: FF7_PERF_APM_ALT is set (its battle clock experiment runs instead; one per run)");
+        return;
+    }
+    if (hosversionBefore(7, 0, 0)) {
+        nx_logf("nx: load boost: off: the CPU boost needs system version 7.0.0");
+        return;
+    }
+    nx_boost_init(&g_boost, v);
+    g_boost_on = 1;
+    nx_frames_apm_armed();   /* nx_frames_tick calls nx_perf_sys_mode: each drawn frame's tick */
+    nx_logf("nx: load boost: FF7_LOAD_BOOST=%s%s: %s runs with the CPU boost (CPU 1785 MHz, GPU 76.8 MHz): on once a frame "
+            "has lasted %u ms, off after %u drawn frames in a row under %u ms or %u ms in all; not while a movie plays, the "
+            "quick menu holds the game or the game is out of focus", v == NX_BOOST_ALT ? "alt" : "1", how,
+            v == NX_BOOST_ALT ? "every second stall (the 2nd, 4th, ...)" : "every stall", NX_BOOST_ON_MS,
+            NX_BOOST_OFF_FRAMES, NX_BOOST_GOOD_MS, NX_BOOST_MAX_MS);
+#endif
+}
+
+/* The game thread, each drawn frame: how much of the interval that ends now was boosted (for the battle clock and the
+ * hitch line), and the word for the frame that begins. */
+static uint64_t boost_frame(uint64_t now)
+{
+#ifdef __SWITCH2__
+    (void)now;
+    return 0;
+#else
+    static nx_boost_frames frames;
+    static uint64_t seen;   /* the boosted time counted so far */
+    const uint64_t now_us = us_of(now);
+    const uint64_t total = nx_boost_total(atomic_load_explicit(&g_boost_word, memory_order_acquire), now_us);
+    uint64_t us = 0;
+    if (total > seen) {
+        us = total - seen;
+        seen = total;
+    }
+    const int held = ff7r_movie_playing() || ff7_quickmenu_paused();
+    atomic_store_explicit(&g_boost_frame, nx_boost_frame(&frames, now_us, held), memory_order_release);
+    ff7r_perf_boost(us);
+    return us;
+#endif
+}
+
+/* what apm and the clocks read right after a call (FF7_PERF, the run's first NX_BOOST_LOG_STALLS stalls) */
+typedef struct { Result rc; uint32_t conf; unsigned mhz[3]; const char *via; } boost_read;
+
+static void boost_read_now(boost_read *r)
+{
+    r->conf = 0;
+    r->rc = apm_read_current(&r->conf);
+    nx_frames_read_clocks(r->mhz, &r->via);
+}
+
+static void boost_log(const char *what, const boost_read *r)
+{
+    nx_logf("nx: load boost: stall %u: %s; apm reads back 0x%08X (rc 0x%x), %s clocks %u/%u/%u MHz", g_boost.stalls, what,
+            (unsigned)r->conf, (unsigned)r->rc, r->via, r->mhz[0], r->mhz[1], r->mhz[2]);
+}
+
+/* Carries out act (NX_BOOST_ACT_ON or _OFF) on the main thread; why: an exit path's, else "". The on's line waits for the
+ * off: a log line is a card write with its fsync, and the stall being measured is reading the card. */
+static void boost_apply(int act, const char *why)
+{
+    static boost_read on_read;
+    static unsigned on_stall, on_ms;    /* the stall on_read is of (0: none), and its frame's age then */
+    const int on = act == NX_BOOST_ACT_ON, held = nx_boost_holds(&g_boost);
+    const uint64_t on_t0 = g_boost.on_t0;
+    const Result rc = appletSetCpuBoostMode(on ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal);
+    const uint64_t now = us_of(armGetSystemTick());
+    nx_boost_done(&g_boost, act, R_SUCCEEDED(rc), now);
+    atomic_store_explicit(&g_boost_word, nx_boost_word(&g_boost), memory_order_release);
+    /* docked, the battle clock sets nothing (unless it still has a battle's configuration in place) */
+    if (held && !nx_boost_holds(&g_boost) && g_bclk_on &&
+        (appletGetOperationMode() == AppletOperationMode_Handheld || g_bc.set != g_bc.stock))
+        nx_bclk_apm_again(&g_bc);
+    char what[96];
+    snprintf(what, sizeof what, "%s%s%s", why[0] ? " (" : "", why, why[0] ? ")" : "");
+    if (R_FAILED(rc)) {
+        nx_logf("nx: load boost: stall %u%s: appletSetCpuBoostMode(%s) failed (rc 0x%x): no CPU boost for the rest of this "
+                "run%s", g_boost.stalls, what, on ? "FastLoad" : "Normal", (unsigned)rc,
+                on ? "" : g_boost.ended ? "; the boost may still be on" : "; Normal is tried again");
+        return;
+    }
+    if (!__atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE) || g_boost.stalls > NX_BOOST_LOG_STALLS) return;
+    if (on) {
+        boost_read_now(&on_read);
+        on_stall = g_boost.stalls;
+        on_ms = (unsigned)((now - g_boost.frame_us) / 1000);
+        return;
+    }
+    boost_read off_read;
+    boost_read_now(&off_read);
+    char line[160];
+    if (on_stall == g_boost.stalls) {
+        snprintf(line, sizeof line, "on, %u ms into its frame", on_ms);
+        boost_log(line, &on_read);
+        on_stall = 0;
+    }
+    snprintf(line, sizeof line, "off%s, %u ms after the on", what, (unsigned)((now - on_t0) / 1000));
+    boost_log(line, &off_read);
+}
+
+/* the pump, every 10 ms, before the battle clock: returns whether the boost is on (the battle clock's changes wait).
+ * exiting (the game's teardown): off, and none after it. */
+static int boost_pump(int exiting)
+{
+    if (!g_boost_on) return 0;
+    const uint64_t word = atomic_load_explicit(&g_boost_frame, memory_order_acquire);
+    /* the focus state libnx keeps from appletMainLoop's messages, on this thread: out of focus the game may be parked */
+    const int held = appletGetFocusState() != AppletFocusState_InFocus;
+    const int act = nx_boost_step(&g_boost, word, held, exiting, us_of(armGetSystemTick()));
+    if (act != NX_BOOST_ACT_NONE) boost_apply(act, "");
+    return nx_boost_holds(&g_boost);
+}
+
+/* an exit path (nx_perf_apm_restore): Normal back if the boost is on, and the run's line, once */
+static void boost_restore(const char *why)
+{
+    static int said;
+    if (!g_boost_on) return;
+    if (nx_boost_exit(&g_boost) == NX_BOOST_ACT_OFF) boost_apply(NX_BOOST_ACT_OFF, why);
+    if (said) return;
+    said = 1;
+    nx_logf("nx: load boost: this run: %u stall(s), %u boosted, %.1f s boosted", g_boost.stalls, g_boost.boosted,
+            (double)g_boost.boosted_us / 1e6);
 }
 
 /* ---- FF7_GL_NOFINISH: bgfx's glFinish after the swap (Switch 1) ---- */
@@ -499,7 +680,7 @@ uint32_t nx_perf_sys_mode(int mode, uint64_t now, uint64_t bgfx_end, int *finish
 {
     *finish = 0;
     const int apm = atomic_load_explicit(&g_armed, memory_order_relaxed);
-    if (!apm && g_nofinish < 0 && !g_bclk_on) return 0;
+    if (!apm && g_nofinish < 0 && !g_bclk_on && !g_boost_on) return 0;
     unsigned k;
     const int step = nx_perf_battle_step(&g_battle, mode, &k);
     if (step) {
@@ -508,7 +689,8 @@ uint32_t nx_perf_sys_mode(int mode, uint64_t now, uint64_t bgfx_end, int *finish
         /* FF7_GL_NOFINISH=alt: set here, on the frame the battle starts or ends (no IPC: a flag bgfx reads) */
         if (g_nofinish == NX_PERF_NOFINISH_ALT) nofinish_set(nx_perf_nofinish_skip(g_nofinish, step > 0, k));
     }
-    if (g_bclk_on) bclk_frame(step, k, now, bgfx_end);
+    const uint64_t boosted_us = g_boost_on ? boost_frame(now) : 0;
+    if (g_bclk_on) bclk_frame(step, k, now, bgfx_end, boosted_us != 0);
     if (g_nofinish >= 0)
         *finish = __atomic_load_n(&bgfx_nx_gl_nofinish, __ATOMIC_RELAXED) ? NX_PERF_FINISH_SKIP : NX_PERF_FINISH_KEEP;
     return apm || g_bclk_on ? atomic_load_explicit(&g_effect, memory_order_relaxed) : 0;
@@ -557,6 +739,7 @@ static void apm_apply(const nx_perf_apm_action *a, int final)
 
 void nx_perf_apm_restore(const char *why)
 {
+    boost_restore(why);  /* the CPU boost off first, as on the pump */
     bclk_restore(why);   /* the battle clock's stock back first (it and the experiment never both run) */
     if (!g_apm.alt && !g_held) return;
     const nx_perf_apm_action a = nx_perf_apm_exit(&g_apm, atomic_load(&g_battle_k), why);
@@ -579,7 +762,8 @@ void nx_perf_sys_pump(int exiting)
 {
     static uint64_t last_sample, last_read;
     apm_pump(exiting);
-    bclk_pump(exiting);
+    const int boosted = boost_pump(exiting);   /* first: its off comes before the battle clock's set */
+    bclk_pump(exiting, boosted);
     if (!exiting) nofinish_pump();
     if (!__atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE)) return;
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
