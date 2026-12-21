@@ -743,3 +743,55 @@ file), `tests/mods/test_mods.cpp`, `src/launcher/ui/app.cpp`, `src/launcher/ui/m
 Switch 2 link; the cache-key diff.
 **Commit:** "nx: Prepare yields to the console: one thread by default, background file priority, paced; the Play dialog
 wraps".
+
+## Addendum 6 (2026-12-21, after Q-S1c-8c): a shorter "Checking mods"; Prepare's lines survive a restart
+
+Q-S1c-8c passed and kept Task 16's defaults (NX_NOTES "Prepare yields to the console"). Prepare's plan, "Checking
+mods" in the dialog, took 39-40 s in every boot that was not the fast path, even though only 3 of the 6 mods had
+changed. It reads the LZMA heads of every archive entry of every mod, 16,474 heads in 10,314 reads, because the fair
+budget walk needs every entry's unpacked size. Those sizes depend only on the archive file, which the mod's cache stamp
+already identifies (`stamp_line(m)`). Remembering them per mod turns a re-plan with one changed mod into reading only
+that mod's heads.
+
+Also, boot 5's Prepare detail lines were lost. launcher.log keeps two starts, and Quit to launcher plus the next app
+start rotated it out.
+
+### Task 17: Prepare remembers each archive's unpacked sizes; the launcher keeps four logs [mods + launcher]
+
+**Files:** `src/mods/mods.cpp`, `src/mods/iro.cpp` (if `lzma_sizes` changes), `tests/mods/test_mods.cpp`,
+`src/launcher/nx_launcher_brls.cpp`, `docs/NX_NOTES.md`, `docs/NX_CONSOLE_QUEUE.md`. Keep each file's line endings
+(mods.h is CRLF).
+
+1. **A sizes file per mod cache folder, `.ff7r-sizes`.**
+   - What it holds: for each LZMA entry of the archive, its unpacked size, keyed so a lookup is exact. The key is the entry's offset in the archive, or its index if indices are stable for one stamp.
+   - Its header carries:
+     - a format version;
+     - the hash of the folder's stamp line, so it is valid only for the archive copy that made it;
+     - the entry count;
+     - a checksum of the body.
+   - It is written only when the plan read every head of that mod successfully. A head that could not be read (`-1`) is never cached, so it is tried again next run.
+   - It is written atomically (`.part`, then rename, as the extraction does), inside the paced gate, at background priority (the plan's thread already has it).
+   - It is read only when the folder's stamp matches (`m.cache_trusted`, or the same check the plan makes).
+   - On any mismatch (version, stamp hash, count, checksum, a missing key, a short file), the plan reads the heads as today and says so in one line per mod, naming the reason, then rewrites the file. Never silent, never trusted on partial data.
+   - It is a cache marker like `.ff7r-stamp` and `.ff7r-prepared`. `is_cache_marker()` must include it, so no listing, eviction, prune, budget count or file count treats it as an extracted file. Check every caller of `is_cache_marker` and every place that names the two existing markers.
+   - Wiping the folder (a changed stamp) removes it with everything else.
+2. **The plan line splits its time:**
+   `[mods] prepare: plan <ms> ms (<n> compressed size(s): <c> from .ff7r-sizes, <r> read in <k> read(s) taking <ms> ms, <f> folder(s) listed taking <ms> ms), paused <ms> ms`.
+   - Keep the existing numbers' meaning.
+   - Update every test that matches this line.
+3. **Tests:**
+   - The second plan of an unchanged archive reads 0 heads, and its plan, picks and hash are equal to the first's.
+   - A changed stamp, or a corrupt, short, wrong-version or wrong-count sizes file, falls back to reading the heads, logs the reason and rewrites the file.
+   - An unreadable head is not cached.
+   - The sizes file never counts as an extracted file anywhere: present count, budget, eviction, prune.
+   - TSan copy clean.
+4. **The launcher keeps four logs:** `launcher.log`, `launcher.prev.log`, `launcher.prev2.log`, `launcher.prev3.log`. Rotate oldest first, using the unlink-then-rename pattern already at nx_launcher_brls.cpp:194-199, because Horizon's rename does not overwrite. Update the comment there and NX_NOTES' log list.
+5. **Queue:** add Q-S1c-11, a short check on the next card:
+   - set two mods aside (the stage8c pattern), Play, and read the plan line: the unchanged mods' sizes come from `.ff7r-sizes`, and "Checking mods" is far below 40 s;
+   - then the fast path.
+
+   Add it to the same session as Q-S1c-10, before the battles. Claude stages it; the tester only presses Play.
+
+**Check:** test_mods, plus its TSan copy; test_launcher; nx_check fast; the Switch 1 build, A57 scan and exit guard; the
+Switch 2 link; the cache-key diff.
+**Commit:** "nx: Prepare remembers each archive's unpacked sizes (a shorter Checking mods); the launcher keeps four logs".
