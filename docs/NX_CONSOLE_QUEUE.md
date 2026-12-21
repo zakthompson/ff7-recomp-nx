@@ -875,8 +875,8 @@ small files: the file operations' case). Claude moves them aside rather than del
   0. **Boot 0 (no knob: the defaults; nothing moved aside; up to about 20 minutes).** Start "FF7 Recomp NX" from the
      donor title (if the title shows, Quick menu (hold Minus, press Plus) -> Quit to launcher). Press Play and start a
      stopwatch. This is the update's first Play: "Preparing mods…" should come within a few seconds. If the dialog says
-     "Clearing the mod cache…", or stays on "Preparing" for more than about 30 s, say so. y is what the first try left
-     (its largest files). Press nothing (B would skip the unpacking). When the title shows, stop the stopwatch and
+     "Clearing the mod cache…", or stays on "Preparing" for more than about 30 s, say so. y is what the first try did
+     not reach. Press nothing (B would skip the unpacking). When the title shows, stop the stopwatch and
      note the time, the first "min left" figure and whether the clock ever stopped. Then Quick menu -> Quit to launcher
      (black for up to 15 s; press nothing), then choose Exit: hbmenu shows. Start ftpd and tell Claude "boot 0 done";
      leave ftpd's screen up. Claude pulls the logs, lists `modcache/` again (now full: every mod has its
