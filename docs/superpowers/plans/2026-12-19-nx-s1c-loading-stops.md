@@ -869,3 +869,114 @@ per field return, 30-115 ms per field entry, 5-8 ms per battle exit, and 3-6 ms 
 its A57 scan and exit guard, the Switch 2 link, the cache-key diff (the FFNx patch must not touch any cache-key input).
 **Commit:** "nx: the battle's generated .P files stay in memory; // probes answered by the path index; write/close
 timed".
+
+## Addendum 8 (2026-12-21): FFNx's external world mesh on Switch 1
+
+Read-only analysis: `.superpowers/sdd/s1c/analysis-worldmap-gaia.md` (local). A mod that uses FFNx's external world map
+mesh (`enable_worldmap_external_mesh`) submits each glTF shape on its own: the one published world mesh has 2,187 shapes
+at the start of the game, and FFNx's distance and side test keeps about 3,350 copies of them a frame (the world is drawn
+as a 3x3 grid). With lighting each is drawn into the shadow map and then lit: about 6,700 draws a frame, where our logs
+show 77-182 in battles. Estimated 33-134 ms of render thread a frame on Switch 1. The work is generic: it is FFNx's
+drawing of any external world mesh, and nothing here may name or detect a mod.
+
+### Task 19: External world mesh: skip what cannot be seen, upload once, count it; the world map in the headless run [FFNx patch + test]
+
+**Files:** `patches/ffnx/nx-0026-*.patch` (or the next free number; the export procedure of nx-0022..0025),
+`src/nx/nx_perf.{c,h}` and `src/host/ff7_perf.c` for the counters, `src/ffnx_port/test_m3.cpp`,
+`tools/run_headless_mac.sh`, their tests, `docs/NX_NOTES.md`, `docs/NX_CONSOLE_QUEUE.md`.
+
+1. **The world map in the Mac headless run.** One script row (wait for the world map mode, walk, exit) and one runner
+   case with `FF7_QUICKBOOT=continue`, taking the save and an optional mod profile from the environment (no save, mod
+   or path in the repo; skipped with one line when not given). Run it without a mod first, then with a mod that has an
+   external world mesh. Report: does the save start on the world map, does it survive walking, is anything `runs
+   interpreted`, the submits per frame before and after this task.
+2. **Shadow pass:** in `drawWorldMapExternalMesh`, skip `drawToShadowMap` for a copy whose bounds cannot touch the
+   light's box. Same picture: only what the box would clip.
+3. **View test:** a real test of the copy's bounds against the camera's view, in place of today's distance and side
+   test, for the lit or plain pass. The vertex shaders bend the world (FFNx's spherical world transformation), in both
+   passes: the bounds tested must cover the bent shape, or carry a margin that provably does. Say how it was shown. When
+   in doubt keep the copy.
+4. **Upload once per load:** `updateExternalMeshBuffers` after the last file of a load, not after each.
+5. **An undrawn (catch-up) frame** returns early, after the texture animation step.
+6. **Knob `FF7_WORLDMESH_CULL`** (1 by default, 0 = FFNx's own tests), with one line per run: the console A/B, and the
+   way back if something goes missing at the edge of the screen.
+7. **Counters (FF7_PERF):** in the world map windows, `wmesh kept <n> shadow <n> of <shapes x 9>`, and one line per load:
+   shapes, vertices, textures, ms (parse, textures, upload).
+8. **Tests:** the two bounds tests as pure functions: inside, outside, touching each plane, a huge shape around the
+   camera, a shape behind it that bends into view, the 3x3 grid's offsets.
+
+**Check:** the new headless runs, nx pure and perf_report tests, nx_check fast, the Switch 1 game build with its A57 scan
+and exit guard, the Switch 2 link, the cache-key diff, the patch series on a fresh FFNx clone.
+**Commit:** "nx: external world meshes draw only what the camera and the light can see; loaded once; the world map in the
+headless run".
+
+### Task 20: External world mesh: shapes merged by texture [FFNx patch]
+
+After Task 19, in a patch of its own. At load, opaque shapes with the same texture, the same animation and the same draw
+state that lie in the same map block (block size chosen from the counts, said in the report) become one index range, so
+one draw. Blended shapes keep their order and stay single. Bounds per merged range; Task 19's tests work on them. Knob
+`FF7_WORLDMESH_MERGE` (1 by default, 0 off, one line). Aim: under 600 draws a frame, both passes, in the headless run's
+count. Test: the merged index list holds exactly the source triangles, once each. Same checks as Task 19.
+
+### Console: Q-S1c-13, the world map (replaces Q-S1c-3)
+
+Boots: (1) no external mesh; (2) the mesh mod alone, defaults; (3) the same with `enable_lighting` false through
+`ffnx_extra`; (4) only if the picture has holes: `FF7_WORLDMESH_CULL=0`. Then, as a separate run, the tester's own full
+mod set. Each boot: walk 2 minutes, one full camera turn, one battle and back, one town and back.
+
+## Addendum 9 (2026-12-21): CPU boost during loading stops [Switch 1]
+
+After Task 18 the largest part of a loading stop is CPU work on the game thread: in the warm battle entry ~233 + ~55 +
+~107 ms of the three frames is unattributed time (`.superpowers/sdd/s1c/analysis-entry-stops.md`, local, lever 2), and a
+field entry has 70-170 ms of it. Horizon has a mode for this: `appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad)` runs the
+CPU at 1785 MHz instead of 1020 and drops the GPU to its minimum (76.8 MHz). Expected: ~120-200 ms off a battle entry.
+It is unproven here, so it ships off, with an A/B mode for the console.
+
+### Task 21: CPU boost while a frame is stalled on loading [Switch 1; nx only, no FFNx patch]
+
+**Files:** `src/nx/nx_perf.h` (the pure policy and state machine, as `nx_bclk` is), `src/nx/nx_perf_sys.{c,h}`,
+`src/nx/nx_frames.c`/`nx_main.c` where the pump and the setups are called, `tests/nx/test_nx_perf.c`,
+`tests/nx/test_service_balance_guard.py` if it needs the new call, `tools/nx/perf_report.py` and its test,
+`docs/NX_NOTES.md`, `docs/NX_CONSOLE_QUEUE.md`.
+
+1. **The rule is generic: a stalled frame, not a list of screens.** The game thread publishes the tick of its last drawn
+   frame (one atomic word). The main thread's pump turns the boost on when the frame in progress has lasted
+   `NX_BOOST_ON_MS` (40 ms) or more. It turns it off when the game thread has drawn `NX_BOOST_OFF_FRAMES` (2) frames in a
+   row with intervals under 25 ms, or after `NX_BOOST_MAX_MS` (3000 ms) in a row; after the cap it does not turn on
+   again until a frame under 25 ms was drawn. The battle entry's three frames are then one boosted stretch.
+   - Not before the first drawn frame, not while a movie plays, not with the quick menu or the focus park holding the
+     game, not once a teardown or an exit has begun. Find how each of these is already known to the pump; say in the
+     report which signal is used. A state that cannot be told apart from a load is bounded by the cap.
+   - Check the pump's real period (the comments say 10 ms and 100 ms in different places). If it can be over 20 ms while
+     a frame is stalled, say so and what it costs; do not add a thread.
+2. **Knob `FF7_LOAD_BOOST`** (independent of `FF7_PERF`): `0` off (the default for now), `1` every stall, `alt` every
+   second stall (the 2nd, 4th, ...), for a one-boot A/B. Anything else: the default, with one line. One line at start
+   says what was decided. Switch 2 logs that it is ignored when set.
+3. **It must live with the battle clock.** The two calls are different (the applet's boost mode; apm's configuration for
+   the Normal performance mode), and we do not know what a `FF7_BATTLE_CLOCK` set does while the boost is on, or what the
+   boost's end restores.
+   - The pump makes both, on the main thread, in a fixed order: while the boost is on, battle-clock changes wait; when it
+     ends, the boost is turned off first, then the battle clock's wanted configuration is set again.
+   - The battle clock must not judge frames drawn during a boost as late (the GPU is at its minimum by our choice): those
+     frames are not judged, and the 60-frame entry grace is unchanged.
+   - With `FF7_PERF=1`, log apm's read-back and the clocks after each on and off, for the first 6 stalls of a run only
+     (reading clocks costs IPC): enough to see on the console what really happens.
+   - A failed call turns the boost off for the rest of the run, with one line, and leaves the battle clock running.
+4. **Exit paths:** `nx_perf_apm_restore` puts the boost mode back to Normal before it puts the stock configuration back,
+   on every path that calls it today; nothing is added after the atexit handlers, no new session is held. A boost still
+   on when the game faults: say what Horizon does, or that it is not known.
+5. **Measurement:** each hitch line gains `boost on|off <ms>` (how much of the frame was boosted), so `alt` can be split.
+   `perf_report.py` prints the hitch frames per mode, boosted against not: count, median ms, median unattributed, and
+   the next 5 frames' worst interval (the price of the slow GPU). At the end of a run one line: stalls, boosted stalls,
+   seconds boosted.
+6. **Tests:** the pure state machine: on at 40 ms; one stretch across the 478/75/123 ms shape; off after 2 good frames;
+   the cap and the re-arm; `alt`; exit while boosted; the battle clock's change deferred and then applied; a failed call;
+   frames under a boost not judged late.
+7. **Queue Q-S1c-14:** same card and session, after Q-S1c-12: one boot, `FF7_PERF=1`, `FF7_LOAD_BOOST=alt`, the heavy
+   six-mod set, handheld: 6 or more battles and 4 or more field changes. Pass: boosted battle entries are at least 80 ms
+   shorter (median) and the 5 frames after them are no worse; then the default becomes 1. Carries the usual screen, HOME
+   and dock notes and: "Do not touch prod.keys, title.keys or other key files on the card."
+
+**Check:** nx pure tests, perf_report tests, nx_check fast, the Switch 1 game build with its A57 scan and exit guard,
+the Switch 2 link, the cache-key diff.
+**Commit:** "nx: CPU boost while a frame is stalled on loading (FF7_LOAD_BOOST, off by default)".
