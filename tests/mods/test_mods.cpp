@@ -1268,7 +1268,9 @@ static void test_prepare_plan_paced(const std::string &dir) {
             const unsigned long long heads = std::stoull(m[1].str()), reads = std::stoull(m[2].str()),
                                      listed = std::stoull(m[3].str()), ops = ff7_mods_test_prepare_plan_paced();
             CHECK(heads > 0 && reads > 0 && listed > 0);                     // the profile has LZMA entries and folders
-            if (paced) CHECK(ops >= reads + 3 * listed);                      // each block; each listing's open, entries, close
+            // a floor only (a listing is at least 5 operations on POSIX, so this would hold without the head reads):
+            // test_lzma_sizes_gated pins the head reads exactly
+            if (paced) CHECK(ops >= reads + 3 * listed);
             else CHECK(ops == 0 && m[4].str() == "0");
         }
         // the fast path: its marker reads through the gate, and no knob line (its one line only)
@@ -1279,6 +1281,45 @@ static void test_prepare_plan_paced(const std::string &dir) {
         else CHECK(ff7_mods_test_prepare_plan_paced() == 0);
     }
     setenv_("FF7_PREPARE_PACE", "");
+}
+
+// The plan's LZMA head reads (the bulk of Q-S1c-8 boot 0b's plan: 10,314 reads) go through the gate, one paced operation
+// per 64 KB block read (S1c Task 16 fix round 1): gate.ops() is exactly the reads lzma_sizes returns; with no gate or an
+// off gate nothing is counted, and the sizes are the same either way. Three LZMA entries: the first's head in one block,
+// the second's 100 KB further on (a second read), the third's right after it (the same block). The gate's clock stands
+// still, so it never holds a read back (the test does not wait).
+static int64_t still_clock() { return 0; }
+static void test_lzma_sizes_gated(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/heads";
+    fs::remove_all(sd);
+    mkdir_p(sd);
+    auto lzma = [](int32_t dec, size_t pad) {
+        std::string b(4 + pad, 'p');
+        std::memcpy(&b[0], &dec, 4);
+        return b;
+    };
+    write_iro(sd + "/heads.iro", { { "f\\a.bin", 2, lzma(1234, 100 * 1024) }, { "f\\b.bin", 2, lzma(5678, 10) },
+                                   { "f\\c.bin", 2, lzma(42, 10) }, { "f\\s.bin", 0, "stored" } });
+    ff7mods::IroArchive a;
+    CHECK(a.open(sd + "/heads.iro"));
+    std::vector<const ff7mods::IroArchive::Entry *> es;
+    for (const char *n : { "f\\a.bin", "f\\b.bin", "f\\c.bin" }) {
+        const ff7mods::IroArchive::Entry *e = a.find(n);
+        CHECK(e != nullptr);
+        if (e) es.push_back(e);
+    }
+    if (es.size() != 3) return;
+    const std::vector<int64_t> want = { 1234, 5678, 42 };
+    std::vector<int64_t> out;
+    ff7mods::PaceGate on(true, still_clock), off(false, still_clock);
+    const unsigned reads = a.lzma_sizes(es, out, &on);
+    CHECK(reads == 2 && out == want);
+    CHECK(on.ops() == reads);                      // every block read went through the gate, nothing else did
+    CHECK(a.lzma_sizes(es, out, &off) == 2 && out == want && off.ops() == 0);
+    CHECK(a.lzma_sizes(es, out, nullptr) == 2 && out == want);
+    CHECK(on.ops() == reads);                      // the other calls did not touch it
+    fs::remove_all(sd);
 }
 
 // ---- Task 6 fix round 1
@@ -1993,6 +2034,7 @@ int main(int argc, char **argv) {
     test_pace_gate_threads();
     test_prepare_pace_knob(dir);
     test_prepare_plan_paced(dir);
+    test_lzma_sizes_gated(dir);
     test_prune_paced(dir);
     test_prepare_lzs_bound(dir);
     test_prepare_present_used(dir);

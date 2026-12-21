@@ -223,11 +223,12 @@ brls::Label *text_line(const std::string &text, bool dim = false, float size = 0
 // focusable box that takes the focus tells its labels (box.cpp:261-267, onParentFocusGained) to animate
 // (label.cpp:313-319 -> setAnimated(true)). setAnimated refuses only a label already wrapping (label.cpp:274): Play's
 // labels were "Preparing" and "" when the dialog opened and took the focus, so they were marked animated. Once a long
-// text is set, every layout's onLayout (label.cpp:579-625 -> resetScrollingAnimation, 564-577) starts the scroll timer
-// (1.5 s, lib/core/style.cpp:34), and from then on draw() takes its animating branch before the wrapping one (label.cpp:465-480):
-// one line, cut at the label's right edge by the scissor. A line set once (the hint, "Removing old files of <mod>…") or
-// a screen with no relayout for 1.5 s (a stalled run) showed it cut off. text_dialog's labels never got there: they
-// already wrapped when their frame took the focus. Neither a fixed width per label nor an invalidate after setText
+// text is set, every layout's onLayout (label.cpp:579-625 -> resetScrollingAnimation, 564-577 -> startScrollTimer)
+// marks the label animating at once (label.cpp:561), and draw() takes its animating branch before the wrapping one
+// (label.cpp:465-480): one line, cut at the label's right edge by the scissor, from the text's first layout. The timer
+// (1.5 s, lib/core/style.cpp:34) only delays the scrolling: a line left with no relayout for 1.5 s would then start to
+// scroll sideways (a run that froze the UI hid that). text_dialog's labels never got there: they already wrapped when
+// their frame took the focus. Neither a fixed width per label nor an invalidate after setText
 // would change it (both were there already: Task 15's content width, Label::setText's invalidate, label.cpp:362-368).
 inline brls::Label *dialog_line(const std::string &text, bool dim, float size) {
     brls::Label *l = text_line(text, dim, size);

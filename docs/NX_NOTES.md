@@ -561,8 +561,8 @@ unpacking (of 3468 s), and the card answers one request at a time, so more threa
 - **One thread by default** on both consoles (`kPrepareThreadsDefault`, mods.cpp; the Switch 2 never ran the pool on
   hardware either). `FF7_PREPARE_THREADS` (1..4) stays for the console's A/B.
 - **Background file priority.** On the console every thread that extracts sends its file requests at
-  `FsPriority_Background` (libnx `fsSetPriority`): the caller's thread from the plan to Prepare's return, each worker for
-  its life. libnx keeps the priority per thread (a thread-local, `g_fsPriority` in fs.o, sent with every fsp-srv command
+  `FsPriority_Background` (libnx `fsSetPriority`): the caller's thread from its first file operation (the fast path's
+  marker reads) to Prepare's return, each worker for its life. libnx keeps the priority per thread (a thread-local, `g_fsPriority` in fs.o, sent with every fsp-srv command
   of that thread), so the launcher's other threads (its screen, its logging) keep the normal priority. libnx has no
   getter; Prepare restores `FsPriority_Normal`, libnx's initial value, on every way out (nothing else sets it). One
   line per run: `[mods] prepare: file priority: background` (or, before system 5.0.0, why it is not set).
@@ -589,9 +589,10 @@ was borealis' marquee. A Label's `autoAnimate` is on by default, and when a focu
 told to animate (`Box::onFocusGained` -> `Label::onParentFocusGained` -> `setAnimated(true)`), which a label refuses
 only when it already wraps. Play's dialog box takes the focus (so the page under it keeps none) while its lines are
 still "Preparing" and "", so both were marked animated; once a long text was set, each layout restarted the label's
-1.5 s scroll timer, and when it ran out `draw()` took its animating branch before the wrapping one: one line, cut at the
-label's edge. A line set once ("Removing old files of <mod>…", the hint) or a screen with no new layout for 1.5 s showed
-it. `text_dialog`'s labels never got there: they already wrapped when their frame took the focus. Now the progress
+scroll (`startScrollTimer`), which marks it animating at once, and `draw()` takes its animating branch before the
+wrapping one: one line, cut at the label's edge, from the text's first layout. The scroll timer (1.5 s) only delays the
+sideways scrolling, which a line left with no new layout for 1.5 s would then start (a run that froze the UI hid it).
+`text_dialog`'s labels never got there: they already wrapped when their frame took the focus. Now the progress
 dialogs (Play's, the trim's) build their lines with `ui::dialog_line` (autoAnimate off before the dialog opens, set left)
 in `ui::dialog_lines_box` (the dialog's width, the launcher's 30-px dialog sides). Neither a fixed width per label nor an
 `invalidate()` after `setText` was needed: both were there already. File and line references are in ui_util.hpp.

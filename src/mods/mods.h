@@ -104,7 +104,7 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
  * paced, 0 not; one line per run with a budget that is not the fast path, either way ("[mods] prepare:
  * FF7_PREPARE_PACE=1: file work paced, 20 ms on, 5 ms off, all threads together (the default)"); anything but 0 or 1,
  * the default, one line. On the console each thread that extracts sends its file requests at the background priority
- * (fsSetPriority, per thread): the caller's from the plan to the return (restored to normal on every way out), each
+ * (fsSetPriority, per thread): the caller's from the fast path to the return (restored to normal on every way out), each
  * worker's for its life; one line per run as for the pace, "[mods] prepare: file priority: background" (or why not:
  * before system 5.0.0 it has no effect). */
 /* phase: what the run is doing now. Checking: the plan (each archive mod's stamp, its LZMA heads, its marker, its folders

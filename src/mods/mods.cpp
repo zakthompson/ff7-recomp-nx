@@ -2216,6 +2216,12 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     // (stamps, LZMA heads, markers, listings) and the workers'. Its line after the fast path (which says only its own).
     PaceGate gate(o.budget_bytes ? prepare_pace(false) : false);
     g_prepare_plan_paced = 0;
+#if defined(__SWITCH__)
+    // S1c Task 16: this thread's file requests at the background priority from its first file operation (the fast
+    // path's marker reads) to the return (the plan's reads, a stale folder's removal, its share of the extraction),
+    // restored on every way out. Its line is said after the fast path, which says only its own.
+    BackgroundFsPriority fs_priority(o.budget_bytes != 0);
+#endif
     if (o.budget_bytes) {
         std::vector<Marker> marks(g.mods.size());
         bool same = true;
@@ -2263,11 +2269,9 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     }
     const int threads = o.budget_bytes ? prepare_threads() : 1;
     const bool part_rename = o.budget_bytes ? prepare_rename() : true;
-    // S1c Task 16: the pace's line (the gate: above); this thread's file requests at the background priority from here
-    // (the plan's reads, a stale folder's removal, its share of the extraction) to the return, restored on every way out
+    // S1c Task 16: the pace's and the file priority's lines (the gate and fs_priority: above, before the fast path)
     if (o.budget_bytes) prepare_pace(true);
 #if defined(__SWITCH__)
-    BackgroundFsPriority fs_priority(o.budget_bytes != 0);
     if (o.budget_bytes) BackgroundFsPriority::say();
 #endif
     report(true);   // Checking, 0 of mods_total: shown at once (the plan's first mod can take seconds)
@@ -2462,12 +2466,18 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 // so the next run can be the fast path. Under cl.lock, and only while it is there: the eviction removes it
                 // under cl.lock when it deletes one of the mod's files, and it is never written back for a file gone.
                 const std::string marker = join(w.folder, kPreparedName);
-                PaceGate::Op op(&gate);
-                if (mk.run != run_hex && is_file(marker)) {
-                    char line[192];
-                    std::snprintf(line, sizeof line, "ff7r-prepared %d %s %llu %u %u %u %u %s\n", kPrepareVersion, hex, mk.used,
-                                  mk.files, mk.big, mk.over, mk.unreadable, run_hex);
-                    if (!write_stamp(marker, line))
+                if (mk.run != run_hex) {
+                    bool wrote = true;
+                    {
+                        PaceGate::Op op(&gate);   // the file work only (not the report below)
+                        if (is_file(marker)) {
+                            char line[192];
+                            std::snprintf(line, sizeof line, "ff7r-prepared %d %s %llu %u %u %u %u %s\n", kPrepareVersion, hex,
+                                          mk.used, mk.files, mk.big, mk.over, mk.unreadable, run_hex);
+                            wrote = write_stamp(marker, line);
+                        }
+                    }
+                    if (!wrote)
                         std::fprintf(stderr, "[mods] prepare: %s: cannot write %s: the next Play lists its folders again\n",
                                      m.name.c_str(), marker.c_str());
                 }
@@ -2572,7 +2582,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         (void)k;
 #if defined(__SWITCH__)
         if (k > 0 && core_of[k] >= 0) core_rc[k] = svcSetThreadCoreMask(CUR_THREAD_HANDLE, core_of[k], (u32)core_mask);
-        // before its first file operation (the caller's thread, k 0, has had it since the plan: fs_priority)
+        // before its first file operation (the caller's thread, k 0, has had it since the fast path: fs_priority)
         BackgroundFsPriority worker_priority(k > 0);
 #endif
         ExtractTimes tm;
@@ -2642,6 +2652,8 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                     if (slash != std::string::npos) {
                         std::lock_guard<std::mutex> dl(dir_mu);
                         if (!w.dirs.count(rel.substr(0, slash))) {
+                            // waits for the gate holding dir_mu: safe while no thread takes dir_mu inside an Op
+                            // (pace_gate.hpp: no lock is waited for with an op in flight)
                             PaceGate::Op op(&gate);
                             const uint64_t d0 = steady_ns();
                             mkdirs(w.folder + "/" + rel.substr(0, slash));

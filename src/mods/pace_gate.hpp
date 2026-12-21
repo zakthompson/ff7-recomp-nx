@@ -91,6 +91,11 @@ private:
 // a condition variable for at most the time the rule names (woken early when the last operation in flight ends during a
 // pause, when a pause ends, and at stop), so no worker waits forever: a pause ends `pause` after the last operation in
 // flight ends, and stop() ends every wait. Off (FF7_PREPARE_PACE=0): enter and leave do nothing.
+// No deadlock, on one rule: no thread waits for a lock while it holds an op in flight that a thread waiting for the
+// gate can hold (an Op's scope takes none of Prepare's locks; the path index's own lock, inside some, is never held
+// across a gate wait), so the ops in flight always drain and a pause always ends. The other way round is allowed:
+// Prepare's mkdirs waits for the gate while it holds dir_mu (mods.cpp), safe because no Op takes dir_mu; taking dir_mu
+// (or any lock held across a gate wait) inside an Op would deadlock.
 class PaceGate {
 public:
     using Clock = int64_t (*)();   // nanoseconds, any origin (the unit tests' own clock)
