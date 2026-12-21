@@ -841,7 +841,7 @@ Boot 1 (the defaults) is the baseline of three pairs: boot 2 (3 threads) for the
 boot 4 (rename 0) for the rename; boot 5 repeats boot 1, so a drift between boots shows.
 - **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 16 commit (the
   launcher is in the NRO), then
-  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --out build/q-switch1`.
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --llvm "$FF7_NX_STORE/llvm/23.1.5" --out build/q-switch1`.
   Expected: exit 0 and `stage: ... for switch1`. Push with `--push-only --out build/q-switch1` when FTP is up (after
   boot 0b's logs are pulled).
 - **Card (Claude, over FTP):**
