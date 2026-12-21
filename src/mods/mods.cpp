@@ -232,10 +232,14 @@ std::string resolve_ci(const std::string &base, const std::string &rel) {
     return cur;
 }
 
-// A cache folder's own files (mods.h): its stamp and the launcher's Prepare marker, beside the extracted entries. Never
-// an archive entry's (add_folder), never counted or deleted by the size limit as one (scan_cache_tree).
-const char kStampName[] = ".ff7r-stamp", kPreparedName[] = ".ff7r-prepared";
-bool is_cache_marker(const std::string &key) { return key == kStampName || key == kPreparedName; }
+// A cache folder's own files (mods.h): its stamp, the launcher's Prepare marker and Prepare's remembered unpacked sizes
+// (S1c Task 17; and that file's .part while it is written), beside the extracted entries. Never an archive entry's
+// (add_folder), never counted or deleted by the size limit as one (scan_cache_tree).
+const char kStampName[] = ".ff7r-stamp", kPreparedName[] = ".ff7r-prepared", kSizesName[] = ".ff7r-sizes",
+           kSizesPartName[] = ".ff7r-sizes.part";
+bool is_cache_marker(const std::string &key) {
+    return key == kStampName || key == kPreparedName || key == kSizesName || key == kSizesPartName;
+}
 
 struct Mod {
     std::string path, name;                 // .iro file or folder
@@ -1218,6 +1222,142 @@ struct Fnv {
     void add(const std::string &s) { add(s.data(), s.size() + 1); }   // with its NUL: "ab","c" is not "a","bc"
     void add(uint64_t v) { add(&v, sizeof v); }
 };
+
+// ---- S1c Task 17: a mod cache folder's .ff7r-sizes, the unpacked sizes Prepare's plan read from its archive
+// Q-S1c-8c (Switch 1): the plan took 39-40 s, most of it 16,474 LZMA heads in 10,314 reads, though only 3 of the 6 mods
+// had changed. An archive's heads cannot change while its stamp holds, so the plan reads them once per copy of the
+// archive and keeps them here; the next plan of that copy reads this one small file instead. Little-endian:
+//   header, 32 bytes: "ff7rsize"; u32 the format version (kSizesVersion); u32 the entry count; u64 the FNV-1a hash of
+//     the folder's stamp line (stamp_line: valid only for the copy of the archive that made it); u64 the FNV-1a hash of
+//     the body;
+//   body: per LZMA entry, in rising offset order, u64 its offset in the archive and u32 its unpacked size.
+// Keyed by the entry's offset in the archive, not its index: the size is the 4 bytes at that offset, so the key names
+// exactly what a head read would read (two entries at one offset would share their bytes, and so their size), whatever
+// the order of the archive's directory. Only sizes read whole are kept (a head that could not be read is never written).
+constexpr uint32_t kSizesVersion = 1;
+constexpr size_t kSizesHeader = 32, kSizesRow = 12;
+const char kSizesMagic[8] = { 'f', 'f', '7', 'r', 's', 'i', 'z', 'e' };
+
+uint64_t sizes_stamp_hash(const std::string &stamp) {
+    Fnv h;
+    h.add(stamp);
+    return h.h;
+}
+void put_le(std::string &d, uint64_t v, int n) { for (int i = 0; i < n; i++) d += (char)(uint8_t)(v >> (8 * i)); }
+uint64_t get_le(const std::string &d, size_t at, int n) {
+    uint64_t v = 0;
+    for (int i = 0; i < n; i++) v |= (uint64_t)(uint8_t)d[at + i] << (8 * i);
+    return v;
+}
+
+// A folder's .ff7r-sizes, each file operation one paced turn of the gate: "" with `out` filled (the file holds sizes of
+// this copy of the archive), or why it cannot be used (out left empty).
+std::string read_sizes(const std::string &folder, uint64_t stamp_hash, std::unordered_map<uint64_t, int64_t> &out,
+                       PaceGate *gate) {
+    out.clear();
+    const std::string path = join(folder, kSizesName);
+    std::FILE *f;
+    int err;
+    {
+        PaceGate::Op op(gate);
+        errno = 0;
+        f = std::fopen(path.c_str(), "rb");
+        err = errno;
+    }
+    if (!f) return err == ENOENT ? std::string("there is none yet") : "it cannot be opened: errno " + std::to_string(err);
+    std::string d;
+    std::vector<char> buf(64 * 1024);
+    for (;;) {
+        size_t n;
+        {
+            PaceGate::Op op(gate);
+            n = std::fread(buf.data(), 1, buf.size(), f);
+        }
+        d.append(buf.data(), n);
+        if (n < buf.size()) break;
+    }
+    const bool read_error = std::ferror(f) != 0;
+    {
+        PaceGate::Op op(gate);
+        std::fclose(f);
+    }
+    if (read_error) return "it cannot be read";
+    if (d.size() < kSizesHeader)
+        return "it is short: " + std::to_string(d.size()) + " bytes, less than its " + std::to_string(kSizesHeader) + "-byte header";
+    if (std::memcmp(d.data(), kSizesMagic, sizeof kSizesMagic) != 0) return "it is not a sizes file";
+    const uint32_t version = (uint32_t)get_le(d, 8, 4), count = (uint32_t)get_le(d, 12, 4);
+    if (version != kSizesVersion)
+        return "it is format version " + std::to_string(version) + ", not " + std::to_string(kSizesVersion);
+    if (get_le(d, 16, 8) != stamp_hash) return "it was made for another copy of the archive: its stamp hash differs";
+    const uint64_t want = kSizesHeader + (uint64_t)count * kSizesRow;
+    if (d.size() < want)
+        return "it is short: " + std::to_string(d.size()) + " bytes, its " + std::to_string(count) + " entries need " +
+               std::to_string(want);
+    if (d.size() > want)
+        return "its entry count, " + std::to_string(count) + ", does not match its length, " + std::to_string(d.size()) + " bytes";
+    Fnv h;
+    h.add(d.data() + kSizesHeader, d.size() - kSizesHeader);
+    if (h.h != get_le(d, 24, 8)) return "its checksum does not match";
+    out.reserve(count);
+    for (size_t at = kSizesHeader; at < d.size(); at += kSizesRow) {
+        const uint64_t size = get_le(d, at + 8, 4);
+        if (size > 0x7FFFFFFFu) { out.clear(); return "it holds a size no head can have"; }
+        out[get_le(d, at, 8)] = (int64_t)size;
+    }
+    return std::string();
+}
+
+// A folder's .ff7r-sizes written whole or not at all: as .part, then renamed (as the extraction does: a cut-off write
+// leaves only the .part, never read), each file operation one paced turn of the gate; noted to the path index once
+// there. `sizes`: offset -> unpacked size, each read whole (0 or more).
+bool write_sizes(const std::string &folder, uint64_t stamp_hash, const std::map<uint64_t, int64_t> &sizes, PaceGate *gate) {
+    std::string body;
+    body.reserve(sizes.size() * kSizesRow);
+    for (const auto &kv : sizes) { put_le(body, kv.first, 8); put_le(body, (uint64_t)kv.second, 4); }
+    Fnv h;
+    h.add(body.data(), body.size());
+    std::string d(kSizesMagic, sizeof kSizesMagic);
+    put_le(d, kSizesVersion, 4);
+    put_le(d, sizes.size(), 4);
+    put_le(d, stamp_hash, 8);
+    put_le(d, h.h, 8);
+    d += body;
+    const std::string out = join(folder, kSizesName), tmp = join(folder, kSizesPartName);
+    std::FILE *f;
+    {
+        PaceGate::Op op(gate);
+        f = std::fopen(tmp.c_str(), "wb");
+    }
+    if (!f) return false;
+    bool ok;
+    {
+        PaceGate::Op op(gate);
+        ok = std::fwrite(d.data(), 1, d.size(), f) == d.size();
+    }
+    {
+        PaceGate::Op op(gate);
+        ok = std::fclose(f) == 0 && ok;
+    }
+    bool renamed = false;
+    {
+        PaceGate::Op op(gate);
+        if (ok) {
+            if (std::rename(tmp.c_str(), out.c_str()) == 0) {
+                renamed = true;
+            } else {                                       // Horizon and Windows will not rename over a file
+                std::remove(out.c_str());
+                renamed = std::rename(tmp.c_str(), out.c_str()) == 0;
+            }
+        }
+        if (!renamed) std::remove(tmp.c_str());
+    }
+    if (!renamed) {
+        if (ok) ff7_pathindex_note(out.c_str(), FF7PI_CHANGED);   // the old one may be gone now
+        return false;
+    }
+    ff7_pathindex_note_moved(tmp.c_str(), out.c_str(), FF7PI_FILE);
+    return true;
+}
 
 // The mod's files out of the cache limit's count (its folder emptied), under cl.lock
 void forget_cache_folder(const std::string &folder) {
@@ -2294,7 +2434,8 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     };
     std::vector<Work> works;
     const auto plan_t0 = std::chrono::steady_clock::now();
-    unsigned sizes_read = 0, head_reads = 0;
+    unsigned sizes_read = 0, head_reads = 0, sizes_cached = 0;   // sizes_cached: from .ff7r-sizes (Task 17)
+    uint64_t heads_ns = 0, list_ns = 0;                           // the head reads' and the listings' wall time
     const uint64_t listings0 = g_prepare_listings;
 
     // 1. Per archive mod, in the profile's order: its folder's stamp, and its entries' sizes (an LZMA entry's unpacked
@@ -2373,9 +2514,49 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         std::sort(heads.begin(), heads.end(), [](const IroArchive::Entry *a, const IroArchive::Entry *b) { return a->offset < b->offset; });
         std::vector<int64_t> head_size;
         if (!heads.empty()) {
-            head_reads += m.iro->lzma_sizes(heads, head_size, &gate);
-            sizes_read += (unsigned)heads.size();
-            g_prepare_heads += heads.size();
+            // S1c Task 17: from the folder's .ff7r-sizes when it holds every one of them for this copy of the archive
+            // (the stamp above matches it: m.cache_trusted). Else read as before, one line saying why, and the file
+            // written again (only when every head was read whole).
+            const uint64_t stamp_hash = sizes_stamp_hash(stamp_line(m));
+            std::unordered_map<uint64_t, int64_t> known;
+            std::string why = m.cache_trusted ? read_sizes(folder, stamp_hash, known, &gate)
+                                              : std::string("the folder's stamp does not match the archive");
+            if (why.empty()) {
+                head_size.assign(heads.size(), -1);
+                size_t missing = 0;
+                for (size_t i = 0; i < heads.size(); i++) {
+                    const auto it = known.find(heads[i]->offset);
+                    if (it == known.end()) missing++;
+                    else head_size[i] = it->second;
+                }
+                if (missing)
+                    why = "it has no size for " + std::to_string(missing) + " of the plan's " + std::to_string(heads.size()) +
+                          " compressed entries";
+            }
+            if (why.empty()) {
+                sizes_cached += (unsigned)heads.size();
+            } else {
+                std::fprintf(stderr, "[mods] prepare: %s: %s not used (%s): its %zu compressed size(s) read from the "
+                                     "archive\n", m.name.c_str(), kSizesName, why.c_str(), heads.size());
+                const uint64_t h0 = steady_ns();
+                head_reads += m.iro->lzma_sizes(heads, head_size, &gate);
+                heads_ns += steady_ns() - h0;
+                sizes_read += (unsigned)heads.size();
+                g_prepare_heads += heads.size();
+                // what the file held for this copy (other plans' entries: another option, another budget) is kept
+                std::map<uint64_t, int64_t> keep(known.begin(), known.end());
+                size_t unread = 0;
+                for (size_t i = 0; i < heads.size(); i++) {
+                    if (head_size[i] < 0) unread++;
+                    else keep[heads[i]->offset] = head_size[i];
+                }
+                if (unread)
+                    std::fprintf(stderr, "[mods] prepare: %s: %s not written (%zu compressed size(s) could not be read): "
+                                         "the next Play reads them again\n", m.name.c_str(), kSizesName, unread);
+                else if (!write_sizes(folder, stamp_hash, keep, &gate))
+                    std::fprintf(stderr, "[mods] prepare: %s: cannot write %s: the next Play reads its sizes again\n",
+                                 m.name.c_str(), join(folder, kSizesName).c_str());
+            }
         }
         std::unordered_map<const IroArchive::Entry *, int64_t> unpacked_of;
         for (size_t i = 0; i < heads.size(); i++) unpacked_of[heads[i]] = head_size[i];
@@ -2495,8 +2676,10 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         }
         auto list = [&](const std::string &rel) {
             g_prepare_listings++;
+            const uint64_t l0 = steady_ns();
             for (const DirEnt &d : read_dir(rel.empty() ? w.folder : w.folder + "/" + rel, &gate))
                 (d.dir ? w.dirs : files).insert(rel.empty() ? d.name : rel + "/" + d.name);
+            list_ns += steady_ns() - l0;
         };
         if (!w.picks.empty()) list("");
         for (const std::string &d : want) if (w.dirs.count(d)) list(d);
@@ -2519,12 +2702,16 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - plan_t0).count();
     // what the plan took (the LZMA heads read, the folders listed), before any entry is extracted
     // (S1c Task 16) the plan's own pauses on its line; the summary's "paused" is the extraction's
+    // (S1c Task 17) the compressed sizes split: from the folders' .ff7r-sizes, and read from the archives; the head reads'
+    // and the listings' wall time each (the pace's waits in them included)
     const long long plan_paused_ms = gate.paused_ms();
     g_prepare_plan_paced = gate.ops();
     if (o.budget_bytes && !works.empty())
-        std::fprintf(stderr, "[mods] prepare: plan %lld ms (%u compressed size(s) read in %u read(s), %llu folder(s) listed), "
-                             "paused %lld ms\n", plan_ms, sizes_read, head_reads,
-                     (unsigned long long)(g_prepare_listings - listings0), plan_paused_ms);
+        std::fprintf(stderr, "[mods] prepare: plan %lld ms (%u compressed size(s): %u from %s, %u read in %u read(s) taking "
+                             "%llu ms, %llu folder(s) listed taking %llu ms), paused %lld ms\n", plan_ms,
+                     sizes_cached + sizes_read, sizes_cached, kSizesName, sizes_read, head_reads,
+                     (unsigned long long)(heads_ns / 1000000), (unsigned long long)(g_prepare_listings - listings0),
+                     (unsigned long long)(list_ns / 1000000), plan_paused_ms);
 
     // 4. The queued picks extracted in the merged queue's order by `threads` workers (the caller's thread one of them; all
     // joined before this returns), each with its own handle on each archive (IroReader: the archive's FILE* is never

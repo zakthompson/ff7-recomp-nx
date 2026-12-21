@@ -932,11 +932,95 @@ boot 4 (rename 0) for the rename; boot 5 repeats boot 1, so a drift between boot
   of the pace and of the priority, the threads' result (and whether 3 threads become a default: only on the rule
   above) and the rename's cost.
 
+### Q-S1c-11: Prepare remembers the unpacked sizes on Switch 1 (two mods set aside, "Checking mods" timed; then the fast path; the heavy six-mod set, FF7_PERF=1; about 15 minutes)
+
+Status: **open** (queued 2026-12-21, S1c loading stops Task 17). Handheld, stock clocks, the heavy six-mod set, all
+prepared (as Q-S1c-8c left the cache). Runs first in the session, right before Q-S1c-10's battles, on the same card:
+the build below has Task 14 in it, so Q-S1c-10 needs no build of its own. No gameplay: each Play stops at the title.
+
+Why: Q-S1c-8c's plans ("Checking mods") took 39-40 s, most of it 16,474 LZMA heads read in 10,314 reads, though only 3
+of the 6 mods had changed. Task 17 keeps each archive's unpacked sizes in its cache folder's `.ff7r-sizes`, valid for
+the copy of the archive whose stamp made it: an unchanged mod's sizes now come from that one small file. This entry
+checks that the unchanged mods' sizes come from the files and that "Checking mods" falls far below 40 s. The first
+Play of this build has no `.ff7r-sizes` anywhere yet, so Play 1 makes them (and times the old plan, as the baseline),
+Play 2 is the check, Play 3 the fast path.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 17 commit (the
+  launcher is in the NRO), then
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --llvm "$FF7_NX_STORE/llvm/23.1.5" --out build/q-switch1`
+  (the same `--out`: the lift is reused). Expected: exit 0 and `stage: ... for switch1`. Push with `--push-only --out
+  build/q-switch1` when FTP is up.
+- **Card (Claude, over FTP):**
+  - `config/launcher.json`: read, not edited. Everything that fits, `modcache_clear_on_close` absent or false, the six
+    mods on; otherwise Claude asks the tester to change them in Settings > Mod cache, as in Q-S1c-8.
+  - Claude lists `modcache/` (each folder's file count and size, and whether it has `.ff7r-prepared` and
+    `.ff7r-sizes`) and records it. Every mod should have its `.ff7r-prepared` and none a `.ff7r-sizes` (this build
+    makes them). A mod without a marker is unpacked by Play 1: Claude says so before going on.
+  - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and every `logs/launcher*.log` aside (a new folder under
+    `logs/`), and list `atmosphere/crash_reports/`. Between the Plays Claude copies the logs and does not move them, so
+    the launcher's four logs (`launcher.log`, `launcher.prev.log`, `launcher.prev2.log`, `launcher.prev3.log`) build up
+    and their rotation is checked at the end.
+  - `config/env.txt`: `FF7_PERF=1`, and no `FF7_PREPARE_*` line. Claude records the file before and after.
+  - Do not touch prod.keys, title.keys or other key files on the card. Claude changes only `config/env.txt`, `logs/`,
+    `modcache/` as below and `modcache-aside/`.
+  - **Before Play 1, Claude:** moves SYW Battle's `.ff7r-prepared` (only that file) to
+    `modcache-aside/syw.ff7r-prepared.q11-1`. With one marker gone the fast path is off: the plan runs over all six
+    mods, reads every head (no `.ff7r-sizes` yet) and writes each mod's `.ff7r-sizes`; SYW Battle's files are all
+    there, so nothing is unpacked.
+  - **Before Play 2, Claude:** lists `modcache/` again (each of the six folders should now have `.ff7r-sizes`; one
+    without it is named before going on), then moves the Avalanche Arisen and SYW Battle cache folders whole into
+    `modcache-aside/` as `<name>.q11-2` (a rename on the same card is instant), with their `.ff7r-stamp`,
+    `.ff7r-prepared` and `.ff7r-sizes`, as Q-S1c-8c did. Prepare remakes both; the other four mods are unchanged.
+  - **Before Play 3:** nothing changes on the card.
+- **The tester's steps.** Handheld. Three Plays; Claude says "go" before each.
+  - HOME is safe while the Play dialog shows ("Preparing mods…", "Checking mods", "Unpacking mods"); come back with the
+    game's icon. Neither HOME nor docking is safe from the black screen after the dialog until the title, nor from
+    the black screen after Quit to launcher until the launcher shows. Stay handheld.
+  - **Each Play:** close ftpd (press Plus) and start "FF7 Recomp NX" from the donor title (if the title shows, Quick
+    menu (hold Minus, press Plus) -> Quit to launcher). Press Play and press nothing else (B would skip the unpacking).
+    The screen shows "Preparing mods…" for a few seconds, then "Checking mods: n of m": **start a stopwatch when
+    "Checking mods" first shows and stop it when it gives way** (to "Unpacking mods: x of y GB (n files)", or to the
+    black screen when there is nothing to unpack). Note the time. Then black until the title. At the title: Quick menu
+    -> Quit to launcher (black for up to 15 s; press nothing), then Exit: hbmenu shows. Start ftpd and tell Claude
+    "Play N done" with the "Checking mods" time; leave ftpd's screen up.
+    - **Play 1** (the baseline): "Checking mods" about as long as Q-S1c-8c's (about 40 s), then black (nothing to
+      unpack).
+    - **Play 2** (the check): "Checking mods" far shorter, then "Unpacking mods" for the two mods (about 300 MB: a few
+      minutes, as Q-S1c-8c's boots), then black.
+    - **Play 3** (the fast path): the dialog goes within about 1 s.
+  - After Play 3 Claude pulls the logs, then goes on to Q-S1c-10 (its step 1 starts the game again).
+- **What Claude reads** (strings checked against `src/mods/mods.cpp` on 2026-12-21). Each Play's Prepare lines are in
+  the `launcher.prev.log` pulled after it (the launcher that ran it; `launcher.log` is the one Quit to launcher
+  started):
+  - **Play 1:** for each of the six mods `[mods] prepare: <mod>: .ff7r-sizes not used (there is none yet): its <n>
+    compressed size(s) read from the archive`; the plan line `[mods] prepare: plan <ms> ms (<n> compressed size(s): 0
+    from .ff7r-sizes, <n> read in <k> read(s) taking <ms> ms, <f> folder(s) listed taking <ms> ms), paused <ms> ms`
+    with n near 16,474; 0 extracted.
+  - **Play 2:** a `.ff7r-sizes not used (there is none yet)` line for Avalanche Arisen and SYW Battle only. The plan
+    line's `<c> from .ff7r-sizes` is the four other mods' counts from Play 1's lines added up, and its `<r> read` the
+    two mods'; its plan ms (and the stopwatch) far below Play 1's. The per-mod lines `[mods] prepare: <mod>: N
+    extracted, M MB, T ms` for those two mods only.
+  - **Play 3:** the one fast path line, ending `unchanged since the last run (inputs <hash>): no size read, no folder
+    listed`.
+  - **The card after Play 3:** the two folders Play 2 made have the same file names and sizes as their aside copies,
+    and their `.ff7r-sizes` are byte for byte the aside ones (the same copy of each archive). `logs/` holds
+    `launcher.log` and `launcher.prev.log` to `launcher.prev3.log`, the four latest launcher starts in order (each Play
+    is two starts: the one that ran it and the one Quit to launcher started): `launcher.log` the start after Play 3,
+    `launcher.prev.log` Play 3's, `launcher.prev2.log` the start after Play 2, `launcher.prev3.log` Play 2's (each
+    matches the copy Claude pulled of it). Then Claude deletes `modcache-aside/` and says so.
+  - Not expected: a `.ff7r-sizes not used` line for any of the four unchanged mods in Play 2 (its reason is the
+    finding), `.ff7r-sizes not written`, `cannot write .../.ff7r-sizes`, `launcher: Play: mods not prepared (...)`,
+    `, cancelled`, `, N failed`, a new `atmosphere/crash_reports/` entry.
+- **Pass:** Play 2's unchanged mods' sizes all come from `.ff7r-sizes` (its plan line's `from .ff7r-sizes` count as
+  above, no `not used` line for them), its "Checking mods" well under half of Play 1's and far below 40 s, Play 3 is the
+  fast path, the four launcher logs are there in that order, and no crash. Then Claude records the two Plays' plan lines and
+  stopwatch times in `docs/NX_NOTES.md` ("Mod cache markers and Prepare", the `.ff7r-sizes` paragraph).
+
 ### Q-S1c-10: the battle clock on Switch 1 (FF7_BATTLE_CLOCK's default, the heavy six-mod set, FF7_PERF=1; 6 or more battles with the heaviest fight available; about 20 minutes)
 
 Status: **open** (queued 2026-12-20, S1c loading stops Task 14). Handheld throughout, the heavy six-mod set all
-prepared (as Q-S1c-8 leaves the cache), no clock knob set: the default is what is measured. Runs right after Q-S1c-8,
-on the same card and the same build (Task 15's, which has Task 14 in it): no new build or push is needed then.
+prepared (as Q-S1c-11 leaves the cache), no clock knob set: the default is what is measured. Runs right after Q-S1c-11,
+in the same session, on its card and build (Task 17's, which has Task 14 in it): no new build or push is needed then
+(the Build bullet below is for running it on its own).
 
 Why: Q-S1c-9 measured battles at 384 MHz with about 1.2% of frames over 25 ms (3.4% at stock), the slow frames in
 bursts during big effects. Task 14 makes that the default: Switch 1's handheld battles run the GPU at 384 MHz (apm

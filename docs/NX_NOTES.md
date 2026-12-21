@@ -369,7 +369,9 @@ What else Task 3 added:
   handle, not an IPC session; a fix would be a borealis patch.
 - **The window size in nx.log (P4).** `nx: launcher: window WxH (handheld|docked) at the start`, then one line per
   change (a dock or an undock), from the main loop. borealis itself logs a dock change only as `resetFramebuffer` in
-  `launcher.log`. The previous `launcher.log` is kept as `launcher.prev.log`, as `ff7.log` is.
+  `launcher.log`. The three launcher logs before it are kept (S1c Task 17; one before it): `launcher.prev.log` (the
+  last), `launcher.prev2.log` and `launcher.prev3.log` (the oldest), rotated oldest first at each launcher start, each
+  target removed before the rename onto it (Horizon's rename does not overwrite). `ff7.log` keeps one, `ff7.prev.log`.
 - **One A57 scanner (P2).** `tools/nx/a57_scan.py <elf|.o>` reads objdump's mnemonic column only and knows the whole
   ARMv8.1+ set (LSE with its `st*` aliases, RCpc's `ldapr`/`ldapur`, RDMA, dot product, pointer authentication outside
   the hint space, SVE, ...). The plan's grep counted `<swprintf>` in operands (18 hits on a clean ELF) and missed most of
@@ -478,7 +480,8 @@ thread's pump makes the apm calls. A failed call turns the policy off for the ru
 
 ### Mod cache markers and Prepare
 
-Each archive's folder in the mod cache holds two marker files, never served to the game:
+Each archive's folder in the mod cache holds up to three marker files, never served to the game, never counted or
+deleted by the size limit, and never counted as a file Prepare extracted:
 
 - `.ff7r-stamp`: one line `ff7r-modcache 1 <archive size> <archive mtime>`, written when the folder is made. A
   folder whose stamp matches the archive is trusted: with the path index on its files are found in memory, not with a
@@ -490,6 +493,21 @@ Each archive's folder in the mod cache holds two marker files, never served to t
   archive's stamp line and its plan's rows. When every archive mod with a plan has a marker carrying this run's hash,
   nothing changed since: the fast path reads no LZMA head and lists no folder, and logs one line ending "unchanged
   since the last run".
+- `.ff7r-sizes` (S1c Task 17): the unpacked size of each LZMA entry Prepare's plan has read from the archive (the 4
+  bytes at the head of the entry's data), keyed by the entry's offset in the archive. Binary: a 32-byte header
+  (`ff7rsize`, the format version 1, the entry count, the FNV-1a hash of the folder's stamp line, the FNV-1a hash of
+  the body), then 12 bytes per entry (offset, size), in offset order. When a plan runs (anything changed since the last
+  run), an unchanged archive's sizes come from this file, not from its heads: Q-S1c-8c's plans took 39-40 s on Switch 1,
+  most of it 16,474 heads in 10,314 reads, though only 3 of the 6 mods had changed. Read only for the copy of the
+  archive its stamp hash names; a file that is missing, short, corrupt, of another version or count, of another copy,
+  or without one of the plan's entries is not used: the heads are read as before, one line says why (`[mods] prepare:
+  <archive>: .ff7r-sizes not used (<why>): its <n> compressed size(s) read from the archive`), and the file is written
+  again (as `.part`, then renamed; what it held for this copy is kept, so another option's or budget's entries stay).
+  Written only when every head was read: an unreadable head is never kept, so the next plan tries it again (and says
+  `.ff7r-sizes not written (<n> compressed size(s) could not be read)`). A changed archive empties the folder, this file
+  with the rest. The plan line splits its sizes and its time: `[mods] prepare: plan <ms> ms (<n> compressed size(s): <c>
+  from .ff7r-sizes, <r> read in <k> read(s) taking <ms> ms, <f> folder(s) listed taking <ms> ms), paused <ms> ms` (the
+  head reads' and the listings' times are wall time, the pace's waits in them).
 
 Prepare ("Prepare mods before playing" under Settings > Mod cache) unpacks the files the game would otherwise unpack at
 first use, before the game starts, so no frame pays for an extraction. The budget is the setting, capped at 0.8 x the

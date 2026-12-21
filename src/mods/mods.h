@@ -28,8 +28,12 @@
  * open. A folder without a stamp, with another archive's, or whose stamp cannot be written is checked on the card as
  * before (a file older than the archive is extracted again). .ff7r-prepared (ff7_mods_prepare below: every file of the
  * folder's plan is there) holds one line "ff7r-prepared 2 <plan hash, 16 hex digits> <bytes> <files> <too big> <over
- * the budget> <unreadable> <run's inputs hash, 16 hex digits>\n" (decimal); it is removed when the size limit deletes a file of that folder. Neither name is ever
- * served from an archive.
+ * the budget> <unreadable> <run's inputs hash, 16 hex digits>\n" (decimal); it is removed when the size limit deletes a file of that folder.
+ * .ff7r-sizes (S1c Task 17; binary, mods.cpp read_sizes) holds the unpacked sizes ff7_mods_prepare's plan read from the
+ * archive's LZMA heads, keyed by each entry's offset in the archive, for the copy of the archive its stamp names (a
+ * format version, the stamp line's hash, the entry count and the body's checksum in its header); written as .part, then
+ * renamed, only when every head of the plan was read. None of these names (nor .ff7r-sizes.part) is ever served from an
+ * archive, counted or deleted by the size limit, or counted as a file Prepare extracted.
  */
 #ifndef FF7_MODS_H
 #define FF7_MODS_H
@@ -68,15 +72,19 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
  * plan has a marker with this run's hash (and a trusted folder), nothing changed since: no LZMA head is read, no folder
  * listed; the counts come from the markers and one line says so. The size limit's eviction removes a mod's marker.
  * Else, per archive mod: its folder's stamp (a folder with another stamp or none is emptied and stamped anew: `wiped`);
- * its LZMA heads, read in the archive's order 64 KB at a time; the hash of its picks (the entries within the budget, the archive's stamp, the format version) against .ff7r-prepared:
+ * its LZMA heads' unpacked sizes, from its folder's .ff7r-sizes when that holds all of them for this copy of the archive,
+ * else read in the archive's order 64 KB at a time (one line naming why the file was not used: "[mods] prepare:
+ * <archive>: .ff7r-sizes not used (<why>): its <n> compressed size(s) read from the archive"), the file then written
+ * anew; the hash of its picks (the entries within the budget, the archive's stamp, the format version) against .ff7r-prepared:
  * equal, the mod is done (one small read; its marker takes this run's inputs hash when it had another); else its folders are listed, and the picks not there are queued, extracted in
  * the queue's order (each as .part, then renamed). .ff7r-prepared is written once all of a mod's picks are there (or
  * unreadable), none failed: not for a mod a cancel or a stop left unfinished. Files of the plan found there count as used
  * now for the size limit.
  * Logs, per run: the fast path "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present, 0 extracted
  * (0.0 MB), <over_budget> over the budget, <too_big> left to first use, <ms> ms, unchanged since the last run (inputs
- * <hash>): no size read, no folder listed"; else "[mods] prepare: plan <ms> ms (<n> compressed size(s) read in <n>
- * read(s), <n> folder(s) listed), paused <ms> ms" (with a budget; paused: the plan's, S1c Task 16);
+ * <hash>): no size read, no folder listed"; else "[mods] prepare: plan <ms> ms (<n> compressed size(s): <c> from
+ * .ff7r-sizes, <r> read in <k> read(s) taking <ms> ms, <f> folder(s) listed taking <ms> ms), paused <ms> ms" (with a
+ * budget; paused: the plan's, S1c Task 16; the head reads' and the listings' times are wall time, their pauses in them);
  * "[mods] prepare: <archive>: <n> extracted, <MB> MB, <ms> ms" per mod with entries to extract (ms: its entries' time,
  * summed across the workers); and "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present,
  * <extracted> extracted (<MB>), <over_budget> over the budget, <too_big> left to first use, <ms> ms[, cancelled][,

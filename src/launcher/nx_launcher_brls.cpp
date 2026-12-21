@@ -191,10 +191,17 @@ void log_ab(const LauncherAB& ab)
 }
 
 // borealis', SDL's and Mesa's own output (stdout/stderr) in launcher mode: logs/launcher.log, made new at each launcher
-// start (the game mode sends them to ff7.log). The previous one is kept as launcher.prev.log (S1b P4: a return from the
-// game starts a new launcher.log, and the first start's lines are still wanted), as nx_log.c keeps ff7.prev.log.
+// start (the game mode sends them to ff7.log). The three before it are kept: launcher.prev.log (the last), then
+// launcher.prev2.log, then launcher.prev3.log (the oldest). S1b P4 kept one (a return from the game starts a new
+// launcher.log, and the first start's lines are still wanted); S1c Task 17 keeps three, since a console pass of several
+// Plays (Q-S1c-8c boot 5) lost a Play's Prepare lines when the next one rotated them out. Oldest first, each target
+// unlinked before the rename onto it: Horizon's rename does not overwrite.
 void redirect_stdio()
 {
+    unlink(NX_LOG_DIR "/launcher.prev3.log");
+    std::rename(NX_LOG_DIR "/launcher.prev2.log", NX_LOG_DIR "/launcher.prev3.log");
+    unlink(NX_LOG_DIR "/launcher.prev2.log");
+    std::rename(NX_LOG_DIR "/launcher.prev.log", NX_LOG_DIR "/launcher.prev2.log");
     unlink(NX_LOG_DIR "/launcher.prev.log");
     std::rename(NX_LOG_DIR "/launcher.log", NX_LOG_DIR "/launcher.prev.log");
     if (!std::freopen(NX_LOG_DIR "/launcher.log", "w", stdout)) {

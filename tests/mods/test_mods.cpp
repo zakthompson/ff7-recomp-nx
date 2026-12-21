@@ -305,7 +305,7 @@ static void test_mods_marker_names_skipped(const std::string &dir) {
 static std::map<uint32_t, uint8_t> g_mem;
 static void poke16(uint32_t va, uint16_t v) { g_mem[va] = v & 0xFF; g_mem[va + 1] = v >> 8; }
 
-static bool is_marker(const std::string &n) { return n == ".ff7r-stamp" || n == ".ff7r-prepared"; }
+static bool is_marker(const std::string &n) { return n == ".ff7r-stamp" || n == ".ff7r-prepared" || n == ".ff7r-sizes"; }
 // Every file under a folder (absolute paths), its markers and .part files apart; parts gets the .part files.
 static std::set<std::string> cache_files(const std::string &dir, std::vector<std::string> *parts = nullptr) {
     namespace fs = std::filesystem;
@@ -520,7 +520,8 @@ static void test_prepare_budget(const std::string &dir) {
                       R"(create \d+ ms, close \d+ ms, rename \d+ ms, mkdir \d+ ms, paused \d+ ms, \d+\.\d MB/s written\n)"));
     CHECK(!has(log, "FF7_PREPARE_RENAME"));                                   // unset: no line
     CHECK(has_re(log, R"(\[mods\] prepare: prep_sizes\.iro: 3 extracted, 0\.0 MB, \d+ ms\n)"));
-    CHECK(has_re(log, R"(\[mods\] prepare: plan \d+ ms \(0 compressed size\(s\) read in 0 read\(s\), \d+ folder\(s\) listed\), paused \d+ ms\n)"));
+    CHECK(has_re(log, R"(\[mods\] prepare: plan \d+ ms \(0 compressed size\(s\): 0 from \.ff7r-sizes, 0 read in 0 read\(s\) taking \d+ ms, )"
+                      R"(\d+ folder\(s\) listed taking \d+ ms\), paused \d+ ms\n)"));
     // the fast path: one small read of the marker
     const unsigned long long l0 = ff7_mods_test_prepare_listings();
     log = prepare_logged(dir + "/prepare_budget2.log", prep_opts(60), r, &rc);
@@ -695,7 +696,7 @@ static void test_prepare_fast_path(const std::string &dir) {
     unsigned long long h0 = ff7_mods_test_prepare_heads(), l0 = ff7_mods_test_prepare_listings();
     std::string log = prepare_logged(dir + "/fast2.log", prep_opts(1ull << 40), r, &rc);
     CHECK(rc == 0 && r.extracted == 17 && ff7_mods_test_prepare_heads() - h0 == 2 && ff7_mods_test_prepare_listings() > l0);
-    CHECK(has(log, "[mods] prepare: plan ") && has(log, "2 compressed size(s) read in 2 read(s)"));
+    CHECK(has(log, "[mods] prepare: plan ") && has(log, "2 compressed size(s): 0 from .ff7r-sizes, 2 read in 2 read(s) taking "));
     CHECK(count_named(cache, ".ff7r-prepared") == 3);
     auto fast = [&](const char *name, unsigned present, unsigned planned = 17, unsigned mods = 3) {   // 0 heads, 0 listings, 1 line
         const unsigned long long h = ff7_mods_test_prepare_heads(), l = ff7_mods_test_prepare_listings();
@@ -714,15 +715,16 @@ static void test_prepare_fast_path(const std::string &dir) {
     h0 = ff7_mods_test_prepare_heads();
     l0 = ff7_mods_test_prepare_listings();
     log = prepare_logged(dir + "/fast6.log", prep_opts(1ull << 40), r, &rc);
-    CHECK(rc == 0 && r.extracted == 1 && r.present == 16 && ff7_mods_test_prepare_heads() > h0 && ff7_mods_test_prepare_listings() > l0);
-    CHECK(!has(log, "unchanged since") && count_named(cache, ".ff7r-prepared") == 3);
+    // (Task 17: the sizes from the folders' .ff7r-sizes, no head read)
+    CHECK(rc == 0 && r.extracted == 1 && r.present == 16 && ff7_mods_test_prepare_heads() == h0 && ff7_mods_test_prepare_listings() > l0);
+    CHECK(!has(log, "unchanged since") && count_named(cache, ".ff7r-prepared") == 3 && has(log, "2 compressed size(s): 2 from .ff7r-sizes, 0 read"));
     fast("fast7.log", 17);
     // another budget: the slow path (every mod's picks the same: no folder listed, the markers take the new inputs)
     h0 = ff7_mods_test_prepare_heads();
     l0 = ff7_mods_test_prepare_listings();
     log = prepare_logged(dir + "/fast8.log", prep_opts(1ull << 39), r, &rc);
-    CHECK(rc == 0 && r.extracted == 0 && r.present == 17 && ff7_mods_test_prepare_heads() > h0 && ff7_mods_test_prepare_listings() == l0);
-    CHECK(!has(log, "unchanged since"));
+    CHECK(rc == 0 && r.extracted == 0 && r.present == 17 && ff7_mods_test_prepare_heads() == h0 && ff7_mods_test_prepare_listings() == l0);
+    CHECK(!has(log, "unchanged since") && has(log, "2 compressed size(s): 2 from .ff7r-sizes, 0 read"));
     const unsigned long long h1 = ff7_mods_test_prepare_heads();
     prepare_logged(dir + "/fast9.log", prep_opts(1ull << 39), r, &rc);
     CHECK(r.present == 17 && ff7_mods_test_prepare_heads() == h1);          // and the next run with it is fast
@@ -733,8 +735,8 @@ static void test_prepare_fast_path(const std::string &dir) {
     CHECK(load_logged(dir + "/fast10.log", off, cache) == 0);
     h0 = ff7_mods_test_prepare_heads();
     log = prepare_logged(dir + "/fast11.log", prep_opts(1ull << 40), r, &rc);
-    CHECK(rc == 0 && r.failed == 0 && r.mods == 2 && r.planned == 15 && ff7_mods_test_prepare_heads() > h0 &&
-          !has(log, "unchanged since"));                                     // (a mod switched off is not loaded)
+    CHECK(rc == 0 && r.failed == 0 && r.mods == 2 && r.planned == 15 && ff7_mods_test_prepare_heads() == h0 &&
+          !has(log, "unchanged since") && has(log, " from .ff7r-sizes, 0 read"));   // (a mod switched off is not loaded)
     fast("fast12.log", r.present + r.extracted, 15, 2);
 }
 
@@ -1261,17 +1263,19 @@ static void test_prepare_plan_paced(const std::string &dir) {
         std::string log = prepare_logged(dir + "/plan_paced2.log", prep_opts(1ull << 40), r, &rc);
         CHECK(rc == 0 && r.extracted > 0 && r.failed == 0);
         std::smatch m;
-        const std::regex re(R"(\[mods\] prepare: plan \d+ ms \((\d+) compressed size\(s\) read in (\d+) read\(s\), (\d+) )"
-                            R"(folder\(s\) listed\), paused (\d+) ms\n)");
+        const std::regex re(R"(\[mods\] prepare: plan \d+ ms \((\d+) compressed size\(s\): (\d+) from \.ff7r-sizes, (\d+) read in )"
+                            R"((\d+) read\(s\) taking \d+ ms, (\d+) folder\(s\) listed taking \d+ ms\), paused (\d+) ms\n)");
         CHECK(std::regex_search(log, m, re));
-        if (m.size() == 5) {
-            const unsigned long long heads = std::stoull(m[1].str()), reads = std::stoull(m[2].str()),
-                                     listed = std::stoull(m[3].str()), ops = ff7_mods_test_prepare_plan_paced();
+        if (m.size() == 7) {
+            const unsigned long long heads = std::stoull(m[1].str()), cached = std::stoull(m[2].str()),
+                                     read = std::stoull(m[3].str()), reads = std::stoull(m[4].str()),
+                                     listed = std::stoull(m[5].str()), ops = ff7_mods_test_prepare_plan_paced();
             CHECK(heads > 0 && reads > 0 && listed > 0);                     // the profile has LZMA entries and folders
+            CHECK(cached == 0 && read == heads);                             // a fresh cache: no .ff7r-sizes yet
             // a floor only (a listing is at least 5 operations on POSIX, so this would hold without the head reads):
             // test_lzma_sizes_gated pins the head reads exactly
             if (paced) CHECK(ops >= reads + 3 * listed);
-            else CHECK(ops == 0 && m[4].str() == "0");
+            else CHECK(ops == 0 && m[6].str() == "0");
         }
         // the fast path: its marker reads through the gate, and no knob line (its one line only)
         log = prepare_logged(dir + "/plan_paced3.log", prep_opts(1ull << 40), r, &rc);
@@ -1473,6 +1477,7 @@ static void test_prepare_unreadable(const std::string &dir) {
     ff7_mods_prepare_result r{};
     int rc = -1;
     std::string log = prepare_logged(sd + "/prep1.log", prep_opts(1ull << 30), r, &rc);
+    const std::string log1 = log;
     CHECK(rc == 0 && r.extracted == 1 && r.too_big == 2 && r.failed == 0);
     CHECK(has(log, "[mods] bad.iro: cannot read f\\lzma_bad.bin: left to first use\n") && has(log, "cannot read f\\stored_bad.bin"));
     CHECK(exists(cache + "/bad.iro/.ff7r-prepared") && !exists(cache + "/bad.iro/f/stored_bad.bin.part"));
@@ -1481,7 +1486,203 @@ static void test_prepare_unreadable(const std::string &dir) {
     CHECK(rc == 0 && r.present == 1 && r.too_big == 2 && r.extracted == 0 && ff7_mods_test_prepare_listings() == l0);
     CHECK(has(log, "[mods] prepare: bad.iro: 2 file(s) could not be read from the archive when it was prepared: left to first "
                    "use\n") && has(log, ", 2 left to first use, "));
+    // S1c Task 17: a head that could not be read is never kept in .ff7r-sizes: each plan reads it again, and says so
+    CHECK(has(log1, "[mods] prepare: bad.iro: .ff7r-sizes not written (1 compressed size(s) could not be read): the next Play "
+                    "reads them again\n"));
+    CHECK(!exists(cache + "/bad.iro/.ff7r-sizes") && !exists(cache + "/bad.iro/.ff7r-sizes.part"));
+    fs::remove(cache + "/bad.iro/.ff7r-prepared");                            // the slow path again
+    const unsigned long long h0 = ff7_mods_test_prepare_heads();
+    log = prepare_logged(sd + "/prep3.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.present == 1 && r.too_big == 2 && ff7_mods_test_prepare_heads() - h0 == 1);
+    CHECK(has(log, "[mods] prepare: bad.iro: .ff7r-sizes not used (there is none yet): its 1 compressed size(s) read from the "
+                   "archive\n") && has(log, ".ff7r-sizes not written (1 compressed size(s) could not be read)"));
+    CHECK(!exists(cache + "/bad.iro/.ff7r-sizes"));
     fs::remove_all(sd);
+}
+
+// ---- S1c Task 17: each mod cache folder's .ff7r-sizes, the LZMA heads' unpacked sizes kept per copy of the archive
+// FNV-1a 64 (mods.cpp's Fnv), and a little-endian field of a sizes file
+static uint64_t fnv64(const std::string &d, size_t from) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = from; i < d.size(); i++) h = (h ^ (uint8_t)d[i]) * 1099511628211ull;
+    return h;
+}
+static uint64_t le_at(const std::string &d, size_t at, int n) {
+    uint64_t v = 0;
+    for (int i = 0; i < n && at + i < d.size(); i++) v |= (uint64_t)(uint8_t)d[at + i] << (8 * i);
+    return v;
+}
+static void le_put(std::string &d, size_t at, uint64_t v, int n) { for (int i = 0; i < n; i++) d[at + i] = (char)(uint8_t)(v >> (8 * i)); }
+static void spit(const std::string &p, const std::string &d) { std::ofstream(p, std::ios::binary).write(d.data(), (std::streamsize)d.size()); }
+
+// The first plan of a fresh cache reads every LZMA head and writes each folder's .ff7r-sizes (a mod with no LZMA entry
+// has none). The next plan of the same archives (every marker gone: the slow path) reads no head, and its picks, counts
+// and markers are the first's. A sizes file that is missing, short, corrupt, of another version or count, made for
+// another copy of the archive, or without one of the plan's entries is not used: the heads are read, one line names
+// why, and the file is written again. The file is never an extracted file: not in the present count, the size limit's
+// count or its eviction, never served; a changed stamp or a prune removes it with the folder.
+static void test_prepare_sizes_file(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string cache = dir + "/prepare/modcache", prof = dir + "/profile_prepare.xml";
+    const std::string hi = cache + "/prep_hi.iro", ti = cache + "/test.iro", lo = cache + "/prep_lo.iro";
+    fs::remove_all(cache);
+    CHECK(load_logged(dir + "/sizes1.log", prof, cache) == 0);
+    ff7_mods_prepare_result r1{}, r{};
+    int rc = -1;
+    unsigned long long h0 = ff7_mods_test_prepare_heads();
+    std::string log = prepare_logged(dir + "/sizes2.log", prep_opts(1ull << 40), r1, &rc);
+    CHECK(rc == 0 && r1.extracted == 17 && r1.failed == 0 && ff7_mods_test_prepare_heads() - h0 == 2);
+    for (const char *mod : { "prep_hi.iro", "test.iro" })
+        CHECK(has(log, std::string("[mods] prepare: ") + mod + ": .ff7r-sizes not used (there is none yet): its 1 compressed "
+                       "size(s) read from the archive\n"));
+    CHECK(!has(log, "prep_lo.iro: .ff7r-sizes") && !has(log, "cannot write") && !has(log, "not written"));
+    CHECK(has_re(log, R"(\[mods\] prepare: plan \d+ ms \(2 compressed size\(s\): 0 from \.ff7r-sizes, 2 read in 2 read\(s\) taking )"
+                      R"(\d+ ms, \d+ folder\(s\) listed taking \d+ ms\), paused \d+ ms\n)"));
+    CHECK(exists(hi + "/.ff7r-sizes") && exists(ti + "/.ff7r-sizes") && !exists(lo + "/.ff7r-sizes"));
+    CHECK(!exists(hi + "/.ff7r-sizes.part") && !exists(ti + "/.ff7r-sizes.part"));
+    const std::string hi_sizes = slurp(hi + "/.ff7r-sizes"), ti_sizes = slurp(ti + "/.ff7r-sizes");
+    // the header: "ff7rsize", version 1, 1 entry, the stamp's hash, the body's hash; the body: the entry's offset and
+    // the size its head holds (make_test_mods.py: b"hi lzma " * 50)
+    CHECK(hi_sizes.size() == 44 && hi_sizes.compare(0, 8, "ff7rsize") == 0 && le_at(hi_sizes, 8, 4) == 1 && le_at(hi_sizes, 12, 4) == 1);
+    CHECK(le_at(hi_sizes, 24, 8) == fnv64(hi_sizes, 32) && le_at(hi_sizes, 40, 4) == 400);
+    if (hi_sizes.size() != 44 || ti_sizes.size() != 44) return;              // the rest edits these files
+    {
+        ff7mods::IroArchive a;
+        CHECK(a.open(dir + "/prep_hi.iro"));
+        const ff7mods::IroArchive::Entry *e = a.find("main\\kernel\\hi_lzma.bin");
+        CHECK(e && le_at(hi_sizes, 32, 8) == e->offset);
+    }
+    const std::string marks[3] = { slurp(hi + "/.ff7r-prepared"), slurp(ti + "/.ff7r-prepared"), slurp(lo + "/.ff7r-prepared") };
+    CHECK(!marks[0].empty() && !marks[1].empty() && !marks[2].empty());
+    auto unmark = [&] { for (const std::string &f : { hi, ti, lo }) fs::remove(f + "/.ff7r-prepared"); };
+    // the plan of the same archives again (the slow path): no head read, the first plan's picks, counts and markers
+    // (each marker holds its picks' hash and the bytes they unpack to: the sizes used)
+    auto replan = [&](const char *name) {
+        unmark();
+        h0 = ff7_mods_test_prepare_heads();
+        const std::string lg = prepare_logged(dir + "/" + name, prep_opts(1ull << 40), r, &rc);
+        CHECK(rc == 0 && r.failed == 0 && r.extracted == 0 && r.present == r1.extracted && r.planned == r1.planned &&
+              r.over_budget == r1.over_budget && r.too_big == r1.too_big);
+        CHECK(slurp(hi + "/.ff7r-prepared") == marks[0] && slurp(ti + "/.ff7r-prepared") == marks[1] &&
+              slurp(lo + "/.ff7r-prepared") == marks[2]);
+        return lg;
+    };
+    log = replan("sizes3.log");
+    CHECK(ff7_mods_test_prepare_heads() == h0 && !has(log, ".ff7r-sizes not used"));
+    CHECK(has_re(log, R"(\(2 compressed size\(s\): 2 from \.ff7r-sizes, 0 read in 0 read\(s\) taking 0 ms, \d+ folder\(s\) listed )"));
+    CHECK(slurp(hi + "/.ff7r-sizes") == hi_sizes && slurp(ti + "/.ff7r-sizes") == ti_sizes);   // not written again
+    // a bad sizes file: prep_hi's heads read again (test.iro's from its file), one line naming why, the file written anew
+    struct Bad { const char *name; std::function<std::string(std::string)> make; std::string why; };
+    const std::string count_why = "its entry count, 0, does not match its length, 44 bytes";
+    const Bad bads[] = {
+        { "missing", [](std::string) { return std::string(); }, "there is none yet" },
+        { "header", [](std::string d) { return d.substr(0, 10); }, "it is short: 10 bytes, less than its 32-byte header" },
+        { "short", [](std::string d) { return d.substr(0, 40); }, "it is short: 40 bytes, its 1 entries need 44" },
+        { "magic", [](std::string d) { d[0] = 'X'; return d; }, "it is not a sizes file" },
+        { "version", [](std::string d) { le_put(d, 8, 9, 4); return d; }, "it is format version 9, not 1" },
+        { "count", [](std::string d) { le_put(d, 12, 0, 4); return d; }, count_why },
+        { "checksum", [](std::string d) { d[40] ^= 1; return d; }, "its checksum does not match" },
+        { "stamp", [&](std::string) { return ti_sizes; }, "it was made for another copy of the archive: its stamp hash differs" },
+    };
+    for (const Bad &b : bads) {
+        const std::string bad = b.make(hi_sizes);
+        if (std::string(b.name) == "missing") fs::remove(hi + "/.ff7r-sizes");
+        else spit(hi + "/.ff7r-sizes", bad);
+        log = replan((std::string("sizes_bad_") + b.name + ".log").c_str());
+        CHECK(ff7_mods_test_prepare_heads() - h0 == 1);
+        const std::string line = "[mods] prepare: prep_hi.iro: .ff7r-sizes not used (" + b.why + "): its 1 compressed size(s) read "
+                                 "from the archive\n";
+        if (!has(log, line)) std::printf("  %s: no line \"%s\"\n", b.name, line.c_str());
+        CHECK(has(log, line) && count_of(log, ".ff7r-sizes not used") == 1);
+        CHECK(has(log, "(2 compressed size(s): 1 from .ff7r-sizes, 1 read in 1 read(s) taking "));
+        CHECK(slurp(hi + "/.ff7r-sizes") == hi_sizes);                       // written again, whole
+    }
+    // a sizes file of this copy without one of the plan's entries (another plan's): read, and kept with the new one
+    {
+        std::string other = hi_sizes;
+        le_put(other, 32, le_at(hi_sizes, 32, 8) + 1, 8);                    // an offset the plan does not have
+        le_put(other, 40, 7, 4);
+        le_put(other, 24, fnv64(other, 32), 8);
+        spit(hi + "/.ff7r-sizes", other);
+        log = replan("sizes_other.log");
+        CHECK(ff7_mods_test_prepare_heads() - h0 == 1);
+        CHECK(has(log, "[mods] prepare: prep_hi.iro: .ff7r-sizes not used (it has no size for 1 of the plan's 1 compressed "
+                       "entries): its 1 compressed size(s) read from the archive\n"));
+        const std::string both = slurp(hi + "/.ff7r-sizes");
+        CHECK(both.size() == 56 && le_at(both, 12, 4) == 2 && le_at(both, 24, 8) == fnv64(both, 32));
+        CHECK(le_at(both, 32, 8) == le_at(hi_sizes, 32, 8) && le_at(both, 40, 4) == 400);   // in offset order
+        CHECK(le_at(both, 44, 8) == le_at(hi_sizes, 32, 8) + 1 && le_at(both, 52, 4) == 7);
+        log = replan("sizes_other2.log");                                    // and used from then on
+        CHECK(ff7_mods_test_prepare_heads() == h0 && !has(log, ".ff7r-sizes not used"));
+        spit(hi + "/.ff7r-sizes", hi_sizes);
+    }
+    // never an extracted file: the present count above (17, not 19); the size limit's count; its eviction
+    {
+        uint64_t files_bytes = 0;
+        for (const std::string &p : cache_files(cache)) files_bytes += (uint64_t)fs::file_size(p);
+        setenv_("FF7_MODCACHE_GUARD_S", "0");
+        setenv_("FF7_MODCACHE_LIMIT_BYTES", "1000000000");
+        CHECK(load_logged(dir + "/sizes_limit1.log", prof, cache) == 0);
+        CHECK(ff7_mods_cache_bytes() == files_bytes);
+        setenv_("FF7_MODCACHE_LIMIT_BYTES", "1");                            // over it: the load's scan evicts every file
+        const std::string lg = caught(dir + "/sizes_limit2.log", [&] { CHECK(ff7_mods_load(prof.c_str(), cache.c_str()) == 0); });
+        CHECK(has(lg, "[mods] mod cache over its 0 MB limit: 17 file(s) used longest ago deleted ") && cache_files(cache).empty());
+        CHECK(slurp(hi + "/.ff7r-sizes") == hi_sizes && slurp(ti + "/.ff7r-sizes") == ti_sizes);
+        setenv_("FF7_MODCACHE_LIMIT_BYTES", "");
+        setenv_("FF7_MODCACHE_GUARD_S", "");
+    }
+    // a prune (the mod gone from the profile) removes its folder, the sizes file with it
+    {
+        const std::string two = dir + "/profile_prepare_no_hi.xml";
+        std::ofstream(two) << "<Profile Language=\"en\">\n  <Mod Path=\"test.iro\"/>\n  <Mod Path=\"prep_lo.iro\"/>\n</Profile>\n";
+        CHECK(load_logged(dir + "/sizes_prune.log", two, cache) == 0);
+        CHECK(!exists(hi) && exists(ti + "/.ff7r-sizes"));
+    }
+    // an archive's own .ff7r-sizes at its root is never served (the cache folder's own name)
+    {
+        const std::string sd = dir + "/sizesname";
+        fs::remove_all(sd);
+        mkdir_p(sd + "/mods");
+        write_iro(sd + "/mods/names.iro", { { ".ff7r-sizes", 0, "an archive's" }, { ".FF7R-Sizes.part", 0, "also" },
+                                            { "f\\a.bin", 0, "a file" } });
+        write_profile(sd + "/mods/profile.xml", "names.iro");
+        const std::string lg = caught(sd + "/load.log", [&] { CHECK(ff7_mods_load((sd + "/mods/profile.xml").c_str(), (sd + "/modcache").c_str()) == 0); });
+        CHECK(has(lg, "[mods] names.iro: archive entry .ff7r-sizes skipped (a name the mod cache keeps for itself)\n"));
+        CHECK(has(lg, "[mods] names.iro: archive entry .FF7R-Sizes.part skipped (a name the mod cache keeps for itself)\n"));
+        CHECK(redirect(".ff7r-sizes") == "<none>" && redirect("data/.ff7r-sizes") == "<none>" && redirect("f/a.bin") == "a file");
+        fs::remove_all(sd);
+    }
+}
+
+// A changed archive (its stamp) empties its folder, .ff7r-sizes with it: the next plan reads the heads and writes the
+// file for the new copy (another stamp hash, the same sizes).
+static void test_prepare_sizes_stamp_changed(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const StampFixture f(dir);
+    fs::remove_all(f.cache);
+    int rc = -1;
+    std::string log = f.load("sizes_stamp1.log", &rc);
+    CHECK(rc == 0);
+    ff7_mods_prepare_result r{};
+    log = prepare_logged(f.sd + "/sizes_stamp2.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.failed == 0 && has(log, "[mods] prepare: cached.iro: .ff7r-sizes not used (there is none yet): "));
+    const std::string first = slurp(f.folder + "/.ff7r-sizes");
+    CHECK(first.size() >= 44 && first.compare(0, 8, "ff7rsize") == 0);
+    const auto t = fs::last_write_time(f.arch);
+    fs::last_write_time(f.arch, t + std::chrono::hours(1));                  // another copy of the archive
+    log = f.load("sizes_stamp3.log", &rc);
+    CHECK(rc == 0 && has(log, "not trusted"));
+    const unsigned long long h0 = ff7_mods_test_prepare_heads();
+    log = prepare_logged(f.sd + "/sizes_stamp4.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.wiped == 1 && r.failed == 0 && ff7_mods_test_prepare_heads() > h0);
+    CHECK(has(log, "[mods] prepare: cached.iro: .ff7r-sizes not used (there is none yet): "));
+    CHECK(log.find(" emptied (") < log.find(".ff7r-sizes not used"));
+    const std::string second = slurp(f.folder + "/.ff7r-sizes");
+    CHECK(second.size() == first.size() && le_at(second, 16, 8) != le_at(first, 16, 8));   // the new copy's stamp
+    if (second.size() == first.size() && first.size() >= 44) CHECK(second.compare(24, std::string::npos, first, 24) == 0);   // the same sizes
+    fs::last_write_time(f.arch, t);
+    fs::remove_all(f.cache);
+    ff7_pathindex_init(0, nullptr, nullptr);
 }
 #endif
 
@@ -2042,6 +2243,8 @@ int main(int argc, char **argv) {
     test_evict_missing_file(dir);
     test_prepare_plan_refusals(dir);
     test_prepare_unreadable(dir);
+    test_prepare_sizes_file(dir);
+    test_prepare_sizes_stamp_changed(dir);
 #endif
 
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
