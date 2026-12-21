@@ -628,3 +628,64 @@ signals), `src/nx/nx_main.c` (setup), tests under `tests/nx/` (the existing pure
   - Fields read stock clocks in the sys lines.
   - Clean exits, and no change in crash_reports.
 - **Commit:** "nx: Switch 1 battles run at 384 MHz, boosting to 460.8 MHz while frames run late (FF7_BATTLE_CLOCK)".
+
+---
+
+## Addendum 4 (2026-12-20, after Q-S1c-8 boot 1): keep the mod cache across updates; honest progress
+
+Q-S1c-8 boot 1 on card v6 found the launcher's "Clear it after updates" (`cache_refresh.cpp`, upstream's
+refreshCaches) emptying the whole mod cache on every new kit version (`launcher: kit updated: caches cleared (22.4
+GB)`). It ran inside Play before the first progress report: 43k files deleted while the dialog showed only "Preparing
+mods…", the launcher's clock froze, and the console's network services starved. Prepare then re-extracted everything
+(21.7 GB, 58 min until Skip). The timers (one thread) put the cost on the card, not the CPU:
+- write 45% (about 14 MB/s);
+- create + close + rename 31% (about 25 ms per file);
+- unpack 16%;
+- read 7%.
+
+**Decision (Zak, 2026-12-20):** app updates keep the unpacked mod files. A future update that changes how files are
+unpacked builds in its own check.
+
+### Task 15: Keep the mod cache across updates; progress by bytes with a real time-left; no silent phases [shared launcher + mods]
+
+**Files:** `src/launcher/core/cache_refresh.cpp/.hpp`, `src/launcher/core/play.hpp/.cpp`, `src/launcher/ui/app.cpp`,
+`src/mods/mods.h`, `src/mods/mods.cpp`, `tests/launcher/*`, `tests/mods/test_mods.cpp`, `docs/NX_NOTES.md`,
+`docs/NX_CONSOLE_QUEUE.md`.
+
+1. **Updates keep `modcache/`.**
+   - On a new kit version, `refresh` clears only `cache/modfiles/` and `cache/sfx/`. It logs `launcher: kit updated: menu caches cleared (<size>); the mod cache is kept (each mod's folder is stamped)`, where the size covers only what was cleared.
+   - A constant `kModCacheFormat` (1) is stored in the settings as `modcache_format`. When it differs, the whole mod cache is cleared once, with its own line. This is the hook for a future update that changes unpacking.
+   - Per-mod clearing when a mod changes (`modcache.stamps`) stays as it is.
+   - Tests:
+     - a kit update keeps a modcache file and clears the sfx/modfiles files;
+     - a `modcache_format` change clears modcache;
+     - a changed mod still clears only its own folder.
+2. **No silent phase in Play.**
+   - Every slow step before unpacking shows text in the dialog: clearing a changed mod's folder ("Removing old files of <mod>…"), and Prepare's plan phase ("Checking mods: <n> of <m>").
+   - The launcher's screen must keep updating during all of Play: the clock ticks and the dialog redraws. Find what blocked the UI thread during the 22 GB delete (a lock the frame loop takes, log writes on the UI thread, or something else). Fix it, or explain why it cannot recur.
+3. **Progress by bytes, and a time-left that is right.**
+   - `ff7_mods_prepare_progress` gains the stored bytes still to extract after the plan (present files excluded) and the stored bytes extracted so far, plus a phase (checking or unpacking).
+   - The dialog's first line during unpacking becomes "Unpacking mods: <x> of <y> GB (<n> files)". Here y counts only what needs unpacking, followed by the time left.
+   - The time left is the to-extract bytes remaining divided by the rate over the last 30 s of extraction. It is shown from 10 s of extraction and 1% done. Implement it as a pure, unit-tested function (with an injectable clock and samples) covering:
+     - a long checking phase does not inflate it;
+     - files already present do not count;
+     - a steady rate gives a steady estimate.
+4. **The dialog's text wraps** inside the dialog: the hint line was cut off on the console.
+5. **The file-op cost, split and A/B-able.**
+   - Split the summary's "file ops" into `create <ms>, close <ms>, rename <ms>, mkdir <ms>`.
+   - Add `FF7_PREPARE_RENAME` (default 1: write `.part`, then rename, as today). 0 writes straight to the final name, for measurement only. With 0, a cancel still removes the file being written. NX_NOTES must say that a power loss mid-write can leave a truncated file, which is why 1 stays the default.
+   - Each knob logs one line.
+6. **Queue:** rewrite Q-S1c-8 for the card as it now stands (mod cache full).
+   - Before each boot, Claude moves aside the Avalanche Arisen and SYW Battle folders, and one Echo-S voice folder for the many-small-files case. Choose the folder from the cache listing the implementer can infer, or say "a VO subfolder Claude picks".
+   - Four short boots:
+     1. threads 1, rename 1;
+     2. threads 3, rename 1;
+     3. threads 3, rename 0;
+     4. threads 1, rename 0.
+   - Each boot is Play, wait for the title, quit.
+   - Then a Play with nothing changed: the fast path, the dialog gone in about 1 s.
+   - Q-S1c-10 (battles) follows on the same card.
+
+**Check:** test_mods, test_launcher, nx_check fast, the Switch 1 game build plus the A57 scan and the exit-path guard,
+the Switch 2 link, and the cache-key diff.
+**Commit:** "nx: app updates keep the mod cache; Play shows every slow step, progress by bytes with a windowed time left".
