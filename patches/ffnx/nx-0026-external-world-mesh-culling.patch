@@ -1,0 +1,395 @@
+diff --git a/src/external_mesh.cpp b/src/external_mesh.cpp
+index da1351b7..9af774b9 100644
+--- a/src/external_mesh.cpp
++++ b/src/external_mesh.cpp
+@@ -29,6 +29,7 @@
+ #include "cfg.h"
+ #include "log.h"
+ #include "utils.h"
++#include "ff7_perf.h"   // FF7Recomp nx-0026
+ 
+ #define CGLTF_IMPLEMENTATION
+ #include "cgltf.h"
+@@ -71,8 +72,9 @@ void createJointHierarchy(Skin* pSkin, int parentIndex, cgltf_node* pJointNode,
+     }    
+ }
+ 
+-bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, bool isZUp)
++bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, bool isZUp, bool upload)
+ {
++	FF7R_PERF_T0(perf_parse);
+ 	cgltf_options options = {};
+ 	cgltf_data* data = NULL;
+ 	cgltf_result result = cgltf_parse_file(&options, file_path, &data);
+@@ -96,6 +98,8 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+     std::string modelFilenameWithoutExt =  modelFilename.substr(0, modelFilename.find_last_of("."));
+     std::string configPath = modelFolder + modelFilenameWithoutExt + "_config.toml";
+     loadConfig(configPath);
++	FF7R_PERF(loadPerf.parse += ff7r_perf_ticks() - perf_parse);
++	FF7R_PERF_T0(perf_textures);
+ 
+ 	for (size_t i = 0; i < data->textures_count; i++)
+ 	{
+@@ -144,6 +148,7 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+                 if(bgfx::isValid(textureHandle))
+                 {
+                     material.baseColorTexHandles.push_back(textureHandle);
++                    loadPerf.textureFiles++;
+                 }
+             }
+ 
+@@ -153,6 +158,7 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+             if(bgfx::isValid(nmlTextureHandle))
+             {
+                 material.normalTexHandles.push_back(nmlTextureHandle);
++                loadPerf.textureFiles++;
+             }
+ 
+             std::string pbrTexFullPath = tex_path + name + "_pbr.dds";
+@@ -161,9 +167,12 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+             if(bgfx::isValid(pbrTextureHandle))
+             {
+                 material.pbrTexHandles.push_back(pbrTextureHandle);
++                loadPerf.textureFiles++;
+             }
+         }
+ 	}
++	FF7R_PERF(loadPerf.textures += ff7r_perf_ticks() - perf_textures);
++	FF7R_PERF_T0(perf_vertices);
+ 
+ 	for (size_t i = 0; i < data->meshes_count; i++)
+ 	{
+@@ -326,12 +335,23 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+ 				}
+ 			}
+ 
++            // FF7Recomp nx-0026: from the vertices drawn, not the file's own min and max, which nothing checks. An index
++            // past the shape's vertices (a broken file) reads another shape's: bounds unknown, never dropped
++            ff7_wc_bounds_reset(&outShape.bounds);
++            for (uint32_t id : outShape.indices)
++            {
++                if (id >= outShape.vertices.size()) { outShape.bounds.whole = 1; break; }
++                const auto& pos = outShape.vertices[id]._;
++                ff7_wc_bounds_add(&outShape.bounds, pos.x, pos.y, pos.z);
++            }
++
+             fillExternalMeshVertexBuffer(outShape.vertices.data(), outShape.normals.data(), outShape.joints.data(), outShape.weights.data(), outShape.vertices.size());
+             fillExternalMeshIndexBuffer(outShape.indices.data(), outShape.indices.size());
+ 
+             shapes.push_back(outShape);
+ 		}
+ 	}
++	FF7R_PERF(loadPerf.vertices += ff7r_perf_ticks() - perf_vertices);
+ 
+     for (size_t i = 0; i < data->skins_count; i++)
+ 	{
+@@ -469,7 +489,7 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+         animations[animName] = outAnim;
+     }
+ 
+-    updateExternalMeshBuffers();
++    if (upload) updateExternalMeshBuffers();
+ 
+     cgltf_free(data);
+ 
+@@ -540,6 +560,10 @@ uint32_t ExternalMesh::fillExternalMeshIndexBuffer(uint32_t* inIndex, uint32_t i
+ 
+ void ExternalMesh::updateExternalMeshBuffers()
+ {
++    // FF7Recomp nx-0026: nothing loaded (no file could be read, or none has a shape)
++    if (vertexBufferData.empty() || indexBufferData.empty()) return;
++    FF7R_PERF_T0(perf_upload);
++
+     bgfx::update(
+         vertexBufferHandle,
+         0,
+@@ -557,6 +581,7 @@ void ExternalMesh::updateExternalMeshBuffers()
+             vectorSizeOf(indexBufferData)
+         )
+     );
++    FF7R_PERF(loadPerf.upload += ff7r_perf_ticks() - perf_upload);
+ }
+ 
+ void ExternalMesh::bindField3dVertexBuffer(uint32_t offset, uint32_t inCount)
+@@ -600,6 +625,7 @@ void ExternalMesh::unloadExternalMesh()
+     }
+     shapes.clear();
+     materials.clear();
++    loadPerf = {};
+     clearExternalMesh3dBuffers();
+ }
+ 
+diff --git a/src/external_mesh.h b/src/external_mesh.h
+index 0179cf55..76f394ca 100644
+--- a/src/external_mesh.h
++++ b/src/external_mesh.h
+@@ -29,6 +29,7 @@
+ #include <toml++/toml.h>
+ 
+ #include "renderer.h"
++#include "ff7_world_cull.h"   // FF7Recomp nx-0026: a shape's bounds
+ 
+ struct Material
+ {
+@@ -50,6 +51,7 @@ struct Shape
+     vector3<float> max;
+     Material* pMaterial = nullptr;
+     bool isDoubleSided = false;
++    ff7_wc_bounds bounds;   // FF7Recomp nx-0026: of the vertices its indices name, as they are drawn (y and z swapped)
+ };
+ 
+ struct Joint
+@@ -88,7 +90,9 @@ struct Animation
+ class ExternalMesh
+ {
+ public:
+-    bool importExternalMeshGltfFile(char* file_path, char* tex_path, bool isZUp = false);
++    // FF7Recomp nx-0026: upload = false leaves the buffers' upload to the caller (updateExternalMeshBuffers after the
++    // last file of a load: each upload is of everything loaded so far)
++    bool importExternalMeshGltfFile(char* file_path, char* tex_path, bool isZUp = false, bool upload = true);
+     uint32_t fillExternalMeshVertexBuffer(struct nvertex* inVertex, struct vector3<float>* normals, struct vector4<float>* joints, struct vector4<float>* weights, uint32_t inCount);
+     uint32_t fillExternalMeshIndexBuffer(uint32_t* inIndex, uint32_t inCount);
+     void updateExternalMeshBuffers();
+@@ -103,6 +107,9 @@ public:
+     std::vector<Skin> skins;
+     std::map<std::string, Animation> animations;
+ 
++    // FF7Recomp nx-0026: this load so far, in ticks (FF7_PERF=1), and the texture files it made
++    struct { uint64_t parse, textures, vertices, upload; uint32_t textureFiles; } loadPerf = {};
++
+     // Animations already reported as using the gltf root motion (trace_loaders)
+     std::set<std::string> rootMotionChecked;
+ private:
+diff --git a/src/ff7/world/renderer.cpp b/src/ff7/world/renderer.cpp
+index 7826a5a3..c49ae8e9 100644
+--- a/src/ff7/world/renderer.cpp
++++ b/src/ff7/world/renderer.cpp
+@@ -26,12 +26,16 @@
+ #include "cfg.h"
+ #include "gl.h"
+ #include "globals.h"
++#include "log.h"
++#include "ff7_perf.h"         // FF7Recomp nx-0026
++#include "ff7_world_cull.h"   // FF7Recomp nx-0026: the bounds tests (FF7_WORLDMESH_CULL)
+ 
+ #include "../defs.h"
+ #include "../../lighting.h"
+ #ifdef FFNX_ANDROID
+ extern int ff7r_world_frame_multiplier;   // FF7Recomp: the world map runs at 60 in the 120 FPS mode
+ #define common_frame_multiplier ff7r_world_frame_multiplier
++extern "C" bool ffnx_frame_is_skipped();  // renderer.cpp: this frame is not drawn (catch-up)
+ #endif
+ 
+ namespace ff7::world {
+@@ -304,8 +308,26 @@ namespace ff7::world {
+         ff7_externals.engine_apply_4x4_matrix_product_between_matrices_66C6CD(a1, &projection_matrix, a3);
+     }
+ 
++    // FF7Recomp nx-0026: FF7_WORLDMESH_CULL, read and said once
++    static bool world_mesh_cull()
++    {
++        static int on = -1;
++        if (on < 0)
++        {
++            const char* e = getenv("FF7_WORLDMESH_CULL");
++            int bad = 0;
++            on = ff7_wc_knob(e, &bad);
++            ffnx_info("FF7_WORLDMESH_CULL=%s%s: %s\n", e && *e ? e : "1 (unset: the default)",
++                bad ? " not understood (0 off, 1 on): 1" : "",
++                on ? "external world mesh: only the copies the camera can see are drawn, and only those the light's box can hold go into the shadow map"
++                   : "external world mesh: FFNx's own tests only");
++        }
++        return on != 0;
++    }
++
+     void Renderer::loadWorldMapExternalMesh()
+     {
++        world_mesh_cull();
+         externalWorldMapModel.unloadExternalMesh();
+ 
+         const int worldmap_type = *ff7_externals.world_map_type_E045E8;
+@@ -332,7 +354,19 @@ namespace ff7::world {
+             char tex_path[MAX_PATH];
+             sprintf(tex_path, "%s/%s/world/textures/", basedir, external_mesh_path.data());
+ 
+-            externalWorldMapModel.importExternalMeshGltfFile(file_path_gltf, tex_path);
++            externalWorldMapModel.importExternalMeshGltfFile(file_path_gltf, tex_path, false, false);
++        }
++        externalWorldMapModel.updateExternalMeshBuffers();   // FF7Recomp nx-0026: once, not after every file
++
++        if (FF7R_PERF_ON())
++        {
++            size_t vertices = 0;
++            for (const auto& shape : externalWorldMapModel.shapes) vertices += shape.vertices.size();
++            const auto& t = externalWorldMapModel.loadPerf;
++            const double ms = 1000.0 / (double)ff7r_perf_freq();
++            ffnx_info("External world mesh: loaded %u shapes, %u vertices, %u textures (%u files): parse %.0f ms, textures %.0f ms, vertices %.0f ms, upload %.0f ms\n",
++                (unsigned)externalWorldMapModel.shapes.size(), (unsigned)vertices, (unsigned)externalWorldMapModel.materials.size(),
++                t.textureFiles, t.parse * ms, t.textures * ms, t.vertices * ms, t.upload * ms);
+         }
+     }
+ 
+@@ -458,8 +492,30 @@ namespace ff7::world {
+             }
+         }
+ 
++#ifdef FFNX_ANDROID
++        // FF7Recomp nx-0026: a frame that is not drawn (catch-up) ends here, its texture animations stepped
++        if (ffnx_frame_is_skipped())
++        {
++            newRenderer.doMirrorTextureWrap(false);
++            return shapeCount > 0;
++        }
++#endif
++
+         const float maxDist = 275000.0f * 275000.0f;
+ 
++        // FF7Recomp nx-0026 (FF7_WORLDMESH_CULL): of the copies FFNx's own tests below keep, only those the camera can
++        // see are drawn, and only those that can touch the light's box go into the shadow map (ff7_world_cull.h)
++        const bool cull = world_mesh_cull();
++        ff7_wc_view cameraView;
++        ff7_wc_light lightBox;
++        if (cull)
++        {
++            ff7_wc_view_init(&cameraView, newRenderer.getD3DProjection(), newRenderer.getD3DViewport(), 1.0f);
++            if (enable_lighting) ff7_wc_light_init(&lightBox, lighting.getLightingState().lightViewProjMatrix);
++        }
++        uint32_t drawnCount = 0, shadowCount = 0;
++        Material* material = nullptr;   // the shape's, or with none the last one's, as its textures stay bound
++
+         bool isFirstBinding = true;
+         for (int i = 0; i < shapeCount; ++i)
+         {
+@@ -475,6 +531,8 @@ namespace ff7::world {
+             float radius = std::max(shape.max.x - shape.min.x, std::max(shape.max.y - shape.min.y, shape.max.z - shape.min.z));
+ 
+             bool commonBindingSet = false;
++            ff7_wc_box box;
++            bool boxPlaced = false;
+             for (int gridX = -1; gridX <= 1; ++gridX)
+             {
+                 for (int gridZ = -1; gridZ <= 1; ++gridZ)
+@@ -512,6 +570,29 @@ namespace ff7::world {
+                         continue;
+                     }
+ 
++                    if (shape.pMaterial != nullptr) material = shape.pMaterial;
++
++                    bool inPicture = true, inShadow = enable_lighting;
++                    if (cull)
++                    {
++                        const float* copyMatrix = &worldViewMatrix[3 * (gridX + 1) + gridZ + 1].m[0][0];
++                        if (boxPlaced) ff7_wc_move(&box, &shape.bounds, copyMatrix);
++                        else ff7_wc_place(&box, &shape.bounds, copyMatrix);
++                        boxPlaced = true;
++
++                        inPicture = ff7_wc_in_view(&cameraView, &box);
++                        inShadow = enable_lighting && ff7_wc_in_light(&lightBox, &box);
++                        if (!inPicture && !inShadow) continue;
++
++                        // The first copy drawn carries the uniforms all the others share, and the shadow map's view and
++                        // the picture's each run through their own draws: it goes into both
++                        if (isFirstBinding)
++                        {
++                            inPicture = true;
++                            inShadow = enable_lighting;
++                        }
++                    }
++
+                     if (isFirstBinding)
+                     {
+                         newRenderer.setWorldViewMatrix(&worldViewMatrix[3 * (gridX + 1) + gridZ + 1]);
+@@ -530,44 +611,50 @@ namespace ff7::world {
+                         externalWorldMapModel.bindField3dVertexBuffer(vertexOffset, shape.vertices.size());
+                         externalWorldMapModel.bindField3dIndexBuffer(indexOffset, shape.indices.size());
+ 
+-                        if(shape.pMaterial != nullptr)
++                        if(material != nullptr)
+                         {
+-                            if(shape.pMaterial->baseColorTexHandles.size() > 0)
++                            if(material->baseColorTexHandles.size() > 0)
+                             {
+-                                auto baseColorTexHandle = shape.pMaterial->baseColorTexHandles[shape.pMaterial->texIndex];
++                                auto baseColorTexHandle = material->baseColorTexHandles[material->texIndex];
+                                 if(bgfx::isValid(baseColorTexHandle))
+                                     newRenderer.useTexture(baseColorTexHandle.idx, RendererTextureSlot::TEX_Y);
+                                 else newRenderer.useTexture(0, RendererTextureSlot::TEX_Y);
+                             }
+ 
+-                            if(shape.pMaterial->normalTexHandles.size() > 0)
++                            if(material->normalTexHandles.size() > 0)
+                             {
+-                                auto normalTexHandle = shape.pMaterial->normalTexHandles[0];
++                                auto normalTexHandle = material->normalTexHandles[0];
+                                 if(bgfx::isValid(normalTexHandle))
+                                     newRenderer.useTexture(normalTexHandle.idx, RendererTextureSlot::TEX_NML);
+                                 else newRenderer.useTexture(0, RendererTextureSlot::TEX_NML);
+                             }
+ 
+-                            if(shape.pMaterial->pbrTexHandles.size() > 0)
++                            if(material->pbrTexHandles.size() > 0)
+                             {
+-                                auto pbrTexHandle = shape.pMaterial->pbrTexHandles[0];
++                                auto pbrTexHandle = material->pbrTexHandles[0];
+                                 if(bgfx::isValid(pbrTexHandle))
+                                     newRenderer.useTexture(pbrTexHandle.idx, RendererTextureSlot::TEX_PBR);
+                                 else newRenderer.useTexture(0, RendererTextureSlot::TEX_PBR);
+                             }
+ 
+-                            newRenderer.bindTextures();
++                            newRenderer.rebindTextures();   // FF7Recomp nx-0026: the shape before may have been drawn into the shadow map only
+ 
+                             commonBindingSet = true;
+                         }
+                     }
+ 
+-                    if (enable_lighting)
++                    if (inShadow)
+                     {
+                         newRenderer.drawToShadowMap(true, true);
+-                        newRenderer.drawWithLighting(true, true, true);
++                        shadowCount++;
++                    }
++                    if (inPicture)
++                    {
++                        if (enable_lighting) newRenderer.drawWithLighting(true, true, true);
++                        else newRenderer.draw(true, true, true);
++                        drawnCount++;
+                     }
+-                    else newRenderer.draw(true, true, true);
++                    else bgfx::discard(BGFX_DISCARD_STATE);   // the end of this copy's uniforms, as draw() ends them; the bindings stay
+                 }
+             }
+ 
+@@ -576,6 +663,7 @@ namespace ff7::world {
+         }
+ 
+         newRenderer.discardAllBindings();
++        FF7R_PERF(ff7r_perf_wmesh(drawnCount, shadowCount, (uint32_t)shapeCount * 9));
+ 
+         newRenderer.doMirrorTextureWrap(false);
+ 
+diff --git a/src/renderer.h b/src/renderer.h
+index a36ef946..7648b226 100644
+--- a/src/renderer.h
++++ b/src/renderer.h
+@@ -538,6 +538,9 @@ public:
+     void setTextureFlagsUniforms();
+     void setLightingUniforms();
+     void bindTextures();
++    // FF7Recomp nx-0026: bind the slots' textures now, whatever bindTextures() last did: only draw() makes it bind
++    // again, not a drawToShadowMap() with no draw() after it
++    void rebindTextures() { internalState.bTexturesBound = false; bindTextures(); }
+ 
+     void setScissor(uint16_t x, uint16_t y, uint16_t width, uint16_t height);
+     void setClearFlags(bool doClearColor = false, bool doClearDepth = false);
+@@ -606,6 +609,9 @@ public:
+     float* getNormalMatrix();
+     void setD3DViweport(struct matrix* matrix);
+     void setD3DProjection(struct matrix* matrix);
++    // FF7Recomp nx-0026: the two matrices as the shaders get them (setCommonUniforms)
++    const float* getD3DViewport() { return internalState.d3dViewMatrix; }
++    const float* getD3DProjection() { return internalState.d3dProjectionMatrix; }
+ 
+     // Internal coord calculation
+     uint16_t getInternalCoordX(uint16_t inX);

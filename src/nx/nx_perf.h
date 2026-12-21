@@ -51,6 +51,9 @@ typedef struct nx_perf_mode {
     nx_perf_io decode;               /* game thread: PNG decodes (FFNx createTextureLibPng, also in tex) */
     nx_perf_io tex_kept;             /* game thread: mod textures taken from the kept ones, not their files (nx-0024) */
     uint64_t tex_aside;              /* the bytes of the free mod textures kept, at this mode's last frame (nx-0024) */
+    uint32_t wmesh_n;                /* drawn frames with FFNx's external world mesh (nx-0026) */
+    uint64_t wmesh_kept, wmesh_shadow;   /* its copies drawn to the picture and into the shadow map, summed over them */
+    uint32_t wmesh_of;               /* its shapes x 9 (the copies of the world around the player), the last frame's */
     nx_perf_stat interp;             /* outermost interpreter activations: n calls, time */
     uint64_t interp_steps;           /* instructions they executed */
     int nfns;
@@ -77,6 +80,9 @@ void nx_perf_io_add(nx_perf_io *s, uint64_t us, uint64_t bytes);
 /* A drawn-frame interval ending now: its length, the limiter's waits and bgfx::frame's time inside it, and how many
  * undrawn frames ran inside it. work = interval - limit - frame (0 if negative). */
 void nx_perf_interval(nx_perf_mode *m, uint64_t interval_us, uint64_t limit_us, uint64_t frame_us, uint32_t undrawn);
+/* A drawn frame's external world mesh (S1c Task 19): copies drawn to the picture, into the shadow map, of all of them.
+ * The mode's frame line then says "| wmesh kept <n> shadow <n> of <shapes x 9>", averages per drawn frame. */
+void nx_perf_wmesh(nx_perf_mode *m, uint32_t kept, uint32_t shadow, uint32_t of);
 /* An outermost interpreter activation of the function at va. */
 void nx_perf_interp(nx_perf_mode *m, uint32_t va, uint64_t us, uint64_t steps);
 /* The apm configuration in effect at a frame of this mode (0: no experiment). */

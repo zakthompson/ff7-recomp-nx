@@ -455,6 +455,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_TEXKEEP_MB` | 64 | Mod replacement textures kept on the GPU after the game frees them, so a return to a field does not decode them again (`patches/ffnx/nx-0024`). 0 off, up to 2048. |
 | `FF7_SWIRL_KEEP` | 1 | The battle swirl's framebuffer capture textures are kept between captures (`patches/ffnx/nx-0023`). `0`: stock. |
 | `FF7_PFILES_RAM` | 1 | The files the game makes and reads straight back (the 16 polygon-type `.P` files of every battle's 3D-data init and of the boot) are kept in memory, not on the card (`patches/ffnx/nx-0025`, `src/host/ff7_pfile_mem.h`). `0`: stock (made on the card, and stat'ed first). One line at start-up names the state. |
+| `FF7_WORLDMESH_CULL` | 1 | A mod's external world mesh: only the copies of its shapes that the camera can see are drawn, and only those the light's box can hold go into the shadow map (`patches/ffnx/nx-0026`, `src/host/ff7_world_cull.h`). `0`: FFNx's own tests only. One line when the first mesh is loaded names the state. Both consoles. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
 over 25 ms from 5.1% to 1.9%.
@@ -511,6 +512,43 @@ Two more fixes from the same analysis:
   counted: pcrecomp has probes for CreateFileA and ReadFile only, and the game's file functions that write (open,
   write, close) are FFNx's replacements.
 Console check: Q-S1c-12.
+
+External world meshes (S1c Task 19). A mod with an external world mesh replaces the world map's terrain with a mesh of
+its own, which FFNx draws shape by shape: every shape nine times (the world repeats every 294,912 x 229,376 units), each
+copy once for the picture and, with Advanced lighting, once more into the shadow map. FFNx's own tests drop only copies
+over 275,000 units away, behind the camera, or over 175,000 to a side. `patches/ffnx/nx-0026` adds two tests behind them
+(`src/host/ff7_world_cull.h`, whose header gives the arithmetic and the proof):
+- The picture: a copy is drawn only when its bounding box, bent as the vertex shader bends the world (a sphere of
+  250,000 units around the camera), can reach into the camera's view. The bent box is bounded, not sampled, with room
+  for a GPU's rounding; in doubt the copy is drawn.
+- The shadow map: only when the box can touch the light's box (20,000 units each way around the player). The shadow
+  map's shader does not bend the world, so this test is exact. A copy out of the picture can still cast a shadow into it
+  and is then drawn into the shadow map alone. The first copy drawn always goes to both: it carries the uniforms the
+  others share.
+- Both only drop what FFNx's tests kept and what is then clipped, so the picture is FFNx's. FFNx's 275,000 draw distance
+  stays: past it the bend brings far ground back into view behind the near ground, hundreds of copies nobody sees.
+- The bounds come from the vertices the shape's indices name, not from the file's own min and max. A shape with a broken
+  index or position is always drawn.
+- The mesh's buffers are uploaded once per load, not after each of its files (five for the overworld).
+- A frame the catch-up leaves undrawn ends after the texture animations' step.
+
+Draw counts in the Mac headless run (`--m3 worldmap` with a mod whose mesh has 2,187 shapes, 19,683 copies; averages
+per 5 s window; the Mac has no GPU, so these are counts, not times):
+
+| Camera | `FF7_WORLDMESH_CULL=0` (FFNx's tests): picture + shadow map | `=1`: picture + shadow map |
+|---|---|---|
+| walking, and a full turn, at the usual 45 degrees down | 2,911-3,576 + the same | 168-242 + 185-199 |
+| a full turn looking further ahead, 20 degrees down | 2,885-3,506 + the same | 1,159-1,546 + 167-188 |
+| both turns with Advanced lighting off | 2,902-3,563 + 0 | 167-274, then 1,137-1,487 + 0 |
+
+With FF7_PERF=1 the world map windows' frame line ends in `| wmesh kept <n> shadow <n> of <shapes x 9>`, and each load
+says `External world mesh: loaded <n> shapes, <n> vertices, <n> textures (<n> files): parse <n> ms, textures <n> ms,
+vertices <n> ms, upload <n> ms` in FFNx.log. The menu and back does not load the mesh again. Console check: Q-S1c-13.
+
+The headless world map run: `FF7_WORLDMAP_SAVE=<save file, slot 1 on the world map> bash tools/run_headless_mac.sh --m3
+worldmap`, with `FF7_WORLDMAP_PROFILE=<profile.xml>` and the mod's FFNx options in `FF7_FFNX_TOML_SET` for a mod. It
+is skipped with one line when no save is given. Quickboot's Continue now ends when the world map is reached; it used to
+hold the pad's injected buttons at none for its whole 40 s there.
 
 ### Mod cache markers and Prepare
 

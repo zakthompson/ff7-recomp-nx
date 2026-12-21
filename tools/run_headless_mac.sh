@@ -64,6 +64,13 @@
 #   must log "[savestate] load: the open movie (...) was released first" and no movie open after the load;
 #   "movie_quit" runs the teardown while the opening plays and must log "[ffnx] teardown: a movie was still open" and no
 #   movie open after it.
+#   "worldmap" (S1c Task 19): FF7_QUICKBOOT=continue with the save file FF7_WORLDMAP_SAVE names, whose slot 1 starts on
+#   the world map: the map is reached, the player walks, the camera turns all the way round twice, the menu opens and closes
+#   (the map is entered twice), and the player walks again. Without FF7_WORLDMAP_SAVE it is skipped (one line, exit 0):
+#   no save is in this repository. FF7_WORLDMAP_PROFILE names a mod profile (profile.xml, absolute mod paths) to run it
+#   with; give that mod's FFNx options in FF7_FFNX_TOML_SET, as the launcher would. Random battles are off
+#   (boosters.txt). It fails when FFNx.log says that a function runs interpreted. With FF7_PERF=1 the summary shows the
+#   external world mesh's draw counts ("wmesh kept", src/nx/nx_perf.h).
 #
 # THE TIME CYCLE RUN (the Echo-S Play crash):   bash tools/run_headless_mac.sh --ffnx --time-cycle [--all-bases]
 #   --m3 time_cycle (the field run, src/ffnx_port/test_m3.cpp) with enable_time_cycle = true, frames_per_minute = 1 and a
@@ -116,6 +123,14 @@ done
 case "$M3" in savestate_movie|movie_quit)
   [ "$FFMPEG" = 1 ] || { echo "error: --m3 $M3 needs the FFmpeg movie player: --ffmpeg --m3 $M3 (without FFmpeg a movie ends at its first frame)" >&2; exit 64; } ;;
 esac
+if [ "$M3" = worldmap ]; then
+  if [ -z "${FF7_WORLDMAP_SAVE:-}" ]; then
+    echo "[run_headless_mac] worldmap: skipped (FF7_WORLDMAP_SAVE not set: a save file whose slot 1 starts on the world map)"
+    exit 0
+  fi
+  [ -f "$FF7_WORLDMAP_SAVE" ] || { echo "error: FF7_WORLDMAP_SAVE: no such file" >&2; exit 64; }
+  [ -z "${FF7_WORLDMAP_PROFILE:-}" ] || [ -f "$FF7_WORLDMAP_PROFILE" ] || { echo "error: FF7_WORLDMAP_PROFILE: no such file" >&2; exit 64; }
+fi
 BUILD="$ROOT/build/headless-mac"
 [ "$FFNX" = 1 ] && BUILD="$BUILD-ffnx"
 [ "$FFMPEG" = 1 ] && BUILD="$BUILD-ffmpeg"
@@ -139,6 +154,7 @@ if [ "$FFNX" = 1 ]; then
     # the M3 fixture (src/ffnx_port/test_m3.cpp): quickboot newgame to the first field, the named script's steps
     export FF7_TEST_M3="$M3" FF7_QUICKBOOT=newgame
     [ "$M3" = movie_quit ] && export FF7_QUICKBOOT=off   # the script presses New Game itself: the opening FMV plays
+    [ "$M3" = worldmap ] && export FF7_QUICKBOOT=continue
     unset FF7_TEST_TITLE
   else
     export FF7_TEST_TITLE=1
@@ -155,7 +171,20 @@ WATCHDOG="${FF7_WATCHDOG:-60}"
 make_run_dir() {
   local misc="$ROOT/external/FFNx/misc" k
   RUN_ROOT=""
-  if [ "$M3" = mods ]; then
+  if [ "$M3" = worldmap ]; then
+    # save/, the mod profile, its cache and boosters.txt: beside the game folder, in a parent of this run's own
+    RUN_ROOT="$(mktemp -d "$BUILD/runworld.XXXXXX")"
+    GAME_DIR="$RUN_ROOT/game"; mkdir "$GAME_DIR" "$GAME_DIR/save"
+    cp "$FF7_WORLDMAP_SAVE" "$GAME_DIR/save/save00.ff7"
+    echo "encounters=off" > "$RUN_ROOT/boosters.txt"
+    # the install's key bindings (beside its data folder, as staged on the console): without them the D-pad moves nobody
+    local input; input="$(cd -P "$ROOT/game/data/.." && pwd)/ff7input.cfg"
+    [ -f "$input" ] || { echo "error: worldmap: no ff7input.cfg beside the install's data folder" >&2; exit 1; }
+    cp "$input" "$GAME_DIR/ff7input.cfg"
+    if [ -n "${FF7_WORLDMAP_PROFILE:-}" ]; then
+      mkdir "$RUN_ROOT/mods"; cp "$FF7_WORLDMAP_PROFILE" "$RUN_ROOT/mods/profile.xml"
+    fi
+  elif [ "$M3" = mods ]; then
     # the mods folder sits beside the game folder (ff7_paths_parent): its own parent, so no other run sees the profile.
     # Built from the game's own KERNEL.BIN, here only (tools/nx/stage_sd.py test-mods); never committed.
     RUN_ROOT="$(mktemp -d "$BUILD/runmods.XXXXXX")"
@@ -245,7 +274,7 @@ run_one() {
   local envs=(HOME="$HOME" PATH=/usr/bin:/bin)
   # the caller's other FF7_* settings (sorted, so every run sees them in the same order)
   while IFS= read -r v; do
-    case "$v" in FF7_GUEST_BASE=*|FF7_SAVESTATE_DIR=*|FF7_SAVESTATE_TEST=*|FF7_WATCHDOG=*|FF7_RUN_TIMEOUT=*|FF7_FFNX_TOML_SET=*|FF7_RUN_PREP=*) ;; *) envs+=("$v") ;; esac
+    case "$v" in FF7_GUEST_BASE=*|FF7_SAVESTATE_DIR=*|FF7_SAVESTATE_TEST=*|FF7_WATCHDOG=*|FF7_RUN_TIMEOUT=*|FF7_FFNX_TOML_SET=*|FF7_RUN_PREP=*|FF7_WORLDMAP_*=*) ;; *) envs+=("$v") ;; esac
   done < <(env | grep '^FF7_' | LC_ALL=C sort || true)
   envs+=(FF7_GUEST_BASE="$base" FF7_SAVESTATE_DIR="$ssdir" FF7_SAVESTATE_TEST="$test" FF7_WATCHDOG="$WATCHDOG")
   {
@@ -380,6 +409,17 @@ check_m3() {
     grep -qE '^\[soak\] cycle 1 done: saves 1 loads 1' "$LOG" || why+=("no completed state cycle")
     ! grep -qE '^\[soak\] FAIL' "$LOG" || why+=("[soak] FAIL")
     grep -E '^\[soak\] ' "$LOG" | sed 's/^/[run_headless_mac]   /'
+  fi
+  if [ "$M3" = worldmap ]; then   # S1c Task 19
+    grep -qE '^\[m3-test\] world map: mode 2, map type [0-9]+, progress ' "$LOG" || why+=("no '[m3-test] world map:' line")
+    ! grep -qF 'runs interpreted' "${LOG%.log}.FFNx.log" || why+=("FFNx.log: a function runs interpreted")
+    if [ -n "${FF7_WORLDMAP_PROFILE:-}" ]; then
+      grep -qE '^\[mods\] .* [0-9.]+: ' "$LOG" || why+=("no mod was loaded")
+      ! grep -qF '[mods] skipped' "$LOG" || why+=("a mod was skipped")
+    fi
+    grep -E '^\[m3-test\] world map: |^\[boosters\] defaults' "$LOG" | sed 's/^/[run_headless_mac]   /'
+    { grep -oE '^nx: perf: mode 2 n .*\| wmesh .*' "$LOG" | sed -E 's/^(nx: perf: mode 2 n [^|]*).*\| (wmesh .*)$/\1| \2/;s/^/[run_headless_mac]   /'; } || true
+    { grep -hE 'External world mesh|FF7_WORLDMESH' "${LOG%.log}.FFNx.log" | sed 's/^/[run_headless_mac]   /'; } || true
   fi
   if [ "$M3" = mods ]; then   # M3 Task 7: the test profile's two mods loaded, the redirect and the delayed hext said so
     grep -qE '^\[mods\] DataTest "M3 data test" 1\.0: ' "$LOG" || why+=("no '[mods] DataTest' line")

@@ -9,7 +9,7 @@
 // new game when there is none) and loads the state in the field. A state cannot be loaded over
 // the title screen or the credits (#21: it crashed there).
 // Ticked once per frame from ffnx_recomp::step_code (ff7_limit_fps). Stops for good once the
-// field is reached, after 40 s, or at the first real press of a button.
+// field (or, continuing a save made there, the world map) is reached, after 40 s, or at the first real press of a button.
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -188,6 +188,10 @@ void quickboot_frame() {
                 finish("in the field");                      // the FMV starts a moment into the field
             }
         }
+        break;
+    case MODE_WORLDMAP:                                      // Continue with a save made on the world map
+        ff7_platform_pad_inject(0);
+        if (g_target != 2) finish("on the world map");       // resume loads its state in a field only
         break;
     default:
         ff7_platform_pad_inject(0);

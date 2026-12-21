@@ -19,6 +19,7 @@
 // The `field` script rides on quickboot `newgame` (tools/run_headless_mac.sh --m3 sets FF7_QUICKBOOT=newgame): the
 // credits, the title and the opening are quickboot's presses; this runner waits for the field and then checks it.
 #include <cerrno>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +36,7 @@
 #include "ff7_savestate.h"
 #include "guest_mem.h"
 #include "../hle/ff7_paths.h"
+#include "ff7/world/camera.h"   // the world map's camera (the worldmap script turns it)
 #include "video/movies.h"   // ff7r_movie_open (patches/ffnx nx-0014; movies_no_ffmpeg.cpp without FFmpeg)
 
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // the platform layer (src/host, src/android, src/nx)
@@ -1021,6 +1023,124 @@ const Step SOAK[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// ---- the world map (S1c Task 19) ----
+// FF7_TEST_M3=worldmap with FF7_QUICKBOOT=continue and a save whose slot 1 starts on the world map (tools/
+// run_headless_mac.sh --m3 worldmap takes it from FF7_WORLDMAP_SAVE): the world map is reached and the player given
+// control (an entry message is answered with OK), the player walks, the camera turns all the way round (24 s: what is
+// in view changes at every heading), then once more looking further ahead, 20 degrees down (the most of the world in
+// view; FFNx's camera, analogue controls), the game's menu opens and closes (the map is left and entered again), and the
+// player walks once more. The runner switches random battles off (boosters.txt), so leaving the map while walking or
+// turning is a failure.
+constexpr long long WM_LEG_MS = 2500, WM_TURN_MS = 24000;
+constexpr unsigned short WM_DIRS[] = {0x0002, 0x0004, 0x0008, 0x0002};   // down (away from the town the save starts at), left, right, down
+constexpr double WM_MOVED = 500;                 // units: a walk of WM_LEG_MS moves the player thousands, noise none
+long long g_wm_t0, g_wm_said;
+int g_wm_leg = -1;
+vector4<int> g_wm_from;
+double g_wm_walked;                              // the longest leg of this walk
+const vector4<int> *wm_pos() { return ff7_externals.world_player_pos_E04918; }
+bool wm_on_map(const char *where) {
+    const uint32_t mode = driver_mode();
+    if (mode == MODE_WORLDMAP) return true;
+    ff7_platform_pad_inject(0);
+    const vector4<int> *p = wm_pos();
+    std::fprintf(stderr, "[m3-test] world map: left it %s: mode %u, location (map id) %d, field %d, last at (%d, %d)\n", where, mode, location(),
+                 (int)*common_externals.current_field_id, p ? p->x : 0, p ? p->z : 0);
+    return false;
+}
+int wm_ready() {   // 3 s on the map with the player placed
+    if (!wm_on_map("while starting")) return -1;
+    const vector4<int> *p = wm_pos();
+    const long long t = now_ms();
+    if (!g_wm_t0) g_wm_t0 = t;
+    if (t - g_wm_t0 < 3000 || !p || (!p->x && !p->z)) return 0;
+    if (!*ff7_externals.world_is_control_enabled_DE6B5C) {   // the map's own script holds the player (a message, an entry scene)
+        if (t - g_wm_said >= 3000) {
+            g_wm_said = t;
+            std::fprintf(stderr, "[m3-test] world map: no control yet after %lld ms at (%d, %d, %d), entity model %d; pressing OK\n", t - g_wm_t0,
+                         p->x, p->y, p->z, ff7_externals.world_get_player_model_id());
+        }
+        ff7_platform_pad_inject(((t - g_wm_t0) % 1000) < 200 ? PAD_OK : 0);
+        return 0;
+    }
+    ff7_platform_pad_inject(0);
+    std::fprintf(stderr, "[m3-test] world map: mode %u, map type %d, progress %d, player at (%d, %d, %d)\n", driver_mode(),
+                 *ff7_externals.world_map_type_E045E8, *ff7_externals.world_progress_E28CB4, p->x, p->y, p->z);
+    g_wm_t0 = 0;
+    return 1;
+}
+int wm_walk() {
+    if (!wm_on_map("while walking")) return -1;
+    const long long t = now_ms();
+    if (!g_wm_t0) { g_wm_t0 = t; g_wm_leg = -1; g_wm_walked = 0; }
+    const int leg = (int)((t - g_wm_t0) / WM_LEG_MS);
+    const vector4<int> p = *wm_pos();
+    if (leg != g_wm_leg) {
+        if (g_wm_leg >= 0) {
+            const double dx = p.x - g_wm_from.x, dz = p.z - g_wm_from.z, d = std::sqrt(dx * dx + dz * dz);
+            std::fprintf(stderr, "[m3-test] world map: walked 0x%04X: (%d, %d) -> (%d, %d), %.0f units (the game's keys 0x%X, control %d)\n",
+                         WM_DIRS[g_wm_leg], g_wm_from.x, g_wm_from.z, p.x, p.z, d, ff7_externals.world_get_current_key_input_status(),
+                         (int)*ff7_externals.world_is_control_enabled_DE6B5C);
+            if (d > g_wm_walked) g_wm_walked = d;
+        }
+        g_wm_leg = leg;
+        g_wm_from = p;
+    }
+    if (leg >= 4) {
+        ff7_platform_pad_inject(0);
+        g_wm_t0 = 0;
+        if (g_wm_walked >= WM_MOVED) return 1;
+        std::fprintf(stderr, "[m3-test] world map: the player did not walk (longest leg %.0f units)\n", g_wm_walked);
+        return -1;
+    }
+    ff7_platform_pad_inject(WM_DIRS[leg]);
+    return 0;
+}
+float g_wm_pitch;                                // FFNx's camera's angle down before the far turn
+int wm_look_far() { g_wm_pitch = ff7::world::camera.localTargetRotation.x; ff7::world::camera.localTargetRotation.x = -160.0f; return 1; }
+int wm_look_down() { ff7::world::camera.localTargetRotation.x = g_wm_pitch; return 1; }
+int wm_turn() {   // FFNx's camera (analogue controls) follows its own target, the game's its front angle: both are turned
+    if (!wm_on_map("while turning")) return -1;
+    const long long t = now_ms();
+    static double from;
+    if (!g_wm_t0) { g_wm_t0 = g_wm_said = t; from = ff7::world::camera.localTargetRotation.y; }
+    const double deg = 360.0 * (double)(t - g_wm_t0) / WM_TURN_MS;
+    ff7::world::camera.localTargetRotation.y = (float)std::remainder(from + deg, 360.0);
+    if (!enable_analogue_controls) *ff7_externals.world_camera_front_DFC484 = (int)(deg * 4096 / 360) & 4095;
+    if (t - g_wm_said >= 3000) {
+        g_wm_said = t;
+        std::fprintf(stderr, "[m3-test] world map: camera turned %.0f degrees (the game's angle %d of 4096; FFNx's camera %.0f down)\n", deg,
+                     *ff7_externals.world_camera_rotation_y_DFC474, 180.0 + ff7::world::camera.rotationOffset.x);
+    }
+    if (deg < 360) return 0;
+    g_wm_t0 = 0;
+    return 1;
+}
+int wm_menu_closed() {   // the back button, a slow press a second (the menu fades in first), until the map is back
+    const long long t = now_ms();
+    if (!g_wm_t0) g_wm_t0 = t;
+    if (driver_mode() == MODE_WORLDMAP) { ff7_platform_pad_inject(0); g_wm_t0 = 0; return 1; }
+    ff7_platform_pad_inject((t - g_wm_t0) % 1000 < 400 ? 0 : (t - g_wm_t0) % 1000 < 800 ? PAD_BACK_B : 0);
+    return 0;
+}
+const Step WORLDMAP[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::expect_log, 0, 0, nullptr, "quickboot: continue"},
+    {Op::call, 0, 60000, wm_ready, nullptr},
+    {Op::call, 0, 30000, wm_walk, nullptr},
+    {Op::call, 0, 60000, wm_turn, nullptr},
+    {Op::call, 0, CALL_MS, wm_look_far, nullptr},
+    {Op::call, 0, 60000, wm_turn, nullptr},
+    {Op::call, 0, CALL_MS, wm_look_down, nullptr},
+    {Op::press, PAD_MENU_Y, 300, nullptr, nullptr},
+    {Op::wait_mode, MODE_MENU, 20000, nullptr, nullptr},
+    {Op::press, 0, 1500, nullptr, nullptr},
+    {Op::call, 0, 40000, wm_menu_closed, nullptr},
+    {Op::call, 0, 60000, wm_ready, nullptr},
+    {Op::call, 0, 30000, wm_walk, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
@@ -1036,6 +1156,7 @@ const Script SCRIPTS[] = {
     SCRIPT("soak", SOAK),
     SCRIPT("savestate_movie", SAVESTATE_MOVIE),
     SCRIPT("movie_quit", MOVIE_QUIT),
+    SCRIPT("worldmap", WORLDMAP),
 };
 #undef SCRIPT
 

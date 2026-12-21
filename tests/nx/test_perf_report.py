@@ -167,6 +167,19 @@ def test_both_tags_group_apart():
     assert "mode 1 apm 0x92220008 finish skip: 1 windows" in "\n".join(mod.report(r))
 
 
+def test_external_world_mesh():
+    """S1c Task 19: an external world mesh's copies on the frame line, averaged over the windows, next to the tags"""
+    mod = load()
+    line = ("nx: perf: mode 2 n 100 undrawn 0 | work 5.0/9.0 limit 3.0 bgfx.frame 1.0/2.0 | rt submit 3.0/4.0 flip 1.0/2.0 "
+            "swap 1.0/2.0 finish 0.0/0.0 cmds 0.3/0.5 waitSubmit 2.0 | gpu 6.0/7.0 | draws 1500 | present - | wmesh kept {} "
+            "shadow {} of 19683{}")
+    r = mod.analyse([line.format(1000, 280, ""), line.format(1100, 300, "")])
+    assert "mode 2: 2 windows, 200 frames, undrawn 0, draws 1500, wmesh kept 1050 shadow 290 of 19683" in "\n".join(mod.report(r))
+    r = mod.analyse([line.format(1000, 280, " | finish skip")])
+    assert "mode 2 finish skip: 1 windows, 100 frames, undrawn 0, draws 1500, wmesh kept 1000 shadow 280 of 19683" in \
+        "\n".join(mod.report(r))
+
+
 def test_hitches_and_failed_opens():
     r = analysed(SAMPLE2)
     hs = r["hitches"]

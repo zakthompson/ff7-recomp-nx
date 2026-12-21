@@ -7,7 +7,8 @@ Per game mode, and inside a mode per tag (FF7_PERF_APM_ALT tags each battle's wi
 effect, FF7_GL_NOFINISH every window with "finish keep|skip|mixed"; untagged windows are "-"): windows, drawn and
 undrawn frames; for work, limit, bgfx.frame, rt submit, flip, swap, finish, cmds, waitSubmit and gpu the
 frame-weighted average and the p95 of the windows' maxima; the render thread's swap-to-swap intervals per bucket;
-resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
+an external world
+mesh's copies drawn (kept, shadow; S1c Task 19); resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
 the sys lines (clocks and apm configurations seen, cpu% and idle% averages, the render thread's cores, the audio mix,
 underruns), the GPU timer's rate check, the experiments' own lines, Switch 1's battle clock (FF7_BATTLE_CLOCK, S1c Task
 14: its "nx: battle clock: ..." lines and a summary per battle: boosts, seconds at 460.8 MHz, frames judged), and the
@@ -36,7 +37,7 @@ MODE_RE = re.compile(
     AVG + r") bgfx\.frame (?P<frame>" + STAT + r") \| rt submit (?P<submit>" + STAT + r") flip (?P<flip>" + STAT +
     r")(?: swap (?P<swap>" + STAT + r") finish (?P<finish>" + STAT + r"))? cmds (?P<cmds>" + STAT +
     r") waitSubmit (?P<wait_submit>" + AVG + r") \| gpu (?P<gpu>" + STAT + r") \| draws (?P<draws>-|\d+)"
-    r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
+    r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?(?: \| wmesh kept (?P<wkept>\d+) shadow (?P<wshadow>\d+) of (?P<wof>\d+))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
     r"(?: \| finish (?P<fin>skip|keep|mixed))?\s*$")
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
@@ -102,7 +103,7 @@ def p95(values):
 
 
 def new_group():
-    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
+    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
          "interp_ms": 0.0, "interp_max": 0.0, "fn_lost": 0, "present": [0] * len(PRESENT)}
     for k in TIMED:
         g[k] = {"wsum": 0.0, "w": 0, "maxes": []}
@@ -138,6 +139,8 @@ def add_mode_line(g, m, frames):
             g[key]["maxes"].append(s[1])
     if m.group("draws") != "-":
         g["draws"].append(int(m.group("draws")))
+    if m.group("wkept"):
+        g["wmesh"].append(tuple(int(m.group(k)) for k in ("wkept", "wshadow", "wof")))
     if m.group("present") and m.group("present") != "-":
         for i, v in enumerate(m.group("present").split("/")):
             g["present"][i] += int(v)
@@ -354,7 +357,9 @@ def group_lines(mode, tag, g):
     top = sorted(g["fns"].items(), key=lambda kv: -kv[1])[:5]
     present = present_text(g)
     return [
-        f"{head}: {g['windows']} windows, {g['frames']} frames, undrawn {g['undrawn']}, draws {draws}",
+        f"{head}: {g['windows']} windows, {g['frames']} frames, undrawn {g['undrawn']}, draws {draws}" +
+        (", wmesh kept {:.0f} shadow {:.0f} of {}".format(*(sum(w[k] for w in g["wmesh"]) / len(g["wmesh"]) for k in (0, 1)),
+                                                          g["wmesh"][-1][2]) if g["wmesh"] else ""),
         f"  avg/p95 of window max (ms): {timed_text(g)}",
     ] + ([present] if present else []) + [
         f"  res: tex+ {g['tex_n']:.0f} {g['tex_mb']:.1f}MB {g['tex_ms']:.0f}ms (rt {g['tex_rt_ms']:.0f}ms) "

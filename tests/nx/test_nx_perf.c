@@ -90,6 +90,29 @@ static int test_res_io_lines(void)
     return 0;
 }
 
+/* S1c Task 19: an external world mesh's draws, on the frame line: averages per drawn frame */
+static int test_wmesh_line(void)
+{
+    nx_perf_reset(&p);
+    nx_perf_mode *m = &p.m[nx_perf_slot(&p, 2)];
+    char buf[2048];
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(!HAS(buf, "wmesh"));                       /* no external world mesh: the line as before */
+    nx_perf_wmesh(m, 3300, 280, 19683);
+    nx_perf_wmesh(m, 1101, 291, 19683);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| present - | wmesh kept 2200 shadow 285 of 19683\n"));
+    nx_perf_tag_apm(m, 0x92220008);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| present - | wmesh kept 2200 shadow 285 of 19683 | apm 0x92220008\n"));
+    nx_perf_reset(&p);
+    m = &p.m[nx_perf_slot(&p, 2)];
+    nx_perf_wmesh(m, 0, 0, 0);                       /* the option on, no mesh loaded: said */
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| wmesh kept 0 shadow 0 of 0\n"));
+    return 0;
+}
+
 static int test_interp(void)
 {
     nx_perf_reset(&p);
@@ -912,6 +935,7 @@ int main(void)
     fails += test_slots();
     fails += test_split();
     fails += test_res_io_lines();
+    fails += test_wmesh_line();
     fails += test_interp();
     fails += test_apm_tag();
     fails += test_window_fit();

@@ -120,6 +120,9 @@ void ff7r_perf_tex_game(uint64_t t0);
 void ff7r_perf_tex_kept(uint64_t bytes);
 /* The bytes of the free mod textures kept now, at each frame (nx-0024): the window's res line says the mode's last. */
 void ff7r_perf_tex_aside(uint64_t bytes);
+/* A drawn frame's external world mesh (FFNx nx-0026): copies of its shapes drawn to the picture, into the shadow map,
+ * and all of them (shapes x 9). On the window's frame line as "wmesh". */
+void ff7r_perf_wmesh(uint32_t kept, uint32_t shadow, uint32_t of);
 /* The field file's decompression (FFNx read_field_file's lzss_decode, nx-0022). */
 void ff7r_perf_lzss(uint64_t t0);
 /* Files on the game thread.

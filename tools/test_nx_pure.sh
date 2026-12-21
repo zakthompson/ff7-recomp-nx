@@ -37,6 +37,24 @@ CC="${CC:-clang}"
 # that outlives a replacement, a dropped copy, and threads on one shared name (the table's lock)
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_pfile_mem.c" -lpthread -o "$O/test_pfile_mem"
 "$O/test_pfile_mem"
+# src/host/ff7_world_cull.h (FF7_WORLDMESH_CULL, patches/ffnx/nx-0026: which copies of an external world mesh the camera
+# and the light can see): the bend's bounds against the shaders' own formula, boxes inside, outside and touching each
+# plane, around the camera, behind it and bent into view, the 3x3 grid, 120,000 random boxes (nothing seen is dropped)
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_world_cull.c" -o "$O/test_world_cull"
+# ... whose arithmetic must stay the shaders': the bend's radius and form, and no bend in the shadow map's pass
+M="$ROOT/external/FFNx/misc"
+if [ -f "$M/FFNx.common.sh" ]; then
+  for l in 'float rp = -250000 * radiusScale;' 'cplx circle = rp * cplx_exp(cplx_scale(plane, 1.0 / rp)) - cplx_new(rp, 0);' \
+           '#define cplx_exp(z) (exp(z.x) * cplx_new(cos(z.y), sin(z.y)))'; do
+    grep -qF "$l" "$M/FFNx.common.sh" || { echo "error: FFNx.common.sh's ApplySphericalWorld changed (no '$l'): check src/host/ff7_world_cull.h against it" >&2; exit 1; }
+  done
+  grep -qF 'pos = mul(mul(lightViewProjMatrix, worldView), vec4(pos.xyz, 1.0));' "$M/FFNx.shadowmap.vert" && ! grep -q ApplySphericalWorld "$M/FFNx.shadowmap.vert" \
+    || { echo "error: FFNx.shadowmap.vert's position changed: check src/host/ff7_world_cull.h's light test against it" >&2; exit 1; }
+  echo "test_world_cull: the shaders' bend is the one it was written for"
+else
+  echo "test_world_cull: external/FFNx not here: the shaders' text was not checked"
+fi
+"$O/test_world_cull"
 # nx_files.c's Switch 1 variant: the game requires the OpenGL ES shader set (shaders/FFNx.flat.gles.vert), not Vulkan's
 "$CC" -O1 -g -Wall -Werror -DNX_FILES_GLES=1 -I"$ROOT/src/nx" "$ROOT/src/nx/nx_files.c" "$ROOT/tests/nx/test_nx_files_gles.c" -o "$O/test_nx_files_gles"
 "$O/test_nx_files_gles"

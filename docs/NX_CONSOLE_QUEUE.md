@@ -252,7 +252,8 @@ without that glFinish. The world map walk is Q-S1c-3 (a small entry for the even
 
 ### Q-S1c-3: the world map walk on Switch 1 (FF7_PERF=1, evening, small)
 
-Status: **open** (queued 2026-12-19, S1c measurement build 2). Q-S1c-1 had no world map save; this fills that gap with
+Status: **superseded** by Q-S1c-13 (2026-12-21: it brings a world map save, and covers the stock map and a mod's external
+world mesh). Do not run. Was: queued 2026-12-19, S1c measurement build 2. Q-S1c-1 had no world map save; this fills that gap with
 the same build and card as Q-S1c-2 (run it after Q-S1c-2; no rebuild, no push). Handheld, stock clocks, no mods.
 - **Card (Claude):** as Q-S1c-2 left it: `config/env.txt` with `FF7_PERF=1` and `FF7_GL_NOFINISH=alt`, Echo-S and Day
   Night off. Move the `logs/` files aside again (a new folder), unless Q-S1c-2's were already pulled and moved.
@@ -1171,6 +1172,86 @@ the default, in one session.
   A's (about 200 ms less), the `.P` times do not change during half B, field returns show no failing `//` opens, and
   no crash. Then Claude records the two halves' frame 1-3 numbers in `docs/NX_NOTES.md` ("Loading stops (S1c)", the
   generated `.P` files paragraph).
+
+### Q-S1c-13: the world map on Switch 1, stock and with an external world mesh (a world map save in slot 2; FF7_PERF=1; three short boots, a fourth only if the picture has holes, then the tester's own full mod set; about 50 minutes)
+
+Status: **open** (queued 2026-12-21, S1c loading stops Task 19). Replaces Q-S1c-3. Handheld, stock clocks. When: on the
+next card built at or after the Task 19 commit; it can run in the same session as Q-S1c-10 to Q-S1c-12, after them.
+
+Why: the world map was never measured on Switch 1, and a mod with an external world mesh (FFNx's
+`enable_worldmap_external_mesh`) used to submit about 7,000 draws a frame there: every piece of the mesh several times,
+and each twice with Advanced lighting on. Task 19 draws only the copies the camera can see, and into the shadow map only
+those the light can reach (`FF7_WORLDMESH_CULL`, default 1): in the Mac headless run about 400 draws a frame at the usual
+camera angle and up to about 1,700 looking far ahead. The Mac has no GPU, so the frame times, and whether the picture has
+holes, are this entry's to answer.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 19 commit, then
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --llvm
+  "$FF7_NX_STORE/llvm/23.1.5" --out build/q-switch1` (the same `--out`: the lift is reused; Task 19 changes FFNx and the
+  runtime, not the lift). Expected: exit 0 and `stage: ... for switch1`. Push with `--push-only --out build/q-switch1`
+  when FTP is up.
+- **Card (Claude, over FTP):**
+  - Do not touch prod.keys, title.keys or other key files on the card. Claude changes only `config/env.txt`,
+    `config/launcher.json` (step below), `logs/` and `game/save/save00.ff7`.
+  - The save: pull `game/save/save00.ff7` and keep the copy. The world map save is that same file with its slot 1 copied
+    to slot 2 and slot 2 set to start on the world map (outside Midgar, the party of slot 1). Check first that the
+    card's file is still the one the copy was made from (byte for byte); if it has changed, make the copy again from the
+    card's. Slot 1's bytes must be the same in both. Push it as `game/save/save00.ff7`.
+  - Move `logs/nx.log`, `logs/ff7.log`, `logs/FFNx.log` and every `logs/launcher*.log` aside (a new folder under
+    `logs/`), and list `atmosphere/crash_reports/`.
+  - `config/env.txt`: `FF7_PERF=1`; no `FF7_WORLDMESH_CULL` and no other `FF7_*` test line. `config/launcher.json`: keep
+    a copy; it must have no `ffnx_extra` yet. Claude records both before and after.
+- **The tester's steps.** Handheld throughout; Claude says "go" before each boot. The boots differ only in the settings:
+
+  | Boot | Mods | Setting | Who sets it |
+  |---|---|---|---|
+  | 1 | all off | none | the tester, in Mods |
+  | 2 | only the mod with the external world mesh, its options at their defaults | none | the tester, in Mods |
+  | 3 | as boot 2 | `"ffnx_extra": {"enable_lighting": "false"}` in `config/launcher.json` | Claude, over FTP |
+  | 4, only if boot 2 or 3 had holes | as boot 2 | that `ffnx_extra` out, `FF7_WORLDMESH_CULL=0` in `config/env.txt` | Claude, over FTP |
+  | 5 | the tester's own full mod set | `ffnx_extra` and `FF7_WORLDMESH_CULL` out | the tester (Mods) and Claude (FTP) |
+
+  - When HOME and docking are safe: HOME while standing still on the world map or in a town, and on hbmenu; docking only
+    on hbmenu. Not safe: the black screen after Play until the title, any fade (into the map, a town, or back), the
+    battle swirl, a battle until the map shows again, the save screen, and the black screen after Quit to launcher until
+    the launcher shows. Do not dock during a boot.
+  - **Do not make or load a save state on the world map or in this entry at all.** Never save over slot 1. To save from
+    the menu on the map (boot 1 only, once), use slot 3.
+  1. Close ftpd (press Plus), start "FF7 Recomp NX" from the donor title, set the boot's mods, and press Play. The
+     screen is black until the title shows (with mods, "Preparing mods" may show first: let it finish). Press nothing.
+  2. Continue, the first save file, **slot 2**. The screen goes black, then the world map shows, the player outside
+     Midgar. With the mesh mod the black, or a still picture, can last several seconds more. The player cannot move
+     at first: press OK (A) until he can. **Walk down first**: up goes back into Midgar.
+  3. Boot 1 only: open the menu, save to slot 3 (not 1 or 2), and close the menu.
+  4. Walk for 2 minutes. During the walk turn the camera all the way round once, slowly (the right stick with the mesh
+     mod; without it the game's own camera buttons). With the mesh mod, also tilt the camera up until the land far
+     ahead shows, and turn once more: that is the most the map draws. Watch the edges of the screen and the far land for
+     ground that is missing, or that appears late while turning, and shadows that vanish near the player. Say what and
+     where; a photo helps.
+  5. Have one battle (the swirl, the battle, the victory screen, then the map again), and count roughly how long the
+     map takes to come back. The party is small and weak: a game over costs nothing (load slot 2 again).
+  6. Enter one town (Kalm, north-east) and come straight out. Its scenes may be odd: slot 2 is early in the story.
+  7. Quick menu (hold Minus, press Plus) -> Quit to launcher (black for up to 15 s; press nothing), then Exit: hbmenu
+     shows. Start ftpd and tell Claude "boot <n> done" and what you saw; leave ftpd's screen up. Claude pulls the logs
+     (FFNx.log keeps only the latest start) and makes the next boot's change.
+- **What Claude reads** (strings checked against `src/nx/nx_perf.c` and
+  `patches/ffnx/nx-0026-external-world-mesh-culling.patch` on 2026-12-21), then `tools/nx/perf_report.py logs/nx.log`:
+  - nx.log, `nx: perf: mode 2 n ...` (the world map): work, limit, `rt submit`, `gpu` (about 1.6 times that in real time
+    on this console), `draws`, `present`, and with the mesh `| wmesh kept <n> shadow <n> of <shapes x 9>`. `kept` and
+    `shadow` should be near the Mac's: about 200 and 190 at the usual angle, `kept` up to about 1,500 looking far
+    ahead; with lighting off (boot 3) `shadow 0`. `undrawn` says how many frames the catch-up skipped.
+  - FFNx.log: `FF7_WORLDMESH_CULL=1 (unset: the default): external world mesh: ...` once (boot 4: `=0: ... FFNx's own
+    tests only`), and `External world mesh: loaded <n> shapes, <n> vertices, <n> textures (<n> files): parse <n> ms,
+    textures <n> ms, vertices <n> ms, upload <n> ms` at every load (expected at the
+    first entry, after the battle and after the town; not after the menu).
+  - The hitch lines at each entry to the map: how long the stop is, and how much of it is that load.
+  - Not expected: `runs interpreted` in FFNx.log, `External mesh: could not`, a new `atmosphere/crash_reports/` entry.
+- **After the last boot (Claude):** put back `config/env.txt`, `config/launcher.json` and the card's own
+  `game/save/save00.ff7`, unless the tester wants to keep the world map slots.
+- **Pass:** no crash; boot 1's world map logged; no ground or shadow missing in boot 2 that boot 4 shows; boot 5 runs. The
+  frame times are data: they say what merging the mesh's pieces (Task 20) has to win, and whether lighting (boot 3
+  against 2) or the pixels are the limit. If boot 4 shows ground that boot 2 lacks, `FF7_WORLDMESH_CULL=0` is the way
+  back and the place is a bug to fix. Then Claude records the numbers in `docs/NX_NOTES.md` ("Loading stops (S1c)", the
+  external world mesh paragraph).
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
