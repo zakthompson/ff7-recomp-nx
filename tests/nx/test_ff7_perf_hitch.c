@@ -236,6 +236,46 @@ int main(void)
         CHECK(HAS(win, " | tbuf+ 2 8.0MB 3.5ms") || HAS(win, " | tbuf+ 2 8.0MB 3.4ms"));
         CHECK(ff7r_perf_window_text(win, sizeof win) >= 0 && !HAS(win, "tbuf+"));   /* taken: the next window has none */
     }
+    /* S1c Task 33 (FFNx nx-0032, bgfx nx-0009): a load frame that waits for its texture uploads. The wait comes after the
+     * bgfx::frame that sent it: it is added to the load's own frame, and the next frame begins after it. The empty render
+     * frame sent for the wait is never presented: it is known, with nothing in it, so the hitch does not wait for it.
+     * The glFinish (events 24, 25) runs inside the load's submit. */
+    for (int again = 0; again < 2; again++) {   /* second time: a frame that is no hitch but for the wait */
+        const double load = again ? 45 - 16 : 200;   /* t is 16 ms past the last frame then */
+        t += load;
+        const uint32_t f = 100 + 40u * (uint32_t)again;
+        at_ms(t); ff7r_perf_frame(1, g_now, 0, 0);
+        bgfx_frame(t, t + 1, f);
+        at_ms(t + 1); ff7r_perf_bgfx_event(FF7R_PERF_RT_CMDS_BEGIN, 0, 0);
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_CMD_BEGIN, 11, 0);   /* bgfx CommandBuffer::CreateTexture */
+        at_ms(t + 41); ff7r_perf_bgfx_event(FF7R_PERF_RT_CMD_END, 11, 0);
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_CMDS_END, 0, 0);
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_SUBMIT_BEGIN, f, 0);
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_DRAIN_BEGIN, 0, 0);
+        at_ms(t + 45); ff7r_perf_bgfx_event(FF7R_PERF_RT_DRAIN_END, 0, 0);
+        at_ms(t + 50); ff7r_perf_bgfx_event(FF7R_PERF_RT_SUBMIT_END, 0, 0);
+        at_ms(t + 51);
+        bgfx_nx_frame_num = f + 1;                             /* the empty frame's number */
+        ff7r_perf_drain(50 * 1000000ull, 25, 18u << 20);
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_FLIP_BEGIN, 0, 0);   /* the load is presented */
+        at_ms(t + 52); ff7r_perf_bgfx_event(FF7R_PERF_RT_FLIP_END, 0, 0);
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_CMDS_BEGIN, 0, 0);
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_CMDS_END, 0, 0);
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_SUBMIT_BEGIN, f + 1, 0);
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_SUBMIT_END, 0, 0);
+        t += 51 + 16;                                          /* the next frame: 16 ms after the wait's end, and 1 before it */
+        for (uint32_t g = f + 2; g <= f + 13; g++, t += 16) {
+            CHECK(g > f + 11 || !ff7r_perf_hitch_pending());   /* the empty one counts among its next ten */
+            at_ms(t); ff7r_perf_frame(1, g_now, 0, 0);
+            bgfx_frame(t, t + 1, g);
+            render_frame(g, t + 1, 1, 2, 3);
+        }
+        h = take();
+        CHECK(HAS(h, again ? "frame 95.0 ms | work 44.0 limit 0.0 bgfx.frame 1.0 | timed 0.0 unattributed 44.0 | drain 25/18.0/50.0 finish 4.0\n"
+                           : "frame 250.0 ms | work 200.0 limit 0.0 bgfx.frame 0.0 | timed 0.0 unattributed 200.0 | drain 25/18.0/50.0 finish 4.0\n"));
+        CHECK(HAS(h, "hitch rt: submit 9.0 cmds 40.0 flip 1.0 | prev ") && HAS(h, " | next 10 max submit 9.0 cmds 40.0 flip 3.0 | cmds by type (+0): tex+ 1/40.0 "));
+        CHECK(strstr(h, "hitch mode") && !strstr(strstr(h, "hitch mode") + 1, "hitch mode"));   /* the frame after it is none */
+    }
     ff7_pathindex_init(0, pi_root, NULL);
     const char *const made[] = { "l", "f", "a" };
     for (int k = 0; k < 3; k++) { snprintf(p, sizeof p, "%s/%s", pi_root, made[k]); remove(p); }

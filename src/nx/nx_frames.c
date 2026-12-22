@@ -13,7 +13,7 @@ void nx_frames_add(nx_frames *f, uint64_t dt_us, int mode)
     int i = 0;
     while (i < f->nmodes && f->mode[i] != mode) i++;
     if (i == f->nmodes) {
-        if (i == NX_FRAMES_MODES) { f->dropped++; return; }
+        if (i == NX_FRAMES_MODES) { f->dropped++; f->last = 0; return; }
         f->nmodes++;
         f->mode[i] = mode;
     }
@@ -24,6 +24,24 @@ void nx_frames_add(nx_frames *f, uint64_t dt_us, int mode)
     if (dt_us > f->max_us[i]) f->max_us[i] = dt_us;
     if (f->nsamples[i] < NX_FRAMES_SAMPLES) f->sample_us[i][f->nsamples[i]++] = dt_us > 0xffffffffu ? 0xffffffffu : (uint32_t)dt_us;
     f->n[i]++;
+    f->last = i + 1;
+    f->last_us = dt_us;
+}
+
+void nx_frames_extend(nx_frames *f, uint64_t more_us)
+{
+    const int i = f->last - 1;
+    if (i < 0) return;
+    const uint64_t was = f->last_us, us = was + more_us;
+    int a = 0, b = 0;
+    while (a < NX_FRAMES_BUCKETS - 1 && was >= k_edges_us[a]) a++;
+    while (b < NX_FRAMES_BUCKETS - 1 && us >= k_edges_us[b]) b++;
+    f->bucket[i][a]--;
+    f->bucket[i][b]++;
+    if (was <= 25000 && us > 25000) f->over25[i]++;
+    if (us > f->max_us[i]) f->max_us[i] = us;
+    if (f->n[i] == f->nsamples[i]) f->sample_us[i][f->nsamples[i] - 1] = us > 0xffffffffu ? 0xffffffffu : (uint32_t)us;
+    f->last_us = us;
 }
 
 static int cmp_u32(const void *a, const void *b)
@@ -75,6 +93,8 @@ int nx_frames_window_due(const nx_frames_clock *c, uint64_t now, uint64_t freq, 
 }
 
 void nx_frames_clock_rebase(nx_frames_clock *c, uint64_t t) { c->last = c->win_start = t; }
+
+void nx_frames_clock_wait(nx_frames_clock *c, uint64_t ticks) { c->last += ticks; }
 
 int nx_frames_window_text(const nx_frames *f, char *buf, size_t n)
 {
@@ -350,6 +370,13 @@ static void put_ouncevk(char *t)
     put(t, "%s", line);
 }
 #endif
+
+void nx_frames_waited(uint64_t ticks)
+{
+    if (!g_started || g_off) return;
+    nx_frames_clock_wait(&g_clk, ticks);
+    nx_frames_extend(&g_f, ticks * 1000000ull / armGetSystemTickFreq());   /* a window that ended at this tick: not in its lines */
+}
 
 void nx_frames_tick(int mode)
 {

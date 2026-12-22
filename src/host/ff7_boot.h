@@ -41,6 +41,10 @@ void *ff7_platform_window(int *width, int *height);
  * game's sound paused. The headless runner returns NULL at once. */
 void *ff7_platform_frame_window(void);
 
+/* The renderer, after a frame it has sent: it then waited `ticks` (ff7r_perf_ticks) for the load's texture uploads
+ * (FF7_GL_LOAD_DRAIN). The Switch's frame log counts them to that frame; the headless runner has no such log. */
+void ff7_platform_frame_waited(uint64_t ticks);
+
 /* The second (companion) screen -- the AYN Thor's bottom display -- or NULL if the device
  * has none, or before its surface exists. */
 void *ff7_platform_companion_window(int *width, int *height);

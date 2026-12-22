@@ -667,6 +667,35 @@ static int test_frames(void)
         CHECK(nx_frames_window_text(&f, buf, sizeof buf) > 0 && strstr(buf, "mode 1 n 1") && strstr(buf, "\nnx: frames: mode 2 n 1"));
         CHECK(buf[strlen(buf) - 1] != '\n' && !strstr(buf, "took"));
     }
+    /* a load's wait for its uploads (FF7_GL_LOAD_DRAIN) belongs to the frame counted last: longer, not one more; and the
+     * clock's next frame begins after it */
+    nx_frames_reset(&f);
+    nx_frames_extend(&f, 50000);         /* a window that has no frame yet: nothing */
+    CHECK(f.nmodes == 0 && f.max_us[0] == 0);
+    nx_frames_add(&f, 16600, 3);
+    nx_frames_add(&f, 24000, 1);
+    nx_frames_extend(&f, 30000);
+    CHECK(nx_frames_line(&f, 1, buf, sizeof buf) > 0);
+    CHECK(strcmp(buf, "nx: frames: mode 1 n 1 p50 54.0ms p99 54.0ms max 54.0ms >25ms 1 (0/0/0/0/0/1 buckets)") == 0);
+    nx_frames_extend(&f, 1000);          /* over 25 ms already: counted once */
+    CHECK(f.over25[1] == 1 && f.max_us[1] == 55000 && f.n[1] == 1);
+    CHECK(nx_frames_line(&f, 0, buf, sizeof buf) > 0 && strstr(buf, "mode 3 n 1 p50 16.6ms"));
+    {
+        nx_frames_clock c;
+        nx_frames_clock_rebase(&c, 1000);
+        nx_frames_clock_wait(&c, 500);
+        CHECK(nx_frames_clock_step(&c, 2500, 1000000) == 1000 && c.win_start == 1000);
+    }
+    /* past the sample store: the counts stay right, the stored samples are other frames' */
+    nx_frames_reset(&f);
+    for (int i = 0; i < NX_FRAMES_SAMPLES + 1; i++) nx_frames_add(&f, 16600, 1);
+    nx_frames_extend(&f, 50000);
+    CHECK(f.max_us[0] == 66600 && f.over25[0] == 1 && f.sample_us[0][NX_FRAMES_SAMPLES - 1] == 16600);
+    /* a frame whose mode did not fit has no line to go to */
+    nx_frames_reset(&f);
+    for (int m = 0; m < NX_FRAMES_MODES + 1; m++) nx_frames_add(&f, 1000, m);
+    nx_frames_extend(&f, 50000);
+    CHECK(f.max_us[NX_FRAMES_MODES - 1] == 1000);
     /* a window over the sample store says so */
     nx_frames_reset(&f);
     for (int i = 0; i < NX_FRAMES_SAMPLES + 5; i++) nx_frames_add(&f, 16600, 1);

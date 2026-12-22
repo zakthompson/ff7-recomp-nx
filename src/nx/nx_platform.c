@@ -245,6 +245,8 @@ void *ff7_platform_frame_window(void)
     return g_nw;
 }
 
+void ff7_platform_frame_waited(uint64_t ticks) { nx_frames_waited(ticks); }
+
 void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads)
 {
     uint64_t total, free_b;

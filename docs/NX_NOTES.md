@@ -451,6 +451,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_PATH_INDEX_MAX_KB` | 8192 | Memory the index may hold (1 to 4194304); over it, folders not listed yet stay unlisted and are looked up on the card, with one `[paths] index cap reached` line. |
 | `FF7_GL_BUFRING` | 1 (Switch 1) | bgfx writes each dynamic buffer update through a ring of 3 GL buffers (`patches/bgfx/nx-0007`), so an update never waits for the GPU. `0`: stock. Ignored on Switch 2 (Vulkan). |
 | `FF7_GL_TRANSIENT_RING` | 1 (Switch 1) | bgfx's transient vertex and index buffers (the frame's overlay draws: quick menu, banners, booster icons, the `alt` label; the instance data too) are written through a ring of 3 GL buffers sized to the bytes used (`patches/bgfx/nx-0008`), not deleted and made again at the full 6 MB + 2 MB in every frame that uses one. A GL buffer is written at least 3 render frames after the frame it was drawn from in (the bound nx-0007 uses: the GPU at most 2 frames behind), in fact 6 (each of bgfx's two Frame objects has its own pair). Memory: the 3 GL buffers of each of the 4 transient buffers start small (a 256 KB step, up to the full size) in place of 16 MB held at once, and grow with the biggest frame; nothing is copied on the CPU. `FF7_PERF`'s `res` line gets `\| tbuf+ N MB ms` (the GL buffers made). `0`: bgfx's own. One line at start-up. Ignored on Switch 2 (Vulkan). The Mac build does not compile the OpenGL ES path: only the console shows the time saved. |
+| `FF7_GL_LOAD_DRAIN` | 1 (Switch 1) | After a load frame that made many textures the game waits for their uploads at once, while the old picture still shows, not in the two frames after it (`src/host/ff7_load_drain.h`, `patches/bgfx/nx-0009`, `patches/ffnx/nx-0032`; "Texture uploads after a load", below). `0`: it never waits there. Anything else: the default, with a note. One line at start-up; one more, once, if the limit is reached. Ignored on Switch 2 (Vulkan). |
 | `FF7_GL_NOFINISH` | 1 (Switch 1) | bgfx's `flip()` skips its `glFinish` after the swap. `0` stock, `alt` every second battle (an experiment). Only useful with the ring on; skipping alone just moves the stall to the buffer update. Ignored on Switch 2. |
 | `FF7_BATTLE_CLOCK` | 2 (Switch 1) | Handheld battles run the GPU at 384 MHz (apm `0x00020004`, 1020/384/1331.2) and boost to 460.8 MHz (`0x92220008`, 1020/460.8/1331.2) while frames run late: 3 of the last 30 drawn frames late (below); back to 384 after 5 s without a late frame; at most one change per 500 ms; leaving the battle sets stock at once. `1`: 384 MHz, no boost. `0`: stock everywhere. Anything else: the default, with one line. Fields, menus and the world map stay at the stock configuration read at start-up, which every exit path sets back. Docked, nothing is set. Off when `FF7_PERF_APM_ALT` is set (the experiment wins, one line). Each battle logs `nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s) judged`; with `FF7_PERF=1` each change is logged too, and `tools/nx/perf_report.py` sums the battles. Ignored on Switch 2. `src/nx/nx_perf.c` (the rules), `src/nx/nx_perf_sys.c` (the apm calls). |
 | `FF7_TEXKEEP_MB` | 64 | Mod replacement textures kept on the GPU after the game frees them, so a return to a field does not decode them again (`patches/ffnx/nx-0024`). 0 off, up to 2048. |
@@ -604,6 +605,27 @@ mod's ground comes in thousands of small pieces.
 - With FF7_PERF=1 the frame line's `wmesh` part ends in `draws <picture>+<shadow map>`: the draws those pieces took.
 - `FF7_WORLDMESH_MERGE: <n> of <n> shapes may be drawn together, <n> on their own (...)` in FFNx.log, once per load.
 Console check for both: Q-S1c-17.
+
+Texture uploads after a load (S1c Task 33, `FF7_GL_LOAD_DRAIN`). bgfx makes textures on its render thread, one frame behind the
+game. After a field's first visit that took 52-55 ms, and freeing what the driver had copied from made the next frame's submit
+36-43 ms long. The game waited for both: 56-58 ms, then 52-60 ms, each a slow frame in play. Now it waits in the load frame.
+- **Which frame.** 8 textures or 2 MB made since the last frame, and 50 ms or more since that frame was sent, so it was a stop already. Play
+  never waits: a texture animation or a battle effect makes its textures in far shorter frames. In Switch 1's logs each of the 102
+  load frames with 8 or more textures took over 50 ms. Never in the quick menu's held frame, in a movie, or in the first
+  frame after a save state was loaded.
+- **What happens.** That frame is sent with a flag of its own: the render thread makes the textures and calls `glFinish`, which
+  also frees the driver's copies. Then the game sends an empty `BGFX_FRAME_FLUSH` frame. `bgfx::frame` returns when the render thread is
+  done with the frame before, so the game waits there. The empty frame draws nothing and is not presented.
+- **Counted on the game thread**, where the textures are asked for, not on the render thread: there the answer would come a frame
+  late, when the slow frame has begun. bgfx puts each creation into the batch of the next `bgfx::frame`, so the count is exact.
+- **The limit.** A mod that makes that much in every frame, all of them slow, gets 8 waits. Then there are none until 60 frames in a
+  row made little. One line says so.
+- **In the logs** the wait belongs to the load's frame, in `nx: frames:` as in FF7_PERF: the hitch line ends in
+  `| drain <textures>/<MB>/<ms> finish <ms>` (the wait on the game thread, then the `glFinish` on the render thread). `perf_report.py` counts them.
+  Without this the wait would show as the next frame's.
+- Mac: the build has no OpenGL ES and its renderer draws nothing. `FF7_GL_LOAD_DRAIN=1` runs the FFNx half there, with
+  `FF7_TEST_DRAIN_STOP_MS` in place of the 50 ms, and a line in FFNx.log for each wait.
+Console check: Q-S1c-18.
 
 Between visits (S1c Task 28, `FF7_WORLDMESH_KEEP`, `patches/ffnx/nx-0031`). The game leaves the world map for every battle and
 every town (not for its menu), and FFNx unloaded the mesh then and loaded all of it again at the return: 2.7 s on the game

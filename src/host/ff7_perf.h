@@ -110,6 +110,10 @@ typedef struct ff7r_perf_bgfx {
     int gpu_timer;                                        /* bgfx_nx_perf_gpu_timer (patches/bgfx/nx-0005) */
 } ff7r_perf_bgfx;
 void ff7r_perf_bgfx_frame(uint64_t t0, const ff7r_perf_bgfx *s);
+/* A load's frame waited for its texture uploads (FFNx nx-0032, FF7_GL_LOAD_DRAIN), right after its bgfx::frame: the wait in
+ * ticks, the textures it had made and their bytes. The wait is counted to that frame, and the next one begins after it.
+ * On the hitch line as "drain". */
+void ff7r_perf_drain(uint64_t ticks, uint32_t textures, uint64_t bytes);
 /* A texture loaded from a file on the game thread (FFNx createTextureHandle, createTextureLibPng: mod textures): t0
  * before it, the decoded size; png: a PNG decode (createTextureLibPng). */
 void ff7r_perf_tex(uint64_t t0, uint64_t bytes, int png);
@@ -186,6 +190,8 @@ enum {
     FF7R_PERF_RT_CMD_BEGIN, FF7R_PERF_RT_CMD_END,         /* one resource command (a: bgfx's CommandBuffer::Enum) */
     FF7R_PERF_RT_TBUF_BEGIN, FF7R_PERF_RT_TBUF_END,       /* a frame's transient buffer update (OpenGL ES, nx-0008); end:
                                                              a the GL buffers made or grown, b their bytes */
+    FF7R_PERF_RT_DRAIN_BEGIN, FF7R_PERF_RT_DRAIN_END,     /* the glFinish after a load's texture uploads (OpenGL ES, nx-0009),
+                                                             inside the submit pair */
     FF7R_PERF_RT_N
 };
 void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b);

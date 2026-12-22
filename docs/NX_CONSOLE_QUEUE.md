@@ -1537,16 +1537,19 @@ time. The aim is 60 at every camera angle.
   384 MHz on the map while lit, then opaque pieces without blending (addendum 13). Ground missing: which of the two knobs at 0 brings
   it back says where the fault is.
 
-### Q-S1c-18: back on the world map without loading its mesh again (Task 28; Tasks 33 and 32 add their parts; the external mesh mod, lighting on; FF7_PERF=1; two boots, about 25 minutes)
+### Q-S1c-18: back on the world map without loading its mesh again (Task 28; Task 33: the frames after a load; Task 32 adds its part; the external mesh mod, lighting on; FF7_PERF=1; two boots, about 35 minutes)
 
-Status: **open** (queued 2026-12-22, S1c loading stops Task 28). Handheld, stock clocks. When: on the next card built
-at or after the Task 28 commit; after Q-S1c-17, or with it on one card.
+Status: **open** (queued 2026-12-22, S1c loading stops Tasks 28 and 33). Handheld, stock clocks. When: on the next card built
+at or after the Task 33 commit; after Q-S1c-17, or with it on one card.
 
 Why: every battle and every town on the way unloaded the mod's world mesh, and the return loaded it again: a frame of 2.7 s, then one
 of 3.9 s. Task 28 keeps it. The Mac headless run shows that it is used again after towns, battles and save states, and that memory
 does not grow; it cannot show the console's times or its memory.
+Task 33: after a change of place two frames of 56-60 ms followed, in play, while the load's textures were still being made. That wait
+is now part of the load (`FF7_GL_LOAD_DRAIN`). The Mac has no OpenGL ES: only the console can show that it helps and that every
+picture is right.
 - **Build (Claude, at queue time; heavy, run it alone):** as Q-S1c-17's build line, from a fresh Switch 1 kit made at or after the
-  Task 28 commit (the same `--out build/q-switch1`: the lift is reused). No shader and no other card file changed for Task 28.
+  Task 33 commit (the same `--out build/q-switch1`: the lift is reused). No shader and no other card file changed for Tasks 28 and 33.
 - **Card (Claude, over FTP):** as Q-S1c-17's card step. `config/env.txt`: `FF7_PERF=1`, and boot 2's line below; no other `FF7_*`
   test line.
 - **The tester's steps.** Q-S1c-17's safety rules: no save state on the map, never save over slot 1, no docking during a boot.
@@ -1555,7 +1558,7 @@ does not grow; it cannot show the console's times or its memory.
   | Boot | Setting | Who sets it |
   |---|---|---|
   | 1 | none | - |
-  | 2, short | `FF7_WORLDMESH_KEEP=0` in `config/env.txt` | Claude, over FTP |
+  | 2, short | `FF7_WORLDMESH_KEEP=0` and `FF7_GL_LOAD_DRAIN=0` in `config/env.txt` | Claude, over FTP |
 
   1. Boot 1. Continue, slot 2, OK (A) until the player can move, walk **down** first. Walk about for half a minute. Look at the ground
      and the shadows, so that you can compare.
@@ -1564,9 +1567,13 @@ does not grow; it cannot show the console's times or its memory.
   3. The town (Kalm) and back. The same.
   4. Now battles and the town in any order until the map has returned **ten times** in all. Say if a return is slower than the others, or
      if anything looks different from the first visit.
-  5. Quit to launcher **from the map**, Exit, ftpd, "boot 1 done".
-  6. Boot 2, five minutes: the map, one battle and back, the town and back. Both returns should take as long as they used to (6 s
-     or so). Quit to launcher, Exit, ftpd.
+  5. Task 33, in the town: go into **three houses or rooms you have not been in during this boot**, and out of each again: three first
+     visits, three returns. Walk on at once each time. Look at the first second after each change: a texture that is wrong, black, missing or
+     flickers, a flash of another picture, a jerk as Cloud starts to walk. Say which door. Then back to the map.
+  6. Quit to launcher **from the map**, Exit, ftpd, "boot 1 done".
+  7. Boot 2, ten minutes: the map, one battle and back, the town and back. Both returns should take as long as they used to (6 s
+     or so). In the town the **same three doors**, in and out, in the same order. Say if the start after each change is less smooth than in
+     boot 1, or the black screen shorter, and if anything looked wrong in one boot and not in the other. Quit to launcher, Exit, ftpd.
 - **What Claude reads** (strings checked against `patches/ffnx/nx-0031-external-world-mesh-kept.patch` and `src/nx/nx_heap.c` on 2026-12-22):
   - FFNx.log, once: `FF7_WORLDMESH_KEEP=1 (unset: the default): external world mesh: it stays loaded when the map is left, while there is
     memory for it` (boot 2: `FF7_WORLDMESH_KEEP=0: external world mesh: loaded again at every return to the map`).
@@ -1583,9 +1590,26 @@ does not grow; it cannot show the console's times or its memory.
   - `nx: frames: mode 2 ...` and `nx: perf: hitch mode ...` after each return: boot 2 has frames of about 2,700 and 3,900 ms, boot 1 what is
     left without the mesh. `res:` of the window: `tex+` without the mesh's 359.
   - Not expected: a new `atmosphere/crash_reports/` entry (the textures are now freed at the exit, before the renderer goes down).
+  - Task 33 (strings checked against `src/nx/nx_perf_sys.c`, `src/nx/nx_perf.c` and `patches/ffnx/nx-0032-load-texture-uploads-drained.patch` on
+    2026-12-22), nx.log, once at the start: boot 1 `nx: perf: load drain: FF7_GL_LOAD_DRAIN=1 (unset: Switch 1's default): after a frame of
+    50 ms or more that made 8 textures or 2 MB, the game waits for their uploads at once (not in the next two frames)`; boot 2 `nx: perf:
+    load drain: FF7_GL_LOAD_DRAIN=0: off: the two frames after a load wait for its texture uploads`.
+  - Boot 1: the hitch line of each load ends in `| drain <textures>/<MB>/<ms> finish <ms>` (after `unattributed`). `ms` is what the load
+    is longer by: about 50-85 expected for a field. `finish` is the render thread's `glFinish`, a part of it. The load frame's
+    `frame` holds the wait, `work` does not. The map's first entry has one of about 5,600 ms (the mesh's textures).
+  - The two frames after each of the six changes of place. Boot 2: `nx: perf: hitch mode 0 ...` lines of 50-60 ms with `bgfx.frame`
+    30-51 right after the load's line. Boot 1: none (about 17-20 ms, then 21-30, so no hitch line for them); in `nx: frames: mode 0`
+    the last buckets hold the loads alone. If the second one is still over 33 ms, its `rt submit` says what is left (the
+    textures' first draw).
+  - Boot 2 has no `drain` on any line.
+  - Not expected: a `drain` in a frame that is no load (walking, inside a battle, the menu); one in the quick menu or in a movie; `ffnx:
+    FF7_GL_LOAD_DRAIN: 8 load frames close together waited for their texture uploads, and the next one made ...`. `nx: perf: load drain:
+    ... not understood` means a wrong line in `env.txt`. `tools/nx/perf_report.py logs/nx.log` counts the waits.
 - **After the last boot (Claude):** put back `config/env.txt` and the card's `save00.ff7`.
 - **Pass:** ten returns, one load, the picture as at the first visit, no trend in the free memory, a clean exit from the map. Then Claude
-  records the return's length and the memory in `docs/NX_NOTES.md` ("Between visits").
+  records the return's length and the memory in `docs/NX_NOTES.md` ("Between visits"). Task 33: no 50-60 ms frame after a change of place in
+  boot 1, no wrong texture the tester sees there and not in boot 2; the numbers go to "Texture uploads after a load". A wrong picture
+  in boot 1 only: `FF7_GL_LOAD_DRAIN=0` is the way back.
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 

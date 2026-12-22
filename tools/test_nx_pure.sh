@@ -80,6 +80,10 @@ fi
 # files each map and story step asks for, every pair of them the same or not, the memory and texture numbers to the byte, when to look
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_world_keep.c" -o "$O/test_world_keep"
 "$O/test_world_keep"
+# src/host/ff7_load_drain.h (FF7_GL_LOAD_DRAIN, patches/ffnx/nx-0032: a load's texture uploads end inside the load frame): the
+# threshold and the stop to the unit, never held, in a movie or after a save state, and the limit on frames that load for ever
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_load_drain.c" -o "$O/test_load_drain"
+"$O/test_load_drain"
 # src/host/ff7_light.h (patches/ffnx/nx-0027 and nx-0028: FFNx's lights on the CPU side): the world map's model lights under
 # an external mesh's camera; FF7_LIGHT_LEAN: the knob, its turns, which draws the lean program takes, its uniforms (the lean
 # formula against FFNx's), the light's box (whole texels, growth, what the camera sees)

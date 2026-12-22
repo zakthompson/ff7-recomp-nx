@@ -397,3 +397,18 @@ def test_tbuf_part_of_the_res_line():
     assert "tbuf: 204 GL buffers made 1603.0MB 591.3ms of transient buffer updates (1.02 a frame)" in out
     r = mod.analyse([mode.format(100), res.format(""), interp])
     assert "tbuf:" not in "\n".join(mod.report(r))
+
+
+def test_hitch_drain():
+    """S1c Task 33 (FF7_GL_LOAD_DRAIN): a load frame that waited for its texture uploads has "| drain n/MB/ms finish ms" on
+    its first line; the report counts them, and a hitch without it reads as before"""
+    head = ("nx: perf: hitch mode 0 field 124 battle 324 frame {} ms | work 490.5 limit 0.0 bgfx.frame 16.1 | timed 418.7 "
+            "unattributed 71.8{}")
+    mod = load()
+    r = mod.analyse([head.format("560.0", " | drain 25/18.0/53.4 finish 4.2"), head.format("506.6", "")])
+    a, b = r["hitches"]
+    assert a["drain"] == (25, 18.0, 53.4, 4.2) and a["frame"] == 560.0 and a["unattr"] == 71.8
+    assert "drain" not in b
+    assert ("waited for their texture uploads: 1, avg/max 53/53 ms (the GPU's finish avg 4 ms), avg 25 textures of 18.0 MB"
+            in "\n".join(mod.report(r)))
+    assert "waited for their" not in "\n".join(mod.report(mod.analyse([head.format("506.6", "")])))

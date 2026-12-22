@@ -18,6 +18,8 @@
  *     ring of 3 GL buffers while bgfx_nx_gl_bufring (patches/bgfx/nx-0007) is set: set once here;
  *   - FF7_GL_TRANSIENT_RING (Switch 1; independent of FF7_PERF; default 1): bgfx writes each frame's transient buffer
  *     update through a ring of 3 GL buffers while bgfx_nx_gl_tring (patches/bgfx/nx-0008) is set: set once here;
+ *   - FF7_GL_LOAD_DRAIN (Switch 1; independent of FF7_PERF; default 1): FFNx waits for a load's texture uploads inside
+ *     the load frame while bgfx_nx_gl_load_drain (patches/bgfx/nx-0009) is set: set once here;
  *   - FF7_BATTLE_CLOCK (S1c Task 14, Switch 1; independent of FF7_PERF; default 2): the battle clock policy. The game
  *     thread decides each drawn frame which configuration the battle wants (nx_perf.h nx_bclk: the battle count above,
  *     and whether the frame was late, from its interval and the frame limiter's stamps) and publishes it in one atomic;
@@ -32,6 +34,7 @@
 #include "nx_log.h"
 #include "nx_perf.h"
 #include "nx_perf_sys.h"
+#include "ff7_load_drain.h"
 #include "ff7_perf.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -517,6 +520,44 @@ void nx_perf_tring_setup(void)
     else
         nx_logf("nx: perf: tring: FF7_GL_TRANSIENT_RING=0: stock: bgfx deletes and makes its 6 MB + 2 MB transient "
                 "buffers in every frame that uses one");
+#endif
+}
+
+/* ---- FF7_GL_LOAD_DRAIN: a load's texture uploads end inside the load frame (Switch 1) ---- */
+
+/* patches/bgfx/nx-0009 (bgfx.cpp): non-zero, FFNx (patches/ffnx/nx-0032) waits after a load frame until the render thread
+ * and the GPU are done with its textures; read on the game thread at each frame, so it is set once, here, before that
+ * thread starts */
+extern int bgfx_nx_gl_load_drain;
+
+void nx_perf_ldrain_setup(void)
+{
+    const char *e = getenv("FF7_GL_LOAD_DRAIN");
+#ifdef __SWITCH2__
+    if (e && *e)
+        nx_logf("nx: perf: load drain: FF7_GL_LOAD_DRAIN=%s: ignored: Switch 2 renders with Vulkan (its uploads do not hold "
+                "the next frames up)", e);
+#else
+    int v = NX_PERF_LDRAIN_DEFAULT;
+    const char *how = " (Switch 1's default)";
+    if (!e || !*e) {
+        how = " (unset: Switch 1's default)";
+    } else {
+        v = nx_perf_bufring_parse(e);
+        if (v < 0) {
+            nx_logf("nx: perf: load drain: FF7_GL_LOAD_DRAIN=%s: not understood (0 or 1)", e);
+            v = NX_PERF_LDRAIN_DEFAULT;
+        } else {
+            how = "";
+        }
+    }
+    __atomic_store_n(&bgfx_nx_gl_load_drain, v, __ATOMIC_RELAXED);
+    if (v)
+        nx_logf("nx: perf: load drain: FF7_GL_LOAD_DRAIN=1%s: after a frame of %u ms or more that made %u textures or %u MB, "
+                "the game waits for their uploads at once (not in the next two frames)", how, FF7_LD_STOP_US / 1000u,
+                FF7_LD_TEXTURES, (unsigned)(FF7_LD_BYTES >> 20));
+    else
+        nx_logf("nx: perf: load drain: FF7_GL_LOAD_DRAIN=0: off: the two frames after a load wait for its texture uploads");
 #endif
 }
 

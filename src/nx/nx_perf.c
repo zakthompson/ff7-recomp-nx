@@ -493,7 +493,7 @@ void nx_perf_hitch_rt(nx_perf_hitch *h, const nx_perf_rtf *r)
 
 int nx_perf_hitch_is(const nx_perf_hitch *h)
 {
-    if (h->interval_us > NX_PERF_HITCH_US) return 1;
+    if (h->interval_us > NX_PERF_HITCH_US || h->drain.n) return 1;
     return h->rt_n > 0 && (uint64_t)h->own.submit_us + h->own.cmds_us + h->own.flip_us > NX_PERF_HITCH_US;
 }
 
@@ -516,6 +516,8 @@ int nx_perf_hitch_text(const nx_perf_hitch *h, char *buf, size_t n)
     if (h->battle >= 0) outf(&o, "%d", h->battle); else outf(&o, "-");
     outf(&o, " frame %.1f ms | work %.1f limit %.1f bgfx.frame %.1f | timed %.1f unattributed %.1f", ms(h->interval_us),
          ms(h->work_us), ms(h->limit_us), ms(h->frame_us), ms(h->timed_us), ms(unattr));
+    if (h->drain.n) outf(&o, " | drain %u/%.1f/%.1f finish %.1f", (unsigned)h->drain.n, mb(h->drain.bytes),
+                         ms(h->drain.sum_us), ms(h->own.drain_us));
     outf(&o, "\nnx: perf: hitch files:");
     for (int k = NX_PERF_F_FOPEN; k <= NX_PERF_F_SCAN; k++) fop_out(&o, h, k, 1);
     fop_out(&o, h, NX_PERF_F_WRITE, 0);

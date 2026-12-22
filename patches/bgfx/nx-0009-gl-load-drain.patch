@@ -1,0 +1,123 @@
+diff --git a/include/bgfx/defines.h b/include/bgfx/defines.h
+index 4a9d70902..b87671f43 100644
+--- a/include/bgfx/defines.h
++++ b/include/bgfx/defines.h
+@@ -605,6 +605,7 @@
+ #define BGFX_FRAME_DEBUG_CAPTURE                  UINT8_C(0x01) //!< Capture frame with graphics debugger.
+ #define BGFX_FRAME_DISCARD                        UINT8_C(0x02) //!< Discard all draw calls.
+ #define BGFX_FRAME_FLUSH                          UINT8_C(0x04) //!< Execute all rendering commands without presenting the backbuffer.
++#define BGFX_FRAME_NX_DRAIN                       UINT8_C(0x80) //!< ff7-recomp-nx nx-0009: wait for the GPU once the frame's resource commands ran (OpenGL ES on Switch 1; no other renderer reads it).
+ 
+ 
+ /// Blend function separate.
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index 634e36ad6..575a6172c 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -36,6 +36,15 @@ extern "C" { int bgfx_nx_gl_bufring = 0; }
+ // NxTransRingGL), not by deleting and making the whole buffer. The host sets it once, before the game thread starts;
+ // the renderer reads it at each such update. No other renderer reads it.
+ extern "C" { int bgfx_nx_gl_tring = 0; }
++// ff7-recomp-nx nx-0009 (FF7_GL_LOAD_DRAIN, Switch 1's OpenGL ES): non-zero, FFNx ends a load's texture uploads inside the
++// load frame (patches/ffnx/nx-0032): it sends that frame with BGFX_FRAME_NX_DRAIN, and an empty BGFX_FRAME_FLUSH frame
++// after it. bgfx itself never reads this: the flag travels with the Frame, so the render thread waits in the very frame
++// that was meant. The host sets it once, before the game thread starts.
++extern "C" { int bgfx_nx_gl_load_drain = 0; }
++// ... and what tells FFNx that a frame is such a load: the textures made with their data since the last Context::frame, and
++// that data's bytes. Counted in Context::createTexture, on the API thread, so they are exactly the CreateTexture commands
++// the next bgfx::frame hands to the render thread; read there, right before it.
++extern "C" { uint32_t bgfx_nx_tex_made = 0; uint64_t bgfx_nx_tex_made_bytes = 0; }
+ // ff7-recomp-nx nx-0006: the frame number the last Context::frame returned (the API thread writes it; the host reads it
+ // on that thread right after bgfx::frame). The render thread's submit event (4) carries the same number for the frame
+ // it renders, and each resource command is timed by type (20/21, a: its CommandBuffer::Enum), so the host can pair a
+@@ -2994,6 +3003,7 @@ namespace bgfx
+ 
+ 		m_submit->m_capture = 0 != (_flags & BGFX_FRAME_DEBUG_CAPTURE);
+ 		m_submit->m_flush   = 0 != (_flags & BGFX_FRAME_FLUSH);
++		m_submit->m_nxDrain = 0 != (_flags & BGFX_FRAME_NX_DRAIN);   // ff7-recomp-nx nx-0009
+ 
+ 		const bool present = !m_submit->m_flush;
+ 
+@@ -3017,6 +3027,8 @@ namespace bgfx
+ 		m_encoder[0].begin(m_submit, 0);
+ 
+ 		bgfx_nx_frame_num = frameNum;   // ff7-recomp-nx nx-0006
++		bgfx_nx_tex_made       = 0;     // ff7-recomp-nx nx-0009: they went with this frame
++		bgfx_nx_tex_made_bytes = 0;
+ 
+ 		return frameNum;
+ 	}
+diff --git a/src/bgfx_p.h b/src/bgfx_p.h
+index 09794dbcc..b1d1602b7 100644
+--- a/src/bgfx_p.h
++++ b/src/bgfx_p.h
+@@ -65,6 +65,10 @@
+ #	define BGFX_PROFILER_SET_CURRENT_THREAD_NAME(_name) BX_NOOP()
+ #endif // BGFX_PROFILER_SCOPE
+ 
++// ff7-recomp-nx nx-0009 (bgfx.cpp): the textures made with their data since the last Context::frame, and its bytes
++extern "C" uint32_t bgfx_nx_tex_made;
++extern "C" uint64_t bgfx_nx_tex_made_bytes;
++
+ namespace bgfx
+ {
+ #if BX_COMPILER_CLANG_ANALYZER
+@@ -4142,6 +4146,7 @@ namespace bgfx
+ 			, m_latencyFrameId(0)
+ 			, m_capture(false)
+ 			, m_flush(false)
++			, m_nxDrain(false)
+ 			, m_needBindDedup(false)
+ 			, m_numUsedViews(0)
+ 			, m_peakViews(0)
+@@ -4382,6 +4387,7 @@ namespace bgfx
+ 			m_cmdPost.start();
+ 			m_capture = false;
+ 			m_flush   = false;
++			m_nxDrain = false;   // ff7-recomp-nx nx-0009
+ 			m_numScreenShots = 0;
+ 			m_frameNum = frameNum;
+ 			m_latencyFrameId = 0;
+@@ -4581,6 +4587,7 @@ namespace bgfx
+ 
+ 		bool m_capture;
+ 		bool m_flush;
++		bool m_nxDrain;   // ff7-recomp-nx nx-0009: BGFX_FRAME_NX_DRAIN
+ 		bool m_needBindDedup;
+ 
+ 		uint64_t m_viewUsed[kViewUsedWords];
+@@ -7712,6 +7719,14 @@ namespace bgfx
+ 			cmdbuf.write(_skip);
+ 			cmdbuf.write(_external);
+ 
++			// ff7-recomp-nx nx-0009: made with its data. Not a render target or one filled later (nor an image file parsed
++			// here, whose size is not known: FFNx parses its own)
++			if (0 != imageContainer.m_size)
++			{
++				bgfx_nx_tex_made++;
++				bgfx_nx_tex_made_bytes += imageContainer.m_size;
++			}
++
+ 			setDebugNameForHandle(handle);
+ 
+ 			return handle;
+diff --git a/src/renderer_gl.cpp b/src/renderer_gl.cpp
+index fe3128891..02fad1724 100644
+--- a/src/renderer_gl.cpp
++++ b/src/renderer_gl.cpp
+@@ -9325,6 +9325,15 @@ namespace bgfx { namespace gl
+ 	void RendererContextGL::submit(Frame* _render, const ClearQuad& _clearQuad, const MipGen& /*_mipGen*/, TextVideoMemBlitter& _textVideoMemBlitter)
+ 	{
+ #if BX_PLATFORM_NX
++		if (_render->m_nxDrain)
++		{
++			// ff7-recomp-nx nx-0009 (FF7_GL_LOAD_DRAIN): the frame's resource commands have just run, and they made a load's
++			// textures. Wait until the GPU has copied them: the driver then frees the buffers it copied from, here and not in the
++			// next frame's submit. The perf hook's events 24 and 25 (FF7R_PERF_RT_DRAIN_BEGIN / _END) time it.
++			nxTransPerf(24, 0, 0);
++			GL_CHECK(glFinish() );
++			nxTransPerf(25, 0, 0);
++		}
+ 		++s_nxBufFrame;   // ff7-recomp-nx nx-0007: the next frame's first dynamic update moves each ring on
+ #endif // BX_PLATFORM_NX
+ 

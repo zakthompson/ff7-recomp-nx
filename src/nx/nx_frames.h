@@ -25,10 +25,15 @@ typedef struct nx_frames {
     uint64_t max_us[NX_FRAMES_MODES];
     uint32_t sample_us[NX_FRAMES_MODES][NX_FRAMES_SAMPLES];
     uint32_t dropped;            /* frames whose mode did not fit */
+    int      last;               /* 1 + the slot of the frame added last (0: none, or its mode did not fit) */
+    uint64_t last_us;            /* ... and its time */
 } nx_frames;
 
 void nx_frames_reset(nx_frames *f);
 void nx_frames_add(nx_frames *f, uint64_t dt_us, int mode);
+/* The frame added last took more_us longer (a load's wait for its texture uploads, which comes after the frame's tick).
+ * Nothing when the window has no frame yet. */
+void nx_frames_extend(nx_frames *f, uint64_t more_us);
 /* The line for the i-th mode seen (0 <= i < f->nmodes):
  *   nx: frames: mode M n N p50 X.Xms p99 Y.Yms max Z.Zms >25ms K (b0/b1/b2/b3/b4/b5 buckets)
  * Returns the length, or 0 when i is out of range or the buffer is too small. */
@@ -44,6 +49,8 @@ typedef struct nx_frames_clock { uint64_t last, win_start; } nx_frames_clock;
 uint64_t nx_frames_clock_step(nx_frames_clock *c, uint64_t now, uint64_t freq);
 int nx_frames_window_due(const nx_frames_clock *c, uint64_t now, uint64_t freq, unsigned seconds);
 void nx_frames_clock_rebase(nx_frames_clock *c, uint64_t t);
+/* The last step's frame took `ticks` longer: the next one begins after them. The window's end does not move. */
+void nx_frames_clock_wait(nx_frames_clock *c, uint64_t ticks);
 /* All modes' lines in one buffer, newline-separated, no newline at the end. Returns the length. */
 int nx_frames_window_text(const nx_frames *f, char *buf, size_t n);
 
@@ -117,6 +124,9 @@ void nx_frames_apm_armed(void);
  * after every bgfx::frame, for its surface-size check): the first call after a drawn frame's tick stamps the end of
  * that frame's bgfx::frame, which the next tick hands to the battle clock (nx_perf_sys_mode). Other calls are ignored. */
 void nx_frames_bgfx_done(void);
+/* The game thread, after a drawn frame's bgfx::frame: it then waited `ticks` for the load's texture uploads
+ * (FF7_GL_LOAD_DRAIN, ff7_platform_frame_waited). The frame log counts them to the frame just drawn, not to the next. */
+void nx_frames_waited(uint64_t ticks);
 
 /* nx_main's pump (every 100 ms while the game runs): the work the game thread asks of the main thread. The clocks line
  * ("nx: clocks cpu C MHz gpu G MHz emc E MHz (clkrst rc 0x..)"), asked for at the first window, is read and logged here

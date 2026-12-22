@@ -352,6 +352,7 @@ typedef struct nx_perf_rtf {
     uint32_t submit_us, cmds_us, flip_us;
     uint32_t cmd_n[NX_PERF_CMD_N], cmd_us[NX_PERF_CMD_N];
     uint64_t tex_bytes, upd_bytes;
+    uint32_t drain_us;               /* the glFinish after a load's texture uploads (bgfx nx-0009), inside submit_us */
 } nx_perf_rtf;
 typedef struct nx_perf_hitch_op { uint32_t us; uint8_t kind, fail; char path[NX_PERF_HITCH_PATHLEN]; } nx_perf_hitch_op;
 typedef struct nx_perf_hitch {
@@ -367,6 +368,8 @@ typedef struct nx_perf_hitch {
     nx_perf_io pgen;                 /* the battle's .p regeneration (FFNx nx-0025: the call at graphics_render_sub_68A638
                                         + 0xD3, 0x670DA4), its whole span */
     uint32_t pmem_create, pmem_read; /* generated .p files created in, and read from, memory (FFNx nx-0025) */
+    nx_perf_io drain;                /* a load's wait for its texture uploads (FFNx nx-0032), after the frame was sent: the
+                                        textures made (n), their bytes, the wait. In interval_us, not in work_us */
     uint64_t interp_us;
     int nops;
     nx_perf_hitch_op op[NX_PERF_HITCH_OPS];
@@ -388,10 +391,14 @@ void nx_perf_hitch_file(nx_perf_hitch *h, int kind, uint64_t us, int fail, const
 void nx_perf_hitch_rt_prev(nx_perf_hitch *h, const nx_perf_rtf *r, int at);
 /* The next render frame (its own first). */
 void nx_perf_hitch_rt(nx_perf_hitch *h, const nx_perf_rtf *r);
-/* Whether it is a hitch: the interval, or its own render frame's commands + submit + flip, over NX_PERF_HITCH_US. */
+/* Whether it is a hitch: the interval, or its own render frame's commands + submit + flip, over NX_PERF_HITCH_US, or any
+ * wait for a load's texture uploads. */
 int nx_perf_hitch_is(const nx_perf_hitch *h);
 /* The hitch's lines, newline-separated, no newline at the end (ms; n/ms counts and times; MB):
  *   nx: perf: hitch mode M field F battle B frame I ms | work W limit L bgfx.frame B | timed T unattributed U
+ *             [ | drain n/MB/ms finish F]
+ *             (drain: only when the frame waited for its texture uploads, FF7_GL_LOAD_DRAIN: the textures made, their size,
+ *             the wait on the game thread, which I holds and W does not; F: the render thread's glFinish, in its submit)
  *   nx: perf: hitch files: fopen n/ms (fail n) stat n/ms (fail n) access n/ms (fail n) find n/ms (fail n)
  *             scan n/ms (fail n) write n/ms close n/ms seek n absent n list n/ms (untyped n) | map n/ms (rel n/ms,
  *             missing n) | mod stat n/ms extract n/MB/ms | pgen n/ms pmem c/r | reads n/MB/ms |
@@ -433,6 +440,11 @@ int nx_perf_nofinish_skip(int setting, int in_battle, unsigned k);
  * The setting's text is read with nx_perf_bufring_parse: "1" (Switch 1's default: unset, empty or not understood), the
  * ring; "0": stock. */
 #define NX_PERF_TRING_DEFAULT 1
+
+/* ---- FF7_GL_LOAD_DRAIN (Switch 1's OpenGL ES: the game waits for a load's texture uploads inside the load frame,
+ * src/host/ff7_load_drain.h, patches/bgfx/nx-0009, patches/ffnx/nx-0032) ----
+ * Read with nx_perf_bufring_parse: "1" (Switch 1's default: unset, empty or not understood); "0": it never waits. */
+#define NX_PERF_LDRAIN_DEFAULT 1
 /* The setting's text (surrounding blanks ignored): 0 or 1, or -1 when not understood. */
 int nx_perf_bufring_parse(const char *text);
 

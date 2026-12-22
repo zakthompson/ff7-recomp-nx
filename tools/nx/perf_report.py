@@ -16,7 +16,8 @@ two splits: mode 1's windows per apm
 configuration (battle clock split) and per glFinish state (battle finish split), side by side. Last the hitches (a
 game frame, or the render frame made of it, over 50 ms; "nx: perf: hitch ..." lines): a count per mode with the file
 calls' average time and failures (and, from S1c Task 18, the writes, closes and seeks, the battle's .p
-regeneration "pgen" and the .p files served from memory "pmem"), the slowest ten (by the game frame, or its own render frame when longer; with the
+regeneration "pgen" and the .p files served from memory "pmem"), the load frames that waited for their texture uploads
+(FF7_GL_LOAD_DRAIN, S1c Task 33), the slowest ten (by the game frame, or its own render frame when longer; with the
 render maxima of the two frames before its own, which a long bgfx.frame waited on), the failed file calls of the named
 slowest by path prefix (the first two folders), and the bgfx command types of the render frames over 50 ms.
 Logs from before the swap/finish split and the present buckets (the first measurement build), from before the
@@ -63,7 +64,8 @@ GPU_RE = re.compile(r"nx: perf: gpu timer.*")
 HITCH_RE = re.compile(
     r"nx: perf: hitch mode (?P<mode>-?\d+) field (?P<field>-|\d+) battle (?P<battle>-|\d+) frame (?P<frame>[\d.]+) ms \| "
     r"work (?P<work>[\d.]+) limit (?P<limit>[\d.]+) bgfx\.frame (?P<bfr>[\d.]+) \| timed (?P<timed>[\d.]+) "
-    r"unattributed (?P<unattr>[\d.]+)")
+    r"unattributed (?P<unattr>[\d.]+)"
+    r"(?: \| drain (?P<dn>\d+)/(?P<dmb>[\d.]+)/(?P<dms>[\d.]+) finish (?P<dfin>[\d.]+))?")
 HFILES_RE = re.compile(r"nx: perf: hitch files: (.*)")
 HRT_RE = re.compile(r"nx: perf: hitch rt: (.*)")
 HFILE_RE = re.compile(r"nx: perf: hitch file ([\d.]+) (\S+) (ok|fail) (.*?)\s*$")
@@ -259,6 +261,8 @@ def analyse(lines, start=None, end=None):
             h = {k: m.group(k) for k in ("field", "battle")}
             h.update({k: float(m.group(k)) for k in ("frame", "work", "limit", "bfr", "timed", "unattr")})
             h.update({"mode": int(m.group("mode")), "files": {}, "ops": [], "rt": None})
+            if m.group("dn"):   # S1c Task 33: it waited for its texture uploads (FF7_GL_LOAD_DRAIN)
+                h["drain"] = (int(m.group("dn")),) + tuple(float(m.group(k)) for k in ("dmb", "dms", "dfin"))
             hitches.append(h)
             continue
         m = HFILES_RE.search(line)
@@ -521,6 +525,12 @@ def hitches_text(hitches, lost):
         out.append(f"  mode {mode}: {n} ({game} game frames over 50 ms, {n - game} render-only); frame avg/max "
                    f"{sum(h['frame'] for h in hs) / n:.0f}/{max(h['frame'] for h in hs):.0f} ms, unattributed avg "
                    f"{sum(h['unattr'] for h in hs) / n:.0f} ms; per hitch avg: {part}")
+    drains = [h["drain"] for h in hitches if "drain" in h]
+    if drains:
+        n = len(drains)
+        out.append(f"  waited for their texture uploads: {n}, avg/max {sum(d[2] for d in drains) / n:.0f}/"
+                   f"{max(d[2] for d in drains):.0f} ms (the GPU's finish avg {sum(d[3] for d in drains) / n:.0f} ms), avg "
+                   f"{sum(d[0] for d in drains) / n:.0f} textures of {sum(d[1] for d in drains) / n:.1f} MB")
     out.append("  slowest (ms; by the game frame, or its own render frame when longer): frame render mode scene | work "
                "bgfx.frame timed unattributed | fopen/stat fail | reads lzss tex game/mod | rt max submit/cmds/flip of "
                "the 2 before its own (a long bgfx.frame waited on them), then of its own and the next")

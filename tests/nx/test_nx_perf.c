@@ -486,6 +486,8 @@ static int test_bufring(void)
     CHECK(NX_PERF_BUFRING_DEFAULT == 1 && NX_PERF_NOFINISH_DEFAULT == NX_PERF_NOFINISH_ALL);
     /* FF7_GL_TRANSIENT_RING (S1c Task 31) reads the same 0 or 1, on by default on Switch 1 */
     CHECK(NX_PERF_TRING_DEFAULT == 1);
+    /* ... and so does FF7_GL_LOAD_DRAIN (S1c Task 33) */
+    CHECK(NX_PERF_LDRAIN_DEFAULT == 1);
     CHECK(nx_perf_nofinish_skip(NX_PERF_NOFINISH_DEFAULT, 0, 0) && nx_perf_nofinish_skip(NX_PERF_NOFINISH_DEFAULT, 1, 1));
     return 0;
 }

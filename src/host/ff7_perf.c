@@ -113,7 +113,7 @@ static const char *game_rel(const char *p)
  * commands before the submit, the submit, those after it, then the flip that presents it: bgfx flips at the start of
  * the next loop, or right after with m_flipAfterRender) and publishes it under the number its submit carried into a
  * ring with a sequence count per entry (written by the render thread only). */
-enum { HR_FRAME, HR_SUBMIT, HR_CMDS, HR_FLIP, HR_TEXB, HR_UPDB, HR_CMD_N, HR_CMD_US = HR_CMD_N + NX_PERF_CMD_N,
+enum { HR_FRAME, HR_SUBMIT, HR_CMDS, HR_FLIP, HR_TEXB, HR_UPDB, HR_DRAIN, HR_CMD_N, HR_CMD_US = HR_CMD_N + NX_PERF_CMD_N,
        HR_N = HR_CMD_US + NX_PERF_CMD_N };
 #define HR_RING 16
 typedef struct { _Atomic uint32_t seq; _Atomic uint64_t v[HR_N]; } hr_t;
@@ -121,6 +121,7 @@ static hr_t g_hr[HR_RING];
 static uint64_t g_hr_cur[HR_N];      /* render thread only: the render frame being gathered */
 static int g_hr_has;                 /* render thread only: its submit was seen */
 static uint64_t g_hr_cmd_t0;         /* render thread only: the command in progress */
+static uint64_t g_hr_drain_t0;       /* render thread only: the wait after a load's uploads in progress */
 
 static void hr_publish(void)
 {
@@ -130,6 +131,18 @@ static void hr_publish(void)
     atomic_thread_fence(memory_order_release);
     for (int i = 0; i < HR_N; i++) atomic_store_explicit(&r->v[i], g_hr_cur[i], memory_order_relaxed);
     atomic_store_explicit(&r->seq, q + 2, memory_order_release);
+}
+
+/* A render frame that is not presented (BGFX_FRAME_FLUSH: no flip) ends when the next one's submit begins. It is published
+ * with nothing in it, so that who waits for its number goes on; its few microseconds stay with the frame that follows. */
+static void hr_publish_unpresented(void)
+{
+    uint64_t next[HR_N];
+    memcpy(next, g_hr_cur, sizeof next);
+    memset(g_hr_cur, 0, sizeof g_hr_cur);
+    g_hr_cur[HR_FRAME] = next[HR_FRAME];
+    hr_publish();
+    memcpy(g_hr_cur, next, sizeof next);
 }
 
 static uint32_t cap32(uint64_t v) { return v > 0xffffffffu ? 0xffffffffu : (uint32_t)v; }
@@ -153,6 +166,7 @@ static int hr_get(uint32_t frame, nx_perf_rtf *f)
         f->flip_us = cap32(v[HR_FLIP]);
         f->tex_bytes = v[HR_TEXB];
         f->upd_bytes = v[HR_UPDB];
+        f->drain_us = cap32(v[HR_DRAIN]);
         for (int c = 0; c < NX_PERF_CMD_N; c++) {
             f->cmd_n[c] = cap32(v[HR_CMD_N + c]);
             f->cmd_us[c] = cap32(v[HR_CMD_US + c]);
@@ -171,6 +185,7 @@ typedef struct { nx_perf_hitch h; int state; uint32_t frame, next; unsigned age;
 enum { HP_FREE, HP_OWN, HP_NEXT };
 static hp_t g_hp[HP_N];
 static int g_hp_last = -1;           /* the frame pushed at the last boundary, until bgfx::frame names its render frame */
+static int g_hp_sent = -1;           /* the frame pushed at the last boundary, until the next one */
 static int g_hp_named[HP_N];         /* its render frame is known */
 #define HTEXT NX_PERF_HITCH_TEXT      /* the hitch lines waiting for the frame log's hitch ring (nx_frames.c) */
 static char g_htext[HTEXT];
@@ -269,7 +284,7 @@ static void hitch_push(int mode, uint64_t interval_us)
     e->state = HP_OWN;
     e->age = 0;
     g_hp_named[at] = 0;
-    g_hp_last = at;
+    g_hp_last = g_hp_sent = at;
 }
 
 static void hitch_interval_reset(void)
@@ -566,6 +581,19 @@ void ff7r_perf_bgfx_frame(uint64_t t0, const ff7r_perf_bgfx *s)
     }
 }
 
+void ff7r_perf_drain(uint64_t ticks, uint32_t textures, uint64_t bytes)
+{
+    if (!FF7R_PERF_ON() || !t_game || !g_last) return;
+    g_last += ticks;
+    if (g_hp_sent < 0) return;
+    nx_perf_hitch *h = &g_hp[g_hp_sent].h;
+    const uint64_t us = us_of(ticks);
+    h->interval_us = cap32(h->interval_us + us);
+    h->drain.n += textures;
+    h->drain.bytes += bytes;
+    h->drain.sum_us += us;
+}
+
 void ff7r_perf_tex(uint64_t t0, uint64_t bytes, int png)
 {
     if (!t0 || !t_game) return;   /* perf came on after this probe's T0; not the game thread */
@@ -777,6 +805,12 @@ void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b)
         g_hr_cmd_t0 = 0;
         return;
     }
+    if (ev == FF7R_PERF_RT_DRAIN_BEGIN) { g_hr_drain_t0 = now; return; }
+    if (ev == FF7R_PERF_RT_DRAIN_END) {   /* the hitch's render frame only; its submit holds it too */
+        if (g_hr_drain_t0) g_hr_cur[HR_DRAIN] += us_of(now - g_hr_drain_t0);
+        g_hr_drain_t0 = 0;
+        return;
+    }
     if (ev == FF7R_PERF_RT_TBUF_BEGIN) { g_rt_t0[RT_TBUF] = now; return; }
     if (ev == FF7R_PERF_RT_TBUF_END) {   /* a: the GL buffers the update made or grew, b: their bytes */
         if (!g_rt_t0[RT_TBUF]) return;
@@ -790,6 +824,7 @@ void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b)
     if (!(ev & 1)) {
         g_rt_t0[kind] = now;
         if (ev == FF7R_PERF_RT_SUBMIT_BEGIN) {   /* a: the render frame's number (nx-0006) */
+            if (g_hr_has && g_hr_cur[HR_FRAME] != a) hr_publish_unpresented();
             g_hr_cur[HR_FRAME] = a;
             g_hr_has = 1;
         }

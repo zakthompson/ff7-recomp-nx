@@ -1,0 +1,124 @@
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index f0c4468d..655f42e3 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -65,6 +65,12 @@ bool ffnx_companion_extra_view(uint16_t *view);
+ // bgfx's OpenGL renderer has GPU timer queries (-1: not reported, as on Vulkan)
+ extern "C" void (*bgfx_nx_perf)(int ev, uint32_t a, uint32_t b);
+ extern "C" int bgfx_nx_perf_gpu_timer;
++// FF7Recomp nx-0032: patches/bgfx/nx-0009's knob, and the textures made since the last bgfx::frame (game thread)
++#include "ff7_boot.h"
++#include "ff7_load_drain.h"
++extern "C" int bgfx_nx_gl_load_drain;
++extern "C" uint32_t bgfx_nx_tex_made;
++extern "C" uint64_t bgfx_nx_tex_made_bytes;
+ #endif
+ 
+ CMRC_DECLARE(FFNx);
+@@ -2591,11 +2597,72 @@ void Renderer::drawFFNxLogo(float fade)
+ 	draw();
+ }
+ 
++#ifdef FFNX_ANDROID
++// FF7Recomp nx-0032 (FF7_GL_LOAD_DRAIN; Switch 1's OpenGL ES): a load's texture uploads end inside the load frame.
++// src/host/ff7_load_drain.h says which frame, and why. Such a frame is sent with BGFX_FRAME_NX_DRAIN: the render thread
++// makes its textures and then waits until the GPU has them. An empty BGFX_FRAME_FLUSH frame follows at once: bgfx::frame
++// returns when the render thread is done with the frame before, so the game waits here, and nothing is presented for it.
++// The knob is bgfx_nx_gl_load_drain (src/nx/nx_perf_sys.c). On the Mac, which draws nothing, FF7_GL_LOAD_DRAIN=1 turns it
++// on for the tests, with FF7_TEST_DRAIN_STOP_MS in place of the 50 ms (its loads are too short) and a line for each wait.
++static ff7_ld ff7r_ld;
++static uint64_t ff7r_ld_sent;         // when the last frame had been sent and waited for (ff7r_perf_ticks; 0: none yet)
++static unsigned ff7r_ld_states;       // the save states loaded by then (guest_abi.h)
++static bool ff7r_ld_said_limit;
++
++static bool ff7r_ld_due(bool held)
++{
++    uint64_t stop_us = FF7_LD_STOP_US;
++#ifndef __SWITCH__
++    static const char* const test_on = getenv("FF7_GL_LOAD_DRAIN");
++    static const char* const test_ms = getenv("FF7_TEST_DRAIN_STOP_MS");
++    bgfx_nx_gl_load_drain = test_on && test_on[0] == '1';
++    if (test_ms && *test_ms) stop_us = strtoull(test_ms, nullptr, 10) * 1000;
++#endif
++    if (ff8 || !__atomic_load_n(&bgfx_nx_gl_load_drain, __ATOMIC_RELAXED)) return false;
++    ff7_ld_ask ask = {};
++    ask.textures = bgfx_nx_tex_made;
++    ask.bytes = bgfx_nx_tex_made_bytes;
++    ask.since_us = ff7r_ld_sent ? (ff7r_perf_ticks() - ff7r_ld_sent) * 1000000ull / ff7r_perf_freq() : 0;
++    ask.held = held;
++    ask.movie = ff7_externals.movie_object && ff7_externals.movie_object->is_playing;
++    ask.restored = ff7r_ld_states != ffnx_ss_loads;
++    ff7r_ld_states = ffnx_ss_loads;
++    const int what = ff7_ld_next(&ff7r_ld, &ask, stop_us);
++    if (what == FF7_LD_LIMIT && !ff7r_ld_said_limit)
++    {
++        ff7r_ld_said_limit = true;
++        char line[320];
++        snprintf(line, sizeof(line), "FF7_GL_LOAD_DRAIN: %u load frames close together waited for their texture uploads, and the next "
++                 "one made %u textures of %.1f MB: no more waits until %u frames in a row make few (said once)", FF7_LD_RUN,
++                 ask.textures, ask.bytes / 1048576.0, FF7_LD_QUIET);
++        ff7r_fb_keep_say(line);
++    }
++    return what == FF7_LD_DRAIN;
++}
++
++static void ff7r_ld_wait(uint32_t textures, uint64_t bytes)
++{
++    const uint64_t t0 = ff7r_perf_ticks();
++    bgfx::frame(BGFX_FRAME_FLUSH);
++    const uint64_t ticks = ff7r_perf_ticks() - t0;
++    ff7_platform_frame_waited(ticks);
++    FF7R_PERF(ff7r_perf_drain(ticks, textures, bytes));
++#ifndef __SWITCH__
++    ffnx_info("FF7_GL_LOAD_DRAIN: mode %d: %u textures of %.1f MB: waited %.2f ms\n", (int)getmode_cached()->driver_mode, textures,
++              bytes / 1048576.0, ticks * 1000.0 / ff7r_perf_freq());
++#endif
++}
++#endif
++
+ // FF7Recomp nx (nx-0013): bgfx::frame and the platform's checks around it (the window, the device, the surface size),
+ // for a game frame (show) and for a held one (ff7rPresentHeld).
+-void Renderer::ff7rFrame(uint8_t frameFlags)
++void Renderer::ff7rFrame(uint8_t frameFlags, bool held)
+ {
+ #ifdef FFNX_ANDROID
++    const bool ff7r_drain = ff7r_ld_due(held);   // FF7Recomp nx-0032
++    const uint32_t ff7r_made = bgfx_nx_tex_made;
++    const uint64_t ff7r_made_bytes = bgfx_nx_tex_made_bytes;
++    if (ff7r_drain) frameFlags |= BGFX_FRAME_NX_DRAIN;
+     if (void *nwh = ff7_platform_frame_window(); nwh && nwh != bgfxInit.swapChain.nwh)   // FF7Recomp
+     {
+         bgfxInit.swapChain.nwh = nwh;
+@@ -2652,6 +2719,9 @@ void Renderer::ff7rFrame(uint8_t frameFlags)
+     ff7r_tex_keep_trim();
+     ff7::world::worldRenderer.checkRoom(0, true);   // FF7Recomp nx-0031: whatever else took the memory
+     FF7R_PERF(ff7r_perf_tex_aside(ff7r_tex_keep.free_bytes));
++    // FF7Recomp nx-0032: last, so that this frame is counted and checked like any other. Nothing has been submitted since
++    if (ff7r_drain) ff7r_ld_wait(ff7r_made, ff7r_made_bytes);
++    ff7r_ld_sent = ff7r_perf_ticks();
+ #endif
+ }
+ 
+@@ -2679,7 +2749,7 @@ void Renderer::ff7rPresentHeld()
+     renderFrame();
+     bgfx::update(vertexBufferHandle, 0, bgfx::copy(vertexBufferData.data(), vectorSizeOf(vertexBufferData)));
+     bgfx::update(indexBufferHandle, 0, bgfx::copy(indexBufferData.data(), vectorSizeOf(indexBufferData)));
+-    ff7rFrame(BGFX_FRAME_NONE);
++    ff7rFrame(BGFX_FRAME_NONE, true);
+ 
+     internalState.bHasDrawBeenDone = false;
+     internalState.bHasColorClearBeenDone = false;
+diff --git a/src/renderer.h b/src/renderer.h
+index f7d72041..d51a9a0d 100644
+--- a/src/renderer.h
++++ b/src/renderer.h
+@@ -586,7 +586,8 @@ public:
+     void drawOverlay();
+     void drawFFNxLogo(float fade);
+     void show();
+-    void ff7rFrame(uint8_t frameFlags);   // FF7Recomp nx (nx-0013): bgfx::frame and the platform's checks around it
++    // FF7Recomp nx (nx-0013): bgfx::frame and the platform's checks around it. held: the quick menu's (nx-0032)
++    void ff7rFrame(uint8_t frameFlags, bool held = false);
+     bool ff7rFrameShown();                // FF7Recomp nx (nx-0013): the last show() presented its frame
+     void ff7rPresentHeld();               // FF7Recomp nx (nx-0013): the held frame again, with the host overlay
+ 

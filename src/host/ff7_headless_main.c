@@ -25,6 +25,8 @@ void *ff7_platform_window(int *width, int *height) {
 /* Once per drawn frame (FFNx Renderer::ff7rFrame): FF7_PERF=1's 5 s windows go to stderr here (src/host/ff7_perf.h). */
 void *ff7_platform_frame_window(void) { ff7r_perf_headless_frame(); return NULL; }
 
+void ff7_platform_frame_waited(uint64_t ticks) { (void)ticks; }
+
 void *ff7_platform_companion_window(int *width, int *height) {
     if (width) *width = 0;
     if (height) *height = 0;
