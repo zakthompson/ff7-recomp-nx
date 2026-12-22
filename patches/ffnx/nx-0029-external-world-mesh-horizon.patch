@@ -1,0 +1,414 @@
+diff --git a/src/external_mesh.cpp b/src/external_mesh.cpp
+index 3b4836fd..005ec2da 100644
+--- a/src/external_mesh.cpp
++++ b/src/external_mesh.cpp
+@@ -123,6 +123,8 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+ 
+             int texCount = getTextureCount(name);
+             material.frameInterval = getFrameInterval(name);
++            // FF7Recomp nx-0029: the lowest alpha of all its pictures, and of the one just read (0 when it could not be read)
++            int alphaLow = 255, alpha = 0;
+             for (int texIndex = 0; texIndex < texCount; ++texIndex)
+             {
+                 if (texIndex != 0)
+@@ -133,7 +135,8 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+                 else
+                     _snprintf(full_tex_path, sizeof(full_tex_path), "%s/%s/world/%s_00.dds", basedir, modPath.c_str(), name.data());
+ 
+-                auto textureHandle = newRenderer.createTextureHandle(full_tex_path, &width, &height, &mipCount);
++                alpha = 0;
++                auto textureHandle = newRenderer.createTextureHandle(full_tex_path, &width, &height, &mipCount, true, readOpacity ? &alpha : nullptr);
+                 if (!textureHandle.idx)
+                 {
+                     if (texIndex != 0)
+@@ -141,7 +144,7 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+                     else
+                         _snprintf(full_tex_path, sizeof(full_tex_path), "%s/%s/world/%s.dds", basedir, modPath.c_str(), name.data());
+ 
+-                    textureHandle = newRenderer.createTextureHandle(texFullPath.data(), &width, &height, &mipCount);
++                    textureHandle = newRenderer.createTextureHandle(texFullPath.data(), &width, &height, &mipCount, true, readOpacity ? &alpha : nullptr);
+                     if (!textureHandle.idx) textureHandle = BGFX_INVALID_HANDLE;
+                 }
+ 
+@@ -149,8 +152,10 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+                 {
+                     material.baseColorTexHandles.push_back(textureHandle);
+                     loadPerf.textureFiles++;
++                    alphaLow = std::min(alphaLow, alpha);
+                 }
+             }
++            material.isOpaque = readOpacity && !material.baseColorTexHandles.empty() && alphaLow >= FF7_TEX_OPAQUE;
+ 
+             std::string nmlTexFullPath = tex_path + name + "_nml.dds";
+             // FF7Recomp nx-0028: a map the lean lit programs leave out is not read
+diff --git a/src/external_mesh.h b/src/external_mesh.h
+index 76f394ca..0f5dfc1b 100644
+--- a/src/external_mesh.h
++++ b/src/external_mesh.h
+@@ -30,6 +30,7 @@
+ 
+ #include "renderer.h"
+ #include "ff7_world_cull.h"   // FF7Recomp nx-0026: a shape's bounds
++#include "ff7_tex_alpha.h"    // FF7Recomp nx-0029: does a texture let anything through
+ 
+ struct Material
+ {
+@@ -38,6 +39,7 @@ struct Material
+     std::vector<bgfx::TextureHandle> pbrTexHandles;
+     int texIndex = 0;
+     int frameInterval = 0;
++    bool isOpaque = false;   // FF7Recomp nx-0029: every texel of every picture of its base colour hides what is behind it (asked with readOpacity)
+ };
+ 
+ struct Shape
+@@ -52,6 +54,7 @@ struct Shape
+     Material* pMaterial = nullptr;
+     bool isDoubleSided = false;
+     ff7_wc_bounds bounds;   // FF7Recomp nx-0026: of the vertices its indices name, as they are drawn (y and z swapped)
++    float flatRoom = 0.0f;  // FF7Recomp nx-0029: how far its flat triangles lie off the bent world (ff7_world_horizon.h)
+ };
+ 
+ struct Joint
+@@ -107,6 +110,9 @@ public:
+     std::vector<Skin> skins;
+     std::map<std::string, Animation> animations;
+ 
++    // FF7Recomp nx-0029: set before a load: Material::isOpaque is worked out as the textures are read
++    bool readOpacity = false;
++
+     // FF7Recomp nx-0026: this load so far, in ticks (FF7_PERF=1), and the texture files it made
+     struct { uint64_t parse, textures, vertices, upload; uint32_t textureFiles; } loadPerf = {};
+ 
+diff --git a/src/ff7/world/renderer.cpp b/src/ff7/world/renderer.cpp
+index 4af9e9ee..2d1cfe50 100644
+--- a/src/ff7/world/renderer.cpp
++++ b/src/ff7/world/renderer.cpp
+@@ -325,9 +325,124 @@ namespace ff7::world {
+         return on != 0;
+     }
+ 
++    // FF7Recomp nx-0029: FF7_WORLDMESH_HORIZON, read and said once
++    static bool world_mesh_horizon()
++    {
++        static int on = -1;
++        if (on < 0)
++        {
++            const char* e = getenv("FF7_WORLDMESH_HORIZON");
++            int bad = 0;
++            on = ff7_wc_knob(e, &bad);
++            ffnx_info("FF7_WORLDMESH_HORIZON=%s%s: %s\n", e && *e ? e : "1 (unset: the default)",
++                bad ? " not understood (0 off, 1 on): 1" : "",
++                on ? "external world mesh: what the world's bend hides is not drawn"
++                   : "external world mesh: what the world's bend hides is drawn too");
++        }
++        return on != 0;
++    }
++
++    // FF7Recomp nx-0029: once after a load. What the bend hides is hidden by ground, so the ground must cover the whole map: it is
++    // looked at from above and tilted to four sides. Ground is what surely hides: an opaque texture, in a shape FFNx's own tests
++    // judge by its true size. A shape of another kind that stands where there is no such ground is a hole in it.
++    void Renderer::lookAtGround(int worldmapType)
++    {
++        ground = {};
++        if (!world_mesh_horizon() || externalWorldMapModel.shapes.empty()) return;
++        if (worldmapType != 0)
++        {
++            ffnx_info("FF7_WORLDMESH_HORIZON: this map is not the overworld, its ground does not go all the way round: off here\n");
++            return;
++        }
++
++        std::vector<const Shape*> hiding, other;
++        ground.lowest = INFINITY;
++        ground.highest = -INFINITY;
++        for (auto& shape : externalWorldMapModel.shapes)
++        {
++            shape.flatRoom = FF7_WH_BIG;
++            if (shape.bounds.whole || ff7_wc_bounds_empty(&shape.bounds)) continue;   // bad indices: no ground, and nobody knows where
++            float longest = 0.0f, lowest = INFINITY;
++            for (size_t i = 0; i + 2 < shape.indices.size(); i += 3)
++            {
++                const float *a = &shape.vertices[shape.indices[i]]._.x, *b = &shape.vertices[shape.indices[i + 1]]._.x, *c = &shape.vertices[shape.indices[i + 2]]._.x;
++                const float edge2 = ff7_wh_edge2(a, b, c);
++                longest = std::max(longest, edge2);
++                lowest = std::min(lowest, std::min(a[1], std::min(b[1], c[1])) - edge2 * FF7_WH_FLAT);
++            }
++            ground.highest = std::max(ground.highest, shape.bounds.max[1]);
++            const bool isShort = longest <= FF7_WH_EDGE * FF7_WH_EDGE;
++            if (isShort) shape.flatRoom = longest * FF7_WH_FLAT;
++            // FFNx's tests go by the file's own min and max (its y is the world's z)
++            const float fileMin[3] = { shape.min.x, shape.min.z, shape.min.y }, fileMax[3] = { shape.max.x, shape.max.z, shape.max.y };
++            bool inside = true;
++            for (int k = 0; k < 3; k++) inside = inside && shape.bounds.min[k] >= fileMin[k] - 1.0f && shape.bounds.max[k] <= fileMax[k] + 1.0f;
++            if (!isShort || !inside || shape.pMaterial == nullptr || !shape.pMaterial->isOpaque)
++            {
++                other.push_back(&shape);
++                continue;
++            }
++            hiding.push_back(&shape);
++            ground.lowest = std::min(ground.lowest, lowest);
++            ground.half = std::max(ground.half, 0.5f * std::max(fileMax[0] - fileMin[0], fileMax[2] - fileMin[2]));
++        }
++
++        const auto cover = std::make_unique<ff7_wh_cover>();
++        const auto add = [&cover](const Shape* shape)
++        {
++            const auto& v = shape->vertices;
++            const auto& id = shape->indices;
++            for (size_t i = 0; i + 2 < id.size(); i += 3)
++                ff7_wh_cover_add(cover.get(), &v[id[i]]._.x, &v[id[i + 1]]._.x, &v[id[i + 2]]._.x, shape->isDoubleSided ? 2 : 1);
++        };
++        // The whole map, with every shape: a place where not even one of the other kind stands ends it here
++        int missing = 0;
++        for (int way = 0; way < FF7_WH_COVER_WAYS && missing == 0; way++)
++        {
++            ff7_wh_cover_start(cover.get(), way, nullptr);
++            for (const Shape* shape : hiding) add(shape);
++            for (const Shape* shape : other) add(shape);
++            missing = ff7_wh_cover_missing(cover.get());
++        }
++        // Then the place of each shape of the other kind, closely: is there ground as well, or is it a hole?
++        unsigned holes = 0;
++        for (size_t i = 0; i < other.size() && missing == 0 && holes <= FF7_WH_HOLES; i++)
++        {
++            ff7_wc_bounds place = other[i]->bounds;
++            bool hole = false;
++            for (int way = 0; way < FF7_WH_COVER_WAYS && !hole; way++)
++            {
++                ff7_wh_cover_start(cover.get(), way, &place);
++                for (const Shape* shape : hiding) if (ff7_wh_cover_near(cover.get(), &shape->bounds)) add(shape);
++                hole = ff7_wh_cover_missing(cover.get()) > 0;
++            }
++            if (!hole) continue;
++            if (holes < FF7_WH_HOLES)
++            {
++                for (int k = 0; k < 3; k++) { place.min[k] -= other[i]->flatRoom; place.max[k] += other[i]->flatRoom; }
++                ground.hole[holes] = place;
++            }
++            holes += other[i]->flatRoom < FF7_WH_BIG ? 1 : FF7_WH_HOLES + 1;   // with a triangle that long it could be anywhere
++        }
++        ground.holes = std::min<int>(holes, FF7_WH_HOLES);
++        ground.lowest -= FF7_WH_PAD_GROUND;
++        ground.covers = missing == 0 && holes <= FF7_WH_HOLES;
++
++        const unsigned samples = FF7_WH_COVER_X * FF7_WH_COVER_Z, all = (unsigned)externalWorldMapModel.shapes.size();
++        if (ground.covers)
++            ffnx_info("FF7_WORLDMESH_HORIZON: the ground covers the map (%u of %u shapes are opaque ground, holes in it: %u, heights from %.0f to %.0f)%s\n",
++                (unsigned)hiding.size(), all, holes, ground.lowest, ground.highest, holes ? ": nothing is left out in the direction of a hole" : "");
++        else if (missing > 0)
++            ffnx_info("FF7_WORLDMESH_HORIZON: ground is missing at %d of %u places (%u shapes): off for this mesh\n", missing, samples, all);
++        else
++            ffnx_info("FF7_WORLDMESH_HORIZON: more than %d shapes, or one with a triangle over %.0f units, stand where no opaque ground is (%u of %u are opaque ground): off for this mesh\n",
++                (int)FF7_WH_HOLES, FF7_WH_EDGE, (unsigned)hiding.size(), all);
++    }
++
+     void Renderer::loadWorldMapExternalMesh()
+     {
+         world_mesh_cull();
++        externalWorldMapModel.readOpacity = world_mesh_horizon();
+         externalWorldMapModel.unloadExternalMesh();
+ 
+         const int worldmap_type = *ff7_externals.world_map_type_E045E8;
+@@ -358,6 +473,10 @@ namespace ff7::world {
+         }
+         externalWorldMapModel.updateExternalMeshBuffers();   // FF7Recomp nx-0026: once, not after every file
+ 
++        FF7R_PERF_T0(perf_ground);
++        lookAtGround(worldmap_type);
++        FF7R_PERF(ffnx_info("External world mesh: its ground looked at in %.0f ms\n", (ff7r_perf_ticks() - perf_ground) * 1000.0 / (double)ff7r_perf_freq()));
++
+         if (FF7R_PERF_ON())
+         {
+             size_t vertices = 0;
+@@ -446,19 +565,6 @@ namespace ff7::world {
+         newRenderer.setSphericalWorldRate(1.0f);
+         newRenderer.setGameLightData();   // FF7Recomp nx-0027: no model's lights on the ground
+ 
+-        if(enable_lighting)
+-        {
+-            // Light view frustum pointing to player position
+-            vector3<float> center = {
+-                static_cast<float>(world_pos_x),
+-                static_cast<float>(world_pos_y),
+-                static_cast<float>(world_pos_z)};
+-
+-            vector3<float> centerViewSpace;
+-                    transform_point(&viewMatrix, &center, &centerViewSpace);
+-            lighting.updateLightMatrices(centerViewSpace);
+-        }
+-
+         struct matrix* pProjMatrix = nullptr;
+         if(!ff8)
+         {
+@@ -481,6 +587,20 @@ namespace ff7::world {
+             }
+         }
+ 
++        // FF7Recomp nx-0029: after the projection, which the lean set's box is chosen by (it was the last mode's for one frame)
++        if(enable_lighting)
++        {
++            // Light view frustum pointing to player position
++            vector3<float> center = {
++                static_cast<float>(world_pos_x),
++                static_cast<float>(world_pos_y),
++                static_cast<float>(world_pos_z)};
++
++            vector3<float> centerViewSpace;
++                    transform_point(&viewMatrix, &center, &centerViewSpace);
++            lighting.updateLightMatrices(centerViewSpace);
++        }
++
+         for (auto& iter : externalWorldMapModel.materials)
+         {
+             int texCount = iter.second.baseColorTexHandles.size();
+@@ -509,9 +629,16 @@ namespace ff7::world {
+         const bool cull = world_mesh_cull();
+         ff7_wc_view cameraView;
+         ff7_wc_light lightBox;
++        // FF7Recomp nx-0029 (FF7_WORLDMESH_HORIZON): nor what lies behind the world's bend, in the picture (ff7_world_horizon.h)
++        const bool hide = world_mesh_horizon() && ground.covers && newRenderer.drawsTextureAlpha();
++        if (cull || hide) ff7_wc_view_init(&cameraView, newRenderer.getD3DProjection(), newRenderer.getD3DViewport(), 1.0f);
++        if (hide)
++        {
++            const float player[2] = { static_cast<float>(world_pos_x), static_cast<float>(world_pos_z) };
++            ff7_wh_table_init(&horizon, &ground, &cameraView, &worldViewMatrix[4].m[0][0], player);
++        }
+         if (cull)
+         {
+-            ff7_wc_view_init(&cameraView, newRenderer.getD3DProjection(), newRenderer.getD3DViewport(), 1.0f);
+             if (enable_lighting) ff7_wc_light_init(&lightBox, lighting.getLightingState().lightViewProjMatrix);
+         }
+         uint32_t drawnCount = 0, shadowCount = 0;
+@@ -574,15 +701,19 @@ namespace ff7::world {
+                     if (shape.pMaterial != nullptr) material = shape.pMaterial;
+ 
+                     bool inPicture = true, inShadow = enable_lighting;
+-                    if (cull)
++                    if (cull || hide)
+                     {
+                         const float* copyMatrix = &worldViewMatrix[3 * (gridX + 1) + gridZ + 1].m[0][0];
+                         if (boxPlaced) ff7_wc_move(&box, &shape.bounds, copyMatrix);
+                         else ff7_wc_place(&box, &shape.bounds, copyMatrix);
+                         boxPlaced = true;
+ 
+-                        inPicture = ff7_wc_in_view(&cameraView, &box);
+-                        inShadow = enable_lighting && ff7_wc_in_light(&lightBox, &box);
++                        if (cull)
++                        {
++                            inPicture = ff7_wc_in_view(&cameraView, &box);
++                            inShadow = enable_lighting && ff7_wc_in_light(&lightBox, &box);
++                        }
++                        if (hide && inPicture) inPicture = !ff7_wh_hidden(&horizon, &box, shape.bounds.max[1], shape.flatRoom);
+                         if (!inPicture && !inShadow) continue;
+ 
+                         // The first copy drawn carries the uniforms all the others share, and the shadow map's view and
+diff --git a/src/ff7/world/renderer.h b/src/ff7/world/renderer.h
+index e08ed34a..3be666d5 100644
+--- a/src/ff7/world/renderer.h
++++ b/src/ff7/world/renderer.h
+@@ -25,6 +25,7 @@
+ 
+ #include "external_mesh.h"
+ #include "ff7.h"
++#include "ff7_world_horizon.h"   // FF7Recomp nx-0029
+ 
+ namespace ff7::world {
+ 
+@@ -65,6 +66,11 @@ namespace ff7::world {
+         bool drawCloudsAndMeteorExternalMesh(bool isDrawMeteor);
+ 
+     private:
++        void lookAtGround(int worldmapType);   // FF7Recomp nx-0029
++
++        ff7_wh_ground ground = {};       // FF7Recomp nx-0029: of the loaded mesh
++        ff7_wh_table horizon = {};       // ... and what it hides, this frame
++
+         ExternalMesh externalWorldMapModel;
+         ExternalMesh externalSnakeModel;
+         ExternalMesh externalCloudsModel;
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index 56cbbf4d..f315d918 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -59,6 +59,7 @@ bool ffnx_companion_extra_view(uint16_t *view);
+ #include "ff7_tex_keep.h"   // FF7Recomp nx-0024: mod textures kept on the GPU after the game frees them (FF7_TEXKEEP_MB)
+ #include "saveload.h"        // FF7Recomp nx-0024: load_texture_helper, normalize_path
+ #include "ff7_light.h"       // FF7Recomp nx-0027: the lights' CPU side
++#include "ff7_tex_alpha.h"   // FF7Recomp nx-0029: does a texture let anything through
+ // FF7Recomp nx-0021: patches/bgfx/nx-0005's render-thread hook (installed below when FF7_PERF is on) and whether
+ // bgfx's OpenGL renderer has GPU timer queries (-1: not reported, as on Vulkan)
+ extern "C" void (*bgfx_nx_perf)(int ev, uint32_t a, uint32_t b);
+@@ -3251,7 +3252,42 @@ bimg::ImageContainer* Renderer::createImageContainer(cmrc::file* file, bimg::Tex
+     return img;
+ }
+ 
+-bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb)
++// FF7Recomp nx-0029: the lowest alpha of any texel of any level (ff7_tex_alpha.h), or the first found under FF7_TEX_OPAQUE
++static int ff7r_image_alpha_low(const bimg::ImageContainer* img)
++{
++    int format = FF7_TEX_UNKNOWN;
++    switch (img->m_format)
++    {
++    case bimg::TextureFormat::BC1: format = FF7_TEX_BC1; break;
++    case bimg::TextureFormat::BC2: format = FF7_TEX_BC2; break;
++    case bimg::TextureFormat::BC3: format = FF7_TEX_BC3; break;
++    case bimg::TextureFormat::BC7: format = FF7_TEX_BC7; break;
++    case bimg::TextureFormat::RGBA8:
++    case bimg::TextureFormat::BGRA8: format = FF7_TEX_RGBA8; break;
++    case bimg::TextureFormat::BC4:
++    case bimg::TextureFormat::BC5:
++    case bimg::TextureFormat::BC6H:
++    case bimg::TextureFormat::R8:
++    case bimg::TextureFormat::RG8:
++    case bimg::TextureFormat::RGB8: format = FF7_TEX_NO_ALPHA; break;
++    default: break;
++    }
++    int low = 255;
++    const auto decode = [](void* with, const uint8_t* block, uint8_t rgba[64]) {
++        bx::DefaultAllocator scratch;
++        if (!bimg::imageConvert(&scratch, rgba, bimg::TextureFormat::RGBA8, block, *static_cast<const bimg::TextureFormat::Enum*>(with), 4, 4, 1)) memset(rgba, 0, 64);
++    };
++    bimg::TextureFormat::Enum source = img->m_format;
++    for (uint8_t lod = 0; lod < img->m_numMips && low >= FF7_TEX_OPAQUE; ++lod)
++    {
++        bimg::ImageMip mip;
++        if (img->m_cubeMap || img->m_numLayers != 1 || img->m_depth > 1 || !bimg::imageGetRawData(*img, 0, lod, img->m_data, img->m_size, mip)) return 0;
++        low = std::min(low, ff7_tex_alpha_low(format, mip.m_data, mip.m_size, std::max(1u, img->m_width >> lod), std::max(1u, img->m_height >> lod), FF7_TEX_OPAQUE, decode, &source));
++    }
++    return low;
++}
++
++bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb, int* alphaLow)
+ {
+     FF7R_PERF_T0(ff7r_perf_t0);   // FF7Recomp nx-0021 (FF7_PERF): a texture file's decode and create on the game thread
+     uint64_t ff7r_perf_bytes = 0;
+@@ -3264,6 +3300,7 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
+     if (img != nullptr)
+     {
+         ff7r_perf_bytes = img->m_size;   // FF7Recomp nx-0021
++        if (alphaLow != nullptr) *alphaLow = ff7r_image_alpha_low(img);   // FF7Recomp nx-0029
+         if (gl_check_texture_dimensions(img->m_width, img->m_height, filename) && doesItFitInMemory(img->m_size))
+         {
+             uint64_t flags = BGFX_SAMPLER_NONE;
+diff --git a/src/renderer.h b/src/renderer.h
+index aefcd543..95248bff 100644
+--- a/src/renderer.h
++++ b/src/renderer.h
+@@ -614,7 +614,8 @@ public:
+     uint32_t createTexture(char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb = true);
+     bimg::ImageContainer* createImageContainer(const char* filename, bimg::TextureFormat::Enum targetFormat = bimg::TextureFormat::Enum::Count);
+     bimg::ImageContainer* createImageContainer(cmrc::file* file, bimg::TextureFormat::Enum targetFormat = bimg::TextureFormat::Enum::Count);
+-    bgfx::TextureHandle createTextureHandle(char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb = true);
++    // FF7Recomp nx-0029: alphaLow, when asked for: the lowest alpha of any texel, or the first found under FF7_TEX_OPAQUE
++    bgfx::TextureHandle createTextureHandle(char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb = true, int* alphaLow = nullptr);
+     bgfx::TextureHandle createTextureHandle(cmrc::file* file, char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb = true);
+     uint32_t createTextureLibPng(char* filename, uint32_t* width, uint32_t* height, bool isSrgb = true);
+     bool saveTexture(const char* filename, uint32_t width, uint32_t height, const void* data);
+@@ -676,6 +677,8 @@ public:
+     // FF7Recomp nx-0026: the two matrices as the shaders get them (setCommonUniforms)
+     const float* getD3DViewport() { return internalState.d3dViewMatrix; }
+     const float* getD3DProjection() { return internalState.d3dProjectionMatrix; }
++    // FF7Recomp nx-0029: a texel's alpha reaches the picture as it is, and none is left out by a test
++    bool drawsTextureAlpha() { return !internalState.bModulateAlpha && !internalState.bDoAlphaTest; }
+ 
+     // Internal coord calculation
+     uint16_t getInternalCoordX(uint16_t inX);

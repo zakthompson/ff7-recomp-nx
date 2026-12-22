@@ -64,6 +64,14 @@ else
   echo "test_world_cull: external/FFNx not here: the shaders' text was not checked"
 fi
 "$O/test_world_cull"
+# src/host/ff7_world_horizon.h (FF7_WORLDMESH_HORIZON, patches/ffnx/nx-0029: which pieces of an external world mesh are behind
+# the world's bend): the rooms for flat triangles and a GPU's sine, closed ground from five sides, and 600 random cameras with 60
+# boxes each, every point of a dropped box followed back along its sight line through the shaders' formula (checked above)
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_world_horizon.c" -o "$O/test_world_horizon"
+"$O/test_world_horizon"
+# src/host/ff7_tex_alpha.h (nx-0029: does a texture let anything through): every block format's alpha, packed by hand
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_tex_alpha.c" -o "$O/test_tex_alpha"
+"$O/test_tex_alpha"
 # src/host/ff7_light.h (patches/ffnx/nx-0027 and nx-0028: FFNx's lights on the CPU side): the world map's model lights under
 # an external mesh's camera; FF7_LIGHT_LEAN: the knob, its turns, which draws the lean program takes, its uniforms (the lean
 # formula against FFNx's), the light's box (whole texels, growth, what the camera sees)

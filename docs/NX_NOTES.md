@@ -456,6 +456,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_SWIRL_KEEP` | 1 | The battle swirl's framebuffer capture textures are kept between captures (`patches/ffnx/nx-0023`). `0`: stock. |
 | `FF7_PFILES_RAM` | 1 | The files the game makes and reads straight back (the 16 polygon-type `.P` files of every battle's 3D-data init and of the boot) are kept in memory, not on the card (`patches/ffnx/nx-0025`, `src/host/ff7_pfile_mem.h`). `0`: stock (made on the card, and stat'ed first). One line at start-up names the state. |
 | `FF7_WORLDMESH_CULL` | 1 | A mod's external world mesh: only the copies of its shapes that the camera can see are drawn, and only those the light's box can hold go into the shadow map (`patches/ffnx/nx-0026`, `src/host/ff7_world_cull.h`). `0`: FFNx's own tests only. One line when the first mesh is loaded names the state. Both consoles. |
+| `FF7_WORLDMESH_HORIZON` | 1 | A mod's external world mesh: pieces wholly hidden behind the world's bend are not drawn into the picture (`patches/ffnx/nx-0029`, `src/host/ff7_world_horizon.h`). `0`: they are. Anything else: the default, with a note. One line names the state; one more per load says whether the mesh's ground covers the map, which the test needs. Both consoles. |
 | `FF7_WORLD_NATIVE` | 1 | The world map's terrain transform (`0x751EFC`'s inner functions) runs in native code instead of the lifted x87 code, with the same results to the bit (`src/host/ff7_world_native.c`). `0`: the lifted functions. Anything else: the default, with one line. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
 | `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
 
@@ -550,6 +551,26 @@ per 5 s window; the Mac has no GPU, so these are counts, not times):
 With FF7_PERF=1 the world map windows' frame line ends in `| wmesh kept <n> shadow <n> of <shapes x 9>`, and each load
 says `External world mesh: loaded <n> shapes, <n> vertices, <n> textures (<n> files): parse <n> ms, textures <n> ms,
 vertices <n> ms, upload <n> ms` in FFNx.log. The menu and back does not load the mesh again. Console check: Q-S1c-13.
+
+Behind the world's bend (S1c Task 29, `FF7_WORLDMESH_HORIZON`, `patches/ffnx/nx-0029`). Looking far ahead, the two tests above
+still kept 1,150 to 1,560 pieces, of which about 45 reach a pixel: the shader bends the world, and most of the far ground
+lies behind the nearer. A piece is now left out of the picture when every sight line to it has gone under the lowest ground
+on its way. Once a frame a table is made (64 headings of the picture by 160 distances: how high a thing may stand there and
+still be hidden), and each piece looks up its nearest distance, its top and the headings it spans. The proof for a whole
+piece, with the rooms for flat triangles and for a GPU's sine, is in `src/host/ff7_world_horizon.h`; the test follows random
+sight lines back through the shader's own formula. The shadow map is not bent and keeps its own test.
+- **It needs closed ground.** At each load of the overworld the mesh is looked at from above and from four sides at 45 degrees
+  (258,048 samples each, so a cliff without its wall is found too). Only shapes with an opaque texture count (all mip levels,
+  alpha 250 or more of 255: `src/host/ff7_tex_alpha.h`). Ground missing somewhere: off for that mesh, with one line. A
+  shape that lets light through and has no ground under it is a hole: nothing is left out in its direction as long as it is
+  nearer than the horizon (up to 32 of them). The underwater and snow maps cover only a part of the world: off, one line.
+- **What changes in the picture.** Nothing while the camera is above the ground. When it is inside a hill, whose far side is
+  not drawn from inside, scraps of far land used to show through the ground; they go.
+- In the headless run (the table above): 43-77 instead of 168-247 at the usual camera, 158-489 instead of 1,156-1,558
+  looking 20 degrees down.
+- FFNx.log per load: `FF7_WORLDMESH_HORIZON: the ground covers the map (<n> of <n> shapes are opaque ground, holes in it: <n>,
+  heights from <y> to <y>)`, or `... off for this mesh`; with FF7_PERF=1 also `its ground looked at in <n> ms`.
+- The projection is now set before the light's box is chosen, which used the last mode's for one frame.
 
 The models' lights on such a map (S1c Task 23, `patches/ffnx/nx-0027`). FFNx dropped the game's own lights for every model
 on a map with an external mesh, also with Advanced lighting off, so the player was drawn flat. They are now dropped only
