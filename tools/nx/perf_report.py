@@ -37,7 +37,7 @@ MODE_RE = re.compile(
     AVG + r") bgfx\.frame (?P<frame>" + STAT + r") \| rt submit (?P<submit>" + STAT + r") flip (?P<flip>" + STAT +
     r")(?: swap (?P<swap>" + STAT + r") finish (?P<finish>" + STAT + r"))? cmds (?P<cmds>" + STAT +
     r") waitSubmit (?P<wait_submit>" + AVG + r") \| gpu (?P<gpu>" + STAT + r") \| draws (?P<draws>-|\d+)"
-    r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?(?: \| wmesh kept (?P<wkept>\d+) shadow (?P<wshadow>\d+) of (?P<wof>\d+))?"
+    r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?(?: \| wmesh kept (?P<wkept>\d+) shadow (?P<wshadow>\d+) of (?P<wof>\d+)(?: draws (?P<wdraws>\d+)\+(?P<wsdraws>\d+))?)?"
     r"(?: \| terrain (?P<terrain>" + STAT + r") blocks (?P<tblocks>[\d.]+))?"
     r"(?: \| lit (?P<lset>lean|ffnx|both): lean (?P<llean>[\d.]+) full (?P<lfull>[\d.]+) box (?P<lbox>\d+))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
     r"(?: \| finish (?P<fin>skip|keep|mixed))?\s*$")
@@ -105,7 +105,7 @@ def p95(values):
 
 
 def new_group():
-    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "terrain": [], "lit": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
+    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "wmesh_draws": [], "terrain": [], "lit": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
          "interp_ms": 0.0, "interp_max": 0.0, "fn_lost": 0, "present": [0] * len(PRESENT)}
     for k in TIMED:
         g[k] = {"wsum": 0.0, "w": 0, "maxes": []}
@@ -143,6 +143,7 @@ def add_mode_line(g, m, frames):
         g["draws"].append(int(m.group("draws")))
     if m.group("wkept"):
         g["wmesh"].append(tuple(int(m.group(k)) for k in ("wkept", "wshadow", "wof")))
+        g["wmesh_draws"].append(tuple(int(m.group(k)) for k in ("wdraws", "wsdraws")) if m.group("wdraws") else None)
     if m.group("tblocks"):
         g["terrain"].append((frames, *stat(m.group("terrain")), float(m.group("tblocks"))))
     if m.group("lset"):
@@ -390,6 +391,12 @@ def lit_sets(g):
     return ["  lit sets: " + "; ".join(parts) + (f" ({both} window(s) with both left out)" if both else "")]
 
 
+def wmesh_draws_text(g):
+    """an external world mesh's draws, picture + shadow map, when every window has them (its pieces are joined: nx-0030)"""
+    d = g["wmesh_draws"]
+    return " in {:.0f}+{:.0f} draws".format(*(sum(w[k] for w in d) / len(d) for k in (0, 1))) if d and None not in d else ""
+
+
 def group_lines(mode, tag, g):
     draws = f"{sum(g['draws']) / len(g['draws']):.0f}" if g["draws"] else "-"
     head = f"mode {mode}" + tag_head(tag)
@@ -398,7 +405,7 @@ def group_lines(mode, tag, g):
     return [
         f"{head}: {g['windows']} windows, {g['frames']} frames, undrawn {g['undrawn']}, draws {draws}" +
         (", wmesh kept {:.0f} shadow {:.0f} of {}".format(*(sum(w[k] for w in g["wmesh"]) / len(g["wmesh"]) for k in (0, 1)),
-                                                          g["wmesh"][-1][2]) if g["wmesh"] else "") + terrain_text(g) + lit_text(g),
+                                                          g["wmesh"][-1][2]) if g["wmesh"] else "") + wmesh_draws_text(g) + terrain_text(g) + lit_text(g),
         f"  avg/p95 of window max (ms): {timed_text(g)}",
     ] + ([present] if present else []) + lit_sets(g) + [
         f"  res: tex+ {g['tex_n']:.0f} {g['tex_mb']:.1f}MB {g['tex_ms']:.0f}ms (rt {g['tex_rt_ms']:.0f}ms) "

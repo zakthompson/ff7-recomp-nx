@@ -53,6 +53,7 @@ typedef struct nx_perf_mode {
     uint64_t tex_aside;              /* the bytes of the free mod textures kept, at this mode's last frame (nx-0024) */
     uint32_t wmesh_n;                /* drawn frames with FFNx's external world mesh (nx-0026) */
     uint64_t wmesh_kept, wmesh_shadow;   /* its copies drawn to the picture and into the shadow map, summed over them */
+    uint64_t wmesh_draws, wmesh_sdraws;  /* the draws that took, for each: pieces are joined (nx-0030) */
     uint32_t wmesh_of;               /* its shapes x 9 (the copies of the world around the player), the last frame's */
     nx_perf_stat terrain;            /* game thread: the world map's terrain function (0x751EFC), per call */
     uint64_t terrain_blocks;         /* the blocks of ground it went through, summed over them */
@@ -86,8 +87,8 @@ void nx_perf_io_add(nx_perf_io *s, uint64_t us, uint64_t bytes);
  * undrawn frames ran inside it. work = interval - limit - frame (0 if negative). */
 void nx_perf_interval(nx_perf_mode *m, uint64_t interval_us, uint64_t limit_us, uint64_t frame_us, uint32_t undrawn);
 /* A drawn frame's external world mesh (S1c Task 19): copies drawn to the picture, into the shadow map, of all of them.
- * The mode's frame line then says "| wmesh kept <n> shadow <n> of <shapes x 9>", averages per drawn frame. */
-void nx_perf_wmesh(nx_perf_mode *m, uint32_t kept, uint32_t shadow, uint32_t of);
+ * The mode's frame line then says "| wmesh kept <n> shadow <n> of <shapes x 9> draws <n>+<n>", averages per drawn frame. */
+void nx_perf_wmesh(nx_perf_mode *m, uint32_t kept, uint32_t shadow, uint32_t of, uint32_t draws, uint32_t sdraws);
 /* A call of the world map's terrain function (S1c Task 22): its time and the blocks of ground it transformed. The
  * mode's frame line then says "| terrain <avg>/<max ms> blocks <avg>". */
 void nx_perf_terrain(nx_perf_mode *m, uint64_t us, uint32_t blocks);

@@ -457,6 +457,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_PFILES_RAM` | 1 | The files the game makes and reads straight back (the 16 polygon-type `.P` files of every battle's 3D-data init and of the boot) are kept in memory, not on the card (`patches/ffnx/nx-0025`, `src/host/ff7_pfile_mem.h`). `0`: stock (made on the card, and stat'ed first). One line at start-up names the state. |
 | `FF7_WORLDMESH_CULL` | 1 | A mod's external world mesh: only the copies of its shapes that the camera can see are drawn, and only those the light's box can hold go into the shadow map (`patches/ffnx/nx-0026`, `src/host/ff7_world_cull.h`). `0`: FFNx's own tests only. One line when the first mesh is loaded names the state. Both consoles. |
 | `FF7_WORLDMESH_HORIZON` | 1 | A mod's external world mesh: pieces wholly hidden behind the world's bend are not drawn into the picture (`patches/ffnx/nx-0029`, `src/host/ff7_world_horizon.h`). `0`: they are. Anything else: the default, with a note. One line names the state; one more per load says whether the mesh's ground covers the map, which the test needs. Both consoles. |
+| `FF7_WORLDMESH_MERGE` | 1 | A mod's external world mesh: neighbouring pieces with the same texture are drawn as one (`patches/ffnx/nx-0030`, `src/host/ff7_world_merge.h`). `0`: every piece is a draw of its own, in the files' order. Anything else: the default, with a note. One line names the state; one more per load counts the pieces that may be joined. Both consoles. |
 | `FF7_WORLD_NATIVE` | 1 | The world map's terrain transform (`0x751EFC`'s inner functions) runs in native code instead of the lifted x87 code, with the same results to the bit (`src/host/ff7_world_native.c`). `0`: the lifted functions. Anything else: the default, with one line. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
 | `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
 
@@ -571,6 +572,30 @@ sight lines back through the shader's own formula. The shadow map is not bent an
 - FFNx.log per load: `FF7_WORLDMESH_HORIZON: the ground covers the map (<n> of <n> shapes are opaque ground, holes in it: <n>,
   heights from <y> to <y>)`, or `... off for this mesh`; with FF7_PERF=1 also `its ground looked at in <n> ms`.
 - The projection is now set before the light's box is chosen, which used the last mode's for one frame.
+
+Joined pieces (S1c Task 30, `FF7_WORLDMESH_MERGE`, `patches/ffnx/nx-0030`). A draw costs the render thread about 23 us, and a
+mod's ground comes in thousands of small pieces.
+- **At load** the index buffer is written by texture, sides drawn, then place (a Morton curve over 8,192-unit cells), with
+  indices that count from the first vertex of the whole mesh. So any run of neighbours in it is one draw.
+- **Each frame** every copy of every piece is tested as before; then, copy by copy, the list is walked and pieces that are wanted
+  are drawn as one run while texture and sides stay the same. A run may go over a gap of up to 128 triangles nobody asked for, if
+  FFNx's own tests keep them: they are out of the picture or behind the ground.
+- **The shadow map's draws first, then the picture's.** bgfx runs the two views one after the other and a uniform keeps its
+  value, so the first draw of each pass brings all uniforms, and after that only a new copy of the world brings its place.
+  Between two runs nothing is set again but the range (and the texture when it differs), so bgfx does not send the program's
+  uniforms or the vertex layout again.
+- **On their own**, after the others and in the files' order: pieces whose texture has holes or is part transparent (what is
+  behind them must be drawn first), without a texture of their own, or with broken indices. Textures are looked up when a run is
+  drawn, so animated ones work as before; pieces with normal or PBR maps join too, as a run has one material.
+- The draw order changes, so where two surfaces lie at the same depth another one may win: in 108 recorded frames of the tested mod no
+  pixel did (drawn without blending, both orders give the same picture). Its textures have texels of alpha 254, through which
+  1/255 of whatever was drawn there before shows, as before; that trace differs with the order.
+- Draws in both passes in the headless run (5 s averages): 84-123 at the usual camera (243-354 with both knobs at 0), 204-269
+  looking 20 degrees down (1,514-1,619), 280 in the worst recorded frame. Over 9,216 rebuilt cameras 150 on average, 345 at
+  worst. The rest of the picture (models, sky, menus) is about 50 more. The Mac says nothing about time.
+- With FF7_PERF=1 the frame line's `wmesh` part ends in `draws <picture>+<shadow map>`: the draws those pieces took.
+- `FF7_WORLDMESH_MERGE: <n> of <n> shapes may be drawn together, <n> on their own (...)` in FFNx.log, once per load.
+Console check for both: Q-S1c-17.
 
 The models' lights on such a map (S1c Task 23, `patches/ffnx/nx-0027`). FFNx dropped the game's own lights for every model
 on a map with an external mesh, also with Advanced lighting off, so the player was drawn flat. They are now dropped only

@@ -600,11 +600,11 @@ void ff7r_perf_tex_aside(uint64_t bytes)
     if (m) m->tex_aside = bytes;
 }
 
-void ff7r_perf_wmesh(uint32_t kept, uint32_t shadow, uint32_t of)
+void ff7r_perf_wmesh(uint32_t kept, uint32_t shadow, uint32_t of, uint32_t draws, uint32_t sdraws)
 {
     if (!FF7R_PERF_ON() || !t_game) return;
     nx_perf_mode *m = cur();
-    if (m) nx_perf_wmesh(m, kept, shadow, of);
+    if (m) nx_perf_wmesh(m, kept, shadow, of, draws, sdraws);
 }
 
 void ff7r_perf_terrain(uint64_t t0, uint32_t blocks)

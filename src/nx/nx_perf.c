@@ -63,12 +63,14 @@ void nx_perf_interp(nx_perf_mode *m, uint32_t va, uint64_t us, uint64_t steps)
     m->fn[i].us += us;
 }
 
-void nx_perf_wmesh(nx_perf_mode *m, uint32_t kept, uint32_t shadow, uint32_t of)
+void nx_perf_wmesh(nx_perf_mode *m, uint32_t kept, uint32_t shadow, uint32_t of, uint32_t draws, uint32_t sdraws)
 {
     m->wmesh_n++;
     m->wmesh_kept += kept;
     m->wmesh_shadow += shadow;
     m->wmesh_of = of;
+    m->wmesh_draws += draws;
+    m->wmesh_sdraws += sdraws;
 }
 
 void nx_perf_terrain(nx_perf_mode *m, uint64_t us, uint32_t blocks)
@@ -184,8 +186,9 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
         outf(&o, " | present -");
     }
     if (m->wmesh_n)
-        outf(&o, " | wmesh kept %u shadow %u of %u", (unsigned)(m->wmesh_kept / m->wmesh_n),
-             (unsigned)(m->wmesh_shadow / m->wmesh_n), (unsigned)m->wmesh_of);
+        outf(&o, " | wmesh kept %u shadow %u of %u draws %u+%u", (unsigned)(m->wmesh_kept / m->wmesh_n),
+             (unsigned)(m->wmesh_shadow / m->wmesh_n), (unsigned)m->wmesh_of, (unsigned)(m->wmesh_draws / m->wmesh_n),
+             (unsigned)(m->wmesh_sdraws / m->wmesh_n));
     if (m->terrain.n) {
         outf(&o, " | terrain ");
         avgmax(&o, &m->terrain);

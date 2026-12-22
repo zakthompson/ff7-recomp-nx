@@ -1386,7 +1386,7 @@ give. The aim is at most 12 ms of game-thread work in the open map, with and wit
 
 ### Q-S1c-16: Advanced lighting with the lean lit programs on Switch 1 (the external mesh mod, lighting on; FF7_LIGHT_LEAN=alt, then the default; FF7_PERF=1; two boots, a third for the models' lights with lighting off, a fourth for the stock map lit; about 40 minutes)
 
-Status: **open, boot 1 passed** (2026-12-22, `alt`: `gpu` 6.4-6.9 at the usual map camera, 7-8 in battles, 8.3 in Kalm; the look was accepted. Boots 2 to 4 go with the next card). (Queued 2026-12-22, S1c loading stops Tasks 23 and 24). Handheld, stock clocks. When: on the next card built
+Status: **open, boot 1 passed** (2026-12-22, `alt`: `gpu` 6.4-6.9 at the usual map camera, 7-8 in battles, 8.3 in Kalm; the look was accepted. Boots 2 to 4 run as part of Q-S1c-17: do not run them from here). (Queued 2026-12-22, S1c loading stops Tasks 23 and 24). Handheld, stock clocks. When: on the next card built
 at or after the Task 24 commit.
 
 Why: with Advanced lighting on the world map took about 63 ms of GPU time and battles about 50. Task 24 draws the same
@@ -1451,6 +1451,72 @@ in battles. The tester's eyes decide whether the look holds in motion.
   LEAN and not under FFNx (softer shadow edges are expected), and Cloud lit in boot 3. Then Claude records the numbers in
   `docs/NX_NOTES.md` ("Advanced lighting on Switch 1"). Over 9: Task 25 (clock and scale). A fault in the picture:
   `FF7_LIGHT_LEAN=0` is the way back, and "Shadow detail" at Medium says whether the shadow map's size is the cause.
+
+### Q-S1c-17: an external world mesh at 60 looking at the horizon (Tasks 29 and 30; the external mesh mod, lighting on; FF7_PERF=1; four boots, with what was left of Q-S1c-16; about 45 minutes)
+
+Status: **open** (queued 2026-12-22, S1c loading stops Tasks 29 and 30). Handheld, stock clocks. When: on the next card built
+at or after the Task 30 commit.
+
+Why: with the lean light the map holds 60 at the usual camera, but looking at the horizon it fell to 20-30 (1,000-1,760 draws a
+frame, about 23 us each on the render thread). Most of those pieces lie behind the world's bend. Task 29 leaves them out, Task
+30 draws neighbours with the same texture as one: the mesh takes 204-269 draws a frame looking at the horizon instead of
+1,514-1,619, and 84-123 instead of 243-354 at the usual camera, in the Mac headless run. The Mac says nothing about
+time. The aim is 60 at every camera angle.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 30 commit, then
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --llvm
+  "$FF7_NX_STORE/llvm/23.1.5" --out build/q-switch1` (the same `--out`: the lift is reused). Expected: exit 0 and `stage:
+  ... for switch1`. No shader and no other card file changed since Q-S1c-16's card; `--push-only --out build/q-switch1` sends
+  what differs.
+- **Card (Claude, over FTP):** as Q-S1c-16's card step (the world map save in slot 2, the logs moved aside, the copies kept,
+  "Shadow detail" at "Default (Low)", no key files touched). `config/env.txt`: `FF7_PERF=1` and the boot's line below; no
+  `FF7_LIGHT_LEAN` and no other `FF7_*` test line.
+- **The tester's steps.** Q-S1c-13's, its safety rules included (no save state on the map, never save over slot 1, no docking
+  during a boot, HOME only where that entry says). Only the external world mesh mod on, but for boot 4.
+
+  | Boot | Setting | Who sets it |
+  |---|---|---|
+  | 1 | none | - |
+  | 2, short | `FF7_WORLDMESH_HORIZON=0` and `FF7_WORLDMESH_MERGE=0` in `config/env.txt` | Claude, over FTP |
+  | 3 (Q-S1c-16's) | those lines out, and `"ffnx_extra": {"enable_lighting": "false"}` in `config/launcher.json` | Claude, over FTP |
+  | 4 (Q-S1c-16's) | the mesh mod off, `"ffnx_extra": {"enable_lighting": "true"}` | the tester (Mods), Claude (FTP) |
+
+  1. Boot 1. Continue, slot 2, OK (A) until the player can move, walk **down** first. Walk about for a minute at the usual
+     camera, then turn it slowly all the way round.
+  2. Tilt the camera up until the horizon shows. For two minutes walk and turn with it like that, along the mountains too and
+     with the camera pushed into a hillside. Look for: ground that is missing, land that pops in or out at the horizon while
+     you turn, flickering where two pieces of ground meet, shadows that vanish. Say how smooth it feels.
+  3. One battle and back: count how long the map takes to return. The town (Kalm) and back, the same. In the town and in
+     the battle look at the shadows and faces once more (Q-S1c-16's boot 2).
+  4. Quit to launcher, Exit, ftpd, "boot 1 done".
+  5. Boot 2, five minutes: the usual walk, one full turn at the usual camera, one with the horizon in view. It should be as slow
+     there as before. Say if anything was on the screen that boot 1 did not show, and where.
+  6. Boot 3: a minute on the map with a full camera turn, and one looking at the horizon. Cloud should be lit from above, whatever
+     way the camera looks. He has no round shadow there.
+  7. Boot 4: a minute on the game's own map with Advanced lighting on, with a full camera turn. No picture of it exists yet: say
+     if Cloud or the ground is missing, black, or lit in a way that changes as the camera turns.
+- **What Claude reads** (strings checked against `patches/ffnx/nx-0029-external-world-mesh-horizon.patch`,
+  `nx-0030-external-world-mesh-joined.patch` and `src/nx/nx_perf.c` on 2026-12-22):
+  - FFNx.log, once: `FF7_WORLDMESH_HORIZON=1 (unset: the default): external world mesh: what the world's bend hides is not drawn` and
+    `FF7_WORLDMESH_MERGE=1 (unset: the default): external world mesh: neighbouring pieces with the same texture are one draw` (boot
+    2: both `=0`). At each load `FF7_WORLDMESH_HORIZON: the ground covers the map (2176 of 2187 shapes are opaque ground, holes in it:
+    1, ...` and `FF7_WORLDMESH_MERGE: 2176 of 2187 shapes may be drawn together, 11 on their own`; `off for this mesh` is not
+    expected. `External world mesh: its ground looked at in <n> ms`: what the look costs a load (a few hundred ms at most expected).
+  - The frame lines, mode 2: `| wmesh kept <n> shadow <n> of 19683 draws <picture>+<shadow map>`: about 45-80 kept
+    and 33-52+51-71 draws at the usual camera, 160-490 kept and 88-175+94-116 draws looking at the horizon (boot 2: draws equal kept
+    and shadow, up to about 1,450+190 here).
+    `draws` (all of them) with `rt submit`: about 0.7 + 0.0227 x draws ms is what the old draws cost; joined ones may
+    cost less, as they set nothing but their range. `gpu`, `undrawn`, `present`, `lit`.
+  - Boot 1 against boot 2 in the same view: `rt submit`, `gpu`, frames undrawn. `tools/nx/perf_report.py logs/nx.log` has both
+    `wmesh` columns.
+  - Q-S1c-16's: no shader error in the `bgfx OpenGL ES trace`; `FF7_LIGHT_LEAN: a draw needs FFNx's full program: ...` in
+    towns only, for `a face drawn the PSX's way`; boot 3 `... Advanced lighting is off: no lean program made`.
+  - Not expected: a new `atmosphere/crash_reports/` entry.
+- **After the last boot (Claude):** put back `config/env.txt`, `config/launcher.json` and the card's `save00.ff7`.
+- **Pass:** 60 (`undrawn` near 0, `present` in the first column) looking at the horizon while turning, nothing missing that boot 2
+  shows with the camera above the ground, Cloud lit in boot 3, boot 4's picture whole. Then Claude records the numbers in
+  `docs/NX_NOTES.md` ("Behind the world's bend", "Joined pieces"). If `rt submit` is short but `gpu` is over 9 at the horizon:
+  384 MHz on the map while lit, then opaque pieces without blending (addendum 13). Ground missing: which of the two knobs at 0 brings
+  it back says where the fault is.
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 

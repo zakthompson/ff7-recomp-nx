@@ -98,18 +98,18 @@ static int test_wmesh_line(void)
     char buf[2048];
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     CHECK(!HAS(buf, "wmesh"));                       /* no external world mesh: the line as before */
-    nx_perf_wmesh(m, 3300, 280, 19683);
-    nx_perf_wmesh(m, 1101, 291, 19683);
+    nx_perf_wmesh(m, 3300, 280, 19683, 300, 74);
+    nx_perf_wmesh(m, 1101, 291, 19683, 121, 81);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
-    CHECK(HAS(buf, "| present - | wmesh kept 2200 shadow 285 of 19683\n"));
+    CHECK(HAS(buf, "| present - | wmesh kept 2200 shadow 285 of 19683 draws 210+77\n"));
     nx_perf_tag_apm(m, 0x92220008);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
-    CHECK(HAS(buf, "| present - | wmesh kept 2200 shadow 285 of 19683 | apm 0x92220008\n"));
+    CHECK(HAS(buf, "| present - | wmesh kept 2200 shadow 285 of 19683 draws 210+77 | apm 0x92220008\n"));
     nx_perf_reset(&p);
     m = &p.m[nx_perf_slot(&p, 2)];
-    nx_perf_wmesh(m, 0, 0, 0);                       /* the option on, no mesh loaded: said */
+    nx_perf_wmesh(m, 0, 0, 0, 0, 0);                       /* the option on, no mesh loaded: said */
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
-    CHECK(HAS(buf, "| wmesh kept 0 shadow 0 of 0\n"));
+    CHECK(HAS(buf, "| wmesh kept 0 shadow 0 of 0 draws 0+0\n"));
     return 0;
 }
 
@@ -125,10 +125,10 @@ static int test_terrain_line(void)
     nx_perf_terrain(m, 21900, 25);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     CHECK(HAS(buf, "| present - | terrain 18.1/21.9 blocks 20.5\n"));
-    nx_perf_wmesh(m, 2200, 0, 19683);
+    nx_perf_wmesh(m, 2200, 0, 19683, 210, 0);
     nx_perf_tag_apm(m, 0x92220008);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
-    CHECK(HAS(buf, "| wmesh kept 2200 shadow 0 of 19683 | terrain 18.1/21.9 blocks 20.5 | apm 0x92220008\n"));
+    CHECK(HAS(buf, "| wmesh kept 2200 shadow 0 of 19683 draws 210+0 | terrain 18.1/21.9 blocks 20.5 | apm 0x92220008\n"));
     return 0;
 }
 
@@ -145,11 +145,11 @@ static int test_lit_line(void)
     nx_perf_lit(m, 1, 261, 3, 16000);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     CHECK(HAS(buf, "| present - | lit lean: lean 250.5 full 1.5 box 16000\n"));
-    nx_perf_wmesh(m, 2200, 0, 19683);
+    nx_perf_wmesh(m, 2200, 0, 19683, 210, 0);
     nx_perf_terrain(m, 14200, 16);
     nx_perf_tag_apm(m, 0x92220008);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
-    CHECK(HAS(buf, "| wmesh kept 2200 shadow 0 of 19683 | terrain 14.2/14.2 blocks 16.0 | lit lean: lean 250.5 full 1.5 box 16000 | apm 0x92220008\n"));
+    CHECK(HAS(buf, "| wmesh kept 2200 shadow 0 of 19683 draws 210+0 | terrain 14.2/14.2 blocks 16.0 | lit lean: lean 250.5 full 1.5 box 16000 | apm 0x92220008\n"));
     nx_perf_lit(m, 0, 0, 243, 20000);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     CHECK(HAS(buf, "| lit both: lean 167.0 full 82.0 box 20000 |"));

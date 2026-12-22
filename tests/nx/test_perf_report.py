@@ -178,6 +178,11 @@ def test_external_world_mesh():
     r = mod.analyse([line.format(1000, 280, " | finish skip")])
     assert "mode 2 finish skip: 1 windows, 100 frames, undrawn 0, draws 1500, wmesh kept 1000 shadow 280 of 19683" in \
         "\n".join(mod.report(r))
+    # S1c Task 30: the draws its pieces took once neighbours are joined, for the picture and the shadow map
+    r = mod.analyse([line.format(1000, 280, " draws 300+70"), line.format(1100, 300, " draws 340+80")])
+    assert "wmesh kept 1050 shadow 290 of 19683 in 320+75 draws" in "\n".join(mod.report(r))
+    r = mod.analyse([line.format(1000, 280, ""), line.format(1100, 300, " draws 340+80")])
+    assert "wmesh kept 1050 shadow 290 of 19683\n" in "\n".join(mod.report(r))   # an older log among them: no average
 
 
 def test_world_map_terrain():

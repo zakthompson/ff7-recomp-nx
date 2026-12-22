@@ -72,6 +72,10 @@ fi
 # src/host/ff7_tex_alpha.h (nx-0029: does a texture let anything through): every block format's alpha, packed by hand
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_tex_alpha.c" -o "$O/test_tex_alpha"
 "$O/test_tex_alpha"
+# src/host/ff7_world_merge.h (FF7_WORLDMESH_MERGE, patches/ffnx/nx-0030: neighbouring pieces of an external world mesh as one
+# draw): the sorted index buffer holds every triangle once, and which pieces a run may join, case by case and on 20,000 random lists
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_world_merge.c" -o "$O/test_world_merge"
+"$O/test_world_merge"
 # src/host/ff7_light.h (patches/ffnx/nx-0027 and nx-0028: FFNx's lights on the CPU side): the world map's model lights under
 # an external mesh's camera; FF7_LIGHT_LEAN: the knob, its turns, which draws the lean program takes, its uniforms (the lean
 # formula against FFNx's), the light's box (whole texels, growth, what the camera sees)

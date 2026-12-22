@@ -121,8 +121,9 @@ void ff7r_perf_tex_kept(uint64_t bytes);
 /* The bytes of the free mod textures kept now, at each frame (nx-0024): the window's res line says the mode's last. */
 void ff7r_perf_tex_aside(uint64_t bytes);
 /* A drawn frame's external world mesh (FFNx nx-0026): copies of its shapes drawn to the picture, into the shadow map,
- * and all of them (shapes x 9). On the window's frame line as "wmesh". */
-void ff7r_perf_wmesh(uint32_t kept, uint32_t shadow, uint32_t of);
+ * and all of them (shapes x 9); the draws they took (nx-0030 joins neighbours), for the picture and for the shadow map. On the
+ * window's frame line as "wmesh". */
+void ff7r_perf_wmesh(uint32_t kept, uint32_t shadow, uint32_t of, uint32_t draws, uint32_t sdraws);
 /* The world map's terrain function (0x751EFC, src/host/ff7_world_native.c): t0 before it, the blocks of ground it went
  * through. On the window's frame line as "terrain". */
 void ff7r_perf_terrain(uint64_t t0, uint32_t blocks);

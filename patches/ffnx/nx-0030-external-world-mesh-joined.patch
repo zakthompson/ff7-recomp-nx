@@ -1,0 +1,400 @@
+diff --git a/src/external_mesh.h b/src/external_mesh.h
+index 0f5dfc1b..ba90c2d9 100644
+--- a/src/external_mesh.h
++++ b/src/external_mesh.h
+@@ -102,6 +102,9 @@ public:
+     void bindField3dVertexBuffer(uint32_t offset, uint32_t inCount);
+     void bindField3dIndexBuffer(uint32_t offset, uint32_t inCount);
+     void clearExternalMesh3dBuffers();
++    // FF7Recomp nx-0030: indices in another order than the files', counted from the first vertex of all; before updateExternalMeshBuffers
++    void setIndices(std::vector<uint32_t>&& indices) { indexBufferData = std::move(indices); }
++    uint32_t vertexCount() const { return (uint32_t)vertexBufferData.size(); }
+     void unloadExternalMesh();
+     bool getRootMotionMatrix(const std::string& animName, int frame, float translationScale, struct matrix* outMatrix);
+ 
+diff --git a/src/ff7/world/renderer.cpp b/src/ff7/world/renderer.cpp
+index 2d1cfe50..2394fd30 100644
+--- a/src/ff7/world/renderer.cpp
++++ b/src/ff7/world/renderer.cpp
+@@ -439,10 +439,72 @@ namespace ff7::world {
+                 (int)FF7_WH_HOLES, FF7_WH_EDGE, (unsigned)hiding.size(), all);
+     }
+ 
++    // FF7Recomp nx-0030: FF7_WORLDMESH_MERGE, read and said once
++    static bool world_mesh_merge()
++    {
++        static int on = -1;
++        if (on < 0)
++        {
++            const char* e = getenv("FF7_WORLDMESH_MERGE");
++            int bad = 0;
++            on = ff7_wc_knob(e, &bad);
++            ffnx_info("FF7_WORLDMESH_MERGE=%s%s: %s\n", e && *e ? e : "1 (unset: the default)",
++                bad ? " not understood (0 off, 1 on): 1" : "",
++                on ? "external world mesh: neighbouring pieces with the same texture are one draw"
++                   : "external world mesh: every piece is a draw of its own");
++        }
++        return on != 0;
++    }
++
++    // FF7Recomp nx-0030: once after a load, before the buffers' upload: the index buffer by texture, sides and place, so that neighbours
++    // can be drawn together (ff7_world_merge.h). On their own, in the files' order and after the others: pieces whose texture lets something
++    // through (what is behind them must be there first), without a texture of their own (they take the last one's), or with broken indices.
++    void Renderer::sortPieces()
++    {
++        joined.slots.clear();
++        joined.joinable = 0;
++        const auto& shapes = externalWorldMapModel.shapes;
++        if (!world_mesh_merge() || shapes.empty()) return;
++
++        std::map<const Material*, uint32_t> number;
++        for (const auto& iter : externalWorldMapModel.materials) number.emplace(&iter.second, (uint32_t)number.size());
++
++        std::vector<ff7_wm_piece> pieces(shapes.size());
++        uint32_t vertices = 0, indices = 0;
++        for (size_t i = 0; i < shapes.size(); i++)
++        {
++            const Shape& shape = shapes[i];
++            ff7_wm_piece& piece = pieces[i];
++            piece.material = shape.pMaterial != nullptr ? number[shape.pMaterial] : 0;
++            piece.two_sided = shape.isDoubleSided;
++            piece.single = shape.pMaterial == nullptr || !shape.pMaterial->isOpaque || shape.bounds.whole || shape.indices.size() % 3 != 0;
++            piece.x = 0.5f * (shape.min.x + shape.max.x);
++            piece.z = 0.5f * (shape.min.y + shape.max.y);   // the file's y is the world's z
++            piece.first_vertex = vertices;
++            piece.indices = shape.indices.data();
++            piece.count = (uint32_t)shape.indices.size();
++            vertices += (uint32_t)shape.vertices.size();
++            indices += piece.count;
++        }
++        const uint32_t count = (uint32_t)pieces.size();
++        joined.slots.resize(count);
++        joined.joinable = ff7_wm_sort(joined.slots.data(), pieces.data(), count);
++        std::vector<uint32_t> sorted(indices);
++        ff7_wm_indices(sorted.data(), joined.slots.data(), pieces.data(), count);
++        externalWorldMapModel.setIndices(std::move(sorted));
++
++        joined.slotOf.resize(count);
++        for (uint32_t slot = 0; slot < count; slot++) joined.slotOf[joined.slots[slot].piece] = slot;
++        for (auto& use : joined.use) use.resize(count);
++        joined.singleMaterial.assign(count - joined.joinable, nullptr);
++        ffnx_info("FF7_WORLDMESH_MERGE: %u of %u shapes may be drawn together, %u on their own (part transparent, no texture, or broken)\n",
++            joined.joinable, count, count - joined.joinable);
++    }
++
+     void Renderer::loadWorldMapExternalMesh()
+     {
+         world_mesh_cull();
+-        externalWorldMapModel.readOpacity = world_mesh_horizon();
++        externalWorldMapModel.readOpacity = world_mesh_horizon() | world_mesh_merge();
+         externalWorldMapModel.unloadExternalMesh();
+ 
+         const int worldmap_type = *ff7_externals.world_map_type_E045E8;
+@@ -471,6 +533,7 @@ namespace ff7::world {
+ 
+             externalWorldMapModel.importExternalMeshGltfFile(file_path_gltf, tex_path, false, false);
+         }
++        sortPieces();   // FF7Recomp nx-0030
+         externalWorldMapModel.updateExternalMeshBuffers();   // FF7Recomp nx-0026: once, not after every file
+ 
+         FF7R_PERF_T0(perf_ground);
+@@ -517,11 +580,85 @@ namespace ff7::world {
+ 
+     void Renderer::unloadExternalMeshes()
+     {
++        joined.slots.clear();   // FF7Recomp nx-0030
+         externalWorldMapModel.unloadExternalMesh();
+         externalCloudsModel.unloadExternalMesh();
+         externalMeteorModel.unloadExternalMesh();
+     }
+ 
++    // FF7Recomp nx-0030: one pass over the sorted index buffer: for each copy of the world its runs of joined pieces, then the pieces that
++    // stay on their own, in the files' order. bgfx runs each view's draws on their own, and a uniform keeps its value from draw to draw:
++    // the first draw of the pass brings them all, the others only a new copy's place. Texture, state and vertex buffer change only when
++    // they differ, so between two runs of a texture bgfx has nothing to set but the range.
++    uint32_t Renderer::drawJoined(int want, const struct matrix* copies)
++    {
++        const bool intoShadow = want == FF7_WM_SHADOW;
++        uint32_t draws = 0;
++        int placed = -1;                  // the copy whose place is set
++        const Material* bound = nullptr;
++        const auto draw = [&](int copy, uint32_t first, uint32_t count, const Material* material, bool isDoubleSided)
++        {
++            struct matrix place = copies[copy];
++            if (placed < 0)
++            {
++                newRenderer.setWorldViewMatrix(&place);
++                newRenderer.setCommonUniforms();
++                if (enable_lighting) newRenderer.setLightingUniforms();
++                externalWorldMapModel.bindField3dVertexBuffer(0, externalWorldMapModel.vertexCount());
++            }
++            else if (placed != copy)
++            {
++                newRenderer.setWorldViewMatrix(&place, false);
++                newRenderer.setUniform(RendererUniform::WORLD_VIEW, newRenderer.getWorldViewMatrix());
++            }
++            placed = copy;
++
++            if (material != nullptr && material != bound)
++            {
++                const auto use = [](const std::vector<bgfx::TextureHandle>& pictures, size_t which, uint32_t slot)
++                {
++                    if (!pictures.empty()) newRenderer.useTexture(bgfx::isValid(pictures[which]) ? pictures[which].idx : 0, slot);
++                };
++                use(material->baseColorTexHandles, material->texIndex, RendererTextureSlot::TEX_Y);
++                if (!intoShadow)   // the shadow map reads the texture's holes only
++                {
++                    use(material->normalTexHandles, 0, RendererTextureSlot::TEX_NML);
++                    use(material->pbrTexHandles, 0, RendererTextureSlot::TEX_PBR);
++                }
++                newRenderer.rebindTextures();
++                bound = material;
++            }
++
++            externalWorldMapModel.bindField3dIndexBuffer(first, count);
++            newRenderer.setCullMode(isDoubleSided ? RendererCullMode::DISABLED : RendererCullMode::BACK);
++            if (intoShadow)
++            {
++                newRenderer.drawToShadowMap(true, true);
++                bgfx::discard(BGFX_DISCARD_STATE);   // the end of its uniforms, as draw() ends them; the bindings stay
++            }
++            else if (enable_lighting) newRenderer.drawWithLighting(true, true, true);
++            else newRenderer.draw(true, true, true);
++            draws++;
++        };
++
++        const auto& shapes = externalWorldMapModel.shapes;
++        for (int copy = 0; copy < 9; ++copy)
++        {
++            uint32_t at = 0;
++            ff7_wm_range run;
++            while (ff7_wm_next(joined.slots.data(), joined.use[copy].data(), joined.joinable, want, &at, &run))
++            {
++                const Shape& shape = shapes[joined.slots[run.slot].piece];
++                draw(copy, run.first, run.count, shape.pMaterial, shape.isDoubleSided);
++            }
++        }
++        for (uint32_t slot = joined.joinable; slot < joined.slots.size(); ++slot)
++            for (int copy = 0; copy < 9; ++copy)
++                if ((joined.use[copy][slot] & want) && joined.slots[slot].count > 0)
++                    draw(copy, joined.slots[slot].first, joined.slots[slot].count, joined.singleMaterial[slot - joined.joinable], shapes[joined.slots[slot].piece].isDoubleSided);
++        return draws;
++    }
++
+     bool Renderer::drawWorldMapExternalMesh()
+     {
+         if(gl_defer_world_external_mesh()) return false;
+@@ -641,7 +778,79 @@ namespace ff7::world {
+         {
+             if (enable_lighting) ff7_wc_light_init(&lightBox, lighting.getLightingState().lightViewProjMatrix);
+         }
++
++        // FF7Recomp nx-0030: what these tests say of one copy of a shape, FF7_WM_KEPT (FFNx's own keep it) and _PICTURE, _SHADOW
++        ff7_wc_box box;
++        bool boxPlaced = false;   // for the shape: its box is in the view, and only moves from copy to copy
++        const auto look = [&](const Shape& shape, int gridX, int gridZ) -> int
++        {
++            vector3<float> centerShifted;
++            centerShifted.x = 0.5f * (shape.max.x + shape.min.x) + gridX * 294912;
++            centerShifted.y = 0.5f * (shape.max.z + shape.min.z);
++            centerShifted.z = 0.5f * (shape.max.y + shape.min.y) + gridZ * 229376;
++
++            const float radius = std::max(shape.max.x - shape.min.x, std::max(shape.max.y - shape.min.y, shape.max.z - shape.min.z));
++
++            vector2<float> diff;
++            diff.x = world_pos_x - centerShifted.x;
++            diff.y = world_pos_z - centerShifted.z;
++            if (diff.x * diff.x + diff.y * diff.y > maxDist) return 0;
++
++            vector3<float> centerShiftedViewSpace;
++            transform_point(&viewMatrix, &centerShifted, &centerShiftedViewSpace);
++            if (centerShiftedViewSpace.z + radius < 0.0f) return 0;
++            if (std::abs(centerShiftedViewSpace.x) - radius > 175000.0f) return 0;
++            if (std::abs(centerShiftedViewSpace.y) - radius > 175000.0f) return 0;
++
++            bool inPicture = true, inShadow = enable_lighting;
++            if (cull || hide)
++            {
++                const float* copyMatrix = &worldViewMatrix[3 * (gridX + 1) + gridZ + 1].m[0][0];
++                if (boxPlaced) ff7_wc_move(&box, &shape.bounds, copyMatrix);
++                else ff7_wc_place(&box, &shape.bounds, copyMatrix);
++                boxPlaced = true;
++
++                if (cull)
++                {
++                    inPicture = ff7_wc_in_view(&cameraView, &box);
++                    inShadow = enable_lighting && ff7_wc_in_light(&lightBox, &box);
++                }
++                if (hide && inPicture) inPicture = !ff7_wh_hidden(&horizon, &box, shape.bounds.max[1], shape.flatRoom);
++            }
++            return FF7_WM_KEPT | (inPicture ? FF7_WM_PICTURE : 0) | (inShadow ? FF7_WM_SHADOW : 0);
++        };
+         uint32_t drawnCount = 0, shadowCount = 0;
++
++        // FF7Recomp nx-0030 (FF7_WORLDMESH_MERGE): every copy is tested as below, then the sorted index buffer is drawn in runs of neighbours,
++        // the shadow map first, then the picture
++        if (!joined.slots.empty())
++        {
++            Material* material = nullptr;   // the last one FFNx would have drawn with so far: a shape without its own takes it
++            for (int i = 0; i < shapeCount; ++i)
++            {
++                const auto& shape = externalWorldMapModel.shapes[i];
++                const uint32_t slot = joined.slotOf[i];
++                bool kept = false;
++                boxPlaced = false;
++                for (int copy = 0; copy < 9; ++copy)
++                {
++                    const int use = look(shape, copy / 3 - 1, copy % 3 - 1);
++                    joined.use[copy][slot] = (uint8_t)use;
++                    kept = kept || use != 0;
++                    drawnCount += (use & FF7_WM_PICTURE) != 0;
++                    shadowCount += (use & FF7_WM_SHADOW) != 0;
++                }
++                if (kept && shape.pMaterial != nullptr && !shape.pMaterial->baseColorTexHandles.empty()) material = shape.pMaterial;
++                if (slot >= joined.joinable) joined.singleMaterial[slot - joined.joinable] = material;
++            }
++            const uint32_t shadowDraws = enable_lighting ? drawJoined(FF7_WM_SHADOW, worldViewMatrix) : 0;
++            const uint32_t draws = drawJoined(FF7_WM_PICTURE, worldViewMatrix);
++            newRenderer.discardAllBindings();
++            FF7R_PERF(ff7r_perf_wmesh(drawnCount, shadowCount, (uint32_t)shapeCount * 9, draws, shadowDraws));
++            newRenderer.doMirrorTextureWrap(false);
++            return true;
++        }
++
+         Material* material = nullptr;   // the shape's, or with none the last one's, as its textures stay bound
+ 
+         bool isFirstBinding = true;
+@@ -651,78 +860,26 @@ namespace ff7::world {
+ 
+             newRenderer.setCullMode(shape.isDoubleSided ? RendererCullMode::DISABLED : RendererCullMode::BACK);
+ 
+-            vector3<float> center;
+-            center.x = 0.5f * (shape.max.x + shape.min.x);
+-            center.y = 0.5f * (shape.max.y + shape.min.y);
+-            center.z = 0.5f * (shape.max.z + shape.min.z);
+-
+-            float radius = std::max(shape.max.x - shape.min.x, std::max(shape.max.y - shape.min.y, shape.max.z - shape.min.z));
+-
+             bool commonBindingSet = false;
+-            ff7_wc_box box;
+-            bool boxPlaced = false;
++            boxPlaced = false;
+             for (int gridX = -1; gridX <= 1; ++gridX)
+             {
+                 for (int gridZ = -1; gridZ <= 1; ++gridZ)
+                 {
+-                    vector3<float> centerShifted;
+-                    centerShifted.x = center.x + gridX * 294912;
+-                    centerShifted.y = center.z;
+-                    centerShifted.z = center.y + gridZ * 229376;
+-
+-                    vector2<float> diff;
+-                    diff.x = world_pos_x - centerShifted.x;
+-                    diff.y = world_pos_z - centerShifted.z;
+-
+-                    float sqrDist = diff.x * diff.x + diff.y * diff.y;
+-                    if (sqrDist > maxDist)
+-                    {
+-                        continue;
+-                    }
+-
+-                    vector3<float> centerShiftedViewSpace;
+-                    transform_point(&viewMatrix, &centerShifted, &centerShiftedViewSpace);
+-
+-                    if (centerShiftedViewSpace.z + radius < 0.0f)
+-                    {
+-                        continue;
+-                    }
+-
+-                    if (std::abs(centerShiftedViewSpace.x) - radius >  175000.0f)
+-                    {
+-                        continue;
+-                    }
+-
+-                    if (std::abs(centerShiftedViewSpace.y) - radius >  175000.0f)
+-                    {
+-                        continue;
+-                    }
++                    const int use = look(shape, gridX, gridZ);
++                    if (use == 0) continue;
+ 
+                     if (shape.pMaterial != nullptr) material = shape.pMaterial;
+ 
+-                    bool inPicture = true, inShadow = enable_lighting;
+-                    if (cull || hide)
+-                    {
+-                        const float* copyMatrix = &worldViewMatrix[3 * (gridX + 1) + gridZ + 1].m[0][0];
+-                        if (boxPlaced) ff7_wc_move(&box, &shape.bounds, copyMatrix);
+-                        else ff7_wc_place(&box, &shape.bounds, copyMatrix);
+-                        boxPlaced = true;
+-
+-                        if (cull)
+-                        {
+-                            inPicture = ff7_wc_in_view(&cameraView, &box);
+-                            inShadow = enable_lighting && ff7_wc_in_light(&lightBox, &box);
+-                        }
+-                        if (hide && inPicture) inPicture = !ff7_wh_hidden(&horizon, &box, shape.bounds.max[1], shape.flatRoom);
+-                        if (!inPicture && !inShadow) continue;
++                    bool inPicture = use & FF7_WM_PICTURE, inShadow = use & FF7_WM_SHADOW;
++                    if (!inPicture && !inShadow) continue;
+ 
+-                        // The first copy drawn carries the uniforms all the others share, and the shadow map's view and
+-                        // the picture's each run through their own draws: it goes into both
+-                        if (isFirstBinding)
+-                        {
+-                            inPicture = true;
+-                            inShadow = enable_lighting;
+-                        }
++                    // The first copy drawn carries the uniforms all the others share, and the shadow map's view and
++                    // the picture's each run through their own draws: it goes into both
++                    if (isFirstBinding)
++                    {
++                        inPicture = true;
++                        inShadow = enable_lighting;
+                     }
+ 
+                     if (isFirstBinding)
+@@ -795,7 +952,7 @@ namespace ff7::world {
+         }
+ 
+         newRenderer.discardAllBindings();
+-        FF7R_PERF(ff7r_perf_wmesh(drawnCount, shadowCount, (uint32_t)shapeCount * 9));
++        FF7R_PERF(ff7r_perf_wmesh(drawnCount, shadowCount, (uint32_t)shapeCount * 9, drawnCount, shadowCount));
+ 
+         newRenderer.doMirrorTextureWrap(false);
+ 
+diff --git a/src/ff7/world/renderer.h b/src/ff7/world/renderer.h
+index 3be666d5..4847f65c 100644
+--- a/src/ff7/world/renderer.h
++++ b/src/ff7/world/renderer.h
+@@ -26,6 +26,7 @@
+ #include "external_mesh.h"
+ #include "ff7.h"
+ #include "ff7_world_horizon.h"   // FF7Recomp nx-0029
++#include "ff7_world_merge.h"     // FF7Recomp nx-0030
+ 
+ namespace ff7::world {
+ 
+@@ -67,10 +68,22 @@ namespace ff7::world {
+ 
+     private:
+         void lookAtGround(int worldmapType);   // FF7Recomp nx-0029
++        void sortPieces();                     // FF7Recomp nx-0030
++        uint32_t drawJoined(int want, const struct matrix* copies);   // ... one pass; the draws it took
+ 
+         ff7_wh_ground ground = {};       // FF7Recomp nx-0029: of the loaded mesh
+         ff7_wh_table horizon = {};       // ... and what it hides, this frame
+ 
++        // FF7Recomp nx-0030: the loaded mesh's pieces in the order of its index buffer (empty: the files' order, piece by piece)
++        struct
++        {
++            std::vector<ff7_wm_slot> slots;
++            uint32_t joinable = 0;               // the slots from the front that may be drawn together
++            std::vector<uint32_t> slotOf;        // by the piece's number
++            std::vector<uint8_t> use[9];         // this frame, by copy of the world and slot: FF7_WM_KEPT, ...
++            std::vector<Material*> singleMaterial;   // this frame, of the slots after `joinable`
++        } joined;
++
+         ExternalMesh externalWorldMapModel;
+         ExternalMesh externalSnakeModel;
+         ExternalMesh externalCloudsModel;
