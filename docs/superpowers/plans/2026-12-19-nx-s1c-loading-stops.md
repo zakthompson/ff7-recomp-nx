@@ -1092,3 +1092,55 @@ Task 20 (merge the mesh's draws: far views, about 22 us of render thread a draw)
 scale 1.5 while lit, only if Task 24 misses its aim), Task 26 (remove `FF7_LOAD_BOOST`: measured, not wanted), Task 27
 (long freezes: no card reads in the mixer, log text in memory, fewer fsyncs, a watcher in test builds), Task 28 (the mesh
 stays loaded between visits: 6-7 s after every battle today).
+
+## Addendum 12 (2026-12-22, after Q-S1c-14 and Q-S1c-16 boot 1): the CPU boost goes; long freezes get smaller and get a name
+
+### Task 26: Remove `FF7_LOAD_BOOST` [nx only]
+
+Q-S1c-14 measured 10-15 ms a battle entry and about 60 ms a field load, and its meter has a fault. The owner prefers steady
+frames to shorter loads. Remove all of Task 21 (commits d86573a, 7311264, 7f74147): the rules (`nx_boost*`), the calls, the
+knob, the FF7_PERF lines and hitch columns, `perf_report.py`'s sections, the tests, the hooks in `mode_hook.cpp`,
+`boosters.cpp`, `patch_recomp.cpp`, `nx_main.c` and `nx_frames.*`, and the notes. The battle clock (Task 14) and everything
+added since stay exactly as they are; what Task 21 changed in shared code for its own sake goes back.
+- Queue entry Q-S1c-14 stays as history (closed). The knob's row and the section in NX_NOTES go; one sentence says what
+  was measured and why it is gone.
+- `perf_report.py` still reads old logs that hold boost lines without failing (it may ignore them): a test.
+- **Check:** `git grep -iE 'LOAD_BOOST|nx_boost|perf_boost'` finds only the plan, the queue's history and the note; nx pure
+  tests, nx_check fast, both Switch builds, exit guard, A57 scan, cache-key diff.
+- **Commit:** "nx: the CPU boost on stalled frames is gone (measured, little gain)".
+
+### Task 27: Long freezes: smaller, and named by the next log [nx, FFNx patch if needed]
+
+On Switch 1 two of ten runs froze for 0.3-1.7 s, several threads one after the other, with the cores idle. The cause is
+below the process and not proven. `.superpowers/sdd/s1c/analysis-freezes.md` (local) has the evidence. Two commits.
+
+**A. Fewer and shorter waits on the card (every build):**
+1. The FILE that vgmstream reopens (`dup` + `fdopen`) gets the 64 KB buffer of `FF7_READ_BUF_KB`, so a refill in the mixer is
+   one card request and not 32.
+2. ff7.log, FFNx.log and nx.log are synced to the card only when something new was written since the last sync, and in play
+   every 5 s, not every second. Boot, teardown, fatal lines and the crash path stay immediate and synced as today.
+3. No sync while nx.log's mutex is held: write under it, sync after it; closing waits for a sync in progress.
+4. Written files are flushed before `fclose`, so the card write is not made under newlib's file-list lock.
+5. FFNx's `debug_print` does not flush on the calling thread in play; the periodic sync covers it, the crash path writes it.
+6. A gap in the sound is counted by time (the output ran dry for longer than what was queued), not only when all four
+   buffers are done in one pass.
+
+**B. A freeze watcher (only with `FF7_PERF=1`):**
+1. One thread, made at boot and joined in the teardown with the other test threads, wakes every 50 ms and looks at three
+   counters: the game thread's frames, the render thread's, the mixer's blocks. When one stands still for 300 ms, and again
+   at 800 ms, it takes a picture; at most 20 a run, each tagged with the game mode.
+2. The picture: every registered thread and the main thread is paused in turn (`svcSetThreadActivity`), its pc, lr, sp and fp
+   read (`svcGetThreadContext3`), up to 12 return addresses walked inside its stack bounds, and resumed. While a thread is
+   paused: no malloc, no printf, no lock. Text is made later, by the main thread, with the next 5 s window. A failed call
+   (a missing permission) turns the watcher off with one line; it can never leave a thread paused.
+3. Card calls are timed on every thread (a copy of the `sdmc` device table entry with timed open, read, write, close, stat and
+   sync): count and longest per window and thread, with the file of the longest.
+4. A script in `tools/nx/` turns the addresses into names with the card's ELF.
+
+- **Exit path:** the rules of the Global Constraints hold: no code after the atexit handlers, no new `--wrap`, the watcher is
+  joined before teardown touches what it reads, and the device table is put back before the exit.
+- **Tests:** the stall rule, the stack walk (bounds, a broken chain, a loop), the gap count, the sync rule (nothing new: no
+  sync) as pure functions; the headless run's logs are complete after a normal exit and after a forced crash.
+- **Check:** as the other tasks. **Queue:** no session of its own: the watcher runs in every later FF7_PERF run; add how to
+  read a picture.
+- **Commits:** "nx: logs and music reads wait less on the card", "nx: a freeze watcher in test runs".
