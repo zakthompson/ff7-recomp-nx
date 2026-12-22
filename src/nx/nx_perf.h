@@ -208,79 +208,108 @@ void nx_perf_apm_done(nx_perf_apm *s, const nx_perf_apm_action *a, int ok);
 /* The windows' tag: the configuration in place when handheld and armed, else 0. */
 uint32_t nx_perf_apm_effect(const nx_perf_apm *s, int handheld);
 
-/* ---- Switch 1's battle clock policy (FF7_BATTLE_CLOCK, S1c Task 14; independent of FF7_PERF) ----
- * Handheld battles run at NX_BCLK_BATTLE_CONF (GPU 384 MHz); while frames run late they boost to NX_BCLK_BOOST_CONF
- * (GPU 460.8 MHz); everywhere else, and on every exit path, the stock configuration read at start-up. Docked, nothing is
- * set (apm's Normal-mode configuration only applies handheld). Two pure machines: nx_bclk decides, once per drawn frame
- * on the game thread, the configuration wanted; nx_bclk_apm, on the main thread's pump, carries it out with apm (one
- * call at a time, a failed call turning the policy off for the run) and keeps each battle's numbers for its line.
- * Every threshold is here. */
+/* ---- Switch 1's battle clock policy (FF7_BATTLE_CLOCK, S1c Task 14; FF7_MAP_CLOCK, S1c Task 36; independent of
+ * FF7_PERF) ----
+ * Handheld battles, and the world map while Advanced lighting draws it, run at NX_BCLK_BATTLE_CONF (GPU 384 MHz); while
+ * frames run late they boost to NX_BCLK_BOOST_CONF (GPU 460.8 MHz); everywhere else, and on every exit path, the stock
+ * configuration read at start-up. Docked, nothing is set (apm's Normal-mode configuration only applies handheld). Two
+ * pure machines: nx_bclk decides, once per drawn frame on the game thread, the configuration wanted; nx_bclk_apm, on the
+ * main thread's pump, carries it out with apm (one call at a time, a failed call turning the policy off for the run) and
+ * keeps the numbers of each battle and each visit to the map for its line. Both kinds share every rule but one: how many
+ * frames the late ones are counted in (NX_BCLK_MAP_WINDOW). Every threshold is here. */
 #define NX_BCLK_BATTLE_CONF     0x00020004u   /* 1020/384/1331.2 MHz: Nintendo's handheld configuration, battles */
 #define NX_BCLK_BOOST_CONF      0x92220008u   /* 1020/460.8/1331.2 MHz: the boost while frames run late */
 #define NX_BCLK_LATE_PRESENT_US 17500u        /* a late frame: its drawn-frame interval over this, */
 #define NX_BCLK_LATE_WORK_US    16000u        /* ... its game-thread work under this (a CPU load is not late), */
+#define NX_BCLK_LATE_STOP_US    250000u       /* ... itself under this (a stop: a load's uploads, the HOME menu; no clock
+                                               * helps), */
 #define NX_BCLK_LATE_WAIT_US    500u          /* ... and the frame limiter's wait under this (it had no time left to
                                                * wait: at 30 or 15 FPS, or in slow motion, a frame the limiter paced
                                                * is not late) */
-#define NX_BCLK_WINDOW          30            /* the last drawn (presented) frames looked at */
+#define NX_BCLK_WINDOW          30            /* the last drawn (presented) frames looked at in a battle */
+#define NX_BCLK_MAP_WINDOW      120           /* ... and on the map. In a slow camera turn the GPU is a little over a
+                                               * refresh for seconds, and misses one in 12 to 45 frames (Switch 1's
+                                               * logs: 12 to 24 of 290): 30 frames often hold one or two of them */
 #define NX_BCLK_BOOST_LATE      3             /* late frames among them that boost */
 #define NX_BCLK_QUIET_US        5000000u      /* boosted, no late frame for this long: back to the battle clock */
 #define NX_BCLK_GAP_US          500000u       /* at least this between two changes inside a battle (its entry
                                                * counts as one); leaving the battle is never held back */
-#define NX_BCLK_ENTRY_GRACE     60            /* a battle's first judged frames, never counted late: its entry's
-                                               * uploads (render-thread work the GPU clock cannot help) */
+#define NX_BCLK_ENTRY_GRACE     60            /* a battle's or a visit's first judged frames, never counted late: its
+                                               * entry's uploads (render-thread work the GPU clock cannot help) */
+#define NX_BCLK_RESULTS_US      10000000u     /* after a battle on the map its results screen keeps the battle clock for
+                                               * up to this, so that the way back is not two changes in a row */
 #define NX_BCLK_BLIND_FRAMES    300           /* a battle this long with no frame judged: said (the signals are gone) */
-/* FF7_BATTLE_CLOCK: 0 stock everywhere; 1 battles at NX_BCLK_BATTLE_CONF, no boost; 2 (Switch 1's default) with it */
+/* the game's modes the rule knows (FFNx's enum game_modes, common.h) */
+enum { NX_BCLK_MODE_BATTLE = 1, NX_BCLK_MODE_MAP = 2, NX_BCLK_MODE_MENU = 3, NX_BCLK_MODE_SWIRL = 12 };
+/* FF7_BATTLE_CLOCK: 0 battles at stock; 1 at NX_BCLK_BATTLE_CONF, no boost; 2 (Switch 1's default) with it.
+ * FF7_MAP_CLOCK: the same for the lit world map */
 enum { NX_BCLK_OFF = 0, NX_BCLK_BATTLE = 1, NX_BCLK_BOOST = 2 };
 #define NX_BCLK_DEFAULT NX_BCLK_BOOST
 /* The setting's text (surrounding blanks ignored): 0, 1 or 2, or -1 when not understood. */
 int nx_bclk_parse(const char *text);
-/* The setting in effect from FF7_BATTLE_CLOCK's text (knob) and FF7_PERF_APM_ALT's (experiment; either may be NULL),
- * and *from, why: the knob's own value, unset or empty (the default), not understood (the default), or the experiment's
- * variable is set (off: the experiment wins, one per run). */
+/* The setting in effect from FF7_BATTLE_CLOCK's or FF7_MAP_CLOCK's text (knob) and FF7_PERF_APM_ALT's (experiment;
+ * either may be NULL), and *from, why: the knob's own value, unset or empty (the default), not understood (the default),
+ * or the experiment's variable is set (off: the experiment wins, one per run). */
 enum { NX_BCLK_FROM_KNOB, NX_BCLK_FROM_UNSET, NX_BCLK_FROM_INVALID, NX_BCLK_FROM_EXPERIMENT };
 int nx_bclk_choose(const char *knob, const char *experiment, int *from);
-/* What a battle wants: stock, the battle clock, the boost. */
+/* What a battle or the map wants: stock, the battle clock, the boost. */
 enum { NX_BCLK_W_STOCK = 0, NX_BCLK_W_BATTLE = 1, NX_BCLK_W_BOOST = 2 };
 uint32_t nx_bclk_conf(int want, uint32_t stock);
 /* Whether a drawn frame was late: 1 late, 0 not, -1 not judged (measured 0: the frame limiter's wait or bgfx::frame's
- * end not seen since the previous drawn frame, as with the "Original" rate, a movie, the quick menu's held frames).
+ * end not seen since the previous drawn frame, as with the "Original" rate, a movie, the quick menu's held frames). A
+ * frame the catch-up did not draw lies inside the interval of the next drawn one, and its work counts there: that frame
+ * is rarely late then, but the refresh the GPU missed before it was.
  * interval: drawn frame to drawn frame (the game thread's, as the frame log's); wait: the limiter's wait inside it;
  * frame: bgfx::frame inside it (the previous drawn frame's hand-off: where the game thread waits for the render thread,
  * so for the GPU). The game thread's work is what is left, as FF7_PERF counts it: interval - wait - frame (0 if
  * negative). */
 int nx_bclk_late(int measured, uint64_t interval_us, uint64_t wait_us, uint64_t frame_us);
+/* A battle or a visit to the map, by one number: battle k is k, visit k has NX_BCLK_MAP_BIT too (both wrap after 32767).
+ * Its name in the log ("battle 3", "map visit 2") and the frames its late ones are counted in. */
+#define NX_BCLK_MAP_BIT 0x8000u
+const char *nx_bclk_name(unsigned id, char *buf, size_t n);
+unsigned nx_bclk_window(unsigned id);
 /* The game thread's machine: one step per drawn frame. */
+enum { NX_BCLK_NO_SCENE = 0, NX_BCLK_BATTLE_SCENE, NX_BCLK_MAP_SCENE, NX_BCLK_RESULTS_SCENE };
 typedef struct nx_bclk {
-    int setting;                     /* NX_BCLK_OFF / _BATTLE / _BOOST */
+    int battle, map;                 /* FF7_BATTLE_CLOCK's and FF7_MAP_CLOCK's settings: NX_BCLK_OFF / _BATTLE / _BOOST */
     int off;                         /* an apm call failed (nx_bclk_stop): stock for the rest of the run */
-    int in;                          /* a battle runs on the policy's clocks (it began handheld) */
-    int docked;                      /* the current battle began docked: nothing is set for it */
-    unsigned k;                      /* the current or last battle (nx_perf_battle_step's count) */
+    int scene;                       /* NX_BCLK_*_SCENE: a battle, the lit map, the results of a battle on the map */
+    int from_map;                    /* the current or last battle began on the lit map */
+    int in;                          /* the scene runs on the policy's clocks (it is on, and was handheld at its start) */
+    int docked;                      /* the scene began docked: nothing is set for it */
+    unsigned k;                      /* the current or last battle or visit, as one number (nx_bclk_name) */
+    unsigned visits;                 /* the map's visits so far */
     int want;                        /* NX_BCLK_W_* */
-    uint64_t changed_us;             /* the last change inside the battle (its entry included) */
-    uint64_t late_us;                /* the last late frame (the battle's entry until one comes) */
-    unsigned char ring[NX_BCLK_WINDOW];   /* the last drawn frames: 1 late */
+    uint64_t changed_us;             /* the last change inside the scene (its entry included) */
+    uint64_t late_us;                /* the last late frame (the scene's entry until one comes) */
+    unsigned char ring[NX_BCLK_MAP_WINDOW];   /* the last drawn frames (nx_bclk_window of them): 1 late */
     unsigned pos, nlate;
-    unsigned frames, judged;         /* this battle's handheld drawn frames, and those judged (late or not) */
+    unsigned frames, judged;         /* the scene's handheld drawn frames, and those judged (late or not) */
 } nx_bclk;
-void nx_bclk_init(nx_bclk *s, int setting);
-/* step: nx_perf_battle_step's result for this frame (1 entry, -1 left, 0), k its battle number; handheld: now;
- * late: nx_bclk_late's. Returns the configuration wanted now (NX_BCLK_W_*). Boosted when NX_BCLK_BOOST_LATE of the last
- * NX_BCLK_WINDOW drawn frames were late, back to the battle clock after NX_BCLK_QUIET_US without one, neither within
- * NX_BCLK_GAP_US of the battle's last change; the battle's first NX_BCLK_ENTRY_GRACE judged frames are never late;
- * frames while docked change nothing (no action on a dock or undock). */
-int nx_bclk_frame(nx_bclk *s, int step, unsigned k, int handheld, uint64_t now_us, int late);
+void nx_bclk_init(nx_bclk *s, int battle, int map);
+/* step: nx_perf_battle_step's result for this frame (1 entry, -1 left, 0), k its battle number; mode: the game's; lit:
+ * Advanced lighting draws the map; handheld: now; late: nx_bclk_late's. Returns the configuration wanted now
+ * (NX_BCLK_W_*). Boosted when NX_BCLK_BOOST_LATE of the last drawn frames (nx_bclk_window) were late, back to the battle
+ * clock after NX_BCLK_QUIET_US without one, neither within NX_BCLK_GAP_US of the scene's last change; its first
+ * NX_BCLK_ENTRY_GRACE judged frames are never late; frames while docked change nothing (no action on a dock or undock,
+ * but a visit to the map that began docked starts when the console is undocked).
+ * The map's visit begins with its first frame and ends with the first one that is not the lit map: stock at once. Only a
+ * battle's swirl keeps the clock as it is, and after a battle that began there its results screen keeps the battle clock
+ * (NX_BCLK_RESULTS_US at most). The swirl's frames, the results' and a battle's last NX_PERF_BATTLE_OUT, when another
+ * mode runs already (a load, perhaps), are not judged. */
+int nx_bclk_frame(nx_bclk *s, int step, unsigned k, int mode, int lit, int handheld, uint64_t now_us, int late);
 /* The pump said an apm call failed: stock from now on. */
 void nx_bclk_stop(nx_bclk *s);
 /* The word the game thread publishes to the pump each frame (one atomic): want (2 bits), docked (1), the late frames
- * in the window (5), this battle's frames and judged frames (20 bits each, held at their maximum), the battle's number
- * (16 bits: it wraps after 65535 battles). */
+ * in the window (5, held at 31), the scene's frames and judged frames (20 bits each, held at their maximum), its number
+ * (16 bits: NX_BCLK_MAP_BIT and 15 more). */
 typedef struct nx_bclk_pub { int want, docked; unsigned nlate, frames, judged, k; } nx_bclk_pub;
 uint64_t nx_bclk_pack(const nx_bclk *s);
 nx_bclk_pub nx_bclk_unpack(uint64_t w);
 
-/* The main thread's machine: what the game thread wants, carried out. */
+/* The main thread's machine: what the game thread wants, carried out. "Battle" is a visit to the map too here: k is
+ * nx_bclk_name's number. */
 typedef struct nx_bclk_line { unsigned k, boosts, frames, judged; uint64_t boost_us; } nx_bclk_line;
 typedef struct nx_bclk_apm {
     uint32_t stock;
@@ -311,9 +340,9 @@ nx_bclk_action nx_bclk_apm_exit(nx_bclk_apm *s, const char *why);
 /* The action's outcome (ok: apm accepted it), at now_us. */
 void nx_bclk_apm_done(nx_bclk_apm *s, const nx_bclk_action *a, int ok, uint64_t now_us);
 /* A finished battle's line, once (then cleared): "nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at
- * 460.8 MHz, <j> frame(s) judged". Returns the length, 0 when none is due (or it does not fit). warn (wn bytes) gets a
- * second line when the battle ran NX_BCLK_BLIND_FRAMES frames or more and judged none (the policy could not see late
- * frames), else "". */
+ * 460.8 MHz, <j> frame(s) judged", or "map visit <k>" for "battle <k>". Returns the length, 0 when none is due (or it
+ * does not fit). warn (wn bytes) gets a second line when the battle ran NX_BCLK_BLIND_FRAMES frames or more and judged
+ * none (the policy could not see late frames), else "". */
 int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n, char *warn, size_t wn);
 /* ---- hitches (FF7_PERF): a drawn game frame over NX_PERF_HITCH_US, or one whose render frame took that long ----
  * Game thread: the drawn interval's split (work, the limiter's wait, bgfx.frame), the scene, and every timed part of

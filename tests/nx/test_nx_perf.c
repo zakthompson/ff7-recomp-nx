@@ -1,8 +1,8 @@
 /* FF7_PERF's pure aggregator (src/nx/nx_perf.c): mode slots, the frame split, the interpreter's top functions, the
  * lines' format and their fit, the sys line, the percentage helper; the apm experiment; FF7_GL_NOFINISH's setting, its
  * battle alternation and tags, the swap/finish split and the present buckets; the battle clock policy (FF7_BATTLE_CLOCK:
- * the knob, the late-frame rule, the boost machine, the pump's machine and its battle lines). Built by
- * tools/test_nx_pure.sh. */
+ * the knob, the late-frame rule, the boost machine, the pump's machine and its battle lines), and the same on the lit
+ * world map (FF7_MAP_CLOCK: a visit, a battle on the way, the exits). Built by tools/test_nx_pure.sh. */
 #include "nx_perf.h"
 #include <stdio.h>
 #include <stdint.h>
@@ -746,6 +746,17 @@ static int test_bclk_late(void)
     /* the limiter waited: a frame paced at 30 or 15 FPS, or in slow motion, is not late */
     CHECK(nx_bclk_late(1, 33400, 24000, 1000) == 0 && nx_bclk_late(1, 66700, 58000, 1000) == 0);
     CHECK(nx_bclk_late(1, 18000, NX_BCLK_LATE_WAIT_US, 12000) == 0 && nx_bclk_late(1, 18000, 499, 12000) == 1);
+    /* a stop: 250 ms or more in bgfx::frame (a load's uploads, the HOME menu's park): no clock helps, not late */
+    CHECK(nx_bclk_late(1, 5782000, 0, 5767000) == 0 && nx_bclk_late(1, NX_BCLK_LATE_STOP_US, 0, 245000) == 0);
+    CHECK(nx_bclk_late(1, NX_BCLK_LATE_STOP_US - 1, 0, 245000) == 1);
+    /* a load whose uploads the game waited for (FF7_GL_LOAD_DRAIN): that wait comes after bgfx::frame's end, so it is
+     * work, and the frame is not late */
+    CHECK(nx_bclk_late(1, 110000, 0, 200) == 0);
+    /* the catch-up on the map (work 9.5 ms a frame). The refresh the GPU missed: late. The next drawn frame has an undrawn
+     * one inside its interval: two frames' work, so not late by itself (the missed one has counted already). After a CPU
+     * stop the frames that catch up do not wait for the GPU: not late, with an undrawn one or without */
+    CHECK(nx_bclk_late(1, 33400, 0, 23700) == 1 && nx_bclk_late(1, 27000, 0, 7700) == 0);
+    CHECK(nx_bclk_late(1, 45000, 0, 200) == 0 && nx_bclk_late(1, 19200, 0, 100) == 0 && nx_bclk_late(1, 9700, 0, 100) == 0);
     /* waits and bgfx::frame over the interval (clock skew): work 0, late on the interval */
     CHECK(nx_bclk_late(1, 18000, 0, 19000) == 1);
     /* the limiter's wait or bgfx::frame's end not seen (the "Original" rate, a movie, a held frame): not judged */
@@ -760,7 +771,7 @@ static int bclk_frames(nx_bclk *s, unsigned k, int handheld, uint64_t *t, unsign
     int w = s->want;
     for (unsigned i = 0; i < n; i++) {
         *t += dt_ms * MS;
-        w = nx_bclk_frame(s, 0, k, handheld, *t, late);
+        w = nx_bclk_frame(s, 0, k, s->scene == NX_BCLK_BATTLE_SCENE, 0, handheld, *t, late);
     }
     return w;
 }
@@ -770,14 +781,14 @@ static int test_bclk_frames(void)
     nx_bclk s;
     uint64_t t = 1000000;
     /* outside battles: stock */
-    nx_bclk_init(&s, NX_BCLK_BOOST);
-    CHECK(nx_bclk_frame(&s, 0, 0, 1, t, 1) == NX_BCLK_W_STOCK);
+    nx_bclk_init(&s, NX_BCLK_BOOST, NX_BCLK_OFF);
+    CHECK(nx_bclk_frame(&s, 0, 0, 0, 0, 1, t, 1) == NX_BCLK_W_STOCK);
     CHECK(bclk_frames(&s, 0, 1, &t, 60, 20, 1) == NX_BCLK_W_STOCK);   /* late field frames boost nothing */
     /* battle 1 begins handheld: 384 MHz */
-    CHECK(nx_bclk_frame(&s, 1, 1, 1, t, -1) == NX_BCLK_W_BATTLE && s.in && !s.docked && s.k == 1);
+    CHECK(nx_bclk_frame(&s, 1, 1, 1, 0, 1, t, -1) == NX_BCLK_W_BATTLE && s.in && !s.docked && s.k == 1);
     /* the entry's load frame (about 500 ms of work, not late) and some on time: still 384 */
     t += 500 * MS;
-    CHECK(nx_bclk_frame(&s, 0, 1, 1, t, nx_bclk_late(1, 505000, 0, 2000)) == NX_BCLK_W_BATTLE && s.nlate == 0);
+    CHECK(nx_bclk_frame(&s, 0, 1, 1, 0, 1, t, nx_bclk_late(1, 505000, 0, 2000)) == NX_BCLK_W_BATTLE && s.nlate == 0);
     CHECK(bclk_frames(&s, 1, 1, &t, NX_BCLK_ENTRY_GRACE, 17, 0) == NX_BCLK_W_BATTLE);   /* past the entry's grace */
     CHECK(s.frames == 1 + NX_BCLK_ENTRY_GRACE && s.judged == 1 + NX_BCLK_ENTRY_GRACE);
     /* 2 late frames in 30: no boost */
@@ -809,12 +820,16 @@ static int test_bclk_frames(void)
     CHECK(bclk_frames(&s, 1, 1, &t, 3, 20, 1) == NX_BCLK_W_BATTLE && s.nlate == 3);
     while (t + 20 * MS < dropped + NX_BCLK_GAP_US) CHECK(bclk_frames(&s, 1, 1, &t, 1, 20, 1) == NX_BCLK_W_BATTLE);
     CHECK(bclk_frames(&s, 1, 1, &t, 1, 20, 1) == NX_BCLK_W_BOOST && t - dropped >= NX_BCLK_GAP_US);
+    /* the battle's last 30 frames, when another mode already runs (the results, a load): not judged, the clock stays */
+    const unsigned judged = s.judged;
+    for (int i = 0; i < 29; i++) CHECK(nx_bclk_frame(&s, 0, 1, 3, 0, 1, t += 17 * MS, 1) == NX_BCLK_W_BOOST);
+    CHECK(s.judged == judged);
     /* leaving the battle (boosted, inside the gap): stock at once */
-    CHECK(nx_bclk_frame(&s, -1, 1, 1, t + MS, 1) == NX_BCLK_W_STOCK && !s.in);
+    CHECK(nx_bclk_frame(&s, -1, 1, 0, 0, 1, t + MS, 1) == NX_BCLK_W_STOCK && !s.in);
     CHECK(bclk_frames(&s, 1, 1, &t, 60, 20, 1) == NX_BCLK_W_STOCK);
     /* the entry's grace: battle 2 opens with a stall of late frames (its uploads): its first NX_BCLK_ENTRY_GRACE judged
      * frames are never late; frames not judged use none of it */
-    CHECK(nx_bclk_frame(&s, 1, 2, 1, t, -1) == NX_BCLK_W_BATTLE && s.k == 2 && s.nlate == 0 && !s.frames && !s.judged);
+    CHECK(nx_bclk_frame(&s, 1, 2, 1, 0, 1, t, -1) == NX_BCLK_W_BATTLE && s.k == 2 && s.nlate == 0 && !s.frames && !s.judged);
     CHECK(bclk_frames(&s, 2, 1, &t, 2, 20, -1) == NX_BCLK_W_BATTLE && s.frames == 2 && s.judged == 0);
     CHECK(bclk_frames(&s, 2, 1, &t, NX_BCLK_ENTRY_GRACE, 25, 1) == NX_BCLK_W_BATTLE && s.nlate == 0);
     CHECK(s.judged == NX_BCLK_ENTRY_GRACE);
@@ -824,29 +839,29 @@ static int test_bclk_frames(void)
     /* docked mid-battle: no action (the boost stays; docked frames decide nothing), undocked again it carries on */
     CHECK(bclk_frames(&s, 2, 0, &t, 400, 17, 0) == NX_BCLK_W_BOOST);
     CHECK(bclk_frames(&s, 2, 1, &t, 1, 17, 0) == NX_BCLK_W_BATTLE);
-    nx_bclk_frame(&s, -1, 2, 1, t, 0);
+    nx_bclk_frame(&s, -1, 2, 0, 0, 1, t, 0);
 
     /* a battle that begins docked: nothing set, late frames boost nothing, undocking inside it changes nothing */
-    CHECK(nx_bclk_frame(&s, 1, 3, 0, t, -1) == NX_BCLK_W_STOCK && s.docked && !s.in);
+    CHECK(nx_bclk_frame(&s, 1, 3, 1, 0, 0, t, -1) == NX_BCLK_W_STOCK && s.docked && !s.in);
     CHECK(bclk_frames(&s, 3, 0, &t, 60, 20, 1) == NX_BCLK_W_STOCK);
     CHECK(bclk_frames(&s, 3, 1, &t, 60, 20, 1) == NX_BCLK_W_STOCK);
-    CHECK(nx_bclk_frame(&s, -1, 3, 1, t, 0) == NX_BCLK_W_STOCK && !s.docked);
+    CHECK(nx_bclk_frame(&s, -1, 3, 0, 0, 1, t, 0) == NX_BCLK_W_STOCK && !s.docked);
     /* the next one handheld: 384 again */
-    CHECK(nx_bclk_frame(&s, 1, 4, 1, t, -1) == NX_BCLK_W_BATTLE);
+    CHECK(nx_bclk_frame(&s, 1, 4, 1, 0, 1, t, -1) == NX_BCLK_W_BATTLE);
 
     /* an apm call failed: stock for the rest of the run, battles included */
     nx_bclk_stop(&s);
     CHECK(bclk_frames(&s, 4, 1, &t, 60, 20, 1) == NX_BCLK_W_STOCK);
-    nx_bclk_frame(&s, -1, 4, 1, t, 0);
-    CHECK(nx_bclk_frame(&s, 1, 5, 1, t, -1) == NX_BCLK_W_STOCK);
+    nx_bclk_frame(&s, -1, 4, 0, 0, 1, t, 0);
+    CHECK(nx_bclk_frame(&s, 1, 5, 1, 0, 1, t, -1) == NX_BCLK_W_STOCK);
 
     /* the gap after a battle's entry: frames past the grace inside 500 ms of it boost only at 500 ms */
     {
         nx_bclk g;
         uint64_t u = 1000000;
-        nx_bclk_init(&g, NX_BCLK_BOOST);
+        nx_bclk_init(&g, NX_BCLK_BOOST, NX_BCLK_OFF);
         const uint64_t entered = u;
-        CHECK(nx_bclk_frame(&g, 1, 1, 1, u, -1) == NX_BCLK_W_BATTLE);
+        CHECK(nx_bclk_frame(&g, 1, 1, 1, 0, 1, u, -1) == NX_BCLK_W_BATTLE);
         CHECK(bclk_frames(&g, 1, 1, &u, NX_BCLK_ENTRY_GRACE, 1, 0) == NX_BCLK_W_BATTLE);
         while (u + MS < entered + NX_BCLK_GAP_US) CHECK(bclk_frames(&g, 1, 1, &u, 1, 1, 1) == NX_BCLK_W_BATTLE);
         CHECK(g.nlate >= NX_BCLK_BOOST_LATE && bclk_frames(&g, 1, 1, &u, 1, 1, 1) == NX_BCLK_W_BOOST);
@@ -861,13 +876,13 @@ static int test_bclk_frames(void)
     }
 
     /* FF7_BATTLE_CLOCK=1: 384 MHz in battles, never the boost */
-    nx_bclk_init(&s, NX_BCLK_BATTLE);
-    CHECK(nx_bclk_frame(&s, 1, 1, 1, t, -1) == NX_BCLK_W_BATTLE);
+    nx_bclk_init(&s, NX_BCLK_BATTLE, NX_BCLK_OFF);
+    CHECK(nx_bclk_frame(&s, 1, 1, 1, 0, 1, t, -1) == NX_BCLK_W_BATTLE);
     CHECK(bclk_frames(&s, 1, 1, &t, 300, 25, 1) == NX_BCLK_W_BATTLE);
-    CHECK(nx_bclk_frame(&s, -1, 1, 1, t, 0) == NX_BCLK_W_STOCK);
+    CHECK(nx_bclk_frame(&s, -1, 1, 0, 0, 1, t, 0) == NX_BCLK_W_STOCK);
     /* FF7_BATTLE_CLOCK=0: stock everywhere */
-    nx_bclk_init(&s, NX_BCLK_OFF);
-    CHECK(nx_bclk_frame(&s, 1, 1, 1, t, -1) == NX_BCLK_W_STOCK);
+    nx_bclk_init(&s, NX_BCLK_OFF, NX_BCLK_OFF);
+    CHECK(nx_bclk_frame(&s, 1, 1, 1, 0, 1, t, -1) == NX_BCLK_W_STOCK);
     CHECK(bclk_frames(&s, 1, 1, &t, 300, 25, 1) == NX_BCLK_W_STOCK && !s.docked);
     return 0;
 }
@@ -997,6 +1012,215 @@ static int test_bclk_pump(void)
     return 0;
 }
 
+/* n drawn frames outside battles, 17 ms apart, in game mode mode, Advanced lighting on or off */
+static int bclk_mode(nx_bclk *s, unsigned k, int mode, int lit, int handheld, uint64_t *t, unsigned n, int late)
+{
+    int w = s->want;
+    for (unsigned i = 0; i < n; i++) {
+        *t += 17 * MS;
+        w = nx_bclk_frame(s, 0, k, mode, lit, handheld, *t, late);
+    }
+    return w;
+}
+enum { M_FIELD = 0, M_BATTLE = 1, M_MAP = 2, M_MENU = 3, M_SWIRL = 12, M_LOAD = 18 };
+#define MAPV(n) (NX_BCLK_MAP_BIT | (n))
+
+/* the lit world map (FF7_MAP_CLOCK, S1c Task 36) */
+static int test_bclk_map(void)
+{
+    nx_bclk s;
+    uint64_t t = 1000000;
+    nx_bclk_init(&s, NX_BCLK_BOOST, NX_BCLK_BOOST);
+    CHECK(bclk_mode(&s, 0, M_FIELD, 1, 1, &t, 60, 1) == NX_BCLK_W_STOCK);   /* a lit field: stock */
+    CHECK(bclk_mode(&s, 0, M_LOAD, 1, 1, &t, 3, 1) == NX_BCLK_W_STOCK);
+    /* the visit's first frame: 384 MHz */
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 1, 1) == NX_BCLK_W_BATTLE && s.in && s.k == MAPV(1));
+    /* the first entry's load: seconds in bgfx::frame, or the frames after it: the entry's grace */
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, NX_BCLK_ENTRY_GRACE, 1) == NX_BCLK_W_BATTLE && s.nlate == 0);
+    CHECK(s.frames == NX_BCLK_ENTRY_GRACE && s.judged == NX_BCLK_ENTRY_GRACE);
+    /* a slow camera turn: the GPU just over a refresh misses one of about 40 (the console's log: 12 in 290 frames). The
+     * battle's 30 frames never hold 3 of them; the map's window does, at the third */
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 1, 1) == NX_BCLK_W_BATTLE && s.nlate == 1);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 39, 0) == NX_BCLK_W_BATTLE);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 1, 1) == NX_BCLK_W_BATTLE && s.nlate == 2);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 39, 0) == NX_BCLK_W_BATTLE);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 1, 1) == NX_BCLK_W_BOOST && s.nlate == 3);
+    /* back after 5 s without a late frame, not before */
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 294, 0) == NX_BCLK_W_BOOST);   /* 4.998 s */
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 1, 0) == NX_BCLK_W_BATTLE && s.nlate == 0);
+    /* fewer than 3 of 120: nothing. The frames leave the window after 120 */
+    for (int i = 0; i < 6; i++) {
+        CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 1, 1) == NX_BCLK_W_BATTLE);
+        CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 60, 0) == NX_BCLK_W_BATTLE && s.nlate <= 2);
+    }
+    /* the quick menu's held frames: not judged, the clock stays; a boost would end after its 5 s */
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 600, -1) == NX_BCLK_W_BATTLE && s.nlate == 0);
+    /* leaving: stock at once, boosted or not: the field, the menu, a movie; each return is a new visit */
+    CHECK(bclk_mode(&s, 0, M_FIELD, 1, 1, &t, 1, 1) == NX_BCLK_W_STOCK && !s.in);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 61, 0) == NX_BCLK_W_BATTLE && s.k == MAPV(2) && s.frames == 60);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 3, 1) == NX_BCLK_W_BOOST);
+    CHECK(bclk_mode(&s, 0, M_MENU, 1, 1, &t, 1, 1) == NX_BCLK_W_STOCK);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 1, 0) == NX_BCLK_W_BATTLE && s.k == MAPV(3));
+    CHECK(bclk_mode(&s, 0, 14, 1, 1, &t, 1, 0) == NX_BCLK_W_STOCK);
+    /* lighting off: stock; switched on and off on the map: a visit begins and ends */
+    CHECK(bclk_mode(&s, 0, M_MAP, 0, 1, &t, 200, 1) == NX_BCLK_W_STOCK && !s.docked && s.k == MAPV(3));
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 1, 1) == NX_BCLK_W_BATTLE && s.k == MAPV(4));
+    CHECK(bclk_mode(&s, 0, M_MAP, 0, 1, &t, 1, 1) == NX_BCLK_W_STOCK);
+    /* docked: nothing set, late frames do nothing; undocked on the map: the visit's clock begins there (a visit can last an
+     * hour), its load grace with it; docked again: as in a battle, no change; left while docked: stock */
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 0, &t, 200, 1) == NX_BCLK_W_STOCK && s.docked && s.k == MAPV(5));
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 1, 1) == NX_BCLK_W_BATTLE && !s.docked && s.k == MAPV(5));
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, NX_BCLK_ENTRY_GRACE, 1) == NX_BCLK_W_BATTLE);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 3, 1) == NX_BCLK_W_BOOST);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 0, &t, 600, 1) == NX_BCLK_W_BOOST);
+    CHECK(bclk_mode(&s, 0, M_FIELD, 1, 0, &t, 1, 0) == NX_BCLK_W_STOCK);
+
+    /* an apm call failed: stock for the rest of the run, the map included */
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 1, 0) == NX_BCLK_W_BATTLE);
+    nx_bclk_stop(&s);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 200, 1) == NX_BCLK_W_STOCK);
+
+    /* FF7_MAP_CLOCK=1: 384 MHz, never the boost; 0: stock on the map, battles as they were */
+    nx_bclk_init(&s, NX_BCLK_BOOST, NX_BCLK_BATTLE);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 400, 1) == NX_BCLK_W_BATTLE);
+    nx_bclk_init(&s, NX_BCLK_BOOST, NX_BCLK_OFF);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 400, 1) == NX_BCLK_W_STOCK && !s.docked);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 0, &t, 10, 1) == NX_BCLK_W_STOCK && !s.docked);
+    CHECK(nx_bclk_frame(&s, 1, 1, M_BATTLE, 1, 1, t, -1) == NX_BCLK_W_BATTLE && s.k == 1);
+    CHECK(bclk_frames(&s, 1, 1, &t, NX_BCLK_ENTRY_GRACE + 3, 20, 1) == NX_BCLK_W_BOOST);
+    /* FF7_BATTLE_CLOCK=0 and the map's 2: battles stock, the map's rule; each knob is its own */
+    nx_bclk_init(&s, NX_BCLK_OFF, NX_BCLK_BOOST);
+    CHECK(bclk_mode(&s, 0, M_MAP, 1, 1, &t, 64, 1) == NX_BCLK_W_BOOST);
+    CHECK(bclk_mode(&s, 0, M_SWIRL, 1, 1, &t, 85, 1) == NX_BCLK_W_BOOST);
+    CHECK(nx_bclk_frame(&s, 1, 1, M_BATTLE, 1, 1, t, -1) == NX_BCLK_W_STOCK && !s.docked);
+    CHECK(bclk_mode(&s, 1, M_BATTLE, 1, 1, &t, 100, 1) == NX_BCLK_W_STOCK);
+    CHECK(bclk_mode(&s, 1, M_MENU, 1, 1, &t, 29, 1) == NX_BCLK_W_STOCK);
+    CHECK(nx_bclk_frame(&s, -1, 1, M_MENU, 1, 1, t, 1) == NX_BCLK_W_STOCK);
+    CHECK(bclk_mode(&s, 1, M_MAP, 1, 1, &t, 1, 1) == NX_BCLK_W_BATTLE && s.k == MAPV(2));
+    return 0;
+}
+
+/* The map, a battle and the map again, as the console's logs have it: 85 frames of swirl, the battle, its results screen
+ * (the menu's mode), the map. The game thread's machine and the pump's together: every apm call is counted. */
+typedef struct both { nx_bclk g; nx_bclk_apm a; nx_perf_battle b; uint64_t t; unsigned sets; uint32_t last; char lines[8][160]; int n; } both;
+static void both_run(both *x, int mode, int lit, int handheld, unsigned n, int late)
+{
+    for (unsigned i = 0; i < n; i++) {
+        unsigned k;
+        x->t += 17 * MS;
+        const int step = nx_perf_battle_step(&x->b, mode, &k);
+        nx_bclk_frame(&x->g, step, k, mode, lit, handheld, x->t, late);
+        const nx_bclk_pub p = nx_bclk_unpack(nx_bclk_pack(&x->g));
+        nx_bclk_apm_counts(&x->a, p.k, p.frames, p.judged);
+        const nx_bclk_action a = nx_bclk_apm_step(&x->a, p.want, p.k, p.docked, 0, x->t);
+        if (a.act == NX_BCLK_ACT_SET) { x->sets++; x->last = a.conf; }
+        nx_bclk_apm_done(&x->a, &a, 1, x->t);
+        char warn[256];
+        if (x->n < 8 && nx_bclk_apm_take_line(&x->a, x->lines[x->n], sizeof x->lines[0], warn, sizeof warn) > 0) x->n++;
+    }
+}
+
+static int test_bclk_map_battle(void)
+{
+    both x;
+    memset(&x, 0, sizeof x);
+    x.t = 1000000;
+    nx_bclk_init(&x.g, NX_BCLK_BOOST, NX_BCLK_BOOST);
+    nx_bclk_apm_init(&x.a, STOCK);
+    /* the map's 384 MHz stays through the swirl, the battle, its results and the map again: one apm call in all */
+    both_run(&x, M_MAP, 1, 1, 301, 0);
+    CHECK(x.sets == 1 && x.a.set == NX_BCLK_BATTLE_CONF);
+    both_run(&x, M_SWIRL, 1, 1, 85, 1);        /* the swirl's frames are not judged */
+    CHECK(x.sets == 1 && x.n == 0 && x.g.judged == 300 && x.g.nlate == 0);
+    both_run(&x, M_BATTLE, 1, 1, 201, 0);
+    CHECK(x.sets == 1 && x.n == 1);
+    CHECK(!strcmp(x.lines[0], "nx: battle clock: map visit 1: 384 MHz, boosted 0 time(s), 0.0 s at 460.8 MHz, 300 frame(s) "
+                              "judged"));
+    both_run(&x, M_MENU, 1, 1, 142, 1);        /* the results: held, not judged */
+    CHECK(x.sets == 1 && x.n == 1 && x.g.judged == 200);
+    both_run(&x, M_MAP, 1, 1, 100, 0);
+    CHECK(x.sets == 1 && x.n == 2);
+    CHECK(!strcmp(x.lines[1], "nx: battle clock: battle 1: 384 MHz, boosted 0 time(s), 0.0 s at 460.8 MHz, 200 frame(s) "
+                              "judged"));
+    CHECK(x.g.k == MAPV(2) && x.g.judged == 99);
+    /* the same with both boosted: each scene begins at 384, and stock is never set */
+    both_run(&x, M_MAP, 1, 1, 3, 1);
+    CHECK(x.sets == 2 && x.last == NX_BCLK_BOOST_CONF);
+    both_run(&x, M_SWIRL, 1, 1, 85, 1);
+    CHECK(x.sets == 2);
+    both_run(&x, M_BATTLE, 1, 1, 1, 1);
+    CHECK(x.sets == 3 && x.last == NX_BCLK_BATTLE_CONF);
+    both_run(&x, M_BATTLE, 1, 1, NX_BCLK_ENTRY_GRACE + 3, 1);
+    CHECK(x.sets == 4 && x.last == NX_BCLK_BOOST_CONF);
+    /* fled: the battle's mode, then the map's at once. Its load's frames fall into the battle's last 30: not judged */
+    both_run(&x, M_MAP, 1, 1, 29, 1);
+    CHECK(x.sets == 4 && x.g.k == 2 && x.g.judged == NX_BCLK_ENTRY_GRACE + 3);
+    both_run(&x, M_MAP, 1, 1, 1, 1);
+    CHECK(x.sets == 5 && x.last == NX_BCLK_BATTLE_CONF && x.g.k == MAPV(3) && x.n == 4);
+    CHECK(HAS(x.lines[2], "map visit 2: 384 MHz, boosted 1 time(s), 1.5 s at 460.8 MHz, 102 frame(s) judged"));
+    CHECK(HAS(x.lines[3], "battle 2: 384 MHz, boosted 1 time(s), 0.5 s at 460.8 MHz, 63 frame(s) judged"));
+    /* a results screen left open: stock after NX_BCLK_RESULTS_US, 384 again on the map */
+    both_run(&x, M_SWIRL, 1, 1, 85, 0);
+    both_run(&x, M_BATTLE, 1, 1, 100, 0);
+    both_run(&x, M_MENU, 1, 1, 30 + NX_BCLK_RESULTS_US / (17 * MS), 0);
+    CHECK(x.sets == 5 && x.a.set == NX_BCLK_BATTLE_CONF);
+    both_run(&x, M_MENU, 1, 1, 2, 0);
+    CHECK(x.sets == 6 && x.last == STOCK && HAS(x.lines[5], "battle 3: "));
+    both_run(&x, M_MAP, 1, 1, 1, 0);
+    CHECK(x.sets == 7 && x.last == NX_BCLK_BATTLE_CONF);
+    /* the swirl or the results lead somewhere else: stock at once */
+    both_run(&x, M_SWIRL, 1, 1, 5, 0);
+    both_run(&x, M_FIELD, 1, 1, 1, 0);
+    CHECK(x.sets == 8 && x.last == STOCK);
+    /* a battle from a field: 384, and stock 30 frames after it, results or not: as before this rule */
+    both_run(&x, M_SWIRL, 1, 1, 85, 0);
+    both_run(&x, M_BATTLE, 1, 1, 100, 0);
+    CHECK(x.sets == 9 && x.last == NX_BCLK_BATTLE_CONF);
+    both_run(&x, M_MENU, 1, 1, 29, 0);
+    CHECK(x.sets == 9);
+    both_run(&x, M_MENU, 1, 1, 1, 0);
+    CHECK(x.sets == 10 && x.last == STOCK && x.a.set == STOCK);
+    return 0;
+}
+
+/* the exit paths on the map: the same machine, so the same restore; the line names the visit */
+static int test_bclk_map_exit(void)
+{
+    nx_bclk_apm s;
+    char line[160], warn[256], name[24];
+    const uint64_t t = 5000000;
+    CHECK(!strcmp(nx_bclk_name(7, name, sizeof name), "battle 7"));
+    CHECK(!strcmp(nx_bclk_name(MAPV(12), name, sizeof name), "map visit 12"));
+    CHECK(nx_bclk_window(7) == 30 && nx_bclk_window(MAPV(1)) == 120);
+    nx_bclk_apm_init(&s, STOCK);
+    bstep(&s, NX_BCLK_W_BATTLE, MAPV(1), 0, 0, t, 1);
+    bstep(&s, NX_BCLK_W_BOOST, MAPV(1), 0, 0, t + 1000 * MS, 1);
+    nx_bclk_action a = bstep(&s, NX_BCLK_W_BOOST, MAPV(1), 0, 1, t + 1500 * MS, 1);   /* Quit from the map */
+    CHECK(a.act == NX_BCLK_ACT_SET && a.conf == STOCK && !strcmp(a.why, "the game's teardown") && s.set == STOCK);
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && !warn[0]);
+    CHECK(!strcmp(line, "nx: battle clock: map visit 1: 384 MHz, boosted 1 time(s), 0.5 s at 460.8 MHz, 0 frame(s) judged"));
+    nx_bclk_apm_init(&s, STOCK);
+    bstep(&s, NX_BCLK_W_BATTLE, MAPV(2), 0, 0, t, 1);
+    a = nx_bclk_apm_exit(&s, "exit");
+    CHECK(a.act == NX_BCLK_ACT_SET && a.conf == STOCK && a.k == MAPV(2));
+    nx_bclk_apm_done(&s, &a, 1, t);
+    CHECK(s.set == STOCK && nx_bclk_apm_exit(&s, "exit").act == NX_BCLK_ACT_NONE);
+    /* a visit that judged nothing: said, by its name */
+    nx_bclk_apm_init(&s, STOCK);
+    bstep(&s, NX_BCLK_W_BATTLE, MAPV(3), 0, 0, t, 1);
+    nx_bclk_apm_counts(&s, MAPV(3), 400, 0);
+    bstep(&s, NX_BCLK_W_STOCK, MAPV(3), 0, 0, t, 1);
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0);
+    CHECK(HAS(warn, "nx: battle clock: map visit 3: no frame judged in 400 frames: "));
+    /* a failed call on the map: off, stock set back once */
+    nx_bclk_apm_init(&s, STOCK);
+    bstep(&s, NX_BCLK_W_BATTLE, MAPV(4), 0, 0, t, 1);
+    bstep(&s, NX_BCLK_W_BOOST, MAPV(4), 0, 0, t, 0);
+    CHECK(s.off && bstep(&s, NX_BCLK_W_STOCK, MAPV(4), 0, 0, t, 1).conf == STOCK && s.set == STOCK);
+    CHECK(bstep(&s, NX_BCLK_W_BATTLE, MAPV(5), 0, 0, t, 1).act == NX_BCLK_ACT_NONE);
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
@@ -1023,6 +1247,9 @@ int main(void)
     fails += test_bclk_late();
     fails += test_bclk_frames();
     fails += test_bclk_pump();
+    fails += test_bclk_map();
+    fails += test_bclk_map_battle();
+    fails += test_bclk_map_exit();
     if (fails) { fprintf(stderr, "test_nx_perf: %d failed\n", fails); return 1; }
     printf("test_nx_perf: all passed\n");
     return 0;

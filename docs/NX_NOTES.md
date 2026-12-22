@@ -454,7 +454,8 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_GL_LOAD_DRAIN` | 1 (Switch 1) | After a load frame that made many textures the game waits for their uploads at once, while the old picture still shows, not in the two frames after it (`src/host/ff7_load_drain.h`, `patches/bgfx/nx-0009`, `patches/ffnx/nx-0032`; "Texture uploads after a load", below). `0`: it never waits there. Anything else: the default, with a note. One line at start-up; one more, once, if the limit is reached. Ignored on Switch 2 (Vulkan). |
 | `FF7_GL_BOCACHE` | 1 (Switch 1) | The OpenGL driver's deleted buffers are kept and used again, so a texture upload no longer makes and destroys one (`src/nx/libdrm_nouveau`, `src/nx/nx_gl_bocache.h`; `patches/bgfx/nx-0010`; "The driver's buffers", below). `0`: the library's own ways. Anything else: the default, with a note. One line at start-up, one when the driver closes; one more, once each, for a full pool, too little memory, a refusal, a GPU counter that cannot be read or believed, or a second GPU channel. Ignored on Switch 2 (Vulkan). |
 | `FF7_GL_NOFINISH` | 1 (Switch 1) | bgfx's `flip()` skips its `glFinish` after the swap. `0` stock, `alt` every second battle (an experiment). Only useful with the ring on; skipping alone just moves the stall to the buffer update. Ignored on Switch 2. |
-| `FF7_BATTLE_CLOCK` | 2 (Switch 1) | Handheld battles run the GPU at 384 MHz (apm `0x00020004`, 1020/384/1331.2) and boost to 460.8 MHz (`0x92220008`, 1020/460.8/1331.2) while frames run late: 3 of the last 30 drawn frames late (below); back to 384 after 5 s without a late frame; at most one change per 500 ms; leaving the battle sets stock at once. `1`: 384 MHz, no boost. `0`: stock everywhere. Anything else: the default, with one line. Fields, menus and the world map stay at the stock configuration read at start-up, which every exit path sets back. Docked, nothing is set. Off when `FF7_PERF_APM_ALT` is set (the experiment wins, one line). Each battle logs `nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s) judged`; with `FF7_PERF=1` each change is logged too, and `tools/nx/perf_report.py` sums the battles. Ignored on Switch 2. `src/nx/nx_perf.c` (the rules), `src/nx/nx_perf_sys.c` (the apm calls). |
+| `FF7_BATTLE_CLOCK` | 2 (Switch 1) | Handheld battles run the GPU at 384 MHz (apm `0x00020004`, 1020/384/1331.2) and boost to 460.8 MHz (`0x92220008`, 1020/460.8/1331.2) while frames run late: 3 of the last 30 drawn frames late (below); back to 384 after 5 s without a late frame; at most one change per 500 ms; leaving the battle sets stock at once. `1`: 384 MHz, no boost. `0`: stock everywhere. Anything else: the default, with one line. Fields and menus stay at the stock configuration read at start-up, which every exit path sets back; the world map has `FF7_MAP_CLOCK`, below. Docked, nothing is set. Off when `FF7_PERF_APM_ALT` is set (the experiment wins, one line). Each battle logs `nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s) judged`; with `FF7_PERF=1` each change is logged too, and `tools/nx/perf_report.py` sums the battles. Ignored on Switch 2. `src/nx/nx_perf.c` (the rules), `src/nx/nx_perf_sys.c` (the apm calls). |
+| `FF7_MAP_CLOCK` | 2 (Switch 1) | The same rule on the handheld world map while Advanced lighting draws it ("The battle clock on the lit world map", below): 384 MHz, 460.8 while frames run late, 3 of the last 120 drawn frames. `1`: no boost. `0`: stock. Anything else: the default, with one line. Advanced lighting off: stock. Each visit logs `nx: battle clock: map visit <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s) judged`. Off with `FF7_PERF_APM_ALT`; ignored on Switch 2. `ff7_map_lit` (`src/ffnx_port/mode_hook.cpp`) says whether the map is lit. |
 | `FF7_TEXKEEP_MB` | 64 | Mod replacement textures kept on the GPU after the game frees them, so a return to a field does not decode them again (`patches/ffnx/nx-0024`). 0 off, up to 2048. |
 | `FF7_SWIRL_KEEP` | 1 | The battle swirl's framebuffer capture textures are kept between captures (`patches/ffnx/nx-0023`). `0`: stock. |
 | `FF7_PFILES_RAM` | 1 | The files the game makes and reads straight back (the 16 polygon-type `.P` files of every battle's 3D-data init and of the boot) are kept in memory, not on the card (`patches/ffnx/nx-0025`, `src/host/ff7_pfile_mem.h`). `0`: stock (made on the card, and stat'ed first). One line at start-up names the state. |
@@ -480,6 +481,8 @@ limiter's wait and `bgfx::frame`, as FF7_PERF's work column counts it. This leav
 - CPU loads, such as the battle's first frame (about 500 ms of work), which a clock cannot help;
 - frames paced at 30 or 15 FPS by the limiter, or slowed by the slow-motion booster (the limiter still waits);
 - a battle's first 60 judged frames (`NX_BCLK_ENTRY_GRACE`): the entry's uploads are render-thread work, not effects;
+- a battle's last 30 drawn frames, when the results screen, the field or the map runs already (Task 36);
+- stops of 250 ms or more (`NX_BCLK_LATE_STOP_US`, Task 36): a load's uploads, or the time in the HOME menu;
 - frames with no limiter wait or `bgfx::frame` end seen since the previous one (the "Original" rate, movies, the quick
   menu's held frames): not judged.
 
@@ -487,6 +490,26 @@ The battle line's "frame(s) judged" shows the rule saw the frames. A battle of 3
 logs a second line saying so (the stamps in `ff7_platform_window` or the limiter are no longer reached), so the policy
 cannot silently do nothing. The game thread decides once per drawn frame and publishes one atomic word; the main
 thread's pump makes the apm calls. A failed call turns the policy off for the run (stock, one line).
+
+The battle clock on the lit world map (`FF7_MAP_CLOCK`, S1c Task 36). With Advanced lighting on and a mod's world mesh the
+map holds 60 looking at the horizon, but the GPU is at its limit at 307.2 MHz: 1.6% of the map's frames took over 25 ms
+(Q-S1c-17, loads counted), most of them with the camera on the horizon; 0.4% with lighting off. So the lit map gets
+the battle's clocks by the battle's rule. It asks for lighting only, not for a mesh mod. What differs:
+- **The window.** 3 late frames of the last 120, not of 30 (`NX_BCLK_MAP_WINDOW`). In a slow camera turn the GPU is a
+  little over a refresh for seconds. It then misses one refresh in 12 to 45 frames. 30 frames often hold one or two late
+  ones, and the boost might never come.
+- **Loads.** The first 60 judged frames of a visit do not count, as in a battle. FFNx's wait for a load's uploads
+  (`FF7_GL_LOAD_DRAIN`) counts as the game's work, so such a frame is never late.
+- **Undrawn frames.** When the catch-up skips a frame, its work lies in the next drawn frame's interval. That frame is not
+  late then (two frames' work). The missed refresh before it was, so the boost does not wait for it. After a stop on the CPU
+  the frames that catch up do not wait for the GPU, and none of them is late.
+- **Entry and exit.** A visit starts at the map's first frame and ends at the first frame of anything else: the field, the
+  menu, a movie, or lighting switched off. Stock is set at once.
+- **A battle on the way.** The swirl keeps the map's clock, the battle takes it over at 384 MHz, its results screen keeps 384
+  for up to 10 s (`NX_BCLK_RESULTS_US`), and the map goes on from there. Without a boost that is no apm call at all. The battle
+  and the two visits each have their own line.
+- **Docked.** Nothing is set. A visit that began docked starts its clock when the console is undocked (a battle does not: it
+  is short). Docking during a visit changes nothing, as in a battle.
 
 The CPU boost while a frame is stalled (`FF7_LOAD_BOOST`, S1c Task 21) is gone (Task 26). Q-S1c-14 measured it at 10-15 ms
 a battle entry and about 60 ms a field load, and its meter had a fault; steady frames are worth more here than shorter

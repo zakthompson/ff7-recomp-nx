@@ -350,13 +350,36 @@ def test_battle_clock_lines_and_summary():
     assert r["bclk_battles"][0] == {"k": 1, "boosts": 2, "boost_s": 6.5, "judged": 590}
     assert r["bclk_battles"][2]["judged"] is None
     out = "\n".join(mod.report(r))
-    assert "battle clock (FF7_BATTLE_CLOCK):" in out
+    assert "battle clock (FF7_BATTLE_CLOCK, FF7_MAP_CLOCK):" in out
+    assert "battle clock on the map" not in out
     assert "  nx: battle clock: battle 2: no frame judged in 400 frames" in out
     assert "3 battle(s), 2 boosted, 3 boost(s), 7.0 s at 460.8 MHz" in out
     rows = [l.split() for l in out.splitlines() if l.startswith("   ") and l.split()[0].isdigit()]
     assert rows == [["1", "2", "6.5", "590"], ["2", "0", "0.0", "0"], ["3", "1", "0.5", "-"]]
     # a log without the battle clock: no section
     assert "battle clock (FF7" not in "\n".join(mod.report(analysed()))
+
+
+MAP_CLOCK_LOG = BCLK_LOG + """\
+[   40.000] nx: battle clock: map visit 1 (left): 0x00020003 (1020/307.2/1331.2 MHz) rc 0x0 (late frames 0 of the last 120)
+[   40.001] nx: battle clock: map visit 1: 384 MHz, boosted 2 time(s), 12.5 s at 460.8 MHz, 2900 frame(s) judged
+[   60.000] nx: battle clock: map visit 2: 384 MHz, boosted 0 time(s), 0.0 s at 460.8 MHz, 310 frame(s) judged
+"""
+
+
+def test_map_visits_are_summed_apart_from_battles():
+    """FF7_MAP_CLOCK (S1c Task 36): visits to the lit map have their own rows and totals; the battles' do not change."""
+    mod = load()
+    r = mod.analyse(MAP_CLOCK_LOG.splitlines())
+    assert [b["k"] for b in r["bclk_battles"]] == [1, 2, 3]
+    assert r["bclk_visits"] == [{"k": 1, "boosts": 2, "boost_s": 12.5, "judged": 2900},
+                                {"k": 2, "boosts": 0, "boost_s": 0.0, "judged": 310}]
+    out = "\n".join(mod.report(r))
+    assert "3 battle(s), 2 boosted, 3 boost(s), 7.0 s at 460.8 MHz" in out
+    assert "2 map visit(s), 1 boosted, 2 boost(s), 12.5 s at 460.8 MHz" in out
+    # visits without a battle: no battle rows
+    only = "\n".join(mod.report(mod.analyse([l for l in MAP_CLOCK_LOG.splitlines() if "clock: battle " not in l])))
+    assert "battle clock on the map:" in only and "per battle" not in only
 
 
 OLD_BOOST_LOG = """\

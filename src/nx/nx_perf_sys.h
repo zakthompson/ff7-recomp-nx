@@ -48,10 +48,10 @@ void nx_perf_ldrain_setup(void);
 void nx_perf_bocache_setup(void);
 /* FF7_BATTLE_CLOCK=0|1|2 (S1c Task 14, Switch 1; independent of FF7_PERF): the battle clock policy (nx_perf.h
  * nx_bclk): handheld battles run at GPU 384 MHz (apm 0x00020004), boosted to 460.8 MHz (0x92220008) while frames run
- * late (2, Switch 1's default), or without the boost (1), or stock everywhere (0); stock outside battles and on every exit
- * path; docked, nothing is set. Off when FF7_PERF_APM_ALT is set (the experiment wins). nx_main, after
- * nx_perf_apm_setup, before the game thread starts: reads the variable and the stock configuration. Logs what it
- * decided; Switch 2 logs that it is ignored when set. */
+ * late (2, Switch 1's default), or without the boost (1), or at stock (0). FF7_MAP_CLOCK=0|1|2 (S1c Task 36): the same on
+ * the world map while Advanced lighting draws it. Stock elsewhere and on every exit path; docked, nothing is set. Both off
+ * when FF7_PERF_APM_ALT is set (the experiment wins). nx_main, after nx_perf_apm_setup, before the game thread starts:
+ * reads the variables and the stock configuration. Logs what it decided; Switch 2 logs that they are ignored when set. */
 void nx_perf_bclk_setup(void);
 /* The game thread, every drawn frame (nx_frames_tick; now: its tick, armGetSystemTick, taken just before bgfx::frame;
  * bgfx_end: when the previous drawn frame's bgfx::frame returned, 0 not seen): the battle count from the mode

@@ -706,47 +706,90 @@ uint32_t nx_bclk_conf(int want, uint32_t stock)
 int nx_bclk_late(int measured, uint64_t interval_us, uint64_t wait_us, uint64_t frame_us)
 {
     if (!measured) return -1;
+    if (interval_us >= NX_BCLK_LATE_STOP_US) return 0;
     const uint64_t spent = wait_us + frame_us;
     const uint64_t work_us = interval_us > spent ? interval_us - spent : 0;   /* nx_perf_interval's work */
     return interval_us > NX_BCLK_LATE_PRESENT_US && work_us < NX_BCLK_LATE_WORK_US && wait_us < NX_BCLK_LATE_WAIT_US;
 }
 
-void nx_bclk_init(nx_bclk *s, int setting)
+const char *nx_bclk_name(unsigned id, char *buf, size_t n)
+{
+    snprintf(buf, n, "%s %u", id & NX_BCLK_MAP_BIT ? "map visit" : "battle", id & ~NX_BCLK_MAP_BIT);
+    return buf;
+}
+
+unsigned nx_bclk_window(unsigned id)
+{
+    return id & NX_BCLK_MAP_BIT ? NX_BCLK_MAP_WINDOW : NX_BCLK_WINDOW;
+}
+
+void nx_bclk_init(nx_bclk *s, int battle, int map)
 {
     memset(s, 0, sizeof *s);
-    s->setting = setting;
+    s->battle = battle;
+    s->map = map;
     s->want = NX_BCLK_W_STOCK;
 }
 
-int nx_bclk_frame(nx_bclk *s, int step, unsigned k, int handheld, uint64_t now_us, int late)
+/* a battle or a visit to the map begins: everything counted for the one before starts over */
+static int bclk_enter(nx_bclk *s, int scene, unsigned id, int setting, int handheld, uint64_t now_us)
 {
-    s->k = k;
-    if (s->setting == NX_BCLK_OFF || s->off) {
-        s->in = s->docked = 0;
-        return s->want = NX_BCLK_W_STOCK;
-    }
+    s->scene = scene;
+    s->k = id;
+    s->in = handheld && setting != NX_BCLK_OFF;
+    s->docked = !handheld && setting != NX_BCLK_OFF;
+    s->want = s->in ? NX_BCLK_W_BATTLE : NX_BCLK_W_STOCK;
+    s->changed_us = s->late_us = now_us;
+    memset(s->ring, 0, sizeof s->ring);
+    s->pos = s->nlate = 0;
+    s->frames = s->judged = 0;
+    return s->want;
+}
+
+static int bclk_leave(nx_bclk *s)
+{
+    s->scene = NX_BCLK_NO_SCENE;
+    s->in = s->docked = 0;
+    return s->want = NX_BCLK_W_STOCK;
+}
+
+int nx_bclk_frame(nx_bclk *s, int step, unsigned k, int mode, int lit, int handheld, uint64_t now_us, int late)
+{
+    if (s->off) return bclk_leave(s);
+    const int map = mode == NX_BCLK_MODE_MAP && lit && s->map != NX_BCLK_OFF;
     if (step > 0) {   /* a battle's entry (a missed leave included: the new battle starts over) */
-        s->in = handheld;
-        s->docked = !handheld;
-        s->want = handheld ? NX_BCLK_W_BATTLE : NX_BCLK_W_STOCK;
-        s->changed_us = s->late_us = now_us;
-        memset(s->ring, 0, sizeof s->ring);
-        s->pos = s->nlate = 0;
-        s->frames = s->judged = 0;
-        return s->want;
+        s->from_map = s->scene == NX_BCLK_MAP_SCENE;
+        return bclk_enter(s, NX_BCLK_BATTLE_SCENE, k & ~NX_BCLK_MAP_BIT, s->battle, handheld, now_us);
     }
-    if (step < 0) {   /* left: stock at once, whatever the gap */
-        s->in = s->docked = 0;
-        return s->want = NX_BCLK_W_STOCK;
+    if (s->scene == NX_BCLK_BATTLE_SCENE && step == 0) {
+        if (mode != NX_BCLK_MODE_BATTLE) return s->want;   /* over, or a mode that flickers: nx_perf_battle_step says */
+    } else if (map) {
+        if (s->scene != NX_BCLK_MAP_SCENE) {
+            s->visits++;
+            const unsigned id = NX_BCLK_MAP_BIT | (s->visits & ~NX_BCLK_MAP_BIT);
+            return bclk_enter(s, NX_BCLK_MAP_SCENE, id, s->map, handheld, now_us);
+        }
+        if (s->docked && handheld) return bclk_enter(s, NX_BCLK_MAP_SCENE, s->k, s->map, handheld, now_us);   /* undocked */
+    } else if (s->scene == NX_BCLK_MAP_SCENE && mode == NX_BCLK_MODE_SWIRL) {
+        return s->want;
+    } else if (s->scene == NX_BCLK_BATTLE_SCENE && s->from_map && s->in && mode == NX_BCLK_MODE_MENU) {
+        s->scene = NX_BCLK_RESULTS_SCENE;
+        s->changed_us = now_us;
+        return s->want = NX_BCLK_W_BATTLE;
+    } else if (s->scene == NX_BCLK_RESULTS_SCENE && mode == NX_BCLK_MODE_MENU &&
+               now_us - s->changed_us <= NX_BCLK_RESULTS_US) {
+        return s->want;
+    } else {
+        return bclk_leave(s);   /* stock at once, whatever the gap */
     }
     if (!s->in || !handheld) return s->want;
     if (s->frames < 0xFFFFFu) s->frames++;
     if (late >= 0 && s->judged < 0xFFFFFu) s->judged++;
-    if (s->setting != NX_BCLK_BOOST) return s->want;
+    if ((s->scene == NX_BCLK_MAP_SCENE ? s->map : s->battle) != NX_BCLK_BOOST) return s->want;
     const unsigned l = late > 0 && s->judged > NX_BCLK_ENTRY_GRACE;   /* the entry's grace: not late */
     s->nlate = s->nlate - s->ring[s->pos] + l;
     s->ring[s->pos] = (unsigned char)l;
-    s->pos = (s->pos + 1) % NX_BCLK_WINDOW;
+    s->pos = (s->pos + 1) % nx_bclk_window(s->k);
     if (l) s->late_us = now_us;
     if (now_us - s->changed_us < NX_BCLK_GAP_US) return s->want;
     if (s->want == NX_BCLK_W_BATTLE && s->nlate >= NX_BCLK_BOOST_LATE) {
@@ -762,8 +805,7 @@ int nx_bclk_frame(nx_bclk *s, int step, unsigned k, int handheld, uint64_t now_u
 void nx_bclk_stop(nx_bclk *s)
 {
     s->off = 1;
-    s->in = s->docked = 0;
-    s->want = NX_BCLK_W_STOCK;
+    bclk_leave(s);
 }
 
 uint64_t nx_bclk_pack(const nx_bclk *s)
@@ -881,14 +923,16 @@ int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n, char *warn, size_
     buf[0] = 0;
     if (!s->done.k) return 0;
     const nx_bclk_line l = s->done;
+    char name[24];
+    nx_bclk_name(l.k, name, sizeof name);
     memset(&s->done, 0, sizeof s->done);
-    const int r = snprintf(buf, n, "nx: battle clock: battle %u: 384 MHz, boosted %u time(s), %.1f s at 460.8 MHz, "
-                           "%u frame(s) judged", l.k, l.boosts, (double)l.boost_us / 1e6, l.judged);
+    const int r = snprintf(buf, n, "nx: battle clock: %s: 384 MHz, boosted %u time(s), %.1f s at 460.8 MHz, "
+                           "%u frame(s) judged", name, l.boosts, (double)l.boost_us / 1e6, l.judged);
     if (r < 0 || (size_t)r >= n) { buf[0] = 0; return 0; }
     if (wn && l.frames >= NX_BCLK_BLIND_FRAMES && !l.judged) {
-        const int w = snprintf(warn, wn, "nx: battle clock: battle %u: no frame judged in %u frames: the battle clock saw "
+        const int w = snprintf(warn, wn, "nx: battle clock: %s: no frame judged in %u frames: the battle clock saw "
                                "no frame ends or no frame-limiter wait (is ff7_platform_window still called after "
-                               "bgfx::frame?); late frames cannot boost", l.k, l.frames);
+                               "bgfx::frame?); late frames cannot boost", name, l.frames);
         if (w < 0 || (size_t)w >= wn) warn[0] = 0;
     }
     return r;

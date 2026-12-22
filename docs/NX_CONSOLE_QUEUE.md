@@ -1541,10 +1541,10 @@ time. The aim is 60 at every camera angle.
   384 MHz on the map while lit, then opaque pieces without blending (addendum 13). Ground missing: which of the two knobs at 0 brings
   it back says where the fault is.
 
-### Q-S1c-18: back on the world map without loading its mesh again (Task 28; Task 33: the frames after a load; Task 32: the uploads themselves; the external mesh mod, lighting on; FF7_PERF=1; two boots, about 30 minutes)
+### Q-S1c-18: back on the world map without loading its mesh again (Task 28; Task 33: the frames after a load; Task 32: the uploads themselves; Task 36: the GPU clock on the lit map; the external mesh mod, lighting on; FF7_PERF=1; two boots, about 30 minutes)
 
-Status: **open** (queued 2026-12-22, S1c loading stops Tasks 28, 32 and 33). Handheld, stock clocks. When: on the next card built
-at or after the Task 32 commit; after Q-S1c-17, or with it on one card.
+Status: **open** (queued 2026-12-22, S1c loading stops Tasks 28, 32, 33 and 36). Handheld, no overclock. When: on the next card built
+at or after the Task 36 commit; after Q-S1c-17, or with it on one card.
 
 Why: every battle and every town on the way unloaded the mod's world mesh, and the return loaded it again: a frame of 2.7 s, then one
 of 3.9 s. Task 28 keeps it. The Mac headless run shows that it is used again after towns, battles and save states, and that memory
@@ -1555,8 +1555,10 @@ picture is right.
 Task 32: each texture level cost about 1.25 ms, because the driver made and destroyed a buffer for it. It uses them again now
 (`FF7_GL_BOCACHE`). Expected: the mesh's textures 3.9 s -> about 0.6 s, a field's 48 ms -> 15-30. Only the console can show the times, that
 no buffer is used again too early (that would be a wrong texture), and that the way out is still clean.
+Task 36: with lighting on, the GPU was at its limit looking at the horizon (Q-S1c-17: 1.6% of the map's frames over 25 ms). The lit map
+now runs at a GPU clock of 384 MHz, and at 460.8 while frames run late, as battles do (`FF7_MAP_CLOCK`). Both boots have it.
 - **Build (Claude, at queue time; heavy, run it alone):** as Q-S1c-17's build line, from a fresh Switch 1 kit made at or after the
-  Task 32 commit (the same `--out build/q-switch1`: the lift is reused). No shader and no other card file changed for these tasks.
+  Task 36 commit (the same `--out build/q-switch1`: the lift is reused). No shader and no other card file changed for these tasks.
 - **Card (Claude, over FTP):** as Q-S1c-17's card step. `config/env.txt`: `FF7_PERF=1`, and boot 2's line below; no other `FF7_*`
   test line.
 - **The tester's steps.** Q-S1c-17's safety rules: no save state on the map, never save over slot 1, no docking during a boot.
@@ -1579,7 +1581,8 @@ no buffer is used again too early (that would be a wrong texture), and that the 
      does not let the player out.
   4. Now battles and the town entrance in any order until the map has returned **five times** in all. Say if a return is slower than the
      others, or if anything looks different from the first visit.
-  5. Tilt the camera up to the horizon and walk and turn like that for a minute (Task 36, when the card has it).
+  5. Tilt the camera up to the horizon and walk and turn like that for a minute, slow turns too (Task 36). Say if it stutters, and
+     where.
   6. Quit to launcher **from the map**. Play again, Continue, **slot 1** (Task 33): walk through three screens, then back through them:
      three first visits, three returns. Walk on at once each time. Look at the first second after each change: a texture that is wrong,
      black, missing or flickers (the one thing Task 32 could get wrong; it would show right here, and in a battle's first second), a flash of
@@ -1641,8 +1644,27 @@ no buffer is used again too early (that would be a wrong texture), and that the 
     Not expected: `nx: gl buffers: the pool gives way: ...`, `a second GPU channel is in use: ...`, `a buffer of <n> KB could not be made: ...`,
     `the GPU's counter <n> could not be read (0x...): ...`, `the GPU's counter <n> reads <n>, past the last submission <n>: not believed ...` (the last
     two are safe, but there will be few hits).
+  - Task 36 (strings checked against `src/nx/nx_perf_sys.c` and `src/nx/nx_perf.c` on 2026-12-22), nx.log, once a start, both boots:
+    `nx: battle clock: FF7_BATTLE_CLOCK=2 (unset: Switch 1's default): handheld battles run at 0x00020004 ...` and `nx: battle clock:
+    FF7_MAP_CLOCK=2 (unset: Switch 1's default): the handheld world map, while Advanced lighting draws it, runs at 0x00020004 (1020/384/1331.2
+    MHz), boosted to 0x92220008 (1020/460.8/1331.2 MHz) while frames run late (3 of the last 120 drawn frames over 17.5 ms ...`.
+  - Each change: `nx: battle clock: map visit <k>: 0x00020004 (1020/384/1331.2 MHz) rc 0x0 (late frames <n> of the last 120); apm reads back
+    0x00020004, clkrst clocks now 1020/384/1331 MHz; apm session held until stock is back`. The first one comes at the map's first drawn
+    frame. In step 5 `0x92220008` may come, and `0x00020004` again about 5 s after the last late frame. Into the town or the menu:
+    `map visit <k> (left): 0x00020003`.
+  - A battle and back: no `0x00020003` line between the map, the battle and the map, unless the results screen stayed open for more than
+    10 s. One line each: `nx: battle clock: map visit <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s) judged`, the
+    same with `battle <k>`, then the next `map visit`.
+  - Step 5's windows: `nx: frames: mode 2 n <n> ... >25ms <n>`, `nx: perf: mode 2 ... undrawn <n> ... gpu <avg>/<max> ... | apm 0x00020004`
+    (or `mixed`, `0x92220008`), and the sys line's `apm conf`. Q-S1c-17 had `gpu` 9.3-10.1 there, undrawn 12-24; expected about 7.5-8 and few.
+    `tools/nx/perf_report.py logs/nx.log` sums the visits ("battle clock on the map").
+  - Step 6, Quit from the map: `map visit <k> (the game's teardown): 0x00020003` or `(exit)`, then the visit's line.
+  - Not expected: `failed (rc`, `no frame judged in`, `docked: nothing set`; a `0x92220008` in the first seconds of a visit (a load taken for
+    late frames); step 5 with frames over 25 ms and no `0x92220008` (the rule too slow).
 - **After the last boot (Claude):** put back `config/env.txt` and the card's `save00.ff7`.
-- **Pass:** five returns, one load, the picture as at the first visit, no trend in the free memory, a clean exit from the map. Then Claude
+- **Pass:** Task 36: in boot 1 under 1% of the map's frames (mode 2) over 25 ms, the loads left out, step 5's windows taken alone too, and
+  stock back after every way out. The rest: five returns, one load, the picture as at the first visit, no trend in the free memory, a
+  clean exit from the map. Then Claude
   records the return's length and the memory in `docs/NX_NOTES.md` ("Between visits"). Task 33: no 50-60 ms frame after a change of place in
   boot 1, no wrong texture the tester sees there and not in boot 2; the numbers go to "Texture uploads after a load". A wrong picture
   in boot 1 only: the third boot says whether `FF7_GL_BOCACHE=0` or `FF7_GL_LOAD_DRAIN=0` is the way back. Task 32: the mesh's textures in

@@ -225,7 +225,8 @@ extern size_t ff7r_perf_hitch_pending(void) __attribute__((weak));
 extern int ff7r_perf_hitch_take(char *buf, size_t n) __attribute__((weak));
 extern void nx_perf_sys_start(void) __attribute__((weak));
 extern void nx_perf_sys_put(char *t, size_t cap) __attribute__((weak));
-/* FF7_PERF_APM_ALT's and FF7_GL_NOFINISH's battle count and tags, FF7_BATTLE_CLOCK's per-frame decision */
+/* FF7_PERF_APM_ALT's and FF7_GL_NOFINISH's battle count and tags, FF7_BATTLE_CLOCK's and FF7_MAP_CLOCK's per-frame
+ * decision */
 extern uint32_t nx_perf_sys_mode(int mode, uint64_t now, uint64_t bgfx_end, int *finish) __attribute__((weak));
 static int g_apm_on;   /* FF7_PERF_APM_ALT armed, FF7_GL_NOFINISH set or FF7_BATTLE_CLOCK on (nx_main's setups, before the
                         * game thread starts) */
