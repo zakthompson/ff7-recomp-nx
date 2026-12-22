@@ -107,9 +107,10 @@ static void test_choice(void)
 #define ONE(field, value, reason) do { a = plain_draw(); a.field = value; CHECK(ff7_lite_why_full(&a) == reason); } while (0)
     ONE(tl, 1, FF7_LITE_2D);
     ONE(fb_texture, 1, FF7_LITE_FB_TEXTURE);
-    ONE(normal_map, 1, FF7_LITE_NORMAL_MAP);
-    ONE(pbr_map, 1, FF7_LITE_PBR_MAP);
-    ONE(ibl, 1, FF7_LITE_IBL);
+    /* maps alone never send a draw to the full program: it is drawn without them, and that is said */
+    ONE(normal_map, 1, FF7_LITE_TAKES);
+    ONE(pbr_map, 1, FF7_LITE_TAKES);
+    ONE(ibl, 1, FF7_LITE_TAKES);
     ONE(debug, 1, FF7_LITE_DEBUG);
     ONE(facial, 1, FF7_LITE_FACIAL);
     ONE(kawai, 1, FF7_LITE_KAWAI);
@@ -127,6 +128,23 @@ static void test_choice(void)
         a.textured = 0;
         CHECK(ff7_lite_why_full(&a) == FF7_LITE_TAKES);    /* only a texture's alpha is tested */
     }
+    a = plain_draw();
+    CHECK(ff7_lite_left_out(&a) == 0);
+    a.normal_map = 1;
+    CHECK(ff7_lite_left_out(&a) == 1 << FF7_LITE_MAP_NORMAL);
+    a.pbr_map = a.ibl = 1;
+    CHECK(ff7_lite_left_out(&a) == (1 << FF7_LITE_MAP_NORMAL | 1 << FF7_LITE_MAP_PBR | 1 << FF7_LITE_MAP_IBL));
+    a.facial = 1;                                            /* another reason still counts beside them */
+    CHECK(ff7_lite_why_full(&a) == FF7_LITE_FACIAL);
+    for (int m = 0; m < FF7_LITE_MAPS; m++) {
+        CHECK(strlen(ff7_lite_map_name(m)) > 3);
+        for (int k = 0; k < m; k++) CHECK(strcmp(ff7_lite_map_name(m), ff7_lite_map_name(k)));
+    }
+    CHECK(!strcmp(ff7_lite_map_name(-1), "?") && !strcmp(ff7_lite_map_name(FF7_LITE_MAPS), "?"));
+    /* who draws with the maps, in the lean set's turn and over the run (which decides whether their files are read) */
+    CHECK(ff7_lite_maps_drawn(0, 0) && ff7_lite_maps_drawn(0, 1) && ff7_lite_maps_drawn(1, 1) && !ff7_lite_maps_drawn(1, 0));
+    CHECK(ff7_lite_maps_read(FF7_LITE_OFF, 0) && ff7_lite_maps_read(FF7_LITE_ALT, 0) && !ff7_lite_maps_read(FF7_LITE_ON, 0));
+    CHECK(ff7_lite_maps_read(FF7_LITE_OFF, 1) && ff7_lite_maps_read(FF7_LITE_ALT, 1) && ff7_lite_maps_read(FF7_LITE_ON, 1));
     for (int r = 0; r < FF7_LITE_REASONS; r++) CHECK(ff7_lite_reason(r) && strlen(ff7_lite_reason(r)) > 3);
     CHECK(!strcmp(ff7_lite_reason(-1), "?") && !strcmp(ff7_lite_reason(FF7_LITE_REASONS), "?"));
 }

@@ -317,6 +317,33 @@ index f4d88b76..efdecc77 100644
  extern bool prefer_lighting_cpu_calculations;
  extern long game_lighting;
  extern bool enable_time_cycle;
+diff --git a/src/external_mesh.cpp b/src/external_mesh.cpp
+index 9af774b9..3b4836fd 100644
+--- a/src/external_mesh.cpp
++++ b/src/external_mesh.cpp
+@@ -153,7 +153,10 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+             }
+ 
+             std::string nmlTexFullPath = tex_path + name + "_nml.dds";
+-            auto nmlTextureHandle = newRenderer.createTextureHandle(nmlTexFullPath.data(), &width, &height, &mipCount, false);
++            // FF7Recomp nx-0028: a map the lean lit programs leave out is not read
++            bgfx::TextureHandle nmlTextureHandle = { 0 };
++            if (!newRenderer.ff7rLiteSkipsMap(FF7_LITE_MAP_NORMAL, nmlTexFullPath.c_str()))
++                nmlTextureHandle = newRenderer.createTextureHandle(nmlTexFullPath.data(), &width, &height, &mipCount, false);
+             if (!nmlTextureHandle.idx) nmlTextureHandle = BGFX_INVALID_HANDLE;
+             if(bgfx::isValid(nmlTextureHandle))
+             {
+@@ -162,7 +165,9 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+             }
+ 
+             std::string pbrTexFullPath = tex_path + name + "_pbr.dds";
+-            auto pbrTextureHandle = newRenderer.createTextureHandle(pbrTexFullPath.data(), &width, &height, &mipCount, false);
++            bgfx::TextureHandle pbrTextureHandle = { 0 };
++            if (!newRenderer.ff7rLiteSkipsMap(FF7_LITE_MAP_PBR, pbrTexFullPath.c_str()))
++                pbrTextureHandle = newRenderer.createTextureHandle(pbrTexFullPath.data(), &width, &height, &mipCount, false);
+             if (!pbrTextureHandle.idx) pbrTextureHandle = BGFX_INVALID_HANDLE;
+             if(bgfx::isValid(pbrTextureHandle))
+             {
 diff --git a/src/lighting.cpp b/src/lighting.cpp
 index 62e8dcda..08a590dc 100644
 --- a/src/lighting.cpp
@@ -381,15 +408,15 @@ index dd0ec803..7556d4a1 100644
  
  class Lighting
 diff --git a/src/renderer.cpp b/src/renderer.cpp
-index 76c183c3..dc535759 100644
+index 76c183c3..56cbbf4d 100644
 --- a/src/renderer.cpp
 +++ b/src/renderer.cpp
-@@ -366,6 +366,263 @@ static void ff7r_tex_keep_drop()
+@@ -366,6 +366,293 @@ static void ff7r_tex_keep_drop()
  }
  #endif
  
 +// FF7Recomp nx-0028 (FF7_LIGHT_LEAN; src/host/ff7_light.h, misc/FFNx.lighting.lite.*): the lean lit programs draw what
-+// Advanced lighting draws most (models and ground with no normal, PBR or image based lighting maps) with FFNx's own
++// Advanced lighting draws (normal, PBR and image based lighting maps left out: ff7_lite_left_out) with FFNx's own
 +// formula, its per-frame parts worked out here instead of in every pixel, and a 3x3 shadow filter; on a shadow map of their own
 +// (1024x1024 unless the player chose a size, 16 bit depth, moved in whole texels; on the world map a box around what the
 +// camera sees: lighting.cpp). Any draw they do not cover goes through FFNx's program on that same map, and is said once
@@ -590,6 +617,35 @@ index 76c183c3..dc535759 100644
 +    ff7r_lite_say((std::string("FF7_LIGHT_LEAN: a draw needs FFNx's full program: ") + ff7_lite_reason(why) + " (said once)").c_str());
 +}
 +
++// Maps the lean set leaves out: said once each
++void Renderer::ff7rLiteSayMaps(uint32_t maps)
++{
++    for (int map = 0; map < FF7_LITE_MAPS; map++)
++    {
++        if (!(maps & ~lite.saidMaps & (1u << map))) continue;
++        lite.saidMaps |= 1u << map;
++        ff7r_lite_say((std::string("FF7_LIGHT_LEAN: a mod's ") + ff7_lite_map_name(map) + (map == FF7_LITE_MAP_IBL ? " is" : " are") +
++                       " left out by the lean lit programs; FF7_LIGHT_LEAN=0 brings " + (map == FF7_LITE_MAP_IBL ? "it" : "them") +
++                       " back (said once)").c_str());
++    }
++}
++
++bool Renderer::ff7rLiteSkipsMap(int map, const char* file)
++{
++    if (ff7_lite_maps_read(lite.knob, lite.modShader)) return false;
++    if (!(lite.saidMaps & (1u << map)) && access(file, 0) == 0) ff7rLiteSayMaps(1u << map);
++    return true;
++}
++
++// Image based lighting takes all three files: said when a scene has them. bit: LiteState::iblFiles
++bool Renderer::ff7rLiteSkipsIbl(const char* file, uint32_t bit)
++{
++    if (ff7_lite_maps_read(lite.knob, lite.modShader)) return false;
++    lite.iblFiles = (lite.iblFiles & ~bit) | (file != nullptr && access(file, 0) == 0 ? bit : 0);
++    if (lite.iblFiles == 7 && lighting.isEnvironmentLightingEnabled()) ff7rLiteSayMaps(1u << FF7_LITE_MAP_IBL);
++    return true;
++}
++
 +// Does the lean program draw this model (or piece of ground) as it is set up now? backendProgram is LIGHTING_FLAT or _SMOOTH.
 +bool Renderer::ff7rLiteTakesModel()
 +{
@@ -615,6 +671,7 @@ index 76c183c3..dc535759 100644
 +        const auto program = internalState.bIsSmoothSkinning ? getSkinnedProgram(backendProgram) : backendProgram;
 +        if (!bgfx::isValid(backendProgramHandles[ff7rLiteProgram(program)])) why = FF7_LITE_NO_PROGRAM;
 +    }
++    ff7rLiteSayMaps(ff7_lite_left_out(&ask));
 +    if (why == FF7_LITE_TAKES) return true;
 +    ff7rLiteFallback(why);
 +    return false;
@@ -648,7 +705,7 @@ index 76c183c3..dc535759 100644
  // BGFX CALLBACKS
  void RendererCallbacks::fatal(const char* _filePath, uint16_t _line, bgfx::Fatal::Enum _code, const char* _str)
  {
-@@ -536,6 +793,7 @@ void Renderer::setCommonUniforms()
+@@ -536,6 +823,7 @@ void Renderer::setCommonUniforms()
      setUniform(RendererUniform::GAME_LIGHT_DIR3, internalState.gameLightDir3);
      setUniform(RendererUniform::GAME_SCRIPTED_LIGHT_COLOR, internalState.gameScriptedLightColor);
      setUniform(RendererUniform::KAWAI_COLOR_OFFSET, internalState.kawaiColorOffset.data());
@@ -656,7 +713,13 @@ index 76c183c3..dc535759 100644
  }
  
  void Renderer::setTextureFlagsUniforms()
-@@ -553,12 +811,27 @@ void Renderer::setTextureFlagsUniforms()
+@@ -550,15 +838,33 @@ void Renderer::setTextureFlagsUniforms()
+         (float)(specularIblTexture.idx != bgfx::kInvalidHandle && diffuseIblTexture.idx != bgfx::kInvalidHandle && envBrdfTexture.idx != bgfx::kInvalidHandle),
+         (float)internalState.bIsExternalTexture
+     };
++    // FF7Recomp nx-0028: FFNx's program draws without the maps too while the lean set is in use (ff7_lite_maps_drawn)
++    if (!ff7_lite_maps_drawn(ff7rLiteNow(), lite.modShader))
++        internalState.FSTexFlags[0] = internalState.FSTexFlags[1] = internalState.FSTexFlags[2] = 0.0f;
      if (uniform_log) ffnx_trace("%s: FSTexFlags XYZW(isNmlTextureLoaded %f, isPbrTextureLoaded %f, isIblTextureLoaded %f, isExternalTexture %f)\n", __func__, internalState.FSTexFlags[0], internalState.FSTexFlags[1], internalState.FSTexFlags[2], internalState.FSTexFlags[3]);
  
      setUniform(RendererUniform::FS_TEX_FLAGS, internalState.FSTexFlags.data());
@@ -684,7 +747,7 @@ index 76c183c3..dc535759 100644
      setUniform(RendererUniform::LIGHTING_SETTINGS, lightingState.lightingSettings);
      setUniform(RendererUniform::LIGHT_DIR_DATA, lightingState.lightDirData);
      setUniform(RendererUniform::LIGHT_DATA, lightingState.lightData);
-@@ -578,6 +851,13 @@ void Renderer::setLightingUniforms()
+@@ -578,6 +884,13 @@ void Renderer::setLightingUniforms()
      }
  #endif
      setUniform(RendererUniform::FIELD_SHADOW_DATA, lightingState.fieldShadowData);
@@ -698,7 +761,7 @@ index 76c183c3..dc535759 100644
      setUniform(RendererUniform::MATERIAL_DATA, lightingState.materialData);
      setUniform(RendererUniform::MATERIAL_SCALE_DATA, lightingState.materialScaleData);
      setUniform(RendererUniform::LIGHTING_DEBUG_DATA, lightingState.lightingDebugData);
-@@ -818,7 +1098,10 @@ void Renderer::destroyAll()
+@@ -818,7 +1131,10 @@ void Renderer::destroyAll()
  
      bgfx::destroy(backendFrameBuffer);
  
@@ -710,7 +773,7 @@ index 76c183c3..dc535759 100644
  
      for (auto& handle : backendProgramHandles)
      {
-@@ -1180,6 +1463,17 @@ static bgfx::TextureFormat::Enum ff7r_depth_format()
+@@ -1180,6 +1496,17 @@ static bgfx::TextureFormat::Enum ff7r_depth_format()
      return ff7r_pick_rt_format(depth, 4, "depth");
  }
  
@@ -728,7 +791,7 @@ index 76c183c3..dc535759 100644
  void Renderer::prepareFramebuffer()
  {
      // If already existing, destroy
-@@ -1551,6 +1845,8 @@ void Renderer::init()
+@@ -1551,6 +1878,8 @@ void Renderer::init()
  
      updateRendererShaderPaths();
  
@@ -737,7 +800,7 @@ index 76c183c3..dc535759 100644
      calcBackendProjMatrix();
  
      prepareFramebuffer();
-@@ -1644,6 +1940,8 @@ void Renderer::init()
+@@ -1644,6 +1973,8 @@ void Renderer::init()
          true
      );
  
@@ -746,7 +809,7 @@ index 76c183c3..dc535759 100644
      vertexLayout
          .begin()
          .add(bgfx::Attrib::Position, 4, bgfx::AttribType::Float)
-@@ -1717,6 +2015,8 @@ void Renderer::init()
+@@ -1717,6 +2048,8 @@ void Renderer::init()
  
      bgfxUniformHandles[RendererUniform::BONE_MATRICES] = createUniform("boneMatrices", bgfx::UniformType::Mat4, MAX_BONE_MATRICES);
  
@@ -755,7 +818,7 @@ index 76c183c3..dc535759 100644
      for(int i = 0; i < RendererTextureSlot::COUNT; ++i)
      {
          bgfxTexUniformHandles[i] = createUniform("tex_" + std::to_string(i), bgfx::UniformType::Sampler);
-@@ -1781,6 +2081,16 @@ void Renderer::prepareFFNxLogo()
+@@ -1781,6 +2114,16 @@ void Renderer::prepareFFNxLogo()
  
  void Renderer::prepareShadowMap()
  {
@@ -772,7 +835,33 @@ index 76c183c3..dc535759 100644
      if (bgfx::isValid(shadowMapFrameBuffer))
          bgfx::destroy(shadowMapFrameBuffer);
  
-@@ -1863,10 +2173,10 @@ void Renderer::drawToShadowMap(bool uniformsAlreadyAttached, bool texturesAlread
+@@ -1803,6 +2146,8 @@ void Renderer::prepareShadowMap()
+ 
+ void Renderer::prepareSpecularIbl(char* fullpath)
+ {
++    if (ff7rLiteSkipsIbl(fullpath, 2)) return;   // FF7Recomp nx-0028: never drawn with in this run
++
+     if (bgfx::isValid(specularIblTexture))
+         bgfx::destroy(specularIblTexture);
+ 
+@@ -1814,6 +2159,8 @@ void Renderer::prepareSpecularIbl(char* fullpath)
+ 
+ void Renderer::prepareDiffuseIbl(char* fullpath)
+ {
++    if (ff7rLiteSkipsIbl(fullpath, 4)) return;   // FF7Recomp nx-0028
++
+     if (bgfx::isValid(diffuseIblTexture))
+         bgfx::destroy(diffuseIblTexture);
+ 
+@@ -1830,6 +2177,7 @@ void Renderer::prepareEnvBrdf()
+         bgfx::destroy(envBrdfTexture);
+ 
+     sprintf(fullpath, "%s/%s/ibl/envBrdf.dds", basedir, external_lighting_path.c_str());
++    if (ff7rLiteSkipsIbl(fullpath, 1)) return;   // FF7Recomp nx-0028
+ 
+     uint32_t width, height, mipCount = 0;
+     envBrdfTexture = createTextureHandle(fullpath, &width, &height, &mipCount, false);
+@@ -1863,10 +2211,10 @@ void Renderer::drawToShadowMap(bool uniformsAlreadyAttached, bool texturesAlread
      auto lightingState = lighting.getLightingState();
  
      // Set view to render in the framebuffer
@@ -785,7 +874,7 @@ index 76c183c3..dc535759 100644
      bgfx::setViewRect(0, 0, 0, shadowMapResolution, shadowMapResolution);
  
      // Set current view transform
-@@ -1911,7 +2221,19 @@ void Renderer::drawWithLighting(bool uniformsAlreadyAttached, bool texturesAlrea
+@@ -1911,7 +2259,19 @@ void Renderer::drawWithLighting(bool uniformsAlreadyAttached, bool texturesAlrea
      backendProgram = backendProgram == SMOOTH ? LIGHTING_SMOOTH : LIGHTING_FLAT;
  
      // Re-Bind shadow map with comparison sampler
@@ -806,7 +895,7 @@ index 76c183c3..dc535759 100644
  
      // FF7Recomp (#92): unbound samplerCubes sit on unit 0 with tex_0 on GL, failing the draw
      static bgfx::TextureHandle ff7r_black_cube = BGFX_INVALID_HANDLE;
-@@ -1940,12 +2262,13 @@ void Renderer::drawWithLighting(bool uniformsAlreadyAttached, bool texturesAlrea
+@@ -1940,12 +2300,13 @@ void Renderer::drawWithLighting(bool uniformsAlreadyAttached, bool texturesAlrea
  void Renderer::drawFieldShadow()
  {
      backendProgram = RendererProgram::FIELD_SHADOW;
@@ -822,7 +911,7 @@ index 76c183c3..dc535759 100644
  
      draw();
  }
-@@ -1954,6 +2277,10 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
+@@ -1954,6 +2315,10 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
  {
      if (trace_all || trace_renderer) ffnx_trace("Renderer::%s with backendProgram %d\n", __func__, backendProgram);
  
@@ -833,7 +922,7 @@ index 76c183c3..dc535759 100644
  #ifdef FFNX_ANDROID
      // FF7Recomp: a battle window draw routed to the Thor's bottom screen (companion_render.cpp)
      uint16_t drawViewId = backendViewId;
-@@ -2074,6 +2401,11 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
+@@ -2074,6 +2439,11 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
      }
  #endif
      auto program = internalState.bIsSmoothSkinning ? getSkinnedProgram(backendProgram) : backendProgram;
@@ -845,7 +934,7 @@ index 76c183c3..dc535759 100644
  #ifdef FFNX_ANDROID
      // FF7Recomp: the bottom screen crops one part of the band per view; the same draw goes to each
      if (companionDraw) { uint16_t extraView; while (ffnx_companion_extra_view(&extraView)) bgfx::submit(extraView, backendProgramHandles[program], 0, BGFX_DISCARD_NONE); }
-@@ -2363,6 +2695,7 @@ void Renderer::show()
+@@ -2363,6 +2733,7 @@ void Renderer::show()
      uint8_t frameFlags = doCaptureFrame ? BGFX_FRAME_DEBUG_CAPTURE : BGFX_FRAME_NONE;
      if (!presentFrame) frameFlags |= BGFX_FRAME_FLUSH;
      ff7rFrame(frameFlags);   // FF7Recomp nx (nx-0013): shared with ff7rPresentHeld
@@ -854,7 +943,7 @@ index 76c183c3..dc535759 100644
      internalState.bHasDrawBeenDone = false;
      internalState.bHasColorClearBeenDone = false;
 diff --git a/src/renderer.h b/src/renderer.h
-index 7648b226..86c969d3 100644
+index 7648b226..aefcd543 100644
 --- a/src/renderer.h
 +++ b/src/renderer.h
 @@ -43,6 +43,7 @@
@@ -901,7 +990,7 @@ index 7648b226..86c969d3 100644
          COUNT
      };
  
-@@ -415,6 +438,37 @@ private:
+@@ -415,6 +438,41 @@ private:
      bgfx::TextureHandle shadowMapTexture = BGFX_INVALID_HANDLE;
      bgfx::FrameBufferHandle shadowMapFrameBuffer = BGFX_INVALID_HANDLE;
  
@@ -916,6 +1005,8 @@ index 7648b226..86c969d3 100644
 +        bgfx::FrameBufferHandle shadowMap = BGFX_INVALID_HANDLE;
 +        bool takesDraw = false;        // the draw being set up goes through the lean program (until draw() submits it)
 +        uint32_t said = 0;             // the reasons already said, one bit each
++        uint32_t saidMaps = 0;         // the maps left out already said, one bit each (FF7_LITE_MAP_...)
++        uint32_t iblFiles = 0;         // image based lighting's files there but not read: 1 the BRDF, 2 and 4 the scene's pair
 +        uint32_t leanDraws = 0, fullDraws = 0;   // this frame's
 +        int64_t lastFrame = 0;         // when the last frame ended (bx::getHPCounter)
 +        bool frameValid = false, gameValid = false;   // the values below belong to the inputs below
@@ -932,6 +1023,8 @@ index 7648b226..86c969d3 100644
 +    bool ff7rLiteTakesModel();
 +    bool ff7rLiteTakesFieldShadow();
 +    void ff7rLiteFallback(int why);
++    void ff7rLiteSayMaps(uint32_t maps);
++    bool ff7rLiteSkipsIbl(const char* file, uint32_t bit);
 +    void ff7rLiteFrameEnd();
 +    static RendererProgram ff7rLiteProgram(RendererProgram program);
 +    bgfx::FrameBufferHandle ff7rShadowMap() { return ff7rLiteNow() ? lite.shadowMap : shadowMapFrameBuffer; }
@@ -939,7 +1032,7 @@ index 7648b226..86c969d3 100644
      bgfx::TextureHandle specularIblTexture = BGFX_INVALID_HANDLE;
      bgfx::TextureHandle diffuseIblTexture = BGFX_INVALID_HANDLE;
      bgfx::TextureHandle envBrdfTexture = BGFX_INVALID_HANDLE;
-@@ -501,6 +555,10 @@ public:
+@@ -501,6 +559,12 @@ public:
      void setVsync(bool on);   // FF7Recomp: game boosters (speed above the display rate)
      void prepareFFNxLogo();
      void prepareShadowMap();
@@ -947,6 +1040,21 @@ index 7648b226..86c969d3 100644
 +    bool ff7rLiteNow() const { return lite.knob == FF7_LITE_ON || (lite.knob == FF7_LITE_ALT && lite.alt.lean); }
 +    int ff7rLiteMapSize() const { return lite.mapSize; }
 +    const char* ff7rLiteLabel() const { return lite.knob != FF7_LITE_ALT ? nullptr : lite.alt.lean ? "Light: LEAN" : "Light: FFNx"; }
++    // FF7Recomp nx-0028: true: this run never draws with normal or PBR maps (FF7_LITE_MAP_...): do not read this one
++    bool ff7rLiteSkipsMap(int map, const char* file);
      void prepareSpecularIbl(char* fullpath = nullptr);
      void prepareDiffuseIbl(char* fullpath = nullptr);
      void prepareEnvBrdf();
+diff --git a/src/saveload.cpp b/src/saveload.cpp
+index e9ac9afd..3d32592b 100644
+--- a/src/saveload.cpp
++++ b/src/saveload.cpp
+@@ -240,6 +240,8 @@ uint32_t load_normal_texture(const void* data, uint32_t dataSize, const char* na
+ 
+ 				if (fileExists(filename))
+ 				{
++					// FF7Recomp nx-0028: a map the lean lit programs leave out is not read
++					if (newRenderer.ff7rLiteSkipsMap(it.first == RendererTextureSlot::TEX_NML ? FF7_LITE_MAP_NORMAL : FF7_LITE_MAP_PBR, filename)) break;
+ 					if (gl_set->additional_textures.count(it.first)) newRenderer.deleteTexture(gl_set->additional_textures[it.first]);
+ 					gl_set->additional_textures[it.first] = ff7r_mod_texture(filename, width, height, mod_ext[idx] == "png", false);
+ 					break;

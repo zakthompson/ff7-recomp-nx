@@ -1384,7 +1384,7 @@ give. The aim is at most 12 ms of game-thread work in the open map, with and wit
   is right, `FF7_WORLD_NATIVE=0` is the way back and the difference is a bug to fix. If `work` stays over 12 ms, `terrain`
   says whether the rest is here or elsewhere.
 
-### Q-S1c-16: Advanced lighting with the lean lit programs on Switch 1 (the external mesh mod, lighting on; FF7_LIGHT_LEAN=alt, then the default; FF7_PERF=1; two boots, a third for the models' lights with lighting off; about 35 minutes)
+### Q-S1c-16: Advanced lighting with the lean lit programs on Switch 1 (the external mesh mod, lighting on; FF7_LIGHT_LEAN=alt, then the default; FF7_PERF=1; two boots, a third for the models' lights with lighting off, a fourth for the stock map lit; about 40 minutes)
 
 Status: **open** (queued 2026-12-22, S1c loading stops Tasks 23 and 24). Handheld, stock clocks. When: on the next card built
 at or after the Task 24 commit.
@@ -1412,6 +1412,7 @@ in battles. The tester's eyes decide whether the look holds in motion.
   | 1 | `FF7_LIGHT_LEAN=alt` in `config/env.txt` | Claude, over FTP |
   | 2 | that line out | Claude, over FTP |
   | 3 | as boot 2, and `"ffnx_extra": {"enable_lighting": "false"}` in `config/launcher.json` | Claude, over FTP |
+  | 4 | the mesh mod off, `"ffnx_extra": {"enable_lighting": "true"}` | the tester (Mods), Claude (FTP) |
 
   1. Boot 1. Continue, slot 2, OK (A) until the player can move, walk **down** first. A label at the top left says which
      light draws the picture, `Light: LEAN` or `Light: FFNx`; it changes every 10 seconds. The FFNx turns are slow: that is
@@ -1425,16 +1426,22 @@ in battles. The tester's eyes decide whether the look holds in motion.
   5. Boot 2: the same walk, one battle and the town, without the label. Say how smooth it feels.
   6. Boot 3: a minute on the map with a full camera turn. Cloud should be lit as on the map without the mod, from above,
      whatever way the camera looks (Task 23). He has no round shadow there.
+  7. Boot 4: a minute on the game's own map with Advanced lighting on, with a full camera turn. No picture of it exists yet:
+     say if Cloud or the ground is missing, black, or lit in a way that changes as the camera turns.
 - **What Claude reads** (strings checked against `patches/ffnx/nx-0028-lean-lit-programs.patch` and `src/nx/nx_perf.c` on
   2026-12-22):
   - nx.log, at the start: `ffnx: FF7_LIGHT_LEAN=alt: the lean lit programs with their shadow map, and FFNx's with its own, in
     turns of 10 s of play, named on the screen (1024x1024)`; boot 2 `ffnx: FF7_LIGHT_LEAN=1 (unset: the default): the lean lit
     programs with their shadow map (1024x1024)`; boot 3 `... Advanced lighting is off: no lean program made`. `the size
     chosen` there means that "Shadow detail" was not at its default.
+  - First of all, the `bgfx OpenGL ES trace` and any shader error in it: the lean shaders run here for the first time, and a
+    program that does not link leaves every lit model and the mesh's ground missing, with no other line.
+  - `ffnx: FF7_LIGHT_LEAN: a mod's <normal maps|PBR maps|image based lighting> ... left out by the lean lit programs ... (said
+    once)`: only with a mod that brings such maps; expected then.
   - `ffnx: FF7_LIGHT_LEAN: a draw needs FFNx's full program: <reason> (said once)`: in towns `a face drawn the PSX's way`
     is expected. Any other reason on the map or in a battle: how many draws it takes is `full` on the frame line.
   - Not expected: `is missing: FFNx's lit programs and shadow map`, `its lean program is missing`, `no 16 bit depth texture`,
-    a shader error in the `bgfx OpenGL ES trace`, a new `atmosphere/crash_reports/` entry.
+    a new `atmosphere/crash_reports/` entry.
   - The frame lines (mode 2 the map, 1 battles, 0 fields): `gpu` and `| lit lean: lean <n> full <n> box <units>`. On the
     map about 200 lean and 0 full, box 12000 at the usual camera, 20000 looking far. `tools/nx/perf_report.py logs/nx.log`:
     boot 1's `lit sets:` line per mode has both sets' `gpu` in one run.

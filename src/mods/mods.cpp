@@ -2171,6 +2171,12 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     }
     // The mod.xml at a mod's root is metadata, never a game file.
     g.map.erase("mod.xml");
+    for (const auto &kv : g.map)   // GitHub #96 (refused_locked): said once per load
+        if (!kv.second.empty() && kv.first.compare(0, 26, "shaders/ffnx.field.shadow.") == 0) {
+            std::fprintf(stderr, "[mods] %s: its shaders/FFNx.field.shadow.* are not used: FFNx's own stay (they keep a shadow off the "
+                         "floors below)\n", g.mods[kv.second[0].mod]->name.c_str());
+            break;
+        }
     const auto t_listed = std::chrono::steady_clock::now();
     {
         const std::string game_dir = sibling(base, "game"), anim_cache = sibling(base, "modanims.bin");

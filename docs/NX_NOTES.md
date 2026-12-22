@@ -617,10 +617,18 @@ GPU time there and 50 in battles. The lean set replaces both:
   3x3 shadow filter in 4 reads. 183 instructions and 5 reads on the map, 216 with the game's own lights (counted with
   devkitPro's `uam` on the OpenGL ES text). Made only with Advanced lighting on, the skinned one only with external field
   meshes: 3 or 4 more programs at the start.
-- **Which draws.** Every lit draw but those with a normal, PBR or image based lighting map, a framebuffer texture, debug
-  output, the fields' PSX-style faces, a colour offset after the light, or a rare alpha test (`ff7_lite_why_full`). Those
-  use FFNx's program on the same shadow map, one line per reason. When a mod supplies lighting shaders, those light all
-  the models, on the lean shadow map; the start-up line says so. A missing lean shader file gives FFNx's set, with one line.
+- **Which draws.** Every lit draw but those with a framebuffer texture, debug output, the fields' PSX-style faces, a
+  colour offset after the light, or a rare alpha test (`ff7_lite_why_full`). Those use FFNx's program on the same shadow
+  map, one line per reason. When a mod supplies lighting shaders, those light all the models, on the lean shadow map; the
+  start-up line says so. A missing lean shader file gives FFNx's set, with one line.
+- **Normal, PBR and image based lighting maps are left out** (`ff7_lite_left_out`), so a mod that brings them costs no
+  more than one that does not; one line per kind, the first time. Their files are not read at all, unless the run also
+  has FFNx's turns (`alt`) or a mod's lighting shaders, which get them. Such a surface then looks as FFNx draws one
+  without maps: the mesh's own normals, the lighting table's material (roughness 0.7, metallic 0.5, specular 0.1) and its
+  flat ambient light. With FFNx's formula that is a little darker than a cloth or skin map would give, a little brighter
+  than bare metal, never black or a mirror. FFNx needs no tangents for its normal maps, so meshes are laid out the same.
+- A mod's `FFNx.field.shadow.*` shaders were never used on any console (GitHub #96: the PC's Vulkan copies lack the fade
+  that keeps a shadow off the floors below). The mod loader now says so once, with the mod's name.
 - **The shadow map.** Its axes are fixed to the world and it moves in whole texels, so edges on standing ground do not
   crawl. On a world map with an external mesh its box is 12,000 units each way, centred 2,500 ahead of the player, and
   grows to 16,000 and 20,000 when the camera sees further (`ff7_lite_box_step`; the shadow map's culling follows it).

@@ -1446,6 +1446,14 @@ static void test_prepare_plan_refusals(const std::string &dir) {
     const std::string cache = dir + "/prepare/modcache";
     std::filesystem::remove_all(cache);
     CHECK(load_logged(dir + "/shaders.log", dir + "/profile_prepare_shaders.xml", cache) == 0);
+    // the refusal is said once per load, with the mod's name; a profile without such shaders says nothing
+    const auto refusals = [](const std::string &text) {
+        int n = 0;
+        for (size_t at = 0; (at = text.find("its shaders/FFNx.field.shadow.* are not used", at)) != std::string::npos; at++) n++;
+        return n;
+    };
+    CHECK(refusals(slurp(dir + "/shaders.log")) == 1);
+    CHECK(refusals(slurp(dir + "/prepare_plan.log")) == 0);
     for (int keep : { 0, 1 }) {
         ff7_mods_keep_post_shaders(keep);
         std::set<std::string> planned;

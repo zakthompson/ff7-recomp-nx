@@ -92,17 +92,14 @@ typedef struct {
 
 /* Why a lit draw needs FFNx's full program; FF7_LITE_TAKES: the lean one draws it the same. */
 enum {
-    FF7_LITE_TAKES = 0, FF7_LITE_2D, FF7_LITE_FB_TEXTURE, FF7_LITE_NORMAL_MAP, FF7_LITE_PBR_MAP, FF7_LITE_IBL, FF7_LITE_DEBUG,
-    FF7_LITE_FACIAL, FF7_LITE_KAWAI, FF7_LITE_GAME_LIGHTS, FF7_LITE_ALPHA_TEST, FF7_LITE_NO_PROGRAM, FF7_LITE_WALKMESH, FF7_LITE_REASONS
+    FF7_LITE_TAKES = 0, FF7_LITE_2D, FF7_LITE_FB_TEXTURE, FF7_LITE_DEBUG, FF7_LITE_FACIAL, FF7_LITE_KAWAI, FF7_LITE_GAME_LIGHTS, FF7_LITE_ALPHA_TEST,
+    FF7_LITE_NO_PROGRAM, FF7_LITE_WALKMESH, FF7_LITE_REASONS
 };
 static inline int ff7_lite_why_full(const ff7_lite_ask *a)
 {
     float drop;
     if (a->tl) return FF7_LITE_2D;
     if (a->fb_texture) return FF7_LITE_FB_TEXTURE;
-    if (a->normal_map) return FF7_LITE_NORMAL_MAP;
-    if (a->pbr_map) return FF7_LITE_PBR_MAP;
-    if (a->ibl) return FF7_LITE_IBL;
     if (a->debug) return FF7_LITE_DEBUG;
     if (a->facial) return FF7_LITE_FACIAL;
     if (a->kawai) return FF7_LITE_KAWAI;
@@ -113,12 +110,32 @@ static inline int ff7_lite_why_full(const ff7_lite_ask *a)
 static inline const char *ff7_lite_reason(int why)
 {
     static const char *const text[FF7_LITE_REASONS] = {
-        "none", "2D vertices", "a texture taken from the picture", "a normal map", "a PBR map", "image based lighting",
-        "the lighting tool's debug output", "a face drawn the PSX's way", "a colour offset after the light",
+        "none", "2D vertices", "a texture taken from the picture", "the lighting tool's debug output", "a face drawn the PSX's way", "a colour offset after the light",
         "the game's lights not per pixel", "an alpha test other than greater, greater or equal, not equal 0 or always",
         "its lean program is missing", "the walkmesh shown for debugging" };
     return why >= 0 && why < FF7_LITE_REASONS ? text[why] : "?";
 }
+
+/* Maps the lean set leaves out: a draw with them goes through the lean program without them, not through the full one, so
+ * that a mod which brings them costs no more than one which does not. Without a normal map the mesh's own normals stand,
+ * without a PBR map the lighting table's material (roughness 0.7, metallic 0.5, specular 0.1), without image based
+ * lighting the table's flat ambient light: what FFNx draws for a model that has no such map. */
+enum { FF7_LITE_MAP_NORMAL, FF7_LITE_MAP_PBR, FF7_LITE_MAP_IBL, FF7_LITE_MAPS };
+/* One bit (1 << FF7_LITE_MAP_...) per map this draw has and the lean set leaves out. */
+static inline int ff7_lite_left_out(const ff7_lite_ask *a)
+{
+    return (a->normal_map ? 1 << FF7_LITE_MAP_NORMAL : 0) | (a->pbr_map ? 1 << FF7_LITE_MAP_PBR : 0) | (a->ibl ? 1 << FF7_LITE_MAP_IBL : 0);
+}
+static inline const char *ff7_lite_map_name(int map)
+{
+    static const char *const text[FF7_LITE_MAPS] = { "normal maps", "PBR maps", "image based lighting" };
+    return map >= 0 && map < FF7_LITE_MAPS ? text[map] : "?";
+}
+/* Are the maps drawn with now? Not while the lean set is in use (lean), in its few draws through FFNx's program neither
+ * (a face lit by them would not match its head); but a mod's own lighting shaders get them. */
+static inline int ff7_lite_maps_drawn(int lean, int mod_shader) { return !lean || mod_shader; }
+/* Are their files worth reading? Not when no turn of the run (FF7_LITE_OFF, _ON, _ALT) draws with them. */
+static inline int ff7_lite_maps_read(int knob, int mod_shader) { return ff7_lite_maps_drawn(knob == FF7_LITE_ON, mod_shader); }
 
 /* ---- the uniforms (misc/FFNx.lighting.lite.sh names them) ---- */
 /* FFNx.common.sh's toLinear: sRGB to linear, clamped to 0..1 */
