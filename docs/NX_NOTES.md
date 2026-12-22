@@ -452,7 +452,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_GL_BUFRING` | 1 (Switch 1) | bgfx writes each dynamic buffer update through a ring of 3 GL buffers (`patches/bgfx/nx-0007`), so an update never waits for the GPU. `0`: stock. Ignored on Switch 2 (Vulkan). |
 | `FF7_GL_NOFINISH` | 1 (Switch 1) | bgfx's `flip()` skips its `glFinish` after the swap. `0` stock, `alt` every second battle (an experiment). Only useful with the ring on; skipping alone just moves the stall to the buffer update. Ignored on Switch 2. |
 | `FF7_BATTLE_CLOCK` | 2 (Switch 1) | Handheld battles run the GPU at 384 MHz (apm `0x00020004`, 1020/384/1331.2) and boost to 460.8 MHz (`0x92220008`, 1020/460.8/1331.2) while frames run late: 3 of the last 30 drawn frames late (below); back to 384 after 5 s without a late frame; at most one change per 500 ms; leaving the battle sets stock at once. `1`: 384 MHz, no boost. `0`: stock everywhere. Anything else: the default, with one line. Fields, menus and the world map stay at the stock configuration read at start-up, which every exit path sets back. Docked, nothing is set. Off when `FF7_PERF_APM_ALT` is set (the experiment wins, one line). Each battle logs `nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s) judged`; with `FF7_PERF=1` each change is logged too, and `tools/nx/perf_report.py` sums the battles. Ignored on Switch 2. `src/nx/nx_perf.c` (the rules), `src/nx/nx_perf_sys.c` (the apm calls). |
-| `FF7_LOAD_BOOST` | 0 (Switch 1) | The applet's CPU boost (`appletSetCpuBoostMode`, FastLoad: CPU 1785 MHz, GPU 76.8 MHz) while a frame is stalled, on a load usually. It looks at the game thread's own work, not at the frame's length (waits for the GPU and the frame limiter are left out): on once the frame in progress has 40 ms of it, off at the first drawn frame with under 25 ms, or after 3 s (then not again until such a frame was drawn). `1`: every stall. `alt`: every second stall (the 2nd, 4th, ...), to compare both in one boot. `0`: off, the default until Q-S1c-14 has measured it. Anything else: the default, with one line. Not while a movie plays, the quick menu holds the game or the game is out of focus. Off when `FF7_PERF_APM_ALT` is set, or before system version 7.0.0 (one line). Ignored on Switch 2. `src/nx/nx_perf.c` (the rules, `nx_boost`), `src/nx/nx_perf_sys.c` (the calls). |
+| `FF7_LOAD_BOOST` | 0 (Switch 1) | The applet's CPU boost (`appletSetCpuBoostMode`, FastLoad: CPU 1785 MHz, GPU 76.8 MHz) while a frame is stalled, on a load usually. It looks at the game thread's own work, not at the frame's length (waits for the GPU and the frame limiter are left out): on once the frame in progress has 40 ms of it, off at the first drawn frame with under 25 ms, or after 3 s (then not again until such a frame was drawn). `1`: every stall. `alt`: every second stall (the 2nd, 4th, ...), to compare both in one boot. `0`: off, the default (Q-S1c-14: little gain). Anything else: the default, with one line. Not while a movie plays, the quick menu holds the game or the game is out of focus. Off when `FF7_PERF_APM_ALT` is set, or before system version 7.0.0 (one line). Ignored on Switch 2. `src/nx/nx_perf.c` (the rules, `nx_boost`), `src/nx/nx_perf_sys.c` (the calls). |
 | `FF7_TEXKEEP_MB` | 64 | Mod replacement textures kept on the GPU after the game frees them, so a return to a field does not decode them again (`patches/ffnx/nx-0024`). 0 off, up to 2048. |
 | `FF7_SWIRL_KEEP` | 1 | The battle swirl's framebuffer capture textures are kept between captures (`patches/ffnx/nx-0023`). `0`: stock. |
 | `FF7_PFILES_RAM` | 1 | The files the game makes and reads straight back (the 16 polygon-type `.P` files of every battle's 3D-data init and of the boot) are kept in memory, not on the card (`patches/ffnx/nx-0025`, `src/host/ff7_pfile_mem.h`). `0`: stock (made on the card, and stat'ed first). One line at start-up names the state. |
@@ -483,7 +483,8 @@ logs a second line saying so (the stamps in `ff7_platform_window` or the limiter
 cannot silently do nothing. The game thread decides once per drawn frame and publishes one atomic word; the main
 thread's pump makes the apm calls. A failed call turns the policy off for the run (stock, one line).
 
-The CPU boost while a frame is stalled (`FF7_LOAD_BOOST`, S1c Task 21; off until Q-S1c-14 has measured it). A battle
+The CPU boost while a frame is stalled (`FF7_LOAD_BOOST`, S1c Task 21; off, and to be removed: Q-S1c-14 measured 10-15 ms
+a battle entry and about 60 ms a field load). A battle
 entry is three stalled frames in a row (478 + 75 + 123 ms in Q-S1c-9's warm battles) and most of it is CPU work, which
 the FastLoad mode runs at 1785 MHz instead of 1020. Its price is the GPU at 76.8 MHz, so it must end with the stall.
 - **The rule** is the stalled frame, not a list of screens, and it looks at the game thread's own work: its time outside
@@ -648,7 +649,17 @@ sets, against a 16,384 shadow map. Mean difference in 8-bit steps, FFNx at 4096 
 map at the usual camera 0.36-0.55 / 0.10-0.17 / 2.7-3.0 (FFNx shadows its own slopes), battles 0.05-0.09 / 0.10-0.16 /
 1.1-1.3, fields 0.002-0.05 / 0.005-0.11 / 0.01-0.17. In battles and fields the lean shadows are softer and follow moving
 limbs in coarser steps; a 2048 map ("Medium") about halves that. The frames also showed that some of the game's models
-have normals that are not numbers, which the lean vertex shader handles. The GPU times are Q-S1c-16's to give.
+have normals that are not numbers, which the lean vertex shader handles. 
+On the console (Q-S1c-16 boot 1, `alt`, an external world mesh with lighting on; the `gpu` column, times 1.63 for real ms):
+
+| Scene | Lean | FFNx's set |
+|---|---|---|
+| world map, usual camera (about 300 draws) | 6.4-6.9 | 34-41, more ground in view |
+| battles (boosted to 460.8 MHz when late) | 7.0-8.0 | 30-32 |
+| a town (Kalm) | 8.2-8.3 | 15.1 |
+
+At the usual map camera 95% of the frames came at 60 FPS. Looking far, 1,000 to 1,760 draws take 28-46 ms of the render
+thread with either set: there the number of draws is the limit, not the light.
 
 The world map's terrain in native code (`FF7_WORLD_NATIVE`, S1c Task 22, `src/host/ff7_world_native.c`). The PC game
 transforms, bends, projects and culls the ground on the CPU, every frame: 16 to 25 blocks of 122 vertices, in tiny x87
@@ -673,7 +684,7 @@ stores one):
   `0xE37520` (ground in the middle of the screen).
 
 Instructions per frame, with the console's own compile of the guest code run on the Mac (`--m3 worldmap` at 60 FPS; 5 s
-windows). Milliseconds are the console's to give (Q-S1c-15):
+windows). On the console (Q-S1c-15), game work a frame in the open: 21-27 ms lifted, 8.4-9.8 native:
 
 | Scene | Frame, lifted | Frame, native | `0x751EFC`, lifted | `0x751EFC`, native |
 |---|---|---|---|---|

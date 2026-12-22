@@ -359,7 +359,7 @@ Boot 1 is the control (both off). Boot 2 adds only the probe skip. Boots 3 and 4
 
 ### Q-S1c-5: Play prepares the mods on Switch 1 (Echo-S + Day Night, FF7_PERF=1, the walk with voices and music, then a second Play; about 25 minutes)
 
-Status: **open** (queued 2026-12-20, S1c loading stops Task 7). Handheld, stock clocks, Echo-S and Day Night on. Any
+Status: **done** (2026-12-20: Prepare at 2 GB and with everything that fits; numbers in NX_NOTES). (Queued 2026-12-20, S1c loading stops Task 7). Handheld, stock clocks, Echo-S and Day Night on. Any
 time of day: no world map.
 
 Why: with mods on, the game used to unpack each `.iro` entry the first time it was used, inside a frame. In Q-S1c-1
@@ -484,7 +484,7 @@ about a second (a few seconds when a size limit is set).
 
 ### Q-S1c-6: the dynamic buffer ring A/B on Switch 1 (Guard Scorpion; FF7_GL_BUFRING 1 / 0 with glFinish skipped, then optional stock; about 20 minutes)
 
-Status: **open** (queued 2026-12-20, S1c loading stops Task 9). Any time of day: no world map. Handheld, stock clocks,
+Status: **done** (2026-12-20: battle frames on time 90.0% with the ring and without glFinish, 42.0% without the ring, 37.4% stock; both are the defaults). (Queued 2026-12-20, S1c loading stops Task 9). Any time of day: no world map. Handheld, stock clocks,
 no mods. Why: in Q-S1c-2, skipping bgfx's glFinish (`FF7_GL_NOFINISH=1`) gained no frames. The wait moved into FFNx's
 two per-frame buffer updates (`buf` commands, 14-30 ms): switch-mesa makes a write wait until the GPU has finished
 drawing from that buffer. Q-S1c-4 then showed 63-66% of battle presents missing vblank in every boot. Task 9
@@ -570,7 +570,7 @@ skip state). Boot 3 (optional) is stock (both 0). Q-S1c-4's boots, on the same f
 
 ### Q-S1c-7: the path index on Switch 1 (FF7_PATH_INDEX 0 / on, the Q-S1c-4 walk plus a save to a new file; same card as Q-S1c-6; about 25 minutes)
 
-Status: **open** (queued 2026-12-20, S1c loading stops Task 4; Tasks 2-4 are the path index). Run it right after
+Status: **open, Part E done** (2026-12-20: the heavy mod set ran without a glitch or a crash; the path index A/B was not run). (Queued 2026-12-20, S1c loading stops Task 4; Tasks 2-4 are the path index). Run it right after
 Q-S1c-6, on the same card: no rebuild and no push between them. Any time of day: no world map. Handheld, stock clocks,
 no mods (Part A).
 
@@ -935,7 +935,7 @@ boot 4 (rename 0) for the rename; boot 5 repeats boot 1, so a drift between boot
 
 ### Q-S1c-11: Prepare remembers the unpacked sizes on Switch 1 (two mods set aside, "Checking mods" timed; then the fast path; the heavy six-mod set, FF7_PERF=1; about 15 minutes)
 
-Status: **open** (queued 2026-12-21, S1c loading stops Task 17). Handheld, stock clocks, the heavy six-mod set, all
+Status: **passed** (2026-12-21: planning 36.2 s -> 0.13 s. Only a mod with LZMA entries gets `.ff7r-sizes`: one of the six). (Queued 2026-12-21, S1c loading stops Task 17). Handheld, stock clocks, the heavy six-mod set, all
 prepared (as Q-S1c-8c left the cache). Runs first in the session, right before Q-S1c-10's battles, on the same card:
 the build below has Task 14 in it, so Q-S1c-10 needs no build of its own. No gameplay: each Play stops at the title.
 A card built at or after Task 18 carries it too; Q-S1c-12 then follows Q-S1c-10 in the same session.
@@ -968,7 +968,7 @@ Play 2 is the check, Play 3 the fast path.
     `modcache-aside/syw.ff7r-prepared.q11-1`. With one marker gone the fast path is off: the plan runs over all six
     mods, reads every head (no `.ff7r-sizes` yet) and writes each mod's `.ff7r-sizes`; SYW Battle's files are all
     there, so nothing is unpacked.
-  - **Before Play 2, Claude:** lists `modcache/` again (each of the six folders should now have `.ff7r-sizes`; one
+  - **Before Play 2, Claude:** lists `modcache/` again (each folder of a mod with LZMA entries should now have `.ff7r-sizes`; one
     without it is named before going on), then moves the Avalanche Arisen and SYW Battle cache folders whole into
     `modcache-aside/` as `<name>.q11-2` (a rename on the same card is instant), with their `.ff7r-stamp`,
     `.ff7r-prepared` and `.ff7r-sizes`, as Q-S1c-8c did. Prepare remakes both; the other four mods are unchanged.
@@ -993,7 +993,7 @@ Play 2 is the check, Play 3 the fast path.
 - **What Claude reads** (strings checked against `src/mods/mods.cpp` on 2026-12-21). Each Play's Prepare lines are in
   the `launcher.prev.log` pulled after it (the launcher that ran it; `launcher.log` is the one Quit to launcher
   started):
-  - **Play 1:** for each of the six mods `[mods] prepare: <mod>: .ff7r-sizes not used (there is none yet): its <n>
+  - **Play 1:** for each mod with LZMA entries `[mods] prepare: <mod>: .ff7r-sizes not used (there is none yet): its <n>
     compressed size(s) read from the archive`; the plan line `[mods] prepare: plan <ms> ms (<n> compressed size(s): 0
     from .ff7r-sizes, <n> read in <k> read(s) taking <ms> ms, <f> folder(s) listed taking <ms> ms), paused <ms> ms`
     with n near 16,474; 0 extracted.
@@ -1019,7 +1019,7 @@ Play 2 is the check, Play 3 the fast path.
 
 ### Q-S1c-10: the battle clock on Switch 1 (FF7_BATTLE_CLOCK's default, the heavy six-mod set, FF7_PERF=1; 6 or more battles with the heaviest fight available; about 20 minutes)
 
-Status: **open** (queued 2026-12-20, S1c loading stops Task 14). Handheld throughout, the heavy six-mod set all
+Status: **passed** (2026-12-21: 6 battles, 53 s of them at 460.8 MHz, 1.34% of battle frames over 25 ms with the Guard Scorpion and its Tail Laser). (Queued 2026-12-20, S1c loading stops Task 14). Handheld throughout, the heavy six-mod set all
 prepared (as Q-S1c-11 leaves the cache), no clock knob set: the default is what is measured. Runs right after Q-S1c-11,
 in the same session, on its card and build (Task 17's, which has Task 14 in it): no new build or push is needed then
 (the Build bullet below is for running it on its own).
@@ -1090,7 +1090,7 @@ an exit.
 
 ### Q-S1c-12: the battle's .P files in memory on Switch 1 (FF7_PFILES_RAM 0, then the default; the `//` probes; write and close timed; the heavy six-mod set, FF7_PERF=1; 4 or more battles; about 25 minutes)
 
-Status: **open** (queued 2026-12-21, S1c loading stops Task 18). Handheld, the heavy six-mod set all prepared, the
+Status: **passed** (2026-12-21: the first frame of a repeated battle entry 158-166 ms, no `.P` file on the card). (Queued 2026-12-21, S1c loading stops Task 18). Handheld, the heavy six-mod set all prepared, the
 battle clock at its default. When: on the next card built at or after the Task 18 commit. If that card is ready before
 Q-S1c-11 and Q-S1c-10's session starts, that session runs Q-S1c-11, then Q-S1c-10, then this entry, all on it (it
 carries Tasks 14 and 17; Q-S1c-10 then measures with the `.P` files in memory, which changes battle entry only, and its
@@ -1175,7 +1175,7 @@ the default, in one session.
 
 ### Q-S1c-13: the world map on Switch 1, stock and with an external world mesh (a world map save in slot 2; FF7_PERF=1; three short boots, a fourth only if the picture has holes, then the tester's own full mod set; about 50 minutes)
 
-Status: **open** (queued 2026-12-21, S1c loading stops Task 19). Replaces Q-S1c-3. Handheld, stock clocks. When: on the
+Status: **measured** (2026-12-21: no holes from the culling. Stock map 25-28 ms of game work a frame; the external mesh lit about 63 ms of GPU time, unlit about 9. Tasks 22 to 24 follow from it). (Queued 2026-12-21, S1c loading stops Task 19). Replaces Q-S1c-3. Handheld, stock clocks. When: on the
 next card built at or after the Task 19 commit; it can run in the same session as Q-S1c-10 to Q-S1c-12, after them.
 
 Why: the world map was never measured on Switch 1, and a mod with an external world mesh (FFNx's
@@ -1255,7 +1255,7 @@ holes, are this entry's to answer.
 
 ### Q-S1c-14: the CPU boost on stalled frames (FF7_LOAD_BOOST=alt, FF7_PERF=1, the heavy six-mod set; one boot, 6 or more battles and 4 or more field changes; about 20 minutes)
 
-Status: **open** (queued 2026-12-21, S1c loading stops Task 21). Handheld, the heavy six-mod set all prepared, the
+Status: **closed** (2026-12-21: the boost gains 10-15 ms a battle entry and about 60 ms a field load. Not wanted: steady frames matter more than shorter loads, and it is to be removed). (Queued 2026-12-21, S1c loading stops Task 21). Handheld, the heavy six-mod set all prepared, the
 battle clock at its default. Same card and session as Q-S1c-12, after it, when the card is built at or after the Task 21
 commit; otherwise on the next card that is.
 
@@ -1342,7 +1342,7 @@ GPU costs the frames right after, and what the boost and the battle clock do to 
 
 ### Q-S1c-15: the world map's terrain in native code on Switch 1 (FF7_WORLD_NATIVE's default, FF7_PERF=1; no mod, then the external mesh with lighting off; two short boots, a third only if something looks wrong; about 25 minutes)
 
-Status: **open** (queued 2026-12-21, S1c loading stops Task 22). Handheld, stock clocks. When: on the next card built at or
+Status: **passed** (2026-12-22: 8.4-9.8 ms of game work a frame on the open stock map, 60 FPS; with the external mesh unlit 8-14 ms. The ground that appears in rows at the far edge is there with `FF7_WORLD_NATIVE=0` too: the game draws 5 by 5 blocks). (Queued 2026-12-21, S1c loading stops Task 22). Handheld, stock clocks. When: on the next card built at or
 after the Task 22 commit.
 
 Why: the open world map took 22-28 ms of the game thread on Switch 1, and 20-33 ms with an external world mesh and
@@ -1386,7 +1386,7 @@ give. The aim is at most 12 ms of game-thread work in the open map, with and wit
 
 ### Q-S1c-16: Advanced lighting with the lean lit programs on Switch 1 (the external mesh mod, lighting on; FF7_LIGHT_LEAN=alt, then the default; FF7_PERF=1; two boots, a third for the models' lights with lighting off, a fourth for the stock map lit; about 40 minutes)
 
-Status: **open** (queued 2026-12-22, S1c loading stops Tasks 23 and 24). Handheld, stock clocks. When: on the next card built
+Status: **open, boot 1 passed** (2026-12-22, `alt`: `gpu` 6.4-6.9 at the usual map camera, 7-8 in battles, 8.3 in Kalm; the look was accepted. Boots 2 to 4 go with the next card). (Queued 2026-12-22, S1c loading stops Tasks 23 and 24). Handheld, stock clocks. When: on the next card built
 at or after the Task 24 commit.
 
 Why: with Advanced lighting on the world map took about 63 ms of GPU time and battles about 50. Task 24 draws the same
