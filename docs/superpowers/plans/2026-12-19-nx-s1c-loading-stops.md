@@ -912,6 +912,8 @@ headless run".
 
 ### Task 20: External world mesh: shapes merged by texture [FFNx patch]
 
+**Dropped 2026-12-22:** replaced by Tasks 29 and 30 (addendum 13).
+
 After Task 19, in a patch of its own. At load, opaque shapes with the same texture, the same animation and the same draw
 state that lie in the same map block (block size chosen from the counts, said in the report) become one index range, so
 one draw. Blended shapes keep their order and stay single. Bounds per merged range; Task 19's tests work on them. Knob
@@ -1144,3 +1146,89 @@ below the process and not proven. `.superpowers/sdd/s1c/analysis-freezes.md` (lo
 - **Check:** as the other tasks. **Queue:** no session of its own: the watcher runs in every later FF7_PERF run; add how to
   read a picture.
 - **Commits:** "nx: logs and music reads wait less on the card", "nx: a freeze watcher in test runs".
+
+## Addendum 13 (2026-12-22): a heavy external world mesh at 60 FPS at every camera angle [FFNx and bgfx patches]
+
+Basis: `.superpowers/sdd/s1c/analysis-gaia-60.md` (local; counts from a real mod's files and a rebuilt camera that matches
+three recorded frames). At far views the render thread needs 0.7 ms + 22.7 us a draw, and about 1,070 pieces are drawn for
+the picture of which about 45 reach a pixel. Task 20 as written above (joining per map block) is dropped: it leaves 470-740
+picture draws. Tasks 29 and 30 replace it. Everything comes from the mesh's own data: no mod is named, no setting is needed.
+Every step has a knob that works on both consoles.
+
+| Far views, draws in both passes and 52 others | mean | p90 | worst |
+|---|---|---|---|
+| today | 1,290 | 1,837 | 2,219 |
+| Task 29 | 429 | 624 | 854 |
+| Tasks 29 and 30 | 209 | 263 | 323 |
+
+### Task 29: Pieces behind the world's bend are not drawn [FFNx patch]
+
+Knob `FF7_WORLDMESH_HORIZON`: 1 (default, both consoles), 0 off; one line.
+1. The test of the analysis' section 4: once a frame a table (heading by height) of the level distance past which everything
+   up to that height is hidden behind the bend; per piece the nearest corner's distance, the box's top and the headings it
+   spans. Pure functions in a header beside `ff7_world_cull.h`. It uses the shaders' own bend (radius, the camera's up axis),
+   and it is only for the picture pass; the shadow pass keeps Task 19's test.
+2. **It must be safe for a whole box,** not only for the points sampled in the analysis: derive a bound with its margin, write it
+   down in the header, and let the test try to break it (random cameras, boxes, tall and thin ones, near the seams of the
+   table) against sight lines through the shader's arithmetic. A piece that could show one pixel is kept.
+3. It needs closed ground. The mesh is sampled once at load; when ground is missing, or the map is not the overworld, the test
+   is off with one line. The lowest ground height comes from the mesh.
+4. A camera inside a hill: scraps of far land that show through the ground today go. Accepted; say it in the notes.
+- **Tests:** the pure tests above with mutants of the bound; `wmesh kept` in the headless map runs; frames recorded with
+  Task 24's recorder at usual, far and turning views, replayed with the knob at 0 and 1: identical pixels when the camera is above ground.
+- **Commit:** "nx: external world meshes skip what the world's bend hides".
+
+### Task 30: Neighbouring visible pieces become one draw [FFNx patch]
+
+Knob `FF7_WORLDMESH_MERGE`: 1 (default, both consoles), 0 off; one line. After Task 29.
+1. At load the index buffer is sorted by texture, double-sidedness, then place (Morton order), with global vertex numbers, so
+   that every draw has vertex base 0.
+2. Each frame every piece is tested as before; then, per copy of the world, the sorted list is walked and neighbours are joined
+   while texture and sides match and the gap is at most 128 triangles. A gap may only hold pieces that FFNx's own tests keep
+   for that copy. Both passes.
+3. All shadow draws first, then all picture draws. All uniforms are set before the first draw of each pass (bgfx replays the
+   views separately), `worldView` once per copy and pass. State, texture and layout are not set again when they have not changed,
+   where bgfx's interface allows it without a bgfx change.
+4. Pieces with a texture that has part transparent pixels, without a material, or with bad indices stay single and in file
+   order. Animated and mod-replaced textures are looked up when drawn.
+5. Task 24's choice of program stays per draw; a joined draw holds pieces that would all take the same program.
+- **Tests:** the sorted list holds every source triangle exactly once; the joining rule as a pure function (gaps, copies, seams of
+  texture and sides, singles); draws per pass, vertex base and uniform counts in the headless run; replayed pictures the same
+  but for pixels where two surfaces lie at the same depth (count them).
+- **Aim:** under 330 draws in both passes at the worst far view of the headless runs, about 210 on average.
+- **Commit:** "nx: external world meshes are drawn in joined ranges".
+
+### Task 31: The overlay does not make 8 MB of buffers every frame [bgfx patch, OpenGL ES]
+
+bgfx deletes and makes its transient vertex and index buffers (6 + 2 MB) in each frame that uses one. The quick menu, booster
+icons, banners and the `alt` label are the users; the lit test run paid about 5.9 ms a frame, probably for this [inferred].
+A ring of buffers as `FF7_GL_BUFRING` does for dynamic ones, only the used bytes uploaded. Knob `FF7_GL_TRANSIENT_RING`: 1 on
+Switch 1, 0 off; one line. Tests as nx-0007's; a count of buffer creations a frame in FF7_PERF's res line.
+**Commit:** "nx: bgfx's transient buffers go through a ring on Switch 1".
+
+### Task 28: The external world mesh stays loaded between visits [FFNx patch]
+
+After each battle or town the mesh is read and uploaded again: 2.7 s on the game thread and 3.9 s on the render thread, in 359
+texture creations of about 11 ms each.
+1. Leaving the map keeps the textures, buffers, bounds and index ranges. CPU copies not needed for drawing are freed after the
+   upload. Key: the list of files (map type, story steps) and the mod they come from; another key unloads, then loads. A save
+   state loaded into the map goes through the same check.
+2. Limits: the kept memory is counted and said in one line; when an allocation for it would leave less than a safe reserve (say which,
+   from the FF7_PERF memory lines) the mesh is not kept, with one line. Destroyed in the renderer's shutdown, before bgfx goes down.
+3. Find out why one 56 KB texture takes 11 ms to create (each mip level is an upload of its own). If a small change in our bgfx or
+   FFNx patches fixes it, make it: it also shortens the first entry and field loads with mod textures. Otherwise report it.
+Knob `FF7_WORLDMESH_KEEP`: 1 (default, both consoles), 0 off; one line.
+- **Tests:** the key as a pure function; a headless run map, field or battle, map: one load line; a second load after a story step
+  or a map type change; memory after ten visits does not grow.
+- **Commit:** "nx: external world meshes stay loaded between visits".
+
+**Check (every task of this addendum):** nx pure tests, nx_check fast, headless map runs (mesh lit, mesh unlit, stock) and the field
+run with the knob at 1 and 0, the Switch 1 game build with its A57 scan and exit guard, the Switch 2 link, the cache-key
+diff, the patch series on a fresh clone.
+
+**Queue Q-S1c-17 (with Q-S1c-16's boots 2 to 4, one card):** the mesh mod with lighting on, no `alt`: the usual walk, a slow full
+turn, two minutes looking at the horizon while walking and turning, a battle and back (the return's length), a town and back;
+then a short boot with `FF7_WORLDMESH_HORIZON=0` and `FF7_WORLDMESH_MERGE=0`. Read `draws`, `rt submit` (0.7 + 0.0227 x draws
+expected), `gpu`, `undrawn`. Over 9 in `gpu` at the horizon: 384 MHz on the map while lit, then opaque pieces without blending.
+
+**Order:** 29, 30, 31, 28, then 27.
