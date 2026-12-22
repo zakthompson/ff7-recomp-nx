@@ -1310,3 +1310,24 @@ round the square for 40 s, go into a house and come out, 20 s each; look for gap
 at 11 ms or less in the native turns. If `models` is mostly `draw`, FFNx's uniforms per draw come next.
 
 **Order:** after Tasks 28, 33 and 32; before Task 27.
+
+## Addendum 16 (2026-12-22, after Q-S1c-17): the lit world map gets the battle clock [Switch 1]
+
+Q-S1c-17 (external mesh, lighting on): 60 looking at the horizon, 1.64% of 7,642 map frames over 25 ms, loads included. In the late
+windows the GPU column reads 9.3-10.1 on average and up to 13.8 (x 1.63 = real ms) at 307 MHz, with 5-6 ms of submit: the GPU is the
+only limit left. With lighting off 0.43% were late: no change needed there.
+
+### Task 36: `FF7_BATTLE_CLOCK`'s rule also holds on the world map while Advanced lighting draws it [nx]
+
+1. Handheld, mode world map, Advanced lighting on: 384 MHz, boosted to 460.8 while frames run late, back to 384 after 5 s, by the
+   same rule and code as in battles. Lighting off, or docked: stock, as today. Leaving the map (field, menu, movie) sets stock
+   at once; map to battle and back does not pass through stock if that would cost two changes in a row.
+2. Knob `FF7_MAP_CLOCK`: the same values as `FF7_BATTLE_CLOCK` (2 on Switch 1; 1 no boost; 0 off), one line. Off while
+   `FF7_PERF_APM_ALT` is set. One summary line per visit, as a battle has.
+3. A load (first entry, a mesh load) must not count as late frames and must not boost. Every exit path sets stock back, as today.
+4. The user-facing docs say in a sentence that the port raises the GPU clock in handheld battles and on the lit map, inside the
+   console's own official modes.
+- **Tests:** the rule as a pure function: battle, map lit, map unlit, docked, map to battle to map, a load, the knobs; the exit paths' stock
+  restore. `perf_report.py` sums map visits.
+- **Queue:** in Q-S1c-18's first boot: the horizon walk again. Aim: under 1% of map frames over 25 ms without the loads.
+- **Commit:** "nx: the lit world map uses the battle clock on Switch 1".

@@ -605,7 +605,9 @@ mod's ground comes in thousands of small pieces.
   worst. The rest of the picture (models, sky, menus) is about 50 more. The Mac says nothing about time.
 - With FF7_PERF=1 the frame line's `wmesh` part ends in `draws <picture>+<shadow map>`: the draws those pieces took.
 - `FF7_WORLDMESH_MERGE: <n> of <n> shapes may be drawn together, <n> on their own (...)` in FFNx.log, once per load.
-Console check for both: Q-S1c-17.
+On the console (Q-S1c-17, 2026-12-22, lit, 7,642 map frames): 230-280 draws in all looking at the horizon (1,000-1,760 before),
+`rt submit` 5-6 ms (28-46), 60 FPS there instead of 20-30; the look at the ground 331-337 ms a load. What is left is GPU time: `gpu`
+9.3-10.1 in the windows with late frames. With lighting off 0.43% of the frames were over 25 ms.
 
 Texture uploads after a load (S1c Task 33, `FF7_GL_LOAD_DRAIN`). bgfx makes textures on its render thread, one frame behind the
 game. After a field's first visit that took 52-55 ms, and freeing what the driver had copied from made the next frame's submit
