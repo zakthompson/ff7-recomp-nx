@@ -1582,7 +1582,9 @@ now runs at a GPU clock of 384 MHz, and at 460.8 while frames run late, as battl
   4. Now battles and the town entrance in any order until the map has returned **five times** in all. Say if a return is slower than the
      others, or if anything looks different from the first visit.
   5. Tilt the camera up to the horizon and walk and turn like that for a minute, slow turns too (Task 36). Say if it stutters, and
-     where.
+     where. Then, standing on the map with no battle or load on the screen: press HOME, wait 10 s, go back into the game and walk for 20 s. Then
+     press the power button (sleep), wait 10 s, wake the console, go back and walk for 20 s. Say if the frame rate is lower afterwards, or
+     the sound or picture is wrong. HOME and sleep are safe here and wherever the player can walk; not on a black screen or during a load.
   6. Quit to launcher **from the map**. Play again, Continue, **slot 1** (Task 33): walk through three screens, then back through them:
      three first visits, three returns. Walk on at once each time. Look at the first second after each change: a texture that is wrong,
      black, missing or flickers (the one thing Task 32 could get wrong; it would show right here, and in a battle's first second), a flash of
@@ -1652,6 +1654,8 @@ now runs at a GPU clock of 384 MHz, and at 460.8 while frames run late, as battl
     0x00020004, clkrst clocks now 1020/384/1331 MHz; apm session held until stock is back`. The first one comes at the map's first drawn
     frame. In step 5 `0x92220008` may come, and `0x00020004` again about 5 s after the last late frame. Into the town or the menu:
     `map visit <k> (left): 0x00020003`.
+  - Step 5's HOME and sleep: the next sys lines' `apm conf` still reads `0x00020004` (or `0x92220008`). `0x00020003` there on the map means that the
+    system dropped the setting and the port did not notice: then the clock has to be set again when the focus comes back.
   - A battle and back: no `0x00020003` line between the map, the battle and the map, unless the results screen stayed open for more than
     10 s. One line each: `nx: battle clock: map visit <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s) judged`, the
     same with `battle <k>`, then the next `map visit`.
