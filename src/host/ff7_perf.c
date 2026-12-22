@@ -246,8 +246,6 @@ static void hitch_listings(nx_perf_hitch *h)
 /* the interval that just ended joins the waiting frames */
 static void hitch_push(int mode, uint64_t interval_us)
 {
-    for (int i = 0; i < HP_N; i++)
-        if (g_hp[i].state != HP_FREE) nx_perf_hitch_after(&g_hp[i].h, interval_us);
     int at = -1;
     for (int i = 0; i < HP_N && at < 0; i++) if (g_hp[i].state == HP_FREE) at = i;
     if (at < 0) {   /* all waiting: the oldest goes now, with what it has */
@@ -621,12 +619,6 @@ void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box)
     if (!FF7R_PERF_ON() || !t_game) return;
     nx_perf_mode *m = cur();
     if (m) nx_perf_lit(m, lean_set, lean, full, box);
-}
-
-void ff7r_perf_boost(uint64_t us)
-{
-    if (!FF7R_PERF_ON() || !t_game) return;
-    g_hf.boost_us = cap32(us);
 }
 
 void ff7r_perf_lzss(uint64_t t0)

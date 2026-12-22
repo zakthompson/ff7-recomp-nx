@@ -200,13 +200,10 @@ extern size_t ff7r_perf_hitch_pending(void) __attribute__((weak));
 extern int ff7r_perf_hitch_take(char *buf, size_t n) __attribute__((weak));
 extern void nx_perf_sys_start(void) __attribute__((weak));
 extern void nx_perf_sys_put(char *t, size_t cap) __attribute__((weak));
-/* FF7_PERF_APM_ALT's and FF7_GL_NOFINISH's battle count and tags, FF7_BATTLE_CLOCK's per-frame decision,
- * FF7_LOAD_BOOST's tick */
+/* FF7_PERF_APM_ALT's and FF7_GL_NOFINISH's battle count and tags, FF7_BATTLE_CLOCK's per-frame decision */
 extern uint32_t nx_perf_sys_mode(int mode, uint64_t now, uint64_t bgfx_end, int *finish) __attribute__((weak));
-/* FF7_LOAD_BOOST: the game thread's own work starts again */
-extern void nx_perf_boost_work(int on, uint64_t now) __attribute__((weak));
-static int g_apm_on;   /* FF7_PERF_APM_ALT armed, FF7_GL_NOFINISH set, FF7_BATTLE_CLOCK or FF7_LOAD_BOOST on (nx_main's
-                        * setups, before the game thread starts) */
+static int g_apm_on;   /* FF7_PERF_APM_ALT armed, FF7_GL_NOFINISH set or FF7_BATTLE_CLOCK on (nx_main's setups, before the
+                        * game thread starts) */
 
 void nx_frames_apm_armed(void) { g_apm_on = 1; }
 
@@ -215,9 +212,7 @@ static uint64_t g_bgfx_end;    /* game thread: the end of its bgfx::frame (0: no
 
 void nx_frames_bgfx_done(void)
 {
-    if (!g_tick_at || g_bgfx_end) return;
-    g_bgfx_end = armGetSystemTick();
-    if (g_apm_on && nx_perf_boost_work) nx_perf_boost_work(1, g_bgfx_end);
+    if (g_tick_at && !g_bgfx_end) g_bgfx_end = armGetSystemTick();
 }
 static int g_perf;   /* FF7_PERF is on (read at the first tick) */
 
@@ -360,8 +355,8 @@ void nx_frames_tick(int mode)
 {
     /* the drawn frame's tick (just before bgfx::frame): the frame clock's, FF7_PERF's and the battle clock's */
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
-    /* FF7_PERF_APM_ALT, FF7_GL_NOFINISH, FF7_BATTLE_CLOCK, FF7_LOAD_BOOST (S1c): battles counted, the battle clock decided
-     * and the CPU boost's tick published on every drawn frame, frame log on or off; 0 when none runs */
+    /* FF7_PERF_APM_ALT, FF7_GL_NOFINISH, FF7_BATTLE_CLOCK (S1c): battles counted and the battle clock decided on every
+     * drawn frame, frame log on or off; 0 when none runs */
     int finish = 0;
     const uint64_t bgfx_end = g_bgfx_end;   /* the previous drawn frame's bgfx::frame end */
     g_tick_at = now;

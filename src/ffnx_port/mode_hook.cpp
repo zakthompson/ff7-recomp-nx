@@ -10,12 +10,6 @@ extern "C" int ff7_current_mode(void)
     return m ? (int)m->driver_mode : -1;
 }
 
-// 1 while a movie plays, for Switch 1's CPU boost on stalled frames (src/nx/nx_perf_sys.c): a movie's own pace is no load.
-extern "C" int ff7r_movie_playing(void)
-{
-    return ff7_externals.movie_object && ff7_externals.movie_object->is_playing ? 1 : 0;
-}
-
 // The field and the battle formation the game has loaded, for FF7_PERF's hitch lines (src/host/ff7_perf.c): -1 when not
 // known yet. Two loads of the game's own variables (FFNx's addresses for them).
 extern "C" void ff7_current_scene(int *field, int *battle)

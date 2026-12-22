@@ -354,109 +354,21 @@ def test_battle_clock_lines_and_summary():
     assert "battle clock (FF7" not in "\n".join(mod.report(analysed()))
 
 
-def boost_hitch(mode, frame, unattr, boost, after, n=5, work=None):
-    work = frame if work is None else work
-    return (f"nx: perf: hitch mode {mode} field 125 battle 324 frame {frame:.1f} ms | work {work:.1f} limit 0.0 "
-            f"bgfx.frame {frame - work:.1f} "
-            f"| timed 1.0 unattributed {unattr:.1f} | boost {'on' if boost else 'off'} {boost:.1f} | after {n} max {after:.1f}")
+OLD_BOOST_LOG = """\
+[    1.000] nx: load boost: alt: every second stall (the 2nd, 4th, ...) runs with the CPU boost
+[   10.000] nx: perf: hitch mode 3 field 0 battle 0 frame 4091.3 ms | work 810.4 limit 0.0 bgfx.frame 3280.9 | timed 475.7 unattributed 334.7 | boost off 0.0 | after 5 max 1522.7
+[   10.001] nx: perf: hitch files: fopen 1/2.0 (fail 0) stat 0/0.0 (fail 0) absent 1 list 1/5.7 (untyped 0)
+[   12.000] nx: perf: hitch mode 15 field 0 battle 0 frame 3055.5 ms | work 3037.5 limit 18.1 bgfx.frame 0.0 | timed 21.2 unattributed 3016.2 | boost on 2997.1 | after 5 max 25.8
+[   12.500] nx: load boost: stall 2: length 3055 ms, boosted, mode 15 battle 0 #0, gap 0, after 5 max 25.8
+[   13.000] nx: load boost: this run: 2 stall(s), 1 boosted, 3.0 s boosted, 0 stopped at the 3000 ms cap
+"""
 
 
-BOOST_LOG = [
-    "nx: load boost: FF7_LOAD_BOOST=alt: every second stall (the 2nd, 4th, ...) runs with the CPU boost",
-    boost_hitch(1, 478.0, 233.0, 0.0, 123.0), boost_hitch(1, 75.0, 55.0, 0.0, 123.0), boost_hitch(1, 123.0, 107.0, 0.0, 17.0),
-    boost_hitch(1, 340.0, 140.0, 299.0, 80.0), boost_hitch(1, 80.0, 60.0, 80.0, 30.0),
-    boost_hitch(0, 500.0, 90.0, 459.0, 16.8), boost_hitch(0, 60.0, 50.0, 0.0, 0.0, n=0),
-    boost_hitch(1, 56.0, 8.0, 56.0, 20.0, work=9.0),   # the last one before the off: the slow GPU's, not a stalled frame
-    boost_hitch(1, 21.9, 20.0, 0.0, 17.0),   # render-only (its render frame was the slow one): left out of the split
-    "nx: load boost: this run: 4 stall(s), 2 boosted, 0.898 s boosted",
-]
-
-
-def test_load_boost_split():
-    """FF7_LOAD_BOOST (S1c Task 21): the hitch line's "boost on|off ms | after n max ms", split per mode.
-    mode 1 off: frames 478, 75, 123 -> median 123; unattributed 233, 55, 107 -> 107; after 123, 123, 17 -> median 123,
-    max 123. on: 340, 80 -> 210; 140, 60 -> 100; 80, 30 -> 55, max 80; boosted share 299, 80 -> 189.5 -> 190.
-    mode 0's off frame had no frame after it: "-".
-    Boosted time outside the stalled frames: 898 - (299 + 80 + 459) = 60 ms over 2 boosted stalls, 30 each."""
+def test_old_logs_with_the_cpu_boost_still_parse():
+    """Logs from before S1c Task 26 hold "nx: load boost: ..." lines and a "| boost on|off <ms> |" column on the hitch
+    lines: the report reads the hitches and ignores the boost (Task 21's boost is gone)."""
     mod = load()
-    r = mod.analyse(BOOST_LOG)
-    assert len(r["hitches"]) == 9 and len(r["boost"]) == 2
-    assert r["hitches"][3]["boost"] == 299.0 and r["hitches"][3]["after"] == (5, 80.0) and r["hitches"][3]["unattr"] == 140.0
+    r = mod.analyse(OLD_BOOST_LOG.splitlines())
+    assert [(h["mode"], h["frame"]) for h in r["hitches"]] == [(3, 4091.3), (15, 3055.5)]
     out = "\n".join(mod.report(r))
-    assert "CPU boost (FF7_LOAD_BOOST):" in out
-    assert "  nx: load boost: this run: 4 stall(s), 2 boosted, 0.898 s boosted" in out
-    split = out.split("CPU boost split")[1].splitlines()[1:]
-    assert [l.split() for l in split[:4]] == [
-        ["mode", "0", "off", "1", "|", "60", "|", "50", "|", "-/-", "|", "-"],
-        ["mode", "0", "on", "1", "|", "500", "|", "90", "|", "17/17", "|", "459"],
-        ["mode", "1", "off", "3", "|", "123", "|", "107", "|", "123/123", "|", "-"],
-        ["mode", "1", "on", "2", "|", "210", "|", "100", "|", "55/80", "|", "190"]]
-    assert split[4] == "  boosted outside these frames: 60 ms over 2 boosted stall(s), 30 ms each"
-    assert "a boosted frame that drops under 50 ms has no line here" in out
-    # no run line (the log was cut, or --to): not said
-    assert "outside these frames" not in "\n".join(mod.report(mod.analyse(BOOST_LOG[:-1])))
-
-
-def test_no_boost_split_without_a_boost():
-    """nothing boosted (the default), or a log from before the boost column: no split, and the hitches read as before"""
-    mod = load()
-    r = mod.analyse([boost_hitch(1, 478.0, 233.0, 0.0, 123.0)])
-    assert r["hitches"][0]["boost"] == 0.0 and "CPU boost" not in "\n".join(mod.report(r))
-    old = analysed(SAMPLE2)
-    assert "boost" not in old["hitches"][0] and "after" not in old["hitches"][0]
-    assert "CPU boost" not in "\n".join(mod.report(old))
-
-
-def stall(n, length, boosted, mode, k, gap=None, after=17.0, battle=322, cap=False):
-    head = f"length {length:.1f} ms" if length is not None else "cut short"
-    return (f"nx: load boost: stall {n}: {head}, {'boosted' if boosted else 'not boosted'}{', at the cap' if cap else ''}, "
-            f"mode {mode} battle {battle} #{k}, gap {'-' if gap is None else f'{gap:.1f} ms'}, after 5 max {after:.1f} ms")
-
-
-STALL_LOG = [
-    stall(1, 900.0, False, 1, 1),                                       # the run's first battle: cold
-    stall(2, 150.0, True, 0, 1, gap=9000.0),                            # back in the field
-    stall(3, 690.0, False, 1, 2, gap=9000.0), stall(4, 60.0, True, 1, 2, gap=5000.0),   # battle 2: its entry, a later load
-    stall(5, 700.0, False, 1, 3, gap=9000.0, after=20.0),
-    stall(6, 340.0, True, 1, 4, gap=9000.0), stall(7, 100.0, False, 1, 4, gap=0.0, after=25.0),   # an entry in two stalls
-    stall(8, 400.0, True, 1, 5, gap=9000.0, after=50.0),
-    stall(9, None, False, 1, 6),                                        # HOME in the entry
-    stall(10, 80.0, True, 1, 6, gap=None),
-    stall(11, 170.0, False, 0, 6, gap=50.0),                            # another mode: another load, however close
-    "nx: load boost: this run: 11 stall(s), 5 boosted, 1.030 s boosted, 0 stopped at the 3000 ms cap",
-]
-
-
-def test_boost_stalls():
-    """FF7_LOAD_BOOST's stall lines: the whole stall in both arms, no 50 ms cut. Stalls of one mode and battle that follow
-    each other within 100 ms are one load: 340 + 0 + 100 = 440 ms, counted for its first stall's arm.
-    mode 1 off: 900, 690, 700 -> 700; on: 60, 440, 400, 80 -> 240. mode 0 off 170, on 150.
-    Entries (the first load of battles 2 to 5; 1 is the run's first, 6's was cut short): off 690, 700 -> 695, after 17, 20
-    -> 18.5/20; on 440, 400 -> 420, after 25, 50 -> 37.5/50; 275 ms shorter."""
-    mod = load()
-    r = mod.analyse(STALL_LOG)
-    out = "\n".join(mod.report(r))
-    part = out.split("CPU boost stalls")[1].splitlines()[1:]
-    assert [l.split() for l in part[:4]] == [
-        ["mode", "0", "off", "1", "|", "170", "|", "170", "|", "17/17"],
-        ["mode", "0", "on", "1", "|", "150", "|", "150", "|", "17/17"],
-        ["mode", "1", "off", "3", "|", "700", "|", "900", "|", "17/20"],
-        ["mode", "1", "on", "4", "|", "240", "|", "440", "|", "21/50"]]
-    assert part[4] == ("  battle entries (each battle's first load, without the run's first battle): off 2, median 695 ms, next 5 "
-                       "18/20 ms; on 2, median 420 ms, next 5 38/50 ms: boosted 275 ms shorter")
-    assert part[5] == "  1 load(s) of stalls from both arms (counted for the first stall's), 1 stall(s) cut short (left out)"
-    # slower with the boost, and one arm alone
-    slow = mod.analyse([stall(1, 500.0, False, 1, 2), stall(2, 600.0, True, 1, 3, gap=900.0)])
-    assert "boosted 100 ms longer" in "\n".join(mod.report(slow))
-    one = "\n".join(mod.report(mod.analyse([stall(2, 600.0, True, 1, 3, gap=900.0)])))
-    assert "off 0; on 1, median 600 ms" in one and "shorter" not in one and "longer" not in one
-    assert "CPU boost stalls" not in "\n".join(mod.report(mod.analyse(BOOST_LOG)))
-
-
-def test_boost_stalls_restart():
-    """a second start in one log counts its stalls and battles from 1 again: nothing is joined across it"""
-    mod = load()
-    r = mod.analyse([stall(1, 500.0, False, 1, 2), stall(2, 400.0, True, 1, 3, gap=900.0),
-                     stall(1, 700.0, False, 1, 1), stall(2, 600.0, False, 1, 2, gap=10.0)])
-    out = "\n".join(mod.report(r))
-    assert "off 2, median 550 ms" in out and "on 1, median 400 ms" in out
+    assert "hitches (a game frame or its render frame over 50 ms): 2 logged" in out

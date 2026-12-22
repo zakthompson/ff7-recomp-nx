@@ -129,9 +129,6 @@ void ff7r_perf_terrain(uint64_t t0, uint32_t blocks);
 /* A drawn frame's lit draws (FFNx nx-0028, FF7_LIGHT_LEAN): the set in use (1: the lean one), those through the lean and
  * FFNx's full program, half the side of the light's box. On the window's frame line as "lit". */
 void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box);
-/* How much of the interval that ends now ran with the CPU boost on (nx_perf_sys.c, FF7_LOAD_BOOST), in us: before the
- * ff7r_perf_frame call that ends it. On the hitch line as "boost on|off <ms>". */
-void ff7r_perf_boost(uint64_t us);
 /* The field file's decompression (FFNx read_field_file's lzss_decode, nx-0022). */
 void ff7r_perf_lzss(uint64_t t0);
 /* Files on the game thread.
