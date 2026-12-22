@@ -600,6 +600,14 @@ With FF7_PERF=1 the world map windows' frame line ends in `| wmesh kept <n> shad
 says `External world mesh: loaded <n> shapes, <n> vertices, <n> textures (<n> files): parse <n> ms, textures <n> ms,
 vertices <n> ms, upload <n> ms` in FFNx.log. The menu and back does not load the mesh again. Console check: Q-S1c-13.
 
+The models' lights on such a map (S1c Task 23, `patches/ffnx/nx-0027`). FFNx dropped the game's own lights for every model
+on a map with an external mesh, also with Advanced lighting off, so the player was drawn flat. They are now dropped only
+while Advanced lighting lights the models itself. The game gives these lights in the picture's axes (the stock map's view
+matrix is the identity), but a mesh has a real view matrix, which the shader takes back out of the normals: unturned, the
+brightest light came from below. `ff7_light_view_dir` (`src/host/ff7_light.h`) turns them with it; in the headless run all
+three then meet the shader exactly as on the stock map. The ground, the clouds and the meteor are drawn with no game
+lights (they used the last model's). The round shadow under the player stays out: FFNx removes it with any external mesh.
+
 The world map's terrain in native code (`FF7_WORLD_NATIVE`, S1c Task 22, `src/host/ff7_world_native.c`). The PC game
 transforms, bends, projects and culls the ground on the CPU, every frame: 16 to 25 blocks of 122 vertices, in tiny x87
 functions. Lifted, that was 85 to 90% of the map's instructions, and the open map took 22-28 ms of the game thread on

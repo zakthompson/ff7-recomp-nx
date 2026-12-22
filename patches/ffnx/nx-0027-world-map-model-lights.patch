@@ -1,0 +1,68 @@
+diff --git a/src/ff7/world/renderer.cpp b/src/ff7/world/renderer.cpp
+index c49ae8e9..4af9e9ee 100644
+--- a/src/ff7/world/renderer.cpp
++++ b/src/ff7/world/renderer.cpp
+@@ -444,6 +444,7 @@ namespace ff7::world {
+         newRenderer.doDepthTest(true);
+         newRenderer.doDepthWrite(true);
+         newRenderer.setSphericalWorldRate(1.0f);
++        newRenderer.setGameLightData();   // FF7Recomp nx-0027: no model's lights on the ground
+ 
+         if(enable_lighting)
+         {
+@@ -744,6 +745,7 @@ namespace ff7::world {
+         newRenderer.doDepthTest(true);
+         newRenderer.doDepthWrite(false);
+         newRenderer.setSphericalWorldRate(1.5f);
++        newRenderer.setGameLightData();   // FF7Recomp nx-0027: the last model's lights do not tint the clouds
+ 
+         struct matrix* pProjMatrix = nullptr;
+         if(!ff8)
+@@ -891,6 +893,7 @@ namespace ff7::world {
+         newRenderer.doDepthTest(true);
+         newRenderer.doDepthWrite(false);
+         newRenderer.setSphericalWorldRate(4.0f);
++        newRenderer.setGameLightData();   // FF7Recomp nx-0027: nor the meteor
+ 
+         struct matrix* pProjMatrix = nullptr;
+         if(!ff8)
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index fb376fed..76c183c3 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -58,6 +58,7 @@ bool ffnx_companion_extra_view(uint16_t *view);
+ #include "ff7_fb_keep.h"   // FF7Recomp nx-0023: framebuffer capture textures kept between captures (FF7_SWIRL_KEEP)
+ #include "ff7_tex_keep.h"   // FF7Recomp nx-0024: mod textures kept on the GPU after the game frees them (FF7_TEXKEEP_MB)
+ #include "saveload.h"        // FF7Recomp nx-0024: load_texture_helper, normalize_path
++#include "ff7_light.h"       // FF7Recomp nx-0027: the lights' CPU side
+ // FF7Recomp nx-0021: patches/bgfx/nx-0005's render-thread hook (installed below when FF7_PERF is on) and whether
+ // bgfx's OpenGL renderer has GPU timer queries (-1: not reported, as on Vulkan)
+ extern "C" void (*bgfx_nx_perf)(int ev, uint32_t a, uint32_t b);
+@@ -3668,7 +3669,8 @@ void Renderer::setGameLightData(light_data* lightdata)
+         !ff8 && lightdata && game_lighting != GAME_LIGHTING_ORIGINAL);
+ 
+     bool useGameLighting = lightdata != nullptr;
+-    if (enable_worldmap_external_mesh && mode->driver_mode == MODE_WORLDMAP)
++    // FF7Recomp nx-0027: only while Advanced lighting lights the models itself; without it they keep the game's lights
++    if (enable_worldmap_external_mesh && enable_lighting && mode->driver_mode == MODE_WORLDMAP)
+     {
+         useGameLighting = false;
+     }
+@@ -3709,6 +3711,17 @@ void Renderer::setGameLightData(light_data* lightdata)
+             internalState.gameLightDir3[0] = lightdata->light_dir_3.x;
+             internalState.gameLightDir3[1] = lightdata->light_dir_3.z;
+             internalState.gameLightDir3[2] = lightdata->light_dir_3.y;
++
++            // FF7Recomp nx-0027: these are the picture's axes (the stock map's view matrix is the identity); an external
++            // mesh has a real view matrix, which the shader takes back out of the normal: turned with it
++            if (enable_worldmap_external_mesh)
++            {
++                for (float* dir : { internalState.gameLightDir1, internalState.gameLightDir2, internalState.gameLightDir3 })
++                {
++                    const float game[3] = { dir[0], dir[1], dir[2] };
++                    ff7_light_view_dir(internalState.viewMatrix, game, dir);
++                }
++            }
+         }
+         else
+         {

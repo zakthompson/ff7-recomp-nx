@@ -55,6 +55,10 @@ else
   echo "test_world_cull: external/FFNx not here: the shaders' text was not checked"
 fi
 "$O/test_world_cull"
+# src/host/ff7_light.h (patches/ffnx/nx-0027: FFNx's lights on the CPU side): the world map's model lights under an
+# external mesh's camera
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_light.c" -o "$O/test_light"
+"$O/test_light"
 # nx_files.c's Switch 1 variant: the game requires the OpenGL ES shader set (shaders/FFNx.flat.gles.vert), not Vulkan's
 "$CC" -O1 -g -Wall -Werror -DNX_FILES_GLES=1 -I"$ROOT/src/nx" "$ROOT/src/nx/nx_files.c" "$ROOT/tests/nx/test_nx_files_gles.c" -o "$O/test_nx_files_gles"
 "$O/test_nx_files_gles"
