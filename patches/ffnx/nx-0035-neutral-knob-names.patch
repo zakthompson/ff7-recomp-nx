@@ -1,0 +1,133 @@
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index dfe60cfd..abec2708 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -383,9 +383,9 @@ static void ff7r_tex_keep_drop()
+ // per reason. Switch 1's default; elsewhere FFNx's programs and shadow map stay, unless the setting asks.
+ extern "C" int ff7_mods_source(const char* rel, char* buf, unsigned n);   // src/mods/mods.h
+ #if defined(__SWITCH__) && !defined(__SWITCH2__)
+-#define FF7R_LITE_DEFAULT FF7_LITE_ON
++#define FF7R_LITE_DEFAULT FF7_KNOB_ON
+ #else
+-#define FF7R_LITE_DEFAULT FF7_LITE_OFF
++#define FF7R_LITE_DEFAULT FF7_KNOB_OFF
+ #endif
+ 
+ static void ff7r_lite_say(const char* line)
+@@ -420,16 +420,16 @@ void Renderer::ff7rLiteSetup()
+ {
+     const char* e = getenv("FF7_LIGHT_LEAN");
+     int bad = 0;
+-    lite.knob = ff7_lite_knob(e, FF7R_LITE_DEFAULT, &bad);
+-    std::string line = std::string("FF7_LIGHT_LEAN=") + (e && *e ? e : lite.knob == FF7_LITE_ON ? "1" : "0") +
++    lite.knob = ff7_knob(e, FF7R_LITE_DEFAULT, &bad);
++    std::string line = std::string("FF7_LIGHT_LEAN=") + (e && *e ? e : lite.knob == FF7_KNOB_ON ? "1" : "0") +
+         (bad ? " (not understood, 0, 1 or alt: the default)" : e && *e ? "" : " (unset: the default)") + ": ";
+-    if (lite.knob != FF7_LITE_OFF && (ff8 || !enable_lighting))
++    if (lite.knob != FF7_KNOB_OFF && (ff8 || !enable_lighting))
+     {
+-        lite.knob = FF7_LITE_OFF;
++        lite.knob = FF7_KNOB_OFF;
+         ff7r_lite_say((line + "Advanced lighting is off: no lean program made").c_str());
+         return;
+     }
+-    if (lite.knob == FF7_LITE_OFF)
++    if (lite.knob == FF7_KNOB_OFF)
+     {
+         if (enable_lighting && !ff8) ff7r_lite_say((line + "FFNx's lit programs and shadow map").c_str());
+         return;
+@@ -442,7 +442,7 @@ void Renderer::ff7rLiteSetup()
+         const std::string lean = ff7r_lite_path(path, path.find(".field.") != std::string::npos ? ".shadow" : ".lighting");
+         if (access((std::string(basedir) + "/" + lean).c_str(), 0) != 0)
+         {
+-            lite.knob = FF7_LITE_OFF;
++            lite.knob = FF7_KNOB_OFF;
+             ff7r_lite_say((line + lean + " is missing: FFNx's lit programs and shadow map").c_str());
+             return;
+         }
+@@ -452,7 +452,7 @@ void Renderer::ff7rLiteSetup()
+         lite.modShader = lite.modShader || ff7r_lite_from_mod(path);
+ 
+     lite.mapSize = ff7_lite_map_size(ff7r_shadowmap_resolution, FF7_LITE_MAP_SIZE);
+-    line += lite.knob == FF7_LITE_ALT ? "the lean lit programs with their shadow map, and FFNx's with its own, in turns of 10 s of play, named on the screen"
++    line += lite.knob == FF7_KNOB_ALT ? "the lean lit programs with their shadow map, and FFNx's with its own, in turns of 10 s of play, named on the screen"
+                                       : "the lean lit programs with their shadow map";
+     line += " (" + std::to_string(lite.mapSize) + "x" + std::to_string(lite.mapSize) + (ff7r_shadowmap_resolution > 0 ? ", the size chosen)" : ")");
+     if (lite.modShader) line += "; a mod supplies lighting shaders: they light the models, on this shadow map";
+@@ -462,7 +462,7 @@ void Renderer::ff7rLiteSetup()
+ // Its programs: only what this run can draw with (each takes about 0.14 s at the start on Switch 1)
+ void Renderer::ff7rLitePrograms()
+ {
+-    if (lite.knob == FF7_LITE_OFF) return;
++    if (lite.knob == FF7_KNOB_OFF) return;
+     const auto make = [this](const std::string& vertex, const std::string& fragment, const char* after) {
+         return bgfx::createProgram(getShader(ff7r_lite_path(vertex, after).c_str()), getShader(ff7r_lite_path(fragment, after).c_str()), true);
+     };
+@@ -497,7 +497,7 @@ void Renderer::ff7rLiteUniformHandles()
+     for (const auto& u : uniforms)
+     {
+         bgfxUniformHandles[u.id] = BGFX_INVALID_HANDLE;   // not made: setUniform leaves it alone
+-        if (lite.knob != FF7_LITE_OFF) bgfxUniformHandles[u.id] = createUniform(u.name, u.type);
++        if (lite.knob != FF7_KNOB_OFF) bgfxUniformHandles[u.id] = createUniform(u.name, u.type);
+     }
+ }
+ 
+@@ -662,12 +662,12 @@ void Renderer::ff7rLiteFrameEnd()
+     const uint32_t lean = lite.leanDraws, full = lite.fullDraws;
+     lite.leanDraws = lite.fullDraws = 0;
+     if (lean + full > 0) FF7R_PERF(ff7r_perf_lit(ff7rLiteNow(), lean, full, (uint32_t)lighting.getLightingState().ff7rShadowHalf));
+-    if (lite.knob != FF7_LITE_ALT) return;
++    if (lite.knob != FF7_KNOB_ALT) return;
+     const int64_t now = bx::getHPCounter();
+     const int64_t ms = lite.lastFrame ? (now - lite.lastFrame) * 1000 / bx::getHPFrequency() : 0;
+     lite.lastFrame = now;
+-    if (!ff7_lite_alt_frame(&lite.alt, (uint32_t)std::clamp<int64_t>(ms, 0, 1000), lean + full > 0)) return;
+-    ff7r_lite_say(lite.alt.lean ? "FF7_LIGHT_LEAN=alt: from here the lean lit programs and their shadow map"
++    if (!ff7_turn_frame(&lite.alt, (uint32_t)std::clamp<int64_t>(ms, 0, 1000), lean + full > 0)) return;
++    ff7r_lite_say(lite.alt.on ? "FF7_LIGHT_LEAN=alt: from here the lean lit programs and their shadow map"
+                                 : "FF7_LIGHT_LEAN=alt: from here FFNx's lit programs and shadow map");
+ }
+ 
+@@ -2136,13 +2136,13 @@ void Renderer::prepareShadowMap()
+ {
+     // FF7Recomp nx-0028: the lean set's own map, made once (this is called at every new battle and field), and FFNx's only
+     // when its set has a turn in this run
+-    if (lite.knob != FF7_LITE_OFF && !bgfx::isValid(lite.shadowMap))
++    if (lite.knob != FF7_KNOB_OFF && !bgfx::isValid(lite.shadowMap))
+     {
+         bgfx::TextureHandle map = bgfx::createTexture2D(lite.mapSize, lite.mapSize, false, 1, ff7r_lite_depth_format(),
+             BGFX_TEXTURE_RT | BGFX_SAMPLER_COMPARE_LEQUAL | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP);
+         lite.shadowMap = bgfx::createFrameBuffer(1, &map, true);
+     }
+-    if (lite.knob == FF7_LITE_ON) return;
++    if (lite.knob == FF7_KNOB_ON) return;
+ 
+     if (bgfx::isValid(shadowMapFrameBuffer))
+         bgfx::destroy(shadowMapFrameBuffer);
+diff --git a/src/renderer.h b/src/renderer.h
+index d51a9a0d..02c889e8 100644
+--- a/src/renderer.h
++++ b/src/renderer.h
+@@ -442,8 +442,8 @@ private:
+     // Off, nothing of it is made. The game thread's only.
+     struct LiteState
+     {
+-        int knob = FF7_LITE_OFF;       // what this run uses: off, on, or both in turns (ff7rLiteSetup)
+-        ff7_lite_alt alt = { 0, 1 };   // its turn: the lean set first
++        int knob = FF7_KNOB_OFF;       // what this run uses: off, on, or both in turns (ff7rLiteSetup)
++        ff7_turn alt = { 0, 1 };       // its turn: the lean set first
+         bool modShader = false;        // a mod supplies the lighting shaders: they draw, on the lean shadow map
+         int mapSize = 0;
+         bgfx::FrameBufferHandle shadowMap = BGFX_INVALID_HANDLE;
+@@ -560,9 +560,9 @@ public:
+     void prepareFFNxLogo();
+     void prepareShadowMap();
+     // FF7Recomp nx-0028: the lean set is in use now, with its shadow map's side in texels, and what the test label says
+-    bool ff7rLiteNow() const { return lite.knob == FF7_LITE_ON || (lite.knob == FF7_LITE_ALT && lite.alt.lean); }
++    bool ff7rLiteNow() const { return lite.knob == FF7_KNOB_ON || (lite.knob == FF7_KNOB_ALT && lite.alt.on); }
+     int ff7rLiteMapSize() const { return lite.mapSize; }
+-    const char* ff7rLiteLabel() const { return lite.knob != FF7_LITE_ALT ? nullptr : lite.alt.lean ? "Light: LEAN" : "Light: FFNx"; }
++    const char* ff7rLiteLabel() const { return lite.knob != FF7_KNOB_ALT ? nullptr : lite.alt.on ? "Light: LEAN" : "Light: FFNx"; }
+     // FF7Recomp nx-0028: true: this run never draws with normal or PBR maps (FF7_LITE_MAP_...): do not read this one
+     bool ff7rLiteSkipsMap(int map, const char* file);
+     // FF7Recomp nx-0031 (FF7_WORLDMESH_KEEP): are they read at all; the bytes of the texture the last file load made; a texture

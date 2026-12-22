@@ -235,7 +235,8 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
     else if (m->apm) outf(&o, " | apm 0x%08" PRIX32, m->apm);
     if (m->finish_mixed) outf(&o, " | finish mixed");
     else if (m->finish_tag) outf(&o, " | finish %s", m->finish_tag == NX_PERF_FINISH_SKIP ? "skip" : "keep");
-    if (m->native_tag) outf(&o, " | native %s", m->native_mixed ? "mixed" : m->native_tag == NX_PERF_NATIVE_ON ? "on" : "off");
+    static const char *const native[] = { "", "on", "off", "part", "none" };
+    if (m->native_tag) outf(&o, " | native %s", m->native_mixed ? "mixed" : native[m->native_tag]);
     /* resources and files */
     outf(&o, "\nnx: perf: mode %d res: tex+ %u %.1fMB %.0fms (rt %.0fms) upd %u %.1fMB %.0fms prog+ %u shader+ %u %.0fms",
          m->mode, (unsigned)m->tex.n, mb(m->tex.bytes), ms(m->tex.sum_us), ms(m->tex_rt.sum_us), (unsigned)m->upd_rt.n,

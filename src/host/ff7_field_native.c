@@ -27,8 +27,9 @@
 #include <string.h>
 #include "recomp_types.h"
 #include "ff7_native.h"
-#include "ff7_light.h"               /* the knob and the turns: as FF7_LIGHT_LEAN's */
+#include "ff7_knob.h"
 #include "ff7_perf.h"
+#include "../nx/nx_perf.h"           /* NX_PERF_NATIVE_* */
 #include "ff7_field_native.h"
 #ifdef RECOMP_X87_WINDOW
 #error "ff7_field_native.c: x87_dead() describes the lift's shifted x87 stack, not the sliding window"
@@ -73,13 +74,16 @@ static const struct { uint32_t lo, hi; unsigned users; uint64_t hash; } g_code[]
 #define NCODE (sizeof g_code / sizeof g_code[0])
 static const uint32_t g_fn[2] = { VERTS_FN, TILE_FN };   /* 1 << index: FF7_FN_* */
 
-static int g_knob = FF7_LITE_ON;     /* FF7_LITE_OFF, _ON, _ALT */
-static ff7_lite_alt g_turn = { 0, 1 };   /* "alt": the native code first (.lean: its turn) */
+#define ALL_FN (FF7_FN_VERTS | FF7_FN_TILE)
+
+static int g_knob = FF7_KNOB_ON;     /* FF7_KNOB_* */
+static ff7_turn g_turn = { 0, 1 };   /* "alt": the native code first (.on: its turn) */
 static unsigned g_armed;             /* FF7_FN_*: native now */
+static unsigned g_refused;           /* FF7_FN_*: ran lifted when they were last wanted native (patched, hooked, no room) */
 static uint32_t g_target;            /* ff7_override_native's number of 0x6465FB */
 static recomp_func_t g_lifted;       /* 0x6465FB */
 static unsigned g_said;              /* lines said once a run */
-enum { SAID_CODE = 1, SAID_HOOK = 4, SAID_TAKEN = 16, SAID_ELSEWHERE = 64, SAID_OUTSIDE = 128, SAID_OVERLAP = 256, SAID_ON = 512 };
+enum { SAID_CODE = 1, SAID_HOOK = 4, SAID_TAKEN = 16, SAID_ELSEWHERE = 64, SAID_OUTSIDE = 128, SAID_OVERLAP = 256, SAID_ON = 512, SAID_FULL = 1024 };
 
 static int say_once(unsigned bit)
 {
@@ -96,13 +100,19 @@ static void refuse(unsigned users, unsigned said, uint32_t at, const char *why)
             fprintf(stderr, "[field] 0x%08X is not native: 0x%08X %s\n", g_fn[f], at, why);
 }
 
-int ff7_field_native_on(void) { return g_knob == FF7_LITE_ON || (g_knob == FF7_LITE_ALT && g_turn.lean); }
+int ff7_field_native_on(void) { return g_knob == FF7_KNOB_ON || (g_knob == FF7_KNOB_ALT && g_turn.on); }
+
+int ff7_field_native_state(void)
+{
+    return !ff7_field_native_on() ? NX_PERF_NATIVE_OFF : !g_refused ? NX_PERF_NATIVE_ON : g_refused == ALL_FN ? NX_PERF_NATIVE_NONE : NX_PERF_NATIVE_PART;
+}
 
 static void native_verts(void);
 
 unsigned ff7_field_native_arm(void)
 {
-    unsigned ok = ff7_field_native_on() ? FF7_FN_VERTS | FF7_FN_TILE : 0;
+    const unsigned want = ff7_field_native_on() ? ALL_FN : 0;
+    unsigned ok = want;
     for (size_t i = 0; ok && i < NCODE; i++) {
         const uint64_t h = ff7_native_hash(g_code[i].lo, g_code[i].hi, NULL);
         if (h != g_code[i].hash) {
@@ -121,11 +131,12 @@ unsigned ff7_field_native_arm(void)
     if (ok & FF7_FN_VERTS) {
         if (!g_target) { g_lifted = recomp_lookup(VERTS_FN); g_target = ff7_override_native(native_verts); }
         if (!g_target || ff7_override_install(VERTS_FN, g_target) != 0) {
-            refuse(FF7_FN_VERTS, SAID_TAKEN, VERTS_FN, "could not be replaced (a table is full)");
+            refuse(FF7_FN_VERTS, SAID_FULL, VERTS_FN, "could not be replaced: a table is full (src/host/ff7_overrides.c)");
             ok &= ~(unsigned)FF7_FN_VERTS;
         }
     }
     g_armed = ok;
+    if (want) g_refused = want & ~ok;
     if (ok && say_once(SAID_ON))
         fprintf(stderr, "[field] background tiles: %d of 2 functions native, the game's own code\n", __builtin_popcount(ok));
     return ok;
@@ -154,6 +165,7 @@ int ff7_field_tiles_begin(ff7_tile_run *r, uint32_t add_page_tile)
     r->last_native = 0;
     if (!(g_armed & FF7_FN_TILE)) return 0;
     if (add_page_tile != TILE_FN) {
+        g_refused |= FF7_FN_TILE;
         if (say_once(SAID_ELSEWHERE)) fprintf(stderr, "[field] 0x%08X is not native: the layers call 0x%08X for it\n", TILE_FN, add_page_tile);
         return 0;
     }
@@ -451,6 +463,7 @@ static void tiles(void)
     if (called() != TILES_FN) {   /* a patch since the start: what it calls, without us from now on */
         fprintf(stderr, "[field] the call at 0x%08X was changed to 0x%08X: the native tiles are out\n", TILES_CALL, called());
         ff7_callsite_remove(TILES_CALL);
+        g_refused = ALL_FN;
         if (f) f(); else ff7_interp_run(called());
         return;
     }
@@ -464,20 +477,29 @@ static void tiles(void)
 /* ---- the knob ------------------------------------------------------------------------------------------------------- */
 const char *ff7_field_native_label(void)
 {
-    return g_knob != FF7_LITE_ALT ? NULL : g_turn.lean ? "Game code: NATIVE" : "Game code: LIFTED";
+    static char part[40];
+    if (g_knob != FF7_KNOB_ALT) return NULL;
+    switch (ff7_field_native_state()) {
+    case NX_PERF_NATIVE_ON: return "Game code: NATIVE";
+    case NX_PERF_NATIVE_NONE: return "Game code: LIFTED (native refused)";
+    case NX_PERF_NATIVE_PART:
+        snprintf(part, sizeof part, "Game code: NATIVE, %d of %d", __builtin_popcount(ALL_FN & ~g_refused), __builtin_popcount(ALL_FN));
+        return part;
+    default: return "Game code: LIFTED";
+    }
 }
 
 void ff7_field_native_turn(uint32_t ms)
 {
-    if (g_knob == FF7_LITE_ALT && ff7_lite_alt_frame(&g_turn, ms, 1))
-        fprintf(stderr, "[field] FF7_FIELD_NATIVE=alt: from here the %s code\n", g_turn.lean ? "native" : "lifted");
+    if (g_knob == FF7_KNOB_ALT && ff7_turn_frame(&g_turn, ms, 1))
+        fprintf(stderr, "[field] FF7_FIELD_NATIVE=alt: from here the %s code\n", g_turn.on ? "native" : "lifted");
 }
 
 void ff7_field_native_frame(void)
 {
     static uint64_t last;
-    if (g_knob != FF7_LITE_ALT) return;
-    FF7R_PERF(ff7r_perf_native(g_turn.lean));   /* of the frame that ends here */
+    if (g_knob != FF7_KNOB_ALT) return;
+    FF7R_PERF(ff7r_perf_native(ff7_field_native_state()));   /* of the frame that ends here */
     const uint64_t now = ff7r_perf_ticks(), freq = ff7r_perf_freq();
     if (!last) last = now;
     const uint64_t ms = (now - last) * 1000u / freq;
@@ -489,20 +511,24 @@ void ff7_field_native_install(void)
 {
     int bad;
     const char *e = getenv("FF7_FIELD_NATIVE");
-    g_knob = ff7_lite_knob(e, FF7_LITE_ON, &bad);
+    g_knob = ff7_knob(e, FF7_KNOB_ON, &bad);
     fprintf(stderr, "[field] FF7_FIELD_NATIVE=%s%s: a field's background tiles run %s\n", e && *e ? e : "1 (unset: the default)",
             bad ? " not understood (0 off, 1 on, alt in turns): 1" : "",
-            g_knob == FF7_LITE_ALT ? "natively and as lifted, in turns of 10 s, the native code first" : g_knob ? "natively" : "as lifted");
+            g_knob == FF7_KNOB_ALT ? "natively and as lifted, in turns of 10 s, the native code first" : g_knob ? "natively" : "as lifted");
     if (!g_knob && !ff7r_perf_requested()) return;   /* with FF7_PERF the hook stays: the lifted tiles' time and number */
 #ifndef __SWITCH__
     const char *c = getenv("FF7_FIELD_NATIVE_CHECK");
     g_check = g_knob && c && atoi(c) > 0 ? atoi(c) : 0;
     if (g_check) fprintf(stderr, "[field] check: every %d-th call lifted and native, compared\n", g_check);
 #endif
-    const uint32_t t = ff7_override_native(tiles);
-    if (*G2HT(uint8_t, TILES_CALL) != 0xE8 || called() != TILES_FN || ff7_callsite_any(TILES_CALL, TILES_CALL + 1u) ||
-        !t || ff7_callsite_install(TILES_CALL, t, TILES_FN) != 0)
-        fprintf(stderr, "[field] the call of the tile function at 0x%08X is patched or hooked: the tiles run as lifted\n", TILES_CALL);
+    uint32_t t = 0;
+    const char *why = *G2HT(uint8_t, TILES_CALL) != 0xE8 || called() != TILES_FN ? "is patched (a mod's hext)"
+                      : ff7_callsite_any(TILES_CALL, TILES_CALL + 1u) ? "is hooked by someone else"
+                      : !(t = ff7_override_native(tiles)) ? "cannot be hooked: the table of native functions is full (MAX_NATIVE, src/host/ff7_overrides.c)"
+                      : ff7_callsite_install(TILES_CALL, t, TILES_FN) != 0 ? "cannot be hooked: the table of hooked calls is full (MAX_CALLSITES, src/host/ff7_overrides.c)" : NULL;
+    g_refused = why ? ALL_FN : 0;
+    if (why)
+        fprintf(stderr, "[field] the call of the tile function at 0x%08X %s: the tiles run as lifted\n", TILES_CALL, why);
     else if (ff7_override_active(DRAW_FN) && !ff7_interp_marked(DRAW_FN))   /* interpreted, it still makes the call */
         fprintf(stderr, "[field] the field's drawing (0x%08X) is replaced: the tiles are native only where it makes the call at 0x%08X\n", DRAW_FN, TILES_CALL);
 }

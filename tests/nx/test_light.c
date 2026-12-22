@@ -66,13 +66,13 @@ static int test_view_lights(void)
 static void test_knob(void)
 {
     int bad;
-    CHECK(ff7_lite_knob(NULL, 1, &bad) == FF7_LITE_ON && !bad);
-    CHECK(ff7_lite_knob("", 0, &bad) == FF7_LITE_OFF && !bad);
-    CHECK(ff7_lite_knob("0", 1, &bad) == FF7_LITE_OFF && !bad);
-    CHECK(ff7_lite_knob("1", 0, &bad) == FF7_LITE_ON && !bad);
-    CHECK(ff7_lite_knob("alt", 1, &bad) == FF7_LITE_ALT && !bad);
-    CHECK(ff7_lite_knob("yes", 1, &bad) == FF7_LITE_ON && bad);
-    CHECK(ff7_lite_knob("2", 0, &bad) == FF7_LITE_OFF && bad);
+    CHECK(ff7_knob(NULL, 1, &bad) == FF7_KNOB_ON && !bad);
+    CHECK(ff7_knob("", 0, &bad) == FF7_KNOB_OFF && !bad);
+    CHECK(ff7_knob("0", 1, &bad) == FF7_KNOB_OFF && !bad);
+    CHECK(ff7_knob("1", 0, &bad) == FF7_KNOB_ON && !bad);
+    CHECK(ff7_knob("alt", 1, &bad) == FF7_KNOB_ALT && !bad);
+    CHECK(ff7_knob("yes", 1, &bad) == FF7_KNOB_ON && bad);
+    CHECK(ff7_knob("2", 0, &bad) == FF7_KNOB_OFF && bad);
     /* a size the player chose, or none */
     CHECK(ff7_lite_map_size(0, 1024) == 1024 && ff7_lite_map_size(-1, 1024) == 1024);
     CHECK(ff7_lite_map_size(4096, 1024) == 4096 && ff7_lite_map_size(2048, 1024) == 2048 && ff7_lite_map_size(1024, 1024) == 1024);
@@ -80,14 +80,14 @@ static void test_knob(void)
 }
 static void test_alt(void)
 {
-    ff7_lite_alt a = { 0, 1 };
+    ff7_turn a = { 0, 1 };
     int frames = 0;
-    while (!ff7_lite_alt_frame(&a, 20, 1)) frames++;
-    CHECK(frames == 499 && !a.lean);                       /* 10 s of 20 ms frames */
-    for (int i = 0; i < 5000; i++) CHECK(!ff7_lite_alt_frame(&a, 20, 0));   /* menus and films do not count */
-    CHECK(!ff7_lite_alt_frame(&a, 60000, 1) && a.ms == FF7_LITE_ALT_FRAME_MS);   /* nor does a long load */
-    for (frames = 1; !ff7_lite_alt_frame(&a, 100, 1); frames++) { }
-    CHECK(frames == 99 && a.lean);
+    while (!ff7_turn_frame(&a, 20, 1)) frames++;
+    CHECK(frames == 499 && !a.on);                       /* 10 s of 20 ms frames */
+    for (int i = 0; i < 5000; i++) CHECK(!ff7_turn_frame(&a, 20, 0));   /* menus and films do not count */
+    CHECK(!ff7_turn_frame(&a, 60000, 1) && a.ms == FF7_TURN_FRAME_MS);   /* nor does a long load */
+    for (frames = 1; !ff7_turn_frame(&a, 100, 1); frames++) { }
+    CHECK(frames == 99 && a.on);
 }
 
 static ff7_lite_ask plain_draw(void)
@@ -143,8 +143,8 @@ static void test_choice(void)
     CHECK(!strcmp(ff7_lite_map_name(-1), "?") && !strcmp(ff7_lite_map_name(FF7_LITE_MAPS), "?"));
     /* who draws with the maps, in the lean set's turn and over the run (which decides whether their files are read) */
     CHECK(ff7_lite_maps_drawn(0, 0) && ff7_lite_maps_drawn(0, 1) && ff7_lite_maps_drawn(1, 1) && !ff7_lite_maps_drawn(1, 0));
-    CHECK(ff7_lite_maps_read(FF7_LITE_OFF, 0) && ff7_lite_maps_read(FF7_LITE_ALT, 0) && !ff7_lite_maps_read(FF7_LITE_ON, 0));
-    CHECK(ff7_lite_maps_read(FF7_LITE_OFF, 1) && ff7_lite_maps_read(FF7_LITE_ALT, 1) && ff7_lite_maps_read(FF7_LITE_ON, 1));
+    CHECK(ff7_lite_maps_read(FF7_KNOB_OFF, 0) && ff7_lite_maps_read(FF7_KNOB_ALT, 0) && !ff7_lite_maps_read(FF7_KNOB_ON, 0));
+    CHECK(ff7_lite_maps_read(FF7_KNOB_OFF, 1) && ff7_lite_maps_read(FF7_KNOB_ALT, 1) && ff7_lite_maps_read(FF7_KNOB_ON, 1));
     for (int r = 0; r < FF7_LITE_REASONS; r++) CHECK(ff7_lite_reason(r) && strlen(ff7_lite_reason(r)) > 3);
     CHECK(!strcmp(ff7_lite_reason(-1), "?") && !strcmp(ff7_lite_reason(FF7_LITE_REASONS), "?"));
 }

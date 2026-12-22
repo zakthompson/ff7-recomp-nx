@@ -140,8 +140,9 @@ uint64_t ff7r_perf_model_begin(void);
 void ff7r_perf_model_end(uint64_t t0);
 uint64_t ff7r_perf_part_begin(void);
 void ff7r_perf_part_end(uint64_t t0);
-/* FF7_FIELD_NATIVE=alt: whose turn this game frame was (1: the native code's). On the window's frame line as "native". */
-void ff7r_perf_native(int on);
+/* FF7_FIELD_NATIVE=alt: whose turn this game frame was, and what of it was native (nx_perf.h's NX_PERF_NATIVE_*). On the window's
+ * frame line as "native". */
+void ff7r_perf_native(int state);
 /* A drawn frame's lit draws (FFNx nx-0028, FF7_LIGHT_LEAN): the set in use (1: the lean one), those through the lean and
  * FFNx's full program, half the side of the light's box. On the window's frame line as "lit". */
 void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box);

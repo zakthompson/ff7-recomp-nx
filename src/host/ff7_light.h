@@ -13,6 +13,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include "ff7_knob.h"
 
 /*
  * The world map's model lights under an external world mesh (Advanced lighting off). FFNx's shader turns a model's normal
@@ -29,35 +30,7 @@ static inline void ff7_light_view_dir(const float view[16], const float dir[3], 
 
 /* ---- FF7_LIGHT_LEAN ---- */
 /* The lean set: the lean programs with their own shadow map (size, 16-bit depth, box, bias). FFNx's set: FFNx's programs
- * and shadow map. FF7_LITE_ALT (test builds): both, in turns of FF7_LITE_ALT_MS of play, named on the screen. */
-enum { FF7_LITE_OFF = 0, FF7_LITE_ON = 1, FF7_LITE_ALT = 2 };
-#define FF7_LITE_ALT_MS 10000
-
-/* Unset or empty: `def`; "0", "1", "alt"; anything else: `def`, *bad set. */
-static inline int ff7_lite_knob(const char *e, int def, int *bad)
-{
-    *bad = 0;
-    if (!e || !*e) return def;
-    if (!strcmp(e, "0")) return FF7_LITE_OFF;
-    if (!strcmp(e, "1")) return FF7_LITE_ON;
-    if (!strcmp(e, "alt")) return FF7_LITE_ALT;
-    *bad = 1;
-    return def;
-}
-
-/* Play time: the time since the frame before, of frames with a lit draw only. A long frame (a load, a held game) counts as
- * FF7_LITE_ALT_FRAME_MS at most. Returns 1 when the set in use changes after this frame. */
-#define FF7_LITE_ALT_FRAME_MS 100
-typedef struct { uint32_t ms; int lean; } ff7_lite_alt;
-static inline int ff7_lite_alt_frame(ff7_lite_alt *a, uint32_t frame_ms, int lit)
-{
-    if (!lit) return 0;
-    a->ms += frame_ms < FF7_LITE_ALT_FRAME_MS ? frame_ms : FF7_LITE_ALT_FRAME_MS;
-    if (a->ms < FF7_LITE_ALT_MS) return 0;
-    a->ms = 0;
-    a->lean = !a->lean;
-    return 1;
-}
+ * and shadow map. The knob and its turns: ff7_knob.h (FF7_KNOB_ALT: both sets; a turn counts frames with a lit draw only). */
 
 /* ---- which draws the lean program takes ---- */
 /* RendererAlphaFunc (renderer.h) */
@@ -134,8 +107,8 @@ static inline const char *ff7_lite_map_name(int map)
 /* Are the maps drawn with now? Not while the lean set is in use (lean), in its few draws through FFNx's program neither
  * (a face lit by them would not match its head); but a mod's own lighting shaders get them. */
 static inline int ff7_lite_maps_drawn(int lean, int mod_shader) { return !lean || mod_shader; }
-/* Are their files worth reading? Not when no turn of the run (FF7_LITE_OFF, _ON, _ALT) draws with them. */
-static inline int ff7_lite_maps_read(int knob, int mod_shader) { return ff7_lite_maps_drawn(knob == FF7_LITE_ON, mod_shader); }
+/* Are their files worth reading? Not when no turn of the run (FF7_KNOB_OFF, _ON, _ALT) draws with them. */
+static inline int ff7_lite_maps_read(int knob, int mod_shader) { return ff7_lite_maps_drawn(knob == FF7_KNOB_ON, mod_shader); }
 
 /* ---- the uniforms (misc/FFNx.lighting.lite.sh names them) ---- */
 /* FFNx.common.sh's toLinear: sRGB to linear, clamped to 0..1 */

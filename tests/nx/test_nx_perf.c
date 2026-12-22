@@ -203,6 +203,17 @@ static int test_field_line(void)
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| native on\n"));
     nx_perf_tag_native(m, NX_PERF_NATIVE_OFF);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| native mixed\n"));
+    /* a native turn where a mod's patch keeps some functions lifted, or all of them: not "on" */
+    static const struct { int tag; const char *said; } k[] = { { NX_PERF_NATIVE_PART, "| native part\n" }, { NX_PERF_NATIVE_NONE, "| native none\n" } };
+    for (int i = 0; i < 2; i++) {
+        nx_perf_reset(&p);
+        m = &p.m[nx_perf_slot(&p, 0)];
+        nx_perf_interval(m, 16600, 0, 500, 0);
+        nx_perf_tag_native(m, k[i].tag);
+        CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, k[i].said));
+        nx_perf_tag_native(m, NX_PERF_NATIVE_ON);
+        CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| native mixed\n"));
+    }
     /* every frame drawn: undrawn has nothing to say; the lifted turn */
     nx_perf_reset(&p);
     m = &p.m[nx_perf_slot(&p, 0)];

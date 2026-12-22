@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "recomp_types.h"
 #include "win32hle.h"
@@ -21,12 +22,14 @@
 #include "lzs.h"
 #include "ff7_native.h"
 #include "ff7_field_native.h"
+#include "../../src/nx/nx_perf.h"
 
 int  ff7_override_install(uint32_t va, uint32_t target);
 void ff7_override_remove(uint32_t va);
 int  ff7_override_active(uint32_t va);
 int  ff7_callsite_install(uint32_t site, uint32_t target, uint32_t orig);
 void ff7_callsite_remove(uint32_t site);
+uint32_t ff7_override_native(recomp_func_t f);
 
 /* what the runtime wants of its host program: the headless runner's own (its main is not run) */
 #define main headless_main
@@ -70,6 +73,7 @@ static uint32_t OWN;
 #define RF(a)  (*G2HT(float, (a)))
 #define VERTS_FN 0x006465FBu
 #define TILE_FN  0x006464BAu
+#define TILES_CALL 0x0063A6D4u
 
 static ff7_native_ranges g_ranges;   /* our block (the stack is in it) and the image's data: every 16th time all of it */
 static ff7_native_state g_s0, g_lift;
@@ -335,6 +339,59 @@ static void test_bytes(void)
     printf("code checks: %ld changed bytes refused\n", flips);
 }
 
+/* ---- the hook at start-up: what is wrong with it is said as it is ---- */
+static char g_said_text[4096];
+static const char *install_says(void)
+{
+    char path[] = "/tmp/ff7_field_native.XXXXXX";
+    const int f = mkstemp(path), keep = dup(2);
+    fflush(stderr); dup2(f, 2);
+    ff7_field_native_install();
+    fflush(stderr); dup2(keep, 2); close(keep);
+    const ssize_t n = pread(f, g_said_text, sizeof g_said_text - 1, 0);
+    g_said_text[n > 0 ? n : 0] = 0;
+    close(f); unlink(path);
+    return g_said_text;
+}
+static void test_install(void)
+{
+    CHECK(!strstr(install_says(), "lifted"), "a clean start: %s", g_said_text);
+    CHECK(ff7_field_native_state() == NX_PERF_NATIVE_ON, "a clean start: %d", ff7_field_native_state());
+    ff7_callsite_remove(TILES_CALL);
+    uint8_t *call = G2HT(uint8_t, TILES_CALL);
+    call[1] ^= 4;
+    CHECK(strstr(install_says(), "is patched") && !strstr(g_said_text, "full"), "a patched call: %s", g_said_text);
+    CHECK(ff7_field_native_state() == NX_PERF_NATIVE_NONE, "no hook, nothing native: %d", ff7_field_native_state());
+    call[1] ^= 4;
+    ff7_callsite_install(TILES_CALL, VERTS_FN, 0);
+    CHECK(strstr(install_says(), "is hooked by someone else") && !strstr(g_said_text, "full"), "a hooked call: %s", g_said_text);
+    ff7_callsite_remove(TILES_CALL);
+}
+/* No room in a table is not a mod's patch. Each table is filled in a process of its own (nothing empties them again). */
+static void full_natives(void)
+{
+    for (uintptr_t f = 16; ff7_override_native((recomp_func_t)f); f += 16) { }
+    CHECK(strstr(install_says(), "the table of native functions is full") && !strstr(g_said_text, "patched") && !strstr(g_said_text, "someone"), "%s", g_said_text);
+    CHECK(ff7_field_native_state() == NX_PERF_NATIVE_NONE, "state %d", ff7_field_native_state());
+}
+static void full_callsites(void)
+{
+    for (uint32_t s = 0x00401000u; ff7_callsite_install(s, VERTS_FN, 0) == 0; s++) ff7_callsite_remove(s);
+    CHECK(strstr(install_says(), "the table of hooked calls is full") && !strstr(g_said_text, "patched") && !strstr(g_said_text, "someone"), "%s", g_said_text);
+}
+static void test_full_tables(void)
+{
+    void (*const t[2])(void) = { full_natives, full_callsites };
+    for (int i = 0; i < 2; i++) {
+        fflush(stdout);
+        const pid_t pid = fork();
+        if (!pid) { g_fails = 0; t[i](); fflush(stdout); _exit(g_fails != 0); }
+        int st = -1;
+        waitpid(pid, &st, 0);
+        CHECK(pid > 0 && st == 0, "table %d", i);
+    }
+}
+
 /* ---- the knob ---- */
 static void test_knob(void)
 {
@@ -349,6 +406,21 @@ static void test_knob(void)
         CHECK(armed_now() == k[i].first && ff7_field_native_on() == (k[i].first != 0), "FF7_FIELD_NATIVE=%s: %X", k[i].t ? k[i].t : "(unset)", armed_now());
         CHECK(!l == !k[i].turns && (!l || strstr(l, "NATIVE")), "FF7_FIELD_NATIVE=%s: label %s", k[i].t ? k[i].t : "(unset)", l ? l : "none");
     }
+    /* a turn in which a function stays lifted (a mod's patch) does not call itself native */
+    {
+        uint8_t *tile = G2HT(uint8_t, TILE_FN + 0x20u), *verts = G2HT(uint8_t, VERTS_FN + 0x20u);
+        CHECK(ff7_field_native_state() == NX_PERF_NATIVE_ON, "all native: %d", ff7_field_native_state());
+        *tile ^= 1; armed_now();
+        CHECK(ff7_field_native_state() == NX_PERF_NATIVE_PART && !strcmp(ff7_field_native_label(), "Game code: NATIVE, 1 of 2"), "one patched: %d, %s", ff7_field_native_state(), ff7_field_native_label());
+        *verts ^= 1; armed_now();
+        CHECK(ff7_field_native_state() == NX_PERF_NATIVE_NONE && !strcmp(ff7_field_native_label(), "Game code: LIFTED (native refused)"), "both patched: %d, %s", ff7_field_native_state(), ff7_field_native_label());
+        *tile ^= 1; *verts ^= 1; armed_now();
+        CHECK(ff7_field_native_state() == NX_PERF_NATIVE_ON && !strcmp(ff7_field_native_label(), "Game code: NATIVE"), "patches gone: %d, %s", ff7_field_native_state(), ff7_field_native_label());
+        ff7_tile_run run;
+        ff7_field_native_arm(); ff7_field_tiles_begin(&run, 0x00646000u); ff7_field_native_disarm();
+        CHECK(ff7_field_native_state() == NX_PERF_NATIVE_PART, "the layers call another tile function: %d", ff7_field_native_state());
+        armed_now();
+    }
     /* the turns: 10 s of game frames; a long one (a load) counts for a tenth of a second */
     for (int turn = 1; turn <= 4; turn++) {
         const uint32_t ms = turn & 1 ? 20 : 5000, frames = turn & 1 ? 500 : 100;
@@ -356,6 +428,7 @@ static void test_knob(void)
         const int on = turn & 1;
         CHECK(ff7_field_native_on() == on, "turn %d is over too soon", turn);
         ff7_field_native_turn(ms);
+        CHECK(ff7_field_native_state() == (on ? NX_PERF_NATIVE_OFF : NX_PERF_NATIVE_ON), "after turn %d: state %d", turn, ff7_field_native_state());
         CHECK(ff7_field_native_on() == !on && armed_now() == (on ? 0u : 3u) && !on == !!strstr(ff7_field_native_label(), "NATIVE"), "after turn %d: %s", turn, ff7_field_native_label());
     }
     setenv("FF7_FIELD_NATIVE", "1", 1);
@@ -373,9 +446,11 @@ int main(int argc, char **argv)
     if (recomp_host_boot_permissive("ff7_en.exe")) return 71;
     OWN = (H2G(guest_calloc(1, OWN_SIZE + 0x1000u)) + 0xFFFu) & ~0xFFFu;
     g_t = malloc(70000 * sizeof *g_t);
+    test_full_tables();
     test_bytes();
     test_fields();
     test_random(cases);
+    test_install();
     test_knob();
     printf("%s: %d failure(s), %ld comparisons the same: %ld tiles, %ld made into vertices\n", g_fails ? "FAILED" : "ok", g_fails, g_same, g_tiles, g_quads);
     return g_fails != 0;

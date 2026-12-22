@@ -45,7 +45,7 @@ MODE_RE = re.compile(
     r"(?: \| terrain (?P<terrain>" + STAT + r") blocks (?P<tblocks>[\d.]+))?"
     r"(?: \| lit (?P<lset>lean|ffnx|both): lean (?P<llean>[\d.]+) full (?P<lfull>[\d.]+) box (?P<lbox>\d+))?"
     r"(?: \| field tiles (?P<ftiles>\d+) (?P<ftms>[\d.]+) models (?P<fmodels>\d+)/(?P<fparts>\d+) (?P<fmms>[\d.]+) draw (?P<fdms>[\d.]+) undrawn (?P<fund>" + AVG + r"))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
-    r"(?: \| finish (?P<fin>skip|keep|mixed))?(?: \| native (?P<nat>on|off|mixed))?\s*$")
+    r"(?: \| finish (?P<fin>skip|keep|mixed))?(?: \| native (?P<nat>on|off|part|none|mixed))?\s*$")
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
     r"prog\+ (\d+) shader\+ (\d+) (\d+)ms \| io open (\d+) ([\d.]+)ms(?: \(failed (\d+)\))? stat (\d+) ([\d.]+)ms extract (\d+) ([\d.]+)MB "
@@ -436,7 +436,7 @@ def native_turns(rows):
         return []
     out = ["native code in turns (FF7_FIELD_NATIVE=alt): mode turn windows frames | median work an interval | tiles models draw undrawn, ms"]
     for mode in sorted({r[0] for r in rows}):
-        for turn, name in (("on", "native"), ("off", "lifted")):
+        for turn, name in (("on", "native"), ("part", "partly native"), ("off", "lifted")):
             ws = [r for r in rows if r[0] == mode and r[1] == turn]
             frames = sum(r[2] for r in ws)
             if not frames:
@@ -446,7 +446,14 @@ def native_turns(rows):
             out.append(f"  {mode} {name} {len(ws)} {frames} | {statistics.median(r[3] for r in ws):.1f} | " +
                        " ".join(fmt(a.get(k)) for k in ("tiles_ms", "models_ms", "draw_ms", "undrawn_ms")))
     mixed = sum(1 for r in rows if r[1] == "mixed")
-    return out + ([f"  {mixed} window(s) with both left out"] if mixed else [])
+    if mixed:
+        out.append(f"  {mixed} window(s) with both left out")
+    if any(r[1] == "part" for r in rows):
+        out.append("  partly native: some functions ran lifted in that turn too (ff7.log says which, \"is not native\")")
+    none = sum(1 for r in rows if r[1] == "none")
+    if none:
+        out.append(f"  {none} window(s) of the native turn ran lifted code only (ff7.log says why, \"is not native\"): left out")
+    return out
 
 
 def lit_sets(g):

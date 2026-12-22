@@ -238,6 +238,14 @@ def test_field_frame_split():
     # Task 35's turns are in battles too: no field part there
     b = rows[1].replace("mode 0", "mode 1").split(" | field")[0] + " | native on"
     assert "  1 native 1 200 | 14.0 | - - - -" in "\n".join(mod.report(mod.analyse([b])))
+    # a mod's patch kept some functions lifted: said so. All of them: that turn is no native one, and nothing is compared
+    part = [rows[0], rows[1].replace("native on", "native part")]
+    text = "\n".join(mod.report(mod.analyse(part)))
+    assert "  0 partly native 1 200 | 14.0 | 0.6 6.0 4.0 8.0" in text and "  0 native" not in text
+    none = [rows[0], rows[1].replace("native on", "native none"), rows[2].replace("native on", "native none")]
+    text = "\n".join(mod.report(mod.analyse(none)))
+    assert "  0 lifted 1 100 | 20.0" in text and "0 native" not in text
+    assert "  2 window(s) of the native turn ran lifted code only (ff7.log says why, \"is not native\"): left out" in text
 
 
 def test_hitches_and_failed_opens():

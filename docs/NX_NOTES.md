@@ -834,8 +834,10 @@ FFNx's drawing, and it adds up every game frame between two drawn ones. So mode 
   and is in none of these.
 - `undrawn`: the average work of a frame the catch-up did not draw; `-` when every frame was drawn.
 The first three are averages per game frame, drawn or not. `tools/nx/perf_report.py` sums them per mode. With
-`FF7_FIELD_NATIVE=alt` every mode's line ends in `| native on|off|mixed`, whose turn it was, and the report sets the two
-side by side.
+`FF7_FIELD_NATIVE=alt` every mode's line ends in `| native on|off|part|none|mixed`: `off` is the lifted code's turn, and in the
+native code's turn `on` says that all of it was in place, `part` and `none` that a mod's patch or a hook kept some or all of it
+lifted (the `... is not native` lines say which; the label on the screen says the same). The report sets native, partly native and
+lifted windows side by side; those with `none` are counted and left out, since they would compare lifted code with lifted code.
 
 A field's background tiles in native code (`FF7_FIELD_NATIVE`, S1c Task 34, `src/host/ff7_field_native.c`). Each frame the PC
 game takes every tile of the field's picture, on the screen or not (1,464 in Kalm, up to about 2,500), into 42 page lists, then makes

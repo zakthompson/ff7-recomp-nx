@@ -15,7 +15,10 @@ void ff7_field_native_install(void);
 void ff7_field_native_frame(void);
 /* 1: this frame runs the native code (the knob at 1, or its turn). */
 int ff7_field_native_on(void);
-/* FF7_FIELD_NATIVE=alt: which code runs, for the screen; else NULL. */
+/* What this frame's answer came to (nx_perf.h): NX_PERF_NATIVE_OFF; or, with the native code asked for, _ON, _PART or _NONE by the
+ * functions that a mod's patch, a hook or a full table kept lifted. */
+int ff7_field_native_state(void);
+/* FF7_FIELD_NATIVE=alt: which code runs, for the screen (what state() says, not only whose turn it is); else NULL. */
 const char *ff7_field_native_label(void);
 
 /* FFNx's layer functions (patches/ffnx/nx-0034): the tiles of one layer, put into the page lists as the game's 0x6464BA does it.

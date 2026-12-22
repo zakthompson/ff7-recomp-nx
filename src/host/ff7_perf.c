@@ -697,11 +697,11 @@ void ff7r_perf_part_end(uint64_t t0)
     g_model.part_t0 = 0;
 }
 
-void ff7r_perf_native(int on)
+void ff7r_perf_native(int state)
 {
     if (!FF7R_PERF_ON() || !t_game) return;
     nx_perf_mode *m = cur();
-    if (m) nx_perf_tag_native(m, on ? NX_PERF_NATIVE_ON : NX_PERF_NATIVE_OFF);
+    if (m) nx_perf_tag_native(m, state);
 }
 
 void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box)
