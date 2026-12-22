@@ -32,6 +32,11 @@ void nx_perf_nofinish_setup(void);
  * (0). FF7_GL_NOFINISH defaults to 1 on Switch 1 with it. nx_main, before the game thread starts (a buffer reads it at
  * its first update). Logs what it decided; Switch 2 (Vulkan) logs that it is ignored. */
 void nx_perf_bufring_setup(void);
+/* FF7_GL_TRANSIENT_RING=0|1 (Switch 1; independent of FF7_PERF): bgfx's OpenGL renderer writes each frame's transient
+ * vertex and index buffer through a ring of 3 GL buffers sized to the bytes used (1, Switch 1's default), or deletes and
+ * makes the whole buffer in each frame that uses one, as stock (0). nx_main, before the game thread starts (read at each
+ * such update). Logs what it decided; Switch 2 (Vulkan) logs that it is ignored when set. */
+void nx_perf_tring_setup(void);
 /* FF7_BATTLE_CLOCK=0|1|2 (S1c Task 14, Switch 1; independent of FF7_PERF): the battle clock policy (nx_perf.h
  * nx_bclk): handheld battles run at GPU 384 MHz (apm 0x00020004), boosted to 460.8 MHz (0x92220008) while frames run
  * late (2, Switch 1's default), or without the boost (1), or stock everywhere (0); stock outside battles and on every exit

@@ -43,6 +43,8 @@ typedef struct nx_perf_mode {
     nx_perf_io tex_rt;               /* render thread: CreateTexture commands */
     nx_perf_io upd_rt;               /* render thread: texture updates (n is updates, one batch per sample) */
     nx_perf_io prog_rt, shader_rt;   /* render thread: CreateProgram and CreateShader commands */
+    nx_perf_io tbuf_rt;              /* render thread (OpenGL ES): the frames' transient buffer updates (patches/bgfx/nx-0008): n is
+                                      * the GL buffers made or grown, bytes their storage, time the whole updates */
     nx_perf_io open;                 /* game thread: guest path mappings (hle_host_path, mod overlay included) */
     uint32_t open_failed;            /* of those, the paths that were missing (no game file, no mod's) */
     nx_perf_io stat;                 /* game thread: the mod cache's stat() per redirected open (mods.cpp materialize) */
@@ -113,6 +115,9 @@ int nx_perf_present_bucket(uint64_t us);
  *   "-" where the renderer has no such step (Vulkan, Noop); present counts swap-to-swap intervals per bucket.)
  *   nx: perf: mode M res: tex+ N B.BMB Tms (rt Tms) upd N B.BMB Tms prog+ N shader+ N Tms | io open N Tms (failed F)
  *             stat N Tms extract N B.BMB Tms reads N B.BMB Tms max Tms decode N Tms
+ *             [| tbuf+ N B.BMB Tms]   (bgfx nx-0008, OpenGL ES: the GL buffers made for the frames' transient vertex and
+ *             index buffers, their storage, and the time of those buffers' updates; only when a frame had one: stock bgfx
+ *             makes 2 per frame, FF7_GL_TRANSIENT_RING's ring a few in all)
  *             [| kept N B.BMB, aside B.BMB]   (FFNx nx-0024: mod textures taken from the kept ones instead of their
  *             files, and the free ones kept at the mode's last frame; only when either is not 0)
  *   nx: perf: mode M interp: F fn C calls S steps Tms max Tms; top 0xVA Tms ...
@@ -421,6 +426,13 @@ int nx_perf_nofinish_skip(int setting, int in_battle, unsigned k);
  * patches/bgfx/nx-0007, so an update never waits for the GPU) ----
  * "1" (Switch 1's default: unset, empty or not understood): the ring; "0": stock, every update into the one GL buffer. */
 #define NX_PERF_BUFRING_DEFAULT 1
+
+/* ---- FF7_GL_TRANSIENT_RING (Switch 1's OpenGL ES: bgfx writes each frame's transient vertex and index buffer through
+ * a ring of 3 GL buffers sized to the bytes used, patches/bgfx/nx-0008, not by deleting and making the whole 6 MB + 2 MB
+ * buffer in each frame that uses one) ----
+ * The setting's text is read with nx_perf_bufring_parse: "1" (Switch 1's default: unset, empty or not understood), the
+ * ring; "0": stock. */
+#define NX_PERF_TRING_DEFAULT 1
 /* The setting's text (surrounding blanks ignored): 0 or 1, or -1 when not understood. */
 int nx_perf_bufring_parse(const char *text);
 

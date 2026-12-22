@@ -220,6 +220,22 @@ int main(void)
         CHECK(HAS(h, "\nnx: perf: hitch file 40.0 close ok TF2D.P"));
         CHECK(HAS(h, "\nnx: perf: hitch file 2.0 write ok TF2D.P") && !HAS(h, " seek ok "));
     }
+    /* bgfx nx-0008: a frame's transient buffer updates (events 22, 23; end: a buffers made, b their bytes) reach the
+     * window's res line as "tbuf+ N MB ms": here a stock-like pair (2 made, 8 MB, 3 ms of updates) and a ring's update
+     * (none made, 0.5 ms); the update without its begin is dropped */
+    {
+        char win[8192];
+        ff7r_perf_bgfx_event(FF7R_PERF_RT_TBUF_END, 7, 7);   /* no begin: dropped */
+        at_ms(t); ff7r_perf_bgfx_event(FF7R_PERF_RT_TBUF_BEGIN, 0, 0);
+        at_ms(t + 2); ff7r_perf_bgfx_event(FF7R_PERF_RT_TBUF_END, 1, 6u << 20);
+        at_ms(t + 2); ff7r_perf_bgfx_event(FF7R_PERF_RT_TBUF_BEGIN, 0, 0);
+        at_ms(t + 3); ff7r_perf_bgfx_event(FF7R_PERF_RT_TBUF_END, 1, 2u << 20);
+        at_ms(t + 3); ff7r_perf_bgfx_event(FF7R_PERF_RT_TBUF_BEGIN, 0, 0);
+        at_ms(t + 3.5); ff7r_perf_bgfx_event(FF7R_PERF_RT_TBUF_END, 0, 0);
+        CHECK(ff7r_perf_window_text(win, sizeof win) > 0);
+        CHECK(HAS(win, " | tbuf+ 2 8.0MB 3.5ms") || HAS(win, " | tbuf+ 2 8.0MB 3.4ms"));
+        CHECK(ff7r_perf_window_text(win, sizeof win) >= 0 && !HAS(win, "tbuf+"));   /* taken: the next window has none */
+    }
     ff7_pathindex_init(0, pi_root, NULL);
     const char *const made[] = { "l", "f", "a" };
     for (int k = 0; k < 3; k++) { snprintf(p, sizeof p, "%s/%s", pi_root, made[k]); remove(p); }

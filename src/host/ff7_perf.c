@@ -307,7 +307,7 @@ int ff7r_perf_hitch_take(char *buf, size_t n)
 
 /* ---- the render thread's and the feeder's numbers (relaxed atomics, collected at the window's end) ---- */
 enum { RS_N, RS_SUM, RS_MAX, RS_BYTES, RS_FIELDS };
-enum { RT_SUBMIT, RT_FLIP, RT_CMDS, RT_TEX, RT_UPD, RT_SHADER, RT_PROG, RT_SWAP, RT_FINISH, RT_KINDS };
+enum { RT_SUBMIT, RT_FLIP, RT_CMDS, RT_TEX, RT_UPD, RT_SHADER, RT_PROG, RT_SWAP, RT_FINISH, RT_TBUF, RT_KINDS };
 static _Atomic uint64_t g_rt[NX_PERF_MODES][RT_KINDS][RS_FIELDS];
 static _Atomic uint32_t g_rt_present[NX_PERF_MODES][NX_PERF_PRESENT];   /* swap-to-swap intervals per bucket */
 static uint64_t g_rt_swapped;        /* render thread only: the last swap's end (0: none yet) */
@@ -474,6 +474,7 @@ int ff7r_perf_window_text(char *buf, size_t n)
         collect_io(&m->upd_rt, g_rt[s][RT_UPD]);
         collect_io(&m->shader_rt, g_rt[s][RT_SHADER]);
         collect_io(&m->prog_rt, g_rt[s][RT_PROG]);
+        collect_io(&m->tbuf_rt, g_rt[s][RT_TBUF]);
         collect_stat(&m->swap, g_rt[s][RT_SWAP]);
         collect_stat(&m->finish, g_rt[s][RT_FINISH]);
         for (int b = 0; b < NX_PERF_PRESENT; b++)
@@ -774,6 +775,13 @@ void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b)
         g_hr_cur[HR_CMD_N + g]++;
         g_hr_cur[HR_CMD_US + g] += us_of(now - g_hr_cmd_t0);
         g_hr_cmd_t0 = 0;
+        return;
+    }
+    if (ev == FF7R_PERF_RT_TBUF_BEGIN) { g_rt_t0[RT_TBUF] = now; return; }
+    if (ev == FF7R_PERF_RT_TBUF_END) {   /* a: the GL buffers the update made or grew, b: their bytes */
+        if (!g_rt_t0[RT_TBUF]) return;
+        rt_add(RT_TBUF, us_of(now - g_rt_t0[RT_TBUF]), a, b);
+        g_rt_t0[RT_TBUF] = 0;
         return;
     }
     static const int kind_of[FF7R_PERF_RT_PAIRS / 2] = { RT_FLIP, RT_CMDS, RT_SUBMIT, RT_TEX, RT_UPD, RT_SHADER, RT_PROG,

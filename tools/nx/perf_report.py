@@ -44,7 +44,7 @@ MODE_RE = re.compile(
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
     r"prog\+ (\d+) shader\+ (\d+) (\d+)ms \| io open (\d+) ([\d.]+)ms(?: \(failed (\d+)\))? stat (\d+) ([\d.]+)ms extract (\d+) ([\d.]+)MB "
-    r"(\d+)ms reads (\d+) ([\d.]+)MB (\d+)ms max (\d+)ms decode (\d+) (\d+)ms")
+    r"(\d+)ms reads (\d+) ([\d.]+)MB (\d+)ms max (\d+)ms decode (\d+) (\d+)ms(?: \| tbuf\+ (\d+) ([\d.]+)MB ([\d.]+)ms)?")
 INTERP_RE = re.compile(
     r"nx: perf: mode (-?\d+) interp: (\d+) fn ([\d.]+[KM]?) calls ([\d.]+[KM]?) steps ([\d.]+)ms max ([\d.]+)ms"
     r"(?: \((\d+) calls of further functions not named\))?(?:; top((?: 0x[0-9A-F]{8} [\d.]+ms)+))?")
@@ -76,7 +76,7 @@ LABEL = {"work": "work", "limit": "limit", "frame": "bgfx.frame", "submit": "sub
 PRESENT = ("<=17.5", "<=25", "<=34", "<=50", ">50")   # nx_perf.c's present buckets, ms
 RES_KEYS = ("tex_n", "tex_mb", "tex_ms", "tex_rt_ms", "upd_n", "upd_mb", "upd_ms", "prog_n", "shader_n", "progshader_ms",
             "open_n", "open_ms", "open_failed", "stat_n", "stat_ms", "extract_n", "extract_mb", "extract_ms", "read_n", "read_mb",
-            "read_ms", "read_max_ms", "decode_n", "decode_ms")
+            "read_ms", "read_max_ms", "decode_n", "decode_ms", "tbuf_n", "tbuf_mb", "tbuf_ms")
 
 
 def count(text):
@@ -282,6 +282,8 @@ def analyse(lines, start=None, end=None):
             for g in current.get(int(m.group(1)), []):
                 if m.group(14) is not None:
                     g["open_failed_seen"] = True
+                if m.group(26) is not None:   # bgfx nx-0008's tbuf+ (OpenGL ES): not on every window's line
+                    g["tbuf_seen"] = True
                 for key, val in zip(RES_KEYS, m.groups()[1:]):
                     if val is None:
                         continue
@@ -411,6 +413,8 @@ def group_lines(mode, tag, g):
         f"  res: tex+ {g['tex_n']:.0f} {g['tex_mb']:.1f}MB {g['tex_ms']:.0f}ms (rt {g['tex_rt_ms']:.0f}ms) "
         f"upd {g['upd_n']:.0f} {g['upd_mb']:.1f}MB {g['upd_ms']:.0f}ms prog+ {g['prog_n']:.0f} shader+ "
         f"{g['shader_n']:.0f} {g['progshader_ms']:.0f}ms",
+        *([f"  tbuf: {g['tbuf_n']:.0f} GL buffers made {g['tbuf_mb']:.1f}MB {g['tbuf_ms']:.1f}ms of transient buffer updates "
+           f"({g['tbuf_n'] / max(g['frames'], 1):.2f} a frame)"] if g.get("tbuf_seen") else []),
         f"  io: open {g['open_n']:.0f} {g['open_ms']:.1f}ms" +
         (f" (failed {g['open_failed']:.0f})" if g.get("open_failed_seen") else "") + f" stat {g['stat_n']:.0f} {g['stat_ms']:.1f}ms extract "
         f"{g['extract_n']:.0f} {g['extract_mb']:.1f}MB {g['extract_ms']:.0f}ms reads {g['read_n']:.0f} "

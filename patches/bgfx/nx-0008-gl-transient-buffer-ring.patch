@@ -1,0 +1,276 @@
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index fc424ab28..634e36ad6 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -31,6 +31,11 @@ extern "C" { int bgfx_nx_gl_nofinish = 0; }
+ // The host sets it once, before the game thread starts; a buffer reads it at its first dynamic update. No other
+ // renderer reads it.
+ extern "C" { int bgfx_nx_gl_bufring = 0; }
++// ff7-recomp-nx nx-0008 (FF7_GL_TRANSIENT_RING, Switch 1's OpenGL ES): non-zero, the OpenGL renderer writes each frame's
++// transient vertex and index buffer through a ring of 3 GL buffers sized to the bytes used (renderer_gl.h
++// NxTransRingGL), not by deleting and making the whole buffer. The host sets it once, before the game thread starts;
++// the renderer reads it at each such update. No other renderer reads it.
++extern "C" { int bgfx_nx_gl_tring = 0; }
+ // ff7-recomp-nx nx-0006: the frame number the last Context::frame returned (the API thread writes it; the host reads it
+ // on that thread right after bgfx::frame). The render thread's submit event (4) carries the same number for the frame
+ // it renders, and each resource command is timed by type (20/21, a: its CommandBuffer::Enum), so the host can pair a
+diff --git a/src/renderer_gl.cpp b/src/renderer_gl.cpp
+index 25aa1e4b3..fe3128891 100644
+--- a/src/renderer_gl.cpp
++++ b/src/renderer_gl.cpp
+@@ -23,6 +23,9 @@ extern "C" void (*bgfx_nx_perf)(int _ev, uint32_t _a, uint32_t _b);
+ // ff7-recomp-nx nx-0007 (FF7_GL_BUFRING): non-zero, dynamic buffer updates go through a ring (renderer_gl.h
+ // NxBufRingGL); read at each buffer's first dynamic update.
+ extern "C" int bgfx_nx_gl_bufring;
++// ff7-recomp-nx nx-0008 (FF7_GL_TRANSIENT_RING): non-zero, each frame's transient buffer updates go through a ring
++// (renderer_gl.h NxTransRingGL); read at each such update.
++extern "C" int bgfx_nx_gl_tring;
+ #endif // BX_PLATFORM_NX
+ 
+ namespace bgfx { namespace gl
+@@ -140,6 +143,126 @@ namespace bgfx { namespace gl
+ 		_ring = NULL;
+ 	}
+ 
++	// ff7-recomp-nx nx-0008 (FF7_GL_TRANSIENT_RING): the slot of _ring that is current, made or grown to hold _need
++	// bytes; returns the bytes of storage it made (0: it held them already). Slot 0 starts as the buffer's own GL buffer,
++	// made full size at the buffer's creation and never drawn from: its storage is made again, smaller, at the first call.
++	static uint32_t nxTransRingSlot(NxTransRingGL& _ring, GLenum _target, uint32_t _bufSize, uint32_t _need)
++	{
++		const uint8_t cur = _ring.m_cur;
++		if (0 != _ring.m_id[cur]
++		&&  _ring.m_size[cur] >= _need)
++		{
++			return 0;
++		}
++
++		const uint32_t size = bx::min<uint32_t>(_bufSize, bx::alignUp(_need, 1<<18) );
++		if (0 == _ring.m_id[cur])
++		{
++			GL_CHECK(glGenBuffers(1, &_ring.m_id[cur]) );
++		}
++		GL_CHECK(glBindBuffer(_target, _ring.m_id[cur]) );
++		GL_CHECK(glBufferData(_target, size, NULL, GL_DYNAMIC_DRAW) );
++		GL_CHECK(glBindBuffer(_target, 0) );
++		_ring.m_size[cur] = size;
++		return size;
++	}
++
++	GLuint nxTransRingUpdate(NxTransRingGL*& _ring, GLuint _id, GLenum _target, uint32_t _bufSize, uint32_t _size, const void* _data, uint32_t* _made, uint32_t* _madeBytes)
++	{
++		*_made      = 0;
++		*_madeBytes = 0;
++		_size = bx::min<uint32_t>(_size, _bufSize);
++		if (0 == _size)
++		{
++			return NULL == _ring ? _id : _ring->m_id[_ring->m_cur];   // nothing to write: the frame draws nothing from it
++		}
++
++		if (NULL == _ring)
++		{
++			_ring = (NxTransRingGL*)bx::alloc(g_allocator, sizeof(NxTransRingGL) );
++			bx::memSet(_ring, 0, sizeof(NxTransRingGL) );
++			_ring->m_id[0] = _id;   // slot 0: the buffer's own; m_size[0] 0, its storage is made again below
++		}
++
++		NxTransRingGL& ring = *_ring;
++		if (ring.m_used
++		&&  ring.m_frame != s_nxBufFrame)
++		{
++			// a new frame: the GL buffers the last 2 frames drew from may still be read by the GPU
++			ring.m_cur = uint8_t( (ring.m_cur + 1) % 3);
++		}
++		ring.m_used  = true;
++		ring.m_frame = s_nxBufFrame;
++
++		const uint32_t madeBytes = nxTransRingSlot(ring, _target, _bufSize, _size);
++		*_madeBytes = madeBytes;
++		*_made      = 0 != madeBytes ? 1 : 0;
++
++		GL_CHECK(glBindBuffer(_target, ring.m_id[ring.m_cur]) );
++		GL_CHECK(glBufferSubData(_target, 0, _size, _data) );
++		GL_CHECK(glBindBuffer(_target, 0) );
++		return ring.m_id[ring.m_cur];
++	}
++
++	void nxTransRingDestroy(NxTransRingGL*& _ring)
++	{
++		for (uint32_t ii = 0; ii < 3; ++ii)
++		{
++			if (0 != _ring->m_id[ii])
++			{
++				GL_CHECK(glDeleteBuffers(1, &_ring->m_id[ii]) );
++			}
++		}
++		bx::free(g_allocator, _ring);
++		_ring = NULL;
++	}
++
++	// The perf hook's events 22 and 23 (FF7R_PERF_RT_TBUF_BEGIN / _END): one transient buffer's update. End: a the GL
++	// buffers it made, b their bytes. Stock bgfx makes one (the whole buffer) per update; the ring makes one now and then.
++	static void nxTransPerf(int _ev, uint32_t _a, uint32_t _b)
++	{
++		void (*nxPerf)(int, uint32_t, uint32_t) = __atomic_load_n(&bgfx_nx_perf, __ATOMIC_ACQUIRE);
++		if (NULL != nxPerf)
++		{
++			nxPerf(_ev, _a, _b);
++		}
++	}
++
++	// The render frame's update of its transient index buffer (_size bytes): through the buffer's ring when it has one
++	// or FF7_GL_TRANSIENT_RING is on, else bgfx's own (the buffer deleted and made again).
++	static void nxTransIbUpdate(IndexBufferGL& _ib, uint32_t _size, void* _data)
++	{
++		uint32_t made = 1, madeBytes = _ib.m_size;
++		nxTransPerf(22, 0, 0);
++		if (NULL != _ib.m_nxTRing
++		|| 0 != __atomic_load_n(&bgfx_nx_gl_tring, __ATOMIC_RELAXED) )
++		{
++			_ib.m_id = nxTransRingUpdate(_ib.m_nxTRing, _ib.m_id, GL_ELEMENT_ARRAY_BUFFER, _ib.m_size, _size, _data, &made, &madeBytes);
++		}
++		else
++		{
++			_ib.update(0, _size, _data, true);
++		}
++		nxTransPerf(23, made, madeBytes);
++	}
++
++	// ... and of its transient vertex buffer (which also holds the instance data).
++	static void nxTransVbUpdate(VertexBufferGL& _vb, uint32_t _size, void* _data)
++	{
++		uint32_t made = 1, madeBytes = _vb.m_size;
++		nxTransPerf(22, 0, 0);
++		if (NULL != _vb.m_nxTRing
++		|| 0 != __atomic_load_n(&bgfx_nx_gl_tring, __ATOMIC_RELAXED) )
++		{
++			_vb.m_id = nxTransRingUpdate(_vb.m_nxTRing, _vb.m_id, _vb.m_target, _vb.m_size, _size, _data, &made, &madeBytes);
++		}
++		else
++		{
++			_vb.update(0, _size, _data, true);
++		}
++		nxTransPerf(23, made, madeBytes);
++	}
++
+ 	// ff7-recomp-nx nx-0006 (FF7_PERF): the GPU timer's rate check, once per run on the render thread. About 3 s after
+ 	// the first flip the hook sees, and again at least 5 s later, it reads GL_TIMESTAMP (glGetInteger64v: event 18, the
+ 	// value as a: low 32 bits, b: high 32 bits; the host stamps its CPU counter when the event arrives) and issues a
+@@ -6474,6 +6597,11 @@ namespace bgfx { namespace gl
+ 			nxBufRingDestroy(m_nxRing);   // ff7-recomp-nx nx-0007: m_id is one of its GL buffers
+ 			return;
+ 		}
++		if (NULL != m_nxTRing)
++		{
++			nxTransRingDestroy(m_nxTRing);   // ff7-recomp-nx nx-0008: m_id is one of its GL buffers
++			return;
++		}
+ #endif // BX_PLATFORM_NX
+ 		GL_CHECK(glDeleteBuffers(1, &m_id) );
+ 	}
+@@ -6487,6 +6615,11 @@ namespace bgfx { namespace gl
+ 			nxBufRingDestroy(m_nxRing);   // ff7-recomp-nx nx-0007: m_id is one of its GL buffers
+ 			return;
+ 		}
++		if (NULL != m_nxTRing)
++		{
++			nxTransRingDestroy(m_nxTRing);   // ff7-recomp-nx nx-0008: m_id is one of its GL buffers
++			return;
++		}
+ #endif // BX_PLATFORM_NX
+ 		GL_CHECK(glDeleteBuffers(1, &m_id) );
+ 	}
+@@ -9236,14 +9369,22 @@ namespace bgfx { namespace gl
+ 		{
+ 			BGFX_PROFILER_SCOPE("bgfx/Update transient index buffer", kColorResource);
+ 			TransientIndexBuffer* ib = _render->m_transientIb;
++#if BX_PLATFORM_NX
++			nxTransIbUpdate(m_indexBuffers[ib->handle.idx], _render->m_iboffset, ib->data);   // ff7-recomp-nx nx-0008
++#else
+ 			m_indexBuffers[ib->handle.idx].update(0, _render->m_iboffset, ib->data, true);
++#endif // BX_PLATFORM_NX
+ 		}
+ 
+ 		if (0 < _render->m_vboffset)
+ 		{
+ 			BGFX_PROFILER_SCOPE("bgfx/Update transient vertex buffer", kColorResource);
+ 			TransientVertexBuffer* vb = _render->m_transientVb;
++#if BX_PLATFORM_NX
++			nxTransVbUpdate(m_vertexBuffers[vb->handle.idx], _render->m_vboffset, vb->data);   // ff7-recomp-nx nx-0008
++#else
+ 			m_vertexBuffers[vb->handle.idx].update(0, _render->m_vboffset, vb->data, true);
++#endif // BX_PLATFORM_NX
+ 		}
+ 
+ 		_render->sort();
+diff --git a/src/renderer_gl.h b/src/renderer_gl.h
+index b1f3c3bb4..41b2e637a 100644
+--- a/src/renderer_gl.h
++++ b/src/renderer_gl.h
+@@ -1414,6 +1414,35 @@ namespace bgfx { namespace gl
+ 	void nxBufRingDestroy(NxBufRingGL*& _ring);
+ #endif // BX_PLATFORM_NX
+ 
++#if BX_PLATFORM_NX
++	// ff7-recomp-nx nx-0008 (FF7_GL_TRANSIENT_RING, Switch 1's OpenGL ES): a Frame's transient vertex or index buffer, which
++	// bgfx updates at the start of each render frame that uses it (its used bytes, the rest of the buffer discarded),
++	// is written through a ring of 3 GL buffers. Stock bgfx deletes the GL buffer and makes a new one of the whole
++	// size (6 MB vertex, 2 MB index) in each such frame, and a buffer that size is slow to make on nouveau. The first
++	// write of a render frame moves on to the next GL buffer, so a GL buffer is written at least 3 render frames after
++	// the frame it was drawn from in (the same bound as nx-0007: the GPU is at most 2 frames behind), and in fact later
++	// (each Frame has its own transient buffers, so one is used in every second frame at most). The GL buffers are made
++	// at the first use, sized to the bytes used (rounded up to 256 KB) and grown when a frame uses more; the buffer's
++	// own GL buffer (made full size at its creation) is slot 0, and its storage is made again at that size at the first
++	// write, before it was ever drawn from. Nothing is kept in a CPU copy: bgfx's own copy (the frame's
++	// TransientVertexBuffer data) is the source of each write, and what a frame does not use is never read.
++	struct NxTransRingGL
++	{
++		GLuint   m_id[3];     // the GL buffers (0: not made yet)
++		uint32_t m_size[3];   // their sizes (slot 0 starts at 0: its storage is made at the first write)
++		uint32_t m_frame;     // the render frame of the last write
++		uint8_t  m_cur;       // the slot drawn from
++		bool     m_used;      // written at least once
++	};
++
++	// Writes the first _size bytes of a transient buffer of _bufSize bytes whose GL buffer is _id, through *_ring (made
++	// here at the first call); returns the GL buffer to draw from in this frame. *_made and *_madeBytes: the GL
++	// buffers made or grown by this call (their storage), for FF7_PERF.
++	GLuint nxTransRingUpdate(NxTransRingGL*& _ring, GLuint _id, GLenum _target, uint32_t _bufSize, uint32_t _size, const void* _data, uint32_t* _made, uint32_t* _madeBytes);
++	// Deletes every GL buffer of *_ring (the buffer's own among them) and frees it.
++	void nxTransRingDestroy(NxTransRingGL*& _ring);
++#endif // BX_PLATFORM_NX
++
+ 	struct IndexBufferGL
+ 	{
+ 		void create(uint32_t _size, void* _data, uint16_t _flags)
+@@ -1424,6 +1453,7 @@ namespace bgfx { namespace gl
+ 			// ff7-recomp-nx nx-0007: a dynamic buffer the GPU does not write may go through a ring
+ 			m_nxRing   = NULL;
+ 			m_nxRingOk = NULL == _data && 0 == (_flags & BGFX_BUFFER_COMPUTE_READ_WRITE);
++			m_nxTRing  = NULL;   // ff7-recomp-nx nx-0008: made at the first transient update
+ #endif // BX_PLATFORM_NX
+ 
+ 			GL_CHECK(glGenBuffers(1, &m_id) );
+@@ -1465,6 +1495,7 @@ namespace bgfx { namespace gl
+ #if BX_PLATFORM_NX
+ 		NxBufRingGL* m_nxRing;   // ff7-recomp-nx nx-0007: NULL unless dynamic updates go through a ring
+ 		bool m_nxRingOk;         // ... and whether they may
++		NxTransRingGL* m_nxTRing;   // ff7-recomp-nx nx-0008: NULL unless transient updates go through a ring
+ #endif // BX_PLATFORM_NX
+ 	};
+ 
+@@ -1479,6 +1510,7 @@ namespace bgfx { namespace gl
+ 			// ff7-recomp-nx nx-0007: a dynamic buffer the GPU does not write may go through a ring
+ 			m_nxRing   = NULL;
+ 			m_nxRingOk = NULL == _data && !drawIndirect && 0 == (_flags & BGFX_BUFFER_COMPUTE_READ_WRITE);
++			m_nxTRing  = NULL;   // ff7-recomp-nx nx-0008: made at the first transient update
+ #endif // BX_PLATFORM_NX
+ 
+ 			m_target = drawIndirect ? GL_DRAW_INDIRECT_BUFFER : GL_ARRAY_BUFFER;
+@@ -1523,6 +1555,7 @@ namespace bgfx { namespace gl
+ #if BX_PLATFORM_NX
+ 		NxBufRingGL* m_nxRing;   // ff7-recomp-nx nx-0007: NULL unless dynamic updates go through a ring
+ 		bool m_nxRingOk;         // ... and whether they may
++		NxTransRingGL* m_nxTRing;   // ff7-recomp-nx nx-0008: NULL unless transient updates go through a ring
+ #endif // BX_PLATFORM_NX
+ 	};
+ 

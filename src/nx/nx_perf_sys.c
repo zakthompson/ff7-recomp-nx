@@ -16,6 +16,8 @@
  *     thread sets it at each battle's entry and end (the same battle count), and the pump logs each battle's choice;
  *   - FF7_GL_BUFRING (Switch 1; independent of FF7_PERF; default 1): bgfx writes each dynamic buffer update through a
  *     ring of 3 GL buffers while bgfx_nx_gl_bufring (patches/bgfx/nx-0007) is set: set once here;
+ *   - FF7_GL_TRANSIENT_RING (Switch 1; independent of FF7_PERF; default 1): bgfx writes each frame's transient buffer
+ *     update through a ring of 3 GL buffers while bgfx_nx_gl_tring (patches/bgfx/nx-0008) is set: set once here;
  *   - FF7_BATTLE_CLOCK (S1c Task 14, Switch 1; independent of FF7_PERF; default 2): the battle clock policy. The game
  *     thread decides each drawn frame which configuration the battle wants (nx_perf.h nx_bclk: the battle count above,
  *     and whether the frame was late, from its interval and the frame limiter's stamps) and publishes it in one atomic;
@@ -479,6 +481,42 @@ void nx_perf_bufring_setup(void)
     else
         nx_logf("nx: perf: bufring: FF7_GL_BUFRING=0: stock: bgfx writes each dynamic buffer update into its one GL "
                 "buffer (it waits while the GPU draws from it)");
+#endif
+}
+
+/* ---- FF7_GL_TRANSIENT_RING: bgfx's transient buffer updates through a ring of 3 GL buffers (Switch 1) ---- */
+
+/* patches/bgfx/nx-0008 (bgfx.cpp): non-zero, the OpenGL renderer writes each frame's transient vertex and index buffer
+ * through a ring; read at each such update, so it is set once, here, before the game thread starts */
+extern int bgfx_nx_gl_tring;
+
+void nx_perf_tring_setup(void)
+{
+    const char *e = getenv("FF7_GL_TRANSIENT_RING");
+#ifdef __SWITCH2__
+    if (e && *e)
+        nx_logf("nx: perf: tring: FF7_GL_TRANSIENT_RING=%s: ignored: Switch 2 renders with Vulkan (no OpenGL buffers)", e);
+#else
+    int v = NX_PERF_TRING_DEFAULT;
+    const char *how = " (Switch 1's default)";
+    if (!e || !*e) {
+        how = " (unset: Switch 1's default)";
+    } else {
+        v = nx_perf_bufring_parse(e);
+        if (v < 0) {
+            nx_logf("nx: perf: tring: FF7_GL_TRANSIENT_RING=%s: not understood (0 or 1)", e);
+            v = NX_PERF_TRING_DEFAULT;
+        } else {
+            how = "";
+        }
+    }
+    __atomic_store_n(&bgfx_nx_gl_tring, v, __ATOMIC_RELAXED);
+    if (v)
+        nx_logf("nx: perf: tring: FF7_GL_TRANSIENT_RING=1%s: bgfx writes each frame's transient vertex/index buffer "
+                "through a ring of 3 GL buffers sized to the bytes used (no 8 MB of buffers made per frame)", how);
+    else
+        nx_logf("nx: perf: tring: FF7_GL_TRANSIENT_RING=0: stock: bgfx deletes and makes its 6 MB + 2 MB transient "
+                "buffers in every frame that uses one");
 #endif
 }
 

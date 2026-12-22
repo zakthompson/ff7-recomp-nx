@@ -243,6 +243,7 @@ int main(int argc, char **argv)
     nx_perf_bclk_setup();  /* FF7_BATTLE_CLOCK (S1c Task 14, Switch 1): the battle clock policy, after the experiment */
     nx_perf_nofinish_setup();   /* FF7_GL_NOFINISH (S1c, Switch 1): bgfx's glFinish after the swap, after the apm one */
     nx_perf_bufring_setup();    /* FF7_GL_BUFRING (S1c Task 9, Switch 1): bgfx's dynamic buffers through a ring of 3 */
+    nx_perf_tring_setup();      /* FF7_GL_TRANSIENT_RING (S1c Task 31, Switch 1): bgfx's transient buffers through a ring of 3 */
     test_crash_check();
 
     Thread th;

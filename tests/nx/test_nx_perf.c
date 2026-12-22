@@ -84,6 +84,13 @@ static int test_res_io_lines(void)
     m->tex_aside = 25u << 20;
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     CHECK(HAS(buf, "reads 2 2.2MB 14ms max 8ms decode 1 26ms | kept 2 3.5MB, aside 25.0MB\n"));
+    /* bgfx nx-0008: the transient buffers' GL buffers made (n, storage) and the time of their updates; before kept */
+    nx_perf_io_add(&m->tbuf_rt, 100, 6u << 20);      /* an update that made the 6 MB vertex buffer ... */
+    nx_perf_io_add(&m->tbuf_rt, 5700, 2u << 20);     /* ... and one that made the 2 MB index buffer */
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "max 8ms decode 1 26ms | tbuf+ 2 8.0MB 5.8ms | kept 2 3.5MB, aside 25.0MB\n"));
+    m->tbuf_rt = (nx_perf_io){ 0 };                  /* none: no tbuf part */
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && !HAS(buf, "tbuf"));
     m->tex_kept = (nx_perf_io){ 0 };                 /* only kept ones aside: said too (the memory they hold) */
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     CHECK(HAS(buf, "decode 1 26ms | kept 0 0.0MB, aside 25.0MB\n"));
@@ -477,6 +484,8 @@ static int test_bufring(void)
     CHECK(nx_perf_bufring_parse("10") == -1 && nx_perf_bufring_parse("01") == -1 && nx_perf_bufring_parse(NULL) == -1);
     /* Switch 1's defaults (S1c Task 9): the ring on, glFinish skipped on every frame */
     CHECK(NX_PERF_BUFRING_DEFAULT == 1 && NX_PERF_NOFINISH_DEFAULT == NX_PERF_NOFINISH_ALL);
+    /* FF7_GL_TRANSIENT_RING (S1c Task 31) reads the same 0 or 1, on by default on Switch 1 */
+    CHECK(NX_PERF_TRING_DEFAULT == 1);
     CHECK(nx_perf_nofinish_skip(NX_PERF_NOFINISH_DEFAULT, 0, 0) && nx_perf_nofinish_skip(NX_PERF_NOFINISH_DEFAULT, 1, 1));
     return 0;
 }

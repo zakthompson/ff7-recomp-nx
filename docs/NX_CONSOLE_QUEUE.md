@@ -1468,7 +1468,7 @@ time. The aim is 60 at every camera angle.
   ... for switch1`. No shader and no other card file changed since Q-S1c-16's card; `--push-only --out build/q-switch1` sends
   what differs.
 - **Card (Claude, over FTP):** as Q-S1c-16's card step (the world map save in slot 2, the logs moved aside, the copies kept,
-  "Shadow detail" at "Default (Low)", no key files touched). `config/env.txt`: `FF7_PERF=1` and the boot's line below; no
+  "Shadow detail" at "Default (Low)", no key files touched). `config/env.txt`: `FF7_PERF=1` and the boot's lines below; no
   `FF7_LIGHT_LEAN` and no other `FF7_*` test line.
 - **The tester's steps.** Q-S1c-13's, its safety rules included (no save state on the map, never save over slot 1, no docking
   during a boot, HOME only where that entry says). Only the external world mesh mod on, but for boot 4.
@@ -1476,7 +1476,7 @@ time. The aim is 60 at every camera angle.
   | Boot | Setting | Who sets it |
   |---|---|---|
   | 1 | none | - |
-  | 2, short | `FF7_WORLDMESH_HORIZON=0` and `FF7_WORLDMESH_MERGE=0` in `config/env.txt` | Claude, over FTP |
+  | 2, short | `FF7_WORLDMESH_HORIZON=0`, `FF7_WORLDMESH_MERGE=0` and `FF7_GL_TRANSIENT_RING=0` in `config/env.txt` | Claude, over FTP |
   | 3 (Q-S1c-16's) | those lines out, and `"ffnx_extra": {"enable_lighting": "false"}` in `config/launcher.json` | Claude, over FTP |
   | 4 (Q-S1c-16's) | the mesh mod off, `"ffnx_extra": {"enable_lighting": "true"}` | the tester (Mods), Claude (FTP) |
 
@@ -1487,9 +1487,12 @@ time. The aim is 60 at every camera angle.
      you turn, flickering where two pieces of ground meet, shadows that vanish. Say how smooth it feels.
   3. One battle and back: count how long the map takes to return. The town (Kalm) and back, the same. In the town and in
      the battle look at the shadows and faces once more (Q-S1c-16's boot 2).
+     Back on the map, open the quick menu (hold Minus, press Plus) and leave it open for ten seconds, then close it (Task 31's
+     transient buffers: the menu is what draws with them).
   4. Quit to launcher, Exit, ftpd, "boot 1 done".
   5. Boot 2, five minutes: the usual walk, one full turn at the usual camera, one with the horizon in view. It should be as slow
-     there as before. Say if anything was on the screen that boot 1 did not show, and where.
+     there as before. Say if anything was on the screen that boot 1 did not show, and where. On the map open the quick menu for
+     ten seconds here too (hold Minus, press Plus), as in boot 1.
   6. Boot 3: a minute on the map with a full camera turn, and one looking at the horizon. Cloud should be lit from above, whatever
      way the camera looks. He has no round shadow there.
   7. Boot 4: a minute on the game's own map with Advanced lighting on, with a full camera turn. No picture of it exists yet: say
@@ -1506,6 +1509,18 @@ time. The aim is 60 at every camera angle.
     and shadow, up to about 1,450+190 here).
     `draws` (all of them) with `rt submit`: about 0.7 + 0.0227 x draws ms is what the old draws cost; joined ones may
     cost less, as they set nothing but their range. `gpu`, `undrawn`, `present`, `lit`.
+  - Task 31 (`patches/bgfx/nx-0008`, strings checked against it and `src/nx/nx_perf_sys.c` on 2026-12-22), nx.log, once at start:
+    boot 1 `nx: perf: tring: FF7_GL_TRANSIENT_RING=1 (unset: Switch 1's default): bgfx writes each frame's transient vertex/index
+    buffer through a ring of 3 GL buffers sized to the bytes used (no 8 MB of buffers made per frame)`; boot 2 `nx: perf: tring:
+    FF7_GL_TRANSIENT_RING=0: stock: bgfx deletes and makes its 6 MB + 2 MB transient buffers in every frame that uses one`. The
+    window's `res:` line of mode 2 (the map) ends with `| tbuf+ <n> <MB>MB <ms>ms` in every window where a frame used a transient
+    buffer: n is the GL buffers made, MB their storage, ms the time of those updates on the render thread. Boot 2 (stock): n is
+    2 for each frame the quick menu, a banner or a booster icon was drawn in, 8 MB each pair (the ten seconds of the menu: 600
+    frames, 1,200 buffers, 4,800 MB), and the ms is the cost the ring saves (inferred 5.9 ms a frame, never measured).
+    Boot 1 (ring): n is a handful over the whole run (the first frame of each of the two Frame's buffers makes 3 and then grows,
+    so under about 40 in all), MB well under 100, and ms a fraction of boot 2's. n growing with the frames in boot 1 means the ring
+    is not holding. `tools/nx/perf_report.py` prints the `tbuf:` line with the GL buffers made a frame. Look at the quick menu
+    in both boots: text and boxes whole, nothing flickering or one frame late.
   - Boot 1 against boot 2 in the same view: `rt submit`, `gpu`, frames undrawn. `tools/nx/perf_report.py logs/nx.log` has both
     `wmesh` columns.
   - Q-S1c-16's: no shader error in the `bgfx OpenGL ES trace`; `FF7_LIGHT_LEAN: a draw needs FFNx's full program: ...` in

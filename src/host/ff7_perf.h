@@ -184,6 +184,8 @@ enum {
                                                              taken when the event arrives; then a query counter issued */
     FF7R_PERF_RT_GPU_RATE_QUERY,                          /* that query's result (a: low, b: high), in point order */
     FF7R_PERF_RT_CMD_BEGIN, FF7R_PERF_RT_CMD_END,         /* one resource command (a: bgfx's CommandBuffer::Enum) */
+    FF7R_PERF_RT_TBUF_BEGIN, FF7R_PERF_RT_TBUF_END,       /* a frame's transient buffer update (OpenGL ES, nx-0008); end:
+                                                             a the GL buffers made or grown, b their bytes */
     FF7R_PERF_RT_N
 };
 void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b);

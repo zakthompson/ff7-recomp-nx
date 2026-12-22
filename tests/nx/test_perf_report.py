@@ -377,3 +377,23 @@ def test_old_logs_with_the_cpu_boost_still_parse():
     assert [(h["mode"], h["frame"]) for h in r["hitches"]] == [(3, 4091.3), (15, 3055.5)]
     out = "\n".join(mod.report(r))
     assert "hitches (a game frame or its render frame over 50 ms): 2 logged" in out
+
+
+def test_tbuf_part_of_the_res_line():
+    """bgfx nx-0008: the res line's optional "| tbuf+ N MB ms" (OpenGL ES) is summed over the windows and reported as the
+    GL buffers made a frame; a log without it (Switch 2, the builds before) reads as before and prints no such line"""
+    mod = load()
+    res = ("nx: perf: mode 0 res: tex+ 0 0.0MB 0ms (rt 0ms) upd 0 0.0MB 0ms prog+ 0 shader+ 0 0ms | io open 0 0.0ms stat 0 0.0ms "
+           "extract 0 0.0MB 0ms reads 0 0.0MB 0ms max 0ms decode 0 0ms{}")
+    mode = ("nx: perf: mode 0 n {} undrawn 0 | work 6.0/9.0 limit 2.0 bgfx.frame 8.0/9.0 | rt submit 1.0/2.0 flip 1.0/2.0 "
+            "cmds 0.3/0.5 waitSubmit 2.0 | gpu -/- | draws 100")
+    interp = "nx: perf: mode 0 interp: 0 fn 0 calls 0 steps 0.0ms max 0.0ms"
+    lines = [mode.format(100), res.format(" | tbuf+ 200 1600.0MB 590.5ms"), interp,
+             mode.format(100), res.format(" | tbuf+ 4 3.0MB 0.8ms"), interp]
+    r = mod.analyse(lines)
+    g = r["modes"][0]["-"]
+    assert (g["tbuf_n"], g["tbuf_mb"], g["tbuf_ms"]) == (204, 1603.0, 591.3)
+    out = "\n".join(mod.report(r))
+    assert "tbuf: 204 GL buffers made 1603.0MB 591.3ms of transient buffer updates (1.02 a frame)" in out
+    r = mod.analyse([mode.format(100), res.format(""), interp])
+    assert "tbuf:" not in "\n".join(mod.report(r))
