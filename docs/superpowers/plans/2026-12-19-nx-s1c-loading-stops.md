@@ -997,3 +997,44 @@ rule would also take a GPU-late frame in a big effect for a load.
 **Check:** nx pure tests, perf_report tests, nx_check fast, the Switch 1 game build with its A57 scan and exit guard,
 the Switch 2 link, the cache-key diff.
 **Commit:** "nx: CPU boost while a frame is stalled on loading (FF7_LOAD_BOOST, off by default)".
+
+## Addendum 10 (2026-12-21): the world map at 60 FPS [Switch 1; runtime, every console]
+
+Q-S1c-13's first boot measured the stock world map on Switch 1: 25-27.7 ms of game-thread work a frame in the open, the
+GPU at about 9.5 ms, 36-45 FPS, the game at 62-78% speed. 82-88% of the work is one game function, 0x751EFC, which
+transforms the terrain on the CPU in x87 code; the lift runs it at about 10 host instructions per x86 instruction
+(`.superpowers/sdd/s1c/analysis-worldmap-cpu.md`, local). With an external world mesh and lighting off the game thread
+needs 20-33 ms, so it is the limit there too.
+
+### Task 22: Native world map terrain [nx; no lift or compile key]
+
+**Files:** a new `src/host/ff7_world_native.{c,h}` (or beside the other overrides: follow the existing pattern), its
+install where the other overrides are installed, a pure test under `tests/`, `tools/run_headless_mac.sh` if the comparison
+needs a switch, `docs/NX_NOTES.md`, `docs/NX_CONSOLE_QUEUE.md`.
+
+1. **Native versions, bit-exact:** 0x75F0AD (transform and bend a block's vertices) and 0x75F263 (transform again, project,
+   on-screen flags); a native reject loop in front of 0x75F68C that calls the lifted function for each surviving triangle;
+   0x68DAE1 and 0x66CFE8 where 0x75F68C reaches them often enough to pay for the override lookup. Same results in every
+   byte the game can read afterwards: arrays, matrices, and any register, flag or x87 state a caller reads.
+2. **Patched code:** each native function checks, once per install and again whenever the code may have changed, that the
+   guest bytes it replaces are ones it knows; otherwise the lifted function runs, with one line saying so. Known variants:
+   the game's own; FFNx's widescreen operands (0x75F271, 0x75F283, 0x75F289: read them, do not assume them); FFNx's
+   external world mesh option (0x75F1A7, 0x75F234, 0x75F252). A mod's hext on these ranges falls back.
+3. **With an external world mesh on:** find out what of 0x751EFC's output is still used (the mesh draws the ground). Give
+   that variant the same native speed. If part of the work is proven to have no reader, skip it; if there is doubt, keep it.
+4. **Fall back** to the lifted function also where the analysis says the native one does not cover it (0x75F68C with
+   0xE36110 not 0; 0x75F0AD with a negative second argument).
+5. **Knob `FF7_WORLD_NATIVE`** (1 by default, 0 = lifted, one line per run), and a check mode for the Mac run that runs
+   both and compares, off by default and with no cost when off.
+6. **All maps:** the overworld, the underwater map and the snow map use the same functions; the comparison covers what the
+   headless run can reach, and random inputs cover the rest (block positions, camera heights, heights of vehicles).
+7. **Counters (FF7_PERF):** in world map windows, the ms spent in 0x751EFC and the blocks processed.
+
+**Tests:** native against lifted on random and recorded inputs, every output byte; the byte check's variants and the
+fallback; the knob. **Check:** the headless world map (no mod; external mesh; lighting off; knob 0) with instruction counts
+before and after, nx pure tests, nx_check fast, the Switch 1 game build with its A57 scan and exit guard, the Switch 2
+link, the cache-key diff.
+**Aim:** at most 12 ms of game-thread work on the console in the open map, with and without an external mesh.
+**Queue Q-S1c-15:** the stock map and the mesh mod with lighting off, the same walk as Q-S1c-13, the knob at 1; one more boot
+at 0 only if something looks wrong. "Do not touch prod.keys, title.keys or other key files on the card."
+**Commit:** "nx: the world map's terrain transform runs natively".
