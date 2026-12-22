@@ -8,7 +8,8 @@ effect, FF7_GL_NOFINISH every window with "finish keep|skip|mixed"; untagged win
 undrawn frames; for work, limit, bgfx.frame, rt submit, flip, swap, finish, cmds, waitSubmit and gpu the
 frame-weighted average and the p95 of the windows' maxima; the render thread's swap-to-swap intervals per bucket;
 an external world
-mesh's copies drawn (kept, shadow; S1c Task 19); resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
+mesh's copies drawn (kept, shadow; S1c Task 19); a field's frame split into its background tiles, its models and FFNx's
+drawing of them, with the work of an undrawn frame (S1c Task 34), and FF7_FIELD_NATIVE=alt's two turns side by side; resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
 the sys lines (clocks and apm configurations seen, cpu% and idle% averages, the render thread's cores, the audio mix,
 underruns), the GPU timer's rate check, the experiments' own lines, Switch 1's battle clock (FF7_BATTLE_CLOCK and
 FF7_MAP_CLOCK, S1c Tasks 14 and 36: its "nx: battle clock: ..." lines and a summary per battle and per visit to the lit
@@ -41,8 +42,9 @@ MODE_RE = re.compile(
     r") waitSubmit (?P<wait_submit>" + AVG + r") \| gpu (?P<gpu>" + STAT + r") \| draws (?P<draws>-|\d+)"
     r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?(?: \| wmesh kept (?P<wkept>\d+) shadow (?P<wshadow>\d+) of (?P<wof>\d+)(?: draws (?P<wdraws>\d+)\+(?P<wsdraws>\d+))?)?"
     r"(?: \| terrain (?P<terrain>" + STAT + r") blocks (?P<tblocks>[\d.]+))?"
-    r"(?: \| lit (?P<lset>lean|ffnx|both): lean (?P<llean>[\d.]+) full (?P<lfull>[\d.]+) box (?P<lbox>\d+))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
-    r"(?: \| finish (?P<fin>skip|keep|mixed))?\s*$")
+    r"(?: \| lit (?P<lset>lean|ffnx|both): lean (?P<llean>[\d.]+) full (?P<lfull>[\d.]+) box (?P<lbox>\d+))?"
+    r"(?: \| field tiles (?P<ftiles>\d+) (?P<ftms>[\d.]+) models (?P<fmodels>\d+)/(?P<fparts>\d+) (?P<fmms>[\d.]+) draw (?P<fdms>[\d.]+) undrawn (?P<fund>" + AVG + r"))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
+    r"(?: \| finish (?P<fin>skip|keep|mixed))?(?: \| native (?P<nat>on|off|mixed))?\s*$")
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
     r"prog\+ (\d+) shader\+ (\d+) (\d+)ms \| io open (\d+) ([\d.]+)ms(?: \(failed (\d+)\))? stat (\d+) ([\d.]+)ms extract (\d+) ([\d.]+)MB "
@@ -110,7 +112,7 @@ def p95(values):
 
 
 def new_group():
-    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "wmesh_draws": [], "terrain": [], "lit": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
+    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "wmesh_draws": [], "terrain": [], "lit": [], "field": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
          "interp_ms": 0.0, "interp_max": 0.0, "fn_lost": 0, "present": [0] * len(PRESENT)}
     for k in TIMED:
         g[k] = {"wsum": 0.0, "w": 0, "maxes": []}
@@ -130,6 +132,27 @@ def tag_head(tag):
     if tag == "-":
         return ""
     return f" {tag}" if tag.startswith("finish") else f" apm {tag}"
+
+
+FIELD_KEYS = ("tiles", "tiles_ms", "models", "parts", "models_ms", "draw_ms")
+
+
+def field_row(m, frames):
+    """a field window's frame split (S1c Task 34), or None: its averages are per game frame, drawn or not"""
+    if not m.group("ftiles"):
+        return None
+    undrawn = int(m.group("undrawn"))
+    row = dict(zip(FIELD_KEYS, (float(m.group(k)) for k in ("ftiles", "ftms", "fmodels", "fparts", "fmms", "fdms"))))
+    return dict(row, game_frames=frames + undrawn, undrawn=undrawn, undrawn_ms=(stat(m.group("fund")) or (None,))[0])
+
+
+def field_avg(rows):
+    """the rows' averages, weighted by game frames; undrawn_ms by the undrawn frames (None: there were none)"""
+    n = sum(r["game_frames"] for r in rows)
+    out = {k: sum(r[k] * r["game_frames"] for r in rows) / max(n, 1) for k in FIELD_KEYS}
+    und = [r for r in rows if r["undrawn_ms"] is not None and r["undrawn"]]
+    out["undrawn_ms"] = sum(r["undrawn_ms"] * r["undrawn"] for r in und) / sum(r["undrawn"] for r in und) if und else None
+    return out
 
 
 def add_mode_line(g, m, frames):
@@ -154,6 +177,9 @@ def add_mode_line(g, m, frames):
     if m.group("lset"):
         g["lit"].append((frames, m.group("lset"), float(m.group("llean")), float(m.group("lfull")), int(m.group("lbox")),
                          *((stat(m.group(k)) or (0.0,))[0] for k in ("gpu", "submit", "work"))))
+    row = field_row(m, frames)
+    if row:
+        g["field"].append(row)
     if m.group("present") and m.group("present") != "-":
         for i, v in enumerate(m.group("present").split("/")):
             g["present"][i] += int(v)
@@ -240,6 +266,7 @@ def analyse(lines, start=None, end=None):
     sys_lines, apm_lines, fin_lines, gpu_lines = [], [], [], []
     bclk_lines, bclk_battles, bclk_visits = [], [], []
     hitches, hitches_lost = [], 0
+    native = []   # FF7_FIELD_NATIVE=alt's windows: mode, turn, frames, work, the field split
     current = {}   # mode -> the groups its latest mode line went to (its res and interp lines follow it)
     for line in lines:
         if not started:
@@ -256,6 +283,8 @@ def analyse(lines, start=None, end=None):
                       by_apm.setdefault(mode, {}).setdefault(apm, new_group()),
                       by_fin.setdefault(mode, {}).setdefault(fin or "-", new_group())]
             current[mode] = groups
+            if m.group("nat"):
+                native.append((mode, m.group("nat"), frames, (stat(m.group("work")) or (0.0,))[0], field_row(m, frames)))
             for g in groups:
                 add_mode_line(g, m, frames)
             continue
@@ -338,7 +367,7 @@ def analyse(lines, start=None, end=None):
         if m:
             gpu_lines.append(m.group(0))
     return {"modes": modes, "by_apm": by_apm, "by_finish": by_fin, "sys": sys_lines, "apm": apm_lines,
-            "finish": fin_lines, "gpu": gpu_lines, "hitches": hitches, "hitches_lost": hitches_lost,
+            "finish": fin_lines, "native": native, "gpu": gpu_lines, "hitches": hitches, "hitches_lost": hitches_lost,
             "bclk": bclk_lines, "bclk_battles": bclk_battles, "bclk_visits": bclk_visits}
 
 
@@ -390,6 +419,34 @@ def lit_text(g):
     return f", lit lean {lean:.1f} full {full:.1f}, box {g['lit'][-1][4]}"
 
 
+def field_text(g):
+    """a field's frame split (S1c Task 34): averages per game frame, FFNx's drawing taken out of the models"""
+    if not g["field"]:
+        return ""
+    a = field_avg(g["field"])
+    return (f", field tiles {a['tiles']:.0f} in {a['tiles_ms']:.1f} ms, models {a['models']:.0f}/{a['parts']:.0f} in {a['models_ms']:.1f} ms, "
+            f"draw {a['draw_ms']:.1f} ms" + (f", an undrawn frame {a['undrawn_ms']:.1f} ms" if a["undrawn_ms"] is not None else ""))
+
+
+def native_turns(rows):
+    """FF7_FIELD_NATIVE=alt: the two turns side by side per mode, from the windows that had one of them only"""
+    if not rows:
+        return []
+    out = ["native code in turns (FF7_FIELD_NATIVE=alt): mode turn windows frames | work an interval | tiles models draw undrawn, ms"]
+    for mode in sorted({r[0] for r in rows}):
+        for turn, name in (("on", "native"), ("off", "lifted")):
+            ws = [r for r in rows if r[0] == mode and r[1] == turn]
+            frames = sum(r[2] for r in ws)
+            if not frames:
+                continue
+            fields = [r[4] for r in ws if r[4]]
+            a = field_avg(fields) if fields else {}
+            out.append(f"  {mode} {name} {len(ws)} {frames} | {sum(r[2] * r[3] for r in ws) / frames:.1f} | " +
+                       " ".join(fmt(a.get(k)) for k in ("tiles_ms", "models_ms", "draw_ms", "undrawn_ms")))
+    mixed = sum(1 for r in rows if r[1] == "mixed")
+    return out + ([f"  {mixed} window(s) with both left out"] if mixed else [])
+
+
 def lit_sets(g):
     """FF7_LIGHT_LEAN=alt: the two sets' averages, from the windows that had one of them only"""
     parts = []
@@ -428,7 +485,7 @@ def group_lines(mode, tag, g):
     return [
         f"{head}: {g['windows']} windows, {g['frames']} frames, undrawn {g['undrawn']}, draws {draws}" +
         (", wmesh kept {:.0f} shadow {:.0f} of {}".format(*(sum(w[k] for w in g["wmesh"]) / len(g["wmesh"]) for k in (0, 1)),
-                                                          g["wmesh"][-1][2]) if g["wmesh"] else "") + wmesh_draws_text(g) + terrain_text(g) + lit_text(g),
+                                                          g["wmesh"][-1][2]) if g["wmesh"] else "") + wmesh_draws_text(g) + terrain_text(g) + lit_text(g) + field_text(g),
         f"  avg/p95 of window max (ms): {timed_text(g)}",
     ] + ([present] if present else []) + lit_sets(g) + [
         f"  res: tex+ {g['tex_n']:.0f} {g['tex_mb']:.1f}MB {g['tex_ms']:.0f}ms (rt {g['tex_rt_ms']:.0f}ms) "
@@ -631,6 +688,7 @@ def report(r):
     out.extend(battle_clock_text(r.get("bclk", []), r.get("bclk_battles", []), r.get("bclk_visits", [])))
     out.extend(battle_split(r["by_apm"]))
     out.extend(finish_split(r["by_finish"]))
+    out.extend(native_turns(r.get("native", [])))
     out.extend(hitches_text(r.get("hitches", []), r.get("hitches_lost", 0)))
     return out
 

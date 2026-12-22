@@ -212,6 +212,32 @@ def test_lit_draws():
     assert "wmesh kept 200 shadow 74 of 19683, terrain 4.0 ms (max 5.0), 20.5 blocks, lit lean 250.0 full 0.0, box 12000" in "\n".join(mod.report(r))
 
 
+def test_field_frame_split():
+    """S1c Task 34: a field's frame line split into tiles, models, FFNx's drawing and the undrawn frames; FF7_FIELD_NATIVE=alt's
+    two turns side by side, from the windows that had one of them only"""
+    mod = load()
+    line = ("nx: perf: mode 0 n {} undrawn {} | work {} limit 3.0 bgfx.frame 1.0/2.0 | rt submit 3.0/4.0 flip 1.0/2.0 "
+            "swap 1.0/2.0 finish 0.0/0.0 cmds 0.3/0.5 waitSubmit 2.0 | gpu 6.0/7.0 | draws 156 | present -{} | field tiles {} {} "
+            "models {}/{} {} draw {} undrawn {}{}")
+    r = mod.analyse([line.format(100, 100, "20.0/30.0", "", 1464, 2.4, 13, 205, 6.0, 4.0, 10.0, ""),
+                     line.format(300, 0, "12.0/20.0", " | lit lean: lean 281.0 full 0.0 box 9000", 1464, 1.2, 13, 205, 4.0, 2.0, "-", " | apm 0x92220008")])
+    text = "\n".join(mod.report(r))
+    assert "mode 0: 1 windows, 100 frames, undrawn 100, draws 156, field tiles 1464 in 2.4 ms, models 13/205 in 6.0 ms, draw 4.0 ms, an undrawn frame 10.0 ms" in text
+    assert "field tiles 1464 in 1.2 ms, models 13/205 in 4.0 ms, draw 2.0 ms\n" in text   # nothing undrawn: not said
+    assert "native code in turns" not in text
+    rows = [line.format(100, 100, "20.0/30.0", "", 1464, 2.4, 13, 205, 6.0, 4.0, 10.0, " | native off"),
+            line.format(200, 100, "14.0/22.0", "", 1464, 0.6, 13, 205, 6.0, 4.0, 8.0, " | finish skip | native on"),
+            line.format(200, 100, "16.0/22.0", "", 1464, 1.0, 13, 205, 6.0, 4.0, 9.0, " | native mixed")]
+    text = "\n".join(mod.report(mod.analyse(rows)))
+    assert "native code in turns (FF7_FIELD_NATIVE=alt): mode turn windows frames | work an interval | tiles models draw undrawn, ms" in text
+    assert "  0 native 1 200 | 14.0 | 0.6 6.0 4.0 8.0" in text
+    assert "  0 lifted 1 100 | 20.0 | 2.4 6.0 4.0 10.0" in text
+    assert "  1 window(s) with both left out" in text
+    # Task 35's turns are in battles too: no field part there
+    b = rows[1].replace("mode 0", "mode 1").split(" | field")[0] + " | native on"
+    assert "  1 native 1 200 | 14.0 | - - - -" in "\n".join(mod.report(mod.analyse([b])))
+
+
 def test_hitches_and_failed_opens():
     r = analysed(SAMPLE2)
     hs = r["hitches"]

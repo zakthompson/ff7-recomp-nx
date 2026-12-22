@@ -1,0 +1,50 @@
+diff --git a/src/ff7/field/field.cpp b/src/ff7/field/field.cpp
+index 82a143c1..b7778d73 100644
+--- a/src/ff7/field/field.cpp
++++ b/src/ff7/field/field.cpp
+@@ -41,6 +41,8 @@
+ #include "model.h"
+ #include "kawai.h"
+ 
++#include "ff7_perf.h"   // FF7Recomp nx-0033 (FF7_PERF)
++
+ #include <bit>
+ 
+ namespace ff7::field
+@@ -223,8 +225,10 @@ namespace ff7::field
+         hrc_data* model, ff7_game_obj* game)
+     {
+         KawaiModelScope scope(instance);
++        const uint64_t ff7r_perf_t0 = FF7R_PERF_ON() ? ff7r_perf_model_begin() : 0;   // FF7Recomp nx-0033 (FF7_PERF)
+         (guest::gfn<void(uint32_t, anim_header*, struc_110*, hrc_data*, ff7_game_obj*)>::from_va((uint32_t)(ff7_externals.draw_3d_model)))
+             (frame, animation, instance, model, game);
++        if (ff7r_perf_t0) ff7r_perf_model_end(ff7r_perf_t0);
+     }
+ 
+     static int splash_below_level_color(ff7_hrc_polygon_data* model, int16_t* params)
+diff --git a/src/ff7/graphics.cpp b/src/ff7/graphics.cpp
+index adf67f82..0b3309e4 100644
+--- a/src/ff7/graphics.cpp
++++ b/src/ff7/graphics.cpp
+@@ -36,6 +36,7 @@
+ #include "field/model.h"
+ 
+ #include "../external_mesh.h"
++#include "ff7_perf.h"   // FF7Recomp nx-0033 (FF7_PERF)
+ 
+ /*
+  * Most of these functions are lifted from the game with only minor changes to
+@@ -145,6 +146,13 @@ void ff7gl_field_78(struct ff7_polygon_set *polygon_set, struct ff7_game_obj *ga
+ 
+ 	if(!polygon_set->field_0) return;
+ 
++	// FF7Recomp nx-0033 (FF7_PERF): inside a field model's call this is FFNx's share of it
++	struct ff7r_part_span
++	{
++		const uint64_t t0 = FF7R_PERF_ON() ? ff7r_perf_part_begin() : 0;
++		~ff7r_part_span() { if(t0) ff7r_perf_part_end(t0); }
++	} ff7r_part;
++
+ 	if(trace_all) ffnx_trace("field_78: %s (%i groups) (0x%x)\n", polygon_set->polygon_data ? polygon_set->polygon_data->pc_name.get() : "unknown", polygon_set->numgroups, polygon_set);
+ 
+ 	matrix_set = polygon_set->matrix_set;

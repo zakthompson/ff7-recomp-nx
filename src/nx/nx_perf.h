@@ -21,6 +21,8 @@ extern "C" {
 
 /* FF7_GL_NOFINISH's state at a frame, the windows' "| finish" tag (0: the setting is not in use) */
 enum { NX_PERF_FINISH_KEEP = 1, NX_PERF_FINISH_SKIP = 2 };
+/* FF7_FIELD_NATIVE=alt's turn at a frame, the windows' "| native" tag (0: no turns) */
+enum { NX_PERF_NATIVE_ON = 1, NX_PERF_NATIVE_OFF = 2 };
 
 typedef struct { uint32_t n, max_us; uint64_t sum_us; } nx_perf_stat;
 typedef struct { uint32_t n, max_us; uint64_t sum_us, bytes; } nx_perf_io;
@@ -64,6 +66,10 @@ typedef struct nx_perf_mode {
     uint32_t lit_n[2];               /* drawn frames with lit draws (FFNx nx-0028): with FFNx's set, with the lean one */
     uint64_t lit_lean, lit_full;     /* those draws through the lean and the full program, summed over them */
     uint32_t lit_box;                /* half the side of the light's box at the last of them, units */
+    uint64_t tiles, tiles_us;        /* game thread: a field's background tiles taken, and making them (S1c Task 34) */
+    uint64_t models, parts;          /* game thread: a field's model calls, and FFNx's draws inside them */
+    uint64_t models_us, draw_us;     /* ... the time of the calls without those draws, and the draws' */
+    nx_perf_stat undrawn_work;       /* game thread: the work of a frame the catch-up skipped */
     nx_perf_stat interp;             /* outermost interpreter activations: n calls, time */
     uint64_t interp_steps;           /* instructions they executed */
     int nfns;
@@ -73,6 +79,8 @@ typedef struct nx_perf_mode {
     int apm_mixed;                   /* the configuration changed inside the window */
     int finish_tag;                  /* FF7_GL_NOFINISH: NX_PERF_FINISH_KEEP / _SKIP in effect, 0 = none tagged */
     int finish_mixed;                /* it changed inside the window */
+    int native_tag;                  /* FF7_FIELD_NATIVE=alt: NX_PERF_NATIVE_ON / _OFF, 0 = no turns */
+    int native_mixed;                /* the turn changed inside the window */
 } nx_perf_mode;
 
 typedef struct nx_perf {
@@ -100,19 +108,29 @@ void nx_perf_terrain(nx_perf_mode *m, uint64_t us, uint32_t blocks);
  * draws through the lean and the full program, half the side of the light's box. The mode's frame line then says "| lit
  * <lean|ffnx|both>: lean <n> full <n> box <units>", averages per such frame. */
 void nx_perf_lit(nx_perf_mode *m, int lean_set, uint32_t lean, uint32_t full, uint32_t box);
+/* A field's frame (S1c Task 34): its background tiles (the game's function that takes them and makes their vertices: its time
+ * and the tiles taken), a call that draws one model (its time, FFNx's draws inside it and their time), and the work of a frame
+ * the catch-up did not draw (the time since the frame before it, drawn or not, less the limiter and bgfx::frame). Mode 0's frame
+ * line then says "| field tiles <n> <ms> models <n>/<parts> <ms> draw <ms> undrawn <ms>": averages per game frame, drawn or not,
+ * the draws' time taken out of the models'; undrawn is the average of those frames alone ("-": there was none). */
+void nx_perf_field_tiles(nx_perf_mode *m, uint64_t us, uint32_t tiles);
+void nx_perf_field_model(nx_perf_mode *m, uint64_t us, uint32_t parts, uint64_t draw_us);
+void nx_perf_undrawn_work(nx_perf_mode *m, uint64_t us);
 /* An outermost interpreter activation of the function at va. */
 void nx_perf_interp(nx_perf_mode *m, uint32_t va, uint64_t us, uint64_t steps);
 /* The apm configuration in effect at a frame of this mode (0: no experiment). */
 void nx_perf_tag_apm(nx_perf_mode *m, uint32_t conf);
 /* FF7_GL_NOFINISH's state at a frame of this mode (NX_PERF_FINISH_KEEP / _SKIP; 0: not in use). */
 void nx_perf_tag_finish(nx_perf_mode *m, int finish);
+/* FF7_FIELD_NATIVE=alt's turn at a frame of this mode (NX_PERF_NATIVE_ON / _OFF; 0: no turns): "| native on|off|mixed", last. */
+void nx_perf_tag_native(nx_perf_mode *m, int turn);
 /* The present bucket (0..NX_PERF_PRESENT-1) of a swap-to-swap interval in us. */
 int nx_perf_present_bucket(uint64_t us);
 
 /* The three lines of the i-th mode seen, newline-separated, no newline at the end:
  *   nx: perf: mode M n N undrawn U | work A/X limit A bgfx.frame A/X | rt submit A/X flip A/X swap A/X finish A/X
  *             cmds A/X waitSubmit A | gpu A/X | draws D | present P1/P2/P3/P4/P5 [| apm 0xC | apm mixed]
- *             [| finish keep|skip|mixed]
+ *             [| finish keep|skip|mixed] [| native on|off|mixed]
  *   (flip is the whole flip: the swap, the glFinish and the little around them; swap and finish are "-/-" and present
  *   "-" where the renderer has no such step (Vulkan, Noop); present counts swap-to-swap intervals per bucket.)
  *   nx: perf: mode M res: tex+ N B.BMB Tms (rt Tms) upd N B.BMB Tms prog+ N shader+ N Tms | io open N Tms (failed F)

@@ -289,6 +289,40 @@ int main(void)
         CHECK(HAS(h, "hitch rt: submit 9.0 cmds 40.0 flip 1.0 | prev ") && HAS(h, " | next 10 max submit 9.0 cmds 40.0 flip 3.0 | cmds by type (+0): tex+ 1/40.0 "));
         CHECK(strstr(h, "hitch mode") && !strstr(strstr(h, "hitch mode") + 1, "hitch mode"));   /* the frame after it is none */
     }
+    /* S1c Task 34: a field's frame split. Two undrawn frames between two drawn ones: each one's work is the time since the
+     * frame before it, drawn or not, less the limiter's wait and bgfx::frame in it. In a model's call, FFNx's draws are taken
+     * out; outside of one they are nobody's */
+    {
+        static char w[16384];
+        t += 100;
+        at_ms(t); ff7r_perf_frame(0, g_now, 0, 0);
+        ff7r_perf_window_text(w, sizeof w);              /* the windows so far, emptied */
+        bgfx_frame(t, t + 2, 9000);
+        at_ms(t + 5); ff7r_perf_limit_begin();
+        at_ms(t + 8); ff7r_perf_limit_end();
+        CHECK(ff7r_perf_part_begin() == 0);
+        const uint64_t tile0 = g_now;
+        at_ms(t + 10); ff7r_perf_field_tiles(tile0, 1500);
+        const uint64_t m0 = ff7r_perf_model_begin();
+        for (int k = 0; k < 4; k++) {
+            at_ms(t + 10.5 + k); const uint64_t p0 = ff7r_perf_part_begin();
+            CHECK(p0 && ff7r_perf_part_begin() == 0);    /* a draw inside a draw: the outer one's */
+            ff7r_perf_part_end(0);
+            at_ms(t + 11 + k); ff7r_perf_part_end(p0);
+        }
+        ff7r_perf_model_end(m0);                         /* 4 ms, 2 of them draws */
+        ff7r_perf_native(1);
+        at_ms(t + 15); ff7r_perf_undrawn();              /* 15 - 2 (bgfx::frame) - 3 (the limiter) = 10 */
+        at_ms(t + 17); ff7r_perf_limit_begin();
+        at_ms(t + 18); ff7r_perf_limit_end();
+        at_ms(t + 24); ff7r_perf_undrawn();              /* 9 - 1 = 8 */
+        at_ms(t + 40); ff7r_perf_frame(0, g_now, 0, 0);  /* the drawn one: not an undrawn frame's work */
+        at_ms(t + 41); ff7r_perf_undrawn();              /* 1 */
+        at_ms(t + 56); ff7r_perf_frame(0, g_now, 0, 0);
+        CHECK(ff7r_perf_window_text(w, sizeof w) > 0);
+        CHECK(HAS(w, "mode 0 n 2 undrawn 3 | work "));
+        CHECK(HAS(w, "| field tiles 300 0.4 models 0/1 0.4 draw 0.4 undrawn 6.3 | native on\n"));   /* over 5 game frames */
+    }
     ff7_pathindex_init(0, pi_root, NULL);
     const char *const made[] = { "l", "f", "a" };
     for (int k = 0; k < 3; k++) { snprintf(p, sizeof p, "%s/%s", pi_root, made[k]); remove(p); }

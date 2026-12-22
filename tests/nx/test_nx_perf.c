@@ -177,6 +177,50 @@ static int test_lit_line(void)
     return 0;
 }
 
+/* S1c Task 34: a field's frame on its frame line: background tiles, the models without FFNx's drawing, that drawing, and the
+ * work of the frames the catch-up did not draw. Averages per game frame, drawn or not; mode 0 only */
+static int test_field_line(void)
+{
+    nx_perf_reset(&p);
+    nx_perf_mode *m = &p.m[nx_perf_slot(&p, 0)];
+    char buf[2048];
+    nx_perf_interval(m, 33300, 1000, 500, 1);        /* one drawn frame, and one undrawn frame inside its interval */
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(!HAS(buf, "field"));                       /* no tile and no model: the line as before */
+    for (int f = 0; f < 2; f++) {
+        nx_perf_field_tiles(m, 2400, 1464);
+        for (int k = 0; k < 13; k++) nx_perf_field_model(m, 600, 16, 150);
+    }
+    nx_perf_undrawn_work(m, 10200);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| present - | field tiles 1464 2.4 models 13/208 5.8 draw 1.9 undrawn 10.2\n"));   /* 13 x (0.6 - 0.15), 13 x 0.15 */
+    nx_perf_lit(m, 1, 281, 0, 9000);
+    nx_perf_tag_apm(m, 0x92220008);
+    nx_perf_tag_native(m, NX_PERF_NATIVE_ON);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "box 9000 | field tiles 1464 2.4 models 13/208 5.8 draw 1.9 undrawn 10.2 | apm 0x92220008 | native on\n"));
+    nx_perf_tag_native(m, 0);                        /* not in turns: no tag of its own */
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| native on\n"));
+    nx_perf_tag_native(m, NX_PERF_NATIVE_OFF);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| native mixed\n"));
+    /* every frame drawn: undrawn has nothing to say; the lifted turn */
+    nx_perf_reset(&p);
+    m = &p.m[nx_perf_slot(&p, 0)];
+    nx_perf_interval(m, 16600, 0, 500, 0);
+    nx_perf_field_tiles(m, 3100, 402);
+    nx_perf_tag_native(m, NX_PERF_NATIVE_OFF);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| field tiles 402 3.1 models 0/0 0.0 draw 0.0 undrawn - | native off\n"));
+    /* another mode with undrawn frames: no field part */
+    nx_perf_reset(&p);
+    m = &p.m[nx_perf_slot(&p, 1)];
+    nx_perf_interval(m, 33300, 0, 500, 1);
+    nx_perf_undrawn_work(m, 9000);
+    nx_perf_field_model(m, 600, 16, 150);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && !HAS(buf, "field"));
+    return 0;
+}
+
 static int test_interp(void)
 {
     nx_perf_reset(&p);
@@ -1230,6 +1274,7 @@ int main(void)
     fails += test_wmesh_line();
     fails += test_terrain_line();
     fails += test_lit_line();
+    fails += test_field_line();
     fails += test_interp();
     fails += test_apm_tag();
     fails += test_window_fit();

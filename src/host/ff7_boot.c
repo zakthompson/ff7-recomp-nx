@@ -29,6 +29,7 @@
 #include "ff7_boot.h"
 #include "ff7_savestate.h"
 #include "ff7_world_native.h"
+#include "ff7_field_native.h"
 #include "mods.h"
 #include "ff7_path_index.h"
 
@@ -223,6 +224,7 @@ int ff7_boot_and_run(const char *game_dir) {
     }
 #endif
     ff7_world_native_install();   /* after hext and FFNx: what they hooked or patched is theirs */
+    ff7_field_native_install();
     fprintf(stderr, "[ff7] start: mods %lld ms, game image %lld ms, mod patches %lld ms, FFNx %lld ms\n",
             t_mods - t0, t_image - t_mods, t_hext - t_image, boot_ms() - t_hext);
     fprintf(stderr, "[ff7] calling lifted entry 0x%08X\n", recomp_host_entry());

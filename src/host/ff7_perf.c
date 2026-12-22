@@ -54,6 +54,8 @@ static uint64_t g_last;              /* the last drawn frame's boundary */
 static uint64_t g_limit_t0;          /* the limiter's entry, 0 when not inside it */
 static uint64_t g_pend_limit, g_pend_frame;   /* us since the last boundary */
 static uint32_t g_pend_undrawn;
+static uint64_t g_und_at;            /* the last undrawn frame's end since that boundary (0: none yet) */
+static uint64_t g_und_spent;         /* g_pend_limit + g_pend_frame then */
 static uint32_t g_gpu_frame;         /* the last GPU result counted */
 static int g_gpu_timer = -2;         /* from the bgfx stats probe; -2: none seen */
 static int g_said_start;
@@ -417,6 +419,7 @@ void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf, int finish)
     g_last = now;
     g_pend_limit = g_pend_frame = 0;
     g_pend_undrawn = 0;
+    g_und_at = g_und_spent = 0;
 }
 
 static int append(char *buf, size_t n, size_t at, const char *line)
@@ -558,7 +561,15 @@ void ff7r_perf_limit_end(void)
 
 void ff7r_perf_undrawn(void)
 {
-    if (t_game) g_pend_undrawn++;
+    if (!t_game) return;
+    g_pend_undrawn++;
+    if (!g_last) return;
+    const uint64_t now = ff7r_perf_ticks(), us = us_of(now - (g_und_at ? g_und_at : g_last));
+    const uint64_t spent = g_pend_limit + g_pend_frame - g_und_spent;
+    g_und_at = now;
+    g_und_spent += spent;
+    nx_perf_mode *m = cur();
+    if (m) nx_perf_undrawn_work(m, us > spent ? us - spent : 0);
 }
 
 void ff7r_perf_bgfx_frame(uint64_t t0, const ff7r_perf_bgfx *s)
@@ -645,6 +656,52 @@ void ff7r_perf_terrain(uint64_t t0, uint32_t blocks)
     if (!t0 || !t_game) return;
     nx_perf_mode *m = cur();
     if (m) nx_perf_terrain(m, us_of(ff7r_perf_ticks() - t0), blocks);
+}
+
+void ff7r_perf_field_tiles(uint64_t t0, uint32_t tiles)
+{
+    if (!t0 || !t_game) return;
+    nx_perf_mode *m = cur();
+    if (m) nx_perf_field_tiles(m, us_of(ff7r_perf_ticks() - t0), tiles);
+}
+
+/* the model in progress: its parts, in ticks (they are a few microseconds each) */
+static struct { uint64_t t0, part_t0, draw; uint32_t parts; } g_model;
+
+uint64_t ff7r_perf_model_begin(void)
+{
+    if (!FF7R_PERF_ON() || !t_game) return 0;
+    memset(&g_model, 0, sizeof g_model);
+    return g_model.t0 = ff7r_perf_ticks();
+}
+
+void ff7r_perf_model_end(uint64_t t0)
+{
+    if (!t0 || !t_game) return;
+    nx_perf_mode *m = cur();
+    if (m) nx_perf_field_model(m, us_of(ff7r_perf_ticks() - t0), g_model.parts, us_of(g_model.draw));
+    g_model.t0 = 0;
+}
+
+uint64_t ff7r_perf_part_begin(void)
+{
+    if (!FF7R_PERF_ON() || !t_game || !g_model.t0 || g_model.part_t0) return 0;
+    return g_model.part_t0 = ff7r_perf_ticks();
+}
+
+void ff7r_perf_part_end(uint64_t t0)
+{
+    if (!t0 || !t_game) return;
+    g_model.draw += ff7r_perf_ticks() - t0;
+    g_model.parts++;
+    g_model.part_t0 = 0;
+}
+
+void ff7r_perf_native(int on)
+{
+    if (!FF7R_PERF_ON() || !t_game) return;
+    nx_perf_mode *m = cur();
+    if (m) nx_perf_tag_native(m, on ? NX_PERF_NATIVE_ON : NX_PERF_NATIVE_OFF);
 }
 
 void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box)

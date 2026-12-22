@@ -131,6 +131,17 @@ void ff7r_perf_wmesh(uint32_t kept, uint32_t shadow, uint32_t of, uint32_t draws
 /* The world map's terrain function (0x751EFC, src/host/ff7_world_native.c): t0 before it, the blocks of ground it went
  * through. On the window's frame line as "terrain". */
 void ff7r_perf_terrain(uint64_t t0, uint32_t blocks);
+/* A field's frame split (S1c Task 34), on mode 0's frame line as "field". The game's function that takes the background tiles
+ * and makes their vertices (0x640F22, src/host/ff7_field_native.c): t0 before it, the tiles taken. */
+void ff7r_perf_field_tiles(uint64_t t0, uint32_t tiles);
+/* A model of the field drawn (FFNx nx-0033: field_draw_kawai_model) and, inside it, FFNx's draw of one part (ff7gl_field_78).
+ * The begins return the t0 to give to the ends: 0 while perf is off, and for a part outside of a model or inside another part. */
+uint64_t ff7r_perf_model_begin(void);
+void ff7r_perf_model_end(uint64_t t0);
+uint64_t ff7r_perf_part_begin(void);
+void ff7r_perf_part_end(uint64_t t0);
+/* FF7_FIELD_NATIVE=alt: whose turn this game frame was (1: the native code's). On the window's frame line as "native". */
+void ff7r_perf_native(int on);
 /* A drawn frame's lit draws (FFNx nx-0028, FF7_LIGHT_LEAN): the set in use (1: the lean one), those through the lean and
  * FFNx's full program, half the side of the light's box. On the window's frame line as "lit". */
 void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box);

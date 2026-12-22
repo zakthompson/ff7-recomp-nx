@@ -104,6 +104,7 @@ add_library(ff7_core STATIC
   "${HOST}/ff7_perf.c"
   "${HOST}/ff7_overrides.c"
   "${HOST}/ff7_world_native.c"
+  "${HOST}/ff7_field_native.c"
   "${FF7HLE}/ff7_hle.c"
   "${FF7HLE}/ff7_kernel32.c"
   "${FF7HLE}/ff7_paths.c"

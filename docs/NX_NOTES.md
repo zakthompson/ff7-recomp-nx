@@ -823,6 +823,17 @@ of `tools/nx_check.sh`) runs each function lifted and native on the blocks of th
 underwater, snow) and on random ones, with every variant of the code; `FF7_WORLD_NATIVE_CHECK=25` does the same inside
 the headless world map run, with all of the guest's memory compared at every 25th call.
 
+Where a field's frame goes (FF7_PERF=1, S1c Task 34, `patches/ffnx/nx-0033`). `work` is one figure for scripts, models, tiles and
+FFNx's drawing, and it adds up every game frame between two drawn ones. So mode 0's frame line now also says
+`| field tiles <n> <ms> models <n>/<parts> <ms> draw <ms> undrawn <ms>`:
+- `tiles`: the background tiles taken, on the screen or not, and the time of the game's function that takes them and makes
+  their vertices (`0x640F22`, with FFNx's four layer functions in it; `src/host/ff7_field_native.c` hooks its call).
+- `models`: the calls that draw one model, the parts FFNx drew in them, and the calls' time without FFNx's.
+- `draw`: FFNx's time in those parts (`ff7gl_field_78`). With Advanced lighting its shadow pass runs later, in the flip,
+  and is in none of these.
+- `undrawn`: the average work of a frame the catch-up did not draw; `-` when every frame was drawn.
+The first three are averages per game frame, drawn or not. `tools/nx/perf_report.py` sums them per mode.
+
 The headless world map run: `FF7_WORLDMAP_SAVE=<save file, slot 1 on the world map> bash tools/run_headless_mac.sh --m3
 worldmap`, with `FF7_WORLDMAP_PROFILE=<profile.xml>` and the mod's FFNx options in `FF7_FFNX_TOML_SET` for a mod. It
 is skipped with one line when no save is given. Quickboot's Continue now ends when the world map is reached; it used to

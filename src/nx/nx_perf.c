@@ -87,6 +87,25 @@ void nx_perf_lit(nx_perf_mode *m, int lean_set, uint32_t lean, uint32_t full, ui
     m->lit_box = box;
 }
 
+void nx_perf_field_tiles(nx_perf_mode *m, uint64_t us, uint32_t tiles)
+{
+    m->tiles += tiles;
+    m->tiles_us += us;
+}
+
+void nx_perf_field_model(nx_perf_mode *m, uint64_t us, uint32_t parts, uint64_t draw_us)
+{
+    m->models++;
+    m->parts += parts;
+    m->models_us += us > draw_us ? us - draw_us : 0;
+    m->draw_us += draw_us;
+}
+
+void nx_perf_undrawn_work(nx_perf_mode *m, uint64_t us)
+{
+    nx_perf_stat_add(&m->undrawn_work, us);
+}
+
 void nx_perf_tag_apm(nx_perf_mode *m, uint32_t conf)
 {
     if (!m->apm && !m->apm_mixed) { m->apm = conf; return; }
@@ -98,6 +117,13 @@ void nx_perf_tag_finish(nx_perf_mode *m, int finish)
     if (!finish) return;
     if (!m->finish_tag && !m->finish_mixed) { m->finish_tag = finish; return; }
     if (m->finish_tag != finish) m->finish_mixed = 1;
+}
+
+void nx_perf_tag_native(nx_perf_mode *m, int turn)
+{
+    if (!turn) return;
+    if (!m->native_tag) m->native_tag = turn;
+    if (m->native_tag != turn) m->native_mixed = 1;
 }
 
 int nx_perf_present_bucket(uint64_t us)
@@ -198,10 +224,18 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
     if (lit)
         outf(&o, " | lit %s: lean %.1f full %.1f box %u", !m->lit_n[0] ? "lean" : !m->lit_n[1] ? "ffnx" : "both",
              (double)m->lit_lean / lit, (double)m->lit_full / lit, (unsigned)m->lit_box);
+    const double game_frames = (double)m->frames + m->undrawn;
+    if (m->mode == 0 && game_frames > 0 && (m->tiles || m->models)) {
+        outf(&o, " | field tiles %.0f %.1f models %.0f/%.0f %.1f draw %.1f undrawn ", m->tiles / game_frames,
+             ms(m->tiles_us) / game_frames, m->models / game_frames, m->parts / game_frames, ms(m->models_us) / game_frames,
+             ms(m->draw_us) / game_frames);
+        avg(&o, &m->undrawn_work);
+    }
     if (m->apm_mixed) outf(&o, " | apm mixed");
     else if (m->apm) outf(&o, " | apm 0x%08" PRIX32, m->apm);
     if (m->finish_mixed) outf(&o, " | finish mixed");
     else if (m->finish_tag) outf(&o, " | finish %s", m->finish_tag == NX_PERF_FINISH_SKIP ? "skip" : "keep");
+    if (m->native_tag) outf(&o, " | native %s", m->native_mixed ? "mixed" : m->native_tag == NX_PERF_NATIVE_ON ? "on" : "off");
     /* resources and files */
     outf(&o, "\nnx: perf: mode %d res: tex+ %u %.1fMB %.0fms (rt %.0fms) upd %u %.1fMB %.0fms prog+ %u shader+ %u %.0fms",
          m->mode, (unsigned)m->tex.n, mb(m->tex.bytes), ms(m->tex.sum_us), ms(m->tex_rt.sum_us), (unsigned)m->upd_rt.n,
