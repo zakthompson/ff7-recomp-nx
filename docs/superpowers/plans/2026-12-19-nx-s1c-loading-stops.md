@@ -1271,3 +1271,42 @@ Knob `FF7_GL_BOCACHE`: 1 on Switch 1, 0 off (the library's behaviour); one line.
 **Queue Q-S1c-18:** knobs 0 and 1 of both: the first map entry, a battle and back, three first visits to fields, three returns; look for
 wrong or flickering textures right after a change of place; leave to hbmenu and start again, twice.
 **Order:** 33 before 32 (small, and judged alone), both after Task 28.
+
+## Addendum 15 (2026-12-22): towns and fields [nx; no lift or compile key]
+
+Basis: `.superpowers/sdd/s1c/analysis-town-game-thread.md` (local). In Kalm the game thread needs about 14.8 ms for a drawn frame
+and 10.2 for one the catch-up skips, so the town is on the edge of 60. The two compact parts are the background's tile
+vertices and the bones' matrix functions. Both get Task 22's method: bit-exact native code, a hash of the guest bytes
+before use, the lifted function as the fallback with one line, a knob, a check mode for the Mac run.
+
+### Task 34: Field tiles run natively, and the log splits a field's frame [nx, FFNx patch]
+
+1. **Counters first (FF7_PERF, mode 0 only):** `| field tiles <n> <ms> models <n>/<parts> <ms> draw <ms> undrawn <ms>` on the
+   frame line. `draw`: FFNx's share, taken out of `models`. `undrawn`: average work of a frame the catch-up did not draw.
+   `tools/nx/perf_report.py` reads it.
+2. **Native 0x6465FB** (four vertices a tile) and **0x6464BA** inside FFNx's two layer functions. Every tile is still
+   taken. Every byte the game can read afterwards is the same: arrays, counters, and any register, flag or x87 state a caller reads.
+3. **Knob `FF7_FIELD_NATIVE`:** 1 by default, 0 = lifted, `alt` = every 10 s in turn, named on the screen as `FF7_LIGHT_LEAN=alt`
+   does; one line. Task 35 uses the same knob.
+- **Tests:** native against lifted on random and recorded inputs, every output byte; the byte check and its fallback; the knob.
+- **Expected:** 1.5-2.5 ms less in Kalm, 0.5-3.5 by field [inferred].
+- **Commits:** "nx: the perf log splits a field's frame", "nx: field background tiles run natively".
+
+### Task 35: The engine's matrix functions run natively [nx]
+
+1. **Native 0x66CC3B** (4x3 product), **0x66C56E** (3x3 product, without its two clock reads if nothing reads what they feed),
+   **0x67A5AF** (light matrix), **0x683B33** (a bone's rotation). They are engine code: in place in fields, battles and every other
+   mode. Exact as in Task 34, aliased arguments (the result written over an input) included.
+2. The check mode covers a field, a battle and the world map in the headless runs.
+- **Expected:** 2-3 ms less in Kalm; battles and mods' models gain too [inferred].
+- **Commit:** "nx: the engine's matrix functions run natively".
+
+**Check (both):** nx pure tests, nx_check fast, headless field, battle and map runs with the knob at 1 and 0 and with the check
+mode on, instruction counts before and after, the Switch 1 game build with its A57 scan and exit guard, the Switch 2 link,
+the cache-key diff.
+
+**Queue Q-S1c-19** (lighting on, `FF7_FIELD_NATIVE=alt` for the first boot, about 4 minutes in Kalm): stand at the entrance for 20 s, walk
+round the square for 40 s, go into a house and come out, 20 s each; look for gaps or flicker in the background and wrong limbs. Aim: `work`
+at 11 ms or less in the native turns. If `models` is mostly `draw`, FFNx's uniforms per draw come next.
+
+**Order:** after Tasks 28, 33 and 32; before Task 27.
