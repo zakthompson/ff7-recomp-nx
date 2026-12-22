@@ -1,8 +1,8 @@
 diff --git a/src/renderer.cpp b/src/renderer.cpp
-index f0c4468d..655f42e3 100644
+index f0c4468d..dfe60cfd 100644
 --- a/src/renderer.cpp
 +++ b/src/renderer.cpp
-@@ -65,6 +65,12 @@ bool ffnx_companion_extra_view(uint16_t *view);
+@@ -65,6 +65,13 @@ bool ffnx_companion_extra_view(uint16_t *view);
  // bgfx's OpenGL renderer has GPU timer queries (-1: not reported, as on Vulkan)
  extern "C" void (*bgfx_nx_perf)(int ev, uint32_t a, uint32_t b);
  extern "C" int bgfx_nx_perf_gpu_timer;
@@ -12,10 +12,11 @@ index f0c4468d..655f42e3 100644
 +extern "C" int bgfx_nx_gl_load_drain;
 +extern "C" uint32_t bgfx_nx_tex_made;
 +extern "C" uint64_t bgfx_nx_tex_made_bytes;
++extern "C" uint64_t ff7r_limit_wait_begin, ff7r_limit_wait_end;   // ... and the frame limiter's last pause (src/ffnx_port/boosters.cpp)
  #endif
  
  CMRC_DECLARE(FFNx);
-@@ -2591,11 +2597,72 @@ void Renderer::drawFFNxLogo(float fade)
+@@ -2591,11 +2598,74 @@ void Renderer::drawFFNxLogo(float fade)
  	draw();
  }
  
@@ -31,7 +32,7 @@ index f0c4468d..655f42e3 100644
 +static unsigned ff7r_ld_states;       // the save states loaded by then (guest_abi.h)
 +static bool ff7r_ld_said_limit;
 +
-+static bool ff7r_ld_due(bool held)
++static bool ff7r_ld_due(ff7_ld_ask& ask, bool held)
 +{
 +    uint64_t stop_us = FF7_LD_STOP_US;
 +#ifndef __SWITCH__
@@ -41,10 +42,12 @@ index f0c4468d..655f42e3 100644
 +    if (test_ms && *test_ms) stop_us = strtoull(test_ms, nullptr, 10) * 1000;
 +#endif
 +    if (ff8 || !__atomic_load_n(&bgfx_nx_gl_load_drain, __ATOMIC_RELAXED)) return false;
-+    ff7_ld_ask ask = {};
 +    ask.textures = bgfx_nx_tex_made;
 +    ask.bytes = bgfx_nx_tex_made_bytes;
-+    ask.since_us = ff7r_ld_sent ? (ff7r_perf_ticks() - ff7r_ld_sent) * 1000000ull / ff7r_perf_freq() : 0;
++    const uint64_t now = ff7r_perf_ticks(), freq = ff7r_perf_freq();
++    ask.since_us = ff7r_ld_sent ? (now - ff7r_ld_sent) * 1000000ull / freq : 0;
++    ask.pause_us = ff7_fps_limiter < FPS_LIMITER_DEFAULT ? FF7_LD_ORIGINAL_US
++                 : ff7_ld_pause(ff7r_ld_sent, now, ff7r_limit_wait_begin, ff7r_limit_wait_end) * 1000000ull / freq;
 +    ask.held = held;
 +    ask.movie = ff7_externals.movie_object && ff7_externals.movie_object->is_playing;
 +    ask.restored = ff7r_ld_states != ffnx_ss_loads;
@@ -62,16 +65,17 @@ index f0c4468d..655f42e3 100644
 +    return what == FF7_LD_DRAIN;
 +}
 +
-+static void ff7r_ld_wait(uint32_t textures, uint64_t bytes)
++static void ff7r_ld_wait(const ff7_ld_ask& ask)
 +{
 +    const uint64_t t0 = ff7r_perf_ticks();
 +    bgfx::frame(BGFX_FRAME_FLUSH);
 +    const uint64_t ticks = ff7r_perf_ticks() - t0;
 +    ff7_platform_frame_waited(ticks);
-+    FF7R_PERF(ff7r_perf_drain(ticks, textures, bytes));
++    FF7R_PERF(ff7r_perf_drain(ticks, ask.textures, ask.bytes));
 +#ifndef __SWITCH__
-+    ffnx_info("FF7_GL_LOAD_DRAIN: mode %d: %u textures of %.1f MB: waited %.2f ms\n", (int)getmode_cached()->driver_mode, textures,
-+              bytes / 1048576.0, ticks * 1000.0 / ff7r_perf_freq());
++    ffnx_info("FF7_GL_LOAD_DRAIN: mode %d: %u textures of %.1f MB: waited %.2f ms after a frame of %.1f ms, %.1f of them a pause\n",
++              (int)getmode_cached()->driver_mode, ask.textures, ask.bytes / 1048576.0, ticks * 1000.0 / ff7r_perf_freq(),
++              ask.since_us / 1000.0, ask.pause_us / 1000.0);
 +#endif
 +}
 +#endif
@@ -82,24 +86,23 @@ index f0c4468d..655f42e3 100644
 +void Renderer::ff7rFrame(uint8_t frameFlags, bool held)
  {
  #ifdef FFNX_ANDROID
-+    const bool ff7r_drain = ff7r_ld_due(held);   // FF7Recomp nx-0032
-+    const uint32_t ff7r_made = bgfx_nx_tex_made;
-+    const uint64_t ff7r_made_bytes = bgfx_nx_tex_made_bytes;
++    ff7_ld_ask ff7r_ask = {};   // FF7Recomp nx-0032
++    const bool ff7r_drain = ff7r_ld_due(ff7r_ask, held);
 +    if (ff7r_drain) frameFlags |= BGFX_FRAME_NX_DRAIN;
      if (void *nwh = ff7_platform_frame_window(); nwh && nwh != bgfxInit.swapChain.nwh)   // FF7Recomp
      {
          bgfxInit.swapChain.nwh = nwh;
-@@ -2652,6 +2719,9 @@ void Renderer::ff7rFrame(uint8_t frameFlags)
+@@ -2652,6 +2722,9 @@ void Renderer::ff7rFrame(uint8_t frameFlags)
      ff7r_tex_keep_trim();
      ff7::world::worldRenderer.checkRoom(0, true);   // FF7Recomp nx-0031: whatever else took the memory
      FF7R_PERF(ff7r_perf_tex_aside(ff7r_tex_keep.free_bytes));
 +    // FF7Recomp nx-0032: last, so that this frame is counted and checked like any other. Nothing has been submitted since
-+    if (ff7r_drain) ff7r_ld_wait(ff7r_made, ff7r_made_bytes);
++    if (ff7r_drain) ff7r_ld_wait(ff7r_ask);
 +    ff7r_ld_sent = ff7r_perf_ticks();
  #endif
  }
  
-@@ -2679,7 +2749,7 @@ void Renderer::ff7rPresentHeld()
+@@ -2679,7 +2752,7 @@ void Renderer::ff7rPresentHeld()
      renderFrame();
      bgfx::update(vertexBufferHandle, 0, bgfx::copy(vertexBufferData.data(), vectorSizeOf(vertexBufferData)));
      bgfx::update(indexBufferHandle, 0, bgfx::copy(indexBufferData.data(), vectorSizeOf(indexBufferData)));

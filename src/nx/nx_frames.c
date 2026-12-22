@@ -94,7 +94,12 @@ int nx_frames_window_due(const nx_frames_clock *c, uint64_t now, uint64_t freq, 
 
 void nx_frames_clock_rebase(nx_frames_clock *c, uint64_t t) { c->last = c->win_start = t; }
 
-void nx_frames_clock_wait(nx_frames_clock *c, uint64_t ticks) { c->last += ticks; }
+void nx_frames_wait(nx_frames *f, nx_frames_clock *c, uint64_t ticks, uint64_t freq)
+{
+    if (!f->last) return;
+    nx_frames_extend(f, ticks * 1000000ull / freq);
+    c->last += ticks;
+}
 
 int nx_frames_window_text(const nx_frames *f, char *buf, size_t n)
 {
@@ -374,8 +379,7 @@ static void put_ouncevk(char *t)
 void nx_frames_waited(uint64_t ticks)
 {
     if (!g_started || g_off) return;
-    nx_frames_clock_wait(&g_clk, ticks);
-    nx_frames_extend(&g_f, ticks * 1000000ull / armGetSystemTickFreq());   /* a window that ended at this tick: not in its lines */
+    nx_frames_wait(&g_f, &g_clk, ticks, armGetSystemTickFreq());
 }
 
 void nx_frames_tick(int mode)

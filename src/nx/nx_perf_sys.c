@@ -557,9 +557,9 @@ void nx_perf_ldrain_setup(void)
     }
     __atomic_store_n(&bgfx_nx_gl_load_drain, v, __ATOMIC_RELAXED);
     if (v)
-        nx_logf("nx: perf: load drain: FF7_GL_LOAD_DRAIN=1%s: after a frame of %u ms or more that made %u textures or %u MB, "
-                "the game waits for their uploads at once (not in the next two frames)", how, FF7_LD_STOP_US / 1000u,
-                FF7_LD_TEXTURES, (unsigned)(FF7_LD_BYTES >> 20));
+        nx_logf("nx: perf: load drain: FF7_GL_LOAD_DRAIN=1%s: after a frame of %u ms or more, the limiter's pause not "
+                "counted, that made %u textures or %u MB, the game waits for their uploads at once (not in the next two "
+                "frames)", how, FF7_LD_STOP_US / 1000u, FF7_LD_TEXTURES, (unsigned)(FF7_LD_BYTES >> 20));
     else
         nx_logf("nx: perf: load drain: FF7_GL_LOAD_DRAIN=0: off: the two frames after a load wait for its texture uploads");
 #endif

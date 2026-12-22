@@ -1606,15 +1606,17 @@ no buffer is used again too early (that would be a wrong texture), and that the 
   - Not expected: a new `atmosphere/crash_reports/` entry (the textures are now freed at the exit, before the renderer goes down).
   - Task 33 (strings checked against `src/nx/nx_perf_sys.c`, `src/nx/nx_perf.c` and `patches/ffnx/nx-0032-load-texture-uploads-drained.patch` on
     2026-12-22), nx.log, once at the start: boot 1 `nx: perf: load drain: FF7_GL_LOAD_DRAIN=1 (unset: Switch 1's default): after a frame of
-    50 ms or more that made 8 textures or 2 MB, the game waits for their uploads at once (not in the next two frames)`; boot 2 `nx: perf:
-    load drain: FF7_GL_LOAD_DRAIN=0: off: the two frames after a load wait for its texture uploads`.
+    50 ms or more, the limiter's pause not counted, that made 8 textures or 2 MB, the game waits for their uploads at once (not in the next
+    two frames)`; boot 2 `nx: perf: load drain: FF7_GL_LOAD_DRAIN=0: off: the two frames after a load wait for its texture uploads`.
   - Boot 1: the hitch line of each load ends in `| drain <textures>/<MB>/<ms> finish <ms>` (after `unattributed`). `ms` is what the load
     is longer by: 50-85 expected for a field without Task 32, 20-50 with it. `finish` is the render thread's `glFinish`, a part of
     it. The load frame's `frame` holds the wait, `work` does not. The map's first entry has one of about 1,200 ms (the mesh's textures;
     5,600 without Task 32).
   - The two frames after each of the six changes of place. Boot 2: `nx: perf: hitch mode 0 ...` lines of 50-60 ms with `bgfx.frame`
     30-51 right after the load's line. Boot 1: none (about 17-20 ms, then 21-30, so no hitch line for them); in `nx: frames: mode 0`
-    the last buckets hold the loads alone. If the second one is still over 33 ms, its `rt submit` says what is left (the
+    the last buckets hold the loads alone. When a load ends a 5 s window (about one field load in ten, the map's first entry
+    more often than not), its wait is not in that window's line but in the next one's, in its first frame: `max` there is the wait
+    plus about 17 ms. The hitch line always has it at the load. If the second one is still over 33 ms, its `rt submit` says what is left (the
     textures' first draw).
   - Boot 2 has no `drain` on any line.
   - Not expected: a `drain` in a frame that is no load (walking, inside a battle, the menu); one in the quick menu or in a movie; `ffnx:

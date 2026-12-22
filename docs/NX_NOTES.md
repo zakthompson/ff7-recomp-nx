@@ -612,9 +612,11 @@ On the console (Q-S1c-17, 2026-12-22, lit, 7,642 map frames): 230-280 draws in a
 Texture uploads after a load (S1c Task 33, `FF7_GL_LOAD_DRAIN`). bgfx makes textures on its render thread, one frame behind the
 game. After a field's first visit that took 52-55 ms, and freeing what the driver had copied from made the next frame's submit
 36-43 ms long. The game waited for both: 56-58 ms, then 52-60 ms, each a slow frame in play. Now it waits in the load frame.
-- **Which frame.** 8 textures or 2 MB made since the last frame, and 50 ms or more since that frame was sent, so it was a stop already. Play
-  never waits: a texture animation or a battle effect makes its textures in far shorter frames. In Switch 1's logs each of the 102
-  load frames with 8 or more textures took over 50 ms. Never in the quick menu's held frame, in a movie, or in the first
+- **Which frame.** 8 textures or 2 MB made since the last frame, and 50 ms or more since that frame was sent, so it was a stop already. The
+  frame limiter's pause does not count, so slow motion and 15 FPS are no stops. (At the "Original" rate no limiter says how long
+  it paused: 66.7 ms are taken off there, a battle's frame.) Play never waits: a texture animation or a battle effect makes its
+  textures in far shorter frames. In Switch 1's logs each of the 102 load frames with 8 or more textures took over 50 ms without
+  the pause. Never in the quick menu's held frame, in a movie, or in the first
   frame after a save state was loaded.
 - **What happens.** That frame is sent with a flag of its own: the render thread makes the textures and calls `glFinish`, which
   also frees the driver's copies. Then the game sends an empty `BGFX_FRAME_FLUSH` frame. `bgfx::frame` returns when the render thread is
@@ -623,9 +625,11 @@ game. After a field's first visit that took 52-55 ms, and freeing what the drive
   late, when the slow frame has begun. bgfx puts each creation into the batch of the next `bgfx::frame`, so the count is exact.
 - **The limit.** A mod that makes that much in every frame, all of them slow, gets 8 waits. Then there are none until 60 frames in a
   row made little. One line says so.
-- **In the logs** the wait belongs to the load's frame, in `nx: frames:` as in FF7_PERF: the hitch line ends in
-  `| drain <textures>/<MB>/<ms> finish <ms>` (the wait on the game thread, then the `glFinish` on the render thread). `perf_report.py` counts them.
-  Without this the wait would show as the next frame's.
+- **In the logs.** With FF7_PERF the load's hitch line ends in `| drain <textures>/<MB>/<ms> finish <ms>` (the wait on the game thread,
+  then the `glFinish` on the render thread), and its `frame` holds the wait. `perf_report.py` counts them. The `nx: perf: mode` lines do not
+  hold it. `nx: frames:`, which is always on, counts it to the load's frame too, with one exception: when the load's frame ends a 5 s
+  window, that window's line is out before the wait begins. The wait is then in the next window, as a part of its first frame, under
+  that frame's mode. The longer the load, the more often: every load of 5 s, about every tenth of 0.5 s. No wait is missing.
 - Mac: the build has no OpenGL ES and its renderer draws nothing. `FF7_GL_LOAD_DRAIN=1` runs the FFNx half there, with
   `FF7_TEST_DRAIN_STOP_MS` in place of the 50 ms, and a line in FFNx.log for each wait.
 Console check: Q-S1c-18.

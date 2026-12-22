@@ -680,11 +680,68 @@ static int test_frames(void)
     nx_frames_extend(&f, 1000);          /* over 25 ms already: counted once */
     CHECK(f.over25[1] == 1 && f.max_us[1] == 55000 && f.n[1] == 1);
     CHECK(nx_frames_line(&f, 0, buf, sizeof buf) > 0 && strstr(buf, "mode 3 n 1 p50 16.6ms"));
+    /* the wait comes after the load's tick (nx_frames_waited). Usually that frame is still in the window: it gets longer and
+     * the next one begins after the wait */
     {
+        const uint64_t hz = 1000000;     /* a tick is a us */
         nx_frames_clock c;
+        nx_frames_reset(&f);
         nx_frames_clock_rebase(&c, 1000);
-        nx_frames_clock_wait(&c, 500);
-        CHECK(nx_frames_clock_step(&c, 2500, 1000000) == 1000 && c.win_start == 1000);
+        nx_frames_add(&f, nx_frames_clock_step(&c, 501000, hz), 1);
+        nx_frames_wait(&f, &c, 50000, hz);
+        CHECK(f.max_us[0] == 550000 && c.win_start == 1000);
+        nx_frames_add(&f, nx_frames_clock_step(&c, 567667, hz), 1);
+        CHECK(f.n[0] == 2 && f.sample_us[0][1] == 16667 && f.max_us[0] == 550000);
+    }
+    /* a load that ends its window: 2.5 s of play, a load of 2.7 s, a wait of 5.6 s. The load is printed without the wait, and
+     * the wait is in the next frame, in the next window: no part of the time is missing from the log */
+    {
+        const uint64_t hz = 1000000;
+        nx_frames_clock c;
+        uint64_t t = 0;
+        nx_frames_reset(&f);
+        nx_frames_clock_rebase(&c, t);
+        for (int i = 0; i < 150; i++) { t += 16667; nx_frames_add(&f, nx_frames_clock_step(&c, t, hz), 2); }
+        t += 2700000;
+        nx_frames_add(&f, nx_frames_clock_step(&c, t, hz), 2);
+        CHECK(nx_frames_window_due(&c, t, hz, 5));
+        CHECK(nx_frames_line(&f, 0, buf, sizeof buf) > 0 && strstr(buf, "max 2700.0ms >25ms 1 "));
+        nx_frames_reset(&f);
+        nx_frames_clock_rebase(&c, t);
+        nx_frames_wait(&f, &c, 5600000, hz);
+        CHECK(f.nmodes == 0);
+        t += 5600000 + 16667;
+        nx_frames_add(&f, nx_frames_clock_step(&c, t, hz), 0);
+        CHECK(nx_frames_line(&f, 0, buf, sizeof buf) > 0 && strstr(buf, "mode 0 n 1 ") && strstr(buf, "max 5616.7ms >25ms 1 "));
+    }
+    /* any run of frames, waits and windows: the frames' times add up to all the time there was, also when a wait follows a
+     * frame whose mode did not fit (counted as dropped: then the wait goes to the next frame too) */
+    {
+        const uint64_t hz = 1000000;
+        nx_frames_clock c;
+        uint64_t t = 0, sum = 0, rnd = 12345, open_wait = 0;
+        unsigned at_end = 0, dropped = 0;
+        nx_frames_reset(&f);
+        nx_frames_clock_rebase(&c, t);
+        for (int i = 0; i < 20000; i++) {
+            rnd = rnd * 6364136223846793005ull + 1442695040888963407ull;
+            t += (rnd >> 40) % 20 ? 16667 : 700000;
+            const uint64_t dt = nx_frames_clock_step(&c, t, hz);
+            nx_frames_add(&f, dt, (int)((rnd >> 20) % 10));
+            const int fits = f.last != 0;
+            sum += dt;                   /* the wait of the frame before is in dt or was added to that frame */
+            open_wait = 0;
+            const int end = nx_frames_window_due(&c, t, hz, 5);
+            if (end) { nx_frames_reset(&f); nx_frames_clock_rebase(&c, t); }
+            if ((rnd >> 50) % 7 == 0) {
+                const uint64_t w = 1000 + (rnd >> 30) % 6000000, had = f.last ? f.last_us : 0;
+                nx_frames_wait(&f, &c, w, hz);
+                t += w;
+                if (f.last) { CHECK(f.last_us == had + w); sum += w; }
+                else { open_wait = w; at_end += (unsigned)end; dropped += (unsigned)(!end && !fits); }
+            }
+        }
+        CHECK(sum + open_wait == t && at_end > 100 && dropped > 10);
     }
     /* past the sample store: the counts stay right, the stored samples are other frames' */
     nx_frames_reset(&f);

@@ -37,6 +37,47 @@ static int test_rule(void)
     return 0;
 }
 
+/* a pause on purpose is no stop: slow motion, 15 FPS. Only what the frame took without it counts */
+static int test_pause(void)
+{
+    /* slow motion at a quarter, 60 Hz play: frames of 66.7 ms, 6 to 40 ms of them work. A texture animation: never */
+    ff7_ld s = { 0, 0 };
+    for (uint64_t work = 6000; work < STOP; work += 100) {
+        ff7_ld_ask a = ask(8, MB(4), work < 66667 ? 66667 : work);
+        a.pause_us = a.since_us - work;
+        CHECK(ff7_ld_next(&s, &a, STOP) == FF7_LD_SHORT, "work of %u us in a slow frame", (unsigned)work);
+    }
+    CHECK(s.run == 0, "no wait was used up");
+    /* a load in slow motion: late, so there is no pause left, or a short one */
+    ff7_ld_ask a = ask(25, MB(18), 507000);
+    CHECK(once(a) == FF7_LD_DRAIN, "a load without a pause");
+    a.pause_us = 16000;
+    CHECK(once(a) == FF7_LD_DRAIN, "... with one");
+    a = ask(8, 0, STOP + 20000);
+    a.pause_us = 20000;
+    CHECK(once(a) == FF7_LD_DRAIN, "50 ms of work, to the us");
+    a.pause_us = 20001;
+    CHECK(once(a) == FF7_LD_SHORT, "one less");
+    a.pause_us = STOP * 10;
+    CHECK(once(a) == FF7_LD_SHORT, "a pause longer than the frame does not wrap");
+
+    /* which pause: the limiter's stamps, in ticks. The last frame was sent at 1000, now is 2000 */
+    CHECK(ff7_ld_pause(1000, 2000, 1100, 1700) == 600, "between the two");
+    CHECK(ff7_ld_pause(1000, 2000, 0, 0) == 0, "never stamped");
+    CHECK(ff7_ld_pause(1000, 2000, 400, 900) == 0, "before the last frame was sent");
+    CHECK(ff7_ld_pause(1000, 2000, 900, 1300) == 300, "only the part after it");
+    CHECK(ff7_ld_pause(1000, 2000, 1100, 700) == 0, "begun, no end seen (the \"Original\" rate)");
+    CHECK(ff7_ld_pause(1000, 2000, 1100, 2500) == 0, "an end that is not yet");
+    CHECK(ff7_ld_pause(1000, 2000, 1000, 2000) == 1000, "all of it");
+    /* the "Original" rate has no limiter to stamp it: its slowest frame, 15 FPS in battles, is taken as the pause */
+    a = ask(8, MB(4), 66700);
+    a.pause_us = FF7_LD_ORIGINAL_US;
+    CHECK(once(a) == FF7_LD_SHORT, "a battle at 15 FPS");
+    a.since_us = 145000;
+    CHECK(once(a) == FF7_LD_DRAIN, "a load of 145 ms there");
+    return 0;
+}
+
 /* held, movie, restored: never, however much was made and however long it took */
 static int test_never(void)
 {
@@ -107,7 +148,7 @@ static int test_limit(void)
 
 int main(void)
 {
-    if (test_rule() || test_never() || test_limit()) return 1;
+    if (test_rule() || test_pause() || test_never() || test_limit()) return 1;
     printf("test_load_drain: ok (%d checks)\n", g_checks);
     return 0;
 }
