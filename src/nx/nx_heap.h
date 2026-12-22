@@ -31,6 +31,10 @@ void nx_heap_log_boot(void);
  * newlib's fake heap bounds and mallinfo(). Both nx_heap_log_usage and ff7_platform_stats read it here. */
 void nx_heap_stats(uint64_t *total, uint64_t *free_);
 
+/* Free bytes of the host heap, cheaply: at least `enough`, or the exact figure (nx_heap_stats). Switch 1's mallinfo walks
+ * every free block under malloc's lock, so it is asked only when the part the heap never grew into is not enough alone. */
+uint64_t nx_heap_free_at_least(uint64_t enough);
+
 /* The heap's total and free bytes, one line (Switch 1 says "(newlib mallinfo)"). */
 void nx_heap_log_usage(void);
 

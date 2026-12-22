@@ -1537,6 +1537,56 @@ time. The aim is 60 at every camera angle.
   384 MHz on the map while lit, then opaque pieces without blending (addendum 13). Ground missing: which of the two knobs at 0 brings
   it back says where the fault is.
 
+### Q-S1c-18: back on the world map without loading its mesh again (Task 28; Tasks 33 and 32 add their parts; the external mesh mod, lighting on; FF7_PERF=1; two boots, about 25 minutes)
+
+Status: **open** (queued 2026-12-22, S1c loading stops Task 28). Handheld, stock clocks. When: on the next card built
+at or after the Task 28 commit; after Q-S1c-17, or with it on one card.
+
+Why: every battle and every town on the way unloaded the mod's world mesh, and the return loaded it again: a frame of 2.7 s, then one
+of 3.9 s. Task 28 keeps it. The Mac headless run shows that it is used again after towns, battles and save states, and that memory
+does not grow; it cannot show the console's times or its memory.
+- **Build (Claude, at queue time; heavy, run it alone):** as Q-S1c-17's build line, from a fresh Switch 1 kit made at or after the
+  Task 28 commit (the same `--out build/q-switch1`: the lift is reused). No shader and no other card file changed for Task 28.
+- **Card (Claude, over FTP):** as Q-S1c-17's card step. `config/env.txt`: `FF7_PERF=1`, and boot 2's line below; no other `FF7_*`
+  test line.
+- **The tester's steps.** Q-S1c-17's safety rules: no save state on the map, never save over slot 1, no docking during a boot.
+  Only the external world mesh mod on.
+
+  | Boot | Setting | Who sets it |
+  |---|---|---|
+  | 1 | none | - |
+  | 2, short | `FF7_WORLDMESH_KEEP=0` in `config/env.txt` | Claude, over FTP |
+
+  1. Boot 1. Continue, slot 2, OK (A) until the player can move, walk **down** first. Walk about for half a minute. Look at the ground
+     and the shadows, so that you can compare.
+  2. One battle and back. Count how long the map takes to return, and look at the first seconds: ground whole, textures right, water
+     and the like still moving.
+  3. The town (Kalm) and back. The same.
+  4. Now battles and the town in any order until the map has returned **ten times** in all. Say if a return is slower than the others, or
+     if anything looks different from the first visit.
+  5. Quit to launcher **from the map**, Exit, ftpd, "boot 1 done".
+  6. Boot 2, five minutes: the map, one battle and back, the town and back. Both returns should take as long as they used to (6 s
+     or so). Quit to launcher, Exit, ftpd.
+- **What Claude reads** (strings checked against `patches/ffnx/nx-0031-external-world-mesh-kept.patch` and `src/nx/nx_heap.c` on 2026-12-22):
+  - FFNx.log, once: `FF7_WORLDMESH_KEEP=1 (unset: the default): external world mesh: it stays loaded when the map is left, while there is
+    memory for it` (boot 2: `FF7_WORLDMESH_KEEP=0: external world mesh: loaded again at every return to the map`).
+  - Boot 1, once in the whole boot: `External world mesh: loaded 2187 shapes, ...` and `FF7_WORLDMESH_KEEP: loaded: wm0, 359 textures of
+    21.1 MB, buffers of 17.3 MB, in <n> ms`. Ten times each: `FF7_WORLDMESH_KEEP: kept: wm0, 359 textures, 38.3 MB (free: at least <n>
+    MB; the reserve is 512 MB)` and `FF7_WORLDMESH_KEEP: used again: wm0, 2187 shapes, 359 textures (382 file names checked in <n> ms,
+    nothing read)` (up to about 15 ms expected; the Mac takes 1). At the end `FF7_WORLDMESH_KEEP: unloaded with the renderer`.
+  - Not expected: `FF7_WORLDMESH_KEEP: not kept: ...`, `dropped: ...`, `not used again: ...`. Each says why.
+  - Boot 2: the first line, then `External world mesh: loaded ...` at every entry and none of the others.
+  - nx.log: `nx: heap total 2049 MB, free <n> MB (newlib mallinfo)`, every 10 s. In battles and towns at most about 40 MB less free
+    than in boot 2 (the mesh is 38 MB; in boot 2 bgfx's shared buffers keep what the mesh made them grow by, so it may as well be
+    more). On the map more free than in boot 2, as the CPU's copies are gone. The same place on the first and on the tenth visit: no
+    trend downwards. Lowest so far 1,413 MB; under 551 MB the mesh would be dropped.
+  - `nx: frames: mode 2 ...` and `nx: perf: hitch mode ...` after each return: boot 2 has frames of about 2,700 and 3,900 ms, boot 1 what is
+    left without the mesh. `res:` of the window: `tex+` without the mesh's 359.
+  - Not expected: a new `atmosphere/crash_reports/` entry (the textures are now freed at the exit, before the renderer goes down).
+- **After the last boot (Claude):** put back `config/env.txt` and the card's `save00.ff7`.
+- **Pass:** ten returns, one load, the picture as at the first visit, no trend in the free memory, a clean exit from the map. Then Claude
+  records the return's length and the memory in `docs/NX_NOTES.md` ("Between visits").
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title

@@ -261,6 +261,11 @@ void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads)
     }
 }
 
+int64_t ff7_platform_mem_free(int64_t enough)
+{
+    return (int64_t)nx_heap_free_at_least(enough > 0 ? (uint64_t)enough : 0);
+}
+
 /* nx_exit_request_next lives in nx_exit.c (the game NRO's nx_game_main); the bring-up NRO links this file without it,
  * so the reference is weak, as nx_launch.c reaches nx_exit_hold_watchdog. */
 extern void nx_exit_request_next(nx_next next) __attribute__((weak));

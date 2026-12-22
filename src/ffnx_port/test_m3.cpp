@@ -29,6 +29,9 @@
 #include <string>
 #include <vector>
 #include <time.h>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#endif
 #include "common.h"
 #include "globals.h"
 #include "log.h"
@@ -36,6 +39,8 @@
 #include "ff7_savestate.h"
 #include "guest_mem.h"
 #include "../hle/ff7_paths.h"
+#include "gamehacks.h"
+#include "renderer.h"            // bgfx
 #include "ff7/world/camera.h"   // the world map's camera (the worldmap script turns it)
 #include "video/movies.h"   // ff7r_movie_open (patches/ffnx nx-0014; movies_no_ffmpeg.cpp without FFmpeg)
 
@@ -1141,6 +1146,139 @@ const Step WORLDMAP[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// ---- the world map left and entered again (S1c Task 28) ----
+// FF7_TEST_M3=worldmap_return, with worldmap's save: a mod's world mesh stays loaded between visits (FF7_WORLDMESH_KEEP), so the
+// map is left and entered in the ways the game has, by the game's own code: into the town the save starts beside (walked in) and
+// out through that field's own gateway; a random battle, won; a save state made on the map, loaded in the town and on the map;
+// a later story moment (the savemap's, as a field would set it); and out of the town onto the snow map (the field's map jump, with
+// the snow map's entry). The menu does not leave the map. Each visit stands still for STAND_MS, so that FF7_PERF's windows can be
+// compared, and says what is in memory.
+constexpr long long STAND_MS = 12000;
+constexpr int WM_ENTRIES = 64, WM_SNOW_ENTRY = 0x3C;   // field numbers under 64 are places on the world map (0x74DB8C: from 0x3C on the snow map)
+int g_visits;
+const char *g_way = "the save";
+int wv_stand() {
+    if (!wm_on_map("while standing")) return -1;
+    if (!g_wm_t0) g_wm_t0 = now_ms();
+    if (now_ms() - g_wm_t0 < STAND_MS) return 0;
+    g_wm_t0 = 0;
+    int fr = -1, used = -1, thr = -1;
+    ff7_platform_stats(&fr, &used, &thr);
+#ifdef __APPLE__
+    malloc_statistics_t st;                      // malloc's blocks: the footprint above moves with what macOS compresses
+    malloc_zone_statistics(nullptr, &st);
+    used = (int)(st.size_in_use >> 20);
+#endif
+    const vector4<int> *p = wm_pos();
+    std::fprintf(stderr, "[m3-test] world visit %d (from %s): map type %d, progress %d, at (%d, %d), %d MB in use, %u bgfx textures\n", ++g_visits, g_way,
+                 *ff7_externals.world_map_type_E045E8, *ff7_externals.world_progress_E28CB4, p->x, p->z, used, (unsigned)bgfx::getStats()->numTextures);
+    return 1;
+}
+int wv_into_town() {   // up, where the town is; a step aside now and then
+    const uint32_t mode = driver_mode();
+    const long long t = now_ms();
+    if (!g_wm_t0) g_wm_t0 = t;
+    if (mode == MODE_FIELD) { ff7_platform_pad_inject(0); g_wm_t0 = 0; std::fprintf(stderr, "[m3-test] world map: walked into field %d\n", (int)*common_externals.current_field_id); return 1; }
+    ff7_platform_pad_inject(mode != MODE_WORLDMAP ? 0 : (t - g_wm_t0) % 5000 < 4000 ? 0x0001 : (t - g_wm_t0) % 10000 < 5000 ? 0x0004 : 0x0008);
+    return 0;
+}
+int wv_settled() {   // 3 s in the field
+    if (driver_mode() != MODE_FIELD) return -1;
+    if (!g_wm_t0) g_wm_t0 = now_ms();
+    if (now_ms() - g_wm_t0 < 3000) return 0;
+    g_wm_t0 = 0;
+    return 1;
+}
+int wv_jump(int entry) {   // jump_gateway's map jump, to a place on the world map
+    field_trigger_header *h = (field_trigger_header *)*ff7_externals.field_triggers_header;
+    uint8_t *obj = (uint8_t *)(ff7_modules_global_object *)*ff7_externals.field_global_object_ptr;
+    if (!h || !obj) return -1;
+    for (int i = 0; i < 12; i++) {
+        const field_gateway &g = h->gateways[i];
+        if (g.field_id <= 0 || g.field_id >= WM_ENTRIES) continue;
+        obj[1] = 1;
+        *(uint16_t *)(obj + 0x26) = 0;
+        *(uint16_t *)(obj + 2) = (uint16_t)(entry ? entry : g.field_id);
+        *(uint16_t *)(obj + 4) = (uint16_t)g.destination_vertex.x;
+        *(uint16_t *)(obj + 6) = (uint16_t)g.destination_vertex.y;
+        *(uint16_t *)(obj + 0x22) = (uint16_t)g.destination_vertex.z;
+        *(uint16_t *)(obj + 0x24) = g.unknown[0];
+        std::fprintf(stderr, "[m3-test] world map: out of field %d through its gateway %d to place %d\n", (int)*common_externals.current_field_id, i, entry ? entry : g.field_id);
+        return 1;
+    }
+    std::fprintf(stderr, "[m3-test] world map: field %d has no gateway to the world map\n", (int)*common_externals.current_field_id);
+    return -1;
+}
+int wv_out() { g_way = "a town"; return wv_jump(0); }
+int wv_out_snow() { g_way = "a town, onto another map"; return wv_jump(WM_SNOW_ENTRY); }
+int wv_out_later() {   // the savemap's main progress (bank 1, 0x00): late in the story
+    *(uint16_t *)((uint8_t *)ff7_externals.savemap + 0xBA4) = 1700;
+    g_way = "a town, later in the story";
+    return wv_jump(0);
+}
+int wv_out_moment() {   // the next moment of the same story step: a mod may have another file for it (a Conditional folder)
+    uint16_t *moment = (uint16_t *)((uint8_t *)ff7_externals.savemap + 0xBA4);
+    std::fprintf(stderr, "[m3-test] world map: the story's moment %u -> %u\n", *moment, *moment + 1);
+    ++*moment;
+    g_way = "a town, a moment later";
+    return wv_jump(0);
+}
+int wv_menu() { g_way = "the menu"; return 1; }
+int wv_state() { g_way = "a save state"; return ss_load(); }
+int wv_menu_save() { ff7_savestate_request(0, "2"); return 1; }   // the menu lies over the map, which is not left
+int wv_menu_state() { g_way = "a save state of the menu"; ff7_savestate_request(1, "2"); return 1; }
+int wv_fight() {   // left and right with random battles on, until one starts
+    const uint32_t mode = driver_mode();
+    const long long t = now_ms();
+    if (!g_wm_t0) { g_wm_t0 = t; g_way = "a battle"; gamehacks.companionSetBattles(true); }
+    if (mode == MODE_SWIRL || mode == MODE_BATTLE) {
+        ff7_platform_pad_inject(0);
+        g_wm_t0 = 0;
+        gamehacks.companionSetBattles(false);
+        if (const char *mb = std::getenv("FF7_TEST_HEAP_MB")) {   // the battle's mods take 150 MB of it (src/host/ff7_headless_main.c)
+            setenv("FF7_TEST_HEAP_MB", std::to_string(std::atoi(mb) - 150).c_str(), 1);
+            std::fprintf(stderr, "[m3-test] FF7_TEST_HEAP_MB: 150 MB less from here on\n");
+        }
+        return 1;
+    }
+    ff7_platform_pad_inject((t - g_wm_t0) % 8000 < 4000 ? 0x0004 : 0x0008);
+    return 0;
+}
+int wv_win() {   // OK through the battle and its spoils
+    if (driver_mode() == MODE_WORLDMAP) { ff7_platform_pad_inject(0); g_ok_t0 = 0; return 1; }
+    if (!g_ok_t0) g_ok_t0 = now_ms();
+    ff7_platform_pad_inject((now_ms() - g_ok_t0) % 250 < 80 ? PAD_OK : 0);
+    return 0;
+}
+#define WV_MAP {Op::wait_mode, MODE_WORLDMAP, 60000, nullptr, nullptr}, {Op::call, 0, 60000, wm_ready, nullptr}, {Op::call, 0, 30000, wv_stand, nullptr}
+#define WV_INTO(then) {Op::call, 0, 60000, wv_into_town, nullptr}, {Op::call, 0, 20000, wv_settled, nullptr}, {Op::call, 0, CALL_MS, then, nullptr}
+#define WV_TOWN(then) WV_INTO(then), WV_MAP
+const Step WORLDMAP_RETURN[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    WV_MAP,
+    {Op::call, 0, CALL_MS, wv_menu, nullptr},
+    {Op::press, PAD_MENU_Y, 300, nullptr, nullptr},
+    {Op::wait_mode, MODE_MENU, 20000, nullptr, nullptr},
+    {Op::press, 0, 1500, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, wv_menu_save, nullptr},
+    {Op::press, 0, 3000, nullptr, nullptr},
+    {Op::call, 0, 40000, wm_menu_closed, nullptr},
+    WV_MAP,
+    {Op::call, 0, CALL_MS, ss_save, nullptr},
+    {Op::press, 0, 3000, nullptr, nullptr},
+    WV_INTO(wv_menu_state), {Op::wait_mode, MODE_MENU, 20000, nullptr, nullptr}, {Op::press, 0, 1500, nullptr, nullptr},
+    {Op::call, 0, 40000, wm_menu_closed, nullptr}, WV_MAP,
+    WV_TOWN(wv_state),
+    WV_TOWN(wv_out),
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::call, 0, 180000, wv_win, nullptr}, WV_MAP,
+    WV_TOWN(wv_out), WV_TOWN(wv_out), WV_TOWN(wv_out_moment), WV_TOWN(wv_out), WV_TOWN(wv_out), WV_TOWN(wv_out),
+    WV_TOWN(wv_out_later), WV_TOWN(wv_out),
+    {Op::call, 0, CALL_MS, wv_state, nullptr}, WV_MAP,          // the earlier story step's state, loaded on the map itself
+    WV_TOWN(wv_out_snow),
+    {Op::call, 0, CALL_MS, wv_state, nullptr}, WV_MAP,          // and on the other map
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
@@ -1157,6 +1295,7 @@ const Script SCRIPTS[] = {
     SCRIPT("savestate_movie", SAVESTATE_MOVIE),
     SCRIPT("movie_quit", MOVIE_QUIT),
     SCRIPT("worldmap", WORLDMAP),
+    SCRIPT("worldmap_return", WORLDMAP_RETURN),
 };
 #undef SCRIPT
 

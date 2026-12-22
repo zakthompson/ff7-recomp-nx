@@ -76,6 +76,10 @@ fi
 # draw): the sorted index buffer holds every triangle once, and which pieces a run may join, case by case and on 20,000 random lists
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_world_merge.c" -o "$O/test_world_merge"
 "$O/test_world_merge"
+# src/host/ff7_world_keep.h (FF7_WORLDMESH_KEEP, patches/ffnx/nx-0031: an external world mesh stays loaded between visits): the
+# files each map and story step asks for, every pair of them the same or not, the memory and texture numbers to the byte, when to look
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_world_keep.c" -o "$O/test_world_keep"
+"$O/test_world_keep"
 # src/host/ff7_light.h (patches/ffnx/nx-0027 and nx-0028: FFNx's lights on the CPU side): the world map's model lights under
 # an external mesh's camera; FF7_LIGHT_LEAN: the knob, its turns, which draws the lean program takes, its uniforms (the lean
 # formula against FFNx's), the light's box (whole texels, growth, what the camera sees)

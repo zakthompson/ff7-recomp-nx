@@ -5,6 +5,7 @@
 #include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <switch.h>
 
@@ -134,6 +135,20 @@ void nx_heap_stats(uint64_t *total, uint64_t *free_)
     const uint64_t used = (uint64_t)mallinfo().uordblks;
     *total = t, *free_ = t > used ? t - used : 0;
 #endif
+}
+
+uint64_t nx_heap_free_at_least(uint64_t enough)
+{
+    uint64_t total, free_;
+#ifndef __SWITCH2__
+    extern char *fake_heap_end;
+    const char *top = (const char *)sbrk(0);
+    if (top != (const char *)-1 && top <= fake_heap_end && (uint64_t)(fake_heap_end - top) >= enough) return (uint64_t)(fake_heap_end - top);
+#else
+    (void)enough;
+#endif
+    nx_heap_stats(&total, &free_);
+    return free_;
 }
 
 void nx_heap_log_usage(void)

@@ -459,6 +459,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_WORLDMESH_CULL` | 1 | A mod's external world mesh: only the copies of its shapes that the camera can see are drawn, and only those the light's box can hold go into the shadow map (`patches/ffnx/nx-0026`, `src/host/ff7_world_cull.h`). `0`: FFNx's own tests only. One line when the first mesh is loaded names the state. Both consoles. |
 | `FF7_WORLDMESH_HORIZON` | 1 | A mod's external world mesh: pieces wholly hidden behind the world's bend are not drawn into the picture (`patches/ffnx/nx-0029`, `src/host/ff7_world_horizon.h`). `0`: they are. Anything else: the default, with a note. One line names the state; one more per load says whether the mesh's ground covers the map, which the test needs. Both consoles. |
 | `FF7_WORLDMESH_MERGE` | 1 | A mod's external world mesh: neighbouring pieces with the same texture are drawn as one (`patches/ffnx/nx-0030`, `src/host/ff7_world_merge.h`). `0`: every piece is a draw of its own, in the files' order. Anything else: the default, with a note. One line names the state; one more per load counts the pieces that may be joined. Both consoles. |
+| `FF7_WORLDMESH_KEEP` | 1 | A mod's external world mesh stays loaded when the world map is left, and is used again at the next visit if that asks for the same files (`patches/ffnx/nx-0031`, `src/host/ff7_world_keep.h`). `0`: it is unloaded, and loaded again at every return. Anything else: the default, with a note. One line names the state; each load, stay, use, refusal and drop is one more. Both consoles. |
 | `FF7_WORLD_NATIVE` | 1 | The world map's terrain transform (`0x751EFC`'s inner functions) runs in native code instead of the lifted x87 code, with the same results to the bit (`src/host/ff7_world_native.c`). `0`: the lifted functions. Anything else: the default, with one line. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
 | `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
 
@@ -603,6 +604,37 @@ mod's ground comes in thousands of small pieces.
 - With FF7_PERF=1 the frame line's `wmesh` part ends in `draws <picture>+<shadow map>`: the draws those pieces took.
 - `FF7_WORLDMESH_MERGE: <n> of <n> shapes may be drawn together, <n> on their own (...)` in FFNx.log, once per load.
 Console check for both: Q-S1c-17.
+
+Between visits (S1c Task 28, `FF7_WORLDMESH_KEEP`, `patches/ffnx/nx-0031`). The game leaves the world map for every battle and
+every town (not for its menu), and FFNx unloaded the mesh then and loaded all of it again at the return: 2.7 s on the game
+thread and 3.9 s on the render thread on Switch 1. Now it stays, with everything the load worked out (textures, buffers, bounds, joined
+order, what the look at the ground found). The clouds and the meteor stay with it.
+- **When it is used again.** Two things decide what a load makes. The files asked for: the map (0 overworld, 2 underwater, 3 snow) and
+  on the overworld one file of two for each of four story steps. And what each name opens: a mod's Conditional folder can
+  change that during the run, so the load notes every name it asks for (382 for the tested mod) with the mod's file behind it, and
+  the return asks again. All the same: used again, nothing is read. Otherwise the old one is unloaded and the new one loaded.
+- **After a save state** the map may be there without the game having entered it. So the first frame of the map after a load
+  does what an entry does. Before, a state made on the map and loaded elsewhere showed a map without ground, and one of another
+  story step kept the wrong pieces; with the knob at 0 that is still so.
+- **Memory.** On both consoles textures and buffers come from the host heap (on Switch 1 the 2,048 MB of newlib's; the rest of
+  the process's memory is the guest window's, which the mesh never touches). The CPU's copies of vertices and indices are freed right
+  after the upload, also while the map is played. They go into buffers of their own that never change: FFNx's dynamic buffer lies
+  in one that bgfx shares with every frame's vertices, which on Switch 1 exists up to four times (`patches/bgfx/nx-0007`) and stays
+  when a mesh goes. What stays of the tested mod is 38 MB (21 of textures, 17 of buffers). It stays only while 512 MB of the heap are
+  free beside it, with room for a second one on top (when another mesh is loaded, both exist for one frame), and while bgfx has 1,024
+  texture numbers left the same way. Heaps so far: 1,413 MB free at the least, 134 MB taken at the most in 10 s, 497 MB used by the
+  heaviest texture pack.
+- **It gives way.** The room is looked at when the map is left, and while the mesh is kept every 30 frames and before each 16 MB of
+  new textures (where FFNx makes a texture from a file or from the game's data). Too little: the mesh is unloaded there and then, with
+  one line, and the next visit loads it. The figure is cheap: on Switch 1 the part of the heap that was never used, and only when that
+  is not enough newlib's count of free blocks.
+- **Not kept** either: a load in which a mod's mesh file did not open although the mod has it (the card was full, say). A file no mod has
+  is no reason; it is missing at every visit.
+- FFNx.log: `FF7_WORLDMESH_KEEP: loaded: ...`, `kept: ...`, `used again: ...`, `not used again: <why>: unloaded, then loaded`,
+  `not kept: ...`, `dropped: ...`, `unloaded with the renderer`.
+- Mac test: `tools/run_headless_mac.sh --m3 worldmap_return` (17 visits through the game's own ways out and in; `FF7_TEST_HEAP_MB` plays a
+  short heap).
+Console check: Q-S1c-18.
 
 The models' lights on such a map (S1c Task 23, `patches/ffnx/nx-0027`). FFNx dropped the game's own lights for every model
 on a map with an external mesh, also with Advanced lighting off, so the player was drawn flat. They are now dropped only

@@ -1,6 +1,7 @@
 /* ff7_boot.h - boot the lifted game; see ff7_boot.c. */
 #ifndef FF7_BOOT_H
 #define FF7_BOOT_H
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -70,6 +71,10 @@ void ff7_platform_rumble(int amplitude, int ms);
 /* The soak's per-minute numbers (src/ffnx_port/test_m3.cpp, M3 Task 12): host heap free and used in MB (-1 where the
  * platform has no such figure) and the live thread count (-1 when unknown). Cheap enough for once a minute. */
 void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads);
+
+/* Free bytes of the host heap, for a frame of play (FF7_WORLDMESH_KEEP): the answer may stop at `enough` or above it, so
+ * less than `enough` is exact. -1 where the platform has no such figure. Game thread or any other. */
+int64_t ff7_platform_mem_free(int64_t enough);
 
 /* Where the coming exit goes (the quick menu's Quit to launcher / Quit to hbmenu, ruling M4a-R2); the caller then exits
  * as before. The Switch (src/nx/nx_platform.c) asks nx_exit.c for that target: Quit to launcher restarts the NRO into

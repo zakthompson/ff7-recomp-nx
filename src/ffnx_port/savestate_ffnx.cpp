@@ -22,6 +22,7 @@
 #include "ff7/defs.h"
 #include "ff7/field/enter.h"
 #include "ff7/widescreen.h"
+#include "ff7/world/renderer.h"
 #include "audio.h"
 #include "music.h"
 #include "ff7_savestate.h"
@@ -226,6 +227,7 @@ void scene_after_load(void *) {
         ff7_field_reset_blink_frames();
         if (widescreen_enabled || enable_uncrop) widescreen.initParamsFromConfig();
     }
+    ff7::world::worldRenderer.stateLoaded();   // a mod's world mesh: the map, if the state is on it, asks for its own
 }
 const ff7_savestate_hook g_scene_hook = { "ffnx-scene", nullptr, scene_save, nullptr, scene_restore, scene_after_load };
 

@@ -64,6 +64,10 @@
 #   must log "[savestate] load: the open movie (...) was released first" and no movie open after the load;
 #   "movie_quit" runs the teardown while the opening plays and must log "[ffnx] teardown: a movie was still open" and no
 #   movie open after it.
+#   "worldmap_return" (S1c Task 28): the same save; the map is entered 15 more times by the game's own ways (a town, a
+#   battle, a save state, a later story step, the snow map), about 8 minutes: set FF7_RUN_TIMEOUT=900. With a mod's world
+#   mesh (FF7_WORLDMESH_KEEP) it must be loaded 5 times and used again 11 times (FF7_WORLDMAP_LOADS=5/11).
+#   FF7_TEST_HEAP_MB=N plays a heap of N MB, 150 less from the battle on.
 #   "worldmap" (S1c Task 19): FF7_QUICKBOOT=continue with the save file FF7_WORLDMAP_SAVE names, whose slot 1 starts on
 #   the world map: the map is reached, the player walks, the camera turns all the way round twice, the menu opens and closes
 #   (the map is entered twice), and the player walks again. Without FF7_WORLDMAP_SAVE it is skipped (one line, exit 0):
@@ -126,7 +130,7 @@ done
 case "$M3" in savestate_movie|movie_quit)
   [ "$FFMPEG" = 1 ] || { echo "error: --m3 $M3 needs the FFmpeg movie player: --ffmpeg --m3 $M3 (without FFmpeg a movie ends at its first frame)" >&2; exit 64; } ;;
 esac
-if [ "$M3" = worldmap ]; then
+if [[ "$M3" = worldmap* ]]; then
   if [ -z "${FF7_WORLDMAP_SAVE:-}" ]; then
     echo "[run_headless_mac] worldmap: skipped (FF7_WORLDMAP_SAVE not set: a save file whose slot 1 starts on the world map)"
     exit 0
@@ -157,7 +161,7 @@ if [ "$FFNX" = 1 ]; then
     # the M3 fixture (src/ffnx_port/test_m3.cpp): quickboot newgame to the first field, the named script's steps
     export FF7_TEST_M3="$M3" FF7_QUICKBOOT=newgame
     [ "$M3" = movie_quit ] && export FF7_QUICKBOOT=off   # the script presses New Game itself: the opening FMV plays
-    [ "$M3" = worldmap ] && export FF7_QUICKBOOT=continue
+    [[ "$M3" = worldmap* ]] && export FF7_QUICKBOOT=continue
     unset FF7_TEST_TITLE
   else
     export FF7_TEST_TITLE=1
@@ -174,7 +178,7 @@ WATCHDOG="${FF7_WATCHDOG:-60}"
 make_run_dir() {
   local misc="$ROOT/external/FFNx/misc" k
   RUN_ROOT=""
-  if [ "$M3" = worldmap ]; then
+  if [[ "$M3" = worldmap* ]]; then
     # save/, the mod profile, its cache and boosters.txt: beside the game folder, in a parent of this run's own
     RUN_ROOT="$(mktemp -d "$BUILD/runworld.XXXXXX")"
     GAME_DIR="$RUN_ROOT/game"; mkdir "$GAME_DIR" "$GAME_DIR/save"
@@ -413,7 +417,7 @@ check_m3() {
     ! grep -qE '^\[soak\] FAIL' "$LOG" || why+=("[soak] FAIL")
     grep -E '^\[soak\] ' "$LOG" | sed 's/^/[run_headless_mac]   /'
   fi
-  if [ "$M3" = worldmap ]; then   # S1c Task 19
+  if [[ "$M3" = worldmap* ]]; then   # S1c Task 19
     grep -qE '^\[m3-test\] world map: mode 2, map type [0-9]+, progress ' "$LOG" || why+=("no '[m3-test] world map:' line")
     ! grep -qF 'runs interpreted' "${LOG%.log}.FFNx.log" || why+=("FFNx.log: a function runs interpreted")
     grep -qE '^\[world\] FF7_WORLD_NATIVE=' "$LOG" || why+=("no '[world] FF7_WORLD_NATIVE=' line")
@@ -428,6 +432,16 @@ check_m3() {
     grep -E '^\[m3-test\] world map: |^\[boosters\] defaults' "$LOG" | sed 's/^/[run_headless_mac]   /'
     { grep -oE '^nx: perf: mode 2 n .*\| (wmesh|terrain) .*' "$LOG" | sed -E 's/^(nx: perf: mode 2 n [^|]*).*\| present [^|]*\| (.*)$/\1| \2/;s/^/[run_headless_mac]   /'; } || true
     { grep -hE 'External world mesh|FF7_WORLDMESH' "${LOG%.log}.FFNx.log" | sed 's/^/[run_headless_mac]   /'; } || true
+  fi
+  if [ "$M3" = worldmap_return ]; then   # S1c Task 28: 17 visits (the menu's is none); a mod's mesh is loaded for the first and for 4 with another key
+    local visits loads again f="${LOG%.log}.FFNx.log"
+    visits="$(grep -cE '^\[m3-test\] world visit ' "$LOG" || true)"
+    [ "$visits" = 17 ] || why+=("$visits world visits, not 17")
+    loads="$(grep -cF 'FF7_WORLDMESH_KEEP: loaded: ' "$f" || true)"; again="$(grep -cF 'FF7_WORLDMESH_KEEP: used again: ' "$f" || true)"
+    if grep -qF 'FF7_WORLDMESH_KEEP=1' "$f" && [ "$loads" != 0 ] && [ -z "${FF7_TEST_HEAP_MB:-}" ]; then
+      [ "$loads/$again" = "${FF7_WORLDMAP_LOADS:-5/11}" ] || why+=("the mesh was loaded/used again $loads/$again times, not ${FF7_WORLDMAP_LOADS:-5/11}")
+    fi
+    { grep -E '^\[m3-test\] world visit ' "$LOG" | sed 's/^/[run_headless_mac]   /'; } || true
   fi
   if [ "$M3" = mods ]; then   # M3 Task 7: the test profile's two mods loaded, the redirect and the delayed hext said so
     grep -qE '^\[mods\] DataTest "M3 data test" 1\.0: ' "$LOG" || why+=("no '[mods] DataTest' line")

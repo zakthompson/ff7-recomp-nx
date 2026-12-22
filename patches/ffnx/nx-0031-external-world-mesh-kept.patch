@@ -1,0 +1,768 @@
+diff --git a/src/external_mesh.cpp b/src/external_mesh.cpp
+index 005ec2da..b1012e3e 100644
+--- a/src/external_mesh.cpp
++++ b/src/external_mesh.cpp
+@@ -30,6 +30,11 @@
+ #include "log.h"
+ #include "utils.h"
+ #include "ff7_perf.h"   // FF7Recomp nx-0026
++#include "ff7_tex_keep.h"     // FF7Recomp nx-0031: ff7_tex_keep_hash
++#include "ff7_world_keep.h"   // FF7Recomp nx-0031
++
++extern "C" int ff7_paths_source(const char* host, char* out, unsigned n);   // src/hle/ff7_paths.h
++extern "C" int ff7_paths_source_opened(void);
+ 
+ #define CGLTF_IMPLEMENTATION
+ #include "cgltf.h"
+@@ -77,16 +82,30 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+ 	FF7R_PERF_T0(perf_parse);
+ 	cgltf_options options = {};
+ 	cgltf_data* data = NULL;
++	noteFile(file_path);   // FF7Recomp nx-0031
+ 	cgltf_result result = cgltf_parse_file(&options, file_path, &data);
++	noteOpened();
+ 	if (result != cgltf_result_success)
+ 	{
++		noteFailed(result, files.empty() ? 0 : files.size() - 1);
+ 		ffnx_error("External mesh: could not parse %s (cgltf error %d)\n", file_path, result);
+ 		return false;
+ 	}
+ 
++	const size_t buffersFrom = files.size();
++	for (size_t i = 0; toKeep && i < data->buffers_count; i++)   // FF7Recomp nx-0031: the names cgltf_load_buffers opens
++	{
++		if (data->buffers[i].uri == nullptr || strncmp(data->buffers[i].uri, "data:", 5) == 0) continue;
++		std::string uri = data->buffers[i].uri;
++		uri.resize(cgltf_decode_uri(uri.data()));
++		const std::string beside = file_path;
++		noteFile(beside.substr(0, beside.find_last_of("/") + 1) + uri);
++	}
+ 	result = cgltf_load_buffers(&options, data, file_path);
++	noteOpened();
+ 	if (result != cgltf_result_success)
+ 	{
++		noteFailed(result, buffersFrom);
+ 		ffnx_error("External mesh: could not load buffers for %s (cgltf error %d)\n", file_path, result);
+ 		cgltf_free(data);
+ 		return false;
+@@ -97,7 +116,9 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+     std::string modelFilename =  modelPath.substr(modelPath.find_last_of("/") + 1);
+     std::string modelFilenameWithoutExt =  modelFilename.substr(0, modelFilename.find_last_of("."));
+     std::string configPath = modelFolder + modelFilenameWithoutExt + "_config.toml";
++    noteFile(configPath);   // FF7Recomp nx-0031
+     loadConfig(configPath);
++    noteOpened();
+ 	FF7R_PERF(loadPerf.parse += ff7r_perf_ticks() - perf_parse);
+ 	FF7R_PERF_T0(perf_textures);
+ 
+@@ -117,8 +138,6 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+         if(pair.second)
+         {
+             auto& material = (*pair.first).second;
+-            uint32_t width, height, mipCount = 0;
+-
+             char full_tex_path[512];
+ 
+             int texCount = getTextureCount(name);
+@@ -136,7 +155,7 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+                     _snprintf(full_tex_path, sizeof(full_tex_path), "%s/%s/world/%s_00.dds", basedir, modPath.c_str(), name.data());
+ 
+                 alpha = 0;
+-                auto textureHandle = newRenderer.createTextureHandle(full_tex_path, &width, &height, &mipCount, true, readOpacity ? &alpha : nullptr);
++                auto textureHandle = readTexture(full_tex_path, true, readOpacity ? &alpha : nullptr);
+                 if (!textureHandle.idx)
+                 {
+                     if (texIndex != 0)
+@@ -144,7 +163,7 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+                     else
+                         _snprintf(full_tex_path, sizeof(full_tex_path), "%s/%s/world/%s.dds", basedir, modPath.c_str(), name.data());
+ 
+-                    textureHandle = newRenderer.createTextureHandle(texFullPath.data(), &width, &height, &mipCount, true, readOpacity ? &alpha : nullptr);
++                    textureHandle = readTexture(texFullPath.data(), true, readOpacity ? &alpha : nullptr);
+                     if (!textureHandle.idx) textureHandle = BGFX_INVALID_HANDLE;
+                 }
+ 
+@@ -161,7 +180,7 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+             // FF7Recomp nx-0028: a map the lean lit programs leave out is not read
+             bgfx::TextureHandle nmlTextureHandle = { 0 };
+             if (!newRenderer.ff7rLiteSkipsMap(FF7_LITE_MAP_NORMAL, nmlTexFullPath.c_str()))
+-                nmlTextureHandle = newRenderer.createTextureHandle(nmlTexFullPath.data(), &width, &height, &mipCount, false);
++                nmlTextureHandle = readTexture(nmlTexFullPath.data(), false);
+             if (!nmlTextureHandle.idx) nmlTextureHandle = BGFX_INVALID_HANDLE;
+             if(bgfx::isValid(nmlTextureHandle))
+             {
+@@ -172,7 +191,7 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+             std::string pbrTexFullPath = tex_path + name + "_pbr.dds";
+             bgfx::TextureHandle pbrTextureHandle = { 0 };
+             if (!newRenderer.ff7rLiteSkipsMap(FF7_LITE_MAP_PBR, pbrTexFullPath.c_str()))
+-                pbrTextureHandle = newRenderer.createTextureHandle(pbrTexFullPath.data(), &width, &height, &mipCount, false);
++                pbrTextureHandle = readTexture(pbrTexFullPath.data(), false);
+             if (!pbrTextureHandle.idx) pbrTextureHandle = BGFX_INVALID_HANDLE;
+             if(bgfx::isValid(pbrTextureHandle))
+             {
+@@ -358,6 +377,8 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+             fillExternalMeshVertexBuffer(outShape.vertices.data(), outShape.normals.data(), outShape.joints.data(), outShape.weights.data(), outShape.vertices.size());
+             fillExternalMeshIndexBuffer(outShape.indices.data(), outShape.indices.size());
+ 
++            outShape.vertexCount = (uint32_t)outShape.vertices.size();   // FF7Recomp nx-0031
++            outShape.indexCount = (uint32_t)outShape.indices.size();
+             shapes.push_back(outShape);
+ 		}
+ 	}
+@@ -508,7 +529,7 @@ bool ExternalMesh::importExternalMeshGltfFile(char* file_path, char* tex_path, b
+ 
+ uint32_t ExternalMesh::fillExternalMeshVertexBuffer(struct nvertex* inVertex, struct vector3<float>* normals, struct vector4<float>* joints, struct vector4<float>* weights, uint32_t inCount)
+ {
+-    if (!bgfx::isValid(vertexBufferHandle)) vertexBufferHandle = bgfx::createDynamicVertexBuffer(inCount, newRenderer.GetVertexLayout(), BGFX_BUFFER_ALLOW_RESIZE);
++    if (!toKeep && !bgfx::isValid(vertexBufferHandle)) vertexBufferHandle = bgfx::createDynamicVertexBuffer(inCount, newRenderer.GetVertexLayout(), BGFX_BUFFER_ALLOW_RESIZE);
+ 
+     uint32_t currentOffset = vertexBufferData.size();
+ 
+@@ -556,7 +577,7 @@ uint32_t ExternalMesh::fillExternalMeshVertexBuffer(struct nvertex* inVertex, st
+ 
+ uint32_t ExternalMesh::fillExternalMeshIndexBuffer(uint32_t* inIndex, uint32_t inCount)
+ {
+-    if (!bgfx::isValid(indexBufferHandle)) indexBufferHandle = bgfx::createDynamicIndexBuffer(inCount, BGFX_BUFFER_ALLOW_RESIZE | BGFX_BUFFER_INDEX32);
++    if (!toKeep && !bgfx::isValid(indexBufferHandle)) indexBufferHandle = bgfx::createDynamicIndexBuffer(inCount, BGFX_BUFFER_ALLOW_RESIZE | BGFX_BUFFER_INDEX32);
+ 
+     uint32_t currentOffset = indexBufferData.size();
+ 
+@@ -570,10 +591,21 @@ uint32_t ExternalMesh::fillExternalMeshIndexBuffer(uint32_t* inIndex, uint32_t i
+ 
+ void ExternalMesh::updateExternalMeshBuffers()
+ {
++    uploadedVertices = (uint32_t)vertexBufferData.size();   // FF7Recomp nx-0031
+     // FF7Recomp nx-0026: nothing loaded (no file could be read, or none has a shape)
+     if (vertexBufferData.empty() || indexBufferData.empty()) return;
+     FF7R_PERF_T0(perf_upload);
+ 
++    if (toKeep)   // FF7Recomp nx-0031
++    {
++        const uint32_t vertexBytes = (uint32_t)vectorSizeOf(vertexBufferData), indexBytes = (uint32_t)vectorSizeOf(indexBufferData);
++        keptVertices = bgfx::createVertexBuffer(bgfx::copy(vertexBufferData.data(), vertexBytes), newRenderer.GetVertexLayout());
++        keptIndices = bgfx::createIndexBuffer(bgfx::copy(indexBufferData.data(), indexBytes), BGFX_BUFFER_INDEX32);
++        bufferBytes = ff7_wk_pages(vertexBytes) + ff7_wk_pages(indexBytes);
++        FF7R_PERF(loadPerf.upload += ff7r_perf_ticks() - perf_upload);
++        return;
++    }
++
+     bgfx::update(
+         vertexBufferHandle,
+         0,
+@@ -596,12 +628,14 @@ void ExternalMesh::updateExternalMeshBuffers()
+ 
+ void ExternalMesh::bindField3dVertexBuffer(uint32_t offset, uint32_t inCount)
+ {
+-    bgfx::setVertexBuffer(0, vertexBufferHandle, offset, inCount);
++    if (bgfx::isValid(keptVertices)) bgfx::setVertexBuffer(0, keptVertices, offset, inCount);   // FF7Recomp nx-0031
++    else bgfx::setVertexBuffer(0, vertexBufferHandle, offset, inCount);
+ }
+ 
+ void ExternalMesh::bindField3dIndexBuffer(uint32_t offset, uint32_t inCount)
+ {
+-    bgfx::setIndexBuffer(indexBufferHandle, offset, inCount);
++    if (bgfx::isValid(keptIndices)) bgfx::setIndexBuffer(keptIndices, offset, inCount);
++    else bgfx::setIndexBuffer(indexBufferHandle, offset, inCount);
+ }
+ 
+ void ExternalMesh::clearExternalMesh3dBuffers()
+@@ -636,9 +670,96 @@ void ExternalMesh::unloadExternalMesh()
+     shapes.clear();
+     materials.clear();
+     loadPerf = {};
++    files.clear();   // FF7Recomp nx-0031
++    unsureFile.clear();
++    textureBytes = bufferBytes = 0;
++    textureHandles = uploadedVertices = 0;
++    if (bgfx::isValid(keptVertices)) bgfx::destroy(keptVertices);
++    if (bgfx::isValid(keptIndices)) bgfx::destroy(keptIndices);
++    keptVertices = BGFX_INVALID_HANDLE;
++    keptIndices = BGFX_INVALID_HANDLE;
++    clearExternalMesh3dBuffers();
++}
++
++// FF7Recomp nx-0031 (FF7_WORLDMESH_KEEP; src/host/ff7_world_keep.h)
++// What a name opens now, as a number: "game" or the mod's file (ff7_paths_source). 0: it cannot be told
++uint64_t ExternalMesh::sourceOf(const std::string& path)
++{
++    char source[700];
++    return ff7_paths_source(path.c_str(), source, sizeof(source)) ? ff7_tex_keep_hash(source) : 0;
++}
++
++void ExternalMesh::noteFile(const std::string& path)
++{
++    if (!toKeep) return;
++    files.push_back({ path, sourceOf(path) });   // which also watches the name, until noteOpened
++    if (files.back().source == 0 && unsureFile.empty()) unsureFile = path;
++}
++
++void ExternalMesh::noteOpened()
++{
++    if (toKeep && ff7_paths_source_opened() < 0 && unsureFile.empty()) unsureFile = files.back().path;
++}
++
++// A file that is not there, or is no mesh, is so at every visit. One that a mod has and that did not open, or that failed on the way, is not
++void ExternalMesh::noteFailed(int result, size_t from)
++{
++    if (!toKeep || !unsureFile.empty() || files.empty()) return;
++    if (result == cgltf_result_io_error || result == cgltf_result_out_of_memory) unsureFile = files.back().path;
++    for (size_t i = from; result == cgltf_result_file_not_found && i < files.size() && unsureFile.empty(); i++)
++        if (files[i].source != ff7_tex_keep_hash("game")) unsureFile = files[i].path;
++}
++
++bool ExternalMesh::sameFiles(std::string* changed) const
++{
++    const NotedFile* other = nullptr;
++    for (const auto& file : files)
++        if (sourceOf(file.path) != file.source) { other = &file; break; }
++    ff7_paths_source_opened();   // the last name's watch ended
++    if (other != nullptr) *changed = other->path;
++    return other == nullptr;
++}
++
++bgfx::TextureHandle ExternalMesh::readTexture(char* path, bool isSrgb, int* alphaLow)
++{
++    uint32_t width, height, mipCount = 0;
++    noteFile(path);
++    const auto handle = newRenderer.createTextureHandle(path, &width, &height, &mipCount, isSrgb, alphaLow);
++    noteOpened();
++    if (handle.idx && bgfx::isValid(handle))
++    {
++        textureBytes += ff7_wk_pages(newRenderer.ff7rTextureFileBytes());
++        textureHandles++;
++    }
++    return handle;
++}
++
++void ExternalMesh::freeCpuCopies()
++{
++    for (auto& shape : shapes)
++    {
++        std::vector<nvertex>().swap(shape.vertices);
++        std::vector<vector3<float>>().swap(shape.normals);
++        std::vector<vector4<float>>().swap(shape.joints);
++        std::vector<vector4<float>>().swap(shape.weights);
++        std::vector<uint32_t>().swap(shape.indices);
++    }
++    shapes.shrink_to_fit();
+     clearExternalMesh3dBuffers();
+ }
+ 
++void ExternalMesh::restartTextureAnimations()
++{
++    for (auto& material : materials) material.second.texIndex = 0;
++}
++
++void ExternalMesh::unbindTextures()
++{
++    for (const auto& mat : materials)
++        for (const auto* handles : { &mat.second.baseColorTexHandles, &mat.second.normalTexHandles, &mat.second.pbrTexHandles })
++            for (const auto& handle : *handles) newRenderer.ff7rUnbindTexture(handle);
++}
++
+ void ExternalMesh::loadConfig(const std::string& path)
+ {
+     try
+diff --git a/src/external_mesh.h b/src/external_mesh.h
+index ba90c2d9..bf267604 100644
+--- a/src/external_mesh.h
++++ b/src/external_mesh.h
+@@ -55,6 +55,7 @@ struct Shape
+     bool isDoubleSided = false;
+     ff7_wc_bounds bounds;   // FF7Recomp nx-0026: of the vertices its indices name, as they are drawn (y and z swapped)
+     float flatRoom = 0.0f;  // FF7Recomp nx-0029: how far its flat triangles lie off the bent world (ff7_world_horizon.h)
++    uint32_t vertexCount = 0, indexCount = 0;   // FF7Recomp nx-0031: of the vectors above, which freeCpuCopies empties
+ };
+ 
+ struct Joint
+@@ -104,8 +105,24 @@ public:
+     void clearExternalMesh3dBuffers();
+     // FF7Recomp nx-0030: indices in another order than the files', counted from the first vertex of all; before updateExternalMeshBuffers
+     void setIndices(std::vector<uint32_t>&& indices) { indexBufferData = std::move(indices); }
+-    uint32_t vertexCount() const { return (uint32_t)vertexBufferData.size(); }
++    uint32_t vertexCount() const { return uploadedVertices; }
+     void unloadExternalMesh();
++
++    // FF7Recomp nx-0031 (FF7_WORLDMESH_KEEP): for a mesh that stays loaded.
++    // Set before a load. Every file the load asks for is noted with what its name opens (a mod's file, or the game folder's own), and
++    // the vertices and indices go into buffers of their own that never change: a dynamic buffer lies in one of bgfx's shared ones, which
++    // on Switch 1 exist up to four times (patches/bgfx/nx-0007) and stay when the mesh goes
++    bool toKeep = false;
++    // Do all those names open the same now? If not, changed is the first that does not
++    bool sameFiles(std::string* changed) const;
++    size_t filesNoted() const { return files.size(); }
++    std::string unsureFile;          // a file that did not come from where its name pointed (its extraction failed): not a load to keep
++    uint64_t textureBytes = 0;       // of the textures made, all mip levels, in whole pages
++    uint32_t textureHandles = 0;
++    uint64_t bufferBytes = 0;
++    void freeCpuCopies();            // after the upload (bgfx has its own copy): the vertices and indices, not their counts
++    void restartTextureAnimations(); // as after a load
++    void unbindTextures();           // no draw to come finds them bound, nor does the renderer's shutdown destroy one a second time
+     bool getRootMotionMatrix(const std::string& animName, int frame, float translationScale, struct matrix* outMatrix);
+ 
+     std::vector<Shape> shapes;
+@@ -127,6 +144,18 @@ private:
+     int getTextureCount(std::string tex_name);
+     int getFrameInterval(std::string tex_name);
+ 
++    // FF7Recomp nx-0031
++    struct NotedFile { std::string path; uint64_t source; };
++    std::vector<NotedFile> files;
++    uint32_t uploadedVertices = 0;
++    bgfx::VertexBufferHandle keptVertices = BGFX_INVALID_HANDLE;
++    bgfx::IndexBufferHandle keptIndices = BGFX_INVALID_HANDLE;
++    static uint64_t sourceOf(const std::string& path);
++    void noteFile(const std::string& path);     // before it is opened
++    void noteOpened();                          // after
++    void noteFailed(int result, size_t from);   // cgltf's, with the notes from this one on: a file that may be read next time
++    bgfx::TextureHandle readTexture(char* path, bool isSrgb, int* alphaLow = nullptr);
++
+ private:
+     // Config
+     toml::parse_result config;
+diff --git a/src/ff7/world/renderer.cpp b/src/ff7/world/renderer.cpp
+index a56098ca..3059f93f 100644
+--- a/src/ff7/world/renderer.cpp
++++ b/src/ff7/world/renderer.cpp
+@@ -29,6 +29,7 @@
+ #include "log.h"
+ #include "ff7_perf.h"         // FF7Recomp nx-0026
+ #include "ff7_world_cull.h"   // FF7Recomp nx-0026: the bounds tests (FF7_WORLDMESH_CULL)
++#include "ff7_boot.h"         // FF7Recomp nx-0031: ff7_platform_mem_free
+ 
+ #include "../defs.h"
+ #include "../../lighting.h"
+@@ -47,14 +48,12 @@ namespace ff7::world {
+     void init_load_wm_bot_blocks() {
+         ff7_externals.world_init_load_wm_bot_block_7533AF();
+ 
+-        worldRenderer.loadWorldMapExternalMesh();
+-        worldRenderer.loadCloudsExternalMesh();
+-        worldRenderer.loadMeteorExternalMesh();
++        worldRenderer.enterMap();   // FF7Recomp nx-0031
+     }
+ 
+     void destroy_graphics_objects() {
+         ff7_externals.world_exit_destroy_graphics_objects_75A921();
+-        worldRenderer.unloadExternalMeshes();
++        worldRenderer.leaveMap();   // FF7Recomp nx-0031
+     }
+ 
+     void wm0_overworld_draw_all() {
+@@ -515,6 +514,187 @@ namespace ff7::world {
+             ffnx_info("FF7_WORLDMESH_HORIZON: not used while %s: every piece is drawn then (said once per load)\n", ff7_wh_reason(why));
+     }
+ 
++    // FF7Recomp nx-0031: FF7_WORLDMESH_KEEP, read and said once
++    static bool world_mesh_keep()
++    {
++        static int on = -1;
++        if (on < 0)
++        {
++            const char* e = getenv("FF7_WORLDMESH_KEEP");
++            int bad = 0;
++            on = ff7_wc_knob(e, &bad);
++            ffnx_info("FF7_WORLDMESH_KEEP=%s%s: %s\n", e && *e ? e : "1 (unset: the default)",
++                bad ? " not understood (0 off, 1 on): 1" : "",
++                on ? "external world mesh: it stays loaded when the map is left, while there is memory for it"
++                   : "external world mesh: loaded again at every return to the map");
++        }
++        return on != 0;
++    }
++
++    // FF7Recomp nx-0031: what the map asks for now (src/host/ff7_world_keep.h)
++    static ff7_wk_key askedFor()
++    {
++        ff7_wk_key key = {};
++        ff7_wk_ask(&key, *ff7_externals.world_map_type_E045E8, *ff7_externals.world_progress_E28CB4,
++            (world_mesh_horizon() || world_mesh_merge() ? FF7_WK_READS_ALPHA : 0) | (newRenderer.ff7rReadsMaps() ? FF7_WK_READS_MAPS : 0));
++        return key;
++    }
++
++    void Renderer::loadAll()
++    {
++        loadWorldMapExternalMesh();
++        loadCloudsExternalMesh();
++        loadMeteorExternalMesh();
++    }
++
++    void Renderer::unloadAll()
++    {
++        for (ExternalMesh* mesh : { &externalWorldMapModel, &externalCloudsModel, &externalMeteorModel }) mesh->unbindTextures();
++        unloadExternalMeshes();
++        kept.loaded = kept.aside = false;
++        kept.bytes = 0;
++        kept.textures = 0;
++    }
++
++    void Renderer::enterMap()
++    {
++        if (!world_mesh_keep())
++        {
++            loadAll();
++            return;
++        }
++        const uint64_t start = ff7r_perf_ticks();
++        const auto ms = [start]() { return (double)(ff7r_perf_ticks() - start) * 1000.0 / (double)ff7r_perf_freq(); };
++        ExternalMesh* const meshes[] = { &externalWorldMapModel, &externalCloudsModel, &externalMeteorModel };
++
++        kept.enterAtDraw = false;
++        const ff7_wk_key now = askedFor();
++        if (kept.loaded)
++        {
++            int change = ff7_wk_change(&kept.key, &now);
++            std::string file;
++            for (const ExternalMesh* mesh : meshes)
++                if (change == FF7_WK_SAME && !mesh->sameFiles(&file)) change = FF7_WK_SOURCE;
++            if (change == FF7_WK_SAME)
++            {
++                size_t files = 0;
++                for (ExternalMesh* mesh : meshes)
++                {
++                    mesh->restartTextureAnimations();
++                    files += mesh->filesNoted();
++                }
++                kept.aside = false;
++                ffnx_info("FF7_WORLDMESH_KEEP: used again: %s, %u shapes, %u textures (%u file names checked in %.1f ms, nothing read)\n",
++                    now.file[0], (unsigned)externalWorldMapModel.shapes.size(), kept.textures, (unsigned)files, ms());
++                return;
++            }
++            ffnx_info("FF7_WORLDMESH_KEEP: not used again: %s%s%s: unloaded, then loaded\n", ff7_wk_change_name(change), file.empty() ? "" : ": ", file.c_str());
++        }
++
++        unloadAll();
++        for (ExternalMesh* mesh : meshes) mesh->toKeep = true;
++        loadAll();
++        uint64_t textureBytes = 0, bufferBytes = 0;
++        for (ExternalMesh* mesh : meshes)
++        {
++            mesh->freeCpuCopies();
++            textureBytes += mesh->textureBytes;
++            bufferBytes += mesh->bufferBytes;
++            kept.textures += mesh->textureHandles;
++        }
++        kept.bytes = textureBytes + bufferBytes;
++        kept.key = now;
++        kept.loaded = kept.bytes > 0;
++        if (kept.loaded)
++            ffnx_info("FF7_WORLDMESH_KEEP: loaded: %s, %u textures of %.1f MB, buffers of %.1f MB, in %.0f ms\n", now.file[0], kept.textures,
++                textureBytes / 1048576.0, bufferBytes / 1048576.0, ms());
++    }
++
++    static std::string freeText(const ff7_wk_memory& memory)
++    {
++        return memory.free_bytes < 0 ? "not known here" : "at least " + std::to_string(memory.free_bytes >> 20) + " MB";
++    }
++    static void sayShort(const char* what, int room, const ff7_wk_memory& memory)
++    {
++        if (room == FF7_WK_SHORT_MEMORY)
++            ffnx_info("FF7_WORLDMESH_KEEP: %s: %lld MB of memory are free, and %.1f MB for a second mesh and a reserve of %llu MB must be: unloaded, the next visit loads it\n",
++                what, (long long)(memory.free_bytes >> 20), memory.kept / 1048576.0, (unsigned long long)(FF7_WK_RESERVE >> 20));
++        else
++            ffnx_info("FF7_WORLDMESH_KEEP: %s: %u texture numbers are left, and %u for a second mesh and a reserve of %u must be: unloaded, the next visit loads it\n",
++                what, memory.handles_left, memory.textures, FF7_WK_HANDLES);
++    }
++
++    int Renderer::askRoom(uint64_t coming, ff7_wk_memory* memory) const
++    {
++        memory->free_bytes = ff7_platform_mem_free(ff7_wk_enough(kept.bytes, coming));
++        memory->kept = kept.bytes;
++        memory->textures = kept.textures;
++        const uint32_t most = bgfx::getCaps()->limits.maxTextures, used = bgfx::getStats()->numTextures;
++        memory->handles_left = most > used ? most - used : 0;
++        return ff7_wk_room(memory, coming);
++    }
++
++    void Renderer::leaveMap()
++    {
++        if (!world_mesh_keep())
++        {
++            unloadExternalMeshes();
++            return;
++        }
++        if (!kept.loaded)   // no file of a mod's: nothing to keep, FFNx has said so at the load
++        {
++            unloadAll();
++            return;
++        }
++        for (const ExternalMesh* mesh : { &externalWorldMapModel, &externalCloudsModel, &externalMeteorModel })
++        {
++            if (mesh->unsureFile.empty()) continue;
++            ffnx_info("FF7_WORLDMESH_KEEP: not kept: %s was not read from where its name points: unloaded\n", mesh->unsureFile.c_str());
++            unloadAll();
++            return;
++        }
++        ff7_wk_memory memory;
++        const int room = askRoom(0, &memory);
++        if (room != FF7_WK_ROOM)
++        {
++            sayShort("not kept", room, memory);
++            unloadAll();
++            return;
++        }
++        for (ExternalMesh* mesh : { &externalWorldMapModel, &externalCloudsModel, &externalMeteorModel }) mesh->unbindTextures();
++        kept.aside = true;
++        kept.watch = {};
++        ffnx_info("FF7_WORLDMESH_KEEP: kept: %s, %u textures, %.1f MB (free: %s; the reserve is %llu MB)\n", kept.key.file[0], kept.textures, kept.bytes / 1048576.0,
++            freeText(memory).c_str(), (unsigned long long)(FF7_WK_RESERVE >> 20));
++    }
++
++    // FF7Recomp nx-0031: a kept mesh is never why something else finds no memory
++    void Renderer::checkRoom(uint64_t coming, bool frameEnd)
++    {
++        if (!kept.aside || !ff7_wk_due(&kept.watch, coming, frameEnd)) return;
++        ff7_wk_memory memory;
++        const int room = askRoom(coming, &memory);
++        if (room == FF7_WK_ROOM) return;
++        sayShort("dropped", room, memory);
++        unloadAll();
++    }
++
++    // FF7Recomp nx-0031: a save state has put another moment in the game's place, and the map's own way in or out was not taken. That
++    // moment may be on the map, behind a menu over it, or elsewhere: the map's next frame, if one comes, enters it (drawWorldMapExternalMesh)
++    void Renderer::stateLoaded()
++    {
++        if (!enable_worldmap_external_mesh || !world_mesh_keep()) return;
++        if (kept.loaded && !kept.aside) leaveMap();
++        kept.enterAtDraw = true;
++    }
++
++    void Renderer::shutdown()
++    {
++        if (!kept.loaded) return;   // never with the knob at 0
++        unloadAll();
++        ffnx_info("FF7_WORLDMESH_KEEP: unloaded with the renderer\n");
++    }
++
+     void Renderer::loadWorldMapExternalMesh()
+     {
+         world_mesh_cull();
+@@ -522,25 +702,12 @@ namespace ff7::world {
+         externalWorldMapModel.unloadExternalMesh();
+ 
+         const int worldmap_type = *ff7_externals.world_map_type_E045E8;
+-        const int world_progress = *ff7_externals.world_progress_E28CB4;
+-
+-        std::string wmStr = "wm" + std::to_string(worldmap_type);
+-        std::vector<std::string> files;
+-
+-        files.push_back("wm" + std::to_string(worldmap_type));
+-        if(worldmap_type == 0)
+-        {
+-            files.push_back("wm0_0_" + std::to_string(world_progress > 0));
+-            files.push_back("wm0_1_" + std::to_string(world_progress > 1));
+-            files.push_back("wm0_2_" + std::to_string(world_progress > 2));
+-            files.push_back("wm0_3_" + std::to_string(world_progress > 3));
+-        }
++        const ff7_wk_key asked = askedFor();   // FF7Recomp nx-0031: the list of files, which is also the kept mesh's key
+ 
+-        auto numFiles = files.size();
+-        for (int i = 0; i < numFiles; ++i)
++        for (int i = 0; i < asked.files; ++i)
+         {
+             char file_path_gltf[MAX_PATH];
+-            sprintf(file_path_gltf, "%s/%s/world/%s.gltf", basedir, external_mesh_path.data(), files[i].data());
++            sprintf(file_path_gltf, "%s/%s/world/%s.gltf", basedir, external_mesh_path.data(), asked.file[i]);
+ 
+             char tex_path[MAX_PATH];
+             sprintf(tex_path, "%s/%s/world/textures/", basedir, external_mesh_path.data());
+@@ -675,9 +842,10 @@ namespace ff7::world {
+ 
+     bool Renderer::drawWorldMapExternalMesh()
+     {
++        if (kept.enterAtDraw) enterMap();   // FF7Recomp nx-0031: after a save state
+         if(gl_defer_world_external_mesh()) return false;
+ 
+-        auto shapeCount = externalWorldMapModel.shapes.size();
++        auto shapeCount = kept.aside ? 0 : externalWorldMapModel.shapes.size();   // FF7Recomp nx-0031: aside: as unloaded
+         int vertexOffset = 0;
+         int indexOffset = 0;
+ 
+@@ -844,7 +1012,7 @@ namespace ff7::world {
+ 
+         // FF7Recomp nx-0030 (FF7_WORLDMESH_MERGE): every copy is tested as below, then the sorted index buffer is drawn in runs of neighbours,
+         // the shadow map first, then the picture
+-        if (!joined.slots.empty())
++        if (!joined.slots.empty() && shapeCount > 0)
+         {
+             Material* material = nullptr;   // the last one FFNx would have drawn with so far: a shape without its own takes it
+             for (int i = 0; i < shapeCount; ++i)
+@@ -919,8 +1087,8 @@ namespace ff7::world {
+ 
+                     if(!commonBindingSet)
+                     {
+-                        externalWorldMapModel.bindField3dVertexBuffer(vertexOffset, shape.vertices.size());
+-                        externalWorldMapModel.bindField3dIndexBuffer(indexOffset, shape.indices.size());
++                        externalWorldMapModel.bindField3dVertexBuffer(vertexOffset, shape.vertexCount);
++                        externalWorldMapModel.bindField3dIndexBuffer(indexOffset, shape.indexCount);
+ 
+                         if(material != nullptr)
+                         {
+@@ -969,8 +1137,8 @@ namespace ff7::world {
+                 }
+             }
+ 
+-            vertexOffset += shape.vertices.size();
+-            indexOffset += shape.indices.size();
++            vertexOffset += shape.vertexCount;
++            indexOffset += shape.indexCount;
+         }
+ 
+         newRenderer.discardAllBindings();
+@@ -1083,15 +1251,15 @@ namespace ff7::world {
+         newRenderer.setWorldViewMatrix(&worldViewMatrix[0]);
+         newRenderer.setCommonUniforms();
+ 
+-        auto shapeCount = externalCloudsModel.shapes.size();
++        auto shapeCount = kept.aside ? 0 : externalCloudsModel.shapes.size();
+         for (int i = 0; i < shapeCount; ++i)
+         {
+             auto& shape = externalCloudsModel.shapes[i];
+ 
+             newRenderer.setCullMode(shape.isDoubleSided ? RendererCullMode::DISABLED : RendererCullMode::BACK);
+ 
+-            externalCloudsModel.bindField3dVertexBuffer(0, shape.vertices.size());
+-            externalCloudsModel.bindField3dIndexBuffer(0, shape.indices.size());
++            externalCloudsModel.bindField3dVertexBuffer(0, shape.vertexCount);
++            externalCloudsModel.bindField3dIndexBuffer(0, shape.indexCount);
+ 
+             if(shape.pMaterial != nullptr)
+             {
+@@ -1231,15 +1399,15 @@ namespace ff7::world {
+         newRenderer.setWorldViewMatrix(&worldViewMatrix);
+         newRenderer.setCommonUniforms();
+ 
+-        auto shapeCount = externalMeteorModel.shapes.size();
++        auto shapeCount = kept.aside ? 0 : externalMeteorModel.shapes.size();
+         for (int i = 0; i < shapeCount; ++i)
+         {
+             auto& shape = externalMeteorModel.shapes[i];
+ 
+             newRenderer.setCullMode(shape.isDoubleSided ? RendererCullMode::DISABLED : RendererCullMode::BACK);
+ 
+-            externalMeteorModel.bindField3dVertexBuffer(0, shape.vertices.size());
+-            externalMeteorModel.bindField3dIndexBuffer(0, shape.indices.size());
++            externalMeteorModel.bindField3dVertexBuffer(0, shape.vertexCount);
++            externalMeteorModel.bindField3dIndexBuffer(0, shape.indexCount);
+ 
+             if(shape.pMaterial != nullptr)
+             {
+diff --git a/src/ff7/world/renderer.h b/src/ff7/world/renderer.h
+index 69e76dda..1e0dd7ee 100644
+--- a/src/ff7/world/renderer.h
++++ b/src/ff7/world/renderer.h
+@@ -27,6 +27,7 @@
+ #include "ff7.h"
+ #include "ff7_world_horizon.h"   // FF7Recomp nx-0029
+ #include "ff7_world_merge.h"     // FF7Recomp nx-0030
++#include "ff7_world_keep.h"      // FF7Recomp nx-0031
+ 
+ namespace ff7::world {
+ 
+@@ -66,7 +67,30 @@ namespace ff7::world {
+         bool drawMeteorExternalMesh();
+         bool drawCloudsAndMeteorExternalMesh(bool isDrawMeteor);
+ 
++        // FF7Recomp nx-0031 (FF7_WORLDMESH_KEEP): the three meshes stay loaded between visits to the map. All on the game thread
++        void enterMap();
++        void leaveMap();
++        void stateLoaded();                                // a save state has replaced the game
++        void checkRoom(uint64_t coming, bool frameEnd);    // a texture is about to be made, or a frame has ended
++        void shutdown();                                   // the renderer's, before bgfx's
++
+     private:
++        void loadAll();                        // FF7Recomp nx-0031
++        void unloadAll();
++        int askRoom(uint64_t coming, ff7_wk_memory* memory) const;
++
++        // FF7Recomp nx-0031: with the knob at 0 nothing here changes
++        struct
++        {
++            bool loaded = false;               // the meshes below are key's
++            bool aside = false;                // ... and the game is not on the map: nothing draws them
++            bool enterAtDraw = false;          // a save state was loaded: if the map draws, it is entered first
++            ff7_wk_key key = {};
++            uint64_t bytes = 0;
++            uint32_t textures = 0;
++            ff7_wk_watch watch = {};
++        } kept;
++
+         void lookAtGround(int worldmapType);   // FF7Recomp nx-0029
+         void sayHorizon(int why, uint32_t leftOut);
+         void sortPieces();                     // FF7Recomp nx-0030
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index f315d918..f0c4468d 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -60,6 +60,7 @@ bool ffnx_companion_extra_view(uint16_t *view);
+ #include "saveload.h"        // FF7Recomp nx-0024: load_texture_helper, normalize_path
+ #include "ff7_light.h"       // FF7Recomp nx-0027: the lights' CPU side
+ #include "ff7_tex_alpha.h"   // FF7Recomp nx-0029: does a texture let anything through
++#include "ff7/world/renderer.h"   // FF7Recomp nx-0031: the external world mesh kept between visits (FF7_WORLDMESH_KEEP)
+ // FF7Recomp nx-0021: patches/bgfx/nx-0005's render-thread hook (installed below when FF7_PERF is on) and whether
+ // bgfx's OpenGL renderer has GPU timer queries (-1: not reported, as on Vulkan)
+ extern "C" void (*bgfx_nx_perf)(int ev, uint32_t a, uint32_t b);
+@@ -582,6 +583,15 @@ void Renderer::ff7rLiteSayMaps(uint32_t maps)
+     }
+ }
+ 
++// FF7Recomp nx-0031 (FF7_WORLDMESH_KEEP)
++bool Renderer::ff7rReadsMaps() const { return ff7_lite_maps_read(lite.knob, lite.modShader); }
++uint64_t Renderer::ff7rTextureFileBytes() const { return ff7r_tex_keep_made; }
++void Renderer::ff7rUnbindTexture(bgfx::TextureHandle handle)
++{
++    for (auto& bound : internalState.texHandlers)
++        if (bound.idx == handle.idx) bound = BGFX_INVALID_HANDLE;
++}
++
+ bool Renderer::ff7rLiteSkipsMap(int map, const char* file)
+ {
+     if (ff7_lite_maps_read(lite.knob, lite.modShader)) return false;
+@@ -1108,6 +1118,7 @@ static bool ff7r_overlay_up, ff7r_overlay_failed;
+ void Renderer::destroyAll()
+ {
+     destroyUniforms();
++    ff7::world::worldRenderer.shutdown();   // FF7Recomp nx-0031: before the bound textures are destroyed
+ 
+ #ifdef FFNX_ANDROID
+     ff7r_fb_keep_drop(true, internalState.texHandlers);   // FF7Recomp nx-0023: before the bound textures are destroyed
+@@ -1321,6 +1332,7 @@ void Renderer::printMatrix(const char* name, float* mat)
+ bool Renderer::doesItFitInMemory(size_t size)
+ {
+     if (size <= 0) ffnx_glitch("Unexpected texture size while checking if it fits in memory.\n");
++    ff7::world::worldRenderer.checkRoom(size, false);   // FF7Recomp nx-0031: a kept world mesh makes room for it
+ 
+     // We need to check this value as much as in real time as possible, to avoid possible crashes
+     GlobalMemoryStatusEx(&last_ram_state);
+@@ -2638,6 +2650,7 @@ void Renderer::ff7rFrame(uint8_t frameFlags)
+     // FF7Recomp nx-0024: a frame has gone by: the kept mod textures freed before it may now go, down to the budget
+     ff7_tex_keep_next_frame(&ff7r_tex_keep);
+     ff7r_tex_keep_trim();
++    ff7::world::worldRenderer.checkRoom(0, true);   // FF7Recomp nx-0031: whatever else took the memory
+     FF7R_PERF(ff7r_perf_tex_aside(ff7r_tex_keep.free_bytes));
+ #endif
+ }
+@@ -3431,6 +3444,7 @@ uint32_t Renderer::createTextureLibPng(char* filename, uint32_t* width, uint32_t
+     if (isSrgb) flags |= BGFX_TEXTURE_SRGB;
+     else flags |= BGFX_TEXTURE_NONE;
+ 
++    ff7::world::worldRenderer.checkRoom(img->m_size, false);   // FF7Recomp nx-0031
+     ret = bgfx::createTexture2D(
+         img->m_width,
+         img->m_height,
+diff --git a/src/renderer.h b/src/renderer.h
+index 95248bff..f7d72041 100644
+--- a/src/renderer.h
++++ b/src/renderer.h
+@@ -565,6 +565,11 @@ public:
+     const char* ff7rLiteLabel() const { return lite.knob != FF7_LITE_ALT ? nullptr : lite.alt.lean ? "Light: LEAN" : "Light: FFNx"; }
+     // FF7Recomp nx-0028: true: this run never draws with normal or PBR maps (FF7_LITE_MAP_...): do not read this one
+     bool ff7rLiteSkipsMap(int map, const char* file);
++    // FF7Recomp nx-0031 (FF7_WORLDMESH_KEEP): are they read at all; the bytes of the texture the last file load made; a texture
++    // that is about to go, or to be set aside: no draw finds it bound
++    bool ff7rReadsMaps() const;
++    uint64_t ff7rTextureFileBytes() const;
++    void ff7rUnbindTexture(bgfx::TextureHandle handle);
+     void prepareSpecularIbl(char* fullpath = nullptr);
+     void prepareDiffuseIbl(char* fullpath = nullptr);
+     void prepareEnvBrdf();

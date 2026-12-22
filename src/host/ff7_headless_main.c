@@ -5,6 +5,7 @@
  * usage: ff7_headless <game dir containing ff7_en.exe and data/>
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -70,6 +71,22 @@ void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads) {
         vm_deallocate(mach_task_self(), (vm_address_t)list, cnt * sizeof *list);
     }
 #endif
+}
+
+/* FF7_TEST_HEAP_MB: a heap of that size for the tests of what gives memory back; the physical footprint is its used part. */
+int64_t ff7_platform_mem_free(int64_t enough) {
+    (void)enough;
+    const char *e = getenv("FF7_TEST_HEAP_MB");
+    if (!e || !*e) return -1;
+#ifdef __APPLE__
+    task_vm_info_data_t vi;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n) == KERN_SUCCESS) {
+        const int64_t left = ((int64_t)atoi(e) << 20) - (int64_t)vi.phys_footprint;
+        return left > 0 ? left : 0;
+    }
+#endif
+    return -1;
 }
 
 /* No launcher and no hbmenu here: the quick menu's Quit says where it would go, then exits as before. */
