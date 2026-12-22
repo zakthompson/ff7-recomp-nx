@@ -650,8 +650,9 @@ order, what the look at the ground found). The clouds and the meteor stay with i
   new textures (where FFNx makes a texture from a file or from the game's data). Too little: the mesh is unloaded there and then, with
   one line, and the next visit loads it. The figure is cheap: on Switch 1 the part of the heap that was never used, and only when that
   is not enough newlib's count of free blocks.
-- **Not kept** either: a load in which a mod's mesh file did not open although the mod has it (the card was full, say). A file no mod has
-  is no reason; it is missing at every visit.
+- **Not kept** either: a load in which a mod's mesh file did not open although the mod has it (the card was full, say), or a texture of
+  a mod's failed (it did not open, or could not be read or made). Such a mesh has a hole, which may be gone at the next load. A file no
+  mod has is no reason; it is missing at every visit.
 - FFNx.log: `FF7_WORLDMESH_KEEP: loaded: ...`, `kept: ...`, `used again: ...`, `not used again: <why>: unloaded, then loaded`,
   `not kept: ...`, `dropped: ...`, `unloaded with the renderer`.
 - Mac test: `tools/run_headless_mac.sh --m3 worldmap_return` (17 visits through the game's own ways out and in; `FF7_TEST_HEAP_MB` plays a

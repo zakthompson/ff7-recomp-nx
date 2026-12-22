@@ -1,5 +1,5 @@
 diff --git a/src/external_mesh.cpp b/src/external_mesh.cpp
-index 005ec2da..b1012e3e 100644
+index 005ec2da..40626b34 100644
 --- a/src/external_mesh.cpp
 +++ b/src/external_mesh.cpp
 @@ -30,6 +30,11 @@
@@ -166,7 +166,7 @@ index 005ec2da..b1012e3e 100644
  }
  
  void ExternalMesh::clearExternalMesh3dBuffers()
-@@ -636,9 +670,96 @@ void ExternalMesh::unloadExternalMesh()
+@@ -636,9 +670,98 @@ void ExternalMesh::unloadExternalMesh()
      shapes.clear();
      materials.clear();
      loadPerf = {};
@@ -231,6 +231,8 @@ index 005ec2da..b1012e3e 100644
 +        textureBytes += ff7_wk_pages(newRenderer.ff7rTextureFileBytes());
 +        textureHandles++;
 +    }
++    // A mod has the file and no texture came of it: it may next time. Kept, the mesh would have the hole until the key changes
++    else if (toKeep && unsureFile.empty() && files.back().source != 0 && files.back().source != ff7_tex_keep_hash("game")) unsureFile = path;
 +    return handle;
 +}
 +
@@ -264,7 +266,7 @@ index 005ec2da..b1012e3e 100644
  {
      try
 diff --git a/src/external_mesh.h b/src/external_mesh.h
-index ba90c2d9..bf267604 100644
+index ba90c2d9..e973ac77 100644
 --- a/src/external_mesh.h
 +++ b/src/external_mesh.h
 @@ -55,6 +55,7 @@ struct Shape
@@ -291,7 +293,7 @@ index ba90c2d9..bf267604 100644
 +    // Do all those names open the same now? If not, changed is the first that does not
 +    bool sameFiles(std::string* changed) const;
 +    size_t filesNoted() const { return files.size(); }
-+    std::string unsureFile;          // a file that did not come from where its name pointed (its extraction failed): not a load to keep
++    std::string unsureFile;          // a file that did not come from where its name pointed (its extraction failed), or a mod's texture that failed: not a load to keep
 +    uint64_t textureBytes = 0;       // of the textures made, all mip levels, in whole pages
 +    uint32_t textureHandles = 0;
 +    uint64_t bufferBytes = 0;
