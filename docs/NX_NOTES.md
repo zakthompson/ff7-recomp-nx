@@ -457,6 +457,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_SWIRL_KEEP` | 1 | The battle swirl's framebuffer capture textures are kept between captures (`patches/ffnx/nx-0023`). `0`: stock. |
 | `FF7_PFILES_RAM` | 1 | The files the game makes and reads straight back (the 16 polygon-type `.P` files of every battle's 3D-data init and of the boot) are kept in memory, not on the card (`patches/ffnx/nx-0025`, `src/host/ff7_pfile_mem.h`). `0`: stock (made on the card, and stat'ed first). One line at start-up names the state. |
 | `FF7_WORLDMESH_CULL` | 1 | A mod's external world mesh: only the copies of its shapes that the camera can see are drawn, and only those the light's box can hold go into the shadow map (`patches/ffnx/nx-0026`, `src/host/ff7_world_cull.h`). `0`: FFNx's own tests only. One line when the first mesh is loaded names the state. Both consoles. |
+| `FF7_WORLD_NATIVE` | 1 | The world map's terrain transform (`0x751EFC`'s inner functions) runs in native code instead of the lifted x87 code, with the same results to the bit (`src/host/ff7_world_native.c`). `0`: the lifted functions. Anything else: the default, with one line. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
 over 25 ms from 5.1% to 1.9%.
@@ -598,6 +599,44 @@ per 5 s window; the Mac has no GPU, so these are counts, not times):
 With FF7_PERF=1 the world map windows' frame line ends in `| wmesh kept <n> shadow <n> of <shapes x 9>`, and each load
 says `External world mesh: loaded <n> shapes, <n> vertices, <n> textures (<n> files): parse <n> ms, textures <n> ms,
 vertices <n> ms, upload <n> ms` in FFNx.log. The menu and back does not load the mesh again. Console check: Q-S1c-13.
+
+The world map's terrain in native code (`FF7_WORLD_NATIVE`, S1c Task 22, `src/host/ff7_world_native.c`). The PC game
+transforms, bends, projects and culls the ground on the CPU, every frame: 16 to 25 blocks of 122 vertices, in tiny x87
+functions. Lifted, that was 85 to 90% of the map's instructions, and the open map took 22-28 ms of the game thread on
+Switch 1. Four functions now run natively, with the lift's own arithmetic (operations in double, a float where the game
+stores one):
+- `0x75F0AD` (camera space and the bend), `0x75F263` (projection, on-screen flags), the loop of `0x75F68C` that throws out
+  triangles off the screen or facing away (one that stays runs the lifted function), and `0x68DAE1` (a vertex's light).
+- They leave everything the lifted functions leave: memory, registers, flags and the x87 stack. `0x75F090` (float to int)
+  has a bug that belongs to that: its `fistp qword` lands on the `esi` and `ebx` it had saved, so each call leaves the
+  result's halves in those registers. They keep no state between calls, so save states are not affected.
+- They are in place only while `0x751EFC` runs (its one call, at `0x750998`, is hooked). The rest of the engine calls the
+  lifted `0x68DAE1` as before.
+- Before each frame's terrain the guest's code of every function replaced or inlined is compared, by hash, with the code
+  known: the game's own, and FFNx's external world mesh option in `0x75F0AD` (its three blanked stores: no bend). The five
+  operands of FFNx's wide screen are read, not assumed. Other code, a hooked call inside or a function replaced by
+  someone else runs as before, with one `[world] ... is not native` line. So do two rare cases, one line each: a triangle
+  marked by the game (`0xE36110`), and a bend start below 0.
+- With an external world mesh the game's own triangles are not built: FFNx makes the game's three draw functions jump
+  over the loops that are the only readers of those polygon sets, and FFNx draws the mesh instead. The jumps are part of
+  the comparison. What the game still reads is still made: the vertices (the ground's height under the models) and
+  `0xE37520` (ground in the middle of the screen).
+
+Instructions per frame, with the console's own compile of the guest code run on the Mac (`--m3 worldmap` at 60 FPS; 5 s
+windows). Milliseconds are the console's to give (Q-S1c-15):
+
+| Scene | Frame, lifted | Frame, native | `0x751EFC`, lifted | `0x751EFC`, native |
+|---|---|---|---|---|
+| no mod, at the start (16 blocks) | 13.0 M | 5.3 M | 11.1 M | 3.4 M |
+| no mod, in the open (25 blocks) | 16.1-17.6 M | 4.9-6.4 M | 14.2-15.6 M | 2.9-4.3 M |
+| external mesh, lighting off, at the start | 15.6 M | 4.9 M | 11.9 M | 1.2 M |
+| external mesh, lighting off, in the open | 17.5-29.2 M | 4.8-7.8 M | 14.0-23.0 M | 1.3-1.9 M |
+
+With FF7_PERF=1 the world map windows' frame line ends in `| terrain <avg>/<max ms> blocks <avg>`: the time in `0x751EFC`
+and the blocks it went through, with `FF7_WORLD_NATIVE=0` too. Tests: `ff7_world_native_test` (`tests/headless/`, a step
+of `tools/nx_check.sh`) runs each function lifted and native on the blocks of the install's three maps (overworld,
+underwater, snow) and on random ones, with every variant of the code; `FF7_WORLD_NATIVE_CHECK=25` does the same inside
+the headless world map run, with all of the guest's memory compared at every 25th call.
 
 The headless world map run: `FF7_WORLDMAP_SAVE=<save file, slot 1 on the world map> bash tools/run_headless_mac.sh --m3
 worldmap`, with `FF7_WORLDMAP_PROFILE=<profile.xml>` and the mod's FFNx options in `FF7_FFNX_TOML_SET` for a mod. It

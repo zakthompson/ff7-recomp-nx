@@ -71,6 +71,12 @@ void nx_perf_wmesh(nx_perf_mode *m, uint32_t kept, uint32_t shadow, uint32_t of)
     m->wmesh_of = of;
 }
 
+void nx_perf_terrain(nx_perf_mode *m, uint64_t us, uint32_t blocks)
+{
+    nx_perf_stat_add(&m->terrain, us);
+    m->terrain_blocks += blocks;
+}
+
 void nx_perf_tag_apm(nx_perf_mode *m, uint32_t conf)
 {
     if (!m->apm && !m->apm_mixed) { m->apm = conf; return; }
@@ -172,6 +178,11 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
     if (m->wmesh_n)
         outf(&o, " | wmesh kept %u shadow %u of %u", (unsigned)(m->wmesh_kept / m->wmesh_n),
              (unsigned)(m->wmesh_shadow / m->wmesh_n), (unsigned)m->wmesh_of);
+    if (m->terrain.n) {
+        outf(&o, " | terrain ");
+        avgmax(&o, &m->terrain);
+        outf(&o, " blocks %.1f", (double)m->terrain_blocks / m->terrain.n);
+    }
     if (m->apm_mixed) outf(&o, " | apm mixed");
     else if (m->apm) outf(&o, " | apm 0x%08" PRIX32, m->apm);
     if (m->finish_mixed) outf(&o, " | finish mixed");

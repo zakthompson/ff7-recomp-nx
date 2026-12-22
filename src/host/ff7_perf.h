@@ -123,6 +123,9 @@ void ff7r_perf_tex_aside(uint64_t bytes);
 /* A drawn frame's external world mesh (FFNx nx-0026): copies of its shapes drawn to the picture, into the shadow map,
  * and all of them (shapes x 9). On the window's frame line as "wmesh". */
 void ff7r_perf_wmesh(uint32_t kept, uint32_t shadow, uint32_t of);
+/* The world map's terrain function (0x751EFC, src/host/ff7_world_native.c): t0 before it, the blocks of ground it went
+ * through. On the window's frame line as "terrain". */
+void ff7r_perf_terrain(uint64_t t0, uint32_t blocks);
 /* How much of the interval that ends now ran with the CPU boost on (nx_perf_sys.c, FF7_LOAD_BOOST), in us: before the
  * ff7r_perf_frame call that ends it. On the hitch line as "boost on|off <ms>". */
 void ff7r_perf_boost(uint64_t us);

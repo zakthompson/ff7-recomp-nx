@@ -1340,6 +1340,50 @@ GPU costs the frames right after, and what the boost and the battle clock do to 
   the numbers. If they fall short and most boosted entries were mixed, one more boot at `FF7_LOAD_BOOST=1` comes before
   the verdict: its boosted entries against this boot's others.
 
+### Q-S1c-15: the world map's terrain in native code on Switch 1 (FF7_WORLD_NATIVE's default, FF7_PERF=1; no mod, then the external mesh with lighting off; two short boots, a third only if something looks wrong; about 25 minutes)
+
+Status: **open** (queued 2026-12-21, S1c loading stops Task 22). Handheld, stock clocks. When: on the next card built at or
+after the Task 22 commit.
+
+Why: the open world map took 22-28 ms of the game thread on Switch 1, and 20-33 ms with an external world mesh and
+lighting off. Nearly all of it was the game's own terrain transform, lifted x87 code. It now runs in native code with the
+same results; in the Mac headless run a frame has about a third of the instructions. The milliseconds are this entry's to
+give. The aim is at most 12 ms of game-thread work in the open map, with and without the mesh.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 22 commit, then
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --llvm
+  "$FF7_NX_STORE/llvm/23.1.5" --out build/q-switch1` (the same `--out`: the lift is reused, Task 22 changes the runtime
+  only). Expected: exit 0 and `stage: ... for switch1`. Push with `--push-only --out build/q-switch1` when FTP is up.
+- **Card (Claude, over FTP):** as Q-S1c-13's card step: the world map save in slot 2, the logs moved aside, copies of
+  `config/env.txt`, `config/launcher.json` and `game/save/save00.ff7` kept. Do not touch prod.keys, title.keys or other
+  key files on the card. `config/env.txt`: `FF7_PERF=1`; no `FF7_WORLD_NATIVE` and no other `FF7_*` test line.
+- **The tester's steps.** Q-S1c-13's, its safety rules included (no save state on the map, never save over slot 1, no
+  docking during a boot, HOME only where that entry says). Per boot: Continue, slot 2, OK (A) until the player can move,
+  walk **down** first; steps 4 to 7 of Q-S1c-13 (the 2 minute walk with a full camera turn, one battle, one town and out,
+  Quit to launcher).
+
+  | Boot | Mods | Setting | Who sets it |
+  |---|---|---|---|
+  | 1 | all off | none | the tester, in Mods |
+  | 2 | only the mod with the external world mesh | `"ffnx_extra": {"enable_lighting": "false"}` in `config/launcher.json` | the tester (Mods), Claude (FTP) |
+  | 3, only if something looked wrong | the boot that looked wrong | the same, and `FF7_WORLD_NATIVE=0` in `config/env.txt` | Claude, over FTP |
+
+  Look for: ground that is missing, flickers or is bent wrongly (above all at the edges of the screen and far away), wrong
+  light on the ground, and Cloud or a vehicle standing in or above the ground. Say what and where; a photo helps.
+- **What Claude reads** (strings checked against `src/host/ff7_world_native.c` and `src/nx/nx_perf.c` on 2026-12-21):
+  - ff7.log: `[world] FF7_WORLD_NATIVE=1 (unset: the default): the world map's terrain runs natively` at the start, then on
+    the map `[world] terrain: 4 of 4 functions native, the game's own code` (boot 1) or `... FFNx's external mesh (no bend;
+    the game's triangles are not built, nothing draws them)` (boot 2). A `[world] 0x... is not native` line names a patch it
+    does not know. `[world] 0x0075F68C ran lifted: the game marked a triangle` can come once and is harmless.
+  - nx.log, then `tools/nx/perf_report.py logs/nx.log`: `nx: perf: mode 2 n ...`: `work` and `| terrain <avg>/<max> blocks
+    <n>`. Compare with Q-S1c-13's boots 1 and 3 (work 16.6 at the start and 21.7-27.7 in the open with no mod; 20-33 with
+    the mesh). `blocks` should be 16 at the start and up to 25 in the open.
+  - Not expected: `runs interpreted` in FFNx.log, a new `atmosphere/crash_reports/` entry.
+- **After the last boot (Claude):** put back `config/env.txt`, `config/launcher.json` and the card's `save00.ff7`.
+- **Pass:** the picture as before, no crash, `work` at most 12 ms in the open map in both boots. Then Claude records the
+  numbers in `docs/NX_NOTES.md` ("Loading stops (S1c)", the native terrain paragraph). If the picture is wrong and boot 3
+  is right, `FF7_WORLD_NATIVE=0` is the way back and the difference is a bug to fix. If `work` stays over 12 ms, `terrain`
+  says whether the rest is here or elsewhere.
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title

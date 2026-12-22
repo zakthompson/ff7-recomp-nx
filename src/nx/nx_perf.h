@@ -54,6 +54,8 @@ typedef struct nx_perf_mode {
     uint32_t wmesh_n;                /* drawn frames with FFNx's external world mesh (nx-0026) */
     uint64_t wmesh_kept, wmesh_shadow;   /* its copies drawn to the picture and into the shadow map, summed over them */
     uint32_t wmesh_of;               /* its shapes x 9 (the copies of the world around the player), the last frame's */
+    nx_perf_stat terrain;            /* game thread: the world map's terrain function (0x751EFC), per call */
+    uint64_t terrain_blocks;         /* the blocks of ground it went through, summed over them */
     nx_perf_stat interp;             /* outermost interpreter activations: n calls, time */
     uint64_t interp_steps;           /* instructions they executed */
     int nfns;
@@ -83,6 +85,9 @@ void nx_perf_interval(nx_perf_mode *m, uint64_t interval_us, uint64_t limit_us, 
 /* A drawn frame's external world mesh (S1c Task 19): copies drawn to the picture, into the shadow map, of all of them.
  * The mode's frame line then says "| wmesh kept <n> shadow <n> of <shapes x 9>", averages per drawn frame. */
 void nx_perf_wmesh(nx_perf_mode *m, uint32_t kept, uint32_t shadow, uint32_t of);
+/* A call of the world map's terrain function (S1c Task 22): its time and the blocks of ground it transformed. The
+ * mode's frame line then says "| terrain <avg>/<max ms> blocks <avg>". */
+void nx_perf_terrain(nx_perf_mode *m, uint64_t us, uint32_t blocks);
 /* An outermost interpreter activation of the function at va. */
 void nx_perf_interp(nx_perf_mode *m, uint32_t va, uint64_t us, uint64_t steps);
 /* The apm configuration in effect at a frame of this mode (0: no experiment). */

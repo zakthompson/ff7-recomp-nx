@@ -609,6 +609,13 @@ void ff7r_perf_wmesh(uint32_t kept, uint32_t shadow, uint32_t of)
     if (m) nx_perf_wmesh(m, kept, shadow, of);
 }
 
+void ff7r_perf_terrain(uint64_t t0, uint32_t blocks)
+{
+    if (!t0 || !t_game) return;
+    nx_perf_mode *m = cur();
+    if (m) nx_perf_terrain(m, us_of(ff7r_perf_ticks() - t0), blocks);
+}
+
 void ff7r_perf_boost(uint64_t us)
 {
     if (!FF7R_PERF_ON() || !t_game) return;

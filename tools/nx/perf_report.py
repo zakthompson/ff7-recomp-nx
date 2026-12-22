@@ -41,7 +41,8 @@ MODE_RE = re.compile(
     AVG + r") bgfx\.frame (?P<frame>" + STAT + r") \| rt submit (?P<submit>" + STAT + r") flip (?P<flip>" + STAT +
     r")(?: swap (?P<swap>" + STAT + r") finish (?P<finish>" + STAT + r"))? cmds (?P<cmds>" + STAT +
     r") waitSubmit (?P<wait_submit>" + AVG + r") \| gpu (?P<gpu>" + STAT + r") \| draws (?P<draws>-|\d+)"
-    r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?(?: \| wmesh kept (?P<wkept>\d+) shadow (?P<wshadow>\d+) of (?P<wof>\d+))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
+    r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?(?: \| wmesh kept (?P<wkept>\d+) shadow (?P<wshadow>\d+) of (?P<wof>\d+))?"
+    r"(?: \| terrain (?P<terrain>" + STAT + r") blocks (?P<tblocks>[\d.]+))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
     r"(?: \| finish (?P<fin>skip|keep|mixed))?\s*$")
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
@@ -114,7 +115,7 @@ def p95(values):
 
 
 def new_group():
-    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
+    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "terrain": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
          "interp_ms": 0.0, "interp_max": 0.0, "fn_lost": 0, "present": [0] * len(PRESENT)}
     for k in TIMED:
         g[k] = {"wsum": 0.0, "w": 0, "maxes": []}
@@ -152,6 +153,8 @@ def add_mode_line(g, m, frames):
         g["draws"].append(int(m.group("draws")))
     if m.group("wkept"):
         g["wmesh"].append(tuple(int(m.group(k)) for k in ("wkept", "wshadow", "wof")))
+    if m.group("tblocks"):
+        g["terrain"].append((frames, *stat(m.group("terrain")), float(m.group("tblocks"))))
     if m.group("present") and m.group("present") != "-":
         for i, v in enumerate(m.group("present").split("/")):
             g["present"][i] += int(v)
@@ -369,6 +372,15 @@ def present_text(g):
     return f"  present (swap to swap, ms {'/'.join(PRESENT)}): {cells}, {present_over25(g):.2f}% over 25 ms"
 
 
+def terrain_text(g):
+    """the world map's terrain function (S1c Task 22): its average ms and blocks a frame, its longest"""
+    n = sum(t[0] for t in g["terrain"])
+    if not n:
+        return ""
+    ms, blocks = (sum(t[0] * t[k] for t in g["terrain"]) / n for k in (1, 3))
+    return f", terrain {ms:.1f} ms (max {max(t[2] for t in g['terrain']):.1f}), {blocks:.1f} blocks"
+
+
 def group_lines(mode, tag, g):
     draws = f"{sum(g['draws']) / len(g['draws']):.0f}" if g["draws"] else "-"
     head = f"mode {mode}" + tag_head(tag)
@@ -377,7 +389,7 @@ def group_lines(mode, tag, g):
     return [
         f"{head}: {g['windows']} windows, {g['frames']} frames, undrawn {g['undrawn']}, draws {draws}" +
         (", wmesh kept {:.0f} shadow {:.0f} of {}".format(*(sum(w[k] for w in g["wmesh"]) / len(g["wmesh"]) for k in (0, 1)),
-                                                          g["wmesh"][-1][2]) if g["wmesh"] else ""),
+                                                          g["wmesh"][-1][2]) if g["wmesh"] else "") + terrain_text(g),
         f"  avg/p95 of window max (ms): {timed_text(g)}",
     ] + ([present] if present else []) + [
         f"  res: tex+ {g['tex_n']:.0f} {g['tex_mb']:.1f}MB {g['tex_ms']:.0f}ms (rt {g['tex_rt_ms']:.0f}ms) "

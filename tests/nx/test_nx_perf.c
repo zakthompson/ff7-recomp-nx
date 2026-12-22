@@ -115,6 +115,25 @@ static int test_wmesh_line(void)
     return 0;
 }
 
+/* S1c Task 22: the world map's terrain on the frame line: the game function's time and the blocks it went through */
+static int test_terrain_line(void)
+{
+    nx_perf_reset(&p);
+    nx_perf_mode *m = &p.m[nx_perf_slot(&p, 2)];
+    char buf[2048];
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(!HAS(buf, "terrain"));                     /* a mode without it: the line as before */
+    nx_perf_terrain(m, 14200, 16);
+    nx_perf_terrain(m, 21900, 25);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| present - | terrain 18.1/21.9 blocks 20.5\n"));
+    nx_perf_wmesh(m, 2200, 0, 19683);
+    nx_perf_tag_apm(m, 0x92220008);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| wmesh kept 2200 shadow 0 of 19683 | terrain 18.1/21.9 blocks 20.5 | apm 0x92220008\n"));
+    return 0;
+}
+
 static int test_interp(void)
 {
     nx_perf_reset(&p);
@@ -1506,6 +1525,7 @@ int main(void)
     fails += test_split();
     fails += test_res_io_lines();
     fails += test_wmesh_line();
+    fails += test_terrain_line();
     fails += test_interp();
     fails += test_apm_tag();
     fails += test_window_fit();

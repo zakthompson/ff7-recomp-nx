@@ -180,6 +180,17 @@ def test_external_world_mesh():
         "\n".join(mod.report(r))
 
 
+def test_world_map_terrain():
+    """S1c Task 22: the terrain function's time and blocks on the frame line, with and without an external world mesh"""
+    mod = load()
+    line = ("nx: perf: mode 2 n {} undrawn 0 | work 5.0/9.0 limit 3.0 bgfx.frame 1.0/2.0 | rt submit 3.0/4.0 flip 1.0/2.0 "
+            "swap 1.0/2.0 finish 0.0/0.0 cmds 0.3/0.5 waitSubmit 2.0 | gpu 6.0/7.0 | draws 1500 | present -{} | terrain {} blocks {}{}")
+    r = mod.analyse([line.format(100, "", "14.0/16.0", "16.0", ""), line.format(300, "", "22.0/24.0", "24.0", "")])
+    assert "mode 2: 2 windows, 400 frames, undrawn 0, draws 1500, terrain 20.0 ms (max 24.0), 22.0 blocks" in "\n".join(mod.report(r))
+    r = mod.analyse([line.format(100, " | wmesh kept 1000 shadow 0 of 19683", "4.0/5.0", "20.5", " | finish skip")])
+    assert "wmesh kept 1000 shadow 0 of 19683, terrain 4.0 ms (max 5.0), 20.5 blocks" in "\n".join(mod.report(r))
+
+
 def test_hitches_and_failed_opens():
     r = analysed(SAMPLE2)
     hs = r["hitches"]

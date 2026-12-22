@@ -103,6 +103,7 @@ add_library(ff7_core STATIC
   "${HOST}/ff7_trace.c"
   "${HOST}/ff7_perf.c"
   "${HOST}/ff7_overrides.c"
+  "${HOST}/ff7_world_native.c"
   "${FF7HLE}/ff7_hle.c"
   "${FF7HLE}/ff7_kernel32.c"
   "${FF7HLE}/ff7_paths.c"
@@ -160,6 +161,8 @@ endif()
 # The interpreter runs on the lifted code's machine state: same aliasing and x87 rounding
 # rules as the generated code (ff7_guest above).
 set_source_files_properties("${FF7_ROOT}/src/interp/x86_interp.c" PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing;-ffp-contract=off;-O2")
+# So does the native world map terrain: the lift's arithmetic on the lift's memory, to the bit.
+set_source_files_properties("${HOST}/ff7_world_native.c" PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing;-ffp-contract=off;-O2")
 target_compile_features(ff7_core PUBLIC cxx_std_17)
 set_target_properties(ff7_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(NINTENDO_SWITCH)

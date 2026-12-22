@@ -70,7 +70,10 @@
 #   no save is in this repository. FF7_WORLDMAP_PROFILE names a mod profile (profile.xml, absolute mod paths) to run it
 #   with; give that mod's FFNx options in FF7_FFNX_TOML_SET, as the launcher would. Random battles are off
 #   (boosters.txt). It fails when FFNx.log says that a function runs interpreted. With FF7_PERF=1 the summary shows the
-#   external world mesh's draw counts ("wmesh kept", src/nx/nx_perf.h).
+#   external world mesh's draw counts ("wmesh kept", src/nx/nx_perf.h) and the terrain's time and blocks ("terrain").
+#   FF7_WORLD_NATIVE_CHECK=<n> (S1c Task 22, src/host/ff7_world_native.c; passed to the runner): the native terrain functions
+#   run lifted too and are compared, with all of the guest's memory at every n-th call (25 is a good n; about 100 ms a
+#   frame); a difference fails the run. FF7_WORLD_NATIVE=0 runs the lifted ones.
 #
 # THE TIME CYCLE RUN (the Echo-S Play crash):   bash tools/run_headless_mac.sh --ffnx --time-cycle [--all-bases]
 #   --m3 time_cycle (the field run, src/ffnx_port/test_m3.cpp) with enable_time_cycle = true, frames_per_minute = 1 and a
@@ -413,12 +416,17 @@ check_m3() {
   if [ "$M3" = worldmap ]; then   # S1c Task 19
     grep -qE '^\[m3-test\] world map: mode 2, map type [0-9]+, progress ' "$LOG" || why+=("no '[m3-test] world map:' line")
     ! grep -qF 'runs interpreted' "${LOG%.log}.FFNx.log" || why+=("FFNx.log: a function runs interpreted")
+    grep -qE '^\[world\] FF7_WORLD_NATIVE=' "$LOG" || why+=("no '[world] FF7_WORLD_NATIVE=' line")
+    ! grep -qE '^\[world\] check: .* DIFFERENT' "$LOG" || why+=("a native terrain function's result differs from the lifted one's")
+    [ -z "${FF7_WORLD_NATIVE_CHECK:-}" ] || grep -qE '^\[world\] check: calls compared: ' "$LOG" || why+=("no '[world] check: calls compared' line")
+    { grep -E '^\[world\] (FF7_WORLD_NATIVE|terrain|0x)' "$LOG" | sed 's/^/[run_headless_mac]   /'; } || true
+    { grep -E '^\[world\] check: calls compared: ' "$LOG" | tail -n 1 | sed 's/^/[run_headless_mac]   /'; } || true
     if [ -n "${FF7_WORLDMAP_PROFILE:-}" ]; then
       grep -qE '^\[mods\] .* [0-9.]+: ' "$LOG" || why+=("no mod was loaded")
       ! grep -qF '[mods] skipped' "$LOG" || why+=("a mod was skipped")
     fi
     grep -E '^\[m3-test\] world map: |^\[boosters\] defaults' "$LOG" | sed 's/^/[run_headless_mac]   /'
-    { grep -oE '^nx: perf: mode 2 n .*\| wmesh .*' "$LOG" | sed -E 's/^(nx: perf: mode 2 n [^|]*).*\| (wmesh .*)$/\1| \2/;s/^/[run_headless_mac]   /'; } || true
+    { grep -oE '^nx: perf: mode 2 n .*\| (wmesh|terrain) .*' "$LOG" | sed -E 's/^(nx: perf: mode 2 n [^|]*).*\| present [^|]*\| (.*)$/\1| \2/;s/^/[run_headless_mac]   /'; } || true
     { grep -hE 'External world mesh|FF7_WORLDMESH' "${LOG%.log}.FFNx.log" | sed 's/^/[run_headless_mac]   /'; } || true
   fi
   if [ "$M3" = mods ]; then   # M3 Task 7: the test profile's two mods loaded, the redirect and the delayed hext said so

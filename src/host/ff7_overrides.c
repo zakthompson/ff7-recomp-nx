@@ -61,6 +61,22 @@ static void set_bit(uint32_t va, int on) {
     if (on) ff7_override_bits[w] |= b; else ff7_override_bits[w] &= ~b;
 }
 
+/* Targets that are C functions of this program (ff7_world_native.c), not guest addresses: they run on the guest state as
+ * a lifted function does and pop their own return address. */
+#define NATIVE_LO 0xFFFFFE00u
+#define MAX_NATIVE 16
+static recomp_func_t g_native[MAX_NATIVE];
+static uint32_t g_nnative;
+
+/* The target that stands for f (0: the table is full). */
+uint32_t ff7_override_native(recomp_func_t f) {
+    uint32_t i = 0;
+    while (i < g_nnative && g_native[i] != f) i++;
+    if (i == MAX_NATIVE) return 0;
+    if (i == g_nnative) g_native[g_nnative++] = f;
+    return NATIVE_LO + i;
+}
+
 /* 1 when va is the entry of a lifted function. */
 int ff7_code_entry(uint32_t va) { return va >= TEXT_LO && va < TEXT_HI && recomp_lookup(va) != NULL; }
 
@@ -132,6 +148,15 @@ void ff7_callsite_remove(uint32_t site) {
     if (site >= TEXT_LO && site < TEXT_HI) cs_bit(site, 0);
 }
 
+/* 1 when a call site in [lo, hi) is hooked. */
+int ff7_callsite_any(uint32_t lo, uint32_t hi) {
+    for (uint32_t i = lo - TEXT_LO; i < hi - TEXT_LO; i++) {
+        if (!(i & 31u) && !ff7_callsite_bits[i >> 5]) { i += 31u; continue; }
+        if ((ff7_callsite_bits[i >> 5] >> (i & 31u)) & 1u) return 1;
+    }
+    return 0;
+}
+
 /* Called as a lifted function (RECOMP_CALL pushed the return address) for the hooked
  * site in ff7_callsite_cur. */
 void ff7_run_callsite(void) {
@@ -139,6 +164,7 @@ void ff7_run_callsite(void) {
     int s = cs_slot(site, 0);
     if (s < 0) { fprintf(stderr, "[callsite] bit set for 0x%08X but no target\n", site); abort(); }
     uint32_t target = g_cs[s].target;
+    if (target - NATIVE_LO < g_nnative) { g_native[target - NATIVE_LO](); return; }
     recomp_func_t f = recomp_lookup(target);
     int native = 0;
     if (!f) { f = recomp_lookup_import(target); native = f != NULL; }
@@ -183,6 +209,7 @@ void ff7_run_override(uint32_t va) {
     int s = slot_of(va, 0);
     if (s < 0) { fprintf(stderr, "[override] bit set for 0x%08X but no target\n", va); abort(); }
     uint32_t target = g_ovr[s].target;
+    if (target - NATIVE_LO < g_nnative) { g_native[target - NATIVE_LO](); return; }
     if (target == FF7_INTERP_TARGET) { ff7_interp_run(va); return; }
     recomp_func_t f = recomp_lookup(target);
     int native = 0;

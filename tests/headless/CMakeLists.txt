@@ -22,3 +22,9 @@ endif()
 
 add_executable(ff7_headless "${FF7_ROOT}/src/host/ff7_headless_main.c")
 target_link_libraries(ff7_headless PRIVATE ff7_core)
+
+# src/host/ff7_world_native.c against the lifted functions it replaces, on the game's own image (tools/nx_check.sh's
+# world_native step): every output byte, the byte checks and their variants, the knob.
+add_executable(ff7_world_native_test test_world_native.c)
+target_link_libraries(ff7_world_native_test PRIVATE ff7_core)
+target_compile_options(ff7_world_native_test PRIVATE -O2 -fno-strict-aliasing)
