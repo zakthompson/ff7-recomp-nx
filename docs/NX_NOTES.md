@@ -572,6 +572,12 @@ sight lines back through the shader's own formula. The shadow map is not bent an
   looking 20 degrees down.
 - FFNx.log per load: `FF7_WORLDMESH_HORIZON: the ground covers the map (<n> of <n> shapes are opaque ground, holes in it: <n>,
   heights from <y> to <y>)`, or `... off for this mesh`; with FF7_PERF=1 also `its ground looked at in <n> ms`.
+- That line is about the ground only. The first frame that uses the test says `FF7_WORLDMESH_HORIZON: in use: <n> pieces behind
+  the bend left out of its first frame`, and each reason why a frame goes without it `FF7_WORLDMESH_HORIZON: not used while
+  <reason>: every piece is drawn then`, each once per load. The reasons (`ff7_wh_reason`): the ground drawn with an alpha test or a
+  changed alpha, another bend, a view matrix that is no plain turn, a camera looking straight down or not above the lowest ground, a
+  mesh too tall, a picture whose sides are not the camera's own, no ground near enough. A camera's reason may last a few frames only.
+  The map's very first frame, drawn before the game has set the map's mode and camera, goes without the test and without a line.
 - The projection is now set before the light's box is chosen, which used the last mode's for one frame.
 
 Joined pieces (S1c Task 30, `FF7_WORLDMESH_MERGE`, `patches/ffnx/nx-0030`). A draw costs the render thread about 23 us, and a

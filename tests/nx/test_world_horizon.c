@@ -282,7 +282,8 @@ static int test_boxes(int times)
                 ff7_wc_bounds_add(o, (float)(w[0] + span(500, 6000)), s.ground.lowest + 200 + (float)span(0, 3000), (float)(w[2] + span(500, 6000)));
             }
         }
-        ff7_wh_table_init(&t, &s.ground, &s.view, s.wv, s.player);
+        const int why = ff7_wh_table_init(&t, &s.ground, &s.view, s.wv, s.player);
+        CHECK((why == FF7_WH_MADE) == t.on && why >= 0 && why < FF7_WH_REASONS && why != FF7_WH_ALPHA, "a table (%d) and a reason against it (%d)", t.on, why);
         on += t.on;
         if (!t.on) continue;
         for (int i = 0; i < 60; i++) {
@@ -330,8 +331,8 @@ static int test_known(void)
     s.ground.lowest = -900; s.ground.highest = 4000; s.ground.half = 4096; s.ground.covers = 1; s.ground.holes = 0;
     const double p = 20 * 3.14159265 / 180;
     look(&s, 150000, 500 + 10000 * sin(p), 110000 - 10000 * cos(p), 0, p, 0, 0.5386);
-    ff7_wh_table_init(&t, &s.ground, &s.view, s.wv, s.player);
-    CHECK(t.on, "no table for the usual camera");
+    const int usual = ff7_wh_table_init(&t, &s.ground, &s.view, s.wv, s.player);
+    CHECK(t.on && usual == FF7_WH_MADE, "no table for the usual camera: %s", ff7_wh_reason(usual));
     const struct { float z, top; int gone; } at[] = { { 120000, 500, 0 }, { 140000, 500, 0 }, { 160000, 500, 0 }, { 250000, 500, 1 }, { 300000, 500, 1 }, { 180000, 4000, 0 }, { 300000, 4000, 1 } };
     for (unsigned i = 0; i < sizeof at / sizeof *at; i++) {
         ff7_wc_bounds b;
@@ -381,35 +382,61 @@ static int test_known(void)
     CHECK(fabsf(REACH(mid, mid, 5000, 0.5f, 0.87f) - 77000 / 0.87f) < 1, "its 175,000 up and down, for a steep camera");
     const float nowhere[2] = { NAN, 0 };
     CHECK(REACH(nowhere, mid, 5000, 0.94f, 0.34f) == 0 && REACH(mid, mid, NAN, 0.94f, 0.34f) == 0 && REACH(mid, mid, 200000, 0.94f, 0.34f) == 0, "no distance");
-    /* when there is no table */
-    scene o = s;
-    o.ground.covers = 0;
-    ff7_wh_table_init(&t, &o.ground, &o.view, o.wv, o.player);
-    CHECK(!t.on, "ground with holes");
-    o = s;
-    o.ground.lowest = 20000;
-    ff7_wh_table_init(&t, &o.ground, &o.view, o.wv, o.player);
-    CHECK(!t.on, "a camera under the lowest ground");
-    o = s;
-    for (int i = 0; i < 12; i++) if (i % 4 < 3) o.wv[i] *= 1.1f;
-    ff7_wh_table_init(&t, &o.ground, &o.view, o.wv, o.player);
-    CHECK(!t.on, "a matrix with a scale");
-    o = s;
-    o.view.radius = 0;
-    ff7_wh_table_init(&t, &o.ground, &o.view, o.wv, o.player);
-    CHECK(!t.on, "a world without a bend");
-    o = s;
-    o.view.p[0].axis = 0;
-    ff7_wh_table_init(&t, &o.ground, &o.view, o.wv, o.player);
-    CHECK(!t.on, "a picture whose sides are not known");
-    o = s;
-    o.wv[13] = NAN;
-    ff7_wh_table_init(&t, &o.ground, &o.view, o.wv, o.player);
-    CHECK(!t.on, "a camera that is nowhere");
-    o = s;
-    o.player[0] = 600000;
-    ff7_wh_table_init(&t, &o.ground, &o.view, o.wv, o.player);
-    CHECK(!t.on, "a camera too far from the player for any ground to be drawn");
+    return 0;
+}
+
+/* Every way out of ff7_wh_table_init without a table, and what it says. */
+static int refused(const scene *o, int why, const char *what)
+{
+    static ff7_wh_table t;
+    t.on = 1;   /* the last frame's */
+    const int got = ff7_wh_table_init(&t, &o->ground, &o->view, o->wv, o->player);
+    CHECK(!t.on && got == why, "%s: table %d, reason %d (%s), not %d (%s)", what, t.on, got, ff7_wh_reason(got), why, ff7_wh_reason(why));
+    return 0;
+}
+static int test_reasons(void)
+{
+    scene s;
+    s.player[0] = 150000; s.player[1] = 110000;
+    s.ground.lowest = -900; s.ground.highest = 4000; s.ground.half = 4096; s.ground.covers = 1; s.ground.holes = 0;
+    const double p = 20 * 3.14159265 / 180;
+    look(&s, 150000, 500 + 10000 * sin(p), 110000 - 10000 * cos(p), 0, p, 0, 0.5386);
+    static ff7_wh_table t;
+    t.on = 0;
+    CHECK(ff7_wh_table_init(&t, &s.ground, &s.view, s.wv, s.player) == FF7_WH_MADE && t.on, "a good camera");
+#define REFUSED(why, what, ...) do { scene o = s; __VA_ARGS__; if (refused(&o, why, what)) return 1; } while (0)
+    REFUSED(FF7_WH_NO_GROUND, "ground with holes", o.ground.covers = 0);
+    REFUSED(FF7_WH_NO_BEND, "a world without a bend", o.view.radius = 0);
+    REFUSED(FF7_WH_NO_BEND, "another bend", o.view.radius *= 1.5f);
+    REFUSED(FF7_WH_NOT_A_TURN, "a matrix with a scale", for (int i = 0; i < 12; i++) if (i % 4 < 3) o.wv[i] *= 1.1f);
+    REFUSED(FF7_WH_NOT_A_TURN, "a slanted matrix", for (int k = 0; k < 3; k++) o.wv[4 + k] = o.wv[4 + k] * 0.9998f + o.wv[k] * 0.02f);
+    REFUSED(FF7_WH_NOT_A_TURN, "a matrix that is no number", o.wv[5] = NAN);
+    REFUSED(FF7_WH_STEEP, "a camera that looks straight down", look(&o, 150000, 9000, 110000, 0, 1.55, 0, 0.5386));
+    REFUSED(FF7_WH_STEEP, "a camera upside down", look(&o, 150000, 9000, 110000, 0, p, 3.1, 0.5386));
+    REFUSED(FF7_WH_UNDER, "a camera under the lowest ground", o.ground.lowest = 20000; o.ground.highest = 25000);
+    REFUSED(FF7_WH_UNDER, "a camera that is nowhere", o.wv[13] = NAN);
+    REFUSED(FF7_WH_TALL, "a mesh too tall", o.ground.highest = 2.0e6f);
+    REFUSED(FF7_WH_TALL, "a mesh whose height is no number", o.ground.highest = NAN);
+    REFUSED(FF7_WH_SIDES, "a left side that is not through the camera's axis", o.view.p[0].axis = 0);
+    REFUSED(FF7_WH_SIDES, "a right side that is not", o.view.p[1].axis = 0);
+    REFUSED(FF7_WH_SIDES, "a side that is the camera's own plane", o.view.p[1].n[0] = 0);
+    REFUSED(FF7_WH_WIDTH, "a picture without a width", o.view.p[1] = o.view.p[0]);
+    REFUSED(FF7_WH_WIDTH, "a picture almost half way round", look(&o, 150000, 4000, 110000, 0, p, 0, 15));
+    REFUSED(FF7_WH_REACH, "a camera too far from the player for any ground to be drawn", o.player[0] = 600000);
+    REFUSED(FF7_WH_REACH, "a player who is nowhere", o.player[1] = NAN);
+    /* the words: each reason has its own */
+    for (int i = 0; i < FF7_WH_REASONS; i++) {
+        CHECK(ff7_wh_reason(i)[0], "reason %d has no words", i);
+        for (int k = 0; k < i; k++) CHECK(strcmp(ff7_wh_reason(i), ff7_wh_reason(k)), "reasons %d and %d say the same", i, k);
+    }
+    CHECK(!strcmp(ff7_wh_reason(-1), ff7_wh_reason(FF7_WH_REASONS)) && ff7_wh_reason(-1)[0], "a number that is no reason");
+    /* said once: a line for each new one, none for a good camera, and again after a load */
+    uint32_t said = 0;
+    CHECK(!ff7_wh_say(&said, FF7_WH_NO_GROUND), "missing ground is said by the look at the load");
+    CHECK(ff7_wh_say(&said, FF7_WH_MADE) && !ff7_wh_say(&said, FF7_WH_MADE), "the table's first use, once");
+    CHECK(ff7_wh_say(&said, FF7_WH_UNDER) && !ff7_wh_say(&said, FF7_WH_UNDER) && ff7_wh_say(&said, FF7_WH_ALPHA) && !ff7_wh_say(&said, FF7_WH_UNDER) && !ff7_wh_say(&said, FF7_WH_MADE), "each reason, once");
+    said = 0;
+    CHECK(ff7_wh_say(&said, FF7_WH_UNDER) && ff7_wh_say(&said, FF7_WH_MADE), "after a load again");
     return 0;
 }
 
@@ -524,7 +551,7 @@ int main(int argc, char **argv)
 {
     const int times = argc > 1 && atoi(argv[1]) > 0 ? atoi(argv[1]) : 1;
     srand(28 + times);
-    if (test_flat() || test_cover() || test_known() || test_table() || test_boxes(times)) return 1;
+    if (test_flat() || test_cover() || test_known() || test_reasons() || test_table() || test_boxes(times)) return 1;
     printf("test_world_horizon: ok (%d checks)\n", g_checks);
     return 0;
 }

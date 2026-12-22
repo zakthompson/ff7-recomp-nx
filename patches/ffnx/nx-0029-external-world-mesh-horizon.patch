@@ -80,10 +80,10 @@ index 76f394ca..0f5dfc1b 100644
      struct { uint64_t parse, textures, vertices, upload; uint32_t textureFiles; } loadPerf = {};
  
 diff --git a/src/ff7/world/renderer.cpp b/src/ff7/world/renderer.cpp
-index 4af9e9ee..2d1cfe50 100644
+index 4af9e9ee..423523a4 100644
 --- a/src/ff7/world/renderer.cpp
 +++ b/src/ff7/world/renderer.cpp
-@@ -325,9 +325,124 @@ namespace ff7::world {
+@@ -325,9 +325,138 @@ namespace ff7::world {
          return on != 0;
      }
  
@@ -110,6 +110,7 @@ index 4af9e9ee..2d1cfe50 100644
 +    void Renderer::lookAtGround(int worldmapType)
 +    {
 +        ground = {};
++        horizonSaid = 0;
 +        if (!world_mesh_horizon() || externalWorldMapModel.shapes.empty()) return;
 +        if (worldmapType != 0)
 +        {
@@ -201,6 +202,19 @@ index 4af9e9ee..2d1cfe50 100644
 +                (int)FF7_WH_HOLES, FF7_WH_EDGE, (unsigned)hiding.size(), all);
 +    }
 +
++    // FF7Recomp nx-0029: ground that covers the map is not all the test needs. Its first use is said, and each reason why a frame went
++    // without it, once per load. The map's first frame is drawn before the game is in the map's mode and has set its camera (the view is
++    // the identity): no reason worth a line
++    void Renderer::sayHorizon(int why, uint32_t leftOut)
++    {
++        if (why != FF7_WH_MADE && getmode_cached()->driver_mode != MODE_WORLDMAP) return;
++        if (!ff7_wh_say(&horizonSaid, why)) return;
++        if (why == FF7_WH_MADE)
++            ffnx_info("FF7_WORLDMESH_HORIZON: in use: %u pieces behind the bend left out of its first frame (said once per load)\n", leftOut);
++        else
++            ffnx_info("FF7_WORLDMESH_HORIZON: not used while %s: every piece is drawn then (said once per load)\n", ff7_wh_reason(why));
++    }
++
      void Renderer::loadWorldMapExternalMesh()
      {
          world_mesh_cull();
@@ -208,7 +222,7 @@ index 4af9e9ee..2d1cfe50 100644
          externalWorldMapModel.unloadExternalMesh();
  
          const int worldmap_type = *ff7_externals.world_map_type_E045E8;
-@@ -358,6 +473,10 @@ namespace ff7::world {
+@@ -358,6 +487,10 @@ namespace ff7::world {
          }
          externalWorldMapModel.updateExternalMeshBuffers();   // FF7Recomp nx-0026: once, not after every file
  
@@ -219,7 +233,7 @@ index 4af9e9ee..2d1cfe50 100644
          if (FF7R_PERF_ON())
          {
              size_t vertices = 0;
-@@ -446,19 +565,6 @@ namespace ff7::world {
+@@ -446,19 +579,6 @@ namespace ff7::world {
          newRenderer.setSphericalWorldRate(1.0f);
          newRenderer.setGameLightData();   // FF7Recomp nx-0027: no model's lights on the ground
  
@@ -239,7 +253,7 @@ index 4af9e9ee..2d1cfe50 100644
          struct matrix* pProjMatrix = nullptr;
          if(!ff8)
          {
-@@ -481,6 +587,20 @@ namespace ff7::world {
+@@ -481,6 +601,20 @@ namespace ff7::world {
              }
          }
  
@@ -260,17 +274,20 @@ index 4af9e9ee..2d1cfe50 100644
          for (auto& iter : externalWorldMapModel.materials)
          {
              int texCount = iter.second.baseColorTexHandles.size();
-@@ -509,9 +629,16 @@ namespace ff7::world {
+@@ -509,9 +643,19 @@ namespace ff7::world {
          const bool cull = world_mesh_cull();
          ff7_wc_view cameraView;
          ff7_wc_light lightBox;
 +        // FF7Recomp nx-0029 (FF7_WORLDMESH_HORIZON): nor what lies behind the world's bend, in the picture (ff7_world_horizon.h)
-+        const bool hide = world_mesh_horizon() && ground.covers && newRenderer.drawsTextureAlpha();
++        bool hide = world_mesh_horizon() && ground.covers;
++        int horizonState = FF7_WH_NO_GROUND;   // the knob at 0, or the look at the load has said why
++        uint32_t behindBend = 0;
 +        if (cull || hide) ff7_wc_view_init(&cameraView, newRenderer.getD3DProjection(), newRenderer.getD3DViewport(), 1.0f);
 +        if (hide)
 +        {
 +            const float player[2] = { static_cast<float>(world_pos_x), static_cast<float>(world_pos_z) };
-+            ff7_wh_table_init(&horizon, &ground, &cameraView, &worldViewMatrix[4].m[0][0], player);
++            horizonState = newRenderer.drawsTextureAlpha() ? ff7_wh_table_init(&horizon, &ground, &cameraView, &worldViewMatrix[4].m[0][0], player) : FF7_WH_ALPHA;
++            hide = horizonState == FF7_WH_MADE;
 +        }
          if (cull)
          {
@@ -278,7 +295,7 @@ index 4af9e9ee..2d1cfe50 100644
              if (enable_lighting) ff7_wc_light_init(&lightBox, lighting.getLightingState().lightViewProjMatrix);
          }
          uint32_t drawnCount = 0, shadowCount = 0;
-@@ -574,15 +701,19 @@ namespace ff7::world {
+@@ -574,15 +718,23 @@ namespace ff7::world {
                      if (shape.pMaterial != nullptr) material = shape.pMaterial;
  
                      bool inPicture = true, inShadow = enable_lighting;
@@ -297,12 +314,24 @@ index 4af9e9ee..2d1cfe50 100644
 +                            inPicture = ff7_wc_in_view(&cameraView, &box);
 +                            inShadow = enable_lighting && ff7_wc_in_light(&lightBox, &box);
 +                        }
-+                        if (hide && inPicture) inPicture = !ff7_wh_hidden(&horizon, &box, shape.bounds.max[1], shape.flatRoom);
++                        if (hide && inPicture && ff7_wh_hidden(&horizon, &box, shape.bounds.max[1], shape.flatRoom))
++                        {
++                            inPicture = false;
++                            behindBend++;
++                        }
                          if (!inPicture && !inShadow) continue;
  
                          // The first copy drawn carries the uniforms all the others share, and the shadow map's view and
+@@ -665,6 +817,7 @@ namespace ff7::world {
+ 
+         newRenderer.discardAllBindings();
+         FF7R_PERF(ff7r_perf_wmesh(drawnCount, shadowCount, (uint32_t)shapeCount * 9));
++        sayHorizon(horizonState, behindBend);
+ 
+         newRenderer.doMirrorTextureWrap(false);
+ 
 diff --git a/src/ff7/world/renderer.h b/src/ff7/world/renderer.h
-index e08ed34a..3be666d5 100644
+index e08ed34a..918b9bad 100644
 --- a/src/ff7/world/renderer.h
 +++ b/src/ff7/world/renderer.h
 @@ -25,6 +25,7 @@
@@ -313,20 +342,22 @@ index e08ed34a..3be666d5 100644
  
  namespace ff7::world {
  
-@@ -65,6 +66,11 @@ namespace ff7::world {
+@@ -65,6 +66,13 @@ namespace ff7::world {
          bool drawCloudsAndMeteorExternalMesh(bool isDrawMeteor);
  
      private:
 +        void lookAtGround(int worldmapType);   // FF7Recomp nx-0029
++        void sayHorizon(int why, uint32_t leftOut);
 +
 +        ff7_wh_ground ground = {};       // FF7Recomp nx-0029: of the loaded mesh
 +        ff7_wh_table horizon = {};       // ... and what it hides, this frame
++        uint32_t horizonSaid = 0;        // ... and what was said about that since the load, by reason
 +
          ExternalMesh externalWorldMapModel;
          ExternalMesh externalSnakeModel;
          ExternalMesh externalCloudsModel;
 diff --git a/src/renderer.cpp b/src/renderer.cpp
-index 56cbbf4d..f315d918 100644
+index f3d648ab..65fe337a 100644
 --- a/src/renderer.cpp
 +++ b/src/renderer.cpp
 @@ -59,6 +59,7 @@ bool ffnx_companion_extra_view(uint16_t *view);
@@ -337,7 +368,7 @@ index 56cbbf4d..f315d918 100644
  // FF7Recomp nx-0021: patches/bgfx/nx-0005's render-thread hook (installed below when FF7_PERF is on) and whether
  // bgfx's OpenGL renderer has GPU timer queries (-1: not reported, as on Vulkan)
  extern "C" void (*bgfx_nx_perf)(int ev, uint32_t a, uint32_t b);
-@@ -3251,7 +3252,42 @@ bimg::ImageContainer* Renderer::createImageContainer(cmrc::file* file, bimg::Tex
+@@ -3240,7 +3241,42 @@ bimg::ImageContainer* Renderer::createImageContainer(cmrc::file* file, bimg::Tex
      return img;
  }
  
@@ -379,9 +410,9 @@ index 56cbbf4d..f315d918 100644
 +
 +bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb, int* alphaLow)
  {
-     FF7R_PERF_T0(ff7r_perf_t0);   // FF7Recomp nx-0021 (FF7_PERF): a texture file's decode and create on the game thread
-     uint64_t ff7r_perf_bytes = 0;
-@@ -3264,6 +3300,7 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
+     Ff7TrailScope trail("ffnx:texture file");   // FF7Recomp (nx-0019): FF7_TRAIL, the file as the note
+     ff7_trail_note(filename);
+@@ -3255,6 +3291,7 @@ bgfx::TextureHandle Renderer::createTextureHandle(char* filename, uint32_t* widt
      if (img != nullptr)
      {
          ff7r_perf_bytes = img->m_size;   // FF7Recomp nx-0021
@@ -390,10 +421,10 @@ index 56cbbf4d..f315d918 100644
          {
              uint64_t flags = BGFX_SAMPLER_NONE;
 diff --git a/src/renderer.h b/src/renderer.h
-index aefcd543..95248bff 100644
+index c4b6f9c7..212e7bd4 100644
 --- a/src/renderer.h
 +++ b/src/renderer.h
-@@ -614,7 +614,8 @@ public:
+@@ -621,7 +621,8 @@ public:
      uint32_t createTexture(char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb = true);
      bimg::ImageContainer* createImageContainer(const char* filename, bimg::TextureFormat::Enum targetFormat = bimg::TextureFormat::Enum::Count);
      bimg::ImageContainer* createImageContainer(cmrc::file* file, bimg::TextureFormat::Enum targetFormat = bimg::TextureFormat::Enum::Count);
@@ -403,7 +434,7 @@ index aefcd543..95248bff 100644
      bgfx::TextureHandle createTextureHandle(cmrc::file* file, char* filename, uint32_t* width, uint32_t* height, uint32_t* mipCount, bool isSrgb = true);
      uint32_t createTextureLibPng(char* filename, uint32_t* width, uint32_t* height, bool isSrgb = true);
      bool saveTexture(const char* filename, uint32_t width, uint32_t height, const void* data);
-@@ -676,6 +677,8 @@ public:
+@@ -683,6 +684,8 @@ public:
      // FF7Recomp nx-0026: the two matrices as the shaders get them (setCommonUniforms)
      const float* getD3DViewport() { return internalState.d3dViewMatrix; }
      const float* getD3DProjection() { return internalState.d3dProjectionMatrix; }

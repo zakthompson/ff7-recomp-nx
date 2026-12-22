@@ -225,40 +225,75 @@ static inline int ff7_wh_cells(const ff7_wh_table *t, const ff7_wc_box *q, float
     return 1;
 }
 
+/* Why there is no table this frame, so that every piece is drawn. */
+enum {
+    FF7_WH_MADE,                       /* there is one */
+    FF7_WH_NO_GROUND,                  /* said once by the look at the ground, when the mesh is loaded */
+    FF7_WH_ALPHA,                      /* the caller's to find: what the ground's textures hide is not known then */
+    FF7_WH_NO_BEND, FF7_WH_NOT_A_TURN, FF7_WH_STEEP, FF7_WH_UNDER, FF7_WH_TALL, FF7_WH_SIDES, FF7_WH_WIDTH, FF7_WH_REACH,
+    FF7_WH_REASONS
+};
+static inline const char *ff7_wh_reason(int why)
+{
+    switch (why) {
+    case FF7_WH_MADE: return "in use";
+    case FF7_WH_NO_GROUND: return "the ground does not cover the map";
+    case FF7_WH_ALPHA: return "the ground is drawn with an alpha test, or its alpha is changed";
+    case FF7_WH_NO_BEND: return "the world is not bent, or not by the radius of 250,000 the test is made for";
+    case FF7_WH_NOT_A_TURN: return "the view matrix is not a plain turn (a scale, a slant, or no numbers)";
+    case FF7_WH_STEEP: return "the camera looks straight down or is upside down";
+    case FF7_WH_UNDER: return "the camera is not above the lowest ground";
+    case FF7_WH_TALL: return "the mesh is too tall, or its height is not known";
+    case FF7_WH_SIDES: return "the picture's left and right sides do not go through the camera's own axis";
+    case FF7_WH_WIDTH: return "the picture has no width, or is almost half way round";
+    case FF7_WH_REACH: return "no ground is near enough to the camera and the player to be drawn for sure";
+    }
+    return "for a reason without a name";
+}
+/* 1: say it now, which happens once for each reason and once for the first use; *said is set to 0 at each load. */
+static inline int ff7_wh_say(uint32_t *said, int why)
+{
+    if (why == FF7_WH_NO_GROUND || (*said >> why & 1)) return 0;
+    *said |= 1u << why;
+    return 1;
+}
+
 /* world_view: the middle copy's matrix, whose vertices stand where the world has them (but for their height); v: the picture;
- * player: world x and z. */
-static inline void ff7_wh_table_init(ff7_wh_table *t, const ff7_wh_ground *g, const ff7_wc_view *v, const float world_view[16], const float player[2])
+ * player: world x and z. The return value: FF7_WH_MADE, or why not. */
+static inline int ff7_wh_table_init(ff7_wh_table *t, const ff7_wh_ground *g, const ff7_wc_view *v, const float world_view[16], const float player[2])
 {
     t->on = 0;
-    if (!g->covers || v->radius != FF7_WC_RADIUS) return;
+    if (!g->covers) return FF7_WH_NO_GROUND;
+    if (v->radius != FF7_WC_RADIUS) return FF7_WH_NO_BEND;
     const float *m = world_view, c[3] = { -m[4], -m[5], -m[6] };   /* the world's down, in the view */
     for (int i = 0; i < 3; i++) {                                 /* a turn, no scale */
-        if (!(fabsf(ff7_wc_dot(m + 4 * i, m + 4 * i) - 1.0f) < 2e-3f)) return;
-        if (!(fabsf(ff7_wc_dot(m + 4 * i, m + 4 * ((i + 1) % 3))) < 1e-3f)) return;
+        if (!(fabsf(ff7_wc_dot(m + 4 * i, m + 4 * i) - 1.0f) < 2e-3f)) return FF7_WH_NOT_A_TURN;
+        if (!(fabsf(ff7_wc_dot(m + 4 * i, m + 4 * ((i + 1) % 3))) < 1e-3f)) return FF7_WH_NOT_A_TURN;
     }
     const float cp = c[1];
-    if (!(cp > 0.05f)) return;
+    if (!(cp > 0.05f)) return FF7_WH_STEEP;
     /* the camera in vertex space: -T times the turn's inverse */
     float eye[3];
     for (int i = 0; i < 3; i++) eye[i] = -ff7_wc_dot(m + 4 * i, m + 12);
     const float drop = eye[1] - g->lowest, tall = g->highest - g->lowest;
-    if (!(drop > 0) || !(tall < 1.0e6f)) return;
+    if (!(drop > 0)) return FF7_WH_UNDER;
+    if (!(tall < 1.0e6f)) return FF7_WH_TALL;
     /* the headings in the picture: its left and right sides, both through the camera's own y axis */
     float lo = -INFINITY, hi = INFINITY;
     for (int i = 0; i < 2; i++) {
         const ff7_wc_plane *p = &v->p[i];
-        if (!p->axis || p->n[0] == 0) return;
+        if (!p->axis || p->n[0] == 0) return FF7_WH_SIDES;
         const float e = -p->n[2] / p->n[0];
         if (p->n[0] > 0) { if (e > lo) lo = e; } else if (e < hi) hi = e;
     }
-    if (!(hi > lo) || !(hi - lo < 20.0f)) return;
+    if (!(hi > lo) || !(hi - lo < 20.0f)) return FF7_WH_WIDTH;
     const float room = 0.002f * (hi - lo);
     lo -= room;
     hi += room;
     const float tilt = sqrtf(c[0] * c[0] + c[2] * c[2]);
     const float eye_xz[2] = { eye[0], eye[2] };
     const float bmax = ff7_wh_reach(eye_xz, player, g->half, drop, tall, cp, tilt) / FF7_WC_RADIUS;
-    if (!(bmax > 0.02f)) return;
+    if (!(bmax > 0.02f)) return FF7_WH_REACH;
 
     t->lowest = g->lowest;
     t->tall = tall + 2 * FF7_WH_PAD_BOX;
@@ -320,6 +355,7 @@ static inline void ff7_wh_table_init(ff7_wh_table *t, const ff7_wh_ground *g, co
                 if (!(at > hides[i])) for (int j = 0; j < FF7_WH_ROWS; j++) t->w[i][j] = -FF7_WH_BIG;
         }
     t->on = 1;
+    return FF7_WH_MADE;
 }
 
 /* How high over the lowest ground a thing may be, in a cell and at a distance (in rows of the table) or further, and still be

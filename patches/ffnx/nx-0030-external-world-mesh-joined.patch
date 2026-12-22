@@ -13,10 +13,10 @@ index 0f5dfc1b..ba90c2d9 100644
      bool getRootMotionMatrix(const std::string& animName, int frame, float translationScale, struct matrix* outMatrix);
  
 diff --git a/src/ff7/world/renderer.cpp b/src/ff7/world/renderer.cpp
-index 2d1cfe50..2394fd30 100644
+index 423523a4..a56098ca 100644
 --- a/src/ff7/world/renderer.cpp
 +++ b/src/ff7/world/renderer.cpp
-@@ -439,10 +439,72 @@ namespace ff7::world {
+@@ -440,6 +440,68 @@ namespace ff7::world {
                  (int)FF7_WH_HOLES, FF7_WH_EDGE, (unsigned)hiding.size(), all);
      }
  
@@ -82,6 +82,10 @@ index 2d1cfe50..2394fd30 100644
 +            joined.joinable, count, count - joined.joinable);
 +    }
 +
+     // FF7Recomp nx-0029: ground that covers the map is not all the test needs. Its first use is said, and each reason why a frame went
+     // without it, once per load. The map's first frame is drawn before the game is in the map's mode and has set its camera (the view is
+     // the identity): no reason worth a line
+@@ -456,7 +518,7 @@ namespace ff7::world {
      void Renderer::loadWorldMapExternalMesh()
      {
          world_mesh_cull();
@@ -90,7 +94,7 @@ index 2d1cfe50..2394fd30 100644
          externalWorldMapModel.unloadExternalMesh();
  
          const int worldmap_type = *ff7_externals.world_map_type_E045E8;
-@@ -471,6 +533,7 @@ namespace ff7::world {
+@@ -485,6 +547,7 @@ namespace ff7::world {
  
              externalWorldMapModel.importExternalMeshGltfFile(file_path_gltf, tex_path, false, false);
          }
@@ -98,7 +102,7 @@ index 2d1cfe50..2394fd30 100644
          externalWorldMapModel.updateExternalMeshBuffers();   // FF7Recomp nx-0026: once, not after every file
  
          FF7R_PERF_T0(perf_ground);
-@@ -517,11 +580,85 @@ namespace ff7::world {
+@@ -531,11 +594,85 @@ namespace ff7::world {
  
      void Renderer::unloadExternalMeshes()
      {
@@ -184,7 +188,7 @@ index 2d1cfe50..2394fd30 100644
      bool Renderer::drawWorldMapExternalMesh()
      {
          if(gl_defer_world_external_mesh()) return false;
-@@ -641,7 +778,79 @@ namespace ff7::world {
+@@ -658,7 +795,84 @@ namespace ff7::world {
          {
              if (enable_lighting) ff7_wc_light_init(&lightBox, lighting.getLightingState().lightViewProjMatrix);
          }
@@ -225,7 +229,11 @@ index 2d1cfe50..2394fd30 100644
 +                    inPicture = ff7_wc_in_view(&cameraView, &box);
 +                    inShadow = enable_lighting && ff7_wc_in_light(&lightBox, &box);
 +                }
-+                if (hide && inPicture) inPicture = !ff7_wh_hidden(&horizon, &box, shape.bounds.max[1], shape.flatRoom);
++                if (hide && inPicture && ff7_wh_hidden(&horizon, &box, shape.bounds.max[1], shape.flatRoom))
++                {
++                    inPicture = false;
++                    behindBend++;
++                }
 +            }
 +            return FF7_WM_KEPT | (inPicture ? FF7_WM_PICTURE : 0) | (inShadow ? FF7_WM_SHADOW : 0);
 +        };
@@ -257,6 +265,7 @@ index 2d1cfe50..2394fd30 100644
 +            const uint32_t draws = drawJoined(FF7_WM_PICTURE, worldViewMatrix);
 +            newRenderer.discardAllBindings();
 +            FF7R_PERF(ff7r_perf_wmesh(drawnCount, shadowCount, (uint32_t)shapeCount * 9, draws, shadowDraws));
++            sayHorizon(horizonState, behindBend);
 +            newRenderer.doMirrorTextureWrap(false);
 +            return true;
 +        }
@@ -264,7 +273,7 @@ index 2d1cfe50..2394fd30 100644
          Material* material = nullptr;   // the shape's, or with none the last one's, as its textures stay bound
  
          bool isFirstBinding = true;
-@@ -651,78 +860,26 @@ namespace ff7::world {
+@@ -668,82 +882,26 @@ namespace ff7::world {
  
              newRenderer.setCullMode(shape.isDoubleSided ? RendererCullMode::DISABLED : RendererCullMode::BACK);
  
@@ -333,7 +342,11 @@ index 2d1cfe50..2394fd30 100644
 -                            inPicture = ff7_wc_in_view(&cameraView, &box);
 -                            inShadow = enable_lighting && ff7_wc_in_light(&lightBox, &box);
 -                        }
--                        if (hide && inPicture) inPicture = !ff7_wh_hidden(&horizon, &box, shape.bounds.max[1], shape.flatRoom);
+-                        if (hide && inPicture && ff7_wh_hidden(&horizon, &box, shape.bounds.max[1], shape.flatRoom))
+-                        {
+-                            inPicture = false;
+-                            behindBend++;
+-                        }
 -                        if (!inPicture && !inShadow) continue;
 +                    bool inPicture = use & FF7_WM_PICTURE, inShadow = use & FF7_WM_SHADOW;
 +                    if (!inPicture && !inShadow) continue;
@@ -354,17 +367,17 @@ index 2d1cfe50..2394fd30 100644
                      }
  
                      if (isFirstBinding)
-@@ -795,7 +952,7 @@ namespace ff7::world {
+@@ -816,7 +974,7 @@ namespace ff7::world {
          }
  
          newRenderer.discardAllBindings();
 -        FF7R_PERF(ff7r_perf_wmesh(drawnCount, shadowCount, (uint32_t)shapeCount * 9));
 +        FF7R_PERF(ff7r_perf_wmesh(drawnCount, shadowCount, (uint32_t)shapeCount * 9, drawnCount, shadowCount));
+         sayHorizon(horizonState, behindBend);
  
          newRenderer.doMirrorTextureWrap(false);
- 
 diff --git a/src/ff7/world/renderer.h b/src/ff7/world/renderer.h
-index 3be666d5..4847f65c 100644
+index 918b9bad..69e76dda 100644
 --- a/src/ff7/world/renderer.h
 +++ b/src/ff7/world/renderer.h
 @@ -26,6 +26,7 @@
@@ -375,15 +388,16 @@ index 3be666d5..4847f65c 100644
  
  namespace ff7::world {
  
-@@ -67,10 +68,22 @@ namespace ff7::world {
- 
+@@ -68,11 +69,23 @@ namespace ff7::world {
      private:
          void lookAtGround(int worldmapType);   // FF7Recomp nx-0029
+         void sayHorizon(int why, uint32_t leftOut);
 +        void sortPieces();                     // FF7Recomp nx-0030
 +        uint32_t drawJoined(int want, const struct matrix* copies);   // ... one pass; the draws it took
  
          ff7_wh_ground ground = {};       // FF7Recomp nx-0029: of the loaded mesh
          ff7_wh_table horizon = {};       // ... and what it hides, this frame
+         uint32_t horizonSaid = 0;        // ... and what was said about that since the load, by reason
  
 +        // FF7Recomp nx-0030: the loaded mesh's pieces in the order of its index buffer (empty: the files' order, piece by piece)
 +        struct

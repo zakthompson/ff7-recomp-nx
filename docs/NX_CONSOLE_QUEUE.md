@@ -1503,7 +1503,11 @@ time. The aim is 60 at every camera angle.
     `FF7_WORLDMESH_MERGE=1 (unset: the default): external world mesh: neighbouring pieces with the same texture are one draw` (boot
     2: both `=0`). At each load `FF7_WORLDMESH_HORIZON: the ground covers the map (2176 of 2187 shapes are opaque ground, holes in it:
     1, ...` and `FF7_WORLDMESH_MERGE: 2176 of 2187 shapes may be drawn together, 11 on their own`; `off for this mesh` is not
-    expected. `External world mesh: its ground looked at in <n> ms`: what the look costs a load (a few hundred ms at most expected).
+    expected. The proof that the test runs is a line of its own, once per load, soon after: `FF7_WORLDMESH_HORIZON: in use: <n> pieces
+    behind the bend left out of its first frame (said once per load)`. Not expected, and the first thing to look at when `kept` stays
+    high: `FF7_WORLDMESH_HORIZON: not used while <reason>: every piece is drawn then (said once per load)`. After the `covers the
+    map` line of a load one of these two must follow. Boot 2 has none of the three.
+    `External world mesh: its ground looked at in <n> ms`: what the look costs a load (a few hundred ms at most expected).
   - The frame lines, mode 2: `| wmesh kept <n> shadow <n> of 19683 draws <picture>+<shadow map>`: about 45-80 kept
     and 33-52+51-71 draws at the usual camera, 160-490 kept and 88-175+94-116 draws looking at the horizon (boot 2: draws equal kept
     and shadow, up to about 1,450+190 here).
