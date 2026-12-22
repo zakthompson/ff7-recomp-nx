@@ -1638,7 +1638,9 @@ no buffer is used again too early (that would be a wrong texture), and that the 
     cards, no block with `uncached`. A line with `uncached`, or no `the driver closes` line, means pages that go back to the loader unusable: stop there.
   - Once at most: `nx: gl buffers: the pool is full of upload buffers (16 MB or 256 of them): the oldest go (said once)`, or `full of textures (32 MB
     or 256 of them)`.
-    Not expected: `nx: gl buffers: the pool gives way: ...`, `a second GPU channel is in use: ...`, `a buffer of <n> KB could not be made: ...`.
+    Not expected: `nx: gl buffers: the pool gives way: ...`, `a second GPU channel is in use: ...`, `a buffer of <n> KB could not be made: ...`,
+    `the GPU's counter <n> could not be read (0x...): ...`, `the GPU's counter <n> reads <n>, past the last submission <n>: not believed ...` (the last
+    two are safe, but there will be few hits).
 - **After the last boot (Claude):** put back `config/env.txt` and the card's `save00.ff7`.
 - **Pass:** five returns, one load, the picture as at the first visit, no trend in the free memory, a clean exit from the map. Then Claude
   records the return's length and the memory in `docs/NX_NOTES.md` ("Between visits"). Task 33: no 50-60 ms frame after a change of place in

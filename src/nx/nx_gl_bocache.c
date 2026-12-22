@@ -40,11 +40,13 @@ int nx_boc_submitted(nx_boc *p, uint32_t channel, uint32_t value)
     return 0;
 }
 
-void nx_boc_passed(nx_boc *p, uint32_t value)
+int nx_boc_passed(nx_boc *p, uint32_t value)
 {
-    if (p->has_passed && !reached(value, p->passed)) return;
+    if (!p->has_channel || !reached(p->submitted, value)) return 0;
+    if (p->has_passed && !reached(value, p->passed)) return 1;   /* an older reading: another thread was quicker */
     p->has_passed = 1;
     p->passed = value;
+    return 1;
 }
 
 int nx_boc_is_passed(const nx_boc *p, uint32_t value) { return p->has_passed && reached(p->passed, value); }
@@ -110,7 +112,7 @@ int nx_boc_put(nx_boc *p, nx_boc_node *n, int fenced, uint32_t channel, uint32_t
     return 1;
 }
 
-nx_boc_node *nx_boc_take(nx_boc *p, const nx_boc_key *key, int *ask, uint32_t *value)
+nx_boc_node *nx_boc_take(nx_boc *p, const nx_boc_key *key, int *ask)
 {
     *ask = 0;
     if (!p->on) return NULL;
@@ -121,9 +123,7 @@ nx_boc_node *nx_boc_take(nx_boc *p, const nx_boc_key *key, int *ask, uint32_t *v
             p->hits++;
             return n;
         }
-        if (!reached(p->submitted, n->ready)) continue;   /* the submission after its last use is not under way yet */
-        if (!*ask || !reached(n->ready, *value)) *value = n->ready;
-        *ask = 1;
+        if (reached(p->submitted, n->ready)) *ask = 1;   /* else the submission after its last use is not under way yet */
     }
     return NULL;
 }

@@ -229,17 +229,32 @@ static void gpu_run_one(void)
     free(s);
 }
 static void gpu_run(int n) { pthread_mutex_lock(&g_mu); while (n-- > 0 && g_sub_n) gpu_run_one(); pthread_mutex_unlock(&g_mu); }
+static int g_early;                /* so many waits return at once, as over libnx's shared event when it is still signalled */
 Result nvFenceWait(NvFence *f, s32 timeout_us)
 {
     LOCK();
-    call(timeout_us ? 'W' : 'w');
-    timeout_us ? g_waits++ : g_polls++;
-    CHECK(f->id == CHANNEL || f->id == CHANNEL + 1);
-    if (timeout_us) {
-        CHECK((s32)(g_sent - f->value) >= 0);        /* a number nobody has sent is waited for: for ever */
-        while ((s32)(g_hw - f->value) < 0 && g_sub_n) gpu_run_one();
-    }
-    const Result r = (s32)(g_hw - f->value) >= 0 ? 0 : 0xea01;
+    call('W');
+    g_waits++;
+    CHECK(timeout_us < 0 && (f->id == CHANNEL || f->id == CHANNEL + 1));   /* the library's waits only */
+    CHECK((s32)(g_sent - f->value) >= 0);            /* a number nobody has sent is waited for: for ever */
+    if (g_early) g_early--;
+    else while ((s32)(g_hw - f->value) < 0 && g_sub_n) gpu_run_one();
+    UNLOCK();
+    return 0;
+}
+/* the counter moves when a submission has run whole (gpu_run_one), never before */
+static int g_refuse_read;          /* so many readings fail */
+static u32 g_ahead;                /* not 0: what is read is past the last submission by so much */
+u32 nvFenceGetFd(void) { CHECK(g_opened == 4); return 77; }
+Result nvioctlNvhostCtrl_SyncptRead(u32 fd, u32 id, u32 *out)
+{
+    LOCK();
+    call('r');
+    g_polls++;
+    CHECK(fd == 77 && id == CHANNEL);
+    const Result r = g_refuse_read ? 0x35c : 0;
+    if (r) g_refuse_read--;
+    else *out = g_ahead ? g_sent + g_ahead : g_hw;
     UNLOCK();
     return r;
 }
@@ -334,7 +349,7 @@ static void upload(struct nouveau_bo *t, u8 v)
 }
 static void look(struct nouveau_bo *t, u8 v) { use(t); op((op_t){ OP_LOOK, 0, t->offset, (u32)t->size, v }); }
 
-static int g_live0;
+static int g_live0, g_strange;   /* g_strange: this test makes the counter fail, or reads it from another thread than the sender's */
 #define LIVE (g_live_vas - g_live0)   /* the buffers there are, the command buffer's own not counted */
 static void open_dev(int knob)
 {
@@ -359,6 +374,7 @@ static void close_dev(void)
     nouveau_drm_del(&g_drm);
     CHECK(g_live_maps == 0 && g_live_vas == 0 && g_uncached == 0 && !g_as_open && g_opened == 0);
     CHECK(g_faults == 0 && g_wrong == 0);
+    CHECK(g_strange || !log_count("the GPU's counter"));
     l2_flush();
 }
 #define HITS g_perf[FF7R_PERF_BO_HIT]
@@ -431,6 +447,66 @@ static void test_match(void)
     close_dev();
 }
 
+/* only the counter says what has passed */
+static struct nouveau_bo *pending(u64 *at)   /* one that has to wait for the submission sent last */
+{
+    struct nouveau_bo *a = stg(4096);
+    *at = a->offset;
+    use(a), kick();
+    return a;
+}
+static void test_counter(void)
+{
+    open_dev(1);
+    kick(), gpu_run(1);
+    u64 at;
+    struct nouveau_bo *a = pending(&at), *b = stg(8192), *c, *d;
+    use(b), kick();
+    drop(a);
+    g_early = 1;
+    CHECK(nouveau_bo_wait(b, NOUVEAU_BO_WR, g_cli) == 0 && !g_early);   /* the library believes it; the GPU has not begun */
+    c = stg(4096);
+    CHECK(c->offset != at && g_polls == 1);
+    gpu_run(1);
+    d = stg(4096);
+    CHECK(d->offset != at && g_polls == 2);      /* one submission early */
+    drop(c), c = d;
+    gpu_run(1);
+    d = stg(4096);
+    CHECK(d->offset == at && g_polls == 3);
+    drop(b), drop(c), drop(d), kick(), kick(), gpu_run(2), drop(stg(4096));
+    /* a reading that fails, and one that cannot be: no buffer, one line each; then it goes on */
+    g_strange = 1;
+    for (int i = 0; i < 2; i++) {
+        a = pending(&at), kick(), gpu_run(2), drop(a);
+        const int before = HITS;
+        if (i) g_ahead = 3;
+        else g_refuse_read = 2;
+        struct nouveau_bo *n[8];
+        for (int k = 0; k < 8; k++) n[k] = NULL;
+        for (int k = 0; k < 2; k++) { n[k] = make(STG, 12288, -1); use(n[k]); }
+        kick(), kick();
+        for (int k = 0; k < 2; k++) drop(n[k]);
+        g_refuse_read = i ? 0 : 2;
+        for (int k = 0; k < 2; k++) n[k] = stg(12288);
+        CHECK(HITS == before);
+        g_ahead = i ? 0u - g_sent - 1u : 0;      /* 0xffffffff, a driver that is off */
+        n[2] = i ? stg(12288) : NULL;
+        CHECK(HITS == before);
+        g_ahead = 0, gpu_run(4);
+        n[3] = stg(12288), n[4] = stg(12288);
+        CHECK(HITS == before + 2);
+        for (int k = 0; k < 8; k++) if (n[k]) drop(n[k]);
+        kick(), kick(), gpu_run(4);
+        nouveau_bo_ref(NULL, &(struct nouveau_bo *){ make(STG, 12288, -1) });
+        for (int k = 0; k < 8; k++) n[k] = stg(12288);   /* none left for the second round */
+        for (int k = 0; k < 8; k++) { nouveau_bo_get_syncpoint(n[k], NULL); drop(n[k]); }
+    }
+    CHECK(log_count("could not be read (0x35c)") == 1 && log_count("not believed (said once)") == 1);
+    close_dev();
+    g_strange = 0;
+}
+
 /* what a new buffer shows: zeros in a texture, no map, whatever the old one was */
 static void test_contents(void)
 {
@@ -500,22 +576,22 @@ static void test_rules(void)
         nx_boc p = { .on = 1 };
         nx_boc_node s = { .key = { pages << 12, 4096, STG, 0 }, .cls = NX_BOC_STAGING }, *out;
         const nx_boc_key t = { pages << 12, 4096, TEX, 0xfe }, a = { pages << 12, 8192, STG, 0 };
-        int ask; u32 v;
+        int ask;
         nx_boc_submitted(&p, 1, 1);
         CHECK(nx_boc_put(&p, &s, 1, 1, 1, &out));
         nx_boc_submitted(&p, 1, 2), nx_boc_passed(&p, 2);
-        CHECK(!nx_boc_take(&p, &t, &ask, &v) && !nx_boc_take(&p, &a, &ask, &v) && nx_boc_take(&p, &s.key, &ask, &v) == &s);
+        CHECK(!nx_boc_take(&p, &t, &ask) && !nx_boc_take(&p, &a, &ask) && nx_boc_take(&p, &s.key, &ask) == &s);
     }
-    /* two that wait: the question is for the one that comes back first; another channel's number is not taken */
+    /* two that wait: the counter is asked, and the one it frees goes out, the older in the pool or not; another channel's number is not taken */
     nx_boc p = { .on = 1 };
     nx_boc_node a = { .key = { 4096, 4096, STG, 0 }, .cls = NX_BOC_STAGING }, b = a, c = a, d = a, *out;
-    int ask; u32 v;
+    int ask;
     nx_boc_submitted(&p, 1, 9);
     CHECK(nx_boc_put(&p, &a, 1, 1, 6, &out) && nx_boc_put(&p, &b, 1, 1, 4, &out) && nx_boc_put(&p, &c, 1, 1, 7, &out));
     CHECK(!nx_boc_put(&p, &d, 1, 2, 4, &out) && p.count[NX_BOC_STAGING] == 3 && !nx_boc_put(&p, &a, 1, 1, 6, &out));
-    CHECK(!nx_boc_take(&p, &a.key, &ask, &v) && ask && v == 5);
+    CHECK(!nx_boc_take(&p, &a.key, &ask) && ask);
     nx_boc_passed(&p, 5);
-    CHECK(nx_boc_take(&p, &a.key, &ask, &v) == &b);
+    CHECK(nx_boc_take(&p, &a.key, &ask) == &b);
     out = nx_boc_take_all(&p);
     CHECK(out == &a && a.next == &c && !c.next && !p.bytes[NX_BOC_STAGING] && !p.count[NX_BOC_STAGING] && !a.pooled);
 }
@@ -535,23 +611,24 @@ static void test_wrap(void)
     for (unsigned b = 0; b < 6; b++) {
         nx_boc p = { .on = 1 };
         nx_boc_node n = { .key = { 4096, 4096, STG, 0 }, .cls = NX_BOC_STAGING }, *out;
-        int ask; u32 v;
+        int ask;
         const u32 N = base[b];
         nx_boc_submitted(&p, 1, N);
         CHECK(nx_boc_put(&p, &n, 1, 1, N, &out) && !out);
-        CHECK(!nx_boc_take(&p, &n.key, &ask, &v) && !ask);
+        CHECK(!nx_boc_take(&p, &n.key, &ask) && !ask);
         nx_boc_passed(&p, N - 1), nx_boc_passed(&p, N);
-        CHECK(!nx_boc_take(&p, &n.key, &ask, &v) && !ask && nx_boc_is_passed(&p, N) && !nx_boc_is_passed(&p, N + 1));
+        CHECK(!nx_boc_take(&p, &n.key, &ask) && !ask && nx_boc_is_passed(&p, N) && !nx_boc_is_passed(&p, N + 1));
         nx_boc_submitted(&p, 1, N + 1);
-        CHECK(!nx_boc_take(&p, &n.key, &ask, &v) && ask && v == N + 1);
-        nx_boc_passed(&p, N + 1), nx_boc_passed(&p, N);   /* an old answer changes nothing */
-        CHECK(nx_boc_take(&p, &n.key, &ask, &v) == &n && p.bytes[NX_BOC_STAGING] == 0);
+        CHECK(!nx_boc_take(&p, &n.key, &ask) && ask);
+        CHECK(!nx_boc_passed(&p, N + 2) && !nx_boc_passed(&p, N + 0x7fffffffu) && !nx_boc_is_passed(&p, N + 1));   /* past the last one */
+        CHECK(nx_boc_passed(&p, N + 1) && nx_boc_passed(&p, N));   /* an old answer changes nothing */
+        CHECK(nx_boc_take(&p, &n.key, &ask) == &n && p.bytes[NX_BOC_STAGING] == 0);
         /* no number: as if the next submission used it */
         CHECK(nx_boc_put(&p, &n, 0, 0, 0, &out));
         nx_boc_submitted(&p, 1, N + 2), nx_boc_passed(&p, N + 2);
-        CHECK(!nx_boc_take(&p, &n.key, &ask, &v) && !ask);
+        CHECK(!nx_boc_take(&p, &n.key, &ask) && !ask);
         nx_boc_submitted(&p, 1, N + 3), nx_boc_passed(&p, N + 3);
-        CHECK(nx_boc_take(&p, &n.key, &ask, &v) == &n);
+        CHECK(nx_boc_take(&p, &n.key, &ask) == &n);
     }
     test_rules();
     nx_boc p = { .on = 1 };
@@ -725,6 +802,7 @@ static void *sender(void *arg)
 }
 static void test_threads(void)
 {
+    g_strange = 1;   /* a worker may read a submission's end before the sender has told the pool of it */
     open_dev(1);
     kick(), gpu_run(1);
     pthread_t th[5];
@@ -734,8 +812,9 @@ static void test_threads(void)
     for (int i = 0; i < 4; i++) pthread_join(th[i], NULL);
     __atomic_store_n(&g_stop, 1, __ATOMIC_RELEASE);
     pthread_join(th[4], NULL);
-    CHECK(HITS > 1000);
+    CHECK(HITS > 1000 && !log_count("could not be read"));
     close_dev();
+    g_strange = 0;
 }
 
 int main(int argc, char **argv)
@@ -748,6 +827,7 @@ int main(int argc, char **argv)
     test_off();
     test_when();
     test_match();
+    test_counter();
     test_contents();
     test_foreign();
     test_caps();

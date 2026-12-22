@@ -25,8 +25,8 @@
 /* ff7-recomp-nx: a changed copy of source/nouveau.c of devkitPro's libdrm_nouveau 1.0.1
  * (https://github.com/devkitPro/libdrm_nouveau/tree/v1.0.1; the headers beside it are that version's, unchanged). It is
  * linked as an object file, and defines every symbol of the archive's nouveau.o, so the linker never takes that one; the
- * archive's other objects (pushbuf.o, bufctx.o, bomap.o) call it. They share private.h's structures: cmake/bgfx.cmake
- * refuses another version of the archive, and the checks below another layout.
+ * archive's other objects (pushbuf.o, bufctx.o, bomap.o) call it. They share private.h's structures:
+ * src/nx/CMakeLists.txt refuses another version of the archive, and the checks below another layout.
  *
  * What is changed, each place marked "ff7-recomp-nx":
  *   - deleted buffers are kept and used again (FF7_GL_BOCACHE; the rules: src/nx/nx_gl_bocache.h). With the knob at 0
@@ -113,7 +113,7 @@ static inline struct ff7_bo *ff7_bo_of(nx_boc_node *n)
 	mutexUnlock(&(fdev)->lock); \
 	if (!said_) nx_logf("nx: gl buffers: " __VA_ARGS__); \
 } while (0)
-enum { SAID_SHORT, SAID_CHANNEL, SAID_NO_MEMORY, SAID_CAP };   /* SAID_CAP + the class */
+enum { SAID_SHORT, SAID_CHANNEL, SAID_NO_MEMORY, SAID_COUNTER, SAID_AHEAD, SAID_CAP };   /* SAID_CAP + the class */
 
 /* What nouveau_bo_del does to a buffer in the library: wait for the GPU, unmap, free. Without the pool's lock. */
 static void ff7_bo_free(struct ff7_bo *fbo);
@@ -180,16 +180,29 @@ static void ff7_saw_fence(struct nouveau_bo *bo)
 	ff7_pool_look(fdev);   /* here too: the game may fill the heap while no buffer is made or deleted */
 }
 
-/* fence has passed: the pool need not ask again */
-static void ff7_fence_passed(struct ff7_device *fdev, const NvFence *fence)
+/* Reads the channel's counter, the number of the last submission that has passed, and tells the pool. One call, which reads
+ * the hardware now. Nothing else tells the pool: nvFenceWait goes through an event that libnx shares between waits, and one
+ * still signalled from an earlier wait would answer for a submission that is not over. false: the pool learnt nothing. */
+static bool ff7_read_counter(struct ff7_device *fdev, uint32_t channel)
 {
-	if (!nx_gl_bocache) return;
+	uint32_t value = 0;
+	const Result rc = nvioctlNvhostCtrl_SyncptRead(nvFenceGetFd(), channel, &value);
+	if (R_FAILED(rc)) {
+		FF7_SAY(fdev, SAID_COUNTER, "the GPU's counter %u could not be read (0x%x): no buffer is used again until it can be "
+			"(said once)", (unsigned)channel, (unsigned)rc);
+		return false;
+	}
 	mutexLock(&fdev->lock);
-	if (fdev->pool.has_channel && fence->id == fdev->pool.channel) nx_boc_passed(&fdev->pool, fence->value);
+	const bool believed = nx_boc_passed(&fdev->pool, value);
+	const uint32_t submitted = fdev->pool.submitted;
 	mutexUnlock(&fdev->lock);
+	if (!believed)
+		FF7_SAY(fdev, SAID_AHEAD, "the GPU's counter %u reads %u, past the last submission %u: not believed (said once)",
+			(unsigned)channel, (unsigned)value, (unsigned)submitted);
+	return believed;
 }
 
-/* is that known? */
+/* has fence passed, as far as the pool knows? */
 static bool ff7_fence_known(struct ff7_device *fdev, const NvFence *fence)
 {
 	if (!nx_gl_bocache || (s32)fence->id < 0) return false;
@@ -227,16 +240,11 @@ static struct ff7_bo *ff7_pool_take(struct ff7_device *fdev, const nx_boc_key *k
 	nx_boc_node *n = NULL;
 	for (int tries = 0; tries < 2 && !n; tries++) {
 		int ask;
-		uint32_t value;
-		NvFence fence;
 		mutexLock(&fdev->lock);
-		n = nx_boc_take(&fdev->pool, key, &ask, &value);
-		fence.id = fdev->pool.channel;
+		n = nx_boc_take(&fdev->pool, key, &ask);
+		const uint32_t channel = fdev->pool.channel;
 		mutexUnlock(&fdev->lock);
-		if (n || !ask || tries) break;
-		fence.value = value;
-		if (R_FAILED(nvFenceWait(&fence, 0))) break;   /* a look, no wait: not passed yet */
-		ff7_fence_passed(fdev, &fence);
+		if (n || !ask || tries || !ff7_read_counter(fdev, channel)) break;
 	}
 	if (!n) return NULL;
 
@@ -551,7 +559,6 @@ nouveau_bo_fence_wait(struct nouveau_bo *bo, uint32_t access)
 			ret = -EAGAIN;
 		else {
 			ff7_bo(bo)->last = nvbo->fence;   /* ff7-recomp-nx: the pool must know its last use still */
-			ff7_fence_passed(ff7_device(bo->device), &nvbo->fence);
 			// Reset the fence since we're done with it.
 			nvbo->fence.id = -1;
 			nvbo->fence.value = 0;

@@ -45,6 +45,8 @@ static inline u32 nvMapGetHandle(NvMap *m) { return m->handle; }
 static inline u32 nvMapGetId(NvMap *m) { return m->id; }
 static inline u32 nvMapGetSize(NvMap *m) { return m->size; }
 Result nvFenceWait(NvFence *f, s32 timeout_us);
+u32 nvFenceGetFd(void);
+Result nvioctlNvhostCtrl_SyncptRead(u32 fd, u32 id, u32 *out);
 static inline u64 armGetSystemTick(void) { return 0; }
 static inline u64 armTicksToNs(u64 t) { return t; }
 #endif

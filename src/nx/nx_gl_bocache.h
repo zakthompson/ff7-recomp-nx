@@ -1,8 +1,8 @@
 /* nx_gl_bocache.h - the rules of the OpenGL driver's buffer pool (FF7_GL_BOCACHE, Switch 1; S1c Task 32).
  *
  * switch-mesa makes a buffer for every texture level it uploads and destroys it after the copy; each costs 7 calls to the nv
- * service and 2 to the kernel. src/nx/libdrm_nouveau/nouveau.c (our copy of the one file of libdrm_nouveau that makes
- * buffers) puts a deleted buffer into this pool and hands it out again. No nv call and no lock here: nouveau.c makes the
+ * service and 2 to the kernel. src/nx/libdrm_nouveau/source/nouveau.c (our copy of the one file of libdrm_nouveau that
+ * makes buffers) puts a deleted buffer into this pool and hands it out again. No nv call and no lock here: nouveau.c makes the
  * calls and holds the pool's lock around each function below. tests/nx/test_gl_bocache.c runs both on the host.
  *
  * WHICH BUFFERS (nx_boc_class). Only the two kinds a texture's creation makes, told by their exact flags:
@@ -19,7 +19,9 @@
  * back and emptied at the head of the submission after (libdrm_nouveau's pushbuf.c, generate_flush_cmdlist), and what the
  * GPU left in it must not land on what the CPU has written since. The library is spared that question because it unmaps.
  *   - Numbers are compared by their distance, so a wrap at 2^32 does not matter.
- *   - A number not submitted yet is never asked for, so nobody waits for it.
+ *   - What has passed is read off the channel's counter (nouveau.c ff7_read_counter), and nothing else says it. A reading past
+ *     the last submission is not believed.
+ *   - While the submission that must pass has not been sent, the counter is not asked.
  *   - A buffer without a number: the GPU never used it, or the submission that did was refused, and the channel may send
  *     those commands with its next one. It waits as if the next submission used it.
  *   - One channel only: NvFence.id names the channel's counter. If a second one is ever seen, a buffer may have been used by
@@ -83,17 +85,18 @@ int nx_boc_class(uint32_t flags, uint32_t align, int has_config, uint32_t kind);
 
 /* A submission of channel's was seen on a buffer. 1: a second channel: the pool is off now, and the caller empties it. */
 int nx_boc_submitted(nx_boc *p, uint32_t channel, uint32_t value);
-/* Submission value is known to have passed. */
-void nx_boc_passed(nx_boc *p, uint32_t value);
+/* The channel's counter reads value: that submission and all before it have passed. 0: it is past the last submission seen, so
+ * it is not that counter's: nothing is changed. */
+int nx_boc_passed(nx_boc *p, uint32_t value);
 /* ... is it known? */
 int nx_boc_is_passed(const nx_boc *p, uint32_t value);
 
 /* A deleted buffer into the pool. fenced: the GPU used it last in submission value of channel; 0: it has no number. 0: not
  * taken, the caller frees it. 1: taken; *out is the chain (by next) of what had to go for it, for the caller to free. */
 int nx_boc_put(nx_boc *p, nx_boc_node *n, int fenced, uint32_t channel, uint32_t value, nx_boc_node **out);
-/* The longest-pooled buffer of this key that may go out, or NULL. *ask is 1 when there is one that may if submission *value
- * has passed: the caller asks the driver without waiting, says so with nx_boc_passed and calls again. */
-nx_boc_node *nx_boc_take(nx_boc *p, const nx_boc_key *key, int *ask, uint32_t *value);
+/* The longest-pooled buffer of this key that may go out, or NULL. *ask is 1 when there is one whose submission
+ * may have passed by now: the caller reads the counter, says it with nx_boc_passed and calls again. */
+nx_boc_node *nx_boc_take(nx_boc *p, const nx_boc_key *key, int *ask);
 /* Everything in the pool, as a chain by next. */
 nx_boc_node *nx_boc_take_all(nx_boc *p);
 
