@@ -313,6 +313,8 @@ int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n, char *warn, size_
 #define NX_BOOST_OFF_FRAMES 1u       /* good frames in a row that end a stall */
 #define NX_BOOST_MAX_MS     3000u    /* a stall's length at most; then none until a good frame was drawn */
 #define NX_BOOST_BLIND_FRAMES 300    /* drawn frames in a row whose limiter wait never ended: said */
+#define NX_BOOST_LOG_CAPS   3u       /* the run's boosts stopped by NX_BOOST_MAX_MS that get a line; all are counted */
+#define NX_BOOST_AFTER      5        /* the drawn frames after a stall whose longest is kept */
 #define NX_BOOST_LOG_STALLS 6u       /* FF7_PERF: the run's stalls whose calls are logged with the clocks (IPC) */
 /* FF7_LOAD_BOOST: 0 off, 1 every stall, alt the 2nd, 4th, ... stall (the others run at stock, counted alike) */
 enum { NX_BOOST_OFF = 0, NX_BOOST_ALL = 1, NX_BOOST_ALT = 2 };
@@ -321,18 +323,23 @@ enum { NX_BOOST_OFF = 0, NX_BOOST_ALL = 1, NX_BOOST_ALT = 2 };
 int nx_boost_parse(const char *text);
 /* The game thread's side; each call returns the word for the pump (0 before the first drawn frame). One word holds it
  * all, so the pump needs no lock and cannot read half of a change. */
+#define NX_BOOST_TICKS 128
 typedef struct nx_boost_frames {
-    unsigned seq;                    /* the drawn frame (1..1023, round and round; 0: none yet) */
+    unsigned seq;                    /* the drawn frame (1..NX_BOOST_TICKS-1, round and round; 0: none yet) */
     int working;                     /* at its own work now */
     uint64_t since_us;               /* working: since then, */
     uint64_t own_us;                 /* ... on top of this much of the game frame's */
     int waiting;                     /* the limiter's wait began and has not ended */
     int held;
     unsigned good, blind;            /* drawn frames in a row: good; with a wait that never ended */
+    uint64_t tick_us[NX_BOOST_TICKS];   /* by seq: the tick each drawn frame began at, and the scene then. The pump reads */
+    uint64_t scene[NX_BOOST_TICKS];  /* ... those the word has reached: written before it, and once in 127 frames */
 } nx_boost_frames;
+/* What is on at a tick, in one word: the game's mode, the battle formation (-1: not known) and the battle's number. */
+uint64_t nx_boost_scene(int mode, int battle, unsigned k);
 /* A drawn frame's tick: it ends, and bgfx::frame comes next (no own work until it returns). held: a movie plays or the
- * quick menu holds the game, so the frame that begins now is no load. */
-uint64_t nx_boost_tick(nx_boost_frames *f, uint64_t now_us, int held);
+ * quick menu holds the game, so the frame that begins now is no load. scene: nx_boost_scene's word (0: not asked for). */
+uint64_t nx_boost_tick(nx_boost_frames *f, uint64_t now_us, int held, uint64_t scene);
 /* Own work starts (on: bgfx::frame returned, the limiter's wait ended) or stops (the limiter's wait begins). */
 uint64_t nx_boost_work(nx_boost_frames *f, uint64_t now_us, int on);
 /* A game frame the catch-up left undrawn ends: the next one's own work counts from 0. (Up to 3 of them run between two
@@ -353,7 +360,9 @@ typedef struct nx_boost {
     unsigned frame;                  /* the drawn frame the stall began in; capped: the one the cap came in */
     uint64_t own_us;                 /* that frame's own work when the stall was seen */
     uint64_t stall_t0, on_t0;        /* when the stall was seen; when the boost in place was set */
+    int boosted_this;                /* the boost came on in the last stall */
     unsigned stalls, boosted;        /* this run's */
+    unsigned caps;                   /* of the boosted ones, those stopped at NX_BOOST_MAX_MS (the step that does counts) */
     uint64_t boosted_us;             /* the boosts over, in all */
 } nx_boost;
 enum { NX_BOOST_ACT_NONE, NX_BOOST_ACT_ON, NX_BOOST_ACT_OFF };
@@ -363,13 +372,41 @@ void nx_boost_init(nx_boost *s, int setting);
 int nx_boost_step(nx_boost *s, uint64_t word, int held, int exiting, uint64_t now_us);
 /* An exit path: ACT_OFF when the boost is in place; none is made after it. */
 int nx_boost_exit(nx_boost *s);
-/* The call's outcome (ok: the applet accepted it), at now_us. */
-void nx_boost_done(nx_boost *s, int act, int ok, uint64_t now_us);
+/* The call's outcome (ok: the applet accepted it), at now_us. Returns whether a boost ended with it, a retried off
+ * included: the battle clock's configuration must then be set again (nx_bclk_apm_again). */
+int nx_boost_done(nx_boost *s, int act, int ok, uint64_t now_us);
 /* The boost is in place by the machine's choice: the battle clock's changes wait (0 once a call has failed). */
 int nx_boost_holds(const nx_boost *s);
 /* The word for the game thread, and the run's boosted time at now_us from it. */
 uint64_t nx_boost_word(const nx_boost *s);
 uint64_t nx_boost_total(uint64_t word, uint64_t now_us);
+/* Each stall's length, boosted or not, to compare the two (FF7_LOAD_BOOST=alt): from the tick the stalled frame began at
+ * to the tick at which the first good drawn frame ended. Both are the game thread's own ticks, so neither the pump's
+ * timing nor the cap moves them. The good frame is in it (at 76.8 MHz the first price of the boost). */
+typedef struct nx_boost_stall {
+    unsigned n;                      /* the run's stall */
+    int boosted, capped;
+    int cut;                         /* no length: a movie, the quick menu, the focus, an exit or a failed call ended it */
+    uint64_t len_us;
+    int64_t gap_us;                  /* from the last stall's end to its beginning; -1: not known. 0: one load in two */
+    int mode, battle;                /* the scene at its end */
+    unsigned k;
+    int after_n;                     /* the drawn frames after it, up to NX_BOOST_AFTER, */
+    uint64_t after_us;               /* ... and the longest of them */
+} nx_boost_stall;
+typedef struct nx_boost_meter {
+    int open, pending;               /* cur is being measured; done waits for the frames after it */
+    unsigned frame, end;             /* cur's stalled frame; the drawn frame done's end began */
+    uint64_t start_us, end_us;       /* cur's beginning; the last end (0: not known) */
+    nx_boost_stall cur, done;
+} nx_boost_meter;
+/* The pump, after each nx_boost_step and its nx_boost_done, with the same word and held: the stalls to log now (0 to 2),
+ * oldest first. */
+int nx_boost_meter_step(nx_boost_meter *m, const nx_boost *s, const nx_boost_frames *f, uint64_t word, int held,
+                        nx_boost_stall out[2]);
+/* "nx: load boost: stall <n>: length <ms> ms, boosted|not boosted[, at the cap], mode <m> battle <b> #<k>, gap <ms> ms|-,
+ * after <n> max <ms> ms"; "cut short" in the length's place. Returns the length, 0 when it does not fit. */
+int nx_boost_stall_line(const nx_boost_stall *s, char *buf, size_t n);
 
 /* ---- hitches (FF7_PERF): a drawn game frame over NX_PERF_HITCH_US, or one whose render frame took that long ----
  * Game thread: the drawn interval's split (work, the limiter's wait, bgfx.frame), the scene, and every timed part of

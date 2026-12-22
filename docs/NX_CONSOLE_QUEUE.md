@@ -1297,7 +1297,8 @@ GPU costs the frames right after, and what the boost and the battle clock do to 
      shows. Start ftpd and tell Claude "boost done"; Claude pulls the logs and restores `config/env.txt` as it was before
      this entry.
 - **What Claude reads** (strings checked against `src/nx/nx_perf_sys.c` and `src/nx/nx_perf.c` on 2026-12-21), in nx.log,
-  then `tools/nx/perf_report.py logs/nx.log` ("CPU boost" and "CPU boost split"):
+  then `tools/nx/perf_report.py logs/nx.log` ("CPU boost", "CPU boost stalls" and "CPU boost
+  split"):
   - The start-up line: `nx: load boost: FF7_LOAD_BOOST=alt: every second stall (the 2nd, 4th, ...) runs with the CPU boost
     ...`.
   - For stalls 2, 4 and 6: `nx: load boost: stall <n>: on, <ms> ms into its frame's own work; apm reads back
@@ -1306,26 +1307,38 @@ GPU costs the frames right after, and what the boost and the battle clock do to 
     configuration again: it says what the boost's end restores.
   - After such an off: `nx: battle clock: battle <k> (set again after the CPU boost): 0x... rc 0x0 ...; ... clocks now
     ...`: 384 in a battle, 307 outside.
-  - The hitch lines: `| boost on <ms> | after 5 max <ms>`. **Battle entries:** for each battle, the sum of its `hitch mode
-    1` frames from the first after the swirl with 40 ms of `work` or more, up to the first that has less or is no hitch
-    (up to three); a battle is boosted when its first frame says `boost on`. Compare the medians of the two groups,
-    without the run's first battle (its files are cold).
-  - **The boosted time beyond the last stalled frame:** the report's `boosted outside these frames: <ms> ms over <n> boosted
-    stall(s), <ms> ms each`. One drawn frame at most is meant: about 50 ms at 76.8 MHz, plus up to 10 ms for the pump (stalled
-    frames under 50 ms have no hitch line and count here too). Much more, or a boosted stretch near 3,000 ms, says the off
-    rule fails. A hitch line with `boost on` and a small `work` is that one frame.
-  - **The 5 frames after:** `after 5 max <ms>` on each entry's last stalled frame, the boosted entries' against the others'.
-    The first of the five is still drawn at the low GPU clock; the report's split has the median and the maximum per mode.
-  - The end: `nx: load boost: this run: <n> stall(s), <n> boosted, <s> s boosted`.
+  - **Every stall, boosted or not:** `nx: load boost: stall <n>: length <ms> ms, boosted|not boosted, mode <m> battle
+    <formation> #<battle>, gap <ms> ms, after 5 max <ms> ms`. The length is taken the same way in both arms: from
+    the tick the stalled frame began at to the tick at which the first good drawn frame (under 25 ms of own work) ended.
+    That frame is in it, about 50 ms at 76.8 MHz against 17.
+  - **The verdict's numbers:** the report's "CPU boost stalls" (median length per mode, `on` against `off`) and its line
+    `battle entries (each battle's first load, without the run's first battle): off <n>, median <ms> ms, next 5 <ms>/<ms>
+    ms; on <n>, median <ms> ms, next 5 <ms>/<ms> ms: boosted <ms> ms shorter|longer` (next 5: the longest of the 5 frames
+    after, median/max).
+  - **An entry in two stalls.** When its middle frame has under 25 ms of own work (likelier with the boost), the first stall
+    ends there and a second begins at the same tick (`gap 0.0 ms`). The report adds stalls of one mode and battle less than
+    100 ms apart, gaps included, in both arms alike: the entry's length is again from its first tick to its last good
+    frame's. It counts for its first stall's arm. With `alt` the second stall is in the other arm, which can only make the
+    boost look worse (a boosted entry ends unboosted). The report's last line says how many loads were mixed.
+  - Do not add up hitch lines for this: a frame the boost brings under 50 ms has none. The report's "CPU boost split of the
+    hitch frames" is for looking into a slow stall only.
+  - **The boosted time beyond the last stalled frame:** for stalls 2, 4 and 6, and as `boosted outside these frames` in the
+    hitch split. One drawn frame at most is meant: about 50 ms, plus up to 10 ms for the pump. Not expected: `its boost was
+    stopped at the 3000 ms cap`, which says that the off rule failed.
+  - The end: `nx: load boost: this run: <n> stall(s), <n> boosted, <s> s boosted, <n> stopped at the 3000 ms cap`.
+  - The boost's lines are written 3 s after the last one, so they stand a little later in the log than what they tell.
   - The sys lines: outside stalls the CPU at 1020, the GPU at 307 in fields and 384 or 460 in battles. The battle lines
     still have most of their frames judged.
   - Not expected: `failed (rc`, `the frame limiter's wait was not seen to end`, a GPU at 76 MHz in more
-    than an odd sys line, a boosted stretch of 3,000 ms that is not a load of that length, a new `atmosphere/crash_reports/` entry.
+    than an odd sys line, a new `atmosphere/crash_reports/` entry.
 - **Watch for:** fewer than 2 battles in one of the groups (the alternation counts every stall, the swirl's, the
-  fields' and short ones inside battles too): then the entry is not answered, and a second boot with another number of field changes is needed.
-- **Pass:** boosted battle entries at least 80 ms shorter (median), the 5 frames after them no worse than after the
-  others, no `failed (rc`, no crash. Then `NX_BOOST_DEFAULT` becomes `NX_BOOST_ALL` and Claude records the numbers in
-  `docs/NX_NOTES.md` ("Loading stops (S1c)", the CPU boost paragraph). Otherwise the default stays 0, with the numbers.
+  fields' and short ones inside battles too): then the entry is not answered, and a second boot with another number of
+  field changes is needed.
+- **Pass:** the report's battle entries at least 80 ms shorter boosted (median), their next 5 frames no worse than the
+  others', no `failed (rc`, no stop at the cap, no crash. Then `NX_BOOST_DEFAULT` becomes `NX_BOOST_ALL` and Claude records
+  the numbers in `docs/NX_NOTES.md` ("Loading stops (S1c)", the CPU boost paragraph). Otherwise the default stays 0, with
+  the numbers. If they fall short and most boosted entries were mixed, one more boot at `FF7_LOAD_BOOST=1` comes before
+  the verdict: its boosted entries against this boot's others.
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 

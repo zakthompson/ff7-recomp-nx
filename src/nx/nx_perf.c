@@ -886,14 +886,22 @@ int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n, char *warn, size_
 
 int nx_boost_parse(const char *text) { return parse_01alt(text); }
 
-/* The game thread's word: held (bit 0), working (bit 1), good frames in a row (3 bits, held at 7), blind (bit 5), the drawn
- * frame's number (10 bits, never 0), and above them the game frame's own work in us: while working as the time it is
- * counted from (own work = now - it), else as it stands. */
+/* The game thread's word: held (bit 0), working (bit 1), good frames in a row (6 bits, held at 63: a second of a pump
+ * stuck on the card), blind (bit 8), the drawn frame's number (7 bits, never 0), and above them the game frame's own work
+ * in us: while working as the time it is counted from (own work = now - it), else as it stands. */
+#define BOOST_GOOD_MAX 63u
+static unsigned word_good(uint64_t word) { return (unsigned)(word >> 2 & BOOST_GOOD_MAX); }
+static unsigned word_frame(uint64_t word) { return (unsigned)(word >> 9 & (NX_BOOST_TICKS - 1)); }
+
+/* the frame n (0 to 126) after frame, and how many frames b is after a: the numbers run from 1 to 127 and round */
+static unsigned frame_after(unsigned frame, unsigned n) { return (frame - 1 + n) % (NX_BOOST_TICKS - 1) + 1; }
+static unsigned frames_from(unsigned a, unsigned b) { return (b + NX_BOOST_TICKS - 1 - a) % (NX_BOOST_TICKS - 1); }
+
 static uint64_t boost_pack(const nx_boost_frames *f)
 {
     if (!f->seq) return 0;
     const uint64_t v = f->working ? f->since_us - f->own_us : f->own_us;
-    return v << 16 | (uint64_t)f->seq << 6 | (uint64_t)(f->blind >= NX_BOOST_BLIND_FRAMES) << 5 | (uint64_t)f->good << 2 |
+    return v << 16 | (uint64_t)f->seq << 9 | (uint64_t)(f->blind >= NX_BOOST_BLIND_FRAMES) << 8 | (uint64_t)f->good << 2 |
            (uint64_t)(f->working ? 1 : 0) << 1 | (uint64_t)(f->held ? 1 : 0);
 }
 
@@ -904,13 +912,22 @@ static void boost_stop(nx_boost_frames *f, uint64_t now_us)
     f->working = 0;
 }
 
-uint64_t nx_boost_tick(nx_boost_frames *f, uint64_t now_us, int held)
+/* mode (16 bits) and battle (24), both plus 1 so that 0 is "not known", and k (24) */
+uint64_t nx_boost_scene(int mode, int battle, unsigned k)
+{
+    return (uint64_t)((unsigned)(mode + 1) & 0xFFFFu) << 48 | (uint64_t)((unsigned)(battle + 1) & 0xFFFFFFu) << 24 |
+           (uint64_t)(k & 0xFFFFFFu);
+}
+
+uint64_t nx_boost_tick(nx_boost_frames *f, uint64_t now_us, int held, uint64_t scene)
 {
     boost_stop(f, now_us);
     const int good = f->seq && f->own_us < NX_BOOST_GOOD_MS * 1000u;
-    f->good = !good ? 0 : f->good < 7 ? f->good + 1 : 7;
+    f->good = !good ? 0 : f->good < BOOST_GOOD_MAX ? f->good + 1 : BOOST_GOOD_MAX;
     f->blind = !f->waiting || f->held ? 0 : f->blind < NX_BOOST_BLIND_FRAMES ? f->blind + 1 : f->blind;
-    f->seq = f->seq % 1023 + 1;
+    f->seq = f->seq ? frame_after(f->seq, 1) : 1;
+    __atomic_store_n(&f->tick_us[f->seq], now_us, __ATOMIC_RELAXED);
+    __atomic_store_n(&f->scene[f->seq], scene, __ATOMIC_RELAXED);
     f->own_us = 0;
     f->waiting = 0;
     f->held = held;
@@ -933,7 +950,7 @@ uint64_t nx_boost_undrawn(nx_boost_frames *f, uint64_t now_us)
     return boost_pack(f);
 }
 
-int nx_boost_blind(uint64_t word) { return (int)(word >> 5 & 1); }
+int nx_boost_blind(uint64_t word) { return (int)(word >> 8 & 1); }
 
 void nx_boost_init(nx_boost *s, int setting)
 {
@@ -944,7 +961,7 @@ void nx_boost_init(nx_boost *s, int setting)
 int nx_boost_step(nx_boost *s, uint64_t word, int held, int exiting, uint64_t now_us)
 {
     const uint64_t v = word >> 16;
-    const unsigned frame = (unsigned)(word >> 6 & 1023), good = (unsigned)(word >> 2 & 7);
+    const unsigned frame = word_frame(word), good = word_good(word);
     const int working = (int)(word >> 1 & 1);
     if (s->setting == NX_BOOST_OFF) return NX_BOOST_ACT_NONE;
     if (exiting) s->ended = 1;
@@ -959,6 +976,7 @@ int nx_boost_step(nx_boost *s, uint64_t word, int held, int exiting, uint64_t no
         if (!over && now_us - s->stall_t0 >= NX_BOOST_MAX_MS * 1000u) {
             over = s->capped = 1;
             s->frame = frame;
+            if (s->on) s->caps++;
         }
         if (!over) return NX_BOOST_ACT_NONE;
         s->stall = 0;
@@ -974,6 +992,7 @@ int nx_boost_step(nx_boost *s, uint64_t word, int held, int exiting, uint64_t no
     s->stall_t0 = now_us;
     s->frame = frame;
     s->own_us = now_us - v;
+    s->boosted_this = 0;
     s->stalls++;
     return s->setting == NX_BOOST_ALT && (s->stalls & 1) ? NX_BOOST_ACT_NONE : NX_BOOST_ACT_ON;
 }
@@ -985,19 +1004,20 @@ int nx_boost_exit(nx_boost *s)
     return s->on ? NX_BOOST_ACT_OFF : NX_BOOST_ACT_NONE;
 }
 
-void nx_boost_done(nx_boost *s, int act, int ok, uint64_t now_us)
+int nx_boost_done(nx_boost *s, int act, int ok, uint64_t now_us)
 {
     if (act == NX_BOOST_ACT_ON) {
-        if (!ok) { s->off = 1; return; }
-        s->on = 1;
+        if (!ok) { s->off = 1; return 0; }
+        s->on = s->boosted_this = 1;
         s->on_t0 = now_us;
         s->boosted++;
     } else if (act == NX_BOOST_ACT_OFF) {
         if (nx_boost_holds(s)) s->boosted_us += now_us - s->on_t0;   /* a retry: counted at the first try */
-        if (ok) { s->on = 0; return; }
+        if (ok) { s->on = 0; return 1; }
         s->off = 1;
         s->off_tries++;
     }
+    return 0;
 }
 
 int nx_boost_holds(const nx_boost *s) { return s->on && !s->off; }
@@ -1013,4 +1033,76 @@ uint64_t nx_boost_total(uint64_t word, uint64_t now_us)
     const uint64_t v = word >> 1;
     if (!(word & 1)) return v;
     return now_us > v ? now_us - v : 0;
+}
+
+static uint64_t frame_tick(const nx_boost_frames *f, unsigned frame)
+{
+    return __atomic_load_n(&f->tick_us[frame], __ATOMIC_RELAXED);
+}
+
+/* the stall that waited for the frames after it, with those drawn by now */
+static nx_boost_stall meter_close(nx_boost_meter *m, const nx_boost_frames *f, unsigned frame)
+{
+    m->pending = 0;
+    if (m->done.cut) return m->done;
+    const unsigned drawn = frames_from(m->end, frame);
+    m->done.after_n = drawn < NX_BOOST_AFTER ? (int)drawn : NX_BOOST_AFTER;
+    for (unsigned i = 0; i < (unsigned)m->done.after_n; i++) {
+        const uint64_t us = frame_tick(f, frame_after(m->end, i + 1)) - frame_tick(f, frame_after(m->end, i));
+        if (us > m->done.after_us) m->done.after_us = us;
+    }
+    return m->done;
+}
+
+int nx_boost_meter_step(nx_boost_meter *m, const nx_boost *s, const nx_boost_frames *f, uint64_t word, int held,
+                        nx_boost_stall out[2])
+{
+    const unsigned frame = word_frame(word), good = word_good(word);
+    const int stop = s->off || s->ended;
+    int n = 0;
+    if (m->open) {
+        if (s->stalls == m->cur.n) {
+            m->cur.boosted |= s->boosted_this;
+            m->cur.capped |= s->capped;
+        }
+        const int over = frame != m->frame && good;   /* as nx_boost_step: good counts frames drawn since */
+        if (over || held || (word & 1) || stop) {
+            if (m->pending) out[n++] = meter_close(m, f, frame);
+            m->end = over ? frame_after(frame, NX_BOOST_TICKS - 1 - (good - 1)) : frame;
+            m->end_us = over ? frame_tick(f, m->end) : 0;
+            m->cur.cut = !over;
+            if (over) m->cur.len_us = m->end_us - m->start_us;
+            const uint64_t scene = __atomic_load_n(&f->scene[m->end], __ATOMIC_RELAXED);
+            m->cur.mode = (int)(scene >> 48) - 1;
+            m->cur.battle = (int)(scene >> 24 & 0xFFFFFFu) - 1;
+            m->cur.k = (unsigned)(scene & 0xFFFFFFu);
+            m->done = m->cur;
+            m->pending = 1;
+            m->open = 0;
+        }
+    }
+    if (s->stalls != m->cur.n) {
+        memset(&m->cur, 0, sizeof m->cur);
+        m->open = 1;
+        m->cur.n = s->stalls;
+        m->frame = s->frame;
+        m->start_us = frame_tick(f, s->frame);
+        m->cur.gap_us = m->end_us ? (int64_t)(m->start_us - m->end_us) : -1;
+    }
+    if (m->pending && (m->done.cut || stop || frames_from(m->end, frame) >= NX_BOOST_AFTER))
+        out[n++] = meter_close(m, f, frame);
+    return n;
+}
+
+int nx_boost_stall_line(const nx_boost_stall *s, char *buf, size_t n)
+{
+    out_t o = { buf, n, 0, 0 };
+    if (!n) return 0;
+    outf(&o, "nx: load boost: stall %u: ", s->n);
+    if (s->cut) outf(&o, "cut short"); else outf(&o, "length %.1f ms", ms(s->len_us));
+    outf(&o, ", %s%s, mode %d battle %d #%u, gap ", s->boosted ? "boosted" : "not boosted", s->capped ? ", at the cap" : "",
+         s->mode, s->battle, s->k);
+    if (s->gap_us < 0) outf(&o, "-"); else outf(&o, "%.1f ms", ms((uint64_t)s->gap_us));
+    outf(&o, ", after %d max %.1f ms", s->after_n, ms(s->after_us));
+    return o.bad ? 0 : (int)o.len;
 }

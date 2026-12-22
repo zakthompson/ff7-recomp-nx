@@ -365,6 +365,7 @@ def test_load_boost_split():
         ["mode", "1", "off", "3", "|", "123", "|", "107", "|", "123/123", "|", "-"],
         ["mode", "1", "on", "2", "|", "210", "|", "100", "|", "55/80", "|", "190"]]
     assert split[4] == "  boosted outside these frames: 60 ms over 2 boosted stall(s), 30 ms each"
+    assert "a boosted frame that drops under 50 ms has no line here" in out
     # no run line (the log was cut, or --to): not said
     assert "outside these frames" not in "\n".join(mod.report(mod.analyse(BOOST_LOG[:-1])))
 
@@ -377,3 +378,58 @@ def test_no_boost_split_without_a_boost():
     old = analysed(SAMPLE2)
     assert "boost" not in old["hitches"][0] and "after" not in old["hitches"][0]
     assert "CPU boost" not in "\n".join(mod.report(old))
+
+
+def stall(n, length, boosted, mode, k, gap=None, after=17.0, battle=322, cap=False):
+    head = f"length {length:.1f} ms" if length is not None else "cut short"
+    return (f"nx: load boost: stall {n}: {head}, {'boosted' if boosted else 'not boosted'}{', at the cap' if cap else ''}, "
+            f"mode {mode} battle {battle} #{k}, gap {'-' if gap is None else f'{gap:.1f} ms'}, after 5 max {after:.1f} ms")
+
+
+STALL_LOG = [
+    stall(1, 900.0, False, 1, 1),                                       # the run's first battle: cold
+    stall(2, 150.0, True, 0, 1, gap=9000.0),                            # back in the field
+    stall(3, 690.0, False, 1, 2, gap=9000.0), stall(4, 60.0, True, 1, 2, gap=5000.0),   # battle 2: its entry, a later load
+    stall(5, 700.0, False, 1, 3, gap=9000.0, after=20.0),
+    stall(6, 340.0, True, 1, 4, gap=9000.0), stall(7, 100.0, False, 1, 4, gap=0.0, after=25.0),   # an entry in two stalls
+    stall(8, 400.0, True, 1, 5, gap=9000.0, after=50.0),
+    stall(9, None, False, 1, 6),                                        # HOME in the entry
+    stall(10, 80.0, True, 1, 6, gap=None),
+    stall(11, 170.0, False, 0, 6, gap=50.0),                            # another mode: another load, however close
+    "nx: load boost: this run: 11 stall(s), 5 boosted, 1.030 s boosted, 0 stopped at the 3000 ms cap",
+]
+
+
+def test_boost_stalls():
+    """FF7_LOAD_BOOST's stall lines: the whole stall in both arms, no 50 ms cut. Stalls of one mode and battle that follow
+    each other within 100 ms are one load: 340 + 0 + 100 = 440 ms, counted for its first stall's arm.
+    mode 1 off: 900, 690, 700 -> 700; on: 60, 440, 400, 80 -> 240. mode 0 off 170, on 150.
+    Entries (the first load of battles 2 to 5; 1 is the run's first, 6's was cut short): off 690, 700 -> 695, after 17, 20
+    -> 18.5/20; on 440, 400 -> 420, after 25, 50 -> 37.5/50; 275 ms shorter."""
+    mod = load()
+    r = mod.analyse(STALL_LOG)
+    out = "\n".join(mod.report(r))
+    part = out.split("CPU boost stalls")[1].splitlines()[1:]
+    assert [l.split() for l in part[:4]] == [
+        ["mode", "0", "off", "1", "|", "170", "|", "170", "|", "17/17"],
+        ["mode", "0", "on", "1", "|", "150", "|", "150", "|", "17/17"],
+        ["mode", "1", "off", "3", "|", "700", "|", "900", "|", "17/20"],
+        ["mode", "1", "on", "4", "|", "240", "|", "440", "|", "21/50"]]
+    assert part[4] == ("  battle entries (each battle's first load, without the run's first battle): off 2, median 695 ms, next 5 "
+                       "18/20 ms; on 2, median 420 ms, next 5 38/50 ms: boosted 275 ms shorter")
+    assert part[5] == "  1 load(s) of stalls from both arms (counted for the first stall's), 1 stall(s) cut short (left out)"
+    # slower with the boost, and one arm alone
+    slow = mod.analyse([stall(1, 500.0, False, 1, 2), stall(2, 600.0, True, 1, 3, gap=900.0)])
+    assert "boosted 100 ms longer" in "\n".join(mod.report(slow))
+    one = "\n".join(mod.report(mod.analyse([stall(2, 600.0, True, 1, 3, gap=900.0)])))
+    assert "off 0; on 1, median 600 ms" in one and "shorter" not in one and "longer" not in one
+    assert "CPU boost stalls" not in "\n".join(mod.report(mod.analyse(BOOST_LOG)))
+
+
+def test_boost_stalls_restart():
+    """a second start in one log counts its stalls and battles from 1 again: nothing is joined across it"""
+    mod = load()
+    r = mod.analyse([stall(1, 500.0, False, 1, 2), stall(2, 400.0, True, 1, 3, gap=900.0),
+                     stall(1, 700.0, False, 1, 1), stall(2, 600.0, False, 1, 2, gap=10.0)])
+    out = "\n".join(mod.report(r))
+    assert "off 2, median 550 ms" in out and "on 1, median 400 ms" in out

@@ -515,16 +515,24 @@ the FastLoad mode runs at 1785 MHz instead of 1020. Its price is the GPU at 76.8
 - **It can start again at once** if a frame after its end has 40 ms of own work again. The frames after a boost cannot do
   that by being late for the GPU.
 - **A failed call** turns the boost off for the run (one line); the battle clock goes on. A failed off is tried once more
-  on the pump and again on the exit path.
+  on the pump and again on the exit path. Whichever off works, the battle clock is set again after it.
 - **Exits.** `nx_perf_apm_restore` puts the boost back to Normal, then the stock configuration, on every path that calls it
   (before `exit`, `main`'s return and the pump's `svcExitProcess` calls). libnx's own `appletExit` also sets Normal if a
   boost was left on. A fault, or the exit watchdog's `svcExitProcess`, runs neither: what Horizon does with the boost of a
   process that dies is not known (switchbrew does not say). Not checked on a console.
-- **Measuring.** With `FF7_PERF=1` each hitch line ends in `| boost on|off <ms> | after <n> max <ms>` (how much of the
-  frame was boosted; the longest of the next 5 frames), `tools/nx/perf_report.py` splits the stalled frames on it and
-  says how long the boosts ran beyond them, and the run's first 6 stalls log apm's read-back and the clocks after each
-  on and off. The on's line is written with the off's, so its card write does not fall into the stall. Every run with the boost ends with `nx: load boost: this run: <n>
-  stall(s), <n> boosted, <s> s boosted`.
+- **The cap is said.** A boost stopped at 3 s means the off rule did not work for that stall: one line for each of the
+  run's first 3, FF7_PERF or not, and the count in the run's line.
+- **Measuring.** With `FF7_PERF=1` every stall has a line, boosted or not: `nx: load boost: stall <n>: length <ms> ms,
+  boosted|not boosted, mode <m> battle <formation> #<battle>, gap <ms>, after 5 max <ms>`. The length runs from the tick the
+  stalled frame began at to the tick at which the first good drawn frame ended, both the game thread's own. `gap` is the
+  time since the last stall's end (0: the good frame between two parts of one load), `after` the longest of the next 5
+  drawn frames. `tools/nx/perf_report.py` compares the two arms with these, joins stalls less than 100 ms apart into one
+  load, and does the battle entries on their own. The hitch lines (`| boost on|off <ms> | after <n> max <ms>`) are no
+  measure for it: a frame that the boost brings under 50 ms has none.
+- **Its log lines wait** in memory until 3 s after the last one, outside a stall (or the exit), and go out in one write:
+  a line is an fsync, and the stall, the frames after it and the battle clock's return must not wait for the card. The
+  run's first 6 stalls also log apm's read-back and the clocks after each on and off. Every run with the boost ends with
+  `nx: load boost: this run: <n> stall(s), <n> boosted, <s> s boosted, <n> stopped at the 3000 ms cap`.
 
 The battle's generated `.P` files (S1c Task 18). Q-S1c-9's battle-entry frame 1 was about 480 ms warm. About 190-270
 ms of it came from the game itself: at every battle (and once at boot) 0x670DA4 builds the 16 polygon-type files

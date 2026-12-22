@@ -2,7 +2,8 @@
  * lines' format and their fit, the sys line, the percentage helper; the apm experiment; FF7_GL_NOFINISH's setting, its
  * battle alternation and tags, the swap/finish split and the present buckets; the battle clock policy (FF7_BATTLE_CLOCK:
  * the knob, the late-frame rule, the boost machine, the pump's machine and its battle lines); the CPU boost while a
- * frame is stalled (FF7_LOAD_BOOST: the knob, the game thread's own work, the stall machine, the battle clock beside it). Built by
+ * frame is stalled (FF7_LOAD_BOOST: the knob, the game thread's own work, the stall machine, each stall's length, the battle
+ * clock beside it). Built by
  * tools/test_nx_pure.sh. */
 #include "nx_perf.h"
 #include <stdio.h>
@@ -953,6 +954,10 @@ typedef struct boost_sim {
     int fail;                        /* this many calls fail from here on */
     unsigned ons, offs;
     uint64_t on_t, off_t;            /* the last calls */
+    uint64_t scene;                  /* what the ticks say is on */
+    nx_boost_meter m;
+    nx_boost_stall rec[16];          /* the stalls measured so far */
+    unsigned nrec;
 } boost_sim;
 
 static void boost_sim_init(boost_sim *s, int setting)
@@ -970,6 +975,9 @@ static void boost_pump(boost_sim *s, uint64_t now)
     const int ok = !s->fail;
     if (act != NX_BOOST_ACT_NONE && s->fail) s->fail--;
     nx_boost_done(&s->b, act, ok, now);
+    nx_boost_stall out[2];
+    const int n = nx_boost_meter_step(&s->m, &s->b, &s->f, s->word, s->focus_lost, out);
+    for (int i = 0; i < n && s->nrec < 16; i++) s->rec[s->nrec++] = out[i];
 }
 
 /* ms go by with the game thread where it is */
@@ -986,7 +994,7 @@ static void boost_pass(boost_sim *s, unsigned ms)
  * in the middle of it (held: a movie or the quick menu at that tick). The next tick ends it. */
 static void boost_frame(boost_sim *s, unsigned bgfx, unsigned own, unsigned wait, int held)
 {
-    s->word = nx_boost_tick(&s->f, s->t, held);
+    s->word = nx_boost_tick(&s->f, s->t, held, s->scene);
     boost_pass(s, bgfx);
     s->word = nx_boost_work(&s->f, s->t, 1);
     boost_pass(s, own / 2);
@@ -1009,7 +1017,7 @@ static int test_boost_rules(void)
     const uint64_t t = 5000 * MS;
     CHECK(nx_boost_step(&b, 0, 0, 0, t) == NX_BOOST_ACT_NONE);         /* no drawn frame yet */
     CHECK(nx_boost_work(&f, t - MS, 1) == 0 && nx_boost_undrawn(&f, t - MS) == 0);   /* nor any word before one */
-    uint64_t w = nx_boost_tick(&f, t, 0);
+    uint64_t w = nx_boost_tick(&f, t, 0, 0);
     CHECK(w && nx_boost_step(&b, w, 0, 0, t + 900 * MS) == NX_BOOST_ACT_NONE);   /* 900 ms inside bgfx::frame */
     w = nx_boost_work(&f, t + 900 * MS, 1);
     CHECK(nx_boost_step(&b, w, 0, 0, t + 930 * MS) == NX_BOOST_ACT_NONE);
@@ -1026,13 +1034,13 @@ static int test_boost_rules(void)
     nx_boost_done(&b, NX_BOOST_ACT_ON, 1, t + 1511 * MS);
     CHECK(nx_boost_holds(&b) && b.boosted == 1);
     /* the stalled frame itself does not end it; the next drawn one under 25 ms of own work does, 25 does not */
-    w = nx_boost_tick(&f, t + 1600 * MS, 0);
+    w = nx_boost_tick(&f, t + 1600 * MS, 0, 0);
     CHECK(nx_boost_step(&b, w, 0, 0, t + 1601 * MS) == NX_BOOST_ACT_NONE);
     nx_boost_work(&f, t + 1700 * MS, 1);
-    w = nx_boost_tick(&f, t + 1725 * MS, 0);
+    w = nx_boost_tick(&f, t + 1725 * MS, 0, 0);
     CHECK(nx_boost_step(&b, w, 0, 0, t + 1726 * MS) == NX_BOOST_ACT_NONE);
     nx_boost_work(&f, t + 1800 * MS, 1);
-    w = nx_boost_tick(&f, t + 1825 * MS - 1, 0);
+    w = nx_boost_tick(&f, t + 1825 * MS - 1, 0, 0);
     CHECK(nx_boost_step(&b, w, 0, 0, t + 1826 * MS) == NX_BOOST_ACT_OFF);
     CHECK(NX_BOOST_OFF_FRAMES == 1);
     return 0;
@@ -1112,9 +1120,9 @@ static int test_boost_cap(void)
     boost_sim_init(&s, NX_BOOST_ALL);
     boost_good(&s, 10);
     boost_busy(&s, 5000);
-    CHECK(s.ons == 1 && s.offs == 1 && s.off_t - s.on_t == NX_BOOST_MAX_MS * MS);
+    CHECK(s.ons == 1 && s.offs == 1 && s.off_t - s.on_t == NX_BOOST_MAX_MS * MS && s.b.caps == 1);
     for (int i = 0; i < 5; i++) boost_busy(&s, 100);
-    CHECK(s.ons == 1);
+    CHECK(s.ons == 1 && s.b.caps == 1);          /* counted once */
     boost_good(&s, 1);
     boost_busy(&s, 100);
     CHECK(s.ons == 2 && s.offs == 1 && s.b.stalls == 2);
@@ -1159,7 +1167,7 @@ static int test_boost_alt(void)
     /* the unboosted stalls have the cap too: a 5 s one is one stall */
     boost_busy(&s, 5000);
     for (int i = 0; i < 3; i++) boost_busy(&s, 100);
-    CHECK(s.b.stalls == 7 && s.ons == 3);
+    CHECK(s.b.stalls == 7 && s.ons == 3 && !s.b.caps);   /* no boost was stopped: nothing to say */
     /* off: no stall is even counted */
     boost_sim_init(&s, NX_BOOST_OFF);
     for (int i = 0; i < 5; i++) boost_busy(&s, 478);
@@ -1174,7 +1182,7 @@ static int test_boost_holds(void)
      * focus is back (the park looks every 50 ms) */
     boost_sim_init(&s, NX_BOOST_ALL);
     boost_good(&s, 10);
-    s.word = nx_boost_tick(&s.f, s.t, 0);
+    s.word = nx_boost_tick(&s.f, s.t, 0, 0);
     s.focus_lost = 1;
     boost_pass(&s, 4000);
     s.focus_lost = 0;
@@ -1208,17 +1216,17 @@ static int test_boost_blind(void)
     boost_sim_init(&s, NX_BOOST_ALL);
     for (int i = 0; i < NX_BOOST_BLIND_FRAMES + 1; i++) {
         CHECK(!nx_boost_blind(s.word));
-        s.word = nx_boost_tick(&s.f, s.t, 0);
+        s.word = nx_boost_tick(&s.f, s.t, 0, 0);
         s.word = nx_boost_work(&s.f, s.t, 1);
         s.word = nx_boost_work(&s.f, s.t, 0);
         boost_pass(&s, 66);
     }
-    s.word = nx_boost_tick(&s.f, s.t, 0);
+    s.word = nx_boost_tick(&s.f, s.t, 0, 0);
     CHECK(!s.ons && nx_boost_blind(s.word));
     /* not for a movie's frames, which have no limiter either; one good frame starts the count over */
     boost_sim_init(&s, NX_BOOST_ALL);
     for (int i = 0; i < 2 * NX_BOOST_BLIND_FRAMES; i++) {
-        s.word = nx_boost_tick(&s.f, s.t, i != NX_BOOST_BLIND_FRAMES);
+        s.word = nx_boost_tick(&s.f, s.t, i != NX_BOOST_BLIND_FRAMES, 0);
         s.word = nx_boost_work(&s.f, s.t, 1);
         s.word = nx_boost_work(&s.f, s.t, 0);
         boost_pass(&s, 66);
@@ -1228,7 +1236,7 @@ static int test_boost_blind(void)
     CHECK(!nx_boost_blind(s.word) && !s.f.blind);
     /* a limiter that never waits (no begin, no end: the quick menu's held frames) is not blind */
     for (int i = 0; i < 2 * NX_BOOST_BLIND_FRAMES; i++) {
-        s.word = nx_boost_tick(&s.f, s.t, 0);
+        s.word = nx_boost_tick(&s.f, s.t, 0, 0);
         s.word = nx_boost_work(&s.f, s.t, 1);
         boost_pass(&s, 17);
     }
@@ -1296,6 +1304,125 @@ static int test_boost_failed(void)
     boost_good(&s, 10);
     boost_busy(&s, 478);
     CHECK(s.ons == 1 && s.offs == 2 && nx_boost_exit(&s.b) == NX_BOOST_ACT_NONE);
+    return 0;
+}
+
+/* the length of each stall, boosted or not: from the tick the stalled frame began at to the tick of the first good drawn
+ * frame, whatever the pump's timing, and the longest of the 5 frames after that */
+static int test_boost_meter(void)
+{
+    boost_sim s;
+    char line[200];
+    boost_sim_init(&s, NX_BOOST_ALT);
+    boost_good(&s, 10);
+    /* stall 1, not boosted: an entry of 10 + 468, 75 and 123 ms, then 17 ms frames */
+    s.scene = nx_boost_scene(1, 322, 3);
+    uint64_t t0 = s.t;
+    boost_frame(&s, 10, 468, 0, 0);
+    boost_busy(&s, 75);
+    boost_busy(&s, 123);
+    boost_good(&s, 1);
+    uint64_t len = s.t - t0;                     /* the first good frame's tick: 478 + 75 + 123 + 17 */
+    CHECK(len == 693 * MS);
+    boost_frame(&s, 0, 8, 22, 0);                /* the first of the five after */
+    boost_good(&s, 3);
+    CHECK(s.nrec == 0);                          /* not before the five are drawn */
+    s.scene = nx_boost_scene(0, 322, 3);         /* what comes later is not what was loaded */
+    boost_good(&s, 3);
+    CHECK(s.nrec == 1 && s.rec[0].n == 1 && !s.rec[0].boosted && !s.rec[0].cut && !s.rec[0].capped);
+    CHECK(s.rec[0].len_us == len && s.rec[0].gap_us == -1 && s.rec[0].after_n == 5 && s.rec[0].after_us == 30 * MS);
+    CHECK(s.rec[0].mode == 1 && s.rec[0].battle == 322 && s.rec[0].k == 3);
+    CHECK(nx_boost_stall_line(&s.rec[0], line, sizeof line) > 0);
+    CHECK(!strcmp(line, "nx: load boost: stall 1: length 693.0 ms, not boosted, mode 1 battle 322 #3, gap -, after 5 max "
+                        "30.0 ms"));
+    CHECK(nx_boost_stall_line(&s.rec[0], line, 20) == 0);
+    /* stall 2, boosted: shorter frames, the good one 50 ms long at the low GPU clock; the pump stuck on the card from
+     * before the end until 4 frames after it. The same two ticks */
+    s.scene = nx_boost_scene(1, 324, 4);
+    const uint64_t prev = t0 + len;
+    t0 = s.t;
+    boost_frame(&s, 10, 268, 0, 0);
+    boost_busy(&s, 70);
+    s.pump_t = s.t + 42 * MS + 4 * 50 * MS;
+    boost_frame(&s, 42, 8, 0, 0);
+    len = s.t - t0;
+    CHECK(len == 398 * MS);
+    for (int i = 0; i < 8; i++) boost_frame(&s, 42, 8, 0, 0);
+    CHECK(s.nrec == 2 && s.rec[1].n == 2 && s.rec[1].boosted && s.rec[1].len_us == len && s.rec[1].k == 4);
+    CHECK(s.rec[1].gap_us == (int64_t)(t0 - prev) && s.rec[1].after_n == 5 && s.rec[1].after_us == 50 * MS);
+    CHECK(nx_boost_stall_line(&s.rec[1], line, sizeof line) > 0 && HAS(line, "stall 2: length 398.0 ms, boosted, mode 1 "
+          "battle 324 #4, gap ") && HAS(line, ", after 5 max 50.0 ms"));
+    /* an entry in two: the middle frame good. The second begins at the tick the first ends at: gap 0, so that the two
+     * lengths add up to the whole; the first is out as soon as the second ends, with the frames it had */
+    boost_good(&s, 10);
+    t0 = s.t;
+    boost_busy(&s, 300);
+    boost_busy(&s, 20);
+    boost_busy(&s, 70);
+    boost_good(&s, 8);
+    CHECK(s.nrec == 4 && s.rec[2].n == 3 && s.rec[3].n == 4 && !s.rec[2].boosted && s.rec[3].boosted);
+    CHECK(s.rec[2].len_us == 320 * MS && s.rec[3].gap_us == 0 && s.rec[3].len_us == 87 * MS);
+    CHECK(s.rec[2].after_n == 2 && s.rec[2].after_us == 70 * MS && s.rec[3].after_n == 5);
+    return 0;
+}
+
+static int test_boost_meter_ends(void)
+{
+    boost_sim s;
+    char line[200];
+    /* the cap ends the boost, not the stall: its length goes on to the good frame */
+    boost_sim_init(&s, NX_BOOST_ALL);
+    boost_good(&s, 10);
+    boost_busy(&s, 5000);
+    boost_busy(&s, 100);
+    boost_good(&s, 1);
+    boost_busy(&s, 200);                         /* and the next stall begins at that good frame's tick */
+    boost_good(&s, 7);
+    CHECK(s.nrec == 2 && s.rec[0].capped && s.rec[0].boosted && s.rec[0].len_us == 5117 * MS && !s.rec[1].capped);
+    CHECK(s.rec[1].boosted && s.rec[1].gap_us == 0 && s.rec[1].len_us == 217 * MS);
+    CHECK(nx_boost_stall_line(&s.rec[0], line, sizeof line) > 0 && HAS(line, " ms, boosted, at the cap, mode "));
+    /* a movie, the focus lost, the teardown: no length, and none for the next gap */
+    boost_sim_init(&s, NX_BOOST_ALL);
+    boost_good(&s, 10);
+    boost_busy(&s, 200);
+    boost_frame(&s, 0, 66, 0, 1);
+    CHECK(s.nrec == 1 && s.rec[0].cut && s.rec[0].boosted && s.rec[0].after_n == 0);
+    CHECK(nx_boost_stall_line(&s.rec[0], line, sizeof line) > 0 && HAS(line, "stall 1: cut short, boosted, mode "));
+    boost_good(&s, 5);
+    boost_busy(&s, 200);
+    boost_good(&s, 7);
+    CHECK(s.nrec == 2 && !s.rec[1].cut && s.rec[1].gap_us == -1);
+    boost_busy(&s, 200);
+    boost_good(&s, 2);                           /* over, its five frames not yet drawn */
+    boost_busy(&s, 200);
+    s.exiting = 1;
+    boost_busy(&s, 200);
+    CHECK(s.nrec == 4 && !s.rec[2].cut && s.rec[2].after_n >= 1 && s.rec[3].cut);
+    /* a boost that failed to come on: that stall is no measure of either arm */
+    boost_sim_init(&s, NX_BOOST_ALL);
+    s.fail = 1;
+    boost_good(&s, 10);
+    boost_busy(&s, 200);
+    boost_good(&s, 10);
+    CHECK(s.nrec == 1 && s.rec[0].cut && !s.rec[0].boosted);
+    return 0;
+}
+
+/* the battle clock is set again after every off that worked, the retry of a failed one included, and only then */
+static int test_boost_again(void)
+{
+    nx_boost b;
+    nx_boost_init(&b, NX_BOOST_ALL);
+    CHECK(!nx_boost_done(&b, NX_BOOST_ACT_NONE, 1, 1000 * MS));
+    CHECK(!nx_boost_done(&b, NX_BOOST_ACT_ON, 1, 1000 * MS));
+    CHECK(nx_boost_done(&b, NX_BOOST_ACT_OFF, 1, 1100 * MS));
+    CHECK(!nx_boost_done(&b, NX_BOOST_ACT_ON, 1, 2000 * MS));
+    CHECK(!nx_boost_done(&b, NX_BOOST_ACT_OFF, 0, 2100 * MS) && b.off);   /* still on: nothing to put back */
+    CHECK(nx_boost_step(&b, 0, 0, 0, 2110 * MS) == NX_BOOST_ACT_OFF);
+    CHECK(nx_boost_done(&b, NX_BOOST_ACT_OFF, 1, 2111 * MS));             /* the retry */
+    CHECK(b.boosted_us == 200 * MS);
+    nx_boost_init(&b, NX_BOOST_ALL);
+    CHECK(!nx_boost_done(&b, NX_BOOST_ACT_ON, 0, 1000 * MS));
     return 0;
 }
 
@@ -1406,6 +1533,9 @@ int main(void)
     fails += test_boost_blind();
     fails += test_boost_exit();
     fails += test_boost_failed();
+    fails += test_boost_meter();
+    fails += test_boost_meter_ends();
+    fails += test_boost_again();
     fails += test_boost_total();
     fails += test_boost_bclk();
     if (fails) { fprintf(stderr, "test_nx_perf: %d failed\n", fails); return 1; }

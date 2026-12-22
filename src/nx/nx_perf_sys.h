@@ -12,8 +12,9 @@ void nx_perf_sys_start(void);
 /* The game thread, at the window's end: appends the sys line (and once, a failed svcGetInfo's rc) to the queue slot t
  * (cap bytes, a string). */
 void nx_perf_sys_put(char *t, size_t cap);
-/* nx_main's pump, every 10 ms: the CPU boost, then the battle clock (whether FF7_PERF is on or not); with FF7_PERF on, samples the main thread once a second and reads the clocks, the apm
- * configuration and the operation mode every 5 s; exiting (a teardown or an exit has begun): no reads. */
+/* nx_main's pump, every 10 ms: the CPU boost, then the battle clock (whether FF7_PERF is on or not); with FF7_PERF on,
+ * samples the main thread once a second and reads the clocks, the apm configuration and the operation mode every 5 s;
+ * exiting (a teardown or an exit has begun): no reads. */
 void nx_perf_sys_pump(int exiting);
 
 /* FF7_PERF_APM_ALT=<hex apm configuration> (S1c, the battle GPU clock experiment; independent of FF7_PERF): handheld,
@@ -40,10 +41,10 @@ void nx_perf_bufring_setup(void);
  * decided; Switch 2 logs that it is ignored when set. */
 void nx_perf_bclk_setup(void);
 /* FF7_LOAD_BOOST=0|1|alt (S1c Task 21, Switch 1; independent of FF7_PERF): the applet's CPU boost (CPU 1785 MHz, GPU
- * 76.8 MHz) while a frame is stalled on the game thread's own work, on a load usually (nx_perf.h nx_boost): never (0, Switch 1's default), on every
- * stall (1), or on every second one (alt). Unset, empty or not understood: the default. Off when FF7_PERF_APM_ALT is armed
- * or before system version 7.0.0. nx_main, after nx_perf_apm_setup, before the game thread starts. Logs what it decided;
- * Switch 2 logs that it is ignored when set. */
+ * 76.8 MHz) while a frame is stalled on the game thread's own work, on a load usually (nx_perf.h nx_boost): never (0,
+ * Switch 1's default), on every stall (1), or on every second one (alt). Unset, empty or not understood: the default.
+ * Off when FF7_PERF_APM_ALT is armed or before system version 7.0.0. nx_main, after nx_perf_apm_setup, before the game
+ * thread starts. Logs what it decided; Switch 2 logs that it is ignored when set. */
 void nx_perf_boost_setup(void);
 /* The game thread, for FF7_LOAD_BOOST (nothing when it is off, or on Switch 2); now: the system tick. work: its own work
  * starts (on: bgfx::frame returned, nx_frames_bgfx_done; the frame limiter's wait ended, boosters.cpp) or stops (the
