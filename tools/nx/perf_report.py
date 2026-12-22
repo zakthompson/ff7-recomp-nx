@@ -14,8 +14,8 @@ underruns), the GPU timer's rate check, the experiments' own lines, Switch 1's b
 14: its "nx: battle clock: ..." lines and a summary per battle: boosts, seconds at 460.8 MHz, frames judged), and the
 two splits: mode 1's windows per apm
 configuration (battle clock split) and per glFinish state (battle finish split), side by side; before them Switch 1's
-CPU boost (FF7_LOAD_BOOST, S1c Task 21): its "nx: load boost: ..." lines and, when a frame was boosted, the hitch frames
-per mode, boosted against not. Last the hitches (a
+CPU boost (FF7_LOAD_BOOST, S1c Task 21): its "nx: load boost: ..." lines and, when a frame was boosted, the stalled
+frames per mode, boosted against not. Last the hitches (a
 game frame, or the render frame made of it, over 50 ms; "nx: perf: hitch ..." lines): a count per mode with the file
 calls' average time and failures (and, from S1c Task 18, the writes, closes and seeks, the battle's .p
 regeneration "pgen" and the .p files served from memory "pmem"), the slowest ten (by the game frame, or its own render frame when longer; with the
@@ -61,6 +61,7 @@ BCLK_RE = re.compile(r"nx: battle clock: .*")
 BCLK_BATTLE_RE = re.compile(r"nx: battle clock: battle (\d+): 384 MHz, boosted (\d+) time\(s\), ([\d.]+) s at 460\.8 MHz"
                             r"(?:, (\d+) frame\(s\) judged)?$")
 BOOST_RE = re.compile(r"nx: load boost: .*")
+BOOST_RUN_RE = re.compile(r"nx: load boost: this run: \d+ stall\(s\), (\d+) boosted, ([\d.]+) s boosted")
 GPU_RE = re.compile(r"nx: perf: gpu timer.*")
 HITCH_RE = re.compile(
     r"nx: perf: hitch mode (?P<mode>-?\d+) field (?P<field>-|\d+) battle (?P<battle>-|\d+) frame (?P<frame>[\d.]+) ms \| "
@@ -542,14 +543,16 @@ def battle_clock_text(lines, battles):
     return out
 
 
-def boost_split(hitches):
-    """the hitch frames per mode, boosted against not (FF7_LOAD_BOOST=alt's comparison). Game frames over 50 ms only: a
-    render-only hitch is no stalled game frame. after: the longest interval of the 5 drawn frames after it, the price of
-    the boost's slow GPU."""
-    hs = [h for h in hitches if "boost" in h and h["frame"] > 50.0]
+def boost_split(hitches, lines):
+    """the stalled frames per mode, boosted against not (FF7_LOAD_BOOST=alt's comparison): game frames over 50 ms with 40
+    ms or more of the game's own work, so neither render-only hitches nor frames that only waited for the GPU. after: the
+    longest interval of the 5 drawn frames after it, the price of the boost's slow GPU. Then, from the run's line, the
+    boosted time outside them: what each boost runs on for after its last stalled frame (and stalled frames too short for
+    a hitch line)."""
+    hs = [h for h in hitches if "boost" in h and h["frame"] > 50.0 and h["work"] >= 40.0]
     if not any(h["boost"] > 0 for h in hs):
         return []
-    out = ["CPU boost split (game frames over 50 ms): mode boost frames | median ms | median unattributed ms | longest of "
+    out = ["CPU boost split (game frames over 50 ms, 40 ms or more of it own work): mode boost frames | median ms | median unattributed ms | longest of "
            "the next 5 frames, median/max ms | median ms boosted"]
     for mode in sorted({h["mode"] for h in hs}):
         for on in (False, True):
@@ -561,6 +564,11 @@ def boost_split(hitches):
             cells.append(f"{fmt(statistics.median(after), 0)}/{fmt(max(after), 0)}" if after else "-/-")
             cells.append(fmt(statistics.median(h["boost"] for h in g), 0) if on else "-")
             out.append(f"  mode {mode:2d} {'on' if on else 'off':3s} {len(g):4d} | " + " | ".join(cells))
+    runs = [m for m in map(BOOST_RUN_RE.search, lines) if m]
+    n = sum(int(m.group(1)) for m in runs)
+    if n:
+        beyond = 1000.0 * sum(float(m.group(2)) for m in runs) - sum(h["boost"] for h in hs)
+        out.append(f"  boosted outside these frames: {beyond:.0f} ms over {n} boosted stall(s), {beyond / n:.0f} ms each")
     return out
 
 
@@ -583,7 +591,7 @@ def report(r):
     if r.get("boost") and any("FF7_LOAD_BOOST=0" not in a for a in r["boost"]):
         out.append("CPU boost (FF7_LOAD_BOOST):")
         out.extend("  " + a for a in r["boost"])
-    out.extend(boost_split(r.get("hitches", [])))
+    out.extend(boost_split(r.get("hitches", []), r.get("boost", [])))
     out.extend(battle_split(r["by_apm"]))
     out.extend(finish_split(r["by_finish"]))
     out.extend(hitches_text(r.get("hitches", []), r.get("hitches_lost", 0)))

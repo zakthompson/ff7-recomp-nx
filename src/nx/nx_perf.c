@@ -886,14 +886,54 @@ int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n, char *warn, size_
 
 int nx_boost_parse(const char *text) { return parse_01alt(text); }
 
-/* The game thread's word: held (bit 0), good frames in a row (3 bits, held at 7), the frame's tick in us above them. */
-uint64_t nx_boost_frame(nx_boost_frames *f, uint64_t now_us, int held)
+/* The game thread's word: held (bit 0), working (bit 1), good frames in a row (3 bits, held at 7), blind (bit 5), the drawn
+ * frame's number (10 bits, never 0), and above them the game frame's own work in us: while working as the time it is
+ * counted from (own work = now - it), else as it stands. */
+static uint64_t boost_pack(const nx_boost_frames *f)
 {
-    const int good = f->at_us && now_us - f->at_us < NX_BOOST_GOOD_MS * 1000u;
-    f->good = !good ? 0 : f->good < 7 ? f->good + 1 : 7;
-    f->at_us = now_us;
-    return now_us << 4 | (uint64_t)f->good << 1 | (uint64_t)(held ? 1 : 0);
+    if (!f->seq) return 0;
+    const uint64_t v = f->working ? f->since_us - f->own_us : f->own_us;
+    return v << 16 | (uint64_t)f->seq << 6 | (uint64_t)(f->blind >= NX_BOOST_BLIND_FRAMES) << 5 | (uint64_t)f->good << 2 |
+           (uint64_t)(f->working ? 1 : 0) << 1 | (uint64_t)(f->held ? 1 : 0);
 }
+
+/* the own work up to now into own_us */
+static void boost_stop(nx_boost_frames *f, uint64_t now_us)
+{
+    if (f->working) f->own_us += now_us - f->since_us;
+    f->working = 0;
+}
+
+uint64_t nx_boost_tick(nx_boost_frames *f, uint64_t now_us, int held)
+{
+    boost_stop(f, now_us);
+    const int good = f->seq && f->own_us < NX_BOOST_GOOD_MS * 1000u;
+    f->good = !good ? 0 : f->good < 7 ? f->good + 1 : 7;
+    f->blind = !f->waiting || f->held ? 0 : f->blind < NX_BOOST_BLIND_FRAMES ? f->blind + 1 : f->blind;
+    f->seq = f->seq % 1023 + 1;
+    f->own_us = 0;
+    f->waiting = 0;
+    f->held = held;
+    return boost_pack(f);
+}
+
+uint64_t nx_boost_work(nx_boost_frames *f, uint64_t now_us, int on)
+{
+    boost_stop(f, now_us);
+    f->working = on;
+    f->since_us = now_us;
+    f->waiting = !on;
+    return boost_pack(f);
+}
+
+uint64_t nx_boost_undrawn(nx_boost_frames *f, uint64_t now_us)
+{
+    f->own_us = 0;
+    f->since_us = now_us;
+    return boost_pack(f);
+}
+
+int nx_boost_blind(uint64_t word) { return (int)(word >> 5 & 1); }
 
 void nx_boost_init(nx_boost *s, int setting)
 {
@@ -903,8 +943,9 @@ void nx_boost_init(nx_boost *s, int setting)
 
 int nx_boost_step(nx_boost *s, uint64_t word, int held, int exiting, uint64_t now_us)
 {
-    const uint64_t at = word >> 4;
-    const unsigned good = (unsigned)(word >> 1 & 7);
+    const uint64_t v = word >> 16;
+    const unsigned frame = (unsigned)(word >> 6 & 1023), good = (unsigned)(word >> 2 & 7);
+    const int working = (int)(word >> 1 & 1);
     if (s->setting == NX_BOOST_OFF) return NX_BOOST_ACT_NONE;
     if (exiting) s->ended = 1;
     if (s->off || s->ended) {   /* Normal back when it is not: a failed off is tried once more here, then at the exit */
@@ -912,27 +953,27 @@ int nx_boost_step(nx_boost *s, uint64_t word, int held, int exiting, uint64_t no
         return s->on && s->off_tries < 2 ? NX_BOOST_ACT_OFF : NX_BOOST_ACT_NONE;
     }
     if (word & 1) held = 1;
-    if (held) s->held_us = at;
     if (s->stall) {
-        /* the stalled frame's own interval is not a good one, so good counts frames drawn since */
-        int over = held || (at != s->frame_us && good >= NX_BOOST_OFF_FRAMES);
+        /* the stalled frame is not a good one itself, so good counts frames drawn since */
+        int over = held || (frame != s->frame && good >= NX_BOOST_OFF_FRAMES);
         if (!over && now_us - s->stall_t0 >= NX_BOOST_MAX_MS * 1000u) {
             over = s->capped = 1;
-            s->frame_us = at;
+            s->frame = frame;
         }
         if (!over) return NX_BOOST_ACT_NONE;
         s->stall = 0;
         return s->on ? NX_BOOST_ACT_OFF : NX_BOOST_ACT_NONE;
     }
-    if (!at || at == s->held_us) return NX_BOOST_ACT_NONE;
+    if (held) return NX_BOOST_ACT_NONE;
     if (s->capped) {
-        if (at == s->frame_us || !good) return NX_BOOST_ACT_NONE;
+        if (frame == s->frame || !good) return NX_BOOST_ACT_NONE;
         s->capped = 0;
     }
-    if (now_us < at || now_us - at < NX_BOOST_ON_MS * 1000u) return NX_BOOST_ACT_NONE;
+    if (!working || now_us < v || now_us - v < NX_BOOST_ON_MS * 1000u) return NX_BOOST_ACT_NONE;
     s->stall = 1;
     s->stall_t0 = now_us;
-    s->frame_us = at;
+    s->frame = frame;
+    s->own_us = now_us - v;
     s->stalls++;
     return s->setting == NX_BOOST_ALT && (s->stalls & 1) ? NX_BOOST_ACT_NONE : NX_BOOST_ACT_ON;
 }

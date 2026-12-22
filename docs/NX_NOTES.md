@@ -452,7 +452,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_GL_BUFRING` | 1 (Switch 1) | bgfx writes each dynamic buffer update through a ring of 3 GL buffers (`patches/bgfx/nx-0007`), so an update never waits for the GPU. `0`: stock. Ignored on Switch 2 (Vulkan). |
 | `FF7_GL_NOFINISH` | 1 (Switch 1) | bgfx's `flip()` skips its `glFinish` after the swap. `0` stock, `alt` every second battle (an experiment). Only useful with the ring on; skipping alone just moves the stall to the buffer update. Ignored on Switch 2. |
 | `FF7_BATTLE_CLOCK` | 2 (Switch 1) | Handheld battles run the GPU at 384 MHz (apm `0x00020004`, 1020/384/1331.2) and boost to 460.8 MHz (`0x92220008`, 1020/460.8/1331.2) while frames run late: 3 of the last 30 drawn frames late (below); back to 384 after 5 s without a late frame; at most one change per 500 ms; leaving the battle sets stock at once. `1`: 384 MHz, no boost. `0`: stock everywhere. Anything else: the default, with one line. Fields, menus and the world map stay at the stock configuration read at start-up, which every exit path sets back. Docked, nothing is set. Off when `FF7_PERF_APM_ALT` is set (the experiment wins, one line). Each battle logs `nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s) judged`; with `FF7_PERF=1` each change is logged too, and `tools/nx/perf_report.py` sums the battles. Ignored on Switch 2. `src/nx/nx_perf.c` (the rules), `src/nx/nx_perf_sys.c` (the apm calls). |
-| `FF7_LOAD_BOOST` | 0 (Switch 1) | The applet's CPU boost (`appletSetCpuBoostMode`, FastLoad: CPU 1785 MHz, GPU 76.8 MHz) while a frame is stalled, on a load usually: on once the frame in progress has lasted 40 ms, off after 2 drawn frames in a row under 25 ms, or after 3 s (then not again until a frame under 25 ms was drawn). `1`: every stall. `alt`: every second stall (the 2nd, 4th, ...), to compare both in one boot. `0`: off, the default until Q-S1c-14 has measured it. Anything else: the default, with one line. Not while a movie plays, the quick menu holds the game or the game is out of focus. Off when `FF7_PERF_APM_ALT` is set, or before system version 7.0.0 (one line). Ignored on Switch 2. `src/nx/nx_perf.c` (the rules, `nx_boost`), `src/nx/nx_perf_sys.c` (the calls). |
+| `FF7_LOAD_BOOST` | 0 (Switch 1) | The applet's CPU boost (`appletSetCpuBoostMode`, FastLoad: CPU 1785 MHz, GPU 76.8 MHz) while a frame is stalled, on a load usually. It looks at the game thread's own work, not at the frame's length (waits for the GPU and the frame limiter are left out): on once the frame in progress has 40 ms of it, off at the first drawn frame with under 25 ms, or after 3 s (then not again until such a frame was drawn). `1`: every stall. `alt`: every second stall (the 2nd, 4th, ...), to compare both in one boot. `0`: off, the default until Q-S1c-14 has measured it. Anything else: the default, with one line. Not while a movie plays, the quick menu holds the game or the game is out of focus. Off when `FF7_PERF_APM_ALT` is set, or before system version 7.0.0 (one line). Ignored on Switch 2. `src/nx/nx_perf.c` (the rules, `nx_boost`), `src/nx/nx_perf_sys.c` (the calls). |
 | `FF7_TEXKEEP_MB` | 64 | Mod replacement textures kept on the GPU after the game frees them, so a return to a field does not decode them again (`patches/ffnx/nx-0024`). 0 off, up to 2048. |
 | `FF7_SWIRL_KEEP` | 1 | The battle swirl's framebuffer capture textures are kept between captures (`patches/ffnx/nx-0023`). `0`: stock. |
 | `FF7_PFILES_RAM` | 1 | The files the game makes and reads straight back (the 16 polygon-type `.P` files of every battle's 3D-data init and of the boot) are kept in memory, not on the card (`patches/ffnx/nx-0025`, `src/host/ff7_pfile_mem.h`). `0`: stock (made on the card, and stat'ed first). One line at start-up names the state. |
@@ -484,20 +484,36 @@ thread's pump makes the apm calls. A failed call turns the policy off for the ru
 The CPU boost while a frame is stalled (`FF7_LOAD_BOOST`, S1c Task 21; off until Q-S1c-14 has measured it). A battle
 entry is three stalled frames in a row (478 + 75 + 123 ms in Q-S1c-9's warm battles) and most of it is CPU work, which
 the FastLoad mode runs at 1785 MHz instead of 1020. Its price is the GPU at 76.8 MHz, so it must end with the stall.
-- **The rule** is the stalled frame, not a list of screens. The game thread publishes one word per drawn frame (its
-  tick, the good frames in a row, whether a movie or the quick menu holds it). The main thread's pump looks at it about
-  every 10 ms. The three frames of a battle entry are one boosted stretch.
+- **The rule** is the stalled frame, not a list of screens, and it looks at the game thread's own work: its time outside
+  `bgfx::frame` (where it waits for the render thread, so for the GPU) and outside the limiter's wait. On once the frame
+  in progress has 40 ms of it and the game thread is still at it; off at the first drawn frame with under 25 ms. The
+  three frames of a battle entry are one boosted stretch.
+- **Why not the frame's length.** The first version took that. A battle frame needs about 13 ms of the GPU at 307 MHz, so
+  about 50 ms at 76.8 MHz: no frame is short while the boost is on, and every battle would have begun with 3 s at about
+  20 FPS. A GPU-late frame in a big effect would have started one too.
+- **The signal** exists without FF7_PERF. The game thread publishes one atomic word at each drawn frame's tick, when
+  `bgfx::frame` has returned, and at the start and end of the limiter's wait (the places the battle clock's stamps are
+  taken): its own work so far, or the time it runs from, and the frame's number and flags. The pump looks at it about
+  every 10 ms. One word, so no lock and no half-read change.
+- **Undrawn frames.** After slow frames FFNx's catch-up runs up to 3 game frames undrawn before the next drawn one. Each
+  game frame's own work counts for itself. The hitch line's `work` is their sum: 25-37 ms in Q-S1c-9's GPU-late mid-battle
+  frames, which could hold a boost on (25 ms) and nearly start one (40 ms).
+- **What it leaves out.** Work the game thread only waits for inside `bgfx::frame` (the render thread's uploads) is not
+  boosted. In Q-S1c-9's warm battle entries that was 8-12 ms of about 675 ms, all in the first frame.
 - **The pump's period.** `main`'s loop sleeps 10 ms a turn; the 100 ms in some comments is what it does every tenth turn.
   A turn is longer when the main thread writes to the card: the logs' 1 s sync, the frame log every 5 s (one fsync
-  each), with `FF7_PERF=1` the clock reads. So the boost usually starts 40 to 50 ms into a frame, and later by the length
-  of such a write when one falls there. With `FF7_PERF=1` the log says how far into its frame each logged boost started.
+  each), with `FF7_PERF=1` the clock reads. So the boost usually starts 40 to 50 ms into a frame's own work, and later by
+  the length of such a write when one falls there. With `FF7_PERF=1` the log says it for each logged boost.
 - **With the battle clock.** The two calls are different: the applet's boost mode, and apm's configuration for the
   Normal mode. The pump makes both, the boost first. While the boost is on the battle clock's changes wait; when it
   ends, the boost is turned off, then the battle clock's wanted configuration is set again, changed or not (docked, only
   if a battle's is still in place), because what the boost's end restores is not known. A frame of which any part was
   boosted is not judged for lateness.
-- **At a steady 30 FPS** (the "30 FPS" and "Original" rates) no frame is under 25 ms, so a stall's boost runs to the 3 s
-  cap, and there is no other until a frame under 25 ms was drawn. The defaults (60 FPS) do not meet this.
+- **Frame rates.** At "30 FPS" the limiter's wait is left out, so it works as at 60. At the "Original" rate the game's own
+  wait cannot be told from work (the limiter's stamp begins and never ends): no boost there, and one line says so after
+  300 such frames. A game whose own code takes 25 ms or more a frame after a load keeps the boost up to the 3 s cap.
+- **It can start again at once** if a frame after its end has 40 ms of own work again. The frames after a boost cannot do
+  that by being late for the GPU.
 - **A failed call** turns the boost off for the run (one line); the battle clock goes on. A failed off is tried once more
   on the pump and again on the exit path.
 - **Exits.** `nx_perf_apm_restore` puts the boost back to Normal, then the stock configuration, on every path that calls it
@@ -505,9 +521,9 @@ the FastLoad mode runs at 1785 MHz instead of 1020. Its price is the GPU at 76.8
   boost was left on. A fault, or the exit watchdog's `svcExitProcess`, runs neither: what Horizon does with the boost of a
   process that dies is not known (switchbrew does not say). Not checked on a console.
 - **Measuring.** With `FF7_PERF=1` each hitch line ends in `| boost on|off <ms> | after <n> max <ms>` (how much of the
-  frame was boosted; the longest of the next 5 frames), `tools/nx/perf_report.py` splits the hitch frames on it, and the
-  run's first 6 stalls log apm's read-back and the clocks after each on and off. The on's line is written with the off's,
-  so its card write does not fall into the stall. Every run with the boost ends with `nx: load boost: this run: <n>
+  frame was boosted; the longest of the next 5 frames), `tools/nx/perf_report.py` splits the stalled frames on it and
+  says how long the boosts ran beyond them, and the run's first 6 stalls log apm's read-back and the clocks after each
+  on and off. The on's line is written with the off's, so its card write does not fall into the stall. Every run with the boost ends with `nx: load boost: this run: <n>
   stall(s), <n> boosted, <s> s boosted`.
 
 The battle's generated `.P` files (S1c Task 18). Q-S1c-9's battle-entry frame 1 was about 480 ms warm. About 190-270

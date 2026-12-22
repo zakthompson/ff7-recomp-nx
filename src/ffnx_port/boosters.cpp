@@ -347,7 +347,14 @@ static void frame_work_sample() {
 }
 
 static bool frame_skip_next(bool movie);
+#ifdef __SWITCH__
+extern "C" void nx_perf_boost_work(int on, uint64_t now);   // src/nx/nx_perf_sys.c (S1c Task 21): nothing on Switch 2
+extern "C" void nx_perf_boost_undrawn(uint64_t now);
+#endif
 extern "C" bool ffnx_frame_skip_next(bool movie) {
+#ifdef __SWITCH__
+    if (g_this_skipped) nx_perf_boost_undrawn(ff7r_perf_ticks());   // the game frame that ends here was not drawn
+#endif
     frame_work_sample();
     g_this_skipped = frame_skip_next(movie);
     return g_this_skipped;
@@ -387,6 +394,7 @@ extern "C" void ffnx_catch_up_owed(double periods) {
     FF7R_PERF(ff7r_perf_limit_end());   // FF7_PERF: the limiter's wait ends (it began in ffnx_recomp::step_code)
 #ifdef __SWITCH__
     ff7r_limit_wait_end = ff7r_perf_ticks();   // ff7-recomp-nx (S1c Task 14): the battle clock's late-frame rule
+    nx_perf_boost_work(1, ff7r_limit_wait_end);   // S1c Task 21: the game's own work goes on
 #endif
     g_owed = periods;
     g_wait_end = std::chrono::steady_clock::now();

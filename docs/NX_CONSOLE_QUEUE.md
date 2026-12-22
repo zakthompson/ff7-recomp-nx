@@ -1260,7 +1260,8 @@ battle clock at its default. Same card and session as Q-S1c-12, after it, when t
 commit; otherwise on the next card that is.
 
 Why: a battle entry is about 676 ms of stalled frames, mostly CPU work (Task 18's `.P` files in memory take part of it
-away). `FF7_LOAD_BOOST` runs a stalled frame with the CPU at 1785 MHz and the GPU at 76.8 MHz. With `alt` every second
+away). `FF7_LOAD_BOOST` runs a stalled frame (40 ms or more of the game's own work) with the CPU at 1785 MHz and the GPU at
+76.8 MHz, until the first drawn frame with under 25 ms of own work. With `alt` every second
 stall of the run is boosted, so one boot has both. What nobody knows yet: how much shorter the stops get, what the slow
 GPU costs the frames right after, and what the boost and the battle clock do to each other's configuration.
 - **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 21 commit, then
@@ -1299,23 +1300,29 @@ GPU costs the frames right after, and what the boost and the battle clock do to 
   then `tools/nx/perf_report.py logs/nx.log` ("CPU boost" and "CPU boost split"):
   - The start-up line: `nx: load boost: FF7_LOAD_BOOST=alt: every second stall (the 2nd, 4th, ...) runs with the CPU boost
     ...`.
-  - For stalls 2, 4 and 6: `nx: load boost: stall <n>: on, <ms> ms into its frame; apm reads back 0x... (rc 0x0), clkrst
-    clocks <cpu>/<gpu>/<mem> MHz` and `nx: load boost: stall <n>: off, <ms> ms after the on; ...`. The on should read 1785
-    and 76 MHz, 41 to 60 ms into its frame. The off is read before the battle clock sets its configuration again: it says
-    what the boost's end restores.
+  - For stalls 2, 4 and 6: `nx: load boost: stall <n>: on, <ms> ms into its frame's own work; apm reads back
+    0x... (rc 0x0), clkrst clocks <cpu>/<gpu>/<mem> MHz` and `nx: load boost: stall <n>: off, <ms> ms after the on; ...`.
+    The on should read 1785 and 76 MHz, 40 to 60 ms into the own work. The off is read before the battle clock sets its
+    configuration again: it says what the boost's end restores.
   - After such an off: `nx: battle clock: battle <k> (set again after the CPU boost): 0x... rc 0x0 ...; ... clocks now
     ...`: 384 in a battle, 307 outside.
   - The hitch lines: `| boost on <ms> | after 5 max <ms>`. **Battle entries:** for each battle, the sum of its `hitch mode
-    1` frames from the first after the swirl up to the first frame that is no hitch (up to three); a battle is boosted
-    when its first frame says `boost on`. Compare the medians of the two groups, without the run's first battle (its files
-    are cold).
+    1` frames from the first after the swirl with 40 ms of `work` or more, up to the first that has less or is no hitch
+    (up to three); a battle is boosted when its first frame says `boost on`. Compare the medians of the two groups,
+    without the run's first battle (its files are cold).
+  - **The boosted time beyond the last stalled frame:** the report's `boosted outside these frames: <ms> ms over <n> boosted
+    stall(s), <ms> ms each`. One drawn frame at most is meant: about 50 ms at 76.8 MHz, plus up to 10 ms for the pump (stalled
+    frames under 50 ms have no hitch line and count here too). Much more, or a boosted stretch near 3,000 ms, says the off
+    rule fails. A hitch line with `boost on` and a small `work` is that one frame.
+  - **The 5 frames after:** `after 5 max <ms>` on each entry's last stalled frame, the boosted entries' against the others'.
+    The first of the five is still drawn at the low GPU clock; the report's split has the median and the maximum per mode.
   - The end: `nx: load boost: this run: <n> stall(s), <n> boosted, <s> s boosted`.
   - The sys lines: outside stalls the CPU at 1020, the GPU at 307 in fields and 384 or 460 in battles. The battle lines
     still have most of their frames judged.
-  - Not expected: `failed (rc`, a GPU at 76 MHz in more than an odd sys line, a boosted stretch of 3,000 ms that is not a
-    load of that length, a new `atmosphere/crash_reports/` entry.
-- **Watch for:** fewer than 2 battles in one of the groups (the alternation counts every stall, the swirl's and the
-  fields' too): then the entry is not answered, and a second boot with another number of field changes is needed.
+  - Not expected: `failed (rc`, `the frame limiter's wait was not seen to end`, a GPU at 76 MHz in more
+    than an odd sys line, a boosted stretch of 3,000 ms that is not a load of that length, a new `atmosphere/crash_reports/` entry.
+- **Watch for:** fewer than 2 battles in one of the groups (the alternation counts every stall, the swirl's, the
+  fields' and short ones inside battles too): then the entry is not answered, and a second boot with another number of field changes is needed.
 - **Pass:** boosted battle entries at least 80 ms shorter (median), the 5 frames after them no worse than after the
   others, no `failed (rc`, no crash. Then `NX_BOOST_DEFAULT` becomes `NX_BOOST_ALL` and Claude records the numbers in
   `docs/NX_NOTES.md` ("Loading stops (S1c)", the CPU boost paragraph). Otherwise the default stays 0, with the numbers.

@@ -115,7 +115,8 @@ void nx_frames_apm_armed(void);
 
 /* The game thread, right after bgfx::frame (nx_platform.c's ff7_platform_window: FFNx's Renderer::ff7rFrame calls it
  * after every bgfx::frame, for its surface-size check): the first call after a drawn frame's tick stamps the end of
- * that frame's bgfx::frame, which the next tick hands to the battle clock (nx_perf_sys_mode). Other calls are ignored. */
+ * that frame's bgfx::frame, which the next tick hands to the battle clock (nx_perf_sys_mode), and tells the CPU boost
+ * that the game's own work goes on (nx_perf_boost_work). Other calls are ignored. */
 void nx_frames_bgfx_done(void);
 
 /* nx_main's pump (every 100 ms while the game runs): the work the game thread asks of the main thread. The clocks line

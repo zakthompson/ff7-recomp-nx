@@ -40,11 +40,17 @@ void nx_perf_bufring_setup(void);
  * decided; Switch 2 logs that it is ignored when set. */
 void nx_perf_bclk_setup(void);
 /* FF7_LOAD_BOOST=0|1|alt (S1c Task 21, Switch 1; independent of FF7_PERF): the applet's CPU boost (CPU 1785 MHz, GPU
- * 76.8 MHz) while a frame is stalled, on a load usually (nx_perf.h nx_boost): never (0, Switch 1's default), on every
+ * 76.8 MHz) while a frame is stalled on the game thread's own work, on a load usually (nx_perf.h nx_boost): never (0, Switch 1's default), on every
  * stall (1), or on every second one (alt). Unset, empty or not understood: the default. Off when FF7_PERF_APM_ALT is armed
  * or before system version 7.0.0. nx_main, after nx_perf_apm_setup, before the game thread starts. Logs what it decided;
  * Switch 2 logs that it is ignored when set. */
 void nx_perf_boost_setup(void);
+/* The game thread, for FF7_LOAD_BOOST (nothing when it is off, or on Switch 2); now: the system tick. work: its own work
+ * starts (on: bgfx::frame returned, nx_frames_bgfx_done; the frame limiter's wait ended, boosters.cpp) or stops (the
+ * limiter's wait begins, patch_recomp.cpp step_code). undrawn: a game frame the catch-up left undrawn ended
+ * (boosters.cpp). The drawn frame's tick is nx_perf_sys_mode's. */
+void nx_perf_boost_work(int on, uint64_t now);
+void nx_perf_boost_undrawn(uint64_t now);
 /* The game thread, every drawn frame (nx_frames_tick; now: its tick, armGetSystemTick, taken just before bgfx::frame;
  * bgfx_end: when the previous drawn frame's bgfx::frame returned, 0 not seen): the battle count from the mode
  * (FF7_GL_NOFINISH=alt switches at a battle's entry and end here), the CPU boost's tick, and the battle clock's

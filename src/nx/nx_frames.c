@@ -203,6 +203,8 @@ extern void nx_perf_sys_put(char *t, size_t cap) __attribute__((weak));
 /* FF7_PERF_APM_ALT's and FF7_GL_NOFINISH's battle count and tags, FF7_BATTLE_CLOCK's per-frame decision,
  * FF7_LOAD_BOOST's tick */
 extern uint32_t nx_perf_sys_mode(int mode, uint64_t now, uint64_t bgfx_end, int *finish) __attribute__((weak));
+/* FF7_LOAD_BOOST: the game thread's own work starts again */
+extern void nx_perf_boost_work(int on, uint64_t now) __attribute__((weak));
 static int g_apm_on;   /* FF7_PERF_APM_ALT armed, FF7_GL_NOFINISH set, FF7_BATTLE_CLOCK or FF7_LOAD_BOOST on (nx_main's
                         * setups, before the game thread starts) */
 
@@ -213,7 +215,9 @@ static uint64_t g_bgfx_end;    /* game thread: the end of its bgfx::frame (0: no
 
 void nx_frames_bgfx_done(void)
 {
-    if (g_tick_at && !g_bgfx_end) g_bgfx_end = armGetSystemTick();
+    if (!g_tick_at || g_bgfx_end) return;
+    g_bgfx_end = armGetSystemTick();
+    if (g_apm_on && nx_perf_boost_work) nx_perf_boost_work(1, g_bgfx_end);
 }
 static int g_perf;   /* FF7_PERF is on (read at the first tick) */
 

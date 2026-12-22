@@ -272,6 +272,7 @@ void verify_code_writes() {
 
 #ifdef __SWITCH__
 extern "C" uint64_t ff7r_limit_wait_begin;   // boosters.cpp (S1c Task 14): the frame limiter's wait, its start
+extern "C" void nx_perf_boost_work(int on, uint64_t now);   // src/nx/nx_perf_sys.c (S1c Task 21): nothing on Switch 2
 #endif
 
 // Game frames so far: step_code runs once per game frame (ff7_limit_fps, or the "Original" rate's per-frame hook), never
@@ -304,6 +305,7 @@ void step_code() {
     // ff7-recomp-nx (S1c Task 14): the same start for Switch 1's battle clock (boosters.cpp ff7r_limit_wait_begin; with
     // no end after it, as at the "Original" rate, its frame is not judged)
     ff7r_limit_wait_begin = ff7r_perf_ticks();
+    nx_perf_boost_work(0, ff7r_limit_wait_begin);   // S1c Task 21: the CPU boost counts no wait as the game's work
 #endif
 }
 

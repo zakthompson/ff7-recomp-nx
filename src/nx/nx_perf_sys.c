@@ -22,7 +22,8 @@
  *     the pump carries it out through the same held apm reference as the experiment, logs each battle's line at its
  *     end, and nx_perf_apm_restore puts stock back on every exit path;
  *   - FF7_LOAD_BOOST (S1c Task 21, Switch 1; independent of FF7_PERF; default 0): the applet's CPU boost while a frame is
- *     stalled. The game thread publishes each drawn frame's tick, the pump decides and calls (nx_perf.h nx_boost);
+ *     stalled. The game thread publishes where it is and its own work in the frame so far (bgfx::frame and the limiter's
+ *     wait left out), the pump decides and calls (nx_perf.h nx_boost);
  *   - the render thread's placement: its core and its time on each core, sampled with its CPU time.
  * The samples are published through a sequence count per slot (one writer each), read on the game thread when the
  * window's sys line is formatted (nx_perf_sys_put, called by nx_frames_tick). Nothing here logs from another thread
@@ -417,7 +418,10 @@ static void bclk_restore(const char *why)
 
 /* ---- FF7_LOAD_BOOST: the CPU boost while a frame is stalled (Switch 1) ---- */
 
-/* The game thread publishes each drawn frame's word in g_boost_frame (nx_perf.h nx_boost_frame); the pump's machine
+/* The game thread publishes its word in g_boost_frame (nx_perf.h nx_boost_frames) four times a drawn frame: at its tick,
+ * when bgfx::frame has returned, and at the start and the end of the frame limiter's wait. Those are the moments the
+ * battle clock's stamps are taken at, FF7_PERF or not, and with their ticks; the battle clock itself only judges a frame
+ * once it is over, which is too late here. Cost: one atomic store and one tick-to-us conversion each. The pump's machine
  * (g_boost, up with the battle clock's) decides, boost_apply makes the applet's call on the main thread and publishes the
  * boosted time in g_boost_word. appletSetCpuBoostMode goes through the applet session libnx holds for the whole run
  * (ICommonStateGetter; 7.0.0 and later): nothing is opened or held here.
@@ -463,22 +467,46 @@ void nx_perf_boost_setup(void)
     g_boost_on = 1;
     nx_frames_apm_armed();   /* nx_frames_tick calls nx_perf_sys_mode: each drawn frame's tick */
     nx_logf("nx: load boost: FF7_LOAD_BOOST=%s%s: %s runs with the CPU boost (CPU 1785 MHz, GPU 76.8 MHz): on once a frame "
-            "has lasted %u ms, off after %u drawn frames in a row under %u ms or %u ms in all; not while a movie plays, the "
-            "quick menu holds the game or the game is out of focus", v == NX_BOOST_ALT ? "alt" : "1", how,
+            "has taken %u ms of the game's own work (waits for the GPU and the frame limiter left out), off after %u drawn "
+            "frame(s) under %u ms of it or %u ms in all; not while a movie plays, the quick menu holds the game or the game "
+            "is out of focus", v == NX_BOOST_ALT ? "alt" : "1", how,
             v == NX_BOOST_ALT ? "every second stall (the 2nd, 4th, ...)" : "every stall", NX_BOOST_ON_MS,
             NX_BOOST_OFF_FRAMES, NX_BOOST_GOOD_MS, NX_BOOST_MAX_MS);
 #endif
 }
 
-/* The game thread, each drawn frame: how much of the interval that ends now was boosted (for the battle clock and the
- * hitch line), and the word for the frame that begins. */
+#ifndef __SWITCH2__
+static nx_boost_frames g_boost_frames;  /* game thread */
+#endif
+
+void nx_perf_boost_work(int on, uint64_t now)
+{
+#ifdef __SWITCH2__
+    (void)on; (void)now;
+#else
+    if (g_boost_on)
+        atomic_store_explicit(&g_boost_frame, nx_boost_work(&g_boost_frames, us_of(now), on), memory_order_release);
+#endif
+}
+
+void nx_perf_boost_undrawn(uint64_t now)
+{
+#ifdef __SWITCH2__
+    (void)now;
+#else
+    if (g_boost_on)
+        atomic_store_explicit(&g_boost_frame, nx_boost_undrawn(&g_boost_frames, us_of(now)), memory_order_release);
+#endif
+}
+
+/* The game thread, each drawn frame's tick: how much of the interval that ends now was boosted (for the battle clock and
+ * the hitch line), and the word for the frame that begins. */
 static uint64_t boost_frame(uint64_t now)
 {
 #ifdef __SWITCH2__
     (void)now;
     return 0;
 #else
-    static nx_boost_frames frames;
     static uint64_t seen;   /* the boosted time counted so far */
     const uint64_t now_us = us_of(now);
     const uint64_t total = nx_boost_total(atomic_load_explicit(&g_boost_word, memory_order_acquire), now_us);
@@ -488,7 +516,7 @@ static uint64_t boost_frame(uint64_t now)
         seen = total;
     }
     const int held = ff7r_movie_playing() || ff7_quickmenu_paused();
-    atomic_store_explicit(&g_boost_frame, nx_boost_frame(&frames, now_us, held), memory_order_release);
+    atomic_store_explicit(&g_boost_frame, nx_boost_tick(&g_boost_frames, now_us, held), memory_order_release);
     ff7r_perf_boost(us);
     return us;
 #endif
@@ -515,7 +543,7 @@ static void boost_log(const char *what, const boost_read *r)
 static void boost_apply(int act, const char *why)
 {
     static boost_read on_read;
-    static unsigned on_stall, on_ms;    /* the stall on_read is of (0: none), and its frame's age then */
+    static unsigned on_stall;           /* the stall on_read is of (0: none) */
     const int on = act == NX_BOOST_ACT_ON, held = nx_boost_holds(&g_boost);
     const uint64_t on_t0 = g_boost.on_t0;
     const Result rc = appletSetCpuBoostMode(on ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal);
@@ -538,14 +566,13 @@ static void boost_apply(int act, const char *why)
     if (on) {
         boost_read_now(&on_read);
         on_stall = g_boost.stalls;
-        on_ms = (unsigned)((now - g_boost.frame_us) / 1000);
         return;
     }
     boost_read off_read;
     boost_read_now(&off_read);
     char line[160];
     if (on_stall == g_boost.stalls) {
-        snprintf(line, sizeof line, "on, %u ms into its frame", on_ms);
+        snprintf(line, sizeof line, "on, %u ms into its frame's own work", (unsigned)(g_boost.own_us / 1000));
         boost_log(line, &on_read);
         on_stall = 0;
     }
@@ -557,8 +584,15 @@ static void boost_apply(int act, const char *why)
  * exiting (the game's teardown): off, and none after it. */
 static int boost_pump(int exiting)
 {
+    static int said_blind;
     if (!g_boost_on) return 0;
     const uint64_t word = atomic_load_explicit(&g_boost_frame, memory_order_acquire);
+    if (nx_boost_blind(word) && !said_blind) {
+        said_blind = 1;
+        nx_logf("nx: load boost: the frame limiter's wait was not seen to end in %d drawn frames (the \"Original\" rate, or the "
+                "game over screen): such frames start no CPU boost, as their waits cannot be told from work (said once)",
+                NX_BOOST_BLIND_FRAMES);
+    }
     /* the focus state libnx keeps from appletMainLoop's messages, on this thread: out of focus the game may be parked */
     const int held = appletGetFocusState() != AppletFocusState_InFocus;
     const int act = nx_boost_step(&g_boost, word, held, exiting, us_of(armGetSystemTick()));
@@ -574,7 +608,7 @@ static void boost_restore(const char *why)
     if (nx_boost_exit(&g_boost) == NX_BOOST_ACT_OFF) boost_apply(NX_BOOST_ACT_OFF, why);
     if (said) return;
     said = 1;
-    nx_logf("nx: load boost: this run: %u stall(s), %u boosted, %.1f s boosted", g_boost.stalls, g_boost.boosted,
+    nx_logf("nx: load boost: this run: %u stall(s), %u boosted, %.3f s boosted", g_boost.stalls, g_boost.boosted,
             (double)g_boost.boosted_us / 1e6);
 }
 
