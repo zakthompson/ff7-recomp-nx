@@ -1232,3 +1232,42 @@ then a short boot with `FF7_WORLDMESH_HORIZON=0` and `FF7_WORLDMESH_MERGE=0`. Re
 expected), `gpu`, `undrawn`. Over 9 in `gpu` at the horizon: 384 MHz on the map while lit, then opaque pieces without blending.
 
 **Order:** 29, 30, 31, 28, then 27.
+
+## Addendum 14 (2026-12-22): texture uploads [Switch 1]
+
+Basis: `.superpowers/sdd/s1c/analysis-texture-uploads.md` (local). The driver makes and destroys a buffer of its own for every
+upload, each mip level included: about 1.25 ms each at an external mesh's load (about 3,050 uploads, 3.9 s), about 0.85 ms a
+field texture. The work and its clean-up spill into the two frames after a field's load (56-60 ms each). These replace item 3
+of Task 28.
+
+### Task 33: A load's uploads end inside the load frame [FFNx and bgfx patches, OpenGL ES]
+
+Knob `FF7_GL_LOAD_DRAIN`: 1 on Switch 1, 0 off; one line.
+1. bgfx counts the textures and bytes made in a batch of resource commands. At 8 textures or 2 MB, a `glFinish` at the batch's end.
+2. FFNx, after such a frame, sends one `BGFX_FRAME_FLUSH` frame, so the game waits for the load's render frame there and nothing
+   is presented. Never in the quick menu's held frame, a movie or a save state's restore.
+3. FF7_PERF: the drain's count and ms on the hitch line.
+- **Tests:** the rule as a pure function; the headless field run draws the same frames; no drain in steady play.
+- **Expected:** the first frame after a field's load 57 -> about 17-20 ms, the second about 21-30, the load 50-85 ms longer.
+- **Commit:** "nx: a load's texture uploads end inside the load frame".
+
+### Task 32: The driver's buffers are used again [Switch 1; our own copy of one libdrm_nouveau file]
+
+Knob `FF7_GL_BOCACHE`: 1 on Switch 1, 0 off (the library's behaviour); one line.
+1. `nouveau.c` of the installed libdrm_nouveau version (MIT; keep its notice, add the licence to the kit's set), compiled into the
+   port in place of the archive's object, without `--wrap`. A build check fails when the installed library is another version.
+2. Deleted buffers that are ours (not imported, not the screen's) go into a pool by size, kind and flags with their fence. A new
+   buffer takes the oldest match whose fence has passed. Never before that: the one way to show a wrong texture. Cleared
+   when the caller could see old contents, staging buffers excepted.
+3. bgfx flushes after about every 32 uploads or 2 MB, so finished buffers come back within one batch.
+4. Caps: 16 MB of staging buffers, 32 MB of others; less when memory is short; one line when a cap is met the first time. A lock.
+   The pool is emptied when the device is destroyed, before the address space closes; nothing after `atexit`.
+5. Counters with FF7_PERF: new, delete, hits, misses and their ms on the `res` line, at knob 0 too.
+- **Tests:** the pool against stub nv calls on the Mac (no reuse before the fence, caps, all freed at the end, threads); the
+  exit-path guard; the archive's object is not linked twice.
+- **Expected:** an external mesh's textures 3.9 -> about 0.6 s, a field's textures 48 -> 10-22 ms.
+- **Commit:** "nx: the OpenGL driver's buffers are used again on Switch 1".
+
+**Queue Q-S1c-18:** knobs 0 and 1 of both: the first map entry, a battle and back, three first visits to fields, three returns; look for
+wrong or flickering textures right after a change of place; leave to hbmenu and start again, twice.
+**Order:** 33 before 32 (small, and judged alone), both after Task 28.
