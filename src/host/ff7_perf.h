@@ -126,6 +126,9 @@ void ff7r_perf_wmesh(uint32_t kept, uint32_t shadow, uint32_t of);
 /* The world map's terrain function (0x751EFC, src/host/ff7_world_native.c): t0 before it, the blocks of ground it went
  * through. On the window's frame line as "terrain". */
 void ff7r_perf_terrain(uint64_t t0, uint32_t blocks);
+/* A drawn frame's lit draws (FFNx nx-0028, FF7_LIGHT_LEAN): the set in use (1: the lean one), those through the lean and
+ * FFNx's full program, half the side of the light's box. On the window's frame line as "lit". */
+void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box);
 /* How much of the interval that ends now ran with the CPU boost on (nx_perf_sys.c, FF7_LOAD_BOOST), in us: before the
  * ff7r_perf_frame call that ends it. On the hitch line as "boost on|off <ms>". */
 void ff7r_perf_boost(uint64_t us);

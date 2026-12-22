@@ -1,0 +1,952 @@
+diff --git a/misc/FFNx.field.shadow.lite.frag b/misc/FFNx.field.shadow.lite.frag
+new file mode 100644
+index 00000000..371e810a
+--- /dev/null
++++ b/misc/FFNx.field.shadow.lite.frag
+@@ -0,0 +1,24 @@
++/****************************************************************************/
++//    This file is part of FFNx (an addition by FF7Recomp nx)               //
++//    GNU General Public License, version 3 or later                        //
++/****************************************************************************/
++
++$input v_color0, v_shadow0
++
++#include <bgfx/bgfx_shader.sh>
++
++uniform vec4 liteShadow;
++uniform vec4 liteFieldFade;
++uniform vec4 liteFieldData;
++#include "FFNx.lighting.lite.pcf.sh"
++SAMPLER2D(tex_4, 4);
++
++void main()
++{
++    float shadow = 1.0 - liteShadowFactor(v_shadow0.xyz);
++    // FFNx's fade between floors (fieldShadowFade): the highest of the four nearest occluders
++    vec4 h = textureGather(tex_4, (v_shadow0.xy - 0.5) * liteShadow.y, 0) * liteFieldFade.z;
++    float height = max(0.0, v_shadow0.w + max(max(h.x, h.y), max(h.z, h.w)));
++    shadow *= 1.0 - saturate(height * liteFieldData.y + liteFieldData.z);
++    gl_FragColor = vec4(0.0, 0.0, 0.0, v_color0.a * shadow);
++}
+diff --git a/misc/FFNx.field.shadow.lite.vert b/misc/FFNx.field.shadow.lite.vert
+new file mode 100644
+index 00000000..b0a1bd12
+--- /dev/null
++++ b/misc/FFNx.field.shadow.lite.vert
+@@ -0,0 +1,29 @@
++/****************************************************************************/
++//    This file is part of FFNx (an addition by FF7Recomp nx)               //
++//    GNU General Public License, version 3 or later                        //
++/****************************************************************************/
++
++// FF7_LIGHT_LEAN: FFNx.field.shadow with the lean shadow filter; the fade between floors as FFNx's fieldShadowFade
++$input a_position, a_color0
++$output v_color0, v_shadow0
++
++#include <bgfx/bgfx_shader.sh>
++
++uniform mat4 d3dViewport;
++uniform mat4 d3dProjection;
++uniform mat4 worldView;
++uniform mat4 liteShadowMatrix;   // as in FFNx.lighting.lite.vert
++uniform vec4 liteFieldFade;      // world height at a shadow map point: x * u + y * v + z * depth + w  (u, v 0..1)
++uniform vec4 liteFieldData;      // x: 1 - occlusion, y: 1 / fade range, z: -start / range
++uniform vec4 liteShadow;
++
++void main()
++{
++    vec4 viewPos = mul(worldView, vec4(a_position.xyz, 1.0));
++    vec3 s = mul(liteShadowMatrix, viewPos).xyz;
++    vec2 uv = (s.xy - 0.5) * liteShadow.y;
++    // w: how high the point of the shadow map at depth 0 is over the walkmesh; linear, so exact when interpolated
++    v_shadow0 = vec4(s, dot(vec3(uv, 1.0), liteFieldFade.xyw) - a_position.z);
++    v_color0 = vec4(a_color0.rgb, a_color0.a * liteFieldData.x);
++    gl_Position = mul(mul(d3dViewport, mul(d3dProjection, worldView)), vec4(a_position.xyz, 1.0));
++}
+diff --git a/misc/FFNx.lighting.lite.frag b/misc/FFNx.lighting.lite.frag
+new file mode 100644
+index 00000000..1958c517
+--- /dev/null
++++ b/misc/FFNx.lighting.lite.frag
+@@ -0,0 +1,34 @@
++/****************************************************************************/
++//    This file is part of FFNx (an addition by FF7Recomp nx)               //
++//    GNU General Public License, version 3 or later                        //
++/****************************************************************************/
++
++$input v_color0, v_texcoord0, v_position0, v_shadow0, v_normal0
++
++#include <bgfx/bgfx_shader.sh>
++#include "FFNx.common.sh"
++#include "FFNx.lighting.lite.sh"
++#include "FFNx.lighting.lite.pcf.sh"
++
++SAMPLER2D(tex_0, 0);
++
++void main()
++{
++    // an untextured draw has the 1x1 white texture bound: alpha 1 is never dropped (liteFlags.x < 1)
++    vec4 texel = texture2D(tex_0, v_texcoord0.xy);
++    if (texel.a <= liteFlags.x) discard;
++    vec3 albedo = v_color0.rgb * texel.rgb;
++
++    float shadow = liteShadowFactor(v_shadow0.xyz);
++
++    float in_ = inversesqrt(max(dot(v_normal0, v_normal0), 1.0e-12));
++    float pp = dot(v_position0.xyz, v_position0.xyz);
++    float ip = inversesqrt(pp);
++    float f90 = saturate((albedo.g * liteLightDir.w + liteAmbient.w) * 50.0);
++    vec2 t = liteTerms(v_normal0, v_position0.xyz, in_, ip, f90) * shadow;
++    vec3 color = albedo * (liteLight.rgb * t.x + liteAmbient.rgb) + liteLight.rgb * t.y;
++    if (doFog) color *= liteFog(pp * ip);
++    if (doGameLights) color *= liteGameLight(v_normal0, in_);
++
++    gl_FragColor = vec4(toGamma(color), v_color0.a * texel.a);
++}
+diff --git a/misc/FFNx.lighting.lite.pcf.sh b/misc/FFNx.lighting.lite.pcf.sh
+new file mode 100644
+index 00000000..eb052c33
+--- /dev/null
++++ b/misc/FFNx.lighting.lite.pcf.sh
+@@ -0,0 +1,26 @@
++/****************************************************************************/
++//    This file is part of FFNx (an addition by FF7Recomp nx)               //
++//    GNU General Public License, version 3 or later                        //
++/****************************************************************************/
++
++// The shadow map read for the lite shaders. p.xy: texels + 0.5, p.z: depth less the bias (both from liteShadowMatrix).
++SAMPLER2DSHADOW(tex_3, 3);
++
++float liteShadowFactor(vec3 p)
++{
++    vec2 st = fract(p.xy);
++    vec2 base = p.xy - st;
++    // 3x3 tent (MJP's optimized PCF, 4 reads); (s - 1) / (3 - 2s) and s / (1 + 2s) by their quadratics (0.02 texels)
++    vec2 e = abs(p.xy * liteShadow.x - 1.0);
++    vec2 s2 = st * st * (1.0 / 3.0);
++    vec2 a0 = (base + s2 - (0.5 + 1.0 / 3.0)) * liteShadow.y;
++    vec2 a1 = (base - s2 + st * (2.0 / 3.0) + 0.5) * liteShadow.y;
++    vec2 w = st * 0.5 + 0.25;
++    float row0 = mix(shadow2D(tex_3, vec3(a0.x, a0.y, p.z)), shadow2D(tex_3, vec3(a1.x, a0.y, p.z)), w.x);
++    float row1 = mix(shadow2D(tex_3, vec3(a0.x, a1.y, p.z)), shadow2D(tex_3, vec3(a1.x, a1.y, p.z)), w.x);
++    float pcf = mix(row0, row1, w.y);
++    // FFNx's fade over the outer tenth, lit beyond it; lit too past the far side of the light's box
++    float fade = saturate(max(e.x, e.y) * 10.0 - 9.0);
++    if (p.z > 1.0) fade = 1.0;
++    return mix(pcf, 1.0, fade);
++}
+diff --git a/misc/FFNx.lighting.lite.sh b/misc/FFNx.lighting.lite.sh
+new file mode 100644
+index 00000000..a9be8347
+--- /dev/null
++++ b/misc/FFNx.lighting.lite.sh
+@@ -0,0 +1,61 @@
++/****************************************************************************/
++//    This file is part of FFNx (an addition by FF7Recomp nx)               //
++//    GNU General Public License, version 3 or later                        //
++/****************************************************************************/
++
++// FF7_LIGHT_LEAN: the lit path of FFNx.lighting.{vert,frag} for the common case: no framebuffer texture, no normal, PBR
++// or IBL map, no debug output, no facial draw, no TL vertices, game lighting per pixel (ff7_lite_why_full decides).
++// What is the same for a whole draw is worked out on the CPU: src/host/ff7_light.h, ff7_lite_frame_values and
++// ff7_lite_game_values.
++
++uniform vec4 liteLight;       // rgb: toLinear(light colour) * intensity * time colour; w: (1 - metallic) / pi
++uniform vec4 liteAmbient;     // rgb: toLinear(ambient) * intensity * time colour / pi; w: 0.08 * specular * (1 - metallic)
++uniform vec4 liteMaterial;    // x: a2 - 1, y: a2 / pi, z: k, w: 1 - k   (a2 = roughness^4, k = (roughness + 1) / 8)
++uniform vec4 liteLightDir;    // xyz: normalize(lightDirData); w: metallic
++uniform vec4 liteShadow;      // x: 2 / size, y: 1 / size, z: normal offset in units (vertex shader), w: size / 2
++uniform vec4 liteFlags;       // x: alpha at or below which a pixel is dropped, y: fog, z: game lights, w: the texture's alpha takes the vertex's
++uniform vec4 liteGameAmbient; // rgb: w * toLinear(scripted) * toLinear(global)
++uniform vec4 liteGameColor1;  // rgb: w * toLinear(scripted) * toLinear(light n)
++uniform vec4 liteGameColor2;
++uniform vec4 liteGameColor3;
++uniform vec4 liteGameDir1;    // xyz: light n's direction in view space (transpose(invView) * gameLightDir n)
++uniform vec4 liteGameDir2;
++uniform vec4 liteGameDir3;
++
++#define doFog liteFlags.y > 0.0
++#define doGameLights liteFlags.z > 0.0
++
++// n: normal, p: view position, neither normalised. x: weight of the albedo, y: the colourless rest (both without
++// shadow, times the light colour). The Cook-Torrance terms of FFNx.lighting.sh, written with H = V + L:
++// |H|^2 = 2 + 2 V.L, so H needs no normalize, and D * G is one division.
++vec2 liteTerms(vec3 n, vec3 p, float in_, float ip, float f90)
++{
++    float nlRaw = dot(n, liteLightDir.xyz) * in_;
++    float nvRaw = -dot(n, p) * (in_ * ip);
++    float s = 1.000001 - dot(p, liteLightDir.xyz) * ip;     // (1 + V.L) = |H|^2 / 2
++    float nl = saturate(nlRaw);
++    float nh = max(nvRaw + nlRaw, 0.0);
++    float x = nh * nh * liteMaterial.x + 2.0 * s;
++    float vis = (saturate(nvRaw) * liteMaterial.w + liteMaterial.z) * (nl * liteMaterial.w + liteMaterial.z);
++    float dg = nl * liteMaterial.y * s * s / (x * x * vis);
++    float f = 1.0 - sqrt(min(0.5 * s, 1.0));
++    float f2 = f * f;
++    float fc = f2 * f2 * f;
++    float u = dg - dg * fc;
++    return vec2(nl * liteLight.w + u * liteLightDir.w, u * liteAmbient.w + dg * fc * f90);
++}
++
++vec3 liteGameLight(vec3 n, float in_)
++{
++    vec3 d = saturate(vec3(dot(n, liteGameDir1.xyz), dot(n, liteGameDir2.xyz), dot(n, liteGameDir3.xyz)) * in_);
++    d *= d;
++    return liteGameAmbient.rgb + liteGameColor1.rgb * d.x + liteGameColor2.rgb * d.y + liteGameColor3.rgb * d.z;
++}
++
++// ApplyWorldFog is a factor on the colour
++vec3 liteFog(float d)
++{
++    float t = exp(d * -0.00025);
++    float t2 = 1.0 - saturate((d - 10000.0) / 15000.0);
++    return (vec3(0.1, 0.1, 0.2) + vec3(0.9, 0.9, 0.8) * t) * t2;
++}
+diff --git a/misc/FFNx.lighting.lite.vert b/misc/FFNx.lighting.lite.vert
+new file mode 100644
+index 00000000..3b2e020a
+--- /dev/null
++++ b/misc/FFNx.lighting.lite.vert
+@@ -0,0 +1,77 @@
++/****************************************************************************/
++//    This file is part of FFNx (an addition by FF7Recomp nx)               //
++//    GNU General Public License, version 3 or later                        //
++/****************************************************************************/
++
++$input a_position, a_color0, a_texcoord0, a_normal, a_indices, a_weight
++$output v_color0, v_texcoord0, v_position0, v_shadow0, v_normal0
++
++#include <bgfx/bgfx_shader.sh>
++#include "FFNx.common.sh"
++#include "FFNx.lighting.lite.sh"
++
++uniform mat4 d3dViewport;
++uniform mat4 d3dProjection;
++uniform mat4 worldView;
++uniform mat4 normalMatrix;
++uniform mat4 liteShadowMatrix;   // lightViewProjTexMatrix, then x and y in texels + 0.5, z less the bias
++
++uniform vec4 VSFlags;
++uniform vec4 WMFlags;
++
++#ifdef SMOOTH_SKINNING
++uniform mat4 boneMatrices[MAX_BONE_MATRICES];
++#endif
++
++#define blendMode VSFlags.y
++#define isTexture VSFlags.w > 0.0
++
++void main()
++{
++    vec4 pos = a_position;
++    vec3 nrm = a_normal;
++    vec4 color = a_color0;
++
++    color.rgb = toLinear(color.bgr);
++
++#ifdef SMOOTH_SKINNING
++    vec3 avgPos = vec3(0.0, 0.0, 0.0);
++    avgPos += a_weight.x * mul(boneMatrices[a_indices.x], vec4(pos.xyz, 1.0)).xyz;
++    avgPos += a_weight.y * mul(boneMatrices[a_indices.y], vec4(pos.xyz, 1.0)).xyz;
++    avgPos += a_weight.z * mul(boneMatrices[a_indices.z], vec4(pos.xyz, 1.0)).xyz;
++    avgPos += a_weight.w * mul(boneMatrices[a_indices.w], vec4(pos.xyz, 1.0)).xyz;
++    pos = vec4(avgPos, 1.0);
++
++    vec3 avgNrm = vec3(0.0, 0.0, 0.0);
++    avgNrm += a_weight.x * mul(boneMatrices[a_indices.x], vec4(nrm.xyz, 0.0)).xyz;
++    avgNrm += a_weight.y * mul(boneMatrices[a_indices.y], vec4(nrm.xyz, 0.0)).xyz;
++    avgNrm += a_weight.z * mul(boneMatrices[a_indices.z], vec4(nrm.xyz, 0.0)).xyz;
++    avgNrm += a_weight.w * mul(boneMatrices[a_indices.w], vec4(nrm.xyz, 0.0)).xyz;
++    nrm = normalize(avgNrm);
++#endif
++
++    vec4 viewPos = mul(worldView, vec4(pos.xyz, 1.0));
++    vec3 normal = mul(normalMatrix, vec4(nrm, 0.0)).xyz;
++
++    if (WMFlags.x > 0.0) pos.xyz = ApplySphericalWorld(viewPos.xyz, WMFlags.x);
++    else pos = viewPos;
++    gl_Position = mul(mul(d3dViewport, d3dProjection), vec4(pos.xyz, 1.0));
++
++    if (color.a > 0.5) color.a = 0.5;
++    if (blendMode == 4.0) color.a = 1.0;
++    else if (blendMode == 3.0) color.a = 0.25;
++    // the pixel shader multiplies by the texture's alpha (1 without a texture: the white one is bound)
++    if (isTexture && liteFlags.w == 0.0) color.a = 1.0;
++
++    // Some of the game's triangles have no area, so their normal is not a number: none then (no sun, no game light), or the
++    // shadow and the colour would not be numbers either
++    float len2 = dot(normal, normal);
++    vec3 unit = vec3_splat(0.0);
++    if (len2 > 1.0e-12) unit = normal * inversesqrt(len2);
++    v_shadow0 = mul(liteShadowMatrix, vec4(viewPos.xyz + unit * liteShadow.z, 1.0));
++    v_color0 = color;
++    v_texcoord0 = a_texcoord0;
++
++    v_position0 = viewPos;
++    v_normal0 = unit;
++}
+diff --git a/src/cfg.cpp b/src/cfg.cpp
+index e034f6c4..e4a5b772 100644
+--- a/src/cfg.cpp
++++ b/src/cfg.cpp
+@@ -99,6 +99,7 @@ long enable_antialiasing;
+ bool enable_anisotropic;
+ bool enable_bilinear;
+ bool enable_lighting;
++long ff7r_shadowmap_resolution;   // FF7Recomp nx-0028: the player's own "Shadow detail" (Switch 1's launcher writes it), 0: none
+ bool ff7r_lighting_off_in_battle;   // FF7Recomp (#96)
+ bool prefer_lighting_cpu_calculations;
+ long game_lighting;
+@@ -278,6 +279,7 @@ void read_cfg()
+ 	enable_bilinear = config["enable_bilinear"].value_or(false);
+ 	enable_lighting = config["enable_lighting"].value_or(false);
+ 	ff7r_lighting_off_in_battle = enable_lighting && config["ff7r_lighting_off_in_battle"].value_or(false);   // FF7Recomp (#96)
++	ff7r_shadowmap_resolution = config["ff7r_shadowmap_resolution"].value_or(0);   // FF7Recomp nx-0028
+ 	prefer_lighting_cpu_calculations = config["prefer_lighting_cpu_calculations"].value_or(true);
+ 	game_lighting = config["game_lighting"].value_or(GAME_LIGHTING_PER_VERTEX);
+ 	enable_time_cycle = config["enable_time_cycle"].value_or(false);
+diff --git a/src/cfg.h b/src/cfg.h
+index f4d88b76..efdecc77 100644
+--- a/src/cfg.h
++++ b/src/cfg.h
+@@ -119,6 +119,7 @@ extern long enable_antialiasing;
+ extern bool enable_anisotropic;
+ extern bool enable_bilinear;
+ extern bool enable_lighting;
++extern long ff7r_shadowmap_resolution;   // FF7Recomp nx-0028
+ extern bool prefer_lighting_cpu_calculations;
+ extern long game_lighting;
+ extern bool enable_time_cycle;
+diff --git a/src/lighting.cpp b/src/lighting.cpp
+index 62e8dcda..08a590dc 100644
+--- a/src/lighting.cpp
++++ b/src/lighting.cpp
+@@ -197,7 +197,33 @@ void Lighting::updateLightMatrices(const vector3<float>& center)
+ 	}
+ 
+ 	// Light view matrix
+-	bx::mtxLookAt(lightingState.lightViewMatrix, eye, at, up);
++	if (newRenderer.ff7rLiteNow())
++	{
++		// FF7Recomp nx-0028 (FF7_LIGHT_LEAN): the shadow map's axes are fixed to the world, not to the camera, and it moves
++		// in whole texels: at 1024 the edges would crawl otherwise. On a world map with an external mesh its box is only as
++		// large as the ground the camera sees, and lies ahead of the player (ff7_light.h). Elsewhere FFNx's boxes.
++		const float* view = newRenderer.getViewMatrix();
++		const float middle[3] = { center.x, center.y, center.z };
++		float boxMiddle[3] = { center.x, center.y, center.z };
++		ff7_light_axes axes;
++		ff7_light_axes_init(&axes, viewSpaceLightDir, view, mode->driver_mode == MODE_FIELD ? 2 : 1);
++		const bool worldMesh = mode->driver_mode == MODE_WORLDMAP && enable_worldmap_external_mesh;
++		lightingState.ff7rBias = ff7_lite_bias_for(worldMesh, newRenderer.ff7rLiteMapSize());
++		if (worldMesh)
++		{
++			float clip[16];
++			bx::mtxMul(clip, newRenderer.getD3DProjection(), newRenderer.getD3DViewport());
++			lightingState.ff7rBoxStep = ff7_lite_box_step(lightingState.ff7rBoxStep, middle, &axes, view, clip);
++			ff7_lite_box_centre(boxMiddle, middle, view, clip);
++			area = ff7_lite_box_half[lightingState.ff7rBoxStep];
++		}
++		ff7_light_view_matrix(lightingState.lightViewMatrix, &axes, boxMiddle, view, 2.0f * area / newRenderer.ff7rLiteMapSize());
++	}
++	else
++	{
++		bx::mtxLookAt(lightingState.lightViewMatrix, eye, at, up);
++	}
++	lightingState.ff7rShadowHalf = area;
+ 
+ 	// Light projection matrix
+ 	bx::mtxOrtho(lightingState.lightProjMatrix, -area, area, -area, area,
+diff --git a/src/lighting.h b/src/lighting.h
+index dd0ec803..7556d4a1 100644
+--- a/src/lighting.h
++++ b/src/lighting.h
+@@ -26,6 +26,7 @@
+ 
+ #include <vector>
+ #include <toml++/toml.h>
++#include "ff7_light.h"   // FF7Recomp nx-0028
+ #include <windows.h>
+ 
+ enum DebugOutput
+@@ -89,6 +90,11 @@ struct LightingState
+     // Field Shadow walkmesh parameters
+     float walkMeshExtrudeSize = 20.0;
+     float walkMeshPosOffset = -11.0;
++
++    // FF7Recomp nx-0028: half the side of the light's box in use, and the lean set's on an external world mesh (ff7_lite_box_half)
++    float ff7rShadowHalf = 20000.0f;
++    ff7_lite_bias ff7rBias = { 0.75f, 2.0f };
++    int ff7rBoxStep = 0;
+ };
+ 
+ class Lighting
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index 76c183c3..dc535759 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -366,6 +366,263 @@ static void ff7r_tex_keep_drop()
+ }
+ #endif
+ 
++// FF7Recomp nx-0028 (FF7_LIGHT_LEAN; src/host/ff7_light.h, misc/FFNx.lighting.lite.*): the lean lit programs draw what
++// Advanced lighting draws most (models and ground with no normal, PBR or image based lighting maps) with FFNx's own
++// formula, its per-frame parts worked out here instead of in every pixel, and a 3x3 shadow filter; on a shadow map of their own
++// (1024x1024 unless the player chose a size, 16 bit depth, moved in whole texels; on the world map a box around what the
++// camera sees: lighting.cpp). Any draw they do not cover goes through FFNx's program on that same map, and is said once
++// per reason. Switch 1's default; elsewhere FFNx's programs and shadow map stay, unless the setting asks.
++extern "C" int ff7_mods_source(const char* rel, char* buf, unsigned n);   // src/mods/mods.h
++#if defined(__SWITCH__) && !defined(__SWITCH2__)
++#define FF7R_LITE_DEFAULT FF7_LITE_ON
++#else
++#define FF7R_LITE_DEFAULT FF7_LITE_OFF
++#endif
++
++static void ff7r_lite_say(const char* line)
++{
++    ffnx_info("%s\n", line);
++#ifdef __SWITCH__
++    nx_logf("ffnx: %s", line);
++#endif
++}
++
++// A lean shader's path from the one it stands in for: shaders/FFNx.lighting[.skinned].X -> shaders/FFNx.lighting.lite[.skinned].X
++static std::string ff7r_lite_path(const std::string& path, const char* after)
++{
++    std::string lean = path;
++    const size_t at = lean.find(after);
++    if (at != std::string::npos) lean.insert(at + strlen(after), ".lite");
++    return lean;
++}
++
++// Does a mod supply this shader, under its own name or (OpenGL ES converts them) as Vulkan's?
++static bool ff7r_lite_from_mod(std::string path)
++{
++    char source[1024];
++    if (ff7_mods_source(path.c_str(), source, sizeof(source)) != 0) return true;
++    const size_t at = path.rfind(".gles.");
++    if (at == std::string::npos) return false;
++    return ff7_mods_source(path.replace(at, 6, ".vk.").c_str(), source, sizeof(source)) != 0;
++}
++
++// After the shader paths are known, before the shadow maps are made.
++void Renderer::ff7rLiteSetup()
++{
++    const char* e = getenv("FF7_LIGHT_LEAN");
++    int bad = 0;
++    lite.knob = ff7_lite_knob(e, FF7R_LITE_DEFAULT, &bad);
++    std::string line = std::string("FF7_LIGHT_LEAN=") + (e && *e ? e : lite.knob == FF7_LITE_ON ? "1" : "0") +
++        (bad ? " (not understood, 0, 1 or alt: the default)" : e && *e ? "" : " (unset: the default)") + ": ";
++    if (lite.knob != FF7_LITE_OFF && (ff8 || !enable_lighting))
++    {
++        lite.knob = FF7_LITE_OFF;
++        ff7r_lite_say((line + "Advanced lighting is off: no lean program made").c_str());
++        return;
++    }
++    if (lite.knob == FF7_LITE_OFF)
++    {
++        if (enable_lighting && !ff8) ff7r_lite_say((line + "FFNx's lit programs and shadow map").c_str());
++        return;
++    }
++
++    // Every file of theirs must be there: a card may hold an older set of shaders than the program
++    for (const std::string& path : { vertexLightingPathFlat, fragmentLightingPathFlat, vertexLightingPathSmooth, fragmentLightingPathSmooth,
++                                     vertexLightingSkinnedPath, vertexFieldShadowPath, fragmentFieldShadowPath })
++    {
++        const std::string lean = ff7r_lite_path(path, path.find(".field.") != std::string::npos ? ".shadow" : ".lighting");
++        if (access((std::string(basedir) + "/" + lean).c_str(), 0) != 0)
++        {
++            lite.knob = FF7_LITE_OFF;
++            ff7r_lite_say((line + lean + " is missing: FFNx's lit programs and shadow map").c_str());
++            return;
++        }
++    }
++    for (const std::string& path : { vertexLightingPathFlat, fragmentLightingPathFlat, vertexLightingPathSmooth, fragmentLightingPathSmooth,
++                                     vertexLightingSkinnedPath })
++        lite.modShader = lite.modShader || ff7r_lite_from_mod(path);
++
++    lite.mapSize = ff7_lite_map_size(ff7r_shadowmap_resolution, FF7_LITE_MAP_SIZE);
++    line += lite.knob == FF7_LITE_ALT ? "the lean lit programs with their shadow map, and FFNx's with its own, in turns of 10 s of play, named on the screen"
++                                      : "the lean lit programs with their shadow map";
++    line += " (" + std::to_string(lite.mapSize) + "x" + std::to_string(lite.mapSize) + (ff7r_shadowmap_resolution > 0 ? ", the size chosen)" : ")");
++    if (lite.modShader) line += "; a mod supplies lighting shaders: they light the models, on this shadow map";
++    ff7r_lite_say(line.c_str());
++}
++
++// Its programs: only what this run can draw with (each takes about 0.14 s at the start on Switch 1)
++void Renderer::ff7rLitePrograms()
++{
++    if (lite.knob == FF7_LITE_OFF) return;
++    const auto make = [this](const std::string& vertex, const std::string& fragment, const char* after) {
++        return bgfx::createProgram(getShader(ff7r_lite_path(vertex, after).c_str()), getShader(ff7r_lite_path(fragment, after).c_str()), true);
++    };
++    backendProgramHandles[RendererProgram::LITE_FIELD_SHADOW] = make(vertexFieldShadowPath, fragmentFieldShadowPath, ".shadow");
++    if (lite.modShader) return;
++    backendProgramHandles[RendererProgram::LITE_FLAT] = make(vertexLightingPathFlat, fragmentLightingPathFlat, ".lighting");
++    backendProgramHandles[RendererProgram::LITE_SMOOTH] = make(vertexLightingPathSmooth, fragmentLightingPathSmooth, ".lighting");
++    if (enable_external_mesh)   // only external field models are skinned
++        backendProgramHandles[RendererProgram::LITE_SKINNED_SMOOTH] = make(vertexLightingSkinnedPath, fragmentLightingPathSmooth, ".lighting");
++}
++
++void Renderer::ff7rLiteUniformHandles()
++{
++    static const struct { RendererUniform id; const char* name; bgfx::UniformType::Enum type; } uniforms[] = {
++        { RendererUniform::LITE_LIGHT, "liteLight", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_AMBIENT, "liteAmbient", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_MATERIAL, "liteMaterial", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_LIGHT_DIR, "liteLightDir", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_SHADOW, "liteShadow", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_SHADOW_MATRIX, "liteShadowMatrix", bgfx::UniformType::Mat4 },
++        { RendererUniform::LITE_FLAGS, "liteFlags", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_GAME_AMBIENT, "liteGameAmbient", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_GAME_COLOR1, "liteGameColor1", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_GAME_COLOR2, "liteGameColor2", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_GAME_COLOR3, "liteGameColor3", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_GAME_DIR1, "liteGameDir1", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_GAME_DIR2, "liteGameDir2", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_GAME_DIR3, "liteGameDir3", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_FIELD_FADE, "liteFieldFade", bgfx::UniformType::Vec4 },
++        { RendererUniform::LITE_FIELD_DATA, "liteFieldData", bgfx::UniformType::Vec4 },
++    };
++    for (const auto& u : uniforms)
++    {
++        bgfxUniformHandles[u.id] = BGFX_INVALID_HANDLE;   // not made: setUniform leaves it alone
++        if (lite.knob != FF7_LITE_OFF) bgfxUniformHandles[u.id] = createUniform(u.name, u.type);
++    }
++}
++
++// Beside setLightingUniforms: what is the same for the whole frame, worked out again only when its inputs change
++void Renderer::ff7rLiteFrameUniforms(const LightingState& lightingState)
++{
++    ff7_lite_frame_in in;
++    memcpy(in.light_data, lightingState.lightData, sizeof(in.light_data));
++    memcpy(in.ambient_data, lightingState.ambientLightData, sizeof(in.ambient_data));
++    memcpy(in.material_data, lightingState.materialData, sizeof(in.material_data));
++    memcpy(in.light_dir, lightingState.lightDirData, sizeof(in.light_dir));
++    memcpy(in.time_color, internalState.TimeColor.data(), sizeof(in.time_color));
++    in.time_color[3] = internalState.TimeData[0];
++    memcpy(in.shadow_tex, lightingState.lightViewProjTexMatrix, sizeof(in.shadow_tex));
++    in.size = (float)lite.mapSize;
++    in.bias = lightingState.shadowData[0];
++    in.normal_offset = lightingState.ff7rBias.texels * 2.0f * lightingState.ff7rShadowHalf / in.size;
++    if (!lite.frameValid || memcmp(&in, &lite.frameIn, sizeof(in)))
++    {
++        lite.frameIn = in;
++        lite.frameValid = true;
++        ff7_lite_frame_values(&lite.frame, &in);
++    }
++    setUniform(RendererUniform::LITE_LIGHT, lite.frame.light);
++    setUniform(RendererUniform::LITE_AMBIENT, lite.frame.ambient);
++    setUniform(RendererUniform::LITE_MATERIAL, lite.frame.material);
++    setUniform(RendererUniform::LITE_LIGHT_DIR, lite.frame.dir);
++    setUniform(RendererUniform::LITE_SHADOW, lite.frame.shadow);
++    setUniform(RendererUniform::LITE_SHADOW_MATRIX, lite.frame.shadow_matrix);
++}
++
++// Beside setCommonUniforms: the game's lights of this draw
++void Renderer::ff7rLiteDrawUniforms()
++{
++    ff7_lite_game_in in;
++    memcpy(in.global, internalState.gameGlobalLightColor, sizeof(in.global));
++    memcpy(in.scripted, internalState.gameScriptedLightColor, sizeof(in.scripted));
++    memcpy(in.color[0], internalState.gameLightColor1, sizeof(in.color[0]));
++    memcpy(in.color[1], internalState.gameLightColor2, sizeof(in.color[1]));
++    memcpy(in.color[2], internalState.gameLightColor3, sizeof(in.color[2]));
++    memcpy(in.dir[0], internalState.gameLightDir1, sizeof(in.dir[0]));
++    memcpy(in.dir[1], internalState.gameLightDir2, sizeof(in.dir[1]));
++    memcpy(in.dir[2], internalState.gameLightDir3, sizeof(in.dir[2]));
++    memcpy(in.inv_view, internalState.invViewMatrix, sizeof(in.inv_view));
++    if (!lite.gameValid || memcmp(&in, &lite.gameIn, sizeof(in)))
++    {
++        lite.gameIn = in;
++        lite.gameValid = true;
++        ff7_lite_game_values(&lite.game, &in);
++    }
++    setUniform(RendererUniform::LITE_GAME_AMBIENT, lite.game.ambient);
++    setUniform(RendererUniform::LITE_GAME_COLOR1, lite.game.color[0]);
++    setUniform(RendererUniform::LITE_GAME_COLOR2, lite.game.color[1]);
++    setUniform(RendererUniform::LITE_GAME_COLOR3, lite.game.color[2]);
++    setUniform(RendererUniform::LITE_GAME_DIR1, lite.game.dir[0]);
++    setUniform(RendererUniform::LITE_GAME_DIR2, lite.game.dir[1]);
++    setUniform(RendererUniform::LITE_GAME_DIR3, lite.game.dir[2]);
++}
++
++Renderer::RendererProgram Renderer::ff7rLiteProgram(RendererProgram program)
++{
++    switch (program)
++    {
++    case RendererProgram::LIGHTING_FLAT: return RendererProgram::LITE_FLAT;
++    case RendererProgram::LIGHTING_SMOOTH: return RendererProgram::LITE_SMOOTH;
++    case RendererProgram::LIGHTING_SKINNED_SMOOTH: return RendererProgram::LITE_SKINNED_SMOOTH;
++    case RendererProgram::FIELD_SHADOW: return RendererProgram::LITE_FIELD_SHADOW;
++    default: return program;
++    }
++}
++
++// A draw goes through FFNx's program while the lean set is in use: said once per reason
++void Renderer::ff7rLiteFallback(int why)
++{
++    if (lite.said & (1u << why)) return;
++    lite.said |= 1u << why;
++    ff7r_lite_say((std::string("FF7_LIGHT_LEAN: a draw needs FFNx's full program: ") + ff7_lite_reason(why) + " (said once)").c_str());
++}
++
++// Does the lean program draw this model (or piece of ground) as it is set up now? backendProgram is LIGHTING_FLAT or _SMOOTH.
++bool Renderer::ff7rLiteTakesModel()
++{
++    if (!ff7rLiteNow() || lite.modShader) return false;   // a mod's shaders: said at the start
++    ff7_lite_ask ask;
++    ask.tl = internalState.bIsTLVertex;
++    ask.fb_texture = internalState.bIsFBTexture;
++    ask.normal_map = bgfx::isValid(internalState.texHandlers[RendererTextureSlot::TEX_NML]);
++    ask.pbr_map = bgfx::isValid(internalState.texHandlers[RendererTextureSlot::TEX_PBR]);
++    ask.ibl = bgfx::isValid(specularIblTexture) && bgfx::isValid(diffuseIblTexture) && bgfx::isValid(envBrdfTexture)
++        && lighting.isEnvironmentLightingEnabled();
++    ask.debug = lighting.GetDebugOutput() != DebugOutput::DEBUG_OUTPUT_DISABLED;
++    ask.facial = internalState.gameLightingFlags[1] > 0.0f;
++    ask.kawai = internalState.kawaiColorOffset[3] > 0.0f;
++    ask.per_pixel = game_lighting == GAME_LIGHTING_PER_PIXEL;
++    ask.textured = internalState.bIsTexture;
++    ask.alpha_test = internalState.bDoAlphaTest;
++    ask.alpha_func = internalState.alphaFunc;
++    ask.alpha_ref = internalState.alphaRef;
++    int why = ff7_lite_why_full(&ask);
++    if (why == FF7_LITE_TAKES)
++    {
++        const auto program = internalState.bIsSmoothSkinning ? getSkinnedProgram(backendProgram) : backendProgram;
++        if (!bgfx::isValid(backendProgramHandles[ff7rLiteProgram(program)])) why = FF7_LITE_NO_PROGRAM;
++    }
++    if (why == FF7_LITE_TAKES) return true;
++    ff7rLiteFallback(why);
++    return false;
++}
++
++bool Renderer::ff7rLiteTakesFieldShadow()
++{
++    if (!ff7rLiteNow()) return false;
++    const int why = lighting.isShowWalkmeshEnabled() ? FF7_LITE_WALKMESH
++        : !bgfx::isValid(backendProgramHandles[RendererProgram::LITE_FIELD_SHADOW]) ? FF7_LITE_NO_PROGRAM : FF7_LITE_TAKES;
++    if (why == FF7_LITE_TAKES) return true;
++    ff7rLiteFallback(why);
++    return false;
++}
++
++// After a drawn frame: its lit draws to the counters, and with "alt" the other set's turn when it is due
++void Renderer::ff7rLiteFrameEnd()
++{
++    const uint32_t lean = lite.leanDraws, full = lite.fullDraws;
++    lite.leanDraws = lite.fullDraws = 0;
++    if (lean + full > 0) FF7R_PERF(ff7r_perf_lit(ff7rLiteNow(), lean, full, (uint32_t)lighting.getLightingState().ff7rShadowHalf));
++    if (lite.knob != FF7_LITE_ALT) return;
++    const int64_t now = bx::getHPCounter();
++    const int64_t ms = lite.lastFrame ? (now - lite.lastFrame) * 1000 / bx::getHPFrequency() : 0;
++    lite.lastFrame = now;
++    if (!ff7_lite_alt_frame(&lite.alt, (uint32_t)std::clamp<int64_t>(ms, 0, 1000), lean + full > 0)) return;
++    ff7r_lite_say(lite.alt.lean ? "FF7_LIGHT_LEAN=alt: from here the lean lit programs and their shadow map"
++                                : "FF7_LIGHT_LEAN=alt: from here FFNx's lit programs and shadow map");
++}
++
+ // BGFX CALLBACKS
+ void RendererCallbacks::fatal(const char* _filePath, uint16_t _line, bgfx::Fatal::Enum _code, const char* _str)
+ {
+@@ -536,6 +793,7 @@ void Renderer::setCommonUniforms()
+     setUniform(RendererUniform::GAME_LIGHT_DIR3, internalState.gameLightDir3);
+     setUniform(RendererUniform::GAME_SCRIPTED_LIGHT_COLOR, internalState.gameScriptedLightColor);
+     setUniform(RendererUniform::KAWAI_COLOR_OFFSET, internalState.kawaiColorOffset.data());
++    if (ff7rLiteNow()) ff7rLiteDrawUniforms();   // FF7Recomp nx-0028
+ }
+ 
+ void Renderer::setTextureFlagsUniforms()
+@@ -553,12 +811,27 @@ void Renderer::setTextureFlagsUniforms()
+     if (uniform_log) ffnx_trace("%s: FSTexFlags XYZW(isNmlTextureLoaded %f, isPbrTextureLoaded %f, isIblTextureLoaded %f, isExternalTexture %f)\n", __func__, internalState.FSTexFlags[0], internalState.FSTexFlags[1], internalState.FSTexFlags[2], internalState.FSTexFlags[3]);
+ 
+     setUniform(RendererUniform::FS_TEX_FLAGS, internalState.FSTexFlags.data());
++    if (ff7rLiteNow())   // FF7Recomp nx-0028: a test it cannot do gives FFNx's program (ff7_lite_why_full)
++    {
++        float flags[4] = { 0.0f, internalState.WMFlags[1], internalState.gameLightingFlags[2], internalState.FSMiscFlags[2] };
++        ff7_lite_alpha(internalState.bIsTexture, internalState.bDoAlphaTest, internalState.alphaFunc, internalState.alphaRef, &flags[0]);
++        setUniform(RendererUniform::LITE_FLAGS, flags);
++    }
+ }
+ 
+ void Renderer::setLightingUniforms()
+ {
+     auto lightingState = lighting.getLightingState();
+ 
++    // FF7Recomp nx-0028: the lean set's uniforms; FFNx's programs on its shadow map get its size, and more bias, as they do
++    // not move the lookup along the normal
++    if (ff7rLiteNow())
++    {
++        ff7rLiteFrameUniforms(lightingState);
++        lightingState.shadowData[0] *= lightingState.ff7rBias.full_bias;
++        lightingState.shadowData[3] = (float)lite.mapSize;
++    }
++
+     setUniform(RendererUniform::LIGHTING_SETTINGS, lightingState.lightingSettings);
+     setUniform(RendererUniform::LIGHT_DIR_DATA, lightingState.lightDirData);
+     setUniform(RendererUniform::LIGHT_DATA, lightingState.lightData);
+@@ -578,6 +851,13 @@ void Renderer::setLightingUniforms()
+     }
+ #endif
+     setUniform(RendererUniform::FIELD_SHADOW_DATA, lightingState.fieldShadowData);
++    if (ff7rLiteNow() && backendProgram == RendererProgram::FIELD_SHADOW)   // FF7Recomp nx-0028
++    {
++        float fade[4], data[4];
++        ff7_lite_field_values(fade, data, lightingState.lightInvViewProjTexMatrix, internalState.invViewMatrix, lightingState.fieldShadowData);
++        setUniform(RendererUniform::LITE_FIELD_FADE, fade);
++        setUniform(RendererUniform::LITE_FIELD_DATA, data);
++    }
+     setUniform(RendererUniform::MATERIAL_DATA, lightingState.materialData);
+     setUniform(RendererUniform::MATERIAL_SCALE_DATA, lightingState.materialScaleData);
+     setUniform(RendererUniform::LIGHTING_DEBUG_DATA, lightingState.lightingDebugData);
+@@ -818,7 +1098,10 @@ void Renderer::destroyAll()
+ 
+     bgfx::destroy(backendFrameBuffer);
+ 
+-    bgfx::destroy(shadowMapFrameBuffer);
++    if (bgfx::isValid(shadowMapFrameBuffer))   // FF7Recomp nx-0028: one of the two may not have been made
++        bgfx::destroy(shadowMapFrameBuffer);
++    if (bgfx::isValid(lite.shadowMap))
++        bgfx::destroy(lite.shadowMap);
+ 
+     for (auto& handle : backendProgramHandles)
+     {
+@@ -1180,6 +1463,17 @@ static bgfx::TextureFormat::Enum ff7r_depth_format()
+     return ff7r_pick_rt_format(depth, 4, "depth");
+ }
+ 
++// FF7Recomp nx-0028: the lean shadow map's: 16 bits are 0.6 units of the light's 40,000, against a bias of 40
++static bgfx::TextureFormat::Enum ff7r_lite_depth_format()
++{
++    static const bgfx::TextureFormat::Enum depth[] = { bgfx::TextureFormat::D16, bgfx::TextureFormat::D24, bgfx::TextureFormat::D24S8, bgfx::TextureFormat::D32F };
++    const auto format = ff7r_pick_rt_format(depth, 4, "lean shadow map's depth");
++    if (format != bgfx::TextureFormat::D16)
++        ff7r_lite_say((std::string("FF7_LIGHT_LEAN: no 16 bit depth texture on this GPU: the lean shadow map uses ") +
++                       bimg::getName(bimg::TextureFormat::Enum(format))).c_str());
++    return format;
++}
++
+ void Renderer::prepareFramebuffer()
+ {
+     // If already existing, destroy
+@@ -1551,6 +1845,8 @@ void Renderer::init()
+ 
+     updateRendererShaderPaths();
+ 
++    ff7rLiteSetup();   // FF7Recomp nx-0028
++
+     calcBackendProjMatrix();
+ 
+     prepareFramebuffer();
+@@ -1644,6 +1940,8 @@ void Renderer::init()
+         true
+     );
+ 
++    ff7rLitePrograms();   // FF7Recomp nx-0028
++
+     vertexLayout
+         .begin()
+         .add(bgfx::Attrib::Position, 4, bgfx::AttribType::Float)
+@@ -1717,6 +2015,8 @@ void Renderer::init()
+ 
+     bgfxUniformHandles[RendererUniform::BONE_MATRICES] = createUniform("boneMatrices", bgfx::UniformType::Mat4, MAX_BONE_MATRICES);
+ 
++    ff7rLiteUniformHandles();   // FF7Recomp nx-0028
++
+     for(int i = 0; i < RendererTextureSlot::COUNT; ++i)
+     {
+         bgfxTexUniformHandles[i] = createUniform("tex_" + std::to_string(i), bgfx::UniformType::Sampler);
+@@ -1781,6 +2081,16 @@ void Renderer::prepareFFNxLogo()
+ 
+ void Renderer::prepareShadowMap()
+ {
++    // FF7Recomp nx-0028: the lean set's own map, made once (this is called at every new battle and field), and FFNx's only
++    // when its set has a turn in this run
++    if (lite.knob != FF7_LITE_OFF && !bgfx::isValid(lite.shadowMap))
++    {
++        bgfx::TextureHandle map = bgfx::createTexture2D(lite.mapSize, lite.mapSize, false, 1, ff7r_lite_depth_format(),
++            BGFX_TEXTURE_RT | BGFX_SAMPLER_COMPARE_LEQUAL | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP);
++        lite.shadowMap = bgfx::createFrameBuffer(1, &map, true);
++    }
++    if (lite.knob == FF7_LITE_ON) return;
++
+     if (bgfx::isValid(shadowMapFrameBuffer))
+         bgfx::destroy(shadowMapFrameBuffer);
+ 
+@@ -1863,10 +2173,10 @@ void Renderer::drawToShadowMap(bool uniformsAlreadyAttached, bool texturesAlread
+     auto lightingState = lighting.getLightingState();
+ 
+     // Set view to render in the framebuffer
+-    bgfx::setViewFrameBuffer(0, shadowMapFrameBuffer);
++    bgfx::setViewFrameBuffer(0, ff7rShadowMap());   // FF7Recomp nx-0028: the set in use's
+ 
+     // Set current view rect
+-    int shadowMapResolution = lighting.getShadowMapResolution();
++    int shadowMapResolution = ff7rLiteNow() ? ff7rLiteMapSize() : lighting.getShadowMapResolution();
+     bgfx::setViewRect(0, 0, 0, shadowMapResolution, shadowMapResolution);
+ 
+     // Set current view transform
+@@ -1911,7 +2221,19 @@ void Renderer::drawWithLighting(bool uniformsAlreadyAttached, bool texturesAlrea
+     backendProgram = backendProgram == SMOOTH ? LIGHTING_SMOOTH : LIGHTING_FLAT;
+ 
+     // Re-Bind shadow map with comparison sampler
+-    bgfx::setTexture(RendererTextureSlot::TEX_S, bgfxTexUniformHandles[RendererTextureSlot::TEX_S], bgfx::getTexture(shadowMapFrameBuffer));
++    bgfx::setTexture(RendererTextureSlot::TEX_S, bgfxTexUniformHandles[RendererTextureSlot::TEX_S], bgfx::getTexture(ff7rShadowMap()));
++
++    // FF7Recomp nx-0028: the lean program reads the shadow map and the texture, nothing else. It always reads the texture:
++    // a draw without one gets the white one, whatever is left in the slot
++    lite.takesDraw = ff7rLiteTakesModel();
++    if (lite.takesDraw)
++    {
++        if (!texturesAlreadyAttached) bindTextures();
++        if (!internalState.bIsTexture)
++            bgfx::setTexture(RendererTextureSlot::TEX_Y, bgfxTexUniformHandles[RendererTextureSlot::TEX_Y], fallbackTexture);
++        draw(uniformsAlreadyAttached, true, keepBindings);
++        return;
++    }
+ 
+     // FF7Recomp (#92): unbound samplerCubes sit on unit 0 with tex_0 on GL, failing the draw
+     static bgfx::TextureHandle ff7r_black_cube = BGFX_INVALID_HANDLE;
+@@ -1940,12 +2262,13 @@ void Renderer::drawWithLighting(bool uniformsAlreadyAttached, bool texturesAlrea
+ void Renderer::drawFieldShadow()
+ {
+     backendProgram = RendererProgram::FIELD_SHADOW;
++    lite.takesDraw = ff7rLiteTakesFieldShadow();   // FF7Recomp nx-0028
+ 
+     // Re-Bind shadow map with comparison sampler
+-    bgfx::setTexture(RendererTextureSlot::TEX_S, bgfxTexUniformHandles[RendererTextureSlot::TEX_S], bgfx::getTexture(shadowMapFrameBuffer));
++    bgfx::setTexture(RendererTextureSlot::TEX_S, bgfxTexUniformHandles[RendererTextureSlot::TEX_S], bgfx::getTexture(ff7rShadowMap()));
+ 
+     // Re-Bind shadow map for direct depth sampling
+-    bgfx::setTexture(RendererTextureSlot::TEX_D, bgfxTexUniformHandles[RendererTextureSlot::TEX_D], bgfx::getTexture(shadowMapFrameBuffer), BGFX_TEXTURE_RT | BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP);
++    bgfx::setTexture(RendererTextureSlot::TEX_D, bgfxTexUniformHandles[RendererTextureSlot::TEX_D], bgfx::getTexture(ff7rShadowMap()), BGFX_TEXTURE_RT | BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP);
+ 
+     draw();
+ }
+@@ -1954,6 +2277,10 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
+ {
+     if (trace_all || trace_renderer) ffnx_trace("Renderer::%s with backendProgram %d\n", __func__, backendProgram);
+ 
++    // FF7Recomp nx-0028: drawWithLighting's and drawFieldShadow's choice for this one draw
++    const bool liteDraw = lite.takesDraw;
++    lite.takesDraw = false;
++
+ #ifdef FFNX_ANDROID
+     // FF7Recomp: a battle window draw routed to the Thor's bottom screen (companion_render.cpp)
+     uint16_t drawViewId = backendViewId;
+@@ -2074,6 +2401,11 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
+     }
+ #endif
+     auto program = internalState.bIsSmoothSkinning ? getSkinnedProgram(backendProgram) : backendProgram;
++    if (ff7rLiteProgram(program) != program)   // FF7Recomp nx-0028: a lit draw
++    {
++        liteDraw ? lite.leanDraws++ : lite.fullDraws++;
++        if (liteDraw) program = ff7rLiteProgram(program);
++    }
+ #ifdef FFNX_ANDROID
+     // FF7Recomp: the bottom screen crops one part of the band per view; the same draw goes to each
+     if (companionDraw) { uint16_t extraView; while (ffnx_companion_extra_view(&extraView)) bgfx::submit(extraView, backendProgramHandles[program], 0, BGFX_DISCARD_NONE); }
+@@ -2363,6 +2695,7 @@ void Renderer::show()
+     uint8_t frameFlags = doCaptureFrame ? BGFX_FRAME_DEBUG_CAPTURE : BGFX_FRAME_NONE;
+     if (!presentFrame) frameFlags |= BGFX_FRAME_FLUSH;
+     ff7rFrame(frameFlags);   // FF7Recomp nx (nx-0013): shared with ff7rPresentHeld
++    ff7rLiteFrameEnd();   // FF7Recomp nx-0028
+ 
+     internalState.bHasDrawBeenDone = false;
+     internalState.bHasColorClearBeenDone = false;
+diff --git a/src/renderer.h b/src/renderer.h
+index 7648b226..86c969d3 100644
+--- a/src/renderer.h
++++ b/src/renderer.h
+@@ -43,6 +43,7 @@
+ #include <bimg/decode.h>
+ #include <bimg/encode.h>
+ #include <bgfx/bgfx.h>
++#include "ff7_light.h"   // FF7Recomp nx-0028: the lean lit programs' CPU side (FF7_LIGHT_LEAN)
+ 
+ #define FFNX_RENDERER_INVALID_HANDLE { 0 }
+ 
+@@ -150,6 +151,24 @@ enum RendererUniform
+ 
+     BONE_MATRICES,
+ 
++    // FF7Recomp nx-0028: the lean lit programs' (misc/FFNx.lighting.lite.sh)
++    LITE_LIGHT,
++    LITE_AMBIENT,
++    LITE_MATERIAL,
++    LITE_LIGHT_DIR,
++    LITE_SHADOW,
++    LITE_SHADOW_MATRIX,
++    LITE_FLAGS,
++    LITE_GAME_AMBIENT,
++    LITE_GAME_COLOR1,
++    LITE_GAME_COLOR2,
++    LITE_GAME_COLOR3,
++    LITE_GAME_DIR1,
++    LITE_GAME_DIR2,
++    LITE_GAME_DIR3,
++    LITE_FIELD_FADE,
++    LITE_FIELD_DATA,
++
+     COUNT,
+ };
+ 
+@@ -274,6 +293,10 @@ private:
+         SKINNED_SMOOTH,
+         LIGHTING_SKINNED_SMOOTH,
+         SHADOW_MAP_SKINNED,
++        LITE_FLAT,   // FF7Recomp nx-0028: LIGHTING_FLAT's lean counterpart, and so on (ff7rLiteProgram)
++        LITE_SMOOTH,
++        LITE_SKINNED_SMOOTH,
++        LITE_FIELD_SHADOW,
+         COUNT
+     };
+ 
+@@ -415,6 +438,37 @@ private:
+     bgfx::TextureHandle shadowMapTexture = BGFX_INVALID_HANDLE;
+     bgfx::FrameBufferHandle shadowMapFrameBuffer = BGFX_INVALID_HANDLE;
+ 
++    // FF7Recomp nx-0028 (FF7_LIGHT_LEAN; src/host/ff7_light.h): the lean lit programs with a shadow map of their own.
++    // Off, nothing of it is made. The game thread's only.
++    struct LiteState
++    {
++        int knob = FF7_LITE_OFF;       // what this run uses: off, on, or both in turns (ff7rLiteSetup)
++        ff7_lite_alt alt = { 0, 1 };   // its turn: the lean set first
++        bool modShader = false;        // a mod supplies the lighting shaders: they draw, on the lean shadow map
++        int mapSize = 0;
++        bgfx::FrameBufferHandle shadowMap = BGFX_INVALID_HANDLE;
++        bool takesDraw = false;        // the draw being set up goes through the lean program (until draw() submits it)
++        uint32_t said = 0;             // the reasons already said, one bit each
++        uint32_t leanDraws = 0, fullDraws = 0;   // this frame's
++        int64_t lastFrame = 0;         // when the last frame ended (bx::getHPCounter)
++        bool frameValid = false, gameValid = false;   // the values below belong to the inputs below
++        ff7_lite_frame_in frameIn;
++        ff7_lite_frame frame;
++        ff7_lite_game_in gameIn;
++        ff7_lite_game game;
++    } lite;
++    void ff7rLiteSetup();
++    void ff7rLitePrograms();
++    void ff7rLiteUniformHandles();
++    void ff7rLiteFrameUniforms(const struct LightingState& lightingState);
++    void ff7rLiteDrawUniforms();
++    bool ff7rLiteTakesModel();
++    bool ff7rLiteTakesFieldShadow();
++    void ff7rLiteFallback(int why);
++    void ff7rLiteFrameEnd();
++    static RendererProgram ff7rLiteProgram(RendererProgram program);
++    bgfx::FrameBufferHandle ff7rShadowMap() { return ff7rLiteNow() ? lite.shadowMap : shadowMapFrameBuffer; }
++
+     bgfx::TextureHandle specularIblTexture = BGFX_INVALID_HANDLE;
+     bgfx::TextureHandle diffuseIblTexture = BGFX_INVALID_HANDLE;
+     bgfx::TextureHandle envBrdfTexture = BGFX_INVALID_HANDLE;
+@@ -501,6 +555,10 @@ public:
+     void setVsync(bool on);   // FF7Recomp: game boosters (speed above the display rate)
+     void prepareFFNxLogo();
+     void prepareShadowMap();
++    // FF7Recomp nx-0028: the lean set is in use now, with its shadow map's side in texels, and what the test label says
++    bool ff7rLiteNow() const { return lite.knob == FF7_LITE_ON || (lite.knob == FF7_LITE_ALT && lite.alt.lean); }
++    int ff7rLiteMapSize() const { return lite.mapSize; }
++    const char* ff7rLiteLabel() const { return lite.knob != FF7_LITE_ALT ? nullptr : lite.alt.lean ? "Light: LEAN" : "Light: FFNx"; }
+     void prepareSpecularIbl(char* fullpath = nullptr);
+     void prepareDiffuseIbl(char* fullpath = nullptr);
+     void prepareEnvBrdf();

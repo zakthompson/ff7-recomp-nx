@@ -322,6 +322,7 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     install.analog_controls = s.get_bool("analog_controls");
     install.resolution_scale = s.get_int("resolution");
     install.ffnx_options = s.ffnx_chosen();
+    install.shadow_choice_to_ffnx = console_traits(c).small_shadows;
     install.ffnx_extra = s.ffnx_extra();
     step("ffnx_toml");
     if (!install.write_ffnx_toml(fps == 5 ? 3 : fps, turbo(s), aspect(s), s.get_bool("show_fps"), lib.mods, console_traits(c).scale_cap, err))

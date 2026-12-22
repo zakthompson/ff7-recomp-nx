@@ -77,6 +77,14 @@ void nx_perf_terrain(nx_perf_mode *m, uint64_t us, uint32_t blocks)
     m->terrain_blocks += blocks;
 }
 
+void nx_perf_lit(nx_perf_mode *m, int lean_set, uint32_t lean, uint32_t full, uint32_t box)
+{
+    m->lit_n[lean_set != 0]++;
+    m->lit_lean += lean;
+    m->lit_full += full;
+    m->lit_box = box;
+}
+
 void nx_perf_tag_apm(nx_perf_mode *m, uint32_t conf)
 {
     if (!m->apm && !m->apm_mixed) { m->apm = conf; return; }
@@ -183,6 +191,10 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
         avgmax(&o, &m->terrain);
         outf(&o, " blocks %.1f", (double)m->terrain_blocks / m->terrain.n);
     }
+    const uint32_t lit = m->lit_n[0] + m->lit_n[1];
+    if (lit)
+        outf(&o, " | lit %s: lean %.1f full %.1f box %u", !m->lit_n[0] ? "lean" : !m->lit_n[1] ? "ffnx" : "both",
+             (double)m->lit_lean / lit, (double)m->lit_full / lit, (unsigned)m->lit_box);
     if (m->apm_mixed) outf(&o, " | apm mixed");
     else if (m->apm) outf(&o, " | apm 0x%08" PRIX32, m->apm);
     if (m->finish_mixed) outf(&o, " | finish mixed");

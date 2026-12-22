@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks build/shaders holds the 43 expected *.vk.* files (10 shaders x flat/smooth x vert/frag,
-# plus 3 skinned vertex shaders), each starting with bgfx's VSH/FSH magic.
+# Checks build/shaders holds the 52 expected *.vk.* files (12 shaders x flat/smooth x vert/frag,
+# plus 4 skinned vertex shaders), each starting with bgfx's VSH/FSH magic.
 # The expected list is derived from the shader lists in tools/compile_shaders.sh.
 # usage: bash tests/nx/test_shaders.sh   (after tools/build_shaderc.sh && tools/compile_shaders.sh)
 set -uo pipefail

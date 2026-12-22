@@ -40,6 +40,12 @@ def _field(console_enum, name):
     return values[members.index(name)]
 
 
+def test_small_shadows():
+    """S1c Task 24: Switch 1's own shadow map size, and only there (FF7R_LITE_DEFAULT in patches/ffnx/nx-0028)."""
+    assert _field("Switch1", "small_shadows") == "true"
+    assert _field("Switch2", "small_shadows") == "false"
+
+
 def test_prepare_mb_default():
     """S1c Task 7: Play prepares the mods by default on Switch 1 (Everything that fits), not on Switch 2 (0)."""
     assert _field("Switch1", "prepare_mb_default") == "kPrepareEverythingMb"

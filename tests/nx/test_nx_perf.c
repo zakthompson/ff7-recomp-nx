@@ -134,6 +134,35 @@ static int test_terrain_line(void)
     return 0;
 }
 
+/* S1c Task 24: a mode's lit draws on the frame line: through the lean and FFNx's full program, averages per drawn frame,
+ * the set in use (both when FF7_LIGHT_LEAN=alt changed it in the window) and half the side of the light's box */
+static int test_lit_line(void)
+{
+    nx_perf_reset(&p);
+    nx_perf_mode *m = &p.m[nx_perf_slot(&p, 2)];
+    char buf[2048];
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(!HAS(buf, "lit "));                        /* Advanced lighting off: the line as before */
+    nx_perf_lit(m, 1, 240, 0, 12000);
+    nx_perf_lit(m, 1, 261, 3, 16000);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| present - | lit lean: lean 250.5 full 1.5 box 16000\n"));
+    nx_perf_wmesh(m, 2200, 0, 19683);
+    nx_perf_terrain(m, 14200, 16);
+    nx_perf_tag_apm(m, 0x92220008);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| wmesh kept 2200 shadow 0 of 19683 | terrain 14.2/14.2 blocks 16.0 | lit lean: lean 250.5 full 1.5 box 16000 | apm 0x92220008\n"));
+    nx_perf_lit(m, 0, 0, 243, 20000);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| lit both: lean 167.0 full 82.0 box 20000 |"));
+    nx_perf_reset(&p);
+    m = &p.m[nx_perf_slot(&p, 1)];
+    nx_perf_lit(m, 0, 0, 90, 20000);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| lit ffnx: lean 0.0 full 90.0 box 20000\n"));
+    return 0;
+}
+
 static int test_interp(void)
 {
     nx_perf_reset(&p);
@@ -1526,6 +1555,7 @@ int main(void)
     fails += test_res_io_lines();
     fails += test_wmesh_line();
     fails += test_terrain_line();
+    fails += test_lit_line();
     fails += test_interp();
     fails += test_apm_tag();
     fails += test_window_fit();

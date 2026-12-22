@@ -42,7 +42,8 @@ MODE_RE = re.compile(
     r")(?: swap (?P<swap>" + STAT + r") finish (?P<finish>" + STAT + r"))? cmds (?P<cmds>" + STAT +
     r") waitSubmit (?P<wait_submit>" + AVG + r") \| gpu (?P<gpu>" + STAT + r") \| draws (?P<draws>-|\d+)"
     r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?(?: \| wmesh kept (?P<wkept>\d+) shadow (?P<wshadow>\d+) of (?P<wof>\d+))?"
-    r"(?: \| terrain (?P<terrain>" + STAT + r") blocks (?P<tblocks>[\d.]+))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
+    r"(?: \| terrain (?P<terrain>" + STAT + r") blocks (?P<tblocks>[\d.]+))?"
+    r"(?: \| lit (?P<lset>lean|ffnx|both): lean (?P<llean>[\d.]+) full (?P<lfull>[\d.]+) box (?P<lbox>\d+))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
     r"(?: \| finish (?P<fin>skip|keep|mixed))?\s*$")
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
@@ -115,7 +116,7 @@ def p95(values):
 
 
 def new_group():
-    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "terrain": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
+    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "terrain": [], "lit": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
          "interp_ms": 0.0, "interp_max": 0.0, "fn_lost": 0, "present": [0] * len(PRESENT)}
     for k in TIMED:
         g[k] = {"wsum": 0.0, "w": 0, "maxes": []}
@@ -155,6 +156,9 @@ def add_mode_line(g, m, frames):
         g["wmesh"].append(tuple(int(m.group(k)) for k in ("wkept", "wshadow", "wof")))
     if m.group("tblocks"):
         g["terrain"].append((frames, *stat(m.group("terrain")), float(m.group("tblocks"))))
+    if m.group("lset"):
+        g["lit"].append((frames, m.group("lset"), float(m.group("llean")), float(m.group("lfull")), int(m.group("lbox")),
+                         *((stat(m.group(k)) or (0.0,))[0] for k in ("gpu", "submit", "work"))))
     if m.group("present") and m.group("present") != "-":
         for i, v in enumerate(m.group("present").split("/")):
             g["present"][i] += int(v)
@@ -381,6 +385,29 @@ def terrain_text(g):
     return f", terrain {ms:.1f} ms (max {max(t[2] for t in g['terrain']):.1f}), {blocks:.1f} blocks"
 
 
+def lit_text(g):
+    """the lit draws (S1c Task 24): through the lean and FFNx's full program, a frame, and the light's last box"""
+    n = sum(w[0] for w in g["lit"])
+    if not n:
+        return ""
+    lean, full = (sum(w[0] * w[k] for w in g["lit"]) / n for k in (2, 3))
+    return f", lit lean {lean:.1f} full {full:.1f}, box {g['lit'][-1][4]}"
+
+
+def lit_sets(g):
+    """FF7_LIGHT_LEAN=alt: the two sets' averages, from the windows that had one of them only"""
+    parts = []
+    for name in ("lean", "ffnx"):
+        ws = [w for w in g["lit"] if w[1] == name]
+        n = sum(w[0] for w in ws)
+        if not n:
+            return []
+        gpu, submit, work = (sum(w[0] * w[k] for w in ws) / n for k in (5, 6, 7))
+        parts.append(f"{name} {len(ws)} windows, {n} frames: gpu {gpu:.1f} submit {submit:.1f} work {work:.1f}")
+    both = sum(1 for w in g["lit"] if w[1] == "both")
+    return ["  lit sets: " + "; ".join(parts) + (f" ({both} window(s) with both left out)" if both else "")]
+
+
 def group_lines(mode, tag, g):
     draws = f"{sum(g['draws']) / len(g['draws']):.0f}" if g["draws"] else "-"
     head = f"mode {mode}" + tag_head(tag)
@@ -389,9 +416,9 @@ def group_lines(mode, tag, g):
     return [
         f"{head}: {g['windows']} windows, {g['frames']} frames, undrawn {g['undrawn']}, draws {draws}" +
         (", wmesh kept {:.0f} shadow {:.0f} of {}".format(*(sum(w[k] for w in g["wmesh"]) / len(g["wmesh"]) for k in (0, 1)),
-                                                          g["wmesh"][-1][2]) if g["wmesh"] else "") + terrain_text(g),
+                                                          g["wmesh"][-1][2]) if g["wmesh"] else "") + terrain_text(g) + lit_text(g),
         f"  avg/p95 of window max (ms): {timed_text(g)}",
-    ] + ([present] if present else []) + [
+    ] + ([present] if present else []) + lit_sets(g) + [
         f"  res: tex+ {g['tex_n']:.0f} {g['tex_mb']:.1f}MB {g['tex_ms']:.0f}ms (rt {g['tex_rt_ms']:.0f}ms) "
         f"upd {g['upd_n']:.0f} {g['upd_mb']:.1f}MB {g['upd_ms']:.0f}ms prog+ {g['prog_n']:.0f} shader+ "
         f"{g['shader_n']:.0f} {g['progshader_ms']:.0f}ms",

@@ -191,6 +191,22 @@ def test_world_map_terrain():
     assert "wmesh kept 1000 shadow 0 of 19683, terrain 4.0 ms (max 5.0), 20.5 blocks" in "\n".join(mod.report(r))
 
 
+def test_lit_draws():
+    """S1c Task 24: the lit draws on the frame line, and with FF7_LIGHT_LEAN=alt the two sets' times side by side"""
+    mod = load()
+    line = ("nx: perf: mode 2 n {} undrawn 0 | work 5.0/9.0 limit 3.0 bgfx.frame 1.0/2.0 | rt submit {}/40.0 flip 1.0/2.0 "
+            "swap 1.0/2.0 finish 0.0/0.0 cmds 0.3/0.5 waitSubmit 2.0 | gpu {}/40.0 | draws 1500 | present -{} | lit {}: lean {} full {} box {}{}")
+    lean = line.format(100, "4.0", "8.0", "", "lean", "250.0", "2.0", 12000, " | finish skip")
+    full = line.format(300, "60.0", "26.0", "", "ffnx", "0.0", "252.0", 20000, " | finish skip")
+    both = line.format(200, "30.0", "15.0", "", "both", "120.0", "130.0", 12000, " | finish skip")
+    text = "\n".join(mod.report(mod.analyse([lean])))
+    assert "draws 1500, lit lean 250.0 full 2.0, box 12000" in text and "lit sets" not in text
+    text = "\n".join(mod.report(mod.analyse([lean, both, full, full])))
+    assert "  lit sets: lean 1 windows, 100 frames: gpu 8.0 submit 4.0 work 5.0; ffnx 2 windows, 600 frames: gpu 26.0 submit 60.0 work 5.0 (1 window(s) with both left out)" in text
+    r = mod.analyse([line.format(100, "4.0", "8.0", " | wmesh kept 200 shadow 74 of 19683 | terrain 4.0/5.0 blocks 20.5", "lean", "250.0", "0.0", 12000, "")])
+    assert "wmesh kept 200 shadow 74 of 19683, terrain 4.0 ms (max 5.0), 20.5 blocks, lit lean 250.0 full 0.0, box 12000" in "\n".join(mod.report(r))
+
+
 def test_hitches_and_failed_opens():
     r = analysed(SAMPLE2)
     hs = r["hitches"]

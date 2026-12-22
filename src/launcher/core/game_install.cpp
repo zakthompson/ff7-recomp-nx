@@ -134,7 +134,9 @@ bool GameInstall::write_ffnx_toml(int fps_limiter, bool turbo, int aspect_ratio,
         }
     }
     for (const auto &o : ffnx_options) {
-        if (o.first == FfnxOptions::SHADOW_KEY) continue;   // lighting/config.toml's (write_lighting_config)
+        // lighting/config.toml's (write_lighting_config). S1c Task 24: on Switch 1 here too, as the game has a default of its
+        // own there and the table does not say whether its size was chosen (patches/ffnx/nx-0028)
+        if (o.first == FfnxOptions::SHADOW_KEY && !(shadow_choice_to_ffnx && is_number(o.second))) continue;
         toml = toml_set(toml, o.first, o.second);
     }
     // NX (M4b-R9): the platform keys again, so no mod can pick another renderer (the stager's FFNX_OVERRIDES)

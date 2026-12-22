@@ -616,6 +616,13 @@ void ff7r_perf_terrain(uint64_t t0, uint32_t blocks)
     if (m) nx_perf_terrain(m, us_of(ff7r_perf_ticks() - t0), blocks);
 }
 
+void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box)
+{
+    if (!FF7R_PERF_ON() || !t_game) return;
+    nx_perf_mode *m = cur();
+    if (m) nx_perf_lit(m, lean_set, lean, full, box);
+}
+
 void ff7r_perf_boost(uint64_t us)
 {
     if (!FF7R_PERF_ON() || !t_game) return;

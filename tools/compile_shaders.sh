@@ -21,8 +21,8 @@ OUT="$ROOT/build/shaders"
 FLAGS=(--platform android --profile spirv)
 mkdir -p "$OUT"
 
-SHADERS="FFNx FFNx.lighting FFNx.shadowmap FFNx.field.shadow FFNx.overlay FFNx.post FFNx.post.ntscj FFNx.blit FFNx.yuvmovie FFNx.yuvmovie.truecolor"
-SKINNED="FFNx FFNx.lighting FFNx.shadowmap"
+SHADERS="FFNx FFNx.lighting FFNx.lighting.lite FFNx.shadowmap FFNx.field.shadow FFNx.field.shadow.lite FFNx.overlay FFNx.post FFNx.post.ntscj FFNx.blit FFNx.yuvmovie FFNx.yuvmovie.truecolor"
+SKINNED="FFNx FFNx.lighting FFNx.lighting.lite FFNx.shadowmap"
 n=0
 # Two renderers (Settings > Renderer): Vulkan (SPIR-V, *.vk.*) and OpenGL ES 3.1 (*.gles.*).
 for api in vk gles; do

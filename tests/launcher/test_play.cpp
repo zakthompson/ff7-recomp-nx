@@ -462,6 +462,35 @@ TEST(settings_rows_switch1_no_120) {
         }
 }
 
+// S1c Task 24: "Shadow detail" on Switch 1. The game's own default there is 1024 with the lean lit programs
+// (FF7_LIGHT_LEAN), so the menu says Low, the lighting table keeps FFNx's 4096, and only a size the player chose reaches
+// the game as one (FFNx.toml's ff7r_shadowmap_resolution): High too, which the table alone cannot tell from no choice.
+TEST(shadow_detail_switch1) {
+    auto shadow = [](Console c) {
+        for (const SettingsRow &r : settings_rows_for(c))
+            if (!std::strcmp(r.key, "ffnx.ff7r_shadowmap_resolution")) return r;
+        return SettingsRow{};
+    };
+    const SettingsRow s1 = shadow(Console::Switch1), s2 = shadow(Console::Switch2);
+    CHECK_EQ(values(s1), (std::vector<std::string>{"-1", "4096", "2048", "1024"}));
+    CHECK_EQ(values(s2), values(s1));
+    CHECK_EQ(s1.choices[0].second, "Default (Low)");
+    CHECK_EQ(s2.choices[0].second, "Default (High)");
+    std::string err;
+    for (const char *chosen : {"", "4096", "2048", "1024"}) {
+        for (Console c : {Console::Switch1, Console::Switch2}) {
+            Fx f;
+            put(f.p.game() + "/FFNx.lighting.toml", "shadowmap_resolution = 4096\n");
+            if (*chosen) f.s.set_string("ffnx.ff7r_shadowmap_resolution", chosen);
+            CHECK(Play::write_engine_files(f.p, f.s, f.lib, "", "v-test", &err, c));
+            const std::string key = std::string("ff7r_shadowmap_resolution = ") + chosen + "\n";
+            CHECK_EQ(has(f.toml(), "ff7r_shadowmap_resolution"), c == Console::Switch1 && *chosen);
+            if (c == Console::Switch1 && *chosen) CHECK(has(f.toml(), key));
+            CHECK_EQ(slurp(f.p.game() + "/lighting/config.toml"), std::string("shadowmap_resolution = ") + (*chosen ? chosen : "4096") + "\n");
+        }
+    }
+}
+
 TEST(fps_120_clamped_on_switch1) {
     static std::vector<std::string> lines;
     lines.clear();

@@ -29,6 +29,8 @@ struct ConsoleTraits {
     int prepare_mb_default;         // S1c Task 7: Settings > Mod cache > Prepare mods before playing, while unset (-1):
                                     // MB of mod files Play unpacks before the game starts (0: off). Switch 1 Everything that fits, Switch 2 off
                                     // (D9: it costs time at Play and card space)
+    bool small_shadows;             // S1c Task 24: with no "Shadow detail" chosen the game uses a 1024 shadow map (FF7_LIGHT_LEAN's
+                                    // default), not the lighting table's 4096; a chosen size goes to FFNx.toml as well
 };
 
 constexpr Console kThisConsole = FF7L_SWITCH1 ? Console::Switch1 : Console::Switch2;
@@ -36,11 +38,11 @@ constexpr Console kThisConsole = FF7L_SWITCH1 ? Console::Switch1 : Console::Swit
 constexpr ConsoleTraits console_traits(Console c) {
     switch (c) {
     case Console::Switch1:
-        return {"1", false, FF7L_SWITCH1_SCALE_CAP, kPrepareEverythingMb};
+        return {"1", false, FF7L_SWITCH1_SCALE_CAP, kPrepareEverythingMb, true};
     case Console::Switch2:
-        return {"5", true, 2, 0};
+        return {"5", true, 2, 0, false};
     }
-    return {"5", true, 2, 0};
+    return {"5", true, 2, 0, false};
 }
 
 constexpr const char *console_name(Console c) { return c == Console::Switch1 ? "Switch 1" : "Switch 2"; }

@@ -50,13 +50,23 @@ if [ -f "$M/FFNx.common.sh" ]; then
   done
   grep -qF 'pos = mul(mul(lightViewProjMatrix, worldView), vec4(pos.xyz, 1.0));' "$M/FFNx.shadowmap.vert" && ! grep -q ApplySphericalWorld "$M/FFNx.shadowmap.vert" \
     || { echo "error: FFNx.shadowmap.vert's position changed: check src/host/ff7_world_cull.h's light test against it" >&2; exit 1; }
+  # the lean lit program (nx-0028) bends the same way, and looks the shadow up from the unbent position too
+  if [ -f "$M/FFNx.lighting.lite.vert" ]; then
+    for l in 'if (WMFlags.x > 0.0) pos.xyz = ApplySphericalWorld(viewPos.xyz, WMFlags.x);' \
+             'v_shadow0 = mul(liteShadowMatrix, vec4(viewPos.xyz + unit * liteShadow.z, 1.0));'; do
+      grep -qF "$l" "$M/FFNx.lighting.lite.vert" || { echo "error: FFNx.lighting.lite.vert's position or shadow lookup changed (no '$l'): check src/host/ff7_world_cull.h and ff7_light.h against it" >&2; exit 1; }
+    done
+  else
+    echo "error: FFNx.lighting.lite.vert is missing (patches/ffnx/nx-0028)" >&2; exit 1
+  fi
   echo "test_world_cull: the shaders' bend is the one it was written for"
 else
   echo "test_world_cull: external/FFNx not here: the shaders' text was not checked"
 fi
 "$O/test_world_cull"
-# src/host/ff7_light.h (patches/ffnx/nx-0027: FFNx's lights on the CPU side): the world map's model lights under an
-# external mesh's camera
+# src/host/ff7_light.h (patches/ffnx/nx-0027 and nx-0028: FFNx's lights on the CPU side): the world map's model lights under
+# an external mesh's camera; FF7_LIGHT_LEAN: the knob, its turns, which draws the lean program takes, its uniforms (the lean
+# formula against FFNx's), the light's box (whole texels, growth, what the camera sees)
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_light.c" -o "$O/test_light"
 "$O/test_light"
 # nx_files.c's Switch 1 variant: the game requires the OpenGL ES shader set (shaders/FFNx.flat.gles.vert), not Vulkan's

@@ -458,6 +458,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_PFILES_RAM` | 1 | The files the game makes and reads straight back (the 16 polygon-type `.P` files of every battle's 3D-data init and of the boot) are kept in memory, not on the card (`patches/ffnx/nx-0025`, `src/host/ff7_pfile_mem.h`). `0`: stock (made on the card, and stat'ed first). One line at start-up names the state. |
 | `FF7_WORLDMESH_CULL` | 1 | A mod's external world mesh: only the copies of its shapes that the camera can see are drawn, and only those the light's box can hold go into the shadow map (`patches/ffnx/nx-0026`, `src/host/ff7_world_cull.h`). `0`: FFNx's own tests only. One line when the first mesh is loaded names the state. Both consoles. |
 | `FF7_WORLD_NATIVE` | 1 | The world map's terrain transform (`0x751EFC`'s inner functions) runs in native code instead of the lifted x87 code, with the same results to the bit (`src/host/ff7_world_native.c`). `0`: the lifted functions. Anything else: the default, with one line. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
+| `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
 over 25 ms from 5.1% to 1.9%.
@@ -576,7 +577,7 @@ over 275,000 units away, behind the camera, or over 175,000 to a side. `patches/
 - The picture: a copy is drawn only when its bounding box, bent as the vertex shader bends the world (a sphere of
   250,000 units around the camera), can reach into the camera's view. The bent box is bounded, not sampled, with room
   for a GPU's rounding; in doubt the copy is drawn.
-- The shadow map: only when the box can touch the light's box (20,000 units each way around the player). The shadow
+- The shadow map: only when the box can touch the light's box (20,000 units each way around the player; the lean lit programs' own box, below). The shadow
   map's shader does not bend the world, so this test is exact. A copy out of the picture can still cast a shadow into it
   and is then drawn into the shadow map alone. The first copy drawn always goes to both: it carries the uniforms the
   others share.
@@ -607,6 +608,39 @@ matrix is the identity), but a mesh has a real view matrix, which the shader tak
 brightest light came from below. `ff7_light_view_dir` (`src/host/ff7_light.h`) turns them with it; in the headless run all
 three then meet the shader exactly as on the stock map. The ground, the clouds and the meteor are drawn with no game
 lights (they used the last model's). The round shadow under the player stays out: FFNx removes it with any external mesh.
+
+Advanced lighting on Switch 1 (S1c Task 24, `FF7_LIGHT_LEAN`, `patches/ffnx/nx-0028`). FFNx's lit pixel shader ran 873
+instructions and 17 texture reads a pixel on the world map, on a 4096x4096 shadow map redrawn every frame: about 63 ms of
+GPU time there and 50 in battles. The lean set replaces both:
+- **The programs** (`FFNx.lighting.lite` smooth, flat and skinned, `FFNx.field.shadow.lite`): FFNx's formula, with
+  everything that is the same for a whole draw worked out on the CPU (`src/host/ff7_light.h`), one bounds test, and a
+  3x3 shadow filter in 4 reads. 183 instructions and 5 reads on the map, 216 with the game's own lights (counted with
+  devkitPro's `uam` on the OpenGL ES text). Made only with Advanced lighting on, the skinned one only with external field
+  meshes: 3 or 4 more programs at the start.
+- **Which draws.** Every lit draw but those with a normal, PBR or image based lighting map, a framebuffer texture, debug
+  output, the fields' PSX-style faces, a colour offset after the light, or a rare alpha test (`ff7_lite_why_full`). Those
+  use FFNx's program on the same shadow map, one line per reason. When a mod supplies lighting shaders, those light all
+  the models, on the lean shadow map; the start-up line says so. A missing lean shader file gives FFNx's set, with one line.
+- **The shadow map.** Its axes are fixed to the world and it moves in whole texels, so edges on standing ground do not
+  crawl. On a world map with an external mesh its box is 12,000 units each way, centred 2,500 ahead of the player, and
+  grows to 16,000 and 20,000 when the camera sees further (`ff7_lite_box_step`; the shadow map's culling follows it).
+  Battles and fields keep FFNx's boxes. At 1024 FFNx's bias lets the ground shadow itself, so the lookup is also moved
+  along the normal, by 1.5 texels on the map and 0.75 elsewhere (more lets light onto thin limbs); FFNx's programs on
+  this map get 3 and 2 times their bias instead.
+- **"Shadow detail".** With nothing chosen the Switch 1 launcher shows "Default (Low)" and the game uses 1024. A chosen
+  size, High included, also goes to FFNx.toml (`ff7r_shadowmap_resolution`) and wins; `lighting/config.toml` alone cannot
+  tell it from FFNx's own 4096, which it still holds for `FF7_LIGHT_LEAN=0`.
+- **Switch 2** keeps FFNx's set: the lean picture is close, not the same (softer shadow edges).
+- With FF7_PERF=1 a lit mode's frame line has `| lit lean|ffnx|both: lean <n> full <n> box <units>`: the set in use, the lit
+  draws a frame through each program, half the side of the light's box. `perf_report.py` puts the two sets side by side
+  after an `alt` run ("lit sets").
+
+Pictures: frames recorded from the headless game run (every draw, uniform and texture) and drawn on the Mac's GPU with both
+sets, against a 16,384 shadow map. Mean difference in 8-bit steps, FFNx at 4096 / lean / FFNx's shader on a 1024 map: the
+map at the usual camera 0.36-0.55 / 0.10-0.17 / 2.7-3.0 (FFNx shadows its own slopes), battles 0.05-0.09 / 0.10-0.16 /
+1.1-1.3, fields 0.002-0.05 / 0.005-0.11 / 0.01-0.17. In battles and fields the lean shadows are softer and follow moving
+limbs in coarser steps; a 2048 map ("Medium") about halves that. The frames also showed that some of the game's models
+have normals that are not numbers, which the lean vertex shader handles. The GPU times are Q-S1c-16's to give.
 
 The world map's terrain in native code (`FF7_WORLD_NATIVE`, S1c Task 22, `src/host/ff7_world_native.c`). The PC game
 transforms, bends, projects and culls the ground on the CPU, every frame: 16 to 25 blocks of 122 vertices, in tiny x87

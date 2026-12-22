@@ -94,9 +94,12 @@ std::vector<SettingsRow> *build(Console c) {
     // ffnxSections (:4154-4171): Sound, then Game options, one row per FfnxOptions row
     for (int pass = 0; pass < 2; pass++) {
         const char *section = pass == 0 ? "Sound" : "Game options";
-        for (const FfnxOptions::Row &o : pass == 0 ? FfnxOptions::sound() : FfnxOptions::game())
+        for (const FfnxOptions::Row &o : pass == 0 ? FfnxOptions::sound() : FfnxOptions::game()) {
             r->push_back({section, keep(std::string(FfnxOptions::PREFIX) + o.key), o.name, o.help ? o.help : "",
                           o.choices.empty() ? 't' : 'c', o.choices});
+            if (!std::strcmp(o.key, FfnxOptions::SHADOW_KEY) && console_traits(c).small_shadows)   // S1c Task 24
+                r->back().choices.front().second = "Default (Low)";
+        }
     }
     r->push_back({"Controller", "analog_controls", "Analog stick",
                   "Tilt the left stick a little to walk, all the way to run. In battles the right stick turns the camera and "

@@ -1384,6 +1384,67 @@ give. The aim is at most 12 ms of game-thread work in the open map, with and wit
   is right, `FF7_WORLD_NATIVE=0` is the way back and the difference is a bug to fix. If `work` stays over 12 ms, `terrain`
   says whether the rest is here or elsewhere.
 
+### Q-S1c-16: Advanced lighting with the lean lit programs on Switch 1 (the external mesh mod, lighting on; FF7_LIGHT_LEAN=alt, then the default; FF7_PERF=1; two boots, a third for the models' lights with lighting off; about 35 minutes)
+
+Status: **open** (queued 2026-12-22, S1c loading stops Tasks 23 and 24). Handheld, stock clocks. When: on the next card built
+at or after the Task 24 commit.
+
+Why: with Advanced lighting on the world map took about 63 ms of GPU time and battles about 50. Task 24 draws the same
+light with a much shorter shader and a shadow map a sixteenth the size. The Mac draws the frames but says nothing about
+their time, and it has never run the OpenGL ES shaders. The aim is 9 or less in the `gpu` column at the usual map camera and
+in battles. The tester's eyes decide whether the look holds in motion.
+- **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the Task 24 commit, then
+  `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --llvm
+  "$FF7_NX_STORE/llvm/23.1.5" --out build/q-switch1` (the same `--out`: the lift is reused). Expected: exit 0 and `stage:
+  ... for switch1`. The staged `game/shaders/` must hold the 9 new files, `FFNx.lighting.lite.*` and
+  `FFNx.field.shadow.lite.*` (`*.gles.*`). Push with `--push-only --out build/q-switch1` when FTP is up: the NRO alone is not
+  enough (without those files the game says so and uses FFNx's programs).
+- **Card (Claude, over FTP):** as Q-S1c-13's card step: the world map save in slot 2, the logs moved aside, copies of
+  `config/env.txt`, `config/launcher.json` and `game/save/save00.ff7` kept. Do not touch prod.keys, title.keys or other
+  key files on the card. `config/env.txt`: `FF7_PERF=1` and the boot's line below; no other `FF7_*` test line.
+  `game/FFNx.lighting.toml` must be the kit's own (`shadowmap_resolution = 4096`), and "Shadow detail" in Settings must show
+  "Default (Low)": a size chosen there wins over what this entry tests.
+- **The tester's steps.** Q-S1c-13's, its safety rules included (no save state on the map, never save over slot 1, no
+  docking during a boot, HOME only where that entry says). Only the external world mesh mod on.
+
+  | Boot | Setting | Who sets it |
+  |---|---|---|
+  | 1 | `FF7_LIGHT_LEAN=alt` in `config/env.txt` | Claude, over FTP |
+  | 2 | that line out | Claude, over FTP |
+  | 3 | as boot 2, and `"ffnx_extra": {"enable_lighting": "false"}` in `config/launcher.json` | Claude, over FTP |
+
+  1. Boot 1. Continue, slot 2, OK (A) until the player can move, walk **down** first. A label at the top left says which
+     light draws the picture, `Light: LEAN` or `Light: FFNx`; it changes every 10 seconds. The FFNx turns are slow: that is
+     expected.
+  2. Stand still through one change, then walk through two, then turn the camera slowly through two. Tilt it up to the far
+     land through two more. Look at: shadows that jump, crawl or flicker while you move, dark stripes on the ground, a line
+     where shadows start or stop, Cloud's own light. Say under which label.
+  3. One battle, as long as it lasts through two changes (defend if needed): the shadows under the fighters, light spots on
+     arms and swords, faces.
+  4. One town (Kalm), two changes while walking about. Then Quit to launcher.
+  5. Boot 2: the same walk, one battle and the town, without the label. Say how smooth it feels.
+  6. Boot 3: a minute on the map with a full camera turn. Cloud should be lit as on the map without the mod, from above,
+     whatever way the camera looks (Task 23). He has no round shadow there.
+- **What Claude reads** (strings checked against `patches/ffnx/nx-0028-lean-lit-programs.patch` and `src/nx/nx_perf.c` on
+  2026-12-22):
+  - nx.log, at the start: `ffnx: FF7_LIGHT_LEAN=alt: the lean lit programs with their shadow map, and FFNx's with its own, in
+    turns of 10 s of play, named on the screen (1024x1024)`; boot 2 `ffnx: FF7_LIGHT_LEAN=1 (unset: the default): the lean lit
+    programs with their shadow map (1024x1024)`; boot 3 `... Advanced lighting is off: no lean program made`. `the size
+    chosen` there means that "Shadow detail" was not at its default.
+  - `ffnx: FF7_LIGHT_LEAN: a draw needs FFNx's full program: <reason> (said once)`: in towns `a face drawn the PSX's way`
+    is expected. Any other reason on the map or in a battle: how many draws it takes is `full` on the frame line.
+  - Not expected: `is missing: FFNx's lit programs and shadow map`, `its lean program is missing`, `no 16 bit depth texture`,
+    a shader error in the `bgfx OpenGL ES trace`, a new `atmosphere/crash_reports/` entry.
+  - The frame lines (mode 2 the map, 1 battles, 0 fields): `gpu` and `| lit lean: lean <n> full <n> box <units>`. On the
+    map about 200 lean and 0 full, box 12000 at the usual camera, 20000 looking far. `tools/nx/perf_report.py logs/nx.log`:
+    boot 1's `lit sets:` line per mode has both sets' `gpu` in one run.
+  - The start: `prog+` in the first res line, and the time to the title against the card before (up to about 0.4 s more).
+- **After the last boot (Claude):** put back `config/env.txt`, `config/launcher.json` and the card's `save00.ff7`.
+- **Pass:** `gpu` at 9 or less at the usual map camera (307 MHz) and in battles (460.8 MHz), no fault the tester sees under
+  LEAN and not under FFNx (softer shadow edges are expected), and Cloud lit in boot 3. Then Claude records the numbers in
+  `docs/NX_NOTES.md` ("Advanced lighting on Switch 1"). Over 9: Task 25 (clock and scale). A fault in the picture:
+  `FF7_LIGHT_LEAN=0` is the way back, and "Shadow detail" at Medium says whether the shadow map's size is the cause.
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title

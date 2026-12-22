@@ -35,6 +35,7 @@ public:
     int resolution_scale = 0;   // 1-4 times the original, 0 automatic
     std::string renderer_backend = "5";   // FFNx renderer_backend: "5" Vulkan (Switch 2), "1" OpenGL ES (Switch 1): ConsoleTraits
     std::map<std::string, std::string> ffnx_options;   // FfnxOptions.chosen: key -> value
+    bool shadow_choice_to_ffnx = false;   // ConsoleTraits small_shadows: a chosen "Shadow detail" also goes to FFNx.toml
     std::map<std::string, std::string> ffnx_extra;     // M4b-R9 (4): FFNx keys set last (console tests)
 
     bool has_language(int code) const;   // game/data/lang-<dir> is a folder (:424)
