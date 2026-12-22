@@ -21,7 +21,9 @@ void ffnx_companion_route_2d(const struct nvertex *, uint32_t) {}   // battle wi
 extern "C" void ff7_boosters_frame();
 extern "C" void ff7_achievements_frame();
 extern "C" void ff7_quickmenu_frame(void);
+extern "C" void ff7_field_native_frame(void);   // src/host/ff7_field_native.c: FF7_FIELD_NATIVE=alt's turn
 extern "C" void ff7_companion_frame() {
+    ff7_field_native_frame();
     ff7_boosters_frame();
     ff7_achievements_frame();
     ff7_quickmenu_frame();

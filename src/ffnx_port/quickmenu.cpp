@@ -39,6 +39,7 @@
 #include "overlay.h"
 #include "renderer.h"
 #include "ff7_boot.h"
+#include "ff7_field_native.h"
 #include "ff7_savestate.h"
 #include "ff7_pad_common.h"
 #include "ff7_pad_capture.h"
@@ -333,26 +334,28 @@ void draw_banner() {
     ImGui::End();
 }
 
-// FF7_LIGHT_LEAN=alt (test builds): which of the two lit sets draws the picture, top left. Both turns draw this window,
-// so it is no difference between them.
-void draw_light_label() {
-    const char *label = newRenderer.ff7rLiteLabel();
-    if (!label) return;
+// FF7_LIGHT_LEAN=alt and FF7_FIELD_NATIVE=alt (test builds): whose turn it is, top left: which of the two lit sets draws the
+// picture, and whether the game's code runs in its native versions. Both turns draw this window, so it is no difference
+// between them.
+void draw_turn_labels() {
+    const char *const labels[] = { newRenderer.ff7rLiteLabel(), ff7_field_native_label() };
+    if (!labels[0] && !labels[1]) return;
     const ImGuiViewport *vp = ImGui::GetMainViewport();
     const float pad = 8.0f * (float)g_scale;
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + pad, vp->WorkPos.y + pad), ImGuiCond_Always);
     ImGui::SetNextWindowBgAlpha(0.7f);
-    ImGui::Begin("##light", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+    ImGui::Begin("##turns", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                  ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs);
     ImGui::SetWindowFontScale(1.5f);   // read at a glance on the handheld's screen
-    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "%s", label);
+    for (const char *label : labels)
+        if (label) ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "%s", label);
     ImGui::End();
 }
 
 void host_draw() {
     if (g_menu.is_open()) draw_menu();
     else g_focus = -1;
-    draw_light_label();
+    draw_turn_labels();
     draw_icons();
     draw_banner();
 }
@@ -391,6 +394,8 @@ void init() {
             "pad is held from it)");
     if (!sw.overlay && newRenderer.ff7rLiteLabel())
         say("[quickmenu] FF7_LIGHT_LEAN=alt: the overlay is off, so the screen does not name the lit set in use (the log does)");
+    if (!sw.overlay && ff7_field_native_label())
+        say("[quickmenu] FF7_FIELD_NATIVE=alt: the overlay is off, so the screen does not name the code in use (the log does)");
     char title[8];
     g_ach_seq = ff7_achievements_last(title, sizeof title, nullptr);   // an unlock from before this point shows no banner
     g_overlay = sw.overlay;

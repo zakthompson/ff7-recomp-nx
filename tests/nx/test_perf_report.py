@@ -227,10 +227,12 @@ def test_field_frame_split():
     assert "native code in turns" not in text
     rows = [line.format(100, 100, "20.0/30.0", "", 1464, 2.4, 13, 205, 6.0, 4.0, 10.0, " | native off"),
             line.format(200, 100, "14.0/22.0", "", 1464, 0.6, 13, 205, 6.0, 4.0, 8.0, " | finish skip | native on"),
+            line.format(200, 100, "13.0/22.0", "", 1464, 0.6, 13, 205, 6.0, 4.0, 8.0, " | finish skip | native on"),
+            line.format(2, 0, "1600.0/3200.0", "", 1464, 0.6, 13, 205, 6.0, 4.0, "-", " | native on"),   # a load
             line.format(200, 100, "16.0/22.0", "", 1464, 1.0, 13, 205, 6.0, 4.0, 9.0, " | native mixed")]
     text = "\n".join(mod.report(mod.analyse(rows)))
-    assert "native code in turns (FF7_FIELD_NATIVE=alt): mode turn windows frames | work an interval | tiles models draw undrawn, ms" in text
-    assert "  0 native 1 200 | 14.0 | 0.6 6.0 4.0 8.0" in text
+    assert "native code in turns (FF7_FIELD_NATIVE=alt): mode turn windows frames | median work an interval | tiles models draw undrawn, ms" in text
+    assert "  0 native 3 402 | 14.0 | 0.6 6.0 4.0 8.0" in text
     assert "  0 lifted 1 100 | 20.0 | 2.4 6.0 4.0 10.0" in text
     assert "  1 window(s) with both left out" in text
     # Task 35's turns are in battles too: no field part there

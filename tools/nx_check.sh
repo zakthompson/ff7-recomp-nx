@@ -13,6 +13,7 @@
 #                     references no SDL_* symbol),
 #                     m3_field: tools/run_headless_mac.sh --ffnx --m3 field (needs the FFNx headless build, game/, build/shaders),
 #                     world_native: the headless build's ff7_world_native_test (the native world map terrain against the lift),
+#                     field_native: its ff7_field_native_test (the native field tiles against the lift, on the install's own fields),
 #                     time_cycle: tools/run_headless_mac.sh --ffnx --time-cycle (FFNx's day/night clock reads its addresses as guest VAs),
 #                     movie_skip: tests/movie_skip/movie_skip_test.py on game/data/field/flevel.lgp (upstream 2.0.13, #107)
 #   --full            fast, then the shaders (tools/compile_shaders.sh into build/shaders, after
@@ -158,6 +159,8 @@ step m3_field        bash tools/run_headless_mac.sh --ffnx --m3 field
 # S1c Task 22: the native world map terrain (src/host/ff7_world_native.c) against the lifted functions, on the game's own
 # image and the blocks of its three maps: every output byte, the code checks and their variants, the knob
 step world_native    "$ROOT/build/headless-mac-ffnx/ff7_world_native_test" "$ROOT/game"
+# S1c Task 34: the native field tiles (src/host/ff7_field_native.c) in the same way, on the tiles of every field in flevel.lgp
+step field_native    "$ROOT/build/headless-mac-ffnx/ff7_field_native_test" "$ROOT/game"
 # the day/night clock (FFNx time.cpp, patches/ffnx/nx-0020): a time cycle config's addresses are guest VAs (Echo-S crashed at Play)
 step time_cycle      bash tools/run_headless_mac.sh --ffnx --time-cycle
 # upstream 2.0.13 (#107): a skipped field movie must not soft-lock a script waiting for a movie frame (needs game/)

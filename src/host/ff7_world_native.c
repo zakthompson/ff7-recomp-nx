@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "recomp_types.h"
+#include "ff7_native.h"
 #include "ff7_perf.h"
 #include "ff7_world_native.h"
 #ifdef RECOMP_X87_WINDOW
@@ -112,29 +113,12 @@ static int say_once(unsigned bit)
     return 1;
 }
 
-static uint64_t code_hash(uint32_t lo, uint32_t hi, const uint32_t operand[3])
-{
-    uint64_t h = 0x9E3779B97F4A7C15ull ^ lo;
-    for (uint32_t va = lo; va < hi; va += 8) {
-        uint64_t w = 0;
-        memcpy(&w, G2H(va), hi - va < 8 ? hi - va : 8);
-        for (int i = 0; operand && i < 3 && operand[i]; i++)
-            if (va < operand[i] + 4u && operand[i] < va + 8u) {   /* its bytes in this word: 0 */
-                const int s = ((int)(operand[i] - va)) * 8;
-                w &= ~(s < 0 ? 0xFFFFFFFFull >> -s : 0xFFFFFFFFull << s);
-            }
-        h = (h ^ w) * 0xFF51AFD7ED558CCDull;
-        h ^= h >> 32;
-    }
-    return h;
-}
-
 unsigned ff7_world_native_arm(void)
 {
     unsigned ok = g_on ? USES(NFN) - 1u : 0;
     g_mesh = g_noemit = 0;
     for (size_t i = 0; ok && i < NCODE; i++) {
-        const uint64_t h = code_hash(g_code[i].lo, g_code[i].hi, g_code[i].operand);
+        const uint64_t h = ff7_native_hash(g_code[i].lo, g_code[i].hi, g_code[i].operand);
         const int second = g_code[i].hash2 && h == g_code[i].hash2;
         if (i == 0) g_mesh = second;
         int own = 0;   /* one of the four themselves: who has replaced it is looked at below */
@@ -155,7 +139,7 @@ unsigned ff7_world_native_arm(void)
     }
     if (g_mesh && (ok & USES(CULL))) {
         g_noemit = 1;
-        for (int i = 0; i < 3; i++) g_noemit &= code_hash(g_nodraw[i].lo, g_nodraw[i].hi, NULL) == g_nodraw[i].hash;
+        for (int i = 0; i < 3; i++) g_noemit &= ff7_native_hash(g_nodraw[i].lo, g_nodraw[i].hi, NULL) == g_nodraw[i].hash;
     }
     g_known = ok;
     unsigned arm = 0;
@@ -467,132 +451,45 @@ static void run(int f)
  * the heaps: the polygon sets). 0x75F68C is compared at its n-th calls only: what it builds is in the heaps. Only the
  * dead stack below esp is left out. Where triangles are not built, they are for the comparison, and then once more a
  * run without them must leave the image's data the same. */
-#include "guest_alloc.h"
-typedef struct { uint32_t reg[8], flag[4]; double st[8]; int64_t st64[8]; int top; } machine;
-typedef struct { machine m; uint8_t *mem; } snapshot;
 static int g_check, g_checking;
-#define MAX_RANGES 66
-static uint32_t g_range[MAX_RANGES][2];   /* what is compared: the stack and the variables, or all of the guest's memory */
-int ff7_virtual_regions(uint32_t *pairs, int max);   /* ff7_virtual.c */
-static int g_nrange;
 static unsigned long g_checks[NFN], g_different;
 
-static void machine_get(machine *m)
+/* a: the lifted run's end; the state now is the native one's */
+static void compare(int f, const ff7_native_state *a, const ff7_native_ranges *r, int ranges, uint32_t skip_lo, uint32_t skip_hi, int x87, const char *how)
 {
-    memset(m, 0, sizeof *m);
-    const uint32_t r[8] = { g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi }, f[4] = { g_flag_k, g_flag_a, g_flag_b, g_flag_cf };
-    memcpy(m->reg, r, sizeof r); memcpy(m->flag, f, sizeof f);
-    memcpy(m->st, g_st, sizeof m->st); memcpy(m->st64, g_st_i64, sizeof m->st64);
-    m->top = g_fp_top;
-}
-static void take(snapshot *s)
-{
-    machine_get(&s->m);
-    size_t at = 0;
-    for (int i = 0; i < g_nrange; i++) { memcpy(s->mem + at, G2H(g_range[i][0]), g_range[i][1] - g_range[i][0]); at += g_range[i][1] - g_range[i][0]; }
-}
-static void put(const snapshot *s)
-{
-    g_eax = s->m.reg[0]; g_ecx = s->m.reg[1]; g_edx = s->m.reg[2]; g_ebx = s->m.reg[3];
-    g_esp = s->m.reg[4]; g_ebp = s->m.reg[5]; g_esi = s->m.reg[6]; g_edi = s->m.reg[7];
-    g_flag_k = s->m.flag[0]; g_flag_a = s->m.flag[1]; g_flag_b = s->m.flag[2]; g_flag_cf = s->m.flag[3];
-    memcpy(g_st, s->m.st, sizeof s->m.st); memcpy(g_st_i64, s->m.st64, sizeof s->m.st64);
-    g_fp_top = s->m.top;
-    size_t at = 0;
-    for (int i = 0; i < g_nrange; i++) { memcpy(G2H(g_range[i][0]), s->mem + at, g_range[i][1] - g_range[i][0]); at += g_range[i][1] - g_range[i][0]; }
-}
-/* a: the lifted run's end; the state now is the native one's. ranges: how many of them; [skip_lo, skip_hi) may differ. */
-static void compare(int f, const snapshot *a, uint32_t skip_lo, uint32_t skip_hi, int ranges, int x87, const char *how)
-{
-    machine now;
-    machine_get(&now);
-    if (!x87) { memcpy(now.st, a->m.st, sizeof now.st); memcpy(now.st64, a->m.st64, sizeof now.st64); }
-    int bad = memcmp(&now, &a->m, sizeof now) != 0;
-    if (bad && g_different < 10)
-        fprintf(stderr, "[world] check: 0x%08X%s DIFFERENT: registers %08X %08X %08X %08X %08X, native %08X %08X %08X %08X %08X (or flags, x87)\n", g_fn[f].va, how,
-                a->m.reg[0], a->m.reg[1], a->m.reg[2], a->m.reg[3], a->m.reg[6], now.reg[0], now.reg[1], now.reg[2], now.reg[3], now.reg[6]);
-    size_t at = 0;
-    for (int i = 0; i < ranges; i++) {
-        const uint32_t lo = g_range[i][0], n = g_range[i][1] - lo;
-        if (memcmp(a->mem + at, G2H(lo), n))
-            for (uint32_t k = 0; k < n; k += 4)
-                if (memcmp(a->mem + at + k, G2HT(uint8_t, lo + k), 4) && !(lo + k >= skip_lo && lo + k < skip_hi)) {
-                    uint32_t was;
-                    memcpy(&was, a->mem + at + k, 4);
-                    if (g_different < 10) fprintf(stderr, "[world] check: 0x%08X%s DIFFERENT at 0x%08X: %08X, native %08X\n", g_fn[f].va, how, lo + k, was, U32(lo + k));
-                    bad = 1;
-                    break;
-                }
-        at += n;
-    }
-    g_different += (unsigned long)bad;
-}
-static void heap_keep(int keep)
-{
-    static uint32_t *pairs, n;
-    static uint64_t live;
-    enum { MAX = 1 << 18 };
-    if (!pairs && !(pairs = malloc(2 * MAX * sizeof *pairs))) abort();
-    guest_alloc_lock();
-    if (keep) { n = guest_alloc_free_ranges(pairs, MAX); live = guest_alloc_live_bytes(); }
-    else if (n < MAX) guest_alloc_set_free_ranges(pairs, n, live);
-    guest_alloc_unlock();
+    g_different += (unsigned long)ff7_native_differs(a, r, ranges, skip_lo, skip_hi, x87, "[world]", g_fn[f].va, how, g_different < 10);
 }
 static void checked(int f)
 {
-    static snapshot before, after;
-    static size_t room;
-    static uint32_t image[2] = { 0x007B6000u, 0x00F6F000u }, heap[2];
+    static ff7_native_state before, after;
     static unsigned long calls[NFN];
     const int whole = f != LIGHT && ++calls[f] % (unsigned long)g_check == 0;
-    if (!heap[0]) { guest_alloc_arena(&heap[0], &heap[1]); heap[1] = heap[0]; }
-    while (whole && guest_mem_committed(heap[0], heap[1] + 0x100000u)) heap[1] += 0x100000u;
-    if (whole) {
-        g_range[0][0] = image[0]; g_range[0][1] = image[1];
-        g_range[1][0] = heap[0]; g_range[1][1] = heap[1];
-        g_nrange = 2;
-        uint32_t v[2 * MAX_RANGES];   /* the game's VirtualAlloc regions (its C library's heap): their committed start */
-        const int n = ff7_virtual_regions(v, MAX_RANGES);
-        for (int i = 0; i < n && g_nrange < MAX_RANGES; i++) {
-            uint32_t end = v[2 * i];
-            while (end < v[2 * i] + v[2 * i + 1] && guest_mem_committed(end, end + 0x1000u)) end += 0x1000u;
-            if (end > v[2 * i]) { g_range[g_nrange][0] = v[2 * i]; g_range[g_nrange++][1] = end; }
-        }
-    } else {
-        g_range[0][0] = g_esp; g_range[0][1] = g_esp + 0x800u;
-        g_range[1][0] = 0x00DE0000u; g_range[1][1] = 0x00E40000u;
-        g_nrange = f == LIGHT ? 1 : 2;   /* light writes one colour, to the stack */
-    }
-    size_t need = 0;
-    for (int i = 0; i < g_nrange; i++) need += g_range[i][1] - g_range[i][0];
     if (f == CULL && !whole) { run(f); return; }   /* what it builds is in the heap: the n-th calls only */
-    if (need > room) {
-        before.mem = realloc(before.mem, need); after.mem = realloc(after.mem, need); room = need;
-        if (!before.mem || !after.mem) { fprintf(stderr, "[world] check: no memory\n"); abort(); }
-    }
+    ff7_native_ranges r = { { { g_esp, g_esp + 0x800u }, { 0x00DE0000u, 0x00E40000u } }, f == LIGHT ? 1 : 2 };   /* light writes one colour, to the stack */
+    if (whole) ff7_native_ranges_all(&r);
     const uint32_t dead_hi = g_esp + 4u, dead_lo = dead_hi - 0x4000u;
     unsigned armed = g_armed;   /* ours, in place now: 0x75F68C is not while it runs a triangle lifted (0x68DAE1 is checked in there) */
     for (int i = 0; i < NFN; i++) if (!ff7_override_active(g_fn[i].va)) armed &= ~USES(i);
     const int noemit = g_noemit;
     g_checking = 1;
-    take(&before);
-    if (whole) heap_keep(1);   /* the heap's free list is not guest memory: a polygon set that grows allocates twice */
+    ff7_native_take(&before, &r);
+    if (whole) ff7_native_heap_keep(1);   /* the heap's free list is not guest memory: a polygon set that grows allocates twice */
     for (int i = 0; i < NFN; i++) if (armed & USES(i)) ff7_override_remove(g_fn[i].va);
     g_lifted[f]();
     for (int i = 0; i < NFN; i++) if (armed & USES(i)) ff7_override_install(g_fn[i].va, g_target[i]);
-    take(&after);
-    put(&before);
-    if (whole) heap_keep(0);
+    ff7_native_take(&after, &r);
+    ff7_native_put(&before, &r);
+    if (whole) ff7_native_heap_keep(0);
     g_noemit = 0;
     run(f);
     g_noemit = noemit;
-    compare(f, &after, dead_lo, dead_hi, g_nrange, 1, "");
+    compare(f, &after, &r, r.n, dead_lo, dead_hi, 1, "");
     if (noemit && f == CULL) {
-        put(&before);
-        heap_keep(0);
+        ff7_native_put(&before, &r);
+        ff7_native_heap_keep(0);
         run(f);
         /* but the small block heap's head and page counters: the lifted run may have allocated a polygon group */
-        compare(f, &after, 0x007BCFD0u, 0x007BEFF8u, 1, 0, " (not built)");
+        compare(f, &after, &r, 1, 0x007BCFD0u, 0x007BEFF8u, 0, " (not built)");
     }
     g_checking = 0;
     if (++g_checks[f] % 2000 == 0 && f == TRANSFORM)

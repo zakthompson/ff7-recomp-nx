@@ -1674,6 +1674,60 @@ now runs at a GPU clock of 384 MHz, and at 460.8 while frames run late, as battl
   in boot 1 only: the third boot says whether `FF7_GL_BOCACHE=0` or `FF7_GL_LOAD_DRAIN=0` is the way back. Task 32: the mesh's textures in
   about 1 s, clean ways out each time, and no wrong texture; the numbers go to "The driver's buffers".
 
+### Q-S1c-19: towns at 60: the background tiles and the matrix functions in native code (Tasks 34 and 35; lighting on; FF7_PERF=1; one boot, a second only if something looks wrong; about 12 minutes)
+
+Status: **open** (queued 2026-12-22, S1c loading stops Tasks 34 and 35). Handheld, no overclock. When: on the next card built at or after the
+Task 35 commit; after Q-S1c-18, or with it on one card (then this boot comes last, as its setting changes what Q-S1c-18 measures).
+
+Why: in Kalm a drawn frame cost the game thread about 14.8 ms and an undrawn one 10.2 (Q-S1c-17's log), so the town did not hold 60.
+Task 34 makes the background's tiles in native code (`FF7_FIELD_NATIVE`), Task 35 the matrix functions of the models. Both give the
+same results to the bit in the Mac's comparisons, which say nothing about the console's time. Expected: 1.5-2.5 ms less for the tiles,
+2-3 for the matrices. Aim: `work` at 11 ms or less in the native turns.
+- **Build (Claude, at queue time; heavy, run it alone):** as Q-S1c-17's build line, from a fresh Switch 1 kit made at or after the
+  Task 35 commit (the same `--out build/q-switch1`: the lift is reused). No shader and no other card file changed for these tasks.
+- **Card (Claude, over FTP):** as Q-S1c-17's card step (the world map save in slot 2, the logs moved aside, the copies kept).
+  `config/env.txt`: `FF7_PERF=1` and `FF7_FIELD_NATIVE=alt`; no other `FF7_*` test line.
+- **The tester's steps.** Q-S1c-17's safety rules: no save state on the map, never save over slot 1 or slot 2, no docking during the boot.
+  Advanced lighting on.
+
+  | Boot | Setting | Who sets it |
+  |---|---|---|
+  | 1 | `FF7_FIELD_NATIVE=alt` | Claude, over FTP |
+  | 2, only if something looked wrong | `FF7_FIELD_NATIVE=0` | Claude, over FTP |
+
+  **What the screen shows.** Top left a small label, `Game code: NATIVE` or `Game code: LIFTED` (the old code); it changes by itself every 10
+  seconds, everywhere in the game. That is the test, not a fault. At a change of place the screen goes black, or the old picture stands
+  still, for up to a few seconds, and the label may stand still with it. Leave the console alone then. HOME is safe wherever the player
+  can walk, not on a black screen or during a load. Docking is not safe in this boot.
+  1. Continue, **slot 2**, OK (A) until the player can move, walk **down** first, then into the town (Kalm).
+  2. **Stay near the entrance:** further in, the story of this save starts and does not let the player out. No houses. Stand still at the
+     entrance for a minute, so that each kind of turn comes three times. Then walk to and fro near the entrance for another.
+     Look at the picture when the label changes: a gap, a line or a flicker in the background, a piece of it in the wrong place, and people with a
+     limb in the wrong place or turned wrongly. Say in which turn (NATIVE or LIFTED), and whether one of them feels smoother.
+  3. Leave the town. On the map walk for 20 seconds, and fight one battle: the party's and the enemies' limbs, in both turns (Task 35).
+  4. Quit to launcher from the map. Play again, Continue, **slot 1**: walk through three Midgar screens and back. Stand still in each for 20
+     seconds, so that both turns come. Look at the background as in step 2, at its moving parts too (lights, steam, signs), and at anything
+     drawn in front of Cloud (pillars, pipes).
+  5. Quit to launcher, Exit, ftpd, "done".
+  Something wrong in the NATIVE turns only: say where; Claude sets boot 2's line, and the same place once more.
+- **What Claude reads** (Task 34's strings checked against `src/host/ff7_field_native.c`, `src/nx/nx_perf.c` and `tools/nx/perf_report.py` on
+  2026-12-22; Task 35 adds its own):
+  - ff7.log, once a start: `[field] FF7_FIELD_NATIVE=alt: a field's background tiles run natively and as lifted, in turns of 10 s, the native
+    code first`. In the first field: `[field] background tiles: 2 of 2 functions native, the game's own code`. Then every 10 s
+    `[field] FF7_FIELD_NATIVE=alt: from here the lifted code`, `... the native code`.
+  - Not expected without a mod's hext: `[field] 0x006465FB is not native: ...` or `0x006464BA`, `[field] the call ...`, `[field] a tile outside of the
+    page lists ...`, `[field] page <n>: its vertices overlap ...`. The last two are safe: the picture is right, only slower.
+  - nx.log, the `nx: perf: mode 0` lines: `| field tiles <n> <ms> models <n>/<parts> <ms> draw <ms> undrawn <ms>`, and at the end `| native
+    on|off|mixed`. Kalm: tiles about 1,450. In the `off` windows `tiles` about 2-3 ms and `models` 5-7 are expected; in the `on` ones `tiles`
+    under 1, `undrawn` under 10. A tile's record in memory is 4 KB long, and native code has to walk through them too: if `tiles` stays
+    over 1 ms in the `on` windows, look there first (fetching ahead).
+  - `tools/nx/perf_report.py logs/nx.log` ends in `native code in turns (FF7_FIELD_NATIVE=alt)`: per mode, native against lifted, `work`
+    (the median window's), `tiles`, `models`, `draw` and `undrawn`; half the windows hold both turns and are left out. `work` counts the undrawn frames inside an interval too: compare `undrawn` first.
+- **After the last boot (Claude):** put back `config/env.txt` and the card's `save00.ff7`.
+- **Pass:** no fault in the picture that is in the NATIVE turns only, and `work` at 11 ms or less in Kalm's native windows without undrawn
+  frames. The numbers go to `docs/NX_NOTES.md` ("A field's background tiles in native code"). If `models` is mostly `draw`, FFNx's
+  uniforms per draw come next.
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title

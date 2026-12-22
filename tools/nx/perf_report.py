@@ -31,6 +31,7 @@ matches (exclusive). Exit 0, or 2 when there are no perf lines.
 import argparse
 import math
 import re
+import statistics
 import sys
 
 STAT = r"(?:-/-|[\d.]+/[\d.]+)"
@@ -429,10 +430,11 @@ def field_text(g):
 
 
 def native_turns(rows):
-    """FF7_FIELD_NATIVE=alt: the two turns side by side per mode, from the windows that had one of them only"""
+    """FF7_FIELD_NATIVE=alt: the two turns side by side per mode, from the windows that had one of them only. work: the median
+    window's, which a window with a load in it does not move"""
     if not rows:
         return []
-    out = ["native code in turns (FF7_FIELD_NATIVE=alt): mode turn windows frames | work an interval | tiles models draw undrawn, ms"]
+    out = ["native code in turns (FF7_FIELD_NATIVE=alt): mode turn windows frames | median work an interval | tiles models draw undrawn, ms"]
     for mode in sorted({r[0] for r in rows}):
         for turn, name in (("on", "native"), ("off", "lifted")):
             ws = [r for r in rows if r[0] == mode and r[1] == turn]
@@ -441,7 +443,7 @@ def native_turns(rows):
                 continue
             fields = [r[4] for r in ws if r[4]]
             a = field_avg(fields) if fields else {}
-            out.append(f"  {mode} {name} {len(ws)} {frames} | {sum(r[2] * r[3] for r in ws) / frames:.1f} | " +
+            out.append(f"  {mode} {name} {len(ws)} {frames} | {statistics.median(r[3] for r in ws):.1f} | " +
                        " ".join(fmt(a.get(k)) for k in ("tiles_ms", "models_ms", "draw_ms", "undrawn_ms")))
     mixed = sum(1 for r in rows if r[1] == "mixed")
     return out + ([f"  {mixed} window(s) with both left out"] if mixed else [])

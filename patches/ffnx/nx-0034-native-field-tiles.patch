@@ -1,0 +1,61 @@
+diff --git a/src/ff7/field/background.cpp b/src/ff7/field/background.cpp
+index 1e91b417..6ec20dba 100644
+--- a/src/ff7/field/background.cpp
++++ b/src/ff7/field/background.cpp
+@@ -32,6 +32,8 @@
+ #include "utils.h"
+ #include "camera.h"
+ 
++#include "ff7_field_native.h"   // FF7Recomp nx-0034 (FF7_FIELD_NATIVE): the game's add_page_tile in native code
++
+ #include <functional>
+ 
+ namespace ff7::field
+@@ -65,6 +67,9 @@ namespace ff7::field
+         if(*ff7_externals.field_special_y_offset > 0 && bg_position.y <= 6)
+             initial_pos.y -= field_bg_multiplier * (*ff7_externals.field_special_y_offset);
+ 
++        ff7_tile_run tile_run;   // FF7Recomp nx-0034
++        const bool native_tiles = ff7_field_tiles_begin(&tile_run, (uint32_t)ff7_externals.add_page_tile);
++
+         for(int i = 0; i < *ff7_externals.field_layer1_tiles_num; i++)
+         {
+             uint32_t tile_index = (*ff7_externals.field_layer1_palette_sort)[i];
+@@ -72,9 +77,13 @@ namespace ff7::field
+ 
+             tile_position.x = initial_pos.x + field_bg_multiplier * layer1_tiles[tile_index].x;
+             tile_position.y = initial_pos.y + field_bg_multiplier * layer1_tiles[tile_index].y;
++            if(native_tiles && ff7_field_tile(&tile_run, tile_position.x, tile_position.y, 0.9997, layer1_tiles[tile_index].u,
++                                              layer1_tiles[tile_index].v, layer1_tiles[tile_index].palette_index, layer1_tiles[tile_index].page))
++                continue;   // FF7Recomp nx-0034
+             ff7_externals.add_page_tile(tile_position.x, tile_position.y, 0.9997, layer1_tiles[tile_index].u,
+                                         layer1_tiles[tile_index].v, layer1_tiles[tile_index].palette_index, layer1_tiles[tile_index].page);
+         }
++        if(native_tiles) ff7_field_tiles_end(&tile_run);   // FF7Recomp nx-0034
+     }
+ 
+     void field_layer2_pick_tiles(short bg_position_x, short bg_position_y)
+@@ -99,6 +108,9 @@ namespace ff7::field
+         if(*ff7_externals.field_special_y_offset > 0 && bg_position.y <= 8)
+             initial_pos.y -= (*ff7_externals.field_special_y_offset) * field_bg_multiplier;
+ 
++        ff7_tile_run tile_run;   // FF7Recomp nx-0034
++        const bool native_tiles = ff7_field_tiles_begin(&tile_run, (uint32_t)ff7_externals.add_page_tile);
++
+         for(int i = 0; i < *ff7_externals.field_layer2_tiles_num; i++)
+         {
+             uint32_t tile_index = (*ff7_externals.field_layer2_palette_sort)[i];
+@@ -118,9 +130,13 @@ namespace ff7::field
+             if(layer2_tiles[tile_index].use_fx_page && layer2_tiles[tile_index].blend_mode == 2) page += 14;
+             if(layer2_tiles[tile_index].use_fx_page && layer2_tiles[tile_index].blend_mode == 3) page += 18;
+ 
++            if(native_tiles && ff7_field_tile(&tile_run, tile_position.x, tile_position.y, layer2_tiles[tile_index].z, layer2_tiles[tile_index].u,
++                                              layer2_tiles[tile_index].v, layer2_tiles[tile_index].palette_index, page))
++                continue;   // FF7Recomp nx-0034
+             ff7_externals.add_page_tile(tile_position.x, tile_position.y, layer2_tiles[tile_index].z, layer2_tiles[tile_index].u,
+                                         layer2_tiles[tile_index].v, layer2_tiles[tile_index].palette_index, page);
+         }
++        if(native_tiles) ff7_field_tiles_end(&tile_run);   // FF7Recomp nx-0034
+     }
+ 
+     void field_layer3_shift_tile_position(vector2<float>* tile_position, vector2<float>* bg_position, int layer3_width, int layer3_height)

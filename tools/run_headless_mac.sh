@@ -78,6 +78,10 @@
 #   FF7_WORLD_NATIVE_CHECK=<n> (S1c Task 22, src/host/ff7_world_native.c; passed to the runner): the native terrain functions
 #   run lifted too and are compared, with all of the guest's memory at every n-th call (25 is a good n; about 100 ms a
 #   frame); a difference fails the run. FF7_WORLD_NATIVE=0 runs the lifted ones.
+#   FF7_FIELD_NATIVE_CHECK=<n> (S1c Task 34, src/host/ff7_field_native.c; passed to the runner): in every --m3 run, each n-th
+#   native call for a field's background tiles runs lifted too and is compared (5 is a good n, 1 for "field", which draws only a
+#   few frames of its field); a difference fails the run, and so does a "field" run without a comparison.
+#   FF7_FIELD_NATIVE=0 runs the lifted ones, alt both in turns.
 #
 # THE TIME CYCLE RUN (the Echo-S Play crash):   bash tools/run_headless_mac.sh --ffnx --time-cycle [--all-bases]
 #   --m3 time_cycle (the field run, src/ffnx_port/test_m3.cpp) with enable_time_cycle = true, frames_per_minute = 1 and a
@@ -417,6 +421,14 @@ check_m3() {
     ! grep -qE '^\[soak\] FAIL' "$LOG" || why+=("[soak] FAIL")
     grep -E '^\[soak\] ' "$LOG" | sed 's/^/[run_headless_mac]   /'
   fi
+  # S1c Task 34: the field tiles' native code said its state, and where it was checked nothing differed
+  grep -qE '^\[field\] FF7_FIELD_NATIVE=' "$LOG" || why+=("no '[field] FF7_FIELD_NATIVE=' line")
+  ! grep -qE '^\[field\] check: .* DIFFERENT' "$LOG" || why+=("the native field tiles differ from the lifted ones")
+  if [ -n "${FF7_FIELD_NATIVE_CHECK:-}" ] && [ "$M3" = field ]; then
+    grep -qE '^\[field\] check: calls compared: ' "$LOG" || why+=("no '[field] check: calls compared' line")
+  fi
+  { grep -E '^\[field\] (FF7_FIELD_NATIVE|background|0x)' "$LOG" | sed 's/^/[run_headless_mac]   /'; } || true
+  { grep -E '^\[field\] check: calls compared: ' "$LOG" | tail -n 1 | sed 's/^/[run_headless_mac]   /'; } || true
   if [[ "$M3" = worldmap* ]]; then   # S1c Task 19
     grep -qE '^\[m3-test\] world map: mode 2, map type [0-9]+, progress ' "$LOG" || why+=("no '[m3-test] world map:' line")
     ! grep -qF 'runs interpreted' "${LOG%.log}.FFNx.log" || why+=("FFNx.log: a function runs interpreted")

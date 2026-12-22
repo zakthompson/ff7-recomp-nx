@@ -28,3 +28,8 @@ target_link_libraries(ff7_headless PRIVATE ff7_core)
 add_executable(ff7_world_native_test test_world_native.c)
 target_link_libraries(ff7_world_native_test PRIVATE ff7_core)
 target_compile_options(ff7_world_native_test PRIVATE -O2 -fno-strict-aliasing)
+
+# src/host/ff7_field_native.c in the same way (the field_native step), on the background tiles of the install's own fields.
+add_executable(ff7_field_native_test test_field_native.c)
+target_link_libraries(ff7_field_native_test PRIVATE ff7_core)
+target_compile_options(ff7_field_native_test PRIVATE -O2 -fno-strict-aliasing)

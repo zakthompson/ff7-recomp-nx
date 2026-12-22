@@ -464,6 +464,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_WORLDMESH_MERGE` | 1 | A mod's external world mesh: neighbouring pieces with the same texture are drawn as one (`patches/ffnx/nx-0030`, `src/host/ff7_world_merge.h`). `0`: every piece is a draw of its own, in the files' order. Anything else: the default, with a note. One line names the state; one more per load counts the pieces that may be joined. Both consoles. |
 | `FF7_WORLDMESH_KEEP` | 1 | A mod's external world mesh stays loaded when the world map is left, and is used again at the next visit if that asks for the same files (`patches/ffnx/nx-0031`, `src/host/ff7_world_keep.h`). `0`: it is unloaded, and loaded again at every return. Anything else: the default, with a note. One line names the state; each load, stay, use, refusal and drop is one more. Both consoles. |
 | `FF7_WORLD_NATIVE` | 1 | The world map's terrain transform (`0x751EFC`'s inner functions) runs in native code instead of the lifted x87 code, with the same results to the bit (`src/host/ff7_world_native.c`). `0`: the lifted functions. Anything else: the default, with one line. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
+| `FF7_FIELD_NATIVE` | 1 | A field's background tiles are taken and made into vertices in native code instead of the lifted functions, with the same results to the bit (`src/host/ff7_field_native.c`, `patches/ffnx/nx-0034`; "A field's background tiles in native code", below). `0`: the lifted functions. `alt` (test builds): both, in turns of 10 s, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
 | `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
@@ -832,7 +833,40 @@ FFNx's drawing, and it adds up every game frame between two drawn ones. So mode 
 - `draw`: FFNx's time in those parts (`ff7gl_field_78`). With Advanced lighting its shadow pass runs later, in the flip,
   and is in none of these.
 - `undrawn`: the average work of a frame the catch-up did not draw; `-` when every frame was drawn.
-The first three are averages per game frame, drawn or not. `tools/nx/perf_report.py` sums them per mode.
+The first three are averages per game frame, drawn or not. `tools/nx/perf_report.py` sums them per mode. With
+`FF7_FIELD_NATIVE=alt` every mode's line ends in `| native on|off|mixed`, whose turn it was, and the report sets the two
+side by side.
+
+A field's background tiles in native code (`FF7_FIELD_NATIVE`, S1c Task 34, `src/host/ff7_field_native.c`). Each frame the PC
+game takes every tile of the field's picture, on the screen or not (1,464 in Kalm, up to about 2,500), into 42 page lists, then makes
+four vertices of each. Both functions work out a tile's address again for every value they copy: lifted, 1,500 to 1,900
+instructions a tile. Now native, with the lift's arithmetic:
+- `0x6464BA`, one tile into its list, for the picture's two main layers: FFNx's own layer functions call it directly
+  (`patches/ffnx/nx-0034`), without the bridge to the guest. Layers 3 and 4 still go through the bridge.
+- `0x6465FB`, the lists into vertices. What it calls of the game (`0x676578`, `0x66E272`: room for the vertices) runs as it is.
+- They leave what the lifted functions leave: memory, registers, flags, the x87 stack, and the dead stack below `esp`. Of two
+  different not-a-numbers in one sum either may be kept: that is up to the compiler of the lift, too.
+- They are in place only while `0x640F22` runs (its one call, at `0x63A6D4`, is hooked). Before each run the guest's code of the
+  three functions is compared, by hash, with the game's own. Other code, a hooked call inside, or a function replaced by
+  someone else: it runs as before, with one `[field] ... is not native` line.
+- No size is assumed. A 257th tile for a page, or a page the game does not have, goes through the game's function, and vertices laid
+  over what they are made from are made in the game's own order; one line each.
+- Tests: `ff7_field_native_test` (`tests/headless/`, a step of `tools/nx_check.sh`) runs both ways the tiles of every field in the
+  install's `flevel.lgp`, and random ones; `FF7_FIELD_NATIVE_CHECK=<n>` does it inside a headless run, every n-th call, with all
+  of the guest's memory compared.
+
+In the console's compile a tile now takes 59 or 63 instructions for its vertices (by the kind of page; 1,181 and 1,546 lifted) and
+about 57 to go into its list (314 lifted, and the bridge's call around them). Instructions per frame of the Mac's headless run
+at 60 FPS, the whole process:
+
+| Field | Tiles | Lifted | Native |
+|---|---|---|---|
+| Kalm | 1,445 | 9.26 M | 5.87 M |
+| Kalm, Advanced lighting | 1,445 | 10.95 M | 7.57 M |
+| a house in Kalm | 400 | 3.76 M | 2.84 M |
+
+The time on Switch 1 is not measured yet (console check: Q-S1c-19); 1.5 to 2.5 ms a frame less are expected in Kalm. A tile's
+record in memory is 4 KB long, so walking through them all costs cache misses too, which these counts do not show.
 
 The headless world map run: `FF7_WORLDMAP_SAVE=<save file, slot 1 on the world map> bash tools/run_headless_mac.sh --m3
 worldmap`, with `FF7_WORLDMAP_PROFILE=<profile.xml>` and the mod's FFNx options in `FF7_FFNX_TOML_SET` for a mod. It
