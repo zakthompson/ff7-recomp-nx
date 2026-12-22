@@ -322,7 +322,8 @@ int ff7r_perf_hitch_take(char *buf, size_t n)
 
 /* ---- the render thread's and the feeder's numbers (relaxed atomics, collected at the window's end) ---- */
 enum { RS_N, RS_SUM, RS_MAX, RS_BYTES, RS_FIELDS };
-enum { RT_SUBMIT, RT_FLIP, RT_CMDS, RT_TEX, RT_UPD, RT_SHADER, RT_PROG, RT_SWAP, RT_FINISH, RT_TBUF, RT_KINDS };
+enum { RT_SUBMIT, RT_FLIP, RT_CMDS, RT_TEX, RT_UPD, RT_SHADER, RT_PROG, RT_SWAP, RT_FINISH, RT_TBUF, RT_BO_HIT, RT_BO_MADE, RT_BO_DEL,
+       RT_KINDS };
 static _Atomic uint64_t g_rt[NX_PERF_MODES][RT_KINDS][RS_FIELDS];
 static _Atomic uint32_t g_rt_present[NX_PERF_MODES][NX_PERF_PRESENT];   /* swap-to-swap intervals per bucket */
 static uint64_t g_rt_swapped;        /* render thread only: the last swap's end (0: none yet) */
@@ -490,6 +491,9 @@ int ff7r_perf_window_text(char *buf, size_t n)
         collect_io(&m->shader_rt, g_rt[s][RT_SHADER]);
         collect_io(&m->prog_rt, g_rt[s][RT_PROG]);
         collect_io(&m->tbuf_rt, g_rt[s][RT_TBUF]);
+        collect_io(&m->bo_hit, g_rt[s][RT_BO_HIT]);
+        collect_io(&m->bo_made, g_rt[s][RT_BO_MADE]);
+        collect_io(&m->bo_del, g_rt[s][RT_BO_DEL]);
         collect_stat(&m->swap, g_rt[s][RT_SWAP]);
         collect_stat(&m->finish, g_rt[s][RT_FINISH]);
         for (int b = 0; b < NX_PERF_PRESENT; b++)
@@ -777,6 +781,17 @@ void ff7r_perf_audio_underrun(void)
 {
     if (!on_acquire()) return;
     atomic_fetch_add_explicit(&g_au_under, 1, memory_order_relaxed);
+}
+
+/* The OpenGL driver's buffers (src/nx/libdrm_nouveau/source/nouveau.c). us_of cuts each call to whole us; a call is 100 us
+ * and more in the nv service, so what is lost is what costs nothing. */
+uint64_t ff7r_perf_bo_begin(void) { return on_acquire() ? ff7r_perf_ticks() : 0; }
+
+void ff7r_perf_bo(int kind, uint64_t t0, uint64_t bytes)
+{
+    if (!t0 || kind < 0 || kind >= FF7R_PERF_BO_KINDS) return;
+    static const int to[FF7R_PERF_BO_KINDS] = { RT_BO_HIT, RT_BO_MADE, RT_BO_DEL };
+    rt_add(to[kind], us_since(t0), 1, bytes);
 }
 
 void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b)

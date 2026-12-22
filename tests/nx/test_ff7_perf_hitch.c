@@ -236,6 +236,19 @@ int main(void)
         CHECK(HAS(win, " | tbuf+ 2 8.0MB 3.5ms") || HAS(win, " | tbuf+ 2 8.0MB 3.4ms"));
         CHECK(ff7r_perf_window_text(win, sizeof win) >= 0 && !HAS(win, "tbuf+"));   /* taken: the next window has none */
     }
+    /* S1c Task 32: the OpenGL driver's buffers, out of the pool, made and deleted, each by its own time; a call that began
+     * while perf was off (t0 0) is dropped */
+    {
+        char win[8192];
+        at_ms(t + 4); uint64_t t0 = ff7r_perf_bo_begin();
+        at_ms(t + 5); ff7r_perf_bo(FF7R_PERF_BO_MISS, t0, 1u << 20); t0 = ff7r_perf_bo_begin();
+        at_ms(t + 5.5); ff7r_perf_bo(FF7R_PERF_BO_HIT, t0, 2u << 20); t0 = ff7r_perf_bo_begin();
+        at_ms(t + 7.5); ff7r_perf_bo(FF7R_PERF_BO_DEL, t0, 0);
+        ff7r_perf_bo(FF7R_PERF_BO_DEL, 0, 0);
+        CHECK(ff7r_perf_window_text(win, sizeof win) > 0);
+        CHECK(HAS(win, " | bo hit 1 2.0MB 0.5ms made 1 1.0MB 1.0ms del 1 2.0ms\n") || HAS(win, " | bo hit 1 2.0MB 0.5ms made 1 1.0MB 1.0ms del 1 1.9ms\n"));
+        CHECK(ff7r_perf_window_text(win, sizeof win) >= 0 && !HAS(win, " | bo hit"));
+    }
     /* S1c Task 33 (FFNx nx-0032, bgfx nx-0009): a load frame that waits for its texture uploads. The wait comes after the
      * bgfx::frame that sent it: it is added to the load's own frame, and the next frame begins after it. The empty render
      * frame sent for the wait is never presented: it is known, with nothing in it, so the hitch does not wait for it.

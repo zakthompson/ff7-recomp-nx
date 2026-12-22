@@ -134,6 +134,31 @@ endif()
 add_library(nx_thread_detach OBJECT nx_thread_detach.c)
 target_compile_options(nx_thread_detach PRIVATE -O1 -g -Wall -Werror)
 
+# nx_drm_nouveau (Switch 1's game NRO, S1c Task 32): our changed copy of the file of libdrm_nouveau that makes the OpenGL
+# driver's buffers, with their pool (FF7_GL_BOCACHE, nx_gl_bocache.h). It must reach the link as an object file: it defines
+# every symbol of the archive's nouveau.o, so the linker has no reason to take that one (tests/nx/test_gl_driver_object.py
+# reads the link map). The archive's other objects share its structures, so the archive must be the version the copy was
+# made from: another one stops here. The bring-up NRO keeps the archive's own.
+set(_ff7nx_drm_obj)
+if(FF7NX_CONSOLE STREQUAL "switch1")
+  set(_drm "${DEVKITPRO}/portlibs/switch/lib/libdrm_nouveau.a")
+  set(_drm_sha 2ee6a72d62c9ef28510572c897afd55f71f505309b58adeb2a94fd67176195e6)   # switch-libdrm_nouveau 1.0.1-2
+  if(NOT EXISTS "${_drm}")
+    message(FATAL_ERROR "${_drm} is missing (dkp-pacman -S switch-mesa)")
+  endif()
+  file(SHA256 "${_drm}" _drm_got)
+  if(NOT _drm_got STREQUAL _drm_sha)
+    message(FATAL_ERROR "${_drm} is not switch-libdrm_nouveau 1.0.1-2 (sha256 ${_drm_got}, not ${_drm_sha}): "
+            "src/nx/libdrm_nouveau/source/nouveau.c is that version's file with our changes. Make the changes again on the "
+            "new version's file, check the structures it shares with the archive's other objects, then change the sum here")
+  endif()
+  add_library(nx_drm_nouveau OBJECT libdrm_nouveau/source/nouveau.c nx_gl_bocache.c)
+  target_include_directories(nx_drm_nouveau PRIVATE libdrm_nouveau/include libdrm_nouveau/source
+                             "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host")
+  target_compile_options(nx_drm_nouveau PRIVATE -O2 -g -Wall -Werror)   # the library's own level
+  set(_ff7nx_drm_obj $<TARGET_OBJECTS:nx_drm_nouveau>)
+endif()
+
 # The build's version, for the game NRO and the bring-up: FFNx's pipeline cache key (src/ffnx_port/pipeline_cache.cpp: a
 # cache written by another build is not reused), the NRO's version, and the bring-up's HTTPS lines. This fork's own line:
 # cmake/ff7nx_version.cmake's git describe (a release tag nx-v<V> on the commit itself first, even beside its candidate's
@@ -249,7 +274,8 @@ if(FF7NX_GAME)
                "${CMAKE_CURRENT_SOURCE_DIR}/nx_stub_launcher.c" "${FF7_ROOT}/src/launcher/nx_launcher_brls.cpp" APPEND PROPERTY
                COMPILE_DEFINITIONS FF7NX_VERSION="${FF7NX_VERSION}")
 
-  add_executable(ff7-recomp-nx $<TARGET_OBJECTS:nx_game_main> $<TARGET_OBJECTS:nx_entry> $<TARGET_OBJECTS:nx_thread_detach>)
+  add_executable(ff7-recomp-nx $<TARGET_OBJECTS:nx_game_main> $<TARGET_OBJECTS:nx_entry> $<TARGET_OBJECTS:nx_thread_detach>
+                 ${_ff7nx_drm_obj})
   # ff7_core, ffnx and nx_game_platform call each other (ff7_core -> ff7_platform_* -> ff7_pad_finish, guest_mem and
   # the audio hooks; ff7_core <-> ffnx): one link group, scanned until nothing new resolves.
   # FFmpeg's libraries (when tools/build_ffmpeg_nx.sh has made the console's kit: FF7_HAVE_FFMPEG) go inside the group too, so

@@ -84,6 +84,21 @@ fi
 # threshold and the stop to the unit, never held, in a movie or after a save state, and the limit on frames that load for ever
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_load_drain.c" -o "$O/test_load_drain"
 "$O/test_load_drain"
+# src/nx/libdrm_nouveau/source/nouveau.c (our copy of the OpenGL driver's buffer code) and src/nx/nx_gl_bocache.c
+# (FF7_GL_BOCACHE, S1c Task 32) against stand-ins for libnx's nv calls and a small GPU (tests/nx/nv_host): the library's calls
+# with the knob at 0; no buffer out before the submission after its last use has passed, numbers that wrap or are missing, a
+# second channel; imported, exported and mapped ones; the caps, a full heap, a refusal; random loads whose every texture is
+# looked at; nothing left at the end. Then with the address sanitizer, and the threads' part with the thread sanitizer
+L="$ROOT/src/nx/libdrm_nouveau"
+bocache_build() {   # bocache_build <output> [compiler options]
+  local out="$1"; shift
+  "$CC" -O1 -g -Wall -Werror -Wno-unused-function "$@" -I"$ROOT/tests/nx/nv_host" -I"$L/include" -I"$L/source" -I"$ROOT/src/nx" -I"$ROOT/src/host" \
+    "$L/source/nouveau.c" "$ROOT/src/nx/nx_gl_bocache.c" "$ROOT/tests/nx/test_gl_bocache.c" -lpthread -o "$out"
+}
+bocache_build "$O/test_gl_bocache" -fsanitize=address,undefined
+"$O/test_gl_bocache"
+bocache_build "$O/test_gl_bocache_tsan" -fsanitize=thread
+"$O/test_gl_bocache_tsan" threads
 # src/host/ff7_light.h (patches/ffnx/nx-0027 and nx-0028: FFNx's lights on the CPU side): the world map's model lights under
 # an external mesh's camera; FF7_LIGHT_LEAN: the knob, its turns, which draws the lean program takes, its uniforms (the lean
 # formula against FFNx's), the light's box (whole texels, growth, what the camera sees)

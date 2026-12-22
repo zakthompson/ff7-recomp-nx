@@ -162,7 +162,7 @@ KIT_LICENSES_SWITCH2 = (
 KIT_LICENSES_SWITCH1 = (
     ("libnx/LICENSE.md", "tools/release/licenses/kit/libnx/LICENSE.md"),
     ("mesa/license.html", "tools/release/licenses/kit/mesa/license.html"),
-    ("libdrm/COPYING", "tools/release/licenses/kit/libdrm/COPYING"),   # libdrm_nouveau's source headers
+    ("libdrm/COPYING", "tools/release/licenses/kit/libdrm/COPYING"),   # libdrm_nouveau's source headers (ours too)
     ("deko3d/LICENSE", "tools/release/licenses/kit/deko3d/LICENSE"),
     ("nanovg-deko3d/LICENSE", "external/borealis/library/lib/extern/nanovg/deko3d/framework/LICENSE"),
 )
@@ -178,6 +178,7 @@ class KitConsole:
     pins: dict
     required_brls: tuple
     licences: tuple
+    required: tuple = ()   # the console's own objects, whatever the launcher
 
 
 _SWITCH1_PINS = {"z": LINKED_PINS["z"], "minizip": LINKED_PINS["minizip"], "curl": LINKED_PINS["curl"],
@@ -187,7 +188,10 @@ KIT_CONSOLES = {
     "switch2": KitConsole("libounce", LINKED_PINS, REQUIRED_RT_BRLS, KIT_LICENSES),
     # the Switch 1 launcher draws through deko3d, without SDL3 (S1b D1)
     "switch1": KitConsole("libnx", _SWITCH1_PINS, tuple(n for n in REQUIRED_RT_BRLS if n != "libSDL3.a"),
-                          KIT_LICENSES_COMMON + KIT_LICENSES_SWITCH1),
+                          KIT_LICENSES_COMMON + KIT_LICENSES_SWITCH1,
+                          # our copy of the OpenGL driver's buffer code (src/nx/CMakeLists.txt nx_drm_nouveau): without it
+                          # the link would take the archive's, which has no pool and knows no FF7_GL_BOCACHE
+                          ("nouveau.o", "nx_gl_bocache.o")),
 }
 assert set(KIT_CONSOLES) == set(consoles.KEYS)
 DKP_PREFIX = "dkp:"
@@ -320,9 +324,9 @@ def only_tokens(name, args, allowed):
 
 
 def check_required_rt(rt, console=consoles.DEFAULT):
-    """KitError unless the link's rt/ names (a dict or any container) can make the console's game NRO: REQUIRED_RT, and
-    the launcher's own entry (brls: KIT_CONSOLES[console].required_brls; stub: nx_stub_launcher.o)."""
-    need = list(REQUIRED_RT)
+    """KitError unless the link's rt/ names (a dict or any container) can make the console's game NRO: REQUIRED_RT, the
+    console's own objects, and the launcher's own entry (brls: KIT_CONSOLES[console].required_brls; stub: nx_stub_launcher.o)."""
+    need = list(REQUIRED_RT) + list(KIT_CONSOLES[console].required)
     if BRLS_ENTRY in rt:
         need += KIT_CONSOLES[console].required_brls
     elif STUB_ENTRY in rt:

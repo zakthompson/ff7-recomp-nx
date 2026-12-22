@@ -73,7 +73,11 @@ cmake -S "$ROOT/src/nx" -B "$OUT" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_
 # the launcher's targets per console: borealis on deko3d (switch1) or on Vulkan with SDL3 (switch2). The same list is in
 # tools/nx/build_nx.sh's --game (UI=...): a change to one list changes the other (S1b P21: two lists, older than S1b)
 if [ "$CONSOLE" = switch1 ]; then UI=(borealis ff7_launcher_ui); else UI=(borealis SDL3-static ff7_launcher_ui); fi
+# switch1's own object: the OpenGL driver's buffers (src/nx/CMakeLists.txt nx_drm_nouveau)
+DRM=(); [ "$CONSOLE" = switch1 ] && DRM=(nx_drm_nouveau)
 cmake --build "$OUT" --target ff7_core ffnx nx_game_platform nx_platform nx_entry nx_game_main nx_thread_detach bgfx \
-  ff7_launcher_core "${UI[@]}" \
+  ff7_launcher_core "${UI[@]}" ${DRM[@]+"${DRM[@]}"} \
   -- -k 0 || { echo "error: the kit build failed" >&2; exit 1; }
 "$PY" -I "$ROOT/tools/nx/make_kit.py" "$OUT" "$ROOT/build/kit" --console "$CONSOLE" ${FLAGS[@]+"${FLAGS[@]}"}
+# the kit's runtime block (what every player's link takes) holds our copy of the driver's buffer code, not the archive's
+[ "$CONSOLE" != switch1 ] || "$PY" -I "$ROOT/tests/nx/test_gl_driver_object.py" "$OUT/runtime-block/runtime.map"

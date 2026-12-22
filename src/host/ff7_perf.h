@@ -170,6 +170,12 @@ void ff7r_perf_interp(uint32_t va, uint64_t t0, uint64_t steps);
 /* The audio feeder (ff7_audio_out_audren.c): one 10 ms block mixed (t0 before the mix), an underrun. */
 void ff7r_perf_audio_mix(uint64_t t0);
 void ff7r_perf_audio_underrun(void);
+/* A buffer of the OpenGL driver's (src/nx/libdrm_nouveau, Switch 1), on bgfx's render thread: one out of the pool, one made
+ * (all of them with FF7_GL_BOCACHE=0), one deleted (into the pool or for good, with what had to go for it). begin: the t0 to
+ * give, 0 while perf is off. On the window's res line as "bo". */
+enum { FF7R_PERF_BO_HIT, FF7R_PERF_BO_MISS, FF7R_PERF_BO_DEL, FF7R_PERF_BO_KINDS };
+uint64_t ff7r_perf_bo_begin(void);
+void ff7r_perf_bo(int kind, uint64_t t0, uint64_t bytes);
 /* bgfx's render thread (installed as patches/bgfx/nx-0005's bgfx_nx_perf hook by FFNx's ff7rFrame; the numbers are
  * that patch's and nx-0006's). Begin/end pairs, then two single events. The swap and the glFinish (nx-0006) are
  * OpenGL ES only (Switch 1), inside the flip pair. */

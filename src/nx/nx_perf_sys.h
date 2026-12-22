@@ -41,6 +41,11 @@ void nx_perf_tring_setup(void);
  * game waits for their uploads at once (1, Switch 1's default), or in the next two frames, as before (0). nx_main, before
  * the game thread starts. Logs what it decided; Switch 2 (Vulkan) logs that it is ignored when set. */
 void nx_perf_ldrain_setup(void);
+/* FF7_GL_BOCACHE=0|1 (S1c Task 32, Switch 1; independent of FF7_PERF): the OpenGL driver's deleted buffers are kept and used
+ * again (1, Switch 1's default; src/nx/nx_gl_bocache.h), or made and destroyed for each texture upload, as the library does
+ * (0). nx_main, before the game thread starts (the driver reads it when it opens). Logs what it decided; Switch 2 (Vulkan)
+ * logs that it is ignored when set. */
+void nx_perf_bocache_setup(void);
 /* FF7_BATTLE_CLOCK=0|1|2 (S1c Task 14, Switch 1; independent of FF7_PERF): the battle clock policy (nx_perf.h
  * nx_bclk): handheld battles run at GPU 384 MHz (apm 0x00020004), boosted to 460.8 MHz (0x92220008) while frames run
  * late (2, Switch 1's default), or without the boost (1), or stock everywhere (0); stock outside battles and on every exit

@@ -399,6 +399,27 @@ def test_tbuf_part_of_the_res_line():
     assert "tbuf:" not in "\n".join(mod.report(r))
 
 
+def test_bo_part_of_the_res_line():
+    """S1c Task 32: the res line's optional "| bo hit ... made ... del ..." (the OpenGL driver's buffers) is summed over the
+    windows, after a tbuf or a kept part or alone; a log without it prints no such line"""
+    mod = load()
+    res = ("nx: perf: mode 0 res: tex+ 0 0.0MB 0ms (rt 0ms) upd 0 0.0MB 0ms prog+ 0 shader+ 0 0ms | io open 0 0.0ms stat 0 0.0ms "
+           "extract 0 0.0MB 0ms reads 0 0.0MB 0ms max 0ms decode 0 0ms{}")
+    mode = ("nx: perf: mode 0 n 100 undrawn 0 | work 6.0/9.0 limit 2.0 bgfx.frame 8.0/9.0 | rt submit 1.0/2.0 flip 1.0/2.0 "
+            "cmds 0.3/0.5 waitSubmit 2.0 | gpu -/- | draws 100")
+    interp = "nx: perf: mode 0 interp: 0 fn 0 calls 0 steps 0.0ms max 0.0ms"
+    r = mod.analyse([mode, res.format(" | bo hit 90 30.0MB 9.0ms made 10 4.5MB 6.0ms del 95 4.0ms"), interp,
+                     mode, res.format(" | tbuf+ 1 1.0MB 0.5ms | kept 2 3.5MB, aside 25.0MB | bo hit 0 0.0MB 0.0ms made 5 0.5MB 3.0ms del 0 0.0ms"),
+                     interp])
+    g = r["modes"][0]["-"]
+    assert g["bo"] == [90, 30.0, 9.0, 15, 5.0, 9.0, 95, 4.0] and g["tbuf_n"] == 1
+    out = "\n".join(mod.report(r))
+    assert ("driver buffers: 90 used again 30.0MB (0.10 ms each), 15 made 5.0MB (0.60 ms each), 95 deleted (0.04 ms each): "
+            "22 ms") in out
+    r = mod.analyse([mode, res.format(""), interp])
+    assert "driver buffers" not in "\n".join(mod.report(r))
+
+
 def test_hitch_drain():
     """S1c Task 33 (FF7_GL_LOAD_DRAIN): a load frame that waited for its texture uploads has "| drain n/MB/ms finish ms" on
     its first line; the report counts them, and a hitch without it reads as before"""

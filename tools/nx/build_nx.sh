@@ -161,6 +161,11 @@ case "$MODE" in
     bash "$ROOT/tests/nx/test_sdl_names.sh" --nx "$OUT/libffnx.a" | sed "s/^/== $NAME: /" \
       || { echo "== $NAME: FAILED: libffnx.a defines or references an SDL_* symbol" >&2; exit 1; }
     [ "$CONSOLE" = switch1 ] && a57_scan "$ELF"
+    # Switch 1: the OpenGL driver's buffer code in the ELF is ours (nx_drm_nouveau), not the archive's nouveau.o
+    if [ "$CONSOLE" = switch1 ]; then
+      python3 -I "$ROOT/tests/nx/test_gl_driver_object.py" "$OUT/ff7-recomp-nx.map" | sed "s/^/== $NAME: /" \
+        || { echo "== $NAME: FAILED: the OpenGL driver's buffer code is not ours alone" >&2; exit 1; }
+    fi
     if [ "$LAUNCHER" = brls ]; then
       echo "== $NAME: launcher brls, romfs $OUT/romfs ($(find "$OUT/romfs" -type f | wc -l | tr -d ' ') files)"
       # every XML the launcher loads, at the path borealis reads (romfs:/xml/<name>; Q-M4b-3 try 1)

@@ -325,7 +325,9 @@ ship no licence text, so the kit carries each project's own, from its repository
 ### libdrm_nouveau
 
 - Licence: MIT
-- Version: switch-libdrm_nouveau 1.0.1 *(runtime)*: Mesa's interface to the Switch's GPU driver
+- Version: switch-libdrm_nouveau 1.0.1 *(runtime)*: Mesa's interface to the Switch's GPU driver. One file of it,
+  `source/nouveau.c`, is a copy changed by this project (deleted buffers are kept and used again):
+  `src/nx/libdrm_nouveau/` in the source repository, with the notice kept and each change marked
 - Source: <https://github.com/devkitPro/libdrm_nouveau/tree/v1.0.1>
 - Text: kit `licenses/libdrm/COPYING` (the project ships no licence file: the MIT notices of its source headers,
   `source/nouveau.c`, `source/libdrm_lists.h` and `include/nouveau_drm.h`, quoted verbatim)

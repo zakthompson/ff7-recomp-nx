@@ -1,0 +1,88 @@
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index 575a6172c..05c0a5b59 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -45,6 +45,11 @@ extern "C" { int bgfx_nx_gl_load_drain = 0; }
+ // that data's bytes. Counted in Context::createTexture, on the API thread, so they are exactly the CreateTexture commands
+ // the next bgfx::frame hands to the render thread; read there, right before it.
+ extern "C" { uint32_t bgfx_nx_tex_made = 0; uint64_t bgfx_nx_tex_made_bytes = 0; }
++// ff7-recomp-nx nx-0010 (FF7_GL_BOCACHE, Switch 1's OpenGL ES): non-zero, the OpenGL renderer sends its commands (glFlush)
++// after every 32 uploads of texture data or 2 MB of them. The driver keeps the buffer it copied an upload from until it sends
++// its commands again and finds the copy done; its pool (src/nx/nx_gl_bocache.h) then has it for the uploads that follow. The
++// host sets it once, before the game thread starts; the renderer reads it at each upload. No other renderer reads it.
++extern "C" { int bgfx_nx_gl_upload_flush = 0; }
+ // ff7-recomp-nx nx-0006: the frame number the last Context::frame returned (the API thread writes it; the host reads it
+ // on that thread right after bgfx::frame). The render thread's submit event (4) carries the same number for the frame
+ // it renders, and each resource command is timed by type (20/21, a: its CommandBuffer::Enum), so the host can pair a
+diff --git a/src/renderer_gl.cpp b/src/renderer_gl.cpp
+index 02fad1724..d0af0743e 100644
+--- a/src/renderer_gl.cpp
++++ b/src/renderer_gl.cpp
+@@ -26,6 +26,8 @@ extern "C" int bgfx_nx_gl_bufring;
+ // ff7-recomp-nx nx-0008 (FF7_GL_TRANSIENT_RING): non-zero, each frame's transient buffer updates go through a ring
+ // (renderer_gl.h NxTransRingGL); read at each such update.
+ extern "C" int bgfx_nx_gl_tring;
++// ff7-recomp-nx nx-0010 (FF7_GL_BOCACHE): non-zero, the commands are sent after every 32 texture uploads or 2 MB of them.
++extern "C" int bgfx_nx_gl_upload_flush;
+ #endif // BX_PLATFORM_NX
+ 
+ namespace bgfx { namespace gl
+@@ -143,6 +145,29 @@ namespace bgfx { namespace gl
+ 		_ring = NULL;
+ 	}
+ 
++	// ff7-recomp-nx nx-0010 (FF7_GL_BOCACHE): the uploads of texture data since the commands were last sent for them
++	static uint32_t s_nxUploads     = 0;
++	static uint32_t s_nxUploadBytes = 0;
++
++	// _size bytes of texture data were given to OpenGL (one level, or a part of one)
++	static void nxUploaded(uint32_t _size)
++	{
++		if (0 == __atomic_load_n(&bgfx_nx_gl_upload_flush, __ATOMIC_RELAXED) )
++		{
++			return;
++		}
++
++		s_nxUploads++;
++		s_nxUploadBytes += _size;
++		if (32 <= s_nxUploads
++		||  (2<<20) <= s_nxUploadBytes)
++		{
++			GL_CHECK(glFlush() );
++			s_nxUploads     = 0;
++			s_nxUploadBytes = 0;
++		}
++	}
++
+ 	// ff7-recomp-nx nx-0008 (FF7_GL_TRANSIENT_RING): the slot of _ring that is current, made or grown to hold _need
+ 	// bytes; returns the bytes of storage it made (0: it held them already). Slot 0 starts as the buffer's own GL buffer,
+ 	// made full size at the buffer's creation and never drawn from: its storage is made again, smaller, at the first call.
+@@ -7140,6 +7165,9 @@ namespace bgfx { namespace gl
+ 								, data
+ 								) );
+ 						}
++#if BX_PLATFORM_NX
++						nxUploaded(convert ? width*height*4 : mip.m_size);   // ff7-recomp-nx nx-0010
++#endif // BX_PLATFORM_NX
+ 					}
+ 					else if (!computeWrite
+ 					     &&  !m_immutableStorage)
+@@ -7365,6 +7393,9 @@ namespace bgfx { namespace gl
+ 				, data
+ 				) );
+ 		}
++#if BX_PLATFORM_NX
++		nxUploaded(_mem->size);   // ff7-recomp-nx nx-0010
++#endif // BX_PLATFORM_NX
+ 
+ 		if (!convert
+ 		&&  unpackRowLength)
+@@ -9333,6 +9364,8 @@ namespace bgfx { namespace gl
+ 			nxTransPerf(24, 0, 0);
+ 			GL_CHECK(glFinish() );
+ 			nxTransPerf(25, 0, 0);
++			s_nxUploads     = 0;   // ff7-recomp-nx nx-0010: they are sent, and copied
++			s_nxUploadBytes = 0;
+ 		}
+ 		++s_nxBufFrame;   // ff7-recomp-nx nx-0007: the next frame's first dynamic update moves each ring on
+ #endif // BX_PLATFORM_NX

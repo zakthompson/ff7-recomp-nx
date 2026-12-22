@@ -215,6 +215,10 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
         outf(&o, " | tbuf+ %u %.1fMB %.1fms", (unsigned)m->tbuf_rt.n, mb(m->tbuf_rt.bytes), ms(m->tbuf_rt.sum_us));
     if (m->tex_kept.n || m->tex_aside)
         outf(&o, " | kept %u %.1fMB, aside %.1fMB", (unsigned)m->tex_kept.n, mb(m->tex_kept.bytes), mb(m->tex_aside));
+    if (m->bo_hit.n || m->bo_made.n || m->bo_del.n)
+        outf(&o, " | bo hit %u %.1fMB %.1fms made %u %.1fMB %.1fms del %u %.1fms", (unsigned)m->bo_hit.n, mb(m->bo_hit.bytes),
+             ms(m->bo_hit.sum_us), (unsigned)m->bo_made.n, mb(m->bo_made.bytes), ms(m->bo_made.sum_us), (unsigned)m->bo_del.n,
+             ms(m->bo_del.sum_us));
     /* the interpreter: the most expensive functions first */
     char calls[16], steps[16];
     nx_perf_count_text(m->interp.n, calls, sizeof calls);

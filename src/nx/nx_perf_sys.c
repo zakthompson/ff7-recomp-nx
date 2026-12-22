@@ -20,6 +20,9 @@
  *     update through a ring of 3 GL buffers while bgfx_nx_gl_tring (patches/bgfx/nx-0008) is set: set once here;
  *   - FF7_GL_LOAD_DRAIN (Switch 1; independent of FF7_PERF; default 1): FFNx waits for a load's texture uploads inside
  *     the load frame while bgfx_nx_gl_load_drain (patches/bgfx/nx-0009) is set: set once here;
+ *   - FF7_GL_BOCACHE (Switch 1; independent of FF7_PERF; default 1): the driver keeps its deleted buffers while
+ *     nx_gl_bocache (nx_gl_bocache.h) is set, and bgfx sends the uploads it has every 32 or 2 MB while
+ *     bgfx_nx_gl_upload_flush (patches/bgfx/nx-0010) is: both set once here;
  *   - FF7_BATTLE_CLOCK (S1c Task 14, Switch 1; independent of FF7_PERF; default 2): the battle clock policy. The game
  *     thread decides each drawn frame which configuration the battle wants (nx_perf.h nx_bclk: the battle count above,
  *     and whether the frame was late, from its interval and the frame limiter's stamps) and publishes it in one atomic;
@@ -31,6 +34,7 @@
  * than the pump (and nx_main's exit paths, on the same main thread), holds a service past an exit path, makes a thread
  * or runs at exit. */
 #include "nx_frames.h"
+#include "nx_gl_bocache.h"
 #include "nx_log.h"
 #include "nx_perf.h"
 #include "nx_perf_sys.h"
@@ -558,6 +562,47 @@ void nx_perf_ldrain_setup(void)
                 FF7_LD_TEXTURES, (unsigned)(FF7_LD_BYTES >> 20));
     else
         nx_logf("nx: perf: load drain: FF7_GL_LOAD_DRAIN=0: off: the two frames after a load wait for its texture uploads");
+#endif
+}
+
+/* ---- FF7_GL_BOCACHE: the OpenGL driver's deleted buffers are used again (Switch 1) ---- */
+
+/* nx_gl_bocache (nx_gl_bocache.h): read by the driver's part of the port, src/nx/libdrm_nouveau/source/nouveau.c.
+ * patches/bgfx/nx-0010 (bgfx.cpp): non-zero, bgfx sends its commands after every 32 texture uploads or 2 MB of them, so
+ * that the buffers they were copied from come back while the load still runs */
+#ifndef __SWITCH2__
+extern int bgfx_nx_gl_upload_flush;
+#endif
+
+void nx_perf_bocache_setup(void)
+{
+    const char *e = getenv("FF7_GL_BOCACHE");
+#ifdef __SWITCH2__
+    if (e && *e)
+        nx_logf("nx: perf: bocache: FF7_GL_BOCACHE=%s: ignored: Switch 2 renders with Vulkan (another driver)", e);
+#else
+    int v = NX_PERF_BOCACHE_DEFAULT;
+    const char *how = " (Switch 1's default)";
+    if (!e || !*e) {
+        how = " (unset: Switch 1's default)";
+    } else {
+        v = nx_perf_bufring_parse(e);
+        if (v < 0) {
+            nx_logf("nx: perf: bocache: FF7_GL_BOCACHE=%s: not understood (0 or 1)", e);
+            v = NX_PERF_BOCACHE_DEFAULT;
+        } else {
+            how = "";
+        }
+    }
+    nx_gl_bocache = v;
+    __atomic_store_n(&bgfx_nx_gl_upload_flush, v, __ATOMIC_RELAXED);
+    if (v)
+        nx_logf("nx: perf: bocache: FF7_GL_BOCACHE=1%s: the OpenGL driver keeps deleted buffers and uses them again (up to %u MB "
+                "of upload buffers and %u MB of textures, %u of each; none with under %u MB of the heap free)", how,
+                (unsigned)(NX_BOC_CAP_STAGING >> 20), (unsigned)(NX_BOC_CAP_TEXTURE >> 20), NX_BOC_CAP_COUNT,
+                (unsigned)(NX_BOC_RESERVE >> 20));
+    else
+        nx_logf("nx: perf: bocache: FF7_GL_BOCACHE=0: off: the OpenGL driver makes and destroys a buffer for each texture upload");
 #endif
 }
 

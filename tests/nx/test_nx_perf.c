@@ -94,6 +94,15 @@ static int test_res_io_lines(void)
     m->tex_kept = (nx_perf_io){ 0 };                 /* only kept ones aside: said too (the memory they hold) */
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     CHECK(HAS(buf, "decode 1 26ms | kept 0 0.0MB, aside 25.0MB\n"));
+    /* the OpenGL driver's buffers (S1c Task 32): last on the line; with the pool off only made and deleted ones */
+    nx_perf_io_add(&m->bo_made, 700, 4096);
+    nx_perf_io_add(&m->bo_made, 600, 1u << 20);
+    nx_perf_io_add(&m->bo_del, 400, 0);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "aside 25.0MB | bo hit 0 0.0MB 0.0ms made 2 1.0MB 1.3ms del 1 0.4ms\n"));
+    nx_perf_io_add(&m->bo_hit, 100, 3u << 20);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, " | bo hit 1 3.0MB 0.1ms made 2 1.0MB 1.3ms del 1 0.4ms\n"));
     return 0;
 }
 

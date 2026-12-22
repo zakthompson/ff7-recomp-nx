@@ -46,6 +46,8 @@ RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
     r"prog\+ (\d+) shader\+ (\d+) (\d+)ms \| io open (\d+) ([\d.]+)ms(?: \(failed (\d+)\))? stat (\d+) ([\d.]+)ms extract (\d+) ([\d.]+)MB "
     r"(\d+)ms reads (\d+) ([\d.]+)MB (\d+)ms max (\d+)ms decode (\d+) (\d+)ms(?: \| tbuf\+ (\d+) ([\d.]+)MB ([\d.]+)ms)?")
+# the OpenGL driver's buffers (S1c Task 32), last on the res line and not on every one
+BO_RE = re.compile(r" \| bo hit (\d+) ([\d.]+)MB ([\d.]+)ms made (\d+) ([\d.]+)MB ([\d.]+)ms del (\d+) ([\d.]+)ms\s*$")
 INTERP_RE = re.compile(
     r"nx: perf: mode (-?\d+) interp: (\d+) fn ([\d.]+[KM]?) calls ([\d.]+[KM]?) steps ([\d.]+)ms max ([\d.]+)ms"
     r"(?: \((\d+) calls of further functions not named\))?(?:; top((?: 0x[0-9A-F]{8} [\d.]+ms)+))?")
@@ -283,7 +285,10 @@ def analyse(lines, start=None, end=None):
             continue
         m = RES_RE.search(line)
         if m:
+            bo = BO_RE.search(line)
             for g in current.get(int(m.group(1)), []):
+                if bo:
+                    g["bo"] = [a + b for a, b in zip(g.get("bo", [0] * 8), (float(v) for v in bo.groups()))]
                 if m.group(14) is not None:
                     g["open_failed_seen"] = True
                 if m.group(26) is not None:   # bgfx nx-0008's tbuf+ (OpenGL ES): not on every window's line
@@ -403,6 +408,16 @@ def wmesh_draws_text(g):
     return " in {:.0f}+{:.0f} draws".format(*(sum(w[k] for w in d) / len(d) for k in (0, 1))) if d and None not in d else ""
 
 
+def bo_lines(g):
+    """The OpenGL driver's buffers: out of its pool, made and deleted, with the time a call took."""
+    if not g.get("bo"):
+        return []
+    hn, hmb, hms, mn, mmb, mms, dn, dms = g["bo"]
+    each = lambda n, t: f"{t / n if n else 0:.2f} ms each"   # noqa: E731
+    return [f"  driver buffers: {hn:.0f} used again {hmb:.1f}MB ({each(hn, hms)}), {mn:.0f} made {mmb:.1f}MB "
+            f"({each(mn, mms)}), {dn:.0f} deleted ({each(dn, dms)}): {hms + mms + dms:.0f} ms"]
+
+
 def group_lines(mode, tag, g):
     draws = f"{sum(g['draws']) / len(g['draws']):.0f}" if g["draws"] else "-"
     head = f"mode {mode}" + tag_head(tag)
@@ -419,6 +434,7 @@ def group_lines(mode, tag, g):
         f"{g['shader_n']:.0f} {g['progshader_ms']:.0f}ms",
         *([f"  tbuf: {g['tbuf_n']:.0f} GL buffers made {g['tbuf_mb']:.1f}MB {g['tbuf_ms']:.1f}ms of transient buffer updates "
            f"({g['tbuf_n'] / max(g['frames'], 1):.2f} a frame)"] if g.get("tbuf_seen") else []),
+        *bo_lines(g),
         f"  io: open {g['open_n']:.0f} {g['open_ms']:.1f}ms" +
         (f" (failed {g['open_failed']:.0f})" if g.get("open_failed_seen") else "") + f" stat {g['stat_n']:.0f} {g['stat_ms']:.1f}ms extract "
         f"{g['extract_n']:.0f} {g['extract_mb']:.1f}MB {g['extract_ms']:.0f}ms reads {g['read_n']:.0f} "

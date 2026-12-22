@@ -452,6 +452,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_GL_BUFRING` | 1 (Switch 1) | bgfx writes each dynamic buffer update through a ring of 3 GL buffers (`patches/bgfx/nx-0007`), so an update never waits for the GPU. `0`: stock. Ignored on Switch 2 (Vulkan). |
 | `FF7_GL_TRANSIENT_RING` | 1 (Switch 1) | bgfx's transient vertex and index buffers (the frame's overlay draws: quick menu, banners, booster icons, the `alt` label; the instance data too) are written through a ring of 3 GL buffers sized to the bytes used (`patches/bgfx/nx-0008`), not deleted and made again at the full 6 MB + 2 MB in every frame that uses one. A GL buffer is written at least 3 render frames after the frame it was drawn from in (the bound nx-0007 uses: the GPU at most 2 frames behind), in fact 6 (each of bgfx's two Frame objects has its own pair). Memory: the 3 GL buffers of each of the 4 transient buffers start small (a 256 KB step, up to the full size) in place of 16 MB held at once, and grow with the biggest frame; nothing is copied on the CPU. `FF7_PERF`'s `res` line gets `\| tbuf+ N MB ms` (the GL buffers made). `0`: bgfx's own. One line at start-up. Ignored on Switch 2 (Vulkan). The Mac build does not compile the OpenGL ES path: only the console shows the time saved. |
 | `FF7_GL_LOAD_DRAIN` | 1 (Switch 1) | After a load frame that made many textures the game waits for their uploads at once, while the old picture still shows, not in the two frames after it (`src/host/ff7_load_drain.h`, `patches/bgfx/nx-0009`, `patches/ffnx/nx-0032`; "Texture uploads after a load", below). `0`: it never waits there. Anything else: the default, with a note. One line at start-up; one more, once, if the limit is reached. Ignored on Switch 2 (Vulkan). |
+| `FF7_GL_BOCACHE` | 1 (Switch 1) | The OpenGL driver's deleted buffers are kept and used again, so a texture upload no longer makes and destroys one (`src/nx/libdrm_nouveau`, `src/nx/nx_gl_bocache.h`; `patches/bgfx/nx-0010`; "The driver's buffers", below). `0`: the library's own ways. Anything else: the default, with a note. One line at start-up, one when the driver closes; one more, once each, for a full pool, too little memory, a refusal, or a second GPU channel. Ignored on Switch 2 (Vulkan). |
 | `FF7_GL_NOFINISH` | 1 (Switch 1) | bgfx's `flip()` skips its `glFinish` after the swap. `0` stock, `alt` every second battle (an experiment). Only useful with the ring on; skipping alone just moves the stall to the buffer update. Ignored on Switch 2. |
 | `FF7_BATTLE_CLOCK` | 2 (Switch 1) | Handheld battles run the GPU at 384 MHz (apm `0x00020004`, 1020/384/1331.2) and boost to 460.8 MHz (`0x92220008`, 1020/460.8/1331.2) while frames run late: 3 of the last 30 drawn frames late (below); back to 384 after 5 s without a late frame; at most one change per 500 ms; leaving the battle sets stock at once. `1`: 384 MHz, no boost. `0`: stock everywhere. Anything else: the default, with one line. Fields, menus and the world map stay at the stock configuration read at start-up, which every exit path sets back. Docked, nothing is set. Off when `FF7_PERF_APM_ALT` is set (the experiment wins, one line). Each battle logs `nx: battle clock: battle <k>: 384 MHz, boosted <n> time(s), <s> s at 460.8 MHz, <j> frame(s) judged`; with `FF7_PERF=1` each change is logged too, and `tools/nx/perf_report.py` sums the battles. Ignored on Switch 2. `src/nx/nx_perf.c` (the rules), `src/nx/nx_perf_sys.c` (the apm calls). |
 | `FF7_TEXKEEP_MB` | 64 | Mod replacement textures kept on the GPU after the game frees them, so a return to a field does not decode them again (`patches/ffnx/nx-0024`). 0 off, up to 2048. |
@@ -625,6 +626,41 @@ game. After a field's first visit that took 52-55 ms, and freeing what the drive
   Without this the wait would show as the next frame's.
 - Mac: the build has no OpenGL ES and its renderer draws nothing. `FF7_GL_LOAD_DRAIN=1` runs the FFNx half there, with
   `FF7_TEST_DRAIN_STOP_MS` in place of the 50 ms, and a line in FFNx.log for each wait.
+Console check: Q-S1c-18.
+
+The driver's buffers (S1c Task 32, `FF7_GL_BOCACHE`). switch-mesa makes a buffer for every texture level it uploads, copies from it
+and destroys it: 7 calls to the nv service and 2 to the kernel, about 1.25 ms a level with the external world mesh (3.9 s for its
+3,050 levels, whatever the GPU's clock). Now deleted buffers go into a pool and are handed out again.
+- **Where.** `src/nx/libdrm_nouveau/source/nouveau.c` is our changed copy of one file of libdrm_nouveau 1.0.1, each change marked. It is linked
+  as an object file and defines all that the archive's `nouveau.o` does, so the linker leaves that one out, in our build and in the
+  kit's runtime block (`tests/nx/test_gl_driver_object.py` reads the link maps). The archive's other objects share its structures: CMake
+  stops when the installed `libdrm_nouveau.a` is another version. The rules are in `src/nx/nx_gl_bocache.h`. The launcher draws through
+  deko3d and never comes here; Switch 2 does not link it.
+- **Which buffers.** The staging buffers of uploads and reads, and the storage of textures in the GPU's plain kind. Not the window's
+  surfaces nor anything else whose name or fence was given out, no imported buffer, no texture the CPU mapped, nothing of the
+  driver's own. Not the compressible kinds either, which Mesa picks for depth and for 64 and 128 bits a pixel or block (BC1 to BC7):
+  the kernel resets their state per tile when it maps a buffer, and clearing with the CPU would not. So for a BC7 texture the staging
+  buffers come from the pool and the storage does not.
+- **When one goes out again.** When the submission *after* the one that used it last has passed. The copy itself is over one earlier,
+  but the GPU's level 2 cache is written back and emptied at the head of the next submission, and nothing in it may land on what the
+  CPU has written since. A question to the driver costs a call, so the last number known to have passed is remembered. A number not
+  sent yet is never asked for. A texture is cleared, as a new one is; a staging buffer is not (nobody can see its old pixels).
+- **bgfx sends its commands** after every 32 uploads or 2 MB of them (`patches/bgfx/nx-0010`): the driver lets a staging buffer go only when
+  it sends again and finds the copy done. With `FF7_GL_LOAD_DRAIN` this does not clash: nx-0010 works during the load's batch, nx-0009's
+  `glFinish` comes once at its end, waits for the rest and starts nx-0010's count again. The pool makes that `glFinish` shorter, as the
+  buffers it lets go are kept, not destroyed.
+- **Memory.** Up to 16 MB of staging buffers and 32 MB of textures, 256 of each at most (each is a handle in the nv service too), from the
+  heap the game and the mods use; over that the oldest go. With less than 640 MB free the pool is emptied and stays empty until 704 MB
+  are free: before the kept world mesh gives way (512 MB). It looks every 64 submissions and every 16 MB of new buffers. When a buffer
+  cannot be made, the pool is emptied and it is tried once more.
+- **The exit.** The pool is emptied in the driver's own `nouveau_device_del` (in `eglTerminate`, on the render thread, before the atexit
+  handlers): every buffer is unmapped and its pages made plain memory again before the address space closes. If that is never reached (a
+  crash, the watchdog, a system exit request) the process ends, and the kernel takes all of its memory back: pooled buffers are then
+  what the live ones always were. `nx: gpu teardown (game): heap walk` would show pages left behind as `uncached`.
+- **Counted** with `FF7_PERF`, with the knob at 0 too: the `res:` line ends in `| bo hit <n> <MB>MB <ms>ms made <n> <MB>MB <ms>ms del <n> <ms>ms`.
+  `perf_report.py` prints the time of each.
+- Mac: neither its build nor its headless run has this driver. `tests/nx/test_gl_bocache.c` runs the file against stand-ins for the nv
+  calls and a small GPU that writes back as late as a real one may.
 Console check: Q-S1c-18.
 
 Between visits (S1c Task 28, `FF7_WORLDMESH_KEEP`, `patches/ffnx/nx-0031`). The game leaves the world map for every battle and

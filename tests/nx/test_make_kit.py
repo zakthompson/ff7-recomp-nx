@@ -314,6 +314,9 @@ def _fake_tree(tmp_path, version, console="switch2"):
             "nx_game_main.dir/nx_stub_launcher.o": "void nx_stub(void) {}\n",
             "nx_entry.dir/nx_initheap.o": "void __libnx_initheap(void) {}\n",
             "nx_thread_detach.dir/nx_thread_detach.o": "void td(void) {}\n"}
+    if console == "switch1":   # the OpenGL driver's buffer code, ours
+        objs["nx_drm_nouveau.dir/libdrm_nouveau/source/nouveau.o"] = "void nouveau_bo_x(void) {}\n"
+        objs["nx_drm_nouveau.dir/nx_gl_bocache.o"] = "void nx_boc_x(void) {}\n"
     for rel, text in objs.items():
         _cc(text, build / "CMakeFiles" / rel)
     _cc("extern void sub_00401000(void);\nvoid engine(void) { sub_00401000(); }\n", build / "o" / "engine.o")
@@ -725,6 +728,7 @@ def test_version_names_cli():
 # ---- S1b Task 6: the Switch 1 kit (kit-switch1-<V>.zip: libnx, the A57's flags, OpenGL ES shaders, deko3d) ----
 
 DEKO3D_SHADERS = ("fill_vsh.dksh", "fill_fsh.dksh", "fill_aa_fsh.dksh")   # dk_renderer.cpp's romfs:/shaders/
+SWITCH1_OBJECTS = ("nouveau.o", "nx_gl_bocache.o")   # our copy of the OpenGL driver's buffer code (S1c Task 32)
 SWITCH1_ONLY = ("libnx/LICENSE.md", "mesa/license.html", "libdrm/COPYING", "deko3d/LICENSE", "nanovg-deko3d/LICENSE")
 SWITCH2_ONLY = ("libounce", "ouncevk", "sdl3/LICENSE.txt", "nanovg-vulkan/LICENSE.txt")
 
@@ -750,6 +754,7 @@ def test_kit_consoles_table():
                        "EGL": "portlibs/switch/lib/libEGL.a", "GLESv2": "portlibs/switch/lib/libGLESv2.a",
                        "glapi": "portlibs/switch/lib/libglapi.a", "drm_nouveau": "portlibs/switch/lib/libdrm_nouveau.a"}
     assert s1.required_brls == tuple(n for n in make_kit.REQUIRED_RT_BRLS if n != "libSDL3.a")
+    assert s1.required == SWITCH1_OBJECTS and s2.required == ()
     rels1, rels2 = {r for r, _ in s1.licences}, {r for r, _ in s2.licences}
     assert set(SWITCH1_ONLY) <= rels1 and not rels1 & set(SWITCH2_ONLY)
     assert set(SWITCH2_ONLY) <= rels2 and not rels2 & set(SWITCH1_ONLY)
@@ -797,8 +802,11 @@ def test_switch1_pins(tmp_path):
 
 def test_switch1_without_sdl3():
     """The Switch 1 launcher draws through deko3d: its link has no libSDL3.a; Switch 2's still needs it."""
-    rt = _rt_names("brls", drop=("libSDL3.a",))
+    rt = _rt_names("brls", drop=("libSDL3.a",)) | {n: "/x/" + n for n in SWITCH1_OBJECTS}
     make_kit.check_required_rt(rt, "switch1")
+    for n in SWITCH1_OBJECTS:   # without it the players' link would take the archive's nouveau.o
+        with pytest.raises(kitformat.KitError, match=n.replace(".", r"\.")):
+            make_kit.check_required_rt({k: v for k, v in rt.items() if k != n}, "switch1")
     with pytest.raises(kitformat.KitError, match=r"libSDL3\.a"):
         make_kit.check_required_rt(rt)
     with pytest.raises(kitformat.KitError, match=r"libborealis\.a"):

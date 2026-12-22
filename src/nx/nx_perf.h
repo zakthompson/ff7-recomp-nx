@@ -45,6 +45,8 @@ typedef struct nx_perf_mode {
     nx_perf_io prog_rt, shader_rt;   /* render thread: CreateProgram and CreateShader commands */
     nx_perf_io tbuf_rt;              /* render thread (OpenGL ES): the frames' transient buffer updates (patches/bgfx/nx-0008): n is
                                       * the GL buffers made or grown, bytes their storage, time the whole updates */
+    nx_perf_io bo_hit, bo_made, bo_del;   /* render thread (OpenGL ES): the driver's buffers (src/nx/libdrm_nouveau, S1c Task 32):
+                                      * out of the pool, made, deleted (into the pool or for good) */
     nx_perf_io open;                 /* game thread: guest path mappings (hle_host_path, mod overlay included) */
     uint32_t open_failed;            /* of those, the paths that were missing (no game file, no mod's) */
     nx_perf_io stat;                 /* game thread: the mod cache's stat() per redirected open (mods.cpp materialize) */
@@ -120,6 +122,9 @@ int nx_perf_present_bucket(uint64_t us);
  *             makes 2 per frame, FF7_GL_TRANSIENT_RING's ring a few in all)
  *             [| kept N B.BMB, aside B.BMB]   (FFNx nx-0024: mod textures taken from the kept ones instead of their
  *             files, and the free ones kept at the mode's last frame; only when either is not 0)
+ *             [| bo hit N B.BMB Tms made N B.BMB Tms del N Tms]   (OpenGL ES: the driver's buffers out of its pool, made, and
+ *             deleted, FF7_GL_BOCACHE; with 0 all are made; inside tex+'s rt time, the uploads' and the submit's; only when
+ *             there was one)
  *   nx: perf: mode M interp: F fn C calls S steps Tms max Tms; top 0xVA Tms ...
  * (A/X: average/maximum in ms; "-" where nothing was sampled). Returns the length, 0 if i is out of range or it does
  * not fit. */
@@ -445,6 +450,11 @@ int nx_perf_nofinish_skip(int setting, int in_battle, unsigned k);
  * src/host/ff7_load_drain.h, patches/bgfx/nx-0009, patches/ffnx/nx-0032) ----
  * Read with nx_perf_bufring_parse: "1" (Switch 1's default: unset, empty or not understood); "0": it never waits. */
 #define NX_PERF_LDRAIN_DEFAULT 1
+
+/* ---- FF7_GL_BOCACHE (Switch 1's OpenGL ES: the driver's deleted buffers are kept and used again, src/nx/nx_gl_bocache.h,
+ * and bgfx sends its commands after every 32 texture uploads or 2 MB, patches/bgfx/nx-0010) ----
+ * Read with nx_perf_bufring_parse: "1" (Switch 1's default: unset, empty or not understood); "0": the library's own ways. */
+#define NX_PERF_BOCACHE_DEFAULT 1
 /* The setting's text (surrounding blanks ignored): 0 or 1, or -1 when not understood. */
 int nx_perf_bufring_parse(const char *text);
 
