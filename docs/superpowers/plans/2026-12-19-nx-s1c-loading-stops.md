@@ -1038,3 +1038,57 @@ link, the cache-key diff.
 **Queue Q-S1c-15:** the stock map and the mesh mod with lighting off, the same walk as Q-S1c-13, the knob at 1; one more boot
 at 0 only if something looks wrong. "Do not touch prod.keys, title.keys or other key files on the card."
 **Commit:** "nx: the world map's terrain transform runs natively".
+
+## Addendum 11 (2026-12-22): dynamic lighting on Switch 1 [FFNx patches]
+
+The goal: any mod that turns FFNx's advanced lighting on works on Switch 1 by itself. Simpler looks are fine; asking the
+player for settings, or to leave a mod out, is not. Measured on the console with an external world mesh (real ms a frame at
+the usual map camera): lit 62.6, of which the 4096 shadow map about 21, lit pixels about 35, the rest about 6; unlit 9.3.
+Battles at 460.8 MHz: 42-52 lit, 8 unlit (384 MHz). A prototype of a lean lit program looks the same as today's in still
+pictures of the map (`.superpowers/sdd/s1c/proto-lighting.md`, local).
+
+### Task 23: Models keep the game's own light on the world map when advanced lighting is off [FFNx patch]
+
+`Renderer::setGameLightData` drops the game's light data on the world map whenever an external mesh is on, also when
+`enable_lighting` is off: the player's model is then drawn flat. Drop it only when `enable_lighting` is on. Reset the light
+data before the external terrain, clouds, meteor and snake draws, so a model's lights do not tint them. Check the light's
+direction against the stock map (the external mesh path has its own view matrix). His missing round shadow stays out of scope.
+**Commit:** "nx: models keep the game's lighting on the world map with an external mesh and advanced lighting off".
+
+### Task 24: A lean lit program, and shadows sized for the console [FFNx patch, shaders, Switch 1 defaults]
+
+1. **The lean program:** the prototype's variant B (same formula; uniforms turned into linear light on the CPU; one bounds
+   test; a 3x3 shadow filter in 4 reads) for smooth, flat and skinned models, and its field shadow counterpart. FFNx's full
+   programs stay, and are used per draw for what the lean one does not cover: normal, PBR and IBL maps, framebuffer
+   textures, debug output, the facial path, and whenever a mod supplies its own lighting shader. One line per run says
+   which is in use, one line per reason the first time a draw falls back.
+2. **Shadows on Switch 1 by default:** a 1024 map with 16-bit depth, a light box of +-12,000 units centred 2,500 ahead of
+   the player on the world map and growing to 20,000 at flat camera angles, moved in whole texels with world-fixed axes, a
+   bias of 40 units plus a 1.5-texel offset along the normal. Never the 1024 map alone: with FFNx's box and shader it
+   self-shadows over the ground. In battles and fields: FFNx's boxes, with bias and offset checked there. The player's own
+   "Shadow detail" choice wins over the default. Task 19's light culling follows the new box.
+3. **Other consoles:** Switch 2 and the Mac keep today's look and defaults; the lean program may be used there only when
+   its picture is proven the same, otherwise it stays Switch 1 only. Say which.
+4. **Knob `FF7_LIGHT_LEAN`:** 1 (Switch 1's default), 0 (FFNx's programs and shadow map), `alt` (test builds: both sets
+   exist, the picture switches every 10 s of play, and a small label on the screen names the one in use), one line per run.
+5. **Pictures in motion:** besides the map, a battle model and a field model on a walkmesh, with a turning camera and moving
+   limbs: shimmer, popping shadows, light leaking onto thin limbs, self-shadowing. Numbers per scene, and labelled pictures.
+   If battles or fields show a difference, they may use more filter taps or their own bias: the budget is per mode.
+6. **Counters (FF7_PERF):** in each mode's window, the draws through the lean and the full program.
+7. **Tests:** the CPU-side uniform values and the light box (snapping, growth, bounds against the view) as pure functions;
+   the choice of program per draw; the knob. The shader text checks of `tests/`' world cull test follow the new files.
+
+**Check (both tasks):** the headless world map (mesh mod lit, unlit, knob 0) and field runs, nx pure tests, nx_check fast,
+the Switch 1 game build with its A57 scan and exit guard, the GLES shaders in the kit, the Switch 2 link, the cache-key
+diff, the patch series on a fresh FFNx clone.
+**Aim:** 9 or less in the `gpu` column at the usual map camera (307 MHz) and in battles (460.8 MHz).
+**Queue Q-S1c-16:** the mesh mod with lighting on: `alt` on the map (walking, turning), in one battle and in one town;
+then the default alone for the times. "Do not touch prod.keys, title.keys or other key files on the card."
+**Commit:** "nx: a lean lit program and console-sized shadows on Switch 1".
+
+### Later tasks of this addendum (specified when their turn comes)
+
+Task 20 (merge the mesh's draws: far views, about 22 us of render thread a draw), Task 25 (map GPU clock and internal
+scale 1.5 while lit, only if Task 24 misses its aim), Task 26 (remove `FF7_LOAD_BOOST`: measured, not wanted), Task 27
+(long freezes: no card reads in the mixer, log text in memory, fewer fsyncs, a watcher in test builds), Task 28 (the mesh
+stays loaded between visits: 6-7 s after every battle today).
