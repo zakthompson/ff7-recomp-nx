@@ -38,7 +38,10 @@ def test_nothing_at_exit_and_libnx_session_left_alone():
 
 def test_event_display_session_in_that_order():
     src = code("nx_refresh.c")
-    close = src[src.index("void nx_refresh_close(void)"):]
-    assert close.index("eventClose(&g_event)") < close.index("close_session(1)")
+    event = src[src.index("static Result close_event(void)"):]
+    event = event[:event.index("}")]
+    assert event.index("eventClose(&g_event)") < event.index("close_session(1)")
+    assert src.count("eventClose(") == 1 and src.count("close_event()") == 2      # a way that does not signal, and the end
+    assert "close_event()" in src[src.index("void nx_refresh_close(void)"):]
     session = src[src.index("static Result close_session("):]
     assert session.index("1020") < session.index("serviceClose(&g_vi)")

@@ -1770,8 +1770,9 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
   Advanced lighting on, the external world mesh mod on, as in Q-S1c-18.
 
   **What the screen shows.** Top left a small label, `Frame timing: LOCK` or `Frame timing: EDGE`. It changes by itself every 10 seconds. That is the
-  test, not a fault; at the change one frame is a little longer, so do not count the first second after it. `Frame timing: OFF` for the first
-  second or so on the map is fine; if it stays, write it down and go on. `Frame timing: NOT HELD` means that the turn did not get the frames to its place:
+  test, not a fault; at the change one frame is a little longer, so do not count the first second after it. `Frame timing: OFF` in the
+  first half minute after the start is fine: wait on the map until it is gone before you begin with step 2. If it is still there after a minute, write it
+  down, skip steps 2 and 3 and go to the end of step 4: the test can say nothing then. `Frame timing: NOT HELD` means that the turn did not get the frames to its place:
   what the picture does then says nothing about either turn. A short one is no harm; say about how often it is there. At a change of place the screen goes black, or the old
   picture stands still, for up to a few seconds: leave the console alone then. HOME is safe on the map while the player can walk, not on a
   black screen or during a load.
@@ -1787,12 +1788,13 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
     (EDGE), in turns of 10 s, the one in use named on the screen`. About 1.5 s after the first frame: `nx: refresh: <Hz> Hz (<ms> ms, <n>% from 60 Hz)
     over 1.3 s; the last 3 samples within <ms> ms`, and again `over 3<n> s` (or so) half a minute later. Expected: 60.000 Hz, samples within 0.2 ms.
   - After HOME: `nx: refresh: back in focus: measured anew` (or `the program stood still: ...`), then the rate again.
-  - Before that, once: `nx: refresh: the display's event through a vi session of its own (vi:u), display id <n>`. Or, after a line `nx: refresh: a vi
-    session of its own: <step, with vi:u> failed (rc 0x<n>, 2<nnn>-<nnnn>)`, the same with `(vi:s)`, or `nx: refresh: the display's event through the window's
-    session, display id <n>`. Each of them is good; which one it was goes to `docs/NX_NOTES.md`. (The first card, of 6a2a1bf, had
+  - Before that, once: `nx: refresh: the display's event through a vi session of its own (vi:u), display id <n>` or `... through the window's session,
+    display id <n>`. Either is good; which one it was goes to `docs/NX_NOTES.md`. The ways before it that did not work have a line each: `nx:
+    refresh: <way>: <step> failed (rc 0x<n>, 2<nnn>-<nnnn>)` or `<way>: the event did not signal in 4 waits of 20 ms (rc 0xea01, 2001-0117)`. A silent
+    way takes about 5 s, so the label may say `OFF` for up to half a minute at the start. (The first card, of 6a2a1bf, had
     `viOpenDefaultDisplay failed (rc 0x1272)`: the window's session refuses a second open.)
-  - Not expected: `nx: refresh: the display's refreshes are not known: none counted, FF7_PACE holds nothing` (both ways failed: the lines before it
-    say where), `the display's event did not signal in 4 waits of 20 ms (rc ...)`,
+  - Not expected: `nx: refresh: no way left: the display's refreshes are not known: none counted, FF7_PACE holds nothing` (the lines before it
+    say how each way failed), `the display's event did not signal in 4 waits of 20 ms (rc ...)`,
     `about <n> Hz, more than 0.3% from 60 Hz`, `the samples disagree by more than 0.5 ms`. With any of them the label says `OFF`, nothing is held or
     counted, and the test says nothing.
   - ff7.log: every 10 s `[pace] FF7_PACE=alt: from here EDGE (each frame 1 ms before a refresh, on purpose)`, `... from here LOCK`; and for each

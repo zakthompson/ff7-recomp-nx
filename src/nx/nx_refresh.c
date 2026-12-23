@@ -2,11 +2,15 @@
  * src/host/ff7_refresh.c.
  *
  * The signal is vi's GetDisplayVsyncEvent. libnx's vi session is the game window's: "Default" is open there already, and a second
- * OpenDisplay is refused (0x1272 on the console). So the event is asked for once a run,
- *   1. on a vi session of its own (vi:u, or vi:s when that one is refused), where the display is opened for it. Whether the event
+ * OpenDisplay is refused (0x1272 on the console). What works is not known, so a run walks through a fixed list, one way at a pump step,
+ * each asked once, until one gives an event that signals (FF7_RF_MISSES waits decide, in ff7_refresh.h's budget):
+ *   1. a vi session of its own (vi:u, or vi:s when that one is refused), where the display is opened for it. Whether the event
  *      outlives that session is not known, so it stays open as long as the event is used;
- *   2. or else on the window's session, by the display's id. Nothing is opened or closed there: the window holds its reference from
- *      before main (__appInit's __nx_win_init; a failure there ends the program) until __appExit, so no viInitialize is needed.
+ *   2. the window's session, by the display's id: the one OpenDisplay gave in 1, if it did, then 0 to 4. Nothing is opened or closed
+ *      there: the window holds its reference from before main (__appInit's __nx_win_init; a failure there ends the program) until
+ *      __appExit, so no viInitialize is needed.
+ * What a way opened is closed before the next one. Once an event has signalled the walk is over for good: if it falls silent later
+ * (sleep, a dock change), or its rate is of no use, no other way is tried.
  * nx_refresh_close closes the event, then the display and the session of its own. It is an IPC session, and none may be held across
  * __appExit: nx_main calls it on every way out, as nx_perf_apm_restore. Everything here runs on the main thread; nothing runs at exit. */
 #include "nx_refresh.h"
@@ -24,11 +28,16 @@
 extern void (*bgfx_nx_queued)(void);    /* patches/bgfx/nx-0011 (bgfx.cpp) */
 
 static int g_wanted;                    /* FF7_PERF=1 or FF7_PACE */
-static int g_asked, g_open;             /* the event was asked for; it is there */
+static int g_begun, g_open;             /* the walk began; there is an event */
+static unsigned g_way;                  /* the ways tried so far (k_ways) */
+static int g_signalled;                 /* an event signalled: the walk is over */
+static int g_none;                      /* all ways used up */
+static char g_through[72];              /* the way in use, for the log */
 static Event g_event;
 static int g_own;                       /* ... through a session of its own, which is open with its display */
 static Service g_vi;                    /* that session (IApplicationDisplayService) */
-static u64 g_display_id;
+static u64 g_display_id;                /* what its OpenDisplay gave */
+static int g_learnt;                    /* ... and it did */
 static ff7_rf g_rf;
 static int g_away, g_docked;            /* not in focus; the operation mode the clock belongs to */
 static uint64_t g_seen;                 /* the pump's last look */
@@ -69,9 +78,11 @@ void nx_refresh_setup(void)
     __atomic_store_n(&bgfx_nx_queued, ff7r_queue_stamp, __ATOMIC_RELEASE);
 }
 
+#define RC_FORMAT "%04u-%04u"   /* as the console shows it */
+#define RC_PARTS(rc) 2000u + ((unsigned)(rc) & 0x1FFu), (unsigned)(rc) >> 9 & 0x1FFFu
 static void failed(const char *way, const char *step, Result rc)
 {
-    say("%s: %s failed (rc 0x%x, %04u-%04u)", way, step, (unsigned)rc, 2000u + ((unsigned)rc & 0x1FFu), (unsigned)rc >> 9 & 0x1FFFu);
+    say("%s: %s failed (rc 0x%x, " RC_FORMAT ")", way, step, (unsigned)rc, RC_PARTS(rc));
 }
 
 #define OWN "a vi session of its own"
@@ -101,7 +112,7 @@ static Result close_session(int display)
     return rc;
 }
 
-/* 1. g_display_id: as OpenDisplay gave it, 0 when it did not. */
+/* 1. */
 static int open_own(void)
 {
     const char *name = "vi:u";
@@ -111,43 +122,40 @@ static int open_own(void)
     Handle h = INVALID_HANDLE;
     snprintf(step, sizeof step, "OpenDisplay (%s)", name);
     Result rc = serviceDispatchInOut(&g_vi, 1010, display, g_display_id);
-    const int opened = R_SUCCEEDED(rc);
-    if (!opened) g_display_id = 0;
-    if (opened) {
+    g_learnt = R_SUCCEEDED(rc);
+    if (g_learnt) {
         snprintf(step, sizeof step, "GetDisplayVsyncEvent (%s)", name);
         rc = serviceDispatchIn(&g_vi, 5202, g_display_id, .out_handle_attrs = { SfOutHandleAttr_HipcCopy }, .out_handles = &h);
     }
     if (R_FAILED(rc)) {
         failed(OWN, step, rc);
-        close_session(opened);
+        close_session(g_learnt);
         return 0;
     }
     eventLoadRemote(&g_event, h, true);
     g_own = 1;
-    say("the display's event through a vi session of its own (%s), display id %llu", name, (unsigned long long)g_display_id);
+    snprintf(g_through, sizeof g_through, OWN " (%s), display id %llu", name, (unsigned long long)g_display_id);
     return 1;
 }
 
 /* 2. */
-static int open_window(void)
+static int open_window(u64 id)
 {
     ViDisplay d = { 0 };
-    d.display_id = g_display_id;
+    d.display_id = id;
     d.initialized = true;
+    snprintf(g_through, sizeof g_through, "the window's session, display id %llu", (unsigned long long)id);
     const Result rc = viGetDisplayVsyncEvent(&d, &g_event);
-    char way[64];
-    snprintf(way, sizeof way, "the window's session, display id %llu", (unsigned long long)g_display_id);
-    if (R_FAILED(rc)) failed(way, "GetDisplayVsyncEvent", rc);
-    else say("the display's event through %s", way);
+    if (R_FAILED(rc)) failed(g_through, "GetDisplayVsyncEvent", rc);
     return R_SUCCEEDED(rc);
 }
 
-static void open_event(void)
+/* The event, and what it came through; what CloseDisplay said (0: it had no display of its own). */
+static Result close_event(void)
 {
-    g_open = open_own() || open_window();
-    if (g_open) return;
-    ff7r_refresh_drop(FF7_RF_FAILED);
-    say("the display's refreshes are not known: none counted, FF7_PACE holds nothing");
+    g_open = 0;
+    eventClose(&g_event);
+    return g_own ? close_session(1) : 0;
 }
 
 static void restart(uint64_t now)
@@ -157,8 +165,32 @@ static void restart(uint64_t now)
     g_bad = 0;
 }
 
+enum { WAY_OWN = -2, WAY_LEARNT = -1 };   /* others: the window's session with this display id */
+static const signed char k_ways[] = { WAY_OWN, WAY_LEARNT, 0, 1, 2, 3, 4 };
+
+/* The next way of the list, one at a pump step. */
+static void next_way(uint64_t now)
+{
+    while (g_way < sizeof k_ways) {
+        const int way = k_ways[g_way++];
+        if (way == WAY_LEARNT ? !g_learnt : way >= 0 && g_learnt && g_display_id == (u64)way) continue;   /* none, or asked already */
+        g_open = way == WAY_OWN ? open_own() : open_window(way == WAY_LEARNT ? g_display_id : (u64)way);
+        if (g_open) restart(now);
+        return;
+    }
+    g_none = 1;
+    ff7r_refresh_drop(FF7_RF_FAILED);
+    say("no way left: the display's refreshes are not known: none counted, FF7_PACE holds nothing");
+}
+
 static void result(int what, const ff7_rf_clock *k, Result rc)
 {
+    if (what == FF7_RF_SILENT && !g_signalled) {   /* this way's event is of no use: the next one, at a later step */
+        say("%s: the event did not signal in %d waits of %d ms (rc 0x%x, " RC_FORMAT ")", g_through, FF7_RF_MISSES, FF7_RF_WAIT_MS,
+            (unsigned)rc, RC_PARTS(rc));
+        close_event();
+        return;
+    }
     if (what == FF7_RF_CLOCK) {
         ff7r_refresh_put(k);
         g_bad = 0;
@@ -188,15 +220,13 @@ void nx_refresh_pump(int exiting)
     if (!(ff7r_pace_on() || __atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE)) || !ff7r_queued_at()) return;   /* no frame yet */
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
     const int docked = appletGetOperationMode() == AppletOperationMode_Console;
-    if (!g_asked) {
-        g_asked = 1;
-        open_event();
+    if (g_none) return;
+    if (!g_begun) {
+        g_begun = 1;
         g_docked = docked;
         g_seen = now;
         restart(now);
-        if (!g_open) ff7r_refresh_drop(FF7_RF_FAILED);
     }
-    if (!g_open) return;
     if (appletGetFocusState() != AppletFocusState_InFocus) {
         if (!g_away) ff7r_refresh_drop(FF7_RF_SEARCH);
         g_away = 1;
@@ -211,11 +241,16 @@ void nx_refresh_pump(int exiting)
     g_away = 0;
     g_docked = docked;
     g_seen = now;
+    if (!g_open) { next_way(now); return; }
     if (!ff7_rf_due(&g_rf, now)) return;
     eventClear(&g_event);
     const uint64_t t0 = armGetSystemTick();
     const Result rc = eventWait(&g_event, FF7_RF_WAIT_MS * 1000000ull);
     const uint64_t t1 = armGetSystemTick();
+    if (R_SUCCEEDED(rc) && !g_signalled) {
+        g_signalled = 1;
+        say("the display's event through %s", g_through);
+    }
     ff7_rf_clock k;
     const int what = ff7_rf_sample(&g_rf, t0, t1, R_SUCCEEDED(rc), &k);
     if (what != FF7_RF_MORE) result(what, &k, rc);
@@ -226,12 +261,11 @@ void nx_refresh_close(void)
 {
     g_wanted = 0;                       /* the pump opens nothing any more */
     if (!g_open) return;
-    g_open = 0;
     ff7r_refresh_drop(FF7_RF_FAILED);
-    eventClose(&g_event);
-    if (!g_own) { nx_logf("nx: refresh: the display's event closed"); return; }
-    const Result rc = close_session(1);
-    nx_logf("nx: refresh: the display's event closed, and its vi session (CloseDisplay rc 0x%x)", (unsigned)rc);
+    const int own = g_own;
+    const Result rc = close_event();
+    if (own) nx_logf("nx: refresh: the display's event closed, and its vi session (CloseDisplay rc 0x%x)", (unsigned)rc);
+    else nx_logf("nx: refresh: the display's event closed");
 }
 #else
 #include "nx_log.h"

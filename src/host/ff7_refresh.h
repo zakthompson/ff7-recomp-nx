@@ -12,6 +12,7 @@
 #ifndef FF7_REFRESH_H
 #define FF7_REFRESH_H
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #ifdef __cplusplus
@@ -21,7 +22,8 @@ extern "C" {
 #define FF7_RF_SAMPLES 3
 #define FF7_RF_WAIT_MS 20              /* the longest wait for one signal */
 #define FF7_RF_MISSES 4                /* waits in a row without one: it does not signal */
-#define FF7_RF_BUDGET_MS 80            /* no more waits in these 5 s after this much (so under 100 ms) */
+#define FF7_RF_BUDGET_MS 80            /* no more waits after this much in the last 5 s (so under 100 ms in any 5 s) */
+#define FF7_RF_WAITS 32                /* waits remembered for that; so many in 5 s are enough too */
 #define FF7_RF_ROUGH_MS 0.75           /* two samples of a round this far from a whole number of 60 Hz refreshes: another rate */
 #define FF7_RF_RATE_OFF 0.003          /* the period, as a part of 1/60 s, further off than this: another rate */
 #define FF7_RF_APART_MS 0.5            /* rounds that disagree by more: not one steady clock */
@@ -49,28 +51,32 @@ typedef struct {
     double period;
     double hz;                         /* the rate measured last, a refused one too */
     double spread;                     /* the last round: how much later its latest sample was than its earliest, ticks */
-    uint64_t budget_at;
-    double waited;                     /* ... since then, ticks */
+    struct { uint64_t at; double ticks; } wait[FF7_RF_WAITS];   /* the last waits; kept over a new start */
+    unsigned waits;
 } ff7_rf;
 enum { FF7_RF_MORE = 0, FF7_RF_CLOCK, FF7_RF_NOT_60, FF7_RF_APART, FF7_RF_SILENT };
 
 /* From nothing: at the start, and when the display may have started anew (HOME, sleep, a dock change). */
 static inline void ff7_rf_start(ff7_rf *r, double freq, uint64_t now)
 {
-    const uint64_t at = r->budget_at;
-    const double waited = r->waited;
-    memset(r, 0, sizeof *r);
+    const unsigned waits = r->waits;
+    memset(r, 0, offsetof(ff7_rf, wait));
     r->freq = freq;
     r->due = now;
-    r->budget_at = at;
-    r->waited = waited;
+    r->waits = waits;
 }
 
 /* 1: wait for a refresh now (FF7_RF_WAIT_MS at most), then ff7_rf_sample. */
 static inline int ff7_rf_due(ff7_rf *r, uint64_t now)
 {
-    if ((double)(now - r->budget_at) >= 5.0 * r->freq) { r->budget_at = now; r->waited = 0; }
-    if (r->waited >= FF7_RF_BUDGET_MS * r->freq / 1000.0) return 0;
+    double spent = 0;
+    unsigned n = 0;
+    for (; n < FF7_RF_WAITS && n < r->waits; n++) {
+        const unsigned i = (r->waits - 1 - n) % FF7_RF_WAITS;
+        if ((double)(now - r->wait[i].at) >= 5.0 * r->freq) break;
+        spent += r->wait[i].ticks;
+    }
+    if (n == FF7_RF_WAITS || spent >= FF7_RF_BUDGET_MS * r->freq / 1000.0) return 0;
     return r->got > 0 || r->missed > 0 || now >= r->due;
 }
 
@@ -86,7 +92,8 @@ static inline int ff7_rf_fail(ff7_rf *r, uint64_t now, double period, int why)
 static inline int ff7_rf_sample(ff7_rf *r, uint64_t t0, uint64_t t1, int signalled, ff7_rf_clock *k)
 {
     const double nominal = r->freq / 60.0, ms = r->freq / 1000.0;
-    r->waited += (double)(t1 - t0);
+    r->wait[r->waits % FF7_RF_WAITS].at = t0;
+    r->wait[r->waits++ % FF7_RF_WAITS].ticks = (double)(t1 - t0);
     if (!signalled) return ++r->missed < FF7_RF_MISSES ? FF7_RF_MORE : ff7_rf_fail(r, t1, 0, FF7_RF_SILENT);
     r->missed = 0;
     r->s[r->got++] = t1;
