@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Working notes named in this plan (`analysis-...`, a ledger) are the maintainers' own and not in this repository.
+
 **Goal:** Remove the game-thread file work behind the big stops at loading boundaries on Switch 1.
 - Field transitions take 320–600 ms.
 - Battle entry takes 766–835 ms:
@@ -39,7 +41,7 @@ There are three owner-approved levers. All are generic: they work for any mod se
 
 **Tech Stack:** C11/C++20 on devkitA64 (libnx for Switch 1, libounce for Switch 2), newlib stdio, the Mac host harnesses (`tools/test_paths.sh`, `tools/test_mods.sh`, `tools/test_launcher.sh`, `tools/run_headless_mac.sh`), pytest.
 
-**Spec:** `.superpowers/sdd/s1c/analysis-q-s1c-1.md` §8 (Loading stops: §8.4 the opens, §8.6 the levers, §8.7 the hitch line), `.superpowers/sdd/s1c/survey.md` §4, the S1c ledger `.superpowers/sdd/s1c/progress.md` (APPROVAL 2026-12-19: levers 1–3), `docs/superpowers/specs/2026-12-16-nx-switch1-design.md` §6.4.
+**Spec:** the working note `analysis-q-s1c-1` §8 (Loading stops: §8.4 the opens, §8.6 the levers, §8.7 the hitch line), the working note `survey` §4, the S1c ledger (a working note) (APPROVAL 2026-12-19: levers 1–3), `docs/superpowers/specs/2026-12-16-nx-switch1-design.md` §6.4.
 
 ## Builder's calls made in this plan (Zak can overrule)
 
@@ -456,7 +458,7 @@ int ff7_mods_prepare(const ff7_mods_prepare_opts *o, ff7_mods_prepare_result *r)
 
 ### Task 8: Results in; defaults decided
 
-**Files:** `src/hle/ff7_files.c` (the default buffer size), `docs/NX_CONSOLE_QUEUE.md`, `.superpowers/sdd/s1c/progress.md`, `docs/NX_NOTES.md` (a "Loading stops" section: the knobs `FF7_READ_BUF_KB`, `FF7_PATH_INDEX`, `FF7_PATH_INDEX_MAX_KB`, the markers, the Prepare policy).
+**Files:** `src/hle/ff7_files.c` (the default buffer size), `docs/NX_CONSOLE_QUEUE.md`, the ledger (a working note), `docs/NX_NOTES.md` (a "Loading stops" section: the knobs `FF7_READ_BUF_KB`, `FF7_PATH_INDEX`, `FF7_PATH_INDEX_MAX_KB`, the markers, the Prepare policy).
 
 - [ ] **Step 1:** From Q-S1c-3, set the default `FF7_READ_BUF_KB` to the size with the lowest battle-entry plus first-spell `reads` ms with no boot regression. Update `test_files_knob`'s expected default.
 - [ ] **Step 2:** From Q-S1c-4/5, record the before/after table per stop kind (field transition, battle entry, first spell, Echo-S first use) in the ledger. If field transitions are still over about 300 ms, the next lever is §8.6 #5 (CPU boost on black frames) or the unattributed CPU. That is Zak's call.
@@ -471,7 +473,7 @@ int ff7_mods_prepare(const ff7_mods_prepare_opts *o, ff7_mods_prepare_result *r)
 
 ---
 
-## Addendum (2026-12-19, after Q-S1c-2; `.superpowers/sdd/s1c/analysis-q-s1c-2.md`)
+## Addendum (2026-12-19, after Q-S1c-2; the working note `analysis-q-s1c-2`)
 
 Q-S1c-2 measured the stops directly. Failed file opens dominate every loading stop: 98% of fopen calls inside
 gameplay hitches failed (about 13.5k per run, 0.52-0.56 ms each), mostly FFNx probing `direct/<lgp>`, `mods/Textures`
@@ -517,7 +519,7 @@ to catch it again).
 
 ---
 
-## Addendum 2 (2026-12-20, after Q-S1c-5; `.superpowers/sdd/s1c/progress.md` "Q-S1c-5 RESULT part 1/2")
+## Addendum 2 (2026-12-20, after Q-S1c-5; the ledger's "Q-S1c-5 RESULT part 1/2")
 
 Q-S1c-5 on the heavy 6-mod set (about 11 GB of `.iro` archives): with the 2 GB default, Prepare filled the budget in
 the profile's order (Avalanche, SYW Battle, part of Cosmos). Echo-S and SYW Spells got nothing, so the stops stayed
@@ -703,7 +705,7 @@ entries in 288.6 s, with the clock ticking the whole time. The moment unpacking 
 The files on the card show extraction kept going through the stall: small files at minute 2, then movie files at
 minutes 6-10. So it was not a deadlock. Three workers kept the console's file-system service, which the system's own
 services share, busy without a break; libnx opens 3 fsp-srv sessions. One thread never did this in a 58-minute run.
-See `.superpowers` hang investigation H1 (local).
+See the hang investigation H1 (a working note).
 
 One thread already keeps the card about 84% busy, so extra threads can only speed up decompression, about 16% of the
 time.
@@ -798,7 +800,7 @@ Switch 2 link; the cache-key diff.
 
 ## Addendum 7 (2026-12-21, after the entry-stop analysis): the battle start's generated files stay in memory
 
-A read-only analysis of Q-S1c-9's logs (`.superpowers/sdd/s1c/analysis-entry-stops.md`, local) split the warm battle
+A read-only analysis of Q-S1c-9's logs (the working note `analysis-entry-stops`) split the warm battle
 entry, about 676 ms over three frames (~478 + ~75 + ~123 ms), with all mods prepared.
 
 At every battle's 3D-data init, game code at 0x670DA4 (FFNx's `create_dx_sfx_something`, `ff7_data.h:185`; also once
@@ -872,7 +874,7 @@ timed".
 
 ## Addendum 8 (2026-12-21): FFNx's external world mesh on Switch 1
 
-Read-only analysis: `.superpowers/sdd/s1c/analysis-worldmap-gaia.md` (local). A mod that uses FFNx's external world map
+Read-only analysis: the working note `analysis-worldmap-gaia`. A mod that uses FFNx's external world map
 mesh (`enable_worldmap_external_mesh`) submits each glTF shape on its own: the one published world mesh has 2,187 shapes
 at the start of the game, and FFNx's distance and side test keeps about 3,350 copies of them a frame (the world is drawn
 as a 3x3 grid). With lighting each is drawn into the shadow map and then lit: about 6,700 draws a frame, where our logs
@@ -929,7 +931,7 @@ mod set. Each boot: walk 2 minutes, one full camera turn, one battle and back, o
 ## Addendum 9 (2026-12-21): CPU boost during loading stops [Switch 1]
 
 After Task 18 the largest part of a loading stop is CPU work on the game thread: in the warm battle entry ~233 + ~55 +
-~107 ms of the three frames is unattributed time (`.superpowers/sdd/s1c/analysis-entry-stops.md`, local, lever 2), and a
+~107 ms of the three frames is unattributed time (the working note `analysis-entry-stops`, lever 2), and a
 field entry has 70-170 ms of it. Horizon has a mode for this: `appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad)` runs the
 CPU at 1785 MHz instead of 1020 and drops the GPU to its minimum (76.8 MHz). Expected: ~120-200 ms off a battle entry.
 It is unproven here, so it ships off, with an A/B mode for the console.
@@ -1005,7 +1007,7 @@ the Switch 2 link, the cache-key diff.
 Q-S1c-13's first boot measured the stock world map on Switch 1: 25-27.7 ms of game-thread work a frame in the open, the
 GPU at about 9.5 ms, 36-45 FPS, the game at 62-78% speed. 82-88% of the work is one game function, 0x751EFC, which
 transforms the terrain on the CPU in x87 code; the lift runs it at about 10 host instructions per x86 instruction
-(`.superpowers/sdd/s1c/analysis-worldmap-cpu.md`, local). With an external world mesh and lighting off the game thread
+(the working note `analysis-worldmap-cpu`). With an external world mesh and lighting off the game thread
 needs 20-33 ms, so it is the limit there too.
 
 ### Task 22: Native world map terrain [nx; no lift or compile key]
@@ -1047,7 +1049,7 @@ The goal: any mod that turns FFNx's advanced lighting on works on Switch 1 by it
 player for settings, or to leave a mod out, is not. Measured on the console with an external world mesh (real ms a frame at
 the usual map camera): lit 62.6, of which the 4096 shadow map about 21, lit pixels about 35, the rest about 6; unlit 9.3.
 Battles at 460.8 MHz: 42-52 lit, 8 unlit (384 MHz). A prototype of a lean lit program looks the same as today's in still
-pictures of the map (`.superpowers/sdd/s1c/proto-lighting.md`, local).
+pictures of the map (the working note `proto-lighting`).
 
 ### Task 23: Models keep the game's own light on the world map when advanced lighting is off [FFNx patch]
 
@@ -1114,7 +1116,7 @@ added since stay exactly as they are; what Task 21 changed in shared code for it
 ### Task 27: Long freezes: smaller, and named by the next log [nx, FFNx patch if needed]
 
 On Switch 1 two of ten runs froze for 0.3-1.7 s, several threads one after the other, with the cores idle. The cause is
-below the process and not proven. `.superpowers/sdd/s1c/analysis-freezes.md` (local) has the evidence. Two commits.
+below the process and not proven. The working note `analysis-freezes` has the evidence. Two commits.
 
 **A. Fewer and shorter waits on the card (every build):**
 1. The FILE that vgmstream reopens (`dup` + `fdopen`) gets the 64 KB buffer of `FF7_READ_BUF_KB`, so a refill in the mixer is
@@ -1149,7 +1151,7 @@ below the process and not proven. `.superpowers/sdd/s1c/analysis-freezes.md` (lo
 
 ## Addendum 13 (2026-12-22): a heavy external world mesh at 60 FPS at every camera angle [FFNx and bgfx patches]
 
-Basis: `.superpowers/sdd/s1c/analysis-gaia-60.md` (local; counts from a real mod's files and a rebuilt camera that matches
+Basis: the working note `analysis-gaia-60` (counts from a real mod's files and a rebuilt camera that matches
 three recorded frames). At far views the render thread needs 0.7 ms + 22.7 us a draw, and about 1,070 pieces are drawn for
 the picture of which about 45 reach a pixel. Task 20 as written above (joining per map block) is dropped: it leaves 470-740
 picture draws. Tasks 29 and 30 replace it. Everything comes from the mesh's own data: no mod is named, no setting is needed.
@@ -1235,7 +1237,7 @@ expected), `gpu`, `undrawn`. Over 9 in `gpu` at the horizon: 384 MHz on the map 
 
 ## Addendum 14 (2026-12-22): texture uploads [Switch 1]
 
-Basis: `.superpowers/sdd/s1c/analysis-texture-uploads.md` (local). The driver makes and destroys a buffer of its own for every
+Basis: the working note `analysis-texture-uploads`. The driver makes and destroys a buffer of its own for every
 upload, each mip level included: about 1.25 ms each at an external mesh's load (about 3,050 uploads, 3.9 s), about 0.85 ms a
 field texture. The work and its clean-up spill into the two frames after a field's load (56-60 ms each). These replace item 3
 of Task 28.
@@ -1274,7 +1276,7 @@ wrong or flickering textures right after a change of place; leave to hbmenu and 
 
 ## Addendum 15 (2026-12-22): towns and fields [nx; no lift or compile key]
 
-Basis: `.superpowers/sdd/s1c/analysis-town-game-thread.md` (local). In Kalm the game thread needs about 14.8 ms for a drawn frame
+Basis: the working note `analysis-town-game-thread`. In Kalm the game thread needs about 14.8 ms for a drawn frame
 and 10.2 for one the catch-up skips, so the town is on the edge of 60. The two compact parts are the background's tile
 vertices and the bones' matrix functions. Both get Task 22's method: bit-exact native code, a hash of the guest bytes
 before use, the lifted function as the fallback with one line, a knob, a check mode for the Mac run.
@@ -1359,7 +1361,7 @@ late picture is dropped or only delayed is not known, and the log cannot show re
 - **Queue Q-S1c-20:** `FF7_PACE=alt`, the horizon, circling the camera for two minutes: in which turns does it skip? Skips in `edge` only: `1` becomes the
   default. The same in both: the phase is not the cause; next are the single 11-15 ms submits (core sharing).
 - **Commits:** "nx: the perf log counts repeated refreshes", "nx: a phase lock for the frame limiter (FF7_PACE)".
-- **Analysis:** `.superpowers/sdd/s1c/analysis-frame-pacing.md`. **Order:** after Task 35, before Task 27.
+- **Analysis:** the working note `analysis-frame-pacing`. **Order:** after Task 35, before Task 27.
 
 ## Addendum 18 (2026-12-23, after Q-S1c-20): the lock aims at the GPU's end, not at the queue call [Switch 1]
 
@@ -1367,7 +1369,7 @@ Q-S1c-20, boot 1: the tester saw skips only in `LOCK` turns and never in `EDGE` 
 queue with the GPU's fence; the picture is shown at the first refresh after the GPU is done. At the horizon the GPU takes 11-13 ms from about the
 queue call on. `LOCK` (queue call 4 ms after a refresh) therefore put the GPU's end 0.1-1.6 ms before the next refresh, the worst place; `EDGE`
 (15.7 ms) put it about 11 ms after one, with room on both sides. The repeats counted at the queue call (5-13 per 5 s in `EDGE`) were not visible. A check against four logs
-(`.superpowers/sdd/s1c/analysis-gpu-end.md`, local) adds: the system takes one picture a refresh at a fixed moment, and one that is done late is replaced by the
+(the working note `analysis-gpu-end`) adds: the system takes one picture a refresh at a fixed moment, and one that is done late is replaced by the
 next; a picture in reserve hides both (the runs without skips had one, by chance). Keeping a reserve on purpose costs 8-13 ms more delay and does not work at 30 FPS: not built now.
 
 ### Task 38: The frames are held by when the GPU is done [nx; bgfx nx-0012]

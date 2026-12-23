@@ -1,4 +1,4 @@
-/* nx_perf - the FF7_PERF=1 measurement build's aggregator (S1c, .superpowers/sdd/s1c/survey.md section 3): per 5 s
+/* nx_perf - the FF7_PERF=1 measurement build's aggregator (S1c): per 5 s
  * window and per game mode, where a frame's time goes (game thread, bgfx's render thread, the GPU), what resources and
  * files were made or read, and what the interpreter ran; once per window the clocks, the threads' CPU and the cores'
  * idle time. Pure: no platform headers, so the Mac tests it (tests/nx/test_nx_perf.c, tools/test_nx_pure.sh) and the

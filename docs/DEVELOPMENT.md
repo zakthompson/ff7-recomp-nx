@@ -134,14 +134,17 @@ taskpolicy -b bash tools/nx_check.sh --full   # long: engine changes, upstream p
 
 - **`--fast`** (the default): the guest-cast lint (0 findings), pytest on `tests/lint`, `tests/nx`, `tests/builder`,
   `tests/release` and `tests/launcher`, the guest-memory, path, audio, FFNx ABI, launcher-core, pcrecomp and mod
-  tests, `tools/setup.sh`'s guard, the launcher's XML names, FFNx's cast census, the SDL name check, a scripted field
-  scene through FFNx, and the movie-skip test.
+  tests, `tools/setup.sh`'s guard, the launcher's XML names, FFNx's cast census, then the FFNx headless build (only what
+  changed is compiled) and on it the SDL name check, a scripted field scene, the native functions against the lifted ones
+  and the day/night clock; and the movie-skip test.
 - **`--full`**: `--fast`, then the shaders, the headless runs at all bases, the interpreter difftest, the Switch builds
-  (`tools/nx/build_switch2.sh --core`, `--bringup`, `--game`), the engine kit, the builder end to end
-  (`tools/nx/builder_e2e.sh`, which builds the real game twice from `FF7_INSTALL`), and the save-state and movie
-  scripts.
+  (`tools/nx/build_switch2.sh --core`, `--bringup`, `--game`, and `build_switch1.sh`), both engine kits, the builder end to
+  end on each (`tools/nx/builder_e2e.sh`, which builds the real game twice from `FF7_INSTALL`), and the save-state, movie
+  and world map scripts. The world map ones need a save that starts there (`FF7_WORLDMAP_SAVE=<save00.ff7>` in the
+  environment) and, for a mod's world mesh, that mod's profile (`FF7_WORLDMAP_PROFILE=<profile.xml>`).
 
-Missing prerequisites are listed before anything runs (exit 2). The builds run back-burner by default
+Missing prerequisites are listed before anything runs (exit 2). A step whose material is not on this machine is `SKIPPED`
+with the reason; the last line counts those apart, and lists the tests pytest skipped. The builds run back-burner by default
 (`tools/caps.sh`: 3 jobs at background QoS); `FF7NX_FOREGROUND=1 FF7NX_JOBS=10` gives full speed. Run one heavy job at
 a time.
 

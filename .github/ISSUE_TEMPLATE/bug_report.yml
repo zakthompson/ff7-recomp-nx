@@ -21,6 +21,17 @@ body:
     validations:
       required: true
 
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console
+      description: The one you built for or play on.
+      options:
+        - Switch 1 (original, Lite or OLED)
+        - Switch 2
+    validations:
+      required: true
+
   - type: textarea
     id: what
     attributes:
@@ -47,11 +58,11 @@ body:
       required: true
 
   - type: input
-    id: console
+    id: console_state
     attributes:
-      label: Console
-      description: Its system version, and whether it was docked or handheld.
-      placeholder: "Switch 2, 21.0.0, docked"
+      label: System version, and docked or handheld
+      description: For a problem on the console.
+      placeholder: "21.0.0, docked"
 
   - type: textarea
     id: settings

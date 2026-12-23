@@ -80,15 +80,19 @@ failed.
   `src/{hle,host,mods,interp,ffnx_bridge}`; it must report 0 findings, so the tree is held to
   it, not only the tool), pytest on `tests/lint` and `tests/nx`, `tools/test_guest_mem.sh`,
   `tools/run_pcrecomp_selftests.sh`, `tools/test_mods.sh` and `tests/nx/test_setup_guard.sh`
-  (`tools/setup.sh`'s unexported-work guard, on scratch repos).
+  (`tools/setup.sh`'s unexported-work guard, on scratch repos). Then it builds the FFNx headless runner
+  (`tools/build_headless_mac.sh --ffnx`, only what changed) and runs on it what depends on it: the native functions
+  against the lifted ones, the first field, the day/night clock. If that build fails, those steps do not run. Until
+  2026-12-23 they ran on whatever build was there, so a change in `src/host/` could pass on the binary from before it.
 - **full** (every engine change and every upstream pick; long): fast, then
   `tools/build_headless_mac.sh`, `tools/run_headless_mac.sh --all-bases` (window bases
   0x10000000000, 0x18000000000 and 0x10080000000, plus the save-state cycle),
   `tools/interp_difftest.sh 6000 4`, `tools/nx/build_switch2.sh --core`, `--bringup` and `--game`
   (the game NRO), the engine kit (`tools/nx/build_kit.sh --allow-dirty`, logged: the tree may hold
   uncommitted work) and the builder end to end (`tools/nx/builder_e2e.sh`, see "Builder v1"),
-  `tools/build_headless_mac.sh --ffnx` and `tools/run_headless_mac.sh --ffnx --all-bases` (boot
-  to the title through FFNx at the three bases; see "M2 Mac bring-up"). Its first step builds
+  `tools/run_headless_mac.sh --ffnx --all-bases` (boot
+  to the title through FFNx at the three bases; see "M2 Mac bring-up"), and the world map scripts, stock and with a mod's
+  external mesh, when `FF7_WORLDMAP_SAVE` names a save that starts on the map and `FF7_WORLDMAP_PROFILE` such a mod's profile. Its first step builds
   `build/shaders` (`tools/compile_shaders.sh`, after `tools/build_shaderc.sh` if shaderc isn't
   built yet) and checks it with `tests/nx/test_shaders.sh`, so the FFNx runs and the stage step
   read this build's shaders. The Android NDK flat link of the whole runtime
@@ -97,11 +101,15 @@ failed.
 Prerequisites, checked before anything runs (a missing one is listed and the check exits 2):
 the repo venv's python (`$FF7_NX_STORE/venv/bin/python3`, which `tools/env.sh` sets as
 `$PY`; a system-python fallback doesn't count) with pytest, and Docker running (the flat-memory
-runs use the `gcc:14` image), cmake and ninja, and `game/ff7_en.exe` (no Android NDK since M4a
-Task 7). `--full` also needs devkitPro at `$DEVKITPRO` (default `/opt/devkitpro`) with devkitA64 and
-libounce, the FF7 Steam install at `$FF7_INSTALL` (no default: `tools/env.local.sh` or the environment;
-`builder_e2e` builds from it) and the in-tree lift `generated/recomp` (`builder_e2e` compares
-with it; `bash tools/lift_local.sh "$FF7_INSTALL"` makes it).
+runs use the `gcc:14` image), cmake and ninja, `game/ff7_en.exe` (no Android NDK since M4a
+Task 7) and the in-tree lift `generated/recomp` (the headless build compiles it, `builder_e2e` compares
+with it; `bash tools/lift_local.sh "$FF7_INSTALL"` makes it). `--full` also needs devkitPro at `$DEVKITPRO` (default
+`/opt/devkitpro`) with devkitA64, libounce and libnx, and the FF7 Steam install at `$FF7_INSTALL` (no default:
+`tools/env.local.sh` or the environment; `builder_e2e` builds from it).
+
+A step that cannot run because something is not on this machine (FFmpeg for the Mac, a world map save) is `SKIPPED` with the
+reason. It is no failure, but the last line counts it apart from the passed ones, and the tests that pytest skipped are
+listed under its step.
 
 The scripts are bash: run them as `bash tools/<name>.sh`, not from zsh. `tools/env.sh` can be
 sourced from zsh as well (to get `$PY` and `$HOST_CC` in an interactive shell).
@@ -134,7 +142,8 @@ would be missed (none is today: every stepped site in the device's set is in the
 S1a (plan `docs/superpowers/plans/2026-12-16-nx-s1a-switch1-foundations.md`) built a developer game NRO for
 Switch 1: libnx, A57 code, FFNx on bgfx OpenGL ES 3.1 through switch-mesa, the heap-backed guest window and the stub
 launcher. Zak ran it on a Switch OLED under Atmosphère, unmodded, at stock clocks, in FFNx's 60 FPS mode. The logs
-are untracked: `logs/q-s1-run3/` (Q-S1-3 attempt 3), `logs/q-s1-4a/` and `logs/q-s1-4b/` (Q-S1-4), `logs/card3/` (Q-S1-2
+are untracked, and commit hashes and kit names of Switch 1 builds quoted here up to 2026-12-23 (`0.1.0-93-g31029be`)
+are from before the branch was rebased onto `nx`: the published history does not have them. The logs: `logs/q-s1-run3/` (Q-S1-3 attempt 3), `logs/q-s1-4a/` and `logs/q-s1-4b/` (Q-S1-4), `logs/card3/` (Q-S1-2
 run 4 and the time-leak re-check). This section is the 60 FPS checkpoint's data (design §6.2).
 
 ### Memory
@@ -427,7 +436,8 @@ What else Task 3 added:
   created as Horizon concatenation files, and an Echo-S download past 4 GB installed;
 - **Echo-S with Day Night on** crashed at the first frame in `Time::update()` (FFNx cast the time-cycle config's guest
   addresses straight to host pointers). Fixed by `nx-0020-time-config-guest-addresses.patch`; the rerun (sitting 4) passed;
-- not run: the world-map walk (no world-map save yet), Gameplay Tweaks as a second run and a full 15-mod play set (Part G).
+- not run then: the world-map walk (measured since, Q-S1c-13 to Q-S1c-21: "Loading stops (S1c)" below) and a full 15-mod play set
+  (Part G: the last test before release 0.2.0 has it).
 
 **The heavy-mod table.** All runs are on Switch 1 at scale 2, 60 FPS target. "Heap low free" is the lowest
 `nx: heap total 2048 MB, free N MB` line of the game's run; "guest" is the guest window mapped at exit (of 1728 MB);
@@ -439,14 +449,14 @@ frames over 25 ms from `nx: frames:` lines (`tools/nx/frame_report.py`), field a
 | Unmodded (baseline) | Gameplay Tweaks only, 0 paths | 1634 MB (about 414 MB used) | 48 MB | 2285 MB | not logged | no | 0.86% / 5.84% | docked, cpu 1020 gpu 768 emc 1600 |
 | Echo-S (handheld) | Echo-S alone, Day Night on | 1629 MB (about 419 MB used) | 48 MB | 2285 MB | not logged | no | 6.81% / 11.01% | handheld, cpu 1020 gpu 307 emc 1331 |
 | The second pack (textures) | Cosmos Limit Break, SYW Unified Battle Textures, SYW Unified Spell Textures, Avalanche Arisen Battle Scenes (22938 paths, about 9.4 min) | 1551 MB (about 497 MB used) | 48 MB | 2285 MB | not logged | no | 1.62% / 5.59% | docked, cpu 1020 gpu 768 emc 1600 |
-| Both | Echo-S with the texture pack | not run yet (queued) | | | | | | |
+| Both (S1c, 2026-12-21, kit 0.1.0-144) | Echo-S, the texture pack and Gameplay Tweaks: S1c's "heavy six-mod set", all prepared, 21 GB unpacked | 1500 MB (about 548 MB used) | 48 MB | 2287 MB | not logged | no | 0.91% / 1.45%, loads counted | handheld, cpu 1020 gpu 307 (battles 384, up to 460.8) emc 1331 |
 
-A full 15-mod play set (Part G) is also not run yet (queued).
+The first three rows are from before S1c's work on loads and battles, the last one from after most of it. A full 15-mod play
+set has not run on Switch 1 yet; on Switch 2 it has (Q-S2-1).
 
 What the table says:
-- **Every heavy run that ran fit.** None ran out of memory, and the lowest free heap was 1551 MB, so the run-time rail is
-  the only guard (spec 6.6). Whether Echo-S together with the texture pack fits is not known until "both" runs. No
-  launcher warning is built on these numbers.
+- **Every heavy run fit.** None ran out of memory, and the lowest free heap was 1500 MB, with Echo-S and the texture pack
+  together, so the run-time rail is the only guard (spec 6.6). No launcher warning is built on these numbers.
 - The texture pack cost about 83 MB of host heap over the baseline; Echo-S shows about 5 MB more than the baseline by the
   low-free figure (a different session, so within noise). The guest window did not grow in any run.
 - The Echo-S run was handheld and the baseline and texture runs docked, so the frame shares compare only roughly. The
@@ -463,7 +473,7 @@ so `FFNX_OVERRIDES_SWITCH1` is unchanged and `FF7L_SWITCH1_SCALE_CAP` keeps its 
 
 The Switch 1 performance pass for the stops at loading boundaries (field changes, battle entry, first use of a mod's
 files). Each knob is an environment variable read from the card's `env.txt`; the defaults below are what runs with
-none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
+none set. Measurements: `docs/NX_CONSOLE_QUEUE.md`, Q-S1c-1 to Q-S1c-21.
 
 | Knob | Default | What it does |
 |---|---|---|
@@ -787,8 +797,8 @@ GPU time there and 50 in battles. The lean set replaces both:
   map, one line per reason. When a mod supplies lighting shaders, those light all the models, on the lean shadow map; the
   start-up line says so. A missing lean shader file gives FFNx's set, with one line.
 - **Normal, PBR and image based lighting maps are left out** (`ff7_lite_left_out`), so a mod that brings them costs no
-  more than one that does not; one line per kind, the first time. Their files are not read at all, unless the run also
-  has FFNx's turns (`alt`) or a mod's lighting shaders, which get them. Such a surface then looks as FFNx draws one
+  more than one that does not; one line per kind, the first time. FFNx does not load their files, unless the run also
+  has FFNx's turns (`alt`) or a mod's lighting shaders, which get them (an `.iro`'s are still unpacked into the mod cache with the rest). Such a surface then looks as FFNx draws one
   without maps: the mesh's own normals, the lighting table's material (roughness 0.7, metallic 0.5, specular 0.1) and its
   flat ambient light. With FFNx's formula that is a little darker than a cloth or skin map would give, a little brighter
   than bare metal, never black or a mirror. FFNx needs no tangents for its normal maps, so meshes are laid out the same.
@@ -1190,8 +1200,9 @@ Tests: `tests/nx/test_freeze.c` (the rules, the stack walk), `tests/nx/test_nx_f
 
 ### Mod cache markers and Prepare
 
-Each archive's folder in the mod cache holds up to three marker files, never served to the game, never counted or
-deleted by the size limit, and never counted as a file Prepare extracted:
+Each archive's folder in the mod cache holds up to three marker files, never served to the game, never counted by the size
+limit or evicted to make room, and never counted as a file Prepare extracted (`.ff7r-prepared` goes when the limit deletes a
+file it vouches for, below):
 
 - `.ff7r-stamp`: one line `ff7r-modcache 1 <archive size> <archive mtime>`, written when the folder is made. A
   folder whose stamp matches the archive is trusted: with the path index on its files are found in memory, not with a
@@ -1835,8 +1846,9 @@ header under Apple clang 21 with `-Werror`:
         std::string operator"" _i18n(const char* str, size_t len);
 
 GCC (the Switch build) does not warn on this. Ninja stopped there, so nothing was linked and no smoke ran. The script
-now adds `-Wno-deprecated-literal-operator` to the desktop target. That change has **not been run**; the next attempt
-is the first with it.
+now adds `-Wno-deprecated-literal-operator` to the desktop target. With it everything compiles; the link then lacked
+`CWWiFiClient`, which borealis asks for only when `CMAKE_OSX_DEPLOYMENT_TARGET` is set. The script links CoreWLAN itself, and
+**since 2026-12-23 it builds and links.**
 
 ## TLS (M4a)
 

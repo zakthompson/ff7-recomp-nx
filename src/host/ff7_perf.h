@@ -1,4 +1,4 @@
-/* ff7_perf.h - the FF7_PERF=1 measurement probes (S1c, .superpowers/sdd/s1c/survey.md section 3).
+/* ff7_perf.h - the FF7_PERF=1 measurement probes (S1c).
  *
  * Off by default: every probe site tests g_ff7_perf_on (constant-initialised 0, set once at the first drawn frame from
  * FF7_PERF in env.txt or the environment) and costs one load and a branch when it is 0. The probes are compiled only

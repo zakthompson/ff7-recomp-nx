@@ -7,7 +7,7 @@
  * right after; with a texture mod each load opens the mod's file again (FFNx load_normal_texture / load_animated_texture
  * -> load_texture_helper -> Renderer::createTextureHandle: the mapping, the open, the read, the parse, then the upload
  * on the render thread). Echo-S's menu and font pages cost 80-117 ms at every battle end and field return on Switch 1
- * (.superpowers/sdd/s1c/analysis-q-s1c-2.md section 1.6).
+ * (measured in Q-S1c-2, docs/NX_CONSOLE_QUEUE.md).
  *
  * Kept: a texture made from a file stays alive when the game frees it (free), and the next load of the very same file
  * takes it again (held) instead of opening it. The key is the whole request: how it was decoded (libpng or bimg), sRGB

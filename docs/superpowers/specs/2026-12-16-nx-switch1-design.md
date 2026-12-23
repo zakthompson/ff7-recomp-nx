@@ -48,8 +48,7 @@ release, so fixes can land on `nx` in the meantime. At release time `switch1` is
 ## 5. Constraints and facts
 
 - **Test hardware (Zak, 2026-12-16):** a Switch OLED (so docked and handheld are both testable) on a recent, not
-  latest, Atmosphère. Homebrew starts by holding R over a game; Zak's donor title so far is "Final Fantasy
-  Resonance", and he has others. FTP is the ftpd app on port 5000 (`FF7NX_CONSOLE` in the worktree's `tools/env.local.sh`). It is up only while Zak isn't using the
+  latest, Atmosphère. Homebrew starts by holding R over a game. FTP is the ftpd app on port 5000 (`FF7NX_CONSOLE` in the worktree's `tools/env.local.sh`). It is up only while Zak isn't using the
   console. If it's down, queue the console checks and keep going (section 7). Block only when nothing else can move.
 - **CPU:** four Cortex-A57 cores; games run them at 1020 MHz. The hardware's official top clock is 1785 MHz
   (Nintendo uses it for loading). `appletSetCpuBoostMode` raises the CPU but drops the GPU to about 77 MHz, so it
@@ -283,7 +282,7 @@ These are binding; the handoff and Claude's project memory have the detail.
   search `/` or the mounted volumes, large outputs in the store (this worktree has its own store, `FF7_NX_STORE`
   in its `tools/env.local.sh`).
 - **Process:** superpowers. writing-plans per phase, then subagent-driven development: one implementer and a reviewer
-  per task, a ledger at `.superpowers/sdd/<plan>/progress.md`, and a final whole-branch review. Give every agent its
+  per task, a ledger (a working note), and a final whole-branch review. Give every agent its
   model explicitly.
 - **Git:**
   - Commits go on `switch1` only. Messages are plain, with no attribution trailers.

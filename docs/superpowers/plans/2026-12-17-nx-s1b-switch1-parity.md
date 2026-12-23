@@ -35,7 +35,7 @@ Tasks 1 and 2 come before Task 3, because the Q-S1-5 card needs the Switch 1 sta
 - GitHub Actions: `release.yml`.
 
 **Spec:** `docs/superpowers/specs/2026-12-16-nx-switch1-design.md`: §6.3 (this phase), plus §5, §6.5–§6.7, §7, §8,
-§10 and §11. The S1a ledger is `.superpowers/sdd/2026-12-16-nx-s1a-switch1-foundations/progress.md`: its "S1b carry"
+§10 and §11. The S1a ledger is a working note, not in this repository: its "S1b carry"
 and Task 5 minors are folded in below.
 
 ## Builder's calls made in this plan (spec §9; Zak can overrule)

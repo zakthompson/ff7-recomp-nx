@@ -1,5 +1,5 @@
 /* screen_model.h - a model of the way from the frame limiter to Switch 1's screen, in the console's ticks (S1c Task 38;
- * .superpowers/sdd/s1c/analysis-gpu-end.md, model.py): limiter, the game's work, the render thread's submit, three buffers, the queue
+ * the working note "analysis-gpu-end", not in this repository): limiter, the game's work, the render thread's submit, three buffers, the queue
  * call, the GPU, the compositor, the refresh. For tests/nx/test_pace.c and test_pace_scenes.c.
  *
  * The compositor, as it fits the logs of the sessions the tester judged: `latch` ms after each refresh it takes the oldest picture of

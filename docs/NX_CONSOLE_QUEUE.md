@@ -1,5 +1,9 @@
 # Console verification queue
 
+Where an entry names a working note (`analysis-...`, a ledger, `logs/...`), that file is the maintainers' own and not in this
+repository; what it found is in the entry or in `docs/NX_NOTES.md`. Hashes and kit names of Switch 1 builds up to
+2026-12-23 are from before the branch was rebased (`docs/NX_NOTES.md`, "Switch 1 (S1a)").
+
 Checks that need the real Switch 2 (or Switch 1), queued so that work never waits on the console.
 Each entry lists the build to run, the steps, what to look for, and the log lines Claude reads
 afterwards over FTP. Run them in order; one launch can often cover several entries.
@@ -50,7 +54,7 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 ### Q-S1c-1: the S1c measurement session on Switch 1 (FF7_PERF=1, the battle GPU clock experiment, the Quick Launch failsafe)
 
-Status: **done** (run 2026-12-19; result: `.superpowers/sdd/s1c/analysis-q-s1c-1.md`, logs `logs/q-s1c-1/`). One batched session, handheld. It measures where a frame's time goes
+Status: **done** (run 2026-12-19; result: the working note `analysis-q-s1c-1`, logs `logs/q-s1c-1/`). One batched session, handheld. It measures where a frame's time goes
 (survey §3's perf lines), runs the battle GPU clock experiment (every second battle at a raised handheld GPU clock), and
 checks the Quick Launch failsafe after a crash (it covers Q-S1-6 Part C step 3).
 - **Build (Claude, at queue time; heavy, run it alone):** a fresh Switch 1 kit made at or after the S1c commits (the
@@ -147,8 +151,8 @@ checks the Quick Launch failsafe after a crash (it covers Q-S1-6 Part C step 3).
 
 ### Q-S1c-2: loading stops and the glFinish A/B on Switch 1 (hitch lines, FF7_GL_NOFINISH=alt, the flip split, the GPU timer's rate)
 
-Status: **done** (2026-12-19 afternoon; result in `.superpowers/sdd/s1c/analysis-q-s1c-2.md`). Queued 2026-12-19, S1c measurement build 2. One daytime session, handheld, stock clocks: first with
-no mods, then with Echo-S. Q-S1c-1 (`.superpowers/sdd/s1c/analysis-q-s1c-1.md`) found two things. The big one-off stops
+Status: **done** (2026-12-19 afternoon; result in the working note `analysis-q-s1c-2`). Queued 2026-12-19, S1c measurement build 2. One daytime session, handheld, stock clocks: first with
+no mods, then with Echo-S. Q-S1c-1 (the working note `analysis-q-s1c-1`) found two things. The big one-off stops
 are at loading boundaries (field transitions, battle entry, the first use of a spell), and they are game-thread file
 work, most of it untimed (§8). Battles are limited by bgfx's render thread: its OpenGL `flip()` calls `glFinish()`
 after every swap (§3). This session logs one detailed line set for every frame over 50 ms (the hitch lines: the file
@@ -287,7 +291,7 @@ the same build and card as Q-S1c-2 (run it after Q-S1c-2; no rebuild, no push). 
 
 ### Q-S1c-4: read buffers and the probe skip on Switch 1 (four short boots: FF7_READ_BUF_KB 0 / 0 / 16 / 64, FF7_PROBE_SKIP 0 / 1 / 1 / 1, about 20 minutes)
 
-Status: **done** (2026-12-20; result in `.superpowers/sdd/s1c/analysis-q-s1c-4.md`: probe skip cuts gameplay hitch time 9.5 s to 6.3 s and halves field stops; a 64 KB read buffer brings it to 4.9 s; no crash, nothing missing). Queued 2026-12-19, S1c loading stops Task 1, lever 3; extended for Task 0, the probe skip. Any time
+Status: **done** (2026-12-20; result in the working note `analysis-q-s1c-4`: probe skip cuts gameplay hitch time 9.5 s to 6.3 s and halves field stops; a 64 KB read buffer brings it to 4.9 s; no crash, nothing missing). Queued 2026-12-19, S1c loading stops Task 1, lever 3; extended for Task 0, the probe skip. Any time
 of day: no world map. Handheld, stock clocks, no mods. Two changes are measured, one boot each, on the same short walk:
 - **Read buffers (Task 1).** Every read-only game file (the game's own opens, FFNx's LGPs, field chunks, textures and
   disk files) gets a stdio buffer of `FF7_READ_BUF_KB` (default 16 KB; `0` = stdio's own, as before), and `.iro`
@@ -377,7 +381,7 @@ Status: **done** (2026-12-20: Prepare at 2 GB and with everything that fits; num
 time of day: no world map.
 
 Why: with mods on, the game used to unpack each `.iro` entry the first time it was used, inside a frame. In Q-S1c-1
-(`.superpowers/sdd/s1c/analysis-q-s1c-1.md`) that was a single 646 ms frame mid-battle (RE:418, 2 entries, 1.5 MB),
+(the working note `analysis-q-s1c-1`) that was a single 646 ms frame mid-battle (RE:418, 2 entries, 1.5 MB),
 the 135-174 ms "interpreter" spikes on the field (RE:106, RE:200: music extractions), and `mod stat` 63 for 110 ms in
 one window (RE:513). Play now unpacks, before the game starts, what the game would unpack at first use (Settings > Mod
 cache > "Prepare mods before playing", default 2 GB on Switch 1 when it was queued (now Everything that fits: see Q-S1c-8), Off on Switch 2), with a dialog that counts up. B
@@ -584,7 +588,7 @@ skip state). Boot 3 (optional) is stock (both 0). Q-S1c-4's boots, on the same f
 
 ### Q-S1c-7: the path index on Switch 1 (FF7_PATH_INDEX 0 / on, the Q-S1c-4 walk plus a save to a new file; same card as Q-S1c-6; about 25 minutes)
 
-Status: **open, Part E done** (2026-12-20: the heavy mod set ran without a glitch or a crash; the path index A/B was not run). (Queued 2026-12-20, S1c loading stops Task 4; Tasks 2-4 are the path index). Run it right after
+Status: **closed** (2026-12-20: Part E is done, the heavy mod set ran without a glitch or a crash. The A/B of the path index was not run and is not needed any more: it has been on in every session since). (Queued 2026-12-20, S1c loading stops Task 4; Tasks 2-4 are the path index). Run it right after
 Q-S1c-6, on the same card: no rebuild and no push between them. Any time of day: no world map. Handheld, stock clocks,
 no mods (Part A).
 
@@ -595,7 +599,7 @@ write the game, FFNx or the mod cache makes tells the index. Task 4 adds the gam
 save file made during the run is never answered "missing". `FF7_PATH_INDEX=0` turns the index off (everything as
 before).
 
-The baseline is Q-S1c-4's boot 4 (`.superpowers/sdd/s1c/analysis-q-s1c-4.md`): probe skip on, 64 KB read buffer.
+The baseline is Q-S1c-4's boot 4 (the working note `analysis-q-s1c-4`): probe skip on, 64 KB read buffer.
 - Gameplay hitch total 4.9 s.
 - Field stops: median 110 ms, max 198 ms.
 - Battle entry: worst about 610 ms. The Guard Scorpion's entry frame was 606 ms, with `fopen 40/184.6 (fail 0)`,
@@ -1909,7 +1913,7 @@ loaded the map near-instantly". Handheld and docked (4K), the horizon in both, t
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
-Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title
+Status: **passed** (2026-12-18; results in `docs/NX_NOTES.md`, "Console results: Q-S1-5, Q-S1-6 and the heavy-mod table"). (Queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title
 screen on Switch 1), and S1a's pending card is done: Q-S1-2 run 3, Q-S1-3 attempt 3 and Q-S1-4 use the stub
 launcher's NRO from `build/nx1-game`, and the combined card (Q-S1-6's Build line) replaces that NRO on the SD card.
 Until then the card stays built, not pushed (S1b pre-flight P3).
@@ -1976,7 +1980,9 @@ Until then the card stays built, not pushed (S1b pre-flight P3).
 
 ### Q-S1-6: the Switch 1 parity pass (launcher, mods, save states, Quick Launch, focus park, applet mode) and the heavy-mod memory measurement
 
-Status: **open** (queued 2026-12-17, S1b Task 9). **Precondition:** Q-S1-5 has passed. It runs from the same card as
+Status: **passed** (2026-12-18 and 19, in several sittings; results in `docs/NX_NOTES.md`, "Console results: Q-S1-5, Q-S1-6 and the
+heavy-mod table"). Not run here: the world map (done since: Q-S1c-13 to Q-S1c-21) and the full set of 15 mods (Part G: the
+last test before the release has it). (Queued 2026-12-17, S1b Task 9). **Precondition:** Q-S1-5 has passed. It runs from the same card as
 Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, and the card is rebuilt.
 - **Build (Claude, at queue time; heavy, run it alone):**
   `"$PY" builder/ff7nx_build.py --console switch1 --kit build/kit/kit-switch1-<V>.zip --ff7 "$FF7_INSTALL" --llvm "$FF7_NX_STORE/llvm/23.1.5" --out build/q-switch1`,
@@ -2114,7 +2120,7 @@ Q-S1-5; if Q-S1-5 found problems, they are fixed first, each in its own commit, 
 
 ### Q-S1-4: frame times on Switch 1 (M3-R2's bar: under 1% of frames over 25 ms, movie windows left out)
 
-Status: **data in, the world map still open** (2026-12-17; queued 2026-12-16, S1a Task 6).
+Status: **done** (2026-12-17; the world map was measured later, in Q-S1c-13 to Q-S1c-21. Queued 2026-12-16, S1a Task 6).
 - **Launch A** (scale 2) is in `logs/q-s1-4a/`. Zak started a new game and played fields and battles docked, then
   undocked; the end ran at 3x speed.
 - **Launch B** (scale 1, docked) is in `logs/q-s1-4b/`.
@@ -2872,7 +2878,7 @@ see again.
   - R2-1, step 7: after the English state was loaded under French, the next field transition crashed (data abort
     2168-0002, 2 of 2; English again was fine). The Jessie Mod was on, but it is not the cause: an English state loaded
     under French crashes with no mods on the Mac too
-    (`.superpowers/sdd/2026-12-04-nx-m4b-launcher/r2-lang-investigation.md`). A state holds the LGP archives' tables of
+    (the working note `r2-lang-investigation`). A state holds the LGP archives' tables of
     contents, not the archives, which are the running language's. **Fixed by refusing the load** (M4b-R45, `cc3b486`): a
     state made in another language is refused before anything is touched, with a popup naming that language, and the
     game plays on. Re-checked in run 3.
@@ -2989,7 +2995,7 @@ carried the in-app keyboard check (Q-M4b-5, M4b-R38) as steps 2, 3 and 7, and th
 - **Build:** the kit `build/kit/kit-switch2-<VERSION>.zip`, built by `bash tools/nx/build_kit.sh` (no `--allow-dirty`) from
   the clean tree at the commit "nx: M4b ready for the console exit test". `<VERSION>` is `git describe` of that commit
   (`v2.0.10-<N>-g<hash>`); it is printed by the build and recorded in
-  `.superpowers/sdd/2026-12-04-nx-m4b-launcher/task-18-report.md`. Any later commit changes the kit's version, so rebuild
+  the working note `task-18-report`. Any later commit changes the kit's version, so rebuild
   from the commit that is then the tip and use the version that build prints.
 - **Mods (M4b-R31; catalogs fetched 2026-12-11 from the two default catalogs, `qhimm.xml` and `sega.xml`; a catalog's
   `DownloadSize` is in KB):**
@@ -3138,7 +3144,7 @@ Status: **not uploaded, awaiting controller** (M4b Task 2 fix round 8, 2026-12-0
 controller says so. Why: try 6 showed any focus loss (system keyboard or HOME) while the application's focus handling
 mode is SuspendHomeSleepNotify can make the NEXT NRO loaded into the process die before main. SDL3 sets that mode in
 SWITCH_VideoInit; the stub launcher, which keeps libnx's SuspendHomeSleep, was 5/5 clean
-(.superpowers/sdd/2026-12-04-nx-m4b-launcher/q-m4b-3-sdl-borealis-investigation.md).
+(the working note `q-m4b-3-sdl-borealis-investigation`).
 
 - **Changes:** the launcher sets SuspendHomeSleep right after borealis' createWindow (`FF7NX_L_FOCUSMODE=default`, the
   default; `sdl` leaves SDL's mode, the control). `FF7NX_L_SETTLE_MS` now defaults to 0 and borealis' nx-0003 clear is
@@ -3187,7 +3193,7 @@ SWITCH_VideoInit; the stub launcher, which keeps libnx's SuspendHomeSleep, was 5
 Status: **superseded by try 7** (console: any focus loss under SDL's SuspendHomeSleepNotify mode can kill the next NRO). Was: **not uploaded, awaiting controller** (M4b Task 2 fix round 7, 2026-12-05). Nothing goes to the card until the
 controller says so. Why: try 5 run A crashed 7 of 16 Plays, every one after the system keyboard (and Zak pressed HOME
 on each of those Plays too); run C, with no keyboard and no HOME, crashed 0 of 8
-(.superpowers/sdd/2026-12-04-nx-m4b-launcher/q-m4b-3-focus-investigation.md). nx.log did not log HOME, so the keyboard
+(the working note `q-m4b-3-focus-investigation`). nx.log did not log HOME, so the keyboard
 and HOME were never separated. This round separates them.
 
 Everything new runs in the launcher, before exit(). Game mode, the --play load and the exit path after the atexit
@@ -3537,7 +3543,7 @@ Status: **closed as worked around (2026-12-10; M4b-R32)**, was open, try 3 run (
 ## Done
 
 - Q-S1c-1 (2026-12-19, Switch 1 handheld, no mods and Echo-S): done; battles are limited by bgfx's render thread (its
-  glFinish after every swap serialises CPU submit and GPU work). Analysis: `.superpowers/sdd/s1c/analysis-q-s1c-1.md`;
+  glFinish after every swap serialises CPU submit and GPU work). Analysis: the working note `analysis-q-s1c-1`;
   follow-up Q-S1c-2.
 - Q-M4b-4 run 6 (2026-12-14, kit v2.0.10-306-ga09cea9): passed; R5-1 and R5-2 confirmed fixed, R5-3 (the crash after more testing) not reproduced in about 20 options dialogs and a trim for good. Q-M4b-4 is done. Record under "Closed and superseded".
 - Q-M4b-4 run 5 (2026-12-14, kit v2.0.10-300-g763bfc6): step 1 text left-aligned but narrow (R5-1), the right stick
