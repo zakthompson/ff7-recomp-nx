@@ -1887,6 +1887,18 @@ purpose. If that is right, it is the other way round this time: `EDGE` skips, `L
   but more counted in `LOCK`: the same default, and one picture in reserve is the next task. Skips in both: the default stays 0; read the repeat lines
   of the `LOCK` turns first. Skips in neither: compare `two` and the counted repeats of the `EDGE` turns; if they were counted and not seen, the count is wrong.
 
+### Q-S2-1: the world map on Switch 2 with everything of S1c (the tester's own 15 mods, an external world mesh among them; one session, about 10 minutes)
+
+Status: **passed** (2026-12-23, kit 0.1.0-189, over 0.1.1-rc1's files: the NRO and nine new `*.lite.*` shaders). Never run on that console before: the native terrain,
+tiles and matrix functions, the culled, joined and kept world mesh. All were active (FFNx.log and ff7.log). The tester: "everything seemed perfectly smooth", "exiting battles
+loaded the map near-instantly". Handheld and docked (4K), the horizon in both, three battles and back, Kalm, two starts and exits.
+- Frames over 25 ms, loads counted: the map 44 of 15,263 (0.29%), battles 14 of 2,427 (0.58%), Kalm 8 of 2,103 (0.38%).
+- The map's first entry 6.3 s (the mesh mod went into the mod cache then), 1.9 s at the second start; back from a battle 0.34-0.51 s.
+- Lowest free heap 1,716 of 3,072 MB. The mod cache of 0.1.1-rc1 was kept.
+- `FF7_LIGHT_LEAN` is not needed on this console: FFNx's own lit programs hold 60.
+- Left out: from Kalm back to the map (the kept mesh was used again after battles). `FF7_PERF=1` has not run on a Switch 2 with the freeze watcher and the timer on the
+  card's calls.
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title
