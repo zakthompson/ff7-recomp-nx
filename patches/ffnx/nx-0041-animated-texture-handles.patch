@@ -1,0 +1,54 @@
+diff --git a/src/common.cpp b/src/common.cpp
+index f8aeddde..5162e504 100644
+--- a/src/common.cpp
++++ b/src/common.cpp
+@@ -1543,6 +1543,15 @@ void common_unload_texture(struct texture_set *texture_set)
+ 
+ 	struct gl_texture_set *gl_set = VREF(texture_set, ogl.gl_set);
+ 
++	// FF7Recomp nx-0041: palette 0's stand-in for others, once an animated palette has taken its last slot: only this knows it
++	if (!ff8 && gl_set->is_animated && gl_set->default_texture_id)
++	{
++		bool listed = false;
++		for (uint32_t idx = 0; idx < gl_set->textures; idx++) listed = listed || VREF(texture_set, texturehandle[idx]) == gl_set->default_texture_id;
++		for (const auto &it : gl_set->animated_textures) listed = listed || it.second == gl_set->default_texture_id;
++		if (!listed) newRenderer.deleteTexture(gl_set->default_texture_id);
++	}
++
+ 	// Destroy original static textures
+ 	for (uint32_t idx = 0; idx < VREF(texture_set, ogl.gl_set->textures); idx++)
+ 	{
+diff --git a/src/gl/texture.cpp b/src/gl/texture.cpp
+index f950e3a6..957d4ef0 100644
+--- a/src/gl/texture.cpp
++++ b/src/gl/texture.cpp
+@@ -37,6 +37,19 @@ bool gl_check_texture_dimensions(uint32_t width, uint32_t height, char *source)
+ 		return true;
+ }
+ 
++// FF7Recomp nx-0041: does the set know this texture from anywhere but the slot palette_index? A mod's picture for palette 0 stands in for
++// every palette it has none for (default_texture_id), and an animated palette's pictures wait in animated_textures for their next turn
++static bool ff7r_known_elsewhere(struct texture_set *texture_set, uint32_t palette_index, uint32_t texture)
++{
++	VOBJ(texture_set, texture_set, texture_set);
++	const struct gl_texture_set *gl_set = VREF(texture_set, ogl.gl_set);
++
++	if (gl_set->default_texture_id == texture) return true;
++	for (uint32_t idx = 0; idx < gl_set->textures; idx++) if (idx != palette_index && VREF(texture_set, texturehandle[idx]) == texture) return true;
++	for (const auto &it : gl_set->animated_textures) if (it.second == texture) return true;
++	return false;
++}
++
+ // apply OpenGL texture for a certain palette in a texture set, possibly
+ // replacing an existing texture which will then be unloaded
+ void gl_replace_texture(struct texture_set *texture_set, uint32_t palette_index, uint32_t new_texture)
+@@ -47,6 +60,9 @@ void gl_replace_texture(struct texture_set *texture_set, uint32_t palette_index,
+ 	{
+ 		if (VREF(texture_set, ogl.external) && !VREF(texture_set, ogl.gl_set->is_animated)) ffnx_glitch("oops, may have messed up an external texture\n");
+ 		if (!VREF(texture_set, ogl.external) || !VREF(texture_set, ogl.gl_set->is_animated)) newRenderer.deleteTexture(VREF(texture_set, texturehandle[palette_index]));
++		// FF7Recomp nx-0041: the picture from before the palette began to change is in no list: without this nothing would free it
++		else if (!ff8 && VREF(texture_set, texturehandle[palette_index]) != new_texture && !ff7r_known_elsewhere(texture_set, palette_index, VREF(texture_set, texturehandle[palette_index])))
++			newRenderer.deleteTexture(VREF(texture_set, texturehandle[palette_index]));
+ 	}
+ 
+ 	VRASS(texture_set, texturehandle[palette_index], new_texture);
