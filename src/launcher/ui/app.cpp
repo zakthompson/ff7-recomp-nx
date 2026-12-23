@@ -70,10 +70,6 @@ void set_awake(bool on) {
     brls::Application::getPlatform()->disableScreenDimming(on);
     log("launcher: the console %s", on ? "stays awake while this runs" : "may fall asleep again");
 }
-void keep_awake(bool on) {
-    if (on ? g_awake.take() : g_awake.give()) set_awake(on);
-}
-
 // UI breadcrumbs in nx.log (R5-3: run 5's data abort came after 18 s of UI actions the launcher did not log, so its last
 // line could not say where the user was). borealis' global focus-change event fires on focus changes only (a D-pad
 // step, a dialog or Dropdown opening or closing, a page pushed or popped), never per frame; a line is written only when
@@ -309,7 +305,13 @@ void play_status(std::weak_ptr<bool> box, std::shared_ptr<PlayDialog> d, brls::L
         if (g_exited || d->done || !b || !*b) return;
         line->setText(text);
         d->can_skip = true;
-        if (!d->cancel) hint->setText("This can take a few minutes. Press B to skip: the rest goes the next time you play.");
+        // B stops the preparing that would follow too (play.cpp prepare_mods), where there is any
+        const LauncherSettings &s = core().settings;
+        const bool prepares = Play::prepare_mb(s, kThisConsole) > 0 && !s.get_bool("modcache_clear_on_close");
+        if (!d->cancel)
+            hint->setText(prepares ? "This can take a few minutes. Press B to skip this and the preparing: both go on the next "
+                                     "time you play."
+                                   : "This can take a few minutes. Press B to skip: the rest goes the next time you play.");
     });
 }
 
@@ -434,6 +436,10 @@ void write_and_commit(const std::string &override_) {
     });
 }
 }  // namespace
+
+void keep_awake(bool on) {
+    if (on ? g_awake.take() : g_awake.give()) set_awake(on);
+}
 
 brls::Label *text_line(const std::string &text, bool dim, float size) {
     auto *l = new brls::Label();

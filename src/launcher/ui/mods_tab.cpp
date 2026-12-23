@@ -808,6 +808,7 @@ private:
         // :1030; the dialog closes, the trim stops at its next step (once it is done: the delete of its old unpacked files)
         prog->addButton("Cancel", [stop]() { *stop = true; trim_cancel(); });
         prog->open();
+        keep_awake(true);   // until the run has ended (below), a large archive's rewrite can take longer than the auto-sleep
         auto finished = std::make_shared<bool>(false);
         auto removing = std::make_shared<std::atomic<bool>>(false);   // the trim is done, its old unpacked files go
         tick(content, label, pct, finished, removing, title);
@@ -834,6 +835,7 @@ private:
                 }
             }, [result, mark_err, finished, box, prog, file, title] {
                 *finished = true;
+                keep_awake(false);
                 busy().trimming.clear();
                 busy().trim_writing = false;
                 auto b = box.lock();

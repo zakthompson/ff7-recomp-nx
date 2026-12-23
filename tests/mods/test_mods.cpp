@@ -1780,6 +1780,41 @@ static void test_prepare_wipe_in_place(const std::string &dir) {
     fs::remove_all(f.cache);
     ff7_pathindex_init(0, nullptr, nullptr);
 }
+// Two such mods, neither movable: B while the first one's files go (to their end); the second, not reached, serves none of
+// its old files either, in this run or the next.
+static void test_prepare_wipe_in_place_two(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/two", cache = sd + "/modcache", prof = sd + "/mods/profile.xml";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods");
+    std::ofstream(prof) << "<Profile><Mod Path=\"a.iro\"/><Mod Path=\"b.iro\"/></Profile>";
+    for (const char *m : { "a", "b" }) {
+        const std::string arch = sd + "/mods/" + m + ".iro";
+        write_iro(arch, { { std::string("f\\") + m + ".bin", 0, "new" } });
+        fs::last_write_time(arch, fs::last_write_time(arch) - std::chrono::hours(48));
+        mkdir_p(cache + "/" + m + ".iro/f");
+        std::ofstream(cache + "/" + m + ".iro/f/" + m + ".bin") << "old";
+    }
+    CHECK(chmod(cache.c_str(), 0555) == 0);
+    CHECK(load_logged(sd + "/1.log", prof, cache) == 0);
+    bool removing = false;
+    ff7_mods_prepare_opts o = prep_opts(1ull << 30);
+    o.progress = [](const ff7_mods_prepare_progress *p, void *c) { if (p->phase == FF7_MODS_PREPARE_REMOVING) *static_cast<bool *>(c) = true; };
+    o.cancelled = [](void *c) { return *static_cast<bool *>(c) ? 1 : 0; };
+    o.ctx = &removing;
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    prepare_logged(sd + "/p.log", o, r, &rc);
+    CHECK(rc == 0 && r.cancelled == 1 && slurp(cache + "/b.iro/f/b.bin") == "old");   // b was not reached
+    for (int run = 0; run < 2; run++) {
+        CHECK(redirect("f/a.bin") == "new" && redirect("f/b.bin") == "new");
+        if (run == 0) std::ofstream(cache + "/b.iro/f/b.bin") << "old";
+        CHECK(load_logged(sd + "/2.log", prof, cache) == 0);
+    }
+    ff7_mods_load(nullptr, nullptr);
+    CHECK(chmod(cache.c_str(), 0755) == 0);
+    fs::remove_all(sd);
+}
 // An old copy of an archive put back with its old date, "Clear it after updates" and Prepare both off (loads only, as the
 // game's): each time the copy on the card is the one served, never files unpacked from the other, which are newer. The load
 // deletes nothing: the other copy's folder waits set aside.
@@ -1857,25 +1892,26 @@ static void test_mods_names_outside(const std::string &dir) {
         write_iro(sd + "/mods/odd.iro", {
             { "char\\a.hrc", 0, "plain" }, { "field\\v1..2 beta.bin", 0, "dots" }, { "with space\\b c.bin", 0, "space" },
             { "music/fwd.ogg", 0, "forward" }, { "\\field\\lead.bin", 0, "leading" }, { "field\\caf\xE9.bin", 0, "accent" },
-            { "..x\\y...bin", 0, "more dots" },
+            { "..x\\y...bin", 0, "more dots" }, { ".hid den\\.\\. e. .bin", 0, "dots and spaces" },
             { "..\\..\\game\\save\\save00.ff7", 0, "FROM THE MOD" }, { "../../../outside.txt", 0, "OUT" },
             { "char\\..\\..\\..\\game\\save\\save01.ff7", 0, "FROM THE MOD" }, { "field/..", 0, "x" },
             { "C:\\drive.bin", 0, "x" }, { "sdmc:/device.bin", 0, "x" }, { std::string("nul\0.bin", 8), 0, "x" },
-            { "", 0, "x" }, { "\\", 0, "x" }, { "folder\\", 0, "" } });
+            { "", 0, "x" }, { "\\", 0, "x" }, { "folder\\", 0, "" }, { ".. \\.. \\up.bin", 0, "x" }, { "a/.../b.bin", 0, "x" },
+            { " ./c.bin", 0, "x" } });
         write_profile(sd + "/mods/profile.xml", "odd.iro");
         const std::string logp = sd + "/load.log";
         CHECK(load_logged(logp, sd + "/mods/profile.xml", cache) == 0);
         const std::string log = slurp(logp);
         CHECK(count_of(log, "[mods] odd.iro: ") == 1);
-        CHECK(has(log, "[mods] odd.iro: 10 archive file(s) left out: a name that leaves the mod's folder or cannot be a file's "
+        CHECK(has(log, "[mods] odd.iro: 13 archive file(s) left out: a name that leaves the mod's folder or cannot be a file's "
                        "(the first: ..\\..\\game\\save\\save00.ff7)\n"));
-        CHECK(ff7_mods_count() == 7);
-        CHECK(prepare_plan().size() == 7);
+        CHECK(ff7_mods_count() == 8);
+        CHECK(prepare_plan().size() == 8);
         if (prepare) {
             ff7_mods_prepare_result r{};
             int rc = -1;
             prepare_logged(sd + "/prep.log", prep_opts(1ull << 30), r, &rc);
-            CHECK(rc == 0 && r.planned == 7 && r.extracted == 7 && r.failed == 0);
+            CHECK(rc == 0 && r.planned == 8 && r.extracted == 8 && r.failed == 0);
             CHECK(exists(cache + "/odd.iro/.ff7r-prepared"));
         }
         CHECK(redirect("../../game/save/save00.ff7") == "<none>" && redirect("../../../outside.txt") == "<none>");
@@ -1885,7 +1921,7 @@ static void test_mods_names_outside(const std::string &dir) {
         CHECK(redirect("field/caf\xC3\xA9.bin") == "accent");
         CHECK(slurp(save) == "PLAYER SAVE" && !exists(sd + "/game/save/save01.ff7"));
         CHECK(!exists(dir + "/outside.txt"));
-        CHECK(cache_files(cache).size() == 7);
+        CHECK(cache_files(cache).size() == (prepare ? 8u : 7u));             // (the one with a "." part is not asked for above)
     }
     // a folder mod whose mod.xml names a folder outside it: that folder is left out (one line); one that stays inside is not
     mkdir_p(sd + "/mods/secret");
@@ -2653,6 +2689,7 @@ int main(int argc, char **argv) {
     test_prepare_refused_names(dir);
     test_prepare_wipe_stops(dir);
     test_prepare_wipe_in_place(dir);
+    test_prepare_wipe_in_place_two(dir);
     test_mods_old_copy_put_back(dir);
     test_prune_stops(dir);
     test_prepare_case_twins(dir);

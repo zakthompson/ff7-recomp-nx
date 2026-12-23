@@ -104,6 +104,9 @@ bool save_job(bool tell, std::function<void()> fn, std::function<void()> then);
 // fn on the main thread once no mod reader runs (busy().trim_write_may_start()): the Mod Trimmer's run waits so
 void after_mod_readers(std::function<void()> fn);
 
+// The console's own sleep held off (true) and given back (false) around a dialog with minutes of work: Play's, a trim's, a
+// long delete's. Counted (keep_awake.hpp); main thread; on_exit gives it back whatever is still up.
+void keep_awake(bool on);
 // A delete that can take minutes (cache_refresh.hpp), on the pool, behind a dialog: line, hint, and one button, "Finish
 // later" (B does the same), which stops it at its next file; so does the exit. busy().cache_clear is set until it has
 // ended, so Play and the menu sounds' load wait. fn runs on the pool and asks the function it is given (CacheRefresh::Stop).

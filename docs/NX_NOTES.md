@@ -1291,9 +1291,10 @@ lock the frame loop takes; the UI thread's only file calls then were a few nx.lo
 written and synced on the thread that logs it), and another process stalled with it, so
 the likeliest cause is the console's file system service itself, kept busy by about 42,000 files' worth of stat, unlink
 and stat requests back to back with no gap (not measured: no timestamps in that log). That delete is gone from updates.
-Every delete left that can be gigabytes is paced: a 5 ms pause after each 20 ms of deleting. In the launcher
+The deletes left that can be gigabytes are paced: a 5 ms pause after each 20 ms of deleting. In the launcher
 (`cache_refresh.cpp`, `kDeleteBurstMs`/`kDeletePauseMs`: a changed mod's folder, a format change, Settings' "Clear the
-mod cache", the clear at start, a removed mod's files, a trimmed mod's old unpacked files) each file costs one stat and one
+mod cache", the clear at start, a removed mod's files, a trimmed mod's old unpacked files, a folder mod's old copy after an
+update) each file costs one stat and one
 unlink, no stat after. In src/mods (`RemovePace` in
 mods.cpp, the same numbers) the two deletes the launcher does not make: Prepare's removal of a stale cache folder's files
 (no stamp, or another copy's), shown in the dialog as "Removing old files of <mod>…" (the progress phase
@@ -1302,7 +1303,11 @@ paced delete logs its start, a line every 5,000 entries and its end, with the st
 the time paused and the slowest single entry: `launcher: removing|removed <folder>: ...` in nx.log, `[mods] removing|
 removed <folder>: ...` in launcher.log (or ff7.log in the game). So the next stall is measured, not inferred.
 
-None of them runs on the UI thread, and each stops at its next file for the exit (HOME > Close joins the pool) and, behind a
+Not paced and without a stop, since they come up only when a folder cannot be renamed: a removed folder mod itself
+(uninstall.cpp, on the UI thread), and in a placement the old copy and the unpack folder (mod_downloader.cpp `clear_away`: on
+the download thread, or on the UI thread for what a power cut left). Nor are the size limit's evictions paced; they do stop.
+
+None of the paced ones runs on the UI thread, and each stops at its next file for the exit (HOME > Close joins the pool) and, behind a
 dialog, for the player: B in Play's dialog (also while "Removing old files of ..." shows; the mods are then not even read),
 "Finish later" in the others, Cancel in a trim's. The log then says `stopped removing <folder>`. What is left goes on later.
 A mod's folder with another copy's files is moved out of the way first, in one rename, as `modcache/.ff7r-removed-<n>`

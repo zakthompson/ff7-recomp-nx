@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -907,6 +908,23 @@ TEST(clear_stops) {
     put(f.p.modcache() + "/x", "x");
     f.s.set_bool("modcache_clear_on_close", false);
     CHECK(!CacheRefresh::clear_on_start_wanted(f.p, f.s));
+}
+
+// The review of fix C's M4: two threads set folders aside at once (a trim's delete beside a remove): each finds a number
+TEST(set_aside_from_two_threads) {
+    CacheFix f;
+    for (int i = 0; i < 400; i++) put(f.td.at("t" + std::to_string(i % 2) + "/d" + std::to_string(i) + "/x"), "x");
+    std::atomic<int> failed{0};
+    auto move_all = [&](int t) {
+        for (int i = t; i < 400; i += 2)
+            if (!CacheRefresh::set_aside(f.p, f.td.at("t" + std::to_string(t) + "/d" + std::to_string(i)))) failed++;
+    };
+    std::thread a(move_all, 0), b(move_all, 1);
+    a.join();
+    b.join();
+    CHECK_EQ(failed.load(), 0);
+    CHECK_EQ(files_in(f.p.modcache()), (size_t)400);
+    CHECK_EQ(list_dir(f.p.modcache()).size(), (size_t)400);
 }
 
 TEST(remove_mod_cache_of_a_trimmed_mod) {

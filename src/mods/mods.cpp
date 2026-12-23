@@ -74,9 +74,10 @@ std::string clean_rel(const std::string &name) {
     }
     return out;
 }
-// An archive entry's name that is no file inside the mod's own folder: a ".." part (either slash), a ':' (a drive, a
-// device: "sdmc:"), a NUL (the C path would end there), nothing left once cleaned, or a folder's (a slash or "." at the
-// end). Prepare writes every entry it plans below modcache/<mod>/, so such a name could be another file of the card: the
+// An archive entry's name that is no file inside the mod's own folder: a ".." part (either slash; so is any part of only
+// dots and spaces but ".": a card's driver may drop those at a name's end, and ".. " be ".."), a ':' (a drive, a device:
+// "sdmc:"), a NUL (the C path would end there), nothing left once cleaned, or a folder's (a slash or "." at the end).
+// Prepare writes every entry it plans below modcache/<mod>/, so such a name could be another file of the card: the
 // player's saves. The launcher's .zip and .7z unpacking refuses the same. Everything else is let through: spaces, any
 // script, dots inside a part ("v1..2").
 bool leaves_folder(const std::string &name) {
@@ -84,7 +85,8 @@ bool leaves_folder(const std::string &name) {
     size_t last = 0;
     for (size_t i = 0; i <= name.size();) {
         const size_t j = std::min(name.find_first_of("/\\", i), name.size());
-        if (j - i == 2 && name.compare(i, 2, "..") == 0) return true;
+        const size_t solid = name.find_first_not_of(". ", i);
+        if (j > i && (solid == std::string::npos || solid >= j) && !(j == i + 1 && name[i] == '.')) return true;
         last = i;
         i = j + 1;
     }
@@ -2643,15 +2645,15 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     // 1. Per archive mod, in the profile's order: its folder's stamp, and its entries' sizes (an LZMA entry's unpacked
     // size heads it), the 64 MB rule. An entry that cannot be read is left to first use (said, and counted in the marker:
     // a damaged archive does not make every Play list this mod again).
-    // First every folder that is not this copy's out of the way (a rename each), before anything is deleted: B while the
-    // first one's files go leaves no other mod with its old files either.
+    // First every folder that is not this copy's out of the way (a rename each; one that cannot be moved is marked as
+    // nobody's), before anything is deleted: B while the first one's files go leaves no other mod with its old files either.
     if (o.budget_bytes)
         for (size_t mi = 0; mi < g.mods.size(); mi++) {
             Mod &m = *g.mods[mi];
             if (!m.iro || plan[mi].empty() || m.cache_trusted || !m.aside.empty() || m.size < 0 || m.mtime < 0) continue;
             PaceGate::Op op(&gate);
             const std::string folder = join(g.cache, m.cache_dir);
-            if (read_small(join(folder, kStampName)) != stamp_line(m) && is_dir(folder)) renew_folder(m);
+            if (read_small(join(folder, kStampName)) != stamp_line(m) && is_dir(folder) && !renew_folder(m)) mark_stale(m);
         }
     unsigned checking = 0;   // the mods with a plan reached so far: the ones before this one have been checked
     for (size_t mi = 0; mi < g.mods.size(); mi++) {
@@ -2708,10 +2710,9 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                     there = is_dir(folder);
                 }
                 if (there && m.aside.empty()) {
-                    // It cannot be moved (renew_folder tried): emptied where it is. B does not stop this, or the game would run
-                    // with the other copy's files; only the exit does. Its stamp is nobody's and goes last, so what an exit
-                    // leaves is never served (trust_cache_folder), and the next run empties the rest.
-                    mark_stale(m);
+                    // It cannot be moved (above): emptied where it is. B does not stop this, only the exit does. Its stamp is
+                    // nobody's and goes last, so what an exit leaves is never served (trust_cache_folder), and the next run
+                    // empties the rest.
                     const bool whole = removing(folder, [&] {
                         std::lock_guard<std::mutex> l(cb);
                         return o.exiting && o.exiting(o.ctx);
