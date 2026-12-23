@@ -299,13 +299,41 @@ static int long_log(long long size, int refuse)
     return 0;
 }
 
+/* a start after a run that left its marker: what the marker and nx.log's end say of it. crash: the exception handler's line is in
+ * the last run; size: bytes of nx.log before that run */
+static int after_a_run(int crash, long long size)
+{
+    CHECK(mkdir(NX_DIR, 0755) == 0 && mkdir(NX_LOG_DIR, 0755) == 0);
+    FILE *f = fopen(NX_LOG_DIR "/nx.log", "wb");
+    CHECK(f && ftruncate(fileno(f), size) == 0 && fseek(f, 0, SEEK_END) == 0);
+    fputs("==== nx boot ==== (clock 1)\nnx: EXCEPTION desc 0x101 of an older run\n==== nx boot ==== (clock 2)\nnx: mode game (--play)\n", f);
+    if (crash) fputs("nx: EXCEPTION desc 0x101 pc 0x10\n", f);
+    CHECK(fclose(f) == 0);
+    f = fopen(NX_LOG_DIR "/running", "wb");
+    CHECK(f && fputs(crash ? "running 77\nff7.log\n" : "running 77\n", f) >= 0 && fclose(f) == 0);
+    CHECK(nx_log_init() == 1);
+    CHECK(nx_log_prev_unclean() && nx_log_prev_boot_time() == 77);
+    CHECK(nx_log_prev_wrote_ff7log() == crash);
+    CHECK(nx_log_prev_exception() == crash);
+    CHECK(!strstr(disk_of(NX_LOG_DIR "/running"), "ff7.log"));   /* this run's marker, before the redirect */
+    nx_log_redirect_stdio();
+    const char *m = disk_of(NX_LOG_DIR "/running");
+    CHECK(!strncmp(m, "running ", 8) && strstr(m, "\nff7.log\n"));
+    nx_log_close();
+    CHECK(size_of(NX_LOG_DIR "/running") < 0);
+    say("test_nx_log_stdio: after a run that %s, its nx.log at %lld bytes: ok\n", crash ? "crashed" : "was closed", size);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     g_out = dup(STDOUT_FILENO);
     if (g_out < 0 || (argc < 2 || argc > 4) || chdir(argv[1]) != 0 || mkdir("sdmc:", 0755) != 0) {
-        fprintf(stderr, "usage: test_nx_log_stdio <empty folder> [bytes of the nx.log before [case]]\n");
+        fprintf(stderr, "usage: test_nx_log_stdio <empty folder> [bytes of the nx.log before [case] | after|crash <bytes>]\n");
         return 1;
     }
+    if (argc > 3 && !strcmp(argv[2], "after")) return after_a_run(0, atoll(argv[3]));
+    if (argc > 3 && !strcmp(argv[2], "crash")) return after_a_run(1, atoll(argv[3]));
     if (argc > 2) return long_log(atoll(argv[2]), argc > 3 ? atoi(argv[3]) : 0);
     nx_log_init();
     nx_log_redirect_stdio();

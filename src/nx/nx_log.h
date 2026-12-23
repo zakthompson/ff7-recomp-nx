@@ -1,5 +1,5 @@
 /* nx logging: sdmc:/ff7-recomp-nx/logs/. stdout/stderr go to ff7.log (the previous run's is kept as ff7.prev.log, a
- * crashed game run's as ff7.crash.log: nx_startup.c);
+ * crashed game run's as ff7.crash.log, one closed from outside as ff7.closed.log: nx_startup.c);
  * platform lines go to nx.log; the marker file `running` exists while the program runs.
  *
  * The card is synced (fsync) only for a file with something new in it, and never under nx.log's lock. Outside play (boot,
@@ -43,6 +43,10 @@ int nx_log_prev_unclean(void);
 /* 1 when the previous (unclean) run had sent its output to ff7.log (the marker's "ff7.log" line, written by
  * nx_log_redirect_stdio): ff7.log is then that run's own. 0 for the launcher, or a run that ended before the redirect. */
 int nx_log_prev_wrote_ff7log(void);
+
+/* 1 when that run ended in the exception handler (its line at nx.log's end, nx_log_tail_exception): Switch 1's crashes, which
+ * leave no error report. Never on Switch 2. */
+int nx_log_prev_exception(void);
 
 /* fflush+fsync and close the logs, remove the marker. Idempotent; runs at exit, and before svcExitProcess. A sync of nx.log
  * in progress is waited for (500 ms at most: then the file is left open). */

@@ -163,6 +163,16 @@ int nx_erpt_fields_say_crash(const char *fields, uint64_t self)
     return 1;
 }
 
+int nx_log_tail_exception(const char *tail)
+{
+    if (!tail) return 0;
+    for (const char *p = tail; (p = strstr(p, "==== nx boot ====")) != NULL;) tail = p += 17;
+    static const char line[] = "nx: EXCEPTION ";
+    for (const char *p = tail; (p = strstr(p, line)) != NULL; p++)
+        if (p == tail || p[-1] == '\n') return 1;
+    return 0;
+}
+
 int nx_marker_wrote_ff7log(const char *text)
 {
     if (!text) return 0;

@@ -34,6 +34,7 @@ static _Atomic int64_t g_ff7_at = -1, g_app_at = -1;   /* where ff7.log and FFNx
 static int64_t g_prev_boot;
 static int g_prev_unclean;   /* the marker was there at this start: the previous run did not exit cleanly */
 static int g_prev_ff7log;    /* and the marker said that run wrote ff7.log */
+static int g_prev_exception; /* and nx.log ends with the exception handler's line */
 
 /* FFNx's log (external/FFNx/src/log.cpp: FFNx.log in the game folder, opened by FFNx's init and never closed), and its flag
  * for play (patches/ffnx/nx-0037: a line is then not flushed by the thread that logs it). Weak references, so the NROs
@@ -238,6 +239,7 @@ int64_t nx_log_prev_boot_time(void) { return g_prev_boot; }
 int nx_log_prev_unclean(void) { return g_prev_unclean; }
 
 int nx_log_prev_wrote_ff7log(void) { return g_prev_ff7log; }
+int nx_log_prev_exception(void) { return g_prev_exception; }
 
 static uint64_t user_clock(void)
 {
@@ -277,6 +279,21 @@ static int keep_long_log(unsigned *mb)
     return 1;
 }
 
+/* whether the run before this one ended in the exception handler; before this start renames or writes nx.log */
+static int prev_exception(void)
+{
+    static char tail[16 * 1024];   /* the threads that still ran may have logged a little after the handler's line */
+    FILE *f = fopen(NX_LOG_DIR "/nx.log", "rb");
+    if (!f) return 0;
+    if (fseek(f, -(long)(sizeof tail - 1), SEEK_END) != 0) rewind(f);   /* shorter than that: all of it */
+    const size_t n = fread(tail, 1, sizeof tail - 1, f);
+    fclose(f);
+    for (size_t i = 0; i < n; i++)
+        if (!tail[i]) tail[i] = ' ';   /* a power cut can leave zeros */
+    tail[n] = 0;
+    return nx_log_tail_exception(tail);
+}
+
 int nx_log_init(void)
 {
     mkdir(NX_DIR, 0777);
@@ -293,6 +310,7 @@ int nx_log_init(void)
         g_prev_ff7log = nx_marker_wrote_ff7log(text);
         stale = 1;
         g_prev_unclean = 1;
+        g_prev_exception = prev_exception();
     }
     unsigned kept_mb = 0;
     const int kept = keep_long_log(&kept_mb);

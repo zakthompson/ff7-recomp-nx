@@ -75,6 +75,11 @@ int64_t nx_marker_time(const char *text);
  * ff7.log, so after an unclean end that file is the crashed run's own), else 0. */
 int nx_marker_wrote_ff7log(const char *text);
 
+/* 1 when nx.log's end (its last bytes, before this start writes to it) has the exception handler's line ("nx: EXCEPTION ...",
+ * nx_initheap.c) after the last start's header: the previous run crashed. Switch 1 only: there the system's error reports have
+ * nothing of such a crash (Q-S1c-1), and on Switch 2 no fault reaches the handler. */
+int nx_log_tail_exception(const char *tail);
+
 /* Whether a report's fields (nx_erpt_report.fields, "key=value; ...") are a crash of this program: CrashReportFlag=true
  * and ProgramId equal to self (16 hex digits; self 0, unknown: the flag alone). A close from HOME writes none: the
  * crashed run's ff7.log is then kept as ff7.closed.log, never over a real crash's ff7.crash.log. */

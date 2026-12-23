@@ -193,6 +193,19 @@ static int test_nx_marker_wrote_ff7log(void)
     return 0;
 }
 
+/* nx.log's end: the exception handler's line (Switch 1, where erpt has no report of a homebrew's crash) in the last run */
+static int test_nx_log_tail_exception(void)
+{
+    CHECK(nx_log_tail_exception("==== nx boot ==== (clock 1)\nnx: mode game (--play)\nnx: EXCEPTION desc 0x101 pc 0x7bad8e4fb4 lr 0x0\n") == 1);
+    CHECK(nx_log_tail_exception("nx: frames: 600\nnx: EXCEPTION desc 0x101 pc 0x7b\nnx: reaped 1 detached thread(s)\n") == 1);   /* the run's start is further up */
+    CHECK(nx_log_tail_exception("nx: EXCEPTION desc 0x101\n") == 1);
+    CHECK(nx_log_tail_exception("nx: EXCEPTION desc 0x101\n==== nx boot ==== (clock 2)\nnx: mode game (--play)\n") == 0);   /* an older run's */
+    CHECK(nx_log_tail_exception("nx: mode game (--play)\nnx: note: nx: EXCEPTION desc\n") == 0);   /* a whole line only */
+    CHECK(nx_log_tail_exception("") == 0);
+    CHECK(nx_log_tail_exception(NULL) == 0);
+    return 0;
+}
+
 static int test_nx_erpt_fields_say_crash(void)
 {
     const uint64_t self = 0x0400486024dec000ull;
@@ -1877,6 +1890,7 @@ int main(void)
     fails += test_nx_erpt_window();
     fails += test_nx_marker_time();
     fails += test_nx_marker_wrote_ff7log();
+    fails += test_nx_log_tail_exception();
     fails += test_nx_erpt_fields_say_crash();
     fails += test_nx_pad_map_nintendo();
     fails += test_nx_pad_map_xbox();
