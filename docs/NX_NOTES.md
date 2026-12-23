@@ -934,7 +934,7 @@ at 60 FPS, the whole process:
 | Kalm, Advanced lighting | 1,445 | 10.95 M | 7.57 M |
 | a house in Kalm | 400 | 3.76 M | 2.84 M |
 
-The time on Switch 1 is not measured yet (console check: Q-S1c-19); 1.5 to 2.5 ms a frame less are expected in Kalm. A tile's
+On the console (Q-S1c-19, 2026-12-22) Kalm's 1,445 tiles take 0.5 ms a frame, 3.7 as lifted code. A tile's
 record in memory is 4 KB long, so walking through them all costs cache misses too, which these counts do not show.
 
 The engine's matrix functions in native code (`FF7_FIELD_NATIVE` too, S1c Task 35, `src/host/ff7_matrix_native.c`). A model's
@@ -981,7 +981,8 @@ run, the whole process (fields at 60 FPS):
 | a house in Kalm | 3.77 M | 2.84 M | 2.48 M |
 | two battles, in turns | 7.2 M | - | 6.0 M |
 
-The time on Switch 1 is not measured yet (Q-S1c-19).
+On the console (Q-S1c-19, 2026-12-22) the models of Kalm take 0.9 ms a frame, 2.9 as lifted code; with the tiles the game's work there
+is 7.9 ms a frame, not 13.2. A reactor field 3.9 (6.2), battles about 9.6 (11.4), the lit map 7.5 (8.1).
 
 The headless world map run: `FF7_WORLDMAP_SAVE=<save file, slot 1 on the world map> bash tools/run_headless_mac.sh --m3
 worldmap`, with `FF7_WORLDMAP_PROFILE=<profile.xml>` and the mod's FFNx options in `FF7_FFNX_TOML_SET` for a mod. It

@@ -1694,8 +1694,9 @@ now runs at a GPU clock of 384 MHz, and at 460.8 while frames run late, as battl
 
 ### Q-S1c-19: towns at 60: the background tiles and the matrix functions in native code (Tasks 34 and 35; lighting on; FF7_PERF=1; one boot, a second only if something looks wrong; about 12 minutes)
 
-Status: **open** (queued 2026-12-22, S1c loading stops Tasks 34 and 35). Handheld, no overclock. When: on the next card built at or after the
-Task 35 commit; after Q-S1c-18, or with it on one card (then this boot comes last, as its setting changes what Q-S1c-18 measures).
+Status: **passed** (2026-12-22, kit 0.1.0-180). The tester saw no difference between the turns: map, Kalm, a battle, a reactor. `work` of the
+native windows against the lifted ones: Kalm at the entrance 7.9 against 13.2 ms (tiles 0.5 / 3.7, models 0.9 / 2.9), a reactor field 3.9 / 6.2, battles
+9.6 / 11.4 (medians of few windows), the map 7.5 / 8.1. No frame of Kalm left out in either turn. Lowest free heap 1,549 MB, clean exits.
 
 Why: in Kalm a drawn frame cost the game thread about 14.8 ms and an undrawn one 10.2 (Q-S1c-17's log), so the town did not hold 60.
 Task 34 makes the background's tiles in native code (`FF7_FIELD_NATIVE`), Task 35 the matrix functions of the models. Both give the
@@ -1757,8 +1758,10 @@ same results to the bit in the Mac's comparisons, which say nothing about the co
 
 ### Q-S1c-20: skips at the horizon: is it where in a refresh the frames come? (Task 37; lighting on; FF7_PERF=1; one boot of its own, about 6 minutes)
 
-Status: **open** (queued 2026-12-22, S1c loading stops Task 37). Handheld, no overclock. When: on the next card built at or after the Task 37
-commits. It may be Q-S1c-19's card, but it is a boot of its own, after Q-S1c-19's (another line in `config/env.txt`).
+Status: **open** (queued 2026-12-22, S1c loading stops Task 37). Handheld, no overclock. The first try (kit 0.1.0-180) held and counted nothing:
+the window's vi session refused a second open. When: on a card built at or after 7ddad4e. In that run's two minutes at the horizon the display's queue
+was full throughout (`rt submit` steady at 9.6-9.9 ms) and the tester saw no skips; in Q-S1c-18, with skips, it was not (4.5-5.4 ms). A second boot of
+two minutes tries the freeze watcher (Task 27), which this one leaves out.
 
 Why: in Q-S1c-18 the picture skipped a little, in stretches, while the camera circled at the horizon, and the log had almost every frame on
 time. The frame limiter and the screen both run at 60 Hz, but where in a refresh the frames arrive is left to chance and then stays. If that is
@@ -1767,7 +1770,8 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
 - **Build (Claude, at queue time; heavy, run it alone):** as Q-S1c-17's build line, from a fresh Switch 1 kit made at or after the
   Task 37 commits (the same `--out build/q-switch1`: the lift is reused). No shader and no other card file changed for this task.
 - **Card (Claude, over FTP):** as Q-S1c-17's card step (the world map save in slot 2, the logs moved aside, the copies kept).
-  `config/env.txt`: `FF7_PERF=1` and `FF7_PACE=alt`; no other `FF7_*` test line (Q-S1c-19's `FF7_FIELD_NATIVE=alt` taken out).
+  `config/env.txt`: `FF7_PERF=1`, `FF7_PACE=alt` and `FF7_FREEZE_WATCH=0` (no thread is paused while the timing is judged); no other
+  `FF7_*` test line. For the second boot `FF7_PERF=1` only.
 - **The tester's steps.** No save state on the map, no saving over a slot, no town in this boot, no docking (the TV is a later question).
   Advanced lighting on, the external world mesh mod on, as in Q-S1c-18.
 
@@ -1784,6 +1788,8 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
   3. Still on the map, no battle: press HOME, wait 10 seconds, go back into the game. Turn the camera in circles for **another minute** and look again
      (the timing begins anew after HOME). Say the same.
   4. A battle that comes in between: fight it, then go on with the step. Quit to launcher from the map, Exit, ftpd, "done".
+  5. Second boot, when Claude has changed the setting: Continue, slot 2, a minute on the map, Quit to launcher, Exit, ftpd, "done". If it crashes or stays
+     black for over a minute at the map's load, that is the watcher: say so; `FF7_FREEZE_WATCH=0` leaves it out.
 - **What Claude reads** (strings checked against `src/nx/nx_refresh.c`, `src/host/ff7_pace.c`, `src/nx/nx_perf.c` and `tools/nx/perf_report.py` on
   2026-12-22):
   - nx.log, once at the start: `nx: pace: FF7_PACE=alt: the frame limiter holds the frames 4 ms after a refresh (LOCK) and 1 ms before one, on purpose
