@@ -25,7 +25,7 @@ static int g_nx_fd = -1;             /* nx.log's */
 static int g_left;                   /* under g_lock: lines wait in the FILE (nx_log_lines without sync) */
 static _Atomic uint64_t g_written;   /* counts the writes that reached the file; changed under g_lock */
 static uint64_t g_synced;            /* under g_sync_lock: g_written at the last fsync */
-static atomic_int g_play;            /* 0 before play, 1 in play, -1 on the way out (for good) */
+static atomic_int g_play;            /* 0 before play, 1 in play (Switch 1 only), -1 on the way out (for good) */
 static atomic_int g_marker;
 static int g_redirected;
 static int g_ff7_fd = -1;   /* ff7.log's fd once stdout is on it (the exception handler's fsync: no FILE lock) */
@@ -84,11 +84,20 @@ void nx_log_play(int on)
         applog_play(0);
         return;
     }
+#ifndef __SWITCH2__   /* there no exception handler writes what waits: everything stays as outside play */
     if (&app_log && app_log) atomic_store(&g_app_fd, fileno(app_log));
     int before = 0;
     if (!atomic_compare_exchange_strong(&g_play, &before, 1)) return;
     applog_play(1);
     if (atomic_load(&g_play) != 1) applog_play(0);   /* the way out began meanwhile, on another thread */
+#endif
+}
+
+int nx_log_in_play(void) { return atomic_load(&g_play) == 1; }
+
+int nx_log_sync_due(uint64_t now, uint64_t last, uint64_t freq, int window)
+{
+    return window || now - last >= (nx_log_in_play() ? NX_LOG_PLAY_S : 1) * freq;
 }
 
 /* One line, one fwrite from one buffer (so two threads cannot interleave a line's text with another's tail, even
@@ -116,7 +125,7 @@ void nx_logf(const char *fmt, ...)
     va_start(ap, fmt);
     put_line(fmt, ap);
     va_end(ap);
-    if (atomic_load(&g_play) != 1) sync_nx();
+    if (!nx_log_in_play()) sync_nx();
 }
 
 void nx_log_lines(const char *a, size_t na, const char *b, size_t nb, int sync)
@@ -135,7 +144,7 @@ void nx_log_lines(const char *a, size_t na, const char *b, size_t nb, int sync)
         else g_left = 1;
     }
     mutexUnlock(&g_lock);
-    if (sync && atomic_load(&g_play) != 1) sync_nx();
+    if (sync && !nx_log_in_play()) sync_nx();
 }
 
 /* ff7.log's two streams (one file: stderr is dup2'd onto stdout's fd), written and fsynced. stderr first: nearly all of
@@ -282,11 +291,18 @@ int nx_log_init(void)
 /* ff7.log's stdio buffers. Fully buffered, so a print on the game thread is a memory copy: unbuffered, each of
  * boosters.cpp's 10 s report lines was a write to the SD card from the game thread, and on Switch 1 one frame took
  * 70-90 ms every 10 s (docs/NX_NOTES.md "The 10 s hitch"). The main thread's pump writes them (nx_log_sync_all: once a
- * second, in play every 5 s), the exit at nx_log_close; a crash the exception handler does not see can lose what came
+ * second, on Switch 1 every 5 s in play), the exit at nx_log_close; a crash the exception handler does not see can lose what came
  * since. 64 KB each: far more than 5 s of the usual output, so the printing thread writes only if a burst fills one. Two
  * buffers on one fd: between two syncs, stderr's lines come before stdout's (sync_stdio). */
 static char g_stdout_buf[64 * 1024];
 static char g_stderr_buf[64 * 1024];
+
+#ifdef __SWITCH2__
+#define IN_PLAY ""
+#else
+#define IN_PLAY ", in play every 5 s"
+_Static_assert(NX_LOG_PLAY_S == 5, "the line above");
+#endif
 
 void nx_log_redirect_stdio(void)
 {
@@ -316,7 +332,7 @@ void nx_log_redirect_stdio(void)
     g_redirected = rc >= 0;
     if (rc >= 0)
         nx_logf("nx: stdout -> ff7.log; stderr dup2 ok (fd %d); both buffered (%u KB each), written by the main "
-                "thread's sync, every second and in play every %d s", rc, (unsigned)(sizeof g_stderr_buf >> 10), NX_LOG_PLAY_S);
+                "thread's sync every second" IN_PLAY, rc, (unsigned)(sizeof g_stderr_buf >> 10));
     else
         nx_logf("nx: stdout -> ff7.log; stderr dup2 FAILED (rc %d, errno %d): stderr is lost", rc, err);
 }

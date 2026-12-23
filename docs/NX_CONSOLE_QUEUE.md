@@ -26,9 +26,11 @@ build covers it).
 **Freezes, in every run with `FF7_PERF=1` on a card with S1c Task 27 or later.** No session of its own. The program watches itself: when
 the game, the renderer or the sound stands still for 300 ms, nx.log gets a picture of what every thread was doing. The tester does nothing
 for it; a word on when the game froze, and whether the sound stopped too, helps to find the place. What Claude reads, in each such log:
-- Once at the start `nx: perf: freeze watcher: on: ...`, and on the way out `nx: perf: freeze watcher: ended (teardown): <n> picture(s) taken, ...`.
+- Once at the start `nx: perf: freeze watcher: on (FF7_FREEZE_WATCH unset: the default): ...`, and on the way out `nx: perf: freeze watcher: ended (teardown): <n> picture(s) taken, ...`.
   Both must be there: without the second the watcher's thread was not joined, which is a fault to report before anything else.
-  Not expected: `freeze watcher: off ...` (a call was refused: the line says which), `a paused thread was not resumed at once`, `did not end within`.
+  Not expected: `freeze watcher: off ...` (a call was refused: the line says which; `(resume)` is the worst, a thread stood until it was asked
+  again), `did not end within`, `another way out has waited`.
+- If a run stops or crashes at its first load or freeze, suspect the watcher: `FF7_FREEZE_WATCH=0` in `config/env.txt` and the same card goes on without it.
 - `grep -c 'nx: perf: freeze play' nx.log`: 0 in a calm run. A `freeze load` is a load that took long: no fault by itself.
 - For each picture `python3 tools/nx/freeze_names.py nx.log build/q-switch1/.work/ff7-recomp-nx.elf` (the ELF of that very card), then the table in
   `docs/NX_NOTES.md` "The freeze watcher". Next to it the same window's `nx: perf: card: ...` line (each thread's longest call to the card) and

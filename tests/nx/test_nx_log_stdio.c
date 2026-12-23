@@ -72,17 +72,42 @@ int test_fsync(int fd)
 static int syncs(int i) { return atomic_exchange(&g_syncs[i], 0); }
 static void no_syncs(void) { for (int i = 0; i < 3; i++) syncs(i); }
 
-static void *sync_thread(void *arg) { (void)arg; nx_log_sync_all(); return NULL; }
-static void *line_thread(void *arg) { (void)arg; nx_logf("before the close"); return NULL; }
-static atomic_int g_closed;
-static void *close_thread(void *arg) { (void)arg; nx_log_close(); atomic_store(&g_closed, 1); return NULL; }
-
 /* FFNx's debug_print (patches/ffnx/nx-0037) */
 static void ffnx_line(const char *text)
 {
     fwrite(text, 1, strlen(text), app_log);
     if (!ff7r_applog_in_play) fflush(app_log);
 }
+
+/* Switch 2 (the same file built with __SWITCH2__): no exception handler writes what waits, so play changes nothing there */
+#ifdef __SWITCH2__
+static int play_checks(void)
+{
+    CHECK((app_log = fopen("FFNx.log", "wb")) != NULL);
+    nx_log_sync_all();
+    no_syncs();
+    nx_log_play(1);
+    CHECK(!nx_log_in_play() && ff7r_applog_in_play == 0);
+    nx_logf("a line in play");
+    CHECK(syncs(0) == 1);
+    nx_log_lines("a window\n", 9, NULL, 0, 1);
+    CHECK(syncs(0) == 1);
+    ffnx_line("[00000002] in play\n");
+    CHECK(strstr(disk_of("FFNx.log"), "in play") != NULL);
+    CHECK(!nx_log_sync_due(999, 0, 1000, 0) && nx_log_sync_due(1000, 0, 1000, 0));
+    fprintf(stderr, "ff7 in play\n");
+    nx_log_sync_all();
+    CHECK(syncs(1) == 1 && syncs(2) == 1 && !syncs(0) && strstr(disk(), "ff7 in play"));
+    nx_log_sync_all();
+    CHECK(!syncs(0) && !syncs(1) && !syncs(2));   /* nothing new: no sync, there too */
+    nx_log_close();
+    return 0;
+}
+#else
+static void *sync_thread(void *arg) { (void)arg; nx_log_sync_all(); return NULL; }
+static void *line_thread(void *arg) { (void)arg; nx_logf("before the close"); return NULL; }
+static atomic_int g_closed;
+static void *close_thread(void *arg) { (void)arg; nx_log_close(); atomic_store(&g_closed, 1); return NULL; }
 
 /* the play rule: what is synced, and when */
 static int play_checks(void)
@@ -106,8 +131,11 @@ static int play_checks(void)
     /* in play: written at once (a crash of the process keeps it), synced by the pump's sync, once, and only that file */
     nx_log_sync_all();
     no_syncs();
+    /* the pump's clock: every second before play, every 5 s in it, at once after a window's lines */
+    CHECK(!nx_log_in_play() && !nx_log_sync_due(999, 0, 1000, 0) && nx_log_sync_due(1000, 0, 1000, 0) && nx_log_sync_due(1, 0, 1000, 1));
     nx_log_play(1);
-    CHECK(ff7r_applog_in_play == 1);
+    CHECK(ff7r_applog_in_play == 1 && nx_log_in_play());
+    CHECK(!nx_log_sync_due(4999, 0, 1000, 0) && nx_log_sync_due(5000, 0, 1000, 0) && nx_log_sync_due(1, 0, 1000, 1));
     for (int i = 0; i < 50; i++) nx_logf("play line %d", i);
     nx_log_lines("a window\n", 9, NULL, 0, 1);
     CHECK(!syncs(0) && strstr(disk_of(NX_LOG_DIR "/nx.log"), "play line 49\na window\n"));
@@ -160,7 +188,8 @@ static int play_checks(void)
     nx_logf("last of play");
     CHECK(!syncs(0));
     nx_log_play(0);
-    CHECK(ff7r_applog_in_play == 0);
+    CHECK(ff7r_applog_in_play == 0 && !nx_log_in_play());
+    CHECK(!nx_log_sync_due(999, 0, 1000, 0) && nx_log_sync_due(1000, 0, 1000, 0));   /* the teardown: every second again */
     nx_logf("first after play");
     CHECK(syncs(0) == 1);
     nx_log_play(1);   /* a pump that had just seen the first frame: too late */
@@ -180,11 +209,9 @@ static int play_checks(void)
     d = disk_of(NX_LOG_DIR "/nx.log");
     CHECK(strstr(d, "before the close\n") && strstr(d, "nx: exit (logs closed, marker removed)\n") && !strstr(d, "left open"));
 
-    /* the pump's clock (nx_log.h): every second before play, every 5 s in it, at once after a window's lines */
-    CHECK(!nx_log_sync_due(999, 0, 1000, 0, 0) && nx_log_sync_due(1000, 0, 1000, 0, 0));
-    CHECK(!nx_log_sync_due(4999, 0, 1000, 1, 0) && nx_log_sync_due(5000, 0, 1000, 1, 0) && nx_log_sync_due(1, 0, 1000, 1, 1));
     return 0;
 }
+#endif
 
 static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_c = PTHREAD_COND_INITIALIZER;

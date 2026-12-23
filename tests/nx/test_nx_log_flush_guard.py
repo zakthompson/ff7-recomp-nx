@@ -62,6 +62,12 @@ def test_every_way_out_ends_play_before_its_first_line():
     assert body("src/nx/nx_log.c", "nx_log_close").lstrip().startswith("nx_log_play(0)")
 
 
+def test_the_pump_asks_the_log_whether_it_is_play():
+    m = body("src/nx/nx_main.c", "main")
+    assert re.search(r"nx_log_sync_due\(now, last_sync, freq, window\)", m), "no state of the pump's own: the teardown ends play on another thread"
+    assert "g_play" in body("src/nx/nx_log.c", "nx_log_in_play") and "nx_log_in_play()" in body("src/nx/nx_log.c", "nx_log_sync_due")
+
+
 def test_exception_handler_flushes_without_waiting():
     b = body("src/nx/nx_initheap.c", "__libnx_exception_handler")
     lg, fl = b.find("nx_logf("), b.find("nx_log_flush_stdio_nowait(")

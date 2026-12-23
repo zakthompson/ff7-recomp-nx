@@ -2,9 +2,13 @@
  * few threads, whose time goes on by the watcher's own sleeps. The kernel ends the test when a thread is paused that must not be
  * (the watcher itself, any after nx_freeze_stop returned), or when the watcher does anything but read while one is paused.
  *   test_nx_freeze                 pictures, their lines, the stop from another thread at any moment
- *   test_nx_freeze off             without FF7_PERF, with FF7_FRAME_LOG=0, or without the permission: no thread, one line
+ *   test_nx_freeze off             without FF7_PERF, with FF7_FRAME_LOG=0 or FF7_FREEZE_WATCH=0, or without the permission: no thread, one line
  *   test_nx_freeze pause|context   that call refused: one line, the watcher off, nothing left paused
- *   test_nx_freeze resume|never    the resume refused for a while: asked again until it works; for ever: the exit still goes on
+ *   test_nx_freeze resume|never    the resume refused for a while: asked again until it works, then the watcher is off; for ever: the exit still
+ *                                  goes on
+ *   test_nx_freeze closed          a thread closed right before its pause: left out, and the watcher stays on
+ *   test_nx_freeze budget          more stops than pictures: the last line says how many had none
+ *   test_nx_freeze stuck           a second way out while the first still waits: it says so and goes on
  *   test_nx_freeze fault           a fault in the watcher while a thread is paused: its own stop resumes that thread */
 #include "nx_freeze.h"
 #include "nx_cardtime.h"
@@ -27,7 +31,7 @@ static int g_checks;
 #define MAIN 1u
 #define WATCHER 99u
 #define REFUSED 0xD401u
-typedef struct { uint32_t handle; uint64_t tid; int ended, unstarted; atomic_int paused; int pauses; uint64_t stack[64]; uint64_t fp, sp; } thr;
+typedef struct { uint32_t handle; uint64_t tid; int ended, unstarted, closing; atomic_int paused; int pauses; uint64_t stack[64]; uint64_t fp, sp; } thr;
 static thr g_t[5] = { { .handle = MAIN, .tid = 80 }, { .handle = 11, .tid = 91 }, { .handle = 12, .tid = 92 }, { .handle = 13, .tid = 93 }, { .handle = 14, .tid = 94 } };
 static _Atomic uint64_t g_ticks = 1000;   /* 19.2 MHz */
 static atomic_int g_npaused, g_ended, g_made, g_after_stop, g_svc_n, g_resume_left, g_focus = AppletFocusState_InFocus;
@@ -120,6 +124,7 @@ Result svcSetThreadActivity(Handle h, ThreadActivity a)
     if (!t) return MAKERESULT(Module_Kernel, KernelError_InvalidHandle);
     if (a == ThreadActivity_Paused) {
         if (g_refuse_pause) return REFUSED;
+        if (t->closing) return MAKERESULT(Module_Kernel, KernelError_InvalidHandle);
         if (t->unstarted) return MAKERESULT(Module_Kernel, KernelError_InvalidState);
         if (atomic_load(&g_after_stop)) DIE("thread %u paused after the stop", h);
         if (atomic_exchange(&t->paused, 1)) DIE("thread %u paused twice", h);
@@ -182,7 +187,8 @@ void svcSleepThread(int64_t ns)
     atomic_store(&g_ticks, to);
     if (atomic_load(&g_free)) usleep(20);
 }
-int mutexTryLock(Mutex *m) { calm("a lock"); return !atomic_exchange(m, 1); }
+static atomic_int g_lock_stuck;
+int mutexTryLock(Mutex *m) { calm("a lock"); return !atomic_load(&g_lock_stuck) && !atomic_exchange(m, 1); }
 void mutexUnlock(Mutex *m) { atomic_store(m, 0); }
 AppletFocusState appletGetFocusState(void) { return (AppletFocusState)atomic_load(&g_focus); }
 u64 armGetSystemTick(void) { return atomic_load(&g_ticks); }
@@ -252,6 +258,14 @@ int main(int argc, char **argv)
         nx_freeze_setup();
         CHECK(!g_made && said("\n") == 1 && said("freeze watcher: off: FF7_FRAME_LOG=0") == 1);
         unsetenv("FF7_FRAME_LOG");
+        setenv("FF7_FREEZE_WATCH", "0", 1);
+        nx_freeze_setup();
+        nx_freeze_pump(1);
+        nx_freeze_stop("x");
+        CHECK(!g_made && said("freeze watcher: ") == 2 && said("nx: perf: freeze watcher: off (FF7_FREEZE_WATCH=0)") == 1);
+        CHECK(said("card on") == 1 && said("nx: perf: card: game 1 calls") == 1);   /* the card's calls are timed all the same */
+        unsetenv("FF7_FREEZE_WATCH");
+        g_log[0] = 0;
         g_no_hint = 1;
         nx_freeze_setup();
         CHECK(!g_made && said("card on") == 1 && said("freeze watcher: off: this loader does not permit") == 1);
@@ -266,8 +280,14 @@ int main(int argc, char **argv)
     if (!strcmp(how, "resume")) atomic_store(&g_resume_left, 150);
     if (!strcmp(how, "never")) atomic_store(&g_resume_left, 1 << 30);
     if (!strcmp(how, "fault")) g_fault = 1;
+    if (!strcmp(how, "closed")) g_t[2].closing = 1;
+    if (!strcmp(how, "pause")) setenv("FF7_FREEZE_WATCH", "1", 1);
+    if (!strcmp(how, "context")) setenv("FF7_FREEZE_WATCH", "alt", 1);
     nx_freeze_setup();
-    CHECK(g_made == 1 && said("freeze watcher: on:") == 1);
+    CHECK(g_made == 1 && said("freeze watcher: ") == 1);
+    CHECK(said(!strcmp(how, "pause") ? "nx: perf: freeze watcher: on (FF7_FREEZE_WATCH=1): " :
+               !strcmp(how, "context") ? "nx: perf: freeze watcher: on (FF7_FREEZE_WATCH=alt is not understood, 0 or 1: the default): " :
+               "nx: perf: freeze watcher: on (FF7_FREEZE_WATCH unset: the default): ") == 1);
     atomic_store(&g_hold, 7);
     pass(3000);
     CHECK(!atomic_load(&g_svc_n));   /* before the first drawn frame nothing is looked at */
@@ -285,7 +305,7 @@ int main(int argc, char **argv)
             stop("a crash");
         } else if (!strcmp(how, "never")) {
             /* the kernel refuses for ever: the watcher keeps asking, and whoever leaves is not held up for ever */
-            CHECK(said("not resumed at once (rc 0xd401)") == 1);
+            CHECK(said("off for the rest of this run: svcSetThreadActivity (resume) failed (rc 0xd401)") == 1);
             nx_freeze_stop("exit");
             CHECK(said("did not end within 2000 ms") == 1 && !atomic_load(&g_ended));
             atomic_store(&g_resume_left, 0);   /* it asks still: the moment it is allowed the thread runs */
@@ -293,7 +313,44 @@ int main(int argc, char **argv)
             CHECK(!atomic_load(&g_npaused));
             nx_freeze_stop("exit");
         } else if (!strcmp(how, "resume")) {
-            CHECK(said("not resumed at once (rc 0xd401)") == 1 && said("off for the rest") == 0 && said("freeze play 1 of 20") == 1);
+            /* it runs again, no other thread was paused after it, and none will be */
+            CHECK(said("off for the rest of this run: svcSetThreadActivity (resume) failed (rc 0xd401)") == 1 && said("freeze watcher: ") == 2);
+            CHECK(!atomic_load(&g_resume_left) && n == 152 && g_t[0].pauses == 1 && !g_t[1].pauses && !g_t[2].pauses && !g_t[3].pauses && !g_t[4].pauses);
+            pass(5000);
+            nx_freeze_pump(1);
+            CHECK(atomic_load(&g_svc_n) == n && said("off for the rest") == 1);
+            stop("exit");
+        } else if (!strcmp(how, "closed")) {
+            CHECK(said("4 thread(s) in ") == 1 && said("freeze thread render") == 0 && said("off for the rest") == 0);
+            g_t[2].closing = 0;
+            pass(500);
+            nx_freeze_pump(1);
+            CHECK(said("freeze play 2 of 20") == 1 && said("5 thread(s) in ") == 1);
+            stop("exit");
+        } else if (!strcmp(how, "budget")) {
+            for (int i = 0; i < 24; i++) {
+                atomic_store(&g_hold, 0);
+                pass(200);
+                atomic_store(&g_hold, 1);
+                pass(400);
+                nx_freeze_pump(1);
+            }
+            for (int i = 0; i < 8; i++) {
+                atomic_store(&g_hold, 0);
+                pass(200);
+                atomic_store(&g_hold, 1);
+                pass(100);
+                atomic_fetch_add(&g_steps, 100);
+                pass(300);
+                nx_freeze_pump(1);
+            }
+            stop("exit");
+            CHECK(said("ended (exit): 26 picture(s) taken, 20 of play, 6 of loads; not taken, the run's number used up: 5 of play, 2 of loads\n") == 1);
+        } else if (!strcmp(how, "stuck")) {
+            atomic_store(&g_lock_stuck, 1);
+            nx_freeze_stop("teardown");
+            CHECK(said("another way out has waited 4000 ms for its thread (teardown): not waited for any longer") == 1 && !atomic_load(&g_ended));
+            atomic_store(&g_lock_stuck, 0);
             stop("exit");
         } else {
             const char *want = how[0] == 'p' ? "off for the rest of this run: svcSetThreadActivity failed (rc 0xd401)"

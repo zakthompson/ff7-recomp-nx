@@ -5,7 +5,8 @@
  *     memory: no malloc, no printf, no lock, no log line, no call into libnx or newlib beyond the bare svc. The paused thread may hold
  *     any lock there is.
  *   - What needs a lock (the thread registry's copy) comes before the first pause, the text later, on the main thread.
- *   - g_paused names the thread while it is paused. A resume that fails is made again until it is done or the thread is gone.
+ *   - g_paused names the thread while it is paused. A resume that fails is made again until it is done or the thread is gone, and no
+ *     other thread is paused after it: any call that fails turns the watcher off.
  *   - nx_freeze_stop sets g_stop, which is looked at right before each pause, and waits for the thread's end.
  *   - A fault in the watcher itself (a stack read) lands in the exception handler on this thread, whose nx_freeze_stop resumes g_paused.
  * The two svcs are asked for first (envIsSyscallHinted): one that the loader does not permit would end the process, not fail. */
@@ -15,6 +16,7 @@
 #include "nx_log.h"
 #include "nx_perf_sys.h"
 #include "nx_thread_reg.h"
+#include "ff7_knob.h"
 #include "ff7_perf.h"
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -29,6 +31,7 @@
 #define SVC_SET_THREAD_ACTIVITY 0x32
 #define SVC_GET_THREAD_CONTEXT3 0x33
 #define NOT_NOW    MAKERESULT(Module_Kernel, KernelError_InvalidState)   /* the thread has not started, or is ending; or is not paused */
+#define NO_THREAD  MAKERESULT(Module_Kernel, KernelError_InvalidHandle)
 
 _Static_assert((int)NX_FZ_GAME == (int)FF7R_BEAT_GAME && (int)NX_FZ_RENDER == (int)FF7R_BEAT_RENDER && (int)NX_FZ_MIXER == (int)FF7R_BEAT_MIXER &&
                (int)NX_FZ_COUNTERS == (int)FF7R_BEAT_N, "the counters are ff7_perf.h's");
@@ -57,26 +60,26 @@ static atomic_uint g_lost;           /* no room in the ring */
 static atomic_uint g_stood_n, g_stood_ms;   /* the whole program stood still: times, the longest */
 static _Atomic(const char *) g_failed;      /* the call that failed: the watcher is off */
 static atomic_uint g_failed_rc;
-static atomic_uint g_resume_rc;      /* a resume did not work at once */
 
 static uint64_t ms_now(void) { return armTicksToNs(armGetSystemTick() - g_t0) / NS_PER_MS; }
 
+/* the watcher is off from here on; the first failure is the one that is said. Memory only: a thread may still be paused */
 static void fail(const char *what, Result rc)
 {
-    const char *none = NULL;
+    if (atomic_load(&g_failed)) return;
     atomic_store(&g_failed_rc, (unsigned)rc);
-    atomic_compare_exchange_strong(&g_failed, &none, what);
+    atomic_store(&g_failed, what);
 }
 
-/* h runs again when this returns; or it is no thread any more, or (limit tries, 0: no limit) it did not work */
-static void resume(uint32_t h, int limit)
+/* h runs again when this returns; or it is no thread any more, or (limit tries, 0: no limit) it did not work. 1: at the first try */
+static int resume(uint32_t h, int limit)
 {
     for (int n = 1;; n++) {
         const Result rc = svcSetThreadActivity(h, ThreadActivity_Runnable);
-        if (R_SUCCEEDED(rc) || rc == NOT_NOW) return;
-        atomic_store(&g_resume_rc, (unsigned)rc);
+        if (R_SUCCEEDED(rc) || rc == NOT_NOW) return n == 1;
+        fail("svcSetThreadActivity (resume)", rc);   /* now, not once it works: it may never */
         u64 id;
-        if (R_FAILED(svcGetThreadId(&id, h)) || n == limit) return;
+        if (R_FAILED(svcGetThreadId(&id, h)) || n == limit) return 0;
         svcSleepThread((n < 100 ? 1 : 10) * NS_PER_MS);
     }
 }
@@ -103,19 +106,18 @@ static int shoot(uint32_t h, uint64_t tid, uint64_t lo, uint64_t hi, nx_fz_threa
     if (R_FAILED(prc)) {
         atomic_store(&g_paused, 0);
         if (prc == NOT_NOW) return SHOT;
+        if (prc == NO_THREAD) return SKIPPED;   /* closed since the look above */
         fail("svcSetThreadActivity", prc);
         return FAILED;
     }
     /* paused */
     const Result crc = svcGetThreadContext3(&g_ctx, h);
     if (R_SUCCEEDED(crc)) t->n = (uint8_t)nx_fz_walk(g_ctx.fp, g_ctx.sp, lo, hi, t->ret, NX_FZ_CALLERS);
-    resume(h, 0);
+    const int at_once = resume(h, 0);
     /* not any more */
     atomic_store(&g_paused, 0);
-    if (R_FAILED(crc)) {
-        fail("svcGetThreadContext3", crc);
-        return FAILED;
-    }
+    if (R_FAILED(crc)) fail("svcGetThreadContext3", crc);
+    if (R_FAILED(crc) || !at_once) return FAILED;
     t->pc = g_ctx.pc.x;
     t->lr = g_ctx.lr;
     t->sp = g_ctx.sp;
@@ -201,16 +203,25 @@ void nx_freeze_setup(void)
         return;
     }
     nx_cardtime_start();
+    g_on = 1;   /* the card's calls are written with each window, whatever becomes of the watcher */
+    e = getenv("FF7_FREEZE_WATCH");
+    int bad = 0;
+    const int knob = ff7_knob(e, FF7_KNOB_ON, &bad);
+    if (knob == FF7_KNOB_OFF) {
+        nx_logf("nx: perf: freeze watcher: off (FF7_FREEZE_WATCH=0): no thread, no pictures; the card's calls are timed all the same");
+        return;
+    }
+    char how[96];
+    if (bad || knob == FF7_KNOB_ALT) snprintf(how, sizeof how, "FF7_FREEZE_WATCH=%.24s is not understood, 0 or 1: the default", e);
+    else snprintf(how, sizeof how, "FF7_FREEZE_WATCH%s", e && *e ? "=1" : " unset: the default");
     if (!envIsSyscallHinted(SVC_SET_THREAD_ACTIVITY) || !envIsSyscallHinted(SVC_GET_THREAD_CONTEXT3)) {
         nx_logf("nx: perf: freeze watcher: off: this loader does not permit svcSetThreadActivity and svcGetThreadContext3");
-        g_on = 1;   /* the card's calls are still counted */
         return;
     }
     u64 tid = 0;
     if (!mapping((const void *)nx_freeze_setup, &g_text_lo, &g_text_hi) || !mapping(__builtin_frame_address(0), &g_main_lo, &g_main_hi) ||
         R_FAILED(svcGetThreadId(&tid, envGetMainThreadHandle()))) {
         nx_logf("nx: perf: freeze watcher: off: the program's code or the main thread was not found");
-        g_on = 1;
         return;
     }
     g_main_tid = tid;
@@ -222,13 +233,12 @@ void nx_freeze_setup(void)
         if (R_SUCCEEDED(rc)) atomic_store(&g_runs, 1);
         else threadClose(&g_thread);
     }
-    g_on = 1;
     if (R_FAILED(rc)) {
         nx_logf("nx: perf: freeze watcher: off: its thread could not be made (rc 0x%x)", (unsigned)rc);
         return;
     }
-    nx_logf("nx: perf: freeze watcher: on: a picture of every thread when the game, the renderer or the mixer stands still for %d ms, and at "
-            "%d ms; at most %d a run, and %d of loads; tools/nx/freeze_names.py names the addresses", NX_FZ_FIRST_MS, NX_FZ_AGAIN_MS, NX_FZ_MAX_PLAY,
+    nx_logf("nx: perf: freeze watcher: on (%s): a picture of every thread when the game, the renderer or the mixer stands still for %d ms, and at "
+            "%d ms; at most %d a run, and %d of loads; tools/nx/freeze_names.py names the addresses", how, NX_FZ_FIRST_MS, NX_FZ_AGAIN_MS, NX_FZ_MAX_PLAY,
             NX_FZ_MAX_LOAD);
 }
 
@@ -244,12 +254,19 @@ void nx_freeze_stop(const char *why)
     }
     int locked = 0;   /* bounded: a dying thread may come here while another one waits below */
     for (int i = 0; i < 2 * JOIN_MS / 10 && !(locked = mutexTryLock(&g_stop_lock)); i++) svcSleepThread(10 * NS_PER_MS);
-    if (!locked) return;
+    if (!locked) {
+        nx_logf("nx: perf: freeze watcher: another way out has waited %d ms for its thread (%s): not waited for any longer", 2 * JOIN_MS, why);
+        return;
+    }
     if (atomic_load(&g_runs)) {
         const Result rc = svcWaitSynchronizationSingle(g_thread.handle, JOIN_MS * NS_PER_MS);
         if (R_SUCCEEDED(rc)) {
             atomic_store(&g_runs, 0);
-            nx_logf("nx: perf: freeze watcher: ended (%s): %u picture(s) taken, %u of play, %u of loads", why, atomic_load(&g_head), g_fz.play, g_fz.load);
+            char over[96] = "";
+            if (g_fz.over_play || g_fz.over_load)
+                snprintf(over, sizeof over, "; not taken, the run's number used up: %u of play, %u of loads", g_fz.over_play, g_fz.over_load);
+            nx_logf("nx: perf: freeze watcher: ended (%s): %u picture(s) taken, %u of play, %u of loads%s", why, atomic_load(&g_head), g_fz.play,
+                    g_fz.load, over);
         } else {
             nx_logf("nx: perf: freeze watcher: did not end within %d ms (%s; wait 0x%x)", JOIN_MS, why, (unsigned)rc);
         }
@@ -259,18 +276,13 @@ void nx_freeze_stop(const char *why)
 
 /* ---- the main thread ---- */
 
-static void write_failures(void)
+static void write_failure(void)
 {
-    static int said_fail, said_resume;
+    static int said;
     const char *what = atomic_load(&g_failed);
-    if (what && !said_fail) {
-        said_fail = 1;
+    if (what && !said) {
+        said = 1;
         nx_logf("nx: perf: freeze watcher: off for the rest of this run: %s failed (rc 0x%x)", what, atomic_load(&g_failed_rc));
-    }
-    const unsigned rrc = atomic_load(&g_resume_rc);
-    if (rrc && !said_resume) {
-        said_resume = 1;
-        nx_logf("nx: perf: freeze watcher: a paused thread was not resumed at once (rc 0x%x): asked again until it was", rrc);
     }
 }
 
@@ -297,7 +309,7 @@ static void write_pictures(void)
 void nx_freeze_pump(int window)
 {
     if (!g_on) return;
-    write_failures();
+    write_failure();
     const unsigned tail = atomic_load(&g_tail);
     if (tail != atomic_load(&g_head) && (window || ms_now() - g_pic[tail % RING].at >= 5000)) write_pictures();
     if (!window) return;

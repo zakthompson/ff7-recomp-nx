@@ -467,6 +467,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_WORLD_NATIVE` | 1 | The world map's terrain transform (`0x751EFC`'s inner functions) runs in native code instead of the lifted x87 code, with the same results to the bit (`src/host/ff7_world_native.c`). `0`: the lifted functions. Anything else: the default, with one line. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
 | `FF7_FIELD_NATIVE` | 1 | A field's background tiles are taken and made into vertices, and the engine's matrix functions run (in every mode: models in fields, battles and on the map), in native code instead of the lifted functions, with the same results to the bit (`src/host/ff7_field_native.c`, `patches/ffnx/nx-0034`, `src/host/ff7_matrix_native.c`; "A field's background tiles in native code" and "The engine's matrix functions in native code", below). `0`: the lifted functions. `alt` (test builds): both, in turns of 10 s, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
 | `FF7_PACE` | 0 | Switch 1. `1`: the frame limiter holds the frames 4 ms after a refresh of the display ("The frame limiter and the display's refreshes", below; `src/host/ff7_pace.h`, `patches/ffnx/nx-0036`, `patches/bgfx/nx-0011`). `0`: where in a refresh they come is left to chance, as before. `alt` (test builds): `LOCK` (as `1`) and `EDGE` (1 ms before a refresh, on purpose) in turns of 10 s, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state. Needs catch-up ("Skip frames to keep normal speed"); without it, one line and nothing is held. Ignored on Switch 2, with a line when it is set. 0 until the console has answered (Q-S1c-20). |
+| `FF7_FREEZE_WATCH` | 1 | Only with `FF7_PERF=1`: the freeze watcher ("The freeze watcher", below). `0`: no watcher thread, so no thread is ever paused and there are no pictures; the timer on the card's calls stays. Anything else is the default, and one line says so. `src/nx/nx_freeze.c`. |
 | `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
@@ -991,18 +992,20 @@ hold the pad's injected buttons at none for its whole 40 s there.
 
 On Switch 1 two of ten runs froze for 0.3 to 1.7 s, several threads one after the other, with the cores idle. The wait is below the
 program and its cause is not proven. These changes make the program's own waits on the card fewer and shorter, on both consoles, in
-every build:
+every build, but for the 5 s rule and FFNx.log's lines in memory: those are Switch 1's only (below).
 - **Music.** vgmstream reopens a playing file with `dup` and `fdopen`, and the audio mixer reads it 32 KB at a time. That stream now has
   the buffer of `FF7_READ_BUF_KB` (`ff7_files_fdopen`, `src/hle/ff7_files.c`): one request to the card for a refill, not 32 of 1 KB.
-- **Syncs.** A log is synced to the card (`fsync`) only when it has something new. In play that is every 5 s, right after a
+- **Syncs.** A log is synced to the card (`fsync`) only when it has something new. In play on Switch 1 that is every 5 s, right after a
   window of the frame log; it was every second for `ff7.log` and `FFNx.log`, new lines or not, and once per line for `nx.log`. Play begins at the
   first drawn frame (`nx: logs: in play: ...`) and ends first thing on every way out: the teardown, an exit from any thread, a fatal
-  line, `abort`, the exception handler (`nx_log_play(0)`). Before and after, everything is synced as it was.
+  line, `abort`, the exception handler (`nx_log_play(0)`). Before and after, the teardown included, everything is synced as it was: `nx.log` per line, the others every second.
+- **Switch 2 has no 5 s rule.** Its exception handler is never reached, so nobody would write in a crash what waits. There play changes nothing: `nx.log`
+  is synced per line, `ff7.log` and `FFNx.log` every second (each only with something new), and FFNx flushes each line.
 - **No sync under `nx.log`'s lock.** A line is written under it, the sync comes after it, so other threads' lines go on during a slow
   sync. The close waits for a sync in progress, 500 ms at most.
 - **Closes.** newlib's `fclose` writes what is left while it holds the lock of its list of open files, so one slow write stops every
   `fopen` and `fclose`. A written file is flushed first (`src/host/ff7_fclose.h`; pcrecomp `nx-0014`; FFNx `nx-0037`).
-- **FFNx.log.** `debug_print` flushed each line on the thread that logged it. In play the line stays in a 64 KB buffer (`nx-0037`); the sync
+- **FFNx.log.** `debug_print` flushed each line on the thread that logged it. In play on Switch 1 the line stays in a 64 KB buffer (`nx-0037`); the sync
   and the exception handler write it.
 - **Gaps in the sound** are counted by time (`src/hle/ff7_audio_gap.h`): new blocks came after the last queued one had ended. It was "all 4 buffers
   played at one look", which a single mix of 1.4 s never is. `underruns` in the sys line counts them, and `ff7.log` says how long the output was dry
@@ -1012,9 +1015,10 @@ What can be lost now:
 
 | End | nx.log | ff7.log, FFNx.log |
 |---|---|---|
-| Normal end, Quit, fatal line, `abort`, a crash on Switch 1 | nothing | nothing (a crash inside one of these streams can lose that one's last 5 s) |
-| A crash on Switch 2 (the exception handler is never reached there) | nothing: a line is given to the system as it comes | the last 5 s in play |
-| Power off, or the whole console frozen, in play | the last 5 s | the last 5 s |
+| Normal end, Quit, fatal line, `abort`; a crash on Switch 1 | nothing | nothing (a crash inside one of these streams can lose that one's last 5 s) |
+| Switch 1: power off, or the whole console frozen, in play | the last 5 s | the last 5 s |
+| Switch 2: a crash | nothing | the last second of ff7.log, as before; nothing of FFNx.log |
+| Switch 2: power off, or the whole console frozen | nothing | the last second, as before |
 
 Tests: `tests/nx/test_nx_log_stdio.c` (every sync counted, a slow one held up), `tests/hle/test_vgm_reopen.c`,
 `tests/hle/test_audio_mix.c` (`audio_gap_*`), `tests/nx/test_written_close_guard.py`. The headless FFNx runs check that `FFNx.log` holds every byte
@@ -1025,12 +1029,13 @@ logged, after a normal exit and after a forced crash: `FF7_TEST_ABORT=segv:8 bas
 With `FF7_PERF=1` a thread of its own looks every 50 ms whether the game (its frames, drawn or not), the renderer (its presents) and
 the mixer (its rounds, every 5 ms) still move. When one stands still for 300 ms, and again at 800 ms, it takes a picture: every
 thread of the program and the main thread is paused in turn for some microseconds, its registers and up to 12 return addresses are
-noted, and it runs again. `src/nx/nx_freeze.c`, the rules in `src/nx/nx_freeze_rules.h`. Without `FF7_PERF=1` there is no such thread.
+noted, and it runs again. `src/nx/nx_freeze.c`, the rules in `src/nx/nx_freeze_rules.h`. Without `FF7_PERF=1` there is no such thread, and
+`FF7_FREEZE_WATCH=0` leaves it out of a run with it (the card's calls are timed all the same).
 - **When:** not before the first drawn frame, not with HOME open. When the watcher itself was 250 ms late the whole program was held from
   outside: that is counted (`nx: perf: freeze: the whole program stood still ...`), and no picture is taken.
 - **How many:** 20 a run. A load is a real stop and gets pictures too, but from 6 of its own: a stop in which the game or the render thread
   finished 16 or more files, textures or programs since the counter last moved is a load. One with few, long steps (a
-  large archive's unpacking) counts as play.
+  large archive's unpacking) counts as play. The watcher's last line counts the stops that had no picture because the number was used up.
 - **The lines** come from the main thread, with the next window of the frame log or 5 s later:
   `nx: perf: freeze play 3 of 20 at 123.5 s: mode 3, stood still: game 312 ms, render 300 ms, mixer 0 ms; load steps 2; 11 thread(s) in 210 us`,
   then one `nx: perf: freeze thread <game|render|main|mixer|other> id <n> entry +0x...: pc ... lr ... sp ... fp ... from ...` for each thread.
@@ -1038,7 +1043,7 @@ noted, and it runs again. `src/nx/nx_freeze.c`, the rules in `src/nx/nx_freeze_r
   write, close, stat and fsync on every thread (`src/nx/nx_cardtime.c`: newlib's table of devices holds a timed copy of the card's entry while it runs).
   A call is counted when it ends.
 - **Never left paused:** between a pause and its resume there is no lock, no allocation and no text. A call that fails turns the watcher off
-  with one line; a resume that fails is asked for again until it works. If the loader does not permit the two calls, the watcher does not
+  with one line. If that was a resume, it is asked for again until it works, and no other thread is paused after it. If the loader does not permit the two calls, the watcher does not
   start (one line). Every way out stops it first and waits for its end (`nx_freeze_stop`: `nx: perf: freeze watcher: ended (...)`), and puts libnx's
   own entry back into the table: before the teardown, an exit from any thread, a fatal message, `abort`, and in the exception handler. (Its thread is then closed by the exit
   with the others that have ended.)

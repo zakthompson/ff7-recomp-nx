@@ -108,7 +108,7 @@ for how in system display event ownsilent ids rate refused silent leave pace; do
 # registers and the stack is touched while one is
 for s in address,undefined thread; do
   "$CC" -O1 -g -Wall -Werror -fsanitize=$s -I"$ROOT/tests/nx/freeze_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_freeze.c" "$ROOT/tests/nx/test_nx_freeze.c" -lpthread -o "$O/test_nx_freeze"
-  for m in "" off pause context resume never fault; do "$O/test_nx_freeze" $m; done
+  for m in "" off pause context resume never fault closed budget stuck; do "$O/test_nx_freeze" $m; done
 done
 # src/nx/nx_cardtime.c on a made-up device table: the card's calls per thread and window with the file of the longest, the table put
 # back; four threads at work under the thread sanitizer
@@ -145,3 +145,7 @@ bocache_build "$O/test_gl_bocache_tsan" -fsanitize=thread
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/tests/nx/nx_log_host" -I"$ROOT/src/nx" "$ROOT/src/nx/nx_log.c" "$ROOT/src/nx/nx_pure.c" "$ROOT/tests/nx/test_nx_log_stdio.c" -lpthread -o "$O/test_nx_log_stdio"
 rm -rf "$O/nx_log_stdio_run"; mkdir -p "$O/nx_log_stdio_run"
 "$O/test_nx_log_stdio" "$O/nx_log_stdio_run"
+# ... and as Switch 2 has it: no play rule, since no exception handler writes there what waits
+"$CC" -O1 -g -Wall -Werror -D__SWITCH2__=1 -I"$ROOT/tests/nx/nx_log_host" -I"$ROOT/src/nx" "$ROOT/src/nx/nx_log.c" "$ROOT/src/nx/nx_pure.c" "$ROOT/tests/nx/test_nx_log_stdio.c" -lpthread -o "$O/test_nx_log_stdio_s2"
+rm -rf "$O/nx_log_stdio_run"; mkdir -p "$O/nx_log_stdio_run"
+"$O/test_nx_log_stdio_s2" "$O/nx_log_stdio_run"

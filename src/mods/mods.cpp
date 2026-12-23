@@ -31,6 +31,7 @@
 #include "modinfo.hpp"
 #include "runtimevar.hpp"
 #include "pugixml.hpp"
+#include "../host/ff7_fclose.h"
 #include "../host/ff7_perf.h"   // FF7_PERF probes in materialize(): every platform (empty without FF7_PERF_PROBES)
 #if defined(_WIN32)
 #include <direct.h>
@@ -41,7 +42,6 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include "../host/ff7_rename.h"
-#include "../host/ff7_fclose.h"
 #endif
 #if defined(__SWITCH__)
 #include <switch.h>     // the SD card's free space when statvfs cannot tell (as the launcher's ff7l::free_space)

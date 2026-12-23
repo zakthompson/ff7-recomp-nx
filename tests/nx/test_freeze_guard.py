@@ -104,6 +104,7 @@ def test_the_thread_is_made_only_with_the_setting():
     assert text.count("threadCreate(") == 1 and text.count("nx_cardtime_start(") == 1
     b = body("src/nx/nx_freeze.c", "nx_freeze_setup")
     assert b.lstrip().startswith("if (!ff7r_perf_requested()) return;")
+    assert b.index("FF7_FREEZE_WATCH") < b.index("threadCreate(")
     hint = b.index("envIsSyscallHinted(SVC_SET_THREAD_ACTIVITY)")
     assert hint < b.index("threadCreate("), "a call the loader does not permit ends the process: asked for before"
     assert "nx_freeze" not in source("src/launcher/nx_launcher_brls.cpp") + source("src/launcher/nx_services.c")

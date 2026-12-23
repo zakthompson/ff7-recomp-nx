@@ -274,7 +274,7 @@ int main(int argc, char **argv)
     const u64 freq = armGetSystemTickFreq();
     u64 last_heap = armGetSystemTick(), last_sync = last_heap, last_reap_log = last_heap;
     unsigned pump_n = 0, reaped = 0;
-    int logged_reap = 0, play = 0;
+    int logged_reap = 0, drawing = 0;
     while (!atomic_load(&g_game_done)) {
         if (!appletMainLoop()) {
             /* The game thread still runs: no exit() (atexit handlers and static destructors under a live engine).
@@ -300,11 +300,12 @@ int main(int argc, char **argv)
             svcExitProcess();
         }
         if (pump_n % 10 == 0) nx_rumble_tick();   /* every 100 ms: stops a rumble whose deadline passed while the game thread is parked */
-        if (!play && nx_frames_drawing()) {
-            play = 1;
-            nx_logf("nx: logs: in play: nx.log, ff7.log and FFNx.log are synced to the card every %d s, each only when it has "
-                    "something new", NX_LOG_PLAY_S);
-            nx_log_play(1);   /* nothing if the way out has begun meanwhile */
+        if (!drawing && nx_frames_drawing()) {
+            drawing = 1;
+            nx_log_play(1);   /* nothing if the way out has begun meanwhile, and on Switch 2 */
+            if (nx_log_in_play())
+                nx_logf("nx: logs: in play: nx.log, ff7.log and FFNx.log are synced to the card every %d s, each only when it has "
+                        "something new", NX_LOG_PLAY_S);
         }
         int window = 0;
         if (pump_n % 10 == 0) window = nx_frames_drain();   /* every 100 ms: the frame log's lines, queued by the game thread */
@@ -336,7 +337,7 @@ int main(int argc, char **argv)
             last_reap_log = now;
             logged_reap = 1;
         }
-        if (nx_log_sync_due(now, last_sync, freq, play, window)) {
+        if (nx_log_sync_due(now, last_sync, freq, window)) {
             nx_log_sync_all();
             last_sync = now;
         }

@@ -4,8 +4,9 @@
  *
  * The card is synced (fsync) only for a file with something new in it, and never under nx.log's lock. Outside play (boot,
  * teardown, fatal lines, the crash path, the launcher) every line of nx.log is synced as it is written, and the pump syncs
- * ff7.log and FFNx.log every second. In play (nx_log_play) a line of nx.log is only written, and all three files are synced
- * by the pump every NX_LOG_PLAY_S seconds: a power cut or a hard freeze can lose that much of them. */
+ * ff7.log and FFNx.log every second. In play (nx_log_play), on Switch 1, a line of nx.log is only written, FFNx's lines wait in
+ * memory, and all three files are synced by the pump every NX_LOG_PLAY_S seconds: a power cut or a hard freeze can lose that much of
+ * them. A crash cannot: the exception handler writes them. Switch 2 never reaches that handler, so there play changes nothing. */
 #ifndef NX_LOG_H
 #define NX_LOG_H
 #ifdef __cplusplus
@@ -63,17 +64,17 @@ void nx_log_sync_game(void);
 /* nx_log_sync_game, and the same for nx.log: nx_main's pump, when nx_log_sync_due says so. */
 void nx_log_sync_all(void);
 
-/* In play (1: nx_main's pump, at the first drawn frame) or not (0: every way out, first thing; for good). Flags only: no card, no
+/* In play (1: nx_main's pump, at the first drawn frame; nothing on Switch 2) or not (0: every way out, first thing; for good). Flags only: no card, no
  * lock, any thread, the exception handler included. What play left unsynced goes with the next line or sync. */
 void nx_log_play(int on);
+/* 1 in play. Never on Switch 2. */
+int nx_log_in_play(void);
 
 #define NX_LOG_PLAY_S 5
 /* The pump's clock (ticks): a sync is due every second, in play every NX_LOG_PLAY_S seconds, and at once when a window of the
- * frame log was written, so that a window's lines never wait. */
-static inline int nx_log_sync_due(uint64_t now, uint64_t last, uint64_t freq, int play, int window)
-{
-    return window || now - last >= (play ? NX_LOG_PLAY_S : 1) * freq;
-}
+ * frame log was written, so that a window's lines never wait. The teardown ends play on the game thread: from then on it is every
+ * second again. */
+int nx_log_sync_due(uint64_t now, uint64_t last, uint64_t freq, int window);
 
 /* The exception handler's flush of ff7.log and FFNx.log: each of stderr, stdout and FFNx's stream is written only if no
  * other thread is inside it (ftrylockfile), so a dying thread never waits on another; then fsync of the fds kept at the

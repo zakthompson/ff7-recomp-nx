@@ -88,6 +88,7 @@ static int budgets(void)
         run(500);
     }
     CHECK(shots == NX_FZ_MAX_LOAD && last.load && last.no == NX_FZ_MAX_LOAD && last.of == NX_FZ_MAX_LOAD && z.play == 0);
+    CHECK(z.over_load == 2 * 30 - NX_FZ_MAX_LOAD && !z.over_play);   /* what had no picture is counted */
     for (int k = 0; k < 30; k++) {
         hold[0] = 1;
         steps += NX_FZ_LOAD_STEPS - 1;   /* a few files: a freeze in one of them, not a load */
@@ -96,6 +97,7 @@ static int budgets(void)
         run(500);
     }
     CHECK(shots == NX_FZ_MAX_LOAD + NX_FZ_MAX_PLAY && !last.load && last.no == NX_FZ_MAX_PLAY);
+    CHECK(z.over_play == 2 * 30 - NX_FZ_MAX_PLAY && z.over_load == 2 * 30 - NX_FZ_MAX_LOAD);
     return 0;
 }
 

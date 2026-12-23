@@ -29,6 +29,7 @@ typedef struct {
     uint8_t armed[NX_FZ_COUNTERS];          /* ... whether it ever moved, */
     uint8_t stage[NX_FZ_COUNTERS];          /* ... and the pictures this stop had (0, 1, 2) */
     unsigned play, load;                    /* pictures taken */
+    unsigned over_play, over_load;          /* ... and not taken: the run's number was used up */
 } nx_fz;
 
 typedef struct {
@@ -75,7 +76,10 @@ static inline int nx_fz_look(nx_fz *z, uint64_t now, const uint32_t beat[NX_FZ_C
     shot->load = shot->steps >= NX_FZ_LOAD_STEPS;
     unsigned *const n = shot->load ? &z->load : &z->play;
     shot->of = shot->load ? NX_FZ_MAX_LOAD : NX_FZ_MAX_PLAY;
-    if (*n >= shot->of) return NX_FZ_NOTHING;
+    if (*n >= shot->of) {
+        ++*(shot->load ? &z->over_load : &z->over_play);
+        return NX_FZ_NOTHING;
+    }
     shot->no = ++*n;
     z->taken = now;
     return NX_FZ_SHOOT;
