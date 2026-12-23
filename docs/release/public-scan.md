@@ -29,7 +29,8 @@ runs `tree` on this checkout, so a path or address that comes back into the trac
 
 `tree` also reads the messages of HEAD's commits that are on no remote yet (`git rev-list HEAD --not --remotes`), for
 `home`, `volume`, `lan-ip` and `secret`: a push publishes them, and until then they can be reworded. No marker allows
-such a hit. `history` does not look for `.superpowers/`: a file that came and went is taken out of the branch before
+such a hit. Two harmless things can look like one: a web address ending in `/users/<word>` (a home) and a four-part
+version number that begins with 10 (a LAN address); reword the message. `history` does not look for `.superpowers/`: a file that came and went is taken out of the branch before
 its push.
 
 What it leaves alone, on purpose:

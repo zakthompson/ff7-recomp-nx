@@ -112,8 +112,8 @@ The builder keeps its work and your answers in a folder of its own, outside the 
 | macOS | `~/Library/Application Support/ff7-recomp-nx` |
 | Linux | `$XDG_DATA_HOME/ff7-recomp-nx`, else `~/.local/share/ff7-recomp-nx` |
 
-There, `out/` holds the files for the SD card and `builder.log`, `work/` holds the caches, and `last.json` your
-answers.
+There, `out/` (for a Switch 1 `out-switch1/`) holds the files for the SD card and `builder.log`, `work/` (for a Switch 1
+`work-switch1/`) holds the caches, and `last.json` your answers.
 
 ### The first build
 
@@ -142,7 +142,7 @@ mode leaves too little memory for the game.
 On a Switch 1, Play first unpacks the files of the mods you have turned on, so that the game doesn't have to stop for them
 later. You see "Unpacking mods" with how much is done and how long is left.
 
-- **It can take long,** with big voice and texture packs up to an hour. In our tests 370 MB took under 3 minutes, and six
+- **It can take long,** with big voice and texture packs an hour or more. In our tests 370 MB took 3 to 4 minutes, and six
   large mods (21 GB unpacked) 54 minutes. The console doesn't fall asleep while it works; keep it charging. It happens
   once: after that, Play unpacks only what is new, when you add or update mods or change their options.
 - **It needs room.** The unpacked files stay on the SD card beside the mods. The last 1 GB of the card is left free. What
@@ -259,11 +259,12 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
 - **120 FPS mode (Switch 2 only):** fields run at 120 FPS; battles stay at 60, as upstream.
 - **Game speed:** movies stutter at 2x and 3x speed.
 - **Switch 1: no 120 FPS.** The frame-rate setting offers the original and 60 FPS only.
-- **Switch 1: frame rate.** The target is 60 FPS. Handheld, towns, battles and the world map mostly hold it, also with
-  large texture packs, Echo-S and Advanced lighting on. What still dips: short stops when a battle starts or the place
-  changes (0.2 s, up to about 0.7 s with heavy mods), about 6 seconds the first time a mod's 3D world map is loaded, and
-  single slower frames in the largest battle effects. Docked has been tested much less than handheld.
-  <!-- I3: final numbers -->
+- **Switch 1: frame rate.** The target is 60 FPS. In our handheld tests, fields and battles mostly hold it with large
+  texture packs and Echo-S, and so do the world map and a town with a 3D world map mod and Advanced lighting. All of these
+  at once has not been measured yet. <!-- I3: final numbers (the test with all 15 mods replaces the sentence before this) -->
+  What still dips: short stops when a battle starts or the place changes (0.2 s, up to about 0.7 s with heavy mods), about 6
+  seconds the first time a mod's 3D world map is loaded, single slower frames in the largest battle effects, and, rarely, a
+  stop of a second or so whose cause is not known. Docked has been tested much less than handheld.
 - **Switch 1: Advanced lighting looks a little plainer.** To hold the frame rate, the Switch 1 uses a smaller shadow map,
   with softer shadow edges (Settings > Game options > Shadow detail has larger ones, which cost speed), and leaves out the
   normal and PBR maps that some mods bring for their models: metal, cloth and skin look flatter than on a PC or a Switch 2.
@@ -300,8 +301,8 @@ for your console, what you did, what happened, the version (on the launcher's Ho
   `ff7.prev.log` (the run before, which keeps a crash's log after you start the app again), `launcher.log`, and
   `crash.txt` when there was a crash; and `/ff7-recomp-nx/game/FFNx.log`;
 - your settings and mods: `/ff7-recomp-nx/config/launcher.json` and `/ff7-recomp-nx/mods/profile.xml`;
-- for a build problem, `builder.log` in the builder's `out/` folder (see "The guided start"), and what
-  `ff7nx-builder --self-test` prints.
+- for a build problem, `builder.log` in the builder's `out/` folder (for a Switch 1 `out-switch1/`; see "The guided
+  start"), and what `ff7nx-builder --self-test` prints.
 
 Please don't attach game files.
 

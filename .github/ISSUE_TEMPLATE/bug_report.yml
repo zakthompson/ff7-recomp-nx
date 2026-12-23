@@ -45,7 +45,7 @@ body:
     attributes:
       label: ff7-recomp-nx version
       description: On the launcher's Home, or from `ff7nx-builder --version`.
-      placeholder: "0.1.0"
+      placeholder: "0.2.0"
     validations:
       required: true
 
@@ -84,7 +84,7 @@ body:
         - `/ff7-recomp-nx/game/FFNx.log`
         - `/ff7-recomp-nx/config/launcher.json` and `/ff7-recomp-nx/mods/profile.xml` (your settings and mod list)
 
-        **A problem building or copying on the PC:** `builder.log` from the builder's `out/` folder, and the output of `ff7nx-builder --self-test`.
+        **A problem building or copying on the PC:** `builder.log` from the builder's `out/` folder (for a Switch 1 `out-switch1/`), and the output of `ff7nx-builder --self-test`.
 
         **If it happens at one place in the game:** the save from `/ff7-recomp-nx/game/save/` that gets you there helps us reproduce it.
 

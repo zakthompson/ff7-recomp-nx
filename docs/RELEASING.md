@@ -173,6 +173,9 @@ A release that carries Switch 1 (0.2.0 first) is published only when both consol
    6. Quit to launcher and Quit to hbmenu are both clean;
    7. a 30-minute soak shows a flat heap;
    8. an applet-mode launch is refused with the message.
+6. **README's frame rate for Switch 1 is final:** the test with all 15 mods has been run, its result replaces the sentence
+   before the `<!-- I3: ... -->` comment in "Known issues", and the comment is gone (`grep -n 'I3:' README.md` finds
+   nothing; GitHub does not show it).
 
 ## The release
 
