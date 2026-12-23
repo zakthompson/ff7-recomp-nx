@@ -1342,8 +1342,8 @@ late picture is dropped or only delayed is not known, and the log cannot show re
 ### Task 37: The log counts repeated refreshes, and a phase lock for the frame limiter [nx; FFNx and bgfx patches]
 
 1. **The refresh's phase:** libnx's `viGetDisplayVsyncEvent`, sampled by the main thread's pump: a few samples every few seconds and soon after a
-   long stop, under 0.1 s of waiting per 5 s. The display opened for it is closed at once; the event's handle is closed at the game's teardown, before
-   the exit. No IPC session across `__appExit`, no new thread, no code after atexit.
+   long stop, under 0.1 s of waiting per 5 s. The display opened for it stays open (libnx closes a display by its number, which the game's window shares); the
+   event's handle is closed at the game's teardown, before the exit. No IPC session across `__appExit`, no new thread, no code after atexit.
 2. **Each frame's queue call** is stamped around `eglSwapBuffers` in bgfx's own flip (a bgfx patch), **not** by a new `--wrap` (Global Constraints).
 3. **Log (FF7_PERF):** `| refresh ok <n> repeat <n> double <n> margin <avg>/<min>` on the mode line, and `gpu late <n>` if the fence of the frame before
    can be read cheaply. `tools/nx/perf_report.py` reads it. Only intervals of a mode paced at 60, 30 or 15 count.
