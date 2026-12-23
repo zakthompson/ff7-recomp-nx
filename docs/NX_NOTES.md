@@ -908,7 +908,7 @@ lock held the queue call 4 ms after a refresh, and the tester saw skips in `LOCK
 - After a stop of 8 periods or more (a load, HOME) and at a turn it moves all at once, always later: one frame longer by less than a refresh. The
   battle clock, the map clock, the load drain and the catch-up bank see a longer pause of the limiter, not a late frame.
 - Only while the limiter banks: normal speed, no movie, catch-up on; at 60, 30 or 15 FPS; and while the refreshes and the GPU's
-  times are known (above; none for 3 s: one line, `no GPU times`). A frame that is catching up moves nothing.
+  times are known (above; none for 3 s: one line, `no GPU times`, each time they are lost). A frame that is catching up moves nothing.
 - When the display's queue is full, moving earlier does not move the queue call. The lock sees that (its distance from the limiter grows by
   as much), goes the other way, which empties the queue, and stops, with one line, if that does not help.
 - A display at 59.94 Hz (some TVs) is within the 0.3%: the game then runs 0.1% slower, at the display's pace.
@@ -918,7 +918,10 @@ lock held the queue call 4 ms after a refresh, and the tester saw skips in `LOCK
 - ff7.log: `[pace] FF7_PACE=alt: from here LOCK` (or `EDGE ...`) at each turn; for each turn or new start `[pace] in place: LOCK: GPU done 6.0 ms
   after a refresh (5.7 to 6.3, by the last 60 queue calls and the 12.3 ms it takes from there)`, or after 3 s `[pace] LOCK is not held: GPU done 11.0 ms after a refresh
   (10.8 to 11.2, by ...), not 6.0; 0 of them within 3.0 ms of it`; and with FF7_PERF=1, when a turn is over, `[pace] LOCK over: 540 pictures, 0 repeats, 0 lost; GPU done
-  6.2 ms after a refresh (2.9 to 12.1)`, from the pictures' own times (below 0: before a refresh). 60 lines of each kind in a run.
+  6.2 ms after a refresh (2.9 to 12.1)`, from the pictures' own times (below 0: before a refresh). Repeats whose queue call came more than 10 ms after a refresh are
+  counted apart there: `7 repeats (4 of them with a late queue call: may not have been seen)`. 60 lines of each kind in a run.
+- At the frame rate "Original" FFNx's limiter is not installed: `[pace] the frame rate is "Original" ...: off`, once, and the label says `OFF`. The start line in
+  nx.log is written before that is known: it says what the setting asks for.
 - In nx.log the windows' frame line ends in `| pace lock|edge|none|mixed`. A turn's first second is neither counted nor tagged, and the frame that a
   jump makes longer is no repeat: it is left out of the count. `tools/nx/perf_report.py` sets the two turns side by side and leaves out the
   windows with `none` and `mixed`, with their number.

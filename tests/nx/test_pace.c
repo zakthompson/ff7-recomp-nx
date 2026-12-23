@@ -597,10 +597,17 @@ static int test_no_gpu_times(void)
     CHECK(LABEL("LOCK") && fabs(d_off(6)) < 0.4, "%s, %.2f ms off", ff7r_pace_label(), d_off(6));
     d_gpu = -1;
     for (int i = 0; i < 300; i++) d_frame(1, 1, 8);
-    CHECK(LABEL("OFF") && said("no GPU times") == 1, "%s", ff7r_pace_label());
+    CHECK(LABEL("OFF") && said("no GPU times") == 2, "gone again, and said again: %s", err_text());
     double moved = 0;
     for (int i = 0; i < 300; i++) moved += fabs(d_frame(1, 1, 8));
-    CHECK(moved == 0, "moved by an old average");
+    CHECK(moved == 0 && said("no GPU times") == 2, "moved by an old average, or said each time");
+    /* they come, but all of them too long to be counted (over 33 ms): the average is no more of now than without any */
+    d_gpu = 8;
+    for (int i = 0; i < 60; i++) d_frame(1, 1, 8);
+    CHECK(LABEL("LOCK"), "%s", ff7r_pace_label());
+    d_gpu = 40;
+    for (int i = 0; i < 300; i++) d_frame(1, 1, 8);
+    CHECK(LABEL("OFF") && said("no GPU times") == 3, "%s: %s", ff7r_pace_label(), err_text());
     return 0;
 }
 
@@ -744,6 +751,21 @@ static int test_repeat_lines(void)
     return 0;
 }
 
+/* a turn's line counts the repeats with a queue call over 10 ms after a refresh apart */
+static int test_late_queue_calls(void)
+{
+    d_last = 5e9;
+    d_clock(4e9 + 1e6);
+    ff7r_pace_set(FF7_KNOB_ALT);
+    for (int i = 0; i < 800; i++) {         /* the place is the display's; one turn and a little: 3 long frames, the move to 12, then 2 there */
+        const int late = i >= 300;
+        d_gpu = i == 150 || i == 200 || i == 250 || i == 400 || i == 450 ? 14 : late ? 3 : 9;
+        d_fixed(late ? 12 : 4);
+    }
+    CHECK(said("LOCK over: ") == 1 && said(" pictures, 6 repeats (3 of them with a late queue call: may not have been seen), 6 lost; GPU done ") == 1, "%s", err_text());
+    return 0;
+}
+
 /* FF7_PACE=alt in the model of the way to the screen, at the horizon, through the real code: the label, the lines and the count */
 static int g_latch;
 static int test_alt_model(void)
@@ -781,9 +803,11 @@ static int test_alt_model(void)
     double at[2] = { 0 };
     for (const char *p = err_text(); (p = strstr(p, " over: ")); p++) {
         const int e = !strncmp(p - 4, "EDGE", 4);
-        unsigned pictures, rep, lost;
+        unsigned pictures, rep, lost, late;
         double mean, lo, hi;
-        CHECK(sscanf(p, " over: %u pictures, %u repeats, %u lost; GPU done %lf ms after a refresh (%lf to %lf)", &pictures, &rep, &lost, &mean, &lo, &hi) == 6, "%.120s", p);
+        CHECK(sscanf(p, " over: %u pictures, %u repeats, %u lost; GPU done %lf ms after a refresh (%lf to %lf)", &pictures, &rep, &lost, &mean, &lo, &hi) == 6 ||
+              (sscanf(p, " over: %u pictures, %u repeats (%u of them with a late queue call: may not have been seen), %u lost; GPU done %lf ms after a refresh (%lf to "
+                      "%lf)", &pictures, &rep, &late, &lost, &mean, &lo, &hi) == 7 && late && late <= rep), "%.160s", p);
         CHECK(pictures > 450 && lo < mean && mean < hi, "%.120s", p);
         turns[e]++, n[e] += pictures, repeats[e] += rep, at[e] += mean;
     }
@@ -818,7 +842,8 @@ int main(void)
 {
     srand(1);
     if (alone(test_driver) || alone(test_no_gpu_times) || alone(test_guessed) || alone(test_alt_not_held) || alone(test_on_not_held) || alone(test_lines_end) ||
-        alone(test_misses) || alone(test_measured) || alone(test_jump_not_counted) || alone(test_repeat_lines)) return 1;
+        alone(test_misses) || alone(test_measured) || alone(test_jump_not_counted) || alone(test_repeat_lines) ||
+        alone(test_late_queue_calls)) return 1;
     for (g_latch = 10; g_latch <= 14; g_latch += 2) if (alone(test_alt_model)) return 1;
     if (test_settles() || test_jumps() || test_slow_frames() || test_off() || test_other_paces() || test_lag_changes() || test_does_not_follow() || test_lead() ||
         test_record() || test_scenes()) return 1;

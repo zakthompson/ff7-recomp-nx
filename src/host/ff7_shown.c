@@ -16,8 +16,10 @@ static int g_odd, g_guess;              /* pictures in a row whose times are non
 static int g_mode = -2, g_turn = -1;
 static uint64_t g_mode_at, g_turn_at;
 
-/* the turn so far */
-static struct { unsigned n, repeats, lost; double sum, lo, hi; } g_t;
+/* the turn so far; late: repeats with a queue call over LATE_MS after a refresh. The display may take such a picture a refresh later: it has
+ * one more than the count knows of */
+#define LATE_MS 10.0
+static struct { unsigned n, repeats, late, lost; double sum, lo, hi; } g_t;
 
 static int g_repeats = 60, g_edges = 20, g_overs = 60;   /* lines left */
 
@@ -26,8 +28,10 @@ static void turn_over(double ms)
     const char *name = ff7r_pace_turn_name(g_turn);
     if (g_t.n && name) {
         const double place = g_turn & 1 ? FF7_PACE_EDGE_MS : FF7_PACE_LOCK_MS;
-        ff7r_pace_say(&g_overs, "%s over: %u pictures, %u repeats, %u lost; GPU done %.1f ms after a refresh (%.1f to %.1f)", name, g_t.n, g_t.repeats,
-                      g_t.lost, place + g_t.sum / g_t.n / ms, place + g_t.lo / ms, place + g_t.hi / ms);
+        char late[72] = "";
+        if (g_t.late) snprintf(late, sizeof late, " (%u of them with a late queue call: may not have been seen)", g_t.late);
+        ff7r_pace_say(&g_overs, "%s over: %u pictures, %u repeats%s, %u lost; GPU done %.1f ms after a refresh (%.1f to %.1f)", name, g_t.n, g_t.repeats,
+                      late, g_t.lost, place + g_t.sum / g_t.n / ms, place + g_t.lo / ms, place + g_t.hi / ms);
     }
     memset(&g_t, 0, sizeof g_t);
 }
@@ -41,6 +45,7 @@ static void turn_picture(const ff7_rf_clock *k, const ff7_rf_picture *p, int wha
     g_t.sum += d;
     g_t.n++;
     g_t.repeats += what == FF7_RF_REPEAT;
+    g_t.late += what == FF7_RF_REPEAT && ff7_rf_since(k, p->at) > LATE_MS * ms;
     g_t.lost += what == FF7_RF_LOST;
 }
 

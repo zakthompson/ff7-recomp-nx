@@ -1869,9 +1869,11 @@ purpose. If that is right, it is the other way round this time: `EDGE` skips, `L
     readings took <n> ms, more than 0.1: ...`: the test still counts, but the numbers are 0.5 ms exact. Not expected: `<n> ms off the reading before` in
     steady play (after HOME it may come once): the two counters would not run 32 to 1, and nothing here could be believed.
   - ff7.log, not expected: `[pace] no GPU times (<n> of the 8 it takes): ...` (nothing is held, the label says `OFF`), `[pace] the GPU's times do not fit the reading
-    of its counter ...`, `[pace] catch-up is off ...`.
+    of its counter ...`, `[pace] catch-up is off ...`, `[pace] the frame rate is "Original" ...`.
   - ff7.log, for each turn: `[pace] in place: LOCK: GPU done 6.0 ms after a refresh (<n> to <n>, by the last 60 queue calls and the <n> ms it takes from there)`, `EDGE` about
     0.0; or `[pace] EDGE is not held: ...`. When it is over, `[pace] LOCK over: 540 pictures, <n> repeats, <n> lost; GPU done <n> ms after a refresh (<n> to <n>)`.
+    After `<n> repeats` there may be `(<n> of them with a late queue call: may not have been seen)`: over 10 ms after a refresh. A card older than that
+    part (kit 0.1.0-191) does not have it: count them from the repeat lines' `queue call`.
     The model expects per turn at the horizon about 1 repeat in `LOCK` and 13-19 in `EDGE`, in battle 0 and 16-25, in the town 0 and 9-15.
   - ff7.log, for each repeat (60 in the run, at most 20 of them of `EDGE`): `[pace] repeat: LOCK 4.3 s, mode 2 43.2 s, log window 23: queue call <n> ms after a refresh, GPU done
     <n> after the same one (<n> ms of work), none waiting before it`. "GPU done" over 16.7 with more than 16.7 ms of work: a long GPU frame, which no
@@ -1886,6 +1888,8 @@ purpose. If that is right, it is the other way round this time: `EDGE` skips, `L
 - **Pass / how to read it:** skips in `EDGE` only, and at most 3 repeats a minute counted in `LOCK`: `FF7_PACE=1` becomes Switch 1's default. Skips in `EDGE` only,
   but more counted in `LOCK`: the same default, and one picture in reserve is the next task. Skips in both: the default stays 0; read the repeat lines
   of the `LOCK` turns first. Skips in neither: compare `two` and the counted repeats of the `EDGE` turns; if they were counted and not seen, the count is wrong.
+  The 3 a minute are judged on the standing turns at the horizon (step 2), without the repeats with a late queue call. Write down both numbers: at the horizon
+  `LOCK` puts the queue call at about 10 ms itself, and in the model half to nearly nine tenths of the repeats that were really there fell on the late side.
 
 ### Q-S2-1: the world map on Switch 2 with everything of S1c (the tester's own 15 mods, an external world mesh among them; one session, about 10 minutes)
 

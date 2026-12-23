@@ -363,7 +363,17 @@ static bool frame_skip_next(bool movie) {
     // boosters, achievements -- never ran. It runs here instead, once per presented frame. And
     // the speed hack cannot work there (it scales FFNx's clock, which Original does not use):
     // skipping frames for it only made the game look slower (GitHub issue #11).
-    if (ff7_fps_limiter < FPS_LIMITER_DEFAULT) { ffnx_recomp::step_code(); g_skip_acc = 0; return false; }
+    if (ff7_fps_limiter < FPS_LIMITER_DEFAULT) {
+        static bool pace_said = false;
+        if (ff7r_pace_on() && !pace_said) {   // ffnx_pace_shift below is the limiter's: never asked here
+            pace_said = true;
+            std::fprintf(stderr, "[pace] the frame rate is \"Original\" (Settings, Frame rate): the game's own limiter runs, so FF7_PACE has nothing "
+                                 "to hold: off\n");
+        }
+        ffnx_recomp::step_code();
+        g_skip_acc = 0;
+        return false;
+    }
     const double speed = gamehacks.getCurrentSpeedhack();
     g_catch_up_active = g_catchup && !movie && speed > 0.99 && speed <= 1.01;
     if (g_catch_up_active) return catch_up_skip();

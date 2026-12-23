@@ -23,8 +23,8 @@ static uint64_t g_active_at;            /* the last one that could be moved, 0: 
 static uint32_t g_turn_ms;              /* since the turn began */
 static int g_turns;                     /* turns ended */
 static ff7_pace_lead g_lead;            /* from the queue call to the GPU's end */
-static int g_unled;                     /* frames since the last GPU time */
-static int g_blind, g_said_blind;       /* frames that only the GPU's times were missing for */
+static int g_unled;                     /* frames since the last GPU time that was counted */
+static int g_blind, g_said_blind;       /* frames that only the GPU's times were missing for; said, since they were last there */
 #define UNLED 60                        /* so many: the average is not of now */
 #define BLIND 180                       /* so many in a row: said */
 
@@ -66,8 +66,7 @@ const char *ff7r_pace_turn_name(int turn) { return !g_knob ? NULL : turn & 1 ? "
 
 void ff7r_pace_led(double lead)
 {
-    ff7_pace_led(&g_lead, lead, (double)ff7r_perf_freq());
-    g_unled = 0;
+    if (ff7_pace_led(&g_lead, lead, (double)ff7r_perf_freq())) g_unled = 0;
 }
 
 static void look_again(void)
@@ -183,7 +182,10 @@ double ff7r_pace_shift(int per, int bank)
         ff7r_pace_say(&g_bad, "no GPU times (%d of the %d it takes): the frames cannot be held by when the GPU is done: off until they come", g_lead.n,
                       FF7_PACE_LEADS);
     }
-    if (g_active) g_active_at = g_end;
+    if (g_active) {
+        g_active_at = g_end;
+        g_said_blind = 0;               /* another loss of them is news */
+    }
     const uint64_t freq = ff7r_perf_freq(), passed = g_before ? ((g_end - g_before) * 1000u + freq / 2) / freq : 0;
     const uint32_t frame_ms = passed < 1000 ? (uint32_t)passed : 1000;
     turn(frame_ms, &k);

@@ -53,13 +53,14 @@ typedef struct {
     uint64_t queued;                   /* the last queue call; 0: none yet */
 } ff7_pace_frame;
 
-/* The time from the queue call to the GPU's end, ticks: an average. */
+/* The time from the queue call to the GPU's end, ticks: an average. 0: this one is not counted. */
 typedef struct { double avg; int n; } ff7_pace_lead;
-static inline void ff7_pace_led(ff7_pace_lead *l, double lead, double freq)
+static inline int ff7_pace_led(ff7_pace_lead *l, double lead, double freq)
 {
-    if (fabs(lead) > FF7_PACE_LEAD_MAX_MS * freq / 1000.0) return;
+    if (fabs(lead) > FF7_PACE_LEAD_MAX_MS * freq / 1000.0) return 0;
     l->avg += (lead - l->avg) / (l->n < FF7_PACE_LEADS ? l->n + 1 : FF7_PACE_LEAD_PART);
     if (l->n < FF7_PACE_LEADS) l->n++;
+    return 1;
 }
 /* The queue call's place for the GPU to be done `end` after a refresh; p: a refresh. */
 static inline double ff7_pace_want(const ff7_pace_lead *l, double end, double p)
