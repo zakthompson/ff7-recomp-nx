@@ -1230,8 +1230,10 @@ int wv_menu_state() { g_way = "a save state of the menu"; ff7_savestate_request(
 // The legs are short: the walk counts towards the next battle all the same, and the battle leaves the player a few hundred
 // units from where the fight began. Four seconds each way left him thousands of units off, from where up misses the town.
 constexpr long long FIGHT_LEG_MS = 250;
-constexpr int WM_BACK = 120, WM_LOST = 6000;     // units: near enough to where the fight began (a step is 30), and never this far
-vector4<int> g_fight_from;                       // where the fight began
+constexpr int WM_BACK = 120, WM_LOST = 6000;     // units: near enough to where the fight began (one step in these runs), and never this far
+constexpr int WM_SAME = 240;                     // units, two steps: a battle gives the player back where it took him (0 in all of 7 battles; one step could fall between)
+vector4<int> g_fight_from;                       // where the fight began: the first leg
+vector4<int> g_battle_at;                        // where the player stood when the battle began
 int wv_fight() {   // left and right with random battles on, until one starts
     const uint32_t mode = driver_mode();
     const long long t = now_ms();
@@ -1240,7 +1242,8 @@ int wv_fight() {   // left and right with random battles on, until one starts
         ff7_platform_pad_inject(0);
         g_wm_t0 = 0;
         gamehacks.companionSetBattles(false);
-        std::fprintf(stderr, "[m3-test] world map: a battle starts\n");
+        g_battle_at = *wm_pos();
+        std::fprintf(stderr, "[m3-test] world map: a battle starts at (%d, %d)\n", g_battle_at.x, g_battle_at.z);
         if (const char *mb = std::getenv("FF7_TEST_HEAP_MB")) {   // the battle's mods take 150 MB of it (src/host/ff7_headless_main.c)
             setenv("FF7_TEST_HEAP_MB", std::to_string(std::atoi(mb) - 150).c_str(), 1);
             std::fprintf(stderr, "[m3-test] FF7_TEST_HEAP_MB: 150 MB less from here on\n");
@@ -1249,6 +1252,14 @@ int wv_fight() {   // left and right with random battles on, until one starts
     }
     ff7_platform_pad_inject((t - g_wm_t0) % (2 * FIGHT_LEG_MS) < FIGHT_LEG_MS ? 0x0004 : 0x0008);
     return 0;
+}
+int wv_same_place() {   // before any step: the return from the battle put the player where it began
+    if (!wm_on_map("after the battle")) return -1;
+    const vector4<int> *p = wm_pos();
+    const int dx = p->x - g_battle_at.x, dz = p->z - g_battle_at.z;
+    const bool same = std::abs(dx) <= WM_SAME && std::abs(dz) <= WM_SAME;
+    std::fprintf(stderr, "[m3-test] world map: after the battle the player is (%d, %d) units from where it began%s\n", dx, dz, same ? "" : ": another place");
+    return same ? 1 : -1;
 }
 int wv_walk_back() {   // to where the fight began, by the coordinates: right is where x grows (the map is seen from the south)
     if (!wm_on_map("while walking back")) return -1;
@@ -1301,7 +1312,7 @@ const Step WORLDMAP_RETURN[] = {
     {Op::call, 0, 40000, wm_menu_closed, nullptr}, WV_MAP,
     WV_TOWN(wv_state),
     WV_TOWN(wv_out),
-    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::call, 0, 180000, wv_win, nullptr}, WV_MAP, {Op::call, 0, 20000, wv_walk_back, nullptr},
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::call, 0, 180000, wv_win, nullptr}, WV_MAP, {Op::call, 0, CALL_MS, wv_same_place, nullptr}, {Op::call, 0, 20000, wv_walk_back, nullptr},
     WV_TOWN(wv_out), WV_TOWN(wv_out), WV_TOWN(wv_out_moment), WV_TOWN(wv_out), WV_TOWN(wv_out), WV_TOWN(wv_out),
     WV_TOWN(wv_out_later), WV_TOWN(wv_out),
     {Op::call, 0, CALL_MS, wv_state, nullptr}, WV_MAP,          // the earlier story step's state, loaded on the map itself
@@ -1315,8 +1326,8 @@ const Step WORLDMAP_RETURN[] = {
 const Step WORLDMAP_BATTLE[] = {
     {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
     WV_MAP,
-    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::call, 0, 180000, wv_win, nullptr}, WV_MAP,
-    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::call, 0, 180000, wv_win, nullptr}, WV_MAP,
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::call, 0, 180000, wv_win, nullptr}, WV_MAP, {Op::call, 0, CALL_MS, wv_same_place, nullptr},
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::call, 0, 180000, wv_win, nullptr}, WV_MAP, {Op::call, 0, CALL_MS, wv_same_place, nullptr},
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
