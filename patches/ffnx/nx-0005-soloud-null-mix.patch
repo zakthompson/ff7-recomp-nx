@@ -1,8 +1,8 @@
 diff --git a/src/audio.cpp b/src/audio.cpp
-index b88aad0f..cc39682a 100644
+index 5a423254..58377ec3 100644
 --- a/src/audio.cpp
 +++ b/src/audio.cpp
-@@ -158,21 +158,80 @@ bool NxAudioEngine::fileExists(const char* filename)
+@@ -158,16 +158,62 @@ bool NxAudioEngine::fileExists(const char* filename)
  extern "C" void ff7r_ffnx_audio_suspend(int on) { nxAudioEngine.ff7rSuspend(on != 0); }   // FF7Recomp
  #endif
  
@@ -66,6 +66,8 @@ index b88aad0f..cc39682a 100644
 +	if (_engine.init(SoLoud::Soloud::CLIP_ROUNDOFF, backend, ff7r_rate, SoLoud::Soloud::AUTO, ff7r_channels) == 0)
  	{
  		_engineInitialized = true;
+ #ifdef FFNX_ANDROID
+@@ -176,6 +222,19 @@ bool NxAudioEngine::init()
  
  		ffnx_info("NxAudioEngine initialized: channels=%u,sample_rate=%u\n", _engine.getBackendChannels(), _engine.getBackendSamplerate());
  
@@ -85,7 +87,7 @@ index b88aad0f..cc39682a 100644
  		// 100 -> LOG_LEVEL_ALL: https://github.com/vgmstream/vgmstream/blob/4cda04d02595b381dc8cf98ec39e771c80987d18/src/util/log.c#L20
  		if (trace_all || trace_ambient || trace_sfx || trace_music || trace_voice) vgm_log_set_callback(NULL, 100, 0, (void *)NxAudioEngineVgmstreamCallback);
  
-@@ -231,6 +290,10 @@ void NxAudioEngine::flush()
+@@ -234,6 +293,10 @@ void NxAudioEngine::flush()
  
  void NxAudioEngine::cleanup()
  {
