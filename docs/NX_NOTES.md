@@ -864,8 +864,8 @@ the screen for one refresh too long: 16.9 ms can hide one, 24 ms need not. So th
   start, and one when there is no signal, when the rate is more than 0.3% from 60 Hz, or when the samples disagree by over 0.5 ms: then
   nothing is counted.
 - `src/host/ff7_refresh.h` (the rules), `src/nx/nx_refresh.c` (the console's side), `tests/nx/test_refresh.c`, `tests/nx/test_nx_refresh.c`.
-  `tools/nx/perf_report.py` sums them per mode ("refreshes"). The event's handle is closed at the game's teardown; the display opened
-  for it is closed in the same function. Without FF7_PERF=1 and with
+  `tools/nx/perf_report.py` sums them per mode ("refreshes"). The event's handle is closed at the game's teardown. The display
+  opened for it is left open: closing it goes by the display's id, which is very likely the game window's too. Without FF7_PERF=1 and with
   `FF7_PACE` at 0 none of it runs. Switch 2 has no such count.
 
 The frame limiter and the display's refreshes (`FF7_PACE`, S1c Task 37, `src/host/ff7_pace.h`). Limiter and display both run at 60.00 Hz

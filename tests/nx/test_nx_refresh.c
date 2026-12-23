@@ -1,5 +1,6 @@
-/* src/nx/nx_refresh.c on the host (tests/nx/refresh_host for libnx): the pump against a made-up display and console. What is
- * opened is closed, nothing runs without the setting, HOME, a dock change and a stop begin anew, failures are said once. */
+/* src/nx/nx_refresh.c on the host (tests/nx/refresh_host for libnx): the pump against a made-up display and console. Its
+ * vi reference is given back, the display it opened (by its id very likely the game window's) is never closed, the event's handle
+ * is; nothing runs without the setting, HOME, a dock change and a stop begin anew, failures are said once. */
 #include "nx_refresh.h"
 #include "ff7_pace.h"
 #include "ff7_perf.h"
@@ -18,7 +19,7 @@ static int g_checks;
 
 static double g_t = 1e9, g_hz = 60.0, g_phase = 1234;
 static int g_silent, g_docked, g_focus = AppletFocusState_InFocus, g_vsync_rc;
-static int g_vi, g_displays, g_events, g_waits, g_calls;
+static int g_vi = 1, g_opens, g_closes, g_events, g_waits, g_calls;   /* g_vi: 1 is the default window's, from before main */
 static char g_log[16384];
 int g_ff7_perf_on;
 void (*bgfx_nx_queued)(void);
@@ -35,12 +36,12 @@ void nx_logf(const char *fmt, ...)
 uint64_t ff7r_perf_ticks(void) { return (uint64_t)g_t; }
 int ff7r_perf_requested(void) { const char *e = getenv("FF7_PERF"); return e && e[0] == '1'; }
 Result viInitialize(ViServiceType t) { (void)t; g_calls++; g_vi++; return 0; }
-void viExit(void) { g_vi--; }
-Result viOpenDefaultDisplay(ViDisplay *d) { d->open = 1; g_displays++; return 0; }
-Result viCloseDisplay(ViDisplay *d) { d->open = 0; g_displays--; return 0; }
+void viExit(void) { if (--g_vi < 1) abort(); }   /* the last one would end the window's session */
+Result viOpenDefaultDisplay(ViDisplay *d) { d->open = 1; g_opens++; return 0; }
+Result viCloseDisplay(ViDisplay *d) { d->open = 0; g_closes++; return 0; }
 Result viGetDisplayVsyncEvent(ViDisplay *d, Event *e)
 {
-    if (!d->open || !g_vi) abort();
+    if (!d->open || g_vi < 2) abort();
     if (g_vsync_rc) return (Result)g_vsync_rc;
     e->handle = 7;
     g_events++;
@@ -91,7 +92,7 @@ int main(int argc, char **argv)
         pump(500);
         CHECK(state() == FF7_RF_GOOD && g_events == 1, "found");
         nx_refresh_pump(1);
-        CHECK(!g_events && state() == FF7_RF_FAILED, "closed");
+        CHECK(!g_events && g_vi == 1 && !g_closes && state() == FF7_RF_FAILED, "the event closed, the display not");
         printf("test_nx_refresh pace: ok\n");
         return 0;
     }
@@ -106,7 +107,7 @@ int main(int argc, char **argv)
     if (!strcmp(how, "refused")) {
         g_vsync_rc = 0x1234;
         pump(20000);
-        CHECK(g_calls == 1 && !g_vi && !g_displays && !g_events && !g_waits && state() == FF7_RF_FAILED, "refused once");
+        CHECK(g_calls == 1 && g_vi == 1 && g_opens == 1 && !g_closes && !g_events && !g_waits && state() == FF7_RF_FAILED, "refused once");
         CHECK(said("viGetDisplayVsyncEvent failed (rc 0x1234)") == 1, "and said");
         nx_refresh_pump(1);
         nx_refresh_close();
@@ -122,12 +123,12 @@ int main(int argc, char **argv)
         pump(8000);
         CHECK(state() == FF7_RF_GOOD && said(" 60.0000 Hz") == 1, "it came after all");
         nx_refresh_close();
-        CHECK(!g_events, "closed");
+        CHECK(!g_events && g_vi == 1 && !g_closes, "the event closed, the display not");
         printf("test_nx_refresh silent: ok\n");
         return 0;
     }
     pump(500);
-    CHECK(state() == FF7_RF_GOOD && g_calls == 1 && !g_vi && !g_displays && g_events == 1, "found; the display and vi are closed again");
+    CHECK(state() == FF7_RF_GOOD && g_calls == 1 && g_vi == 1 && g_opens == 1 && !g_closes && g_events == 1, "found; the reference given back, the display left open");
     pump(40000);
     CHECK(said(" 60.0000 Hz (16.6667 ms, ") == 2 && said("\n") == 2, "the rate twice, and no more");
     /* HOME: no waits while away, then another clock */
@@ -169,6 +170,7 @@ int main(int argc, char **argv)
     pump(9000);
     nx_refresh_close();
     CHECK(g_waits == waits && said("the display's event closed") == 1, "once");
+    CHECK(g_calls == 1 && g_opens == 1 && g_vi == 1 && !g_closes, "one open in the whole run, and no close of the display");
     printf("test_nx_refresh: %d checks passed\n", g_checks);
     return 0;
 }

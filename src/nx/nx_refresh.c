@@ -2,8 +2,12 @@
  * src/host/ff7_refresh.c.
  *
  * The signal is vi's GetDisplayVsyncEvent, on the same display as the default window's. The display is opened a second time for
- * that one call and closed in the same function; what stays is the event, a kernel handle and no IPC session. vi gives the event
- * out once, so it is asked for once a run. Everything here runs on the main thread; nothing runs at exit. */
+ * that one call, and not closed: viCloseDisplay sends nothing but the display's id, on the session the default window uses, and
+ * "Default" very likely has one id for both opens. Closing "ours" could close the window's in play, and end the event. It stays
+ * open inside libnx's own vi session, which __nx_win_exit ends as ever. The session is not ours: the window holds a reference from
+ * before main (__appInit calls __nx_win_init, and a failure there ends the program), and gives it back in __appExit, so our
+ * viInitialize and viExit only count. What is ours is the event, a kernel handle. It is asked for once a run. Everything here runs on
+ * the main thread; nothing runs at exit. */
 #include "nx_refresh.h"
 #ifndef __SWITCH2__
 #include "ff7_knob.h"
@@ -65,15 +69,14 @@ static void open_event(void)
 {
     ViDisplay d;
     const char *what = "viInitialize";
-    Result rc = viInitialize(ViServiceType_Default);   /* counted: the default window holds it already */
+    Result rc = viInitialize(ViServiceType_Default);   /* counts: the default window holds it already */
     if (R_SUCCEEDED(rc)) {
         what = "viOpenDefaultDisplay";
         rc = viOpenDefaultDisplay(&d);
         if (R_SUCCEEDED(rc)) {
             what = "viGetDisplayVsyncEvent";
             rc = viGetDisplayVsyncEvent(&d, &g_event);
-            g_open = R_SUCCEEDED(rc);
-            viCloseDisplay(&d);
+            g_open = R_SUCCEEDED(rc);   /* either way d is not closed: see above */
         }
         viExit();
     }

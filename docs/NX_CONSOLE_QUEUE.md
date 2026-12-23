@@ -1774,9 +1774,8 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
     (EDGE), in turns of 10 s, the one in use named on the screen`. About 1.5 s after the first frame: `nx: refresh: <Hz> Hz (<ms> ms, <n>% from 60 Hz)
     over 1.3 s; the last 3 samples within <ms> ms`, and again `over 3<n> s` (or so) half a minute later. Expected: 60.000 Hz, samples within 0.2 ms.
   - After HOME: `nx: refresh: back in focus: measured anew` (or `the program stood still: ...`), then the rate again.
-  - Not expected: `nx: refresh: vi... failed (rc ...)`, `the display's event did not signal in 4 waits of 20 ms (rc ...)` (the event does not
-    outlive the display it came from), `about <n> Hz, more than 0.3% from 60 Hz`, `the samples disagree by more than 0.5 ms`. With any of them the
-    label says `OFF`, nothing is held or counted, and the test says nothing.
+  - Not expected: `nx: refresh: vi... failed (rc ...)`, `the display's event did not signal in 4 waits of 20 ms (rc ...)`,
+    `about <n> Hz, more than 0.3% from 60 Hz`, `the samples disagree by more than 0.5 ms`. With any of them the label says `OFF`, nothing is held or counted, and the test says nothing.
   - ff7.log: every 10 s `[pace] FF7_PACE=alt: from here EDGE (each frame 1 ms before a refresh, on purpose)`, `... from here LOCK`; and `[pace] in place:
     the frames reach the display's queue 4.0 ms after a refresh, 12.7 before the next (<n> ms after the limiter, within a refresh)`, for `EDGE` 15.7 and
     1.0. Not expected: `[pace] the frames do not follow the limiter ...`, `[pace] catch-up is off ...`.
