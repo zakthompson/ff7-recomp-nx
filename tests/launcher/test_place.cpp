@@ -419,13 +419,17 @@ TEST(place_iro_crash_points) {   // M4b-R14: a stop after each step; recover_old
     }
 }
 
-TEST(place_folder_crash_points) {   // M4b-R14 for a folder mod
-    for (int step : {1, 2}) {
+// M4b-R14 for a folder mod: a power cut after each step of the swap (1 the old one set aside, 5 the new one in, 2 the journal
+// says so, 3 the old one moved into the mod cache to be deleted, 4 the journal gone). recover_old leaves one whole mod, no
+// journal, and the list names it once; it deletes no folder itself (the UI thread, before the first picture).
+TEST(place_folder_crash_points) {
+    for (int step : {1, 5, 2, 3, 4}) {
         ff7l_test::TempDir d;
         const Paths p{d.path()};
         ModDownloader dl(p);
         Transfer t;
         CHECK_EQ(dl.place(part_of(dl, "folder_v1.zip", "f"), "folder_v1.zip", "F", t), std::string("F"));
+        CHECK(CacheRefresh::remove_set_aside(p));   // its unpack folder
         ModDownloader::set_place_crash_for_tests(step);
         bool stopped = false;
         try {
@@ -435,14 +439,102 @@ TEST(place_folder_crash_points) {   // M4b-R14 for a folder mod
         }
         ModDownloader::set_place_crash_for_tests(0);
         CHECK(stopped);
-        CHECK(is_dir(d.at("mods/F.old")));
-        CHECK(is_file(d.at("downloads/F.placing")));
+        CHECK_EQ(is_dir(d.at("mods/F.old")), step != 3 && step != 4);
+        CHECK_EQ(is_file(d.at("downloads/F.placing")), step != 4);
         ModDownloader::recover_old(p);
         CHECK(!is_file(d.at("downloads/F.placing")));
+        CHECK_EQ(CacheRefresh::has_set_aside(p), step != 1);   // the old one waits there for the next delete
+        ModLibrary lib(p);
+        lib.load();
+        CHECK(lib.mods.size() == 1 && lib.by_file("F") != nullptr);
+        CHECK(CacheRefresh::remove_set_aside(p) && list_dir(p.modcache()).empty());
         CHECK_EQ(list_dir(d.at("mods")), std::vector<std::string>{"F"});
         CHECK_EQ(list_dir(d.at("mods/F")), (std::vector<std::string>{"mod.xml", "v.txt"}));
         CHECK_EQ(read_file(d.at("mods/F/v.txt")), std::string(step == 1 ? "version 1\n" : "version 2\n"));
     }
+}
+
+// The review of fix C's I2: an update of a folder mod with thousands of files. The old copy is only moved away while the mod
+// is placed; the download thread deletes it afterwards, once the install is recorded, and the exit ends that at its next file
+namespace {
+size_t files_below(const std::string &dir) {
+    size_t n = 0;
+    for (const std::string &x : list_dir(dir)) n += is_dir(dir + "/" + x) ? files_below(dir + "/" + x) : 1;
+    return n;
+}
+struct UpdateF {   // mods/F as version 1 with `n` more files, installed; its update queued through a real place()
+    ff7l_test::TempDir d;
+    Paths p{d.path()};
+    ModDownloader dl{p};
+    ModCatalog cat{p, [](const std::string &, std::string &, std::string *) { return false; }};
+    std::atomic<int> recorded{0};
+    std::unique_ptr<DownloadQueue> q;
+    explicit UpdateF(int n) {
+        Transfer t;
+        CHECK_EQ(dl.place(part_of(dl, "folder_v1.zip", "f"), "folder_v1.zip", "F", t), std::string("F"));
+        for (int i = 0; i < n; i++) write_file(d.at("mods/F/data/" + std::to_string(i)), "x");
+        q = std::make_unique<DownloadQueue>(p, cat, DownloadQueue::Installer([this](const std::string &, const std::string &,
+                                                const std::vector<std::string> &, long long, Transfer &tr) {
+            ModDownloader::Result r;
+            r.file = dl.place(part_of(dl, "folder_v2.zip", "f2"), "folder_v2.zip", "F", tr);
+            return r;
+        }), [this](const CatalogMod &, const std::string &, bool) { recorded++; });
+        CatalogMod m;
+        m.id = "f-id";
+        m.name = "F";
+        q->add({&m}, true);
+    }
+    template <class T> static bool wait(T pred) {
+        for (int i = 0; i < 20000 && !pred(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return pred();
+    }
+};
+}  // namespace
+TEST(update_deletes_the_old_copy_and_stops_for_the_exit) {
+    UpdateF f(4000);
+    CHECK(UpdateF::wait([&] { return f.recorded.load() == 1; }));
+    CHECK_EQ(read_file(f.d.at("mods/F/v.txt")), std::string("version 2\n"));
+    CHECK(!is_dir(f.d.at("mods/F.old")) && !is_file(f.d.at("downloads/F.placing")));
+    f.q->shutdown();   // HOME -> Close, or Play: the thread is joined at the next file, not at the last
+    const size_t left = files_below(f.p.modcache());
+    CHECK(left > 0 && CacheRefresh::has_set_aside(f.p));
+    CHECK_EQ(list_dir(f.d.at("mods")), std::vector<std::string>{"F"});
+    CHECK_EQ(list_dir(f.d.at("mods/F")), (std::vector<std::string>{"mod.xml", "v.txt"}));
+    // left alone, it finishes
+    UpdateF g(400);
+    CHECK(UpdateF::wait([&] { return g.recorded.load() == 1 && !CacheRefresh::has_set_aside(g.p); }));
+    CHECK(list_dir(g.p.modcache()).empty() && !is_dir(g.d.at("downloads/F.unpack")));
+}
+TEST(update_where_the_old_copy_cannot_be_moved) {   // deleted in its place, as before; the journal goes with it
+    UpdateF f(0);
+    CHECK(UpdateF::wait([&] { return f.recorded.load() == 1 && !CacheRefresh::has_set_aside(f.p); }));
+    f.q->shutdown();
+    make_dirs(f.p.modcache());
+    CHECK_EQ(::chmod(f.p.modcache().c_str(), 0555), 0);
+    Transfer t;
+    CHECK_EQ(f.dl.place(part_of(f.dl, "folder_v1.zip", "f"), "folder_v1.zip", "F", t), std::string("F"));
+    CHECK_EQ(::chmod(f.p.modcache().c_str(), 0755), 0);
+    CHECK_EQ(read_file(f.d.at("mods/F/v.txt")), std::string("version 1\n"));
+    CHECK_EQ(list_dir(f.d.at("mods")), std::vector<std::string>{"F"});
+    CHECK(!is_file(f.d.at("downloads/F.placing")) && !is_dir(f.d.at("downloads/F.unpack")) && list_dir(f.p.modcache()).empty());
+}
+// The start after a power cut (the UI thread, nothing on the screen yet): a big old copy and a big half-unpacked folder are
+// moved away, not deleted there
+TEST(start_moves_big_leftovers_aside) {
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    ModDownloader dl(p);
+    write_file(d.at("mods/F/mod.xml"), "<ModInfo/>");
+    write_file(d.at("downloads/F.placing"), "in");
+    for (int i = 0; i < 300; i++) {
+        write_file(d.at("mods/F.old/data/" + std::to_string(i)), "x");
+        write_file(d.at("downloads/G.unpack/data/" + std::to_string(i)), "x");
+    }
+    dl.sweep({});
+    ModDownloader::recover_old(p);
+    CHECK_EQ(files_below(p.modcache()), (size_t)600);
+    CHECK_EQ(list_dir(d.at("mods")), std::vector<std::string>{"F"});
+    CHECK(list_dir(d.at("downloads")).empty());
 }
 
 TEST(old_left_over_recovered) {   // M4b-R14 at start: only names with a placement journal are touched
@@ -545,6 +637,8 @@ TEST(test_journal_kept_when_old_tree_remove_fails) {
     std::remove(d.at("mods/F/ro/x.txt").c_str());
     const bool enforced = is_file(d.at("mods/F/ro/x.txt"));   // (as root every folder writes: nothing to test then)
     if (enforced) {
+        make_dirs(p.modcache());
+        CHECK(::chmod(p.modcache().c_str(), 0555) == 0);   // it cannot be moved aside either
         LogCapture logs;
         CHECK_EQ(dl.place(part_of(dl, "folder_v2.zip", "f"), "folder_v2.zip", "F", t), std::string("F"));
         CHECK_EQ(read_file(d.at("mods/F/v.txt")), std::string("version 2\n"));
@@ -555,6 +649,7 @@ TEST(test_journal_kept_when_old_tree_remove_fails) {
         ModDownloader::recover_old(p);
         CHECK(is_dir(d.at("mods/F.old")));
         CHECK(is_file(d.at("downloads/F.placing")));
+        CHECK(::chmod(p.modcache().c_str(), 0755) == 0);
     }
     CHECK(::chmod(d.at((enforced ? "mods/F.old/ro" : "mods/F/ro")).c_str(), 0755) == 0);
     ModDownloader::recover_old(p);
@@ -645,6 +740,8 @@ TEST(test_uninstall_after_failed_old_delete_stays_removed) {
             CHECK(::chmod(d.at("mods/F/ro").c_str(), 0755) == 0);
             return;
         }
+        make_dirs(p.modcache());
+        CHECK(::chmod(p.modcache().c_str(), 0555) == 0);   // nothing can be moved aside
         CHECK_EQ(dl.place(part_of(dl, "folder_v2.zip", "f"), "folder_v2.zip", "F", t), std::string("F"));
         CHECK(is_dir(d.at("mods/F.old")));
         CHECK_EQ(read_file(d.at("downloads/F.placing")), std::string("in"));   // the new copy is in
@@ -663,6 +760,7 @@ TEST(test_uninstall_after_failed_old_delete_stays_removed) {
             CHECK(!is_dir(d.at("mods/F")));                                       // not brought back
             CHECK(::chmod(d.at("mods/F.old/ro").c_str(), 0755) == 0);
         }
+        CHECK(::chmod(p.modcache().c_str(), 0755) == 0);
         ModDownloader::recover_old(p);
         CHECK(!is_dir(d.at("mods/F")));
         CHECK(!is_dir(d.at("mods/F.old")));

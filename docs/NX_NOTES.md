@@ -1318,6 +1318,12 @@ rename again, and as long as that fails it serves only files unpacked in the sam
 prune work in place too; of each folder `.ff7r-prepared` goes first and `.ff7r-stamp` last, so what a stop leaves is never
 taken for whole and still says whose it is.
 
+Updating a folder mod works the same way: once the new copy is in and the journal says so, the old one (`<name>.old`) and the
+unpack folder are renamed into the mod cache, the journal goes, the install is recorded, and only then does the download
+thread delete them, paced; it stops at its next file for the exit, for Play and for the next download. What a power cut left
+of a placement is moved there at the next start too, not deleted before the first picture. An `.iro` is one file and is
+deleted at once.
+
 "Clear it when the game closes" is done at the launcher's next start (M4b-R21), behind "Clearing the mod cache..." once the
 launcher's first picture is up: a prepared cache of 43,000 files takes about 9 minutes. Play and the menu sounds' load wait
 for it, and so does Quick Launch, which then goes on by itself. Whether the

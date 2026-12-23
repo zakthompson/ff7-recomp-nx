@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <system_error>
 
+#include "cache_refresh.hpp"
 #include "fsutil.hpp"
 #include "log.hpp"
 
@@ -457,6 +458,16 @@ void DownloadQueue::work() {   // :228-260
             finish_locked(*e, why.empty() ? State::DONE : State::FAILED, why);
         }
         changed(false);
+        // What the placement moved out of the way (a folder mod's old copy, the unpack folder: tens of thousands of files
+        // perhaps), now that the item is finished and recorded. Paced; it ends at the next file for shutdown() (the exit,
+        // Play) and for the next download; what is left goes after that one, or at the next Play.
+        CacheRefresh::remove_set_aside(p_, [this] {
+            std::lock_guard<std::mutex> l(m_);
+            if (stopping_) return true;
+            if (!paused_)
+                for (auto &x : items_) if (x->it.state == State::QUEUED) return true;
+            return false;
+        });
     }
 }
 

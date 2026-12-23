@@ -32,7 +32,9 @@ public:
     // url into the file `part`, resuming what is there (:188-235). Returns the server's file name; throws DlError.
     std::string fetch(const std::string &url, const std::string &part, Transfer &t);
     // The download into mods/ (unpacking archives through downloads/<base>.unpack) (:306-344). Returns the mod's name
-    // there; throws DlError (CANCELLED when t.cancel or shutdown_requested() stopped the unpack).
+    // there; throws DlError (CANCELLED when t.cancel or shutdown_requested() stopped the unpack). The old copy of a folder
+    // mod and the unpack folder are only moved into the mod cache here (CacheRefresh::set_aside): the caller, or the next
+    // Play, deletes them (CacheRefresh::remove_set_aside).
     std::string place(const std::string &part, const std::string &server_name, const std::string &base, Transfer &t);
     // src renamed to mods/<base>.iro, the one there first set aside as <base>.iro.old until it is in (:362-370)
     std::string place_iro(const std::string &src, const std::string &base);
@@ -43,12 +45,12 @@ public:
     // (:372-376)
     static std::string target(const std::string &root, const std::string &entry);
     // At start (M4b-R14): for each placement journal left in downloads/ (<name>.placing), mods/<name>.old is renamed back
-    // when mods/<name> is missing, else deleted. A mod named "*.old" with no journal is not touched.
+    // when mods/<name> is missing, else deleted (a folder: moved into the mod cache, as place). A mod named "*.old" with no journal is not touched.
     static void recover_old(const Paths &p);
     // A placed mod's name never ends in ".old": such a base gets "_" appended (.old is the swap's)
     static std::string reserve_old(const std::string &base);
-    // tests: place_iro and place's folder swap stop (throw) after step 1 (the old one set aside) or 2 (the new one in);
-    // 0 = off
+    // tests: place_iro and place's folder swap stop (throw) after step 1 (the old one renamed .old), 5 (the new one in),
+    // 2 (the journal says so), 3 (.old gone, or moved into the mod cache) or 4 (the journal gone); 0 = off
     static void set_place_crash_for_tests(int after_step);
     // tests: the swap's renames fail (as Horizon's would) when fail_if(from, to) is true; null = off
     static void set_rename_hook_for_tests(std::function<bool(const std::string &, const std::string &)> fail_if);
@@ -73,8 +75,8 @@ public:
     static bool part_stuck_at_fat32(long long size, long long total);
     std::string part_path(const std::string &id) const;     // downloads/<safe(id)>.part
     std::string marker_path(const std::string &id) const;   // downloads/<safe(id)>.installing (:150)
-    // At start-up, before any download: *.unpack folders and the .part of ids not queued are deleted (:155). Returns the
-    // bytes freed.
+    // At start-up, before any download: the .part of ids not queued are deleted, *.unpack folders moved into the mod cache
+    // (as place) (:155). Returns the bytes freed by the former.
     long long sweep(const std::vector<std::string> &queued_ids);
     void discard(const std::string &id);   // :180
 

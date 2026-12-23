@@ -38,7 +38,7 @@ bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::stri
         remove_tree(lib.mods_dir() + "/" + file + ".trimming");   // bring the mod back (first: a load between the two deletes would restore a .bak)
     }
     // Moved aside, not deleted here: a folder mod, and an archive's folder in the mod cache, can be tens of thousands of
-    // files (minutes on an SD card), and this runs on the UI thread. One that cannot be moved is deleted as before.
+    // files (minutes on an SD card), and this runs on the UI thread. A mod that cannot be moved is deleted here, as before.
     const std::string mod = lib.mods_dir() + "/" + file;
     if (!CacheRefresh::set_aside(p, mod) && !remove_tree(mod)) return fail("cannot delete " + file);
     // L2 fix round 1: a placement's leftovers must not bring the mod back either: <file>.old (a delete that failed) and
@@ -46,9 +46,9 @@ bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::stri
     // never puts it back. Only with a journal: a "<file>.old" without one is a mod of the player's (recover_old's rule).
     const std::string old = lib.mods_dir() + "/" + file + ".old", journal = p.downloads() + "/" + file + ".placing";
     if (is_file(journal)) {
-        if (remove_tree(old)) {
+        if (CacheRefresh::set_aside(p, old) || remove_tree(old)) {
             std::remove(journal.c_str());
-            log("launcher: uninstall %s: its placement's .old and journal deleted", file.c_str());
+            log("launcher: uninstall %s: its placement's .old and journal gone", file.c_str());
         } else {
             write_atomic(journal, "in", nullptr);
             log("launcher: uninstall %s: cannot delete %s.old yet: the next start deletes it", file.c_str(), file.c_str());
@@ -56,7 +56,7 @@ bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::stri
     }
     ModTrimmer::forget(lib.mods_dir(), file);   // only now that the mod is gone: a failed delete keeps its lock
     for (const std::string &dir : {p.modcache() + "/" + key, p.cache("modfiles") + "/" + key})
-        if (!CacheRefresh::set_aside(p, dir)) remove_tree(dir);
+        CacheRefresh::set_aside(p, dir);   // one that cannot be moved stays (logged): the mods' next load prunes it, no mod's any more
     cat.forget(file);
     lib.load();
     std::string e;

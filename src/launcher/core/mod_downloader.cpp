@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "cache_refresh.hpp"   // set_aside
 #include "cancel.hpp"
 #include "fsutil.hpp"
 #include "log.hpp"
@@ -196,6 +197,15 @@ void crash_point(int step) {
 }
 
 bool exists(const std::string &path) { return is_file(path) || is_dir(path); }
+
+// path out of the way: a file (an .iro) deleted, one call; a folder, which can be tens of thousands of files, only moved into
+// the mod cache in one rename (CacheRefresh::set_aside), to be deleted later where it can take its time and be stopped: by
+// the queue's worker once the item is finished (DownloadQueue::work), or at the next Play. Deleted here only when it cannot
+// be moved. True: nothing is at path any more.
+bool clear_away(const Paths &p, const std::string &path) {
+    if (is_dir(path) && CacheRefresh::set_aside(p, path)) return true;
+    return remove_tree(path);
+}
 
 std::mutex g_rename_hook_m;   // set_rename_hook_for_tests
 std::function<bool(const std::string &, const std::string &)> g_rename_hook;
@@ -454,8 +464,8 @@ long long ModDownloader::sweep(const std::vector<std::string> &queued_ids) {   /
             continue;
         }
         const std::string f = downloads_ + "/" + n;
-        freed += (long long)tree_bytes(f);
-        remove_tree(f);
+        if (!unpack) freed += (long long)tree_bytes(f);   // (an unpack folder is not walked here: the UI thread, at the start)
+        clear_away(p_, f);
     }
     return freed;
 }
@@ -614,11 +624,11 @@ bool ModDownloader::settle(const Paths &p, const std::string &name) {
     const bool new_was_in = read_file(journal) == JOURNAL_IN;
     if (exists(old)) {
         if (exists(dst) || new_was_in) {
-            if (!remove_tree(old)) {
+            if (!clear_away(p, old)) {
                 log("launcher: mods: cannot delete %s.old yet: kept for the next start", name.c_str());
                 return false;
             }
-            log("launcher: mods: deleted %s.old, left by a placement that finished", name.c_str());
+            log("launcher: mods: %s.old, left by a placement that finished, is out of the way", name.c_str());
         } else if (do_rename(old, dst)) {
             log("launcher: mods: put %s.old back (a placement stopped before the new copy was in)", name.c_str());
         } else {
@@ -632,7 +642,7 @@ bool ModDownloader::settle(const Paths &p, const std::string &name) {
 
 // src in as dst, the one there first set aside as dst.old (placeIro :362-370; M4b-R14 for a folder: the Java deletes the
 // old tree first, which leaves a window with no mod). The journal downloads/<name>.placing exists from before the first
-// rename until dst.old is gone: a stop between the steps leaves both, which recover_old settles at the next start (or the
+// rename until dst.old is gone (a folder: moved into the mod cache, clear_away): a stop between the steps leaves both, which recover_old settles at the next start (or the
 // next placement of the same name, here). No toggle: only what a stop leaves behind changes (design §4's anti-goal).
 std::string ModDownloader::swap_in(const std::string &src, const std::string &dst, const char *move_failed) {
     make_dirs(p_.mods());
@@ -654,6 +664,7 @@ std::string ModDownloader::swap_in(const std::string &src, const std::string &ds
         std::remove(journal.c_str());
         throw DlError(move_failed);
     }
+    crash_point(5);
     // L2 fix round 1: the journal says the new copy is in, for a settle after a failed .old delete (if this write
     // fails, uninstall still clears the .old and the journal: a remove never brings the old copy back)
     if (!write_atomic(journal, JOURNAL_IN, nullptr))
@@ -661,8 +672,11 @@ std::string ModDownloader::swap_in(const std::string &src, const std::string &ds
     crash_point(2);
     // L2: the new copy is in; a .old that cannot be deleted now keeps its journal, for recover_old (or the next placement
     // of this name) to finish
-    if (!remove_tree(old)) log("launcher: mods: cannot delete %s.old yet: kept for the next start", name.c_str());
+    const bool gone = clear_away(p_, old);
+    crash_point(3);
+    if (!gone) log("launcher: mods: cannot delete %s.old yet: kept for the next start", name.c_str());
     else std::remove(journal.c_str());
+    crash_point(4);
     return name;
 }
 
@@ -762,7 +776,7 @@ std::string ModDownloader::place(const std::string &part, const std::string &ser
     // L3: one unpack per base name (the second would delete the first one's folder)
     const NameClaim claim("unpack", base, [&] { return t.cancel || shutdown_requested(); });
     const std::string tmp = downloads_ + "/" + base + ".unpack";
-    remove_tree(tmp);
+    clear_away(p_, tmp);
     make_dirs(tmp);
     try {
         if (kind == Kind::ZIP) {
@@ -772,7 +786,7 @@ std::string ModDownloader::place(const std::string &part, const std::string &ser
             un7z(part, tmp, t);
         }
     } catch (const DlError &) {
-        remove_tree(tmp);   // a half-unpacked mod can be gigabytes
+        clear_away(p_, tmp);   // a half-unpacked mod can be gigabytes
         if (t.cancel || shutdown_requested()) throw DlError(CANCELLED);
         throw;
     }
@@ -785,7 +799,7 @@ std::string ModDownloader::place(const std::string &part, const std::string &ser
         const std::string root = !mod_xml.empty() ? mod_xml.substr(0, mod_xml.find_last_of('/')) : sole_child(tmp);
         result = swap_in(root, p_.mods() + "/" + base, "cannot move the mod folder into place");
     }
-    remove_tree(tmp);
+    clear_away(p_, tmp);
     return result;
 }
 

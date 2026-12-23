@@ -438,7 +438,7 @@ TEST(sweep_removes_orphans) {   // ModDownloader.sweep (:155-169), run by restor
     write_atomic(dl + "/queue.txt", "a\t0\n", nullptr);
     write_atomic(dl + "/notes.txt", "n", nullptr);
     ModDownloader md(w.p);
-    CHECK_EQ(md.sweep({"a"}), 8LL);
+    CHECK_EQ(md.sweep({"a"}), 5LL);   // gone.part; the unpack folder is only moved into the mod cache, and not counted
     CHECK(is_file(dl + "/a.part"));
     CHECK(!is_file(dl + "/gone.part"));
     CHECK(!is_dir(dl + "/Mod A.unpack"));
