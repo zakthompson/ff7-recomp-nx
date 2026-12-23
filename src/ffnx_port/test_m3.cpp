@@ -1235,6 +1235,7 @@ int wv_fight() {   // left and right with random battles on, until one starts
         ff7_platform_pad_inject(0);
         g_wm_t0 = 0;
         gamehacks.companionSetBattles(false);
+        std::fprintf(stderr, "[m3-test] world map: a battle starts\n");
         if (const char *mb = std::getenv("FF7_TEST_HEAP_MB")) {   // the battle's mods take 150 MB of it (src/host/ff7_headless_main.c)
             setenv("FF7_TEST_HEAP_MB", std::to_string(std::atoi(mb) - 150).c_str(), 1);
             std::fprintf(stderr, "[m3-test] FF7_TEST_HEAP_MB: 150 MB less from here on\n");
@@ -1245,7 +1246,12 @@ int wv_fight() {   // left and right with random battles on, until one starts
     return 0;
 }
 int wv_win() {   // OK through the battle and its spoils
-    if (driver_mode() == MODE_WORLDMAP) { ff7_platform_pad_inject(0); g_ok_t0 = 0; return 1; }
+    if (driver_mode() == MODE_WORLDMAP) {
+        ff7_platform_pad_inject(0);
+        g_ok_t0 = 0;
+        std::fprintf(stderr, "[m3-test] world map: the battle is over\n");
+        return 1;
+    }
     if (!g_ok_t0) g_ok_t0 = now_ms();
     ff7_platform_pad_inject((now_ms() - g_ok_t0) % 250 < 80 ? PAD_OK : 0);
     return 0;
@@ -1279,6 +1285,16 @@ const Step WORLDMAP_RETURN[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// FF7_TEST_M3=worldmap_battle (S1c Task 35), with worldmap's save: two random battles, fought to their end with OK presses. The
+// runner turns the battle enhancement on (boosters.txt), so that the party does not lose to what it happens to meet.
+const Step WORLDMAP_BATTLE[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    WV_MAP,
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::call, 0, 180000, wv_win, nullptr}, WV_MAP,
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::call, 0, 180000, wv_win, nullptr}, WV_MAP,
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
@@ -1296,6 +1312,7 @@ const Script SCRIPTS[] = {
     SCRIPT("movie_quit", MOVIE_QUIT),
     SCRIPT("worldmap", WORLDMAP),
     SCRIPT("worldmap_return", WORLDMAP_RETURN),
+    SCRIPT("worldmap_battle", WORLDMAP_BATTLE),
 };
 #undef SCRIPT
 

@@ -31,7 +31,7 @@ extern "C" {
 void ff7_interp_run(uint32_t va);
 
 /* Interpret the function at `va` (a lifted function entry) from now on.
- * 0 ok; -1 not a lifted function; -2 already replaced (FFNx); -3 table full. */
+ * 0 ok (a native stand-in of ours gives way); -1 not a lifted function; -2 already replaced (FFNx); -3 table full. */
 int ff7_interp_mark(uint32_t va);
 int ff7_interp_marked(uint32_t va);
 

@@ -82,6 +82,10 @@
 #   native call for a field's background tiles runs lifted too and is compared (5 is a good n, 1 for "field", which draws only a
 #   few frames of its field); a difference fails the run, and so does a "field" run without a comparison.
 #   FF7_FIELD_NATIVE=0 runs the lifted ones, alt both in turns.
+#   The same settings are the engine's matrix functions' (S1c Task 35, src/host/ff7_matrix_native.c), in every mode of every --m3 run:
+#   each n-th call of each is compared; a mode's counts are logged when it is left and every 500 frames of it.
+#   "worldmap_battle" (S1c Task 35): worldmap's save; two random battles, fought to their end. The battle enhancement is on
+#   (boosters.txt), so that the party wins whatever it meets.
 #
 # THE TIME CYCLE RUN (the Echo-S Play crash):   bash tools/run_headless_mac.sh --ffnx --time-cycle [--all-bases]
 #   --m3 time_cycle (the field run, src/ffnx_port/test_m3.cpp) with enable_time_cycle = true, frames_per_minute = 1 and a
@@ -188,6 +192,7 @@ make_run_dir() {
     GAME_DIR="$RUN_ROOT/game"; mkdir "$GAME_DIR" "$GAME_DIR/save"
     cp "$FF7_WORLDMAP_SAVE" "$GAME_DIR/save/save00.ff7"
     echo "encounters=off" > "$RUN_ROOT/boosters.txt"
+    [ "$M3" != worldmap_battle ] || echo "battle=on" >> "$RUN_ROOT/boosters.txt"
     # the install's key bindings (beside its data folder, as staged on the console): without them the D-pad moves nobody
     local input; input="$(cd -P "$ROOT/game/data/.." && pwd)/ff7input.cfg"
     [ -f "$input" ] || { echo "error: worldmap: no ff7input.cfg beside the install's data folder" >&2; exit 1; }
@@ -427,6 +432,17 @@ check_m3() {
   if [ -n "${FF7_FIELD_NATIVE_CHECK:-}" ] && [ "$M3" = field ]; then
     grep -qE '^\[field\] check: calls compared: ' "$LOG" || why+=("no '[field] check: calls compared' line")
   fi
+  # S1c Task 35: the same for the engine's matrix functions, which run in every mode
+  ! grep -qE '^\[engine\] check: .* DIFFERENT' "$LOG" || why+=("the native matrix functions differ from the lifted ones")
+  if [ -n "${FF7_FIELD_NATIVE_CHECK:-}" ] && [ "${FF7_FIELD_NATIVE:-1}" != 0 ]; then
+    grep -qE '^\[engine\] check: mode ' "$LOG" || why+=("no '[engine] check: mode' line")
+  fi
+  if [ "$M3" = worldmap_battle ]; then
+    [ "$(grep -cF '[m3-test] world map: the battle is over' "$LOG")" = 2 ] || why+=("not two battles fought to their end")
+  fi
+  { grep -E '^\[engine\] ' "$LOG" | grep -vE '^\[engine\] check: mode ' | sed 's/^/[run_headless_mac]   /'; } || true
+  # the last line of each mode
+  { grep -E '^\[engine\] check: mode ' "$LOG" | awk '{ l[$4] = $0 } END { for (m in l) print l[m] }' | sed 's/^/[run_headless_mac]   /'; } || true
   { grep -E '^\[field\] (FF7_FIELD_NATIVE|background|0x)' "$LOG" | sed 's/^/[run_headless_mac]   /'; } || true
   { grep -E '^\[field\] check: calls compared: ' "$LOG" | tail -n 1 | sed 's/^/[run_headless_mac]   /'; } || true
   if [[ "$M3" = worldmap* ]]; then   # S1c Task 19

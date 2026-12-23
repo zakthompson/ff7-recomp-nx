@@ -12,7 +12,8 @@ static inline uint64_t ff7_native_hash(uint32_t lo, uint32_t hi, const uint32_t 
     uint64_t h = 0x9E3779B97F4A7C15ull ^ lo;
     for (uint32_t va = lo; va < hi; va += 8) {
         uint64_t w = 0;
-        memcpy(&w, G2H(va), hi - va < 8 ? hi - va : 8);
+        if (hi - va >= 8) memcpy(&w, G2H(va), 8);   /* one load, no call: it runs over some 6 KB every frame */
+        else memcpy(&w, G2H(va), hi - va);
         for (int i = 0; operand && i < 3 && operand[i]; i++)
             if (va < operand[i] + 4u && operand[i] < va + 8u) {   /* its bytes in this word: 0 */
                 const int s = ((int)(operand[i] - va)) * 8;

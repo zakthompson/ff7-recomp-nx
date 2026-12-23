@@ -22,6 +22,7 @@
 #include "lzs.h"
 #include "ff7_native.h"
 #include "ff7_field_native.h"
+#include "ff7_matrix_native.h"
 #include "../../src/nx/nx_perf.h"
 
 int  ff7_override_install(uint32_t va, uint32_t target);
@@ -361,7 +362,7 @@ static void test_install(void)
     uint8_t *call = G2HT(uint8_t, TILES_CALL);
     call[1] ^= 4;
     CHECK(strstr(install_says(), "is patched") && !strstr(g_said_text, "full"), "a patched call: %s", g_said_text);
-    CHECK(ff7_field_native_state() == NX_PERF_NATIVE_NONE, "no hook, nothing native: %d", ff7_field_native_state());
+    CHECK(ff7_field_native_state() == NX_PERF_NATIVE_PART, "no hook, no native tiles: %d", ff7_field_native_state());
     call[1] ^= 4;
     ff7_callsite_install(TILES_CALL, VERTS_FN, 0);
     CHECK(strstr(install_says(), "is hooked by someone else") && !strstr(g_said_text, "full"), "a hooked call: %s", g_said_text);
@@ -411,9 +412,15 @@ static void test_knob(void)
         uint8_t *tile = G2HT(uint8_t, TILE_FN + 0x20u), *verts = G2HT(uint8_t, VERTS_FN + 0x20u);
         CHECK(ff7_field_native_state() == NX_PERF_NATIVE_ON, "all native: %d", ff7_field_native_state());
         *tile ^= 1; armed_now();
-        CHECK(ff7_field_native_state() == NX_PERF_NATIVE_PART && !strcmp(ff7_field_native_label(), "Game code: NATIVE, 1 of 2"), "one patched: %d, %s", ff7_field_native_state(), ff7_field_native_label());
+        CHECK(ff7_field_native_state() == NX_PERF_NATIVE_PART && !strcmp(ff7_field_native_label(), "Game code: NATIVE, 5 of 6"), "one patched: %d, %s", ff7_field_native_state(), ff7_field_native_label());
         *verts ^= 1; armed_now();
-        CHECK(ff7_field_native_state() == NX_PERF_NATIVE_NONE && !strcmp(ff7_field_native_label(), "Game code: LIFTED (native refused)"), "both patched: %d, %s", ff7_field_native_state(), ff7_field_native_label());
+        CHECK(ff7_field_native_state() == NX_PERF_NATIVE_PART && !strcmp(ff7_field_native_label(), "Game code: NATIVE, 4 of 6"), "both patched: %d, %s", ff7_field_native_state(), ff7_field_native_label());
+        static const uint32_t matrix[4] = { 0x0066CC3Bu, 0x0066C56Eu, 0x0067A5AFu, 0x00683B33u };
+        for (int i = 0; i < 4; i++) *G2HT(uint8_t, matrix[i] + 9u) ^= 1;
+        ff7_matrix_native_arm(1);
+        CHECK(ff7_field_native_state() == NX_PERF_NATIVE_NONE && !strcmp(ff7_field_native_label(), "Game code: LIFTED (native refused)"), "all patched: %d, %s", ff7_field_native_state(), ff7_field_native_label());
+        for (int i = 0; i < 4; i++) *G2HT(uint8_t, matrix[i] + 9u) ^= 1;
+        ff7_matrix_native_arm(1);
         *tile ^= 1; *verts ^= 1; armed_now();
         CHECK(ff7_field_native_state() == NX_PERF_NATIVE_ON && !strcmp(ff7_field_native_label(), "Game code: NATIVE"), "patches gone: %d, %s", ff7_field_native_state(), ff7_field_native_label());
         ff7_tile_run run;

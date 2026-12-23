@@ -61,8 +61,8 @@ static void set_bit(uint32_t va, int on) {
     if (on) ff7_override_bits[w] |= b; else ff7_override_bits[w] &= ~b;
 }
 
-/* Targets that are C functions of this program (ff7_world_native.c), not guest addresses: they run on the guest state as
- * a lifted function does and pop their own return address. */
+/* Targets that are C functions of this program (ff7_world_native.c, ff7_field_native.c, ff7_matrix_native.c), not guest
+ * addresses: they run on the guest state as a lifted function does and pop their own return address. */
 #define NATIVE_LO 0xFFFFFE00u
 #define MAX_NATIVE 16
 static recomp_func_t g_native[MAX_NATIVE];
@@ -100,6 +100,15 @@ int ff7_override_active(uint32_t va) {
     uint32_t i = va - TEXT_LO;
     return (ff7_override_bits[i >> 5] >> (i & 31u)) & 1u;
 }
+
+/* What runs in place of va: a target of ff7_override_install; 0: nothing, va itself. */
+uint32_t ff7_override_target(uint32_t va) {
+    const int s = ff7_override_active(va) ? slot_of(va, 0) : -1;
+    return s < 0 ? 0 : g_ovr[s].target;
+}
+
+/* 1 when that is a C function of this program (a stand-in for the unchanged original, which gives way to any patch). */
+int ff7_override_is_native(uint32_t va) { return ff7_override_target(va) - NATIVE_LO < g_nnative; }
 
 /* ---- call-site hooks (FFNx replace_call / replace_call_function) ------------------------
  * The lift wraps every direct call as RECOMP_CALL_AT(site, f) (pcrecomp patch 0017): a
@@ -150,9 +159,10 @@ void ff7_callsite_remove(uint32_t site) {
 
 /* 1 when a call site in [lo, hi) is hooked. */
 int ff7_callsite_any(uint32_t lo, uint32_t hi) {
-    for (uint32_t i = lo - TEXT_LO; i < hi - TEXT_LO; i++) {
-        if (!(i & 31u) && !ff7_callsite_bits[i >> 5]) { i += 31u; continue; }
-        if ((ff7_callsite_bits[i >> 5] >> (i & 31u)) & 1u) return 1;
+    for (uint32_t i = lo - TEXT_LO, end = hi - TEXT_LO, n; i < end; i += n) {   /* a word's bits at a time */
+        n = 32u - (i & 31u);
+        if (n > end - i) n = end - i;
+        if (ff7_callsite_bits[i >> 5] >> (i & 31u) & (n == 32u ? ~0u : (1u << n) - 1u)) return 1;
     }
     return 0;
 }

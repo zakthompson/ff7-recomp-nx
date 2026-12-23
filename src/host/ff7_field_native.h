@@ -8,10 +8,11 @@ extern "C" {
 #endif
 
 /* After the mods' hext and FFNx's attach, before the game starts: reads the knob (one log line) and hooks the call of the
- * tile function (0x640F22, at 0x63A6D4), for the native code and for FF7_PERF's count. */
+ * tile function (0x640F22, at 0x63A6D4), for the native code and for FF7_PERF's count. The matrix functions go in here too. */
 void ff7_field_native_install(void);
 
-/* Once a game frame, on the game thread, in every mode, outside of the tile function: FF7_FIELD_NATIVE=alt's turn. */
+/* Once a game frame, on the game thread, in every mode, outside of the tile function: FF7_FIELD_NATIVE=alt's turn, and the matrix
+ * functions looked at and put in or taken out (ff7_matrix_native_arm). */
 void ff7_field_native_frame(void);
 /* 1: this frame runs the native code (the knob at 1, or its turn). */
 int ff7_field_native_on(void);

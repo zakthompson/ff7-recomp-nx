@@ -53,6 +53,7 @@ recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }
 recomp_func_t recomp_lookup_import(uint32_t va) { (void)va; return NULL; }
 int ff7_override_install(uint32_t va, uint32_t target) { (void)va; (void)target; return -1; }
 int ff7_override_active(uint32_t va) { (void)va; return 0; }
+int ff7_override_is_native(uint32_t va) { (void)va; return 0; }
 void ff7_run_callsite(void) {}
 
 extern jmp_buf x86_interp_test_jmp;

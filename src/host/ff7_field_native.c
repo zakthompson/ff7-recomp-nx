@@ -31,6 +31,7 @@
 #include "ff7_perf.h"
 #include "../nx/nx_perf.h"           /* NX_PERF_NATIVE_* */
 #include "ff7_field_native.h"
+#include "ff7_matrix_native.h"
 #ifdef RECOMP_X87_WINDOW
 #error "ff7_field_native.c: x87_dead() describes the lift's shifted x87 stack, not the sliding window"
 #endif
@@ -102,9 +103,12 @@ static void refuse(unsigned users, unsigned said, uint32_t at, const char *why)
 
 int ff7_field_native_on(void) { return g_knob == FF7_KNOB_ON || (g_knob == FF7_KNOB_ALT && g_turn.on); }
 
+#define NFN 6                         /* the two here and the four of ff7_matrix_native.c */
+static int kept_lifted(void) { return __builtin_popcount(g_refused) + __builtin_popcount(ff7_matrix_native_refused()); }
 int ff7_field_native_state(void)
 {
-    return !ff7_field_native_on() ? NX_PERF_NATIVE_OFF : !g_refused ? NX_PERF_NATIVE_ON : g_refused == ALL_FN ? NX_PERF_NATIVE_NONE : NX_PERF_NATIVE_PART;
+    const int n = kept_lifted();
+    return !ff7_field_native_on() ? NX_PERF_NATIVE_OFF : !n ? NX_PERF_NATIVE_ON : n == NFN ? NX_PERF_NATIVE_NONE : NX_PERF_NATIVE_PART;
 }
 
 static void native_verts(void);
@@ -483,7 +487,7 @@ const char *ff7_field_native_label(void)
     case NX_PERF_NATIVE_ON: return "Game code: NATIVE";
     case NX_PERF_NATIVE_NONE: return "Game code: LIFTED (native refused)";
     case NX_PERF_NATIVE_PART:
-        snprintf(part, sizeof part, "Game code: NATIVE, %d of %d", __builtin_popcount(ALL_FN & ~g_refused), __builtin_popcount(ALL_FN));
+        snprintf(part, sizeof part, "Game code: NATIVE, %d of %d", NFN - kept_lifted(), NFN);
         return part;
     default: return "Game code: LIFTED";
     }
@@ -498,6 +502,7 @@ void ff7_field_native_turn(uint32_t ms)
 void ff7_field_native_frame(void)
 {
     static uint64_t last;
+    if (g_knob == FF7_KNOB_ON) ff7_matrix_native_arm(1);
     if (g_knob != FF7_KNOB_ALT) return;
     FF7R_PERF(ff7r_perf_native(ff7_field_native_state()));   /* of the frame that ends here */
     const uint64_t now = ff7r_perf_ticks(), freq = ff7r_perf_freq();
@@ -505,6 +510,7 @@ void ff7_field_native_frame(void)
     const uint64_t ms = (now - last) * 1000u / freq;
     last += ms * freq / 1000u;
     ff7_field_native_turn(ms > 1000u ? 1000u : (uint32_t)ms);
+    ff7_matrix_native_arm(ff7_field_native_on());
 }
 
 void ff7_field_native_install(void)
@@ -512,13 +518,14 @@ void ff7_field_native_install(void)
     int bad;
     const char *e = getenv("FF7_FIELD_NATIVE");
     g_knob = ff7_knob(e, FF7_KNOB_ON, &bad);
-    fprintf(stderr, "[field] FF7_FIELD_NATIVE=%s%s: a field's background tiles run %s\n", e && *e ? e : "1 (unset: the default)",
+    fprintf(stderr, "[field] FF7_FIELD_NATIVE=%s%s: a field's background tiles and the engine's matrix functions run %s\n", e && *e ? e : "1 (unset: the default)",
             bad ? " not understood (0 off, 1 on, alt in turns): 1" : "",
             g_knob == FF7_KNOB_ALT ? "natively and as lifted, in turns of 10 s, the native code first" : g_knob ? "natively" : "as lifted");
     if (!g_knob && !ff7r_perf_requested()) return;   /* with FF7_PERF the hook stays: the lifted tiles' time and number */
 #ifndef __SWITCH__
     const char *c = getenv("FF7_FIELD_NATIVE_CHECK");
     g_check = g_knob && c && atoi(c) > 0 ? atoi(c) : 0;
+    ff7_matrix_native_check(g_check);
     if (g_check) fprintf(stderr, "[field] check: every %d-th call lifted and native, compared\n", g_check);
 #endif
     uint32_t t = 0;
@@ -527,6 +534,7 @@ void ff7_field_native_install(void)
                       : !(t = ff7_override_native(tiles)) ? "cannot be hooked: the table of native functions is full (MAX_NATIVE, src/host/ff7_overrides.c)"
                       : ff7_callsite_install(TILES_CALL, t, TILES_FN) != 0 ? "cannot be hooked: the table of hooked calls is full (MAX_CALLSITES, src/host/ff7_overrides.c)" : NULL;
     g_refused = why ? ALL_FN : 0;
+    if (g_knob) ff7_matrix_native_arm(1);
     if (why)
         fprintf(stderr, "[field] the call of the tile function at 0x%08X %s: the tiles run as lifted\n", TILES_CALL, why);
     else if (ff7_override_active(DRAW_FN) && !ff7_interp_marked(DRAW_FN))   /* interpreted, it still makes the call */

@@ -1682,7 +1682,7 @@ Task 35 commit; after Q-S1c-18, or with it on one card (then this boot comes las
 Why: in Kalm a drawn frame cost the game thread about 14.8 ms and an undrawn one 10.2 (Q-S1c-17's log), so the town did not hold 60.
 Task 34 makes the background's tiles in native code (`FF7_FIELD_NATIVE`), Task 35 the matrix functions of the models. Both give the
 same results to the bit in the Mac's comparisons, which say nothing about the console's time. Expected: 1.5-2.5 ms less for the tiles,
-2-3 for the matrices. Aim: `work` at 11 ms or less in the native turns.
+1-2 for the matrices (Task 35's count: about 1.3 M instructions a frame less in Kalm). Aim: `work` at 11 ms or less in the native turns.
 - **Build (Claude, at queue time; heavy, run it alone):** as Q-S1c-17's build line, from a fresh Switch 1 kit made at or after the
   Task 35 commit (the same `--out build/q-switch1`: the lift is reused). No shader and no other card file changed for these tasks.
 - **Card (Claude, over FTP):** as Q-S1c-17's card step (the world map save in slot 2, the logs moved aside, the copies kept).
@@ -1695,7 +1695,8 @@ same results to the bit in the Mac's comparisons, which say nothing about the co
   | 1 | `FF7_FIELD_NATIVE=alt` | Claude, over FTP |
   | 2, only if something looked wrong | `FF7_FIELD_NATIVE=0` | Claude, over FTP |
 
-  **What the screen shows.** Top left a small label, `Game code: NATIVE` or `Game code: LIFTED` (the old code); it changes by itself every 10
+  **What the screen shows.** Top left a small label, `Game code: NATIVE` or `Game code: LIFTED` (the old code; `NATIVE, 5 of 6` or `LIFTED
+  (native refused)` would be news: write it down); it changes by itself every 10
   seconds, everywhere in the game. That is the test, not a fault. At a change of place the screen goes black, or the old picture stands
   still, for up to a few seconds, and the label may stand still with it. Leave the console alone then. HOME is safe wherever the player
   can walk, not on a black screen or during a load. Docking is not safe in this boot.
@@ -1703,29 +1704,37 @@ same results to the bit in the Mac's comparisons, which say nothing about the co
   2. **Stay near the entrance:** further in, the story of this save starts and does not let the player out. No houses. Stand still at the
      entrance for a minute, so that each kind of turn comes three times. Then walk to and fro near the entrance for another.
      Look at the picture when the label changes: a gap, a line or a flicker in the background, a piece of it in the wrong place, and people with a
-     limb in the wrong place or turned wrongly. Say in which turn (NATIVE or LIFTED), and whether one of them feels smoother.
-  3. Leave the town. On the map walk for 20 seconds, and fight one battle: the party's and the enemies' limbs, in both turns (Task 35).
+     limb in the wrong place or turned wrongly, or whose light and shade jump. Say in which turn (NATIVE or LIFTED), and whether one of them
+     feels smoother.
+  3. Leave the town (Task 35: the same code moves every model). On the map walk for 20 seconds and look at the player's arms and legs in both
+     turns. Then fight one battle and take your time, so that both turns come at least twice: the party's and the enemies' limbs and weapons,
+     standing, attacking and falling. HOME is safe on the map while the player can walk, not in the battle or at its start and end.
   4. Quit to launcher from the map. Play again, Continue, **slot 1**: walk through three Midgar screens and back. Stand still in each for 20
      seconds, so that both turns come. Look at the background as in step 2, at its moving parts too (lights, steam, signs), and at anything
      drawn in front of Cloud (pillars, pipes).
   5. Quit to launcher, Exit, ftpd, "done".
   Something wrong in the NATIVE turns only: say where; Claude sets boot 2's line, and the same place once more.
-- **What Claude reads** (Task 34's strings checked against `src/host/ff7_field_native.c`, `src/nx/nx_perf.c` and `tools/nx/perf_report.py` on
-  2026-12-22; Task 35 adds its own):
-  - ff7.log, once a start: `[field] FF7_FIELD_NATIVE=alt: a field's background tiles run natively and as lifted, in turns of 10 s, the native
-    code first`. In the first field: `[field] background tiles: 2 of 2 functions native, the game's own code`. Then every 10 s
+- **What Claude reads** (strings checked against `src/host/ff7_field_native.c`, `src/host/ff7_matrix_native.c`, `src/nx/nx_perf.c` and
+  `tools/nx/perf_report.py` on 2026-12-22):
+  - ff7.log, once a start: `[field] FF7_FIELD_NATIVE=alt: a field's background tiles and the engine's matrix functions run natively and as
+    lifted, in turns of 10 s, the native code first`, then `[engine] matrix functions: 4 of 4 native, the game's own code`. In the first field:
+    `[field] background tiles: 2 of 2 functions native, the game's own code`. Then every 10 s
     `[field] FF7_FIELD_NATIVE=alt: from here the lifted code`, `... the native code`.
   - Not expected without a mod's hext: `[field] 0x006465FB is not native: ...` or `0x006464BA`, `[field] the call ...`, `[field] a tile outside of the
-    page lists ...`, `[field] page <n>: its vertices overlap ...`. The last two are safe: the picture is right, only slower.
+    page lists ...`, `[field] page <n>: its vertices overlap ...`, `[engine] 0x... is not native: ...` (one of `0066CC3B`, `0066C56E`, `0067A5AF`,
+    `00683B33`), `[engine] 0x...: a call writes its result over part of what it reads: such calls run lifted`. The two about tiles and the
+    last one are safe: the picture is right, only slower.
   - nx.log, the `nx: perf: mode 0` lines: `| field tiles <n> <ms> models <n>/<parts> <ms> draw <ms> undrawn <ms>`, and at the end `| native
-    on|off|mixed`. Kalm: tiles about 1,450. In the `off` windows `tiles` about 2-3 ms and `models` 5-7 are expected; in the `on` ones `tiles`
-    under 1, `undrawn` under 10. A tile's record in memory is 4 KB long, and native code has to walk through them too: if `tiles` stays
+    on|off|part|none|mixed` (`part`, `none`: some or all functions refused, so that turn is no native one: read the `is not native` lines first).
+    Kalm: tiles about 1,450. In the `off` windows `tiles` about 2-3 ms and `models` 5-7 are expected; in the `on` ones `tiles`
+    under 1, `models` 1-2 less than in the `off` ones (Task 35), `undrawn` under 10. Battle and map windows (`mode 1`, `mode 2`) have the tag
+    and no field part: compare their `work`. A tile's record in memory is 4 KB long, and native code has to walk through them too: if `tiles` stays
     over 1 ms in the `on` windows, look there first (fetching ahead).
   - `tools/nx/perf_report.py logs/nx.log` ends in `native code in turns (FF7_FIELD_NATIVE=alt)`: per mode, native against lifted, `work`
     (the median window's), `tiles`, `models`, `draw` and `undrawn`; half the windows hold both turns and are left out. `work` counts the undrawn frames inside an interval too: compare `undrawn` first.
 - **After the last boot (Claude):** put back `config/env.txt` and the card's `save00.ff7`.
 - **Pass:** no fault in the picture that is in the NATIVE turns only, and `work` at 11 ms or less in Kalm's native windows without undrawn
-  frames. The numbers go to `docs/NX_NOTES.md` ("A field's background tiles in native code"). If `models` is mostly `draw`, FFNx's
+  frames. The numbers go to `docs/NX_NOTES.md` ("A field's background tiles in native code", "The engine's matrix functions in native code"). If `models` is mostly `draw`, FFNx's
   uniforms per draw come next.
 
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits

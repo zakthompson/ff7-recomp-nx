@@ -464,7 +464,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_WORLDMESH_MERGE` | 1 | A mod's external world mesh: neighbouring pieces with the same texture are drawn as one (`patches/ffnx/nx-0030`, `src/host/ff7_world_merge.h`). `0`: every piece is a draw of its own, in the files' order. Anything else: the default, with a note. One line names the state; one more per load counts the pieces that may be joined. Both consoles. |
 | `FF7_WORLDMESH_KEEP` | 1 | A mod's external world mesh stays loaded when the world map is left, and is used again at the next visit if that asks for the same files (`patches/ffnx/nx-0031`, `src/host/ff7_world_keep.h`). `0`: it is unloaded, and loaded again at every return. Anything else: the default, with a note. One line names the state; each load, stay, use, refusal and drop is one more. Both consoles. |
 | `FF7_WORLD_NATIVE` | 1 | The world map's terrain transform (`0x751EFC`'s inner functions) runs in native code instead of the lifted x87 code, with the same results to the bit (`src/host/ff7_world_native.c`). `0`: the lifted functions. Anything else: the default, with one line. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
-| `FF7_FIELD_NATIVE` | 1 | A field's background tiles are taken and made into vertices in native code instead of the lifted functions, with the same results to the bit (`src/host/ff7_field_native.c`, `patches/ffnx/nx-0034`; "A field's background tiles in native code", below). `0`: the lifted functions. `alt` (test builds): both, in turns of 10 s, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
+| `FF7_FIELD_NATIVE` | 1 | A field's background tiles are taken and made into vertices, and the engine's matrix functions run (in every mode: models in fields, battles and on the map), in native code instead of the lifted functions, with the same results to the bit (`src/host/ff7_field_native.c`, `patches/ffnx/nx-0034`, `src/host/ff7_matrix_native.c`; "A field's background tiles in native code" and "The engine's matrix functions in native code", below). `0`: the lifted functions. `alt` (test builds): both, in turns of 10 s, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
 | `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
@@ -869,6 +869,52 @@ at 60 FPS, the whole process:
 
 The time on Switch 1 is not measured yet (console check: Q-S1c-19); 1.5 to 2.5 ms a frame less are expected in Kalm. A tile's
 record in memory is 4 KB long, so walking through them all costs cache misses too, which these counts do not show.
+
+The engine's matrix functions in native code (`FF7_FIELD_NATIVE` too, S1c Task 35, `src/host/ff7_matrix_native.c`). A model's
+bones and parts go through four small functions of the engine, all x87 code, hundreds of times a frame:
+- `0x66CC3B`, a 4x3 product; `0x66C56E`, a 3x3 one; `0x67A5AF`, a part's light matrix; `0x683B33`, a bone's matrix from its three
+  angles (with the products, the unit matrix and the turns about x, y and z inside it; sine and cosine are the same C library's).
+- The lift's arithmetic, in its order, with no fused multiply-add; memory, registers, flags, the x87 stack and each function's own dead
+  stack are left as the lifted functions leave them. A result laid exactly over an input is made in the game's order; one over a part of an
+  input, or in the stack in use, goes to the lifted function, with one line. Of two different not-a-numbers in one sum either may be kept.
+- `0x66C56E` read the clock twice a call, for a profile nobody reads: the readings stay in its own frame, the difference comes back in
+  `edx:eax`, and no caller, nor any caller of theirs that gets the registers unchanged, reads `eax` or `edx` before writing it
+  (followed through all 65 calls in the lifted code). These reads are left out; `eax` and `edx` are 0. FFNx's own clock function also
+  notes its last reading, for the "Timer" line of its debug overlay, which its other callers keep up to date.
+- They are entry overrides, in place in every mode. Once a game frame `ff7_field_native_frame()` compares the guest's code of the
+  four, and of what is inlined in them, with the game's own (one hash each, 2,720 bytes). Other code, a hooked call inside, or a function
+  replaced by someone else: it runs as before, with one `[engine] ... is not native` line. A mod's delayed patch takes such a function
+  over at once (`ff7_interp_mark`: a native stand-in gives way, FFNx's own replacement does not); a patch in an inlined one counts
+  from the next frame.
+- `0x683DC4`, the bone function the engine takes instead when the graphics object has its field `+0xA4` set, stays lifted; its products are native.
+- Tests: `ff7_matrix_native_test` (`tests/headless/`, a step of `tools/nx_check.sh`) runs both ways 100,000 random cases of each,
+  aliased results, not-a-numbers and FFNx's clock included. `FF7_FIELD_NATIVE_CHECK=<n>` does it inside a headless run in every mode, and
+  `tools/run_headless_mac.sh --m3 worldmap_battle` fights two random battles to their end for it.
+
+Instructions a call:
+
+| | Lifted, console | Native, console | Lifted, Mac | Native, Mac |
+|---|---|---|---|---|
+| `0x66CC3B` | 2,003 | 171 | 2,039 | 246 |
+| `0x66C56E` | 1,715, and the clock | 180 | 1,868 | 264 |
+| `0x67A5AF` | 1,418 | 133 | 1,448 | 188 |
+| `0x683B33`, 0 / 1 / 2 / 3 turns | | | 803 / 1,883 / 5,205 / 8,382 | 313 / 432 / 649 / 837 |
+
+Console: the function's own code in the console's compile; the way through the override adds about 50. Mac: counted, everything
+in (the push of the arguments, the override, what they call). The check of the code is about 8,000 a frame.
+
+Calls a frame: Kalm at the entrance 147 / 14 / 105 / 147 (in the table's order, the products inside a bone not counted); a
+battle on the map 205-240 / 180-205 / 0 / 100-115 (with the products inside the bones). Instructions per game frame of the Mac's headless
+run, the whole process (fields at 60 FPS):
+
+| | All lifted | Tiles native | Tiles and matrices native |
+|---|---|---|---|
+| Kalm | 9.24 M | 5.87 M | 4.56 M |
+| Kalm, Advanced lighting | 11.06 M | 7.57 M | 6.39 M |
+| a house in Kalm | 3.77 M | 2.84 M | 2.48 M |
+| two battles, in turns | 7.2 M | - | 6.0 M |
+
+The time on Switch 1 is not measured yet (Q-S1c-19).
 
 The headless world map run: `FF7_WORLDMAP_SAVE=<save file, slot 1 on the world map> bash tools/run_headless_mac.sh --m3
 worldmap`, with `FF7_WORLDMAP_PROFILE=<profile.xml>` and the mod's FFNx options in `FF7_FFNX_TOML_SET` for a mod. It

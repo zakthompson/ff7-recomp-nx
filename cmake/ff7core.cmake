@@ -105,6 +105,7 @@ add_library(ff7_core STATIC
   "${HOST}/ff7_overrides.c"
   "${HOST}/ff7_world_native.c"
   "${HOST}/ff7_field_native.c"
+  "${HOST}/ff7_matrix_native.c"
   "${HOST}/ff7_native_check.c"
   "${FF7HLE}/ff7_hle.c"
   "${FF7HLE}/ff7_kernel32.c"
@@ -164,7 +165,7 @@ endif()
 # rules as the generated code (ff7_guest above).
 set_source_files_properties("${FF7_ROOT}/src/interp/x86_interp.c" PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing;-ffp-contract=off;-O2")
 # So do the native world map terrain and the native field tiles: the lift's arithmetic on the lift's memory, to the bit.
-set_source_files_properties("${HOST}/ff7_world_native.c" "${HOST}/ff7_field_native.c" PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing;-ffp-contract=off;-O2")
+set_source_files_properties("${HOST}/ff7_world_native.c" "${HOST}/ff7_field_native.c" "${HOST}/ff7_matrix_native.c" PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing;-ffp-contract=off;-O2")
 target_compile_features(ff7_core PUBLIC cxx_std_17)
 set_target_properties(ff7_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(NINTENDO_SWITCH)

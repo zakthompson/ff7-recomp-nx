@@ -21,6 +21,7 @@ extern uint32_t ff7_callsite_cur;
 void ff7_run_callsite(void);
 int ff7_override_install(uint32_t va, uint32_t target);
 int ff7_override_active(uint32_t va);
+int ff7_override_is_native(uint32_t va);
 #define FF7_INTERP_TARGET 0xFFFFFFFEu    /* the override target meaning "interpret" */
 #define TEXT_LO 0x00401000u
 #define TEXT_HI 0x007B6000u
@@ -48,7 +49,7 @@ int ff7_interp_marked(uint32_t va) {
 int ff7_interp_mark(uint32_t va) {
     if (ff7_interp_marked(va)) return 0;
     if (!recomp_lookup(va)) return -1;
-    if (ff7_override_active(va)) return -2;
+    if (ff7_override_active(va) && !ff7_override_is_native(va)) return -2;   /* a native stand-in for the unpatched code goes */
     if (g_nmarked >= MAX_MARKED / 2) return -3;
     if (ff7_override_install(va, FF7_INTERP_TARGET) != 0) return -3;
     uint32_t h = (va * 2654435761u) & (MAX_MARKED - 1);
