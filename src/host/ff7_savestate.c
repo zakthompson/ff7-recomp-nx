@@ -280,7 +280,8 @@ __attribute__((weak)) void ff7_ss_config(char *out, unsigned n) { if (n) out[0] 
 __attribute__((weak)) uint32_t ffnx_guest_static_base(void) { return FFNX_STATIC_LO; }
 __attribute__((weak)) void ff7_ss_location(char *out, unsigned n, uint32_t *play_seconds) { if (n) out[0] = 0; *play_seconds = 0; }
 /* The settings a state must match: FFNx's graphics settings, and the guest arena when it is
- * not at its usual place (ff7_boot.c moves it on devices with a large Java heap). */
+ * not at its usual place (ff7_boot.c moves it on devices with a large Java heap, and where the holes of a heap-backed window
+ * leave no other way). At its usual place with a hole in it (Switch 1), nothing is said: a state does not depend on it. */
 static void ss_config(char *out, unsigned n) {
     ff7_ss_config(out, n);
     uint32_t lo, hi;
@@ -670,6 +671,29 @@ static int lang_check(const uint8_t *p, size_t n, const char **why) {
     *why = msg;
     return -1;
 }
+/* A state's settings (ss_config): how long the graphics settings are, before the memory's places. */
+static size_t config_graphics(const char *s, size_t n) {
+    static const char *const place[] = { ", memory at ", ", FFNx block at " };
+    for (size_t i = 0; i < n; i++)
+        for (int k = 0; k < 2; k++)
+            if (n - i >= strlen(place[k]) && !memcmp(s + i, place[k], strlen(place[k]))) return i;
+    return n;
+}
+/* Guest [va, va+size) lies over a block of the host's in this session's window (guest_mem_holes). */
+static int over_hole(uint32_t va, uint64_t size) {
+    gm_hole h[GUEST_MEM_MAX_HOLES];
+    size_t n = guest_mem_holes(h, GUEST_MEM_MAX_HOLES);
+    if (n > GUEST_MEM_MAX_HOLES) n = GUEST_MEM_MAX_HOLES;
+    for (size_t i = 0; i < n; i++) if (va < h[i].hi && va + size > h[i].lo) return 1;
+    return 0;
+}
+/* The game's memory goes around the host's block in the window (Switch 1; ff7_boot.c), which lies elsewhere in each new
+ * process. A state does not say where it was; one whose memory in use lies where the block is now cannot be put back here. */
+static int refuse_hole(uint32_t va, uint32_t size, const char **why) {
+    fprintf(stderr, "[savestate] refused: its memory [0x%08X,+0x%X) lies over the host's in this session\n", va, size);
+    *why = "it needs memory that is taken in this session; close the software, start it again and load it";
+    return -1;
+}
 static int validate(const ss_header *h, const uint8_t *p, size_t n, const char **why) {
     if (build_guard() && strncmp(h->build, build_id(), sizeof h->build)) {
         fprintf(stderr, "[savestate] refused: made by build \"%.*s\"; this is \"%s\"\n", (int)sizeof h->build, h->build, build_id());
@@ -698,15 +722,27 @@ static int validate(const ss_header *h, const uint8_t *p, size_t n, const char *
             uint32_t va = 0;
             if (len >= 4) memcpy(&va, p + at + 8, 4);
             if (len < 4 || (uint64_t)va + (len - 4) > guest_mem_window_size()) { *why = "damaged (a range outside guest memory)"; return -1; }
+            if (over_hole(va, len - 4)) return refuse_hole(va, len - 4, why);
         }
 #endif
         if (id == R_FREE) {   /* the live byte count, then (start, size) pairs */
             if (len < 8 || (len - 8) % 8) return refuse_rec("R_FREE", "has a length that is not 8 + 8n", why);
             if (!ranges_ok(p + at + 16, len - 8)) return refuse_rec("R_FREE", "has a range outside guest memory", why);
+            uint32_t *fr = malloc(len);   /* aligned; len is over 0 */
+            if (!fr) { *why = "not enough memory"; return -1; }
+            memcpy(fr, p + at + 16, len - 8);
+            const int fits = guest_alloc_fits(fr, (len - 8) / 8);
+            free(fr);
+            if (!fits) return refuse_hole(FF7_ARENA_LO, 0, why);
         }
         if (id == R_VREGIONS) {
             if (len % 8) return refuse_rec("R_VREGIONS", "has a length that is not a multiple of 8", why);
             if (!ranges_ok(p + at + 8, len)) return refuse_rec("R_VREGIONS", "has a range outside guest memory", why);
+            for (uint32_t q = 0; q < len; q += 8) {
+                uint32_t r[2];
+                memcpy(r, p + at + 8 + q, 8);
+                if (!ff7_virtual_fits(r, 1)) return refuse_hole(r[0], r[1], why);
+            }
         }
         if (id == R_FILES && files_ok(p + at + 8, len, why)) return -1;
         if (id == R_CWD && cwd_ok(p + at + 8, len, why)) return -1;
@@ -726,8 +762,15 @@ static int validate(const ss_header *h, const uint8_t *p, size_t n, const char *
             static char msg[200];
             char now[96];
             ss_config(now, sizeof now);
-            if (len != strlen(now) || memcmp(p + at + 8, now, len)) {
-                snprintf(msg, sizeof msg, "saved with other graphics settings (%.*s; now %s)", (int)(len < 64 ? len : 64), (const char *)(p + at + 8), now);
+            const char *was = (const char *)(p + at + 8);
+            if (len != strlen(now) || memcmp(was, now, len)) {
+                const size_t wg = config_graphics(was, len), ng = config_graphics(now, strlen(now));
+                if (wg == ng && !memcmp(was, now, ng)) {   /* the graphics settings are the same: where the memory lies differs */
+                    fprintf(stderr, "[savestate] refused: made with another memory layout (\"%.*s\"; now \"%s\")\n", (int)len, was, now);
+                    *why = "it was made with another memory layout; save it again in this one";
+                    return -1;
+                }
+                snprintf(msg, sizeof msg, "saved with other graphics settings (%.*s; now %s)", (int)(len < 64 ? len : 64), was, now);
                 *why = msg;
                 return -1;
             }
@@ -1871,8 +1914,57 @@ static void test_language(const ss_header *h, const uint8_t *raw, size_t n) {
     }
     fprintf(stderr, "[savestate] test: savestate_lang_same_accepted passed (accepted by validate)\n");
 }
+/* The memory's places (fix A): a state of another layout is refused for that, one of other graphics settings for those; and in
+ * a session with a hole in the arena or the VirtualAlloc range (FF7_TEST_GUEST_HOLE), one whose memory in use lies over
+ * it is refused, one whose free list is cut beside it is not. */
+static void test_place(const char *name, const ss_header *h, const uint8_t *raw, size_t n, uint32_t id, const void *d, uint32_t len, const char *want) {
+    char msg[400];
+    buf_t b = { 0 };
+    const char *why = NULL;
+    unsigned commits = 0;
+    test_splice(&b, raw, n, id, d, len);
+    const int rc = test_validate_counted(h, b.p, b.n, &why, &commits);
+    free(b.p);
+    if ((rc == 0) != !want || (want && (!why || !strstr(why, want))) || commits) {
+        snprintf(msg, sizeof msg, "%s: %s (%s), %u guest commit(s); wanted %s", name, rc == 0 ? "accepted" : "refused", why ? why : "-", commits, want ? want : "accepted");
+        test_fail(msg);
+    }
+    fprintf(stderr, "[savestate] test: %s passed (%s)\n", name, rc == 0 ? "accepted" : why);
+}
+static void test_places(const ss_header *h, const uint8_t *raw, size_t n) {
+    char now[96], text[160];
+    ss_config(now, sizeof now);
+    const int g = (int)config_graphics(now, strlen(now));
+    snprintf(text, sizeof text, "%.*s, memory at 0x02000000", g, now);
+    test_place("savestate_layout_refused", h, raw, n, R_CONFIG, text, (uint32_t)strlen(text), "made with another memory layout");
+    snprintf(text, sizeof text, "%.*s and more, memory at 0x01000000", g, now);
+    test_place("savestate_graphics_refused", h, raw, n, R_CONFIG, text, (uint32_t)strlen(text), "saved with other graphics settings");
+#ifndef RECOMP_FLAT_MEMORY
+    gm_hole holes[GUEST_MEM_MAX_HOLES];
+    const size_t nh = guest_mem_holes(holes, GUEST_MEM_MAX_HOLES);
+    uint32_t lo, hi, vlo, vhi;
+    guest_alloc_arena(&lo, &hi);
+    ff7_virtual_range(&vlo, &vhi);
+    for (size_t i = 0; i < nh && i < GUEST_MEM_MAX_HOLES; i++) {
+        const uint32_t a = holes[i].lo, b = holes[i].hi;
+        if (a > lo + 0x10000 && b + 0x10000 < hi) {   /* live bytes (2 words), then the free list */
+            const uint32_t over[] = { 0, 0, lo, a + 0x1000 - lo, b, hi - b }, cut[] = { 0, 0, lo, a - 0x1000 - lo, a, hi - a },
+                           exact[] = { 0, 0, a, b - a }, part[] = { 0, 0, lo, a + 0x1000 - lo, a + 0x2000, hi - a - 0x2000 };
+            test_place("savestate_over_hole_refused", h, raw, n, R_FREE, over, sizeof over, "it needs memory that is taken in this session");
+            test_place("savestate_across_hole_refused", h, raw, n, R_FREE, part, sizeof part, "it needs memory that is taken in this session");
+            test_place("savestate_beside_hole_accepted", h, raw, n, R_FREE, cut, sizeof cut, NULL);
+            test_place("savestate_around_hole_accepted", h, raw, n, R_FREE, exact, sizeof exact, NULL);
+        } else if (a > vlo && b < vhi) {
+            const uint32_t over[] = { (a & ~0xFFFFu) - 0x10000u, 0x30000u }, beside[] = { (a & ~0xFFFFu) - 0x10000u, 0x10000u };
+            test_place("savestate_region_over_hole_refused", h, raw, n, R_VREGIONS, over, sizeof over, "it needs memory that is taken in this session");
+            test_place("savestate_region_beside_hole_accepted", h, raw, n, R_VREGIONS, beside, sizeof beside, NULL);
+        }
+    }
+#endif
+}
 static void test_refusals(const ss_header *h, const uint8_t *raw, size_t n) {
     test_crafted_records(h, raw, n);
+    test_places(h, raw, n);
     const char *why = NULL;
 #ifndef RECOMP_FLAT_MEMORY
     char msg[300];
@@ -1991,6 +2083,28 @@ void ff7_savestate_test_point(const char *where) {
     apply(raw, n);
     g_test_poison = 0;
     if (test_checksum(raw, n, &crc, &nr, &bytes)) test_fail("a range is not committed after the load");
+    {   /* a second save, right after the load: the state again, byte for byte. R_SHIMS may go on: the load itself names the sound
+         * functions (shims_pair), which this run had not made yet */
+        buf_t b = { 0 };
+        guest_alloc_lock();
+        const int rc = capture(&b);
+        guest_alloc_unlock();
+        if (rc) test_fail("the second capture: not enough memory");
+        for (size_t x = 0, y = 0; ; ) {
+            uint32_t was[2], is[2];
+            memcpy(was, raw + x, 8); memcpy(is, b.p + y, 8);
+            if (was[0] != is[0] || (was[0] == R_SHIMS ? is[1] < was[1] : is[1] != was[1]) || memcmp(raw + x + 8, b.p + y + 8, was[1])) {
+                uint32_t va = 0;
+                if (was[0] == R_MEM) memcpy(&va, raw + x + 8, 4);
+                snprintf(msg, sizeof msg, "savestate_saved_again: record %u (0x%08X) of %u bytes, now %u of %u bytes: not the same", was[0], va, was[1], is[0], is[1]);
+                test_fail(msg);
+            }
+            if (was[0] == R_END) break;
+            x += 8 + was[1]; y += 8 + is[1];
+        }
+        free(b.p);
+        fprintf(stderr, "[savestate] test: savestate_saved_again passed (the state again)\n");
+    }
     free(raw);
     fprintf(stderr, "[savestate] test: running game before the load 0x%08X (%s the state's); ranges filled with 0xA5, then loaded\n",
             before, before == saved_crc ? "same as" : "differs from");

@@ -39,6 +39,11 @@ extern const win32hle_shim ff7_msacm[];
 extern const win32hle_shim ff7_dinput[];
 int ff7_virtual_init(uint32_t lo, uint32_t hi);   /* the VirtualAlloc range (ff7_boot.c picks it) */
 void ff7_virtual_range(uint32_t *lo, uint32_t *hi);
+uint32_t ff7_virtual_most(void);   /* the most of it ever reserved, in bytes from its start */
+/* [lo, hi) of the range is the host's: never reserved. Before the first VirtualAlloc. 0 on success, -1 (said) otherwise. */
+int ff7_virtual_hold(uint32_t lo, uint32_t hi);
+/* No region of the table (ff7_virtual_regions' pairs) touches a held range. */
+int ff7_virtual_fits(const uint32_t *pairs, int n);
 /* Save states (src/host/ff7_savestate.c) */
 int ff7_virtual_regions(uint32_t *pairs, int max);
 void ff7_virtual_set_regions(const uint32_t *pairs, int n);

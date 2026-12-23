@@ -42,6 +42,7 @@ static struct { uint32_t base, size; } g_reg[MAX_REGIONS];   /* sorted by base *
 static int g_nreg;
 
 static uint32_t g_vm_lo = FF7_VM_LO, g_vm_hi = FF7_VM_HI;
+static uint32_t g_vm_top;                                    /* the end of the highest reservation ever made */
 
 int ff7_virtual_init(uint32_t lo, uint32_t hi) {
 #ifdef RECOMP_FLAT_MEMORY
@@ -64,6 +65,9 @@ int ff7_virtual_init(uint32_t lo, uint32_t hi) {
 }
 
 void ff7_virtual_range(uint32_t *lo, uint32_t *hi) { *lo = g_vm_lo; *hi = g_vm_hi; }
+
+/* The most of the range ever reserved, from its start. */
+uint32_t ff7_virtual_most(void) { return g_vm_top ? g_vm_top - g_vm_lo : 0; }
 
 /* Zero guest [lo,hi) where it is backed. Flat: all of it. Base: only the committed pages (the
  * rest of a reservation is not mapped and must not be touched). */
@@ -88,6 +92,36 @@ static int region_of(uint32_t a) {
     return -1;
 }
 
+/* The host's own ranges in the VirtualAlloc range (a host block inside the guest window), 64 KB aligned: never reserved, so
+ * never committed. No region of the guest's, and not in ff7_virtual_regions. */
+#define MAX_HELD 16
+static struct { uint32_t lo, hi; } g_held[MAX_HELD];
+static int g_nheld;
+
+int ff7_virtual_hold(uint32_t lo, uint32_t hi) {
+    if (hi <= lo || lo < g_vm_lo || hi > g_vm_hi || g_nheld == MAX_HELD || g_nreg) {
+        fprintf(stderr, "[virtual] cannot leave [0x%08X,0x%08X) to the host\n", lo, hi);
+        return -1;
+    }
+    g_held[g_nheld].lo = lo & ~(GRAN - 1);
+    g_held[g_nheld].hi = (hi + GRAN - 1) & ~(GRAN - 1);   /* the range's end is 64 KB aligned: no wrap */
+    fprintf(stderr, "[virtual] [0x%08X,0x%08X) is the host's: never reserved\n", g_held[g_nheld].lo, g_held[g_nheld].hi);
+    g_nheld++;
+    return 0;
+}
+
+/* The end of a held range that [a, a+size) touches, else 0. */
+static uint32_t held_end(uint32_t a, uint32_t size) {
+    for (int i = 0; i < g_nheld; i++)
+        if (a < g_held[i].hi && (uint64_t)a + size > g_held[i].lo) return g_held[i].hi;
+    return 0;
+}
+
+int ff7_virtual_fits(const uint32_t *pairs, int n) {
+    for (int i = 0; i < n; i++) if (held_end(pairs[2 * i], pairs[2 * i + 1])) return 0;
+    return 1;
+}
+
 /* Reserve `size` bytes at `want` (0 = anywhere). Returns base or 0. */
 static uint32_t reserve(uint32_t want, uint32_t size) {
     size = (size + GRAN - 1) & ~(GRAN - 1);
@@ -97,15 +131,20 @@ static uint32_t reserve(uint32_t want, uint32_t size) {
         if (want < g_vm_lo || (uint64_t)want + size > g_vm_hi) return 0;
         for (int i = 0; i < g_nreg; i++)
             if (want < g_reg[i].base + g_reg[i].size && g_reg[i].base < want + size) return 0;
+        if (held_end(want, size)) return 0;
         base = want;
     } else {
         uint32_t cur = g_vm_lo;
         for (int i = 0; i <= g_nreg; i++) {
-            uint32_t next = i < g_nreg ? g_reg[i].base : g_vm_hi;
-            if (next - cur >= size) { base = cur; break; }
+            uint32_t next = i < g_nreg ? g_reg[i].base : g_vm_hi, end;
+            while (cur < next && next - cur >= size && (end = held_end(cur, size)) != 0) cur = end;
+            if (cur <= next && next - cur >= size) { base = cur; break; }
             if (i < g_nreg) cur = (g_reg[i].base + g_reg[i].size + GRAN - 1) & ~(GRAN - 1);
         }
-        if (!base) return 0;
+        if (!base) {
+            fprintf(stderr, "[virtual] no room for a reservation of %u bytes\n", size);
+            return 0;
+        }
     }
     if (g_nreg == MAX_REGIONS) return 0;
     int i = 0;
@@ -114,6 +153,7 @@ static uint32_t reserve(uint32_t want, uint32_t size) {
     g_reg[i].base = base;
     g_reg[i].size = size;
     g_nreg++;
+    if (base + size > g_vm_top) g_vm_top = base + size;
     return base;
 }
 
@@ -228,7 +268,10 @@ void ff7_virtual_set_regions(const uint32_t *pairs, int n) {
      * (applied after this) overwrite just those. Zero what is committed now first, so a page the
      * game committed since is not left with stale bytes where Windows gives zeros. */
     for (int i = 0; i < g_nreg; i++) zero_backed(g_reg[i].base, g_reg[i].base + g_reg[i].size);
-    for (int i = 0; i < n; i++) { g_reg[i].base = pairs[2 * i]; g_reg[i].size = pairs[2 * i + 1]; }
+    for (int i = 0; i < n; i++) {
+        g_reg[i].base = pairs[2 * i]; g_reg[i].size = pairs[2 * i + 1];
+        if (g_reg[i].base + g_reg[i].size > g_vm_top) g_vm_top = g_reg[i].base + g_reg[i].size;
+    }
     g_nreg = n;
     /* Base memory: a reservation is not committed (only MEM_COMMIT pages are); the state's
      * guest memory records are committed before they are copied (ff7_savestate.c). */

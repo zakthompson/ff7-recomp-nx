@@ -24,8 +24,8 @@ for opt in -O1 -O2; do
     "$O/$mode$opt"
   done
 done
-echo "== gm_pick_base, gm_pick_stack_window (pure address pickers, host)"
-"$CC" -O1 -g -Wall -Werror -I"$R" "$ROOT/tests/nx/test_guest_mem_pick.c" "$R/guest_mem_pick.c" -o "$O/pick"
+echo "== gm_pick_base, gm_pick_stack_window, gm_pick_heap_window (pure address pickers, host)"
+"$CC" -O1 -g -Wall -Werror -I"$R" -I"$ROOT/src/host" -I"$ROOT/src/hle" -I"$ROOT/external/pcrecomp/runtime/win32hle" "$ROOT/tests/nx/test_guest_mem_pick.c" "$R/guest_mem_pick.c" -o "$O/pick"
 "$O/pick"
 echo "== guest_mem over a backend that grants less, with no guard and a host hole (the heap-backed window's shape, host)"
 "$CC" -O1 -g -Wall -Werror -I"$R" "$ROOT/tests/nx/test_guest_mem_granted.c" "$R/guest_mem.c" -o "$O/granted"
@@ -44,6 +44,9 @@ for mode in debug ndebug; do
     "$ROOT/src/hle/ff7_virtual.c" "$RW/guest_alloc.c" "$R/guest_mem.c" "$R/guest_mem_posix.c" "$R/guest_mem_pick.c" -o "$O/virtual_$mode"
   "$O/virtual_$mode"
 done
+echo "== guest_alloc_hold, ff7_virtual_hold (the host's ranges inside the game's memory, against plain models, host)"
+"$CC" -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$R" -I"$RW" -I"$ROOT/src/hle" "$ROOT/tests/nx/test_guest_hold.c" -o "$O/hold"
+"$O/hold"
 echo "== flat compile-only NDEBUG (host)"
 "$CC" -O2 -Wall -Werror -DNDEBUG -DRECOMP_FLAT_MEMORY -I"$R" -c "$R/guest_mem.c" -o "$O/flat_nd.o"
 if [ "$NO_DOCKER" = 1 ]; then

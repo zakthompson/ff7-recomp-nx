@@ -102,6 +102,25 @@ static int equal_gaps(void)   /* two 128 MB gaps: the lower one, as Android's wa
     return 0;
 }
 
+static int keeps(void)   /* the usual layout stays with a hole beyond what the game uses of it */
+{
+    static const struct { uint32_t lo, hi; int keep; } c[] = {
+        { 0x20000000u, 0x20100000u, 1 }, { 0x32F00000u, 0x33000000u, 1 },                                   /* the gap, up to the arena */
+        { 0x32FFF000u, 0x33001000u, 0 }, { 0x40000000u, 0x40100000u, 0 }, { 0x45BFF000u, 0x45C01000u, 0 },  /* the arena's first 300 MB */
+        { 0x45C00000u, 0x45D00000u, 1 }, { 0x5AF00000u, 0x5B000000u, 1 },                                   /* its rest */
+        { 0x5AFFF000u, 0x5B001000u, 0 }, { 0x5CFFF000u, 0x5D001000u, 0 }, { 0x5D000000u, 0x5D100000u, 1 },  /* VirtualAlloc's first 32 MB, its rest */
+        { 0x6AF00000u, 0x6B000000u, 1 }, { 0x6AFFF000u, 0x6B001000u, 0 }, { 0x6B010000u, 0x6B110000u, 1 },  /* FFNx's block */
+    };
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        const ff7_range r[2] = { { 0x10000000u, 0x10001000u }, { c[i].lo, c[i].hi } };
+        CHECK(ff7_layout_keeps(r, 2, FFNX) == c[i].keep);
+        const ff7_range a = ff7_layout_part(r[1], FF7_ARENA_LO, FF7_ARENA_HI);
+        CHECK((a.hi > a.lo) == overlaps(r[1].lo, r[1].hi, FF7_ARENA_LO, FF7_ARENA_HI) && (a.hi == a.lo || (a.lo >= r[1].lo && a.hi <= r[1].hi && a.hi <= FF7_ARENA_HI)));
+    }
+    CHECK(ff7_layout_keeps(NULL, 0, FFNX) == 1);
+    return 0;
+}
+
 static int no_room(void)
 {
     const ff7_range h[] = { { 0x02000000u, 0x34000000u }, { 0x37000000u, 0x6A000000u } };
@@ -188,6 +207,7 @@ int main(void)
     rc |= clear_of_ffnx();
     rc |= stays_below_top();
     rc |= equal_gaps();
+    rc |= keeps();
     rc |= no_room();
     rc |= android_same_as_before();
     if (!rc) puts("ff7_layout tests ok");

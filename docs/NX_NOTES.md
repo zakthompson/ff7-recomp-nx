@@ -175,6 +175,27 @@ over 2977 MB, and the kernel heap was 2256 MB after the shrink.
   48 MB peak. Heavy mods are not measured yet: that is Q-S1-6. If they need more than 2048 MB, the host can grow
   toward the handed heap minus the keep (about 2720 MB).
 
+**The guest's memory on Switch 1: one layout in every session.** A save state names guest addresses, so the game's memory must lie at the
+same ones when it is loaded. The main thread's 1 MB stack lies in the guest window at another place in each new process, and for over
+a quarter of the places the game's memory used to move out of its way, to `0x01000000`: a state from a session of the other kind was
+refused. Now the usual layout (arena `[0x33000000,0x5B000000)`, VirtualAlloc `[0x5B000000,0x6B000000)`) stays, and the stack is put where the
+game does not get to:
+- **The window's place** (`gm_pick_heap_window` in pcrecomp's `guest_mem_pick.c`): a base whose host hole keeps off the exe, FFNx's block, the
+  arena's first 300 MB and VirtualAlloc's first 32 MB. For one block of up to 2 MB in the 2 GB region there always is one (every place in
+  steps of 0.5 MB: `tests/nx/test_guest_mem_pick.c`; up to 318 MB could be kept clear). Without one (another region, more blocks) the game's memory
+  moves as before, with a line, and its states are refused in the usual layout and the other way round.
+- **Around the hole** (`guest_alloc_hold`, `ff7_virtual_hold`): it is never handed out and never committed; the arena beyond it stays usable, so
+  the game has its 640 MB less the hole. `tests/nx/test_guest_hold.c` compares both allocators with plain models.
+- **A state** does not show the hole: its free list counts it as free. It is refused only when the state's memory in use lies over this
+  session's hole, which takes more than 300 MB: `it needs memory that is taken in this session; close the software, start it again and load
+  it`. A state of a moved layout: `it was made with another memory layout`. States made before this on Switch 1 (test builds) are refused as any other
+  build's.
+- **What the game takes.** ff7.log says it at the end of each run: `[ff7] game memory: the arena was used up to <n> of 640 MB, largest block <n>
+  MB; VirtualAlloc up to <n> MB`. Highest so far: without character models 32 MB on both consoles; with the tester's 15 mods on Switch 2 between 96
+  and 128 MB (2026-12-23); on the Mac with four of them, 47 fields with up to 16 models each, 134 MB. The models take it. Mod DDS files are read into
+  host memory since `patches/ffnx/nx-0038`; before, each went through the arena, which keeps what it once took.
+- With the arena full the game gets no memory, as before; now a line says so, with the size asked for.
+
 ### The GL stack
 
 - **Strings:** `GL_VENDOR 'nouveau', GL_RENDERER 'NV120', GL_VERSION 'OpenGL ES 3.2 Mesa 20.1.0-rc3'`.

@@ -224,7 +224,9 @@ PC, and the builder asks which console. Two packages per OS would double the rel
   - **No guard:** there is no room for it. The log says so.
   - **Host holes:** the main thread's stack lies at a random place in the region. It is kept out of the window when
     possible, or put in the guest's unused gap below `0x33000000`. Failing both, it becomes a host hole: the arena
-    and VirtualAlloc ranges move around it by the existing Android layout rule.
+    and VirtualAlloc ranges move around it by the existing Android layout rule. (Changed 2026-12-23: the ranges stay in
+    every session and the hole goes beyond the part of them the game uses, so that save states load after a new start:
+    docs/NX_NOTES.md, "The guest's memory on Switch 1".)
   - **Titles that have system resource memory** keep the alias backend, and the Switch 2 is one of them.
     `FF7_GUEST_BACKEND` forces either backend.
   - **Fallback:** if this can't be made to run within the limits, the fallback is our own forwarder whose NPDM

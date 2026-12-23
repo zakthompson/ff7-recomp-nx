@@ -12,6 +12,10 @@
 #      saved at each base, the 0x10000000000 one loaded at 0x10080000000 and at 0x18000000000
 #      ("checksum ok"), and the states compared offline (tools/ss_compare.py: everything but
 #      guest memory byte-identical, a few timer words of guest memory at most, no host pointer).
+#   3. the same with a made-up host block in the guest window, as Switch 1 has one (FF7_TEST_GUEST_HOLE=<lo>-<hi>, hex guest
+#      offsets; the window is then the 0x6C000000 bytes Switch 1 gets): states saved with none, or with one at one place, load
+#      with one at another, or none, are saved again byte for byte, and hold nothing of it; where the block leaves the
+#      game's memory no choice but to move, a state of the usual layout is refused, by that name.
 #   Fails (exit 1) if any run does not end at exit 93 with its expected line. Summary at the end.
 #   The states (build/headless-mac/allbases.XXXXXX) are deleted when every check passes and
 #   kept, with their path printed, when any fails.
@@ -41,6 +45,7 @@
 #   Save states (M3 Task 6): "savestate" saves slot 1 in the field, walks 2 s and loads it (the savemap checksum after
 #   the load equals the one saved); "savestate_resume" is the cross-launch pair: a savestate_save run, then a run in the
 #   same run directory with FF7_QUICKBOOT="resume 1" that must load it (same savemap checksum, same host stack depth).
+#   "savestate_holes" is the same pair with a host block in the guest window, at another place in each run (Switch 1; --all-bases, 3).
 #   "savestate_battle_resume" is the same pair with run 1 saving after the first field's battle (M3-R23: the
 #   "[shims] made N" lines of both runs measure the cross-launch gap). On the Mac its run 1 does not reach the battle (the headless
 #   first field does not move the player): kept for the console.
@@ -555,7 +560,9 @@ if [ "$FFNX" = 1 ]; then
       done
       continue
     fi
-    if [ "$PAIR" = savestate_resume ] || [ "$PAIR" = savestate_battle_resume ] || [ "$PAIR" = savestate_movie ]; then
+    # savestate_holes: savestate_resume with a host block in the guest window, at another place in each run (Switch 1)
+    [ "$PAIR" = savestate_holes ] && export FF7_TEST_GUEST_HOLE=48000000-48100000
+    if [ "$PAIR" = savestate_holes ] || [ "$PAIR" = savestate_resume ] || [ "$PAIR" = savestate_battle_resume ] || [ "$PAIR" = savestate_movie ]; then
       # the cross-launch pair (M3 Task 6): run 1 saves slot 1 (savestate_save; savestate_battle_save: after the first
       # field's battle, M3-R23), run 2 starts in the same run directory with FF7_QUICKBOOT="resume 1" and must load it
       M3=savestate_save; [ "$PAIR" = savestate_battle_resume ] && M3=savestate_battle_save
@@ -567,6 +574,7 @@ if [ "$FFNX" = 1 ]; then
       SAVE_LOG="$LOG"
       M3=savestate_resume
       export FF7_TEST_M3=savestate_resume FF7_QUICKBOOT="resume 1"
+      [ "$PAIR" = savestate_holes ] && export FF7_TEST_GUEST_HOLE=5E000000-5E100000,20000000-20020000
       if [ "$PAIR" = savestate_movie ]; then   # run 2 presses New Game itself (the opening plays) and loads in it
         M3=savestate_movie
         export FF7_TEST_M3=savestate_movie FF7_QUICKBOOT=off
@@ -642,6 +650,9 @@ REFUSED=('[savestate] test: savestate_refuse_commits_nothing passed'
          '[savestate] test: savestate_files_modcache_rbplus_refused passed'
          '[savestate] test: savestate_cwd_device_refused passed'
          '[savestate] refused: R_CWD names a path with a device'
+         '[savestate] test: savestate_layout_refused passed (it was made with another memory layout'
+         '[savestate] test: savestate_graphics_refused passed (saved with other graphics settings'
+         '[savestate] test: savestate_saved_again passed'
          '[savestate] test: savestate_shims_recorded passed'
          '[savestate] test: savestate_shims_by_name passed'
          '[savestate] test: savestate_shims_names_decide passed'
@@ -673,6 +684,28 @@ for o in b c; do
   if [ "$rc" = 0 ]; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
   SUMMARY+=("$ok  ss_compare: state saved at $A vs at $other  ($SS/compare-a-$o.txt)")
 done
+# a host block in the guest window (Switch 1): in the arena, elsewhere in it, in the VirtualAlloc range, in the unused gap
+IN_ARENA=46000000-46100000; IN_ARENA2=52340000-52440000; IN_VM=5E340000-5E440000; IN_GAP=20000000-20100000
+HOLE_ARENA=('[savestate] test: savestate_over_hole_refused passed' '[savestate] test: savestate_across_hole_refused passed'
+            '[savestate] test: savestate_beside_hole_accepted passed' '[savestate] test: savestate_around_hole_accepted passed')
+HOLE_VM=('[savestate] test: savestate_region_over_hole_refused passed' '[savestate] test: savestate_region_beside_hole_accepted passed')
+LOADED=("[savestate] loaded slot 99, checksum ok" '[savestate] test: savestate_saved_again passed')
+mkdir "$SS/h"
+FF7_TEST_GUEST_HOLE=$IN_ARENA run_one $B "$SS/h" 1 "$@";          expect "save slot 99 at $B, a block at $IN_ARENA" "[savestate] saved slot 99" "the usual layout, 1 in the arena"
+FF7_TEST_GUEST_HOLE=$IN_ARENA2 run_one $C "$SS/h" 1 "$@";         expect "load it with one at $IN_ARENA2" "${LOADED[@]}" "${HOLE_ARENA[@]}"
+FF7_TEST_GUEST_HOLE=$IN_VM,$IN_GAP run_one $A "$SS/h" 1 "$@";     expect "load it with blocks at $IN_VM,$IN_GAP" "${LOADED[@]}" "${HOLE_VM[@]}"
+run_one $A "$SS/h" 1 "$@";                                        expect "load it with none" "${LOADED[@]}"
+FF7_TEST_GUEST_HOLE=$IN_ARENA run_one $C "$SS/a" 1 "$@";          expect "load the state saved with none, a block at $IN_ARENA" "${LOADED[@]}" "${HOLE_ARENA[@]}"
+set +e
+"$PY" -I "$ROOT/tools/ss_compare.py" "$SS/a/slot99.ff7s" "$SS/h/slot99.ff7s" 2>&1 | tee "$SS/compare-a-h.txt"
+rc=${PIPESTATUS[0]}
+set -e
+if [ "$rc" = 0 ]; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+SUMMARY+=("$ok  ss_compare: state saved with no host block vs with one  ($SS/compare-a-h.txt)")
+FF7_TEST_GUEST_HOLE=34000000-34100000 run_one $C "$SS/a" 1 "$@"   # in the part the game uses: its memory moves, as on another phone
+if [ "$RC" = 96 ] && grep -qF 'game memory moved to' "$LOG" && grep -qF '[savestate] refused: made with another memory layout (' "$LOG" &&
+   ! grep -qE 'SIGSEGV|SIGBUS' "$LOG"; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+SUMMARY+=("$ok  load the state saved with none where the game's memory moved: refused  (exit $RC, $(basename "$LOG"))")
 # after the comparisons: the refusals at the third base too
 run_one $A "$SS/c" 1 "$@";     expect "load slot 99 saved at $C, at $A" "[savestate] loaded slot 99, checksum ok" "${REFUSED[@]}"
 echo

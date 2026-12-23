@@ -42,11 +42,16 @@ void ff7_hext_apply_mods(void);   /* ff7_hext.cpp */
  * headless runner has no FFNx */
 __attribute__((weak)) uint32_t ffnx_guest_static_base(void) { return 0x6B000000u; }
 
+#ifndef RECOMP_FLAT_MEMORY
+static ff7_range g_hold_arena[GUEST_MEM_MAX_HOLES], g_hold_vm[GUEST_MEM_MAX_HOLES];   /* the holes in the usual places */
+static int g_nhold_arena, g_nhold_vm;
+#endif
 /* Where the guest heap arena and the VirtualAlloc region go: ff7_layout.h's rule, around the guest ranges
  * something else holds. Flat memory (Android): what /proc/self/maps shows below FF7_LAYOUT_MAX. On most devices
  * ART's Java heap ("dalvik-main space", 0x12C00000 + dalvik.vm.heapsize) ends below the usual places; a larger
  * Java heap (1-1.5 GB) covers them. Base memory: the guest window's host holes (guest_mem_holes: host blocks inside a
- * heap-backed window, the Switch 1), below the window's end; with none, the usual layout, as always before. */
+ * heap-backed window, the Switch 1), below the window's end: the usual layout with the holes left out, whenever they lie
+ * beyond the parts of it the game uses (ff7_layout_keeps); with no hole, the usual layout, as always before. */
 static int ff7_pick_layout(uint32_t *alo, uint32_t *ahi, uint32_t *vlo, uint32_t *vhi) {
     *alo = FF7_ARENA_LO; *ahi = FF7_ARENA_HI; *vlo = FF7_VM_LO; *vhi = FF7_VM_HI;
 #ifndef RECOMP_FLAT_MEMORY
@@ -59,6 +64,17 @@ static int ff7_pick_layout(uint32_t *alo, uint32_t *ahi, uint32_t *vlo, uint32_t
     /* the guest space above the window is not backed: the layout stays below its end (R15) */
     const uint64_t win = guest_mem_window_size();
     const uint32_t top = win < FF7_LAYOUT_MAX ? (uint32_t)win : FF7_LAYOUT_MAX;
+    if (top >= FF7_VM_HI && ff7_layout_keeps(held, nh, ffnx_guest_static_base())) {
+        for (size_t i = 0; i < nh; i++) {
+            const ff7_range a = ff7_layout_part(held[i], FF7_ARENA_LO, FF7_ARENA_HI), v = ff7_layout_part(held[i], FF7_VM_LO, FF7_VM_HI);
+            if (a.hi > a.lo) g_hold_arena[g_nhold_arena++] = a;
+            if (v.hi > v.lo) g_hold_vm[g_nhold_vm++] = v;
+        }
+        fprintf(stderr, "[ff7] %zu host hole(s) in the guest window: the usual layout, %d in the arena beyond its first %u MB, "
+                        "%d in the VirtualAlloc range beyond its first %u MB\n", nh, g_nhold_arena, FF7_ARENA_CLEAR >> 20,
+                g_nhold_vm, FF7_VM_CLEAR >> 20);
+        return 0;
+    }
     ff7_layout bl;
     const int brc = ff7_layout_pick(held, nh, top, ffnx_guest_static_base(), &bl);
     if (brc < 0) {   /* a logged boot failure (boot error 70), never a silent fallback (R16) */
@@ -132,6 +148,13 @@ void ff7_teardown(const char *why) {
     ff7_savestate_shutdown();   /* a save still being written finishes (bounded), and its thread is joined */
     if (ff7_audio_out_close) ff7_audio_out_close();
     if (ff7_ffnx_teardown) ff7_ffnx_teardown();
+    {   /* how much of its memory the game took: what the sizes in ff7_layout.h are chosen by */
+        uint32_t lo, hi, top, largest;
+        guest_alloc_arena(&lo, &hi);
+        guest_alloc_most(&top, &largest);
+        fprintf(stderr, "[ff7] game memory: the arena was used up to %.1f of %u MB, largest block %.1f MB; VirtualAlloc up to %.1f MB\n",
+                top / 1048576.0, (hi - lo) >> 20, largest / 1048576.0, ff7_virtual_most() / 1048576.0);
+    }
     fprintf(stderr, "[ff7] teardown done after %lld ms\n", boot_ms() - t0);
     fflush(stderr);
     if (g_teardown_end) g_teardown_end();
@@ -199,6 +222,10 @@ int ff7_boot_and_run(const char *game_dir) {
     if (ff7_pick_layout(&arena_lo, &arena_hi, &vm_lo, &vm_hi) != 0) return FF7_BOOT_ERR_MEMORY;
     if (guest_alloc_init(arena_lo, arena_hi) != 0) return FF7_BOOT_ERR_MEMORY;
     if (ff7_virtual_init(vm_lo, vm_hi) != 0) return FF7_BOOT_ERR_MEMORY;
+#ifndef RECOMP_FLAT_MEMORY
+    for (int i = 0; i < g_nhold_arena; i++) if (guest_alloc_hold(g_hold_arena[i].lo, g_hold_arena[i].hi) != 0) return FF7_BOOT_ERR_MEMORY;
+    for (int i = 0; i < g_nhold_vm; i++) if (ff7_virtual_hold(g_hold_vm[i].lo, g_hold_vm[i].hi) != 0) return FF7_BOOT_ERR_MEMORY;
+#endif
     fprintf(stderr, "[ff7] guest arena [0x%08X,0x%08X), FFNx block 0x%08X, game dir %s\n", arena_lo, arena_hi,
             ffnx_guest_static_base(), game_dir);
 

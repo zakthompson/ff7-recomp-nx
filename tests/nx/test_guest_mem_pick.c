@@ -1,7 +1,9 @@
 /* gm_pick_base and gm_pick_stack_window (pcrecomp guest_mem_pick.c): the pure address pickers behind
  * guest_mem_horizon.c. Built by tools/test_guest_mem.sh. */
 #include "guest_mem_pick.h"
+#include "ff7_layout.h"
 #include <stdio.h>
+#include <stdlib.h>
 
 #define GB 0x40000000ull
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); return 1; } } while (0)
@@ -244,6 +246,103 @@ static int stack_hole_rounding(void)   /* a hole is the block's range rounded ou
     return 0;
 }
 
+/* gm_pick_heap_window, what guest_mem_horizon.c calls: the game's memory in the same place in every session */
+uint64_t gm_pick_heap_window(const gm_region *map, size_t n, uint64_t lo, uint64_t hi, uint64_t size,
+                             gm_hole *holes, size_t max_holes, size_t *n_holes, int *kept);
+
+/* the region [SR, SR + region) with the used blocks b (ascending, apart) */
+static size_t block_map(gm_region *m, const gm_region *b, size_t nb, uint64_t region)
+{
+    size_t k = 0;
+    uint64_t at = SR;
+    for (size_t i = 0; i < nb; i++) {
+        if (b[i].addr > at) m[k++] = (gm_region){ at, b[i].addr - at, 1 };
+        m[k++] = b[i];
+        at = b[i].addr + b[i].size;
+    }
+    if (SR + region > at) m[k++] = (gm_region){ at, SR + region - at, 1 };
+    return k;
+}
+/* a base for the blocks b: -1 none; else *kept's value, its holes checked: the usual layout goes around them, the exe is clear */
+static int heap_pick(const gm_region *b, size_t nb, uint64_t region)
+{
+    gm_region m[16]; gm_hole h[16]; ff7_range r[16]; size_t nh = 99, on = 99;
+    int kept = -1;
+    const size_t n = block_map(m, b, nb, region);
+    const uint64_t base = gm_pick_heap_window(m, n, SR, SR + region, WIN, h, 16, &nh, &kept);
+    const uint64_t before = pick_stack(m, n, region, (gm_hole[16]){ { 0 } }, 16, &on);
+    if (!base) return before ? -2 : -1;   /* -2: where there was one before */
+    if (base % (2 * MB) || base < SR || base + WIN > SR + region) return -3;
+    for (size_t i = 0; i < nh; i++) {
+        r[i] = (ff7_range){ h[i].lo, h[i].hi };
+        if (h[i].lo < MIN_HOLE || (h[i].lo < 0x6B010000u && h[i].hi > 0x6B000000u)) return -4;
+    }
+    size_t inside = 0;
+    for (size_t i = 0; i < nb; i++) {   /* every block's part in the window is a hole */
+        if (b[i].addr + b[i].size <= base || b[i].addr >= base + WIN) continue;
+        int found = 0;
+        for (size_t k = 0; k < nh; k++) found |= base + h[k].lo <= (b[i].addr > base ? b[i].addr : base) && (base + h[k].hi >= b[i].addr + b[i].size || h[k].hi == WIN);
+        if (!found) return -5;
+        inside++;
+    }
+    if (inside < nh || kept != ff7_layout_keeps(r, nh, 0x6B000000u)) return -6;
+    if (!kept) {   /* no base would have done */
+        for (uint64_t at = SR; at + WIN <= SR + region; at += 2 * MB) {
+            ff7_range w[16]; size_t k = 0; int ok = 1;
+            for (size_t i = 0; i < nb; i++) {
+                if (b[i].addr + b[i].size <= at || b[i].addr >= at + WIN) continue;
+                const uint64_t lo = b[i].addr > at ? b[i].addr - at : 0;
+                w[k++] = (ff7_range){ (uint32_t)lo, (uint32_t)(b[i].addr + b[i].size - at < WIN ? b[i].addr + b[i].size - at : WIN) };
+                ok &= lo >= MIN_HOLE;
+            }
+            if (ok && ff7_layout_keeps(w, k, 0x6B000000u)) return -7;
+        }
+    }
+    return kept;
+}
+static int heap_every_place(void)   /* one block (the main thread's stack), at every place in steps of 0.5 MB */
+{
+    static const unsigned region_mb[] = { 2048, 2040, 3072, 4096, 6144 };
+    static const uint64_t stack[] = { 132 * 1024, MB, 2 * MB };
+    for (size_t r = 0; r < sizeof region_mb / sizeof region_mb[0]; r++)
+        for (size_t s = 0; s < 3; s++)
+            for (uint64_t at = 0; at + stack[s] <= region_mb[r] * MB; at += MB / 2) {
+                const gm_region b = { SR + at, stack[s], 0 };
+                const int got = heap_pick(&b, 1, region_mb[r] * MB);
+                if (got != 1) { fprintf(stderr, "region %u MB, block of %llu KB at %llu KB: %d\n", region_mb[r], (unsigned long long)stack[s] >> 10, (unsigned long long)at >> 10, got); return 1; }
+            }
+    /* a region with less to spare: where no base keeps the game's memory, one as before is taken (it moves then) */
+    int moved = 0;
+    for (uint64_t at = 0; at + MB <= 1900 * MB; at += MB / 2) {
+        const gm_region b = { SR + at, MB, 0 };
+        const int got = heap_pick(&b, 1, 1900 * MB);
+        CHECK(got >= -1);
+        moved += got == 0;
+    }
+    CHECK(moved > 100);
+    return 0;
+}
+static int heap_more_blocks(void)   /* two and three blocks (threads' stacks beside the main one), anywhere */
+{
+    int count[3] = { 0 };   /* no base, moved, kept */
+    srand(11);
+    for (int t = 0; t < 20000; t++) {
+        gm_region b[3];
+        const size_t nb = 2 + (size_t)(t & 1);
+        uint64_t at = SR;
+        for (size_t i = 0; i < nb; i++) {
+            b[i] = (gm_region){ at + ((uint64_t)rand() % (2000 / nb)) * MB + (uint64_t)(rand() % 256) * 4096, i ? 132 * 1024 : MB, 0 };
+            at = b[i].addr + b[i].size;
+        }
+        const int got = heap_pick(b, nb, SR_SIZE);
+        if (got < -1) { fprintf(stderr, "case %d: %d\n", t, got); return 1; }
+        count[got + 1]++;
+    }
+    printf("heap window, two or three blocks: the usual layout %d, moved %d, no window (as before) %d\n", count[2], count[1], count[0]);
+    CHECK(count[2] > 15000);
+    return 0;
+}
+
 int main(void)
 {
     int rc = 0;
@@ -260,6 +359,8 @@ int main(void)
     rc |= stack_two_blocks();
     rc |= stack_no_base();
     rc |= stack_hole_rounding();
+    rc |= heap_every_place();
+    rc |= heap_more_blocks();
     if (!rc) puts("guest_mem_pick tests ok");
     return rc;
 }

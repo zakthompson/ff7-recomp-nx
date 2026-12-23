@@ -1,0 +1,357 @@
+diff --git a/runtime/recomp32/guest_mem_horizon.c b/runtime/recomp32/guest_mem_horizon.c
+index 3f83d7b..36dd72d 100644
+--- a/runtime/recomp32/guest_mem_horizon.c
++++ b/runtime/recomp32/guest_mem_horizon.c
+@@ -45,19 +45,17 @@
+ #define WINDOW_LOW32 ((uint64_t)0x80000000)     /* the base's low 32 bits (R20) */
+ #define MAX_BLOCKS 2048
+ 
+-/* The heap backend's window: guest [0, 0x6C000000) holds the exe, the unused gap, the arena and the VirtualAlloc
+- * region (ff7's src/hle/ff7_hle.h) and FFNx's static block at 0x6B000000; 320 MB of the 2 GB stack region stay
+- * for thread stacks. Where a host hole may go, in order (gm_pick_stack_window): nowhere; in the unused gap
+- * [0x01000000, 0x33000000); at or above 0x01000000 and clear of the exe and FFNx's block (the game's arena and
+- * VirtualAlloc region then move around it: ff7_boot.c). */
++/* The heap backend's window: guest [0, 0x6C000000) holds the exe, the arena and the VirtualAlloc region (ff7's
++ * src/host/ff7_layout.h) and FFNx's static block at 0x6B000000; 320 MB of the 2 GB stack region stay for thread
++ * stacks. Where a host hole may go: guest_mem_pick.c, gm_pick_heap_window. */
+ #define HEAP_WINDOW   ((uint64_t)0x6C000000)
+ #define HEAP_GRANULE  PIECE_ALIGN
+ #define HEAP_GRANULES (HEAP_WINDOW / HEAP_GRANULE)
+-#define HEAP_PREF_LO  0x01000000u
+-#define HEAP_PREF_HI  0x33000000u
+-#define HEAP_MIN_HOLE 0x01000000u
+-static const gm_hole k_heap_avoid[] = { { 0x00400000u, 0x00B6F000u },     /* the exe image */
+-                                        { 0x6B000000u, 0x6B010000u } };   /* FFNx's static block */
++/* guest_mem_pick.c: the base in [lo, hi) and its holes, as gm_pick_stack_window. *kept: 1 when every hole is where the
++ * game's memory can go around it; 0 when only a base with one elsewhere was found. Declared here, not in guest_mem_pick.h: the lifted code
++ * includes that header, and its compiled files are kept by the headers' bytes. */
++uint64_t gm_pick_heap_window(const gm_region *map, size_t n, uint64_t lo, uint64_t hi, uint64_t size,
++                             gm_hole *holes, size_t max_holes, size_t *n_holes, int *kept);
+ 
+ enum { BACKEND_NONE, BACKEND_ALIAS, BACKEND_HEAP };
+ static int s_backend;
+@@ -194,7 +192,7 @@ static void *heap_reserve(uint64_t size, uint64_t want_base, uint64_t *granted,
+     gm_hole holes[GUEST_MEM_MAX_HOLES];
+     size_t n = 0, nh = 0;
+     uint64_t base = 0;
+-    int walk_failed = 0, overflow = 0;
++    int walk_failed = 0, overflow = 0, kept = 0;
+     Result walk_rc = 0;
+     uint64_t walk_at = 0;
+     virtmemLock();   /* nothing is logged while it is held: logging goes through fs and the console */
+@@ -211,8 +209,7 @@ static void *heap_reserve(uint64_t size, uint64_t want_base, uint64_t *granted,
+         addr = end;
+     }
+     if (!walk_failed && !overflow) {
+-        base = gm_pick_stack_window(map, n, lo, hi, win, HEAP_PREF_LO, HEAP_PREF_HI, HEAP_MIN_HOLE, k_heap_avoid,
+-                                    sizeof k_heap_avoid / sizeof k_heap_avoid[0], holes, GUEST_MEM_MAX_HOLES, &nh);
++        base = gm_pick_heap_window(map, n, lo, hi, win, holes, GUEST_MEM_MAX_HOLES, &nh, &kept);
+         if (base) s_rv = virtmemAddReservation((void *)base, win);
+     }
+     virtmemUnlock();
+@@ -251,6 +248,8 @@ static void *heap_reserve(uint64_t size, uint64_t want_base, uint64_t *granted,
+     for (size_t i = 0; i < nh; i++)
+         fprintf(stderr, "[guest_mem/nx] heap backend: host hole guest [0x%08X,0x%08X) = host [0x%" PRIx64 ",0x%" PRIx64 ")\n",
+                 holes[i].lo, holes[i].hi, base + holes[i].lo, base + holes[i].hi);
++    if (!kept)
++        fprintf(stderr, "[guest_mem/nx] heap backend: no base keeps the host holes off the part of its usual memory that the game uses\n");
+     return (void *)base;
+ }
+ 
+diff --git a/runtime/recomp32/guest_mem_pick.c b/runtime/recomp32/guest_mem_pick.c
+index 22a1cc3..d93f44b 100644
+--- a/runtime/recomp32/guest_mem_pick.c
++++ b/runtime/recomp32/guest_mem_pick.c
+@@ -108,3 +108,29 @@ uint64_t gm_pick_stack_window(const gm_region *map, size_t n, uint64_t lo, uint6
+         }
+     return 0;
+ }
++
++/* The heap-backed window's places (guest offsets). A save state names guest addresses, so the game's memory lies at the same
++ * ones in every session, while the host's block in the window (the main thread's stack) lies elsewhere in each new process.
++ * So a hole keeps off the exe, FFNx's block, the first 300 MB of the arena and the first 32 MB of the VirtualAlloc range
++ * (ff7's src/host/ff7_layout.h: FF7_ARENA_CLEAR, FF7_VM_CLEAR); beyond them the allocators go around it. For one block of
++ * up to 2 MB in a 2 GB region there is always such a base: up to 318 MB of the arena could be kept clear
++ * (tests/nx/test_guest_mem_pick.c). */
++#define HEAP_PREF_LO  0x01000000u
++#define HEAP_PREF_HI  0x33000000u
++#define HEAP_MIN_HOLE 0x01000000u
++
++uint64_t gm_pick_heap_window(const gm_region *map, size_t n, uint64_t lo, uint64_t hi, uint64_t size,
++                             gm_hole *holes, size_t max_holes, size_t *n_holes, int *kept)
++{
++    static const gm_hole avoid[] = { { 0x00400000u, 0x00B6F000u },     /* the exe image */
++                                     { 0x6B000000u, 0x6B010000u },     /* FFNx's static block */
++                                     { 0x33000000u, 0x45C00000u },     /* the arena's first 300 MB */
++                                     { 0x5B000000u, 0x5D000000u } };   /* the VirtualAlloc range's first 32 MB */
++    uint64_t base = gm_pick_stack_window(map, n, lo, hi, size, HEAP_PREF_LO, HEAP_PREF_HI, HEAP_MIN_HOLE, avoid, 4,
++                                         holes, max_holes, n_holes);
++    *kept = base != 0;
++    if (!base)   /* another region, more blocks: the game's memory moves (ff7_boot.c) */
++        base = gm_pick_stack_window(map, n, lo, hi, size, HEAP_PREF_LO, HEAP_PREF_HI, HEAP_MIN_HOLE, avoid, 2,
++                                    holes, max_holes, n_holes);
++    return base;
++}
+diff --git a/runtime/recomp32/guest_mem_posix.c b/runtime/recomp32/guest_mem_posix.c
+index b9aa667..d42be1c 100644
+--- a/runtime/recomp32/guest_mem_posix.c
++++ b/runtime/recomp32/guest_mem_posix.c
+@@ -2,6 +2,7 @@
+ #ifndef RECOMP_FLAT_MEMORY
+ #include "guest_mem.h"
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <unistd.h>
+ #include <sys/mman.h>
+ #ifdef __APPLE__
+@@ -59,15 +60,48 @@ static void *reserve_range(uint64_t size, uint64_t want_base)
+     return p;
+ }
+ 
++/* FF7_TEST_GUEST_HOLE=<lo>-<hi>[,<lo>-<hi>...] (hex guest offsets; tests on a host only, this file is in no console build): the
++ * window as Horizon's heap backend has it, 0x6C000000 bytes and no guard, with these host holes in it. */
++static gm_hole s_test_hole[GUEST_MEM_MAX_HOLES];
++static size_t s_ntest_hole;
++static int test_holes(void)
++{
++    const char *e = getenv("FF7_TEST_GUEST_HOLE");
++    s_ntest_hole = 0;
++    while (e && *e) {
++        unsigned lo, hi;
++        int n = 0;
++        if (s_ntest_hole == GUEST_MEM_MAX_HOLES || sscanf(e, "%x-%x%n", &lo, &hi, &n) != 2 || hi <= lo || (e[n] && e[n] != ',')) {
++            fprintf(stderr, "[guest_mem] FF7_TEST_GUEST_HOLE: not <lo>-<hi>[,...]: %s\n", e);
++            return -1;
++        }
++        s_test_hole[s_ntest_hole].lo = lo;
++        s_test_hole[s_ntest_hole++].hi = hi;
++        e += n + (e[n] == ',');
++    }
++    return 0;
++}
++
+ /* The window as asked, with its guard (2 * size) when *guard_ok asks for one. */
+ void *guest_mem_os_reserve(uint64_t size, uint64_t want_base, uint64_t *granted, int *guard_ok)
+ {
++    if (test_holes()) return 0;
++    if (s_ntest_hole) {
++        fprintf(stderr, "[guest_mem] test: FF7_TEST_GUEST_HOLE=%s\n", getenv("FF7_TEST_GUEST_HOLE"));
++        if (size > 0x6C000000ull) size = 0x6C000000ull;
++        *guard_ok = 0;
++    }
+     void *p = reserve_range(*guard_ok ? 2 * size : size, want_base);
+     if (p) *granted = size;
+     return p;
+ }
+ 
+-size_t guest_mem_os_holes(gm_hole *out, size_t max) { (void)out; (void)max; return 0; }
++size_t guest_mem_os_holes(gm_hole *out, size_t max)
++{
++    size_t i = 0;
++    for (; i < s_ntest_hole && i < max; i++) out[i] = s_test_hole[i];
++    return i;
++}
+ 
+ const char *guest_mem_os_backend(void) { return "posix"; }
+ 
+diff --git a/runtime/win32hle/guest_alloc.c b/runtime/win32hle/guest_alloc.c
+index e0802e5..38c7439 100644
+--- a/runtime/win32hle/guest_alloc.c
++++ b/runtime/win32hle/guest_alloc.c
+@@ -50,6 +50,11 @@ static ga_free *g_free;           /* address-ordered free ranges (host memory, n
+ static int      g_free_n, g_free_cap;
+ static uint32_t g_arena_lo, g_arena_hi;
+ static uint64_t g_live;
++#define GA_HELD_MAX 16
++static ga_free  g_held[GA_HELD_MAX];   /* the host's own ranges in the arena, ascending: in no free range and no block */
++static int      g_held_n;
++static uint32_t g_top;            /* the end of the highest block ever handed out (0: none) */
++static uint32_t g_largest;        /* the largest block ever handed out */
+ #ifdef GA_COMMIT_STEP
+ static uint32_t g_commit_hi;      /* base-offset: guest [g_arena_lo, g_commit_hi) is committed */
+ #endif
+@@ -67,9 +72,15 @@ static int ga_commit_to(uint32_t end) {
+     uint64_t to = (uint64_t)g_arena_lo
+                 + ((uint64_t)end - g_arena_lo + GA_COMMIT_STEP - 1) / GA_COMMIT_STEP * GA_COMMIT_STEP;
+     if (to > g_arena_hi) to = g_arena_hi;
+-    if (guest_mem_commit(g_commit_hi, (uint32_t)to)) {
+-        fprintf(stderr, "[guest_alloc] cannot commit the arena [0x%08X,0x%08X)\n", g_commit_hi, (uint32_t)to);
+-        return -1;
++    uint32_t at = g_commit_hi;
++    for (int i = 0; i <= g_held_n; i++) {   /* up to each held range, on after it */
++        const uint32_t stop = i < g_held_n && g_held[i].addr < to ? g_held[i].addr : (uint32_t)to;
++        if (stop > at && guest_mem_commit(at, stop)) {
++            fprintf(stderr, "[guest_alloc] cannot commit the arena [0x%08X,0x%08X)\n", at, stop);
++            return -1;
++        }
++        if (i == g_held_n || g_held[i].addr >= to) break;
++        if (g_held[i].addr + g_held[i].size > at) at = g_held[i].addr + g_held[i].size;
+     }
+     g_commit_hi = (uint32_t)to;
+ #else
+@@ -151,6 +162,38 @@ static void ga_insert_free(uint32_t addr, uint32_t size) {
+     }
+ }
+ 
++/* The held range [a, a+size) out of the free range it lies in. -1: it does not lie in one. */
++static int ga_carve(uint32_t a, uint32_t size) {
++    int i = 0;
++    while (i < g_free_n && a - g_free[i].addr >= g_free[i].size) i++;
++    if (i == g_free_n || g_free[i].size - (a - g_free[i].addr) < size) return -1;
++    const uint32_t lo = g_free[i].addr, end = lo + g_free[i].size;
++    memmove(&g_free[i], &g_free[i + 1], sizeof *g_free * (size_t)(g_free_n - i - 1));
++    g_free_n--;
++    if (a > lo) ga_insert_free(lo, a - lo);
++    if (end > a + size) ga_insert_free(a + size, end - a - size);
++    return 0;
++}
++
++int guest_alloc_hold(uint32_t lo, uint32_t hi) {
++    pthread_mutex_lock(&g_ga_lock);
++    int ok = hi > lo && !((lo | hi) & 0xFFFu) && g_held_n < GA_HELD_MAX && !g_live;
++#ifdef GA_COMMIT_STEP
++    ok = ok && lo >= g_commit_hi;
++#endif
++    ok = ok && ga_carve(lo, hi - lo) == 0;
++    if (ok) {
++        int i = g_held_n++;
++        for (; i > 0 && g_held[i - 1].addr > lo; i--) g_held[i] = g_held[i - 1];
++        g_held[i].addr = lo;
++        g_held[i].size = hi - lo;
++    }
++    pthread_mutex_unlock(&g_ga_lock);
++    if (ok) fprintf(stderr, "[guest_alloc] [0x%08X,0x%08X) is the host's: never handed out, never committed\n", lo, hi);
++    else fprintf(stderr, "[guest_alloc] cannot leave [0x%08X,0x%08X) to the host: it is not free arena\n", lo, hi);
++    return ok ? 0 : -1;
++}
++
+ static uint32_t ga_take(uint32_t need) {
+     for (int i = 0; i < g_free_n; i++) {
+         if (g_free[i].size >= need) {
+@@ -188,6 +231,8 @@ static void *ga_alloc_locked(size_t n, int zero) {
+     h->size = need;
+     h->magic = GA_MAGIC;
+     g_live += need;
++    if (a + need > g_top) g_top = a + need;
++    if (need > g_largest) g_largest = need;
+     void *p = (uint8_t *)h + GA_HDR;
+     if (zero) memset(p, 0, need - GA_HDR);
+     return p;
+@@ -201,11 +246,26 @@ static ga_hdr *ga_header(void *p) {
+     return h;
+ }
+ 
++/* No block for the caller: said, with no lock held. */
++static void *ga_none(size_t n) {
++    uint32_t biggest = 0;
++    pthread_mutex_lock(&g_ga_lock);
++    const int arena = g_arena_hi != 0;
++    const uint64_t live = g_live;
++    const uint32_t size = g_arena_hi - g_arena_lo;
++    for (int i = 0; i < g_free_n; i++) if (g_free[i].size > biggest) biggest = g_free[i].size;
++    pthread_mutex_unlock(&g_ga_lock);
++    if (!arena) return NULL;
++    fprintf(stderr, "[guest_alloc] no room for %llu bytes: %llu MB of the %u MB arena in use, the largest free block has %u bytes\n",
++            (unsigned long long)n, (unsigned long long)(live >> 20), size >> 20, biggest);
++    return NULL;
++}
++
+ void *guest_malloc(size_t n) {
+     pthread_mutex_lock(&g_ga_lock);
+     void *p = ga_alloc_locked(n, 0);
+     pthread_mutex_unlock(&g_ga_lock);
+-    return p;
++    return p ? p : ga_none(n);
+ }
+ 
+ void *guest_calloc(size_t count, size_t n) {
+@@ -213,7 +273,7 @@ void *guest_calloc(size_t count, size_t n) {
+     pthread_mutex_lock(&g_ga_lock);
+     void *p = ga_alloc_locked(count * n, 1);
+     pthread_mutex_unlock(&g_ga_lock);
+-    return p;
++    return p ? p : ga_none(count * n);
+ }
+ 
+ void guest_free(void *p) {
+@@ -253,6 +313,10 @@ void *guest_realloc(void *p, size_t n) {
+ }
+ 
+ uint64_t guest_alloc_live_bytes(void) { return g_live; }
++void guest_alloc_most(uint32_t *top, uint32_t *largest) {   /* no lock: for a line on the way out, where nothing may wait */
++    if (top) *top = g_top ? g_top - g_arena_lo : 0;
++    if (largest) *largest = g_largest;
++}
+ /* Save states: the arena's bookkeeping is host memory, so a restored arena needs its free
+  * list restored with it. Hold the lock across a capture or a restore so no other thread
+  * allocates in between. */
+@@ -260,8 +324,29 @@ void guest_alloc_lock(void)   { pthread_mutex_lock(&g_ga_lock); }
+ void guest_alloc_unlock(void) { pthread_mutex_unlock(&g_ga_lock); }
+ void guest_alloc_arena(uint32_t *lo, uint32_t *hi) { if (lo) *lo = g_arena_lo; if (hi) *hi = g_arena_hi; }
+ uint32_t guest_alloc_free_ranges(uint32_t *pairs, uint32_t max) {   /* (addr, size) pairs; caller holds the lock */
+-    for (uint32_t i = 0; i < (uint32_t)g_free_n && i < max; i++) { pairs[2 * i] = g_free[i].addr; pairs[2 * i + 1] = g_free[i].size; }
+-    return (uint32_t)g_free_n;
++    if (!g_held_n) {
++        for (uint32_t i = 0; i < (uint32_t)g_free_n && i < max; i++) { pairs[2 * i] = g_free[i].addr; pairs[2 * i + 1] = g_free[i].size; }
++        return (uint32_t)g_free_n;
++    }
++    /* the held ranges among them, as the free memory they would be without the host */
++    uint32_t n = 0, lo = 0, end = 0;
++    for (int f = 0, h = 0; f < g_free_n || h < g_held_n; ) {
++        const ga_free r = h == g_held_n || (f < g_free_n && g_free[f].addr < g_held[h].addr) ? g_free[f++] : g_held[h++];
++        if (end && r.addr == end) { end += r.size; continue; }
++        if (end) { if (n < max) { pairs[2 * n] = lo; pairs[2 * n + 1] = end - lo; } n++; }
++        lo = r.addr; end = r.addr + r.size;
++    }
++    if (n < max) { pairs[2 * n] = lo; pairs[2 * n + 1] = end - lo; }
++    return n + 1;
++}
++int guest_alloc_fits(const uint32_t *pairs, uint32_t n) {
++    for (int h = 0; h < g_held_n; h++) {
++        uint32_t i = 0;
++        while (i < n && !(pairs[2 * i] <= g_held[h].addr &&
++                          (uint64_t)pairs[2 * i] + pairs[2 * i + 1] >= (uint64_t)g_held[h].addr + g_held[h].size)) i++;
++        if (i == n) return 0;
++    }
++    return 1;
+ }
+ void guest_alloc_set_free_ranges(const uint32_t *pairs, uint32_t n, uint64_t live) {   /* caller holds the lock */
+     if ((int)n > g_free_cap) {
+@@ -271,10 +356,13 @@ void guest_alloc_set_free_ranges(const uint32_t *pairs, uint32_t n, uint64_t liv
+     for (uint32_t i = 0; i < n; i++) { g_free[i].addr = pairs[2 * i]; g_free[i].size = pairs[2 * i + 1]; }
+     g_free_n = (int)n;
+     g_live = live;
++    for (int h = 0; h < g_held_n; h++)
++        if (ga_carve(g_held[h].addr, g_held[h].size)) ga_die("the restored arena has memory in use over the host's", g_held[h].addr);
+     /* every byte outside the free list is a live block, so must be committed: up to the start
+      * of the last free range when it runs to the arena's end, else the whole arena */
+     uint32_t top = (n && pairs[2 * (n - 1)] + pairs[2 * (n - 1) + 1] == g_arena_hi) ? pairs[2 * (n - 1)] : g_arena_hi;
+     if (ga_commit_to(top)) ga_die("cannot commit the restored arena up to", top);
++    if (top > g_top) g_top = top;
+ }
+ 
+ int guest_alloc_is_guest(const void *p) {
+diff --git a/runtime/win32hle/guest_alloc.h b/runtime/win32hle/guest_alloc.h
+index 3ccafc1..9913038 100644
+--- a/runtime/win32hle/guest_alloc.h
++++ b/runtime/win32hle/guest_alloc.h
+@@ -26,8 +26,18 @@ void  *guest_realloc(void *p, size_t n);
+ void   guest_free(void *p);
+ size_t guest_msize(void *p);                 /* usable size of a block; 0 on 32-bit hosts */
+ uint64_t guest_alloc_live_bytes(void);
++/* The most the arena was ever used: the end of its highest block, from its start (what first fit needs of it), and the
++ * largest block. Bytes. */
++void   guest_alloc_most(uint32_t *top, uint32_t *largest);
++/* [lo, hi) of the arena is the host's (a block of its own inside the guest window): never handed out, never committed.
++ * Before the first block, above what guest_alloc_init committed; page-aligned; at most 16. 0 on success, -1 (said) when
++ * it is not free arena. */
++int    guest_alloc_hold(uint32_t lo, uint32_t hi);
+ int    guest_alloc_is_guest(const void *p);  /* 1 if p is guest-addressable */
+-/* Save states (the free list is host memory). The two range calls need the lock held. */
++/* Save states (the free list is host memory). The two range calls need the lock held. The list does not show the held
++ * ranges: they count as free, so it is the same in a session that holds others or none. guest_alloc_fits: every held
++ * range lies in free memory of such a list (else it cannot be set here); held ranges never change, so no lock. */
++int      guest_alloc_fits(const uint32_t *pairs, uint32_t n);
+ void     guest_alloc_lock(void);
+ void     guest_alloc_unlock(void);
+ void     guest_alloc_arena(uint32_t *lo, uint32_t *hi);

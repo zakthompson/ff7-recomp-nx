@@ -52,6 +52,11 @@ There are 10 slots. The in-game buttons use the *current* slot.
   back to English to load it.` and plays on (ff7.log: `[savestate] refused: made in English
   (menu_us.lgp), the game runs in Français (menu_fr.lgp)`).
 
+- A state names the game's memory by address, so it only loads where that memory lies at the same place. On both consoles it always does, but
+  for two cases, each with its own message: `it was made with another memory layout` (a console whose memory leaves no room for the usual
+  one), and on Switch 1 `it needs memory that is taken in this session; close the software, start it again and load it` (a game that used more than
+  300 MB of its own memory).
+
 Files:
 - Slots are `files/savestates/slot01.ff7s` .. `slot10.ff7s`, about 3 MB each (deflated).
 - The previous version of a slot is kept as `slotNN.ff7s.bak`.
