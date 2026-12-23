@@ -330,12 +330,25 @@ enum { NX_HEAP_PLACE_BELOW, NX_HEAP_PLACE_OWN, NX_HEAP_PLACE_ABOVE };
 int nx_heap_place(uint64_t addr, uint64_t size, uint64_t lo, uint64_t hi);
 
 /* ---- the free memory in newlib's malloc, without walking all of it (Switch 1; nx_heap.c) ----
- * av is newlib's __malloc_av_ (mallocr.c, from dlmalloc 2.6): 128 bins of free chunks, each a ring through fd and bk with the
- * bin itself as its end, the larger chunks in the higher bins; bin 0 names the chunk at the heap's end. mallinfo() adds up all
- * of them. Here the largest come first, and it stops at `enough` bytes or after `most` chunks: what is left out is smaller
- * than anything counted. So the return value is at least `enough`, or at most the free bytes there are. *seen: the chunks
- * looked at. The caller holds malloc's lock. */
-uint64_t nx_newlib_free(void *const *av, uint64_t enough, unsigned most, unsigned *seen);
+ * bins is newlib's __malloc_av_ (mallocr.c, from dlmalloc 2.6): 128 bins of free chunks, each a ring through fd and bk with the
+ * bin itself as its end. Bin 0 names the chunk at the heap's end. Bin 1 is no size: it holds what was left when malloc last
+ * cut a chunk, however big, and the next requests are cut from it. In the others the larger chunks lie in the higher bins, and
+ * within a bin fd goes from the largest down. mallinfo() adds up all of them. Here: the chunk at the end, bin 1, then from the
+ * largest down, until there are `enough` bytes or `most` chunks were looked at. So the return value is at least `enough`, or
+ * at most the free bytes there are; short of them by whatever lies beyond the first `most` chunks, each of them no larger than the last
+ * one counted. *seen: the chunks looked at. The caller holds malloc's lock. */
+uint64_t nx_newlib_free(void *const *bins, uint64_t enough, unsigned most, unsigned *seen);
+
+typedef struct nx_newlib {
+    void (*lock)(void), (*unlock)(void);   /* malloc's */
+    char *(*heap_end)(void);               /* sbrk(0): it writes the end it has read back, so only under malloc's lock, or a malloc that
+                                            * grows the heap meanwhile is undone, and the next ones return NULL */
+    const char *limit;                     /* how far the heap can grow */
+    void *const *bins;                     /* NULL: not to be looked at */
+} nx_newlib;
+/* The free bytes of the heap: what it never grew into, then nx_newlib_free. One moment's: malloc's lock is held from the first to the last,
+ * and nothing else is called meanwhile. */
+uint64_t nx_newlib_look(const nx_newlib *h, uint64_t enough, unsigned most);
 
 /* The one-shot test crash (S1c, Q-S1c-1): config/test_crash_once.txt's text (n bytes, need not end in 0) gives the
  * seconds after the first drawn frame: a whole number, leading and trailing white space allowed. Empty, anything

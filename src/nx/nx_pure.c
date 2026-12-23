@@ -954,18 +954,29 @@ unsigned nx_test_crash_seconds(const char *text, size_t n)
 /* ---- newlib's free chunks (nx_heap.c) ---- */
 typedef struct nl_chunk { size_t prev_size, size; struct nl_chunk *fd, *bk; } nl_chunk;   /* size's low bits are flags */
 
-uint64_t nx_newlib_free(void *const *av, uint64_t enough, unsigned most, unsigned *seen)
+uint64_t nx_newlib_free(void *const *bins, uint64_t enough, unsigned most, unsigned *seen)
 {
-    uint64_t sum = ((const nl_chunk *)av[2])->size & ~(uint64_t)3;
+    uint64_t sum = ((const nl_chunk *)bins[2])->size & ~(uint64_t)3;
     unsigned n = 1;
-    for (int i = 127; i > 0 && sum < enough; i--) {
-        const nl_chunk *bin = (const nl_chunk *)&av[2 * i];
-        for (const nl_chunk *c = bin->bk; c != bin && sum < enough; c = c->bk) {
+    for (int k = 0; k < 127 && sum < enough; k++) {   /* bin 1, then 127 down to 2 */
+        const nl_chunk *bin = (const nl_chunk *)&bins[2 * (k ? 128 - k : 1)];
+        for (const nl_chunk *c = bin->fd; c != bin && sum < enough; c = c->fd) {
             if (n == most) { *seen = n; return sum; }
             sum += c->size & ~(uint64_t)3;
             n++;
         }
     }
     *seen = n;
+    return sum;
+}
+
+uint64_t nx_newlib_look(const nx_newlib *h, uint64_t enough, unsigned most)
+{
+    unsigned seen;
+    h->lock();
+    const char *end = h->heap_end();
+    uint64_t sum = end != (const char *)-1 && end <= h->limit ? (uint64_t)(h->limit - end) : 0;
+    if (sum < enough && h->bins) sum += nx_newlib_free(h->bins, enough - sum, most, &seen);
+    h->unlock();
     return sum;
 }

@@ -10,6 +10,9 @@
 #include "nx_thread_reg.h"
 #include "nx_rumble.h"
 #include "ff7_pad_capture.h"
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -1747,41 +1750,115 @@ static int test_test_crash_seconds(void)
     return 0;
 }
 
-/* newlib's bins of free chunks (nx_heap.c): the sum of all, or the largest ones within the bound */
+/* newlib's bins of free chunks (nx_heap.c). As newlib keeps them: the larger chunks in the higher bins, each ring falling in size
+ * through fd; bin 1 holds the rest of the chunk malloc last cut, of any size. */
+typedef struct nl_test_chunk { size_t prev_size, size; struct nl_test_chunk *fd, *bk; } nl_test_chunk;
+static void *nl_av[258];
+static nl_test_chunk nl_c[4000];
+static void nl_empty(size_t end)
+{
+    for (int i = 0; i < 128; i++) { nl_test_chunk *b = (nl_test_chunk *)&nl_av[2 * i]; b->fd = b->bk = b; }
+    nl_c[0].size = end | 1;   /* the chunk at the heap's end, with a flag */
+    nl_av[2] = &nl_c[0];
+}
+static void nl_put(int k, int bin, size_t size)   /* _free_r: before the first one through fd that is not larger */
+{
+    nl_test_chunk *b = (nl_test_chunk *)&nl_av[2 * bin], *at = b->fd;
+    while (at != b && at->size > size) at = at->fd;
+    nl_c[k].size = size | (size_t)(rand() & 1);
+    nl_c[k].fd = at; nl_c[k].bk = at->bk; at->bk->fd = &nl_c[k]; at->bk = &nl_c[k];
+}
+static int nl_falling(const void *a, const void *b) { const size_t x = *(const size_t *)a, y = *(const size_t *)b; return x > y ? -1 : x < y; }
 static int test_newlib_free(void)
 {
-    typedef struct chunk { size_t prev_size, size; struct chunk *fd, *bk; } chunk;
-    static void *av[258];
-    static chunk c[4000];
+    unsigned seen;
     srand(9);
-    for (int t = 0; t < 400; t++) {
-        for (int i = 0; i < 128; i++) { chunk *b = (chunk *)&av[2 * i]; b->fd = b->bk = b; }
-        const int n = t % 8 ? rand() % 4000 : rand() % 3;
-        uint64_t all = 0, bin_sum[128] = { 0 };
-        unsigned bin_n[128] = { 0 };
-        c[0].size = (size_t)(rand() % 100000) * 16 | 1;   /* the chunk at the heap's end, with its flags */
-        av[2] = &c[0];
-        all = c[0].size & ~(size_t)3;
-        for (int k = 1; k < n; k++) {
-            const int i = 1 + rand() % 127;
-            chunk *b = (chunk *)&av[2 * i];
-            c[k].size = ((size_t)i << 16) + (size_t)(rand() % 4096) * 16 + (size_t)(rand() & 1);
-            c[k].fd = b->fd; c[k].bk = b; b->fd->bk = &c[k]; b->fd = &c[k];
-            all += c[k].size & ~(size_t)3;
-            bin_sum[i] += c[k].size & ~(size_t)3, bin_n[i]++;
+    for (int t = 0; t < 300; t++) {
+        const size_t end = (size_t)(rand() % 100000) * 16, rest = rand() % 3 ? (size_t)(rand() % 0x1000000) * 16 : 0;
+        const int n = t % 8 ? rand() % 1500 : rand() % 3;
+        static size_t sizes[4000];
+        size_t all = end + rest;
+        nl_empty(end);
+        if (rest) nl_put(1, 1, rest);
+        for (int k = 0; k < n; k++) {
+            const int i = rand() % 4 ? 126 : 2 + rand() % 125;   /* most in the bin for everything over 700 KB */
+            sizes[k] = ((size_t)i << 24) + (size_t)(rand() % 0x100000) * 16;
+            nl_put(k + 2, i, sizes[k]);
+            all += sizes[k];
         }
-        unsigned seen = 0;
-        CHECK(nx_newlib_free(av, UINT64_MAX, ~0u, &seen) == all && seen == (n ? (unsigned)(n > 1 ? n : 1) : 1));
-        const unsigned most = 1 + (unsigned)(rand() % 600);
-        const uint64_t got = nx_newlib_free(av, UINT64_MAX, most, &seen);
-        CHECK(got <= all && seen <= most && (seen == most || got == all));
-        unsigned left = most - 1;   /* whole bins from the largest on: in the sum */
-        uint64_t least = c[0].size & ~(size_t)3;
-        for (int i = 127; i > 0 && bin_n[i] <= left; i--) least += bin_sum[i], left -= bin_n[i];
-        CHECK(got >= least);
-        const uint64_t enough = all ? (uint64_t)rand() * 4096 % all : 0;
-        CHECK(nx_newlib_free(av, enough, ~0u, &seen) >= enough && seen <= (n > 1 ? (unsigned)n : 1));
+        const unsigned there = 1 + (rest != 0) + (unsigned)n;
+        CHECK(nx_newlib_free(nl_av, UINT64_MAX, ~0u, &seen) == all && seen == there);
+        /* within a bound: the end, the rest, and the largest others, to the byte */
+        qsort(sizes, (size_t)n, sizeof *sizes, nl_falling);
+        const unsigned most = 2 + (unsigned)(rand() % 600);
+        size_t want = end + rest;
+        for (unsigned k = 0; k < (unsigned)n && k < most - 1 - (rest != 0); k++) want += sizes[k];
+        CHECK(nx_newlib_free(nl_av, UINT64_MAX, most, &seen) == want && seen == (there < most ? there : most));
+        const uint64_t enough = all ? (uint64_t)rand() * 65536 % all : 0;
+        CHECK(nx_newlib_free(nl_av, enough, ~0u, &seen) >= enough && seen <= there);
     }
+    /* 73 MB left of the chunk malloc last cut, and over 400 small ones in the bins above it */
+    nl_empty(4096);
+    nl_put(1, 1, 73u << 20);
+    for (int k = 2; k < 1200; k++) nl_put(k, 40 + k % 60, 4096);
+    CHECK(nx_newlib_free(nl_av, UINT64_MAX, 400, &seen) == 4096 + (73u << 20) + 398 * 4096 && seen == 400);
+    /* a bin over the bound: its largest count */
+    nl_empty(0);
+    for (int k = 1; k <= 500; k++) nl_put(k, 126, (size_t)(1 + k) << 20);
+    CHECK(nx_newlib_free(nl_av, UINT64_MAX, 101, &seen) == (uint64_t)(501 + 402) * 50 << 20);
+    return 0;
+}
+
+/* The whole look, beside a thread that makes the heap grow: sbrk(0) loads the end and stores it again, so it must not run while malloc does. */
+static pthread_mutex_t nl_mutex = PTHREAD_MUTEX_INITIALIZER;
+static __thread int nl_held;
+static char *_Atomic nl_end;
+static atomic_int nl_unlocked, nl_undone, nl_stop;
+static void nl_lock(void) { pthread_mutex_lock(&nl_mutex); nl_held++; }
+static void nl_unlock(void) { nl_held--; pthread_mutex_unlock(&nl_mutex); }
+static char *nl_sbrk(long n)   /* libsysbase's _sbrk_r */
+{
+    if (!nl_held) nl_unlocked++;
+    char *was = nl_end;
+    sched_yield();
+    nl_end = was + n;
+    return was;
+}
+static char *nl_heap_end(void) { return nl_sbrk(0); }
+static void *nl_grow(void *base)
+{
+    char *mine = base;   /* newlib's: where the chunk at the heap's end stops */
+    for (int i = 0; i < 20000; i++) {
+        nl_lock();
+        if (nl_sbrk(4096) < mine) nl_undone++;   /* _malloc_r then returns NULL */
+        mine += 4096;
+        nl_unlock();
+    }
+    nl_stop = 1;
+    return NULL;
+}
+static int test_newlib_look(void)
+{
+    char *const heap = (char *)0x100000000;   /* addresses only */
+    char *const limit = heap + (200u << 20);
+    nl_empty(64);
+    nl_put(1, 1, 1024);
+    nl_end = heap;
+    nx_newlib h = { nl_lock, nl_unlock, nl_heap_end, limit, nl_av };
+    CHECK(nx_newlib_look(&h, 0, 400) == 200u << 20 && nx_newlib_look(&h, 200u << 20, 400) == 200u << 20 && !nl_held);   /* enough untouched */
+    CHECK(nx_newlib_look(&h, UINT64_MAX, 400) == (200u << 20) + 64 + 1024 && !nl_held);
+    h.bins = NULL;
+    CHECK(nx_newlib_look(&h, UINT64_MAX, 400) == 200u << 20 && !nl_held);
+    h.bins = nl_av;
+    nl_end = (char *)-1;   /* no heap */
+    CHECK(nx_newlib_look(&h, UINT64_MAX, 400) == 64 + 1024 && !nl_held && !nl_unlocked);
+    nl_end = heap;
+    pthread_t th;
+    long looks = 0;
+    CHECK(pthread_create(&th, NULL, nl_grow, heap) == 0);
+    while (!nl_stop) { nx_newlib_look(&h, looks % 2 ? 0 : UINT64_MAX, 400); looks++; }
+    CHECK(pthread_join(th, NULL) == 0);
+    CHECK(looks > 10 && !nl_unlocked && !nl_undone && nl_end == heap + 20000L * 4096);
     return 0;
 }
 
@@ -1792,6 +1869,7 @@ int main(void)
     fails += test_nx_heap_split();
     fails += test_heap_limits();
     fails += test_newlib_free();
+    fails += test_newlib_look();
     fails += test_nx_launch_problem();
     fails += test_nx_launch_refusal();
     fails += test_nx_boot_failure_message();

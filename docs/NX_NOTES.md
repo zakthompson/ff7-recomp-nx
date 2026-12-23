@@ -747,12 +747,15 @@ order, what the look at the ground found). The clouds and the meteor stay with i
   new textures (where FFNx makes a texture from a file or from the game's data). The mod textures that `FF7_TEXKEEP_MB` keeps and nobody
   uses go first, by the same rule (`patches/ffnx/nx-0039`; one line in FFNx.log), and the mesh is looked at again 30 frames later. Too little: the mesh is unloaded there and then, with
   one line, and the next visit loads it. The figure is cheap: on Switch 1 the part of the heap that was never used, and only when that
-  is not enough newlib's free chunks, the largest first and at most 400 of them (`nx_newlib_free`): 0.12 ms by estimate, on the game thread (every
-  30 frames) and the render thread (the driver's pool, every 64 submissions). In a run with four of the tester's mods, traced on the Mac
+  is not enough newlib's free chunks, at most 400 of them (`nx_newlib_look`): the one malloc last cut from (bin 1: often the biggest), then from the
+  largest down. That is 0.12 ms by estimate, on the game thread (every 30 frames) and the render thread (the driver's pool, every 64 submissions).
+  Malloc's lock is held from the reading of the heap's end on: `sbrk(0)` writes the end back, and without the lock it can undo another thread's
+  malloc, after which malloc returns NULL. The figure can only be too low, by the chunks beyond the 400: little while the holes are few, more if there are many
+  large ones. In a run with four of the tester's mods, traced on the Mac
   and laid out by newlib's rules, there were up to 6,500 free chunks (more on the console, whose GPU driver uses the same heap); 401 of 4 KB and more held 75
   of 76 MB. `mallinfo()` looks at every chunk with malloc locked: 16,000 take about 5 ms there by the same estimate (2 ms on the Mac). So the
-  `nx: heap total` line every 10 s uses the short look in play too; outside play and with `FF7_PERF=1` it asks `mallinfo()`, and says how many free chunks
-  there were and how long that took.
+  `nx: heap total` line every 10 s uses the short look in play too (`free at least <n> MB`); outside play and with `FF7_PERF=1` it asks `mallinfo()`, and says
+  how many free chunks there were, how long that took, and what the short look says beside it: near the exact figure, 400 are enough.
 - **Not kept** either: a load in which a mod's mesh file did not open although the mod has it (the card was full, say), or a texture of
   a mod's failed (it did not open, or could not be read or made). Such a mesh has a hole, which may be gone at the next load. A file no
   mod has is no reason; it is missing at every visit.

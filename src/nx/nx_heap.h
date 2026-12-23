@@ -31,9 +31,10 @@ void nx_heap_log_boot(void);
  * newlib's fake heap bounds and mallinfo(). Both nx_heap_log_usage and ff7_platform_stats read it here. */
 void nx_heap_stats(uint64_t *total, uint64_t *free_);
 
-/* Free bytes of the host heap, cheaply: at least `enough`, or (Switch 1) at most what is free, the exact figure less its smallest
- * pieces. Asked in play, by the game and the render thread. Switch 1's mallinfo looks at every free chunk under malloc's lock;
- * here the part the heap never grew into comes first, then the 400 largest chunks (nx_pure.h, nx_newlib_free). */
+/* Free bytes of the host heap, cheaply: at least `enough`, or (Switch 1) at most what is free. Asked in play, by the game and the render
+ * thread. Switch 1's mallinfo looks at every free chunk under malloc's lock; here the part the heap never grew into comes
+ * first, then the chunk malloc last cut from and the largest others, 400 in all (nx_pure.h, nx_newlib_look). What lies beyond them
+ * is missing: little while the holes are few, more when there are many large ones. */
 uint64_t nx_heap_free_at_least(uint64_t enough);
 
 /* The host heap [*lo, *hi): what malloc got at the start (both 0 in a program without nx_entry). Not newlib's
@@ -42,7 +43,7 @@ uint64_t nx_heap_free_at_least(uint64_t enough);
 void nx_heap_own(uint64_t *lo, uint64_t *hi);
 
 /* The heap's total and free bytes, one line. Switch 1: from mallinfo, with the number of free chunks and the time the look took;
- * in play (nx_log_in_play), without FF7_PERF, from nx_heap_free_at_least. */
+ * in play (nx_log_in_play), without FF7_PERF, only "at least", from nx_heap_free_at_least. */
 void nx_heap_log_usage(void);
 
 /* the loader's heap override size, 0 if none */
