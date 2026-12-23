@@ -3,6 +3,9 @@
 What the console has shown us, newest first. Each entry names where it came from: a log, a run,
 a header. `docs/NOTES.md` keeps the Windows/Android history.
 
+Commit hashes and kit names of the Switch 1 work quoted in notes from before 2026-12-23 are from before its branch was rebased onto `nx`.
+That work's FFNx patch `nx-0019` (the renderer per console) is `nx-0043` since then: `nx` has a published `nx-0019` of its own (the trail's probes).
+
 ## Console setup
 
 - **FTP** (2026-12-02, `tools/nx/ftp.py` against the console): the Switch 2 runs an ftpd at
@@ -19,7 +22,10 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   platform's lines, synced per line, on Switch 1 in play every 5 s; at a start, one over 4 MB becomes `nx.prev.log`), `ff7.log` (the game's stdout and stderr; the previous
   run's is `ff7.prev.log`), `crash.txt` (the previous run's error report, when there was one),
   `ff7.crash.log` (the last crashed game run's ff7.log, below), `ff7.closed.log` (the last game run that ended
-  uncleanly without crashing) and the `running` marker while the program runs.
+  uncleanly without crashing) and the `running` marker while the program runs. **FFNx.log is in
+  `sdmc:/ff7-recomp-nx/game/`**, not in `logs/`: FFNx opens it in its working folder (the game
+  folder), as upstream does. The M2 plan's SD layout lists it under `logs/`; the plan is wrong
+  there.
 - **The crashed run's ff7.log (`ff7.crash.log`, 2026-12-16):** ff7.log rotates at each game start and keeps one run
   back, so a crash's log was gone after two starts. The game's redirect (`nx_log_redirect_stdio`) adds an `ff7.log`
   line to the `running` marker; a start that finds the marker (an unclean end) with that line copies ff7.log before
@@ -28,7 +34,10 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   it reads back (`nx_erpt_fields_say_crash`): a report with `CrashReportFlag=true` and this process's ProgramId goes to
   `ff7.crash.log`; an unclean end without one (the game closed from HOME, a hang the player closed, the power cut) to
   `ff7.closed.log`, so it never replaces a real crash's log (Q-DBG-1: a HOME then Close replaced the 20:53 crash's copy
-  before this); erpt:r not answering, to `ff7.crash.log`. Without the marker line (the launcher crashed, or the game
+  before this); erpt:r not answering, to `ff7.crash.log`. **Switch 1:** the system has no error report of our crashes there (Q-S1c-1:
+  `no error report since then` right after one), but the exception handler runs, so its `nx: EXCEPTION` line at the end of nx.log
+  decides (`nx_log_tail_exception`; the line then says `its crash is in nx.log`), and the handler writes what ff7.log still held.
+  A run closed from HOME in play can miss its last 5 s there ("The logs and the card"). Without the marker line (the launcher crashed, or the game
   before its log opened) ff7.log is an older run's: no copy, and both kept files stay.
 - **Debug mode (`FF7_DEBUG=1`, 2026-12-16).** One switch for the crash diagnostics: the launcher's Settings >
   Troubleshooting > Debug mode writes `FF7_DEBUG=1` (or `0`) to `config/env.txt` at Play, beside FF7_BATTLE30 and
@@ -52,6 +61,11 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   callbacks (none run today); the game thread is named `game`, its lifted function and import in the header line.
   Mesa's own threads have no probe: a crash with every probed thread idle points at them. A trail is at most one
   period old; a scope still open in it was entered before the crash and not left.
+  **On Switch 1** the render thread's scopes are bgfx's own (`bgfx/flip`, `CreateTexture`, ...) and one `bgfx:scope` per view;
+  OpenGL ES calls have none. (bgfx makes its two debug-group calls per view with the profiler off too, so it adds none to the driver.) The
+  trail's writer is the one log that goes to the card in play between the 5 s syncs: five small writes a second, never synced,
+  each a turn at the card that a file or a piece of music may wait for. It runs only with Debug mode or `FF7_TRAIL` on. The freeze
+  watcher writes nothing itself (nx_main's pump does), is there only with `FF7_PERF=1`, and ends before the trail at the teardown.
   Reading one: `[n] <name> live|ended ... ev <count> idle <ms>; in: <outer> <ms> > <inner> <ms>; last note "..."; last:
   <newest event first>` (`>` enter, `<` leave, `.` mark). An unnamed thread is shown as `first:<its first scope>`
   (bgfx's render thread: `first:bgfx::renderFrame`). First Mac run (Zak's save, Continue into the field, every
@@ -61,12 +75,11 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   nothing reads before main on the Switch, so a "cannot reserve the guest window" start (Q-DBG-1: twice in one hbmenu
   process, after the game was closed from HOME; a new hbmenu process started fine) logged no cause. FFNx's guest
   static block now points stderr at a memory buffer around `guest_mem_init`; a failure puts that text in nx.log
-  (`[ffnx] guest_mem said: ...`) with the alias region's state (`[ffnx] at the failure: ...`, `nx_alias_region_summary`:
-  SystemResourceSize, the region, its blocks, the largest free range), and every start logs it after the mode line
-  (`nx: guest window reservation (static initialisation): [guest_mem/nx] reserved [...]`). **FFNx.log is in
-  `sdmc:/ff7-recomp-nx/game/`**, not in `logs/`: FFNx opens it in its working folder (the game
-  folder), as upstream does. The M2 plan's SD layout lists it under `logs/`; the plan is wrong
-  there.
+  (`[ffnx] guest_mem said: ...`) with the state of the region the window goes into (`[ffnx] at the failure: ...`,
+  `nx_window_region_summary`: SystemResourceSize, the process's memory, the region, its blocks, the largest free range), and every
+  start logs it after the mode line (`nx: guest window reservation (static initialisation): [guest_mem/nx] reserved [...]`). With the
+  heap backend (Switch 1) the region is the stack region, and the text also has each host hole and what the block's commit said:
+  the kernel heap grows there for the first time, so a console short of memory fails at that step.
 
 ## Testing
 
