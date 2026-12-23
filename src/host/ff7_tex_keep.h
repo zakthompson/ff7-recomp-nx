@@ -186,18 +186,20 @@ static inline int ff7_tex_keep_release(ff7_tex_keep *p, uint16_t handle)
     return 0;
 }
 
-/* Down to the budget: the least recently freed textures (freed before this frame) go, their handles into out (room for
+/* Down to `most` bytes: the least recently freed textures (freed before this frame) go, their handles into out (room for
  * max), to be destroyed; returns how many. */
-static inline int ff7_tex_keep_trim(ff7_tex_keep *p, uint16_t *out, int max)
+static inline int ff7_tex_keep_trim_to(ff7_tex_keep *p, uint64_t most, uint16_t *out, int max)
 {
     int n = 0;
-    while (n < max && p->free_bytes > p->budget) {
+    while (n < max && p->free_bytes > most) {
         const int i = ff7_tex_keep_oldest(p);
         if (i < 0) break;
         out[n++] = ff7_tex_keep_evict(p, i);
     }
     return n;
 }
+
+static inline int ff7_tex_keep_trim(ff7_tex_keep *p, uint16_t *out, int max) { return ff7_tex_keep_trim_to(p, p->budget, out, max); }
 
 /* A frame has gone by: what was freed before it may now be destroyed. */
 static inline void ff7_tex_keep_next_frame(ff7_tex_keep *p)

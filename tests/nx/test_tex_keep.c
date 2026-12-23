@@ -227,6 +227,28 @@ int main(void)
         CHECK(!ff7_tex_keep_make_key(k1, sizeof k1, 0, 1, longp, "game"));   /* too long: not kept */
     }
 
+    /* 2b. memory is short (patches/ffnx/nx-0039): the textures nobody uses go, whatever the budget; held ones and this frame's stay */
+    reset(64);
+    {
+        uint16_t h[4], gone[64];
+        for (int i = 0; i < 4; i++) h[i] = load(menu[i], 0, 1, 2 * MB);
+        game_free(h[0]);
+        game_free(h[1]);
+        frame();
+        game_free(h[2]);                                                      /* in this frame */
+        const int n = ff7_tex_keep_trim_to(&pool, 0, gone, 64);
+        CHECK(n == 2 && gone[0] == h[0] && gone[1] == h[1] && pool.free_bytes == 2 * MB);
+        for (int i = 0; i < n; i++) fake_destroy(gone[i]);
+        CHECK(shows(h[2], 0, 1, menu[2]) && shows(h[3], 0, 1, menu[3]));
+        frame();
+        CHECK(ff7_tex_keep_trim_to(&pool, 0, gone, 64) == 1 && gone[0] == h[2] && pool.free_bytes == 0);
+        fake_destroy(gone[0]);
+        CHECK(load(menu[0], 0, 1, 2 * MB) != 0 && creates == 5);              /* its file is read again, and kept again */
+        for (int i = 0; i < nnext; i++) if (tex[i].alive) game_free((uint16_t)i);
+        shutdown_renderer();
+        end_clean();
+    }
+
     /* 3. a path too long for a key: made and destroyed as stock */
     reset(64);
     {

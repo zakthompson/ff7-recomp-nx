@@ -75,6 +75,18 @@ static int test_room(void)
     m.kept = UINT64_MAX;
     m.free_bytes = INT64_MAX;
     CHECK(ff7_wk_room(&m, 0) == FF7_WK_SHORT_MEMORY, "a mesh of any size");
+
+    /* as the memory runs out, the kept textures go first, by exactly their size, whatever else is there */
+    static const uint64_t meshes[] = { 0, MB(39), MB(200) }, sizes[] = { 1, MB(5), MB(64) }, comings[] = { 0, MB(20) };
+    for (int a = 0; a < 3; a++) for (int b = 0; b < 3; b++) for (int c = 0; c < 2; c++) {
+        const uint64_t mesh_goes = FF7_WK_RESERVE + meshes[a] + comings[c], textures_go = mesh_goes + sizes[b];
+        CHECK(!ff7_wk_textures_go((int64_t)textures_go, meshes[a], sizes[b], comings[c]), "room for all");
+        CHECK(ff7_wk_textures_go((int64_t)textures_go - 1, meshes[a], sizes[b], comings[c]), "a byte less: the textures go");
+        const ff7_wk_memory then = { (int64_t)textures_go - 1, meshes[a], 0, UINT32_MAX };
+        CHECK(ff7_wk_room(&then, comings[c]) == FF7_WK_ROOM, "and the mesh stays");
+    }
+    CHECK(!ff7_wk_textures_go(0, MB(39), 0, 0), "none kept: nothing to give");
+    CHECK(!ff7_wk_textures_go(-1, 0, MB(64), MB(20)), "a platform that cannot tell");
     CHECK(ff7_wk_enough(MB(90), MB(16)) == (int64_t)(FF7_WK_RESERVE + MB(106)) && ff7_wk_enough(UINT64_MAX, 5) == INT64_MAX, "what is asked for");
     /* the answer is the same whether the platform tells all that is free or stops at `enough` */
     for (uint64_t f = 0; f < MB(2048); f += MB(7)) {

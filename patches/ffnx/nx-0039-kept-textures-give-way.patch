@@ -1,0 +1,89 @@
+diff --git a/src/ff7/world/renderer.h b/src/ff7/world/renderer.h
+index 1e0dd7ee..a2218d2c 100644
+--- a/src/ff7/world/renderer.h
++++ b/src/ff7/world/renderer.h
+@@ -73,6 +73,8 @@ namespace ff7::world {
+         void stateLoaded();                                // a save state has replaced the game
+         void checkRoom(uint64_t coming, bool frameEnd);    // a texture is about to be made, or a frame has ended
+         void shutdown();                                   // the renderer's, before bgfx's
++        uint64_t asideBytes() const { return kept.aside ? kept.bytes : 0; }   // FF7Recomp nx-0039: the kept mod textures go first ...
++        void checkRoomLater() { kept.watch = {}; }                            // ... and their memory comes back a few frames later
+ 
+     private:
+         void loadAll();                        // FF7Recomp nx-0031
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index abec2708..b4a0ec9e 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -263,6 +263,44 @@ static void ff7r_tex_keep_trim()
+     }
+ }
+ 
++// FF7Recomp nx-0039: `coming` bytes are about to be made, or a frame has ended. The textures nobody uses and a kept world mesh
++// are never why something else finds no memory (src/host/ff7_world_keep.h): the textures go first
++static void ff7r_check_room(uint64_t coming, bool frameEnd)
++{
++    static ff7_wk_watch watch;
++    static bool said;
++    if (ff7r_tex_keep.free_bytes && ff7_wk_due(&watch, coming, frameEnd))
++    {
++        const uint64_t mesh = ff7::world::worldRenderer.asideBytes(), kept = ff7r_tex_keep.free_bytes;
++        const int64_t left = ff7_platform_mem_free(ff7_wk_enough(ff7_wk_with_textures(mesh, kept), coming));
++        if (ff7_wk_textures_go(left, mesh, kept, coming))
++        {
++            uint16_t gone[32];
++            int n, all = 0;
++            while ((n = ff7_tex_keep_trim_to(&ff7r_tex_keep, 0, gone, 32)) > 0)
++            {
++                for (int i = 0; i < n; i++) ff7r_tex_keep_destroy(gone[i]);
++                all += n;
++            }
++            if (all && !said)
++            {
++                said = true;
++                char line[300];
++                snprintf(line, sizeof(line), "FF7_TEXKEEP_MB: memory is short (%lld MB of the heap are free): the kept textures nobody uses "
++                         "go, %d of them with %.1f MB, and again whenever it is (said once)", (long long)(left >> 20), all,
++                         (kept - ff7r_tex_keep.free_bytes) / 1048576.0);
++                ff7r_fb_keep_say(line);
++            }
++            if (all)   // the mesh is looked at once their memory is back
++            {
++                ff7::world::worldRenderer.checkRoomLater();
++                return;
++            }
++        }
++    }
++    ff7::world::worldRenderer.checkRoom(coming, frameEnd);
++}
++
+ // saveload.cpp's mod texture loads (load_normal_texture, load_animated_texture) come here in place of
+ // load_texture_helper: a free kept texture of exactly this key, else the file loaded as stock and kept for later.
+ uint32_t ff7r_tex_keep_load(char* name, uint32_t* width, uint32_t* height, bool useLibPng, bool isSrgb)
+@@ -1339,7 +1377,7 @@ void Renderer::printMatrix(const char* name, float* mat)
+ bool Renderer::doesItFitInMemory(size_t size)
+ {
+     if (size <= 0) ffnx_glitch("Unexpected texture size while checking if it fits in memory.\n");
+-    ff7::world::worldRenderer.checkRoom(size, false);   // FF7Recomp nx-0031: a kept world mesh makes room for it
++    ff7r_check_room(size, false);   // FF7Recomp nx-0031, nx-0039: what is kept makes room for it
+ 
+     // We need to check this value as much as in real time as possible, to avoid possible crashes
+     GlobalMemoryStatusEx(&last_ram_state);
+@@ -2720,7 +2758,7 @@ void Renderer::ff7rFrame(uint8_t frameFlags, bool held)
+     // FF7Recomp nx-0024: a frame has gone by: the kept mod textures freed before it may now go, down to the budget
+     ff7_tex_keep_next_frame(&ff7r_tex_keep);
+     ff7r_tex_keep_trim();
+-    ff7::world::worldRenderer.checkRoom(0, true);   // FF7Recomp nx-0031: whatever else took the memory
++    ff7r_check_room(0, true);   // FF7Recomp nx-0031, nx-0039: whatever else took the memory
+     FF7R_PERF(ff7r_perf_tex_aside(ff7r_tex_keep.free_bytes));
+     // FF7Recomp nx-0032: last, so that this frame is counted and checked like any other. Nothing has been submitted since
+     if (ff7r_drain) ff7r_ld_wait(ff7r_ask);
+@@ -3517,7 +3555,7 @@ uint32_t Renderer::createTextureLibPng(char* filename, uint32_t* width, uint32_t
+     if (isSrgb) flags |= BGFX_TEXTURE_SRGB;
+     else flags |= BGFX_TEXTURE_NONE;
+ 
+-    ff7::world::worldRenderer.checkRoom(img->m_size, false);   // FF7Recomp nx-0031
++    ff7r_check_room(img->m_size, false);   // FF7Recomp nx-0031, nx-0039
+     ret = bgfx::createTexture2D(
+         img->m_width,
+         img->m_height,

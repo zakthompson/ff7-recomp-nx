@@ -91,6 +91,14 @@ static inline int ff7_wk_room(const ff7_wk_memory *m, uint64_t coming)
     if (m->free_bytes >= 0 && (uint64_t)m->free_bytes < ff7_wk_add(ff7_wk_add(FF7_WK_RESERVE, m->kept), coming)) return FF7_WK_SHORT_MEMORY;
     return (uint64_t)m->handles_left < (uint64_t)m->textures + FF7_WK_HANDLES ? FF7_WK_SHORT_HANDLES : FF7_WK_ROOM;
 }
+/* The kept mod textures (ff7_tex_keep.h: `kept` bytes nobody uses) give way by the same rule, and first: their free bytes count
+ * beside the reserve and what a kept mesh asks for (`mesh`: its bytes while it is kept, else 0). */
+static inline uint64_t ff7_wk_with_textures(uint64_t mesh, uint64_t kept) { return ff7_wk_add(mesh, kept); }
+static inline int ff7_wk_textures_go(int64_t free_bytes, uint64_t mesh, uint64_t kept, uint64_t coming)
+{
+    const ff7_wk_memory m = { free_bytes, ff7_wk_with_textures(mesh, kept), 0, UINT32_MAX };
+    return kept && ff7_wk_room(&m, coming) == FF7_WK_SHORT_MEMORY;
+}
 /* A texture's or a buffer's memory: the driver takes whole pages. */
 static inline uint64_t ff7_wk_pages(uint64_t bytes) { return ff7_wk_add(bytes, 4095) & ~(uint64_t)4095; }
 
