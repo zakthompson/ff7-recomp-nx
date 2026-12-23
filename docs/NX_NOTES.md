@@ -1219,6 +1219,12 @@ deleted by the size limit, and never counted as a file Prepare extracted:
   from .ff7r-sizes, <r> read in <k> read(s) taking <ms> ms, <f> folder(s) listed taking <ms> ms), paused <ms> ms` (the
   head reads' and the listings' times are wall time, the pace's waits in them).
 
+Names in an archive: Prepare writes every entry it plans, so an entry whose name leaves the mod's own folder or cannot be
+a file's is left out when the mods load (`leaves_folder` in mods.cpp: a `..` part with either slash, a `:`, a NUL, an empty
+name, a folder's name): never served, planned or unpacked, with one line per archive (`[mods] <archive>: <n> archive
+file(s) left out: ... (the first: <name>)`). A leading slash is only dropped. A `mod.xml` folder that climbs out of the mod
+is left out too, with its line.
+
 Prepare ("Prepare mods before playing" under Settings > Mod cache) unpacks the files the game would otherwise unpack at
 first use, before the game starts, so no frame pays for an extraction. The budget is the setting, capped at 0.8 x the
 cache's size limit when one is set; the run stops when the card has less than 1 GB free. The mods share the budget

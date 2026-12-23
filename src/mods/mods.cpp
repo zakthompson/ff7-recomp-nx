@@ -60,6 +60,48 @@ std::string norm_key(std::string s) {
     while (!s.empty() && s[0] == '/') s.erase(0, 1);
     return s;
 }
+// An archive entry's (or a mod.xml folder's) name as a path below its folder: '/' separators, no empty and no "." parts,
+// so a leading slash counts for nothing (as in norm_key). Its case is kept.
+std::string clean_rel(const std::string &name) {
+    std::string out;
+    for (size_t i = 0; i <= name.size();) {
+        const size_t j = std::min(name.find_first_of("/\\", i), name.size());
+        if (j > i && !(j == i + 1 && name[i] == '.')) {
+            if (!out.empty()) out += '/';
+            out.append(name, i, j - i);
+        }
+        i = j + 1;
+    }
+    return out;
+}
+// An archive entry's name that is no file inside the mod's own folder: a ".." part (either slash), a ':' (a drive, a
+// device: "sdmc:"), a NUL (the C path would end there), nothing left once cleaned, or a folder's (a slash or "." at the
+// end). Prepare writes every entry it plans below modcache/<mod>/, so such a name could be another file of the card: the
+// player's saves. The launcher's .zip and .7z unpacking refuses the same. Everything else is let through: spaces, any
+// script, dots inside a part ("v1..2").
+bool leaves_folder(const std::string &name) {
+    if (name.find(':') != std::string::npos || name.find('\0') != std::string::npos) return true;
+    size_t last = 0;
+    for (size_t i = 0; i <= name.size();) {
+        const size_t j = std::min(name.find_first_of("/\\", i), name.size());
+        if (j - i == 2 && name.compare(i, 2, "..") == 0) return true;
+        last = i;
+        i = j + 1;
+    }
+    return last == name.size() || name.compare(last, std::string::npos, ".") == 0;
+}
+// A mod.xml folder that climbs out of the mod ("..\\x", "a\\..\\..\\x"); one that comes back inside is the mod's own
+bool climbs_out(const std::string &folder) {
+    int depth = 0;
+    const std::string rel = clean_rel(folder);
+    for (size_t i = 0; i < rel.size();) {
+        const size_t j = std::min(rel.find('/', i), rel.size());
+        depth += rel.compare(i, j - i, "..") == 0 ? -1 : 1;
+        if (depth < 0) return true;
+        i = j + 1;
+    }
+    return false;
+}
 bool is_dir(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0 && (st.st_mode & S_IFDIR); }
 bool is_file(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0 && (st.st_mode & S_IFREG); }
 std::string join(const std::string &a, const std::string &b) {
@@ -210,8 +252,10 @@ void list_names(const std::string &dir, std::vector<std::string> &out) {
 }
 // Case-insensitive directory lookup for folder mods (Android filesystems are case-sensitive,
 // mod.xml folder names are not).
+// A ".." goes back one folder of rel; "" when that would leave base (climbs_out).
 std::string resolve_ci(const std::string &base, const std::string &rel) {
     std::string cur = base;
+    std::vector<size_t> up;                  // cur's length before each folder of rel entered
     size_t i = 0;
     std::string r = rel;
     for (char &c : r) if (c == '\\') c = '/';
@@ -220,7 +264,12 @@ std::string resolve_ci(const std::string &base, const std::string &rel) {
         std::string part = r.substr(i, j == std::string::npos ? std::string::npos : j - i);
         i = j == std::string::npos ? r.size() : j + 1;
         if (part.empty() || part == ".") continue;
-        if (part == "..") { cur = join(cur, part); continue; }
+        if (part == "..") {
+            if (up.empty()) return std::string();
+            cur.resize(up.back());
+            up.pop_back();
+            continue;
+        }
         const DirEnt *hit = nullptr;
         const std::string lp = lower(part);
         for (const DirEnt &e : dir_entries(cur)) {
@@ -228,6 +277,7 @@ std::string resolve_ci(const std::string &base, const std::string &rel) {
             if (!hit && lower(e.name) == lp) hit = &e;
         }
         if (!hit) return std::string();
+        up.push_back(cur.size());
         cur = join(cur, hit->name);
     }
     return cur;
@@ -254,6 +304,7 @@ struct Mod {
     // Where its hext/ files are looked for, in 7th Heaven's order (RuntimeMod.GetOverrides):
     // active Conditionals, active ModFolders, then the mod root (always, unlike files).
     std::vector<std::string> hext_folders;
+    std::set<std::string> left_out;         // an archive's entry names that are no file inside its folder (leave_out)
 };
 
 struct Override {
@@ -290,6 +341,21 @@ bool cond_active(const ConditionalFolder *cf, const std::string &key) {
     return it == cf->conditions.end() || g.vars.eval(it->second.get());
 }
 
+// An archive's entries whose name leaves the mod's folder or cannot be a file's: kept out of the map (add_folder), so
+// they are never served, planned by Prepare or extracted. One line per archive.
+void leave_out(Mod &m) {
+    unsigned n = 0;
+    std::string first;
+    for (const IroArchive::Entry &e : m.iro->entries())
+        if (leaves_folder(e.name)) {
+            if (n++ == 0) first = e.name;
+            m.left_out.insert(e.name);
+        }
+    if (n)
+        std::fprintf(stderr, "[mods] %s: %u archive file(s) left out: a name that leaves the mod's folder or cannot be a file's "
+                             "(the first: %s)\n", m.name.c_str(), n, first.empty() ? "an empty name" : first.c_str());
+}
+
 // Files of one folder of a mod ("" = the mod root) into the map, keyed relative to it.
 void add_folder(int mi, const std::string &folder, const ConditionalFolder *cond = nullptr) {
     Mod &m = *g.mods[mi];
@@ -297,14 +363,17 @@ void add_folder(int mi, const std::string &folder, const ConditionalFolder *cond
     if (m.iro) {
         for (const IroArchive::Entry &e : m.iro->entries()) {
             std::string k = norm_key(e.name);
-            if (fkey.empty() && is_cache_marker(k)) {   // it would land on the cache folder's own marker
+            if (!fkey.empty()) {
+                if (k.size() <= fkey.size() || k.compare(0, fkey.size(), fkey) != 0 || k[fkey.size()] != '/') continue;
+                k.erase(0, fkey.size() + 1);
+            }
+            if (!m.left_out.empty() && m.left_out.count(e.name)) continue;
+            if (is_cache_marker(lower(clean_rel(e.name)))) {   // it would land on the cache folder's own marker
                 std::fprintf(stderr, "[mods] %s: archive entry %s skipped (a name the mod cache keeps for itself)\n",
                              m.name.c_str(), e.name.c_str());
                 continue;
             }
-            if (fkey.empty()) add_override(k, mi, e.name, cond);
-            else if (k.size() > fkey.size() && k.compare(0, fkey.size(), fkey) == 0 && k[fkey.size()] == '/')
-                add_override(k.substr(fkey.size() + 1), mi, e.name, cond);
+            add_override(k, mi, e.name, cond);
         }
     } else {
         std::string dir = fkey.empty() ? m.path : resolve_ci(m.path, folder);
@@ -636,9 +705,7 @@ uint64_t g_cache_stats, g_cache_indexed;
 
 // Where an archive entry's copy goes in the cache: <cache>/<the mod's folder>/<the entry, '/' separators>.
 std::string cache_path(const Mod &m, const std::string &entry) {
-    std::string rel = entry;
-    for (char &c : rel) if (c == '\\') c = '/';
-    return join(join(g.cache, m.cache_dir), rel);
+    return join(join(g.cache, m.cache_dir), clean_rel(entry));
 }
 
 // Steady-clock nanoseconds: Prepare's timers
@@ -892,16 +959,16 @@ void prelist_cache() {
     for (const auto &kv : g.map)
         for (const Override &o : kv.second) {
             const Mod &m = *g.mods[o.mod];
-            const size_t slash = o.file.find_last_of("/\\");
-            if (m.cache_trusted && m.iro && !o.host && slash != std::string::npos) dirs.insert({ o.mod, o.file.substr(0, slash) });
+            if (!m.cache_trusted || !m.iro || o.host) continue;
+            const std::string rel = clean_rel(o.file);
+            const size_t slash = rel.rfind('/');
+            if (slash != std::string::npos) dirs.insert({ o.mod, rel.substr(0, slash) });
         }
     for (const auto &d : dirs) {
         std::string parent = join(g.cache, g.mods[d.first]->cache_dir), rel = d.second;
-        for (char &c : rel) if (c == '\\') c = '/';
         for (size_t i = 0; i < rel.size();) {
             size_t j = rel.find('/', i);
             if (j == std::string::npos) j = rel.size();
-            if (j == i) break;                                         // an empty component: the index cannot answer it
             std::string child = parent + "/" + rel.substr(i, j - i);
             if (seen.insert(child).second) kids[parent].push_back(child);
             parent = std::move(child);
@@ -1957,6 +2024,7 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
         if (lower(p).size() > 4 && lower(p).compare(p.size() - 4, 4, ".iro") == 0) {
             m->iro = std::make_unique<IroArchive>();
             if (!m->iro->open(p)) { std::fprintf(stderr, "[mods] skipped %s: %s\n", p.c_str(), m->iro->error().c_str()); continue; }
+            leave_out(*m);
         } else if (!is_dir(p)) {
             std::fprintf(stderr, "[mods] skipped %s: not found\n", p.c_str());
             continue;
@@ -2151,14 +2219,19 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
         // AppCore Profile.GetRuntime: active Conditionals and ModFolders; the mod root only
         // when it has neither (Wrap.cs). Conditionals come first, as there.
         int folders = 0;
+        auto outside = [&](const std::string &folder) {   // never read from the card beside the mod
+            if (!climbs_out(folder)) return false;
+            std::fprintf(stderr, "[mods] %s: mod.xml's folder %s is outside the mod: left out\n", mod.name.c_str(), folder.c_str());
+            return true;
+        };
         for (const ConditionalFolder &c : mod.info.conditionals) {
-            if (!is_active(c.active_when.get(), opts, g.language)) continue;
+            if (!is_active(c.active_when.get(), opts, g.language) || outside(c.folder)) continue;
             add_folder(mi, c.folder, &c);   // its run-time conditions are checked at each open
             mod.hext_folders.push_back(c.folder);
             folders++;
         }
         for (const ModFolder &f : mod.info.mod_folders) {
-            if (!is_active(f.active_when.get(), opts, g.language)) continue;
+            if (!is_active(f.active_when.get(), opts, g.language) || outside(f.folder)) continue;
             add_folder(mi, f.folder);
             mod.hext_folders.push_back(f.folder);
             folders++;
@@ -2677,8 +2750,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         std::set<std::string> files, want;
         w.dirs.insert("");
         for (const Pick &pk : w.picks) {
-            std::string rel = pk.e->name;
-            for (char &c : rel) if (c == '\\') c = '/';
+            const std::string rel = clean_rel(pk.e->name);
             for (size_t at = rel.find('/'); at != std::string::npos; at = rel.find('/', at + 1)) want.insert(rel.substr(0, at));
         }
         auto list = [&](const std::string &rel) {
@@ -2692,8 +2764,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         for (const std::string &d : want) if (w.dirs.count(d)) list(d);
         for (size_t i = 0; i < w.picks.size(); i++) {
             const Pick &pk = w.picks[i];
-            std::string rel = pk.e->name;
-            for (char &c : rel) if (c == '\\') c = '/';
+            const std::string rel = clean_rel(pk.e->name);
             if (!files.count(rel)) { w.todo[i] = 1; w.queued++; continue; }
             const std::string out = cache_path(m, pk.e->name);
             w.present++;
@@ -2839,8 +2910,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 bool oom = false;
                 std::string out;
                 try {
-                    std::string rel = pk.e->name;
-                    for (char &c : rel) if (c == '\\') c = '/';
+                    const std::string rel = clean_rel(pk.e->name);
                     out = cache_path(m, pk.e->name);
                     const size_t slash = rel.rfind('/');
                     if (slash != std::string::npos) {

@@ -1508,6 +1508,71 @@ static void test_prepare_unreadable(const std::string &dir) {
     fs::remove_all(sd);
 }
 
+// ---- names in an archive and in mod.xml that point outside the mod (the final review's I1)
+// Prepare extracts every entry it plans, so a name that climbs out of the mod's cache folder would be written over the
+// player's own files. Such a name is no override at all: not served, not planned, not extracted; one line per archive.
+// Names that only look unusual (dots inside, spaces, accents, a leading or a forward slash) are served as before.
+static void test_mods_names_outside(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/names", cache = sd + "/modcache", save = sd + "/game/save/save00.ff7";
+    for (int prepare = 0; prepare < 2; prepare++) {                          // first use alone, then Prepare
+        fs::remove_all(sd);
+        fs::remove(dir + "/outside.txt");
+        mkdir_p(sd + "/mods");
+        mkdir_p(sd + "/game/save");
+        { std::ofstream o(save, std::ios::binary); o << "PLAYER SAVE"; }
+        write_iro(sd + "/mods/odd.iro", {
+            { "char\\a.hrc", 0, "plain" }, { "field\\v1..2 beta.bin", 0, "dots" }, { "with space\\b c.bin", 0, "space" },
+            { "music/fwd.ogg", 0, "forward" }, { "\\field\\lead.bin", 0, "leading" }, { "field\\caf\xE9.bin", 0, "accent" },
+            { "..x\\y...bin", 0, "more dots" },
+            { "..\\..\\game\\save\\save00.ff7", 0, "FROM THE MOD" }, { "../../../outside.txt", 0, "OUT" },
+            { "char\\..\\..\\..\\game\\save\\save01.ff7", 0, "FROM THE MOD" }, { "field/..", 0, "x" },
+            { "C:\\drive.bin", 0, "x" }, { "sdmc:/device.bin", 0, "x" }, { std::string("nul\0.bin", 8), 0, "x" },
+            { "", 0, "x" }, { "\\", 0, "x" }, { "folder\\", 0, "" } });
+        write_profile(sd + "/mods/profile.xml", "odd.iro");
+        const std::string logp = sd + "/load.log";
+        CHECK(load_logged(logp, sd + "/mods/profile.xml", cache) == 0);
+        const std::string log = slurp(logp);
+        CHECK(count_of(log, "[mods] odd.iro: ") == 1);
+        CHECK(has(log, "[mods] odd.iro: 10 archive file(s) left out: a name that leaves the mod's folder or cannot be a file's "
+                       "(the first: ..\\..\\game\\save\\save00.ff7)\n"));
+        CHECK(ff7_mods_count() == 7);
+        CHECK(prepare_plan().size() == 7);
+        if (prepare) {
+            ff7_mods_prepare_result r{};
+            int rc = -1;
+            prepare_logged(sd + "/prep.log", prep_opts(1ull << 30), r, &rc);
+            CHECK(rc == 0 && r.planned == 7 && r.extracted == 7 && r.failed == 0);
+            CHECK(exists(cache + "/odd.iro/.ff7r-prepared"));
+        }
+        CHECK(redirect("../../game/save/save00.ff7") == "<none>" && redirect("../../../outside.txt") == "<none>");
+        CHECK(redirect("char/a.hrc") == "plain" && redirect("field/v1..2 beta.bin") == "dots");
+        CHECK(redirect("with space/b c.bin") == "space" && redirect("music/fwd.ogg") == "forward");
+        CHECK(redirect("field/lead.bin") == "leading" && redirect("..x/y...bin") == "more dots");
+        CHECK(redirect("field/caf\xC3\xA9.bin") == "accent");
+        CHECK(slurp(save) == "PLAYER SAVE" && !exists(sd + "/game/save/save01.ff7"));
+        CHECK(!exists(dir + "/outside.txt"));
+        CHECK(cache_files(cache).size() == 7);
+    }
+    // a folder mod whose mod.xml names a folder outside it: that folder is left out (one line); one that stays inside is not
+    mkdir_p(sd + "/mods/secret");
+    mkdir_p(sd + "/mods/fold/alt/field");
+    mkdir_p(sd + "/mods/fold/base");
+    { std::ofstream o(sd + "/mods/secret/s.bin"); o << "secret"; }
+    { std::ofstream o(sd + "/mods/fold/alt/field/in.bin"); o << "inside"; }
+    { std::ofstream o(sd + "/mods/fold/mod.xml"); o << "<ModInfo><Name>F</Name><ModFolder Folder=\"..\\secret\"/>"
+        "<Conditional Folder=\"base\\..\\..\\secret\"/><ModFolder Folder=\"base\\..\\alt\"/></ModInfo>"; }
+    write_profile(sd + "/mods/profile.xml", "fold");
+    CHECK(load_logged(sd + "/fold.log", sd + "/mods/profile.xml", cache) == 0);
+    const std::string log = slurp(sd + "/fold.log");
+    CHECK(has(log, "[mods] fold: mod.xml's folder ..\\secret is outside the mod: left out\n"));
+    CHECK(has(log, "[mods] fold: mod.xml's folder base\\..\\..\\secret is outside the mod: left out\n"));
+    CHECK(count_of(log, " is outside the mod: left out") == 2);
+    CHECK(redirect("s.bin") == "<none>" && redirect("field/in.bin") == "inside" && ff7_mods_count() == 1);
+    fs::remove_all(sd);
+    fs::remove(dir + "/outside.txt");
+}
+
 // ---- S1c Task 17: each mod cache folder's .ff7r-sizes, the LZMA heads' unpacked sizes kept per copy of the archive
 // FNV-1a 64 (mods.cpp's Fnv), and a little-endian field of a sizes file
 static uint64_t fnv64(const std::string &d, size_t from) {
@@ -2251,6 +2316,7 @@ int main(int argc, char **argv) {
     test_evict_missing_file(dir);
     test_prepare_plan_refusals(dir);
     test_prepare_unreadable(dir);
+    test_mods_names_outside(dir);
     test_prepare_sizes_file(dir);
     test_prepare_sizes_stamp_changed(dir);
 #endif
