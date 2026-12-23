@@ -64,7 +64,9 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
  * the size at its head, an LZS entry stored in over 64 MB / 144 * 17 bytes (its worst ratio). So is an entry that cannot
  * be read (said at each run). A path ff7_mods_redirect never serves from a mod (FFNx's field shadow shaders; its post
  * shaders while kept) is never planned. The card's free space less reserve_bytes is the other limit: reached, the run
- * stops (space_stop: no entry starts after it; those being extracted finish). An entry always runs when no other is
+ * stops (space_stop: no entry starts after it; those being extracted finish). The card is asked for it once the stale
+ * folders are emptied, then every 256 files or 256 MB (every 16 files with under 64 MB to go) and before a stop: files
+ * take whole clusters, so many small ones take far more room than their bytes. An entry always runs when no other is
  * being extracted, whatever its size.
  * The fast path: a hash of the run's inputs (the format, the budget after the cap, reserve_bytes, FFNx's post shaders
  * kept or not, and each archive mod in the profile's order with its archive's stamp line and its plan's rows: names,
@@ -132,7 +134,7 @@ typedef struct ff7_mods_prepare_progress { unsigned files_done, files_total; uns
  * extract_done counts as bytes_done does (an entry dealt with, whatever became of it; a stored copy in 1 MB pieces). */
 typedef struct ff7_mods_prepare_opts {
     unsigned long long budget_bytes;      /* the setting's bytes (Task 7); 0: plan and report only */
-    unsigned long long reserve_bytes;     /* free space kept (default 1 GiB; statvfs on the cache) -- 0: the default */
+    unsigned long long reserve_bytes;     /* free space kept on the card (default 1 GiB) -- 0: the default */
     int (*cancelled)(void *ctx);          /* polled between entries and every 1 MB */
     void (*progress)(const ff7_mods_prepare_progress *p, void *ctx);   /* at most every 250 ms, and at the end */
     void *ctx;
@@ -179,6 +181,8 @@ unsigned long long ff7_mods_cache_bytes(void);
 void ff7_mods_cache_lookups(unsigned long long *stats, unsigned long long *indexed);
 /* Tests: replaces the probe the load makes for a cache folder whose stamp cannot be read (1: a folder; NULL: stat). */
 void ff7_mods_test_folder_probe(int (*probe)(const char *path));
+/* Tests: replaces the free space ff7_mods_prepare reads (bytes on the card holding path, -1: unknown; NULL: the real). */
+void ff7_mods_test_free_bytes(long long (*probe)(const char *path));
 
 /* Load the profile and report, as JSON (malloc'd; free it), the game files two enabled mods
  * both replace (the one earlier in the profile wins) and the mods' <Compatibility> Forbid /

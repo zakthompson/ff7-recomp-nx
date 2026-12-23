@@ -817,6 +817,89 @@ static void write_iro(const std::string &path, const std::vector<IroEntry> &entr
 static void write_profile(const std::string &path, const char *mod) {
     std::ofstream(path) << "<Profile Language=\"en\"><Mod Path=\"" << mod << "\"/></Profile>";
 }
+// ---- the free space kept by asking the card (the final review's I4 and M2)
+// A made-up card: every file takes whole clusters, so many small files take far more room than their bytes. It counts
+// what is really in the cache folder, and how often it was asked.
+struct FakeCard { std::string cache; long long size, cluster; int asked; };
+static FakeCard g_card;
+static long long card_free(const char *) {
+    namespace fs = std::filesystem;
+    g_card.asked++;
+    long long used = 0;
+    std::error_code ec;
+    // (other workers rename their .part files meanwhile: a file gone since it was listed takes its cluster all the same)
+    for (auto it = fs::recursive_directory_iterator(g_card.cache, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        std::error_code e;
+        if (it->is_directory(e)) continue;
+        const uintmax_t bytes = fs::file_size(it->path(), e);
+        used += std::max<long long>(1, ((e ? 0 : (long long)bytes) + g_card.cluster - 1) / g_card.cluster) * g_card.cluster;
+    }
+    return g_card.size - used;
+}
+// 1500 files of 100 bytes on 128 KB clusters (188 MB of card for 0.15 MB of bytes), 400 MB free, 300 MB to keep: stopped at the
+// reserve, not when the bytes add up; the card is asked every 256 files at least. Then the same with room for all of them.
+static void test_prepare_keeps_free_space(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/card", cache = sd + "/modcache", prof = sd + "/mods/profile.xml";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods");
+    std::vector<IroEntry> es;
+    for (int i = 0; i < 1500; i++) es.push_back({ "f\\n" + std::to_string(i) + ".bin", 0, std::string(100, 'x') });
+    write_iro(sd + "/mods/many.iro", es);
+    write_profile(prof, "many.iro");
+    const long long MB = 1 << 20;
+    ff7_mods_prepare_opts o = prep_opts(1ull << 40);
+    o.reserve_bytes = 300 * MB;
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    for (const char *threads : { "1", "3" }) {
+        setenv_("FF7_PREPARE_THREADS", threads);
+        fs::remove_all(cache);
+        CHECK(load_logged(sd + "/load.log", prof, cache) == 0);
+        g_card = { cache, 400 * MB, 128 * 1024, 0 };
+        ff7_mods_test_free_bytes(card_free);
+        const std::string log = prepare_logged(sd + "/prep.log", o, r, &rc);
+        CHECK(rc == 0 && r.space_stop == 1 && r.failed == 0 && !r.cancelled);
+        CHECK(count_of(log, "stopped: card nearly full") == 1);
+        const int asked = g_card.asked;
+        const long long left = card_free("");
+        CHECK(left >= 300 * MB - 16 * 128 * 1024);                           // at most a short round's clusters below it
+        CHECK(left <= 301 * MB && r.extracted >= 790 && asked >= 4);          // and all the room there was is used
+        CHECK(!exists(cache + "/many.iro/.ff7r-prepared"));
+        // more room made meanwhile (the player deleted something): the next run goes on to the end
+        g_card.size = 800 * MB;
+        g_card.asked = 0;
+        prepare_logged(sd + "/prep2.log", o, r, &rc);
+        CHECK(rc == 0 && !r.space_stop && r.present + r.extracted == 1500);
+        CHECK(g_card.asked >= 700 / 256 && g_card.asked <= 700 / 256 + 4);  // not once per file
+        ff7_mods_test_free_bytes(nullptr);
+    }
+    setenv_("FF7_PREPARE_THREADS", "");
+    // by bytes too: 14 stored files of 40 MB would be one round of 256 files; asked every 256 MB
+    fs::remove_all(cache);
+    es.clear();
+    for (int i = 0; i < 14; i++) es.push_back({ "b" + std::to_string(i) + ".bin", 0, std::string(40u << 20, 'y') });
+    write_iro(sd + "/mods/many.iro", es);
+    CHECK(load_logged(sd + "/load3.log", prof, cache) == 0);
+    g_card = { cache, 4096 * MB, 128 * 1024, 0 };
+    ff7_mods_test_free_bytes(card_free);
+    prepare_logged(sd + "/prep3.log", o, r, &rc);
+    CHECK(rc == 0 && r.extracted == 14 && !r.space_stop && g_card.asked == 2);
+    // M2: a stale folder's room counts once it is gone: a card whose free space is only made by the emptying
+    es.clear();
+    es.push_back({ "new.bin", 0, std::string(5u << 20, 'n') });
+    ff7_mods_load(nullptr, nullptr);
+    write_iro(sd + "/mods/many.iro", es);                                     // the archive replaced: its old folder is stale
+    fs::last_write_time(sd + "/mods/many.iro", fs::last_write_time(sd + "/mods/many.iro") + std::chrono::seconds(5));
+    CHECK(load_logged(sd + "/load4.log", prof, cache) == 0);
+    g_card.size = 800 * MB;                                                   // 240 free now, 800 once emptied
+    prepare_logged(sd + "/prep4.log", o, r, &rc);
+    CHECK(rc == 0 && r.wiped == 1 && r.extracted == 1 && !r.space_stop);
+    ff7_mods_test_free_bytes(nullptr);
+    ff7_mods_load(nullptr, nullptr);
+    fs::remove_all(sd);
+}
+
 // LZS's worst ratio (lzs.c): a flag byte of 8 references, each 18 bytes from 2: 17 stored bytes give 144
 static std::string lzs_worst(size_t groups) {
     std::string g(1, '\0');
@@ -2316,6 +2399,7 @@ int main(int argc, char **argv) {
     test_evict_missing_file(dir);
     test_prepare_plan_refusals(dir);
     test_prepare_unreadable(dir);
+    test_prepare_keeps_free_space(dir);
     test_mods_names_outside(dir);
     test_prepare_sizes_file(dir);
     test_prepare_sizes_stamp_changed(dir);

@@ -1254,8 +1254,12 @@ std::vector<std::vector<const IroArchive::Entry *>> prepare_plan_locked() {
     return plan;
 }
 
+// Tests (ff7_mods_test_free_bytes): the card's free space as ff7_mods_prepare sees it; null = the real one
+long long (*g_free_probe)(const char *) = nullptr;
+
 // Free bytes on the filesystem holding path, or -1 if it cannot be told.
 int64_t free_bytes(const std::string &path) {
+    if (g_free_probe) return g_free_probe(path.c_str());
 #if defined(_WIN32)
     std::error_code ec;
     const std::filesystem::space_info si = std::filesystem::space(path, ec);
@@ -2293,6 +2297,11 @@ extern "C" void ff7_mods_test_folder_probe(int (*probe)(const char *path)) {
     g_folder_probe = probe;
 }
 
+extern "C" void ff7_mods_test_free_bytes(long long (*probe)(const char *path)) {
+    std::lock_guard<std::mutex> lk(g.lock);
+    g_free_probe = probe;
+}
+
 extern "C" void ff7_mods_cache_lookups(unsigned long long *stats, unsigned long long *indexed) {
     std::lock_guard<std::mutex> lk(g.lock);
     if (stats) *stats = g_cache_stats;
@@ -2332,13 +2341,6 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         std::fprintf(stderr, "[mods] prepare: budget %.1f MB, not the setting's %.1f MB: 0.8 x the mod cache's %.1f MB size "
                              "limit\n", mb(budget), mb(o.budget_bytes), mb(limit));
     }
-    // the card's free space less the reserve: the run stops when what it writes would go below it
-    const int64_t free_at_start = o.budget_bytes ? free_bytes(g.cache) : -1;
-    const bool room_known = free_at_start >= 0;
-    const uint64_t room = room_known && (uint64_t)free_at_start > reserve ? (uint64_t)free_at_start - reserve : 0;
-    if (o.budget_bytes && !room_known)
-        std::fprintf(stderr, "[mods] prepare: the free space on %s cannot be read: the %.1f MB to keep free is not "
-                             "checked\n", g.cache.c_str(), mb(reserve));
     const std::vector<std::vector<const IroArchive::Entry *>> plan = prepare_plan_locked();
     // progress in one measure: the planned entries' stored bytes, each counted once it is dealt with (whatever became
     // of it), so bytes_done reaches bytes_total at the end of a whole run. Atomics: the workers add to them.
@@ -2794,9 +2796,13 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     // 4. The queued picks extracted in the merged queue's order by `threads` workers (the caller's thread one of them; all
     // joined before this returns), each with its own handle on each archive (IroReader: the archive's FILE* is never
     // shared). A worker takes the next entry in order when the unpacked bytes in flight leave room for it (kInflightCap;
-    // an entry always runs when nothing else is in flight), and when the card's room (its free space at the start less
-    // the reserve) holds what was written, what is in flight and it: else the run stops (no new entry starts; those in
-    // flight finish). Cancel: polled before each entry and every 1 MB of a stored copy (a copy cut short leaves no .part).
+    // an entry always runs when nothing else is in flight), and when the card's room (its free space less the reserve)
+    // holds it: else the run stops (no new entry starts; those in flight finish). Cancel: polled before each entry and
+    // every 1 MB of a stored copy (a copy cut short leaves no .part).
+    // The room is the card's own answer, asked here for the first time (after the stale folders are gone: what they held
+    // counts) and again every kAskFiles files or kAskBytes bytes, and before a stop: a file takes whole clusters (up to
+    // 128 KB each), so tens of thousands of small ones take gigabytes more than their bytes. With less than kNearBytes
+    // left, every kNearFiles files: what clusters take unseen between two asks stays a few MB.
     struct Job { size_t w, pick; uint64_t charge; };
     std::vector<Job> jobs;
     for (const auto &op : order) {
@@ -2816,7 +2822,14 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     std::mutex qmu;                     // the queue, the room, the works' results, r's extraction counts
     std::condition_variable qcv;
     size_t next = 0;
-    uint64_t inflight = 0, committed = 0;   // committed: bytes written, and the sizes of the entries in flight
+    uint64_t inflight = 0;
+    constexpr unsigned kAskFiles = 256, kNearFiles = 16;
+    constexpr uint64_t kAskBytes = 256ull << 20, kNearBytes = 64ull << 20;
+    bool room_known = false;
+    uint64_t room = 0;                      // at the last ask
+    uint64_t taken = 0;                     // since then: bytes written, and the sizes of the entries in flight
+    uint64_t flying = 0;                    // the sizes of the entries in flight
+    unsigned taken_files = 0;               // entries started since the last ask
     bool stop = false;
     std::mutex dir_mu;                  // the works' folder sets, and mkdirs
     ExtractTimes times;                 // all workers', summed at each one's end (under qmu)
@@ -2843,6 +2856,26 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         gate.stop();
         qcv.notify_all();
     };
+    // (qmu held, or no worker started yet; the gate's wait under qmu is safe: no Op takes qmu)
+    auto ask_room_locked = [&] {
+        int64_t now_free;
+        {
+            PaceGate::Op op(&gate);
+            now_free = free_bytes(g.cache);
+        }
+        if (now_free >= 0) {
+            room_known = true;
+            room = (uint64_t)now_free > reserve ? (uint64_t)now_free - reserve : 0;
+            taken = flying;
+        }
+        taken_files = 0;
+    };
+    if (want) {
+        ask_room_locked();
+        if (!room_known)
+            std::fprintf(stderr, "[mods] prepare: the free space on %s cannot be read: the %.1f MB to keep free is not "
+                                 "checked\n", g.cache.c_str(), mb(reserve));
+    }
     auto worker = [&](size_t k) {
         (void)k;
 #if defined(__SWITCH__)
@@ -2890,14 +2923,21 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 const Job j = jobs[next];
                 Work &w = works[j.w];
                 const Pick pk = w.picks[j.pick];
-                if (room_known && (committed >= room || pk.size > room - committed)) {
-                    r.space_stop = 1;
-                    halt_locked();
-                    break;
+                if (room_known) {
+                    const auto fits = [&] { return taken < room && pk.size <= room - taken; };
+                    if (taken_files >= (room < kNearBytes ? kNearFiles : kAskFiles) || taken - std::min(taken, flying) >= kAskBytes ||
+                        (!fits() && taken_files)) ask_room_locked();
+                    if (!fits()) {
+                        r.space_stop = 1;
+                        halt_locked();
+                        break;
+                    }
                 }
                 next++;
                 inflight += j.charge;
-                committed += pk.size;
+                taken += pk.size;
+                flying += pk.size;
+                taken_files++;
                 l.unlock();
 
                 const Mod &m = *g.mods[w.mi];
@@ -2957,7 +2997,8 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 {
                     std::lock_guard<std::mutex> l2(qmu);
                     inflight -= j.charge;
-                    committed -= pk.size;
+                    taken -= std::min(taken, pk.size);
+                    flying -= pk.size;
                     w.ns += steady_ns() - e0;
                     if (oom) {
                         w.failed++;   // no marker: the next Play tries again
@@ -2975,7 +3016,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                                                  "its files are not prepared\n", m.name.c_str(), std::strerror(rd_errno));
                         }
                     } else if (x == Extracted::ok) {
-                        committed += bytes;
+                        taken += bytes;
                         w.extracted++;
                         w.bytes += bytes;
                         w.kept.push_back(out);

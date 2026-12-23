@@ -1227,7 +1227,9 @@ is left out too, with its line.
 
 Prepare ("Prepare mods before playing" under Settings > Mod cache) unpacks the files the game would otherwise unpack at
 first use, before the game starts, so no frame pays for an extraction. The budget is the setting, capped at 0.8 x the
-cache's size limit when one is set; the run stops when the card has less than 1 GB free. The mods share the budget
+cache's size limit when one is set; the run stops when the card has less than 1 GB free (the card is asked after the
+stale folders are gone, then every 256 files or 256 MB: a file takes whole clusters, up to 128 KB each on exFAT, so
+43,000 files take 1 to 3 GB more than their bytes). The mods share the budget
 fairly: the merged queue walks the mods' lists as one, each step taking the next entry of the mod with the fewest stored
 bytes taken so far (ties: the profile's order), each list keeping its own order, so one huge mod cannot use up the
 budget before the others get theirs. The entries can be unpacked on worker threads: `FF7_PREPARE_THREADS` (default 1
