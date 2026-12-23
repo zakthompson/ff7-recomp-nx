@@ -106,12 +106,13 @@ u8 __nx_exception_stack[NX_EXCEPTION_STACK_SIZE] __attribute__((aligned(16)));
 u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
 
 /* Faults never reach this on Switch 2; on Switch 1 they do (Q-S1-2). It logs the fault (pc, lr, far, esr), then writes
- * ff7.log's buffered lines (nx_log.c buffers stdio; the main thread's sync runs once a second). That flush skips a
+ * ff7.log's and FFNx.log's buffered lines (the main thread syncs them every 5 s in play). That flush skips a
  * stream another thread is inside (no wait on a thread that may never let go). If the fault came from inside stdio on
  * this thread (its lock is recursive, so the try succeeds), the flush may fault again; the nx.log line is written by
  * then, and the process was ending anyway. */
 void __libnx_exception_handler(ThreadExceptionDump *ctx)
 {
+    nx_log_play(0);   /* a flag: the line below is synced at once, with what play had left */
     nx_logf("nx: EXCEPTION desc 0x%x pc 0x%" PRIx64 " lr 0x%" PRIx64 " far 0x%" PRIx64 " esr 0x%x", ctx->error_desc,
             (uint64_t)ctx->pc.x, (uint64_t)ctx->lr.x, (uint64_t)ctx->far.x, ctx->esr);
     nx_log_flush_stdio_nowait();

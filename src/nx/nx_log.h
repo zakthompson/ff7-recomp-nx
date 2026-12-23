@@ -1,6 +1,11 @@
 /* nx logging: sdmc:/ff7-recomp-nx/logs/. stdout/stderr go to ff7.log (the previous run's is kept as ff7.prev.log, a
  * crashed game run's as ff7.crash.log: nx_startup.c);
- * platform lines go to nx.log, flushed and fsynced per line; the marker file `running` exists while the program runs. */
+ * platform lines go to nx.log; the marker file `running` exists while the program runs.
+ *
+ * The card is synced (fsync) only for a file with something new in it, and never under nx.log's lock. Outside play (boot,
+ * teardown, fatal lines, the crash path, the launcher) every line of nx.log is synced as it is written, and the pump syncs
+ * ff7.log and FFNx.log every second. In play (nx_log_play) a line of nx.log is only written, and all three files are synced
+ * by the pump every NX_LOG_PLAY_S seconds: a power cut or a hard freeze can lose that much of them. */
 #ifndef NX_LOG_H
 #define NX_LOG_H
 #ifdef __cplusplus
@@ -38,25 +43,41 @@ int nx_log_prev_unclean(void);
  * nx_log_redirect_stdio): ff7.log is then that run's own. 0 for the launcher, or a run that ended before the redirect. */
 int nx_log_prev_wrote_ff7log(void);
 
-/* fflush+fsync and close the logs, remove the marker. Idempotent; runs at exit, and before svcExitProcess. */
+/* fflush+fsync and close the logs, remove the marker. Idempotent; runs at exit, and before svcExitProcess. A sync of nx.log
+ * in progress is waited for (500 ms at most: then the file is left open). */
 void nx_log_close(void);
 
-/* One line to nx.log (a newline is added if missing), flushed and fsynced; before init or after shutdown a no-op. */
+/* One line to nx.log (a newline is added if missing), written, and synced outside play; before init or after shutdown a
+ * no-op. */
 void nx_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /* Lines already formatted (newline-separated), in up to two pieces (a, then b: a ring's wrap; b may be NULL), written
- * under one lock so no other thread's line lands among them; a newline is added at the end if missing. sync: then one
- * fflush and fsync; 0: left to the FILE (the next synced line, or nx_log_close, writes and syncs them). Before init or
- * after shutdown a no-op. */
+ * under one lock so no other thread's line lands among them; a newline is added at the end if missing. sync: as one line
+ * of nx_logf; 0: left to the FILE (the next line, sync or nx_log_close writes them). Before init or after shutdown a
+ * no-op. */
 void nx_log_lines(const char *a, size_t na, const char *b, size_t nb, int sync);
 
-/* fflush + fsync of ff7.log (the game's own output: stderr's buffer, then stdout's) and FFNx.log (when FFNx is linked);
- * nx_main's pump calls it every second; the teardown, the exit hand-off, abort and nx_fatal call it too. */
+/* fflush of ff7.log (the game's own output: stderr's buffer, then stdout's) and FFNx.log (when FFNx is linked), and an fsync
+ * of each that has something new; the teardown, the exit hand-off, abort and nx_fatal call it. */
 void nx_log_sync_game(void);
+/* nx_log_sync_game, and the same for nx.log: nx_main's pump, when nx_log_sync_due says so. */
+void nx_log_sync_all(void);
 
-/* The exception handler's flush of ff7.log: each of stderr and stdout is written only if no other thread is inside it
- * (ftrylockfile), so a dying thread never waits on another; then fsync of the fd kept at the redirect (no FILE
- * lock). */
+/* In play (1: nx_main's pump, at the first drawn frame) or not (0: every way out, first thing; for good). Flags only: no card, no
+ * lock, any thread, the exception handler included. What play left unsynced goes with the next line or sync. */
+void nx_log_play(int on);
+
+#define NX_LOG_PLAY_S 5
+/* The pump's clock (ticks): a sync is due every second, in play every NX_LOG_PLAY_S seconds, and at once when a window of the
+ * frame log was written, so that a window's lines never wait. */
+static inline int nx_log_sync_due(uint64_t now, uint64_t last, uint64_t freq, int play, int window)
+{
+    return window || now - last >= (play ? NX_LOG_PLAY_S : 1) * freq;
+}
+
+/* The exception handler's flush of ff7.log and FFNx.log: each of stderr, stdout and FFNx's stream is written only if no
+ * other thread is inside it (ftrylockfile), so a dying thread never waits on another; then fsync of the fds kept at the
+ * redirect and at play's start (no FILE lock). */
 void nx_log_flush_stdio_nowait(void);
 
 #ifdef __cplusplus

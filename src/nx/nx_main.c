@@ -86,6 +86,7 @@ static atomic_int g_teardown_begun;   /* S1c: the pump's service reads stop once
  * teardown clock starts. */
 static void teardown_begin(void)
 {
+    nx_log_play(0);   /* every line synced at once from here on */
     atomic_store(&g_teardown_begun, 1);
     nx_rumble_neutral("teardown");
     nx_exit_teardown_begin();
@@ -270,11 +271,12 @@ int main(int argc, char **argv)
     const u64 freq = armGetSystemTickFreq();
     u64 last_heap = armGetSystemTick(), last_sync = last_heap, last_reap_log = last_heap;
     unsigned pump_n = 0, reaped = 0;
-    int logged_reap = 0;
+    int logged_reap = 0, play = 0;
     while (!atomic_load(&g_game_done)) {
         if (!appletMainLoop()) {
             /* The game thread still runs: no exit() (atexit handlers and static destructors under a live engine).
              * Everything durable is flushed, the marker removed, and the process ends (M2-R22). */
+            nx_log_play(0);
             nx_logf("nx: the system asked the program to exit while the game runs: ending the process");
             nx_rumble_neutral("system exit request");
             nx_perf_apm_restore("system exit request");
@@ -291,7 +293,14 @@ int main(int argc, char **argv)
             svcExitProcess();
         }
         if (pump_n % 10 == 0) nx_rumble_tick();   /* every 100 ms: stops a rumble whose deadline passed while the game thread is parked */
-        if (pump_n % 10 == 0) nx_frames_drain();   /* every 100 ms: the frame log's lines, queued by the game thread */
+        if (!play && nx_frames_drawing()) {
+            play = 1;
+            nx_logf("nx: logs: in play: nx.log, ff7.log and FFNx.log are synced to the card every %d s, each only when it has "
+                    "something new", NX_LOG_PLAY_S);
+            nx_log_play(1);   /* nothing if the way out has begun meanwhile */
+        }
+        int window = 0;
+        if (pump_n % 10 == 0) window = nx_frames_drain();   /* every 100 ms: the frame log's lines, queued by the game thread */
         if (pump_n % 10 == 0) nx_frames_pump(atomic_load(&g_teardown_begun));   /* the clocks line the first window asks for */
         nx_perf_sys_pump(atomic_load(&g_teardown_begun));   /* FF7_PERF only: the main thread's sample, the 5 s sys read */
         nx_refresh_pump(atomic_load(&g_teardown_begun));    /* Switch 1: a wait for one refresh (20 ms at most) when one is due */
@@ -317,8 +326,8 @@ int main(int argc, char **argv)
             last_reap_log = now;
             logged_reap = 1;
         }
-        if (now - last_sync >= freq) {
-            nx_log_sync_game();
+        if (nx_log_sync_due(now, last_sync, freq, play, window)) {
+            nx_log_sync_all();
             last_sync = now;
         }
         if (now - last_heap >= 10 * freq) {

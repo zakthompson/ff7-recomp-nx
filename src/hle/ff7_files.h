@@ -22,6 +22,9 @@ int ff7_files_read_only_mode(const char *mode);
 /* setvbuf(f, NULL, _IOFBF, size) on a read-only stream right after its fopen (before any I/O); a no-op for size 0 or a
  * write mode. stdio owns the buffer (freed at fclose). */
 void ff7_files_read_buffer(FILE *f, const char *mode);
+/* fdopen with that buffer: vgmstream reopens a playing file by dup and fdopen (src/ffnx_port/include/ffnx_file_paths.h), and
+ * its reads, 32 KB at a time, are made by the audio mixer. */
+FILE *ff7_files_fdopen(int fd, const char *mode);
 /* pcrecomp's path index hooks (nx-0013), set by ff7_files_install. path_absent: 1 when the path index says host is
  * missing (ff7_pathindex_lookup == FF7PI_ABSENT; 0 when off, unknown or present). path_changed: after the HLE created or
  * wrote host: how 0 notes FF7PI_CREATED_FILE, any other how FF7PI_CHANGED (its folder listed again). */

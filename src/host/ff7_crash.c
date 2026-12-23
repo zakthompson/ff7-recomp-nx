@@ -107,6 +107,7 @@ static void guest_stack_dump(void) {
 }
 
 __attribute__((weak)) void ff7_interp_dump(void);    /* src/interp/x86_interp.c */
+void ffnx_applog_crash(void) __attribute__((weak));  /* src/ffnx_port/ffnx_boot.cpp: FFNx.log's buffered lines */
 #ifndef __SWITCH__   /* the signal handler and its test: Horizon has no sigaction fault path, no dladdr */
 static struct sigaction g_old_action[NSIG];   /* the handlers ours replaced, chained to after the dump */
 static void on_fault(int sig, siginfo_t *si, void *uc) {
@@ -143,6 +144,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
         fprintf(stderr, "    0x%08X <- 0x%08X%s%s\n", g_icall_trace[k], g_icall_from[k], nm ? "  " : "", nm ? nm : "");
     }
     ff7_trace_dump(64);
+    if (ffnx_applog_crash) ffnx_applog_crash();
     fflush(stderr);
     usleep(400000);   /* the app pumps stderr to its log from another thread: let it drain */
     /* Hand the signal on to the handler that was there before ours (Android's debuggerd), so the system still
@@ -166,14 +168,17 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
 
 /* FF7_TEST_ABORT=<seconds>: a test of the crash path above. A thread of its own ends the process the way a
  * graphics driver does (an abort with a message, not on the game's thread); the system's crash report should
- * then carry the message, and the game's ff7.log the usual dump. */
+ * then carry the message, and the game's ff7.log the usual dump. FF7_TEST_ABORT=segv:<seconds>: a fault instead (an abort
+ * may flush stdio's streams itself, a fault never does: what the dump leaves out of the logs is lost). */
 #include <pthread.h>
 #include <stdlib.h>
 #if defined(__ANDROID__)
 #include <android/log.h>
 #endif
+static int g_test_segv;
 static void *test_abort(void *arg) {
     sleep((unsigned)(uintptr_t)arg);   /* host-only: seconds passed through the thread argument */
+    if (g_test_segv) raise(SIGSEGV);
     fprintf(stderr, "[ff7] FF7_TEST_ABORT: aborting from a side thread\n");
     fflush(stderr);
 #if defined(__ANDROID__)
@@ -205,6 +210,7 @@ void ff7_install_crash_handler(void) {
     sigaction(SIGFPE, &sa, &g_old_action[SIGFPE]);
     sigaction(SIGABRT, &sa, &g_old_action[SIGABRT]);   /* abort(): guest_abi fatal()s, failed asserts */
     const char *ta = getenv("FF7_TEST_ABORT");
+    if (ta && !strncmp(ta, "segv:", 5)) { g_test_segv = 1; ta += 5; }
     if (ta && atoi(ta) > 0) {
         pthread_t t;
         if (pthread_create(&t, NULL, test_abort, (void *)(uintptr_t)atoi(ta)) == 0) pthread_detach(t);   /* host-only */

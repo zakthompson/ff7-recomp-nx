@@ -11,6 +11,7 @@
 #include "steamworkssdk/steam_api.h"
 
 #include "ff7_paths.h"
+#include "../host/ff7_fclose.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -86,7 +87,7 @@ bool ISteamUserStats::SetAchievement(const char *name) {
     a.achieved = true;
     if (FILE *f = fopen((g_dir + "/pending.txt").c_str(), "ab")) {
         std::fprintf(f, "%s\t%lld\n", name, (long long)std::time(nullptr));
-        std::fclose(f);
+        ff7_fclose_written(f);
     }
     std::fprintf(stderr, "[steam] achievement unlocked: %s (queued for Steam)\n", name);
     ff7_achievements_banner(a.display.empty() ? name : a.display.c_str());

@@ -1,0 +1,48 @@
+diff --git a/runtime/win32hle/kernel32_ext.c b/runtime/win32hle/kernel32_ext.c
+index 1909c88..e175b9f 100644
+--- a/runtime/win32hle/kernel32_ext.c
++++ b/runtime/win32hle/kernel32_ext.c
+@@ -41,6 +41,13 @@ static uint32_t file_open_as(FILE *f, const char *path, const char *mode) {
+     }
+     fclose(f); return INVALID_HANDLE;
+ }
++/* nx: a slot's close. A written file is flushed first: newlib's fclose holds the lock of its list of open files while it
++ * writes what is left, and every other fopen and fclose of the host waits for that write. */
++static void slot_close(int i) {
++    if (!g_fro[i]) fflush(g_files[i]);
++    fclose(g_files[i]);
++    g_files[i] = NULL;
++}
+ 
+ /* Save states: the open file handles (the HANDLE values live in guest memory). */
+ int hle_file_slots(void) { return MAXF; }
+@@ -55,9 +62,9 @@ int hle_file_info(int i, char *path, unsigned n, char mode[8], long *pos) {
+  * path NULL closes it. 1 on success. */
+ int hle_file_reopen(int i, const char *path, const char *mode, long pos) {
+     if (i < 0 || i >= MAXF) return 0;
+-    if (!path) { if (g_files[i]) fclose(g_files[i]); g_files[i] = NULL; return 1; }
++    if (!path) { if (g_files[i]) slot_close(i); return 1; }
+     if (g_files[i] && !strcmp(g_fpath[i], path)) { fflush(g_files[i]); return fseek(g_files[i], pos, SEEK_SET) == 0; }
+-    if (g_files[i]) fclose(g_files[i]);
++    if (g_files[i]) slot_close(i);
+     const char *m = (mode[0] == 'w') ? "rb+" : mode;
+     g_files[i] = fopen(path, m);
+     if (!g_files[i]) return 0;
+@@ -81,7 +88,7 @@ static int file_ro_clean(uint32_t h, FILE *f) {
+ }
+ static int file_close(uint32_t h) {
+     uint32_t i = h - FH_BASE;
+-    if (h >= FH_BASE && i < MAXF && g_files[i]) { fclose(g_files[i]); g_files[i] = NULL; return 1; }
++    if (h >= FH_BASE && i < MAXF && g_files[i]) { slot_close((int)i); return 1; }
+     return 0;
+ }
+ 
+@@ -252,7 +259,7 @@ static void k_WritePrivateProfileStringA(void) {         /* (sec,key,val,file) *
+     if (file && sec && key) {
+         FILE *f = fopen(file, "a");
+         if (f) {
+-            fprintf(f, "[%s]\n%s=%s\n", sec, key, val ? val : ""); fclose(f);
++            fprintf(f, "[%s]\n%s=%s\n", sec, key, val ? val : ""); fflush(f); fclose(f);   /* nx: flushed first, as slot_close */
+             void (*changed)(const char *, int) = __atomic_load_n(&hle_path_changed, __ATOMIC_ACQUIRE);   /* nx */
+             if (changed) changed(file, 0);
+         }

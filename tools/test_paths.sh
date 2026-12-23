@@ -24,6 +24,18 @@ CC="${CC:-clang}"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -c "$ROOT/tests/hle/test_files.c" -o "$O/test_files.o"
 "$CC" "$O/ff7_files.o" "$O/test_files.o" "$O/ff7_path_index_plain.o" -lpthread -o "$O/test_files"
 "$O/test_files"
+# vgmstream's file reader as the port builds it (cmake/ffnx_audio.cmake), with the console's dup and fdopen: the FILE it reopens
+# has the read buffer too
+VGM="$ROOT/external/deps/vgmstream/src"
+if [ -f "$VGM/base/streamfile_stdio.c" ]; then
+  "$CC" -O1 -g -w -DUSE_STDIO_FDUP=1 -I"$VGM" -I"$VGM/base" -I"$VGM/util" -I"$ROOT/src/hle" \
+    -include "$ROOT/src/ffnx_port/include/ffnx_file_paths.h" -c "$VGM/base/streamfile_stdio.c" -o "$O/streamfile_stdio.o"
+  "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -I"$VGM" -c "$ROOT/tests/hle/test_vgm_reopen.c" -o "$O/test_vgm_reopen.o"
+  "$CC" "$O/ff7_files.o" "$O/streamfile_stdio.o" "$O/test_vgm_reopen.o" "$O/ff7_path_index_plain.o" -lpthread -o "$O/test_vgm_reopen"
+  "$O/test_vgm_reopen"
+else
+  echo "test_vgm_reopen: external/deps/vgmstream is not here: not run"
+fi
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -I"$ROOT/src/mods" -c "$ROOT/src/hle/ff7_probe_skip.c" -o "$O/ff7_probe_skip.o"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -c "$ROOT/tests/hle/test_probe_skip.c" -o "$O/test_probe_skip.o"
 "$CC" "$O/ff7_probe_skip.o" "$O/test_probe_skip.o" -lpthread -o "$O/test_probe_skip"

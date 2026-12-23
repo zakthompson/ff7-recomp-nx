@@ -41,6 +41,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include "../host/ff7_rename.h"
+#include "../host/ff7_fclose.h"
 #endif
 #if defined(__SWITCH__)
 #include <switch.h>     // the SD card's free space when statvfs cannot tell (as the launcher's ff7l::free_space)
@@ -728,7 +729,7 @@ Extracted extract_entry(const Mod &m, const IroArchive::Entry &e, const std::str
     {
         PaceGate::Op op(gate);
         held(op);
-        closed = std::fclose(f) == 0;
+        closed = ff7_fclose_written(f) == 0;
     }
     lap(&ExtractTimes::close_ns);
     if (!ok || !closed) {
@@ -839,7 +840,7 @@ bool write_stamp(const std::string &path, const std::string &line) {
     std::FILE *f = std::fopen(path.c_str(), "wb");
     if (!f) return false;
     bool ok = std::fwrite(line.data(), 1, line.size(), f) == line.size();
-    ok = std::fclose(f) == 0 && ok;
+    ok = ff7_fclose_written(f) == 0 && ok;
     if (!ok) {
         std::remove(path.c_str());
         ff7_pathindex_note(path.c_str(), FF7PI_CHANGED);   // gone, or not: its folder is listed again
@@ -1336,7 +1337,7 @@ bool write_sizes(const std::string &folder, uint64_t stamp_hash, const std::map<
     }
     {
         PaceGate::Op op(gate);
-        ok = std::fclose(f) == 0 && ok;
+        ok = ff7_fclose_written(f) == 0 && ok;
     }
     bool renamed = false;
     {
@@ -1635,7 +1636,7 @@ struct AnimCache {
         std::FILE *f = std::fopen(tmp.c_str(), "wb");
         if (!f) return;
         bool ok = std::fwrite(d.data(), 1, d.size(), f) == d.size();
-        ok = std::fclose(f) == 0 && ok;
+        ok = ff7_fclose_written(f) == 0 && ok;
 #if defined(_WIN32)
         if (ok) std::remove(path.c_str());
         if (!ok || std::rename(tmp.c_str(), path.c_str()) != 0) std::remove(tmp.c_str());
@@ -1769,7 +1770,7 @@ void fix_lastmap_scripts(const std::string &files) {
             mkdirs(dir);
             std::FILE *f = std::fopen(tmp.c_str(), "wb");
             bool ok = f && std::fwrite(d.data(), 1, d.size(), f) == d.size();
-            if (f) ok = std::fclose(f) == 0 && ok;
+            if (f) ok = ff7_fclose_written(f) == 0 && ok;
             if (ok && std::rename(tmp.c_str(), out.c_str()) != 0) {   // Windows will not rename over a file
                 std::remove(out.c_str());
                 ok = std::rename(tmp.c_str(), out.c_str()) == 0;

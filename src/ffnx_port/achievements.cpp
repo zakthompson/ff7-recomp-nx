@@ -29,6 +29,7 @@
 #include "globals.h"
 #include "log.h"
 #include "ff7_paths.h"
+#include "../host/ff7_fclose.h"
 #include "ff7.h"
 #include "rc_runtime.h"
 
@@ -148,7 +149,7 @@ void parse_set(const std::string &text) {
 void load_set() {
     // the built-in set, written out for the launcher (and as an example of the format)
     const std::string text = k_starter;
-    if (FILE *f = fopen((g_dir + "/ff7-local.txt").c_str(), "wb")) { std::fwrite(text.data(), 1, text.size(), f); std::fclose(f); }
+    if (FILE *f = fopen((g_dir + "/ff7-local.txt").c_str(), "wb")) { std::fwrite(text.data(), 1, text.size(), f); ff7_fclose_written(f); }
     parse_set(text);
     parse_set(read_file(g_dir + "/ff7-custom.txt"));
     for (const std::string &l : { read_file(g_dir + "/unlocks.txt") })
@@ -180,7 +181,7 @@ void unlock(uint32_t id) {
     const char *title = a ? a->title.c_str() : "?";
     if (FILE *f = fopen((g_dir + "/unlocks.txt").c_str(), "ab")) {
         std::fprintf(f, "%u\t%lld\t%s\n", id, (long long)std::time(nullptr), title);
-        std::fclose(f);
+        ff7_fclose_written(f);
     }
     std::fprintf(stderr, "[achievements] unlocked %u \"%s\"\n", id, title);
     // shown by GameActivity's overlay (BoosterIcons.java) from the companion snapshot, or by the

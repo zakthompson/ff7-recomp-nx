@@ -124,7 +124,8 @@ bocache_build "$O/test_gl_bocache_tsan" -fsanitize=thread
 "$CC" -O1 -g -Wall -Werror -DNX_FILES_GLES=1 -I"$ROOT/src/nx" "$ROOT/src/nx/nx_files.c" "$ROOT/tests/nx/test_nx_files_gles.c" -o "$O/test_nx_files_gles"
 "$O/test_nx_files_gles"
 # nx_log.c (tests/nx/nx_log_host/switch.h for libnx): ff7.log's stdio is buffered (no SD write from the printing thread),
-# written by nx_log_sync_game (stderr, then stdout), nx_log_close, and the exception handler's no-wait flush
-"$CC" -O1 -g -Wall -Werror -I"$ROOT/tests/nx/nx_log_host" -I"$ROOT/src/nx" "$ROOT/src/nx/nx_log.c" "$ROOT/src/nx/nx_pure.c" "$ROOT/tests/nx/test_nx_log_stdio.c" -o "$O/test_nx_log_stdio"
+# written by nx_log_sync_game (stderr, then stdout), nx_log_close, and the exception handler's no-wait flush; in play (S1c
+# Task 27) the syncs: every 5 s, only a file with something new, none under the log's lock, the close after one in progress
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/tests/nx/nx_log_host" -I"$ROOT/src/nx" "$ROOT/src/nx/nx_log.c" "$ROOT/src/nx/nx_pure.c" "$ROOT/tests/nx/test_nx_log_stdio.c" -lpthread -o "$O/test_nx_log_stdio"
 rm -rf "$O/nx_log_stdio_run"; mkdir -p "$O/nx_log_stdio_run"
 "$O/test_nx_log_stdio" "$O/nx_log_stdio_run"

@@ -22,8 +22,16 @@ void *ff7_platform_window(int *width, int *height) {
     return NULL;
 }
 
+/* FFNx.log's lines are written every 5 s in play, as on the console (src/ffnx_port/ffnx_boot.cpp; absent without FFNx). */
+extern void ffnx_applog_play(int on) __attribute__((weak));
+static void teardown_begin(void) { if (ffnx_applog_play) ffnx_applog_play(0); }
+
 /* Once per drawn frame (FFNx Renderer::ff7rFrame): FF7_PERF=1's 5 s windows go to stderr here (src/host/ff7_perf.h). */
-void *ff7_platform_frame_window(void) { ff7r_perf_headless_frame(); return NULL; }
+void *ff7_platform_frame_window(void) {
+    if (ffnx_applog_play) ffnx_applog_play(1);
+    ff7r_perf_headless_frame();
+    return NULL;
+}
 
 void ff7_platform_frame_waited(uint64_t ticks) { (void)ticks; }
 
@@ -109,5 +117,6 @@ int main(int argc, char **argv) {
     /* save states measure the host stack's depth from here, not from the stack's top (which holds
      * argv and the environment): a state loads in a run started with other arguments */
     ff7_savestate_set_stack_top(__builtin_frame_address(0));
+    ff7_teardown_set_watch(teardown_begin, NULL);
     return ff7_boot_and_run(argv[1]);
 }

@@ -257,6 +257,7 @@ void nx_exit_teardown(const char *why)
     if (atomic_exchange(&g_torn, 1)) return;
     const u64 t0 = armGetSystemTick(), freq = armGetSystemTickFreq();
     nx_exit_teardown_begin();
+    nx_log_play(0);   /* every line synced at once from here on */
     nx_logf("nx: teardown on the game thread (%s): the engine's threads stop here (src/host/ff7_boot.c ff7_teardown)", why);
     nx_log_sync_game();
     ff7_teardown(why);
@@ -305,6 +306,7 @@ void nx_exit_hold_watchdog(int on)
 static _Noreturn void park(const char *what, int code, void *lr)
 {
     const uintptr_t at = (uintptr_t)lr;
+    nx_log_play(0);
     nx_logf("nx: %s(%d) on thread 0x%x, not the main thread, from %p (NRO +0x%llx): handing the exit to the main thread",
             what, code, (unsigned)threadGetCurHandle(), lr, (unsigned long long)module_offset(at));
     nx_log_sync_game();
@@ -564,6 +566,7 @@ _Noreturn void __wrap_abort(void)
 {
     void *lr = __builtin_return_address(0);
     if (nx_on_main_thread()) {
+        nx_log_play(0);
         nx_logf("nx: abort() on the main thread, from %p (NRO +0x%llx)", lr,
                 (unsigned long long)module_offset((uintptr_t)lr));
         nx_log_sync_game();

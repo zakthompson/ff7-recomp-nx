@@ -107,8 +107,11 @@ void nx_frames_hring_pop(nx_frames_hring *r, uint32_t n);
  * unknown. Nothing is written here: nx_frames_drain does that. */
 void nx_frames_tick(int mode);
 /* nx_main's pump (every 100 ms): writes the queued windows' lines to nx.log, each slot after the hitch lines waiting
- * (FF7_PERF), with one fsync per slot; the hitch lines alone only once their ring is half full, unsynced. */
-void nx_frames_drain(void);
+ * (FF7_PERF); the hitch lines alone only once their ring is half full. Returns 1 when a window was written: the pump then
+ * syncs the logs at once (nx_log_sync_due). */
+int nx_frames_drain(void);
+/* Any thread: 1 once the first frame was drawn. */
+int nx_frames_drawing(void);
 /* At the end (after the game thread ends, and before an exit handed over by another thread): all of it, the hitch lines
  * too, synced. */
 void nx_frames_drain_all(void);

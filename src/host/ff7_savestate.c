@@ -22,6 +22,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include "ff7_rename.h"
+#include "ff7_fclose.h"
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -433,7 +434,7 @@ static void save_current(void) {
     ss_paths();
     snprintf(p, sizeof p, "%s/current.txt", g_dir);
     FILE *f = fopen(p, "wb");
-    if (f) { fprintf(f, "%d\n", g_cur); fclose(f); }
+    if (f) { fprintf(f, "%d\n", g_cur); ff7_fclose_written(f); }
 }
 /* Once: the current slot, and the old single quick state becomes slot 1. */
 static void slots_init(void) {
@@ -1060,7 +1061,7 @@ static int write_file(const char *path, const ss_header *h, const uint8_t *raw, 
         if (r == Z_STREAM_END) break;
     }
     deflateEnd(&z);
-    ok = (fclose(f) == 0) && ok;
+    ok = (ff7_fclose_written(f) == 0) && ok;
     if (!ok) { remove(tmp); *why = "cannot write the file (disk full?)"; return -1; }
     /* Horizon's rename does not overwrite: ff7_replace_keep_bak (src/host/ff7_rename.h) */
     if (ff7_replace_keep_bak(tmp, path, bak) != 0) { remove(tmp); *why = "cannot replace the file"; return -1; }
@@ -1949,7 +1950,7 @@ void ff7_savestate_test_point(const char *where) {
         if (write_file(path, &h, b.p, b.n, &why)) { snprintf(msg, sizeof msg, "write %s: %s", path, why); test_fail(msg); }
         free(b.p);
         FILE *f = fopen(sum, "wb");
-        if (!f || fprintf(f, "crc 0x%08X ranges %u bytes %llu base 0x%llX\n", crc, nr, (unsigned long long)bytes, base) < 0 || fclose(f)) {
+        if (!f || fprintf(f, "crc 0x%08X ranges %u bytes %llu base 0x%llX\n", crc, nr, (unsigned long long)bytes, base) < 0 || ff7_fclose_written(f)) {
             snprintf(msg, sizeof msg, "write %s", sum); test_fail(msg);
         }
         fprintf(stderr, "[savestate] saved slot 99 at base 0x%llX: %s (checksum 0x%08X over %u ranges, %llu bytes)\n",

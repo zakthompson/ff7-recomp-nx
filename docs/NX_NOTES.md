@@ -16,7 +16,7 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   up. Claude then reads the logs from `/ff7-recomp-nx/logs/`, and FFNx.log from
   `/ff7-recomp-nx/game/`.
 - **Where the logs are on the SD card:** `sdmc:/ff7-recomp-nx/logs/` holds `nx.log` (the
-  platform's lines, fsynced per line), `ff7.log` (the game's stdout and stderr; the previous
+  platform's lines, synced per line, in play every 5 s), `ff7.log` (the game's stdout and stderr; the previous
   run's is `ff7.prev.log`), `crash.txt` (the previous run's error report, when there was one),
   `ff7.crash.log` (the last crashed game run's ff7.log, below), `ff7.closed.log` (the last game run that ended
   uncleanly without crashing) and the `running` marker while the program runs.
@@ -267,16 +267,17 @@ skip, by code reading; fixed, the console check pending.
 - **The fix (applied, 2026-12-17).** `nx_log_redirect_stdio` makes stdout and stderr fully buffered (`_IOFBF`, a
   64 KB static buffer each). A print on the game thread is now a memory copy; the SD card is written only by the main
   thread.
-  - **Who writes:** the pump's 1 s `nx_log_sync_game` (stderr's buffer, then stdout's, then one fsync);
+  - **Who writes:** the pump's sync (stderr's buffer, then stdout's, then one fsync; every second then, every 5 s in play
+    since S1c Task 27: "The logs and the card");
     `nx_log_close` (the last atexit handler, and every svcExitProcess path except `__wrap__exit`'s,
     `src/nx/nx_exit.c:556`); `nx_fatal` before its dialog; the
     teardown, the exit hand-off and `abort` (they already called `nx_log_sync_game`).
   - **The exception handler** (`src/nx/nx_initheap.c`, reached on Switch 1) writes them with
     `nx_log_flush_stdio_nowait` after its nx.log line. It skips a stream another thread is inside, so it never waits.
-  - **Line order:** the two streams share one fd but not one buffer. Within one second, stderr's lines come before
+  - **Line order:** the two streams share one fd but not one buffer. Between two syncs, stderr's lines come before
     stdout's. Nearly all of `ff7.log` is stderr, so in practice the order holds.
-  - **What can be lost:** up to the last second of `ff7.log` on a hard crash that the exception handler doesn't
-    reach, or on a direct `_exit` on the main thread (no atexit, and nothing runs after it by rule).
+  - **What can be lost:** what `ff7.log` got since the last sync (up to 5 s in play) on a hard crash that the exception handler
+    doesn't reach, or on a direct `_exit` on the main thread (no atexit, and nothing runs after it by rule).
   - **The residual wait:** the main thread holds a stream's lock while it writes the buffer. A game-thread print in
     that moment waits for the write. That write happens only in the second after a print, so with boosters' lines
     10 s apart, it is rare. `FFNx.log` has had the same exposure all along.
@@ -975,6 +976,39 @@ The headless world map run: `FF7_WORLDMAP_SAVE=<save file, slot 1 on the world m
 worldmap`, with `FF7_WORLDMAP_PROFILE=<profile.xml>` and the mod's FFNx options in `FF7_FFNX_TOML_SET` for a mod. It
 is skipped with one line when no save is given. Quickboot's Continue now ends when the world map is reached; it used to
 hold the pad's injected buttons at none for its whole 40 s there.
+
+### The logs and the card (Task 27)
+
+On Switch 1 two of ten runs froze for 0.3 to 1.7 s, several threads one after the other, with the cores idle. The wait is below the
+program and its cause is not proven. These changes make the program's own waits on the card fewer and shorter, on both consoles, in
+every build:
+- **Music.** vgmstream reopens a playing file with `dup` and `fdopen`, and the audio mixer reads it 32 KB at a time. That stream now has
+  the buffer of `FF7_READ_BUF_KB` (`ff7_files_fdopen`, `src/hle/ff7_files.c`): one request to the card for a refill, not 32 of 1 KB.
+- **Syncs.** A log is synced to the card (`fsync`) only when it has something new. In play that is every 5 s, right after a
+  window of the frame log; it was every second for `ff7.log` and `FFNx.log`, new lines or not, and once per line for `nx.log`. Play begins at the
+  first drawn frame (`nx: logs: in play: ...`) and ends first thing on every way out: the teardown, an exit from any thread, a fatal
+  line, `abort`, the exception handler (`nx_log_play(0)`). Before and after, everything is synced as it was.
+- **No sync under `nx.log`'s lock.** A line is written under it, the sync comes after it, so other threads' lines go on during a slow
+  sync. The close waits for a sync in progress, 500 ms at most.
+- **Closes.** newlib's `fclose` writes what is left while it holds the lock of its list of open files, so one slow write stops every
+  `fopen` and `fclose`. A written file is flushed first (`src/host/ff7_fclose.h`; pcrecomp `nx-0014`; FFNx `nx-0037`).
+- **FFNx.log.** `debug_print` flushed each line on the thread that logged it. In play the line stays in a 64 KB buffer (`nx-0037`); the sync
+  and the exception handler write it.
+- **Gaps in the sound** are counted by time (`src/hle/ff7_audio_gap.h`): new blocks came after the last queued one had ended. It was "all 4 buffers
+  played at one look", which a single mix of 1.4 s never is. `underruns` in the sys line counts them, and `ff7.log` says how long the output was dry
+  at least.
+
+What can be lost now:
+
+| End | nx.log | ff7.log, FFNx.log |
+|---|---|---|
+| Normal end, Quit, fatal line, `abort`, a crash on Switch 1 | nothing | nothing (a crash inside one of these streams can lose that one's last 5 s) |
+| A crash on Switch 2 (the exception handler is never reached there) | nothing: a line is given to the system as it comes | the last 5 s in play |
+| Power off, or the whole console frozen, in play | the last 5 s | the last 5 s |
+
+Tests: `tests/nx/test_nx_log_stdio.c` (every sync counted, a slow one held up), `tests/hle/test_vgm_reopen.c`,
+`tests/hle/test_audio_mix.c` (`audio_gap_*`), `tests/nx/test_written_close_guard.py`. The headless FFNx runs check that `FFNx.log` holds every byte
+logged, after a normal exit and after a forced crash: `FF7_TEST_ABORT=segv:8 bash tools/run_headless_mac.sh --m3 field`.
 
 ### Mod cache markers and Prepare
 
@@ -1909,7 +1943,7 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
     start: <what> (rc N)`) and calls `_exit(1)`: no static destructor runs, and
     `__wrap__exit` releases the window and restores the heap before going back to the loader.
   - FFNx.log is in the game folder (`sdmc:/ff7-recomp-nx/game/FFNx.log`), not in `logs/`.
-    `nx_log_sync_game` fsyncs it too, every second from the pump.
+    `nx_log_sync_game` fsyncs it too, from the pump.
 - **Exit order:** atexit is last-in, first-out. The handlers are registered in this order:
   1. `nx_startup` registers `nx_log_close`, the heap restore, then the guest window's release
      (right after the heap restore, so every fatal from there on releases the window first;
@@ -2092,9 +2126,9 @@ check Q-M3-15.
   game thread`; after the first window, the display read-backs (`nwindowGetPresentInterval`,
   `vi2QueryDisplayRefreshRate`) once. The M3-R2 evidence.
 - The game thread only formats these lines, into one of 4 static slots (`nx_frames_queue`, `src/nx/nx_frames.c`); the
-  main thread's pump writes the queued slots every 100 ms (`nx_frames_drain`; one `nx_log_lines` write and one fsync
-  per slot since S1c perf2's fix round 1, an fsync per line before). FF7_PERF's hitch lines go through a 64 KB ring of
-  their own (`nx_frames_hring`) and are written just before a window's lines, under that window's fsync, when the ring
+  main thread's pump writes the queued slots every 100 ms (`nx_frames_drain`; one `nx_log_lines` write per slot) and syncs the
+  logs right after (`nx_log_sync_all`). FF7_PERF's hitch lines go through a 64 KB ring of
+  their own (`nx_frames_hring`) and are written just before a window's lines, when the ring
   is half full, or at the end (`nx_frames_drain_all`): no SD write of their own during a load. Before I1
   the game thread wrote and fsynced them itself, a stall every 5 s that the histogram left out (M3-R15) but the player
   saw. The window's formatting is now counted in the next frame like any other work. If the pump falls 4 windows

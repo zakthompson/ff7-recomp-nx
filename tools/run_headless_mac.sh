@@ -348,9 +348,28 @@ check_ffnx() {
   return 0
 }
 
-# check_m3: the last --m3 run passed: exit 0, every step logged, the exit step reached, no crash report.
+# applog_ok: FFNx.log holds every byte FFNx logged (S1c Task 27: its lines wait in a buffer in play), after a normal exit
+# and after a forced crash alike. The count is the runner's own.
+applog_ok() {
+  local n have
+  n="$(sed -nE 's/^\[m3-test\] FFNx\.log: ([0-9]+) bytes logged$/\1/p' "$LOG" | tail -n 1)"
+  have="$(wc -c <"${LOG%.log}.FFNx.log" | tr -d ' ')"
+  [ -n "$n" ] || { echo "no '[m3-test] FFNx.log: N bytes logged' line"; return 1; }
+  [ "$n" = "$have" ] || { echo "FFNx.log is not complete: $have of $n bytes"; return 1; }
+  echo "FFNx.log complete: $n bytes"
+}
+
+# check_m3: the last --m3 run passed: exit 0, every step logged, the exit step reached, no crash report. With
+# FF7_TEST_ABORT=<seconds> or segv:<seconds> (src/host/ff7_crash.c) the run is a forced crash: only the crash report and FFNx.log are checked.
 check_m3() {
-  local why=()
+  local why=() applog
+  if applog="$(applog_ok)"; then echo "[run_headless_mac]   $applog"; else why+=("$applog"); fi
+  if [ -n "${FF7_TEST_ABORT:-}" ]; then
+    [ "$RC" != 0 ] || why+=("exit 0 from a forced crash")
+    grep -qE '^\[ff7\] FAULT: signal (6|11) ' "$LOG" || why+=("no crash report")
+    if [ ${#why[@]} -ne 0 ]; then echo "[run_headless_mac] FAIL: ${why[*]}"; return 1; fi
+    return 0
+  fi
   [ "$RC" = 0 ] || why+=("exit $RC, not 0")
   grep -qF "[m3-test] FF7_TEST_M3=$M3:" "$LOG" || why+=("no '[m3-test] FF7_TEST_M3=$M3' line")
   if [ "$TIMECYCLE" = 1 ]; then   # the clock was set up from the fixture, at the guest addresses it names, and ran

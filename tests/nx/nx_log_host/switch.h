@@ -27,4 +27,11 @@ typedef enum { TimeType_UserSystemClock } TimeType;
 static inline Result timeInitialize(void) { return 0; }
 static inline Result timeGetCurrentTime(TimeType type, u64 *t) { (void)type; *t = 0; return 0; }
 static inline void timeExit(void) {}
+
+/* every fsync of nx_log.c goes through the test, which counts them and can hold one up */
+#include <unistd.h>
+int test_fsync(int fd);
+#ifndef NX_LOG_HOST_TEST
+#define fsync(fd) test_fsync(fd)
+#endif
 #endif

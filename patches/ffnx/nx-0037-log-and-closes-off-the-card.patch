@@ -1,0 +1,85 @@
+diff --git a/src/common.cpp b/src/common.cpp
+index cb9c0df9..f8aeddde 100644
+--- a/src/common.cpp
++++ b/src/common.cpp
+@@ -27,6 +27,7 @@
+ #include <sys/timeb.h>
+ #include <hwinfo/hwinfo.h>
+ #include "ff7_perf.h"   // FF7Recomp nx-0022
++#include "ff7_fclose.h"   // FF7Recomp nx-0037
+ #include <regex>
+ #include <shlwapi.h>
+ #include <shlobj.h>
+@@ -1088,7 +1089,7 @@ void common_cleanup(struct game_obj *game_object)
+ 			{
+ 				fwrite(&external_sfx_volume, sizeof(DWORD), 1, ff7sound);
+ 				fwrite(&external_music_volume, sizeof(DWORD), 1, ff7sound);
+-				fclose(ff7sound);
++				ff7_fclose_written(ff7sound);
+ 			}
+ 		}
+ 	}
+diff --git a/src/ff7/file.cpp b/src/ff7/file.cpp
+index f3d5b30d..b029c75c 100644
+--- a/src/ff7/file.cpp
++++ b/src/ff7/file.cpp
+@@ -30,6 +30,7 @@ extern "C" const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char
+ #endif
+ #include "../redirect.h"
+ #include "ff7_perf.h"   // FF7Recomp nx-0021
++#include "ff7_fclose.h"   // FF7Recomp nx-0037: a written file is flushed before its fclose
+ 
+ // FF7Recomp nx-0021 (FF7_PERF): the game's file reads FFNx serves (lgp and plain files), timed on the game thread
+ static size_t ff7r_fread(void *dest, size_t size, size_t n, FILE *f)
+@@ -617,7 +618,7 @@ void ff7r_disk_files_close_all()
+ 	for (auto &kv : ff7r_disk_files)
+ 	{
+ 		struct lgp_file *b = gva_ptr<struct lgp_file>(kv.first);
+-		if (b->fd) fclose(b->fd);
++		if (b->fd) ff7_fclose_written(b->fd);
+ 		b->fd = nullptr;
+ 	}
+ 	ff7r_disk_files.clear();
+@@ -645,7 +646,7 @@ void close_file(struct ff7_file *file)
+ 		if(!file->fd->is_lgp_offset && file->fd->fd)
+ 		{
+ 			FF7R_PERF_T0(ff7r_perf_t0);   // FF7Recomp nx-0025 (FF7_PERF): a close that fcloses a file, timed
+-			const int ff7r_rc = fclose(file->fd->fd);
++			const int ff7r_rc = ff7_fclose_written(file->fd->fd);
+ 			FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_CLOSE, ff7r_perf_t0, ff7r_rc == 0, file->name.get()));
+ 		}
+ 		external_free(file->fd);
+diff --git a/src/log.cpp b/src/log.cpp
+index 2da6aad8..a14e997b 100644
+--- a/src/log.cpp
++++ b/src/log.cpp
+@@ -31,6 +31,12 @@
+ 
+ FILE *app_log;
+ 
++// FF7Recomp nx-0037: set while the game is played (src/nx/nx_log.c; the headless runner): a line then stays in the stream's
++// buffer, and the platform's own sync writes it, every 5 s. Otherwise each line is flushed as before. The buffer is large, so that
++// the thread that logs does not write to the card.
++extern "C" { int ff7r_applog_in_play = 0; }
++static char ff7r_applog_buffer[64 * 1024];
++
+ extern "C" void ff7r_log_line(const char *line, size_t n);   // FF7Recomp: src/ffnx_port/test_m3.cpp
+ 
+ void open_applog(char *path)
+@@ -38,6 +44,7 @@ void open_applog(char *path)
+ 	app_log = fopen(path, "wb");
+ 
+ 	if(!app_log) MessageBoxA(gameHwnd, "Failed to open log file", "Error", 0);
++	else setvbuf(app_log, ff7r_applog_buffer, _IOFBF, sizeof(ff7r_applog_buffer));   // FF7Recomp nx-0037
+ }
+ 
+ void plugin_trace(const char *fmt, ...)
+@@ -103,7 +110,7 @@ void debug_print(const char *str)
+ 	sprintf(tmp_str, "[%08i] %s", frame_counter, str);
+ 
+ 	fwrite(tmp_str, 1, strlen(tmp_str), app_log);
+-	fflush(app_log);
++	if (!__atomic_load_n(&ff7r_applog_in_play, __ATOMIC_ACQUIRE)) fflush(app_log);   // FF7Recomp nx-0037
+ 	ff7r_log_line(tmp_str, strlen(tmp_str));   // FF7Recomp: src/ffnx_port/test_m3.cpp keeps the lines in memory (the Switch cannot reopen FFNx.log)
+ }
+ 

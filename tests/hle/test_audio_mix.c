@@ -10,6 +10,9 @@
  *   limiter_log_rate       the engage log is at most once a second (injected clock); FF7_AUDIO_LIMITER=0 turns it off
  *   audio_wait_*           the audren feeder's sliced frame wait (ff7_audio_wait.h): a frame ends it, a timed-out slice
  *                          re-checks quit (shutdown is seen within one 100 ms slice), a failed wait is reported
+ *   audio_gap_*            the feeder's count of gaps by time (ff7_audio_gap.h) against a model of the voice: a mix that
+ *                          takes 1.4 s is one gap although the 4 buffers are never all done in one look; none without a
+ *                          gap, however uneven the mixes; a pause and its resume are none
  *   close_stops_sources    ff7_audio_out_close joins the thread: no source is called afterwards, the last
  *                          block is gone, and a second close (the atexit one) is harmless
  */
@@ -20,6 +23,7 @@
 #include <time.h>
 #include "ff7_audio_out.h"
 #include "ff7_audio_out_mix.h"
+#include "ff7_audio_gap.h"
 #include "ff7_audio_wait.h"
 
 static int fails;
@@ -199,8 +203,82 @@ static void audio_wait(void) {
     CHECK("audio_wait_failure_reported", r == FF7_AUDIO_WAIT_FAILED && rc == 0xBEEF && to == 1, "r %d, rc 0x%x, timeouts %u", r, (unsigned)rc, to);
 }
 
+/* The voice as the feeder sees it: 4 blocks of 10 ms, played one after the other; us */
+#define GAP_BLOCK 10000ull
+struct gap_voice { uint64_t now, left[4]; int n; uint64_t dry, dry_run, longest; };
+static void gv_run(struct gap_voice *v, uint64_t us) {
+    v->now += us;
+    while (us) {
+        if (!v->n) { v->dry += us; v->dry_run += us; if (v->dry_run > v->longest) v->longest = v->dry_run; return; }
+        const uint64_t t = v->left[0] < us ? v->left[0] : us;
+        v->left[0] -= t; us -= t;
+        if (!v->left[0]) { for (int i = 1; i < v->n; i++) v->left[i - 1] = v->left[i]; v->n--; }
+    }
+}
+/* one pass of the feeder: the first mix takes first_us, the others mix_us; what the rule counted, and *all_done the old one */
+static uint64_t gv_pass(struct gap_voice *v, ff7_audio_gap *g, uint64_t first_us, uint64_t mix_us, int *all_done) {
+    const int kept = v->n, refill = 4 - kept;
+    ff7_audio_gap_look(g, v->now, kept, GAP_BLOCK);
+    for (int i = 0; i < refill; i++) gv_run(v, i ? mix_us : first_us);
+    *all_done = refill == 4;
+    const uint64_t dry = ff7_audio_gap_queued(g, v->now, refill, GAP_BLOCK);
+    for (int i = 0; i < refill; i++) v->left[v->n++] = GAP_BLOCK;
+    if (refill) v->dry_run = 0;
+    return dry;
+}
+static void audio_gap(void) {
+    struct gap_voice v = { .now = 1000000 };
+    ff7_audio_gap g = { 0 };
+    int all, old = 0, gaps = 0;
+    uint64_t dry = 0;
+    CHECK("audio_gap_start", gv_pass(&v, &g, 0, 0, &all) == 0 && all, "the first fill counted as a gap");
+    /* an hour of play, 1 to 28 ms a mix, never dry */
+    unsigned r = 1;
+    for (int i = 0; i < 720000; i++) {
+        gv_run(&v, 5000);
+        r = r * 1103515245u + 12345u;
+        const uint64_t slow = v.n == 3 && r >> 28 == 0 ? 1000 + (r >> 8) % 19000 : 300 + (r >> 8) % 700;
+        if (gv_pass(&v, &g, slow, 300, &all)) gaps++;
+        old += all;
+    }
+    CHECK("audio_gap_none", !v.dry && !gaps && !old, "dry %llu us, %d counted, %d all done", (unsigned long long)v.dry, gaps, old);
+    /* one mix of 1.4 s, with 3 buffers still queued: the old rule sees 1 done, then 3 */
+    while (v.n != 3) gv_run(&v, 1000);
+    dry = gv_pass(&v, &g, 1400000, 300, &all);
+    gaps = dry > 0; old = all;
+    const uint64_t truth = v.longest;
+    for (int i = 0; i < 100; i++) { gv_run(&v, 5000); gaps += gv_pass(&v, &g, 300, 300, &all) > 0; old += all; }
+    CHECK("audio_gap_one_long_mix", gaps == 1 && !old && truth > 1360000 && dry <= truth && dry + GAP_BLOCK >= truth,
+          "%d gap(s) counted (%llu of %llu us), the old rule %d", gaps, (unsigned long long)dry, (unsigned long long)truth, old);
+    /* stops of every length: counted when longer than what was queued by a block, never when shorter than it */
+    int missed = 0, wrong = 0;
+    for (uint64_t us = 0; us < 80000; us += 137) {
+        for (int i = 0; i < 20; i++) { gv_run(&v, 5000); gv_pass(&v, &g, 300, 300, &all); }
+        v.longest = v.dry_run = 0;
+        gv_run(&v, 1000 + us / 7);
+        const uint64_t d = gv_pass(&v, &g, us, 300, &all);
+        if (d > v.longest) wrong++;
+        if (!d && v.longest > GAP_BLOCK) missed++;
+    }
+    CHECK("audio_gap_every_length", !missed && !wrong, "%d missed, %d too long", missed, wrong);
+    /* a pause: the queue is thrown away, and the resume's fill is not a gap */
+    v.n = 0;
+    gv_run(&v, 3000000);
+    ff7_audio_gap_reset(&g);
+    CHECK("audio_gap_resume", gv_pass(&v, &g, 5000, 300, &all) == 0 && all, "the resume counted as a gap");
+    gv_run(&v, 5000);
+    CHECK("audio_gap_after_resume", gv_pass(&v, &g, 300, 300, &all) == 0, "the pass after the resume counted as a gap");
+    /* the console slept: the clock went on, the voice did not */
+    for (int i = 0; i < 20; i++) { gv_run(&v, 5000); gv_pass(&v, &g, 300, 300, &all); }
+    v.now += 60000000;
+    gaps = 0;
+    for (int i = 0; i < 20; i++) { gaps += gv_pass(&v, &g, 300, 300, &all) > 0; gv_run(&v, 5000); }
+    CHECK("audio_gap_sleep", !gaps, "a sleep counted as a gap");
+}
+
 int main(void) {
     audio_wait();
+    audio_gap();
     limiter_soft_curve();
     limiter_two_sources();
     limiter_log_rate();

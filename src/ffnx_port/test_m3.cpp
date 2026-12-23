@@ -1334,6 +1334,7 @@ long long now_ms() {
     ff7_platform_pad_inject(0);
     std::fflush(stderr);
     ff7_teardown("test_m3");   // as test_title.cpp: the engine's threads stop here, on the game thread (M2-R34)
+    std::fprintf(stderr, "[m3-test] FFNx.log: %zu bytes logged\n", log_mark());   // tools/run_headless_mac.sh: all in the file?
     std::exit(code);
 }
 
@@ -1375,6 +1376,8 @@ extern "C" void ff7r_log_line(const char *line, size_t n) {   // FFNx log.cpp (p
     g_log.append(line, n);
     if (g_log.size() > LOG_KEEP) { g_log.erase(0, LOG_KEEP / 2); g_log_drop += LOG_KEEP / 2; }
 }
+// All that FFNx has logged in this run, in bytes (0: not a test run).
+extern "C" size_t ff7r_log_bytes(void) { return log_mark(); }
 namespace ffnx_recomp {
 
 void test_m3_frame() {

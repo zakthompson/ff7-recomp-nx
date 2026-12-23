@@ -257,6 +257,7 @@ static void test_crash_tick(uint64_t now, uint64_t freq)
     }
     if (now < g_crash_at) return;
     g_crash_s = 0;
+    nx_log_play(0);   /* the line on the card before the fault */
     nx_logf("nx: test crash: now (config/test_crash_once.txt, a data abort on the game thread)");
     __asm__ volatile("str %w0, [%1]" : : "r"(0xdeadu), "r"((uintptr_t)8) : "memory");   /* unmapped: a data abort */
 }
@@ -267,6 +268,9 @@ static nx_frames_queue g_q;   /* to nx_main's pump (nx_frames_drain) */
 static nx_frames_hring g_hr;   /* FF7_PERF's hitch lines, to the pump */
 static char g_hstage[NX_PERF_HITCH_TEXT + 128];   /* the game thread's copy of them on the way into g_hr */
 static int g_started, g_off, g_logged_start;
+static atomic_int g_drawing;   /* the first frame was drawn */
+
+int nx_frames_drawing(void) { return atomic_load_explicit(&g_drawing, memory_order_relaxed); }
 
 /* Appends one line (and its newline) to a queue slot; a line past the slot's end is cut, and still ends in a newline. */
 static void put(char *t, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -393,6 +397,7 @@ void nx_frames_tick(int mode)
     const uint64_t bgfx_end = g_bgfx_end;   /* the previous drawn frame's bgfx::frame end */
     g_tick_at = now;
     g_bgfx_end = 0;
+    if (!nx_frames_drawing()) atomic_store_explicit(&g_drawing, 1, memory_order_relaxed);
     const uint32_t apm = g_apm_on && nx_perf_sys_mode ? nx_perf_sys_mode(mode, now, bgfx_end, &finish) : 0;
     if (g_crash_s) test_crash_tick(now, freq);
     if (g_off) return;
@@ -485,18 +490,21 @@ static void hitch_out(int sync)
     nx_frames_hring_pop(&g_hr, n);
 }
 
-void nx_frames_drain(void)
+int nx_frames_drain(void)
 {
     const char *t;
+    int wrote = 0;
     while ((t = nx_frames_queue_front(&g_q))) {
-        hitch_out(0);   /* the hitches decided so far, first: the slot's fsync below covers them */
-        nx_log_lines(t, strlen(t), NULL, 0, 1);   /* the slot's lines: one lock, one fsync (it was one per line) */
+        hitch_out(0);   /* the hitches decided so far, first */
+        nx_log_lines(t, strlen(t), NULL, 0, 1);   /* the slot's lines under one lock; nx_main's pump syncs them right after */
         nx_frames_queue_pop(&g_q);
+        wrote = 1;
     }
     /* a long cluster of hitches: room made before the ring fills, written but not synced (the next window syncs) */
     const char *a, *b;
     uint32_t na, nb;
     if (nx_frames_hring_peek(&g_hr, &a, &na, &b, &nb) >= NX_FRAMES_HRING / 2) hitch_out(0);
+    return wrote;
 }
 
 void nx_frames_drain_all(void)

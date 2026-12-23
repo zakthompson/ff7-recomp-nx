@@ -10,8 +10,8 @@
  * dropped) and stops calling the sources; resume restarts the voice and the feeder refills it.
  * The driver is not thread safe: g_lock guards it between the feeder, pause and close.
  *
- * Every failure is logged with its result code (stderr: ff7.log on the console, src/nx/nx_log.c,
- * which fsyncs each line). The feeder's own lines (refused wave buffers, underruns, update failures)
+ * Every failure is logged with its result code (stderr: ff7.log on the console, src/nx/nx_log.c).
+ * A gap in the sound is counted by time (ff7_audio_gap.h). The feeder's own lines (refused wave buffers, underruns, update failures)
  * are rate-limited (the first 5, then every 500th) and written after g_lock is released.
  *
  * Teardown: a normal exit (the game thread returns, nx_main returns, exit()) hands the heap back to
@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <switch.h>
+#include "ff7_audio_gap.h"
 #include "ff7_audio_out_mix.h"
 #include "ff7_trail.h"
 #include "ff7_audio_wait.h"
@@ -60,6 +61,7 @@ static Thread g_thread;
 static int g_open, g_paused, g_quit, g_atexit;
 static int g_refill_expected;              /* after a resume every buffer is Done: not an underrun */
 static unsigned g_underruns, g_update_fails, g_refusals;   /* under g_lock */
+static ff7_audio_gap g_gap;                /* under g_lock: how long the queued buffers last (system ticks) */
 
 /* the feeder's rate limit: the first 5, then every 500th */
 static int log_due(unsigned n) { return n != 0 && (n <= 5 || n % 500 == 0); }
@@ -98,9 +100,10 @@ static void feeder(void *arg) {
     (void)arg;
     for (;;) {
         ff7_trail_name("audio feeder");   /* each pass: the trail may come on after the feeder starts */
-        /* what to say, decided under the lock, said after it (each line is fsynced) */
+        /* what to say, decided under the lock, said after it */
         Result urc = 0;
         unsigned upd = 0, refused = 0, under = 0, drops = 0;
+        uint64_t dry = 0;
         int refused_id = -1;
         ff7_trail_begin("audio:feed", 0);   /* FF7_TRAIL: the feeder's update and mix, then its wait */
         mutexLock(&g_lock);
@@ -108,17 +111,23 @@ static void feeder(void *arg) {
         if (!quit && !g_paused) {
             urc = audrvUpdate(&g_drv);
             if (R_FAILED(urc)) upd = ++g_update_fails;
-            int refilled = 0;
+            int refilled = 0, played = 0, queued = 0;
+            const uint64_t block = armGetSystemTickFreq() * AR_FRAMES / AR_RATE;
+            for (int i = 0; i < AR_NBUF; i++)
+                played += g_wb[i].state == AudioDriverWaveBufState_Free || g_wb[i].state == AudioDriverWaveBufState_Done;
+            ff7_audio_gap_look(&g_gap, armGetSystemTick(), AR_NBUF - played, block);
             for (int i = 0; i < AR_NBUF; i++) {
                 const AudioDriverWaveBufState st = g_wb[i].state;
                 if (st != AudioDriverWaveBufState_Free && st != AudioDriverWaveBufState_Done) continue;
                 ff7_trail_begin("audio:fill", (uint32_t)i);
-                if (!fill(i)) { refused = ++g_refusals; refused_id = i; }
+                if (fill(i)) queued++;
+                else { refused = ++g_refusals; refused_id = i; }
                 ff7_trail_end();
                 refilled++;
             }
+            dry = ff7_audio_gap_queued(&g_gap, armGetSystemTick(), queued, block);
             if (refilled == AR_NBUF && g_refill_expected) g_refill_expected = 0;
-            else if (refilled == AR_NBUF) {   /* every buffer had played: the voice ran dry */
+            else if (refilled == AR_NBUF || dry) {   /* the new buffers come after the last one ended: the voice ran dry */
                 under = ++g_underruns;
                 FF7R_PERF(ff7r_perf_audio_underrun());
                 drops = (unsigned)audrvVoiceGetVoiceDropsCount(&g_drv, 0);
@@ -128,13 +137,14 @@ static void feeder(void *arg) {
         mutexUnlock(&g_lock);
         ff7_trail_end();
         if (quit) break;
-        ff7_audio_mix_limiter_report();   /* after the unlock: the limiter's line is an fsynced write */
+        ff7_audio_mix_limiter_report();   /* after the unlock: it prints */
         if (log_due(upd))
             fprintf(stderr, "[audio] audren: audrvUpdate failed 0x%x (failure %u; the first 5, then every 500th, are logged)\n", (unsigned)urc, upd);
         if (log_due(refused))
             fprintf(stderr, "[audio] audren: audrvVoiceAddWaveBuf(%d) refused (refusal %u; the first 5, then every 500th, are logged)\n", refused_id, refused);
         if (log_due(under))
-            fprintf(stderr, "[audio] audren: underrun %u (all %d wave buffers had played; voice drops %u)\n", under, AR_NBUF, drops);
+            fprintf(stderr, "[audio] audren: underrun %u (no sound for %llu ms at least; voice drops %u; the first 5, then every 500th, are logged)\n",
+                    under, (unsigned long long)(armTicksToNs(dry) / 1000000), drops);
         unsigned slices = 0;
         uint32_t wrc = 0;
         ff7_trail_begin("audio:wait", 0);
@@ -300,6 +310,7 @@ void ff7_audio_out_pause(int on) {
         said = "paused (voice stopped)";
     } else if (!on && was) {
         g_refill_expected = 1;
+        ff7_audio_gap_reset(&g_gap);
         audrvVoiceStart(&g_drv, 0);
         audrvUpdate(&g_drv);
         said = "resumed (voice restarted; the feeder refills it)";

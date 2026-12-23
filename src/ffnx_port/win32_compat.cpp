@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../host/ff7_rename.h"
+#include "../host/ff7_fclose.h"
 #include "../host/ff7_perf.h"
 #include "../hle/ff7_files.h"   // ff7_files_read_buffer: read-only opens get FF7_READ_BUF_KB
 #include "../hle/ff7_probe_skip.h"   // FFNx's probes into folders that are not there: answered without the card
@@ -390,7 +391,7 @@ HANDLE CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTES, DWOR
     if (!f) { t_last_error = ERROR_FILE_NOT_FOUND; return INVALID_HANDLE_VALUE; }
     std::lock_guard<std::mutex> lk(g_fh_lock);
     for (int i = 0; i < FH_MAX; i++) if (!g_fh[i]) { g_fh[i] = f; return FH_BASE + (uint32_t)i; }
-    fclose(f);
+    ff7_fclose_written(f);
     return INVALID_HANDLE_VALUE;
 }
 BOOL ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, void *) {
@@ -406,7 +407,7 @@ DWORD GetFileSize(HANDLE h, LPDWORD high) {
 BOOL CloseHandle(HANDLE h) {
     std::lock_guard<std::mutex> lk(g_fh_lock);
     uint32_t i = h - FH_BASE;
-    if (h >= FH_BASE && i < FH_MAX && g_fh[i]) { fclose(g_fh[i]); g_fh[i] = nullptr; return TRUE; }
+    if (h >= FH_BASE && i < FH_MAX && g_fh[i]) { ff7_fclose_written(g_fh[i]); g_fh[i] = nullptr; return TRUE; }
     return FALSE;
 }
 BOOL DeleteFileA(LPCSTR name) {

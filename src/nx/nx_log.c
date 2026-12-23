@@ -16,15 +16,30 @@
 
 /* g_lock covers every write and the close: a logger that had loaded the FILE* before nx_log_close exchanged it to
  * NULL could write into a freed FILE (the parked thread's watchdog logs and closes while the pump may be mid-line,
- * M2 F.4). Atomic still: nx_logf peeks at it without the lock to stay a no-op before init and after close. */
+ * M2 F.4). Atomic still: nx_logf peeks at it without the lock to stay a no-op before init and after close.
+ * g_sync_lock is held for an fsync of nx.log, and by the close, which so waits for one in progress. The fsync can take long
+ * on a slow card, so it never runs under g_lock: other threads' lines go on. Taken before g_lock, never inside it. */
 static _Atomic(FILE *) g_nx_log;
-static Mutex g_lock;
+static Mutex g_lock, g_sync_lock;
+static int g_nx_fd = -1;             /* nx.log's */
+static int g_left;                   /* under g_lock: lines wait in the FILE (nx_log_lines without sync) */
+static _Atomic uint64_t g_written;   /* counts the writes that reached the file; changed under g_lock */
+static uint64_t g_synced;            /* under g_sync_lock: g_written at the last fsync */
+static atomic_int g_play;            /* 0 before play, 1 in play, -1 on the way out (for good) */
 static atomic_int g_marker;
 static int g_redirected;
 static int g_ff7_fd = -1;   /* ff7.log's fd once stdout is on it (the exception handler's fsync: no FILE lock) */
+static atomic_int g_app_fd = -1;   /* FFNx.log's, from play's start */
+static _Atomic int64_t g_ff7_at = -1, g_app_at = -1;   /* where ff7.log and FFNx.log ended at their last fsync */
 static int64_t g_prev_boot;
 static int g_prev_unclean;   /* the marker was there at this start: the previous run did not exit cleanly */
 static int g_prev_ff7log;    /* and the marker said that run wrote ff7.log */
+
+/* FFNx's log (external/FFNx/src/log.cpp: FFNx.log in the game folder, opened by FFNx's init and never closed), and its flag
+ * for play (patches/ffnx/nx-0037: a line is then not flushed by the thread that logs it). Weak references, so the NROs
+ * without FFNx link them as NULL. */
+extern FILE *app_log __attribute__((weak));
+extern int ff7r_applog_in_play __attribute__((weak));
 
 static void sync_file(FILE *f)
 {
@@ -32,16 +47,56 @@ static void sync_file(FILE *f)
     fsync(fileno(f));
 }
 
+/* an fsync of fd if it has grown since the last one (*at). Its offset is kept in memory: no card request to ask for it */
+static void sync_grown(int fd, _Atomic int64_t *at)
+{
+    const int64_t end = (int64_t)lseek(fd, 0, SEEK_CUR);
+    if (end >= 0 && end == atomic_load(at)) return;
+    if (fsync(fd) == 0) atomic_store(at, end);
+}
+
+/* under g_lock: what the FILE holds goes to the file */
+static void write_out(FILE *f)
+{
+    fflush(f);
+    g_left = 0;
+    atomic_fetch_add(&g_written, 1);
+}
+
+/* an fsync of nx.log if it has something new; not under g_lock */
+static void sync_nx(void)
+{
+    mutexLock(&g_sync_lock);
+    const uint64_t w = atomic_load(&g_written);
+    if (atomic_load(&g_nx_log) && w != g_synced && fsync(g_nx_fd) == 0) g_synced = w;
+    mutexUnlock(&g_sync_lock);
+}
+
+static void applog_play(int on)
+{
+    if (&ff7r_applog_in_play) __atomic_store_n(&ff7r_applog_in_play, on, __ATOMIC_RELEASE);
+}
+
+void nx_log_play(int on)
+{
+    if (!on) {
+        atomic_store(&g_play, -1);
+        applog_play(0);
+        return;
+    }
+    if (&app_log && app_log) atomic_store(&g_app_fd, fileno(app_log));
+    int before = 0;
+    if (!atomic_compare_exchange_strong(&g_play, &before, 1)) return;
+    applog_play(1);
+    if (atomic_load(&g_play) != 1) applog_play(0);   /* the way out began meanwhile, on another thread */
+}
+
 /* One line, one fwrite from one buffer (so two threads cannot interleave a line's text with another's tail, even
  * where the lock is not taken), the newline in the same buffer; a line over the buffer is cut and still ends in one. */
-void nx_logf(const char *fmt, ...)
+static void put_line(const char *fmt, va_list ap)
 {
-    if (!atomic_load(&g_nx_log)) return;
     char buf[1024];
-    va_list ap;
-    va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
     if (n < 0) n = 0;
     if ((size_t)n > sizeof buf - 2) n = (int)sizeof buf - 2;   /* cut: room for the newline */
     if (n == 0 || buf[n - 1] != '\n') buf[n++] = '\n';
@@ -49,9 +104,19 @@ void nx_logf(const char *fmt, ...)
     FILE *f = atomic_load(&g_nx_log);   /* again under the lock: nx_log_close may have taken it meanwhile */
     if (f) {
         fwrite(buf, 1, (size_t)n, f);
-        sync_file(f);
+        write_out(f);
     }
     mutexUnlock(&g_lock);
+}
+
+void nx_logf(const char *fmt, ...)
+{
+    if (!atomic_load(&g_nx_log)) return;
+    va_list ap;
+    va_start(ap, fmt);
+    put_line(fmt, ap);
+    va_end(ap);
+    if (atomic_load(&g_play) != 1) sync_nx();
 }
 
 void nx_log_lines(const char *a, size_t na, const char *b, size_t nb, int sync)
@@ -66,67 +131,96 @@ void nx_log_lines(const char *a, size_t na, const char *b, size_t nb, int sync)
         if (na) fwrite(a, 1, na, f);
         if (nb) fwrite(b, 1, nb, f);
         if (last != '\n') fputc('\n', f);
-        if (sync) sync_file(f);
+        if (sync) write_out(f);
+        else g_left = 1;
     }
     mutexUnlock(&g_lock);
+    if (sync && atomic_load(&g_play) != 1) sync_nx();
 }
 
-/* FFNx's log (external/FFNx/src/log.cpp: FFNx.log in the game folder, opened by FFNx's init and never closed): a weak
- * reference, so the NROs without FFNx link it as NULL. */
-extern FILE *app_log __attribute__((weak));
-
 /* ff7.log's two streams (one file: stderr is dup2'd onto stdout's fd), written and fsynced. stderr first: nearly all of
- * ff7.log comes through it, so a second's stdout lines follow that second's stderr lines. */
+ * ff7.log comes through it, so a sync's stdout lines follow the stderr lines before it. */
 static void sync_stdio(void)
 {
     fflush(stderr);
     fflush(stdout);
-    fsync(fileno(stdout));
+    if (g_ff7_fd >= 0) sync_grown(g_ff7_fd, &g_ff7_at);
 }
 
 void nx_log_sync_game(void)
 {
     sync_stdio();
-    if (&app_log && app_log) sync_file(app_log);
+    if (!&app_log || !app_log) return;
+    fflush(app_log);
+    sync_grown(fileno(app_log), &g_app_at);
+}
+
+void nx_log_sync_all(void)
+{
+    mutexLock(&g_lock);
+    FILE *f = atomic_load(&g_nx_log);
+    if (f && g_left) write_out(f);
+    mutexUnlock(&g_lock);
+    sync_nx();
+    nx_log_sync_game();
 }
 
 void nx_log_flush_stdio_nowait(void)
 {
-    FILE *const streams[2] = { stderr, stdout };
-    for (int i = 0; i < 2; i++) {
+    FILE *const streams[3] = { stderr, stdout, &app_log ? app_log : NULL };
+    for (int i = 0; i < 3; i++) {
+        if (!streams[i]) continue;
         if (ftrylockfile(streams[i]) != 0) continue;   /* another thread is inside it: not waited for */
         fflush(streams[i]);   /* the lock is recursive: fflush takes it again */
         funlockfile(streams[i]);
     }
     if (g_ff7_fd >= 0) fsync(g_ff7_fd);   /* not fileno(stdout): newlib's fileno takes the FILE's lock */
+    if (atomic_load(&g_app_fd) >= 0) fsync(atomic_load(&g_app_fd));
 }
 
 /* The game NRO's exit decision (src/nx/nx_exit.c, M2-R32): how the process ends, logged while the log is still open.
  * A weak reference: the other NROs have none. */
 extern void nx_exit_decide_at_log_close(void) __attribute__((weak));
 
+/* a line of the close's own: written, not synced (the close syncs, and waits only so long for another thread's sync) */
+static void close_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void close_line(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    put_line(fmt, ap);
+    va_end(ap);
+}
+
 /* Closes the logs and removes the marker; safe to call twice, from two threads at once. Also the atexit handler (the
  * first registered, so the last to run). */
 void nx_log_close(void)
 {
+    nx_log_play(0);
     if (nx_exit_decide_at_log_close) nx_exit_decide_at_log_close();
-    if (atomic_load(&g_nx_log)) nx_logf("nx: exit (logs closed, marker removed)");
-    /* the lock, but never forever: a logger stuck in fsync must not stop the watchdog that ends the process. After
-     * ~500 ms the file is left open (the process is ending), the marker still goes. */
-    int locked = 0;
-    for (int i = 0; i < 50 && !(locked = mutexTryLock(&g_lock)); i++) svcSleepThread(10 * 1000 * 1000);
+    if (atomic_load(&g_nx_log)) close_line("nx: exit (logs closed, marker removed)");
+    /* a sync in progress and the lock, but never forever: a logger stuck in fsync must not stop the watchdog that ends the
+     * process. After ~500 ms the file is left open (the process is ending), the marker still goes. */
+    int synced = 0, locked = 0;
+    for (int i = 0; i < 50; i++) {
+        if (!synced) synced = mutexTryLock(&g_sync_lock);
+        if (synced && (locked = mutexTryLock(&g_lock))) break;
+        svcSleepThread(10 * 1000 * 1000);
+    }
     FILE *f = atomic_exchange(&g_nx_log, NULL);   /* nx_logf is a no-op from here: the line below goes to the FILE */
     if (f) {
         if (locked) {
             sync_file(f);
             fclose(f);
         } else {
-            /* the lock's holder is stuck: write straight to the file (no lock) and leave it open */
-            fputs("nx: log close: the log lock was held for 500 ms; the file is left open\n", f);
+            /* the holder is stuck: write straight to the file (no lock) and leave it open */
+            fprintf(f, "nx: log close: %s for 500 ms; the file is left open\n",
+                    synced ? "the log lock was held" : "a sync of the log was in progress");
             sync_file(f);
         }
     }
     if (locked) mutexUnlock(&g_lock);
+    if (synced) mutexUnlock(&g_sync_lock);
     sync_stdio();   /* ff7.log's buffered lines; newlib's exit flushes stdio again after the atexit handlers */
     if (atomic_exchange(&g_marker, 0)) unlink(NX_LOG_DIR "/running");
 }
@@ -167,7 +261,9 @@ int nx_log_init(void)
         stale = 1;
         g_prev_unclean = 1;
     }
-    g_nx_log = fopen(NX_LOG_DIR "/nx.log", "a");
+    FILE *f = fopen(NX_LOG_DIR "/nx.log", "a");
+    if (f) g_nx_fd = fileno(f);
+    g_nx_log = f;
     FILE *m = fopen(NX_LOG_DIR "/running", "w");
     const uint64_t now = user_clock();
     if (m) {
@@ -185,10 +281,10 @@ int nx_log_init(void)
 
 /* ff7.log's stdio buffers. Fully buffered, so a print on the game thread is a memory copy: unbuffered, each of
  * boosters.cpp's 10 s report lines was a write to the SD card from the game thread, and on Switch 1 one frame took
- * 70-90 ms every 10 s (docs/NX_NOTES.md "The 10 s hitch"). The main thread's pump writes them once a second
- * (nx_log_sync_game), the exit at nx_log_close; a hard crash can lose up to the last second. 64 KB each: far more
- * than a second's usual output, so the printing thread writes only if a burst fills one. Two buffers on one fd:
- * within a second, stderr's lines come before stdout's (sync_stdio). */
+ * 70-90 ms every 10 s (docs/NX_NOTES.md "The 10 s hitch"). The main thread's pump writes them (nx_log_sync_all: once a
+ * second, in play every 5 s), the exit at nx_log_close; a crash the exception handler does not see can lose what came
+ * since. 64 KB each: far more than 5 s of the usual output, so the printing thread writes only if a burst fills one. Two
+ * buffers on one fd: between two syncs, stderr's lines come before stdout's (sync_stdio). */
 static char g_stdout_buf[64 * 1024];
 static char g_stderr_buf[64 * 1024];
 
@@ -220,7 +316,7 @@ void nx_log_redirect_stdio(void)
     g_redirected = rc >= 0;
     if (rc >= 0)
         nx_logf("nx: stdout -> ff7.log; stderr dup2 ok (fd %d); both buffered (%u KB each), written by the main "
-                "thread's 1 s sync", rc, (unsigned)(sizeof g_stderr_buf >> 10));
+                "thread's sync, every second and in play every %d s", rc, (unsigned)(sizeof g_stderr_buf >> 10), NX_LOG_PLAY_S);
     else
         nx_logf("nx: stdout -> ff7.log; stderr dup2 FAILED (rc %d, errno %d): stderr is lost", rc, err);
 }

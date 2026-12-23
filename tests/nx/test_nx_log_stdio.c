@@ -2,9 +2,14 @@
  * so a line printed on the game thread is a memory copy, not a write to the SD card (the Switch 1 10 s hitch,
  * docs/NX_NOTES.md "The 10 s hitch"). The main thread's 1 s nx_log_sync_game writes it, stderr's lines before
  * stdout's; nx_log_close (the last atexit handler) writes what is left; the exception handler's flush never waits for
- * a stream another thread holds. Run in a fresh folder under build/test_nx_pure ("sdmc:" is a plain folder there).
+ * a stream another thread holds. In play (S1c Task 27) the card's sync is the pump's, every 5 s and only for a file with
+ * something new; a line of nx.log is written at once all the same, no line waits for another thread's sync, the close waits
+ * for a sync in progress, and FFNx.log is a memory copy until the sync or the crash path writes it. Run in a fresh folder under build/test_nx_pure ("sdmc:" is a plain folder there).
  * Its own output goes to the terminal's stdout, saved before the redirect. */
+#define NX_LOG_HOST_TEST 1
+#include <switch.h>
 #include "nx_log.h"
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -16,6 +21,7 @@
 
 /* nx_log.c's weak references, which the game NRO resolves (FFNx's FFNx.log, nx_exit.c's exit decision) */
 FILE *app_log = NULL;
+int ff7r_applog_in_play = 0;
 void nx_exit_decide_at_log_close(void) {}
 
 static int g_out = -1;   /* the terminal */
@@ -45,6 +51,140 @@ static const char *disk_of(const char *path)
     return g_disk;
 }
 static const char *disk(void) { return disk_of(NX_LOG_DIR "/ff7.log"); }
+
+/* nx_log.c's fsyncs: counted by file, and one of nx.log's held up while g_hold is set */
+static atomic_int g_syncs[3], g_hold, g_holding;   /* nx.log, ff7.log, FFNx.log */
+static const char *const g_names[3] = { NX_LOG_DIR "/nx.log", NX_LOG_DIR "/ff7.log", "FFNx.log" };
+
+int test_fsync(int fd)
+{
+    struct stat a, b;
+    if (fstat(fd, &a) != 0) return -1;
+    for (int i = 0; i < 3; i++) {
+        if (stat(g_names[i], &b) != 0 || a.st_ino != b.st_ino) continue;
+        atomic_fetch_add(&g_syncs[i], 1);
+        while (i == 0 && atomic_load(&g_hold)) { atomic_store(&g_holding, 1); usleep(1000); }
+        atomic_store(&g_holding, 0);
+    }
+    return fsync(fd);
+}
+
+static int syncs(int i) { return atomic_exchange(&g_syncs[i], 0); }
+static void no_syncs(void) { for (int i = 0; i < 3; i++) syncs(i); }
+
+static void *sync_thread(void *arg) { (void)arg; nx_log_sync_all(); return NULL; }
+static void *line_thread(void *arg) { (void)arg; nx_logf("before the close"); return NULL; }
+static atomic_int g_closed;
+static void *close_thread(void *arg) { (void)arg; nx_log_close(); atomic_store(&g_closed, 1); return NULL; }
+
+/* FFNx's debug_print (patches/ffnx/nx-0037) */
+static void ffnx_line(const char *text)
+{
+    fwrite(text, 1, strlen(text), app_log);
+    if (!ff7r_applog_in_play) fflush(app_log);
+}
+
+/* the play rule: what is synced, and when */
+static int play_checks(void)
+{
+    static char buf[64 * 1024];
+    const char *d;
+    CHECK((app_log = fopen("FFNx.log", "wb")) != NULL);
+    setvbuf(app_log, buf, _IOFBF, sizeof buf);
+
+    /* outside play every line of nx.log is synced as it comes, as before; a sync with nothing new does nothing */
+    nx_log_sync_all();
+    no_syncs();
+    nx_logf("boot line");
+    CHECK(syncs(0) == 1);
+    nx_log_sync_all();
+    nx_log_sync_game();
+    CHECK(!syncs(0) && !syncs(1) && !syncs(2));
+    ffnx_line("[00000001] boot\n");
+    CHECK(strstr(disk_of("FFNx.log"), "boot") != NULL);
+
+    /* in play: written at once (a crash of the process keeps it), synced by the pump's sync, once, and only that file */
+    nx_log_sync_all();
+    no_syncs();
+    nx_log_play(1);
+    CHECK(ff7r_applog_in_play == 1);
+    for (int i = 0; i < 50; i++) nx_logf("play line %d", i);
+    nx_log_lines("a window\n", 9, NULL, 0, 1);
+    CHECK(!syncs(0) && strstr(disk_of(NX_LOG_DIR "/nx.log"), "play line 49\na window\n"));
+    nx_log_sync_all();
+    CHECK(syncs(0) == 1 && !syncs(1) && !syncs(2));
+    nx_log_sync_all();
+    CHECK(!syncs(0) && !syncs(1) && !syncs(2));
+    /* lines left in the FILE (the hitch lines) are new too */
+    nx_log_lines("left\n", 5, NULL, 0, 0);
+    nx_log_sync_all();
+    CHECK(syncs(0) == 1 && strstr(disk_of(NX_LOG_DIR "/nx.log"), "left\n"));
+
+    /* FFNx's line stays off the card in play until the sync; ff7.log's as ever; each is synced alone */
+    ffnx_line("[00000002] in play\n");
+    CHECK(!strstr(disk_of("FFNx.log"), "in play"));
+    nx_log_sync_all();
+    CHECK(strstr(disk_of("FFNx.log"), "in play") && syncs(2) == 1 && !syncs(0) && !syncs(1));
+    fprintf(stderr, "ff7 in play\n");
+    nx_log_sync_all();
+    CHECK(strstr(disk(), "ff7 in play") && syncs(1) == 1 && !syncs(0) && !syncs(2));
+    /* a burst past the buffer reached the file without a sync: that is something new as well */
+    for (int i = 0; i < 2000; i++) fprintf(stderr, "[burst in play] line %04d .........................\n", i);
+    fflush(stderr);
+    nx_log_sync_all();
+    CHECK(syncs(1) == 1);
+
+    /* the crash path writes FFNx.log too, and does not wait for a thread inside it */
+    ffnx_line("[00000003] before the crash\n");
+    nx_log_flush_stdio_nowait();
+    CHECK(strstr(disk_of("FFNx.log"), "before the crash") != NULL);
+
+    /* a line of nx.log does not wait for a sync in progress, in play */
+    pthread_t a, b;
+    nx_logf("to sync");
+    atomic_store(&g_hold, 1);
+    CHECK(pthread_create(&a, NULL, sync_thread, NULL) == 0);
+    while (!atomic_load(&g_holding)) usleep(1000);
+    signal(SIGALRM, SIG_DFL);
+    alarm(5);
+    nx_logf("during the sync");
+    alarm(0);
+    CHECK(strstr(disk_of(NX_LOG_DIR "/nx.log"), "during the sync\n") != NULL);
+    atomic_store(&g_hold, 0);
+    pthread_join(a, NULL);
+    no_syncs();
+    nx_log_sync_all();
+    CHECK(syncs(0) == 1);   /* the line that came during the sync is still new */
+
+    /* the end of play: the next line takes what play left with it */
+    nx_logf("last of play");
+    CHECK(!syncs(0));
+    nx_log_play(0);
+    CHECK(ff7r_applog_in_play == 0);
+    nx_logf("first after play");
+    CHECK(syncs(0) == 1);
+    nx_log_play(1);   /* a pump that had just seen the first frame: too late */
+    nx_logf("second after play");
+    CHECK(ff7r_applog_in_play == 0 && syncs(0) == 1);
+
+    /* the close waits for a sync in progress (it would close the file under it) */
+    atomic_store(&g_hold, 1);
+    CHECK(pthread_create(&a, NULL, line_thread, NULL) == 0);
+    while (!atomic_load(&g_holding)) usleep(1000);
+    CHECK(pthread_create(&b, NULL, close_thread, NULL) == 0);
+    usleep(100 * 1000);
+    CHECK(!atomic_load(&g_closed));
+    atomic_store(&g_hold, 0);
+    pthread_join(a, NULL);
+    pthread_join(b, NULL);
+    d = disk_of(NX_LOG_DIR "/nx.log");
+    CHECK(strstr(d, "before the close\n") && strstr(d, "nx: exit (logs closed, marker removed)\n") && !strstr(d, "left open"));
+
+    /* the pump's clock (nx_log.h): every second before play, every 5 s in it, at once after a window's lines */
+    CHECK(!nx_log_sync_due(999, 0, 1000, 0, 0) && nx_log_sync_due(1000, 0, 1000, 0, 0));
+    CHECK(!nx_log_sync_due(4999, 0, 1000, 1, 0) && nx_log_sync_due(5000, 0, 1000, 1, 0) && nx_log_sync_due(1, 0, 1000, 1, 1));
+    return 0;
+}
 
 static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_c = PTHREAD_COND_INITIALIZER;
@@ -148,7 +288,7 @@ int main(int argc, char **argv)
     /* a clean exit: nx_log_close (the last atexit handler) writes what is left of both */
     printf("stdout last\n");
     fprintf(stderr, "stderr last\n");
-    nx_log_close();
+    if (play_checks()) return 1;   /* it ends with nx_log_close */
     d = disk();
     CHECK(strstr(d, "held line") && strstr(d, "held stdout line") && strstr(d, "stdout last") && strstr(d, "stderr last"));
 

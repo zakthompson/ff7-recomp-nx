@@ -22,6 +22,7 @@
 #include <thread>
 #include <vector>
 #include "ff7_font_width.h"
+#include "ff7_fclose.h"
 #include "ff7_paths.h"
 #include "ff7_rename.h"
 #include "guest_alloc.h"
@@ -255,7 +256,7 @@ void write_status() {
     for (const Row &r : g_rows)
         std::fprintf(f, "%s\t%s\t%s\t%d\t%d\t%d\t%d\n", r.mod.c_str(), r.file.c_str(), r.state.c_str(),
                      r.data, r.lifted, r.interpreted, r.none);
-    std::fclose(f);
+    ff7_fclose_written(f);
     ff7_rename_replace(tmp.c_str(), g_status_path.c_str());
 }
 
