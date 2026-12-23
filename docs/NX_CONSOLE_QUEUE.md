@@ -1758,10 +1758,11 @@ same results to the bit in the Mac's comparisons, which say nothing about the co
 
 ### Q-S1c-20: skips at the horizon: is it where in a refresh the frames come? (Task 37; lighting on; FF7_PERF=1; one boot of its own, about 6 minutes)
 
-Status: **open** (queued 2026-12-22, S1c loading stops Task 37). Handheld, no overclock. The first try (kit 0.1.0-180) held and counted nothing:
-the window's vi session refused a second open. When: on a card built at or after 7ddad4e. In that run's two minutes at the horizon the display's queue
-was full throughout (`rt submit` steady at 9.6-9.9 ms) and the tester saw no skips; in Q-S1c-18, with skips, it was not (4.5-5.4 ms). A second boot of
-two minutes tries the freeze watcher (Task 27), which this one leaves out.
+Status: **done, the default stays 0** (2026-12-23, kit 0.1.0-186). Boot 1: the tester saw skips **only in `LOCK`** ("far more often than it didn't"), `EDGE` "was
+always smooth"; `NOT HELD` for some seconds after HOME, the first `LOCK` after it smooth, the later ones not. So the place in the refresh is the cause, but what counts is
+when the GPU is done, not the queue call: `LOCK` put the GPU's end 0.1-1.6 ms before the next refresh, `EDGE` 5-7 ms (GPU 11-13 ms at the horizon). Next: Task 38, Q-S1c-21. The event
+came through a vi session of its own (`vi:u`); 59.9999 Hz, samples within 0.04 ms. Boot 2: the freeze watcher works on the console: 8 pictures (the start and the map's load), 27-40 us each, a clean
+end. The first try (kit 0.1.0-180) held nothing: the window's vi session refused a second open.
 
 Why: in Q-S1c-18 the picture skipped a little, in stretches, while the camera circled at the horizon, and the log had almost every frame on
 time. The frame limiter and the screen both run at 60 Hz, but where in a refresh the frames arrive is left to chance and then stays. If that is
