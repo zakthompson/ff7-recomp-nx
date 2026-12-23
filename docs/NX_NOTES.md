@@ -16,7 +16,7 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   up. Claude then reads the logs from `/ff7-recomp-nx/logs/`, and FFNx.log from
   `/ff7-recomp-nx/game/`.
 - **Where the logs are on the SD card:** `sdmc:/ff7-recomp-nx/logs/` holds `nx.log` (the
-  platform's lines, synced per line, in play every 5 s), `ff7.log` (the game's stdout and stderr; the previous
+  platform's lines, synced per line, on Switch 1 in play every 5 s), `ff7.log` (the game's stdout and stderr; the previous
   run's is `ff7.prev.log`), `crash.txt` (the previous run's error report, when there was one),
   `ff7.crash.log` (the last crashed game run's ff7.log, below), `ff7.closed.log` (the last game run that ended
   uncleanly without crashing) and the `running` marker while the program runs.
@@ -267,7 +267,7 @@ skip, by code reading; fixed, the console check pending.
 - **The fix (applied, 2026-12-17).** `nx_log_redirect_stdio` makes stdout and stderr fully buffered (`_IOFBF`, a
   64 KB static buffer each). A print on the game thread is now a memory copy; the SD card is written only by the main
   thread.
-  - **Who writes:** the pump's sync (stderr's buffer, then stdout's, then one fsync; every second then, every 5 s in play
+  - **Who writes:** the pump's sync (stderr's buffer, then stdout's, then one fsync; every second then, on Switch 1 every 5 s in play
     since S1c Task 27: "The logs and the card");
     `nx_log_close` (the last atexit handler, and every svcExitProcess path except `__wrap__exit`'s,
     `src/nx/nx_exit.c:556`); `nx_fatal` before its dialog; the
@@ -276,7 +276,7 @@ skip, by code reading; fixed, the console check pending.
     `nx_log_flush_stdio_nowait` after its nx.log line. It skips a stream another thread is inside, so it never waits.
   - **Line order:** the two streams share one fd but not one buffer. Between two syncs, stderr's lines come before
     stdout's. Nearly all of `ff7.log` is stderr, so in practice the order holds.
-  - **What can be lost:** what `ff7.log` got since the last sync (up to 5 s in play) on a hard crash that the exception handler
+  - **What can be lost:** what `ff7.log` got since the last sync (up to 1 s; on Switch 1 up to 5 s in play) on a hard crash that the exception handler
     doesn't reach, or on a direct `_exit` on the main thread (no atexit, and nothing runs after it by rule).
   - **The residual wait:** the main thread holds a stream's lock while it writes the buffer. A game-thread print in
     that moment waits for the write. That write happens only in the second after a print, so with boosters' lines
