@@ -37,7 +37,9 @@ console's ARM64 CPU, on your own PC, from your own copy of the game. The graphic
 
   The Linux package passes the same automatic self-test as the others, but nobody has built the game with it yet.
   Intel Macs are not supported.
-- **Free space:** about 3 GB on the SD card, and several GB on the PC for the builder's work (see "The first build").
+- **Free space:** about 3 GB on the SD card for the game, plus your mods; on a Switch 1 also room for the mods' unpacked
+  files, which can be more than the mods themselves (see "Mods on Switch 1: the first Play"). On the PC, several GB for
+  the builder's work (see "The first build").
 - To send the files over Wi-Fi instead of moving the SD card: an FTP server app on the console, such as ftpd.
 
 Nothing else: the package carries its own Python, compiler (LLVM's clang and lld) and engine kit. There is no
@@ -135,6 +137,23 @@ On either console, open the homebrew menu **in title takeover** (hold R while yo
 The launcher opens: press Play. Started from the album (applet mode), it stops with a message instead, because that
 mode leaves too little memory for the game.
 
+### Mods on Switch 1: the first Play
+
+On a Switch 1, Play first unpacks the files of the mods you have turned on, so that the game doesn't have to stop for them
+later. You see "Unpacking mods" with how much is done and how long is left.
+
+- **It can take long,** with big voice and texture packs up to an hour. In our tests 370 MB took under 3 minutes, and six
+  large mods (21 GB unpacked) 54 minutes. The console doesn't fall asleep while it works; keep it charging. It happens
+  once: after that, Play unpacks only what is new, when you add or update mods or change their options.
+- **It needs room.** The unpacked files stay on the SD card beside the mods. The last 1 GB of the card is left free. What
+  doesn't fit is unpacked while you play, as it is needed, with short stops.
+- **You can skip it.** Press B: the game starts and unpacks the rest when it first needs it. The next Play carries on where
+  it stopped.
+- **The setting** is Settings > Mod cache > Prepare mods before playing: "Everything that fits" on Switch 1, or a smaller
+  amount, or Off. "Clear the mod cache" there gives the room back (the next Play then unpacks again, unless it is Off).
+
+On a Switch 2 this is off: files are unpacked when the game first needs them. You can turn it on there too.
+
 ### Updating
 
 Download the new package and unzip it (the old folder can go). Run it and answer yes to "Use the same settings as last
@@ -148,17 +167,34 @@ new build refuses the old ones. Your FF7 saves are not affected: save in the gam
 
 The same app takes options, for scripts and for anyone who prefers them (`--help` lists them all). The usual ones:
 
+For a Switch 1:
+
 ```
-ff7nx-builder --ff7 "<FF7 folder>" --sd <SD card root>
-ff7nx-builder --ff7 "<FF7 folder>" --ftp <console-ip>:5000
-ff7nx-builder --push-only --out <the --out folder> --ftp <console-ip>:5000
-ff7nx-builder --self-test
+ff7nx-builder --console switch1 --ff7 "<FF7 folder>" --out out-switch1 --sd <SD card root>
+ff7nx-builder --console switch1 --ff7 "<FF7 folder>" --out out-switch1 --ftp <console-ip>:5000
 ```
 
-- `--ff7 DIR`: your FINAL FANTASY VII folder. `--kit` defaults to the package's own kit.
+For a Switch 2:
+
+```
+ff7nx-builder --console switch2 --ff7 "<FF7 folder>" --out out-switch2 --sd <SD card root>
+ff7nx-builder --console switch2 --ff7 "<FF7 folder>" --out out-switch2 --ftp <console-ip>:5000
+```
+
+To send a finished build again, and to check the PC:
+
+```
+ff7nx-builder --push-only --out <the --out folder> --ftp <console-ip>:5000
+ff7nx-builder --self-test --console switch1
+```
+
+- `--console switch1` or `--console switch2`: the console the files are for. **Without it the builder makes the Switch 2
+  files,** and says so in its first and last lines; they are of no use on a Switch 1.
+- `--ff7 DIR`: your FINAL FANTASY VII folder. `--kit` defaults to the package's own kit for the console.
 - `--out DIR` (default `./ff7nx-out`): where the card's files are laid out. `--work DIR` (default `<out>/.work`): the
   caches; a successful build removes the old unpacked kits and object folders in it. Use the same `--out` each time,
-  so later builds reuse the work.
+  so later builds reuse the work, and **a folder of its own for each console**: a build for the other console in the
+  same folder deletes most of the first one's work, and that build starts over the next time.
 - `--sd DIR`: copy the result to a folder laid out as the SD card's root. `--ftp HOST:PORT`: push it to the console's
   FTP server. Both can be given. With neither, copy `out/sd` and `out/sd-seed` to the card's root yourself (the
   `sd-seed` files only where the card has none).
@@ -201,7 +237,10 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
 - **Game files:** whether every game file is on the card, and the game's language.
 - **Get mods:** browse, search and install mods from the 7th Heaven catalogs (`.iro`, `.zip`, `.7z`), with previews.
   Downloads carry on after a restart.
-- **Mods:** turn mods on and off, set their order and options, see their conflicts, and trim large `.iro` mods.
+- **Mods:** turn mods on and off, set their order and options, see their conflicts, remove them, and trim large `.iro`
+  mods (leave out the parts you don't use, to save room). Removing or trimming a mod also deletes its unpacked files. That
+  can take a few minutes for a big one; stop it with "Finish later" (or Cancel after a trim), and the next Play deletes the
+  rest.
 - **Save states:** ten save-state slots ("Play from here" starts the game at that moment), your FF7 save files, and
   saves imported from the PC or PlayStation versions.
 - **Settings:** the language (English, French, German or Spanish, from the languages you built); the frame rate (the
@@ -220,16 +259,25 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
 - **120 FPS mode (Switch 2 only):** fields run at 120 FPS; battles stay at 60, as upstream.
 - **Game speed:** movies stutter at 2x and 3x speed.
 - **Switch 1: no 120 FPS.** The frame-rate setting offers the original and 60 FPS only.
-- **Switch 1: frame rate.** The target is 60 FPS. Docked, unmodded fields mostly hold it. Battles and heavy mods (large texture
-  packs, Echo-S) dip below it today, mostly as short stalls at loads, battle starts and the first use of an effect. A
-  performance pass before release 0.2.0 targets that.
+- **Switch 1: frame rate.** The target is 60 FPS. Handheld, towns, battles and the world map mostly hold it, also with
+  large texture packs, Echo-S and Advanced lighting on. What still dips: short stops when a battle starts or the place
+  changes (0.2 s, up to about 0.7 s with heavy mods), about 6 seconds the first time a mod's 3D world map is loaded, and
+  single slower frames in the largest battle effects. Docked has been tested much less than handheld.
+  <!-- I3: final numbers -->
+- **Switch 1: Advanced lighting looks a little plainer.** To hold the frame rate, the Switch 1 uses a smaller shadow map,
+  with softer shadow edges (Settings > Game options > Shadow detail has larger ones, which cost speed), and leaves out the
+  normal and PBR maps that some mods bring for their models: metal, cloth and skin look flatter than on a PC or a Switch 2.
+  The mods work all the same.
 - **Switch 1: the GPU clock.** In handheld mode the game raises the GPU clock in battles, and on the world map while
   Advanced lighting is on. It uses only the console's own official clock settings, and sets the normal one back afterwards.
   Docked, it changes nothing.
 - **Switch 1: less memory.** The original Switch has less memory than the Switch 2. A mod that runs out of it ends the
-  game with an error message, back to the launcher. In our tests Echo-S alone and a set of four texture packs each fit
-  with room to spare; Echo-S together with the texture packs is not tested yet.
-- **Switch 1: SD cards.** A mod over 4 GB installs on a FAT32 card too: the launcher works around its 4 GB file limit.
+  game with an error message, back to the launcher. In our tests Echo-S together with four large texture packs fit with
+  most of the memory still free.
+- **Switch 1 and 2: large mods on the SD card.** A mod over 4 GB installs on a FAT32 card too: the launcher works around
+  its 4 GB file limit. On a PC such a mod looks like a folder named after the mod (`....iro`) with numbered parts in it.
+  A small mod can look like that too, when its download didn't say how big it is. Leave the folder as it is: the console
+  reads it as one file.
 - **Save states:** load only states you made with this build. A state from another version of the app is refused, and
   so is one made with the game in another language (set the language back to load it).
 - **The quick menu:** docking or undocking while it is open blacks out the picture behind it until it closes. A state
@@ -246,7 +294,7 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
 ## Reporting a problem
 
 Please [open an issue](https://github.com/zakthompson/ff7-recomp-nx/issues/new?template=bug_report.yml): the form asks
-for what you did, what happened, the version (on the launcher's Home) and your mods. The logs help most:
+for your console, what you did, what happened, the version (on the launcher's Home) and your mods. The logs help most:
 
 - on the SD card, in `/ff7-recomp-nx/logs/`: `nx.log` (and `nx.prev.log`, if there is one: older runs), `ff7.log` and
   `ff7.prev.log` (the run before, which keeps a crash's log after you start the app again), `launcher.log`, and
