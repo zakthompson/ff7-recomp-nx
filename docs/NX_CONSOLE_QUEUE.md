@@ -1543,8 +1543,12 @@ time. The aim is 60 at every camera angle.
 
 ### Q-S1c-18: back on the world map without loading its mesh again (Task 28; Task 33: the frames after a load; Task 32: the uploads themselves; Task 36: the GPU clock on the lit map; the external mesh mod, lighting on; FF7_PERF=1; two boots, about 30 minutes)
 
-Status: **open** (queued 2026-12-22, S1c loading stops Tasks 28, 32, 33 and 36). Handheld, no overclock. When: on the next card built
-at or after the Task 36 commit; after Q-S1c-17, or with it on one card.
+Status: **passed** (2026-12-22, kit 0.1.0-168, boot 1). The tester: "very good! Nothing weird, no breaks or glitches", and the way back to
+the map "super quick". The return from a battle or the town: one frame of 0.40 s (7 s before); the first entry 5.6 s (5.1 + 5.8 s before).
+Changes of place in Midgar 153-227 ms, and no second frame of 50-60 ms. Map frames over 25 ms: 0.15% in the windows of map only, 0.48% with
+the mixed ones, loads counted; the map never boosted in 7 visits. Lowest free heap 1,549 MB, no trend. Five clean exits, no `uncached`.
+HOME and sleep on the map: the clock stays. Boot 2 was left out: the logs of the card before are the "before". One thing was
+left: slight frame skips in some stretches while circling the camera at the horizon, which the log does not show (Task 37, Q-S1c-20).
 
 Why: every battle and every town on the way unloaded the mod's world mesh, and the return loaded it again: a frame of 2.7 s, then one
 of 3.9 s. Task 28 keeps it. The Mac headless run shows that it is used again after towns, battles and save states, and that memory

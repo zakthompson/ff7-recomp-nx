@@ -511,6 +511,8 @@ the battle's clocks by the battle's rule. It asks for lighting only, not for a m
   and the two visits each have their own line.
 - **Docked.** Nothing is set. A visit that began docked starts its clock when the console is undocked (a battle does not: it
   is short). Docking during a visit changes nothing, as in a battle.
+On the console (Q-S1c-18, 2026-12-22): 0.15% of the frames over 25 ms in the windows of map only, 0.48% with the mixed ones (loads counted).
+No boost in 7 visits: 384 MHz is enough. HOME and sleep on the map leave the clock as it was set.
 
 The CPU boost while a frame is stalled (`FF7_LOAD_BOOST`, S1c Task 21) is gone (Task 26). Q-S1c-14 measured it at 10-15 ms
 a battle entry and about 60 ms a field load, and its meter had a fault; steady frames are worth more here than shorter
@@ -656,7 +658,8 @@ game. After a field's first visit that took 52-55 ms, and freeing what the drive
   that frame's mode. The longer the load, the more often: every load of 5 s, about every tenth of 0.5 s. No wait is missing.
 - Mac: the build has no OpenGL ES and its renderer draws nothing. `FF7_GL_LOAD_DRAIN=1` runs the FFNx half there, with
   `FF7_TEST_DRAIN_STOP_MS` in place of the 50 ms, and a line in FFNx.log for each wait.
-Console check: Q-S1c-18.
+On the console (Q-S1c-18, 2026-12-22, with the buffer pool below): changes of place in Midgar take 153-227 ms in one frame, and the frames of
+56-60 ms after them are gone.
 
 The driver's buffers (S1c Task 32, `FF7_GL_BOCACHE`). switch-mesa makes a buffer for every texture level it uploads, copies from it
 and destroys it: 7 calls to the nv service and 2 to the kernel, about 1.25 ms a level with the external world mesh (3.9 s for its
@@ -693,7 +696,8 @@ and destroys it: 7 calls to the nv service and 2 to the kernel, about 1.25 ms a 
   `perf_report.py` prints the time of each.
 - Mac: neither its build nor its headless run has this driver. `tests/nx/test_gl_bocache.c` runs the file against stand-ins for the nv
   calls and a small GPU that writes back as late as a real one may.
-Console check: Q-S1c-18.
+On the console (Q-S1c-18, 2026-12-22): the first entry of the world map with the tested mesh is one stop of 5.6 s (two of 5.1 and 5.8 s
+before); the uploads are about 0.5 s of it on the render thread. Five exits, all clean, no `uncached` page.
 
 Between visits (S1c Task 28, `FF7_WORLDMESH_KEEP`, `patches/ffnx/nx-0031`). The game leaves the world map for every battle and
 every town (not for its menu), and FFNx unloaded the mesh then and loaded all of it again at the return: 2.7 s on the game
@@ -725,7 +729,8 @@ order, what the look at the ground found). The clouds and the meteor stay with i
   `not kept: ...`, `dropped: ...`, `unloaded with the renderer`.
 - Mac test: `tools/run_headless_mac.sh --m3 worldmap_return` (17 visits through the game's own ways out and in; `FF7_TEST_HEAP_MB` plays a
   short heap).
-Console check: Q-S1c-18.
+On the console (Q-S1c-18, 2026-12-22): the return from a battle or a town is one frame of 0.40 s (7 s before). Lowest free heap 1,549 MB, no
+trend over the visits.
 
 The models' lights on such a map (S1c Task 23, `patches/ffnx/nx-0027`). FFNx dropped the game's own lights for every model
 on a map with an external mesh, also with Advanced lighting off, so the player was drawn flat. They are now dropped only

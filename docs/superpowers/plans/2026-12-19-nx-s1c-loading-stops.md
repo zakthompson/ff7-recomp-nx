@@ -1331,3 +1331,32 @@ only limit left. With lighting off 0.43% were late: no change needed there.
   restore. `perf_report.py` sums map visits.
 - **Queue:** in Q-S1c-18's first boot: the horizon walk again. Aim: under 1% of map frames over 25 ms without the loads.
 - **Commit:** "nx: the lit world map uses the battle clock on Switch 1".
+
+## Addendum 17 (2026-12-22, after Q-S1c-18): frames keep a fixed distance from the screen's refresh [Switch 1]
+
+Q-S1c-18, boot 1: everything passed; the tester saw minor skips in stretches while circling the camera at the horizon. The log has almost every
+frame on time. The limiter runs at the display's own 60.00 Hz (no drift: under 6 ppm over 35 s) but nothing ties its phase to the refresh: a long
+stop sets it by chance, and it stays. In a bad phase a small swing in CPU or GPU time can miss a refresh. Not proven as the cause: whether a
+late picture is dropped or only delayed is not known, and the log cannot show repeats. So: measure, test side by side, then choose the default.
+
+### Task 37: The log counts repeated refreshes, and a phase lock for the frame limiter [nx; FFNx and bgfx patches]
+
+1. **The refresh's phase:** libnx's `viGetDisplayVsyncEvent`, sampled by the main thread's pump: a few samples every few seconds and soon after a
+   long stop, under 0.1 s of waiting per 5 s. The display opened for it is closed at once; the event's handle is closed at the game's teardown, before
+   the exit. No IPC session across `__appExit`, no new thread, no code after atexit.
+2. **Each frame's queue call** is stamped around `eglSwapBuffers` in bgfx's own flip (a bgfx patch), **not** by a new `--wrap` (Global Constraints).
+3. **Log (FF7_PERF):** `| refresh ok <n> repeat <n> double <n> margin <avg>/<min>` on the mode line, and `gpu late <n>` if the fence of the frame before
+   can be read cheaply. `tools/nx/perf_report.py` reads it. Only intervals of a mode paced at 60, 30 or 15 count.
+4. **The lock:** a pure rule (`src/host/ff7_pace.h`): the limiter's grid moves by up to 0.05 ms a frame until the queue call lands 4 ms after a refresh;
+   after a long stop it may jump at once. Only while the limiter banks. Off, with one line, when the refresh is more than 0.3% from 60 Hz, when samples
+   disagree by more than 0.5 ms, or when the event cannot be had. Never in movies or at speeds other than normal.
+5. **Knob `FF7_PACE`:** 0 off (the default until the console has answered), 1 lock, `alt` = 10 s turns of `lock` and `edge` (`edge` holds the queue call 1 ms
+   before a refresh on purpose), named on the screen like the other turns; the first second of a turn is not counted. One line. Switch 1 only;
+   on Switch 2 the knob is ignored with a line (its window has VRR; a TV is a later question).
+- **Tests:** the rule from every start phase (settled within 3 s, never over 0.05 ms a frame, holds through 25 and 200 ms frames, off at 40, 50, 59 Hz,
+  right at 30 and 15 FPS); the counter on made-up tick lists; the model of the analysis as a C test with both flip rules; the report script; the exit guard;
+  headless with the knob at 0: the same frames as before.
+- **Queue Q-S1c-20:** `FF7_PACE=alt`, the horizon, circling the camera for two minutes: in which turns does it skip? Skips in `edge` only: `1` becomes the
+  default. The same in both: the phase is not the cause; next are the single 11-15 ms submits (core sharing).
+- **Commits:** "nx: the perf log counts repeated refreshes", "nx: a phase lock for the frame limiter (FF7_PACE)".
+- **Analysis:** `.superpowers/sdd/s1c/analysis-frame-pacing.md`. **Order:** after Task 35, before Task 27.
