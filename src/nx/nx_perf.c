@@ -101,6 +101,19 @@ void nx_perf_field_model(nx_perf_mode *m, uint64_t us, uint32_t parts, uint64_t 
     m->draw_us += draw_us;
 }
 
+void nx_perf_refresh_add(nx_perf_mode *m, const nx_perf_refresh *r)
+{
+    nx_perf_refresh *t = &m->refresh;
+    const uint32_t had = t->ok + t->repeat + t->dbl, more = r->ok + r->repeat + r->dbl;
+    if (more && (!had || r->margin_min_us < t->margin_min_us)) t->margin_min_us = r->margin_min_us;
+    t->ok += r->ok;
+    t->repeat += r->repeat;
+    t->dbl += r->dbl;
+    t->gpu_late += r->gpu_late;
+    t->gpu_known += r->gpu_known;
+    t->margin_us += r->margin_us;
+}
+
 void nx_perf_undrawn_work(nx_perf_mode *m, uint64_t us)
 {
     nx_perf_stat_add(&m->undrawn_work, us);
@@ -210,6 +223,13 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
         for (int b = 0; b < NX_PERF_PRESENT; b++) outf(&o, "%s%u", b ? "/" : "", (unsigned)m->present[b]);
     } else {
         outf(&o, " | present -");
+    }
+    const nx_perf_refresh *rf = &m->refresh;
+    const uint32_t queued = rf->ok + rf->repeat + rf->dbl;
+    if (queued) {
+        outf(&o, " | refresh ok %u repeat %u double %u margin %.1f/%.1f", (unsigned)rf->ok, (unsigned)rf->repeat, (unsigned)rf->dbl,
+             ms(rf->margin_us / queued), ms(rf->margin_min_us));
+        if (rf->gpu_known) outf(&o, " gpu late %u", (unsigned)rf->gpu_late);
     }
     if (m->wmesh_n)
         outf(&o, " | wmesh kept %u shadow %u of %u draws %u+%u", (unsigned)(m->wmesh_kept / m->wmesh_n),

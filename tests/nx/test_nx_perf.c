@@ -232,6 +232,29 @@ static int test_field_line(void)
     return 0;
 }
 
+/* S1c Task 37: the refresh each queue call fell in, after the present part: how many came one frame's refreshes after the last
+ * one, later (the old picture stayed) or sooner, how long before the next refresh they came, and the GPU's late frames */
+static int test_refresh_line(void)
+{
+    nx_perf_reset(&p);
+    nx_perf_mode *m = &p.m[nx_perf_slot(&p, 2)];
+    char buf[2048];
+    nx_perf_refresh none = { 0 };
+    nx_perf_refresh_add(m, &none);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(!HAS(buf, "refresh"));                     /* nothing counted: the line as before */
+    nx_perf_refresh a = { 200, 1, 1, 0, 0, 202ull * 3900, 900 };
+    nx_perf_refresh_add(m, &a);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| present - | refresh ok 200 repeat 1 double 1 margin 3.9/0.9\n"));   /* no GPU timer: nothing about it */
+    nx_perf_refresh b = { 98, 1, 0, 2, 99, 99ull * 3900, 400 };
+    nx_perf_refresh_add(m, &b);
+    nx_perf_terrain(m, 14200, 16);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, "| refresh ok 298 repeat 2 double 1 margin 3.9/0.4 gpu late 2 | terrain 14.2/14.2 blocks 16.0\n"));
+    return 0;
+}
+
 static int test_interp(void)
 {
     nx_perf_reset(&p);
@@ -1286,6 +1309,7 @@ int main(void)
     fails += test_terrain_line();
     fails += test_lit_line();
     fails += test_field_line();
+    fails += test_refresh_line();
     fails += test_interp();
     fails += test_apm_tag();
     fails += test_window_fit();

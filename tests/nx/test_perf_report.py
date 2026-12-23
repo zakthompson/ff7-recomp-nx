@@ -248,6 +248,23 @@ def test_field_frame_split():
     assert "  2 window(s) of the native turn ran lifted code only (ff7.log says why, \"is not native\"): left out" in text
 
 
+def test_refresh_counts():
+    """S1c Task 37: the refreshes each mode's queue calls fell in, summed over its windows; logs without the part as before"""
+    mod = load()
+    line = ("nx: perf: mode 2 n 300 undrawn 0 | work 8.0/9.0 limit 8.5 bgfx.frame 0.2/0.3 | rt submit 5.2/14.9 flip 0.2/0.4 "
+            "swap 0.2/0.4 finish 0.0/0.0 cmds 0.1/0.3 waitSubmit 11.1 | gpu 7.7/9.3 | draws 263 | present 296/3/1/0/0{} | wmesh kept 260 "
+            "shadow 182 of 19683 draws 110+103 | terrain 1.9/2.4 blocks 25.0 | lit lean: lean 128.1 full 0.0 box 12000 | apm 0x00020004 | finish skip")
+    text = "\n".join(mod.report(mod.analyse([line.format("")])))
+    assert "refreshes:" not in text and "mode 2 apm 0x00020004 finish skip: 1 windows" in text
+    rows = [line.format(" | refresh ok 298 repeat 2 double 0 margin 3.9/0.4 gpu late 2"),
+            line.format(" | refresh ok 199 repeat 0 double 1 margin 6.9/2.0 gpu late 0"), line.format("")]
+    text = "\n".join(mod.report(mod.analyse(rows)))
+    assert "  refreshes: 500 queue calls, 2 repeat(s) (0.40%), 1 double; margin 5.1 ms, least 0.4; gpu late 2" in text
+    assert "terrain 1.9 ms" in text and "lit lean 128.1" in text          # the parts after it are still read
+    text = "\n".join(mod.report(mod.analyse([line.format(" | refresh ok 299 repeat 0 double 0 margin 12.7/11.9")])))
+    assert "  refreshes: 299 queue calls, 0 repeat(s) (0.00%), 0 double; margin 12.7 ms, least 11.9\n" in text
+
+
 def test_hitches_and_failed_opens():
     r = analysed(SAMPLE2)
     hs = r["hitches"]

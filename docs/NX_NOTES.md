@@ -844,6 +844,28 @@ native code's turn `on` says that all of it was in place, `part` and `none` that
 lifted (the `... is not native` lines say which; the label on the screen says the same). The report sets native, partly native and
 lifted windows side by side; those with `none` are counted and left out, since they would compare lifted code with lifted code.
 
+Which refresh a frame gets (FF7_PERF=1 on Switch 1, S1c Task 37). The time between two frames does not show a picture that stayed on
+the screen for one refresh too long: 16.9 ms can hide one, 24 ms need not. So the frame line now also says
+`| refresh ok <n> repeat <n> double <n> margin <avg>/<min> gpu late <n>` (after `present`):
+- The display's refreshes are known from the system's own signal (`vi`'s `GetDisplayVsyncEvent`). `nx_main`'s pump waits for one now and
+  then: three samples a round, of which the earliest counts, 0.25 s, 1 s and then every 5 s after the start; under 0.1 s of
+  waiting in 5 s, never on the game's or the render thread. In between the refreshes are computed.
+- bgfx tells the host right after each `eglSwapBuffers` (`patches/bgfx/nx-0011`), whose last act hands the frame to the display's queue.
+  `ok`: that call came one frame's refreshes after the last one (1 at 60 FPS, 2 at 30, 4 at 15). `repeat`: later, so the old picture stayed.
+  A frame the catch-up did not draw makes one too. `double`: sooner, two frames in one refresh.
+- `margin`: from the queue call to the next refresh, in ms, the average and the least. A small one means that a frame a little slower than
+  the others misses its refresh.
+- `gpu late`: frames handed over before the GPU was done with the one before (from bgfx's own timer query, which costs nothing more).
+- Only frames that the limiter paces at 60, 30 or 15 FPS count: no movie, no other speed, no credits (39 FPS), not the quick menu's held
+  picture, no stop of 8 periods or more. What the system does with a frame after the queue is not seen.
+- After HOME, sleep, a dock change or a second without the pump it is all measured anew. nx.log: `nx: refresh: 60.0000 Hz (16.6667 ms,
+  +0.0000% from 60 Hz) over 1.3 s; the last 3 samples within 0.05 ms` at the start and again after 31 s; one line for each new
+  start, and one when there is no signal, when the rate is more than 0.3% from 60 Hz, or when the samples disagree by over 0.5 ms: then
+  nothing is counted.
+- `src/host/ff7_refresh.h` (the rules), `src/nx/nx_refresh.c` (the console's side), `tests/nx/test_refresh.c`, `tests/nx/test_nx_refresh.c`.
+  `tools/nx/perf_report.py` sums them per mode ("refreshes"). The event's handle is closed at the game's teardown; the display opened
+  for it is closed in the same function. Without FF7_PERF=1 none of it runs. Switch 2 has no such count.
+
 A field's background tiles in native code (`FF7_FIELD_NATIVE`, S1c Task 34, `src/host/ff7_field_native.c`). Each frame the PC
 game takes every tile of the field's picture, on the screen or not (1,464 in Kalm, up to about 2,500), into 42 page lists, then makes
 four vertices of each. Both functions work out a tile's address again for every value they copy: lifted, 1,500 to 1,900

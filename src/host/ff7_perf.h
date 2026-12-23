@@ -199,7 +199,9 @@ enum {
     FF7R_PERF_RT_UPD_BEGIN, FF7R_PERF_RT_UPD_END,         /* a: updates, b: bytes */
     FF7R_PERF_RT_SHADER_BEGIN, FF7R_PERF_RT_SHADER_END,   /* a: bytes */
     FF7R_PERF_RT_PROG_BEGIN, FF7R_PERF_RT_PROG_END,
-    FF7R_PERF_RT_SWAP_BEGIN, FF7R_PERF_RT_SWAP_END,       /* eglSwapBuffers; the end is also a present (its interval) */
+    FF7R_PERF_RT_SWAP_BEGIN, FF7R_PERF_RT_SWAP_END,       /* eglSwapBuffers; the end is also a present (its interval); a (end,
+                                                             nx-0011): 1 the GPU was done with the frame before, 2 it was not,
+                                                             0 not known */
     FF7R_PERF_RT_FINISH_BEGIN, FF7R_PERF_RT_FINISH_END,   /* the glFinish after the swap (about 0 when skipped) */
     FF7R_PERF_RT_PAIRS,
     FF7R_PERF_RT_GPU_RATE_POINT = FF7R_PERF_RT_PAIRS,     /* GL_TIMESTAMP now (a: low, b: high 32 bits), the CPU's stamp

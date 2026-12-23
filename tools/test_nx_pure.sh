@@ -14,7 +14,7 @@ CC="${CC:-clang}"
 "$O/test_nx_perf"
 # src/host/ff7_perf.c's hitch lines end to end (its own clock): nested spans, file calls, the game frame to render frame
 # pairing, the next render frames' maxima and command split
-"$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/nx" -I"$ROOT/src/host" -I"$ROOT/src/hle" "$ROOT/src/host/ff7_perf.c" "$ROOT/src/nx/nx_perf.c" "$ROOT/src/hle/ff7_path_index.c" "$ROOT/tests/nx/test_ff7_perf_hitch.c" -lpthread -o "$O/test_ff7_perf_hitch"
+"$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/nx" -I"$ROOT/src/host" -I"$ROOT/src/hle" "$ROOT/src/host/ff7_perf.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/src/nx/nx_perf.c" "$ROOT/src/hle/ff7_path_index.c" "$ROOT/tests/nx/test_ff7_perf_hitch.c" -lpthread -o "$O/test_ff7_perf_hitch"
 "$O/test_ff7_perf_hitch"
 # src/host/ff7_rename.h (rename that replaces: Horizon's does not overwrite): with a failing-over-target hook and the real rename
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_rename.c" -o "$O/test_rename"
@@ -84,6 +84,16 @@ fi
 # threshold and the stop to the unit, never held, in a movie or after a save state, and the limit on frames that load for ever
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_load_drain.c" -o "$O/test_load_drain"
 "$O/test_load_drain"
+# src/host/ff7_refresh.h and ff7_refresh.c (FF7_PERF's "refresh" part, patches/bgfx/nx-0011): when the display refreshes, from a few
+# samples of its signal at 60 Hz and other rates, silent and jumping; the refresh each frame's queue call falls in; threads
+"$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/host" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_refresh.c" -lpthread -o "$O/test_refresh"
+"$O/test_refresh"
+# src/nx/nx_refresh.c on stand-ins for libnx (tests/nx/refresh_host): nothing without FF7_PERF, one open and its close, a display that
+# refuses or never signals, HOME, a dock change to 50 Hz and back, a stop, the teardown
+"$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/tests/nx/refresh_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_refresh.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_nx_refresh.c" -o "$O/test_nx_refresh"
+"$O/test_nx_refresh"
+"$O/test_nx_refresh" refused
+"$O/test_nx_refresh" silent
 # src/nx/libdrm_nouveau/source/nouveau.c (our copy of the OpenGL driver's buffer code) and src/nx/nx_gl_bocache.c
 # (FF7_GL_BOCACHE, S1c Task 32) against stand-ins for libnx's nv calls and a small GPU (tests/nx/nv_host): the library's calls
 # with the knob at 0; no buffer out before the submission after its last use has passed, numbers that wrap or are missing, a

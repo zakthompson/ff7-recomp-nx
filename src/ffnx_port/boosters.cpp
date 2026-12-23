@@ -26,6 +26,7 @@
 #include "ff7_savestate.h"
 #include "patch.h"
 #include "ff7_perf.h"
+#include "ff7_refresh.h"
 
 extern "C" {
 int ff7_booster_battle = 0;     // battle enhancement on
@@ -353,7 +354,9 @@ extern "C" bool ffnx_frame_skip_next(bool movie) {
     return g_this_skipped;
 }
 
+static bool g_movie_plays;   // as FFNx's Renderer::show said it last
 static bool frame_skip_next(bool movie) {
+    g_movie_plays = movie;
     // Frame rate "Original": FFNx installs none of its frame-limiter hooks (ff7_limit_fps), so the
     // per-frame work hung there -- quickboot (the Start setting), the bottom screen's buttons and
     // boosters, achievements -- never ran. It runs here instead, once per presented frame. And
@@ -381,10 +384,19 @@ extern "C" { uint64_t ff7r_limit_wait_begin, ff7r_limit_wait_end; }
 // time (deadline pacing). 0 = pace from now, as FFNx does (catch-up off, sped up, slow motion,
 // movies). Capped, so a long slow stretch never turns into a burst of fast frames.
 extern "C" int ffnx_catch_up_bank() { return g_catch_up_active && g_catch_up_bank_ok ? 3 : 0; }
+// ff7-recomp-nx (S1c Task 37): the display's refreshes a picture is shown for at the limiter's pace (src/host/ff7_refresh.h):
+// 1, 2 or 4 at 60, 30 and 15 FPS; 0 at any other rate, at another speed than normal, and in a movie.
+static int refreshes_per_frame() {
+    const double speed = gamehacks.getCurrentSpeedhack();
+    if (g_movie_plays || speed <= 0.99 || speed > 1.01) return 0;
+    struct game_mode *m = getmode_cached();
+    return ff7_rf_per(limiter_rate(m ? (int)m->driver_mode : -1));
+}
 // ... and, right after, how many periods it still owes (0 when not banking).
 extern "C" void ffnx_catch_up_owed(double periods) {
     FF7R_PERF(ff7r_perf_limit_end());   // FF7_PERF: the limiter's wait ends (it began in ffnx_recomp::step_code)
     ff7r_limit_wait_end = ff7r_perf_ticks();   // ff7-recomp-nx (S1c Tasks 14 and 33): see above
+    FF7R_PERF(ff7r_refresh_pace(refreshes_per_frame()));
     g_owed = periods;
     g_wait_end = std::chrono::steady_clock::now();
 }

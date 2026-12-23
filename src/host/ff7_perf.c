@@ -1,6 +1,7 @@
 /* ff7_perf.c - the FF7_PERF=1 probes and the window they add to: see ff7_perf.h (the rules) and src/nx/nx_perf.h (the
  * aggregate and its lines). Portable: the console and the Mac headless runner build the same file. */
 #include "ff7_perf.h"
+#include "ff7_refresh.h"
 #include "../nx/nx_perf.h"
 #include "../hle/ff7_path_index.h"   /* its listings, per interval (hitch "list") */
 #include <stdatomic.h>
@@ -328,6 +329,10 @@ enum { RT_SUBMIT, RT_FLIP, RT_CMDS, RT_TEX, RT_UPD, RT_SHADER, RT_PROG, RT_SWAP,
        RT_KINDS };
 static _Atomic uint64_t g_rt[NX_PERF_MODES][RT_KINDS][RS_FIELDS];
 static _Atomic uint32_t g_rt_present[NX_PERF_MODES][NX_PERF_PRESENT];   /* swap-to-swap intervals per bucket */
+/* the refresh each queue call falls in (S1c Task 37), counted where it is made: per slot, nx_perf_refresh's numbers */
+enum { RF_OK, RF_REPEAT, RF_DOUBLE, RF_GPU_LATE, RF_GPU_KNOWN, RF_MARGIN, RF_MIN, RF_FIELDS };   /* RF_MIN: the least + 1, 0 none */
+static _Atomic uint64_t g_rt_refresh[NX_PERF_MODES][RF_FIELDS];
+static ff7_rf_count g_rf;            /* render thread only */
 static uint64_t g_rt_swapped;        /* render thread only: the last swap's end (0: none yet) */
 /* the GPU timer's rate check (patches/bgfx/nx-0006): two points, each GL_TIMESTAMP read with the CPU counter stamped
  * when the event arrives, then the two query counters' results. Written on the render thread; published to the game
@@ -355,6 +360,23 @@ static void rt_add(int kind, uint64_t us, uint64_t n, uint64_t bytes)
         atomic_store_explicit(&f[RS_MAX], us, memory_order_relaxed);
 }
 
+/* a swap has ended: its queue call's refresh. gpu: the event's a */
+static void rt_refresh(int slot, uint32_t gpu)
+{
+    ff7_rf_clock k;
+    uint64_t left = 0;
+    ff7r_refresh_get(&k);
+    const int what = ff7_rf_queued(&g_rf, &k, ff7r_refresh_per(), ff7r_queued_at(), &left);
+    if (what == FF7_RF_NO || slot < 0 || slot >= NX_PERF_MODES) return;
+    _Atomic uint64_t *f = g_rt_refresh[slot];
+    atomic_fetch_add_explicit(&f[what == FF7_RF_OK ? RF_OK : what == FF7_RF_REPEAT ? RF_REPEAT : RF_DOUBLE], 1, memory_order_relaxed);
+    if (gpu) atomic_fetch_add_explicit(&f[RF_GPU_KNOWN], 1, memory_order_relaxed);
+    if (gpu == 2) atomic_fetch_add_explicit(&f[RF_GPU_LATE], 1, memory_order_relaxed);
+    const uint64_t us = us_of(left), least = atomic_load_explicit(&f[RF_MIN], memory_order_relaxed);
+    atomic_fetch_add_explicit(&f[RF_MARGIN], us, memory_order_relaxed);
+    if (!least || us + 1 < least) atomic_store_explicit(&f[RF_MIN], us + 1, memory_order_relaxed);
+}
+
 static uint64_t take(_Atomic uint64_t *v) { return atomic_exchange_explicit(v, 0, memory_order_relaxed); }
 
 /* a render-thread stat into the window's: one sample per render frame (submit, flip, cmds), or summed counts */
@@ -373,6 +395,15 @@ static void collect_io(nx_perf_io *dst, _Atomic uint64_t *f)
     dst->sum_us += sum;
     dst->bytes += b;
     if (mx > dst->max_us) dst->max_us = mx > 0xffffffffu ? 0xffffffffu : (uint32_t)mx;
+}
+
+static void collect_refresh(nx_perf_mode *m, _Atomic uint64_t *f)
+{
+    uint64_t v[RF_FIELDS];
+    for (int i = 0; i < RF_FIELDS; i++) v[i] = take(&f[i]);
+    const nx_perf_refresh r = { (uint32_t)v[RF_OK], (uint32_t)v[RF_REPEAT], (uint32_t)v[RF_DOUBLE], (uint32_t)v[RF_GPU_LATE],
+                                (uint32_t)v[RF_GPU_KNOWN], v[RF_MARGIN], v[RF_MIN] ? cap32(v[RF_MIN] - 1) : 0 };
+    nx_perf_refresh_add(m, &r);
 }
 
 static void k_read_probe(int phase, uint32_t bytes);
@@ -404,6 +435,7 @@ int ff7r_perf_init(void)
 void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf, int finish)
 {
     if (!FF7R_PERF_ON() || !t_game) return;
+    ff7r_refresh_frame();
     if (mode != g_mode || g_slot < 0) {
         g_mode = mode;
         g_slot = nx_perf_slot(&g_p, mode);
@@ -499,6 +531,7 @@ int ff7r_perf_window_text(char *buf, size_t n)
         collect_io(&m->bo_del, g_rt[s][RT_BO_DEL]);
         collect_stat(&m->swap, g_rt[s][RT_SWAP]);
         collect_stat(&m->finish, g_rt[s][RT_FINISH]);
+        collect_refresh(m, g_rt_refresh[s]);
         for (int b = 0; b < NX_PERF_PRESENT; b++)
             m->present[b] += atomic_exchange_explicit(&g_rt_present[s][b], 0, memory_order_relaxed);
     }
@@ -937,6 +970,7 @@ void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b)
             atomic_fetch_add_explicit(&g_rt_present[s][nx_perf_present_bucket(us_of(now - g_rt_swapped))], 1,
                                       memory_order_relaxed);
         g_rt_swapped = now;
+        rt_refresh(s, a);
         break;
     }
     default: rt_add(kind, us, 1, 0); break;

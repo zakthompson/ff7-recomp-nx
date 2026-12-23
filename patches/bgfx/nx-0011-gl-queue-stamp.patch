@@ -1,0 +1,42 @@
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index 05c0a5b59..6c8c151a7 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -50,6 +50,10 @@ extern "C" { uint32_t bgfx_nx_tex_made = 0; uint64_t bgfx_nx_tex_made_bytes = 0;
+ // its commands again and finds the copy done; its pool (src/nx/nx_gl_bocache.h) then has it for the uploads that follow. The
+ // host sets it once, before the game thread starts; the renderer reads it at each upload. No other renderer reads it.
+ extern "C" { int bgfx_nx_gl_upload_flush = 0; }
++// ff7-recomp-nx nx-0011 (FF7_PERF's refresh count and FF7_PACE, Switch 1's OpenGL ES): non-NULL, the OpenGL renderer calls it
++// on the render thread right after each eglSwapBuffers, whose last act is to hand the frame to the display's queue. The host
++// sets it once, before the game thread starts, and stamps the time there. No other renderer reads it.
++extern "C" { void (*bgfx_nx_queued)(void) = NULL; }
+ // ff7-recomp-nx nx-0006: the frame number the last Context::frame returned (the API thread writes it; the host reads it
+ // on that thread right after bgfx::frame). The render thread's submit event (4) carries the same number for the frame
+ // it renders, and each resource command is timed by type (20/21, a: its CommandBuffer::Enum), so the host can pair a
+diff --git a/src/renderer_gl.cpp b/src/renderer_gl.cpp
+index d0af0743e..6ed8bd7d8 100644
+--- a/src/renderer_gl.cpp
++++ b/src/renderer_gl.cpp
+@@ -28,6 +28,8 @@ extern "C" int bgfx_nx_gl_bufring;
+ extern "C" int bgfx_nx_gl_tring;
+ // ff7-recomp-nx nx-0010 (FF7_GL_BOCACHE): non-zero, the commands are sent after every 32 texture uploads or 2 MB of them.
+ extern "C" int bgfx_nx_gl_upload_flush;
++// ff7-recomp-nx nx-0011 (FF7_PERF, FF7_PACE): non-NULL, called right after each eglSwapBuffers.
++extern "C" void (*bgfx_nx_queued)(void);
+ #endif // BX_PLATFORM_NX
+ 
+ namespace bgfx { namespace gl
+@@ -3612,7 +3614,12 @@ namespace bgfx { namespace gl
+ 					// ff7-recomp-nx nx-0006 (FF7_PERF): the swap timed on its own (events 14/15)
+ 					if (NULL != nxPerf) { nxPerf(14, 0, 0); }
+ 					m_glctx.swap();
+-					if (NULL != nxPerf) { nxPerf(15, 0, 0); }
++					// ff7-recomp-nx nx-0011: the frame is in the display's queue: the host stamps it. Then event 15's a says whether
++					// the GPU was done with the frame before: this one's timer query is in flight, and an older one with it means it
++					// was not (TimerQueryGL::end has just looked, at the end of the submit; nothing is asked of the driver here).
++					void (*nxQueued)(void) = __atomic_load_n(&bgfx_nx_queued, __ATOMIC_ACQUIRE);
++					if (NULL != nxQueued) { nxQueued(); }
++					if (NULL != nxPerf) { nxPerf(15, !m_timerQuerySupport ? 0 : 1 < m_gpuTimer.m_control.getNumUsed() ? 2 : 1, 0); }
+ #else
+ 					m_glctx.swap();
+ #endif // BX_PLATFORM_NX

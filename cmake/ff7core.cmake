@@ -102,6 +102,7 @@ add_library(ff7_core STATIC
   "${HOST}/ff7_trail.c"
   "${HOST}/ff7_trace.c"
   "${HOST}/ff7_perf.c"
+  "${HOST}/ff7_refresh.c"
   "${HOST}/ff7_overrides.c"
   "${HOST}/ff7_world_native.c"
   "${HOST}/ff7_field_native.c"

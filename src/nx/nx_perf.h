@@ -29,6 +29,15 @@ typedef struct { uint32_t n, max_us; uint64_t sum_us; } nx_perf_stat;
 typedef struct { uint32_t n, max_us; uint64_t sum_us, bytes; } nx_perf_io;
 typedef struct { uint32_t va, calls; uint64_t us; } nx_perf_fn;
 
+/* The refreshes a window's queue calls fell in (S1c Task 37; src/host/ff7_refresh.h): frames shown for as many refreshes as their
+ * mode's rate asks for, for more, for fewer; and of those counted, the time from the queue call to the next refresh */
+typedef struct {
+    uint32_t ok, repeat, dbl;
+    uint32_t gpu_late, gpu_known;    /* frames queued before the GPU was done with the one before; frames it is known of */
+    uint64_t margin_us;              /* ... summed */
+    uint32_t margin_min_us;
+} nx_perf_refresh;
+
 typedef struct nx_perf_mode {
     int mode;
     uint32_t frames;                 /* drawn frames (intervals between two drawn frames) */
@@ -39,6 +48,7 @@ typedef struct nx_perf_mode {
     nx_perf_stat submit, flip, cmds; /* render thread, per render frame: renderer submit, flip, resource commands */
     nx_perf_stat swap, finish;       /* render thread (OpenGL ES): inside flip, eglSwapBuffers and the glFinish after it */
     uint32_t present[NX_PERF_PRESENT]; /* render thread (OpenGL ES): swap-to-swap intervals per bucket */
+    nx_perf_refresh refresh;         /* render thread (Switch 1): the refresh each queue call fell in */
     nx_perf_stat wait_submit;        /* bgfx stats: the render thread waiting for the game thread's next frame */
     nx_perf_stat gpu;                /* bgfx stats: GPU frame time, per new timer result */
     nx_perf_stat draws;              /* bgfx stats: draw calls per drawn frame (sum_us/max_us hold counts) */
@@ -117,6 +127,10 @@ void nx_perf_lit(nx_perf_mode *m, int lean_set, uint32_t lean, uint32_t full, ui
 void nx_perf_field_tiles(nx_perf_mode *m, uint64_t us, uint32_t tiles);
 void nx_perf_field_model(nx_perf_mode *m, uint64_t us, uint32_t parts, uint64_t draw_us);
 void nx_perf_undrawn_work(nx_perf_mode *m, uint64_t us);
+/* Refreshes counted (S1c Task 37), added to the mode's. Its frame line then says, after the present part, "| refresh ok <n>
+ * repeat <n> double <n> margin <avg>/<min ms>", and " gpu late <n>" where the renderer has GPU timer queries. repeat: the
+ * picture before stayed for at least one refresh more than it should; a frame the catch-up did not draw makes one too. */
+void nx_perf_refresh_add(nx_perf_mode *m, const nx_perf_refresh *r);
 /* An outermost interpreter activation of the function at va. */
 void nx_perf_interp(nx_perf_mode *m, uint32_t va, uint64_t us, uint64_t steps);
 /* The apm configuration in effect at a frame of this mode (0: no experiment). */
@@ -130,7 +144,8 @@ int nx_perf_present_bucket(uint64_t us);
 
 /* The three lines of the i-th mode seen, newline-separated, no newline at the end:
  *   nx: perf: mode M n N undrawn U | work A/X limit A bgfx.frame A/X | rt submit A/X flip A/X swap A/X finish A/X
- *             cmds A/X waitSubmit A | gpu A/X | draws D | present P1/P2/P3/P4/P5 [| apm 0xC | apm mixed]
+ *             cmds A/X waitSubmit A | gpu A/X | draws D | present P1/P2/P3/P4/P5 [| refresh ok N repeat N double N
+ *             margin A/MIN [gpu late N]] [| apm 0xC | apm mixed]
  *             [| finish keep|skip|mixed] [| native on|off|part|none|mixed]
  *   (flip is the whole flip: the swap, the glFinish and the little around them; swap and finish are "-/-" and present
  *   "-" where the renderer has no such step (Vulkan, Noop); present counts swap-to-swap intervals per bucket.)

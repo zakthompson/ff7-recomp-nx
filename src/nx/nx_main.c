@@ -13,6 +13,7 @@
 #include "nx_launcher.h"
 #include "nx_log.h"
 #include "nx_perf_sys.h"
+#include "nx_refresh.h"
 #include "nx_rumble.h"
 #include "nx_startup.h"
 #include "ff7_boot.h"
@@ -246,6 +247,7 @@ int main(int argc, char **argv)
     nx_perf_tring_setup();      /* FF7_GL_TRANSIENT_RING (S1c Task 31, Switch 1): bgfx's transient buffers through a ring of 3 */
     nx_perf_ldrain_setup();     /* FF7_GL_LOAD_DRAIN (S1c Task 33, Switch 1): a load's texture uploads end inside the load frame */
     nx_perf_bocache_setup();    /* FF7_GL_BOCACHE (S1c Task 32, Switch 1): the OpenGL driver's buffers are used again */
+    nx_refresh_setup();         /* S1c Task 37 (Switch 1): when the display refreshes, for FF7_PERF's count */
     test_crash_check();
 
     Thread th;
@@ -292,6 +294,7 @@ int main(int argc, char **argv)
         if (pump_n % 10 == 0) nx_frames_drain();   /* every 100 ms: the frame log's lines, queued by the game thread */
         if (pump_n % 10 == 0) nx_frames_pump(atomic_load(&g_teardown_begun));   /* the clocks line the first window asks for */
         nx_perf_sys_pump(atomic_load(&g_teardown_begun));   /* FF7_PERF only: the main thread's sample, the 5 s sys read */
+        nx_refresh_pump(atomic_load(&g_teardown_begun));    /* Switch 1: a wait for one refresh (20 ms at most) when one is due */
         if (++pump_n % 10 == 0) reaped += (unsigned)nx_exit_reap_detached();   /* every 100 ms, before the exit checks */
         int code;
         if (nx_exit_pending(&code)) {
@@ -300,6 +303,7 @@ int main(int argc, char **argv)
             nx_logf("nx: exit(%d) handed over by another thread: exiting on the main thread", code);
             nx_frames_drain_all();   /* the frame log's last queued lines (the quick menu's Quit comes this way), as the normal end does */
             nx_perf_apm_restore("exit");   /* the stock clocks back before exit() (nothing when none was changed) */
+            nx_refresh_close();
             nx_log_sync_game();
             const char *fatal = nx_fatal_handoff_message();   /* a static_fatal on the game thread: say so first */
             if (fatal) nx_fatal(fatal);
@@ -338,6 +342,7 @@ int main(int argc, char **argv)
     }
     nx_logf("nx: game exited with %d", g_game_rc);
     nx_perf_apm_restore("the game returned");
+    nx_refresh_close();   /* nothing if the pump saw the teardown */
     nx_display_withdraw_120hz();   /* before main returns into exit() */
     return g_game_rc;
 }

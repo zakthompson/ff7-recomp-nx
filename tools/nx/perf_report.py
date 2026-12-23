@@ -5,7 +5,7 @@
 
 Per game mode, and inside a mode per tag (FF7_PERF_APM_ALT tags each battle's windows with the apm configuration in
 effect, FF7_GL_NOFINISH every window with "finish keep|skip|mixed"; untagged windows are "-"): windows, drawn and
-undrawn frames; for work, limit, bgfx.frame, rt submit, flip, swap, finish, cmds, waitSubmit and gpu the
+undrawn frames; the refreshes the frames' queue calls fell in (repeats: the picture before stayed for one more, S1c Task 37); for work, limit, bgfx.frame, rt submit, flip, swap, finish, cmds, waitSubmit and gpu the
 frame-weighted average and the p95 of the windows' maxima; the render thread's swap-to-swap intervals per bucket;
 an external world
 mesh's copies drawn (kept, shadow; S1c Task 19); a field's frame split into its background tiles, its models and FFNx's
@@ -41,7 +41,9 @@ MODE_RE = re.compile(
     AVG + r") bgfx\.frame (?P<frame>" + STAT + r") \| rt submit (?P<submit>" + STAT + r") flip (?P<flip>" + STAT +
     r")(?: swap (?P<swap>" + STAT + r") finish (?P<finish>" + STAT + r"))? cmds (?P<cmds>" + STAT +
     r") waitSubmit (?P<wait_submit>" + AVG + r") \| gpu (?P<gpu>" + STAT + r") \| draws (?P<draws>-|\d+)"
-    r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?(?: \| wmesh kept (?P<wkept>\d+) shadow (?P<wshadow>\d+) of (?P<wof>\d+)(?: draws (?P<wdraws>\d+)\+(?P<wsdraws>\d+))?)?"
+    r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?"
+    r"(?: \| refresh ok (?P<rok>\d+) repeat (?P<rrep>\d+) double (?P<rdbl>\d+) margin (?P<rmar>" + STAT + r")(?: gpu late (?P<rlate>\d+))?)?"
+    r"(?: \| wmesh kept (?P<wkept>\d+) shadow (?P<wshadow>\d+) of (?P<wof>\d+)(?: draws (?P<wdraws>\d+)\+(?P<wsdraws>\d+))?)?"
     r"(?: \| terrain (?P<terrain>" + STAT + r") blocks (?P<tblocks>[\d.]+))?"
     r"(?: \| lit (?P<lset>lean|ffnx|both): lean (?P<llean>[\d.]+) full (?P<lfull>[\d.]+) box (?P<lbox>\d+))?"
     r"(?: \| field tiles (?P<ftiles>\d+) (?P<ftms>[\d.]+) models (?P<fmodels>\d+)/(?P<fparts>\d+) (?P<fmms>[\d.]+) draw (?P<fdms>[\d.]+) undrawn (?P<fund>" + AVG + r"))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
@@ -113,7 +115,7 @@ def p95(values):
 
 
 def new_group():
-    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "wmesh_draws": [], "terrain": [], "lit": [], "field": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
+    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "wmesh_draws": [], "terrain": [], "lit": [], "field": [], "refresh": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
          "interp_ms": 0.0, "interp_max": 0.0, "fn_lost": 0, "present": [0] * len(PRESENT)}
     for k in TIMED:
         g[k] = {"wsum": 0.0, "w": 0, "maxes": []}
@@ -156,6 +158,24 @@ def field_avg(rows):
     return out
 
 
+def refresh_row(m):
+    """a window's refreshes (S1c Task 37), or None: ok, repeats, doubles, margin (avg, least), the GPU's late frames (None: not known)"""
+    if not m.group("rok"):
+        return None
+    late = m.group("rlate")
+    return (*(int(m.group(k)) for k in ("rok", "rrep", "rdbl")), *stat(m.group("rmar")), None if late is None else int(late))
+
+
+def refresh_text(rows):
+    """the rows summed: queue calls, repeats and their share, doubles, the margin"""
+    n = sum(sum(r[:3]) for r in rows)
+    repeats = sum(r[1] for r in rows)
+    late = [r[5] for r in rows if r[5] is not None]
+    return (f"{n} queue calls, {repeats} repeat(s) ({100.0 * repeats / n:.2f}%), {sum(r[2] for r in rows)} double; margin "
+            f"{sum(r[3] * sum(r[:3]) for r in rows) / n:.1f} ms, least {min(r[4] for r in rows):.1f}" +
+            (f"; gpu late {sum(late)}" if late else ""))
+
+
 def add_mode_line(g, m, frames):
     g["windows"] += 1
     g["frames"] += frames
@@ -181,6 +201,9 @@ def add_mode_line(g, m, frames):
     row = field_row(m, frames)
     if row:
         g["field"].append(row)
+    row = refresh_row(m)
+    if row:
+        g["refresh"].append(row)
     if m.group("present") and m.group("present") != "-":
         for i, v in enumerate(m.group("present").split("/")):
             g["present"][i] += int(v)
@@ -496,7 +519,7 @@ def group_lines(mode, tag, g):
         (", wmesh kept {:.0f} shadow {:.0f} of {}".format(*(sum(w[k] for w in g["wmesh"]) / len(g["wmesh"]) for k in (0, 1)),
                                                           g["wmesh"][-1][2]) if g["wmesh"] else "") + wmesh_draws_text(g) + terrain_text(g) + lit_text(g) + field_text(g),
         f"  avg/p95 of window max (ms): {timed_text(g)}",
-    ] + ([present] if present else []) + lit_sets(g) + [
+    ] + ([present] if present else []) + ([f"  refreshes: {refresh_text(g['refresh'])}"] if g["refresh"] else []) + lit_sets(g) + [
         f"  res: tex+ {g['tex_n']:.0f} {g['tex_mb']:.1f}MB {g['tex_ms']:.0f}ms (rt {g['tex_rt_ms']:.0f}ms) "
         f"upd {g['upd_n']:.0f} {g['upd_mb']:.1f}MB {g['upd_ms']:.0f}ms prog+ {g['prog_n']:.0f} shader+ "
         f"{g['shader_n']:.0f} {g['progshader_ms']:.0f}ms",

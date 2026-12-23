@@ -7,6 +7,7 @@
  * are sent from this thread. Built by tools/test_nx_pure.sh. */
 #include "ff7_perf.h"
 #include "ff7_path_index.h"
+#include "ff7_refresh.h"
 #include <stdio.h>
 #include <sys/stat.h>
 #include <stdlib.h>
@@ -322,6 +323,38 @@ int main(void)
         CHECK(ff7r_perf_window_text(w, sizeof w) > 0);
         CHECK(HAS(w, "mode 0 n 2 undrawn 3 | work "));
         CHECK(HAS(w, "| field tiles 300 0.4 models 0/1 0.4 draw 0.4 undrawn 6.3 | native on\n"));   /* over 5 game frames */
+    }
+    /* S1c Task 37: the refresh each queue call falls in, from the render thread's stamp, the pump's clock and the limiter's pace.
+     * 100 frames of 60 FPS, their queue calls 4 ms after a refresh; one is late by 13 ms. The swap's end says if the GPU was late */
+    {
+        static char w[16384];
+        const double f = 1000.0 / 60.0;
+        t += 1000;
+        ff7_rf_clock k = { FF7_RF_GOOD, 0, (uint64_t)(t * 1e6), f * 1e6 };
+        for (int on = 0; on < 2; on++) {                 /* without a clock nothing is counted, and nothing said */
+            if (on) ff7r_refresh_put(&k);
+            at_ms(t); ff7r_perf_frame(2, g_now, 0, 0);
+            ff7r_perf_window_text(w, sizeof w);
+            for (int i = 0; i < 102; i++) {
+                at_ms(t + 0.5); ff7r_refresh_pace(1);
+                at_ms(t + 1); ff7r_perf_frame(2, g_now, 0, 0);
+                ff7r_perf_bgfx_event(FF7R_PERF_RT_SWAP_BEGIN, 0, 0);
+                at_ms(t + 4 + (i == 50 ? 13 : 0)); ff7r_queue_stamp();
+                ff7r_perf_bgfx_event(FF7R_PERF_RT_SWAP_END, i == 51 ? 2 : 1, 0);
+                t += f;
+            }
+            CHECK(ff7r_perf_window_text(w, sizeof w) > 0);
+            if (!on) CHECK(!HAS(w, "refresh"));
+        }
+        CHECK(HAS(w, "| refresh ok 98 repeat 1 double 1 margin 12.7/12.7 gpu late 1\n"));
+        /* frames without the limiter (the quick menu holds the game): not counted */
+        for (int i = 0; i < 20; i++, t += f) {
+            at_ms(t + 1); ff7r_perf_frame(2, g_now, 0, 0);
+            ff7r_perf_bgfx_event(FF7R_PERF_RT_SWAP_BEGIN, 0, 0);
+            at_ms(t + 4); ff7r_queue_stamp();
+            ff7r_perf_bgfx_event(FF7R_PERF_RT_SWAP_END, 1, 0);
+        }
+        CHECK(ff7r_perf_window_text(w, sizeof w) > 0 && !HAS(w, "refresh"));
     }
     ff7_pathindex_init(0, pi_root, NULL);
     const char *const made[] = { "l", "f", "a" };
