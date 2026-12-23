@@ -134,7 +134,7 @@ bool refresh_catalogs(bool force, bool tell);
 const std::string &catalog_problems();
 
 // After borealis' window exists, on the main thread: the start-up steps (ModDownloader::recover_old, M4b-R14;
-// CacheRefresh::clear_on_start_if_set, M4b-R21; the catalog from its cache; DownloadQueue::restore), the exit event's
+// CacheRefresh::clear_on_start_if_set, M4b-R21, on the pool behind a dialog once the main loop runs; the catalog from its cache; DownloadQueue::restore), the exit event's
 // subscription, then the TabFrame activity. kit_version: the kit's version string (FF7NX_VERSION).
 void start(const Paths &p, const std::string &kit_version);
 // borealis' exit event (Application::exit's first step, the pool still running): request_shutdown(), a running trim
@@ -148,7 +148,7 @@ void play(const std::string &quickboot_override);
 // #118 Quick Launch, from the host once the first frame has been up (about 1 s): Play::quick_launch_now decides, one log
 // line says what happened, and Play goes through play("") (the missing-file check, the gate and the fail-safe apply).
 // last_run_unclean: the last game run did not end cleanly (the run marker was left behind); what_showed says how, for the
-// log. That start is skipped, with one toast, so a game that crashes at every start cannot trap the player.
+// log. While the mod cache is cleared at the start it waits for that to end. That start is skipped, with one toast, so a game that crashes at every start cannot trap the player.
 void quick_launch(bool cold_start, bool last_run_unclean, const char *what_showed);
 // Home's Play row shows its one mark, busy().play_row(host::play_gate_waiting()) (U5 and review Minor 3: "One moment…"
 // while a Play waits for the menu sounds' load or the host's focus-settle gate); nothing when Home is not shown

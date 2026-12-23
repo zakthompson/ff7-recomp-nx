@@ -490,14 +490,18 @@ void start(const Paths &p, const std::string &kit_version) {
         std::string serr;
         if (!g_core->settings.save(&serr)) log("launcher: could not save the frame rate clamp: %s", serr.c_str());
     }
-    CacheRefresh::clear_on_start_if_set(p, g_core->settings);   // M4b-R21
+    // M4b-R21: "Clear it when the game closes" is done now, but not here: a prepared cache is tens of thousands of files,
+    // minutes with nothing on the screen. The clear runs on the pool behind a dialog, from the main loop's first pass
+    // (below); cache_clear is set from here on, so the menu sounds' load and Play (a Quick Launch too) wait for it.
+    const bool clear_first = CacheRefresh::clear_on_start_wanted(p, g_core->settings);
+    g_busy->cache_clear = clear_first;
     g_core->catalog.load_subs();
     g_core->catalog.load_installed();
     g_core->catalog.rebuild();   // the cached catalogs; the network is Get mods' (Task 15)
     make_queue();
     g_core->queue->restore();
     // Task 16 (Task 14 review Minor 1): the menu sounds' first load comes after the file steps above (a placement cut
-    // short recovered, the mod cache cleared), so it reads the mods as they are. No toggle: an order fix.
+    // short recovered; the mod cache cleared, which it waits for), so it reads the mods as they are. No toggle: an order fix.
     follow_menu_sounds();
     listen([](Change c) { if (c == Change::Library) follow_menu_sounds(); });   // an install, remove or trim
     install_layout_metrics();   // before the TabFrame is inflated: its sidebar reads them
@@ -509,6 +513,15 @@ void start(const Paths &p, const std::string &kit_version) {
     log("launcher: UI up (kit %s): %zu tab(s), %zu catalog mod(s), %zu download(s) restored%s", kit_version.c_str(),
         kTabCount, g_core->catalog.mods.size(), g_core->queue->snapshot().size(), g_core->queue->paused() ? " (paused)" : "");
     if (!settings_ok) toast(why);   // M4b-R8: the defaults are used, the bad file kept as launcher.json.bad
+    if (clear_first)
+        brls::sync([]() {
+            delete_behind_dialog("Clearing the mod cache\xE2\x80\xA6",
+                                 "You chose to clear it when the game closes. This can take a few minutes. If you finish later, "
+                                 "the rest goes the next time you open the launcher.",
+                                 [](const CacheRefresh::Stop &stop) {
+                                     CacheRefresh::clear_on_start_if_set(core().paths, core().settings, stop);
+                                 });
+        });
 }
 
 void on_exit() {
@@ -528,7 +541,14 @@ void on_exit() {
 
 void quick_launch(bool cold_start, bool last_run_unclean, const char *what_showed) {
     const LauncherSettings &s = core().settings;
-    if (!s.get_bool("quick_launch")) return;
+    if (!s.get_bool("quick_launch") || g_exited) return;
+    if (busy().quick_launch_waits()) {   // the mod cache is cleared first, behind its dialog: asked again until it is
+        const std::string showed = what_showed ? what_showed : "";
+        brls::delay(250, [cold_start, last_run_unclean, showed]() {
+            quick_launch(cold_start, last_run_unclean, showed.empty() ? nullptr : showed.c_str());
+        });
+        return;
+    }
     if (Play::quick_launch_now(s, cold_start, last_run_unclean)) {
         log("nx: launcher: Quick Launch: Play (a start from the homebrew menu)");
         play("");

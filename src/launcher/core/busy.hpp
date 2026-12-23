@@ -16,7 +16,8 @@ constexpr const char *PLAY_WAITS_ROW = "One moment\xE2\x80\xA6";
 
 struct Busy {
     bool catalog = false;       // refresh_catalogs: Settings' catalog add and remove wait (subscriptions.json, subs)
-    bool cache_clear = false;   // Settings' mod cache clear: Play waits (its cache refresh deletes in the same folders)
+    bool cache_clear = false;   // Settings' mod cache clear, the clear at the start, or a removed mod's files being deleted
+                                // (app.cpp delete_behind_dialog): Play waits (its cache refresh deletes in the same folders)
     int reading_mods = 0;       // mod readers running: the mod-info warm-up and the Mods page's conflict check
     std::string trimming;       // the library file the Mod Trimmer has open ("" = none): its dry run or its run
     bool trim_writing = false;  // the Mod Trimmer's run (it rewrites `trimming`) waits to start or runs
@@ -60,6 +61,9 @@ struct Busy {
         if (sfx_loading) return PlayNow::WaitForSounds;
         return PlayNow::Go;
     }
+    // Quick Launch's Play, about a second after the start, waits for the clear of "Clear it when the game closes" (it would
+    // be refused, and lost): asked again until it has ended.
+    bool quick_launch_waits() const { return cache_clear; }
     // The Play row's one mark (review Minor 3): PLAY_WAITS_ROW while a Play waits for the sounds or the host's
     // focus-settle gate waits (gate_waiting), else "". Both set and clear it through this, so neither clears it
     // while the other still waits.

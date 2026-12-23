@@ -1294,7 +1294,11 @@ and is never trusted meanwhile. The launcher moves a mod's folder out of the way
 stop left of these (the mods' load leaves them alone). Removing a mod is therefore done at once for the player: the mod
 itself (a folder mod can be tens of thousands of files) and its cache folder are renamed, the list saved, the files deleted
 on the pool behind "Removing the files of ...". A folder that cannot be renamed, a clear of the whole cache, and the two
-deletes of src/mods start with the folder's own markers, so one left half empty counts as made before stamps. Whether the
+deletes of src/mods start with the folder's own markers, so one left half empty counts as made before stamps.
+
+"Clear it when the game closes" is done at the launcher's next start (M4b-R21), behind "Clearing the mod cache..." once the
+launcher's first picture is up: a prepared cache of 43,000 files takes about 9 minutes. Play and the menu sounds' load wait
+for it, and so does Quick Launch, which then goes on by itself. Whether the
 pacing keeps the clock ticking is Q-S1c-8's to show: its boot 0 deletes Echo-S's folder (about 22,500 files) and boot 1
 Avalanche Arisen's, each through a changed line in `modcache.stamps`, with the tester watching the clock.
 

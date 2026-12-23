@@ -72,6 +72,19 @@ TEST(play_wait_reason) {
     CHECK_EQ(std::string(b.play_wait_reason()), std::string("Not now: the mod cache is being cleared."));
 }
 
+// The final review's I3: the clear of "Clear it when the game closes" runs behind a dialog after the first picture; Quick
+// Launch's Play comes a second into it and waits (refused, it would be lost), and the menu sounds' load too
+TEST(quick_launch_waits_for_the_clear_at_the_start) {
+    Busy b;
+    CHECK(!b.quick_launch_waits());
+    b.cache_clear = true;
+    CHECK(b.quick_launch_waits());
+    CHECK(b.play_now() == Busy::PlayNow::Refused);   // what it would get instead
+    CHECK(!b.sfx_load_may_start());
+    b.cache_clear = false;
+    CHECK(!b.quick_launch_waits() && b.play_now() == Busy::PlayNow::Go);
+}
+
 // Task 16 fix round 1 (review Important 1): Play's engine-file write deletes in cache/modfiles (its cache refresh), so the
 // bank's load waits for it too, whichever way it was asked (a Library change at the write's start, a poll after a trim)
 TEST(sfx_load_waits_for_play_write) {
