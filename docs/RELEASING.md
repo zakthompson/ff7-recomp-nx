@@ -34,12 +34,16 @@ fork) and `upstream` remotes and no `gh` default sends a non-interactive `gh` to
 1. **The leftover minors are decided.** `docs/release/minors-for-zak.md` lists the minors not fixed yet; the
    maintainer decides each (fix before the release, track, or drop). The fixes land before the candidate.
 2. **The tree is ready:** everything merged on `nx`, the whole-branch review done and its fixes in, then
-   `taskpolicy -b bash tools/nx_check.sh --full` green (run it alone).
+   `taskpolicy -b bash tools/nx_check.sh --full` green (run it alone). Read its last line and every `SKIPPED` in the
+   table: with `FF7_WORLDMAP_SAVE` and `FF7_WORLDMAP_PROFILE` in the environment (the script's header says what they
+   name) and `build/ffmpeg-mac` there, no step is skipped.
 3. **CI is green on `nx`** (`.github/workflows/ci.yml`: the builder's and release tools' tests on `ubuntu-22.04` and
    `windows-latest`). Until the first `windows-latest` run has passed, those tests have never run on Windows: that
    first run is the real Windows test check, so read its log, not only its status.
 4. **The public-readiness scan:** `tools/release/public_scan.py tree` finds no home path, external-volume path, LAN
-   address or secret in the tracked files; `history` finds no game data or secret. The report, and the allow markers
+   address or secret in the tracked files, no tracked file under `.superpowers/`, and none of the former in the messages
+   of commits not pushed yet (run it before the push: after it they are history); `history` finds no game data or
+   secret. The report, and the allow markers
    in use, are in `docs/release/public-scan.md`.
 5. **The macOS signing secrets are set** (`gh secret list -R zakthompson/ff7-recomp-nx`): `MACOS_CERT_P12` (the
    maintainer's Developer ID Application certificate and key, a `.p12` in base64), `MACOS_CERT_PASSWORD` (its export
@@ -144,13 +148,22 @@ With `<V>` the version and `<N>` the candidate's number:
 
 A release that carries Switch 1 (0.2.0 first) is published only when both consoles have passed:
 
-1. **Q-S1-G1 passed:** the heap-backend gate on Switch 2, before the `switch1` branch is rebased onto `nx`.
-2. **After the rebase, a Switch 2 regression card from the same kit build,** with the maintainer's short pass (the
+1. **Q-S1-G1 passed** (it has, 2026-12-23): the heap-backend gate on Switch 2, before the `switch1` branch is rebased onto
+   `nx`.
+2. **After the rebase, the checks on the Mac:** `tools/setup.sh` on a clean `external/`, then `nx_check.sh --full` green on
+   the rebased tree, read as "Before the first candidate", step 2, says. A run from before the rebase does not count: the
+   rebase joins two lines of work in the log, the threads and the way out of the program.
+3. **After the rebase, the exit test on both consoles,** on cards from the rebased kits, for the same reason: from the
+   launcher and from the game, Quit to hbmenu, Quit to launcher, and HOME, then Close; then another homebrew app started
+   from the same hbmenu; then ff7-recomp-nx again. Pass: no error screen, no new crash report, and nx.log says at each
+   next start that the previous run ended cleanly (after HOME, then Close: as an unclean one, which is expected). On
+   Switch 1 this comes before its longer test (step 5).
+4. **After the rebase, a Switch 2 regression card from the same kit build,** with the maintainer's short pass (the
    Switch 1 design, `docs/superpowers/specs/2026-12-16-nx-switch1-design.md` §6.7): boot, a battle, a save state, the
    launcher, and the 120 FPS catch-up checks (the catch-up keeps the game's speed when a frame runs long):
    - handheld: a field walk, the on-screen frame counter near 120, no stuck skipping;
    - docked, in 120 FPS mode with catch-up on: no stuck skipping.
-3. **The Switch 1 exit test (the same design, §7),** from a clean SD with the release-style package, the guided
+5. **The Switch 1 release test (the same design's "exit test", §7),** from a clean SD with the release-style package, the guided
    start on Switch 1 over FTP. All eight steps:
    1. the guided builder on Switch 1 pushes over FTP;
    2. the launcher installs a catalog mod, changes settings and plays;
