@@ -38,6 +38,7 @@ static int g_own;                       /* ... through a session of its own, whi
 static Service g_vi;                    /* that session (IApplicationDisplayService) */
 static u64 g_display_id;                /* what its OpenDisplay gave */
 static int g_learnt;                    /* ... and it did */
+static int g_guess;                     /* the way in use asked for another id */
 static ff7_rf g_rf;
 static int g_away, g_docked;            /* not in focus; the operation mode the clock belongs to */
 static uint64_t g_seen;                 /* the pump's last look */
@@ -103,12 +104,13 @@ static int open_session(const char *name, u32 kind)
     return R_SUCCEEDED(rc);
 }
 
-/* The display and the session of its own; what CloseDisplay said. */
+/* The display and the session of its own; what CloseDisplay said, with a line when it failed. */
 static Result close_session(int display)
 {
     const Result rc = display ? serviceDispatchIn(&g_vi, 1020, g_display_id) : 0;   /* CloseDisplay: this session's */
     serviceClose(&g_vi);
     g_own = 0;
+    if (R_FAILED(rc)) failed(OWN, "CloseDisplay", rc);
     return rc;
 }
 
@@ -174,6 +176,7 @@ static void next_way(uint64_t now)
     while (g_way < sizeof k_ways) {
         const int way = k_ways[g_way++];
         if (way == WAY_LEARNT ? !g_learnt : way >= 0 && g_learnt && g_display_id == (u64)way) continue;   /* none, or asked already */
+        g_guess = way >= 0;
         g_open = way == WAY_OWN ? open_own() : open_window(way == WAY_LEARNT ? g_display_id : (u64)way);
         if (g_open) restart(now);
         return;
@@ -249,7 +252,7 @@ void nx_refresh_pump(int exiting)
     const uint64_t t1 = armGetSystemTick();
     if (R_SUCCEEDED(rc) && !g_signalled) {
         g_signalled = 1;
-        say("the display's event through %s", g_through);
+        say("the display's event through %s%s", g_through, g_own ? "" : g_guess ? " (a guess: not proven to be this display's)" : " (OpenDisplay's)");
     }
     ff7_rf_clock k;
     const int what = ff7_rf_sample(&g_rf, t0, t1, R_SUCCEEDED(rc), &k);

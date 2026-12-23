@@ -7,7 +7,8 @@
  * which the time between two frames does not show (16.9 ms can be one, 24 ms need not be).
  *
  * The clock: the system signals an event at each refresh. The display and the CPU's counter run evenly, so a few samples
- * are enough. A thread that is woken for one can only be late: of a round of FF7_RF_SAMPLES the earliest counts. The rounds are
+ * are enough. A thread that is woken for one can only be late: of a round of FF7_RF_SAMPLES the earliest counts. A round begins only
+ * when the budget has room for all of it (the first one only with room for the second too), so that no round is cut in two. They are
  * 0.25 s, 1 s and then 5 s apart: each step is short enough that the period known by then says how many refreshes went by. */
 #ifndef FF7_REFRESH_H
 #define FF7_REFRESH_H
@@ -24,6 +25,10 @@ extern "C" {
 #define FF7_RF_MISSES 4                /* waits in a row without one: it does not signal */
 #define FF7_RF_BUDGET_MS 80            /* no more waits after this much in the last 5 s (so under 100 ms in any 5 s) */
 #define FF7_RF_WAITS 32                /* waits remembered for that; so many in 5 s are enough too */
+#define FF7_RF_NEAR_MS 8               /* once the refreshes are known a round begins this shortly before one: it waits less */
+#define FF7_RF_FIRST_ROOM_MS 46        /* a first round's waits (17 + 7 + 7: the pump sleeps 10 ms in between) and the second one's up to its last */
+#define FF7_RF_ROOM_MS 15              /* the others' up to the last (8 + 7) */
+#define FF7_RF_GAP_MS 100              /* samples further apart are not of one round */
 #define FF7_RF_ROUGH_MS 0.75           /* two samples of a round this far from a whole number of 60 Hz refreshes: another rate */
 #define FF7_RF_RATE_OFF 0.003          /* the period, as a part of 1/60 s, further off than this: another rate */
 #define FF7_RF_APART_MS 0.5            /* rounds that disagree by more: not one steady clock */
@@ -51,7 +56,9 @@ typedef struct {
     double period;
     double hz;                         /* the rate measured last, a refused one too */
     double spread;                     /* the last round: how much later its latest sample was than its earliest, ticks */
-    struct { uint64_t at; double ticks; } wait[FF7_RF_WAITS];   /* the last waits; kept over a new start */
+    int on_time;                       /* this round: waits that began before the refresh after the last sample was due */
+    /* the last waits. From here on a new start keeps everything (ff7_rf_start clears up to `wait`): the budget goes on */
+    struct { uint64_t at; double ticks; } wait[FF7_RF_WAITS];
     unsigned waits;
 } ff7_rf;
 enum { FF7_RF_MORE = 0, FF7_RF_CLOCK, FF7_RF_NOT_60, FF7_RF_APART, FF7_RF_SILENT };
@@ -59,16 +66,15 @@ enum { FF7_RF_MORE = 0, FF7_RF_CLOCK, FF7_RF_NOT_60, FF7_RF_APART, FF7_RF_SILENT
 /* From nothing: at the start, and when the display may have started anew (HOME, sleep, a dock change). */
 static inline void ff7_rf_start(ff7_rf *r, double freq, uint64_t now)
 {
-    const unsigned waits = r->waits;
     memset(r, 0, offsetof(ff7_rf, wait));
     r->freq = freq;
     r->due = now;
-    r->waits = waits;
 }
 
 /* 1: wait for a refresh now (FF7_RF_WAIT_MS at most), then ff7_rf_sample. */
 static inline int ff7_rf_due(ff7_rf *r, uint64_t now)
 {
+    const double ms = r->freq / 1000.0;
     double spent = 0;
     unsigned n = 0;
     for (; n < FF7_RF_WAITS && n < r->waits; n++) {
@@ -76,8 +82,12 @@ static inline int ff7_rf_due(ff7_rf *r, uint64_t now)
         if ((double)(now - r->wait[i].at) >= 5.0 * r->freq) break;
         spent += r->wait[i].ticks;
     }
-    if (n == FF7_RF_WAITS || spent >= FF7_RF_BUDGET_MS * r->freq / 1000.0) return 0;
-    return r->got > 0 || r->missed > 0 || now >= r->due;
+    if (n == FF7_RF_WAITS || spent >= FF7_RF_BUDGET_MS * ms) { r->got = 0; return 0; }   /* a round it interrupts begins again */
+    if (r->got > 0 || r->missed > 0) return 1;
+    if (now < r->due || spent > (FF7_RF_BUDGET_MS - (r->round ? FF7_RF_ROOM_MS : FF7_RF_FIRST_ROOM_MS)) * ms) return 0;
+    if (!r->round || (double)(now - r->due) > 0.5 * r->freq) return 1;
+    const double left = r->period - fmod((double)(now - r->last.at), r->period);
+    return left > ms && left < FF7_RF_NEAR_MS * ms;
 }
 
 static inline int ff7_rf_fail(ff7_rf *r, uint64_t now, double period, int why)
@@ -96,6 +106,9 @@ static inline int ff7_rf_sample(ff7_rf *r, uint64_t t0, uint64_t t1, int signall
     r->wait[r->waits++ % FF7_RF_WAITS].ticks = (double)(t1 - t0);
     if (!signalled) return ++r->missed < FF7_RF_MISSES ? FF7_RF_MORE : ff7_rf_fail(r, t1, 0, FF7_RF_SILENT);
     r->missed = 0;
+    const double idle = r->got ? (double)(t0 - r->s[r->got - 1]) : 0;
+    if (!r->got || idle > FF7_RF_GAP_MS * ms) r->got = r->on_time = 0;   /* the first of a round */
+    else if (idle < 0.9 * nominal) r->on_time++;
     r->s[r->got++] = t1;
     if (r->got < FF7_RF_SAMPLES) return FF7_RF_MORE;
     r->got = 0;
@@ -114,6 +127,7 @@ static inline int ff7_rf_sample(ff7_rf *r, uint64_t t0, uint64_t t1, int signall
     }
     const uint64_t at = r->s[0] - (uint64_t)(-early);
     if (!r->round) {
+        if (shortest > 1.5 * nominal && !r->on_time) return FF7_RF_MORE;   /* the pump was late each time, not the display: once more */
         if (shortest > 1.5 * nominal || fabs(shortest - round(shortest / nominal) * nominal) > FF7_RF_ROUGH_MS * ms)
             return ff7_rf_fail(r, t1, shortest, FF7_RF_NOT_60);
         const ff7_rf_mark one = { at, 0 };

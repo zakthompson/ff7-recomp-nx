@@ -1789,9 +1789,11 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
     over 1.3 s; the last 3 samples within <ms> ms`, and again `over 3<n> s` (or so) half a minute later. Expected: 60.000 Hz, samples within 0.2 ms.
   - After HOME: `nx: refresh: back in focus: measured anew` (or `the program stood still: ...`), then the rate again.
   - Before that, once: `nx: refresh: the display's event through a vi session of its own (vi:u), display id <n>` or `... through the window's session,
-    display id <n>`. Either is good; which one it was goes to `docs/NX_NOTES.md`. The ways before it that did not work have a line each: `nx:
-    refresh: <way>: <step> failed (rc 0x<n>, 2<nnn>-<nnnn>)` or `<way>: the event did not signal in 4 waits of 20 ms (rc 0xea01, 2001-0117)`. A silent
-    way takes about 5 s, so the label may say `OFF` for up to half a minute at the start. (The first card, of 6a2a1bf, had
+    display id <n> (OpenDisplay's)`. Both are good. `... display id <n> (a guess: not proven to be this display's)` is less: the event may be another
+    display's, the place in the refresh is not proven, and `LOCK` may hold a wrong one. "Skips in both" or "skips in `LOCK`" is then no verdict ("skips
+    in `EDGE` only" still is one). Which way it was goes to `docs/NX_NOTES.md`.
+    The ways that did not work have a line each: `nx: refresh: <way>: <step> failed (rc 0x<n>, 2<nnn>-<nnnn>)` or `<way>: the event did
+    not signal in 4 waits of 20 ms (rc 0xea01, 2001-0117)`. A silent way takes about 5 s, so the label may say `OFF` for up to half a minute at the start. (The first card, of 6a2a1bf, had
     `viOpenDefaultDisplay failed (rc 0x1272)`: the window's session refuses a second open.)
   - Not expected: `nx: refresh: no way left: the display's refreshes are not known: none counted, FF7_PACE holds nothing` (the lines before it
     say how each way failed), `the display's event did not signal in 4 waits of 20 ms (rc ...)`,

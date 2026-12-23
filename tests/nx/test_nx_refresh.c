@@ -22,7 +22,7 @@ static double g_t = 1e9, g_hz = 60.0, g_phase = 1234;
 static int g_silent, g_docked, g_focus = AppletFocusState_InFocus;
 static int g_events, g_waits, g_calls;                      /* events open; waits; calls of vi and sm */
 /* the vi service: what it refuses (an rc, 0: nothing), and what is open there */
-static Result g_no_u, g_no_s, g_no_session, g_no_display, g_no_event, g_no_window[5];
+static Result g_no_u, g_no_s, g_no_session, g_no_display, g_no_event, g_no_window[5], g_no_close;
 static unsigned g_dead;                                     /* events that are given and never signal: 1 << display id, 1 << 8 its own */
 static int g_roots, g_sessions, g_displays;
 static char g_order[64];                                    /* what was closed, in order: Event, Display, Session */
@@ -99,7 +99,7 @@ Result serviceDispatchImpl(Service *s, u32 cmd, const void *in, u32 in_size, voi
         return 0;
     }
     if (in_size != 8 || memcmp(in, &id, 8) || !g_displays) abort();
-    if (cmd == 1020) { g_displays--; strcat(g_order, "D"); return 0; }   /* CloseDisplay */
+    if (cmd == 1020) { g_displays--; strcat(g_order, "D"); return g_no_close; }   /* CloseDisplay */
     if (cmd != 5202 || p.out_handle_attrs.attr0 != SfOutHandleAttr_HipcCopy) abort();   /* GetDisplayVsyncEvent */
     if (g_no_event) return g_no_event;
     *p.out_handles = OWN_EVENT;
@@ -201,7 +201,7 @@ int main(int argc, char **argv)
         pump(1000);
         CHECK(state() == FF7_RF_GOOD && !strcmp(g_asked, "0") && g_events == 1, "through the window's, ids %s", g_asked);
         CHECK(!g_roots && !g_sessions && !strcmp(g_order, "S"), "its own session is closed at once: %s", g_order);
-        CHECK(said("a vi session of its own: OpenDisplay (vi:u) failed (rc 0x1272, 2114-0009)") == 1 && said(WINDOW ", display id 0") == 1 && !said("vi:s"), "said");
+        CHECK(said("a vi session of its own: OpenDisplay (vi:u) failed (rc 0x1272, 2114-0009)") == 1 && said(WINDOW ", display id 0 (a guess: not proven to be this display's)") == 1 && !said("vi:s"), "said");
         nx_refresh_pump(1);
         nx_refresh_close();
         CHECK(nothing_open() && !strcmp(g_order, "SE") && said("the display's event closed") == 1, "closed: %s", g_order);
@@ -210,9 +210,11 @@ int main(int argc, char **argv)
     }
     if (!strcmp(how, "event")) {     /* the display opens, the event is refused: the window's session, with the id learnt */
         g_no_event = 0xA72;
+        g_no_close = 0x472;
         pump(1000);
         CHECK(state() == FF7_RF_GOOD && !strcmp(g_asked, "3") && !g_sessions && !g_displays && !strcmp(g_order, "DS"), "ids %s, %s", g_asked, g_order);
         CHECK(said("a vi session of its own: GetDisplayVsyncEvent (vi:u) failed (rc 0xa72, 2114-0005)") == 1 && said(WINDOW ", display id 3") == 1, "said");
+        CHECK(said("a vi session of its own: CloseDisplay failed (rc 0x472, 2114-0002)") == 1, "the failed close is said");
         nx_refresh_close();
         CHECK(nothing_open() && !strcmp(g_order, "DSE"), "closed: %s", g_order);
         printf("test_nx_refresh event: ok\n");
@@ -220,10 +222,12 @@ int main(int argc, char **argv)
     }
     if (!strcmp(how, "ownsilent")) {   /* its own session gives an event that never signals: the window's, with the id learnt */
         g_dead = 1 << 8;
+        g_no_close = 0x472;
         pump(9000);
         CHECK(state() == FF7_RF_GOOD && !strcmp(g_asked, "3") && !strcmp(g_order, "EDS") && g_events == 1 && !g_sessions, "ids %s, %s", g_asked, g_order);
         CHECK(said("a vi session of its own (vi:u), display id 3: the event did not signal in 4 waits of 20 ms (rc 0xea01, 2001-0117)") == 1 &&
-              said(WINDOW ", display id 3") == 1 && !said(OWN), "said");
+              said(WINDOW ", display id 3 (OpenDisplay's)") == 1 && !said(OWN), "said");
+        CHECK(said("a vi session of its own: CloseDisplay failed (rc 0x472, 2114-0002)") == 1, "the failed close is said");
         CHECK(in_budget(), "too much waiting");
         nx_refresh_pump(1);
         CHECK(nothing_open() && !strcmp(g_order, "EDSE"), "closed: %s", g_order);
@@ -236,7 +240,7 @@ int main(int argc, char **argv)
         pump(1000);
         CHECK(state() == FF7_RF_GOOD && !strcmp(g_asked, "012") && !strcmp(g_order, "S") && g_events == 1, "ids %s, %s", g_asked, g_order);
         CHECK(said("the window's session, display id 0: GetDisplayVsyncEvent failed (rc 0x272, 2114-0001)") == 1 &&
-              said("the window's session, display id 1: GetDisplayVsyncEvent failed") == 1 && said(WINDOW ", display id 2") == 1, "said");
+              said("the window's session, display id 1: GetDisplayVsyncEvent failed") == 1 && said(WINDOW ", display id 2 (a guess: not proven to be this display's)") == 1, "said");
         /* asleep: the event is silent for a while. No new way is tried, and it goes on with this one */
         const int calls = g_calls;
         g_silent = 1;

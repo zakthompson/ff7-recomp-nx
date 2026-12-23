@@ -873,7 +873,7 @@ the screen for one refresh too long: 16.9 ms can hide one, 24 ms need not. So th
   window's session, where nothing is opened or closed, with the display id learnt before; the same with ids 0 to 4. Four waits of
   20 ms without a signal end a way, and the budget allows about one such way in 5 s, so a walk through silent ones takes up to half a
   minute. nx.log says what worked (`the display's event through a vi session of its own (vi:u), display id <n>`, or `through the window's
-  session, display id <n>`), one line for each way that did not, with the step and the result or `the event did not signal`, and
+  session, display id <n>`, with `(OpenDisplay's)` or `(a guess: not proven to be this display's)` after it), one line for each way that did not, with the step and the result or `the event did not signal`, and
   `no way left: ...` at the end of the list. Once an event has signalled the walk is over: silence later (sleep, a dock change) or a rate that is
   not 60 Hz changes nothing about the way. Event, display and session are closed, in that
   order, at the game's teardown, and at the latest before any way out of `main` (`tests/nx/test_refresh_session_guard.py`): no IPC session

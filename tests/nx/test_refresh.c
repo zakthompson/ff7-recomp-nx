@@ -27,7 +27,7 @@ static double next_refresh(const panel *p, double t) { return p->phase + ceil((t
 static double rnd(void) { return rand() / (RAND_MAX + 1.0); }
 
 /* the pump: a step every 10 ms, and a wait when one is due. Until `until`, or the first result other than MORE. */
-typedef struct { ff7_rf rf; double t; double waits[4096][2]; int nwaits; int rounds; } pump;
+typedef struct { ff7_rf rf; double t; double waits[4096][2]; int nwaits; int rounds; int stall; } pump;
 static int run(pump *u, const panel *p, double until, ff7_rf_clock *k)
 {
     while (u->t < until) {
@@ -41,6 +41,7 @@ static int run(pump *u, const panel *p, double until, ff7_rf_clock *k)
             r = ff7_rf_sample(&u->rf, (uint64_t)t0, (uint64_t)u->t, seen, k);
         }
         u->t += MS(10.0 + 0.3 * rnd());
+        if (u->stall && rnd() < 0.02) u->t += MS(40 * rnd());
         if (r != FF7_RF_MORE) { u->rounds++; return r; }
     }
     return FF7_RF_MORE;
@@ -148,6 +149,46 @@ static int test_lost(void)
     CHECK(ff7_rf_sample(&u.rf, (uint64_t)(at - MS(1)), (uint64_t)(at + MS(4)), 1, &k) == FF7_RF_CLOCK, "three");
     CHECK(fabs(off_ms(&k, &p, at + MS(1000))) < 0.2, "%.2f ms off", off_ms(&k, &p, at + MS(1000)));
     CHECK(u.rf.spread > MS(3.9) && u.rf.spread < MS(4.3), "the spread is said");
+    return 0;
+}
+
+/* The display starts anew (HOME, a dock change) 1 to 9 s after the start, when the budget may be spent: a steady display is never
+ * taken for another rate or an unsteady one. The pump may stall for up to 40 ms now and then (the log's writes). The budget holds, and
+ * the clock is back as soon as it allows: within 0.6 s of the time the first rounds' waits are 5 s old (a stall makes a wait longer,
+ * so with them one run in a hundred may have to wait for the next room) */
+static int test_starts_anew(void)
+{
+    static const double hz[] = { 60.0, 59.94, 60.05 };
+    for (int stalls = 0; stalls < 2; stalls++) for (int h = 0; h < 3; h++) for (int n = 0, slow = 0; n < 5000; n++) {
+        panel p = panel_hz(hz[h], 17 * rnd(), 0.1);
+        pump u;
+        ff7_rf_clock k = { 0 };
+        const double t0 = MS(5000 + 50 * rnd()), anew = t0 + MS(1000 + 8000 * rnd());
+        double found = 0;
+        int again = 0;
+        start(&u, t0);
+        u.stall = stalls;
+        while (u.t < t0 + MS(17000)) {
+            const int r = run(&u, &p, again ? t0 + MS(17000) : anew, &k);
+            CHECK(r == FF7_RF_MORE || r == FF7_RF_CLOCK, "%.2f Hz, stalls %d, run %d: anew after %.0f ms, %s at %.2f Hz after %.0f", hz[h], stalls, n,
+                  (anew - t0) * 1000 / FREQ, r == FF7_RF_NOT_60 ? "another rate" : r == FF7_RF_APART ? "unsteady" : "silent", u.rf.hz, (u.t - t0) * 1000 / FREQ);
+            if (r == FF7_RF_CLOCK && again && !found) found = u.t;
+            if (r == FF7_RF_CLOCK) CHECK(fabs(off_ms(&k, &p, u.t)) < 0.5, "%.2f ms off", off_ms(&k, &p, u.t));
+            if (!again && u.t >= anew) {
+                again = 1;
+                p.phase = MS(17 * rnd());
+                ff7_rf_start(&u.rf, FREQ, (uint64_t)u.t);
+            }
+        }
+        slow += !found || found > fmax(anew, t0 + MS(6500)) + MS(600);
+        CHECK(found && slow <= stalls * 50, "%.2f Hz, stalls %d: anew after %.0f ms, found after %.0f, %d such runs", hz[h], stalls, (anew - t0) * 1000 / FREQ,
+              (found - t0) * 1000 / FREQ, slow);
+        for (int i = 0; i < u.nwaits; i++) {
+            double w = 0;
+            for (int j = i; j < u.nwaits && u.waits[j][0] < u.waits[i][0] + MS(5000); j++) w += u.waits[j][1] - u.waits[j][0];
+            CHECK(w < MS(100), "%.0f ms of waiting in 5 s", w * 1000 / FREQ);
+        }
+    }
     return 0;
 }
 
@@ -300,7 +341,7 @@ static int test_shared(void)
 int main(void)
 {
     srand(1);
-    if (test_found() || test_not_60() || test_lost() || test_counter() || test_counter_pace() || test_shared()) return 1;
+    if (test_found() || test_not_60() || test_lost() || test_starts_anew() || test_counter() || test_counter_pace() || test_shared()) return 1;
     printf("test_refresh: %d checks passed\n", g_checks);
     return 0;
 }
