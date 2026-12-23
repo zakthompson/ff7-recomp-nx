@@ -13,6 +13,9 @@ tree     every text file and every symlink's target in HEAD's tree (read from gi
            lan-ip     a private IPv4: 10.x.x.x, 172.16-31.x.x, 192.168.x.x (192.0.2.x, TEST-NET-1, is not one)
            secret     a token or key: GitHub (ghp_..., github_pat_...), AWS (AKIA...), a PEM or PGP private key, Slack
                       (xoxa-/xoxb-/xoxp-...), Anthropic (sk-ant-...)
+           scratch    any tracked file under .superpowers/ (the working notes; whatever it holds)
+         and the messages of HEAD's commits that no remote has yet (`git rev-list HEAD --not --remotes`), for the home,
+         volume, lan-ip and secret patterns: they can still be reworded, and no marker allows a hit there.
          Binary files (a NUL in the first 8 KiB) are not read: the scan targets the maintainer's machine, not the
          build strings third-party binaries carry. Exit 1 on any hit.
 history  every blob in `git rev-list --objects --all` (git cat-file --batch, sizes first), for:
@@ -77,7 +80,8 @@ SECRETS = (   # (name, pattern), over bytes: a text file's and a blob's alike
 )
 SECRET_RES = [(name, re.compile(p)) for name, p in SECRETS]
 PATH_KINDS = ("home", "volume", "lan-ip")
-TREE_KINDS = PATH_KINDS + ("secret",)
+TREE_KINDS = PATH_KINDS + ("secret", "scratch")
+SCRATCH_RE = re.compile(r"(?:^|/)\.superpowers(?:/|$)")   # a folder that is never published
 
 GAME_EXTS = (".lgp", ".fgt", ".flevel")
 PE_EXTS = (".exe", ".dll")
@@ -224,7 +228,9 @@ def scan_tree(repo, rev="HEAD"):
         mode, typ, sha = meta.decode().split()
         if typ == "blob":   # a submodule (commit) is its own repo
             entries[sha] = entries.get(sha, []) + [(mode, rel.decode("utf-8", errors="replace"))]
-    hits, allowed = [], 0
+    hits, allowed = scan_messages(repo, rev), 0
+    hits += [(rel, "tracked", "scratch", "a file under .superpowers/")
+             for named in entries.values() for _, rel in named if SCRATCH_RE.search(rel)]
     for sha, _, _, data in batch(repo, list(entries)):
         for mode, rel in entries[sha]:
             if mode == "120000":   # a symlink: the blob is its target
@@ -238,10 +244,22 @@ def scan_tree(repo, rev="HEAD"):
     return hits, allowed
 
 
+def scan_messages(repo, rev="HEAD"):
+    """Hits in the messages of rev's commits that are on no remote: a push publishes them with the files."""
+    shas = git(repo, "rev-list", rev, "--not", "--remotes").decode().split()
+    hits = []
+    for sha, _, _, data in batch(repo, shas):
+        message = data.partition(b"\n\n")[2].decode("utf-8", errors="replace")   # after the header (names, dates)
+        for i, line in enumerate(message.splitlines(), 1):
+            found = path_hits(line) + secret_hits(line.encode("utf-8", errors="replace"))
+            hits += [(f"commit {sha[:12]} (message)", i, k, m) for k, m in found]
+    return hits
+
+
 def tree_report(repo, as_json):
     hits, allowed = scan_tree(repo)
     counts = {k: sum(1 for h in hits if h[2] == k) for k in TREE_KINDS}
-    files = sorted({h[0] for h in hits})
+    files = sorted({h[0] for h in hits})   # a commit message counts as one
     if as_json:
         print(json.dumps({"mode": "tree", "counts": counts, "allowed": allowed,
                           "hits": [{"file": mask(f), "line": ln, "kind": k, "masked": m} for f, ln, k, m in hits]},
@@ -251,6 +269,8 @@ def tree_report(repo, as_json):
         for f, ln, k, m in hits:
             if ln == "symlink":
                 print(f"  {mask(f)}: {k} {m} (a tracked symlink's target)")
+            elif ln == "tracked":
+                print(f"  {mask(f)}: {k} {m}")
             else:
                 print(f"  {mask(f)}:{ln}: {k} {m}")
         print("  counts: " + ", ".join(f"{k} {n}" for k, n in counts.items()))

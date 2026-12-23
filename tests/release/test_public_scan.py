@@ -88,7 +88,7 @@ def test_tree_flags_home_and_lan(tmp_path):
     assert "tests/d.py" not in out and "README.md" not in out and "untracked.txt" not in out
     rc, out = run("tree", "--repo", str(repo), "--json")
     r = json.loads(out)
-    assert rc == 1 and r["counts"] == {"home": 1, "volume": 1, "lan-ip": 2, "secret": 0} and r["allowed"] == 0
+    assert rc == 1 and r["counts"] == {"home": 1, "volume": 1, "lan-ip": 2, "secret": 0, "scratch": 0} and r["allowed"] == 0
 
 
 def test_tree_windows_home_and_secret(tmp_path):
@@ -194,6 +194,50 @@ def test_pgp_private_key(tmp_path):
 
 
 # ---- history
+
+def test_tree_refuses_a_tracked_superpowers_path(tmp_path):
+    """.superpowers/ holds the working notes of the sessions: nothing in it is for the public, whatever it says. The tree
+    only: a file that came and went in the history is the history's to clean, before the push."""
+    repo = make_repo(tmp_path, {"a.md": "clean\n", ".superpowers/sdd/progress.md": "clean words\n"})
+    rc, out = run("tree", "--repo", str(repo))
+    assert rc == 1 and ".superpowers/sdd/progress.md: scratch" in out, out
+    rc, out = run("tree", "--repo", str(repo), "--json")
+    assert rc == 1 and json.loads(out)["counts"]["scratch"] == 1
+    commit(repo, {}, remove=(".superpowers/sdd/progress.md",))
+    rc, out = run("tree", "--repo", str(repo))
+    assert rc == 0, out
+    # a name that only looks like it is no hit
+    commit(repo, {"docs/superpowers/plan.md": "x\n", "docs/about.superpowers/x": "x\n"})
+    assert run("tree", "--repo", str(repo))[0] == 0
+
+
+def test_tree_reads_the_messages_of_commits_not_yet_pushed(tmp_path):
+    """A commit's message is published by the push as its files are: a path in one can still be reworded before it."""
+    repo = make_repo(tmp_path, {"a.md": "clean\n"})
+    commit(repo, {"b.md": "b\n"}, msg=f"subject\n\nthe log is in {HOME}/x.log\nand the console at {LAN}")
+    commit(repo, {"c.md": "c\n"})
+    rc, out = run("tree", "--repo", str(repo))
+    sha = git(repo, "rev-parse", "HEAD~1").stdout.decode()[:12]
+    assert rc == 1 and f"commit {sha} (message):3: home /Users/<user>/" in out, out
+    assert f"commit {sha} (message):4: lan-ip <private-ipv4>" in out
+    assert "alice" not in out and LAN not in out
+    # once it is on a remote it is history: `history` counts such things, the tree scan leaves them
+    bare = tmp_path / "remote.git"
+    git(repo, "init", "-q", "--bare", str(bare))
+    git(repo, "remote", "add", "origin", str(bare))
+    git(repo, "push", "-q", "origin", "HEAD:refs/heads/main")
+    rc, out = run("tree", "--repo", str(repo))
+    assert rc == 0, out
+    commit(repo, {"d.md": "d\n"}, msg=f"see {VOLUME}/x")
+    rc, out = run("tree", "--repo", str(repo))
+    assert rc == 1 and out.count("(message)") == 1 and "volume /Volumes/<volume>" in out, out
+
+
+def test_tree_messages_have_no_allow_marker(tmp_path):
+    repo = make_repo(tmp_path, {"a.md": "clean\n"})
+    commit(repo, {"b.md": "b\n"}, msg=f"at {HOME}/x  public-scan: allow")
+    assert run("tree", "--repo", str(repo))[0] == 1
+
 
 def test_history_flags_mz_blob(tmp_path):
     repo = make_repo(tmp_path, {"README.md": "hi\n", "tools/helper.exe": pe_bytes()})

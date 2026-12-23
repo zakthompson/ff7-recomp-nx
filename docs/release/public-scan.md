@@ -25,6 +25,12 @@ runs `tree` on this checkout, so a path or address that comes back into the trac
 | `secret` | GitHub (`ghp_`, `github_pat_`, ...), AWS (`AKIA`), a PEM, OpenSSH or PGP private key (`PRIVATE KEY` or `PRIVATE KEY BLOCK`), Slack (`xoxb-`, ...), Anthropic (`sk-ant-`) | hit | fails |
 | `game-data` | `.lgp`, `.fgt`, `.flevel`, the FF7 file names in `builder/ff7nx/check.py` (`REQUIRED`, `EXE_NAMES`), an LGP archive by its magic (`\0\0SQUARESOFT`, whatever its name), a `.exe` or `.dll` with an MZ header, any PE image | - | fails |
 | `large` | a blob over 5 MB | - | fails |
+| `scratch` | a tracked file under `.superpowers/` (the sessions' working notes), whatever it holds | hit | - |
+
+`tree` also reads the messages of HEAD's commits that are on no remote yet (`git rev-list HEAD --not --remotes`), for
+`home`, `volume`, `lan-ip` and `secret`: a push publishes them, and until then they can be reworded. No marker allows
+such a hit. `history` does not look for `.superpowers/`: a file that came and went is taken out of the branch before
+its push.
 
 What it leaves alone, on purpose:
 
