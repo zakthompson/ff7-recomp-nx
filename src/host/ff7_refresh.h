@@ -176,6 +176,9 @@ uint64_t ff7r_queued_at(void);
  * drawn frame, what the limiter said since the last one is for this frame (nothing said: 0). The render thread reads it. */
 void ff7r_refresh_pace(int per);
 void ff7r_refresh_frame(void);
+/* The game thread: this frame is longer on purpose (a jump of FF7_PACE's lock): not counted, nor is the next drawn one, as its
+ * swap may read the one's or the other's pace. */
+void ff7r_refresh_leave_out(void);
 int ff7r_refresh_per(void);
 
 #ifdef __cplusplus

@@ -881,10 +881,16 @@ Whether that is what the tester saw at the horizon (Q-S1c-18) is what Q-S1c-20 a
 - When the display's queue is full, moving earlier does not move the queue call. The lock sees that (its distance from the limiter grows by
   as much), goes the other way, which empties the queue, and stops, with one line, if that does not help.
 - A display at 59.94 Hz (some TVs) is within the 0.3%: the game then runs 0.1% slower, at the display's pace.
-- ff7.log: `[pace] in place: the frames reach the display's queue 4.0 ms after a refresh, 12.7 before the next (<n> ms after the limiter, within a
-  refresh)` after each new start, `[pace] FF7_PACE=alt: from here LOCK` (or `EDGE ...`) at each turn. In nx.log the windows' frame line ends
-  in `| pace lock|edge|mixed`, and the refresh count leaves out a turn's first second. `tools/nx/perf_report.py` sets the two turns side by side.
-- Tests: `tests/nx/test_pace.c` (every start, slow frames, stops, other rates, 30 and 15 FPS, a queue call that does not follow, and a model of
+- Whether the frames are held is measured, not assumed: they are not once most of about half a second's queue calls came more than 1.5 ms from the
+  place, and are again once under a quarter do. A single slow frame changes nothing. Then the label of `alt` says `Frame timing: NOT HELD`
+  (`OFF`: nothing can be held at all), and the windows' tag is `none`.
+- ff7.log: `[pace] FF7_PACE=alt: from here LOCK` (or `EDGE ...`) at each turn; for each turn or new start `[pace] in place: LOCK: the last 60 queue
+  calls came 4.0 ms after a refresh (3.7 to 4.3), 12.7 before the next`, or after 3 s `[pace] LOCK is not held: the last 60 queue calls came 9.0 ms after a
+  refresh (8.8 to 9.2), not 4.0; 0 of them within 1.5 ms of it`. The numbers are measured. 60 lines of each kind in a run.
+- In nx.log the windows' frame line ends in `| pace lock|edge|none|mixed`. A turn's first second is neither counted nor tagged, and the frame that a
+  jump makes longer is no repeat: it is left out of the count. `tools/nx/perf_report.py` sets the two turns side by side and leaves out the
+  windows with `none` and `mixed`, with their number.
+- Tests: `tests/nx/test_pace.c` (every start, slow frames, stops, other rates, 30 and 15 FPS, a queue call that does not follow, also in turns, and a model of
   the way to the screen in which late frames are delayed or replaced: without the lock some phases repeat pictures for minutes, with it none).
   On the Mac nothing sets the knob.
 

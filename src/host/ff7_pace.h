@@ -119,7 +119,8 @@ double ff7r_pace_shift(int per, int bank);
 void ff7r_pace_waited(uint64_t end, double owed);
 /* 0 in the first second of a turn (FF7_PACE=alt): the refresh count leaves it out. */
 int ff7r_pace_counts(void);
-/* FF7_PACE=alt: whose turn it is, for the screen; "OFF" when no frame could be moved for 3 s; else NULL. */
+/* FF7_PACE=alt, for the screen: whose turn it is; "NOT HELD" while most queue calls come over 1.5 ms from its place; "OFF" when no
+ * frame could be moved for 3 s; else NULL. */
 const char *ff7r_pace_label(void);
 #ifdef __cplusplus
 }

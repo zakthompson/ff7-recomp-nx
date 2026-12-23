@@ -10,6 +10,7 @@ static _Atomic uint64_t g_at, g_period;   /* g_period: the double's bits */
 static _Atomic uint64_t g_queued;
 static atomic_int g_per;
 static int g_said_per;                    /* game thread: since the last drawn frame */
+static int g_leave_out;                   /* game thread: drawn frames not to count */
 
 static void put(int state, uint32_t gen, uint64_t at, double period)
 {
@@ -55,7 +56,9 @@ uint64_t ff7r_queued_at(void) { return atomic_load_explicit(&g_queued, memory_or
 void ff7r_refresh_pace(int per) { g_said_per = per; }
 void ff7r_refresh_frame(void)
 {
-    atomic_store_explicit(&g_per, g_said_per, memory_order_relaxed);
+    atomic_store_explicit(&g_per, g_leave_out ? 0 : g_said_per, memory_order_relaxed);
+    if (g_leave_out) g_leave_out--;
     g_said_per = 0;
 }
+void ff7r_refresh_leave_out(void) { g_leave_out = 2; }
 int ff7r_refresh_per(void) { return atomic_load_explicit(&g_per, memory_order_relaxed); }

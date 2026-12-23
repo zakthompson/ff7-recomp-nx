@@ -279,10 +279,17 @@ def test_pace_turns():
             line.format(2, "", " | pace edge"),                               # the turn began in the window's last second
             line.format(1, rf.format(300, 0, 0, 12.7, 12.0, 0), " | pace lock")]
     text = "\n".join(mod.report(mod.analyse(rows)))
-    assert "frame timing in turns (FF7_PACE=alt): mode turn windows | refreshes" in text
+    assert "frame timing in turns (FF7_PACE): mode turn windows | refreshes" in text
     assert "  2 lock 2 | 600 queue calls, 2 repeat(s) (0.33%), 2 double; margin 12.6 ms, least 0.3; gpu late 1" in text
     assert "  2 edge 1 | 300 queue calls, 50 repeat(s) (16.67%), 50 double; margin 1.1 ms, least 0.0; gpu late 3" in text
     assert "  1 lock 1 | 300 queue calls" in text and "  1 window(s) with both left out" in text
+    # windows in which no turn was held: left out, and counted
+    none = line.format(2, rf.format(100, 100, 100, 8.0, 0.0, 9), " | pace none")
+    text = "\n".join(mod.report(mod.analyse(rows + [none, none])))
+    assert "  2 edge 1 | 300 queue calls" in text and "  2 lock 2 | 600 queue calls" in text
+    assert "  2 window(s) in which the frames were not held left out (ff7.log says where they came, \"is not held\")" in text
+    text = "\n".join(mod.report(mod.analyse([rows[0], none])))   # FF7_PACE=1, and it did not hold everywhere
+    assert "frame timing in turns" in text and "  1 window(s) in which the frames were not held left out" in text
     # the lock alone (FF7_PACE=1): nothing to set side by side
     assert "frame timing in turns" not in "\n".join(mod.report(mod.analyse([rows[0], rows[5]])))
 

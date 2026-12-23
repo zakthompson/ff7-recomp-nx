@@ -263,6 +263,11 @@ static int test_refresh_line(void)
     nx_perf_reset(&p);
     nx_perf_tag_pace(&p.m[nx_perf_slot(&p, 1)], NX_PERF_PACE_EDGE);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| pace edge\n"));
+    nx_perf_reset(&p);
+    nx_perf_tag_pace(&p.m[nx_perf_slot(&p, 1)], NX_PERF_PACE_NONE);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| pace none\n"));
+    nx_perf_tag_pace(&p.m[0], NX_PERF_PACE_LOCK);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| pace mixed\n"));
     return 0;
 }
 

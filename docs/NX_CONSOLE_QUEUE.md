@@ -1759,12 +1759,13 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
 
   **What the screen shows.** Top left a small label, `Frame timing: LOCK` or `Frame timing: EDGE`. It changes by itself every 10 seconds. That is the
   test, not a fault; at the change one frame is a little longer, so do not count the first second after it. `Frame timing: OFF` for the first
-  second or so on the map is fine; if it stays, write it down and go on. At a change of place the screen goes black, or the old
+  second or so on the map is fine; if it stays, write it down and go on. `Frame timing: NOT HELD` means that the turn did not get the frames to its place:
+  what the picture does then says nothing about either turn. A short one is no harm; say about how often it is there. At a change of place the screen goes black, or the old
   picture stands still, for up to a few seconds: leave the console alone then. HOME is safe on the map while the player can walk, not on a
   black screen or during a load.
   1. Continue, **slot 2**, OK (A) until the player can move, walk **down** first.
   2. Stand still, tilt the camera up to the horizon, and turn it in circles for **two minutes**, evenly, as when it skipped before. Look at the far ground
-     and at the label. Say in which turns it skips: `EDGE` only, both the same, `LOCK` only, or none.
+     and at the label. Say in which turns it skips: `EDGE` only, both the same, `LOCK` only, or none. Leave out what you see under `NOT HELD`.
   3. Still on the map, no battle: press HOME, wait 10 seconds, go back into the game. Turn the camera in circles for **another minute** and look again
      (the timing begins anew after HOME). Say the same.
   4. A battle that comes in between: fight it, then go on with the step. Quit to launcher from the map, Exit, ftpd, "done".
@@ -1775,14 +1776,18 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
     over 1.3 s; the last 3 samples within <ms> ms`, and again `over 3<n> s` (or so) half a minute later. Expected: 60.000 Hz, samples within 0.2 ms.
   - After HOME: `nx: refresh: back in focus: measured anew` (or `the program stood still: ...`), then the rate again.
   - Not expected: `nx: refresh: vi... failed (rc ...)`, `the display's event did not signal in 4 waits of 20 ms (rc ...)`,
-    `about <n> Hz, more than 0.3% from 60 Hz`, `the samples disagree by more than 0.5 ms`. With any of them the label says `OFF`, nothing is held or counted, and the test says nothing.
-  - ff7.log: every 10 s `[pace] FF7_PACE=alt: from here EDGE (each frame 1 ms before a refresh, on purpose)`, `... from here LOCK`; and `[pace] in place:
-    the frames reach the display's queue 4.0 ms after a refresh, 12.7 before the next (<n> ms after the limiter, within a refresh)`, for `EDGE` 15.7 and
-    1.0. Not expected: `[pace] the frames do not follow the limiter ...`, `[pace] catch-up is off ...`.
-  - The `nx: perf: mode 2` lines: `| refresh ok <n> repeat <n> double <n> margin <avg>/<min> gpu late <n>` and at the end `| pace lock|edge|mixed`. In
+    `about <n> Hz, more than 0.3% from 60 Hz`, `the samples disagree by more than 0.5 ms`. With any of them the label says `OFF`, nothing is held or
+    counted, and the test says nothing.
+  - ff7.log: every 10 s `[pace] FF7_PACE=alt: from here EDGE (each frame 1 ms before a refresh, on purpose)`, `... from here LOCK`; and for each
+    turn `[pace] in place: LOCK: the last 60 queue calls came 4.0 ms after a refresh (<n> to <n>), 12.7 before the next`, for `EDGE` 15.7 and 1.0 (measured
+    numbers, a few tenths to either side). Some `EDGE` turns may say `[pace] EDGE is not held: the last 60 queue calls came <n> ms after a refresh (<n> to
+    <n>), not 15.7; <n> of them within 1.5 ms of it`: the display's queue was full, and the turn says nothing. `LOCK is not held` is not expected; with
+    many of either the test says nothing. Not expected: `[pace] catch-up is off ...`. `[pace] the frames do not follow the limiter ...` takes longer than a
+    turn: only `FF7_PACE=1` can say it.
+  - The `nx: perf: mode 2` lines: `| refresh ok <n> repeat <n> double <n> margin <avg>/<min> gpu late <n>` and at the end `| pace lock|edge|none|mixed` (`none`: not held). In
     `lock` windows a margin of about 12.7 and no repeats; in `edge` ones about 1.0 with repeats and doubles.
-  - `tools/nx/perf_report.py logs/nx.log` ends in `frame timing in turns (FF7_PACE=alt)`: per mode, the two turns' repeats and margins side by side
-    (windows with both are left out).
+  - `tools/nx/perf_report.py logs/nx.log` ends in `frame timing in turns (FF7_PACE)`: per mode, the two turns' repeats and margins side by side
+    (windows with both, and those not held, are left out and counted). The jump at a turn, a load or HOME is not in the repeats.
   - The way out: `nx: refresh: the display's event closed`, then the teardown lines as on earlier cards. No new `atmosphere/crash_reports/` entry.
 - **After the boot (Claude):** put back `config/env.txt` and the card's `save00.ff7`.
 - **Pass / how to read it:** it skips in `EDGE` only: the place in the refresh is the cause, and `FF7_PACE=1` becomes Switch 1's default. The same in

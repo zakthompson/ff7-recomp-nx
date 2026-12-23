@@ -1,10 +1,15 @@
 /* ff7_pace.c - FF7_PACE on the game thread: what the frame limiter (FFNx's ff7_limit_fps, patches/ffnx/nx-0036, through
  * src/ffnx_port/boosters.cpp) and the refresh clock (ff7_refresh.c) say goes to the rule (ff7_pace.h) and its answer back, with the
- * knob's turns, the label on the screen and the log's lines. With the knob at 0 every call returns at its first test. */
+ * knob's turns, the label on the screen and the log's lines. With the knob at 0 every call returns at its first test.
+ *
+ * Whether the frames are held is not what the rule believes (it steers by an average) but where the queue calls really came: held
+ * no more once most of about half a second's were over NEAR_MS from the turn's place, and again once few are. The label, the log
+ * windows' tag and the lines go by that. */
 #include "ff7_pace.h"
 #include "ff7_knob.h"
 #include "ff7_perf.h"
 #include "../nx/nx_perf.h"   /* NX_PERF_PACE_* */
+#include <stdarg.h>
 #include <stdio.h>
 
 static int g_knob = FF7_KNOB_OFF;       /* set before the game thread starts */
@@ -13,46 +18,143 @@ static ff7_pace g_s;
 static uint32_t g_gen;                  /* the refresh clock g_s belongs to */
 static uint64_t g_end, g_before;        /* the ends of the limiter's last wait and of the one before */
 static double g_owed;                   /* what it owed then, ticks */
-static int g_active;                    /* the last frame could be moved */
-static uint64_t g_active_at;            /* ... the last one that could, 0: none yet */
+static int g_active, g_counted;         /* the last frame could be moved; it is one of those the refresh count looks at */
+static uint64_t g_active_at;            /* the last one that could be moved, 0: none yet */
 static uint32_t g_turn_ms;              /* since the turn began */
-static int g_there;                     /* frames in a row in place since the last new start; -1: said */
-static int g_said_stuck, g_lines;
-#define LINES_MAX 20
+
+/* where the queue calls came since the turn (or the clock) began */
+#define NEAR_MS 1.5
+#define LOOK_MS 360.0                   /* the average's time: all of them wrong for half a second bring it over MOST */
+#define MOST 0.75
+#define FEW 0.25
+#define LOST_MS 2500                    /* ... and so much longer not held (3 s in all): said */
+#define CALLS 60
+static double g_place[CALLS];           /* the last ones' places, off the one wanted, ticks */
+static unsigned g_calls;
+static uint64_t g_queued;               /* the last one looked at */
+static uint32_t g_since;                /* ms since then */
+static double g_missed;                 /* the share of them that was not near */
+static int g_lost;                      /* not held */
+static uint32_t g_lost_ms;
+static int g_said_there, g_said_lost, g_said_stuck;
+
+/* The lines: 60 of each kind in a run, so that the good news of many turns leaves room for the bad. */
+static int g_good = 60, g_bad = 60;
+static void say(int *left, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void say(int *left, const char *fmt, ...)
+{
+    if (*left <= 0) return;
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "[pace] %s%s\n", line, --*left ? "" : " (the last line of this kind)");
+}
 
 void ff7r_pace_set(int knob) { g_knob = knob; }
 int ff7r_pace_on(void) { return g_knob != FF7_KNOB_OFF; }
 static int edge(void) { return g_knob == FF7_KNOB_ALT && !g_turn.on; }
 
-static void turn(uint32_t ms)
+static void look_again(void)
+{
+    g_calls = 0;
+    g_missed = 0;
+    g_lost = g_said_there = g_said_lost = 0;
+    g_lost_ms = 0;
+}
+
+/* The last queue calls, as they came: "4.0 ms after a refresh (3.7 to 4.3)"; *mean and p in ms. */
+static void places(char *buf, size_t n, double want, double p, double ms, double *mean)
+{
+    const unsigned have = g_calls < CALLS ? g_calls : CALLS;
+    double x = 0, y = 0, lo = 0, hi = 0;
+    for (unsigned i = 0; i < have; i++) {   /* the mean on the circle of a refresh */
+        x += cos(g_place[i] / p * 2 * 3.14159265358979);
+        y += sin(g_place[i] / p * 2 * 3.14159265358979);
+    }
+    const double at = want + atan2(y, x) / (2 * 3.14159265358979) * p;
+    for (unsigned i = 0; i < have; i++) {
+        const double d = ff7_pace_round(want + g_place[i] - at, p);
+        if (d < lo) lo = d;
+        if (d > hi) hi = d;
+    }
+    const double v[3] = { at, at + lo, at + hi };
+    double out[3];
+    for (int i = 0; i < 3; i++) out[i] = (v[i] - floor(v[i] / p) * p) / ms;
+    *mean = out[0];
+    snprintf(buf, n, "the last %u queue calls came %.1f ms after a refresh (%.1f to %.1f)", have, out[0], out[1], out[2]);
+}
+
+static unsigned near_ones(double ms)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < CALLS && i < g_calls; i++) n += fabs(g_place[i]) <= NEAR_MS * ms;
+    return n;
+}
+
+static void say_lost(double want, double p, double ms)
+{
+    char where[128];
+    double mean;
+    g_said_lost = 1;
+    g_said_there = 0;
+    places(where, sizeof where, want, p, ms, &mean);
+    say(&g_bad, "%s is not held: %s, not %.1f; %u of them within %.1f ms of it", edge() ? "EDGE" : "LOCK", where, want / ms, near_ones(ms), NEAR_MS);
+}
+
+static void say_there(double want, double p, double ms)
+{
+    char where[128];
+    double mean;
+    g_said_there = 1;
+    g_said_lost = 0;
+    places(where, sizeof where, want, p, ms, &mean);
+    say(&g_good, "in place: %s: %s, %.1f before the next", edge() ? "EDGE" : "LOCK", where, p / ms - mean);
+}
+
+static double wanted(double p, double ms) { return edge() ? p - FF7_PACE_EDGE_MS * ms : FF7_PACE_LOCK_MS * ms; }
+
+/* A frame that could be moved: where did the last queue call come? */
+static void look(const ff7_rf_clock *k, uint32_t frame_ms)
+{
+    const double p = k->period, ms = (double)ff7r_perf_freq() / 1000.0, want = wanted(p, ms);
+    const uint64_t at = ff7r_queued_at();
+    g_since += frame_ms < FF7_TURN_FRAME_MS ? frame_ms : FF7_TURN_FRAME_MS;
+    if (!at || at == g_queued) return;                    /* the frame was not drawn */
+    g_queued = at;
+    const double off = ff7_pace_round((double)(int64_t)(at - k->at) - want, p), weight = g_since / LOOK_MS;
+    g_place[g_calls++ % CALLS] = off;
+    g_missed += ((fabs(off) > NEAR_MS * ms) - g_missed) * (weight < 1 ? weight : 1);
+    if (g_missed > MOST) g_lost = 1;
+    else if (g_missed < FEW) g_lost = 0;
+    g_lost_ms = g_lost ? g_lost_ms + g_since : 0;
+    g_since = 0;
+    if (g_lost && g_lost_ms >= LOST_MS && !g_said_lost) say_lost(want, p, ms);
+    if (g_lost || g_said_there || g_calls < CALLS) return;
+    const unsigned near = near_ones(ms);                  /* all of them, or after a while most: the way there is not in the numbers */
+    if (near == CALLS || (g_calls >= 4 * CALLS && near >= CALLS * MOST)) say_there(want, p, ms);
+}
+
+static void turn(uint32_t ms, const ff7_rf_clock *k)
 {
     if (g_knob != FF7_KNOB_ALT) return;
     g_turn_ms += ms;
+    const int on = g_turn.on;
     if (!ff7_turn_frame(&g_turn, ms, g_active)) return;
+    if (g_calls && !g_said_there && !g_said_lost) {       /* nothing said of the turn that ends (few frames, or it came and went) */
+        const double tick = (double)ff7r_perf_freq() / 1000.0;
+        const unsigned have = g_calls < CALLS ? g_calls : CALLS;
+        g_turn.on = on;
+        const double want = wanted(k->period, tick);
+        if (!g_lost && near_ones(tick) >= have * MOST) say_there(want, k->period, tick);
+        else say_lost(want, k->period, tick);
+        g_turn.on = !on;
+    }
     g_turn_ms = 0;
     ff7_pace_again(&g_s);
-    g_there = 0;
+    look_again();
     fprintf(stderr, "[pace] FF7_PACE=alt: from here %s\n", g_turn.on ? "LOCK" : "EDGE (each frame 1 ms before a refresh, on purpose)");
-}
-
-static void lines(const ff7_rf_clock *k)
-{
-    const double ms = (double)ff7r_perf_freq() / 1000.0;
-    if (g_s.stuck && !g_said_stuck && g_lines < LINES_MAX) {
-        g_lines++;
-        fprintf(stderr, "[pace] the frames do not follow the limiter (the display's queue stays full): not moved until the next stop\n");
-    }
-    g_said_stuck = g_s.stuck;
-    if (g_there < 0) return;
-    g_there = g_s.lags >= 8 && fabs(g_s.off) < 0.3 * ms ? g_there + 1 : 0;
-    if (g_there < 60) return;
-    g_there = -1;
-    if (g_lines >= LINES_MAX) return;
-    g_lines++;
-    fprintf(stderr, "[pace] in place: the frames reach the display's queue %.1f ms after a refresh, %.1f before the next (%.1f ms after the "
-                    "limiter, within a refresh)%s\n", edge() ? k->period / ms - FF7_PACE_EDGE_MS : FF7_PACE_LOCK_MS,
-            edge() ? FF7_PACE_EDGE_MS : k->period / ms - FF7_PACE_LOCK_MS, (g_s.lag - floor(g_s.lag / k->period) * k->period) / ms,
-            g_lines == LINES_MAX ? " (not said any more)" : "");
 }
 
 double ff7r_pace_shift(int per, int bank)
@@ -60,20 +162,26 @@ double ff7r_pace_shift(int per, int bank)
     if (!g_knob || !g_end) return 0;
     ff7_rf_clock k;
     ff7r_refresh_get(&k);
-    g_active = bank && per && k.state == FF7_RF_GOOD;
+    g_counted = per && k.state == FF7_RF_GOOD;
+    g_active = bank && g_counted;
     if (g_active) g_active_at = g_end;
     const uint64_t freq = ff7r_perf_freq(), passed = g_before ? ((g_end - g_before) * 1000u + freq / 2) / freq : 0;
-    turn(passed < 1000 ? (uint32_t)passed : 1000);
+    const uint32_t frame_ms = passed < 1000 ? (uint32_t)passed : 1000;
+    turn(frame_ms, &k);
     if (g_active && k.gen != g_gen) {   /* another clock: nothing learnt of the old one counts; a jump only if the picture stood still */
         const int jump = g_s.jump;
         ff7_pace_again(&g_s);
         g_s.jump = jump;
         g_gen = k.gen;
-        g_there = 0;
+        look_again();
     }
+    if (g_active) look(&k, frame_ms);
     const ff7_pace_frame f = { (double)freq, per, bank, edge(), g_end - (uint64_t)g_owed, g_owed, ff7r_queued_at() };
     const double shift = ff7_pace_next(&g_s, &k, &f);
-    if (g_active) lines(&k);
+    if (shift > 2 * FF7_PACE_STEP_MS * (double)freq / 1000.0) ff7r_refresh_leave_out();   /* a jump: this frame is longer on purpose */
+    if (g_s.stuck && !g_said_stuck)
+        say(&g_bad, "the frames do not follow the limiter (the display's queue stays full): not moved until the next stop");
+    g_said_stuck = g_s.stuck;
     return shift / (double)freq;
 }
 
@@ -83,7 +191,8 @@ void ff7r_pace_waited(uint64_t end, double owed)
     g_before = g_end;
     g_end = end;
     g_owed = owed * (double)ff7r_perf_freq();
-    if (g_active) FF7R_PERF(ff7r_perf_pace(edge() ? NX_PERF_PACE_EDGE : NX_PERF_PACE_LOCK));
+    if (g_counted && ff7r_pace_counts())   /* the frames the refresh count has, and no others */
+        FF7R_PERF(ff7r_perf_pace(!g_active || g_lost ? NX_PERF_PACE_NONE : edge() ? NX_PERF_PACE_EDGE : NX_PERF_PACE_LOCK));
 }
 
 int ff7r_pace_counts(void) { return g_knob != FF7_KNOB_ALT || g_turn_ms >= 1000; }
@@ -92,5 +201,6 @@ const char *ff7r_pace_label(void)
 {
     if (g_knob != FF7_KNOB_ALT) return NULL;
     if (!g_active_at || g_end - g_active_at > 3 * ff7r_perf_freq()) return "Frame timing: OFF";
+    if (g_lost) return "Frame timing: NOT HELD";
     return g_turn.on ? "Frame timing: LOCK" : "Frame timing: EDGE";
 }

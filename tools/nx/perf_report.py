@@ -47,7 +47,7 @@ MODE_RE = re.compile(
     r"(?: \| terrain (?P<terrain>" + STAT + r") blocks (?P<tblocks>[\d.]+))?"
     r"(?: \| lit (?P<lset>lean|ffnx|both): lean (?P<llean>[\d.]+) full (?P<lfull>[\d.]+) box (?P<lbox>\d+))?"
     r"(?: \| field tiles (?P<ftiles>\d+) (?P<ftms>[\d.]+) models (?P<fmodels>\d+)/(?P<fparts>\d+) (?P<fmms>[\d.]+) draw (?P<fdms>[\d.]+) undrawn (?P<fund>" + AVG + r"))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
-    r"(?: \| finish (?P<fin>skip|keep|mixed))?(?: \| native (?P<nat>on|off|part|none|mixed))?(?: \| pace (?P<pace>lock|edge|mixed))?\s*$")
+    r"(?: \| finish (?P<fin>skip|keep|mixed))?(?: \| native (?P<nat>on|off|part|none|mixed))?(?: \| pace (?P<pace>lock|edge|none|mixed))?\s*$")
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
     r"prog\+ (\d+) shader\+ (\d+) (\d+)ms \| io open (\d+) ([\d.]+)ms(?: \(failed (\d+)\))? stat (\d+) ([\d.]+)ms extract (\d+) ([\d.]+)MB "
@@ -483,10 +483,11 @@ def native_turns(rows):
 
 
 def pace_turns(rows):
-    """FF7_PACE=alt: the two turns' refreshes side by side per mode, from the windows that had one of them only"""
-    if not any(r[1] in ("edge", "mixed") for r in rows):
+    """FF7_PACE=alt: the two turns' refreshes side by side per mode, from the windows that had one of them only and in which
+    it held the frames"""
+    if all(r[1] == "lock" for r in rows):
         return []
-    out = ["frame timing in turns (FF7_PACE=alt): mode turn windows | refreshes"]
+    out = ["frame timing in turns (FF7_PACE): mode turn windows | refreshes"]
     for mode in sorted({r[0] for r in rows}):
         for turn in ("lock", "edge"):
             ws = [r[2] for r in rows if r[0] == mode and r[1] == turn and r[2]]
@@ -495,6 +496,9 @@ def pace_turns(rows):
     mixed = sum(1 for r in rows if r[1] == "mixed")
     if mixed:
         out.append(f"  {mixed} window(s) with both left out")
+    none = sum(1 for r in rows if r[1] == "none")
+    if none:
+        out.append(f"  {none} window(s) in which the frames were not held left out (ff7.log says where they came, \"is not held\")")
     return out
 
 

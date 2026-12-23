@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static int g_checks;
 #define CHECK(c, ...) do { g_checks++; if (!(c)) { printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); return 1; } } while (0)
@@ -241,8 +243,16 @@ static int test_does_not_follow(void)
 }
 
 /* ---- the whole way to the screen ---- */
-typedef struct { int repeats, late_repeats, swaps_late; double latency, extra; } seen;
+typedef struct {
+    int repeats, late_repeats, swaps_late;
+    double latency, extra;
+    int tagged[4], there[4];             /* DRIVER: the counted frames by the window's tag, and those within 1.5 ms of its place */
+    int not_held;                        /* ... frames whose label said NOT HELD */
+} seen;
 enum { FIFO, COLLAPSE };
+/* who moves the limiter: nobody, the rule, or ff7_pace.c with FF7_PACE=alt (below) */
+enum { NOBODY, RULE, DRIVER };
+static double driver_shift(double last, double owed, double queued, int *tag, int *not_held);
 /* `secs` at 60 FPS, refreshes at phase + n * period. turning: the camera turns, the work swings, and a frame now and then takes 4 to
  * 9 ms longer. rule: a frame whose GPU work misses its refresh delays the ones after it (FIFO), or is replaced by the next (COLLAPSE) */
 static seen model(double hz, double phase_ms, int secs, int rule, int lock, unsigned seed)
@@ -251,7 +261,8 @@ static seen model(double hz, double phase_ms, int secs, int rule, int lock, unsi
     static double q[N], flip[N];
     static char lost[N];
     srand(seed);
-    seen out = { 0, 0, 0, 0, 0 };
+    seen out;
+    memset(&out, 0, sizeof out);
     const double p = FREQ / hz, phase = MS(5000) + MS(phase_ms);
     limiter l = { MS(5000), 0 };
     ff7_pace s;
@@ -269,7 +280,9 @@ static seen model(double hz, double phase_ms, int secs, int rule, int lock, unsi
         const double gpu_ms = 10.5 + 5.0 * a * a * 0.7 + fabs(0.8 * gauss());
         while (seen_q + 1 < i && q[seen_q + 1] <= game) seen_q++;
         const ff7_pace_frame f = { FREQ, 1, 1, 0, (uint64_t)l.last, l.owed, (uint64_t)(seen_q >= 0 ? q[seen_q] : 0) };
-        const double t = limit(&l, game, T, lock ? ff7_pace_next(&s, &k, &f) : 0);
+        int tag = 0, not_held = 0;
+        const double t = limit(&l, game, T, lock == DRIVER ? driver_shift(l.last, l.owed, seen_q >= 0 ? q[seen_q] : 0, &tag, &not_held)
+                                            : lock ? ff7_pace_next(&s, &k, &f) : 0);
         const double start = fmax(t + MS(work), rt);      /* bgfx::frame hands over when the render thread is done */
         game = start;
         double deq = start + MS(submit) * 0.95;
@@ -279,6 +292,12 @@ static seen model(double hz, double phase_ms, int secs, int rule, int lock, unsi
             if (j >= 0) deq = fmax(deq, phase + flip[j] * p + MS(0.1));
         }
         q[i] = rt = deq + MS(submit) * 0.05;
+        if (lock == DRIVER) {
+            const double want = tag == 2 ? p - MS(FF7_PACE_EDGE_MS) : MS(FF7_PACE_LOCK_MS);
+            out.tagged[tag]++;
+            out.there[tag] += fabs(ff7_pace_round(q[i] - phase - want, p)) <= MS(1.5);
+            out.not_held += not_held;
+        }
         gpu = fmax(fmax(gpu, start + MS(1)) + MS(gpu_ms), q[i]);
         const double latch = ceil((q[i] - phase) / p), ready = ceil((gpu + MS(1) - phase) / p);
         double fl = fmax(latch + 1, ready);
@@ -375,12 +394,13 @@ static int test_driver(void)
     int n = 0;
     while (!strcmp(ff7r_pace_label(), "Frame timing: LOCK") && n++ < 40) d_frame(1, 1, 8);
     CHECK(!strcmp(ff7r_pace_label(), "Frame timing: EDGE") && !ff7r_pace_counts(), "the turn: %s", ff7r_pace_label());
+    g_tag = 0;
     d_frame(1, 1, 8);
-    CHECK(fabs(d_place() - (P / 1e6 - 1)) < 0.4 && g_tag == 2, "EDGE: %.2f ms after a refresh", d_place());
+    CHECK(fabs(d_place() - (P / 1e6 - 1)) < 0.4, "EDGE: %.2f ms after a refresh", d_place());
     for (int i = 0; i < 57; i++) d_frame(1, 1, 8);
-    CHECK(!ff7r_pace_counts(), "still its first second");
+    CHECK(!ff7r_pace_counts() && !g_tag, "still its first second: neither counted nor tagged");
     for (int i = 0; i < 4; i++) d_frame(1, 1, 8);
-    CHECK(ff7r_pace_counts(), "counted from here");
+    CHECK(ff7r_pace_counts() && g_tag == 2, "counted and tagged from here");
     for (int i = 0; i < 560; i++) d_frame(1, 1, 8);
     CHECK(!strcmp(ff7r_pace_label(), "Frame timing: LOCK") && fabs(d_place() - 4) < 0.4, "and back: %.2f", d_place());
     /* HOME: the clock goes, the game stands still for 20 s, another clock comes 0.3 s after it. The turn's time stands still too */
@@ -408,10 +428,191 @@ static int test_driver(void)
     return 0;
 }
 
+/* what a child's ff7_pace.c wrote to stderr so far */
+static char g_err[1 << 16];
+static const char *err_text(void)
+{
+    fflush(stderr);
+    const off_t end = lseek(2, 0, SEEK_END);
+    const ssize_t n = pread(2, g_err, sizeof g_err - 1 < (size_t)end ? sizeof g_err - 1 : (size_t)end, 0);
+    g_err[n > 0 ? n : 0] = 0;
+    return g_err;
+}
+static int said(const char *what) { int n = 0; for (const char *p = err_text(); (p = strstr(p, what)); p++) n++; return n; }
+
+/* a frame whose queue call comes `after_ms` after a refresh whatever the limiter does (the display lets it go) */
+static void d_fixed(double after_ms)
+{
+    const double shift = ff7r_pace_shift(1, 1) * 1e9;
+    d_last = fmax(d_last + 8e6, d_last + P + shift);
+    g_ns = d_queued = (uint64_t)(d_phase + (floor((d_last - d_phase) / P) + 1) * P + after_ms * 1e6);
+    ff7r_queue_stamp();
+    ff7r_pace_waited((uint64_t)d_last, 0);
+}
+
+/* FF7_PACE=alt, 6 minutes, the queue calls at 9 ms whatever the lock does: no turn is held, and screen, tag and log say so */
+static int test_alt_not_held(void)
+{
+    d_last = 5e9;
+    d_clock(4e9 + 1e6);
+    ff7r_pace_set(FF7_KNOB_ALT);
+    int named = 0, tagged = 0, frames = 6 * 60 * 60;
+    for (int i = 0; i < frames; i++) {
+        g_tag = 0;
+        d_fixed(9);
+        named += strcmp(ff7r_pace_label(), "Frame timing: NOT HELD") != 0;
+        CHECK(!g_tag || ff7r_pace_counts(), "tagged, but not counted");
+        tagged += g_tag == 1 || g_tag == 2;
+        if (i == 59) CHECK(!strcmp(ff7r_pace_label(), "Frame timing: NOT HELD"), "after a second: %s", ff7r_pace_label());
+    }
+    const int turns = said("from here LOCK") + said("from here EDGE") + 1;
+    CHECK(turns >= 35 && named <= turns * 45, "named in %d of %d frames, %d turns", named, frames, turns);
+    CHECK(tagged <= 45, "tagged as held: %d frames", tagged);
+    CHECK(said("not held") >= turns - 1 && said("not held") <= turns, "%d lines for %d turns", said("not held"), turns);
+    CHECK(said("LOCK is not held: the last 60 queue calls came 9.0 ms after a refresh (9.0 to 9.0), not 4.0") > 10, "%s", err_text());
+    CHECK(said("EDGE is not held: the last 60 queue calls came 9.0 ms after a refresh (9.0 to 9.0), not 15.7") > 10, "%s", err_text());
+    CHECK(!said("in place"), "in place?");
+    return 0;
+}
+
+/* FF7_PACE=1, the same: the line comes after about 3 s, and later the one that it gave up */
+static int test_on_not_held(void)
+{
+    d_last = 5e9;
+    d_clock(4e9 + 1e6);
+    ff7r_pace_set(FF7_KNOB_ON);
+    for (int i = 0; i < 150; i++) d_fixed(9);
+    CHECK(!said("not held") && g_tag == 3, "too soon, or tagged %d", g_tag);
+    for (int i = 0; i < 90; i++) d_fixed(9);
+    CHECK(said("LOCK is not held: ") == 1, "after 4 s: %s", err_text());
+    for (int i = 0; i < 6000; i++) d_fixed(9);
+    CHECK(said("LOCK is not held: ") == 1 && said("the frames do not follow the limiter") == 1 && !said("in place"), "%s", err_text());
+    /* and they follow again after a stop: in place, said */
+    d_last += 1e9;
+    for (int i = 0; i < 200; i++) d_frame(1, 1, 8);
+    CHECK(said("in place") == 1 && g_tag == 1, "%s", err_text());
+    return 0;
+}
+
+/* long runs do not use up the lines of the failures; every kind's last line says that it is the last */
+static int test_lines_end(void)
+{
+    d_last = 5e9;
+    d_clock(4e9 + 1e6);
+    ff7r_pace_set(FF7_KNOB_ALT);
+    for (int i = 0; i < 100 * 600; i++) d_frame(1, 1, 8);
+    CHECK(said("in place") > 20 && said("(the last line of this kind)") == 1 && !said("not held"), "%d in place", said("in place"));
+    for (int i = 0; i < 1200; i++) d_fixed(9);
+    CHECK(said("not held") >= 1, "a failure after all of them is said");
+    return 0;
+}
+
+/* a slow frame now and then: no flicker. One in ten: still held. Most of them: not held, within a second */
+static int test_misses(void)
+{
+    d_last = 5e9;
+    d_clock(4e9 + 1e6);
+    ff7r_pace_set(FF7_KNOB_ALT);
+    for (int i = 0; i < 120; i++) d_frame(1, 1, 8);
+    for (int i = 0; i < 400; i++) {
+        d_frame(1, 1, 8);
+        if (i % 60 < 3 || i % 10 == 9) { g_ns += 4000000; ff7r_queue_stamp(); }
+        CHECK(!strcmp(ff7r_pace_label(), "Frame timing: LOCK") && g_tag == 1, "frame %d: %s", i, ff7r_pace_label());
+    }
+    for (int i = 0; i < 60; i++) { d_frame(1, 1, 8); if (i % 8) { g_ns += 4000000; ff7r_queue_stamp(); } }
+    CHECK(!strcmp(ff7r_pace_label(), "Frame timing: NOT HELD") && g_tag == 3, "%s", ff7r_pace_label());
+    return 0;
+}
+
+/* the line that it is in place says what was measured, not what was asked for */
+static int test_measured(void)
+{
+    d_last = 5e9;
+    d_clock(4e9 + 1e6);
+    ff7r_pace_set(FF7_KNOB_ON);
+    for (int i = 0; i < 200; i++) { d_frame(1, 1, 8); if (i & 1) { g_ns += 800000; ff7r_queue_stamp(); } }
+    CHECK(said("in place: LOCK: the last 60 queue calls came 4.0 ms after a refresh (3.6 to 4.4), 12.7 before the next") == 1, "%s", err_text());
+    return 0;
+}
+
+/* a jump of the lock is no repeat: 10 long stops, then turns, as the render thread counts them (ff7_refresh.h) */
+static int test_jump_not_counted(void)
+{
+    for (int late = 0; late < 2; late++) {      /* the swap comes before, or after, the next frame's boundary */
+        ff7_rf_count c = { 0 };
+        int n[4] = { 0 }, jumps = 0;
+        uint64_t before = 0;
+        d_last = 5e9 + late * 1000e9;
+        d_clock(d_last - 1e9 + 1e6);
+        ff7r_pace_set(FF7_KNOB_ON);
+        for (int i = 0; i < 1300; i++) {
+            if (i % 120 == 119) d_last += 300e6 + (i / 120) * 3.1e6;    /* a load; it leaves the grid anywhere */
+            jumps += d_frame(1, 1, 8) > 0.051;
+            ff7r_refresh_pace(ff7r_pace_counts() ? 1 : 0);
+            ff7r_refresh_frame();
+            ff7_rf_clock k;
+            uint64_t left;
+            ff7r_refresh_get(&k);
+            const uint64_t at = late ? before : ff7r_queued_at();
+            before = ff7r_queued_at();
+            if (at) n[ff7_rf_queued(&c, &k, ff7r_refresh_per(), at, &left)]++;
+        }
+        CHECK(jumps >= 8, "%d jumps", jumps);
+        CHECK(!n[FF7_RF_REPEAT] && !n[FF7_RF_DOUBLE], "late %d: %d repeats, %d doubles from %d jumps", late, n[FF7_RF_REPEAT], n[FF7_RF_DOUBLE], jumps);
+        CHECK(n[FF7_RF_OK] > 1300 - 11 * 7, "only %d counted", n[FF7_RF_OK]);
+    }
+    return 0;
+}
+
+/* the model with the real driver in alt: what a window is tagged with is where its frames were */
+static double driver_shift(double last, double owed, double queued, int *tag, int *not_held)
+{
+    const double ns = 1e9 / FREQ;
+    if (queued) { g_ns = (uint64_t)(queued * ns); ff7r_queue_stamp(); }
+    g_tag = 0;
+    ff7r_pace_waited((uint64_t)((last + owed) * ns), owed / FREQ);
+    *tag = g_tag;
+    const double shift = ff7r_pace_shift(1, 1) * FREQ;
+    *not_held = !strcmp(ff7r_pace_label(), "Frame timing: NOT HELD");
+    return shift;
+}
+static int g_rule, g_phase;
+static int test_model_driver(void)
+{
+    const ff7_rf_clock k = { FF7_RF_GOOD, 0, (uint64_t)((MS(5000) + MS(g_phase)) * 1e9 / FREQ), 1e9 / 60.0 };
+    ff7r_refresh_put(&k);
+    ff7r_pace_set(FF7_KNOB_ALT);
+    const seen s = model(60.0, g_phase, 120, g_rule, DRIVER, 5);
+    CHECK(s.tagged[1] > 2500 && s.there[1] > 0.97 * s.tagged[1], "LOCK: %d of %d in place", s.there[1], s.tagged[1]);
+    CHECK(s.tagged[2] < 100 || s.there[2] > 0.8 * s.tagged[2], "EDGE: %d of %d in place", s.there[2], s.tagged[2]);
+    fprintf(stdout, "  model, FF7_PACE=alt, %s, phase %2d: LOCK %4d of %4d in place, EDGE %4d of %4d, not held %d\n", g_rule ? "replaced" : "in order",
+            g_phase, s.there[1], s.tagged[1], s.there[2], s.tagged[2], s.not_held);
+    return 0;
+}
+
+/* ff7_pace.c keeps its state for the run: each of these gets a run of its own, its stderr in a file */
+static int alone(int (*test)(void))
+{
+    fflush(stdout);
+    const pid_t pid = fork();
+    if (!pid) {
+        FILE *f = tmpfile();
+        if (!f || dup2(fileno(f), 2) < 0) _exit(2);
+        const int bad = test();
+        fflush(stdout);
+        _exit(bad != 0);
+    }
+    int st = 1;
+    g_checks++;
+    return waitpid(pid, &st, 0) != pid || st;
+}
+
 int main(void)
 {
     srand(1);
-    if (test_driver()) return 1;
+    if (alone(test_driver) || alone(test_alt_not_held) || alone(test_on_not_held) || alone(test_lines_end) || alone(test_misses) || alone(test_measured) ||
+        alone(test_jump_not_counted)) return 1;
+    for (g_rule = FIFO; g_rule <= COLLAPSE; g_rule++) for (g_phase = 0; g_phase < 17; g_phase += 4) if (alone(test_model_driver)) return 1;
     if (test_settles() || test_jumps() || test_slow_frames() || test_off() || test_other_paces() || test_lag_changes() || test_does_not_follow() || test_model())
         return 1;
     printf("test_pace: %d checks passed\n", g_checks);
