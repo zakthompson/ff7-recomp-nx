@@ -16,7 +16,7 @@ a header. `docs/NOTES.md` keeps the Windows/Android history.
   up. Claude then reads the logs from `/ff7-recomp-nx/logs/`, and FFNx.log from
   `/ff7-recomp-nx/game/`.
 - **Where the logs are on the SD card:** `sdmc:/ff7-recomp-nx/logs/` holds `nx.log` (the
-  platform's lines, synced per line, on Switch 1 in play every 5 s), `ff7.log` (the game's stdout and stderr; the previous
+  platform's lines, synced per line, on Switch 1 in play every 5 s; at a start, one over 4 MB becomes `nx.prev.log`), `ff7.log` (the game's stdout and stderr; the previous
   run's is `ff7.prev.log`), `crash.txt` (the previous run's error report, when there was one),
   `ff7.crash.log` (the last crashed game run's ff7.log, below), `ff7.closed.log` (the last game run that ended
   uncleanly without crashing) and the `running` marker while the program runs.

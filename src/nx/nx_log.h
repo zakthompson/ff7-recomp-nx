@@ -71,6 +71,7 @@ void nx_log_play(int on);
 int nx_log_in_play(void);
 
 #define NX_LOG_PLAY_S 5
+#define NX_LOG_KEEP (4u << 20)   /* bytes: at a start, a longer nx.log becomes nx.prev.log */
 /* The pump's clock (ticks): a sync is due every second, in play every NX_LOG_PLAY_S seconds, and at once when a window of the
  * frame log was written, so that a window's lines never wait. The teardown ends play on the game thread: from then on it is every
  * second again. */

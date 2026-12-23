@@ -269,6 +269,7 @@ uint32_t nx_perf_apm_effect(const nx_perf_apm *s, int handheld);
  * frames the late ones are counted in (NX_BCLK_MAP_WINDOW). Every threshold is here. */
 #define NX_BCLK_BATTLE_CONF     0x00020004u   /* 1020/384/1331.2 MHz: Nintendo's handheld configuration, battles */
 #define NX_BCLK_BOOST_CONF      0x92220008u   /* 1020/460.8/1331.2 MHz: the boost while frames run late */
+#define NX_BCLK_STOCK_CONF      0x00020003u   /* 1020/307.2/1331.2 MHz: the console's own handheld configuration */
 #define NX_BCLK_LATE_PRESENT_US 17500u        /* a late frame: its drawn-frame interval over this, */
 #define NX_BCLK_LATE_WORK_US    16000u        /* ... its game-thread work under this (a CPU load is not late), */
 #define NX_BCLK_LATE_STOP_US    250000u       /* ... itself under this (a stop: a load's uploads, the HOME menu; no clock
@@ -368,9 +369,9 @@ typedef struct nx_bclk_apm {
                                       * paths try again) */
     int restore_tries;               /* failed restores since the last good one */
     int said_docked;
-    nx_bclk_line cur;                /* the battle whose clocks are in place (k 0: none) */
     int original;                    /* the frame rate is "Original": no limiter waits, so no frame can be judged, and the
                                       * line saying that none was is left out */
+    nx_bclk_line cur;                /* the battle whose clocks are in place (k 0: none) */
     uint64_t boost_t0;               /* when the boost in place was set */
     nx_bclk_line done;               /* a battle over, its line due (k 0: none) */
 } nx_bclk_apm;
@@ -382,6 +383,9 @@ typedef struct nx_bclk_action {
     const char *why;                 /* a SET to stock: "left", "the game's teardown", "off", an exit path's; else "" */
 } nx_bclk_action;
 void nx_bclk_apm_init(nx_bclk_apm *s, uint32_t stock);
+/* The stock configuration, from what apm reads at the start: one of the two raised ones was left behind by a run that ended
+ * hard in a battle or on the map (nothing of ours runs then), and is not the console's own. */
+uint32_t nx_bclk_stock_of(uint32_t read);
 /* One pump step: want, k and docked as the game thread published them; exiting once the game's teardown has begun. */
 nx_bclk_action nx_bclk_apm_step(nx_bclk_apm *s, int want, unsigned k, int docked, int exiting, uint64_t now_us);
 /* Before each step: the game thread's frame counts for battle k (kept when it is the battle whose clocks are in place,

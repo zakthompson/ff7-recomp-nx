@@ -254,13 +254,37 @@ static void blocked(int sig)
     _exit(1);
 }
 
+/* a start with an nx.log of `size` bytes from the runs before, and an older nx.prev.log */
+static long long size_of(const char *path) { struct stat s; return stat(path, &s) == 0 ? (long long)s.st_size : -1; }
+static int long_log(long long size)
+{
+    CHECK(mkdir(NX_DIR, 0755) == 0 && mkdir(NX_LOG_DIR, 0755) == 0);
+    FILE *f = fopen(NX_LOG_DIR "/nx.prev.log", "wb");
+    CHECK(f && fputs("the oldest", f) >= 0 && fclose(f) == 0);
+    f = fopen(NX_LOG_DIR "/nx.log", "wb");
+    CHECK(f && ftruncate(fileno(f), size) == 0 && fclose(f) == 0);
+    nx_log_init();
+    nx_logf("nx: a line of this run");
+    if (size > (4 << 20)) {
+        CHECK(size_of(NX_LOG_DIR "/nx.prev.log") == size);   /* nothing lost of the runs before; the oldest gave way */
+        const char *d = disk_of(NX_LOG_DIR "/nx.log");
+        const char *boot = strstr(d, "==== nx boot ===="), *said = strstr(d, "nx: nx.log had 5 MB: the runs before this one are in nx.prev.log\n");
+        CHECK(boot == d && said > boot && strstr(said, "nx: a line of this run\n"));
+    } else {
+        CHECK(!strcmp(disk_of(NX_LOG_DIR "/nx.prev.log"), "the oldest") && size_of(NX_LOG_DIR "/nx.log") > size);
+    }
+    say("test_nx_log_stdio: a log of %lld bytes: ok\n", size);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     g_out = dup(STDOUT_FILENO);
-    if (g_out < 0 || argc != 2 || chdir(argv[1]) != 0 || mkdir("sdmc:", 0755) != 0) {
-        fprintf(stderr, "usage: test_nx_log_stdio <empty folder>\n");
+    if (g_out < 0 || (argc != 2 && argc != 3) || chdir(argv[1]) != 0 || mkdir("sdmc:", 0755) != 0) {
+        fprintf(stderr, "usage: test_nx_log_stdio <empty folder> [bytes of the nx.log before]\n");
         return 1;
     }
+    if (argc == 3) return long_log(atoll(argv[2]));
     nx_log_init();
     nx_log_redirect_stdio();
     CHECK(nx_log_stdio_redirected());

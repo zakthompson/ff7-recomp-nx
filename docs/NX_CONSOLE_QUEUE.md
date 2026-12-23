@@ -2363,7 +2363,13 @@ must list none). The steps are the same as run 3's.
 
 ### Q-S1-G1: the heap backend on Switch 2 (release gate before the switch1 branch is rebased onto nx)
 
-Status: **open** (queued 2026-12-16, S1a ruling R17). **A gate:** it must pass before the `switch1` branch is rebased
+Status: **passed** (2026-12-23, the bring-up of 2449998 on a Switch 2, `FF7_GUEST_BACKEND=heap`): 1,728 MB granted, 1,024 MB
+committed and verified, released to 0 MB, the heap restored, a clean exit. One `[check] FAIL`, the check's own fault: `still locked at
+exit: not walked: ... own heap [0x4d10200000, 0x4d10200000)`. libounce's malloc takes the whole of newlib's fake heap at its first use
+and leaves its two bounds equal, so the check found no heap to look at. It now asks `nx_heap_own` (the range `__libnx_initheap`
+handed over); the game's own walk at the GPU teardown is Switch 1's only and never used those bounds. The next Switch 2
+bring-up shows the check's answer.
+Was: **open** (queued 2026-12-16, S1a ruling R17). **A gate:** it must pass before the `switch1` branch is rebased
 onto `nx`. Task 4b changed what Switch 2 does with a title that has no system resource memory: it takes the heap
 backend in place of the hold-R refusal, and the heap backend has never run on Switch 2. If it fails, the fix is to
 keep the refusal under `__SWITCH2__`.

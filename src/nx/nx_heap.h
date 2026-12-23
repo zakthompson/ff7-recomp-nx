@@ -35,6 +35,11 @@ void nx_heap_stats(uint64_t *total, uint64_t *free_);
  * every free block under malloc's lock, so it is asked only when the part the heap never grew into is not enough alone. */
 uint64_t nx_heap_free_at_least(uint64_t enough);
 
+/* The host heap [*lo, *hi): what malloc got at the start (both 0 in a program without nx_entry). Not newlib's
+ * fake_heap_start and fake_heap_end: libounce's malloc (Switch 2) takes the whole range at its first use and leaves the
+ * two equal; on Switch 1 they stay. */
+void nx_heap_own(uint64_t *lo, uint64_t *hi);
+
 /* The heap's total and free bytes, one line (Switch 1 says "(newlib mallinfo)"). */
 void nx_heap_log_usage(void);
 

@@ -113,7 +113,7 @@ static inline struct ff7_bo *ff7_bo_of(nx_boc_node *n)
 	mutexUnlock(&(fdev)->lock); \
 	if (!said_) nx_logf("nx: gl buffers: " __VA_ARGS__); \
 } while (0)
-enum { SAID_SHORT, SAID_CHANNEL, SAID_NO_MEMORY, SAID_COUNTER, SAID_AHEAD, SAID_CAP };   /* SAID_CAP + the class */
+enum { SAID_SHORT, SAID_CHANNEL, SAID_NO_MEMORY, SAID_NONE, SAID_COUNTER, SAID_AHEAD, SAID_CAP };   /* SAID_CAP + the class */
 
 /* What nouveau_bo_del does to a buffer in the library: wait for the GPU, unmap, free. Without the pool's lock. */
 static void ff7_bo_free(struct ff7_bo *fbo);
@@ -688,14 +688,16 @@ nouveau_bo_new(struct nouveau_device *dev, uint32_t flags, uint32_t align,
 	}
 
 	int ret = ff7_bo_make(dev, flags, align, size, config, pbo);
-	if (ret && nx_gl_bocache) {   /* no memory, or no more mappings: what the pool holds may be what is missing */
-		const uint32_t n = ff7_pool_empty(fdev, false);
-		if (n) {
-			ret = ff7_bo_make(dev, flags, align, size, config, pbo);
-			FF7_SAY(fdev, SAID_NO_MEMORY, "a buffer of %llu KB could not be made: %u in the pool freed, then it %s (said once)",
-				(unsigned long long)(size >> 10), (unsigned)n, ret ? "still could not" : "could");
-		}
+	if (ret) {   /* no memory, or no more mappings: what the pool holds may be what is missing */
+		const uint32_t n = nx_gl_bocache ? ff7_pool_empty(fdev, false) : 0;
+		if (n && (ret = ff7_bo_make(dev, flags, align, size, config, pbo)) == 0)
+			FF7_SAY(fdev, SAID_NO_MEMORY, "a buffer of %llu KB could not be made: %u in the pool freed, then it could (said once)",
+				(unsigned long long)(size >> 10), (unsigned)n);
 	}
+	if (ret)   /* the caller goes on without it (Mesa: GL_OUT_OF_MEMORY, which bgfx does not look at): a part of the picture */
+		FF7_SAY(fdev, SAID_NONE, "a buffer of %llu KB could not be made (error %d, %llu MB of the heap are free): what it was for "
+			"is missing from the picture (said once)", (unsigned long long)(size >> 10), ret,
+			(unsigned long long)(nx_heap_free_at_least(size) >> 20));
 	if (ret == 0 && cls != NX_BOC_NONE) {
 		ff7_bo(*pbo)->node.key = key;
 		ff7_bo(*pbo)->node.cls = (uint8_t)cls;

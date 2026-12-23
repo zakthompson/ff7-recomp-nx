@@ -94,6 +94,7 @@ void __libnx_initheap(void)
         g_nx_ih.problem = "No heap came from the loader. Launch ff7-recomp-nx by holding R while starting a game (title takeover).";
     }
     fake_heap_start = (char *)addr, fake_heap_end = (char *)addr + size;
+    g_nx_ih.own_lo = (u64)addr, g_nx_ih.own_hi = (u64)addr + size;
 }
 
 

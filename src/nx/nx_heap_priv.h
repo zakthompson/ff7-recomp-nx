@@ -17,6 +17,7 @@ typedef struct {
     u64 base;       /* kernel heap region base */
     u64 was;        /* the kernel heap's size as handed over (0: nothing to restore) */
     u64 host;       /* ... and after shrinking it */
+    u64 own_lo, own_hi;   /* what malloc got: newlib's fake heap at the start (nx_heap_own) */
     Result shrink_rc;
     int shrunk;
     int restored;   /* nx_heap_restore: 0 not tried, 1 done, -1 refused */

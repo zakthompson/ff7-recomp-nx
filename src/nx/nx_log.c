@@ -253,6 +253,18 @@ static uint64_t user_clock(void)
     return t;
 }
 
+/* nx.log is opened to append, so it grows for as long as the card is used: one over NX_LOG_KEEP is kept as nx.prev.log
+ * (in place of the one before; Horizon's rename does not overwrite) and a new one begins. *mb gets its size. Returns 0:
+ * nothing to do, 1: kept, -1: it could not be renamed (it grows on). */
+static int keep_long_log(unsigned *mb)
+{
+    struct stat st;
+    if (stat(NX_LOG_DIR "/nx.log", &st) != 0 || st.st_size <= (off_t)NX_LOG_KEEP) return 0;
+    *mb = (unsigned)(st.st_size >> 20);
+    unlink(NX_LOG_DIR "/nx.prev.log");
+    return rename(NX_LOG_DIR "/nx.log", NX_LOG_DIR "/nx.prev.log") == 0 ? 1 : -1;
+}
+
 int nx_log_init(void)
 {
     mkdir(NX_DIR, 0777);
@@ -270,6 +282,9 @@ int nx_log_init(void)
         stale = 1;
         g_prev_unclean = 1;
     }
+    unsigned kept_mb = 0;
+    const int kept = keep_long_log(&kept_mb);
+    const int kept_errno = errno;
     FILE *f = fopen(NX_LOG_DIR "/nx.log", "a");
     if (f) g_nx_fd = fileno(f);
     g_nx_log = f;
@@ -285,6 +300,8 @@ int nx_log_init(void)
     nx_logf("==== nx boot ==== (clock %llu; previous run %s%s; log %s, marker %s)", (unsigned long long)now,
             stale ? "did NOT exit cleanly" : "exited cleanly", stale ? (g_prev_boot ? ", its boot time known" : ", its boot time unknown") : "",
             g_nx_log ? "open" : "NOT OPENED", g_marker ? "written" : "NOT WRITTEN");
+    if (kept > 0) nx_logf("nx: nx.log had %u MB: the runs before this one are in nx.prev.log", kept_mb);
+    if (kept < 0) nx_logf("nx: nx.log has %u MB and could not be renamed to nx.prev.log (errno %d): it goes on", kept_mb, kept_errno);
     return stale;
 }
 

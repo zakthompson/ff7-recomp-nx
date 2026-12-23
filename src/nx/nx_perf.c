@@ -901,6 +901,11 @@ nx_bclk_pub nx_bclk_unpack(uint64_t w)
     return p;
 }
 
+uint32_t nx_bclk_stock_of(uint32_t read)
+{
+    return read == NX_BCLK_BATTLE_CONF || read == NX_BCLK_BOOST_CONF ? NX_BCLK_STOCK_CONF : read;
+}
+
 void nx_bclk_apm_init(nx_bclk_apm *s, uint32_t stock)
 {
     memset(s, 0, sizeof *s);

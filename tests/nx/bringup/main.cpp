@@ -83,9 +83,6 @@ static const char *gfx_trace() { return ff7_bgfx_gl_trace(); }
 #error "the bring-up needs bgfx with Vulkan (FF7_BGFX_RENDERERS=nx) or OpenGL ES (nx-gles)"
 #endif
 
-// newlib's heap bounds (nx_initheap.c sets them): this NRO's own heap, for the exit's "still locked" check
-extern "C" char *fake_heap_start, *fake_heap_end;
-
 namespace {
 
 constexpr uint32_t kReset = BGFX_RESET_VSYNC;
@@ -753,7 +750,8 @@ unsigned heap_locked_at_exit(bool *ok, char *summary, size_t n)
     uint64_t base = 0, size = 0;
     const Result r1 = svcGetInfo(&base, InfoType_HeapRegionAddress, CUR_PROCESS_HANDLE, 0);
     const Result r2 = svcGetInfo(&size, InfoType_HeapRegionSize, CUR_PROCESS_HANDLE, 0);
-    const uint64_t lo = (uint64_t)(uintptr_t)fake_heap_start, hi = (uint64_t)(uintptr_t)fake_heap_end;
+    uint64_t lo = 0, hi = 0;
+    nx_heap_own(&lo, &hi);
     if (R_FAILED(r1) || R_FAILED(r2) || size == 0 || hi <= lo) {
         snprintf(summary, n, "not walked: svcGetInfo(heap region) rc 0x%x/0x%x size 0x%" PRIx64 ", own heap [0x%" PRIx64
                  ", 0x%" PRIx64 ")", (unsigned)r1, (unsigned)r2, size, lo, hi);

@@ -61,6 +61,8 @@ void nx_heap_install_restore(void) { atexit(heap_restore_at_exit); }
 
 const char *nx_heap_problem(void) { return g_ih.problem; }
 
+void nx_heap_own(uint64_t *lo, uint64_t *hi) { *lo = g_ih.own_lo, *hi = g_ih.own_hi; }
+
 uint64_t nx_heap_override_size(void) { return envHasHeapOverride() ? envGetHeapOverrideSize() : 0; }
 
 static void info(const char *name, u32 id)

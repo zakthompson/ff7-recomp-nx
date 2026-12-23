@@ -997,6 +997,9 @@ static int test_bclk_pump(void)
     nx_bclk_action a;
     char line[160], warn[256];
     uint64_t t = 10000000;
+    /* the stock is the console's own: a raised one read at the start is what a run that ended hard left */
+    CHECK(nx_bclk_stock_of(STOCK) == STOCK && nx_bclk_stock_of(0x00010001u) == 0x00010001u);
+    CHECK(nx_bclk_stock_of(NX_BCLK_BATTLE_CONF) == 0x00020003u && nx_bclk_stock_of(NX_BCLK_BOOST_CONF) == 0x00020003u);
     nx_bclk_apm_init(&s, STOCK);
     /* outside battles: nothing set */
     CHECK(bstep(&s, NX_BCLK_W_STOCK, 0, 0, 0, t, 1).act == NX_BCLK_ACT_NONE && s.set == STOCK);
@@ -1031,9 +1034,6 @@ static int test_bclk_pump(void)
     bstep(&s, NX_BCLK_W_STOCK, 4, 0, 0, t + 6000 * MS, 1);
     CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && HAS(line, "battle 4:"));
     CHECK(HAS(warn, "nx: battle clock: battle 4: no frame judged in 300 frames: ") && HAS(warn, "ff7_platform_window"));
-    /* ... one frame judged, or a shorter battle: not said */
-    bstep(&s, NX_BCLK_W_BATTLE, 6, 0, 0, t, 1);
-    nx_bclk_apm_counts(&s, 6, 5000, 1);
     /* ... nor at the frame rate "Original": no limiter waits there, so none can be */
     s.original = 1;
     bstep(&s, NX_BCLK_W_BATTLE, 5, 0, 0, t, 1);
@@ -1041,6 +1041,9 @@ static int test_bclk_pump(void)
     bstep(&s, NX_BCLK_W_STOCK, 5, 0, 0, t, 1);
     CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && HAS(line, "battle 5:") && !warn[0]);
     s.original = 0;
+    /* ... one frame judged, or a shorter battle: not said */
+    bstep(&s, NX_BCLK_W_BATTLE, 6, 0, 0, t, 1);
+    nx_bclk_apm_counts(&s, 6, 5000, 1);
     bstep(&s, NX_BCLK_W_STOCK, 6, 0, 0, t, 1);
     CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && !warn[0]);
     bstep(&s, NX_BCLK_W_BATTLE, 7, 0, 0, t, 1);

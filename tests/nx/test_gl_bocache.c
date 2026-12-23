@@ -714,9 +714,27 @@ static void test_memory(void)
     g_refuse_map = 2, drop(stg(4096));
     CHECK(tex(1 << 20) == NULL);                                               /* still none: the library's answer */
     g_refuse_map = 1;
+    CHECK(log_count("(error ") == 1);                                          /* said, with what it is and the room */
     CHECK(tex(1 << 20) == NULL && g_refuse_map == 0);                          /* an empty pool: asked once, as the library */
+    CHECK(log_count("(error ") == 1);                                          /* said once */
     drop(x), drop(y);
     close_dev();
+}
+
+/* a buffer that cannot be made is said, whatever the pool holds and with the pool off: the picture lacks what it was for */
+static void test_none(void)
+{
+    for (int knob = 0; knob < 2; knob++) {
+        open_dev(knob);
+        g_heap_free = 7ull << 20;
+        g_refuse_mem = 1;
+        CHECK(tex(3 << 20) == NULL && !g_refuse_mem);
+        CHECK(log_count("a buffer of 3072 KB could not be made (error ") == 1 && log_count("7 MB of the heap are free") == 1);
+        g_refuse_map = 1;
+        CHECK(tex(1 << 20) == NULL && log_count("could not be made") == 1);   /* the first */
+        g_heap_free = 1400ull << 20;
+        close_dev();
+    }
 }
 
 static void test_channel(void)
@@ -832,6 +850,7 @@ int main(int argc, char **argv)
     test_foreign();
     test_caps();
     test_memory();
+    test_none();
     test_channel();
     for (u32 s = 1; s <= 30; s++) test_random(s);
     test_wrap();

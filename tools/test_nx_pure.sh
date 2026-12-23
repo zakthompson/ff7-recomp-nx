@@ -149,6 +149,11 @@ bocache_build "$O/test_gl_bocache_tsan" -fsanitize=thread
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/tests/nx/nx_log_host" -I"$ROOT/src/nx" "$ROOT/src/nx/nx_log.c" "$ROOT/src/nx/nx_pure.c" "$ROOT/tests/nx/test_nx_log_stdio.c" -lpthread -o "$O/test_nx_log_stdio"
 rm -rf "$O/nx_log_stdio_run"; mkdir -p "$O/nx_log_stdio_run"
 "$O/test_nx_log_stdio" "$O/nx_log_stdio_run"
+# a start with an nx.log of 4 MB (it goes on) and one over it (kept as nx.prev.log)
+for n in 4194304 5242881; do
+  rm -rf "$O/nx_log_long_run"; mkdir "$O/nx_log_long_run"
+  "$O/test_nx_log_stdio" "$O/nx_log_long_run" "$n"
+done
 # ... and as Switch 2 has it: no play rule, since no exception handler writes there what waits
 "$CC" -O1 -g -Wall -Werror -D__SWITCH2__=1 -I"$ROOT/tests/nx/nx_log_host" -I"$ROOT/src/nx" "$ROOT/src/nx/nx_log.c" "$ROOT/src/nx/nx_pure.c" "$ROOT/tests/nx/test_nx_log_stdio.c" -lpthread -o "$O/test_nx_log_stdio_s2"
 rm -rf "$O/nx_log_stdio_run"; mkdir -p "$O/nx_log_stdio_run"

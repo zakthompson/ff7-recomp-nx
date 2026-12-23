@@ -248,9 +248,9 @@ on or off, battle enhancement on or off, the game's own menu, Quit to launcher a
 Please [open an issue](https://github.com/zakthompson/ff7-recomp-nx/issues/new?template=bug_report.yml): the form asks
 for what you did, what happened, the version (on the launcher's Home) and your mods. The logs help most:
 
-- on the SD card, in `/ff7-recomp-nx/logs/`: `nx.log`, `ff7.log` and `ff7.prev.log` (the run before, which keeps a
-  crash's log after you start the app again), `launcher.log`, and `crash.txt` when there was a crash; and
-  `/ff7-recomp-nx/game/FFNx.log`;
+- on the SD card, in `/ff7-recomp-nx/logs/`: `nx.log` (and `nx.prev.log`, if there is one: older runs), `ff7.log` and
+  `ff7.prev.log` (the run before, which keeps a crash's log after you start the app again), `launcher.log`, and
+  `crash.txt` when there was a crash; and `/ff7-recomp-nx/game/FFNx.log`;
 - your settings and mods: `/ff7-recomp-nx/config/launcher.json` and `/ff7-recomp-nx/mods/profile.xml`;
 - for a build problem, `builder.log` in the builder's `out/` folder (see "The guided start"), and what
   `ff7nx-builder --self-test` prints.

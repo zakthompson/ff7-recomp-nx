@@ -194,12 +194,20 @@ static void apm_release(void)
     apmExit();
 }
 
-/* the stock (Normal mode) configuration, read once before the game starts: its own open and close */
+/* the stock (Normal mode) configuration, read once before the game starts: its own open and close. A raised one left behind
+ * (nx_bclk_stock_of) is set back at once, and never becomes this run's stock. */
 static Result apm_read_normal(uint32_t *conf)
 {
     Result rc = apmInitialize();
     if (R_FAILED(rc)) return rc;
     rc = apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, conf);
+    if (R_SUCCEEDED(rc) && nx_bclk_stock_of(*conf) != *conf) {
+        const uint32_t left = *conf;
+        *conf = nx_bclk_stock_of(left);
+        const Result set = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, *conf);
+        nx_logf("nx: battle clock: the last run ended with 0x%08X (%s MHz) in place: set back to the stock 0x%08X (%s MHz), rc 0x%x",
+                (unsigned)left, clocks_of(left), (unsigned)*conf, clocks_of(*conf), (unsigned)set);
+    }
     apmExit();
     return rc;
 }
@@ -244,6 +252,9 @@ static atomic_int g_bclk_stop;          /* pump -> game thread: an apm call fail
 
 static uint64_t us_of(uint64_t ticks) { return armTicksToNs(ticks) / 1000; }
 
+/* FFNx's ff7_fps_limiter once its config is read (0: "Original"), else -1: src/ffnx_port/ffnx_boot.cpp */
+extern long ff7_ffnx_fps_limiter(void) __attribute__((weak));
+
 #ifndef __SWITCH2__
 /* src/ffnx_port (FFNx's frame limiter, ff7_limit_fps, on the game thread): the system tick at its wait's start
  * (ffnx_recomp::step_code) and end (ffnx_catch_up_owed), each frame. */
@@ -252,9 +263,6 @@ extern int ff7_map_lit(void);           /* src/ffnx_port/mode_hook.cpp: Advanced
 static nx_bclk g_bclk;                  /* game thread (set up by nx_perf_bclk_setup before it starts) */
 static uint64_t g_bclk_prev;            /* game thread: the previous drawn frame's tick */
 static uint64_t g_bclk_said;            /* game thread: the word last published */
-/* FFNx's ff7_fps_limiter once its config is read (0: "Original"), else -1: src/ffnx_port/ffnx_boot.cpp */
-extern long ff7_ffnx_fps_limiter(void) __attribute__((weak));
-
 #endif
 
 #ifndef __SWITCH2__
@@ -371,6 +379,7 @@ static void bclk_frame(int step, unsigned k, int mode, uint64_t now, uint64_t bg
 static void bclk_line(void)
 {
     char line[160], warn[256];
+    g_bc.original = ff7_ffnx_fps_limiter && ff7_ffnx_fps_limiter() == 0;
     if (nx_bclk_apm_take_line(&g_bc, line, sizeof line, warn, sizeof warn) <= 0) return;
     nx_logf("%s", line);
     if (warn[0]) nx_logf("%s", warn);
@@ -379,7 +388,6 @@ static void bclk_line(void)
 /* Carries out a's action (the main thread): a set through this file's held apm reference (taken first if not held), kept
  * while a configuration other than stock is in place and dropped once stock is back, or always when final (an exit
  * path). A failed call: one line with its rc, and the policy is off for the rest of the run (the game thread is told;
-    g_bc.original = ff7_ffnx_fps_limiter && ff7_ffnx_fps_limiter() == 0;
  * stock is set back once, then on the exit paths). With FF7_PERF on, each change is logged with what apm reads back and
  * the clocks clkrst reads after it. nlate: the late frames in the window when the game thread published (for that
  * line). */

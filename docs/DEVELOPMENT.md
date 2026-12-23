@@ -234,7 +234,8 @@ You need a Switch 2 running homebrew, with an FTP server app (such as ftpd) on i
 2. **Run** it from the homebrew menu in title takeover (hold R while starting a game). Applet mode is refused.
 3. **Read the logs** back over FTP once the console's FTP server is up again:
    - `sdmc:/ff7-recomp-nx/logs/nx.log`: the platform's lines, fsynced per line. Each start says whether the previous
-     run exited cleanly; each exit names the threads it waited for and whether it returned to the loader;
+     run exited cleanly; each exit names the threads it waited for and whether it returned to the loader. Over 4 MB, the
+     next start keeps it as `nx.prev.log` and begins a new one;
    - `logs/ff7.log` (the game's output; the previous run's is `ff7.prev.log`), `logs/launcher.log`,
      `logs/crash.txt` (the system's error reports, when there were any) and `logs/ff7.crash.log` (the last crashed
      game run's ff7.log, kept at the next start; a run that ended uncleanly without a crash report, such as one closed

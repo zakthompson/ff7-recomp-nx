@@ -330,6 +330,9 @@ static _Noreturn void park(const char *what, int code, void *lr)
                 w == NX_EXIT_NOT_TAKEN ? TAKE_LIMIT_S : EXIT_LIMIT_S);
         nx_log_sync_game();
         nx_log_close();
+        /* nx_perf_apm_restore is not called here: the clock's state is the main thread's, and that thread is stuck. After "has
+         * not finished" it has put the stock clock back already. After "did not take the exit", in a handheld battle, the
+         * raised clock may stay behind: the next start sees it and sets the stock one (nx_perf_sys.c, apm_read_normal). */
         svcExitProcess();
     }
 }

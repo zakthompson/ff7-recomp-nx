@@ -319,8 +319,8 @@ int nx_mem_block_odd(uint32_t type, uint32_t attr, uint32_t perm);
 const char *nx_mem_attr_text(uint32_t attr, char *buf, size_t n);
 
 /* ---- S1a (Q-S1-2 run 3): the bring-up's "still locked at exit" check ----
- * Where a heap-region block [addr, addr + size) lies against the NRO's own heap [lo, hi) (newlib's fake_heap_start and
- * fake_heap_end: the loader's heap override less the guest window's share). OWN: it overlaps [lo, hi); a lock there
+ * Where a heap-region block [addr, addr + size) lies against the NRO's own heap [lo, hi) (nx_heap_own: the loader's heap
+ * override less the guest window's share). OWN: it overlaps [lo, hi); a lock there
  * (a thread stack's borrowed source, transfer memory) outlives the NRO, and the next NRO in hbloader's process
  * (hbmenu) faults on it (run 3: an unclosed std::thread's stack). BELOW: it ends at or below lo (hbloader's own: the
  * NRO image it mapped from the heap's start; hbloader releases it). ABOVE: it starts at or above hi (the guest window's
