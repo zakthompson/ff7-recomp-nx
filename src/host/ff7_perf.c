@@ -1,6 +1,7 @@
 /* ff7_perf.c - the FF7_PERF=1 probes and the window they add to: see ff7_perf.h (the rules) and src/nx/nx_perf.h (the
  * aggregate and its lines). Portable: the console and the Mac headless runner build the same file. */
 #include "ff7_perf.h"
+#include "ff7_pace.h"   /* ff7r_pace_sent */
 #include "ff7_refresh.h"
 #include "../nx/nx_perf.h"
 #include "../hle/ff7_path_index.h"   /* its listings, per interval (hitch "list") */
@@ -606,6 +607,7 @@ void ff7r_perf_bgfx_frame(uint64_t t0, const ff7r_perf_bgfx *s)
         g_hp_named[g_hp_last] = 1;
     }
     g_hp_last = -1;
+    if (&bgfx_nx_frame_num) ff7r_pace_sent(bgfx_nx_frame_num);
     nx_perf_mode *m = cur();
     if (!m) return;
     nx_perf_stat_add(&m->frame, us);

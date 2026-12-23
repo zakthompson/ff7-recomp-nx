@@ -48,7 +48,8 @@
 #define FF7_PACE_LEFT_MS 1.0           /* ... and it is not any more when they come this far off, */
 #define FF7_PACE_LEFT 30               /* ... so many in a row, */
 #define FF7_PACE_LOOSE 180             /* ... or have not stood still for so many frames */
-#define FF7_PACE_BACK 0.5              /* of the first moves in vain, given back */
+#define FF7_PACE_BACK 0.5              /* of the first moves in vain, given back; */
+#define FF7_PACE_BACK_MS 9.0           /* ... never more than this: a look that found it again moved 6 ms, or up to 9 */
 #define FF7_PACE_SLOW 1.0003           /* a display slower than the limiter by more than a clock's error */
 #define FF7_PACE_OWES 60               /* it has owed for so many frames in a row */
 
@@ -63,7 +64,7 @@ typedef struct {
     int vain;                          /* looks in a row at which the queue call had not followed */
     int still;                         /* queue calls in a row in one place after a refresh, */
     double still_at;                   /* ... which is this, ticks */
-    int full;                          /* the display's queue is full: left as it is */
+    int full;                          /* the display's queue is full: nothing is moved but what is given back */
     double full_at;                    /* the place of its calls */
     int left, loose;                   /* frames in a row whose call came from elsewhere; since the calls last stood still */
     int found;                         /* there was a reserve, and it ended only because the calls did not stand still */
@@ -120,12 +121,12 @@ static inline int ff7_pace_looks_full(const ff7_pace *s, int calls, double ms)
 
 /* The queue is full, its calls come at `at` after a refresh: nothing is moved until they do not, but for what was moved to find it out.
  * again: it is the reserve that was there before. */
-static inline double ff7_pace_reserve(ff7_pace *s, double at, int again)
+static inline double ff7_pace_reserve(ff7_pace *s, double at, int again, double ms)
 {
     s->full = s->found = 1;
     s->full_at = at;
     s->left = s->loose = s->vain = 0;
-    s->back = s->gone < 0 ? -s->gone * (again ? 1 : FF7_PACE_BACK) : 0;
+    s->back = s->gone < 0 ? fmin(-s->gone * (again ? 1 : FF7_PACE_BACK), FF7_PACE_BACK_MS * ms) : 0;
     s->moved = s->slid = s->gone = 0;
     return 0;
 }
@@ -167,7 +168,7 @@ static inline double ff7_pace_next(ff7_pace *s, const ff7_rf_clock *k, const ff7
         if (f->per == 1 && ff7_pace_looks_full(s, 4, ms)) {
             if (!ff7_pace_looks_full(s, FF7_PACE_STILL, ms)) return 0;   /* it looks full: sure in a moment */
             s->jump = 0;
-            return ff7_pace_reserve(s, s->still_at, 0);
+            return ff7_pace_reserve(s, s->still_at, 0, ms);
         }
         s->jump = 0;
         if (fabs(off) > (s->fresh <= FF7_PACE_FRESH ? 0.5 : FF7_PACE_FAR_MS) * ms) {
@@ -192,7 +193,7 @@ static inline double ff7_pace_next(ff7_pace *s, const ff7_rf_clock *k, const ff7
         s->gone = s->vain || s->found ? s->gone + s->moved : 0;
         s->moved = s->slid = 0;
         if (f->per == 1 && s->vain >= 2)
-            return ff7_pace_reserve(s, place, s->found && fabs(ff7_pace_round(place - s->full_at, p)) <= FF7_PACE_LEFT_MS * ms);
+            return ff7_pace_reserve(s, place, s->found && fabs(ff7_pace_round(place - s->full_at, p)) <= FF7_PACE_LEFT_MS * ms, ms);
     }
     const double move = off < -4 * step ? step : off > 4 * step ? -step : -off / 4;
     s->moved += move;
@@ -220,6 +221,10 @@ enum { FF7_PACE_OFF_CATCHUP = 0, FF7_PACE_OFF_MOVIE, FF7_PACE_OFF_SPEED, FF7_PAC
 void ff7r_pace_off(int why);
 /* The game thread, for each picture whose GPU times have come (ff7_shown.c): from its queue call to the GPU's end, ticks. */
 void ff7r_pace_led(double lead);
+/* FF7_PERF=1, the game thread, for the lines that say how long a picture takes to the screen: the frame the limiter let go last is bgfx's frame
+ * number `frame` (ff7_perf.c); the counted picture p is seen at the refresh `shown` (ff7_shown.c). */
+void ff7r_pace_sent(uint32_t frame);
+void ff7r_pace_seen(const ff7_rf_clock *k, const ff7_rf_picture *p, uint64_t shown);
 /* 0 in the first second of a turn (FF7_PACE=alt): the count of what is seen leaves it out. */
 int ff7r_pace_counts(void);
 /* The turn, for ff7r_refresh_pace: a number of its own for each; and its name ("LOCK", "EDGE"; NULL with the knob at 0). */

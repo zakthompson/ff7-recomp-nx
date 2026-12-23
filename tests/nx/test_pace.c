@@ -229,7 +229,7 @@ static int test_lag_changes(void)
 }
 
 /* a queue call that does not follow the limiter (the display's queue is full: the display lets it go): not earlier and earlier for ever, and
- * the queue is not emptied: it is left as it is. When the calls follow again, the lock is back */
+ * the queue is not emptied: only the search for it is taken back. When the calls follow again, the lock is back */
 static int test_does_not_follow(void)
 {
     for (int q = 0; q < 17; q++) {
@@ -354,6 +354,17 @@ static int test_gives_back(void)
         }
         CHECK(entries > 5, "lost and found only %d times", entries);
         CHECK(least > -9.5 && t.moved - after < 6.5, "a spread of %.1f ms: up to %.1f ms earlier than at first, %.1f at the end", spread[i], -least, after - t.moved);
+    }
+    /* what is given back has a limit: after a long time of ordinary moves the next reserve, in the same place as ever, is not given all of those */
+    for (int again = 0; again < 2; again++) {
+        static const double gone[] = { -4, -8, -21, -60 };
+        for (int i = 0; i < 4; i++) {
+            ff7_pace s = { 0 };
+            s.gone = MS(gone[i]);
+            ff7_pace_reserve(&s, MS(0.5), again, MS(1));
+            const double all = -gone[i] * (again ? 1 : 0.5);
+            CHECK(fabs(s.back - MS(all < 9 ? all : 9)) < 1, "%.1f of %.1f ms given back", s.back / MS(1), -gone[i]);
+        }
     }
     /* a new turn, or a stop, forgets it all; and calls that stand still in a light scene are no reason to leave out a turn's jump */
     told t;
@@ -655,6 +666,7 @@ static void d_leave(int per, double queued)
     ff7r_refresh_pace(ff7r_pace_counts() ? per : 0, ff7r_pace_turn());
     ff7r_pace_waited((uint64_t)d_last, 0);
     ff7r_refresh_frame(d_mode);
+    ff7r_pace_sent(d_number + 1);
     g_ns = d_queued = (uint64_t)(queued + d_late * 1e6);
     ff7r_queue_stamp(++d_number, 0);
 }
@@ -881,7 +893,7 @@ static int test_reserve(void)
     /* a turn begins anew, with its jump, and has to find it out again: 3 ms twice in vain, half of it given back */
     const int turns = said("from here LOCK") + said("from here EDGE") + 1;
     CHECK(turns >= 4 && other <= turns * 200 && moves <= turns * 200, "another label in %d frames, %d moves", other, moves);
-    CHECK(said("[pace] probably a picture is in reserve (the display's queue looks full: its calls come 0.5 ms after a refresh): left as it is\n") == turns, "%s",
+    CHECK(said("[pace] probably a picture is in reserve (the display's queue looks full: its calls come 0.5 ms after a refresh): only the search for it is taken back\n") == turns, "%s",
           err_text());
     CHECK(!said("does not show"), "a promise");
     CHECK(!said("not held") && !said("in place"), "%s", err_text());
@@ -906,20 +918,82 @@ static int test_measures(void)
     d_late = 0;
     const char *over = strstr(err_text(), "[pace] the reserve is over: ");
     CHECK(over && said("the reserve is over: ") == 1, "%s", err_text());
-    unsigned calls, full;
-    double lo, hi, mid, a, b, lo2, hi2, mid2, a2, b2, by;
-    CHECK(sscanf(over, "[pace] the reserve is over: %u calls %lf to %lf ms after a refresh, middle %lf, 8 of 10 from %lf to %lf; the deadline %lf ms earlier", &calls, &lo, &hi, &mid,
-                 &a, &b, &by) == 7, "%.200s", over);
-    CHECK(calls > 400 && lo >= 0.3 && lo < 0.45 && fabs(mid - 0.5) < 0.06 && fabs(a - 0.5) < 0.16 && fabs(b - 0.5) < 0.06, "%.200s", over);
-    CHECK(by > 2 && by < 7, "3 ms twice in vain, half of it given back: %.200s", over);
+    unsigned calls, full, found;
+    double seen, lo, hi, mid, a, b, lo2, hi2, mid2, a2, b2;
+    CHECK(sscanf(over, "[pace] the reserve is over: a picture was seen %lf ms after its frame began; %u calls %lf to %lf ms after a refresh, middle %lf, 8 of 10 from %lf to %lf; "
+                 "lost and found again %u times\n", &seen, &calls, &lo, &hi, &mid, &a, &b, &found) == 8, "%.300s", over);
+    CHECK(calls > 400 && fabs(lo - 0.35) < 0.031 && fabs(mid - 0.5) < 0.031 && fabs(a - 0.5) < 0.16 && fabs(b - 0.5) < 0.031, "to 0.05 ms: %.300s", over);
+    CHECK(found == 0, "%.300s", over);
+    CHECK(seen > 33.3 && seen < 50.1, "the call waits for a refresh, then a picture is before it: %.300s", over);
     const char *minute = strstr(err_text(), "[pace] 60 s: ");
     CHECK(minute && said("[pace] 60 s: ") == 1, "%s", err_text());
-    CHECK(sscanf(minute, "[pace] 60 s: %u calls %lf to %lf ms after a refresh, middle %lf, 8 of 10 from %lf to %lf; of a full queue %u calls %lf to %lf ms after a refresh, middle %lf, "
-                 "8 of 10 from %lf to %lf; the deadline", &calls, &lo, &hi, &mid, &a, &b, &full, &lo2, &hi2, &mid2, &a2, &b2) == 12, "%.300s", minute);
-    CHECK(calls + full >= 3500 && calls + full <= 3610 && full > 400 && fabs(mid2 - 0.5) < 0.06 && fabs(ff7_pace_round((mid + 2) * 1e6, P)) < 0.4e6, "%.300s", minute);
+    CHECK(sscanf(minute, "[pace] 60 s: a picture is seen %lf ms after its frame began; %u calls %lf to %lf ms after a refresh, middle %lf, 8 of 10 from %lf to %lf; of a full queue "
+                 "%u calls %lf to %lf ms after a refresh, middle %lf, 8 of 10 from %lf to %lf; lost and found again %u times\n", &seen, &calls, &lo, &hi, &mid, &a, &b, &full, &lo2, &hi2,
+                 &mid2, &a2, &b2, &found) == 14, "%.400s", minute);
+    CHECK(calls + full >= 3500 && calls + full <= 3610 && full > 400 && fabs(mid2 - 0.5) < 0.06 && fabs(ff7_pace_round((mid + 2) * 1e6, P)) < 0.4e6, "%.400s", minute);
     g_ff7_perf_on = 0;
     for (int i = 0; i < 60 * 130; i++) d_frame(1, 1, 8);
     CHECK(said("60 s: ") == 1, "in a player's run");
+    return 0;
+}
+
+/* ... and what they say of the delay and of a reserve lost and found again, in the model of the way to the screen, where both are known: a full
+ * queue whose calls scatter by 0.5 ms, with hitches. The GPU's times come frames late there: each picture has to be set against its own frame */
+static int test_delay_said(void)
+{
+    enum { MINUTES = 5, FRAMES = MINUTES * 3600 };
+    const double ns = 1e9 / FREQ;
+    ff7r_refresh_put(&(ff7_rf_clock){ FF7_RF_GOOD, 0, 0, 1e9 / 60 });
+    ff7r_gpu_clock_put(&(ff7_rf_gpu){ FF7_RF_GPU_READ, 0, STAMP0 });
+    ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES);
+    sm_start(&g_m, 12, 3, 5);
+    g_m.spread = 0.5;
+    sm_load load;
+    sm_load_start(&load, 9, 13, &g_m.r);
+    limiter l = { MS(3), 0 };
+    int queued = 0, done = 0, found = 0, reserved = 0;
+    for (int i = 0; i < FRAMES; i++) {
+        if (i % 1200 == 1100) g_m.game += MS(30);
+        for (; queued < i && g_m.f[queued].at <= g_m.game; queued++) {
+            const sm_frame *q = &g_m.f[queued];
+            g_ns = (uint64_t)((q->at - MS(0.3)) * ns);
+            for (; done < queued && g_m.f[done].end <= q->at - MS(0.3); done++) ff7r_gpu_done((uint32_t)done, stamp_of(g_m.f[done].begin * ns), stamp_of(g_m.f[done].end * ns));
+            g_ns = (uint64_t)(q->at * ns);
+            ff7r_queue_stamp((uint32_t)queued, q->two);
+        }
+        g_ns = (uint64_t)(g_m.game * ns);
+        ff7r_shown_pictures();
+        const double t = limit(&l, g_m.game, T, ff7r_pace_shift(1, 1) * FREQ);
+        ff7r_pace_waited((uint64_t)(t * ns), l.owed / FREQ);
+        ff7r_refresh_pace(ff7r_pace_counts() ? 1 : 0, ff7r_pace_turn());
+        sm_next(&g_m, t, sm_load_next(&load, i, &g_m.r));
+        ff7r_pace_sent((uint32_t)i);
+        ff7r_refresh_frame(2);
+    }
+    sm_run(&g_m.d, g_m.gpu + 5 * T);
+    const char *line = err_text();
+    for (int m = 0; m < MINUTES - 1; m++) {
+        double sum = 0, is = 0;
+        int n = 0;
+        unsigned times = 0;
+        for (int k = m * 3600; k < (m + 1) * 3600; k++) if (g_m.d.shown[k]) { sum += ((double)g_m.d.shown[k] * T - g_m.f[k].start) / MS(1); n++; }
+        line = strstr(line, "[pace] 60 s: ");
+        CHECK(line && sscanf(line, "[pace] 60 s: a picture is seen %lf ms", &is) == 1, "minute %d", m);
+        line = strstr(line, "; lost and found again ");
+        CHECK(line && sscanf(line, "; lost and found again %u times", &times) == 1, "minute %d", m);
+        CHECK(fabs(is - sum / n) < 1, "minute %d: %.1f ms said, %.1f in the model", m, is, sum / n);
+        found += (int)times;
+    }
+    for (const char *p = err_text(); (p = strstr(p, "the reserve is over: ")); p++) reserved++;
+    fprintf(stdout, "  a full queue's calls within 0.50 ms: lost and found again %d times in %d minutes, said to be over %d times\n", found, MINUTES - 1, reserved);
+    CHECK(found >= 10, "%d times", found);
+    /* the longest line, with room to spare, is not cut off */
+    char longest[361];
+    memset(longest, 'x', 360);
+    longest[360] = 0;
+    int left = 1;
+    ff7r_pace_say(&left, "%s", longest);
+    CHECK(strstr(err_text(), longest), "cut off");
     return 0;
 }
 
@@ -1203,7 +1277,7 @@ static int alone(int (*test)(void))
 int main(void)
 {
     srand(1);
-    if (alone(test_driver) || alone(test_no_gpu_times) || alone(test_guessed) || alone(test_alt_not_held) || alone(test_on_not_held) || alone(test_reserve) || alone(test_measures) || alone(test_budgets) || alone(test_lines_end) ||
+    if (alone(test_driver) || alone(test_no_gpu_times) || alone(test_guessed) || alone(test_alt_not_held) || alone(test_on_not_held) || alone(test_reserve) || alone(test_measures) || alone(test_delay_said) || alone(test_budgets) || alone(test_lines_end) ||
         alone(test_misses) || alone(test_measured) || alone(test_jump_not_counted) || alone(test_repeat_lines) ||
         alone(test_late_queue_calls) || alone(test_player_run) || alone(test_player_elsewhere) || alone(test_off_says_nothing)) return 1;
     for (g_latch = 10; g_latch <= 14; g_latch += 2) if (alone(test_alt_model)) return 1;

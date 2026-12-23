@@ -101,6 +101,7 @@ static void picture(ff7_rf_picture *p)
         .queue = ff7_rf_since(&k, p->at) / ms, .start = (double)(int64_t)(p->begin - p->at) / ms, .refresh = k.period / ms,
     };
     ff7r_perf_shown(p->mode, &seen);
+    ff7r_pace_seen(&k, p, shown);
     turn_picture(&k, p, what, ms);
     if (what == FF7_RF_REPEAT) say_repeat(&k, p, ms);
 }

@@ -7,6 +7,7 @@
  * are sent from this thread. Built by tools/test_nx_pure.sh. */
 #include "ff7_perf.h"
 #include "ff7_path_index.h"
+#include "ff7_pace.h"
 #include "ff7_refresh.h"
 #include "ff7_shown.h"
 #include <stdio.h>
@@ -382,6 +383,31 @@ int main(void)
             ff7r_shown_pictures();
         }
         CHECK(ff7r_perf_window_text(w, sizeof w) > 0 && !HAS(w, "shown"));
+
+        /* with FF7_PACE on its line for a minute says how long a picture took: bgfx's number, known after bgfx::frame, ties the limiter's end to
+         * the picture whose times come two frames later. Queued 4 ms after a refresh, the GPU done 9 later: seen 16.2 after the limiter let go */
+        FILE *said = tmpfile();
+        const int err = dup(2);
+        CHECK(said && err >= 0 && dup2(fileno(said), 2) == 2);
+        ff7r_pace_set(1, 60);
+        for (int i = 0; i < 61 * 60; i++, t += f, n++) {
+            at_ms(t + 0.2); ff7r_shown_pictures(); ff7r_pace_shift(1, 1);
+            at_ms(t + 0.5); ff7r_refresh_pace(1, 0); ff7r_pace_waited(g_now, 0);
+            at_ms(t + 1); ff7r_perf_frame(2, g_now, 0, 0);
+            if (i >= 2) ff7r_gpu_done(n - 2, gpu0 + (uint64_t)((ends[(n - 2) % 8] - 9.3 - t0) * 32e6), gpu0 + (uint64_t)((ends[(n - 2) % 8] - t0) * 32e6));
+            bgfx_frame(t + 1.1, t + 1.2, n);
+            at_ms(t + 4); ff7r_queue_stamp(n, 0);
+            ends[n % 8] = t + 13;
+        }
+        ff7r_pace_set(0, 0);
+        fflush(stderr);
+        dup2(err, 2);
+        close(err);
+        rewind(said);
+        double seen = 0;
+        while (fgets(w, sizeof w, said)) sscanf(w, "[pace] 60 s: a picture is seen %lf ms after its frame began;", &seen);
+        fclose(said);
+        CHECK(seen > 16.1 && seen < 16.3);
     }
     ff7_pathindex_init(0, pi_root, NULL);
     const char *const made[] = { "l", "f", "a" };

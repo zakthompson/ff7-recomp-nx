@@ -950,7 +950,7 @@ lock held the queue call 4 ms after a refresh, and the tester saw skips in `LOCK
   there within 0.2 ms, and in play it notices when moving by 3 ms twice in a row did not move the call. It goes back to work when the calls come from more than 1 ms elsewhere
   for 30 frames, or have not stood still for 3 s.
 - Calls of a full queue that scatter by 0.3 ms or more do not stand still either. The lock then finds the same reserve again, by moving the deadline earlier in vain once more, and gives
-  that way back. (Without that the picture came 6 ms later every 5 s, up to the ceiling of three buffers.) Of the first time's way it gives back half: the rest is room for a hitch.
+  that way back. (Without that the picture came 6 ms later every 5 s, up to the ceiling of three buffers.) Of the first time's way it gives back half: the rest is room for a hitch. Never more than 9 ms.
   In the model, calls that scatter by 0 to 0.8 ms: 3 to 4 ms more from the limiter to the screen than without the lock on average, 12 at most in a run of 10 minutes.
 - The first version emptied the queue instead, which carried the GPU's end through a refresh: 7 of the 8 repeats of one turn. The display's own flag for two waiting pictures (`two` in the
   log) said 0 in such a window and is no help. A reserve that does not hold up the queue call cannot be seen, and the lock uses it up. A free queue whose calls hardly scatter (half as
@@ -967,11 +967,27 @@ lock held the queue call 4 ms after a refresh, and the tester saw skips in `LOCK
   (10.8 to 11.2, by ...), not 6.0; 0 of them within 3.0 ms of it`; and with FF7_PERF=1, when a turn is over, `[pace] LOCK over: 540 pictures, 0 repeats, 0 lost; GPU done
   6.2 ms after a refresh (2.9 to 12.1)`, from the pictures' own times (below 0: before a refresh). Repeats whose queue call came more than 10 ms after a refresh are
   counted apart there: `7 repeats (4 of them with a late queue call: may not have been seen)`. 60 lines of each kind in a run.
-  With a picture in reserve: `[pace] probably a picture is in reserve (the display's queue looks full: its calls come 0.5 ms after a refresh): left as it is`. One line for each, also when it is lost and
+  With a picture in reserve: `[pace] probably a picture is in reserve (the display's queue looks full: its calls come 0.5 ms after a refresh): only the search for it is taken back`. One line for each, also when it is lost and
   found again because its calls scatter.
-- **What to read in the next console run with FF7_PERF=1** (120 lines in all): `[pace] the reserve is over: 740 calls 0.3 to 0.9 ms after a refresh, middle 0.5, 8 of 10 from 0.4 to 0.6; the deadline 6.2 ms earlier than the
-  limiter alone would have it`, and every 60 s of play `[pace] 60 s: <the same of the free calls>; of a full queue <...>; the deadline ...`. The single calls' scatter is what the numbers 0.2, 1 and 16 above
-  rest on: of a full queue 8 of 10 should lie within 0.3 ms or so, free ones 1 ms and more apart. The deadline's distance should stay within about 12 ms earlier (that part of the delay is the lock's).
+- **What to read in the next console run with FF7_PERF=1** (120 lines in all): every 60 s of play `[pace] 60 s: a picture is seen 52.1 ms after its frame began; 2310 calls -6.02 to 4.18 ms after a
+  refresh, middle -3.05, 8 of 10 from -4.60 to -1.32; of a full queue 1290 calls 0.35 to 0.85 ms after a refresh, middle 0.55, 8 of 10 from 0.40 to 0.70; lost and found again 3 times`, and
+  `[pace] the reserve is over: a picture was seen ...; <its calls>; lost and found again ... times`. "Its frame began": the end of the limiter's wait. "Lost and found again": the lock took the reserve for
+  gone because its calls scattered, looked for it and found it.
+  - **Does what was moved in vain come back?** The number to read is the first one, in the 60 s lines, where the GPU takes under 12 ms. In the model (72 runs of 10 minutes for each kind of play and scatter):
+
+    | | 60 s lines over 62 ms | of a run's ten lines |
+    |---|---|---|
+    | as it is now, any scatter up to 0.8 ms | 0 to 3% | mostly none, 4 at most |
+    | as it was, never given back, scatter 0.3 ms or more: hitches only | 12 to 59% | 1 to 6 mostly, 9 at most |
+    | the same, with loads | 6 to 16% | none or 1 mostly, 5 at most |
+
+    So one such line in ten says nothing (nine runs of ten have no more than that now); three or more point to the old fault. (66 ms is the ceiling: three buffers.) At 8 to 12 ms of GPU time it is about 31 to 45 ms without a reserve, 48 to 61 with one.
+    A line of 66 ms with `of a full queue no calls` is what is left of the fault: the search went as far as the ceiling, the limiter owes under 1 ms in every frame, and the lock does not look then.
+    With the GPU at 12 to 15 ms it settles nothing: 2 to 13% now, 4 to 31% before. A line can be some ms too low, as a queue call over 10 ms after a refresh may be seen a refresh
+    later than counted: with a GPU of 5 to 8 ms up to a whole refresh.
+  - **How far do the calls of a full queue scatter?** That is what the numbers 0.2, 1 and 16 above rest on. Steps of 0.05 ms: `8 of 10` covers 80% of it. "Lost and found again" says the same: hardly ever
+    without any scatter, up to 7 times a minute with 0.3 ms, about 8 to 11 with 0.5 and more while there is a reserve all the time. Many times is no fault: each time what was moved comes back.
+  - How far the deadline was moved is not in the lines any more. The moves add up over many refreshes: 11 to 18 ms, and up to 87, with a real delay of 3.
 - At the frame rate "Original" FFNx's limiter is not installed: `[pace] the frame rate is "Original" ...: off`, once, and the label says `OFF`. The start line in
   nx.log is written before that is known: it says what the setting asks for.
 - In nx.log the windows' frame line ends in `| pace lock|edge|none|mixed`. A turn's first second is neither counted nor tagged, and the frame that a
