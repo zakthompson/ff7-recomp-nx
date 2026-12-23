@@ -24,8 +24,8 @@ CC="${CC:-clang}"
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/hle" -c "$ROOT/tests/hle/test_files.c" -o "$O/test_files.o"
 "$CC" "$O/ff7_files.o" "$O/test_files.o" "$O/ff7_path_index_plain.o" -lpthread -o "$O/test_files"
 "$O/test_files"
-# vgmstream's file reader as the port builds it (cmake/ffnx_audio.cmake), with the console's dup and fdopen: the FILE it reopens
-# has the read buffer too
+# vgmstream's file reader as the port builds it (cmake/ffnx_audio.cmake), with the console's reopening on: each
+# FILE it opens again has an offset of its own and the read buffer, and one that cannot be opened again fails cleanly
 VGM="$ROOT/external/deps/vgmstream/src"
 if [ -f "$VGM/base/streamfile_stdio.c" ]; then
   "$CC" -O1 -g -w -DUSE_STDIO_FDUP=1 -I"$VGM" -I"$VGM/base" -I"$VGM/util" -I"$ROOT/src/hle" \

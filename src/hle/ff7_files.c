@@ -69,12 +69,6 @@ void ff7_files_read_buffer(FILE *f, const char *mode) {
     }
 }
 
-FILE *ff7_files_fdopen(int fd, const char *mode) {
-    FILE *f = fdopen(fd, mode);
-    ff7_files_read_buffer(f, mode);
-    return f;
-}
-
 /* stdio's own buffer for a stream after its first read: the size field on newlib and BSD; -1 if this libc hides it. */
 static long stdio_buf_size(FILE *f) {
 #if defined(__NEWLIB__) || defined(__APPLE__) || defined(__FreeBSD__)

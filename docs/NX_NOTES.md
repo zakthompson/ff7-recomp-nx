@@ -994,8 +994,11 @@ hold the pad's injected buttons at none for its whole 40 s there.
 On Switch 1 two of ten runs froze for 0.3 to 1.7 s, several threads one after the other, with the cores idle. The wait is below the
 program and its cause is not proven. These changes make the program's own waits on the card fewer and shorter, on both consoles, in
 every build, but for the 5 s rule and FFNx.log's lines in memory: those are Switch 1's only (below).
-- **Music.** vgmstream reopens a playing file with `dup` and `fdopen`, and the audio mixer reads it 32 KB at a time. That stream now has
-  the buffer of `FF7_READ_BUF_KB` (`ff7_files_fdopen`, `src/hle/ff7_files.c`): one request to the card for a refill, not 32 of 1 KB.
+- **Music.** vgmstream opens a sound file again for each stream it reads from it, and the audio mixer reads it 32 KB at a time. That
+  stream now has the buffer of `FF7_READ_BUF_KB`: about one request to the card for each 64 KB, where a refill of 32 KB was 2 or 3. It is
+  opened by its path (`src/ffnx_port/include/ffnx_file_paths.h`), not by `dup`: descriptors made by `dup` share one offset, which newlib's
+  buffered streams do not expect, and a sound with one stream per channel then read wrong bytes (`.ogg` never did). The cost is one
+  more open for each sound file of 32 KB or more.
 - **Syncs.** A log is synced to the card (`fsync`) only when it has something new. In play on Switch 1 that is every 5 s, right after a
   window of the frame log; it was every second for `ff7.log` and `FFNx.log`, new lines or not, and once per line for `nx.log`. Play begins at the
   first drawn frame (`nx: logs: in play: ...`) and ends first thing on every way out: the teardown, an exit from any thread, a fatal

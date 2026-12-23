@@ -22,9 +22,6 @@ int ff7_files_read_only_mode(const char *mode);
 /* setvbuf(f, NULL, _IOFBF, size) on a read-only stream right after its fopen (before any I/O); a no-op for size 0 or a
  * write mode. stdio owns the buffer (freed at fclose). */
 void ff7_files_read_buffer(FILE *f, const char *mode);
-/* fdopen with that buffer: vgmstream reopens a playing file by dup and fdopen (src/ffnx_port/include/ffnx_file_paths.h), and
- * its reads, 32 KB at a time, are made by the audio mixer. */
-FILE *ff7_files_fdopen(int fd, const char *mode);
 /* pcrecomp's path index hooks (nx-0013), set by ff7_files_install. path_absent: 1 when the path index says host is
  * missing (ff7_pathindex_lookup == FF7PI_ABSENT; 0 when off, unknown or present). path_changed: after the HLE created or
  * wrote host: how 0 notes FF7PI_CREATED_FILE, any other how FF7PI_CHANGED (its folder listed again). */
@@ -39,8 +36,9 @@ void ff7_files_reset(void);
 
 #if !defined(_WIN32)
 /* fseeko(f, off, SEEK_SET) for a READ-ONLY stream, skipped when the stream is already at off with neither its EOF nor
- * its error flag set: that fseek would change nothing but drop the buffer (newlib and BSD drop it at every seek when
- * the buffer is not st_blksize, as FF7_READ_BUF_KB's are). 0, or fseeko's -1. Not for a write stream: a write then a
+ * its error flag set: that fseek would change nothing on it but its buffer. BSD drops a buffer that is not st_blksize, as
+ * FF7_READ_BUF_KB's are not, at every seek. newlib drops it at the first seek after setvbuf only; later ones inside the buffer
+ * just move in it, and one to the buffer's very end goes to the card for the 1 KB block it is in. 0, or fseeko's -1. Not for a write stream: a write then a
  * read needs the seek. Header-inline: the .iro reader (src/mods/iro.cpp) uses it without the HLE. */
 static inline int ff7_files_seek_set(FILE *f, off_t off) {
     if (!feof(f) && !ferror(f) && ftello(f) == off) return 0;
