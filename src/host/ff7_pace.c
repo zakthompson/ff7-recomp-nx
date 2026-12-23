@@ -4,7 +4,8 @@
  *
  * Whether the frames are held is not what the rule believes but where the queue calls really came, each with the average time to the
  * GPU's end after it (single GPU frames swing by more than NEAR_MS, and say nothing about the limiter): held no more once most of about
- * half a second's were over NEAR_MS from the turn's place, and again once few are. The label, the log windows' tag and the lines go by that. */
+ * half a second's were over NEAR_MS from the turn's place, and again once few are. The label, the log windows' tag and the lines go by that.
+ * With a picture in reserve (ff7_pace.h) nothing is to be held, and they say so instead. */
 #include "ff7_pace.h"
 #include "ff7_knob.h"
 #include "ff7_perf.h"
@@ -43,10 +44,10 @@ static uint32_t g_since;                /* ms since then */
 static double g_missed;                 /* the share of them that was not near */
 static int g_lost;                      /* not held */
 static uint32_t g_lost_ms;
-static int g_said_there, g_said_lost, g_said_stuck;
+static int g_said_there, g_said_lost, g_said_full;
 
-/* The lines left of each kind in this run, so that the good news of many turns leaves room for the bad. */
-static int g_good, g_bad;
+/* The lines left of each kind in this run, so that no kind leaves another without room: in place, not held, no GPU times, in reserve. */
+static int g_good, g_bad, g_blinds, g_fulls;
 void ff7r_pace_say(int *left, const char *fmt, ...)
 {
     if (*left <= 0) return;
@@ -58,7 +59,7 @@ void ff7r_pace_say(int *left, const char *fmt, ...)
     fprintf(stderr, "[pace] %s%s\n", line, --*left ? "" : " (the last line of this kind)");
 }
 
-void ff7r_pace_set(int knob, int lines) { g_knob = knob; g_good = g_bad = lines; }
+void ff7r_pace_set(int knob, int lines) { g_knob = knob; g_good = g_bad = g_blinds = g_fulls = lines; }
 int ff7r_pace_on(void) { return g_knob != FF7_KNOB_OFF; }
 static int edge(void) { return g_knob == FF7_KNOB_ALT && !g_turn.on; }
 int ff7r_pace_turn(void) { return g_turns << 1 | edge(); }
@@ -82,6 +83,7 @@ void ff7r_pace_off(int why)
     };
     static unsigned said;
     if (!g_knob || why < 0 || why >= FF7_PACE_OFF_N || said & 1u << why) return;
+    if (why == FF7_PACE_OFF_RATE && !g_active_at) return;   /* the logos at the start: nothing was held yet, and the credits come later */
     said |= 1u << why;
     fprintf(stderr, "[pace] %s\n", text[why]);
 }
@@ -156,6 +158,7 @@ static void look(const ff7_rf_clock *k, uint32_t frame_ms)
     else if (g_missed < FEW) g_lost = 0;
     g_lost_ms = g_lost ? g_lost_ms + g_since : 0;
     g_since = 0;
+    if (g_s.full || g_s.vain || ff7_pace_looks_full(&g_s, FF7_PACE_STILL, ms)) return;   /* a full queue, or it may be: said when it is sure */
     if (g_lost && g_lost_ms >= LOST_MS && !g_said_lost) say_lost(want, p, ms);
     if (g_lost || g_said_there || g_calls < CALLS) return;
     const unsigned near = near_ones(THERE_MS * ms);       /* all of them, or after a while most */
@@ -168,7 +171,7 @@ static void turn(uint32_t ms, const ff7_rf_clock *k)
     g_turn_ms += ms;
     const int on = g_turn.on;
     if (!ff7_turn_frame(&g_turn, ms, g_active)) return;
-    if (g_calls && !g_said_there && !g_said_lost) {       /* nothing said of the turn that ends (few frames, or it came and went) */
+    if (g_calls && !g_said_there && !g_said_lost && !g_s.full) {       /* nothing said of the turn that ends (few frames, or it came and went) */
         const double tick = (double)ff7r_perf_freq() / 1000.0;
         const unsigned have = g_calls < CALLS ? g_calls : CALLS;
         g_turn.on = on;
@@ -181,6 +184,7 @@ static void turn(uint32_t ms, const ff7_rf_clock *k)
     g_turns++;
     ff7_pace_again(&g_s);
     look_again();
+    g_said_full = 0;                                      /* each turn says it */
     fprintf(stderr, "[pace] FF7_PACE=alt: from here %s\n", g_turn.on ? "LOCK" : "EDGE (the GPU done right at a refresh, on purpose)");
 }
 
@@ -196,7 +200,7 @@ double ff7r_pace_shift(int per, int bank)
     g_blind = could && !g_active ? g_blind + 1 : 0;
     if (g_blind == BLIND && !g_said_blind) {
         g_said_blind = 1;
-        ff7r_pace_say(&g_bad, "no GPU times (%d of the %d it takes): the frames cannot be held by when the GPU is done: off until they come", g_lead.n,
+        ff7r_pace_say(&g_blinds, "no GPU times (%d of the %d it takes): the frames cannot be held by when the GPU is done: off until they come", g_lead.n,
                       FF7_PACE_LEADS);
     }
     if (g_active) {
@@ -207,20 +211,23 @@ double ff7r_pace_shift(int per, int bank)
     const uint32_t frame_ms = passed < 1000 ? (uint32_t)passed : 1000;
     turn(frame_ms, &k);
     if (g_active && k.gen != g_gen) {   /* another clock: nothing learnt of the old one counts; a jump only if the picture stood still */
-        const int jump = g_s.jump;
+        const int jump = g_s.jump, fresh = g_s.fresh;
         ff7_pace_again(&g_s);
         g_s.jump = jump;
+        g_s.fresh = fresh;
         g_gen = k.gen;
         look_again();
     }
     if (g_active) look(&k, frame_ms);
-    const ff7_pace_frame f = { (double)freq, per, bank, ff7_pace_want(&g_lead, wanted((double)freq / 1000.0), k.period),
+    const ff7_pace_frame f = { (double)freq, per, bank, ff7_pace_want(&g_lead, wanted((double)freq / 1000.0), k.period, per),
                                g_end - (uint64_t)g_owed, g_owed, ff7r_queued_at() };
     const double shift = ff7_pace_next(&g_s, &k, &f);
     if (shift > 2 * FF7_PACE_STEP_MS * (double)freq / 1000.0) ff7r_refresh_leave_out();   /* a jump: this frame is longer on purpose */
-    if (g_s.stuck && !g_said_stuck)
-        ff7r_pace_say(&g_bad, "the frames do not follow the limiter (the display's queue stays full): not moved until the next stop");
-    g_said_stuck = g_s.stuck;
+    if (g_s.full && !g_said_full)
+        ff7r_pace_say(&g_fulls, "a picture is in reserve (the display's queue is full: its calls come %.1f ms after a refresh): left as it is, a late frame "
+                      "does not show", g_s.full_at * 1000.0 / (double)freq);
+    if (!g_s.full && g_said_full) look_again();           /* what was seen meanwhile says nothing of the place */
+    g_said_full = g_s.full;
     return shift / (double)freq;
 }
 
@@ -231,7 +238,7 @@ void ff7r_pace_waited(uint64_t end, double owed)
     g_end = end;
     g_owed = owed * (double)ff7r_perf_freq();
     if (g_counted && ff7r_pace_counts())   /* the frames the refresh count has, and no others */
-        FF7R_PERF(ff7r_perf_pace(!g_active || g_lost ? NX_PERF_PACE_NONE : edge() ? NX_PERF_PACE_EDGE : NX_PERF_PACE_LOCK));
+        FF7R_PERF(ff7r_perf_pace(!g_active || g_lost || g_s.full ? NX_PERF_PACE_NONE : edge() ? NX_PERF_PACE_EDGE : NX_PERF_PACE_LOCK));
 }
 
 int ff7r_pace_counts(void) { return g_knob != FF7_KNOB_ALT || g_turn_ms >= 1000; }
@@ -240,6 +247,7 @@ const char *ff7r_pace_label(void)
 {
     if (g_knob != FF7_KNOB_ALT) return NULL;
     if (!g_active_at || g_end - g_active_at > 3 * ff7r_perf_freq()) return "Frame timing: OFF";
+    if (g_s.full || (g_lost && ff7_pace_looks_full(&g_s, FF7_PACE_STILL, (double)ff7r_perf_freq() / 1000.0))) return "Frame timing: RESERVE";
     if (g_lost) return "Frame timing: NOT HELD";
     return g_turn.on ? "Frame timing: LOCK" : "Frame timing: EDGE";
 }

@@ -1831,7 +1831,8 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
 
 Status: **passed** (2026-12-23, kit 0.1.0-191). The tester saw `LOCK` smooth. Counted in the held windows: `LOCK` 0 repeats in 1,213 pictures on the map, 2 in 1,653 in
 battles, 0 in 301 in the town; `EDGE` 186 in 1,228 (15%), 244 in 1,397 (17%), 141 in 552 (26%). `nvGpuGetTimestamp` works: read in 0.021 ms, no reading off the one
-before. `NOT HELD` for some seconds after the first map load, with 7 repeats as the camera went to the horizon, and in one later `LOCK` turn, with none.
+before. `NOT HELD` for some seconds after the first map load, with 7 repeats as the camera went to the horizon, and in one later `LOCK` turn, with none: the display's
+queue was full, a picture in reserve (`docs/NX_NOTES.md`); later builds leave that alone and say `RESERVE`.
 `FF7_PACE=1` is Switch 1's default from here on. Not tried: docked, sleep, 30 FPS (`docs/NX_NOTES.md` says what the code does there).
 
 Why: in Q-S1c-20 the picture skipped in `LOCK` and never in `EDGE`. What counts is when the GPU is done with a frame, 11 to 13 ms after it was handed

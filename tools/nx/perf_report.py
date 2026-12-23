@@ -523,7 +523,7 @@ def pace_turns(rows):
         out.append(f"  {mixed} window(s) with both left out")
     none = sum(1 for r in rows if r[1] == "none")
     if none:
-        out.append(f"  {none} window(s) in which the frames were not held left out (ff7.log says where they came, \"is not held\")")
+        out.append(f"  {none} window(s) in which the frames were not held left out (ff7.log says why: \"is not held\", or \"in reserve\")")
     return out
 
 

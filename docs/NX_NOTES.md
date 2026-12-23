@@ -929,21 +929,33 @@ lock held the queue call 4 ms after a refresh, and the tester saw skips in `LOCK
   shorter one. It steers by the queue call, whose place is 6 ms less the average time from it to the GPU's end (the first 8 frames plainly, then a
   sixtieth of each; over 33 ms not counted). When a scene's GPU time changes by 5 ms the end moves at once, stays before the same refresh, and is back in
   2 to 3 s. From the worst place the way takes 2.8 s at 60 FPS (0.3% of the speed), at 30 FPS up to 5.6 s, at 15 up to 11.
-- After a stop of 8 periods or more (a load, HOME) and at a turn it moves all at once, always later: one frame longer by less than a refresh. The
+- Right after a stop of 8 periods or more (a load) and at a turn it moves all at once, always later: one frame longer by less than a refresh. When the
+  place is found only later (the start, HOME: the clocks come back while the picture moves), it does so only from more than 5 ms off, and walks otherwise. The
   battle clock, the map clock, the load drain and the catch-up bank see a longer pause of the limiter, not a late frame.
 - Only while the limiter banks: normal speed, no movie, catch-up on; at 60, 30 or 15 FPS; and while the refreshes and the GPU's
-  times are known (above; none for 3 s: one line, `no GPU times`, each time they are lost). A frame that is catching up moves nothing.
-- When the display's queue is full, moving earlier does not move the queue call. The lock sees that (its distance from the limiter grows by
-  as much), goes the other way, which empties the queue, and stops, with one line, if that does not help.
-- A display at 59.94 Hz (some TVs) is within the 0.3%: the game then runs 0.1% slower, at the display's pace.
+  times are known (above; none for 3 s: one line, `no GPU times`, each time they are lost); and while the GPU needs no longer for a picture, on
+  average, than it is shown. A frame that is catching up moves nothing, but for the TV below.
+- **A picture in reserve.** After a hitch the display's queue can stay full: the render thread waits for a free buffer, and the queue call comes when the display
+  takes a picture, about 0.5 ms after a refresh, frame after frame (the console's logs: 0.4 to 0.6, within 0.2), wherever the limiter is. That was the cause of the two
+  `NOT HELD` turns of Q-S1c-21. A late picture is not seen then, as another one waits: better than any place in the refresh. The lock leaves it alone: before a
+  jump it looks for calls standing still there, and in play it notices when moving by 3 ms twice in a row did not move the call. It goes back to work when the calls
+  come from more than 1 ms elsewhere for 30 frames, or have not stood still for 3 s. The first version emptied the queue instead, which carried the GPU's end
+  through a refresh: 7 of the 8 repeats of one turn. The price: the picture comes 5 to 15 ms later at times, as it does by chance without the lock. The display's own flag
+  for two waiting pictures (`two` in the log) said 0 in such a window and is no help. A reserve that does not hold up the queue call cannot be seen, and the lock uses it up.
+- **A display at 59.94 Hz** (some TVs) is within the 0.3%: the game then runs 0.1% slower, at the display's pace. After a hitch the queue is full and the
+  display sets the pace, but the limiter still counts at 60: what it owes grows by 0.02 ms a frame, until a frame is not drawn to make up for it, about 3.5 times a
+  minute. So once it has owed something for 60 frames in a row, under one period, the grid goes later by 0.05 ms a frame until it owes nothing:
+  about 1 a minute in the model. Only on a display slower than 60 Hz by more than 0.03%; at 60 Hz nothing changes. At 15 pictures a second (battles at "Original, fixed") the
+  difference is 0.07 ms a frame, more than a step, so the place drifts there. All of this from the model: no such TV was tried.
 - Whether the frames are held is measured, not assumed: they are not once most of about half a second's queue calls, each with the average time to
   the GPU's end, came more than 3 ms from the place, and are again once under a quarter do. A single slow frame changes nothing. Then the label of `alt` says `Frame timing: NOT HELD`
-  (`OFF`: nothing can be held at all), and the windows' tag is `none`.
+  (`RESERVE`: a picture is in reserve; `OFF`: nothing can be held at all), and the windows' tag is `none`.
 - ff7.log: `[pace] FF7_PACE=alt: from here LOCK` (or `EDGE ...`) at each turn; for each turn or new start `[pace] in place: LOCK: GPU done 6.0 ms
   after a refresh (5.7 to 6.3, by the last 60 queue calls and the 12.3 ms it takes from there)`, or after 3 s `[pace] LOCK is not held: GPU done 11.0 ms after a refresh
   (10.8 to 11.2, by ...), not 6.0; 0 of them within 3.0 ms of it`; and with FF7_PERF=1, when a turn is over, `[pace] LOCK over: 540 pictures, 0 repeats, 0 lost; GPU done
   6.2 ms after a refresh (2.9 to 12.1)`, from the pictures' own times (below 0: before a refresh). Repeats whose queue call came more than 10 ms after a refresh are
   counted apart there: `7 repeats (4 of them with a late queue call: may not have been seen)`. 60 lines of each kind in a run.
+  With a picture in reserve: `[pace] a picture is in reserve (the display's queue is full: its calls come 0.5 ms after a refresh): left as it is, a late frame does not show`.
 - At the frame rate "Original" FFNx's limiter is not installed: `[pace] the frame rate is "Original" ...: off`, once, and the label says `OFF`. The start line in
   nx.log is written before that is known: it says what the setting asks for.
 - In nx.log the windows' frame line ends in `| pace lock|edge|none|mixed`. A turn's first second is neither counted nor tagged, and the frame that a
@@ -953,13 +965,15 @@ lock held the queue call 4 ms after a refresh, and the tester saw skips in `LOCK
   the way to the screen (`tests/nx/screen_model.h`: the compositor takes one picture a refresh, 10 to 14 ms after it; a late one is replaced). With Q-S1c-20's GPU
   times Task 37's lock repeats 3 to 5 pictures in 5 s of `LOCK` there and none in the first `LOCK` after HOME, as the tester saw; this one repeats none at the usual
   view, in fields, in battles whose clock changes and after steps of 5 ms, and about one per run of GPU frames over 16.7 ms at the horizon.
+  `tests/nx/test_pace_scenes.c`: 5 minutes of play with loads, hitches and a full queue, `1` against `0`; `1` is not worse on average in any scene but one (GPU 14 to 15 ms
+  with runs of 18, and a queue that was full from the start); the jump at a start can cost one repeat that chance would not have had.
   On the Mac nothing sets the knob.
 - **The result** (Q-S1c-21, 2026-12-23, `alt` with FF7_PERF=1): the tester saw `LOCK` smooth. Counted in the windows whose turn was held: `LOCK` 0 repeats in 1,213
   pictures on the map, 2 in 1,653 in battles, 0 in 301 in the town; `EDGE` 15%, 17% and 26%. `nvGpuGetTimestamp` works (0.021 ms, no reading off the one
   before). So `1` is Switch 1's default, with and without FF7_PERF. Two of the 11 `LOCK` turns were `NOT HELD` for most of their time: the second after the
-  first map load (7 repeats as the camera went to the horizon) and one with the GPU's end at 12.3 ms (none).
+  first map load (7 repeats as the camera went to the horizon) and one with the GPU's end at 12.3 ms (none): the display's queue was full (above).
 - **In a player's run** (no FF7_PERF) the two clocks and the lock run; nothing is counted. ff7.log gets at most 10 lines when the frames are in place, 10 when they
-  are not held or cannot be, and one for each reason below; nx.log the start line, at most 40 `nx: refresh:` lines (three or so for each HOME, sleep or dock
+  are not held, 10 for a picture in reserve, 10 for lost GPU times, and one for each reason below; nx.log the start line, at most 40 `nx: refresh:` lines (three or so for each HOME, sleep or dock
   change) and the closing one. The last of a kind says that it is. A change of place or mode writes none by itself.
 - **Where there is nothing to hold**, by the code and the tests, not yet on the console:
   | | What happens | Line |
@@ -967,11 +981,11 @@ lock held the queue call 4 ms after a refresh, and the tester saw skips in `LOCK
   | Docked, 60 Hz | both clocks are measured anew, then held again: slowly, or at once after a stop | nx.log: `docked: measured anew`, the rate |
   | Docked, 59.94 Hz | the same: it is within 0.3%, so the frames are held to the TV and the game runs 0.1% slower | the same |
   | Docked, 50 Hz | off, as long as it stays | nx.log: `about 50.00 Hz, more than 0.3% from 60 Hz: ...` |
-  | Sleep, HOME | both clocks are dropped; back, they are measured anew and the first move is a jump | nx.log: `back in focus` or `the program stood still` |
+  | Sleep, HOME | both clocks are dropped; back, they are measured anew; it jumps when it is far off its place, and walks otherwise | nx.log: `back in focus` or `the program stood still` |
   | 30 FPS, and 15 in battle ("Original, fixed") | held, one picture in two or four refreshes | - |
   | Sped up, slow motion | off until the speed is normal, then held again without a jump | ff7.log, once: `[pace] another speed than normal ...` |
   | A movie | off until it ends | ff7.log, once: `[pace] a movie plays ...` |
-  | The credits (39 FPS), the submarine | off there | ff7.log, once: `[pace] a pace that is not 60, 30 or 15 ...`, usually at the start already: the logos run at the credits' pace |
+  | The credits (39 FPS), the submarine | off there | ff7.log, once: `[pace] a pace that is not 60, 30 or 15 ...` (the logos at the start, at the same pace, do not count) |
   | Catch-up off | off | ff7.log, once: `[pace] catch-up is off ...` |
   | Frame rate "Original" | off, FFNx's limiter is not there | ff7.log, once: `[pace] the frame rate is "Original" ...` |
 

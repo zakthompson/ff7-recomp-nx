@@ -287,7 +287,7 @@ def test_pace_turns():
     none = line.format(2, rf.format(100, 100, 100, 8.0, 0.0, 9), " | pace none")
     text = "\n".join(mod.report(mod.analyse(rows + [none, none])))
     assert "  2 edge 1 | 300 queue calls" in text and "  2 lock 2 | 600 queue calls" in text
-    assert "  2 window(s) in which the frames were not held left out (ff7.log says where they came, \"is not held\")" in text
+    assert "  2 window(s) in which the frames were not held left out (ff7.log says why: \"is not held\", or \"in reserve\")" in text
     text = "\n".join(mod.report(mod.analyse([rows[0], none])))   # FF7_PACE=1, and it did not hold everywhere
     assert "frame timing in turns" in text and "  1 window(s) in which the frames were not held left out" in text
     # the lock alone (FF7_PACE=1): nothing to set side by side

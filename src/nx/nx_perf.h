@@ -26,7 +26,7 @@ enum { NX_PERF_FINISH_KEEP = 1, NX_PERF_FINISH_SKIP = 2 };
 enum { NX_PERF_NATIVE_ON = 1, NX_PERF_NATIVE_OFF = 2, NX_PERF_NATIVE_PART = 3, NX_PERF_NATIVE_NONE = 4 };
 
 /* FF7_PACE at a frame, the windows' "| pace" tag (0: off, or a frame the count of what is seen leaves out): the turn that held it, or NONE,
- * neither did */
+ * neither did (not held, or a picture is in reserve: src/host/ff7_pace.h) */
 enum { NX_PERF_PACE_LOCK = 1, NX_PERF_PACE_EDGE = 2, NX_PERF_PACE_NONE = 3 };
 
 typedef struct { uint32_t n, max_us; uint64_t sum_us; } nx_perf_stat;

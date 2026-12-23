@@ -103,6 +103,9 @@ for how in system display event ownsilent ids rate refused silent leave pace gpu
 # frames replaced by the next; the knob, its turns and the label
 "$CC" -O1 -g -Wall -Werror -DFF7_PERF_PROBES=1 -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/host" "$ROOT/src/host/ff7_pace.c" "$ROOT/src/host/ff7_shown.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_pace.c" -o "$O/test_pace"
 "$O/test_pace"
+# FF7_PACE=1 against 0 in play: loads, hitches, frames not drawn, a GPU time that wanders, a full queue, a TV at 59.94 Hz
+"$CC" -O1 -g -Wall -Werror -DFF7_PERF_PROBES=1 -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/host" "$ROOT/src/host/ff7_pace.c" "$ROOT/src/host/ff7_shown.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_pace_scenes.c" -lpthread -o "$O/test_pace_scenes"
+"$O/test_pace_scenes"
 # src/nx/nx_freeze_rules.h (FF7_PERF's freeze watcher, S1c Task 27): when a counter that stands still is worth a picture, the two budgets,
 # HOME and a program held from outside; the walk up a paused thread's stack: its bounds, a broken chain, a loop; the lines
 "$CC" -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$ROOT/src/nx" "$ROOT/tests/nx/test_freeze.c" -o "$O/test_freeze"

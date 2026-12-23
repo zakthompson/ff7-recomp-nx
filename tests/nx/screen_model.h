@@ -1,6 +1,6 @@
 /* screen_model.h - a model of the way from the frame limiter to Switch 1's screen, in the console's ticks (S1c Task 38;
  * .superpowers/sdd/s1c/analysis-gpu-end.md, model.py): limiter, the game's work, the render thread's submit, three buffers, the queue
- * call, the GPU, the compositor, the refresh. For tests/nx/test_pace.c.
+ * call, the GPU, the compositor, the refresh. For tests/nx/test_pace.c and test_pace_scenes.c.
  *
  * The compositor, as it fits the logs of the sessions the tester judged: `latch` ms after each refresh it takes the oldest picture of
  * the queue, one a refresh. That picture is shown at the first refresh after it at which its GPU work is done; if two are done by
@@ -14,8 +14,9 @@
 
 #define SM_FREQ 19200000.0
 #define SM_MS(n) ((n) * SM_FREQ / 1000.0)
-#define SM_T (SM_FREQ / 60.0)
-#define SM_FRAMES (60 * 240)
+static double sm_t = SM_FREQ / 60.0;    /* a refresh: another one for a TV at 59.94 Hz */
+#define SM_T sm_t
+#define SM_FRAMES (60 * 300)
 
 /* numbers that are the same everywhere */
 typedef struct { uint64_t s; } sm_rnd;
@@ -79,7 +80,7 @@ static void sm_run(sm_display *d, double to)
     }
 }
 
-typedef struct { double at, begin, end, start; int two; } sm_frame;   /* queue call; GPU; the limiter's wait ended; two waiting then */
+typedef struct { double at, begin, end, start; int two, skipped; } sm_frame;   /* queue call; GPU; the limiter's wait ended; two waiting then; not drawn */
 typedef struct {
     sm_rnd r;
     sm_display d;
@@ -88,6 +89,7 @@ typedef struct {
     double game, rt, gpu;               /* when each is free again */
     double work, submit;                /* averages, ms */
     int spikes;                         /* the work of a frame every 5 s is 3 to 9 ms longer */
+    double hitch;                       /* the next frame's submit is so much longer, ms */
 } screen_model;
 
 static void sm_start(screen_model *m, double latch_ms, int stall, unsigned seed)
@@ -110,7 +112,8 @@ static const sm_frame *sm_next(screen_model *m, double start, double gpu_ms)
     double work = m->work + 0.15 * sm_gauss(&m->r) + 0.5 * sin(k / 60.0);
     if (m->spikes && sm_unit(&m->r) < 1 / 300.0) work += 3 + 6 * sm_unit(&m->r);
     m->game = fmax(start + SM_MS(work), m->rt);          /* bgfx::frame waits for the render thread */
-    double t = m->game + SM_MS(m->submit + 0.2 * sm_gauss(&m->r) - 0.3);
+    double t = m->game + SM_MS(m->submit + m->hitch + 0.2 * sm_gauss(&m->r) - 0.3);
+    m->hitch = 0;
     sm_run(&m->d, t);
     while (m->d.nqueued + m->d.ntaken + (m->d.on >= 0) >= 3) {   /* no buffer is free before a refresh */
         t = fmax(t, (double)m->d.refresh * SM_T) + SM_MS(0.05);
@@ -128,8 +131,16 @@ static const sm_frame *sm_next(screen_model *m, double start, double gpu_ms)
     return f;
 }
 
+/* A frame that is not drawn (the catch-up): 1.5 ms of the game's work, nothing for the render thread. */
+__attribute__((unused)) static void sm_skip(screen_model *m, double start)
+{
+    m->f[m->n].start = start;
+    m->f[m->n++].skipped = 1;
+    m->game = start + SM_MS(1.5);
+}
+
 /* the extra refreshes a picture stayed, of the frames from..to (per: the refreshes one is meant to stay) */
-static int sm_repeats(const screen_model *m, int from, int to, int per)
+__attribute__((unused)) static int sm_repeats(const screen_model *m, int from, int to, int per)
 {
     int64_t last = 0;
     int n = 0;

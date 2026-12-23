@@ -45,6 +45,8 @@ typedef struct {
     double big;                         /* the largest move, ticks */
     int per, bank, edge, jumps;
     double jump;                        /* the last jump */
+    double scatter;                     /* of the queue calls, ms */
+    int light;                          /* the wanted place is 0.4 ms after a refresh */
 } rig;
 static void rig_start(rig *r, double hz, double phase_ms, double lag_ms, int per)
 {
@@ -57,9 +59,10 @@ static void rig_start(rig *r, double hz, double phase_ms, double lag_ms, int per
     r->lag = MS(lag_ms);
     r->per = per;
     r->bank = 1;
+    r->scatter = 0.12;
 }
 /* where the rule is to bring the queue call: two places, as good as any */
-static double wanted(const rig *r) { return r->edge ? r->k.period - MS(1) : MS(4); }
+static double wanted(const rig *r) { return r->light ? MS(0.4) : r->edge ? r->k.period - MS(1) : MS(4); }
 /* a frame whose work takes `work_ms`; returns how it was moved */
 static double frame(rig *r, double work_ms)
 {
@@ -69,7 +72,7 @@ static double frame(rig *r, double work_ms)
     if (shift > STEP_MAX) { r->jumps++; r->jump = shift; }
     else if (fabs(shift) > r->big) r->big = fabs(shift);
     r->now = limit(&r->l, r->now, r->per * T, shift);
-    r->queued = r->now + r->lag + MS(0.12) * gauss();
+    r->queued = r->now + r->lag + MS(r->scatter) * gauss();
     return shift;
 }
 /* the queue calls' place after a refresh, off the one wanted, ms */
@@ -97,19 +100,19 @@ static int test_settles(void)
             CHECK(fabs(off(&r)) < 0.35, "%.2f Hz, phase %.2f, %s: %.2f ms off at frame %d", hz[h], q * 0.25, edge ? "edge" : "lock", off(&r), i);
         }
         CHECK(!r.jumps && r.big <= STEP_MAX, "a move of %.3f ms, %d jumps", r.big * 1000 / FREQ, r.jumps);
-        CHECK(!r.s.later && !r.s.stuck, "the short way");
+        CHECK(!r.s.full, "a queue that follows is not full");
     }
     return 0;
 }
 
-/* the start, a long stop, a turn: at once, always later, by less than a refresh, and once */
+/* a long stop, a turn (and the start, when the place is far): at once, always later, by less than a refresh, and once */
 static int test_jumps(void)
 {
     for (int q = 0; q < 34; q++) {
         rig r;
         rig_start(&r, 60, q * 0.5, 13, 1);
-        for (int i = 0; i < 20; i++) frame(&r, 8);
-        CHECK(fabs(off(&r)) < 0.9 && r.jumps <= 1, "phase %.1f: %.2f ms off, %d jumps", q * 0.5, off(&r), r.jumps);
+        for (int i = 0; i < 20; i++) frame(&r, 8);          /* found after 11 frames: near, it walks (test_late_jump) */
+        CHECK(fabs(off(&r)) < (r.jumps ? 0.9 : 5) && r.jumps <= 1, "phase %.1f: %.2f ms off, %d jumps", q * 0.5, off(&r), r.jumps);
         for (int i = 0; i < 100; i++) frame(&r, 8);
         const int had = r.jumps;
         /* a load of 200 ms plus anything: the grid begins where it ends */
@@ -222,28 +225,95 @@ static int test_lag_changes(void)
     return 0;
 }
 
-/* a queue call that does not follow the limiter (the display's queue is full: the display lets it go): not earlier and earlier for
- * ever. Never let go: it gives up, until something new happens */
+/* a queue call that does not follow the limiter (the display's queue is full: the display lets it go): not earlier and earlier for ever, and
+ * the queue is not emptied: it is left as it is. When the calls follow again, the lock is back */
 static int test_does_not_follow(void)
 {
     for (int q = 0; q < 17; q++) {
         rig r;
         rig_start(&r, 60, 0, 13, 1);
         const double begin = r.l.last;
-        double least = 0;
-        int moving = 0;
-        for (int i = 0; i < 20000; i++) {
+        double least = 0, most = 0, after = 0;
+        for (int i = 0; i < 2000; i++) {
             r.now += MS(8);
             const ff7_pace_frame f = { FREQ, 1, 1, MS(4), (uint64_t)r.l.last, r.l.owed, (uint64_t)r.queued };
             const double shift = ff7_pace_next(&r.s, &r.k, &f);
             r.now = limit(&r.l, r.now, T, shift);
-            r.queued = (double)r.k.at + ceil((r.now - (double)r.k.at) / T) * T + MS(q);   /* the display's own time */
-            least = fmin(least, r.l.last - begin - (i + 1) * T);
-            if (i > 10000 && shift != 0) moving = 1;
+            r.queued = (double)r.k.at + ceil((r.now - (double)r.k.at) / T) * T + MS(q + 0.4);   /* the display's own time */
+            const double moved = r.l.last - begin - (i + 1) * T;
+            least = fmin(least, moved);
+            if (i > 20) most = fmax(most, fabs(shift));                /* the start's jump may be one */
+            if (i > 400) after = fmax(after, fabs(shift));
         }
-        CHECK(least > -MS(10), "phase %d: %.1f ms earlier", q, -least * 1000 / FREQ);
-        CHECK(!moving, "phase %d: still moving after minutes", q);
-        CHECK(q == 4 || q == 3 || q == 5 || r.s.stuck, "phase %d: it says that it gave up", q);
+        CHECK(least > -MS(10) && most <= STEP_MAX, "phase %d: %.1f ms earlier, a move of %.2f", q, -least * 1000 / FREQ, most / MS(1));
+        const int there = q == 3 || q == 4;                             /* it is where the lock wants it anyway */
+        CHECK(there || (after == 0 && r.s.full), "phase %d: still moving after 7 s, or not said to be full", q);
+        /* right after a refresh: known by the calls' place alone, before anything was moved, a jump least of all */
+        if (!q) CHECK(least > -MS(0.1) && r.l.last - begin - 2000 * T < MS(0.1), "moved a full queue by %.2f ms", (r.l.last - begin) / MS(1) - 2000 * T / MS(1));
+        /* the display takes up its pictures: the calls follow the limiter, from another place */
+        r.scatter = 0.3;
+        for (int i = 0; i < 500; i++) frame(&r, 8);
+        CHECK(!r.s.full && fabs(off(&r)) < 0.6, "phase %d: %.2f ms off after the queue ran empty", q, off(&r));
+    }
+    /* the full queue's place is the one the lock wants anyway (a light scene): that it ran empty shows in the calls not standing still any more.
+     * Then the scene changes, and the lock goes along */
+    for (int q = 0; q < 34; q++) {
+        rig r;
+        rig_start(&r, 60, 0, 13, 1);
+        for (int i = 0; i < 60; i++) {
+            r.now += MS(8);
+            const ff7_pace_frame f = { FREQ, 1, 1, MS(0.4), (uint64_t)r.l.last, r.l.owed, (uint64_t)r.queued };
+            r.now = limit(&r.l, r.now, T, ff7_pace_next(&r.s, &r.k, &f));
+            r.queued = (double)r.k.at + ceil((r.now - (double)r.k.at) / T) * T + MS(0.4);
+        }
+        CHECK(r.s.full, "a full queue");
+        r.l.last += MS(0.4) - fmod(r.l.last + r.lag - (double)r.k.at, T);    /* from here on the calls follow, and come there too */
+        r.scatter = 0.25 + q * 0.01;
+        r.light = 1;
+        for (int i = 0; i < 400; i++) frame(&r, 8);
+        CHECK(!r.s.full, "taken for full for 7 s");
+        r.light = 0;
+        for (int i = 0; i < 300; i++) frame(&r, 8);
+        CHECK(fabs(off(&r)) < 0.6, "%.2f ms off in the next scene", off(&r));
+    }
+    return 0;
+}
+
+/* a jump only while the picture stands still; found later (HOME: the clock comes late), a near place is walked to, a far one jumped to */
+static int test_late_jump(void)
+{
+    for (int q = 0; q < 34; q++) {
+        rig r;
+        rig_start(&r, 60, q * 0.5, 13, 1);
+        r.scatter = 0.3;                 /* as on the console: 1 to 4 ms over 60 calls. Calls that stand still are a full queue's */
+        r.k.state = FF7_RF_SEARCH;
+        for (int i = 0; i < 40; i++) frame(&r, 8);
+        const double was = off(&r);
+        r.k.state = FF7_RF_GOOD;
+        for (int i = 0; i < 12; i++) frame(&r, 8);
+        CHECK(r.jumps == (fabs(was) > 5) || fabs(fabs(was) - 5) < 0.5, "%.1f ms off: %d jumps", was, r.jumps);
+        for (int i = 0; i < 180; i++) frame(&r, 8);
+        CHECK(fabs(off(&r)) < 0.6 && r.jumps <= 1, "%.2f ms off", off(&r));
+    }
+    return 0;
+}
+
+/* a display slower than the limiter fills its queue after a hitch, and the limiter owes a part of a period for ever: it gives that up, a step a
+ * frame. At 60 Hz, or owing more than a period (the game is slow), or before a second is over, nothing moves */
+static int test_owes(void)
+{
+    static const struct { double hz, owed_ms; int moves; } k[] = { { 59.94, 3, 1 }, { 60, 3, 0 }, { 60.005, 3, 0 }, { 59.995, 3, 0 }, { 59.94, 20, 0 }, { 60.05, 3, 0 } };
+    for (int c = 0; c < 6; c++) {
+        rig r;
+        rig_start(&r, k[c].hz, 7, 13, 1);
+        for (int i = 0; i < 100; i++) frame(&r, 8);
+        double early = 0, late = 0;
+        for (int i = 0; i < 200; i++) {
+            const ff7_pace_frame f = { FREQ, 1, 1, MS(4), (uint64_t)(r.l.last += T), MS(k[c].owed_ms), (uint64_t)(r.queued += T) };
+            const double shift = ff7_pace_next(&r.s, &r.k, &f);
+            *(i < 60 ? &early : &late) += shift;
+        }
+        CHECK(early == 0 && fabs(late - (k[c].moves ? 140 * MS(0.05) : 0)) < 1, "%.3f Hz, owing %.0f ms: %.2f, then %.2f ms", k[c].hz, k[c].owed_ms, early / MS(1), late / MS(1));
     }
     return 0;
 }
@@ -253,16 +323,19 @@ static int test_lead(void)
 {
     ff7_pace_lead l = { 0, 0 };
     for (int i = 0; i < 8; i++) {
-        CHECK(ff7_pace_want(&l, MS(6), T) < 0, "a place from %d times", i);
+        CHECK(ff7_pace_want(&l, MS(6), T, 1) < 0, "a place from %d times", i);
         ff7_pace_led(&l, MS(8 + i), FREQ);
         ff7_pace_led(&l, MS(33.1), FREQ);
     }
     CHECK(l.n == 8 && fabs(l.avg - MS(11.5)) < 1, "%d, %.2f ms", l.n, l.avg / MS(1));
-    CHECK(fabs(ff7_pace_want(&l, MS(6), T) - (T - MS(5.5))) < 1 && fabs(ff7_pace_want(&l, 0, T) - (T - MS(11.5))) < 1, "within a refresh");
+    CHECK(fabs(ff7_pace_want(&l, MS(6), T, 1) - (T - MS(5.5))) < 1 && fabs(ff7_pace_want(&l, 0, T, 1) - (T - MS(11.5))) < 1, "within a refresh");
     ff7_pace_led(&l, MS(17.5), FREQ);
     CHECK(fabs(l.avg - MS(11.6)) < 1, "%.3f ms", l.avg / MS(1));
     for (int i = 0; i < 600; i++) ff7_pace_led(&l, MS(-0.3), FREQ);   /* a light scene: done before the queue call */
-    CHECK(fabs(ff7_pace_want(&l, MS(6), T) - MS(6.3)) < MS(0.01), "%.3f ms", ff7_pace_want(&l, MS(6), T) / MS(1));
+    CHECK(fabs(ff7_pace_want(&l, MS(6), T, 1) - MS(6.3)) < MS(0.01), "%.3f ms", ff7_pace_want(&l, MS(6), T, 1) / MS(1));
+    /* the GPU needs longer than a picture is shown for: no place helps. At 30 FPS a picture has two refreshes */
+    ff7_pace_lead slow = { MS(18), 8 };
+    CHECK(ff7_pace_want(&slow, MS(6), T, 1) < 0 && fabs(ff7_pace_want(&slow, MS(6), T, 2) - (MS(6 - 18) + T)) < 1, "a GPU slower than the display");
     /* nothing is known: nothing moves, and the jump waits until it is */
     rig r;
     rig_start(&r, 60, 7, 13, 1);
@@ -272,8 +345,8 @@ static int test_lead(void)
         r.now = limit(&r.l, r.now + MS(8), T, 0);
         r.queued = r.now + r.lag;
     }
-    for (int i = 0; i < 3; i++) frame(&r, 8);
-    CHECK(r.jumps == 1 && fabs(off(&r)) < 0.5, "%d jumps, %.2f ms off", r.jumps, off(&r));
+    for (int i = 0; i < 200; i++) frame(&r, 8);
+    CHECK(r.jumps <= 1 && fabs(off(&r)) < 0.35, "%d jumps, %.2f ms off", r.jumps, off(&r));
     return 0;
 }
 
@@ -281,8 +354,36 @@ static int test_lead(void)
 static screen_model g_m;
 
 /* The session the tester judged (Q-S1c-20, 2026-12-23): 5 s windows of the log, in turns of 10 s that began 2.5 s before the first
- * one's end, by the turn they were in (L LOCK, E EDGE, M both), and the GPU's average and longest frame. The rule was the same, but its
- * place was that of the queue call itself: 4 ms after a refresh, or 1 before one. */
+ * one's end, by the turn they were in (L LOCK, E EDGE, M both), and the GPU's average and longest frame. The rule was an older one. It
+ * is kept here, as this check is what speaks for the model: the place was the queue call's own, 4 ms after a refresh or 1 before one, it
+ * was jumped to at each turn, and a full queue was emptied. */
+typedef struct { double lag, moved, slid; int lags, on_time, jump, vain, later; uint64_t queued; } then_pace;
+static double then_next(then_pace *s, uint64_t grid, double owed, uint64_t queued, double want)
+{
+    if (owed > MS(0.5)) { s->on_time = 0; s->queued = queued; return 0; }
+    if (++s->on_time > 3 && queued != s->queued) {
+        const double d = ff7_pace_round((double)(int64_t)(queued - grid) - s->lag, T);
+        const double by = s->lags < 8 ? d / (s->lags + 1) : fmax(-MS(2), fmin(MS(2), d)) / 16;
+        if (s->lags < 8) s->lags++;
+        s->lag += by;
+        s->slid += by;
+    }
+    s->queued = queued;
+    if (s->lags < 8) return 0;
+    const double off = ff7_pace_round((double)grid + s->lag - want, T);
+    const int jump = s->jump && fabs(off) > MS(0.5);
+    s->jump = 0;
+    if (jump) { s->on_time = 0; return off < 0 ? -off : T - off; }
+    if (fabs(s->moved) >= MS(3)) {
+        s->vain = fabs(s->moved + s->slid) >= fabs(s->moved) / 4 ? 0 : s->vain + 1;
+        if (s->vain >= 2 && s->moved < 0) s->later = 1;
+        s->moved = s->slid = 0;
+    }
+    if (!s->vain && fabs(off) <= MS(1)) s->later = 0;
+    const double move = s->later || off < -MS(0.2) ? MS(0.05) : off > MS(0.2) ? -MS(0.05) : -off / 4;
+    s->moved += move;
+    return move;
+}
 typedef struct { char turn; double avg, most; } window;
 static const window k_before[] = {   /* skips in LOCK, "far more often than not"; EDGE "always smooth" */
     { 'L', 12.4, 18.6 }, { 'M', 12.4, 20.2 }, { 'E', 12.4, 15.6 }, { 'M', 12.4, 18.6 }, { 'L', 11.6, 15.3 }, { 'M', 12.4, 15.6 },
@@ -299,18 +400,14 @@ static void session(const window *w, int n, double latch, int piled, unsigned se
     sm_start(&g_m, latch, piled, seed);
     sm_load load[32];
     for (int i = 0; i < n; i++) sm_load_start(&load[i], w[i].avg, w[i].most, &g_m.r);
-    ff7_pace s;
-    memset(&s, 0, sizeof s);
-    const ff7_rf_clock k = { FF7_RF_GOOD, 1, 0, T };
+    then_pace s = { 0 };
     limiter l = { T + MS(4 - 12.5), 0 };                 /* it has been in place for a while */
     int seen_q = -1;
     for (int i = 0; i < 300 * n; i++) {
         while (seen_q + 1 < i && g_m.f[seen_q + 1].at <= g_m.game) seen_q++;
         const int edge = edge_turn(i);
-        if (i && edge != edge_turn(i - 1)) ff7_pace_again(&s);
-        const ff7_pace_frame f = { FREQ, 1, 1, edge ? T - MS(1) : MS(4), (uint64_t)l.last, l.owed, (uint64_t)(seen_q >= 0 ? g_m.f[seen_q].at : 0) };
-        const double shift = ff7_pace_next(&s, &k, &f);
-        if (!i) s.jump = 0;
+        if (i && edge != edge_turn(i - 1)) { s.jump = 1; s.vain = s.later = 0; s.moved = s.slid = 0; }
+        const double shift = then_next(&s, (uint64_t)l.last, l.owed, (uint64_t)(seen_q >= 0 ? g_m.f[seen_q].at : 0), edge ? T - MS(1) : MS(4));
         sm_next(&g_m, limit(&l, g_m.game, T, shift), sm_load_next(&load[i / 300], i, &g_m.r));
     }
     sm_run(&g_m.d, g_m.gpu + 5 * T);
@@ -341,7 +438,7 @@ static int test_record(void)
 }
 
 /* The rule as it is: the GPU's end `place` after a refresh. The views of a scene take turns of 10 s. The GPU's times reach the game when
- * bgfx looks, at the end of a later submit. place below 0: the old one, the queue call 4 ms after a refresh. */
+ * bgfx looks, at the end of a later submit. place below 0: the older rule. */
 typedef struct { const char *name; double avg[2], most[2]; } scene;
 typedef struct { double repeats, delay, off; int counted; } played;   /* a minute; the limiter to the screen, ms; the furthest off its place, ms */
 static played play(const scene *c, double latch, double phase_ms, int per, int spikes, double place, unsigned seed)
@@ -352,6 +449,7 @@ static played play(const scene *c, double latch, double phase_ms, int per, int s
     sm_load load[2];
     for (int i = 0; i < 2; i++) sm_load_start(&load[i], c->avg[i], c->most[i], &g_m.r);
     ff7_pace s;
+    then_pace then = { .jump = 1 };
     ff7_pace_lead lead = { 0, 0 };
     memset(&s, 0, sizeof s);
     const ff7_rf_clock k = { FF7_RF_GOOD, 1, 0, T };
@@ -361,10 +459,10 @@ static played play(const scene *c, double latch, double phase_ms, int per, int s
     for (int i = 0; i < n; i++) {
         while (seen_q + 1 < i && g_m.f[seen_q + 1].at <= g_m.game) seen_q++;
         for (; led < seen_q && g_m.f[led].end <= g_m.f[seen_q].at; led++) ff7_pace_led(&lead, g_m.f[led].end - g_m.f[led].at, FREQ);
-        const ff7_pace_frame f = { FREQ, per, 1, place < 0 ? MS(4) : ff7_pace_want(&lead, MS(place), T), (uint64_t)l.last, l.owed,
+        const ff7_pace_frame f = { FREQ, per, 1, ff7_pace_want(&lead, MS(place), T, per), (uint64_t)l.last, l.owed,
                                    (uint64_t)(seen_q >= 0 ? g_m.f[seen_q].at : 0) };
         const int view = i * per / 600 % 2;
-        const sm_frame *q = sm_next(&g_m, limit(&l, g_m.game, per * T, ff7_pace_next(&s, &k, &f)), sm_load_next(&load[view], i * per, &g_m.r));
+        const sm_frame *q = sm_next(&g_m, limit(&l, g_m.game, per * T, place < 0 ? then_next(&then, f.grid, f.owed, f.queued, MS(4)) : ff7_pace_next(&s, &k, &f)), sm_load_next(&load[view], i * per, &g_m.r));
         if (i >= from && place >= 0) r.off = fmax(r.off, fabs(ff7_pace_round(q->at + lead.avg - MS(place), T)) / MS(1));
     }
     sm_run(&g_m.d, g_m.gpu + 5 * T);
@@ -553,7 +651,9 @@ static int test_driver(void)
     for (int i = 0; i < 240; i++) { CHECK(d_frame(1, 1, 8) < 0.051, "a jump"); CHECK(LABEL("LOCK"), "%s", ff7r_pace_label()); }
     CHECK(fabs(d_off(6)) < 0.5, "%.2f ms off after 4 s", d_off(6));
     d_gpu = 8;
-    for (int i = 0; i < 240; i++) d_frame(1, 1, 8);
+    while (LABEL("LOCK")) d_frame(1, 1, 8);
+    while (LABEL("EDGE")) d_frame(1, 1, 8);
+    for (int i = 0; i < 120; i++) d_frame(1, 1, 8);      /* two seconds into a turn of the lock's */
     /* HOME: both clocks go, the game stands still for 20 s, others come 0.3 s after it */
     ff7r_refresh_drop(FF7_RF_SEARCH);
     ff7r_gpu_clock_put(&(ff7_rf_gpu){ FF7_RF_GPU_NONE, 0, 0 });
@@ -562,8 +662,8 @@ static int test_driver(void)
     CHECK(LABEL("LOCK") || LABEL("OFF"), "label");
     d_clock(d_last + 2e6);
     jumps = 0;
-    for (int i = 0; i < 60; i++) jumps += d_frame(1, 1, 8) > 0.051;
-    CHECK(jumps == 1 && fabs(d_off(6)) < 0.4 && LABEL("LOCK"), "after HOME: %d jumps, %.2f", jumps, d_off(6));
+    for (int i = 0; i < 200; i++) jumps += d_frame(1, 1, 8) > 0.051;
+    CHECK(jumps <= 1 && fabs(d_off(6)) < 0.4 && LABEL("LOCK"), "after HOME: %d jumps, %.2f", jumps, d_off(6));
     /* no signal any more, or a limiter that does not bank: OFF, after 3 s of it */
     ff7r_refresh_drop(FF7_RF_FAILED);
     for (int i = 0; i < 150; i++) d_frame(1, 1, 8);
@@ -627,17 +727,21 @@ static int test_guessed(void)
     return 0;
 }
 
-/* FF7_PACE=alt, 6 minutes, the GPU done 11 ms after a refresh whatever the lock does: no turn is held, and screen, tag and log say so */
+/* a frame whose queue call comes 4.5 ms too early and too late by turns: the lock cannot help it. (Beginning with the other side in every
+ * other turn of FF7_PACE=alt: the first frames after its jump shift the average a little, to that side) */
+static void d_scattered(int i) { d_late = (i ^ ff7r_pace_turn()) & 1 ? 4.5 : -4.5; d_frame(1, 1, 8); d_late = 0; }
+
+/* FF7_PACE=alt, 6 minutes of that: no turn is held, and screen, tag and log say so */
 static int test_alt_not_held(void)
 {
     d_last = 5e9;
     d_clock(4e9 + 1e6);
     ff7r_pace_set(FF7_KNOB_ALT, FF7_PACE_LINES);
-    for (int i = 0; i < 12; i++) d_fixed(3);
+    for (int i = 0; i < 12; i++) d_scattered(i);
     int named = 0, tagged = 0, frames = 6 * 60 * 60;
     for (int i = 0; i < frames; i++) {
         g_tag = 0;
-        d_fixed(3);
+        d_scattered(i);
         named += !LABEL("NOT HELD");
         CHECK(!g_tag || ff7r_pace_counts(), "tagged, but not counted");
         tagged += g_tag == 1 || g_tag == 2;
@@ -647,29 +751,78 @@ static int test_alt_not_held(void)
     CHECK(turns >= 35 && named <= turns * 45, "named in %d of %d frames, %d turns", named, frames, turns);
     CHECK(tagged <= 45, "tagged as held: %d frames", tagged);
     CHECK(said("not held") >= turns - 1 && said("not held") <= turns, "%d lines for %d turns", said("not held"), turns);
-    CHECK(said("LOCK is not held: GPU done 11.0 ms after a refresh (11.0 to 11.0, by the last 60 queue calls and the 8.0 ms it takes from there), not 6.0; "
-               "0 of them within 3.0 ms of it") > 10, "%s", err_text());
-    CHECK(said("EDGE is not held: GPU done -5.7 ms after a refresh (-5.7 to -5.7, by the last 60 queue calls and the 8.0 ms it takes from there), not 0.0") > 10, "%s", err_text());
-    CHECK(!said("in place"), "in place?");
+    CHECK(said("LOCK is not held: GPU done ") > 10 && said("EDGE is not held: GPU done ") > 10 && said("the 8.0 ms it takes from there), not 6.0; 0 of them within 3.0 ms of it") > 10,
+          "%s", err_text());
+    CHECK(!said("in place") && !said("in reserve"), "in place, or in reserve?");
     return 0;
 }
 
-/* FF7_PACE=1, the same: the line comes after about 3 s, and later the one that it gave up */
+/* FF7_PACE=1, the same: the line comes after about 3 s, once; and in place again */
 static int test_on_not_held(void)
 {
     d_last = 5e9;
     d_clock(4e9 + 1e6);
     ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES);
-    for (int i = 0; i < 150; i++) d_fixed(3);
+    for (int i = 0; i < 150; i++) d_scattered(i);
     CHECK(!said("not held") && g_tag == 3, "too soon, or tagged %d", g_tag);
-    for (int i = 0; i < 90; i++) d_fixed(3);
+    for (int i = 0; i < 90; i++) d_scattered(i);
     CHECK(said("LOCK is not held: ") == 1, "after 4 s: %s", err_text());
-    for (int i = 0; i < 6000; i++) d_fixed(3);
-    CHECK(said("LOCK is not held: ") == 1 && said("the frames do not follow the limiter") == 1 && !said("in place"), "%s", err_text());
-    /* and they follow again after a stop: in place, said */
+    for (int i = 0; i < 6000; i++) d_scattered(i);
+    CHECK(said("LOCK is not held: ") == 1 && !said("in place"), "%s", err_text());
     d_last += 1e9;
     for (int i = 0; i < 200; i++) d_frame(1, 1, 8);
     CHECK(said("in place") == 1 && g_tag == 1, "%s", err_text());
+    return 0;
+}
+
+/* the display's queue is full, its calls come 0.5 ms after a refresh whatever the limiter does. Said as what it is, on the screen and in the
+ * log, at once and in every turn; no failure, and nothing moves. When it is over the lock is back, and the next time is said again */
+static int test_reserve(void)
+{
+    d_last = 5e9;
+    d_clock(4e9 + 1e6);
+    ff7r_pace_set(FF7_KNOB_ALT, FF7_PACE_LINES);
+    int other = 0;
+    for (int i = 0; i < 40 * 60; i++) {
+        const double before = d_last;
+        d_fixed(0.5);
+        CHECK(fabs(d_last - before - P) < 10, "frame %d: moved by %.3f ms", i, (d_last - before - P) / 1e6);
+        if (i >= 30) other += !LABEL("RESERVE");
+        if (i >= 30) CHECK(!g_tag || g_tag == 3, "tagged %d", g_tag);
+    }
+    const int turns = said("from here LOCK") + said("from here EDGE") + 1;
+    CHECK(turns >= 4 && other <= turns, "another label in %d frames", other);
+    CHECK(said("[pace] a picture is in reserve (the display's queue is full: its calls come 0.5 ms after a refresh): left as it is, a late frame does not show\n") == turns,
+          "%s", err_text());
+    CHECK(!said("not held") && !said("in place"), "%s", err_text());
+    ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES);
+    for (int i = 0; i < 400; i++) d_frame(1, 1, 8);
+    CHECK(said("in place: LOCK") == 1 && fabs(d_off(6)) < 0.4 && g_tag == 1, "%.2f ms off: %s", d_off(6), err_text());
+    /* the queue fills in play: noticed by what the limiter moves in vain, or by the place, no later than in 5 s */
+    for (int i = 0; i < 300; i++) d_fixed(9);
+    CHECK(said("in reserve") == turns + 1 && !said("not held"), "%s", err_text());
+    return 0;
+}
+
+/* each kind of line has a budget of its own: a run that loses the GPU's times or fills the queue ever again still says when it is not held */
+static int test_budgets(void)
+{
+    d_last = 5e9;
+    d_clock(4e9 + 1e6);
+    ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES_PLAY);
+    for (int n = 0; n < 15; n++) {
+        d_gpu = -1;
+        for (int i = 0; i < 260; i++) d_frame(1, 1, 8);
+        d_gpu = 8;
+        for (int i = 0; i < 100; i++) d_frame(1, 1, 8);
+        for (int i = 0; i < 300; i++) d_fixed(0.5);
+        d_last += 1e9;
+    }
+    CHECK(said("no GPU times") == FF7_PACE_LINES_PLAY && said("in reserve") == FF7_PACE_LINES_PLAY, "%d, %d", said("no GPU times"), said("in reserve"));
+    CHECK(!said("not held"), "%s", err_text());
+    for (int i = 0; i < 200; i++) d_frame(1, 1, 8);
+    for (int i = 0; i < 300; i++) d_scattered(i);
+    CHECK(said("LOCK is not held: ") == 1, "%s", err_text());
     return 0;
 }
 
@@ -682,7 +835,7 @@ static int test_lines_end(void)
     for (int i = 0; i < 100 * 600; i++) d_frame(1, 1, 8);
     CHECK(said("in place") == 60 && said("(the last line of this kind)") == 2 && !said("not held"), "%d in place", said("in place"));
     CHECK(said("LOCK over: ") == 30 && said("EDGE over: ") == 30, "%d turns", said(" over: "));
-    for (int i = 0; i < 1200; i++) d_fixed(3);
+    for (int i = 0; i < 1200; i++) d_scattered(i);
     CHECK(said("not held") >= 1, "a failure after all of them is said");
     return 0;
 }
@@ -709,7 +862,7 @@ static int test_misses(void)
 static int test_measured(void)
 {
     d_last = 5e9;
-    d_clock(4e9 + 1e6);
+    d_clock(4e9 + 9e6);                 /* far from its place: a jump, no way there in the numbers */
     ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES);
     for (int i = 0; i < 200; i++) { d_late = i & 1 ? 0.8 : 0; d_frame(1, 1, 8); }
     CHECK(said("in place: LOCK: GPU done 6.0 ms after a refresh (5.6 to 6.4, by the last 60 queue calls and the 8.0 ms it takes from there)") == 1, "%s", err_text());
@@ -790,8 +943,8 @@ static int test_player_run(void)
     CHECK(!ff7r_pace_label() && !g_tag && !g_seen[1] && !g_seen[2] && !g_seen[3], "a label, a tag, or something counted");
     CHECK(said("\n") <= 2 * FF7_PACE_LINES_PLAY && said("in place") == FF7_PACE_LINES_PLAY && said("(the last line of this kind)") >= 1, "%d lines", said("\n"));
     CHECK(!said("repeat") && !said(" over: ") && !said("from here"), "%s", err_text());
-    /* a fixed place, for ever new places: the failures have an end too */
-    for (int n = 0; n < 40; n++) { for (int i = 0; i < 300; i++) d_fixed(3); for (int i = 0; i < 300; i++) d_frame(1, 1, 8); d_last += 1e9; }
+    /* not held again and again: the failures have an end too */
+    for (int n = 0; n < 40; n++) { for (int i = 0; i < 300; i++) d_scattered(i); for (int i = 0; i < 300; i++) d_frame(1, 1, 8); d_last += 1e9; }
     CHECK(said("\n") == 2 * FF7_PACE_LINES_PLAY && said("(the last line of this kind)") == 2, "%d lines", said("\n"));
     return 0;
 }
@@ -840,8 +993,19 @@ static int test_player_elsewhere(void)
 }
 static int test_off_says_nothing(void)
 {
+    /* the logos at the start run at the credits' pace: that line waits until something was held, for the credits themselves */
+    d_last = 5e9;
+    d_clock(4e9 + 1e6);
+    ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES_PLAY);
+    for (int i = 0; i < 100; i++) { d_frame(0, 1, 8); ff7r_pace_off(FF7_PACE_OFF_RATE); }
+    CHECK(!said("\n"), "at the logos: %s", err_text());
+    for (int i = 0; i < 100; i++) d_frame(1, 1, 8);
+    ff7r_pace_off(FF7_PACE_OFF_RATE);
+    CHECK(said("[pace] a pace that is not 60, 30 or 15") == 1, "%s", err_text());
+    ff7r_pace_set(FF7_KNOB_OFF, 0);
+    const int before = said("\n");
     for (int why = 0; why < FF7_PACE_OFF_N; why++) ff7r_pace_off(why);
-    CHECK(!said("\n"), "%s", err_text());
+    CHECK(said("\n") == before, "with the knob at 0: %s", err_text());
     return 0;
 }
 
@@ -920,11 +1084,11 @@ static int alone(int (*test)(void))
 int main(void)
 {
     srand(1);
-    if (alone(test_driver) || alone(test_no_gpu_times) || alone(test_guessed) || alone(test_alt_not_held) || alone(test_on_not_held) || alone(test_lines_end) ||
+    if (alone(test_driver) || alone(test_no_gpu_times) || alone(test_guessed) || alone(test_alt_not_held) || alone(test_on_not_held) || alone(test_reserve) || alone(test_budgets) || alone(test_lines_end) ||
         alone(test_misses) || alone(test_measured) || alone(test_jump_not_counted) || alone(test_repeat_lines) ||
         alone(test_late_queue_calls) || alone(test_player_run) || alone(test_player_elsewhere) || alone(test_off_says_nothing)) return 1;
     for (g_latch = 10; g_latch <= 14; g_latch += 2) if (alone(test_alt_model)) return 1;
-    if (test_settles() || test_jumps() || test_slow_frames() || test_off() || test_other_paces() || test_lag_changes() || test_does_not_follow() || test_lead() ||
+    if (test_settles() || test_jumps() || test_slow_frames() || test_off() || test_other_paces() || test_lag_changes() || test_does_not_follow() || test_late_jump() || test_owes() || test_lead() ||
         test_record() || test_scenes()) return 1;
     printf("test_pace: %d checks passed\n", g_checks);
     return 0;
