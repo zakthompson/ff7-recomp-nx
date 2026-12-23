@@ -25,10 +25,11 @@ int nx_guest_window_present(void);
 int nx_guest_window_release(void);
 
 /* What FFNx's guest static block appends to nx.log when it cannot reserve the window before main (static_fatal in
- * src/ffnx_port/ffnx_guest_static.cpp): SystemResourceSize total and used, the alias region, and an svcQueryMemory walk
- * of it (blocks, free blocks, the largest free range, bytes mapped). Writes one line into buf (no newline); calls no
+ * src/ffnx_port/ffnx_guest_static.cpp): SystemResourceSize total and used, the process's memory, the region the window goes into (the
+ * alias region; without system resource memory, on Switch 1, the stack region) and an svcQueryMemory walk of it (blocks, free
+ * blocks, the largest free range, bytes mapped). Writes one line into buf (no newline); calls no
  * logging, so it works before nx.log is open. Returns buf. */
-char *nx_alias_region_summary(char *buf, unsigned long n);
+char *nx_window_region_summary(char *buf, unsigned long n);
 
 /* Registers the atexit handler that runs nx_guest_window_release. nx_startup calls it right after it registers the
  * heap restore (which must run after it: the kernel takes the heap back only once the window's physical memory is

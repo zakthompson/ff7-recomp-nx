@@ -85,15 +85,18 @@ uint64_t nx_guest_window_log_blocks(const char *when)
     return mapped;
 }
 
-char *nx_alias_region_summary(char *buf, unsigned long n)
+char *nx_window_region_summary(char *buf, unsigned long n)
 {
     if (!buf || !n) return buf;
-    u64 sys_total = 0, sys_used = 0, base = 0, size = 0, extra = 0;
+    u64 sys_total = 0, sys_used = 0, base = 0, size = 0, extra = 0, used = 0, total = 0;
     const Result r1 = svcGetInfo(&sys_total, InfoType_SystemResourceSizeTotal, CUR_PROCESS_HANDLE, 0);
     const Result r2 = svcGetInfo(&sys_used, InfoType_SystemResourceSizeUsed, CUR_PROCESS_HANDLE, 0);
-    const Result r3 = svcGetInfo(&base, InfoType_AliasRegionAddress, CUR_PROCESS_HANDLE, 0);
-    const Result r4 = svcGetInfo(&size, InfoType_AliasRegionSize, CUR_PROCESS_HANDLE, 0);
-    if (R_FAILED(svcGetInfo(&extra, InfoType_AliasRegionExtraSize, CUR_PROCESS_HANDLE, 0)) || extra > size) extra = 0;
+    const int heap = R_SUCCEEDED(r1) && !sys_total;   /* guest_mem_horizon.c's choice: the heap backend's window is in the stack region */
+    const Result r3 = svcGetInfo(&base, heap ? InfoType_StackRegionAddress : InfoType_AliasRegionAddress, CUR_PROCESS_HANDLE, 0);
+    const Result r4 = svcGetInfo(&size, heap ? InfoType_StackRegionSize : InfoType_AliasRegionSize, CUR_PROCESS_HANDLE, 0);
+    if (heap || R_FAILED(svcGetInfo(&extra, InfoType_AliasRegionExtraSize, CUR_PROCESS_HANDLE, 0)) || extra > size) extra = 0;
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     const uint64_t end = base + size - extra;
     uint64_t largest = 0, largest_at = 0, mapped = 0;
     unsigned blocks = 0, free_blocks = 0;
@@ -115,10 +118,11 @@ char *nx_alias_region_summary(char *buf, unsigned long n)
             if (bend <= addr) break;
             addr = bend;
         }
-    snprintf(buf, n, "SystemResourceSize %" PRIu64 " MB, %" PRIu64 " KB used (rc 0x%x, 0x%x); alias region "
+    snprintf(buf, n, "SystemResourceSize %" PRIu64 " MB, %" PRIu64 " KB used (rc 0x%x, 0x%x); process memory %" PRIu64 " of %" PRIu64 " MB; %s region "
              "[0x%" PRIx64 ",0x%" PRIx64 ") %" PRIu64 " MB (rc 0x%x, 0x%x): %u block(s), %u free, the largest free "
              "%" PRIu64 " MB at 0x%" PRIx64 ", %" PRIu64 " MB mapped%s",
-             sys_total / NX_MB, sys_used / 1024, (unsigned)r1, (unsigned)r2, base, end, (end - base) / NX_MB,
+             sys_total / NX_MB, sys_used / 1024, (unsigned)r1, (unsigned)r2, used / NX_MB, total / NX_MB,
+             heap ? "stack" : "alias", base, end, (end - base) / NX_MB,
              (unsigned)r3, (unsigned)r4, blocks, free_blocks, largest / NX_MB, largest_at, mapped / NX_MB,
              R_FAILED(walk_rc) ? " (the walk stopped: svcQueryMemory failed)" : "");
     return buf;
