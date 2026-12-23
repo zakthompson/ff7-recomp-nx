@@ -183,7 +183,7 @@ game does not get to:
 - **The window's place** (`gm_pick_heap_window` in pcrecomp's `guest_mem_pick.c`): a base whose host hole keeps off the exe, FFNx's block, the
   arena's first 300 MB and VirtualAlloc's first 32 MB. For one block of up to 2 MB in the 2 GB region there always is one (every place in
   steps of 0.5 MB: `tests/nx/test_guest_mem_pick.c`; up to 318 MB could be kept clear). Without one (another region, more blocks) the game's memory
-  moves as before, with a line, and its states are refused in the usual layout and the other way round.
+  moves as before, with a line, and its states are refused in the usual layout and the other way round (at once: the settings are compared before the guest stack's place).
 - **Around the hole** (`guest_alloc_hold`, `ff7_virtual_hold`): it is never handed out and never committed; the arena beyond it stays usable, so
   the game has its 640 MB less the hole. `tests/nx/test_guest_hold.c` compares both allocators with plain models.
 - **A state** does not show the hole: its free list counts it as free. It is refused only when the state's memory in use lies over this

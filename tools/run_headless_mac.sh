@@ -652,6 +652,12 @@ REFUSED=('[savestate] test: savestate_refuse_commits_nothing passed'
          '[savestate] refused: R_CWD names a path with a device'
          '[savestate] test: savestate_layout_refused passed (it was made with another memory layout'
          '[savestate] test: savestate_graphics_refused passed (saved with other graphics settings'
+         '[savestate] test: savestate_free_overlap_refused passed' '[savestate] test: savestate_free_outside_arena_refused passed'
+         '[savestate] test: savestate_free_past_end_refused passed' '[savestate] test: savestate_free_falling_refused passed'
+         '[savestate] test: savestate_free_empty_range_refused passed' '[savestate] test: savestate_free_unaligned_refused passed'
+         '[savestate] test: savestate_regions_overlap_refused passed' '[savestate] test: savestate_regions_falling_refused passed'
+         '[savestate] test: savestate_regions_outside_refused passed' '[savestate] test: savestate_regions_empty_refused passed'
+         '[savestate] test: savestate_regions_unaligned_refused passed'
          '[savestate] test: savestate_saved_again passed'
          '[savestate] test: savestate_shims_recorded passed'
          '[savestate] test: savestate_shims_by_name passed'
@@ -686,7 +692,8 @@ for o in b c; do
 done
 # a host block in the guest window (Switch 1): in the arena, elsewhere in it, in the VirtualAlloc range, in the unused gap
 IN_ARENA=46000000-46100000; IN_ARENA2=52340000-52440000; IN_VM=5E340000-5E440000; IN_GAP=20000000-20100000
-HOLE_ARENA=('[savestate] test: savestate_over_hole_refused passed' '[savestate] test: savestate_across_hole_refused passed'
+HOLE_ARENA=('[savestate] test: savestate_over_hole_refused passed' '[savestate] test: savestate_list_over_hole_refused passed'
+            '[savestate] test: savestate_list_across_hole_refused passed'
             '[savestate] test: savestate_beside_hole_accepted passed' '[savestate] test: savestate_around_hole_accepted passed')
 HOLE_VM=('[savestate] test: savestate_region_over_hole_refused passed' '[savestate] test: savestate_region_beside_hole_accepted passed')
 LOADED=("[savestate] loaded slot 99, checksum ok" '[savestate] test: savestate_saved_again passed')
@@ -702,10 +709,17 @@ rc=${PIPESTATUS[0]}
 set -e
 if [ "$rc" = 0 ]; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
 SUMMARY+=("$ok  ss_compare: state saved with no host block vs with one  ($SS/compare-a-h.txt)")
-FF7_TEST_GUEST_HOLE=34000000-34100000 run_one $C "$SS/a" 1 "$@"   # in the part the game uses: its memory moves, as on another phone
-if [ "$RC" = 96 ] && grep -qF 'game memory moved to' "$LOG" && grep -qF '[savestate] refused: made with another memory layout (' "$LOG" &&
-   ! grep -qE 'SIGSEGV|SIGBUS' "$LOG"; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
-SUMMARY+=("$ok  load the state saved with none where the game's memory moved: refused  (exit $RC, $(basename "$LOG"))")
+# a block in the part the game uses: its memory moves, as on another phone. The real load (its stack check too) is refused for that,
+# both ways round, before any crafted state is tried
+moved_refused() {
+  if [ "$RC" = 96 ] && grep -qxF '[savestate] test FAILED: cannot load slot 99: it was made with another memory layout; save it again in this one' "$LOG" &&
+     ! grep -qE '^\[savestate\] test: savestate_|SIGSEGV|SIGBUS' "$LOG"; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+  SUMMARY+=("$ok  $1: refused  (exit $RC, $(basename "$LOG"))")
+}
+IN_USE=34000000-34100000; mkdir "$SS/m"
+FF7_TEST_GUEST_HOLE=$IN_USE run_one $C "$SS/a" 1 "$@";            moved_refused "load the state saved with none where the game's memory moved"
+FF7_TEST_GUEST_HOLE=$IN_USE run_one $C "$SS/m" 1 "$@";            expect "save slot 99 where the game's memory moved" "[savestate] saved slot 99" 'game memory moved to'
+run_one $A "$SS/m" 1 "$@";                                        moved_refused "load that state in the usual layout"
 # after the comparisons: the refusals at the third base too
 run_one $A "$SS/c" 1 "$@";     expect "load slot 99 saved at $C, at $A" "[savestate] loaded slot 99, checksum ok" "${REFUSED[@]}"
 echo
