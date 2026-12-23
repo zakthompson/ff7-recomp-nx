@@ -10,7 +10,8 @@ that use nothing, frames that use the whole buffer, frames that write the buffer
 the update returns must hold the frame's bytes from 0 to the used size. No write (glBufferSubData, or glBufferData on
 a GL buffer that exists) may land in a GL buffer drawn from by any of the 2 frames before: with a GPU at most 2 frames
 behind, the write never waits. GL buffers made are counted (stock bgfx makes 2 per frame that uses a pair) and their
-size is bounded by the sizes used, not the buffers' full size. At the end every GL buffer is deleted and every
+size follows the bytes used: the run starts with small frames only, after which a slot holds less than 1 MB of the 8 MB
+its two buffers could have (and a ring changed to make full-size buffers fails there). At the end every GL buffer is deleted and every
 allocation freed.
 
 Also read from the patch: the knob is checked once per update and the knob-off path is bgfx's own call.
@@ -159,10 +160,21 @@ int main()
     std::vector<Tr> vb, ib;
     for (int i = 0; i < 3; ++i) { vb.push_back(make(6u << 20, GL_ARRAY_BUFFER)); ib.push_back(make(2u << 20, GL_ELEMENT_ARRAY_BUFFER)); }
     uint64_t maxAlive = 0;
+    const int64_t smallUntil = 510;   // the first 500 frames are small ones: what the slots hold after them is the ring's choice
     uint32_t level = 20000;   // the usual frame's vertex bytes: a few tens of KB, changing a little
 
     for (g_frame = 10; g_frame < 3000; ++g_frame)
     {
+        if (g_frame == smallUntil)
+        {
+            // 3 pairs of 3 slots, a vertex and an index buffer each. A slot never shrinks, so this is only measured here:
+            // the biggest frames of the phase below bring slots to their full size
+            uint64_t alive = 0;
+            for (const auto& kv : g_gl) alive += kv.second.bytes.size();
+            EXPECT(g_gl.size() == 3 * 3 * 2, "%zu GL buffers after the small frames: not every slot was used", g_gl.size());
+            EXPECT(alive <= 3ull * 3 * (1u << 20), "%llu bytes of GL buffers after frames of a few tens of KB",
+                   (unsigned long long)alive);
+        }
         ++s_nxBufFrame;   // submit starts
         const int turn = int(g_frame & 1);
         std::vector<int> pairs; pairs.push_back(turn);
@@ -170,7 +182,8 @@ int main()
         std::vector<int> drawn;
         for (int p : pairs)
         {
-            const uint32_t r = rnd() % 1000;
+            uint32_t r = rnd() % 1000;
+            if (g_frame < smallUntil && ( (r >= 150 && r <= 160) || r >= 990) ) r = 500;   // no big frame yet
             if (r < 150) continue;                          // a frame that uses 0 bytes: no update, no draw
             uint32_t nv = level / 2 + rnd() % level, ni = nv / 3;
             if (r < 160) nv = 6u << 20;                     // a frame that uses the whole buffer
@@ -193,9 +206,6 @@ int main()
     EXPECT(g_made * 20 < g_updates, "%llu GL buffers made for %llu updates", (unsigned long long)g_made,
            (unsigned long long)g_updates);
     EXPECT(g_gl.size() <= 3 * 3 * 2, "%zu GL buffers alive", g_gl.size());
-    // the buffers beyond the first 6 MB + 2 MB hold what was used, not the full size: 3 pairs of 3 slots, the biggest
-    // frame (the whole buffer) hit the 3 slots of a pair at most
-    EXPECT(maxAlive <= 3ull * 3 * (8u << 20), "%llu bytes of GL buffers alive at most", (unsigned long long)maxAlive);
 
     for (Tr* set : { vb.data(), ib.data() })
         for (int i = 0; i < 3; ++i)
@@ -249,12 +259,11 @@ def _extract():
     return struct, c[start:end + 4]
 
 
-@pytest.mark.skipif(not (BGFX / "renderer_gl.cpp").exists(), reason="external/bgfx is not set up (tools/setup.sh)")
-def test_transring_keeps_bytes_and_never_writes_a_busy_buffer(tmp_path):
+def _run_ring(tmp_path, struct, code):
+    """The harness over this ring code: (exit code, what it printed)."""
     cxx = shutil.which("clang++") or shutil.which("c++") or shutil.which("g++")
     if not cxx:
         pytest.skip("no host C++ compiler")
-    struct, code = _extract()
     src = tmp_path / "transring.cpp"
     src.write_text(HARNESS.replace("@@STRUCT@@", struct).replace("@@CODE@@", code))
     exe = tmp_path / "transring"
@@ -262,8 +271,24 @@ def test_transring_keeps_bytes_and_never_writes_a_busy_buffer(tmp_path):
                         str(src), "-o", str(exe)], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=600)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert r.stdout.startswith("ok:"), r.stdout
+    return r.returncode, r.stdout + r.stderr
+
+
+@pytest.mark.skipif(not (BGFX / "renderer_gl.cpp").exists(), reason="external/bgfx is not set up (tools/setup.sh)")
+def test_transring_keeps_bytes_and_never_writes_a_busy_buffer(tmp_path):
+    rc, out = _run_ring(tmp_path, *_extract())
+    assert rc == 0, out
+    assert out.startswith("ok:"), out
+
+
+@pytest.mark.skipif(not (BGFX / "renderer_gl.cpp").exists(), reason="external/bgfx is not set up (tools/setup.sh)")
+def test_a_ring_of_full_size_buffers_is_caught(tmp_path):
+    """What the ring is there to avoid: every slot made at the buffer's full size, however little a frame uses."""
+    struct, code = _extract()
+    sized = "bx::min<uint32_t>(_bufSize, bx::alignUp(_need, 1<<18) )"
+    assert code.count(sized) == 1
+    rc, out = _run_ring(tmp_path, struct, code.replace(sized, "_bufSize"))
+    assert rc != 0 and "after frames of a few tens of KB" in out, out
 
 
 @pytest.mark.skipif(not (BGFX / "renderer_gl.cpp").exists(), reason="external/bgfx is not set up (tools/setup.sh)")

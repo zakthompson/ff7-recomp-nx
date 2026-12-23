@@ -6,8 +6,9 @@
 --from starts at the first line matching the regex (inclusive), --to stops at the first line after that which
 matches (exclusive). Per mode it prints windows, frames, p50 and p99 (each the median of the windows'), max, the
 percentage of frames over 25 ms raw, and with movie windows left out (M3-R2: a window whose p50 is 64 to 70 ms is a
-15 fps movie), then PASS or FAIL against the bar of under 1% of frames over 25 ms. Exit 0 if every mode passes,
-1 if one fails, 2 on a usage problem (no frame lines).
+15 fps movie), then PASS or FAIL against the bar of under 1% of frames over 25 ms; a mode with movie windows only has
+nothing to judge and says n/a. Exit 0 if every mode judged passes, 1 if one fails, 2 when there is nothing to judge (no
+frame lines, or movies only).
 """
 import argparse
 import re
@@ -56,7 +57,7 @@ def analyse(lines, start=None, end=None):
             "over": over, "pct_raw": 100.0 * over / frames if frames else 0.0,
             "movie_windows": len(ws) - len(keep), "movie_frames": frames - frames_ex,
             "over_ex": over_ex, "frames_ex": frames_ex,
-            "pct_ex": 100.0 * over_ex / frames_ex if frames_ex else 0.0,
+            "pct_ex": 100.0 * over_ex / frames_ex if frames_ex else None,   # None: movies only
         }
     return out
 
@@ -72,16 +73,23 @@ def main(argv=None):
     if not res:
         print("frame_report: no frame lines in the selected range", file=sys.stderr)
         return 2
-    ok = True
+    ok, judged = True, 0
     for mode in sorted(res):
         r = res[mode]
-        passed = r["pct_ex"] < BAR_PCT
-        ok = ok and passed
+        if r["pct_ex"] is None:
+            verdict = f"nothing left  n/a (bar < {BAR_PCT:g}%)"
+        else:
+            passed = r["pct_ex"] < BAR_PCT
+            ok, judged = ok and passed, judged + 1
+            verdict = (f"{r['over_ex']}/{r['frames_ex']} = {r['pct_ex']:.2f}%  {'PASS' if passed else 'FAIL'} "
+                       f"(bar < {BAR_PCT:g}%)")
         print(f"mode {mode}: {r['windows']} windows, {r['frames']} frames, p50 {r['p50']:.1f} ms, p99 {r['p99']:.2f} ms, "
               f"max {r['max']:.1f} ms")
         print(f"  over 25 ms: {r['over']} ({r['pct_raw']:.2f}% raw); movie windows left out: {r['movie_windows']} "
-              f"({r['movie_frames']} frames) -> {r['over_ex']}/{r['frames_ex']} = {r['pct_ex']:.2f}%  "
-              f"{'PASS' if passed else 'FAIL'} (bar < {BAR_PCT:g}%)")
+              f"({r['movie_frames']} frames) -> {verdict}")
+    if not judged:
+        print("frame_report: movie windows only: nothing to judge", file=sys.stderr)
+        return 2
     return 0 if ok else 1
 
 

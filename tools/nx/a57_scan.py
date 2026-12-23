@@ -10,7 +10,10 @@ instruction. The plan's first command grepped whole lines, so swprintf counted a
 instructions a compiler or a hand-written kernel can emit at EL0: LSE (cas*, casp*, ld<op>*, swp* and the st<op>*
 aliases), RDMA, LOR, RCpc (ldapr*, ldapur*, stlur*), dot product and i8mm, BF16, FCMA, JSCVT, FHM, SHA3/SHA512/SM3/SM4,
 pointer authentication outside the hint space (paciasp and the other hints are NOPs on the A57), FlagM, FRINTTS and MTE,
-and any SVE/SME code (an operand naming a z register). ARMv8.0's exclusives and acquire/release (ldxr, ldaxr, ldar,
+and any SVE/SME code (an operand naming a z register). Not covered, so a 0 says nothing about them: FP16 (the half
+precision forms of fadd and the like share their mnemonics with ARMv8.0's), SB, MOPS (cpy*, set*), LS64 (ld64b, st64b*),
+CSSC (abs, cnt, ctz, smax and umax on w and x registers) and WFxT (wfet, wfit). The compiler's -march=armv8-a+crc+crypto
+keeps all of them out of the code we compile; only assembly and a prebuilt library could bring one. ARMv8.0's exclusives and acquire/release (ldxr, ldaxr, ldar,
 stlr) are the A57's own.
 
 stdout's first line is the count. Each hit goes to stderr with its address, its function and the instruction (the

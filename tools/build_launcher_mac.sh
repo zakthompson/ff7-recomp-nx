@@ -108,11 +108,13 @@ add_executable(ff7-launcher-mac ${_core} "${R}/src/nx/nx_files.c"
 target_include_directories(ff7-launcher-mac PRIVATE "${R}/src/launcher/core" "${R}/src/launcher" "${R}/src/launcher/ui"
   "${R}/src/mods" "${R}/src/host" "${R}/src/nx" "${R}/external/deps/pugixml/src" "${R}/external/deps" "${OGG_GEN}"
   "${OGG}/include" "${R}/external/deps/vorbis/include")
-# -Wno-deprecated-literal-operator: borealis' i18n.hpp:95 (`operator"" _i18n`) trips Apple clang's -Werror (Task 14's one
-# attempt, docs/NX_NOTES.md); added after that attempt and not yet run
+# -Wno-deprecated-literal-operator: borealis' i18n.hpp:95 (`operator"" _i18n`) trips Apple clang's -Werror
+# (docs/NX_NOTES.md, "M4b launcher: the Mac desktop build")
 target_compile_options(ff7-launcher-mac PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Werror -Wno-deprecated-literal-operator> -g -O1)
 find_package(CURL REQUIRED)
-target_link_libraries(ff7-launcher-mac PRIVATE borealis m_un7zdeps m_mods m_pugixml m_oggvorbis CURL::libcurl z)
+target_link_libraries(ff7-launcher-mac PRIVATE borealis m_un7zdeps m_mods m_pugixml m_oggvorbis CURL::libcurl z
+  "-framework CoreWLAN")   # CWWiFiClient, in borealis' desktop platform: its CMakeLists adds this only when
+                           # CMAKE_OSX_DEPLOYMENT_TARGET is set, and here it is not
 CMAKE
 
 cmake -S "$O/src" -B "$O/b" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DFF7_ROOT="$ROOT" -DOGG_GEN="$O/ogg_include" \

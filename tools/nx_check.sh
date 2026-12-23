@@ -9,9 +9,11 @@
 #                     tests/nx/test_setup_guard.sh (setup.sh's unexported-work guard, scratch repos),
 #                     tests/nx/test_launcher_xml.sh (the launcher's XML names against the romfs's sources),
 #                     tools/ffnx_cast_census.sh (FFNx's casts at or under config/ffnx_cast_baseline.txt),
+#                     build_headless_mac_ffnx: tools/build_headless_mac.sh --ffnx (only what changed is compiled again), so that
+#                     the steps below run on this tree's sources and never on an older build; when it fails they do not run:
 #                     sdl_names: tests/nx/test_sdl_names.sh (M4b-R3: the FFNx headless build's libffnx.a defines and
 #                     references no SDL_* symbol),
-#                     m3_field: tools/run_headless_mac.sh --ffnx --m3 field (needs the FFNx headless build, game/, build/shaders),
+#                     m3_field: tools/run_headless_mac.sh --ffnx --m3 field (needs game/, build/shaders),
 #                     world_native: the headless build's ff7_world_native_test (the native world map terrain against the lift),
 #                     field_native: its ff7_field_native_test (the native field tiles against the lift, on the install's own fields),
 #                     matrix_native: its ff7_matrix_native_test (the engine's native matrix functions against the lift),
@@ -33,19 +35,26 @@
 #                     the OpenGL ES shaders, deko3d; its gate scans runtime.o for ARMv8.1+ instructions),
 #                     the builder end to end (tools/nx/builder_e2e.sh: the kit's newest zip, the real FF7 install at
 #                     $FF7_INSTALL, a full guest compile, twice), then on the Switch 1 kit (builder_e2e.sh --console
-#                     switch1: build/builder-e2e-switch1, the A57 scan of the ELF), tools/build_headless_mac.sh --ffnx and
+#                     switch1: build/builder-e2e-switch1, the A57 scan of the ELF),
 #                     tools/run_headless_mac.sh --ffnx --all-bases (boot to the title through FFNx), and the save-state
 #                     scripts: tools/run_headless_mac.sh --m3 savestate and --m3 savestate_resume (M3 Task 6) and
 #                     --m3 savestate_lang (M4b-R45: states from the other language refused, both ways), then
 #                     tools/build_headless_mac.sh --ffmpeg and the FFmpeg movie scripts (--ffmpeg --m3 savestate_movie
-#                     and movie_quit; skipped with the reason when build/ffmpeg-mac is missing)
+#                     and movie_quit; SKIPPED with the reason when build/ffmpeg-mac is missing), then the world map scripts
+#                     --m3 worldmap, worldmap_return and worldmap_battle on the save FF7_WORLDMAP_SAVE names (its slot 1 starts
+#                     on the world map), and worldmap and worldmap_return again with the mod profile FF7_WORLDMAP_PROFILE names
+#                     (a mod with an external world mesh: the only runs over the kept, joined and culled mesh). No save and no
+#                     mod is in this repository: without them the steps are SKIPPED, with the reason. Give both in the
+#                     environment, not in tools/env.local.sh (which every script reads again: the stock runs would get the mod)
+# A SKIPPED step is no failure, but it is not counted as passed: the last line gives both numbers, and the tests that
+# pytest skipped are listed under its step.
 # Prerequisites, checked first (missing ones are listed and nothing runs, exit 2): bash, the
 # repo venv's python ($FF7_NX_STORE/venv/bin/python3, as $PY from tools/env.sh; not a system
 # fallback) with pytest, a running Docker (flat-memory runs in
-# gcc:14), cmake + ninja, game/ff7_en.exe. --full also: devkitPro at $DEVKITPRO (default /opt/devkitpro) with
+# gcc:14), cmake + ninja, game/ff7_en.exe, generated/recomp (the in-tree lift, which the headless build compiles and
+# builder_e2e compares with: bash tools/lift_local.sh "$FF7_INSTALL"). --full also: devkitPro at $DEVKITPRO (default /opt/devkitpro) with
 # devkitA64, libounce (the Switch 2 builds and the kit) and libnx (the Switch 1 core), the FF7 Steam install at
-# $FF7_INSTALL (no default: the environment or tools/env.local.sh; builder_e2e builds from it) and generated/recomp (the in-tree lift
-# builder_e2e compares with: bash tools/lift_local.sh "$FF7_INSTALL").
+# $FF7_INSTALL (no default: the environment or tools/env.local.sh; builder_e2e builds from it).
 # FF7_NX_STORE (the store, whose venv is $PY) has no default either: tools/env.local.sh (copy
 # tools/env.local.sh.example) or the environment.
 # Each step's output goes to logs/nx_check-<time>/<step>.log; a failed step prints its tail.
@@ -75,11 +84,12 @@ if ! command -v docker >/dev/null; then missing+=("docker: not on PATH (flat-mem
 elif ! docker info >/dev/null 2>&1; then missing+=("docker: the daemon is not running (start Docker Desktop)"); fi
 # cmake + ninja: every tier (the fast tier's ffnx_census configures the FFNx build)
 command -v cmake >/dev/null && command -v ninja >/dev/null || missing+=("cmake/ninja: not on PATH (brew install cmake ninja)")
-# m3_field (fast and full): the FFNx headless build and what its run reads
+# the FFNx headless build and what its runs read (fast and full)
 [ -f "$ROOT/game/ff7_en.exe" ] || missing+=("game/ff7_en.exe: missing (see game/README.md; the m3_field step runs the game)")
 [ -f "$ROOT/game/data/field/flevel.lgp" ] || missing+=("game/data/field/flevel.lgp: missing (tools/import_game.py links game/data; the movie_skip step reads it)")
 [ -f "$ROOT/build/shaders/FFNx.flat.vk.frag" ] || missing+=("build/shaders: missing (bash tools/compile_shaders.sh; the m3_field step's FFNx run reads it)")
-[ -x "$ROOT/build/headless-mac-ffnx/ff7_headless" ] || missing+=("build/headless-mac-ffnx/ff7_headless: not built (bash tools/build_headless_mac.sh --ffnx; the m3_field step runs it)")
+[ -f "$ROOT/generated/recomp/recomp_dispatch.c" ] \
+  || missing+=("generated/recomp: no in-tree lift (bash tools/lift_local.sh \"${FF7_INSTALL:-<the FF7 Steam install>}\"; the headless build compiles it)")
 if [ "$TIER" = full ]; then
   _dkp="${DEVKITPRO:-/opt/devkitpro}"
   [ -x "$_dkp/devkitA64/bin/aarch64-none-elf-gcc" ] && [ -f "$_dkp/libounce/cmake/Switch2.cmake" ] \
@@ -89,8 +99,6 @@ if [ "$TIER" = full ]; then
   _ff7="${FF7_INSTALL:-}"
   if [ -z "$_ff7" ]; then missing+=("FF7_INSTALL: not set (the FF7 Steam install: tools/env.local.sh or the environment; builder_e2e builds from it)")
   elif [ ! -d "$_ff7" ]; then missing+=("FF7_INSTALL: no FF7 Steam install at $_ff7 (builder_e2e builds from it)"); fi
-  [ -f "$ROOT/generated/recomp/recomp_dispatch.c" ] \
-    || missing+=("generated/recomp: no in-tree lift (bash tools/lift_local.sh \"$_ff7\"; builder_e2e compares with it)")
 fi
 if [ ${#missing[@]} -ne 0 ]; then
   echo "[nx_check] missing prerequisites ($TIER):" >&2
@@ -107,7 +115,7 @@ LOGS="$ROOT/logs/nx_check-$(date '+%Y%m%d-%H%M%S')"
 mkdir -p "$LOGS"
 echo "[nx_check] tier $TIER; logs in $LOGS"
 
-NAMES=(); RESULTS=(); TIMES=()
+NAMES=(); RESULTS=(); TIMES=(); PYTEST_SKIPS=""
 # step NAME CMD...: run CMD from the repo root, output to $LOGS/NAME.log; record the result.
 step() {
   local name="$1"; shift
@@ -124,6 +132,8 @@ step() {
     tail -n 20 "$log" | sed 's/^/    | /'
   fi
 }
+# skipped NAME WHY: a step left out because something it needs is not on this machine (no failure, and not a pass).
+skipped() { NAMES+=("$1"); RESULTS+=("SKIPPED ($2)"); TIMES+=("-"); echo "[nx_check] == $1: SKIPPED ($2)"; }
 # skip NAME WHY: a step that could not run because an earlier one failed (counts as a failure).
 skip() { NAMES+=("$1"); RESULTS+=("FAIL (not run: $2)"); TIMES+=("-"); echo "[nx_check] == $1: not run ($2)"; }
 passed() { local i; for i in "${!NAMES[@]}"; do [ "${NAMES[$i]}" = "$1" ] && [ "${RESULTS[$i]}" = PASS ] && return 0; done; return 1; }
@@ -138,7 +148,9 @@ while IFS= read -r f; do PORT_FILES+=("$f"); done < <(cd "$ROOT" && find src/ffn
 LINT_PATHS=(external/pcrecomp/runtime/win32hle external/pcrecomp/runtime/recomp32
             src/hle src/host src/mods src/interp src/ffnx_bridge external/FFNx/src src/nx "${PORT_FILES[@]}")
 step lint            "$PY" tools/lint_guest_casts.py "${LINT_PATHS[@]}"
-step pytest          "$PY" -m pytest -q tests/lint tests/nx tests/builder tests/release tests/launcher
+step pytest          "$PY" -m pytest -q -rs tests/lint tests/nx tests/builder tests/release tests/launcher
+grep '^SKIPPED \[' "$LOGS/pytest.log" | sed 's/^/    | /'
+PYTEST_SKIPS="$(sed -nE 's/^.*[ ,]([0-9]+) skipped.* in [0-9.]+s.*$/\1/p' "$LOGS/pytest.log" | tail -n 1)"
 step test_guest_mem  bash tools/test_guest_mem.sh
 step test_paths      bash tools/test_paths.sh
 step test_nx_pure    bash tools/test_nx_pure.sh
@@ -152,20 +164,28 @@ step setup_guard     bash tests/nx/test_setup_guard.sh
 # M4b Task 2 (Q-M4b-3 try 1): every XML the launcher loads exists where borealis reads it (romfs:/xml/<name>)
 step launcher_xml    bash tests/nx/test_launcher_xml.sh
 step ffnx_census     bash tools/ffnx_cast_census.sh
-# M4b-R3 (final review M3): libffnx.a defines and references no SDL_* symbol (the FFNx headless build's; the NRO's is
-# checked by build_switch2.sh --game)
-step sdl_names       bash tests/nx/test_sdl_names.sh
-# M3 Task 5: new game to the first field through FFNx (one base); needs game/, build/shaders and the FFNx headless build
-step m3_field        bash tools/run_headless_mac.sh --ffnx --m3 field
-# S1c Task 22: the native world map terrain (src/host/ff7_world_native.c) against the lifted functions, on the game's own
-# image and the blocks of its three maps: every output byte, the code checks and their variants, the knob
-step world_native    "$ROOT/build/headless-mac-ffnx/ff7_world_native_test" "$ROOT/game"
-# S1c Task 34: the native field tiles (src/host/ff7_field_native.c) in the same way, on the tiles of every field in flevel.lgp
-step field_native    "$ROOT/build/headless-mac-ffnx/ff7_field_native_test" "$ROOT/game"
-# S1c Task 35: the engine's native matrix functions (src/host/ff7_matrix_native.c) in the same way, on random matrices and bones
-step matrix_native   "$ROOT/build/headless-mac-ffnx/ff7_matrix_native_test" "$ROOT/game"
-# the day/night clock (FFNx time.cpp, patches/ffnx/nx-0020): a time cycle config's addresses are guest VAs (Echo-S crashed at Play)
-step time_cycle      bash tools/run_headless_mac.sh --ffnx --time-cycle
+# The FFNx headless build, always: the steps below prove things about src/ (the native functions equal the lifted ones to
+# the bit), so they run on what is in src/ now
+ON_FFNX_BUILD=(sdl_names m3_field world_native field_native matrix_native time_cycle)
+step build_headless_mac_ffnx bash tools/build_headless_mac.sh --ffnx
+if passed build_headless_mac_ffnx; then
+  # M4b-R3 (final review M3): libffnx.a defines and references no SDL_* symbol (the FFNx headless build's; the NRO's is
+  # checked by build_switch2.sh --game)
+  step sdl_names       bash tests/nx/test_sdl_names.sh
+  # M3 Task 5: new game to the first field through FFNx (one base); needs game/ and build/shaders
+  step m3_field        bash tools/run_headless_mac.sh --ffnx --m3 field
+  # S1c Task 22: the native world map terrain (src/host/ff7_world_native.c) against the lifted functions, on the game's own
+  # image and the blocks of its three maps: every output byte, the code checks and their variants, the knob
+  step world_native    "$ROOT/build/headless-mac-ffnx/ff7_world_native_test" "$ROOT/game"
+  # S1c Task 34: the native field tiles (src/host/ff7_field_native.c) in the same way, on the tiles of every field in flevel.lgp
+  step field_native    "$ROOT/build/headless-mac-ffnx/ff7_field_native_test" "$ROOT/game"
+  # S1c Task 35: the engine's native matrix functions (src/host/ff7_matrix_native.c) in the same way, on random matrices and bones
+  step matrix_native   "$ROOT/build/headless-mac-ffnx/ff7_matrix_native_test" "$ROOT/game"
+  # the day/night clock (FFNx time.cpp, patches/ffnx/nx-0020): a time cycle config's addresses are guest VAs (Echo-S crashed at Play)
+  step time_cycle      bash tools/run_headless_mac.sh --ffnx --time-cycle
+else
+  for s in "${ON_FFNX_BUILD[@]}"; do skip "$s" "build_headless_mac_ffnx failed"; done
+fi
 # upstream 2.0.13 (#107): a skipped field movie must not soft-lock a script waiting for a movie frame (needs game/)
 step movie_skip      "$PY" -I tests/movie_skip/movie_skip_test.py game/data/field/flevel.lgp
 if [ "$TIER" = full ]; then
@@ -202,7 +222,6 @@ if [ "$TIER" = full ]; then
   # S1b Task 7: the builder end to end on the Switch 1 kit (--console switch1: build/builder-e2e-switch1, the A57 scan)
   if passed kit_switch1; then step builder_e2e_switch1 bash tools/nx/builder_e2e.sh --console switch1
   else skip builder_e2e_switch1 "kit_switch1 failed"; fi
-  step build_headless_mac_ffnx bash tools/build_headless_mac.sh --ffnx
   if passed build_headless_mac_ffnx; then step run_headless_mac_ffnx bash tools/run_headless_mac.sh --ffnx --all-bases
   else skip run_headless_mac_ffnx "build_headless_mac_ffnx failed"; fi
   # M3 Task 6: save, walk, load in the field; and the cross-launch pair (FF7_QUICKBOOT="resume 1")
@@ -230,20 +249,40 @@ if [ "$TIER" = full ]; then
     fi
   else
     for s in build_headless_mac_ffmpeg movie_savestate movie_quit; do
-      NAMES+=("$s"); RESULTS+=("SKIPPED (build/ffmpeg-mac missing: bash tools/build_ffmpeg_switch2.sh --mac)"); TIMES+=("-")
-      echo "[nx_check] == $s: skipped (build/ffmpeg-mac missing: bash tools/build_ffmpeg_switch2.sh --mac)"
+      skipped "$s" "build/ffmpeg-mac missing: bash tools/build_ffmpeg_switch2.sh --mac"
+    done
+  fi
+  # The world map (S1c Tasks 19, 28, 35): the game's own map, then a mod's external mesh with the FFNx options the
+  # launcher would give it. The save and the mod are the caller's (see the header).
+  WM_STOCK=(worldmap worldmap_return worldmap_battle); WM_MESH=(worldmap worldmap_return)
+  wm_all() { for s in "${WM_STOCK[@]}"; do "$1" "$s" "$2"; done; for s in "${WM_MESH[@]}"; do "$1" "${s}_mesh" "$2"; done; }
+  if [ -z "${FF7_WORLDMAP_SAVE:-}" ]; then wm_all skipped "FF7_WORLDMAP_SAVE not set: a save file whose slot 1 starts on the world map"
+  elif ! passed build_headless_mac_ffnx; then wm_all skip "build_headless_mac_ffnx failed"
+  else
+    for s in "${WM_STOCK[@]}"; do
+      step "$s" env -u FF7_WORLDMAP_PROFILE FF7_RUN_TIMEOUT=1200 bash tools/run_headless_mac.sh --m3 "$s"
+    done
+    for s in "${WM_MESH[@]}"; do
+      if [ -z "${FF7_WORLDMAP_PROFILE:-}" ]; then skipped "${s}_mesh" "FF7_WORLDMAP_PROFILE not set: the profile.xml of a mod with a world mesh"
+      else
+        step "${s}_mesh" env FF7_RUN_TIMEOUT=1200 FF7_FFNX_TOML_SET="enable_worldmap_external_mesh=true;enable_analogue_controls=true" \
+          bash tools/run_headless_mac.sh --m3 "$s"
+      fi
     done
   fi
 fi
 
-fails=0
+fails=0; skips=0
 echo
 echo "[nx_check] $TIER results (logs in $LOGS):"
 printf '  %-28s %-8s %s\n' STEP TIME RESULT
 for i in "${!NAMES[@]}"; do
   printf '  %-28s %-8s %s\n' "${NAMES[$i]}" "${TIMES[$i]}" "${RESULTS[$i]}"
-  case "${RESULTS[$i]}" in PASS|SKIPPED*) ;; *) fails=$((fails + 1)) ;; esac
+  case "${RESULTS[$i]}" in PASS) ;; SKIPPED*) skips=$((skips + 1)) ;; *) fails=$((fails + 1)) ;; esac
 done
-if [ "$fails" = 0 ]; then echo "[nx_check] $TIER: all ${#NAMES[@]} steps passed"; exit 0; fi
-echo "[nx_check] $TIER: $fails of ${#NAMES[@]} steps FAILED"
-exit 1
+n=${#NAMES[@]}; note=""
+[ -z "$PYTEST_SKIPS" ] || note=" (pytest: $PYTEST_SKIPS skipped, listed above)"
+if [ "$fails" != 0 ]; then echo "[nx_check] $TIER: $fails of $n steps FAILED, $skips SKIPPED$note"; exit 1; fi
+if [ "$skips" != 0 ]; then echo "[nx_check] $TIER: $((n - skips)) of $n steps passed, $skips SKIPPED (see the table)$note"
+else echo "[nx_check] $TIER: all $n steps passed$note"; fi
+exit 0

@@ -96,3 +96,23 @@ def test_no_frame_lines_is_an_error():
     p = run(SAMPLE, "--from", r"no such line")
     assert p.returncode == 2
     assert "no frame lines" in p.stderr
+
+
+def test_a_mode_with_only_movie_windows_is_not_a_pass(tmp_path):
+    """Nothing is left to judge without the movie windows: "n/a", and the mode counts neither for nor against."""
+    frame = "nx: frames: mode {} n {} p50 {}ms p99 {}ms max {}ms >25ms {} (x)\n"
+    movie, field = frame.format(3, 75, 66.7, 68.0, 70.0, 75), frame.format(1, 300, 16.7, 17.0, 20.0, 0)
+    log = tmp_path / "nx.log"
+    log.write_text(movie + field)
+    p = run(str(log))
+    assert p.returncode == 0
+    shown = {ln.split(":")[0]: rest for ln, rest in zip(p.stdout.splitlines()[::2], p.stdout.splitlines()[1::2])}
+    assert "PASS" in shown["mode 1"]
+    assert "n/a" in shown["mode 3"] and "PASS" not in shown["mode 3"] and "0/0" not in shown["mode 3"]
+    # a log with nothing but movies judged nothing: no pass
+    log.write_text(movie)
+    p = run(str(log))
+    assert p.returncode == 2 and "nothing to judge" in p.stderr
+    # and a failing mode still fails beside it
+    log.write_text(movie + frame.format(1, 300, 16.7, 30.0, 40.0, 30))
+    assert run(str(log)).returncode == 1
