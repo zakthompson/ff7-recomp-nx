@@ -1,0 +1,39 @@
+diff --git a/src/image/image.cpp b/src/image/image.cpp
+index cf6da21d..29f94cdd 100644
+--- a/src/image/image.cpp
++++ b/src/image/image.cpp
+@@ -359,9 +359,22 @@ bimg::ImageContainer *loadImageContainer(bx::AllocatorI *allocator, const char *
+ 
+     if (Renderer::doesItFitInMemory(filesize + 1))
+     {
+-        buffer = (char*)driver_malloc(filesize + 1);
+-        fseek(file, 0, SEEK_SET);
+-        fread(buffer, filesize, 1, file);
++        // FF7Recomp nx-0038: the program's own memory. driver_malloc is the game's, whose arena keeps what it once took, and a
++        // texture file of a mod can be larger than all the game has in it. Freed below, once parsed: imageParse copies
++        const bool sized = filesize != 0 && filesize != size_t(-1);   // empty, or ftell failed
++        if (sized) buffer = (char*)malloc(filesize + 1);
++        if (sized && buffer == nullptr) ffnx_error("%s: no memory for the %zu bytes of %s\n", __func__, filesize, filename);
++        if (buffer != nullptr)
++        {
++            buffer[filesize] = 0;
++            fseek(file, 0, SEEK_SET);
++        }
++        if (!sized || (buffer != nullptr && fread(buffer, filesize, 1, file) != 1))
++        {
++            ffnx_error("%s: %s is empty or could not be read\n", __func__, filename);
++            free(buffer);
++            buffer = nullptr;
++        }
+     }
+ 
+     fclose(file);
+@@ -373,7 +386,7 @@ bimg::ImageContainer *loadImageContainer(bx::AllocatorI *allocator, const char *
+ 
+     bimg::ImageContainer* img = bimg::imageParse(allocator, buffer, filesize + 1, targetFormat);
+ 
+-    driver_free(buffer);
++    free(buffer);
+ 
+     return img;
+ }
