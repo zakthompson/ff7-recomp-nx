@@ -89,10 +89,15 @@ ALLOWED = {
     "src/nx/nx_log.c:keep_long_log": (5, OUTSIDE + ": logs/nx.log -> nx.prev.log, the one before by way of nx.prev2.log"),
     "src/nx/nx_log.c:nx_log_init": (6, OUTSIDE + ": the card's ff7-recomp-nx/{,config,mods,logs} folders, logs/nx.log, "
                                         "logs/running"),
-    "src/nx/nx_log.c:nx_log_redirect_stdio": (2, OUTSIDE + ": logs/ff7.log -> ff7.prev.log"),
+    "src/nx/nx_log.c:nx_log_redirect_stdio": (3, OUTSIDE + ": logs/ff7.log -> ff7.prev.log, a line added to logs/running"),
     "src/nx/nx_boot_stage.c:nx_boot_stage": (1, OUTSIDE + ": logs/boot_stage.txt"),
     "src/nx/nx_boot_stage.c:nx_boot_trail_log": (1, OUTSIDE + ": logs/boot_stage.txt"),
-    "src/nx/nx_startup.c:report_crash_since": (1, OUTSIDE + ": logs/crash.txt"),
+    "src/nx/nx_startup.c:write_crash_report": (1, OUTSIDE + ": logs/crash.txt"),
+    "src/nx/nx_startup.c:copy_file": (2, OUTSIDE + ": logs/ff7.crash.log, ff7.closed.log, trail.crash.txt, trail.closed.txt"),
+    "src/nx/nx_startup.c:report_previous_crash": (1, OUTSIDE + ": logs/trail.txt, once kept"),
+    "src/host/ff7_trail.c:ff7_trail_write": (1, OUTSIDE + ": logs/trail.txt (off the Switch FF7_TRAIL_PATH, or the working "
+                                                 "folder: a file no part of the game asks for)"),
+    "src/host/ff7_trail.c:ff7_trail_finish": (1, OUTSIDE + ": the same file, removed at the teardown"),
     "src/nx/nx_main.c:test_crash_check": (1, OUTSIDE + ": config/test_crash_once.txt"),
     "src/nx/nx_main.c:consume_nextload": (1, OUTSIDE + ": logs/nextload.txt"),
     "src/nx/nx_main.c:main": (1, "game/save made before the game thread starts: before the index exists (made in "
