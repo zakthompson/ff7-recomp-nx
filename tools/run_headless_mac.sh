@@ -70,8 +70,11 @@
 #   "movie_quit" runs the teardown while the opening plays and must log "[ffnx] teardown: a movie was still open" and no
 #   movie open after it.
 #   "worldmap_return" (S1c Task 28): the same save; the map is entered 15 more times by the game's own ways (a town, a
-#   battle, a save state, a later story step, the snow map), about 8 minutes: set FF7_RUN_TIMEOUT=900. With a mod's world
-#   mesh (FF7_WORLDMESH_KEEP) it must be loaded 5 times and used again 11 times (FF7_WORLDMAP_LOADS=5/11).
+#   battle, a save state, a later story step, the snow map), about 8 minutes: set FF7_RUN_TIMEOUT=1200. With a mod's world
+#   mesh (FF7_WORLDMESH_KEEP) it must be loaded 5 times and used again 11 times (FF7_WORLDMAP_LOADS=5/11); with a mod
+#   profile and no mesh loaded at all it fails, as "worldmap" does with the mesh turned on in FFNx.toml
+#   (FF7_WORLDMAP_LOADS=0/0: a profile without a world mesh is meant).
+#   The battle enhancement is on, as in worldmap_battle.
 #   FF7_TEST_HEAP_MB=N plays a heap of N MB, 150 less from the battle on.
 #   "worldmap" (S1c Task 19): FF7_QUICKBOOT=continue with the save file FF7_WORLDMAP_SAVE names, whose slot 1 starts on
 #   the world map: the map is reached, the player walks, the camera turns all the way round twice, the menu opens and closes
@@ -197,7 +200,8 @@ make_run_dir() {
     GAME_DIR="$RUN_ROOT/game"; mkdir "$GAME_DIR" "$GAME_DIR/save"
     cp "$FF7_WORLDMAP_SAVE" "$GAME_DIR/save/save00.ff7"
     echo "encounters=off" > "$RUN_ROOT/boosters.txt"
-    [ "$M3" != worldmap_battle ] || echo "battle=on" >> "$RUN_ROOT/boosters.txt"
+    # the scripts that fight: the party wins whatever it meets (a lost battle ends on the game over screen, for good)
+    case "$M3" in worldmap_battle|worldmap_return) echo "battle=on" >> "$RUN_ROOT/boosters.txt" ;; esac
     # the install's key bindings (beside its data folder, as staged on the console): without them the D-pad moves nobody
     local input; input="$(cd -P "$ROOT/game/data/.." && pwd)/ff7input.cfg"
     [ -f "$input" ] || { echo "error: worldmap: no ff7input.cfg beside the install's data folder" >&2; exit 1; }
@@ -480,6 +484,11 @@ check_m3() {
     if [ -n "${FF7_WORLDMAP_PROFILE:-}" ]; then
       grep -qE '^\[mods\] .* [0-9.]+: ' "$LOG" || why+=("no mod was loaded")
       ! grep -qF '[mods] skipped' "$LOG" || why+=("a mod was skipped")
+      # the mesh that the run is for must be there: without it the checks of its counts have nothing to look at
+      if { [ "$M3" = worldmap_return ] || grep -qx 'enable_worldmap_external_mesh = true' "$GAME_DIR/FFNx.toml"; } \
+         && [ "${FF7_WORLDMAP_LOADS:-}" != 0/0 ] && ! grep -qE 'FF7_WORLDMESH_KEEP(=0|: loaded: )' "${LOG%.log}.FFNx.log"; then
+        why+=("a mod profile was given and no external world mesh was loaded (is enable_worldmap_external_mesh=true in FF7_FFNX_TOML_SET?)")
+      fi
     fi
     grep -E '^\[m3-test\] world map: |^\[boosters\] defaults' "$LOG" | sed 's/^/[run_headless_mac]   /'
     { grep -oE '^nx: perf: mode 2 n .*\| (wmesh|terrain) .*' "$LOG" | sed -E 's/^(nx: perf: mode 2 n [^|]*).*\| present [^|]*\| (.*)$/\1| \2/;s/^/[run_headless_mac]   /'; } || true

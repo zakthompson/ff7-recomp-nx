@@ -1227,10 +1227,15 @@ int wv_menu() { g_way = "the menu"; return 1; }
 int wv_state() { g_way = "a save state"; return ss_load(); }
 int wv_menu_save() { ff7_savestate_request(0, "2"); return 1; }   // the menu lies over the map, which is not left
 int wv_menu_state() { g_way = "a save state of the menu"; ff7_savestate_request(1, "2"); return 1; }
+// The legs are short: the walk counts towards the next battle all the same, and the battle leaves the player a few hundred
+// units from where the fight began. Four seconds each way left him thousands of units off, from where up misses the town.
+constexpr long long FIGHT_LEG_MS = 250;
+constexpr int WM_BACK = 120, WM_LOST = 6000;     // units: near enough to where the fight began (a step is 30), and never this far
+vector4<int> g_fight_from;                       // where the fight began
 int wv_fight() {   // left and right with random battles on, until one starts
     const uint32_t mode = driver_mode();
     const long long t = now_ms();
-    if (!g_wm_t0) { g_wm_t0 = t; g_way = "a battle"; gamehacks.companionSetBattles(true); }
+    if (!g_wm_t0) { g_wm_t0 = t; g_fight_from = *wm_pos(); g_way = "a battle"; gamehacks.companionSetBattles(true); }
     if (mode == MODE_SWIRL || mode == MODE_BATTLE) {
         ff7_platform_pad_inject(0);
         g_wm_t0 = 0;
@@ -1242,8 +1247,28 @@ int wv_fight() {   // left and right with random battles on, until one starts
         }
         return 1;
     }
-    ff7_platform_pad_inject((t - g_wm_t0) % 8000 < 4000 ? 0x0004 : 0x0008);
+    ff7_platform_pad_inject((t - g_wm_t0) % (2 * FIGHT_LEG_MS) < FIGHT_LEG_MS ? 0x0004 : 0x0008);
     return 0;
+}
+int wv_walk_back() {   // to where the fight began, by the coordinates: right is where x grows (the map is seen from the south)
+    if (!wm_on_map("while walking back")) return -1;
+    const vector4<int> *p = wm_pos();
+    const int dx = g_fight_from.x - p->x, dz = g_fight_from.z - p->z;
+    static int start;
+    if (!g_wm_t0) { g_wm_t0 = now_ms(); start = dx; }
+    if (std::abs(dx) > WM_LOST || std::abs(dz) > WM_LOST) {
+        ff7_platform_pad_inject(0);
+        std::fprintf(stderr, "[m3-test] world map: (%d, %d) from where the fight began, and not on the way back\n", -dx, -dz);
+        return -1;
+    }
+    if (std::abs(dx) > WM_BACK || std::abs(dz) > WM_BACK) {
+        ff7_platform_pad_inject(std::abs(dx) > WM_BACK ? (dx > 0 ? 0x0008 : 0x0004) : (dz > 0 ? 0x0002 : 0x0001));
+        return 0;
+    }
+    ff7_platform_pad_inject(0);
+    g_wm_t0 = 0;
+    std::fprintf(stderr, "[m3-test] world map: walked back %d units, to (%d, %d) from where the fight began\n", start, -dx, -dz);
+    return 1;
 }
 int wv_win() {   // OK through the battle and its spoils
     if (driver_mode() == MODE_WORLDMAP) {
@@ -1276,7 +1301,7 @@ const Step WORLDMAP_RETURN[] = {
     {Op::call, 0, 40000, wm_menu_closed, nullptr}, WV_MAP,
     WV_TOWN(wv_state),
     WV_TOWN(wv_out),
-    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::call, 0, 180000, wv_win, nullptr}, WV_MAP,
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::call, 0, 180000, wv_win, nullptr}, WV_MAP, {Op::call, 0, 20000, wv_walk_back, nullptr},
     WV_TOWN(wv_out), WV_TOWN(wv_out), WV_TOWN(wv_out_moment), WV_TOWN(wv_out), WV_TOWN(wv_out), WV_TOWN(wv_out),
     WV_TOWN(wv_out_later), WV_TOWN(wv_out),
     {Op::call, 0, CALL_MS, wv_state, nullptr}, WV_MAP,          // the earlier story step's state, loaded on the map itself
