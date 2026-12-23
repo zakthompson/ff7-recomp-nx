@@ -110,8 +110,10 @@ u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
  * stream another thread is inside (no wait on a thread that may never let go). If the fault came from inside stdio on
  * this thread (its lock is recursive, so the try succeeds), the flush may fault again; the nx.log line is written by
  * then, and the process was ending anyway. */
+extern void nx_freeze_stop(const char *why) __attribute__((weak));   /* nx_freeze.c, the game NRO only */
 void __libnx_exception_handler(ThreadExceptionDump *ctx)
 {
+    if (nx_freeze_stop) nx_freeze_stop("a crash");   /* first: a thread the watcher had just paused may hold the log's lock */
     nx_log_play(0);   /* a flag: the line below is synced at once, with what play had left */
     nx_logf("nx: EXCEPTION desc 0x%x pc 0x%" PRIx64 " lr 0x%" PRIx64 " far 0x%" PRIx64 " esr 0x%x", ctx->error_desc,
             (uint64_t)ctx->pc.x, (uint64_t)ctx->lr.x, (uint64_t)ctx->far.x, ctx->esr);

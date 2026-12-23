@@ -1,6 +1,7 @@
 /* exit, _exit and abort on the game NRO (M2-R30), the game's threads and the way back to hbmenu (M2-R34): see
  * nx_exit.h. */
 #include "nx_exit.h"
+#include "nx_freeze.h"
 #include "nx_gpu_teardown.h"
 #include "nx_exit_handoff.h"
 #include "nx_guest_window.h"
@@ -143,6 +144,8 @@ Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_m
     return rc;
 }
 
+int nx_exit_threads(nx_thread_rec *out, int max, int *overflow) { return nx_thread_reg_snapshot(&g_threads, out, max, overflow); }
+
 int nx_exit_thread_count(void) { return nx_thread_reg_count(&g_threads); }
 
 int nx_exit_thread_stacks(nx_thread_stack *out, int max, int *more)
@@ -258,6 +261,7 @@ void nx_exit_teardown(const char *why)
     const u64 t0 = armGetSystemTick(), freq = armGetSystemTickFreq();
     nx_exit_teardown_begin();
     nx_log_play(0);   /* every line synced at once from here on */
+    nx_freeze_stop("teardown");
     nx_logf("nx: teardown on the game thread (%s): the engine's threads stop here (src/host/ff7_boot.c ff7_teardown)", why);
     nx_log_sync_game();
     ff7_teardown(why);
@@ -307,6 +311,7 @@ static _Noreturn void park(const char *what, int code, void *lr)
 {
     const uintptr_t at = (uintptr_t)lr;
     nx_log_play(0);
+    nx_freeze_stop("an exit from another thread");
     nx_logf("nx: %s(%d) on thread 0x%x, not the main thread, from %p (NRO +0x%llx): handing the exit to the main thread",
             what, code, (unsigned)threadGetCurHandle(), lr, (unsigned long long)module_offset(at));
     nx_log_sync_game();
@@ -533,6 +538,7 @@ _Noreturn void __wrap_exit(int code)
 {
     if (nx_on_main_thread()) {
         atomic_store(&g_exiting, 1);
+        nx_freeze_stop("exit");   /* before the atexit handlers; stopped long ago on nearly every way here */
         __real_exit(code);   /* atexit handlers, then _exit (__wrap__exit below); static destructors never run: __libc_fini_array is discarded by --gc-sections */
     }
     leave_off_main("exit", code, __builtin_return_address(0));
@@ -549,7 +555,10 @@ _Noreturn void __wrap__exit(int code)
 {
     if (nx_on_main_thread()) {
         int d = atomic_load(&g_decision);
-        if (!d) d = decide(0);
+        if (!d) {   /* no atexit handler ran before this */
+            nx_freeze_stop("_exit");
+            d = decide(0);
+        }
         static const nx_exit_steps steps = { step_release_window, step_restore_heap, NULL };
         if (nx_exit_finish(d, &steps) != NX_EXIT_TO_LOADER) {
             if (d == NX_EXIT_TO_LOADER)
@@ -567,6 +576,7 @@ _Noreturn void __wrap_abort(void)
     void *lr = __builtin_return_address(0);
     if (nx_on_main_thread()) {
         nx_log_play(0);
+        nx_freeze_stop("abort");
         nx_logf("nx: abort() on the main thread, from %p (NRO +0x%llx)", lr,
                 (unsigned long long)module_offset((uintptr_t)lr));
         nx_log_sync_game();

@@ -46,6 +46,21 @@ static int on_acquire(void) { return __atomic_load_n(&g_ff7_perf_on, __ATOMIC_AC
 static uint64_t us_of(uint64_t ticks) { return ticks * 1000000ull / ff7r_perf_freq(); }
 static uint64_t us_since(uint64_t t0) { return us_of(ff7r_perf_ticks() - t0); }
 
+/* ---- the freeze watcher's counters ---- */
+static _Atomic uint32_t g_beat[FF7R_BEAT_N], g_steps;
+static _Atomic int g_beat_mode = -1;
+static void beat(int which) { atomic_fetch_add_explicit(&g_beat[which], 1, memory_order_relaxed); }
+static void step_done(void) { atomic_fetch_add_explicit(&g_steps, 1, memory_order_relaxed); }
+
+void ff7r_perf_beats(uint32_t to[FF7R_BEAT_N], uint32_t *steps, int *mode)
+{
+    for (int i = 0; i < FF7R_BEAT_N; i++) to[i] = atomic_load_explicit(&g_beat[i], memory_order_relaxed);
+    *steps = atomic_load_explicit(&g_steps, memory_order_relaxed);
+    *mode = atomic_load_explicit(&g_beat_mode, memory_order_relaxed);
+}
+
+void ff7r_perf_beat_mixer(void) { if (on_acquire()) beat(FF7R_BEAT_MIXER); }
+
 /* ---- the game thread's window ---- */
 static __thread int t_game;          /* this thread is the game thread (marked by ff7r_perf_init) */
 static int g_inited;
@@ -436,6 +451,8 @@ void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf, int finish)
 {
     if (!FF7R_PERF_ON() || !t_game) return;
     ff7r_refresh_frame();
+    beat(FF7R_BEAT_GAME);
+    atomic_store_explicit(&g_beat_mode, mode, memory_order_relaxed);
     if (mode != g_mode || g_slot < 0) {
         g_mode = mode;
         g_slot = nx_perf_slot(&g_p, mode);
@@ -595,6 +612,7 @@ void ff7r_perf_limit_end(void)
 void ff7r_perf_undrawn(void)
 {
     if (!t_game) return;
+    beat(FF7R_BEAT_GAME);
     g_pend_undrawn++;
     if (!g_last) return;
     const uint64_t now = ff7r_perf_ticks(), us = us_of(now - (g_und_at ? g_und_at : g_last));
@@ -646,6 +664,7 @@ void ff7r_perf_tex(uint64_t t0, uint64_t bytes, int png)
 {
     if (!t0 || !t_game) return;   /* perf came on after this probe's T0; not the game thread */
     const uint64_t us = game_span(t0, NULL);
+    step_done();
     nx_perf_io_add(&g_hf.tex_mod, us, bytes);
     if (png) nx_perf_io_add(&g_hf.decode, us, bytes);
     nx_perf_mode *m = cur();
@@ -754,6 +773,7 @@ void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box)
 void ff7r_perf_lzss(uint64_t t0)
 {
     if (!t0 || !t_game) return;
+    step_done();
     nx_perf_io_add(&g_hf.lzss, game_span(t0, NULL), 0);
 }
 
@@ -777,6 +797,7 @@ void ff7r_perf_open(uint64_t t0, const char *host, int flags)
 void ff7r_perf_file(int kind, uint64_t t0, int ok, const char *host)
 {
     if (!t0 || !t_game) return;
+    if (kind != FF7R_PERF_FILE_ABSENT) step_done();   /* that one never went to the card */
     nx_perf_hitch_file(&g_hf, kind, game_span(t0, NULL), !ok, game_rel(host));
 }
 
@@ -820,6 +841,7 @@ void ff7r_perf_extract(uint64_t t0, uint64_t bytes, const char *path)
 {
     if (!t0 || !t_game) return;
     const uint64_t us = game_span(t0, NULL);
+    step_done();
     nx_perf_hitch_file(&g_hf, NX_PERF_F_EXTRACT, us, 0, game_rel(path));
     g_hf.extract_bytes += bytes;
     nx_perf_mode *m = cur();
@@ -830,6 +852,7 @@ void ff7r_perf_read(uint64_t t0, uint64_t bytes)
 {
     if (!t0 || !t_game) return;
     const uint64_t us = game_span(t0, NULL);
+    step_done();
     nx_perf_io_add(&g_hf.read, us, bytes);
     nx_perf_mode *m = cur();
     if (m) nx_perf_io_add(&m->read, us, bytes);
@@ -945,6 +968,8 @@ void ff7r_perf_bgfx_event(int ev, uint32_t a, uint32_t b)
     if (!g_rt_t0[kind]) return;
     const uint64_t us = us_of(now - g_rt_t0[kind]);
     g_rt_t0[kind] = 0;
+    if (kind == RT_FLIP) beat(FF7R_BEAT_RENDER);
+    else if (kind == RT_TEX || kind == RT_SHADER || kind == RT_PROG) step_done();
     switch (kind) {   /* the hitch's render frame first */
     case RT_SUBMIT: g_hr_cur[HR_SUBMIT] += us; break;
     case RT_CMDS: g_hr_cur[HR_CMDS] += us; break;

@@ -84,6 +84,15 @@ int main(void)
     ff7r_perf_frame(1, g_now, 0, 0);   /* the first boundary */
     bgfx_frame(1000, 1001, 6);         /* bgfx.frame 1 ms in the interval */
     render_frame(6, 1001, 1, 2, 3);
+    /* the freeze watcher's counters (S1c Task 27): a frame, a present, no round of the mixer yet; the mode */
+    uint32_t beats[FF7R_BEAT_N], steps, steps0;
+    int beat_mode;
+    ff7r_perf_beats(beats, &steps0, &beat_mode);
+    CHECK(beats[FF7R_BEAT_GAME] == 1 && beats[FF7R_BEAT_RENDER] == 1 && beats[FF7R_BEAT_MIXER] == 0 && beat_mode == 1);
+    ff7r_perf_beat_mixer();
+    ff7r_perf_undrawn();   /* a frame left out is one: the game goes on */
+    ff7r_perf_beats(beats, &steps, &beat_mode);
+    CHECK(beats[FF7R_BEAT_GAME] == 2 && beats[FF7R_BEAT_RENDER] == 1 && beats[FF7R_BEAT_MIXER] == 1 && steps == steps0);
 
     /* a 200 ms interval: an fopen (10 ms) holding its mapping (5 ms) holding a directory scan (3 ms); a read; a game
      * texture load (50 ms) holding a mod texture file (20 ms); the field file's decompression */
@@ -115,6 +124,9 @@ int main(void)
     at_ms(1050); const uint64_t texg0 = g_now;
     at_ms(1060); const uint64_t texm0 = g_now;
     at_ms(1080); ff7r_perf_tex(texm0, 1u << 20, 1);
+    /* load steps: the fopen, the read, the texture; not a lookup answered from memory, a mapping or a scan */
+    ff7r_perf_beats(beats, &steps, &beat_mode);
+    CHECK(steps == steps0 + 3 && beats[FF7R_BEAT_GAME] == 2);
     at_ms(1100); ff7r_perf_tex_game(texg0);
     const uint64_t lz0 = g_now;
     at_ms(1110); ff7r_perf_lzss(lz0);

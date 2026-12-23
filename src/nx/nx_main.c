@@ -7,6 +7,7 @@
 #include "nx_exit.h"
 #include "nx_files.h"
 #include "nx_frames.h"
+#include "nx_freeze.h"
 #include "nx_guest_window.h"
 #include "nx_heap.h"
 #include "nx_launch.h"
@@ -88,6 +89,7 @@ static void teardown_begin(void)
 {
     nx_log_play(0);   /* every line synced at once from here on */
     atomic_store(&g_teardown_begun, 1);
+    nx_freeze_stop("teardown");   /* the freeze watcher's thread ends before anything it looks at goes */
     nx_rumble_neutral("teardown");
     nx_exit_teardown_begin();
 }
@@ -250,6 +252,7 @@ int main(int argc, char **argv)
     nx_perf_bocache_setup();    /* FF7_GL_BOCACHE (S1c Task 32, Switch 1): the OpenGL driver's buffers are used again */
     nx_refresh_setup();         /* S1c Task 37 (Switch 1): when the display refreshes, for FF7_PACE and FF7_PERF's count */
     test_crash_check();
+    nx_freeze_setup();          /* S1c Task 27: FF7_PERF's freeze watcher and the timer on the card's calls */
 
     Thread th;
     Result rc = threadCreate(&th, game_thread, NULL, NULL, GAME_STACK, GAME_PRIO, GAME_CORE);
@@ -277,6 +280,7 @@ int main(int argc, char **argv)
             /* The game thread still runs: no exit() (atexit handlers and static destructors under a live engine).
              * Everything durable is flushed, the marker removed, and the process ends (M2-R22). */
             nx_log_play(0);
+            nx_freeze_stop("system exit request");
             nx_logf("nx: the system asked the program to exit while the game runs: ending the process");
             nx_rumble_neutral("system exit request");
             nx_perf_apm_restore("system exit request");
@@ -286,6 +290,7 @@ int main(int argc, char **argv)
         }
         if (nx_exit_teardown_overdue(TEARDOWN_LIMIT_S)) {
             /* the game thread's teardown (bgfx::shutdown, a join) is stuck: nothing else will end the process */
+            nx_freeze_stop("teardown overdue");
             nx_logf("nx: the teardown on the game thread has not finished after %d s: ending the process", TEARDOWN_LIMIT_S);
             nx_perf_apm_restore("teardown overdue");
             nx_log_sync_game();
@@ -301,6 +306,7 @@ int main(int argc, char **argv)
         }
         int window = 0;
         if (pump_n % 10 == 0) window = nx_frames_drain();   /* every 100 ms: the frame log's lines, queued by the game thread */
+        nx_freeze_pump(window);                             /* FF7_PERF only: the freeze watcher's pictures, with a window */
         if (pump_n % 10 == 0) nx_frames_pump(atomic_load(&g_teardown_begun));   /* the clocks line the first window asks for */
         nx_perf_sys_pump(atomic_load(&g_teardown_begun));   /* FF7_PERF only: the main thread's sample, the 5 s sys read */
         nx_refresh_pump(atomic_load(&g_teardown_begun));    /* Switch 1: a wait for one refresh (20 ms at most) when one is due */
@@ -309,8 +315,10 @@ int main(int argc, char **argv)
         if (nx_exit_pending(&code)) {
             /* another thread called exit, _exit or abort (nx_exit.c logged it and parked it): exit here, so atexit
              * runs on this thread in its usual order (M2-R30) */
+            nx_freeze_stop("exit");
             nx_logf("nx: exit(%d) handed over by another thread: exiting on the main thread", code);
             nx_frames_drain_all();   /* the frame log's last queued lines (the quick menu's Quit comes this way), as the normal end does */
+            nx_freeze_pump(1);
             nx_perf_apm_restore("exit");   /* the stock clocks back before exit() (nothing when none was changed) */
             nx_refresh_close();
             nx_log_sync_game();
@@ -339,6 +347,7 @@ int main(int argc, char **argv)
     if (reaped) nx_logf("nx: reaped %u detached thread(s)", reaped);   /* the count the rate limit still held */
     threadWaitForExit(&th);
     nx_frames_drain_all();   /* the last window the game thread queued, and the hitch lines waiting */
+    nx_freeze_pump(1);       /* the pictures that wait; the watcher ended with the teardown */
     threadClose(&th);
     if (!atomic_load(&g_game_started)) {
         /* ff7_boot_and_run failed before the game's entry ran (a wrong ff7_en.exe passes nx_first_missing, which only

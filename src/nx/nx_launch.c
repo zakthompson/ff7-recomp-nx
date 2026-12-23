@@ -89,9 +89,13 @@ static void show_fatal(const char *msg)
     }
 }
 
+/* The game NRO's nx_freeze.c (FF7_PERF's freeze watcher): it ends before anything else. Weak: the other NROs have none. */
+extern void nx_freeze_stop(const char *why) __attribute__((weak));
+
 _Noreturn void nx_fatal(const char *msg)
 {
     nx_log_play(0);
+    if (nx_freeze_stop) nx_freeze_stop("a fatal message");
     nx_logf("nx: FATAL: %s", msg);
     nx_log_sync_game();   /* ff7.log's buffered lines: the pump's sync does not run while the dialog is up */
     /* a parked thread's exit-hung watchdog (nx_exit.c) must not end the process under the dialog */

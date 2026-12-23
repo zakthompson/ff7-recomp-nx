@@ -111,8 +111,10 @@ endif()
 # nx_boot_stage.c: logs/boot_stage.txt, "load: main" at main's first line (M4b fix rounds 4-5; nothing in libnx's
 # start-up or exit).
 # nx_perf_sys.c: FF7_PERF's sys line and the pump's 5 s reads (S1c); it calls into ff7_core, so the game NRO only.
+# nx_freeze.c, nx_cardtime.c: FF7_PERF's freeze watcher and its timer on the card's calls (S1c Task 27).
 # nx_refresh.c: when Switch 1's display refreshes, from the pump (S1c Task 37); ff7_core and bgfx, so the game NRO only.
-add_library(nx_game_main OBJECT nx_main.c nx_exit.c nx_boot_stage.c nx_perf_sys.c nx_refresh.c ${_ff7nx_launcher_src})
+add_library(nx_game_main OBJECT nx_main.c nx_exit.c nx_boot_stage.c nx_perf_sys.c nx_refresh.c nx_freeze.c nx_cardtime.c
+            ${_ff7nx_launcher_src})
 target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host" "${FF7_ROOT}/src/launcher"
                            "${FF7_ROOT}/src/launcher/core")   # the launcher core's headers include each other by name
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)

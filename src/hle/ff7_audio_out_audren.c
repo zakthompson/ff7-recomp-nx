@@ -108,6 +108,7 @@ static void feeder(void *arg) {
         ff7_trail_begin("audio:feed", 0);   /* FF7_TRAIL: the feeder's update and mix, then its wait */
         mutexLock(&g_lock);
         const int quit = g_quit;
+        FF7R_PERF(ff7r_perf_beat_mixer());   /* a round, paused or not: what stands still is a round that does not end */
         if (!quit && !g_paused) {
             urc = audrvUpdate(&g_drv);
             if (R_FAILED(urc)) upd = ++g_update_fails;

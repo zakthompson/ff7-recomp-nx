@@ -3,6 +3,7 @@
 #ifndef NX_PERF_SYS_H
 #define NX_PERF_SYS_H
 #include <stddef.h>
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -12,6 +13,8 @@ void nx_perf_sys_start(void);
 /* The game thread, at the window's end: appends the sys line (and once, a failed svcGetInfo's rc) to the queue slot t
  * (cap bytes, a string). */
 void nx_perf_sys_put(char *t, size_t cap);
+/* Which of ff7_perf.h's FF7R_PERF_THR_* the thread with this handle is, by the last sample each took of itself; -1 none. Any thread. */
+int nx_perf_sys_role(uint32_t handle);
 /* nx_main's pump, every 10 ms: with FF7_PERF on, samples the main thread once a second and reads the clocks, the apm
  * configuration and the operation mode every 5 s; exiting (a teardown or an exit has begun): no reads. */
 void nx_perf_sys_pump(int exiting);

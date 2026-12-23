@@ -1010,6 +1010,50 @@ Tests: `tests/nx/test_nx_log_stdio.c` (every sync counted, a slow one held up), 
 `tests/hle/test_audio_mix.c` (`audio_gap_*`), `tests/nx/test_written_close_guard.py`. The headless FFNx runs check that `FFNx.log` holds every byte
 logged, after a normal exit and after a forced crash: `FF7_TEST_ABORT=segv:8 bash tools/run_headless_mac.sh --m3 field`.
 
+### The freeze watcher (Task 27)
+
+With `FF7_PERF=1` a thread of its own looks every 50 ms whether the game (its frames, drawn or not), the renderer (its presents) and
+the mixer (its rounds, every 5 ms) still move. When one stands still for 300 ms, and again at 800 ms, it takes a picture: every
+thread of the program and the main thread is paused in turn for some microseconds, its registers and up to 12 return addresses are
+noted, and it runs again. `src/nx/nx_freeze.c`, the rules in `src/nx/nx_freeze_rules.h`. Without `FF7_PERF=1` there is no such thread.
+- **When:** not before the first drawn frame, not with HOME open. When the watcher itself was 250 ms late the whole program was held from
+  outside: that is counted (`nx: perf: freeze: the whole program stood still ...`), and no picture is taken.
+- **How many:** 20 a run. A load is a real stop and gets pictures too, but from 6 of its own: a stop in which the game or the render thread
+  finished 16 or more files, textures or programs since the counter last moved is a load. One with few, long steps (a
+  large archive's unpacking) counts as play.
+- **The lines** come from the main thread, with the next window of the frame log or 5 s later:
+  `nx: perf: freeze play 3 of 20 at 123.5 s: mode 3, stood still: game 312 ms, render 300 ms, mixer 0 ms; load steps 2; 11 thread(s) in 210 us`,
+  then one `nx: perf: freeze thread <game|render|main|mixer|other> id <n> entry +0x...: pc ... lr ... sp ... fp ... from ...` for each thread.
+- **The card's calls:** with each window `nx: perf: card: game 120 calls, longest read 3.2 ms game/data/field/flevel.lgp | mixer ...`: open, read,
+  write, close, stat and fsync on every thread (`src/nx/nx_cardtime.c`: newlib's table of devices holds a timed copy of the card's entry while it runs).
+  A call is counted when it ends.
+- **Never left paused:** between a pause and its resume there is no lock, no allocation and no text. A call that fails turns the watcher off
+  with one line; a resume that fails is asked for again until it works. If the loader does not permit the two calls, the watcher does not
+  start (one line). Every way out stops it first and waits for its end (`nx_freeze_stop`: `nx: perf: freeze watcher: ended (...)`), and puts libnx's
+  own entry back into the table: before the teardown, an exit from any thread, a fatal message, `abort`, and in the exception handler. (Its thread is then closed by the exit
+  with the others that have ended.)
+  A picture that waits to be written is lost in a crash.
+
+**How to read a picture.** Give the log and the ELF of the very NRO that wrote it (the builder leaves it in `<out>/.work/`, `build_switch1.sh --game` in
+`build/nx1-game/`) to the script:
+
+    python3 tools/nx/freeze_names.py nx.log build/q-switch1/.work/ff7-recomp-nx.elf
+
+It prints each thread's calls with names, the innermost first. The kernel does not always give `lr` for a thread inside a system call; the
+callers are right all the same. Look at the top few of the thread that stood still, then at what the others did:
+
+| Picture | Meaning |
+|---|---|
+| Main in `fsFileFlush` or `fsFileWrite`, others in `fs...` calls | The card stalls. The `card` line of that window has the call and its file |
+| Render in `nvFenceWait`, `nvGpuChannel...` or `nwindowDequeueBuffer`, no card call waiting | The GPU or the display's side: another problem |
+| Threads in unrelated services at once (`fs...`, `nv...`, `audren...`, others) | The whole system: look at what else runs on the console |
+| Several in `mutexLock` or `__syscall_lock_acquire`, one in a card call | A lock of ours spreads one stall. That one thread's callers say which |
+| The thread that stood still is in game or renderer code, not in a system call | It worked: no freeze, a slow frame. The hitch line says on what |
+| `stood still` names the mixer alone | The sound had a gap, the picture went on (`underruns` in the sys line) |
+
+Tests: `tests/nx/test_freeze.c` (the rules, the stack walk), `tests/nx/test_nx_freeze.c` (against a made-up kernel that refuses each call in turn),
+`tests/nx/test_nx_cardtime.c`, `tests/nx/test_freeze_guard.py` (the ways out), `tests/nx/test_freeze_names.py`.
+
 ### Mod cache markers and Prepare
 
 Each archive's folder in the mod cache holds up to three marker files, never served to the game, never counted or

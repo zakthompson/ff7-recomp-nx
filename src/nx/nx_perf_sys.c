@@ -84,6 +84,14 @@ static uint64_t g_prev_thr_v[FF7R_PERF_THR_N], g_prev_thr_at[FF7R_PERF_THR_N];
 static uint64_t g_prev_idle_v[3], g_prev_idle_at[3];
 static uint64_t g_prev_rtc_v[3], g_prev_rtc_at[3];
 static int g_said_rc;
+static atomic_uint g_role[FF7R_PERF_THR_N];   /* the handle of the thread that samples itself as each */
+
+int nx_perf_sys_role(uint32_t handle)
+{
+    for (int i = 0; i < FF7R_PERF_THR_N; i++) if (handle && atomic_load(&g_role[i]) == handle) return i;
+    return -1;
+}
+
 /* the pump's last read: clocks in MHz (-1 unknown), the apm configuration, docked (-1 unknown) */
 static _Atomic int g_clk[3] = { -1, -1, -1 };
 static _Atomic uint32_t g_apm_conf;
@@ -93,6 +101,7 @@ static _Atomic int g_docked = -1;
 static void sample_self(int which)
 {
     if (which < 0 || which >= FF7R_PERF_THR_N) return;
+    atomic_store(&g_role[which], threadGetCurHandle());
     const uint64_t info = hosversionAtLeast(13, 0, 0) ? (uint64_t)InfoType_ThreadTickCount
                                                       : (uint64_t)InfoType_ThreadTickCountDeprecated;
     u64 v = 0;

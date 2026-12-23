@@ -88,6 +88,15 @@ void ff7r_perf_take_audio(uint32_t *n, uint64_t *sum_us, uint32_t *max_us, uint3
  * written to stderr. */
 void ff7r_perf_headless_frame(void);
 
+/* What the freeze watcher looks at (src/nx/nx_freeze.c): a counter each for the game thread (its frames, drawn or left out), the render
+ * thread (its presents) and the audio feeder (its rounds, silent ones too). ff7r_perf_beats, any thread: their values; *steps:
+ * the files, textures and programs the game and the render thread have finished, by which a load is told from a freeze; *mode: the
+ * last frame's game mode. All stand at 0 while perf is off. */
+enum { FF7R_BEAT_GAME, FF7R_BEAT_RENDER, FF7R_BEAT_MIXER, FF7R_BEAT_N };
+void ff7r_perf_beats(uint32_t beat[FF7R_BEAT_N], uint32_t *steps, int *mode);
+/* The feeder, once a round. */
+void ff7r_perf_beat_mixer(void);
+
 /* The platform's thread sampler (the console: svcGetInfo on the calling thread; src/nx/nx_perf_sys.c): called by the
  * render thread about once a second, by the feeder every 100 blocks. NULL: none. Set with a release store before
  * FF7_PERF's first window (nx_perf_sys_start), read with acquire. */

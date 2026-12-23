@@ -100,6 +100,23 @@ fi
 # frames delayed or replaced; the knob, its turns and the label
 "$CC" -O1 -g -Wall -Werror -DFF7_PERF_PROBES=1 -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/host" "$ROOT/src/host/ff7_pace.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_pace.c" -o "$O/test_pace"
 "$O/test_pace"
+# src/nx/nx_freeze_rules.h (FF7_PERF's freeze watcher, S1c Task 27): when a counter that stands still is worth a picture, the two budgets,
+# HOME and a program held from outside; the walk up a paused thread's stack: its bounds, a broken chain, a loop; the lines
+"$CC" -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$ROOT/src/nx" "$ROOT/tests/nx/test_freeze.c" -o "$O/test_freeze"
+"$O/test_freeze"
+# src/nx/nx_freeze.c on a made-up kernel (tests/nx/freeze_host): its pictures, the stop from any thread at any moment, each call refused in
+# turn (the resume too, for a while and for ever), a fault in the watcher: no thread is ever left paused, and nothing but the
+# registers and the stack is touched while one is
+for s in address,undefined thread; do
+  "$CC" -O1 -g -Wall -Werror -fsanitize=$s -I"$ROOT/tests/nx/freeze_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_freeze.c" "$ROOT/tests/nx/test_nx_freeze.c" -lpthread -o "$O/test_nx_freeze"
+  for m in "" off pause context resume never fault; do "$O/test_nx_freeze" $m; done
+done
+# src/nx/nx_cardtime.c on a made-up device table: the card's calls per thread and window with the file of the longest, the table put
+# back; four threads at work under the thread sanitizer
+"$CC" -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$ROOT/tests/nx/freeze_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_cardtime.c" "$ROOT/tests/nx/test_nx_cardtime.c" -lpthread -o "$O/test_nx_cardtime"
+"$O/test_nx_cardtime"
+"$CC" -O1 -g -Wall -Werror -fsanitize=thread -I"$ROOT/tests/nx/freeze_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_cardtime.c" "$ROOT/tests/nx/test_nx_cardtime.c" -lpthread -o "$O/test_nx_cardtime_tsan"
+"$O/test_nx_cardtime_tsan" threads
 # src/nx/libdrm_nouveau/source/nouveau.c (our copy of the OpenGL driver's buffer code) and src/nx/nx_gl_bocache.c
 # (FF7_GL_BOCACHE, S1c Task 32) against stand-ins for libnx's nv calls and a small GPU (tests/nx/nv_host): the library's calls
 # with the knob at 0; no buffer out before the submission after its last use has passed, numbers that wrap or are missing, a

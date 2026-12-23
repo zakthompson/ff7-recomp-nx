@@ -23,6 +23,18 @@ the entries below are the older one-step form; the two-step form above does the 
 Status: **open** (not run yet), **passed**, **failed** (with a note), **superseded** (a later
 build covers it).
 
+**Freezes, in every run with `FF7_PERF=1` on a card with S1c Task 27 or later.** No session of its own. The program watches itself: when
+the game, the renderer or the sound stands still for 300 ms, nx.log gets a picture of what every thread was doing. The tester does nothing
+for it; a word on when the game froze, and whether the sound stopped too, helps to find the place. What Claude reads, in each such log:
+- Once at the start `nx: perf: freeze watcher: on: ...`, and on the way out `nx: perf: freeze watcher: ended (teardown): <n> picture(s) taken, ...`.
+  Both must be there: without the second the watcher's thread was not joined, which is a fault to report before anything else.
+  Not expected: `freeze watcher: off ...` (a call was refused: the line says which), `a paused thread was not resumed at once`, `did not end within`.
+- `grep -c 'nx: perf: freeze play' nx.log`: 0 in a calm run. A `freeze load` is a load that took long: no fault by itself.
+- For each picture `python3 tools/nx/freeze_names.py nx.log build/q-switch1/.work/ff7-recomp-nx.elf` (the ELF of that very card), then the table in
+  `docs/NX_NOTES.md` "The freeze watcher". Next to it the same window's `nx: perf: card: ...` line (each thread's longest call to the card) and
+  `underruns` in its sys line (gaps in the sound, now counted by time: more of them than on older cards is no change for the worse).
+- `nx: perf: freeze: the whole program stood still ...` after HOME or sleep is right. In play it means that the system held everything.
+
 ## Open
 
 Q-M4b-3 is closed as worked around, not passed (2026-12-10, M4b-R32), and Q-M4b-5 is folded into Q-M4b-4 (M4b-R38):

@@ -71,6 +71,9 @@ int nx_thread_reg_count(nx_thread_reg *r);
  * overflowed. Returns how many were copied. */
 int nx_thread_reg_snapshot(nx_thread_reg *r, nx_thread_rec *out, int max, int *overflow);
 
+/* The game NRO's registry (nx_exit.c), as nx_thread_reg_snapshot gives it: for the freeze watcher (nx_freeze.c). */
+int nx_exit_threads(nx_thread_rec *out, int max, int *overflow);
+
 /* Copies up to max kinds in first-made order; *other_made / *other_closed count the threads of kinds that did not
  * fit. Returns how many were copied. */
 int nx_thread_reg_kinds(nx_thread_reg *r, nx_thread_kind *out, int max, uint32_t *other_made, uint32_t *other_closed);
