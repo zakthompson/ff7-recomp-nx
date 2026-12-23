@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "busy.hpp"
+#include "keep_awake.hpp"
 
 using namespace ff7l;
 
@@ -83,6 +84,23 @@ TEST(quick_launch_waits_for_the_clear_at_the_start) {
     CHECK(!b.sfx_load_may_start());
     b.cache_clear = false;
     CHECK(!b.quick_launch_waits() && b.play_now() == Busy::PlayNow::Go);
+}
+
+// The final review's I5: the console is told not to sleep once when the first dialog with long work opens and told it may
+// again when the last one closes, on every way out; the exit with a dialog still up tells it at once, and only once
+TEST(keep_awake_is_given_back_once) {
+    KeepAwake k;
+    CHECK(!k.give());                      // nothing taken
+    CHECK(k.take());                       // Play's dialog opens: on
+    CHECK(k.give());                       // it closes: off
+    CHECK(k.take() && !k.take());          // two up (a delete's behind another): one call
+    CHECK(!k.give() && k.give());
+    CHECK(!k.end());                       // the exit with nothing up: nothing to undo
+    KeepAwake e;
+    CHECK(e.take());
+    CHECK(e.end());                        // HOME -> Close while it works: off now
+    CHECK(!e.end() && !e.give());          // the job's own end comes later: nothing twice
+    CHECK(!e.take());                      // and nothing is turned on any more
 }
 
 // Task 16 fix round 1 (review Important 1): Play's engine-file write deletes in cache/modfiles (its cache refresh), so the

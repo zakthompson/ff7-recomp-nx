@@ -13,6 +13,7 @@
 #include "cancel.hpp"
 #include "fsutil.hpp"
 #include "game_install.hpp"
+#include "keep_awake.hpp"
 #include "log.hpp"
 #include "mod_library.hpp"
 #include "mod_trim.hpp"
@@ -42,6 +43,7 @@ namespace {
 Core *g_core = nullptr;
 void (*g_queue_listener)() = nullptr;
 bool g_exited = false;      // on_exit ran
+KeepAwake g_awake;          // keep_awake: a plain struct, constant-initialised
 unsigned g_play_wait_seq = 0;   // the sounds' wait's number (play_after_sounds): a dropped wait's poll stops
 brls::View *g_sidebar = nullptr;   // the TabFrame's sidebar (lives as long as the activity)
 
@@ -60,6 +62,17 @@ bool g_sfx_again = false;     // follow_menu_sounds: asked while the bank loaded
 bool g_sfx_waiting = false;   // follow_menu_sounds: a poll for a trim's run or a cache clear to end is set
 std::mutex *g_installed_m = nullptr;              // made by start()
 std::vector<DoneInstall> *g_installed = nullptr;    // under *g_installed_m
+
+// The console's own sleep (and the screen's dimming) held off while a dialog with minutes of work is up. On both consoles
+// borealis' one public libnx call (appletSetMediaPlaybackState, over the applet session libnx has open anyway): a state of
+// this applet, not a session, given back when the dialog closes or in the exit event (on_exit), long before the process exit.
+void set_awake(bool on) {
+    brls::Application::getPlatform()->disableScreenDimming(on);
+    log("launcher: the console %s", on ? "stays awake while this runs" : "may fall asleep again");
+}
+void keep_awake(bool on) {
+    if (on ? g_awake.take() : g_awake.give()) set_awake(on);
+}
 
 // UI breadcrumbs in nx.log (R5-3: run 5's data abort came after 18 s of UI actions the launcher did not log, so its last
 // line could not say where the user was). borealis' global focus-change event fires on focus changes only (a D-pad
@@ -372,6 +385,7 @@ void write_and_commit(const std::string &override_) {
     auto *dialog = new brls::Dialog(content);
     dialog->setCancelable(false);
     dialog->open();
+    keep_awake(true);   // off again below, whichever way the write ends, or in on_exit
     const std::weak_ptr<bool> box = content->life().token();
     auto dlg = std::make_shared<PlayDialog>();
     poll_skip(dlg, box, hint);
@@ -387,6 +401,7 @@ void write_and_commit(const std::string &override_) {
                                        [dlg, box, line, hint](const std::string &text) { play_status(box, dlg, line, hint, text); });
         brls::sync([err, ok, dlg, box, dialog]() {
             dlg->done = true;
+            keep_awake(false);
             brls::Application::unblockInputs();
             busy().play_writing = false;
             if (g_exited) return;
@@ -529,6 +544,7 @@ void on_exit() {
     g_exited = true;
     g_crumbs_off = true;
     g_queue_listener = nullptr;
+    if (g_awake.end()) set_awake(false);   // a dialog's work was still running: the platform is still there (the exit event)
     request_shutdown();   // M4b-R5: every curl progress callback aborts from here on
     // a Mod Trimmer run on the pool stops at its next step (the original untouched), so the pool can be joined
     if (g_busy && !g_busy->trimming.empty()) trim_cancel();
@@ -757,9 +773,11 @@ void delete_behind_dialog(const std::string &line, const std::string &hint, std:
         return true;
     }, false, false, brls::SOUND_BACK);
     dialog->open();
+    keep_awake(true);
     const std::weak_ptr<bool> box = content->life().token();
     run_always([fn = std::move(fn), stop]() { fn([stop] { return stop->load(); }); }, [dialog, box]() {
         busy().cache_clear = false;
+        keep_awake(false);
         close_delete_dialog(dialog, box);
     });
 }

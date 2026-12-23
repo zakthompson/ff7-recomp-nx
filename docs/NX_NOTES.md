@@ -1252,7 +1252,10 @@ leaves only a `.part`, which is never served. Each knob set in `config/env.txt` 
 
 Defaults: Switch 1 defaults to "Everything that fits" (the stored value 2147483647; the run always leaves 1 GB of the
 SD card free), and Switch 2 is Off. The run is skipped when no mod is on, or when the mod cache is cleared when the
-game closes. B skips it and the game unpacks the rest at first use.
+game closes. B skips it and the game unpacks the rest at first use. While Play's dialog (or a long delete's) works, the console
+does not fall asleep by itself: a first Prepare of heavy mods takes up to an hour with nothing pressed, and handheld
+auto-sleep comes after 10 minutes. `appletSetMediaPlaybackState` through borealis, given back when the dialog closes and in
+the exit event; the log says `the console stays awake while this runs` and `the console may fall asleep again`.
 
 The Play dialog (Task 15) shows every slow step: "Removing old files of <mod>…" while a changed mod's folder is
 deleted, "Preparing mods…" while the mods are read, "Checking mods: n of m" during Prepare's plan (each archive mod's
