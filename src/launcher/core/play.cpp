@@ -135,6 +135,7 @@ int prepare_cancelled(void *c) {
     }
     return 0;
 }
+int prepare_exiting(void *) { return shutdown_requested(); }   // what alone stops an emptying that must not be cut short
 void prepare_progress_cb(const ff7_mods_prepare_progress *p, void *c) {
     auto *x = static_cast<PrepareCtx *>(c);
     if (*x->progress) (*x->progress)(*p);
@@ -173,6 +174,7 @@ void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &l
     ff7_mods_prepare_opts o{};
     o.budget_bytes = prepare_budget_bytes(mb);
     o.cancelled = prepare_cancelled;
+    o.exiting = prepare_exiting;
     o.progress = prepare_progress_cb;
     o.ctx = &ctx;
     ff7_mods_prepare_result r{};

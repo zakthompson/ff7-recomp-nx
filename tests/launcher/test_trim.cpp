@@ -4,12 +4,16 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <functional>
 #include <map>
+#include <thread>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "cache_refresh.hpp"
+#include "cancel.hpp"
+#include "mods.h"
 #include "fsutil.hpp"
 #include "iro.hpp"
 #include "json.hpp"
@@ -831,21 +835,33 @@ TEST(refresh_stops_and_goes_on) {
     CHECK_EQ(list_dir(f.p.modcache()), (std::vector<std::string>{"beta"}));
 }
 
-// A folder that cannot be moved aside is emptied where it is, its marks first; stopped, its line in modcache.stamps stays the
-// old one, so the next refresh goes on
+// A folder that cannot be moved aside is emptied where it is: B does not stop that (the game would be served what is left of
+// the old copy), the exit does. Its stamp is then nobody's and goes last, and its line in modcache.stamps stays the old one,
+// so the next refresh goes on
 TEST(refresh_stops_in_place) {
     CacheFix f;
     f.s.set_string("cache_app_version", "kit1");
-    for (int i = 0; i < 300; i++) put(f.p.modcache() + "/beta/!f" + std::to_string(i), "x");
+    for (int i = 0; i < 3000; i++) put(f.p.modcache() + "/beta/!f" + std::to_string(i), "x");
     put(f.p.modcache() + "/beta/.ff7r-stamp", "s");
     put(f.p.modcache() + "/beta/.ff7r-prepared", "p");
     put(f.p.at("modcache.stamps"), f.line("a", "a") + "beta\tf1/1\n");
     CHECK_EQ(chmod(f.p.modcache().c_str(), 0555), 0);   // nothing in it can be renamed (its folders' files can go)
-    int polls = 0;
-    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1", nullptr, [&] { return ++polls > 100; });
+    struct Exit {   // HOME -> Close once some of it has gone
+        std::thread th;
+        explicit Exit(const std::string &dir) : th([dir] {
+            for (int i = 0; i < 5000 && files_in(dir) > 2900; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            request_shutdown();
+        }) {}
+        ~Exit() { th.join(); reset_shutdown_for_tests(); }
+    };
+    {
+        Exit e(f.p.modcache() + "/beta");
+        CacheRefresh::refresh(f.p, f.s, f.lib, "kit1", nullptr, [] { return true; });   // B from the start
+    }
     CHECK_EQ(chmod(f.p.modcache().c_str(), 0755), 0);
-    CHECK(files_in(f.p.modcache()) > 150 && files_in(f.p.modcache()) < 300);
-    CHECK(!is_file(f.p.modcache() + "/beta/.ff7r-stamp") && !is_file(f.p.modcache() + "/beta/.ff7r-prepared"));
+    CHECK(files_in(f.p.modcache()) > 0 && files_in(f.p.modcache()) <= 2900);
+    CHECK_EQ(slurp(f.p.modcache() + "/beta/.ff7r-stamp"), std::string(FF7_MODS_STALE_STAMP));
+    CHECK(!is_file(f.p.modcache() + "/beta/.ff7r-prepared"));
     CHECK_EQ(f.stamps(), "beta\tf1/1\n" + f.line("a", "a"));   // beta's as it was
     CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
     CHECK(!is_dir(f.p.modcache() + "/beta"));
@@ -867,22 +883,24 @@ TEST(refresh_format_change_stops) {
     CHECK(!CacheRefresh::has_set_aside(f.p));
 }
 
-// Clearing the whole cache stops too: each folder is whole with its stamp, or has lost its marks
+// Clearing the whole cache stops too: each folder keeps its stamp until its files are gone, and is not taken for whole
 TEST(clear_stops) {
     CacheFix f;
     for (const char *m : {"a", "beta", "c"}) {
         for (int i = 0; i < 100; i++) put(f.p.modcache() + "/" + m + "/!f" + std::to_string(i), "x");
         put(f.p.modcache() + "/" + std::string(m) + "/.ff7r-stamp", "s");
+        put(f.p.modcache() + "/" + std::string(m) + "/.ff7r-prepared", "p");
     }
     int polls = 0;
     CHECK(!CacheRefresh::clear(f.p, [&] { return ++polls > 150; }));
     CHECK(!is_dir(f.p.modcache() + "/a"));
-    CHECK(files_in(f.p.modcache() + "/beta") < 100 && !is_file(f.p.modcache() + "/beta/.ff7r-stamp"));
-    CHECK_EQ(files_in(f.p.modcache() + "/c"), (size_t)101);
+    CHECK(files_in(f.p.modcache() + "/beta") < 100 && is_file(f.p.modcache() + "/beta/.ff7r-stamp"));
+    CHECK(!is_file(f.p.modcache() + "/beta/.ff7r-prepared"));
+    CHECK_EQ(files_in(f.p.modcache() + "/c"), (size_t)102);
     f.s.set_bool("modcache_clear_on_close", true);
     CHECK(CacheRefresh::clear_on_start_wanted(f.p, f.s));
     CacheRefresh::clear_on_start_if_set(f.p, f.s, [] { return true; });
-    CHECK_EQ(files_in(f.p.modcache() + "/c"), (size_t)101);
+    CHECK_EQ(files_in(f.p.modcache() + "/c"), (size_t)102);
     CacheRefresh::clear_on_start_if_set(f.p, f.s);
     CHECK(list_dir(f.p.modcache()).empty() && is_dir(f.p.modcache()));
     CHECK(!CacheRefresh::clear_on_start_wanted(f.p, f.s));   // nothing in it: no dialog at the next start

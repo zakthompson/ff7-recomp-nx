@@ -1206,9 +1206,11 @@ file it vouches for, below):
 
 - `.ff7r-stamp`: one line `ff7r-modcache 1 <archive size> <archive mtime>`, written when the folder is made. A
   folder whose stamp matches the archive is trusted: with the path index on its files are found in memory, not with a
-  stat per open. A folder with no stamp, or another archive's, is checked on the card, and Prepare empties it. A stamp of
-  another copy is deleted at the load: from then on the folder holds files of both, and that copy put back with its old
-  date would trust them all.
+  stat per open. A folder with no stamp, or another archive's, is checked on the card, and Prepare empties it. The load
+  tells two cases apart by the size in the stamp. Another size is another copy: the folder is moved aside at once (below)
+  and made anew, so no file of it is served, however new it is. The same size with another date can be the same copy (a
+  card's files copied to another card): the folder is kept and each file checked by its date, as before stamps; the stamp
+  is deleted, since files of both dates are in the folder from then on.
 - `.ff7r-prepared`: one line `ff7r-prepared 2 <plan hash> <bytes> <files> <too big> <over budget> <unreadable> <run hash>`,
   written when every file of the folder's plan is there (`<unreadable>` counts the entries that cannot be read and the
   names the card refuses, such as one with a `?`: left to first use); Prepare skips such a mod with one small read. It is removed
@@ -1293,8 +1295,8 @@ Every delete left that can be gigabytes is paced: a 5 ms pause after each 20 ms 
 (`cache_refresh.cpp`, `kDeleteBurstMs`/`kDeletePauseMs`: a changed mod's folder, a format change, Settings' "Clear the
 mod cache", the clear at start, a removed mod's files, a trimmed mod's old unpacked files) each file costs one stat and one
 unlink, no stat after. In src/mods (`RemovePace` in
-mods.cpp, the same numbers) the two deletes the launcher does not make: Prepare's emptying of a stale cache folder (no
-stamp, or another copy's), shown in the dialog as "Removing old files of <mod>…" (the progress phase
+mods.cpp, the same numbers) the two deletes the launcher does not make: Prepare's removal of a stale cache folder's files
+(no stamp, or another copy's), shown in the dialog as "Removing old files of <mod>…" (the progress phase
 `FF7_MODS_PREPARE_REMOVING`), and the prune of unused cache folders (a deleted mod's), at Play and in the game. Each
 paced delete logs its start, a line every 5,000 entries and its end, with the steady clock ("at <ms> ms"), the entries,
 the time paused and the slowest single entry: `launcher: removing|removed <folder>: ...` in nx.log, `[mods] removing|
@@ -1302,13 +1304,19 @@ removed <folder>: ...` in launcher.log (or ff7.log in the game). So the next sta
 
 None of them runs on the UI thread, and each stops at its next file for the exit (HOME > Close joins the pool) and, behind a
 dialog, for the player: B in Play's dialog (also while "Removing old files of ..." shows; the mods are then not even read),
-"Finish later" in the others, Cancel in a trim's. The log then says `stopped removing <folder>`. What is left goes on later
-and is never trusted meanwhile. The launcher moves a mod's folder out of the way first, in one rename, as
-`modcache/.ff7r-removed-<n>` (`CacheRefresh::set_aside`), and deletes it from there; the next Play's refresh deletes what a
-stop left of these (the mods' load leaves them alone). Removing a mod is therefore done at once for the player: the mod
+"Finish later" in the others, Cancel in a trim's. The log then says `stopped removing <folder>`. What is left goes on later.
+A mod's folder with another copy's files is moved out of the way first, in one rename, as `modcache/.ff7r-removed-<n>`
+(`CacheRefresh::set_aside`, `move_aside` in mods.cpp), and deleted from there; Prepare and the load make the mod's own
+folder anew, with this copy's stamp, in the same step. So whatever stops the delete, nothing old can be served. The load
+itself deletes nothing; the next Play deletes what is left of these. Removing a mod is therefore done at once for the player: the mod
 itself (a folder mod can be tens of thousands of files) and its cache folder are renamed, the list saved, the files deleted
-on the pool behind "Removing the files of ...". A folder that cannot be renamed, a clear of the whole cache, and the two
-deletes of src/mods start with the folder's own markers, so one left half empty counts as made before stamps.
+on the pool behind "Removing the files of ...".
+
+A folder that cannot be renamed is emptied in its place. B does not stop that, only the exit: the game would run with what is
+left. Its stamp is first made nobody's (`ff7r-modcache 0`) and goes last, so a load after such an exit knows: it tries the
+rename again, and as long as that fails it serves only files unpacked in the same run. A clear of the whole cache and the
+prune work in place too; of each folder `.ff7r-prepared` goes first and `.ff7r-stamp` last, so what a stop leaves is never
+taken for whole and still says whose it is.
 
 "Clear it when the game closes" is done at the launcher's next start (M4b-R21), behind "Clearing the mod cache..." once the
 launcher's first picture is up: a prepared cache of 43,000 files takes about 9 minutes. Play and the menu sounds' load wait

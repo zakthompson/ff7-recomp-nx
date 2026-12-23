@@ -300,7 +300,12 @@ struct Mod {
     // its cache folder's stamp matches the archive (trust_cache_folder): its files are found in the path index without
     // a stat. Else each file is checked on the card as before.
     bool cache_trusted = false;
-    bool other_copy = false;                // its cache folder had another copy's stamp at this load (deleted then)
+    bool other_copy = false;                // its cache folder had another copy's stamp at this load
+    std::string aside;                      // where this load or Prepare moved that folder ("": not moved, or deleted since)
+    // its cache folder holds another copy's files and cannot be moved (renew_folder): only what this run has unpacked is
+    // served from it (fresh: those files' paths; under g.lock, as materialize)
+    bool cache_stale = false;
+    mutable std::set<std::string> fresh;
     ModInfo info;
     // Where its hext/ files are looked for, in 7th Heaven's order (RuntimeMod.GetOverrides):
     // active Conditionals, active ModFolders, then the mod root (always, unlike files).
@@ -457,10 +462,11 @@ struct RemovePace {
 
 // Each file and folder removed is noted REMOVED to the path index (the mod cache is one of its roots): a wiped folder's
 // old files are never answered as there. What could not be removed is left as the index knew it. pace (may be null):
-// paced and logged (RemovePace), for the removals that can be gigabytes. A folder's own markers go first: one left half
-// removed is never taken for a whole or a trusted one.
-void markers_first(std::vector<std::string> &kids) {
-    std::stable_partition(kids.begin(), kids.end(), [](const std::string &k) { return is_cache_marker(lower(k)); });
+// paced and logged (RemovePace), for the removals that can be gigabytes. Of a cache folder's own files .ff7r-prepared goes
+// first and .ff7r-stamp last: one left half removed is never taken for a whole one, and still says whose copy it is.
+void marks_in_order(std::vector<std::string> &kids) {
+    auto rank = [](const std::string &k) { const std::string l = lower(k); return l == kPreparedName ? 0 : l == kStampName ? 2 : 1; };
+    std::stable_sort(kids.begin(), kids.end(), [&](const std::string &a, const std::string &b) { return rank(a) < rank(b); });
 }
 #if defined(_WIN32)
 void remove_tree(const std::string &p, RemovePace *pace) {
@@ -476,7 +482,7 @@ void remove_tree(const std::string &p, RemovePace *pace) {
             while (_findnext(h, &fd) == 0);
             _findclose(h);
         }
-        markers_first(kids);
+        marks_in_order(kids);
         for (const std::string &k : kids) remove_tree(p + "/" + k, pace);
         if (pace && pace->stopped) return;
         if (_rmdir(p.c_str()) == 0) ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
@@ -496,7 +502,7 @@ void remove_tree(const std::string &p, RemovePace *pace) {
             while (dirent *e = readdir(d))
                 if (std::strcmp(e->d_name, ".") && std::strcmp(e->d_name, "..")) kids.push_back(e->d_name);
             closedir(d);
-            markers_first(kids);
+            marks_in_order(kids);
             for (const std::string &k : kids) remove_tree(p + "/" + k, pace);
             if (pace && pace->stopped) return;
         }
@@ -512,11 +518,31 @@ void remove_tree(const std::string &p, RemovePace *pace) {
 // '=' in it as no function.
 void remove_tree(const std::string &p) { remove_tree(p, nullptr); }
 
-// A folder that can be gigabytes (a stale cache folder, an unused one): paced, with its lines. false: stopped
-bool remove_tree_paced(const std::string &p, const std::function<bool()> &stop) {
-    RemovePace pace(p, stop);
+// A folder that can be gigabytes (a stale cache folder, an unused one): paced, with its lines (what: its name there).
+// false: stopped
+bool remove_tree_paced(const std::string &p, const std::string &what, const std::function<bool()> &stop) {
+    RemovePace pace(what, stop);
     remove_tree(p, &pace);
     return !pace.stopped;
+}
+
+// A cache folder out of the way in one rename, to <cache>/.ff7r-removed-<n> (mods.h FF7_MODS_CACHE_ASIDE), the path index
+// told: that path, or "" when it could not be moved (one line). Deletes nothing.
+std::string move_aside(const std::string &folder) {
+    for (int n = 1;; n++) {
+        const std::string to = join(g.cache, FF7_MODS_CACHE_ASIDE + std::to_string(n));
+        struct stat st;
+        if (stat(to.c_str(), &st) == 0) continue;
+        if (std::rename(folder.c_str(), to.c_str()) == 0) {
+            ff7_pathindex_note(folder.c_str(), FF7PI_REMOVED);
+            ff7_pathindex_note(to.c_str(), FF7PI_CREATED_DIR);
+            return to;
+        }
+        const int err = errno;
+        if (stat(to.c_str(), &st) == 0) continue;   // taken meanwhile
+        std::fprintf(stderr, "[mods] cannot move %s aside: %s\n", folder.c_str(), std::strerror(err));
+        return std::string();
+    }
 }
 
 // The cache's background work (the prune below, the size limit's scan and eviction) on the caller's thread (1) or on
@@ -553,7 +579,7 @@ void prune_cache(const std::string &cache, const std::set<std::string> &keep) {
     std::fprintf(stderr, "[mods] removing %zu unused cache folder(s) from %s\n", gone.size(), cache.c_str());
     // each folder, once removed (all of it or part: the path index lists the cache and the folder again)
     auto remove_one = [](const std::string &p) {
-        const bool whole = remove_tree_paced(p, cache_stop_asked);
+        const bool whole = remove_tree_paced(p, p, cache_stop_asked);
         ff7_pathindex_note(p.c_str(), FF7PI_CHANGED);
         return whole;
     };
@@ -888,6 +914,7 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
         // path index's answer is enough. There: used as is, no stat. Not there: extracted, no stat. Anything else
         // (off, over its cap, a folder of that name): the card, as for any folder.
         const int known = m.cache_trusted ? ff7_pathindex_lookup(out.c_str()) : FF7PI_UNKNOWN;
+        const bool old_file = m.cache_stale && !m.fresh.count(out);   // another copy's, or not there: extracted over it
         // With a size limit, its use is recorded with its size as counted (the cache scan's or this run's); one not
         // counted yet (the scan still running) takes the stat below, which gives its size.
         auto counted = known == FF7PI_FILE && cl.limit ? cl.files.find(out) : cl.files.end();
@@ -897,7 +924,7 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
             return out;
         }
         if (known == FF7PI_ABSENT) g_cache_indexed++;   // not there: extracted below, no stat
-        else {
+        else if (!old_file) {
             g_cache_stats++;
             FF7R_PERF_T0(stat_t0);   // FF7_PERF: the stat on the SD card every redirected open pays
             const bool cached = stat(out.c_str(), &st) == 0 && (int64_t)st.st_mtime >= m.mtime;
@@ -918,6 +945,7 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
     if (slash != std::string::npos) mkdirs(out.substr(0, slash));
     uint64_t bytes = 0;
     if (extract_entry(m, *e, out, nullptr, &bytes, nullptr, nullptr, false, nullptr) != Extracted::ok) return std::string();
+    if (m.cache_stale) m.fresh.insert(out);
     FF7R_PERF(ff7r_perf_extract(extract_t0, bytes, out.c_str()));
     {
         std::unique_lock<std::mutex> lk(cl.lock);
@@ -949,13 +977,47 @@ bool write_stamp(const std::string &path, const std::string &line) {
     return true;
 }
 
+// The mod's files out of the cache limit's count (its folder emptied or moved), under cl.lock
+void forget_cache_folder(const std::string &folder) {
+    std::lock_guard<std::mutex> lk(cl.lock);
+    const std::string pre = folder + "/";
+    for (auto it = cl.files.begin(); it != cl.files.end();) {
+        if (it->first.compare(0, pre.size(), pre) == 0) {
+            cl.total -= std::min(cl.total, it->second.size);
+            it = cl.files.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// m's cache folder, with files of another copy of the archive (or of nobody knows which), given over to this copy: moved
+// aside (m.aside), and made anew with this copy's stamp, so nothing old can be served from it, whatever becomes of the
+// deleting. false: it could not be moved, and is as it was.
+bool renew_folder(Mod &m) {
+    const std::string folder = join(g.cache, m.cache_dir);
+    const std::string aside = move_aside(folder);
+    if (aside.empty()) return false;
+    m.aside = aside;
+    m.cache_stale = false;
+    m.fresh.clear();
+    forget_cache_folder(folder);
+    m.cache_trusted = mkdirs(folder) && write_stamp(join(folder, kStampName), stamp_line(m));
+    return true;
+}
+// The folder could not be moved: marked as nobody's, so no later load trusts it either, whichever copy is there then
+void mark_stale(Mod &m) {
+    m.cache_stale = true;
+    write_stamp(join(join(g.cache, m.cache_dir), kStampName), FF7_MODS_STALE_STAMP);
+}
+
 // Tests (ff7_mods_test_folder_probe): the folder probe trust_cache_folder makes; null = stat
 int (*g_folder_probe)(const char *) = nullptr;
 
 // Whether m's cache folder can be trusted: 2 made now (with its stamp), 1 its stamp matches the archive, 0 not (one
 // line naming the mod: each file of it is checked on the card, as before stamps).
 int trust_cache_folder(Mod &m) {
-    m.cache_trusted = m.other_copy = false;
+    m.cache_trusted = m.other_copy = m.cache_stale = false;
     const std::string folder = join(g.cache, m.cache_dir), stamp = join(folder, kStampName), want = stamp_line(m);
     const char *why;
     std::FILE *f = m.size >= 0 && m.mtime >= 0 ? std::fopen(stamp.c_str(), "rb") : nullptr;
@@ -966,12 +1028,25 @@ int trust_cache_folder(Mod &m) {
         const bool read_error = std::ferror(f) != 0;
         std::fclose(f);
         if (std::string(b, n) == want) { m.cache_trusted = true; return 1; }
-        why = read_error ? "its stamp cannot be read" : "its stamp is another copy of the archive's";
-        // From here on files of this copy join the other's: a stamp left there would trust them all once the other copy is
-        // put back with its old date. Gone, the folder counts as one made before stamps (Prepare empties it).
-        if (!read_error) {
+        m.other_copy = !read_error;
+        // What the stamp compares: the archive's size and its date. The same size with another date can be the same copy (a
+        // card's files copied to another card): kept, each file checked by its date. The stamp goes: files of this copy
+        // join the folder's from here on, and that copy put back with its old date must not trust them all.
+        long long size = -1, date = -1;
+        const bool same_size = std::sscanf(std::string(b, n).c_str(), "ff7r-modcache 1 %lld %lld", &size, &date) == 2 && size == m.size;
+        if (read_error) {
+            why = "its stamp cannot be read";
+        } else if (same_size) {
+            why = "its stamp is another copy of the archive's";
             remove_tree(stamp);
-            m.other_copy = true;
+        } else if (renew_folder(m)) {   // another size (or no stamp of ours): another copy, whatever its files' dates say
+            std::fprintf(stderr, "[mods] %s: mod cache folder %s held files of another copy of the archive: moved aside to %s "
+                                 "(deleted at the next Play), made anew\n", m.name.c_str(), folder.c_str(), m.aside.c_str());
+            if (m.cache_trusted) return 2;
+            why = "its stamp cannot be written";
+        } else {
+            mark_stale(m);
+            why = "it holds another copy's files and cannot be moved: they are unpacked again as they are used";
         }
     } else if (g_folder_probe ? g_folder_probe(folder.c_str()) == 1 : is_dir(folder)) why = "it has no stamp: made before stamps";
     // stamped only when this load made the folder: one the probe missed (a read error) may hold files of any archive
@@ -1486,20 +1561,6 @@ bool write_sizes(const std::string &folder, uint64_t stamp_hash, const std::map<
     }
     ff7_pathindex_note_moved(tmp.c_str(), out.c_str(), FF7PI_FILE);
     return true;
-}
-
-// The mod's files out of the cache limit's count (its folder emptied), under cl.lock
-void forget_cache_folder(const std::string &folder) {
-    std::lock_guard<std::mutex> lk(cl.lock);
-    const std::string pre = folder + "/";
-    for (auto it = cl.files.begin(); it != cl.files.end();) {
-        if (it->first.compare(0, pre.size(), pre) == 0) {
-            cl.total -= std::min(cl.total, it->second.size);
-            it = cl.files.erase(it);
-        } else {
-            ++it;
-        }
-    }
 }
 
 }  // namespace
@@ -2582,6 +2643,16 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     // 1. Per archive mod, in the profile's order: its folder's stamp, and its entries' sizes (an LZMA entry's unpacked
     // size heads it), the 64 MB rule. An entry that cannot be read is left to first use (said, and counted in the marker:
     // a damaged archive does not make every Play list this mod again).
+    // First every folder that is not this copy's out of the way (a rename each), before anything is deleted: B while the
+    // first one's files go leaves no other mod with its old files either.
+    if (o.budget_bytes)
+        for (size_t mi = 0; mi < g.mods.size(); mi++) {
+            Mod &m = *g.mods[mi];
+            if (!m.iro || plan[mi].empty() || m.cache_trusted || !m.aside.empty() || m.size < 0 || m.mtime < 0) continue;
+            PaceGate::Op op(&gate);
+            const std::string folder = join(g.cache, m.cache_dir);
+            if (read_small(join(folder, kStampName)) != stamp_line(m) && is_dir(folder)) renew_folder(m);
+        }
     unsigned checking = 0;   // the mods with a plan reached so far: the ones before this one have been checked
     for (size_t mi = 0; mi < g.mods.size(); mi++) {
         Mod &m = *g.mods[mi];
@@ -2605,46 +2676,64 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             for (const IroArchive::Entry *e : todo) dealt(*e);
         };
         // The stamp. A folder with another archive's stamp, or none (made before stamps), may hold files of another
-        // copy of the archive: emptied and stamped anew, once, so its files are trusted from now on (D7).
+        // copy of the archive: moved aside (by the load, or above) and stamped anew, once, so its files are trusted from now
+        // on (D7), and the old ones deleted here.
+        const char *const why_old = m.other_copy ? "its stamp is another copy of the archive's" : "it has no stamp: made before stamps";
+        // shown: "Removing old files of <mod>…" (a pre-stamp folder can be gigabytes), then Checking again
+        auto removing = [&](const std::string &path, const std::function<bool()> &stop) {
+            phase = FF7_MODS_PREPARE_REMOVING;
+            report(true);
+            const bool whole = remove_tree_paced(path, folder, stop);   // notes what it removes to the path index
+            phase = FF7_MODS_PREPARE_CHECKING;
+            report(true);
+            return whole;
+        };
+        auto emptied = [&] {
+            r.wiped++;
+            std::fprintf(stderr, "[mods] prepare: %s: mod cache folder %s emptied (%s): its files are extracted again\n",
+                         m.name.c_str(), folder.c_str(), why_old);
+        };
         if (!m.cache_trusted) {
             if (m.size < 0 || m.mtime < 0) { give_up("the archive's size and time cannot be read"); continue; }
             const std::string stamp = join(folder, kStampName), want = stamp_line(m);
-            std::string have;
-            bool there;
+            bool stamped = false;
             {
                 PaceGate::Op op(&gate);
-                have = read_small(stamp);
+                stamped = read_small(stamp) == want;
             }
-            if (have != want) {
+            if (!stamped) {
+                bool there;
                 {
                     PaceGate::Op op(&gate);
                     there = is_dir(folder);
                 }
-                if (there) {
-                    // shown: "Removing old files of <mod>…" (a pre-stamp folder can be gigabytes), then Checking again
-                    phase = FF7_MODS_PREPARE_REMOVING;
-                    report(true);
-                    // notes each file and folder it removes to the path index; B and the exit stop it
-                    const bool whole = remove_tree_paced(folder, stop_asked);
-                    phase = FF7_MODS_PREPARE_CHECKING;
-                    report(true);
+                if (there && m.aside.empty()) {
+                    // It cannot be moved (renew_folder tried): emptied where it is. B does not stop this, or the game would run
+                    // with the other copy's files; only the exit does. Its stamp is nobody's and goes last, so what an exit
+                    // leaves is never served (trust_cache_folder), and the next run empties the rest.
+                    mark_stale(m);
+                    const bool whole = removing(folder, [&] {
+                        std::lock_guard<std::mutex> l(cb);
+                        return o.exiting && o.exiting(o.ctx);
+                    });
                     forget_cache_folder(folder);
-                    if (!whole) {   // no stamp and no marker are left: the next run empties the rest
+                    if (!whole) {
                         std::fprintf(stderr, "[mods] prepare: %s: stopped emptying its mod cache folder: the next Play goes on\n",
                                      m.name.c_str());
+                        cancel_seen = true;
                         continue;
                     }
-                    if (is_dir(folder)) { give_up("its mod cache folder " + folder + " cannot be emptied"); continue; }
-                    r.wiped++;
-                    std::fprintf(stderr, "[mods] prepare: %s: mod cache folder %s emptied (%s): its files are extracted "
-                                         "again\n", m.name.c_str(), folder.c_str(),
-                                 have.empty() && !m.other_copy ? "it has no stamp: made before stamps"
-                                                                   : "its stamp is another copy of the archive's");
+                    if (is_dir(folder)) {   // something in it cannot be deleted
+                        mark_stale(m);
+                        give_up("its mod cache folder " + folder + " cannot be emptied");
+                        continue;
+                    }
+                    emptied();
                 }
-                bool stamped;
                 {
                     PaceGate::Op op(&gate);
-                    stamped = mkdirs(folder) && write_stamp(stamp, want);
+                    mkdirs(folder);
+                    stamped = write_stamp(stamp, want);
                 }
                 if (!stamped) {
                     give_up("its mod cache folder " + folder + " cannot be made and stamped");
@@ -2652,6 +2741,17 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 }
             }
             m.cache_trusted = true;   // every file in it from now on comes from this archive
+            m.cache_stale = false;
+            m.fresh.clear();
+        }
+        if (!m.aside.empty()) {   // B and the exit stop this one: the mod's own folder is new and empty already
+            if (!removing(m.aside, stop_asked)) {
+                std::fprintf(stderr, "[mods] prepare: %s: stopped removing its old files, moved aside to %s: the next Play goes "
+                                     "on\n", m.name.c_str(), m.aside.c_str());
+                continue;
+            }
+            m.aside.clear();
+            emptied();
         }
         Work w;
         w.mi = mi;

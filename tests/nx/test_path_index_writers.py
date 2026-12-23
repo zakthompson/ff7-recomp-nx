@@ -62,6 +62,7 @@ ALLOWED = {
     "src/mods/mods.cpp:write_sizes": (5, NOTIFIES + ": a cache folder's .ff7r-sizes (S1c Task 17) written as .part, "
                                          "then renamed: noted as moved once there; a failed rename: CHANGED (the old "
                                          "file may be gone)"),
+    "src/mods/mods.cpp:move_aside": (1, NOTIFIES + ": REMOVED the cache folder, CREATED_DIR where it waits to be deleted"),
     "src/mods/mods.cpp:remove_tree": (4, NOTIFIES + ": REMOVED per file and folder removed (two platform variants): "
                                          "prune_cache's folders, and ff7_mods_prepare's emptied stale folder"),
     # ---- the game's own CreateFileA (pcrecomp nx-0013)

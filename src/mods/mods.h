@@ -25,8 +25,10 @@
  * "ff7r-modcache 1 <archive size> <archive mtime>\n" (decimal; the archive's stat at load): written when the load
  * has just made the folder. A folder whose stamp matches the archive is trusted: every file in it was extracted from this
  * archive, so with the path index on (src/hle/ff7_path_index.h) its files are found in memory, not with a stat per
- * open. A folder without a stamp, with another archive's (deleted then), or whose stamp cannot be written is checked on
- * the card as before (a file older than the archive is extracted again). .ff7r-prepared (ff7_mods_prepare below: every file of the
+ * open. A folder with the stamp of an archive of another size is moved aside at the load (FF7_MODS_CACHE_ASIDE) and made
+ * anew. One with the stamp of an archive of the same size and another date may be the same copy (files copied from card to
+ * card): its stamp is deleted, and like a folder without a stamp, or whose stamp cannot be written, it is checked on the
+ * card as before (a file older than the archive is extracted again). .ff7r-prepared (ff7_mods_prepare below: every file of the
  * folder's plan is there) holds one line "ff7r-prepared 2 <plan hash, 16 hex digits> <bytes> <files> <too big> <over
  * the budget> <unreadable> <run's inputs hash, 16 hex digits>\n" (decimal); it is removed when the size limit deletes a file of that folder.
  * .ff7r-sizes (S1c Task 17; binary, mods.cpp read_sizes) holds the unpacked sizes ff7_mods_prepare's plan read from the
@@ -135,9 +137,12 @@ typedef struct ff7_mods_prepare_progress { unsigned files_done, files_total; uns
 typedef struct ff7_mods_prepare_opts {
     unsigned long long budget_bytes;      /* the setting's bytes (Task 7); 0: plan and report only */
     unsigned long long reserve_bytes;     /* free space kept on the card (default 1 GiB) -- 0: the default */
-    int (*cancelled)(void *ctx);          /* polled between entries and every 1 MB */
+    int (*cancelled)(void *ctx);          /* polled between entries and every 1 MB, and between the files of a removal */
     void (*progress)(const ff7_mods_prepare_progress *p, void *ctx);   /* at most every 250 ms, and at the end */
     void *ctx;
+    int (*exiting)(void *ctx);            /* the program is being closed (NULL: never). Alone stops the emptying of a stale
+                                           * folder that could not be moved aside: the game does not run after it, so none of
+                                           * the old files can be served. `cancelled` must say so too. */
 } ff7_mods_prepare_opts;
 typedef struct ff7_mods_prepare_result {
     unsigned mods, planned, present, extracted, over_budget, too_big, failed;
@@ -169,13 +174,19 @@ const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n);
 int ff7_mods_cache_sync(int on);
 
 /* Asked while that work runs (each file of the prune, each file of the eviction): non-zero stops it at once, one line.
- * What is left goes on at a later load: a folder half removed has no stamp and no marker any more (they go first), so it
- * is never trusted. The launcher's Play sets it (B, the exit); null (the default, the game) never stops. */
+ * What is left goes on at a later load. Of a folder's own files .ff7r-prepared goes first (it is never taken for a whole
+ * one) and .ff7r-stamp last (what is left of it still says which copy of the archive it came from). The launcher's Play
+ * sets it (B, the exit); null (the default, the game) never stops. */
 void ff7_mods_cache_stop(int (*stop)(void *ctx), void *ctx);
 
-/* The launcher moves what it deletes out of the way first, into the mod cache under this name and a number, and deletes
- * it from there (cache_refresh.cpp), at the next Play if it was stopped: the prune leaves these folders to it. */
+/* What is to be deleted is moved out of the way first, in one rename, into the mod cache under this name and a number: by
+ * the launcher (cache_refresh.cpp), and here a cache folder that holds another copy's files (at ff7_mods_load, which deletes
+ * nothing, and in ff7_mods_prepare, which then deletes it). What is left of it the launcher deletes at the next Play: the
+ * prune leaves these folders to it. */
 #define FF7_MODS_CACHE_ASIDE ".ff7r-removed-"
+/* The stamp of a cache folder with another copy's files that could not be moved: no archive's. While it is there only files
+ * unpacked in the same run are served from the folder, and each load tries to move it again. */
+#define FF7_MODS_STALE_STAMP "ff7r-modcache 0\n"
 
 /* 1: FFNx's post shaders (shaders/FFNx.post.*) stay ours whatever the mods replace: they draw
  * Sharpen and the CRT filter, which a mod's copy does not have (#132). 0 (default): as any file. */

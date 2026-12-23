@@ -71,8 +71,10 @@ void remove_paced(const std::string &path, Pacer &pace) {
     if (::lstat(path.c_str(), &st) != 0) return;
     if (S_ISDIR(st.st_mode)) {
         std::vector<std::string> names = list_dir(path);
-        // a cache folder's own marks (.ff7r-stamp, .ff7r-prepared, .ff7r-sizes) first: a folder half emptied is not trusted
-        std::stable_partition(names.begin(), names.end(), [](const std::string &n) { return n.rfind(".ff7r-", 0) == 0; });
+        // Of a cache folder's own files .ff7r-prepared goes first and .ff7r-stamp last (as src/mods does): one left half
+        // emptied is not taken for a whole one, and still says which copy of the archive its files are from
+        auto rank = [](const std::string &n) { return n == ".ff7r-prepared" ? 0 : n == ".ff7r-stamp" ? 2 : 1; };
+        std::stable_sort(names.begin(), names.end(), [&](const std::string &a, const std::string &b) { return rank(a) < rank(b); });
         for (const std::string &n : names) remove_paced(path + "/" + n, pace);
         if (pace.stopped) return;
         ::rmdir(path.c_str());
@@ -103,7 +105,9 @@ std::string move_aside(const Paths &p, const std::string &path) {
         const std::string to = p.modcache() + "/" FF7_MODS_CACHE_ASIDE + std::to_string(n);
         if (there(to)) continue;
         if (::rename(path.c_str(), to.c_str()) == 0) return to;
-        log("launcher: cannot move %s aside (%s): deleted where it is", path.c_str(), std::strerror(errno));
+        const int err = errno;
+        if (there(to)) continue;   // another thread has taken this number meanwhile (a trim's delete beside a remove)
+        log("launcher: cannot move %s aside (%s)", path.c_str(), std::strerror(err));
         return "";
     }
 }
@@ -111,12 +115,15 @@ std::string move_aside(const Paths &p, const std::string &path) {
 // The only folders this file deletes in: modcache/, cache/modfiles/ and cache/sfx/ of Paths' root (a mod itself only once
 // set_aside has moved it into modcache/). A key is a cache_name, so it is one path component ('/' and ':' are '_'; "." and
 // ".." are "_").
-enum class Gone { Yes, Later, Half };   // Later: stopped, the rest set aside; Half: stopped, the rest still in its place
+enum class Gone { Yes, Later, Half };   // Later: stopped, the rest set aside; Half: the exit came, the rest still in its place
 Gone delete_dir(const Paths &p, const std::string &path, const Stop &stop) {
     if (!there(path)) return Gone::Yes;
     const std::string aside = move_aside(p, path);
-    if (remove_tree_paced(aside.empty() ? path : aside, stop, nullptr, path)) return Gone::Yes;
-    return aside.empty() ? Gone::Half : Gone::Later;
+    if (!aside.empty()) return remove_tree_paced(aside, stop, nullptr, path) ? Gone::Yes : Gone::Later;
+    // Emptied in its place: the player does not stop that (the game would run with the old copy's files), only the exit
+    // does. The stamp is nobody's from here on and goes last, so the mods' load never serves what an exit leaves.
+    if (path.rfind(p.modcache() + "/", 0) == 0) write_atomic(path + "/.ff7r-stamp", FF7_MODS_STALE_STAMP, nullptr);
+    return remove_tree_paced(path, nullptr, nullptr, path) ? Gone::Yes : Gone::Half;
 }
 Gone delete_key(const Paths &p, const std::string &key, const Stop &stop) {
     const Gone a = delete_dir(p, p.modcache() + "/" + key, stop), b = delete_dir(p, p.cache("modfiles") + "/" + key, stop);

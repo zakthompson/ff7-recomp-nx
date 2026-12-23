@@ -570,12 +570,14 @@ static void test_prepare_wipes_stale_folder(const std::string &dir) {
         { std::ofstream o(f.folder + "/.ff7r-prepared", std::ios::binary); o << "ff7r-prepared 1 0 0 0 0 0\n"; }
         int rc = -1;
         std::string log = f.load(no_stamp ? "wipe_nostamp.log" : "wipe.log", &rc);
-        CHECK(rc == 0 && has(log, "trusted (0 new)") && has(log, "not trusted"));
+        // another copy's (its size differs): the load has moved it aside already; no stamp: it stays until Prepare
+        if (no_stamp) CHECK(rc == 0 && has(log, "trusted (0 new)") && has(log, "not trusted"));
+        else CHECK(rc == 0 && has(log, "1 of 1 archive folder(s) trusted (1 new)") && has(log, " moved aside to ") && !has(log, "removing "));
         // the cache in the index (as a run with another trusted folder has it), the stale folder listed
         ff7_pathindex_add_root(f.cache.c_str());
-        CHECK(ff7_pathindex_list(f.folder.c_str()) == 1 && ff7_pathindex_list((f.folder + "/field").c_str()) == 1);
+        CHECK(ff7_pathindex_list(f.folder.c_str()) == 1 && ff7_pathindex_list((f.folder + "/field").c_str()) == no_stamp);
         const std::string gone = f.folder + "/field/gone.bin", raw = f.folder + "/field/raw.bin";
-        CHECK(ff7_pathindex_lookup(gone.c_str()) == FF7PI_FILE);
+        CHECK(ff7_pathindex_lookup(gone.c_str()) == (no_stamp ? FF7PI_FILE : FF7PI_ABSENT));
         ff7_mods_prepare_result r{};
         // S1c Task 15 fix 1: the wipe is shown (Removing, with the mod) and paced, with its lines
         struct Seen { int phase; std::string mod; };
@@ -598,9 +600,9 @@ static void test_prepare_wipes_stale_folder(const std::string &dir) {
         int removings = 0;
         for (const Seen &x : seen) removings += x.phase == FF7_MODS_PREPARE_REMOVING;
         CHECK(removings == 1);
-        // raw.bin, gone.bin, field, the marker, the folder (the other copy's stamp went at the load)
+        // raw.bin, gone.bin, field, the marker, the folder (and the other copy's stamp)
         CHECK(has(log, "[mods] removing " + f.folder + ": paced (20 ms on, 5 ms off); at "));
-        CHECK(has(log, "[mods] removed " + f.folder + ": " + "5 entries in "));
+        CHECK(has(log, "[mods] removed " + f.folder + ": " + (no_stamp ? "5" : "6") + " entries in "));
         CHECK(log.find("[mods] removed " + f.folder) < log.find(" emptied ("));
         const std::string why = no_stamp ? "it has no stamp: made before stamps" : "its stamp is another copy of the archive's";
         CHECK(has(log, "[mods] prepare: cached.iro: mod cache folder " + f.folder + " emptied (" + why + "): its files are "
@@ -1658,41 +1660,159 @@ static void test_prepare_case_twins(const std::string &dir) {
     fs::remove_all(sd);
 }
 
-// ---- a delete that is asked to stop (the final review's M1)
-// B or the exit while a stale folder is emptied: the run stops within a file, the folder's stamp and marker are gone before
-// anything else, and the next run empties the rest: nothing of the old copy is ever served as this one's.
+// ---- a delete that is asked to stop (the final review's M1), and a changed archive's old files (the review of fix C, I1)
+// B while a changed mod's folder is emptied, the archive older than the files unpacked from the other copy (a file put on
+// the card from a PC keeps its own date): the run stops within a file, and the game is served this copy's files only. What is
+// left of the old ones waits set aside for the launcher. For each stamp the folder can have: another copy's of another
+// size (moved aside by the load), of the same size, none.
+static size_t files_under(const std::string &dir) {
+    size_t n = 0;
+    std::error_code ec;
+    for (auto it = std::filesystem::recursive_directory_iterator(dir, ec); it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+        n += it->is_regular_file();
+    return n;
+}
+static std::vector<std::string> set_aside_in(const std::string &cache) {
+    std::vector<std::string> v;
+    std::error_code ec;
+    for (const auto &e : std::filesystem::directory_iterator(cache, ec))
+        if (e.path().filename().string().rfind(FF7_MODS_CACHE_ASIDE, 0) == 0) v.push_back(e.path().string());
+    return v;
+}
 static void test_prepare_wipe_stops(const std::string &dir) {
     namespace fs = std::filesystem;
     const StampFixture f(dir);
+    const fs::file_time_type t = fs::last_write_time(f.arch);
+    for (int kind = 0; kind < 3; kind++) {
+        fs::last_write_time(f.arch, t - std::chrono::hours(48));
+        fs::remove_all(f.cache);
+        mkdir_p(f.folder + "/field");
+        for (int i = 0; i < 400; i++) { std::ofstream o(f.folder + "/!old" + std::to_string(i) + ".bin"); o << "old"; }   // '!': before '.'
+        for (const char *n : { "raw.bin", "abc.bin" }) { std::ofstream o(f.folder + "/field/" + n, std::ios::binary); o << "old bytes"; }
+        { std::ofstream o(f.folder + "/.ff7r-prepared"); o << "ff7r-prepared 1 0 0 0 0 0\n"; }
+        if (kind == 0) { std::ofstream o(f.stamp); o << "ff7r-modcache 1 77 1700000000\n"; }
+        if (kind == 1) { std::ofstream o(f.stamp); o << "ff7r-modcache 1 " << fs::file_size(f.arch) << " 1700000000\n"; }
+        int rc = -1;
+        std::string log = f.load("stopwipe.log", &rc);
+        CHECK(rc == 0);
+        struct Ctx { bool removing = false; int polls = 0; } ctx;
+        ff7_mods_prepare_opts o = prep_opts(1ull << 30);
+        o.progress = [](const ff7_mods_prepare_progress *p, void *c) {
+            if (p->phase == FF7_MODS_PREPARE_REMOVING) static_cast<Ctx *>(c)->removing = true;
+        };
+        o.cancelled = [](void *c) { Ctx &x = *static_cast<Ctx *>(c); return x.removing && ++x.polls > 100 ? 1 : 0; };
+        o.ctx = &ctx;
+        ff7_mods_prepare_result r{};
+        log = prepare_logged(f.sd + "/stopwipe_prep.log", o, r, &rc);
+        CHECK(rc == 0 && r.cancelled == 1 && r.wiped == 0 && r.failed == 0 && r.extracted == 0);
+        CHECK(has(log, "[mods] stopped removing " + f.folder + ": ") && !has(log, "cannot be emptied") && !has(log, " emptied ("));
+        const std::vector<std::string> aside = set_aside_in(f.cache);
+        CHECK(aside.size() == 1);
+        if (aside.size() == 1) CHECK(files_under(aside[0]) > 250 && files_under(aside[0]) < 403);   // stopped in the middle
+        CHECK(cache_files(f.folder).empty() && slurp(f.stamp) == f.want_stamp());   // the mod's own place: this copy's, empty
+        // the game after it, in the same run and in the next: this copy's files, unpacked at first use
+        for (int run = 0; run < 2; run++) {
+            CHECK(redirect("data/field/raw.bin") == "raw contents" && redirect("data/field/abc.bin") == "ABCABCABC");
+            CHECK(redirect("data/!old399.bin") == "<none>");
+            log = f.load("stopwipe2.log", &rc);
+            CHECK(has(log, "1 of 1 archive folder(s) trusted (0 new)"));
+        }
+        // the next Play's Prepare unpacks the rest (the launcher's refresh has deleted the set-aside folder)
+        prepare_logged(f.sd + "/stopwipe_prep2.log", prep_opts(1ull << 30), r, &rc);
+        CHECK(rc == 0 && r.wiped == 0 && r.present == 2 && r.extracted == 2 && cache_files(f.folder).size() == 3);   // (sub/.ff7r-stamp not counted)
+    }
+    fs::last_write_time(f.arch, t);
     fs::remove_all(f.cache);
-    mkdir_p(f.folder + "/field");
-    for (int i = 0; i < 400; i++) { std::ofstream o(f.folder + "/!old" + std::to_string(i) + ".bin"); o << "old"; }   // '!': before '.'
-    { std::ofstream o(f.folder + "/field/raw.bin", std::ios::binary); o << "old bytes"; }
-    { std::ofstream o(f.folder + "/.ff7r-prepared"); o << "ff7r-prepared 1 0 0 0 0 0\n"; }
-    int rc = -1;
-    std::string log = f.load("stopwipe.log", &rc);
-    CHECK(rc == 0);
-    struct Ctx { bool removing = false; int polls = 0; } ctx;
-    ff7_mods_prepare_opts o = prep_opts(1ull << 30);
-    o.progress = [](const ff7_mods_prepare_progress *p, void *c) {
-        if (p->phase == FF7_MODS_PREPARE_REMOVING) static_cast<Ctx *>(c)->removing = true;
-    };
-    o.cancelled = [](void *c) { Ctx &x = *static_cast<Ctx *>(c); return x.removing && ++x.polls > 100 ? 1 : 0; };
-    o.ctx = &ctx;
-    ff7_mods_prepare_result r{};
-    log = prepare_logged(f.sd + "/stopwipe_prep.log", o, r, &rc);
-    const size_t left = cache_files(f.folder).size();
-    CHECK(rc == 0 && r.cancelled == 1 && r.wiped == 0 && r.failed == 0 && r.extracted == 0);
-    CHECK(left > 250 && left < 401);                                         // stopped in the middle
-    CHECK(!exists(f.folder + "/.ff7r-prepared") && !exists(f.stamp));
-    CHECK(has(log, "[mods] stopped removing " + f.folder + ": ") && !has(log, "cannot be emptied") && !has(log, " emptied ("));
-    // the next load does not trust it, and the next run finishes the job
-    log = f.load("stopwipe2.log", &rc);
-    CHECK(has(log, "0 of 1 archive folder(s) trusted"));
-    prepare_logged(f.sd + "/stopwipe_prep2.log", prep_opts(1ull << 30), r, &rc);
-    CHECK(rc == 0 && r.wiped == 1 && r.extracted == 4 && cache_files(f.folder).size() == 3);   // (sub/.ff7r-stamp not counted)
-    CHECK(slurp(f.folder + "/field/raw.bin") == "raw contents" && slurp(f.stamp) == f.want_stamp());
     ff7_pathindex_init(0, nullptr, nullptr);
+}
+// The same when the folder cannot be moved aside (here its parent cannot be written): emptied in its place. B does not stop
+// that, the exit does; its stamp is then nobody's, so no run is served what is left, however new: each run unpacks what it
+// uses again, until the folder can be moved.
+static void test_prepare_wipe_in_place(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const StampFixture f(dir);
+    const fs::file_time_type t = fs::last_write_time(f.arch);
+    fs::last_write_time(f.arch, t - std::chrono::hours(48));
+    for (int stamped = 0; stamped < 2; stamped++)
+        for (int exits = 1; exits >= 0; exits--) {
+            fs::remove_all(f.cache);
+            mkdir_p(f.folder + "/field");
+            for (int i = 0; i < 400; i++) { std::ofstream o(f.folder + "/!old" + std::to_string(i) + ".bin"); o << "old"; }
+            for (const char *n : { "raw.bin", "abc.bin" }) { std::ofstream o(f.folder + "/field/" + n, std::ios::binary); o << "old bytes"; }
+            if (stamped) { std::ofstream o(f.stamp); o << "ff7r-modcache 1 77 1700000000\n"; }
+            CHECK(chmod(f.cache.c_str(), 0555) == 0);
+            int rc = -1;
+            std::string log = f.load("inplace.log", &rc);
+            CHECK(rc == 0 && has(log, "0 of 1 archive folder(s) trusted") && set_aside_in(f.cache).empty());
+            if (stamped) {
+                CHECK(has(log, "cannot be moved") && slurp(f.stamp) == FF7_MODS_STALE_STAMP);
+                CHECK(redirect("data/field/abc.bin") == "ABCABCABC");         // not the old file, though it is newer
+                CHECK(redirect("data/field/abc.bin") == "ABCABCABC");         // the second open: the one this run unpacked
+                { std::ofstream o(f.folder + "/field/abc.bin", std::ios::binary); o << "old bytes"; }
+            }
+            struct Ctx { bool removing = false; int polls = 0, exits = 0; } ctx;
+            ctx.exits = exits;
+            ff7_mods_prepare_opts o = prep_opts(1ull << 30);
+            o.progress = [](const ff7_mods_prepare_progress *p, void *c) {
+                if (p->phase == FF7_MODS_PREPARE_REMOVING) static_cast<Ctx *>(c)->removing = true;
+            };
+            o.cancelled = [](void *c) { return static_cast<Ctx *>(c)->removing ? 1 : 0; };   // B at its first file
+            o.exiting = [](void *c) { Ctx &x = *static_cast<Ctx *>(c); return ++x.polls > 100 && x.exits ? 1 : 0; };
+            o.ctx = &ctx;
+            ff7_mods_prepare_result r{};
+            log = prepare_logged(f.sd + "/inplace_prep.log", o, r, &rc);
+            CHECK(rc == 0 && r.extracted == 0 && r.wiped == 0);
+            if (exits) {
+                CHECK(r.cancelled == 1);
+                CHECK(files_under(f.folder) > 250 && files_under(f.folder) < 403);
+                CHECK(slurp(f.stamp) == FF7_MODS_STALE_STAMP && has(log, "[mods] stopped removing " + f.folder + ": "));
+            } else {
+                CHECK(cache_files(f.folder).empty());                         // B: to the end
+            }
+            log = f.load("inplace2.log", &rc);                                // the next start, the folder still not movable
+            CHECK(redirect("data/field/raw.bin") == "raw contents" && redirect("data/field/abc.bin") == "ABCABCABC");
+            CHECK(chmod(f.cache.c_str(), 0755) == 0);
+            log = f.load("inplace3.log", &rc);                                // and once it can be moved
+            CHECK(has(log, "1 of 1 archive folder(s) trusted"));
+            CHECK(redirect("data/field/raw.bin") == "raw contents" && redirect("data/field/abc.bin") == "ABCABCABC");
+        }
+    fs::last_write_time(f.arch, t);
+    fs::remove_all(f.cache);
+    ff7_pathindex_init(0, nullptr, nullptr);
+}
+// An old copy of an archive put back with its old date, "Clear it after updates" and Prepare both off (loads only, as the
+// game's): each time the copy on the card is the one served, never files unpacked from the other, which are newer. The load
+// deletes nothing: the other copy's folder waits set aside.
+static void test_mods_old_copy_put_back(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/putback", cache = sd + "/modcache", arch = sd + "/mods/m.iro", prof = sd + "/mods/profile.xml";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods");
+    write_profile(prof, "m.iro");
+    const fs::file_time_type now = fs::file_time_type::clock::now();
+    auto put = [&](const char *text, int hours) {
+        ff7_mods_load(nullptr, nullptr);
+        write_iro(arch, { { "f\\a.bin", 0, text }, { "f\\b.bin", 0, text } });
+        fs::last_write_time(arch, now - std::chrono::hours(hours));
+    };
+    put("the old copy", 48);
+    CHECK(load_logged(sd + "/1.log", prof, cache) == 0 && redirect("f/a.bin") == "the old copy");
+    put("the newer copy, longer", 24);
+    CHECK(load_logged(sd + "/2.log", prof, cache) == 0);
+    CHECK(redirect("f/a.bin") == "the newer copy, longer" && redirect("f/b.bin") == "the newer copy, longer");
+    put("the old copy", 48);
+    CHECK(load_logged(sd + "/3.log", prof, cache) == 0);
+    CHECK(redirect("f/a.bin") == "the old copy" && redirect("f/b.bin") == "the old copy");
+    CHECK(set_aside_in(cache).size() == 2);
+    CHECK(has(slurp(sd + "/3.log"), "[mods] m.iro: mod cache folder " + cache + "/m.iro held files of another copy of the archive: moved aside"));
+    // the same copy with another date (the card's files copied to another card): what is unpacked stays, checked by its date
+    const std::string a = cache + "/m.iro/f/a.bin";
+    const fs::file_time_type unpacked = fs::last_write_time(a);
+    put("the old copy", 47);
+    CHECK(load_logged(sd + "/4.log", prof, cache) == 0 && redirect("f/a.bin") == "the old copy");
+    CHECK(fs::last_write_time(a) == unpacked && set_aside_in(cache).size() == 2);
+    ff7_mods_load(nullptr, nullptr);
+    fs::remove_all(sd);
 }
 // The load's prune of unused folders, on the launcher's thread: stopped by ff7_mods_cache_stop, gone on with at the next
 // load; the launcher's own set-aside folders are left to it.
@@ -1711,7 +1831,8 @@ static void test_prune_stops(const std::string &dir) {
     CHECK(load_logged(dir + "/prunestop1.log", dir + "/profile_prepare.xml", cache) == 0);
     ff7_mods_cache_stop(nullptr, nullptr);
     const size_t left = cache_files(old).size();
-    CHECK(left > 250 && left < 400 && !exists(old + "/.ff7r-stamp") && !exists(old + "/.ff7r-prepared"));
+    CHECK(left > 250 && left < 400 && !exists(old + "/.ff7r-prepared"));   // never taken for whole
+    CHECK(slurp(old + "/.ff7r-stamp") == "s");                               // but still known as whose it is
     CHECK(has(slurp(dir + "/prunestop1.log"), "[mods] stopped removing " + old + ": "));
     CHECK(exists(aside + "/x"));
     CHECK(load_logged(dir + "/prunestop2.log", dir + "/profile_prepare.xml", cache) == 0);
@@ -2531,6 +2652,8 @@ int main(int argc, char **argv) {
     test_prepare_keeps_free_space(dir);
     test_prepare_refused_names(dir);
     test_prepare_wipe_stops(dir);
+    test_prepare_wipe_in_place(dir);
+    test_mods_old_copy_put_back(dir);
     test_prune_stops(dir);
     test_prepare_case_twins(dir);
     test_mods_names_outside(dir);
