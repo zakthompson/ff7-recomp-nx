@@ -75,6 +75,10 @@ static void info(const char *name, u32 id)
         nx_logf("nx: info %-28s failed 0x%x", name, (unsigned)rc);
 }
 
+#ifndef __SWITCH2__
+static void bins_check(void);
+#endif
+
 void nx_heap_log_boot(void)
 {
     const nx_heap_limits lim = nx_heap_limits_current();
@@ -121,6 +125,9 @@ void nx_heap_log_boot(void)
     info("SystemResourceSizeUsed", InfoType_SystemResourceSizeUsed);
     info("ProgramId", InfoType_ProgramId);
     info("IsApplication", InfoType_IsApplication);
+#ifndef __SWITCH2__
+    bins_check();
+#endif
     nx_heap_log_usage();
     nx_logf("nx: armGetSystemTickFreq = %" PRIu64 " Hz", (u64)armGetSystemTickFreq());
 }
@@ -139,13 +146,46 @@ void nx_heap_stats(uint64_t *total, uint64_t *free_)
 #endif
 }
 
+#ifndef __SWITCH2__
+/* newlib's bins of free chunks and malloc's lock (its own names; nx_pure.h, nx_newlib_free) */
+extern void *__malloc_av_[];
+extern void __malloc_lock(struct _reent *);
+extern void __malloc_unlock(struct _reent *);
+/* At most this many chunks a look: one costs a read from memory and often one more for its address, 0.3 us at 1020 MHz by
+ * estimate (0.18 measured on a Mac), and the game thread may look twice in a frame. */
+#define HEAP_LOOK_MOST 400
+extern int g_ff7_perf_on __attribute__((weak));   /* FF7_PERF (src/host/ff7_perf.c): the game NRO only */
+static int g_bins_known;   /* nx_heap_log_boot: newlib's bins are laid out as nx_newlib_free reads them */
+
+static void bins_check(void)
+{
+    unsigned n = 0;
+    __malloc_lock(_REENT);
+    const uint64_t all = nx_newlib_free(__malloc_av_, UINT64_MAX, ~0u, &n);
+    __malloc_unlock(_REENT);
+    const struct mallinfo mi = mallinfo();   /* before any thread of ours: nothing is taken in between */
+    g_bins_known = all == (uint64_t)mi.fordblks;
+    if (!g_bins_known)
+        nx_logf("nx: heap: newlib's free chunks add up to %" PRIu64 " bytes, mallinfo says %" PRIu64 ": the free memory is asked of "
+                "mallinfo, which looks at all of them", all, (uint64_t)mi.fordblks);
+}
+#endif
+
 uint64_t nx_heap_free_at_least(uint64_t enough)
 {
     uint64_t total, free_;
 #ifndef __SWITCH2__
     extern char *fake_heap_end;
     const char *top = (const char *)sbrk(0);
-    if (top != (const char *)-1 && top <= fake_heap_end && (uint64_t)(fake_heap_end - top) >= enough) return (uint64_t)(fake_heap_end - top);
+    const uint64_t unused = top != (const char *)-1 && top <= fake_heap_end ? (uint64_t)(fake_heap_end - top) : 0;
+    if (unused >= enough) return unused;
+    if (g_bins_known) {
+        unsigned seen;
+        __malloc_lock(_REENT);
+        free_ = nx_newlib_free(__malloc_av_, enough - unused, HEAP_LOOK_MOST, &seen);
+        __malloc_unlock(_REENT);
+        return unused + free_;
+    }
 #else
     (void)enough;
 #endif
@@ -156,10 +196,22 @@ uint64_t nx_heap_free_at_least(uint64_t enough)
 void nx_heap_log_usage(void)
 {
     uint64_t total, free_;
-    nx_heap_stats(&total, &free_);
 #ifdef __SWITCH2__
+    nx_heap_stats(&total, &free_);
     nx_logf("nx: heap total %" PRIu64 " MB, free %" PRIu64 " MB", total / NX_MB, free_ / NX_MB);
 #else
-    nx_logf("nx: heap total %" PRIu64 " MB, free %" PRIu64 " MB (newlib mallinfo)", total / NX_MB, free_ / NX_MB);
+    if (nx_log_in_play() && g_bins_known && !(&g_ff7_perf_on && __atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE))) {
+        /* in play the short look: mallinfo() keeps every other thread's malloc waiting for milliseconds */
+        extern char *fake_heap_start, *fake_heap_end;
+        nx_logf("nx: heap total %" PRIu64 " MB, free %" PRIu64 " MB (its largest free chunks)", (uint64_t)(fake_heap_end - fake_heap_start) / NX_MB,
+                nx_heap_free_at_least(UINT64_MAX) / NX_MB);
+        return;
+    }
+    const u64 t0 = armGetSystemTick();
+    nx_heap_stats(&total, &free_);
+    const u64 us = armTicksToNs(armGetSystemTick() - t0) / 1000;   /* other threads' mallocs wait that long */
+    extern struct mallinfo __malloc_current_mallinfo;              /* newlib's, as nx_heap_stats' mallinfo() has just filled it */
+    nx_logf("nx: heap total %" PRIu64 " MB, free %" PRIu64 " MB (newlib mallinfo: %" PRIu64 " free chunks in %" PRIu64 " us)", total / NX_MB,
+            free_ / NX_MB, (uint64_t)__malloc_current_mallinfo.ordblks, us);
 #endif
 }

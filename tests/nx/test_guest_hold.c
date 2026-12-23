@@ -10,6 +10,7 @@
 #include "../../src/hle/ff7_virtual.c"
 #undef PAGE
 #include <sys/mman.h>
+#include <unistd.h>
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s (seed %u, step %d)\n", __FILE__, __LINE__, #c, g_seed, g_step); exit(1); } } while (0)
 static unsigned g_seed;
@@ -25,8 +26,10 @@ static int g_nhole;
 uint64_t guest_mem_window_size(void) { return 0x80000000ull; }
 int guest_mem_in_window(const void *p) { return (uintptr_t)p - (uintptr_t)g_mem_base < 0x80000000ull; }
 void guest_mem_bad_ptr(const void *p) { (void)p; CHECK(!"a pointer outside the window"); }
+static int g_refuse;   /* the process has no memory left */
 int guest_mem_commit(uint32_t lo, uint32_t hi)
 {
+    if (g_refuse) return -1;
     for (int i = 0; i < g_nhole; i++) CHECK(!(lo < g_hole[i].hi && hi > g_hole[i].lo));
     for (uint32_t p = lo / PG; p < (hi + PG - 1) / PG; p++) g_page[p] = 1;
     return 0;
@@ -212,6 +215,36 @@ static void arena_cases(void)
     CHECK(top == H2G(d) - LO + 16 && largest == 0x4000000u - 0x1000u);
 }
 
+/* stderr's text since the last call (main puts it into a file) */
+static const char *said(void)
+{
+    static char t[4096];
+    static long at;
+    fflush(stderr);
+    fseek(stdin, at, SEEK_SET);
+    const size_t n = fread(t, 1, sizeof t - 1, stdin);
+    t[n] = 0;
+    at += (long)n;
+    return t;
+}
+static void none_said(void)   /* no block: was there no room, or no memory for it? */
+{
+    arena_start();
+    said();
+    g_refuse = 1;
+    CHECK(guest_malloc(0x3000000u) == NULL);   /* past the first step: committed for it, and refused */
+    const char *t = said();
+    CHECK(strstr(t, "no memory for 50331648 bytes: the arena has room (0 of 160 MB in use), but the commit above failed") && !strstr(t, "no room"));
+    g_refuse = 0;
+    uint8_t *a = guest_malloc(SIZE - 0x1000u - 16), *b;   /* 4,096 bytes are left */
+    CHECK(a && (b = guest_malloc(0x1000u - 15)) == NULL);
+    t = said();
+    CHECK(strstr(t, "no room for 4081 bytes: 159 MB of the 160 MB arena in use, the largest free block has 4096 bytes") && !strstr(t, "no memory"));
+    CHECK((b = guest_malloc(0x1000u - 16)) != NULL && !strstr(said(), "[guest_alloc] no"));   /* to the byte */
+    guest_free(a);
+    guest_free(b);
+}
+
 /* ---- VirtualAlloc ---- */
 #define VLO FF7_VM_LO
 #define VHI (VLO + 0x02000000u)
@@ -277,6 +310,11 @@ int main(void)
     void *w = mmap(NULL, 0x80000000u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (w == MAP_FAILED) return 2;
     g_mem_base = (ptrdiff_t)(uintptr_t)w;
+    char name[] = "/tmp/guest-hold-XXXXXX";
+    const int fd = mkstemp(name);
+    if (fd < 0 || !freopen(name, "w", stderr) || !freopen(name, "r", stdin)) return 2;
+    unlink(name);
+    none_said();
     if (!freopen("/dev/null", "w", stderr)) return 2;   /* a line for every full arena */
     arena_cases();
     for (g_seed = 1; g_seed <= 400; g_seed++) { g_rnd = g_seed * 7919u; arena_seed((int)(g_seed % 4)); }

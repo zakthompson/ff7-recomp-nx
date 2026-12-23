@@ -254,15 +254,27 @@ static uint64_t user_clock(void)
 }
 
 /* nx.log is opened to append, so it grows for as long as the card is used: one over NX_LOG_KEEP is kept as nx.prev.log
- * (in place of the one before; Horizon's rename does not overwrite) and a new one begins. *mb gets its size. Returns 0:
- * nothing to do, 1: kept, -1: it could not be renamed (it grows on). */
+ * and a new one begins. The nx.prev.log before goes only once that is done (Horizon's rename does not overwrite, so it steps
+ * aside first). *mb gets the size. Returns 0: nothing to do, 1: kept, -1: it could not be renamed (errno; it grows on). */
 static int keep_long_log(unsigned *mb)
 {
     struct stat st;
     if (stat(NX_LOG_DIR "/nx.log", &st) != 0 || st.st_size <= (off_t)NX_LOG_KEEP) return 0;
     *mb = (unsigned)(st.st_size >> 20);
-    unlink(NX_LOG_DIR "/nx.prev.log");
-    return rename(NX_LOG_DIR "/nx.log", NX_LOG_DIR "/nx.prev.log") == 0 ? 1 : -1;
+    static const char now[] = NX_LOG_DIR "/nx.log", prev[] = NX_LOG_DIR "/nx.prev.log", aside[] = NX_LOG_DIR "/nx.prev2.log";
+    const int had = access(prev, F_OK) == 0;
+    if (had) {
+        unlink(aside);
+        if (rename(prev, aside) != 0) return -1;
+    }
+    if (rename(now, prev) != 0) {
+        const int e = errno;
+        if (had) rename(aside, prev);
+        errno = e;
+        return -1;
+    }
+    unlink(aside);   /* also one that a start cut short here left */
+    return 1;
 }
 
 int nx_log_init(void)

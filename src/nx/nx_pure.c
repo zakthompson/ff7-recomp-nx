@@ -950,3 +950,22 @@ unsigned nx_test_crash_seconds(const char *text, size_t n)
     if (!digits || i != n || v < 1 || v > 3600) return NX_TEST_CRASH_DEFAULT_S;
     return (unsigned)v;
 }
+
+/* ---- newlib's free chunks (nx_heap.c) ---- */
+typedef struct nl_chunk { size_t prev_size, size; struct nl_chunk *fd, *bk; } nl_chunk;   /* size's low bits are flags */
+
+uint64_t nx_newlib_free(void *const *av, uint64_t enough, unsigned most, unsigned *seen)
+{
+    uint64_t sum = ((const nl_chunk *)av[2])->size & ~(uint64_t)3;
+    unsigned n = 1;
+    for (int i = 127; i > 0 && sum < enough; i--) {
+        const nl_chunk *bin = (const nl_chunk *)&av[2 * i];
+        for (const nl_chunk *c = bin->bk; c != bin && sum < enough; c = c->bk) {
+            if (n == most) { *seen = n; return sum; }
+            sum += c->size & ~(uint64_t)3;
+            n++;
+        }
+    }
+    *seen = n;
+    return sum;
+}

@@ -34,4 +34,10 @@ int test_fsync(int fd);
 #ifndef NX_LOG_HOST_TEST
 #define fsync(fd) test_fsync(fd)
 #endif
+/* ... and every rename, which it can refuse, and which overwrites nothing, as Horizon's */
+#include <stdio.h>
+int test_rename(const char *from, const char *to);
+#ifndef NX_LOG_HOST_TEST
+#define rename(from, to) test_rename(from, to)
+#endif
 #endif

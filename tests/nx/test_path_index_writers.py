@@ -85,7 +85,7 @@ ALLOWED = {
     "src/mods/mods.cpp:AnimCache::save": (6, OUTSIDE + ": <files>/modanims.bin"),
     "src/mods/mods.cpp:fix_lastmap_scripts": (5, OUTSIDE + ": <files>/modfix/"),
     "src/nx/nx_log.c:nx_log_close": (1, OUTSIDE + ": logs/running"),
-    "src/nx/nx_log.c:keep_long_log": (2, OUTSIDE + ": logs/nx.log -> nx.prev.log"),
+    "src/nx/nx_log.c:keep_long_log": (5, OUTSIDE + ": logs/nx.log -> nx.prev.log, the one before by way of nx.prev2.log"),
     "src/nx/nx_log.c:nx_log_init": (6, OUTSIDE + ": the card's ff7-recomp-nx/{,config,mods,logs} folders, logs/nx.log, "
                                         "logs/running"),
     "src/nx/nx_log.c:nx_log_redirect_stdio": (2, OUTSIDE + ": logs/ff7.log -> ff7.prev.log"),

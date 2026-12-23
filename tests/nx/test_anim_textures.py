@@ -82,13 +82,13 @@ static void look(texture_set *s, int t, int step) {
     if (g->default_texture_id && !g_alive.count(g->default_texture_id)) fail("the stand-in was freed", t, step);
 }
 int main() {
-    int replaced = 0, standins = 0;
+    int replaced = 0, standins = 0, own = 0, mixed = 0;
     for (int t = 0; t < 3000; t++) {
         const int palettes = 1 + rnd(5);
         std::vector<uint32_t> data(palettes, 0);
         g_files.clear();
         char f[300];
-        snprintf(f, sizeof f, "g/mods/x_00.dds"); g_files.insert(f);
+        if (t % 5) { snprintf(f, sizeof f, "g/mods/x_00.dds"); g_files.insert(f); }   // one set in five: a pack without palette 0
         for (int p = 1; p < palettes; p++) if (rnd(2)) { snprintf(f, sizeof f, "g/mods/x_%02i.%s", p, rnd(2) ? "dds" : "png"); g_files.insert(f); }
         for (int p = 0; p < palettes; p++) for (int k = 0; k < 4; k++) if (rnd(3) == 0) { snprintf(f, sizeof f, "g/mods/x_%02i_%x.dds", p, k); g_files.insert(f); }
         texture_set s = {};
@@ -104,20 +104,27 @@ int main() {
             }
             if (slots[p] && !s.ogl.gl_set->is_animated) continue;   // ff7r_common_load_texture
             uint32_t w, h;
-            const uint32_t was = slots[p], made = s.ogl.gl_set->is_animated ? load_animated_texture(&data[p], 4, "x", p, &w, &h, s.ogl.gl_set, mod_path)
+            const uint32_t was = slots[p];
+            uint32_t made = s.ogl.gl_set->is_animated ? load_animated_texture(&data[p], 4, "x", p, &w, &h, s.ogl.gl_set, mod_path)
                                                                           : load_normal_texture(&data[p], 4, "x", p, &w, &h, s.ogl.gl_set, mod_path);
-            if (!made) fail("nothing loaded", t, step);
-            replaced += was && was != made;
-            standins += made == s.ogl.gl_set->default_texture_id;
-            gl_replace_texture(&s, p, made);
-            s.ogl.external = true;
+            if (made) {   // load_external_texture
+                replaced += was && was != made;
+                standins += made == s.ogl.gl_set->default_texture_id;
+                gl_replace_texture(&s, p, made);
+                s.ogl.external = true;
+            } else {      // the pack has none for it: the game's own picture (gl_upload_texture), made anew each time
+                own++;
+                mixed += s.ogl.external;
+                g_alive.insert(made = g_next++);
+                gl_replace_texture(&s, p, made);
+            }
             look(&s, t, step);
         }
         common_unload_texture(&s);
         free(slots);
         if (!g_alive.empty()) fail("a texture nobody knows is left", t, (int)g_alive.size());
     }
-    if (replaced < 1000 || standins < 1000) fail("the cases did not come up", replaced, standins);
+    if (replaced < 1000 || standins < 1000 || own < 1000 || mixed < 1000) fail("the cases did not come up", own, mixed);
     printf("ok\n");
 }
 """

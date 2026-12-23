@@ -329,6 +329,14 @@ const char *nx_mem_attr_text(uint32_t attr, char *buf, size_t n);
 enum { NX_HEAP_PLACE_BELOW, NX_HEAP_PLACE_OWN, NX_HEAP_PLACE_ABOVE };
 int nx_heap_place(uint64_t addr, uint64_t size, uint64_t lo, uint64_t hi);
 
+/* ---- the free memory in newlib's malloc, without walking all of it (Switch 1; nx_heap.c) ----
+ * av is newlib's __malloc_av_ (mallocr.c, from dlmalloc 2.6): 128 bins of free chunks, each a ring through fd and bk with the
+ * bin itself as its end, the larger chunks in the higher bins; bin 0 names the chunk at the heap's end. mallinfo() adds up all
+ * of them. Here the largest come first, and it stops at `enough` bytes or after `most` chunks: what is left out is smaller
+ * than anything counted. So the return value is at least `enough`, or at most the free bytes there are. *seen: the chunks
+ * looked at. The caller holds malloc's lock. */
+uint64_t nx_newlib_free(void *const *av, uint64_t enough, unsigned most, unsigned *seen);
+
 /* The one-shot test crash (S1c, Q-S1c-1): config/test_crash_once.txt's text (n bytes, need not end in 0) gives the
  * seconds after the first drawn frame: a whole number, leading and trailing white space allowed. Empty, anything
  * else, or a value outside 1..3600 gives the default, NX_TEST_CRASH_DEFAULT_S. */

@@ -1747,12 +1747,51 @@ static int test_test_crash_seconds(void)
     return 0;
 }
 
+/* newlib's bins of free chunks (nx_heap.c): the sum of all, or the largest ones within the bound */
+static int test_newlib_free(void)
+{
+    typedef struct chunk { size_t prev_size, size; struct chunk *fd, *bk; } chunk;
+    static void *av[258];
+    static chunk c[4000];
+    srand(9);
+    for (int t = 0; t < 400; t++) {
+        for (int i = 0; i < 128; i++) { chunk *b = (chunk *)&av[2 * i]; b->fd = b->bk = b; }
+        const int n = t % 8 ? rand() % 4000 : rand() % 3;
+        uint64_t all = 0, bin_sum[128] = { 0 };
+        unsigned bin_n[128] = { 0 };
+        c[0].size = (size_t)(rand() % 100000) * 16 | 1;   /* the chunk at the heap's end, with its flags */
+        av[2] = &c[0];
+        all = c[0].size & ~(size_t)3;
+        for (int k = 1; k < n; k++) {
+            const int i = 1 + rand() % 127;
+            chunk *b = (chunk *)&av[2 * i];
+            c[k].size = ((size_t)i << 16) + (size_t)(rand() % 4096) * 16 + (size_t)(rand() & 1);
+            c[k].fd = b->fd; c[k].bk = b; b->fd->bk = &c[k]; b->fd = &c[k];
+            all += c[k].size & ~(size_t)3;
+            bin_sum[i] += c[k].size & ~(size_t)3, bin_n[i]++;
+        }
+        unsigned seen = 0;
+        CHECK(nx_newlib_free(av, UINT64_MAX, ~0u, &seen) == all && seen == (n ? (unsigned)(n > 1 ? n : 1) : 1));
+        const unsigned most = 1 + (unsigned)(rand() % 600);
+        const uint64_t got = nx_newlib_free(av, UINT64_MAX, most, &seen);
+        CHECK(got <= all && seen <= most && (seen == most || got == all));
+        unsigned left = most - 1;   /* whole bins from the largest on: in the sum */
+        uint64_t least = c[0].size & ~(size_t)3;
+        for (int i = 127; i > 0 && bin_n[i] <= left; i--) least += bin_sum[i], left -= bin_n[i];
+        CHECK(got >= least);
+        const uint64_t enough = all ? (uint64_t)rand() * 4096 % all : 0;
+        CHECK(nx_newlib_free(av, enough, ~0u, &seen) >= enough && seen <= (n > 1 ? (unsigned)n : 1));
+    }
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
     fails += test_test_crash_seconds();
     fails += test_nx_heap_split();
     fails += test_heap_limits();
+    fails += test_newlib_free();
     fails += test_nx_launch_problem();
     fails += test_nx_launch_refusal();
     fails += test_nx_boot_failure_message();

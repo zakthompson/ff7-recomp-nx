@@ -9,6 +9,7 @@
 #define NX_LOG_HOST_TEST 1
 #include <switch.h>
 #include "nx_log.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
@@ -67,6 +68,14 @@ int test_fsync(int fd)
         atomic_store(&g_holding, 0);
     }
     return fsync(fd);
+}
+
+static const char *g_refused = "";   /* nx_log.c's rename of this file is refused */
+int test_rename(const char *from, const char *to)
+{
+    if (!strcmp(from, g_refused)) { errno = EACCES; return -1; }
+    if (access(to, F_OK) == 0) { errno = EEXIST; return -1; }
+    return rename(from, to);
 }
 
 static int syncs(int i) { return atomic_exchange(&g_syncs[i], 0); }
@@ -256,16 +265,29 @@ static void blocked(int sig)
 
 /* a start with an nx.log of `size` bytes from the runs before, and an older nx.prev.log */
 static long long size_of(const char *path) { struct stat s; return stat(path, &s) == 0 ? (long long)s.st_size : -1; }
-static int long_log(long long size)
+/* refuse: 1: the card refuses nx.log's rename; 2: the folder refuses every change; 3: a start before was cut short between the renames */
+static int long_log(long long size, int refuse)
 {
     CHECK(mkdir(NX_DIR, 0755) == 0 && mkdir(NX_LOG_DIR, 0755) == 0);
     FILE *f = fopen(NX_LOG_DIR "/nx.prev.log", "wb");
     CHECK(f && fputs("the oldest", f) >= 0 && fclose(f) == 0);
     f = fopen(NX_LOG_DIR "/nx.log", "wb");
     CHECK(f && ftruncate(fileno(f), size) == 0 && fclose(f) == 0);
+    if (refuse == 1) g_refused = NX_LOG_DIR "/nx.log";
+    if (refuse == 2) CHECK(chmod(NX_LOG_DIR, 0555) == 0);
+    if (refuse == 3) CHECK(rename(NX_LOG_DIR "/nx.prev.log", NX_LOG_DIR "/nx.prev2.log") == 0);
     nx_log_init();
     nx_logf("nx: a line of this run");
-    if (size > (4 << 20)) {
+    CHECK(chmod(NX_LOG_DIR, 0755) == 0);
+    if (refuse == 1 || refuse == 2) {   /* nothing is lost: both files are there, the long one goes on, and it is said */
+        CHECK(!strcmp(disk_of(NX_LOG_DIR "/nx.prev.log"), "the oldest") && size_of(NX_LOG_DIR "/nx.prev2.log") < 0);
+        FILE *g = fopen(NX_LOG_DIR "/nx.log", "rb");
+        char t[1024] = "";
+        CHECK(g && fseek(g, (long)size, SEEK_SET) == 0 && fread(t, 1, sizeof t - 1, g) > 0 && fclose(g) == 0);
+        CHECK(strstr(t, "==== nx boot ====") == t && strstr(t, "nx: nx.log has 5 MB and could not be renamed to nx.prev.log (errno 13): it goes on\n"));
+        CHECK(strstr(t, "nx: a line of this run\n"));
+    } else if (size > (4 << 20)) {
+        CHECK(size_of(NX_LOG_DIR "/nx.prev2.log") < 0);
         CHECK(size_of(NX_LOG_DIR "/nx.prev.log") == size);   /* nothing lost of the runs before; the oldest gave way */
         const char *d = disk_of(NX_LOG_DIR "/nx.log");
         const char *boot = strstr(d, "==== nx boot ===="), *said = strstr(d, "nx: nx.log had 5 MB: the runs before this one are in nx.prev.log\n");
@@ -273,18 +295,18 @@ static int long_log(long long size)
     } else {
         CHECK(!strcmp(disk_of(NX_LOG_DIR "/nx.prev.log"), "the oldest") && size_of(NX_LOG_DIR "/nx.log") > size);
     }
-    say("test_nx_log_stdio: a log of %lld bytes: ok\n", size);
+    say("test_nx_log_stdio: a log of %lld bytes, case %d: ok\n", size, refuse);
     return 0;
 }
 
 int main(int argc, char **argv)
 {
     g_out = dup(STDOUT_FILENO);
-    if (g_out < 0 || (argc != 2 && argc != 3) || chdir(argv[1]) != 0 || mkdir("sdmc:", 0755) != 0) {
-        fprintf(stderr, "usage: test_nx_log_stdio <empty folder> [bytes of the nx.log before]\n");
+    if (g_out < 0 || (argc < 2 || argc > 4) || chdir(argv[1]) != 0 || mkdir("sdmc:", 0755) != 0) {
+        fprintf(stderr, "usage: test_nx_log_stdio <empty folder> [bytes of the nx.log before [case]]\n");
         return 1;
     }
-    if (argc == 3) return long_log(atoll(argv[2]));
+    if (argc > 2) return long_log(atoll(argv[2]), argc > 3 ? atoi(argv[3]) : 0);
     nx_log_init();
     nx_log_redirect_stdio();
     CHECK(nx_log_stdio_redirected());

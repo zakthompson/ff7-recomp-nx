@@ -155,7 +155,7 @@ index b9aa667..d42be1c 100644
  const char *guest_mem_os_backend(void) { return "posix"; }
  
 diff --git a/runtime/win32hle/guest_alloc.c b/runtime/win32hle/guest_alloc.c
-index e0802e5..38c7439 100644
+index e0802e5..cf7eabe 100644
 --- a/runtime/win32hle/guest_alloc.c
 +++ b/runtime/win32hle/guest_alloc.c
 @@ -50,6 +50,11 @@ static ga_free *g_free;           /* address-ordered free ranges (host memory, n
@@ -237,7 +237,7 @@ index e0802e5..38c7439 100644
      void *p = (uint8_t *)h + GA_HDR;
      if (zero) memset(p, 0, need - GA_HDR);
      return p;
-@@ -201,11 +246,26 @@ static ga_hdr *ga_header(void *p) {
+@@ -201,11 +246,30 @@ static ga_hdr *ga_header(void *p) {
      return h;
  }
  
@@ -251,8 +251,12 @@ index e0802e5..38c7439 100644
 +    for (int i = 0; i < g_free_n; i++) if (g_free[i].size > biggest) biggest = g_free[i].size;
 +    pthread_mutex_unlock(&g_ga_lock);
 +    if (!arena) return NULL;
-+    fprintf(stderr, "[guest_alloc] no room for %llu bytes: %llu MB of the %u MB arena in use, the largest free block has %u bytes\n",
-+            (unsigned long long)n, (unsigned long long)(live >> 20), size >> 20, biggest);
++    if ((uint64_t)n + GA_HDR + GA_ALIGN - 1 < (uint64_t)biggest + GA_ALIGN)   /* there is a place: its memory could not be had */
++        fprintf(stderr, "[guest_alloc] no memory for %llu bytes: the arena has room (%llu of %u MB in use), but the commit above failed\n",
++                (unsigned long long)n, (unsigned long long)(live >> 20), size >> 20);
++    else
++        fprintf(stderr, "[guest_alloc] no room for %llu bytes: %llu MB of the %u MB arena in use, the largest free block has %u bytes\n",
++                (unsigned long long)n, (unsigned long long)(live >> 20), size >> 20, biggest);
 +    return NULL;
 +}
 +
@@ -265,7 +269,7 @@ index e0802e5..38c7439 100644
  }
  
  void *guest_calloc(size_t count, size_t n) {
-@@ -213,7 +273,7 @@ void *guest_calloc(size_t count, size_t n) {
+@@ -213,7 +277,7 @@ void *guest_calloc(size_t count, size_t n) {
      pthread_mutex_lock(&g_ga_lock);
      void *p = ga_alloc_locked(count * n, 1);
      pthread_mutex_unlock(&g_ga_lock);
@@ -274,7 +278,7 @@ index e0802e5..38c7439 100644
  }
  
  void guest_free(void *p) {
-@@ -253,6 +313,10 @@ void *guest_realloc(void *p, size_t n) {
+@@ -253,6 +317,10 @@ void *guest_realloc(void *p, size_t n) {
  }
  
  uint64_t guest_alloc_live_bytes(void) { return g_live; }
@@ -285,7 +289,7 @@ index e0802e5..38c7439 100644
  /* Save states: the arena's bookkeeping is host memory, so a restored arena needs its free
   * list restored with it. Hold the lock across a capture or a restore so no other thread
   * allocates in between. */
-@@ -260,8 +324,29 @@ void guest_alloc_lock(void)   { pthread_mutex_lock(&g_ga_lock); }
+@@ -260,8 +328,29 @@ void guest_alloc_lock(void)   { pthread_mutex_lock(&g_ga_lock); }
  void guest_alloc_unlock(void) { pthread_mutex_unlock(&g_ga_lock); }
  void guest_alloc_arena(uint32_t *lo, uint32_t *hi) { if (lo) *lo = g_arena_lo; if (hi) *hi = g_arena_hi; }
  uint32_t guest_alloc_free_ranges(uint32_t *pairs, uint32_t max) {   /* (addr, size) pairs; caller holds the lock */
@@ -317,7 +321,7 @@ index e0802e5..38c7439 100644
  }
  void guest_alloc_set_free_ranges(const uint32_t *pairs, uint32_t n, uint64_t live) {   /* caller holds the lock */
      if ((int)n > g_free_cap) {
-@@ -271,10 +356,13 @@ void guest_alloc_set_free_ranges(const uint32_t *pairs, uint32_t n, uint64_t liv
+@@ -271,10 +360,13 @@ void guest_alloc_set_free_ranges(const uint32_t *pairs, uint32_t n, uint64_t liv
      for (uint32_t i = 0; i < n; i++) { g_free[i].addr = pairs[2 * i]; g_free[i].size = pairs[2 * i + 1]; }
      g_free_n = (int)n;
      g_live = live;
