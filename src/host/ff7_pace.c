@@ -44,7 +44,12 @@ static uint32_t g_since;                /* ms since then */
 static double g_missed;                 /* the share of them that was not near */
 static int g_lost;                      /* not held */
 static uint32_t g_lost_ms;
-static int g_said_there, g_said_lost, g_said_full;
+static int g_said_there, g_said_lost;
+static int g_reserved;                  /* there is a reserve, and it was said; still so while the rule looks for it again (ff7_pace.h, `found`) */
+static uint32_t g_searched;             /* ... for so many ms */
+#define SEARCH_MS 10000                 /* so long, or FF7_PACE_LEFT calls in a row from elsewhere: it is over */
+static unsigned g_aside;                /* calls in a row from elsewhere */
+static double g_asides[FF7_PACE_LEFT];  /* they, ticks after a refresh: outliers of the full queue if it goes on, else none of it */
 
 /* The lines left of each kind in this run, so that no kind leaves another without room: in place, not held, no GPU times, in reserve. */
 static int g_good, g_bad, g_blinds, g_fulls;
@@ -57,6 +62,67 @@ void ff7r_pace_say(int *left, const char *fmt, ...)
     vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
     fprintf(stderr, "[pace] %s%s\n", line, --*left ? "" : " (the last line of this kind)");
+}
+
+/* What only the console can say (FF7_PERF=1): where in a refresh the single queue calls come, those of a full queue and the others apart,
+ * and how far the lock has moved the deadline. A line at the end of each reserve and one for each 60 s of play. */
+#define PLACES 336                      /* 0.05 ms each */
+typedef struct { uint16_t n[PLACES]; unsigned calls; double from; } spots;   /* by their distance from `from`, half a refresh to either side */
+static spots g_reserve, g_minute[2];    /* this reserve's; this minute's: [1] a full queue's */
+static uint32_t g_minute_ms;
+static double g_shifted;                /* the deadline's moves since the last long stop, ticks: below 0 earlier */
+static int g_measured = 120;            /* lines left */
+
+static void spot(spots *s, double place, double p)
+{
+    if (!s->calls) { memset(s->n, 0, sizeof s->n); s->from = place; }
+    if (s->calls == 0xFFFF) return;
+    const int i = (int)((ff7_pace_round(place - s->from, p) / p + 0.5) * PLACES);
+    s->n[i < 0 ? 0 : i < PLACES ? i : PLACES - 1]++;
+    s->calls++;
+}
+
+/* "740 calls 0.3 to 0.9 ms after a refresh, middle 0.5, 8 of 10 from 0.4 to 0.6" */
+static const char *spots_text(const spots *s, char *buf, size_t n, double p, double ms)
+{
+    static const double part[5] = { 0, 0.1, 0.5, 0.9, 1 };
+    double at[5] = { 0 };
+    unsigned sum = 0;
+    for (int i = 0, k = 0; i < PLACES; i++) {
+        sum += s->n[i];
+        for (; k < 5 && sum && sum >= part[k] * s->calls; k++) at[k] = (s->from + ((i + 0.5) / PLACES - 0.5) * p) / ms;
+    }
+    if (s->calls) snprintf(buf, n, "%u calls %.1f to %.1f ms after a refresh, middle %.1f, 8 of 10 from %.1f to %.1f", s->calls, at[0], at[4], at[2], at[1], at[3]);
+    else snprintf(buf, n, "no calls");
+    return buf;
+}
+
+static void say_spots(const char *what, const spots *a, const spots *full, double shifted, double p, double ms)
+{
+    char one[120], two[120];
+    ff7r_pace_say(&g_measured, "%s%s%s%s; the deadline %.1f ms %s than the limiter alone would have it", what, spots_text(a, one, sizeof one, p, ms),
+                  full ? "; of a full queue " : "", full ? spots_text(full, two, sizeof two, p, ms) : "", fabs(shifted) / ms, shifted < 0 ? "earlier" : "later");
+}
+
+/* the reserve ended (nothing, if there was none) */
+static void reserve_over(double shifted, double p, double ms)
+{
+    if (g_reserve.calls) say_spots("the reserve is over: ", &g_reserve, NULL, shifted, p, ms);
+    g_reserve.calls = 0;
+}
+
+/* a queue call at `place` after a refresh; full: of a full queue */
+static void measure(double place, int full, double p)
+{
+    spot(&g_minute[full], place, p);
+    if (full) spot(&g_reserve, place, p);
+}
+static void minute(uint32_t frame_ms, double p, double ms)
+{
+    if ((g_minute_ms += frame_ms) < 60000) return;
+    say_spots("60 s: ", &g_minute[0], &g_minute[1], g_shifted, p, ms);
+    g_minute[0].calls = g_minute[1].calls = 0;
+    g_minute_ms = 0;
 }
 
 void ff7r_pace_set(int knob, int lines) { g_knob = knob; g_good = g_bad = g_blinds = g_fulls = lines; }
@@ -153,12 +219,21 @@ static void look(const ff7_rf_clock *k, uint32_t frame_ms)
     g_queued = at;
     const double off = ff7_pace_round((double)(int64_t)(at - k->at) + g_lead.avg - want, p), weight = g_since / LOOK_MS;
     g_place[g_calls++ % CALLS] = off;
+    const double place = ff7_pace_round((double)(int64_t)(at - k->at), p);
+    if (g_reserved && fabs(ff7_pace_round(place - g_s.full_at, p)) > FF7_PACE_LEFT_MS * ms) {
+        if (g_aside < FF7_PACE_LEFT) g_asides[g_aside++] = place;
+    } else {
+        for (unsigned i = 0; i < g_aside; i++) if (FF7R_PERF_ON()) measure(g_asides[i], g_reserved, p);
+        g_aside = 0;
+        if (FF7R_PERF_ON()) measure(place, g_reserved, p);
+    }
+    if (FF7R_PERF_ON()) minute(g_since, p, ms);
     g_missed += ((fabs(off) > NEAR_MS * ms) - g_missed) * (weight < 1 ? weight : 1);
     if (g_missed > MOST) g_lost = 1;
     else if (g_missed < FEW) g_lost = 0;
     g_lost_ms = g_lost ? g_lost_ms + g_since : 0;
     g_since = 0;
-    if (g_s.full || g_s.vain || ff7_pace_looks_full(&g_s, FF7_PACE_STILL, ms)) return;   /* a full queue, or it may be: said when it is sure */
+    if (g_reserved || g_s.vain || ff7_pace_looks_full(&g_s, FF7_PACE_STILL, ms)) return;   /* a full queue, or it may be: said when it is sure */
     if (g_lost && g_lost_ms >= LOST_MS && !g_said_lost) say_lost(want, p, ms);
     if (g_lost || g_said_there || g_calls < CALLS) return;
     const unsigned near = near_ones(THERE_MS * ms);       /* all of them, or after a while most */
@@ -184,7 +259,8 @@ static void turn(uint32_t ms, const ff7_rf_clock *k)
     g_turns++;
     ff7_pace_again(&g_s);
     look_again();
-    g_said_full = 0;                                      /* each turn says it */
+    reserve_over(g_shifted, k->period, (double)ff7r_perf_freq() / 1000.0);
+    g_reserved = 0;                                       /* each turn says it */
     fprintf(stderr, "[pace] FF7_PACE=alt: from here %s\n", g_turn.on ? "LOCK" : "EDGE (the GPU done right at a refresh, on purpose)");
 }
 
@@ -211,10 +287,11 @@ double ff7r_pace_shift(int per, int bank)
     const uint32_t frame_ms = passed < 1000 ? (uint32_t)passed : 1000;
     turn(frame_ms, &k);
     if (g_active && k.gen != g_gen) {   /* another clock: nothing learnt of the old one counts; a jump only if the picture stood still */
-        const int jump = g_s.jump, fresh = g_s.fresh;
+        const ff7_pace was = g_s;
         ff7_pace_again(&g_s);
-        g_s.jump = jump;
-        g_s.fresh = fresh;
+        g_s.jump = was.jump;
+        g_s.fresh = was.fresh;
+        g_s.still = was.still;          /* seen by this clock already: whether the queue is full is looked at before that jump */
         g_gen = k.gen;
         look_again();
     }
@@ -222,12 +299,19 @@ double ff7r_pace_shift(int per, int bank)
     const ff7_pace_frame f = { (double)freq, per, bank, ff7_pace_want(&g_lead, wanted((double)freq / 1000.0), k.period, per),
                                g_end - (uint64_t)g_owed, g_owed, ff7r_queued_at() };
     const double shift = ff7_pace_next(&g_s, &k, &f);
-    if (shift > 2 * FF7_PACE_STEP_MS * (double)freq / 1000.0) ff7r_refresh_leave_out();   /* a jump: this frame is longer on purpose */
-    if (g_s.full && !g_said_full)
-        ff7r_pace_say(&g_fulls, "a picture is in reserve (the display's queue is full: its calls come %.1f ms after a refresh): left as it is, a late frame "
-                      "does not show", g_s.full_at * 1000.0 / (double)freq);
-    if (!g_s.full && g_said_full) look_again();           /* what was seen meanwhile says nothing of the place */
-    g_said_full = g_s.full;
+    const double shifted = g_shifted;
+    g_shifted = (g_s.fresh == 1 && frame_ms >= FF7_RF_STOP * 1000 / 60 ? 0 : g_shifted) + shift;   /* the limiter begins a new grid at a stop */
+    if (shift > 2 * FF7_PACE_STEP_MS * (per ? per : 1) * (double)freq / 1000.0) ff7r_refresh_leave_out();   /* a jump: this frame is longer on purpose */
+    g_searched = g_s.full ? 0 : g_searched + frame_ms;
+    if (g_s.full && !g_reserved)
+        ff7r_pace_say(&g_fulls, "probably a picture is in reserve (the display's queue looks full: its calls come %.1f ms after a refresh): left as it is",
+                      g_s.full_at * 1000.0 / (double)freq);
+    if (g_reserved && !g_s.full && (!g_s.found || g_searched > SEARCH_MS || g_aside >= FF7_PACE_LEFT)) {
+        g_reserved = 0;
+        look_again();                                     /* what was seen meanwhile says nothing of the place */
+        reserve_over(shifted, k.period, (double)freq / 1000.0);
+    }
+    if (g_s.full) g_reserved = 1;
     return shift / (double)freq;
 }
 

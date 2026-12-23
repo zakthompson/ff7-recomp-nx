@@ -7,7 +7,7 @@
  *
  * The lock moves the limiter's deadlines (its grid) until the GPU is done FF7_PACE_LOCK_MS after a refresh: 10.7 ms of room for a
  * longer frame, 6 for a shorter one. It steers by the queue call (eglSwapBuffers), whose wanted place is that minus the average time from it to
- * the GPU's end (ff7_pace_led), so it moves with the scene. By FF7_PACE_STEP_MS a frame at most: 0.3% of the speed for 3 s at most,
+ * the GPU's end (ff7_pace_led), so it moves with the scene. By FF7_PACE_STEP_MS a refresh at most: 0.3% of the speed for 3 s at most,
  * then none. Right after a long stop, while the picture stands still anyway, once by all of it; later on, when the place is found only then,
  * only if it is over FF7_PACE_FAR_MS off, as the way there would show more than the one longer frame. Always later, so that no frame looks
  * late to the limiter's bank, the clock rules or the load drain: they see a longer pause.
@@ -21,6 +21,11 @@
  * refresh, with repeats.) It shows in two ways: the calls stand still in that place, looked at before a jump; or the lag grows by what the deadline
  * was moved by, over FF7_PACE_TRY_MS twice in a row. The display's own flag for two waiting pictures says 0 all the while. It is over when the
  * calls come from elsewhere for half a second, or no longer stand still (the lock may want them in that very place).
+ * But the calls of a full queue may scatter too: then it is found again in the same place, by moving the deadline earlier in vain once more. All
+ * that was moved since is given back, or every few seconds would take the picture 6 ms further from the player's hand. Of the first time's
+ * moves half stay: that much more room keeps the reserve through a hitch. (Moves later stay too: they cost no delay, and giving them back
+ * left more frames undrawn in the model.)
+ * Only at 60 pictures a second: the display takes two or four refreshes' worth of time for each one at 30 and 15, and its queue runs empty.
  *
  * A display that is slower than the limiter (a TV at 59.94 Hz) fills the queue after each hitch: the limiter owes a part of a period and can
  * never make up for it. When it has owed that long, the grid goes later by steps until it owes nothing. */
@@ -33,7 +38,7 @@
 #define FF7_PACE_LEADS 8               /* GPU times before anything is moved; so many are averaged plainly, then */
 #define FF7_PACE_LEAD_PART 60          /* ... each new one is this part of it */
 #define FF7_PACE_LEAD_MAX_MS 33.0      /* a longer one is a load's: not counted */
-#define FF7_PACE_STEP_MS 0.05          /* a frame's largest move */
+#define FF7_PACE_STEP_MS 0.05          /* a frame's largest move, for each refresh its picture is shown */
 #define FF7_PACE_TRY_MS 3.0            /* moved by this much: at least a quarter of it must show at the queue call */
 #define FF7_PACE_FRESH 4               /* frames after a stop (or a turn) in which a jump is no matter */
 #define FF7_PACE_FAR_MS 5.0            /* after them: only when the place is this far off */
@@ -43,6 +48,7 @@
 #define FF7_PACE_LEFT_MS 1.0           /* ... and it is not any more when they come this far off, */
 #define FF7_PACE_LEFT 30               /* ... so many in a row, */
 #define FF7_PACE_LOOSE 180             /* ... or have not stood still for so many frames */
+#define FF7_PACE_BACK 0.5              /* of the first moves in vain, given back */
 #define FF7_PACE_SLOW 1.0003           /* a display slower than the limiter by more than a clock's error */
 #define FF7_PACE_OWES 60               /* it has owed for so many frames in a row */
 
@@ -60,6 +66,8 @@ typedef struct {
     int full;                          /* the display's queue is full: left as it is */
     double full_at;                    /* the place of its calls */
     int left, loose;                   /* frames in a row whose call came from elsewhere; since the calls last stood still */
+    int found;                         /* there was a reserve, and it ended only because the calls did not stand still */
+    double gone, back;                 /* moved since then, or in vain; still to be given back */
     int owes;                          /* frames in a row at which the limiter owed something */
 } ff7_pace;
 
@@ -100,8 +108,8 @@ static inline void ff7_pace_again(ff7_pace *s)
 {
     s->jump = 1;
     s->fresh = 0;
-    s->moved = s->slid = 0;
-    s->vain = s->full = 0;
+    s->moved = s->slid = s->gone = s->back = 0;
+    s->vain = s->full = s->found = s->still = 0;
 }
 
 /* `calls` queue calls in a row right after a refresh, all in one place: the sign of a full queue. ms: ticks */
@@ -110,13 +118,15 @@ static inline int ff7_pace_looks_full(const ff7_pace *s, int calls, double ms)
     return s->still >= calls && s->still_at > -0.1 * ms && s->still_at < FF7_PACE_FULL_MS * ms;
 }
 
-/* The queue is full, its calls come at `at` after a refresh: nothing is moved until they do not. */
-static inline double ff7_pace_reserve(ff7_pace *s, double at)
+/* The queue is full, its calls come at `at` after a refresh: nothing is moved until they do not, but for what was moved to find it out.
+ * again: it is the reserve that was there before. */
+static inline double ff7_pace_reserve(ff7_pace *s, double at, int again)
 {
-    s->full = 1;
+    s->full = s->found = 1;
     s->full_at = at;
     s->left = s->loose = s->vain = 0;
-    s->moved = s->slid = 0;
+    s->back = s->gone < 0 ? -s->gone * (again ? 1 : FF7_PACE_BACK) : 0;
+    s->moved = s->slid = s->gone = 0;
     return 0;
 }
 
@@ -126,10 +136,10 @@ static inline double ff7_pace_next(ff7_pace *s, const ff7_rf_clock *k, const ff7
     const double ms = f->freq / 1000.0, nominal = f->freq / 60.0, p = k->period;
     const int stopped = !s->grid || (double)(f->grid - s->grid) >= FF7_RF_STOP * (f->per ? f->per : 1) * nominal;
     s->grid = f->grid;
-    if (stopped) { ff7_pace_again(s); s->still = 0; }
+    if (stopped) ff7_pace_again(s);
     s->fresh++;
     if (!f->bank || !f->per || k->state != FF7_RF_GOOD || fabs(p / nominal - 1.0) > FF7_RF_RATE_OFF) { s->on_time = 0; return 0; }
-    const double step = FF7_PACE_STEP_MS * ms;
+    const double step = FF7_PACE_STEP_MS * ms * f->per;
     s->owes = f->owed > 0.5 * ms ? s->owes + 1 : 0;
     if (s->owes) {                     /* it catches up: the grid stays */
         s->on_time = 0;
@@ -154,10 +164,10 @@ static inline double ff7_pace_next(ff7_pace *s, const ff7_rf_clock *k, const ff7
 
     const double off = ff7_pace_round((double)(int64_t)(f->grid - k->at) + s->lag - f->want, p);
     if (s->jump) {
-        if (ff7_pace_looks_full(s, 4, ms)) {
+        if (f->per == 1 && ff7_pace_looks_full(s, 4, ms)) {
             if (!ff7_pace_looks_full(s, FF7_PACE_STILL, ms)) return 0;   /* it looks full: sure in a moment */
             s->jump = 0;
-            return ff7_pace_reserve(s, s->still_at);
+            return ff7_pace_reserve(s, s->still_at, 0);
         }
         s->jump = 0;
         if (fabs(off) > (s->fresh <= FF7_PACE_FRESH ? 0.5 : FF7_PACE_FAR_MS) * ms) {
@@ -168,13 +178,21 @@ static inline double ff7_pace_next(ff7_pace *s, const ff7_rf_clock *k, const ff7
     if (s->full) {
         s->left = fabs(ff7_pace_round(place - s->full_at, p)) > FF7_PACE_LEFT_MS * ms ? s->left + 1 : 0;
         s->loose = s->still >= FF7_PACE_STILL ? 0 : s->loose + 1;
-        if (s->left < FF7_PACE_LEFT && s->loose < FF7_PACE_LOOSE) return 0;
+        if (f->per == 1 && s->left < FF7_PACE_LEFT && (s->loose < FF7_PACE_LOOSE || s->back > 0)) {
+            const double back = s->left ? 0 : fmin(step, s->back);
+            s->back -= back;
+            return back;
+        }
+        s->found = f->per == 1 && s->left < FF7_PACE_LEFT;
         s->full = 0;
+        s->moved = s->slid = s->back = 0;   /* what was given back is in the lag: no sign that the calls follow */
     }
     if (fabs(s->moved) >= FF7_PACE_TRY_MS * ms) {
         s->vain = fabs(s->moved + s->slid) >= fabs(s->moved) / 4 ? 0 : s->vain + 1;
+        s->gone = s->vain || s->found ? s->gone + s->moved : 0;
         s->moved = s->slid = 0;
-        if (s->vain >= 2) return ff7_pace_reserve(s, place);
+        if (f->per == 1 && s->vain >= 2)
+            return ff7_pace_reserve(s, place, s->found && fabs(ff7_pace_round(place - s->full_at, p)) <= FF7_PACE_LEFT_MS * ms);
     }
     const double move = off < -4 * step ? step : off > 4 * step ? -step : -off / 4;
     s->moved += move;

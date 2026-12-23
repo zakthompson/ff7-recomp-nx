@@ -26,16 +26,17 @@ static uint64_t stamp_of(double ticks) { return STAMP0 + (uint64_t)(int64_t)(tic
 
 /* lo, hi: the GPU's average wanders between them, a new aim about every `swing` s; over: the longest frame is so much above hi, ms; load: a
  * long stop about every so many s; hitch: a slow frame, of the game or of the render thread, likewise; piled: refreshes at the start in
- * which the display takes nothing, which leaves its queue full. limit: repeats a minute the lock may have; hz of the display */
-typedef struct { const char *name; double lo, hi, over, swing, load, hitch; int piled; double limit, hz; } scene;
-typedef struct { double repeats, undrawn; } result;   /* a minute */
-#define MINUTES 5
+ * which the display takes nothing, which leaves its queue full. limit: repeats a minute the lock may have; hz of the display; spread, far: how the calls of a
+ * full queue scatter (screen_model.h); per: refreshes a picture is shown for */
+typedef struct { const char *name; double lo, hi, over, swing, load, hitch; int piled; double limit, hz, spread, far; int per; } scene;
+typedef struct { double repeats, undrawn, delay; } result;   /* a minute; from the limiter to the screen, ms */
+#define MINUTES 10
 
 /* FFNx's limiter while it banks (test_pace.c has the same) */
-static double limit(double *last, double *owed, double now, double shift)
+static double limit(double *last, double *owed, double now, double period, double shift)
 {
-    const double due = *last + T60 + shift, t = now > due ? now : due, late = t - due;
-    *owed = late < 8 * T60 ? fmin(late, 3 * T60) : 0;
+    const double due = *last + period + shift, t = now > due ? now : due, late = t - due;
+    *owed = late < 8 * period ? fmin(late, 3 * period) : 0;
     *last = t - *owed;
     return t;
 }
@@ -49,14 +50,17 @@ static result play(const scene *c, int knob, double latch, unsigned seed)
     ff7r_refresh_put(&(ff7_rf_clock){ FF7_RF_GOOD, 0, 0, sm_t * NS });
     ff7r_gpu_clock_put(&(ff7_rf_gpu){ FF7_RF_GPU_READ, 0, STAMP0 });
     ff7r_pace_set(knob, FF7_PACE_LINES_PLAY);
+    const int per = c->per ? c->per : 1;
     sm_start(&m, latch, c->piled, seed);
+    m.spread = c->spread;
+    m.far = c->far;
     m.work = 5.5 + 3 * sm_unit(&e);
     m.submit = 3.5 + 3.5 * sm_unit(&e);
     sm_load load;
     sm_load_start(&load, (c->lo + c->hi) / 2, c->hi + c->over, &m.r);
     double avg = c->lo + (c->hi - c->lo) * sm_unit(&e), aim = avg, last = SM_MS(16.6667 * sm_unit(&e)), owed = 0;
     int queued = 0, done = 0, behind = 0, skipped = 0, undrawn = 0;
-    const int n = MINUTES * 3600;
+    const int n = MINUTES * 3600 / per;
     for (int i = 0; i < n; i++) {
         double u[6];
         for (int j = 0; j < 6; j++) u[j] = sm_unit(&e);
@@ -82,9 +86,9 @@ static result play(const scene *c, int knob, double latch, unsigned seed)
         }
         g_ns = (uint64_t)(m.game * NS);
         if (knob) ff7r_shown_pictures();
-        const double t = limit(&last, &owed, m.game, ff7r_pace_shift(1, 1) * SM_FREQ);
+        const double t = limit(&last, &owed, m.game, per * T60, ff7r_pace_shift(per, 1) * SM_FREQ);
         ff7r_pace_waited((uint64_t)(t * NS), owed / SM_FREQ);
-        behind = owed > T60 ? behind + 1 : 0;       /* boosters.cpp: which frames are not drawn */
+        behind = owed > per * T60 ? behind + 1 : 0;       /* boosters.cpp: which frames are not drawn */
         skipped = behind >= 2 && skipped < 3 ? skipped + 1 : 0;
         const double gpu = sm_load_next(&load, i, &m.r);
         if (skipped) { sm_skip(&m, t); undrawn++; }
@@ -92,23 +96,28 @@ static result play(const scene *c, int knob, double latch, unsigned seed)
         ff7r_refresh_frame(2);
     }
     sm_run(&m.d, m.gpu + 5 * sm_t);
-    result r = { 0, (double)undrawn / MINUTES };
+    result r = { 0, (double)undrawn / MINUTES, 0 };
     int64_t was = 0;
+    int seen = 0;
     for (int k = 0; k < n - 5; k++) {
         if (!m.d.shown[k]) continue;
-        const int64_t more = was ? m.d.shown[k] - was - 1 : 0;
+        const int64_t more = was ? m.d.shown[k] - was - per : 0;
         was = m.d.shown[k];
+        r.delay += ((double)was * sm_t - m.f[k].start) / SM_MS(1);
+        seen++;
         if (more > 0 && more < 8) r.repeats += (double)more / MINUTES;   /* a load is a stop, no repeat */
     }
+    r.delay /= seen;
     return r;
 }
 
 /* ff7_pace.c keeps its state for the run: each run is a process of its own */
 enum { LATCHES = 3, SEEDS = 24, RUNS = LATCHES * SEEDS, AT_ONCE = 4 };
+static result *g_runs[2];               /* of the last average(), by the knob */
 static result average(const scene *c, int knob)
 {
-    static result *out;
-    if (!out) out = mmap(NULL, RUNS * sizeof *out, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    result *out = g_runs[knob];
+    if (!out) out = g_runs[knob] = mmap(NULL, RUNS * sizeof *out, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
     fflush(stdout);
     int running = 0, st, bad = 0;
     for (int i = 0; i < RUNS; i++) {
@@ -122,9 +131,30 @@ static result average(const scene *c, int knob)
         running++;
     }
     while (running--) { wait(&st); bad |= st; }
-    result a = { bad ? 1e9 : 0, 0 };
-    for (int i = 0; i < RUNS; i++) { a.repeats += out[i].repeats / RUNS; a.undrawn += out[i].undrawn / RUNS; }
+    result a = { bad ? 1e9 : 0, 0, 0 };
+    for (int i = 0; i < RUNS; i++) { a.repeats += out[i].repeats / RUNS; a.undrawn += out[i].undrawn / RUNS; a.delay += out[i].delay / RUNS; }
     return a;
+}
+
+/* The calls of a full queue scatter, however they do: the lock must not lose the reserve and find it again for ever, the deadline earlier each
+ * time (the review of fix P: 12 ms more delay at 0.5, 20 in a run). Against no lock: 5.5 ms more on average, 16 in any run, and 0.1 frames
+ * a minute more not drawn, 0.16 with a GPU that leaves less room */
+static int spreads(void)
+{
+    static const struct { double spread, far; } how[] = { { 0, 0 }, { 0.3, 0 }, { 0.5, 0 }, { 0.8, 0 }, { 0.15, 0.2 } };
+    static const struct { const char *name; double lo, hi, over, load, undrawn; } gpu[] = {
+        { "8 to 12", 8, 12, 2, 0, 0.11 }, { "8 to 12, loads", 8, 12, 2, 45, 0.11 }, { "12 to 15", 12, 15, 1.4, 0, 0.16 } };
+    int bad = 0;
+    for (int g = 0; g < 3; g++) for (int h = 0; h < 5; h++) {
+        const scene c = { "", gpu[g].lo, gpu[g].hi, gpu[g].over, 15, gpu[g].load, 20, 0, 0, 60, how[h].spread, how[h].far, 1 };
+        const result off = average(&c, FF7_KNOB_OFF), on = average(&c, FF7_KNOB_ON);
+        double most = -1e9;
+        for (int i = 0; i < RUNS; i++) most = fmax(most, g_runs[1][i].delay - g_runs[0][i].delay);
+        printf("  a full queue's calls within %.2f ms, %2.0f%% of them 0.5 more; %-15s delay off %4.1f ms, on %+5.1f, at most %+5.1f; repeats %5.2f, %4.2f; not drawn %4.2f, %4.2f\n",
+               how[h].spread, how[h].far * 100, gpu[g].name, off.delay, on.delay - off.delay, most, off.repeats, on.repeats, off.undrawn, on.undrawn);
+        if (on.delay - off.delay > 5.5 || most > 16 || on.undrawn > off.undrawn + gpu[g].undrawn || on.repeats > off.repeats) { printf("FAIL: the spread\n"); bad = 1; }
+    }
+    return bad;
 }
 
 int main(void)
@@ -145,8 +175,12 @@ int main(void)
         { "14 to 15 and 18, full from the start", 14, 15, 3.2, 15,   0,   0,    3,    9,     60 },
         { "8 to 12, a hitch every 5 s",         8, 12,    2,   15,   45,  5,    0,    6.5,   60 },
         { "a TV at 59.94 Hz, 8 to 12, hitches", 8, 12,    2,   15,   0,   20,   0,    1.2,   59.94 },
+        { "30 pictures a second",               8, 12,    2,   15,   45,  20,   0,    2,     60, 0, 0, 2 },
+        { "15 pictures a second",               8, 12,    2,   15,   45,  20,   0,    2,     60, 0, 0, 4 },
+        { "the TV, 30 pictures a second",       8, 12,    2,   15,   45,  20,   0,    2,     59.94, 0, 0, 2 },
+        { "the TV, 15 pictures a second",       8, 12,    2,   15,   45,  20,   0,    2,     59.94, 0, 0, 4 },
     };
-    int bad = 0;
+    int bad = spreads();
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
         const result off = average(&k[i], FF7_KNOB_OFF), on = average(&k[i], FF7_KNOB_ON);
         printf("  %-38s repeats a minute: off %6.2f, on %6.2f; not drawn %5.2f, %5.2f\n", k[i].name, off.repeats, on.repeats, off.undrawn, on.undrawn);
@@ -155,7 +189,7 @@ int main(void)
         const double slack = !strncmp(k[i].name, "14 to 15 and", 12) ? 1e9 : strstr(k[i].name, "full from the start") && !k[i].hitch ? 0.1 : k[i].hz < 60 ? 0.4 : 0.02 + off.repeats / 100;
         if (on.repeats > k[i].limit || on.repeats > off.repeats + slack) { printf("FAIL: %s\n", k[i].name); bad = 1; }
         /* the display is slower than the game: what a hitch leaves behind is given up, not caught up again and again by frames not drawn */
-        if (k[i].hz < 60 && on.undrawn > off.undrawn / 2) { printf("FAIL: %s: not drawn\n", k[i].name); bad = 1; }
+        if (k[i].hz < 60 && !k[i].per && on.undrawn > off.undrawn / 2) { printf("FAIL: %s: not drawn\n", k[i].name); bad = 1; }
     }
     if (!bad) printf("test_pace_scenes: all passed\n");
     return bad;

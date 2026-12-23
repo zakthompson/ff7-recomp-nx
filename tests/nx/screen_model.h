@@ -16,7 +16,7 @@
 #define SM_MS(n) ((n) * SM_FREQ / 1000.0)
 static double sm_t = SM_FREQ / 60.0;    /* a refresh: another one for a TV at 59.94 Hz */
 #define SM_T sm_t
-#define SM_FRAMES (60 * 300)
+#define SM_FRAMES (60 * 600)
 
 /* numbers that are the same everywhere */
 typedef struct { uint64_t s; } sm_rnd;
@@ -90,6 +90,7 @@ typedef struct {
     double work, submit;                /* averages, ms */
     int spikes;                         /* the work of a frame every 5 s is 3 to 9 ms longer */
     double hitch;                       /* the next frame's submit is so much longer, ms */
+    double spread, far;                 /* the calls of a full queue: this late at the most, ms, all alike; this share of them up to 0.5 ms more */
 } screen_model;
 
 static void sm_start(screen_model *m, double latch_ms, int stall, unsigned seed)
@@ -114,11 +115,13 @@ static const sm_frame *sm_next(screen_model *m, double start, double gpu_ms)
     m->game = fmax(start + SM_MS(work), m->rt);          /* bgfx::frame waits for the render thread */
     double t = m->game + SM_MS(m->submit + m->hitch + 0.2 * sm_gauss(&m->r) - 0.3);
     m->hitch = 0;
+    const double free_at = t;
     sm_run(&m->d, t);
     while (m->d.nqueued + m->d.ntaken + (m->d.on >= 0) >= 3) {   /* no buffer is free before a refresh */
         t = fmax(t, (double)m->d.refresh * SM_T) + SM_MS(0.05);
         sm_run(&m->d, t);
     }
+    if (t > free_at && m->spread > 0) t += SM_MS(m->spread) * sm_unit(&m->r) + (sm_unit(&m->r) < m->far ? SM_MS(0.5) * sm_unit(&m->r) : 0);
     sm_frame *f = &m->f[k];
     f->start = start;
     f->at = m->rt = t + SM_MS(0.3);

@@ -930,10 +930,10 @@ The frame limiter and the display's refreshes (`FF7_PACE`, S1c Tasks 37 and 38, 
 refresh the GPU is done with the frames, and there it stays. Right before a refresh, a frame a little slower than the others misses it. Task 37's
 lock held the queue call 4 ms after a refresh, and the tester saw skips in `LOCK` alone (Q-S1c-20): with 11 to 13 ms of GPU time the frames were done
 0.1 to 1.6 ms before a refresh. The lock now goes by the GPU's end:
-- Each frame's deadline is moved by up to 0.05 ms until the GPU is done 6 ms after a refresh: 10.7 ms of room for a longer frame, 6 for a
+- Each frame's deadline is moved by up to 0.05 ms for each refresh its picture is shown (0.05 at 60 FPS, 0.1 at 30, 0.2 at 15) until the GPU is done 6 ms after a refresh: 10.7 ms of room for a longer frame, 6 for a
   shorter one. It steers by the queue call, whose place is 6 ms less the average time from it to the GPU's end (the first 8 frames plainly, then a
   sixtieth of each; over 33 ms not counted). When a scene's GPU time changes by 5 ms the end moves at once, stays before the same refresh, and is back in
-  2 to 3 s. From the worst place the way takes 2.8 s at 60 FPS (0.3% of the speed), at 30 FPS up to 5.6 s, at 15 up to 11.
+  2 to 3 s. From the worst place the way takes 2.8 s (0.3% of the speed).
 - Right after a stop of 8 periods or more (a load) and at a turn it moves all at once, always later: one frame longer by less than a refresh. When the
   place is found only later (the start, HOME: the clocks come back while the picture moves), it does so only from more than 5 ms off, and walks otherwise. The
   battle clock, the map clock, the load drain and the catch-up bank see a longer pause of the limiter, not a late frame.
@@ -941,17 +941,21 @@ lock held the queue call 4 ms after a refresh, and the tester saw skips in `LOCK
   times are known (above; none for 3 s: one line, `no GPU times`, each time they are lost); and while the GPU needs no longer for a picture, on
   average, than it is shown. A frame that is catching up moves nothing, but for the TV below.
 - **A picture in reserve.** After a hitch the display's queue can stay full: the render thread waits for a free buffer, and the queue call comes when the display
-  takes a picture, about 0.5 ms after a refresh, frame after frame (the console's logs: 0.4 to 0.6, within 0.2), wherever the limiter is. That was the cause of the two
-  `NOT HELD` turns of Q-S1c-21. A late picture is not seen then, as another one waits: better than any place in the refresh. The lock leaves it alone: before a
-  jump it looks for calls standing still there, and in play it notices when moving by 3 ms twice in a row did not move the call. It goes back to work when the calls
-  come from more than 1 ms elsewhere for 30 frames, or have not stood still for 3 s. The first version emptied the queue instead, which carried the GPU's end
-  through a refresh: 7 of the 8 repeats of one turn. The price: the picture comes 5 to 15 ms later at times, as it does by chance without the lock. The display's own flag
-  for two waiting pictures (`two` in the log) said 0 in such a window and is no help. A reserve that does not hold up the queue call cannot be seen, and the lock uses it up.
+  takes a picture, about 0.5 ms after a refresh, frame after frame, wherever the limiter is. In the logs: 0.4 to 0.7 ms over 60 calls in one turn of start-22, about the same as the
+  average of thirteen 5 s windows of start-23, and the two `NOT HELD` turns of Q-S1c-21 (start-24), one of them with 0.8 ms from the first to the last. Single calls were never logged.
+  A late picture is mostly not seen then, as another one waits: better than any place in the refresh. The lock leaves it alone: before a jump it looks for 16 calls standing still
+  there within 0.2 ms, and in play it notices when moving by 3 ms twice in a row did not move the call. It goes back to work when the calls come from more than 1 ms elsewhere
+  for 30 frames, or have not stood still for 3 s.
+- Calls of a full queue that scatter by 0.3 ms or more do not stand still either. The lock then finds the same reserve again, by moving the deadline earlier in vain once more, and gives
+  that way back. (Without that the picture came 6 ms later every 5 s, up to the ceiling of three buffers.) Of the first time's way it gives back half: the rest is room for a hitch.
+  In the model, calls that scatter by 0 to 0.8 ms: 3 to 4 ms more from the limiter to the screen than without the lock on average, 12 at most in a run of 10 minutes.
+- The first version emptied the queue instead, which carried the GPU's end through a refresh: 7 of the 8 repeats of one turn. The display's own flag for two waiting pictures (`two` in the
+  log) said 0 in such a window and is no help. A reserve that does not hold up the queue call cannot be seen, and the lock uses it up. A free queue whose calls hardly scatter (half as
+  much as in the logs, or less) and come right after a refresh can be taken for a full one: hence "probably" in the log. At 30 and 15 pictures a second no queue stays full, and none is looked for.
 - **A display at 59.94 Hz** (some TVs) is within the 0.3%: the game then runs 0.1% slower, at the display's pace. After a hitch the queue is full and the
   display sets the pace, but the limiter still counts at 60: what it owes grows by 0.02 ms a frame, until a frame is not drawn to make up for it, about 3.5 times a
   minute. So once it has owed something for 60 frames in a row, under one period, the grid goes later by 0.05 ms a frame until it owes nothing:
-  about 1 a minute in the model. Only on a display slower than 60 Hz by more than 0.03%; at 60 Hz nothing changes. At 15 pictures a second (battles at "Original, fixed") the
-  difference is 0.07 ms a frame, more than a step, so the place drifts there. All of this from the model: no such TV was tried.
+  about 1 a minute in the model. Only on a display slower than 60 Hz by more than 0.03%; at 60 Hz nothing changes. All of this from the model: no such TV was tried.
 - Whether the frames are held is measured, not assumed: they are not once most of about half a second's queue calls, each with the average time to
   the GPU's end, came more than 3 ms from the place, and are again once under a quarter do. A single slow frame changes nothing. Then the label of `alt` says `Frame timing: NOT HELD`
   (`RESERVE`: a picture is in reserve; `OFF`: nothing can be held at all), and the windows' tag is `none`.
@@ -960,7 +964,11 @@ lock held the queue call 4 ms after a refresh, and the tester saw skips in `LOCK
   (10.8 to 11.2, by ...), not 6.0; 0 of them within 3.0 ms of it`; and with FF7_PERF=1, when a turn is over, `[pace] LOCK over: 540 pictures, 0 repeats, 0 lost; GPU done
   6.2 ms after a refresh (2.9 to 12.1)`, from the pictures' own times (below 0: before a refresh). Repeats whose queue call came more than 10 ms after a refresh are
   counted apart there: `7 repeats (4 of them with a late queue call: may not have been seen)`. 60 lines of each kind in a run.
-  With a picture in reserve: `[pace] a picture is in reserve (the display's queue is full: its calls come 0.5 ms after a refresh): left as it is, a late frame does not show`.
+  With a picture in reserve: `[pace] probably a picture is in reserve (the display's queue looks full: its calls come 0.5 ms after a refresh): left as it is`. One line for each, also when it is lost and
+  found again because its calls scatter.
+- **What to read in the next console run with FF7_PERF=1** (120 lines in all): `[pace] the reserve is over: 740 calls 0.3 to 0.9 ms after a refresh, middle 0.5, 8 of 10 from 0.4 to 0.6; the deadline 6.2 ms earlier than the
+  limiter alone would have it`, and every 60 s of play `[pace] 60 s: <the same of the free calls>; of a full queue <...>; the deadline ...`. The single calls' scatter is what the numbers 0.2, 1 and 16 above
+  rest on: of a full queue 8 of 10 should lie within 0.3 ms or so, free ones 1 ms and more apart. The deadline's distance should stay within about 12 ms earlier (that part of the delay is the lock's).
 - At the frame rate "Original" FFNx's limiter is not installed: `[pace] the frame rate is "Original" ...: off`, once, and the label says `OFF`. The start line in
   nx.log is written before that is known: it says what the setting asks for.
 - In nx.log the windows' frame line ends in `| pace lock|edge|none|mixed`. A turn's first second is neither counted nor tagged, and the frame that a
