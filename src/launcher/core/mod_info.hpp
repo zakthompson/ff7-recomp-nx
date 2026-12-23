@@ -1,6 +1,7 @@
 // mod_info.hpp: what a mod is, read with the game's own code (src/mods), as the Android launcher's native side did
 // (src/android/ff7_launcher_jni.cpp: nativeModInfo, nativeModFile, Sfx_nativeModFiles).
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -26,14 +27,16 @@ std::mutex &overlay_mutex();
 
 // ff7_mods_cache_sync(1) for a scope: the overlay's cache prune (and the game cache's size-limit scan and eviction) run
 // on this thread, so none is left running after it; the previous setting comes back at the scope's end, an exception
-// included. Taken after overlay_mutex(), so one launcher caller sets and restores it at a time.
+// included. Taken after overlay_mutex(), so one launcher caller sets and restores it at a time. That work stops at its next
+// file once *cancel (may be null) is set or shutdown_requested() (ff7_mods_cache_stop); a later load goes on with it.
 class ModsCacheSyncScope {
   public:
-    ModsCacheSyncScope();
+    explicit ModsCacheSyncScope(const std::atomic<bool> *cancel = nullptr);
     ~ModsCacheSyncScope();
     ModsCacheSyncScope(const ModsCacheSyncScope &) = delete;
     ModsCacheSyncScope &operator=(const ModsCacheSyncScope &) = delete;
   private:
+    static int stop(void *cancel);
     int was_;
 };
 

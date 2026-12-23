@@ -157,6 +157,11 @@ void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &l
         return;
     }
     if (progress) progress(ff7_mods_prepare_progress{});   // begun: the load (and its cache work) comes first
+    if ((cancel && cancel->load()) || shutdown_requested()) {   // B during the refresh's deletes: the mods are not even read
+        log("launcher: Play: mods prepare cancelled (%s): the game unpacks the rest when it first needs them (none looked at)",
+            shutdown_requested() ? "exit requested" : "Skip");
+        return;
+    }
     bool have_toml = false;
     const std::string toml = read_file(p.game() + "/FFNx.toml", &have_toml);   // written by the ffnx_toml step
     const bool keep_post = have_toml && ffnx_keeps_post_shaders(toml);
@@ -178,7 +183,7 @@ void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &l
         // (ff7_mods_prepare would refuse another cache with -1).
         std::lock_guard<std::mutex> lk(overlay_mutex());
         // the load's prune and the size limit's scan and eviction on this thread: none outlives Play into the game
-        ModsCacheSyncScope sync;
+        ModsCacheSyncScope sync(cancel);
         loaded = ff7_mods_load(profile.c_str(), cache.c_str());
         if (loaded == 0) {
             ff7_mods_keep_post_shaders(keep_post ? 1 : 0);   // as FFNx's renderer will set it in the game
@@ -308,7 +313,8 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     for (const Language &l : kLanguages)
         if (l.code == install.game_language && install.has_language(l.code)) lib.language = l.dir;
     step("refresh");
-    CacheRefresh::refresh(p, s, lib, kit_version, status);   // #106 (S1c Task 15: its slow steps in the dialog)
+    // #106 (S1c Task 15: its slow steps in the dialog); B (cancel) and the exit stop its deletes: the next Play goes on
+    CacheRefresh::refresh(p, s, lib, kit_version, status, [cancel] { return cancel && cancel->load(); });
     step("profile");
     if (!lib.save(err)) return false;
     clamp_to_console(s, c);   // before fps is read: FFNx.toml and env.txt get the clamped value (ui::start is what saves it to launcher.json)

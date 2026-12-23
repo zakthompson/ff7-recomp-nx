@@ -16,8 +16,10 @@
 #include <borealis.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 
+#include "cache_refresh.hpp"
 #include "conflict_checker.hpp"
 #include "fsutil.hpp"
 #include "json.hpp"
@@ -393,9 +395,12 @@ private:
             if (!a || !*a) return;
             if (busy().is_trimming(file)) { message("Not now: " + title + " is being trimmed."); return; }
             if (busy().reading_mods > 0) { message("Not now: the launcher is reading your mods. Try again in a moment."); return; }
+            if (busy().cache_clear) { message("Not now: the mod cache is being cleared. Try again in a moment."); return; }
             std::string err;
-            // ff7l::uninstall: the file, its caches, its trimmed.json and catalog records, then load and save (:832-837)
+            // ff7l::uninstall: the file, its caches, its trimmed.json and catalog records, then load and save (:832-837);
+            // the files themselves go on the pool (delete_removed)
             if (!uninstall(core().paths, lib_, core().catalog, file, &err)) message("Could not remove " + title + ": " + err);
+            delete_removed(title);
             changed(Change::Library);   // this page reloads with the others
         });
     }
@@ -799,19 +804,22 @@ private:
         content->addView(pct);
         auto *prog = new brls::Dialog(content);
         prog->setCancelable(false);
-        prog->addButton("Cancel", []() { trim_cancel(); });   // :1030; the dialog closes, the trim stops at its next step
+        auto stop = std::make_shared<std::atomic<bool>>(false);
+        // :1030; the dialog closes, the trim stops at its next step (once it is done: the delete of its old unpacked files)
+        prog->addButton("Cancel", [stop]() { *stop = true; trim_cancel(); });
         prog->open();
         auto finished = std::make_shared<bool>(false);
-        tick(content, pct, finished);
+        auto removing = std::make_shared<std::atomic<bool>>(false);   // the trim is done, its old unpacked files go
+        tick(content, label, pct, finished, removing, title);
         auto result = std::make_shared<std::string>();
         auto mark_err = std::make_shared<std::string>();
         std::weak_ptr<bool> box = content->life().token();   // the dialog's: gone once Cancel closed it
         // The run starts once no reader has the mods open (the conflict check the options' own save started, a warm-up):
         // it waits on the main thread, then goes to the pool. The result and the library are settled whether this page
         // still lives or not (nothing below uses it); the page then reloads through Change::Library.
-        after_mod_readers([result, mark_err, path, dir, file, values, finished, box, prog, title]() {
+        after_mod_readers([result, mark_err, path, dir, file, values, finished, box, prog, title, removing, stop]() {
             log("launcher: trim %s started", file.c_str());
-            run_always([result, mark_err, path, dir, file, values] {
+            run_always([result, mark_err, path, dir, file, values, removing, stop] {
                 *result = run_trim(path, values, dir, true);
                 const nlohmann::json r = nlohmann::json::parse(*result, nullptr, false);
                 if (!r.is_object()) return;
@@ -820,8 +828,9 @@ private:
                 if ((jstr(r, "error").empty() || folder) && removed > 0) {
                     std::string e;
                     if (!ModTrimmer::mark(dir, file, values, jlong(r, "bytes"), &e)) *mark_err = e.empty() ? "trimmed.json not written" : e;
-                    remove_tree(core().paths.modcache() + "/" + cache_name(file));          // :1050 the mod's cache
-                    remove_tree(core().paths.cache("modfiles") + "/" + cache_name(file));   // and its extracted files
+                    // :1050 the mod's cache and its extracted files (tens of thousands of them: paced, and Cancel stops it)
+                    *removing = true;
+                    CacheRefresh::remove_mod_cache(core().paths, cache_name(file), [stop] { return stop->load(); });
                 }
             }, [result, mark_err, finished, box, prog, file, title] {
                 *finished = true;
@@ -852,26 +861,22 @@ private:
         });
     }
 
-    // d is the top activity and not on its way out. A Cancel pops its dialog at once (popActivity gives the focus back to
-    // the page first) but deletes it, and with it the LifeBox, only at the fade's end; a close in between would pop the
-    // closing dialog a second time (R4-1 investigation, candidate 2).
-    static bool open_on_top(brls::Dialog *d) {
-        brls::Activity *act = d->getParentActivity();
-        const std::vector<brls::Activity *> stack = brls::Application::getActivitiesStack();
-        brls::View *f = brls::Application::getCurrentFocus();
-        return act && !stack.empty() && stack.back() == act && f && f->getParentActivity() == act;
-    }
-
     // the progress (trim_progress: bytes for an archive, files for a folder), every 250 ms while the dialog is open (:1032-1040)
-    static void tick(LifeBox *content, brls::Label *pct, std::shared_ptr<bool> finished) {
+    static void tick(LifeBox *content, brls::Label *label, brls::Label *pct, std::shared_ptr<bool> finished,
+                     std::shared_ptr<std::atomic<bool>> removing, std::string title) {
         std::weak_ptr<bool> box = content->life().token();
-        brls::delay(250, [box, pct, finished, content]() {
+        brls::delay(250, [box, label, pct, finished, content, removing, title]() {
             auto b = box.lock();
             if (!b || !*b || *finished) return;
+            if (*removing) {   // the last step: nothing to count, no more ticks
+                label->setText("Trimmed " + title + ". Removing its old unpacked files\xE2\x80\xA6");
+                pct->setText("This can take a few minutes. If you cancel, the rest goes the next time you play.");
+                return;
+            }
             long long done = 0, total = 0;
             trim_progress(&done, &total);
             if (total > 0) pct->setText(std::to_string(std::min<long long>(100, done * 100 / total)) + "%");
-            tick(content, pct, finished);
+            tick(content, label, pct, finished, removing, title);
         });
     }
 };

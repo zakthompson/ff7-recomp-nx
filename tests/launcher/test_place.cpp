@@ -25,6 +25,8 @@
 #include "mod_library.hpp"
 #include "un7z.h"
 #include "uninstall.hpp"
+#include "cache_refresh.hpp"
+#include "cancel.hpp"
 #include "unzip.hpp"
 
 // the Mac's rename replaces, as ff7_rename_replace wants (tools/test_launcher.sh: -DFF7_RENAME_IMPL)
@@ -769,6 +771,52 @@ TEST(uninstall_removes_all) {   // LauncherActivity.java removeMod / uninstall
     CHECK(!is_dir(d.at("modcache/folder mod")));
     CHECK(read_file(lib.profile_path()).find("Folder Mod") == std::string::npos);
     CHECK(lib.by_file("Kept.iro") != nullptr);
+}
+
+// The final review's I2: a mod with tens of thousands of unpacked files is removed at once for the player; the files are
+// only moved aside there (the UI thread) and deleted afterwards, on the pool; stopped, the rest goes at the next Play
+TEST(uninstall_moves_aside_then_removes) {
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    copy_file(arc("plain.iro"), d.at("mods/Big Mod.iro"));
+    copy_file(arc("plain.iro"), d.at("mods/Kept.iro"));
+    for (int i = 0; i < 300; i++) write_file(d.at("modcache/big mod.iro/f/" + std::to_string(i)), "x");
+    write_file(d.at("modcache/big mod.iro/.ff7r-stamp"), "s");
+    write_file(d.at("modcache/kept.iro/a.bin"), "x");
+    for (int i = 0; i < 300; i++) write_file(d.at("mods/Folder Mod/data/" + std::to_string(i)), "x");
+    ModLibrary lib(p);
+    lib.load();
+    ModCatalog cat(p, [](const std::string &, std::string &, std::string *) { return false; });
+    std::string err;
+    CHECK(!CacheRefresh::has_set_aside(p));
+    CHECK(uninstall(p, lib, cat, "Big Mod.iro", &err));
+    CHECK(uninstall(p, lib, cat, "Folder Mod", &err));
+    CHECK(lib.by_file("Big Mod.iro") == nullptr && lib.by_file("Folder Mod") == nullptr);
+    CHECK(!is_dir(d.at("modcache/big mod.iro")) && !is_file(d.at("mods/Big Mod.iro")) && !is_dir(d.at("mods/Folder Mod")));
+    CHECK(CacheRefresh::has_set_aside(p));
+    auto files_left = [&] {
+        size_t n = 0;
+        for (const std::string &a : list_dir(p.modcache()))
+            if (a.rfind(".ff7r-removed-", 0) == 0)
+                for (const char *sub : {"/f", "/data"}) n += list_dir(p.modcache() + "/" + a + sub).size();
+        return n;
+    };
+    CHECK_EQ(files_left(), (size_t)600);   // nothing deleted yet: that is the pool's
+    int polls = 0;
+    CHECK(!CacheRefresh::remove_set_aside(p, [&] { return ++polls > 100; }));
+    CHECK(files_left() > 450 && files_left() < 600);
+    CHECK(CacheRefresh::has_set_aside(p));
+    // the mod installed again before the rest is gone: its folder is its own, not the old one's
+    CHECK(!is_dir(d.at("modcache/big mod.iro")));
+    write_file(d.at("modcache/big mod.iro/new.bin"), "new");
+    request_shutdown();                     // the exit stops it as well
+    CHECK(!CacheRefresh::remove_set_aside(p));
+    reset_shutdown_for_tests();
+    CHECK(CacheRefresh::has_set_aside(p));
+    CHECK(CacheRefresh::remove_set_aside(p));
+    CHECK(!CacheRefresh::has_set_aside(p));
+    CHECK_EQ(list_dir(p.modcache()), (std::vector<std::string>{"big mod.iro", "kept.iro"}));
+    CHECK(is_file(d.at("modcache/big mod.iro/new.bin")) && is_file(d.at("mods/Kept.iro")));
 }
 
 // I1: un7z is one at a time. The first unpack is held inside ff7_un7z (in its free-space call) while a second waits.

@@ -168,6 +168,15 @@ const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n);
  * (the game); -1 (the default): FF7_MODS_PRUNE_SYNC=1 means 1, else 0. Returns the previous value (to put it back). */
 int ff7_mods_cache_sync(int on);
 
+/* Asked while that work runs (each file of the prune, each file of the eviction): non-zero stops it at once, one line.
+ * What is left goes on at a later load: a folder half removed has no stamp and no marker any more (they go first), so it
+ * is never trusted. The launcher's Play sets it (B, the exit); null (the default, the game) never stops. */
+void ff7_mods_cache_stop(int (*stop)(void *ctx), void *ctx);
+
+/* The launcher moves what it deletes out of the way first, into the mod cache under this name and a number, and deletes
+ * it from there (cache_refresh.cpp), at the next Play if it was stopped: the prune leaves these folders to it. */
+#define FF7_MODS_CACHE_ASIDE ".ff7r-removed-"
+
 /* 1: FFNx's post shaders (shaders/FFNx.post.*) stay ours whatever the mods replace: they draw
  * Sharpen and the CRT filter, which a mod's copy does not have (#132). 0 (default): as any file. */
 void ff7_mods_keep_post_shaders(int on);

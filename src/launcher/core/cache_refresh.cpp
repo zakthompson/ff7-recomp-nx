@@ -6,13 +6,17 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <map>
 #include <thread>
 
+#include "cancel.hpp"
 #include "fsutil.hpp"
 #include "log.hpp"
 #include "mod_downloader.hpp"
+#include "mods.h"          // FF7_MODS_CACHE_ASIDE
 #include "uninstall.hpp"   // cache_name
 
 namespace ff7l {
@@ -28,18 +32,22 @@ namespace {
 // per file (no stat after), and a pause of kDeletePauseMs after each kDeleteBurstMs of deleting. lstat-based: a link is
 // unlinked, its target left alone. Logged with the steady clock ("at <ms>"), so a stall can be measured from nx.log: the
 // start, every kDeleteLogEvery entries, and the end with the totals and the slowest single entry (src/mods' paced
-// removal logs the same way to launcher.log).
+// removal logs the same way to launcher.log). Its stops (cache_refresh.hpp): asked before each entry; none is removed after.
 struct Pacer {
     using clock = std::chrono::steady_clock;
     std::string what;
+    const Stop &stop;
+    bool stopped = false;
+    unsigned long long bytes = 0;   // of the files removed
     clock::time_point start = clock::now(), burst = start, last = start;
     unsigned long long entries = 0;
     long long slowest_ns = 0, paused_ns = 0;
     static long long ms(clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); }
     static long long at() { return ms(clock::now().time_since_epoch()); }
-    explicit Pacer(std::string w) : what(std::move(w)) {
+    Pacer(std::string w, const Stop &s) : what(std::move(w)), stop(s) {
         log("launcher: removing %s: paced (%d ms on, %d ms off); at %lld ms", what.c_str(), kDeleteBurstMs, kDeletePauseMs, at());
     }
+    bool over() { return stopped = stopped || shutdown_requested() || (stop && stop()); }
     void step() {
         const clock::time_point now = clock::now();
         slowest_ns = std::max<long long>(slowest_ns, (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count());
@@ -53,33 +61,66 @@ struct Pacer {
         paused_ns += (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(burst - now).count();
     }
     ~Pacer() {
-        log("launcher: removed %s: %llu entries in %lld ms (%lld ms of it paused), slowest entry %lld ms; at %lld ms",
-            what.c_str(), entries, ms(clock::now() - start), paused_ns / 1000000, slowest_ns / 1000000, at());
+        log("launcher: %s %s: %llu entries in %lld ms (%lld ms of it paused), slowest entry %lld ms; at %lld ms",
+            stopped ? "stopped removing" : "removed", what.c_str(), entries, ms(clock::now() - start), paused_ns / 1000000, slowest_ns / 1000000, at());
     }
 };
 void remove_paced(const std::string &path, Pacer &pace) {
+    if (pace.over()) return;
     struct stat st;
     if (::lstat(path.c_str(), &st) != 0) return;
     if (S_ISDIR(st.st_mode)) {
-        for (const std::string &n : list_dir(path)) remove_paced(path + "/" + n, pace);
+        std::vector<std::string> names = list_dir(path);
+        // a cache folder's own marks (.ff7r-stamp, .ff7r-prepared, .ff7r-sizes) first: a folder half emptied is not trusted
+        std::stable_partition(names.begin(), names.end(), [](const std::string &n) { return n.rfind(".ff7r-", 0) == 0; });
+        for (const std::string &n : names) remove_paced(path + "/" + n, pace);
+        if (pace.stopped) return;
         ::rmdir(path.c_str());
     } else {
-        ::unlink(path.c_str());
+        if (::unlink(path.c_str()) == 0 && S_ISREG(st.st_mode)) pace.bytes += (unsigned long long)st.st_size;
     }
     pace.step();
 }
-void remove_tree_paced(const std::string &path) {
+bool there(const std::string &path) {
     struct stat st;
-    if (::lstat(path.c_str(), &st) != 0) return;   // nothing there: no lines
-    Pacer pace(path);
+    return ::lstat(path.c_str(), &st) == 0;
+}
+// false: stopped. what: its name in the log lines ("": path). *bytes (may be null) grows by what the files held.
+bool remove_tree_paced(const std::string &path, const Stop &stop, unsigned long long *bytes = nullptr, const std::string &what = "") {
+    if (!there(path)) return true;   // nothing there: no lines
+    Pacer pace(what.empty() ? path : what, stop);
     remove_paced(path, pace);
+    if (bytes) *bytes += pace.bytes;
+    return !pace.stopped;
 }
 
-// The only folders this file deletes in: modcache/, cache/modfiles/ and cache/sfx/ of Paths' root. A key is a cache_name, so it
-// is one path component ('/' and ':' are '_'; "." and ".." are "_").
-void delete_key(const Paths &p, const std::string &key) {
-    remove_tree_paced(p.modcache() + "/" + key);
-    remove_tree_paced(p.cache("modfiles") + "/" + key);
+bool is_aside(const std::string &name) { return name.rfind(FF7_MODS_CACHE_ASIDE, 0) == 0; }
+
+// path renamed to modcache/.ff7r-removed-<n>: that path, or "" when it could not be (logged)
+std::string move_aside(const Paths &p, const std::string &path) {
+    if (!make_dirs(p.modcache())) return "";
+    for (int n = 1;; n++) {
+        const std::string to = p.modcache() + "/" FF7_MODS_CACHE_ASIDE + std::to_string(n);
+        if (there(to)) continue;
+        if (::rename(path.c_str(), to.c_str()) == 0) return to;
+        log("launcher: cannot move %s aside (%s): deleted where it is", path.c_str(), std::strerror(errno));
+        return "";
+    }
+}
+
+// The only folders this file deletes in: modcache/, cache/modfiles/ and cache/sfx/ of Paths' root (a mod itself only once
+// set_aside has moved it into modcache/). A key is a cache_name, so it is one path component ('/' and ':' are '_'; "." and
+// ".." are "_").
+enum class Gone { Yes, Later, Half };   // Later: stopped, the rest set aside; Half: stopped, the rest still in its place
+Gone delete_dir(const Paths &p, const std::string &path, const Stop &stop) {
+    if (!there(path)) return Gone::Yes;
+    const std::string aside = move_aside(p, path);
+    if (remove_tree_paced(aside.empty() ? path : aside, stop, nullptr, path)) return Gone::Yes;
+    return aside.empty() ? Gone::Half : Gone::Later;
+}
+Gone delete_key(const Paths &p, const std::string &key, const Stop &stop) {
+    const Gone a = delete_dir(p, p.modcache() + "/" + key, stop), b = delete_dir(p, p.cache("modfiles") + "/" + key, stop);
+    return std::max(a, b);
 }
 
 void say(const std::function<void(const std::string &)> &status, const std::string &line) {
@@ -93,30 +134,48 @@ void save_or_log(LauncherSettings &s, const char *key) {
 }  // namespace
 
 void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const std::string &kit_version,   // :2406-2448
-             const std::function<void(const std::string &)> &status) {
+             const std::function<void(const std::string &)> &status, const Stop &stop) {
+    if (has_set_aside(p)) {   // what an earlier stop left
+        say(status, "Removing old files\xE2\x80\xA6");
+        remove_set_aside(p, stop);
+    }
     // S1c Task 15: the mod cache's format, whatever "cache_refresh" says (a cache in another format is wrong)
     if (!s.has("modcache_format")) {   // an install from before it: its cache is this format's (kept), and stored
         s.set_int("modcache_format", kModCacheFormat);
         save_or_log(s, "modcache_format");
     } else if (const int was = s.get_int("modcache_format"); was != kModCacheFormat) {
         say(status, "Clearing the mod cache\xE2\x80\xA6");
-        const long long n = cache_bytes(p);
-        clear(p);
-        s.set_int("modcache_format", kModCacheFormat);
-        save_or_log(s, "modcache_format");
-        log("launcher: mod cache format %d, this build's is %d: the mod cache cleared (%s)", was, kModCacheFormat,
-            ModDownloader::human(n).c_str());
+        // Out of the way in one go, so a stop leaves nothing of the old format where it could be used. What cannot be moved is
+        // deleted in its place, and only the exit stops that: the format is then not stored, and the next Play starts over.
+        bool out = true;
+        unsigned long long n = 0;
+        std::vector<std::string> old = {p.cache("modfiles")};
+        struct stat st;
+        if (::lstat(p.modcache().c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) old.push_back(p.modcache());   // a link: only it goes
+        else for (const std::string &m : list_dir(p.modcache())) if (!is_aside(m)) old.push_back(p.modcache() + "/" + m);
+        for (const std::string &d : old)
+            if (there(d) && (d == p.modcache() || move_aside(p, d).empty())) out = remove_tree_paced(d, nullptr, &n) && out;
+        bool whole = out;
+        for (const std::string &m : list_dir(p.modcache()))
+            if (is_aside(m)) whole = remove_tree_paced(p.modcache() + "/" + m, stop, &n) && whole;
+        if (out) {
+            s.set_int("modcache_format", kModCacheFormat);
+            save_or_log(s, "modcache_format");
+        }
+        log("launcher: mod cache format %d, this build's is %d: the mod cache cleared (%s%s)", was, kModCacheFormat,
+            ModDownloader::human((long long)n).c_str(), whole ? "" : " so far: stopped, the next Play goes on");
     }
     if (!s.get_bool("cache_refresh")) return;   // (Android also returns while the game runs: the NX launcher is not running then)
     const std::string stamps_file = p.at("modcache.stamps");
     if (s.get_string("cache_app_version") != kit_version) {   // the kit was updated: the menu caches only (S1c Task 15)
-        const long long n = (long long)(tree_bytes(p.cache("modfiles")) + tree_bytes(p.cache("sfx")));
-        remove_tree_paced(p.cache("modfiles"));
-        remove_tree_paced(p.cache("sfx"));
-        s.set_string("cache_app_version", kit_version);
-        save_or_log(s, "cache_app_version");
-        log("launcher: kit updated: menu caches cleared (%s); the mod cache is kept (each mod's folder is stamped)",
-            ModDownloader::human(n).c_str());
+        unsigned long long n = 0;
+        const bool a = remove_tree_paced(p.cache("modfiles"), stop, &n), b = remove_tree_paced(p.cache("sfx"), stop, &n);
+        if (a && b) {   // stopped: the version is not stored, so the next Play clears them
+            s.set_string("cache_app_version", kit_version);
+            save_or_log(s, "cache_app_version");
+            log("launcher: kit updated: menu caches cleared (%s); the mod cache is kept (each mod's folder is stamped)",
+                ModDownloader::human((long long)n).c_str());
+        }
     }
     std::map<std::string, std::string> old;
     const bool had_stamps = is_file(stamps_file);
@@ -138,16 +197,20 @@ void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const s
         if (!is_file(path) && !is_dir(path)) continue;   // !f.exists()
         const std::string key = cache_name(m.file), st = ModLibrary::stamp(path);
         auto was = old.find(key);
-        now += key + "\t" + st + "\n";
+        Gone gone = Gone::Yes;
         if (was != old.end() && was->second != st) {
             say(status, "Removing old files of " + m.title() + "\xE2\x80\xA6");
-            delete_key(p, key);
-            log("launcher: mod changed: %s, its cached files cleared", m.file.c_str());
+            gone = delete_key(p, key, stop);
+            log("launcher: mod changed: %s, its cached files cleared%s", m.file.c_str(),
+                gone == Gone::Yes ? "" : " in part: stopped, the next Play goes on");
         } else if (was == old.end() && had_stamps) {
             if (is_dir(p.modcache() + "/" + key) || is_dir(p.cache("modfiles") + "/" + key))
                 say(status, "Removing old files of " + m.title() + "\xE2\x80\xA6");
-            delete_key(p, key);   // new here: nothing older under its name
+            gone = delete_key(p, key, stop);   // new here: nothing older under its name
         }
+        // Half: files of the old copy are still in its place, so its line stays as it was and the next refresh goes on
+        if (gone != Gone::Half) now += key + "\t" + st + "\n";
+        else if (was != old.end()) now += key + "\t" + was->second + "\n";
     }
     std::string e;
     if (!write_atomic(stamps_file, now, &e)) log("launcher: modcache.stamps: %s", e.c_str());
@@ -157,17 +220,39 @@ long long cache_bytes(const Paths &p) { return (long long)(tree_bytes(p.modcache
 
 // Departure from the Java (which deletes the mod cache folder only): cache/modfiles/ holds the unpacked files of the same mods
 // (cache_bytes counts both), and a "cleared" cache that kept half of them would not free the space shown.
-void clear(const Paths &p) {
-    remove_tree_paced(p.modcache());
-    remove_tree_paced(p.cache("modfiles"));
+bool clear(const Paths &p, const Stop &stop) {
+    const bool a = remove_tree_paced(p.modcache(), stop), b = remove_tree_paced(p.cache("modfiles"), stop);
+    return a && b;
 }
 
-void clear_on_start_if_set(const Paths &p, const LauncherSettings &s) {   // M4b-R21
+bool clear_on_start_wanted(const Paths &p, const LauncherSettings &s) {
+    return s.get_bool("modcache_clear_on_close") && !list_dir(p.modcache()).empty();
+}
+
+void clear_on_start_if_set(const Paths &p, const LauncherSettings &s, const Stop &stop) {   // M4b-R21
     if (!s.get_bool("modcache_clear_on_close")) return;
-    const long long n = (long long)tree_bytes(p.modcache());
-    remove_tree_paced(p.modcache());   // lstat-based: a symlinked modcache is unlinked, its target left alone
+    unsigned long long n = 0;
+    const bool whole = remove_tree_paced(p.modcache(), stop, &n);   // lstat-based: a symlinked modcache is unlinked, its target left alone
     make_dirs(p.modcache());
-    log("launcher: mod cache cleared at start (%s)", ModDownloader::human(n).c_str());
+    log("launcher: mod cache cleared at start (%s%s)", ModDownloader::human((long long)n).c_str(),
+        whole ? "" : " so far: stopped, the next start goes on");
+}
+
+bool set_aside(const Paths &p, const std::string &path) { return !there(path) || !move_aside(p, path).empty(); }
+
+bool has_set_aside(const Paths &p) {
+    for (const std::string &n : list_dir(p.modcache())) if (is_aside(n)) return true;
+    return false;
+}
+
+bool remove_set_aside(const Paths &p, const Stop &stop) {
+    for (const std::string &n : list_dir(p.modcache()))
+        if (is_aside(n) && !remove_tree_paced(p.modcache() + "/" + n, stop)) return false;
+    return true;
+}
+
+bool remove_mod_cache(const Paths &p, const std::string &key, const Stop &stop) {
+    return delete_key(p, key, stop) == Gone::Yes;
 }
 
 }  // namespace CacheRefresh

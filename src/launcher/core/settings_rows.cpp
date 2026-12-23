@@ -126,8 +126,8 @@ std::vector<SettingsRow> *build(Console c) {
                   "Catalogs list mods to install and update, as in 7th Heaven. Checked once a day when the launcher opens.",
                   'a', {}});
     r->push_back({"Mod cache", "modcache_size", "Size",   // modCacheSettings (:2336-2400)
-                  "The game unpacks the files it uses from .iro mods here, so they load fast the next time. Folders of mods "
-                  "you remove are deleted when the game starts. Clearing it is safe: the files are unpacked again as the "
+                  "The game unpacks the files it uses from .iro mods here, so they load fast the next time. "
+                  "Removing a mod deletes its files here too. Clearing it is safe: the files are unpacked again as the "
                   "game needs them.", 'a', {}});
     r->push_back({"Mod cache", "modcache_clear", "Clear the mod cache", "", 'a', {}});
     r->push_back({"Mod cache", "modcache_limit_mb", "Size limit",

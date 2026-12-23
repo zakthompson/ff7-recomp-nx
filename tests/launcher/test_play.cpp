@@ -14,6 +14,7 @@
 
 #include "console.hpp"
 #include "ffnx_options.hpp"
+#include "cache_refresh.hpp"
 #include "cancel.hpp"
 #include "log.hpp"
 #include "mod_info.hpp"
@@ -685,6 +686,38 @@ TEST(engine_files_prepare_cancel) {
     CHECK(f.play_on(Console::Switch1));
     CHECK(f.prepared());
     CHECK_EQ(f.extracted(), 6);
+}
+
+// B while the cache refresh removes a changed mod's files (before Prepare begins), and while the load prunes a folder no mod
+// uses any more: both stop at the next file, Play goes on, and the next Play finishes them
+TEST(engine_files_skip_stops_the_deletes) {
+    IroFx f;
+    CHECK(f.play_on(Console::Switch1));
+    for (int i = 0; i < 300; i++) put(f.folder + "/!old" + std::to_string(i), "x");
+    put(f.p.at("modcache.stamps"), "sizes.iro\tother/1\n");   // as if the archive had changed since
+    std::atomic<bool> cancel{false};
+    std::vector<std::string> lines;
+    std::string err;
+    g_lines.clear();
+    set_log_hook_for_tests(keep_line);
+    CHECK(Play::write_engine_files(f.p, f.s, f.lib, "", "v-test", &err, Console::Switch1, nullptr, &cancel,
+                                   [&](const std::string &t) { lines.push_back(t); cancel = true; }));
+    set_log_hook_for_tests(nullptr);
+    CHECK_EQ(lines.size(), (size_t)1);
+    CHECK(logged("launcher: Play: mods prepare cancelled (Skip)"));
+    CHECK(CacheRefresh::has_set_aside(f.p) && !is_dir(f.folder));
+    CHECK(is_file(f.p.config("env.txt")));
+    CHECK(f.play_on(Console::Switch1));
+    CHECK(!CacheRefresh::has_set_aside(f.p) && f.prepared());
+    CHECK_EQ(f.extracted(), 6);
+    const std::string gone = f.p.modcache() + "/gone.iro";
+    for (int i = 0; i < 300; i++) put(gone + "/f" + std::to_string(i), "x");
+    request_shutdown();
+    CHECK_EQ(ff7l::mod_files(f.p.mods() + "/profile.xml", f.p.modcache(), {}).size(), (size_t)0);
+    reset_shutdown_for_tests();
+    CHECK_EQ(list_dir(gone).size(), (size_t)300);
+    ff7l::mod_files(f.p.mods() + "/profile.xml", f.p.modcache(), {});
+    CHECK(!is_dir(gone));
 }
 
 TEST(engine_files_prepare_progress) {

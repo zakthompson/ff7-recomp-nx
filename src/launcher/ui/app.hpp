@@ -104,6 +104,13 @@ bool save_job(bool tell, std::function<void()> fn, std::function<void()> then);
 // fn on the main thread once no mod reader runs (busy().trim_write_may_start()): the Mod Trimmer's run waits so
 void after_mod_readers(std::function<void()> fn);
 
+// A delete that can take minutes (cache_refresh.hpp), on the pool, behind a dialog: line, hint, and one button, "Finish
+// later" (B does the same), which stops it at its next file; so does the exit. busy().cache_clear is set until it has
+// ended, so Play and the menu sounds' load wait. fn runs on the pool and asks the function it is given (CacheRefresh::Stop).
+void delete_behind_dialog(const std::string &line, const std::string &hint, std::function<void(const std::function<bool()> &)> fn);
+// After an uninstall (a mod called title): what it has set aside deleted, behind that dialog. Nothing when there is nothing.
+void delete_removed(const std::string &title);
+
 // What changed, for the pages that show it (main thread): the queue (any item), the catalog (a refresh replaced its mods:
 // every CatalogMod * taken before has gone), the library (a mod was installed, removed or trimmed; the profile changed:
 // core().conflicts is dropped first), the conflict report (the Mods page put a new core().conflicts, or none)

@@ -329,9 +329,11 @@ void uninstall_catalog_mod(const std::string &id) {   // :1656-1672
     confirm("Remove " + name + "? Its file is deleted from the device.", "Remove", [name, file]() {
         if (busy().is_trimming(file)) { message("Not now: " + name + " is being trimmed."); return; }
         if (busy().reading_mods > 0) { message("Not now: the launcher is reading your mods. Try again in a moment."); return; }
+        if (busy().cache_clear) { message("Not now: the mod cache is being cleared. Try again in a moment."); return; }
         ModLibrary lib(core().paths);
         std::string err;
         if (!uninstall(core().paths, lib, core().catalog, file, &err)) message("Could not remove " + name + ": " + err);
+        delete_removed(name);   // its files, on the pool
         changed(Change::Library);
     });
 }

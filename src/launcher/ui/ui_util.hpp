@@ -245,6 +245,16 @@ inline brls::Box *dialog_lines_box(brls::Box *box) {
     return box;
 }
 
+// d is the top activity and not on its way out. A button (or B) pops its dialog at once (popActivity gives the focus back to
+// the page first) but deletes it, and with it its content, only at the fade's end; a close in between would pop the
+// closing dialog a second time (R4-1 investigation, candidate 2).
+inline bool open_on_top(brls::Dialog *d) {
+    brls::Activity *act = d->getParentActivity();
+    const std::vector<brls::Activity *> stack = brls::Application::getActivitiesStack();
+    brls::View *f = brls::Application::getCurrentFocus();
+    return act && !stack.empty() && stack.back() == act && f && f->getParentActivity() == act;
+}
+
 // A row with a note under it (Q-M4b-4 F4, F6): a row's description, or a slot's state, as its own line under the row's
 // title, set in to the title's text (ROW_TEXT_INDENT) and kept with the row: the row's separator line moves from the row's
 // bottom edge (where a note under it sat against the line) to below the note. Returns the note's box, for more lines.

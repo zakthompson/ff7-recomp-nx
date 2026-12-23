@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "cancel.hpp"
 #include "fsutil.hpp"
 #include "iro.hpp"
 #include "modinfo.hpp"
@@ -71,8 +72,16 @@ std::mutex &overlay_mutex() {
     return m;
 }
 
-ModsCacheSyncScope::ModsCacheSyncScope() : was_(ff7_mods_cache_sync(1)) {}
-ModsCacheSyncScope::~ModsCacheSyncScope() { ff7_mods_cache_sync(was_); }
+ModsCacheSyncScope::ModsCacheSyncScope(const std::atomic<bool> *cancel) : was_(ff7_mods_cache_sync(1)) {
+    ff7_mods_cache_stop(&ModsCacheSyncScope::stop, const_cast<std::atomic<bool> *>(cancel));
+}
+ModsCacheSyncScope::~ModsCacheSyncScope() {
+    ff7_mods_cache_stop(nullptr, nullptr);
+    ff7_mods_cache_sync(was_);
+}
+int ModsCacheSyncScope::stop(void *cancel) {
+    return shutdown_requested() || (cancel && static_cast<const std::atomic<bool> *>(cancel)->load());
+}
 
 std::string mod_json(const std::string &path) {
     using namespace ff7mods;

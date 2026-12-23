@@ -4,6 +4,7 @@
 
 #include <cstdio>
 
+#include "cache_refresh.hpp"
 #include "fsutil.hpp"
 #include "log.hpp"
 #include "mod_catalog.hpp"
@@ -36,7 +37,10 @@ bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::stri
         remove_tree(lib.mods_dir() + "/" + file + ".bak");        // a trim's leftovers (mod_trim.hpp recover_trim) must not
         remove_tree(lib.mods_dir() + "/" + file + ".trimming");   // bring the mod back (first: a load between the two deletes would restore a .bak)
     }
-    if (!remove_tree(lib.mods_dir() + "/" + file)) return fail("cannot delete " + file);
+    // Moved aside, not deleted here: a folder mod, and an archive's folder in the mod cache, can be tens of thousands of
+    // files (minutes on an SD card), and this runs on the UI thread. One that cannot be moved is deleted as before.
+    const std::string mod = lib.mods_dir() + "/" + file;
+    if (!CacheRefresh::set_aside(p, mod) && !remove_tree(mod)) return fail("cannot delete " + file);
     // L2 fix round 1: a placement's leftovers must not bring the mod back either: <file>.old (a delete that failed) and
     // its journal. A .old that still cannot be deleted keeps a journal marked "in", so recover_old deletes it later and
     // never puts it back. Only with a journal: a "<file>.old" without one is a mod of the player's (recover_old's rule).
@@ -51,8 +55,8 @@ bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::stri
         }
     }
     ModTrimmer::forget(lib.mods_dir(), file);   // only now that the mod is gone: a failed delete keeps its lock
-    remove_tree(p.modcache() + "/" + key);
-    remove_tree(p.cache("modfiles") + "/" + key);
+    for (const std::string &dir : {p.modcache() + "/" + key, p.cache("modfiles") + "/" + key})
+        if (!CacheRefresh::set_aside(p, dir)) remove_tree(dir);
     cat.forget(file);
     lib.load();
     std::string e;

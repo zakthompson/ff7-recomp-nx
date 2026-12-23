@@ -241,8 +241,8 @@ private:
         busy().cache_clear = true;
         if (size_cell_) size_cell_->setDetailText("clearing\xE2\x80\xA6");
         run_job(life(), []() {
-            CacheRefresh::clear(core().paths);
-            log("launcher: mod cache cleared");
+            const bool whole = CacheRefresh::clear(core().paths);   // the exit stops it
+            log("launcher: mod cache cleared%s", whole ? "" : " in part: stopped");
         }, []() { busy().cache_clear = false; }, [this]() { count_cache(); });
     }
 };

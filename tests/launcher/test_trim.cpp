@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "cache_refresh.hpp"
@@ -794,6 +795,109 @@ TEST(refresh_delete_logs_its_pace) {
     CHECK(run.logged_part("launcher: removing " + beta + ": 5000 entries, "));
     CHECK(run.logged_part("launcher: removed " + beta + ": 5109 entries in "));
     CHECK(!run.logged_part(": 10000 entries, "));
+}
+
+// The final review's M1: B (stop) or the exit ends a delete at its next file; what is left goes on at the next refresh and
+// is never taken for whole meanwhile
+namespace {
+size_t files_in(const std::string &dir) {
+    size_t n = 0;
+    for (const std::string &x : list_dir(dir)) n += is_dir(dir + "/" + x) ? files_in(dir + "/" + x) : 1;
+    return n;
+}
+}  // namespace
+TEST(refresh_stops_and_goes_on) {
+    CacheFix f;
+    f.s.set_string("cache_app_version", "kit1");
+    for (int i = 0; i < 300; i++) put(f.p.modcache() + "/beta/!d/f" + std::to_string(i), "x");
+    put(f.p.modcache() + "/beta/.ff7r-stamp", "s");
+    put(f.p.modcache() + "/a/f", "m");
+    put(f.p.at("modcache.stamps"), "a\tf1/1\nbeta\tf1/1\n");   // both changed
+    int polls = 0;
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1", nullptr, [&] { return ++polls > 100; });
+    CHECK(files_in(f.p.modcache()) > 150 && files_in(f.p.modcache()) < 301);
+    CHECK(!is_dir(f.p.modcache() + "/beta") && !is_dir(f.p.modcache() + "/a"));   // moved aside: no old file can be served
+    put(f.p.modcache() + "/beta/new.bin", "unpacked by the game meanwhile");
+    // the next Play: the rest goes, said in the dialog, and what this copy has unpacked stays
+    const RefreshRun run(f, "kit1");
+    CHECK_EQ(list_dir(f.p.modcache()), (std::vector<std::string>{"beta"}));
+    CHECK(is_file(f.p.modcache() + "/beta/new.bin"));
+    CHECK_EQ(run.status, (std::vector<std::string>{"Removing old files\xE2\x80\xA6"}));
+    CHECK_EQ(f.stamps(), f.expected());
+    // also with "Clear it after updates" off
+    f.s.set_bool("cache_refresh", false);
+    put(f.p.modcache() + "/.ff7r-removed-7/x", "x");
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
+    CHECK_EQ(list_dir(f.p.modcache()), (std::vector<std::string>{"beta"}));
+}
+
+// A folder that cannot be moved aside is emptied where it is, its marks first; stopped, its line in modcache.stamps stays the
+// old one, so the next refresh goes on
+TEST(refresh_stops_in_place) {
+    CacheFix f;
+    f.s.set_string("cache_app_version", "kit1");
+    for (int i = 0; i < 300; i++) put(f.p.modcache() + "/beta/!f" + std::to_string(i), "x");
+    put(f.p.modcache() + "/beta/.ff7r-stamp", "s");
+    put(f.p.modcache() + "/beta/.ff7r-prepared", "p");
+    put(f.p.at("modcache.stamps"), f.line("a", "a") + "beta\tf1/1\n");
+    CHECK_EQ(chmod(f.p.modcache().c_str(), 0555), 0);   // nothing in it can be renamed (its folders' files can go)
+    int polls = 0;
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1", nullptr, [&] { return ++polls > 100; });
+    CHECK_EQ(chmod(f.p.modcache().c_str(), 0755), 0);
+    CHECK(files_in(f.p.modcache()) > 150 && files_in(f.p.modcache()) < 300);
+    CHECK(!is_file(f.p.modcache() + "/beta/.ff7r-stamp") && !is_file(f.p.modcache() + "/beta/.ff7r-prepared"));
+    CHECK_EQ(f.stamps(), "beta\tf1/1\n" + f.line("a", "a"));   // beta's as it was
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
+    CHECK(!is_dir(f.p.modcache() + "/beta"));
+    CHECK_EQ(f.stamps(), f.expected());
+}
+
+// A format change can be stopped too: no folder of the old format stays where it could be used
+TEST(refresh_format_change_stops) {
+    CacheFix f;
+    f.s.set_string("cache_app_version", "kit1");
+    for (int i = 0; i < 300; i++) put(f.p.modcache() + "/beta/f" + std::to_string(i), "x");
+    f.fill();
+    f.s.set_int("modcache_format", 0);
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1", nullptr, [] { return true; });
+    CHECK(!is_dir(f.p.modcache() + "/a") && !is_dir(f.p.modcache() + "/beta") && !is_dir(f.p.cache("modfiles") + "/a"));
+    CHECK(CacheRefresh::has_set_aside(f.p));
+    CHECK_EQ(f.s.get_int("modcache_format"), CacheRefresh::kModCacheFormat);
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit1");
+    CHECK(!CacheRefresh::has_set_aside(f.p));
+}
+
+// Clearing the whole cache stops too: each folder is whole with its stamp, or has lost its marks
+TEST(clear_stops) {
+    CacheFix f;
+    for (const char *m : {"a", "beta", "c"}) {
+        for (int i = 0; i < 100; i++) put(f.p.modcache() + "/" + m + "/!f" + std::to_string(i), "x");
+        put(f.p.modcache() + "/" + std::string(m) + "/.ff7r-stamp", "s");
+    }
+    int polls = 0;
+    CHECK(!CacheRefresh::clear(f.p, [&] { return ++polls > 150; }));
+    CHECK(!is_dir(f.p.modcache() + "/a"));
+    CHECK(files_in(f.p.modcache() + "/beta") < 100 && !is_file(f.p.modcache() + "/beta/.ff7r-stamp"));
+    CHECK_EQ(files_in(f.p.modcache() + "/c"), (size_t)101);
+    f.s.set_bool("modcache_clear_on_close", true);
+    CHECK(CacheRefresh::clear_on_start_wanted(f.p, f.s));
+    CacheRefresh::clear_on_start_if_set(f.p, f.s, [] { return true; });
+    CHECK_EQ(files_in(f.p.modcache() + "/c"), (size_t)101);
+    CacheRefresh::clear_on_start_if_set(f.p, f.s);
+    CHECK(list_dir(f.p.modcache()).empty() && is_dir(f.p.modcache()));
+    CHECK(!CacheRefresh::clear_on_start_wanted(f.p, f.s));   // nothing in it: no dialog at the next start
+    put(f.p.modcache() + "/x", "x");
+    f.s.set_bool("modcache_clear_on_close", false);
+    CHECK(!CacheRefresh::clear_on_start_wanted(f.p, f.s));
+}
+
+TEST(remove_mod_cache_of_a_trimmed_mod) {
+    CacheFix f;
+    f.fill();
+    CHECK(!CacheRefresh::remove_mod_cache(f.p, "beta", [] { return true; }));
+    CHECK(!is_dir(f.p.modcache() + "/beta") && !is_dir(f.p.cache("modfiles") + "/beta") && is_file(f.p.modcache() + "/a/f"));
+    CHECK(CacheRefresh::remove_mod_cache(f.p, "a"));
+    CHECK(CacheRefresh::remove_set_aside(f.p) && list_dir(f.p.modcache()).empty());
 }
 
 TEST(clear_on_start_does_not_follow_a_link) {

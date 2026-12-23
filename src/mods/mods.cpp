@@ -419,7 +419,7 @@ std::string cache_name(const std::string &file) {
 // process: the launcher's screen and the network stood still for the length of a 22 GB delete with no gap) gets a break.
 // The same rule as the launcher's cache_refresh.cpp. Lines on stderr, each with the steady clock ("at <ms>"), so a stall
 // can be measured from the log: the start, every kRemoveLogEvery entries, and the end with the totals and the slowest
-// single entry.
+// single entry. stop (may be empty) is asked before each entry: once it says so, nothing more is removed.
 constexpr unsigned long long kRemoveLogEvery = 5000;
 struct RemovePace {
     using clock = std::chrono::steady_clock;
@@ -427,12 +427,15 @@ struct RemovePace {
     clock::time_point start = clock::now(), burst = start, last = start;
     unsigned long long entries = 0;
     long long slowest_ns = 0, paused_ns = 0;
+    std::function<bool()> stop;
+    bool stopped = false;
     static long long ms(clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); }
     static long long at() { return ms(clock::now().time_since_epoch()); }
-    explicit RemovePace(std::string w) : what(std::move(w)) {
+    explicit RemovePace(std::string w, std::function<bool()> s = nullptr) : what(std::move(w)), stop(std::move(s)) {
         std::fprintf(stderr, "[mods] removing %s: paced (%d ms on, %d ms off); at %lld ms\n", what.c_str(), kPaceBurstMs,
                      kPacePauseMs, at());
     }
+    bool over() { return stopped = stopped || (stop && stop()); }
     void step() {   // after each entry removed (or not)
         const clock::time_point now = clock::now();
         slowest_ns = std::max<long long>(slowest_ns, (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count());
@@ -446,17 +449,22 @@ struct RemovePace {
         paused_ns += (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(burst - now).count();
     }
     ~RemovePace() {
-        std::fprintf(stderr, "[mods] removed %s: %llu entries in %lld ms (%lld ms of it paused), slowest entry %lld ms; at "
-                             "%lld ms\n", what.c_str(), entries, ms(clock::now() - start), paused_ns / 1000000,
+        std::fprintf(stderr, "[mods] %s %s: %llu entries in %lld ms (%lld ms of it paused), slowest entry %lld ms; at "
+                             "%lld ms\n", stopped ? "stopped removing" : "removed", what.c_str(), entries, ms(clock::now() - start), paused_ns / 1000000,
                      slowest_ns / 1000000, at());
     }
 };
 
 // Each file and folder removed is noted REMOVED to the path index (the mod cache is one of its roots): a wiped folder's
 // old files are never answered as there. What could not be removed is left as the index knew it. pace (may be null):
-// paced and logged (RemovePace), for the removals that can be gigabytes.
+// paced and logged (RemovePace), for the removals that can be gigabytes. A folder's own markers go first: one left half
+// removed is never taken for a whole or a trusted one.
+void markers_first(std::vector<std::string> &kids) {
+    std::stable_partition(kids.begin(), kids.end(), [](const std::string &k) { return is_cache_marker(lower(k)); });
+}
 #if defined(_WIN32)
 void remove_tree(const std::string &p, RemovePace *pace) {
+    if (pace && pace->over()) return;
     struct stat st;
     if (stat(p.c_str(), &st) != 0) return;
     if (st.st_mode & S_IFDIR) {
@@ -468,7 +476,9 @@ void remove_tree(const std::string &p, RemovePace *pace) {
             while (_findnext(h, &fd) == 0);
             _findclose(h);
         }
+        markers_first(kids);
         for (const std::string &k : kids) remove_tree(p + "/" + k, pace);
+        if (pace && pace->stopped) return;
         if (_rmdir(p.c_str()) == 0) ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
     } else if (std::remove(p.c_str()) == 0) {
         ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
@@ -477,6 +487,7 @@ void remove_tree(const std::string &p, RemovePace *pace) {
 }
 #else
 void remove_tree(const std::string &p, RemovePace *pace) {
+    if (pace && pace->over()) return;
     struct stat st;
     if (lstat(p.c_str(), &st) != 0) return;
     if (S_ISDIR(st.st_mode)) {
@@ -485,7 +496,9 @@ void remove_tree(const std::string &p, RemovePace *pace) {
             while (dirent *e = readdir(d))
                 if (std::strcmp(e->d_name, ".") && std::strcmp(e->d_name, "..")) kids.push_back(e->d_name);
             closedir(d);
+            markers_first(kids);
             for (const std::string &k : kids) remove_tree(p + "/" + k, pace);
+            if (pace && pace->stopped) return;
         }
         if (rmdir(p.c_str()) == 0) ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
     } else if (unlink(p.c_str()) == 0) {
@@ -499,10 +512,11 @@ void remove_tree(const std::string &p, RemovePace *pace) {
 // '=' in it as no function.
 void remove_tree(const std::string &p) { remove_tree(p, nullptr); }
 
-// A folder that can be gigabytes (a stale cache folder, an unused one): paced, with its lines
-void remove_tree_paced(const std::string &p) {
-    RemovePace pace(p);
+// A folder that can be gigabytes (a stale cache folder, an unused one): paced, with its lines. false: stopped
+bool remove_tree_paced(const std::string &p, const std::function<bool()> &stop) {
+    RemovePace pace(p, stop);
     remove_tree(p, &pace);
+    return !pace.stopped;
 }
 
 // The cache's background work (the prune below, the size limit's scan and eviction) on the caller's thread (1) or on
@@ -516,6 +530,14 @@ bool cache_sync() {
     return e && *e == '1';
 }
 
+// ff7_mods_cache_stop: whether that work must stop now. Constant-initialised, no destructor.
+std::atomic<int (*)(void *)> g_cache_stop{nullptr};
+std::atomic<void *> g_cache_stop_ctx{nullptr};
+bool cache_stop_asked() {
+    int (*const stop)(void *) = g_cache_stop.load();
+    return stop && stop(g_cache_stop_ctx.load());
+}
+
 // Removes the cache folders no mod in the profile (switched on or off) uses: mods deleted from
 // the device, and the old "<place>_<name>" folders. On a background thread: they can be
 // gigabytes, and no mod of this run reads them.
@@ -525,17 +547,22 @@ void prune_cache(const std::string &cache, const std::set<std::string> &keep) {
     std::vector<std::string> names, gone;
     list_names(cache, names);
     for (const std::string &n : names)
-        if (!keep.count(lower(n))) gone.push_back(join(cache, n));
+        if (!keep.count(lower(n)) && n.compare(0, sizeof FF7_MODS_CACHE_ASIDE - 1, FF7_MODS_CACHE_ASIDE) != 0)
+            gone.push_back(join(cache, n));
     if (gone.empty()) return;
     std::fprintf(stderr, "[mods] removing %zu unused cache folder(s) from %s\n", gone.size(), cache.c_str());
     // each folder, once removed (all of it or part: the path index lists the cache and the folder again)
-    auto remove_one = [](const std::string &p) { remove_tree_paced(p); ff7_pathindex_note(p.c_str(), FF7PI_CHANGED); };
+    auto remove_one = [](const std::string &p) {
+        const bool whole = remove_tree_paced(p, cache_stop_asked);
+        ff7_pathindex_note(p.c_str(), FF7PI_CHANGED);
+        return whole;
+    };
     if (cache_sync()) {
-        for (const std::string &p : gone) remove_one(p);
+        for (const std::string &p : gone) if (!remove_one(p)) break;
         return;
     }
     std::fprintf(stderr, "[mods] cache prune thread started (detached)\n");
-    std::thread([gone, remove_one] { for (const std::string &p : gone) remove_one(p); }).detach();
+    std::thread([gone, remove_one] { for (const std::string &p : gone) if (!remove_one(p)) break; }).detach();
 }
 
 // The mod cache's size limit (issue #75): <files>/modcache.txt "limit_mb=N", written by the
@@ -591,6 +618,10 @@ void evict_cache() {
     uint64_t freed = 0;
     std::set<std::string> unprepared;   // mod folders whose Prepare marker this pass removed (said once each)
     for (const auto &c : v) {
+        if (cache_stop_asked()) {
+            std::fprintf(stderr, "[mods] mod cache over its limit: stopped deleting: the next load goes on\n");
+            break;
+        }
         // one file at a time under the lock: materialize checks a file and records its use under
         // it too, so a file it has just handed out is never deleted under it
         std::lock_guard<std::mutex> lk(cl.lock);
@@ -2593,10 +2624,16 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                     // shown: "Removing old files of <mod>…" (a pre-stamp folder can be gigabytes), then Checking again
                     phase = FF7_MODS_PREPARE_REMOVING;
                     report(true);
-                    remove_tree_paced(folder);   // notes each file and folder it removes to the path index
+                    // notes each file and folder it removes to the path index; B and the exit stop it
+                    const bool whole = remove_tree_paced(folder, stop_asked);
                     phase = FF7_MODS_PREPARE_CHECKING;
                     report(true);
                     forget_cache_folder(folder);
+                    if (!whole) {   // no stamp and no marker are left: the next run empties the rest
+                        std::fprintf(stderr, "[mods] prepare: %s: stopped emptying its mod cache folder: the next Play goes on\n",
+                                     m.name.c_str());
+                        continue;
+                    }
                     if (is_dir(folder)) { give_up("its mod cache folder " + folder + " cannot be emptied"); continue; }
                     r.wiped++;
                     std::fprintf(stderr, "[mods] prepare: %s: mod cache folder %s emptied (%s): its files are extracted "
@@ -3392,6 +3429,12 @@ extern "C" int ff7_mods_has_prefix(const char *rel_prefix) {
 
 extern "C" int ff7_mods_cache_sync(int on) {
     return g_cache_sync.exchange(on < 0 ? -1 : on ? 1 : 0);
+}
+
+extern "C" void ff7_mods_cache_stop(int (*stop)(void *ctx), void *ctx) {
+    g_cache_stop.store(nullptr);
+    g_cache_stop_ctx.store(ctx);
+    g_cache_stop.store(stop);
 }
 
 extern "C" void ff7_mods_keep_post_shaders(int on) {

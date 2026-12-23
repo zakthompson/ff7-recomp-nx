@@ -1277,13 +1277,24 @@ the likeliest cause is the console's file system service itself, kept busy by ab
 and stat requests back to back with no gap (not measured: no timestamps in that log). That delete is gone from updates.
 Every delete left that can be gigabytes is paced: a 5 ms pause after each 20 ms of deleting. In the launcher
 (`cache_refresh.cpp`, `kDeleteBurstMs`/`kDeletePauseMs`: a changed mod's folder, a format change, Settings' "Clear the
-mod cache", the clear at start) each file costs one stat and one unlink, no stat after. In src/mods (`RemovePace` in
+mod cache", the clear at start, a removed mod's files, a trimmed mod's old unpacked files) each file costs one stat and one
+unlink, no stat after. In src/mods (`RemovePace` in
 mods.cpp, the same numbers) the two deletes the launcher does not make: Prepare's emptying of a stale cache folder (no
 stamp, or another copy's), shown in the dialog as "Removing old files of <mod>…" (the progress phase
 `FF7_MODS_PREPARE_REMOVING`), and the prune of unused cache folders (a deleted mod's), at Play and in the game. Each
 paced delete logs its start, a line every 5,000 entries and its end, with the steady clock ("at <ms> ms"), the entries,
 the time paused and the slowest single entry: `launcher: removing|removed <folder>: ...` in nx.log, `[mods] removing|
-removed <folder>: ...` in launcher.log (or ff7.log in the game). So the next stall is measured, not inferred. Whether the
+removed <folder>: ...` in launcher.log (or ff7.log in the game). So the next stall is measured, not inferred.
+
+None of them runs on the UI thread, and each stops at its next file for the exit (HOME > Close joins the pool) and, behind a
+dialog, for the player: B in Play's dialog (also while "Removing old files of ..." shows; the mods are then not even read),
+"Finish later" in the others, Cancel in a trim's. The log then says `stopped removing <folder>`. What is left goes on later
+and is never trusted meanwhile. The launcher moves a mod's folder out of the way first, in one rename, as
+`modcache/.ff7r-removed-<n>` (`CacheRefresh::set_aside`), and deletes it from there; the next Play's refresh deletes what a
+stop left of these (the mods' load leaves them alone). Removing a mod is therefore done at once for the player: the mod
+itself (a folder mod can be tens of thousands of files) and its cache folder are renamed, the list saved, the files deleted
+on the pool behind "Removing the files of ...". A folder that cannot be renamed, a clear of the whole cache, and the two
+deletes of src/mods start with the folder's own markers, so one left half empty counts as made before stamps. Whether the
 pacing keeps the clock ticking is Q-S1c-8's to show: its boot 0 deletes Echo-S's folder (about 22,500 files) and boot 1
 Avalanche Arisen's, each through a changed line in `modcache.stamps`, with the tester watching the clock.
 

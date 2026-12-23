@@ -12,6 +12,14 @@
 namespace ff7l {
 namespace CacheRefresh {
 
+// Every delete here can be tens of thousands of files (minutes on an SD card): off the UI thread, and stopped at its next
+// file once shutdown_requested() or `stop` (may be null) says so. What is left goes on later and is never trusted
+// meanwhile. A mod's folder is first moved aside in one rename (modcache/.ff7r-removed-<n>, FF7_MODS_CACHE_ASIDE) and
+// deleted from there; the next refresh deletes what a stop left of it. Where it cannot be moved, and for a clear of the
+// whole cache, the deleting starts with each folder's own marks (.ff7r-stamp and the others), so a folder half emptied
+// counts as one made before stamps.
+using Stop = std::function<bool()>;
+
 // The mod cache's format (S1c Task 15): what this build's unpacking makes in modcache/. A build that unpacks differently
 // bumps it, and the first Play after that update empties the whole mod cache once. Stored as "modcache_format".
 constexpr int kModCacheFormat = 1;
@@ -28,16 +36,26 @@ constexpr int kModCacheFormat = 1;
 // null): a line for Play's dialog before each slow delete ("Removing old files of <mod>…", "Clearing the mod cache…").
 // Its deletes go file by file with short pauses (kDeleteBurstMs of deleting, then kDeletePauseMs of none), so the
 // console's file system is never kept busy without a break for the length of a big delete (see cache_refresh.cpp).
+// First it deletes what an earlier stop left set aside. Stopped, each step not finished is done again at the next one.
 void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const std::string &kit_version,
-             const std::function<void(const std::string &)> &status = nullptr);
+             const std::function<void(const std::string &)> &status = nullptr, const Stop &stop = nullptr);
 constexpr int kDeleteBurstMs = 20;
 constexpr int kDeletePauseMs = 5;
 constexpr unsigned long long kDeleteLogEvery = 5000;   // a "launcher: removing <path>: N entries, ..." line every so many
 long long cache_bytes(const Paths &p);   // modcache/ and cache/modfiles/
-void clear(const Paths &p);              // "Clear the mod cache": modcache/ and cache/modfiles/
+bool clear(const Paths &p, const Stop &stop = nullptr);   // "Clear the mod cache": modcache/ and cache/modfiles/; false: stopped
 // M4b-R21: "Clear it when the game closes" is done at the launcher's next start: modcache/ emptied when
-// modcache_clear_on_close is on.
-void clear_on_start_if_set(const Paths &p, const LauncherSettings &s);
+// modcache_clear_on_close is on. _wanted: it is, and there is something in the folder (a quick look, for the UI thread).
+bool clear_on_start_wanted(const Paths &p, const LauncherSettings &s);
+void clear_on_start_if_set(const Paths &p, const LauncherSettings &s, const Stop &stop = nullptr);
+
+// path (a mod, or its cache folder) moved out of the way in one rename, to be deleted by remove_set_aside: quick, for the UI
+// thread. True when nothing is at path any more; false (logged) when it could not be moved.
+bool set_aside(const Paths &p, const std::string &path);
+bool has_set_aside(const Paths &p);
+bool remove_set_aside(const Paths &p, const Stop &stop = nullptr);   // false: stopped (the next Play goes on)
+// modcache/<key> and cache/modfiles/<key> (cache_name), moved aside and deleted. False: stopped (the next Play goes on)
+bool remove_mod_cache(const Paths &p, const std::string &key, const Stop &stop = nullptr);
 
 }  // namespace CacheRefresh
 }  // namespace ff7l

@@ -1658,6 +1658,68 @@ static void test_prepare_case_twins(const std::string &dir) {
     fs::remove_all(sd);
 }
 
+// ---- a delete that is asked to stop (the final review's M1)
+// B or the exit while a stale folder is emptied: the run stops within a file, the folder's stamp and marker are gone before
+// anything else, and the next run empties the rest: nothing of the old copy is ever served as this one's.
+static void test_prepare_wipe_stops(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const StampFixture f(dir);
+    fs::remove_all(f.cache);
+    mkdir_p(f.folder + "/field");
+    for (int i = 0; i < 400; i++) { std::ofstream o(f.folder + "/!old" + std::to_string(i) + ".bin"); o << "old"; }   // '!': before '.'
+    { std::ofstream o(f.folder + "/field/raw.bin", std::ios::binary); o << "old bytes"; }
+    { std::ofstream o(f.folder + "/.ff7r-prepared"); o << "ff7r-prepared 1 0 0 0 0 0\n"; }
+    int rc = -1;
+    std::string log = f.load("stopwipe.log", &rc);
+    CHECK(rc == 0);
+    struct Ctx { bool removing = false; int polls = 0; } ctx;
+    ff7_mods_prepare_opts o = prep_opts(1ull << 30);
+    o.progress = [](const ff7_mods_prepare_progress *p, void *c) {
+        if (p->phase == FF7_MODS_PREPARE_REMOVING) static_cast<Ctx *>(c)->removing = true;
+    };
+    o.cancelled = [](void *c) { Ctx &x = *static_cast<Ctx *>(c); return x.removing && ++x.polls > 100 ? 1 : 0; };
+    o.ctx = &ctx;
+    ff7_mods_prepare_result r{};
+    log = prepare_logged(f.sd + "/stopwipe_prep.log", o, r, &rc);
+    const size_t left = cache_files(f.folder).size();
+    CHECK(rc == 0 && r.cancelled == 1 && r.wiped == 0 && r.failed == 0 && r.extracted == 0);
+    CHECK(left > 250 && left < 401);                                         // stopped in the middle
+    CHECK(!exists(f.folder + "/.ff7r-prepared") && !exists(f.stamp));
+    CHECK(has(log, "[mods] stopped removing " + f.folder + ": ") && !has(log, "cannot be emptied") && !has(log, " emptied ("));
+    // the next load does not trust it, and the next run finishes the job
+    log = f.load("stopwipe2.log", &rc);
+    CHECK(has(log, "0 of 1 archive folder(s) trusted"));
+    prepare_logged(f.sd + "/stopwipe_prep2.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.wiped == 1 && r.extracted == 4 && cache_files(f.folder).size() == 3);   // (sub/.ff7r-stamp not counted)
+    CHECK(slurp(f.folder + "/field/raw.bin") == "raw contents" && slurp(f.stamp) == f.want_stamp());
+    ff7_pathindex_init(0, nullptr, nullptr);
+}
+// The load's prune of unused folders, on the launcher's thread: stopped by ff7_mods_cache_stop, gone on with at the next
+// load; the launcher's own set-aside folders are left to it.
+static void test_prune_stops(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string cache = dir + "/prepare/modcache", old = cache + "/gone.iro", aside = cache + "/" FF7_MODS_CACHE_ASIDE "3";
+    fs::remove_all(cache);
+    mkdir_p(old);
+    mkdir_p(aside);
+    { std::ofstream o(aside + "/x"); o << "x"; }
+    for (int i = 0; i < 400; i++) { std::ofstream o(old + "/!f" + std::to_string(i)); o << "x"; }
+    { std::ofstream o(old + "/.ff7r-stamp"); o << "s"; }
+    { std::ofstream o(old + "/.ff7r-prepared"); o << "p"; }
+    int polls = 0;
+    ff7_mods_cache_stop([](void *c) { return ++*static_cast<int *>(c) > 100 ? 1 : 0; }, &polls);
+    CHECK(load_logged(dir + "/prunestop1.log", dir + "/profile_prepare.xml", cache) == 0);
+    ff7_mods_cache_stop(nullptr, nullptr);
+    const size_t left = cache_files(old).size();
+    CHECK(left > 250 && left < 400 && !exists(old + "/.ff7r-stamp") && !exists(old + "/.ff7r-prepared"));
+    CHECK(has(slurp(dir + "/prunestop1.log"), "[mods] stopped removing " + old + ": "));
+    CHECK(exists(aside + "/x"));
+    CHECK(load_logged(dir + "/prunestop2.log", dir + "/profile_prepare.xml", cache) == 0);
+    CHECK(!exists(old) && exists(aside + "/x"));
+    CHECK(has(slurp(dir + "/prunestop2.log"), "[mods] removed " + old + ": "));
+    fs::remove_all(aside);
+}
+
 // ---- names in an archive and in mod.xml that point outside the mod (the final review's I1)
 // Prepare extracts every entry it plans, so a name that climbs out of the mod's cache folder would be written over the
 // player's own files. Such a name is no override at all: not served, not planned, not extracted; one line per archive.
@@ -2468,6 +2530,8 @@ int main(int argc, char **argv) {
     test_prepare_unreadable(dir);
     test_prepare_keeps_free_space(dir);
     test_prepare_refused_names(dir);
+    test_prepare_wipe_stops(dir);
+    test_prune_stops(dir);
     test_prepare_case_twins(dir);
     test_mods_names_outside(dir);
     test_prepare_sizes_file(dir);

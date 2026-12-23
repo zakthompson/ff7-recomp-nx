@@ -225,6 +225,7 @@ struct PlayDialog {
     std::string mod;
     std::atomic<bool> queued{false};   // a sync with the latest numbers waits in borealis' queue
     std::atomic<bool> began{false};    // the prepare run has begun (its first report)
+    bool can_skip = false;   // main thread: something B can stop is running (a delete of the cache refresh, or Prepare)
     std::chrono::steady_clock::time_point last_post{};   // Prepare's progress: one thread at a time (mods.h)
     bool done = false;     // main thread: the write has ended (the B poll stops)
     bool b_down = true;    // main thread: B at the last poll (true at first: only a press made after the dialog counts)
@@ -281,6 +282,7 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
         q.mod = mod.c_str();
         d->left.add(std::chrono::duration<double>(std::chrono::steady_clock::now() - d->opened).count(), q);
         line->setText(Play::prepare_text(q, d->left.seconds()));
+        d->can_skip = true;
         if (first && !d->cancel)
             hint->setText("This happens once, and again only when you change mods. Press B to skip: the game then unpacks "
                           "the rest when it first needs them.");
@@ -288,11 +290,13 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
 }
 
 // From write_engine_files' status (the pool's job): a slow step's line before Prepare's reports (never blocks)
-void play_status(std::weak_ptr<bool> box, std::shared_ptr<PlayDialog> d, brls::Label *line, const std::string &text) {
-    brls::sync([box, d, line, text]() {
+void play_status(std::weak_ptr<bool> box, std::shared_ptr<PlayDialog> d, brls::Label *line, brls::Label *hint, const std::string &text) {
+    brls::sync([box, d, line, hint, text]() {
         auto b = box.lock();
         if (g_exited || d->done || !b || !*b) return;
         line->setText(text);
+        d->can_skip = true;
+        if (!d->cancel) hint->setText("This can take a few minutes. Press B to skip: the rest goes the next time you play.");
     });
 }
 
@@ -302,9 +306,9 @@ void poll_skip(std::shared_ptr<PlayDialog> d, std::weak_ptr<bool> box, brls::Lab
         auto b = box.lock();
         if (g_exited || d->done || !b || !*b) return;
         const bool down = brls::Application::getControllerState().buttons[brls::BUTTON_B];
-        if (down && !d->b_down && !d->cancel && d->began) {   // only once preparing has begun: else nothing to skip
+        if (down && !d->b_down && !d->cancel && d->can_skip) {   // else there is nothing to skip yet
             d->cancel = true;
-            log("nx: launcher: Play: Skip (B): the mods' preparing stops at its next file");
+            log("nx: launcher: Play: Skip (B): the old files' removal or the mods' preparing stops at its next file");
             hint->setText("Skipping\xE2\x80\xA6");
         }
         d->b_down = down;
@@ -322,6 +326,14 @@ void close_play_dialog(brls::Dialog *dialog, std::weak_ptr<bool> box) {
         return;
     }
     brls::delay(100, [dialog, box]() { close_play_dialog(dialog, box); });
+}
+
+// delete_behind_dialog's dialog closed once its job has ended, unless its button (or B) is closing it already
+void close_delete_dialog(brls::Dialog *dialog, std::weak_ptr<bool> box) {
+    auto b = box.lock();
+    if (g_exited || !b || !*b) return;
+    if (open_on_top(dialog)) dialog->close();
+    else brls::delay(100, [dialog, box]() { close_delete_dialog(dialog, box); });   // something over it, or it is on its way out
 }
 
 // The engine files on the pool (the Java's background()), then the host's commit on the main thread
@@ -372,7 +384,7 @@ void write_and_commit(const std::string &override_) {
                                            play_progress(dlg, box, line, hint, p);
                                        },
                                        &dlg->cancel,
-                                       [dlg, box, line](const std::string &text) { play_status(box, dlg, line, text); });
+                                       [dlg, box, line, hint](const std::string &text) { play_status(box, dlg, line, hint, text); });
         brls::sync([err, ok, dlg, box, dialog]() {
             dlg->done = true;
             brls::Application::unblockInputs();
@@ -702,6 +714,41 @@ void after_mod_readers(std::function<void()> fn) {
     if (g_exited) return;
     if (busy().trim_write_may_start()) { fn(); return; }
     brls::delay(250, [fn]() { after_mod_readers(fn); });
+}
+
+void delete_behind_dialog(const std::string &line, const std::string &hint, std::function<void(const std::function<bool()> &)> fn) {
+    if (g_exited) return;
+    busy().cache_clear = true;
+    auto stop = std::make_shared<std::atomic<bool>>(false);
+    auto *content = new LifeBox(brls::Axis::COLUMN);
+    dialog_lines_box(content);
+    content->addView(dialog_line(line, false, 18));
+    content->addView(dialog_line(hint, true, 15));
+    auto *dialog = new brls::Dialog(content);
+    dialog->setCancelable(false);   // B is ours (below)
+    auto later = [stop]() {
+        *stop = true;
+        log("launcher: the delete is stopped by the player (Finish later)");
+    };
+    dialog->addButton("Finish later", later);
+    dialog->getAppletFrame()->registerAction("Finish later", brls::BUTTON_B, [dialog, later](brls::View *) {
+        later();
+        dialog->close();
+        return true;
+    }, false, false, brls::SOUND_BACK);
+    dialog->open();
+    const std::weak_ptr<bool> box = content->life().token();
+    run_always([fn = std::move(fn), stop]() { fn([stop] { return stop->load(); }); }, [dialog, box]() {
+        busy().cache_clear = false;
+        close_delete_dialog(dialog, box);
+    });
+}
+
+void delete_removed(const std::string &title) {
+    if (!CacheRefresh::has_set_aside(core().paths)) return;
+    delete_behind_dialog("Removing the files of " + title + "\xE2\x80\xA6",
+                         "This can take a few minutes for a big mod. If you finish later, the rest goes the next time you play.",
+                         [](const CacheRefresh::Stop &stop) { CacheRefresh::remove_set_aside(core().paths, stop); });
 }
 
 int listen(std::function<void(Change)> fn) {
