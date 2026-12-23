@@ -104,7 +104,7 @@ static unsigned g_known;             /* 1 << function: its code is known; the ot
 static int g_on = 1, g_mesh, g_noemit;
 static uint32_t g_blocks;            /* this frame's */
 static unsigned g_said;              /* lines said once a run */
-enum { SAID_CODE = 1, SAID_HOOK = 1 << NFN, SAID_TAKEN = 1 << 2 * NFN, SAID_NEGATIVE = 1 << 3 * NFN, SAID_MARKED = 2 << 3 * NFN, SAID_ON = 4 << 3 * NFN };   /* SAID_ON: three, one per variant */
+enum { SAID_CODE = 1, SAID_HOOK = 1 << NFN, SAID_TAKEN = 1 << 2 * NFN, SAID_NEGATIVE = 1 << 3 * NFN, SAID_MARKED = 2 << 3 * NFN, SAID_EMPTY = 4 << 3 * NFN, SAID_ON = 8 << 3 * NFN };   /* SAID_ON: three, one per variant */
 
 static int say_once(unsigned bit)
 {
@@ -433,7 +433,8 @@ static void run(int f)
         return;
     case CULL:
         if (U32(0x00E36110u) || ARG(0) == ARG(1)) {
-            if (say_once(SAID_MARKED)) fprintf(stderr, "[world] 0x0075F68C ran lifted: %s\n", ARG(0) == ARG(1) ? "a block without triangles" : "the game marked a triangle (0xE36110)");
+            const int empty = ARG(0) == ARG(1);
+            if (say_once(empty ? SAID_EMPTY : SAID_MARKED)) fprintf(stderr, "[world] 0x0075F68C ran lifted: %s\n", empty ? "a block without triangles" : "the game marked a triangle (0xE36110)");
             lifted(f);
             return;
         }

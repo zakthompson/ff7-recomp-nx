@@ -89,7 +89,7 @@ static recomp_func_t g_lifted[NFN];
 static unsigned g_refused;           /* FF7_MX_* */
 static uint32_t g_diff_ecx = 0x14u;  /* 0x66C56E leaves its esp less this in ecx: by whose DIFF_TIME runs */
 static unsigned g_said;              /* lines said once a run */
-enum { SAID_CODE = 1, SAID_HOOK = 1 << NFN, SAID_TAKEN = 1 << 2 * NFN, SAID_FULL = 1 << 3 * NFN, SAID_LIFTED = 1 << 4 * NFN, SAID_ON = 1 << 5 * NFN };
+enum { SAID_CODE = 1, SAID_HOOK = 1 << NFN, SAID_TAKEN = 1 << 2 * NFN, SAID_FULL = 1 << 3 * NFN, SAID_LIFTED = 1 << 4 * NFN, SAID_ON = 1 << 5 * NFN, SAID_ANGLE = 2 << 5 * NFN };
 
 static int say_once(unsigned bit)
 {
@@ -164,9 +164,9 @@ static void lifted(int f)
     g_lifted[f]();
     ff7_override_install(g_fn[f].va, g_target[f]);
 }
-static void left_to_lifted(int f, const char *why)
+static void left_to_lifted(int f, unsigned said, const char *why)   /* each reason a bit of its own */
 {
-    if (say_once(SAID_LIFTED << f)) fprintf(stderr, "[engine] 0x%08X: a call %s: such calls run lifted\n", g_fn[f].va, why);
+    if (say_once(said)) fprintf(stderr, "[engine] 0x%08X: a call %s: such calls run lifted\n", g_fn[f].va, why);
     lifted(f);
 }
 #define OVERLAP "writes its result over part of what it reads"
@@ -234,7 +234,7 @@ static void mul_4x3(void)
     const uint32_t sp = g_esp;
     uint8_t *const s = G2HT(uint8_t, sp);
     const uint32_t a = ARG(s, 0), b = ARG(s, 1), out = ARG(s, 2);
-    if (!fits(a, b, out, 0x3Cu, sp)) { left_to_lifted(M4X3, OVERLAP); return; }
+    if (!fits(a, b, out, 0x3Cu, sp)) { left_to_lifted(M4X3, SAID_LIFTED << M4X3, OVERLAP); return; }
     put32(s - 4, g_ebp); put32(s - 8, g_ebx); put32(s - 12, g_esi); put32(s - 16, g_edi);
     product(G2HT(const uint8_t, a), G2HT(const uint8_t, b), G2HT(uint8_t, out), 4);
     g_eax = a; g_edx = out;
@@ -250,7 +250,7 @@ static void mul_3x3(void)
     const uint32_t sp = g_esp;
     uint8_t *const s = G2HT(uint8_t, sp);
     const uint32_t a = ARG(s, 0), b = ARG(s, 1), out = ARG(s, 2);
-    if (!fits(a, b, out, 0x2Cu, sp)) { left_to_lifted(M3X3, OVERLAP); return; }
+    if (!fits(a, b, out, 0x2Cu, sp)) { left_to_lifted(M3X3, SAID_LIFTED << M3X3, OVERLAP); return; }
     const uint32_t frame[7] = { RECOMP_RETADDR, sp - 0x14u, sp - 0x1Cu, sp - 0xCu, g_edi, g_esi, g_ebx };
     memcpy(s - 0x38, frame, sizeof frame);
     put32(s - 4, g_ebp);
@@ -268,7 +268,7 @@ static void light(void)
     const uint32_t sp = g_esp;
     uint8_t *const s = G2HT(uint8_t, sp);
     const uint32_t a = ARG(s, 0), b = ARG(s, 1), out = ARG(s, 2);
-    if (!apart(out, 0x2Cu, a, 0x2Cu) || !apart(out, 0x2Cu, b, 0x2Cu) || !apart(out, 0x2Cu, sp - 0x60u, 0x70u)) { left_to_lifted(LIGHT, OVERLAP); return; }
+    if (!apart(out, 0x2Cu, a, 0x2Cu) || !apart(out, 0x2Cu, b, 0x2Cu) || !apart(out, 0x2Cu, sp - 0x60u, 0x70u)) { left_to_lifted(LIGHT, SAID_LIFTED << LIGHT, OVERLAP); return; }
     put32(s - 4, g_ebp);
     const rows3 m = rows(G2HT(const uint8_t, b));
     const float64x2_t c0 = vzip1q_f64(m.xy0, m.xy1), c1 = vzip2q_f64(m.xy0, m.xy1), c2 = { m.z0, m.z1 };   /* b's columns, by twos */
@@ -320,7 +320,7 @@ static void bone(void)
     const uint32_t sp = g_esp, fp = sp - 4u;
     uint8_t *const s = G2HT(uint8_t, sp), *const f = s - 4;
     const uint32_t out = ARG(s, 1), anim = ARG(s, 4);
-    if (!apart(out, 0x40u, sp - 0x400u, 0x420u)) { left_to_lifted(BONE, "writes its result into the stack in use"); return; }
+    if (!apart(out, 0x40u, sp - 0x400u, 0x420u)) { left_to_lifted(BONE, SAID_LIFTED << BONE, "writes its result into the stack in use"); return; }
     const uint8_t *const an = G2HT(const uint8_t, anim);
     const uint32_t saved[2] = { g_edi, g_esi };
     if (*(const recomp_u32_una *)(an + 0x18)) {   /* a saved pose: its matrix, nothing to work out */
@@ -342,7 +342,7 @@ static void bone(void)
         used = 1;
         const float d = F32(angles + 4u * axis);
         if (!(d < zero || d > zero)) continue;   /* 0, or not a number */
-        if (!turn(f - 0xC0 + 0x40 * n, (int)axis, d)) { left_to_lifted(BONE, "has an angle that is no number"); return; }
+        if (!turn(f - 0xC0 + 0x40 * n, (int)axis, d)) { left_to_lifted(BONE, SAID_ANGLE, "has an angle that is no number"); return; }
         n++;
     }
     const uint32_t loop[4] = { n, axis, axis, 3 }, list[3] = { angles, n, fp - 0xC0u + 0x40u * n };

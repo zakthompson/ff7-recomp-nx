@@ -12,6 +12,7 @@
 #define FF7_LIGHT_H
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include "ff7_knob.h"
 
@@ -220,6 +221,14 @@ static const float ff7_lite_box_half[FF7_LITE_BOXES] = { 12000.0f, 16000.0f, 200
 
 /* A chosen size, or `def` for none; within what FFNx allows. */
 static inline int ff7_lite_map_size(int chosen, int def) { return chosen <= 0 ? def : chosen > 16384 ? 16384 : chosen < 256 ? 256 : chosen; }
+
+/* What the start's line says of it after "<n>x<n>": nothing for none chosen; a size held to those limits is named. */
+static inline void ff7_lite_map_size_text(char *out, size_t n, long chosen, int size)
+{
+    if (chosen <= 0) snprintf(out, n, "%s", "");
+    else if (chosen == size) snprintf(out, n, ", the size chosen");
+    else snprintf(out, n, ", not the %ld chosen: 256 to 16384 are possible", chosen);
+}
 
 static inline float ff7_light_dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static inline void ff7_light_cross(const float a[3], const float b[3], float o[3])

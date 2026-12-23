@@ -590,7 +590,7 @@ over 275,000 units away, behind the camera, or over 175,000 to a side. `patches/
 - Both only drop what FFNx's tests kept and what is then clipped, so the picture is FFNx's. FFNx's 275,000 draw distance
   stays: past it the bend brings far ground back into view behind the near ground, hundreds of copies nobody sees.
 - The bounds come from the vertices the shape's indices name, not from the file's own min and max. A shape with a broken
-  index or position is always drawn.
+  index or position is always drawn (FFNx.log counts those once per load).
 - The mesh's buffers are uploaded once per load, not after each of its files (five for the overworld).
 - A frame the catch-up leaves undrawn ends after the texture animations' step.
 
@@ -794,7 +794,8 @@ GPU time there and 50 in battles. The lean set replaces both:
   this map get 3 and 2 times their bias instead.
 - **"Shadow detail".** With nothing chosen the Switch 1 launcher shows "Default (Low)" and the game uses 1024. A chosen
   size, High included, also goes to FFNx.toml (`ff7r_shadowmap_resolution`) and wins; `lighting/config.toml` alone cannot
-  tell it from FFNx's own 4096, which it still holds for `FF7_LIGHT_LEAN=0`.
+  tell it from FFNx's own 4096, which it still holds for `FF7_LIGHT_LEAN=0`. A mod's own `shadowmap_resolution` there is not used by
+  the lean set: one line says so (`patches/ffnx/nx-0042`), and one names a chosen size outside 256 to 16384.
 - **Switch 2** keeps FFNx's set: the lean picture is close, not the same (softer shadow edges).
 - With FF7_PERF=1 a lit mode's frame line has `| lit lean|ffnx|both: lean <n> full <n> box <units>`: the set in use, the lit
   draws a frame through each program, half the side of the light's box. `perf_report.py` puts the two sets side by side

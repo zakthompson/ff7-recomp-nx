@@ -1,0 +1,87 @@
+diff --git a/src/ff7/world/renderer.cpp b/src/ff7/world/renderer.cpp
+index 3e7ae9d5..5f5eefa3 100644
+--- a/src/ff7/world/renderer.cpp
++++ b/src/ff7/world/renderer.cpp
+@@ -30,6 +30,7 @@
+ #include "ff7_perf.h"         // FF7Recomp nx-0026
+ #include "ff7_world_cull.h"   // FF7Recomp nx-0026: the bounds tests (FF7_WORLDMESH_CULL)
+ #include "ff7_boot.h"         // FF7Recomp nx-0031: ff7_platform_mem_free
++#include <algorithm>          // FF7Recomp nx-0042: std::count_if
+ 
+ #include "../defs.h"
+ #include "../../lighting.h"
+@@ -715,6 +716,13 @@ namespace ff7::world {
+ 
+             externalWorldMapModel.importExternalMeshGltfFile(file_path_gltf, tex_path, false, false);
+         }
++        if (world_mesh_cull())   // FF7Recomp nx-0042: what the tests cannot drop is said, once per load
++        {
++            const auto& shapes = externalWorldMapModel.shapes;
++            const size_t unknown = (size_t)std::count_if(shapes.begin(), shapes.end(), [](const Shape& shape) { return shape.bounds.whole != 0; });
++            if (unknown) ffnx_info("FF7_WORLDMESH_CULL: %u of %u shapes have a broken index or position, so nobody knows where they are: always drawn\n",
++                (unsigned)unknown, (unsigned)shapes.size());
++        }
+         sortPieces();   // FF7Recomp nx-0030
+         externalWorldMapModel.updateExternalMeshBuffers();   // FF7Recomp nx-0026: once, not after every file
+ 
+diff --git a/src/lighting.cpp b/src/lighting.cpp
+index 08a590dc..e8ad0927 100644
+--- a/src/lighting.cpp
++++ b/src/lighting.cpp
+@@ -127,6 +127,7 @@ void Lighting::initParamsFromConfig()
+ 	int shadowMapResolution = config["shadowmap_resolution"].value_or(4096);
+ 	shadowMapResolution = std::max(0, std::min(16384, shadowMapResolution));
+ 	lighting.setShadowMapResolution(shadowMapResolution);
++	newRenderer.ff7rSayMapSize(shadowMapResolution);   // FF7Recomp nx-0042
+ 
+ 	if (mode->driver_mode == MODE_FIELD)
+ 	{
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index b4a0ec9e..91726e21 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -492,11 +492,23 @@ void Renderer::ff7rLiteSetup()
+     lite.mapSize = ff7_lite_map_size(ff7r_shadowmap_resolution, FF7_LITE_MAP_SIZE);
+     line += lite.knob == FF7_KNOB_ALT ? "the lean lit programs with their shadow map, and FFNx's with its own, in turns of 10 s of play, named on the screen"
+                                       : "the lean lit programs with their shadow map";
+-    line += " (" + std::to_string(lite.mapSize) + "x" + std::to_string(lite.mapSize) + (ff7r_shadowmap_resolution > 0 ? ", the size chosen)" : ")");
++    char chosen[80];
++    ff7_lite_map_size_text(chosen, sizeof(chosen), ff7r_shadowmap_resolution, lite.mapSize);   // FF7Recomp nx-0042
++    line += " (" + std::to_string(lite.mapSize) + "x" + std::to_string(lite.mapSize) + chosen + ")";
+     if (lite.modShader) line += "; a mod supplies lighting shaders: they light the models, on this shadow map";
+     ff7r_lite_say(line.c_str());
+ }
+ 
++// FF7Recomp nx-0042: the lighting table's own shadowmap_resolution (a mod's) is read at every new battle and field, and the lean set does not
++// use it: said once. FFNx's default says nothing about what anybody wants
++void Renderer::ff7rSayMapSize(int asked)
++{
++    if (lite.saidMapSize || lite.knob != FF7_KNOB_ON || !enable_lighting || asked == 4096 || asked == lite.mapSize) return;
++    lite.saidMapSize = true;
++    ff7r_lite_say(("FF7_LIGHT_LEAN: the lighting table asks for a shadow map of " + std::to_string(asked) + ": not used, the lean set's is " +
++                   std::to_string(lite.mapSize) + " (Settings, Shadow detail; said once)").c_str());
++}
++
+ // Its programs: only what this run can draw with (each takes about 0.14 s at the start on Switch 1)
+ void Renderer::ff7rLitePrograms()
+ {
+diff --git a/src/renderer.h b/src/renderer.h
+index 02c889e8..022750d5 100644
+--- a/src/renderer.h
++++ b/src/renderer.h
+@@ -446,6 +446,7 @@ private:
+         ff7_turn alt = { 0, 1 };       // its turn: the lean set first
+         bool modShader = false;        // a mod supplies the lighting shaders: they draw, on the lean shadow map
+         int mapSize = 0;
++        bool saidMapSize = false;      // FF7Recomp nx-0042
+         bgfx::FrameBufferHandle shadowMap = BGFX_INVALID_HANDLE;
+         bool takesDraw = false;        // the draw being set up goes through the lean program (until draw() submits it)
+         uint32_t said = 0;             // the reasons already said, one bit each
+@@ -562,6 +563,7 @@ public:
+     // FF7Recomp nx-0028: the lean set is in use now, with its shadow map's side in texels, and what the test label says
+     bool ff7rLiteNow() const { return lite.knob == FF7_KNOB_ON || (lite.knob == FF7_KNOB_ALT && lite.alt.on); }
+     int ff7rLiteMapSize() const { return lite.mapSize; }
++    void ff7rSayMapSize(int asked);   // FF7Recomp nx-0042
+     const char* ff7rLiteLabel() const { return lite.knob != FF7_KNOB_ALT ? nullptr : lite.alt.on ? "Light: LEAN" : "Light: FFNx"; }
+     // FF7Recomp nx-0028: true: this run never draws with normal or PBR maps (FF7_LITE_MAP_...): do not read this one
+     bool ff7rLiteSkipsMap(int map, const char* file);

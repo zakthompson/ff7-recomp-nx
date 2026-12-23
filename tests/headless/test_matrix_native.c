@@ -338,6 +338,29 @@ static void test_knob(void)
     CHECK(ff7_field_native_state() == NX_PERF_NATIVE_OFF && !strcmp(ff7_field_native_label(), "Game code: LIFTED"), "%s", ff7_field_native_label());
 }
 
+/* stderr into a file, for the lines it must hold; stderr_end puts it back, with them. Freed by nobody. */
+static int g_err_was = -1, g_err_file = -1;
+static void stderr_begin(void)
+{
+    char name[] = "/tmp/ff7-native-XXXXXX";
+    fflush(stderr);
+    if ((g_err_file = mkstemp(name)) < 0) return;
+    unlink(name);
+    g_err_was = dup(2);
+    dup2(g_err_file, 2);
+}
+static const char *stderr_end(void)
+{
+    fflush(stderr);
+    const off_t n = g_err_file >= 0 ? lseek(g_err_file, 0, SEEK_END) : 0;
+    char *t = calloc(1, (size_t)n + 1);
+    if (g_err_file < 0) return t;
+    dup2(g_err_was, 2);
+    if (pread(g_err_file, t, (size_t)n, 0) != n) t[0] = 0;
+    fputs(t, stderr);
+    return t;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || chdir(argv[1])) { fprintf(stderr, "usage: %s <game dir> [cases]\n", argv[0]); return 64; }
@@ -348,6 +371,7 @@ int main(int argc, char **argv)
     if (recomp_host_boot_permissive("ff7_en.exe")) return 71;
     OWN = (H2G(guest_calloc(1, OWN_SIZE + 0x1000u)) + 0xFFFu) & ~0xFFFu;
     g_fpu_cw = 0x27F;
+    stderr_begin();
     test_code();
     for (int ffnx = 0; ffnx < 2; ffnx++) {
         clock_as_ffnx(ffnx);
@@ -357,6 +381,9 @@ int main(int argc, char **argv)
     clock_as_ffnx(0);
     test_knob();
     test_interpreted();
+    const char *said = stderr_end();   /* each reason a call ran lifted for is said, whichever came first */
+    CHECK(strstr(said, "0x00683B33: a call writes its result into the stack in use"), "not said: 0x00683B33: a call writes its result into the stack in use");
+    CHECK(strstr(said, "0x00683B33: a call has an angle that is no number"), "not said: 0x00683B33: a call has an angle that is no number");
     printf("%s: %d failure(s), %ld comparisons the same: 0x66CC3B %ld, 0x66C56E %ld, 0x67A5AF %ld, 0x683B33 %ld\n", g_fails ? "FAILED" : "ok", g_fails, g_same, g_n[0], g_n[1], g_n[2], g_n[3]);
     return g_fails != 0;
 }

@@ -77,6 +77,13 @@ static void test_knob(void)
     CHECK(ff7_lite_map_size(0, 1024) == 1024 && ff7_lite_map_size(-1, 1024) == 1024);
     CHECK(ff7_lite_map_size(4096, 1024) == 4096 && ff7_lite_map_size(2048, 1024) == 2048 && ff7_lite_map_size(1024, 1024) == 1024);
     CHECK(ff7_lite_map_size(99999, 1024) == 16384 && ff7_lite_map_size(1, 1024) == 256);
+    static const struct { long chosen; const char *text; } c[] = { { 0, "" }, { -5, "" }, { 2048, ", the size chosen" }, { 256, ", the size chosen" },
+        { 99999, ", not the 99999 chosen: 256 to 16384 are possible" }, { 64, ", not the 64 chosen: 256 to 16384 are possible" } };
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        char text[80];
+        ff7_lite_map_size_text(text, sizeof text, c[i].chosen, ff7_lite_map_size((int)c[i].chosen, 1024));
+        CHECK(!strcmp(text, c[i].text));
+    }
 }
 static void test_alt(void)
 {

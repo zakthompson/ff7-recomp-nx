@@ -400,6 +400,29 @@ static void test_knob(void)
     }
 }
 
+/* stderr into a file, for the lines it must hold; stderr_end puts it back, with them. Freed by nobody. */
+static int g_err_was = -1, g_err_file = -1;
+static void stderr_begin(void)
+{
+    char name[] = "/tmp/ff7-native-XXXXXX";
+    fflush(stderr);
+    if ((g_err_file = mkstemp(name)) < 0) return;
+    unlink(name);
+    g_err_was = dup(2);
+    dup2(g_err_file, 2);
+}
+static const char *stderr_end(void)
+{
+    fflush(stderr);
+    const off_t n = g_err_file >= 0 ? lseek(g_err_file, 0, SEEK_END) : 0;
+    char *t = calloc(1, (size_t)n + 1);
+    if (g_err_file < 0) return t;
+    dup2(g_err_was, 2);
+    if (pread(g_err_file, t, (size_t)n, 0) != n) t[0] = 0;
+    fputs(t, stderr);
+    return t;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || chdir(argv[1])) { fprintf(stderr, "usage: %s <game dir> [cases]\n", argv[0]); return 64; }
@@ -417,6 +440,7 @@ int main(int argc, char **argv)
     read_map("data/wm/wm3.map"); g_map_from[3] = g_nblk;
     printf("blocks: overworld %d, underwater %d, snow %d\n", g_map_from[1], g_map_from[2] - g_map_from[1], g_nblk - g_map_from[2]);
     if (!g_nblk) { printf("no terrain read\n"); return 1; }
+    stderr_begin();
     test_knob();
     test_bytes();
     compare_all("the game's own code", cases, 1);
@@ -427,6 +451,9 @@ int main(int argc, char **argv)
     nodraw(1);
     compare_all("external mesh as FFNx sets it", cases, 1);
     CHECK(g_emit > cases, "too few triangles built to say anything: %ld", g_emit);
+    const char *said = stderr_end();   /* each reason a call ran lifted for is said, whichever came first */
+    CHECK(strstr(said, "0x0075F68C ran lifted: the game marked a triangle"), "not said: 0x0075F68C ran lifted: the game marked a triangle");
+    /* "a block without triangles" has a line of its own too, but no case here: the game's loop runs past the block's end then, lifted or not */
     printf("%s: %d failure(s), %ld calls compared\n", g_fails ? "FAILED" : "ok", g_fails, g_same);
     return g_fails != 0;
 }
