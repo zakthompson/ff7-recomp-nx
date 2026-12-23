@@ -198,12 +198,16 @@ void log_ab(const LauncherAB& ab)
 // unlinked before the rename onto it: Horizon's rename does not overwrite.
 void redirect_stdio()
 {
-    unlink(NX_LOG_DIR "/launcher.prev3.log");
-    std::rename(NX_LOG_DIR "/launcher.prev2.log", NX_LOG_DIR "/launcher.prev3.log");
-    unlink(NX_LOG_DIR "/launcher.prev2.log");
-    std::rename(NX_LOG_DIR "/launcher.prev.log", NX_LOG_DIR "/launcher.prev2.log");
-    unlink(NX_LOG_DIR "/launcher.prev.log");
-    std::rename(NX_LOG_DIR "/launcher.log", NX_LOG_DIR "/launcher.prev.log");
+    // one log moved to its older name; a first start has none to move (ENOENT). Any other failure is said: the older log is
+    // then lost, or this start's launcher.log is written over the last one's
+    const auto keep = [](const char* from, const char* to) {
+        unlink(to);
+        if (std::rename(from, to) != 0 && errno != ENOENT)
+            nx_logf("nx: launcher: %s could not be kept as %s (errno %d)", from, to, errno);
+    };
+    keep(NX_LOG_DIR "/launcher.prev2.log", NX_LOG_DIR "/launcher.prev3.log");
+    keep(NX_LOG_DIR "/launcher.prev.log", NX_LOG_DIR "/launcher.prev2.log");
+    keep(NX_LOG_DIR "/launcher.log", NX_LOG_DIR "/launcher.prev.log");
     if (!std::freopen(NX_LOG_DIR "/launcher.log", "w", stdout)) {
         nx_logf("nx: launcher: launcher.log could not be opened (errno %d): stdout/stderr stay where they were", errno);
         return;
