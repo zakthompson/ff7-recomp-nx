@@ -1,4 +1,4 @@
-/* nx_refresh - Switch 1: when the display refreshes (S1c Task 37), for FF7_PERF's refresh count. The console's side of
+/* nx_refresh - Switch 1: when the display refreshes (S1c Task 37), for FF7_PERF's refresh count and FF7_PACE. The console's side of
  * src/host/ff7_refresh.h: nx_main's pump waits for the system's refresh signal now and then. The game NRO only. */
 #ifndef NX_REFRESH_H
 #define NX_REFRESH_H
@@ -6,8 +6,9 @@
 extern "C" {
 #endif
 
-/* nx_main, before the game thread starts: with FF7_PERF=1 bgfx stamps each queue call (patches/bgfx/nx-0011). Without it nothing
- * of this file runs. Switch 2: nothing (its handheld screen follows the frames). */
+/* nx_main, before the game thread starts. FF7_PACE=0|1|alt (src/host/ff7_pace.h; 0, unset, empty or not understood: off; one line
+ * says what it decided). With FF7_PACE on or FF7_PERF=1 bgfx stamps each queue call (patches/bgfx/nx-0011); with neither nothing
+ * more of this file runs. Switch 2: FF7_PACE is ignored, with a line when it is set (its own screen follows the frames). */
 void nx_refresh_setup(void);
 /* nx_main's pump, every 10 ms, on the main thread: from the first drawn frame on, a wait for one refresh when one is due (20 ms at
  * most, under 0.1 s in 5 s; no other thread waits for it). After HOME, sleep, a dock change or a second without the pump it

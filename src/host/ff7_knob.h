@@ -1,5 +1,5 @@
 /* ff7_knob.h - a setting that is off, on, or both in turns, and the turns: FF7_LIGHT_LEAN (ff7_light.h, FFNx nx-0027 and
- * nx-0035) and FF7_FIELD_NATIVE (ff7_field_native.c). Header only. Tests: tests/nx/test_light.c. */
+ * nx-0035), FF7_FIELD_NATIVE (ff7_field_native.c) and FF7_PACE (ff7_pace.c). Header only. Tests: tests/nx/test_light.c. */
 #ifndef FF7_KNOB_H
 #define FF7_KNOB_H
 #include <stdint.h>

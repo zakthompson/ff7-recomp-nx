@@ -252,6 +252,17 @@ static int test_refresh_line(void)
     nx_perf_terrain(m, 14200, 16);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
     CHECK(HAS(buf, "| refresh ok 298 repeat 2 double 1 margin 3.9/0.4 gpu late 2 | terrain 14.2/14.2 blocks 16.0\n"));
+    /* FF7_PACE: which turn held the frames */
+    nx_perf_tag_native(m, NX_PERF_NATIVE_ON);
+    nx_perf_tag_pace(m, 0);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| native on\n"));
+    nx_perf_tag_pace(m, NX_PERF_PACE_LOCK);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| native on | pace lock\n"));
+    nx_perf_tag_pace(m, NX_PERF_PACE_EDGE);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| pace mixed\n"));
+    nx_perf_reset(&p);
+    nx_perf_tag_pace(&p.m[nx_perf_slot(&p, 1)], NX_PERF_PACE_EDGE);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0 && HAS(buf, "| pace edge\n"));
     return 0;
 }
 

@@ -25,6 +25,9 @@ enum { NX_PERF_FINISH_KEEP = 1, NX_PERF_FINISH_SKIP = 2 };
  * some of its functions, or all, ran lifted (a mod's patch or a hook in them) */
 enum { NX_PERF_NATIVE_ON = 1, NX_PERF_NATIVE_OFF = 2, NX_PERF_NATIVE_PART = 3, NX_PERF_NATIVE_NONE = 4 };
 
+/* FF7_PACE's lock at a frame, the windows' "| pace" tag (0: not locked) */
+enum { NX_PERF_PACE_LOCK = 1, NX_PERF_PACE_EDGE = 2 };
+
 typedef struct { uint32_t n, max_us; uint64_t sum_us; } nx_perf_stat;
 typedef struct { uint32_t n, max_us; uint64_t sum_us, bytes; } nx_perf_io;
 typedef struct { uint32_t va, calls; uint64_t us; } nx_perf_fn;
@@ -92,6 +95,8 @@ typedef struct nx_perf_mode {
     int finish_mixed;                /* it changed inside the window */
     int native_tag;                  /* FF7_FIELD_NATIVE=alt: NX_PERF_NATIVE_*, 0 = no turns */
     int native_mixed;                /* the turn changed inside the window */
+    int pace_tag;                    /* FF7_PACE: NX_PERF_PACE_*, 0 = no frame was locked */
+    int pace_mixed;                  /* the turn changed inside the window */
 } nx_perf_mode;
 
 typedef struct nx_perf {
@@ -137,8 +142,10 @@ void nx_perf_interp(nx_perf_mode *m, uint32_t va, uint64_t us, uint64_t steps);
 void nx_perf_tag_apm(nx_perf_mode *m, uint32_t conf);
 /* FF7_GL_NOFINISH's state at a frame of this mode (NX_PERF_FINISH_KEEP / _SKIP; 0: not in use). */
 void nx_perf_tag_finish(nx_perf_mode *m, int finish);
-/* FF7_FIELD_NATIVE=alt's turn at a frame of this mode (NX_PERF_NATIVE_*; 0: no turns): "| native on|off|part|none|mixed", last. */
+/* FF7_FIELD_NATIVE=alt's turn at a frame of this mode (NX_PERF_NATIVE_*; 0: no turns): "| native on|off|part|none|mixed". */
 void nx_perf_tag_native(nx_perf_mode *m, int turn);
+/* FF7_PACE's lock at a frame of this mode (NX_PERF_PACE_*; 0: not locked): "| pace lock|edge|mixed", last. */
+void nx_perf_tag_pace(nx_perf_mode *m, int turn);
 /* The present bucket (0..NX_PERF_PRESENT-1) of a swap-to-swap interval in us. */
 int nx_perf_present_bucket(uint64_t us);
 
@@ -146,7 +153,7 @@ int nx_perf_present_bucket(uint64_t us);
  *   nx: perf: mode M n N undrawn U | work A/X limit A bgfx.frame A/X | rt submit A/X flip A/X swap A/X finish A/X
  *             cmds A/X waitSubmit A | gpu A/X | draws D | present P1/P2/P3/P4/P5 [| refresh ok N repeat N double N
  *             margin A/MIN [gpu late N]] [| apm 0xC | apm mixed]
- *             [| finish keep|skip|mixed] [| native on|off|part|none|mixed]
+ *             [| finish keep|skip|mixed] [| native on|off|part|none|mixed] [| pace lock|edge|mixed]
  *   (flip is the whole flip: the swap, the glFinish and the little around them; swap and finish are "-/-" and present
  *   "-" where the renderer has no such step (Vulkan, Noop); present counts swap-to-swap intervals per bucket.)
  *   nx: perf: mode M res: tex+ N B.BMB Tms (rt Tms) upd N B.BMB Tms prog+ N shader+ N Tms | io open N Tms (failed F)

@@ -465,6 +465,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_WORLDMESH_KEEP` | 1 | A mod's external world mesh stays loaded when the world map is left, and is used again at the next visit if that asks for the same files (`patches/ffnx/nx-0031`, `src/host/ff7_world_keep.h`). `0`: it is unloaded, and loaded again at every return. Anything else: the default, with a note. One line names the state; each load, stay, use, refusal and drop is one more. Both consoles. |
 | `FF7_WORLD_NATIVE` | 1 | The world map's terrain transform (`0x751EFC`'s inner functions) runs in native code instead of the lifted x87 code, with the same results to the bit (`src/host/ff7_world_native.c`). `0`: the lifted functions. Anything else: the default, with one line. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
 | `FF7_FIELD_NATIVE` | 1 | A field's background tiles are taken and made into vertices, and the engine's matrix functions run (in every mode: models in fields, battles and on the map), in native code instead of the lifted functions, with the same results to the bit (`src/host/ff7_field_native.c`, `patches/ffnx/nx-0034`, `src/host/ff7_matrix_native.c`; "A field's background tiles in native code" and "The engine's matrix functions in native code", below). `0`: the lifted functions. `alt` (test builds): both, in turns of 10 s, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
+| `FF7_PACE` | 0 | Switch 1. `1`: the frame limiter holds the frames 4 ms after a refresh of the display ("The frame limiter and the display's refreshes", below; `src/host/ff7_pace.h`, `patches/ffnx/nx-0036`, `patches/bgfx/nx-0011`). `0`: where in a refresh they come is left to chance, as before. `alt` (test builds): `LOCK` (as `1`) and `EDGE` (1 ms before a refresh, on purpose) in turns of 10 s, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state. Needs catch-up ("Skip frames to keep normal speed"); without it, one line and nothing is held. Ignored on Switch 2, with a line when it is set. 0 until the console has answered (Q-S1c-20). |
 | `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
@@ -864,7 +865,28 @@ the screen for one refresh too long: 16.9 ms can hide one, 24 ms need not. So th
   nothing is counted.
 - `src/host/ff7_refresh.h` (the rules), `src/nx/nx_refresh.c` (the console's side), `tests/nx/test_refresh.c`, `tests/nx/test_nx_refresh.c`.
   `tools/nx/perf_report.py` sums them per mode ("refreshes"). The event's handle is closed at the game's teardown; the display opened
-  for it is closed in the same function. Without FF7_PERF=1 none of it runs. Switch 2 has no such count.
+  for it is closed in the same function. Without FF7_PERF=1 and with
+  `FF7_PACE` at 0 none of it runs. Switch 2 has no such count.
+
+The frame limiter and the display's refreshes (`FF7_PACE`, S1c Task 37, `src/host/ff7_pace.h`). Limiter and display both run at 60.00 Hz
+(no drift within 0.2 ms over 35 s in the console's logs), but nothing ties them together: a long stop sets by chance where in a
+refresh the frames reach the display's queue, and there it stays. Right before a refresh, a frame a little slower than the others misses it.
+Whether that is what the tester saw at the horizon (Q-S1c-18) is what Q-S1c-20 asks. The lock:
+- Each frame's deadline is moved by up to 0.05 ms until the queue call comes 4 ms after a refresh: 12.7 ms of room for a late frame, 4 for
+  an early one. From the worst place that takes 2.8 s at 60 FPS (0.3% of the speed), at 30 FPS up to 5.6 s, at 15 up to 11.
+- After a stop of 8 periods or more (a load, HOME) and at a turn it moves all at once, always later: one frame longer by less than a refresh. The
+  battle clock, the map clock, the load drain and the catch-up bank see a longer pause of the limiter, not a late frame.
+- Only while the limiter banks: normal speed, no movie, catch-up on; at 60, 30 or 15 FPS; and while the refreshes are known (above). A
+  frame that is catching up moves nothing.
+- When the display's queue is full, moving earlier does not move the queue call. The lock sees that (its distance from the limiter grows by
+  as much), goes the other way, which empties the queue, and stops, with one line, if that does not help.
+- A display at 59.94 Hz (some TVs) is within the 0.3%: the game then runs 0.1% slower, at the display's pace.
+- ff7.log: `[pace] in place: the frames reach the display's queue 4.0 ms after a refresh, 12.7 before the next (<n> ms after the limiter, within a
+  refresh)` after each new start, `[pace] FF7_PACE=alt: from here LOCK` (or `EDGE ...`) at each turn. In nx.log the windows' frame line ends
+  in `| pace lock|edge|mixed`, and the refresh count leaves out a turn's first second. `tools/nx/perf_report.py` sets the two turns side by side.
+- Tests: `tests/nx/test_pace.c` (every start, slow frames, stops, other rates, 30 and 15 FPS, a queue call that does not follow, and a model of
+  the way to the screen in which late frames are delayed or replaced: without the lock some phases repeat pictures for minutes, with it none).
+  On the Mac nothing sets the knob.
 
 A field's background tiles in native code (`FF7_FIELD_NATIVE`, S1c Task 34, `src/host/ff7_field_native.c`). Each frame the PC
 game takes every tile of the field's picture, on the screen or not (1,464 in Kalm, up to about 2,500), into 42 page lists, then makes

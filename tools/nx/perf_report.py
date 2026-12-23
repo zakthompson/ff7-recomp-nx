@@ -9,7 +9,7 @@ undrawn frames; the refreshes the frames' queue calls fell in (repeats: the pict
 frame-weighted average and the p95 of the windows' maxima; the render thread's swap-to-swap intervals per bucket;
 an external world
 mesh's copies drawn (kept, shadow; S1c Task 19); a field's frame split into its background tiles, its models and FFNx's
-drawing of them, with the work of an undrawn frame (S1c Task 34), and FF7_FIELD_NATIVE=alt's two turns side by side; resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
+drawing of them, with the work of an undrawn frame (S1c Task 34), and FF7_FIELD_NATIVE=alt's and FF7_PACE=alt's two turns side by side; resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
 the sys lines (clocks and apm configurations seen, cpu% and idle% averages, the render thread's cores, the audio mix,
 underruns), the GPU timer's rate check, the experiments' own lines, Switch 1's battle clock (FF7_BATTLE_CLOCK and
 FF7_MAP_CLOCK, S1c Tasks 14 and 36: its "nx: battle clock: ..." lines and a summary per battle and per visit to the lit
@@ -47,7 +47,7 @@ MODE_RE = re.compile(
     r"(?: \| terrain (?P<terrain>" + STAT + r") blocks (?P<tblocks>[\d.]+))?"
     r"(?: \| lit (?P<lset>lean|ffnx|both): lean (?P<llean>[\d.]+) full (?P<lfull>[\d.]+) box (?P<lbox>\d+))?"
     r"(?: \| field tiles (?P<ftiles>\d+) (?P<ftms>[\d.]+) models (?P<fmodels>\d+)/(?P<fparts>\d+) (?P<fmms>[\d.]+) draw (?P<fdms>[\d.]+) undrawn (?P<fund>" + AVG + r"))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
-    r"(?: \| finish (?P<fin>skip|keep|mixed))?(?: \| native (?P<nat>on|off|part|none|mixed))?\s*$")
+    r"(?: \| finish (?P<fin>skip|keep|mixed))?(?: \| native (?P<nat>on|off|part|none|mixed))?(?: \| pace (?P<pace>lock|edge|mixed))?\s*$")
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
     r"prog\+ (\d+) shader\+ (\d+) (\d+)ms \| io open (\d+) ([\d.]+)ms(?: \(failed (\d+)\))? stat (\d+) ([\d.]+)ms extract (\d+) ([\d.]+)MB "
@@ -290,6 +290,7 @@ def analyse(lines, start=None, end=None):
     sys_lines, apm_lines, fin_lines, gpu_lines = [], [], [], []
     bclk_lines, bclk_battles, bclk_visits = [], [], []
     hitches, hitches_lost = [], 0
+    pace = []     # FF7_PACE's windows: mode, turn, the refreshes
     native = []   # FF7_FIELD_NATIVE=alt's windows: mode, turn, frames, work, the field split
     current = {}   # mode -> the groups its latest mode line went to (its res and interp lines follow it)
     for line in lines:
@@ -307,6 +308,8 @@ def analyse(lines, start=None, end=None):
                       by_apm.setdefault(mode, {}).setdefault(apm, new_group()),
                       by_fin.setdefault(mode, {}).setdefault(fin or "-", new_group())]
             current[mode] = groups
+            if m.group("pace"):
+                pace.append((mode, m.group("pace"), refresh_row(m)))
             if m.group("nat"):
                 native.append((mode, m.group("nat"), frames, (stat(m.group("work")) or (0.0,))[0], field_row(m, frames)))
             for g in groups:
@@ -391,7 +394,7 @@ def analyse(lines, start=None, end=None):
         if m:
             gpu_lines.append(m.group(0))
     return {"modes": modes, "by_apm": by_apm, "by_finish": by_fin, "sys": sys_lines, "apm": apm_lines,
-            "finish": fin_lines, "native": native, "gpu": gpu_lines, "hitches": hitches, "hitches_lost": hitches_lost,
+            "finish": fin_lines, "native": native, "pace": pace, "gpu": gpu_lines, "hitches": hitches, "hitches_lost": hitches_lost,
             "bclk": bclk_lines, "bclk_battles": bclk_battles, "bclk_visits": bclk_visits}
 
 
@@ -476,6 +479,22 @@ def native_turns(rows):
     none = sum(1 for r in rows if r[1] == "none")
     if none:
         out.append(f"  {none} window(s) of the native turn ran lifted code only (ff7.log says why, \"is not native\"): left out")
+    return out
+
+
+def pace_turns(rows):
+    """FF7_PACE=alt: the two turns' refreshes side by side per mode, from the windows that had one of them only"""
+    if not any(r[1] in ("edge", "mixed") for r in rows):
+        return []
+    out = ["frame timing in turns (FF7_PACE=alt): mode turn windows | refreshes"]
+    for mode in sorted({r[0] for r in rows}):
+        for turn in ("lock", "edge"):
+            ws = [r[2] for r in rows if r[0] == mode and r[1] == turn and r[2]]
+            if ws:
+                out.append(f"  {mode} {turn} {len(ws)} | {refresh_text(ws)}")
+    mixed = sum(1 for r in rows if r[1] == "mixed")
+    if mixed:
+        out.append(f"  {mixed} window(s) with both left out")
     return out
 
 
@@ -721,6 +740,7 @@ def report(r):
     out.extend(battle_split(r["by_apm"]))
     out.extend(finish_split(r["by_finish"]))
     out.extend(native_turns(r.get("native", [])))
+    out.extend(pace_turns(r.get("pace", [])))
     out.extend(hitches_text(r.get("hitches", []), r.get("hitches_lost", 0)))
     return out
 

@@ -1,0 +1,38 @@
+diff --git a/src/ff7/misc.cpp b/src/ff7/misc.cpp
+index 82ba4352..f18d9e6f 100644
+--- a/src/ff7/misc.cpp
++++ b/src/ff7/misc.cpp
+@@ -791,6 +791,7 @@ void* ff7_menu_sub_6F5C0C(uint32_t param1, uint32_t param2, uint8_t param3, uint
+ namespace ffnx_recomp { void step_code(); }   // FF7Recomp: src/ffnx_port/patch_recomp.cpp
+ extern "C" int ffnx_catch_up_bank();                // FF7Recomp: src/ffnx_port/boosters.cpp (#124)
+ extern "C" void ffnx_catch_up_owed(double periods);
++extern "C" double ffnx_pace_shift(bool submarine);  // FF7Recomp nx-0036 (FF7_PACE)
+ 
+ void ff7_limit_fps()
+ {
+@@ -885,12 +886,15 @@ void ff7_limit_fps()
+ 	double frame_time = game_object->countspersecond / framerate;
+ 
+ #ifdef FFNX_ANDROID
++	// FF7Recomp nx-0036 (FF7_PACE): this frame's deadline, moved by a little to keep the frames' distance from the display's
++	// refreshes (src/host/ff7_pace.h). The knob at 0: frame_time itself
++	const double wait_time = frame_time + ffnx_pace_shift(mode->driver_mode == MODE_SUBMARINE) * game_object->countspersecond;
+ 	// FF7Recomp: sleep through most of the wait instead of spinning a core
+ 	for (;;)
+ 	{
+ 		qpc_get_time(&gametime);
+ 		if (!(gametime > last_gametime)) break;
+-		const double left = frame_time - (double)qpc_diff_time(&gametime, &last_gametime, nullptr);
++		const double left = wait_time - (double)qpc_diff_time(&gametime, &last_gametime, nullptr);
+ 		if (left <= 0) break;
+ 		const double left_us = left * 1000000.0 / game_object->countspersecond;
+ 		if (left_us > 500.0) std::this_thread::sleep_for(std::chrono::microseconds((long long)(left_us - 250.0)));
+@@ -908,7 +912,7 @@ void ff7_limit_fps()
+ 	// after a stall (8+ periods late: loading) it paces from now again.
+ 	{
+ 		const int bank = mode->driver_mode == MODE_SUBMARINE ? 0 : ffnx_catch_up_bank();
+-		const double late = gametime > last_gametime ? (double)qpc_diff_time(&gametime, &last_gametime, nullptr) - frame_time : 0.0;
++		const double late = gametime > last_gametime ? (double)qpc_diff_time(&gametime, &last_gametime, nullptr) - wait_time : 0.0;
+ 		const double owed = (bank > 0 && late > 0.0 && late < 8.0 * frame_time) ? std::min(late, bank * frame_time) : 0.0;
+ 		last_gametime = gametime - (time_t)owed;
+ 		ffnx_catch_up_owed(owed / frame_time);   // the skipping follows it

@@ -1,6 +1,7 @@
 /* src/nx/nx_refresh.c on the host (tests/nx/refresh_host for libnx): the pump against a made-up display and console. What is
  * opened is closed, nothing runs without the setting, HOME, a dock change and a stop begin anew, failures are said once. */
 #include "nx_refresh.h"
+#include "ff7_pace.h"
 #include "ff7_perf.h"
 #include "ff7_refresh.h"
 #include <math.h>
@@ -68,14 +69,36 @@ static int said(const char *what) { int n = 0; for (const char *p = g_log; (p = 
 int main(int argc, char **argv)
 {
     const char *how = argc > 1 ? argv[1] : "";
-    /* without FF7_PERF: no stamp, no event, no wait */
-    nx_refresh_setup();
-    ff7r_queue_stamp();
-    pump(3000);
-    CHECK(!bgfx_nx_queued && !g_calls && !g_waits && !g_log[0], "off");
+    /* without FF7_PERF and FF7_PACE: no stamp, no event, no wait; one line */
+    static const char *const off[][2] = { { NULL, "nx: pace: FF7_PACE=0 (unset: the default): off: " }, { "0", "nx: pace: FF7_PACE=0: off: " },
+                                          { "2", "nx: pace: FF7_PACE=0 (not understood, 0, 1 or alt: the default): off: " } };
+    for (int i = 0; i < 3; i++) {
+        g_log[0] = 0;
+        if (off[i][0]) setenv("FF7_PACE", off[i][0], 1);
+        nx_refresh_setup();
+        ff7r_queue_stamp();
+        pump(3000);
+        CHECK(!bgfx_nx_queued && !g_calls && !g_waits && !ff7r_pace_on() && said("\n") == 1 && said(off[i][1]) == 1, "off");
+    }
+    unsetenv("FF7_PACE");
+    if (!strcmp(how, "pace")) {   /* FF7_PACE alone, without FF7_PERF */
+        setenv("FF7_PACE", "alt", 1);
+        g_log[0] = 0;
+        nx_refresh_setup();
+        CHECK(ff7r_pace_on() && bgfx_nx_queued == ff7r_queue_stamp, "on");
+        CHECK(said("nx: pace: FF7_PACE=alt: the frame limiter holds the frames 4 ms after a refresh (LOCK) and 1 ms before one, on purpose (EDGE), "
+                   "in turns of 10 s, the one in use named on the screen\n") == 1, "said");
+        pump(500);
+        CHECK(state() == FF7_RF_GOOD && g_events == 1, "found");
+        nx_refresh_pump(1);
+        CHECK(!g_events && state() == FF7_RF_FAILED, "closed");
+        printf("test_nx_refresh pace: ok\n");
+        return 0;
+    }
     setenv("FF7_PERF", "1", 1);
     nx_refresh_setup();
-    CHECK(bgfx_nx_queued == ff7r_queue_stamp, "the stamp is in place");
+    g_log[0] = 0;
+    CHECK(bgfx_nx_queued == ff7r_queue_stamp && !ff7r_pace_on(), "the stamp is in place");
     pump(1000);
     CHECK(!g_calls, "nothing before the first frame");
     g_ff7_perf_on = 1;

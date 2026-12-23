@@ -6,16 +6,19 @@
  * out once, so it is asked for once a run. Everything here runs on the main thread; nothing runs at exit. */
 #include "nx_refresh.h"
 #ifndef __SWITCH2__
+#include "ff7_knob.h"
+#include "ff7_pace.h"
 #include "ff7_perf.h"
 #include "ff7_refresh.h"
 #include "nx_log.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <switch.h>
 
 extern void (*bgfx_nx_queued)(void);    /* patches/bgfx/nx-0011 (bgfx.cpp) */
 
-static int g_wanted;                    /* FF7_PERF=1 */
+static int g_wanted;                    /* FF7_PERF=1 or FF7_PACE */
 static int g_asked, g_open;             /* the event was asked for; it is there */
 static Event g_event;
 static ff7_rf g_rf;
@@ -39,7 +42,21 @@ static void say(const char *fmt, ...)
 
 void nx_refresh_setup(void)
 {
-    if (!ff7r_perf_requested()) return;
+    const char *e = getenv("FF7_PACE");
+    int bad = 0;
+    const int pace = ff7_knob(e, FF7_KNOB_OFF, &bad);
+    const char *how = bad ? " (not understood, 0, 1 or alt: the default)" : e && *e ? "" : " (unset: the default)";
+    static const char *const text[] = {
+        "0%s: off: where in a refresh the frames reach the display is left to chance",
+        "1%s: the frame limiter holds the frames %.0f ms after a refresh of the display",
+        "alt%s: the frame limiter holds the frames %.0f ms after a refresh (LOCK) and %.0f ms before one, on purpose (EDGE), in turns of 10 s, "
+        "the one in use named on the screen",
+    };
+    char line[256];
+    snprintf(line, sizeof line, text[pace], how, FF7_PACE_LOCK_MS, FF7_PACE_EDGE_MS);
+    nx_logf("nx: pace: FF7_PACE=%s", line);
+    ff7r_pace_set(pace);
+    if (!pace && !ff7r_perf_requested()) return;
     g_wanted = 1;
     __atomic_store_n(&bgfx_nx_queued, ff7r_queue_stamp, __ATOMIC_RELEASE);
 }
@@ -62,7 +79,7 @@ static void open_event(void)
     }
     if (g_open) return;
     ff7r_refresh_drop(FF7_RF_FAILED);
-    say("%s failed (rc 0x%x): the display's refreshes are not known: none counted", what, (unsigned)rc);
+    say("%s failed (rc 0x%x): the display's refreshes are not known: none counted, FF7_PACE holds nothing", what, (unsigned)rc);
 }
 
 static void restart(uint64_t now)
@@ -88,19 +105,19 @@ static void result(int what, const ff7_rf_clock *k, Result rc)
     if (g_bad == what) return;          /* it is looked for again every 5 s: said when something changes */
     g_bad = what;
     if (what == FF7_RF_SILENT)
-        say("the display's event did not signal in %d waits of %d ms (rc 0x%x): no refreshes counted", FF7_RF_MISSES,
+        say("the display's event did not signal in %d waits of %d ms (rc 0x%x): no refreshes counted, FF7_PACE holds nothing", FF7_RF_MISSES,
             FF7_RF_WAIT_MS, (unsigned)rc);
     else if (what == FF7_RF_NOT_60)
-        say("about %.2f Hz, more than %.1f%% from 60 Hz: no refreshes counted", g_rf.hz, FF7_RF_RATE_OFF * 100.0);
+        say("about %.2f Hz, more than %.1f%% from 60 Hz: no refreshes counted, FF7_PACE holds nothing", g_rf.hz, FF7_RF_RATE_OFF * 100.0);
     else
-        say("the samples disagree by more than %.1f ms: no refreshes counted until they agree again", FF7_RF_APART_MS);
+        say("the samples disagree by more than %.1f ms: no refreshes counted and nothing held by FF7_PACE until they agree again", FF7_RF_APART_MS);
 }
 
 void nx_refresh_pump(int exiting)
 {
     if (!g_wanted) return;
     if (exiting) { nx_refresh_close(); return; }
-    if (!__atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE) || !ff7r_queued_at()) return;   /* no frame yet */
+    if (!(ff7r_pace_on() || __atomic_load_n(&g_ff7_perf_on, __ATOMIC_ACQUIRE)) || !ff7r_queued_at()) return;   /* no frame yet */
     const uint64_t now = armGetSystemTick(), freq = armGetSystemTickFreq();
     const int docked = appletGetOperationMode() == AppletOperationMode_Console;
     if (!g_asked) {
@@ -147,7 +164,13 @@ void nx_refresh_close(void)
     nx_logf("nx: refresh: the display's event closed");
 }
 #else
-void nx_refresh_setup(void) {}
+#include "nx_log.h"
+#include <stdlib.h>
+void nx_refresh_setup(void)
+{
+    const char *e = getenv("FF7_PACE");
+    if (e && *e) nx_logf("nx: pace: FF7_PACE=%s: ignored: Switch 2's own screen follows the frames", e);
+}
 void nx_refresh_pump(int exiting) { (void)exiting; }
 void nx_refresh_close(void) {}
 #endif

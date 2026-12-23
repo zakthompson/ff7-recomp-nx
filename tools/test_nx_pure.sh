@@ -88,12 +88,18 @@ fi
 # samples of its signal at 60 Hz and other rates, silent and jumping; the refresh each frame's queue call falls in; threads
 "$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/host" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_refresh.c" -lpthread -o "$O/test_refresh"
 "$O/test_refresh"
-# src/nx/nx_refresh.c on stand-ins for libnx (tests/nx/refresh_host): nothing without FF7_PERF, one open and its close, a display that
+# src/nx/nx_refresh.c on stand-ins for libnx (tests/nx/refresh_host): nothing without FF7_PERF or FF7_PACE, one open and its close, a display that
 # refuses or never signals, HOME, a dock change to 50 Hz and back, a stop, the teardown
-"$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/tests/nx/refresh_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_refresh.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_nx_refresh.c" -o "$O/test_nx_refresh"
+"$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/tests/nx/refresh_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_refresh.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/src/host/ff7_pace.c" "$ROOT/tests/nx/test_nx_refresh.c" -o "$O/test_nx_refresh"
 "$O/test_nx_refresh"
 "$O/test_nx_refresh" refused
 "$O/test_nx_refresh" silent
+"$O/test_nx_refresh" pace
+# src/host/ff7_pace.h and ff7_pace.c (FF7_PACE, patches/ffnx/nx-0036: the frame limiter keeps its distance from the refreshes): from every
+# place, slow frames, stops, other rates and paces, a queue call that does not follow; a model of the way to the screen with late
+# frames delayed or replaced; the knob, its turns and the label
+"$CC" -O1 -g -Wall -Werror -DFF7_PERF_PROBES=1 -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/host" "$ROOT/src/host/ff7_pace.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_pace.c" -o "$O/test_pace"
+"$O/test_pace"
 # src/nx/libdrm_nouveau/source/nouveau.c (our copy of the OpenGL driver's buffer code) and src/nx/nx_gl_bocache.c
 # (FF7_GL_BOCACHE, S1c Task 32) against stand-ins for libnx's nv calls and a small GPU (tests/nx/nv_host): the library's calls
 # with the knob at 0; no buffer out before the submission after its last use has passed, numbers that wrap or are missing, a

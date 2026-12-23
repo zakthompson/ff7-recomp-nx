@@ -737,6 +737,13 @@ void ff7r_perf_native(int state)
     if (m) nx_perf_tag_native(m, state);
 }
 
+void ff7r_perf_pace(int turn)
+{
+    if (!FF7R_PERF_ON() || !t_game) return;
+    nx_perf_mode *m = cur();
+    if (m) nx_perf_tag_pace(m, turn);
+}
+
 void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box)
 {
     if (!FF7R_PERF_ON() || !t_game) return;

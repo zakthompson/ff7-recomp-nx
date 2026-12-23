@@ -139,6 +139,13 @@ void nx_perf_tag_native(nx_perf_mode *m, int turn)
     if (m->native_tag != turn) m->native_mixed = 1;
 }
 
+void nx_perf_tag_pace(nx_perf_mode *m, int turn)
+{
+    if (!turn) return;
+    if (!m->pace_tag) m->pace_tag = turn;
+    if (m->pace_tag != turn) m->pace_mixed = 1;
+}
+
 int nx_perf_present_bucket(uint64_t us)
 {
     static const uint64_t edge[NX_PERF_PRESENT - 1] = { 17500, 25000, 34000, 50000 };
@@ -257,6 +264,7 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
     else if (m->finish_tag) outf(&o, " | finish %s", m->finish_tag == NX_PERF_FINISH_SKIP ? "skip" : "keep");
     static const char *const native[] = { "", "on", "off", "part", "none" };
     if (m->native_tag) outf(&o, " | native %s", m->native_mixed ? "mixed" : native[m->native_tag]);
+    if (m->pace_tag) outf(&o, " | pace %s", m->pace_mixed ? "mixed" : m->pace_tag == NX_PERF_PACE_LOCK ? "lock" : "edge");
     /* resources and files */
     outf(&o, "\nnx: perf: mode %d res: tex+ %u %.1fMB %.0fms (rt %.0fms) upd %u %.1fMB %.0fms prog+ %u shader+ %u %.0fms",
          m->mode, (unsigned)m->tex.n, mb(m->tex.bytes), ms(m->tex.sum_us), ms(m->tex_rt.sum_us), (unsigned)m->upd_rt.n,

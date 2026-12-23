@@ -1741,6 +1741,57 @@ same results to the bit in the Mac's comparisons, which say nothing about the co
   frames. The numbers go to `docs/NX_NOTES.md` ("A field's background tiles in native code", "The engine's matrix functions in native code"). If `models` is mostly `draw`, FFNx's
   uniforms per draw come next.
 
+### Q-S1c-20: skips at the horizon: is it where in a refresh the frames come? (Task 37; lighting on; FF7_PERF=1; one boot of its own, about 6 minutes)
+
+Status: **open** (queued 2026-12-22, S1c loading stops Task 37). Handheld, no overclock. When: on the next card built at or after the Task 37
+commits. It may be Q-S1c-19's card, but it is a boot of its own, after Q-S1c-19's (another line in `config/env.txt`).
+
+Why: in Q-S1c-18 the picture skipped a little, in stretches, while the camera circled at the horizon, and the log had almost every frame on
+time. The frame limiter and the screen both run at 60 Hz, but where in a refresh the frames arrive is left to chance and then stays. If that is
+just before a refresh, a slightly slow frame misses it and the old picture stays once more. This boot holds the frames by turns at a good place
+(`LOCK`, 4 ms after a refresh) and at a bad one on purpose (`EDGE`, 1 ms before one), and the log now counts repeated pictures.
+- **Build (Claude, at queue time; heavy, run it alone):** as Q-S1c-17's build line, from a fresh Switch 1 kit made at or after the
+  Task 37 commits (the same `--out build/q-switch1`: the lift is reused). No shader and no other card file changed for this task.
+- **Card (Claude, over FTP):** as Q-S1c-17's card step (the world map save in slot 2, the logs moved aside, the copies kept).
+  `config/env.txt`: `FF7_PERF=1` and `FF7_PACE=alt`; no other `FF7_*` test line (Q-S1c-19's `FF7_FIELD_NATIVE=alt` taken out).
+- **The tester's steps.** No save state on the map, no saving over a slot, no town in this boot, no docking (the TV is a later question).
+  Advanced lighting on, the external world mesh mod on, as in Q-S1c-18.
+
+  **What the screen shows.** Top left a small label, `Frame timing: LOCK` or `Frame timing: EDGE`. It changes by itself every 10 seconds. That is the
+  test, not a fault; at the change one frame is a little longer, so do not count the first second after it. `Frame timing: OFF` for the first
+  second or so on the map is fine; if it stays, write it down and go on. At a change of place the screen goes black, or the old
+  picture stands still, for up to a few seconds: leave the console alone then. HOME is safe on the map while the player can walk, not on a
+  black screen or during a load.
+  1. Continue, **slot 2**, OK (A) until the player can move, walk **down** first.
+  2. Stand still, tilt the camera up to the horizon, and turn it in circles for **two minutes**, evenly, as when it skipped before. Look at the far ground
+     and at the label. Say in which turns it skips: `EDGE` only, both the same, `LOCK` only, or none.
+  3. Still on the map, no battle: press HOME, wait 10 seconds, go back into the game. Turn the camera in circles for **another minute** and look again
+     (the timing begins anew after HOME). Say the same.
+  4. A battle that comes in between: fight it, then go on with the step. Quit to launcher from the map, Exit, ftpd, "done".
+- **What Claude reads** (strings checked against `src/nx/nx_refresh.c`, `src/host/ff7_pace.c`, `src/nx/nx_perf.c` and `tools/nx/perf_report.py` on
+  2026-12-22):
+  - nx.log, once at the start: `nx: pace: FF7_PACE=alt: the frame limiter holds the frames 4 ms after a refresh (LOCK) and 1 ms before one, on purpose
+    (EDGE), in turns of 10 s, the one in use named on the screen`. About 1.5 s after the first frame: `nx: refresh: <Hz> Hz (<ms> ms, <n>% from 60 Hz)
+    over 1.3 s; the last 3 samples within <ms> ms`, and again `over 3<n> s` (or so) half a minute later. Expected: 60.000 Hz, samples within 0.2 ms.
+  - After HOME: `nx: refresh: back in focus: measured anew` (or `the program stood still: ...`), then the rate again.
+  - Not expected: `nx: refresh: vi... failed (rc ...)`, `the display's event did not signal in 4 waits of 20 ms (rc ...)` (the event does not
+    outlive the display it came from), `about <n> Hz, more than 0.3% from 60 Hz`, `the samples disagree by more than 0.5 ms`. With any of them the
+    label says `OFF`, nothing is held or counted, and the test says nothing.
+  - ff7.log: every 10 s `[pace] FF7_PACE=alt: from here EDGE (each frame 1 ms before a refresh, on purpose)`, `... from here LOCK`; and `[pace] in place:
+    the frames reach the display's queue 4.0 ms after a refresh, 12.7 before the next (<n> ms after the limiter, within a refresh)`, for `EDGE` 15.7 and
+    1.0. Not expected: `[pace] the frames do not follow the limiter ...`, `[pace] catch-up is off ...`.
+  - The `nx: perf: mode 2` lines: `| refresh ok <n> repeat <n> double <n> margin <avg>/<min> gpu late <n>` and at the end `| pace lock|edge|mixed`. In
+    `lock` windows a margin of about 12.7 and no repeats; in `edge` ones about 1.0 with repeats and doubles.
+  - `tools/nx/perf_report.py logs/nx.log` ends in `frame timing in turns (FF7_PACE=alt)`: per mode, the two turns' repeats and margins side by side
+    (windows with both are left out).
+  - The way out: `nx: refresh: the display's event closed`, then the teardown lines as on earlier cards. No new `atmosphere/crash_reports/` entry.
+- **After the boot (Claude):** put back `config/env.txt` and the card's `save00.ff7`.
+- **Pass / how to read it:** it skips in `EDGE` only: the place in the refresh is the cause, and `FF7_PACE=1` becomes Switch 1's default. The same in
+  both, though the log says `lock` had no repeats: it is not the cause; next are the single submits of 11-15 ms (two threads on one core). It
+  skips in neither: repeats in the `edge` windows say that a repeat is not seen, or that the system shows a late frame all the same; keep 0, and ask
+  again when a stretch comes back. `LOCK` with repeats in the log: 4 ms is the wrong place (try 3 to 6), or the samples are late: compare
+  `samples within`, `margin` and `rt submit`.
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title
