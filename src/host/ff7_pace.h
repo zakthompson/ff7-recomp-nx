@@ -129,14 +129,21 @@ static inline double ff7_pace_next(ff7_pace *s, const ff7_rf_clock *k, const ff7
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* FF7_PACE (ff7_knob.h: 0, 1, alt), before the game thread starts (src/nx/nx_refresh.c; nowhere else: 0). */
-void ff7r_pace_set(int knob);
+/* FF7_PACE (ff7_knob.h: 0, 1, alt), before the game thread starts (src/nx/nx_refresh.c, Switch 1; nowhere else: 0). lines: ff7.log
+ * gets so many of each kind in the run, held and not held. */
+#define FF7_PACE_DEFAULT FF7_KNOB_ON   /* Switch 1's (Q-S1c-21, 2026-12-23) */
+#define FF7_PACE_LINES 60              /* a test build's run (FF7_PERF=1, or alt) */
+#define FF7_PACE_LINES_PLAY 10         /* a player's */
+void ff7r_pace_set(int knob, int lines);
 int ff7r_pace_on(void);
 /* The limiter, before its wait: the seconds to move this frame's deadline by (0 with the knob at 0). per: the refreshes its
  * pictures are shown for (ff7_rf_per; 0: not one to lock); bank: it banks lost time. */
 double ff7r_pace_shift(int per, int bank);
 /* The limiter, after its wait: when that ended (ff7r_perf_ticks) and the seconds it still owes. */
 void ff7r_pace_waited(uint64_t end, double owed);
+/* The game thread: there is nothing to hold now, and why. One line for each reason in a run, none with the knob at 0. */
+enum { FF7_PACE_OFF_CATCHUP = 0, FF7_PACE_OFF_MOVIE, FF7_PACE_OFF_SPEED, FF7_PACE_OFF_RATE, FF7_PACE_OFF_ORIGINAL, FF7_PACE_OFF_N };
+void ff7r_pace_off(int why);
 /* The game thread, for each picture whose GPU times have come (ff7_shown.c): from its queue call to the GPU's end, ticks. */
 void ff7r_pace_led(double lead);
 /* 0 in the first second of a turn (FF7_PACE=alt): the count of what is seen leaves it out. */

@@ -34,7 +34,7 @@ extern void (*bgfx_nx_queued)(void);    /* patches/bgfx/nx-0011 (bgfx.cpp) */
 extern uint32_t bgfx_nx_gl_frame;       /* ... nx-0012 */
 extern void (*bgfx_nx_gpu_done)(uint32_t frame, uint64_t begin, uint64_t end);
 
-static int g_wanted;                    /* FF7_PERF=1 or FF7_PACE */
+static int g_wanted;                    /* FF7_PACE (Switch 1's default) or FF7_PERF=1 */
 static int g_begun, g_open;             /* the walk began; there is an event */
 static unsigned g_way;                  /* the ways tried so far (k_ways) */
 static int g_signalled;                 /* an event signalled: the walk is over */
@@ -75,7 +75,7 @@ void nx_refresh_setup(void)
 {
     const char *e = getenv("FF7_PACE");
     int bad = 0;
-    const int pace = ff7_knob(e, FF7_KNOB_OFF, &bad);
+    const int pace = ff7_knob(e, FF7_PACE_DEFAULT, &bad), perf = ff7r_perf_requested();
     const char *how = bad ? " (not understood, 0, 1 or alt: the default)" : e && *e ? "" : " (unset: the default)";
     static const char *const text[] = {
         "0%s: off: where in a refresh the GPU is done with the frames is left to chance",
@@ -86,8 +86,8 @@ void nx_refresh_setup(void)
     char line[256];
     snprintf(line, sizeof line, text[pace], how, FF7_PACE_LOCK_MS);
     nx_logf("nx: pace: FF7_PACE=%s", line);
-    ff7r_pace_set(pace);
-    if (!pace && !ff7r_perf_requested()) return;
+    ff7r_pace_set(pace, perf || pace == FF7_KNOB_ALT ? FF7_PACE_LINES : FF7_PACE_LINES_PLAY);
+    if (!pace && !perf) return;
     g_wanted = 1;
     __atomic_store_n(&bgfx_nx_queued, queued, __ATOMIC_RELEASE);
     __atomic_store_n(&bgfx_nx_gpu_done, ff7r_gpu_done, __ATOMIC_RELEASE);

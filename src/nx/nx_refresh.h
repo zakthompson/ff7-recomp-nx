@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 
-/* nx_main, before the game thread starts. FF7_PACE=0|1|alt (src/host/ff7_pace.h; 0, unset, empty or not understood: off; one line
+/* nx_main, before the game thread starts. FF7_PACE=0|1|alt (src/host/ff7_pace.h; unset, empty or not understood: 1; one line
  * says what it decided). With FF7_PACE on or FF7_PERF=1 bgfx stamps each queue call (patches/bgfx/nx-0011); with neither nothing
  * more of this file runs. Switch 2: FF7_PACE is ignored, with a line when it is set (its own screen follows the frames). */
 void nx_refresh_setup(void);

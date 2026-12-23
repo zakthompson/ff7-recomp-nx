@@ -364,12 +364,7 @@ static bool frame_skip_next(bool movie) {
     // the speed hack cannot work there (it scales FFNx's clock, which Original does not use):
     // skipping frames for it only made the game look slower (GitHub issue #11).
     if (ff7_fps_limiter < FPS_LIMITER_DEFAULT) {
-        static bool pace_said = false;
-        if (ff7r_pace_on() && !pace_said) {   // ffnx_pace_shift below is the limiter's: never asked here
-            pace_said = true;
-            std::fprintf(stderr, "[pace] the frame rate is \"Original\" (Settings, Frame rate): the game's own limiter runs, so FF7_PACE has nothing "
-                                 "to hold: off\n");
-        }
+        ff7r_pace_off(FF7_PACE_OFF_ORIGINAL);   // ffnx_pace_shift below is the limiter's: never asked here
         ffnx_recomp::step_code();
         g_skip_acc = 0;
         return false;
@@ -408,13 +403,13 @@ static int refreshes_per_frame() {
 extern "C" double ffnx_pace_shift(bool submarine) {
     if (FF7R_PERF_ON() || ff7r_pace_on()) ff7r_shown_pictures();   // S1c Task 38: when the GPU was done with the last frames
     if (!ff7r_pace_on()) return 0.0;
-    static bool said = false;
-    if (!g_catchup && !said) {
-        said = true;
-        std::fprintf(stderr, "[pace] catch-up is off (Settings, Performance, \"Skip frames to keep normal speed\"): the limiter counts from each "
-                             "frame's end, so FF7_PACE has nothing to hold: off\n");
-    }
-    return ff7r_pace_shift(refreshes_per_frame(), !submarine && ffnx_catch_up_bank() > 0);
+    const double speed = gamehacks.getCurrentSpeedhack();
+    const int per = refreshes_per_frame();
+    if (!g_catchup) ff7r_pace_off(FF7_PACE_OFF_CATCHUP);
+    else if (g_movie_plays) ff7r_pace_off(FF7_PACE_OFF_MOVIE);
+    else if (speed <= 0.99 || speed > 1.01) ff7r_pace_off(FF7_PACE_OFF_SPEED);
+    else if (!per || submarine) ff7r_pace_off(FF7_PACE_OFF_RATE);
+    return ff7r_pace_shift(per, !submarine && ffnx_catch_up_bank() > 0);
 }
 // ... and, right after, how many periods it still owes (0 when not banking).
 extern "C" void ffnx_catch_up_owed(double periods) {

@@ -30,7 +30,7 @@ static char g_order[64];                                    /* what was closed, 
 static char g_asked[16];                                    /* the display ids the window's session was asked for, in order */
 enum { ROOT_U = 0x10, ROOT_S, SESSION, OWN_EVENT = 7, WINDOW_EVENT = 0x20, DISPLAY_ID = 3 };
 static char g_log[16384];
-static double g_wait_at[4096][2];                           /* each wait, from and to */
+static double g_wait_at[8192][2];                           /* each wait, from and to */
 int g_ff7_perf_on;
 void (*bgfx_nx_queued)(void);
 uint32_t bgfx_nx_gl_frame;
@@ -137,7 +137,7 @@ Result eventWait(Event *e, u64 ns)
     g_waits++;
     const double p = FREQ / g_hz, next = g_phase + ceil((g_t - g_phase) / p) * p, end = g_t + ns * FREQ / 1e9;
     const int dead = g_silent || (g_dead >> (e->handle == OWN_EVENT ? 8 : e->handle - WINDOW_EVENT) & 1);
-    double *w = g_wait_at[g_waits % 4096];
+    double *w = g_wait_at[g_waits % 8192];
     w[0] = g_t;
     w[1] = g_t = dead || next > end ? end : next;
     if (dead || next > end) return 0xEA01;
@@ -163,25 +163,64 @@ static int in_budget(void)
         for (int j = i; j <= g_waits && g_wait_at[j][0] < g_wait_at[i][0] + MS(5000); j++) sum += g_wait_at[j][1] - g_wait_at[j][0];
         if (sum >= MS(100)) return 0;
     }
-    return g_waits < 4096;
+    return g_waits < 8192;
 }
 static int nothing_open(void) { return !g_events && !g_roots && !g_sessions && !g_displays; }
 
 int main(int argc, char **argv)
 {
     const char *how = argc > 1 ? argv[1] : "";
-    /* without FF7_PERF and FF7_PACE: no stamp, no event, no wait; one line */
-    static const char *const off[][2] = { { NULL, "nx: pace: FF7_PACE=0 (unset: the default): off: " }, { "0", "nx: pace: FF7_PACE=0: off: " },
-                                          { "2", "nx: pace: FF7_PACE=0 (not understood, 0, 1 or alt: the default): off: " } };
-    for (int i = 0; i < 3; i++) {
-        g_log[0] = 0;
-        if (off[i][0]) setenv("FF7_PACE", off[i][0], 1);
+    /* FF7_PACE=0 without FF7_PERF: no stamp, no event, no wait; one line */
+    setenv("FF7_PACE", "0", 1);
+    nx_refresh_setup();
+    ff7r_queue_stamp(1, 0);
+    pump(3000);
+    CHECK(!bgfx_nx_queued && !bgfx_nx_gpu_done && !g_gpu_reads && !g_calls && !g_waits && !ff7r_pace_on() && said("\n") == 1 &&
+          said("nx: pace: FF7_PACE=0: off: where in a refresh the GPU is done with the frames is left to chance") == 1, "off");
+    if (!strcmp(how, "default")) {   /* Switch 1's default: the lock, in a player's run: no FF7_PERF, and nothing set, or nonsense */
+#define ON "the frame limiter holds the frames so that the GPU is done 6 ms after a refresh of the display\n"
+        static const char *const on[][2] = { { "2", "nx: pace: FF7_PACE=1 (not understood, 0, 1 or alt: the default): " ON }, { "", "nx: pace: FF7_PACE=1 (unset: the default): " ON },
+                                             { "1", "nx: pace: FF7_PACE=1: " ON }, { NULL, "nx: pace: FF7_PACE=1 (unset: the default): " ON } };
+        for (int i = 0; i < 4; i++) {
+            g_log[0] = 0;
+            if (on[i][0]) setenv("FF7_PACE", on[i][0], 1);
+            else unsetenv("FF7_PACE");
+            nx_refresh_setup();
+            CHECK(ff7r_pace_on() && !ff7r_pace_label() && bgfx_nx_queued && bgfx_nx_gpu_done == ff7r_gpu_done && said("\n") == 1 && said(on[i][1]) == 1, "case %d", i);
+        }
+        setenv("FF7_PERF", "1", 1);      /* the same in a measuring run */
         nx_refresh_setup();
-        ff7r_queue_stamp(1, 0);
+        CHECK(ff7r_pace_on() && said(on[3][1]) == 2, "with FF7_PERF");
+        unsetenv("FF7_PERF");
+        nx_refresh_setup();
+        g_log[0] = 0;
+        pump(2000);
+        ff7_rf_gpu g;
+        ff7r_gpu_clock_get(&g);
+        CHECK(state() == FF7_RF_GOOD && g_events == 1 && g.how == FF7_RF_GPU_READ && said("\n") == 3, "both clocks");
+        pump(7000);
+        /* docked to a TV at 59.94 Hz: held to it; at 50: not, and one line says so for as long as it stays */
+        g_docked = 1; g_hz = 59.94;
         pump(3000);
-        CHECK(!bgfx_nx_queued && !bgfx_nx_gpu_done && !g_gpu_reads && !g_calls && !g_waits && !ff7r_pace_on() && said("\n") == 1 && said(off[i][1]) == 1, "off");
+        ff7_rf_clock k;
+        ff7r_refresh_get(&k);
+        CHECK(k.state == FF7_RF_GOOD && fabs(FREQ / k.period - 59.94) < 0.02 && said("nx: refresh: docked: measured anew") == 1, "%.3f Hz", FREQ / k.period);
+        g_docked = 0; pump(20); g_docked = 1; g_hz = 50;
+        pump(600000);
+        CHECK(state() == FF7_RF_FAILED && said("about 50.00 Hz, more than 0.3% from 60 Hz: no refreshes counted, FF7_PACE holds nothing") == 1, "50 Hz");
+        /* an hour with HOME or sleep every two minutes: nx.log has an end */
+        g_docked = 0; g_hz = 60;
+        for (int i = 0; i < 30; i++) {
+            g_focus = AppletFocusState_Background; pump(1000);
+            g_focus = AppletFocusState_InFocus; pump(119000);
+            CHECK(state() == FF7_RF_GOOD, "back after %d", i);
+        }
+        CHECK(said("\n") == 40 && said("(the last line about it in this run)") == 1 && in_budget(), "%d lines", said("\n"));
+        nx_refresh_pump(1);
+        CHECK(nothing_open() && !strcmp(g_order, "EDS"), "closed: %s", g_order);
+        printf("test_nx_refresh default: ok\n");
+        return 0;
     }
-    unsetenv("FF7_PACE");
     if (!strcmp(how, "pace")) {   /* FF7_PACE alone, without FF7_PERF */
         setenv("FF7_PACE", "alt", 1);
         g_log[0] = 0;

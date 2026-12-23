@@ -45,8 +45,8 @@ static int g_lost;                      /* not held */
 static uint32_t g_lost_ms;
 static int g_said_there, g_said_lost, g_said_stuck;
 
-/* The lines: 60 of each kind in a run, so that the good news of many turns leaves room for the bad. */
-static int g_good = 60, g_bad = 60;
+/* The lines left of each kind in this run, so that the good news of many turns leaves room for the bad. */
+static int g_good, g_bad;
 void ff7r_pace_say(int *left, const char *fmt, ...)
 {
     if (*left <= 0) return;
@@ -58,7 +58,7 @@ void ff7r_pace_say(int *left, const char *fmt, ...)
     fprintf(stderr, "[pace] %s%s\n", line, --*left ? "" : " (the last line of this kind)");
 }
 
-void ff7r_pace_set(int knob) { g_knob = knob; }
+void ff7r_pace_set(int knob, int lines) { g_knob = knob; g_good = g_bad = lines; }
 int ff7r_pace_on(void) { return g_knob != FF7_KNOB_OFF; }
 static int edge(void) { return g_knob == FF7_KNOB_ALT && !g_turn.on; }
 int ff7r_pace_turn(void) { return g_turns << 1 | edge(); }
@@ -67,6 +67,23 @@ const char *ff7r_pace_turn_name(int turn) { return !g_knob ? NULL : turn & 1 ? "
 void ff7r_pace_led(double lead)
 {
     if (ff7_pace_led(&g_lead, lead, (double)ff7r_perf_freq())) g_unled = 0;
+}
+
+void ff7r_pace_off(int why)
+{
+    static const char *const text[FF7_PACE_OFF_N] = {
+        "catch-up is off (Settings, Frame rate, \"Skip frames to keep normal speed\"): the limiter counts from each frame's end, so FF7_PACE has "
+        "nothing to hold: off",
+        "a movie plays: its frames are not the limiter's, so FF7_PACE holds nothing until it ends (said once)",
+        "another speed than normal: FF7_PACE holds nothing until it is normal again (said once)",
+        "a pace that is not 60, 30 or 15 pictures a second, or not made up for when late (the credits, the submarine, 120 FPS): FF7_PACE holds nothing "
+        "there (said once)",
+        "the frame rate is \"Original\" (Settings, Frame rate): the game's own limiter runs, so FF7_PACE has nothing to hold: off",
+    };
+    static unsigned said;
+    if (!g_knob || why < 0 || why >= FF7_PACE_OFF_N || said & 1u << why) return;
+    said |= 1u << why;
+    fprintf(stderr, "[pace] %s\n", text[why]);
 }
 
 static void look_again(void)

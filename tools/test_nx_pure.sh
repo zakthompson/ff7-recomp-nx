@@ -89,12 +89,15 @@ fi
 # never; the refresh each picture is seen at; threads
 "$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/host" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_refresh.c" -lpthread -o "$O/test_refresh"
 "$O/test_refresh"
-# src/nx/nx_refresh.c on stand-ins for libnx (tests/nx/refresh_host): nothing without FF7_PERF or FF7_PACE, the event through a vi session
+# src/nx/nx_refresh.c on stand-ins for libnx (tests/nx/refresh_host): nothing with FF7_PACE=0 and no FF7_PERF, the event through a vi session
 # of its own (vi:u, else vi:s) or the window's by display id, each refused or silent, all of it closed once and in order, the
-# waiting in its budget; HOME, a dock change to 50 Hz and back, a stop, the teardown; the GPU's counter read, refused, slow, moved
+# waiting in its budget; HOME, a dock change to 50 Hz and back, a stop, the teardown; the GPU's counter read, refused, slow, moved;
+# the default of each console
 "$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/tests/nx/refresh_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_refresh.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/src/host/ff7_pace.c" "$ROOT/tests/nx/test_nx_refresh.c" -o "$O/test_nx_refresh"
 "$O/test_nx_refresh"
-for how in system display event ownsilent ids rate refused silent leave pace gpu; do "$O/test_nx_refresh" "$how"; done
+for how in system display event ownsilent ids rate refused silent leave pace gpu default; do "$O/test_nx_refresh" "$how"; done
+"$CC" -O1 -g -Wall -Werror -D__SWITCH2__=1 -I"$ROOT/src/nx" "$ROOT/src/nx/nx_refresh.c" "$ROOT/tests/nx/test_nx_refresh_switch2.c" -o "$O/test_nx_refresh_switch2"
+"$O/test_nx_refresh_switch2"
 # src/host/ff7_pace.h and ff7_pace.c (FF7_PACE, patches/ffnx/nx-0036: the frame limiter keeps its distance from the refreshes): from every
 # place, slow frames, stops, other rates and paces, a queue call that does not follow; a model of the way to the screen with late
 # frames replaced by the next; the knob, its turns and the label

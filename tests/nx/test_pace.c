@@ -521,7 +521,7 @@ static int test_driver(void)
     CHECK(!ff7r_pace_label() && ff7r_pace_counts() && !g_tag && !ff7r_pace_turn_name(0), "no label, no tag, all counted");
     CHECK(g_seen[NX_PERF_SHOWN_OK] >= 495 && g_picture_mode == 2 && fabs(g_picture.start + 0.3) < 0.01, "%d counted", g_seen[NX_PERF_SHOWN_OK]);
     /* 1: the lock, once by a jump, no label */
-    ff7r_pace_set(FF7_KNOB_ON);
+    ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES);
     int jumps = 0;
     for (int i = 0; i < 300; i++) jumps += d_frame(1, 1, 8) > 0.051;
     CHECK(jumps <= 1 && fabs(d_off(6)) < 0.3, "%d jumps, %.2f ms off", jumps, d_off(6));
@@ -529,7 +529,7 @@ static int test_driver(void)
     CHECK(fabs(g_picture.early - 6) < 0.3 && fabs(g_picture.room - 10.67) < 0.3 && fabs(g_picture.queue - 14.67) < 0.3, "%.2f %.2f %.2f", g_picture.early,
           g_picture.room, g_picture.queue);
     /* alt: 10 s each, named; its first second not counted; the other turn at once */
-    ff7r_pace_set(FF7_KNOB_ALT);
+    ff7r_pace_set(FF7_KNOB_ALT, FF7_PACE_LINES);
     for (int i = 0; i < 570; i++) {
         d_frame(1, 1, 8);
         CHECK(LABEL("LOCK") && g_tag == 1, "frame %d: %s", i, ff7r_pace_label());
@@ -576,7 +576,7 @@ static int test_driver(void)
     CHECK(LABEL("LOCK"), "on again");
     for (int i = 0; i < 200; i++) CHECK(d_frame(1, 0, 8) == 0, "moved without the bank");
     CHECK(LABEL("OFF"), "%s", ff7r_pace_label());
-    ff7r_pace_set(FF7_KNOB_OFF);
+    ff7r_pace_set(FF7_KNOB_OFF, FF7_PACE_LINES);
     return 0;
 }
 
@@ -585,7 +585,7 @@ static int test_no_gpu_times(void)
 {
     d_last = 5e9;
     d_clock(4e9 + 1e6);
-    ff7r_pace_set(FF7_KNOB_ALT);
+    ff7r_pace_set(FF7_KNOB_ALT, FF7_PACE_LINES);
     d_gpu = -1;
     for (int i = 0; i < 1000; i++) {
         CHECK(d_frame(1, 1, 8) == 0 && LABEL("OFF"), "frame %d: %s", i, ff7r_pace_label());
@@ -619,7 +619,7 @@ static int test_guessed(void)
         d_last += 5e9;
         d_clock(d_last - 1e9);
         ff7r_gpu_clock_put(&(ff7_rf_gpu){ odd ? FF7_RF_GPU_READ : FF7_RF_GPU_GUESS, 1, 1 });
-        ff7r_pace_set(FF7_KNOB_ALT);
+        ff7r_pace_set(FF7_KNOB_ALT, FF7_PACE_LINES);
         for (int i = 0; i < 200; i++) d_frame(1, 1, 8);
         CHECK(LABEL("LOCK") && fabs(d_off(6)) < 0.4, "%s, %.2f ms off", ff7r_pace_label(), d_off(6));
         CHECK(said("[pace] the GPU's times do not fit the reading of its counter (60 in a row, ") == odd, "%s", err_text());
@@ -632,7 +632,7 @@ static int test_alt_not_held(void)
 {
     d_last = 5e9;
     d_clock(4e9 + 1e6);
-    ff7r_pace_set(FF7_KNOB_ALT);
+    ff7r_pace_set(FF7_KNOB_ALT, FF7_PACE_LINES);
     for (int i = 0; i < 12; i++) d_fixed(3);
     int named = 0, tagged = 0, frames = 6 * 60 * 60;
     for (int i = 0; i < frames; i++) {
@@ -659,7 +659,7 @@ static int test_on_not_held(void)
 {
     d_last = 5e9;
     d_clock(4e9 + 1e6);
-    ff7r_pace_set(FF7_KNOB_ON);
+    ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES);
     for (int i = 0; i < 150; i++) d_fixed(3);
     CHECK(!said("not held") && g_tag == 3, "too soon, or tagged %d", g_tag);
     for (int i = 0; i < 90; i++) d_fixed(3);
@@ -678,7 +678,7 @@ static int test_lines_end(void)
 {
     d_last = 5e9;
     d_clock(4e9 + 1e6);
-    ff7r_pace_set(FF7_KNOB_ALT);
+    ff7r_pace_set(FF7_KNOB_ALT, FF7_PACE_LINES);
     for (int i = 0; i < 100 * 600; i++) d_frame(1, 1, 8);
     CHECK(said("in place") == 60 && said("(the last line of this kind)") == 2 && !said("not held"), "%d in place", said("in place"));
     CHECK(said("LOCK over: ") == 30 && said("EDGE over: ") == 30, "%d turns", said(" over: "));
@@ -692,7 +692,7 @@ static int test_misses(void)
 {
     d_last = 5e9;
     d_clock(4e9 + 1e6);
-    ff7r_pace_set(FF7_KNOB_ALT);
+    ff7r_pace_set(FF7_KNOB_ALT, FF7_PACE_LINES);
     for (int i = 0; i < 120; i++) d_frame(1, 1, 8);
     for (int i = 0; i < 400; i++) {
         d_late = i % 60 < 3 || i % 10 == 9 ? 4 : 0;
@@ -710,7 +710,7 @@ static int test_measured(void)
 {
     d_last = 5e9;
     d_clock(4e9 + 1e6);
-    ff7r_pace_set(FF7_KNOB_ON);
+    ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES);
     for (int i = 0; i < 200; i++) { d_late = i & 1 ? 0.8 : 0; d_frame(1, 1, 8); }
     CHECK(said("in place: LOCK: GPU done 6.0 ms after a refresh (5.6 to 6.4, by the last 60 queue calls and the 8.0 ms it takes from there)") == 1, "%s", err_text());
     return 0;
@@ -722,7 +722,7 @@ static int test_jump_not_counted(void)
     int jumps = 0;
     d_last = 5e9;
     d_clock(d_last - 1e9 + 1e6);
-    ff7r_pace_set(FF7_KNOB_ON);
+    ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES);
     for (int i = 0; i < 1300; i++) {
         if (i % 120 == 119) d_last += 300e6 + (i / 120) * 3.1e6;    /* a load; it leaves the grid anywhere */
         jumps += d_frame(1, 1, 8) > 0.051;
@@ -756,13 +756,92 @@ static int test_late_queue_calls(void)
 {
     d_last = 5e9;
     d_clock(4e9 + 1e6);
-    ff7r_pace_set(FF7_KNOB_ALT);
+    ff7r_pace_set(FF7_KNOB_ALT, FF7_PACE_LINES);
     for (int i = 0; i < 800; i++) {         /* the place is the display's; one turn and a little: 3 long frames, the move to 12, then 2 there */
         const int late = i >= 300;
         d_gpu = i == 150 || i == 200 || i == 250 || i == 400 || i == 450 ? 14 : late ? 3 : 9;
         d_fixed(late ? 12 : 4);
     }
     CHECK(said("LOCK over: ") == 1 && said(" pictures, 6 repeats (3 of them with a late queue call: may not have been seen), 6 lost; GPU done ") == 1, "%s", err_text());
+    return 0;
+}
+
+/* A player's run: the knob at 1 (Switch 1's default), no FF7_PERF. An hour with a change of place every 20 s into a scene with another GPU
+ * time, and HOME every 5 minutes: held, nothing counted, and a handful of lines, whose last one says that it is */
+static int test_player_run(void)
+{
+    d_last = 5e9;
+    d_clock(4e9 + 1e6);
+    g_ff7_perf_on = 0;
+    ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES_PLAY);
+    int held = 0, frames = 0;
+    for (int t = 0; t < 3600; t++) {
+        if (t % 20 == 19) { d_last += 400e6 + t * 1.7e6; d_gpu = 5 + t / 20 % 5 * 2; d_mode = t / 20 % 3; }
+        if (t % 300 == 299) {
+            ff7r_refresh_drop(FF7_RF_SEARCH);
+            ff7r_gpu_clock_put(&(ff7_rf_gpu){ FF7_RF_GPU_NONE, 0, 0 });
+            d_last += 30e9;
+            for (int i = 0; i < 20; i++) d_frame(1, 1, 8);
+            d_clock(d_last + 1e6 * (t % 16));
+        }
+        for (int i = 0; i < 60; i++, frames++) { d_frame(1, 1, 8); held += fabs(d_off(6)) < 3; }
+    }
+    CHECK(held > 0.9 * frames, "held %d of %d", held, frames);
+    CHECK(!ff7r_pace_label() && !g_tag && !g_seen[1] && !g_seen[2] && !g_seen[3], "a label, a tag, or something counted");
+    CHECK(said("\n") <= 2 * FF7_PACE_LINES_PLAY && said("in place") == FF7_PACE_LINES_PLAY && said("(the last line of this kind)") >= 1, "%d lines", said("\n"));
+    CHECK(!said("repeat") && !said(" over: ") && !said("from here"), "%s", err_text());
+    /* a fixed place, for ever new places: the failures have an end too */
+    for (int n = 0; n < 40; n++) { for (int i = 0; i < 300; i++) d_fixed(3); for (int i = 0; i < 300; i++) d_frame(1, 1, 8); d_last += 1e9; }
+    CHECK(said("\n") == 2 * FF7_PACE_LINES_PLAY && said("(the last line of this kind)") == 2, "%d lines", said("\n"));
+    return 0;
+}
+
+/* The knob at 1 where Q-S1c-21 did not go. Each part begins with the frames held */
+static int test_player_elsewhere(void)
+{
+    d_last = 5e9;
+    d_clock(4e9 + 1e6);
+    ff7r_pace_set(FF7_KNOB_ON, FF7_PACE_LINES_PLAY);
+    for (int i = 0; i < 300; i++) d_frame(1, 1, 8);
+    CHECK(fabs(d_off(6)) < 0.3, "%.2f", d_off(6));
+    /* 30 FPS (two refreshes a picture), 15 in battle ("Original, fixed"), and 60 again: no jump, held after the way there */
+    static const int per[] = { 2, 4, 1 };
+    for (int n = 0; n < 3; n++) {
+        for (int i = 0; i < 200; i++) CHECK(d_frame(per[n], 1, 8) < 0.051, "a jump at %d refreshes", per[n]);
+        for (int i = 0; i < 100; i++) { d_frame(per[n], 1, 8); CHECK(fabs(d_off(6)) < 0.4, "%d refreshes: %.2f ms off", per[n], d_off(6)); }
+    }
+    /* sped up, a movie, the credits: nothing to hold (boosters.cpp gives 0 refreshes and no bank), nothing moved; and back */
+    for (int i = 0; i < 600; i++) CHECK(d_frame(0, 0, 8) == 0, "moved at another speed");
+    d_last += 5.3e6;
+    for (int i = 0; i < 300; i++) CHECK(d_frame(1, 1, 8) < 0.051, "a jump back at normal speed");
+    CHECK(fabs(d_off(6)) < 0.4, "%.2f ms off", d_off(6));
+    /* a TV at 59.94 Hz: held, a thousandth slower */
+    const double tv = 1e9 / 59.94, phase = d_last + 3e6;
+    ff7r_refresh_drop(FF7_RF_SEARCH);
+    d_frame(1, 1, 8);
+    ff7r_refresh_put(&(ff7_rf_clock){ FF7_RF_GOOD, 0, (uint64_t)phase, tv });
+    for (int i = 0; i < 500; i++) CHECK(d_frame(1, 1, 8) < 0.051, "a jump");
+    const double began = d_last;
+    for (int i = 0; i < 600; i++) {
+        d_frame(1, 1, 8);
+        CHECK(fabs(ff7_pace_round((double)d_queued + 2e6 - phase, tv)) / 1e6 < 0.5, "frame %d: %.2f ms off", i, ff7_pace_round((double)d_queued + 2e6 - phase, tv) / 1e6);
+    }
+    CHECK(fabs((d_last - began) / 600 / P - 1.001) < 0.0002, "%.5f of a period", (d_last - began) / 600 / P);
+    /* one at 50 Hz: the clock is refused (nx_refresh.c says it), nothing moves */
+    ff7r_refresh_drop(FF7_RF_FAILED);
+    for (int i = 0; i < 600; i++) CHECK(d_frame(1, 1, 8) == 0, "moved without a clock");
+    /* the reasons: once each, and only with the knob on */
+    const int lines = said("\n");
+    for (int i = 0; i < 50; i++) for (int why = 0; why < FF7_PACE_OFF_N; why++) ff7r_pace_off(why);
+    CHECK(said("\n") == lines + FF7_PACE_OFF_N, "%s", err_text());
+    CHECK(said("[pace] catch-up is off") == 1 && said("[pace] a movie plays") == 1 && said("[pace] another speed") == 1 && said("[pace] a pace that is not") == 1 &&
+          said("[pace] the frame rate is \"Original\"") == 1, "%s", err_text());
+    return 0;
+}
+static int test_off_says_nothing(void)
+{
+    for (int why = 0; why < FF7_PACE_OFF_N; why++) ff7r_pace_off(why);
+    CHECK(!said("\n"), "%s", err_text());
     return 0;
 }
 
@@ -774,7 +853,7 @@ static int test_alt_model(void)
     const double ns = 1e9 / FREQ;
     ff7r_refresh_put(&(ff7_rf_clock){ FF7_RF_GOOD, 0, 0, 1e9 / 60 });
     ff7r_gpu_clock_put(&(ff7_rf_gpu){ FF7_RF_GPU_READ, 0, STAMP0 });
-    ff7r_pace_set(FF7_KNOB_ALT);
+    ff7r_pace_set(FF7_KNOB_ALT, FF7_PACE_LINES);
     sm_start(&g_m, g_latch, 0, 5);
     sm_load load;
     sm_load_start(&load, 12.0, 15.5, &g_m.r);
@@ -843,7 +922,7 @@ int main(void)
     srand(1);
     if (alone(test_driver) || alone(test_no_gpu_times) || alone(test_guessed) || alone(test_alt_not_held) || alone(test_on_not_held) || alone(test_lines_end) ||
         alone(test_misses) || alone(test_measured) || alone(test_jump_not_counted) || alone(test_repeat_lines) ||
-        alone(test_late_queue_calls)) return 1;
+        alone(test_late_queue_calls) || alone(test_player_run) || alone(test_player_elsewhere) || alone(test_off_says_nothing)) return 1;
     for (g_latch = 10; g_latch <= 14; g_latch += 2) if (alone(test_alt_model)) return 1;
     if (test_settles() || test_jumps() || test_slow_frames() || test_off() || test_other_paces() || test_lag_changes() || test_does_not_follow() || test_lead() ||
         test_record() || test_scenes()) return 1;
