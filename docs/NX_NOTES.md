@@ -626,7 +626,8 @@ mod's ground comes in thousands of small pieces.
 - **On their own**, after the others and in the files' order: pieces whose texture has holes or is part transparent (what is
   behind them must be drawn first), without a texture of their own, or with broken indices. Textures are looked up when a run is
   drawn, so animated ones work as before; pieces with normal or PBR maps join too, as a run has one material.
-- The draw order changes, so where two surfaces lie at the same depth another one may win: in 108 recorded frames of the tested mod no
+- Textures come in the order the files first use them (`patches/ffnx/nx-0040`; by name before): of two surfaces at the same depth the later one
+  in the file wins, as in FFNx, unless its texture was used before. The draw order still changes, so another one may win then: in 108 recorded frames of the tested mod no
   pixel did (drawn without blending, both orders give the same picture). Its textures have texels of alpha 254, through which
   1/255 of whatever was drawn there before shows, as before; that trace differs with the order.
 - Draws in both passes in the headless run (5 s averages): 84-123 at the usual camera (243-354 with both knobs at 0), 204-269

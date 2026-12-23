@@ -1,0 +1,12 @@
+diff --git a/src/ff7/world/renderer.cpp b/src/ff7/world/renderer.cpp
+index 3059f93f..3e7ae9d5 100644
+--- a/src/ff7/world/renderer.cpp
++++ b/src/ff7/world/renderer.cpp
+@@ -487,6 +487,7 @@ namespace ff7::world {
+             indices += piece.count;
+         }
+         const uint32_t count = (uint32_t)pieces.size();
++        ff7_wm_number(pieces.data(), count);   // FF7Recomp nx-0040: not by the textures' names, as the map above has them
+         joined.slots.resize(count);
+         joined.joinable = ff7_wm_sort(joined.slots.data(), pieces.data(), count);
+         std::vector<uint32_t> sorted(indices);

@@ -191,10 +191,49 @@ static int test_join_random(void)
     return 0;
 }
 
+/* The textures' numbers: by first use in the file, and nothing else changes: the same pieces together, as many draws. */
+static int test_number(void)
+{
+    enum { N = 400 };
+    static ff7_wm_piece a[N], b[N];
+    static ff7_wm_slot sa[N], sb[N];
+    static const uint32_t none[1];
+    for (int t = 0; t < 300; t++) {
+        for (uint32_t i = 0; i < N; i++) {
+            a[i] = (ff7_wm_piece){ .material = (uint32_t)(rand() % 30), .two_sided = rand() % 9 == 0, .single = rand() % 10 == 0,
+                                   .x = (float)(rand() % 294912), .z = (float)(rand() % 229376), .indices = none, .count = 3u * (uint32_t)(rand() % 60) };
+            b[i] = a[i];
+        }
+        ff7_wm_number(b, N);
+        uint32_t seen = 0;
+        for (uint32_t i = 0; i < N; i++) {
+            for (uint32_t k = 0; k < i; k++) CHECK((a[i].material == a[k].material) == (b[i].material == b[k].material), "one number for one texture");
+            if (b[i].single) continue;
+            CHECK(b[i].material <= seen, "piece %u has texture %u, only %u came before", i, b[i].material, seen);
+            seen += b[i].material == seen;
+        }
+        const uint32_t joinable = ff7_wm_sort(sa, a, N);
+        CHECK(ff7_wm_sort(sb, b, N) == joinable, "as many may be joined");
+        uint8_t ua[N], ub[N], use[N];
+        for (uint32_t i = 0; i < N; i++) use[i] = rand() % 4 ? FF7_WM_KEPT | (rand() % 3 ? FF7_WM_PICTURE : 0) : 0;
+        for (uint32_t i = 0; i < N; i++) { ua[i] = use[sa[i].piece]; ub[i] = use[sb[i].piece]; }
+        uint32_t at = 0, draws[2] = { 0, 0 };
+        uint64_t sum[2] = { 0, 0 };
+        ff7_wm_range r;
+        while (ff7_wm_next(sa, ua, joinable, FF7_WM_PICTURE, &at, &r)) draws[0]++, sum[0] += r.count;
+        at = 0;
+        while (ff7_wm_next(sb, ub, joinable, FF7_WM_PICTURE, &at, &r)) draws[1]++, sum[1] += r.count;
+        CHECK(draws[0] == draws[1] && sum[0] == sum[1], "%u draws of %llu indices, before %u of %llu", draws[1], (unsigned long long)sum[1], draws[0], (unsigned long long)sum[0]);
+        /* a road (a texture first used later in the file) laid on its ground comes after it */
+        for (uint32_t i = 1; i < joinable; i++) CHECK(b[sb[i].piece].material >= b[sb[i - 1].piece].material, "the file's order of textures");
+    }
+    return 0;
+}
+
 int main(void)
 {
     srand(30);
-    if (test_sort() || test_join() || test_join_random()) return 1;
+    if (test_sort() || test_join() || test_join_random() || test_number()) return 1;
     printf("test_world_merge: ok (%d checks)\n", g_checks);
     return 0;
 }

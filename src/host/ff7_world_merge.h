@@ -2,7 +2,8 @@
  * ff7_world_merge.h - neighbouring pieces of an external world mesh as one draw (FF7_WORLDMESH_MERGE; S1c Task 30). Pure, header
  * only; the drawing is FFNx's (patches/ffnx/nx-0030: ff7/world/renderer.cpp). Tests: tests/nx/test_world_merge.c.
  *
- * At load the pieces are put in one order: texture, sides drawn (one or both), then place along a Morton curve, so that pieces
+ * At load the pieces are put in one order: texture (as the file first uses them, ff7_wm_number: of two surfaces at one depth the
+ * later one in the file wins, and between two textures mostly still does), sides drawn (one or both), then place along a Morton curve, so that pieces
  * beside each other on the ground stand beside each other in the index buffer. The indices count from the start of the vertex
  * buffer, so any run of them is one draw with vertex base 0. A piece that must not change places (its texture lets something
  * through, it has none, its indices are broken) is "single": those come last, in file order.
@@ -52,6 +53,18 @@ static inline int ff7_wm_order(const void *a, const void *b)
     const ff7_wm_slot *x = (const ff7_wm_slot *)a, *y = (const ff7_wm_slot *)b;
     if (x->key != y->key) return x->key < y->key ? -1 : 1;
     return x->piece < y->piece ? -1 : x->piece > y->piece;
+}
+/* The textures numbered in the order the pieces that may be joined first use them, whatever numbers came in (from 0, dense). */
+static inline void ff7_wm_number(ff7_wm_piece *p, uint32_t n)
+{
+    uint32_t most = 0, next = 0;
+    for (uint32_t i = 0; i < n; i++) if (p[i].material > most) most = p[i].material;
+    uint32_t *to = (uint32_t *)calloc((size_t)most + 1, sizeof *to);
+    if (!to) return;                   /* the numbers that came in: another order, nothing else */
+    for (int singles = 0; singles < 2; singles++)
+        for (uint32_t i = 0; i < n; i++) if (!p[i].single == !singles && !to[p[i].material]) to[p[i].material] = ++next;
+    for (uint32_t i = 0; i < n; i++) p[i].material = to[p[i].material] - 1;
+    free(to);
 }
 /* out: n slots. The return value: how many of them, from the front, may be joined; the rest are singles. */
 static inline uint32_t ff7_wm_sort(ff7_wm_slot *out, const ff7_wm_piece *p, uint32_t n)
