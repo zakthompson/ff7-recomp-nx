@@ -188,8 +188,12 @@ static void test_mods_stamp_mismatch_untrusted(const std::string &dir) {
     CHECK(redirect("data/field/abc.bin") == "ABCABCABC");
     cache_lookups(s1, i1);
     CHECK(s1 == s0 + 2 && i1 == i0);                                         // both stat'ed, as before stamps
-    CHECK(slurp(f.stamp) == old_stamp);              // left as it was: not trusted until the folder is made anew
+    CHECK(!exists(f.stamp));                         // gone: the folder now holds files of two copies
+    // the old copy put back with its old date: the folder that once was its own is not trusted again
     fs::last_write_time(f.arch, t);
+    const std::string back = f.load("mismatch_back.log", &rc);
+    CHECK(old_stamp == f.want_stamp() && has(back, "0 of 1 archive folder(s) trusted") && !exists(f.stamp));
+    CHECK(has(back, " not trusted (it has no stamp: made before stamps)"));
 }
 
 // The size limit deletes files of a trusted folder: the index forgets each (ABSENT), the next open extracts it again,
@@ -594,9 +598,9 @@ static void test_prepare_wipes_stale_folder(const std::string &dir) {
         int removings = 0;
         for (const Seen &x : seen) removings += x.phase == FF7_MODS_PREPARE_REMOVING;
         CHECK(removings == 1);
-        // raw.bin, gone.bin, field, the marker, the folder (and the other copy's stamp)
+        // raw.bin, gone.bin, field, the marker, the folder (the other copy's stamp went at the load)
         CHECK(has(log, "[mods] removing " + f.folder + ": paced (20 ms on, 5 ms off); at "));
-        CHECK(has(log, "[mods] removed " + f.folder + ": " + (no_stamp ? "5" : "6") + " entries in "));
+        CHECK(has(log, "[mods] removed " + f.folder + ": " + "5 entries in "));
         CHECK(log.find("[mods] removed " + f.folder) < log.find(" emptied ("));
         const std::string why = no_stamp ? "it has no stamp: made before stamps" : "its stamp is another copy of the archive's";
         CHECK(has(log, "[mods] prepare: cached.iro: mod cache folder " + f.folder + " emptied (" + why + "): its files are "
@@ -1536,6 +1540,22 @@ static void test_prepare_plan_refusals(const std::string &dir) {
         return n;
     };
     CHECK(refusals(slurp(dir + "/shaders.log")) == 1);
+    {   // each mod that ships one is named, also one with it at its root only (refused too), and one below another mod
+        const std::string sd = dir + "/shadow", prof = sd + "/profile.xml";
+        std::filesystem::remove_all(sd);
+        mkdir_p(sd);
+        write_iro(sd + "/top.iro", { { "shaders\\FFNx.field.shadow.frag", 0, "a" }, { "shaders\\FFNx.field.shadow.vert", 0, "b" } });
+        write_iro(sd + "/below.iro", { { "shaders\\ffnx.field.shadow.frag", 0, "c" } });
+        write_iro(sd + "/root.iro", { { "FFNx.field.shadow.frag", 0, "d" } });
+        write_iro(sd + "/none.iro", { { "shaders\\FFNx.lighting.frag", 0, "e" } });
+        std::ofstream(prof) << "<Profile><Mod Path=\"top.iro\"/><Mod Path=\"below.iro\"/><Mod Path=\"root.iro\"/><Mod Path=\"none.iro\"/></Profile>";
+        CHECK(load_logged(sd + "/load.log", prof, cache) == 0);
+        const std::string log = slurp(sd + "/load.log");
+        CHECK(refusals(log) == 3);
+        for (const char *m : { "top.iro", "below.iro", "root.iro" })
+            CHECK(count_of(log, std::string("[mods] ") + m + ": its shaders/FFNx.field.shadow.* are not used") == 1);
+        CHECK(load_logged(dir + "/shaders2.log", dir + "/profile_prepare_shaders.xml", cache) == 0);
+    }
     CHECK(refusals(slurp(dir + "/prepare_plan.log")) == 0);
     for (int keep : { 0, 1 }) {
         ff7_mods_keep_post_shaders(keep);
@@ -1575,8 +1595,8 @@ static void test_prepare_unreadable(const std::string &dir) {
     const unsigned long long l0 = ff7_mods_test_prepare_listings();
     log = prepare_logged(sd + "/prep2.log", prep_opts(1ull << 30), r, &rc);
     CHECK(rc == 0 && r.present == 1 && r.too_big == 2 && r.extracted == 0 && ff7_mods_test_prepare_listings() == l0);
-    CHECK(has(log, "[mods] prepare: bad.iro: 2 file(s) could not be read from the archive when it was prepared: left to first "
-                   "use\n") && has(log, ", 2 left to first use, "));
+    CHECK(has(log, "[mods] prepare: bad.iro: 2 file(s) could not be unpacked when it was prepared (unreadable in the archive, or a name the "
+                   "card refuses): left to first use\n") && has(log, ", 2 left to first use, "));
     // S1c Task 17: a head that could not be read is never kept in .ff7r-sizes: each plan reads it again, and says so
     CHECK(has(log1, "[mods] prepare: bad.iro: .ff7r-sizes not written (1 compressed size(s) could not be read): the next Play "
                     "reads them again\n"));
@@ -1588,6 +1608,53 @@ static void test_prepare_unreadable(const std::string &dir) {
     CHECK(has(log, "[mods] prepare: bad.iro: .ff7r-sizes not used (there is none yet): its 1 compressed size(s) read from the "
                    "archive\n") && has(log, ".ff7r-sizes not written (1 compressed size(s) could not be read)"));
     CHECK(!exists(cache + "/bad.iro/.ff7r-sizes"));
+    fs::remove_all(sd);
+}
+
+// A name the card cannot hold (here a part of 300 letters; on FAT a '?' or a dot at the end too) is left to first use and
+// counted in the marker, as an unreadable entry: it does not cost every Play a whole plan.
+static void test_prepare_refused_names(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/refused", cache = sd + "/modcache", folder = cache + "/long.iro";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods");
+    write_iro(sd + "/mods/long.iro", { { "f\\ok.bin", 0, "fine" }, { "f\\" + std::string(300, 'n') + ".bin", 0, "x" },
+                                       { std::string(300, 'd') + "\\g.bin", 0, "y" } });
+    write_profile(sd + "/mods/profile.xml", "long.iro");
+    CHECK(load_logged(sd + "/load.log", sd + "/mods/profile.xml", cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    std::string log = prepare_logged(sd + "/prep1.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.extracted == 1 && r.failed == 0 && r.too_big == 2 && !r.space_stop);
+    CHECK(exists(folder + "/.ff7r-prepared") && slurp(folder + "/f/ok.bin") == "fine");
+    const unsigned long long l0 = ff7_mods_test_prepare_listings();
+    log = prepare_logged(sd + "/prep2.log", prep_opts(1ull << 30), r, &rc);   // the fast path from now on
+    CHECK(rc == 0 && r.present == 1 && r.too_big == 2 && ff7_mods_test_prepare_listings() == l0);
+    CHECK(has(log, "unchanged since the last run") && has(log, "2 file(s) could not be unpacked when it was prepared"));
+    fs::remove_all(sd);
+}
+
+// Folders of an archive that differ only in case (Dir\\x, dir\\y) are one folder on the card: once there, nothing of them is
+// extracted again by a later plan. (On a file system that tells them apart there is nothing to see.)
+static void test_prepare_case_twins(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/twins", cache = sd + "/modcache";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods/PROBE");
+    if (!exists(sd + "/mods/probe")) { fs::remove_all(sd); return; }
+    write_iro(sd + "/mods/twins.iro", { { "Dir\\x.bin", 0, "1" }, { "dir\\y.bin", 0, "22" }, { "DIR\\Sub\\z.bin", 0, "333" },
+                                        { "dir\\sub\\W.bin", 0, "4444" } });
+    write_profile(sd + "/mods/profile.xml", "twins.iro");
+    CHECK(load_logged(sd + "/load.log", sd + "/mods/profile.xml", cache) == 0);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    prepare_logged(sd + "/prep1.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.extracted == 4 && r.failed == 0);
+    fs::remove(cache + "/twins.iro/.ff7r-prepared");                          // a plan again (another mod changed)
+    prepare_logged(sd + "/prep2.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.extracted == 0 && r.present == 4);
+    CHECK(redirect("dir/x.bin") == "1" && redirect("DIR/Y.BIN") == "22" && redirect("dir/sub/z.bin") == "333" &&
+          redirect("dir/sub/w.bin") == "4444");
     fs::remove_all(sd);
 }
 
@@ -2400,6 +2467,8 @@ int main(int argc, char **argv) {
     test_prepare_plan_refusals(dir);
     test_prepare_unreadable(dir);
     test_prepare_keeps_free_space(dir);
+    test_prepare_refused_names(dir);
+    test_prepare_case_twins(dir);
     test_mods_names_outside(dir);
     test_prepare_sizes_file(dir);
     test_prepare_sizes_stamp_changed(dir);

@@ -25,8 +25,8 @@
  * "ff7r-modcache 1 <archive size> <archive mtime>\n" (decimal; the archive's stat at load): written when the load
  * has just made the folder. A folder whose stamp matches the archive is trusted: every file in it was extracted from this
  * archive, so with the path index on (src/hle/ff7_path_index.h) its files are found in memory, not with a stat per
- * open. A folder without a stamp, with another archive's, or whose stamp cannot be written is checked on the card as
- * before (a file older than the archive is extracted again). .ff7r-prepared (ff7_mods_prepare below: every file of the
+ * open. A folder without a stamp, with another archive's (deleted then), or whose stamp cannot be written is checked on
+ * the card as before (a file older than the archive is extracted again). .ff7r-prepared (ff7_mods_prepare below: every file of the
  * folder's plan is there) holds one line "ff7r-prepared 2 <plan hash, 16 hex digits> <bytes> <files> <too big> <over
  * the budget> <unreadable> <run's inputs hash, 16 hex digits>\n" (decimal); it is removed when the size limit deletes a file of that folder.
  * .ff7r-sizes (S1c Task 17; binary, mods.cpp read_sizes) holds the unpacked sizes ff7_mods_prepare's plan read from the
@@ -80,7 +80,7 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
  * anew; the hash of its picks (the entries within the budget, the archive's stamp, the format version) against .ff7r-prepared:
  * equal, the mod is done (one small read; its marker takes this run's inputs hash when it had another); else its folders are listed, and the picks not there are queued, extracted in
  * the queue's order (each as .part, then renamed). .ff7r-prepared is written once all of a mod's picks are there (or
- * unreadable), none failed: not for a mod a cancel or a stop left unfinished. Files of the plan found there count as used
+ * unreadable, or of a name the card refuses), none failed: not for a mod a cancel or a stop left unfinished. Files of the plan found there count as used
  * now for the size limit.
  * Logs, per run: the fast path "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present, 0 extracted
  * (0.0 MB), <over_budget> over the budget, <too_big> left to first use, <ms> ms, unchanged since the last run (inputs

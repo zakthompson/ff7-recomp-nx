@@ -300,6 +300,7 @@ struct Mod {
     // its cache folder's stamp matches the archive (trust_cache_folder): its files are found in the path index without
     // a stat. Else each file is checked on the card as before.
     bool cache_trusted = false;
+    bool other_copy = false;                // its cache folder had another copy's stamp at this load (deleted then)
     ModInfo info;
     // Where its hext/ files are looked for, in 7th Heaven's order (RuntimeMod.GetOverrides):
     // active Conditionals, active ModFolders, then the mod root (always, unlike files).
@@ -923,7 +924,7 @@ int (*g_folder_probe)(const char *) = nullptr;
 // Whether m's cache folder can be trusted: 2 made now (with its stamp), 1 its stamp matches the archive, 0 not (one
 // line naming the mod: each file of it is checked on the card, as before stamps).
 int trust_cache_folder(Mod &m) {
-    m.cache_trusted = false;
+    m.cache_trusted = m.other_copy = false;
     const std::string folder = join(g.cache, m.cache_dir), stamp = join(folder, kStampName), want = stamp_line(m);
     const char *why;
     std::FILE *f = m.size >= 0 && m.mtime >= 0 ? std::fopen(stamp.c_str(), "rb") : nullptr;
@@ -931,9 +932,16 @@ int trust_cache_folder(Mod &m) {
     else if (f) {
         char b[128];
         const size_t n = std::fread(b, 1, sizeof b, f);
+        const bool read_error = std::ferror(f) != 0;
         std::fclose(f);
         if (std::string(b, n) == want) { m.cache_trusted = true; return 1; }
-        why = "its stamp is another copy of the archive's";
+        why = read_error ? "its stamp cannot be read" : "its stamp is another copy of the archive's";
+        // From here on files of this copy join the other's: a stamp left there would trust them all once the other copy is
+        // put back with its old date. Gone, the folder counts as one made before stamps (Prepare empties it).
+        if (!read_error) {
+            remove_tree(stamp);
+            m.other_copy = true;
+        }
     } else if (g_folder_probe ? g_folder_probe(folder.c_str()) == 1 : is_dir(folder)) why = "it has no stamp: made before stamps";
     // stamped only when this load made the folder: one the probe missed (a read error) may hold files of any archive
     else if (!mkdirs(folder)) why = "its stamp cannot be read and the folder was not made now (it may be there already)";
@@ -1221,6 +1229,24 @@ bool too_big_stored(const IroArchive::Entry &e) {
 // is active whatever the game's state (and nothing below it can be served for that key)
 bool always_active(const ConditionalFolder *cf, const std::string &key) {
     return !cf || cf->conditions.empty() || (!cf->conditions.count(key) && !cf->conditions.count(""));
+}
+
+// Whether a file's name (its path in a cache folder) is one FAT and exFAT cards refuse: one of "*<>?| or a control
+// character, a dot or a space at the end of a part, or a part of over 255 letters (the file's own counts the .part it is
+// written as). Asked only once a write failed, so a card that takes the name anyway gets the file.
+bool card_refuses_name(const std::string &rel) {
+    size_t letters = 0;
+    for (size_t i = 0; i <= rel.size(); i++) {
+        const unsigned char c = i < rel.size() ? (unsigned char)rel[i] : '/';
+        if (c == '/') {
+            if (letters > (i < rel.size() ? 255u : 250u) || (letters && (rel[i - 1] == '.' || rel[i - 1] == ' '))) return true;
+            letters = 0;
+            continue;
+        }
+        if (c < 0x20 || std::strchr("\"*<>?|", c)) return true;
+        if ((c & 0xC0) != 0x80) letters += c >= 0xF0 ? 2 : 1;   // UTF-16 units, as the card counts them
+    }
+    return false;
 }
 
 // D6, the set: for each game path, its overrides in priority order up to and including the first one active whatever
@@ -2249,12 +2275,13 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     }
     // The mod.xml at a mod's root is metadata, never a game file.
     g.map.erase("mod.xml");
-    for (const auto &kv : g.map)   // GitHub #96 (refused_locked): said once per load
-        if (!kv.second.empty() && kv.first.compare(0, 26, "shaders/ffnx.field.shadow.") == 0) {
-            std::fprintf(stderr, "[mods] %s: its shaders/FFNx.field.shadow.* are not used: FFNx's own stay (they keep a shadow off the "
-                         "floors below)\n", g.mods[kv.second[0].mod]->name.c_str());
-            break;
-        }
+    std::set<int> shadow_mods;   // GitHub #96 (refused_locked): said once per mod and load, in the profile's order
+    for (const auto &kv : g.map)   // in shaders/, or at a mod's root (served as shaders/<name> were it not refused)
+        if (kv.first.compare(0, 26, "shaders/ffnx.field.shadow.") == 0 || kv.first.compare(0, 18, "ffnx.field.shadow.") == 0)
+            for (const Override &o : kv.second) shadow_mods.insert(o.mod);
+    for (int mi : shadow_mods)
+        std::fprintf(stderr, "[mods] %s: its shaders/FFNx.field.shadow.* are not used: FFNx's own stay (they keep a shadow off the "
+                             "floors below)\n", g.mods[mi]->name.c_str());
     const auto t_listed = std::chrono::steady_clock::now();
     {
         const std::string game_dir = sibling(base, "game"), anim_cache = sibling(base, "modanims.bin");
@@ -2470,8 +2497,9 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 r.too_big += mk.big + mk.unreadable;
                 r.over_budget += mk.over;
                 if (mk.unreadable)   // said at each run, not only the one that found them
-                    std::fprintf(stderr, "[mods] prepare: %s: %u file(s) could not be read from the archive when it was "
-                                         "prepared: left to first use\n", m.name.c_str(), mk.unreadable);
+                    std::fprintf(stderr, "[mods] prepare: %s: %u file(s) could not be unpacked when it was "
+                                         "prepared (unreadable in the archive, or a name the card refuses): left to first "
+                                         "use\n", m.name.c_str(), mk.unreadable);
                 for (const IroArchive::Entry *e : plan[mi]) dealt(*e);
                 // its files counted by the size limit count as used now (which of the plan's rows are its picks is not
                 // known without the heads: every row counted already is touched, none is added)
@@ -2573,7 +2601,8 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                     r.wiped++;
                     std::fprintf(stderr, "[mods] prepare: %s: mod cache folder %s emptied (%s): its files are extracted "
                                          "again\n", m.name.c_str(), folder.c_str(),
-                                 have.empty() ? "it has no stamp: made before stamps" : "its stamp is another copy of the archive's");
+                                 have.empty() && !m.other_copy ? "it has no stamp: made before stamps"
+                                                                   : "its stamp is another copy of the archive's");
                 }
                 bool stamped;
                 {
@@ -2717,8 +2746,9 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 w.over = mk.over;
                 w.unreadable = mk.unreadable;
                 if (mk.unreadable)   // said at each run, not only the one that found them
-                    std::fprintf(stderr, "[mods] prepare: %s: %u file(s) could not be read from the archive when it was "
-                                         "prepared: left to first use\n", m.name.c_str(), mk.unreadable);
+                    std::fprintf(stderr, "[mods] prepare: %s: %u file(s) could not be unpacked when it was "
+                                         "prepared (unreadable in the archive, or a name the card refuses): left to first "
+                                         "use\n", m.name.c_str(), mk.unreadable);
                 for (const Pick &pk : w.picks) dealt(*pk.e);
                 // its files counted by the size limit count as used now: deleted after files used longer ago (only
                 // those counted already: which of the plan is on the card is not read here)
@@ -2749,25 +2779,30 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 continue;
             }
         }
+        // Compared in lower case: the card does not tell Dir/x from dir/x, and an archive may spell one folder both ways
         std::set<std::string> files, want;
+        std::map<std::string, std::string> there = { { "", "" } };   // a folder on the card -> as the card spells it
         w.dirs.insert("");
         for (const Pick &pk : w.picks) {
             const std::string rel = clean_rel(pk.e->name);
-            for (size_t at = rel.find('/'); at != std::string::npos; at = rel.find('/', at + 1)) want.insert(rel.substr(0, at));
+            for (size_t at = rel.find('/'); at != std::string::npos; at = rel.find('/', at + 1)) want.insert(lower(rel.substr(0, at)));
         }
         auto list = [&](const std::string &rel) {
             g_prepare_listings++;
             const uint64_t l0 = steady_ns();
-            for (const DirEnt &d : read_dir(rel.empty() ? w.folder : w.folder + "/" + rel, &gate))
-                (d.dir ? w.dirs : files).insert(rel.empty() ? d.name : rel + "/" + d.name);
+            for (const DirEnt &d : read_dir(rel.empty() ? w.folder : w.folder + "/" + rel, &gate)) {
+                const std::string p = rel.empty() ? d.name : rel + "/" + d.name;
+                if (!d.dir) { files.insert(lower(p)); continue; }
+                there.emplace(lower(p), p);
+                w.dirs.insert(p);
+            }
             list_ns += steady_ns() - l0;
         };
         if (!w.picks.empty()) list("");
-        for (const std::string &d : want) if (w.dirs.count(d)) list(d);
+        for (const std::string &d : want) if (const auto at = there.find(d); at != there.end()) list(at->second);
         for (size_t i = 0; i < w.picks.size(); i++) {
             const Pick &pk = w.picks[i];
-            const std::string rel = clean_rel(pk.e->name);
-            if (!files.count(rel)) { w.todo[i] = 1; w.queued++; continue; }
+            if (!files.count(lower(clean_rel(pk.e->name)))) { w.todo[i] = 1; w.queued++; continue; }
             const std::string out = cache_path(m, pk.e->name);
             w.present++;
             w.left--;
@@ -2987,9 +3022,11 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                         remove_tree(part_rename ? out + ".part" : out);
                     } catch (const std::bad_alloc &) {}
                 }
+                // a name the card cannot hold: no Play could write it, so it is left to first use like an unreadable entry
+                const bool refused = !oom && rd && x == Extracted::cannot_write && card_refuses_name(clean_rel(pk.e->name));
                 // the card filled up under it: stopped, as for the free space it keeps (asked outside the queue's lock)
                 int64_t now_free = -1;
-                if (!oom && rd && x == Extracted::cannot_write) {
+                if (!oom && rd && x == Extracted::cannot_write && !refused) {
                     PaceGate::Op op(&gate);
                     now_free = free_bytes(g.cache);
                 }
@@ -3026,8 +3063,8 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                         done = true;
                     } else if (x == Extracted::cancelled) {
                         halt_locked();    // left as it is: no marker
-                    } else if (x == Extracted::cannot_read) {
-                        w.unreadable++;   // its line said so: left to first use
+                    } else if (x == Extracted::cannot_read || refused) {
+                        w.unreadable++;   // its line said so ("cannot read", "cannot write"): left to first use
                         w.left--;
                         done = true;
                     } else if (now_free >= 0 && (uint64_t)now_free < reserve + pk.size) {

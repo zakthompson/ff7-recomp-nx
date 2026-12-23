@@ -1195,9 +1195,12 @@ deleted by the size limit, and never counted as a file Prepare extracted:
 
 - `.ff7r-stamp`: one line `ff7r-modcache 1 <archive size> <archive mtime>`, written when the folder is made. A
   folder whose stamp matches the archive is trusted: with the path index on its files are found in memory, not with a
-  stat per open. A folder with no stamp, or another archive's, is checked on the card, and Prepare empties it.
+  stat per open. A folder with no stamp, or another archive's, is checked on the card, and Prepare empties it. A stamp of
+  another copy is deleted at the load: from then on the folder holds files of both, and that copy put back with its old
+  date would trust them all.
 - `.ff7r-prepared`: one line `ff7r-prepared 2 <plan hash> <bytes> <files> <too big> <over budget> <unreadable> <run hash>`,
-  written when every file of the folder's plan is there; Prepare skips such a mod with one small read. It is removed
+  written when every file of the folder's plan is there (`<unreadable>` counts the entries that cannot be read and the
+  names the card refuses, such as one with a `?`: left to first use); Prepare skips such a mod with one small read. It is removed
   when the mod cache size limit deletes one of the folder's files. The run hash (the 8th field) covers the run's inputs:
   the format, the budget, the reserve, FFNx's post shaders, and each archive mod in the profile's order with its
   archive's stamp line and its plan's rows. When every archive mod with a plan has a marker carrying this run's hash,
