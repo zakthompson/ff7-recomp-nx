@@ -232,26 +232,28 @@ static int test_field_line(void)
     return 0;
 }
 
-/* S1c Task 37: the refresh each queue call fell in, after the present part: how many came one frame's refreshes after the last
- * one, later (the old picture stayed) or sooner, how long before the next refresh they came, and the GPU's late frames */
-static int test_refresh_line(void)
+/* S1c Task 38: at which refresh each picture was seen, after the present part: as it should be, later (the old one stayed), at the same one
+ * (the old one was never seen); the GPU's end before and after a refresh, the queue call's place, the GPU's begin after it */
+static int test_shown_line(void)
 {
     nx_perf_reset(&p);
     nx_perf_mode *m = &p.m[nx_perf_slot(&p, 2)];
     char buf[2048];
-    nx_perf_refresh none = { 0 };
-    nx_perf_refresh_add(m, &none);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
-    CHECK(!HAS(buf, "refresh"));                     /* nothing counted: the line as before */
-    nx_perf_refresh a = { 200, 1, 1, 0, 0, 202ull * 3900, 900 };
-    nx_perf_refresh_add(m, &a);
+    CHECK(!HAS(buf, "shown"));                       /* nothing counted: the line as before */
+    nx_perf_picture a = { NX_PERF_SHOWN_OK, 0, 0, 10.7, 6.0, 16.4, -0.3, 1000 / 60.0 };
+    nx_perf_shown_add(m, &a);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
-    CHECK(HAS(buf, "| present - | refresh ok 200 repeat 1 double 1 margin 3.9/0.9\n"));   /* no GPU timer: nothing about it */
-    nx_perf_refresh b = { 98, 1, 0, 2, 99, 99ull * 3900, 400 };
-    nx_perf_refresh_add(m, &b);
+    CHECK(HAS(buf, "| present - | shown ok 1 repeat 0 lost 0 room 10.7/10.7 early 6.0/6.0 queue 16.4 start -0.3 two 0 gpu late 0\n"));
+    a.queue = 0.6;                                   /* to either side of a refresh: their mean is near it, not half a refresh off */
+    nx_perf_shown_add(m, &a);
+    a = (nx_perf_picture){ NX_PERF_SHOWN_REPEAT, 1, 1, 15.7, 1.0, 0.2, 0.7, 1000 / 60.0 };
+    nx_perf_shown_add(m, &a);
+    a = (nx_perf_picture){ NX_PERF_SHOWN_LOST, 1, 0, 3.7, 13.0, 0.2, 0.3, 1000 / 60.0 };
+    nx_perf_shown_add(m, &a);
     nx_perf_terrain(m, 14200, 16);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
-    CHECK(HAS(buf, "| refresh ok 298 repeat 2 double 1 margin 3.9/0.4 gpu late 2 | terrain 14.2/14.2 blocks 16.0\n"));
+    CHECK(HAS(buf, "| shown ok 2 repeat 1 lost 1 room 10.2/3.7 early 6.5/1.0 queue 0.2 start 0.1 two 2 gpu late 1 | terrain 14.2/14.2 blocks 16.0\n"));
     /* FF7_PACE: which turn held the frames */
     nx_perf_tag_native(m, NX_PERF_NATIVE_ON);
     nx_perf_tag_pace(m, 0);
@@ -1325,7 +1327,7 @@ int main(void)
     fails += test_terrain_line();
     fails += test_lit_line();
     fails += test_field_line();
-    fails += test_refresh_line();
+    fails += test_shown_line();
     fails += test_interp();
     fails += test_apm_tag();
     fails += test_window_fit();

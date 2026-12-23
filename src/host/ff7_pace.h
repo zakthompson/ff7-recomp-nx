@@ -1,15 +1,17 @@
-/* ff7_pace.h - the frame limiter keeps a fixed distance from the display's refreshes (FF7_PACE, Switch 1; S1c Task 37). The rule,
+/* ff7_pace.h - the frame limiter keeps a fixed distance from the display's refreshes (FF7_PACE, Switch 1; S1c Tasks 37 and 38). The rule,
  * pure and header only; ff7_pace.c feeds it. Tests: tests/nx/test_pace.c.
  *
- * The limiter and the display both run at 60 Hz, but nothing ties them together: where in a refresh the frames are handed to the
- * display's queue is left to chance at every long stop, and stays so until the next one. If that is right before a refresh, a frame a
+ * The limiter and the display both run at 60 Hz, but nothing ties them together: where in a refresh the GPU is done with the frames is
+ * left to chance at every long stop, and stays so until the next one. If that is right before a refresh, a frame a
  * little slower than the others misses it, and the picture before stays for one more.
  *
- * The lock moves the limiter's deadlines (its grid) until the queue call comes FF7_PACE_LOCK_MS after a refresh: 12.7 ms of room for a
- * late frame, 4 for an early one. By FF7_PACE_STEP_MS a frame at most: 0.3% of the speed for 3 s at most, then none. After a
- * long stop, when the picture stood still anyway, once by all of it: always later, so that no frame looks late to the
+ * The lock moves the limiter's deadlines (its grid) until the GPU is done FF7_PACE_LOCK_MS after a refresh: 10.7 ms of room for a
+ * longer frame, 6 for a shorter one. It steers by the queue call (eglSwapBuffers), whose wanted place is that minus the average time from it to
+ * the GPU's end (ff7_pace_led), so it moves with the scene. By FF7_PACE_STEP_MS a frame at most: 0.3% of the speed for 3 s at most,
+ * then none. After a long stop, when the picture stood still anyway, once by all of it: always later, so that no frame looks late to the
  * limiter's bank, the clock rules or the load drain: they see a longer pause.
- * Only while the limiter banks (normal speed, no movie, catch-up on), at 60, 30 or 15 FPS and with a clock for the refreshes.
+ * Only while the limiter banks (normal speed, no movie, catch-up on), at 60, 30 or 15 FPS, with a clock for the refreshes and with the
+ * GPU's times.
  *
  * The queue call follows the limiter by the game's work and the render thread's (`lag`, modulo a refresh: about 13 ms on the map).
  * When the display's queue is full it does not: then the display lets the render thread go, and moving earlier only fills the queue.
@@ -19,8 +21,11 @@
 #define FF7_PACE_H
 #include "ff7_refresh.h"
 
-#define FF7_PACE_LOCK_MS 4.0           /* the lock: the queue call this long after a refresh */
-#define FF7_PACE_EDGE_MS 1.0           /* "edge" (FF7_PACE=alt's other turn): this long before one, on purpose */
+#define FF7_PACE_LOCK_MS 6.0           /* the lock: the GPU done this long after a refresh */
+#define FF7_PACE_EDGE_MS 0.0           /* "edge" (FF7_PACE=alt's other turn): right at one, on purpose */
+#define FF7_PACE_LEADS 8               /* GPU times before anything is moved; so many are averaged plainly, then */
+#define FF7_PACE_LEAD_PART 60          /* ... each new one is this part of it */
+#define FF7_PACE_LEAD_MAX_MS 33.0      /* a longer one is a load's: not counted */
 #define FF7_PACE_STEP_MS 0.05          /* a frame's largest move */
 #define FF7_PACE_NEAR_MS 1.0           /* arrived */
 #define FF7_PACE_TRY_MS 3.0            /* moved by this much: at least a quarter of it must show at the queue call */
@@ -35,7 +40,6 @@ typedef struct {
     int vain;                          /* looks in a row at which the queue call had not followed */
     double on;                         /* moved later in vain */
     int later, stuck;                  /* earlier did not help: go the other way; neither did that */
-    double off;                        /* the queue call's place, off the one wanted, ticks */
 } ff7_pace;
 
 /* At the limiter's entry. */
@@ -43,11 +47,27 @@ typedef struct {
     double freq;                       /* ticks a second */
     int per;                           /* refreshes a picture is shown for (ff7_rf_per); 0: not one to lock */
     int bank;                          /* the limiter banks */
-    int edge;
+    double want;                       /* the queue call's place after a refresh, ticks (ff7_pace_want); below 0: not known yet */
     uint64_t grid;                     /* its last deadline: the end of its last wait, less what it owes */
     double owed;                       /* ... which is this, ticks */
     uint64_t queued;                   /* the last queue call; 0: none yet */
 } ff7_pace_frame;
+
+/* The time from the queue call to the GPU's end, ticks: an average. */
+typedef struct { double avg; int n; } ff7_pace_lead;
+static inline void ff7_pace_led(ff7_pace_lead *l, double lead, double freq)
+{
+    if (fabs(lead) > FF7_PACE_LEAD_MAX_MS * freq / 1000.0) return;
+    l->avg += (lead - l->avg) / (l->n < FF7_PACE_LEADS ? l->n + 1 : FF7_PACE_LEAD_PART);
+    if (l->n < FF7_PACE_LEADS) l->n++;
+}
+/* The queue call's place for the GPU to be done `end` after a refresh; p: a refresh. */
+static inline double ff7_pace_want(const ff7_pace_lead *l, double end, double p)
+{
+    if (l->n < FF7_PACE_LEADS || !(p > 0)) return -1;
+    const double d = end - l->avg;
+    return d - floor(d / p) * p;
+}
 
 /* d as the nearest way round a refresh: -p/2 to p/2 */
 static inline double ff7_pace_round(double d, double p) { return d - floor(d / p + 0.5) * p; }
@@ -78,10 +98,9 @@ static inline double ff7_pace_next(ff7_pace *s, const ff7_rf_clock *k, const ff7
         s->slid += by;
     }
     s->queued = f->queued;
-    if (s->lags < 8) return 0;
+    if (s->lags < 8 || f->want < 0) return 0;
 
-    const double want = f->edge ? p - FF7_PACE_EDGE_MS * ms : FF7_PACE_LOCK_MS * ms;
-    const double off = s->off = ff7_pace_round((double)(int64_t)(f->grid - k->at) + s->lag - want, p);
+    const double off = ff7_pace_round((double)(int64_t)(f->grid - k->at) + s->lag - f->want, p);
     if (s->jump) {
         s->jump = 0;
         if (fabs(off) > 0.5 * ms) {
@@ -117,11 +136,18 @@ int ff7r_pace_on(void);
 double ff7r_pace_shift(int per, int bank);
 /* The limiter, after its wait: when that ended (ff7r_perf_ticks) and the seconds it still owes. */
 void ff7r_pace_waited(uint64_t end, double owed);
-/* 0 in the first second of a turn (FF7_PACE=alt): the refresh count leaves it out. */
+/* The game thread, for each picture whose GPU times have come (ff7_shown.c): from its queue call to the GPU's end, ticks. */
+void ff7r_pace_led(double lead);
+/* 0 in the first second of a turn (FF7_PACE=alt): the count of what is seen leaves it out. */
 int ff7r_pace_counts(void);
-/* FF7_PACE=alt, for the screen: whose turn it is; "NOT HELD" while most queue calls come over 1.5 ms from its place; "OFF" when no
+/* The turn, for ff7r_refresh_pace: a number of its own for each; and its name ("LOCK", "EDGE"; NULL with the knob at 0). */
+int ff7r_pace_turn(void);
+const char *ff7r_pace_turn_name(int turn);
+/* FF7_PACE=alt, for the screen: whose turn it is; "NOT HELD" while the GPU's end is mostly over 3 ms from its place; "OFF" when no
  * frame could be moved for 3 s; else NULL. */
 const char *ff7r_pace_label(void);
+/* A line of ff7.log that ff7_pace.c and ff7_shown.c have a budget for: *left counts down, the last one says so, then none. */
+void ff7r_pace_say(int *left, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 #ifdef __cplusplus
 }
 #endif

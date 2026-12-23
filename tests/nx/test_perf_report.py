@@ -294,6 +294,29 @@ def test_pace_turns():
     assert "frame timing in turns" not in "\n".join(mod.report(mod.analyse([rows[0], rows[5]])))
 
 
+def test_shown_pictures():
+    """S1c Task 38: at which refresh the pictures were seen, per mode and per turn; Task 37's lines are still read (above)"""
+    mod = load()
+    line = ("nx: perf: mode {} n 300 undrawn 0 | work 8.0/9.0 limit 8.5 bgfx.frame 0.2/0.3 | rt submit 5.2/14.9 flip 0.2/0.4 "
+            "swap 0.2/0.4 finish 0.0/0.0 cmds 0.1/0.3 waitSubmit 11.1 | gpu 7.7/9.3 | draws 263 | present 296/3/1/0/0{} | terrain 1.9/2.4 blocks 25.0"
+            " | finish skip | pace {}")
+    sh = " | shown ok {} repeat {} lost {} room {}/{} early {}/{} queue {} start {} two {} gpu late {}"
+    rows = [line.format(2, sh.format(299, 1, 0, 10.7, 0.1, 6.0, 1.0, 10.2, -0.3, 0, 2), "lock"),
+            line.format(2, sh.format(100, 0, 0, 9.7, 4.0, 7.0, 3.0, 9.8, 0.1, 100, 0), "lock"),
+            line.format(2, sh.format(250, 25, 25, 8.4, 0.0, 8.3, 0.0, 4.3, -0.3, 1, 0), "edge"),
+            line.format(2, sh.format(250, 25, 25, 8.4, 0.0, 8.3, 0.0, 4.3, -0.3, 1, 0), "none")]
+    text = "\n".join(mod.report(mod.analyse(rows)))
+    lock = ("400 pictures, 1 repeat(s) (0.25%), 0 lost; GPU done 10.4 ms before the refresh (least 0.1), 6.2 after one (least 1.0); "
+            "queue call at 9.8 to 10.2, GPU begins -0.2 after it; two waiting 100; gpu late 2")
+    assert "  2 lock 2 | " + lock in text, text
+    assert "  2 edge 1 | 300 pictures, 25 repeat(s) (8.33%), 25 lost; GPU done 8.4 ms before the refresh (least 0.0), 8.3 after one" in text
+    assert "  1 window(s) in which the frames were not held left out" in text
+    assert "  refreshes: 1000 pictures, 51 repeat(s) (5.10%), 50 lost" in text and "terrain 1.9 ms" in text
+    # FF7_PACE at 0: per mode only
+    text = "\n".join(mod.report(mod.analyse([r.rsplit(" | pace", 1)[0] for r in rows[:2]])))
+    assert "  refreshes: " + lock in text and "frame timing" not in text
+
+
 def test_hitches_and_failed_opens():
     r = analysed(SAMPLE2)
     hs = r["hitches"]

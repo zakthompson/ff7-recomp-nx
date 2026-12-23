@@ -45,3 +45,18 @@ def test_event_display_session_in_that_order():
     assert "close_event()" in src[src.index("void nx_refresh_close(void)"):]
     session = src[src.index("static Result close_session("):]
     assert session.index("1020") < session.index("serviceClose(&g_vi)")
+
+
+def test_gpu_counter_is_the_drivers():
+    """S1c Task 38: the GPU's counter is read through the device file the OpenGL driver opened and closes. Nothing here opens or closes it or
+    libnx's nv service, and it is read at the start of a pump step alone: after the test for the teardown, with no wait before it"""
+    src = code("nx_refresh.c")
+    for name in ("nvGpuInit", "nvGpuExit", "nvInitialize", "nvExit", "nvOpen", "nvClose", "nvIoctl"):
+        assert name not in src, name
+    assert src.count("nvGpuGetTimestamp(") == 1 and src.count("read_gpu()") == 1
+    assert "nvGpuGetTimestamp(" in src[src.index("static void read_gpu(void)"):src.index("static void restart(")]
+    pump = src[src.index("void nx_refresh_pump(int exiting)"):]
+    pump = pump[:pump.index("read_gpu()")]
+    assert pump.index("if (exiting)") < pump.index("ff7r_queued_at()") and "eventWait" not in pump
+    driver = (NX / "libdrm_nouveau" / "source" / "nouveau.c").read_text()
+    assert "nvGpuInit()" in driver and "nvGpuExit()" in driver, "the driver no longer opens the device: read_gpu has no file"

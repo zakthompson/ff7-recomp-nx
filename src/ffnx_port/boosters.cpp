@@ -27,6 +27,7 @@
 #include "patch.h"
 #include "ff7_perf.h"
 #include "ff7_pace.h"   // and ff7_refresh.h
+#include "ff7_shown.h"
 
 extern "C" {
 int ff7_booster_battle = 0;     // battle enhancement on
@@ -395,6 +396,7 @@ static int refreshes_per_frame() {
 // FF7_PACE (src/host/ff7_pace.h, Switch 1; patches/ffnx/nx-0036): asked before the limiter's wait, the seconds this frame's
 // deadline is moved by, so that the frames keep their distance from the display's refreshes. 0 with the knob at 0.
 extern "C" double ffnx_pace_shift(bool submarine) {
+    if (FF7R_PERF_ON() || ff7r_pace_on()) ff7r_shown_pictures();   // S1c Task 38: when the GPU was done with the last frames
     if (!ff7r_pace_on()) return 0.0;
     static bool said = false;
     if (!g_catchup && !said) {
@@ -408,7 +410,7 @@ extern "C" double ffnx_pace_shift(bool submarine) {
 extern "C" void ffnx_catch_up_owed(double periods) {
     FF7R_PERF(ff7r_perf_limit_end());   // FF7_PERF: the limiter's wait ends (it began in ffnx_recomp::step_code)
     ff7r_limit_wait_end = ff7r_perf_ticks();   // ff7-recomp-nx (S1c Tasks 14 and 33): see above
-    FF7R_PERF(ff7r_refresh_pace(ff7r_pace_counts() ? refreshes_per_frame() : 0));
+    FF7R_PERF(ff7r_refresh_pace(ff7r_pace_counts() ? refreshes_per_frame() : 0, ff7r_pace_turn()));
     if (ff7r_pace_on()) {   // it banks at normal speed only: the period is the mode's
         struct game_mode *m = getmode_cached();
         ff7r_pace_waited(ff7r_limit_wait_end, periods / limiter_rate(m ? (int)m->driver_mode : -1));

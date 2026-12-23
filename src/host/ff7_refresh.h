@@ -1,15 +1,20 @@
-/* ff7_refresh.h - when the display refreshes, and which refresh each frame's queue call falls in (S1c Task 37). Switch 1: the
- * "refresh" part of FF7_PERF's lines, and the clock FF7_PACE steers by. The rules are pure (all here, times in ticks of the CPU's
- * counter); what the threads share is ff7_refresh.c's; the samples come from src/nx/nx_refresh.c. Tests: tests/nx/test_refresh.c.
+/* ff7_refresh.h - when the display refreshes, and at which refresh each picture is seen (S1c Tasks 37 and 38). Switch 1: the "shown"
+ * part of FF7_PERF's lines (ff7_shown.c), and what FF7_PACE steers by. The rules are pure (all here, times in ticks of the CPU's
+ * counter); what the threads share is ff7_refresh.c's; the console's side is src/nx/nx_refresh.c. Tests: tests/nx/test_refresh.c.
  *
- * The display's queue takes one frame a refresh. A frame that is handed over (eglSwapBuffers, "the queue call") in the refresh
- * after the last one's is shown right after it. If a refresh goes by without one, the old picture stays for one more: a repeat,
- * which the time between two frames does not show (16.9 ms can be one, 24 ms need not be).
+ * A picture is handed to the display's queue (eglSwapBuffers, "the queue call") before the GPU has drawn it. It is seen from the first
+ * refresh on after both the queue call and the GPU's end. The display takes one a refresh, so one that finds another waiting comes a
+ * refresh after that one at the earliest. If a refresh goes by without a new one, the old picture stays for one more: a repeat, which
+ * the time between two frames does not show (16.9 ms can be one, 24 ms need not be).
  *
  * The clock: the system signals an event at each refresh. The display and the CPU's counter run evenly, so a few samples
  * are enough. A thread that is woken for one can only be late: of a round of FF7_RF_SAMPLES the earliest counts. A round begins only
  * when the budget has room for all of it (the first one only with room for the second too), so that no round is cut in two. They are
- * 0.25 s, 1 s and then 5 s apart: each step is short enough that the period known by then says how many refreshes went by. */
+ * 0.25 s, 1 s and then 5 s apart: each step is short enough that the period known by then says how many refreshes went by.
+ *
+ * The GPU's end: bgfx's timer query stamps it with the GPU's own counter (patches/bgfx/nx-0012). Both counters come from the
+ * console's one crystal, 614.4 and 19.2 MHz, whatever clock the GPU's cores run at: 32 to 1. So one reading of both at the same
+ * moment turns a stamp into a tick. */
 #ifndef FF7_REFRESH_H
 #define FF7_REFRESH_H
 #include <math.h>
@@ -156,7 +161,76 @@ static inline int ff7_rf_sample(ff7_rf *r, uint64_t t0, uint64_t t1, int signall
     return FF7_RF_CLOCK;
 }
 
-/* ---- the refresh a queue call falls in (bgfx's render thread) ---- */
+/* ---- when the GPU was done ---- */
+#define FF7_RF_GPU_RATIO 32            /* the GPU's stamps to one tick */
+#define FF7_RF_GPU_WIDE_MS 0.1         /* the two counters read further apart than this: refused */
+#define FF7_RF_GPU_MOVED_MS 0.2        /* another reading this far off the last one: said */
+#define FF7_RF_SENT_MS 0.3             /* without a reading: the GPU gets a frame this long before its queue call */
+#define FF7_RF_ODD_MS 100.0            /* an end this long before the queue call is no time */
+
+/* How stamps become ticks. NONE: not known (yet); READ: the stamp `stamp` was the tick `tick`; GUESS: there is no reading: from the
+ * queue call and the GPU's time alone, about 0.5 ms exact */
+enum { FF7_RF_GPU_NONE = 0, FF7_RF_GPU_READ, FF7_RF_GPU_GUESS };
+typedef struct { int how; uint64_t tick, stamp; } ff7_rf_gpu;
+static inline uint64_t ff7_rf_gpu_tick(const ff7_rf_gpu *g, uint64_t stamp)
+{
+    return g->tick + (uint64_t)((int64_t)(stamp - g->stamp) / FF7_RF_GPU_RATIO);
+}
+
+/* A picture: bgfx's frame number, its queue call, whether two were waiting in the display's queue then, what the game thread said of
+ * it (ff7r_refresh_frame), and the GPU's begin and end: stamps, then (ff7_rf_times) ticks. gap: one before it is missing */
+typedef struct {
+    uint32_t frame;
+    int two, gap;
+    int per, mode, turn;
+    uint64_t at, begin, end;
+} ff7_rf_picture;
+
+/* The stamps to ticks. last: the end of the picture before. 0: no times (nothing known yet, or not a time at all: before the queue call by
+ * far, or in the future) */
+static inline int ff7_rf_times(const ff7_rf_gpu *g, double freq, ff7_rf_picture *p, uint64_t last, uint64_t now)
+{
+    const double ms = freq / 1000.0;
+    if (g->how == FF7_RF_GPU_NONE) return 0;
+    if (g->how == FF7_RF_GPU_READ) {
+        p->begin = ff7_rf_gpu_tick(g, p->begin);
+        p->end = ff7_rf_gpu_tick(g, p->end);
+    } else {
+        const uint64_t ran = (p->end - p->begin) / FF7_RF_GPU_RATIO, sent = p->at - (uint64_t)(FF7_RF_SENT_MS * ms);
+        p->begin = (int64_t)(last - sent) > 0 ? last : sent;
+        p->end = p->begin + ran;
+    }
+    return (int64_t)(p->end - p->begin) >= 0 && (double)(int64_t)(p->end - now) < ms && (double)(int64_t)(p->at - p->end) < FF7_RF_ODD_MS * ms;
+}
+
+/* The pictures whose timer query is still out (bgfx's render thread). The results come some frames later, in order. */
+#define FF7_RF_RING 8
+typedef struct { ff7_rf_picture p[FF7_RF_RING]; unsigned from, to; int gap; } ff7_rf_ring;
+static inline void ff7_rf_called(ff7_rf_ring *r, const ff7_rf_picture *p)
+{
+    if (r->to - r->from == FF7_RF_RING) { r->from++; r->gap = 1; }   /* the oldest one's result never came */
+    r->p[r->to++ % FF7_RF_RING] = *p;
+}
+/* The result of `frame`: 1, *out is that picture with its stamps. 0: not one of them (never queued, or given up). Older ones still out
+ * have lost theirs. */
+static inline int ff7_rf_done(ff7_rf_ring *r, uint32_t frame, uint64_t begin, uint64_t end, ff7_rf_picture *out)
+{
+    while (r->from != r->to) {
+        const ff7_rf_picture *p = &r->p[r->from % FF7_RF_RING];
+        if ((int32_t)(p->frame - frame) > 0) return 0;
+        r->from++;
+        if (p->frame != frame) { r->gap = 1; continue; }
+        *out = *p;
+        out->gap = r->gap;
+        out->begin = begin;
+        out->end = end;
+        r->gap = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- at which refresh a picture is seen ---- */
 /* The refreshes a picture is shown for at this rate: 60, 30 and 15 a second; 0: no whole number, or not looked at. */
 static inline int ff7_rf_per(double rate)
 {
@@ -165,22 +239,27 @@ static inline int ff7_rf_per(double rate)
     return 0;
 }
 
-typedef struct { uint64_t last; uint32_t gen; int per, begun; } ff7_rf_count;
-enum { FF7_RF_NO = 0, FF7_RF_OK, FF7_RF_REPEAT, FF7_RF_DOUBLE };
-/* A queue call at `at`, `per` refreshes after the last one if all is well: OK; more of them: REPEAT; fewer: DOUBLE. *left: the
- * ticks to the next refresh. NO, *left not set: not counted (no clock, a pace that is no whole number of refreshes, the first
- * intervals after a change of either, a stop). */
-static inline int ff7_rf_queued(ff7_rf_count *c, const ff7_rf_clock *k, int per, uint64_t at, uint64_t *left)
+typedef struct { uint64_t shown; uint32_t gen; int per, begun; } ff7_rf_count;
+enum { FF7_RF_NO = 0, FF7_RF_OK, FF7_RF_REPEAT, FF7_RF_LOST };
+/* The picture p (its times in ticks), meant to come up to p->per refreshes after the last one. OK: so it did; REPEAT: later, the old one
+ * stayed; LOST: at the same refresh, so the old one was never seen. *shown: when that refresh was. NO: not counted (no clock, a
+ * pace that is no whole number of refreshes, the first pictures after a change of either or after a missing one, a stop). */
+static inline int ff7_rf_seen(ff7_rf_count *c, const ff7_rf_clock *k, const ff7_rf_picture *p, uint64_t *shown)
 {
-    const uint64_t last = c->last;
-    c->last = at;
-    if (k->state != FF7_RF_GOOD || !per) { c->per = 0; return FF7_RF_NO; }
-    if (c->per != per || c->gen != k->gen) { c->per = per; c->gen = k->gen; c->begun = 0; return FF7_RF_NO; }
-    if (!c->begun) { c->begun = 1; return FF7_RF_NO; }
-    const int64_t n = ff7_rf_index(k, at) - ff7_rf_index(k, last);
-    if (n >= FF7_RF_STOP * per) return FF7_RF_NO;
-    *left = (uint64_t)(k->period - ff7_rf_since(k, at));
-    return n == per ? FF7_RF_OK : n > per ? FF7_RF_REPEAT : FF7_RF_DOUBLE;
+    if (k->state != FF7_RF_GOOD || !p->per) { c->per = 0; return FF7_RF_NO; }
+    int64_t n = ff7_rf_index(k, (int64_t)(p->end - p->at) > 0 ? p->end : p->at) + 1, last = n;
+    if (c->per != p->per || c->gen != k->gen || p->gap) {
+        c->per = p->per;
+        c->gen = k->gen;
+        c->begun = 0;
+    } else {
+        last = llround((double)(int64_t)(c->shown - k->at) / k->period);
+        if (n < last + p->two) n = last + p->two;
+        c->begun++;
+    }
+    c->shown = *shown = k->at + (uint64_t)llround((double)n * k->period);
+    if (c->begun < 2 || n - last >= FF7_RF_STOP * p->per) return FF7_RF_NO;
+    return n - last > p->per ? FF7_RF_REPEAT : n > last ? FF7_RF_OK : FF7_RF_LOST;
 }
 
 /* ---- what the threads share (ff7_refresh.c; atomics, no locks) ---- */
@@ -189,18 +268,27 @@ void ff7r_refresh_put(const ff7_rf_clock *k);
 void ff7r_refresh_drop(int state);
 /* Any thread. */
 void ff7r_refresh_get(ff7_rf_clock *k);
-/* The render thread, right after eglSwapBuffers (patches/bgfx/nx-0011's bgfx_nx_queued: installed with FF7_PERF or FF7_PACE
- * only); any thread: the last one's tick, 0 before the first. */
-void ff7r_queue_stamp(void);
+/* The same for the GPU's counter. */
+void ff7r_gpu_clock_put(const ff7_rf_gpu *g);
+void ff7r_gpu_clock_get(ff7_rf_gpu *g);
+/* The render thread, right after eglSwapBuffers (patches/bgfx/nx-0011's bgfx_nx_queued, through src/nx/nx_refresh.c; installed with
+ * FF7_PERF or FF7_PACE only): the frame's number, and whether two pictures wait in the display's queue now. ff7r_queued_at, any
+ * thread: the last one's tick, 0 before the first. */
+void ff7r_queue_stamp(uint32_t frame, int two);
 uint64_t ff7r_queued_at(void);
-/* The game thread: the frame limiter ran, for pictures of so many refreshes each (ff7_rf_per; 0: not counted); then, at a
- * drawn frame, what the limiter said since the last one is for this frame (nothing said: 0). The render thread reads it. */
-void ff7r_refresh_pace(int per);
-void ff7r_refresh_frame(void);
+/* The render thread: the GPU's stamps of a frame (patches/bgfx/nx-0012's bgfx_nx_gpu_done, installed likewise). */
+void ff7r_gpu_done(uint32_t frame, uint64_t begin, uint64_t end);
+/* The game thread: the next picture whose GPU stamps have come (1), or 0. Up to FF7_RF_READY wait; further ones are missing (gap). */
+#define FF7_RF_READY 64
+int ff7r_picture_take(ff7_rf_picture *p);
+/* The game thread: the frame limiter ran, for pictures of so many refreshes each (ff7_rf_per; 0: not counted), in FF7_PACE's turn
+ * (ff7r_pace_turn); then, at a drawn frame of the game's mode, what the limiter said since the last one is for this frame
+ * (nothing said: 0). The render thread puts it on the picture. */
+void ff7r_refresh_pace(int per, int turn);
+void ff7r_refresh_frame(int mode);
 /* The game thread: this frame is longer on purpose (a jump of FF7_PACE's lock): not counted, nor is the next drawn one, as its
  * swap may read the one's or the other's pace. */
 void ff7r_refresh_leave_out(void);
-int ff7r_refresh_per(void);
 
 #ifdef __cplusplus
 }

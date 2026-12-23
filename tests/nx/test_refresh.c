@@ -1,6 +1,6 @@
-/* src/host/ff7_refresh.h: when the display refreshes (from a few samples of its signal), and which refresh each frame's queue
- * call falls in (FF7_PERF's "refresh" part). The signal and the main thread's pump are made up here, in the console's ticks.
- * Then src/host/ff7_refresh.c: what the pump finds, read by other threads. */
+/* src/host/ff7_refresh.h: when the display refreshes (from a few samples of its signal), when the GPU was done with a picture (its own
+ * stamps on the CPU's counter, results that come late or never), and at which refresh the picture is seen (FF7_PERF's "shown" part). The
+ * signal and the main thread's pump are made up here, in the console's ticks. Then src/host/ff7_refresh.c: what the threads share. */
 #include "ff7_refresh.h"
 #include <math.h>
 #include <pthread.h>
@@ -192,101 +192,187 @@ static int test_starts_anew(void)
     return 0;
 }
 
-/* ---- the counter ---- */
+/* ---- what is seen ---- */
 static ff7_rf_clock clock_at(double at_ms, uint32_t gen)
 {
     const ff7_rf_clock k = { FF7_RF_GOOD, gen, (uint64_t)MS(at_ms), FREQ / 60.0 };
     return k;
 }
-typedef struct { int n[4]; double min, sum; } tally;
-static void queue(ff7_rf_count *c, tally *t, const ff7_rf_clock *k, int per, double ms)
-{
-    uint64_t left = 0;
-    const int r = ff7_rf_queued(c, k, per, (uint64_t)MS(ms), &left);
-    t->n[r]++;
-    const double m = left * 1000.0 / FREQ;
-    if (r) { t->sum += m; if (!t->min || m < t->min) t->min = m; }
-}
 #define F (1000.0 / 60.0)
-
-static int test_counter(void)
+typedef struct { ff7_rf_count c; int n[4]; double room, shown; } eye;   /* the last picture's: its end to its refresh, and that refresh, ms */
+/* a picture: its queue call and the GPU's end, ms */
+static int see(eye *e, const ff7_rf_clock *k, int per, double at, double end, int two)
 {
-    /* 60: every queue call 4 ms after a refresh. The first two only start the count */
-    ff7_rf_clock k = clock_at(1000, 1);
-    ff7_rf_count c = { 0 };
-    tally t = { { 0 }, 0, 0 };
-    for (int i = 0; i < 100; i++) queue(&c, &t, &k, 1, 1000 + 4 + i * F);
-    CHECK(t.n[FF7_RF_OK] == 98 && !t.n[FF7_RF_REPEAT] && !t.n[FF7_RF_DOUBLE], "%d %d %d", t.n[1], t.n[2], t.n[3]);
-    CHECK(fabs(t.min - 12.667) < 0.01 && fabs(t.sum / 98 - 12.667) < 0.01, "margin %.3f", t.min);
-    /* one late by 13 ms: it misses its refresh (a repeat), and the next comes in the same one (a double) */
-    memset(&t, 0, sizeof t);
-    for (int i = 100; i < 200; i++) queue(&c, &t, &k, 1, 1000 + 4 + i * F + (i == 150 ? 13 : 0));
-    CHECK(t.n[FF7_RF_OK] == 98 && t.n[FF7_RF_REPEAT] == 1 && t.n[FF7_RF_DOUBLE] == 1, "%d %d %d", t.n[1], t.n[2], t.n[3]);
-    CHECK(t.min > 12.6, "the late one had the next refresh ahead of it: %.2f", t.min);
-    /* late by 12: just in time, and the margin says how near it was */
-    memset(&t, 0, sizeof t);
-    for (int i = 200; i < 300; i++) queue(&c, &t, &k, 1, 1000 + 4 + i * F + (i == 250 ? 12 : 0));
-    CHECK(t.n[FF7_RF_OK] == 100 && fabs(t.min - 0.667) < 0.01, "%d, %.2f", t.n[1], t.min);
-    /* a frame left out: a repeat, no double. Two left out: still one */
-    memset(&t, 0, sizeof t);
-    for (int i = 300; i < 400; i++) if (i != 320 && i != 350 && i != 351) queue(&c, &t, &k, 1, 1000 + 4 + i * F);
-    CHECK(t.n[FF7_RF_OK] == 95 && t.n[FF7_RF_REPEAT] == 2 && !t.n[FF7_RF_DOUBLE], "%d %d %d", t.n[1], t.n[2], t.n[3]);
-    /* a stop (8 refreshes or more, as the limiter has it) is no repeat, and the count goes on after it */
-    memset(&t, 0, sizeof t);
-    for (int i = 400; i < 500; i++) queue(&c, &t, &k, 1, 1000 + 4 + (i + (i >= 450 ? 7 : 0)) * F);
-    CHECK(t.n[FF7_RF_NO] == 1 && t.n[FF7_RF_OK] == 99 && !t.n[FF7_RF_REPEAT], "%d %d %d", t.n[0], t.n[1], t.n[2]);
-    /* a queue call right at the refreshes, 0.2 ms to either side: the skips a bad phase gives */
-    memset(&t, 0, sizeof t);
-    c = (ff7_rf_count){ 0 };
-    for (int i = 0; i < 102; i++) queue(&c, &t, &k, 1, 2000 + i * F + (i & 1 ? 0.2 : -0.2));
-    CHECK(t.n[FF7_RF_REPEAT] == 50 && t.n[FF7_RF_DOUBLE] == 50, "%d %d %d", t.n[1], t.n[2], t.n[3]);
+    const ff7_rf_picture p = { .per = per, .two = two, .at = (uint64_t)MS(at), .begin = (uint64_t)MS(end - 8), .end = (uint64_t)MS(end) };
+    uint64_t shown = 0;
+    const int what = ff7_rf_seen(&e->c, k, &p, &shown);
+    e->n[what]++;
+    e->shown = shown * 1000.0 / FREQ;
+    e->room = e->shown - end;
+    return what;
+}
+
+static int test_seen(void)
+{
+    const ff7_rf_clock k = clock_at(1000, 1);
+    /* 60: queue call 4 ms after a refresh, the GPU done 8 later: all good, 4.7 ms of room. The first two only start the count */
+    eye e = { 0 };
+    for (int i = 0; i < 100; i++) see(&e, &k, 1, 1004 + i * F, 1012 + i * F, 0);
+    CHECK(e.n[FF7_RF_NO] == 2 && e.n[FF7_RF_OK] == 98 && fabs(e.room - 4.667) < 0.001, "%d %d %d %d, room %.2f", e.n[0], e.n[1], e.n[2], e.n[3], e.room);
+    /* one GPU frame 5 ms longer: it is seen a refresh late (a repeat), and the next one takes its place at that refresh (lost) */
+    for (int i = 100; i < 200; i++) {
+        const int what = see(&e, &k, 1, 1004 + i * F, 1012 + i * F + (i == 150 ? 5 : 0), 0);
+        CHECK(what == (i == 150 ? FF7_RF_REPEAT : i == 151 ? FF7_RF_LOST : FF7_RF_OK), "picture %d: %d", i, what);
+    }
+    /* 4 ms longer: just in time. The queue calls come alike in both: they say nothing */
+    CHECK(see(&e, &k, 1, 1004 + 200 * F, 1016 + 200 * F, 0) == FF7_RF_OK && fabs(e.room - 0.667) < 0.001, "in time, room %.2f", e.room);
+    /* the GPU is done, but the queue call comes late: that counts then */
+    for (int i = 201; i < 210; i++) see(&e, &k, 1, 1004 + i * F, 1003 + i * F, 0);
+    CHECK(see(&e, &k, 1, 1004 + 210 * F + 13, 1003 + 210 * F, 0) == FF7_RF_REPEAT, "a late queue call");
+    CHECK(see(&e, &k, 1, 1004 + 211 * F, 1003 + 211 * F, 0) == FF7_RF_LOST, "the next one replaces it");
+    /* 15 long ones in a row, each at 18 ms after its refresh: one repeat at the first, one lost at the end */
+    memset(e.n, 0, sizeof e.n);
+    for (int i = 212; i < 260; i++) see(&e, &k, 1, 1004 + i * F, 1012 + i * F + (i >= 220 && i < 235 ? 6 : 0), 0);
+    CHECK(e.n[FF7_RF_REPEAT] == 1 && e.n[FF7_RF_LOST] == 1 && e.n[FF7_RF_OK] == 46, "%d %d %d", e.n[1], e.n[2], e.n[3]);
     return 0;
 }
 
-/* 30 and 15 pictures a second: 2 and 4 refreshes each. A changed pace, a changed clock, no clock: not counted */
-static int test_counter_pace(void)
+/* two waiting: a picture comes at the refresh after the last one's at the earliest, and a long GPU frame has a refresh more */
+static int test_seen_two_waiting(void)
+{
+    const ff7_rf_clock k = clock_at(1000, 1);
+    eye e = { 0 };
+    for (int i = 0; i < 10; i++) see(&e, &k, 1, 1004 + i * F, 1012 + i * F, 0);
+    /* a stop of the display let one more pile up: seen a refresh later from here on */
+    CHECK(see(&e, &k, 1, 1004 + 11 * F, 1012 + 11 * F, 0) == FF7_RF_REPEAT, "a refresh without one");
+    CHECK(see(&e, &k, 1, 1004 + 11 * F + 1, 1013 + 11 * F, 1) == FF7_RF_OK && fabs(e.shown - (1000 + 13 * F)) < 0.01, "behind the one that waits: %.2f", e.shown);
+    for (int i = 12; i < 100; i++) {
+        const int what = see(&e, &k, 1, 1004 + i * F, 1012 + i * F + (i % 3 ? 0 : 7), 1);
+        CHECK(what == FF7_RF_OK && fabs(e.shown - (1000 + (i + 2) * F)) < 0.01, "picture %d: %d", i, what);
+    }
+    /* never before the last one's: without the flag, a quick one after a late one */
+    see(&e, &k, 1, 1004 + 100 * F, 1000 + 102.5 * F, 0);
+    CHECK(see(&e, &k, 1, 1004 + 101 * F, 1012 + 101 * F, 0) == FF7_RF_LOST && fabs(e.shown - (1000 + 103 * F)) < 0.01, "in order: %.2f", e.shown);
+    return 0;
+}
+
+/* 30 and 15 pictures a second, stops, other rates, missing pictures, another clock */
+static int test_seen_paces(void)
 {
     for (int per = 2; per <= 4; per += 2) {
-        ff7_rf_clock k = clock_at(1000, 1);
-        ff7_rf_count c = { 0 };
-        tally t = { { 0 }, 0, 0 };
-        for (int i = 0; i < 102; i++) queue(&c, &t, &k, per, 1000 + 4 + i * per * F + (i == 50 ? 13 : 0));
-        CHECK(t.n[FF7_RF_OK] == 98 && t.n[FF7_RF_REPEAT] == 1 && t.n[FF7_RF_DOUBLE] == 1, "%d: %d %d %d", per, t.n[1], t.n[2], t.n[3]);
-        memset(&t, 0, sizeof t);
-        c = (ff7_rf_count){ 0 };
-        for (int i = 0; i < 12; i++) queue(&c, &t, &k, per, 1000 + 4 + (i + (i >= 6 ? 6 : 0)) * per * F);
-        CHECK(t.n[FF7_RF_REPEAT] == 1, "%d: 7 periods are no stop yet", per);
+        const ff7_rf_clock k = clock_at(1000, 1);
+        eye e = { 0 };
+        for (int i = 0; i < 102; i++) see(&e, &k, per, 1004 + i * per * F, 1012 + i * per * F + (i == 50 ? 5 : 0), 0);
+        CHECK(e.n[FF7_RF_REPEAT] == 1 && !e.n[FF7_RF_LOST] && e.n[FF7_RF_OK] == 99, "%d: %d %d %d", per, e.n[1], e.n[2], e.n[3]);   /* the next one has time */
+        /* 7 periods are no stop yet, 8 are */
+        eye s = { 0 };
+        for (int i = 0; i < 12; i++) see(&s, &k, per, 1004 + (i + (i >= 6 ? 6 : 0)) * per * F, 1012 + (i + (i >= 6 ? 6 : 0)) * per * F, 0);
+        CHECK(s.n[FF7_RF_REPEAT] == 1, "%d: %d", per, s.n[FF7_RF_REPEAT]);
+        memset(&s, 0, sizeof s);
+        for (int i = 0; i < 12; i++) see(&s, &k, per, 1004 + (i + (i >= 6 ? 7 : 0)) * per * F, 1012 + (i + (i >= 6 ? 7 : 0)) * per * F, 0);
+        CHECK(!s.n[FF7_RF_REPEAT] && s.n[FF7_RF_NO] == 3 && s.n[FF7_RF_OK] == 9, "%d: a stop: %d %d", per, s.n[0], s.n[1]);
     }
     ff7_rf_clock k = clock_at(1000, 1);
-    ff7_rf_count c = { 0 };
-    tally t = { { 0 }, 0, 0 };
+    eye e = { 0 };
     double at = 1004;
-    for (int i = 0; i < 10; i++) queue(&c, &t, &k, 1, at += F);
-    for (int i = 0; i < 10; i++) queue(&c, &t, &k, 2, at += 2 * F);        /* into a 30 FPS mode: the intervals around it left out */
-    for (int i = 0; i < 10; i++) queue(&c, &t, &k, 0, at += 1000 / 39.0);  /* the credits: no whole number of refreshes */
-    for (int i = 0; i < 10; i++) queue(&c, &t, &k, 1, at += F);
-    CHECK(t.n[FF7_RF_OK] == 24 && !t.n[FF7_RF_REPEAT] && !t.n[FF7_RF_DOUBLE], "%d %d %d", t.n[1], t.n[2], t.n[3]);
-    /* another phase from here on (after HOME, a dock change): the interval across it says nothing */
-    memset(&t, 0, sizeof t);
+    for (int i = 0; i < 10; i++) at += F, see(&e, &k, 1, at, at + 8, 0);
+    for (int i = 0; i < 10; i++) at += 2 * F, see(&e, &k, 2, at, at + 8, 0);        /* into a 30 FPS mode */
+    for (int i = 0; i < 10; i++) at += 1000 / 39.0, see(&e, &k, 0, at, at + 8, 0);  /* the credits: no whole number of refreshes */
+    at = 1004 + 100 * F;
+    for (int i = 0; i < 10; i++) at += F, see(&e, &k, 1, at, at + 8, 0);
+    CHECK(e.n[FF7_RF_OK] == 24 && !e.n[FF7_RF_REPEAT] && !e.n[FF7_RF_LOST], "%d %d %d", e.n[1], e.n[2], e.n[3]);
+    /* another clock (HOME, a dock change): what was before it says nothing. No clock: nothing counts */
+    memset(e.n, 0, sizeof e.n);
     k = clock_at(5000, 2);
-    for (int i = 0; i < 10; i++) queue(&c, &t, &k, 1, 5004 + i * F);
-    CHECK(t.n[FF7_RF_NO] == 2 && t.n[FF7_RF_OK] == 8, "%d %d", t.n[0], t.n[1]);
+    for (int i = 0; i < 10; i++) see(&e, &k, 1, 5004 + i * F, 5012 + i * F, 0);
+    CHECK(e.n[FF7_RF_NO] == 2 && e.n[FF7_RF_OK] == 8, "%d %d", e.n[0], e.n[1]);
     k.state = FF7_RF_SEARCH;
-    for (int i = 10; i < 20; i++) queue(&c, &t, &k, 1, 5004 + i * F);
-    CHECK(t.n[FF7_RF_NO] == 12, "counted without a clock");
+    for (int i = 10; i < 20; i++) see(&e, &k, 1, 5004 + i * F, 5012 + i * F, 0);
+    CHECK(e.n[FF7_RF_NO] == 12, "counted without a clock");
+    /* a picture is missing (its GPU time never came): the time across it says nothing */
+    k.state = FF7_RF_GOOD;
+    memset(&e, 0, sizeof e);
+    for (int i = 0; i < 20; i++) {
+        const ff7_rf_picture p = { .per = 1, .gap = i == 10, .at = (uint64_t)MS(5004 + (i + (i >= 10)) * F), .end = (uint64_t)MS(5012 + (i + (i >= 10)) * F) };
+        uint64_t shown;
+        e.n[ff7_rf_seen(&e.c, &k, &p, &shown)]++;
+    }
+    CHECK(e.n[FF7_RF_NO] == 4 && e.n[FF7_RF_OK] == 16, "a missing one: %d %d %d", e.n[0], e.n[1], e.n[2]);
     /* the same clock with a later anchor (each round moves it): nothing changes */
-    memset(&t, 0, sizeof t);
-    c = (ff7_rf_count){ 0 };
+    memset(&e, 0, sizeof e);
     for (int i = 0; i < 102; i++) {
         k = clock_at(5000 + (i / 30) * 300 * F, 3);
-        queue(&c, &t, &k, 1, 5004 + i * F);
+        see(&e, &k, 1, 5004 + i * F, 5012 + i * F, 0);
     }
-    CHECK(t.n[FF7_RF_OK] == 100, "%d %d %d", t.n[1], t.n[2], t.n[3]);
+    CHECK(e.n[FF7_RF_OK] == 100, "%d %d %d", e.n[1], e.n[2], e.n[3]);
+    return 0;
+}
+
+/* ---- when the GPU was done ---- */
+/* the GPU's counter starts anywhere, and may be behind or ahead of the CPU's */
+static int test_gpu_times(void)
+{
+    static const uint64_t starts[] = { 0, 1ull << 40, ~0ull - 5000 };
+    for (int s = 0; s < 3; s++) {
+        const uint64_t t0 = (uint64_t)MS(100000), begin = (uint64_t)MS(100123), end = (uint64_t)MS(100131.5);
+        const ff7_rf_gpu g = { FF7_RF_GPU_READ, t0, starts[s] };
+        for (int late = 0; late < 2; late++) {   /* the reading is older, or newer (a round came in between), than the picture */
+            ff7_rf_gpu r = g;
+            if (late) { r.tick = end + 1000; r.stamp = starts[s] + (r.tick - t0) * 32; }
+            ff7_rf_picture p = { .at = (uint64_t)MS(100123.3), .begin = starts[s] + (begin - t0) * 32 + 7, .end = starts[s] + (end - t0) * 32 };
+            CHECK(ff7_rf_times(&r, FREQ, &p, 0, end + 5000), "good times refused");
+            CHECK(llabs((long long)(p.begin - begin)) <= 1 && llabs((long long)(p.end - end)) <= 1, "%lld %lld", (long long)(p.begin - begin), (long long)(p.end - end));
+        }
+    }
+    /* no reading yet: nothing. The reading failed: from the queue call, or after the picture before */
+    const ff7_rf_picture q = { .at = (uint64_t)MS(5000), .begin = 1000, .end = 1000 + 32 * (uint64_t)MS(10) };
+    ff7_rf_picture p = q;
+    CHECK(!ff7_rf_times(&(ff7_rf_gpu){ FF7_RF_GPU_NONE, 0, 0 }, FREQ, &p, 0, (uint64_t)MS(5020)), "no reading yet");
+    const ff7_rf_gpu guess = { FF7_RF_GPU_GUESS, 0, 0 };
+    CHECK(ff7_rf_times(&guess, FREQ, &p, (uint64_t)MS(4990), (uint64_t)MS(5020)) && fabs((double)p.end - MS(5009.7)) < 2, "from the queue call: %.3f", p.end / MS(1));
+    p = q;
+    CHECK(ff7_rf_times(&guess, FREQ, &p, (uint64_t)MS(5004), (uint64_t)MS(5020)) && fabs((double)p.end - MS(5014)) < 2, "after the one before: %.3f", p.end / MS(1));
+    /* no times at all: from a counter that began anew, in another unit, ends before begins */
+    const ff7_rf_gpu g = { FF7_RF_GPU_READ, (uint64_t)MS(5000), 1ull << 40 };
+    static const int64_t odd[][2] = { { -130000000, -120000000 }, { 700000000, 800000000 }, { 300000, 100000 } };
+    for (int i = 0; i < 3; i++) {
+        p = q;
+        p.begin = g.stamp + (uint64_t)odd[i][0];
+        p.end = g.stamp + (uint64_t)odd[i][1];
+        CHECK(!ff7_rf_times(&g, FREQ, &p, 0, (uint64_t)MS(5020)), "case %d taken for a time: %.1f ms", i, ((double)p.end - q.at) / MS(1));
+    }
+    return 0;
+}
+
+/* the results come some frames later, in order. One that never comes, a frame that was never queued, a full ring */
+static int test_gpu_ring(void)
+{
+    ff7_rf_ring r = { 0 };
+    ff7_rf_picture out;
+    uint32_t f = 0xFFFFFFF0u;                    /* the numbers wrap */
+    for (int i = 0; i < 100; i++, f++) {
+        ff7_rf_called(&r, &(ff7_rf_picture){ .frame = f, .at = f + 1ull });
+        if (i < 3) { CHECK(!ff7_rf_done(&r, f - 3, 1, 2, &out), "never queued"); continue; }
+        CHECK(ff7_rf_done(&r, f - 3, 10, 20, &out) && out.frame == f - 3 && out.at == (uint64_t)(f - 3) + 1 && out.begin == 10 && out.end == 20 && !out.gap, "frame %d", i);
+    }
+    /* f-3 .. f-1 are out. One result is lost: the next one says so, once */
+    CHECK(ff7_rf_done(&r, f - 2, 1, 2, &out) && out.gap, "one is missing");
+    CHECK(ff7_rf_done(&r, f - 1, 1, 2, &out) && !out.gap, "said once");
+    CHECK(!ff7_rf_done(&r, f - 1, 1, 2, &out), "twice");
+    /* a result of a frame that was not queued (nothing to show), then the queued ones go on */
+    ff7_rf_called(&r, &(ff7_rf_picture){ .frame = f });
+    ff7_rf_called(&r, &(ff7_rf_picture){ .frame = f + 2 });
+    CHECK(ff7_rf_done(&r, f, 1, 2, &out) && !out.gap && !ff7_rf_done(&r, f + 1, 1, 2, &out) && ff7_rf_done(&r, f + 2, 1, 2, &out) && !out.gap, "between two");
+    /* the results stop for a while (a load), and come back */
+    for (uint32_t i = 0; i < 20; i++) ff7_rf_called(&r, &(ff7_rf_picture){ .frame = f + 3 + i });
+    CHECK(!ff7_rf_done(&r, f + 5, 1, 2, &out), "given up");
+    CHECK(ff7_rf_done(&r, f + 3 + 12, 1, 2, &out) && out.gap, "the oldest still kept");
+    CHECK(ff7_rf_done(&r, f + 3 + 13, 1, 2, &out) && !out.gap, "and on");
     return 0;
 }
 
 /* ---- ff7_refresh.c ---- */
-static volatile int g_stop, g_torn;
+static _Atomic int g_stop, g_torn;
 static void *reader(void *arg)
 {
     (void)arg;
@@ -297,11 +383,20 @@ static void *reader(void *arg)
     }
     return NULL;
 }
+/* bgfx's render thread: pictures and their results, two frames later */
+static void *renderer(void *arg)
+{
+    (void)arg;
+    for (uint32_t i = 1000; i < 400000; i++) { ff7r_queue_stamp(i, i & 1); ff7r_gpu_done(i - 2, i - 2, i - 1); }
+    g_stop = 1;
+    return NULL;
+}
 static int test_shared(void)
 {
     ff7_rf_clock k;
     ff7r_refresh_get(&k);
-    CHECK(k.state == FF7_RF_SEARCH && ff7r_queued_at() == 0 && ff7r_refresh_per() == 0, "empty at first");
+    ff7_rf_picture p;
+    CHECK(k.state == FF7_RF_SEARCH && ff7r_queued_at() == 0 && !ff7r_picture_take(&p), "empty at first");
     k = (ff7_rf_clock){ FF7_RF_GOOD, 0, 100, 200 };
     ff7r_refresh_put(&k);
     ff7r_refresh_get(&k);
@@ -318,15 +413,41 @@ static int test_shared(void)
     ff7r_refresh_put(&k);
     ff7r_refresh_get(&k);
     CHECK(k.gen != gen, "after a loss it is another one");
+    ff7_rf_gpu g = { FF7_RF_GPU_READ, 5, 6 };
+    ff7r_gpu_clock_get(&g);
+    CHECK(g.how == FF7_RF_GPU_NONE, "the GPU's counter: not known at first");
+    ff7r_gpu_clock_put(&(ff7_rf_gpu){ FF7_RF_GPU_READ, 5, 6 });
+    ff7r_gpu_clock_get(&g);
+    CHECK(g.how == FF7_RF_GPU_READ && g.tick == 5 && g.stamp == 6, "read back");
+    /* a picture: the queue call's stamp, then the GPU's. What the limiter said is for the drawn frame that follows; no limiter (a held
+     * frame, some movies): none */
+    ff7r_refresh_pace(2, 7);
+    ff7r_refresh_frame(3);
     g_fake = 4711;
-    ff7r_queue_stamp();
-    CHECK(ff7r_queued_at() == 4711, "the queue call's stamp");
-    /* the pace: said by the limiter, for the drawn frame that follows. No limiter (a held frame, some movies): none */
-    ff7r_refresh_pace(2);
-    ff7r_refresh_frame();
-    CHECK(ff7r_refresh_per() == 2, "paced");
-    ff7r_refresh_frame();
-    CHECK(ff7r_refresh_per() == 0, "not paced");
+    ff7r_queue_stamp(1, 1);
+    CHECK(ff7r_queued_at() == 4711 && !ff7r_picture_take(&p), "queued, the GPU not done");
+    ff7r_refresh_frame(-1);
+    ff7r_queue_stamp(2, 0);
+    ff7r_gpu_done(1, 100, 200);
+    ff7r_gpu_done(2, 200, 300);
+    CHECK(ff7r_picture_take(&p) && p.frame == 1 && p.per == 2 && p.turn == 7 && p.mode == 3 && p.two == 1 && p.at == 4711 && p.begin == 100 && p.end == 200, "the first");
+    CHECK(ff7r_picture_take(&p) && p.frame == 2 && p.per == 0 && p.mode == -1 && !p.two && !p.gap && !ff7r_picture_take(&p), "the second: not paced");
+    /* a jump: that frame and the next one are left out */
+    ff7r_refresh_leave_out();
+    for (uint32_t i = 3; i < 7; i++) {
+        ff7r_refresh_pace(1, 0);
+        ff7r_refresh_frame(0);
+        ff7r_queue_stamp(i, 0);
+        ff7r_gpu_done(i, 1, 2);
+        CHECK(ff7r_picture_take(&p) && p.per == (i > 4), "frame %u: %d", i, p.per);
+    }
+    /* the game does not come for them for a while (a load): the ones that found no room are missing */
+    for (uint32_t i = 7; i < 107; i++) { ff7r_queue_stamp(i, 0); ff7r_gpu_done(i, 1, 2); }
+    int n = 0;
+    while (ff7r_picture_take(&p)) { CHECK(!p.gap && p.frame == 7u + (unsigned)n, "in order"); n++; }
+    ff7r_queue_stamp(107, 0);
+    ff7r_gpu_done(107, 1, 2);
+    CHECK(n == FF7_RF_READY && ff7r_picture_take(&p) && p.gap && p.frame == 107, "%d kept, then a gap", n);
     CHECK(ff7_rf_per(60.0) == 1 && ff7_rf_per(30.0) == 2 && ff7_rf_per(15.0) == 4, "60, 30, 15");
     CHECK(!ff7_rf_per(39.0) && !ff7_rf_per(120.0) && !ff7_rf_per(20.0) && !ff7_rf_per(0.0) && !ff7_rf_per(7.5), "no others");
     pthread_t th;
@@ -335,13 +456,29 @@ static int test_shared(void)
     g_stop = 1;
     pthread_join(th, NULL);
     CHECK(!g_torn, "a clock of two halves was read");
+    g_stop = 0;
+    pthread_create(&th, NULL, renderer, NULL);
+    uint32_t last = 999;
+    unsigned taken = 0;
+    for (int over = 0; !over;) {
+        over = g_stop;
+        while (ff7r_picture_take(&p)) {
+            CHECK(p.begin == p.frame && p.end == p.frame + 1ull && p.two == (int)(p.frame & 1), "a picture of two halves");
+            CHECK(p.frame > last && (p.frame == last + 1 || p.gap), "%u after %u, gap %d", p.frame, last, p.gap);
+            last = p.frame;
+            taken++;
+        }
+    }
+    pthread_join(th, NULL);
+    CHECK(taken > 1000, "%u taken", taken);
     return 0;
 }
 
 int main(void)
 {
     srand(1);
-    if (test_found() || test_not_60() || test_lost() || test_starts_anew() || test_counter() || test_counter_pace() || test_shared()) return 1;
+    if (test_found() || test_not_60() || test_lost() || test_starts_anew() || test_seen() || test_seen_two_waiting() || test_seen_paces() || test_gpu_times() ||
+        test_gpu_ring() || test_shared()) return 1;
     printf("test_refresh: %d checks passed\n", g_checks);
     return 0;
 }

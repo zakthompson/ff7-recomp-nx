@@ -14,7 +14,7 @@ CC="${CC:-clang}"
 "$O/test_nx_perf"
 # src/host/ff7_perf.c's hitch lines end to end (its own clock): nested spans, file calls, the game frame to render frame
 # pairing, the next render frames' maxima and command split
-"$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/nx" -I"$ROOT/src/host" -I"$ROOT/src/hle" "$ROOT/src/host/ff7_perf.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/src/nx/nx_perf.c" "$ROOT/src/hle/ff7_path_index.c" "$ROOT/tests/nx/test_ff7_perf_hitch.c" -lpthread -o "$O/test_ff7_perf_hitch"
+"$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/nx" -I"$ROOT/src/host" -I"$ROOT/src/hle" "$ROOT/src/host/ff7_perf.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/src/host/ff7_shown.c" "$ROOT/src/host/ff7_pace.c" "$ROOT/src/nx/nx_perf.c" "$ROOT/src/hle/ff7_path_index.c" "$ROOT/tests/nx/test_ff7_perf_hitch.c" -lpthread -o "$O/test_ff7_perf_hitch"
 "$O/test_ff7_perf_hitch"
 # src/host/ff7_rename.h (rename that replaces: Horizon's does not overwrite): with a failing-over-target hook and the real rename
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_rename.c" -o "$O/test_rename"
@@ -84,20 +84,21 @@ fi
 # threshold and the stop to the unit, never held, in a movie or after a save state, and the limit on frames that load for ever
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_load_drain.c" -o "$O/test_load_drain"
 "$O/test_load_drain"
-# src/host/ff7_refresh.h and ff7_refresh.c (FF7_PERF's "refresh" part, patches/bgfx/nx-0011): when the display refreshes, from a few
-# samples of its signal at 60 Hz and other rates, silent and jumping; the refresh each frame's queue call falls in; threads
+# src/host/ff7_refresh.h and ff7_refresh.c (FF7_PERF's "shown" part, patches/bgfx/nx-0011 and nx-0012): when the display refreshes, from a few
+# samples of its signal at 60 Hz and other rates, silent and jumping; the GPU's stamps on the CPU's counter, results that come late or
+# never; the refresh each picture is seen at; threads
 "$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/host" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_refresh.c" -lpthread -o "$O/test_refresh"
 "$O/test_refresh"
 # src/nx/nx_refresh.c on stand-ins for libnx (tests/nx/refresh_host): nothing without FF7_PERF or FF7_PACE, the event through a vi session
 # of its own (vi:u, else vi:s) or the window's by display id, each refused or silent, all of it closed once and in order, the
-# waiting in its budget; HOME, a dock change to 50 Hz and back, a stop, the teardown
+# waiting in its budget; HOME, a dock change to 50 Hz and back, a stop, the teardown; the GPU's counter read, refused, slow, moved
 "$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/tests/nx/refresh_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_refresh.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/src/host/ff7_pace.c" "$ROOT/tests/nx/test_nx_refresh.c" -o "$O/test_nx_refresh"
 "$O/test_nx_refresh"
-for how in system display event ownsilent ids rate refused silent leave pace; do "$O/test_nx_refresh" "$how"; done
+for how in system display event ownsilent ids rate refused silent leave pace gpu; do "$O/test_nx_refresh" "$how"; done
 # src/host/ff7_pace.h and ff7_pace.c (FF7_PACE, patches/ffnx/nx-0036: the frame limiter keeps its distance from the refreshes): from every
 # place, slow frames, stops, other rates and paces, a queue call that does not follow; a model of the way to the screen with late
 # frames delayed or replaced; the knob, its turns and the label
-"$CC" -O1 -g -Wall -Werror -DFF7_PERF_PROBES=1 -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/host" "$ROOT/src/host/ff7_pace.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_pace.c" -o "$O/test_pace"
+"$CC" -O1 -g -Wall -Werror -DFF7_PERF_PROBES=1 -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/host" "$ROOT/src/host/ff7_pace.c" "$ROOT/src/host/ff7_shown.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_pace.c" -o "$O/test_pace"
 "$O/test_pace"
 # src/nx/nx_freeze_rules.h (FF7_PERF's freeze watcher, S1c Task 27): when a counter that stands still is worth a picture, the two budgets,
 # HOME and a program held from outside; the walk up a paused thread's stack: its bounds, a broken chain, a loop; the lines

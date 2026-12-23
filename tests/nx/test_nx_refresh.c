@@ -1,7 +1,8 @@
 /* src/nx/nx_refresh.c on the host (tests/nx/refresh_host for libnx): the pump against a made-up display, console and vi service. The
  * event comes through a vi session of its own, or else through the window's, whichever way first gives one that signals; what each way opened
  * is closed once, in order, and libnx's shared session and display are never opened or closed; nothing runs without the setting, HOME, a dock change and a stop begin
- * anew, failures are said once. */
+ * anew, failures are said once. And the GPU's counter: read with each round and never while anything waits, before the first frame, in the
+ * background or once the teardown has begun; a reading that fails, takes long or jumps. */
 #include "nx_refresh.h"
 #include "ff7_pace.h"
 #include "ff7_perf.h"
@@ -32,6 +33,23 @@ static char g_log[16384];
 static double g_wait_at[4096][2];                           /* each wait, from and to */
 int g_ff7_perf_on;
 void (*bgfx_nx_queued)(void);
+uint32_t bgfx_nx_gl_frame;
+void (*bgfx_nx_gpu_done)(uint32_t, uint64_t, uint64_t);
+/* the GPU's counter: 32 to a tick, from anywhere */
+static double g_gpu0 = 5e12, g_read_ms[3] = { 0.03, 0.03, 0.03 };   /* how long each of a reading's three calls takes */
+static Result g_no_gpu;
+static int g_gpu_reads, g_leaving;
+static NWindow g_window;
+NWindow *nwindowGetDefault(void) { return &g_window; }
+Result nvGpuGetTimestamp(u64 *ts)
+{
+    if (!ff7r_queued_at() || g_leaving || g_focus != AppletFocusState_InFocus) abort();   /* the driver is not there, or may be gone */
+    const double took = MS(g_read_ms[g_gpu_reads++ % 3]);
+    g_t += took / 2;
+    if (!g_no_gpu) *ts = (u64)(g_gpu0 + g_t * 32);
+    g_t += took / 2;
+    return g_no_gpu;
+}
 
 void nx_logf(const char *fmt, ...)
 {
@@ -159,18 +177,18 @@ int main(int argc, char **argv)
         g_log[0] = 0;
         if (off[i][0]) setenv("FF7_PACE", off[i][0], 1);
         nx_refresh_setup();
-        ff7r_queue_stamp();
+        ff7r_queue_stamp(1, 0);
         pump(3000);
-        CHECK(!bgfx_nx_queued && !g_calls && !g_waits && !ff7r_pace_on() && said("\n") == 1 && said(off[i][1]) == 1, "off");
+        CHECK(!bgfx_nx_queued && !bgfx_nx_gpu_done && !g_gpu_reads && !g_calls && !g_waits && !ff7r_pace_on() && said("\n") == 1 && said(off[i][1]) == 1, "off");
     }
     unsetenv("FF7_PACE");
     if (!strcmp(how, "pace")) {   /* FF7_PACE alone, without FF7_PERF */
         setenv("FF7_PACE", "alt", 1);
         g_log[0] = 0;
         nx_refresh_setup();
-        CHECK(ff7r_pace_on() && bgfx_nx_queued == ff7r_queue_stamp, "on");
-        CHECK(said("nx: pace: FF7_PACE=alt: the frame limiter holds the frames 4 ms after a refresh (LOCK) and 1 ms before one, on purpose (EDGE), "
-                   "in turns of 10 s, the one in use named on the screen\n") == 1, "said");
+        CHECK(ff7r_pace_on() && bgfx_nx_queued && bgfx_nx_gpu_done == ff7r_gpu_done, "on");
+        CHECK(said("nx: pace: FF7_PACE=alt: the frame limiter holds the frames so that the GPU is done 6 ms after a refresh (LOCK) or right at one, on "
+                   "purpose (EDGE), in turns of 10 s, the one in use named on the screen\n") == 1, "said");
         pump(500);
         CHECK(state() == FF7_RF_GOOD && g_events == 1 && said(OWN " (vi:u), display id 3") == 1, "found");
         nx_refresh_pump(1);
@@ -181,11 +199,19 @@ int main(int argc, char **argv)
     setenv("FF7_PERF", "1", 1);
     nx_refresh_setup();
     g_log[0] = 0;
-    CHECK(bgfx_nx_queued == ff7r_queue_stamp && !ff7r_pace_on(), "the stamp is in place");
+    CHECK(bgfx_nx_queued && bgfx_nx_gpu_done == ff7r_gpu_done && !ff7r_pace_on(), "the stamps are in place");
     pump(1000);
     CHECK(!g_calls, "nothing before the first frame");
+    CHECK(!g_gpu_reads, "the GPU's counter before the first frame");
     g_ff7_perf_on = 1;
+    /* a picture: the frame's number and the window's flag go with it */
+    ff7_rf_picture pic;
+    while (ff7r_picture_take(&pic)) {}
+    bgfx_nx_gl_frame = 77;
+    g_window.consumer_running_behind = true;
     bgfx_nx_queued();
+    bgfx_nx_gpu_done(77, 1, 2);
+    CHECK(ff7r_picture_take(&pic) && pic.frame == 77 && pic.two == 1 && pic.at == (uint64_t)g_t, "the picture's number and its flag");
     if (!strcmp(how, "system")) {   /* no vi:u: once more with vi:s */
         g_no_u = 0xE15;             /* sm's 2021-0007 */
         pump(1000);
@@ -316,10 +342,78 @@ int main(int argc, char **argv)
         printf("test_nx_refresh leave: ok\n");
         return 0;
     }
+    if (!strcmp(how, "gpu")) {         /* the GPU's counter */
+        ff7_rf_gpu g;
+        pump(500);
+        ff7r_gpu_clock_get(&g);
+        CHECK(g_gpu_reads == 3 && g.how == FF7_RF_GPU_READ, "read with the first clock: %d", g_gpu_reads);
+        CHECK(fabs((double)ff7_rf_gpu_tick(&g, (uint64_t)(g_gpu0 + 1.5e9 * 32)) - 1.5e9) < 2, "a stamp's tick");
+        CHECK(said("nx: refresh: the GPU's counter: read in 0.030 ms\n") == 1, "said");
+        /* one slow call of three: the best counts, and the reading is exact */
+        g_read_ms[0] = 3;
+        g_read_ms[2] = 0.09;
+        pump(20000);
+        ff7r_gpu_clock_get(&g);
+        CHECK(g_gpu_reads >= 12 && g_gpu_reads <= 18 && fabs((double)ff7_rf_gpu_tick(&g, (uint64_t)(g_gpu0 + 1.5e9 * 32)) - 1.5e9) < 2, "%d reads", g_gpu_reads);
+        CHECK(said("the GPU's counter") == 1, "nothing more to say");
+        /* all slow, then refused: the last good one stays, each said once */
+        const uint64_t kept = g.stamp;
+        g_read_ms[0] = g_read_ms[1] = g_read_ms[2] = 0.2;
+        pump(12000);
+        ff7r_gpu_clock_get(&g);
+        CHECK(g.how == FF7_RF_GPU_READ && g.stamp == kept, "kept");
+        CHECK(said("the GPU's counter: the best of 3 readings took 0.200 ms, more than 0.1: the last reading stays in use\n") == 1, "said once");
+        g_no_gpu = 0x35B;
+        const int before = g_gpu_reads;
+        pump(12000);
+        CHECK(said("the GPU's counter: nvGpuGetTimestamp failed (rc 0x35b, 2347-0001): the last reading stays in use\n") == 1, "said once");
+        CHECK(g_gpu_reads - before <= 3, "one call a round when it fails: %d", g_gpu_reads - before);
+        /* HOME, and it still fails: that one is forgotten, and the end is worked out */
+        g_focus = AppletFocusState_Background;
+        pump(1000);
+        ff7r_gpu_clock_get(&g);
+        CHECK(g.how == FF7_RF_GPU_NONE, "forgotten");
+        g_focus = AppletFocusState_InFocus;
+        pump(1000);
+        ff7r_gpu_clock_get(&g);
+        CHECK(g.how == FF7_RF_GPU_GUESS && state() == FF7_RF_GOOD, "worked out: %d", g.how);
+        pump(12000);
+        CHECK(said("the GPU's counter: nvGpuGetTimestamp failed (rc 0x35b, 2347-0001): the GPU's end is worked out from the queue calls, to about 0.5 ms\n") == 1, "said, once");
+        /* it works again, from another start (sleep): said, with how far it moved */
+        g_no_gpu = 0;
+        g_read_ms[0] = g_read_ms[1] = g_read_ms[2] = 0.03;
+        g_gpu0 -= MS(250) * 32;
+        pump(6000);
+        ff7r_gpu_clock_get(&g);
+        CHECK(g.how == FF7_RF_GPU_READ && fabs((double)ff7_rf_gpu_tick(&g, (uint64_t)(g_gpu0 + 1.5e9 * 32)) - 1.5e9) < 2, "read again");
+        CHECK(said("the GPU's counter: read in 0.030 ms\n") == 2 && said("the GPU's counter: +250.00 ms off the reading before\n") == 1, "the jump is said");
+        /* a dock change: read anew */
+        const int reads = g_gpu_reads;
+        g_docked = 1;
+        nx_refresh_pump(0);
+        ff7r_gpu_clock_get(&g);
+        CHECK(g.how == FF7_RF_GPU_NONE, "docked");
+        pump(1000);
+        CHECK(g_gpu_reads == reads + 3 && said("off the reading before") == 1, "%d", g_gpu_reads - reads);
+        CHECK(in_budget(), "too much waiting");
+        /* the teardown begins right after a round, when a reading is due: it is not made */
+        for (int again = 0; again < 2; again++) {
+            const int all = g_gpu_reads, waits = g_waits;
+            for (; g_waits < waits + 3; g_t += MS(10)) nx_refresh_pump(0);
+            g_leaving = again;
+            nx_refresh_pump(again);
+            CHECK(g_gpu_reads == all + (again ? 0 : 3), "%d", g_gpu_reads - all);
+        }
+        const int all = g_gpu_reads;
+        pump(9000);
+        CHECK(g_gpu_reads == all && nothing_open(), "after the teardown began");
+        printf("test_nx_refresh gpu: ok\n");
+        return 0;
+    }
     pump(500);
     CHECK(state() == FF7_RF_GOOD && g_calls == 4 && !g_roots && g_sessions == 1 && g_displays == 1 && g_events == 1 && !g_asked[0], "found; the session is kept");
     pump(40000);
-    CHECK(said(" 60.0000 Hz (16.6667 ms, ") == 2 && said("\n") == 3, "how, the rate twice, and no more");
+    CHECK(said(" 60.0000 Hz (16.6667 ms, ") == 2 && said("the GPU's counter: read in ") == 1 && said("\n") == 4, "how, the rate twice, the GPU's counter, and no more");
     /* HOME: no waits while away, then another clock */
     ff7_rf_clock a, b;
     ff7r_refresh_get(&a);
@@ -354,6 +448,7 @@ int main(int argc, char **argv)
     CHECK(said("\n") == 40 && said("(the last line about it in this run)") == 1, "%d lines", said("\n"));
     /* the teardown */
     waits = g_waits;
+    g_leaving = 1;
     nx_refresh_pump(1);
     CHECK(nothing_open() && !strcmp(g_order, "EDS") && state() == FF7_RF_FAILED && said("the display's event closed, and its vi session") == 1, "closed: %s", g_order);
     pump(9000);

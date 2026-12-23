@@ -5,7 +5,8 @@
 
 Per game mode, and inside a mode per tag (FF7_PERF_APM_ALT tags each battle's windows with the apm configuration in
 effect, FF7_GL_NOFINISH every window with "finish keep|skip|mixed"; untagged windows are "-"): windows, drawn and
-undrawn frames; the refreshes the frames' queue calls fell in (repeats: the picture before stayed for one more, S1c Task 37); for work, limit, bgfx.frame, rt submit, flip, swap, finish, cmds, waitSubmit and gpu the
+undrawn frames; at which refresh the pictures were seen (repeats: the one before stayed for one more, S1c Task 38; in older logs, S1c
+Task 37, the refreshes the queue calls fell in, which the GPU's end was not part of); for work, limit, bgfx.frame, rt submit, flip, swap, finish, cmds, waitSubmit and gpu the
 frame-weighted average and the p95 of the windows' maxima; the render thread's swap-to-swap intervals per bucket;
 an external world
 mesh's copies drawn (kept, shadow; S1c Task 19); a field's frame split into its background tiles, its models and FFNx's
@@ -36,6 +37,7 @@ import sys
 
 STAT = r"(?:-/-|[\d.]+/[\d.]+)"
 AVG = r"(?:-|[\d.]+)"
+SHOWN = r"-?[\d.]+/-?[\d.]+"
 MODE_RE = re.compile(
     r"nx: perf: mode (?P<mode>-?\d+) n (?P<n>\d+) undrawn (?P<undrawn>\d+) \| work (?P<work>" + STAT + r") limit (?P<limit>" +
     AVG + r") bgfx\.frame (?P<frame>" + STAT + r") \| rt submit (?P<submit>" + STAT + r") flip (?P<flip>" + STAT +
@@ -43,6 +45,8 @@ MODE_RE = re.compile(
     r") waitSubmit (?P<wait_submit>" + AVG + r") \| gpu (?P<gpu>" + STAT + r") \| draws (?P<draws>-|\d+)"
     r"(?: \| present (?P<present>-|\d+/\d+/\d+/\d+/\d+))?"
     r"(?: \| refresh ok (?P<rok>\d+) repeat (?P<rrep>\d+) double (?P<rdbl>\d+) margin (?P<rmar>" + STAT + r")(?: gpu late (?P<rlate>\d+))?)?"
+    r"(?: \| shown ok (?P<sok>\d+) repeat (?P<srep>\d+) lost (?P<slost>\d+) room (?P<sroom>" + SHOWN + r") early (?P<searly>" + SHOWN +
+    r") queue (?P<squeue>[\d.]+) start (?P<sstart>-?[\d.]+) two (?P<stwo>\d+) gpu late (?P<slate>\d+))?"
     r"(?: \| wmesh kept (?P<wkept>\d+) shadow (?P<wshadow>\d+) of (?P<wof>\d+)(?: draws (?P<wdraws>\d+)\+(?P<wsdraws>\d+))?)?"
     r"(?: \| terrain (?P<terrain>" + STAT + r") blocks (?P<tblocks>[\d.]+))?"
     r"(?: \| lit (?P<lset>lean|ffnx|both): lean (?P<llean>[\d.]+) full (?P<lfull>[\d.]+) box (?P<lbox>\d+))?"
@@ -159,20 +163,41 @@ def field_avg(rows):
 
 
 def refresh_row(m):
-    """a window's refreshes (S1c Task 37), or None: ok, repeats, doubles, margin (avg, least), the GPU's late frames (None: not known)"""
-    if not m.group("rok"):
-        return None
-    late = m.group("rlate")
-    return (*(int(m.group(k)) for k in ("rok", "rrep", "rdbl")), *stat(m.group("rmar")), None if late is None else int(late))
+    """a window's refreshes, or None: what the rows of refresh_text need. S1c Task 38: how the pictures were seen; Task 37's logs: the
+    refreshes the queue calls fell in"""
+    if m.group("sok"):
+        room, early = ([float(v) for v in m.group(k).split("/")] for k in ("sroom", "searly"))
+        return {"n": [int(m.group(k)) for k in ("sok", "srep", "slost")], "room": room, "early": early, "queue": float(m.group("squeue")),
+                "start": float(m.group("sstart")), "two": int(m.group("stwo")), "late": int(m.group("slate"))}
+    if m.group("rok"):
+        late = m.group("rlate")
+        return {"n": [int(m.group(k)) for k in ("rok", "rrep", "rdbl")], "margin": stat(m.group("rmar")), "late": None if late is None else int(late)}
+    return None
+
+
+def seen_text(rows):
+    """Task 38's rows summed: pictures, repeats and their share, lost ones, when the GPU was done; the queue calls' place from window to
+    window, as a mean of places on a circle would need the pictures"""
+    n = sum(sum(r["n"]) for r in rows)
+    mean = lambda get: sum(get(r) * sum(r["n"]) for r in rows) / n   # noqa: E731
+    repeats, queue = sum(r["n"][1] for r in rows), [r["queue"] for r in rows]
+    return (f"{n} pictures, {repeats} repeat(s) ({100.0 * repeats / n:.2f}%), {sum(r['n'][2] for r in rows)} lost; GPU done "
+            f"{mean(lambda r: r['room'][0]):.1f} ms before the refresh (least {min(r['room'][1] for r in rows):.1f}), "
+            f"{mean(lambda r: r['early'][0]):.1f} after one (least {min(r['early'][1] for r in rows):.1f}); queue call at {min(queue):.1f} to "
+            f"{max(queue):.1f}, GPU begins {mean(lambda r: r['start']):.1f} after it; two waiting {sum(r['two'] for r in rows)}; gpu late "
+            f"{sum(r['late'] for r in rows)}")
 
 
 def refresh_text(rows):
-    """the rows summed: queue calls, repeats and their share, doubles, the margin"""
-    n = sum(sum(r[:3]) for r in rows)
-    repeats = sum(r[1] for r in rows)
-    late = [r[5] for r in rows if r[5] is not None]
-    return (f"{n} queue calls, {repeats} repeat(s) ({100.0 * repeats / n:.2f}%), {sum(r[2] for r in rows)} double; margin "
-            f"{sum(r[3] * sum(r[:3]) for r in rows) / n:.1f} ms, least {min(r[4] for r in rows):.1f}" +
+    """the rows summed; Task 37's: queue calls, repeats and their share, doubles, the margin"""
+    if "room" in rows[0]:
+        return seen_text([r for r in rows if "room" in r])
+    rows = [r for r in rows if "margin" in r]
+    n = sum(sum(r["n"]) for r in rows)
+    repeats = sum(r["n"][1] for r in rows)
+    late = [r["late"] for r in rows if r["late"] is not None]
+    return (f"{n} queue calls, {repeats} repeat(s) ({100.0 * repeats / n:.2f}%), {sum(r['n'][2] for r in rows)} double; margin "
+            f"{sum(r['margin'][0] * sum(r['n']) for r in rows) / n:.1f} ms, least {min(r['margin'][1] for r in rows):.1f}" +
             (f"; gpu late {sum(late)}" if late else ""))
 
 

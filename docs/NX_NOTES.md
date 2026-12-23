@@ -466,7 +466,7 @@ none set. Measurements: the SDD ledger for S1c (Q-S1c-4 to Q-S1c-7).
 | `FF7_WORLDMESH_KEEP` | 1 | A mod's external world mesh stays loaded when the world map is left, and is used again at the next visit if that asks for the same files (`patches/ffnx/nx-0031`, `src/host/ff7_world_keep.h`). `0`: it is unloaded, and loaded again at every return. Anything else: the default, with a note. One line names the state; each load, stay, use, refusal and drop is one more. Both consoles. |
 | `FF7_WORLD_NATIVE` | 1 | The world map's terrain transform (`0x751EFC`'s inner functions) runs in native code instead of the lifted x87 code, with the same results to the bit (`src/host/ff7_world_native.c`). `0`: the lifted functions. Anything else: the default, with one line. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
 | `FF7_FIELD_NATIVE` | 1 | A field's background tiles are taken and made into vertices, and the engine's matrix functions run (in every mode: models in fields, battles and on the map), in native code instead of the lifted functions, with the same results to the bit (`src/host/ff7_field_native.c`, `patches/ffnx/nx-0034`, `src/host/ff7_matrix_native.c`; "A field's background tiles in native code" and "The engine's matrix functions in native code", below). `0`: the lifted functions. `alt` (test builds): both, in turns of 10 s, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. Code it does not know (a mod's hext) runs as before, with one line. One line at start-up names the state. Both consoles. |
-| `FF7_PACE` | 0 | Switch 1. `1`: the frame limiter holds the frames 4 ms after a refresh of the display ("The frame limiter and the display's refreshes", below; `src/host/ff7_pace.h`, `patches/ffnx/nx-0036`, `patches/bgfx/nx-0011`). `0`: where in a refresh they come is left to chance, as before. `alt` (test builds): `LOCK` (as `1`) and `EDGE` (1 ms before a refresh, on purpose) in turns of 10 s, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state. Needs catch-up ("Skip frames to keep normal speed"); without it, one line and nothing is held. Ignored on Switch 2, with a line when it is set. 0 until the console has answered (Q-S1c-20). |
+| `FF7_PACE` | 0 | Switch 1. `1`: the frame limiter holds the frames so that the GPU is done with them 6 ms after a refresh of the display ("The frame limiter and the display's refreshes", below; `src/host/ff7_pace.h`, `patches/ffnx/nx-0036`, `patches/bgfx/nx-0011` and `nx-0012`). `0`: where in a refresh that is is left to chance, as before. `alt` (test builds): `LOCK` (as `1`) and `EDGE` (the GPU done right at a refresh, on purpose) in turns of 10 s, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state. Needs catch-up ("Skip frames to keep normal speed"); without it, one line and nothing is held. Ignored on Switch 2, with a line when it is set. 0 until the console has answered (Q-S1c-21). |
 | `FF7_FREEZE_WATCH` | 1 | Only with `FF7_PERF=1`: the freeze watcher ("The freeze watcher", below). `0`: no watcher thread, so no thread is ever paused and there are no pictures; the timer on the card's calls stays. Anything else is the default, and one line says so. `src/nx/nx_freeze.c`. |
 | `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
 
@@ -847,27 +847,43 @@ native code's turn `on` says that all of it was in place, `part` and `none` that
 lifted (the `... is not native` lines say which; the label on the screen says the same). The report sets native, partly native and
 lifted windows side by side; those with `none` are counted and left out, since they would compare lifted code with lifted code.
 
-Which refresh a frame gets (FF7_PERF=1 on Switch 1, S1c Task 37). The time between two frames does not show a picture that stayed on
-the screen for one refresh too long: 16.9 ms can hide one, 24 ms need not. So the frame line now also says
-`| refresh ok <n> repeat <n> double <n> margin <avg>/<min> gpu late <n>` (after `present`):
+At which refresh a picture is seen (FF7_PERF=1 on Switch 1, S1c Tasks 37 and 38). The time between two frames does not show a picture that
+stayed on the screen for one refresh too long: 16.9 ms can hide one, 24 ms need not. Nor does the moment a frame is handed over: in Q-S1c-20 the
+tester saw skips where the log counted none, because the display takes a picture when the GPU has drawn it, and that is 8 to 13 ms after
+the hand-over. So the frame line says, after `present`,
+`| shown ok <n> repeat <n> lost <n> room <avg>/<min> early <avg>/<min> queue <avg> start <avg> two <n> gpu late <n>`, times in ms:
+- A picture is seen at the first refresh after both its queue call (`eglSwapBuffers`) and the GPU's end; with two waiting in the display's queue
+  at the queue call, one refresh after the picture before it at the earliest. `ok`: that is one frame's refreshes after the last one (1 at 60
+  FPS, up to 2 at 30, up to 4 at 15). `repeat`: later, so the old picture stayed. A frame the catch-up did not draw makes one too. `lost`: at the
+  same refresh, so the old one was never seen.
+- `room`: from the GPU's end to that refresh: a frame longer by more misses it. `early`: from the refresh before that end to it. `queue`: the queue call
+  after a refresh. `start`: the GPU's begin after the queue call (about -0.3; larger when it still had the frame before). `two`: queue calls
+  with two waiting: the picture has a refresh more. `gpu late`: queue calls before the GPU was done with the frame before.
+- ff7.log says for each repeat (60 in a run, at most 20 of `EDGE` turns) where it was: `[pace] repeat: mode 2 43.2 s, log window 23: queue call 4.0 ms after a
+  refresh, GPU done 18.0 after the same one (14.3 ms of work), none waiting before it`. The seconds are since the mode began, the log window is
+  the 23rd `nx: perf: sys` line of nx.log, and with `FF7_PACE=alt` the turn and the seconds into it come first.
+- What this cannot see: at which moment of a refresh the system takes a picture out of the queue. The logs fit 10 to 16 ms after it [a model]. A repeat
+  whose queue call came later than that may not have been one: the picture had a refresh more than the count knows of.
 - The display's refreshes are known from the system's own signal (`vi`'s `GetDisplayVsyncEvent`). `nx_main`'s pump waits for one now and
   then: three samples a round, of which the earliest counts, 0.25 s, 1 s and then every 5 s after the start; under 0.1 s of
   waiting in 5 s, never on the game's or the render thread. In between the refreshes are computed.
-- bgfx tells the host right after each `eglSwapBuffers` (`patches/bgfx/nx-0011`), whose last act hands the frame to the display's queue.
-  `ok`: that call came one frame's refreshes after the last one (1 at 60 FPS, 2 at 30, 4 at 15). `repeat`: later, so the old picture stayed.
-  A frame the catch-up did not draw makes one too. `double`: sooner, two frames in one refresh.
-- `margin`: from the queue call to the next refresh, in ms, the average and the least. A small one means that a frame a little slower than
-  the others misses its refresh.
-- `gpu late`: frames handed over before the GPU was done with the one before (from bgfx's own timer query, which costs nothing more).
+- The GPU's end is the time stamp of the timer query bgfx issues for each frame in any case (`patches/bgfx/nx-0012`), read some frames later. It
+  counts at 614.4 MHz, the CPU's counter at 19.2 MHz, 32 to 1: both from the console's one crystal. The GPU's clock settings (384 or 460.8 MHz) are its
+  cores' and do not touch it. So one reading of both counters at a time relates them: `nvGpuGetTimestamp`, on the main thread after
+  each round, the best of three. nx.log: `nx: refresh: the GPU's counter: read in <n> ms` once; one line when it fails, takes over 0.1 ms,
+  or is over 0.2 ms off the reading before. Without a reading the end is worked out from the queue call (the GPU gets a frame 0.3 ms before it, or when
+  it is done with the one before) and the GPU's time, to about 0.5 ms.
+  The device file is the OpenGL driver's (`src/nx/libdrm_nouveau`): nothing is opened or closed for it, and it is not read before the first
+  queue call or once the teardown has begun.
 - Only frames that the limiter paces at 60, 30 or 15 FPS count: no movie, no other speed, no credits (39 FPS), not the quick menu's held
-  picture, no stop of 8 periods or more. What the system does with a frame after the queue is not seen.
+  picture, no stop of 8 periods or more, and not the first two after a result that never came.
 - After HOME, sleep, a dock change or a second without the pump it is all measured anew. nx.log: `nx: refresh: 60.0000 Hz (16.6667 ms,
   +0.0000% from 60 Hz) over 1.3 s; the last 3 samples within 0.05 ms` at the start and again after 31 s; one line for each new
   start, and one when there is no signal, when the rate is more than 0.3% from 60 Hz, or when the samples disagree by over 0.5 ms: then
   nothing is counted.
-- `src/host/ff7_refresh.h` (the rules), `src/nx/nx_refresh.c` (the console's side), `tests/nx/test_refresh.c`, `tests/nx/test_nx_refresh.c`.
-  `tools/nx/perf_report.py` sums them per mode ("refreshes"). Without FF7_PERF=1 and with
-  `FF7_PACE` at 0 none of it runs. Switch 2 has no such count.
+- `src/host/ff7_refresh.h` (the rules), `src/host/ff7_shown.c` (the count and its lines), `src/nx/nx_refresh.c` (the console's side), `tests/nx/test_refresh.c`,
+  `tests/nx/test_nx_refresh.c`. `tools/nx/perf_report.py` sums them per mode ("refreshes") and still reads Task 37's `| refresh ok ...`, which went by
+  the queue call alone. Without FF7_PERF=1 and with `FF7_PACE` at 0 none of it runs. Switch 2 has no such count.
 - Where the event comes from: libnx's vi session has "Default" open for the game's window, and the console refused a second open there
   (0x1272, 2114-0009). What works instead was not known, so `nx_refresh.c` walks once a run through a list until a way gives an event that signals: a vi
   session of its own (`vi:u`, or `vi:s` when that is refused) with the display opened on it, which stays open while the event is used; the
@@ -880,30 +896,36 @@ the screen for one refresh too long: 16.9 ms can hide one, 24 ms need not. So th
   order, at the game's teardown, and at the latest before any way out of `main` (`tests/nx/test_refresh_session_guard.py`): no IPC session
   is held across `__appExit`.
 
-The frame limiter and the display's refreshes (`FF7_PACE`, S1c Task 37, `src/host/ff7_pace.h`). Limiter and display both run at 60.00 Hz
+The frame limiter and the display's refreshes (`FF7_PACE`, S1c Tasks 37 and 38, `src/host/ff7_pace.h`). Limiter and display both run at 60.00 Hz
 (no drift within 0.2 ms over 35 s in the console's logs), but nothing ties them together: a long stop sets by chance where in a
-refresh the frames reach the display's queue, and there it stays. Right before a refresh, a frame a little slower than the others misses it.
-Whether that is what the tester saw at the horizon (Q-S1c-18) is what Q-S1c-20 asks. The lock:
-- Each frame's deadline is moved by up to 0.05 ms until the queue call comes 4 ms after a refresh: 12.7 ms of room for a late frame, 4 for
-  an early one. From the worst place that takes 2.8 s at 60 FPS (0.3% of the speed), at 30 FPS up to 5.6 s, at 15 up to 11.
+refresh the GPU is done with the frames, and there it stays. Right before a refresh, a frame a little slower than the others misses it. Task 37's
+lock held the queue call 4 ms after a refresh, and the tester saw skips in `LOCK` alone (Q-S1c-20): with 11 to 13 ms of GPU time the frames were done
+0.1 to 1.6 ms before a refresh. The lock now goes by the GPU's end:
+- Each frame's deadline is moved by up to 0.05 ms until the GPU is done 6 ms after a refresh: 10.7 ms of room for a longer frame, 6 for a
+  shorter one. It steers by the queue call, whose place is 6 ms less the average time from it to the GPU's end (the first 8 frames plainly, then a
+  sixtieth of each; over 33 ms not counted). When a scene's GPU time changes by 5 ms the end moves at once, stays before the same refresh, and is back in
+  2 to 3 s. From the worst place the way takes 2.8 s at 60 FPS (0.3% of the speed), at 30 FPS up to 5.6 s, at 15 up to 11.
 - After a stop of 8 periods or more (a load, HOME) and at a turn it moves all at once, always later: one frame longer by less than a refresh. The
   battle clock, the map clock, the load drain and the catch-up bank see a longer pause of the limiter, not a late frame.
-- Only while the limiter banks: normal speed, no movie, catch-up on; at 60, 30 or 15 FPS; and while the refreshes are known (above). A
-  frame that is catching up moves nothing.
+- Only while the limiter banks: normal speed, no movie, catch-up on; at 60, 30 or 15 FPS; and while the refreshes and the GPU's
+  times are known (above; none for 3 s: one line, `no GPU times`). A frame that is catching up moves nothing.
 - When the display's queue is full, moving earlier does not move the queue call. The lock sees that (its distance from the limiter grows by
   as much), goes the other way, which empties the queue, and stops, with one line, if that does not help.
 - A display at 59.94 Hz (some TVs) is within the 0.3%: the game then runs 0.1% slower, at the display's pace.
-- Whether the frames are held is measured, not assumed: they are not once most of about half a second's queue calls came more than 1.5 ms from the
-  place, and are again once under a quarter do. A single slow frame changes nothing. Then the label of `alt` says `Frame timing: NOT HELD`
+- Whether the frames are held is measured, not assumed: they are not once most of about half a second's queue calls, each with the average time to
+  the GPU's end, came more than 3 ms from the place, and are again once under a quarter do. A single slow frame changes nothing. Then the label of `alt` says `Frame timing: NOT HELD`
   (`OFF`: nothing can be held at all), and the windows' tag is `none`.
-- ff7.log: `[pace] FF7_PACE=alt: from here LOCK` (or `EDGE ...`) at each turn; for each turn or new start `[pace] in place: LOCK: the last 60 queue
-  calls came 4.0 ms after a refresh (3.7 to 4.3), 12.7 before the next`, or after 3 s `[pace] LOCK is not held: the last 60 queue calls came 9.0 ms after a
-  refresh (8.8 to 9.2), not 4.0; 0 of them within 1.5 ms of it`. The numbers are measured. 60 lines of each kind in a run.
+- ff7.log: `[pace] FF7_PACE=alt: from here LOCK` (or `EDGE ...`) at each turn; for each turn or new start `[pace] in place: LOCK: GPU done 6.0 ms
+  after a refresh (5.7 to 6.3, by the last 60 queue calls and the 12.3 ms it takes from there)`, or after 3 s `[pace] LOCK is not held: GPU done 11.0 ms after a refresh
+  (10.8 to 11.2, by ...), not 6.0; 0 of them within 3.0 ms of it`; and with FF7_PERF=1, when a turn is over, `[pace] LOCK over: 540 pictures, 0 repeats, 0 lost; GPU done
+  6.2 ms after a refresh (2.9 to 12.1)`, from the pictures' own times (below 0: before a refresh). 60 lines of each kind in a run.
 - In nx.log the windows' frame line ends in `| pace lock|edge|none|mixed`. A turn's first second is neither counted nor tagged, and the frame that a
   jump makes longer is no repeat: it is left out of the count. `tools/nx/perf_report.py` sets the two turns side by side and leaves out the
   windows with `none` and `mixed`, with their number.
-- Tests: `tests/nx/test_pace.c` (every start, slow frames, stops, other rates, 30 and 15 FPS, a queue call that does not follow, also in turns, and a model of
-  the way to the screen in which late frames are delayed or replaced: without the lock some phases repeat pictures for minutes, with it none).
+- Tests: `tests/nx/test_pace.c` (every start, slow frames, stops, other rates, 30 and 15 FPS, a queue call that does not follow, also in turns), and in a model of
+  the way to the screen (`tests/nx/screen_model.h`: the compositor takes one picture a refresh, 10 to 14 ms after it; a late one is replaced). With Q-S1c-20's GPU
+  times Task 37's lock repeats 3 to 5 pictures in 5 s of `LOCK` there and none in the first `LOCK` after HOME, as the tester saw; this one repeats none at the usual
+  view, in fields, in battles whose clock changes and after steps of 5 ms, and about one per run of GPU frames over 16.7 ms at the horizon.
   On the Mac nothing sets the knob.
 
 A field's background tiles in native code (`FF7_FIELD_NATIVE`, S1c Task 34, `src/host/ff7_field_native.c`). Each frame the PC

@@ -1,0 +1,74 @@
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index 6c8c151a7..5798697fc 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -54,6 +54,12 @@ extern "C" { int bgfx_nx_gl_upload_flush = 0; }
+ // on the render thread right after each eglSwapBuffers, whose last act is to hand the frame to the display's queue. The host
+ // sets it once, before the game thread starts, and stamps the time there. No other renderer reads it.
+ extern "C" { void (*bgfx_nx_queued)(void) = NULL; }
++// ff7-recomp-nx nx-0012 (FF7_PERF, FF7_PACE, Switch 1's OpenGL ES): when the GPU was done with a frame. The renderer sets
++// bgfx_nx_gl_frame at the start of each submit to that frame's number (render thread: the host reads it in bgfx_nx_queued, for
++// the frame it queues). bgfx_nx_gpu_done, when non-NULL: called on the render thread for each result of the whole-frame timer
++// query that bgfx issues and polls in any case, some frames later and in order: the frame's number and the GPU's own time stamps
++// (GL_TIMESTAMP results, 614.4 MHz) at its begin and end. The host sets it once, before the game thread starts.
++extern "C" { uint32_t bgfx_nx_gl_frame = 0; void (*bgfx_nx_gpu_done)(uint32_t _frame, uint64_t _begin, uint64_t _end) = NULL; }
+ // ff7-recomp-nx nx-0006: the frame number the last Context::frame returned (the API thread writes it; the host reads it
+ // on that thread right after bgfx::frame). The render thread's submit event (4) carries the same number for the frame
+ // it renders, and each resource command is timed by type (20/21, a: its CommandBuffer::Enum), so the host can pair a
+diff --git a/src/renderer_gl.cpp b/src/renderer_gl.cpp
+index 6ed8bd7d8..b21d2a112 100644
+--- a/src/renderer_gl.cpp
++++ b/src/renderer_gl.cpp
+@@ -30,6 +30,8 @@ extern "C" int bgfx_nx_gl_tring;
+ extern "C" int bgfx_nx_gl_upload_flush;
+ // ff7-recomp-nx nx-0011 (FF7_PERF, FF7_PACE): non-NULL, called right after each eglSwapBuffers.
+ extern "C" void (*bgfx_nx_queued)(void);
++// ff7-recomp-nx nx-0012 (FF7_PERF, FF7_PACE): the number of the frame being submitted (render thread only).
++extern "C" uint32_t bgfx_nx_gl_frame;
+ #endif // BX_PLATFORM_NX
+ 
+ namespace bgfx { namespace gl
+@@ -9393,6 +9395,10 @@ namespace bgfx { namespace gl
+ 
+ 		BGFX_GL_PROFILER_BEGIN_LITERAL("rendererSubmit", kColorView);
+ 
++#if BX_PLATFORM_NX
++		bgfx_nx_gl_frame = _render->m_frameNum;   // ff7-recomp-nx nx-0012
++#endif // BX_PLATFORM_NX
++
+ 		if (0 != m_vao)
+ 		{
+ 			GL_CHECK(glBindVertexArray(m_vao) );
+diff --git a/src/renderer_gl.h b/src/renderer_gl.h
+index 41b2e637a..96b7a3191 100644
+--- a/src/renderer_gl.h
++++ b/src/renderer_gl.h
+@@ -1234,6 +1234,11 @@ typedef double GLdouble;
+ #	define glDepthRange glDepthRangef
+ #endif // !BGFX_CONFIG_RENDERER_OPENGL
+ 
++#if BX_PLATFORM_NX
++// ff7-recomp-nx nx-0012 (bgfx.cpp): non-NULL, called with each result of the whole-frame timer query.
++extern "C" void (*bgfx_nx_gpu_done)(uint32_t _frame, uint64_t _begin, uint64_t _end);
++#endif // BX_PLATFORM_NX
++
+ namespace bgfx
+ {
+ 	class UniformBuffer;
+@@ -1899,6 +1904,16 @@ namespace bgfx { namespace gl
+ 						, &result.m_end
+ 						) );
+ 
++#if BX_PLATFORM_NX
++					// ff7-recomp-nx nx-0012: the frame's own query, not a view's
++					void (*nxGpuDone)(uint32_t, uint64_t, uint64_t) = __atomic_load_n(&bgfx_nx_gpu_done, __ATOMIC_ACQUIRE);
++					if (NULL != nxGpuDone
++					&&  BGFX_CONFIG_MAX_VIEWS == query.m_resultIdx)
++					{
++						nxGpuDone(query.m_frameNum, result.m_begin, result.m_end);
++					}
++#endif // BX_PLATFORM_NX
++
+ 					return true;
+ 				}
+ 			}

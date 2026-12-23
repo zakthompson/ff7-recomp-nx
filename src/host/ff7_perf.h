@@ -155,6 +155,11 @@ void ff7r_perf_native(int state);
 /* FF7_PACE (ff7_pace.c): which turn held this frame's distance from the display's refreshes, or that none did (nx_perf.h's NX_PERF_PACE_*). On
  * the window's frame line as "pace". */
 void ff7r_perf_pace(int turn);
+/* A picture whose refresh is known now, of the game's mode then (ff7_shown.c). On the window's frame line as "shown". */
+struct nx_perf_picture;
+void ff7r_perf_shown(int mode, const struct nx_perf_picture *p);
+/* The 5 s windows logged so far: the next one is this one's. */
+unsigned ff7r_perf_windows(void);
 /* A drawn frame's lit draws (FFNx nx-0028, FF7_LIGHT_LEAN): the set in use (1: the lean one), those through the lean and
  * FFNx's full program, half the side of the light's box. On the window's frame line as "lit". */
 void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box);
@@ -213,7 +218,7 @@ enum {
     FF7R_PERF_RT_PROG_BEGIN, FF7R_PERF_RT_PROG_END,
     FF7R_PERF_RT_SWAP_BEGIN, FF7R_PERF_RT_SWAP_END,       /* eglSwapBuffers; the end is also a present (its interval); a (end,
                                                              nx-0011): 1 the GPU was done with the frame before, 2 it was not,
-                                                             0 not known */
+                                                             0 not known (not read: ff7_shown.c has the GPU's own times) */
     FF7R_PERF_RT_FINISH_BEGIN, FF7R_PERF_RT_FINISH_END,   /* the glFinish after the swap (about 0 when skipped) */
     FF7R_PERF_RT_PAIRS,
     FF7R_PERF_RT_GPU_RATE_POINT = FF7R_PERF_RT_PAIRS,     /* GL_TIMESTAMP now (a: low, b: high 32 bits), the CPU's stamp

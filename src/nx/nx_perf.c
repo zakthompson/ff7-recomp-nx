@@ -1,10 +1,13 @@
 /* nx_perf.c - see nx_perf.h. Pure: no platform headers. */
 #include "nx_perf.h"
 #include <inttypes.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <string.h>
+
+#define TURN 6.283185307179586   /* a circle */
 
 void nx_perf_reset(nx_perf *p) { memset(p, 0, sizeof *p); }
 
@@ -101,17 +104,21 @@ void nx_perf_field_model(nx_perf_mode *m, uint64_t us, uint32_t parts, uint64_t 
     m->draw_us += draw_us;
 }
 
-void nx_perf_refresh_add(nx_perf_mode *m, const nx_perf_refresh *r)
+void nx_perf_shown_add(nx_perf_mode *m, const nx_perf_picture *p)
 {
-    nx_perf_refresh *t = &m->refresh;
-    const uint32_t had = t->ok + t->repeat + t->dbl, more = r->ok + r->repeat + r->dbl;
-    if (more && (!had || r->margin_min_us < t->margin_min_us)) t->margin_min_us = r->margin_min_us;
-    t->ok += r->ok;
-    t->repeat += r->repeat;
-    t->dbl += r->dbl;
-    t->gpu_late += r->gpu_late;
-    t->gpu_known += r->gpu_known;
-    t->margin_us += r->margin_us;
+    nx_perf_shown *t = &m->shown;
+    const int first = !(t->ok + t->repeat + t->lost);
+    if (first || p->room < t->room_min) t->room_min = p->room;
+    if (first || p->early < t->early_min) t->early_min = p->early;
+    *(p->what == NX_PERF_SHOWN_OK ? &t->ok : p->what == NX_PERF_SHOWN_REPEAT ? &t->repeat : &t->lost) += 1;
+    t->two += p->two != 0;
+    t->gpu_late += p->gpu_late != 0;
+    t->room += p->room;
+    t->early += p->early;
+    t->start += p->start;
+    t->queue_x += cos(p->queue / p->refresh * TURN);
+    t->queue_y += sin(p->queue / p->refresh * TURN);
+    t->refresh = p->refresh;
 }
 
 void nx_perf_undrawn_work(nx_perf_mode *m, uint64_t us)
@@ -231,12 +238,13 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
     } else {
         outf(&o, " | present -");
     }
-    const nx_perf_refresh *rf = &m->refresh;
-    const uint32_t queued = rf->ok + rf->repeat + rf->dbl;
-    if (queued) {
-        outf(&o, " | refresh ok %u repeat %u double %u margin %.1f/%.1f", (unsigned)rf->ok, (unsigned)rf->repeat, (unsigned)rf->dbl,
-             ms(rf->margin_us / queued), ms(rf->margin_min_us));
-        if (rf->gpu_known) outf(&o, " gpu late %u", (unsigned)rf->gpu_late);
+    const nx_perf_shown *sh = &m->shown;
+    const uint32_t shown = sh->ok + sh->repeat + sh->lost;
+    if (shown) {
+        const double at = atan2(sh->queue_y, sh->queue_x) / TURN * sh->refresh;
+        outf(&o, " | shown ok %u repeat %u lost %u room %.1f/%.1f early %.1f/%.1f queue %.1f start %.1f two %u gpu late %u", (unsigned)sh->ok,
+             (unsigned)sh->repeat, (unsigned)sh->lost, sh->room / shown, sh->room_min, sh->early / shown, sh->early_min,
+             at < 0 ? at + sh->refresh : at, sh->start / shown, (unsigned)sh->two, (unsigned)sh->gpu_late);
     }
     if (m->wmesh_n)
         outf(&o, " | wmesh kept %u shadow %u of %u draws %u+%u", (unsigned)(m->wmesh_kept / m->wmesh_n),

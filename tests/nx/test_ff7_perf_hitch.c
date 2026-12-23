@@ -8,6 +8,7 @@
 #include "ff7_perf.h"
 #include "ff7_path_index.h"
 #include "ff7_refresh.h"
+#include "ff7_shown.h"
 #include <stdio.h>
 #include <sys/stat.h>
 #include <stdlib.h>
@@ -336,37 +337,51 @@ int main(void)
         CHECK(HAS(w, "mode 0 n 2 undrawn 3 | work "));
         CHECK(HAS(w, "| field tiles 300 0.4 models 0/1 0.4 draw 0.4 undrawn 6.3 | native on\n"));   /* over 5 game frames */
     }
-    /* S1c Task 37: the refresh each queue call falls in, from the render thread's stamp, the pump's clock and the limiter's pace.
-     * 100 frames of 60 FPS, their queue calls 4 ms after a refresh; one is late by 13 ms. The swap's end says if the GPU was late */
+    /* S1c Tasks 37 and 38, from end to end without FF7_PACE: bgfx's two calls, the pump's two clocks, the limiter's pace. 100 frames of 60
+     * FPS, queued 4 ms after a refresh, the GPU done 9 ms later; one takes 8 ms more, and the results come two frames late */
     {
         static char w[16384];
         const double f = 1000.0 / 60.0;
+        const uint64_t gpu0 = 1ull << 50;
         t += 1000;
-        ff7_rf_clock k = { FF7_RF_GOOD, 0, (uint64_t)(t * 1e6), f * 1e6 };
-        for (int on = 0; on < 2; on++) {                 /* without a clock nothing is counted, and nothing said */
+        const double t0 = t;
+        uint32_t n = 0;
+        double ends[8] = { 0 };
+        for (int on = 0; on < 3; on++) {                 /* without a clock nothing is counted, and nothing said; nor without the GPU's */
+            const ff7_rf_clock k = { FF7_RF_GOOD, 0, (uint64_t)(t0 * 1e6), f * 1e6 };
+            const ff7_rf_gpu g = { FF7_RF_GPU_READ, (uint64_t)(t0 * 1e6), gpu0 };
             if (on) ff7r_refresh_put(&k);
+            if (on == 2) ff7r_gpu_clock_put(&g);
             at_ms(t); ff7r_perf_frame(2, g_now, 0, 0);
             ff7r_perf_window_text(w, sizeof w);
-            for (int i = 0; i < 102; i++) {
-                at_ms(t + 0.5); ff7r_refresh_pace(1);
+            CHECK(!HAS(w, "shown"));
+            for (int i = 0; i < 102; i++, n++) {
+                at_ms(t + 0.2); ff7r_shown_pictures();
+                at_ms(t + 0.5); ff7r_refresh_pace(1, 0);
                 at_ms(t + 1); ff7r_perf_frame(2, g_now, 0, 0);
+                if (n >= 2) ff7r_gpu_done(n - 2, gpu0 + (uint64_t)((ends[(n - 2) % 8] - 9.3 - t0) * 32e6), gpu0 + (uint64_t)((ends[(n - 2) % 8] - t0) * 32e6));
                 ff7r_perf_bgfx_event(FF7R_PERF_RT_SWAP_BEGIN, 0, 0);
-                at_ms(t + 4 + (i == 50 ? 13 : 0)); ff7r_queue_stamp();
-                ff7r_perf_bgfx_event(FF7R_PERF_RT_SWAP_END, i == 51 ? 2 : 1, 0);
+                at_ms(t + 4); ff7r_queue_stamp(n, i == 70);
+                ff7r_perf_bgfx_event(FF7R_PERF_RT_SWAP_END, 1, 0);
+                ends[n % 8] = t + 13 + (i == 50 ? 8 : 0);
                 t += f;
             }
-            CHECK(ff7r_perf_window_text(w, sizeof w) > 0);
-            if (!on) CHECK(!HAS(w, "refresh"));
+            const unsigned before = ff7r_perf_windows();
+            CHECK(ff7r_perf_window_text(w, sizeof w) > 0 && ff7r_perf_windows() == before + 1);
+            if (on < 2) CHECK(!HAS(w, "shown"));
         }
-        CHECK(HAS(w, "| refresh ok 98 repeat 1 double 1 margin 12.7/12.7 gpu late 1\n"));
+        /* all but the first two; the two results still out stand against the second round's last two */
+        CHECK(HAS(w, "| shown ok 98 repeat 1 lost 1 room 3.8/3.7 early 12.9/4.3 queue 4.0 start -0.2 two 1 gpu late 1\n"));
         /* frames without the limiter (the quick menu holds the game): not counted */
-        for (int i = 0; i < 20; i++, t += f) {
+        ff7r_shown_pictures();
+        ff7r_perf_window_text(w, sizeof w);
+        for (int i = 0; i < 20; i++, t += f, n++) {
             at_ms(t + 1); ff7r_perf_frame(2, g_now, 0, 0);
-            ff7r_perf_bgfx_event(FF7R_PERF_RT_SWAP_BEGIN, 0, 0);
-            at_ms(t + 4); ff7r_queue_stamp();
-            ff7r_perf_bgfx_event(FF7R_PERF_RT_SWAP_END, 1, 0);
+            ff7r_gpu_done(n - 2, 1, 2);
+            at_ms(t + 4); ff7r_queue_stamp(n, 0);
+            ff7r_shown_pictures();
         }
-        CHECK(ff7r_perf_window_text(w, sizeof w) > 0 && !HAS(w, "refresh"));
+        CHECK(ff7r_perf_window_text(w, sizeof w) > 0 && !HAS(w, "shown"));
     }
     ff7_pathindex_init(0, pi_root, NULL);
     const char *const made[] = { "l", "f", "a" };

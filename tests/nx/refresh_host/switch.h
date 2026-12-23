@@ -50,6 +50,12 @@ Result eventWait(Event *e, u64 ns);
 void eventClose(Event *e);
 AppletOperationMode appletGetOperationMode(void);
 AppletFocusState appletGetFocusState(void);
+/* the game's window: its flag is eglSwapBuffers' (libnx reads it out of the structure) */
+typedef struct { bool consumer_running_behind; } NWindow;
+NWindow *nwindowGetDefault(void);
+static inline bool nwindowIsConsumerRunningBehind(NWindow *nw) { return nw->consumer_running_behind; }
+/* the GPU's counter; the driver's own opening and closing of it must not be called */
+Result nvGpuGetTimestamp(u64 *ts);
 u64 armGetSystemTick(void);
 u64 armGetSystemTickFreq(void);
 #endif

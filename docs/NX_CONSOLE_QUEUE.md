@@ -1827,6 +1827,66 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
   again when a stretch comes back. `LOCK` with repeats in the log: 4 ms is the wrong place (try 3 to 6), or the samples are late: compare
   `samples within`, `margin` and `rt submit`.
 
+### Q-S1c-21: skips: the frames held by when the GPU is done (Task 38; lighting on; FF7_PERF=1; one boot of its own, about 6 minutes)
+
+Status: **open** (queued 2026-12-23).
+
+Why: in Q-S1c-20 the picture skipped in `LOCK` and never in `EDGE`. What counts is when the GPU is done with a frame, 11 to 13 ms after it was handed
+over: `LOCK` had put that right before a refresh. Now `LOCK` means that the GPU is done 6 ms after a refresh, `EDGE` that it is done right at one, on
+purpose. If that is right, it is the other way round this time: `EDGE` skips, `LOCK` does not. The log now counts what is seen, by the GPU's own times.
+- **Build (Claude, at queue time; heavy, run it alone):** as Q-S1c-17's build line, from a fresh Switch 1 kit made at or after the
+  Task 38 commits (the same `--out build/q-switch1`: the lift is reused). No shader and no other card file changed for this task.
+- **Card (Claude, over FTP):** as Q-S1c-17's card step (the world map save in slot 2, the logs moved aside, the copies kept).
+  `config/env.txt`: `FF7_PERF=1`, `FF7_PACE=alt` and `FF7_FREEZE_WATCH=0` (no thread is paused while the timing is judged); no other
+  `FF7_*` test line.
+- **The tester's steps.** No save state on the map, no saving over a slot, no docking. Advanced lighting on, the external world mesh mod on, as in
+  Q-S1c-20.
+
+  **What the screen shows.** Top left a small label, `Frame timing: LOCK` or `Frame timing: EDGE`. It changes by itself every 10 seconds. That is the
+  test, not a fault; at the change one frame is a little longer, so do not count the first second after it. `Frame timing: OFF` in the first
+  seconds after the start is fine: wait on the map until it is gone. If it is still there after a minute, write it down, skip steps 2
+  to 6 and go to step 7: the test can say nothing then. `Frame timing: NOT HELD` means that the turn did not get the frames to its place: what the
+  picture does then says nothing about either turn. A short one, also after HOME, is no harm; say about how often it is there. At a change of place the
+  screen goes black, or the old picture stands still, for up to a few seconds: leave the console alone then. HOME is safe while the
+  player can walk, not on a black screen, during a load, or in the battle and at its start and end.
+
+  In every step say in which turns it skips: `EDGE` only, `LOCK` only, both, none; and in how many of them, roughly.
+  1. Continue, **slot 2**, OK (A) until the player can move, walk **down** first.
+  2. Stand still, tilt the camera up to the horizon, and turn it in circles for **two minutes**, evenly, as in Q-S1c-20.
+  3. Walk about for **one minute** and swing the camera to and fro as in normal play. If a battle comes, that is step 5.
+  4. On the map, no battle: press HOME, wait 10 seconds, go back into the game. Turn the camera at the horizon in circles for **one minute**.
+  5. **One battle.** Take your time, about a minute, so that both turns come two or three times.
+  6. Into the town (Kalm), **at its entrance only:** further in, the story of this save starts and does not let the player out. No houses. Walk to and
+     fro at the entrance for **one minute**. Then leave the town.
+  7. Quit to launcher from the map, Exit, ftpd, "done".
+- **What Claude reads** (strings checked against `src/nx/nx_refresh.c`, `src/host/ff7_pace.c`, `src/host/ff7_shown.c`, `src/nx/nx_perf.c` and
+  `tools/nx/perf_report.py` on 2026-12-23):
+  - nx.log, once at the start: `nx: pace: FF7_PACE=alt: the frame limiter holds the frames so that the GPU is done 6 ms after a refresh (LOCK) or right at
+    one, on purpose (EDGE), in turns of 10 s, the one in use named on the screen`; then as in Q-S1c-20 `nx: refresh: the display's event through a vi session of its
+    own (vi:u), display id <n>` and the rate, 60.000 Hz.
+  - Right after the first rate, new: `nx: refresh: the GPU's counter: read in <n> ms`. It says that the GPU's own times are used. Write the number to `docs/NX_NOTES.md`.
+    Instead `the GPU's counter: nvGpuGetTimestamp failed (rc 0x<n>, ...): the GPU's end is worked out from the queue calls, to about 0.5 ms`, or `the best of 3
+    readings took <n> ms, more than 0.1: ...`: the test still counts, but the numbers are 0.5 ms exact. Not expected: `<n> ms off the reading before` in
+    steady play (after HOME it may come once): the two counters would not run 32 to 1, and nothing here could be believed.
+  - ff7.log, not expected: `[pace] no GPU times (<n> of the 8 it takes): ...` (nothing is held, the label says `OFF`), `[pace] the GPU's times do not fit the reading
+    of its counter ...`, `[pace] catch-up is off ...`.
+  - ff7.log, for each turn: `[pace] in place: LOCK: GPU done 6.0 ms after a refresh (<n> to <n>, by the last 60 queue calls and the <n> ms it takes from there)`, `EDGE` about
+    0.0; or `[pace] EDGE is not held: ...`. When it is over, `[pace] LOCK over: 540 pictures, <n> repeats, <n> lost; GPU done <n> ms after a refresh (<n> to <n>)`.
+    The model expects per turn at the horizon about 1 repeat in `LOCK` and 13-19 in `EDGE`, in battle 0 and 16-25, in the town 0 and 9-15.
+  - ff7.log, for each repeat (60 in the run, at most 20 of them of `EDGE`): `[pace] repeat: LOCK 4.3 s, mode 2 43.2 s, log window 23: queue call <n> ms after a refresh, GPU done
+    <n> after the same one (<n> ms of work), none waiting before it`. "GPU done" over 16.7 with more than 16.7 ms of work: a long GPU frame, which no
+    place helps. A queue call over about 10-16 ms after a refresh: the picture may have had a refresh more than the count knows of, so that repeat may not have been seen.
+  - The `nx: perf: mode <n>` lines: `| shown ok <n> repeat <n> lost <n> room <avg>/<min> early <avg>/<min> queue <avg> start <avg> two <n> gpu late <n>` and at the end
+    `| pace lock|edge|none|mixed`. `lock`: `early` about 6, `room` about 10.7. `start` about -0.3 (a lower one: the driver sent the frame earlier). A large `two` in an `edge`
+    window: a picture in reserve, which makes an `EDGE` turn smooth.
+  - `tools/nx/perf_report.py logs/nx.log` ends in `frame timing in turns (FF7_PACE)`: per mode, the two turns side by side.
+  - The way out: `nx: refresh: the display's event closed, and its vi session (CloseDisplay rc 0x0)`, then the teardown lines as on earlier cards. No new
+    `atmosphere/crash_reports/` entry.
+- **After the boot (Claude):** put back `config/env.txt` and the card's `save00.ff7`.
+- **Pass / how to read it:** skips in `EDGE` only, and at most 3 repeats a minute counted in `LOCK`: `FF7_PACE=1` becomes Switch 1's default. Skips in `EDGE` only,
+  but more counted in `LOCK`: the same default, and one picture in reserve is the next task. Skips in both: the default stays 0; read the repeat lines
+  of the `LOCK` turns first. Skips in neither: compare `two` and the counted repeats of the `EDGE` turns; if they were counted and not seen, the count is wrong.
+
 ### Q-S1-5: the borealis launcher on Switch 1 (deko3d), dock changes, HOME, Play and both exits
 
 Status: **open** (queued 2026-12-17, S1b Task 3). **Preconditions:** Q-S1-3 has passed (the game reaches the title
