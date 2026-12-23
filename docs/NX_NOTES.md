@@ -880,8 +880,8 @@ bones and parts go through four small functions of the engine, all x87 code, hun
 - `0x66CC3B`, a 4x3 product; `0x66C56E`, a 3x3 one; `0x67A5AF`, a part's light matrix; `0x683B33`, a bone's matrix from its three
   angles (with the products, the unit matrix and the turns about x, y and z inside it; sine and cosine are the same C library's).
 - The lift's arithmetic, in its order, with no fused multiply-add; memory, registers, flags, the x87 stack and each function's own dead
-  stack are left as the lifted functions leave them. A result laid exactly over an input is made in the game's order; one over a part of an
-  input, or in the stack in use, goes to the lifted function, with one line. Of two different not-a-numbers in one sum either may be kept.
+  stack are left as the lifted functions leave them. A product laid exactly over an input is made in the game's order; one over a part of an
+  input, any overlap in `0x67A5AF`, or a result in the stack in use goes to the lifted function, with one line. Of two different not-a-numbers in one sum either may be kept.
 - `0x66C56E` read the clock twice a call, for a profile nobody reads: the readings stay in its own frame, the difference comes back in
   `edx:eax`, and no caller, nor any caller of theirs that gets the registers unchanged, reads `eax` or `edx` before writing it
   (followed through all 65 calls in the lifted code). These reads are left out; `eax` and `edx` are 0. FFNx's own clock function also
