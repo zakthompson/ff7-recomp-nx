@@ -12,9 +12,10 @@ extern "C" {
 void nx_refresh_setup(void);
 /* nx_main's pump, every 10 ms, on the main thread: from the first drawn frame on, a wait for one refresh when one is due (20 ms at
  * most, under 0.1 s in 5 s; no other thread waits for it). After HOME, sleep, a dock change or a second without the pump it
- * begins anew. exiting (the game's teardown has begun): the event's handle is closed. */
+ * begins anew. exiting (the game's teardown has begun): nx_refresh_close. */
 void nx_refresh_pump(int exiting);
-/* nx_main, before exit() and before main returns: the handle closed if the pump did not see the teardown. */
+/* nx_main, on every way out (before exit() and nx_fatal, before main returns, before svcExitProcess): the event and the vi session it
+ * came through are closed, if the pump did not see the teardown. Once; nothing is opened after it. */
 void nx_refresh_close(void);
 
 #ifdef __cplusplus

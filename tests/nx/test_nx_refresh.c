@@ -1,6 +1,7 @@
-/* src/nx/nx_refresh.c on the host (tests/nx/refresh_host for libnx): the pump against a made-up display and console. Its
- * vi reference is given back, the display it opened (by its id very likely the game window's) is never closed, the event's handle
- * is; nothing runs without the setting, HOME, a dock change and a stop begin anew, failures are said once. */
+/* src/nx/nx_refresh.c on the host (tests/nx/refresh_host for libnx): the pump against a made-up display, console and vi service. The
+ * event comes through a vi session of its own, or else through the window's; what it opened there is closed once, in order, and libnx's
+ * shared session and display are never opened or closed; nothing runs without the setting, HOME, a dock change and a stop begin
+ * anew, failures are said once. */
 #include "nx_refresh.h"
 #include "ff7_pace.h"
 #include "ff7_perf.h"
@@ -18,8 +19,14 @@ static int g_checks;
 #define MS(n) ((n) * FREQ / 1000.0)
 
 static double g_t = 1e9, g_hz = 60.0, g_phase = 1234;
-static int g_silent, g_docked, g_focus = AppletFocusState_InFocus, g_vsync_rc;
-static int g_vi = 1, g_opens, g_closes, g_events, g_waits, g_calls;   /* g_vi: 1 is the default window's, from before main */
+static int g_silent, g_docked, g_focus = AppletFocusState_InFocus;
+static int g_events, g_waits, g_calls;                      /* events open; waits; calls of vi and sm */
+/* the vi service: what it refuses (an rc, 0: nothing), and what is open there */
+static Result g_no_u, g_no_s, g_no_session, g_no_display, g_no_event, g_no_window_event;
+static int g_roots, g_sessions, g_displays;
+static char g_order[16];                                    /* what was closed, in order: Event, Display, Session */
+static long long g_window_asked = -1;                       /* the display id the window's session was asked for */
+enum { ROOT_U = 0x10, ROOT_S, SESSION, OWN_EVENT = 7, WINDOW_EVENT = 9, DISPLAY_ID = 3 };
 static char g_log[16384];
 int g_ff7_perf_on;
 void (*bgfx_nx_queued)(void);
@@ -35,29 +42,85 @@ void nx_logf(const char *fmt, ...)
 }
 uint64_t ff7r_perf_ticks(void) { return (uint64_t)g_t; }
 int ff7r_perf_requested(void) { const char *e = getenv("FF7_PERF"); return e && e[0] == '1'; }
-Result viInitialize(ViServiceType t) { (void)t; g_calls++; g_vi++; return 0; }
-void viExit(void) { if (--g_vi < 1) abort(); }   /* the last one would end the window's session */
-Result viOpenDefaultDisplay(ViDisplay *d) { d->open = 1; g_opens++; return 0; }
-Result viCloseDisplay(ViDisplay *d) { d->open = 0; g_closes++; return 0; }
+/* the window's session is libnx's: its count and its display are not ours to touch */
+Result viInitialize(ViServiceType t) { (void)t; abort(); }
+void viExit(void) { abort(); }
+Result viOpenDisplay(const char *n, ViDisplay *d) { (void)n; (void)d; abort(); }
+Result viOpenDefaultDisplay(ViDisplay *d) { (void)d; abort(); }
+Result viCloseDisplay(ViDisplay *d) { (void)d; abort(); }
 Result viGetDisplayVsyncEvent(ViDisplay *d, Event *e)
 {
-    if (!d->open || g_vi < 2) abort();
-    if (g_vsync_rc) return (Result)g_vsync_rc;
-    e->handle = 7;
+    if (!d->initialized || g_window_asked >= 0) abort();
+    g_calls++;
+    g_window_asked = (long long)d->display_id;
+    if (g_no_window_event) return g_no_window_event;
+    e->handle = WINDOW_EVENT;
     g_events++;
     return 0;
 }
-Result eventClear(Event *e) { if (e->handle != 7) abort(); return 0; }
+Result smGetService(Service *s, const char *name)
+{
+    g_calls++;
+    const int u = !strcmp(name, "vi:u");
+    if (!u && strcmp(name, "vi:s")) abort();
+    if (u ? g_no_u : g_no_s) return u ? g_no_u : g_no_s;
+    s->session = u ? ROOT_U : ROOT_S;
+    g_roots++;
+    return 0;
+}
+void serviceClose(Service *s)
+{
+    if (s->session == ROOT_U || s->session == ROOT_S) g_roots--;
+    else if (s->session == SESSION) { g_sessions--; strcat(g_order, "S"); }
+    else abort();                                           /* never opened, or closed already */
+    s->session = 0;
+}
+Result serviceDispatchImpl(Service *s, u32 cmd, const void *in, u32 in_size, void *out, u32 out_size, SfDispatchParams p)
+{
+    g_calls++;
+    if (s->session == ROOT_U || s->session == ROOT_S) {     /* GetDisplayService */
+        const u32 kind = s->session == ROOT_U ? 0 : 1;
+        if (cmd != kind || in_size != 4 || memcmp(in, &kind, 4) || p.out_num_objects != 1 || !p.out_objects) abort();
+        if (g_no_session) return g_no_session;
+        p.out_objects->session = SESSION;
+        g_sessions++;
+        return 0;
+    }
+    if (s->session != SESSION || !g_sessions) abort();
+    const u64 id = DISPLAY_ID;
+    if (cmd == 1010) {                                      /* OpenDisplay */
+        static const char name[0x40] = "Default";
+        if (in_size != 0x40 || memcmp(in, name, 0x40) || out_size != 8) abort();
+        if (g_no_display) return g_no_display;
+        memcpy(out, &id, 8);
+        g_displays++;
+        return 0;
+    }
+    if (in_size != 8 || memcmp(in, &id, 8) || !g_displays) abort();
+    if (cmd == 1020) { g_displays--; strcat(g_order, "D"); return 0; }   /* CloseDisplay */
+    if (cmd != 5202 || p.out_handle_attrs.attr0 != SfOutHandleAttr_HipcCopy) abort();   /* GetDisplayVsyncEvent */
+    if (g_no_event) return g_no_event;
+    *p.out_handles = OWN_EVENT;
+    return 0;
+}
+void eventLoadRemote(Event *e, Handle handle, bool autoclear)
+{
+    if (handle != OWN_EVENT || !autoclear) abort();
+    e->handle = (int)handle;
+    g_events++;
+}
+static int open_event(const Event *e) { return (e->handle == OWN_EVENT && g_sessions == 1 && g_displays == 1) || e->handle == WINDOW_EVENT; }
+Result eventClear(Event *e) { if (!open_event(e)) abort(); return 0; }
 Result eventWait(Event *e, u64 ns)
 {
-    if (e->handle != 7) abort();
+    if (!open_event(e)) abort();
     g_waits++;
     const double p = FREQ / g_hz, next = g_phase + ceil((g_t - g_phase) / p) * p, end = g_t + ns * FREQ / 1e9;
     if (g_silent || next > end) { g_t = end; return 0xEA01; }
     g_t = next;
     return 0;
 }
-void eventClose(Event *e) { if (e->handle != 7) abort(); e->handle = 0; g_events--; }
+void eventClose(Event *e) { if (!open_event(e)) abort(); e->handle = 0; g_events--; strcat(g_order, "E"); }
 AppletOperationMode appletGetOperationMode(void) { return g_docked ? AppletOperationMode_Console : AppletOperationMode_Handheld; }
 AppletFocusState appletGetFocusState(void) { return (AppletFocusState)g_focus; }
 u64 armGetSystemTick(void) { return (u64)g_t; }
@@ -66,6 +129,10 @@ u64 armGetSystemTickFreq(void) { return (u64)FREQ; }
 static void pump(double ms) { for (const double end = g_t + MS(ms); g_t < end; g_t += MS(10)) nx_refresh_pump(0); }
 static int state(void) { ff7_rf_clock k; ff7r_refresh_get(&k); return k.state; }
 static int said(const char *what) { int n = 0; for (const char *p = g_log; (p = strstr(p, what)); p++) n++; return n; }
+
+#define OWN "the display's event through a vi session of its own"
+#define WINDOW "the display's event through the window's session"
+static int nothing_open(void) { return !g_events && !g_roots && !g_sessions && !g_displays; }
 
 int main(int argc, char **argv)
 {
@@ -90,9 +157,9 @@ int main(int argc, char **argv)
         CHECK(said("nx: pace: FF7_PACE=alt: the frame limiter holds the frames 4 ms after a refresh (LOCK) and 1 ms before one, on purpose (EDGE), "
                    "in turns of 10 s, the one in use named on the screen\n") == 1, "said");
         pump(500);
-        CHECK(state() == FF7_RF_GOOD && g_events == 1, "found");
+        CHECK(state() == FF7_RF_GOOD && g_events == 1 && said(OWN " (vi:u), display id 3") == 1, "found");
         nx_refresh_pump(1);
-        CHECK(!g_events && g_vi == 1 && !g_closes && state() == FF7_RF_FAILED, "the event closed, the display not");
+        CHECK(nothing_open() && !strcmp(g_order, "EDS") && state() == FF7_RF_FAILED, "closed: %s", g_order);
         printf("test_nx_refresh pace: ok\n");
         return 0;
     }
@@ -104,33 +171,70 @@ int main(int argc, char **argv)
     CHECK(!g_calls, "nothing before the first frame");
     g_ff7_perf_on = 1;
     bgfx_nx_queued();
-    if (!strcmp(how, "refused")) {
-        g_vsync_rc = 0x1234;
-        pump(20000);
-        CHECK(g_calls == 1 && g_vi == 1 && g_opens == 1 && !g_closes && !g_events && !g_waits && state() == FF7_RF_FAILED, "refused once");
-        CHECK(said("viGetDisplayVsyncEvent failed (rc 0x1234)") == 1, "and said");
+    if (!strcmp(how, "system")) {   /* no vi:u: once more with vi:s */
+        g_no_u = 0xE15;             /* sm's 2021-0007 */
+        pump(1000);
+        CHECK(state() == FF7_RF_GOOD && !g_roots && g_window_asked < 0, "through vi:s");
+        CHECK(said("a vi session of its own: smGetService(vi:u) failed (rc 0xe15, 2021-0007)") == 1 && said(OWN " (vi:s), display id 3") == 1, "said");
+        nx_refresh_close();
+        CHECK(nothing_open() && !strcmp(g_order, "EDS"), "closed: %s", g_order);
+        printf("test_nx_refresh system: ok\n");
+        return 0;
+    }
+    if (!strcmp(how, "display")) {   /* the display is refused there too, as on the console's shared session: the window's session, id 0 */
+        g_no_display = 0x1272;
+        pump(1000);
+        CHECK(state() == FF7_RF_GOOD && g_window_asked == 0 && g_events == 1, "through the window's, id %lld", g_window_asked);
+        CHECK(!g_roots && !g_sessions && !strcmp(g_order, "S"), "its own session is closed at once: %s", g_order);
+        CHECK(said("a vi session of its own: OpenDisplay (vi:u) failed (rc 0x1272, 2114-0009)") == 1 && said(WINDOW ", display id 0") == 1 && !said("vi:s"), "said");
         nx_refresh_pump(1);
         nx_refresh_close();
+        CHECK(nothing_open() && !strcmp(g_order, "SE") && said("the display's event closed") == 1, "closed: %s", g_order);
+        printf("test_nx_refresh display: ok\n");
+        return 0;
+    }
+    if (!strcmp(how, "event")) {     /* the display opens, the event is refused: the window's session, with the id learnt */
+        g_no_event = 0xA72;
+        pump(1000);
+        CHECK(state() == FF7_RF_GOOD && g_window_asked == DISPLAY_ID && !g_sessions && !g_displays && !strcmp(g_order, "DS"), "id %lld, %s", g_window_asked, g_order);
+        CHECK(said("a vi session of its own: GetDisplayVsyncEvent (vi:u) failed (rc 0xa72, 2114-0005)") == 1 && said(WINDOW ", display id 3") == 1, "said");
+        nx_refresh_close();
+        CHECK(nothing_open() && !strcmp(g_order, "DSE"), "closed: %s", g_order);
+        printf("test_nx_refresh event: ok\n");
+        return 0;
+    }
+    if (!strcmp(how, "refused")) {   /* everything is */
+        g_no_session = 0x272;
+        g_no_window_event = 0x1272;
+        pump(20000);
+        CHECK(g_calls == 5 && nothing_open() && !g_waits && !g_order[0] && state() == FF7_RF_FAILED && g_window_asked == 0, "once: %d calls", g_calls);
+        CHECK(said("a vi session of its own: GetDisplayService (vi:u) failed (rc 0x272, 2114-0001)") == 1 &&
+              said("a vi session of its own: GetDisplayService (vi:s) failed (rc 0x272, 2114-0001)") == 1 &&
+              said("the window's session, display id 0: GetDisplayVsyncEvent failed (rc 0x1272, 2114-0009)") == 1 &&
+              said("the display's refreshes are not known: none counted, FF7_PACE holds nothing") == 1 && said("\n") == 4, "and said");
+        nx_refresh_pump(1);
+        nx_refresh_close();
+        CHECK(!said("closed"), "there was nothing to close");
         printf("test_nx_refresh refused: ok\n");
         return 0;
     }
     if (!strcmp(how, "silent")) {
         g_silent = 1;
         pump(60000);
-        CHECK(state() == FF7_RF_FAILED && said("did not signal in 4 waits of 20 ms (rc 0xea01)") == 1 && said("\n") == 1, "silent: said once");
+        CHECK(state() == FF7_RF_FAILED && said("did not signal in 4 waits of 20 ms (rc 0xea01)") == 1 && said("\n") == 2, "silent: said once");
         CHECK(g_waits <= 4 * 12, "%d waits in a minute", g_waits);
         g_silent = 0;
         pump(8000);
         CHECK(state() == FF7_RF_GOOD && said(" 60.0000 Hz") == 1, "it came after all");
         nx_refresh_close();
-        CHECK(!g_events && g_vi == 1 && !g_closes, "the event closed, the display not");
+        CHECK(nothing_open() && !strcmp(g_order, "EDS"), "closed: %s", g_order);
         printf("test_nx_refresh silent: ok\n");
         return 0;
     }
     pump(500);
-    CHECK(state() == FF7_RF_GOOD && g_calls == 1 && g_vi == 1 && g_opens == 1 && !g_closes && g_events == 1, "found; the reference given back, the display left open");
+    CHECK(state() == FF7_RF_GOOD && g_calls == 4 && !g_roots && g_sessions == 1 && g_displays == 1 && g_events == 1 && g_window_asked < 0, "found; the session is kept");
     pump(40000);
-    CHECK(said(" 60.0000 Hz (16.6667 ms, ") == 2 && said("\n") == 2, "the rate twice, and no more");
+    CHECK(said(" 60.0000 Hz (16.6667 ms, ") == 2 && said("\n") == 3, "how, the rate twice, and no more");
     /* HOME: no waits while away, then another clock */
     ff7_rf_clock a, b;
     ff7r_refresh_get(&a);
@@ -166,11 +270,11 @@ int main(int argc, char **argv)
     /* the teardown */
     waits = g_waits;
     nx_refresh_pump(1);
-    CHECK(!g_events && state() == FF7_RF_FAILED && said("the display's event closed") == 1, "closed");
+    CHECK(nothing_open() && !strcmp(g_order, "EDS") && state() == FF7_RF_FAILED && said("the display's event closed, and its vi session") == 1, "closed: %s", g_order);
     pump(9000);
     nx_refresh_close();
     CHECK(g_waits == waits && said("the display's event closed") == 1, "once");
-    CHECK(g_calls == 1 && g_opens == 1 && g_vi == 1 && !g_closes, "one open in the whole run, and no close of the display");
+    CHECK(g_calls == 5 && !strcmp(g_order, "EDS"), "one open and one close in the whole run: %d calls", g_calls);
     printf("test_nx_refresh: %d checks passed\n", g_checks);
     return 0;
 }

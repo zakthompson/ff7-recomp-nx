@@ -865,9 +865,15 @@ the screen for one refresh too long: 16.9 ms can hide one, 24 ms need not. So th
   start, and one when there is no signal, when the rate is more than 0.3% from 60 Hz, or when the samples disagree by over 0.5 ms: then
   nothing is counted.
 - `src/host/ff7_refresh.h` (the rules), `src/nx/nx_refresh.c` (the console's side), `tests/nx/test_refresh.c`, `tests/nx/test_nx_refresh.c`.
-  `tools/nx/perf_report.py` sums them per mode ("refreshes"). The event's handle is closed at the game's teardown. The display
-  opened for it is left open: closing it goes by the display's id, which is very likely the game window's too. Without FF7_PERF=1 and with
+  `tools/nx/perf_report.py` sums them per mode ("refreshes"). Without FF7_PERF=1 and with
   `FF7_PACE` at 0 none of it runs. Switch 2 has no such count.
+- Where the event comes from: libnx's vi session has "Default" open for the game's window, and the console refused a second open there
+  (0x1272, 2114-0009). So `nx_refresh.c` opens a vi session of its own (`vi:u`, or `vi:s` when that is refused) with the display on it, and keeps
+  both while it uses the event. If that gives no event it asks the window's session, by the display's id, and opens and closes nothing
+  there. nx.log says which (`the display's event through a vi session of its own (vi:u), display id <n>`, or `through the window's session,
+  display id <n>`) and one line for each way that failed, with the step and the result. Event, display and session are closed, in that
+  order, at the game's teardown, and at the latest before any way out of `main` (`tests/nx/test_refresh_session_guard.py`): no IPC session
+  is held across `__appExit`.
 
 The frame limiter and the display's refreshes (`FF7_PACE`, S1c Task 37, `src/host/ff7_pace.h`). Limiter and display both run at 60.00 Hz
 (no drift within 0.2 ms over 35 s in the console's logs), but nothing ties them together: a long stop sets by chance where in a

@@ -284,6 +284,7 @@ int main(int argc, char **argv)
             nx_logf("nx: the system asked the program to exit while the game runs: ending the process");
             nx_rumble_neutral("system exit request");
             nx_perf_apm_restore("system exit request");
+            nx_refresh_close();
             nx_log_sync_game();
             nx_log_close();
             svcExitProcess();
@@ -293,6 +294,7 @@ int main(int argc, char **argv)
             nx_freeze_stop("teardown overdue");
             nx_logf("nx: the teardown on the game thread has not finished after %d s: ending the process", TEARDOWN_LIMIT_S);
             nx_perf_apm_restore("teardown overdue");
+            nx_refresh_close();
             nx_log_sync_game();
             nx_log_close();
             svcExitProcess();
@@ -349,6 +351,7 @@ int main(int argc, char **argv)
     nx_frames_drain_all();   /* the last window the game thread queued, and the hitch lines waiting */
     nx_freeze_pump(1);       /* the pictures that wait; the watcher ended with the teardown */
     threadClose(&th);
+    nx_refresh_close();   /* before nx_fatal's exit too; nothing if the pump saw the teardown */
     if (!atomic_load(&g_game_started)) {
         /* ff7_boot_and_run failed before the game's entry ran (a wrong ff7_en.exe passes nx_first_missing, which only
          * sees that it exists): said here, on the main thread, with what failed and what to do (final review I2).
@@ -360,7 +363,6 @@ int main(int argc, char **argv)
     }
     nx_logf("nx: game exited with %d", g_game_rc);
     nx_perf_apm_restore("the game returned");
-    nx_refresh_close();   /* nothing if the pump saw the teardown */
     nx_display_withdraw_120hz();   /* before main returns into exit() */
     return g_game_rc;
 }

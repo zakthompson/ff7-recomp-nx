@@ -88,11 +88,12 @@ fi
 # samples of its signal at 60 Hz and other rates, silent and jumping; the refresh each frame's queue call falls in; threads
 "$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/host" "$ROOT/src/host/ff7_refresh.c" "$ROOT/tests/nx/test_refresh.c" -lpthread -o "$O/test_refresh"
 "$O/test_refresh"
-# src/nx/nx_refresh.c on stand-ins for libnx (tests/nx/refresh_host): nothing without FF7_PERF or FF7_PACE, one open and no close of the window's display, a display that
-# refuses or never signals, HOME, a dock change to 50 Hz and back, a stop, the teardown
+# src/nx/nx_refresh.c on stand-ins for libnx (tests/nx/refresh_host): nothing without FF7_PERF or FF7_PACE, the event through a vi session
+# of its own (vi:u, else vi:s) or the window's, each step refused, all of it closed once and in order; a display that never
+# signals, HOME, a dock change to 50 Hz and back, a stop, the teardown
 "$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/tests/nx/refresh_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_refresh.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/src/host/ff7_pace.c" "$ROOT/tests/nx/test_nx_refresh.c" -o "$O/test_nx_refresh"
 "$O/test_nx_refresh"
-"$O/test_nx_refresh" refused
+for how in system display event refused; do "$O/test_nx_refresh" "$how"; done
 "$O/test_nx_refresh" silent
 "$O/test_nx_refresh" pace
 # src/host/ff7_pace.h and ff7_pace.c (FF7_PACE, patches/ffnx/nx-0036: the frame limiter keeps its distance from the refreshes): from every

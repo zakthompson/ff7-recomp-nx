@@ -1787,7 +1787,12 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
     (EDGE), in turns of 10 s, the one in use named on the screen`. About 1.5 s after the first frame: `nx: refresh: <Hz> Hz (<ms> ms, <n>% from 60 Hz)
     over 1.3 s; the last 3 samples within <ms> ms`, and again `over 3<n> s` (or so) half a minute later. Expected: 60.000 Hz, samples within 0.2 ms.
   - After HOME: `nx: refresh: back in focus: measured anew` (or `the program stood still: ...`), then the rate again.
-  - Not expected: `nx: refresh: vi... failed (rc ...)`, `the display's event did not signal in 4 waits of 20 ms (rc ...)`,
+  - Before that, once: `nx: refresh: the display's event through a vi session of its own (vi:u), display id <n>`. Or, after a line `nx: refresh: a vi
+    session of its own: <step, with vi:u> failed (rc 0x<n>, 2<nnn>-<nnnn>)`, the same with `(vi:s)`, or `nx: refresh: the display's event through the window's
+    session, display id <n>`. Each of them is good; which one it was goes to `docs/NX_NOTES.md`. (The first card, of 6a2a1bf, had
+    `viOpenDefaultDisplay failed (rc 0x1272)`: the window's session refuses a second open.)
+  - Not expected: `nx: refresh: the display's refreshes are not known: none counted, FF7_PACE holds nothing` (both ways failed: the lines before it
+    say where), `the display's event did not signal in 4 waits of 20 ms (rc ...)`,
     `about <n> Hz, more than 0.3% from 60 Hz`, `the samples disagree by more than 0.5 ms`. With any of them the label says `OFF`, nothing is held or
     counted, and the test says nothing.
   - ff7.log: every 10 s `[pace] FF7_PACE=alt: from here EDGE (each frame 1 ms before a refresh, on purpose)`, `... from here LOCK`; and for each
@@ -1800,7 +1805,8 @@ just before a refresh, a slightly slow frame misses it and the old picture stays
     `lock` windows a margin of about 12.7 and no repeats; in `edge` ones about 1.0 with repeats and doubles.
   - `tools/nx/perf_report.py logs/nx.log` ends in `frame timing in turns (FF7_PACE)`: per mode, the two turns' repeats and margins side by side
     (windows with both, and those not held, are left out and counted). The jump at a turn, a load or HOME is not in the repeats.
-  - The way out: `nx: refresh: the display's event closed`, then the teardown lines as on earlier cards. No new `atmosphere/crash_reports/` entry.
+  - The way out, each time: `nx: refresh: the display's event closed, and its vi session (CloseDisplay rc 0x0)` (without the second half when it came
+    through the window's session), then the teardown lines as on earlier cards. No new `atmosphere/crash_reports/` entry.
 - **After the boot (Claude):** put back `config/env.txt` and the card's `save00.ff7`.
 - **Pass / how to read it:** it skips in `EDGE` only: the place in the refresh is the cause, and `FF7_PACE=1` becomes Switch 1's default. The same in
   both, though the log says `lock` had no repeats: it is not the cause; next are the single submits of 11-15 ms (two threads on one core). It

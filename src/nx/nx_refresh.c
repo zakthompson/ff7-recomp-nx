@@ -1,13 +1,14 @@
 /* nx_refresh.c - see nx_refresh.h. The rules are src/host/ff7_refresh.h's; what is found goes to the other threads through
  * src/host/ff7_refresh.c.
  *
- * The signal is vi's GetDisplayVsyncEvent, on the same display as the default window's. The display is opened a second time for
- * that one call, and not closed: viCloseDisplay sends nothing but the display's id, on the session the default window uses, and
- * "Default" very likely has one id for both opens. Closing "ours" could close the window's in play, and end the event. It stays
- * open inside libnx's own vi session, which __nx_win_exit ends as ever. The session is not ours: the window holds a reference from
- * before main (__appInit calls __nx_win_init, and a failure there ends the program), and gives it back in __appExit, so our
- * viInitialize and viExit only count. What is ours is the event, a kernel handle. It is asked for once a run. Everything here runs on
- * the main thread; nothing runs at exit. */
+ * The signal is vi's GetDisplayVsyncEvent. libnx's vi session is the game window's: "Default" is open there already, and a second
+ * OpenDisplay is refused (0x1272 on the console). So the event is asked for once a run,
+ *   1. on a vi session of its own (vi:u, or vi:s when that one is refused), where the display is opened for it. Whether the event
+ *      outlives that session is not known, so it stays open as long as the event is used;
+ *   2. or else on the window's session, by the display's id. Nothing is opened or closed there: the window holds its reference from
+ *      before main (__appInit's __nx_win_init; a failure there ends the program) until __appExit, so no viInitialize is needed.
+ * nx_refresh_close closes the event, then the display and the session of its own. It is an IPC session, and none may be held across
+ * __appExit: nx_main calls it on every way out, as nx_perf_apm_restore. Everything here runs on the main thread; nothing runs at exit. */
 #include "nx_refresh.h"
 #ifndef __SWITCH2__
 #include "ff7_knob.h"
@@ -25,6 +26,9 @@ extern void (*bgfx_nx_queued)(void);    /* patches/bgfx/nx-0011 (bgfx.cpp) */
 static int g_wanted;                    /* FF7_PERF=1 or FF7_PACE */
 static int g_asked, g_open;             /* the event was asked for; it is there */
 static Event g_event;
+static int g_own;                       /* ... through a session of its own, which is open with its display */
+static Service g_vi;                    /* that session (IApplicationDisplayService) */
+static u64 g_display_id;
 static ff7_rf g_rf;
 static int g_away, g_docked;            /* not in focus; the operation mode the clock belongs to */
 static uint64_t g_seen;                 /* the pump's last look */
@@ -65,24 +69,85 @@ void nx_refresh_setup(void)
     __atomic_store_n(&bgfx_nx_queued, ff7r_queue_stamp, __ATOMIC_RELEASE);
 }
 
+static void failed(const char *way, const char *step, Result rc)
+{
+    say("%s: %s failed (rc 0x%x, %04u-%04u)", way, step, (unsigned)rc, 2000u + ((unsigned)rc & 0x1FFu), (unsigned)rc >> 9 & 0x1FFFu);
+}
+
+#define OWN "a vi session of its own"
+/* The service `name`'s IApplicationDisplayService into g_vi: GetDisplayService is command 0 of vi:u and 1 of vi:s, and its input is
+ * the same number. The root session is not kept. */
+static int open_session(const char *name, u32 kind)
+{
+    char step[48];
+    Service root;
+    snprintf(step, sizeof step, "smGetService(%s)", name);
+    Result rc = smGetService(&root, name);
+    if (R_SUCCEEDED(rc)) {
+        snprintf(step, sizeof step, "GetDisplayService (%s)", name);
+        rc = serviceDispatchIn(&root, kind, kind, .out_num_objects = 1, .out_objects = &g_vi);
+        serviceClose(&root);
+    }
+    if (R_FAILED(rc)) failed(OWN, step, rc);
+    return R_SUCCEEDED(rc);
+}
+
+/* The display and the session of its own; what CloseDisplay said. */
+static Result close_session(int display)
+{
+    const Result rc = display ? serviceDispatchIn(&g_vi, 1020, g_display_id) : 0;   /* CloseDisplay: this session's */
+    serviceClose(&g_vi);
+    g_own = 0;
+    return rc;
+}
+
+/* 1. g_display_id: as OpenDisplay gave it, 0 when it did not. */
+static int open_own(void)
+{
+    const char *name = "vi:u";
+    if (!open_session(name, 0) && !open_session(name = "vi:s", 1)) return 0;
+    char step[48];
+    static const ViDisplayName display = { "Default" };
+    Handle h = INVALID_HANDLE;
+    snprintf(step, sizeof step, "OpenDisplay (%s)", name);
+    Result rc = serviceDispatchInOut(&g_vi, 1010, display, g_display_id);
+    const int opened = R_SUCCEEDED(rc);
+    if (!opened) g_display_id = 0;
+    if (opened) {
+        snprintf(step, sizeof step, "GetDisplayVsyncEvent (%s)", name);
+        rc = serviceDispatchIn(&g_vi, 5202, g_display_id, .out_handle_attrs = { SfOutHandleAttr_HipcCopy }, .out_handles = &h);
+    }
+    if (R_FAILED(rc)) {
+        failed(OWN, step, rc);
+        close_session(opened);
+        return 0;
+    }
+    eventLoadRemote(&g_event, h, true);
+    g_own = 1;
+    say("the display's event through a vi session of its own (%s), display id %llu", name, (unsigned long long)g_display_id);
+    return 1;
+}
+
+/* 2. */
+static int open_window(void)
+{
+    ViDisplay d = { 0 };
+    d.display_id = g_display_id;
+    d.initialized = true;
+    const Result rc = viGetDisplayVsyncEvent(&d, &g_event);
+    char way[64];
+    snprintf(way, sizeof way, "the window's session, display id %llu", (unsigned long long)g_display_id);
+    if (R_FAILED(rc)) failed(way, "GetDisplayVsyncEvent", rc);
+    else say("the display's event through %s", way);
+    return R_SUCCEEDED(rc);
+}
+
 static void open_event(void)
 {
-    ViDisplay d;
-    const char *what = "viInitialize";
-    Result rc = viInitialize(ViServiceType_Default);   /* counts: the default window holds it already */
-    if (R_SUCCEEDED(rc)) {
-        what = "viOpenDefaultDisplay";
-        rc = viOpenDefaultDisplay(&d);
-        if (R_SUCCEEDED(rc)) {
-            what = "viGetDisplayVsyncEvent";
-            rc = viGetDisplayVsyncEvent(&d, &g_event);
-            g_open = R_SUCCEEDED(rc);   /* either way d is not closed: see above */
-        }
-        viExit();
-    }
+    g_open = open_own() || open_window();
     if (g_open) return;
     ff7r_refresh_drop(FF7_RF_FAILED);
-    say("%s failed (rc 0x%x): the display's refreshes are not known: none counted, FF7_PACE holds nothing", what, (unsigned)rc);
+    say("the display's refreshes are not known: none counted, FF7_PACE holds nothing");
 }
 
 static void restart(uint64_t now)
@@ -159,12 +224,14 @@ void nx_refresh_pump(int exiting)
 
 void nx_refresh_close(void)
 {
+    g_wanted = 0;                       /* the pump opens nothing any more */
     if (!g_open) return;
     g_open = 0;
-    g_wanted = 0;
     ff7r_refresh_drop(FF7_RF_FAILED);
     eventClose(&g_event);
-    nx_logf("nx: refresh: the display's event closed");
+    if (!g_own) { nx_logf("nx: refresh: the display's event closed"); return; }
+    const Result rc = close_session(1);
+    nx_logf("nx: refresh: the display's event closed, and its vi session (CloseDisplay rc 0x%x)", (unsigned)rc);
 }
 #else
 #include "nx_log.h"
