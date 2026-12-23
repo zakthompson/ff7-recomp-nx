@@ -369,6 +369,8 @@ typedef struct nx_bclk_apm {
     int restore_tries;               /* failed restores since the last good one */
     int said_docked;
     nx_bclk_line cur;                /* the battle whose clocks are in place (k 0: none) */
+    int original;                    /* the frame rate is "Original": no limiter waits, so no frame can be judged, and the
+                                      * line saying that none was is left out */
     uint64_t boost_t0;               /* when the boost in place was set */
     nx_bclk_line done;               /* a battle over, its line due (k 0: none) */
 } nx_bclk_apm;

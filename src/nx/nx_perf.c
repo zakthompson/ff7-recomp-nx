@@ -1001,7 +1001,7 @@ int nx_bclk_apm_take_line(nx_bclk_apm *s, char *buf, size_t n, char *warn, size_
     const int r = snprintf(buf, n, "nx: battle clock: %s: 384 MHz, boosted %u time(s), %.1f s at 460.8 MHz, "
                            "%u frame(s) judged", name, l.boosts, (double)l.boost_us / 1e6, l.judged);
     if (r < 0 || (size_t)r >= n) { buf[0] = 0; return 0; }
-    if (wn && l.frames >= NX_BCLK_BLIND_FRAMES && !l.judged) {
+    if (wn && l.frames >= NX_BCLK_BLIND_FRAMES && !l.judged && !s->original) {
         const int w = snprintf(warn, wn, "nx: battle clock: %s: no frame judged in %u frames: the battle clock saw "
                                "no frame ends or no frame-limiter wait (is ff7_platform_window still called after "
                                "bgfx::frame?); late frames cannot boost", name, l.frames);

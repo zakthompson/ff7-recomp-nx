@@ -1034,6 +1034,13 @@ static int test_bclk_pump(void)
     /* ... one frame judged, or a shorter battle: not said */
     bstep(&s, NX_BCLK_W_BATTLE, 6, 0, 0, t, 1);
     nx_bclk_apm_counts(&s, 6, 5000, 1);
+    /* ... nor at the frame rate "Original": no limiter waits there, so none can be */
+    s.original = 1;
+    bstep(&s, NX_BCLK_W_BATTLE, 5, 0, 0, t, 1);
+    nx_bclk_apm_counts(&s, 5, 5000, 0);
+    bstep(&s, NX_BCLK_W_STOCK, 5, 0, 0, t, 1);
+    CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && HAS(line, "battle 5:") && !warn[0]);
+    s.original = 0;
     bstep(&s, NX_BCLK_W_STOCK, 6, 0, 0, t, 1);
     CHECK(nx_bclk_apm_take_line(&s, line, sizeof line, warn, sizeof warn) > 0 && !warn[0]);
     bstep(&s, NX_BCLK_W_BATTLE, 7, 0, 0, t, 1);

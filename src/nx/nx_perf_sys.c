@@ -252,6 +252,9 @@ extern int ff7_map_lit(void);           /* src/ffnx_port/mode_hook.cpp: Advanced
 static nx_bclk g_bclk;                  /* game thread (set up by nx_perf_bclk_setup before it starts) */
 static uint64_t g_bclk_prev;            /* game thread: the previous drawn frame's tick */
 static uint64_t g_bclk_said;            /* game thread: the word last published */
+/* FFNx's ff7_fps_limiter once its config is read (0: "Original"), else -1: src/ffnx_port/ffnx_boot.cpp */
+extern long ff7_ffnx_fps_limiter(void) __attribute__((weak));
+
 #endif
 
 #ifndef __SWITCH2__
@@ -376,6 +379,7 @@ static void bclk_line(void)
 /* Carries out a's action (the main thread): a set through this file's held apm reference (taken first if not held), kept
  * while a configuration other than stock is in place and dropped once stock is back, or always when final (an exit
  * path). A failed call: one line with its rc, and the policy is off for the rest of the run (the game thread is told;
+    g_bc.original = ff7_ffnx_fps_limiter && ff7_ffnx_fps_limiter() == 0;
  * stock is set back once, then on the exit paths). With FF7_PERF on, each change is logged with what apm reads back and
  * the clocks clkrst reads after it. nlate: the late frames in the window when the game thread published (for that
  * line). */
