@@ -45,7 +45,8 @@
 #                     on the world map), and worldmap and worldmap_return again with the mod profile FF7_WORLDMAP_PROFILE names
 #                     (a mod with an external world mesh: the only runs over the kept, joined and culled mesh). No save and no
 #                     mod is in this repository: without them the steps are SKIPPED, with the reason. Give both in the
-#                     environment, not in tools/env.local.sh (which every script reads again: the stock runs would get the mod)
+#                     environment; a profile set in tools/env.local.sh is refused (every script reads that file again: the stock
+#                     runs would get the mod)
 # A SKIPPED step is no failure, but it is not counted as passed: the last line gives both numbers, and the tests that
 # pytest skipped are listed under its step.
 # Prerequisites, checked first (missing ones are listed and nothing runs, exit 2): bash, the
@@ -70,6 +71,14 @@ for a in "$@"; do
     *) echo "usage: $0 [--fast | --full]" >&2; exit 64 ;;
   esac
 done
+
+# A mod profile set in tools/env.local.sh would be in the stock world map runs too: every script reads that file again, after
+# the steps' env -u. The file is asked, not searched: whatever way it sets it.
+if [ "$TIER" = full ] && [ -f "$ROOT/tools/env.local.sh" ] \
+   && [ -n "$(env -u FF7_WORLDMAP_PROFILE bash -c '. "$1" >/dev/null 2>&1; printf %s "${FF7_WORLDMAP_PROFILE:-}"' _ "$ROOT/tools/env.local.sh")" ]; then
+  echo "[nx_check] tools/env.local.sh sets FF7_WORLDMAP_PROFILE: the stock world map runs would run with the mod. Take the line out and give it in the environment" >&2
+  exit 2
+fi
 
 # ---- prerequisites ----
 missing=()

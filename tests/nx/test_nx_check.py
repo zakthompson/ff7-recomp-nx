@@ -173,3 +173,23 @@ def test_the_world_map_runs(tree):
     assert [c.split()[2] for c in mesh] == ["worldmap", "worldmap_return"]
     assert all("enable_worldmap_external_mesh=true" in c for c in mesh)
     assert "SKIPPED (FF7_WORLDMAP" not in p.stdout
+
+
+@pytest.mark.parametrize("line", ["FF7_WORLDMAP_PROFILE=/x/profile.xml\n", 'export FF7_WORLDMAP_PROFILE="/x/profile.xml"\n',
+                                  ': "${FF7_WORLDMAP_PROFILE:=/x/profile.xml}"\n'])
+def test_a_mod_profile_in_env_local_is_refused(tree, line):
+    """Every script reads tools/env.local.sh again, so a profile set there would put the mod into the stock map runs."""
+    put(tree.root / "tools/env.local.sh", line)
+    for given in ({}, {"FF7_WORLDMAP_PROFILE": "/y/profile.xml"}):
+        p, calls = tree("--full", **given)
+        assert p.returncode == 2 and not calls, p.stdout + p.stderr
+        assert "tools/env.local.sh sets FF7_WORLDMAP_PROFILE" in p.stderr
+
+
+def test_env_local_without_a_mod_profile_is_fine(tree):
+    save = tree.root / "save00.ff7"
+    save.write_text("x")
+    put(tree.root / "tools/env.local.sh", "#FF7_WORLDMAP_PROFILE=/x/profile.xml\nFF7NX_JOBS=3\n")
+    p, _ = tree("--full", FF7_WORLDMAP_SAVE=str(save), FF7_WORLDMAP_PROFILE=str(save))
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert result(p, "worldmap_return_mesh") == "PASS"
