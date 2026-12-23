@@ -574,3 +574,33 @@ def test_kit_line_console_by_default(install, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
     assert ff7nx_build.main(["--ff7", str(install), "--out", str(tmp_path / "out"), "--llvm", llvm], env={}) == 0
     assert "for the Switch 2 (console default switch2: no --console; " in lines(capsys)
+
+
+@pytest.mark.parametrize("kits, extra, said", [
+    (("switch1", "switch2"), (), True),
+    (("switch1", "switch2"), ("--console", "switch2"), False),   # it was asked for
+    (("switch2",), (), False),                                   # there is nothing to mix up
+])
+def test_the_default_console_is_said_when_both_kits_are_there(kits, extra, said, install, llvm_dir, tmp_path, monkeypatch,
+                                                              capsys):
+    """The package holds both consoles' kits: without --console the build is for the Switch 2, as in 0.1.0, and a Switch 1
+    owner reads that at the start and again at the end, not only inside the kit line."""
+    from ff7nx import frozen
+    app = tmp_path / "app"
+    (app / "kit").mkdir(parents=True)
+    for k in kits:
+        zip_kit(make_fake_kit(tmp_path, console=k, name=f"kit-{k}"), str(app / "kit" / f"kit-{k}-v0.0.0-test.zip"))
+    monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
+    out = tmp_path / "out"
+    assert run(["--ff7", str(install), "--out", str(out), *extra], llvm_dir) == 0
+    got = lines(capsys).splitlines()
+    first = ("[builder] console: this build is for the Switch 2 (no --console was given). "
+             "For a Switch 1, stop it and add --console switch1")
+    last = ("[builder] console: these files are for the Switch 2. "
+            "For a Switch 1, build again with --console switch1 and an --out folder of its own")
+    if not said:
+        assert not [ln for ln in got if ln.startswith("[builder] console:")]
+        return
+    assert got[1] == first and got[-1] == last, got
+    log = (out / "builder.log").read_text().splitlines()
+    assert log[1] == first and log[-1] == last

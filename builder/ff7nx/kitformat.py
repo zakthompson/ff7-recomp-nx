@@ -21,7 +21,8 @@ the player's PC needs no devkitPro):
     switch.ld             the console's linker script (libnx's or libounce's), changed only where ld.lld needs it
     WRAPPED               the names wrapped at the -r step (the builder refuses game objects referencing one)
   nro/ff7-recomp-nx.nacp  the NACP (nacptool, at kit time)
-  nro/romfs.bin           the launcher's romfs image (build_romfs, at kit time; absent in a stub-launcher kit)
+  nro/romfs.bin           the launcher's romfs image (build_romfs, at kit time; always there in a Switch 1
+                          kit, absent in a Switch 2 kit with the stub launcher)
   include/                the headers the lifted C includes (recomp32's, portable_guest.h), and include/newlib/:
                           devkitA64's aarch64-none-elf/include, C headers only (no c++/)
   licenses/               the licence texts of what runtime.o and include/newlib hold (Task 14 lists them; until then

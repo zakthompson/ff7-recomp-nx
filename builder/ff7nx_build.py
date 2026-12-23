@@ -11,7 +11,8 @@ usage: ff7nx_build.py --kit KIT --ff7 DIR [--console switch1|switch2] [--out DIR
 kit/kit-switch1-*.zip or kit/kit-switch2-*.zip)
 
 The console (rule D2): --console if given, else the CONSOLE of the --kit given, else switch2 (0.1.0's command lines
-keep working). Each console has its own kit (kit-switch1-<VERSION>.zip, kit-switch2-<VERSION>.zip): a --console the
+keep working; when the package holds both consoles' kits, a line at the start and one at the end then say which console
+the files are for). Each console has its own kit (kit-switch1-<VERSION>.zip, kit-switch2-<VERSION>.zip): a --console the
 kit is not for is refused with exit 3 at the kit step, before anything is lifted. A kit without CONSOLE is 0.1.0's, a
 Switch 2 kit (logged); one whose CONSOLE names another value is refused (exit 3). The stage is the console's (its
 shader set, FFNx's renderer), and out/.staged names it.
@@ -52,6 +53,7 @@ In the guided start, the push or copy to the card shows a progress line every fe
 import argparse
 import contextlib
 import ftplib
+import glob
 import multiprocessing
 import os
 import re
@@ -170,6 +172,7 @@ def parse_args(argv, env):
         return a
     # rule D2: --console, else a --kit's own CONSOLE (a.want stays None: read at the kit step), else switch2
     a.want = a.console or (None if a.kit else consoles.DEFAULT)
+    a.other_consoles = _other_consoles(a)
     if not a.kit:   # the package's kit for the console: kit/kit-<console>-*.zip beside the app (several, or none:
         try:        # refused at the kit step when frozen; from source, none is a usage error)
             a.kit = a.kit_default = frozen.default_kit(frozen.app_dir(), a.want)
@@ -193,6 +196,15 @@ def parse_args(argv, env):
     else:
         a.jobs, a.jobs_from = DEFAULT_JOBS, "default"
     return a
+
+
+def _other_consoles(a):
+    """The consoles whose kits the package holds beside the default's, when the default is taken unasked (neither --console
+    nor --kit): _build then says which console the files are for. Empty otherwise."""
+    if a.console or a.kit:
+        return []
+    kits = os.path.join(glob.escape(os.path.join(frozen.app_dir(), "kit")), "")
+    return [c for c in consoles.KEYS if c != a.want and glob.glob(kits + frozen.kit_glob(c))]
 
 
 class PushProgress:
@@ -475,6 +487,9 @@ def _build(a, env, log):
     work = os.path.abspath(a.work) if a.work else os.path.join(out, ".work")
     if os.path.isdir(out):
         log.open(os.path.join(out, "builder.log"))
+    for c in a.other_consoles:
+        log(f"console: this build is for the {consoles.get(a.want).title} (no --console was given). For a "
+            f"{consoles.get(c).title}, stop it and add --console {c}")
 
     # check: the FF7 folder
     try:
@@ -581,6 +596,9 @@ def _build(a, env, log):
     # the build succeeded: the kits and objects it did not use go (each logged; one that cannot is left, no error)
     prune.prune_work(work, kit.root, obj_dir, log=lambda m: log("work: " + m))
     log(f"done in {time.time() - t0:.0f}s: {out}")
+    for c in a.other_consoles:
+        log(f"console: these files are for the {consoles.get(kit.console).title}. For a {consoles.get(c).title}, build "
+            f"again with --console {c} and an --out folder of its own")
     return EXIT_OK
 
 
