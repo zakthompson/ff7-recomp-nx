@@ -37,7 +37,3 @@ Not for the notes, or only as one line.
 - "Cannot reserve the guest window" now gives its reason in nx.log.
 - With `FF7_WATCHDOG`, `FF7_MEMDIFF` or `FF7_WATCH` set, Quit works again.
 - A mod's archive can no longer write outside its own folder in the cache.
-
-## If 0.1.1 is published first
-
-It is a draft, for Switch 2 only. Take these off the lists above, since it has them: Debug mode, the Day Night fix, and the first four points under "For testers" except nx.log's new size limit.
