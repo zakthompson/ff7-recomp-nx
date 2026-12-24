@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "cache_refresh.hpp"
 #include "cancel.hpp"
 #include "fsutil.hpp"
 #include "iro.hpp"
@@ -181,6 +182,7 @@ std::vector<std::string> mod_files(const std::string &profile, const std::string
         const char *hit = ff7_mods_redirect(rels[i].c_str(), buf, sizeof buf);
         if (hit) out[i] = hit;
     }
+    CacheRefresh::note_change();   // what the load pruned and the lookups unpacked
     return out;
 }
 

@@ -1316,9 +1316,10 @@ paced delete logs its start, a line every 5,000 entries and its end, with the st
 the time paused and the slowest single entry: `launcher: removing|removed <folder>: ...` in nx.log, `[mods] removing|
 removed <folder>: ...` in launcher.log (or ff7.log in the game). So the next stall is measured, not inferred.
 
-Not paced and without a stop, since they come up only when a folder cannot be renamed: a removed folder mod itself
-(uninstall.cpp, on the UI thread), and in a placement the old copy and the unpack folder (mod_downloader.cpp `clear_away`: on
-the download thread, or on the UI thread for what a power cut left). Nor are the size limit's evictions paced; they do stop.
+Paced but without a stop, since they come up only when a folder cannot be renamed (fsutil.cpp `remove_tree`): a removed folder
+mod itself (uninstall.cpp, on the UI thread), and in a placement the old copy and the unpack folder (mod_downloader.cpp
+`clear_away`: on the download thread, or on the UI thread for what a power cut left). The size limit's evictions are not
+paced; they do stop.
 
 None of the paced ones runs on the UI thread, and each stops at its next file for the exit (HOME > Close joins the pool) and, behind a
 dialog, for the player: B in Play's dialog (also while "Removing old files of ..." shows; the mods are then not even read),
@@ -1347,6 +1348,28 @@ launcher's first picture is up: a prepared cache of 43,000 files takes about 9 m
 for it, and so does Quick Launch, which then goes on by itself. Whether the
 pacing keeps the clock ticking is Q-S1c-8's to show: its boot 0 deletes Echo-S's folder (about 22,500 files) and boot 1
 Avalanche Arisen's, each through a changed line in `modcache.stamps`, with the tester watching the clock.
+
+#### The mod cache's size in Settings, and the other walks (final review, fix E)
+
+With seven large mods unpacked, moving down the launcher's Settings froze a Switch 1 for over 10 seconds, HOME and the lock
+button too. The likely cause, by the code and the two stops above (not proven on a console yet): the page counted the mod
+cache's size with one `lstat` per file, tens of thousands with no gap and at the normal file priority, and each time the page
+was opened again one more count started beside the first. Now:
+
+- **No lookup per file.** `list_entries` (fsutil.cpp) gives each entry's type and size from the folder's listing: on the
+  Switch `fsDirRead`, 32 entries a request, whose entries have both; elsewhere one `lstat` each.
+- **Paced, at the background file priority,** with Prepare's own `PaceGate` and `BackgroundFsPriority` (`src/mods/fs_priority.hpp`).
+- **One count at a time** (`cache_count.hpp`). It goes on when the page is left, and the next page takes its result. It stops
+  at its next file for the exit, for Play (which never waits for it) and for a clear or a removed mod's delete.
+- **The total is kept** and shown at once until something changes the cache (`CacheRefresh::changes`: every delete and move,
+  and each load of the menu sounds; Play drops it). Pressing the row counts again.
+- One line per count in nx.log: `launcher: mod cache counted: N files, N folders, N bytes in N ms (N ms of it paused)`, with
+  ` in part, stopped` after `counted` when it was, and the number of folders that could not be read, if any.
+
+The other walks that can meet thousands of files work the same way: the trimmer's list of a folder mod (and its deletes are
+paced), the search of an unpacked download for its `.iro` or `mod.xml`, the SD browser, `remove_tree`. The size limit's scan
+(`scan_cache_tree`, only with a limit set) needs each file's time, which a listing does not have: still one lookup per file,
+now paced and at the background priority, in the game as well.
 
 #### Prepare yields to the console (Task 16)
 

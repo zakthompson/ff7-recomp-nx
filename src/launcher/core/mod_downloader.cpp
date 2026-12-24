@@ -219,32 +219,6 @@ bool do_rename(const std::string &from, const std::string &to) {   // a plain re
     return std::rename(from.c_str(), to.c_str()) == 0;
 }
 
-// findFirst (:436-442): the first file in dir whose name ends in ext (any case), files before subfolders, recursively
-std::string find_first(const std::string &dir, const std::string &ext) {
-    const std::vector<std::string> names = list_dir(dir);
-    for (const std::string &n : names)
-        if (is_file(dir + "/" + n) && ends(lower_ascii(n), ext.c_str())) return dir + "/" + n;
-    for (const std::string &n : names)
-        if (is_dir(dir + "/" + n)) {
-            const std::string x = find_first(dir + "/" + n, ext);
-            if (!x.empty()) return x;
-        }
-    return std::string();
-}
-
-// findFirstNamed (:444-450): the same for a file named `name` (any case)
-std::string find_first_named(const std::string &dir, const std::string &name) {
-    const std::vector<std::string> names = list_dir(dir);
-    for (const std::string &n : names)
-        if (is_file(dir + "/" + n) && lower_ascii(n) == lower_ascii(name)) return dir + "/" + n;
-    for (const std::string &n : names)
-        if (is_dir(dir + "/" + n)) {
-            const std::string x = find_first_named(dir + "/" + n, name);
-            if (!x.empty()) return x;
-        }
-    return std::string();
-}
-
 // soleChild (:372-376): an archive that is one folder holding everything gives that folder
 std::string sole_child(const std::string &dir) {
     const std::vector<std::string> names = list_dir(dir);
@@ -464,7 +438,7 @@ long long ModDownloader::sweep(const std::vector<std::string> &queued_ids) {   /
             continue;
         }
         const std::string f = downloads_ + "/" + n;
-        if (!unpack) freed += (long long)tree_bytes(f);   // (an unpack folder is not walked here: the UI thread, at the start)
+        if (!unpack) freed += std::max<long long>(0, file_size(f));   // (an unpack folder is not walked here: the UI thread, at the start)
         clear_away(p_, f);
     }
     return freed;
@@ -791,11 +765,11 @@ std::string ModDownloader::place(const std::string &part, const std::string &ser
         throw;
     }
     std::string result;
-    const std::string iro = find_first(tmp, ".iro");
+    const std::string iro = find_file(tmp, [](const std::string &n) { return ends(n, ".iro"); });   // findFirst (:436-442)
     if (!iro.empty()) {
         result = place_iro(iro, base);
     } else {
-        const std::string mod_xml = find_first_named(tmp, "mod.xml");
+        const std::string mod_xml = find_file(tmp, [](const std::string &n) { return n == "mod.xml"; });   // :444-450
         const std::string root = !mod_xml.empty() ? mod_xml.substr(0, mod_xml.find_last_of('/')) : sole_child(tmp);
         result = swap_in(root, p_.mods() + "/" + base, "cannot move the mod folder into place");
     }

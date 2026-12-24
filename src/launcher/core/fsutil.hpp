@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+namespace ff7mods { class PaceGate; }   // src/mods/pace_gate.hpp
+
 namespace ff7l {
 // <path>.part, fsync, then ff7_rename_replace (Horizon's rename never replaces). Parent folders are made.
 bool write_atomic(const std::string &path, std::string_view data, std::string *err);
@@ -16,11 +18,29 @@ bool rename_replace(const std::string &from, const std::string &to);
 bool replace_keep_bak(const std::string &tmp, const std::string &path, const std::string &bak);
 std::string read_file(const std::string &path, bool *ok = nullptr);
 bool make_dirs(const std::string &dir);
-bool remove_tree(const std::string &path);   // file or folder; true when gone
-uint64_t tree_bytes(const std::string &path);
+bool remove_tree(const std::string &path);   // file or folder, paced (pace_gate.hpp); true when gone
 bool is_file(const std::string &);
 bool is_dir(const std::string &);
 std::vector<std::string> list_dir(const std::string &dir);   // names, sorted, no "." / ".."
+// A folder's entries with their type and size, in the listing's order, no "." / "..". For a walk of folders with thousands
+// of files: on the Switch both come from the listing itself, with no lookup per file (a lookup makes the console's file
+// system service walk the folder again; thousands with no gap froze the console). Elsewhere: one lstat each. gate (may be
+// null): each request to the file system is one of its operations. each returns false: no more (Stopped). Failed: the
+// folder could not be opened, or not read to its end.
+struct DirEntry {
+    std::string name;
+    char type;       // 'd' a folder, 'f' a file, 0 something else (a link: never followed)
+    uint64_t size;   // a file's, whole (a "big file" of over 4 GB too)
+};
+enum class Listed { Whole, Stopped, Failed };
+using EachEntry = std::function<bool(const DirEntry &)>;
+Listed list_entries(const std::string &dir, ff7mods::PaceGate *gate, const EachEntry &each);
+std::vector<DirEntry> sorted_entries(const std::string &dir, ff7mods::PaceGate *gate);   // all of them, by name
+// The first file below dir whose lower-case name says yes, by name, a folder's files before its subfolders; "" when none.
+// Paced, at the background file priority (an unpacked mod can be tens of thousands of files).
+std::string find_file(const std::string &dir, const std::function<bool(const std::string &lower_name)> &yes);
+// tests: called in place of the platform's listing (null restores it)
+void set_dir_lister_for_tests(std::function<Listed(const std::string &dir, const EachEntry &each)> f);
 int64_t mtime_ms(const std::string &path);   // -1 when absent (whole seconds: the SD card's resolution)
 int64_t file_size(const std::string &path);  // -1 when absent
 uint64_t free_space(const std::string &path);   // M4b-R24; 0 when unknown

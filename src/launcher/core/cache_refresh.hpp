@@ -42,7 +42,13 @@ void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const s
 constexpr int kDeleteBurstMs = 20;
 constexpr int kDeletePauseMs = 5;
 constexpr unsigned long long kDeleteLogEvery = 5000;   // a "launcher: removing <path>: N entries, ..." line every so many
-long long cache_bytes(const Paths &p);   // modcache/ and cache/modfiles/
+// modcache/ and cache/modfiles/, from the folders' listings (list_entries: no lookup per file), paced and at the background
+// file priority as Prepare is, one log line. -1: stopped, by the exit or `stop`, at its next file. Off the UI thread.
+long long cache_bytes(const Paths &p, const Stop &stop = nullptr);
+// Grows with each change of what cache_bytes counts, so a total is known to be old: every delete and move here (when it starts
+// and when it ends) and every load of the mods outside Play (note_change). Play's own changes: the UI drops the total there.
+unsigned changes();
+void note_change();
 bool clear(const Paths &p, const Stop &stop = nullptr);   // "Clear the mod cache": modcache/ and cache/modfiles/; false: stopped
 // M4b-R21: "Clear it when the game closes" is done at the launcher's next start: modcache/ emptied when
 // modcache_clear_on_close is on. _wanted: it is, and there is something in the folder (a quick look, for the UI thread).

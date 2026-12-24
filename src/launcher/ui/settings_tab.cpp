@@ -130,10 +130,17 @@ public:
             else if (cell) col->addView(cell);
             else if (row.detail[0]) col->addView(text_line(row.detail, true, 15));
         }
-        count_cache();
+        listen_ = listen([this](Change c) { if (c == Change::CacheSize) show_size(); });
+        show_cache_size(true);
+        show_size();
+    }
+    ~SettingsPage() override {
+        unlisten(listen_);
+        show_cache_size(false);
     }
 
 private:
+    int listen_ = 0;
     brls::DetailCell *size_cell_ = nullptr;
     brls::DetailCell *clear_cell_ = nullptr;   // the Clear row: why a clear did not start (L4)
     bool reason_poll_ = false;                 // clear_reason_when_free is waiting
@@ -189,7 +196,7 @@ private:
         } else if (key == "modcache_size") {
             size_cell_ = cell;
             cell->setDetailText("counting\xE2\x80\xA6");
-            cell->registerClickAction([this](brls::View *) { count_cache(); return true; });
+            cell->registerClickAction([](brls::View *) { count_cache_again(); return true; });
         } else if (key == "modcache_clear") {
             clear_cell_ = cell;
             cell->registerClickAction([this](brls::View *) {
@@ -201,14 +208,11 @@ private:
         return cell;
     }
 
-    // Size: the mod cache (modcache/ and cache/modfiles/), counted on the pool
-    void count_cache() {
-        if (!size_cell_) return;
-        size_cell_->setDetailText("counting\xE2\x80\xA6");
-        auto n = std::make_shared<long long>(0);
-        brls::DetailCell *cell = size_cell_;
-        run_bg(life(), [n]() { *n = CacheRefresh::cache_bytes(core().paths); },
-               [n, cell]() { cell->setDetailText(ModDownloader::human(*n)); });
+    // Size: the mod cache (modcache/ and cache/modfiles/), counted on the pool (app.hpp cache_size)
+    void show_size() {
+        if (!size_cell_ || busy().cache_clear) return;   // "clearing..." stays until the clear has ended
+        const long long n = cache_size();
+        size_cell_->setDetailText(n < 0 ? "counting\xE2\x80\xA6" : ModDownloader::human(n));
     }
 
     // L4 fix round 1: the Clear row's reason goes once its cause has ended (looked at twice a second, while shown)
@@ -239,11 +243,15 @@ private:
         }
         if (clear_cell_) clear_cell_->setDetailText("");
         busy().cache_clear = true;
+        drop_cache_count();   // no count beside it
         if (size_cell_) size_cell_->setDetailText("clearing\xE2\x80\xA6");
         run_job(life(), []() {
             const bool whole = CacheRefresh::clear(core().paths);   // the exit stops it
             log("launcher: mod cache cleared%s", whole ? "" : " in part: stopped");
-        }, []() { busy().cache_clear = false; }, [this]() { count_cache(); });
+        }, []() {
+            busy().cache_clear = false;
+            follow_cache_count();   // the page shown now, this one or a later one, gets the new size
+        }, nullptr);
     }
 };
 }  // namespace

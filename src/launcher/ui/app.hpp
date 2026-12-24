@@ -116,11 +116,23 @@ void delete_removed(const std::string &title);
 
 // What changed, for the pages that show it (main thread): the queue (any item), the catalog (a refresh replaced its mods:
 // every CatalogMod * taken before has gone), the library (a mod was installed, removed or trimmed; the profile changed:
-// core().conflicts is dropped first), the conflict report (the Mods page put a new core().conflicts, or none)
-enum class Change { Queue, Catalog, Library, Conflicts };
+// core().conflicts is dropped first), the conflict report (the Mods page put a new core().conflicts, or none), the mod
+// cache's size (cache_size)
+enum class Change { Queue, Catalog, Library, Conflicts, CacheSize };
 int listen(std::function<void(Change)> fn);   // a handle for unlisten; the listener runs on the main thread
 void unlisten(int handle);
 void changed(Change c);
+
+// The mod cache's size, for the page that shows it (Settings; cache_count.hpp: one count at a time, on the pool; main
+// thread). show_cache_size: that page is made (true: the size is asked for) or gone. count_cache_again: its row pressed.
+// cache_size: the total, or -1 while it is counted; Change::CacheSize tells the page to read it again.
+void show_cache_size(bool on);
+void count_cache_again();
+long long cache_size();
+// The mod cache's files are about to change (Play, a clear): a running count stops, its total and the last one are dropped.
+// follow_cache_count, when that has ended: a page that shows the size gets a new count.
+void drop_cache_count();
+void follow_cache_count();
 
 // LauncherActivity.loadSounds (:223-232): the menu sounds' bank (the host's, host::menu_sounds_bank) loaded again, on the
 // pool, unless it is loaded from profile.xml as it is now (Sfx::Bank::matches). A mod reader (busy().sfx_loading and

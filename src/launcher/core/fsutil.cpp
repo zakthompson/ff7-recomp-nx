@@ -8,6 +8,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <memory>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -16,7 +17,9 @@
 extern "C" int FF7_RENAME_IMPL(const char *, const char *);
 #endif
 #include "ff7_rename.h"
+#include "fs_priority.hpp"
 #include "log.hpp"
+#include "pace_gate.hpp"
 
 #ifdef __SWITCH__
 #include <switch.h>
@@ -26,6 +29,7 @@ namespace ff7l {
 
 static std::function<uint64_t(const std::string &)> g_free_space_hook;
 static std::function<bool(const std::string &)> g_big_file_hook;   // set_big_file_hook_for_tests
+static std::function<Listed(const std::string &, const EachEntry &)> g_dir_lister;   // set_dir_lister_for_tests
 static std::atomic<uint64_t> g_big_file_limit{0xFFFFFFFFull};     // FAT32's largest file: 4 GB - 1
 
 bool write_atomic(const std::string &path, std::string_view data, std::string *err) {
@@ -128,26 +132,116 @@ std::vector<std::string> list_dir(const std::string &dir) {
     return out;
 }
 
+#ifdef __SWITCH__
+// The device's own open session (fsdev's), as fsdevCreateFile below: only the folder's handle is opened, and closed again
+// on every way out. FsDirectoryEntry has the type and, without FsDirOpenMode_NoFileSize, the size.
+static Listed platform_list(const std::string &dir, ff7mods::PaceGate *gate, const EachEntry &each) {
+    using Op = ff7mods::PaceGate::Op;
+    constexpr size_t BATCH = 32;   // fsdev's own readdir batch (25 KB)
+    FsFileSystem *fs = nullptr;
+    char at[FS_MAX_PATH];
+    if (fsdevTranslatePath(dir.c_str(), &fs, at) != 0 || !fs) return Listed::Failed;
+    const std::unique_ptr<FsDirectoryEntry[]> batch(new FsDirectoryEntry[BATCH]);
+    struct Handle {
+        ff7mods::PaceGate *gate;
+        FsDir d{};
+        bool open = false;
+        ~Handle() {
+            if (!open) return;
+            Op op(gate);
+            fsDirClose(&d);
+        }
+    } h{gate};
+    {
+        Op op(gate);
+        h.open = R_SUCCEEDED(fsFsOpenDirectory(fs, at, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &h.d));
+    }
+    if (!h.open) return Listed::Failed;
+    for (;;) {
+        s64 n = 0;
+        {
+            Op op(gate);
+            if (R_FAILED(fsDirRead(&h.d, &n, BATCH, batch.get()))) return Listed::Failed;
+        }
+        if (n <= 0) return Listed::Whole;
+        for (s64 i = 0; i < n; i++) {
+            const FsDirectoryEntry &e = batch[i];
+            const bool file = e.type == FsDirEntryType_File;
+            if (!each({e.name, file ? 'f' : e.type == FsDirEntryType_Dir ? 'd' : '\0', file ? (uint64_t)e.file_size : 0}))
+                return Listed::Stopped;
+        }
+    }
+}
+#else
+static Listed platform_list(const std::string &dir, ff7mods::PaceGate *gate, const EachEntry &each) {
+    using Op = ff7mods::PaceGate::Op;
+    const std::unique_ptr<DIR, int (*)(DIR *)> d(::opendir(dir.c_str()), ::closedir);
+    if (!d) return Listed::Failed;
+    for (;;) {
+        DirEntry out{"", 0, 0};
+        {
+            Op op(gate);
+            const struct dirent *e = ::readdir(d.get());
+            if (!e) return Listed::Whole;
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            struct stat st;
+            if (::lstat((dir + "/" + e->d_name).c_str(), &st) != 0) continue;   // gone meanwhile
+            out.name = e->d_name;
+            if (S_ISDIR(st.st_mode)) out.type = 'd';
+            else if (S_ISREG(st.st_mode)) { out.type = 'f'; out.size = (uint64_t)st.st_size; }
+        }
+        if (!each(out)) return Listed::Stopped;
+    }
+}
+#endif
+
+Listed list_entries(const std::string &dir, ff7mods::PaceGate *gate, const EachEntry &each) {
+    return g_dir_lister ? g_dir_lister(dir, each) : platform_list(dir, gate, each);
+}
+
+std::vector<DirEntry> sorted_entries(const std::string &dir, ff7mods::PaceGate *gate) {
+    std::vector<DirEntry> out;
+    list_entries(dir, gate, [&](const DirEntry &e) { out.push_back(e); return true; });
+    std::sort(out.begin(), out.end(), [](const DirEntry &a, const DirEntry &b) { return a.name < b.name; });
+    return out;
+}
+
+static std::string find_file_in(const std::string &dir, const std::function<bool(const std::string &)> &yes, ff7mods::PaceGate *gate) {
+    const std::vector<DirEntry> entries = sorted_entries(dir, gate);
+    for (const DirEntry &e : entries)
+        if (e.type == 'f' && yes(lower_ascii(e.name))) return dir + "/" + e.name;
+    for (const DirEntry &e : entries)
+        if (e.type == 'd') {
+            const std::string x = find_file_in(dir + "/" + e.name, yes, gate);
+            if (!x.empty()) return x;
+        }
+    return std::string();
+}
+
+std::string find_file(const std::string &dir, const std::function<bool(const std::string &)> &yes) {
+    ff7mods::PaceGate gate(true);
+    const ff7mods::BackgroundFsPriority priority(true);
+    return find_file_in(dir, yes, &gate);
+}
+
+void set_dir_lister_for_tests(std::function<Listed(const std::string &, const EachEntry &)> f) { g_dir_lister = std::move(f); }
+
+// What the listing says decides (a link is unlinked, its target left alone): one request to delete each, no lookup
+static void remove_entry(const std::string &path, bool folder, ff7mods::PaceGate *gate) {
+    if (folder)
+        for (const DirEntry &e : sorted_entries(path, gate)) remove_entry(path + "/" + e.name, e.type == 'd', gate);
+    ff7mods::PaceGate::Op op(gate);
+    if (folder) ::rmdir(path.c_str());
+    else ::unlink(path.c_str());
+}
+
+// At the normal file priority: the UI thread may be waiting for it (uninstall.cpp, a mod that cannot be moved)
 bool remove_tree(const std::string &path) {
     struct stat st;
     if (::lstat(path.c_str(), &st) != 0) return true;   // already gone
-    if (S_ISDIR(st.st_mode)) {
-        for (const std::string &n : list_dir(path)) remove_tree(path + "/" + n);
-        ::rmdir(path.c_str());
-    } else {
-        ::unlink(path.c_str());
-    }
+    ff7mods::PaceGate gate(true);
+    remove_entry(path, S_ISDIR(st.st_mode), &gate);
     return ::lstat(path.c_str(), &st) != 0;
-}
-
-uint64_t tree_bytes(const std::string &path) {
-    struct stat st;
-    if (::lstat(path.c_str(), &st) != 0) return 0;
-    if (S_ISREG(st.st_mode)) return (uint64_t)st.st_size;
-    if (!S_ISDIR(st.st_mode)) return 0;
-    uint64_t sum = 0;
-    for (const std::string &n : list_dir(path)) sum += tree_bytes(path + "/" + n);
-    return sum;
 }
 
 int64_t mtime_ms(const std::string &path) {

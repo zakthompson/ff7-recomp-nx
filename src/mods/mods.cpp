@@ -28,6 +28,7 @@
 #include <vector>
 #include "iro.hpp"
 #include "pace_gate.hpp"
+#include "fs_priority.hpp"
 #include "modinfo.hpp"
 #include "runtimevar.hpp"
 #include "pugixml.hpp"
@@ -617,16 +618,19 @@ bool is_game_cache(const std::string &cache) {
 int64_t cache_guard_s() { const char *e = std::getenv("FF7_MODCACHE_GUARD_S"); return e && *e ? std::atoll(e) : 60; }
 
 // top: dir is a mod's cache folder, whose stamp and Prepare marker are not cached files (never deleted for the limit)
-void scan_cache_tree(const std::string &dir, std::vector<std::pair<std::string, CacheEntry>> &out, bool top = true) {
-    std::vector<std::string> names;
-    list_names(dir, names);
-    for (const std::string &n : names) {
+// A lookup per file, for its time (a listing has none on the console): paced (gate).
+void scan_cache_tree(const std::string &dir, std::vector<std::pair<std::string, CacheEntry>> &out, PaceGate &gate, bool top = true) {
+    for (const DirEnt &e : read_dir(dir, &gate)) {
+        const std::string &n = e.name;
         if (top && is_cache_marker(lower(n))) continue;
         std::string p = join(dir, n);
+        if (e.dir) { scan_cache_tree(p, out, gate, false); continue; }
         struct stat st;
-        if (stat(p.c_str(), &st) != 0) continue;
-        if (st.st_mode & S_IFDIR) scan_cache_tree(p, out, false);
-        else if ((st.st_mode & S_IFREG) && !(n.size() > 5 && n.compare(n.size() - 5, 5, ".part") == 0))
+        {
+            PaceGate::Op op(&gate);
+            if (stat(p.c_str(), &st) != 0) continue;
+        }
+        if ((st.st_mode & S_IFREG) && !(n.size() > 5 && n.compare(n.size() - 5, 5, ".part") == 0))
             out.push_back({ p, { (uint64_t)st.st_size, (int64_t)st.st_mtime, 0 } });
     }
 }
@@ -745,7 +749,11 @@ void start_cache_limit(const std::string &files_dir, const std::string &cache, c
     std::fprintf(stderr, "[mods] mod cache limit %llu MB\n", (unsigned long long)(limit >> 20));
     auto scan = [gen, cache, keep] {
         std::vector<std::pair<std::string, CacheEntry>> found;
-        for (const std::string &k : keep) scan_cache_tree(join(cache, k), found);
+        {
+            PaceGate gate(true);   // tens of thousands of files: as Prepare's file work
+            BackgroundFsPriority priority(true);
+            for (const std::string &k : keep) scan_cache_tree(join(cache, k), found, gate);
+        }
         std::unique_lock<std::mutex> lk(cl.lock);
         if (gen != cl.gen) return;
         for (auto &f : found)
@@ -1282,31 +1290,18 @@ bool prepare_pace(bool say) {
 }
 
 #if defined(__SWITCH__)
-// The file priority of this thread's file system requests (S1c Task 16): background while it lives, so the console's own
-// file work (the system's, the launcher's screen, sys-ftpd) goes first. fsSetPriority is per thread: libnx keeps it in a
-// thread-local (fs.o's g_fsPriority, a TLS variable that every fsp-srv command of the thread sends as its priority:
-// fs.h "all filesystem commands issued within the current thread"), so it changes nothing for the process's other
-// threads. Before 5.0.0 it does nothing (fs.h: [5.0.0+]). libnx has no getter: the priority this restores is
-// FsPriority_Normal, libnx's own initial value, which nothing else in this program changes (no other fsSetPriority call).
-// On the caller's thread (the launcher's pool job) it lives for the rest of ff7_mods_prepare, and is restored on every
-// way out (a return, an exception, a cancel); on a worker thread for the worker's life.
-struct BackgroundFsPriority {
-    const bool on;
-    explicit BackgroundFsPriority(bool set) : on(set) { if (on) fsSetPriority(FsPriority_Background); }
-    ~BackgroundFsPriority() { if (on) fsSetPriority(FsPriority_Normal); }
-    BackgroundFsPriority(const BackgroundFsPriority &) = delete;
-    BackgroundFsPriority &operator=(const BackgroundFsPriority &) = delete;
-    static void say() {   // the run's one line (the caller's)
-        if (hosversionAtLeast(5, 0, 0)) {
-            std::fprintf(stderr, "[mods] prepare: file priority: background\n");
-        } else {
-            const u32 v = hosversionGet();
-            std::fprintf(stderr, "[mods] prepare: file priority: not set (fsSetPriority needs system 5.0.0 or later, this is "
-                                 "%u.%u.%u): normal\n", (unsigned)HOSVER_MAJOR(v), (unsigned)HOSVER_MINOR(v),
-                         (unsigned)HOSVER_MICRO(v));
-        }
+// BackgroundFsPriority (fs_priority.hpp) in Prepare: on the caller's thread (the launcher's pool job) for the rest of
+// ff7_mods_prepare; on a worker thread for the worker's life.
+void say_fs_priority() {   // the run's one line (the caller's)
+    if (hosversionAtLeast(5, 0, 0)) {
+        std::fprintf(stderr, "[mods] prepare: file priority: background\n");
+    } else {
+        const u32 v = hosversionGet();
+        std::fprintf(stderr, "[mods] prepare: file priority: not set (fsSetPriority needs system 5.0.0 or later, this is "
+                             "%u.%u.%u): normal\n", (unsigned)HOSVER_MAJOR(v), (unsigned)HOSVER_MINOR(v),
+                     (unsigned)HOSVER_MICRO(v));
     }
-};
+}
 #endif
 
 // The merged queue (Task 12): the mods' lists walked as one, each step taking the next entry of the mod with the fewest
@@ -2616,7 +2611,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     // S1c Task 16: the pace's and the file priority's lines (the gate and fs_priority: above, before the fast path)
     if (o.budget_bytes) prepare_pace(true);
 #if defined(__SWITCH__)
-    if (o.budget_bytes) BackgroundFsPriority::say();
+    if (o.budget_bytes) say_fs_priority();
 #endif
     report(true);   // Checking, 0 of mods_total: shown at once (the plan's first mod can take seconds)
 

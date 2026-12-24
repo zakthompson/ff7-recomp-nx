@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -13,16 +14,20 @@
 #include <thread>
 
 #include "cancel.hpp"
+#include "fs_priority.hpp"
 #include "fsutil.hpp"
 #include "log.hpp"
 #include "mod_downloader.hpp"
 #include "mods.h"          // FF7_MODS_CACHE_ASIDE
+#include "pace_gate.hpp"
 #include "uninstall.hpp"   // cache_name
 
 namespace ff7l {
 namespace CacheRefresh {
 
 namespace {
+std::atomic<unsigned> g_changes{0};   // changes()
+
 // Every delete of this file (S1c Task 15). Q-S1c-8 boot 1: the kit update's clear of modcache/ (22.4 GB, about 42,000
 // files) ran on the pool, yet the launcher's clock stopped, the dialog stood still and the console's network services
 // (sys-ftpd, another process) did not answer until it ended. The UI thread waits on no lock the pool holds (the refresh
@@ -90,8 +95,10 @@ bool there(const std::string &path) {
 // false: stopped. what: its name in the log lines ("": path). *bytes (may be null) grows by what the files held.
 bool remove_tree_paced(const std::string &path, const Stop &stop, unsigned long long *bytes = nullptr, const std::string &what = "") {
     if (!there(path)) return true;   // nothing there: no lines
+    note_change();
     Pacer pace(what.empty() ? path : what, stop);
     remove_paced(path, pace);
+    note_change();
     if (bytes) *bytes += pace.bytes;
     return !pace.stopped;
 }
@@ -104,7 +111,10 @@ std::string move_aside(const Paths &p, const std::string &path) {
     for (int n = 1;; n++) {
         const std::string to = p.modcache() + "/" FF7_MODS_CACHE_ASIDE + std::to_string(n);
         if (there(to)) continue;
-        if (::rename(path.c_str(), to.c_str()) == 0) return to;
+        if (::rename(path.c_str(), to.c_str()) == 0) {
+            note_change();
+            return to;
+        }
         const int err = errno;
         if (there(to)) continue;   // another thread has taken this number meanwhile (a trim's delete beside a remove)
         log("launcher: cannot move %s aside (%s)", path.c_str(), std::strerror(err));
@@ -223,7 +233,45 @@ void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const s
     if (!write_atomic(stamps_file, now, &e)) log("launcher: modcache.stamps: %s", e.c_str());
 }
 
-long long cache_bytes(const Paths &p) { return (long long)(tree_bytes(p.modcache()) + tree_bytes(p.cache("modfiles"))); }
+unsigned changes() { return g_changes.load(); }
+void note_change() { g_changes++; }
+
+// Opening Settings froze a Switch 1 with 43,000 unpacked files for 10+ seconds, HOME too (fix E): this was one lstat per file
+// with no gap, at the normal priority, and a second and a third of it beside the first when the page was opened again.
+long long cache_bytes(const Paths &p, const Stop &stop) {
+    using clock = std::chrono::steady_clock;
+    const clock::time_point start = clock::now();
+    ff7mods::PaceGate gate(true);
+    unsigned long long bytes = 0, files = 0, folders = 0, unread = 0;
+    bool stopped = false;
+    {
+        const ff7mods::BackgroundFsPriority priority(true);
+        std::vector<std::string> todo;   // folders still to list
+        for (const std::string &root : {p.modcache(), p.cache("modfiles")}) {
+            struct stat st;
+            ff7mods::PaceGate::Op op(&gate);
+            if (::lstat(root.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) todo.push_back(root);   // a link: not followed
+        }
+        while (!todo.empty() && !stopped) {
+            const std::string dir = std::move(todo.back());
+            todo.pop_back();
+            folders++;
+            const Listed r = list_entries(dir, &gate, [&](const DirEntry &e) {
+                if (shutdown_requested() || (stop && stop())) return false;
+                if (e.type == 'd') todo.push_back(dir + "/" + e.name);
+                else if (e.type == 'f') { files++; bytes += e.size; }
+                return true;
+            });
+            stopped = r == Listed::Stopped;
+            unread += r == Listed::Failed;
+        }
+    }
+    const std::string bad = unread ? ", " + std::to_string(unread) + " folder(s) could not be read" : "";
+    log("launcher: mod cache counted%s: %llu files, %llu folders, %llu bytes in %lld ms (%lld ms of it paused)%s",
+        stopped ? " in part, stopped" : "", files, folders, bytes,
+        (long long)std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - start).count(), gate.paused_ms(), bad.c_str());
+    return stopped ? -1 : (long long)bytes;
+}
 
 // Departure from the Java (which deletes the mod cache folder only): cache/modfiles/ holds the unpacked files of the same mods
 // (cache_bytes counts both), and a "cleared" cache that kept half of them would not free the space shown.

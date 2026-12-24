@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <mutex>
 
+#include "cache_count.hpp"
 #include "cache_refresh.hpp"
 #include "cancel.hpp"
 #include "fsutil.hpp"
@@ -48,6 +49,7 @@ unsigned g_play_wait_seq = 0;   // the sounds' wait's number (play_after_sounds)
 brls::View *g_sidebar = nullptr;   // the TabFrame's sidebar (lives as long as the activity)
 
 Busy *g_busy = nullptr;            // busy(): made by start()
+CacheCount *g_cache_count = nullptr;   // show_cache_size, cache_size: made by start()
 std::string *g_problems = nullptr;   // catalog_problems(): made by start()
 struct Listener { int handle; std::function<void(Change)> fn; };
 std::vector<Listener> *g_listeners = nullptr;   // listen(): made by start()
@@ -357,6 +359,7 @@ void write_and_commit(const std::string &override_) {
     // busy().play_writing: the menu sounds' load waits while the files are written (fix round 1). Cleared below on every
     // way back (failed write, Wait, Refused; Playing ends the launcher)
     busy().play_writing = true;
+    drop_cache_count();   // it stops at its next file: nothing here waits for it. What is written changes the cache
     // a menu sounds' load that started after the click (a Library change during the download confirm) ends first; none
     // starts from here on (sfx_load_may_start)
     if (busy().sfx_loading) {
@@ -407,6 +410,7 @@ void write_and_commit(const std::string &override_) {
             brls::Application::unblockInputs();
             busy().play_writing = false;
             if (g_exited) return;
+            follow_cache_count();   // back here (no Play after all), if Settings is the page under the dialog
             close_play_dialog(dialog, box);
             if (!*ok) {
                 log("nx: launcher: Play: the engine files were not written: %s; no relaunch", err->c_str());
@@ -500,6 +504,7 @@ void start(const Paths &p, const std::string &kit_version) {
     // joins the worker (an unjoined one sends nx_exit.c to svcExitProcess). on_exit tolerates what is not made yet.
     brls::Application::getExitEvent()->subscribe([]() { on_exit(); });
     g_busy = new Busy();                     // these too: leaked, so no destructor runs at the process exit
+    g_cache_count = new CacheCount();
     g_problems = new std::string();
     g_listeners = new std::vector<Listener>();
     g_installed_m = new std::mutex();
@@ -752,6 +757,35 @@ void follow_menu_sounds() {
     });
 }
 
+void follow_cache_count() {
+    CacheCount *const c = g_cache_count;   // never freed: the pool reads its stop
+    if (g_exited || !c->start(CacheRefresh::changes(), !busy().cache_clear && !busy().play_writing && !shutdown_requested())) return;
+    changed(Change::CacheSize);   // "counting..."
+    auto n = std::make_shared<long long>(-1);
+    run_always([c, n]() { *n = CacheRefresh::cache_bytes(core().paths, [c]() { return c->stop.load(); }); }, [c, n]() {
+        c->ended(*n);
+        if (g_exited) return;
+        changed(Change::CacheSize);
+        follow_cache_count();   // stopped for a change meanwhile, and a page still shows it
+    });
+}
+
+void show_cache_size(bool on) {
+    g_cache_count->shown += on ? 1 : -1;
+    if (!on) return;
+    g_cache_count->ask(CacheRefresh::changes(), false);
+    follow_cache_count();
+}
+
+void count_cache_again() {
+    g_cache_count->ask(CacheRefresh::changes(), true);
+    follow_cache_count();
+}
+
+long long cache_size() { return g_cache_count->bytes; }
+
+void drop_cache_count() { g_cache_count->drop(); }
+
 void after_mod_readers(std::function<void()> fn) {
     if (g_exited) return;
     if (busy().trim_write_may_start()) { fn(); return; }
@@ -761,6 +795,7 @@ void after_mod_readers(std::function<void()> fn) {
 void delete_behind_dialog(const std::string &line, const std::string &hint, std::function<void(const std::function<bool()> &)> fn) {
     if (g_exited) return;
     busy().cache_clear = true;
+    drop_cache_count();
     auto stop = std::make_shared<std::atomic<bool>>(false);
     auto *content = new LifeBox(brls::Axis::COLUMN);
     dialog_lines_box(content);
@@ -783,6 +818,7 @@ void delete_behind_dialog(const std::string &line, const std::string &hint, std:
     const std::weak_ptr<bool> box = content->life().token();
     run_always([fn = std::move(fn), stop]() { fn([stop] { return stop->load(); }); }, [dialog, box]() {
         busy().cache_clear = false;
+        follow_cache_count();
         keep_awake(false);
         close_delete_dialog(dialog, box);
     });

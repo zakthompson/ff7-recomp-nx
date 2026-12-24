@@ -34,11 +34,13 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "fs_priority.hpp"
 #include "fsutil.hpp"
 #include "log.hpp"
 #include "iro.hpp"
 #include "mod_trim.hpp"
 #include "modinfo.hpp"
+#include "pace_gate.hpp"
 
 namespace {
 using namespace ff7mods;
@@ -227,20 +229,21 @@ Plan make_plan(const std::string &path, const OptionValues &chosen, const std::s
 
 // ---------------------------------------------------------------- folder mods
 struct DiskFile { std::string rel, key; unsigned long long size; };
-void list_tree(const std::string &root, const std::string &rel, std::vector<DiskFile> &out, std::vector<std::string> &dirs) {
-    std::string dir = rel.empty() ? root : root + "/" + rel;
-    DIR *d = opendir(dir.c_str());
-    if (!d) return;
-    while (dirent *e = readdir(d)) {
-        std::string n = e->d_name;
-        if (n == "." || n == "..") continue;
-        std::string r = rel.empty() ? n : rel + "/" + n;
-        struct stat st;
-        if (lstat((root + "/" + r).c_str(), &st) != 0) continue;
-        if (S_ISDIR(st.st_mode)) { dirs.push_back(r); list_tree(root, r, out, dirs); }
-        else if (S_ISREG(st.st_mode)) out.push_back({ r, key_of(r), (unsigned long long)st.st_size });
+// NX: sizes from the listing, no lookup per file (fsutil.hpp list_entries); a cancel ends it (the caller deletes nothing then)
+void list_tree(const std::string &root, const std::string &rel, std::vector<DiskFile> &out, std::vector<std::string> &dirs,
+               PaceGate &gate) {
+    const size_t first = dirs.size();
+    ff7l::list_entries(rel.empty() ? root : root + "/" + rel, &gate, [&](const ff7l::DirEntry &e) {
+        const std::string r = rel.empty() ? e.name : rel + "/" + e.name;
+        if (e.type == 'd') dirs.push_back(r);
+        else if (e.type == 'f') out.push_back({ r, key_of(r), (unsigned long long)e.size });
+        return !g_cancel;
+    });
+    const std::vector<std::string> below(dirs.begin() + (long)first, dirs.end());
+    for (const std::string &r : below) {
+        if (g_cancel) return;
+        list_tree(root, r, out, dirs, gate);
     }
-    closedir(d);
 }
 
 // ---------------------------------------------------------------- archives
@@ -399,7 +402,10 @@ std::string trim_folder(const std::string &path, const Plan &p, bool run, unsign
                         unsigned long long &bytes_out, unsigned long long &files_kept, unsigned long long &bytes_kept) {
     std::vector<DiskFile> files;
     std::vector<std::string> dirs;
-    list_tree(path, "", files, dirs);
+    PaceGate gate(true);   // NX: an unpacked mod can be tens of thousands of files: paced, at the background file priority
+    const BackgroundFsPriority priority(true);
+    list_tree(path, "", files, dirs, gate);
+    if (g_cancel) return "cancelled";
     std::vector<const DiskFile *> drop;
     for (const DiskFile &f : files) {
         if (p.removable(f.key)) { drop.push_back(&f); files_out++; bytes_out += f.size; }
@@ -413,13 +419,17 @@ std::string trim_folder(const std::string &path, const Plan &p, bool run, unsign
     std::string err;
     for (const DiskFile *f : drop) {
         if (g_cancel) { err = "cancelled"; break; }
+        PaceGate::Op op(&gate);
         if (unlink((path + "/" + f->rel).c_str()) != 0) failed++;
         else { files_out++; bytes_out += f->size; }
         g_done++;
     }
     std::sort(dirs.begin(), dirs.end(), [](const std::string &a, const std::string &b) { return a.size() > b.size(); });
     // (upstream's sweep: every empty folder in the mod goes, not only those this trim emptied)
-    for (const std::string &d : dirs) rmdir((path + "/" + d).c_str());     // only the ones now empty go
+    for (const std::string &d : dirs) {
+        PaceGate::Op op(&gate);
+        rmdir((path + "/" + d).c_str());     // only the ones now empty go
+    }
     if (failed && err.empty()) err = std::to_string(failed) + (failed == 1 ? " file" : " files") + " could not be removed";
     return err;
 }
