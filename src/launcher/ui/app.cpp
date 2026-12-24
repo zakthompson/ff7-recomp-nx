@@ -225,8 +225,8 @@ void play_after_sounds(const std::string &override_, unsigned seq) {
 // (blockInputs, as before); B is read from the controller's state by a poll on this thread and sets the job's cancel
 // flag (Skip). The job also stops for shutdown_requested (the exit path: borealis' exit joins the pool).
 // S1c Task 15: the line shows the run's phase (Play::prepare_text); the time left is the main thread's PrepareTimeLeft,
-// fed at each shown report with the main thread's clock. The cache refresh's slow steps (write_engine_files' status)
-// show their own line first. The UI thread does none of this work: it only copies numbers and sets text.
+// fed at each shown report with the time that the program ran (RunClock). The cache refresh's slow steps
+// (write_engine_files' status) show their own line first. The UI thread does none of this work: it only copies numbers and sets text.
 struct PlayDialog {
     std::atomic<bool> cancel{false};
     std::atomic<unsigned> files_done{0}, files_total{0}, mods_done{0}, mods_total{0}, extract_files{0},
@@ -242,13 +242,22 @@ struct PlayDialog {
     bool done = false;     // main thread: the write has ended (the B poll stops)
     bool b_down = true;    // main thread: B at the last poll (true at first: only a press made after the dialog counts)
     Play::PrepareTimeLeft left;   // main thread
-    std::chrono::steady_clock::time_point opened = std::chrono::steady_clock::now();   // PrepareTimeLeft's clock's zero
+    // PrepareTimeLeft's clock: the time that the program ran, without HOME and sleep. Asked at each B poll and each shown report
+    // (the main thread), and at each of Prepare's reports, so that a main thread held up while the unpacking goes on is not
+    // taken for a program that stood still. The lock is held for the sum only.
+    std::mutex clock_lock;
+    Play::RunClock clock;
+    double run_s() {
+        std::lock_guard<std::mutex> l(clock_lock);
+        return clock.tick(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
 };
 
 // From Play::write_engine_files' prepare_progress (the pool's job, or one of Prepare's workers; one at a time): never
 // blocks, never calls ff7_mods_*
 void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box, brls::Label *line, brls::Label *hint,
                    const ff7_mods_prepare_progress &p) {
+    d->run_s();
     d->files_done = p.files_done;
     d->files_total = p.files_total;
     d->bytes_done = p.bytes_done;
@@ -294,7 +303,7 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
             mod = d->mod;
         }
         q.mod = mod.c_str();
-        d->left.add(std::chrono::duration<double>(std::chrono::steady_clock::now() - d->opened).count(), q);
+        d->left.add(d->run_s(), q);
         line->setText(Play::prepare_text(q, d->left.minutes()));
         d->can_skip = true;
         if (first && !d->cancel)
@@ -325,6 +334,7 @@ void poll_skip(std::shared_ptr<PlayDialog> d, std::weak_ptr<bool> box, brls::Lab
     brls::delay(16, [d, box, hint]() {
         auto b = box.lock();
         if (g_exited || d->done || !b || !*b) return;
+        d->run_s();
         const bool down = brls::Application::getControllerState().buttons[brls::BUTTON_B];
         if (down && !d->b_down && !d->cancel && d->can_skip) {   // else there is nothing to skip yet
             d->cancel = true;

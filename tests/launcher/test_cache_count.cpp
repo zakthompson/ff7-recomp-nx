@@ -296,7 +296,7 @@ TEST(a_failed_listing_says_one_line) {
     });
     Lines l;
     CHECK_EQ(find_file(td.at("u"), [](const std::string &n) { return n == "f"; }), std::string());
-    CHECK_EQ(lines_with("launcher: " + td.at("u/d0") + " could not be read to its end"), 1);
+    CHECK_EQ(lines_with("launcher: " + td.at("u/d0") + " could not be read to its end (more within 10 s are counted, not named)"), 1);
     CHECK_EQ(g_lines.size(), (size_t)1);
     set_dir_lister_for_tests(nullptr);
     CHECK_EQ(find_file(td.at("u"), [](const std::string &n) { return n == "f"; }), td.at("u/d0/f"));

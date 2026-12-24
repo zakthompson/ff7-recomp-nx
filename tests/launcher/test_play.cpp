@@ -806,25 +806,49 @@ ff7_mods_prepare_progress unpacking(unsigned long long done, unsigned long long 
 }
 bool near(double a, double b, double tol = 0.5) { return a > b - tol && a < b + tol; }
 
-// A whole run, file by file: each file's bytes and the seconds it takes. A report at a file's end, at most 4 a second.
+// A whole run as the dialog sees it, file by file: each file's bytes and the seconds it takes. A report at a file's end, at most
+// 4 a second. The main thread asks the clock every 16 ms and the reports ask it too (app.cpp). home: the whole program
+// stands still for that long, once it has run at_s. busy: the main thread alone is held up, the unpacking goes on; the
+// dialog shows the last report when it is over. t and true_left are in seconds that the program ran.
 struct RunFile { double mb, s; };
 struct Shown { double t, true_left; int min; };
-std::vector<Shown> replay(const std::vector<RunFile> &files) {
-    double all_s = 0, t = 0, last = -1;
+struct Held { double at_s, len_s; };
+std::vector<Shown> replay(const std::vector<RunFile> &files, const std::vector<Held> &home = {}, const std::vector<Held> &busy = {}) {
+    double all_s = 0, t = 0, last = -1, polled = 0;
+    size_t stops = 0;
+    Play::RunClock clock;
+    auto wall = [&] {   // the steady clock when the program has run t seconds
+        double w = 1000 + t;
+        for (size_t i = 0; i < stops; i++) w += home[i].len_s;
+        return w;
+    };
+    auto held = [&] {
+        for (const Held &b : busy) if (t > b.at_s && t < b.at_s + b.len_s) return true;
+        return false;
+    };
     ff7_mods_prepare_progress p{};
     p.phase = FF7_MODS_PREPARE_UNPACKING;
     p.extract_files = (unsigned)files.size();
     for (const RunFile &f : files) { all_s += f.s; p.extract_total += (unsigned long long)(f.mb * kMB); }
     Play::PrepareTimeLeft tl;
     std::vector<Shown> out;
-    tl.add(0, p);
+    tl.add(clock.tick(wall()), p);
     for (const RunFile &f : files) {
-        t += f.s;
+        const double end = t + f.s;
+        for (; polled + 0.016 < end; ) {   // the polls while the file is unpacked
+            polled += 0.016;
+            t = polled;
+            while (stops < home.size() && home[stops].at_s <= t) stops++;
+            if (!held()) clock.tick(wall());
+        }
+        t = end;
         p.extract_files_done++;
         p.extract_done += (unsigned long long)(f.mb * kMB);
         if (t - last < 0.25 && p.extract_files_done < p.extract_files) continue;
         last = t;
-        tl.add(t, p);
+        const double run = clock.tick(wall());
+        if (held()) continue;
+        tl.add(run, p);
         out.push_back({t, all_s - t, tl.minutes()});
     }
     return out;
@@ -1003,16 +1027,69 @@ TEST(time_left_stalled_and_done) {
     CHECK(none.seconds() < 0 && none.minutes() == -1);
 }
 
-// The console slept for an hour in the middle: that hour is not unpacking, and the estimate goes on where it was
-TEST(time_left_after_a_sleep) {
-    Play::PrepareTimeLeft tl;
-    int off = 0;
-    for (int i = 0; i <= 480; i++) {   // 10 MB/s, 1800 MB; the hour after 60 s
-        const double t = i * 0.25;
-        tl.add(t + (t > 60 ? 3600 : 0), unpacking((unsigned long long)(t * 10 * kMB), 1800 * kMB));
-        if (t >= 10) off += !near(tl.seconds(), 180 - t, 10);
+// HOME or sleep in the middle, short or long, early or late: that time is not unpacking, and the figure goes on where it was
+TEST(time_left_after_home_or_sleep) {
+    std::vector<RunFile> files(10000, {500.0 / kMB, 0.030});
+    files.insert(files.end(), 4000, {0.9, 0.030 + 0.25 * 0.9});
+    for (const double len : {5.0, 20.0, 29.0, 31.0, 3600.0})
+        for (const double at : {40.0, 600.0, 1100.0}) {
+            int ups = 0;
+            const int fails = ff7l_test::reg().fails;
+            check_estimates(replay(files, {{at, len}}), &ups);
+            CHECK_EQ(ups, 0);
+            if (ff7l_test::reg().fails != fails) std::fprintf(stderr, "  FAIL above: %g s of HOME at %g s\n", len, at);
+        }
+    int ups = 0;
+    check_estimates(replay(files, {{300, 20}, {320, 25}, {340, 29}, {700, 10}}), &ups);   // again and again
+    CHECK_EQ(ups, 0);
+}
+
+// The main thread held up by itself (a slow write of a log) is not the program standing still
+TEST(time_left_main_thread_held_up) {
+    std::vector<RunFile> files(10000, {500.0 / kMB, 0.030});
+    files.insert(files.end(), 4000, {0.9, 0.030 + 0.25 * 0.9});
+    int ups = 0;
+    check_estimates(replay(files, {}, {{200, 5}, {600, 30}, {1000, 12}}), &ups);
+    CHECK_EQ(ups, 0);
+    std::vector<Held> often;
+    for (int i = 1; i < 120; i++) often.push_back({i * 10.0, 6});
+    check_estimates(replay(files, {}, often), &ups);
+    CHECK_EQ(ups, 0);
+}
+
+// Files that each take over 30 s without a report are work like any other
+TEST(time_left_very_slow_files) {
+    int shown = 0, off = 0, prev = -1, up = 0;
+    const std::vector<Shown> run = replay(std::vector<RunFile>(60, {64, 35}));
+    for (const Shown &x : run) {
+        if (x.min < 0) continue;
+        shown++;
+        off += x.min * 60.0 > 1.25 * x.true_left + 60 || x.min * 60.0 < x.true_left / 1.25 - 60;
+        up += prev >= 0 && x.min > prev;
+        prev = x.min;
     }
+    CHECK(shown >= 58);
     CHECK_EQ(off, 0);
+    CHECK_EQ(up, 0);
+    // One in the middle of a run, twice as slow as its bytes say: the rate did fall, so the figure may go up (13 to 18 here),
+    // but it is there all the time and within a factor of 2
+    std::vector<RunFile> files(10000, {500.0 / kMB, 0.030});
+    files.insert(files.end(), 1000, {0.9, 0.030 + 0.25 * 0.9});
+    files.push_back({64, 35});
+    files.insert(files.end(), 3000, {0.9, 0.030 + 0.25 * 0.9});
+    off = 0;
+    for (const Shown &x : replay(files))
+        if (x.t > 60) off += x.min < 0 || (x.min == 0 ? x.true_left > 120 : x.min * 60.0 > 2 * x.true_left + 0.001 || x.min * 60.0 < x.true_left / 2);
+    CHECK_EQ(off, 0);
+}
+
+TEST(run_clock) {
+    Play::RunClock c;
+    CHECK(c.tick(1000) == 0);
+    CHECK(near(c.tick(1001.9), 1.9, 0.001));   // a long frame: it ran
+    CHECK(near(c.tick(1021.9), 1.9, 0.001));   // 20 s of HOME
+    CHECK(near(c.tick(1022), 2.0, 0.001));
+    CHECK(near(c.tick(4622), 2.0, 0.001));     // an hour's sleep
 }
 
 // GitHub #132: the game keeps FFNx's post shaders while the CRT filter or Sharpen is on (FFNx's renderer tells the mods),

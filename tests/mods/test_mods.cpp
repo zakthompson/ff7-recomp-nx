@@ -1872,7 +1872,7 @@ static void test_limit_scan_stops(const std::string &dir) {
     const std::string log = slurp(dir + "/scanstop1.log");
     CHECK(polls > 100 && polls < 110);
     CHECK(cache_files(d).size() == 400 && ff7_mods_cache_bytes() == 0);
-    CHECK(count_of(log, "[mods] mod cache: the count for its size limit stopped") == 1 && !has(log, "over its limit"));
+    CHECK(count_of(log, "[mods] mod cache: the count for its size limit stopped: nothing deleted; the next load counts again\n") == 1 && !has(log, "over its limit"));
     CHECK(load_logged(dir + "/scanstop2.log", prof, cache) == 0);            // the next load goes on
     CHECK(cache_files(d).empty());
     setenv_("FF7_MODCACHE_LIMIT_BYTES", "");

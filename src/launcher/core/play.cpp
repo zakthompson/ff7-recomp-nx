@@ -68,11 +68,7 @@ std::string prepare_text(const ff7_mods_prepare_progress &p, int left_min) {
 void PrepareTimeLeft::add(double now_s, const ff7_mods_prepare_progress &p) {
     if (p.phase != FF7_MODS_PREPARE_UNPACKING) return;   // the load and the plan: not unpacking
     total_ = p.extract_total + p.extract_files * kWorkPerFile;
-    double dt = window_.empty() ? 0 : now_s - window_.back().t;
-    if (dt > kTimeLeftGapS) {   // measured anew
-        window_.clear();
-        dt = 0;
-    }
+    const double dt = window_.empty() ? 0 : now_s - window_.back().t;
     window_.push_back({now_s, p.extract_done + p.extract_files_done * kWorkPerFile});
     // the window's start: the last report at or before now - 60 s (the reports before it go)
     while (window_.size() >= 2 && window_[1].t <= now_s - kTimeLeftWindowS) window_.erase(window_.begin());

@@ -759,7 +759,8 @@ void start_cache_limit(const std::string &files_dir, const std::string &cache, c
             BackgroundFsPriority priority(true);
             for (const std::string &k : keep)
                 if (!scan_cache_tree(join(cache, k), found, gate)) {   // a part of the cache: no total, nothing deleted by it
-                    std::fprintf(stderr, "[mods] mod cache: the count for its size limit stopped: the next load goes on\n");
+                    std::fprintf(stderr, "[mods] mod cache: the count for its size limit stopped: nothing deleted; the next load "
+                                         "counts again\n");
                     return;
                 }
         }

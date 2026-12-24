@@ -54,7 +54,7 @@ std::string prepare_text(const ff7_mods_prepare_progress &p, int left_min = -1);
 // over the rate of the last kTimeLeftWindowS seconds of unpacking, smoothed (kTimeLeftSmoothS: how fast a new rate comes
 // through). Shown from kTimeLeftAfterS seconds of unpacking and 1% of its work done; nothing before, nothing while no work is
 // done. Only Unpacking reports count: the load and the plan (Checking) before it, however long, and files already there do
-// not enter the rate. Pure: the caller gives each report with its time (seconds on any steady clock, never going back).
+// not enter the rate. Pure: the caller gives each report with its time (RunClock's, below).
 //
 // One file's own cost as work, in bytes. Measured on a Switch 1 (its card, the default pace): 25 to 37 ms a file and 0.18 to
 // 0.33 s a MB, so a file costs as much as 0.1 to 0.2 MB.
@@ -62,9 +62,21 @@ constexpr unsigned long long kWorkPerFile = 128ull << 10;
 constexpr double kTimeLeftWindowS = 60;
 constexpr double kTimeLeftAfterS = 10;
 constexpr double kTimeLeftSmoothS = 20;
-// No report for longer than this (the console slept, or HOME was up; the slowest single file takes less): that time is not
-// unpacking, so the rate is measured anew after it, the figure shown until then kept.
-constexpr double kTimeLeftGapS = 30;
+// The clock for PrepareTimeLeft: seconds that the program ran. HOME and sleep stop all of it, the workers too, and must not
+// count as unpacking. Asked many times a second for as long as the dialog is up; a step of over kStoodStillS between two
+// calls is time it stood still, and left out. now_s: any steady clock. Pure, no lock of its own.
+constexpr double kStoodStillS = 2;
+class RunClock {
+public:
+    double tick(double now_s) {
+        const double step = last_ < 0 ? 0 : now_s - last_;
+        last_ = now_s;
+        if (step <= kStoodStillS) run_ += step;
+        return run_;
+    }
+private:
+    double last_ = -1, run_ = 0;
+};
 class PrepareTimeLeft {
 public:
     void add(double now_s, const ff7_mods_prepare_progress &p);

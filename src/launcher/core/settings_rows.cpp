@@ -146,7 +146,7 @@ std::vector<SettingsRow> *build(Console c) {
                   "are deleted when the mod is updated or replaced", 't', {}});   // #106 (M4b-R22: the kit's version; S1c Task 15)
     r->push_back({"Troubleshooting", "debug_mode", "Debug mode",   // NX: FF7_DEBUG in env.txt (src/host/ff7_crash.c)
                   "Records what the game is doing, so a crash can be traced: logs/trail.txt, kept as logs/trail.crash.txt "
-                  "after a crash, and extra lines in logs/ff7.log. The game may run a little slower. Turn it on when you "
+                  "or trail.abort.txt after a crash, and extra lines in logs/ff7.log. The game may run a little slower. Turn it on when you "
                   "are asked to, or to report a crash.", 't', {}});
     return r;
 }

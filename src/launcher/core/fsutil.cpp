@@ -214,8 +214,8 @@ Listed list_entries(const std::string &dir, ff7mods::PaceGate *gate, const EachE
         return r;
     }
     const unsigned more = g_unread_more.exchange(0);
-    log("launcher: %s could not be read to its end%s", dir.c_str(),
-        more ? (" (and " + std::to_string(more) + " folder(s) since the last such line)").c_str() : "");
+    log("launcher: %s could not be read to its end (%smore within 10 s are counted, not named)", dir.c_str(),
+        more ? (std::to_string(more) + " more since the last such line; ").c_str() : "");
     return r;
 }
 

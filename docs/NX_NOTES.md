@@ -1298,7 +1298,9 @@ follows (`Play::PrepareTimeLeft`): the work still to do over the rate of the las
 and 1% of its work. Work is the bytes and 128 KiB for each file: on a Switch 1 a file costs 25 to 37 ms whatever its size and a
 MB 0.18 to 0.33 s, so with bytes alone 10,000 files of 500 bytes were five minutes of "0.0 of 3.6 GB" with no time left, and
 then a figure that jumped. The estimate is smoothed (20 s), shown in steps of 5 minutes from 20 up and of 1 below, and
-goes up only when it is 15% and a step higher. More than 30 s without a report (the console slept) is not measured. The line is
+goes up only when it is 15% and a step higher. The clock is the time that the program ran
+(`Play::RunClock`): HOME and sleep stop the workers too, so a step of over 2 s between two of the dialog's looks at it (each
+B poll, 16 ms, and each report) is left out. The line is
 16 px, which keeps it on one line up to five-digit file counts. The dialog's text wraps inside the dialog (Task 16; see "Prepare yields to the console" for why Task 15's width did not do it). Q-S1c-8's first figure (over 800 minutes, then falling fast) came from the old estimate:
 the time since the dialog opened (the 22 GB delete and the plan included) over all the planned bytes (the files
 already there included).
