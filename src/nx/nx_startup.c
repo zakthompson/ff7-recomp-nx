@@ -102,7 +102,8 @@ static long long copy_file(const char *src, const char *dst)
  * this program (nx_erpt_fields_say_crash) -> ff7.crash.log, replacing the last crash's; an unclean end without one (the
  * game closed from HOME, a hang the player closed, the power cut) -> ff7.closed.log, so it never replaces a real
  * crash's log; erpt:r not answering -> ff7.crash.log, as before the reports were looked at. On Switch 1 the system writes no
- * error report of such a crash (Q-S1c-1), but its exception handler runs and leaves a line in nx.log: that is a crash too. */
+ * error report of such a crash (Q-S1c-1), but its exception handler runs and leaves a line in nx.log: that is a crash too, as
+ * is the main thread's abort line. Which of the two logs has it: this start may already have renamed nx.log to nx.prev.log. */
 static void report_previous_crash(void)
 {
     const char *why = "the previous run did not exit cleanly";
@@ -113,7 +114,7 @@ static void report_previous_crash(void)
     int crashed = r < 0 || handler;
     for (int k = 0; k < r && !crashed; k++) crashed = nx_erpt_fields_say_crash(g_reps[k].fields, self);
     const char *kept = crashed ? "ff7.crash.log" : "ff7.closed.log";
-    const char *how = handler ? "its crash is in nx.log" : r < 0 ? "the error reports could not be read"
+    const char *how = handler ? "its crash is in nx.log or nx.prev.log" : r < 0 ? "the error reports could not be read"
                       : crashed ? "a crash report of this program" : "no crash report of this program";
     char note[320] = "";
     if (nx_log_prev_wrote_ff7log()) {

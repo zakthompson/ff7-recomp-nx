@@ -23,6 +23,7 @@
 /* nx_log.c's weak references, which the game NRO resolves (FFNx's FFNx.log, nx_exit.c's exit decision) */
 FILE *app_log = NULL;
 int ff7r_applog_in_play = 0;
+int g_ff7_trail_on = 0;   /* src/host/ff7_trail.c's */
 void nx_exit_decide_at_log_close(void) {}
 
 static int g_out = -1;   /* the terminal */
@@ -299,11 +300,47 @@ static int long_log(long long size, int refuse)
     return 0;
 }
 
+/* the trail's file, left on the card by an earlier run */
+static int leave_trail(void)
+{
+    mkdir(NX_DIR, 0755);
+    mkdir(NX_LOG_DIR, 0755);
+    FILE *f = fopen(NX_LOG_DIR "/trail.txt", "wb");
+    return f && fputs("trail #9\n", f) >= 0 && fclose(f) == 0;
+}
+static int trail_there(void) { return access(NX_LOG_DIR "/trail.txt", F_OK) == 0; }
+
+/* Debug mode's flush: every 200 ms on Switch 2, with the trail on; never on Switch 1 */
+static int debug_flush_checks(void)
+{
+    fprintf(stderr, "[watchdog] a last line\n");
+    printf("a last stdout line\n");
+    no_syncs();
+    nx_log_flush_debug(100000, 1000);
+    CHECK(strstr(disk(), "a last line") == NULL);   /* the trail is off */
+    g_ff7_trail_on = 1;
+    nx_log_flush_debug(200000, 1000);
+#ifdef __SWITCH2__
+    const char *d = disk(), *e = strstr(d, "a last line"), *o = strstr(d, "a last stdout line");
+    CHECK(e && o && e < o);
+    fprintf(stderr, "[watchdog] the next line\n");
+    nx_log_flush_debug(200199, 1000);
+    CHECK(strstr(disk(), "the next line") == NULL);
+    nx_log_flush_debug(200200, 1000);
+    CHECK(strstr(disk(), "the next line") != NULL);
+#else
+    CHECK(strstr(disk(), "a last line") == NULL);
+#endif
+    CHECK(!syncs(0) && !syncs(1) && !syncs(2));   /* written, not synced */
+    g_ff7_trail_on = 0;
+    return 0;
+}
+
 /* a start after a run that left its marker: what the marker and nx.log's end say of it. crash: the exception handler's line is in
  * the last run; size: bytes of nx.log before that run */
 static int after_a_run(int crash, long long size)
 {
-    CHECK(mkdir(NX_DIR, 0755) == 0 && mkdir(NX_LOG_DIR, 0755) == 0);
+    CHECK(leave_trail());
     FILE *f = fopen(NX_LOG_DIR "/nx.log", "wb");
     CHECK(f && ftruncate(fileno(f), size) == 0 && fseek(f, 0, SEEK_END) == 0);
     fputs("==== nx boot ==== (clock 1)\nnx: EXCEPTION desc 0x101 of an older run\n==== nx boot ==== (clock 2)\nnx: mode game (--play)\n", f);
@@ -312,6 +349,7 @@ static int after_a_run(int crash, long long size)
     f = fopen(NX_LOG_DIR "/running", "wb");
     CHECK(f && fputs(crash ? "running 77\nff7.log\n" : "running 77\n", f) >= 0 && fclose(f) == 0);
     CHECK(nx_log_init() == 1);
+    CHECK(trail_there());   /* that run's: nx_startup keeps it */
     CHECK(nx_log_prev_unclean() && nx_log_prev_boot_time() == 77);
     CHECK(nx_log_prev_wrote_ff7log() == crash);
     CHECK(nx_log_prev_exception() == crash);
@@ -335,7 +373,9 @@ int main(int argc, char **argv)
     if (argc > 3 && !strcmp(argv[2], "after")) return after_a_run(0, atoll(argv[3]));
     if (argc > 3 && !strcmp(argv[2], "crash")) return after_a_run(1, atoll(argv[3]));
     if (argc > 2) return long_log(atoll(argv[2]), argc > 3 ? atoi(argv[3]) : 0);
+    CHECK(leave_trail());
     nx_log_init();
+    CHECK(!trail_there());   /* the last run ended cleanly: no crash's trail, and a later crash's start must not keep it */
     nx_log_redirect_stdio();
     CHECK(nx_log_stdio_redirected());
 
@@ -374,6 +414,8 @@ int main(int argc, char **argv)
     CHECK(strstr(disk(), "held line") == NULL && strstr(disk(), "held stdout line") == NULL);
     set_step(2);
     CHECK(pthread_join(th, NULL) == 0);
+
+    if (debug_flush_checks()) return 1;
 
     /* nx_log_lines (S1c perf2 fix round 1): a block of lines in two pieces (a ring's wrap, cut mid-line), written as
      * one; unsynced it may wait in the FILE, and the next synced line writes it ahead of that line; a block missing

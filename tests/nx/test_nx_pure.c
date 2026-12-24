@@ -201,6 +201,11 @@ static int test_nx_log_tail_exception(void)
     CHECK(nx_log_tail_exception("nx: EXCEPTION desc 0x101\n") == 1);
     CHECK(nx_log_tail_exception("nx: EXCEPTION desc 0x101\n==== nx boot ==== (clock 2)\nnx: mode game (--play)\n") == 0);   /* an older run's */
     CHECK(nx_log_tail_exception("nx: mode game (--play)\nnx: note: nx: EXCEPTION desc\n") == 0);   /* a whole line only */
+    /* abort() on the main thread (nx_exit.c __wrap_abort): no fault, so no handler's line, and the process dies all the same */
+    CHECK(nx_log_tail_exception("nx: mode game (--play)\nnx: abort() on the main thread, from 0x7b (NRO +0x10)\n") == 1);
+    CHECK(nx_log_tail_exception("nx: abort() on the main thread, from 0x7b\n==== nx boot ==== (clock 2)\nnx: x\n") == 0);
+    CHECK(nx_log_tail_exception("nx: note: nx: abort() on the main thread\n") == 0);
+    CHECK(nx_log_tail_exception("nx: abort(134) on thread 0x1, not the main thread, from 0x7b\n") == 0);   /* that one exits */
     CHECK(nx_log_tail_exception("") == 0);
     CHECK(nx_log_tail_exception(NULL) == 0);
     return 0;

@@ -34,13 +34,16 @@ static _Atomic int64_t g_ff7_at = -1, g_app_at = -1;   /* where ff7.log and FFNx
 static int64_t g_prev_boot;
 static int g_prev_unclean;   /* the marker was there at this start: the previous run did not exit cleanly */
 static int g_prev_ff7log;    /* and the marker said that run wrote ff7.log */
-static int g_prev_exception; /* and nx.log ends with the exception handler's line */
+static int g_prev_exception; /* and nx.log ends with a crash's line */
 
 /* FFNx's log (external/FFNx/src/log.cpp: FFNx.log in the game folder, opened by FFNx's init and never closed), and its flag
  * for play (patches/ffnx/nx-0037: a line is then not flushed by the thread that logs it). Weak references, so the NROs
  * without FFNx link them as NULL. */
 extern FILE *app_log __attribute__((weak));
 extern int ff7r_applog_in_play __attribute__((weak));
+
+/* the trail (src/host/ff7_trail.c): on in Debug mode. Weak too: the core's NROs have no host */
+extern int g_ff7_trail_on __attribute__((weak));
 
 static void sync_file(FILE *f)
 {
@@ -175,6 +178,19 @@ void nx_log_sync_all(void)
     nx_log_sync_game();
 }
 
+void nx_log_flush_debug(uint64_t now, uint64_t freq)
+{
+#ifdef __SWITCH2__
+    static uint64_t last;
+    if (!&g_ff7_trail_on || !g_ff7_trail_on || now - last < freq / 5) return;
+    last = now;
+    fflush(stderr);
+    fflush(stdout);
+#else
+    (void)now, (void)freq;
+#endif
+}
+
 void nx_log_flush_stdio_nowait(void)
 {
     FILE *const streams[3] = { stderr, stdout, &app_log ? app_log : NULL };
@@ -279,7 +295,7 @@ static int keep_long_log(unsigned *mb)
     return 1;
 }
 
-/* whether the run before this one ended in the exception handler; before this start renames or writes nx.log */
+/* whether the run before this one ended in the exception handler or an abort; before this start renames or writes nx.log */
 static int prev_exception(void)
 {
     static char tail[16 * 1024];   /* the threads that still ran may have logged a little after the handler's line */
@@ -312,6 +328,9 @@ int nx_log_init(void)
         g_prev_unclean = 1;
         g_prev_exception = prev_exception();
     }
+    /* after a clean end a trail.txt is nobody's (an abort off the main thread skips the teardown that removes it): it goes, or
+     * a later crash without the trail would keep it as its own (nx_startup.c) */
+    if (!stale) unlink(NX_LOG_DIR "/trail.txt");
     unsigned kept_mb = 0;
     const int kept = keep_long_log(&kept_mb);
     const int kept_errno = errno;

@@ -87,7 +87,7 @@ ALLOWED = {
     "src/mods/mods.cpp:fix_lastmap_scripts": (5, OUTSIDE + ": <files>/modfix/"),
     "src/nx/nx_log.c:nx_log_close": (1, OUTSIDE + ": logs/running"),
     "src/nx/nx_log.c:keep_long_log": (5, OUTSIDE + ": logs/nx.log -> nx.prev.log, the one before by way of nx.prev2.log"),
-    "src/nx/nx_log.c:nx_log_init": (6, OUTSIDE + ": the card's ff7-recomp-nx/{,config,mods,logs} folders, logs/nx.log, "
+    "src/nx/nx_log.c:nx_log_init": (7, OUTSIDE + ": the card's ff7-recomp-nx/{,config,mods,logs} folders, logs/nx.log, an old logs/trail.txt, "
                                         "logs/running"),
     "src/nx/nx_log.c:nx_log_redirect_stdio": (3, OUTSIDE + ": logs/ff7.log -> ff7.prev.log, a line added to logs/running"),
     "src/nx/nx_boot_stage.c:nx_boot_stage": (1, OUTSIDE + ": logs/boot_stage.txt"),

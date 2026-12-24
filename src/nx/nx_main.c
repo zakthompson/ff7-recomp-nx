@@ -340,6 +340,7 @@ int main(int argc, char **argv)
             last_reap_log = now;
             logged_reap = 1;
         }
+        nx_log_flush_debug(now, freq);   /* Switch 2 in Debug mode: ff7.log up to 200 ms before a crash */
         if (nx_log_sync_due(now, last_sync, freq, window)) {
             nx_log_sync_all();
             last_sync = now;

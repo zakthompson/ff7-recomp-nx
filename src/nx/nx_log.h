@@ -44,8 +44,8 @@ int nx_log_prev_unclean(void);
  * nx_log_redirect_stdio): ff7.log is then that run's own. 0 for the launcher, or a run that ended before the redirect. */
 int nx_log_prev_wrote_ff7log(void);
 
-/* 1 when that run ended in the exception handler (its line at nx.log's end, nx_log_tail_exception): Switch 1's crashes, which
- * leave no error report. Never on Switch 2. */
+/* 1 when that run ended in the exception handler or in an abort on the main thread (the line at nx.log's end,
+ * nx_log_tail_exception): on Switch 1 a crash leaves no error report. */
 int nx_log_prev_exception(void);
 
 /* fflush+fsync and close the logs, remove the marker. Idempotent; runs at exit, and before svcExitProcess. A sync of nx.log
@@ -67,6 +67,12 @@ void nx_log_lines(const char *a, size_t na, const char *b, size_t nb, int sync);
 void nx_log_sync_game(void);
 /* nx_log_sync_game, and the same for nx.log: nx_main's pump, when nx_log_sync_due says so. */
 void nx_log_sync_all(void);
+
+/* Switch 2 with the trail on (Debug mode, FF7_TRAIL): ff7.log's two buffers written to the file every 200 ms, not synced, so
+ * that ff7.crash.log ends close to the crash: no handler writes them there. nx_main's pump, each round (now, freq: ticks). On
+ * the main thread, as the sync: no other thread than today's holds a stream's lock during a write, so neither the way out
+ * nor another thread's crash waits for one. Nothing on Switch 1: its exception handler writes what waits. */
+void nx_log_flush_debug(uint64_t now, uint64_t freq);
 
 /* In play (1: nx_main's pump, at the first drawn frame; nothing on Switch 2) or not (0: every way out, first thing; for good). Flags only: no card, no
  * lock, any thread, the exception handler included. What play left unsynced goes with the next line or sync. */

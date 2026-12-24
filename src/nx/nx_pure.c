@@ -167,9 +167,10 @@ int nx_log_tail_exception(const char *tail)
 {
     if (!tail) return 0;
     for (const char *p = tail; (p = strstr(p, "==== nx boot ====")) != NULL;) tail = p += 17;
-    static const char line[] = "nx: EXCEPTION ";
-    for (const char *p = tail; (p = strstr(p, line)) != NULL; p++)
-        if (p == tail || p[-1] == '\n') return 1;
+    static const char *const lines[] = {"nx: EXCEPTION ", "nx: abort() on the main thread"};
+    for (size_t k = 0; k < sizeof lines / sizeof *lines; k++)
+        for (const char *p = tail; (p = strstr(p, lines[k])) != NULL; p++)
+            if (p == tail || p[-1] == '\n') return 1;
     return 0;
 }
 

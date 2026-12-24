@@ -36,7 +36,7 @@ That work's FFNx patch `nx-0019` (the renderer per console) is `nx-0043` since t
   `ff7.closed.log`, so it never replaces a real crash's log (Q-DBG-1: a HOME then Close replaced the 20:53 crash's copy
   before this); erpt:r not answering, to `ff7.crash.log`. **Switch 1:** the system has no error report of our crashes there (Q-S1c-1:
   `no error report since then` right after one), but the exception handler runs, so its `nx: EXCEPTION` line at the end of nx.log
-  decides (`nx_log_tail_exception`; the line then says `its crash is in nx.log`), and the handler writes what ff7.log still held.
+  decides (`nx_log_tail_exception`; so does an `abort()` line of the main thread; the line then says `its crash is in nx.log or nx.prev.log`), and the handler writes what ff7.log still held.
   A run closed from HOME in play can miss its last 5 s there ("The logs and the card"). Without the marker line (the launcher crashed, or the game
   before its log opened) ff7.log is an older run's: no copy, and both kept files stay.
 - **Debug mode (`FF7_DEBUG=1`, 2026-12-16).** One switch for the crash diagnostics: the launcher's Settings >
@@ -51,7 +51,7 @@ That work's FFNx patch `nx-0019` (the renderer per console) is `nx-0043` since t
   the scopes it is in with their ages, its last 8 events, its last note (a file name's last 63 bytes; it stays after
   the scope ends) and an event count. A watcher thread
   (`ff7_crash.c`, stopped at the teardown with the others) rewrites `logs/trail.txt` with every slot each period, and
-  removes it at the teardown. A start that finds the marker and a `trail.txt` keeps it as `trail.crash.txt` or
+  removes it at the teardown (a start after a clean end removes one that a skipped teardown left). A start that finds the marker and a `trail.txt` keeps it as `trail.crash.txt` or
   `trail.closed.txt` (the same choice as ff7.log), named in nx.log and crash.txt's header. Probes: bgfx's profiler
   scopes (`BGFX_CONFIG_PROFILER=1`, cmake/bgfx.cmake; FFNx's bgfx callback feeds them, patches/ffnx/nx-0019): on the
   render thread `vkQueueSubmit`, `vkAcquireNextImageKHR`, `vkWaitForFences`, `TextureVK::create`/`update`,
@@ -1160,8 +1160,13 @@ What can be lost now:
 |---|---|---|
 | Normal end, Quit, fatal line, `abort`; a crash on Switch 1 | nothing | nothing (a crash inside one of these streams can lose that one's last 5 s) |
 | Switch 1: power off, or the whole console frozen, in play | the last 5 s | the last 5 s |
-| Switch 2: a crash | nothing | the last second of ff7.log, as before; nothing of FFNx.log |
+| Switch 2: a crash | nothing | up to the last second of ff7.log; with Debug mode (the trail) on, about the last 200 ms; nothing of FFNx.log |
 | Switch 2: power off, or the whole console frozen | nothing | the last second, as before |
+
+On Switch 2 no handler writes ff7.log's buffers at a crash, so without Debug mode `ff7.crash.log` can lack the last second before it, and
+nothing in it says so. With the trail on the main thread's pump writes them every 200 ms (`nx_log_flush_debug`, no sync): on that
+thread and not the trail's writer, which could hold a stream's lock in a slow write while the way out waits for it. Not on Switch 1:
+its handler writes what waits, and it would be one more card write in play.
 
 Tests: `tests/nx/test_nx_log_stdio.c` (every sync counted, a slow one held up), `tests/hle/test_vgm_reopen.c`,
 `tests/hle/test_audio_mix.c` (`audio_gap_*`), `tests/nx/test_written_close_guard.py`. The headless FFNx runs check that `FFNx.log` holds every byte
