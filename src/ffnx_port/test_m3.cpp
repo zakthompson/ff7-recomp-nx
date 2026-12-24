@@ -55,6 +55,7 @@ extern "C" int ff7_quickmenu_paused(void);                         // the menu h
 extern "C" unsigned ff7_quickmenu_holds(void);                     // how many times it has started holding it
 uint32_t ff7_start_movie();                                        // FFNx movies.cpp
 uint32_t ff7_stop_movie();
+uint32_t ff7_get_movie_frame();
 namespace ffnx_recomp { uint64_t game_frames(); }                  // patch_recomp.cpp: step_code's count
 extern "C" void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads);   // src/host, src/nx (M3 Task 12)
 
@@ -903,10 +904,14 @@ int damaged_loop_ends() {
     std::fprintf(stderr, "[m3-test] damaged movie, looped: started\n");
     ff7_start_movie();   // the one prepared last: the opening, which is not open
     const int ended = (int)ff7_externals.movie_object->movie_end;
+    // until the stop the game's movie camera (0x40AC9A) takes the frame, unchecked, as its place in the .cam file: the first.
+    // After it only the scripts ask, and the frame they wait for is past.
+    const unsigned playing = ff7_get_movie_frame();
     ff7_stop_movie();
+    const unsigned stopped = ff7_get_movie_frame();
     ff7_externals.movie_object->loop = 0;
-    std::fprintf(stderr, "[m3-test] damaged movie, looped: %s\n", ended ? "it ended" : "it did not end");
-    return ended ? 1 : -1;
+    std::fprintf(stderr, "[m3-test] damaged movie, looped: %s; its frame 0x%X until the stop, 0x%X after it\n", ended ? "it ended" : "it did not end", playing, stopped);
+    return ended && playing == 0 && stopped == 0x7FFF ? 1 : -1;
 }
 const Step MOVIE_DAMAGED[] = {
     {Op::call, 0, BOOT_TO_FIELD_MS, to_new_game, nullptr},

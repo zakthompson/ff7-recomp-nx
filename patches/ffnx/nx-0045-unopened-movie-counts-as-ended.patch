@@ -1,5 +1,5 @@
 diff --git a/src/movies.cpp b/src/movies.cpp
-index 07634f4c..d12367e0 100644
+index 07634f4c..d2ff4dfa 100644
 --- a/src/movies.cpp
 +++ b/src/movies.cpp
 @@ -122,7 +122,19 @@ retry:
@@ -22,3 +22,14 @@ index 07634f4c..d12367e0 100644
  		{
  			ffmpeg_loop();
  			goto retry;
+@@ -200,7 +212,9 @@ void draw_current_frame()
+ uint32_t ff7_get_movie_frame()
+ {
+ #ifdef FFNX_ANDROID
+-	if (ff7r_skipped_movie_polls)
++	// FF7Recomp nx (nx-0045): one that could not be opened (no frames) reads as frame 0 until the game stops it: the movie camera
++	// (0x40AC9A) asks until then, and takes the frame, unchecked, as its place in the .cam file.
++	if (ff7r_skipped_movie_polls && (movie_frames || !ff7_externals.movie_object->is_playing))
+ 	{
+ 		ff7r_skipped_movie_polls--;
+ 		return (movie_frames && movie_frames < 0x7FFF) ? movie_frames : 0x7FFF;

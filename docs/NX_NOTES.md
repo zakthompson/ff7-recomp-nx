@@ -1672,8 +1672,9 @@ its FFmpeg decoder, SoLoud, openpsf and libpng open through stdio, and the launc
 **A movie that cannot be opened costs only itself (the same test).** The screen stayed black after the missing opening:
 its field's script waits for the movie's frame 20 before it takes the black away (`view`: MVIEF, IFSW, NFADE), and a movie
 that has ended reads as frame 0, so it waited for good. Now such a movie reads as a skipped one
-(upstream's #107: 30 polls that say "past the end"), and a looping one ends (the loop went round for good, or crashed on the
-sound stream of the movie before): `patches/ffnx/nx-0045`, FFNx.log `movie: it could not be opened, so it counts as ended`.
+(upstream's #107: 30 polls that say "past the end"; only once the game has stopped it, since until then the game's
+movie camera takes the frame, unchecked, as its place in the `.cam` file), and a looping one ends (the loop went round
+for good, or crashed on the sound stream of the movie before): `patches/ffnx/nx-0045`, FFNx.log `movie: it could not be opened, so it counts as ended`.
 Nothing changes for a movie that opens. Test: `--ffmpeg --m3 movie_damaged`. Not covered: a file that opens and then breaks
 off early leaves a script waiting as before; and after a failed opening its music does not start (the game starts it at
 the movie's frame 1760).
