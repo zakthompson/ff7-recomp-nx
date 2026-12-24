@@ -53,6 +53,8 @@ extern "C" int ff7_quickmenu_open(void);                           // src/ffnx_p
 extern "C" void ff7_quickmenu_where(int *row, int *slot);
 extern "C" int ff7_quickmenu_paused(void);                         // the menu holds the game (FF7_QUICKMENU_PAUSE)
 extern "C" unsigned ff7_quickmenu_holds(void);                     // how many times it has started holding it
+uint32_t ff7_start_movie();                                        // FFNx movies.cpp
+uint32_t ff7_stop_movie();
 namespace ffnx_recomp { uint64_t game_frames(); }                  // patch_recomp.cpp: step_code's count
 extern "C" void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads);   // src/host, src/nx (M3 Task 12)
 
@@ -877,6 +879,43 @@ const Step MOVIE_FILES[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// FF7_TEST_M3=movie_damaged (final test, session 5): the opening cannot be opened (the runner puts a text file in its place).
+// Then the movie is missing and nothing else: the first field's script, which waits for the movie's frame 20 before it takes the
+// black away, goes on, and the picture is there. A movie the game loops (some field backgrounds) ends too: it went round
+// for good, or crashed (ffmpeg_loop with the sound stream of the movie before).
+long long g_md_clear;
+int damaged_opening_shows_the_field() {
+    const ff7_modules_global_object *g = ff7_externals.field_global_object_ptr ? ff7_externals.field_global_object_ptr->get() : nullptr;
+    if (driver_mode() != MODE_FIELD || !g || !log_has("couldn't open movie file: ") || !log_has("override/movies/opening.avi")) return 0;
+    static int said = -1;
+    if (said != g->fade_type) {
+        said = g->fade_type;
+        std::fprintf(stderr, "[m3-test] damaged opening: the field's fade is %d (4: held black, 0: none), level %d\n", said, (int)g->fade_adjustment);
+    }
+    if (g->fade_type != 0 || ff7_externals.movie_object->is_playing || ff7r_movie_open()) { g_md_clear = 0; return 0; }
+    if (!g_md_clear) g_md_clear = now_ms();
+    if (now_ms() - g_md_clear < 3000) return 0;
+    std::fprintf(stderr, "[m3-test] damaged opening: the field's picture is there\n");
+    return 1;
+}
+int damaged_loop_ends() {
+    ff7_externals.movie_object->loop = 1;
+    std::fprintf(stderr, "[m3-test] damaged movie, looped: started\n");
+    ff7_start_movie();   // the one prepared last: the opening, which is not open
+    const int ended = (int)ff7_externals.movie_object->movie_end;
+    ff7_stop_movie();
+    ff7_externals.movie_object->loop = 0;
+    std::fprintf(stderr, "[m3-test] damaged movie, looped: %s\n", ended ? "it ended" : "it did not end");
+    return ended ? 1 : -1;
+}
+const Step MOVIE_DAMAGED[] = {
+    {Op::call, 0, BOOT_TO_FIELD_MS, to_new_game, nullptr},
+    {Op::call, 0, 30000, damaged_opening_shows_the_field, nullptr},
+    {Op::call, 0, CALL_MS, damaged_loop_ends, nullptr},
+    {Op::press, 0, 1000, nullptr, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 // ---- the soak (M3 Task 12; platform map G.2) ----
 // FF7_TEST_M3=soak, FF7_SOAK_MIN minutes (default 30; tools/nx_check.sh --full runs 3). From a resumed state or a new
 // game (FF7_QUICKBOOT), one call step runs the whole loop, frame by frame:
@@ -1401,6 +1440,7 @@ const Script SCRIPTS[] = {
     SCRIPT("savestate_movie", SAVESTATE_MOVIE),
     SCRIPT("movie_quit", MOVIE_QUIT),
     SCRIPT("movie_files", MOVIE_FILES),
+    SCRIPT("movie_damaged", MOVIE_DAMAGED),
     SCRIPT("worldmap", WORLDMAP),
     SCRIPT("worldmap_return", WORLDMAP_RETURN),
     SCRIPT("worldmap_battle", WORLDMAP_BATTLE),

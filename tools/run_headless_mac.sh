@@ -72,6 +72,8 @@
 #   "movie_files" (--ffmpeg only; final test, session 5): the player opens and plays to its end a copy of the game's eidos
 #   logo at "sdmc:/..." (a folder of the run directory: a mod's movie on the console), then the same file by a relative and
 #   by an absolute path. FF7_TEST_MOVIES="a;b" names other files instead (FF7_RUN_PREP can put them in the run directory).
+#   "movie_damaged" (--ffmpeg only; the same test): New Game with an opening movie that cannot be opened (a text file in
+#   FFNx's override folder): the movie is missing, but the field's picture comes and the game goes on.
 #   "worldmap_return" (S1c Task 28): the same save; the map is entered 15 more times by the game's own ways (a town, a
 #   battle, a save state, a later story step, the snow map), about 8 minutes: set FF7_RUN_TIMEOUT=1200. With a mod's world
 #   mesh (FF7_WORLDMESH_KEEP) it must be loaded 5 times and used again 11 times (FF7_WORLDMAP_LOADS=5/11); with a mod
@@ -146,7 +148,7 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-case "$M3" in savestate_movie|movie_quit|movie_files)
+case "$M3" in savestate_movie|movie_quit|movie_files|movie_damaged)
   [ "$FFMPEG" = 1 ] || { echo "error: --m3 $M3 needs the FFmpeg movie player: --ffmpeg --m3 $M3 (without FFmpeg a movie ends at its first frame)" >&2; exit 64; } ;;
 esac
 if [[ "$M3" = worldmap* ]]; then
@@ -179,7 +181,7 @@ if [ "$FFNX" = 1 ]; then
   if [ -n "$M3" ]; then
     # the M3 fixture (src/ffnx_port/test_m3.cpp): quickboot newgame to the first field, the named script's steps
     export FF7_TEST_M3="$M3" FF7_QUICKBOOT=newgame
-    [ "$M3" = movie_quit ] && export FF7_QUICKBOOT=off   # the script presses New Game itself: the opening FMV plays
+    case "$M3" in movie_quit|movie_damaged) export FF7_QUICKBOOT=off ;; esac   # the script presses New Game itself: the opening FMV plays
     [[ "$M3" = worldmap* ]] && export FF7_QUICKBOOT=continue
     unset FF7_TEST_TITLE
   else
@@ -271,6 +273,9 @@ TOML
     mkdir "$GAME_DIR/sdmc:"; cp "$ROOT/game/data/movies/eidoslogo.avi" "$GAME_DIR/sdmc:/eidoslogo.avi"
     MOVIES_OWN=1
     export FF7_TEST_MOVIES="sdmc:/eidoslogo.avi;data/movies/eidoslogo.avi;$GAME_DIR/sdmc:/eidoslogo.avi"
+  fi
+  if [ "$M3" = movie_damaged ]; then
+    mkdir -p "$GAME_DIR/override/movies"; echo "not a movie" > "$GAME_DIR/override/movies/opening.avi"
   fi
   if [ -n "${FF7_RUN_PREP:-}" ]; then
     echo "[run_headless_mac] FF7_RUN_PREP: $FF7_RUN_PREP $GAME_DIR"

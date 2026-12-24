@@ -1669,6 +1669,15 @@ for a protocol, and knows none called `sdmc`; the game's own movies have a relat
 in `FF7_TEST_MOVIES` can be any mod's). No other library here reads a scheme from a file path: vgmstream is built without
 its FFmpeg decoder, SoLoud, openpsf and libpng open through stdio, and the launcher's curl gets web addresses only.
 
+**A movie that cannot be opened costs only itself (the same test).** The screen stayed black after the missing opening:
+its field's script waits for the movie's frame 20 before it takes the black away (`view`: MVIEF, IFSW, NFADE), and a movie
+that has ended reads as frame 0, so it waited for good. Now such a movie reads as a skipped one
+(upstream's #107: 30 polls that say "past the end"), and a looping one ends (the loop went round for good, or crashed on the
+sound stream of the movie before): `patches/ffnx/nx-0045`, FFNx.log `movie: it could not be opened, so it counts as ended`.
+Nothing changes for a movie that opens. Test: `--ffmpeg --m3 movie_damaged`. Not covered: a file that opens and then breaks
+off early leaves a script waiting as before; and after a failed opening its music does not start (the game starts it at
+the movie's frame 1760).
+
 **Interfaces for M4b:**
 - `nx_next nx_launcher_run(void)` (`src/nx/nx_launcher.h`): M4b's borealis launcher replaces
   `nx_stub_launcher.c` and keeps the contract: on the main thread (it pumps `appletMainLoop`), after
