@@ -46,6 +46,7 @@ static int g_game_rc;
 /* src/ffnx_port/ffnx_guest_static.cpp: what guest_mem_init printed while the guest static block made the window
  * (nothing reads stderr before main). A weak reference: the bring-up NRO has no FFNx. */
 extern const char *ffnx_guest_static_init_note(void) __attribute__((weak));
+extern const char *ffnx_guest_static_commit_note(void) __attribute__((weak));   /* and guest_mem_commit */
 
 /* Before FFNx's file-scope statics (default priority, so later in .init_array: libounce's switch.ld sorts by
  * priority; 200 also comes after libounce's own malloc set-up at 101). Those statics map the guest window
@@ -204,6 +205,8 @@ int main(int argc, char **argv)
     if (ffnx_guest_static_init_note)   /* what the reservation said before main (the game NRO's guest static block) */
         nx_logf("nx: guest window reservation (static initialisation): %s",
                 ffnx_guest_static_init_note()[0] ? ffnx_guest_static_init_note() : "(no message)");
+    if (ffnx_guest_static_commit_note && ffnx_guest_static_commit_note()[0])
+        nx_logf("nx: guest static block commit: %s", ffnx_guest_static_commit_note());
     char self_why[NX_NEXT_LOAD_PATH_MAX + 64];
     const char *self = nx_self_path_why(argc, argv, self_why, sizeof self_why);
     nx_logf("nx: self path for a next load: %s (%s)", self, self_why);

@@ -55,8 +55,10 @@ std::mutex g_lock;
 // What guest_mem_init and the block's commit printed: guest_mem_horizon.c says why a reservation or a commit failed (or
 // where the window went) on stderr, which nothing reads before main on the Switch. Kept here instead: static_fatal puts it
 // in nx.log, and nx_main logs it on every start (ffnx_guest_static_init_note). The heap backend (Switch 1) says the most: its
-// choice, the window, each host hole, the heap it grows. nx.log cuts a line at 1023 bytes.
+// choice, the window, each host hole. nx.log cuts a line at 1023 bytes. The commit has its own: with two host holes the first is
+// full, and a failed commit's reason was cut off.
 char g_init_note[960];
+char g_commit_note[512];
 #endif
 
 // A failure here ends the process from static initialisation, before main: on the Switch nothing reads stderr yet
@@ -74,6 +76,7 @@ char g_init_note[960];
         std::fprintf(f, "[ffnx] FATAL in the guest static block (clock %lld): %s (rc %d); ending with a message\n",
                      (long long)std::time(nullptr), what, rc);
         std::fprintf(f, "[ffnx] guest_mem said: %s\n", g_init_note[0] ? g_init_note : "(nothing)");
+        if (g_commit_note[0]) std::fprintf(f, "[ffnx] its commit said: %s\n", g_commit_note);
         if (nx_window_region_summary) {
             char summary[448];
             std::fprintf(f, "[ffnx] at the failure: %s\n", nx_window_region_summary(summary, sizeof summary));
@@ -133,14 +136,12 @@ uintptr_t free_gap(uintptr_t lo, uintptr_t hi) {
 #endif  // RECOMP_FLAT_MEMORY
 
 #ifndef RECOMP_FLAT_MEMORY
-// f(), a step of the window's making, with what it prints on stderr added to g_init_note on the Switch (one line: newlines
-// become ";"). Static initialisation runs on the main thread alone, so swapping its stderr for a memory stream is safe here.
-template <class F> int noted(F f) {
+// f(), a step of the window's making, with what it prints on stderr put in `note` on the Switch (one line: newlines become
+// ";"). Static initialisation runs on the main thread alone, so swapping its stderr for a memory stream is safe here.
 #ifdef __SWITCH__
-    size_t len = std::strlen(g_init_note);
-    if (len && len + 2 < sizeof g_init_note) g_init_note[len++] = ';', g_init_note[len] = 0;
+template <size_t N, class F> int noted(char (&note)[N], F f) {
     FILE *const saved = stderr;
-    FILE *const m = fmemopen(g_init_note + len, sizeof g_init_note - 1 - len, "w");   // the last byte stays 0
+    FILE *const m = fmemopen(note, N - 1, "w");   // the last byte stays 0
     if (m) stderr = m;
     const int rc = f();
     if (m) {
@@ -148,20 +149,22 @@ template <class F> int noted(F f) {
         stderr = saved;
         std::fclose(m);
     }
-    len = std::strlen(g_init_note);
-    while (len && (g_init_note[len - 1] == '\n' || g_init_note[len - 1] == '\r' || g_init_note[len - 1] == ';')) g_init_note[--len] = 0;
-    for (char *c = g_init_note; *c; c++)
+    size_t len = std::strlen(note);
+    while (len && (note[len - 1] == '\n' || note[len - 1] == '\r')) note[--len] = 0;
+    for (char *c = note; *c; c++)
         if (*c == '\n') *c = ';';
     return rc;
-#else
-    return f();
-#endif
 }
+#define NOTED(note, call) noted(note, [] { return call; })
+#else
+#define NOTED(note, call) (call)
+#endif
 #endif
 }  // namespace
 
 #ifdef __SWITCH__
 extern "C" const char *ffnx_guest_static_init_note(void) { return g_init_note; }
+extern "C" const char *ffnx_guest_static_commit_note(void) { return g_commit_note; }
 #endif
 
 void *ffnx_guest_static_alloc(size_t n, size_t align) {
@@ -169,7 +172,7 @@ void *ffnx_guest_static_alloc(size_t n, size_t align) {
     if (!g_base) {
 #ifndef RECOMP_FLAT_MEMORY
         if (!g_mem_base) {
-            const int rc = noted([] { return guest_mem_init(GUEST_WINDOW_SIZE, 0); });
+            const int rc = NOTED(g_init_note, guest_mem_init(GUEST_WINDOW_SIZE, 0));
             if (rc != 0) {
                 char what[128];
                 std::snprintf(what, sizeof what, "cannot reserve the guest window (0x%llx bytes) for the guest static block",
@@ -177,7 +180,7 @@ void *ffnx_guest_static_alloc(size_t n, size_t align) {
                 static_fatal(what, rc);
             }
         }
-        if (const int rc = noted([] { return guest_mem_commit((uint32_t)k_usual, (uint32_t)(k_usual + k_size)); }); rc != 0) {
+        if (const int rc = NOTED(g_commit_note, guest_mem_commit((uint32_t)k_usual, (uint32_t)(k_usual + k_size))); rc != 0) {
             char what[96];
             std::snprintf(what, sizeof what, "cannot commit the guest static block at 0x%08lX", (unsigned long)k_usual);
             static_fatal(what, rc);

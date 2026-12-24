@@ -78,7 +78,8 @@ That work's FFNx patch `nx-0019` (the renderer per console) is `nx-0043` since t
   (`[ffnx] guest_mem said: ...`) with the state of the region the window goes into (`[ffnx] at the failure: ...`,
   `nx_window_region_summary`: SystemResourceSize, the process's memory, the region, its blocks, the largest free range), and every
   start logs it after the mode line (`nx: guest window reservation (static initialisation): [guest_mem/nx] reserved [...]`). With the
-  heap backend (Switch 1) the region is the stack region, and the text also has each host hole and what the block's commit said:
+  heap backend (Switch 1) the region is the stack region, and the text also has each host hole. What the block's commit said has a line
+  of its own (`[ffnx] its commit said: ...`, at a start `nx: guest static block commit: ...`), which two host holes cannot cut off:
   the kernel heap grows there for the first time, so a console short of memory fails at that step.
 
 ## Testing
