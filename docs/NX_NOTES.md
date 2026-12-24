@@ -1661,6 +1661,14 @@ dialog.
   what it releases is a host decoder that nothing owns once the load or the exit has left the game with no
   movie, so there is no behaviour of the old path a player could want back.
 
+**A mod's movie never played (final test before 0.2.0, 2026-12-24).** On both consoles, since the first release:
+`prepare_movie: couldn't open movie file: sdmc:/.../movies/OPENING.AVI`. FFmpeg takes what is before a path's first `:`
+for a protocol, and knows none called `sdmc`; the game's own movies have a relative path and played. Fix
+(`patches/ffnx/nx-0044`): the player hands FFmpeg `file:` and the host path; the log lines keep the plain path. Test:
+`bash tools/run_headless_mac.sh --ffmpeg --m3 movie_files` (a folder called `sdmc:` in the run directory; a file named
+in `FF7_TEST_MOVIES` can be any mod's). No other library here reads a scheme from a file path: vgmstream is built without
+its FFmpeg decoder, SoLoud, openpsf and libpng open through stdio, and the launcher's curl gets web addresses only.
+
 **Interfaces for M4b:**
 - `nx_next nx_launcher_run(void)` (`src/nx/nx_launcher.h`): M4b's borealis launcher replaces
   `nx_stub_launcher.c` and keeps the contract: on the main thread (it pumps `appletMainLoop`), after

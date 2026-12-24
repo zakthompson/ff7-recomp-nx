@@ -69,6 +69,9 @@
 #   must log "[savestate] load: the open movie (...) was released first" and no movie open after the load;
 #   "movie_quit" runs the teardown while the opening plays and must log "[ffnx] teardown: a movie was still open" and no
 #   movie open after it.
+#   "movie_files" (--ffmpeg only; final test, session 5): the player opens and plays to its end a copy of the game's eidos
+#   logo at "sdmc:/..." (a folder of the run directory: a mod's movie on the console), then the same file by a relative and
+#   by an absolute path. FF7_TEST_MOVIES="a;b" names other files instead (FF7_RUN_PREP can put them in the run directory).
 #   "worldmap_return" (S1c Task 28): the same save; the map is entered 15 more times by the game's own ways (a town, a
 #   battle, a save state, a later story step, the snow map), about 8 minutes: set FF7_RUN_TIMEOUT=1200. With a mod's world
 #   mesh (FF7_WORLDMESH_KEEP) it must be loaded 5 times and used again 11 times (FF7_WORLDMAP_LOADS=5/11); with a mod
@@ -131,7 +134,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
-ALL=0; TRACE=0; FFNX=0; FFMPEG=0; M3=""; TIMECYCLE=0
+ALL=0; TRACE=0; FFNX=0; FFMPEG=0; M3=""; TIMECYCLE=0; MOVIES_OWN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --trace) TRACE=1; shift ;;
@@ -143,7 +146,7 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-case "$M3" in savestate_movie|movie_quit)
+case "$M3" in savestate_movie|movie_quit|movie_files)
   [ "$FFMPEG" = 1 ] || { echo "error: --m3 $M3 needs the FFmpeg movie player: --ffmpeg --m3 $M3 (without FFmpeg a movie ends at its first frame)" >&2; exit 64; } ;;
 esac
 if [[ "$M3" = worldmap* ]]; then
@@ -264,6 +267,11 @@ TOML
     grep -qx "$k" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set '$k' (FFNx's defaults changed?)" >&2; exit 1; }
   done
   toml_set
+  if [ "$M3" = movie_files ] && { [ "$MOVIES_OWN" = 1 ] || [ -z "${FF7_TEST_MOVIES:-}" ]; }; then
+    mkdir "$GAME_DIR/sdmc:"; cp "$ROOT/game/data/movies/eidoslogo.avi" "$GAME_DIR/sdmc:/eidoslogo.avi"
+    MOVIES_OWN=1
+    export FF7_TEST_MOVIES="sdmc:/eidoslogo.avi;data/movies/eidoslogo.avi;$GAME_DIR/sdmc:/eidoslogo.avi"
+  fi
   if [ -n "${FF7_RUN_PREP:-}" ]; then
     echo "[run_headless_mac] FF7_RUN_PREP: $FF7_RUN_PREP $GAME_DIR"
     $FF7_RUN_PREP "$GAME_DIR" || { echo "error: FF7_RUN_PREP failed" >&2; exit 1; }
@@ -422,6 +430,12 @@ check_m3() {
     grep -E '^\[m3-test\] (movie open|after the teardown)|^\[ffnx\] teardown: a movie' "$LOG" | sed 's/^/[run_headless_mac]   /'
   else
     grep -qE '^\[m3-test\] step [0-9]+: exit 0 ' "$LOG" || why+=("the exit step was not reached")
+  fi
+  if [ "$M3" = movie_files ]; then
+    local want; want="$(tr ';' '\n' <<<"$FF7_TEST_MOVIES" | grep -c .)"
+    [ "$(grep -cE '^\[m3-test\] movie file .*: played to its end, ' "$LOG")" = "$want" ] || why+=("not all $want movie files were played to their end")
+    [ "$MOVIES_OWN" = 0 ] || ! grep -qE '^\[m3-test\] movie file .*, 0\.0 s of sound$' "$LOG" || why+=("a movie file played without its sound")
+    grep -E '^\[m3-test\] movie file' "$LOG" | sed 's/^/[run_headless_mac]   /' || true
   fi
   if [ "$M3" = savestate_movie ]; then
     local at=0 n l

@@ -40,7 +40,8 @@
 #                     scripts: tools/run_headless_mac.sh --m3 savestate and --m3 savestate_resume (M3 Task 6) and
 #                     --m3 savestate_lang (M4b-R45: states from the other language refused, both ways), then
 #                     tools/build_headless_mac.sh --ffmpeg and the FFmpeg movie scripts (--ffmpeg --m3 savestate_movie
-#                     and movie_quit; SKIPPED with the reason when build/ffmpeg-mac is missing), then the world map scripts
+#                     and movie_quit, and movie_files: a movie at "sdmc:/..." opens and plays; SKIPPED with the reason when
+#                     build/ffmpeg-mac is missing), then the world map scripts
 #                     --m3 worldmap, worldmap_return and worldmap_battle on the save FF7_WORLDMAP_SAVE names (its slot 1 starts
 #                     on the world map), and worldmap and worldmap_return again with the mod profile FF7_WORLDMAP_PROFILE names
 #                     (a mod with an external world mesh: the only runs over the kept, joined and culled mesh). No save and no
@@ -245,19 +246,20 @@ if [ "$TIER" = full ]; then
     skip m3_savestate_lang "build_headless_mac_ffnx failed"
     skip m3_soak "build_headless_mac_ffnx failed"
   fi
-  # M4b Task 1 (I3): the FFmpeg movie player's two regressions (a save state and a quit with a movie open).
-  # They need the FFmpeg Mac build; without build/ffmpeg-mac the three steps are skipped, with the reason
+  # M4b Task 1 (I3): the FFmpeg movie player's regressions (a save state and a quit with a movie open; a mod's movie, whose
+  # path begins "sdmc:"). They need the FFmpeg Mac build; without build/ffmpeg-mac these steps are skipped, with the reason
   # (a note, not a failure: tools/build_ffmpeg_switch2.sh --mac builds it).
   if [ -f "$ROOT/build/ffmpeg-mac/lib/libavcodec.a" ]; then
     step build_headless_mac_ffmpeg bash tools/build_headless_mac.sh --ffmpeg
     if passed build_headless_mac_ffmpeg; then
       step movie_savestate bash tools/run_headless_mac.sh --ffmpeg --m3 savestate_movie
       step movie_quit      bash tools/run_headless_mac.sh --ffmpeg --m3 movie_quit
+      step movie_files     bash tools/run_headless_mac.sh --ffmpeg --m3 movie_files
     else
-      skip movie_savestate "build_headless_mac_ffmpeg failed"; skip movie_quit "build_headless_mac_ffmpeg failed"
+      for s in movie_savestate movie_quit movie_files; do skip "$s" "build_headless_mac_ffmpeg failed"; done
     fi
   else
-    for s in build_headless_mac_ffmpeg movie_savestate movie_quit; do
+    for s in build_headless_mac_ffmpeg movie_savestate movie_quit movie_files; do
       skipped "$s" "build/ffmpeg-mac missing: bash tools/build_ffmpeg_switch2.sh --mac"
     done
   fi

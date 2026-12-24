@@ -25,6 +25,7 @@ technical detail or figures. Empty this list after the release.
 
 - Starting the app several times from the same homebrew menu could end in an error.
 - Some mods' sounds played wrong.
+- Mods that replace the movies now show them.
 - Echo-S with Day Night on, and other mods with a day and night cycle, crashed when you pressed Play.
 
 ## For testers

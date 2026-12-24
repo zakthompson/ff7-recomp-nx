@@ -1,0 +1,23 @@
+diff --git a/src/video/movies.cpp b/src/video/movies.cpp
+index 75352005..ff7c43f3 100644
+--- a/src/video/movies.cpp
++++ b/src/video/movies.cpp
+@@ -399,11 +399,15 @@ uint32_t ffmpeg_prepare_movie(const char *name, bool with_audio)
+ 	first_audio_packet = false;
+ 	snprintf(ff7r_movie_name, sizeof(ff7r_movie_name), "%s", name);   // FF7Recomp nx (nx-0014): a failed prepare releases (and clears) it
+ 
++	const char *url = name;
+ #ifdef FFNX_ANDROID
+-	char ffnx_host_name[1024];
+-	name = hle_host_path(name, ffnx_host_name, sizeof(ffnx_host_name));
++	// FF7Recomp nx (nx-0044): FFmpeg takes what is before a path's first ':' for a protocol, and "sdmc:/..." (a mod's movie)
++	// for one it does not know: "file:" says that the rest is a path. name stays the plain path, for the log lines.
++	char ffnx_host_url[5 + 1024] = "file:";
++	name = hle_host_path(name, ffnx_host_url + 5, sizeof(ffnx_host_url) - 5);
++	url = ffnx_host_url;
+ #endif
+-	if(avformat_open_input(&format_ctx, name, NULL, NULL))
++	if(avformat_open_input(&format_ctx, url, NULL, NULL))
+ 	{
+ 		ffnx_error("prepare_movie: couldn't open movie file: %s\n", name);
+ 		ffmpeg_release_movie_objects();

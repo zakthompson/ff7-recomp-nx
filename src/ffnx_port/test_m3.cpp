@@ -32,6 +32,7 @@
 #ifdef __APPLE__
 #include <malloc/malloc.h>
 #endif
+#include "audio.h"               // nxAudioEngine
 #include "common.h"
 #include "globals.h"
 #include "log.h"
@@ -823,6 +824,59 @@ const Step MOVIE_QUIT[] = {
     {Op::call, 0, CALL_MS, teardown_in_movie, nullptr},
 };
 
+// FF7_TEST_M3=movie_files (final test, session 5): the movie player opens a file by its host path, whatever is before the
+// path's first ':' (on the console a mod's movie is "sdmc:/...", which FFmpeg read as a protocol: no mod's movie played).
+// FF7_TEST_MOVIES names the files, ';' between them (the runner's: a folder of the run directory that is called "sdmc:",
+// a relative path, an absolute one). Each is played to its end by the player itself, in the field, with no game movie on.
+std::vector<std::string> g_mf;
+size_t g_mf_i;
+bool g_mf_on;
+uint32_t g_mf_frames, g_mf_last;
+double g_mf_sound;
+int movie_files() {
+    if (g_mf.empty()) {
+        const char *e = std::getenv("FF7_TEST_MOVIES");
+        for (const char *p = e ? e : ""; *p;) {
+            const size_t n = std::strcspn(p, ";");
+            if (n) g_mf.emplace_back(p, n);
+            p += n + (p[n] == ';');
+        }
+        if (g_mf.empty()) { std::fprintf(stderr, "[m3-test] movie files: FF7_TEST_MOVIES names none\n"); return -1; }
+    }
+    if (g_mf_i == g_mf.size()) return 1;
+    const char *name = g_mf[g_mf_i].c_str();
+    if (!g_mf_on) {
+        g_mf_frames = ffmpeg_prepare_movie(name);
+        const char *open = ff7r_movie_open();
+        if (!open || std::strcmp(open, name) || !g_mf_frames) {
+            std::fprintf(stderr, "[m3-test] movie file %s: not opened (open: %s, %u frames)\n", name, open ? open : "none", g_mf_frames);
+            return -1;
+        }
+        g_mf_on = true;
+        g_mf_last = 0;
+        g_mf_sound = 0;
+    }
+    if (ffmpeg_update_movie_sample(false)) {
+        g_mf_last = std::max(g_mf_last, ffmpeg_get_movie_frame());
+        g_mf_sound = std::max(g_mf_sound, nxAudioEngine.getStreamPlaybackTime());
+        return 0;
+    }
+    ffmpeg_stop_movie();
+    ffmpeg_release_movie_objects();
+    std::fprintf(stderr, "[m3-test] movie file %s: played to its end, frame %u of %u, %.1f s of sound\n", name, g_mf_last, g_mf_frames, g_mf_sound);
+    // the last frames, still in the decoder at the file's end (its threads, the B-frames), are never shown: FFNx's player
+    if (g_mf_last + 20 < g_mf_frames) return -1;
+    g_mf_on = false;
+    g_mf_i++;
+    return 0;
+}
+const Step MOVIE_FILES[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::expect_log, 0, QUICKBOOT_MS, nullptr, "quickboot: in the field after"},
+    {Op::call, 0, 600000, movie_files, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 // ---- the soak (M3 Task 12; platform map G.2) ----
 // FF7_TEST_M3=soak, FF7_SOAK_MIN minutes (default 30; tools/nx_check.sh --full runs 3). From a resumed state or a new
 // game (FF7_QUICKBOOT), one call step runs the whole loop, frame by frame:
@@ -1346,6 +1400,7 @@ const Script SCRIPTS[] = {
     SCRIPT("soak", SOAK),
     SCRIPT("savestate_movie", SAVESTATE_MOVIE),
     SCRIPT("movie_quit", MOVIE_QUIT),
+    SCRIPT("movie_files", MOVIE_FILES),
     SCRIPT("worldmap", WORLDMAP),
     SCRIPT("worldmap_return", WORLDMAP_RETURN),
     SCRIPT("worldmap_battle", WORLDMAP_BATTLE),
