@@ -77,12 +77,11 @@ body:
       description: Drag the files in here. They help more than anything else.
       value: |
         **A problem on the console** (game, launcher or crash). From the SD card:
-        - `/ff7-recomp-nx/logs/nx.log`, and `nx.prev.log` if there is one (older runs)
-        - `/ff7-recomp-nx/logs/ff7.log` and `ff7.prev.log` (the run before; it keeps a crash's log after you start the app again)
-        - `/ff7-recomp-nx/logs/crash.txt`, if there is one
-        - `/ff7-recomp-nx/logs/launcher.log`
+        - the whole `/ff7-recomp-nx/logs/` folder, zipped
         - `/ff7-recomp-nx/game/FFNx.log`
         - `/ff7-recomp-nx/config/launcher.json` and `/ff7-recomp-nx/mods/profile.xml` (your settings and mod list)
+
+        **If the game crashes:** turn on Debug mode (the launcher's Settings > Troubleshooting), play until it crashes again, start the app once more, then copy the logs.
 
         **A problem building or copying on the PC:** `builder.log` from the builder's `out/` folder (for a Switch 1 `out-switch1/`), and the output of `ff7nx-builder --self-test`.
 

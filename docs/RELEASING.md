@@ -173,9 +173,8 @@ A release that carries Switch 1 (0.2.0 first) is published only when both consol
    6. Quit to launcher and Quit to hbmenu are both clean;
    7. a 30-minute soak shows a flat heap;
    8. an applet-mode launch is refused with the message.
-6. **README's frame rate for Switch 1 is final:** the test with all 15 mods has been run, its result replaces the sentence
-   before the `<!-- I3: ... -->` comment in "Known issues", and the comment is gone (`grep -n 'I3:' README.md` finds
-   nothing; GitHub does not show it).
+6. **README's Switch 1 section is true:** the test with all 15 mods has been run, and what the section says about the frame rate, the
+   pauses and the unpacking agrees with it.
 
 ## The release
 
@@ -207,8 +206,7 @@ With the maintainer's go, once a candidate has passed (and, for a release that c
    - what it is: FINAL FANTASY VII recompiled for the Switch 1 and Switch 2, built on your PC from your own copy of FF7 (Steam);
    - which package to download for which PC, and that the README's install steps apply (on macOS the package is notarized: no Terminal step);
    - the known issues (the README's list);
-   - what changed since the last release (`docs/release/unreleased.md`; make its README and issue-form updates in the
-     docs commit that records the published release, then empty the list);
+   - what changed since the last release (`docs/release/unreleased.md`, then empty the list);
    - the checksums (`SHA256SUMS.txt`);
    - that the release holds no game code or data: build your own from your copy of FF7.
 5. **Publishing is the maintainer's step**, and so is changing the repository's visibility. For a release that carries

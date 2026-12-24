@@ -1,0 +1,65 @@
+# The builder
+
+Most people only need the questions the builder asks when you start it (see the [README](../README.md#install)). This page
+lists its files and its options.
+
+## Where the builder keeps its files
+
+The builder keeps its work and your answers in a folder of its own, outside the package:
+
+| PC | The builder's folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\ff7-recomp-nx` |
+| macOS | `~/Library/Application Support/ff7-recomp-nx` |
+| Linux | `$XDG_DATA_HOME/ff7-recomp-nx`, else `~/.local/share/ff7-recomp-nx` |
+
+There, `out/` (for a Switch 1 `out-switch1/`) holds the files for the SD card and `builder.log`, `work/` (for a Switch 1
+`work-switch1/`) holds the caches, and `last.json` your answers.
+
+## Options
+
+`--help` lists them all. The usual ones:
+
+For a Switch 1:
+
+```
+ff7nx-builder --console switch1 --ff7 "<FF7 folder>" --out out-switch1 --sd <SD card root>
+ff7nx-builder --console switch1 --ff7 "<FF7 folder>" --out out-switch1 --ftp <console-ip>:5000
+```
+
+For a Switch 2:
+
+```
+ff7nx-builder --console switch2 --ff7 "<FF7 folder>" --out out-switch2 --sd <SD card root>
+ff7nx-builder --console switch2 --ff7 "<FF7 folder>" --out out-switch2 --ftp <console-ip>:5000
+```
+
+To send a finished build again, and to check the PC:
+
+```
+ff7nx-builder --push-only --out <the --out folder> --ftp <console-ip>:5000
+ff7nx-builder --self-test --console switch1
+```
+
+- `--console switch1` or `--console switch2`: the console the files are for. **Without it the builder makes the Switch 2
+  files,** and says so in its first and last lines; they are of no use on a Switch 1.
+- `--ff7 DIR`: your FINAL FANTASY VII folder. `--kit` defaults to the package's own kit for the console.
+- `--out DIR` (default `./ff7nx-out`): where the card's files are laid out. `--work DIR` (default `<out>/.work`): the
+  caches; a successful build removes the old unpacked kits and object folders in it. Use the same `--out` each time,
+  so later builds reuse the work, and **a folder of its own for each console**: a build for the other console in the
+  same folder deletes most of the first one's work, and that build starts over the next time.
+- `--sd DIR`: copy the result to a folder laid out as the SD card's root. `--ftp HOST:PORT`: push it to the console's
+  FTP server. Both can be given. With neither, copy `out/sd` and `out/sd-seed` to the card's root yourself (the
+  `sd-seed` files only where the card has none).
+- `--languages en,fr,de,es` (default: all four), `--jobs N` (parallel compiles; default `$FF7NX_JOBS`, else 3),
+  `--reseed` (overwrite the card's settings files with fresh ones), `--copy` (copy the game files, never link them).
+- `--push-only`: send an `--out` folder that a finished build staged, without building (to retry a failed push). It
+  refuses a folder that was never fully staged, and then sends nothing.
+- `--self-test`: checks that this PC can build, with no FF7 folder needed: the lifter's Python packages, clang
+  compiling a sample, ld.lld linking it, the NRO writer, the kit, and the builder running a lift script itself. It
+  prints PASS or FAIL for each of its six checks and writes only to a temporary folder.
+- `--version`: the builder's version.
+
+Exit codes: 0 done; 1 a build step failed (or a self-test check did); 2 the FF7 folder was refused; 3 the kit or the
+compiler was refused; 64 a usage error; 130 the build was stopped with Ctrl-C ("Stopped."). Every step logs a
+`[builder] <step>: ...` line, kept in `<out>/builder.log` too.
