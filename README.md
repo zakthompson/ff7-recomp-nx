@@ -83,7 +83,8 @@ things differ from Switch 2:
 
 - There is no 120 FPS mode.
 - With Advanced lighting on, shadows are softer and some modded models look a little plainer.
-- You may notice short pauses when a battle starts or the area changes, mostly with heavy mods.
+- With many heavy mods on at once, the frame rate can dip in battles, and loading a battle or a new area can take a few
+  seconds longer.
 
 ## Controls
 
