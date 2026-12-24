@@ -34,7 +34,9 @@ struct DirEntry {
 };
 enum class Listed { Whole, Stopped, Failed };
 using EachEntry = std::function<bool(const DirEntry &)>;
+// A Failed one logs a line, at most one every 10 s (a failing card has thousands of folders); _quiet: the caller says it.
 Listed list_entries(const std::string &dir, ff7mods::PaceGate *gate, const EachEntry &each);
+Listed list_entries_quiet(const std::string &dir, ff7mods::PaceGate *gate, const EachEntry &each);
 std::vector<DirEntry> sorted_entries(const std::string &dir, ff7mods::PaceGate *gate);   // all of them, by name
 // The first file below dir whose lower-case name says yes, by name, a folder's files before its subfolders; "" when none.
 // Paced, at the background file priority (an unpacked mod can be tens of thousands of files).

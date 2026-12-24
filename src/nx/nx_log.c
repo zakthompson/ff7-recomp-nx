@@ -328,9 +328,15 @@ int nx_log_init(void)
         g_prev_unclean = 1;
         g_prev_exception = prev_exception();
     }
-    /* after a clean end a trail.txt is nobody's (an abort off the main thread skips the teardown that removes it): it goes, or
-     * a later crash without the trail would keep it as its own (nx_startup.c) */
-    if (!stale) unlink(NX_LOG_DIR "/trail.txt");
+    /* A trail.txt after a clean end: of a run that ended without its teardown, which removes it (an abort off the main thread).
+     * Set aside in one rename (Horizon's does not overwrite), or a later crash without the trail would keep it as its own
+     * (nx_startup.c) */
+    int trail = 0;
+    if (!stale && access(NX_LOG_DIR "/trail.txt", F_OK) == 0) {
+        unlink(NX_LOG_DIR "/trail.abort.txt");
+        trail = rename(NX_LOG_DIR "/trail.txt", NX_LOG_DIR "/trail.abort.txt") == 0 ? 1 : -1;
+    }
+    const int trail_errno = errno;
     unsigned kept_mb = 0;
     const int kept = keep_long_log(&kept_mb);
     const int kept_errno = errno;
@@ -349,6 +355,8 @@ int nx_log_init(void)
     nx_logf("==== nx boot ==== (clock %llu; previous run %s%s; log %s, marker %s)", (unsigned long long)now,
             stale ? "did NOT exit cleanly" : "exited cleanly", stale ? (g_prev_boot ? ", its boot time known" : ", its boot time unknown") : "",
             g_nx_log ? "open" : "NOT OPENED", g_marker ? "written" : "NOT WRITTEN");
+    if (trail > 0) nx_logf("nx: a trail.txt of a run that ended without its teardown (an abort): kept as trail.abort.txt");
+    if (trail < 0) nx_logf("nx: a trail.txt of a run that ended without its teardown could not be renamed (errno %d): left there", trail_errno);
     if (kept > 0) nx_logf("nx: nx.log had %u MB: the runs before this one are in nx.prev.log", kept_mb);
     if (kept < 0) nx_logf("nx: nx.log has %u MB and could not be renamed to nx.prev.log (errno %d): it goes on", kept_mb, kept_errno);
     return stale;

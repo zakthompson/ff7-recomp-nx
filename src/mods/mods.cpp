@@ -618,13 +618,17 @@ bool is_game_cache(const std::string &cache) {
 int64_t cache_guard_s() { const char *e = std::getenv("FF7_MODCACHE_GUARD_S"); return e && *e ? std::atoll(e) : 60; }
 
 // top: dir is a mod's cache folder, whose stamp and Prepare marker are not cached files (never deleted for the limit)
-// A lookup per file, for its time (a listing has none on the console): paced (gate).
-void scan_cache_tree(const std::string &dir, std::vector<std::pair<std::string, CacheEntry>> &out, PaceGate &gate, bool top = true) {
+// A lookup per file, for its time (a listing has none on the console): paced (gate). False: stopped (cache_stop_asked).
+bool scan_cache_tree(const std::string &dir, std::vector<std::pair<std::string, CacheEntry>> &out, PaceGate &gate, bool top = true) {
     for (const DirEnt &e : read_dir(dir, &gate)) {
+        if (cache_stop_asked()) return false;
         const std::string &n = e.name;
         if (top && is_cache_marker(lower(n))) continue;
         std::string p = join(dir, n);
-        if (e.dir) { scan_cache_tree(p, out, gate, false); continue; }
+        if (e.dir) {
+            if (!scan_cache_tree(p, out, gate, false)) return false;
+            continue;
+        }
         struct stat st;
         {
             PaceGate::Op op(&gate);
@@ -633,6 +637,7 @@ void scan_cache_tree(const std::string &dir, std::vector<std::pair<std::string, 
         if ((st.st_mode & S_IFREG) && !(n.size() > 5 && n.compare(n.size() - 5, 5, ".part") == 0))
             out.push_back({ p, { (uint64_t)st.st_size, (int64_t)st.st_mtime, 0 } });
     }
+    return true;
 }
 
 // Deletes the files used longest ago until the cache is 90% of its limit. cl.evicting is set.
@@ -752,7 +757,11 @@ void start_cache_limit(const std::string &files_dir, const std::string &cache, c
         {
             PaceGate gate(true);   // tens of thousands of files: as Prepare's file work
             BackgroundFsPriority priority(true);
-            for (const std::string &k : keep) scan_cache_tree(join(cache, k), found, gate);
+            for (const std::string &k : keep)
+                if (!scan_cache_tree(join(cache, k), found, gate)) {   // a part of the cache: no total, nothing deleted by it
+                    std::fprintf(stderr, "[mods] mod cache: the count for its size limit stopped: the next load goes on\n");
+                    return;
+                }
         }
         std::unique_lock<std::mutex> lk(cl.lock);
         if (gen != cl.gen) return;

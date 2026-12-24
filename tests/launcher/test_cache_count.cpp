@@ -170,6 +170,29 @@ TEST(count_says_one_line) {
     CacheRefresh::cache_bytes(p);
     set_dir_lister_for_tests(nullptr);
     CHECK_EQ(lines_with("2 folder(s) could not be read"), 1);
+    CHECK_EQ(g_lines.size(), (size_t)1);   // the count's own line says it: no other
+}
+
+// A count that could not read a folder shows what it found, and is not kept: the next visit counts again
+TEST(a_count_with_an_unread_folder_is_not_kept) {
+    TempDir td;
+    const Paths p{td.path()};
+    fill(p);
+    CacheCount c;
+    c.shown = 1;
+    auto visit = [&] { c.ask(CacheRefresh::changes(), false); return c.start(CacheRefresh::changes(), true); };
+    CHECK(visit());
+    set_dir_lister_for_tests([&](const std::string &dir, const EachEntry &each) {
+        return dir == p.modcache() + "/m3" ? Listed::Failed : console_list(dir, each);
+    });
+    c.ended(CacheRefresh::cache_bytes(p));
+    set_dir_lister_for_tests(nullptr);
+    CHECK_EQ(c.bytes, 19LL * 30 * 3 + 5);                       // shown now, not started over without end
+    CHECK(!c.start(CacheRefresh::changes(), true));
+    CHECK(visit());
+    c.ended(CacheRefresh::cache_bytes(p));
+    CHECK_EQ(c.bytes, 20LL * 30 * 3 + 5);
+    CHECK(!visit());                                            // a whole one is kept
 }
 
 // ---- one count at a time (cache_count.hpp)
@@ -263,6 +286,22 @@ TEST(changes_of_the_cache) {
 }
 
 // ---- the other walks
+
+// A folder that is not read to its end gives a short list: said, in one line however many there are
+TEST(a_failed_listing_says_one_line) {
+    TempDir td;
+    for (int i = 0; i < 20; i++) put(td.at("u/d" + std::to_string(i) + "/f"), "x");
+    set_dir_lister_for_tests([&](const std::string &dir, const EachEntry &each) {
+        return dir == td.at("u") ? console_list(dir, each) : Listed::Failed;
+    });
+    Lines l;
+    CHECK_EQ(find_file(td.at("u"), [](const std::string &n) { return n == "f"; }), std::string());
+    CHECK_EQ(lines_with("launcher: " + td.at("u/d0") + " could not be read to its end"), 1);
+    CHECK_EQ(g_lines.size(), (size_t)1);
+    set_dir_lister_for_tests(nullptr);
+    CHECK_EQ(find_file(td.at("u"), [](const std::string &n) { return n == "f"; }), td.at("u/d0/f"));
+    CHECK_EQ(g_lines.size(), (size_t)1);
+}
 
 TEST(find_file_makes_no_lookup_per_file) {
     TempDir td;

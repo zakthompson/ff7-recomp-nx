@@ -350,6 +350,7 @@ static int after_a_run(int crash, long long size)
     CHECK(f && fputs(crash ? "running 77\nff7.log\n" : "running 77\n", f) >= 0 && fclose(f) == 0);
     CHECK(nx_log_init() == 1);
     CHECK(trail_there());   /* that run's: nx_startup keeps it */
+    CHECK(access(NX_LOG_DIR "/trail.abort.txt", F_OK) != 0 && !strstr(disk_of(NX_LOG_DIR "/nx.log"), "trail.abort.txt"));
     CHECK(nx_log_prev_unclean() && nx_log_prev_boot_time() == 77);
     CHECK(nx_log_prev_wrote_ff7log() == crash);
     CHECK(nx_log_prev_exception() == crash);
@@ -374,8 +375,12 @@ int main(int argc, char **argv)
     if (argc > 3 && !strcmp(argv[2], "crash")) return after_a_run(1, atoll(argv[3]));
     if (argc > 2) return long_log(atoll(argv[2]), argc > 3 ? atoi(argv[3]) : 0);
     CHECK(leave_trail());
+    FILE *old = fopen(NX_LOG_DIR "/trail.abort.txt", "wb");   /* one set aside before: replaced */
+    CHECK(old && fputs("older\n", old) >= 0 && fclose(old) == 0);
     nx_log_init();
-    CHECK(!trail_there());   /* the last run ended cleanly: no crash's trail, and a later crash's start must not keep it */
+    CHECK(!trail_there());   /* the last run ended cleanly: a later crash's start must not keep it as its own */
+    CHECK(!strcmp(disk_of(NX_LOG_DIR "/trail.abort.txt"), "trail #9\n"));
+    CHECK(strstr(disk_of(NX_LOG_DIR "/nx.log"), "kept as trail.abort.txt"));
     nx_log_redirect_stdio();
     CHECK(nx_log_stdio_redirected());
 

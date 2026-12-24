@@ -256,7 +256,7 @@ long long cache_bytes(const Paths &p, const Stop &stop) {
             const std::string dir = std::move(todo.back());
             todo.pop_back();
             folders++;
-            const Listed r = list_entries(dir, &gate, [&](const DirEntry &e) {
+            const Listed r = list_entries_quiet(dir, &gate, [&](const DirEntry &e) {
                 if (shutdown_requested() || (stop && stop())) return false;
                 if (e.type == 'd') todo.push_back(dir + "/" + e.name);
                 else if (e.type == 'f') { files++; bytes += e.size; }
@@ -270,6 +270,7 @@ long long cache_bytes(const Paths &p, const Stop &stop) {
     log("launcher: mod cache counted%s: %llu files, %llu folders, %llu bytes in %lld ms (%lld ms of it paused)%s",
         stopped ? " in part, stopped" : "", files, folders, bytes,
         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - start).count(), gate.paused_ms(), bad.c_str());
+    if (unread) note_change();   // too small a total: shown, but the next visit counts again
     return stopped ? -1 : (long long)bytes;
 }
 

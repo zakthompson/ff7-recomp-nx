@@ -1855,6 +1855,32 @@ static void test_mods_old_copy_put_back(const std::string &dir) {
     ff7_mods_load(nullptr, nullptr);
     fs::remove_all(sd);
 }
+// The size limit's scan (one lookup per file) stops at its next file too, and deletes nothing then: its count is a part
+static void test_limit_scan_stops(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string cache = dir + "/prepare/modcache", prof = dir + "/profile_prepare.xml", d = cache + "/prep_hi.iro/many";
+    fs::remove_all(cache);
+    CHECK(load_logged(dir + "/scanstop0.log", prof, cache) == 0);            // its folder stamped
+    mkdir_p(d);
+    for (int i = 0; i < 400; i++) { std::ofstream o(d + "/f" + std::to_string(i)); o << "x"; }
+    setenv_("FF7_MODCACHE_GUARD_S", "0");
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "1");                                // over it: a whole scan would delete them
+    int polls = 0;
+    ff7_mods_cache_stop([](void *c) { return ++*static_cast<int *>(c) > 100 ? 1 : 0; }, &polls);
+    CHECK(load_logged(dir + "/scanstop1.log", prof, cache) == 0);
+    ff7_mods_cache_stop(nullptr, nullptr);
+    const std::string log = slurp(dir + "/scanstop1.log");
+    CHECK(polls > 100 && polls < 110);
+    CHECK(cache_files(d).size() == 400 && ff7_mods_cache_bytes() == 0);
+    CHECK(count_of(log, "[mods] mod cache: the count for its size limit stopped") == 1 && !has(log, "over its limit"));
+    CHECK(load_logged(dir + "/scanstop2.log", prof, cache) == 0);            // the next load goes on
+    CHECK(cache_files(d).empty());
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "");
+    setenv_("FF7_MODCACHE_GUARD_S", "");
+    ff7_mods_load(nullptr, nullptr);
+    fs::remove_all(cache);
+}
+
 // The load's prune of unused folders, on the launcher's thread: stopped by ff7_mods_cache_stop, gone on with at the next
 // load; the launcher's own set-aside folders are left to it.
 static void test_prune_stops(const std::string &dir) {
@@ -2698,6 +2724,7 @@ int main(int argc, char **argv) {
     test_prepare_wipe_in_place_two(dir);
     test_mods_old_copy_put_back(dir);
     test_prune_stops(dir);
+    test_limit_scan_stops(dir);
     test_prepare_case_twins(dir);
     test_mods_names_outside(dir);
     test_prepare_sizes_file(dir);

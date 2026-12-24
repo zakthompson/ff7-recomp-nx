@@ -51,7 +51,8 @@ That work's FFNx patch `nx-0019` (the renderer per console) is `nx-0043` since t
   the scopes it is in with their ages, its last 8 events, its last note (a file name's last 63 bytes; it stays after
   the scope ends) and an event count. A watcher thread
   (`ff7_crash.c`, stopped at the teardown with the others) rewrites `logs/trail.txt` with every slot each period, and
-  removes it at the teardown (a start after a clean end removes one that a skipped teardown left). A start that finds the marker and a `trail.txt` keeps it as `trail.crash.txt` or
+  removes it at the teardown (one that a skipped teardown left, after an abort off the main thread, is kept by the next start as
+  `trail.abort.txt`, with a line in nx.log). A start that finds the marker and a `trail.txt` keeps it as `trail.crash.txt` or
   `trail.closed.txt` (the same choice as ff7.log), named in nx.log and crash.txt's header. Probes: bgfx's profiler
   scopes (`BGFX_CONFIG_PROFILER=1`, cmake/bgfx.cmake; FFNx's bgfx callback feeds them, patches/ffnx/nx-0019): on the
   render thread `vkQueueSubmit`, `vkAcquireNextImageKHR`, `vkWaitForFences`, `TextureVK::create`/`update`,
@@ -1329,7 +1330,7 @@ removed <folder>: ...` in launcher.log (or ff7.log in the game). So the next sta
 Paced but without a stop, since they come up only when a folder cannot be renamed (fsutil.cpp `remove_tree`): a removed folder
 mod itself (uninstall.cpp, on the UI thread), and in a placement the old copy and the unpack folder (mod_downloader.cpp
 `clear_away`: on the download thread, or on the UI thread for what a power cut left). The size limit's evictions are not
-paced; they do stop.
+paced; they and its scan do stop.
 
 None of the paced ones runs on the UI thread, and each stops at its next file for the exit (HOME > Close joins the pool) and, behind a
 dialog, for the player: B in Play's dialog (also while "Removing old files of ..." shows; the mods are then not even read),
@@ -1379,7 +1380,9 @@ was opened again one more count started beside the first. Now:
 The other walks that can meet thousands of files work the same way: the trimmer's list of a folder mod (and its deletes are
 paced), the search of an unpacked download for its `.iro` or `mod.xml`, the SD browser, `remove_tree`. The size limit's scan
 (`scan_cache_tree`, only with a limit set) needs each file's time, which a listing does not have: still one lookup per file,
-now paced and at the background priority, in the game as well.
+now paced and at the background priority, in the game as well. In Play it stops at its next file for B and the exit, and then deletes
+nothing (its count is a part). A folder that cannot be read to its end is logged, at most one line every 10 s; a count with one is
+shown but not kept, so the next visit counts again.
 
 #### Prepare yields to the console (Task 16)
 

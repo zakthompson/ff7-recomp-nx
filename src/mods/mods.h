@@ -175,7 +175,7 @@ const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n);
  * (the game); -1 (the default): FF7_MODS_PRUNE_SYNC=1 means 1, else 0. Returns the previous value (to put it back). */
 int ff7_mods_cache_sync(int on);
 
-/* Asked while that work runs (each file of the prune, each file of the eviction): non-zero stops it at once, one line.
+/* Asked while that work runs (each file of the prune, of the scan and of the eviction): non-zero stops it at once, one line.
  * What is left goes on at a later load. Of a folder's own files .ff7r-prepared goes first (it is never taken for a whole
  * one) and .ff7r-stamp last (what is left of it still says which copy of the archive it came from). The launcher's Play
  * sets it (B, the exit); null (the default, the game) never stops. */

@@ -32,7 +32,7 @@ technical detail or figures. Empty this list after the release.
 Not for the notes, or only as one line.
 
 - The log of a crashed game run is kept as `logs/ff7.crash.log`, that of a run closed from HOME as `logs/ff7.closed.log`. nx.log begins anew once it is over 4 MB; the old one is `nx.prev.log`.
-- `FF7_TRAIL=1` in `config/env.txt` (Debug mode sets it too) records what each thread is doing; after a crash it is kept as `logs/trail.crash.txt`.
+- `FF7_TRAIL=1` in `config/env.txt` (Debug mode sets it too) records what each thread is doing; after a crash it is kept as `logs/trail.crash.txt`, or `logs/trail.abort.txt`.
 - "Cannot reserve the guest window" now gives its reason in nx.log.
 - With `FF7_WATCHDOG`, `FF7_MEMDIFF` or `FF7_WATCH` set, Quit works again.
 - A mod's archive can no longer write outside its own folder in the cache.

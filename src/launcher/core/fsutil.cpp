@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -195,8 +196,27 @@ static Listed platform_list(const std::string &dir, ff7mods::PaceGate *gate, con
 }
 #endif
 
-Listed list_entries(const std::string &dir, ff7mods::PaceGate *gate, const EachEntry &each) {
+Listed list_entries_quiet(const std::string &dir, ff7mods::PaceGate *gate, const EachEntry &each) {
     return g_dir_lister ? g_dir_lister(dir, each) : platform_list(dir, gate, each);
+}
+
+static std::atomic<long long> g_unread_said{0};   // steady seconds of the last line; 0: none yet (constant-initialised)
+static std::atomic<unsigned> g_unread_more{0};    // folders not said since
+
+Listed list_entries(const std::string &dir, ff7mods::PaceGate *gate, const EachEntry &each) {
+    const Listed r = list_entries_quiet(dir, gate, each);
+    if (r != Listed::Failed) return r;
+    using namespace std::chrono;
+    const long long now = duration_cast<seconds>(steady_clock::now().time_since_epoch()).count() + 1;
+    long long was = g_unread_said.load();
+    if ((was && now - was < 10) || !g_unread_said.compare_exchange_strong(was, now)) {
+        g_unread_more++;
+        return r;
+    }
+    const unsigned more = g_unread_more.exchange(0);
+    log("launcher: %s could not be read to its end%s", dir.c_str(),
+        more ? (" (and " + std::to_string(more) + " folder(s) since the last such line)").c_str() : "");
+    return r;
 }
 
 std::vector<DirEntry> sorted_entries(const std::string &dir, ff7mods::PaceGate *gate) {

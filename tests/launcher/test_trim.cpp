@@ -282,6 +282,40 @@ TEST(trim_cancel_before_the_run) {
     CHECK(!is_file(m + "/alt/y.bin"));
 }
 
+// Cancelled while it lists (a folder mod can have tens of thousands of files): it stops there, and deletes nothing
+TEST(trim_cancel_while_it_lists) {
+    TempDir td;
+    const std::string mods = td.at("mods"), m = mods + "/fold";
+    make_folder_mod(m);
+    const auto before = snap(td.path());
+    for (const bool go : {false, true})
+        for (const std::string &in : {m, m + "/alt"}) {   // in the mod's root, and in a folder that the trim would delete
+            int given = 0, listed_after = 0;
+            bool cancelled = false;
+            set_dir_lister_for_tests([&](const std::string &dir, const EachEntry &each) {
+                listed_after += cancelled;
+                if (dir != in) {
+                    for (const std::string &n : list_dir(dir))
+                        if (!each({n, is_dir(dir + "/" + n) ? 'd' : 'f', 1})) return Listed::Stopped;
+                    return Listed::Whole;
+                }
+                for (int i = 0; i < 50000; i++) {
+                    given++;
+                    if (i == 100) { trim_cancel(); cancelled = true; }
+                    if (!each({"y.bin", 'f', 1})) return Listed::Stopped;
+                }
+                return Listed::Whole;
+            });
+            const json j = run(m, STYLE0, mods, go);
+            set_dir_lister_for_tests(nullptr);
+            CHECK_EQ(j["error"].get<std::string>(), "cancelled");
+            CHECK_EQ(given, 101);
+            CHECK_EQ(listed_after, 0);
+            CHECK(snap(td.path()) == before);
+        }
+    CHECK(!run(m, STYLE0, mods, true).contains("error"));   // a later one works
+}
+
 TEST(trim_run_needs_a_mod_folder) {
     TempDir td;
     make_folder_mod(td.at("mods/fold"));
