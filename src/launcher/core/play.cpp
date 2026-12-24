@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <mutex>
 
 #include "cache_refresh.hpp"
@@ -48,7 +49,7 @@ std::string thousands(unsigned long long n) {   // 1840 -> "1,840"
 }
 }  // namespace
 
-std::string prepare_text(const ff7_mods_prepare_progress &p, double left_s) {
+std::string prepare_text(const ff7_mods_prepare_progress &p, int left_min) {
     if (p.phase == FF7_MODS_PREPARE_REMOVING)   // a stale cache folder emptied inside Prepare (as the refresh's line)
         return p.mod && *p.mod ? "Removing old files of " + std::string(p.mod) + "\xE2\x80\xA6" : "Removing old files\xE2\x80\xA6";
     if (p.phase != FF7_MODS_PREPARE_UNPACKING) {
@@ -56,31 +57,48 @@ std::string prepare_text(const ff7_mods_prepare_progress &p, double left_s) {
         return "Checking mods: " + std::to_string(p.mods_done) + " of " + std::to_string(p.mods_total);
     }
     char gb[64];
-    std::snprintf(gb, sizeof gb, "%.1f of %.1f GB", (double)p.extract_done / 1073741824.0, (double)p.extract_total / 1073741824.0);
-    std::string t = std::string("Unpacking mods: ") + gb + " (" + thousands(p.extract_files) + (p.extract_files == 1 ? " file)" : " files)");
-    if (left_s < 0) return t;
-    if (left_s < 60.0) return t + ", less than a minute left";
-    return t + ", about " + std::to_string((long long)(left_s / 60.0 + 0.5)) + " min left";
+    std::snprintf(gb, sizeof gb, " (%.1f of %.1f GB)", (double)p.extract_done / 1073741824.0, (double)p.extract_total / 1073741824.0);
+    const std::string t = "Unpacking mods: " + thousands(p.extract_files_done) + " of " + thousands(p.extract_files) +
+                          (p.extract_files == 1 ? " file" : " files") + gb;
+    if (left_min < 0) return t;
+    if (left_min == 0) return t + ", less than a minute left";
+    return t + ", about " + std::to_string(left_min) + " min left";
 }
 
 void PrepareTimeLeft::add(double now_s, const ff7_mods_prepare_progress &p) {
     if (p.phase != FF7_MODS_PREPARE_UNPACKING) return;   // the load and the plan: not unpacking
-    if (start_ < 0) start_ = now_s;
-    total_ = p.extract_total;
-    window_.push_back({now_s, p.extract_done});
-    // the window's start: the last report at or before now - 30 s (the reports before it go)
+    total_ = p.extract_total + p.extract_files * kWorkPerFile;
+    double dt = window_.empty() ? 0 : now_s - window_.back().t;
+    if (dt > kTimeLeftGapS) {   // measured anew
+        window_.clear();
+        dt = 0;
+    }
+    window_.push_back({now_s, p.extract_done + p.extract_files_done * kWorkPerFile});
+    // the window's start: the last report at or before now - 60 s (the reports before it go)
     while (window_.size() >= 2 && window_[1].t <= now_s - kTimeLeftWindowS) window_.erase(window_.begin());
+    if (window_.back().work >= total_) {
+        left_ = total_ ? 0 : -1;
+    } else if (window_.back().t - window_.front().t < kTimeLeftAfterS) {   // too short to measure: the clock only
+        if (left_ >= 0) left_ = std::max(0.0, left_ - dt);
+    } else if (window_.back().work <= window_.front().work) {   // no work in the window: no figure, and measured anew
+        left_ = -1;
+        window_.erase(window_.begin(), window_.end() - 1);
+    } else if ((double)window_.back().work * 100.0 >= (double)total_) {   // from 1% on
+        const Sample &first = window_.front(), &last = window_.back();
+        const double now = (double)(total_ - last.work) / ((double)(last.work - first.work) / (last.t - first.t));
+        const double was = left_ < 0 ? now : std::max(0.0, left_ - dt);   // the first figure as measured
+        left_ = was + (now - was) * (1 - std::exp(-dt / kTimeLeftSmoothS));
+    }
+    show();
 }
 
-double PrepareTimeLeft::seconds() const {
-    if (start_ < 0 || window_.empty() || total_ == 0) return -1;
-    const Sample &first = window_.front(), &last = window_.back();
-    if (last.t - start_ < kTimeLeftAfterS) return -1;               // under 10 s of unpacking
-    if ((double)last.done * 100.0 < (double)total_) return -1;      // under 1% of its bytes
-    if (last.done >= total_) return 0;
-    if (last.done <= first.done || last.t <= first.t) return -1;    // no bytes in the window: no rate
-    const double rate = (double)(last.done - first.done) / (last.t - first.t);
-    return (double)(total_ - last.done) / rate;
+void PrepareTimeLeft::show() {
+    const double min = left_ / 60;
+    if (left_ < 0) { shown_ = -1; return; }
+    const int n = min < 1 ? 0 : min < 20 ? (int)(min + 0.5) : 5 * (int)(min / 5 + 0.5);
+    // up only from a whole step and 15% above the number shown ("less than a minute": from 1.5 minutes)
+    const double up = shown_ <= 0 ? 1.5 : shown_ + std::max(shown_ < 20 ? 1.0 : 5.0, shown_ * 0.15);
+    if (shown_ < 0 || n < shown_ || min >= up) shown_ = n;
 }
 
 namespace {

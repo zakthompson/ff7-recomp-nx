@@ -42,29 +42,43 @@ int prepare_mb(const LauncherSettings &s, Console c);
 // limit still caps it (0.8 x the limit: mods.h)
 unsigned long long prepare_budget_bytes(int mb);
 // The Play dialog's line for a progress report (S1c Task 15). Checking (the plan): "Checking mods: 2 of 6" (mods_done of
-// mods_total); before the plan's first report (the load runs), "Preparing mods…". Unpacking: "Unpacking mods: 0.4 of 2.0
-// GB (1,840 files)": extract_done of extract_total stored bytes, extract_files files, only what is being unpacked (files
-// already there do not count). left_s (PrepareTimeLeft::seconds; negative: none) adds the time left while unpacking:
-// ", less than a minute left" (under 60 s) or ", about N min left" (N rounded to the nearest minute). Removing (a stale
-// cache folder emptied inside the plan): "Removing old files of <mod>…" (mod: the archive's file name).
-std::string prepare_text(const ff7_mods_prepare_progress &p, double left_s = -1);
+// mods_total); before the plan's first report (the load runs), "Preparing mods…". Unpacking: "Unpacking mods: 1,840 of
+// 14,015 files (0.4 of 3.6 GB)": files and stored bytes, only what is being unpacked (files already there do not count).
+// left_min (PrepareTimeLeft::minutes; negative: none) adds the time left while unpacking: ", less than a minute left" (0) or
+// ", about N min left". Removing (a stale cache folder emptied inside the plan): "Removing old files of <mod>…" (mod: the
+// archive's file name).
+std::string prepare_text(const ff7_mods_prepare_progress &p, int left_min = -1);
 
-// The time left while Prepare unpacks (S1c Task 15): the bytes still to unpack (extract_total - extract_done) over the
-// rate of the last kTimeLeftWindowS seconds of unpacking. Shown from kTimeLeftAfterS seconds of unpacking and 1% of its
-// bytes done; nothing before, nothing while the window saw no bytes. Only Unpacking reports count: the load and the
-// plan (Checking) before it, however long, and files already there do not enter the rate. Pure: the caller gives each
-// report with its time (seconds on any steady clock, never going back).
-constexpr double kTimeLeftWindowS = 30;
+// The time left while Prepare unpacks (S1c Task 15, fix G). Measured in work, not bytes: a file costs time of its own (its
+// create, close and rename), so thousands of files of a few hundred bytes are no small part of a run. The work still to do
+// over the rate of the last kTimeLeftWindowS seconds of unpacking, smoothed (kTimeLeftSmoothS: how fast a new rate comes
+// through). Shown from kTimeLeftAfterS seconds of unpacking and 1% of its work done; nothing before, nothing while no work is
+// done. Only Unpacking reports count: the load and the plan (Checking) before it, however long, and files already there do
+// not enter the rate. Pure: the caller gives each report with its time (seconds on any steady clock, never going back).
+//
+// One file's own cost as work, in bytes. Measured on a Switch 1 (its card, the default pace): 25 to 37 ms a file and 0.18 to
+// 0.33 s a MB, so a file costs as much as 0.1 to 0.2 MB.
+constexpr unsigned long long kWorkPerFile = 128ull << 10;
+constexpr double kTimeLeftWindowS = 60;
 constexpr double kTimeLeftAfterS = 10;
+constexpr double kTimeLeftSmoothS = 20;
+// No report for longer than this (the console slept, or HOME was up; the slowest single file takes less): that time is not
+// unpacking, so the rate is measured anew after it, the figure shown until then kept.
+constexpr double kTimeLeftGapS = 30;
 class PrepareTimeLeft {
 public:
     void add(double now_s, const ff7_mods_prepare_progress &p);
-    double seconds() const;   // at the last report added; negative: not shown
+    double seconds() const { return left_; }   // smoothed, at the last report added; negative: none
+    // What the dialog shows: -1 none, 0 less than a minute, else minutes, in steps of 5 from 20 up. It goes down as soon as
+    // the seconds round lower, and up only once they are a whole step and 15% higher, so it does not go to and fro.
+    int minutes() const { return shown_; }
 private:
-    struct Sample { double t; unsigned long long done; };
+    struct Sample { double t; unsigned long long work; };
+    void show();
     std::vector<Sample> window_;   // the reports since the window's start, and the last one before it (oldest first)
-    double start_ = -1;            // the first Unpacking report's time
     unsigned long long total_ = 0;
+    double left_ = -1;
+    int shown_ = -1;
 };
 
 // Every engine file, from the settings: mods/profile.xml (the library, with the game language), game/FFNx.toml (and

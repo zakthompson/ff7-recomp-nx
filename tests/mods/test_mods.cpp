@@ -956,7 +956,7 @@ static void test_prepare_stored_streaming(const std::string &dir) {
 // ---- S1c Task 15: the progress's phases and Unpacking's own measure; FF7_PREPARE_RENAME
 // A run reports Checking first (0 of the mods with a plan, at once), then Unpacking with only the queued entries' stored
 // bytes and count (files already there do not count), never Checking again after it, and ends at extract_done =
-// extract_total. A run with everything there never reaches Unpacking (extract_total 0: the dialog shows no time left).
+// extract_total and extract_files_done = extract_files. A run with everything there never reaches Unpacking (extract_total 0: the dialog shows no time left).
 static void test_prepare_progress_measures(const std::string &dir) {
     const std::string cache = dir + "/prepare/modcache", prof = dir + "/profile_prepare_sizes.xml";
     std::filesystem::remove_all(cache);
@@ -974,21 +974,22 @@ static void test_prepare_progress_measures(const std::string &dir) {
     CHECK(seen.size() >= 3);
     if (seen.size() < 3) return;
     CHECK(seen.front().phase == FF7_MODS_PREPARE_CHECKING && seen.front().mods_done == 0 && seen.front().mods_total == 1);
-    CHECK(seen.front().extract_total == 0 && seen.front().extract_files == 0);
+    CHECK(seen.front().extract_total == 0 && seen.front().extract_files == 0 && seen.front().extract_files_done == 0);
     bool unpacking = false, back = false, first_unpack_zero = false;
     for (const ff7_mods_prepare_progress &p : seen) {
         if (p.phase == FF7_MODS_PREPARE_UNPACKING) {
-            if (!unpacking) first_unpack_zero = p.extract_done == 0 && p.mods_done == 1;
+            if (!unpacking) first_unpack_zero = p.extract_done == 0 && p.extract_files_done == 0 && p.mods_done == 1;
             unpacking = true;
             CHECK(p.extract_total == 150 && p.extract_files == 3);            // e40 + e50 + e60: not the 60 bytes there
-            CHECK(p.extract_done <= p.extract_total);
+            CHECK(p.extract_done <= p.extract_total && p.extract_files_done <= p.extract_files);
         } else if (unpacking) {
             back = true;
         }
     }
     CHECK(unpacking && !back && first_unpack_zero);
     const ff7_mods_prepare_progress &end = seen.back();
-    CHECK(end.phase == FF7_MODS_PREPARE_UNPACKING && end.extract_done == 150 && end.bytes_done == 210 && end.bytes_total == 210);
+    CHECK(end.phase == FF7_MODS_PREPARE_UNPACKING && end.extract_done == 150 && end.extract_files_done == 3 && end.bytes_done == 210 &&
+          end.bytes_total == 210);
     // everything there: the fast path, Checking only, all mods checked
     seen.clear();
     prepare_logged(dir + "/measures3.log", o, r, &rc);
@@ -1589,8 +1590,13 @@ static void test_prepare_unreadable(const std::string &dir) {
     CHECK(load_logged(sd + "/load.log", sd + "/mods/profile.xml", cache) == 0);
     ff7_mods_prepare_result r{};
     int rc = -1;
-    std::string log = prepare_logged(sd + "/prep1.log", prep_opts(1ull << 30), r, &rc);
+    ff7_mods_prepare_progress end{};
+    ff7_mods_prepare_opts o = prep_opts(1ull << 30);
+    o.progress = [](const ff7_mods_prepare_progress *p, void *c) { *static_cast<ff7_mods_prepare_progress *>(c) = *p; };
+    o.ctx = &end;
+    std::string log = prepare_logged(sd + "/prep1.log", o, r, &rc);
     const std::string log1 = log;
+    CHECK(end.extract_files == 2 && end.extract_files_done == 2);             // the one that failed is done too: the end is reached
     CHECK(rc == 0 && r.extracted == 1 && r.too_big == 2 && r.failed == 0);
     CHECK(has(log, "[mods] bad.iro: cannot read f\\lzma_bad.bin: left to first use\n") && has(log, "cannot read f\\stored_bad.bin"));
     CHECK(exists(cache + "/bad.iro/.ff7r-prepared") && !exists(cache + "/bad.iro/f/stored_bad.bin.part"));

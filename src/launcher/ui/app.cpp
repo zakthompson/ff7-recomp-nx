@@ -229,7 +229,8 @@ void play_after_sounds(const std::string &override_, unsigned seq) {
 // show their own line first. The UI thread does none of this work: it only copies numbers and sets text.
 struct PlayDialog {
     std::atomic<bool> cancel{false};
-    std::atomic<unsigned> files_done{0}, files_total{0}, mods_done{0}, mods_total{0}, extract_files{0};
+    std::atomic<unsigned> files_done{0}, files_total{0}, mods_done{0}, mods_total{0}, extract_files{0},
+        extract_files_done{0};
     std::atomic<unsigned long long> bytes_done{0}, bytes_total{0}, extract_done{0}, extract_total{0};
     std::atomic<int> phase{FF7_MODS_PREPARE_CHECKING};
     std::mutex mod_lock;   // mod: the report's mod (its pointer is valid in the callback only), for Removing's line
@@ -257,6 +258,7 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
     d->extract_done = p.extract_done;
     d->extract_total = p.extract_total;
     d->extract_files = p.extract_files;
+    d->extract_files_done = p.extract_files_done;
     {
         std::lock_guard<std::mutex> l(d->mod_lock);
         d->mod = p.mod ? p.mod : "";
@@ -285,6 +287,7 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
         q.extract_done = d->extract_done;
         q.extract_total = d->extract_total;
         q.extract_files = d->extract_files;
+        q.extract_files_done = d->extract_files_done;
         std::string mod;
         {
             std::lock_guard<std::mutex> l(d->mod_lock);
@@ -292,7 +295,7 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
         }
         q.mod = mod.c_str();
         d->left.add(std::chrono::duration<double>(std::chrono::steady_clock::now() - d->opened).count(), q);
-        line->setText(Play::prepare_text(q, d->left.seconds()));
+        line->setText(Play::prepare_text(q, d->left.minutes()));
         d->can_skip = true;
         if (first && !d->cancel)
             hint->setText("This happens once, and again only when you change mods. Press B to skip: the game then unpacks "
@@ -383,7 +386,9 @@ void write_and_commit(const std::string &override_) {
     content->setHideHighlight(true);
     // S1c Task 16: lines that wrap inside the dialog. The box's width (Task 15) was not what cut them off (Q-S1c-8 boot
     // 0 still did): the focus this box takes made its labels one-line marquees (ui_util.hpp dialog_line)
-    brls::Label *line = dialog_line("Preparing", false, 18);
+    // 16: Unpacking's line stays on one line, 659 of the box's 660 px at its longest ("56,624 of 56,624 files (22.4 of 22.4
+    // GB), less than a minute left"); a longer one still wraps
+    brls::Label *line = dialog_line("Preparing", false, 16);
     brls::Label *hint = dialog_line("", true, 15);
     content->addView(line);
     content->addView(hint);

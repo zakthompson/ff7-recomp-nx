@@ -2473,12 +2473,12 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             if (!plan[i].empty()) mods_total++;
         }
     // S1c Task 15: the phase, Checking's mods, and Unpacking's own measure: the queued entries' stored bytes (extract_total,
-    // set with extract_files and extract_base before the phase turns to Unpacking, never after), done = bytes_done less
-    // what it was when the unpacking began (every entry outside the queue is dealt with by then)
+    // set with extract_files and the two bases before the phase turns to Unpacking, never after), done = bytes_done and
+    // files_done less what they were when the unpacking began (every entry outside the queue is dealt with by then)
     std::atomic<int> phase{FF7_MODS_PREPARE_CHECKING};
     std::atomic<unsigned> mods_done{0};
     uint64_t extract_total = 0, extract_base = 0;
-    unsigned extract_files = 0;
+    unsigned extract_files = 0, extract_files_base = 0;
     // The caller's callbacks, one thread at a time (cb): whichever thread asks, the caller's or a worker's.
     std::mutex cb;
     std::atomic<bool> cancel_seen{false};
@@ -2503,6 +2503,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             q.extract_done = std::min(d > extract_base ? d - extract_base : 0, extract_total);
             q.extract_total = extract_total;
             q.extract_files = extract_files;
+            q.extract_files_done = std::min(q.files_done - extract_files_base, extract_files);
         }
         o.progress(&q, o.ctx);
     };
@@ -3242,6 +3243,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         for (const Job &j : jobs) extract_total += works[j.w].picks[j.pick].e->length;
         extract_files = (unsigned)jobs.size();
         extract_base = bytes_done.load();
+        extract_files_base = files_done.load();
         phase = FF7_MODS_PREPARE_UNPACKING;
         report(true);   // at once: "Unpacking" replaces "Checking" when the first entry starts
         std::vector<std::thread> pool;

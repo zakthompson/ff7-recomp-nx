@@ -737,6 +737,7 @@ TEST(engine_files_prepare_progress) {
     CHECK_EQ(seen.back().extract_done, 210ull);
     CHECK_EQ(seen.back().extract_total, 210ull);
     CHECK_EQ(seen.back().extract_files, 6u);
+    CHECK_EQ(seen.back().extract_files_done, 6u);
 }
 
 // S1c Task 15: the cache refresh's slow steps say so in the dialog (write_engine_files' status), before Prepare's own
@@ -771,26 +772,27 @@ TEST(prepare_text_format) {
     CHECK_EQ(Play::prepare_text(p), "Removing old files\xE2\x80\xA6");
     p.phase = FF7_MODS_PREPARE_CHECKING;
     p.phase = FF7_MODS_PREPARE_UNPACKING;
-    p.extract_files = 1840;
+    p.extract_files_done = 1840;
+    p.extract_files = 14015;
     p.extract_done = 429496730ull;    // 0.4 GB
-    p.extract_total = 2147483648ull;  // 2 GB
+    p.extract_total = 3865470566ull;  // 3.6 GB
     p.bytes_done = 9000000000ull;     // what is there already does not show
     p.bytes_total = 10000000000ull;
-    CHECK_EQ(Play::prepare_text(p), "Unpacking mods: 0.4 of 2.0 GB (1,840 files)");
-    CHECK_EQ(Play::prepare_text(p, -1), "Unpacking mods: 0.4 of 2.0 GB (1,840 files)");
-    CHECK_EQ(Play::prepare_text(p, 0.0), "Unpacking mods: 0.4 of 2.0 GB (1,840 files), less than a minute left");
-    CHECK_EQ(Play::prepare_text(p, 59.9), "Unpacking mods: 0.4 of 2.0 GB (1,840 files), less than a minute left");
-    CHECK_EQ(Play::prepare_text(p, 60.0), "Unpacking mods: 0.4 of 2.0 GB (1,840 files), about 1 min left");
-    CHECK_EQ(Play::prepare_text(p, 90.0), "Unpacking mods: 0.4 of 2.0 GB (1,840 files), about 2 min left");   // 1.5 rounds up
-    CHECK_EQ(Play::prepare_text(p, 6650.0), "Unpacking mods: 0.4 of 2.0 GB (1,840 files), about 111 min left");
+    const std::string line = "Unpacking mods: 1,840 of 14,015 files (0.4 of 3.6 GB)";
+    CHECK_EQ(Play::prepare_text(p), line);
+    CHECK_EQ(Play::prepare_text(p, 0), line + ", less than a minute left");
+    CHECK_EQ(Play::prepare_text(p, 1), line + ", about 1 min left");
+    CHECK_EQ(Play::prepare_text(p, 25), line + ", about 25 min left");
+    p.extract_files_done = 0;
     p.extract_files = 1234567;
-    CHECK_EQ(Play::prepare_text(p), "Unpacking mods: 0.4 of 2.0 GB (1,234,567 files)");
+    CHECK_EQ(Play::prepare_text(p), "Unpacking mods: 0 of 1,234,567 files (0.4 of 3.6 GB)");
     p.extract_files = 1;
     p.extract_done = p.extract_total = 0;
-    CHECK_EQ(Play::prepare_text(p), "Unpacking mods: 0.0 of 0.0 GB (1 file)");
+    CHECK_EQ(Play::prepare_text(p), "Unpacking mods: 0 of 1 file (0.0 of 0.0 GB)");
 }
 
-// S1c Task 15: the time left, from Unpacking's reports only, over the last 30 s. Reports every 0.25 s, as the dialog's.
+// S1c Task 15, fix G: the time left, from Unpacking's reports only. Reports every 0.25 s, as the dialog's. unpacking(): one
+// big stored file, so that its bytes are (nearly) all the work.
 namespace {
 constexpr unsigned long long kMB = 1ull << 20;
 ff7_mods_prepare_progress unpacking(unsigned long long done, unsigned long long total) {
@@ -798,11 +800,99 @@ ff7_mods_prepare_progress unpacking(unsigned long long done, unsigned long long 
     p.phase = FF7_MODS_PREPARE_UNPACKING;
     p.extract_done = done;
     p.extract_total = total;
-    p.extract_files = 100;
+    p.extract_files = total ? 1 : 0;
+    p.extract_files_done = total && done == total;
     return p;
 }
 bool near(double a, double b, double tol = 0.5) { return a > b - tol && a < b + tol; }
+
+// A whole run, file by file: each file's bytes and the seconds it takes. A report at a file's end, at most 4 a second.
+struct RunFile { double mb, s; };
+struct Shown { double t, true_left; int min; };
+std::vector<Shown> replay(const std::vector<RunFile> &files) {
+    double all_s = 0, t = 0, last = -1;
+    ff7_mods_prepare_progress p{};
+    p.phase = FF7_MODS_PREPARE_UNPACKING;
+    p.extract_files = (unsigned)files.size();
+    for (const RunFile &f : files) { all_s += f.s; p.extract_total += (unsigned long long)(f.mb * kMB); }
+    Play::PrepareTimeLeft tl;
+    std::vector<Shown> out;
+    tl.add(0, p);
+    for (const RunFile &f : files) {
+        t += f.s;
+        p.extract_files_done++;
+        p.extract_done += (unsigned long long)(f.mb * kMB);
+        if (t - last < 0.25 && p.extract_files_done < p.extract_files) continue;
+        last = t;
+        tl.add(t, p);
+        out.push_back({t, all_s - t, tl.minutes()});
+    }
+    return out;
+}
+// The first estimate within 60 s of the start, then one all the time, each within a factor of 2 of the truth ("less than a
+// minute": under 2 minutes left). From one shown number to the next: up by 25% at most, down by 25% or by the one minute
+// that a countdown takes (3, 2, 1). ups: how often it went up.
+void check_estimates(const std::vector<Shown> &run, int *ups) {
+    int prev = -1, late = 0, off = 0, swings = 0;
+    double first = -1;
+    *ups = 0;
+    for (const Shown &x : run) {
+        if (x.min < 0) { late += x.t > 60 || first >= 0; continue; }
+        if (first < 0) first = x.t;
+        const double s = x.min * 60.0;
+        off += x.min == 0 ? x.true_left > 120 : s > 2 * x.true_left + 0.001 || s < x.true_left / 2;
+        if (prev >= 0 && x.min != prev) {
+            swings += x.min > prev ? x.min > prev * 1.25 : prev - x.min > std::max(1.0, prev * 0.25);
+            *ups += x.min > prev;
+        }
+        prev = x.min;
+    }
+    CHECK(first >= 0 && first <= 60);
+    CHECK_EQ(late, 0);
+    CHECK_EQ(off, 0);
+    CHECK_EQ(swings, 0);
+}
 }  // namespace
+
+// The run that looked stopped on a Switch 1 (15 mods, 3.6 GB in 14,000 files): the mods with thousands of tiny files first
+TEST(time_left_tiny_files_first) {
+    std::vector<RunFile> files(10000, {500.0 / kMB, 0.030});
+    files.insert(files.end(), 4000, {0.9, 0.030 + 0.25 * 0.9});
+    int ups = 0;
+    check_estimates(replay(files), &ups);
+    CHECK_EQ(ups, 0);
+}
+
+// The other way round, and in turns, at the two ends of what was measured (25 ms a file and 0.18 s a MB; 37 ms and 0.33 s)
+TEST(time_left_other_mixes) {
+    for (const auto &[file_s, mb_s] : {std::pair{0.025, 0.18}, std::pair{0.037, 0.33}}) {
+        const RunFile tiny{500.0 / kMB, file_s}, big{0.9, file_s + 0.9 * mb_s};
+        std::vector<RunFile> files(4000, big);
+        files.insert(files.end(), 10000, tiny);
+        int ups = 0;
+        check_estimates(replay(files), &ups);
+        files.clear();
+        for (int turn = 0; turn < 10; turn++) {
+            files.insert(files.end(), 1000, tiny);
+            files.insert(files.end(), 400, big);
+        }
+        check_estimates(replay(files), &ups);
+    }
+}
+
+// Runs measured on that console, one after the other: 497 files of 80.8 MB in 40.8 s, 585 of 305.8 MB in 77.9 s, 56 empty ones
+// in 1.43 s
+TEST(time_left_measured_runs) {
+    std::vector<RunFile> files;
+    for (int turn = 0; turn < 12; turn++) {
+        files.insert(files.end(), 497, {80.8 / 497, 40.8 / 497});
+        files.insert(files.end(), 585, {305.8 / 585, 77.9 / 585});
+        files.insert(files.end(), 56, {0, 1.43 / 56});
+    }
+    int ups = 0;
+    check_estimates(replay(files), &ups);
+    CHECK_EQ(ups, 0);
+}
 
 TEST(time_left_long_checking_phase_does_not_count) {
     Play::PrepareTimeLeft tl;
@@ -816,7 +906,7 @@ TEST(time_left_long_checking_phase_does_not_count) {
         c.bytes_total = 10000 * kMB;
         c.bytes_done = 9000 * kMB;
         tl.add(i * 0.25, c);
-        CHECK(tl.seconds() < 0);
+        CHECK(tl.seconds() < 0 && tl.minutes() == -1);
     }
     // then 1000 MB to unpack at 10 MB/s from t = 600
     double at10 = -1, before10 = 0;
@@ -848,60 +938,81 @@ TEST(time_left_files_already_there_do_not_count) {
 TEST(time_left_steady_rate_steady_estimate) {
     Play::PrepareTimeLeft tl;
     double prev = -1;
-    int shown = 0;
-    for (int i = 0; i <= 2360; i++) {   // 3000 MB at 5 MB/s: 600 s
+    std::vector<int> numbers;
+    for (int i = 0; i <= 11800; i++) {   // 3000 MB at 1 MB/s: 3000 s
         const double t = i * 0.25;
-        tl.add(t, unpacking((unsigned long long)(t * 5 * kMB), 3000 * kMB));
+        tl.add(t, unpacking((unsigned long long)(t * kMB), 3000 * kMB));
         const double left = tl.seconds();
-        if (t < 10) { CHECK(left < 0); continue; }
-        shown++;
-        CHECK(near(left, 600 - t));
+        if (t < 30.25) { CHECK(left < 0); continue; }   // 1%
+        CHECK(near(left, 3000 - t, 1));
         if (prev >= 0) CHECK(near(prev - left, 0.25, 0.1));   // falls as the clock does
         prev = left;
+        if (numbers.empty() || numbers.back() != tl.minutes()) numbers.push_back(tl.minutes());
     }
-    CHECK(shown > 2000);
+    // the numbers shown: steps of 5 from 20 up, then of 1, each once
+    CHECK((numbers == std::vector<int>{50, 45, 40, 35, 30, 25, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0}));
 }
 
 TEST(time_left_one_percent) {
     Play::PrepareTimeLeft tl;
-    for (int i = 0; i <= 400; i++) {   // 100 GB at 10 MB/s: 1% after 102.4 s
+    for (int i = 0; i <= 420; i++) {   // 100 GB at 10 MB/s: 1% after 102.4 s
         const double t = i * 0.25;
         tl.add(t, unpacking((unsigned long long)(t * 10 * kMB), 100 * 1024 * kMB));
         if (t < 102.4) CHECK(tl.seconds() < 0);
-        else CHECK(tl.seconds() > 0);
+        if (t > 102.7) CHECK(tl.seconds() > 0);
     }
 }
 
-TEST(time_left_window_is_30_seconds) {
+// A real slow-down comes through within two windows
+TEST(time_left_follows_a_slow_down) {
     Play::PrepareTimeLeft tl;
     unsigned long long done = 0;
-    double at75 = -1, at90 = -1, at120 = -1;
-    for (int i = 0; i <= 480; i++) {   // 10 MB/s for 60 s, then 2 MB/s
+    double at90 = -1, at210 = -1;
+    int least = 1000;
+    for (int i = 0; i <= 840; i++) {   // 10 MB/s for 90 s, then 2 MB/s
         const double t = i * 0.25;
-        if (i > 0) done += (unsigned long long)((t <= 60 ? 10 : 2) * 0.25 * kMB);
-        tl.add(t, unpacking(done, 2000 * kMB));
-        if (i == 300) at75 = tl.seconds();
+        if (i > 0) done += (unsigned long long)((t <= 90 ? 10 : 2) * 0.25 * kMB);
+        tl.add(t, unpacking(done, 3000 * kMB));
+        if (tl.minutes() >= 0) least = std::min(least, tl.minutes());
         if (i == 360) at90 = tl.seconds();
-        if (i == 480) at120 = tl.seconds();
+        if (i == 840) at210 = tl.seconds();
     }
-    // at 75 s the window holds 15 s at 10 and 15 s at 2: 6 MB/s; from 90 s on, 2 MB/s only
-    CHECK(near(at75, (2000.0 - 630) / 6, 1.0));
-    CHECK(near(at90, (2000.0 - 660) / 2, 1.0));
-    CHECK(near(at120, (2000.0 - 720) / 2, 1.0));
+    CHECK(near(at90, 2100.0 / 10, 2));
+    CHECK(near(at210, 1860.0 / 2, 93));      // within 10% after two windows
+    CHECK(least >= 3);                       // never "less than a minute" with 1860 MB and more left
 }
 
 TEST(time_left_stalled_and_done) {
     Play::PrepareTimeLeft tl;
-    for (int i = 0; i <= 80; i++) tl.add(i * 0.25, unpacking((unsigned long long)(i * 0.25 * 10) * kMB, 1000 * kMB));
+    int i = 0;
+    for (; i <= 80; i++) tl.add(i * 0.25, unpacking((unsigned long long)(i * 0.25 * 10) * kMB, 1000 * kMB));
     CHECK(tl.seconds() > 0);
-    for (int i = 81; i <= 205; i++) tl.add(i * 0.25, unpacking(200 * kMB, 1000 * kMB));   // nothing for 31 s
-    CHECK(tl.seconds() < 0);
+    for (; i <= 330; i++) tl.add(i * 0.25, unpacking(200 * kMB, 1000 * kMB));   // nothing for 62 s
+    CHECK(tl.seconds() < 0 && tl.minutes() == -1);
+    bool wrong = false;
+    for (int k = 1; k <= 100; k++, i++) {   // it goes on: measured anew, the time that nothing was done not in it for long
+        tl.add(i * 0.25, unpacking((200 + (unsigned long long)(k * 0.25 * 10)) * kMB, 1000 * kMB));
+        wrong = wrong || tl.seconds() > 2 * 80;
+    }
+    CHECK(tl.seconds() > 0 && !wrong);
     Play::PrepareTimeLeft all;
-    for (int i = 0; i <= 80; i++) all.add(i * 0.25, unpacking(std::min<unsigned long long>(1000, (unsigned long long)(i * 0.25 * 100)) * kMB, 1000 * kMB));
-    CHECK(all.seconds() == 0);        // all of it done: "less than a minute"
+    for (int k = 0; k <= 80; k++) all.add(k * 0.25, unpacking(std::min<unsigned long long>(1000, (unsigned long long)(k * 0.25 * 100)) * kMB, 1000 * kMB));
+    CHECK(all.seconds() == 0 && all.minutes() == 0);   // all of it done: "less than a minute"
     Play::PrepareTimeLeft none;       // nothing to unpack
-    for (int i = 0; i <= 80; i++) none.add(i * 0.25, unpacking(0, 0));
-    CHECK(none.seconds() < 0);
+    for (int k = 0; k <= 80; k++) none.add(k * 0.25, unpacking(0, 0));
+    CHECK(none.seconds() < 0 && none.minutes() == -1);
+}
+
+// The console slept for an hour in the middle: that hour is not unpacking, and the estimate goes on where it was
+TEST(time_left_after_a_sleep) {
+    Play::PrepareTimeLeft tl;
+    int off = 0;
+    for (int i = 0; i <= 480; i++) {   // 10 MB/s, 1800 MB; the hour after 60 s
+        const double t = i * 0.25;
+        tl.add(t + (t > 60 ? 3600 : 0), unpacking((unsigned long long)(t * 10 * kMB), 1800 * kMB));
+        if (t >= 10) off += !near(tl.seconds(), 180 - t, 10);
+    }
+    CHECK_EQ(off, 0);
 }
 
 // GitHub #132: the game keeps FFNx's post shaders while the CRT filter or Sharpen is on (FFNx's renderer tells the mods),

@@ -1291,10 +1291,14 @@ the exit event; the log says `the console stays awake while this runs` and `the 
 
 The Play dialog (Task 15) shows every slow step: "Removing old files of <mod>…" while a changed mod's folder is
 deleted, "Preparing mods…" while the mods are read, "Checking mods: n of m" during Prepare's plan (each archive mod's
-stamp, LZMA heads, marker and listings), then "Unpacking mods: x of y GB (n files)", where y and n count only what
-is being unpacked (files already there are not in them). The time left follows: the bytes still to unpack over the
-rate of the last 30 s of unpacking, shown from 10 s of unpacking and 1% of its bytes (`Play::PrepareTimeLeft`). Its
-text wraps inside the dialog (Task 16; see "Prepare yields to the console" for why Task 15's width did not do it). Q-S1c-8's first figure (over 800 minutes, then falling fast) came from the old estimate:
+stamp, LZMA heads, marker and listings), then "Unpacking mods: 1,840 of 14,015 files (0.4 of 3.6 GB)", where the totals
+count only what is being unpacked (files already there are not in them; a file that failed counts as done). The time left
+follows (`Play::PrepareTimeLeft`): the work still to do over the rate of the last 60 s of unpacking, from 10 s of unpacking
+and 1% of its work. Work is the bytes and 128 KiB for each file: on a Switch 1 a file costs 25 to 37 ms whatever its size and a
+MB 0.18 to 0.33 s, so with bytes alone 10,000 files of 500 bytes were five minutes of "0.0 of 3.6 GB" with no time left, and
+then a figure that jumped. The estimate is smoothed (20 s), shown in steps of 5 minutes from 20 up and of 1 below, and
+goes up only when it is 15% and a step higher. More than 30 s without a report (the console slept) is not measured. The line is
+16 px, which keeps it on one line up to five-digit file counts. The dialog's text wraps inside the dialog (Task 16; see "Prepare yields to the console" for why Task 15's width did not do it). Q-S1c-8's first figure (over 800 minutes, then falling fast) came from the old estimate:
 the time since the dialog opened (the 22 GB delete and the plan included) over all the planned bytes (the files
 already there included).
 

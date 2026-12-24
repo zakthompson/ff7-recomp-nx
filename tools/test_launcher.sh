@@ -98,7 +98,7 @@ for t in "${TESTS[@]}"; do n="$(basename "$t" .cpp)"; TOBJS+=("$O/obj/$n.o")
   printf '%s: %s %s\n\t$(CXX) $(FLAGS) -c %s -o $@\n' "$O/obj/$n.o" "$t" "$ROOT/tests/launcher/check.hpp" "$t" >> "$MK"; done
 printf '%s: %s %s\n\t$(CC) $(CFLAGS) -c $< -o $@\n' "$O/obj/un7z.o" "$ROOT/src/launcher/un7z.c" "$ROOT/src/launcher/un7z.h" >> "$MK"
 # headers: any change rebuilds every object (the core is small)
-HDRS=("$CORE"/*.hpp "$UI"/*.hpp "$ROOT"/src/mods/*.hpp "$ROOT"/src/host/ff7_rename.h "$ROOT"/src/launcher/un7z.h)
+HDRS=("$CORE"/*.hpp "$UI"/*.hpp "$ROOT"/src/mods/*.hpp "$ROOT"/src/mods/*.h "$ROOT"/src/host/ff7_rename.h "$ROOT"/src/launcher/un7z.h)
 for o in "${OBJS[@]}" "${TOBJS[@]}"; do printf '%s: %s\n' "$o" "${HDRS[*]// /\\ }" >> "$MK"; done
 make -s -f "$MK" -j "$JOBS" "${OBJS[@]}" "${TOBJS[@]}" "$O/obj/un7z.o" CXX="$CXX" FLAGS="${FLAGS[*]} ${INCS[*]}" \
   CC="${CC:-clang}" CFLAGS="${CFLAGS[*]} -I$ROOT/src/launcher -I$LZMA" \

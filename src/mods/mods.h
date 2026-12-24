@@ -122,18 +122,20 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
 /* phase: what the run is doing now. Checking: the plan (each archive mod's stamp, its LZMA heads, its marker, its folders
  * listed): mods_done of mods_total archive mods with a plan have had their heads read. Unpacking: the queued entries are
  * being extracted: extract_done of extract_total stored bytes (the queued entries only: files already there, over the
- * budget or left to first use are not in it), extract_files entries queued. Removing (inside Checking): mod's cache
- * folder, made before stamps or by another copy of the archive, is being emptied (paced: it can be gigabytes); Checking
+ * budget or left to first use are not in it), extract_files_done of extract_files entries queued. Removing (inside
+ * Checking): mod's cache folder, made before stamps or by another copy of the archive, is being emptied (paced: it can be gigabytes); Checking
  * again after it. The first report of a run is Checking. */
 enum { FF7_MODS_PREPARE_CHECKING = 0, FF7_MODS_PREPARE_UNPACKING = 1, FF7_MODS_PREPARE_REMOVING = 2 };
 typedef struct ff7_mods_prepare_progress { unsigned files_done, files_total; unsigned long long bytes_done, bytes_total;
                                            const char *mod; int phase; unsigned mods_done, mods_total;
-                                           unsigned long long extract_done, extract_total; unsigned extract_files;
+                                           unsigned long long extract_done, extract_total;
+                                           unsigned extract_files, extract_files_done;
                                            } ff7_mods_prepare_progress;
 /* files: the planned files dealt with (whatever became of them), of all of them. bytes: the same in the entries' stored
  * bytes (a stored entry's in 1 MB pieces as it is written). mod: the archive's file name (one being worked on; valid
  * during the callback only).
- * extract_done counts as bytes_done does (an entry dealt with, whatever became of it; a stored copy in 1 MB pieces). */
+ * extract_done counts as bytes_done does (an entry dealt with, whatever became of it; a stored copy in 1 MB pieces), and
+ * extract_files_done as files_done does: both reach their totals at the end of a whole run. */
 typedef struct ff7_mods_prepare_opts {
     unsigned long long budget_bytes;      /* the setting's bytes (Task 7); 0: plan and report only */
     unsigned long long reserve_bytes;     /* free space kept on the card (default 1 GiB) -- 0: the default */
