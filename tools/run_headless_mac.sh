@@ -107,7 +107,9 @@
 #   another one: its gauges must move. A profile whose mod changed the call at 0x429B90 runs the other way of letting go.
 #   "worldmap_auto" (upstream 2.0.72, #161): worldmap's save; auto battle fights two random battles without input (the second
 #   with the speed at 3x and the battle enhancement, so with Limits); on the way a hand on the pad, the quick menu, a save
-#   state and its load, and switching it off each come in the middle of one of its presses.
+#   state and its load, and switching it off each come in the middle of one of its presses, and so does an OK of the player's
+#   at another command: what it opens stays the player's.
+#   FF7_TEST_M3_SLOWER=N gives every step of a script N times its time limit (60 FPS under the background throttle).
 #   "worldmap_camera" (upstream 2.0.64): worldmap's save, a pair as savestate_holes: run 1 saves a state in a battle whose
 #   camera rests, run 2, a fresh start with its memory elsewhere, loads it: the camera must rest in the same place.
 #

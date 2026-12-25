@@ -121,7 +121,9 @@ template <class T> void wr(uint32_t a, T v) { memcpy(g_mem + a, &v, sizeof v); }
 // ---- the menu ----
 enum { NOBODY = -1, TARGET = 0, COMMANDS = 1, MAGIC = 6, LIMITS = 0x18, REELS = 0x0A };
 static ff7_pad_state g_hand;                    // what the player holds
-static unsigned short g_seen, g_prev;           // what the game reads: now, at the last frame
+static unsigned short g_seen, g_prev;           // what the game reads: now, at the last read
+static int g_reads = 1, g_held;                 // reads of the pad a frame ("Original": 4); for how many the same buttons are down
+static int g_aims = 0x37, g_clock, g_comes = -1;   // who can be aimed at; the battle's time ("Wait": it stands in the lists and at a target); when enemies come
 static int g_command = -1, g_limit = -1, g_target = -1, g_reels, g_actions, g_deaf;
 static std::vector<int> g_who, g_targets;
 static int state() { return rd<int16_t>(k_state); }
@@ -129,14 +131,25 @@ static uint32_t rec(int s) { return k_rec + k_rec_stride * s; }
 static uint32_t cur(int s, uint32_t block) { return k_cur + k_cur_stride * s + block; }
 static void open(int st) { wr<int16_t>(k_state, st); }
 static void turn(int slot) { wr<uint8_t>(k_slot, slot); wr<uint32_t>(cur(slot, 0), 0); wr<uint32_t>(cur(slot, 0) + 4, 0); open(COMMANDS); }
-static int g_first_target = 4, g_mode_of = 0;
-static void aim() { wr<uint8_t>(k_tgt_actor, g_first_target); wr<uint8_t>(k_tgt_mode, g_mode_of); wr<uint16_t>(k_tgt_mask, 0x0037); open(TARGET); }
+static int g_first_target = 4, g_mode_of = 0, g_flags = 2;
+// Who can be aimed at, as the game sees to it every frame: a hand on nobody goes to an enemy, or to the party if there is none.
+static void see() {
+    wr<uint16_t>(0x9A889A, g_aims); wr<uint16_t>(k_tgt_mask, g_aims);
+    const int at = rd<uint8_t>(k_tgt_actor);
+    if (g_mode_of & 3 || (g_aims >> at) & 1) return;
+    for (int a : {4, 5, 6, 7, 8, 9, 0, 1, 2}) if ((g_aims >> a) & 1) { wr<uint8_t>(k_tgt_actor, a); return; }
+}
+static void aim() { wr<uint8_t>(k_tgt_actor, g_first_target); wr<uint8_t>(k_tgt_mode, g_mode_of); wr<uint16_t>(k_tgt_flags, g_flags); open(TARGET); see(); }
 static void act() { g_who.push_back(rd<uint8_t>(k_slot)); g_targets.push_back(rd<uint8_t>(k_tgt_actor)); g_actions++; open(NOBODY); }
 static void read_pad() { ff7_pad_state st = g_hand; ff7_pad_finish(&st, 0); g_seen = st.buttons; }
 static void game() {
     read_pad();
-    const unsigned short in = g_seen & ~g_prev;
+    g_held = g_seen && g_seen == g_prev ? g_held + 1 : 0;
+    const unsigned short in = g_held >= 12 && g_held % 3 == 0 ? g_seen : g_seen & ~g_prev;   // held for 200 ms: it repeats
     g_prev = g_seen;
+    if (state() == COMMANDS || state() == NOBODY) g_clock++;
+    if (g_comes >= 0 && g_clock >= g_comes) { g_aims |= 0x30; g_comes = -1; }
+    see();
     if (g_deaf > 0) { g_deaf--; return; }       // an attack plays: presses are ignored
     const int s = rd<uint8_t>(k_slot), dx = (in & PAD_RIGHT ? 1 : 0) - (in & PAD_LEFT ? 1 : 0), dy = (in & PAD_DOWN ? 1 : 0) - (in & PAD_UP ? 1 : 0);
     switch (state()) {
@@ -155,19 +168,19 @@ static void game() {
         const uint32_t c = cur(s, 0x118);
         const int row = rd<uint32_t>(c + 4) + dy;
         if (row >= 0 && row < 3) wr<uint32_t>(c + 4, row);
-        if (in & PAD_OK) { g_limit = rd<uint32_t>(c + 4); if (g_reels) open(REELS); else aim(); }
+        if (in & PAD_OK) { g_limit = rd<uint32_t>(c + 4); if (g_reels) open(REELS); else aim(); } else if (in & PAD_CANCEL) open(COMMANDS);
         break; }
     case TARGET: {
         int a = rd<uint8_t>(k_tgt_actor);
-        if (in & (PAD_RIGHT | PAD_LEFT)) a = a < 4 ? 4 : 0;
+        if (in & (PAD_RIGHT | PAD_LEFT)) { const int was = a; for (a = was < 4 ? 4 : 0; a < 10 && !((g_aims >> a) & 1); a++) ; if (a == 10) a = was; }
         else if (dy && ((rd<uint16_t>(k_tgt_mask) >> (a + dy)) & 1) && a + dy >= 0) a += dy;
         wr<uint8_t>(k_tgt_actor, a);
-        if (in & PAD_OK) act(); else if (in & PAD_CANCEL) open(COMMANDS);
+        if ((in & PAD_OK) && (g_mode_of & 4 || (g_aims >> a) & 1)) act(); else if (in & PAD_CANCEL) open(g_command == 0x14 ? LIMITS : COMMANDS);
         break; }
     case REELS: if ((in & PAD_OK) && !--g_reels) act(); break;
     }
 }
-static void frame() { game(); ff7_bm_tick(); g_ms += 16; }
+static void frame() { for (int i = 0; i < g_reads; i++) game(); ff7_bm_tick(); g_ms += 16 * g_reads; }
 static bool frames(int n, const std::function<bool()> &until = [] { return false; }) {
     for (int i = 0; i < n; i++) { frame(); if (until()) return true; }
     return false;
@@ -181,14 +194,14 @@ static void limits(int slot, int level, int known, std::vector<int> ids) {
 }
 static void code() {
     static const struct { uint32_t at, v; } k[] = { {0x6D8DE9, 0xDC3C7C}, {0x6D8DF0, 0x91EF9C}, {0x6D912F, 0xDC20A0}, {0x6D9254, 0xDBA4E4},
-        {0x6DA52E, 0xDBA544}, {0x6DA545, 0xDC21B8}, {0x6E5BF5, 0xDC3C9C}, {0x6E5D52, 0xDC3C90}, {0x6E59A4, 0xDC3C60}, {0x6D95B6, 0xDC3C84} };
+        {0x6DA52E, 0xDBA544}, {0x6DA545, 0xDC21B8}, {0x6E5BF5, 0xDC3C9C}, {0x6E5D52, 0xDC3C90}, {0x6E59A4, 0xDC3C60}, {0x6D95B6, 0xDC3C84}, {0x6E59AD, 0x9A889A} };
     for (auto &c : k) wr<uint32_t>(c.at, c.v);
 }
 static void fresh() {   // a new battle, nobody's turn, the pad untouched for a while
     ff7_booster_auto = 0; g_hand = {}; open(NOBODY); wr<uint8_t>(k_slot, 0); frames(400);
     g_mode.driver_mode = MODE_BATTLE;
     for (int i = 0; i < 3; i++) { g_save.party_members[i] = i; commands(i, {1, 2, 4}); limits(i, 1, 1, {0, 1}); }
-    g_command = g_limit = -1; g_reels = g_actions = g_deaf = g_mode_of = 0; g_first_target = 4; g_who.clear(); g_targets.clear();
+    g_command = g_limit = -1; g_reels = g_actions = g_deaf = g_mode_of = 0; g_first_target = 4; g_flags = 2; g_reads = 1; g_aims = 0x37; g_comes = -1; g_clock = 0; g_who.clear(); g_targets.clear();
     code();
 }
 static bool attacked(int n = 1) { const int was = g_actions; return frames(900, [=] { return g_actions >= was + n; }); }
@@ -223,7 +236,7 @@ int main() {
 
     // Limit: the last one learned, where the game aims it, and the reels
     fresh(); ff7_booster_auto = 1; commands(0, {0x14}); limits(0, 1, 1, {0, 1}); g_mode_of = 2; turn(0); CHECK(attacked() && g_limit == 0);
-    limits(0, 1, 3, {0, 1}); g_mode_of = 1; g_first_target = 1; turn(0); CHECK(attacked() && g_limit == 1 && g_targets.back() == 1);
+    limits(0, 1, 3, {0, 1}); g_mode_of = 1; g_flags = 0; g_first_target = 1; turn(0); CHECK(attacked() && g_limit == 1 && g_targets.back() == 1);
     g_reels = 3; turn(0); CHECK(attacked() && g_reels == 0 && quiet(300));
 
     // the player's button or stick in the middle of a press: the game sees only the player's, for 3 s auto battle does nothing
@@ -244,6 +257,41 @@ int main() {
     tap(PAD_OK); CHECK(g_actions == 1 && g_targets.back() == 1);
     turn(1); CHECK(attacked());                                   // the next turn is auto battle's again
 
+    // ... chosen while auto battle moves the cursor to Attack: the player's OK opens the list in the very read that ends its move
+    for (int cmd : {2, 5}) {
+        fresh(); ff7_booster_auto = 1; commands(0, {1, cmd, 4}); turn(0); wr<uint32_t>(cur(0, 0) + 4, 2); g_first_target = 1;
+        CHECK(pressing() && g_seen == PAD_UP && rd<uint32_t>(cur(0, 0) + 4) == 1);
+        tap(PAD_OK); CHECK(g_command == cmd); if (cmd == 2) { CHECK(state() == MAGIC); tap(PAD_OK); }
+        CHECK(state() == TARGET && quiet(1200) && state() == TARGET && rd<uint8_t>(k_tgt_actor) == 1);
+    }
+    // ... and its own Attack, opened as the player presses something, goes on
+    fresh(); ff7_booster_auto = 1; turn(0); CHECK(frames(400, [] { return state() == TARGET; })); tap(PAD_UP); CHECK(attacked());
+
+    // a press belongs to the window and the member it was made for: the next member's menu reads nothing of the last one's OK
+    for (int reads : {1, 4}) for (int gap = 0; gap < 4; gap++) {
+        fresh(); g_reads = reads; ff7_booster_auto = 1; turn(0); CHECK(attacked()); frames(gap);
+        turn(1); CHECK(quiet(5) && state() == COMMANDS); CHECK(attacked() && g_who.back() == 1);
+    }
+    // ... nor does the next window: at "Original" the button is down long enough to repeat (the first Limit, not the last learned one),
+    // and the cursor goes one step for each press
+    fresh(); g_reads = 4; ff7_booster_auto = 1; commands(0, {0x14}); limits(0, 1, 3, {0, 1}); turn(0); CHECK(attacked() && g_limit == 1);
+    fresh(); g_reads = 4; ff7_booster_auto = 1; turn(0); wr<uint32_t>(cur(0, 0) + 4, 2); CHECK(attacked() && g_command == 1);
+
+    // no enemy can be aimed at (a boss between two forms): nobody is attacked; where the battle's time goes on, until one can
+    for (int cmd : {1, 0x14}) {
+        fresh(); ff7_booster_auto = 1; commands(0, {cmd, 2}); g_aims = 0x07; g_comes = 600; turn(0);
+        CHECK(attacked() && g_clock >= 600 && g_targets == std::vector<int>{4});
+        // ... also when they leave with the target window, or the Limit list, open
+        fresh(); ff7_booster_auto = 1; commands(0, {cmd, 2}); turn(0); CHECK(frames(400, [] { return state() != COMMANDS; }));
+        g_aims = 0x07; g_comes = 600; CHECK(frames(200, [] { return state() == COMMANDS; }));
+        CHECK(attacked() && g_clock >= 600 && g_targets == std::vector<int>{4});
+    }
+    // ... the player can act all the while
+    fresh(); ff7_booster_auto = 1; g_aims = 0x07; turn(0); CHECK(quiet(600) && state() == COMMANDS); g_first_target = 1; tap(PAD_OK); tap(PAD_OK); CHECK(g_targets == std::vector<int>{1});
+    // the enemy it steers to is gone: another one, at once
+    fresh(); ff7_booster_auto = 1; g_first_target = 1; turn(0); CHECK(frames(400, [] { return state() == TARGET; })); CHECK(frames(60, [] { return g_seen == PAD_RIGHT; })); g_aims = 0x27;
+    CHECK(frames(150, [] { return g_actions == 1; }) && g_targets.back() == 5);
+
     // the quick menu opens in the middle of a press: the game and the menu read nothing of it
     ff7_pad_set_combo(0x20, 0x10);
     fresh(); ff7_booster_auto = 1; turn(0); CHECK(pressing());
@@ -261,7 +309,7 @@ int main() {
     fresh(); ff7_booster_auto = 1; turn(0); CHECK(pressing()); open(NOBODY); read_pad(); CHECK(g_seen == 0);
     fresh(); ff7_booster_auto = 1; turn(0); CHECK(pressing()); g_loads++; open(COMMANDS); read_pad(); CHECK(g_seen == 0); CHECK(attacked());
     // a loaded state in which a target is being chosen: for Attack it goes on, for a spell it is the player's choice
-    fresh(); ff7_booster_auto = 1; turn(1); wr<uint8_t>(k_tgt_mask, 0x37); aim(); g_loads++; CHECK(attacked() && g_who.back() == 1);
+    fresh(); ff7_booster_auto = 1; turn(1); aim(); g_loads++; CHECK(attacked() && g_who.back() == 1);
     fresh(); ff7_booster_auto = 1; turn(1); wr<uint32_t>(cur(1, 0) + 4, 1); aim(); g_loads++; CHECK(quiet(1200) && state() == TARGET);
 
     // switched off while its target window is open, and on again: it goes on; not when the player chose something else in between

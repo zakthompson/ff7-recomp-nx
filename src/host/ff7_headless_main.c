@@ -49,12 +49,22 @@ int ff7_platform_keyboard_state(unsigned char keys[256]) {
 /* The M3 fixture's hand on the controller (src/ffnx_port/test_m3.cpp): what a player holds, as the hardware would say it. */
 static ff7_pad_state g_hand;
 void ff7_test_hand(const ff7_pad_state *st) { g_hand = *st; }
+/* `fn` runs once, at the next read of the pad in which auto battle has a button down, before the game sees that button: such a
+ * press is over as soon as the game took it, so no frame of the fixture falls into it. */
+extern unsigned short ff7_bm_pressed(void) __attribute__((weak));   /* src/ffnx_port/battle_menu.cpp */
+static void (*g_at_press)(void);
+void ff7_test_at_press(void (*fn)(void)) { g_at_press = fn; }
 
 /* Pad 0 is a controller nobody holds (but for the hand above): it carries only the presses injected for the player
  * (src/ffnx_port/test_title.cpp, quickboot.cpp), finished as on Android and the Switch
  * (src/host/ff7_pad_common.c: the game's button mapping applied). */
 int ff7_platform_pad_state(unsigned index, ff7_pad_state *out) {
     if (index != 0) return 0;
+    if (g_at_press && ff7_bm_pressed && ff7_bm_pressed()) {
+        void (*const fn)(void) = g_at_press;
+        g_at_press = NULL;
+        fn();
+    }
     *out = g_hand;
     ff7_pad_finish(out, 0);
     return 1;

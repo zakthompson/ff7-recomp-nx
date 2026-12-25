@@ -1691,6 +1691,7 @@ extern "C" double ff7_booster_speed_x();
 extern "C" int ff7_booster_auto;
 extern "C" unsigned short ff7_bm_pressed();
 extern "C" void ff7_test_hand(const ff7_pad_state *st) __attribute__((weak));   // src/host/ff7_headless_main.c
+extern "C" void ff7_test_at_press(void (*fn)(void)) __attribute__((weak));
 constexpr unsigned short AU_MINUS = 0x0020, AU_PLUS = 0x0010, AU_L = 0x0100, AU_R = 0x0200, AU_UP = 0x0001;
 long long g_au_t;                                // the phase's start
 int g_au_phase;
@@ -1705,21 +1706,36 @@ int au_bad(const char *what) {
     if (ff7_test_hand) au_hand(0);
     return -1;
 }
-// Each of its presses once, with the window it is for.
-void au_watch() {
-    static unsigned short was;
-    const unsigned short b = ff7_bm_pressed();
-    if (b && b != was) {
-        const int slot = *gva_ptr<volatile uint8_t>(0xDC3C7C) % 3, st = au_window();
-        const uint32_t cur = 0xDC20A0 + 0x700 * slot;
+// Every window as it opens: whose, on which command, at whom. A window opens with no button down: a press belongs to the window
+// it was made for. False when one was.
+bool au_watch() {
+    static int was = -1, quiet;
+    if (driver_mode() != MODE_BATTLE) { was = -1; return true; }
+    const int slot = *gva_ptr<volatile uint8_t>(0xDC3C7C), st = au_window(), now = st < 0 || slot > 2 ? -1 : st << 8 | slot;
+    if (now != was) {
+        was = now;
+        quiet = 3;
+        const uint32_t cur = 0xDC20A0 + 0x700 * (slot % 3);
         const unsigned at = *gva_ptr<volatile uint32_t>(cur) * 4 + *gva_ptr<volatile uint32_t>(cur + 4);
-        std::fprintf(stderr, "[m3-test] auto battle: 0x%04X for member %d, window %d (command 0x%02X, target %u)\n", b, slot, st,
-                     *gva_ptr<volatile uint8_t>(0xDBA498 + 0x440 * slot + 0x4C + 6 * (at % 16)), *gva_ptr<volatile uint8_t>(0xDC3C9C));
+        if (now >= 0) std::fprintf(stderr, "[m3-test] auto battle: window %d of member %d (command 0x%02X, target %u, can be aimed at 0x%03X)\n", st, slot,
+                                   *gva_ptr<volatile uint8_t>(0xDBA498 + 0x440 * slot + 0x4C + 6 * (at % 16)), *gva_ptr<volatile uint8_t>(0xDC3C9C),
+                                   *gva_ptr<volatile uint16_t>(0x9A889A));
     }
-    was = b;
+    if (quiet > 0 && quiet-- && ff7_bm_pressed()) return false;
+    return true;
 }
-// In the middle of a press: 1 when it has one down in a window of the menu.
-bool au_mid_press() { au_watch(); return driver_mode() == MODE_BATTLE && ff7_bm_pressed() && au_read() == ff7_bm_pressed(); }
+// What a step does in the middle of a press (ff7_test_at_press): 0 until it is done, then what `act` said.
+int (*g_au_act)();
+int g_au_said;
+void au_at_press() { g_au_said = g_au_act(); }
+int au_in_press(int (*act)()) {
+    static bool asked;
+    if (!asked) { asked = true; g_au_said = 0; g_au_act = act; ff7_test_at_press(au_at_press); }
+    if (!g_au_said) return au_watch() ? 0 : au_bad("a button into a window that just opened");
+    asked = false;
+    return g_au_said;
+}
+int au_seen() { return 1; }
 
 int au_off_first() {   // somebody's command menu is open for 4 s and nothing is pressed; then it is switched on
     if (!ff7_test_hand) { std::fprintf(stderr, "[m3-test] auto battle: this runner has no hand for the pad\n"); return -1; }
@@ -1735,13 +1751,12 @@ int au_off_first() {   // somebody's command menu is open for 4 s and nothing is
 }
 int au_player() {   // D-pad Up held for 1 s from the middle of a press: only Up is read; 3 s of peace; then it goes on
     const long long t = now_ms() - g_au_t;
+    int r;
     switch (g_au_phase) {
     case 0:
-        if (!au_mid_press()) return 0;
-        au_hand(AU_UP);
-        if (au_read() != AU_UP) return au_bad("its button beside the player's");
-        au_phase(1);
-        return 0;
+        r = au_in_press([] { au_hand(AU_UP); return au_read() == AU_UP ? 1 : au_bad("its button beside the player's"); });
+        if (r > 0) au_phase(1);
+        return r < 0 ? r : 0;
     case 1:
         if (ff7_bm_pressed() || au_read() != AU_UP) return au_bad("its button beside the player's");
         if (t < 1000) return 0;
@@ -1749,21 +1764,81 @@ int au_player() {   // D-pad Up held for 1 s from the middle of a press: only Up
         au_phase(2);
         return 0;
     default:
-        if (t < 2900 && au_read()) return au_bad("pressed within 3 s of the player");
-        if (!au_mid_press()) return 0;
+        if (t < 2900) return au_read() ? au_bad("pressed within 3 s of the player") : 0;
+        if ((r = au_in_press(au_seen)) <= 0) return r;
         std::fprintf(stderr, "[m3-test] auto battle: the player's Up alone for 1 s, then nothing for %lld ms, then it went on\n", t);
         return au_done();
     }
 }
-int au_quickmenu() {   // Minus and Plus from the middle of a press: the menu opens, reads nothing of it, and the game neither
+// The hand on the last command of the first column, as the Cursor setting "Memory" can have it; auto battle presses Up, and there the
+// player presses OK: what it opens stays the player's.
+int au_own_choice() {
     const long long t = now_ms() - g_au_t;
+    static int st, at;
+    int r;
     switch (g_au_phase) {
     case 0:
-        if (!au_mid_press()) return 0;
-        au_hand(AU_MINUS | AU_PLUS);
-        if (au_read() || ff7_bm_pressed()) return au_bad("a button into the quick menu's opening");
+        if (au_window() != 1 || driver_mode() != MODE_BATTLE) return 0;
+        au_hand(AU_UP);                          // the player's hand: auto battle waits, and the cursor can be put somewhere
         au_phase(1);
         return 0;
+    case 1: {
+        if (t < 200) return 0;
+        au_hand(0);
+        if (t < 600) return 0;
+        if (au_window() != 1) { au_phase(0); return 0; }
+        const int slot = *gva_ptr<volatile uint8_t>(0xDC3C7C) % 3;
+        volatile uint32_t *cur = gva_ptr<volatile uint32_t>(0xDC20A0 + 0x700 * slot);
+        for (uint32_t i = 1; i < 4; i++) if (*gva_ptr<volatile uint8_t>(0xDBA498 + 0x440 * slot + 0x4C + 6 * i) != 0xFF) { cur[0] = 0; cur[1] = i; }
+        if (cur[0] || !cur[1]) return au_bad("no second command to put the hand on");
+        au_phase(2);
+        return 0; }
+    case 2:
+        r = au_in_press([] {
+            const int slot = *gva_ptr<volatile uint8_t>(0xDC3C7C) % 3;
+            const uint32_t row = *gva_ptr<volatile uint32_t>(0xDC20A0 + 0x700 * slot + 4);
+            std::fprintf(stderr, "[m3-test] auto battle: it presses 0x%04X at command 0x%02X of member %d; there the player's OK\n", ff7_bm_pressed(),
+                         *gva_ptr<volatile uint8_t>(0xDBA498 + 0x440 * slot + 0x4C + 6 * (row % 4)), slot);
+            if (ff7_bm_pressed() != AU_UP || !row) return au_bad("not on the way to the first command");
+            au_hand(PAD_OK);
+            return 1;
+        });
+        if (r > 0) au_phase(3);
+        return r < 0 ? r : 0;
+    case 3:
+        if (t < 300) return 0;
+        au_hand(0);
+        st = au_window();
+        if (st >= 1 && st <= 3) return au_bad("the player's OK opened nothing");
+        au_phase(4);
+        return 0;
+    case 4:                                      // and the first entry of the list, for its target window
+        if (t < 1000) return 0;
+        au_hand(t < 1200 ? PAD_OK : 0);
+        if (t < 2000) return 0;
+        st = au_window();
+        at = *gva_ptr<volatile uint8_t>(0xDC3C9C);
+        au_phase(5);
+        return 0;
+    case 5:
+        if (ff7_bm_pressed() || au_read() || au_window() != st || *gva_ptr<volatile uint8_t>(0xDC3C9C) != at) return au_bad("the player's window was not left alone");
+        if (t < 6000) return 0;                  // twice as long as it waits for the player
+        std::fprintf(stderr, "[m3-test] auto battle: the player's window %d (the hand on %d) left alone for %lld ms\n", st, at, t);
+        au_phase(6);
+        return 0;
+    default:                                     // Back, once a second, to the command menu
+        au_hand(au_window() != 1 && t % 1000 < 200 ? PAD_BACK_B : 0);
+        return au_window() == 1 && t % 1000 > 500 ? au_done() : 0;
+    }
+}
+int au_quickmenu() {   // Minus and Plus from the middle of a press: the menu opens, reads nothing of it, and the game neither
+    const long long t = now_ms() - g_au_t;
+    int r;
+    switch (g_au_phase) {
+    case 0:
+        r = au_in_press([] { au_hand(AU_MINUS | AU_PLUS); return !au_read() && !ff7_bm_pressed() ? 1 : au_bad("a button into the quick menu's opening"); });
+        if (r > 0) au_phase(1);
+        return r < 0 ? r : 0;
     case 1:
         if (t < 200) return 0;
         au_hand(0);
@@ -1784,23 +1859,23 @@ int au_quickmenu() {   // Minus and Plus from the middle of a press: the menu op
         au_phase(4);
         return 0;
     default:
-        if (t < 2900 && au_read()) return au_bad("pressed within 3 s of the player");
-        if (!au_mid_press()) return 0;
+        if (t < 2900) return au_read() ? au_bad("pressed within 3 s of the player") : 0;
+        if ((r = au_in_press(au_seen)) <= 0) return r;
         std::fprintf(stderr, "[m3-test] auto battle: quick menu opened in a press and closed; it went on after %lld ms\n", t);
         return au_done();
     }
 }
 int au_state(unsigned short button, const char *said) {   // Minus + L or R from the middle of a press
     static size_t mark;
+    static unsigned short buttons;
     const long long t = now_ms() - g_au_t;
+    int r;
     switch (g_au_phase) {
     case 0:
-        if (!au_mid_press()) return 0;
-        mark = log_mark();
-        au_hand((unsigned short)(AU_MINUS | button));
-        if (au_read() || ff7_bm_pressed()) return au_bad("a button beside the save state's");
-        au_phase(1);
-        return 0;
+        buttons = (unsigned short)(AU_MINUS | button);
+        r = au_in_press([] { mark = log_mark(); au_hand(buttons); return !au_read() && !ff7_bm_pressed() ? 1 : au_bad("a button beside the save state's"); });
+        if (r > 0) au_phase(1);
+        return r < 0 ? r : 0;
     case 1:
         if (ff7_bm_pressed()) return au_bad("a button beside the save state's");
         if (t < 300) return 0;
@@ -1819,12 +1894,13 @@ int au_save() { return au_state(AU_L, "savestate: State saved"); }
 int au_load() { return au_state(AU_R, "savestate: State loaded"); }
 int au_goes_on() {   // from whatever window the loaded state holds open
     if (!g_au_t) g_au_t = now_ms();
-    if (!au_mid_press()) return 0;
+    const int r = au_in_press(au_seen);
+    if (r <= 0) return r;
     std::fprintf(stderr, "[m3-test] auto battle: it goes on %lld ms later\n", now_ms() - g_au_t);
     return au_done();
 }
 int au_to_the_end() {   // nobody touches the pad until the battle is over; then 3 s on the results with no button down
-    if (driver_mode() == MODE_BATTLE) { au_watch(); g_au_t = 0; return 0; }
+    if (driver_mode() == MODE_BATTLE) { g_au_t = 0; return au_watch() ? 0 : au_bad("a button into a window that just opened"); }
     if (!g_au_t) { g_au_t = now_ms(); std::fprintf(stderr, "[m3-test] auto battle: the battle is over (mode %u), nobody touched the pad\n", driver_mode()); }
     if (ff7_bm_pressed() || au_read()) return au_bad("a button after the battle");
     if (now_ms() - g_au_t < 3000) return 0;
@@ -1846,11 +1922,12 @@ int au_faster() {   // the next battle: 3x, and the enhancement keeps the Limit 
 int au_off_mid_press() {
     const long long t = now_ms() - g_au_t;
     if (!g_au_phase) {
-        if (!au_mid_press()) return 0;
-        ff7_boosters_command(7);
-        if (ff7_booster_auto || ff7_bm_pressed() || au_read()) return au_bad("a button after it was switched off");
-        au_phase(1);
-        return 0;
+        const int r = au_in_press([] {
+            ff7_boosters_command(7);
+            return !ff7_booster_auto && !ff7_bm_pressed() && !au_read() ? 1 : au_bad("a button after it was switched off");
+        });
+        if (r > 0) au_phase(1);
+        return r < 0 ? r : 0;
     }
     if (au_read()) return au_bad("a button after it was switched off");
     if (t < 3000) return 0;
@@ -1864,6 +1941,7 @@ const Step WORLDMAP_AUTO[] = {
     {Op::call, 0, 180000, wv_fight, nullptr}, {Op::wait_mode, MODE_BATTLE, 60000, nullptr, nullptr},
     {Op::call, 0, 60000, au_off_first, nullptr},
     {Op::call, 0, 60000, au_player, nullptr},
+    {Op::call, 0, 60000, au_own_choice, nullptr},
     {Op::call, 0, 60000, au_quickmenu, nullptr},
     {Op::call, 0, 60000, au_save, nullptr},
     {Op::call, 0, 60000, au_load, nullptr},
@@ -2040,7 +2118,8 @@ void test_m3_frame() {
         }
         if (s.op == Op::press || s.op == Op::wait_exit) { ff7_platform_pad_inject((unsigned short)s.arg); }
     }
-    const long long in_step = t - g_step_t;
+    static const long long slower = [] { const char *e = std::getenv("FF7_TEST_M3_SLOWER"); const int n = e ? std::atoi(e) : 1; return n > 1 ? n : 1; }();
+    const long long in_step = s.op == Op::press ? t - g_step_t : (t - g_step_t) / slower;   // the limits, for a machine that is slow today
     switch (s.op) {
     case Op::wait_mode:
         if (mode == s.arg) { std::fprintf(stderr, "[m3-test] mode %u reached after %lld ms\n", mode, t - ff7_boot_t0); next(); }

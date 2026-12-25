@@ -2537,12 +2537,23 @@ Q-M3-15).
 - **Its button reaches the game only.** Upstream sends it the way of every injected press, which here also goes to the quick menu. Instead
   `ff7_pad_finish` asks `ff7_bm_pressed()` at each read of the pad, after the quick menu's view of it, and only while the player presses
   nothing: no combination (quick menu, save states, FFNx's shortcuts) can be completed by it. Nothing else holds the press. The answer
-  is 0 as soon as the player has pressed something, the quick menu holds the pad, no window of the battle menu is open, the battle is left, auto
+  is 0 as soon as the player has pressed something, the quick menu holds the pad, the battle is left, auto
   battle is switched off or a save state was loaded, also where no frame of the port follows (the game over picture, the pause).
+- **A press is for one window, one member and one place of the hand** (`Place`): once the game took it, one of them differs, and the button is
+  let go for good, between two reads of the same frame if need be. Upstream holds it for four frames whatever happened. At the
+  "Original" rate that is long enough for the game's button repeat: the OK that opened the Limit list chose its first Limit, and the next
+  member's menu got the last one's OK.
 - **The player first.** `ff7_bm_player_input()` is called by `ff7_pad_finish` on what the hardware says (buttons, ZL/ZR, the left stick beyond
   12000 of 32767), before anything injected. Auto battle then gives up the move it was making (upstream finishes it) and waits 3 s. What
   the player opens from the command menu in that time, or while auto battle is off, stays the player's, with its target, whatever its window
-  (upstream leaves alone only the lists of windows 4 to 7, and not the target chosen from them).
+  (upstream leaves alone only the lists of windows 4 to 7, and not the target chosen from them). That holds too when the player's OK comes
+  while auto battle moves the hand: the menu is gone before the next frame, and the game's cursor tells whose command opened the window
+  (the first one is auto battle's, any other the player's).
+- **Nobody to attack** (no enemy in 0x9A889A, such as between two forms of a boss): the game puts the target hand on the party then, and
+  upstream attacks a friend. Here auto battle does nothing at the command menu until an enemy can be chosen, and goes back there from
+  its own target window or Limit list. Not in those: with ATB on "Wait" the battle's time stands still in them (0x4324B6, windows 0, 4 to 8
+  and 0x18), so an enemy that needs time to come back never would. At the command menu it runs. Only a Limit meant for the party
+  (target flag 2 clear) whose target window is already open is finished. An enemy that dies while the hand is on its way: another one is chosen.
 - **A loaded state** with a window open: the game's cursor on Attack or Limit means that auto battle goes on with it; on any other command
   it is the player's choice, and auto battle waits for it.
 - **Mods.** The game's instructions that hold the menu's addresses are compared (`k_menu_code`: addresses only, so a menu that is drawn
