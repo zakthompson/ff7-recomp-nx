@@ -119,6 +119,8 @@
 #   "worldmap_camera" (upstream 2.0.64): worldmap's save, a pair as savestate_holes: run 1 saves a state in a battle whose
 #   camera the player has turned rests, run 2, a fresh start with its memory elsewhere, loads it: the camera must rest in the same
 #   place, and go back to the formation's own view at R3.
+#   "worldmap_camera_setting": four runs in one run directory, FFNx's analogue controls off, off, on, off: a state saved with them
+#   off loads with the formation's own view, also when they are on; one saved with them on is refused when they are off.
 #
 # THE TIME CYCLE RUN (the Echo-S Play crash):   bash tools/run_headless_mac.sh --ffnx --time-cycle [--all-bases]
 #   --m3 time_cycle (the field run, src/ffnx_port/test_m3.cpp) with enable_time_cycle = true, frames_per_minute = 1 and a
@@ -226,7 +228,7 @@ make_run_dir() {
     cp "$FF7_WORLDMAP_SAVE" "$GAME_DIR/save/save00.ff7"
     echo "encounters=off" > "$RUN_ROOT/boosters.txt"
     # the scripts that fight: the party wins whatever it meets (a lost battle ends on the game over screen, for good)
-    case "$M3" in worldmap_battle|worldmap_return|worldmap_camera) echo "battle=on" >> "$RUN_ROOT/boosters.txt" ;; esac
+    case "$M3" in worldmap_battle|worldmap_return|worldmap_camera|worldmap_camera_setting) echo "battle=on" >> "$RUN_ROOT/boosters.txt" ;; esac
     # the install's key bindings (beside its data folder, as staged on the console): without them the D-pad moves nobody
     local input; input="$(cd -P "$ROOT/game/data/.." && pwd)/ff7input.cfg"
     [ -f "$input" ] || { echo "error: worldmap: no ff7input.cfg beside the install's data folder" >&2; exit 1; }
@@ -659,6 +661,19 @@ if [ "$FFNX" = 1 ]; then
         run_one "$b" "$GAME_DIR/savestates" 0 "$@"
         if check_m3; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
         SUMMARY+=("$ok  m3 $M3, game_language $lang, at $b  (exit $RC, $(basename "$LOG"))")
+      done
+      continue
+    fi
+    if [ "$PAIR" = worldmap_camera_setting ]; then   # script|analogue controls|the host's block
+      for spec in 'worldmap_camera_off_save|false|48000000-48100000' 'worldmap_camera_off_load|false|5E000000-5E100000' \
+                  'worldmap_camera_on|true|48000000-48100000' 'worldmap_camera_off_refused|false|5E000000-5E100000'; do
+        IFS='|' read -r M3 val hole <<<"$spec"
+        sed -i.bak -e "s/^enable_analogue_controls = .*/enable_analogue_controls = $val/" "$GAME_DIR/FFNx.toml"; rm -f "$GAME_DIR/FFNx.toml.bak"
+        grep -qx "enable_analogue_controls = $val" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set enable_analogue_controls" >&2; exit 1; }
+        export FF7_TEST_M3="$M3" FF7_TEST_GUEST_HOLE="$hole"
+        run_one "$b" "$GAME_DIR/savestates" 0 "$@"
+        if check_m3; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+        SUMMARY+=("$ok  m3 $M3, analogue controls $val, at $b  (exit $RC, $(basename "$LOG"))")
       done
       continue
     fi

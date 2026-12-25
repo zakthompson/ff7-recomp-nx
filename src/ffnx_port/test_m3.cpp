@@ -296,7 +296,7 @@ int g_cam_case;
 int edit_camera(const char *hook, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
     if (std::strcmp(hook, "ffnx-battle-camera")) return 0;
     std::vector<uint8_t> v(in, in + n);
-    if (n < 24) v.resize(56, 0);                                   // a build whose record is still the older one
+    if (n < 24) v.resize(56, 0);                                   // saved without the free camera: the flags alone
     if (g_cam_case == 0) v.resize(v.size() - 4);
     else if (g_cam_case == 1) std::memset(v.data() + 20, 0xFF, 4);   // not a number
     else v.resize(16);
@@ -1652,6 +1652,71 @@ const Step WORLDMAP_CAMERA_LOAD[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// tools/run_headless_mac.sh --m3 worldmap_camera_setting: the same with the launcher's "Analog stick" off or on (FFNx's free camera is
+// in the game only with it), four runs: off saves; off loads that state; on loads it, turns the camera, takes it back with R3, turns it
+// again and saves; off is refused that one, which names functions of FFNx's that this run has not made, and the game goes on.
+CamView cam_formation() {   // the battle's formation camera, to which the game brings the camera back after each action
+    const auto &f = ff7_externals.formation_camera[*ff7_externals.curr_formation_camera_idx];
+    return {{f.position.x, f.position.y, f.position.z}, {f.focal_point.x, f.focal_point.y, f.focal_point.z}};
+}
+int cam_unturned() {
+    const int r = cam_rests();
+    if (r <= 0) return r;
+    if (g_cam_have) g_cam_own = g_cam_saved.own;
+    const bool same = cam_near(cam_now(), g_cam_own) && cam_near(cam_formation(), g_cam_own);
+    cam_say("of the formation, before the save", g_cam_own);
+    cam_say("the game brings back", cam_formation());
+    cam_say(same ? "with the stick off, the formation's" : "with the stick off, NOT THE FORMATION'S", cam_now());
+    return same ? 1 : -1;
+}
+int cam_turned() {
+    const int r = cam_rests();
+    if (r <= 0) return r;
+    g_cam_own = g_cam_saved.own;
+    const bool turned = !cam_near(cam_now(), g_cam_own);
+    cam_say(turned ? "turned by the stick" : "NOT TURNED BY THE STICK", cam_now());
+    return turned ? 1 : -1;
+}
+int cam_refused() {
+    if (log_has("savestate: State loaded")) { std::fprintf(stderr, "[m3-test] battle camera: the state was loaded\n"); return -1; }
+    return log_has("Cannot load the state: it calls a host function this run does not know") ? 1 : 0;
+}
+#define CAM_SAVE {Op::call, 0, CALL_MS, ss_save, nullptr}, {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"}
+const Step WORLDMAP_CAMERA_OFF_SAVE[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    WV_MAP,
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::wait_mode, MODE_BATTLE, 60000, nullptr, nullptr},
+    {Op::press, 0, 8000, nullptr, nullptr},
+    {Op::call, 0, 60000, cam_own, nullptr}, {Op::call, 0, CALL_MS, cam_turn, nullptr}, {Op::call, 0, 60000, cam_unturned, nullptr},
+    CAM_SAVE,
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+const Step WORLDMAP_CAMERA_ON[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    WV_MAP,
+    {Op::call, 0, CALL_MS, ss_load, nullptr}, {Op::call, 0, SS_LOAD_MS, cam_loaded, nullptr},
+    {Op::wait_mode, MODE_BATTLE, 20000, nullptr, nullptr},
+    {Op::call, 0, 60000, cam_same, nullptr}, {Op::call, 0, CALL_MS, cam_turn, nullptr}, {Op::call, 0, 60000, cam_turned, nullptr},
+    {Op::call, 0, CALL_MS, cam_r3, nullptr}, {Op::call, 0, 60000, cam_back, nullptr},
+    {Op::call, 0, CALL_MS, cam_turn, nullptr}, {Op::call, 0, 60000, cam_at_save, nullptr}, CAM_SAVE,
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+const Step WORLDMAP_CAMERA_OFF_LOAD[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    WV_MAP,
+    {Op::call, 0, CALL_MS, ss_load, nullptr}, {Op::call, 0, SS_LOAD_MS, cam_loaded, nullptr},
+    {Op::wait_mode, MODE_BATTLE, 20000, nullptr, nullptr},
+    {Op::call, 0, 60000, cam_unturned, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+const Step WORLDMAP_CAMERA_OFF_REFUSED[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    WV_MAP,
+    {Op::call, 0, CALL_MS, ss_load, nullptr}, {Op::call, 0, SS_LOAD_MS, cam_refused, nullptr},
+    {Op::press, 0, 2000, nullptr, nullptr}, WV_MAP,
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 // ---- the facing a field script reads (upstream 2.0.68, #154) ----
 // FF7_TEST_M3=getdir: the game's own GETDIR (0x61849A, through FFNx's hook of its call) for every facing, in the first field and
 // with the name of the ice floes' field, of games_1 and of a name that only begins like it. Four bytes of the running script and
@@ -2247,6 +2312,10 @@ const Script SCRIPTS[] = {
     SCRIPT("savestate_mod_refused", SAVESTATE_MOD_REFUSED),
     SCRIPT("worldmap_camera_save", WORLDMAP_CAMERA_SAVE),
     SCRIPT("worldmap_camera_load", WORLDMAP_CAMERA_LOAD),
+    SCRIPT("worldmap_camera_off_save", WORLDMAP_CAMERA_OFF_SAVE),
+    SCRIPT("worldmap_camera_on", WORLDMAP_CAMERA_ON),
+    SCRIPT("worldmap_camera_off_load", WORLDMAP_CAMERA_OFF_LOAD),
+    SCRIPT("worldmap_camera_off_refused", WORLDMAP_CAMERA_OFF_REFUSED),
     SCRIPT("getdir", GETDIR_FACINGS),
     SCRIPT("movie_disc", MOVIE_DISC),
     SCRIPT("boosters", BOOSTERS),

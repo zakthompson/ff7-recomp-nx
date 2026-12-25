@@ -429,6 +429,11 @@ const ff7_savestate_hook g_movie_hook = { "ffnx-movie", nullptr, nullptr, movie_
 // formation camera. That is the camera as the player had turned it, which FFNx writes back there
 // each frame: R3 and the reset after an action then returned to the turned one.) So the state
 // brings the view and the player's part of it. It holds no address.
+//
+// All this is in the game only with enable_analogue_controls (the launcher's "Analog stick"). Without it
+// nobody notes a view, and what this holds is zeros: such a state brings none. Nobody turns the
+// formation camera then either, so a load finds the formation's own view there. (The other way round, saved
+// with it and loaded without, a state is refused: it names FFNx functions made only with the setting.)
 struct CameraRecord {
     uint8_t is_new[16];                        // isNewCameraFunction
     ff7::battle::Camera::ff7r_view view;
@@ -440,9 +445,9 @@ int camera_save(void *, ff7_ss_writer put, void *buf) {
     CameraRecord r;
     for (int i = 0; i < 16; i++) r.is_new[i] = ff7::battle::isNewCameraFunction[i];
     r.view = ff7::battle::camera.ff7r_get_view();
-    return put(buf, &r, sizeof r);
+    return put(buf, &r, enable_analogue_controls ? sizeof r : sizeof r.is_new);
 }
-// The 16 flags alone are an older build's record (loaded only with FF7_SAVESTATE_ANY_BUILD)
+// The 16 flags alone: saved without the free camera (or by an older build, with FF7_SAVESTATE_ANY_BUILD)
 int camera_check(void *, const void *data, size_t n, const char **why) {
     if (n == sizeof CameraRecord::is_new) return 0;
     CameraRecord r;

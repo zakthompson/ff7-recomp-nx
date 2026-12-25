@@ -149,7 +149,7 @@ def test_a_failure_and_the_skips_are_both_counted(tree):
     assert re.search(r"1 of \d+ steps FAILED, \d+ SKIPPED", p.stdout.splitlines()[-1])
 
 
-STOCK = ("worldmap", "worldmap_return", "worldmap_battle", "worldmap_clock", "worldmap_camera", "worldmap_auto")
+STOCK = ("worldmap", "worldmap_return", "worldmap_battle", "worldmap_clock", "worldmap_camera", "worldmap_camera_setting", "worldmap_auto")
 
 
 def test_the_first_field_scripts_run(tree):

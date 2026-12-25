@@ -1883,9 +1883,13 @@ run 3.
   saved with (a mod's data the game has since changed must stay). Not done.
 - **The battle camera's record** ("ffnx-battle-camera") holds the formation's own view and how far the player has turned the camera and moved it
   closer. Upstream takes the view from the state's formation camera after the load; FFNx writes the turned view back there each frame, so R3
-  and the reset after an action returned to the turned view. A record that is cut short, or in which a value is not a number, refuses the state; the older record
-  (16 flags) comes from another build, whose states are refused before that.
-- Tests: `tools/run_headless_mac.sh --m3 savestate_mod`, `--m3 savestate` (crafted camera records), `--m3 worldmap_camera [--all-bases]`.
+  and the reset after an action returned to the turned view. A record that is cut short, or in which a value is not a number, refuses the state.
+  **"Analog stick" (enable_analogue_controls) between the save and the load:** FFNx notes the view only with it. Saved without it, the record
+  holds the 16 flags alone (what FFNx holds then is zeros), and a load takes the view from the formation camera, which nobody has turned, with
+  the setting or without. Saved with it, a state is refused without it, as before: it names FFNx functions that are made only with the
+  setting ("it calls a host function this run does not know").
+- Tests: `tools/run_headless_mac.sh --m3 savestate_mod`, `--m3 savestate` (crafted camera records), `--m3 worldmap_camera [--all-bases]`
+  (the setting on in both runs), `--m3 worldmap_camera_setting` (the other three pairs).
 
 ### The launcher's file layout (M4b-R7)
 
