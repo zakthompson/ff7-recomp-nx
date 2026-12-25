@@ -80,6 +80,42 @@ void spoils_hook() {
     callee();   // what the call did
 }
 
+// A battle's clock held for good (GitHub #108). Scripts hold the ATB while something plays: animation
+// opcode 0xBF and camera opcode 0xD7 write a byte (0xBFCDF0), and 0x4254E8 turns it into bit 0 of
+// 0xBF2E08, which stops the battle's clock (0x4372B0). The script clears it when it is done: the
+// long flight at the start of the final battle (camera script 88) sets 0x58 and clears it some 15 seconds
+// later. A soft reset or Quit to title in between leaves the byte and the bit set, the battle's
+// set-up never clears them, and in every later battle nobody's ATB moves until the app is closed.
+// The set-up's call to 0x42A72D (which zeroes the battle's other state) is hooked to clear them too.
+// Where a mod changed that call, the mod's stays, and the clock is let go outside battles instead: once
+// a frame in the field, on the world map and at the title, through one of which every new battle comes.
+constexpr uint32_t k_setup_call = 0x429B90, k_setup_callee = 0x42A72D;
+constexpr uint32_t k_hold_byte = 0xBFCDF0, k_hold_flags = 0xBF2E08;
+bool g_setup_hooked;
+
+void release_held_clock() {
+    volatile uint8_t &hold = *gva_ptr<volatile uint8_t>(k_hold_byte);
+    volatile uint16_t &flags = *gva_ptr<volatile uint16_t>(k_hold_flags);
+    if (!hold && !(flags & 1)) return;
+    std::fprintf(stderr, "[battle] the last battle was left while a script held the clock (0x%02X): released\n", hold);
+    hold = 0;
+    flags = static_cast<uint16_t>(flags & ~1u);
+}
+
+void battle_setup_hook() {
+    release_held_clock();
+    const gfn<void()> callee(k_setup_callee);
+    callee();   // what the call did
+}
+
+void install_battle_setup_hook() {
+    const uint8_t *site = gva_ptr<const uint8_t>(k_setup_call);
+    int32_t rel; std::memcpy(&rel, site + 1, 4);
+    g_setup_hooked = site[0] == 0xE8 && k_setup_call + 5 + (uint32_t)rel == k_setup_callee;
+    if (g_setup_hooked) replace_call(k_setup_call, &battle_setup_hook);
+    else std::fprintf(stderr, "[battle] set-up code changed (a mod?): a held clock is released outside battles instead\n");
+}
+
 // The battle's party records (1.02 US): the 0x44-byte ones beside the ATB gauge, and the
 // 0x440-byte character records (HP +0x10, Limit gauge +0x1B).
 constexpr uint32_t k_atb = 0x9A8B14, k_atb_stride = 0x44;
@@ -462,9 +498,10 @@ static void esui_help_box_frame() {
 
 // Once per frame on the game thread (companion.cpp).
 extern "C" void ff7_boosters_frame() {
-    if (!g_inited) { g_inited = true; read_defaults(); }
+    if (!g_inited) { g_inited = true; install_battle_setup_hook(); read_defaults(); }
     struct game_mode *m = getmode_cached();
     const int mode = m ? (int)m->driver_mode : -1;
+    if (!g_setup_hooked && (mode == MODE_FIELD || mode == MODE_WORLDMAP || mode == MODE_MAIN_MENU)) release_held_clock();
 
     // above the display's 120 Hz the speed hack needs vsync off to get there (unless the extra
     // frames are skipped: then only the 1x rate is presented)

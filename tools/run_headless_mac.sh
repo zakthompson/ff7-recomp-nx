@@ -99,6 +99,8 @@
 #   each n-th call of each is compared; a mode's counts are logged when it is left and every 500 frames of it.
 #   "worldmap_battle" (S1c Task 35): worldmap's save; two random battles, fought to their end. The battle enhancement is on
 #   (boosters.txt), so that the party wins whatever it meets.
+#   "worldmap_clock" (upstream 2.0.48, #108): worldmap's save; a battle left for the title while a script holds its clock, then
+#   another one: its gauges must move. A profile whose mod changed the call at 0x429B90 runs the other way of letting go.
 #
 # THE TIME CYCLE RUN (the Echo-S Play crash):   bash tools/run_headless_mac.sh --ffnx --time-cycle [--all-bases]
 #   --m3 time_cycle (the field run, src/ffnx_port/test_m3.cpp) with enable_time_cycle = true, frames_per_minute = 1 and a

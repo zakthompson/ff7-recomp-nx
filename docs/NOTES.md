@@ -1429,3 +1429,17 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   2.0.47 plays on and the menu shows 123456 gil. New Threat itself was not run.
 - gen_extents.py is part of the lift, so this update asks to "Build for this device": 165 s on the Thor, 522 MB of
   523 MB of C taken from the earlier build.
+
+## 2026-12-16: 2.0.48 -- a battle's clock left held (#108)
+- #108's save state (a frozen battle, 60 FPS, Junon area): 0xBFCDF0 = 0x58 and bit 0 of 0xBF2E08 set. Scripts hold
+  the ATB that way: animation opcode 0xBF and camera opcode 0xD7 write the byte, 0x4254E8 makes the bit, 0x4372B0
+  then stops the battle's clock (0x4324B6). Only camera script 88 (0x900D60, formations 925 and 927 of the original:
+  the end of the final battle) writes 0x58; it clears it at its end, some 15 s later. The reporter's FFNx.log has a
+  battle (924, New Threat) left for the title screen 86 frames in. Battle set-up (0x42A72D) does not clear either, so
+  every later battle of the session is frozen; closing the app cured it. PC would do the same after a soft reset.
+- boosters.cpp hooks the set-up's call (0x429B90 -> 0x42A72D) and clears both, with a "[battle] ..." line in ff7.log.
+- Thor, a test hext that gives the first battle (camera 95) that flight: soft reset during it, load a save, random
+  battle. 2.0.47: 88 / 1, the gauges never move. 2.0.48: 0 / 0, the gauges fill and the turns come.
+- A state saved in such a frozen battle stays frozen (it holds the bit).
+- Switch fork: where a mod changed that call, the mod's stays and the clock is let go outside battles (field, world map,
+  title; one line at the start says so). Upstream leaves it held there. `run_headless_mac.sh --m3 worldmap_clock`.

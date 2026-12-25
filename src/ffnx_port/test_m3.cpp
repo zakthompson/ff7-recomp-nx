@@ -1429,6 +1429,79 @@ const Step WORLDMAP_BATTLE[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// ---- a battle's clock left held (upstream 2.0.48, #108) ----
+// FF7_TEST_M3=worldmap_clock, with worldmap's save: in a random battle the clock is held as a battle script holds it (the byte and
+// the flag; its own script would let go some seconds later), the game is reset to its title in the middle of it, the save is
+// continued and the next battle's gauges must move. FF7_WORLDMAP_PROFILE can name a mod that changed the set-up's call.
+constexpr uint32_t BC_HOLD = 0xBFCDF0, BC_FLAGS = 0xBF2E08, BC_RECORDS = 0x9A8B14, BC_STRIDE = 0x44;
+uint8_t bc_hold() { return *gva_ptr<volatile uint8_t>(BC_HOLD); }
+unsigned bc_flags() { return *gva_ptr<volatile uint16_t>(BC_FLAGS); }
+int bc_moving(long long limit, const char *what) {   // the ten actors' gauges (the first word of each record): 1 five changes, -1 none in `limit` ms
+    static uint16_t last[10];
+    static int changes;
+    if (driver_mode() != MODE_BATTLE) return -1;
+    const bool first = !g_wm_t0;
+    if (first) { g_wm_t0 = now_ms(); changes = 0; }
+    for (int i = 0; i < 10; i++) {
+        const uint16_t v = *gva_ptr<volatile uint16_t>(BC_RECORDS + BC_STRIDE * i);
+        if (!first && v != last[i]) changes++;
+        last[i] = v;
+    }
+    const long long t = now_ms() - g_wm_t0;
+    if (changes < 5 && t < limit) return 0;
+    g_wm_t0 = 0;
+    std::fprintf(stderr, "[m3-test] battle clock, %s: %s after %lld ms (hold 0x%02X, flags 0x%04X; gauges %u %u %u, %u %u)\n", what,
+                 changes >= 5 ? "the gauges move" : "THE GAUGES STAND STILL", t, bc_hold(), bc_flags(), last[0], last[1], last[2], last[4], last[5]);
+    return changes >= 5 ? 1 : -1;
+}
+int bc_first() { return bc_moving(40000, "the first battle"); }
+int bc_next() { return bc_moving(40000, "the next battle"); }
+int bc_held() {   // held, the gauges stand still: the test's hold is the real one
+    *gva_ptr<volatile uint8_t>(BC_HOLD) = 0x58;
+    *gva_ptr<volatile uint16_t>(BC_FLAGS) = (uint16_t)(bc_flags() | 1);
+    const int r = bc_moving(5000, "held");
+    return r > 0 ? -1 : r < 0 ? 1 : 0;
+}
+int bc_to_title() {   // the soft reset (FFNx common.cpp), as the pad's shortcut asks for it
+    const uint32_t mode = driver_mode();
+    if (mode == MODE_MAIN_MENU || mode == MODE_CREDITS) {
+        ff7_platform_pad_inject(0);
+        std::fprintf(stderr, "[m3-test] battle clock, at the title: hold 0x%02X, flags 0x%04X\n", bc_hold(), bc_flags());
+        return 1;
+    }
+    if (mode == MODE_BATTLE) {   // it goes over the game over picture, which waits for a button; the limiter, and so this script, stands still there
+        ff7_do_reset = 1;
+        ff7_platform_pad_inject(PAD_OK);
+    }
+    return 0;
+}
+int bc_continue() {   // the title's Continue, the save file, its first slot (as quickboot.cpp's)
+    const long long t = now_ms();
+    const uint32_t mode = driver_mode();
+    if (mode != g_ng_mode) { g_ng_mode = mode; g_ng_mode_since = t; ff7_platform_pad_inject(0); }
+    if (mode == MODE_WORLDMAP) { g_ng_ok_pressed = false; g_ok_t0 = 0; return 1; }
+    if (mode == MODE_CREDITS && t - g_ng_mode_since > 300) ng_press(PAD_START, t, 250);
+    if (mode != MODE_MAIN_MENU || t - g_ng_mode_since < 800) return 0;
+    if (g_ng_ok_pressed) ng_press(PAD_OK, t, 600);
+    else if (*gva_ptr<volatile uint8_t>(TITLE_CURSOR) != 1) ng_press(PAD_UP, t, 300);
+    else if (t - g_ng_last_press >= 300) { ng_press(PAD_OK, t, 0); g_ng_ok_pressed = true; }
+    else ff7_platform_pad_inject(0);
+    return 0;
+}
+const Step WORLDMAP_CLOCK[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    WV_MAP,
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::wait_mode, MODE_BATTLE, 60000, nullptr, nullptr},
+    {Op::call, 0, 60000, bc_first, nullptr},
+    {Op::call, 0, 60000, bc_held, nullptr},
+    {Op::call, 0, 60000, bc_to_title, nullptr},
+    {Op::call, 0, 120000, bc_continue, nullptr},
+    WV_MAP,
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::wait_mode, MODE_BATTLE, 60000, nullptr, nullptr},
+    {Op::call, 0, 60000, bc_next, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
@@ -1449,6 +1522,7 @@ const Script SCRIPTS[] = {
     SCRIPT("worldmap", WORLDMAP),
     SCRIPT("worldmap_return", WORLDMAP_RETURN),
     SCRIPT("worldmap_battle", WORLDMAP_BATTLE),
+    SCRIPT("worldmap_clock", WORLDMAP_CLOCK),
 };
 #undef SCRIPT
 
