@@ -83,6 +83,7 @@
 #   FF7_TEST_HEAP_MB=N plays a heap of N MB, 150 less from the battle on.
 #   "getdir" (upstream 2.0.68, #154): the game's GETDIR for every facing, as the ice floes' field and others read it.
 #   "movie_disc" (upstream 2.0.74, #163): a field movie opened with the wrong disc number in the save, and the cases left alone.
+#   "boosters" (upstream 2.0.59, #149): the speed button set to 3x on/off (boosters.txt, as the launcher writes it).
 #   "worldmap" (S1c Task 19): FF7_QUICKBOOT=continue with the save file FF7_WORLDMAP_SAVE names, whose slot 1 starts on
 #   the world map: the map is reached, the player walks, the camera turns all the way round twice, the menu opens and closes
 #   (the map is entered twice), and the player walks again. Without FF7_WORLDMAP_SAVE it is skipped (one line, exit 0):
@@ -220,6 +221,10 @@ make_run_dir() {
     if [ -n "${FF7_WORLDMAP_PROFILE:-}" ]; then
       mkdir "$RUN_ROOT/mods"; cp "$FF7_WORLDMAP_PROFILE" "$RUN_ROOT/mods/profile.xml"
     fi
+  elif [ "$M3" = boosters ]; then   # boosters.txt sits beside the game folder: a parent of this run's own
+    RUN_ROOT="$(mktemp -d "$BUILD/runboost.XXXXXX")"
+    GAME_DIR="$RUN_ROOT/game"; mkdir "$GAME_DIR"
+    echo "speedsteps=4" > "$RUN_ROOT/boosters.txt"
   elif [ "$M3" = mods ]; then
     # the mods folder sits beside the game folder (ff7_paths_parent): its own parent, so no other run sees the profile.
     # Built from the game's own KERNEL.BIN, here only (tools/nx/stage_sd.py test-mods); never committed.

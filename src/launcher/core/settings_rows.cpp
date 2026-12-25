@@ -60,7 +60,7 @@ std::vector<SettingsRow> *build(Console c) {
     r->push_back({"Game boosters", "speed10", "Speed", "How the game starts.", 'c', speed});
     r->push_back({"Game boosters", "speed_steps", "Speed button", "", 'c',   // :1866
                   ints({{0, "1\xC3\x97 2\xC3\x97 3\xC3\x97"}, {1, "1\xC3\x97 1.5\xC3\x97 2\xC3\x97 3\xC3\x97"},
-                        {2, "1.5\xC3\x97 on / off"}, {3, "2\xC3\x97 on / off"}})});
+                        {2, "1.5\xC3\x97 on / off"}, {3, "2\xC3\x97 on / off"}, {4, "3\xC3\x97 on / off"}})});
     r->push_back({"Game boosters", "no_encounters", "No random battles", "Scripted battles and bosses still happen.", 't', {}});
     r->push_back({"Game boosters", "battle_plus", "Battle enhancement",
                   "The party's HP and MP stay full in battle, and the Limit gauge is full.", 't', {}});

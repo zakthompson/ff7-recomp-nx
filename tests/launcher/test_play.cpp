@@ -322,7 +322,8 @@ TEST(settings_rows_cover_design) {
              (std::vector<std::string>{"4:3, original", "16:9 widescreen", "Everything stretched to fill"}));
     CHECK_EQ(labels(*settings_row("speed_steps")),
              (std::vector<std::string>{"1\xC3\x97 2\xC3\x97 3\xC3\x97", "1\xC3\x97 1.5\xC3\x97 2\xC3\x97 3\xC3\x97",
-                                       "1.5\xC3\x97 on / off", "2\xC3\x97 on / off"}));
+                                       "1.5\xC3\x97 on / off", "2\xC3\x97 on / off", "3\xC3\x97 on / off"}));
+    CHECK_EQ(values(*settings_row("speed_steps")), (std::vector<std::string>{"0", "1", "2", "3", "4"}));   // 0 to 3 as in 0.2.0
     CHECK_EQ(values(*settings_row("modcache_limit_mb")), (std::vector<std::string>{"0", "500", "1024", "2048", "4096"}));
     for (const char *k : {"gil", "exp", "ap"}) CHECK_EQ(values(*settings_row(k)), (std::vector<std::string>{"1", "2", "5", "10"}));
     CHECK_EQ(labels(*settings_row("rumble")), (std::vector<std::string>{"No rumble", "Light rumble", "Strong rumble"}));

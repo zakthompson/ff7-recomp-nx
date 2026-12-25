@@ -1682,6 +1682,30 @@ const Step MOVIE_DISC[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// ---- the game boosters' commands ----
+// FF7_TEST_M3=boosters: in the first field, with "speedsteps=4" in boosters.txt (tools/run_headless_mac.sh writes it), the speed
+// button turns 3x on and off, also from another speed (upstream 2.0.59, #149).
+extern "C" void ff7_boosters_command(int cmd);
+extern "C" double ff7_booster_speed_x();
+int bo_speed() {
+    const double start = ff7_booster_speed_x();
+    ff7_boosters_command(1);
+    const double on = ff7_booster_speed_x();
+    ff7_boosters_command(1);
+    const double off = ff7_booster_speed_x();
+    gamehacks.companionSetSpeed(2.0);   // as FFNx's shortcut can leave it
+    ff7_boosters_command(1);
+    const double other = ff7_booster_speed_x();
+    std::fprintf(stderr, "[m3-test] speed button, 3x on/off: %gx, pressed %gx, pressed again %gx; from 2x %gx\n", start, on, off, other);
+    return start == 1.0 && on == 3.0 && off == 1.0 && other == 1.0 ? 1 : -1;
+}
+const Step BOOSTERS[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, field_ready, nullptr},
+    {Op::call, 0, CALL_MS, bo_speed, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
@@ -1707,6 +1731,7 @@ const Script SCRIPTS[] = {
     SCRIPT("worldmap_camera_load", WORLDMAP_CAMERA_LOAD),
     SCRIPT("getdir", GETDIR_FACINGS),
     SCRIPT("movie_disc", MOVIE_DISC),
+    SCRIPT("boosters", BOOSTERS),
 };
 #undef SCRIPT
 
