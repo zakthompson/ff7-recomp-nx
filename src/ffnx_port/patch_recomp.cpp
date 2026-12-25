@@ -237,8 +237,8 @@ static void verify_code_writes_locked() {
         int rc = ff7_code_runnable(w.offset, w.size);
         if (rc == 1) continue;
         // every lifted function holding the bytes (inline copies too: src/host/ff7_hext.cpp)
-        uint32_t fns[64];
-        const int nf = ff7_functions_covering(w.offset, w.size, fns, 64);
+        uint32_t fns[FF7_COVERING_MAX];
+        const int nf = ff7_functions_covering(w.offset, w.size, fns, FF7_COVERING_MAX);
         if (!fallback_enabled() || !nf) {
             ffnx_warning("%s at 0x%08X: no lifted variant -- the original code runs\n", w.what, w.offset);
             continue;

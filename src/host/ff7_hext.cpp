@@ -51,21 +51,26 @@ extern const uint32_t ff7_fn_extent_count;
 // Every lifted function whose body holds guest bytes in [va, va+n): a block reached by
 // falling into another function's entry is lifted inline in each function that reaches it
 // (sub_00631945 runs its own copy of sub_00631AA7's code), so a patch there must switch all
-// of them to the interpreter. Falls back to the nearest entry below va. Returns the count.
+// of them to the interpreter. Falls back to the nearest entry below va. Returns the count in
+// out; functions left out for want of room are said in one line.
 int ff7_functions_covering(uint32_t va, uint32_t n, uint32_t *out, int max) {
     int k = 0;
+    bool dropped = false;
     uint32_t lo = 0, hi = ff7_fn_extent_count;
     while (lo < hi) {                       // first range starting at or after va + n
         uint32_t mid = lo + (hi - lo) / 2;
         if (ff7_fn_extents[mid].start < va + n) lo = mid + 1; else hi = mid;
     }
-    for (uint32_t i = 0; i < lo && k < max; i++) {
+    for (uint32_t i = 0; i < lo && !dropped; i++) {
         const ff7_fn_extent_t &e = ff7_fn_extents[i];
         if (e.end <= va || !e.fn) continue;
         bool dup = false;
         for (int j = 0; j < k; j++) dup |= out[j] == e.fn;
-        if (!dup) out[k++] = e.fn;
+        if (dup) continue;
+        if (k < max) out[k++] = e.fn; else dropped = true;
     }
+    if (dropped)
+        std::fprintf(stderr, "[code] write 0x%08X (%u bytes): more than %d functions hold these bytes, functions may be missing: those keep the unpatched code\n", va, n, max);
     if (k == 0 && max > 0) {
         uint32_t fn = ff7_interp_function_of(va);
         if (fn) out[k++] = fn;
@@ -153,12 +158,13 @@ void log_late(const std::string &mod, const std::string &file, int ms, const Ctx
 
 // Every function holding [va, va+n) runs interpreted from now on (ff7_functions_covering).
 void interpret_at(const std::string &mod, const std::string &file, uint32_t va, uint32_t n, const char *why, Ctx &c) {
-    uint32_t fns[64];
-    const int nf = ff7_functions_covering(va, n, fns, 64);
-    int rc = -1, marked = 0;
+    uint32_t fns[FF7_COVERING_MAX];
+    const int nf = ff7_functions_covering(va, n, fns, FF7_COVERING_MAX);
+    int rc = -1, marked = 0, full = 0;
     std::string list;
     for (int i = 0; i < nf; i++) {
         const int r = ff7_interp_mark(fns[i]);
+        full += r == -3;
         if (r == 0) {
             marked++;
             char b[16];
@@ -172,6 +178,9 @@ void interpret_at(const std::string &mod, const std::string &file, uint32_t va, 
         c.interpreted++;
         std::fprintf(stderr, "[hext] %s %s: code write 0x%08X (%u bytes), %s: %s %s interpreted\n",
                      mod.c_str(), file.c_str(), va, n, why, marked == 1 ? "function" : "functions", list.c_str());
+        if (full)
+            std::fprintf(stderr, "[hext] %s %s: code write 0x%08X (%u bytes): %d function(s) keep the unpatched code, the interpreter's table is full\n",
+                         mod.c_str(), file.c_str(), va, n, full);
         return;
     }
     c.code_bad++;

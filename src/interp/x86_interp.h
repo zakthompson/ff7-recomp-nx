@@ -39,7 +39,10 @@ int ff7_interp_marked(uint32_t va);
 uint32_t ff7_interp_function_of(uint32_t va);
 
 /* Every lifted function whose body holds guest bytes in [va, va+n), inline copies included
- * (src/host/ff7_hext.cpp, from tools/gen_extents.py); at most `max` into `out`. */
+ * (src/host/ff7_hext.cpp, from tools/gen_extents.py); at most `max` into `out`. When more hold
+ * them, one line in the log says so. Give it room for FF7_COVERING_MAX: in the lift a byte is in
+ * 148 functions at most, a write of 1 KB in 158 and one of 4 KB in 175. */
+#define FF7_COVERING_MAX 256
 int ff7_functions_covering(uint32_t va, uint32_t n, uint32_t *out, int max);
 
 /* Instructions executed so far (statistics). */

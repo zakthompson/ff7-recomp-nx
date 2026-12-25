@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 #include <chrono>
@@ -32,9 +33,18 @@ typedef struct { uint32_t start, end; const char *bytes, *mask; } ff7_code_varia
 typedef struct { uint32_t fn, start, end; } ff7_fn_extent_t;
 extern const ff7_code_variant_t ff7_code_variants[1] = {};   // extern: a namespace const is internal
 extern const uint32_t ff7_code_variant_count = 0;
-extern const ff7_fn_extent_t ff7_fn_extents[1] = {};
-extern const uint32_t ff7_fn_extent_count = 0;
-int ff7_interp_mark(uint32_t) { return -1; }
+// code held by many functions (inlined copies, a shared jump table), by start, as tools/gen_extents.py writes it: made in main
+ff7_fn_extent_t ff7_fn_extents[1024];
+uint32_t ff7_fn_extent_count = 0;
+static std::set<uint32_t> g_marked;                    // functions switched to the interpreter
+static size_t g_mark_room = 100000;                    // how many the interpreter's table still takes
+int ff7_interp_mark(uint32_t va) {
+    if (g_marked.count(va)) return 0;
+    if (!g_mark_room) return -3;
+    g_mark_room--;
+    g_marked.insert(va);
+    return 0;
+}
 uint32_t ff7_interp_function_of(uint32_t) { return 0; }
 const char *ff7_mods_redirect(const char *, char *, unsigned) { return nullptr; }   // ff7_paths.c (linked for ff7_paths_parent)
 int ff7_mods_source(const char *, char *, unsigned) { return 0; }                  // ff7_paths.c (ff7_paths_source)
@@ -61,6 +71,21 @@ static std::string row_of(const std::string &status, const char *file) {   // "m
     if (at == std::string::npos) return "";
     size_t a = status.rfind('\n', at), b = status.find('\n', at);
     return status.substr(a == std::string::npos ? 0 : a + 1, b == std::string::npos ? std::string::npos : b - (a == std::string::npos ? 0 : a + 1));
+}
+
+// n functions from 0x500000 + group on hold the 16 bytes at va
+static void owners(uint32_t va, uint32_t group, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) ff7_fn_extents[ff7_fn_extent_count++] = { 0x500000u + group + i, va, va + 16 };
+}
+static size_t marked(uint32_t group) {
+    size_t n = 0;
+    for (uint32_t f : g_marked) n += f - (0x500000u + group) < 0x1000u;
+    return n;
+}
+static int count_of(const std::string &s, const std::string &what) {
+    int n = 0;
+    for (size_t at = 0; (at = s.find(what, at)) != std::string::npos; at += what.size()) n++;
+    return n;
 }
 
 int main(int argc, char **argv) {
@@ -95,6 +120,14 @@ int main(int argc, char **argv) {
         { "Test", "header_late.hext",   "t\nDelay=50\n40021C = 20 00 00 E0\n99D020 = A6\n" },
     };
     CHECK(guest_mem_commit(0x00401000u, 0x00402000u) == 0);           // the start of .text
+    owners(0x401100u, 0x0000u, 148);                                  // the most one function's bytes have in the lift
+    owners(0x401200u, 0x1000u, 256);
+    ff7_fn_extents[ff7_fn_extent_count++] = { 0x501000u, 0x401208u, 0x401210u };   // one of the 256 again: nothing is dropped
+    owners(0x401300u, 0x2000u, 258);
+    owners(0x401400u, 0x3000u, 148);
+    g_files.push_back({ "Test", "owners148.hext", "t\n401104 = 01 02 03 04\n" });
+    g_files.push_back({ "Test", "owners256.hext", "t\n401208 = 01 02 03 04\n" });
+    g_files.push_back({ "Test", "owners258.hext", "t\n401304 = 01 02 03 04\n" });
     // the width table as the game has filled it: m w M W are the stock 8 (the built-in fix would set them to 10)
     CHECK(guest_mem_commit(0x0099D000u, 0x0099E000u) == 0);
     for (uint32_t c : { 0x4Du, 0x57u, 0x2Du, 0x37u }) *G2HT(uint8_t, 0x99DDA8u + c) = 8;
@@ -125,6 +158,15 @@ int main(int argc, char **argv) {
     CHECK(*G2HT(uint8_t, 0x99D018u) == 0xA4);
     CHECK(slurp(logp).find("[hext] Test header_end.hext: 1 write(s) to the exe header skipped") != std::string::npos);
     CHECK(slurp(logp).find("header_end.hext: code write 0x00401000 (2 bytes)") != std::string::npos);
+    // every function that holds the written bytes runs interpreted, not the first 64 of them
+    CHECK(marked(0x0000u) == 148);
+    CHECK(marked(0x1000u) == 256);
+    CHECK(marked(0x2000u) == 256);
+    CHECK(row_of(status, "owners148.hext").find("\tapplied\t0\t0\t1\t0") != std::string::npos);
+    // two were dropped: one line for that write, none for the others
+    CHECK(count_of(slurp(logp), "functions may be missing") == 1);
+    CHECK(slurp(logp).find("[code] write 0x00401304 (4 bytes): more than 256 functions hold these bytes, functions may be missing") != std::string::npos);
+    CHECK(slurp(logp).find("table is full") == std::string::npos);
     CHECK(row_of(status, "below_header.hext").find("\terror\t0\t") != std::string::npos);
     CHECK(*G2HT(uint8_t, 0x99D01Cu) == 0);
     CHECK(row_of(status, "late.hext").find("\tdelayed\t") != std::string::npos);
@@ -157,6 +199,12 @@ int main(int argc, char **argv) {
     }
     CHECK(*G2HT(uint8_t, ARENA_LO + 0x40) == 0xF9);
     CHECK(slurp(logp).find("[hext] delayed Test late_frame.hext: 1 writes") != std::string::npos);
+    // the interpreter's table fills in the middle of a write's functions: said, not left out
+    g_mark_room = 10;
+    g_files = { { "Test", "table_full.hext", "t\n401404 = 01\n" } };
+    ff7_hext_apply_mods();
+    CHECK(marked(0x3000u) == 10);
+    CHECK(slurp(logp).find("table_full.hext: code write 0x00401404 (1 bytes): 138 function(s) keep the unpatched code, the interpreter's table is full") != std::string::npos);
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
