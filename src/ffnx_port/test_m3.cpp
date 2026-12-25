@@ -1573,6 +1573,58 @@ const Step WORLDMAP_CAMERA_LOAD[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// ---- the facing a field script reads (upstream 2.0.68, #154) ----
+// FF7_TEST_M3=getdir: the game's own GETDIR (0x61849A, through FFNx's hook of its call) for every facing, in the first field and
+// with the name of the ice floes' field, of games_1 and of a name that only begins like it. Four bytes of the running script and
+// the fields it writes are borrowed for the call and put back.
+int getdir_all() {
+    uint8_t *script = (uint8_t *)(byte *)*ff7_externals.field_script_ptr, *models = gva_ptr<uint8_t>(0xCBFB70);
+    char *name = get_current_field_name();
+    const byte id = *ff7_externals.current_entity_id;
+    const uint16_t pos = gva_ptr<uint16_t>(0xCC0CF8)[id];
+    int ent = 0;
+    while (ent < 64 && models[ent] == 0xFF) ent++;
+    if (!script || !name || ent == 64) return 0;
+    uint8_t *dir = gva_ptr<uint8_t>(*gva_ptr<uint32_t>(0xCC0B60)) + 0x88 * models[ent] + 0x38, *out = gva_ptr<uint8_t>(0xDC08DC) + 0xFF;
+    uint8_t was[4];
+    char had[16];
+    std::memcpy(was, script + pos, 4);
+    std::memcpy(had, name, sizeof had);
+    const uint8_t was_dir = *dir, was_out = *out;
+    const uint8_t op[4] = {0xB7, 0x01, (uint8_t)ent, 0xFF};   // into bank 1, place 255
+    std::memcpy(script + pos, op, 4);
+    int wrong = 0;
+    for (const char *f : {(const char *)had, "hyou5_2", "games_1", "hyou5_1"}) {
+        std::memcpy(name, f, sizeof had > std::strlen(f) + 1 ? std::strlen(f) + 1 : sizeof had);
+        const bool quarters = !std::strcmp(f, "hyou5_2") || !std::strcmp(f, "games_1");
+        int bad = 0;
+        for (int d = 0; d < 256; d++) {
+            *dir = (uint8_t)d;
+            *out = 0x55;
+            gva_ptr<uint16_t>(0xCC0CF8)[id] = pos;
+            guest::gfn<int()>::from_va(0x61849A)();
+            int want = d;
+            if (quarters) want = d < 32 || d >= 224 ? 0 : d < 96 ? 64 : d < 160 ? 128 : 192;
+            if (*out != want && bad++ < 3) std::fprintf(stderr, "[m3-test] getdir: field %.9s, facing %d reads %d, not %d\n", f, d, *out, want);
+        }
+        std::fprintf(stderr, "[m3-test] getdir: field %.9s: %d of 256 facings read wrong (%s)\n", f, bad, quarters ? "quarter turns" : "as they are");
+        wrong += bad;
+    }
+    gva_ptr<uint16_t>(0xCC0CF8)[id] = pos;
+    std::memcpy(name, had, sizeof had);
+    std::memcpy(script + pos, was, 4);
+    *dir = was_dir;
+    *out = was_out;
+    return wrong ? -1 : 1;
+}
+const Step GETDIR_FACINGS[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, field_ready, nullptr},
+    {Op::expect_log, 0, QUICKBOOT_MS, nullptr, "quickboot: in the field after"},
+    {Op::call, 0, CALL_MS, getdir_all, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
@@ -1596,6 +1648,7 @@ const Script SCRIPTS[] = {
     SCRIPT("worldmap_clock", WORLDMAP_CLOCK),
     SCRIPT("worldmap_camera_save", WORLDMAP_CAMERA_SAVE),
     SCRIPT("worldmap_camera_load", WORLDMAP_CAMERA_LOAD),
+    SCRIPT("getdir", GETDIR_FACINGS),
 };
 #undef SCRIPT
 

@@ -81,6 +81,7 @@
 #   (FF7_WORLDMAP_LOADS=0/0: a profile without a world mesh is meant).
 #   The battle enhancement is on, as in worldmap_battle.
 #   FF7_TEST_HEAP_MB=N plays a heap of N MB, 150 less from the battle on.
+#   "getdir" (upstream 2.0.68, #154): the game's GETDIR for every facing, as the ice floes' field and others read it.
 #   "worldmap" (S1c Task 19): FF7_QUICKBOOT=continue with the save file FF7_WORLDMAP_SAVE names, whose slot 1 starts on
 #   the world map: the map is reached, the player walks, the camera turns all the way round twice, the menu opens and closes
 #   (the map is entered twice), and the player walks again. Without FF7_WORLDMAP_SAVE it is skipped (one line, exit 0):

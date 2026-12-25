@@ -1461,3 +1461,12 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   a load in battle, setupInitialCamera() from the state's own formation camera; isNewCameraFunction is saved. Not in older notes:
   every battle state resumed in a fresh session did this.
 - Only with FFNx's free camera (enable_analogue_controls, on in the launcher's settings). `run_headless_mac.sh --m3 worldmap_camera`.
+
+## 2026-12-22: 2.0.68 -- the ice floes with the stick (#154)
+- "Will only jump left", "literally jumps backwards" (hyou5_2, on the way to the Safety Bit). The script reads Cloud's facing (GETDIR) and compares it with
+  exactly 0, 128 and 64; everything else is the last branch, left. The D-pad gives those values, the stick any angle: 4154 of 5796 angle and
+  floe pairs jumped another way than faced (a run of the script on the PC), none now. The first reply on the issue (held buttons) was wrong.
+- GETDIR's call to set_bank_value (+0x60) goes through ff7_opcode_GETDIR_set_bank_value: in hyou5_2, and games_1 (a machine that wants exactly
+  64), the nearest quarter turn. The only fields that compare the player's facing with exact numbers.
+- A floe that refuses a jump is the puzzle: each jump raises or sinks the floes around (bank 5, 7..31), and a sunken one can't be jumped to.
+- Thor, a pack save moved to the floes: 2.0.67 faced right and jumped left; 2.0.68 off-axis stick, all four ways right; the D-pad as before.
