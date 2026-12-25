@@ -1414,3 +1414,18 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   ra-unlocks.txt. runnable() matches case-insensitively (0xh1234, i:).
 - Tested on the PC: the class compiled with stubs against a local HTTP server (expired, busy, account switch and
   back, unknown achievement). Thor: the real sign-in, 109 of 207, game starts.
+
+## 2026-12-16: 2.0.47 -- a mod's patch in a switch's jump table (#140)
+- New Threat 1.5 stopped at the Yuffie fight after the Nibelheim flashback: "ITAIL to unlifted VA 0x00913E20 from
+  func 0x0061E78C". Its hext points entry 8 (0x61EC7F) of the jump table in the field opcode SPECIAL (0x61E78C,
+  sub-opcode 0xFD SPCNM, unused by the game's normal fields) at its own code at 0x913E20.
+- tools/gen_extents.py only recorded instructions, so a jump table (which sits after the code) belonged to the
+  nearest entry below: 0x61EC5B was switched to the interpreter, and the lifted 0x61E78C met an unknown target. Now
+  the 3522 (function, table) pairs of 498 tables are ranges too, to the next instruction or table, and at least as
+  long as the switch has distinct targets (18 tables hold a stray catalog "function"). Of New Threat's 129 code
+  writes this changes the owner of 3: 0x61EC7F, and 0x5DD6DA/0x5DD6DE (a table of 0x5DC880, interpreted anyway).
+- Thor, a test mod of the same shape (entry 0x61EC7F -> code at 0x913E20 that sets gil to 123456 and jumps back to
+  0x61EC0D; two WAITs of md1stin made SPECIAL 0xFD): 2.0.46 stops with the reporter's exact message (same eax-edx),
+  2.0.47 plays on and the menu shows 123456 gil. New Threat itself was not run.
+- gen_extents.py is part of the lift, so this update asks to "Build for this device": 165 s on the Thor, 522 MB of
+  523 MB of C taken from the earlier build.
