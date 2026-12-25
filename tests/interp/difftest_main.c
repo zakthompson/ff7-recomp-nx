@@ -290,6 +290,142 @@ static int same_double(double x, double y) {
 static const char *const REG[8] = { "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi" };
 static const char *const CC[16] = { "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g" };
 
+/* ---- the return rule: which `ret` ends an activation (do_ret in x86_interp.c) ----------------
+ * Patch code in the image's zeroed data, called as a lifted caller does (RECOMP_RETADDR on the stack)
+ * unless a case says otherwise. Each case names what a CPU does. */
+#define RV(n) (0x00D00000u + (uint32_t)(n) * 0x40u)
+static uint32_t g_rr_at;
+static void rr_at(uint32_t va) { g_rr_at = va; }
+static void rr_b(int n, const uint8_t *b) { memcpy(G2H_RAW(g_rr_at), b, (size_t)n); g_rr_at += (uint32_t)n; }
+#define B(...) do { const uint8_t b_[] = { __VA_ARGS__ }; rr_b((int)sizeof b_, b_); } while (0)
+static void rr_op(uint8_t op, uint32_t v) { rr_b(1, &op); rr_b(4, (const uint8_t *)&v); }
+static void PUSHI(uint32_t v) { rr_op(0x68, v); }                              /* push imm32 */
+static void CALL(uint32_t to) { rr_op(0xE8, to - (g_rr_at + 5)); }
+static void JMP(uint32_t to) { rr_op(0xE9, to - (g_rr_at + 5)); }
+static void ADDC(uint8_t n) { B(0x83, 0xC1, n); }                              /* add ecx, n */
+#define RET() B(0xC3)
+#define TOP 0x02FF0000u
+static int rr_run(const char *what, uint32_t fn, uint32_t ret, uint32_t want_ecx, uint32_t want_esp) {
+    int ok = 1;
+    if (setjmp(x86_interp_test_jmp)) { unguard(); printf("return rule FAIL: %s: refused: %s\n", what, x86_interp_test_why); ok = 0; }
+#ifndef _WIN32
+    else if (sigsetjmp(g_fault_jmp, 1)) { printf("return rule FAIL: %s: it ran where there is no memory\n", what); ok = 0; }
+#endif
+    else {
+        g_ecx = g_eax = g_ebx = g_esi = g_edi = 0;
+        g_ebp = 0x11111111u;
+        MEM32(TOP) = RECOMP_RETADDR;                       /* what lies above it: the caller's own return */
+        MEM32(TOP + 4) = RECOMP_RETADDR;
+        g_esp = TOP - 4; MEM32(g_esp) = ret;
+#ifndef _WIN32
+        g_guarded = 1;
+#endif
+        ff7_interp_run(fn);
+        unguard();
+        if (g_ecx != want_ecx || g_esp != want_esp) {
+            printf("return rule FAIL: %s: ecx %u (%u) esp %08X (%08X)\n", what, g_ecx, want_ecx, g_esp, want_esp);
+            ok = 0;
+        }
+    }
+    return ok;
+}
+
+static int rr_lines(FILE *f) {                             /* the interpreter's own lines so far */
+    char l[512]; int n = 0;
+    fflush(stderr);
+    rewind(f);
+    while (fgets(l, sizeof l, f)) n += !strncmp(l, "[interp]", 8);
+    return n;
+}
+
+static int return_rule(void) {
+    int ok = 1;
+    const uint32_t mark = RECOMP_RETADDR;
+    fflush(stderr);
+    FILE *log = tmpfile();
+#ifndef _WIN32
+    const int err = dup(2);
+    dup2(fileno(log), 2);
+#endif
+    const uint32_t ADD10 = RV(0), J = RV(1), WRONG = RV(2);
+    rr_at(ADD10); ADDC(10); RET();
+    rr_at(J); ADDC(5); RET();
+    rr_at(WRONG); B(0xB9, 99, 0, 0, 0); RET();             /* mov ecx, 99: code that must not run */
+
+    /* 1. a callee that pops its return address and an argument, calls, and returns with push + ret */
+    for (int native = 0; native < 2; native++) {
+        rr_at(RV(4)); B(0x6A, 5); CALL(RV(5)); ADDC(1); RET();
+        rr_at(RV(5)); B(0x5B, 0x58); CALL(native ? NATIVE1 : ADD10); B(0x53); RET();
+        ok &= rr_run(native ? "pop, pop, call a lifted one, push, ret" : "pop, pop, call an interpreted one, push, ret", RV(4), mark, native ? 101 : 11, TOP);
+    }
+    /* 2. push imm32; ret as a jump: into patch code, into a lifted function, inside a callee */
+    rr_at(RV(6)); ADDC(1); PUSHI(J); RET();
+    ok &= rr_run("push + ret into patch code", RV(6), mark, 6, TOP);
+    rr_at(RV(7)); ADDC(1); PUSHI(NATIVE1); RET();
+    ok &= rr_run("push + ret into a lifted function", RV(7), mark, 101, TOP);
+    rr_at(RV(8)); CALL(RV(6)); ADDC(2); RET();
+    ok &= rr_run("push + ret in a callee", RV(8), mark, 8, TOP);
+    rr_at(RV(9)); CALL(RV(7)); ADDC(2); RET();
+    ok &= rr_run("push + ret into a lifted function, in a callee", RV(9), mark, 103, TOP);
+    /* 3. a call made by hand: the return address pushed, then a push + ret or a jump into a lifted function */
+    for (int j = 0; j < 2; j++) {
+        rr_at(RV(10)); PUSHI(RV(11));
+        if (j) JMP(NATIVE1); else { PUSHI(NATIVE1); RET(); }
+        rr_at(RV(11)); ADDC(1); RET();
+        ok &= rr_run(j ? "a call by hand, jmp" : "a call by hand, push + ret", RV(10), mark, 101, TOP);
+    }
+    /* 4. the activation's own return slot holds another address: it goes there, on to the caller above */
+    rr_at(RV(12)); B(0xC7, 0x04, 0x24); { uint32_t v = J; rr_b(4, (const uint8_t *)&v); } RET();
+    ok &= rr_run("own slot overwritten", RV(12), mark, 5, TOP + 4);
+    /* 5. the activation's own return, moved: the mark a lifted caller pushes, a real address (a nested activation's),
+     *    and through a slot that a callee which never came back had */
+    rr_at(RV(13)); B(0x5B, 0x6A, 3); ADDC(1); B(0x53); RET();                 /* pop ebx; push 3; push ebx; ret */
+    ok &= rr_run("own return moved, the mark", RV(13), mark, 1, TOP - 4);
+    ok &= rr_run("own return moved, a real address", RV(13), WRONG, 1, TOP - 4);
+    rr_at(RV(14)); B(0x5F); CALL(RV(15)); RET();                              /* pop edi; call; (never back) */
+    rr_at(RV(15)); B(0x58); ADDC(1); B(0x57); RET();                          /* pop eax; push edi; ret */
+    ok &= rr_run("own return moved into an abandoned slot, the mark", RV(14), mark, 1, TOP);
+    ok &= rr_run("own return moved into an abandoned slot, a real address", RV(14), WRONG, 1, TOP);
+    /* 6. ordinary returns: ret n of the activation and of a callee, a callee that skips data behind its call */
+    rr_at(RV(16)); B(0x6A, 1, 0x6A, 2); CALL(RV(17)); ADDC(1); B(0xC2, 4, 0);
+    rr_at(RV(17)); ADDC(20); B(0xC2, 8, 0);
+    ok &= rr_run("ret n", RV(16), mark, 21, TOP + 4);
+    rr_at(RV(18)); CALL(RV(19)); ADDC(50); ADDC(1); RET();
+    rr_at(RV(19)); B(0x83, 0x04, 0x24, 3); RET();                             /* add dword [esp], 3; ret */
+    ok &= rr_run("a callee that skips data", RV(18), mark, 1, TOP);
+    /* 7. unwinding, as longjmp does: out of a callee through the activation's return, and past it */
+    rr_at(RV(20)); B(0x8B, 0xF4); CALL(RV(21)); ADDC(50); RET();              /* mov esi, esp */
+    rr_at(RV(21)); ADDC(1); B(0x8B, 0xE6); RET();                             /* mov esp, esi; ret */
+    ok &= rr_run("unwind to the own return", RV(20), mark, 1, TOP);
+    ok &= rr_run("unwind to the own return, a real address", RV(20), WRONG, 1, TOP);
+    rr_at(RV(22)); ADDC(1); B(0x83, 0xC4, 4); RET();                          /* add esp, 4; ret */
+    ok &= rr_run("unwind past the own return", RV(22), WRONG, 1, TOP + 4);
+    /* 8. recursion past the 64 records, with 1.'s and 2.'s shapes at the bottom */
+    rr_at(RV(24)); B(0x4A, 0x74, 9); CALL(RV(24)); ADDC(1); RET();            /* dec edx; jz bottom; call itself */
+    B(0x6A, 5); CALL(RV(5)); ADDC(1); PUSHI(J); RET();                        /* bottom */
+    rr_at(RV(5)); B(0x5B, 0x58); CALL(ADD10); B(0x53); RET();
+    for (uint32_t d = 1; d <= 200; d++) {
+        g_edx = d;
+        const int one = rr_run("recursion", RV(24), mark, 16 + (d - 1), TOP);
+        if (!one) { printf("  ... %u deep\n", d); ok = 0; break; }
+    }
+    const int before = rr_lines(log);
+    if (before != 0) { printf("return rule FAIL: %d line(s) for returns that were followed\n", before); ok = 0; }
+    /* 9. a return to what is no code ends the activation, as it always did, and says so once */
+    rr_at(RV(26)); ADDC(1); PUSHI(0x12u); RET();
+    for (int i = 0; i < 2; i++) ok &= rr_run("push + ret to no code", RV(26), mark, 1, TOP - 4);
+    const int lines = rr_lines(log);
+#ifndef _WIN32
+    dup2(err, 2);
+    close(err);
+    if (lines != 1) { printf("return rule FAIL: %d line(s) for a return to no code, not 1\n", lines); ok = 0; }
+#endif
+    fclose(log);
+    { static snap_t tmp; collect_pages(&tmp); }
+    printf("return rule: %s\n", ok ? "pass" : "FAIL");
+    return ok;
+}
+
 static snap_t g_A, g_B;
 
 int main(int argc, char **argv) {
@@ -472,6 +608,7 @@ int main(int argc, char **argv) {
         printf("control flow: %s\n", ok ? "pass" : "FAIL");
         if (!ok) fail++;
     }
+    if (!return_rule()) fail++;
     printf("%u runs x %d states: %u pass, %u differ, %u both faulted, %u refused by the interpreter\n",
            difftest_case_count, seeds, pass, fail, faults, refused);
     return fail || refused ? 1 : 0;

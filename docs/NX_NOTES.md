@@ -2529,6 +2529,26 @@ Q-M3-15).
   the savemap play time and the game frame count unchanged, save slot 1 in the hold, close (all three move again), load and save slot 1 with the game running, open, load slot 1 in the hold (held again after one
   frame), Quit; exit 0 through the teardown, the log lines in order, every save and load at one host stack depth).
 
+## Mods' patches: returns, settings, the exe header (after upstream 2.0.40 and 2.0.46, #134, #138)
+
+- **Which `ret` ends an interpreted function** (`do_ret`, `src/interp/x86_interp.c`). One activation interprets a marked function and the patch code it
+  calls; a lifted caller pushes no address but the mark 0xDEAD0000. In this order:
+  1. through the slot, or (below the activation's own return slot) to the address, of a call made in it: back after that call. Upstream's rule. One
+     exception: that slot holds the activation's own return address, as its callee popped its own and never came back: the end.
+  2. to the address the activation was entered with, or to the mark, through whatever slot: the end.
+  3. through a slot above its own return slot (unwinding; a function's end that the lift made a function of): the end, as it always was.
+  4. else it is a jump, as on a CPU: `push address; ret`, or a return address kept in a register while the record of its call went (a callee that
+     pops it and an argument and then calls). It goes on at the address as a `jmp` does: a lifted or replaced function runs as such.
+  Upstream ends the function in case 4 (half of a patch applied, no message). An address that can be no code (not in the exe's sections, no
+  function) ends it as before; so does a `ret` of case 3 to an address in the exe that follows no call. Those two say so, once a run: `[interp] ... a return to ...`.
+  A lifted function entered by `jmp` or `push; ret` that returns to an address patch code pushed itself (a call by hand) goes on there too.
+  Cases: `return_rule` in `tests/interp/difftest_main.c`.
+- **A mod's FFNx setting** (`GameInstall::toml_value`) is written as it stands only when FFNx's own parser (toml++) takes it. FFNx drops the
+  whole FFNx.toml at one bad line. What looks like a list, a quoted text or a number and is none is written as a text, with a line in the
+  launcher's log; a bad item of a bare list (`a, [b`) alone becomes a text. FFNx then uses that text where the setting is a text or a list of
+  them (a list of one), and its default where it is a number or a switch.
+- **A hext write over the end of the exe header's page** has a line of its own: which bytes were skipped and which written.
+
 ## Auto battle (upstream 2.0.72, #161)
 
 `src/ffnx_port/battle_menu.cpp`; what it does in a battle is upstream's (docs/NOTES.md, 2.0.72). `ff7_bm_tick` runs once a game frame

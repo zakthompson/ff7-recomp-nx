@@ -156,7 +156,8 @@ int main(int argc, char **argv) {
     CHECK(row_of(status, "header_end.hext").find("\tapplied\t1\t0\t0\t1") != std::string::npos);
     CHECK(*G2HT(uint8_t, 0x401000u) == 0x33 && *G2HT(uint8_t, 0x401001u) == 0x44 && *G2HT(uint8_t, 0x401002u) == 0);
     CHECK(*G2HT(uint8_t, 0x99D018u) == 0xA4);
-    CHECK(slurp(logp).find("[hext] Test header_end.hext: 1 write(s) to the exe header skipped") != std::string::npos);
+    CHECK(slurp(logp).find("[hext] Test header_end.hext: write 0x00400FFE (4 bytes): its first 2 are the exe header's, skipped (no effect once the game runs); the other 2 are written at 0x00401000\n") != std::string::npos);
+    CHECK(slurp(logp).find("header_end.hext: 1 write(s) to the exe header skipped") == std::string::npos);   // not all of it was
     CHECK(slurp(logp).find("header_end.hext: code write 0x00401000 (2 bytes)") != std::string::npos);
     // every function that holds the written bytes runs interpreted, not the first 64 of them
     CHECK(marked(0x0000u) == 148);

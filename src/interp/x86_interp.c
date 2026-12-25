@@ -102,10 +102,10 @@ typedef struct {
     uint32_t fl;             /* EFLAGS: the six arithmetic flags and DF */
     uint32_t func;           /* the activation's function */
     uint32_t base_esp;       /* esp at entry: [base_esp] is the activation's return address */
+    uint32_t own_ra;         /* that address: RECOMP_RETADDR from a lifted caller, a real one from an interpreted one */
     /* Calls made inside this activation to code it interprets too (do_call): the stack slot
-     * each pushed its return address to and that address, oldest first. A `ret` through one
-     * of these slots comes back after that call; any other `ret` ends the activation, as it
-     * always did. */
+     * each pushed its return address to and that address, oldest first. do_ret has the rule
+     * for a `ret`: back after one of these calls, the activation's own return, or a jump. */
     uint32_t slot[64], ra[64];
     int depth;
 } cpu_t;
@@ -583,11 +583,44 @@ static void do_call(cpu_t *c, uint32_t site, uint32_t target) {
 }
 
 
+/* Does the address before va hold a call? Then va is where that call returns to. */
+static int after_call(uint32_t va) {
+    if (va < TEXT_LO + 7) return 0;                   /* the page before .text is not mapped */
+    if (rd8(va - 5) == 0xE8) return 1;
+    for (uint32_t n = 2; n <= 7; n++) if (rd8(va - n) == 0xFF && (rd8(va - n + 1) & 0x38u) == 0x10u) return 1;
+    return 0;
+}
+
+/* A `ret` through `slot` to `ra` that matches no recorded call: 1 when a CPU goes on at `ra` and nobody but this
+ * activation would (patch code that uses push + ret as a jump, or that kept a return address in a register while the
+ * call's record went, do_call), 0 when it is the activation's own return.
+ *   - ra is the activation's return address, or the mark every lifted caller pushes: its own return, wherever it lies.
+ *   - slot is above the activation's return slot: the frame is being left (unwinding, a function's end that the lift made
+ *     a function of): its own return, as it always was.
+ *   - else ra is neither: a jump, if it can be code. If not (a stack out of step), the activation ends, as it always did.
+ * What is ended although the address is no return address of anybody's is said, once. */
+#define IMAGE_LO TEXT_LO
+#define IMAGE_HI 0x00F6F000u                          /* ff7_en's sections: patch code lies in the data ones too */
+static int ret_goes_on(const cpu_t *c, uint32_t slot, uint32_t ra) {
+    static int said;
+    if (ra == c->own_ra || ra == RECOMP_RETADDR) return 0;
+    const int image = ra >= IMAGE_LO && ra < IMAGE_HI;
+    if (slot <= c->base_esp && (image || native_of(ra))) return 1;
+    if (slot > c->base_esp && (!image || after_call(ra))) return 0;
+    if (!said) {
+        said = 1;
+        fprintf(stderr, "[interp] 0x%08X (function 0x%08X): a return to 0x%08X, which no call in it pushed%s: the function ends there (said once)\n",
+                c->eip, c->func, ra, image ? "" : " and which is no code");
+    }
+    return 0;
+}
+
 /* A jump: continue here, or leave through a tail call. Returns 1 if the activation ended. */
 static int do_jump(cpu_t *c, uint32_t target) {
     if (target != c->func) {
         recomp_func_t f = native_of(target);
         if (f && (recomp_lookup(target) || target >= 0x7F000000u)) {   /* a function entry: tail call */
+            const uint32_t slot = g_esp, ra = rd32(g_esp);
             call_native(c, f);
             /* Still inside this activation's frame: it returned through a call made in here
              * (a jump into code the lift made a function of, which then returned for the code
@@ -598,12 +631,35 @@ static int do_jump(cpu_t *c, uint32_t target) {
                     if (c->slot[i] + 4 <= g_esp && g_esp - c->slot[i] - 4 <= 64) {
                         c->next = c->ra[i]; c->depth = i; return 0;
                     }
+            /* or for a return address that patch code pushed itself, below the activation's own */
+            if (slot < c->base_esp && g_esp <= c->base_esp && g_esp - slot - 4 <= 64 && ret_goes_on(c, slot, ra)) { c->next = ra; return 0; }
             flags_out(c);
             return 1;
         }
     }
     c->next = target;
     return 0;
+}
+
+/* A `ret` that popped `ra` from `slot`: back after a call made in here, the end of the activation, or a jump.
+ * Returns 1 if the activation ended. */
+static int do_ret(cpu_t *c, uint32_t slot, uint32_t ra) {
+    int i = c->depth;                                  /* back to a call made in here */
+    while (i > 0 && c->slot[i - 1] != slot) i--;
+    /* its slot, but the activation's own return address in it: that callee popped its own and never came back */
+    if (i > 0 && ra != c->ra[i - 1] && (ra == c->own_ra || ra == RECOMP_RETADDR)) { flags_out(c); return 1; }
+    /* A patch that pops its return address, pushes more and returns with `push reg; ret` (Caledor's Italian
+     * ReTranslation, 0x913A96: pop ebx ... push ebx; ret) comes back through another slot: still below the
+     * activation's own return slot and to the address one of its calls pushed, it is that call's return (GitHub
+     * #134: ending the activation there left the lifted caller 4 bytes off). */
+    if (!i && slot < c->base_esp) {
+        i = c->depth;
+        while (i > 0 && c->ra[i - 1] != ra) i--;
+    }
+    if (i > 0) { c->depth = i - 1; c->next = ra; return 0; }
+    if (ret_goes_on(c, slot, ra)) return do_jump(c, ra);
+    flags_out(c);
+    return 1;                                          /* the activation's own return */
 }
 
 /* ---- string instructions ----------------------------------------------------------------- */
@@ -914,22 +970,7 @@ static int step(cpu_t *c) {
         const uint32_t n = op == 0xC2 ? f16(c) : 0;
         const uint32_t slot = g_esp, ra = rd32(g_esp);
         g_esp += 4 + n;
-        {
-            int i = c->depth;                                  /* back to a call made in here */
-            while (i > 0 && c->slot[i - 1] != slot) i--;
-            if (i > 0) { c->depth = i - 1; c->next = ra; break; }
-            /* A patch that pops its return address, pushes more and returns with `push reg;
-             * ret` (Caledor's Italian ReTranslation, 0x913A96: pop ebx ... push ebx; ret)
-             * comes back through another slot: still below the activation's own return slot
-             * and to the address one of its calls pushed, it is that call's return (GitHub
-             * #134: ending the activation there left the lifted caller 4 bytes off). */
-            if (slot < c->base_esp)
-                for (i = c->depth; i > 0; i--)
-                    if (c->ra[i - 1] == ra) break;
-            if (i > 0) { c->depth = i - 1; c->next = ra; break; }
-        }
-        flags_out(c);
-        return 1;                                         /* the activation's own return */
+        return do_ret(c, slot, ra);
     }
     case 0xC6: case 0xC7: { int s = op == 0xC7 ? sz : 1; modrm(c, &d); rm_set(&d, s, fimm(c, s)); break; }
     case 0xC8: {                                             /* enter n, 0 */
@@ -1092,6 +1133,7 @@ void ff7_interp_run(uint32_t va) {
     c.eip = va;
     c.depth = 0;
     c.base_esp = g_esp;
+    c.own_ra = rd32(g_esp);
     flags_in(&c);
     uint32_t caller = g_cur_func;
     g_cur_func = va;
@@ -1112,6 +1154,7 @@ void x86_interp_test_range(uint32_t start, uint32_t end) {
     c.eip = start;
     c.depth = 0;
     c.base_esp = g_esp;
+    c.own_ra = rd32(g_esp);
     flags_in(&c);
     while (c.eip != end) {
         if (step(&c)) break;

@@ -12,6 +12,9 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 
+#define TOML_EXCEPTIONS 0
+#include <toml++/toml.h>
+
 using namespace ff7l;
 using ff7l_test::TempDir;
 
@@ -74,6 +77,57 @@ TEST(toml_value_quoted_lists) {   // upstream 2.0.46 (#138): GameInstall.java:66
     CHECK_EQ(GameInstall::toml_value("one \r\n\t two"), "\"one two\"");                // a line break becomes a space
     CHECK_EQ(GameInstall::toml_value("[1,\n2]"), "[1, 2]");
     CHECK_EQ(GameInstall::toml_value(""), "\"\"");
+}
+
+// A value that is no TOML as it stands is written as text: FFNx drops its whole settings file at one bad line. FFNx's own
+// parser (toml++) reads every result, and it must hold the text that went in.
+static toml::table line_of(const std::string &value) {
+    toml::parse_result r = toml::parse("before = 1\nkey = " + GameInstall::toml_value(value) + "\nafter = 2\n");
+    if (r.failed()) return {};
+    return std::move(r).table();
+}
+static std::string text_of(const std::string &value) {
+    toml::table t = line_of(value);
+    return t["after"].value_or(0) == 2 && t.size() == 3 ? t["key"].value_or(std::string("(not text)")) : "(not TOML)";
+}
+TEST(toml_value_never_invalid) {
+    for (const char *v : {"[Team] Some Name", "[Team]", "[", "[1, 2", "[1, 2] or so", "[dds, png]", "[\"dds\", png]", "[\"C:\\mods\"]",
+                          "[1], [2]", "[[1, 2]", "007", "-01.5", "99999999999999999999", "\"a\\", "\\", "a\x01" "b", "del\x7F",
+                          "# text", "key = 1", "Pok\xC3\xA9mon"}) {
+        CHECK_EQ(text_of(v), v);
+        CHECK(GameInstall::toml_value(v).substr(0, 1) == "\"");
+    }
+    CHECK_EQ(GameInstall::toml_value("[Team] Some Name"), "\"[Team] Some Name\"");
+    CHECK_EQ(GameInstall::toml_value("\"C:\\mods\""), "\"C:\\\\mods\"");   // a quoted text with a backslash that is no escape: that text
+    CHECK_EQ(text_of("\"\\x\""), "\\x");
+    CHECK_EQ(GameInstall::toml_value("a\x01" "b"), "\"a\\u0001b\"");
+    CHECK_EQ(text_of("caf\xE9"), "caf\xC3\xA9");                       // no UTF-8: read as Latin-1
+    // items: each valid one stays, a bad one is text
+    CHECK_EQ(GameInstall::toml_value("a, [b"), "[\"a\", \"[b\"]");
+    CHECK_EQ(GameInstall::toml_value("\"C:\\mods\", b"), "[\"C:\\\\mods\", \"b\"]");
+    CHECK_EQ(GameInstall::toml_value("a, [1] # x"), "[\"a\", \"[1] # x\"]");
+    CHECK_EQ(GameInstall::toml_value("007, 7"), "[\"007\", 7]");
+    CHECK_EQ(GameInstall::toml_value("\"a\\\"b\", c"), "[\"a\\\"b\", \"c\"]");   // an escaped quote does not end the string
+    CHECK_EQ(GameInstall::toml_value("\"a\\\\\", c"), "[\"a\\\\\", \"c\"]");
+    CHECK_EQ(GameInstall::toml_value("C:\\, d"), "[\"C:\\\\\", \"d\"]");          // outside quotes a backslash is only text
+    CHECK(line_of("a, [b")["key"].is_array());
+}
+TEST(toml_value_valid_kept) {   // byte for byte, whatever TOML has
+    for (const char *v : {"[]", "[1, 2]", "[ 1,2 ,]", "[\"dds\",'png']", "[[1, 2], [\"a\"]]", "[1.5e3, 0x1F, 1_000, inf, true]", "[{a = 1}, \"x, ]\"]",
+                          "[1979-05-27, 07:32:00]", "\"\"", "\"C:\\\\mods\"", "\"\\u00e9\"", "[1, 2] # two", "0", "-0", "3.25"})
+        CHECK_EQ(GameInstall::toml_value(v), v);
+}
+// What FFNx reads: with a bad line, nothing of the file; now every other setting, and the text as this one's value
+TEST(ffnx_toml_bad_mod_value) {
+    Fx f;
+    CHECK(f.write(3, false, 2, true, {mk("m", {{"mod_path", "[Team] Some Name", ""}, {"mod_ext", "dds, [png", ""}, {"steps", "007", ""}})}, 2));
+    toml::parse_result r = toml::parse(f.toml());
+    CHECK(!r.failed());
+    if (r.failed()) return;
+    CHECK_EQ(r["mod_path"].value_or(std::string()), "[Team] Some Name");
+    CHECK_EQ(r["mod_ext"][1].value_or(std::string()), "[png");
+    CHECK_EQ(r["steps"].value_or(-1), -1);                               // a number's setting: FFNx takes its default
+    CHECK_EQ(r["ff7_fps_limiter"].value_or(-1), 3);
 }
 
 TEST(toml_set_cases) {

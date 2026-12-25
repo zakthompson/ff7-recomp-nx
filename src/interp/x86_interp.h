@@ -10,9 +10,12 @@
  *     entry overrides and call-site hooks are honoured), or is interpreted when the target
  *     is marked or was never lifted (code a patch added);
  *   - a call to code that is interpreted too runs in the same activation, its return slot
- *     recorded: a `ret` through that slot comes back after the call, any other `ret` ends
- *     the activation, as the lifted function's `return` would. So a patch may pop its
- *     return address and jump on, as on a CPU.
+ *     recorded: a `ret` through that slot comes back after the call. So a patch may pop its
+ *     return address and jump on, as on a CPU;
+ *   - any other `ret` is the activation's own return, and ends it as the lifted function's
+ *     `return` would, when it goes to the return address the activation was entered with (or
+ *     to a lifted caller's mark). Below that address's slot and to another one it is a jump, as on a CPU
+ *     (`push address; ret`): do_ret in x86_interp.c.
  * It executes the bytes in memory now, so everything written there takes effect: the
  * mod's patch, FFNx's code writes, per-frame stepped values.
  *

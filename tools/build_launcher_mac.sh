@@ -24,7 +24,7 @@ while [ $# -gt 0 ]; do
 done
 [ "$(uname -s)" = Darwin ] || { echo "build_launcher_mac: macOS only" >&2; exit 64; }
 for d in "$ROOT/external/borealis/library" "$ROOT/external/sdl3-brls" "$ROOT/external/deps/pugixml" "$ROOT/external/deps/lzma" \
-         "$ROOT/external/deps/minizip" "$ROOT/external/deps/ogg" "$ROOT/external/deps/vorbis"; do
+         "$ROOT/external/deps/minizip" "$ROOT/external/deps/ogg" "$ROOT/external/deps/vorbis" "$ROOT/external/deps/tomlplusplus"; do
   [ -d "$d" ] || { echo "build_launcher_mac: missing $d (bash tools/setup.sh; bash tools/fetch_deps.sh)" >&2; exit 1; }
 done
 
@@ -108,6 +108,7 @@ add_executable(ff7-launcher-mac ${_core} "${R}/src/nx/nx_files.c"
 target_include_directories(ff7-launcher-mac PRIVATE "${R}/src/launcher/core" "${R}/src/launcher" "${R}/src/launcher/ui"
   "${R}/src/mods" "${R}/src/host" "${R}/src/nx" "${R}/external/deps/pugixml/src" "${R}/external/deps" "${OGG_GEN}"
   "${OGG}/include" "${R}/external/deps/vorbis/include")
+target_include_directories(ff7-launcher-mac SYSTEM PRIVATE "${R}/external/deps/tomlplusplus/include")
 # -Wno-deprecated-literal-operator: borealis' i18n.hpp:95 (`operator"" _i18n`) trips Apple clang's -Werror
 # (docs/NX_NOTES.md, "M4b launcher: the Mac desktop build")
 target_compile_options(ff7-launcher-mac PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Werror -Wno-deprecated-literal-operator> -g -O1)

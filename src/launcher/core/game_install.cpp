@@ -7,6 +7,10 @@
 
 #include "ffnx_options.hpp"
 #include "fsutil.hpp"
+#include "log.hpp"
+
+#define TOML_EXCEPTIONS 0
+#include <toml++/toml.h>   // the parser FFNx reads FFNx.toml with (cfg.cpp)
 
 namespace ff7l {
 
@@ -57,12 +61,32 @@ bool is_quoted(const std::string &t) {
     }
     return false;
 }
+// Does `key = t` hold as a line of FFNx.toml? FFNx drops the whole file at one that does not
+bool is_toml(const std::string &t) { return !toml::parse("v = " + t + "\n").failed(); }
+// t as a TOML string. Bytes that are no UTF-8 are read as Latin-1
+std::string toml_text(const std::string &t) {
+    auto write = [&t](bool latin1) {
+        std::string o = "\"";
+        for (char ch : t) {
+            const unsigned char c = static_cast<unsigned char>(ch);
+            char u[8];
+            if (ch == '\\') o += "\\\\";
+            else if (ch == '"') o += "\\\"";
+            else if ((c < 0x20 && ch != '\t') || c == 0x7F || (latin1 && c >= 0x80)) { std::snprintf(u, sizeof u, "\\u%04X", c); o += u; }
+            else o += ch;
+        }
+        return o + "\"";
+    };
+    const std::string o = write(false);
+    return is_toml(o) ? o : write(true);
+}
 // Split at the commas outside quotes; empty items (a trailing comma) are dropped
 std::vector<std::string> split_list(const std::string &t) {
     std::vector<std::string> out;
     bool quoted = false;
     size_t from = 0;
     for (size_t i = 0; i <= t.size(); i++) {
+        if (quoted && i + 1 < t.size() && t[i] == '\\') { i++; continue; }   // an escape: its quote does not end the string
         if (i < t.size() && t[i] == '"') quoted = !quoted;
         if (i < t.size() && (t[i] != ',' || quoted)) continue;
         std::string item = jtrim(t.substr(from, i - from));
@@ -88,23 +112,26 @@ size_t find_key(const std::string &toml, const std::string &key, size_t *at) {
 
 std::string GameInstall::toml_value(const std::string &v) {   // :664-677 (1ab16a5)
     // Mods write lists bare (dds,png) or with each item quoted ("dds", "png", Some Name; #138): both become an array. One bad
-    // line makes FFNx drop the whole file, so a lone or unbalanced quote is escaped as text.
-    std::string t = join_lines(jtrim(v));
-    if (is_number(t) || eq_nocase(t, "true") || eq_nocase(t, "false")) return lower_ascii(t);
-    if ((!t.empty() && t[0] == '[') || is_quoted(t)) return t;
+    // line makes FFNx drop the whole file, so what is no TOML as it stands ([Team] Some Name, "C:\mods", [dds, png], 007) is text.
+    const std::string t = join_lines(jtrim(v));
+    if (eq_nocase(t, "true") || eq_nocase(t, "false")) return lower_ascii(t);
+    const bool quoted = is_quoted(t);
+    if (is_number(t) || quoted || (!t.empty() && t[0] == '[')) {
+        if (is_toml(t)) return t;
+        log("FFNx setting of a mod: %s is no TOML value, written as text", t.c_str());
+        return toml_text(quoted ? t.substr(1, t.size() - 2) : t);
+    }
     const std::vector<std::string> parts = split_list(t);
     if (parts.size() > 1 || (parts.size() == 1 && parts[0] != t)) {   // one item and a comma ("dds,"): a list too, as before 1ab16a5
-        std::string b = "[";
-        for (const std::string &s : parts) b += (b.size() > 1 ? ", " : "") + toml_value(s);
-        return b + "]";
+        std::string b;
+        for (const std::string &s : parts) {
+            std::string item = toml_value(s);
+            if (!is_toml("[" + item + "]")) item = toml_text(s);        // [1] # x: a line of its own, but no item
+            b += (b.empty() ? "" : ", ") + item;
+        }
+        return "[" + b + "]";
     }
-    std::string o = "\"";
-    for (char c : t) {
-        if (c == '\\') o += "\\\\";
-        else if (c == '"') o += "\\\"";
-        else o += c;
-    }
-    return o + "\"";
+    return toml_text(t);
 }
 
 std::string GameInstall::toml_set(const std::string &toml, const std::string &key, const std::string &value) {   // :601-606

@@ -44,6 +44,7 @@ target_include_directories(ff7_launcher_core PUBLIC
   "${FF7L_CORE}" "${CMAKE_CURRENT_LIST_DIR}" "${FF7_ROOT}/src/host" "${FF7_ROOT}/src/nx"
   "${FF7_ROOT}/external/borealis/library/include"
   "${FF7_ROOT}/src/mods")   # modinfo.hpp (OptionValues), header use only
+target_include_directories(ff7_launcher_core SYSTEM PRIVATE "${FF7_ROOT}/external/deps/tomlplusplus/include")   # game_install.cpp: FFNx's TOML parser
 target_compile_options(ff7_launcher_core PRIVATE -O1 -g -Wall -Werror)
 
 # un7z: the .7z unpacker (un7z.c, no file mapping since M4b-R15) with the LZMA SDK's 7z reader (external/deps/lzma,

@@ -25,7 +25,8 @@ UI_SRCS=(nx_audio_player.cpp)
 UI="$ROOT/src/launcher/ui"
 INCS=(-I"$CORE" -I"$ROOT/src/mods" -I"$ROOT/src/launcher" -I"$ROOT/src/host" -I"$ROOT/src/nx" -I"$ROOT/tests/launcher"
       -I"$ROOT/external/borealis/library/include" -I"$ROOT/external/deps/pugixml/src" -I"$ROOT/external/deps"
-      -I"$O/ogg_include" -I"$ROOT/external/deps/ogg/include" -I"$ROOT/external/deps/vorbis/include")
+      -I"$O/ogg_include" -I"$ROOT/external/deps/ogg/include" -I"$ROOT/external/deps/vorbis/include"
+      -isystem "$ROOT/external/deps/tomlplusplus/include")   # FFNx's own TOML parser (game_install.cpp)
 FLAGS=(-std=c++20 -O1 -g -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined
        -DFF7_RENAME_IMPL=ff7l_test_rename)
 # the Mac's side of ff7l_link_deps: the game's src/mods (profile_xml reads back through it), un7z (src/launcher/un7z.c,

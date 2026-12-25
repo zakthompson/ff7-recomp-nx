@@ -296,10 +296,10 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
             // e.g. section flags after "+400000" (Caledor's Italian ReTranslation, GitHub #134):
             // skip those bytes and go on with the file instead of stopping at them. A write that
             // runs over the page's end into the image loses its header part only.
+            uint32_t in_header = 0;
             if (va >= HEADER_LO && va < IMAGE_LO) {
-                c.header_writes++;
-                const uint32_t in_header = IMAGE_LO - va;
-                if (n <= in_header) return;
+                in_header = IMAGE_LO - va;
+                if (n <= in_header) { c.header_writes++; return; }
                 va += in_header; b += in_header; n -= in_header;
             }
             if (!readable(va, n)) throw std::runtime_error("write outside game memory");
@@ -308,6 +308,9 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
             std::vector<uint8_t> before(at, at + n);
             std::memcpy(G2H(va), b, n);
             c.writes++;
+            if (in_header)
+                std::fprintf(stderr, "[hext] %s %s: write 0x%08X (%u bytes): its first %u are the exe header's, skipped (no effect once the game runs); the other %u are written at 0x%08X\n",
+                             mod.c_str(), file.c_str(), va - in_header, n + in_header, in_header, n, va);
             if (!code) { c.data_writes++; return; }
             if (const char *why = code_status(va, before, n)) {
                 interpret_at(mod, file, va, n, why, c);
