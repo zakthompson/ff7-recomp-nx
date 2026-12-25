@@ -91,8 +91,7 @@ static std::string text_of(const std::string &value) {
     return t["after"].value_or(0) == 2 && t.size() == 3 ? t["key"].value_or(std::string("(not text)")) : "(not TOML)";
 }
 TEST(toml_value_never_invalid) {
-    for (const char *v : {"[Team] Some Name", "[Team]", "[", "[1, 2", "[1, 2] or so", "[dds, png]", "[\"dds\", png]", "[\"C:\\mods\"]",
-                          "[1], [2]", "[[1, 2]", "007", "-01.5", "99999999999999999999", "\"a\\", "\\", "a\x01" "b", "del\x7F",
+    for (const char *v : {"[Team] Some Name", "[Team] [Some] Name", "[", "[1, 2", "[1, 2] or so", "[1], [2]", "[a] [b]", "[a, [b]", "[a]]", "[\"dds, png]", "[[1, 2]", "007", "-01.5", "99999999999999999999", "\"a\\", "\\", "a\x01" "b", "del\x7F",
                           "# text", "key = 1", "Pok\xC3\xA9mon"}) {
         CHECK_EQ(text_of(v), v);
         CHECK(GameInstall::toml_value(v).substr(0, 1) == "\"");
@@ -112,6 +111,29 @@ TEST(toml_value_never_invalid) {
     CHECK_EQ(GameInstall::toml_value("C:\\, d"), "[\"C:\\\\\", \"d\"]");          // outside quotes a backslash is only text
     CHECK(line_of("a, [b")["key"].is_array());
 }
+TEST(toml_value_list_with_bad_items) {   // a list in brackets stays one: its bad items are texts
+    const struct { const char *in, *out; } k[] = {
+        {"[dds, png]", "[\"dds\", \"png\"]"},
+        {"[\"dds\", png]", "[\"dds\", \"png\"]"},
+        {"[ 'dds' ,png, ]", "['dds', \"png\"]"},                                // a trailing comma, a literal text
+        {"[dds,\n png]", "[\"dds\", \"png\"]"},
+        {"[Something]", "[\"Something\"]"},
+        {"[\"C:\\mods\", 1.5e3, 007, True, {a = 1}, {b, c}]", "[\"C:\\\\mods\", 1.5e3, \"007\", true, {a = 1}, \"{b, c}\"]"},
+        {"[\"a, b\", \"c]\", d]", "[\"a, b\", \"c]\", \"d\"]"},                  // commas and brackets inside quotes
+        {"[\"a\\\"],\", 'e], [', f]", "[\"a\\\"],\", 'e], [', \"f\"]"},
+        {"[Don't, png]", "[\"Don't\", \"png\"]"},                              // an apostrophe opens nothing
+        {"[[dds, png], [1, 2], []]", "[[\"dds\", \"png\"], [1, 2], []]"},
+        {"[a [b, c] d, e]", "[\"a [b, c] d\", \"e\"]"},
+        {"[,]", "[]"},
+    };
+    for (const auto &c : k) {
+        CHECK_EQ(GameInstall::toml_value(c.in), c.out);
+        CHECK(line_of(c.in)["key"].is_array());
+        CHECK_EQ(GameInstall::toml_value(c.out), c.out);                      // valid now: kept
+    }
+    const std::string deep = std::string(5000, '[') + "x" + std::string(5000, ']');   // no recursion without end
+    CHECK_EQ(text_of(deep), deep);
+}
 TEST(toml_value_valid_kept) {   // byte for byte, whatever TOML has
     for (const char *v : {"[]", "[1, 2]", "[ 1,2 ,]", "[\"dds\",'png']", "[[1, 2], [\"a\"]]", "[1.5e3, 0x1F, 1_000, inf, true]", "[{a = 1}, \"x, ]\"]",
                           "[1979-05-27, 07:32:00]", "\"\"", "\"C:\\\\mods\"", "\"\\u00e9\"", "[1, 2] # two", "0", "-0", "3.25"})
@@ -120,12 +142,15 @@ TEST(toml_value_valid_kept) {   // byte for byte, whatever TOML has
 // What FFNx reads: with a bad line, nothing of the file; now every other setting, and the text as this one's value
 TEST(ffnx_toml_bad_mod_value) {
     Fx f;
-    CHECK(f.write(3, false, 2, true, {mk("m", {{"mod_path", "[Team] Some Name", ""}, {"mod_ext", "dds, [png", ""}, {"steps", "007", ""}})}, 2));
+    CHECK(f.write(3, false, 2, true, {mk("m", {{"mod_path", "[Team] Some Name", ""}, {"mod_ext", "dds, [png", ""}, {"steps", "007", ""},
+                                                  {"external_sfx_ext", "[ogg, wav]", ""}, {"direct_mode_path", "[Something]", ""}})}, 2));
     toml::parse_result r = toml::parse(f.toml());
     CHECK(!r.failed());
     if (r.failed()) return;
     CHECK_EQ(r["mod_path"].value_or(std::string()), "[Team] Some Name");
     CHECK_EQ(r["mod_ext"][1].value_or(std::string()), "[png");
+    CHECK_EQ(r["external_sfx_ext"][1].value_or(std::string()), "wav");
+    CHECK_EQ(r["direct_mode_path"].value_or(std::string()), "");         // a list for a text's setting: FFNx's own default, not a folder "[Something]"
     CHECK_EQ(r["steps"].value_or(-1), -1);                               // a number's setting: FFNx takes its default
     CHECK_EQ(r["ff7_fps_limiter"].value_or(-1), 3);
 }

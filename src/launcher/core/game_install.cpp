@@ -96,6 +96,38 @@ std::vector<std::string> split_list(const std::string &t) {
     return out;
 }
 
+// The items of a list in brackets, empty ones dropped; false when t is none: its first bracket's own one is not its last character
+// ([Team] Some Name), or something in it stays open. Commas and brackets inside quotes, inner lists and inline tables belong to their
+// item. A ' or { opens only at the start of one (Don't). At most 16 levels: the caller goes down one call each.
+bool bracket_list(const std::string &t, std::vector<std::string> *items) {
+    if (t.size() < 2 || t[0] != '[' || t.back() != ']') return false;
+    std::string open;                       // the brackets that are open
+    char quote = 0;
+    size_t from = 1;
+    bool start = true;                      // nothing of the item yet
+    auto end_item = [&](size_t to) {
+        const std::string item = jtrim(t.substr(from, to - from));
+        if (!item.empty()) items->push_back(item);
+        from = to + 1;
+    };
+    for (size_t i = 0; i < t.size(); i++) {
+        const char c = t[i];
+        if (quote) {
+            if (c == '\\' && quote == '"') i++;
+            else if (c == quote) quote = 0;
+        } else if (c == '"' || (c == '\'' && start)) { quote = c; start = false; }
+        else if (c == '[' || (c == '{' && start)) { open += c; start = true; if (open.size() > 16) return false; }
+        else if (c == ']' || (c == '}' && open.back() == '{')) {
+            if (open.back() != (c == ']' ? '[' : '{')) return false;
+            open.pop_back();
+            start = false;
+            if (open.empty()) { end_item(i); return i + 1 == t.size(); }
+        } else if (c == ',') { if (open.size() == 1) end_item(i); start = true; }
+        else if (!jspace(c)) start = false;
+    }
+    return false;
+}
+
 // The first match of (?m)^<key>\s*=  : the index just past the '=' (npos when none), and the line start in *at.
 // Java's ^ (multiline) is the input's start or just after a line terminator (\n, \r, \r\n as one).
 size_t find_key(const std::string &toml, const std::string &key, size_t *at) {
@@ -112,12 +144,28 @@ size_t find_key(const std::string &toml, const std::string &key, size_t *at) {
 
 std::string GameInstall::toml_value(const std::string &v) {   // :664-677 (1ab16a5)
     // Mods write lists bare (dds,png) or with each item quoted ("dds", "png", Some Name; #138): both become an array. One bad
-    // line makes FFNx drop the whole file, so what is no TOML as it stands ([Team] Some Name, "C:\mods", [dds, png], 007) is text.
+    // line makes FFNx drop the whole file, so what is no TOML as it stands ([Team] Some Name, "C:\mods", 007) is text; in a list
+    // in brackets ([dds, png]) only its bad items are. (A text's setting given a list, [Something], has FFNx's default then: as a
+    // text it would be a folder of that name, which is not there.)
     const std::string t = join_lines(jtrim(v));
     if (eq_nocase(t, "true") || eq_nocase(t, "false")) return lower_ascii(t);
     const bool quoted = is_quoted(t);
     if (is_number(t) || quoted || (!t.empty() && t[0] == '[')) {
         if (is_toml(t)) return t;
+        std::vector<std::string> items;
+        if (bracket_list(t, &items)) {
+            std::string b;
+            for (const std::string &s : items) {
+                std::string item = s;
+                if (!is_toml("[" + s + "]")) item = s[0] == '[' || is_quoted(s) || eq_nocase(s, "true") || eq_nocase(s, "false") ? toml_value(s) : toml_text(s);
+                b += (b.empty() ? "" : ", ") + item;
+            }
+            b = "[" + b + "]";
+            if (is_toml(b)) {
+                log("FFNx setting of a mod: %s is no TOML list, written as %s", t.c_str(), b.c_str());
+                return b;
+            }
+        }
         log("FFNx setting of a mod: %s is no TOML value, written as text", t.c_str());
         return toml_text(quoted ? t.substr(1, t.size() - 2) : t);
     }

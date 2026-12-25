@@ -2568,9 +2568,11 @@ Q-M3-15).
   arguments too. It looks like a frame being left, ends the function and says so, if the address is in the exe and follows no call.
   Cases: `return_rule` in `tests/interp/difftest_main.c`.
 - **A mod's FFNx setting** (`GameInstall::toml_value`) is written as it stands only when FFNx's own parser (toml++) takes it. FFNx drops the
-  whole FFNx.toml at one bad line. What looks like a list, a quoted text or a number and is none is written as a text, with a line in the
-  launcher's log; a bad item of a bare list (`a, [b`) alone becomes a text. FFNx then uses that text where the setting is a text or a list of
-  them (a list of one), and its default where it is a number or a switch.
+  whole FFNx.toml at one bad line. What looks like a quoted text or a number and is none is written as a text, with a line in the
+  launcher's log. In a list, bare (`a, [b`) or in brackets (`[dds, png]`), only the bad items become texts. In brackets means: the value's first
+  bracket is closed by its last character, so `[Team] Some Name` is a text. FFNx uses a text where the setting is a text or a list of
+  them (a list of one), and its default where it is a number or a switch. A list for a text's setting (`[Something]`) gives FFNx's
+  default: better than the text, as nearly all of these settings are folders and file endings, and one named "[Something]" is hardly there.
 - **A hext write over the end of the exe header's page** has a line of its own: which bytes were skipped and which written.
 
 ## Auto battle (upstream 2.0.72, #161)
