@@ -172,7 +172,12 @@ def test_package_carries_both_kits(tmp_path):
         kits = sorted(n for n in z.namelist() if n.startswith(f"{p.top()}/kit/") and n.endswith(".zip"))
     assert kits == [f"{p.top()}/kit/kit-switch1-{V}.zip", f"{p.top()}/kit/kit-switch2-{V}.zip"]
     # the order the kits are given in does not matter
-    assert open(p.make(kits=p.kits[::-1]), "rb").read() == open(p.make(), "rb").read()
+    # (each file closed before the next make: it writes the same name, and Windows replaces no open file)
+    zips = []
+    for kits in (p.kits[::-1], p.kits):
+        with open(p.make(kits=kits), "rb") as f:
+            zips.append(f.read())
+    assert zips[0] == zips[1]
 
 
 def test_package_refuses_one_kit(tmp_path):
