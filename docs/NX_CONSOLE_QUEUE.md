@@ -2498,6 +2498,29 @@ still running -> svcExitProcess`).
   - Step 3's next start: `nx: the crashed run wrote no ff7.log of its own ...`; ff7.crash.log and ff7.closed.log
     unchanged.
 
+### Q-REL-6: 0.2.0, the final test on both consoles after the rebase (the tester's own 15 mods)
+
+Status: **passed** (2026-12-24, handheld; kit 0.1.1-224, then 0.1.1-233 for what is marked (b)).
+**Not tested: docked.** The tester waived it for this release: docking has not been a problem on either console so far, and handheld is the harder case. The 120 FPS docked check of
+"Both consoles before publishing", step 4, was not run either.
+- **Switch 2, regression and exit test: passed.** At 120 FPS over 25 ms: field 0.16%, battle 0.24%. A state saved and loaded. Nine clean exits, and the expected unclean one after HOME, then Close.
+- **Switch 1, exit test: passed.** Settings no longer freezes while the cache is counted (43,680 files in 12.7 s).
+- **Switch 1, session 1, unpacking:** 13,959 files, 3,716 MB in 20.5 min, nothing left out; the console stayed awake. The dialog stood at 0.0 GB for minutes and its time left ran from 120 to 220 min: fixed (counts files, steadier time).
+- **Session 2, battles:** 5.40% over 25 ms, GPU 15.0 ms on average at the top clock (6 mods: 1.37%, 10.8 ms); a battle's start 0.8-1.5 s (6 mods: 0.3-0.5 s). The target of 1% is missed with all 15 mods; the maintainer took it for 0.2.0, README says so, and 0.2.1 looks at it.
+- **Session 3, world map:** 2.96% over 25 ms, 1.7% repeated pictures; into Kalm 8.1 s; HOME and sleep fine.
+- **Session 4:** a state loaded after two restarts; closed from HOME in a battle, the next start and battle were normal.
+- **Session 5, movies: failed, then fixed.** No movie of a mod opened, on either console, and the picture stayed black (NX_NOTES, the movie part).
+- **(b) Movies again, both consoles: passed.** New Game with the mods' movies: the opening plays to its end at 30 FPS on both, no gap in the sound on Switch 1. On Switch 2 the field after it holds 120 FPS.
+- **(b) Switch 2, one failed Play, then all good.** The first Play after the update never reached the game: the launcher ended cleanly (memory given back, all threads ended, next load accepted), and the next program
+  did not start; no error report. The second try, with the same steps in the log, worked. HOME was not pressed in that launcher. One failure in 89 such loads in this console's log since 2026-12-11. Taken as M4b-R21's known
+  issue (the next NRO load) though it came without a focus loss this time; cause not found. README's "The game can crash in its first few seconds. This is rare. Start it again." covers it.
+- **(b) Session 6, a mod removed, installed and unpacked again: passed.** "Finish later" stopped the removing, the next Play finished it (3,034 entries, 36 s); installed again, only this mod unpacked: 2,941 files, 2,855 MB in 8 min 26 s,
+  56,624 of 56,624 there. A second mod was updated in the same start without trouble.
+- **(b) Free play: passed.** Seven game runs, all clean exits, no crash, one short gap in the sound. Longest run about 11 min: field 2.21% over 25 ms (loads included), battles 5.96%; free heap 1,450 MB after the first minutes, 1,400 MB at the end
+  over many new areas, 1,350 MB at the lowest. **Not covered: 30 minutes in one run**; the candidate's test has it.
+- **(b) CRT filter:** short runs in the same place: field 8.6 to 11.0% over 25 ms with it, 4.0% without; battles 3.4 to 5.6%, 3.0% without. Too short for more than a hint.
+- **(b) `nx_check --full`** on 419619d: all 54 steps passed.
+
 ### Q-REL-5: 0.1.0-rc2, the five fixes
 
 Status: **passed** (Zak, 2026-12-16: "All looks good"). `nx-v0.1.0` was then moved to rc2's commit (dc2d06e). The `ff7-recomp-nx-0.1.0-rc2-windows-x64.zip` from the rc2 draft, on Zak's Windows PC, with the
