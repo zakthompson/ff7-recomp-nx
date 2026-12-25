@@ -55,10 +55,10 @@
 #   next field (before the refusal it crashed there); (3) French savestate_save; (4) English savestate_lang_refused:
 #   refused naming Français, not "unknown shim key", then the transition; (5) French savestate_lang_resume: the French
 #   state loads in French (same savemap checksum), then the transition.
-#   "savestate_mod": three runs in one run directory: (1) savestate_save without a mod, the battle rewards doubled
+#   "savestate_mod": four runs in one run directory: (1) savestate_save without a mod, the battle rewards doubled
 #   (boosters.txt); (2) savestate_resume at the usual rewards with a mod that sends the battle set-up's call to another function
-#   of the game: the state loads; (3) savestate_mod_refused with a mod that sends that call and the field movies' to code of its
-#   own in the exe's data section, which a state replaces: refused, and the game goes on through a field transition.
+#   of the game: the state loads; (3) the same with a mod that blanks that call; (4) savestate_mod_refused with a mod that
+#   sends that call and the field movies' to code of its own in the exe's data section, which a state replaces: refused, and the game goes on through a field transition.
 #   "soak" (M3 Task 12): FF7_SOAK_MIN minutes (default 30) of walking, menus, a state save and load every 3 minutes and
 #   one "[soak] min N: ..." line a minute (heap, threads, saves/loads, frame p50/p99); exit 0 at the end. The headless
 #   field character does not move, so no battle is reached on the Mac. nx_check --full runs it with FF7_SOAK_MIN=3.
@@ -316,8 +316,8 @@ TOML
 }
 
 # call_mod KIND: savestate_mod's mod beside the run's game folder, a hext that changes calls. KIND "game": the battle set-up's
-# goes to 0x6CC173, a function of the game; "own": it and the field movies' go to code in the exe's data section, which goes on
-# to where they went by push + ret; "none": no mod, and doubled rewards.
+# goes to 0x6CC173, a function of the game; "blank": it is gone (nops); "own": it and the field movies' go to code in the exe's
+# data section, which goes on to where they went by push + ret; "none": no mod, and doubled rewards.
 call_mod() {
   local h="$RUN_ROOT/mods/CallMod/hext/call.hext"
   rm -rf "$RUN_ROOT/mods" "$RUN_ROOT/boosters.txt"
@@ -326,6 +326,7 @@ call_mod() {
   echo '<ModInfo><ID>00000000-0000-0000-0000-0000000000a3</ID><Name>Call mod</Name><Version>1.0</Version></ModInfo>' > "$RUN_ROOT/mods/CallMod/mod.xml"
   echo '<Profile Language="en"><Mod Path="CallMod"/></Profile>' > "$RUN_ROOT/mods/profile.xml"
   if [ "$1" = game ]; then printf 'Call mod\n429B90 = E8 DE 25 2A 00\n' > "$h"
+  elif [ "$1" = blank ]; then printf 'Call mod\n429B90 = 90 90 90 90 90\n' > "$h"
   else printf 'Call mod\n913E20 = 68 2D A7 42 00 C3\n913E30 = 68 B0 AD 40 00 C3\n429B90 = E8 8B A2 4E 00\n40B308 = E8 23 8B 50 00\n' > "$h"; fi
 }
 
@@ -635,7 +636,7 @@ if [ "$FFNX" = 1 ]; then
     M3="$PAIR"   # the last base's pair left its second run's name
     make_run_dir; DIRS+=("${RUN_ROOT:-$GAME_DIR}")
     if [ "$PAIR" = savestate_mod ]; then   # script|quickboot|the mod
-      for spec in 'savestate_save|newgame|none' 'savestate_resume|resume 1|game' 'savestate_mod_refused|resume 1|own'; do
+      for spec in 'savestate_save|newgame|none' 'savestate_resume|resume 1|game' 'savestate_resume|resume 1|blank' 'savestate_mod_refused|resume 1|own'; do
         IFS='|' read -r M3 qb kind <<<"$spec"
         call_mod "$kind"
         export FF7_TEST_M3="$M3" FF7_QUICKBOOT="$qb"

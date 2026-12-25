@@ -64,7 +64,7 @@ int g_exp_mult = 1, g_ap_mult = 1;
 // every start, hooked or not. The game's memory holds none of them (the call sites are the host's), and a state loads the same.
 // Not where a mod sends the call to code of its own: that lies in the exe's data section as a rule, which a state brings along.
 // A state from before the mod would put its zeros over that code, and the next battle, or movie, would run them. There the function
-// is not made, and such a state is refused.
+// is not made, and such a state is refused. A call that a mod took out leads nowhere: nothing is lost.
 uint32_t call_target(uint32_t site) {
     const uint8_t *p = gva_ptr<const uint8_t>(site);
     int32_t rel; std::memcpy(&rel, p + 1, 4);
@@ -72,8 +72,14 @@ uint32_t call_target(uint32_t site) {
 }
 template <class F> void hook_for_states(uint32_t site, uint32_t callee, F *hook) {
     const uint32_t to = call_target(site);
-    if (to == callee || (ff7_code_entry(to) && !ff7_interp_marked(to))) { ffnx_recomp::guest_va_of(hook); return; }
-    std::fprintf(stderr, "[savestate] a mod sends the call at 0x%08X to code of its own: a state from before the mod is refused, as it would take that code away\n", site);
+    // taken out for certain: five nops. Not what only holds no E8 or E9: `mov eax, code; call eax` leads to the mod's code too
+    const uint8_t *p = gva_ptr<const uint8_t>(site);
+    static const uint8_t nops[5] = { 0x90, 0x90, 0x90, 0x90, 0x90 };
+    if (!std::memcmp(p, nops, sizeof nops) || to == callee || (ff7_code_entry(to) && !ff7_interp_marked(to))) { ffnx_recomp::guest_va_of(hook); return; }
+    if (p[0] == 0xE8 || p[0] == 0xE9)
+        std::fprintf(stderr, "[savestate] a mod sends the call at 0x%08X to code of its own: a state from before the mod is refused, as it would take that code away\n", site);
+    else
+        std::fprintf(stderr, "[savestate] a mod changed the call at 0x%08X (0x%02X there now): a state from before the mod is refused, as it could take code of the mod away\n", site, p[0]);
 }
 constexpr uint32_t k_spoils_call = 0x431688, k_spoils_callee = 0x6CC173;
 constexpr uint32_t k_total_exp = 0x99E2C0, k_total_ap = 0x99E2C4, k_total_gil = 0x99E2C8;

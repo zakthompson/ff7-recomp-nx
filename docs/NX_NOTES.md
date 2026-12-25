@@ -1876,6 +1876,8 @@ run 3.
 - **Still refused:** a state from before a mod that sends such a call to *code of its own*. That code lies in the exe's data section (hext files
   use its unused bytes), and a state replaces that whole section: the state loads, the mod's code is zeros again, and the next battle runs
   them (a crash in the set-up, seen in the headless run). One line at the start says so: `[savestate] a mod sends the call at 0x... to code of its own: ...`.
+  A call that a mod took out (five nops) loses nothing, and such a state loads. Any other code in the call's place may lead to the mod's
+  (`mov eax, address; call eax`): refused, "a mod changed the call at ...".
   The same holds for a mod with code of its own at any *other* call: nothing refuses those states, now as before. A cure for all of them
   would write the mods' bytes again after a load where the state holds the exe's original ones, and needs a record of what the state was
   saved with (a mod's data the game has since changed must stay). Not done.
