@@ -15,7 +15,7 @@ static int g_fail;
 namespace {
 
 struct Calls {
-    int save, load, speed, battles, enhance, game_menu, quit, refresh;
+    int save, load, speed, battles, enhance, auto_battle, game_menu, quit, refresh;
     int save_slot, load_slot;
     std::vector<int> quit_targets;     // every quit(target) in order
     std::vector<int> capture;          // every ff7_pad_capture(on) in order
@@ -29,6 +29,7 @@ void t_load(int s) { g.load++; g.load_slot = s; }
 void t_speed() { g.speed++; }
 void t_battles() { g.battles++; }
 void t_enhance() { g.enhance++; }
+void t_auto() { g.auto_battle++; }
 bool t_game_menu() { g.game_menu++; return g_menu_ok; }
 void t_quit(int target) { g.quit++; g.quit_targets.push_back(target); }
 void t_capture(int on) { g.capture.push_back(on); }
@@ -36,8 +37,8 @@ int t_current_slot() { return g_cur_slot; }
 void t_refresh() { g.refresh++; }
 void t_note(const char *l) { g.notes.push_back(l); }
 
-const ff7qm::Targets k_targets = { t_save, t_load, t_speed, t_battles, t_enhance, t_game_menu, t_quit, t_capture,
-                                   t_current_slot, t_refresh, t_note };
+const ff7qm::Targets k_targets = { t_save, t_load, t_speed, t_battles, t_enhance, t_auto, t_game_menu, t_quit,
+                                   t_capture, t_current_slot, t_refresh, t_note };
 
 using namespace ff7qm;
 constexpr unsigned short MINUS = 0x0020, PLUS = 0x0010;
@@ -48,7 +49,8 @@ void tap(Menu &m, unsigned short b) { m.frame(b, false); m.frame(0, false); }
 void open(Menu &m) { m.frame(MINUS, false); m.frame(MINUS | PLUS, true); m.frame(0, false); }
 void reset() { g = Calls(); }
 bool only(int Calls::*which) {   // which target was called once and every other one never
-    int Calls::*all[] = { &Calls::save, &Calls::load, &Calls::speed, &Calls::battles, &Calls::enhance, &Calls::game_menu, &Calls::quit };
+    int Calls::*all[] = { &Calls::save, &Calls::load, &Calls::speed, &Calls::battles, &Calls::enhance,
+                           &Calls::auto_battle, &Calls::game_menu, &Calls::quit };
     for (int Calls::*p : all) if (g.*p != (p == which ? 1 : 0)) return false;
     return true;
 }
@@ -87,13 +89,14 @@ void test_rows() {
     reset();
     Menu m(k_targets);
     open(m);
-    const Item order[] = { SAVE, LOAD, SPEED, BATTLES, ENHANCE, GAME_MENU, QUIT_LAUNCHER, QUIT_HBMENU };
-    CHECK(N_ITEMS == 8);
+    const Item order[] = { SAVE, LOAD, SPEED, BATTLES, ENHANCE, AUTO, GAME_MENU, QUIT_LAUNCHER, QUIT_HBMENU };
+    CHECK(N_ITEMS == 9);
     for (int i = 0; i < N_ITEMS; i++) { CHECK(m.row() == order[i]); tap(m, B_DOWN); }
     CHECK(m.row() == SAVE);
     tap(m, B_UP);
     CHECK(m.row() == QUIT_HBMENU);
     CHECK(std::strcmp(item_name(SAVE), "save state") == 0);
+    CHECK(std::strcmp(item_name(AUTO), "auto battle") == 0);
     CHECK(std::strcmp(item_name(QUIT_LAUNCHER), "quit to launcher") == 0);
     CHECK(std::strcmp(item_name(QUIT_HBMENU), "quit to hbmenu") == 0);
     CHECK(only(nullptr));
@@ -131,7 +134,7 @@ void test_actions() {
     tap(m, B_OK);
     CHECK(only(&Calls::load) && g.load_slot == 4 && m.is_open());
 
-    // Speed, random battles, battle enhancement: one call per OK, the menu stays open
+    // Speed, random battles, battle enhancement, auto battle: one call per OK, the menu stays open
     reset();
     tap(m, B_DOWN); tap(m, B_OK);
     CHECK(m.row() == SPEED && only(&Calls::speed) && m.is_open());
@@ -141,6 +144,9 @@ void test_actions() {
     reset();
     tap(m, B_DOWN); tap(m, B_OK);
     CHECK(m.row() == ENHANCE && only(&Calls::enhance) && m.is_open());
+    reset();
+    tap(m, B_DOWN); tap(m, B_OK);
+    CHECK(m.row() == AUTO && only(&Calls::auto_battle) && m.is_open());
 
     // Game menu where the game's menu cannot open (the target says no): called once, the quick menu stays
     reset();
@@ -176,10 +182,10 @@ void test_actions() {
     CHECK(only(nullptr) && !m2.is_open());
 }
 
-// quickmenu_quit_targets: rows 6 and 7 are Quit to launcher and Quit to hbmenu (M4a-R2), each calling quit once with
+// quickmenu_quit_targets: rows 7 and 8 are Quit to launcher and Quit to hbmenu (M4a-R2), each calling quit once with
 // its own target
 void test_quit_targets() {
-    CHECK(QUIT_LAUNCHER == 6 && QUIT_HBMENU == 7);
+    CHECK(QUIT_LAUNCHER == 7 && QUIT_HBMENU == 8);
     CHECK(std::strcmp(quit_label(QUIT_LAUNCHER), "Quit to launcher") == 0);
     CHECK(std::strcmp(quit_label(QUIT_HBMENU), "Quit to hbmenu") == 0);
     CHECK(EXIT_LAUNCHER == 1 && EXIT_HBMENU == 2);

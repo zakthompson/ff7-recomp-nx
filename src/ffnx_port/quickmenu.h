@@ -4,10 +4,10 @@
 // the menu works the same with the headless Noop renderer); tests/ffnx_port/test_quickmenu.cpp runs it with stubs.
 //
 // Rows, in this order: Save state, Load state (each opens a slot picker, slots 1-10), Speed 1x/2x/3x, Random battles
-// on/off, Battle enhancement on/off, Game menu, Quit to launcher, Quit to hbmenu (M4a-R2). Up/down move (wrapping), OK
+// on/off, Battle enhancement on/off, Auto battle on/off, Game menu, Quit to launcher, Quit to hbmenu (M4a-R2). Up/down move (wrapping), OK
 // (A) chooses, B goes back (the picker) or closes the menu, Plus closes it. In the picker any direction steps the slot,
-// OK saves or loads it and returns to the list. Speed, random battles and battle enhancement toggle and leave the menu
-// open; Game menu closes it when the game's menu can open; the two Quits do not come back.
+// OK saves or loads it and returns to the list. Speed, random battles, battle enhancement and auto battle toggle and leave
+// the menu open; Game menu closes it when the game's menu can open; the two Quits do not come back.
 //
 // The pause (Pause below): while the menu is open the game is held, unless FF7_QUICKMENU_PAUSE=0 (pause_from).
 #pragma once
@@ -16,12 +16,22 @@
 
 namespace ff7qm {
 
-enum Item : int { SAVE, LOAD, SPEED, BATTLES, ENHANCE, GAME_MENU, QUIT_LAUNCHER, QUIT_HBMENU, N_ITEMS };
+enum Item : int { SAVE, LOAD, SPEED, BATTLES, ENHANCE, AUTO, GAME_MENU, QUIT_LAUNCHER, QUIT_HBMENU, N_ITEMS };
 
 // The two Quits' targets: Targets::quit's argument. They equal ff7_boot.h's FF7_EXIT_TO_* (quickmenu.cpp asserts it;
 // this header stays free of ff7_boot.h for the header-only test).
 constexpr int EXIT_LAUNCHER = 1, EXIT_HBMENU = 2;
 constexpr int N_SLOTS = 10;   // ff7_savestate.h FF7_SS_SLOTS
+
+// The space between the lines, in ImGui's units (the screen is 360 or a little more of them high, whatever its size):
+// ImGui's own 4 for the list, less while the slot picker stands in it, so that all of its lines are on the screen at once.
+// ImGui gives the window at most the screen less 3 above and below; what is beyond that would have to be scrolled to.
+constexpr int LINE = 13, LINE_GAP = 4, PICKER_GAP = 2;
+constexpr int window_height(int lines, int gap) {   // title bar, padding, the lines, the separator, the buttons' line
+    return (LINE + 6) + 2 * 8 + lines * (LINE + gap) + (1 + gap) + LINE;
+}
+static_assert(window_height(N_ITEMS, LINE_GAP) <= 354 && window_height(N_ITEMS + N_SLOTS, PICKER_GAP) <= 354,
+              "the quick menu is higher than the screen");
 
 // The menu's buttons: XInput bits in the game's default meaning (src/nx/nx_pad_map.c, Nintendo layout: A is 0x2000,
 // the game's OK; B is 0x1000, its cancel).
@@ -31,7 +41,7 @@ constexpr unsigned short B_UP = 0x0001, B_DOWN = 0x0002, B_LEFT = 0x0004, B_RIGH
 // The name each item logs under ("[quickmenu] <name>: ...").
 inline const char *item_name(int item) {
     static const char *const k[N_ITEMS] = { "save state", "load state", "speed", "random battles", "battle enhancement",
-                                            "game menu", "quit to launcher", "quit to hbmenu" };
+                                            "auto battle", "game menu", "quit to launcher", "quit to hbmenu" };
     return item >= 0 && item < N_ITEMS ? k[item] : "?";
 }
 
@@ -48,6 +58,7 @@ struct Targets {
     void (*speed)();                // the speed booster's next step
     void (*battles)();              // random battles on/off
     void (*enhance)();              // battle enhancement on/off
+    void (*auto_battle)();          // auto battle on/off
     bool (*game_menu)();            // true: the game's menu will open once the pad is released; false: it cannot here
     void (*quit)(int target);       // EXIT_LAUNCHER or EXIT_HBMENU; does not return in the game (exit)
     void (*capture)(int on);        // ff7_pad_capture: 1 the menu has the pad, 0 give it back (after a full release)
@@ -185,6 +196,7 @@ private:
         case SPEED: t_.speed(); break;
         case BATTLES: t_.battles(); break;
         case ENHANCE: t_.enhance(); break;
+        case AUTO: t_.auto_battle(); break;
         case GAME_MENU: if (t_.game_menu()) close("game menu"); break;
         case QUIT_LAUNCHER: t_.quit(EXIT_LAUNCHER); break;
         case QUIT_HBMENU: t_.quit(EXIT_HBMENU); break;

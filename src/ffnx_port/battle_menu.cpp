@@ -22,7 +22,8 @@
 //   0x9AC354  320 battle items of 6 bytes: id (u16), count, target flags, restrictions
 //                  (bit 1: not usable in battle), -
 //   targets:  0xDC3C9C u8 the actor the hand is on (0-2 party, 4-9 enemies), 0xDC3C90 u8 the
-//             targeting mode (0 one, 1 the whole party, 2 all enemies; | 4 everyone), 0xDC3C60 u16
+//             targeting mode (4: the whole side, else one; 1 only the party, 2 only the enemies: Cure with
+//             All reads 5, Braver 2, Attack 0), 0xDC3C60 u16
 //             the actors that can be chosen, 0xDC3C84 u16 the action's target flags (8: L1 / R1
 //             switch between one and all, 0x6E6B0E; 4: starts on all, 0x40: everyone)
 #include <algorithm>
@@ -38,10 +39,14 @@
 #include "ff7.h"
 #include "log.h"
 #include "ff7_text_utf8.h"
+#include "ff7_savestate.h"
+#include "ff7_pad_common.h"
 
 extern char *kernel2_sections[20];
 extern uint32_t kernel2_section_counter;
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // src/android
+extern "C" int ff7_booster_auto;
+extern "C" int ff7_bm_known();
 
 namespace {
 
@@ -128,7 +133,7 @@ constexpr int k_hold = 4, k_gap = 7, k_max_steps = 90;   // 90 steps of 11 frame
 // if the window hasn't changed k_settle frames later it is pressed again, for about 4 seconds.
 constexpr int k_settle = 20, k_final_tries = 12;
 
-enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK, G_ALL };
+enum Goal { G_NONE, G_CMD, G_CHANGE, G_DEFEND, G_LIST, G_TARGET, G_BACK, G_ALL, G_OK };
 struct Steer {
     Goal goal = G_NONE;
     int a = 0, b = 0;          // G_CMD: column, row; G_LIST: index; G_TARGET: actor
@@ -139,14 +144,157 @@ struct Steer {
     int fin_st = 0, fin_slot = 0, fin_tries = 0;
     int target_last = -1, target_prev = -1, target_loop = 0, same = 0, turns = 0, toggles = 0;
     unsigned short dir = 0;
+    bool self = false;          // auto battle's goal, not a tap's
+    unsigned short down = 0;    // ... and its button that is down now (ff7_bm_pressed)
 } g;
 
+// A tap's buttons go the way of every injected press. Auto battle's only reach the game (ff7_bm_pressed): never the quick
+// menu, and never beside a button of the player's.
+void send(unsigned short b) {
+    if (g.self) g.down = b;
+    else ff7_platform_pad_inject(b);
+}
 void press(unsigned short b, bool fin) {
-    ff7_platform_pad_inject(b); g.phase = 1; g.timer = k_hold; g.final_press = fin;
+    send(b); g.phase = 1; g.timer = k_hold; g.final_press = fin;
     if (fin) { g.fin_st = rd<int16_t>(k_state); g.fin_slot = rd<uint8_t>(k_slot); }
 }
 
+// ---- Auto battle (GitHub #161) -----------------------------------------------------------
+// While it is on, whoever's command menu opens attacks by itself: the menu's first command (Attack, or
+// what a materia put in its place: Slash-All, Flash, 4x-Cut...) on an enemy; with the Limit gauge full
+// the game has Limit there, and the last learned one of the list is used. Everything goes through the
+// steering above, so it is the game's own menu that is used. The player's own buttons and taps
+// come first: it lets go at once, waits k_auto_wait_ms after the last one, and never touches a list the player opened.
+constexpr long long k_auto_wait_ms = 3000;
+constexpr int k_auto_delay = 6;                // frames between two of its moves: the windows open and close
+std::atomic<long long> g_player_ms{ -1000000 };
+int g_auto_own = -1;                           // the party slot whose command it chose, until the turn is over
+bool g_auto_limit;                             // ... and that command was Limit
+bool g_auto_battle;                            // this battle's menu code was looked at (ff7_bm_known)
+int g_auto_timer, g_auto_closed;
+unsigned g_auto_loads;                         // the save states loaded so far, as it last saw them
+
+long long now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// The player's turn at the pad: something pressed lately, or the quick menu open.
+bool auto_waits() { return now_ms() - g_player_ms.load() < k_auto_wait_ms || ff7_pad_captured(); }
+
+int last_learned_limit(int slot) {
+    int last = -1;
+    for (int i = 0; i < 8; i++) {
+        const uint8_t l = rd<uint8_t>(k_rec + k_rec_stride * (uint32_t)slot + 0xAC + i);
+        if (l == 0x7F || l == 0xFF) break;
+        if (limit_learned(slot, i)) last = i;
+    }
+    return last;
+}
+
+// The game's own instructions that hold the addresses auto battle reads. A mod may draw the menu as it likes; one that
+// moved the menu's state or cursors would have auto battle steer by something else.
+struct MenuCode { uint32_t at, value; };
+constexpr MenuCode k_menu_code[] = {
+    { 0x6D8DE9, k_slot }, { 0x6D8DF0, k_state },               // a member's turn: who, and the command menu
+    { 0x6D912F, k_cur }, { 0x6D9254, k_rec + 0x4C },           // the command menu's cursor and its commands
+    { 0x6DA52E, k_rec + 0xAC }, { 0x6DA545, k_cur + 0x118 },   // the Limit window's list and its cursor
+    { 0x6E5BF5, k_tgt_actor }, { 0x6E5D52, k_tgt_mode }, { 0x6E59A4, k_tgt_mask }, { 0x6D95B6, k_tgt_flags } };
+
+// A state was loaded: whose choice its open window is, the game's own cursor tells. On Attack or Limit it is one that auto
+// battle would have made (and goes on with); on anything else it is the player's.
+void auto_loaded() {
+    g_auto_own = -1;
+    g_auto_battle = false;
+    const int slot = rd<uint8_t>(k_slot);
+    if (slot >= 3) return;
+    const Cursor c = cursor(slot, 0);
+    if (c.col >= 4 || c.row >= 4) return;
+    const uint8_t id = rd<uint8_t>(k_rec + k_rec_stride * (uint32_t)slot + 0x4C + 6 * (c.col * 4 + c.row));
+    if (id != 0x01 && id != 0x14) return;
+    g_auto_own = slot;
+    g_auto_limit = id == 0x14;
+}
+
+void auto_tick() {
+    struct game_mode *m = getmode_cached();
+    if (!m || m->driver_mode != MODE_BATTLE) { g_auto_own = -1; g_auto_battle = false; return; }
+    if (!ff7_booster_auto) g_auto_battle = false;
+    else if (!g_auto_battle) {
+        g_auto_battle = true;
+        if (!ff7_bm_known()) { ff7_booster_auto = 0; return; }
+    }
+    const int st = rd<int16_t>(k_state), slot = rd<uint8_t>(k_slot);
+    // nobody choosing; not at once, a window may close for a few frames before the next opens (the reels)
+    if (st < 0 || slot >= 3) { if (++g_auto_closed > 10) g_auto_own = -1; return; }
+    g_auto_closed = 0;
+    if (g.goal != G_NONE) return;
+    if (!ff7_booster_auto || auto_waits()) {
+        g_auto_timer = k_auto_delay;
+        if (st >= 1 && st <= 3) g_auto_own = -1;   // the player at the command menu: what opens next is the player's choice
+        return;
+    }
+    if (--g_auto_timer > 0) return;
+    g_auto_timer = k_auto_delay;
+    Steer s;
+    s.self = true;
+    if (st >= 1 && st <= 3) {                  // the command menu (2, 3: the hand on Change, Defend)
+        const uint32_t cmds = k_rec + k_rec_stride * (uint32_t)slot + 0x4C;
+        int i = 0;
+        while (i < 16 && rd<uint8_t>(cmds + 6 * i) == 0xFF) i++;
+        if (i == 16) return;
+        g_auto_own = slot;
+        g_auto_limit = rd<uint8_t>(cmds + 6 * i) == 0x14;
+        s.goal = G_CMD; s.a = i / 4; s.b = i % 4;
+        g = s;
+        return;
+    }
+    if (g_auto_own != slot || (st >= 4 && st <= 7)) { g_auto_own = -1; return; }   // the player's own choice
+    if (st == 0x18) {
+        const int limit = last_learned_limit(slot);
+        if (limit < 0) return;
+        s.goal = G_LIST; s.a = limit; s.state = st;
+    } else if (st == 0) {
+        const int cur = rd<uint8_t>(k_tgt_actor);
+        const uint16_t mask = rd<uint16_t>(k_tgt_mask);
+        s.goal = G_TARGET; s.a = cur;
+        // an attack never on the party's own side; a Limit where the game aims it (Healing Wind)
+        if (!g_auto_limit && cur < 4)
+            for (int a = 4; a < 10; a++) if (mask & (1u << a)) { s.a = a; break; }
+        if (rd<uint8_t>(k_tgt_mode) & 4) s.goal = G_OK;                                  // all of them: just OK
+    } else {                                   // Tifa's and Cait Sith's reels: OK stops each
+        g_auto_timer = 20;
+        s.goal = G_OK;
+    }
+    g = s;
+}
+
 }  // namespace
+
+extern "C" { int ff7_booster_auto = 0; }       // boosters.cpp switches it
+// The player pressed something: a tap on the bottom screen's battle menu, or the real pad (src/host/ff7_pad_common.c, from
+// what the hardware says, before any injected press is added).
+extern "C" void ff7_bm_player_input() { g_player_ms.store(now_ms()); }
+
+// 1 when auto battle can read the menu: the game's code still names the addresses above. A line in the log if not.
+extern "C" int ff7_bm_known() {
+    for (const MenuCode &c : k_menu_code) {
+        const uint32_t v = rd<uint32_t>(c.at);
+        if (v == c.value) continue;
+        std::fprintf(stderr, "[battle] auto battle stays off: the battle menu's code is changed (a mod?): 0x%08X holds 0x%08X, not 0x%08X\n",
+                     c.at, v, c.value);
+        return 0;
+    }
+    return 1;
+}
+
+// The button auto battle holds down for the game now, or 0. ff7_pad_finish asks at every read of the pad, and nothing else
+// carries the press: it ends with the menu's window, the battle, auto battle itself, a loaded state, the quick menu and the
+// player's hand, also where no ff7_bm_tick follows (the game over picture). On the game thread, as the pad's reads are.
+extern "C" unsigned short ff7_bm_pressed() {
+    if (!g.down || !ff7_booster_auto || g_auto_loads != ff7_savestate_loads_applied() || auto_waits()) return 0;
+    struct game_mode *m = getmode_cached();
+    return m && m->driver_mode == MODE_BATTLE && rd<int16_t>(k_state) >= 0 ? g.down : 0;
+}
 
 // From CompanionView (any thread): kind 1 command (a column, b row), 2 Change, 3 Defend,
 // 4 list entry (a index, b the window it was tapped in), 5 target (a actor), 6 Back,
@@ -154,6 +302,7 @@ void press(unsigned short b, bool fin) {
 extern "C" void ff7_bm_tap(int kind, int a, int b) {
     Steer s;
     s.goal = (Goal)kind; s.a = a; s.b = b; s.state = b;
+    ff7_bm_player_input();
     g = s;
 }
 
@@ -256,13 +405,18 @@ std::string ff7_bm_json() {
     return j + "},";
 }
 
-// Once per frame on the game thread (companion.cpp): one step toward the tapped goal.
+// Once per frame on the game thread (companion.cpp; companion_off.cpp): one step toward the tapped goal, or auto battle's.
 extern "C" void ff7_bm_tick() {
     Steer &s = g;
+    const unsigned loads = ff7_savestate_loads_applied();
+    if (s.self && (!ff7_booster_auto || loads != g_auto_loads || auto_waits())) g = Steer();   // given up, its button up
+    if (loads != g_auto_loads) auto_loaded();
+    g_auto_loads = loads;
+    auto_tick();                              // its next move becomes the goal (#161); off, it only keeps g_auto_own right
     if (s.goal == G_NONE) return;
     if (s.phase == 1) {                       // holding a button
         if (--s.timer > 0) return;
-        ff7_platform_pad_inject(0);
+        send(0);
         if (s.final_press) { s.phase = 3; s.timer = k_settle; return; }
         s.phase = 2; s.timer = k_gap;
         return;
@@ -321,10 +475,14 @@ extern "C" void ff7_bm_tick() {
         press(PAD_OK, true);
         return;
     }
+    case G_OK:                                // OK once, held and let go as any press (auto battle)
+        if (s.steps > 1) { s.goal = G_NONE; return; }
+        press(PAD_OK, false);
+        return;
     case G_ALL: {
         // the action's L1 / R1 switch (target flag 8) to all, then OK
         if (st != 0 || !(rd<uint16_t>(k_tgt_flags) & 8)) { s.goal = G_NONE; return; }
-        if (!(rd<uint8_t>(k_tgt_mode) & 3)) { if (++s.toggles > 6) { s.goal = G_NONE; return; } press(PAD_R1, false); return; }
+        if (!(rd<uint8_t>(k_tgt_mode) & 4)) { if (++s.toggles > 6) { s.goal = G_NONE; return; } press(PAD_R1, false); return; }
         press(PAD_OK, true);
         return;
     }
@@ -337,7 +495,7 @@ extern "C" void ff7_bm_tick() {
         // (Down, Up, Right, Left), for up to ~60 presses (about 11 s).
         if (st != 0) { s.goal = G_NONE; return; }
         // aimed at all (an All-linked spell starts that way): back to one first
-        if ((rd<uint8_t>(k_tgt_mode) & 3) && (rd<uint16_t>(k_tgt_flags) & 8)) {
+        if ((rd<uint8_t>(k_tgt_mode) & 4) && (rd<uint16_t>(k_tgt_flags) & 8)) {
             if (++s.toggles > 6) { s.goal = G_NONE; return; }
             press(PAD_R1, false);
             return;

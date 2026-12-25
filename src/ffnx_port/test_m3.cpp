@@ -37,6 +37,7 @@
 #include "globals.h"
 #include "log.h"
 #include "ff7.h"
+#include "ff7_boot.h"             // ff7_pad_state
 #include "ff7_savestate.h"
 #include "guest_mem.h"
 #include "../hle/ff7_paths.h"
@@ -464,7 +465,7 @@ int qm_where(int want_row, int want_slot) {
 }
 int qm_picking_slot1_save() { return qm_where(0, 1); }   // row 0 Save state, the slot picker on slot 1
 int qm_picking_slot1_load() { return qm_where(1, 1); }   // row 1 Load state
-int qm_on_quit() { return qm_where(6, 0); }               // row 6 Quit to launcher, no picker
+int qm_on_quit() { return qm_where(7, 0); }               // row 7 Quit to launcher, no picker
 
 // The pause (FF7_QUICKMENU_PAUSE, on by default): while the menu is open the game's time stands still. Three counters:
 //   ticks   the game's own timer tick, 0x9A070C: its multimedia timer callback (0x40AB81, set by timeSetEvent at
@@ -1682,11 +1683,202 @@ const Step MOVIE_DISC[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
-// ---- the game boosters' commands ----
-// FF7_TEST_M3=boosters: in the first field, with "speedsteps=4" in boosters.txt (tools/run_headless_mac.sh writes it), the speed
-// button turns 3x on and off, also from another speed (upstream 2.0.59, #149).
+// ---- auto battle (upstream 2.0.72, #161) ----
+// FF7_TEST_M3=worldmap_auto, with worldmap's save: auto battle in the game's own battle menu. The player's hand is the headless
+// runner's (ff7_test_hand: what the hardware would say), never an injected press; what the game reads is read as it reads it.
 extern "C" void ff7_boosters_command(int cmd);
 extern "C" double ff7_booster_speed_x();
+extern "C" int ff7_booster_auto;
+extern "C" unsigned short ff7_bm_pressed();
+extern "C" void ff7_test_hand(const ff7_pad_state *st) __attribute__((weak));   // src/host/ff7_headless_main.c
+constexpr unsigned short AU_MINUS = 0x0020, AU_PLUS = 0x0010, AU_L = 0x0100, AU_R = 0x0200, AU_UP = 0x0001;
+long long g_au_t;                                // the phase's start
+int g_au_phase;
+int au_window() { return *gva_ptr<volatile int16_t>(0x91EF9C); }
+unsigned short au_read() { ff7_pad_state st; std::memset(&st, 0, sizeof st); ff7_platform_pad_state(0, &st); return st.buttons; }
+void au_hand(unsigned short b) { ff7_pad_state st; std::memset(&st, 0, sizeof st); st.buttons = b; ff7_test_hand(&st); }
+void au_phase(int p) { g_au_phase = p; g_au_t = now_ms(); }
+int au_done() { g_au_phase = 0; g_au_t = 0; return 1; }
+int au_bad(const char *what) {
+    std::fprintf(stderr, "[m3-test] auto battle: WRONG: %s (phase %d, window %d, mode %u, it presses 0x%04X, the game reads 0x%04X)\n", what, g_au_phase,
+                 au_window(), driver_mode(), ff7_bm_pressed(), au_read());
+    if (ff7_test_hand) au_hand(0);
+    return -1;
+}
+// Each of its presses once, with the window it is for.
+void au_watch() {
+    static unsigned short was;
+    const unsigned short b = ff7_bm_pressed();
+    if (b && b != was) {
+        const int slot = *gva_ptr<volatile uint8_t>(0xDC3C7C) % 3, st = au_window();
+        const uint32_t cur = 0xDC20A0 + 0x700 * slot;
+        const unsigned at = *gva_ptr<volatile uint32_t>(cur) * 4 + *gva_ptr<volatile uint32_t>(cur + 4);
+        std::fprintf(stderr, "[m3-test] auto battle: 0x%04X for member %d, window %d (command 0x%02X, target %u)\n", b, slot, st,
+                     *gva_ptr<volatile uint8_t>(0xDBA498 + 0x440 * slot + 0x4C + 6 * (at % 16)), *gva_ptr<volatile uint8_t>(0xDC3C9C));
+    }
+    was = b;
+}
+// In the middle of a press: 1 when it has one down in a window of the menu.
+bool au_mid_press() { au_watch(); return driver_mode() == MODE_BATTLE && ff7_bm_pressed() && au_read() == ff7_bm_pressed(); }
+
+int au_off_first() {   // somebody's command menu is open for 4 s and nothing is pressed; then it is switched on
+    if (!ff7_test_hand) { std::fprintf(stderr, "[m3-test] auto battle: this runner has no hand for the pad\n"); return -1; }
+    if (driver_mode() != MODE_BATTLE) return -1;
+    if (ff7_booster_auto || ff7_bm_pressed()) return au_bad("not off at the start");
+    if (au_window() < 1) { g_au_t = 0; return 0; }
+    if (!g_au_t) g_au_t = now_ms();
+    if (au_read()) return au_bad("a button with auto battle off");
+    if (now_ms() - g_au_t < 4000) return 0;
+    ff7_boosters_command(7);
+    std::fprintf(stderr, "[m3-test] auto battle: off for 4 s with a menu open, now %s\n", ff7_booster_auto ? "on" : "STILL OFF");
+    return ff7_booster_auto ? au_done() : -1;
+}
+int au_player() {   // D-pad Up held for 1 s from the middle of a press: only Up is read; 3 s of peace; then it goes on
+    const long long t = now_ms() - g_au_t;
+    switch (g_au_phase) {
+    case 0:
+        if (!au_mid_press()) return 0;
+        au_hand(AU_UP);
+        if (au_read() != AU_UP) return au_bad("its button beside the player's");
+        au_phase(1);
+        return 0;
+    case 1:
+        if (ff7_bm_pressed() || au_read() != AU_UP) return au_bad("its button beside the player's");
+        if (t < 1000) return 0;
+        au_hand(0);
+        au_phase(2);
+        return 0;
+    default:
+        if (t < 2900 && au_read()) return au_bad("pressed within 3 s of the player");
+        if (!au_mid_press()) return 0;
+        std::fprintf(stderr, "[m3-test] auto battle: the player's Up alone for 1 s, then nothing for %lld ms, then it went on\n", t);
+        return au_done();
+    }
+}
+int au_quickmenu() {   // Minus and Plus from the middle of a press: the menu opens, reads nothing of it, and the game neither
+    const long long t = now_ms() - g_au_t;
+    switch (g_au_phase) {
+    case 0:
+        if (!au_mid_press()) return 0;
+        au_hand(AU_MINUS | AU_PLUS);
+        if (au_read() || ff7_bm_pressed()) return au_bad("a button into the quick menu's opening");
+        au_phase(1);
+        return 0;
+    case 1:
+        if (t < 200) return 0;
+        au_hand(0);
+        au_phase(2);
+        return 0;
+    case 2: {
+        int row = -1, slot = -1;
+        ff7_quickmenu_where(&row, &slot);
+        if (au_read() || ff7_bm_pressed() || !ff7_quickmenu_open() || row || slot) return au_bad("the quick menu is not as it opened");
+        if (t < 4000) return 0;                  // longer than it waits for the player
+        au_hand(AU_PLUS);
+        au_phase(3);
+        return 0; }
+    case 3:
+        if (t < 200) return 0;
+        au_hand(0);
+        if (ff7_quickmenu_open()) return au_bad("the quick menu is still open");
+        au_phase(4);
+        return 0;
+    default:
+        if (t < 2900 && au_read()) return au_bad("pressed within 3 s of the player");
+        if (!au_mid_press()) return 0;
+        std::fprintf(stderr, "[m3-test] auto battle: quick menu opened in a press and closed; it went on after %lld ms\n", t);
+        return au_done();
+    }
+}
+int au_state(unsigned short button, const char *said) {   // Minus + L or R from the middle of a press
+    static size_t mark;
+    const long long t = now_ms() - g_au_t;
+    switch (g_au_phase) {
+    case 0:
+        if (!au_mid_press()) return 0;
+        mark = log_mark();
+        au_hand((unsigned short)(AU_MINUS | button));
+        if (au_read() || ff7_bm_pressed()) return au_bad("a button beside the save state's");
+        au_phase(1);
+        return 0;
+    case 1:
+        if (ff7_bm_pressed()) return au_bad("a button beside the save state's");
+        if (t < 300) return 0;
+        au_hand(0);
+        au_phase(2);
+        return 0;
+    default:
+        if (ff7_bm_pressed()) return au_bad("a button after the save state's, within 3 s");
+        if (log_has_since("Cannot", mark)) return au_bad("the save state was refused");
+        if (!log_has_since(said, mark)) return 0;
+        std::fprintf(stderr, "[m3-test] auto battle: \"%s\" in a press, window %d\n", said, au_window());
+        return au_done();
+    }
+}
+int au_save() { return au_state(AU_L, "savestate: State saved"); }
+int au_load() { return au_state(AU_R, "savestate: State loaded"); }
+int au_goes_on() {   // from whatever window the loaded state holds open
+    if (!g_au_t) g_au_t = now_ms();
+    if (!au_mid_press()) return 0;
+    std::fprintf(stderr, "[m3-test] auto battle: it goes on %lld ms later\n", now_ms() - g_au_t);
+    return au_done();
+}
+int au_to_the_end() {   // nobody touches the pad until the battle is over; then 3 s on the results with no button down
+    if (driver_mode() == MODE_BATTLE) { au_watch(); g_au_t = 0; return 0; }
+    if (!g_au_t) { g_au_t = now_ms(); std::fprintf(stderr, "[m3-test] auto battle: the battle is over (mode %u), nobody touched the pad\n", driver_mode()); }
+    if (ff7_bm_pressed() || au_read()) return au_bad("a button after the battle");
+    if (now_ms() - g_au_t < 3000) return 0;
+    if (driver_mode() == MODE_WORLDMAP || driver_mode() == MODE_GAMEOVER) return au_bad("not the results screen");
+    return au_done();
+}
+int au_still() {   // on the map again: nothing pressed, the player stands
+    if (!wm_on_map("after auto battle")) return -1;
+    static vector4<int> from;
+    if (!g_au_t) { g_au_t = now_ms(); from = *wm_pos(); }
+    if (ff7_bm_pressed() || au_read() || wm_pos()->x != from.x || wm_pos()->z != from.z) return au_bad("moved or pressed on the map");
+    return now_ms() - g_au_t < 3000 ? 0 : au_done();
+}
+int au_faster() {   // the next battle: 3x, and the enhancement keeps the Limit gauges full
+    gamehacks.companionSetSpeed(3.0);
+    ff7_boosters_command(5);
+    return ff7_booster_auto ? 1 : au_bad("switched itself off");
+}
+int au_off_mid_press() {
+    const long long t = now_ms() - g_au_t;
+    if (!g_au_phase) {
+        if (!au_mid_press()) return 0;
+        ff7_boosters_command(7);
+        if (ff7_booster_auto || ff7_bm_pressed() || au_read()) return au_bad("a button after it was switched off");
+        au_phase(1);
+        return 0;
+    }
+    if (au_read()) return au_bad("a button after it was switched off");
+    if (t < 3000) return 0;
+    ff7_boosters_command(7);
+    std::fprintf(stderr, "[m3-test] auto battle: switched off in a press, nothing for 3 s, on again\n");
+    return au_done();
+}
+const Step WORLDMAP_AUTO[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    WV_MAP,
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::wait_mode, MODE_BATTLE, 60000, nullptr, nullptr},
+    {Op::call, 0, 60000, au_off_first, nullptr},
+    {Op::call, 0, 60000, au_player, nullptr},
+    {Op::call, 0, 60000, au_quickmenu, nullptr},
+    {Op::call, 0, 60000, au_save, nullptr},
+    {Op::call, 0, 60000, au_load, nullptr},
+    {Op::call, 0, 60000, au_goes_on, nullptr},
+    {Op::call, 0, 240000, au_to_the_end, nullptr}, {Op::call, 0, 60000, wv_win, nullptr}, {Op::call, 0, 60000, wm_ready, nullptr}, {Op::call, 0, 20000, au_still, nullptr},
+    {Op::call, 0, CALL_MS, au_faster, nullptr},
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::wait_mode, MODE_BATTLE, 60000, nullptr, nullptr},
+    {Op::call, 0, 60000, au_off_mid_press, nullptr},
+    {Op::call, 0, 240000, au_to_the_end, nullptr}, {Op::call, 0, 60000, wv_win, nullptr}, {Op::call, 0, 60000, wm_ready, nullptr}, {Op::call, 0, 20000, au_still, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
+// ---- the game boosters' commands ----
+// FF7_TEST_M3=boosters: in the first field, with "speedsteps=4" in boosters.txt (tools/run_headless_mac.sh writes it), the speed
+// button turns 3x on and off, also from another speed (upstream 2.0.59, #149); auto battle is off, and goes on and off (2.0.72).
 int bo_speed() {
     const double start = ff7_booster_speed_x();
     ff7_boosters_command(1);
@@ -1699,10 +1891,19 @@ int bo_speed() {
     std::fprintf(stderr, "[m3-test] speed button, 3x on/off: %gx, pressed %gx, pressed again %gx; from 2x %gx\n", start, on, off, other);
     return start == 1.0 && on == 3.0 && off == 1.0 && other == 1.0 ? 1 : -1;
 }
+int bo_auto() {
+    const int start = ff7_booster_auto;
+    ff7_boosters_command(7);
+    const int on = ff7_booster_auto;
+    ff7_boosters_command(7);
+    std::fprintf(stderr, "[m3-test] auto battle: %d at the start, switched %d, switched %d\n", start, on, ff7_booster_auto);
+    return !start && on == 1 && !ff7_booster_auto ? 1 : -1;
+}
 const Step BOOSTERS[] = {
     {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
     {Op::call, 0, CALL_MS, field_ready, nullptr},
     {Op::call, 0, CALL_MS, bo_speed, nullptr},
+    {Op::call, 0, CALL_MS, bo_auto, nullptr},
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
@@ -1727,6 +1928,7 @@ const Script SCRIPTS[] = {
     SCRIPT("worldmap_return", WORLDMAP_RETURN),
     SCRIPT("worldmap_battle", WORLDMAP_BATTLE),
     SCRIPT("worldmap_clock", WORLDMAP_CLOCK),
+    SCRIPT("worldmap_auto", WORLDMAP_AUTO),
     SCRIPT("worldmap_camera_save", WORLDMAP_CAMERA_SAVE),
     SCRIPT("worldmap_camera_load", WORLDMAP_CAMERA_LOAD),
     SCRIPT("getdir", GETDIR_FACINGS),

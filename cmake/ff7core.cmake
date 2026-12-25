@@ -206,10 +206,11 @@ if(FF7_WITH_FFNX)
 endif()
 # Mach-O (macOS): an undefined weak reference must still be named at link time, where ELF makes
 # it 0. Without FFNx these are absent: ld leaves them to dyld, which binds a missing weak import
-# to NULL, so the `&sym ?` / `if (fn)` tests in ff7_af3dn.c, ff7_dsound.c, ff7_crash.c, ff7_boot.c, ff7_perf.c hold.
+# to NULL, so the `&sym ?` / `if (fn)` tests in ff7_af3dn.c, ff7_dsound.c, ff7_crash.c, ff7_boot.c, ff7_perf.c, ff7_pad_common.c hold.
 if(APPLE AND NOT FF7_WITH_FFNX)
   foreach(s external_sfx_volume external_music_volume ff7r_sfx_boost ffnx_recomp_write_manifest ffnx_recomp_report
-            ff7_ffnx_teardown ff7_current_mode ff7_current_scene bgfx_nx_frame_num ffnx_applog_play ffnx_applog_crash)
+            ff7_ffnx_teardown ff7_current_mode ff7_current_scene bgfx_nx_frame_num ffnx_applog_play ffnx_applog_crash
+            ff7_bm_player_input ff7_bm_pressed)
     target_link_options(ff7_core INTERFACE "LINKER:-U,_${s}")
   endforeach()
 endif()

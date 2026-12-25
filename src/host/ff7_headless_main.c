@@ -46,21 +46,25 @@ int ff7_platform_keyboard_state(unsigned char keys[256]) {
     return 0;
 }
 
-/* Pad 0 is a controller nobody holds: it carries only the presses injected for the player
+/* The M3 fixture's hand on the controller (src/ffnx_port/test_m3.cpp): what a player holds, as the hardware would say it. */
+static ff7_pad_state g_hand;
+void ff7_test_hand(const ff7_pad_state *st) { g_hand = *st; }
+
+/* Pad 0 is a controller nobody holds (but for the hand above): it carries only the presses injected for the player
  * (src/ffnx_port/test_title.cpp, quickboot.cpp), finished as on Android and the Switch
  * (src/host/ff7_pad_common.c: the game's button mapping applied). */
 int ff7_platform_pad_state(unsigned index, ff7_pad_state *out) {
     if (index != 0) return 0;
-    memset(out, 0, sizeof *out);
+    *out = g_hand;
     ff7_pad_finish(out, 0);
     return 1;
 }
 void ff7_platform_pad_rumble(unsigned index, unsigned short l, unsigned short r) { (void)index; (void)l; (void)r; }
 void ff7_platform_pad_inject(unsigned short buttons) { ff7_pad_set_inject(buttons); }
 float ff7r_display_hz = 0.0f;   /* src/ffnx_port/boosters.cpp: no screen here */
-/* The player's own buttons: none here (an injected press is not the player's, and quickboot.cpp
+/* The player's own buttons: the fixture's hand, as on the Switch (an injected press is not the player's, and quickboot.cpp
  * stops at the player's first press). */
-int ff7_platform_pad_buttons(void) { return 0; }
+int ff7_platform_pad_buttons(void) { return ff7_pad_captured() ? 0 : g_hand.buttons; }
 void ff7_platform_pad_autofire(int on) { ff7_pad_set_autofire(on); }
 void ff7_platform_rumble(int amplitude, int ms) { (void)amplitude; (void)ms; }
 /* The Mac has no "free heap": the process's physical footprint stands in for the used heap, the task's thread count for

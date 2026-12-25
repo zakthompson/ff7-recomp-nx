@@ -27,6 +27,12 @@
 #define K_CFG_WAIT 0xDC16B4u
 #define K_TRIGGER_ON 30      /* XInput's trigger threshold (FFNx: button 7/8) */
 
+// Auto battle (src/ffnx_port/battle_menu.cpp; absent in the bring-up NRO and without FFNx): it is told of the player's hand
+// on the pad and waits, and its own press comes in below, for the game alone.
+extern void ff7_bm_player_input(void) __attribute__((weak));
+extern unsigned short ff7_bm_pressed(void) __attribute__((weak));
+#define K_STICK_PRESS 12000  /* the left stick, further out than it rests */
+
 static atomic_int g_autofire;
 static atomic_ushort g_inject;
 
@@ -87,6 +93,10 @@ void ff7_pad_finish(ff7_pad_state *out, int index) {
     if (index < 0 || index >= FF7_PAD_MAX) return;
     struct pad_slot *s = &g_slot[index];
     const volatile uint32_t *map = (const volatile uint32_t *)G2H(FF7_PAD_MAP);
+    // The player's own hand: `out` is still what the hardware says, nothing injected in it.
+    const int hand = index == 0 && (out->buttons || out->left_trigger >= K_TRIGGER_ON || out->right_trigger >= K_TRIGGER_ON
+                                    || out->lx > K_STICK_PRESS || out->lx < -K_STICK_PRESS || out->ly > K_STICK_PRESS || out->ly < -K_STICK_PRESS);
+    if (hand && ff7_bm_player_input) ff7_bm_player_input();
     // The quick menu's combo and hold (ff7_pad_capture.h), first: on pad 0's buttons with any
     // injected press merged in, before the game's mapping. While it holds the pad the game reads
     // nothing from any pad, and none of the steps below run.
@@ -116,7 +126,10 @@ void ff7_pad_finish(ff7_pad_state *out, int index) {
         s->fire_held = 0;
     }
     // the launcher's presses mean menu / OK / cancel: on the buttons the game now has for them (#34)
-    const unsigned short inject = atomic_load(&g_inject);
+    // and so do auto battle's, which come in only here: past the quick menu's view of the pad (above), and never beside a
+    // button of the player's, so that they complete no combination (FFNx's shortcuts read the pad after this)
+    const unsigned short steer = index == 0 && !hand && ff7_bm_pressed ? ff7_bm_pressed() : 0;
+    const unsigned short inject = (unsigned short)(atomic_load(&g_inject) | steer);
     if (inject) {
         const unsigned short to = ff7_pad_remap(inject, map);
         static unsigned short logged;

@@ -47,11 +47,12 @@
 #include "quickmenu.h"
 
 extern "C" {
-void ff7_boosters_command(int cmd);                                       // boosters.cpp: 1 speed, 4 battles, 5 enhancement
+void ff7_boosters_command(int cmd);                                       // boosters.cpp: 1 speed, 4 battles, 5 enhancement, 7 auto battle
 double ff7_booster_speed_x();
 int ff7_booster_slow();
 int ff7_booster_no_encounters();
 int ff7_booster_battle_on();
+extern int ff7_booster_auto;                                              // battle_menu.cpp
 unsigned ff7_achievements_last(char *title, unsigned size, unsigned *points);   // achievements.cpp
 void ff7_platform_pad_inject(unsigned short buttons);                     // the platform layer
 // The game's sound, paused while the menu holds the game, as the focus park pauses it (src/nx/nx_platform.c): the
@@ -117,6 +118,11 @@ void do_battles() {
 void do_enhance() {
     ff7_boosters_command(5);
     say("[quickmenu] battle enhancement: %s", ff7_booster_battle_on() ? "on" : "off");
+}
+
+void do_auto() {
+    ff7_boosters_command(7);
+    say("[quickmenu] auto battle: %s", ff7_booster_auto ? "on" : "off");
 }
 
 // Game menu: the game's own menu opens on its menu button, Triangle (XInput Y, 0x8000, in the game's default mapping:
@@ -193,8 +199,8 @@ void refresh_slots() {
     }
 }
 
-const ff7qm::Targets k_targets = { do_save, do_load, do_speed, do_battles, do_enhance, do_game_menu, do_quit, do_capture,
-                                   current_slot, refresh_slots, note };
+const ff7qm::Targets k_targets = { do_save, do_load, do_speed, do_battles, do_enhance, do_auto, do_game_menu, do_quit,
+                                   do_capture, current_slot, refresh_slots, note };
 ff7qm::Menu g_menu(k_targets);
 bool g_inited;
 bool g_overlay;   // the overlay host is set (FF7_QUICKMENU / FF7_QUICKMENU_OVERLAY)
@@ -222,7 +228,8 @@ void banner_tick() {
 bool banner_on() { return !g_banner_title.empty() && Clock::now() < g_banner_until; }
 
 bool boosters_on() {
-    return ff7_booster_speed_x() > 1.01 || ff7_booster_slow() || ff7_booster_no_encounters() || ff7_booster_battle_on();
+    return ff7_booster_speed_x() > 1.01 || ff7_booster_slow() || ff7_booster_no_encounters() || ff7_booster_battle_on() ||
+           ff7_booster_auto;
 }
 
 // ---- the overlay host (FFNx overlay.h) ----
@@ -266,6 +273,7 @@ std::string row_text(int i) {
     case ff7qm::SPEED: return "Speed: " + speed_text();
     case ff7qm::BATTLES: return std::string("Random battles: ") + (ff7_booster_no_encounters() ? "off" : "on");
     case ff7qm::ENHANCE: return std::string("Battle enhancement: ") + (ff7_booster_battle_on() ? "on" : "off");
+    case ff7qm::AUTO: return std::string("Auto battle: ") + (ff7_booster_auto ? "on" : "off");
     case ff7qm::GAME_MENU: return "Game menu";
     case ff7qm::QUIT_LAUNCHER: case ff7qm::QUIT_HBMENU: return ff7qm::quit_label(i);
     default: return "?";
@@ -282,6 +290,8 @@ void draw_menu() {
     const ImGuiViewport *vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(0.92f);
+    const int gap = g_menu.picking() ? ff7qm::PICKER_GAP : ff7qm::LINE_GAP;   // the picker's lines all fit (quickmenu.h)
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, (float)(gap * g_scale)));
     ImGui::Begin("Quick menu", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
                  ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
     for (int i = 0; i < ff7qm::N_ITEMS; i++) {
@@ -299,6 +309,7 @@ void draw_menu() {
     ImGui::Separator();
     ImGui::TextDisabled("%s", g_menu.picking() ? "A: this slot   B: back   +: close" : "A: choose   B / +: close");
     ImGui::End();
+    ImGui::PopStyleVar();
 }
 
 void draw_icons() {
@@ -307,6 +318,7 @@ void draw_icons() {
     if (ff7_booster_speed_x() > 1.01 || ff7_booster_slow()) badges[n++] = "Speed " + speed_text();
     if (ff7_booster_no_encounters()) badges[n++] = "No random battles";
     if (ff7_booster_battle_on()) badges[n++] = "Battle+";
+    if (ff7_booster_auto) badges[n++] = "Auto";
     if (!n) return;
     const ImGuiViewport *vp = ImGui::GetMainViewport();
     const float pad = 8.0f * (float)g_scale;

@@ -1476,6 +1476,14 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
 - A floe that refuses a jump is the puzzle: each jump raises or sinks the floes around (bank 5, 7..31), and a sunken one can't be jumped to.
 - Thor, a pack save moved to the floes: 2.0.67 faced right and jumped left; 2.0.68 off-axis stick, all four ways right; the D-pad as before.
 
+## 2.0.72: auto battle (#161)
+- Auto battle = command 7 (ff7_booster_auto). battle_menu.cpp auto_tick() sets the touch battle menu's own goals,
+  so it is the game's menu that is steered: the first command (Attack or its replacement; Limit when the gauge is full, then the last
+  learned one), an enemy as the target, OK for the reels. It waits 3 s after the player's last button or stick move (ff7_bm_player_input), and
+  leaves a list the player opened alone (g_auto_own). Not kept between starts.
+- Upstream on the Thor: attacks, Braver, Tifa's reels, Meteorain, Vincent's Limit, the player's D-pad first. Not tried: Cait Sith's slots.
+- Switch fork: in the quick menu (docs/NX_NOTES.md, "Auto battle").
+
 ## 2.0.74: a save with the wrong disc (#163)
 - Crash at the end of the rocket's countdown in Cid's flashback, on Windows too: the save says disc 3 (savemap +0xEA4) at story moment 538. PMVIE's
   numbers from 0x14 up index the current disc's list (0x40ADB0; 34, 41 and 10 movies) unchecked: rcktfail, 0x2D on disc 1, reads 0x5A past disc 3's.

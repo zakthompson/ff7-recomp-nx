@@ -2466,15 +2466,16 @@ Q-M3-15).
   still reaches the game until Plus is pressed, as with the Minus+L/R/Left/Right save-state shortcuts, which keep
   working (they do not fire while the menu holds the pad).
 - **Rows:** Save state and Load state (a slot picker, 1-10, starting on the current slot; the slot chosen becomes the
-  current one, so Minus+L/R use it), Speed 1x/2x/3x, Random battles on/off, Battle enhancement on/off (the boosters'
-  commands 1, 4, 5, as the touch deck sent them), Game menu (presses Triangle, the game's menu button, through the
+  current one, so Minus+L/R use it), Speed 1x/2x/3x, Random battles on/off, Battle enhancement on/off, Auto battle on/off (the
+  boosters' commands 1, 4, 5, 7, as the touch deck sent them), Game menu (presses Triangle, the game's menu button, through the
   inject path for 6 frames once every button is up; field and world map only), Quit (`exit(0)` from the game thread:
   the teardown, then hbmenu; ruling M3-R3). Up/down move, A chooses, B goes back or closes, Plus closes. Save and load
   are requested and serviced at the next frame's safe point. Every action logs `[quickmenu] <item>: ...` (ff7.log).
-- **Booster icons** (top right: speed, no random battles, Battle+) while a booster is on, and the **achievement
+- **Booster icons** (top right: speed, no random battles, Battle+, Auto) while a booster is on, and the **achievement
   banner** (top centre, 6 s) after an unlock, through the same overlay.
 - **Legibility:** ImGui's 13 px font and the style are scaled by a whole number, the framebuffer height / 360 (720p 2,
-  1080p 3, 4K 6); `[quickmenu] overlay: framebuffer WxH, font scale N` is logged once per size.
+  1080p 3, 4K 6); `[quickmenu] overlay: framebuffer WxH, font scale N` is logged once per size. With the slot picker open the lines
+  stand closer together, so that all 19 fit (`ff7qm::window_height`, checked at compile time for one more row or slot).
 - env.txt (or the environment on the Mac), each logged once at the first frame:
   - `FF7_QUICKMENU=0`: the quick menu is off: the combo does nothing (Minus and Plus reach the game) and FFNx's overlay
     is not used for it (no icons, no banner).
@@ -2527,6 +2528,27 @@ Q-M3-15).
   `tools/run_headless_mac.sh --m3 quickmenu` (presses: the pause holds for 3 s with the game's timer tick (0x9A070C),
   the savemap play time and the game frame count unchanged, save slot 1 in the hold, close (all three move again), load and save slot 1 with the game running, open, load slot 1 in the hold (held again after one
   frame), Quit; exit 0 through the teardown, the log lines in order, every save and load at one host stack depth).
+
+## Auto battle (upstream 2.0.72, #161)
+
+`src/ffnx_port/battle_menu.cpp`; what it does in a battle is upstream's (docs/NOTES.md, 2.0.72). `ff7_bm_tick` runs once a game frame
+(`companion_off.cpp`), command 7 of `ff7_boosters_command` switches it. Off at every start, stored nowhere.
+
+- **Its button reaches the game only.** Upstream sends it the way of every injected press, which here also goes to the quick menu. Instead
+  `ff7_pad_finish` asks `ff7_bm_pressed()` at each read of the pad, after the quick menu's view of it, and only while the player presses
+  nothing: no combination (quick menu, save states, FFNx's shortcuts) can be completed by it. Nothing else holds the press. The answer
+  is 0 as soon as the player has pressed something, the quick menu holds the pad, no window of the battle menu is open, the battle is left, auto
+  battle is switched off or a save state was loaded, also where no frame of the port follows (the game over picture, the pause).
+- **The player first.** `ff7_bm_player_input()` is called by `ff7_pad_finish` on what the hardware says (buttons, ZL/ZR, the left stick beyond
+  12000 of 32767), before anything injected. Auto battle then gives up the move it was making (upstream finishes it) and waits 3 s. What
+  the player opens from the command menu in that time, or while auto battle is off, stays the player's, with its target, whatever its window
+  (upstream leaves alone only the lists of windows 4 to 7, and not the target chosen from them).
+- **A loaded state** with a window open: the game's cursor on Attack or Limit means that auto battle goes on with it; on any other command
+  it is the player's choice, and auto battle waits for it.
+- **Mods.** The game's instructions that hold the menu's addresses are compared (`k_menu_code`: addresses only, so a menu that is drawn
+  otherwise passes) when it is switched on and at each battle's start. If one is changed: `[battle] auto battle stays off: ...`.
+- Tests: `tests/nx/test_battle_menu.py` (a small battle menu, the real pad code), `tools/run_headless_mac.sh --m3 worldmap_auto` (two battles of
+  the game fought without input) and `--m3 boosters`.
 
 ## Rumble (M3 Task 10)
 

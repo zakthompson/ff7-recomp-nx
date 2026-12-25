@@ -1,6 +1,6 @@
 // boosters.cpp - game boosters (docs/ROADMAP.md M8), as in the console re-releases: speed
 // 1x / 2x / 3x, random battles off, battle enhancement (party HP and MP kept full, Limit gauge
-// full). Set from the bottom screen's deck (companion.cpp commands 1, 4, 5) or, without the
+// full), auto battle (battle_menu.cpp). Set from the bottom screen's deck (companion.cpp commands 1, 4, 5, 7) or, without the
 // companion (the Switch, the Mac), the in-game quick menu (quickmenu.cpp, the same commands),
 // FFNx's L3 shortcut mode (R1/L1 speed, Circle battles, Cross battle enhancement) and the
 // launcher's defaults (files/boosters.txt, read once at the first frame). The top-screen icons are
@@ -250,6 +250,9 @@ void ff7_boosters_toggle_battle() {
     show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Battle enhancement: %s", ff7_booster_battle ? "ON" : "OFF");
 }
 
+extern "C" int ff7_booster_auto;   // battle_menu.cpp: the party attacks by itself (GitHub #161)
+extern "C" int ff7_bm_known();     // ... which it cannot where a mod moved the menu's variables (it logs that)
+
 extern "C" void ff7_boosters_command(int cmd) {
     switch (cmd) {
     case 1: {   // speed, by Settings > Game boosters > Speed button (g_speed_steps)
@@ -272,6 +275,11 @@ extern "C" void ff7_boosters_command(int cmd) {
         gamehacks.companionSetSpeed(now > 0.9 ? 0.5 : now > 0.4 ? 0.25 : 1.0);
         break;
     }
+    case 7:   // not stored: off at every start
+        if (!ff7_booster_auto && !ff7_bm_known()) { show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Auto battle does not work with this battle menu"); break; }
+        ff7_booster_auto = !ff7_booster_auto;
+        show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Auto battle: %s", ff7_booster_auto ? "ON" : "OFF");
+        break;
     default: break;
     }
 }

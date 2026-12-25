@@ -83,7 +83,8 @@
 #   FF7_TEST_HEAP_MB=N plays a heap of N MB, 150 less from the battle on.
 #   "getdir" (upstream 2.0.68, #154): the game's GETDIR for every facing, as the ice floes' field and others read it.
 #   "movie_disc" (upstream 2.0.74, #163): a field movie opened with the wrong disc number in the save, and the cases left alone.
-#   "boosters" (upstream 2.0.59, #149): the speed button set to 3x on/off (boosters.txt, as the launcher writes it).
+#   "boosters" (upstream 2.0.59, #149): the speed button set to 3x on/off (boosters.txt, as the launcher writes it),
+#   and auto battle's switch.
 #   "worldmap" (S1c Task 19): FF7_QUICKBOOT=continue with the save file FF7_WORLDMAP_SAVE names, whose slot 1 starts on
 #   the world map: the map is reached, the player walks, the camera turns all the way round twice, the menu opens and closes
 #   (the map is entered twice), and the player walks again. Without FF7_WORLDMAP_SAVE it is skipped (one line, exit 0):
@@ -104,6 +105,9 @@
 #   (boosters.txt), so that the party wins whatever it meets.
 #   "worldmap_clock" (upstream 2.0.48, #108): worldmap's save; a battle left for the title while a script holds its clock, then
 #   another one: its gauges must move. A profile whose mod changed the call at 0x429B90 runs the other way of letting go.
+#   "worldmap_auto" (upstream 2.0.72, #161): worldmap's save; auto battle fights two random battles without input (the second
+#   with the speed at 3x and the battle enhancement, so with Limits); on the way a hand on the pad, the quick menu, a save
+#   state and its load, and switching it off each come in the middle of one of its presses.
 #   "worldmap_camera" (upstream 2.0.64): worldmap's save, a pair as savestate_holes: run 1 saves a state in a battle whose
 #   camera rests, run 2, a fresh start with its memory elsewhere, loads it: the camera must rest in the same place.
 #
