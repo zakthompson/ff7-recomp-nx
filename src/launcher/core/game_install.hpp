@@ -46,7 +46,7 @@ public:
     bool write_boosters(const Boosters &b, std::string *err);          // :560-571
     bool write_mod_cache_limit(int mb, std::string *err);              // :574
     bool write_quickboot(const std::string &mode, std::string *err);   // :580; empty deletes
-    static std::string toml_value(const std::string &v);               // :588-598
+    static std::string toml_value(const std::string &v);               // :664-677 (1ab16a5)
     static std::string toml_set(const std::string &toml, const std::string &key, const std::string &value);   // :601-606
 
 private:

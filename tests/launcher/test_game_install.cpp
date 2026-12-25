@@ -57,6 +57,25 @@ TEST(toml_value_cases) {
     CHECK_EQ(GameInstall::toml_value("1."), "\"1.\"");
 }
 
+TEST(toml_value_quoted_lists) {   // upstream 2.0.46 (#138): GameInstall.java:661-693 (1ab16a5)
+    CHECK_EQ(GameInstall::toml_value("\"dds\", \"png\", Some Name"), "[\"dds\", \"png\", \"Some Name\"]");
+    CHECK_EQ(GameInstall::toml_value("dds,png"), "[\"dds\", \"png\"]");                 // as before
+    CHECK_EQ(GameInstall::toml_value("\"a, b\", c"), "[\"a, b\", \"c\"]");              // a comma inside quotes does not split
+    CHECK_EQ(GameInstall::toml_value("\"a, b\""), "\"a, b\"");                          // one whole string stays one
+    CHECK_EQ(GameInstall::toml_value("\"x\\\"y\""), "\"x\\\"y\"");                      // its escapes too
+    CHECK_EQ(GameInstall::toml_value("\"dds"), "\"\\\"dds\"");                          // a lone quote is text
+    CHECK_EQ(GameInstall::toml_value("\""), "\"\\\"\"");
+    CHECK_EQ(GameInstall::toml_value("\"a\" b"), "\"\\\"a\\\" b\"");
+    CHECK_EQ(GameInstall::toml_value("dds, png,"), "[\"dds\", \"png\"]");               // a trailing comma is dropped
+    CHECK_EQ(GameInstall::toml_value("dds,"), "[\"dds\"]");                              // a list of one, as before
+    CHECK_EQ(GameInstall::toml_value("\"dds\","), "[\"dds\"]");
+    CHECK_EQ(GameInstall::toml_value("dds,, png , "), "[\"dds\", \"png\"]");
+    CHECK_EQ(GameInstall::toml_value("dds,\n  png"), "[\"dds\", \"png\"]");
+    CHECK_EQ(GameInstall::toml_value("one \r\n\t two"), "\"one two\"");                // a line break becomes a space
+    CHECK_EQ(GameInstall::toml_value("[1,\n2]"), "[1, 2]");
+    CHECK_EQ(GameInstall::toml_value(""), "\"\"");
+}
+
 TEST(toml_set_cases) {
     CHECK_EQ(GameInstall::toml_set("a = 1\nshow_fps = false # c\nb = 2\n", "show_fps", "true"), "a = 1\nshow_fps = true\nb = 2\n");
     CHECK_EQ(GameInstall::toml_set("show_fps_x = 1\n", "show_fps", "true"), "show_fps_x = 1\n\nshow_fps = true\n");

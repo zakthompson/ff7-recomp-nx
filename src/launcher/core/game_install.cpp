@@ -34,6 +34,44 @@ bool is_number(const std::string &t) {
 bool jspace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\x0B' || c == '\f' || c == '\r'; }
 bool eq_nocase(const std::string &a, const char *b) { return lower_ascii(a) == b; }
 
+// replaceAll("\\s*[\\r\\n]+\\s*", " "): each run of white space with a line break in it becomes one space
+std::string join_lines(const std::string &t) {
+    std::string o;
+    for (size_t i = 0; i < t.size();) {
+        size_t e = i;
+        bool line_break = false;
+        while (e < t.size() && jspace(t[e])) { line_break |= t[e] == '\r' || t[e] == '\n'; e++; }
+        if (e == i) { o += t[i++]; continue; }
+        if (line_break) o += ' ';
+        else o.append(t, i, e - i);
+        i = e;
+    }
+    return o;
+}
+// QUOTED = "(?:[^"\\]|\\.)*" as a full match: one whole TOML string, no bare quote inside
+bool is_quoted(const std::string &t) {
+    if (t.size() < 2 || t[0] != '"') return false;
+    for (size_t i = 1; i < t.size(); i++) {
+        if (t[i] == '\\') i++;
+        else if (t[i] == '"') return i + 1 == t.size();
+    }
+    return false;
+}
+// Split at the commas outside quotes; empty items (a trailing comma) are dropped
+std::vector<std::string> split_list(const std::string &t) {
+    std::vector<std::string> out;
+    bool quoted = false;
+    size_t from = 0;
+    for (size_t i = 0; i <= t.size(); i++) {
+        if (i < t.size() && t[i] == '"') quoted = !quoted;
+        if (i < t.size() && (t[i] != ',' || quoted)) continue;
+        std::string item = jtrim(t.substr(from, i - from));
+        if (!item.empty()) out.push_back(item);
+        from = i + 1;
+    }
+    return out;
+}
+
 // The first match of (?m)^<key>\s*=  : the index just past the '=' (npos when none), and the line start in *at.
 // Java's ^ (multiline) is the input's start or just after a line terminator (\n, \r, \r\n as one).
 size_t find_key(const std::string &toml, const std::string &key, size_t *at) {
@@ -48,20 +86,14 @@ size_t find_key(const std::string &toml, const std::string &key, size_t *at) {
 }
 }  // namespace
 
-std::string GameInstall::toml_value(const std::string &v) {   // :588-598
-    std::string t = jtrim(v);
+std::string GameInstall::toml_value(const std::string &v) {   // :664-677 (1ab16a5)
+    // Mods write lists bare (dds,png) or with each item quoted ("dds", "png", Some Name; #138): both become an array. One bad
+    // line makes FFNx drop the whole file, so a lone or unbalanced quote is escaped as text.
+    std::string t = join_lines(jtrim(v));
     if (is_number(t) || eq_nocase(t, "true") || eq_nocase(t, "false")) return lower_ascii(t);
-    if (!t.empty() && (t[0] == '[' || t[0] == '"')) return t;
-    if (t.find(',') != std::string::npos) {   // a list from <key><item/>...</key>
-        std::vector<std::string> parts;       // Java's split(","): trailing empty pieces dropped
-        size_t from = 0;
-        for (;;) {
-            size_t c = t.find(',', from);
-            if (c == std::string::npos) { parts.push_back(t.substr(from)); break; }
-            parts.push_back(t.substr(from, c - from));
-            from = c + 1;
-        }
-        while (!parts.empty() && parts.back().empty()) parts.pop_back();
+    if ((!t.empty() && t[0] == '[') || is_quoted(t)) return t;
+    const std::vector<std::string> parts = split_list(t);
+    if (parts.size() > 1 || (parts.size() == 1 && parts[0] != t)) {   // one item and a comma ("dds,"): a list too, as before 1ab16a5
         std::string b = "[";
         for (const std::string &s : parts) b += (b.size() > 1 ? ", " : "") + toml_value(s);
         return b + "]";
