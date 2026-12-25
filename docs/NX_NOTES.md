@@ -2558,9 +2558,14 @@ Q-M3-15).
   3. through a slot above its own return slot (unwinding; a function's end that the lift made a function of): the end, as it always was.
   4. else it is a jump, as on a CPU: `push address; ret`, or a return address kept in a register while the record of its call went (a callee that
      pops it and an argument and then calls). It goes on at the address as a `jmp` does: a lifted or replaced function runs as such.
+     The same for a call's slot that holds another address by now (data behind the call skipped; `mov [esp], address; ret`).
   Upstream ends the function in case 4 (half of a patch applied, no message). An address that can be no code (not in the exe's sections, no
   function) ends it as before; so does a `ret` of case 3 to an address in the exe that follows no call. Those two say so, once a run: `[interp] ... a return to ...`.
-  A lifted function entered by `jmp` or `push; ret` that returns to an address patch code pushed itself (a call by hand) goes on there too.
+  **After a lifted function entered by `jmp` or `push; ret`** (`do_jump`), by what was on the stack at the jump: the nearest call whose return address
+  still stood there; else the address on top, when the function popped it and patch code had put it there (a call by hand; also in the place of
+  the activation's own address, but there only when nothing else was popped); else a call whose address had been popped before the jump,
+  which the function pushed again; else the end. One shape is left: the own address replaced, then a `jmp` to a lifted function that pops
+  arguments too. It looks like a frame being left, ends the function and says so, if the address is in the exe and follows no call.
   Cases: `return_rule` in `tests/interp/difftest_main.c`.
 - **A mod's FFNx setting** (`GameInstall::toml_value`) is written as it stands only when FFNx's own parser (toml++) takes it. FFNx drops the
   whole FFNx.toml at one bad line. What looks like a list, a quoted text or a number and is none is written as a text, with a line in the

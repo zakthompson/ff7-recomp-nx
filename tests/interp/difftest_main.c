@@ -46,9 +46,13 @@ const uint32_t recomp_dispatch_count = 0;
  * as a lifted function's `ret` does). */
 #define NATIVE1 0x01002000u
 #define NATIVE2 0x01002100u
+#define NATIVE3 0x01002200u    /* the end of a callee that holds its return address in ebx: push ebx; ret */
+#define NATIVE4 0x01002300u    /* ret 4 */
 static void native1(void) { g_ecx += 100; g_esp += 4; }
 static void native2(void) { g_eax = 42; g_esp += 4; }
-recomp_func_t recomp_lookup(uint32_t va) { return va == NATIVE1 ? native1 : va == NATIVE2 ? native2 : NULL; }
+static void native3(void) { g_ecx += 1000; }
+static void native4(void) { g_ecx += 100; g_esp += 8; }
+recomp_func_t recomp_lookup(uint32_t va) { return va == NATIVE1 ? native1 : va == NATIVE2 ? native2 : va == NATIVE3 ? native3 : va == NATIVE4 ? native4 : NULL; }
 recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }
 recomp_func_t recomp_lookup_import(uint32_t va) { (void)va; return NULL; }
 int ff7_override_install(uint32_t va, uint32_t target) { (void)va; (void)target; return -1; }
@@ -400,6 +404,43 @@ static int return_rule(void) {
     ok &= rr_run("unwind to the own return, a real address", RV(20), WRONG, 1, TOP);
     rr_at(RV(22)); ADDC(1); B(0x83, 0xC4, 4); RET();                          /* add esp, 4; ret */
     ok &= rr_run("unwind past the own return", RV(22), WRONG, 1, TOP + 4);
+    /* 10. a call by hand in a callee that has popped its own return address: the callee's record lies where the by-hand address
+     *     goes (no argument popped) or below it (one popped); F may pop an argument of its own */
+    for (int args = 0; args < 2; args++) for (int j = 0; j < 2; j++) for (int pop = 0; pop < 2; pop++) {
+        const uint32_t f = pop ? NATIVE4 : NATIVE1;
+        rr_at(RV(28)); if (args) B(0x6A, 5); CALL(RV(29)); ADDC(1); RET();
+        rr_at(RV(29)); B(0x5B); if (args) B(0x58);
+        if (pop) B(0x6A, 9);
+        PUSHI(RV(30)); if (j) JMP(f); else { PUSHI(f); RET(); }
+        rr_at(RV(30)); ADDC(2); B(0x53); RET();
+        char what[80];
+        snprintf(what, sizeof what, "a call by hand in a callee, %s, %d popped, %s", j ? "jmp" : "push + ret", args, pop ? "ret 4" : "ret");
+        ok &= rr_run(what, RV(28), mark, 103, TOP);
+    }
+    /* ... and as it was: a jump into lifted code that returns for the callee, with the address the callee popped */
+    rr_at(RV(31)); CALL(RV(32)); ADDC(1); RET();
+    rr_at(RV(32)); B(0x5B); JMP(NATIVE3);
+    ok &= rr_run("lifted code that returns for the callee", RV(31), mark, 1001, TOP);
+    /* 11. push F; ret through a slot that a call recorded: F runs as the lifted function, not from its bytes */
+    rr_at(RV(33)); B(0x6A, 5); CALL(RV(34)); ADDC(1); RET();
+    rr_at(RV(34)); B(0x5B, 0x58, 0x53); PUSHI(NATIVE1); RET();                /* pop ebx; pop eax; push ebx; push F; ret */
+    ok &= rr_run("push F, ret through a recorded slot", RV(33), mark, 101, TOP);
+    rr_at(RV(35)); PUSHI(RV(37)); CALL(RV(36)); B(0xCC);                      /* its call never comes back */
+    rr_at(RV(36)); B(0xC7, 0x04, 0x24); { uint32_t v = NATIVE1; rr_b(4, (const uint8_t *)&v); } RET();   /* mov [esp], F; ret */
+    rr_at(RV(37)); ADDC(2); RET();
+    ok &= rr_run("its return address made F, ret", RV(35), mark, 102, TOP);
+    /* ... and an address behind data, through the same rule */
+    rr_at(RV(38)); CALL(RV(39)); B(0xCC, 0xCC); ADDC(1); RET();
+    rr_at(RV(39)); B(0x5B, 0x83, 0xC3, 2, 0x53); RET();                       /* pop ebx; add ebx, 2; push ebx; ret */
+    ok &= rr_run("a callee that skips data, by register", RV(38), mark, 1, TOP);
+    /* 12. the own return slot overwritten, then a jump into a lifted function */
+    rr_at(RV(40)); B(0xC7, 0x04, 0x24); { uint32_t v = J; rr_b(4, (const uint8_t *)&v); } JMP(NATIVE1);
+    ok &= rr_run("own slot overwritten, jmp F", RV(40), mark, 105, TOP + 4);
+    /* ... and the ordinary tail call, with the mark, with a real address, and with an argument popped */
+    rr_at(RV(41)); ADDC(1); JMP(NATIVE1);
+    ok &= rr_run("tail call", RV(41), mark, 101, TOP) & rr_run("tail call, a real address", RV(41), WRONG, 101, TOP);
+    rr_at(RV(42)); ADDC(1); JMP(NATIVE4);
+    ok &= rr_run("tail call, ret 4", RV(42), mark, 101, TOP + 4);
     /* 8. recursion past the 64 records, with 1.'s and 2.'s shapes at the bottom */
     rr_at(RV(24)); B(0x4A, 0x74, 9); CALL(RV(24)); ADDC(1); RET();            /* dec edx; jz bottom; call itself */
     B(0x6A, 5); CALL(RV(5)); ADDC(1); PUSHI(J); RET();                        /* bottom */
