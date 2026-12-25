@@ -25,6 +25,13 @@ void *ff7_platform_window(int *width, int *height) {
 /* FFNx.log's lines are written every 5 s in play, as on the console (src/ffnx_port/ffnx_boot.cpp; absent without FFNx). */
 extern void ffnx_applog_play(int on) __attribute__((weak));
 static void teardown_begin(void) { if (ffnx_applog_play) ffnx_applog_play(0); }
+/* What FFNx has logged in a --m3 run: tools/run_headless_mac.sh compares it with FFNx.log. Here, not in the fixture's own exit: a run
+ * can also leave by the quick menu's Quit, and every way out goes through the teardown. */
+extern size_t ff7r_log_bytes(void) __attribute__((weak));   /* src/ffnx_port/test_m3.cpp; 0 when no script runs */
+static void teardown_end(void) {
+    const size_t n = ff7r_log_bytes ? ff7r_log_bytes() : 0;
+    if (n) fprintf(stderr, "[m3-test] FFNx.log: %zu bytes logged\n", n);
+}
 
 /* Once per drawn frame (FFNx Renderer::ff7rFrame): FF7_PERF=1's 5 s windows go to stderr here (src/host/ff7_perf.h). */
 void *ff7_platform_frame_window(void) {
@@ -131,6 +138,6 @@ int main(int argc, char **argv) {
     /* save states measure the host stack's depth from here, not from the stack's top (which holds
      * argv and the environment): a state loads in a run started with other arguments */
     ff7_savestate_set_stack_top(__builtin_frame_address(0));
-    ff7_teardown_set_watch(teardown_begin, NULL);
+    ff7_teardown_set_watch(teardown_begin, teardown_end);
     return ff7_boot_and_run(argv[1]);
 }

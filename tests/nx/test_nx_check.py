@@ -149,9 +149,21 @@ def test_a_failure_and_the_skips_are_both_counted(tree):
     assert re.search(r"1 of \d+ steps FAILED, \d+ SKIPPED", p.stdout.splitlines()[-1])
 
 
+STOCK = ("worldmap", "worldmap_return", "worldmap_battle", "worldmap_clock", "worldmap_camera", "worldmap_auto")
+
+
+def test_the_first_field_scripts_run(tree):
+    names = ("savestate_mod", "quickmenu", "boosters", "hotkeys", "getdir", "movie_disc")
+    p, calls = tree("--full")
+    for s in names:
+        assert calls.count(f"run_headless_mac.sh --m3 {s}") == 1 and result(p, "m3_" + s) == "PASS"
+    p, calls = tree("--fast")
+    assert not [c for c in calls for s in names if c.endswith("--m3 " + s)]
+
+
 def test_the_world_map_runs_need_a_save_and_say_so(tree):
     p, calls = tree("--full")
-    for step in ("worldmap", "worldmap_return", "worldmap_battle", "worldmap_mesh", "worldmap_return_mesh"):
+    for step in (*STOCK, "worldmap_mesh", "worldmap_return_mesh"):
         assert result(p, step).startswith("SKIPPED (FF7_WORLDMAP_SAVE not set"), result(p, step)
     assert not [c for c in calls if "--m3 worldmap" in c]
 
@@ -161,14 +173,14 @@ def test_the_world_map_runs(tree):
     save.write_text("x")
     p, calls = tree("--full", FF7_WORLDMAP_SAVE=str(save))
     assert [c for c in calls if "--m3 worldmap" in c] == [
-        f"run_headless_mac.sh --m3 {s}" for s in ("worldmap", "worldmap_return", "worldmap_battle")]
+        f"run_headless_mac.sh --m3 {s}" for s in STOCK]
     assert result(p, "worldmap_return") == "PASS"
     assert result(p, "worldmap_return_mesh").startswith("SKIPPED (FF7_WORLDMAP_PROFILE not set")
     # with a mod's world mesh: the stock runs stay stock, the mesh runs get the mod and its FFNx options
     p, calls = tree("--full", FF7_WORLDMAP_SAVE=str(save), FF7_WORLDMAP_PROFILE=str(save))
     runs = [c for c in calls if "--m3 worldmap" in c]
     assert [c for c in runs if "[" not in c] == [
-        f"run_headless_mac.sh --m3 {s}" for s in ("worldmap", "worldmap_return", "worldmap_battle")]
+        f"run_headless_mac.sh --m3 {s}" for s in STOCK]
     mesh = [c for c in runs if "[profile]" in c]
     assert [c.split()[2] for c in mesh] == ["worldmap", "worldmap_return"]
     assert all("enable_worldmap_external_mesh=true" in c for c in mesh)

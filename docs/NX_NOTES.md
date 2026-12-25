@@ -106,8 +106,9 @@ failed.
   (the game NRO), the engine kit (`tools/nx/build_kit.sh --allow-dirty`, logged: the tree may hold
   uncommitted work) and the builder end to end (`tools/nx/builder_e2e.sh`, see "Builder v1"),
   `tools/run_headless_mac.sh --ffnx --all-bases` (boot
-  to the title through FFNx at the three bases; see "M2 Mac bring-up"), and the world map scripts, stock and with a mod's
-  external mesh, when `FF7_WORLDMAP_SAVE` names a save that starts on the map and `FF7_WORLDMAP_PROFILE` such a mod's profile. Its first step builds
+  to the title through FFNx at the three bases; see "M2 Mac bring-up"), the `--m3` scripts of the first field (save states, the quick
+  menu to its Quit, boosters, hotkeys, `getdir`, `movie_disc`), and the world map scripts (the map, battles, a battle's clock and camera,
+  auto battle), stock and with a mod's external mesh, when `FF7_WORLDMAP_SAVE` names a save that starts on the map and `FF7_WORLDMAP_PROFILE` such a mod's profile. Its first step builds
   `build/shaders` (`tools/compile_shaders.sh`, after `tools/build_shaderc.sh` if shaderc isn't
   built yet) and checks it with `tests/nx/test_shaders.sh`, so the FFNx runs and the stage step
   read this build's shaders. The Android NDK flat link of the whole runtime

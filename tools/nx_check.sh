@@ -38,12 +38,14 @@
 #                     switch1: build/builder-e2e-switch1, the A57 scan of the ELF),
 #                     tools/run_headless_mac.sh --ffnx --all-bases (boot to the title through FFNx), and the save-state
 #                     scripts: tools/run_headless_mac.sh --m3 savestate and --m3 savestate_resume (M3 Task 6) and
-#                     --m3 savestate_lang (M4b-R45: states from the other language refused, both ways), then
+#                     --m3 savestate_lang (M4b-R45: states from the other language refused, both ways) and savestate_mod (a
+#                     state from before a mod), the scripts of single things in the first field: --m3 quickmenu, boosters,
+#                     hotkeys, getdir and movie_disc, then
 #                     tools/build_headless_mac.sh --ffmpeg and the FFmpeg movie scripts (--ffmpeg --m3 savestate_movie
 #                     and movie_quit, movie_files: a movie at "sdmc:/..." opens and plays, and movie_damaged: one that cannot be
 #                     opened costs only itself; SKIPPED with the reason when build/ffmpeg-mac is missing), then the world map scripts
-#                     --m3 worldmap, worldmap_return and worldmap_battle on the save FF7_WORLDMAP_SAVE names (its slot 1 starts
-#                     on the world map), and worldmap and worldmap_return again with the mod profile FF7_WORLDMAP_PROFILE names
+#                     --m3 worldmap, worldmap_return, worldmap_battle, worldmap_clock, worldmap_camera and worldmap_auto on the
+#                     save FF7_WORLDMAP_SAVE names (its slot 1 starts on the world map), and worldmap and worldmap_return again with the mod profile FF7_WORLDMAP_PROFILE names
 #                     (a mod with an external world mesh: the only runs over the kept, joined and culled mesh). No save and no
 #                     mod is in this repository: without them the steps are SKIPPED, with the reason. Give both in the
 #                     environment; a profile set in tools/env.local.sh is refused (every script reads that file again: the stock
@@ -234,16 +236,20 @@ if [ "$TIER" = full ]; then
   else skip builder_e2e_switch1 "kit_switch1 failed"; fi
   if passed build_headless_mac_ffnx; then step run_headless_mac_ffnx bash tools/run_headless_mac.sh --ffnx --all-bases
   else skip run_headless_mac_ffnx "build_headless_mac_ffnx failed"; fi
+  # the quick menu to its Quit, the speed button and auto battle's switch, the hotkeys, and two of the game's functions hooked
+  M3_FIELD=(quickmenu boosters hotkeys getdir movie_disc)
   # M3 Task 6: save, walk, load in the field; and the cross-launch pair (FF7_QUICKBOOT="resume 1")
   if passed build_headless_mac_ffnx; then
     step m3_savestate        bash tools/run_headless_mac.sh --m3 savestate
     step m3_savestate_resume bash tools/run_headless_mac.sh --m3 savestate_resume
     # M4b-R45: a state made in the other language is refused (both ways), the game goes on through a field transition
     step m3_savestate_lang   bash tools/run_headless_mac.sh --m3 savestate_lang
+    step m3_savestate_mod    bash tools/run_headless_mac.sh --m3 savestate_mod
+    for s in "${M3_FIELD[@]}"; do step "m3_$s" bash tools/run_headless_mac.sh --m3 "$s"; done
     step m3_soak             env FF7_SOAK_MIN=3 bash tools/run_headless_mac.sh --m3 soak   # M3 Task 12 (3 minutes; the 30-minute run is by hand)
   else
     skip m3_savestate "build_headless_mac_ffnx failed"; skip m3_savestate_resume "build_headless_mac_ffnx failed"
-    skip m3_savestate_lang "build_headless_mac_ffnx failed"
+    for s in savestate_lang savestate_mod "${M3_FIELD[@]}"; do skip "m3_$s" "build_headless_mac_ffnx failed"; done
     skip m3_soak "build_headless_mac_ffnx failed"
   fi
   # M4b Task 1 (I3): the FFmpeg movie player's regressions (a save state and a quit with a movie open; a mod's movie, whose
@@ -264,9 +270,9 @@ if [ "$TIER" = full ]; then
       skipped "$s" "build/ffmpeg-mac missing: bash tools/build_ffmpeg_switch2.sh --mac"
     done
   fi
-  # The world map (S1c Tasks 19, 28, 35): the game's own map, then a mod's external mesh with the FFNx options the
-  # launcher would give it. The save and the mod are the caller's (see the header).
-  WM_STOCK=(worldmap worldmap_return worldmap_battle); WM_MESH=(worldmap worldmap_return)
+  # The world map (S1c Tasks 19, 28, 35; upstream 2.0.48, 2.0.64, 2.0.72: a battle's clock, its camera, auto battle): the
+  # game's own map, then a mod's external mesh with the FFNx options the launcher would give it. The save and the mod are the caller's (see the header).
+  WM_STOCK=(worldmap worldmap_return worldmap_battle worldmap_clock worldmap_camera worldmap_auto); WM_MESH=(worldmap worldmap_return)
   wm_all() { for s in "${WM_STOCK[@]}"; do "$1" "$s" "$2"; done; for s in "${WM_MESH[@]}"; do "$1" "${s}_mesh" "$2"; done; }
   if [ -z "${FF7_WORLDMAP_SAVE:-}" ]; then wm_all skipped "FF7_WORLDMAP_SAVE not set: a save file whose slot 1 starts on the world map"
   elif ! passed build_headless_mac_ffnx; then wm_all skip "build_headless_mac_ffnx failed"

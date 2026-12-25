@@ -1812,6 +1812,21 @@ int au_in_press(int (*act)()) {
     return g_au_said;
 }
 int au_seen() { return 1; }
+// The party's HP full, once a frame: the script lets the enemies act for a minute, and whatever it meets must not end the first battle on
+// the game over picture, where no frame of the script follows. The battle enhancement does that too (boosters.cpp has the three places),
+// but fills the Limit gauges, and that battle is for Attack.
+void au_party_lives() {
+    if (driver_mode() != MODE_BATTLE || !ff7_externals.battle_context) return;
+    for (int slot = 0; slot < 3; slot++) {
+        battle_actor_vars &a = ff7_externals.battle_context->actor_vars[slot];
+        uint16_t *rec = gva_ptr<uint16_t>(0xDBA498 + 0x440 * slot + 0x10);
+        if (a.maxHP <= 0 || !rec[1]) continue;
+        a.statusMask &= ~1u;
+        a.currentHP = a.maxHP;
+        rec[0] = rec[1];
+        *gva_ptr<uint16_t>(0x9A8B14 + 0x44 * slot + 0x38) = rec[1];
+    }
+}
 
 int au_off_first() {   // somebody's command menu is open for 4 s and nothing is pressed; then it is switched on
     if (!ff7_test_hand) { std::fprintf(stderr, "[m3-test] auto battle: this runner has no hand for the pad\n"); return -1; }
@@ -2257,7 +2272,6 @@ long long now_ms() {
     ff7_platform_pad_inject(0);
     std::fflush(stderr);
     ff7_teardown("test_m3");   // as test_title.cpp: the engine's threads stop here, on the game thread (M2-R34)
-    std::fprintf(stderr, "[m3-test] FFNx.log: %zu bytes logged\n", log_mark());   // tools/run_headless_mac.sh: all in the file?
     std::exit(code);
 }
 
@@ -2321,6 +2335,7 @@ void test_m3_frame() {
         if (camera) ff7_savestate_register(&g_cam_hook);
     }
     if (!g_script) return;
+    if (g_script->steps == WORLDMAP_AUTO) au_party_lives();
     if (g_i >= g_script->n) fail(6, "the script ended without an exit step");
 
     const Step &s = g_script->steps[g_i];
