@@ -1475,6 +1475,13 @@ still open for the stops themselves:
 - mod texture loads on field entry (about 270-365 ms);
 - battle entry's time that no timer accounts for yet.
 
+## Release 0.2.0 (2026-12-25)
+
+- **Published** 2026-12-25 as `nx-v0.2.0` (annotated, on 99e74aa, rc1's commit): the first release with Switch 1. 0.1.1 was tagged and never published; its fixes are in 0.2.0. The console tests: Q-REL-6.
+- **Assets:** as for 0.1.0, with a kit for each console in every package.
+- **What went wrong on the way:** a job for macOS that fails after exactly 15 minutes ("not acquired by Runner") never started: GitHub had no free machine. `gh run rerun <run> --failed` cures it (twice needed).
+  The first CI run on `nx` failed on Windows only: a test wrote a file that it still held open.
+
 ## Release 0.1.0 (2026-12-16)
 
 - **Published** 2026-12-16 as `nx-v0.1.0` (annotated, on dc2d06e, rc2's commit), the repository made public the same

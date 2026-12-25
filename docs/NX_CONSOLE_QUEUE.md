@@ -52,6 +52,10 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 
 **Release 0.1.0 was published on 2026-12-16** (`nx-v0.1.0` on dc2d06e, rc2's commit), after Q-REL-2 to Q-REL-5 passed.
 
+**Release 0.2.0 was published on 2026-12-25** (`nx-v0.2.0` on 99e74aa, rc1's commit), the first with Switch 1, after Q-REL-6 passed. 0.1.1 was tagged but never published.
+The candidate got no console session of its own: its program is the tested 0.1.1-233 build's (every function the same size and in the same order, but the one that holds the version text). The macOS
+package was run through the guided start for Switch 1, pushing to an FTP server on the Mac. The maintainer waived the docked checks, the 30 minutes in one run on Switch 1, and a run of the Windows package by hand.
+
 ### Q-S1c-1: the S1c measurement session on Switch 1 (FF7_PERF=1, the battle GPU clock experiment, the Quick Launch failsafe)
 
 Status: **done** (run 2026-12-19; result: the working note `analysis-q-s1c-1`, logs `logs/q-s1c-1/`). One batched session, handheld. It measures where a frame's time goes
