@@ -288,6 +288,15 @@ int main() {
     }
     // ... the player can act all the while
     fresh(); ff7_booster_auto = 1; g_aims = 0x07; turn(0); CHECK(quiet(600) && state() == COMMANDS); g_first_target = 1; tap(PAD_OK); tap(PAD_OK); CHECK(g_targets == std::vector<int>{1});
+    // ... also at once after it went back to the menu for want of one: Attack on a friend, and the target window stays his. His OK opens
+    // it in the very read, so that no frame of auto battle sees him at the menu
+    for (int cmd : {1, 0x14}) {
+        fresh(); ff7_booster_auto = 1; commands(0, {cmd, 2}); turn(0); CHECK(frames(400, [] { return state() != COMMANDS; }));
+        g_aims = 0x07; CHECK(frames(200, [] { return state() == COMMANDS; })); CHECK(quiet(60) && state() == COMMANDS);
+        g_command = -1; g_first_target = 1; tap(PAD_OK); const int opened = state(); CHECK(g_command == cmd && opened != COMMANDS);
+        CHECK(quiet(1200) && state() == opened && !g_actions);
+        if (cmd == 1) { tap(PAD_OK); CHECK(g_targets == std::vector<int>{1}); }
+    }
     // the enemy it steers to is gone: another one, at once
     fresh(); ff7_booster_auto = 1; g_first_target = 1; turn(0); CHECK(frames(400, [] { return state() == TARGET; })); CHECK(frames(60, [] { return g_seen == PAD_RIGHT; })); g_aims = 0x27;
     CHECK(frames(150, [] { return g_actions == 1; }) && g_targets.back() == 5);

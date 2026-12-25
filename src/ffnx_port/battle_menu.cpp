@@ -56,7 +56,10 @@ constexpr uint32_t k_cur = 0xDC20A0, k_cur_stride = 0x700;
 constexpr uint32_t k_items = 0x9AC354;
 constexpr uint32_t k_tgt_actor = 0xDC3C9C, k_tgt_mode = 0xDC3C90, k_tgt_mask = 0xDC3C60, k_tgt_flags = 0xDC3C84;
 constexpr uint32_t k_tgt_index = 0xDC3C98;   // the targeting code's moving index, copied to k_tgt_actor
-constexpr uint32_t k_can_aim = 0x9A889A;     // the actors that can be chosen now, whatever window is open (copied to k_tgt_mask)
+constexpr uint32_t k_can_aim = 0x9A889A;     // the actors that can be chosen now, whatever window is open. 0x6E5980 copies it to
+                                             // k_tgt_mask; for a command of cursor action 7 (0xDC3C8C = 0, set at 0x6D95C4) it copies 0x9A8898
+                                             // instead: the same actors without the enemies a nearer row covers. The nearest one is never
+                                             // covered, so both hold an enemy or neither does.
 constexpr uint16_t k_enemies = 0x3F0;        // ... the enemies among them
 constexpr uint32_t k_tgt_start = 0xDC3C94;   // where the set-up starts it (copied to k_tgt_index)
 
@@ -276,7 +279,8 @@ void auto_tick() {
         const int i = first_command(slot);
         // Nobody to attack (a boss between two forms): it waits here. The battle's time goes on at the command menu, but with
         // ATB on "Wait" not at a target or in the Limit list (0x4324B6), so it goes back here from those (below).
-        if (i < 0 || !(rd<uint16_t>(k_can_aim) & k_enemies)) return;
+        // What the player opens from here is the player's, also when it opens in the very read of his OK.
+        if (i < 0 || !(rd<uint16_t>(k_can_aim) & k_enemies)) { g_auto_own = -1; return; }
         g_auto_own = slot;
         g_auto_limit = rd<uint8_t>(k_rec + k_rec_stride * (uint32_t)slot + 0x4C + 6 * i) == 0x14;
         s.goal = G_CMD; s.a = i / 4; s.b = i % 4;
