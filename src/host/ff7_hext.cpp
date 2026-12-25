@@ -78,6 +78,7 @@ namespace {
 
 constexpr uint32_t IMAGE_LO = 0x00401000u, IMAGE_HI = 0x00F6F000u;   // ff7_en sections
 constexpr uint32_t TEXT_LO = 0x00401000u, TEXT_HI = 0x007B6000u;
+constexpr uint32_t HEADER_LO = 0x00400000u;                            // its PE header page, not mapped
 [[maybe_unused]] constexpr uint32_t STATIC_LO = 0x6B000000u, STATIC_HI = 0x6B010000u;   // FFNx's guest static block
 
 bool readable(uint32_t va, uint32_t n) {
@@ -131,7 +132,7 @@ const char *code_status(uint32_t va, const std::vector<uint8_t> &before, uint32_
     return covered ? "patched code differs from every lifted variant" : "patched code not lifted";
 }
 
-struct Ctx { int files = 0, writes = 0, data_writes = 0, code_ok = 0, code_bad = 0, errors = 0, delayed = 0, interpreted = 0; };
+struct Ctx { int files = 0, writes = 0, data_writes = 0, code_ok = 0, code_bad = 0, errors = 0, delayed = 0, interpreted = 0, header_writes = 0; };
 // M3-R27: the frame hook is a compile-time property. Builds that link the FFNx frame loop call
 // ff7_hext_frame once per game frame (patch_recomp.cpp step_code); a delayed file's thread then only
 // queues it once its wait is over, never touching the machine lock (the game thread holds it nearly
@@ -281,6 +282,17 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
     } done{ mod, file, before, c };
     ff7mods::HextResult r = ff7mods::hext_run(text, honour_delay, read32,
         [&](uint32_t va, const uint8_t *b, uint32_t n) {
+            // The exe's PE header (DOS stub, section table) is not mapped here. On Windows a write
+            // there lands but changes nothing: the loader has already read it. Mods do write it,
+            // e.g. section flags after "+400000" (Caledor's Italian ReTranslation, GitHub #134):
+            // skip those bytes and go on with the file instead of stopping at them. A write that
+            // runs over the page's end into the image loses its header part only.
+            if (va >= HEADER_LO && va < IMAGE_LO) {
+                c.header_writes++;
+                const uint32_t in_header = IMAGE_LO - va;
+                if (n <= in_header) return;
+                va += in_header; b += in_header; n -= in_header;
+            }
             if (!readable(va, n)) throw std::runtime_error("write outside game memory");
             bool code = va < TEXT_HI && va + n > TEXT_LO;
             const uint8_t *at = static_cast<const uint8_t *>(G2H(va));
@@ -326,6 +338,9 @@ void apply_one(const std::string &mod, const std::string &file, const std::strin
         return;
     }
     c.files++;
+    if (c.header_writes > before.header_writes)
+        std::fprintf(stderr, "[hext] %s %s: %d write(s) to the exe header skipped (no effect once the game runs)\n",
+                     mod.c_str(), file.c_str(), c.header_writes - before.header_writes);
     if (!r.error.empty()) {
         c.errors++;
         done.state = "error";

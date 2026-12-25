@@ -86,7 +86,15 @@ int main(int argc, char **argv) {
         { "Test", "late.hext",          "t\nDelay=50\n33000030 = F9\n" },               // applied by the delayed worker
         // a UI mod's letter widths (0x99DDA8 + 0x4D, "m"): the built-in width fix (ff7_font_width.h) steps aside
         { "Test", "ui_widths.hext",     "t\nDelay=50\n99DDF5 = 09\n" },
+        // upstream 2.0.40 (#134): two section flags of the exe's header (unmapped here) after "+400000", then the file's own
+        // writes: skipped and counted, and everything after them applies
+        { "Test", "header.hext",        "t\n+400000\n21C = 20 00 00 E0\n244 = 40 00 00 C0\n59D010 = A1 A2\n59D014 = A3\n" },
+        // a write from the header page into the image: the image's part is written, and the file goes on
+        { "Test", "header_end.hext",    "t\n400FFE = 11 22 33 44\n99D018 = A4\n" },
+        { "Test", "below_header.hext",  "t\n3FFFFE = 11 22 33 44\n99D01C = A5\n" },     // no part of the exe: an error, as before
+        { "Test", "header_late.hext",   "t\nDelay=50\n40021C = 20 00 00 E0\n99D020 = A6\n" },
     };
+    CHECK(guest_mem_commit(0x00401000u, 0x00402000u) == 0);           // the start of .text
     // the width table as the game has filled it: m w M W are the stock 8 (the built-in fix would set them to 10)
     CHECK(guest_mem_commit(0x0099D000u, 0x0099E000u) == 0);
     for (uint32_t c : { 0x4Du, 0x57u, 0x2Du, 0x37u }) *G2HT(uint8_t, 0x99DDA8u + c) = 8;
@@ -108,6 +116,17 @@ int main(int argc, char **argv) {
 
     CHECK(row_of(status, "unparsable.hext").find("\terror\t") != std::string::npos);   // one bad line: logged, the others load
     CHECK(*G2HT(uint8_t, ARENA_LO + 0x21) == 0);
+    // the header writes (#134): state, data writes, code lifted, interpreted, without effect
+    CHECK(row_of(status, "header.hext").find("\tapplied\t2\t0\t0\t0") != std::string::npos);
+    CHECK(*G2HT(uint8_t, 0x99D010u) == 0xA1 && *G2HT(uint8_t, 0x99D011u) == 0xA2 && *G2HT(uint8_t, 0x99D014u) == 0xA3);
+    CHECK(slurp(logp).find("[hext] Test header.hext: 2 write(s) to the exe header skipped") != std::string::npos);
+    CHECK(row_of(status, "header_end.hext").find("\tapplied\t1\t0\t0\t1") != std::string::npos);
+    CHECK(*G2HT(uint8_t, 0x401000u) == 0x33 && *G2HT(uint8_t, 0x401001u) == 0x44 && *G2HT(uint8_t, 0x401002u) == 0);
+    CHECK(*G2HT(uint8_t, 0x99D018u) == 0xA4);
+    CHECK(slurp(logp).find("[hext] Test header_end.hext: 1 write(s) to the exe header skipped") != std::string::npos);
+    CHECK(slurp(logp).find("header_end.hext: code write 0x00401000 (2 bytes)") != std::string::npos);
+    CHECK(row_of(status, "below_header.hext").find("\terror\t0\t") != std::string::npos);
+    CHECK(*G2HT(uint8_t, 0x99D01Cu) == 0);
     CHECK(row_of(status, "late.hext").find("\tdelayed\t") != std::string::npos);
     CHECK(*G2HT(uint8_t, ARENA_LO + 0x30) == 0);                       // not yet: the delay is 50 ms
     // M3-R27: the delay (50 ms) ends before the first ff7_hext_frame: the file waits in the queue, the worker never
@@ -118,6 +137,8 @@ int main(int argc, char **argv) {
     ff7_hext_frame();                                   // the first frame
     CHECK(*G2HT(uint8_t, ARENA_LO + 0x30) == 0xF9);
     CHECK(row_of(slurp(dir + "/mods/hext_status.txt"), "late.hext").find("\tapplied\t") != std::string::npos);
+    CHECK(*G2HT(uint8_t, 0x99D020u) == 0xA6);
+    CHECK(slurp(logp).find("[hext] Test header_late.hext: 1 write(s) to the exe header skipped") != std::string::npos);
     // the first frame decided: a mod writes the width table, so the built-in fix stepped aside (m is the mod's 9; w M W stay 8)
     CHECK(*G2HT(uint8_t, 0x99DDA8u + 0x4D) == 9 && *G2HT(uint8_t, 0x99DDA8u + 0x57) == 8 && *G2HT(uint8_t, 0x99DDA8u + 0x2D) == 8);
     CHECK(slurp(logp).find("[font] letter widths m w M W left at the mods' values: 1 hext write(s) into the width table 0x99DDA8 (first: Test ui_widths.hext)") != std::string::npos);

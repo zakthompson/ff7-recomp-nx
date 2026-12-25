@@ -416,7 +416,18 @@ int main(int argc, char **argv) {
             0x5D, 0xC2, 0x04, 0x00 };                       /* pop ebp; ret 4 */
         static const uint8_t fn2[] = { 0x81, 0xC1, 0xE8, 0x03, 0x00, 0x00, 0xC3 };   /* add ecx, 1000; ret */
         static const uint8_t fn3[] = { 0xB9, 0x05, 0, 0, 0, 0xE2, 0xFE, 0xE9, 0, 0, 0, 0 };   /* mov ecx,5; loop $; jmp NATIVE2 */
+        /* upstream 2.0.40 (#134): patch code that pops its return address, pushes more and returns with push + ret */
+        static const uint8_t fn4[] = {
+            0xE8, 0, 0, 0, 0,                               /* call FN5 */
+            0x59, 0x83, 0xC1, 0x01, 0xC3 };                 /* pop ecx (what FN5 left); add ecx, 1; ret */
+        static const uint8_t fn5[] = { 0x5B, 0x6A, 0x29, 0x53, 0xC3 };   /* pop ebx; push 41; push ebx; ret */
+        /* ... and one that pops it and leaves through the activation's own return slot, which holds that address */
+        static const uint8_t fn6[] = {
+            0xE8, 0, 0, 0, 0,                               /* call FN7 */
+            0xB9, 0x0D, 0, 0, 0, 0xC3 };                    /* mov ecx, 13; ret */
+        static const uint8_t fn7[] = { 0x5B, 0xB9, 0x09, 0, 0, 0, 0xC3 };   /* pop ebx; mov ecx, 9; ret */
         const uint32_t F1 = 0x01001000u, F2 = 0x01001100u, F3 = 0x01001200u;
+        const uint32_t F4 = 0x01001300u, F5 = 0x01001400u, F6 = 0x01001500u, F7 = 0x01001600u;
         memcpy(G2H_RAW(F1), fn1, sizeof fn1);
         memcpy(G2H_RAW(F2), fn2, sizeof fn2);
         memcpy(G2H_RAW(F3), fn3, sizeof fn3);
@@ -424,6 +435,13 @@ int main(int argc, char **argv) {
         memcpy(G2H_RAW(F1 + 14), &r1, 4);
         memcpy(G2H_RAW(F1 + 19), &r2, 4);
         memcpy(G2H_RAW(F3 + 8), &r3, 4);
+        memcpy(G2H_RAW(F4), fn4, sizeof fn4);
+        memcpy(G2H_RAW(F5), fn5, sizeof fn5);
+        memcpy(G2H_RAW(F6), fn6, sizeof fn6);
+        memcpy(G2H_RAW(F7), fn7, sizeof fn7);
+        uint32_t r4 = F5 - (F4 + 5), r6 = F7 - (F6 + 5);
+        memcpy(G2H_RAW(F4 + 1), &r4, 4);
+        memcpy(G2H_RAW(F6 + 1), &r6, 4);
         int ok = 1;
         if (setjmp(x86_interp_test_jmp)) { printf("control flow: interpreter refused: %s\n", x86_interp_test_why); ok = 0; }
         else {
@@ -438,6 +456,16 @@ int main(int argc, char **argv) {
             ff7_interp_run(F3);
             if (g_eax != 42 || g_ecx != 0 || g_esp != 0x02FF0000u) {
                 printf("tail jump FAIL: eax %u ecx %u esp %08X\n", g_eax, g_ecx, g_esp); ok = 0;
+            }
+            g_esp = 0x02FF0000u - 4; MEM32(g_esp) = RECOMP_RETADDR; g_ecx = 0;
+            ff7_interp_run(F4);
+            if (g_ecx != 42 || g_ebx != F4 + 5 || g_esp != 0x02FF0000u) {
+                printf("push + ret FAIL: ecx %u (42) ebx %08X esp %08X (02FF0000)\n", g_ecx, g_ebx, g_esp); ok = 0;
+            }
+            g_esp = 0x02FF0000u - 4; MEM32(g_esp) = F6 + 5; g_ecx = 0;
+            ff7_interp_run(F6);
+            if (g_ecx != 9 || g_esp != 0x02FF0000u) {
+                printf("own return FAIL: ecx %u (9) esp %08X (02FF0000)\n", g_ecx, g_esp); ok = 0;
             }
         }
         { static snap_t tmp; collect_pages(&tmp); }
