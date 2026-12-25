@@ -35,6 +35,19 @@ int g_level;   // 0 off, 1 light, 2 strong
 
 constexpr uint32_t k_shown_hp = 0x9A8B14 + 0x38, k_shown_stride = 0x44;
 int g_prev_hp[10];
+
+// The shown HP of actor i. The record keeps 16 bits of it, so an enemy with more than 65535 HP
+// (Emerald and Ruby Weapon, New Threat's bosses) shows it wrapped: Bizarro Sephiroth's 88000 read
+// 22464 (GitHub #142). Its HP in the battle context is whole, and the two are only a few hits
+// apart: the shown one is the value with those 16 bits that lies just above it (damage waiting
+// for its number), or just below when a heal is waiting (9999 at most).
+int shown_hp(int i, int hp, int max) {
+    const int low = *gva_ptr<const uint16_t>(k_shown_hp + k_shown_stride * i);
+    if (max <= 0xFFFF) return low;
+    const int above = (low - hp) & 0xFFFF;
+    const int v = hp + (above >= 0x10000 - 9999 && hp - (0x10000 - above) >= 0 ? above - 0x10000 : above);
+    return v > max ? hp : v;
+}
 bool g_number[60];              // display_battle_damage in that effect60 slot last frame
 int g_credit[10];               // damage already played from its number, not yet shown
 clk::time_point g_credit_at[10];
@@ -113,9 +126,9 @@ void battle_frame(clk::time_point now, bool settling) {
     battle_ai_context *bc = ff7_externals.battle_context;
     int shown[10], cur[10], max[10];
     for (int i = 0; i < 10; i++) {
-        shown[i] = *gva_ptr<const uint16_t>(k_shown_hp + k_shown_stride * i);
         cur[i] = bc->actor_vars[i].currentHP;
         max[i] = i == 3 ? 0 : bc->actor_vars[i].maxHP;   // 0: no actor
+        shown[i] = shown_hp(i, cur[i], max[i]);
     }
 
     // A damage number coming up (FFNx's effect60 queue gets display_battle_damage, field_E the

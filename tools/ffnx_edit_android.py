@@ -635,6 +635,11 @@ EDITS = [
      'void Renderer::prepareFramebuffer()\n{\n'),
     ('renderer.cpp', 'internalState.bIsHDR ? bgfx::TextureFormat::RGB10A2 : bgfx::TextureFormat::RGBA16',
      'ff7r_color_format(internalState.bIsHDR)', 'all'),
+    # A copy of the screen is clamped at its edges only for the battle swirl (FFNx 1e9814d1 did it
+    # for every one): Neo Bahamut's rising ground repeats its copy of the floor, and clamped it was
+    # nothing but streaks (GitHub #144).
+    ('renderer.cpp', 'if (internalState.bIsMovie || internalState.bIsFBTexture) flags |=',
+     'if (internalState.bIsMovie || (internalState.bIsFBTexture && (ff8 || getmode()->driver_mode == MODE_SWIRL))) flags |='),
     ('renderer.cpp', 'bgfx::TextureFormat::D32F,\n', 'ff7r_depth_format(),\n', 'all'),
     # GitHub #47: the game's own textures (converted from its paletted TEX files) are BGRA8
     # with the sRGB flag. OpenGL ES's BGRA8 (EXT_texture_format_BGRA8888) has no sRGB form, so

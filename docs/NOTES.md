@@ -1443,3 +1443,14 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
 - A state saved in such a frozen battle stays frozen (it holds the bit).
 - Switch fork: where a mod changed that call, the mod's stays and the clock is let go outside battles (field, world map,
   title; one line at the start says so). Upstream leaves it held there. `run_headless_mac.sh --m3 worldmap_clock`.
+
+## 2026-12-16: 2.0.53 -- enemies above 65535 HP (#142), Neo Bahamut's ground (#144)
+- #142: the shown HP (0x9A8B14 + 0x44 i, +0x38) has 16 bits: 88000 read 22464 (Emerald and Ruby Weapon too). shown_hp() in
+  rumble.cpp takes the value with those bits nearest above the battle context's HP (damage waiting for its number), or up to
+  9999 below it (a heal). In the Switch fork, which has no second screen, only the rumble reads it: a hit on such an enemy
+  was felt late or not at all.
+- #144: FFNx 1e9814d1 (the battle swirl, in 1.25.0 and later) clamps every copy of the screen (bIsFBTexture) at its edges.
+  Neo Bahamut copies the floor ("[Neo] begin scan ground", 0x48E3F6) and repeats it over the rising rock: clamped, streaks.
+  Clamped only in MODE_SWIRL now (an ffnx_edit_android.py edit). Worth reporting upstream.
+- Thor: the summon before (OpenGL ES and Vulkan) and after (OpenGL ES) from one save state; the swirl unchanged.
+- Seen, not touched: the middle of Neo Bahamut's rock is missing for about a second as the camera draws back (geometry).
