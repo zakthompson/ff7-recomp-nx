@@ -138,6 +138,11 @@ std::string LauncherSettings::get_text(const char *key) const {
     return it == impl_->doc.end() || it->is_string() ? get_string(key) : it->dump();
 }
 
+std::string LauncherSettings::get_json(const char *key) const {
+    auto it = impl_->doc.find(key);
+    return it == impl_->doc.end() ? "" : it->dump();
+}
+
 bool LauncherSettings::has(const char *key) const { return impl_->doc.contains(key); }
 void LauncherSettings::set_int(const char *key, int v) { impl_->doc[key] = v; }
 void LauncherSettings::set_bool(const char *key, bool v) { impl_->doc[key] = v; }

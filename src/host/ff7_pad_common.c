@@ -84,6 +84,12 @@ unsigned short ff7_pad_menu_buttons(void) {
     return b;
 }
 
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 // Hotkeys (ff7_hotkeys.h), under the same lock. g_hk_on: there is one.
 static ff7_hk_pad g_hk;
 static atomic_int g_hk_on;
@@ -96,22 +102,17 @@ void ff7_pad_set_hotkeys(unsigned short buttons) {
     atomic_store(&g_hk_on, buttons != 0);
 }
 unsigned short ff7_pad_take_hotkeys(void) {
+    unsigned short late;
     pthread_mutex_lock(&g_cap_lock);
-    const unsigned short b = g_hk.pressed;
-    g_hk.pressed = 0;
+    const unsigned short b = ff7_hk_take(&g_hk, now_ms(), &late);
     pthread_mutex_unlock(&g_cap_lock);
+    if (late) fprintf(stderr, "[hotkeys] a click (0x%04X) waited over %d ms for the game: dropped\n", late, FF7_HK_LATE_MS);
     return b;
 }
 void ff7_pad_hotkeys_rest(void) {
     pthread_mutex_lock(&g_cap_lock);
     ff7_hk_rest(&g_hk);
     pthread_mutex_unlock(&g_cap_lock);
-}
-
-static long long now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 void ff7_pad_finish(ff7_pad_state *out, int index) {

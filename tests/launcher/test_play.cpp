@@ -179,6 +179,11 @@ TEST(play_hotkeys_damaged) {
     CHECK_EQ(hk_lines("hotkey_slow"), 1);
     CHECK_EQ(hk_lines("hotkey_load"), 1);
     CHECK_EQ(hk_lines("hotkey_battles"), 0);
+    CHECK_EQ(hk_lines("hotkey_notes = '\"maybe\"'"), 1);   // ... the notes are on then
+    CHECK(!has(hk_text(f), "hotkey_notes"));
+    f.s.set_string("hotkey_notes", "false");   // text, not the switch's false
+    CHECK(f.play());
+    CHECK_EQ(hk_lines("hotkey_notes = '\"false\"'"), 1);
     settings_set(f.s, hk_row("hotkey_load"), "r3");   // chosen on the page: now it has the button
     CHECK_EQ(settings_value(f.s, hk_row("hotkey_battles")), "off");
     CHECK_EQ(settings_value(f.s, hk_row("hotkey_load")), "r3");
@@ -378,7 +383,8 @@ TEST(quick_launch_row) {
     CHECK_EQ(r - &settings_rows()[0], settings_row("quickboot") - &settings_rows()[0] + 1);
 }
 
-// The group stands with the controller's settings; every row says what a stick with a hotkey no longer does, or what it loads or saves
+// The group stands with the controller's settings; every action's row says that its stick does nothing else, the first one what that was;
+// saving and loading say which slot
 TEST(settings_hotkeys_rows) {
     const std::vector<SettingsRow> &all = settings_rows();
     const SettingsRow *first = &hk_row("hotkey_speed");
@@ -389,9 +395,10 @@ TEST(settings_hotkeys_rows) {
         CHECK_EQ(std::string(first[i].title), titles[i]);
         CHECK(std::strlen(first[i].detail) > 0);
         if (i < 7) CHECK_EQ(values(first[i]), (std::vector<std::string>{"off", "l3", "r3"}));
+        if (i < 7) CHECK(has(first[i].detail, "nothing else in the game"));
     }
     CHECK(first + 8 <= &all.back() && std::string(first[8].section) != "Hotkeys");
-    CHECK(has(first->detail, "nothing else in the game"));
+    CHECK(has(first->detail, "L3 no longer starts the L3 shortcuts") && has(first->detail, "R3 no longer resets the camera"));
     for (int i : {5, 6}) CHECK(has(first[i].detail, "current slot"));
 }
 

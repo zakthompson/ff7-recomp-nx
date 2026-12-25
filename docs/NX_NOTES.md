@@ -2577,13 +2577,18 @@ and "Hotkey notes". Upstream takes any button of a handheld or keyboard; a Switc
   FFNx read (L3: no shortcut mode; R3: no camera reset). It counts on the read in which the button goes down, once, however often the pad
   is read in a frame; the game thread takes it in `ff7_quickmenu_frame`. No click: while the quick menu has the pad or waits for the
   buttons to be let go; what is down at the first read of the game, after a loaded state, after a park (sleep, HOME), and after a second
-  without a read. So a click made during a long loading stop and held to its end does nothing. Without a hotkey `ff7_pad_finish` asks one flag.
+  without a read. So a click made during a long loading stop and held to its end does nothing. A stick bounces: a new click needs the
+  button up in every read for 50 ms (from the first read that found it up to the last, so one read that catches a bounce proves nothing, also at
+  15 frames a second). A click that waited over 0.5 s to be taken is dropped with a line: clicks are taken where the game calls its frame limiter,
+  and the game over screen (loop 0x4064D7) and the change of discs (0x4047F6) never do; at a change of modes a frame or two pass without
+  it. All these times are wall clock, whatever the speed. Without a hotkey `ff7_pad_finish` asks one flag.
 - **The button map** (config/buttons.txt) has no stick clicks, so L3 is always the left stick, on every controller.
 - **The quick menu's combo** (`FF7_QUICKMENU_COMBO`) keeps its buttons: a hotkey on one of them is off, one line says so.
 - **What it does** is what the quick menu's line does, through the same functions (slow motion: `ff7_boosters_command(6)`, which the menu has no
   line for). States: the current slot, the one the menu's picker starts on. In the menu a load takes a row, a slot and an OK, so it cannot
   happen by accident; upstream's hotkey loads at once. Here the first click asks (with the slot's place and time) and a second one within
-  3 s loads. The question goes by itself, with another hotkey, the quick menu, another slot or another note on that line. An empty slot
+  3 s loads. A click in the first 0.4 s is no answer and changes nothing. The question goes by itself, with another hotkey, the quick menu,
+  another slot or another note on that line. An empty slot
   is not asked about. A save goes at once, as Minus+L does; the state it replaces stays beside it as `slotNN.ff7s.bak`.
 - **Notes** are the boosters' and the save states' own, on FFNx's popup line. "Hotkey notes" off hides them for hotkeys only; refusals, errors
   and the question before a load are always shown.

@@ -47,25 +47,50 @@ static inline void ff7_hk_resolve(const char *const text[FF7_HK_N], unsigned sho
     }
 }
 
-/* The clicks, on every read of pad 0. A click counts on the read in which the button goes down, once. */
+/* The clicks, on every read of pad 0. A click counts on the read in which the button goes down, once. All times are wall clock (ms). */
 typedef struct ff7_hk_pad {
     unsigned short buttons;   /* those with a hotkey: hidden from the game */
     unsigned short down;      /* of them, down at the last read */
     unsigned short pressed;   /* clicks nobody has taken yet */
     int reading;              /* 0: the next read is the first (the start, a loaded state, back from sleep or HOME) */
     long long at_ms;          /* when the last read was */
+    long long up_ms[2], pressed_ms[2];   /* L3, R3: up at every read since then; when the click was */
 } ff7_hk_pad;
 /* The pad was not read for this long: the console slept, or the game was loading. What is down then went down unseen. */
 #define FF7_HK_GAP_MS 1000
+/* A stick bounces: only one that was seen up for this long goes down for a new click. The time is from the first read that found it up to
+ * the last one, so a bounce that a single read happens to catch counts for nothing, however far apart the reads are. */
+#define FF7_HK_UP_MS 50
+/* A click nobody took for this long (frames that do not pass the game's limiter) is dropped: it would act out of nowhere. */
+#define FF7_HK_LATE_MS 500
 
 /* What is left for the game of `buttons`. masked: the quick menu has the pad. */
 static inline unsigned short ff7_hk_step(ff7_hk_pad *p, unsigned short buttons, int masked, long long now_ms) {
-    const unsigned short b = (unsigned short)(buttons & p->buttons);
-    if (!masked && p->reading && now_ms - p->at_ms <= FF7_HK_GAP_MS) p->pressed |= (unsigned short)(b & ~p->down);
-    p->down = b;
+    const int first = !p->reading || now_ms - p->at_ms > FF7_HK_GAP_MS;
+    for (int i = 0; i < 2; i++) {
+        const unsigned short b = (unsigned short)(p->buttons & (i ? FF7_HK_R3 : FF7_HK_L3)), was = (unsigned short)(p->down & b);
+        if (buttons & b) {
+            if (!first && !masked && !was && p->at_ms - p->up_ms[i] >= FF7_HK_UP_MS) {
+                p->pressed |= b;
+                p->pressed_ms[i] = now_ms;
+            }
+        } else if (first || was) {
+            p->up_ms[i] = now_ms;
+        }
+    }
+    p->down = (unsigned short)(buttons & p->buttons);
     p->reading = 1;
     p->at_ms = now_ms;
     return (unsigned short)(buttons & ~p->buttons);
+}
+/* The clicks since the last call; *late: those dropped for their age. */
+static inline unsigned short ff7_hk_take(ff7_hk_pad *p, long long now_ms, unsigned short *late) {
+    const unsigned short b = p->pressed;
+    *late = 0;
+    for (int i = 0; i < 2; i++)
+        if (now_ms - p->pressed_ms[i] > FF7_HK_LATE_MS) *late |= (unsigned short)(b & (i ? FF7_HK_R3 : FF7_HK_L3));
+    p->pressed = 0;
+    return (unsigned short)(b & ~*late);
 }
 static inline void ff7_hk_rest(ff7_hk_pad *p) { p->reading = 0; p->pressed = 0; }
 #endif

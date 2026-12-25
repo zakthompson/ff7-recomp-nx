@@ -3,13 +3,14 @@
 //
 // A click does what the quick menu's line does, at once, but for one: "Load state" would throw away what was played since the last
 // save, and in the quick menu it takes a slot and an OK. Here the first click asks, and only a second one within ASK_MS loads the
-// slot that was asked about. Anything else that happens meanwhile ends the question: another hotkey, the quick menu, a loaded state.
+// slot that was asked about. A click before READ_MS is no answer (nobody has read the question yet): it changes nothing. Anything else
+// that happens meanwhile ends the question: another hotkey, the quick menu, a loaded state.
 #pragma once
 #include "ff7_hotkeys.h"
 
 namespace ff7hk {
 
-constexpr long long ASK_MS = 3000;
+constexpr long long ASK_MS = 3000, READ_MS = 400;   // wall clock, from the frame after the click, when the question is on the screen
 
 struct Targets {
     void (*run)(int action, int slot);   // the action; slot: the one to save or load, else 0
@@ -28,6 +29,7 @@ public:
     void frame(unsigned short pressed, bool menu_open, unsigned loads, long long now_ms) {
         const bool other = menu_open || loads != loads_;
         loads_ = loads;
+        if (asked_ && new_) { new_ = false; asked_ms_ = now_ms; }
         if (asked_ && (other || now_ms - asked_ms_ > ASK_MS)) end();
         if (other) return;
         for (int a = 0; a < FF7_HK_N; a++) if (pressed & button[a]) act(a, now_ms);
@@ -39,10 +41,12 @@ private:
     void act(int a, long long now_ms) {
         const int slot = a == FF7_HK_SAVE || a == FF7_HK_LOAD ? t_.current_slot() : 0;
         const bool yes = a == FF7_HK_LOAD && asked_ == slot;
+        if (yes && now_ms - asked_ms_ < READ_MS) return;
         if (asked_) end();
         if (a == FF7_HK_LOAD && !yes && t_.slot_filled(slot)) {
             asked_ = slot;
             asked_ms_ = now_ms;
+            new_ = true;
             t_.ask(slot);
             return;
         }
@@ -53,6 +57,7 @@ private:
     Targets t_;
     unsigned loads_ = 0;
     int asked_ = 0;              // the slot of the question, 0: none
+    bool new_ = false;           // asked in the last frame
     long long asked_ms_ = 0;
 };
 

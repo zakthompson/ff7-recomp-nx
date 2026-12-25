@@ -117,20 +117,22 @@ std::vector<SettingsRow> *build(Console c) {
     r->push_back({"Controller", "rumble", "Rumble", "", 'c',   // :2269-2272
                   ints({{0, "No rumble"}, {1, "Light rumble"}, {2, "Strong rumble"}})});
     // Hotkeys (upstream 2.0.57, #149; LauncherActivity.fillHotkeys): the Java asks for any button of a handheld; here the two a
-    // player can spare. Auto battle: NX. What a stick with a hotkey no longer does stands once, in the first row.
+    // player can spare. Auto battle: NX. The page has no text for a group, so every row says that its stick loses its usual job, and
+    // the first one what that is.
     const Choices sticks = {{"off", "Off"}, {"l3", "Press left stick (L3)"}, {"r3", "Press right stick (R3)"}};
-    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_SPEED), "Speed",
-                  "Press a stick to change the speed, in the steps of Speed button. Each stick can have one hotkey, and then does "
-                  "nothing else in the game when you press it: L3 no longer starts the L3 shortcuts, R3 no longer resets the camera.",
-                  'c', sticks});
-    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_SLOW), "Slow motion", "Half speed, then quarter speed, then normal.", 'c', sticks});
-    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_BATTLES), "Random battles", "Turns random battles off and on.", 'c', sticks});
-    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_ENHANCE), "Battle enhancement", "Turns full HP, MP and Limit on and off.", 'c', sticks});
-    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_AUTO), "Auto battle", "The party attacks by itself, until you press it again.", 'c', sticks});
-    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_SAVE), "Save state",
-                  "Saves to the current slot, the one the quick menu starts on, over what is in it.", 'c', sticks});
-    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_LOAD), "Load state",
-                  "Loads the current slot, the one the quick menu starts on. Press twice: the first press only asks.", 'c', sticks});
+    const auto hotkey = [&](int action, const char *title, const char *does, const char *more = "") {
+        r->push_back({"Hotkeys", ff7_hk_key(action), title,
+                      keep(std::string(does) + " The stick then does nothing else in the game" + more + "."), 'c', sticks});
+    };
+    hotkey(FF7_HK_SPEED, "Speed", "Changes the speed, in the steps of Speed button. Each stick can have one hotkey.",
+           ": L3 no longer starts the L3 shortcuts, R3 no longer resets the camera");
+    hotkey(FF7_HK_SLOW, "Slow motion", "Half speed, then quarter speed, then normal.");
+    hotkey(FF7_HK_BATTLES, "Random battles", "Turns random battles off and on.");
+    hotkey(FF7_HK_ENHANCE, "Battle enhancement", "Turns full HP, MP and Limit on and off.");
+    hotkey(FF7_HK_AUTO, "Auto battle", "The party attacks by itself, until you press it again.");
+    hotkey(FF7_HK_SAVE, "Save state", "Saves to the current slot, the one the quick menu starts on, over what is in it.");
+    hotkey(FF7_HK_LOAD, "Load state",
+           "Loads the current slot, the one the quick menu starts on. The first press asks, a second one loads.");
     r->push_back({"Hotkeys", "hotkey_notes", "Hotkey notes", "Shows on the screen what a hotkey did.", 't', {}});
     r->push_back({"Start", "quickboot", "Start", "Any button stops the automatic start.", 'c',   // :2290-2296
                   {{"", "Normal"}, {"newgame", "Straight into a new game"}, {"continue", "Continue straight away"},

@@ -29,6 +29,7 @@ public:
     bool get_bool(const char *key) const;
     std::string get_string(const char *key) const;
     std::string get_text(const char *key) const;   // a string setting as the file has it: a value of another kind as its JSON
+    std::string get_json(const char *key) const;   // the value as the file has it, "" when absent
     bool has(const char *key) const;
     void set_int(const char *key, int v);
     void set_bool(const char *key, bool v);

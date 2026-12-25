@@ -2001,6 +2001,14 @@ int hk_bad(const char *what) {
     if (ff7_test_hand) au_hand(0);
     return -1;
 }
+// A worn stick: up and down again between two reads, for the first 100 ms after it was pressed or let go.
+bool hk_bounce(unsigned short to, unsigned short from, long long t) {
+    if (t >= 100) return true;
+    au_hand(from);
+    const bool seen = au_read() != 0;
+    au_hand(to);
+    return !au_read() && !seen;
+}
 // One click, held for 1 s: neither the game nor FFNx may see it. 1 when it is over, and `ok` said yes all the while from 300 ms on.
 int hk_click(unsigned short b, bool (*ok)()) {
     const long long t = now_ms() - g_au_t;
@@ -2013,7 +2021,7 @@ int hk_click(unsigned short b, bool (*ok)()) {
         au_phase(1);
         return 0;
     case 1:
-        if (au_read() & b) return hk_bad("the game reads the click");
+        if (!hk_bounce(b, 0, t) || (au_read() & b)) return hk_bad("the game reads the click");
         if (t < 300) return 0;
         if (!ok()) return hk_bad("the click did not do it, or did it twice");
         if (t < 1000) return 0;
@@ -2021,6 +2029,7 @@ int hk_click(unsigned short b, bool (*ok)()) {
         au_phase(2);
         return 0;
     default:
+        if (!hk_bounce(0, b, t)) return hk_bad("the game reads the click's end");
         if (t < 300) return 0;
         if (!std::strncmp(popup_msg, "Waiting for shortcut", 20)) return hk_bad("FFNx's shortcut mode saw the click");
         return ok() ? au_done() : hk_bad("the release did something");
@@ -2036,11 +2045,15 @@ int hk_speed_on() {
 }
 int hk_speed_off() { return hk_click(HK_L3, [] { return ff7_booster_speed_x() == 1.0; }); }
 int hk_save() { return hk_click(HK_R3, [] { return log_has_since("savestate: Saving state", g_hk_mark); }); }
+// After a change of the hotkeys the sticks must be seen up for a while before a click counts, as at the game's start.
+int hk_settled() {
+    if (!g_au_t) { ff7_hotkeys_apply(); g_au_t = now_ms(); }
+    return now_ms() - g_au_t < 300 ? 0 : au_done();
+}
 int hk_others() {   // other hotkeys; the savemap changed, so that the load can be seen
     for (const char *k : {"hotkey_speed", "hotkey_save", "hotkey_battles"}) ff7_hotkeys_setting(k, "off");
     ff7_hotkeys_setting("hotkey_auto", "l3");
     ff7_hotkeys_setting("hotkey_load", "r3");
-    ff7_hotkeys_apply();
     ff7_externals.savemap->gil += 1234;
     g_hk_loads = ff7_savestate_loads_applied();
     return 1;
@@ -2073,9 +2086,13 @@ int hk_load() {   // the second click, held until 1 s after the load: it loads o
         return au_done();
     }
 }
+int hk_to_slow() {
+    ff7_hotkeys_setting("hotkey_auto", "off");
+    ff7_hotkeys_setting("hotkey_slow", "l3");
+    ff7_hotkeys_setting("hotkey_notes", "off");
+    return 1;
+}
 int hk_quiet() {   // "Hotkey notes" off: slow motion, and nothing on the screen
-    static bool set;
-    if (!set) { set = true; ff7_hotkeys_setting("hotkey_auto", "off"); ff7_hotkeys_setting("hotkey_slow", "l3"); ff7_hotkeys_setting("hotkey_notes", "off"); ff7_hotkeys_apply(); return 0; }
     return hk_click(HK_L3, [] { return ff7_booster_slow() == 50 && !get_popup_time(); });
 }
 int hk_none() {   // no hotkey: both sticks are the game's again, and L3 starts FFNx's shortcut mode
@@ -2102,12 +2119,13 @@ const Step HOTKEYS[] = {
     {Op::call, 0, CALL_MS, hk_speed_off, nullptr},
     {Op::call, 0, CALL_MS, hk_save, nullptr},
     {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
-    {Op::call, 0, CALL_MS, hk_others, nullptr},
+    {Op::call, 0, CALL_MS, hk_others, nullptr}, {Op::call, 0, CALL_MS, hk_settled, nullptr},
     {Op::call, 0, CALL_MS, hk_auto, nullptr},
     {Op::call, 0, CALL_MS, hk_ask, nullptr},
     {Op::call, 0, 2 * CALL_MS, hk_ask_over, nullptr},
     {Op::call, 0, SS_LOAD_MS, hk_load, nullptr},
     {Op::call, 0, CALL_MS, ss_loaded_same, nullptr},
+    {Op::call, 0, CALL_MS, hk_to_slow, nullptr}, {Op::call, 0, CALL_MS, hk_settled, nullptr},
     {Op::call, 0, CALL_MS, hk_quiet, nullptr},
     {Op::call, 0, CALL_MS, hk_none, nullptr},
     {Op::exit, 0, 0, nullptr, nullptr},

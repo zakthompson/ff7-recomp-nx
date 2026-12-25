@@ -388,6 +388,8 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     b.catch_up = s.get_bool("catch_up");   // :3690 (upstream c8202c6, #124)
     hotkeys(s, b.hotkeys, true);   // upstream 2.0.57 (#149)
     b.hotkey_notes = s.get_bool("hotkey_notes");
+    if (const std::string v = s.get_json("hotkey_notes"); !v.empty() && v != "true" && v != "false")
+        log("launcher: setting hotkey_notes = '%s' not understood (true or false): on", v.c_str());
     if (!install.write_boosters(b, err)) return false;
     step("env");
     if (!write_launcher_env(p, fps, s.get_string("pad_layout") == "xbox", s.get_bool("debug_mode"), err)) return false;
