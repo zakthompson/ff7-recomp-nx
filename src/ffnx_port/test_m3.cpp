@@ -290,6 +290,35 @@ int ss_ffnx_files_refused() {
     return 1;
 }
 
+// The battle camera's record (the formation's view and the player's part of it): one that is cut short, or holds no number, refuses
+// the state; an older build's, which had the flags alone, is taken for what it is.
+int g_cam_case;
+int edit_camera(const char *hook, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
+    if (std::strcmp(hook, "ffnx-battle-camera")) return 0;
+    std::vector<uint8_t> v(in, in + n);
+    if (n < 24) v.resize(56, 0);                                   // a build whose record is still the older one
+    if (g_cam_case == 0) v.resize(v.size() - 4);
+    else if (g_cam_case == 1) std::memset(v.data() + 20, 0xFF, 4);   // not a number
+    else v.resize(16);
+    *out = static_cast<uint8_t *>(std::malloc(v.size()));
+    if (!*out) return 0;
+    std::memcpy(*out, v.data(), v.size());
+    *out_n = v.size();
+    return 1;
+}
+int ss_camera_refused() {
+    for (g_cam_case = 0; g_cam_case < 3; g_cam_case++) {
+        unsigned commits = 0;
+        const char *why = nullptr;
+        const int rc = ff7_savestate_test_validate(SS_SLOT, edit_camera, &commits, &why);
+        std::fprintf(stderr, "[m3-test] savestate_camera: %s: rc %d (%s), %u guest commit(s)\n",
+                     g_cam_case == 0 ? "cut short" : g_cam_case == 1 ? "no number" : "an older build's", rc, why ? why : "accepted", commits);
+        if (g_cam_case < 2 ? rc != -1 || commits || !why || !std::strstr(why, "the battle camera") : rc != 0) return -1;
+    }
+    std::fprintf(stderr, "[m3-test] savestate_camera_refused passed\n");
+    return 1;
+}
+
 // ---- M3-R23: the cross-launch gap, measured ----
 // "[shims] made N": how many host functions the run has made at a point of the game. A state lists every function
 // its run had made; a later launch refuses it until it has made them all (M3-R19), so N at the save against N at the
@@ -382,6 +411,11 @@ int ss_refused_language() {
         return -1;
     }
     return 0;
+}
+// tools/run_headless_mac.sh --m3 savestate_mod: a state from before a mod whose code a state would take away is refused.
+int ss_refused_mod() {
+    if (g_ss_result) { std::fprintf(stderr, "[m3-test] savestate_mod_refused: the state was loaded over the mod's code\n"); return -1; }
+    return log_has("Cannot load the state: ") ? 1 : 0;
 }
 // A field transition through the field's first gateway: the MAPJUMP opcode's first phase (0x6131C4) written into the
 // field object at *0xCBF9D8 (+1 = 1, +0x26 = 0, +2 = the field id, +4/+6 = x/y, +0x22 = the triangle, +0x24 = the
@@ -617,6 +651,7 @@ const Step SAVESTATE[] = {
     {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
     {Op::call, 0, CALL_MS, ss_unknown_shim_key_refused, nullptr},
     {Op::call, 0, CALL_MS, ss_ffnx_files_refused, nullptr},
+    {Op::call, 0, CALL_MS, ss_camera_refused, nullptr},
     {Op::press, PAD_WALK, 2000, nullptr, nullptr},
     {Op::call, 0, CALL_MS, ss_load, nullptr},
     {Op::call, 0, SS_LOAD_MS, ss_loaded_same, nullptr},
@@ -670,6 +705,15 @@ const Step SAVESTATE_LANG_REFUSED[] = {
     {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
     {Op::expect_log, 0, 0, nullptr, "quickboot: resume the save state"},
     {Op::call, 0, SS_LOAD_MS, ss_refused_language, nullptr},
+    {Op::call, 0, CALL_MS, jump_settle, nullptr},
+    {Op::call, 0, CALL_MS, jump_gateway, nullptr},
+    {Op::call, 0, 60000, jump_arrived, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+const Step SAVESTATE_MOD_REFUSED[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::expect_log, 0, 0, nullptr, "quickboot: resume the save state"},
+    {Op::call, 0, SS_LOAD_MS, ss_refused_mod, nullptr},
     {Op::call, 0, CALL_MS, jump_settle, nullptr},
     {Op::call, 0, CALL_MS, jump_gateway, nullptr},
     {Op::call, 0, 60000, jump_arrived, nullptr},
@@ -1506,11 +1550,26 @@ const Step WORLDMAP_CLOCK[] = {
 
 // ---- the battle camera after a load (upstream 2.0.64) ----
 // tools/run_headless_mac.sh --m3 worldmap_camera, with worldmap's save, a pair in one run directory: run 1 holds the clock of a
-// random battle (nobody acts, the camera rests), notes the camera and saves slot 1; run 2, a fresh start with its memory elsewhere,
-// loads it on the world map: the camera must rest where it did. FFNx's free camera must be on (enable_analogue_controls).
+// random battle (nobody acts, the camera rests), notes the formation's own view, turns the camera and moves it closer with the right
+// stick and a trigger, and saves slot 1; run 2, a fresh start with its memory elsewhere, loads it on the world map: the camera must
+// rest where it did, and R3 must bring it back to the formation's own view. FFNx's free camera must be on (enable_analogue_controls).
 struct CamView { int16_t at[3], to[3]; };
-CamView g_cam_saved;
+struct CamRecord { CamView now, own; } g_cam_saved;   // at the save, and before the player turned it
+CamView g_cam_own;
 bool g_cam_have;
+extern "C" void ff7_test_hand(const ff7_pad_state *st) __attribute__((weak));   // src/host/ff7_headless_main.c
+int cam_hand(short rx, unsigned char trigger, unsigned short buttons, long long ms) {   // the player's hand on the pad for ms
+    static long long t0;
+    if (!ff7_test_hand) { std::fprintf(stderr, "[m3-test] battle camera: this runner has no hand for the pad\n"); return -1; }
+    ff7_pad_state st;
+    std::memset(&st, 0, sizeof st);
+    const bool over = t0 && now_ms() - t0 >= ms;
+    if (!t0) t0 = now_ms();
+    if (over) t0 = 0;
+    else { st.rx = rx; st.right_trigger = trigger; st.buttons = buttons; }
+    ff7_test_hand(&st);
+    return over;
+}
 CamView cam_now() {
     const vector3<short> &p = *ff7_externals.g_battle_camera_position, &f = *ff7_externals.g_battle_camera_focal_point;
     return {{p.x, p.y, p.z}, {f.x, f.y, f.z}};
@@ -1523,7 +1582,7 @@ bool cam_near(const CamView &a, const CamView &b) {
 void cam_say(const char *what, const CamView &v) {
     std::fprintf(stderr, "[m3-test] battle camera %s: at (%d, %d, %d), looking at (%d, %d, %d)\n", what, v.at[0], v.at[1], v.at[2], v.to[0], v.to[1], v.to[2]);
 }
-int cam_save(void *, ff7_ss_writer put, void *buf) { const CamView v = cam_now(); return put(buf, &v, sizeof v); }
+int cam_save(void *, ff7_ss_writer put, void *buf) { const CamRecord v = {cam_now(), g_cam_own}; return put(buf, &v, sizeof v); }
 void cam_restore(void *, const void *d, size_t n) { g_cam_have = n == sizeof g_cam_saved; if (g_cam_have) std::memcpy(&g_cam_saved, d, n); }
 const ff7_savestate_hook g_cam_hook = {"m3-test-camera", nullptr, cam_save, nullptr, cam_restore, nullptr};
 int cam_rests() {   // the clock held, the camera the same for 3 s
@@ -1537,10 +1596,19 @@ int cam_rests() {   // the clock held, the camera the same for 3 s
     g_wm_t0 = 0;
     return 1;
 }
+int cam_own() {
+    const int r = cam_rests();
+    if (r > 0) { g_cam_own = cam_now(); cam_say("of the formation", g_cam_own); }
+    return r;
+}
+int cam_turn() { return cam_hand(24000, 255, 0, 1500); }
 int cam_at_save() {
     const int r = cam_rests();
-    if (r > 0) cam_say("at the save", cam_now());
-    return r;
+    if (r <= 0) return r;
+    cam_say("at the save", cam_now());
+    if (!cam_near(cam_now(), g_cam_own)) return 1;
+    std::fprintf(stderr, "[m3-test] battle camera: the stick did not turn it\n");
+    return -1;
 }
 int cam_loaded() {
     if (log_has("Cannot load the state")) return -1;
@@ -1550,9 +1618,18 @@ int cam_same() {
     const int r = cam_rests();
     if (r <= 0) return r;
     const CamView v = cam_now();
-    const bool same = g_cam_have && cam_near(v, g_cam_saved);
-    cam_say("at the save", g_cam_saved);
+    const bool same = g_cam_have && cam_near(v, g_cam_saved.now);
+    cam_say("at the save", g_cam_saved.now);
     cam_say(same ? "after the load, the same" : "after the load, ELSEWHERE", v);
+    return same ? 1 : -1;
+}
+int cam_r3() { return cam_hand(0, 0, 0x0080, 300); }
+int cam_back() {
+    const int r = cam_rests();
+    if (r <= 0) return r;
+    const bool same = cam_near(cam_now(), g_cam_saved.own);
+    cam_say("of the formation, before the save", g_cam_saved.own);
+    cam_say(same ? "after R3, the formation's" : "after R3, NOT THE FORMATION'S", cam_now());
     return same ? 1 : -1;
 }
 const Step WORLDMAP_CAMERA_SAVE[] = {
@@ -1560,7 +1637,7 @@ const Step WORLDMAP_CAMERA_SAVE[] = {
     WV_MAP,
     {Op::call, 0, 180000, wv_fight, nullptr}, {Op::wait_mode, MODE_BATTLE, 60000, nullptr, nullptr},
     {Op::press, 0, 8000, nullptr, nullptr},          // the battle's opening flight
-    {Op::call, 0, 60000, cam_at_save, nullptr},
+    {Op::call, 0, 60000, cam_own, nullptr}, {Op::call, 0, CALL_MS, cam_turn, nullptr}, {Op::call, 0, 60000, cam_at_save, nullptr},
     {Op::call, 0, CALL_MS, shims_in_battle, nullptr},
     {Op::call, 0, CALL_MS, ss_save, nullptr},
     {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
@@ -1571,7 +1648,7 @@ const Step WORLDMAP_CAMERA_LOAD[] = {
     WV_MAP,
     {Op::call, 0, CALL_MS, ss_load, nullptr}, {Op::call, 0, SS_LOAD_MS, cam_loaded, nullptr},
     {Op::wait_mode, MODE_BATTLE, 20000, nullptr, nullptr},
-    {Op::call, 0, 60000, cam_same, nullptr},
+    {Op::call, 0, 60000, cam_same, nullptr}, {Op::call, 0, CALL_MS, cam_r3, nullptr}, {Op::call, 0, 60000, cam_back, nullptr},
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
@@ -1690,7 +1767,6 @@ extern "C" void ff7_boosters_command(int cmd);
 extern "C" double ff7_booster_speed_x();
 extern "C" int ff7_booster_auto;
 extern "C" unsigned short ff7_bm_pressed();
-extern "C" void ff7_test_hand(const ff7_pad_state *st) __attribute__((weak));   // src/host/ff7_headless_main.c
 extern "C" void ff7_test_at_press(void (*fn)(void)) __attribute__((weak));
 constexpr unsigned short AU_MINUS = 0x0020, AU_PLUS = 0x0010, AU_L = 0x0100, AU_R = 0x0200, AU_UP = 0x0001;
 long long g_au_t;                                // the phase's start
@@ -2153,6 +2229,7 @@ const Script SCRIPTS[] = {
     SCRIPT("worldmap_battle", WORLDMAP_BATTLE),
     SCRIPT("worldmap_clock", WORLDMAP_CLOCK),
     SCRIPT("worldmap_auto", WORLDMAP_AUTO),
+    SCRIPT("savestate_mod_refused", SAVESTATE_MOD_REFUSED),
     SCRIPT("worldmap_camera_save", WORLDMAP_CAMERA_SAVE),
     SCRIPT("worldmap_camera_load", WORLDMAP_CAMERA_LOAD),
     SCRIPT("getdir", GETDIR_FACINGS),

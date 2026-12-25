@@ -1,0 +1,28 @@
+diff --git a/src/ff7/battle/camera.h b/src/ff7/battle/camera.h
+index 3bc646fa..6e32decc 100644
+--- a/src/ff7/battle/camera.h
++++ b/src/ff7/battle/camera.h
+@@ -33,6 +33,23 @@ namespace ff7::battle
+             void setupInitialCamera();
+ 
+             void controlCamera(vector3<short>* cameraPosition);
++
++            // FF7Recomp nx-0046: the battle's own view, and how far the player has turned the camera and moved it from there: what
++            // a save state brings along (src/ffnx_port/savestate_ffnx.cpp)
++            struct ff7r_view { float pos[3], focus[3], rotation[3], zoom; };
++            ff7r_view ff7r_get_view() const
++            {
++                return { { initialCameraPos.x, initialCameraPos.y, initialCameraPos.z },
++                         { initialCameraFocusPos.x, initialCameraFocusPos.y, initialCameraFocusPos.z },
++                         { rotationOffset.x, rotationOffset.y, rotationOffset.z }, zoomOffset };
++            }
++            void ff7r_set_view(const ff7r_view &v)
++            {
++                initialCameraPos = { v.pos[0], v.pos[1], v.pos[2] };
++                initialCameraFocusPos = { v.focus[0], v.focus[1], v.focus[2] };
++                rotationOffset = { v.rotation[0], v.rotation[1], v.rotation[2] };
++                zoomOffset = v.zoom;
++            }
+         private:
+             vector3<float> rotationSpeed = { 0.0, 0.0, 0.0 };
+             vector3<float> rotationOffset = { 0.0, 0.0, 0.0 };

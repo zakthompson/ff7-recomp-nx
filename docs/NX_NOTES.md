@@ -1866,6 +1866,24 @@ would crash the same way (its #133 check stopped at the first sound). Tests: `te
 runs, and `--m3 savestate_lang` (both directions, then a field transition) in `nx_check --full`. Console check: Q-M4b-4
 run 3.
 
+### Save states and mods added later; the battle camera (after upstream 2.0.48, 2.0.64)
+
+- **A setting or a mod at a hooked call** (`hook_for_states`, `src/ffnx_port/boosters.cpp`). A state is refused when it names a host function
+  the run has not made. Three hooks were made only where they were installed: the battle set-up's (0x429B90), the field movies'
+  (0x40B308) and the battle rewards' (0x431688, only with a multiplier). So a state saved with doubled EXP was refused at the usual rate, and
+  one from before a mod that changed such a call too. Their addresses are now made at every start.
+- **Still refused:** a state from before a mod that sends such a call to *code of its own*. That code lies in the exe's data section (hext files
+  use its unused bytes), and a state replaces that whole section: the state loads, the mod's code is zeros again, and the next battle runs
+  them (a crash in the set-up, seen in the headless run). One line at the start says so: `[savestate] a mod sends the call at 0x... to code of its own: ...`.
+  The same holds for a mod with code of its own at any *other* call: nothing refuses those states, now as before. A cure for all of them
+  would write the mods' bytes again after a load where the state holds the exe's original ones, and needs a record of what the state was
+  saved with (a mod's data the game has since changed must stay). Not done.
+- **The battle camera's record** ("ffnx-battle-camera") holds the formation's own view and how far the player has turned the camera and moved it
+  closer. Upstream takes the view from the state's formation camera after the load; FFNx writes the turned view back there each frame, so R3
+  and the reset after an action returned to the turned view. A record that is cut short, or in which a value is not a number, refuses the state; the older record
+  (16 flags) comes from another build, whose states are refused before that.
+- Tests: `tools/run_headless_mac.sh --m3 savestate_mod`, `--m3 savestate` (crafted camera records), `--m3 worldmap_camera [--all-bases]`.
+
 ### The launcher's file layout (M4b-R7)
 
 Under `sdmc:/ff7-recomp-nx` (Android's `files`): `game/` (the install; `game/save/`), `savestates/`, `mods/`

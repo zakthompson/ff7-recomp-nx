@@ -8,6 +8,8 @@
 // list is part of the state; before a load the current sets' GPU textures are deleted, and
 // after it every saved set gets fresh maps and has each palette it had uploaded again from
 // the image data in (restored) guest memory -- FFNx's own common_load_texture.
+#include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -421,25 +423,55 @@ const ff7_savestate_hook g_movie_hook = { "ffnx-movie", nullptr, nullptr, movie_
 
 // ---- the battle camera (ff7/battle/camera.cpp) ----
 // FFNx's free camera notes the formation's own view when a battle starts (setupInitialCamera), in
-// host memory, and puts the camera there each idle frame. A state loaded into a session that never
-// started that battle had zeros there: the camera stood on the arena's floor, at the enemies' feet.
-// The view is in the state's own formation camera, so it is noted again from there (read through the
-// guest's memory after the load: the record itself holds no address).
+// host memory, and puts the camera there each idle frame, turned and moved as the player has it. A state
+// loaded into a session that never started that battle had zeros there: the camera stood on the
+// arena's floor, at the enemies' feet. (Upstream 2.0.64 notes the view again from the state's
+// formation camera. That is the camera as the player had turned it, which FFNx writes back there
+// each frame: R3 and the reset after an action then returned to the turned one.) So the state
+// brings the view and the player's part of it. It holds no address.
+struct CameraRecord {
+    uint8_t is_new[16];                        // isNewCameraFunction
+    ff7::battle::Camera::ff7r_view view;
+};
+static_assert(sizeof(CameraRecord) == 16 + 10 * 4);
+ff7::battle::Camera::ff7r_view g_camera_view;
+bool g_camera_have;
 int camera_save(void *, ff7_ss_writer put, void *buf) {
-    uint8_t v[16];
-    for (int i = 0; i < 16; i++) v[i] = ff7::battle::isNewCameraFunction[i];
-    return put(buf, v, sizeof v);
+    CameraRecord r;
+    for (int i = 0; i < 16; i++) r.is_new[i] = ff7::battle::isNewCameraFunction[i];
+    r.view = ff7::battle::camera.ff7r_get_view();
+    return put(buf, &r, sizeof r);
 }
-void camera_before_load(void *) { ff7::battle::isNewCameraFunction.fill(false); }
+// The 16 flags alone are an older build's record (loaded only with FF7_SAVESTATE_ANY_BUILD)
+int camera_check(void *, const void *data, size_t n, const char **why) {
+    if (n == sizeof CameraRecord::is_new) return 0;
+    CameraRecord r;
+    bool ok = n == sizeof r;
+    if (ok) {
+        std::memcpy(&r, data, sizeof r);
+        float v[10];
+        std::memcpy(v, &r.view, sizeof v);
+        for (float x : v) ok = ok && std::fabs(x) < 1e6f;   // the game's places are 16 bits; false for no number
+    }
+    if (ok) return 0;
+    std::fprintf(stderr, "[savestate] refused: ffnx-battle-camera (%zu bytes) is not a camera's place\n", n);
+    *why = "damaged (the battle camera)";
+    return -1;
+}
+void camera_before_load(void *) { ff7::battle::isNewCameraFunction.fill(false); g_camera_have = false; }
 void camera_restore(void *, const void *data, size_t n) {
     for (size_t i = 0; i < 16 && i < n; i++) ff7::battle::isNewCameraFunction[i] = ((const uint8_t *)data)[i] != 0;
+    g_camera_have = n == sizeof(CameraRecord);
+    if (g_camera_have) std::memcpy(&g_camera_view, (const uint8_t *)data + offsetof(CameraRecord, view), sizeof g_camera_view);
 }
 void camera_after_load(void *) {
     ff7::battle::camera.reset();
     struct game_mode *m = getmode();
-    if (m && m->driver_mode == MODE_BATTLE) ff7::battle::camera.setupInitialCamera();
+    if (!m || m->driver_mode != MODE_BATTLE) return;
+    if (g_camera_have) ff7::battle::camera.ff7r_set_view(g_camera_view);
+    else ff7::battle::camera.setupInitialCamera();
 }
-const ff7_savestate_hook g_camera_hook = { "ffnx-battle-camera", nullptr, camera_save, camera_before_load, camera_restore, camera_after_load };
+const ff7_savestate_hook g_camera_hook = { "ffnx-battle-camera", nullptr, camera_save, camera_before_load, camera_restore, camera_after_load, camera_check };
 
 struct Register {
     Register() { ff7_savestate_register(&g_movie_hook);   // first: the movie goes before the rest is replaced

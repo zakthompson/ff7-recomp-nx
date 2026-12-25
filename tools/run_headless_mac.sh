@@ -55,6 +55,10 @@
 #   next field (before the refusal it crashed there); (3) French savestate_save; (4) English savestate_lang_refused:
 #   refused naming Français, not "unknown shim key", then the transition; (5) French savestate_lang_resume: the French
 #   state loads in French (same savemap checksum), then the transition.
+#   "savestate_mod": three runs in one run directory: (1) savestate_save without a mod, the battle rewards doubled
+#   (boosters.txt); (2) savestate_resume at the usual rewards with a mod that sends the battle set-up's call to another function
+#   of the game: the state loads; (3) savestate_mod_refused with a mod that sends that call and the field movies' to code of its
+#   own in the exe's data section, which a state replaces: refused, and the game goes on through a field transition.
 #   "soak" (M3 Task 12): FF7_SOAK_MIN minutes (default 30) of walking, menus, a state save and load every 3 minutes and
 #   one "[soak] min N: ..." line a minute (heap, threads, saves/loads, frame p50/p99); exit 0 at the end. The headless
 #   field character does not move, so no battle is reached on the Mac. nx_check --full runs it with FF7_SOAK_MIN=3.
@@ -113,7 +117,8 @@
 #   at another command: what it opens stays the player's.
 #   FF7_TEST_M3_SLOWER=N gives every step of a script N times its time limit (60 FPS under the background throttle).
 #   "worldmap_camera" (upstream 2.0.64): worldmap's save, a pair as savestate_holes: run 1 saves a state in a battle whose
-#   camera rests, run 2, a fresh start with its memory elsewhere, loads it: the camera must rest in the same place.
+#   camera the player has turned rests, run 2, a fresh start with its memory elsewhere, loads it: the camera must rest in the same
+#   place, and go back to the formation's own view at R3.
 #
 # THE TIME CYCLE RUN (the Echo-S Play crash):   bash tools/run_headless_mac.sh --ffnx --time-cycle [--all-bases]
 #   --m3 time_cycle (the field run, src/ffnx_port/test_m3.cpp) with enable_time_cycle = true, frames_per_minute = 1 and a
@@ -234,6 +239,9 @@ make_run_dir() {
     GAME_DIR="$RUN_ROOT/game"; mkdir "$GAME_DIR"
     echo "speedsteps=4" > "$RUN_ROOT/boosters.txt"
     [ "$M3" = boosters ] || printf 'hotkey_%s\n' speed=l3 slow=l9 battles=l3 save=r3 >> "$RUN_ROOT/boosters.txt"
+  elif [ "$M3" = savestate_mod ]; then
+    RUN_ROOT="$(mktemp -d "$BUILD/runmods.XXXXXX")"
+    GAME_DIR="$RUN_ROOT/game"; mkdir "$GAME_DIR"
   elif [ "$M3" = mods ]; then
     # the mods folder sits beside the game folder (ff7_paths_parent): its own parent, so no other run sees the profile.
     # Built from the game's own KERNEL.BIN, here only (tools/nx/stage_sd.py test-mods); never committed.
@@ -305,6 +313,20 @@ TOML
     echo "[run_headless_mac] FF7_RUN_PREP: $FF7_RUN_PREP $GAME_DIR"
     $FF7_RUN_PREP "$GAME_DIR" || { echo "error: FF7_RUN_PREP failed" >&2; exit 1; }
   fi
+}
+
+# call_mod KIND: savestate_mod's mod beside the run's game folder, a hext that changes calls. KIND "game": the battle set-up's
+# goes to 0x6CC173, a function of the game; "own": it and the field movies' go to code in the exe's data section, which goes on
+# to where they went by push + ret; "none": no mod, and doubled rewards.
+call_mod() {
+  local h="$RUN_ROOT/mods/CallMod/hext/call.hext"
+  rm -rf "$RUN_ROOT/mods" "$RUN_ROOT/boosters.txt"
+  [ "$1" != none ] || { printf 'exp=2\ngil=2\n' > "$RUN_ROOT/boosters.txt"; return 0; }
+  mkdir -p "$(dirname "$h")"
+  echo '<ModInfo><ID>00000000-0000-0000-0000-0000000000a3</ID><Name>Call mod</Name><Version>1.0</Version></ModInfo>' > "$RUN_ROOT/mods/CallMod/mod.xml"
+  echo '<Profile Language="en"><Mod Path="CallMod"/></Profile>' > "$RUN_ROOT/mods/profile.xml"
+  if [ "$1" = game ]; then printf 'Call mod\n429B90 = E8 DE 25 2A 00\n' > "$h"
+  else printf 'Call mod\n913E20 = 68 2D A7 42 00 C3\n913E30 = 68 B0 AD 40 00 C3\n429B90 = E8 8B A2 4E 00\n40B308 = E8 23 8B 50 00\n' > "$h"; fi
 }
 
 # toml_set: FF7_FFNX_TOML_SET="k=v;k=v" (tools/refresh_manifests_mac.sh) set last in the run directory's FFNx.toml,
@@ -560,6 +582,7 @@ check_m3() {
   fi
   if [ "$M3" = savestate ]; then   # M3-R19: a state with an unknown shim key is refused, nothing committed
     grep -qF '[m3-test] savestate_unknown_shim_key_refused passed' "$LOG" || why+=("savestate_unknown_shim_key_refused did not pass")
+    grep -qF '[m3-test] savestate_camera_refused passed' "$LOG" || why+=("savestate_camera_refused did not pass")
     for t in outside device mode long_path; do
       grep -qF "[m3-test] savestate_ffnx_files_${t}_refused passed" "$LOG" || why+=("savestate_ffnx_files_${t}_refused did not pass")
     done
@@ -570,7 +593,7 @@ check_m3() {
     grep -qE '^\[m3-test\] savemap checksum after the load: 0x[0-9A-F]+, at the save 0x[0-9A-F]+: equal$' "$LOG" \
       || why+=("no equal savemap checksum after the load") ;;
   esac
-  case "$M3" in savestate_lang_refused|savestate_lang_resume)   # M4b-R45: the next field loads after it
+  case "$M3" in savestate_lang_refused|savestate_lang_resume|savestate_mod_refused)   # M4b-R45: the next field loads after it
     grep -qE '^\[m3-test\] field transition: [0-9]+ -> [0-9]+ .*, 5 s there, no crash$' "$LOG" || why+=("no field transition") ;;
   esac
   if [ "$M3" = savestate_lang_refused ]; then   # M4b-R45: refused for the language ($LANG_MADE: the state's), nothing loaded
@@ -581,6 +604,15 @@ check_m3() {
     ! grep -qF 'unknown shim key' "$LOG" || why+=("an 'unknown shim key' line")
     ! grep -qF '[savestate] State loaded' "$LOG" || why+=("the state was loaded")
     grep -E '^\[savestate\] (refused|Cannot load)' "$LOG" | sed 's/^/[run_headless_mac]   /' || true
+  fi
+  if [ "$PAIR" = savestate_mod ] && [ "$M3" != savestate_save ]; then
+    grep -qF '[battle] set-up code changed (a mod?)' "$LOG" || why+=("the mod did not change the battle set-up's call")
+    if [ "$M3" = savestate_mod_refused ]; then
+      grep -qF '[savestate] refused: unknown shim key' "$LOG" || why+=("not refused for the calls' host functions")
+      [ "$(grep -cE '^\[savestate\] a mod sends the call at 0x(00429B90|0040B308) to code of its own' "$LOG")" = 2 ] || why+=("no line for each of the mod's calls")
+      ! grep -qF '[savestate] State loaded' "$LOG" || why+=("the state was loaded")
+    fi
+    grep -E '^\[savestate\] (a mod|refused|Cannot)' "$LOG" | sed 's/^/[run_headless_mac]   /' || true
   fi
   if [ "$M3" = savestate_resume ]; then
     # the host stack depth the state was saved at (run 1) is the one it is loaded at (run 2)
@@ -600,8 +632,20 @@ if [ "$FFNX" = 1 ]; then
   [ "$ALL" = 1 ] && BASES=(0x10000000000 0x18000000000 0x10080000000)
   SUMMARY=(); FAILS=0; DIRS=(); PAIR="$M3"
   for b in "${BASES[@]}"; do
+    M3="$PAIR"   # the last base's pair left its second run's name
     make_run_dir; DIRS+=("${RUN_ROOT:-$GAME_DIR}")
-    M3="$PAIR"
+    if [ "$PAIR" = savestate_mod ]; then   # script|quickboot|the mod
+      for spec in 'savestate_save|newgame|none' 'savestate_resume|resume 1|game' 'savestate_mod_refused|resume 1|own'; do
+        IFS='|' read -r M3 qb kind <<<"$spec"
+        call_mod "$kind"
+        export FF7_TEST_M3="$M3" FF7_QUICKBOOT="$qb"
+        run_one "$b" "$GAME_DIR/savestates" 0 "$@"
+        [ "$M3" = savestate_save ] && SAVE_LOG="$LOG"
+        if check_m3; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+        SUMMARY+=("$ok  m3 $M3, mod: $kind, at $b  (exit $RC, $(basename "$LOG"))")
+      done
+      continue
+    fi
     if [ "$PAIR" = savestate_lang ]; then
       # M4b-R45 (see the header): language|script|quickboot|the language the run must name as the state's
       for spec in '1|savestate_save|newgame|' '2|savestate_lang_refused|resume 1|English' '2|savestate_save|newgame|' \

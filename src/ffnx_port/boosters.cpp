@@ -36,6 +36,8 @@ int ff7r_always_run = 0;        // field: moving runs, holding run walks (booste
 void ff7_platform_pad_autofire(int on);   // src/android: confirm held repeats (GitHub #33)
 void ff7_rumble_set_level(int level);     // rumble.cpp: 0 off, 1 light, 2 strong
 void ff7_rumble_frame(int mode);
+int ff7_code_entry(uint32_t va);          // src/host/ff7_overrides.c: a lifted function
+int ff7_interp_marked(uint32_t va);       // src/interp/x86_interp.h: one with a patch in it that no lifted code has
 int ff7_hotkeys_setting(const char *key, const char *value);   // quickmenu.cpp
 }
 
@@ -56,6 +58,23 @@ double g_skip_acc;
 // call is hooked: the totals are multiplied just before they are paid out, so the results
 // screen shows the boosted amounts and levels and materia growth happen as the game does them.
 int g_exp_mult = 1, g_ap_mult = 1;
+
+// The three hooks below stand at a call of the game when a setting asks for it and no mod changed the call. A save state names every
+// host function its run made, and is refused where one of them was never made (shim_ids.cpp): so their guest addresses are made at
+// every start, hooked or not. The game's memory holds none of them (the call sites are the host's), and a state loads the same.
+// Not where a mod sends the call to code of its own: that lies in the exe's data section as a rule, which a state brings along.
+// A state from before the mod would put its zeros over that code, and the next battle, or movie, would run them. There the function
+// is not made, and such a state is refused.
+uint32_t call_target(uint32_t site) {
+    const uint8_t *p = gva_ptr<const uint8_t>(site);
+    int32_t rel; std::memcpy(&rel, p + 1, 4);
+    return p[0] == 0xE8 ? site + 5 + (uint32_t)rel : 0;
+}
+template <class F> void hook_for_states(uint32_t site, uint32_t callee, F *hook) {
+    const uint32_t to = call_target(site);
+    if (to == callee || (ff7_code_entry(to) && !ff7_interp_marked(to))) { ffnx_recomp::guest_va_of(hook); return; }
+    std::fprintf(stderr, "[savestate] a mod sends the call at 0x%08X to code of its own: a state from before the mod is refused, as it would take that code away\n", site);
+}
 constexpr uint32_t k_spoils_call = 0x431688, k_spoils_callee = 0x6CC173;
 constexpr uint32_t k_total_exp = 0x99E2C0, k_total_ap = 0x99E2C4, k_total_gil = 0x99E2C8;
 
@@ -110,11 +129,10 @@ void battle_setup_hook() {
 }
 
 void install_battle_setup_hook() {
-    const uint8_t *site = gva_ptr<const uint8_t>(k_setup_call);
-    int32_t rel; std::memcpy(&rel, site + 1, 4);
-    g_setup_hooked = site[0] == 0xE8 && k_setup_call + 5 + (uint32_t)rel == k_setup_callee;
+    g_setup_hooked = call_target(k_setup_call) == k_setup_callee;
     if (g_setup_hooked) replace_call(k_setup_call, &battle_setup_hook);
     else std::fprintf(stderr, "[battle] set-up code changed (a mod?): a held clock is released outside battles instead\n");
+    if (!g_setup_hooked) hook_for_states(k_setup_call, k_setup_callee, &battle_setup_hook);
 }
 
 // Movies the field scripts ask for by number (GitHub #163): 0-0x13 are the same on every disc, 0x14 and up are
@@ -153,10 +171,9 @@ int field_movie_hook(int a, int movie) {
 }
 
 void install_field_movie_hook() {
-    const uint8_t *site = gva_ptr<const uint8_t>(k_movie_call);
-    int32_t rel; std::memcpy(&rel, site + 1, 4);
-    if (site[0] == 0xE8 && k_movie_call + 5 + (uint32_t)rel == k_movie_callee) replace_call(k_movie_call, &field_movie_hook);
-    else std::fprintf(stderr, "[movies] movie code changed (a mod?): the save's disc is not checked\n");
+    if (call_target(k_movie_call) == k_movie_callee) { replace_call(k_movie_call, &field_movie_hook); return; }
+    std::fprintf(stderr, "[movies] movie code changed (a mod?): the save's disc is not checked\n");
+    hook_for_states(k_movie_call, k_movie_callee, &field_movie_hook);
 }
 
 // The battle's party records (1.02 US): the 0x44-byte ones beside the ATB gauge, and the
@@ -221,9 +238,7 @@ void read_defaults() {
     }
     std::fclose(f);
     if (g_exp_mult > 1 || g_ap_mult > 1 || g_gil_mult > 1) {
-        const uint8_t *site = gva_ptr<const uint8_t>(k_spoils_call);
-        int32_t rel; std::memcpy(&rel, site + 1, 4);
-        if (site[0] == 0xE8 && k_spoils_call + 5 + (uint32_t)rel == k_spoils_callee) replace_call(k_spoils_call, &spoils_hook);
+        if (call_target(k_spoils_call) == k_spoils_callee) replace_call(k_spoils_call, &spoils_hook);
         else std::fprintf(stderr, "[boosters] battle spoils code changed (a mod?): gil/EXP/AP boosters off\n");
     }
     std::fprintf(stderr, "[boosters] defaults: speed %gx (button steps %d), random battles %s, battle enhancement %s, frame skipping %s, catch-up %s\n",
@@ -560,7 +575,7 @@ static void esui_help_box_frame() {
 
 // Once per frame on the game thread (companion.cpp).
 extern "C" void ff7_boosters_frame() {
-    if (!g_inited) { g_inited = true; install_battle_setup_hook(); install_field_movie_hook(); read_defaults(); }
+    if (!g_inited) { g_inited = true; install_battle_setup_hook(); install_field_movie_hook(); hook_for_states(k_spoils_call, k_spoils_callee, &spoils_hook); read_defaults(); }
     struct game_mode *m = getmode_cached();
     const int mode = m ? (int)m->driver_mode : -1;
     if (!g_setup_hooked && (mode == MODE_FIELD || mode == MODE_WORLDMAP || mode == MODE_MAIN_MENU)) release_held_clock();
