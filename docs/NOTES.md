@@ -1462,6 +1462,11 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   every battle state resumed in a fresh session did this.
 - Only with FFNx's free camera (enable_analogue_controls, on in the launcher's settings). `run_headless_mac.sh --m3 worldmap_camera`.
 
+## 2026-12-21: 2.0.65 -- only learned Limits
+- The battle record's Limit list (rec +0xAC) holds every Limit of the member's level, learned or not: Barret at the start showed Mindblow.
+  battle_menu.cpp asks the savemap (character +0x22, three bits a level). The byte after the list (+0xB2) is not their number.
+- Switch fork: no second screen draws that list; auto battle (2.0.72 below) chooses from it. tests/nx/test_battle_menu.py.
+
 ## 2026-12-22: 2.0.68 -- the ice floes with the stick (#154)
 - "Will only jump left", "literally jumps backwards" (hyou5_2, on the way to the Safety Bit). The script reads Cloud's facing (GETDIR) and compares it with
   exactly 0, 128 and 64; everything else is the last branch, left. The D-pad gives those values, the stick any angle: 4154 of 5796 angle and

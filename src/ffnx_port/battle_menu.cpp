@@ -106,6 +106,20 @@ bool list_block(int st, uint32_t *block) {
     }
 }
 
+// The Limit window's record lists every Limit of the member's level, learned or not (Barret at the
+// start: Big Shot and Mindblow). Learned is the savemap's: character +0x22, three bits a level.
+// (The byte after the list, +0xB2, is not their number: 1 for a Tifa who knows two.)
+bool limit_learned(int slot, int i) {
+    savemap *sm = ff7_externals.savemap;
+    if (!sm || slot < 0 || slot > 2) return true;
+    const unsigned id = (unsigned char)sm->party_members[slot];
+    if (id >= 9) return true;
+    const uint8_t *c = (const uint8_t *)&sm->chars[id];
+    const int level = c[0x0E], known = c[0x22] | c[0x23] << 8;
+    if (level < 1 || level > 4 || !known) return true;
+    return known >> (3 * (level - 1) + i) & 1;
+}
+
 // ---- steering ---------------------------------------------------------------------------
 constexpr unsigned short PAD_UP = 0x0001, PAD_DOWN = 0x0002, PAD_LEFT = 0x0004, PAD_RIGHT = 0x0008;
 constexpr unsigned short PAD_OK = 0x2000, PAD_CANCEL = 0x1000, PAD_R1 = 0x0200;
@@ -214,7 +228,8 @@ std::string ff7_bm_json() {
             for (int i = 0; i < 8; i++) {
                 const uint8_t l = rd<uint8_t>(rec + 0xAC + i);
                 if (l == 0x7F || l == 0xFF) break;
-                entry(i > 0, ktext(9, 0x80u + l), "", false, 0);
+                if (limit_learned(slot, i)) entry(i > 0, ktext(9, 0x80u + l), "", false, 0);
+                else entry(i > 0, "", "", true, 0);
             }
         } else {                              // Magic, Summon, E.Skill: fixed places
             const uint32_t base = st == 6 ? 0x108 : st == 7 ? 0x2C8 : 0x348;
