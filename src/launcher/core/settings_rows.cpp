@@ -116,6 +116,22 @@ std::vector<SettingsRow> *build(Console c) {
                   "What each button of a controller or keyboard does. Choosing one that is in use swaps the two.", 'a', {}});
     r->push_back({"Controller", "rumble", "Rumble", "", 'c',   // :2269-2272
                   ints({{0, "No rumble"}, {1, "Light rumble"}, {2, "Strong rumble"}})});
+    // Hotkeys (upstream 2.0.57, #149; LauncherActivity.fillHotkeys): the Java asks for any button of a handheld; here the two a
+    // player can spare. Auto battle: NX. What a stick with a hotkey no longer does stands once, in the first row.
+    const Choices sticks = {{"off", "Off"}, {"l3", "Press left stick (L3)"}, {"r3", "Press right stick (R3)"}};
+    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_SPEED), "Speed",
+                  "Press a stick to change the speed, in the steps of Speed button. Each stick can have one hotkey, and then does "
+                  "nothing else in the game when you press it: L3 no longer starts the L3 shortcuts, R3 no longer resets the camera.",
+                  'c', sticks});
+    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_SLOW), "Slow motion", "Half speed, then quarter speed, then normal.", 'c', sticks});
+    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_BATTLES), "Random battles", "Turns random battles off and on.", 'c', sticks});
+    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_ENHANCE), "Battle enhancement", "Turns full HP, MP and Limit on and off.", 'c', sticks});
+    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_AUTO), "Auto battle", "The party attacks by itself, until you press it again.", 'c', sticks});
+    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_SAVE), "Save state",
+                  "Saves to the current slot, the one the quick menu starts on, over what is in it.", 'c', sticks});
+    r->push_back({"Hotkeys", ff7_hk_key(FF7_HK_LOAD), "Load state",
+                  "Loads the current slot, the one the quick menu starts on. Press twice: the first press only asks.", 'c', sticks});
+    r->push_back({"Hotkeys", "hotkey_notes", "Hotkey notes", "Shows on the screen what a hotkey did.", 't', {}});
     r->push_back({"Start", "quickboot", "Start", "Any button stops the automatic start.", 'c',   // :2290-2296
                   {{"", "Normal"}, {"newgame", "Straight into a new game"}, {"continue", "Continue straight away"},
                    {"resume", "Resume the current save-state slot"}}});
@@ -196,6 +212,11 @@ std::string settings_value(const LauncherSettings &s, const SettingsRow &row) {
     if (!std::strcmp(row.key, "speed10")) return std::to_string(Play::speed10(s));
     // S1c Task 7: unset (-1) is the console's default, shown as the choice Play uses
     if (!std::strcmp(row.key, "modcache_prepare_mb")) return std::to_string(Play::prepare_mb(s, kThisConsole));
+    if (const int a = ff7_hk_action(row.key); a >= 0) {   // what the game makes of them all
+        unsigned short button[FF7_HK_N];
+        Play::hotkeys(s, button, false);
+        return ff7_hk_text(button[a]);
+    }
     if (const FfnxOptions::Row *o = ffnx_row(row.key)) {   // ffnxRow (:4173-4194): unset is the row's default
         const std::string v = s.has(row.key) ? s.get_string(row.key) : "";
         return v.empty() ? o->def : v;
@@ -221,6 +242,9 @@ void settings_set(LauncherSettings &s, const SettingsRow &row, const std::string
         else s.set_string(row.key, value);
         return;
     }
+    if (const int a = ff7_hk_action(row.key); a >= 0 && value != "off")   // a button does one thing: whoever had it is off
+        for (int i = 0; i < FF7_HK_N; i++)
+            if (i != a && s.get_text(ff7_hk_key(i)) == value) s.set_string(ff7_hk_key(i), "off");
     switch (kind_of(row.key)) {
     case 'b': s.set_bool(row.key, value == "true"); break;
     case 'i': {

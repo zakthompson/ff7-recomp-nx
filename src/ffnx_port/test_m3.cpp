@@ -1985,6 +1985,134 @@ const Step BOOSTERS[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// ---- hotkeys (upstream 2.0.57, #149) ----
+// FF7_TEST_M3=hotkeys: in the first field, with the hotkeys of tools/run_headless_mac.sh's boosters.txt (speed on L3, save on R3, one
+// damaged value, one button given twice), the sticks clicked by the player's hand (ff7_test_hand): what they do, once per click, and
+// what the game and FFNx's shortcut mode still see of them; then other hotkeys, set as the file sets them.
+extern "C" int ff7_hotkeys_setting(const char *key, const char *value);   // src/ffnx_port/quickmenu.cpp
+extern "C" void ff7_hotkeys_apply(void);
+extern "C" int ff7_booster_slow();
+constexpr unsigned short HK_L3 = 0x0040, HK_R3 = 0x0080;
+size_t g_hk_mark;
+unsigned g_hk_loads;
+int hk_bad(const char *what) {
+    std::fprintf(stderr, "[m3-test] hotkeys: WRONG: %s (phase %d, speed %gx, slow %d, auto battle %d, the game reads 0x%04X, on the screen \"%s\")\n", what,
+                 g_au_phase, ff7_booster_speed_x(), ff7_booster_slow(), ff7_booster_auto, au_read(), get_popup_time() ? popup_msg : "");
+    if (ff7_test_hand) au_hand(0);
+    return -1;
+}
+// One click, held for 1 s: neither the game nor FFNx may see it. 1 when it is over, and `ok` said yes all the while from 300 ms on.
+int hk_click(unsigned short b, bool (*ok)()) {
+    const long long t = now_ms() - g_au_t;
+    switch (g_au_phase) {
+    case 0:
+        if (!ff7_test_hand) return -1;
+        clear_popup_msg();
+        g_hk_mark = log_mark();
+        au_hand(b);
+        au_phase(1);
+        return 0;
+    case 1:
+        if (au_read() & b) return hk_bad("the game reads the click");
+        if (t < 300) return 0;
+        if (!ok()) return hk_bad("the click did not do it, or did it twice");
+        if (t < 1000) return 0;
+        au_hand(0);
+        au_phase(2);
+        return 0;
+    default:
+        if (t < 300) return 0;
+        if (!std::strncmp(popup_msg, "Waiting for shortcut", 20)) return hk_bad("FFNx's shortcut mode saw the click");
+        return ok() ? au_done() : hk_bad("the release did something");
+    }
+}
+bool hk_shown(const char *note) { return get_popup_time() > 0 && !std::strcmp(popup_msg, note); }
+int hk_speed_on() {
+    static bool noted;
+    if (g_au_phase == 1 && hk_shown("Speed: 3x")) noted = true;
+    const int r = hk_click(HK_L3, [] { return ff7_booster_speed_x() == 3.0; });
+    if (r > 0) std::fprintf(stderr, "[m3-test] hotkeys: speed 3x, note %s\n", noted ? "shown" : "NOT SHOWN");
+    return r > 0 && !noted ? -1 : r;
+}
+int hk_speed_off() { return hk_click(HK_L3, [] { return ff7_booster_speed_x() == 1.0; }); }
+int hk_save() { return hk_click(HK_R3, [] { return log_has_since("savestate: Saving state", g_hk_mark); }); }
+int hk_others() {   // other hotkeys; the savemap changed, so that the load can be seen
+    for (const char *k : {"hotkey_speed", "hotkey_save", "hotkey_battles"}) ff7_hotkeys_setting(k, "off");
+    ff7_hotkeys_setting("hotkey_auto", "l3");
+    ff7_hotkeys_setting("hotkey_load", "r3");
+    ff7_hotkeys_apply();
+    ff7_externals.savemap->gil += 1234;
+    g_hk_loads = ff7_savestate_loads_applied();
+    return 1;
+}
+int hk_auto() { return hk_click(HK_L3, [] { return ff7_booster_auto == 1; }); }
+bool hk_asks() { return log_has_since("Load slot ", g_hk_mark) && ff7_savestate_loads_applied() == g_hk_loads; }
+int hk_ask() { return hk_click(HK_R3, hk_asks); }
+int hk_ask_over() {   // nobody answered: 4 s later the question is gone and nothing was loaded; a click asks again
+    static bool waited;
+    if (!waited) {
+        if (!g_au_t) g_au_t = now_ms();
+        if (now_ms() - g_au_t < 4000) return 0;
+        if (get_popup_time() && std::strstr(popup_msg, "Load slot")) return hk_bad("the question is still on the screen");
+        waited = true;
+        au_done();
+    }
+    const int r = hk_click(HK_R3, hk_asks);
+    if (r > 0) std::fprintf(stderr, "[m3-test] hotkeys: the question ended by itself and was asked again\n");
+    return r;
+}
+int hk_load() {   // the second click, held until 1 s after the load: it loads once and asks nothing
+    const long long t = now_ms() - g_au_t;
+    switch (g_au_phase) {
+    case 0: g_hk_mark = log_mark(); au_hand(HK_R3); au_phase(1); return 0;
+    case 1: if (ff7_savestate_loads_applied() != g_hk_loads) au_phase(2); return 0;
+    default:
+        if (t < 1000) return 0;
+        if (ff7_savestate_loads_applied() != g_hk_loads + 1 || log_has_since("Load slot ", g_hk_mark)) return hk_bad("the held click did something after the load");
+        au_hand(0);
+        return au_done();
+    }
+}
+int hk_quiet() {   // "Hotkey notes" off: slow motion, and nothing on the screen
+    static bool set;
+    if (!set) { set = true; ff7_hotkeys_setting("hotkey_auto", "off"); ff7_hotkeys_setting("hotkey_slow", "l3"); ff7_hotkeys_setting("hotkey_notes", "off"); ff7_hotkeys_apply(); return 0; }
+    return hk_click(HK_L3, [] { return ff7_booster_slow() == 50 && !get_popup_time(); });
+}
+int hk_none() {   // no hotkey: both sticks are the game's again, and L3 starts FFNx's shortcut mode
+    const long long t = now_ms() - g_au_t;
+    switch (g_au_phase) {
+    case 0:
+        for (const char *k : {"hotkey_slow", "hotkey_load"}) ff7_hotkeys_setting(k, "off");
+        ff7_hotkeys_apply();
+        au_hand(HK_L3 | HK_R3);
+        au_phase(1);
+        return 0;
+    default:
+        if (au_read() != (HK_L3 | HK_R3)) return hk_bad("the game does not read the clicks");
+        if (std::strncmp(popup_msg, "Waiting for shortcut", 20)) return t < 2000 ? 0 : hk_bad("L3 no longer starts FFNx's shortcut mode");
+        au_hand(0);
+        return ff7_booster_slow() == 50 ? au_done() : hk_bad("a hotkey that is off did something");
+    }
+}
+const Step HOTKEYS[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, field_ready, nullptr},
+    {Op::expect_log, 0, QUICKBOOT_MS, nullptr, "quickboot: in the field after"},   // the opening FMV is over: a state can be saved
+    {Op::call, 0, CALL_MS, hk_speed_on, nullptr},
+    {Op::call, 0, CALL_MS, hk_speed_off, nullptr},
+    {Op::call, 0, CALL_MS, hk_save, nullptr},
+    {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
+    {Op::call, 0, CALL_MS, hk_others, nullptr},
+    {Op::call, 0, CALL_MS, hk_auto, nullptr},
+    {Op::call, 0, CALL_MS, hk_ask, nullptr},
+    {Op::call, 0, 2 * CALL_MS, hk_ask_over, nullptr},
+    {Op::call, 0, SS_LOAD_MS, hk_load, nullptr},
+    {Op::call, 0, CALL_MS, ss_loaded_same, nullptr},
+    {Op::call, 0, CALL_MS, hk_quiet, nullptr},
+    {Op::call, 0, CALL_MS, hk_none, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
@@ -2012,6 +2140,7 @@ const Script SCRIPTS[] = {
     SCRIPT("getdir", GETDIR_FACINGS),
     SCRIPT("movie_disc", MOVIE_DISC),
     SCRIPT("boosters", BOOSTERS),
+    SCRIPT("hotkeys", HOTKEYS),
 };
 #undef SCRIPT
 
@@ -2093,7 +2222,7 @@ void test_m3_frame() {
         std::fprintf(stderr, "[m3-test] FF7_TEST_M3=%s: %zu steps\n", e, g_script->n);
         if (!std::strcmp(e, "time_cycle")) time_cycle_prime();   // before the clock's first frame in the field
         const bool camera = !std::strncmp(e, "worldmap_camera", 15);
-        if (camera || !std::strncmp(e, "savestate", 9)) ff7_savestate_register(&g_ss_hook);   // before any state is saved or loaded
+        if (camera || !std::strncmp(e, "savestate", 9) || !std::strcmp(e, "hotkeys")) ff7_savestate_register(&g_ss_hook);   // before any state is saved or loaded
         if (camera) ff7_savestate_register(&g_cam_hook);
     }
     if (!g_script) return;

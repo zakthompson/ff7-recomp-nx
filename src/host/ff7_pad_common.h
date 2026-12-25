@@ -38,6 +38,13 @@ int ff7_pad_captured(void);
 int ff7_pad_take_combo(void);
 unsigned short ff7_pad_menu_buttons(void);
 
+/* Hotkeys (src/host/ff7_hotkeys.h; quickmenu.cpp sets them and acts on the clicks). Any thread. None set (the default): the pad's way
+ * is what it was. Of what the hardware says on pad 0 `buttons` no longer reach the game; a click is kept until it is taken.
+ * rest: clicks not taken are forgotten, and what is down at the next read is no click (a loaded state, back from sleep or HOME). */
+void ff7_pad_set_hotkeys(unsigned short buttons);
+unsigned short ff7_pad_take_hotkeys(void);
+void ff7_pad_hotkeys_rest(void);
+
 #ifdef __cplusplus
 }
 #endif

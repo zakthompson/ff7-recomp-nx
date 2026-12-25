@@ -23,7 +23,7 @@ extern "C" int ff7l_test_rename(const char *a, const char *b) {
 }
 
 TEST(settings_defaults_match_android) {
-    CHECK_EQ(kSettingDefaultsCount, (size_t)35);
+    CHECK_EQ(kSettingDefaultsCount, (size_t)43);
     LauncherSettings s("/nonexistent/launcher.json");
     for (size_t i = 0; i < kSettingDefaultsCount; i++) {
         const SettingDefault &d = kSettingDefaults[i];
@@ -47,6 +47,8 @@ TEST(settings_defaults_match_android) {
     CHECK(!s.has("modcache_format"));   // NX (S1c Task 15): absent until the first Play stores this build's (cache_refresh.hpp)
     CHECK_EQ(s.get_string("pad_layout"), std::string("nintendo"));
     CHECK_EQ(s.get_string("catalog_view"), std::string("all"));
+    CHECK_EQ(s.get_string("hotkey_speed"), std::string("off"));   // upstream 2.0.57 (#149)
+    CHECK(s.get_bool("hotkey_notes"));
     CHECK(!s.has("crt_curvature") && !s.has("crt_vignette"));
 }
 

@@ -8,6 +8,7 @@
 #include "guest_mem.h"
 #include "ff7_pad_remap.h"
 #include "ff7_pad_capture.h"
+#include "ff7_hotkeys.h"
 
 // Hold confirm to repeat (GitHub #33; Settings > Controller, battles only, set each frame by
 // src/ffnx_port/boosters.cpp): while the button that has OK (Circle, 0x2000, unless
@@ -83,6 +84,30 @@ unsigned short ff7_pad_menu_buttons(void) {
     return b;
 }
 
+// Hotkeys (ff7_hotkeys.h), under the same lock. g_hk_on: there is one.
+static ff7_hk_pad g_hk;
+static atomic_int g_hk_on;
+
+void ff7_pad_set_hotkeys(unsigned short buttons) {
+    pthread_mutex_lock(&g_cap_lock);
+    g_hk.buttons = buttons;
+    ff7_hk_rest(&g_hk);
+    pthread_mutex_unlock(&g_cap_lock);
+    atomic_store(&g_hk_on, buttons != 0);
+}
+unsigned short ff7_pad_take_hotkeys(void) {
+    pthread_mutex_lock(&g_cap_lock);
+    const unsigned short b = g_hk.pressed;
+    g_hk.pressed = 0;
+    pthread_mutex_unlock(&g_cap_lock);
+    return b;
+}
+void ff7_pad_hotkeys_rest(void) {
+    pthread_mutex_lock(&g_cap_lock);
+    ff7_hk_rest(&g_hk);
+    pthread_mutex_unlock(&g_cap_lock);
+}
+
 static long long now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -105,6 +130,8 @@ void ff7_pad_finish(ff7_pad_state *out, int index) {
         ? ff7_pad_capture_step(&g_cap, (unsigned short)(out->buttons | atomic_load(&g_inject)),
                                out->left_trigger >= K_TRIGGER_ON || out->right_trigger >= K_TRIGGER_ON)
         : ff7_pad_capture_active(&g_cap);
+    // A hotkey's click, after the quick menu has seen the pad (none while it has it); neither the game nor FFNx sees that button.
+    if (index == 0 && atomic_load_explicit(&g_hk_on, memory_order_relaxed)) out->buttons = ff7_hk_step(&g_hk, out->buttons, masked, now_ms());
     pthread_mutex_unlock(&g_cap_lock);
     if (masked) {
         ff7_pad_capture_blank(out);

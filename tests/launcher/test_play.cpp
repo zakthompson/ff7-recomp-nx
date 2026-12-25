@@ -92,6 +92,98 @@ TEST(play_writes_every_file) {
     CHECK(!is_file(f.p.config("buttons.txt")));
 }
 
+// Hotkeys (upstream 2.0.57, #149): boosters.txt says those that are on, and nothing about them when none is (0.2.0's file)
+static std::vector<std::string> *g_hk_log;
+static int hk_lines(const std::string &part) {
+    int n = 0;
+    for (const std::string &l : *g_hk_log) n += has(l, part);
+    return n;
+}
+struct HkLog {
+    std::vector<std::string> lines;
+    HkLog() { g_hk_log = &lines; set_log_hook_for_tests([](const char *l) { g_hk_log->push_back(l); }); }
+    ~HkLog() { set_log_hook_for_tests(nullptr); }
+};
+static const SettingsRow &hk_row(const char *key) {
+    const SettingsRow *r = settings_row(key);
+    if (!r) throw std::runtime_error(std::string("no row ") + key);
+    return *r;
+}
+static std::string hk_text(Fx &f) {   // boosters.txt after 0.2.0's last line
+    const std::string t = slurp(f.p.at("boosters.txt"));
+    const size_t at = t.find("catchup=on\n");
+    return at == std::string::npos ? "?" : t.substr(at + 11);
+}
+
+TEST(play_hotkeys) {
+    Fx f;
+    HkLog log;
+    settings_set(f.s, hk_row("hotkey_speed"), "l3");
+    settings_set(f.s, hk_row("hotkey_load"), "r3");
+    CHECK(f.s.save(&f.err));
+    LauncherSettings again(f.p.config("launcher.json"));   // the next start of the launcher
+    std::string why;
+    CHECK(again.load(&why));
+    f.s = again;
+    CHECK_EQ(settings_value(f.s, hk_row("hotkey_speed")), "l3");
+    CHECK_EQ(settings_value(f.s, hk_row("hotkey_load")), "r3");
+    CHECK(f.play());
+    CHECK_EQ(hk_text(f), "hotkey_speed=l3\nhotkey_load=r3\n");
+    settings_set(f.s, hk_row("hotkey_notes"), "false");
+    CHECK(f.play());
+    CHECK_EQ(hk_text(f), "hotkey_speed=l3\nhotkey_load=r3\nhotkey_notes=off\n");
+    settings_set(f.s, hk_row("hotkey_speed"), "off");
+    settings_set(f.s, hk_row("hotkey_load"), "off");
+    CHECK(f.play());
+    CHECK_EQ(hk_text(f), "");   // all off again: nothing to say, the notes neither
+    CHECK_EQ(hk_lines("hotkey_"), 0);
+}
+
+// A button does one thing: choosing it takes it from the action that had it, and that row shows it
+TEST(settings_hotkeys_one_button_one_action) {
+    Fx f;
+    const auto now = [&] {
+        std::string s;
+        for (const SettingsRow &r : settings_rows())
+            if (!std::strcmp(r.section, "Hotkeys") && r.kind == 'c') s += settings_value(f.s, r) + " ";
+        return s;
+    };
+    CHECK_EQ(now(), "off off off off off off off ");
+    settings_set(f.s, hk_row("hotkey_battles"), "l3");
+    settings_set(f.s, hk_row("hotkey_save"), "r3");
+    CHECK_EQ(now(), "off off l3 off off r3 off ");
+    settings_set(f.s, hk_row("hotkey_auto"), "l3");
+    CHECK_EQ(now(), "off off off off l3 r3 off ");
+    CHECK_EQ(settings_choice_index(f.s, hk_row("hotkey_battles")), 0);
+    settings_set(f.s, hk_row("hotkey_auto"), "r3");   // to the other button: L3 is free again
+    CHECK_EQ(now(), "off off off off r3 off off ");
+    settings_set(f.s, hk_row("hotkey_auto"), "off");
+    CHECK_EQ(now(), "off off off off off off off ");
+}
+
+// A launcher.json edited by hand: what is not understood is off, of two with one button the first has it; the page shows what the game does
+TEST(play_hotkeys_damaged) {
+    Fx f;
+    HkLog log;
+    f.s.set_string("hotkey_speed", "zl");
+    f.s.set_int("hotkey_slow", 64);
+    f.s.set_string("hotkey_battles", "r3");
+    f.s.set_string("hotkey_load", "r3");
+    f.s.set_string("hotkey_notes", "maybe");
+    CHECK_EQ(settings_value(f.s, hk_row("hotkey_speed")), "off");
+    CHECK_EQ(settings_value(f.s, hk_row("hotkey_battles")), "r3");
+    CHECK_EQ(settings_value(f.s, hk_row("hotkey_load")), "off");
+    CHECK(f.play());
+    CHECK_EQ(hk_text(f), "hotkey_battles=r3\n");
+    CHECK_EQ(hk_lines("hotkey_speed"), 1);
+    CHECK_EQ(hk_lines("hotkey_slow"), 1);
+    CHECK_EQ(hk_lines("hotkey_load"), 1);
+    CHECK_EQ(hk_lines("hotkey_battles"), 0);
+    settings_set(f.s, hk_row("hotkey_load"), "r3");   // chosen on the page: now it has the button
+    CHECK_EQ(settings_value(f.s, hk_row("hotkey_battles")), "off");
+    CHECK_EQ(settings_value(f.s, hk_row("hotkey_load")), "r3");
+}
+
 TEST(play_no_lighting_template) {
     Fx f;
     CHECK(f.play());
@@ -286,13 +378,31 @@ TEST(quick_launch_row) {
     CHECK_EQ(r - &settings_rows()[0], settings_row("quickboot") - &settings_rows()[0] + 1);
 }
 
+// The group stands with the controller's settings; every row says what a stick with a hotkey no longer does, or what it loads or saves
+TEST(settings_hotkeys_rows) {
+    const std::vector<SettingsRow> &all = settings_rows();
+    const SettingsRow *first = &hk_row("hotkey_speed");
+    CHECK_EQ(std::string((first - 1)->section), "Controller");
+    const char *titles[] = { "Speed", "Slow motion", "Random battles", "Battle enhancement", "Auto battle", "Save state", "Load state", "Hotkey notes" };
+    for (int i = 0; i < 8; i++) {
+        CHECK_EQ(std::string(first[i].section), "Hotkeys");
+        CHECK_EQ(std::string(first[i].title), titles[i]);
+        CHECK(std::strlen(first[i].detail) > 0);
+        if (i < 7) CHECK_EQ(values(first[i]), (std::vector<std::string>{"off", "l3", "r3"}));
+    }
+    CHECK(first + 8 <= &all.back() && std::string(first[8].section) != "Hotkeys");
+    CHECK(has(first->detail, "nothing else in the game"));
+    for (int i : {5, 6}) CHECK(has(first[i].detail, "current slot"));
+}
+
 TEST(settings_rows_cover_design) {
     std::vector<std::string> want = {
         "menu_sounds", "game_language", "fps", "speed10", "speed_steps", "no_encounters", "battle_plus", "save_anywhere",
         "gil", "exp", "ap", "frameskip", "autofire", "always_run", "rumble", "aspect", "show_fps", "resolution",
         "crt_filter", "crt_style", "crt_curvature", "crt_vignette", "pad_layout", "button_map", "analog_controls",
         "quickboot", "modcache_limit_mb", "cache_refresh", "modcache_clear_on_close", "subscriptions", "modcache_size",
-        "modcache_clear", "catch_up", "sharpen", "quick_launch", "modcache_prepare_mb"};
+        "modcache_clear", "catch_up", "sharpen", "quick_launch", "modcache_prepare_mb", "hotkey_speed", "hotkey_slow",
+        "hotkey_battles", "hotkey_battle_plus", "hotkey_auto", "hotkey_save", "hotkey_load", "hotkey_notes"};
     for (const auto *t : {&FfnxOptions::sound(), &FfnxOptions::game()})
         for (const FfnxOptions::Row &o : *t) want.push_back(std::string(FfnxOptions::PREFIX) + o.key);
     std::vector<std::string> keys;

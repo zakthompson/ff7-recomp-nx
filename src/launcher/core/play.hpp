@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "console.hpp"
+#include "ff7_hotkeys.h"   // src/host
 #include "mod_library.hpp"
 #include "mods.h"
 #include "paths.hpp"
@@ -33,6 +34,9 @@ bool turbo(const LauncherSettings &s);   // boosterSpeed() > 1: speed10 / 10 > 1
 bool crt_curvature(const LauncherSettings &s);   // :3505-3509: unset -> style 1 or 3
 bool crt_vignette(const LauncherSettings &s);    // :3512-3515: unset -> style 0
 int aspect(const LauncherSettings &s);           // M4b-R10: a stored 3 reads as 2
+// Hotkeys (upstream 2.0.57, #149; src/host/ff7_hotkeys.h): each action's button as the game will have it: what is not understood is
+// off, and of two with the same button the first has it. say: a log line for each such one (Play's).
+void hotkeys(const LauncherSettings &s, unsigned short button[FF7_HK_N], bool say);
 
 // S1c Task 7: Settings > Mod cache > Prepare mods before playing ("modcache_prepare_mb"): Everything's stored value
 constexpr int kPrepareEverythingMb = ff7l::kPrepareEverythingMb;

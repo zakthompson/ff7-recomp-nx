@@ -28,6 +28,7 @@ public:
     int get_int(const char *key) const;   // the default when absent or not an integer
     bool get_bool(const char *key) const;
     std::string get_string(const char *key) const;
+    std::string get_text(const char *key) const;   // a string setting as the file has it: a value of another kind as its JSON
     bool has(const char *key) const;
     void set_int(const char *key, int v);
     void set_bool(const char *key, bool v);

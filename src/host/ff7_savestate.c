@@ -1175,6 +1175,12 @@ static uint8_t *g_loaded;                 /* a read state waiting for the safe p
 static struct timespec g_wait_since;      /* a load waiting for the game's own frame loop */
 static size_t g_loaded_n;
 static ss_header g_loaded_h;
+static int g_quiet;                       /* the job in flight: ff7_savestate_request_quiet's (set with g_busy) */
+static void notify_ok(const char *msg) {  /* that it goes well */
+    if (!g_quiet) { notify(msg); return; }
+    fprintf(stderr, "[savestate] %s\n", msg);
+    fflush(stderr);
+}
 /* The job's thread (M3 Task 6): joined, not detached. g_busy lets one job run at a time, so the
  * next request joins the previous thread, which has returned or is about to; the exit joins the
  * last one (ff7_savestate_shutdown, bounded). */
@@ -1197,7 +1203,8 @@ static void *save_worker(void *arg) {
     if (rc) snprintf(msg, sizeof msg, "Could not save the state: %s", why);
     else snprintf(msg, sizeof msg, "State saved (%.0f MB, %.1f s)", j->n / 1048576.0,
                   (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9);
-    notify(msg);
+    if (rc) notify(msg);
+    else notify_ok(msg);
     free(j->raw);
     free(j);
     pthread_mutex_lock(&g_lock); g_busy = 0; pthread_mutex_unlock(&g_lock);
@@ -1334,19 +1341,22 @@ static void slot_note(int k) {
     notify(msg);
 }
 
-void ff7_savestate_request(int load, const char *slot) {
+static void request(int load, const char *slot, int quiet) {
     pthread_mutex_lock(&g_lock);
     if (g_busy) { pthread_mutex_unlock(&g_lock); notify("A save or load is still working"); return; }
     g_busy = 1;
+    g_quiet = quiet;
     slots_init();
     snprintf(g_slot, sizeof g_slot, "%s", slot ? slot : "quick");
     if (!load) { g_want_save = 1; pthread_mutex_unlock(&g_lock); return; }
     pthread_mutex_unlock(&g_lock);
     job_t *j = calloc(1, sizeof *j);
     slot_path(g_slot, j->path, sizeof j->path);
-    notify("Loading state...");
+    notify_ok("Loading state...");
     start(load_worker, j);
 }
+void ff7_savestate_request(int load, const char *slot) { request(load, slot, 0); }
+void ff7_savestate_request_quiet(int load, const char *slot) { request(load, slot, 1); }
 
 /* Buttons: Select+L1 save, Select+R1 load, Select+Left / Select+Right the previous / next slot
  * (XInput BACK 0x20, LB 0x100, RB 0x200, DPAD_LEFT 0x4, DPAD_RIGHT 0x8). */
@@ -1434,7 +1444,7 @@ void ff7_savestate_frame(void) {
         slot_path(g_slot, j->path, sizeof j->path);
         j->raw = b.p; j->n = b.n;
         fprintf(stderr, "[savestate] saving at host stack depth %llu, guest esp 0x%08X (%s)\n", (unsigned long long)host_depth(), g_esp, j->path);
-        notify("Saving state...");
+        notify_ok("Saving state...");
         start(save_worker, j);
         return;
     }
@@ -1475,7 +1485,7 @@ void ff7_savestate_frame(void) {
         if (why && strstr(why, "host stack differs") && other_build)
             why = "it was made by another version of FF7Recomp; save the state again in this version";
         if (!why) commit_ranges(raw, n, &why);   /* known good: only now is anything touched */
-        if (why) snprintf(msg, sizeof msg, "Cannot load the state: %s", why);
+        if (why) { snprintf(msg, sizeof msg, "Cannot load the state: %s", why); notify(msg); }
         else {
             ss_cpu c;
             if (cpu_record(raw, n, &c))
@@ -1485,8 +1495,8 @@ void ff7_savestate_frame(void) {
             g_loads_applied++;
             ff7_achievements_reset();   /* nothing unlocks from the jump itself */
             snprintf(msg, sizeof msg, "State loaded%s", other_build ? " (made by another build)" : "");
+            notify_ok(msg);
         }
-        notify(msg);
         free(raw);
         pthread_mutex_lock(&g_lock); g_busy = 0; pthread_mutex_unlock(&g_lock);
     }

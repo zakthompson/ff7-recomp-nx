@@ -46,6 +46,14 @@ const SettingDefault kSettingDefaults[] = {
     {"frameskip", 'b', 1, "", "NX (M4b-R8)"},
     {"catch_up", 'b', 1, "", "LauncherActivity.java:1890 (upstream c8202c6, #124)"},
     {"sharpen", 'i', 0, "", "LauncherActivity.java:2038 (upstream c8202c6, #132)"},
+    {"hotkey_speed", 's', 0, "off", "Hotkeys.java (upstream a8ffbbb, #149); NX: a key per action, \"off\", \"l3\" or \"r3\""},
+    {"hotkey_slow", 's', 0, "off", "Hotkeys.java"},
+    {"hotkey_battles", 's', 0, "off", "Hotkeys.java"},
+    {"hotkey_battle_plus", 's', 0, "off", "Hotkeys.java"},
+    {"hotkey_auto", 's', 0, "off", "NX (upstream has no hotkey for auto battle)"},
+    {"hotkey_save", 's', 0, "off", "Hotkeys.java"},
+    {"hotkey_load", 's', 0, "off", "Hotkeys.java"},
+    {"hotkey_notes", 'b', 1, "", "LauncherActivity.java (upstream 16c5a1e, #149): hotkey_note"},
     {"pad_layout", 's', 0, "nintendo", "NX"},
     {"debug_mode", 'b', 0, "", "NX (FF7_DEBUG in env.txt)"},
     {"catalog_view", 's', 0, "all", "NX (UI state)"},
@@ -123,6 +131,11 @@ std::string LauncherSettings::get_string(const char *key) const {
     if (it != impl_->doc.end() && it->is_string()) return it->get<std::string>();
     const SettingDefault *d = find_default(key);
     return d && d->kind == 's' ? d->s : std::string();
+}
+
+std::string LauncherSettings::get_text(const char *key) const {
+    auto it = impl_->doc.find(key);
+    return it == impl_->doc.end() || it->is_string() ? get_string(key) : it->dump();
 }
 
 bool LauncherSettings::has(const char *key) const { return impl_->doc.contains(key); }

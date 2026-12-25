@@ -218,6 +218,13 @@ bool GameInstall::write_boosters(const Boosters &b, std::string *err) {   // :56
                     (b.autofire ? "on" : "off") + "\nrumble=" + std::to_string(b.rumble) + "\nalwaysrun=" +
                     (b.always_run ? "on" : "off") + "\ncatchup=" +
                     (b.catch_up ? "on" : "off") + "\n";   // :642 (upstream c8202c6, #124)
+    bool any = false;   // hotkeys: only those there are (src/ffnx_port/quickmenu.cpp reads them; no line = off)
+    for (int a = 0; a < FF7_HK_N; a++) {
+        if (!b.hotkeys[a]) continue;
+        any = true;
+        s += std::string(ff7_hk_key(a)) + "=" + ff7_hk_text(b.hotkeys[a]) + "\n";
+    }
+    if (any && !b.hotkey_notes) s += "hotkey_notes=off\n";
     return write_atomic(paths_.at("boosters.txt"), s, err);
 }
 

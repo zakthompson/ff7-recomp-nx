@@ -85,6 +85,8 @@
 #   "movie_disc" (upstream 2.0.74, #163): a field movie opened with the wrong disc number in the save, and the cases left alone.
 #   "boosters" (upstream 2.0.59, #149): the speed button set to 3x on/off (boosters.txt, as the launcher writes it),
 #   and auto battle's switch.
+#   "hotkeys" (upstream 2.0.57, #149): the sticks clicked in the first field: speed, a state saved and loaded, auto battle, slow motion;
+#   what the game and FFNx's shortcut mode see of the clicks; a damaged setting and a button given twice in boosters.txt.
 #   "worldmap" (S1c Task 19): FF7_QUICKBOOT=continue with the save file FF7_WORLDMAP_SAVE names, whose slot 1 starts on
 #   the world map: the map is reached, the player walks, the camera turns all the way round twice, the menu opens and closes
 #   (the map is entered twice), and the player walks again. Without FF7_WORLDMAP_SAVE it is skipped (one line, exit 0):
@@ -227,10 +229,11 @@ make_run_dir() {
     if [ -n "${FF7_WORLDMAP_PROFILE:-}" ]; then
       mkdir "$RUN_ROOT/mods"; cp "$FF7_WORLDMAP_PROFILE" "$RUN_ROOT/mods/profile.xml"
     fi
-  elif [ "$M3" = boosters ]; then   # boosters.txt sits beside the game folder: a parent of this run's own
+  elif [ "$M3" = boosters ] || [ "$M3" = hotkeys ]; then   # boosters.txt sits beside the game folder: a parent of this run's own
     RUN_ROOT="$(mktemp -d "$BUILD/runboost.XXXXXX")"
     GAME_DIR="$RUN_ROOT/game"; mkdir "$GAME_DIR"
     echo "speedsteps=4" > "$RUN_ROOT/boosters.txt"
+    [ "$M3" = boosters ] || printf 'hotkey_%s\n' speed=l3 slow=l9 battles=l3 save=r3 >> "$RUN_ROOT/boosters.txt"
   elif [ "$M3" = mods ]; then
     # the mods folder sits beside the game folder (ff7_paths_parent): its own parent, so no other run sees the profile.
     # Built from the game's own KERNEL.BIN, here only (tools/nx/stage_sd.py test-mods); never committed.
@@ -456,6 +459,10 @@ check_m3() {
     grep -E '^\[m3-test\] (movie open|after the teardown)|^\[ffnx\] teardown: a movie' "$LOG" | sed 's/^/[run_headless_mac]   /'
   else
     grep -qE '^\[m3-test\] step [0-9]+: exit 0 ' "$LOG" || why+=("the exit step was not reached")
+  fi
+  if [ "$M3" = hotkeys ]; then   # boosters.txt's damaged value and its button given twice: off, a line each
+    grep -qF "[hotkeys] hotkey_slow=l9 not understood" "$LOG" || why+=("no line for the damaged hotkey")
+    grep -qF "[hotkeys] hotkey_battles=l3: that button has a hotkey before it" "$LOG" || why+=("no line for the button given twice")
   fi
   if [ "$M3" = movie_files ]; then
     local want; want="$(tr ';' '\n' <<<"$FF7_TEST_MOVIES" | grep -c .)"

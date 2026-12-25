@@ -234,6 +234,7 @@ void *ff7_platform_frame_window(void)
         a = NX_RESUME;
     }
     if (a == NX_RESUME) {
+        ff7_pad_hotkeys_rest();   /* a stick held down through the sleep or HOME is no hotkey's click */
         if (ff7_quickmenu_paused && ff7_quickmenu_paused()) {
             nx_logf("nx: back in focus: the quick menu still holds the game; its sound stays paused until the menu closes");
         } else {

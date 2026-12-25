@@ -313,6 +313,21 @@ int aspect(const LauncherSettings &s) {   // M4b-R10; play(): aspect == 3 ? 2 : 
 // CacheRefresh::clear_on_start_if_set), with no flag; install.writeCompanion("off") (companion.txt): Android's second
 // screen, which the Switch has none of (design §3). The Steam, cloud-save, FrameGen, slang-preset and renderer steps are
 // left out by design §3 and M6 (no row for them; FFNx.toml keeps Steam achievements off, M4b-R9).
+void hotkeys(const LauncherSettings &s, unsigned short button[FF7_HK_N], bool say) {
+    std::string text[FF7_HK_N];
+    const char *t[FF7_HK_N];
+    unsigned char why[FF7_HK_N];
+    for (int a = 0; a < FF7_HK_N; a++) {
+        text[a] = s.get_text(ff7_hk_key(a));
+        t[a] = text[a].c_str();
+    }
+    ff7_hk_resolve(t, button, why);
+    for (int a = 0; say && a < FF7_HK_N; a++)
+        if (why[a])
+            log("launcher: setting %s = '%s' %s: off", ff7_hk_key(a), t[a],
+                why[a] == FF7_HK_TAKEN ? "has the button of a hotkey before it in the list" : "not understood");
+}
+
 bool quick_launch_now(const LauncherSettings &s, bool cold_start, bool last_run_unclean) {
     return s.get_bool("quick_launch") && cold_start && !last_run_unclean;
 }
@@ -371,6 +386,8 @@ bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, co
     b.rumble = s.get_int("rumble");
     b.always_run = s.get_bool("always_run");
     b.catch_up = s.get_bool("catch_up");   // :3690 (upstream c8202c6, #124)
+    hotkeys(s, b.hotkeys, true);   // upstream 2.0.57 (#149)
+    b.hotkey_notes = s.get_bool("hotkey_notes");
     if (!install.write_boosters(b, err)) return false;
     step("env");
     if (!write_launcher_env(p, fps, s.get_string("pad_layout") == "xbox", s.get_bool("debug_mode"), err)) return false;

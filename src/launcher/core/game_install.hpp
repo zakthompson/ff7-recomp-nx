@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "ff7_hotkeys.h"   // src/host
 #include "mod.hpp"
 #include "paths.hpp"
 
@@ -19,6 +20,8 @@ struct Boosters {   // writeBoosters' arguments (GameInstall.java:560)
     int rumble = 0;
     bool always_run = false;
     bool catch_up = true;   // GameInstall.java:633, :642 (upstream c8202c6, #124): catchup=; LauncherActivity.java:3690
+    unsigned short hotkeys[FF7_HK_N] = {};   // upstream 2.0.57 (#149): each action's button (Play::hotkeys), 0 = off
+    bool hotkey_notes = true;
 };
 
 struct Language { int code; const char *name; const char *dir; };   // GameInstall.java:395

@@ -21,6 +21,7 @@
 // console); FF7_QUICKMENU_COMBO=<names> changes the combo ("minus+plus", the default; every name but the last is held,
 // the last pressed; names in ff7_pad_capture.h); FF7_QUICKMENU_PAUSE=0 keeps the game running behind the open menu
 // (the behaviour before the pause; by default the menu pauses it: ff7r_pause_hold at the end of this file).
+// The hotkeys (one click of a stick for one of the menu's lines, upstream 2.0.57, #149) are here too: they call the same functions.
 // Horizon behaviour (the combo on the console's pads, the legibility at 1080p and 4K, Quit to hbmenu) is PROVISIONAL
 // until console check Q-M3-9; the pause on the console until Q-M3-15.
 #include <atomic>
@@ -44,10 +45,13 @@
 #include "ff7_savestate.h"
 #include "ff7_pad_common.h"
 #include "ff7_pad_capture.h"
+#include "ff7r_shortcuts.h"
 #include "quickmenu.h"
+#include "hotkeys.h"
 
 extern "C" {
-void ff7_boosters_command(int cmd);                                       // boosters.cpp: 1 speed, 4 battles, 5 enhancement, 7 auto battle
+void ff7_boosters_command(int cmd);                                       // boosters.cpp: 1 speed, 4 battles, 5 enhancement, 6 slow motion, 7 auto battle
+void ff7_boosters_notes(int on);                                          // ... its notes on the screen
 double ff7_booster_speed_x();
 int ff7_booster_slow();
 int ff7_booster_no_encounters();
@@ -59,6 +63,7 @@ void ff7_platform_pad_inject(unsigned short buttons);                     // the
 // output's sources (src/hle/ff7_dsound.c) and FFNx's SoLoud volume (audio.cpp). Weak: absent, that sound plays on.
 void ff7_dsound_suspend(int on) __attribute__((weak));
 void ff7r_ffnx_audio_suspend(int on) __attribute__((weak));
+void ff7_hotkeys_apply(void);                                             // below
 }
 static_assert(ff7qm::EXIT_LAUNCHER == FF7_EXIT_TO_LAUNCHER && ff7qm::EXIT_HBMENU == FF7_EXIT_TO_HBMENU,
               "quickmenu.h's exit targets are ff7_boot.h's");
@@ -78,24 +83,33 @@ __attribute__((format(printf, 1, 2))) void say(const char *fmt, ...) {
     note(line);
 }
 
+long long steady_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+
 int driver_mode() { struct game_mode *m = getmode_cached(); return m ? (int)m->driver_mode : -1; }
 
 // ---- the targets ----
 
+bool g_quiet;   // a hotkey's, with "Hotkey notes" off: the save states show only what went wrong
+
+void request_state(int load, int slot) {
+    char name[8];
+    std::snprintf(name, sizeof name, "%d", slot);
+    if (g_quiet) ff7_savestate_request_quiet(load, name);
+    else ff7_savestate_request(load, name);
+}
+
 void do_save(int slot) {
     say("[quickmenu] save state: slot %d (asked for; taken at the next frame's safe point)", slot);
     ff7_savestate_set_slot(slot);   // Minus+L / Minus+R use the slot chosen here from now on
-    char name[8];
-    std::snprintf(name, sizeof name, "%d", slot);
-    ff7_savestate_request(0, name);
+    request_state(0, slot);
 }
 
 void do_load(int slot) {
     say("[quickmenu] load state: slot %d (asked for; applied at a later frame's safe point)", slot);
     ff7_savestate_set_slot(slot);
-    char name[8];
-    std::snprintf(name, sizeof name, "%d", slot);
-    ff7_savestate_request(1, name);
+    request_state(1, slot);
 }
 
 std::string speed_text() {
@@ -181,27 +195,83 @@ int current_slot() { return ff7_savestate_current_slot(); }
 
 // The picker's rows: each slot's place and time, read when the picker opens (a file header each: not every frame).
 std::string g_slot_text[ff7qm::N_SLOTS];
-void refresh_slots() {
-    for (int k = 1; k <= ff7qm::N_SLOTS; k++) {
-        ff7_slot_info si;
-        std::memset(&si, 0, sizeof si);
-        char b[96];
-        if (ff7_savestate_slot_info(k, &si) != 0 || !si.exists) {
-            std::snprintf(b, sizeof b, "empty");
-        } else {
-            char when[32] = "";
-            const time_t t = (time_t)si.mtime;
-            struct tm tm;
-            if (localtime_r(&t, &tm)) std::strftime(when, sizeof when, "%d %b %H:%M", &tm);
-            std::snprintf(b, sizeof b, "%s  %s", si.label[0] ? si.label : "?", when);
-        }
-        g_slot_text[k - 1] = b;
+bool slot_text(int slot, std::string &out) {   // false: "empty"
+    ff7_slot_info si;
+    std::memset(&si, 0, sizeof si);
+    if (ff7_savestate_slot_info(slot, &si) != 0 || !si.exists) {
+        out = "empty";
+        return false;
     }
+    char b[96], when[32] = "";
+    const time_t t = (time_t)si.mtime;
+    struct tm tm;
+    if (localtime_r(&t, &tm)) std::strftime(when, sizeof when, "%d %b %H:%M", &tm);
+    std::snprintf(b, sizeof b, "%s  %s", si.label[0] ? si.label : "?", when);
+    out = b;
+    return true;
+}
+void refresh_slots() {
+    for (int k = 1; k <= ff7qm::N_SLOTS; k++) slot_text(k, g_slot_text[k - 1]);
 }
 
 const ff7qm::Targets k_targets = { do_save, do_load, do_speed, do_battles, do_enhance, do_auto, do_game_menu, do_quit,
                                    do_capture, current_slot, refresh_slots, note };
 ff7qm::Menu g_menu(k_targets);
+unsigned short g_combo;   // the buttons that open the menu, 0: it is off
+
+// ---- hotkeys (the settings and the clicks: src/host/ff7_hotkeys.h; what a click does: hotkeys.h) ----
+void do_slow() {   // off, 50%, 25% (upstream's panels have a button for it, the menu has no line)
+    ff7_boosters_command(6);
+    say("[quickmenu] slow motion: %s", ff7_booster_slow() ? speed_text().c_str() : "off");
+}
+
+char g_hk_text[FF7_HK_N][32];   // boosters.txt's values; "": not in it
+bool g_hk_notes = true;         // Settings > Hotkeys > Hotkey notes
+bool g_hk_on;                   // there is a hotkey
+ff7r_shortcuts::PopupClaim g_hk_question;   // the question before a load, as it stands on FFNx's popup line
+bool question_stands() { return g_hk_question.ours(popup_msg, get_popup_time() > 0); }
+
+const char *hk_button(unsigned short b) { return b == FF7_HK_L3 ? "L3" : "R3"; }
+
+void hk_run(int action, int slot) {
+    static void (*const k_booster[])() = { do_speed, do_slow, do_battles, do_enhance, do_auto };
+    g_quiet = !g_hk_notes;
+    ff7_boosters_notes(g_hk_notes);
+    if (action == FF7_HK_SAVE) do_save(slot);
+    else if (action == FF7_HK_LOAD) do_load(slot);
+    else k_booster[action]();
+    ff7_boosters_notes(1);
+    g_quiet = false;
+}
+void hk_ask(int slot) {   // shown whatever "Hotkey notes" says: without it the second click would come as a surprise
+    std::string at;
+    slot_text(slot, at);
+    char msg[160];
+    std::snprintf(msg, sizeof msg, "Load slot %d? Press again to load (%s)", slot, at.c_str());
+    ff7_ss_notify(msg);
+    g_hk_question.claim(popup_msg, get_popup_time() == POPUP_TTL_MAX);
+    say("[hotkeys] load state: slot %d: asked, a second click within %lld s loads it", slot, ff7hk::ASK_MS / 1000);
+}
+void hk_ask_end() {
+    if (question_stands()) clear_popup_msg();
+    g_hk_question.release();
+}
+bool hk_filled(int slot) { std::string at; return slot_text(slot, at); }
+ff7hk::Hotkeys g_hotkeys({ hk_run, current_slot, hk_filled, hk_ask, hk_ask_end });
+
+void hotkeys_frame() {
+    static unsigned loads_seen;
+    const unsigned loads = ff7_savestate_loads_applied();
+    if (loads != loads_seen) { loads_seen = loads; ff7_pad_hotkeys_rest(); }   // a click from before the load is over
+    if (g_hotkeys.asking()) {
+        if (question_stands()) popup_ttl = POPUP_TTL_MAX;   // it stands as long as it counts (its life is counted in frames)
+        else g_hotkeys.drop();                              // another note took its line: what cannot be read cannot be answered
+    }
+    const unsigned short clicked = ff7_pad_take_hotkeys();
+    if (clicked) say("[hotkeys] clicked: %s", clicked == (FF7_HK_L3 | FF7_HK_R3) ? "L3 and R3" : hk_button(clicked));
+    g_hotkeys.frame(clicked, g_menu.is_open(), loads, steady_ms());
+}
+
 bool g_inited;
 bool g_overlay;   // the overlay host is set (FF7_QUICKMENU / FF7_QUICKMENU_OVERLAY)
 bool g_pause_on;  // the menu pauses the game (FF7_QUICKMENU_PAUSE)
@@ -394,9 +464,11 @@ void init() {
                      "lstick rstick, joined by '+', the last one pressed): the default minus+plus", combo);
         }
         ff7_pad_set_combo(hold, press);
+        g_combo = hold | press;
         say("[quickmenu] on: open with %s (buttons 0x%04X held, then 0x%04X pressed; FF7_QUICKMENU_COMBO; FF7_QUICKMENU=0 "
             "turns it off)", used, hold, press);
     }
+    ff7_hotkeys_apply();
     g_pause_on = sw.combo && ff7qm::pause_from(std::getenv("FF7_QUICKMENU_PAUSE"));
     if (g_pause_on)
         say("[quickmenu] pause: on (while the menu is open the game is held at the end of a presented frame: no game "
@@ -426,11 +498,47 @@ void init() {
 
 }  // namespace
 
+// A line of boosters.txt (boosters.cpp reads it at the first frame, before init above): 1 when it is about the hotkeys.
+extern "C" int ff7_hotkeys_setting(const char *key, const char *value) {
+    if (!std::strcmp(key, "hotkey_notes")) {
+        g_hk_notes = std::strcmp(value, "off") != 0;
+        if (g_hk_notes && std::strcmp(value, "on")) say("[hotkeys] hotkey_notes=%s not understood (on or off): on", value);
+        return 1;
+    }
+    const int a = ff7_hk_action(key);
+    if (a < 0) return 0;
+    std::snprintf(g_hk_text[a], sizeof g_hk_text[a], "%s", value);
+    return 1;
+}
+
+// The settings in force. The quick menu's own buttons stay its own.
+extern "C" void ff7_hotkeys_apply(void) {
+    const char *text[FF7_HK_N];
+    unsigned char why[FF7_HK_N];
+    unsigned short all = 0;
+    for (int a = 0; a < FF7_HK_N; a++) text[a] = g_hk_text[a][0] ? g_hk_text[a] : nullptr;
+    ff7_hk_resolve(text, g_hotkeys.button, why);
+    for (int a = 0; a < FF7_HK_N; a++) {
+        unsigned short &b = g_hotkeys.button[a];
+        if (why[a] == FF7_HK_UNKNOWN) say("[hotkeys] %s=%s not understood (off, l3 or r3): off", ff7_hk_key(a), text[a]);
+        if (why[a] == FF7_HK_TAKEN) say("[hotkeys] %s=%s: that button has a hotkey before it in the list: off", ff7_hk_key(a), text[a]);
+        if (b & g_combo) {
+            say("[hotkeys] %s=%s: %s opens the quick menu (FF7_QUICKMENU_COMBO), which keeps it: off", ff7_hk_key(a), text[a], hk_button(b));
+            b = 0;
+        }
+        if (b) say("[hotkeys] %s: %s (notes %s); the game does not get this button", hk_button(b), ff7_hk_key(a) + 7, g_hk_notes ? "on" : "off");
+        all |= b;
+    }
+    if (all || g_hk_on) ff7_pad_set_hotkeys(all);
+    g_hk_on = all != 0;
+}
+
 // Once a frame on the game thread (companion_off.cpp's ff7_companion_frame, after the boosters and achievements).
 extern "C" void ff7_quickmenu_frame(void) {
     if (!g_inited) init();
     const bool combo = ff7_pad_take_combo() != 0;
     g_menu.frame(ff7_pad_menu_buttons(), combo);
+    if (g_hk_on) hotkeys_frame();
     game_menu_tick();
     banner_tick();
 }
@@ -474,10 +582,6 @@ unsigned g_holds;                              // holds started (paused, paused 
 std::atomic<long long> g_paused_ms_done{0};    // held time of the finished pauses
 std::atomic<long long> g_held_since_ms{-1};    // the current pause's start (steady ms), -1 when none
 constexpr auto ROUND = std::chrono::microseconds(16667);
-
-long long steady_ms() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
-}
 
 void sound_off(bool off) {
     if (ff7_dsound_suspend) ff7_dsound_suspend(off ? 1 : 0);

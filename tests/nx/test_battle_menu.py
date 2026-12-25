@@ -12,7 +12,7 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SRC = [os.path.join(ROOT, "src", *p) for p in (("ffnx_port", "battle_menu.cpp"), ("ffnx_port", "ff7_text_utf8.h"),
-       ("host", "ff7_pad_common.c"), ("host", "ff7_pad_common.h"), ("host", "ff7_pad_remap.h"), ("host", "ff7_pad_capture.h"),
+       ("host", "ff7_pad_common.c"), ("host", "ff7_pad_common.h"), ("host", "ff7_pad_remap.h"), ("host", "ff7_pad_capture.h"), ("host", "ff7_hotkeys.h"),
        ("host", "ff7_boot.h"), ("host", "ff7_savestate.h"))]
 
 GUEST = r"""

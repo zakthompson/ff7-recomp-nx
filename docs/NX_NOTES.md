@@ -2561,6 +2561,36 @@ Q-M3-15).
 - Tests: `tests/nx/test_battle_menu.py` (a small battle menu, the real pad code), `tools/run_headless_mac.sh --m3 worldmap_auto` (two battles of
   the game fought without input) and `--m3 boosters`.
 
+## Hotkeys (upstream 2.0.57 to 2.0.70, #149)
+
+One click of a stick for one line of the quick menu. Launcher: Settings > Hotkeys, right after Controller (the fork's name for upstream's
+Controls): speed, slow motion, random battles, battle enhancement, auto battle, save state, load state, each off (the default), L3 or R3;
+and "Hotkey notes". Upstream takes any button of a handheld or keyboard; a Switch controller has only the stick clicks to spare.
+
+- **Files.** `src/host/ff7_hotkeys.h` (pure: the settings' text, the clicks; the launcher, the pad and the game share it),
+  `src/ffnx_port/hotkeys.h` (pure: what a click does), the glue in `quickmenu.cpp`. launcher.json has a string per action
+  (`hotkey_speed`, ... = `off`, `l3`, `r3`) and `hotkey_notes`; Play writes those that are on to boosters.txt, and nothing when none is, so the
+  file is 0.2.0's then.
+- **Damaged settings** are off, one line each: the launcher's at Play, the game's (`[hotkeys] ...`) at its first frame. Two actions with one
+  button: the first in the list has it, on the page too. Choosing a button on the page takes it from the row that had it.
+- **The click** is found in `ff7_pad_finish`, on what the hardware says, after the quick menu has seen the pad, and taken out of what the game and
+  FFNx read (L3: no shortcut mode; R3: no camera reset). It counts on the read in which the button goes down, once, however often the pad
+  is read in a frame; the game thread takes it in `ff7_quickmenu_frame`. No click: while the quick menu has the pad or waits for the
+  buttons to be let go; what is down at the first read of the game, after a loaded state, after a park (sleep, HOME), and after a second
+  without a read. So a click made during a long loading stop and held to its end does nothing. Without a hotkey `ff7_pad_finish` asks one flag.
+- **The button map** (config/buttons.txt) has no stick clicks, so L3 is always the left stick, on every controller.
+- **The quick menu's combo** (`FF7_QUICKMENU_COMBO`) keeps its buttons: a hotkey on one of them is off, one line says so.
+- **What it does** is what the quick menu's line does, through the same functions (slow motion: `ff7_boosters_command(6)`, which the menu has no
+  line for). States: the current slot, the one the menu's picker starts on. In the menu a load takes a row, a slot and an OK, so it cannot
+  happen by accident; upstream's hotkey loads at once. Here the first click asks (with the slot's place and time) and a second one within
+  3 s loads. The question goes by itself, with another hotkey, the quick menu, another slot or another note on that line. An empty slot
+  is not asked about. A save goes at once, as Minus+L does; the state it replaces stays beside it as `slotNN.ff7s.bak`.
+- **Notes** are the boosters' and the save states' own, on FFNx's popup line. "Hotkey notes" off hides them for hotkeys only; refusals, errors
+  and the question before a load are always shown.
+- **Auto battle** counts the click as the player's hand, so its first move comes 3 s after it was switched on.
+- Tests: `tests/nx/test_hotkeys.py` (the real pad code, quick menu and FFNx shortcut mode together), `tests/launcher/test_play.cpp`,
+  `tools/run_headless_mac.sh --m3 hotkeys` (speed, a state saved and loaded, auto battle and slow motion in the real game).
+
 ## Rumble (M3 Task 10)
 
 HD rumble on the Switch 2 (`src/nx/nx_rumble.c` pure mapping, `nx_platform.c` HID side). PROVISIONAL until console

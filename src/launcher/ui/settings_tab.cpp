@@ -141,6 +141,7 @@ public:
 
 private:
     int listen_ = 0;
+    std::vector<std::pair<std::string, brls::SelectorCell *>> hotkey_cells_;   // Hotkeys: each row's key and cell
     brls::DetailCell *size_cell_ = nullptr;
     brls::DetailCell *clear_cell_ = nullptr;   // the Clear row: why a clear did not start (L4)
     bool reason_poll_ = false;                 // clear_reason_when_free is waiting
@@ -178,12 +179,19 @@ private:
                 if (choices[i].first == cur) selected = (int)i;
             }
             auto *cell = new brls::SelectorCell();
-            cell->init(row.title, labels, selected, [key, choices](int i) {
+            cell->init(row.title, labels, selected, [this, key, choices](int i) {
                 if (i < 0 || i >= (int)choices.size()) return;
                 settings_set(core().settings, *settings_row(key), choices[i].first);
                 save_settings();   // M4b-R20
                 log("launcher: setting %s = '%s'", key.c_str(), choices[i].first.c_str());
+                // a hotkey's button is taken from the row that had it: that row shows it now
+                if (ff7_hk_action(key.c_str()) >= 0)
+                    for (const auto &h : hotkey_cells_) {
+                        const SettingsRow &r = *settings_row(h.first);
+                        if (h.first != key) h.second->setSelection(settings_choice_index(core().settings, r), true);
+                    }
             });
+            if (ff7_hk_action(key.c_str()) >= 0) hotkey_cells_.emplace_back(key, cell);
             return cell;
         }
         auto *cell = new brls::DetailCell();   // an action

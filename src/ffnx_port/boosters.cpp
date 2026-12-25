@@ -36,6 +36,7 @@ int ff7r_always_run = 0;        // field: moving runs, holding run walks (booste
 void ff7_platform_pad_autofire(int on);   // src/android: confirm held repeats (GitHub #33)
 void ff7_rumble_set_level(int level);     // rumble.cpp: 0 off, 1 light, 2 strong
 void ff7_rumble_frame(int mode);
+int ff7_hotkeys_setting(const char *key, const char *value);   // quickmenu.cpp
 }
 
 namespace {
@@ -171,6 +172,9 @@ constexpr uint32_t k_limit = 0x9A8DC0, k_limit_stride = 0x34, k_limit_ready = 0x
 // boosters.txt "speedsteps=N".
 int g_speed_steps = 0;
 
+// The notes of what a command did (FFNx's popup line); off while a hotkey runs one with "Hotkey notes" off (quickmenu.cpp).
+bool g_notes = true;
+
 // files/boosters.txt beside the game folder (as quickboot.txt): "speed=3" (or 1.5),
 // "encounters=off", "battle=on", one per line. Written by the launcher at Play.
 void read_defaults() {
@@ -181,7 +185,9 @@ void read_defaults() {
     char line[64];
     while (std::fgets(line, sizeof line, f)) {
         char key[32] = "", val[32] = "";
-        if (std::sscanf(line, " %31[^= ] = %31s", key, val) != 2) continue;
+        const int n = std::sscanf(line, " %31[^= ] = %31s", key, val);
+        if (n < 1 || ff7_hotkeys_setting(key, n == 2 ? val : "(nothing)")) continue;
+        if (n != 2) continue;
         if (!std::strcmp(key, "speed")) {
             const double s = std::atof(val);
             if (s >= 1.0 && s <= 3.0) gamehacks.companionSetSpeed(s);
@@ -237,21 +243,23 @@ double base_rate(int mode) {
 void GameHacks::companionSetSpeed(double speed) {
     speedhack_current_speed = speed;
     speedhack_enabled = speed != 1.0;
-    show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Speed: %gx", speed);
+    if (g_notes) show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Speed: %gx", speed);
 }
 
 void GameHacks::companionSetBattles(bool on) {
     battle_wanted = on;
-    show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Random battles: %s", on ? "ON" : "OFF");
+    if (g_notes) show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Random battles: %s", on ? "ON" : "OFF");
 }
 
 void ff7_boosters_toggle_battle() {
     ff7_booster_battle = !ff7_booster_battle;
-    show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Battle enhancement: %s", ff7_booster_battle ? "ON" : "OFF");
+    if (g_notes) show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Battle enhancement: %s", ff7_booster_battle ? "ON" : "OFF");
 }
 
 extern "C" int ff7_booster_auto;   // battle_menu.cpp: the party attacks by itself (GitHub #161)
 extern "C" int ff7_bm_known();     // ... which it cannot where a mod moved the menu's variables (it logs that)
+
+extern "C" void ff7_boosters_notes(int on) { g_notes = on != 0; }
 
 extern "C" void ff7_boosters_command(int cmd) {
     switch (cmd) {
@@ -272,13 +280,15 @@ extern "C" void ff7_boosters_command(int cmd) {
     case 5: ff7_boosters_toggle_battle(); break;
     case 6: {   // slow motion (#79): off -> 0.5x -> 0.25x -> off, for the minigames
         const double now = gamehacks.getCurrentSpeedhack();
-        gamehacks.companionSetSpeed(now > 0.9 ? 0.5 : now > 0.4 ? 0.25 : 1.0);
+        const double next = now > 0.9 ? 0.5 : now > 0.4 ? 0.25 : 1.0;
+        gamehacks.companionSetSpeed(next);
+        if (g_notes) show_popup_msg(TEXTCOLOR_LIGHT_BLUE, next < 1.0 ? "Slow motion: %g%%" : "Slow motion: OFF", next * 100);
         break;
     }
     case 7:   // not stored: off at every start
         if (!ff7_booster_auto && !ff7_bm_known()) { show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Auto battle does not work with this battle menu"); break; }
         ff7_booster_auto = !ff7_booster_auto;
-        show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Auto battle: %s", ff7_booster_auto ? "ON" : "OFF");
+        if (g_notes) show_popup_msg(TEXTCOLOR_LIGHT_BLUE, "Auto battle: %s", ff7_booster_auto ? "ON" : "OFF");
         break;
     default: break;
     }
