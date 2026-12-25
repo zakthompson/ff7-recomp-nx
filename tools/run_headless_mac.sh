@@ -101,6 +101,8 @@
 #   (boosters.txt), so that the party wins whatever it meets.
 #   "worldmap_clock" (upstream 2.0.48, #108): worldmap's save; a battle left for the title while a script holds its clock, then
 #   another one: its gauges must move. A profile whose mod changed the call at 0x429B90 runs the other way of letting go.
+#   "worldmap_camera" (upstream 2.0.64): worldmap's save, a pair as savestate_holes: run 1 saves a state in a battle whose
+#   camera rests, run 2, a fresh start with its memory elsewhere, loads it: the camera must rest in the same place.
 #
 # THE TIME CYCLE RUN (the Echo-S Play crash):   bash tools/run_headless_mac.sh --ffnx --time-cycle [--all-bases]
 #   --m3 time_cycle (the field run, src/ffnx_port/test_m3.cpp) with enable_time_cycle = true, frames_per_minute = 1 and a
@@ -208,7 +210,7 @@ make_run_dir() {
     cp "$FF7_WORLDMAP_SAVE" "$GAME_DIR/save/save00.ff7"
     echo "encounters=off" > "$RUN_ROOT/boosters.txt"
     # the scripts that fight: the party wins whatever it meets (a lost battle ends on the game over screen, for good)
-    case "$M3" in worldmap_battle|worldmap_return) echo "battle=on" >> "$RUN_ROOT/boosters.txt" ;; esac
+    case "$M3" in worldmap_battle|worldmap_return|worldmap_camera) echo "battle=on" >> "$RUN_ROOT/boosters.txt" ;; esac
     # the install's key bindings (beside its data folder, as staged on the console): without them the D-pad moves nobody
     local input; input="$(cd -P "$ROOT/game/data/.." && pwd)/ff7input.cfg"
     [ -f "$input" ] || { echo "error: worldmap: no ff7input.cfg beside the install's data folder" >&2; exit 1; }
@@ -270,6 +272,10 @@ TOML
   for k in 'renderer_backend = 2' 'external_audio_sample_rate = 48000' 'trace_music = true' 'trace_sfx = true'; do
     grep -qx "$k" "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set '$k' (FFNx's defaults changed?)" >&2; exit 1; }
   done
+  if [ "$M3" = worldmap_camera ]; then   # FFNx's free camera, on in the launcher's settings
+    sed -i.bak -e 's/^enable_analogue_controls = .*/enable_analogue_controls = true/' "$GAME_DIR/FFNx.toml"; rm -f "$GAME_DIR/FFNx.toml.bak"
+    grep -qx 'enable_analogue_controls = true' "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set enable_analogue_controls" >&2; exit 1; }
+  fi
   toml_set
   if [ "$M3" = movie_files ] && { [ "$MOVIES_OWN" = 1 ] || [ -z "${FF7_TEST_MOVIES:-}" ]; }; then
     mkdir "$GAME_DIR/sdmc:"; cp "$ROOT/game/data/movies/eidoslogo.avi" "$GAME_DIR/sdmc:/eidoslogo.avi"
@@ -486,6 +492,7 @@ check_m3() {
   if [ -n "${FF7_FIELD_NATIVE_CHECK:-}" ] && [ "${FF7_FIELD_NATIVE:-1}" != 0 ]; then
     grep -qE '^\[engine\] check: mode ' "$LOG" || why+=("no '[engine] check: mode' line")
   fi
+  case "$M3" in worldmap_camera*) grep -E '^\[m3-test\] battle (camera|state)|^\[shims\] (made|state:)' "$LOG" | sed 's/^/[run_headless_mac]   /' || true ;; esac
   if [ "$M3" = worldmap_battle ]; then
     [ "$(grep -cF '[m3-test] world map: the battle is over' "$LOG")" = 2 ] || why+=("not two battles fought to their end")
   fi
@@ -589,6 +596,15 @@ if [ "$FFNX" = 1 ]; then
         SUMMARY+=("$ok  m3 $M3, game_language $lang, at $b  (exit $RC, $(basename "$LOG"))")
       done
       continue
+    fi
+    if [ "$PAIR" = worldmap_camera ]; then   # upstream 2.0.64: see the header
+      M3=worldmap_camera_save
+      export FF7_TEST_M3="$M3" FF7_TEST_GUEST_HOLE=48000000-48100000
+      run_one "$b" "$GAME_DIR/savestates" 0 "$@"
+      if check_m3; then ok=PASS; else ok=FAIL; FAILS=$((FAILS + 1)); fi
+      SUMMARY+=("$ok  m3 $M3 (pair run 1) at $b  (exit $RC, $(basename "$LOG"))")
+      M3=worldmap_camera_load
+      export FF7_TEST_M3="$M3" FF7_TEST_GUEST_HOLE=5E000000-5E100000,20000000-20020000
     fi
     # savestate_holes: savestate_resume with a host block in the guest window, at another place in each run (Switch 1)
     [ "$PAIR" = savestate_holes ] && export FF7_TEST_GUEST_HOLE=48000000-48100000

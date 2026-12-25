@@ -1502,6 +1502,77 @@ const Step WORLDMAP_CLOCK[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// ---- the battle camera after a load (upstream 2.0.64) ----
+// tools/run_headless_mac.sh --m3 worldmap_camera, with worldmap's save, a pair in one run directory: run 1 holds the clock of a
+// random battle (nobody acts, the camera rests), notes the camera and saves slot 1; run 2, a fresh start with its memory elsewhere,
+// loads it on the world map: the camera must rest where it did. FFNx's free camera must be on (enable_analogue_controls).
+struct CamView { int16_t at[3], to[3]; };
+CamView g_cam_saved;
+bool g_cam_have;
+CamView cam_now() {
+    const vector3<short> &p = *ff7_externals.g_battle_camera_position, &f = *ff7_externals.g_battle_camera_focal_point;
+    return {{p.x, p.y, p.z}, {f.x, f.y, f.z}};
+}
+bool cam_near(const CamView &a, const CamView &b) {
+    for (int i = 0; i < 3; i++)
+        if (std::abs(a.at[i] - b.at[i]) > 2 || std::abs(a.to[i] - b.to[i]) > 2) return false;
+    return true;
+}
+void cam_say(const char *what, const CamView &v) {
+    std::fprintf(stderr, "[m3-test] battle camera %s: at (%d, %d, %d), looking at (%d, %d, %d)\n", what, v.at[0], v.at[1], v.at[2], v.to[0], v.to[1], v.to[2]);
+}
+int cam_save(void *, ff7_ss_writer put, void *buf) { const CamView v = cam_now(); return put(buf, &v, sizeof v); }
+void cam_restore(void *, const void *d, size_t n) { g_cam_have = n == sizeof g_cam_saved; if (g_cam_have) std::memcpy(&g_cam_saved, d, n); }
+const ff7_savestate_hook g_cam_hook = {"m3-test-camera", nullptr, cam_save, nullptr, cam_restore, nullptr};
+int cam_rests() {   // the clock held, the camera the same for 3 s
+    static CamView last;
+    if (driver_mode() != MODE_BATTLE) return -1;
+    *gva_ptr<volatile uint8_t>(0xBFCDF0) = 0x58;
+    *gva_ptr<volatile uint16_t>(0xBF2E08) |= 1;
+    const CamView v = cam_now();
+    if (!g_wm_t0 || !cam_near(v, last)) { g_wm_t0 = now_ms(); last = v; }
+    if (now_ms() - g_wm_t0 < 3000) return 0;
+    g_wm_t0 = 0;
+    return 1;
+}
+int cam_at_save() {
+    const int r = cam_rests();
+    if (r > 0) cam_say("at the save", cam_now());
+    return r;
+}
+int cam_loaded() {
+    if (log_has("Cannot load the state")) return -1;
+    return log_has("savestate: State loaded") ? 1 : 0;
+}
+int cam_same() {
+    const int r = cam_rests();
+    if (r <= 0) return r;
+    const CamView v = cam_now();
+    const bool same = g_cam_have && cam_near(v, g_cam_saved);
+    cam_say("at the save", g_cam_saved);
+    cam_say(same ? "after the load, the same" : "after the load, ELSEWHERE", v);
+    return same ? 1 : -1;
+}
+const Step WORLDMAP_CAMERA_SAVE[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    WV_MAP,
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::wait_mode, MODE_BATTLE, 60000, nullptr, nullptr},
+    {Op::press, 0, 8000, nullptr, nullptr},          // the battle's opening flight
+    {Op::call, 0, 60000, cam_at_save, nullptr},
+    {Op::call, 0, CALL_MS, shims_in_battle, nullptr},
+    {Op::call, 0, CALL_MS, ss_save, nullptr},
+    {Op::expect_log, 0, SS_SAVE_MS, nullptr, "savestate: State saved"},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+const Step WORLDMAP_CAMERA_LOAD[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    WV_MAP,
+    {Op::call, 0, CALL_MS, ss_load, nullptr}, {Op::call, 0, SS_LOAD_MS, cam_loaded, nullptr},
+    {Op::wait_mode, MODE_BATTLE, 20000, nullptr, nullptr},
+    {Op::call, 0, 60000, cam_same, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
@@ -1523,6 +1594,8 @@ const Script SCRIPTS[] = {
     SCRIPT("worldmap_return", WORLDMAP_RETURN),
     SCRIPT("worldmap_battle", WORLDMAP_BATTLE),
     SCRIPT("worldmap_clock", WORLDMAP_CLOCK),
+    SCRIPT("worldmap_camera_save", WORLDMAP_CAMERA_SAVE),
+    SCRIPT("worldmap_camera_load", WORLDMAP_CAMERA_LOAD),
 };
 #undef SCRIPT
 
@@ -1603,7 +1676,9 @@ void test_m3_frame() {
         }
         std::fprintf(stderr, "[m3-test] FF7_TEST_M3=%s: %zu steps\n", e, g_script->n);
         if (!std::strcmp(e, "time_cycle")) time_cycle_prime();   // before the clock's first frame in the field
-        if (!std::strncmp(e, "savestate", 9)) ff7_savestate_register(&g_ss_hook);   // before any state is saved or loaded
+        const bool camera = !std::strncmp(e, "worldmap_camera", 15);
+        if (camera || !std::strncmp(e, "savestate", 9)) ff7_savestate_register(&g_ss_hook);   // before any state is saved or loaded
+        if (camera) ff7_savestate_register(&g_cam_hook);
     }
     if (!g_script) return;
     if (g_i >= g_script->n) fail(6, "the script ended without an exit step");

@@ -1454,3 +1454,10 @@ From FF8 0.4.0 and 0.4.3's findings, checked on FF7:
   Clamped only in MODE_SWIRL now (an ffnx_edit_android.py edit). Worth reporting upstream.
 - Thor: the summon before (OpenGL ES and Vulkan) and after (OpenGL ES) from one save state; the swirl unchanged.
 - Seen, not touched: the middle of Neo Bahamut's rock is missing for about a second as the camera draws back (geometry).
+
+## 2026-12-21: 2.0.64 -- the camera after loading a battle
+- A state saved in battle, loaded in a session that had not started that battle: FFNx's Camera::initialCameraPos (host memory,
+  set at battle start) was zero, so the camera stood at the arena's origin, at the enemies' feet. Hook "ffnx-battle-camera": after
+  a load in battle, setupInitialCamera() from the state's own formation camera; isNewCameraFunction is saved. Not in older notes:
+  every battle state resumed in a fresh session did this.
+- Only with FFNx's free camera (enable_analogue_controls, on in the launcher's settings). `run_headless_mac.sh --m3 worldmap_camera`.
