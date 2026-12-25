@@ -56,6 +56,7 @@ extern "C" unsigned ff7_quickmenu_holds(void);                     // how many t
 uint32_t ff7_start_movie();                                        // FFNx movies.cpp
 uint32_t ff7_stop_movie();
 uint32_t ff7_get_movie_frame();
+void ff7_release_movie_objects();
 namespace ffnx_recomp { uint64_t game_frames(); }                  // patch_recomp.cpp: step_code's count
 extern "C" void ff7_platform_stats(int *heap_free_mb, int *heap_used_mb, int *threads);   // src/host, src/nx (M3 Task 12)
 
@@ -1625,6 +1626,62 @@ const Step GETDIR_FACINGS[] = {
     {Op::exit, 0, 0, nullptr, nullptr},
 };
 
+// ---- a save whose disc number is wrong, at a movie (upstream 2.0.74, #163) ----
+// FF7_TEST_M3=movie_disc: in the first field, the field's movie call as PMVIE asks for it (the field object at 0xCC0D88: +1 = 3,
+// +2 the movie, +0x26 = 0; the field loop opens it and sets +0x26 to 2), with the savemap's disc and story moment of each row. The
+// rows that are left alone come first; then #163's, which ran off the end of disc 3's list, and a late save on disc 1.
+struct DiscCase { int disc, moment, field, movie, want; const char *what; };
+constexpr DiscCase DISC_CASES[] = {
+    {1, 538, 0, 0x2D, 1, "the right disc"},
+    {3, 538, 95, 0x15, 3, "the developers' room blackbg3"},
+    {3, 538, 99, 0x15, 3, "the developers' room blackbg7"},
+    {2, 675, 0, 0x14, 2, "the change to disc 2"},
+    {1, 675, 0, 0x14, 1, "the change to disc 2, before it"},
+    {2, 1620, 0, 0x15, 2, "the change to disc 3"},
+    {3, 1620, 0, 0x15, 3, "the change to disc 3, after it"},
+    {3, 538, 0, 0x05, 3, "a movie every disc has"},
+    {3, 538, 0, 0x2D, 1, "#163: the rocket in Cid's flashback on disc 3"},
+    {1, 1999, 0, 0x14, 3, "the last story moment on disc 1"},
+};
+int movie_discs() {
+    static size_t i;
+    static bool asked;
+    static uint16_t was_field, was_moment;
+    static uint8_t was_disc;
+    uint8_t *obj = gva_ptr<uint8_t>(0xCC0D88);
+    uint8_t &disc = *gva_ptr<uint8_t>(0xDC0BDC);
+    uint16_t &moment = *gva_ptr<uint16_t>(0xDC08DC), &field = *gva_ptr<uint16_t>(0xCC15D0);
+    const DiscCase &c = DISC_CASES[i];
+    if (!asked) {
+        if (obj[1] || *(uint16_t *)(obj + 0x26)) return 0;      // the field's own request
+        was_field = field; was_moment = moment; was_disc = disc;
+        if (c.field) field = (uint16_t)c.field;
+        disc = (uint8_t)c.disc; moment = (uint16_t)c.moment;
+        *(uint16_t *)(obj + 2) = (uint16_t)c.movie;
+        obj[1] = 3;
+        std::fprintf(stderr, "[m3-test] movie disc: %s: disc %d, moment %d, movie 0x%02X\n", c.what, c.disc, c.moment, c.movie);
+        asked = true;
+        return 0;
+    }
+    if (*(uint16_t *)(obj + 0x26) != 2) return 0;               // not opened yet
+    const int now = disc;
+    obj[1] = 0; *(uint16_t *)(obj + 0x26) = 0;
+    ff7_release_movie_objects();
+    field = was_field; moment = was_moment; disc = was_disc;
+    asked = false;
+    std::fprintf(stderr, "[m3-test] movie disc: %s: disc %d afterwards%s\n", c.what, now, now == c.want ? "" : ", WRONG");
+    if (now != c.want) return -1;
+    return ++i == sizeof DISC_CASES / sizeof DISC_CASES[0] ? 1 : 0;
+}
+const Step MOVIE_DISC[] = {
+    {Op::wait_mode, MODE_FIELD, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    {Op::call, 0, CALL_MS, field_ready, nullptr},
+    {Op::expect_log, 0, QUICKBOOT_MS, nullptr, "quickboot: in the field after"},
+    {Op::call, 0, 60000, movie_discs, nullptr},
+    {Op::press, 0, 2000, nullptr, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 #define SCRIPT(n, a) {n, a, sizeof a / sizeof a[0]}
 const Script SCRIPTS[] = {
     SCRIPT("field", FIELD),
@@ -1649,6 +1706,7 @@ const Script SCRIPTS[] = {
     SCRIPT("worldmap_camera_save", WORLDMAP_CAMERA_SAVE),
     SCRIPT("worldmap_camera_load", WORLDMAP_CAMERA_LOAD),
     SCRIPT("getdir", GETDIR_FACINGS),
+    SCRIPT("movie_disc", MOVIE_DISC),
 };
 #undef SCRIPT
 
