@@ -96,7 +96,14 @@ A confirms and B cancels, as in the official Switch release. You can change the 
 | − and L | Save a state |
 | − and R | Load a state |
 | − and Left / Right | Choose another save-state slot |
-| L3, then R or L | Speed the game up or slow it down |
+| L3, then R or L | Speed the game up or slow it down (only while L3 has no hotkey) |
+| L3 or R3 | A hotkey of your choice (Settings > Hotkeys) |
+
+**Auto battle** (quick menu): the party attacks by itself and uses its Limits. Your own buttons always come first, and it is off again at every start. Keep an eye on your HP: it does not heal.
+
+The speed button can also switch 3x on and off (Settings, Speed button).
+
+**Hotkeys** (Settings > Hotkeys): press the left or right stick for one thing of your choice: speed, slow motion, random battles, battle enhancement, auto battle, or saving or loading a state. A stick with a hotkey does nothing else in the game when you press it. Loading asks first: press twice.
 
 ## Known issues
 
