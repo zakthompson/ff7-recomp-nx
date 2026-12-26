@@ -2,7 +2,7 @@
 
 Upstream: <https://github.com/bhuiyah/ff7-recomp-android> (remote `upstream`).
 
-Last upstream commit reviewed: `c8202c6` (2.0.39).
+Last upstream commit reviewed: `49fc394` (2.0.74).
 
 ## Classes
 
@@ -175,6 +175,60 @@ Follow-ups of this sync:
   while the 120 request holds and the console is handheld (docked, the TV stays at 60), else 60.
 - The FFNx edits changed (#122, #116, #124, #132): FFNx headless rebuilt and `refresh_manifests_mac.sh --check` run
   (see the Task 17 report).
+
+## Commits after c8202c6 (reviewed to 49fc394, 0.2.1)
+
+Range reviewed: `c8202c6..49fc394` (2.0.40-2.0.74), 41 commits. One row per class; a row may name several commits. Status as above. The fork's
+commits are on the branch `upstream-0.2.1`. Where upstream casts a game address to a pointer, the fork's pick goes through `gva_ptr`.
+
+| Upstream commit | Class | What | Status |
+|---|---|---|---|
+| `8b48761` 2.0.40 (#134) | engine | Hext files that write the exe header apply in full; patch code that returns with push+ret: `ff7_hext.cpp`, `x86_interp.c` | adapted: `7279798` (the rule of `ret` as upstream; a write that starts in the header page and runs into the image keeps its image part, where upstream and the fork stopped the file). Follow-ups of the fork: `6a8d306` (push+ret goes on where it points; the hext line for such a write), `db169a8` (a call by hand from a callee, `push F; ret` through a call's slot) |
+| `8b48761` | android-only | Version, pictures | skipped |
+| `924d217` 2.0.41 (#135) | android-only | Stops SoLoud's miniaudio (AAudio) device while the device sleeps: `src/android/ff7_android_main.cpp` | skipped (Android's audio stream) |
+| `4cd4de8` 2.0.42 (#136) | engine + launcher | The mod cache in internal storage when the game files are on an SD card: the launcher setting, `Storage`, and the `FF7_MODCACHE_DIR` lines of `ff7_boot.c` | skipped by decision (design §3: storage; the Switch launcher never sets that variable, and the mod cache is where the builder and the fork put it) |
+| `7aa9497` 2.0.43, `ad37cd6` 2.0.44, `aeb0dbe` 2.0.45 (#137), `bc3013c` 2.0.49, `eb0dd77` 2.0.62, `56af894` 2.0.66, `e90a9ab` 2.0.67 | engine + android-only | The live area map and the world map panel on the bottom screen: `areamap.cpp`, `companion.cpp`, `ff7_android_main.cpp`, `cmake/ffnx.cmake`, `CompanionView` and its helpers | skipped (design §3: the second screen) |
+| `21e6014` 2.0.43 | skipped by decision | librashader built without the build machine's folder names: `tools/build_librashader.sh` | skipped (librashader, as 2.0.18) |
+| `1ab16a5` 2.0.46 (#138) | launcher | Quoted lists in a mod's FFNxConfig (`GameInstall.tomlValue`) | ported: `5a4c598` (one difference: a single item with a comma stays a list of one, as the fork wrote it before). Follow-ups: `6a8d306` (a setting that is no TOML no longer loses FFNx's whole settings file), `1bbecc2` (`[dds, png]` is a list, its bad items texts) |
+| `1ab16a5` | engine | #139 the area map's flicker (`areamap.cpp`) | skipped (second screen) |
+| `f3f203e` 2.0.47 (#140) | engine | A mod's patch in a switch's jump table reaches the function that uses it: `tools/gen_extents.py` | picked: `e74a712` (byte for byte, with a test of its own). The script is part of the lift's key, so the first build after the update lifts and compiles everything again. Follow-up `9a501a9`: the silent limit of 64 functions per code write is 256, and logged when full |
+| `b34e57a` 2.0.48 (#108) | engine | A battle left during a scripted scene no longer stops the ATB of later ones: `boosters.cpp` | adapted: `7cc7a35` (guest addresses; where a mod changed the hooked call, the held clock is released outside battles, with one log line). Follow-up `abc25ce`: the hooks are made at every start, so a state made at other reward rates loads; a state from before a mod with its own code at that call stays refused |
+| `b34e57a` | launcher + android-only | #141 dimming the panels, `CompanionView`, `GameActivity`, `LauncherActivity`, `TestControl` | skipped (second screen) |
+| `3080800` 2.0.50 | engine | `battle_menu.cpp`: the targeting mode's bits (`& 4`, the whole side) and the help line of `ff7_bm_json` | adapted: the bits are in `22eda10` (auto battle's steering needs them); the help line is not taken (`ff7_bm_json` has no caller in the fork) |
+| `3080800` | engine + android-only | The DS view (`companion.cpp`, `CompanionView`, the launcher option) | skipped (second screen) |
+| `f1cfce0` 2.0.51, `57b0a75` 2.0.52, `e760d65` 2.0.54, `442f586` 2.0.55 | android-only | DS view: default, materia page, the line of what can be missed, the view below the game on one screen (#145) | skipped (second screen) |
+| `a546e09` 2.0.53 | engine | #142 enemies above 65,535 HP show their real HP to the rumble (`rumble.cpp`); #144 Neo Bahamut's rising ground (`tools/ffnx_edit_android.py`, unedited) | picked: `13b12aa` (`gva_ptr`; `ff7_battle_hp_at_impact`, the second screen's, is not in the fork) |
+| `a546e09` | android-only | #143 one picture for both world map views (`WorldGround`, `CompanionView`) | skipped (second screen) |
+| `129593c` 2.0.56 | android-only | #146 the build on devices that refuse `taskset`; #147 the D-pad as a cross or four buttons (touch layouts) | skipped |
+| `a8ffbbb` 2.0.57 (#149) | engine + launcher | Hotkeys: one button, one thing (speed, battles, states, panels); #148 on-screen layouts | adapted: `30ce41b` (written anew for the pad's read: only L3 and R3, a string per action, auto battle added, loading asks first; panels and touch layouts left out). Follow-up `d42cdcf`: a bouncing stick or a double click cannot load, a click that waited too long is dropped |
+| `529e5db` 2.0.59 (#149, #152) | engine + launcher | Speed button 3x on/off (`boosters.cpp`, the launcher's list); a hotkey for DS view or panels | picked: `1b2c937` (value 4 as upstream; the DS view hotkey has no counterpart); the hotkeys are in `30ce41b` |
+| `16c5a1e` 2.0.59 (#149, #153) | launcher | "Hotkey notes" can be turned off; leaving a Quick Launch game can close the app | the notes switch is in `30ce41b`; closing the app skipped (Android) |
+| `312d1a0` 2.0.70 (#149) | launcher | Hotkeys can be assigned again (the Java dialog); a Speed hotkey next to Speed button | the behaviour is in `30ce41b`; the dialog does not exist in the fork; the second Speed hotkey row is left out (the group is on one page) |
+| `66ceaf9` 2.0.59 | launcher | Speed button choices one per line (Android layout) | skipped (the Switch launcher lists its choices its own way; the choices are in `1b2c937`) |
+| `2f9b856` 2.0.58 (#152) | launcher | An interrupted Steam repair no longer hides the game (`GameInstall.java`) | skipped (the builder imports the game on a PC; no Steam download on the console) |
+| `b71cb38`, `c7d019f` 2.0.59, `a42e678` 2.0.60 (#156), `4c0557c` 2.0.63 | launcher | The Android launcher redesigned: seven places, a help line, tabs, search; Play rows say why the game can't start; L1 and R1 switch tabs | skipped (the Switch has its own launcher) |
+| `084ecbc`, `0bc58ae` 2.0.61 (#155, #158) | android-only | Keeps ART's large objects out of the game's memory (`LosGuard`, `ff7_launcher_jni.cpp`, `docs/LOS_GUARD.md`); Settings tabs scroll to the open one | skipped (Android's runtime); `0bc58ae`'s 3x on/off and hotkey note switch are `1b2c937` and `30ce41b` |
+| `e72d0fe` 2.0.64 | engine | The camera after loading a battle's state: `savestate_ffnx.cpp` | picked: `14a0dfa` (a new hook registered last; a state of an older build is refused by the build check). Follow-ups: `abc25ce` (the record holds the formation's own view, so R3 finds it after a load; a getter and a setter in `patches/ffnx/nx-0046`), `5b305df` (a state saved with Analog stick off loads with it on) |
+| `e72d0fe` | android-only | The pointer after a battle (`ff7_android_main.cpp`), the `battle_menu.cpp` and `companion_render.cpp` lines, the DS view's battle menu | skipped (touch, second screen) |
+| `b488852` 2.0.65 | engine | The battle menu lists only the Limits a character has learned: `limit_learned` in `battle_menu.cpp` | picked: `00d382a` (auto battle needs it) |
+| `b488852` | engine + android-only | The same in `ff7_bm_json` (no caller here), the area map's story marker | skipped |
+| `4c5f165` 2.0.68 (#154) | engine | Cloud jumps the way he faces on the Great Glacier's ice floes with the analogue stick: `tools/ffnx_edit_android.py` | picked: `d44d6a3` (the three edits unedited) |
+| `d928887` 2.0.69 | android-only | The second screen's Guide button; Leave the game from the second screen | skipped (second screen) |
+| `9298074` 2.0.71 (#159) | android-only | BOOST among the on-screen controls (touch) | skipped (touch; speed, slow motion, no battles and Battle+ are on hotkeys, `30ce41b`) |
+| `c35bda6` 2.0.72 (#161) | engine | Auto battle: `battle_menu.cpp`, `boosters.cpp` | adapted: `22eda10` (its own way into the pad's read, so an injected press never reaches the quick menu or completes a combination; the player's button stops it; a mod that moved the menu's variables turns it off, with a log line). Follow-ups: `b0c2230`, `352a958` (a press belongs to one window and one member; a list the player opens stays his; nobody is attacked when no enemy can be) |
+| `c35bda6` | android-only | #160 the DS view fills another shape of second screen; `companion.cpp`, `ff7_android_main.cpp` | skipped (second screen) |
+| `d260de8` 2.0.73 (#162) | launcher | Sign in to Steam with a password and a Steam Guard code | skipped (the builder reads the game from a PC; no Steam sign-in on the console) |
+| `49fc394` 2.0.74 (#163) | engine | A save whose disc number is ahead of its story no longer crashes at a movie: `boosters.cpp` | picked: `8369a75` (`gva_ptr`) |
+
+Counts: **9 engine commits picked or adapted** (`8b48761`, `f3f203e`, `b34e57a`, `a546e09`, `e72d0fe`, `b488852`, `4c5f165`, `c35bda6`, `49fc394`; `3080800` in part),
+**4 launcher commits ported or adapted** (`1ab16a5`, `a8ffbbb`, `529e5db`, with `16c5a1e` and `312d1a0` inside `30ce41b`), the others skipped (second screen, touch,
+the Android launcher and runtime, Steam sign-in, storage, librashader).
+
+Follow-ups of this sync, fork commits that are not one upstream commit: `9a501a9`, `6a8d306`, `abc25ce`, `352a958`, `b0c2230`, `d42cdcf`, `db169a8`, `1bbecc2`, `b7e73b3` (a mod that
+only takes a hooked call out no longer refuses older states), `5b305df`, and `bcd5906` (`nx_check --full` runs the newer game scripts; quickmenu passes again).
+
+Not done: upstream's `docs/NOTES.md` text of this range was taken only where a pick above carries it, and the file no longer equals upstream's. Known older hole, left for later:
+a mod with its own code at a hooked call other than the three made known at every start is wiped by an old state's data section on a load.
 
 ## Non-main upstream branches
 
