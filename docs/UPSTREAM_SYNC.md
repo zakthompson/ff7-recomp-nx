@@ -12,6 +12,8 @@ Last upstream commit reviewed: `49fc394` (2.0.74).
 - **android-only**: Gradle, Android platform glue, companion/second-screen features, Play-store bits. Skip.
 
 Second-screen/companion functionality is dropped entirely in this fork.
+So are touch controls for it and the launcher's Steam sign-in, for good (the maintainer, 2026-12-26): the Switch has no second screen, and
+the game is built on a PC from the player's own files, so a sign-in on the console would have nothing to do. Skip such commits without asking.
 
 ## Procedure
 
@@ -179,7 +181,7 @@ Follow-ups of this sync:
 ## Commits after c8202c6 (reviewed to 49fc394, 0.2.1)
 
 Range reviewed: `c8202c6..49fc394` (2.0.40-2.0.74), 41 commits. One row per class; a row may name several commits. Status as above. The fork's
-commits are on the branch `upstream-0.2.1`. Where upstream casts a game address to a pointer, the fork's pick goes through `gva_ptr`.
+commits are in 0.2.1. Where upstream casts a game address to a pointer, the fork's pick goes through `gva_ptr`.
 
 | Upstream commit | Class | What | Status |
 |---|---|---|---|
