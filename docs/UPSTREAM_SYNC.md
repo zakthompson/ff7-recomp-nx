@@ -221,7 +221,7 @@ commits are on the branch `upstream-0.2.1`. Where upstream casts a game address 
 | `49fc394` 2.0.74 (#163) | engine | A save whose disc number is ahead of its story no longer crashes at a movie: `boosters.cpp` | picked: `8369a75` (`gva_ptr`) |
 
 Counts: **9 engine commits picked or adapted** (`8b48761`, `f3f203e`, `b34e57a`, `a546e09`, `e72d0fe`, `b488852`, `4c5f165`, `c35bda6`, `49fc394`; `3080800` in part),
-**4 launcher commits ported or adapted** (`1ab16a5`, `a8ffbbb`, `529e5db`, with `16c5a1e` and `312d1a0` inside `30ce41b`), the others skipped (second screen, touch,
+**5 launcher commits ported or adapted** (`1ab16a5`, `a8ffbbb`, `529e5db`, with `16c5a1e` and `312d1a0` inside `30ce41b`), the others skipped (second screen, touch,
 the Android launcher and runtime, Steam sign-in, storage, librashader).
 
 Follow-ups of this sync, fork commits that are not one upstream commit: `9a501a9`, `6a8d306`, `abc25ce`, `352a958`, `b0c2230`, `d42cdcf`, `db169a8`, `1bbecc2`, `b7e73b3` (a mod that

@@ -101,7 +101,7 @@ A confirms and B cancels, as in the official Switch release. You can change the 
 
 **Auto battle** (quick menu): the party attacks by itself and uses its Limits. Your own buttons always come first, and it is off again at every start. Keep an eye on your HP: it does not heal.
 
-The speed button can also switch 3x on and off (Settings, Speed button).
+The quick menu's Speed line and the Speed hotkey can also switch 3x on and off (Settings > Game boosters > Speed button).
 
 **Hotkeys** (Settings > Hotkeys): press the left or right stick for one thing of your choice: speed, slow motion, random battles, battle enhancement, auto battle, or saving or loading a state. A stick with a hotkey does nothing else in the game when you press it. Loading asks first: press twice.
 
