@@ -9,8 +9,11 @@
 #include "fsutil.hpp"
 #include "log.hpp"
 
+// The parser FFNx reads FFNx.toml with (cfg.cpp), in a namespace of its own: FFNx, in the same program, builds it with exceptions,
+// which gives its classes other virtual functions under the same names. The linker keeps one copy, and the launcher crashed in FFNx's
 #define TOML_EXCEPTIONS 0
-#include <toml++/toml.h>   // the parser FFNx reads FFNx.toml with (cfg.cpp)
+#define toml ff7l_toml
+#include <toml++/toml.h>
 
 namespace ff7l {
 

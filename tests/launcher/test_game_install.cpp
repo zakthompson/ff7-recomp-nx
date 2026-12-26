@@ -12,8 +12,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 
-#define TOML_EXCEPTIONS 0
-#include <toml++/toml.h>
+#include <toml++/toml.h>   // with exceptions, as FFNx has it: the program holds both, and this one's functions win at the link
 
 using namespace ff7l;
 using ff7l_test::TempDir;
@@ -82,9 +81,9 @@ TEST(toml_value_quoted_lists) {   // upstream 2.0.46 (#138): GameInstall.java:66
 // A value that is no TOML as it stands is written as text: FFNx drops its whole settings file at one bad line. FFNx's own
 // parser (toml++) reads every result, and it must hold the text that went in.
 static toml::table line_of(const std::string &value) {
-    toml::parse_result r = toml::parse("before = 1\nkey = " + GameInstall::toml_value(value) + "\nafter = 2\n");
-    if (r.failed()) return {};
-    return std::move(r).table();
+    try {
+        return toml::parse("before = 1\nkey = " + GameInstall::toml_value(value) + "\nafter = 2\n");
+    } catch (const toml::parse_error &) { return {}; }
 }
 static std::string text_of(const std::string &value) {
     toml::table t = line_of(value);
@@ -144,9 +143,9 @@ TEST(ffnx_toml_bad_mod_value) {
     Fx f;
     CHECK(f.write(3, false, 2, true, {mk("m", {{"mod_path", "[Team] Some Name", ""}, {"mod_ext", "dds, [png", ""}, {"steps", "007", ""},
                                                   {"external_sfx_ext", "[ogg, wav]", ""}, {"direct_mode_path", "[Something]", ""}})}, 2));
-    toml::parse_result r = toml::parse(f.toml());
-    CHECK(!r.failed());
-    if (r.failed()) return;
+    toml::table r;
+    try { r = toml::parse(f.toml()); } catch (const toml::parse_error &) {}
+    CHECK(!r.empty());
     CHECK_EQ(r["mod_path"].value_or(std::string()), "[Team] Some Name");
     CHECK_EQ(r["mod_ext"][1].value_or(std::string()), "[png");
     CHECK_EQ(r["external_sfx_ext"][1].value_or(std::string()), "wav");
