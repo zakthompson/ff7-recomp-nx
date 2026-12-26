@@ -210,7 +210,7 @@ endif()
 if(APPLE AND NOT FF7_WITH_FFNX)
   foreach(s external_sfx_volume external_music_volume ff7r_sfx_boost ffnx_recomp_write_manifest ffnx_recomp_report
             ff7_ffnx_teardown ff7_current_mode ff7_current_scene bgfx_nx_frame_num ffnx_applog_play ffnx_applog_crash
-            ff7_bm_player_input ff7_bm_pressed)
+            ff7_bm_player_input ff7_bm_pressed ff7r_log_bytes)
     target_link_options(ff7_core INTERFACE "LINKER:-U,_${s}")
   endforeach()
 endif()
