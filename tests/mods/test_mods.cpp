@@ -1235,7 +1235,10 @@ static void test_pace_gate_threads() {
         };
         const clk::time_point t0 = clk::now();
         std::thread a(body, 0), b(body, 1), c(body, 2);
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        // 300 ms, and on until the third pause: a busy host stretches a 1 ms sleep to 100 ms, and then 300 ms hold only
+        // two pauses. No third pause within 20 s is a failure (the check below).
+        do std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        while (gate.pauses() < 3 && clk::now() - t0 < std::chrono::seconds(20));
         quit = true;
         a.join(); b.join(); c.join();
         const clk::time_point t1 = clk::now();
