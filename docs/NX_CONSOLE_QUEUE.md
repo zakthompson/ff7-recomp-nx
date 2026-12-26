@@ -56,6 +56,10 @@ and M4b-R21's known issue (HOME, then the next NRO load).
 The candidate got no console session of its own: its program is the tested 0.1.1-233 build's (every function the same size and in the same order, but the one that holds the version text). The macOS
 package was run through the guided start for Switch 1, pushing to an FTP server on the Mac. The maintainer waived the docked checks, the 30 minutes in one run on Switch 1, and a run of the Windows package by hand.
 
+**Release 0.2.1 was published on 2026-12-26** (`nx-v0.2.1` on 9d54698), with no candidate. Tested on Switch 1 only (2026-12-26, the build cf8a43f; after it only a test and a line of the notes changed):
+Play, a state saved and loaded with the stick hotkeys, auto battle on and off, Neo Bahamut's ground, clean exits. The maintainer waived the Switch 2 session, so **Neo Bahamut's ground has not been seen on
+Switch 2 (Vulkan)**. The Windows package was not run by hand.
+
 ### Q-S1c-1: the S1c measurement session on Switch 1 (FF7_PERF=1, the battle GPU clock experiment, the Quick Launch failsafe)
 
 Status: **done** (run 2026-12-19; result: the working note `analysis-q-s1c-1`, logs `logs/q-s1c-1/`). One batched session, handheld. It measures where a frame's time goes

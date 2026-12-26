@@ -1476,6 +1476,15 @@ still open for the stops themselves:
 - mod texture loads on field entry (about 270-365 ms);
 - battle entry's time that no timer accounts for yet.
 
+## Release 0.2.1 (2026-12-26)
+
+- **Published** 2026-12-26 as `nx-v0.2.1` (annotated, on 9d54698), no candidate: upstream's changes 2.0.40 to 2.0.74 (`docs/UPSTREAM_SYNC.md`). The console test: `docs/NX_CONSOLE_QUEUE.md`.
+- **What went wrong on the way:**
+  - The first console build crashed at Play on both tries. The launcher (`TOML_EXCEPTIONS 0`) and FFNx (exceptions on) both compile toml++, its class `utf8_reader` has another vtable in each, and the linker
+    kept one for both. `game_install.cpp` now gives its copy a namespace of its own. Any header-only library built with two sets of options in one program can do this: compare the sizes of the weak vtables.
+  - `test_mods` failed once in `nx_check.sh --full`: on a Mac whose 1 ms sleeps last 70 to 110 ms, 300 ms held only two of the pause test's three pauses. The test now waits for the third.
+  - GitHub had no free Mac again: six reruns (`gh run rerun <run> --failed`), five for the package job and one for the signing job.
+
 ## Release 0.2.0 (2026-12-25)
 
 - **Published** 2026-12-25 as `nx-v0.2.0` (annotated, on 99e74aa, rc1's commit): the first release with Switch 1. 0.1.1 was tagged and never published; its fixes are in 0.2.0. The console tests: Q-REL-6.
