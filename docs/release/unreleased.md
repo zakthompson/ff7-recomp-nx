@@ -14,6 +14,7 @@ Fixed:
 - A save whose disc number is ahead of its story no longer crashes at a movie.
 - After a battle that was left during a scripted scene, the gauges of the next battles move again.
 - After loading a save state made in a battle, the camera stands where it stood.
+- The ground that rises in the Neo Bahamut summon looks as it should.
 - More mods that change the game's code now work, and an oddly written mod setting no longer makes the game ignore its graphics settings.
 
 Good to know:
