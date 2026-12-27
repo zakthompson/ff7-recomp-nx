@@ -19,6 +19,7 @@
 #include "cancel.hpp"
 #include "fsutil.hpp"
 #include "log.hpp"
+#include "mods.h"   // ff7_mods_rescue_archive
 #include "un7z.h"
 #include "unzip.hpp"
 
@@ -627,6 +628,7 @@ std::string ModDownloader::swap_in(const std::string &src, const std::string &ds
     if (exists(old)) throw DlError(cannot_replace + ": " + name + ".old is in the way");   // not ours: left alone
     if (!write_atomic(journal, "", nullptr)) throw DlError(cannot_replace);
     const bool had = exists(dst);
+    if (is_file(dst)) ff7_mods_rescue_archive(dst.c_str(), p_.root.c_str());   // while its own saves can still be told from progress
     if (had && !do_rename(dst, old)) {
         std::remove(journal.c_str());
         throw DlError(cannot_replace);

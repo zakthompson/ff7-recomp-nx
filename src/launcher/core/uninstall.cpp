@@ -10,6 +10,7 @@
 #include "mod_catalog.hpp"
 #include "mod_library.hpp"
 #include "mod_trimmer.hpp"
+#include "mods.h"   // ff7_mods_rescue_archive
 
 namespace ff7l {
 
@@ -40,6 +41,7 @@ bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::stri
     // Moved aside, not deleted here: a folder mod, and an archive's folder in the mod cache, can be tens of thousands of
     // files (minutes on an SD card), and this runs on the UI thread. A mod that cannot be moved is deleted here, as before.
     const std::string mod = lib.mods_dir() + "/" + file;
+    if (is_file(mod)) ff7_mods_rescue_archive(mod.c_str(), p.root.c_str());   // while its own saves can still be told from progress
     if (!CacheRefresh::set_aside(p, mod) && !CacheRefresh::remove_in_place(p, mod)) return fail("cannot delete " + file);
     // L2 fix round 1: a placement's leftovers must not bring the mod back either: <file>.old (a delete that failed) and
     // its journal. A .old that still cannot be deleted keeps a journal marked "in", so recover_old deletes it later and

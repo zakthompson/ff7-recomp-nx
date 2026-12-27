@@ -2639,6 +2639,7 @@ static void test_direct_aside(const std::string &dir) {
 }
 // ---- 0.2.2: the player's saves (mods.h): their own file wins, progress in old copies comes back, no delete takes one
 // saves/: S.iro brings four saves (one in an option's folder, one of a number the game has not), Folder/ one, in its folder
+static void faults(const std::string &steps, const std::string &path = "", int cut_at = 0);
 struct SaveFixture {
     std::string sd, prof, cache, copies, own, trash;
     explicit SaveFixture(const std::string &dir)
@@ -2651,8 +2652,9 @@ struct SaveFixture {
         archive("");
         spit(sd + "/mods/Folder/save05.ff7", "folder 5");
         profile("<Mod Path=\"S.iro\"/><Mod Path=\"Folder\"/>");
+        faults("");
     }
-    ~SaveFixture() { ff7_mods_test_save_fault(nullptr); }
+    ~SaveFixture();
     void archive(const std::string &more) const {
         write_iro(sd + "/mods/S.iro", { { "save00.ff7", 0, "theirs 0" }, { "save\\save03.ff7", 0, "theirs 3" }, { "opt\\deep\\Save07.FF7", 0, "theirs 7" },
             { "save42.ff7", 0, "theirs 42" }, { "field\\a.bin", 1, kAbcLzs }, { "readme.txt", 0, more } });
@@ -2689,14 +2691,31 @@ struct Cut {};   // the power goes
 static std::string g_fail_step, g_fail_path;   // the step that fails, on a path with this in it
 static int g_steps, g_cut_at;                  // steps asked for; at this one the power goes (0: never)
 static int g_own_steps;                        // of those, on a file in the player's save folder
+static int g_replaced;                         // renames asked for where a file is: Horizon refuses these, and so does this
 static int save_fault(const char *step, const char *path) {
     g_own_steps += has(path, "/game/save/");
     if (++g_steps == g_cut_at) throw Cut();
+    if ((!std::strcmp(step, "rename") || !std::strcmp(step, "place")) && exists(path)) { g_replaced++; return 1; }
     return !g_fail_step.empty() && has("," + g_fail_step + ",", "," + std::string(step) + ",") && has(path, g_fail_path);
 }
-static void faults(const std::string &steps, const std::string &path = "", int cut_at = 0) {
+static void faults(const std::string &steps, const std::string &path, int cut_at) {
     g_fail_step = steps; g_fail_path = path; g_steps = 0; g_cut_at = cut_at; g_own_steps = 0;
     ff7_mods_test_save_fault(save_fault);
+}
+SaveFixture::~SaveFixture() {
+    ff7_mods_test_save_fault(nullptr);
+    CHECK(g_replaced == 0);
+    g_replaced = 0;
+}
+// A Play's Prepare
+static ff7_mods_prepare_result save_prepare(const SaveFixture &f) {
+    ff7_mods_prepare_opts o{};
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    o.budget_bytes = 8 << 20;
+    prepare_logged(f.sd + "/prepare.log", o, r, &rc);
+    CHECK(rc == 0);
+    return r;
 }
 
 static void test_save_number() {
@@ -2899,11 +2918,18 @@ static void test_save_rescue_fails(const std::string &dir) {
     faults("");
     f.load();
     CHECK(f.with("progress") == Names{ "game/save/save00.ff7" });
-    // the save folder cannot be looked into: every number counts as taken
+    // the save folder cannot be looked into, or not a file in it: that is not "taken". The copy stays, and the next load goes on
     spit(copy, "progress 2");
-    faults("look", "/game/save/");
+    for (int folder = 0; folder < 2; folder++) {
+        if (folder) std::filesystem::permissions(f.own, std::filesystem::perms::none);
+        else faults("look", "/game/save/");
+        const std::string log = f.load();
+        std::filesystem::permissions(f.own, std::filesystem::perms::owner_all);
+        CHECK(f.with("progress 2") == Names{ "modcache/s.iro/save00.ff7" } && !exists(f.trash) && has(log, "it stays in the mod cache"));
+        faults("");
+    }
     f.load();
-    CHECK(f.with("progress 2") == Names{ "save-trash/mod-save00.ff7" });
+    CHECK(f.with("progress 2") == Names{ "game/save/save01.ff7" });
 }
 
 // The power goes at any step of a rescue: the progress is in at least one place, and the next start finishes, once
@@ -2924,62 +2950,183 @@ static void test_save_rescue_cut(const std::string &dir) {
             std::filesystem::remove(f.save(2) + ".part");                    // (what a cut while it was written leaves)
             CHECK(f.with("progress") == Names{ "game/save/save02.ff7" } && f.with("mine").size() == 2);
         }
-        CHECK(cuts >= (*fails ? 6 : 4) && cuts < 39);
+        CHECK(cuts >= (*fails ? 5 : 2) && cuts < 39);
     }
 }
 
-// Unreadable: it cannot be compared, so it stays
+// The archive's cannot be read: not compared, so it counts as progress. The copy cannot be read: it stays
 static void test_save_rescue_unreadable(const std::string &dir) {
     const SaveFixture f(dir);
     write_iro(f.sd + "/mods/S.iro", { { "save00.ff7", 1, "\xFF" }, { "save01.ff7", 0, "past the end", 1ull << 30 }, { "..\\save02.ff7", 0, "outside" } });
     mkdir_p(f.copies);
     spit(f.copies + "/save01.ff7", "progress");
     spit(f.cache + "/save02.ff7", "not the mod's");
+    spit(f.copies + "/save00.ff7", "locked");
+    std::filesystem::permissions(f.copies + "/save00.ff7", std::filesystem::perms::none);
     const std::string log = f.load();
-    CHECK(f.with("progress") == Names{ "modcache/s.iro/save01.ff7" } && has(log, "cannot be compared") && f.names(f.own).empty());
-    CHECK(f.open(1, false) == "own" || slurp(f.open(1, false)) == "progress");
+    std::filesystem::permissions(f.copies + "/save00.ff7", std::filesystem::perms::owner_all);
+    CHECK(f.with("progress") == Names{ "game/save/save01.ff7" } && f.with("locked") == Names{ "modcache/s.iro/save00.ff7" });
+    CHECK(has(log, "s.iro/save00.ff7: a save file that cannot be read: it stays in the mod cache"));
+    CHECK(f.with("not the mod's") == Names{ "save-trash/mod-save02.ff7" });   // in no mod's folder
 }
 
-// What deletes in the mod cache moves a save to save-trash first; one that is there already just goes
+// What deletes in the mod cache brings progress back by the same rule; the mod's own bytes, and those the player has, just go
 static void test_save_deletes(const std::string &dir) {
     const SaveFixture f(dir);
     f.load();
-    // the prune: a mod taken out of the list, with the archive gone too
-    mkdir_p(f.cache + "/gone.iro/deep/er");
-    spit(f.cache + "/gone.iro/deep/er/SAVE04.ff7", "progress 4");
-    spit(f.cache + "/gone.iro/x.bin", "x");
+    // the prune: a mod taken out of the list, its archive gone too
+    auto gone = [&](const std::string &rel, const std::string &bytes) {
+        const std::string p = f.cache + "/gone.iro/" + rel;
+        mkdir_p(p.substr(0, p.rfind('/')));
+        spit(p, bytes);
+        spit(f.cache + "/gone.iro/x.bin", "x");
+    };
+    gone("deep/er/SAVE04.ff7", "progress 4");
     f.load();
-    CHECK(!exists(f.cache + "/gone.iro") && f.with("progress 4") == Names{ "save-trash/mod-save04.ff7" });
-    mkdir_p(f.cache + "/gone.iro");
-    spit(f.cache + "/gone.iro/save04.ff7", "progress 4");
+    CHECK(!exists(f.cache + "/gone.iro") && f.with("progress 4") == Names{ "game/save/save04.ff7" });
+    gone("save04.ff7", "progress 4");
     f.load();
-    CHECK(!exists(f.cache + "/gone.iro") && f.names(f.trash) == Names{ "mod-save04.ff7" });
+    CHECK(!exists(f.cache + "/gone.iro") && f.names(f.own) == Names{ "save04.ff7" } && !exists(f.trash));
     // it cannot be moved: it stays, and only it
-    mkdir_p(f.cache + "/gone.iro");
-    spit(f.cache + "/gone.iro/save04.ff7", "progress 5");
-    spit(f.cache + "/gone.iro/x.bin", "x");
+    gone("save04.ff7", "progress 5");
     faults("rename,write");
     std::string log = f.load();
     CHECK(f.names(f.cache + "/gone.iro") == Names{ "save04.ff7" } && has(log, "stays"));
+    // nor can the card say what is free: the same, not save-trash
+    faults("look", "/game/save/");
+    log = f.load();
+    CHECK(f.names(f.cache + "/gone.iro") == Names{ "save04.ff7" } && has(log, "stays") && !exists(f.trash));
     faults("rename");
     f.load();
-    CHECK(!exists(f.cache + "/gone.iro") && f.with("progress 5") == Names{ "save-trash/mod-save04-2.ff7" });
+    CHECK(!exists(f.cache + "/gone.iro") && f.with("progress 5") == Names{ "game/save/save00.ff7" });
     faults("");
-    // Prepare: a folder of another copy of the archive, and one it cannot move aside; a save the new archive has no more
-    for (int in_place = 0; in_place < 2; in_place++) {
-        spit(f.copies + "/save08.ff7", "progress 8" + std::to_string(in_place));
-        std::filesystem::remove(f.copies + "/.ff7r-stamp");
+    // the archive is still there, only not in the list any more: its own bytes just go
+    f.open(3, false);
+    f.open(7, false);
+    CHECK(f.with("theirs 3") == Names{ "modcache/s.iro/save/save03.ff7" });
+    spit(f.copies + "/save42.ff7", "progress 42");
+    f.profile("<Mod Path=\"Folder\"/>");
+    f.load();
+    CHECK(!exists(f.copies) && f.with("theirs 3").empty() && f.with("progress 42") == Names{ "game/save/save01.ff7" } && !exists(f.trash));
+    // no number free: save-trash
+    for (int n = 0; n < 10; n++) spit(f.save(n), "mine " + std::to_string(n));
+    gone("save04.ff7", "progress 6");
+    f.load();
+    CHECK(f.with("progress 6") == Names{ "save-trash/mod-save04.ff7" });
+}
+
+// In the game the prune is on a thread of its own, and the save menu may have shown a file as empty already: nothing comes
+// back then. It stays until a load or a delete of the launcher's
+static void test_save_not_while_playing(const std::string &dir) {
+    const SaveFixture f(dir);
+    mkdir_p(f.cache + "/gone.iro");
+    spit(f.cache + "/gone.iro/save04.ff7", "progress");
+    spit(f.cache + "/gone.iro/x.bin", "x");
+    ff7_mods_cache_sync(0);
+    f.load();
+    for (int i = 0; i < 2000 && exists(f.cache + "/gone.iro/x.bin"); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(f.names(f.cache + "/gone.iro") == Names{ "save04.ff7" } && f.names(f.own).empty() && !exists(f.trash));
+    ff7_mods_cache_sync(1);
+    f.load();
+    CHECK(f.with("progress") == Names{ "game/save/save04.ff7" } && !exists(f.cache + "/gone.iro"));
+    ff7_mods_cache_sync(-1);
+}
+
+// The archive was replaced by one without that save, and the load is the first to see it: this Play's Prepare deletes the old
+// folder, where it was moved aside or in its place, and brings the progress back. So does the launcher, from what is left aside
+static void test_save_entry_gone(const std::string &dir) {
+    for (int c = 0; c < 3; c++) {
+        const SaveFixture f(dir);
+        f.profile("<Mod Path=\"S.iro\"/>");
         f.load();
-        if (in_place) std::filesystem::permissions(f.cache, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
-        ff7_mods_prepare_opts o{};
-        ff7_mods_prepare_result r{};
-        int rc = -1;
-        o.budget_bytes = 1 << 20;
-        prepare_logged(f.sd + "/prepare.log", o, r, &rc);
+        f.open(0, false);
+        spit(f.copies + "/save00.ff7", "progress");
+        write_iro(f.sd + "/mods/S.iro", { { "field\\a.bin", 1, kAbcLzs }, { "other.txt", 0, "another archive" } });
+        if (c == 1) std::filesystem::permissions(f.cache, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+        faults("");
+        f.load();
+        CHECK(g_steps == 0);                                                 // the load itself asks the card nothing for it
+        if (c < 2) save_prepare(f);
         std::filesystem::permissions(f.cache, std::filesystem::perms::owner_all);
-        CHECK(rc == 0 && r.wiped == 1u - (unsigned)in_place);
-        CHECK(f.with("progress 8" + std::to_string(in_place)) == Names{ in_place ? "save-trash/mod-save08-2.ff7" : "save-trash/mod-save08.ff7" });
+        if (c == 2) {
+            const std::vector<std::string> aside = set_aside_in(f.cache);
+            CHECK(aside.size() == 1 && has(aside[0], "@s.iro"));             // whose it was
+            for (const std::string &a : aside) CHECK(ff7_mods_rescue_save((a + "/save00.ff7").c_str(), f.sd.c_str()) == 1);
+        }
+        CHECK(f.with("progress") == Names{ "game/save/save00.ff7" } && !exists(f.trash));
     }
+}
+
+// The copy cannot be read, and the archive has changed: "it stays", then its folder is moved aside. The delete of that one
+// brings it back
+static void test_save_unread_then_renewed(const std::string &dir) {
+    const SaveFixture f(dir);
+    f.load();
+    f.open(0, false);
+    spit(f.copies + "/save00.ff7", "progress");
+    f.archive("another size");
+    faults("rename,write");
+    f.load();
+    CHECK(set_aside_in(f.cache).size() == 1 && f.with("progress").size() == 1 && has(f.with("progress")[0], ".ff7r-removed-"));
+    save_prepare(f);
+    CHECK(f.with("progress").size() == 1 && has(f.with("progress")[0], ".ff7r-removed-"));
+    faults("");
+    for (const std::string &a : set_aside_in(f.cache)) CHECK(ff7_mods_rescue_save((a + "/save00.ff7").c_str(), f.sd.c_str()) == 1);
+    CHECK(f.with("progress") == Names{ "game/save/save00.ff7" } && !exists(f.trash));
+}
+
+// An interrupted swap of the Saves tab: swap.tmp is one of the ten, so one number stays free for it
+static void test_save_swap_left(const std::string &dir) {
+    const SaveFixture f(dir);
+    f.load();
+    f.open(0, false);
+    spit(f.own + "/swap.tmp", "the player's own");
+    for (int n = 0; n < 8; n++) spit(f.save(n), "mine " + std::to_string(n));
+    spit(f.copies + "/save00.ff7", "progress a");
+    f.load();                                                                // 08 and 09 are free: one of them
+    CHECK(f.with("progress a") == Names{ "game/save/save08.ff7" });
+    spit(f.copies + "/save00.ff7", "progress b");
+    f.load();
+    CHECK(f.with("progress b") == Names{ "save-trash/mod-save00.ff7" } && !exists(f.save(9)) && slurp(f.own + "/swap.tmp") == "the player's own");
+}
+
+// A folder mod's file that the player's own hides: named once per load when the bytes differ
+static void test_save_folder_mod_hidden(const std::string &dir) {
+    const SaveFixture f(dir);
+    const std::string file = f.sd + "/mods/Folder/save05.ff7";
+    CHECK(!has(f.load(), file));                                             // nothing hides it
+    spit(f.save(5), "folder 5");
+    CHECK(!has(f.load(), file));                                             // the same bytes
+    spit(f.save(5), "mine");
+    const std::string log = f.load();
+    CHECK(count_of(log, file) == 1 && count_of(log, f.save(5)) == 1 && slurp(file) == "folder 5" && slurp(f.save(5)) == "mine");
+}
+
+// FF7_PREPARE_RENAME=0 writes straight to the names, but never a save: half a one would pass for progress at the next load
+static void test_save_never_direct(const std::string &dir) {
+    static std::string save, other;
+    static bool half_save, half_other;
+    const SaveFixture f(dir);
+    const std::string big(3 << 20, 's');
+    write_iro(f.sd + "/mods/S.iro", { { "save00.ff7", 0, big }, { "keys.cfg", 0, big } });
+    f.load();
+    save = f.copies + "/save00.ff7"; other = f.copies + "/keys.cfg";
+    half_save = half_other = false;
+    setenv_("FF7_PREPARE_RENAME", "0");
+    ff7_mods_prepare_opts o{};
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    o.budget_bytes = 64 << 20;
+    o.cancelled = [](void *) {
+        std::error_code e;
+        for (int i = 0; i < 2; i++)
+            if (const auto n = std::filesystem::file_size(i ? other : save, e); !e && n < (3u << 20)) (i ? half_other : half_save) = true;
+        return 0;
+    };
+    prepare_logged(f.sd + "/prepare.log", o, r, &rc);
+    setenv_("FF7_PREPARE_RENAME", "");
+    CHECK(rc == 0 && half_other && !half_save && slurp(save) == big);
 }
 
 // The cache's size limit leaves saves where they are
@@ -3583,6 +3730,12 @@ int main(int argc, char **argv) {
     test_save_rescue_cut(dir);
     test_save_rescue_unreadable(dir);
     test_save_deletes(dir);
+    test_save_not_while_playing(dir);
+    test_save_entry_gone(dir);
+    test_save_unread_then_renewed(dir);
+    test_save_swap_left(dir);
+    test_save_folder_mod_hidden(dir);
+    test_save_never_direct(dir);
     test_save_limit(dir);
 #endif
 

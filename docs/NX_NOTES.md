@@ -1341,7 +1341,7 @@ paced; they and its scan do stop.
 None of the paced ones runs on the UI thread, and each stops at its next file for the exit (HOME > Close joins the pool) and, behind a
 dialog, for the player: B in Play's dialog (also while "Removing old files of ..." shows; the mods are then not even read),
 "Finish later" in the others, Cancel in a trim's. The log then says `stopped removing <folder>`. What is left goes on later.
-A mod's folder with another copy's files is moved out of the way first, in one rename, as `modcache/.ff7r-removed-<n>`
+A mod's folder with another copy's files is moved out of the way first, in one rename, as `modcache/.ff7r-removed-<n>@<folder>`
 (`CacheRefresh::set_aside`, `move_aside` in mods.cpp), and deleted from there; Prepare and the load make the mod's own
 folder anew, with this copy's stamp, in the same step. So whatever stops the delete, nothing old can be served. The load
 itself deletes nothing; the next Play deletes what is left of these. Removing a mod is therefore done at once for the player: the mod
@@ -1378,34 +1378,50 @@ interface and the details are in `mods.h`, "The player's saves":
   the mod's. An open for writing first copies the mod's file to `game/save/` (as `.part`, synced, closed, read back, renamed),
   and opens that one; when the copy fails, the own path is opened all the same. The game never writes a mod's save. The card is
   only asked about the player's file when a mod that is on brings one of that number.
-- **Progress in old copies comes back** (`bring_saves_back`, at each load of the game's mod cache, before a folder is trusted,
-  renewed or emptied). A copy whose bytes are not the archive entry's is moved to `game/save/`: its own number if that is
-  free, else the lowest free one of 00 to 09 (at once for a number from 10 on, which the game does not list), else to
-  `save-trash/`. Every `saveNN.ff7` entry of an archive that is on is looked at, also one of an option that is off. A copy that
-  cannot be read or compared stays, and as long as a copy is there, no unpacking writes over it (`extract_entry`).
-- **Deleting mod files deletes no save** (`ff7_mods_keep_save`). A `saveNN.ff7` that a delete meets goes to `save-trash/` as
-  `mod-saveNN.ff7`, `mod-saveNN-2.ff7` and so on; one with the same bytes as one of those is deleted. (`save-trash/saveNN.ff7` is
-  the last save deleted in the Saves tab, and the next one replaces it.) If it cannot be moved it stays, with the folders it is
-  in, and the next delete tries again. This holds for the paced removals here and in `cache_refresh.cpp`, and for a folder mod
-  that is removed or replaced where it is. The size limit does not delete saves, and a trim of a folder mod leaves them.
+- **Progress in old copies comes back.** One rule (`rescue_save` in mods.cpp) for a `saveNN.ff7` in an archive's cache folder,
+  whoever meets it: the load, which looks at each such entry of the archives that are on, also of an option that is off
+  (`bring_saves_back`, before a folder is trusted, renewed or emptied), and every delete (`ff7_mods_rescue_save`).
+  - Its bytes are the archive's own entry's: no progress. A delete deletes it.
+  - One of the player's 00 to 09 has its bytes: it is deleted.
+  - Else, also when it cannot be compared (the archive is gone, changed, cannot be read, or has no such entry): it is moved to
+    `game/save/`, under its own number if that is free, else the lowest free one of 00 to 09 (the game lists no others). None free:
+    to `save-trash/` as `mod-saveNN.ff7`, `mod-saveNN-2.ff7` and so on. (`save-trash/saveNN.ff7` is the last save deleted in the
+    Saves tab, and the next one replaces it.)
+  - The card cannot say which numbers are free, or the move fails: it stays, with the folders it is in, and the next load or
+    delete tries again. While a copy is there no unpacking writes over it (`extract_entry`).
+  - `game/save/swap.tmp`, left by a swap in the Saves tab that was cut, is one of the ten: one number stays free for it.
+- **Deleting mod files deletes no progress.** The paced removals here and in `cache_refresh.cpp` go through that rule: a clear, a
+  clear at start, a changed mod, another format, a removed or trimmed mod, what was set aside. A set-aside folder has its mod's
+  name for that (`.ff7r-removed-<n>@<folder>`; `@` alone: a folder mod). Before the launcher removes, updates or trims an archive it
+  asks for the rule itself (`ff7_mods_rescue_archive`), while the mod's untouched saves can still be told from progress. The
+  size limit does not delete saves. The prune beside the running game leaves them for the next Play: the game may have shown
+  that number as empty, and would save over it.
 
 A move is a rename, or else a whole copy, read back before the source is deleted; so a cut leaves a save in one place or in two,
 and the next load deletes the second. A cut while a copy is written can leave a `saveNN.ff7.part`, which nothing reads. One
 `[mods]` line for each file copied, moved, deleted or left.
 
+What it costs at a load: nothing for a mod whose archive has no `saveNN.ff7`. For each such entry one look on the card for its
+copy; where there is one, it and the entry are read, and only if they differ the save folder is too. A copy whose entry the
+archive has lost is not looked for, since that would be a listing of every cache folder: the archive has changed then, so its
+folder is deleted, by the refresh before the load or by Prepare after it, and that delete finds the save.
+
 Not covered:
 
-- A mod that is a folder keeps its file as it is: whether the game wrote into it cannot be told. While the player has no
-  file of that number it is read as before, and the first save makes it the player's own.
-- The copies of a mod that is off are not looked at until it is on again. Until then they are only safe from the deletes.
-- When the launcher finds an archive changed, or clears the mod cache, before any load has looked at the copies, progress in them
-  goes to `save-trash/`, not to `game/save/`.
-- An archive replaced by one with another save inside: when the load is the first to see that, the untouched old copy cannot be
-  told from progress, and comes to the player's saves too.
-- A mod's own, untouched save goes to `save-trash/` too when its copy is deleted: once, as long as its bytes stay the same.
+- **A mod that is a folder keeps its file as it is**: whether the game wrote into it cannot be told. While the player has no
+  file of that number it is read as before, and the first save makes it the player's own. When the player has one, that is what
+  the game shows, and progress that 0.2.1 wrote is still in the mod's folder: each load names both files in one line if they
+  differ. When such a mod is removed or replaced, its save goes to `save-trash/`; a trim leaves it.
+- The copies of a mod that is off are looked at when it is on again, or when they are deleted.
+- With "Clear it after updates" off and Prepare off or stopped, progress whose entry a changed archive has lost comes back at the
+  Play after, when the old folder is deleted.
+- An archive replaced outside the launcher by one with another save inside: the untouched old copy cannot be told from
+  progress, and comes to the player's saves too. So does one in a folder that 0.2.1 set aside, whose name does not say which mod
+  it is from.
 - `ff7input.cfg` and `ff7sound.cfg`: a mod may mean to replace those.
 
-Tests: `test_save_*` in `tests/mods/test_mods.cpp`, `tests/launcher/test_mod_saves.cpp`, `check_save` in `tests/hle/test_paths.c`.
+Tests: `test_save_*` in `tests/mods/test_mods.cpp` (with Horizon's rule that a rename replaces nothing),
+`tests/launcher/test_mod_saves.cpp`, `check_save` in `tests/hle/test_paths.c`.
 
 #### Files read in place (0.2.2)
 

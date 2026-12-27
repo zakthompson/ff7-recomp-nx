@@ -70,7 +70,7 @@ ALLOWED = {
                                        "CREATED_FILE; a failed one's .part is removed, which nothing asks for"),
     "src/mods/mods.cpp:move_save": (2, NOTIFIES + ": a save moved: noted as moved; copied instead: REMOVED the source"),
     "src/mods/mods.cpp:keep_save": (1, NOTIFIES + ": REMOVED a mod's save whose bytes are in save-trash already"),
-    "src/mods/mods.cpp:bring_saves_back": (1, NOTIFIES + ": REMOVED a copy whose bytes are in game/save already"),
+    "src/mods/mods.cpp:rescue_save": (1, NOTIFIES + ": REMOVED a copy whose bytes are the archive's own, or in game/save already"),
     # ---- the game's own CreateFileA (pcrecomp nx-0013)
     "external/pcrecomp/runtime/win32hle/kernel32_ext.c:k_CreateFileA": (2, NOTIFIES_HLE + ": every write-mode stream "
         "it opens (the game's saves, save/saveNN.ff7, are made here), and OPEN_ALWAYS's wb+ create"),

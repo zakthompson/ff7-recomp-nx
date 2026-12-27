@@ -21,7 +21,7 @@
 #include "fsutil.hpp"
 #include "log.hpp"
 #include "mod_downloader.hpp"
-#include "mods.h"          // FF7_MODS_CACHE_ASIDE, ff7_mods_keep_save
+#include "mods.h"          // FF7_MODS_CACHE_ASIDE, ff7_mods_rescue_save
 #include "pace_gate.hpp"
 #include "uninstall.hpp"   // cache_name
 
@@ -41,10 +41,10 @@ std::atomic<unsigned> g_changes{0};   // changes()
 // unlinked, its target left alone. Logged with the steady clock ("at <ms>"), so a stall can be measured from nx.log: the
 // start, every kDeleteLogEvery entries, and the end with the totals and the slowest single entry (src/mods' paced
 // removal logs the same way to launcher.log). Its stops (cache_refresh.hpp): asked before each entry; none is removed after.
-// A saveNN.ff7 is never deleted: it goes to save-trash (mods.h ff7_mods_keep_save), or stays, and so do the folders it is in.
+// A saveNN.ff7 with progress comes back to the player (mods.h ff7_mods_rescue_save), or stays, and so do the folders it is in.
 struct Pacer {
     using clock = std::chrono::steady_clock;
-    std::string what, trash;
+    std::string what, files;
     const Stop &stop;
     bool stopped = false;
     unsigned long long bytes = 0;   // of the files removed
@@ -53,7 +53,7 @@ struct Pacer {
     long long slowest_ns = 0, paused_ns = 0;
     static long long ms(clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); }
     static long long at() { return ms(clock::now().time_since_epoch()); }
-    Pacer(std::string w, std::string t, const Stop &s) : what(std::move(w)), trash(std::move(t)), stop(s) {
+    Pacer(std::string w, std::string f, const Stop &s) : what(std::move(w)), files(std::move(f)), stop(s) {
         log("launcher: removing %s: paced (%d ms on, %d ms off); at %lld ms", what.c_str(), kDeleteBurstMs, kDeletePauseMs, at());
     }
     bool over() { return stopped = stopped || shutdown_requested() || (stop && stop()); }
@@ -88,7 +88,7 @@ void remove_paced(const std::string &path, Pacer &pace) {
         if (pace.stopped) return;
         ::rmdir(path.c_str());
     } else if (S_ISREG(st.st_mode) && ff7_mods_save_number(path.c_str()) >= 0) {
-        ff7_mods_keep_save(path.c_str(), pace.trash.c_str());
+        ff7_mods_rescue_save(path.c_str(), pace.files.c_str());
     } else {
         if (::unlink(path.c_str()) == 0 && S_ISREG(st.st_mode)) pace.bytes += (unsigned long long)st.st_size;
     }
@@ -102,7 +102,7 @@ bool there(const std::string &path) {
 bool remove_tree_paced(const Paths &p, const std::string &path, const Stop &stop, unsigned long long *bytes = nullptr, const std::string &what = "") {
     if (!there(path)) return true;   // nothing there: no lines
     note_change();
-    Pacer pace(what.empty() ? path : what, p.trash(), stop);
+    Pacer pace(what.empty() ? path : what, p.root, stop);
     remove_paced(path, pace);
     note_change();
     if (bytes) *bytes += pace.bytes;
@@ -111,11 +111,13 @@ bool remove_tree_paced(const Paths &p, const std::string &path, const Stop &stop
 
 bool is_aside(const std::string &name) { return name.rfind(FF7_MODS_CACHE_ASIDE, 0) == 0; }
 
-// path renamed to modcache/.ff7r-removed-<n>: that path, or "" when it could not be (logged)
+// path renamed to modcache/.ff7r-removed-<n>@<whose> (ff7_mods_aside_of): that path, or "" when it could not be (logged)
 std::string move_aside(const Paths &p, const std::string &path) {
     if (!make_dirs(p.modcache())) return "";
+    char of[256];
+    ff7_mods_aside_of(path.c_str(), p.modcache().c_str(), of, sizeof of);
     for (int n = 1;; n++) {
-        const std::string to = p.modcache() + "/" FF7_MODS_CACHE_ASIDE + std::to_string(n);
+        const std::string to = p.modcache() + "/" FF7_MODS_CACHE_ASIDE + std::to_string(n) + of;
         if (there(to)) continue;
         if (::rename(path.c_str(), to.c_str()) == 0) {
             note_change();
@@ -451,7 +453,7 @@ bool remove_unused_copies(const Paths &p, const ModLibrary &lib, const std::func
         if (total) note_change();
         if (total && progress) progress(0, total);
         std::optional<Pacer> pace;   // (it logs its start and its end)
-        if (total) pace.emplace("old copies of mod files in " + p.modcache(), p.trash(), stop);
+        if (total) pace.emplace("old copies of mod files in " + p.modcache(), p.root, stop);
         auto over = [&] { return stopped = stopped || (pace ? pace->over() : shutdown_requested() || (stop && stop())); };
         for (CopyFolder &f : look) {
             if (over()) break;

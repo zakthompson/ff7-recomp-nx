@@ -10,7 +10,7 @@ New:
 - **Mods need less room on the SD card.** Only mods with compressed files are still unpacked.
 
 Fixed:
-- **Your saves are always your own.** A mod that brings its own save file no longer takes the place of yours, and removing or clearing mods never deletes a save. Progress that went into a mod's save file comes back to your save list the next time you play with that mod on.
+- **Your saves are always your own.** A mod that brings its own save file no longer takes the place of yours. Progress that went into a mod's save file comes back to your save list; if all ten save files are taken, it is in the folder `save-trash`. Only for a mod that is a folder (not an .iro file) does such progress stay where it is, in the mod's folder.
 
 Good to know:
 - The first time you press Play after this update, the old unpacked copies are removed. This happens once and can take a while. Press B to skip it: the game starts, and the rest is removed the next time you press Play.

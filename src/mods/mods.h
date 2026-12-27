@@ -197,14 +197,25 @@ const char *ff7_mods_redirect_own(const char *rel, const char *own, int write, c
  * file. ff7_mods_load of the game's mod cache brings such progress back before it trusts or renews any cache folder: a copy
  * whose bytes are not the archive entry's is moved to <files>/game/save/, under its own number if that is free, else the
  * lowest free one of 00 to 09, else to <files>/save-trash/ (as below). One line each. The player's files stay as they are.
- * And what deletes in the mod cache, here and in the launcher, deletes no such file: it goes through ff7_mods_keep_save. A
- * move is a rename, or where that fails a whole copy that was read back before the source goes. */
+ * What deletes in the mod cache, here and in the launcher, does the same with each such file it meets (ff7_mods_rescue_save).
+ * Where the card cannot say which numbers are free, the file stays. A move is a rename, or where that fails a whole copy that
+ * was read back before the source goes. A folder mod's own file stays in the mod: when the player's own file of that number
+ * hides it and the bytes differ, the load names both. */
 /* N if the file name of path is saveNN.ff7 (two digits, any letter case), else -1. */
 int ff7_mods_save_number(const char *path);
 /* file, a saveNN.ff7 that is to be deleted, moved into the folder trash instead: as mod-saveNN.ff7, or -2, -3 and so on when
  * that name is taken (saveNN.ff7 itself is the launcher's: its next deleted save replaces it). One whose bytes are there
  * already is deleted. 1: they are in trash; 0: they cannot be, and file stays where it is (one line). */
 int ff7_mods_keep_save(const char *file, const char *trash);
+/* What a delete in a mod's cache folder does with file, a saveNN.ff7 in <files>/modcache/ (a set-aside folder's too). Its bytes
+ * are the archive's own entry's, or one of the player's 00 to 09 has them: it is deleted. Else, also when it cannot be
+ * compared (the archive is gone, changed, without that entry, or not readable), it is progress: moved to <files>/game/save/ as
+ * at the load, and with no number free to save-trash. A file of a folder mod that was set aside, or outside modcache/: save-trash.
+ * 1: it is not there any more; 0: it stays (it cannot be moved, or the card cannot say which numbers are free). One line. */
+int ff7_mods_rescue_save(const char *file, const char *files);
+/* Before an archive is removed, replaced or trimmed: the same for the copies of its saves, while they can still be compared.
+ * Reads the archive's directory; a look on the card for each saveNN.ff7 in it. */
+void ff7_mods_rescue_archive(const char *archive, const char *files);
 /* Tests: asked before each step on a save file, with its path: "look" (is it there), "rename", "write", "place" (the whole
  * copy to its name), "delete" (the source of a copy). Non-zero: the step fails, as on a bad or full card. NULL: none does. */
 void ff7_mods_test_save_fault(int (*fault)(const char *step, const char *path));
@@ -248,11 +259,14 @@ int ff7_mods_cache_sync(int on);
  * sets it (B, the exit); null (the default, the game) never stops. */
 void ff7_mods_cache_stop(int (*stop)(void *ctx), void *ctx);
 
-/* What is to be deleted is moved out of the way first, in one rename, into the mod cache under this name and a number: by
+/* What is to be deleted is moved out of the way first, in one rename, into the mod cache under this name, a number and whose it is: by
  * the launcher (cache_refresh.cpp), and here a cache folder that holds another copy's files (at ff7_mods_load, which deletes
  * nothing, and in ff7_mods_prepare, which then deletes it). What is left of it the launcher deletes at the next Play: the
  * prune leaves these folders to it. */
 #define FF7_MODS_CACHE_ASIDE ".ff7r-removed-"
+/* What follows the number: "@" and the name of path when that is a mod's folder in cache, so that a save in it is still known
+ * for that archive's (ff7_mods_rescue_save); "@" alone for anything else (a folder mod); "" when the name would be too long. */
+void ff7_mods_aside_of(const char *path, const char *cache, char *buf, unsigned n);
 /* The stamp of a cache folder with another copy's files that could not be moved: no archive's. While it is there only files
  * unpacked in the same run are served from the folder, and each load tries to move it again. */
 #define FF7_MODS_STALE_STAMP "ff7r-modcache 0\n"

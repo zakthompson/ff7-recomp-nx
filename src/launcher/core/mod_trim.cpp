@@ -518,6 +518,8 @@ std::string run_trim(const std::string &path, const OptionValues &chosen, const 
     std::string j = "{";
     if (!p.error.empty()) return "{\"error\":\"" + esc(p.error) + "\",\"files\":0,\"bytes\":0}";
     if (run && p.iro) std::remove((p_clean + ".trimming").c_str());   // left by a trim the system stopped
+    // NX: the entries it drops cannot be compared any more: the progress in the copies of the mod's saves comes back first
+    if (run && p.iro) ff7_mods_rescue_archive(p_clean.c_str(), mods_dir.substr(0, mods_dir.find_last_of('/')).c_str());
     unsigned long long fo = 0, bo = 0, fk = 0, bk = 0;
     std::string err = p.iro ? trim_iro(p_clean, p, run, fo, bo, fk, bk) : trim_folder(p_clean, p, run, fo, bo, fk, bk);
     if (!err.empty()) j += "\"error\":\"" + esc(err) + "\",";

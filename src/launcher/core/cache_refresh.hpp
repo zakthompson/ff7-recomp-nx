@@ -14,12 +14,13 @@ namespace CacheRefresh {
 
 // Every delete here can be tens of thousands of files (minutes on an SD card): off the UI thread, and stopped at its next
 // file once shutdown_requested() or `stop` (may be null) says so. What is left goes on later and is never trusted
-// meanwhile. A mod's folder is first moved aside in one rename (modcache/.ff7r-removed-<n>, FF7_MODS_CACHE_ASIDE) and
+// meanwhile. A mod's folder is first moved aside in one rename (modcache/.ff7r-removed-<n>@<whose>, FF7_MODS_CACHE_ASIDE) and
 // deleted from there; the next refresh deletes what a stop left of it. Where it cannot be moved it is emptied in its place,
 // marked as nobody's (FF7_MODS_STALE_STAMP), and only the exit stops that. A clear of the whole cache works in place: of
 // each folder .ff7r-prepared goes first and .ff7r-stamp last, so what a stop leaves is still known for the copy it is from.
-// No delete here takes a save: a saveNN.ff7 it meets is moved to save-trash/ (mods.h ff7_mods_keep_save); one that cannot be
-// stays, with the folders it is in, and the next delete tries again.
+// No delete here takes the player's progress: a saveNN.ff7 it meets comes back to the player's saves, or goes to save-trash/ when
+// no number is free (mods.h ff7_mods_rescue_save); one that cannot be moved stays, with the folders it is in, and the next
+// delete tries again.
 using Stop = std::function<bool()>;
 
 // The mod cache's format (S1c Task 15): what this build's unpacking makes in modcache/. A build that unpacks differently
