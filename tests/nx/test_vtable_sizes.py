@@ -100,6 +100,15 @@ def test_a_map_not_understood_does_not_pass(tmp_path):
     assert run(link_map).returncode == 2
 
 
+def test_a_cut_map_does_not_pass(tmp_path):
+    """Cut inside the list of the objects: what is left of it is whole in itself, and names one size"""
+    link_map = program(tmp_path, "-DMORE", link=("-r",))
+    text = link_map.read_text()
+    link_map.write_text(text[:text.index("LOAD one.o\n")])
+    r = run(link_map)
+    assert r.returncode == 2 and "cut" in r.stderr, r.stdout + r.stderr
+
+
 def test_an_nm_not_understood_does_not_pass(tmp_path):
     """An nm that names an archive's members another way, and one that gives a table no size"""
     link_map = program(tmp_path, "-DMORE")

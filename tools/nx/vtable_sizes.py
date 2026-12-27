@@ -14,7 +14,7 @@ usage: vtable_sizes.py <link map> [--dir DIR] [--nm NM]
   --nm        default $DEVKITPRO/devkitA64/bin/aarch64-none-elf-nm (DEVKITPRO defaults to /opt/devkitpro)
 
 Exit 0: every table has one size (a PASS line); 1: a FAIL line for each that has not, with who has which; 2: it could not
-be checked (no map, an input in it that its lists do not name, a file of the link is gone, nm failed or was not
+be checked (no map, or a cut one, an input in it that its lists do not name, a file of the link is gone, nm failed or was not
 understood, no table read); 64: usage.
 
 tools/nx/make_runtime_block.py calls check() on the runtime block's map, so tools/nx/build_kit.sh makes no kit of such a
@@ -57,6 +57,8 @@ def inputs(text):
     objects = [path for path in dict.fromkeys(objects) if path != STUBS]
     known = {STUBS, *objects, *(f"{a}({member})" for a, members in archives.items() for member in members)}
     named = set(SECTION.findall(text))
+    if not re.search(r"^OUTPUT\(", text, re.M):   # ld writes it after the last input
+        raise RuntimeError("no OUTPUT( line after the inputs in the map: it is cut, or its format changed")
     if not named:
         raise RuntimeError("no input's section in the map: not a link's map, or its format changed")
     if named - known:
