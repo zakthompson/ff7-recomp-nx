@@ -3128,7 +3128,8 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     // The room is the card's own answer, asked here for the first time (after the stale folders are gone: what they held
     // counts) and again every kAskFiles files or kAskBytes bytes, and before a stop: a file takes whole clusters (up to
     // 128 KB each), so tens of thousands of small ones take gigabytes more than their bytes. With less than kNearBytes
-    // left, every kNearFiles files: what clusters take unseen between two asks stays a few MB.
+    // left, every kNearFiles files: what clusters take unseen between two asks stays a few MB. An entry in flight at an ask
+    // may have no cluster yet, so it counts for the asks after it too.
     struct Job { size_t w, pick; uint64_t charge; };
     std::vector<Job> jobs;
     for (const auto &op : order) {
@@ -3155,7 +3156,8 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     uint64_t room = 0;                      // at the last ask
     uint64_t taken = 0;                     // since then: bytes written, and the sizes of the entries in flight
     uint64_t flying = 0;                    // the sizes of the entries in flight
-    unsigned taken_files = 0;               // entries started since the last ask
+    unsigned taken_files = 0;               // entries started since the last ask, and those in flight at it
+    unsigned flying_files = 0;              // the entries in flight
     bool stop = false;
     std::mutex dir_mu;                  // the works' folder sets, and mkdirs
     ExtractTimes times;                 // all workers', summed at each one's end (under qmu)
@@ -3194,7 +3196,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             room = (uint64_t)now_free > reserve ? (uint64_t)now_free - reserve : 0;
             taken = flying;
         }
-        taken_files = 0;
+        taken_files = flying_files;
     };
     if (want) {
         ask_room_locked();
@@ -3264,6 +3266,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                 taken += pk.size;
                 flying += pk.size;
                 taken_files++;
+                flying_files++;
                 l.unlock();
 
                 const Mod &m = *g.mods[w.mi];
@@ -3327,6 +3330,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
                     inflight -= j.charge;
                     taken -= std::min(taken, pk.size);
                     flying -= pk.size;
+                    flying_files--;
                     w.ns += steady_ns() - e0;
                     if (oom) {
                         w.failed++;   // no marker: the next Play tries again
